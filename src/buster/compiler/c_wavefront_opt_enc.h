@@ -82,7 +82,11 @@ enum WfOptMachOp
     WF_MACH_RAW = 146,        // width (1..8) bytes, little-endian in disp then imm32
     WF_MACH_PUNPCKLQDQ = 147, // dst = src0.lo : src1.lo
     WF_MACH_PSHUFD = 148,     // dst = shuffle(src0, disp)
-    WF_MACH_OP_LIMIT = 149,
+    WF_MACH_PCLMULQDQ = 149,  // dst = pclmulqdq(dst, src1 | mem16, imm8); needs BUSTER_WF_ISA_PCLMUL
+    WF_MACH_TZCNT = 150,      // dst = tzcnt(src0 | mem); width 4 or 8; needs BUSTER_WF_ISA_BMI
+    WF_MACH_LZCNT = 151,      // dst = lzcnt(src0 | mem); width 4 or 8; needs BUSTER_WF_ISA_LZCNT
+    WF_MACH_POPCNT = 152,     // dst = popcnt(src0 | mem); width 4 or 8; needs BUSTER_WF_ISA_POPCNT
+    WF_MACH_OP_LIMIT = 153,
 };
 _Static_assert((uint32_t)WF_MOP2_OP_COUNT <= (uint32_t)WF_MACH_XOR_ZERO && WF_MACH_OP_LIMIT <= 192, "the opcode tables hold 128 + 64 ops");
 
@@ -105,6 +109,24 @@ struct WfOptEncReloc
     uint32_t type;
 };
 
+// An alignment directive placed immediately before op_idx (0..op_count), sorted strictly ascending by op_idx (#3909, #6228, #5525).
+// With span_op == 0: unconditional alignment to (1u << align_log2) bytes (omitted when the needed pad exceeds max_pad != 0).
+// With span_op > op_idx: conditional anti-line-split alignment for small loops — evaluates the final padded byte span
+// [final_off(op_idx), final_end(span_op - 1)] (including nested alignment NOPs strictly inside (op_idx, span_op)), and aligns only
+// when that final padded span fits within (1u << align_log2) bytes, would otherwise cross a (1u << align_log2)-byte boundary, and
+// needs at most max_pad bytes (when max_pad != 0). When align_count != 0, coupled branch relaxation promotes branches monotonically
+// (short -> long) while re-evaluating exact alignment pads; this conservative heuristic always terminates with exact final offsets
+// and branch displacements, though shrinking padding means it does not guarantee globally minimal long branches.
+typedef struct WfOptEncAlign WfOptEncAlign;
+struct WfOptEncAlign
+{
+    uint32_t op_idx;
+    uint32_t span_op;
+    uint8_t align_log2; // 1..7 (2..128 bytes; 5 = 32B dispatch header, 6 = 64B cache-line / Op-Cache loop)
+    uint8_t max_pad;    // maximum NOP bytes to insert, or 0 for up to (1u << align_log2) - 1u
+    uint16_t pad_;
+};
+
 // A batch in WfOptEncWork.lanes: 7 columns of head bytes and 2 of masks (64 bytes each), 8 rows of 8 ops' last 8
 // bytes.
 #define BUSTER_WF_ENC_LANE_COLUMNS 9u
@@ -120,10 +142,12 @@ struct WfOptEncJob
     uint32_t* label_off;      // out: label -> offset from out
     uint8_t* out;
     uint32_t out_cap;         // writable bytes at out, slack included
-    uint32_t text_base;       // out's offset in its section, added to every relocation's offset
+    uint32_t text_base;       // out's offset in its section, added to every relocation's offset and alignment check
     WfOptEncReloc* relocs;
     uint32_t reloc_cap;
-    uint64_t isa;             // what vector instructions may need (BUSTER_WF_ISA_*)
+    uint64_t isa;             // target features (BUSTER_WF_ISA_*)
+    const WfOptEncAlign* aligns;
+    uint32_t align_count;
 };
 
 typedef struct WfOptEncResult WfOptEncResult;
@@ -136,25 +160,40 @@ struct WfOptEncResult
     uint32_t branch_count;
     uint32_t long_branches;
     uint32_t relax_rounds;
+    uint32_t align_pad_bytes;
 };
+
+// Inline capacity for alignment padding tables inside WfOptEncWork (avoids per-function arena allocations for typical functions).
+#define BUSTER_WF_ENC_ALIGN_INLINE 64u
 
 // A job's buffers, reused from job to job.
 typedef struct WfOptEncWork WfOptEncWork;
 struct WfOptEncWork
 {
     uint32_t op_cap;
-    uint8_t* lanes;     // BUSTER_WF_ENC_LANE_BYTES a batch: the columns of its ops' bytes, then their last 8 bytes
-    uint32_t* op_off;   // each op's offset with every branch short
-    uint32_t* batch_br; // branches before each batch
-    uint64_t* batch_bm; // a batch's branches (JMP, JCC, LEA_LABEL), one bit an op
-    uint64_t* batch_jm; // the JCCs among them
-    uint64_t* batch_rm; // its relocated ops
-    uint32_t* br_op;    // the branches' op indices, ascending
-    int32_t* br_dist;   // each branch's distance with every branch short
-    int32_t* br_final;  // its final distance
-    uint32_t* br_rank;  // branches before its target
-    uint32_t* br_grow;  // bytes its long form adds; 0 for LEA_LABEL, which has one form
-    uint32_t* br_cum;   // bytes the long branches before it add
-    uint64_t* br_long;  // the long branches, one bit each
-    WfOptPhysMop* plain; // the ops of a job with vector instructions, which are NOPs here, until br_op to br_rank take its room
+    uint32_t align_cap;    // capacity of align_pad / align_state / align_cum (inline 64 by default)
+    uint32_t br_align_cap; // capacity of br_align_at / br_align_to when an aligned job exceeds 256 branches
+    WfOptIrArena* arena;   // borrowed arena for rare align_count > 64 or br_count > 256 in aligned jobs
+    uint8_t* lanes;        // BUSTER_WF_ENC_LANE_BYTES a batch: the columns of its ops' bytes, then their last 8 bytes
+    uint32_t* op_off;      // each op's offset with every branch short and no alignment padding
+    uint32_t* batch_br;    // branches before each batch
+    uint64_t* batch_bm;    // a batch's branches (JMP, JCC, LEA_LABEL), one bit an op
+    uint64_t* batch_jm;    // the JCCs among them
+    uint64_t* batch_rm;    // its relocated ops
+    uint64_t* batch_vm;    // its vector ops (>= BUSTER_WF_VI_OP), one bit an op
+    uint32_t* br_op;       // the branches' op indices, ascending
+    int32_t* br_dist;      // each branch's distance with every branch short and no alignment padding
+    int32_t* br_final;     // its final distance
+    uint32_t* br_rank;     // branches before its target
+    uint32_t* br_grow;     // bytes its long form adds; 0 for LEA_LABEL, which has one form
+    uint32_t* br_cum;      // bytes the long branches before it add
+    uint64_t* br_long;     // the long branches, one bit each
+    uint32_t* br_align_at; // alignment directives with op_idx <= br_op[k] (lazy)
+    uint32_t* br_align_to; // alignment directives with op_idx <= target_op[k] (lazy)
+    uint8_t* align_pad;    // chosen NOP padding bytes for each alignment directive
+    uint8_t* align_state;  // monotonic state for nested conditional alignment spans
+    uint32_t* align_cum;   // cumulative NOP padding bytes before each alignment directive (align_count + 1 entries)
+    uint8_t align_pad_buf[BUSTER_WF_ENC_ALIGN_INLINE];
+    uint8_t align_state_buf[BUSTER_WF_ENC_ALIGN_INLINE];
+    uint32_t align_cum_buf[BUSTER_WF_ENC_ALIGN_INLINE + 1u];
 };

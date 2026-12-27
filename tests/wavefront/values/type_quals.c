@@ -603,7 +603,7 @@ const char** tq_functions(const char** out)
         const int*****: "const int*****", \
         const int* const* const* const* const*: "const int* const* const* const* const*", \
         const volatile int* restrict*****: "const volatile int* restrict*****", \
-        const volatile signed char* const volatile restrict****** const restrict*: "seven pointers", \
+        const volatile signed char* const volatile restrict***** const restrict*: "seven pointers", \
         volatile int*** (*)(void): "volatile int*** (void)", \
         int*** (*)(void): "int*** (void)", \
         volatile int**** (*)(void): "volatile int**** (void)", \
@@ -630,7 +630,7 @@ static const volatile int* restrict***** td_d;
 static td_three td_e[2];
 static td_four td_f;
 static const td_four td_g;
-static const volatile signed char* const volatile restrict****** const restrict* td_h;
+static const volatile signed char* const volatile restrict***** const restrict* td_h;
 static volatile int*** (**td_i)(void);
 static volatile int**** (*td_j)(void);
 static struct

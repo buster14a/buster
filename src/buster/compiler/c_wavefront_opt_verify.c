@@ -189,8 +189,8 @@ static bool wf_verify_takes_masks(uint8_t op, uint8_t ty, uint8_t from)
 }
 
 // Whether WORD, the low aux word of OP, is one of its operations, on operands of the types FROM, SECOND and THIRD and with a result of type TY. Two
-// operands have one type, but for a mask that packs a vector. A comparison's third has its result's (wf_verify_operand_type_ok), and a
-// blend's is a mask.
+// operands have one type, but for a mask that packs a vector. A comparison's third has its result's (wf_verify_operand_type_ok), a
+// blend's is a mask, and the others' has their type too.
 static bool wf_verify_vec(uint8_t op, uint8_t ty, uint8_t from, uint8_t second, uint8_t third, uint32_t word)
 {
     const uint32_t what = wf_ir_vec_what(word);
@@ -205,6 +205,7 @@ static bool wf_verify_vec(uint8_t op, uint8_t ty, uint8_t from, uint8_t second, 
     const bool number = fp ? scalar == WF_IR_TY_F32 || scalar == WF_IR_TY_F64 : scalar == WF_IR_TY_I32 || scalar == WF_IR_TY_I64;
     const bool element = wf_ir_type_bytes(scalar) == lane && (fp ? number : wf_ir_type_is_int(scalar) && scalar != WF_IR_TY_I1);
     const bool one_type = op != WF_IR_OP_VEC_BIN || second == from;
+    const bool rounds = what == WF_VEC_ROUNDF32 || what == WF_VEC_ROUNDF64;
     bool typed = vector && from == ty;
     switch ((enum WfOptVecShape)shape)
     {
@@ -212,7 +213,16 @@ static bool wf_verify_vec(uint8_t op, uint8_t ty, uint8_t from, uint8_t second, 
         case WF_VEC_SHAPE_TO: typed = number && from == WF_IR_TY_V128; break;
         case WF_VEC_SHAPE_MASK: typed = ty == WF_IR_TY_I32 && from == WF_IR_TY_V128; break;
         case WF_VEC_SHAPE_SPLAT: typed = vector && element; break;
-        case WF_VEC_SHAPE_HALF: typed = (ty == WF_IR_TY_V128 && from == WF_IR_TY_V256) || (ty == WF_IR_TY_V256 && from == WF_IR_TY_V512); break;
+        case WF_VEC_SHAPE_HALF:
+            typed = what == WF_VEC_QUARTER ? ty == WF_IR_TY_V128 && from == WF_IR_TY_V512
+                                           : (ty == WF_IR_TY_V128 && from == WF_IR_TY_V256) || (ty == WF_IR_TY_V256 && from == WF_IR_TY_V512);
+            break;
+        case WF_VEC_SHAPE_CONVERT:
+            typed = wf_ir_type_is_vec(ty) && wf_ir_type_is_vec(from) && wf_ir_vec_two_sizes(wf_ir_vec_from_lanes[what], wf_ir_type_bytes(from), lane, wf_ir_type_bytes(ty)) != 0u;
+            break;
+        case WF_VEC_SHAPE_JOIN: typed = (ty == WF_IR_TY_V256 && from == WF_IR_TY_V128) || (ty == WF_IR_TY_V512 && from == WF_IR_TY_V256); break;
+        case WF_VEC_SHAPE_PERM2:
+        case WF_VEC_SHAPE_FUSED: typed = typed && third == ty; break;
         case WF_VEC_SHAPE_CMP: typed = ty == wf_ir_mask_type(wf_ir_type_bytes(from) / lane); break;
         case WF_VEC_SHAPE_BLEND: typed = typed && third == wf_ir_mask_type(wf_ir_type_bytes(ty) / lane); break;
         case WF_VEC_SHAPE_KLANES: typed = vector && from == wf_ir_mask_type(wf_ir_type_bytes(ty) / lane); break;
@@ -237,9 +247,10 @@ static bool wf_verify_vec(uint8_t op, uint8_t ty, uint8_t from, uint8_t second, 
         case WF_VEC_SHAPE_SHIFT:
         case WF_VEC_SHAPE_TABLE:
         case WF_VEC_SHAPE_WHOLE:
-        case WF_VEC_SHAPE_SHIFT_BY: break;
+        case WF_VEC_SHAPE_SHIFT_BY:
+        case WF_VEC_SHAPE_PERM: break;
     }
-    return in_op && typed && (one_type || shape == WF_VEC_SHAPE_PACK) && imm <= wf_ir_vec_last_imm(what);
+    return in_op && typed && (one_type || shape == WF_VEC_SHAPE_PACK) && imm <= wf_ir_vec_last_imm(what) && (!rounds || imm >= 8u);
 }
 
 // The same for one that reads or writes memory: vectors of type DATA, a gather's or scatter's index of type INDEX, and a mask of type MASK. A k8 is
@@ -254,12 +265,13 @@ static bool wf_verify_vec_memory(uint8_t op, uint8_t data, uint8_t index, uint8_
     return lanes != 0u && mask == wf_ir_mask_type(lanes) && wf_ir_vec_imm(word) <= wf_ir_vec_last_imm(what);
 }
 
-// Whether a target with the features ISA has the operation of WORD on a first operand of type FROM and with a result of type TY. A baseline
-// one is always there, and the few others on 16 bytes are the source's business.
+// Whether a target with the features ISA has the operation of WORD on a first operand of type FROM and with a result of type TY: an instruction
+// has the length of its longest vector. A baseline one is always there, and the few others on 16 bytes are the source's business. Whether the target
+// has registers for the types themselves is another question (wf_ir_type_isa).
 static bool wf_verify_vec_target(uint32_t word, uint8_t ty, uint8_t from, uint64_t isa)
 {
     const uint32_t what = wf_ir_vec_what(word);
-    const uint32_t width = wf_ir_type_bytes(wf_ir_vec_shapes[what] == WF_VEC_SHAPE_CMP ? from : ty);
+    const uint32_t width = wf_ir_type_bytes(wf_ir_type_bytes(from) > wf_ir_type_bytes(ty) ? from : ty);
     return (width <= 16u && wf_ir_vec_sse[what] != 0u) || wf_vi_has_vec(what, width, isa);
 }
 

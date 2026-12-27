@@ -164,18 +164,20 @@ function(buster_settings_normalize)
     if(arch STREQUAL "")
         set(arch native)
     endif()
-    # The name is clang's -march value, or `vector`, and part of the build tree's directory name.
+    # The name is clang's -march value, or `vector`, `znver5` or `v3`, and part of the build tree's directory name.
     if(NOT arch MATCHES "^[A-Za-z0-9_.][A-Za-z0-9_.-]*$")
-        buster_settings_fail("BUSTER_HOST_ARCH must be a -march name, such as native, or znver5 or vector, the Zen 5 version")
+        buster_settings_fail("BUSTER_HOST_ARCH must be a -march name, such as native, or znver5, vector or v3")
     endif()
     # The host target's flags: clang's -march=ARCH, or for `vector` and `znver5`, the Zen 5 version's (#5672): exactly
     # host_isa.h's predicate (#2033), x86-64-v4 and the predicate's features beyond it, tuned for Zen 5. Any CPU that
     # host_tier.h admits runs the executable, whatever its model, and hosted CI runs what ships. -march=znver5 is not
     # used: it adds SSE4A, AVX-VNNI and MWAITX, which the start check doesn't ask for (#5827). tools/ci/changes.c's
     # self-test keeps this line, host_isa.h's predicate, the hosted vector row's probe and the tools that name these
-    # flags in step; keep it on one line, the tuning last.
+    # flags in step; keep it on one line, the tuning last. `v3` is the x86-64-v3 with AES-NI version (#6270).
     if(arch STREQUAL "vector" OR arch STREQUAL "znver5")
         set(host_flags -march=x86-64-v4 -maes -mgfni -mvaes -mavx512vbmi -mavx512vbmi2 -mavx512vpopcntdq -mavx512bitalg -mavx512vnni -mtune=znver5)
+    elseif(arch STREQUAL "v3")
+        set(host_flags -march=x86-64-v3 -maes)
     else()
         set(host_flags -march=${arch})
     endif()
@@ -388,12 +390,12 @@ function(buster_settings_tools clang)
     # calls rather than compiles a copy of.
     list(APPEND flags -DBUSTER_EXECUTABLE_UNIT)
 
-    # host_isa.h stops a build whose target lacks its feature set (#2924): every build is the vector one.
+    # host_isa.h stops a build whose target lacks its feature set (#2924): Zen 5 or x86-64-v3 with AES-NI (#6270).
     execute_process(COMMAND "${clang}" ${flags} -E -include src/buster/compiler/host_isa.h -x c /dev/null
         WORKING_DIRECTORY "${BUSTER_SOURCE_DIR}"
         OUTPUT_QUIET ERROR_VARIABLE error RESULT_VARIABLE status)
     if(NOT status EQUAL 0)
-        buster_settings_fail("BUSTER_HOST_ARCH=${buster_arch} (${buster_host_flags}) isn't a host buster runs on: host_isa.h needs AVX-512 with its extensions (native on such a CPU, znver5 or vector):\n${error}")
+        buster_settings_fail("BUSTER_HOST_ARCH=${buster_arch} (${buster_host_flags}) isn't a host buster runs on: host_isa.h needs AVX-512 with its extensions (native on such a CPU, znver5 or vector) or x86-64-v3 with AES-NI (v3):\n${error}")
     endif()
 
     set(optimization -O3)

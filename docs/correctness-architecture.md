@@ -130,7 +130,7 @@ relocations.
 | Typing, conversions, constant evaluation, layout | Meaning | Refusal discipline | Expression, conversion, layout and initializer generators against clang and gcc |
 | Lowering to mops (the fused loop) | Meaning | Refusal and token accounting, cold | The same generators; operand-form and pending-depth relations; Csmith; corpora |
 | Calls and returns (SysV) | Meaning | Nothing | Cross-compiler ABI harness, 3 × 3 callers and callees |
-| Encoding (mop to bytes) | Table | Nothing | Enumerate the tables against LLVM MC, as `wf_opt_enc_wide_test` does for the wide encoder |
+| Encoding (mop to bytes) | Table | Nothing | Enumerate the tables against LLVM MC, as `wf_opt_enc_test` does for K-Enc |
 | Label resolution, branch patching | Checkable | *Planned* 57 K instructions | Label check in checked builds (exists) |
 | Frame and stack discipline | Checkable | *Planned* 214 K instructions | Object validator |
 | Relocations, symbols, sections, `.eh_frame` | Checkable | *Planned* 39 K instructions | Object validator; `readelf` differential against clang |
@@ -304,7 +304,7 @@ A reference compiler can be wrong on defined code, so agreement with one oracle 
 itself; the C17 text does. `-O0` against the optimizing path qualifies the middle and back end only.
 
 **Proved against clang.** *Built* in [#6249](https://github.com/buster14a/buster/issues/6249); [the
-guide](commands/wavefront-checks.md#the-machine-code-against-clangs-wf_equiv-6249) has its rules and limits. `wf_equiv` takes
+guide](commands/wavefront-equiv.md) has its rules and limits. `wf_equiv` takes
 clang's `-O0` code of a function as its meaning and compares ours with it for every input, without running either. A
 generated program shows a wrong value only if some input reaches it, and this needs no input. It covers the steps that define
 the meaning, which have no certificate, as far as clang is right about them.

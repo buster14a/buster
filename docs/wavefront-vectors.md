@@ -6,7 +6,8 @@ the spill slots, the calls and the encoding. Part of [#5520](https://github.com/
 
 - **The encoder's** vector and mask instructions.
 - **Wide values in registers,** loaded, stored, copied, chosen, passed and returned, with their slots and `vzeroupper`.
-- **Arithmetic that works lane by lane without a mask,** and wide constants.
+- **Arithmetic without a mask,** and wide constants: from sums to square roots, shifts by a count for each lane, minima and maxima,
+  conversions, fused multiply-adds and permutes. [Integer division](#integer-division) is written with them.
 - **Masks in registers,** with comparisons, blends and logic.
 - **Memory under a mask:** loads, stores, gathers and scatters, and compress and expand.
 
@@ -28,7 +29,7 @@ K-Emit writes the instructions out, and K-Enc encodes them. B2 is K-Match and K-
 
 - [Types and features](#types-and-features), [rows in the IR](#rows-in-the-ir), [the floating-point
   environment](#the-floating-point-environment)
-- [Masks](#masks), [lanes that aren't there](#lanes-that-arent-there)
+- [Masks](#masks), [lanes that aren't there](#lanes-that-arent-there), [integer division](#integer-division)
 - [Machine records](#machine-records), [registers](#registers), [borrowing and edges](#borrowing-and-edges), [gathers
   and scatters](#gathers-and-scatters)
 - [Calls and upper halves](#calls-and-upper-halves), [the stack](#the-stack), [the encoder](#the-encoder)
@@ -127,6 +128,9 @@ off: a program that reads the flags then is undefined (C17 7.6.1). Where it is o
 - **In such a function the verifier refuses a floating-point row without the mark,** at every width, comparisons that
   give a mask included. So `_mm256_add_ps` is fine there, and a row that a pass widened isn't.
 - **A pass that widens** looks at the bit before it starts. K-Gang makes `FENV_ACCESS ON` at a region an error already.
+- **Integer division counts as floating point here,** since it is [written with it](#integer-division). In a function with the bit it stays
+  scalar. Otherwise the program could read flags that its own division doesn't raise, and where it has unmasked an exception, a divisor in a lane
+  that isn't there could trap.
 - **A masked operation that the program wrote keeps its mask.** `_mm512_mask_fmadd_ps` raises nothing for a lane that
   isn't there, but an unmasked operation and a blend do: infinity times zero in such a lane raises "invalid". The mark
   doesn't show the difference, since the program did ask for the operation. So in such a function B1 makes one row,
@@ -162,8 +166,8 @@ A pragma inside a body is lost today and breaks the layout of structures after i
 
 ## Lanes that aren't there
 
-[The SPMD contract](spmd.md#lanes-that-arent-there) has three kinds of rows: masked, guarded and total. This adds what
-has to be defined, for the verifier and both interpreters.
+[The SPMD contract](spmd.md#lanes-that-arent-there) has two kinds of rows, masked and total. This adds what has to be defined, for the
+verifier and both interpreters.
 
 **Masked rows** touch memory, and depend on their mask lane by lane:
 
@@ -178,11 +182,73 @@ has to be defined, for the verifier and both interpreters.
 | --- | --- |
 | Lane by lane | The same lane |
 | Bit by bit, masks included | The same bit |
+| An integer made wider or narrower, a shift by a count for each lane | The bits where the operand's undefined ones go: into every copy, if the sign is one. The lane, if its count has one |
 | Blend | The lane, if the operand it takes is undefined there or its mask bit is |
-| Permute by an index | The lane, if the element it takes is undefined or its index is |
+| Permute by an index | The bits that are undefined in the element it takes. The lane, if a bit of its index is that the instruction reads |
+| Two halves joined, a half or a quarter taken out | The bits that are undefined there |
 | Shift by one count | Every lane, if the count is |
 | Compress, reduction, move of a mask to an integer | All of it. A pass has to blend its input first |
 | Expand | The lane that takes an undefined element. All of it, if one of the mask's lane bits is undefined |
+
+**What an instruction doesn't read never counts:** the upper bits of an index, and the lanes above those that a conversion takes. So an undefined
+element of a permute's table spreads to each lane that takes it, and to none if no index names it. The lanes above a shorter result are 0 and
+defined.
+
+## Integer division
+
+**It has no row, because no instruction divides integers lane by lane.** A pass writes it with other rows, through floating point:
+`tools/wavefront/wf_opt_vec_division.c` has them for each width, with and without a sign, and the remainder.
+
+- **No divisor traps while every floating-point exception is masked,** as in C's default environment. A divisor of 0 gives an infinity or a NaN,
+  and those convert to some integer. So no divisor has to be replaced in a lane that isn't there, and each quotient depends on its own two
+  numbers alone.
+- **It raises flags** that a scalar integer division doesn't: "inexact" for most quotients, "divide by zero" or "invalid" for a divisor of 0. So a
+  pass may only use it [where nobody can see them](#the-floating-point-environment).
+- **How the processor rounds doesn't matter.** The quotients are exact in all four modes.
+- **It is 4 to 30 times as fast as a scalar division for each lane.** Cycles for each quotient, over arrays of 16 KB, by a prototype with
+  intrinsics ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-vector-arithmetic-6125-2026-12-25)):
+
+| | Through floating point | One scalar division a lane |
+| --- | ---: | ---: |
+| 64 bits | 1.3 to 1.5 | 6.0 to 7.9 |
+| 32 bits | 0.55 | 6.0 |
+| 16 bits | 0.20 | 4.0 to 6.0 |
+
+**8, 16 and 32 bits: one division, truncated.** 8 and 16 bits as `f32` in lanes of 32 bits, 32 bits as `f64`, one half after the other. It is
+exact because the significand is longer than the dividend: a quotient `a/b` that isn't whole lies at least `1/b` below the next whole number, and
+rounding moves it by less than that.
+
+**64 bits: two rounds as `f64`,** each with a quotient that is made slightly too small on purpose. `n` and `b` have no sign here. Each of the two
+conversions, the division and the product in `estimate` rounds once:
+
+```text
+estimate(n) = truncate(double(n) / double(b) * (1 - 2^-50))
+
+q0 = estimate(a)         r0 = a  - q0 * b
+q1 = estimate(r0)        r1 = r0 - q1 * b
+r1 >= b:  quotient q0 + q1 + 1, remainder r1 - b                   else: q0 + q1 and r1
+```
+
+Signed numbers go through their magnitudes. The quotient is negated if the signs differ, and the remainder has the dividend's.
+
+**Why it is exact,** with `u = 2^-53`. A rounding is off by at most `u` to nearest, and by less than `2u` down, up or towards 0. `1 - 2^-50` is
+`1 - 8u`.
+
+1. **No estimate is too large.** Before it is truncated, it lies between `(1 - 14u) * n/b` and `(1 - 2u) * n/b`:
+
+   | Rounding | More than | Less than | Since |
+   | --- | --- | --- | --- |
+   | To nearest | `1 - 12u` | `1 - 4u` | All four are off by `u` at most, either way |
+   | Up | `1 - 10u` | `1 - 2u` | Three make it larger by less than `2u`. The divisor's makes it smaller |
+   | Down, towards 0 | `1 - 14u` | `1 - 6u` | The other way round |
+
+   This holds for any `n`, so in both rounds. What is left is never negative, and every estimate fits in 64 bits.
+2. **After the first round** `r0 < b + 14u * a < b + 28672`. Truncating takes less than 1 off the quotient, which leaves less than `b` more, and
+   `a < 2^64`.
+3. **After the second,** for the same reason, `r1 < b + 14u * r0 < 2b`. So at most 1 is missing, and the last step adds it.
+
+Without the factor in either round, with one round or without the last step, some quotients are wrong. The tests plant each of these four mistakes,
+which numbers next to powers of two show, and divide in all four modes.
 
 ## Machine records
 
@@ -204,10 +270,20 @@ tables have 128 entries. 101 was `AGG_STORE`, which K-Match no longer selects si
 - **`vec.masked` takes its mask from `k7`:** a `MASK_IN` right before it, then a `VEC` with up to three other sources
   and a bit in `imm32`'s third byte that says so. The other lanes keep `v_src0` or become 0. The checker treats `k7` as
   it does for a scatter.
-- **A result that overwrites a source overwrites `v_src0`.** K-Match chooses the form that makes this so: `vfmadd213` or
-  `231`, `vpermt2` or `vpermi2`. K-RA then needs no table for it. If the value lives on, K-RA copies it first, as today.
-- **A memory operand of `VEC`** replaces its last source before the mask. It is a spill slot, an address with room for
-  its registers among the three, or a constant of the function. `HAS_IMM` beside `HAS_MEM` means one element, repeated.
+- **A result that overwrites a source overwrites `v_src0`.** K-Match chooses which operand that is, and so the form: `vfmadd231` over the sum or
+  `213` over a factor, `vpermi2` over the index or `vpermt2` over the first table. No form writes over the second table. The operand's number in the
+  row is the immediate, and the others keep their order (`wf_ir_vec_place`). K-RA then needs no table for it, and copies a value that lives on.
+- **Which one K-Match takes** (`wf_b2_soa_written_over`), the sum before the factors and the index before the table:
+  1. One that ends there, which costs nothing. In a loop that is one that the loop itself makes. One from in front of it, or a variable's, may
+     be needed on the next turn and comes second.
+  2. A constant that nothing else needs. It is loaded for this row anyway.
+  3. Any other, which takes a copy.
+- **A sum that goes on in a variable's register** is known only later, when K-Match joins results with their variables. There it turns the
+  operation around if it has to (`wf_b2_soa_write_over`).
+- **A permute whose only variable is its second table** can't write over it. The pass that makes the row can: with the tables exchanged and one bit
+  of each index flipped, the variable is the first one.
+- **A memory operand of `VEC`** is to replace its last source before the mask: a spill slot, an address with room for
+  its registers among the three, or a constant of the function. `HAS_IMM` beside `HAS_MEM` means one element, repeated. Nothing uses this yet.
 - **Never a symbol,** since `imm32` holds the operation. A global's address goes through an `lea`. For a constant of the
   function, `MEM_RIP` is set and `disp` is its number.
 
@@ -406,8 +482,8 @@ change.
   an instruction's last four bytes. So K-Emit doesn't fold a constant into an operation with an immediate.
 - **VEX forms of SSE instructions** are chosen once for a function, see [above](#calls-and-upper-halves). The extra
   operand is the result's own register where the SSE form reads it, and none for a load, a store or a copy.
-- **`c_wavefront_opt_enc_wide.c` goes.** Only tests use it. Its tables and its comparison with LLVM move to K-Enc
-  ([#2924](https://github.com/buster14a/buster/issues/2924)).
+- **`c_wavefront_opt_enc_wide.c` is gone (#5525).** Its tables, silicon checks and LLVM MC comparison live in K-Enc
+  (`c_wavefront_opt_enc.c`, `wf_opt_enc_test.c`, [#2924](https://github.com/buster14a/buster/issues/2924)).
 
 ## Worked cases
 
@@ -490,13 +566,16 @@ ktestb    %k2, %k1                            c5 f9 99 ca     any: jne    all: j
 
 Also with 2 lanes, with an active mask that is empty, and with one from a partial last turn.
 
-**7. A fused multiply-add whose first source lives on,** and a permute whose table is in its slot:
+**7. A fused multiply-add and a permute of two tables whose three operands all live on:**
 
 ```text
-vmovaps     %zmm16, %zmm19                    the copy that the tie needs
-vfmadd213ps 64(%rsp), %zmm17, %zmm19          62 e2 75 40 a8 5c 24 01
-vpermt2d    128(%rsp), %zmm17, %zmm19         62 e2 75 40 7e 5c 24 02
+vmovdqa64   %zmm18, %zmm19                    a copy of the sum, which is written over
+vfmadd231ps %zmm17, %zmm16, %zmm19            62 a2 7d 40 b8 d9
+vmovdqa64   %zmm17, %zmm19                    and of the index
+vpermi2d    %zmm18, %zmm16, %zmm19            62 a2 7d 40 76 da
 ```
+
+A loop's `s += x[i] * y[i]` is one `vfmadd231ps` on each turn, without a copy.
 
 **8. Upper halves.** Four callees: one takes a wide value, one returns one, one does both, one does neither. Each is
 called from a function that is dirty only through a borrowed register. `vzeroupper` comes before the second and the
@@ -552,8 +631,7 @@ Places on `main` that what is left of stage 1 has to change, by file (`c_wavefro
 | `codegen.c` | `wf_opt_codegen_append` aligns a function's constants to 16 bytes, so a wide one that is loaded whole can cross a line |
 | `b2.h` | `wf_b2_type_is_wide` means `__int128` and `long double` |
 
-Removing `enc_wide.c` also touches `wf_opt_enc_test.c`, `wf_opt_enc_wide_test.c`, `wf_gates.c`, `CMakeLists.txt` and
-`tools/codegen/build_step.c`.
+`enc_wide.c` and `wf_opt_enc_wide_test.c` were removed in #5525 once Bake-Off B4 selected K-Enc (`c_wavefront_opt_enc.c`).
 
 ## Stages
 
@@ -577,8 +655,8 @@ Every stage keeps 1a's gate for code without wide values. Stage 1a has no other 
 | #6262 | Stage 1a without masks, and from 1b the moves, the calls and `vzeroupper`. It computes nothing with wide values, so that a mistake in the allocator or the frame, which silently loses half of a value, is looked for alone |
 | #6324 | The table, one vector operation for each scalar one that works lane by lane without a mask, and wide constants |
 | #6351 | Masks as values, comparisons and blends. They come before memory under a mask because the two fail in different ways: a mistake in the allocator loses a mask, and one in a masked store writes where nothing may be written |
-| The next | Loads, stores, compress, expand, gathers and scatters under a mask |
-| Then | Fused multiply-add, shifts by a count for each lane, permutes, conversions, integer division |
+| #6406 | Loads, stores, compress, expand, gathers and scatters under a mask |
+| The next | Shifts by a count for each lane, conversions, minima and maxima, fused multiply-adds, square roots, roundings, permutes, two halves joined. Integer division, written with these |
 | Last | VEX forms, if a loop of stage 2 shows that it needs them. SPMD code is for AVX-512, where wide values go to `zmm16` to `zmm31` first |
 
 Where it went another way than this text first said:
@@ -598,6 +676,10 @@ Where it went another way than this text first said:
 - **A scatter was to be one row** with the operand list that calls have. It is [two rows](#gathers-and-scatters), and its two records
   in B2 are as planned.
 - **Memory operations were to have a machine record of their own,** `VEC_MEM`. They are `VEC` with an address.
+- **Integer division was to be a row of its own,** guarded against a divisor of 0. It is [written with others](#integer-division), which need no
+  guard.
+- **No operation takes an operand from memory yet,** but for those that load or store. A constant, a load and a spill slot are instructions of
+  their own, until a loop of stage 2 shows what that costs.
 - **What a mask must not have** is an undefined lane bit, for compress and expand as well, or all of their result is undefined.
 - **The mark for floating-point operations** (`F_FP_FENV`) comes with the first pass that widens one.
 - **K-Emit decides about `vzeroupper` alone,** without a report from B2 and without a bit in the records.

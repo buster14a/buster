@@ -1149,6 +1149,16 @@ on 2026-11-10). It works like this:
 
   A documentation-only candidate runs all of it too. SQLite's full Tcl suite
   and the frozen SQLite object guard went with the C compile path (#5156).
+- **What was measured is what merges.** A pull request that changes the
+  restructuring's map, `restructure.map` in `tools/ci/`, has its evidence for one
+  commit of main and one tree
+  ([the design](structure.md)). Its last commit names both, in the lines
+  `Measured-Base:` and `Measured-Tree:`. The job `changes` refuses a candidate
+  that starts from another commit or has another tree, also if only the base
+  differs (`changes --measured`, #6269). Any other candidate needs no such line.
+  That ties the evidence to the candidate. It doesn't prove the evidence: whether
+  the measurements were made, and what they say, is in the record that the pull
+  request names, and its review checks that.
 - **Selector.** `changes --event merge_group` sets `code`, every plain
   benchmark and the performance readers' gate, whatever the candidate changes.
   The 9700X job's other gates stay off. The `changes` job runs its self-tests
@@ -2258,7 +2268,7 @@ items, `n1`, `w1` and `w2`, 3 candidates each. Where the test job runs the sanit
 and the full scope), `drawn.yml`'s `configurations` input switches the `wavefront` row to `wavefront memory thread`
 (#5467): `w1` and `w2` (the fourteen gates, now with LeakSanitizer enabled in `san`), `m1` (`wf_gates --only msan,equiv`:
 MemorySanitizer with origins over `--test`, every corpus and the preamble pool's fixtures; and the plain drivers'
-[machine code against clang's](commands/wavefront-checks.md#the-machine-code-against-clangs-wf_equiv-6249), here because `m1`
+[machine code against clang's](commands/wavefront-equiv.md), here because `m1`
 ended first of its row, at 150 s, about 120 s before the last one, on 24 December 2026) and `t1` (`wf_gates --only tsan,csmith,number,gen`:
 ThreadSanitizer on `--wf-pipe` across SQLite at four tile sizes, Lua's units and `raddbg_main.c`, checking every object
 against `buster-wf-cc`; and [Csmith's programs for fixed

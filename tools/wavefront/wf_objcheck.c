@@ -533,8 +533,9 @@ static void oc_relocations(Oc* c)
     }
 }
 
-// An object that is only declared has no symbol: a linker would take a member out of a static library for it (#6318).
-static void oc_open_objects(Oc* c)
+// What another object would have to define has a symbol only if a relocation names it, since a linker takes a member out of a static library
+// for each: no object that is only declared (#6318), and no function whose address nothing needs (#6423).
+static void oc_open_symbols(Oc* c)
 {
     const WfObj* const o = &c->o;
     const OcRel* const rels = (const OcRel*)c->rels.data;
@@ -547,10 +548,9 @@ static void oc_open_objects(Oc* c)
     for (uint32_t i = 1u; i < o->sym_count && oc_ok(c); i += 1u)
     {
         const Elf64_Sym* const s = &o->syms[i];
-        const uint32_t type = ELF64_ST_TYPE(s->st_info);
-        if (s->st_shndx == SHN_UNDEF && (type == STT_OBJECT || type == STT_TLS) && !named[i])
+        if (s->st_shndx == SHN_UNDEF && !named[i])
         {
-            oc_fail(c, OC_RULE_SYMBOL, o->sym_names + s->st_name, o->sections[c->symtab].sh_offset + (uint64_t)i * sizeof(*s), "no relocation names the undefined object %u", i);
+            oc_fail(c, OC_RULE_SYMBOL, o->sym_names + s->st_name, o->sections[c->symtab].sh_offset + (uint64_t)i * sizeof(*s), "no relocation names the undefined symbol %u", i);
         }
     }
     free(named);
@@ -652,6 +652,14 @@ static bool oc_is_filler(const WfObjInsn* in)
     return in->padding || wf_obj_is(in, "int3", "") || wf_obj_is(in, "addb", "%al, (%rax)") || (strstr(in->mnemonic, "nop") != NULL);
 }
 
+// Whether IN takes an address from the place it is at, with a REX.B, which does nothing there. buster-wf-cc marks some of these while it compiles
+// a unit, and takes the marks out at its end (#6423).
+static bool oc_is_marked(const Oc* c, const WfObjInsn* in)
+{
+    const uint8_t rex = c->image[c->o.sections[c->o.text_section].sh_offset + in->addr];
+    return (rex & 0xF1u) == 0x41u && strncmp(in->mnemonic, "lea", 3u) == 0 && strstr(in->operands, "(%rip)") != NULL;
+}
+
 // Every byte of .text is in an instruction, functions start and end with one, and nothing but filler is outside them.
 static void oc_layout(Oc* c)
 {
@@ -679,6 +687,10 @@ static void oc_layout(Oc* c)
         else if (f != NULL && (f->start > in->addr || f->end < in->addr + in->size))
         {
             oc_fail(c, OC_RULE_FUNCTION, f->name, at, "it starts or ends inside an instruction");
+        }
+        else if (f != NULL && oc_is_marked(c, in))
+        {
+            oc_fail(c, OC_RULE_DECODE, f->name, at, "a REX.B that does nothing: %s %s", in->mnemonic, in->operands);
         }
         at = in->addr + in->size;
     }
@@ -866,7 +878,7 @@ static void oc_begin(Oc* c, uint8_t* file, uint64_t bytes)
         if (oc_ok(c))
         {
             oc_relocations(c);
-            oc_open_objects(c);
+            oc_open_symbols(c);
         }
         if (oc_ok(c))
         {

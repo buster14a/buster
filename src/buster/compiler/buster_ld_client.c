@@ -4,35 +4,13 @@
 // Ultra-thin AF_UNIX client for buster-ld daemon, falling back to execve of sibling buster-ld when no daemon is live.
 
 #include <buster/base.h>
+#include <buster/compiler/buster_ld_wire.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
-#define BUSTER_LD_MAGIC 0x37444C42u // "BLD7"
-#define BUSTER_LD_MAX_PAYLOAD (32u << 20)
 #define BUSTER_LD_STACK_WIRE 65536u
 #define BUSTER_LD_MAX_CWD 4096u
-
-typedef struct BldWireRequest BldWireRequest;
-struct BldWireRequest
-{
-    uint32_t magic;
-    uint32_t kind;
-    uint32_t argc;
-    uint32_t payload_bytes;
-    uint32_t mask;
-    uint32_t reserved;
-    uint64_t device;
-    uint64_t inode;
-};
-
-typedef struct BldWireResponse BldWireResponse;
-struct BldWireResponse
-{
-    uint32_t magic;
-    int32_t exit_code;
-    uint32_t stderr_bytes;
-};
 
 static bool bld_streq(const char* a, const char* b)
 {
@@ -484,7 +462,7 @@ int buster_ldc_entry(int argc, char** argv, char** envp)
 {
     int result = 1;
     const char* socket_path = bld_find_env(envp, "BUSTER_LD_SOCKET=");
-    uint32_t kind = 0;
+    uint32_t kind = DAEMON_REQ_LINK;
     bool is_daemon = false;
     bool mode_valid = true;
 
@@ -496,11 +474,11 @@ int buster_ldc_entry(int argc, char** argv, char** envp)
         }
         else if (bld_streq(argv[i], "--stop"))
         {
-            kind = 1;
+            kind = DAEMON_REQ_STOP;
         }
         else if (bld_streq(argv[i], "--ping"))
         {
-            kind = 2;
+            kind = DAEMON_REQ_PING;
         }
         else if (bld_streq(argv[i], "--socket"))
         {
@@ -532,7 +510,7 @@ int buster_ldc_entry(int argc, char** argv, char** envp)
         const int fd = bld_connect_unix(socket_path);
         if (fd < 0)
         {
-            if (kind != 0)
+            if (kind != DAEMON_REQ_LINK)
             {
                 static const char msg[] = "buster-ldc: cannot connect to daemon socket\n";
                 bld_write_all(2, msg, sizeof(msg) - 1, false);
@@ -547,10 +525,13 @@ int buster_ldc_entry(int argc, char** argv, char** envp)
             char cwd_buf[BUSTER_LD_MAX_CWD];
             const char* const run_path = bld_find_env(envp, "LD_RUN_PATH=");
             const char* const library_path = bld_find_env(envp, "LD_LIBRARY_PATH=");
-            // What decides the link beside its arguments, in the order of DaemonClientString (buster_ld_daemon.c).
-            const char* const strings[3] = { bld_getcwd(cwd_buf, sizeof(cwd_buf)), run_path != 0 ? run_path : "", library_path != 0 ? library_path : "" };
+            const char* const strings[DAEMON_CLIENT_STRINGS] = {
+                [DAEMON_CLIENT_DIRECTORY] = bld_getcwd(cwd_buf, sizeof(cwd_buf)),
+                [DAEMON_CLIENT_RUN_PATH] = run_path != 0 ? run_path : "",
+                [DAEMON_CLIENT_LIBRARY_PATH] = library_path != 0 ? library_path : "",
+            };
             uint64_t strings_bytes = 0;
-            for (uint32_t s = 0; s < 3; s += 1)
+            for (uint32_t s = 0; s < DAEMON_CLIENT_STRINGS; s += 1)
             {
                 strings_bytes += 4ull + bld_strlen(strings[s]) + 1ull;
             }
@@ -558,8 +539,8 @@ int buster_ldc_entry(int argc, char** argv, char** envp)
             uint32_t fwd_argc = 0;
             // A client whose working directory has no path, as a deleted one, links by itself.
             struct stat directory = { 0 };
-            const bool placed = strings[0][0] != 0 && bld_stat(".", &directory);
-            bool ok = payload <= BUSTER_LD_MAX_PAYLOAD && (placed || kind != 0);
+            const bool placed = strings[DAEMON_CLIENT_DIRECTORY][0] != 0 && bld_stat(".", &directory);
+            bool ok = payload <= BUSTER_LD_MAX_PAYLOAD && (placed || kind != DAEMON_REQ_LINK);
             const int start_i = argc > 1 && bld_streq(argv[1], "link-foreign") ? 2 : 1;
             for (int i = start_i; ok && i < argc; i += 1)
             {
@@ -577,18 +558,18 @@ int buster_ldc_entry(int argc, char** argv, char** envp)
                     ok = payload <= BUSTER_LD_MAX_PAYLOAD;
                 }
             }
-            if (kind != 0)
+            if (kind != DAEMON_REQ_LINK)
             {
                 fwd_argc = 0;
                 payload = strings_bytes;
             }
-            const size_t total = sizeof(BldWireRequest) + (size_t)payload;
+            const size_t total = sizeof(DaemonWireRequest) + (size_t)payload;
             uint8_t stack_buf[BUSTER_LD_STACK_WIRE];
             uint8_t* wire = ok ? bld_alloc_wire(total, stack_buf) : 0;
             bool fallback = false;
             if (wire != 0)
             {
-                const BldWireRequest req = {
+                const DaemonWireRequest req = {
                     .magic = BUSTER_LD_MAGIC,
                     .kind = kind,
                     .argc = fwd_argc,
@@ -599,11 +580,11 @@ int buster_ldc_entry(int argc, char** argv, char** envp)
                 };
                 bld_copy(wire, &req, sizeof(req));
                 size_t cursor = sizeof(req);
-                for (uint32_t s = 0; s < 3; s += 1)
+                for (uint32_t s = 0; s < DAEMON_CLIENT_STRINGS; s += 1)
                 {
                     cursor = bld_put(wire, cursor, strings[s]);
                 }
-                if (kind == 0)
+                if (kind == DAEMON_REQ_LINK)
                 {
                     for (int i = start_i; i < argc; i += 1)
                     {
@@ -622,7 +603,7 @@ int buster_ldc_entry(int argc, char** argv, char** envp)
                 }
                 bool wire_ok = bld_write_all(fd, wire, total, true);
                 bld_free_wire(wire, total, stack_buf);
-                BldWireResponse resp = { 0 };
+                DaemonWireResponse resp = { 0 };
                 wire_ok = wire_ok && bld_read_all(fd, &resp, sizeof(resp)) && resp.magic == BUSTER_LD_MAGIC && resp.stderr_bytes <= BUSTER_LD_MAX_PAYLOAD;
                 if (wire_ok && resp.stderr_bytes != 0)
                 {
@@ -647,12 +628,12 @@ int buster_ldc_entry(int argc, char** argv, char** envp)
                 }
                 else
                 {
-                    fallback = kind == 0;
+                    fallback = kind == DAEMON_REQ_LINK;
                 }
             }
             else
             {
-                fallback = kind == 0;
+                fallback = kind == DAEMON_REQ_LINK;
             }
 #if defined(BUSTER_LD_CLIENT_LIBC) && BUSTER_LD_CLIENT_LIBC
             close(fd);

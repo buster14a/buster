@@ -30,7 +30,7 @@ static bool b2x_vec_there(uint32_t what, const B2xWide* t)
 {
     const uint32_t bytes = b2x_vec_bytes(t);
     const uint64_t isa = strstr(t->isa, "v3") != NULL ? BUSTER_WF_ISA_MASK_V3 : BUSTER_WF_ISA_MASK_V4;
-    return what <= WF_VEC_HALF && (bytes > 16u || wf_ir_vec_sse[what] == 0u) && (what != WF_VEC_HALF || bytes < 64u) && wf_vi_has_vec(what, bytes, isa);
+    return what <= WF_VEC_HALF && (bytes > 16u || wf_ir_vec_sse[what] == 0u) && (what != WF_VEC_HALF || bytes < 64u) && wf_vi_has_vec(what, what == WF_VEC_HALF ? 2u * bytes : bytes, isa);
 }
 
 // The type of a floating point operation's lanes, or NULL.

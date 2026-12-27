@@ -9,7 +9,7 @@ name the ordered part, prove it is one and keep it small.
 Status, on December 21, 2026:
 
 - **Nothing here is implemented.** The engine types expressions with its 24-bit type word (`BUSTER_WF_TY_*`,
-  `BUSTER_WF_TYEX_*`) and scalar code such as `wf_expr_usual_arith`.
+  `BUSTER_WF_TYPE_*`) and scalar code such as `wf_type_arithmetic`.
 - **Checked:** integer promotion, the usual arithmetic conversions, the rule for integer conversions that need no
   code, and the three gadgets of [the ordered residue](#the-ordered-residue). The programs and their output, and 18
   design oracles for scopes and pointer pairs, are in

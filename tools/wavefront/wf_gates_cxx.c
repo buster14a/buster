@@ -34,7 +34,7 @@ static bool wf_gate_cxx(const WfGateCfg* cfg)
     };
     char log[PATH_MAX + 32];
     snprintf(log, sizeof(log), "%s/cxx.log", cfg->tmp_dir);
-    bool ok = wf_build_wait(cfg, 21u) && wf_build_wait(cfg, 22u);
+    bool ok = wf_build_wait(cfg, 19u) && wf_build_wait(cfg, 20u);
     for (uint32_t i = 0u; i < sizeof(runs) / sizeof(runs[0]) && ok; i += 1u)
     {
         const WfCxxRun* const run = &runs[i];

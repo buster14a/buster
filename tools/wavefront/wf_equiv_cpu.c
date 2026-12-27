@@ -12,6 +12,7 @@
 #pragma once
 
 #include <cpuid.h>
+#include <immintrin.h>
 #include <setjmp.h>
 #include <signal.h>
 #include <sys/mman.h>
@@ -21,6 +22,7 @@
 #define BUSTER_EQ_CPU_WINDOW 512u // around their middle, which is compared
 #define BUSTER_EQ_CPU_FORMS 65536u // a power of two
 #define BUSTER_EQ_CPU_RUNS 48u     // of each form
+#define BUSTER_EQ_CPU_WIDE_RUNS 12u // of a vector instruction's, whose many lanes are as many tests
 
 // What eq_cpu_run loads and stores. It is in no register's way.
 typedef struct EqCpu EqCpu;
@@ -76,6 +78,37 @@ __asm__(".local eq_cpu\n"
 
 _Static_assert(offsetof(EqCpu, x) == 128u && offsetof(EqCpu, flags) == 384u && offsetof(EqCpu, code) == 392u && offsetof(EqCpu, stack) == 408u, "as eq_cpu_run has them");
 
+// The wide registers, whose lower parts eq_cpu has as well.
+typedef struct EqCpuWide EqCpuWide;
+struct EqCpuWide
+{
+    uint64_t z[32][8];
+    uint64_t k[8];
+};
+
+static EqCpuWide eq_cpu_wide __asm__("eq_cpu_wide") __attribute__((used, aligned(64)));
+
+// Runs eq_cpu_run with these registers, too.
+__attribute__((naked, noinline, target("avx512f,avx512bw")))
+static void eq_cpu_run_wide(void)
+{
+    __asm__(".irp n,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31\n"
+            "    vmovdqu64 eq_cpu_wide+64*\\n(%rip), %zmm\\n\n"
+            ".endr\n"
+            ".irp n,0,1,2,3,4,5,6,7\n"
+            "    kmovq eq_cpu_wide+2048+8*\\n(%rip), %k\\n\n"
+            ".endr\n"
+            "    callq eq_cpu_run\n"
+            ".irp n,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31\n"
+            "    vmovdqu64 %zmm\\n, eq_cpu_wide+64*\\n(%rip)\n"
+            ".endr\n"
+            ".irp n,0,1,2,3,4,5,6,7\n"
+            "    kmovq %k\\n, eq_cpu_wide+2048+8*\\n(%rip)\n"
+            ".endr\n"
+            "    vzeroupper\n"
+            "    retq\n");
+}
+
 typedef struct EqCpuTest EqCpuTest;
 struct EqCpuTest
 {
@@ -87,6 +120,9 @@ struct EqCpuTest
     uint32_t tested;
     uint32_t skipped; // eq_step says that it doesn't know the instruction with these operands
     uint32_t failed;
+    uint32_t every;    // of eq_write_wide_forms' forms: one in so many is tested. 0 for other code
+    uint32_t written;  // and how many there are
+    uint32_t gaps[EQ_GAPS]; // of which so many can't be tested
 };
 
 static sigjmp_buf eq_cpu_trap;
@@ -135,6 +171,16 @@ static uint64_t eq_cpu_form(const EqInsn* in)
         h = o->kind == 'i' && in->op != EQ_X_MOV && o->value == (int8_t)o->value ? eq_mix(h, (uint64_t)o->value) : h;
     }
     h = eq_mix(h, (uint64_t)in->rep);
+    EqWide w;
+    if (in->op == EQ_X_WIDE && eq_read_wide(&w, in))
+    {
+        h = eq_mix(h, (uint64_t)(w.mask != 0u) | (uint64_t)w.zeroes << 1 | (uint64_t)w.times << 8 | (uint64_t)w.place_bytes << 16 | (uint64_t)w.place_scale << 24);
+        for (uint32_t i = 0u; i < w.count; i += 1u)
+        {
+            const EqOperand* const o = &w.v[i];
+            h = eq_mix(h, (uint64_t)(uint8_t)o->kind | (uint64_t)o->width << 8 | (uint64_t)(o->kind == 'i' ? o->value & 0xFF : 0) << 16);
+        }
+    }
     return ok ? h | 1u : 0u;
 }
 
@@ -191,6 +237,10 @@ static bool eq_cpu_once(EqCpuTest* t, const EqInsn* in, const uint8_t* bytes, ui
     {
         eq_open_world(&world);
     }
+    EqWide w = { 0 };
+    static EqCpuWide old_wide;
+    const bool wide = in->op == EQ_X_WIDE && eq_read_wide(&w, in);
+    const bool whole = wide && w.name.kind == EQ_V_MOVE && w.name.from != 0u; // of a vector's size
     for (uint32_t i = 0u; i < 16u; i += 1u)
     {
         before.r[i] = eq_cpu_random(&random);
@@ -201,6 +251,21 @@ static bool eq_cpu_once(EqCpuTest* t, const EqInsn* in, const uint8_t* bytes, ui
     {
         const uint64_t v = eq_cpu_random(&random);
         memcpy(old + i, &v, 8u);
+    }
+    for (uint32_t i = 0u; i < 32u && wide; i += 1u)
+    {
+        for (uint32_t k = 0u; k < 8u; k += 1u)
+        {
+            uint64_t v = i < 16u && k < 2u ? before.x[i][k] : eq_cpu_random(&random);
+            // Places for a gather: a few lanes on from the operand's address.
+            v = w.place_bytes == 0u || i != w.places ? v : w.name.from == 8u ? v >> 20 & 7u : v >> 20 & UINT64_C(0x700000007);
+            old_wide.z[i][k] = v;
+            if (i < 16u && k < 2u)
+            {
+                before.x[i][k] = v;
+            }
+        }
+        old_wide.k[i & 7u] = eq_cpu_random(&random);
     }
     before.flags = 0x202u;
     for (uint32_t i = 0u; i < 5u; i += 1u)
@@ -215,7 +280,7 @@ static bool eq_cpu_once(EqCpuTest* t, const EqInsn* in, const uint8_t* bytes, ui
         before.r[EQ_RAX] = in->width == 8u ? (before.r[EQ_RAX] & ~UINT64_C(0xFF00)) | (top & 0xFF00u) : before.r[EQ_RAX];
     }
     // Addresses lead into the window.
-    const uint64_t to = middle + ((random >> 9 & 63u) & (in->aligned ? 48u : 63u)) - 32u;
+    const uint64_t to = whole ? middle : middle + ((random >> 9 & 63u) & (in->aligned ? 48u : 63u)) - 32u;
     for (uint32_t i = 0u; i < in->count; i += 1u)
     {
         const EqOperand* const o = &in->v[i];
@@ -250,13 +315,18 @@ static bool eq_cpu_once(EqCpuTest* t, const EqInsn* in, const uint8_t* bytes, ui
     memcpy(t->code + in->size + 6u, &back, sizeof(back));
     memcpy(&eq_cpu, &before, offsetof(EqCpu, code));
     eq_cpu.code = (uint64_t)(uintptr_t)t->code;
+    eq_cpu_wide = old_wide;
     const int trapped = sigsetjmp(eq_cpu_trap, 1);
-    if (trapped == 0)
+    if (trapped == 0 && wide)
+    {
+        eq_cpu_run_wide();
+    }
+    else if (trapped == 0)
     {
         eq_cpu_run();
     }
     // eq_step.
-    eq_reset(q, UINT32_C(1) << 20, UINT64_C(4000000));
+    eq_reset(q, UINT32_C(1) << (run->pair ? 16u : 20u), UINT64_C(4000000)); // a kernel's order makes flags of sums large, which are left out then
     eq_clear_world(&world, random, 0u);
     eq_clear_state(s);
     run->thing_count = 0u;
@@ -273,6 +343,18 @@ static bool eq_cpu_once(EqCpuTest* t, const EqInsn* in, const uint8_t* bytes, ui
             eq_give(&world, s->x[i][0], UINT64_MAX, before.x[i][0]);
             eq_give(&world, s->x[i][1], UINT64_MAX, before.x[i][1]);
         }
+    }
+    for (uint32_t i = 0u; i < 32u && wide; i += 1u)
+    {
+        for (uint32_t k = i < 16u ? 2u : 0u; k < 8u; k += 1u)
+        {
+            const EqTerm word = eq_word(q, 64u, EQ_W_TEST, 128u + 8u * i + k, 0u, 0u);
+            s->x[i][k] = unknown ? word : eq_const(q, old_wide.z[i][k], 64u);
+            eq_give(&world, word, UINT64_MAX, old_wide.z[i][k]);
+        }
+        const EqTerm mask = eq_word(q, 64u, EQ_W_TEST, 512u + (i & 7u), 0u, 0u);
+        s->k[i & 7u] = unknown ? mask : eq_const(q, old_wide.k[i & 7u], 64u);
+        eq_give(&world, mask, UINT64_MAX, old_wide.k[i & 7u]);
     }
     EqBit flags[5];
     for (uint32_t i = 0u; i < 5u; i += 1u)
@@ -301,22 +383,31 @@ static bool eq_cpu_once(EqCpuTest* t, const EqInsn* in, const uint8_t* bytes, ui
     {
         EqBit after[5];
         EqTerm memory[BUSTER_EQ_CPU_WINDOW / 8u];
+        for (uint32_t i = 0u; i < BUSTER_EQ_CPU_WINDOW / 8u; i += 1u)
+        {
+            memory[i] = eq_load(q, s->memory, eq_const(q, start + 8u * i, 64u), 8u);
+        }
         for (uint32_t i = 0u; i < 5u; i += 1u)
         {
             const char* const none = s->undecided;
             after[i] = eq_flag(run, s, 1u << i);
-            after[i] = s->undecided != none ? UINT32_MAX : after[i]; // not defined
+            // Not defined, or too big. The latter only with a kernel's order, where the parts of a sum may lie far apart.
+            after[i] = s->undecided != none || q->stop != EQ_GO_ON ? UINT32_MAX : after[i];
             s->undecided = none;
-        }
-        for (uint32_t i = 0u; i < BUSTER_EQ_CPU_WINDOW / 8u; i += 1u)
-        {
-            memory[i] = eq_load(q, s->memory, eq_const(q, start + 8u * i, 64u), 8u);
         }
         eq_value_terms(q, &world);
         for (uint32_t i = 0u; i < 16u; i += 1u)
         {
             same = same && eq_cpu_same(in, false, eq_cpu_value(&world, s->r[i]), eq_cpu.r[i]);
             same = same && eq_cpu_same(in, true, eq_cpu_value(&world, s->x[i][0]), eq_cpu.x[i][0]) && eq_cpu_same(in, true, eq_cpu_value(&world, s->x[i][1]), eq_cpu.x[i][1]);
+        }
+        for (uint32_t i = 0u; i < 32u && wide; i += 1u)
+        {
+            for (uint32_t k = 0u; k < 8u; k += 1u)
+            {
+                same = same && eq_cpu_value(&world, s->x[i][k]) == eq_cpu_wide.z[i][k];
+            }
+            same = same && eq_cpu_value(&world, s->k[i & 7u]) == eq_cpu_wide.k[i & 7u];
         }
         for (uint32_t i = 0u; i < 5u; i += 1u)
         {
@@ -335,6 +426,17 @@ static bool eq_cpu_once(EqCpuTest* t, const EqInsn* in, const uint8_t* bytes, ui
                 eq_cpu_print("register", i, before.r[i], eq_cpu_value(&world, s->r[i]), eq_cpu.r[i]);
                 eq_cpu_print("lower half of vector register", i, before.x[i][0], eq_cpu_value(&world, s->x[i][0]), eq_cpu.x[i][0]);
                 eq_cpu_print("upper half of vector register", i, before.x[i][1], eq_cpu_value(&world, s->x[i][1]), eq_cpu.x[i][1]);
+            }
+            for (uint32_t i = 0u; i < 32u && wide; i += 1u)
+            {
+                for (uint32_t k = 0u; k < 8u; k += 1u)
+                {
+                    eq_cpu_print("8 bytes of a wide register, 8 times its number and", 8u * i + k, old_wide.z[i][k], eq_cpu_value(&world, s->x[i][k]), eq_cpu_wide.z[i][k]);
+                }
+                if (i < 8u)
+                {
+                    eq_cpu_print("mask", i, old_wide.k[i], eq_cpu_value(&world, s->k[i]), eq_cpu_wide.k[i]);
+                }
             }
             for (uint32_t i = 0u; i < 5u; i += 1u)
             {
@@ -382,6 +484,53 @@ static bool eq_is_in_table(const EqObject* ob, uint64_t addr)
     return found;
 }
 
+static void eq_cpu_print_insn(const EqObject* ob, const EqInsn* in)
+{
+    const WfObjInsn* const from = &((const WfObjInsn*)ob->o.insns.data)[wf_obj_insn_at(&ob->o, in->addr)];
+    printf("wf_equiv: %s %s", from->mnemonic, from->operands);
+}
+
+// The slot of FORMS that has FORM, or the free one where it belongs.
+static uint32_t eq_cpu_form_slot(const uint64_t* forms, uint64_t form)
+{
+    uint32_t at = (uint32_t)(form >> 20) & (BUSTER_EQ_CPU_FORMS - 1u);
+    while (forms[at] != 0u && forms[at] != form)
+    {
+        at = (at + 1u) & (BUSTER_EQ_CPU_FORMS - 1u);
+    }
+    return at;
+}
+
+// Counts the forms of OB, which are eq_write_wide_forms', and those of them that eq_step_wide leaves out.
+static void eq_cpu_count_gaps(EqCpuTest* t, const EqObject* ob)
+{
+    uint64_t* const forms = (uint64_t*)calloc(BUSTER_EQ_CPU_FORMS, sizeof(uint64_t));
+    for (uint32_t i = 0u; i < ob->insn_count && forms != NULL && t->written < BUSTER_EQ_CPU_FORMS / 2u; i += 1u)
+    {
+        EqWide w;
+        const EqInsn* const in = &ob->insns[i];
+        const uint64_t form = eq_cpu_form(in);
+        const uint32_t at = eq_cpu_form_slot(forms, form);
+        const bool fresh = form != 0u && forms[at] == 0u;
+        const uint32_t gap = fresh && in->op == EQ_X_WIDE && eq_read_wide(&w, in) ? eq_wide_gap(&w) : EQ_GAPS;
+        forms[at] = fresh ? form : forms[at];
+        t->written += fresh ? 1u : 0u;
+        if (gap < EQ_GAPS)
+        {
+            t->gaps[gap] += 1u;
+        }
+    }
+    free(forms);
+    for (uint32_t i = 0u; i < EQ_GAPS; i += 1u)
+    {
+        if (t->gaps[i] != eq_wide_gaps[i].forms)
+        {
+            printf("wf_equiv: %u %s aren't tested, and eq_wide_gaps has %u\n", t->gaps[i], eq_wide_gaps[i].what, eq_wide_gaps[i].forms);
+            t->failed += 1u;
+        }
+    }
+}
+
 // Tests each instruction of OB whose form is new.
 static void eq_cpu_test_object(EqCpuTest* t, const EqObject* ob)
 {
@@ -391,12 +540,9 @@ static void eq_cpu_test_object(EqCpuTest* t, const EqObject* ob)
     {
         const EqInsn* const in = &ob->insns[i];
         const uint64_t form = eq_cpu_form(in);
-        uint32_t at = (uint32_t)(form >> 20) & (BUSTER_EQ_CPU_FORMS - 1u);
-        while (form != 0u && t->forms[at] != 0u && t->forms[at] != form)
-        {
-            at = (at + 1u) & (BUSTER_EQ_CPU_FORMS - 1u);
-        }
-        const bool fresh = form != 0u && t->forms[at] == 0u && t->form_count < BUSTER_EQ_CPU_FORMS / 2u && !eq_is_in_table(ob, in->addr);
+        const uint32_t at = eq_cpu_form_slot(t->forms, form);
+        const bool wanted = t->every == 0u || i % t->every == 0u;
+        const bool fresh = wanted && form != 0u && t->forms[at] == 0u && t->form_count < BUSTER_EQ_CPU_FORMS / 2u && !eq_is_in_table(ob, in->addr);
         const uint8_t* const bytes = fresh ? eq_section_data(ob, ob->o.text_section, in->addr, in->size) : NULL;
         if (bytes != NULL)
         {
@@ -404,24 +550,32 @@ static void eq_cpu_test_object(EqCpuTest* t, const EqObject* ob)
             bool same = true;
             t->forms[at] = form;
             t->form_count += 1u;
-            for (uint32_t k = 0u; k < BUSTER_EQ_CPU_RUNS && same; k += 1u)
+            for (uint32_t k = 0u; k < (in->op == EQ_X_WIDE ? BUSTER_EQ_CPU_WIDE_RUNS : BUSTER_EQ_CPU_RUNS) && same; k += 1u)
             {
                 bool skipped = false;
+                t->run->pair = (k & 2u) != 0u; // what kernels need is written in other ways
+                t->run->q.lanes = t->run->pair;
                 same = eq_cpu_once(t, in, bytes, eq_mix(form, k), (k & 1u) != 0u, &skipped);
                 runs += skipped ? 0u : 1u;
                 if (!same)
                 {
-                    const WfObjInsn* const from = (const WfObjInsn*)ob->o.insns.data;
-                    const uint32_t line = wf_obj_insn_at(&ob->o, in->addr);
-                    printf("wf_equiv: %s %s, run %u with %s\n", from[line].mnemonic, from[line].operands, k, (k & 1u) != 0u ? "unknowns" : "constants");
+                    eq_cpu_print_insn(ob, in);
+                    printf(", run %u with %s\n", k, (k & 1u) != 0u ? "unknowns" : "constants");
                 }
             }
+            t->run->pair = false;
+            t->run->q.lanes = false;
             t->tested += runs != 0u ? 1u : 0u;
             t->skipped += runs == 0u ? 1u : 0u;
             t->failed += same ? 0u : 1u;
-            if (runs == 0u && t->run->explain)
+            EqWide w;
+            const bool listed = in->op == EQ_X_WIDE && eq_read_wide(&w, in) && eq_wide_gap(&w) < EQ_GAPS;
+            const bool unlisted = runs == 0u && t->every != 0u && !listed;
+            t->failed += unlisted ? 1u : 0u;
+            if (unlisted || (runs == 0u && t->run->explain))
             {
-                printf("wf_equiv: %s isn't tested\n", in->name);
+                eq_cpu_print_insn(ob, in);
+                printf(" isn't tested%s\n", unlisted ? ", and eq_wide_gaps doesn't say why" : "");
             }
         }
     }

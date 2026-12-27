@@ -42,7 +42,12 @@ TYPES(OBJECTS)
 struct Fields gb, tb;
 int one = 1;
 static signed char all_bytes[601];
+static long all_longs[601];
+static struct Three all_threes[601];
 signed char* bytes = all_bytes + 300;
+long* longs = all_longs + 300;
+struct Three* threes = all_threes + 300;
+struct Members gm;
 
 // The k-th value of an integer of so many bits:
 //   0  a small one                      5  the largest signed one
@@ -108,6 +113,7 @@ static long double floating_value(const char* name, int values, int k)
     t_##d = (d##_t)floating_value(#d, unit.values, (k + 1) % SETS);
 #define COPIES(d)         \
     h_##d = 3;            \
+    gm.m_##d = g_##d;     \
     p_target_##d = g_##d; \
     q_target_##d = 0;     \
     ga_##d = g_##d;       \
@@ -166,6 +172,19 @@ void O(const void* p, unsigned long n)
     {
         printf(" ");
     }
+}
+
+// A third in the type of a result. It isn't a number if the result wasn't finite, and then says nothing about the type. So each of a
+// function's operations has to have a finite result for one of the operands' values, or the program ends with 3.
+static unsigned thirds;
+static unsigned finite;
+
+void third(long double v)
+{
+    const int is_finite = v == v;
+    O(is_finite ? (const void*)&v : "no number", is_finite ? 10 : 9);
+    finite |= (unsigned)is_finite << thirds;
+    thirds += 1;
 }
 
 // The value as it arrives, and widened: the caller has to extend a narrow argument, and the callee a narrow result.
@@ -337,6 +356,7 @@ static int defined(const char* destination)
         case REMAINDERS: result = operand != 0; break;
         case SHIFTS: result = operand >= 0 && operand < 30; break;
         case OPERATES: result = operand_is_floating || float_holds_it; break;
+        case QUOTIENTS: result = operand != 0 && (operand_is_floating || float_holds_it); break;
         case CALLS_BUILTIN:
         {
             const char* parameter = "";
@@ -357,7 +377,8 @@ static int defined(const char* destination)
         case USES_INTEGER:
         {
             const int counts = strncmp(destination, "shift", 5) == 0;
-            const int steps = strcmp(destination, "index") == 0 || strcmp(destination, "offset") == 0 || strcmp(destination, "back") == 0 || strcmp(destination, "step") == 0;
+            const int steps = strcmp(destination, "index") == 0 || strcmp(destination, "offset") == 0 || strcmp(destination, "back") == 0 || strcmp(destination, "step") == 0 ||
+                              strcmp(destination, "front") == 0 || strcmp(destination, "far") == 0 || strcmp(destination, "inner") == 0;
             const int limit = strcmp(destination, "shiftl") == 0 ? 63 : 31;
             result = counts ? operand >= 0 && operand < limit : steps ? operand >= -300 && operand <= 300 : strcmp(destination, "length") != 0 || (operand > 0 && operand <= 300);
             break;
@@ -391,6 +412,9 @@ int main(int argc, char** argv)
     const int destinations = cut(unit.destinations, text[1], destination);
     unsigned by_source[32] = { 0 };
     unsigned by_destination[32] = { 0 };
+    static unsigned finite_ones[32][32];
+    static unsigned thirds_of[32][32];
+    int result = 0;
     const int all = argc > 1;
     (void)argv;
     for (int i = 0; i < 601; i += 1)
@@ -414,7 +438,11 @@ int main(int argc, char** argv)
                     {
                         printf("%s %s %d: ", source[s], destination[d], k);
                     }
+                    thirds = 0;
+                    finite = 0;
                     unit.functions[s * destinations + d]();
+                    finite_ones[s][d] |= finite;
+                    thirds_of[s][d] = thirds;
                     prints = 0;
                     observe_objects();
                     if (all)
@@ -434,6 +462,10 @@ int main(int argc, char** argv)
     for (int d = 0; !all && d < destinations; d += 1)
     {
         printf("%s%s:%08x%s", d == 0 ? "/ " : "", destination[d], by_destination[d], d + 1 < destinations ? " " : "\n");
+        for (int s = 0; s < sources; s += 1)
+        {
+            result = finite_ones[s][d] == (1u << thirds_of[s][d]) - 1 ? result : 3;
+        }
     }
-    return 0;
+    return result;
 }

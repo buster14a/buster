@@ -36,6 +36,8 @@ PAGE int (*volatile fp)(int) = one_more;
 PAGE VInt td = 1;
 PAGE VInt tds[2] = { 1, 2 };
 PAGE _Atomic int at = 1;
+PAGE int* _Atomic atp = &plain;
+PAGE Link chain = { &plain };
 PAGE S s = { 1 };
 PAGE U u = { 1 };
 PAGE volatile int numbers[4] = { 1, 2, 3, 4 };
@@ -49,6 +51,7 @@ S* ps = &s;
 volatile S* pvs = &s;
 volatile In* pin = &in;
 _Atomic int* pat = &at;
+Link* atps = &chain;
 int* pplain = &plain;
 void* at4 = target;
 In in2 = { 3, 4 };
@@ -79,7 +82,7 @@ struct Object
 #define MEMBER(NAME) { "s." #NAME, &s.NAME, sizeof(s.NAME) }
 static const Object objects[] = {
     OBJECT(v), OBJECT(c), OBJECT(h), OBJECT(l), OBJECT(b), OBJECT(e), OBJECT(f), OBJECT(d), OBJECT(ld), OBJECT(w128), OBJECT(vec), OBJECT(z), OBJECT(in),
-    OBJECT(one), OBJECT(odd), OBJECT(big), OBJECT(vp), OBJECT(fp), OBJECT(td), OBJECT(tds), OBJECT(at), OBJECT(u), OBJECT(numbers), OBJECT(plain), OBJECT(target),
+    OBJECT(one), OBJECT(odd), OBJECT(big), OBJECT(vp), OBJECT(fp), OBJECT(td), OBJECT(tds), OBJECT(at), OBJECT(atp), OBJECT(chain), OBJECT(u), OBJECT(numbers), OBJECT(plain), OBJECT(target),
     MEMBER(plain), MEMBER(m), MEMBER(list), MEMBER(in), MEMBER(own), MEMBER(owns), MEMBER(behind), MEMBER(a), OBJECT(s),
 };
 #define OBJECTS (sizeof(objects) / sizeof(objects[0]))

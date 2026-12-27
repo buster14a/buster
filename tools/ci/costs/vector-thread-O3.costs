@@ -24,6 +24,7 @@
 #: revision d7e486682acda2082ef9de247137c8afe10ea0fe 4
 #: cpu 29 0.89 AMD EPYC 9V45 96-Core Processor
 #: cpu 3 1.00 AMD EPYC 9V74 80-Core Processor
+#: unmeasured Test buster-ld's clients with and without its daemon
 #: unmeasured Link the compiler and buster-ld with buster's own linker and run their checks [8 CPUs]
 #: peak 25 Check unity fixture ownership without rebuilding
 #: peak 167 Test the foreign inputs [2 CPUs]
@@ -54,5 +55,6 @@
 5.7 Test the import path
 0.9 Test compiler-owned resource failure boundaries
 61.7 Test buster-ld's daemon against fresh links [2 CPUs]
+5.7 Test buster-ld's clients with and without its daemon
 1.1 Test the profiling tools
 22.8 Link the compiler and buster-ld with buster's own linker and run their checks [8 CPUs]

@@ -77,7 +77,9 @@ Part of [the wavefront guide](wavefront.md).
   instructions with it inside, 0.03 M (0.18%) with it outside, for about 5,500 candidate `#`s in 2,600 groups.
 - `hide_chain.c` ([#5372](https://github.com/buster14a/buster/issues/5372)): macro chains up to 300 levels deep,
   object-like and function-like, with `##`, through arguments and in `#if`, each ending in the macro at its top or
-  entered in its middle, which the hide set must still hold. Hide sets are runs of identifiers in `pp_hs_pool`
+  entered in its middle, which the hide set must still hold. One ends in a call whose name and parenthesis have
+  separate sets of over 300 identifiers, whose intersection is all of the chain (#6461): the search looked at the
+  low 8 bits of a count, and missed up to 16 in 256. Hide sets are runs of identifiers in `pp_hs_pool`
   with no size limit (63 before): a run under 255 is named by its start and length, a longer one by a two-word
   descriptor that descriptors grow down to from the pool's top (`wf_pp_hs_name`). A set that adds to a run ending
   at the pool's top extends it in place, so a nested expansion shares the hide set around it and a plain chain

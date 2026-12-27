@@ -51,6 +51,9 @@ enum B2FaultClass
     B2_FAULT_RA_WIDE_FROM,
     B2_FAULT_RA_WIDE_THIRD,
     B2_FAULT_RA_WIDE_CONSTANT,
+    B2_FAULT_RA_WIDE_OVER,
+    B2_FAULT_RA_WIDE_OPERANDS,
+    B2_FAULT_RA_WIDE_APART_FROM,
     // and for masks
     B2_FAULT_RA_MASK_REGISTER,
     B2_FAULT_RA_MASK_NONE,
@@ -87,6 +90,9 @@ enum B2FaultClass
     B2_FAULT_MATCH_MASK_SWAP,
     B2_FAULT_MATCH_WIDE_VECTOR,
     B2_FAULT_MATCH_WIDE_FROM,
+    B2_FAULT_MATCH_WIDE_OVER,
+    B2_FAULT_MATCH_WIDE_TABLE,
+    B2_FAULT_MATCH_WIDE_OPERANDS,
     B2_FAULT_MATCH_WIDE_CONSTANT,
     // K-Match's output
     B2_FAULT_MATCH_DROP_STORE,
@@ -170,6 +176,9 @@ static const B2FaultRow b2_fault_rows[B2_FAULT_COUNT] = {
     [B2_FAULT_RA_WIDE_FROM] = { "K-RA: such an operation on a first operand of another size", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_RA_WIDE_THIRD] = { "K-RA: such an operation's result in its first operand's register", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_RA_WIDE_CONSTANT] = { "K-RA: a wide constant of other pieces", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_RA_WIDE_OVER] = { "K-RA: a fused operation or a permute over another operand", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_RA_WIDE_OPERANDS] = { "K-RA: two operands of such a one exchanged", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_RA_WIDE_APART_FROM] = { "K-RA: such a result outside the register that it is written over", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_RA_MASK_REGISTER] = { "K-RA: another mask register", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_RA_MASK_NONE] = { "K-RA: a comparison or a blend by no mask", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_RA_MASK_PART] = { "K-RA: half of a mask spilled or reloaded", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
@@ -202,6 +211,9 @@ static const B2FaultRow b2_fault_rows[B2_FAULT_COUNT] = {
     [B2_FAULT_MATCH_MASK_SWAP] = { "K-Match: a test of masks the other way round", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_MATCH_WIDE_VECTOR] = { "K-Match: another operation on wide vectors or masks", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_MATCH_WIDE_FROM] = { "K-Match: such an operation on a first operand of another size", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_MATCH_WIDE_OVER] = { "K-Match: a fused operation or a permute over another operand", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_MATCH_WIDE_TABLE] = { "K-Match: a permute over its second table", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_MATCH_WIDE_OPERANDS] = { "K-Match: two operands of such a one exchanged", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_MATCH_WIDE_CONSTANT] = { "K-Match: a wide constant of other pieces", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_MATCH_DROP_STORE] = { "K-Match: dropped store", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_MATCH_ADD_SUB] = { "K-Match: ADD_RR as SUB_RR", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
@@ -520,6 +532,47 @@ static bool b2_fault_other_vector(uint32_t word, uint8_t width, uint32_t* other)
     return width > 16u || wf_ir_vec_shapes[what] >= WF_VEC_SHAPE_CMP;
 }
 
+// Whether machine operation OP with WORD writes over one of three operands, and *OTHER, the same with another one first.
+static bool b2_fault_over(uint8_t op, uint32_t word, uint32_t* other)
+{
+    const uint32_t what = wf_ir_vec_what(word);
+    const bool over = op == WF_MOP2_VEC && wf_ir_vec_overwrites(what);
+    *other = wf_ir_vec_pack(what, (wf_ir_vec_imm(word) + 1u) % 3u); // the second table too, which no permute writes over
+    return over;
+}
+
+// Whether M has the same operands as OTHER, b2_fault_over's, as with one factor twice.
+static bool b2_fault_over_is_same(const WfOptMop* m, uint32_t other)
+{
+    const uint32_t sources[3] = { m->v_src0, m->v_src1, m->v_src2 };
+    bool same = true;
+    for (uint32_t k = 0u; k < 3u; k += 1u)
+    {
+        same = same && sources[wf_ir_vec_place(wf_ir_vec_imm(m->aux), k)] == sources[wf_ir_vec_place(wf_ir_vec_imm(other), k)];
+    }
+    return same;
+}
+
+// A vector register that no operation of OUT names, or none.
+static uint8_t b2_fault_unused(const WfOptB2FuncOut* out)
+{
+    uint64_t used = 0u;
+    for (uint32_t k = 0u; k < out->pmop_count; k += 1u)
+    {
+        const uint8_t regs[4] = { out->pmops[k].dst_reg, out->pmops[k].src0_reg, out->pmops[k].src1_reg, out->pmops[k].idx_reg };
+        for (uint32_t r = 0u; r < 4u; r += 1u)
+        {
+            used |= regs[r] < BUSTER_WF_B2_PHYS_REG_COUNT ? UINT64_C(1) << regs[r] : 0u;
+        }
+    }
+    uint8_t unused = BUSTER_WF_B2_REG_NONE;
+    for (uint8_t r = BUSTER_WF_B2_XMM_BASE; r < BUSTER_WF_B2_XMM_BASE + 16u; r += 1u)
+    {
+        unused = ((used >> r) & 1u) == 0u ? r : unused;
+    }
+    return unused;
+}
+
 // The shape of vector operation WORD, if operation OP is one, and else none that masks have.
 static uint8_t b2_fault_shape(uint8_t op, uint32_t word)
 {
@@ -741,6 +794,33 @@ static void b2_fault_wide_pmop(B2Faults* f, uint32_t b, uint32_t k, const B2Faul
         pm->dst_reg = pm->src0_reg;
         b2_fault_try(f, B2_FAULT_RA_WIDE_THIRD, b, k, false);
         pm->dst_reg = to;
+    }
+    if (b2_fault_over(pm->op, (uint32_t)pm->imm32, &other))
+    {
+        const WfOptPhysMop pm0 = *pm;
+        const uint8_t unused = out->rpo_count == 1u ? b2_fault_unused(out) : BUSTER_WF_B2_REG_NONE;
+        if (b2_fault_take(f, B2_FAULT_RA_WIDE_OVER))
+        {
+            pm->imm32 = (int32_t)other;
+            b2_fault_try(f, B2_FAULT_RA_WIDE_OVER, b, k, false);
+            *pm = pm0;
+        }
+        if (b2_fault_take(f, B2_FAULT_RA_WIDE_OPERANDS))
+        {
+            pm->src1_reg = pm0.idx_reg;
+            pm->idx_reg = pm0.src1_reg;
+            b2_fault_try(f, B2_FAULT_RA_WIDE_OPERANDS, b, k, st->reg[pm0.src1_reg] == st->reg[pm0.idx_reg]);
+            *pm = pm0;
+        }
+        if (unused != BUSTER_WF_B2_REG_NONE && b2_fault_take(f, B2_FAULT_RA_WIDE_APART_FROM))
+        {
+            // All that follows reads it where it is now.
+            b2x_exchange_from(out, out->bb_pmop_off[b] + k + 1u, pm0.dst_reg, unused);
+            pm->dst_reg = unused;
+            b2_fault_try(f, B2_FAULT_RA_WIDE_APART_FROM, b, k, false);
+            *pm = pm0;
+            b2x_exchange_from(out, out->bb_pmop_off[b] + k + 1u, pm0.dst_reg, unused);
+        }
     }
     if (b2_fault_wide_constant(pm->op, pm->flags, pm->width) && b2_fault_take(f, B2_FAULT_RA_WIDE_CONSTANT))
     {
@@ -1243,7 +1323,34 @@ static void b2_fault_vmop(B2Faults* f, uint32_t b, uint32_t k)
         b2_fault_try(f, B2_FAULT_MATCH_WIDE_FROM, b, k, false);
         *m = m0;
     }
-    if (op == WF_MOP2_VEC && m0.v_src2 < f->out->val_count)
+    if (b2_fault_over(op, m0.aux, &other))
+    {
+        if (b2_fault_take(f, B2_FAULT_MATCH_WIDE_OVER))
+        {
+            m->aux = other;
+            b2_fault_try(f, B2_FAULT_MATCH_WIDE_OVER, b, k, b2_fault_over_is_same(&m0, other));
+            *m = m0;
+        }
+        if (wf_ir_vec_shapes[wf_ir_vec_what(m0.aux)] == WF_VEC_SHAPE_PERM2 && b2_fault_take(f, B2_FAULT_MATCH_WIDE_TABLE))
+        {
+            // All as it would be if an instruction wrote over the second table.
+            const uint32_t sources[3] = { m0.v_src0, m0.v_src1, m0.v_src2 };
+            m->aux = wf_ir_vec_pack(wf_ir_vec_what(m0.aux), 2u);
+            m->v_src0 = sources[wf_ir_vec_place(wf_ir_vec_imm(m0.aux), 2u)];
+            m->v_src1 = sources[wf_ir_vec_place(wf_ir_vec_imm(m0.aux), 0u)];
+            m->v_src2 = sources[wf_ir_vec_place(wf_ir_vec_imm(m0.aux), 1u)];
+            b2_fault_try(f, B2_FAULT_MATCH_WIDE_TABLE, b, k, false);
+            *m = m0;
+        }
+        if (m0.v_src1 != m0.v_src2 && b2_fault_take(f, B2_FAULT_MATCH_WIDE_OPERANDS))
+        {
+            m->v_src1 = m0.v_src2;
+            m->v_src2 = m0.v_src1;
+            b2_fault_try(f, B2_FAULT_MATCH_WIDE_OPERANDS, b, k, false);
+            *m = m0;
+        }
+    }
+    else if (op == WF_MOP2_VEC && m0.v_src2 < f->out->val_count)
     {
         if (b2_fault_take(f, B2_FAULT_MATCH_MASK_NONE))
         {
