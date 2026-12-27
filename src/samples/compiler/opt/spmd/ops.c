@@ -15,7 +15,7 @@
 #define extended serial_extended
 #define clamp_update serial_clamp_update
 #define repeat serial_repeat
-#define promoted serial_promoted
+#define repacked serial_repacked
 #endif
 
 // The outer call can become a backedge with a phi for every parameter.
@@ -41,18 +41,19 @@ unsigned repeat(const int* values, unsigned n, unsigned rounds, unsigned seed)
     return next;
 }
 
-// Small objects can be promoted before K-Gang, appending more homes.
-unsigned promoted(const int* values, unsigned n)
+// With #6525 promotion appends a fourth home before the tail call
+// becomes a loop. The original three must keep their numbers.
+unsigned repacked(const int* values, unsigned n, unsigned seed, unsigned rounds)
 {
-    struct Pair { unsigned seed; unsigned step; };
-    struct Pair pair = { n, 3u };
+    union Word { unsigned bits; float real; };
+    union Word word;
+    word.bits = seed;
     if (n > 12u)
     {
-        pair.seed += 4u;
-        pair.step = 2u;
+        word.bits = seed + 1u;
     }
-    unsigned sum = pair.seed;
-    unsigned last = pair.step;
+    unsigned sum = word.bits;
+    unsigned last = seed;
     _Foreach (unsigned i = 0; i < n; ++i) _Gang(16)
     {
         sum += (unsigned)values[i];
@@ -61,7 +62,12 @@ unsigned promoted(const int* values, unsigned n)
             last = i;
         }
     }
-    return (sum + last) * pair.step;
+    const unsigned next = (sum + last) * word.bits;
+    if (rounds != 0u)
+    {
+        return repacked(values, n, next, rounds - 1u);
+    }
+    return next;
 }
 
 // Each lane writes its own element. A load in the arm must see the
