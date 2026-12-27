@@ -34,7 +34,8 @@ Measured-Receipt: COMMIT-OF-BUSTER-PERFORMANCE docs/measurements/RECORD
 ## What has to be there
 
 The list is the tool's own, from its tables, the corpora's one definition, the hot functions of each program and the
-candidate's tree. It doesn't come from the reports.
+candidate's tree. It doesn't come from the reports. Nothing that the base has may be missing there: no entry of the
+inventory, no C++ fixture, no hot function and no corpus. So the list can't shrink with the candidate.
 
 | Evidence | Each exactly once | Compared with |
 | --- | --- | --- |
@@ -53,8 +54,15 @@ the same, and still nobody has timed it. So `hot` takes the unchanged parent, an
 timings.
 
 **It refuses** what is missing, there twice or not on the list. Also a report that has changed or was cut short, one of
-another base or tree, a patch that does more than the renamed parent has, a program or corpus whose hash is missing or
-differs between two reports, and a result that isn't good: other code, a row that is over or undecided, a slower build.
+another base or tree, a program or corpus whose hash differs between two reports, and a result that isn't good: other
+code, a row that is over or undecided, a slower build.
+
+**The renamed parent has other names and nothing else.** `names.patch` has to make exactly its tree. In each line that it
+changes, all the programs' old names become the new ones, and every other byte stays. It adds and deletes no file and
+changes no mode.
+
+**Each result speaks for itself.** Its own report has to name the programs with their hashes, the files of the C corpus or
+what the linker linked, and for code, objects and build times the toolchain. Another report's word doesn't count.
 
 **Only one thing may stay open:** the wall time of the two clean builds, whose CPU time then decides
 ([why](build.md#comparing-build-times)). The check counts them as *open*.
@@ -66,7 +74,8 @@ differs between two reports, and a result that isn't good: other code, a row tha
 exception speed buster-ld letter-synth_o https://github.com/buster14a/buster/pull/NUMBER#issuecomment-ID
 ```
 
-**What it can't show** is that the reports are genuine. Whoever reviews the pull request looks at that.
+**What it can't show** is that the reports are genuine. Whoever reviews the pull request looks at that, and at changes to
+`receipt.c` itself, since the queue runs the candidate's.
 
 ## The reports
 

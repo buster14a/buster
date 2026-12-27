@@ -2536,6 +2536,7 @@ static void linker_print_evidence(const char* results, const LinkerSettings* set
             free(row);
         }
     }
+    printf("evidence input links %s\n", settings->linked);
 }
 
 static int linker_print(const char* results, const LinkerSettings* settings)

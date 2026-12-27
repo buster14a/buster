@@ -179,7 +179,7 @@ static char* asked(const char* command)
 //   evidence head COMMIT TREE
 //   evidence toolchain NAME HASH
 //   evidence program base|head NAME[+PLACE] HASH  a program, or one with padding in front of its code
-//   evidence input NAME HASH                     a corpus
+//   evidence input NAME HASH                     a corpus, or `links` for everything that the linker's rows link
 //   evidence result KIND ITEM... VERDICT [NUMBER...]
 //   evidence end                                 so that a report that was cut short doesn't count
 //
@@ -205,18 +205,19 @@ struct Kind
     bool excepted;           // the owner can accept another verdict
     const char* programs[2]; // whose hashes the report has to have, or `%`, the item's first word
     bool padded;             // those with padding count too
+    const char* toolchain;   // whose hash the report has to have
 };
 
 static const Kind kinds[] = {
     { .name = "move", .words = 1u, .against = AGAINST_NOTHING, .verdicts = { "pass" } },
-    { .name = "code", .words = 1u, .against = AGAINST_RENAMED, .verdicts = { "same" }, .programs = { "%" } },
-    { .name = "hot", .words = 2u, .against = AGAINST_UNCHANGED, .verdicts = { "stays", "moved" }, .programs = { "%" } },
-    { .name = "objects", .words = 2u, .against = AGAINST_UNCHANGED, .verdicts = { "same" }, .programs = { "buster-cc", "buster-opt" } },
+    { .name = "code", .words = 1u, .against = AGAINST_RENAMED, .verdicts = { "same" }, .programs = { "%" }, .toolchain = "clang" },
+    { .name = "hot", .words = 2u, .against = AGAINST_UNCHANGED, .verdicts = { "stays", "moved" }, .programs = { "%" }, .toolchain = "clang" },
+    { .name = "objects", .words = 2u, .against = AGAINST_UNCHANGED, .verdicts = { "same" }, .programs = { "buster-cc", "buster-opt" }, .toolchain = "clang" },
     { .name = "linked", .words = 2u, .against = AGAINST_UNCHANGED, .verdicts = { "same" }, .programs = { "buster-ld", "buster-ldc" } },
     { .name = "cxx", .words = 2u, .against = AGAINST_UNCHANGED, .verdicts = { "same" }, .programs = { "buster-cxx" } },
     { .name = "test", .words = 1u, .against = AGAINST_NOTHING, .verdicts = { "pass" } },
     { .name = "speed", .words = 2u, .against = AGAINST_UNCHANGED, .verdicts = { "within" }, .excepted = true, .programs = { "%" }, .padded = true },
-    { .name = "times", .words = 1u, .against = AGAINST_UNCHANGED, .verdicts = { "within", "open" }, .excepted = true },
+    { .name = "times", .words = 1u, .against = AGAINST_UNCHANGED, .verdicts = { "within", "open" }, .excepted = true, .toolchain = "builds-on-the-9700X" },
 };
 
 #define BUSTER_RECEIPT_KINDS (sizeof(kinds) / sizeof(kinds[0]))
@@ -306,6 +307,32 @@ static bool evidence_has_program(const Evidence* evidence, const char* side, con
         found = strcmp(h->report, report) == 0 && strncmp(h->name, start, strlen(start)) == 0 && length > strlen(end) && strcmp(h->name + length - strlen(end), end) == 0;
     }
     return found;
+}
+
+// What a result has measured, which its own report has to name: another report's word for it says nothing about this one.
+static void evidence_inputs(const Evidence* evidence, Problems* problems, const Result* result)
+{
+    char* words[BUSTER_RECEIPT_WORDS];
+    const uint32_t count = words_of(result->item, words);
+    const bool speed = strcmp(result->kind->name, "speed") == 0;
+    const char* const input = count == 3u && speed ? words[2] : count == 3u && strcmp(result->kind->name, "objects") == 0 ? words[1] : "";
+    for (uint32_t c = 0u; c < WF_CORPORA; c += 1u)
+    {
+        const WfCorpusKind* const corpus = &wf_corpus_kinds[c];
+        const Hashed* const hash = strcmp(corpus->label, input) == 0 ? evidence_hash(evidence, text_of("input %s", input), result->report) : NULL;
+        if (strcmp(corpus->label, input) == 0 && (hash == NULL || strcmp(hash->hash, corpus->hash) != 0))
+        {
+            problem(problems, "%s in %s %s", result->item, result->report, hash == NULL ? "doesn't say which files of the corpus it saw" : "saw other files than those of the corpus that wf_corpora.h defines");
+        }
+    }
+    if (speed && strcmp(words[1], "buster-ld") == 0 && evidence_hash(evidence, "input links", result->report) == NULL)
+    {
+        problem(problems, "%s in %s doesn't say what was linked", result->item, result->report);
+    }
+    if (result->kind->toolchain != NULL && evidence_hash(evidence, text_of("toolchain %s", result->kind->toolchain), result->report) == NULL)
+    {
+        problem(problems, "%s in %s doesn't say which toolchain made it", result->item, result->report);
+    }
 }
 
 // Reads one report. PARENTS are the unchanged and the renamed parent, and TREE is the candidate's.
@@ -420,10 +447,11 @@ static void evidence_read(Evidence* evidence, Problems* problems, const Lines* l
     {
         problem(problems, "%s has no end: it was cut short", report);
     }
-    // Which programs these results are about.
+    // Which programs, inputs and toolchains these results are about.
     for (uint32_t i = first; i < evidence->result_count; i += 1u)
     {
         const Result* const result = &evidence->results[i];
+        evidence_inputs(evidence, problems, result);
         char* words[BUSTER_RECEIPT_WORDS];
         (void)words_of(result->item, words);
         for (uint32_t p = 0u; p < 2u && result->kind->programs[p] != NULL; p += 1u)
@@ -486,8 +514,15 @@ static const ShippedProgram shipped[] = {
 static const char* const build_scenarios[] = { "release", "develop", "base", "arena", "import", "lower" };
 
 // Where the files are that the candidate's tree has, before the move and behind it.
-static const char* const inventory_paths[] = { "tests/inventory.txt", "src/tests/inventory.txt" };
-static const char* const cxx_directories[] = { "tests/wavefront/cxx", "src/samples/compiler/cxx" };
+// Before and after Mod 2. The first ones are in two parts, so that the move leaves them as they are.
+static const char* const inventory_paths[] = { "tests/" "inventory.txt", "src/tests/inventory.txt" };
+static const char* const cxx_directories[] = { "tests/" "wavefront/cxx", "src/samples/compiler/cxx" };
+
+// The lists that this tool is built with. Each name in the base's has to be in the candidate's.
+static const char* const list_paths[][2] = {
+    { "tools/" "wavefront/wf_hot_functions.h", "src/buster/tools/dev/hot_functions.h" },
+    { "tools/" "wavefront/wf_corpora.h", "src/buster/tools/dev/corpora.h" },
+};
 
 static void want(Lines* wanted, char* item)
 {
@@ -574,6 +609,7 @@ static const WayRule ways[] = {
     { "hosted-correctness.yml ", WAY_STEP, { "Tests on Ubuntu" }, NULL, NULL },
     { "drawn.yml draw-1: Check the build's regressions", WAY_CONDITION, { NULL }, NULL, BUSTER_RECEIPT_BUILD },
     { "drawn.yml ", WAY_STEP, { "libFuzzer", "Wavefront gates" }, NULL, NULL },
+    { "hosts.yml v3: ", WAY_STEP, { "Other hosts / Linux x86-64 AVX2" }, NULL, NULL },
     { "prepare-hosted-tools.yml ", WAY_STEP, { "prepare-hosted-tools / prepare" }, NULL, NULL },
     { "build.yml ", WAY_CONDITION, { NULL }, NULL, BUSTER_RECEIPT_BUILD },
 };
@@ -724,6 +760,8 @@ static bool entry_is_timed(const char* name)
 // check
 // ---------------------------------------------------------------------------
 
+#define BUSTER_RECEIPT_NOTHING "0000000000000000000000000000000000000000"
+
 typedef struct Receipt Receipt;
 struct Receipt
 {
@@ -814,6 +852,204 @@ static Receipt receipt_read(Problems* problems, const char* directory)
 }
 
 // The renamed parent is the base with the patch and nothing else: Git makes its tree again.
+// The lines that a command prints in the repository.
+static Lines asked_lines(const char* root, const char* command)
+{
+    Lines lines = { 0 };
+    FILE* const stream = popen(text_of("cd '%s' && %s", root, command), "r");
+    char* line = NULL;
+    size_t capacity = 0u;
+    while (stream != NULL && getline(&line, &capacity, stream) >= 0)
+    {
+        line[strcspn(line, "\n")] = '\0';
+        lines_add(&lines, text_of("%s", line));
+    }
+    free(line);
+    if (stream != NULL)
+    {
+        (void)pclose(stream);
+    }
+    return lines;
+}
+
+// A line with the programs' new names, without `wf-`. A longer word that begins with one stays. The caller frees it.
+static char* line_renamed(const char* line, size_t length, size_t* renamed)
+{
+    static const char* const olds[] = { "buster-" "wf-cc", "buster-" "wf-opt", "buster-" "wf-cxx" }; // in two parts for the move
+    static const char inside[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-";
+    char* const out = malloc(length + 1u);
+    size_t at = 0u;
+    size_t to = 0u;
+    while (out != NULL && at < length)
+    {
+        size_t skipped = 0u;
+        for (uint32_t i = 0u; i < sizeof(olds) / sizeof(olds[0]); i += 1u)
+        {
+            const size_t old = strlen(olds[i]);
+            const bool there = length - at >= old && memcmp(line + at, olds[i], old) == 0;
+            const bool before = at != 0u && line[at - 1u] != '\0' && strchr(inside, line[at - 1u]) != NULL;
+            const bool behind = there && length - at > old && line[at + old] != '\0' && strchr(inside, line[at + old]) != NULL;
+            skipped = there && !before && !behind ? strlen("buster-") : skipped;
+        }
+        if (skipped != 0u)
+        {
+            memcpy(out + to, line + at, skipped);
+            to += skipped;
+            at += skipped + strlen("wf-");
+        }
+        else
+        {
+            out[to] = line[at];
+            to += 1u;
+            at += 1u;
+        }
+    }
+    *renamed = to;
+    return out;
+}
+
+// The first line of a file that has changed by more than the programs' names, or 0. A line has all of them changed or is as it was.
+static uint32_t line_beyond_names(const char* old_path, const char* new_path)
+{
+    FILE* const files[2] = { fopen(old_path, "r"), fopen(new_path, "r") };
+    char* lines[2] = { NULL, NULL };
+    size_t capacities[2] = { 0u, 0u };
+    uint32_t number = 0u;
+    bool same = files[0] != NULL && files[1] != NULL;
+    bool more = same;
+    while (more)
+    {
+        const ssize_t lengths[2] = { getline(&lines[0], &capacities[0], files[0]), getline(&lines[1], &capacities[1], files[1]) };
+        number += 1u;
+        more = lengths[0] >= 0 && lengths[1] >= 0;
+        same = more || (lengths[0] < 0 && lengths[1] < 0 && ferror(files[0]) == 0 && ferror(files[1]) == 0);
+        if (more && (lengths[0] != lengths[1] || memcmp(lines[0], lines[1], (size_t)lengths[0]) != 0))
+        {
+            size_t length = 0u;
+            char* const renamed = line_renamed(lines[0], (size_t)lengths[0], &length);
+            same = renamed != NULL && length == (size_t)lengths[1] && memcmp(renamed, lines[1], length) == 0;
+            more = same;
+            free(renamed);
+        }
+    }
+    for (uint32_t i = 0u; i < 2u; i += 1u)
+    {
+        free(lines[i]);
+        if (files[i] != NULL)
+        {
+            fclose(files[i]);
+        }
+    }
+    return same ? 0u : number != 0u ? number : 1u;
+}
+
+// The patch renames programs and does nothing else. The candidate's code is compared with what it makes, so any other change in it would
+// be one that nobody sees.
+static void check_names(Problems* problems, const char* root, const char* patch, const char* base, const char* renamed)
+{
+    const char* const old = asked("mktemp");
+    const char* const new = asked("mktemp");
+    const Lines changes = asked_lines(root, text_of("git diff-tree -r --no-renames %s %s", base, renamed));
+    for (uint32_t i = 0u; i < changes.count; i += 1u)
+    {
+        char modes[2][8] = { "", "" };
+        char blobs[2][48] = { "", "" };
+        char status = '\0';
+        const char* const path = strchr(changes.items[i], '\t');
+        const bool read = sscanf(changes.items[i], ":%7s %7s %47s %47s %c", modes[0], modes[1], blobs[0], blobs[1], &status) == 5 && path != NULL && is_hash(blobs[0], 40u) && is_hash(blobs[1], 40u);
+        if (!read || status != 'M' || strcmp(modes[0], modes[1]) != 0)
+        {
+            problem(problems, "%s adds, deletes or turns%s into something else, and may only change names", patch, path != NULL ? text_of(" %s", path + 1) : " a file");
+        }
+        else
+        {
+            const bool written = system(text_of("cd '%s' && git cat-file blob %s > '%s' && git cat-file blob %s > '%s'", root, blobs[0], old, blobs[1], new)) == 0;
+            const uint32_t line = written ? line_beyond_names(old, new) : 1u;
+            if (line != 0u)
+            {
+                problem(problems, "%s changes more than the programs' names in line %u of %s", patch, line, path + 1);
+            }
+        }
+    }
+    (void)unlink(old);
+    (void)unlink(new);
+}
+
+// The names in a list's strings, without those that are more than one word.
+static Lines list_names(const Lines* lines)
+{
+    Lines names = { 0 };
+    for (uint32_t i = 0u; i < lines->count; i += 1u)
+    {
+        for (const char* at = strchr(lines->items[i], '"'); at != NULL;)
+        {
+            const size_t length = strspn(at + 1, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_");
+            const char* const end = strchr(at + 1, '"');
+            if (length != 0u && end == at + 1 + length)
+            {
+                lines_add(&names, text_of("%.*s", (int)length, at + 1));
+            }
+            at = end != NULL ? strchr(end + 1, '"') : NULL;
+        }
+    }
+    return names;
+}
+
+// Nothing that the base has in its lists is gone: the list of what has to be there comes from the candidate's tree, and would shrink with them.
+static void check_lists(Problems* problems, const char* root, const char* commit)
+{
+    const Lines fixtures = cxx_fixtures(root);
+    if (fixtures.count == 0u)
+    {
+        problem(problems, "the candidate's tree has no C++ fixtures in %s", cxx_directories[sizeof(cxx_directories) / sizeof(cxx_directories[0]) - 1u]);
+    }
+    uint32_t known = 0u;
+    for (uint32_t d = 0u; d < sizeof(cxx_directories) / sizeof(cxx_directories[0]) && known == 0u; d += 1u)
+    {
+        const Lines before = asked_lines(root, text_of("git ls-tree --name-only %s '%s/' 2> /dev/null", commit, cxx_directories[d]));
+        for (uint32_t i = 0u; i < before.count; i += 1u)
+        {
+            const char* const slash = strrchr(before.items[i], '/');
+            const char* const name = slash != NULL ? slash + 1 : before.items[i];
+            const size_t length = strlen(name);
+            if (length > 4u && strcmp(name + length - 4u, ".cpp") == 0)
+            {
+                known += 1u;
+                if (!lines_have(&fixtures, text_of("%.*s", (int)(length - 4u), name)))
+                {
+                    problem(problems, "the base has the C++ fixture %s, and the candidate has it no more", name);
+                }
+            }
+        }
+    }
+    if (known == 0u)
+    {
+        problem(problems, "the base's C++ fixtures can't be read");
+    }
+    for (uint32_t l = 0u; l < sizeof(list_paths) / sizeof(list_paths[0]); l += 1u)
+    {
+        Lines texts[2] = { { 0 }, { 0 } };
+        for (uint32_t p = 0u; p < 2u; p += 1u)
+        {
+            texts[0] = texts[0].count == 0u ? asked_lines(root, text_of("git show %s:%s 2> /dev/null", commit, list_paths[l][p])) : texts[0];
+            (void)(texts[1].count == 0u && lines_read(text_of("%s/%s", root, list_paths[l][p]), &texts[1]));
+        }
+        const Lines before = list_names(&texts[0]);
+        const Lines now = list_names(&texts[1]);
+        if (before.count == 0u)
+        {
+            problem(problems, "the base's list %s can't be read", list_paths[l][0]);
+        }
+        for (uint32_t i = 0u; i < before.count; i += 1u)
+        {
+            if (!lines_have(&now, before.items[i]))
+            {
+                problem(problems, "the base's list %s has %s, and the candidate's has it no more", list_paths[l][0], before.items[i]);
+            }
+        }
+    }
+}
+
 static void check_renamed(Problems* problems, const char* directory, const char* root, const Receipt* receipt)
 {
     if (receipt->patch != NULL && is_hash(receipt->parents[0].commit, 40u))
@@ -825,6 +1061,10 @@ static void check_renamed(Problems* problems, const char* directory, const char*
         {
             problem(problems, "the base with %s has %s%s, not the tree %s that the renamed parent has", receipt->patch, tree[0] != '\0' ? "the tree " : "no tree, since the patch doesn't apply",
                     tree, receipt->parents[1].tree);
+        }
+        else
+        {
+            check_names(problems, root, receipt->patch, text_of("%s^{tree}", receipt->parents[0].commit), tree);
         }
     }
 }
@@ -983,11 +1223,7 @@ static void receipt_check(Problems* problems, const char* directory, const Asked
     {
         problem(problems, "the candidate's tree has no inventory");
     }
-    // Without one the list would ask for nothing of C++'s, as after a move to a place that nobody told this check.
-    if (cxx_fixtures(wants->root).count == 0u)
-    {
-        problem(problems, "the candidate's tree has no C++ fixtures in %s", cxx_directories[sizeof(cxx_directories) / sizeof(cxx_directories[0]) - 1u]);
-    }
+    check_lists(problems, wants->root, is_hash(wants->base_commit, 40u) ? wants->base_commit : BUSTER_RECEIPT_NOTHING);
     for (uint32_t e = 0u; e < inventory.count; e += 1u)
     {
         for (uint32_t w = 0u; w < inventory.entries[e].way_count && inventory.entries[e].category == CATEGORY_NONE; w += 1u)
@@ -1074,11 +1310,6 @@ static void receipt_check(Problems* problems, const char* directory, const Asked
     for (uint32_t c = 0u; c < WF_CORPORA; c += 1u)
     {
         const WfCorpusKind* const corpus = &wf_corpus_kinds[c];
-        const Hashed* const hash = evidence_hash(&evidence, text_of("input %s", corpus->label), NULL);
-        if (hash == NULL || strcmp(hash->hash, corpus->hash) != 0)
-        {
-            problem(problems, "the corpus %s %s", corpus->label, hash == NULL ? "has no hash in any report" : "isn't the one that wf_corpora.h defines");
-        }
         for (uint32_t i = 0u; i < evidence.result_count; i += 1u)
         {
             const Result* const result = &evidence.results[i];
@@ -1364,7 +1595,7 @@ static const Fault faults[] = {
     { "a receipt of another version", "sed -i '1s/.*/receipt 2/' receipt.txt", "has no receipt.txt that begins with", false },
     { "a line of the receipt that can't be read", "echo 'all is well' >> receipt.txt", "the receipt has a line that can't be read", false },
     { "a receipt without the renamed parent", "sed -i '/^renamed/d' receipt.txt", "doesn't name the base, the renamed parent", false },
-    { "a patch that does more than the renamed parent has", "sed -i 's/new name/other name/' names.patch", "not the tree", true },
+    { "a patch that does more than the renamed parent has", "sed -i 's/buster-cc,/buster-dd,/' names.patch", "not the tree", true },
     { "a patch that doesn't apply", "sed -i 's/^-.*/-something else/' names.patch", "the patch doesn't apply", true },
     { "a report that was cut short", "sed -i '/^evidence end/d' linked.report", "linked.report has no end", true },
     { "evidence behind the end", "echo 'evidence input more 0123456789abcdef' >> linked.report", "evidence behind its end", true },
@@ -1402,8 +1633,15 @@ static const Fault faults[] = {
       "code buster-ld in code.report is `different`", false },
     { "a corpus that wasn't compared", "sed -i '/result objects lnk O2/d' objects.report", "objects lnk O2 is missing", true },
     { "a corpus with a unit less", "sed -i 's/objects musl1336 O2 same 1336/objects musl1336 O2 same 1335/' objects.report", "has `1335` units, and the corpus has 1336", true },
-    { "a corpus of other files", "sed -i 's/^evidence input lua33 ..../evidence input lua33 0000/' objects.report", "the corpus lua33 isn't the one", true },
-    { "a corpus without a hash", "sed -i '/^evidence input lua33/d' objects.report", "the corpus lua33 has no hash", true },
+    { "a corpus of other files", "sed -i 's/^evidence input lua33 ..../evidence input lua33 0000/' objects.report", "objects lua33 O0 in objects.report saw other files than those of the corpus", true },
+    { "a corpus without a hash", "sed -i '/^evidence input lua33/d' objects.report", "objects lua33 O0 in objects.report doesn't say which files of the corpus it saw", true },
+    { "the compiler's timings, which a hot function that has moved asks for", "sed -i 's/result hot buster-cc wf_eval_expr stays 0x1000 0x1000/result hot buster-cc wf_eval_expr moved 0x1000 0x0fc0/' hot.report; mv cc.spare speed-cc.report", NULL, true },
+    { "timings that don't say which files they are of, although another report does", "sed -i 's/result hot buster-cc wf_eval_expr stays 0x1000 0x1000/result hot buster-cc wf_eval_expr moved 0x1000 0x0fc0/' hot.report; mv cc.spare speed-cc.report; sed -i '/^evidence input lua33/d' speed-cc.report",
+      "speed buster-cc lua33 in speed-cc.report doesn't say which files of the corpus it saw", true },
+    { "timings of other files", "sed -i 's/result hot buster-cc wf_eval_expr stays 0x1000 0x1000/result hot buster-cc wf_eval_expr moved 0x1000 0x0fc0/' hot.report; mv cc.spare speed-cc.report; sed -i 's/^evidence input lua33 ..../evidence input lua33 0000/' speed-cc.report", "speed buster-cc lua33 in speed-cc.report saw other files", true },
+    { "links that don't say what was linked", "sed -i '/^evidence input links/d' speed.report", "speed buster-ld text-synth_o in speed.report doesn't say what was linked", true },
+    { "build times without their toolchain", "sed -i '/^evidence toolchain builds/d' times.report", "times release in times.report doesn't say which toolchain made it", true },
+    { "code without its toolchain", "sed -i '/^evidence toolchain clang/d' code.report", "code buster-cc in code.report doesn't say which toolchain made it", true },
     { "a corpus that nobody knows", "sed -i 's/^evidence end/evidence result objects doom O2 same 1\\n&/' objects.report", "objects doom O2 in objects.report isn't on the list", true },
     { "an output that differs", "sed -i 's/linked raddbg daemon same/linked raddbg daemon different/' linked.report", "linked raddbg daemon in linked.report is `different`", true },
     { "a program without its hash", "sed -i '/^evidence program base buster-wf-opt/d' objects.report", "doesn't say which buster-opt of the unchanged parent it saw", true },
@@ -1414,6 +1652,9 @@ static const Fault faults[] = {
     { "a refused fixture of C++ that wasn't read", "sed -i '/cxx refused-names tokens/d' cxx.report", "cxx refused-names tokens is missing", true },
     { "a slower build", "sed -i 's/times develop within/times develop slower/' times.report", "times develop in times.report is `slower`", true },
     { "C++ fixtures that have moved away", "rm \"$R\"/tests/wavefront/cxx/*.cpp && sed -i '/^evidence result cxx /d' *.report", "the candidate's tree has no C++ fixtures", true },
+    { "a C++ fixture less, and none of its evidence", "rm \"$R\"/tests/wavefront/cxx/names.cpp && sed -i '/^evidence result cxx names /d' cxx.report", "the base has the C++ fixture names.cpp, and the candidate has it no more", true },
+    { "a hot function less in the tool's list", "sed -i 's/, \"wf_b\"//' \"$R\"/tools/wavefront/wf_hot_functions.h", "has wf_b, and the candidate's has it no more", true },
+    { "a corpus with another hash in the tool's list", "sed -i 's/0123abcd/0123abce/' \"$R\"/tools/wavefront/wf_corpora.h", "has 0123abcd, and the candidate's has it no more", true },
     { "a clean build whose wall time is open", "sed -i 's/times develop within/times develop open/' times.report", NULL, true },
     { "an edit whose wall time is open", "sed -i 's/times import within/times import open/' times.report", "times import in times.report is `open`", true },
     { "a check that failed", "sed -i 's/test a\\/hand pass/test a\\/hand fail/' hand.report", "test a/hand in hand.report is `fail`", true },
@@ -1532,11 +1773,22 @@ static bool test_record(const char* directory, const Revision revisions[3])
     {
         lines_add(&times, text_of("evidence result times %s within", build_scenarios[i]));
     }
+    lines_add(&times, "evidence toolchain builds-on-the-9700X 0123456789abcdef");
+    lines_add(&speed, "evidence input links 0123456789abcdef");
+    // The compiler's timings, which nobody asks for as long as its hot functions stay: a file that isn't a report yet. As speed-cc.report it's
+    // read behind objects.report, which names the same corpora.
+    Lines spare = { 0 };
+    for (uint32_t c = 0u; c < WF_CORPORA; c += 1u)
+    {
+        lines_add(&spare, text_of("evidence input %s %s", wf_corpus_kinds[c].label, wf_corpus_kinds[c].hash));
+        lines_add(&spare, text_of("evidence result speed buster-cc %s within 1.0010", wf_corpus_kinds[c].label));
+    }
     lines_add(&move, "evidence result move left pass");
     lines_add(&move, "evidence result move again pass");
     lines_add(&hand, "evidence result test a/hand pass");
-    const bool counted = code.count == 5u && objects.count == 24u && linked.count == 30u && speed.count == 35u && times.count == 6u && hot.count >= 5u;
-    return counted && test_report(directory, "code", &revisions[1], &revisions[2], "buster-cc buster-opt buster-cxx buster-ld buster-ldc", false, &code) &&
+    const bool counted = code.count == 5u && objects.count == 24u && linked.count == 30u && speed.count == 36u && times.count == 7u && hot.count >= 5u;
+    return counted && test_report(directory, "cc", &revisions[0], &revisions[2], "buster-cc", true, &spare) && rename(text_of("%s/cc.report", directory), text_of("%s/cc.spare", directory)) == 0 &&
+           test_report(directory, "code", &revisions[1], &revisions[2], "buster-cc buster-opt buster-cxx buster-ld buster-ldc", false, &code) &&
            test_report(directory, "hot", &revisions[0], &revisions[2], "buster-wf-cc buster-wf-opt buster-wf-cxx buster-ld buster-ldc", false, &hot) &&
            test_report(directory, "objects", &revisions[0], &revisions[2], "buster-wf-cc buster-wf-opt", false, &objects) &&
            test_report(directory, "linked", &revisions[0], &revisions[2], "buster-ld buster-ldc", false, &linked) && test_report(directory, "cxx", &revisions[0], &revisions[2], "buster-wf-cxx", false, &cxx) &&
@@ -1562,21 +1814,40 @@ static bool test_judged(const Fault* fault, const Problems* problems)
     return right;
 }
 
+// The inventory of the tree that this runs in: a check that nobody has told this tool about would stop the next candidate that needs a receipt,
+// long after it came in.
+static bool test_own_inventory(void)
+{
+    Inventory own = { 0 };
+    bool good = inventory_read(".", inventory_path("."), &own);
+    for (uint32_t e = 0u; e < own.count; e += 1u)
+    {
+        if (own.entries[e].category == CATEGORY_NONE)
+        {
+            printf("::error::receipt's self-test: the inventory's %s has no category: `ways` has to say how `%s` is shown\n", own.entries[e].name, own.entries[e].way_count != 0u ? own.entries[e].ways[0].text : "");
+            good = false;
+        }
+    }
+    return good || access(inventory_path("."), F_OK) != 0;
+}
+
 static int self_test(void)
 {
+    const bool known = test_own_inventory();
     char* const work = asked("mktemp -d");
     char* const root = text_of("%s/repository", work);
     char* const good_record = text_of("%s/good", work);
     char* const record = text_of("%s/record", work);
     bool ok = work[0] != '\0' &&
-              system(text_of("mkdir -p '%s/.github/workflows' '%s/tests/wavefront/cxx' '%s' && cd '%s' && printf 'the old name\\nmore\\n' > names.c && touch tests/wavefront/cxx/names.cpp tests/wavefront/cxx/refused-names.cpp && "
+              system(text_of("mkdir -p '%s/.github/workflows' '%s/tests/wavefront/cxx' '%s' && cd '%s' && printf 'runs buster-" "wf-cc, not buster-" "wf-ccx\\nmore\\n' > names.c && for f in tools/wavefront/wf_hot_functions.h tools/wavefront/wf_corpora.h; do mkdir -p \"$(dirname $f)\" || exit 1; done && "
+                             "printf '#define HOT \"wf_a\", \"wf_b\" // \"not a name\"\\n' > tools/wavefront/wf_hot_functions.h && printf '{ .label = \"one\", .hash = \"0123abcd\" }\\n' > tools/wavefront/wf_corpora.h && touch tests/wavefront/cxx/names.cpp tests/wavefront/cxx/refused-names.cpp && "
                              "printf 'on:\\n  merge_group:\\njobs:\\n' > .github/workflows/9700x.yml && printf 'on:\\n  schedule:\\njobs:\\n' > .github/workflows/night.yml && "
                              "printf 'on:\\n  merge_group:\\njobs:\\n' > .github/workflows/new.yml",
                              root, root, good_record, root)) == 0 &&
               test_write(text_of("%s/tests/inventory.txt", root), test_inventory);
     ok = ok && system(text_of("cd '%s' && git init -q -b main . && git config user.name test && git config user.email test@example.com && git config commit.gpgsign false && git config core.hooksPath /dev/null && git add -A && "
-                              "git commit -q -m base && git tag base && sed -i 's/old name/new name/' names.c && git diff > '%s/names.patch' && git commit -q -a -m renamed && git tag renamed && "
-                              "git checkout -q base && sed -i 's/old name/new name/' names.c && git mv names.c moved.c && git commit -q -a -m candidate && git tag candidate",
+                              "git commit -q -m base && git tag base && sed -i 's/buster-" "wf-cc,/buster-cc,/' names.c && git diff > '%s/names.patch' && git commit -q -a -m renamed && git tag renamed && "
+                              "git checkout -q base && sed -i 's/buster-" "wf-cc,/buster-cc,/' names.c && git mv names.c moved.c && git commit -q -a -m candidate && git tag candidate",
                               root, good_record)) == 0;
     static char* const names[4] = { "base", "renamed", "names.patch", "candidate" };
     Revision revisions[3] = { 0 };
@@ -1622,6 +1893,33 @@ static int self_test(void)
         ok = made && test_judged(&queue_faults[f], &problems) && system("git checkout -q -- .") == 0;
         judged += 1u;
     }
+    // Renamed parents that do more than their patch should, each with a patch that makes exactly their tree and a report about them.
+    static const Fault more[] = {
+        { "a renamed parent with another statement", "sed -i 's/more/less/' names.c", "names.patch changes more than the programs' names in line 2 of names.c", true },
+        { "one with a name and something else in a line", "sed -i 's/runs/starts/' names.c", "names.patch changes more than the programs' names in line 1 of names.c", true },
+        { "one with a longer word's name", "sed -i 's/buster-" "wf-ccx/buster-ccx/' names.c", "names.patch changes more than the programs' names in line 1 of names.c", true },
+        { "one with a line more", "echo new >> names.c", "names.patch changes more than the programs' names in line 3 of names.c", true },
+        { "one whose last line has no end", "truncate -s -1 names.c", "names.patch changes more than the programs' names in line 2 of names.c", true },
+        { "one with a file that can be executed", "chmod +x names.c", "names.patch adds, deletes or turns names.c into something else", true },
+        { "one with another file", "echo new > added.c", "names.patch adds, deletes or turns added.c into something else", true },
+        { "one that only renames", "true", NULL, true },
+    };
+    for (uint32_t f = 0u; f < sizeof(more) / sizeof(more[0]) && ok; f += 1u)
+    {
+        Problems problems = { .quiet = true };
+        bool made = system(text_of("rm -rf '%s' && cp -r '%s' '%s' && git checkout -q base && sed -i 's/buster-" "wf-cc,/buster-cc,/' names.c && { %s; } && git add -A && git diff --cached --binary > '%s/names.patch' && "
+                                   "git commit -q -m more && git tag -f more > /dev/null && git checkout -q candidate && sed -i \"s/^evidence base .*/evidence base $(git rev-parse more) $(git rev-parse 'more^{tree}')/; "
+                                   "s/^\\(evidence program base [^ ]*\\) ............/\\1 $(git rev-parse more | cut -c1-12)/\" '%s/code.report'",
+                                   record, good_record, record, more[f].command, record, record)) == 0;
+        static char* const with[4] = { "base", "more", "names.patch", "candidate" };
+        (void)dup2(nothing, 1);
+        made = made && receipt_make(record, with) == 0;
+        fflush(stdout);
+        (void)dup2(out, 1);
+        receipt_check(&problems, record, &(Asked){ .base_commit = revisions[0].commit, .base_tree = revisions[0].tree, .tree = revisions[2].tree, .root = root });
+        ok = made && test_judged(&more[f], &problems);
+        judged += 1u;
+    }
     // A base that isn't in the repository.
     static const Fault nowhere = { "a base that isn't there", "", "the base's inventory can't be read", false };
     if (ok)
@@ -1643,8 +1941,8 @@ static int self_test(void)
     ok = ok && receipt_run(report, "test", "a/hand", 1, passes) == 2;
     (void)dup2(errors, 2);
     ok = ok && chdir("/") == 0;
-    ok = system(text_of("rm -rf '%s'", work)) == 0 && ok;
-    printf("receipt --self-test: %s (%u records and runs of a queue, all but four with a fault that is refused in its own words)\n", ok ? "PASS" : "FAIL", judged);
+    ok = system(text_of("rm -rf '%s'", work)) == 0 && ok && known;
+    printf("receipt --self-test: %s (%u records and runs of a queue, all but six with a fault that is refused in its own words)\n", ok ? "PASS" : "FAIL", judged);
     return ok ? 0 : 1;
 }
 

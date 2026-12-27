@@ -802,7 +802,8 @@ static int wfs_hold(const char* directory, const char* self)
 // or keep a small comparison from joining it. Only exclusive.sh grants the machine, for a single hold as before.
 static int wfs_queue_open(const char* root, const WfsSettings* settings)
 {
-    const char* driver = wfs_driver_names[wfs_driver_of(settings)] + strlen("buster-wf-");
+    // Behind the last hyphen, whether the programs are called buster-wf-cc or, after the move, buster-cc.
+    const char* driver = strrchr(wfs_driver_names[wfs_driver_of(settings)], '-') + 1;
     const char* size = settings->corpus_count == BUSTER_WFS_CORPORA ? "full" : "subset";
     const char* path = wfb_text("%s/.wf-sweep-%s-%s", root, driver, size);
     // Keep this descriptor in the controller alone. Its exit frees the place even if it is killed.
