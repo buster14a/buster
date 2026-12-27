@@ -9,12 +9,12 @@
 //
 // OUTPUT was made in FOLDER with `LINKER @rsp -o OUTPUT OPTION...`. DIR has `root` from the first step, and by name or as
 // symbolic links `sandbox` (tools/ci/sandbox.c), `compiler` (a build's, for test-foreign-corpus), `absent`
-// (tools/ci/linked-absent.lock) and the linkers `buster-ld` and `ld.lld`. What is learned of a link once, for all of its outputs,
-// stays in DIR/links/NAME, by the contents of the link's files.
+// (tools/ci/linked-absent.lock) and the linker `ld.lld`. What is learned of a link once, for all of its outputs, stays in
+// DIR/links/NAME, by the contents of the link's files, lld and the options.
 //
 // Checked are, each with a line of its own:
-//   fields    its relocated fields, by test-foreign-corpus --output, for the files that this link of it loaded, and for a stripped
-//             output that -s changed nothing else;
+//   fields    its relocated fields, by test-foreign-corpus --output, for the files that this link of it loaded, as the linker says
+//             itself, and which have to be lld's; and for a stripped output that -s changed nothing else;
 //   names     beside lld's output, the libraries that it needs, the names that it exports with their versions, and the library that
 //             each import comes from;
 //   isolated  that the linker writes the same bytes with nothing there but the folder, itself and its libraries;
@@ -467,6 +467,7 @@ struct Linked
     const char* linker;
     char** options;
     const char* learned; // DIR/links/NAME
+    const char* line;    // a response file with the link's whole line, its own and the options
     const char* work;    // for this check alone
     const char* hash;
     uint32_t failures;
@@ -499,31 +500,105 @@ static LinkedWords linked_command(const Linked* linked, const char* response, co
     return result;
 }
 
-// What is learned of a link once: lld's dynamic names. Another lld or other bytes in the link's folder get a folder of their own: a
-// file's size and time don't tell its contents.
-static void linked_learn(Linked* linked)
+// The options of a linker for itself alone, which say nothing of the output: lld's link goes without them.
+static bool linked_own_option(const char* option)
 {
-    const char* key = linked_ask(linked_text("{ sha256sum < '%s/ld.lld'; cd '%s' && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -P 8 -n 256 sha256sum | LC_ALL=C sort -k 2 && find . -type l -printf '%%p -> %%l\\n' | LC_ALL=C sort; } | sha256sum | cut -c1-16",
-                                             linked_plain(linked->directory), linked_plain(linked->folder)));
-    linked_expect(strlen(key) == 16, "naming what is learned");
-    linked->learned = linked_text("%s/links/%s-%s", linked->directory, strrchr(linked->folder, '/') + 1, key);
-    if (access(linked_text("%s/done", linked->learned), F_OK) != 0)
+    return strcmp(option, "--no-incremental") == 0 || strncmp(option, "--cache=", 8) == 0;
+}
+
+// Writes the link's line, the response file's and then the options, a word on each line, but for those that strip the output where
+// `strips` isn't null, which then says whether there was one. Returns the file.
+static const char* linked_line(const Linked* linked, const char* name, bool own, bool* strips)
+{
+    const char* path = linked_text("%s/%s", linked->work, name);
+    char* line = NULL;
+    size_t room = 0;
+    FILE* in = fopen(linked_text("%s/rsp", linked->folder), "r");
+    FILE* out = fopen(path, "w");
+    linked_expect(in != NULL && out != NULL, "reading the response file");
+    if (strips != NULL)
     {
-        const char* made = linked_text("%s.%ld", linked->learned, (long)getpid());
-        linked_expect(linked_shell(linked_text("mkdir -p '%s' && rm -rf '%s'", made, linked->learned)) == 0, "making a folder");
-        const char* output = linked_text("%s/output", made);
-        LinkedWords words = { 0 };
-        linked_word(&words, linked_text("%s/ld.lld", linked->directory));
-        linked_word(&words, "@rsp");
-        linked_word(&words, "-o");
-        linked_word(&words, output);
-        linked_expect(linked_run(&words, linked->folder, NULL, linked_text("%s/lld.log", made)) == 0, "lld's link");
-        const LinkedFile names = linked_read(output);
-        linked_expect(names.valid, "reading lld's names");
-        linked_keep(&names, linked_text("%s/names", made));
-        unlink(output);
-        linked_expect(linked_shell(linked_text("touch '%s/done' && mv '%s' '%s'", made, made, linked->learned)) == 0, "keeping what was learned");
+        *strips = false;
     }
+    char** option = linked->options;
+    for (bool more = true; more;)
+    {
+        const bool file = in != NULL && getline(&line, &room, in) > 0;
+        if (!file && in != NULL)
+        {
+            fclose(in);
+            in = NULL;
+        }
+        const char* word = file ? line : *option;
+        more = word != NULL;
+        const size_t length = more ? strcspn(word, "\n") : 0;
+        const bool strip = (length == 2 && strncmp(word, "-s", 2) == 0) || (length == 11 && strncmp(word, "--strip-all", 11) == 0);
+        const bool left = (strip && strips != NULL) || (!file && more && !own && linked_own_option(word));
+        if (strip && strips != NULL)
+        {
+            *strips = true;
+        }
+        if (!file && more)
+        {
+            if (word[0] == '@' || word[length] != '\0')
+            {
+                linked_die("an option that isn't understood: %s", word);
+            }
+            option += 1;
+        }
+        if (more && !left)
+        {
+            fprintf(out, "%.*s\n", (int)length, word);
+        }
+    }
+    linked_expect(fclose(out) == 0, "writing a response file");
+    free(line);
+    return path;
+}
+
+// The folder's files for the key of what is learned: regular ones, and links by what they lead to.
+static FILE* linked_listed;
+static size_t linked_folder_length;
+
+static int linked_list(const char* path, const struct stat* status, int kind, struct FTW* walk)
+{
+    struct stat target;
+    (void)status;
+    (void)walk;
+    const bool link = kind == FTW_SL;
+    const bool there = stat(path, &target) == 0;
+    if (kind == FTW_DNR || kind == FTW_NS || !there)
+    {
+        linked_die("can't read %s: %s", path, strerror(errno));
+    }
+    if (link && S_ISDIR(target.st_mode))
+    {
+        // Its files are listed where they are, if that is in the folder.
+        char* real = realpath(path, NULL);
+        char* root = linked_text("%.*s", (int)linked_folder_length, path);
+        if (real == NULL || strncmp(real, root, linked_folder_length) != 0 || real[linked_folder_length] != '/')
+        {
+            linked_die("%s leads to a folder outside of the link's, whose files aren't looked at", path);
+        }
+    }
+    else if (S_ISREG(target.st_mode))
+    {
+        fwrite(path, strlen(path) + 1, 1, linked_listed);
+    }
+    return 0;
+}
+
+// The hash of the names and the contents of all files of the link's folder.
+static const char* linked_contents(const Linked* linked)
+{
+    linked_listed = fopen(linked_text("%s/contents", linked->work), "w");
+    linked_folder_length = strlen(linked->folder);
+    linked_expect(linked_listed != NULL && nftw(linked->folder, linked_list, 32, FTW_PHYS) == 0 && fclose(linked_listed) == 0, "listing the link's files");
+    // Each process writes a file of its own. xargs fails if one of them does.
+    linked_expect(linked_shell(linked_text("mkdir '%s/sums' && xargs -0 -P 8 -n 256 sh -c 'sha256sum \"$@\" > \"$0/$$\"' '%s/sums' < '%s/contents'", linked->work, linked->work, linked->work)) == 0, "hashing the link's files");
+    const char* result = linked_ask(linked_text("cat '%s'/sums/* | LC_ALL=C sort -k 2 | sha256sum | cut -c1-64", linked->work));
+    linked_expect(strlen(result) == 64, "hashing the link's files");
+    return result;
 }
 
 // The files that a trace names, by their resolved paths, each with its member's name; in order.
@@ -538,7 +613,7 @@ static LinkedNames linked_files(const char* trace, const char* folder)
     while (in != NULL && getline(&line, &room, in) > 0)
     {
         line[strcspn(line, "\n")] = '\0';
-        char* path = strncmp(line, "trace: ", 7) == 0 ? line + 7 : line;
+        char* path = line;
         char* member = path[0] != '\0' && path[strlen(path) - 1] == ')' ? strrchr(path, '(') : NULL;
         const char* name = member != NULL ? linked_text("%s", member) : "";
         if (member != NULL)
@@ -550,7 +625,8 @@ static LinkedNames linked_files(const char* trace, const char* folder)
             last = linked_text("%s", path);
             resolved = realpath(path[0] == '/' ? path : linked_text("%s/%s", folder, path), NULL);
         }
-        if (resolved != NULL)
+        // The libraries are for the names' check.
+        if (resolved != NULL && (member != NULL || strstr(strrchr(resolved, '/'), ".so") == NULL))
         {
             linked_add(&result, linked_text("%s%s", resolved, name), false);
         }
@@ -564,73 +640,240 @@ static LinkedNames linked_files(const char* trace, const char* folder)
     return result;
 }
 
-// The files that the output's own link loaded, as --trace names them, or NULL with the reason in `why`. The linker says it itself,
-// with its options, if it writes the same bytes again. mold also names members that it didn't load, and wild has no such option:
-// they get buster-ld's, with the same options, all of which mold has to name too. test-foreign-corpus --output refuses the
-// output if it has a name that isn't one of the files'.
-static const char* linked_trace(const Linked* linked, const char** why)
+// What is learned of a link once: lld's files and dynamic names for the same line. Another lld, another line or other bytes in the
+// link's folder get a folder of their own: a file's size and time don't tell its contents.
+static void linked_learn(Linked* linked)
 {
-    const char* result = linked_text("%s/trace", linked->work);
-    const char* made = linked_text("%s/traced", linked->work);
-    LinkedWords words = linked_command(linked, "@rsp", made);
-    linked_word(&words, "--trace");
-    const bool same = linked_run(&words, linked->folder, result, linked_text("%s/trace.log", linked->work)) == 0 && strcmp(linked_hash(made), linked->hash) == 0;
-    const bool named = same && linked_shell(linked_text("test -s '%s'", result)) == 0;
-    const bool wide = named && linked_shell(linked_text("grep -q '^trace: ' '%s'", result)) == 0;
-    *why = "the files that it says itself";
-    if (!named || wide)
+    const char* line = linked_line(linked, "line.lld", false, NULL);
+    const char* key = linked_ask(linked_text("printf '%%s %%s %%s\\n' %s %s %s | sha256sum | cut -c1-16", linked_hash(linked_text("%s/ld.lld", linked->directory)), linked_hash(line), linked_contents(linked)));
+    linked_expect(strlen(key) == 16, "naming what is learned");
+    linked->learned = linked_text("%s/links/%s-%s", linked->directory, strrchr(linked->folder, '/') + 1, key);
+    if (access(linked_text("%s/done", linked->learned), F_OK) != 0)
     {
-        const char* ours = linked_text("%s/trace.ours", linked->work);
-        words = linked_command(linked, "@rsp", made);
-        words.items[0] = linked_text("%s/buster-ld", linked->directory);
+        const char* made = linked_text("%s.%ld", linked->learned, (long)getpid());
+        linked_expect(linked_shell(linked_text("mkdir -p '%s' && rm -rf '%s'", made, linked->learned)) == 0, "making a folder");
+        const char* output = linked_text("%s/output", made);
+        LinkedWords words = { 0 };
+        linked_word(&words, linked_text("%s/ld.lld", linked->directory));
+        linked_word(&words, linked_text("@%s", line));
         linked_word(&words, "--trace");
-        const bool traced = linked_run(&words, linked->folder, ours, linked_text("%s/trace.log", linked->work)) == 0;
-        const LinkedNames files = linked_files(ours, linked->folder);
-        const LinkedNames named_by_it = wide ? linked_files(result, linked->folder) : files;
-        bool among = traced && files.count != 0;
-        for (size_t f = 0; among && f < files.count; f += 1)
-        {
-            among = linked_find(&named_by_it, files.items[f].text) != NULL;
-        }
-        *why = !traced ? "it doesn't say which files it loaded, and buster-ld doesn't take its options" : !among ? "buster-ld loaded a file that it doesn't name" : "buster-ld's files, as its names confirm";
-        result = among ? ours : NULL;
+        linked_word(&words, "-o");
+        linked_word(&words, output);
+        linked_expect(linked_run(&words, linked->folder, linked_text("%s/trace", made), linked_text("%s/lld.log", made)) == 0, "lld's link of the same line");
+        const LinkedFile names = linked_read(output);
+        linked_expect(names.valid, "reading lld's names");
+        linked_keep(&names, linked_text("%s/names", made));
+        unlink(output);
+        linked_expect(linked_shell(linked_text("touch '%s/done' && mv '%s' '%s'", made, made, linked->learned)) == 0, "keeping what was learned");
     }
-    unlink(made);
+}
+
+// How a linker says which files it loaded.
+typedef enum LinkedWay
+{
+    LINKED_WAY_UNKNOWN,
+    LINKED_WAY_TRACE,  // --trace
+    LINKED_WAY_MAP,    // -Map has each section with its file, and --trace all members that it opened
+    LINKED_WAY_LAYOUT, // WILD_WRITE_LAYOUT=1 writes a file beside the output, with each file and where its sections are
+} LinkedWay;
+
+static LinkedWay linked_way(const char* linker)
+{
+    static const struct
+    {
+        const char* name;
+        LinkedWay way;
+    } ways[] = {
+        { "buster-ld", LINKED_WAY_TRACE }, { "ld.lld", LINKED_WAY_TRACE }, { "auld", LINKED_WAY_TRACE }, { "bald", LINKED_WAY_TRACE }, { "mold", LINKED_WAY_MAP }, { "ld.mold", LINKED_WAY_MAP }, { "wild", LINKED_WAY_LAYOUT }, { "ld.wild", LINKED_WAY_LAYOUT },
+    };
+    LinkedWay result = LINKED_WAY_UNKNOWN;
+    for (uint32_t i = 0; i < sizeof(ways) / sizeof(ways[0]); i += 1)
+    {
+        result = strcmp(strrchr(linker, '/') + 1, ways[i].name) == 0 ? ways[i].way : result;
+    }
     return result;
 }
 
-// Whether the response file strips the output; then one without that is written to `path`.
-static bool linked_unstripped(const Linked* linked, const char* path)
+// The files of a mold map, each once. A line of the map is "ADDRESS SIZE ALIGNMENT    FILE:(SECTION)", where an archive's member is
+// FILE(MEMBER).
+static bool linked_read_map(const char* map, const char* path)
 {
     char* line = NULL;
     size_t room = 0;
-    bool result = false;
-    FILE* in = fopen(linked_text("%s/rsp", linked->folder), "r");
+    FILE* in = fopen(map, "r");
     FILE* out = fopen(path, "w");
-    linked_expect(in != NULL && out != NULL, "reading the response file");
-    while (getline(&line, &room, in) > 0)
+    linked_expect(out != NULL, "writing a list of files");
+    uint64_t count = 0;
+    while (in != NULL && getline(&line, &room, in) > 0)
     {
-        const bool strips = strcmp(line, "-s\n") == 0 || strcmp(line, "--strip-all\n") == 0 || strcmp(line, "-s") == 0 || strcmp(line, "--strip-all") == 0;
-        result = result || strips;
-        if (!strips)
+        char* end = NULL;
+        for (char* at = strstr(line, ":("); at != NULL; at = strstr(at + 1, ":("))
         {
-            fputs(line, out);
+            end = at;
+        }
+        char* file = line + strspn(line, " ");
+        for (uint32_t column = 0; column < 3; column += 1)
+        {
+            file += strcspn(file, " ");
+            file += strspn(file, " ");
+        }
+        if (end != NULL && file < end)
+        {
+            fprintf(out, "%.*s\n", (int)(end - file), file);
+            count += 1;
         }
     }
-    fclose(in);
-    linked_expect(fclose(out) == 0, "writing a response file");
+    if (in != NULL)
+    {
+        fclose(in);
+    }
     free(line);
+    linked_expect(fclose(out) == 0 && linked_shell(linked_text("LC_ALL=C sort -u -o '%s' '%s'", path, path)) == 0, "writing a list of files");
+    return count != 0;
+}
+
+// A number of wild's layout file: seven bits a byte, the lowest first, and the eighth where more follow.
+static uint64_t linked_number(const uint8_t* bytes, uint64_t size, uint64_t* at, bool* right)
+{
+    uint64_t result = 0;
+    bool more = true;
+    for (uint32_t shift = 0; *right && more; shift += 7)
+    {
+        *right = *at < size && shift < 64;
+        const uint8_t byte = *right ? bytes[*at] : 0;
+        result |= *right ? (uint64_t)(byte & 0x7f) << shift : 0;
+        more = (byte & 0x80) != 0;
+        *at += 1;
+    }
     return result;
+}
+
+static const char* linked_letters(const uint8_t* bytes, uint64_t size, uint64_t* at, bool* right)
+{
+    const uint64_t length = linked_number(bytes, size, at, right);
+    *right = *right && *at <= size && length <= size - *at;
+    const char* result = *right ? linked_text("%.*s", (int)length, (const char*)bytes + *at) : "";
+    *right = *right && strlen(result) == length && strchr(result, '\n') == NULL;
+    *at += length;
+    return result;
+}
+
+// The files of wild 0.10's layout: a count, and for each file its path, 0 or 1 and the range in the archive and the member's name, a
+// count and for each section 0 or 1 and its range in memory, and a 0. A last 0 ends it. Anything else isn't understood, and fails.
+static bool linked_read_layout(const char* layout, const char* path)
+{
+    struct stat status = { 0 };
+    const int file = open(layout, O_RDONLY | O_CLOEXEC);
+    const uint8_t* bytes = file >= 0 && fstat(file, &status) == 0 && status.st_size > 0 ? mmap(NULL, (size_t)status.st_size, PROT_READ, MAP_PRIVATE, file, 0) : MAP_FAILED;
+    const uint64_t size = (uint64_t)status.st_size;
+    bool right = bytes != MAP_FAILED;
+    uint64_t at = 0;
+    FILE* out = fopen(path, "w");
+    linked_expect(out != NULL, "writing a list of files");
+    const uint64_t count = linked_number(bytes, size, &at, &right);
+    for (uint64_t f = 0; right && f < count; f += 1)
+    {
+        const char* name = linked_letters(bytes, size, &at, &right);
+        const uint64_t member = linked_number(bytes, size, &at, &right);
+        right = right && member <= 1;
+        if (right && member == 1)
+        {
+            (void)linked_number(bytes, size, &at, &right);
+            (void)linked_number(bytes, size, &at, &right);
+            name = linked_text("%s(%s)", name, linked_letters(bytes, size, &at, &right));
+        }
+        const uint64_t sections = linked_number(bytes, size, &at, &right);
+        for (uint64_t s = 0; right && s < sections; s += 1)
+        {
+            const uint64_t placed = linked_number(bytes, size, &at, &right);
+            right = right && placed <= 1;
+            for (uint32_t k = 0; right && k < 2 * placed; k += 1)
+            {
+                (void)linked_number(bytes, size, &at, &right);
+            }
+        }
+        right = right && linked_number(bytes, size, &at, &right) == 0 && right;
+        if (right)
+        {
+            fprintf(out, "%s\n", name);
+        }
+    }
+    right = right && count != 0 && linked_number(bytes, size, &at, &right) == 0 && right && at == size;
+    if (bytes != MAP_FAILED)
+    {
+        munmap((void*)(uintptr_t)bytes, (size_t)size);
+    }
+    if (file >= 0)
+    {
+        close(file);
+    }
+    linked_expect(fclose(out) == 0, "writing a list of files");
+    return right;
+}
+
+// The files that the output's own link loaded, as the linker says itself by the same link again, or NULL with the reason in `why`.
+// Without the same bytes it would be another link's list. The file has the output's name, as a program that defines versions has it for the
+// first of them. `opened` gets a list with files that it may have loaded beside those, whose
+// code isn't in the output, but whose references may be: mold keeps the imports of what garbage collection drops.
+static const char* linked_trace(const Linked* linked, const char** opened, const char** why)
+{
+    const LinkedWay way = linked_way(linked->linker);
+    const char* files = linked_text("%s/files", linked->work);
+    const char* trace = linked_text("%s/trace", linked->work);
+    const char* made = linked_text("%s/traced/%s", linked->work, strrchr(linked->output, '/') + 1);
+    const char* map = linked_text("%s/map", linked->work);
+    const char* layout = linked_text("%s.layout", made);
+    LinkedWords words = linked_command(linked, "@rsp", made);
+    if (way == LINKED_WAY_TRACE || way == LINKED_WAY_MAP)
+    {
+        linked_word(&words, "--trace");
+    }
+    if (way == LINKED_WAY_MAP)
+    {
+        linked_word(&words, linked_text("-Map=%s", map));
+    }
+    if (way == LINKED_WAY_LAYOUT)
+    {
+        linked_expect(setenv("WILD_WRITE_LAYOUT", "1", 1) == 0, "setting a variable");
+    }
+    const bool ran = way != LINKED_WAY_UNKNOWN && linked_run(&words, linked->folder, trace, linked_text("%s/trace.log", linked->work)) == 0;
+    unsetenv("WILD_WRITE_LAYOUT");
+    const bool same = ran && strcmp(linked_hash(made), linked->hash) == 0;
+    const bool read = same && (way == LINKED_WAY_TRACE ? linked_shell(linked_text("test -s '%s' && cp '%s' '%s'", trace, trace, files)) == 0 :
+                               way == LINKED_WAY_MAP   ? linked_read_map(map, files) && linked_shell(linked_text("sed -i 's/^trace: //' '%s'", trace)) == 0 :
+                                                         linked_read_layout(layout, files));
+    *opened = way == LINKED_WAY_MAP ? trace : files;
+    *why = way == LINKED_WAY_UNKNOWN ? "how this linker names the files that it loads isn't known" : !ran ? "it doesn't link again with the option that names its files" : !same ? "it writes other bytes when it names its files" : !read ? "it doesn't name its files" : "";
+    if (read)
+    {
+        // An archive's members are chosen by the line alone, so every linker has to choose lld's.
+        const LinkedNames own = linked_files(files, linked->folder);
+        const LinkedNames lld = linked_files(linked_text("%s/trace", linked->learned), linked->folder);
+        for (size_t f = 0; (*why)[0] == '\0' && f < own.count; f += 1)
+        {
+            *why = linked_find(&lld, own.items[f].text) == NULL ? linked_text("it loaded %s, which lld didn't", own.items[f].text) : "";
+        }
+        // A map has only what has a section in the output.
+        for (size_t f = 0; way != LINKED_WAY_MAP && (*why)[0] == '\0' && f < lld.count; f += 1)
+        {
+            *why = linked_find(&own, lld.items[f].text) == NULL ? linked_text("it didn't load %s, which lld did", lld.items[f].text) : "";
+        }
+        *why = (*why)[0] == '\0' && (own.count == 0 || lld.count == 0) ? "it names no object file" : *why;
+    }
+    unlink(made);
+    unlink(layout);
+    return (*why)[0] == '\0' ? files : NULL;
 }
 
 static void linked_check_fields(Linked* linked)
 {
     const char* base = strrchr(linked->linker, '/') + 1;
-    const char* files = "";
-    const char* trace = linked_trace(linked, &files);
-    const char* response = linked_text("%s/unstripped", linked->work);
-    const char* twin = linked_text("%s/twin/output", linked->work);
-    const bool strips = linked_unstripped(linked, response);
+    const char* why = "";
+    const char* opened = "";
+    const char* files = linked_trace(linked, &opened, &why);
+    const char* twin = linked_text("%s/twin/%s", linked->work, strrchr(linked->output, '/') + 1);
+    bool strips = false;
+    const char* line = linked_line(linked, "line", true, &strips);
     bool made = true;
     LinkedWords words = { 0 };
     linked_word(&words, linked_text("%s/compiler", linked->directory));
@@ -638,24 +881,32 @@ static void linked_check_fields(Linked* linked)
     linked_word(&words, "--output");
     linked_word(&words, linked->folder);
     linked_word(&words, linked->output);
-    linked_word(&words, trace != NULL ? trace : "");
+    linked_word(&words, files != NULL ? files : "");
+    linked_word(&words, "--opened");
+    linked_word(&words, opened);
+    linked_word(&words, "--line");
+    linked_word(&words, line);
     // lld and the linkers made from it.
-    if (strstr(base, "lld") != NULL || strcmp(base, "auld") == 0 || strcmp(base, "bald") == 0)
+    if (strcmp(base, "ld.lld") == 0 || strcmp(base, "auld") == 0 || strcmp(base, "bald") == 0)
     {
         linked_word(&words, "--redirects");
     }
-    if (strips && trace != NULL)
+    if (strips && files != NULL)
     {
-        const LinkedWords command = linked_command(linked, linked_text("@%s", response), twin);
+        LinkedWords command = { 0 };
+        linked_word(&command, linked->linker);
+        linked_word(&command, linked_text("@%s", line));
+        linked_word(&command, "-o");
+        linked_word(&command, twin);
         made = linked_run(&command, linked->folder, NULL, linked_text("%s/twin.log", linked->work)) == 0;
         linked_word(&words, "--twin");
         linked_word(&words, twin);
     }
     const char* log = linked_text("%s/fields.log", linked->work);
-    const int status = made && trace != NULL ? linked_run(&words, NULL, log, NULL) : 1;
-    const char* line = trace == NULL ? "" : linked_ask(linked_text("grep -m 1 'contents:' '%s' | sed 's/^ *[^:]*: //; s/ (\\([0-9]* debug sections with [0-9]* fields\\), .*skipped/, \\1, skipped/; s/ (.*skipped/, skipped/; s/)$//'", log));
-    linked_say(linked, "fields", status == 0 && made && trace != NULL, "%s%s%s%s", line, line[0] != '\0' ? "; " : "", files, trace == NULL ? "" : !made ? "; no link without -s" : strips ? "; without -s the same program" : "");
-    if (status != 0 && trace != NULL)
+    const int status = made && files != NULL ? linked_run(&words, NULL, log, NULL) : 1;
+    const char* said = files == NULL ? why : linked_ask(linked_text("grep -m 1 'contents:' '%s' | sed 's/^ *[^:]*: //; s/ (\\([0-9]* debug sections with [0-9]* fields\\), .*skipped/, \\1, skipped/; s/ (.*skipped/, skipped/; s/)$//'", log));
+    linked_say(linked, "fields", status == 0 && made && files != NULL, "%s%s", said, files == NULL ? "" : !made ? "; no link without -s" : strips ? "; without -s the same program" : "");
+    if (status != 0 && files != NULL)
     {
         (void)linked_shell(linked_text("tail -n 5 '%s'", log));
     }
@@ -1280,7 +1531,7 @@ static int linked_check(const char* directory, const char* folder, const char* o
     }
     linked.name = name;
     linked.work = linked_ask(linked_text("mkdir -p '%s/links' && mktemp -d '%s/work-XXXXXX'", linked_plain(linked.directory), linked.directory));
-    linked_expect(linked.work[0] != '\0' && linked_shell(linked_text("cd '%s' && mkdir own stand program twin isolated", linked.work)) == 0, "making a folder");
+    linked_expect(linked.work[0] != '\0' && linked_shell(linked_text("cd '%s' && mkdir own stand program traced twin isolated", linked.work)) == 0, "making a folder");
     linked.hash = linked_hash(linked.output);
     const LinkedFile file = linked_read(linked.output);
     linked_learn(&linked);

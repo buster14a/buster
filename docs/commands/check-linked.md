@@ -25,8 +25,9 @@ build/check-linked check ~/linked ~/suite/clang-release /tmp/output /usr/bin/mol
 - **How long a check takes:** on the 9700X 8 to 55 s for the debug links of Blender, Clang, Firefox, Godot and PyTorch. ClickHouse debug
   needs more than the 100 s of one hold of its lock, so it can't be checked there.
 - **`check DIR FOLDER OUTPUT LINKER [OPTION...]`** takes an output that `LINKER @rsp -o OUTPUT OPTION...` made in
-  `FOLDER`, and exits with 0 if it is right, with 3 if it is right in part, as it starts only with stand-ins, and with 1 if not. lld's
-  names of a link are kept in `DIR/links`, by the contents of the link's files.
+  `FOLDER`. Every part of the check goes by that whole line, and so does lld's link that it is compared with, but for bald's `--no-incremental` and
+  `--cache`. It and exits with 0 if it is right, with 3 if it is right in part, as it starts only with stand-ins, and with 1 if not. lld's
+  files and names are kept in `DIR/links`, by the line and the contents of lld and of all files in the folder, also behind symbolic links.
 - **`lacks DIR FOLDER OUTPUT`** prints what an output needs that neither the link's folder nor the packages have, as lines for
   `linked-absent.lock`.
 - **The test** is `tests/ci/check-linked.c`, which CI runs: a small link's right outputs, and changed ones that each check has to refuse.
@@ -51,16 +52,21 @@ Any other name or library that is missing is a fault.
 
 ## The files of a link
 
-The fields can be checked only against the files that this output was made of. An archive's members and the options decide them, so each
-output's own link is made again, with its options and `--trace`.
+The fields can be checked only against the files that this output was made of. Each linker says them itself, by the same link again
+with an option for it, which has to give the same bytes. If it doesn't, the check fails.
 
-- **`buster-ld`, lld, auld and bald** print their files. The link has to give the same bytes again.
-- **mold** also prints members that it didn't load, and **wild** has no such option. They get `buster-ld`'s files, by a link with the same
-  options. mold has to print all of these too.
-- **For every linker** the output's names have to be the files': each one that it defines, local ones too, is one that a file
-  defines, and each import is one that a file refers to (`foreign_corpus_names_test.c`). So a member that the list
-  doesn't have shows. Members of one name in one archive can't be told apart.
-- **GNU ld** prints archives without their members, so its outputs can't be checked.
+| Linkers | How |
+| --- | --- |
+| `buster-ld`, lld, auld, bald | `--trace` |
+| mold | `-Map` has every section in the output with its file. `--trace` also names members that it didn't load, so that list only explains imports, merged constants and groups' names |
+| wild 0.10 | `WILD_WRITE_LAYOUT=1` writes a file with each input and where its sections are. Its format has no name or version, so anything that doesn't read to the last byte is refused |
+
+- **They have to be lld's files.** The line alone decides which members of an archive are loaded. mold's map has only those with a section in the output.
+- **The output's names have to be the files' too:** each one that it defines, local ones as well, is one that a file defines, and each import
+  is one that a file refers to (`foreign_corpus_names_test.c`).
+- **What fails though it may be right:** any other linker's output, GNU ld's among them. And one of lld's that defines versions without a `-soname`: lld
+  writes the output's whole path into it, which the second link can't have. No link of the suite is like that.
+- **What can't be told apart:** members of one name in one archive.
 
 **wild** collects garbage unless it is told not to. With `--no-gc-sections` it writes a quarter more code than lld for Godot, so its default is
 the closer to equal work.
