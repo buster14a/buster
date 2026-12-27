@@ -518,7 +518,7 @@ static uint32_t* wf_spmd_locals(WfB1FnCtx* fc, WfSpmdLoop* loop, uint32_t end)
                 {
                     const __mmask16 live = (__mmask16)_bzhi_u32(0xffffu, end - j < 16u ? end - j : 16u);
                     const __m128i levels = _mm_maskz_loadu_epi8(live, eng->tile->brace_depth + j);
-                    const uint32_t ends = _mm_mask_cmplt_epu8_mask(live, levels, depth);
+                    const uint32_t ends = (uint32_t)live & (uint32_t)_mm_cmplt_epu8_mask(levels, depth);
                     const __mmask16 scope = ends == 0u ? live : (__mmask16)((ends & (0u - ends)) - 1u);
                     const __mmask16 same = _mm512_mask_cmpeq_epi32_mask(scope, _mm512_maskz_loadu_epi32(scope, d + j), name);
                     _mm512_mask_storeu_epi32(bindings + j, same, _mm512_set1_epi32((int)i));

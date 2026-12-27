@@ -1285,7 +1285,8 @@ static void wf_gang_arithmetic(WfGang* g, uint32_t first, uint32_t end)
                 const __m512i indexes = _mm512_add_epi32(pair, _mm512_set1_epi32((int)j));
                 const __m512i hx = _mm512_permutex2var_epi32(h, indexes, x);
                 const __m512i yz = _mm512_permutex2var_epi32(y, indexes, _mm512_set1_epi32(-1));
-                const __m512i aux = _mm512_maskz_permutexvar_epi32(0x1111u, _mm512_add_epi32(_mm512_srli_epi32(lanes, 2), _mm512_set1_epi32((int)j)), op);
+                const __m512i positions = _mm512_add_epi32(_mm512_srli_epi32(lanes, 2), _mm512_set1_epi32((int)j));
+                const __m512i aux = _mm512_maskz_mov_epi32(0x1111u, _mm512_permutexvar_epi32(positions, op));
                 const __mmask16 live = len - j >= 4u ? 0xffffu : (__mmask16)((1u << ((len - j) * 4u)) - 1u);
                 _mm512_mask_storeu_epi32(fn->insts + dst, live, _mm512_permutex2var_epi32(hx, quad, yz));
                 _mm512_mask_storeu_epi32(fn->aux + dst, live, aux);
