@@ -118,11 +118,11 @@ deleted. So another path, a symbolic link and a hard link count too. The unit fa
 or `the depfile is an input file`, and the source stays; `/dev/null` may be both. Where the kernel doesn't say who an input
 is, for a directory that may not be searched as an example, the existing file isn't written over either (`cannot tell whether
 the output file is an input file`). The answer holds for that moment: a source that something else replaces during the
-compile isn't protected.
+compile isn't protected. Headers aren't inputs here: `-o a.h` writes over `a.h`, as with gcc and clang.
 
 It costs next to nothing (`wf_out_is_input_cold`). The writers know the old file's size and link count anyway, and each file
 is opened with `O_NOFOLLOW` first, which says whether its name is a link. Before a batch writes over its first file it opens
-the inputs that are still to come, as their units would later. Every input is asked who it is only where that leaves it open:
+the inputs that are still to come, pipes among them, as their units would later. Every input is asked who it is only where that leaves it open:
 an input is a link or called `*.o` or `*.d`, an output has a second name, an input didn't open, or too few descriptors would
 be left. To ask always takes 3% of musl's and c-testsuite's batches
 ([measured](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/jolt-comparison-2026-12-26/outputs-6532)).
@@ -203,7 +203,8 @@ escaping; paths containing newlines must use the binary form. Both forms are bou
 paths and 1,024-byte request IDs. Before anything is opened for writing, destination preflight checks entry objects,
 depfiles and a non-stdout `--manifest-report` path against duplicate destinations, against each other and against input
 paths (the manifest file and entry sources), including lexical aliases (`out/a.o`, `./out/a.o`, `sub/../out/a.o`),
-symlinked parent directories and existing file inodes. No shell or environment evaluation is performed.
+symlinked parent directories and existing file inodes. A path that can't be looked up, for a directory that may not be
+searched as an example, refuses the manifest too. No shell or environment evaluation is performed.
 
 GNU Make 4.0 or later can write the text manifest directly, truncating it during Makefile parsing and using the depfiles
 to drive header edits. Serialize appends (`make -j1` or `.NOTPARALLEL` for the collector) or write per-rule manifests;

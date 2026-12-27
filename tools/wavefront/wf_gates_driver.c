@@ -2240,6 +2240,19 @@ static void wf_dr_manifest_refusals(WfFx* fx)
     wf_dr_need_absent(fx, "a report path that collides", "mf/out/rc2.o");
     wf_dr_need_absent(fx, "a report path that collides", "mf/out/rc2.d");
 
+    // A source that nobody can look up may be any existing destination. Root can look up all.
+    if (geteuid() != 0u)
+    {
+        wf_dr_fresh(fx, "mf/closed");
+        wf_dr_write(fx, "mf/closed/a.c", old);
+        wf_dr_write(fx, "mf/out/first.o", "sentinel\n");
+        wf_dr_manifest(fx, "dup.bin", "d1/a.c\tout/first.o\t\t\tf1\nclosed/a.c\tout/second.o\t\t\tf2\n");
+        wf_fx_need(fx, chmod(wf_dr_at(fx, "mf/closed"), 0), "a directory that may not be searched");
+        wf_dr_refuse(fx, "cannot tell which file an input path leads to", fx->cc, "mf", "-Iinc @../dup.bin");
+        wf_fx_need(fx, chmod(wf_dr_at(fx, "mf/closed"), 0700), "the directory can be searched again");
+        wf_dr_need_text(fx, fx->cc, "mf/out/first.o", "sentinel\n");
+    }
+
     static const WfDrFile malformed[] = {
         { "bad/empty.bin", "" },
         { "bad/short.bin", "WFMAN001" },

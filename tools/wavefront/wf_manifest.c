@@ -668,7 +668,13 @@ BUSTER_WF_COLD static bool wf_manifest_check_add(WfManifestCheck* check, const c
         }
     }
     struct stat st;
-    bool has_file = ok && !already_known && stat(path, &st) == 0;
+    const long error = ok && !already_known ? wf_sys_call3(SYS_stat, (long)path, (long)&st, 0) : -ENOENT;
+    bool has_file = error == 0;
+    if (wf_is_file_unknown(error))
+    {
+        ok = false;
+        *reason = is_input ? "cannot tell which file an input path leads to" : "cannot tell which file an output destination leads to";
+    }
     if (ok && !already_known && has_file && S_ISDIR(st.st_mode))
     {
         if (is_input)

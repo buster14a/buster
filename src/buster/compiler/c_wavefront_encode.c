@@ -217,14 +217,19 @@ typedef enum WfSameFile
     WF_FILE_UNKNOWN,
 } WfSameFile;
 
+// Whether stat's error, 0 for none, leaves open which file a name leads to. The three that don't say that it leads to none.
+static inline bool wf_is_file_unknown(long error)
+{
+    return error != 0 && error != -ENOENT && error != -ENOTDIR && error != -ELOOP;
+}
+
 BUSTER_WF_COLD
 static WfSameFile wf_is_file_cold(const char* path, const struct stat* st)
 {
     struct stat other;
     const long error = wf_sys_call3(SYS_stat, (long)path, (long)&other, 0);
     const bool same = error == 0 && other.st_dev == st->st_dev && other.st_ino == st->st_ino;
-    const bool none = error == -ENOENT || error == -ENOTDIR || error == -ELOOP;
-    return same ? WF_FILE_SAME : error == 0 || none ? WF_FILE_OTHER : WF_FILE_UNKNOWN;
+    return same ? WF_FILE_SAME : wf_is_file_unknown(error) ? WF_FILE_UNKNOWN : WF_FILE_OTHER;
 }
 
 static inline uint64_t wf_file_id(const struct stat* st)
