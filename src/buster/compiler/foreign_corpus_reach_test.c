@@ -11,18 +11,21 @@
 //
 // So a definition that one side has alone needs a chain back to one of these: a section that refers to it, whose own names this side
 // has alone as well, and so on, up to a copy that refers to the last one, or has it, while another copy doesn't. The relocations of the
-// input files say so (foreign_corpus_reached). Each step has to be in this side's output too: the reference at the place
+// input files say so (foreign_corpus_reached). Each step has to be seen in this side's output too: the reference at the place
 // of the section that has it, a second name at the place of the first, and at the definition itself its file's bytes. So a name that
 // a wrong linker writes at another definition has no chain, also where a file defines that name.
+//
+// A step that can't be seen, as from a section without a name, proves nothing: a definition that only such a one would explain has
+// no reason, and fails the comparison.
 
-// A definition that a chain needs, for one of the rows asked for: by its name's hash, or by a file and its section where that has no
-// name for the others, with a key of the two.
+// A definition that a chain needs, for one of the rows asked for: by its name's hash, or by a file and a local symbol there, with a key
+// of the two.
 typedef struct ForeignCorpusLink ForeignCorpusLink;
 struct ForeignCorpusLink
 {
     uint64_t key;
     uint64_t file;
-    uint64_t section;
+    uint64_t symbol;
     uint32_t row;
     uint32_t step;
 };
@@ -63,7 +66,7 @@ static const ForeignCorpusOutput* foreign_corpus_indexed(const DynamicTestImage*
 static uint64_t foreign_corpus_count(const ForeignCorpusOutput* output, const char* name);
 static bool foreign_corpus_has_second_name(const ForeignCorpusOutput* output, const ForeignCorpusObject* object, uint64_t first, uint64_t second);
 static bool foreign_corpus_has_bytes(const ForeignCorpusOutput* output, const ForeignCorpusObject* object, String8 file, uint64_t symbol);
-static bool foreign_corpus_has_reference(const ForeignCorpusOutput* output, const ForeignCorpusObject* object, String8 file, uint64_t section, const ForeignCorpusRela* entry);
+static bool foreign_corpus_has_reference(const ForeignCorpusOutput* output, const ForeignCorpusObject* object, String8 file, uint64_t section, const ForeignCorpusRela* entry, uint64_t defined);
 
 typedef struct ForeignCorpusReach ForeignCorpusReach;
 struct ForeignCorpusReach
@@ -88,11 +91,12 @@ struct ForeignCorpusReach
     bool full;
 };
 
-// A link that a section of a file is or has the definition of.
+// A link that a section of a file is or has the definition of, by its symbol there.
 typedef struct ForeignCorpusLinkPlace ForeignCorpusLinkPlace;
 struct ForeignCorpusLinkPlace
 {
     uint64_t section;
+    uint64_t symbol;
     uint64_t link;
 };
 
@@ -147,12 +151,12 @@ static void foreign_corpus_add_link(ForeignCorpusReach* reach, ForeignCorpusLink
     }
 }
 
-static void foreign_corpus_add_place(ForeignCorpusReach* reach, ForeignCorpusReachFile* file, uint64_t section, uint64_t link)
+static void foreign_corpus_add_place(ForeignCorpusReach* reach, ForeignCorpusReachFile* file, uint64_t symbol, uint64_t link)
 {
     reach->full = reach->full || file->place_count == FOREIGN_CORPUS_LINKS;
     if (!reach->full)
     {
-        file->places[file->place_count] = (ForeignCorpusLinkPlace){ .section = section, .link = link };
+        file->places[file->place_count] = (ForeignCorpusLinkPlace){ .section = foreign_corpus_object_section(&file->object, symbol), .symbol = symbol, .link = link };
         file->place_count += 1;
     }
 }
@@ -188,7 +192,7 @@ static bool foreign_corpus_names_section(const ForeignCorpusObject* object, uint
 
 // A section refers to a link's definition, or has it as another of its names. If several files have the section, by its group
 // or a weak name, the copy is counted. A link by a reference makes the section a link too if this side has it alone, which its
-// names say. One without names is a part of what refers to it.
+// names say.
 static void foreign_corpus_follow(ForeignCorpusReach* reach, const ForeignCorpusReachFile* file, uint64_t section, uint64_t link, bool defines, bool kept)
 {
     const ForeignCorpusObject* object = &file->object;
@@ -199,6 +203,7 @@ static void foreign_corpus_follow(ForeignCorpusReach* reach, const ForeignCorpus
         foreign_corpus_tally(reach, file->id, group, link, defines, kept);
     }
     bool alone = kept && !defines;
+    uint64_t local = 0;
     for (uint32_t pass = 0; pass < 2; pass += 1)
     {
         for (uint64_t i = 1; i < object->symbol_count; i += 1)
@@ -213,6 +218,7 @@ static void foreign_corpus_follow(ForeignCorpusReach* reach, const ForeignCorpus
                     foreign_corpus_tally(reach, file->id, name, link, defines, kept);
                 }
                 alone = alone && foreign_corpus_is_among(reach->alone, reach->alone_count, name);
+                local = i < object->first_global ? i : local;
             }
             else if (named && alone && i >= object->first_global)
             {
@@ -220,10 +226,10 @@ static void foreign_corpus_follow(ForeignCorpusReach* reach, const ForeignCorpus
             }
         }
     }
-    if (alone)
+    if (alone && local != 0)
     {
-        const uint64_t key = foreign_corpus_mix(foreign_corpus_mix(file->id, 0x5ec7104ull), section);
-        foreign_corpus_add_link(reach, (ForeignCorpusLink){ .key = key, .file = file->id, .section = section, .row = from.row, .step = from.step + 1 });
+        const uint64_t key = foreign_corpus_mix(foreign_corpus_mix(file->id, 0x5ec7104ull), local);
+        foreign_corpus_add_link(reach, (ForeignCorpusLink){ .key = key, .file = file->id, .symbol = local, .row = from.row, .step = from.step + 1 });
     }
 }
 
@@ -305,14 +311,14 @@ static void foreign_corpus_reach_file(void* context, String8 bytes, const char* 
         for (uint64_t link = file.links[i]; section != 0 && link < reach->end && reach->links[link].key == reach->links[file.links[i]].key; link += 1)
         {
             foreign_corpus_define(reach, &file, i, link);
-            foreign_corpus_add_place(reach, &file, section, link);
+            foreign_corpus_add_place(reach, &file, i, link);
         }
     }
     for (uint64_t link = reach->first; ready && link < reach->end; link += 1)
     {
-        if (reach->links[link].section != 0 && reach->links[link].file == file.id)
+        if (reach->links[link].symbol != 0 && reach->links[link].file == file.id)
         {
-            foreign_corpus_add_place(reach, &file, reach->links[link].section, link);
+            foreign_corpus_add_place(reach, &file, reach->links[link].symbol, link);
         }
     }
     for (uint64_t s = 1; ready && s < object->section_count; s += 1)
@@ -329,7 +335,7 @@ static void foreign_corpus_reach_file(void* context, String8 bytes, const char* 
             if (other && symbol >= object->first_global)
             {
                 const uint64_t first = file.links[symbol];
-                const bool kept = first < reach->end && foreign_corpus_has_reference(reach->output, object, bytes, section->sh_info, &entries[r]);
+                const bool kept = first < reach->end && foreign_corpus_has_reference(reach->output, object, bytes, section->sh_info, &entries[r], symbol);
                 for (uint64_t link = first; link < reach->end && reach->links[link].key == reach->links[first].key; link += 1)
                 {
                     foreign_corpus_follow(reach, &file, section->sh_info, link, false, kept);
@@ -341,7 +347,7 @@ static void foreign_corpus_reach_file(void* context, String8 bytes, const char* 
                 if (file.places[p].section == place)
                 {
                     foreign_corpus_follow(reach, &file, section->sh_info, file.places[p].link, false,
-                                          foreign_corpus_has_reference(reach->output, object, bytes, section->sh_info, &entries[r]));
+                                          foreign_corpus_has_reference(reach->output, object, bytes, section->sh_info, &entries[r], file.places[p].symbol));
                 }
             }
         }
