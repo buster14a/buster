@@ -663,6 +663,8 @@ static const char fake_gh[] =
     "            wrong-worker) jq '.sha=\"0000000000000000000000000000000000000000\"' \"$FIXTURES/worker.json\" ;;\n"
     "            new-place-old-path) cat \"$FIXTURES/worker-before.json\" ;;\n"
     "            new-place-unreadable) printf '{\"message\":\"Server Error\"}'; echo 'gh: Server Error (HTTP 500)' >&2; exit 1 ;;\n"
+    "            new-place-timeout) echo 'gh: Not Found (HTTP 404)' >&2; exit 124 ;;\n"
+    "            new-place-malformed) printf '{\"message\":\"Not Found\",\"status\":\"404\"}' ;;\n"
     "            before-move* | neither-place) printf '{\"message\":\"Not Found\",\"status\":\"404\"}'; echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;\n"
     "            campaign-historical*) cat \"$FIXTURES/worker-historical.json\" ;;\n"
     "            campaign-undeclared) cat \"$FIXTURES/worker-undeclared.json\" ;;\n"
@@ -1335,7 +1337,8 @@ static void test_moved_worker(const char* calls_path)
     snprintf(path, sizeof(path), "%s/before-move-narrow/report.md", work);
     expect_file(path, "hardware outside the original window", "a commit from before the move keeps its own narrower window");
     const char* const refused[] = {
-        "before-move-wrong-blob", "before-move-wrong-size", "before-move-new-path", "new-place-old-path", "new-place-unreadable", "neither-place"
+        "before-move-wrong-blob", "before-move-wrong-size", "before-move-new-path", "new-place-old-path", "new-place-unreadable",
+        "new-place-timeout", "new-place-malformed", "neither-place"
     };
     for (size_t i = 0; i < sizeof(refused) / sizeof(refused[0]); i += 1)
     {
