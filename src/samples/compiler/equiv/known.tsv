@@ -43,6 +43,15 @@ shapes	cc	-	at least	6
 shapes	cc	-	at least to 3 turns	7
 shapes	opt	-	at least	6
 shapes	opt	-	at least to 3 turns	7
+# B1 turns tail calls into loops (#6538). wf_equiv compares calls against clang -O0.
+sqlite/sqlite3	opt	jsonUnescapeOneChar	differs	the loop adds nSkip to an unsigned accumulator and continues at z + nSkip
+sqlite/sqlite3	opt	sqlite3ExprAffinity	differs	the loop follows the selected expression instead of calling itself
+sqlite/sqlite3	opt	sqlite3ExprImpliesExpr	differs	the IIF case loops on its first argument, so the next OR call can have a different third argument
+sqlite/sqlite3	opt	exprImpliesNotNull	differs	the loop follows pLeft after any required test of pRight
+sqlite/sqlite3	opt	findConstInWhere	order	after the right call the loop reads pLeft and can reach exprNodeIsConstant there, where clang calls findConstInWhere on pLeft
+sqlite/sqlite3	opt	sqlite3WhereSplit	differs	the left call stays and the right subtree becomes the next iteration, changing the next left call's argument
+ctest/00181	opt	Hanoi	differs	after Move the loop continues with n-1 and exchanges source and spare, so the next call is one level deeper
+lua/ldebug	opt	basicgetobjname	differs	OP_MOVE loops on register b and calls luaF_getlocalname there instead of calling basicgetobjname
 lua/lcode	cc	luaK_exp2const	differs	reads (void)fs->ls->L, whose value isn't used
 lua/lcode	cc	stringK	differs	reads (void)fs->ls->L, whose value isn't used
 musl/aio	both	io_thread_func	order	undefined: ret has no value where op is none of the switch's cases
