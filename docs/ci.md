@@ -2268,10 +2268,7 @@ qualification can start.
 
 ## Wavefront gates on hosted runners
 
-The [offline comparison of w1 and the AVX2 shards](ci-wavefront-builds.md) records which compiles
-repeat and what each row must still prove (#6507).
-
-The wavefront compiler's fourteen gates (`src/tests/compiler/gates.c`, [guide](commands/wavefront.md#wf_gates)) run on
+The wavefront compiler's fourteen default gates (`src/tests/compiler/gates.c`, [guide](commands/wavefront.md#wf_gates)) run on
 every pull request and merge-queue candidate that changes code, and on every other run whose hosted rows run (#5466):
 9700x.yml's `wavefront` job, `Wavefront gates`, beside the rows, is drawn.yml's `wavefront` row, whose items `w1`
 and `w2` draw an AVX-512 runner each as the rows' items do ([the vector row](#the-vector-row)); a pull request therefore draws three
@@ -2294,16 +2291,22 @@ apply as on the linker sanitizer items. The `w1` and `w2` items build `wf_gates`
 
 ```sh
 "$RUNNER_TEMP/fetch-pinned" wavefront "$RUNNER_TEMP/wavefront-inputs"
-# w1; w2 has --only build,opt,san
-wf_gates --except opt,san --arch vector --inputs "$RUNNER_TEMP/wavefront-inputs" --clang "$(command -v clang)" \
+# w1 keeps the three drivers for the comparison. w2 uses --only build,opt,san without --keep-tmp.
+"$RUNNER_TEMP/wf_gates" --except opt,san --keep-tmp --arch vector --inputs "$RUNNER_TEMP/wavefront-inputs" --clang "$(command -v clang)" \
   --tmp /dev/shm/wf_gates --require-qemu
 ```
 
+On the same AVX-512 runner, w1 also runs `--only build --arch v3 --linker clang` in
+`/dev/shm/wf_gates_v3`, with `--keep-tmp --require-qemu`. It compares the drivers in both
+directories. The [offline comparison of w1 and the AVX2 shards](ci-wavefront-builds.md)
+records which compiles repeat and what each item must still prove (#6507).
+
 **Two items (#5966).** One item ran every gate until 22 December 2026, when it was the job that a pull request waited
 for: compiling took more than half of its CPU time. `w2` runs `opt`, the optimizing compiler's `wf_opt_*` suites, and
-`san`. Neither runs the programs `w1` checks, and `wf_gates` builds only what its selected gates use, so no compile but
-`wf_opt_corpus_test`'s runs in both. `w1` names what it leaves out, so a new gate runs there unless it is given to `w2`;
-`src/buster/tools/ci/changes.c` checks the two lists. In a 4-CPU container the two took 115 s and 69 s, and the whole
+`san`. For their vector builds, `wf_gates` compiles only what the selected gates use. Both items build just one
+program in common, `wf_opt_corpus_test`, for `sqlite` on w1 and `opt` on w2. `w1` names what it leaves out, so a
+new default gate runs there unless it is given to `w2`. `src/buster/tools/ci/changes.c` checks the two lists.
+In a 4-CPU container the two took 115 s and 69 s, and the whole
 run 193 s.
 
 
