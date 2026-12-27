@@ -2350,7 +2350,10 @@ static void wf_fx_preamble_bodies(WfFx* fx)
     {
         snprintf(unit[i], sizeof(unit[i]), "%s/src/samples/compiler/preamble/bodies/%s", fx->repo, names[i]);
     }
-    if (BUSTER_WF_FX_RUN(dir, fx->log, fx->cc, "-c", "-w", unit[0], unit[1], unit[2], unit[3]) != 1 || !wf_file_has(fx->log, "refused.c:2: error: sizeof or _Alignof of an incomplete"))
+    // The MSan gate passes buster-wf in both slots. Only the production driver reports the source line.
+    const char* const expected = strcmp(fx->cc, fx->extra) == 0 ? "refused.c): sizeof or _Alignof of an incomplete" :
+                                                               "refused.c:2: error: sizeof or _Alignof of an incomplete";
+    if (BUSTER_WF_FX_RUN(dir, fx->log, fx->cc, "-c", "-w", unit[0], unit[1], unit[2], unit[3]) != 1 || !wf_file_has(fx->log, expected))
     {
         wf_fx_fail(fx, "preamble bodies: refused.c isn't refused behind b3.c, which completes the enum");
         wf_fx_print_file(fx->log);
