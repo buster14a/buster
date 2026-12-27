@@ -2898,6 +2898,411 @@ static void wf_fx_preamble_bucket(WfFx* fx)
     }
 }
 
+#define BUSTER_WF_FX_DENSE_HEADERS 44u
+#define BUSTER_WF_FX_DENSE_COND_HEADERS 10u
+#define BUSTER_WF_FX_DENSE_REGULAR (BUSTER_WF_FX_DENSE_HEADERS - BUSTER_WF_FX_DENSE_COND_HEADERS)
+#define BUSTER_WF_FX_DENSE_UNITS 12u
+#define BUSTER_WF_FX_DENSE_FUNCS 32u
+#define BUSTER_WF_FX_DENSE_FEATURES 10u
+#define BUSTER_WF_FX_DENSE_OBJS 9u
+
+// Writes dense_pool/dp_hNN.h: regular headers carry guards or #pragma once, macros, function-like macros, types and
+// prototypes; the last ten are conditional-dispatch headers with four top-level guards and no includes or pragmas.
+static bool wf_fx_dense_pool_header(WfFx* fx, uint32_t idx)
+{
+    static char text[1u << 16];
+    char path[BUSTER_WF_FX_PATH];
+    size_t at = 0u;
+    bool ok = idx < BUSTER_WF_FX_DENSE_HEADERS;
+    if (ok)
+    {
+        wf_fx_out(fx, path, "dense_pool/dp_h%02u.h", (unsigned)idx);
+        if (idx < BUSTER_WF_FX_DENSE_REGULAR)
+        {
+            if ((idx & 1u) == 0u)
+            {
+                at += (size_t)snprintf(text + at, sizeof(text) - at, "#pragma once\n");
+            }
+            else
+            {
+                at += (size_t)snprintf(text + at, sizeof(text) - at, "#ifndef DP_H%02u_H\n#define DP_H%02u_H\n", (unsigned)idx, (unsigned)idx);
+            }
+            at += (size_t)snprintf(text + at, sizeof(text) - at,
+                                   "#if DP_MODE >= 2\n#define DP_H%02u_HI 1\n#else\n#define DP_H%02u_HI 0\n#endif\n"
+                                   "#ifdef DP_EXTRA\n#define DP_H%02u_EXTRA 1\n#else\n#define DP_H%02u_EXTRA 0\n#endif\n",
+                                   (unsigned)idx, (unsigned)idx, (unsigned)idx, (unsigned)idx);
+            for (uint32_t back = 1u; back <= 3u; back += 1u)
+            {
+                if (idx >= back)
+                {
+                    at += (size_t)snprintf(text + at, sizeof(text) - at, "#include \"dp_h%02u.h\"\n", (unsigned)(idx - back));
+                }
+            }
+            for (uint32_t k = 0u; k < BUSTER_WF_FX_DENSE_FEATURES; k += 1u)
+            {
+                at += (size_t)snprintf(text + at, sizeof(text) - at,
+                                       "#ifdef DP_H%02u_FEAT_%u\n#define DP_H%02u_F%u 1\n#else\n#define DP_H%02u_F%u 0\n#endif\n",
+                                       (unsigned)idx, (unsigned)k, (unsigned)idx, (unsigned)k, (unsigned)idx, (unsigned)k);
+            }
+            at += (size_t)snprintf(text + at, sizeof(text) - at, "#if __has_include(\"dp_h%02u.h\")", (unsigned)((idx + 1u) % BUSTER_WF_FX_DENSE_HEADERS));
+            for (uint32_t p = 1u; p < 5u; p += 1u)
+            {
+                const uint32_t target = (idx + 1u + p * 7u) % BUSTER_WF_FX_DENSE_HEADERS;
+                at += (size_t)snprintf(text + at, sizeof(text) - at, " && __has_include(\"dp_h%02u.h\")", (unsigned)target);
+            }
+            at += (size_t)snprintf(text + at, sizeof(text) - at, "\n#define DP_H%02u_PROBES 1\n#else\n#define DP_H%02u_PROBES 0\n#endif\n",
+                                   (unsigned)idx, (unsigned)idx);
+            for (uint32_t k = 0u; k < BUSTER_WF_FX_DENSE_OBJS; k += 1u)
+            {
+                at += (size_t)snprintf(text + at, sizeof(text) - at, "#define DP_H%02u_M%u %u\n", (unsigned)idx, (unsigned)k,
+                                       (unsigned)(100u + idx * 10u + k));
+            }
+            for (uint32_t j = 0u; j < BUSTER_WF_FX_DENSE_FUNCS; j += 1u)
+            {
+                if ((j & 1u) == 0u)
+                {
+                    at += (size_t)snprintf(text + at, sizeof(text) - at, "#define DP_H%02u_FN%02u(a, b) (((a) + (b) * 3 + %u) & 65535)\n",
+                                           (unsigned)idx, (unsigned)j, (unsigned)(100u + idx * 17u + j * 3u));
+                }
+                else
+                {
+                    at += (size_t)snprintf(text + at, sizeof(text) - at, "#define DP_H%02u_FN%02u(x) (((x) * 5 + %u) & 65535)\n",
+                                           (unsigned)idx, (unsigned)j, (unsigned)(200u + idx * 17u + j * 3u));
+                }
+            }
+            at += (size_t)snprintf(text + at, sizeof(text) - at,
+                                   "typedef struct dp_h%02u_pair {\n    int dp_h%02u_a;\n    long dp_h%02u_b;\n} dp_h%02u_pair_t;\n"
+                                   "typedef struct dp_h%02u_pair dp_h%02u_alias_t;\n",
+                                   (unsigned)idx, (unsigned)idx, (unsigned)idx, (unsigned)idx, (unsigned)idx, (unsigned)idx);
+            at += (size_t)snprintf(text + at, sizeof(text) - at, "enum dp_h%02u_e {\n", (unsigned)idx);
+            for (uint32_t j = 0u; j < BUSTER_WF_FX_DENSE_FUNCS; j += 1u)
+            {
+                if ((j & 1u) == 0u)
+                {
+                    at += (size_t)snprintf(text + at, sizeof(text) - at, "    dp_h%02u_e%02u = DP_H%02u_FN%02u(%u, %u),\n",
+                                           (unsigned)idx, (unsigned)j, (unsigned)idx, (unsigned)j, (unsigned)(j + 1u), (unsigned)(j + 2u));
+                }
+                else
+                {
+                    at += (size_t)snprintf(text + at, sizeof(text) - at, "    dp_h%02u_e%02u = DP_H%02u_FN%02u(%u),\n",
+                                           (unsigned)idx, (unsigned)j, (unsigned)idx, (unsigned)j, (unsigned)(j + 1u));
+                }
+            }
+            at += (size_t)snprintf(text + at, sizeof(text) - at, "    dp_h%02u_sum = ", (unsigned)idx);
+            for (uint32_t k = 0u; k < BUSTER_WF_FX_DENSE_OBJS; k += 1u)
+            {
+                at += (size_t)snprintf(text + at, sizeof(text) - at, "%sDP_H%02u_M%u", k == 0u ? "" : " + ", (unsigned)idx, (unsigned)k);
+            }
+            at += (size_t)snprintf(text + at, sizeof(text) - at, "\n};\n");
+            at += (size_t)snprintf(text + at, sizeof(text) - at, "int dp_h%02u_proto(int dp_h%02u_p0, int dp_h%02u_p1);\n",
+                                   (unsigned)idx, (unsigned)idx, (unsigned)idx);
+            at += (size_t)snprintf(text + at, sizeof(text) - at, "int dp_h%02u_proto2(long dp_h%02u_q0, long dp_h%02u_q1);\n",
+                                   (unsigned)idx, (unsigned)idx, (unsigned)idx);
+            at += (size_t)snprintf(text + at, sizeof(text) - at,
+                                   "enum { dp_h%02u_const = DP_H%02u_FN00(3, 4) + DP_H%02u_FN31(5) };\n",
+                                   (unsigned)idx, (unsigned)idx, (unsigned)idx);
+            if ((idx & 1u) != 0u)
+            {
+                at += (size_t)snprintf(text + at, sizeof(text) - at, "#endif\n");
+            }
+        }
+        else
+        {
+            for (uint32_t state = 0u; state < 4u; state += 1u)
+            {
+                if ((state & 1u) == 0u)
+                {
+                    at += (size_t)snprintf(text + at, sizeof(text) - at, "#ifdef DP_STATE_%u\n", (unsigned)state);
+                }
+                else
+                {
+                    at += (size_t)snprintf(text + at, sizeof(text) - at, "#if defined(DP_STATE_%u)\n", (unsigned)state);
+                }
+                at += (size_t)snprintf(text + at, sizeof(text) - at, "#define DP_H%02u_SEL %u\n", (unsigned)idx, (unsigned)state);
+                at += (size_t)snprintf(text + at, sizeof(text) - at, "#define DP_H%02u_B %u\n", (unsigned)idx,
+                                       (unsigned)(100u + idx * 10u + state));
+                at += (size_t)snprintf(text + at, sizeof(text) - at,
+                                       "typedef struct dp_h%02u_s { int dp_h%02u_a; int dp_h%02u_b; } dp_h%02u_t;\n",
+                                       (unsigned)idx, (unsigned)idx, (unsigned)idx, (unsigned)idx);
+                at += (size_t)snprintf(text + at, sizeof(text) - at,
+                                       "enum dp_h%02u_e { dp_h%02u_k0 = %u, dp_h%02u_k1 = %u };\n",
+                                       (unsigned)idx, (unsigned)idx, (unsigned)(100u + idx + state), (unsigned)idx,
+                                       (unsigned)(200u + idx + state));
+                at += (size_t)snprintf(text + at, sizeof(text) - at, "int dp_h%02u_proto(int dp_h%02u_p0, int dp_h%02u_p1);\n",
+                                       (unsigned)idx, (unsigned)idx, (unsigned)idx);
+                at += (size_t)snprintf(text + at, sizeof(text) - at,
+                                       "enum { dp_h%02u_val = DP_H%02u_B * 10 + DP_H%02u_SEL };\n#endif\n",
+                                       (unsigned)idx, (unsigned)idx, (unsigned)idx);
+            }
+        }
+        ok = at < sizeof(text) && wf_write_text(path, text);
+    }
+    return ok;
+}
+
+// Writes dense_pool/dp_all.h, the umbrella over all 44 headers.
+static bool wf_fx_dense_pool_umbrella(WfFx* fx)
+{
+    static char text[1u << 14];
+    char path[BUSTER_WF_FX_PATH];
+    size_t at = 0u;
+    wf_fx_out(fx, path, "dense_pool/dp_all.h");
+    at += (size_t)snprintf(text + at, sizeof(text) - at,
+                           "#ifndef DP_ALL_H\n#define DP_ALL_H\n#if DP_MODE >= 2\n#define DP_ALL_HI 1\n#else\n#define DP_ALL_HI 0\n#endif\n"
+                           "#ifdef DP_EXTRA\n#define DP_ALL_EXTRA 1\n#else\n#define DP_ALL_EXTRA 0\n#endif\n");
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_DENSE_HEADERS; i += 1u)
+    {
+        at += (size_t)snprintf(text + at, sizeof(text) - at, "#include \"dp_h%02u.h\"\n", (unsigned)i);
+    }
+    at += (size_t)snprintf(text + at, sizeof(text) - at, "#endif\n");
+    return at < sizeof(text) && wf_write_text(path, text);
+}
+
+// Writes dense_pool/uNN.c: four preamble groups of three units, with u00's main calling every unit.
+static bool wf_fx_dense_pool_unit(WfFx* fx, uint32_t idx)
+{
+    static char text[1u << 14];
+    char path[BUSTER_WF_FX_PATH];
+    const uint32_t mode = idx / 3u;
+    size_t at = 0u;
+    wf_fx_out(fx, path, "dense_pool/u%02u.c", (unsigned)idx);
+    at += (size_t)snprintf(text + at, sizeof(text) - at, "#define DP_MODE %u\n#define DP_STATE_%u 1\n", (unsigned)mode, (unsigned)mode);
+    if (mode == 3u)
+    {
+        at += (size_t)snprintf(text + at, sizeof(text) - at, "#define DP_EXTRA 1\n");
+    }
+    at += (size_t)snprintf(text + at, sizeof(text) - at, "#include \"dp_all.h\"\n");
+    if (idx == 0u)
+    {
+        at += (size_t)snprintf(text + at, sizeof(text) - at, "extern int printf(const char *, ...);\n");
+        for (uint32_t u = 0u; u < BUSTER_WF_FX_DENSE_UNITS; u += 1u)
+        {
+            at += (size_t)snprintf(text + at, sizeof(text) - at, "unsigned long long dp_unit_%02u(unsigned long long seed);\n", (unsigned)u);
+        }
+    }
+    at += (size_t)snprintf(text + at, sizeof(text) - at, "unsigned long long dp_unit_%02u(unsigned long long seed)\n{\n", (unsigned)idx);
+    at += (size_t)snprintf(text + at, sizeof(text) - at,
+                           "    struct dp_h%02u_pair value = { (int)(seed & 7u), (long)(seed & 3u) };\n", (unsigned)idx);
+    at += (size_t)snprintf(text + at, sizeof(text) - at,
+                           "    unsigned long long result = seed + (unsigned long long)DP_H%02u_M0 + (unsigned long long)DP_H%02u_M8;\n",
+                           (unsigned)idx, (unsigned)idx);
+    at += (size_t)snprintf(text + at, sizeof(text) - at,
+                           "    result ^= (unsigned long long)DP_H%02u_FN00((int)value.dp_h%02u_a + 1, (int)value.dp_h%02u_b + 2);\n",
+                           (unsigned)idx, (unsigned)idx, (unsigned)idx);
+    at += (size_t)snprintf(text + at, sizeof(text) - at, "    result += (unsigned long long)DP_H%02u_FN31(3);\n", (unsigned)idx);
+    at += (size_t)snprintf(text + at, sizeof(text) - at, "    result += (unsigned long long)dp_h%02u_e25;\n", (unsigned)idx);
+    at += (size_t)snprintf(text + at, sizeof(text) - at, "    result += (unsigned long long)dp_h%02u_sum;\n", (unsigned)idx);
+    at += (size_t)snprintf(text + at, sizeof(text) - at, "    result += (unsigned long long)sizeof(dp_h%02u_pair_t);\n", (unsigned)idx);
+    at += (size_t)snprintf(text + at, sizeof(text) - at,
+                           "    result += (unsigned long long)DP_ALL_HI + (unsigned long long)DP_ALL_EXTRA;\n"
+                           "    result += (unsigned long long)(DP_H34_SEL + DP_H43_SEL);\n"
+                           "    result += (unsigned long long)(dp_h34_val + dp_h43_val);\n"
+                           "    return (result * 1099511628211ULL) ^ 0x9e3779b97f4a7c15ULL;\n}\n");
+    if (idx == 0u)
+    {
+        at += (size_t)snprintf(text + at, sizeof(text) - at,
+                               "\nint main(void)\n{\n    unsigned long long sum = 1469598103934665603ULL;\n");
+        for (uint32_t u = 0u; u < BUSTER_WF_FX_DENSE_UNITS; u += 1u)
+        {
+            at += (size_t)snprintf(text + at, sizeof(text) - at,
+                                   "    sum = (sum ^ dp_unit_%02u(%uULL)) * 1099511628211ULL;\n", (unsigned)u, (unsigned)(u + 1u));
+        }
+        at += (size_t)snprintf(text + at, sizeof(text) - at, "    printf(\"%%llu\\n\", sum);\n    return 0;\n}\n");
+    }
+    return at < sizeof(text) && wf_write_text(path, text);
+}
+
+// Bounded dense batch (#5349): 44 headers plus an umbrella and 12 units whose growing macro/type/header tree is checked
+// byte for byte across the pooled batch, the batch without the preamble pool and standalone compiles, with and without
+// -MD, and whose linked program must print what clang's build prints.
+static void wf_fx_preamble_dense_pool(WfFx* fx)
+{
+    static char src[BUSTER_WF_FX_DENSE_UNITS][BUSTER_WF_FX_PATH];
+    static char obj_batch[BUSTER_WF_FX_DENSE_UNITS][BUSTER_WF_FX_PATH];
+    static char obj_nopool[BUSTER_WF_FX_DENSE_UNITS][BUSTER_WF_FX_PATH];
+    static char obj_alone[BUSTER_WF_FX_DENSE_UNITS][BUSTER_WF_FX_PATH];
+    const uint32_t before = fx->bad;
+    char dir[BUSTER_WF_FX_PATH];
+    bool ok = true;
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_DENSE_UNITS; i += 1u)
+    {
+        wf_fx_out(fx, src[i], "dense_pool/u%02u.c", (unsigned)i);
+        wf_fx_out(fx, obj_batch[i], "dense_pool/batch/u%02u.o", (unsigned)i);
+        wf_fx_out(fx, obj_nopool[i], "dense_pool/nopool/u%02u.o", (unsigned)i);
+        wf_fx_out(fx, obj_alone[i], "dense_pool/alone/u%02u.o", (unsigned)i);
+    }
+    wf_fx_out(fx, dir, "dense_pool");
+    ok = wf_mkdir_p(dir);
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_DENSE_HEADERS && ok; i += 1u)
+    {
+        ok = wf_fx_dense_pool_header(fx, i);
+    }
+    ok = ok && wf_fx_dense_pool_umbrella(fx);
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_DENSE_UNITS && ok; i += 1u)
+    {
+        ok = wf_fx_dense_pool_unit(fx, i);
+    }
+    if (wf_fx_need(fx, ok ? 0 : 1, "writing dense_pool/"))
+    {
+        char batch[BUSTER_WF_FX_PATH], nopool[BUSTER_WF_FX_PATH], alone[BUSTER_WF_FX_PATH];
+        const char* argv[BUSTER_WF_FX_DENSE_UNITS + 8u];
+        wf_fx_out(fx, batch, "dense_pool/batch");
+        wf_fx_out(fx, nopool, "dense_pool/nopool");
+        wf_fx_out(fx, alone, "dense_pool/alone");
+        const bool dirs_ok = wf_mkdir_p(batch) && wf_mkdir_p(nopool) && wf_mkdir_p(alone);
+        uint32_t n = 0u;
+        argv[n++] = fx->cc;
+        argv[n++] = "-c";
+        argv[n++] = "-w";
+        argv[n++] = "--preamble-stats";
+        for (uint32_t i = 0u; i < BUSTER_WF_FX_DENSE_UNITS; i += 1u)
+        {
+            argv[n++] = src[i];
+        }
+        argv[n] = NULL;
+        bool batch_ok = dirs_ok && wf_fx_need(fx, wf_run_proc((char* const*)argv, batch, NULL, fx->log, fx->log, NULL, 0u, BUSTER_WF_FX_TIMEOUT), "dense_pool pooled batch");
+        if (batch_ok)
+        {
+            const uint32_t restored = wf_fx_parse_stat(fx->log, "restored=");
+            if (restored == UINT32_MAX || restored == 0u)
+            {
+                wf_fx_fail(fx, "dense_pool: pooled batch restored no preamble (restored=%u)", restored);
+                wf_fx_print_file(fx->log);
+            }
+        }
+        n = 0u;
+        argv[n++] = fx->cc;
+        argv[n++] = "-c";
+        argv[n++] = "-w";
+        argv[n++] = "--no-preamble-pool";
+        for (uint32_t i = 0u; i < BUSTER_WF_FX_DENSE_UNITS; i += 1u)
+        {
+            argv[n++] = src[i];
+        }
+        argv[n] = NULL;
+        const bool nopool_ok = dirs_ok && wf_fx_need(fx, wf_run_proc((char* const*)argv, nopool, NULL, fx->log, fx->log, NULL, 0u, BUSTER_WF_FX_TIMEOUT), "dense_pool nopool batch");
+        bool alone_ok = dirs_ok;
+        for (uint32_t i = 0u; i < BUSTER_WF_FX_DENSE_UNITS && alone_ok; i += 1u)
+        {
+            const char* one[8];
+            uint32_t k = 0u;
+            one[k++] = fx->cc;
+            one[k++] = "-c";
+            one[k++] = "-w";
+            one[k++] = src[i];
+            one[k] = NULL;
+            alone_ok = wf_fx_need(fx, wf_run_proc((char* const*)one, alone, NULL, fx->log, fx->log, NULL, 0u, BUSTER_WF_FX_TIMEOUT), "dense_pool unit alone");
+        }
+        bool objs_ok = batch_ok && nopool_ok && alone_ok;
+        if (objs_ok)
+        {
+            for (uint32_t i = 0u; i < BUSTER_WF_FX_DENSE_UNITS; i += 1u)
+            {
+                if (!wf_files_equal(obj_batch[i], obj_nopool[i]) || !wf_files_equal(obj_batch[i], obj_alone[i]))
+                {
+                    wf_fx_fail(fx, "dense_pool: u%02u.o differs across pooled, nopool and standalone compiles", (unsigned)i);
+                }
+            }
+        }
+        if (objs_ok)
+        {
+            char exe[BUSTER_WF_FX_PATH], ref_exe[BUSTER_WF_FX_PATH], want[BUSTER_WF_FX_PATH], got[BUSTER_WF_FX_PATH];
+            const char* link_args[BUSTER_WF_FX_DENSE_UNITS + 8u];
+            const char* ref_args[BUSTER_WF_FX_DENSE_UNITS + 12u];
+            wf_fx_out(fx, exe, "dense_pool/wf_exe");
+            wf_fx_out(fx, ref_exe, "dense_pool/ref_exe");
+            uint32_t k = 0u;
+            link_args[k++] = fx->clang;
+            link_args[k++] = "-no-pie";
+            link_args[k++] = "-o";
+            link_args[k++] = exe;
+            for (uint32_t i = 0u; i < BUSTER_WF_FX_DENSE_UNITS; i += 1u)
+            {
+                link_args[k++] = obj_batch[i];
+            }
+            link_args[k] = NULL;
+            k = 0u;
+            ref_args[k++] = fx->clang;
+            ref_args[k++] = "-O0";
+            ref_args[k++] = "-w";
+            ref_args[k++] = "-no-pie";
+            ref_args[k++] = "-o";
+            ref_args[k++] = ref_exe;
+            for (uint32_t i = 0u; i < BUSTER_WF_FX_DENSE_UNITS; i += 1u)
+            {
+                ref_args[k++] = src[i];
+            }
+            ref_args[k] = NULL;
+            const bool ref_ok = wf_fx_need(fx, wf_run_proc((char* const*)ref_args, dir, NULL, fx->log, fx->log, NULL, 0u, BUSTER_WF_FX_TIMEOUT), "dense_pool clang reference build");
+            const bool link_ok = wf_fx_need(fx, wf_run_proc((char* const*)link_args, dir, NULL, fx->log, fx->log, NULL, 0u, BUSTER_WF_FX_TIMEOUT), "dense_pool clang link");
+            if (ref_ok && link_ok)
+            {
+                int want_rc = 0;
+                int got_rc = 0;
+                wf_fx_out(fx, want, "dense_pool/ref_stdout.txt");
+                wf_fx_out(fx, got, "dense_pool/wf_stdout.txt");
+                if (!wf_fx_programs_agree(ref_exe, want, &want_rc, exe, got, &got_rc))
+                {
+                    wf_fx_fail(fx, "dense_pool: linked program exits %d and clang's %d, or its stdout differs", got_rc, want_rc);
+                    wf_fx_print_file(want);
+                    printf("---\n");
+                    wf_fx_print_file(got);
+                }
+            }
+        }
+        char batch_md[BUSTER_WF_FX_PATH], nopool_md[BUSTER_WF_FX_PATH];
+        wf_fx_out(fx, batch_md, "dense_pool/batch_md");
+        wf_fx_out(fx, nopool_md, "dense_pool/nopool_md");
+        const bool md_dirs = wf_mkdir_p(batch_md) && wf_mkdir_p(nopool_md);
+        n = 0u;
+        argv[n++] = fx->cc;
+        argv[n++] = "-c";
+        argv[n++] = "-w";
+        argv[n++] = "-MD";
+        for (uint32_t i = 0u; i < BUSTER_WF_FX_DENSE_UNITS; i += 1u)
+        {
+            argv[n++] = src[i];
+        }
+        argv[n] = NULL;
+        const bool md_ok = md_dirs && wf_fx_need(fx, wf_run_proc((char* const*)argv, batch_md, NULL, fx->log, fx->log, NULL, 0u, BUSTER_WF_FX_TIMEOUT), "dense_pool pooled -MD batch");
+        n = 0u;
+        argv[n++] = fx->cc;
+        argv[n++] = "-c";
+        argv[n++] = "-w";
+        argv[n++] = "-MD";
+        argv[n++] = "--no-preamble-pool";
+        for (uint32_t i = 0u; i < BUSTER_WF_FX_DENSE_UNITS; i += 1u)
+        {
+            argv[n++] = src[i];
+        }
+        argv[n] = NULL;
+        const bool md_nopool_ok = md_dirs && wf_fx_need(fx, wf_run_proc((char* const*)argv, nopool_md, NULL, fx->log, fx->log, NULL, 0u, BUSTER_WF_FX_TIMEOUT), "dense_pool nopool -MD batch");
+        if (md_ok && md_nopool_ok)
+        {
+            for (uint32_t i = 0u; i < BUSTER_WF_FX_DENSE_UNITS; i += 1u)
+            {
+                char a[BUSTER_WF_FX_PATH], b[BUSTER_WF_FX_PATH];
+                wf_fx_out(fx, a, "dense_pool/batch_md/u%02u.o", (unsigned)i);
+                wf_fx_out(fx, b, "dense_pool/nopool_md/u%02u.o", (unsigned)i);
+                if (!wf_files_equal(a, b))
+                {
+                    wf_fx_fail(fx, "dense_pool: u%02u.o differs with -MD", (unsigned)i);
+                }
+                wf_fx_out(fx, a, "dense_pool/batch_md/u%02u.d", (unsigned)i);
+                wf_fx_out(fx, b, "dense_pool/nopool_md/u%02u.d", (unsigned)i);
+                if (!wf_files_equal(a, b))
+                {
+                    wf_fx_fail(fx, "dense_pool: u%02u.d differs with -MD", (unsigned)i);
+                }
+            }
+        }
+    }
+    if (!fx->quiet)
+    {
+        printf("preamble dense_pool: %u failures over %u units\n", fx->bad - before, (unsigned)BUSTER_WF_FX_DENSE_UNITS);
+    }
+}
+
 // Pooled batches in three orders against plain ones, with the pool's counts asserted after the first, by buster-wf; then
 // each unit compiled alone against the production driver's batches.
 static void wf_fx_preamble(WfFx* fx)
@@ -2940,6 +3345,7 @@ static void wf_fx_preamble(WfFx* fx)
         wf_fx_preamble_breaker(fx);
         wf_fx_preamble_stray(fx);
         wf_fx_preamble_bucket(fx);
+        wf_fx_preamble_dense_pool(fx);
     }
     printf("preamble fixtures: %u failures\n", fx->bad);
 }
