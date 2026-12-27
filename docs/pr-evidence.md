@@ -21,6 +21,19 @@ Use full object IDs on the card. Short IDs in the examples are for reading. At t
 order, latest attempts and discussion. If they changed during collection, date the old card and start another.
 For a replay use only versions visible by the cutoff. Keep later corrections alongside the original.
 
+### Example handoff
+
+> **[#6539](https://github.com/buster14a/buster/pull/6539) at 11:18:03 UTC, December 27, 2026** — head
+> `6f836b4da` measured against `9dbbb6926`. [Source clear](https://github.com/buster14a/buster/pull/6539#issuecomment-8118162879).
+> [Both PR checks passed](https://github.com/buster14a/buster/actions/runs/52095116805/attempts/1).
+>
+> - **Author** — revised O2 sweep and YARPGen verification pending. Link the final samples and rebuild record.
+> - **Reviewer** — confirm the integrated pair, 0C identity, sanitizer timeout change and disposition of the
+>   earlier over-limit cell. Keep the optional nested-join and dense-switch suggestions separate.
+> - **Owner** — decision unknown. The reported Lua arithmetic ratios of 1.0240 and 1.0239 exceed 1.02.
+>   Keep the [#6462 ordering constraint](https://github.com/buster14a/buster/pull/6539#issuecomment-8118903674)
+>   in view. Candidate results are still ahead.
+
 ### One line per obligation or finding
 
 | What to record | How to read it |
@@ -47,8 +60,9 @@ For a replay use only versions visible by the cutoff. Keep later corrections alo
    conclusion and completion time. Record **Integration qualification** and **Measurement storage policy**
    separately. Inspect selector, coverage and skipped steps. Trace any carried job to its original execution.
    Never splice attempts or count a cancellation, skipped test or superseded run as a pass. Log legitimate
-   exemptions with their reasons. Keep PR feedback, the later merge group's full hosted run on its own commit
-   and nightly native work separate. Before entry the candidate is a future stage.
+   exemptions with their reasons. For example, the `hotfix` label can supply a PR qualification status without
+   the underlying PR rows. Keep PR feedback, the later merge group's full hosted run on its own commit and
+   nightly native work separate. Before entry the candidate is a future stage.
 4. **Local checks.** Use the [area rules](../AGENTS.md#how-much-to-check) and the
    [test inventory](commands/ci.md#the-inventory) at that revision. List focused regressions, the area's full
    gate (Wavefront `wf_gates` or the linker's applicable `test-*` commands), sanitizer coverage and any additional
@@ -64,7 +78,7 @@ For a replay use only versions visible by the cutoff. Keep later corrections alo
    - For a [compiler sweep](commands/wavefront-timing.md), match drivers, corpora and every required placement.
      Verify rounds and copy counts, bounds on shortened cells, output checks, controls and spread. Under the
      December 27 rule a first ratio above 1.01 requires 25 rounds with eight copies per build at that pad.
-     The retest decides there. The slowest pad decides the corpus. Record the separate
+     Compare before rounding. The retest decides there. The slowest pad decides the corpus. Record the separate
      [optimizer guard](https://github.com/buster14a/buster/issues/5520) by workload and placement when applicable.
    - For a [linker comparison](commands/linker-comparison.md#reading-the-report), check links and required daemon
      relinks, outputs, paths, blocks, both controls and intervals. An undecided row stays open.
@@ -72,7 +86,9 @@ For a replay use only versions visible by the cutoff. Keep later corrections alo
      PR commit's `Measured-Base`, `Measured-Tree` and `Measured-Receipt`. Match the first parent and candidate tree,
      performance-main ancestry, report hashes, renamed-parent patch, all required evidence and actual queue steps.
      Code compares to the name-only parent. Placement compares to the unchanged parent and determines required
-     timings. Check authenticity and exceptions separately.
+     timings. Check the [build comparisons](commands/build.md#comparing-build-times) as well. A clean build
+     with wall time still open after 15 rounds can be decided by CPU time under that contract. Preserve the
+     open wall result. Check authenticity and any owner exceptions separately.
 
 ## What survives a change?
 
