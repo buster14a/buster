@@ -231,7 +231,8 @@ static const char main_text[] = "long own_value(void);\nlong more_value(void);\n
                                 "    long wrote;\n    __asm__ volatile(\"syscall\" : \"=a\"(wrote) : \"a\"(1L), \"D\"(1L), \"S\"(line), \"d\"(10L) : \"rcx\", \"r11\", \"memory\");\n"
                                 "    __asm__ volatile(\"syscall\" : : \"a\"(231L), \"D\"(0L) : \"rcx\", \"r11\", \"memory\");\n    __builtin_unreachable();\n}\n"
                                 "__asm__(\".globl _start\\n.type _start,@function\\n_start:\\nand $-16,%rsp\\ncall begin\\n.size _start,.-_start\\n\");\n";
-static const char first_text[] = "int first(void) { return 3; }\n";
+// With a function whose C++ name, a::(anonymous namespace)::f(), looks like a file in mold's map.
+static const char first_text[] = "int first(void) { return 3; }\n__attribute__((used, visibility(\"hidden\"))) void _ZN1a12_GLOBAL__N_11fEv(void) {}\n";
 static const char twin_text[] = "int first(void) { volatile int value = 1; return value + 2; }\n";
 // Two that are named pair.o in one archive, of which the first is loaded, and the second only for its other function.
 static const char pair_text[] = "int paired(void) { return 0; }\n";
@@ -287,7 +288,7 @@ int main(int count, char** arguments)
     put("own.map", "OWN_1 { global: own_value; own_other; };\n");
     put("more.map", "MORE_1 { global: more_value; };\n");
     must(text("cd %s && L='linked/ld.lld -shared' && $L outside.o -soname liboutside.so -o liboutside.so && $L own.o liboutside.so -soname libown.so --version-script=own.map -o fixture-release/libown.so && "
-              "$L more.o -soname libmore.so --version-script=more.map -o fixture-release/libmore.so && ar rc fixture-release/lib.a first.o second.o && ar rc fixture-release/twin.a twin.o && mkdir two swapped && cp other.o two/pair.o && ar qc fixture-release/pair.a pair.o two/pair.o && ar qc swapped/pair.a two/pair.o pair.o && cp main.o fixture-release/",
+              "$L more.o -soname libmore.so --version-script=more.map -o fixture-release/libmore.so && ar rc fixture-release/lib.a first.o second.o && ar rc fixture-release/twin.a twin.o && mkdir two swapped && cp other.o two/pair.o && ar qc fixture-release/pair.a pair.o two/pair.o twin.o && ar qc swapped/pair.a two/pair.o pair.o && cp main.o fixture-release/",
               work));
     put("fixture-release/rsp", "main.o\nlib.a\ntwin.a\npair.a\nlibown.so\nlibmore.so\n-pie\n-dynamic-linker\n/lib64/ld-linux-x86-64.so.2\n--export-dynamic\n--allow-shlib-undefined\n--hash-style=gnu\n");
     static const char absent[] = "# What libown.so needs.\nfixture library liboutside.so\nfixture function outside_value\nanother function exported_none\n";
@@ -371,6 +372,32 @@ int main(int count, char** arguments)
         must(text("chmod 755 %s", script));
         expect(linkers[i].what, link_with(text("%s.out", linkers[i].folder), script, ""), script, "", linkers[i].wanted, 1);
     }
+
+    // An absolute path leads past the folder in which the check tells the two members of one name apart, also in a linker script.
+    const char* archive = text("%s/fixture-release/pair.a", work);
+    char* line = get(text("%s/fixture-release/rsp", work), &size);
+    put("fixture-release/rsp", filled(line, "pair.a", archive));
+    expect("an archive by its absolute path", link_with("absolute", lld, ""), lld, "", FIELDS, 1);
+    put("fixture-release/rsp", filled(line, "pair.a", "pair.ld"));
+    put("fixture-release/pair.ld", text("INPUT ( %s )\n", archive));
+    expect("a linker script that names it so", link_with("script", ours, ""), ours, "", FIELDS, 1);
+    put("fixture-release/pair.ld", "INPUT ( pair.a )\n");
+    expect("a linker script that names it by a relative path", link_with("relative", ours, ""), ours, "", 0, 3);
+    put("fixture-release/rsp", line);
+
+    // A third member that has the name already which the first would get.
+    char* members = get(archive, &size);
+    char* first = memmem(members, size, "pair.o/ ", 8);
+    char* third = memmem(members, size, "twin.o/ ", 8);
+    if (first == NULL || third == NULL)
+    {
+        die("pair.a has other members");
+    }
+    memcpy(third, text("%-16s", text("~%zu.o/", (size_t)(first - members))), 16);
+    must(text("cp %s %s/pair.kept", archive, work));
+    set(archive, members, size);
+    expect("a member that is named as another would be", link_with("named", lld, ""), lld, "", 0, 2);
+    must(text("grep -q 'one that is named as they would be' %s/log && cp %s/pair.kept %s", work, work, archive));
 
     // Another input of the same size and time.
     const char* input = text("%s/fixture-release/main.o", work);

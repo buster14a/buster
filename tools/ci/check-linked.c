@@ -664,9 +664,21 @@ static LinkedMember* linked_members(const char* path, const char* bytes, uint64_
     return result;
 }
 
+// Whether two members have one name.
+static bool linked_repeated(const LinkedMember* members, size_t count)
+{
+    bool result = false;
+    for (size_t m = 1; m < count; m += 1)
+    {
+        result = result || strcmp(members[m - 1].name, members[m].name) == 0;
+    }
+    return result;
+}
+
 // Makes the link's folder once more in `folder`: hard links to its files, or copies where that can't be, but for the archives in which
-// several members have one name. Symbolic links wouldn't do: mold sees a linker script outside of the sysroot then. No linker's list says which of those it loaded, so they get names of their own, "~N.o" by their place. They are in the
-// header, so that nothing else in the archive changes, and no output has an archive's member's name: a link here gives the same bytes.
+// several members have one name. Symbolic links wouldn't do: mold sees a linker script outside of the sysroot then. No linker's list says
+// which of those members it loaded, so they get names of their own, "~N.o" by their place. They are in the header, so that nothing else in
+// the archive changes, and no output has an archive's member's name: a link here gives the same bytes.
 static void linked_name_members(const Linked* linked, const char* folder)
 {
     size_t size = 0;
@@ -704,12 +716,23 @@ static void linked_name_members(const Linked* linked, const char* folder)
                 {
                     linked_die("%s is a thin archive with several members of the name %s", path, members[m].name);
                 }
-                // Its place in the file, of 12 digits at most: no other member has that.
+                // Its place in the file, of 12 digits at most.
                 char name[17];
                 snprintf(name, sizeof(name), "%-16s", linked_text("~%" PRIu64 ".o/", members[m].header));
                 memcpy(bytes + members[m].header, name, 16);
                 renamed = true;
             }
+        }
+        if (renamed)
+        {
+            // Another member may have had such a name already.
+            size_t again = 0;
+            LinkedMember* named = linked_members(path, bytes, length, &again);
+            if (again != count || linked_repeated(named, again))
+            {
+                linked_die("%s has several members of one name, and one that is named as they would be", path);
+            }
+            free(named);
         }
         if (renamed || linkat(AT_FDCWD, path, AT_FDCWD, place, AT_SYMLINK_FOLLOW) != 0)
         {
@@ -725,10 +748,14 @@ static void linked_name_members(const Linked* linked, const char* folder)
     free(paths);
 }
 
-// The files that a trace names, by their resolved paths, each with its member's name; in order.
-static LinkedNames linked_files(const char* trace, const char* folder)
+// The files that a trace names, by their resolved paths, each with its member's name; in order. `outside` gets one that isn't in the folder:
+// an absolute path leads to the link's own folder, where members of one name can't be told apart. The libraries are for the names' check.
+static LinkedNames linked_files(const char* trace, const char* folder, const char** outside)
 {
     LinkedNames result = { 0 };
+    const char* inside = realpath(folder, NULL);
+    linked_expect(inside != NULL, folder);
+    const size_t length = strlen(inside);
     char* line = NULL;
     size_t room = 0;
     char* last = linked_text("%s", "");
@@ -749,10 +776,12 @@ static LinkedNames linked_files(const char* trace, const char* folder)
             last = linked_text("%s", path);
             resolved = realpath(path[0] == '/' ? path : linked_text("%s/%s", folder, path), NULL);
         }
-        // The libraries are for the names' check.
-        if (resolved != NULL && (member != NULL || strstr(strrchr(resolved, '/'), ".so") == NULL))
+        const bool there = resolved != NULL && strncmp(resolved, inside, length) == 0 && resolved[length] == '/';
+        const bool library = resolved != NULL && member == NULL && strstr(strrchr(resolved, '/'), ".so") != NULL;
+        if (!library)
         {
-            linked_add(&result, linked_text("%s%s", resolved, name), false);
+            *outside = there || (*outside)[0] != '\0' ? *outside : linked_text("%s%s", path, name);
+            linked_add(&result, linked_text("%s%s", resolved != NULL ? resolved : path, name), false);
         }
     }
     if (in != NULL)
@@ -822,8 +851,8 @@ static LinkedWay linked_way(const char* linker)
     return result;
 }
 
-// The files of a mold map, each once. A line of the map is "ADDRESS SIZE ALIGNMENT    FILE:(SECTION)", where an archive's member is
-// FILE(MEMBER).
+// The files of a mold map, each once. A line is "ADDRESS SIZE ALIGNMENT" and then, after one space, the output's section, after nine an
+// input's as FILE:(SECTION), where an archive's member is FILE(MEMBER), or after 17 a symbol, whose C++ name may look like a file.
 static bool linked_read_map(const char* map, const char* path)
 {
     char* line = NULL;
@@ -832,6 +861,7 @@ static bool linked_read_map(const char* map, const char* path)
     FILE* out = fopen(path, "w");
     linked_expect(out != NULL, "writing a list of files");
     uint64_t count = 0;
+    bool right = true;
     while (in != NULL && getline(&line, &room, in) > 0)
     {
         char* end = NULL;
@@ -840,14 +870,17 @@ static bool linked_read_map(const char* map, const char* path)
             end = at;
         }
         char* file = line + strspn(line, " ");
+        size_t spaces = 0;
         for (uint32_t column = 0; column < 3; column += 1)
         {
             file += strcspn(file, " ");
-            file += strspn(file, " ");
+            spaces = strspn(file, " ");
+            file += spaces;
         }
-        if (end != NULL && file < end)
+        if (spaces == 9)
         {
-            fprintf(out, "%.*s\n", (int)(end - file), file);
+            right = right && end != NULL && file < end;
+            fprintf(out, "%.*s\n", right ? (int)(end - file) : 0, file);
             count += 1;
         }
     }
@@ -857,7 +890,7 @@ static bool linked_read_map(const char* map, const char* path)
     }
     free(line);
     linked_expect(fclose(out) == 0 && linked_shell(linked_text("LC_ALL=C sort -u -o '%s' '%s'", path, path)) == 0, "writing a list of files");
-    return count != 0;
+    return right && count != 0;
 }
 
 // A number of wild's layout file: seven bits a byte, the lowest first, and the eighth where more follow.
@@ -940,9 +973,9 @@ static bool linked_read_layout(const char* layout, const char* path)
 }
 
 // The files that the output's own link loaded, as the linker says itself by the same link again, or NULL with the reason in `why`.
-// It runs in the folder where each member has a name of its own. Without the same bytes it would be another link's list. The file has the output's name, as a program that defines versions has it for the
-// first of them. `opened` gets a list with files that it may have loaded beside those, whose
-// code isn't in the output, but whose references may be: mold keeps the imports of what garbage collection drops.
+// It runs in the folder where each member has a name of its own. Without the same bytes it would be another link's list. The file has the
+// output's name, as a program that defines versions has it for the first of them. `opened` gets a list with files that it may have loaded
+// beside those, whose code isn't in the output, but whose references may be: mold keeps the imports of what garbage collection drops.
 static const char* linked_trace(const Linked* linked, const char** opened, const char** why)
 {
     const LinkedWay way = linked_way(linked->linker);
@@ -975,8 +1008,11 @@ static const char* linked_trace(const Linked* linked, const char** opened, const
     if (read)
     {
         // An archive's members are chosen by the line alone, so every linker has to choose lld's.
-        const LinkedNames own = linked_files(files, linked->named);
-        const LinkedNames lld = linked_files(linked_text("%s/trace", linked->learned), linked->named);
+        const char* outside = "";
+        const LinkedNames own = linked_files(files, linked->named, &outside);
+        const LinkedNames lld = linked_files(linked_text("%s/trace", linked->learned), linked->named, &outside);
+        linked_files(*opened, linked->named, &outside);
+        *why = outside[0] != '\0' ? linked_text("it names %s, which isn't in the folder where each member has a name of its own", outside) : "";
         for (size_t f = 0; (*why)[0] == '\0' && f < own.count; f += 1)
         {
             *why = linked_find(&lld, own.items[f].text) == NULL ? linked_text("it loaded %s, which lld didn't", own.items[f].text) : "";

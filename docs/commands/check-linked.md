@@ -69,7 +69,10 @@ with an option for it, which has to give the same bytes. If it doesn't, the chec
 - **Members of one name in one archive** are told apart, though no list does so. This link runs in a second folder, `DIR/links/NAME/folder`, where
   each of them has a name of its own, by its place in the archive. The rest are hard links to the link's files, or copies on another file system. No output has a member's name, so
   the bytes stay the same. Of the eight release links, Blender, PyTorch and ClickHouse load only some of such members, for 5, 6 and 42 names.
-- **What stops the check:** an archive that it can't read, a thin one with such members, and a symbolic link to a folder.
+- **Every file that a linker names has to be in that second folder,** but for shared libraries. An absolute path, also one in a linker script, leads
+  past it, so such an output fails. No link of the suite has one.
+- **What stops the check:** an archive that it can't read, a thin one with such members, one where another member already has the name that
+  one of them would get, and a symbolic link to a folder.
 
 **wild** collects garbage unless it is told not to. With `--no-gc-sections` it writes a quarter more code than lld for Godot, so its default is
 the closer to equal work.
