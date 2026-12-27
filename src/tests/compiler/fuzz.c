@@ -84,6 +84,22 @@ static bool wf_fuzz_ensure_engine(void)
     return result;
 }
 
+// Weak: present wherever LeakSanitizer is linked.
+extern int __lsan_do_recoverable_leak_check(void) __attribute__((weak));
+
+// libFuzzer calls this before it starts its timer. One scan for leaks here makes LeakSanitizer's only check of ptrace, which an alarm
+// during it turns into a false report that fails CI (#2060). src/buster/app/main.c does the same and has the details.
+int LLVMFuzzerInitialize(int* argc, char*** argv)
+{
+    BUSTER_UNUSED(argc);
+    BUSTER_UNUSED(argv);
+    if (__lsan_do_recoverable_leak_check)
+    {
+        __lsan_do_recoverable_leak_check();
+    }
+    return 0;
+}
+
 int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
 {
     static const char path[] = "/nonexistent-buster-wf-fuzz/unit.c";
