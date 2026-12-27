@@ -521,6 +521,7 @@ static void inflate_test_streams(InflateTestTally* tally, const char* directory,
     uint64_t cut = 0;
     uint64_t changed = 0;
     uint64_t accepted = 0;
+    inflate_test_expect(tally, input != 0 && stream != 0, "room for the streams", capacity);
     for (uint32_t s = 0; input != 0 && stream != 0 && s < BUSTER_ARRAY_LENGTH(sizes); s += 1)
     {
         for (uint32_t kind = 0; kind < 4; kind += 1)

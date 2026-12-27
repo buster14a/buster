@@ -1380,6 +1380,7 @@ static bool foreign_test_programs(uint64_t seed, uint32_t functions, bool cross_
     static char archives[3][BUSTER_FOREIGN_TEST_PATH_BYTES];
     ForeignTestPath* paths = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignTestPath, BUSTER_FOREIGN_TEST_MAX_UNITS);
     ForeignTestLine* line = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignTestLine, 1);
+    foreign_test_expect(&tally, paths != 0 && line != 0, "room for the programs' paths and line", 0);
     for (uint32_t i = 0; paths != 0 && line != 0 && i < BUSTER_ARRAY_LENGTH(options); i += 1)
     {
         LinkProgram program;
@@ -1444,7 +1445,9 @@ static bool foreign_test_programs(uint64_t seed, uint32_t functions, bool cross_
             }
             ForeignCommand command;
             Foreign foreign = { 0 };
-            if (made && foreign_test_command(&command, line->ours, line->our_count, arena))
+            const bool commanded = made && foreign_test_command(&command, line->ours, line->our_count, arena);
+            foreign_test_expect(&tally, commanded, what, "the arguments read");
+            if (commanded)
             {
                 foreign_test_resolve(&tally, what, &command, &foreign, arena);
                 foreign_test_program_checks(&tally, what, &foreign, libc);
@@ -2258,6 +2261,7 @@ static bool foreign_test_compiled(bool cross_check, const char* directory, Forei
     made = made && test_run(inner_arguments, output, errors) == 0 && test_run(nested_arguments, output, errors) == 0;
     foreign_test_expect(&tally, !c || made, "the archives and the libraries", 0);
     ForeignTestLine* line = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignTestLine, 1);
+    foreign_test_expect(&tally, line != 0, "room for the compiled cases' line", 0);
     for (uint32_t k = 0; made && line != 0 && k < BUSTER_ARRAY_LENGTH(foreign_test_cases); k += 1)
     {
         const ForeignTestCase* test = &foreign_test_cases[k];
@@ -2304,7 +2308,9 @@ static bool foreign_test_compiled(bool cross_check, const char* directory, Forei
         }
         ForeignCommand command;
         Foreign foreign = { 0 };
-        if (foreign_test_command(&command, line->ours, line->our_count, arena))
+        const bool commanded = foreign_test_command(&command, line->ours, line->our_count, arena);
+        foreign_test_expect(&tally, commanded, test->name, "the arguments read");
+        if (commanded)
         {
             foreign_test_resolve(&tally, test->name, &command, &foreign, arena);
             foreign_test_compiled_checks(&tally, test, &foreign);
@@ -3019,14 +3025,18 @@ static bool foreign_test_refusals(const char* directory, Arena* arena)
         foreign_test_malformed(&tally, "an empty name", object, offset + name, 4, 0, FOREIGN_ERROR_MALFORMED, foreign_test_place(IMPORT_ERROR_BOUNDS, 0, index, 0, offset), arena);
         uint32_t symtab = 0;
         uint64_t symtab_header = 0;
-        if (foreign_test_find_section(object, SHT_SYMTAB, &symtab, &symtab_header))
+        const bool has_symtab = foreign_test_find_section(object, SHT_SYMTAB, &symtab, &symtab_header);
+        foreign_test_expect(&tally, has_symtab, "rule_main.o's symbol table", 0);
+        if (has_symtab)
         {
             foreign_test_malformed(&tally, "the first global past the symbol table", object, symtab_header + offsetof(Elf64_Shdr, sh_info), 4, table.count + 1, FOREIGN_ERROR_MALFORMED,
                                    foreign_test_place(IMPORT_ERROR_BOUNDS, symtab, 0, 0, symtab_header), arena);
         }
         uint32_t rela = 0;
         uint64_t rela_header = 0;
-        if (foreign_test_find_section(object, SHT_RELA, &rela, &rela_header))
+        const bool has_rela = foreign_test_find_section(object, SHT_RELA, &rela, &rela_header);
+        foreign_test_expect(&tally, has_rela, "rule_main.o's relocation section", 0);
+        if (has_rela)
         {
             foreign_test_malformed(&tally, "a relocation section linked to another section", object, rela_header + offsetof(Elf64_Shdr, sh_link), 4, rela, FOREIGN_ERROR_MALFORMED,
                                    foreign_test_place(IMPORT_ERROR_BOUNDS, rela, 0, 0, rela_header), arena);
@@ -3201,7 +3211,9 @@ static bool foreign_test_refusals(const char* directory, Arena* arena)
     snprintf(member, sizeof(member), "%s/ar_first_a.o", directory);
     snprintf(main_object, sizeof(main_object), "%s/ar_main.o", directory);
     char* members[] = { member };
-    if (found && foreign_test_write_archive(archive, members, 1, false, arena))
+    const bool archived = found && foreign_test_write_archive(archive, members, 1, false, arena);
+    foreign_test_expect(&tally, archived, "write the archive to break", archive);
+    if (archived)
     {
         String8 bytes = foreign_test_read(arena, archive);
         ImportArchiveIndex index;
@@ -3227,7 +3239,10 @@ static bool foreign_test_refusals(const char* directory, Arena* arena)
     snprintf(moved, sizeof(moved), "%s/ar_first_moved.o", directory);
     char* thin_members[] = { moved };
     String8 copied = foreign_test_read(arena, member);
-    if (found && copied.pointer != 0 && foreign_test_write(moved, copied.pointer, copied.length) && foreign_test_write_archive(thin, thin_members, 1, true, arena) && unlink(moved) == 0)
+    const bool thinned = found && copied.pointer != 0 && foreign_test_write(moved, copied.pointer, copied.length) && foreign_test_write_archive(thin, thin_members, 1, true, arena) &&
+                         unlink(moved) == 0;
+    foreign_test_expect(&tally, thinned, "write the thin archive and remove its member", thin);
+    if (thinned)
     {
         char* loads[] = { main_object, thin };
         failure = foreign_test_failure_on(&tally, "a thin archive's missing member", loads, 2, arena);
@@ -3240,11 +3255,15 @@ static bool foreign_test_refusals(const char* directory, Arena* arena)
     char inner[BUSTER_FOREIGN_TEST_PATH_BYTES];
     snprintf(inner, sizeof(inner), "%s/inner.a", directory);
     char* inner_members[] = { member };
-    if (found && foreign_test_write_archive(inner, inner_members, 1, false, arena))
+    const bool nested = found && foreign_test_write_archive(inner, inner_members, 1, false, arena);
+    foreign_test_expect(&tally, nested, "write the archive that becomes a member", inner);
+    if (nested)
     {
         String8 outer = foreign_test_read(arena, inner);
         ImportArchiveIndex index;
-        if (outer.pointer != 0 && import_archive_lazy(&index, outer, arena).error == IMPORT_ERROR_NONE && index.member_count == 1)
+        const bool indexed = outer.pointer != 0 && import_archive_lazy(&index, outer, arena).error == IMPORT_ERROR_NONE && index.member_count == 1;
+        foreign_test_expect(&tally, indexed, "the archive whose member becomes an archive", inner);
+        if (indexed)
         {
             // The member's bytes made an archive's magic.
             memcpy(outer.pointer + index.member_offsets[0] + BUSTER_IMPORT_ARCHIVE_HEADER_BYTES, BUSTER_IMPORT_ARCHIVE_MAGIC, 8);
@@ -3560,7 +3579,9 @@ static bool foreign_test_extended(const char* directory, Arena* arena)
     char* alone[] = { path };
     char* both[] = { path, second };
     ForeignCommand command;
-    if (written && foreign_test_command(&command, alone, 1, arena))
+    const bool alone_commanded = written && foreign_test_command(&command, alone, 1, arena);
+    foreign_test_expect(&tally, alone_commanded, "the arguments of one object", 0);
+    if (alone_commanded)
     {
         Foreign foreign = { 0 };
         foreign_test_resolve(&tally, "an object of 65,527 sections", &command, &foreign, arena);
@@ -3571,7 +3592,9 @@ static bool foreign_test_extended(const char* directory, Arena* arena)
         foreign_test_expect_name(&tally, "an object of 65,527 sections", &foreign, "true_common", FOREIGN_RESOLUTION_COMMON, 0);
         foreign_release(&foreign);
     }
-    if (written && foreign_test_command(&command, both, 2, arena))
+    const bool both_commanded = written && foreign_test_command(&command, both, 2, arena);
+    foreign_test_expect(&tally, both_commanded, "the arguments of two objects", 0);
+    if (both_commanded)
     {
         Foreign foreign = { 0 };
         foreign_test_resolve(&tally, "a second definition", &command, &foreign, arena);

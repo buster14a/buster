@@ -730,6 +730,7 @@ static void foreign_literals_test_entries_rules(ForeignTestTally* tally, const c
                 memcpy(macros + written, foreign_literals_test_entries_macros, sizeof(foreign_literals_test_entries_macros));
             }
         }
+        foreign_test_expect(tally, ready, "room for a row's macros", row->section);
         char name[80];
         for (uint32_t s = 0; ready && s < source_count; s += 1)
         {
