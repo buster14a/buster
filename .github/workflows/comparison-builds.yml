@@ -1,0 +1,83 @@
+name: Comparison builds
+
+# Whether the comparisons on the 9700X can still build an old revision beside a new one (#6269;
+# docs/commands/wavefront-timing.md, "The comparisons' builds"). wf_bench --sweep and --linker compile both sides of a
+# change, each from its own tree's description, so a change to how the programs are built, or to where their sources are,
+# can leave them unable to build one of the two. Nobody would notice before the next comparison. This times nothing and
+# runs none of the programs, so any runner will do.
+on:
+  # What the two comparisons read of a revision, and the comparisons themselves.
+  pull_request:
+    paths:
+      - .github/workflows/comparison-builds.yml
+      - build.sh
+      - CMakeLists.txt
+      - CMakePresets.json
+      - cmake/**
+      - tools/ci/session-toolchain.c
+      - tools/wavefront/drivers.flags
+      - tools/wavefront/wf_bench*.c
+      - tools/wavefront/wf_cc.c
+      - tools/wavefront/wf_hot_functions.h
+      - tools/wavefront/wf_opt_cc.c
+      - tools/wavefront/wf_pad.c
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: comparison-builds-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  builds:
+    name: Old and new revisions built as the comparisons do
+    if: github.repository_id == '1421805693'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out the tested revision
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Restore pinned release inputs
+        id: releases
+        uses: ./.github/actions/release-inputs
+        with:
+          reduced: 'true'
+      # As 9700x.yml's analyze job does: this one links no LLVM library either.
+      - name: Stage the pinned compiler and build tools
+        env:
+          CACHE_READY: ${{ steps.releases.outputs.ready }}
+        run: |
+          set -euo pipefail
+          export BUSTER_HOSTED_LLVM_LIBRARIES=0
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-release.c -o "$RUNNER_TEMP/hosted-release"
+          if [ "$CACHE_READY" != true ]; then
+              export BUSTER_HOSTED_RELEASES="$RUNNER_TEMP/hosted-release-inputs"
+              "$RUNNER_TEMP/hosted-release" prepare "$BUSTER_HOSTED_RELEASES"
+          fi
+          root="$RUNNER_TEMP/buster-hosted-tools"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/install-hosted-tools.c -o "$RUNNER_TEMP/install-hosted-tools"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/setup-build-tools.c -o "$RUNNER_TEMP/setup-build-tools"
+          BUSTER_SOURCE_ROOT="$PWD" "$RUNNER_TEMP/install-hosted-tools" "$root"
+          version=$("$RUNNER_TEMP/hosted-release" version llvm)
+          printf '%s\n' "$root/llvm-$version/bin" "$root/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/setup-build-tools" "$root/build-tools" >> "$GITHUB_PATH"
+      - name: Fetch the old revisions
+        run: |
+          set -euo pipefail
+          mapfile -t old < <(sed -n 's/^    "\([0-9a-f]\{40\}\)",.*/\1/p' tools/wavefront/wf_bench_builds.c)
+          test "${#old[@]}" -gt 0
+          git fetch --quiet --no-tags --depth=1 origin "${old[@]}"
+      - name: Build an old and a new revision as the comparisons do
+        env:
+          BUSTER_TOOLCHAIN: path
+        run: |
+          set -euo pipefail
+          clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_bench.c -o "$RUNNER_TEMP/wf_bench" -lm
+          "$RUNNER_TEMP/wf_bench" --check-builds "$RUNNER_TEMP/builds"

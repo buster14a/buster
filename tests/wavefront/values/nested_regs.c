@@ -108,6 +108,12 @@ long nr_peak_after_pop(long a, long b)
     return a * 7 + b * 11;
 }
 
+// Nothing to keep: no saved register, and no room on the stack.
+long nr_no_frame(void)
+{
+    return nr_clobber_call(9) + 1;
+}
+
 // Volatile nested locals (all syntactic forms) MUST stay on stack (0 callee-saved regs used in body!).
 long nr_volatile_nested_zero(void)
 {

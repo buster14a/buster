@@ -2895,6 +2895,24 @@ struct WfPhraseMemo
     uint8_t use;          // WF_PHRASE_*
 } __attribute__((aligned(64)));
 
+#define BUSTER_WF_INL_PREFIXES 16u
+
+// A `static inline` prefix cached within a single wf_fs_phrase_run call (#6506).
+typedef struct WfFsInlPrefix WfFsInlPrefix;
+struct WfFsInlPrefix
+{
+    uint64_t bind[2];
+    uint32_t gen;
+    uint32_t ref_p;
+    uint32_t kind_mask;
+    uint32_t data_mask;
+    uint32_t ty;
+    uint16_t kept1;
+    uint16_t code;
+    uint8_t plen;
+    uint8_t made_inline;
+};
+
 // How far the object goes: its sections, their alignments, its symbols and its relocations. wf_obj_rewind takes it back there.
 typedef struct WfObjMark WfObjMark;
 struct WfObjMark
@@ -3740,6 +3758,10 @@ struct WfEngine
     // tail so no hot field moves.
     uint32_t const_waiting;
     _Alignas(16) uint8_t const_stack[BUSTER_WF_CONST_POOL * BUSTER_WF_CONST_BYTES];
+    // Tile-local `static inline` prefix cache for wf_fs_inline_run (c_wavefront_decl_phrase.c, #6506). At the tail so
+    // no hot field moves.
+    WfFsInlPrefix inl_prefixes[BUSTER_WF_INL_PREFIXES];
+    uint32_t inl_prefix_gen;
 #if BUSTER_WF_CXX
     CxxUnit cxx;
 #endif

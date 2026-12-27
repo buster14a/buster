@@ -4575,6 +4575,25 @@ static void wf_vl_need_saves(WfFx* fx, const WfFxLines* dis, const char* functio
     }
 }
 
+// The bytes that a function's prologue makes room for on the stack, besides its saved registers. UINT32_MAX if it doesn't say.
+static uint32_t wf_vl_frame(WfFx* fx, const WfFxLines* dis, const char* function)
+{
+    uint32_t frame = UINT32_MAX;
+    uint32_t from;
+    uint32_t to;
+    if (wf_vl_function(fx, dis, function, &from, &to))
+    {
+        for (uint32_t i = from; i < to && frame == UINT32_MAX; i += 1u)
+        {
+            if (wf_vl_matches(dis->line[i], "sub[[:space:]]+\\$0x[0-9a-f]+,%rsp"))
+            {
+                frame = (uint32_t)strtoul(strstr(dis->line[i], "$0x") + 1, NULL, 16);
+            }
+        }
+    }
+    return frame;
+}
+
 static void wf_vl_saved_registers(WfFx* fx)
 {
     static const struct
@@ -4587,6 +4606,14 @@ static void wf_vl_saved_registers(WfFx* fx)
         { "cs_cmpxchg16b_zero", 0u }, { "cs_cpuid_zero", 0u }, { "cs_borderline_mops", 5u },   { "cs_flushed_large_frame", 5u }, { "cs_flushed_small_frame", 5u },
     }, nested[] = {
         { "nr_for_inside", 3u }, { "nr_nested_warm", 5u }, { "nr_sibling_fors_reuse", 3u }, { "nr_peak_after_pop", 4u }, { "nr_volatile_nested_zero", 0u }, { "nr_addr_taken_nested", 3u },
+        { "nr_no_frame", 0u },
+    };
+    static const struct
+    {
+        const char* function;
+        uint32_t bytes;
+    } frames[] = {
+        { "nr_for_inside", 8u }, { "nr_nested_warm", 8u }, { "nr_sibling_fors_reuse", 24u }, { "nr_no_frame", 0u },
     };
     WfFxLines dis = wf_vl_disassemble(fx, BUSTER_WF_VL_SHARED("callee_save-wf.o"), false);
     for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(saves); i += 1u)
@@ -4599,7 +4626,7 @@ static void wf_vl_saved_registers(WfFx* fx)
     {
         wf_vl_need_saves(fx, &dis, nested[i].function, nested[i].saves);
     }
-    // These keep every local in a register: their frames hold the saved registers alone.
+    // These keep every local in a register: nothing but the reloads of the saved ones touches the frame.
     for (uint32_t f = 0u; f < 3u; f += 1u)
     {
         uint32_t from;
@@ -4613,6 +4640,16 @@ static void wf_vl_saved_registers(WfFx* fx)
                     wf_fx_fail(fx, "%s touches its frame: %s", nested[f].function, dis.line[i]);
                 }
             }
+        }
+    }
+    // A frame is as large as what the function uses. That counts the places of the registers which a function of its length may
+    // save: 32 bytes for four, 48 for five.
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(frames); i += 1u)
+    {
+        const uint32_t frame = wf_vl_frame(fx, &dis, frames[i].function);
+        if (frame != frames[i].bytes)
+        {
+            wf_fx_fail(fx, "%s makes room for %d bytes on the stack, not %u", frames[i].function, (int)frame, frames[i].bytes);
         }
     }
     wf_fx_free(&dis);
