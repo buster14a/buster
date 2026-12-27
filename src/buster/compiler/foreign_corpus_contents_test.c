@@ -11,8 +11,9 @@
 //   - that every byte outside the relocated fields, and the instructions that a linker may rewrite with them, is the
 //     input's;
 //   - direct fields: a relative or an absolute one reaches its symbol, or the symbol's PLT stub;
-//   - addresses of 64 bits: in place, or by the dynamic relocation there;
-//   - loads and calls through the GOT: the slot is the symbol's, or the instruction was rewritten to reach the symbol.
+//   - addresses of 64 bits: in place, or by the dynamic relocation there, whose type has to write that address;
+//   - loads and calls through the GOT: the slot is the symbol's, or the instruction was rewritten to reach the symbol, in
+//     one of the ways that keep its meaning (foreign_corpus_rewrite).
 // It skips, and counts by reason, thread-local fields, those to sections whose place isn't sure (merged strings and
 // constants among them), and those to names that are more than once in the output or have no definition there.
 
@@ -34,6 +35,23 @@ static const char* const foreign_corpus_field_names[FOREIGN_CORPUS_FIELD_KINDS] 
     "direct", "64-bit addresses", "GOT slots", "GOT loads and calls rewritten", "thread-local", "to sections without a sure place", "to names without one sure definition", "others",
 };
 
+// What a linker made of an instruction that uses a GOT slot, by the bytes before its field: nothing, or one that does the same
+// without the slot.
+typedef enum ForeignCorpusRewrite
+{
+    FOREIGN_CORPUS_REWRITE_NONE,
+    // lea of the target, a call of it, or a jump there: the field is relative.
+    FOREIGN_CORPUS_REWRITE_LEA,
+    FOREIGN_CORPUS_REWRITE_CALL,
+    FOREIGN_CORPUS_REWRITE_JUMP,
+    // The target's address as the instruction's constant of 32 bits, extended with its sign or with zeros.
+    FOREIGN_CORPUS_REWRITE_SIGNED,
+    FOREIGN_CORPUS_REWRITE_UNSIGNED,
+    // Another instruction: another register, operation or width.
+    FOREIGN_CORPUS_REWRITE_WRONG,
+    FOREIGN_CORPUS_REWRITES,
+} ForeignCorpusRewrite;
+
 typedef struct ForeignCorpusCoverage ForeignCorpusCoverage;
 struct ForeignCorpusCoverage
 {
@@ -46,16 +64,21 @@ struct ForeignCorpusCoverage
     uint64_t wrong;
     // Where the file has the value of the first field checked of each kind, for the planted faults, 0 for none.
     uint64_t first[FOREIGN_CORPUS_FIELDS];
+    // And the first field behind an instruction rewritten in each way, and r_info of the first dynamic relocation that a checked
+    // address or slot needs, without a symbol and with one.
+    uint64_t rewritten[FOREIGN_CORPUS_REWRITES];
+    uint64_t typed[2];
 };
 
 // A dynamic relocation of an output, by the place that it writes: its type and symbol, its addend, and where the file has
-// that.
+// that and r_info, 0 for one of .relr.dyn, which has none.
 typedef struct ForeignCorpusPlaced ForeignCorpusPlaced;
 struct ForeignCorpusPlaced
 {
     uint64_t place;
     uint64_t addend;
     uint64_t file;
+    uint64_t info;
     uint32_t type;
     uint32_t symbol;
 };
@@ -156,6 +179,7 @@ static ForeignCorpusOutput foreign_corpus_output(const DynamicTestImage* image, 
                 .place = relocations[i].r_offset,
                 .addend = (uint64_t)relocations[i].r_addend,
                 .file = section->sh_offset + i * sizeof(Elf64_Rela) + offsetof(Elf64_Rela, r_addend),
+                .info = section->sh_offset + i * sizeof(Elf64_Rela) + offsetof(Elf64_Rela, r_info),
                 .type = ELF64_R_TYPE(relocations[i].r_info),
                 .symbol = (uint32_t)ELF64_R_SYM(relocations[i].r_info),
             };
@@ -218,6 +242,8 @@ struct ForeignCorpusTarget
     const char* name;
     uint64_t address;
     bool known;
+    // Whether its address is a number, which doesn't move with the output.
+    bool fixed;
     // Why a field to it is skipped, or FOREIGN_CORPUS_FIELDS for one that is checked.
     ForeignCorpusField skipped;
 };
@@ -244,32 +270,57 @@ static const char* foreign_corpus_reference(const ForeignCorpusOutput* output, c
     return result;
 }
 
-// Whether a pointer that the loader or the linker writes at `place` is the target's: by the relocation there, by the
+// Who reads a pointer: code or data as it is, a load from the GOT, or a PLT stub's jump.
+typedef enum ForeignCorpusReader
+{
+    FOREIGN_CORPUS_READER_DATA,
+    FOREIGN_CORPUS_READER_GOT,
+    FOREIGN_CORPUS_READER_STUB,
+} ForeignCorpusReader;
+
+// Whether a dynamic relocation makes the 8 bytes that it writes the target's address before `reader` reads them. The loader may
+// leave a JUMP_SLOT until its stub is called: until then the slot has the stub's own address, which no other reader may see.
+// Without a symbol only RELATIVE writes the output's own address: IRELATIVE calls it, and stores what that returns.
+static bool foreign_corpus_writes_address(uint32_t type, bool symbolic, ForeignCorpusReader reader)
+{
+    return symbolic ? type == R_X86_64_64 || (type == R_X86_64_GLOB_DAT && reader != FOREIGN_CORPUS_READER_DATA) || (type == R_X86_64_JUMP_SLOT && reader == FOREIGN_CORPUS_READER_STUB) :
+                      type == R_X86_64_RELATIVE;
+}
+
+// Whether the bytes of an output have a target's final address without a relocation: always in an executable at a fixed address,
+// and elsewhere only for an absolute one.
+static bool foreign_corpus_settled(const ForeignCorpusOutput* output, const ForeignCorpusTarget* target)
+{
+    return output->image->header->e_type == ET_EXEC || target->fixed;
+}
+
+// Whether a pointer that the loader or the linker writes at `place` is the target's: by the relocation there, by its type and the
 // target's name or its address, which another name for it may have too, or by the bytes. The value's place in the file goes
 // to `file`.
-static bool foreign_corpus_points(const ForeignCorpusOutput* output, uint64_t place, const ForeignCorpusTarget* target, int64_t addend, uint64_t* file)
+static bool foreign_corpus_points(const ForeignCorpusOutput* output, uint64_t place, const ForeignCorpusTarget* target, int64_t addend, ForeignCorpusReader reader, uint64_t* file)
 {
     const DynamicTestImage* image = output->image;
     const ForeignCorpusPlaced* placed = foreign_corpus_placed_at(output, place);
     const uint8_t* bytes = foreign_corpus_at(image, place, 8);
     const uint64_t wanted = target->address + (uint64_t)addend;
+    const bool written = placed != 0 && foreign_corpus_writes_address(placed->type, placed->symbol != 0, reader);
     bool result = false;
     if (placed != 0 && placed->symbol != 0)
     {
         *file = placed->file;
         const Elf64_Sym* symbol = &output->dynamic.symbols[placed->symbol];
         const bool alias = target->known && symbol->st_shndx != SHN_UNDEF && symbol->st_value == target->address;
-        result = (alias || strcmp(foreign_corpus_symbol_name(image, &output->dynamic, placed->symbol), target->name) == 0) && placed->addend == (uint64_t)addend;
+        result = written && (alias || strcmp(foreign_corpus_symbol_name(image, &output->dynamic, placed->symbol), target->name) == 0) && placed->addend == (uint64_t)addend;
     }
     else if (placed != 0)
     {
         *file = placed->file;
-        result = target->known && placed->addend == wanted;
+        result = written && target->known && !target->fixed && placed->addend == wanted;
     }
     else if (bytes != 0)
     {
         *file = (uint64_t)(bytes - (const uint8_t*)image->file.pointer);
-        result = target->known && (uint64_t)foreign_corpus_signed(bytes, 8) == wanted;
+        result = target->known && foreign_corpus_settled(output, target) && (uint64_t)foreign_corpus_signed(bytes, 8) == wanted;
     }
     return result;
 }
@@ -288,7 +339,7 @@ static bool foreign_corpus_reaches(const ForeignCorpusOutput* output, uint64_t a
     {
         const bool jumps = bytes[k] == 0xff && bytes[k + 1] == 0x25;
         uint64_t file = 0;
-        result = jumps && foreign_corpus_points(output, address + k + 6 + (uint64_t)foreign_corpus_signed(bytes + k + 2, 4), target, 0, &file);
+        result = jumps && foreign_corpus_points(output, address + k + 6 + (uint64_t)foreign_corpus_signed(bytes + k + 2, 4), target, 0, FOREIGN_CORPUS_READER_STUB, &file);
     }
     return result;
 }
@@ -316,41 +367,92 @@ struct ForeignCorpusChecked
     uint64_t address;
     int64_t addend;
     uint32_t type;
+    ForeignCorpusRewrite rewrite;
     ForeignCorpusTarget target;
 };
+
+// Whether an instruction with a GOT slot by a field at `offset` has a REX prefix. R_X86_64_REX_GOTPCRELX says so, and
+// R_X86_64_GOTPCREL, which wild and bald rewrite too, leaves it to the bytes. Without one the byte in front of the opcode is the
+// instruction's before, often of a relocated field of its own.
+static bool foreign_corpus_prefixed(uint32_t type, const uint8_t* input, uint64_t offset)
+{
+    return offset >= 3 && (type == R_X86_64_REX_GOTPCRELX || (type == R_X86_64_GOTPCREL && (input[offset - 3] & 0xf0) == 0x40));
+}
+
+// What the output has for an instruction that uses a GOT slot by a field at `offset`, from the input's bytes. The psABI (B.2)
+// has the forms: the slot's operand is ModRM's rm, by RIP, and a constant's instruction has the register there instead, so that
+// the prefix's bit for it moves as well.
+static ForeignCorpusRewrite foreign_corpus_rewrite(uint32_t type, const uint8_t* input, const uint8_t* output, uint64_t offset)
+{
+    ForeignCorpusRewrite result = FOREIGN_CORPUS_REWRITE_NONE;
+    if (offset >= 2)
+    {
+        const uint8_t* in = input + offset;
+        const uint8_t* out = output + offset;
+        const uint8_t opcode = in[-2];
+        const uint8_t modrm = in[-1];
+        const uint8_t made = out[-2];
+        const bool prefixed = foreign_corpus_prefixed(type, input, offset);
+        const uint8_t before = prefixed ? in[-3] : 0;
+        const uint8_t after = prefixed ? out[-3] : 0;
+        const bool wide = (before & 0x08) != 0;
+        const uint8_t moved = prefixed ? (uint8_t)(0x40 | (before & 0x08) | (before & 0x04) >> 2) : 0;
+        const uint8_t reg = (uint8_t)(0xc0 | (modrm & 0x38) >> 3);
+        const bool load = opcode == 0x8b;
+        const bool test = opcode == 0x85;
+        const bool binary = (opcode & 0xc7) == 0x03;
+        const bool by_rip = (modrm & 0xc7) == 0x05 && (load || test || binary);
+        // mov, test, and add, or, adc, sbb, and, sub, xor and cmp with a constant.
+        const bool constant = by_rip && ((load && made == 0xc7 && out[-1] == reg) || (test && made == 0xf7 && out[-1] == reg) || (binary && made == 0x81 && out[-1] == (reg | (opcode & 0x38))));
+        result = after == before && made == opcode && out[-1] == modrm                                                                  ? FOREIGN_CORPUS_REWRITE_NONE :
+                 after == before && load && by_rip && made == 0x8d && out[-1] == modrm                                                  ? FOREIGN_CORPUS_REWRITE_LEA :
+                 // A prefix without an effect fills the byte that is left, or a nop does.
+                 after == before && opcode == 0xff && modrm == 0x15 && (made == 0x67 || made == 0x40) && out[-1] == 0xe8                ? FOREIGN_CORPUS_REWRITE_CALL :
+                 after == before && opcode == 0xff && modrm == 0x25 && (made == 0x67 || made == 0x40) && out[-1] == 0xe9                ? FOREIGN_CORPUS_REWRITE_CALL :
+                 after == before && opcode == 0xff && modrm == 0x25 && made == 0xe9 && out[3] == 0x90                                   ? FOREIGN_CORPUS_REWRITE_JUMP :
+                 constant && after == moved                                                                                            ? (wide ? FOREIGN_CORPUS_REWRITE_SIGNED : FOREIGN_CORPUS_REWRITE_UNSIGNED) :
+                 // A constant of 32 bits clears the register's upper half, which is the same as a load of an address below 4 GiB.
+                 constant && load && wide && after == (moved & ~0x08)                                                                  ? FOREIGN_CORPUS_REWRITE_UNSIGNED :
+                                                                                                                                         FOREIGN_CORPUS_REWRITE_WRONG;
+    }
+    return result;
+}
 
 // A load or a call through the GOT: the field reaches the target's slot, or the instruction was rewritten and reaches the
 // target itself.
 static bool foreign_corpus_check_got(const ForeignCorpusOutput* output, const ForeignCorpusChecked* field, ForeignCorpusField* kind, uint64_t* file)
 {
-    const uint8_t* before = field->offset >= 2 ? field->input + field->offset - 2 : 0;
-    const uint8_t* after = field->offset >= 2 ? field->output + field->offset - 2 : 0;
-    const int64_t value = foreign_corpus_signed(field->output + field->offset, 4);
+    const uint8_t* at = field->output + field->offset;
+    const int64_t value = foreign_corpus_signed(at, 4);
     const uint64_t relative = field->address + (uint64_t)value - (uint64_t)field->addend;
-    const bool rewritten = before != 0 && memcmp(before, after, 2) != 0;
     bool result = false;
-    *kind = rewritten ? FOREIGN_CORPUS_FIELD_REWRITTEN : FOREIGN_CORPUS_FIELD_SLOT;
-    *file = (uint64_t)(field->output + field->offset - (const uint8_t*)output->image->file.pointer);
-    if (!rewritten)
+    *kind = field->rewrite != FOREIGN_CORPUS_REWRITE_NONE ? FOREIGN_CORPUS_FIELD_REWRITTEN : FOREIGN_CORPUS_FIELD_SLOT;
+    *file = (uint64_t)(at - (const uint8_t*)output->image->file.pointer);
+    switch (field->rewrite)
     {
-        uint64_t slot = 0;
-        result = foreign_corpus_in_got(output->image, relative) && foreign_corpus_points(output, relative, &field->target, 0, &slot);
-    }
-    else if (after[0] == 0xe9)
-    {
-        // jmp *slot(%rip) became jmp target and a byte more: the field begins a byte earlier.
-        *file -= 1;
-        result = foreign_corpus_reaches(output, field->address + 3 + (uint64_t)foreign_corpus_signed(after + 1, 4), &field->target);
-    }
-    else if (after[0] == 0x8d || ((after[0] == 0x67 || after[0] == 0x40) && after[1] == 0xe8))
-    {
-        // mov slot(%rip) became lea target(%rip), or call *slot(%rip) became call target with a prefix that does nothing.
-        result = foreign_corpus_reaches(output, relative, &field->target);
-    }
-    else if (after[0] == 0xc7 || after[0] == 0x81 || after[0] == 0xf7)
-    {
-        // The address as an immediate, where it is fixed.
-        result = field->target.known && (uint64_t)value == field->target.address;
+        case FOREIGN_CORPUS_REWRITE_NONE:
+        {
+            uint64_t slot = 0;
+            result = foreign_corpus_in_got(output->image, relative) && foreign_corpus_points(output, relative, &field->target, 0, FOREIGN_CORPUS_READER_GOT, &slot);
+            break;
+        }
+        case FOREIGN_CORPUS_REWRITE_LEA:
+            result = field->target.known && relative == field->target.address && (!field->target.fixed || output->image->header->e_type == ET_EXEC);
+            break;
+        case FOREIGN_CORPUS_REWRITE_CALL: result = foreign_corpus_reaches(output, relative, &field->target); break;
+        case FOREIGN_CORPUS_REWRITE_JUMP:
+            // jmp *slot(%rip) became jmp target and a byte more: the field begins a byte earlier.
+            *file -= 1;
+            result = foreign_corpus_reaches(output, field->address + 3 + (uint64_t)foreign_corpus_signed(at - 1, 4), &field->target);
+            break;
+        case FOREIGN_CORPUS_REWRITE_SIGNED:
+            result = field->target.known && foreign_corpus_settled(output, &field->target) && (uint64_t)value == field->target.address;
+            break;
+        case FOREIGN_CORPUS_REWRITE_UNSIGNED:
+            result = field->target.known && foreign_corpus_settled(output, &field->target) && (uint32_t)value == field->target.address;
+            break;
+        case FOREIGN_CORPUS_REWRITE_WRONG:
+        case FOREIGN_CORPUS_REWRITES: break;
     }
     return result;
 }
@@ -380,8 +482,8 @@ static ForeignCorpusField foreign_corpus_check_field(const ForeignCorpusOutput* 
         if (type == R_X86_64_64)
         {
             result = FOREIGN_CORPUS_FIELD_ADDRESS;
-            *right = foreign_corpus_points(output, field->address, &field->target, field->addend, file) ||
-                     (foreign_corpus_placed_at(output, field->address) == 0 && foreign_corpus_reaches(output, (uint64_t)value - (uint64_t)field->addend, &field->target));
+            *right = foreign_corpus_points(output, field->address, &field->target, field->addend, FOREIGN_CORPUS_READER_DATA, file) ||
+                     (foreign_corpus_placed_at(output, field->address) == 0 && foreign_corpus_settled(output, &field->target) && foreign_corpus_reaches(output, (uint64_t)value - (uint64_t)field->addend, &field->target));
         }
         else if (type == R_X86_64_GOTPCREL || type == R_X86_64_GOTPCRELX || type == R_X86_64_REX_GOTPCRELX)
         {
@@ -454,6 +556,7 @@ static void foreign_corpus_check_object(const ForeignCorpusOutput* output, Strin
             const bool imported = !defined && symbol->st_shndx == SHN_UNDEF && ELF64_ST_BIND(symbol->st_info) == STB_GLOBAL && output->dynamic.count != 0;
             target.known = defined;
             target.address = defined ? only->st_value : 0;
+            target.fixed = defined && only->st_shndx == SHN_ABS;
             target.skipped = (defined && ELF64_ST_TYPE(only->st_info) != STT_GNU_IFUNC && ELF64_ST_TYPE(only->st_info) != STT_TLS && strchr(name, '@') == 0) ||
                                      (imported && only != 0) ?
                                  FOREIGN_CORPUS_FIELDS :
@@ -494,6 +597,10 @@ static void foreign_corpus_check_object(const ForeignCorpusOutput* output, Strin
                 const uint64_t offset = entries[r].r_offset;
                 if (type != R_X86_64_NONE && offset < section->sh_size && symbol < object.symbol_count)
                 {
+                    // Only code has instructions, also behind an R_X86_64_GOTPCREL, which doesn't say that its may be rewritten.
+                    const bool got = type == R_X86_64_GOTPCRELX || type == R_X86_64_REX_GOTPCRELX || type == R_X86_64_GOTPCREL;
+                    const bool instruction = got && (section->sh_flags & SHF_EXECINSTR) != 0 && offset + 4 <= section->sh_size;
+                    const ForeignCorpusRewrite rewrite = instruction ? foreign_corpus_rewrite(type, input, actual, offset) : FOREIGN_CORPUS_REWRITE_NONE;
                     const ForeignCorpusChecked field = {
                         .input = input,
                         .output = actual,
@@ -502,28 +609,51 @@ static void foreign_corpus_check_object(const ForeignCorpusOutput* output, Strin
                         .address = bases[s] + offset,
                         .addend = entries[r].r_addend,
                         .type = type,
+                        .rewrite = rewrite,
                         .target = targets[symbol],
                     };
                     bool right = true;
                     uint64_t at = 0;
                     const ForeignCorpusField kind = foreign_corpus_check_field(output, &field, &right, &at);
+                    // An instruction has to be one that the input's may become, also where its field's target isn't known.
+                    // __tls_get_addr's call is rewritten with the thread-local sequence that it ends.
+                    right = right && (rewrite != FOREIGN_CORPUS_REWRITE_WRONG || kind == FOREIGN_CORPUS_FIELD_THREAD);
                     coverage->kinds[kind] += 1;
                     if (kind < FOREIGN_CORPUS_FIELDS && coverage->first[kind] == 0)
                     {
                         coverage->first[kind] = at;
                     }
+                    if (right && kind == FOREIGN_CORPUS_FIELD_REWRITTEN && coverage->rewritten[rewrite] == 0)
+                    {
+                        coverage->rewritten[rewrite] = (uint64_t)((const char*)actual + offset - image->file.pointer);
+                    }
+                    if (right && (kind == FOREIGN_CORPUS_FIELD_ADDRESS || kind == FOREIGN_CORPUS_FIELD_SLOT))
+                    {
+                        const uint64_t slot = field.address + (uint64_t)foreign_corpus_signed(actual + offset, 4) - (uint64_t)field.addend;
+                        const ForeignCorpusPlaced* placed = foreign_corpus_placed_at(output, kind == FOREIGN_CORPUS_FIELD_SLOT ? slot : field.address);
+                        uint64_t* typed = placed != 0 && placed->info != 0 ? &coverage->typed[placed->symbol != 0] : 0;
+                        if (typed != 0 && *typed == 0)
+                        {
+                            *typed = placed->info;
+                        }
+                    }
                     coverage->wrong += right ? 0 : 1;
                     if (!right && !quiet && coverage->wrong <= 8)
                     {
-                        printf("    %s: %s+%#" PRIx64 " doesn't reach %s%+" PRId64 " (relocation type %u, at %#" PRIx64 ")\n", path, foreign_corpus_section_name(&object, s), offset,
-                               targets[symbol].name[0] != 0 ? targets[symbol].name : "a local symbol", field.addend, type, field.address);
+                        printf("    %s: %s+%#" PRIx64 " %s %s%+" PRId64 " (relocation type %u, at %#" PRIx64 ")\n", path, foreign_corpus_section_name(&object, s), offset,
+                               rewrite == FOREIGN_CORPUS_REWRITE_WRONG ? "has another instruction for" : "doesn't reach", targets[symbol].name[0] != 0 ? targets[symbol].name : "a local symbol",
+                               field.addend, type, field.address);
+                        for (uint32_t side = 0; rewrite == FOREIGN_CORPUS_REWRITE_WRONG && side < 2; side += 1)
+                        {
+                            const uint8_t* bytes = (side == 0 ? input : actual) + offset;
+                            printf("      %s %02x %02x %02x, and %02x behind them\n", side == 0 ? "from" : "to", offset >= 3 ? bytes[-3] : 0, bytes[-2], bytes[-1], bytes[3]);
+                        }
                     }
-                    // The field and what a linker may rewrite with it aren't the input's bytes.
+                    // The field isn't the input's bytes, and neither is an instruction that was rewritten, which foreign_corpus_rewrite
+                    // has compared.
                     uint32_t before = 0;
                     const uint32_t thread = foreign_corpus_thread_bytes(type, &before);
-                    // R_X86_64_GOTPCREL doesn't say that its instruction may be rewritten, but wild and bald read it and do.
-                    const bool got = type == R_X86_64_GOTPCRELX || type == R_X86_64_REX_GOTPCRELX || (type == R_X86_64_GOTPCREL && (section->sh_flags & SHF_EXECINSTR) != 0);
-                    const uint64_t begin = thread != 0 ? before : got ? 3 : 0;
+                    const uint64_t begin = thread != 0 ? before : rewrite == FOREIGN_CORPUS_REWRITE_NONE ? 0 : foreign_corpus_prefixed(type, input, offset) ? 3 : 2;
                     const uint64_t width = thread != 0 ? thread : type == R_X86_64_64 || type == R_X86_64_PC64 || type == R_X86_64_SIZE64 ? 8 : 4;
                     const uint64_t first = offset > begin ? offset - begin : 0;
                     const uint64_t last = offset + width < section->sh_size ? offset + width : section->sh_size;
@@ -576,7 +706,8 @@ static ForeignCorpusCoverage foreign_corpus_contents(const DynamicTestImage* ima
     return result;
 }
 
-static void foreign_corpus_print_coverage(const ForeignCorpusCoverage* coverage, const char* linker)
+// Prints what was checked, and returns how many fields that are.
+static uint64_t foreign_corpus_print_coverage(const ForeignCorpusCoverage* coverage, const char* linker)
 {
     uint64_t checked = 0;
     for (uint32_t k = 0; k < FOREIGN_CORPUS_FIELDS; k += 1)
@@ -590,17 +721,84 @@ static void foreign_corpus_print_coverage(const ForeignCorpusCoverage* coverage,
         printf("%s%s%s %" PRIu64, k == 0 ? "" : ", ", k == FOREIGN_CORPUS_FIELDS ? "skipped: " : "", foreign_corpus_field_names[k], coverage->kinds[k]);
     }
     printf(")\n");
+    if (checked == 0)
+    {
+        printf("    %s's contents: no relocated field was checked, so nothing is known about its relocations\n", linker);
+    }
+    return checked;
 }
 
-// The contents of one linker's output: nothing wrong, and something checked, as a check without a field proves nothing.
+// The contents of one linker's output: nothing wrong, and a field checked where the files have any, as a check without one
+// proves nothing.
 static ForeignCorpusCoverage foreign_corpus_expect_contents(ForeignCorpus* corpus, const DynamicTestImage* image, const ForeignCorpusLoaded* loaded, const char* linker, const char* detail)
 {
     const ForeignCorpusCoverage result = foreign_corpus_contents(image, loaded, false, corpus->arena);
     char what[BUSTER_FOREIGN_TEST_PATH_BYTES + 128];
-    snprintf(what, sizeof(what), "%s, by %s: %" PRIu64 " wrong, %" PRIu64 " sections checked", detail, linker, result.wrong, result.checked_sections);
-    foreign_corpus_print_coverage(&result, linker);
-    foreign_test_expect(&corpus->tally, result.wrong == 0 && result.checked_sections != 0, "the output's relocated fields reach what they should", what);
+    const uint64_t checked = foreign_corpus_print_coverage(&result, linker);
+    snprintf(what, sizeof(what), "%s, by %s: %" PRIu64 " wrong, %" PRIu64 " sections and %" PRIu64 " fields checked", detail, linker, result.wrong, result.checked_sections, checked);
+    foreign_test_expect(&corpus->tally, result.wrong == 0 && result.checked_sections != 0 && (checked != 0 || result.fields == 0), "the output's relocated fields reach what they should", what);
     return result;
+}
+
+// The bytes that linkers make of each instruction with a GOT slot, and what a wrong linker could: each output is a linker's own
+// where the check says so, for t@GOTPCREL(%rip), and the same with one part changed elsewhere.
+static void foreign_corpus_rewrite_test(ForeignCorpus* corpus)
+{
+    static const struct
+    {
+        const char* name;
+        uint32_t type;
+        ForeignCorpusRewrite expected;
+        uint8_t input[3];
+        // The byte before the opcode, the two behind it, and the field's last, which only a jump's nop is.
+        uint8_t output[4];
+    } cases[] = {
+        { "mov to rax, kept", R_X86_64_REX_GOTPCRELX, FOREIGN_CORPUS_REWRITE_NONE, { 0x48, 0x8b, 0x05 }, { 0x48, 0x8b, 0x05 } },
+        { "mov to rax, lea (GNU ld, lld, mold)", R_X86_64_REX_GOTPCRELX, FOREIGN_CORPUS_REWRITE_LEA, { 0x48, 0x8b, 0x05 }, { 0x48, 0x8d, 0x05 } },
+        { "mov to rax, lea of rcx", R_X86_64_REX_GOTPCRELX, FOREIGN_CORPUS_REWRITE_WRONG, { 0x48, 0x8b, 0x05 }, { 0x48, 0x8d, 0x0d } },
+        { "mov to r9, lea (GNU ld, lld, mold)", R_X86_64_REX_GOTPCRELX, FOREIGN_CORPUS_REWRITE_LEA, { 0x4c, 0x8b, 0x0d }, { 0x4c, 0x8d, 0x0d } },
+        { "mov to r9, lea of rcx", R_X86_64_REX_GOTPCRELX, FOREIGN_CORPUS_REWRITE_WRONG, { 0x4c, 0x8b, 0x0d }, { 0x48, 0x8d, 0x0d } },
+        { "mov to r9, lea of ecx", R_X86_64_REX_GOTPCRELX, FOREIGN_CORPUS_REWRITE_WRONG, { 0x4c, 0x8b, 0x0d }, { 0x44, 0x8d, 0x0d } },
+        { "mov to r9 by GOTPCREL, lea (GNU ld, wild)", R_X86_64_GOTPCREL, FOREIGN_CORPUS_REWRITE_LEA, { 0x4c, 0x8b, 0x0d }, { 0x4c, 0x8d, 0x0d } },
+        { "mov to ecx, lea (GNU ld, lld)", R_X86_64_GOTPCRELX, FOREIGN_CORPUS_REWRITE_LEA, { 0x90, 0x8b, 0x0d }, { 0x90, 0x8d, 0x0d } },
+        { "mov to rax, lea with another operand", R_X86_64_REX_GOTPCRELX, FOREIGN_CORPUS_REWRITE_WRONG, { 0x48, 0x8b, 0x05 }, { 0x48, 0x8d, 0x04 } },
+        { "mov to rax, constant (GNU ld, wild)", R_X86_64_REX_GOTPCRELX, FOREIGN_CORPUS_REWRITE_SIGNED, { 0x48, 0x8b, 0x05 }, { 0x48, 0xc7, 0xc0 } },
+        { "mov to rax, constant without the width", R_X86_64_REX_GOTPCRELX, FOREIGN_CORPUS_REWRITE_UNSIGNED, { 0x48, 0x8b, 0x05 }, { 0x40, 0xc7, 0xc0 } },
+        { "mov to r9, constant (GNU ld, wild)", R_X86_64_REX_GOTPCRELX, FOREIGN_CORPUS_REWRITE_SIGNED, { 0x4c, 0x8b, 0x0d }, { 0x49, 0xc7, 0xc1 } },
+        { "mov to r9, constant to rcx", R_X86_64_REX_GOTPCRELX, FOREIGN_CORPUS_REWRITE_WRONG, { 0x4c, 0x8b, 0x0d }, { 0x48, 0xc7, 0xc1 } },
+        { "mov to r9, constant with the prefix kept", R_X86_64_REX_GOTPCRELX, FOREIGN_CORPUS_REWRITE_WRONG, { 0x4c, 0x8b, 0x0d }, { 0x4c, 0xc7, 0xc1 } },
+        { "mov to ecx, constant (GNU ld, wild)", R_X86_64_GOTPCRELX, FOREIGN_CORPUS_REWRITE_UNSIGNED, { 0x90, 0x8b, 0x0d }, { 0x90, 0xc7, 0xc1 } },
+        { "mov to r10d, constant (GNU ld)", R_X86_64_REX_GOTPCRELX, FOREIGN_CORPUS_REWRITE_UNSIGNED, { 0x44, 0x8b, 0x15 }, { 0x41, 0xc7, 0xc2 } },
+        { "test of r11, constant (GNU ld, lld)", R_X86_64_REX_GOTPCRELX, FOREIGN_CORPUS_REWRITE_SIGNED, { 0x4c, 0x85, 0x1d }, { 0x49, 0xf7, 0xc3 } },
+        { "test of r11, constant without the width", R_X86_64_REX_GOTPCRELX, FOREIGN_CORPUS_REWRITE_WRONG, { 0x4c, 0x85, 0x1d }, { 0x41, 0xf7, 0xc3 } },
+        { "test of ebx, constant (GNU ld)", R_X86_64_GOTPCRELX, FOREIGN_CORPUS_REWRITE_UNSIGNED, { 0x90, 0x85, 0x1d }, { 0x90, 0xf7, 0xc3 } },
+        { "add to rsi, constant (GNU ld, lld)", R_X86_64_REX_GOTPCRELX, FOREIGN_CORPUS_REWRITE_SIGNED, { 0x48, 0x03, 0x35 }, { 0x48, 0x81, 0xc6 } },
+        { "sub from r12, constant (GNU ld, lld, wild)", R_X86_64_REX_GOTPCRELX, FOREIGN_CORPUS_REWRITE_SIGNED, { 0x4c, 0x2b, 0x25 }, { 0x49, 0x81, 0xec } },
+        { "sub from r12, constant compared", R_X86_64_REX_GOTPCRELX, FOREIGN_CORPUS_REWRITE_WRONG, { 0x4c, 0x2b, 0x25 }, { 0x49, 0x81, 0xfc } },
+        { "cmp with r8, constant (GNU ld, lld, wild)", R_X86_64_REX_GOTPCRELX, FOREIGN_CORPUS_REWRITE_SIGNED, { 0x4c, 0x3b, 0x05 }, { 0x49, 0x81, 0xf8 } },
+        { "xor of edi, constant (GNU ld)", R_X86_64_GOTPCRELX, FOREIGN_CORPUS_REWRITE_UNSIGNED, { 0x90, 0x33, 0x3d }, { 0x90, 0x81, 0xf7 } },
+        { "and of r13d, constant (GNU ld, lld)", R_X86_64_REX_GOTPCRELX, FOREIGN_CORPUS_REWRITE_UNSIGNED, { 0x44, 0x23, 0x2d }, { 0x41, 0x81, 0xe5 } },
+        { "and of r13d, lea", R_X86_64_REX_GOTPCRELX, FOREIGN_CORPUS_REWRITE_WRONG, { 0x44, 0x23, 0x2d }, { 0x44, 0x8d, 0x2d } },
+        { "call, direct (GNU ld, lld, wild)", R_X86_64_GOTPCRELX, FOREIGN_CORPUS_REWRITE_CALL, { 0x90, 0xff, 0x15 }, { 0x90, 0x67, 0xe8 } },
+        { "call, direct (mold)", R_X86_64_GOTPCRELX, FOREIGN_CORPUS_REWRITE_CALL, { 0x90, 0xff, 0x15 }, { 0x90, 0x40, 0xe8 } },
+        { "call, a jump", R_X86_64_GOTPCRELX, FOREIGN_CORPUS_REWRITE_WRONG, { 0x90, 0xff, 0x15 }, { 0x90, 0x67, 0xe9 } },
+        { "call, direct with an operand's prefix", R_X86_64_GOTPCRELX, FOREIGN_CORPUS_REWRITE_WRONG, { 0x90, 0xff, 0x15 }, { 0x90, 0x66, 0xe8 } },
+        { "jmp, direct with a nop (GNU ld, lld, wild)", R_X86_64_GOTPCRELX, FOREIGN_CORPUS_REWRITE_JUMP, { 0x90, 0xff, 0x25 }, { 0x90, 0xe9, 0x0e, 0x90 } },
+        { "jmp, direct without the nop", R_X86_64_GOTPCRELX, FOREIGN_CORPUS_REWRITE_WRONG, { 0x90, 0xff, 0x25 }, { 0x90, 0xe9, 0x0e, 0x00 } },
+        { "jmp, direct (mold)", R_X86_64_GOTPCRELX, FOREIGN_CORPUS_REWRITE_CALL, { 0x90, 0xff, 0x25 }, { 0x90, 0x40, 0xe9 } },
+        { "jmp, a call", R_X86_64_GOTPCRELX, FOREIGN_CORPUS_REWRITE_WRONG, { 0x90, 0xff, 0x25 }, { 0x90, 0x40, 0xe8 } },
+        { "push, kept", R_X86_64_GOTPCRELX, FOREIGN_CORPUS_REWRITE_NONE, { 0x00, 0xff, 0x35 }, { 0x07, 0xff, 0x35 } },
+        { "push, a jump", R_X86_64_GOTPCRELX, FOREIGN_CORPUS_REWRITE_WRONG, { 0x00, 0xff, 0x35 }, { 0x07, 0x40, 0xe9 } },
+    };
+    for (uint32_t c = 0; c < BUSTER_ARRAY_LENGTH(cases); c += 1)
+    {
+        uint8_t output[7] = { 0 };
+        memcpy(output, cases[c].output, 3);
+        output[6] = cases[c].output[3];
+        uint8_t input[7] = { 0 };
+        memcpy(input, cases[c].input, 3);
+        foreign_test_expect(&corpus->tally, foreign_corpus_rewrite(cases[c].type, input, output, 3) == cases[c].expected, "an instruction with a GOT slot is rewritten so", cases[c].name);
+    }
 }
 
 // A wrong value in the first field checked of each kind, planted into a copy of an output: the check has to see it.
@@ -631,6 +829,38 @@ static void foreign_corpus_planted_contents(ForeignCorpus* corpus, String8 file,
         char what[BUSTER_FOREIGN_TEST_PATH_BYTES + 128];
         snprintf(what, sizeof(what), "%s, planted in: %s, %" PRIu64 " wrong", detail, foreign_corpus_field_names[kind], wrong);
         foreign_test_expect(&corpus->tally, copy != 0 ? wrong != 0 : (needed >> kind & 1) == 0, "the contents check sees a field that reaches something else", what);
+        arena_pop_to(arena, mark);
+    }
+    // One part of an instruction that was rewritten, or a dynamic relocation's type, with every address as it was.
+    const struct
+    {
+        const char* name;
+        uint64_t place;
+        int32_t behind;
+        uint8_t bits;
+    } parts[FOREIGN_CORPUS_PARTS] = {
+        [FOREIGN_CORPUS_PART_REGISTER] = { "a rewritten load's register", coverage->rewritten[FOREIGN_CORPUS_REWRITE_LEA], -1, 0x08 },
+        [FOREIGN_CORPUS_PART_CALL] = { "a rewritten call's prefix", coverage->rewritten[FOREIGN_CORPUS_REWRITE_CALL], -2, 0x01 },
+        [FOREIGN_CORPUS_PART_BEFORE] = { "the byte in front of a rewritten call", coverage->rewritten[FOREIGN_CORPUS_REWRITE_CALL], -3, 0x01 },
+        // RELATIVE becomes IRELATIVE. A type with a symbol gets another bit, with which none of the three writes an address.
+        [FOREIGN_CORPUS_PART_RELATIVE] = { "the type of a dynamic relocation without a symbol", coverage->typed[0], 0, R_X86_64_RELATIVE ^ R_X86_64_IRELATIVE },
+        [FOREIGN_CORPUS_PART_SYMBOLIC] = { "the type of a dynamic relocation with a symbol", coverage->typed[1], 0, 0x20 },
+    };
+    for (uint32_t part = 0; part < FOREIGN_CORPUS_PARTS; part += 1)
+    {
+        const uint64_t mark = arena->length;
+        char* copy = parts[part].place != 0 ? arena_push(arena, file.length, 64) : 0;
+        if (copy != 0)
+        {
+            memcpy(copy, file.pointer, file.length);
+            copy[parts[part].place + (uint64_t)(int64_t)parts[part].behind] ^= (char)parts[part].bits;
+            const DynamicTestImage changed = foreign_corpus_image((String8){ .pointer = copy, .length = file.length });
+            const uint64_t wrong = foreign_corpus_contents(&changed, loaded, true, arena).wrong;
+            char what[BUSTER_FOREIGN_TEST_PATH_BYTES + 128];
+            snprintf(what, sizeof(what), "%s, planted in: %s, %" PRIu64 " wrong", detail, parts[part].name, wrong);
+            foreign_test_expect(&corpus->tally, wrong != 0, "the contents check sees another operation at the same address", what);
+            corpus->parts[part] += 1;
+        }
         arena_pop_to(arena, mark);
     }
 }

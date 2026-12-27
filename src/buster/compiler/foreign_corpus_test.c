@@ -447,6 +447,17 @@ static bool foreign_corpus_synthesized(const char* name)
     return result;
 }
 
+// The parts of an operation that the contents check's planted faults change (foreign_corpus_planted_contents).
+typedef enum ForeignCorpusPart
+{
+    FOREIGN_CORPUS_PART_REGISTER,
+    FOREIGN_CORPUS_PART_CALL,
+    FOREIGN_CORPUS_PART_BEFORE,
+    FOREIGN_CORPUS_PART_RELATIVE,
+    FOREIGN_CORPUS_PART_SYMBOLIC,
+    FOREIGN_CORPUS_PARTS,
+} ForeignCorpusPart;
+
 typedef struct ForeignCorpus ForeignCorpus;
 struct ForeignCorpus
 {
@@ -462,6 +473,8 @@ struct ForeignCorpus
     // crtend.o beside crtbeginS.o).
     char objects[FOREIGN_CORPUS_KINDS][RUNTIME_OBJECTS][BUSTER_FOREIGN_TEST_PATH_BYTES];
     ForeignTestTally tally;
+    // How many outputs had each of these parts to change.
+    uint32_t parts[FOREIGN_CORPUS_PARTS];
     uint32_t jobs;
     Arena* arena;
 };
@@ -1737,6 +1750,15 @@ static int run_foreign_corpus_tests(int argc, char** argv)
             }
         }
         foreign_corpus_own_suite(corpus);
+        foreign_corpus_rewrite_test(corpus);
+        foreign_corpus_planted_collection(corpus);
+        // The two programs' outputs have all of them, by either compiler.
+        for (uint32_t part = 0; part < FOREIGN_CORPUS_PARTS; part += 1)
+        {
+            char what[64];
+            snprintf(what, sizeof(what), "part %u, in %u outputs", part, corpus->parts[part]);
+            foreign_test_expect(&corpus->tally, corpus->parts[part] != 0, "an output has each part of an operation to plant a fault in", what);
+        }
         passed = foreign_test_report(&corpus->tally);
         free(programs);
     }
