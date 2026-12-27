@@ -66,6 +66,7 @@ struct WfOptCodegen
     bool ready;
     bool no_memory;         // the unit's state couldn't be made, and isn't tried again for each function (#6396)
     bool lacks_memory;      // why the last function was refused
+    const WfOptBlockSites* sites; // valid only while appending the owning function
 };
 
 // What -O0's code of the functions that were optimized says of a name, which their own code may not say.
@@ -458,7 +459,20 @@ static WfOptHome wf_opt_codegen_home(WfOptCodegen* cg, WfEngine* eng, uint32_t i
             {
                 const WfOptGlobalReloc* const r = &mod->relocs[s->reloc_off + reloc];
                 const WfOptHome to = r->target_sym < cg->home_cap ? cg->homes[r->target_sym] : (WfOptHome){ 0 };
-                if (to.sym == BUSTER_WF_OPT_HOME_NONE)
+                if (r->target_sym == BUSTER_WF_IR_SYM_NONE)
+                {
+                    uint32_t addr = 0u;
+                    if (!wf_opt_emit_block_address(cg->sites, r, &addr))
+                    {
+                        cg->why = "the address of a label without code";
+                    }
+                    else
+                    {
+                        wf_opt_codegen_data_reloc(cg, eng, owner, r->byte_off, UINT32_C(0x80000000) | BUSTER_WF_SH_TEXT, (int32_t)addr);
+                        reloc += 1u;
+                    }
+                }
+                else if (to.sym == BUSTER_WF_OPT_HOME_NONE)
                 {
                     next = r->target_sym;
                     reloc = 0u;
@@ -620,7 +634,7 @@ static void wf_opt_codegen_append(WfOptCodegen* cg, WfEngine* eng, const WfOptFn
 
 // The version of --opt-verify's rules, which its records have (#6014): c_wavefront_opt_verify.c's and
 // c_wavefront_opt_b2_verify.c's. Raise it when either accepts or rejects something else than before.
-#define BUSTER_WF_OPT_VERIFY_RULES "2"
+#define BUSTER_WF_OPT_VERIFY_RULES "3"
 
 // --opt-verify: a verifier found the step STAGE wrong in FN. That is a fault of this compiler and not of the function, so the
 // unit fails and nothing takes -O0's code instead.
@@ -638,7 +652,14 @@ static void wf_opt_codegen_rejected(WfOptCodegen* cg, WfEngine* eng, const WfOpt
 BUSTER_WF_COLD
 static void wf_opt_codegen_verify_ir(WfOptCodegen* cg, WfEngine* eng, const WfOptFnDesc* fn, uint32_t fi)
 {
-    const WfOptVerifyResult r = wf_opt_verify_func(&cg->verify, &cg->mod, fi);
+    WfOptVerifyResult r = wf_opt_verify_func(&cg->verify, &cg->mod, fi);
+    if (cg->mc.statics.owner != 0u && cg->mc.statics.owner - 1u == cg->mod.funcs[fi].sym_id)
+    {
+        for (uint32_t si = cg->mc.statics.syms; si < cg->mod.sym_count && r.ok; si += 1u)
+        {
+            wf_verify_relocations(&r, &cg->mod, si, fi);
+        }
+    }
     if (!r.ok)
     {
         wf_opt_codegen_rejected(cg, eng, fn, "the IR", r.msg, r.inst_idx);
@@ -762,7 +783,16 @@ static void wf_opt_codegen_read(void* data, const uint32_t* fns, uint32_t at)
     }
     eng->tile->kind = c->own_kind;
     eng->tile->data = c->own_data;
-    if (built && fn->name_id < cg->referred_cap)
+    // An early read for the inliner found the function's own static label
+    // table. Its body cannot go into a caller (WF_INL_OWN_DATA). Read it in
+    // order so even a failure in K-Enc can give back the last module entries.
+    if (BUSTER_UNLIKELY(built && at != 0u && mc->ssa->first_label_reloc != UINT32_MAX))
+    {
+        wf_b1_drop_rows(mc);
+        wf_b1_rewind_statics(mc);
+        mc->inl.fns[fi].func = UINT32_MAX;
+    }
+    else if (built && fn->name_id < cg->referred_cap)
     {
         // Not again because a caller's -O0 code refers to it.
         cg->referred[fn->name_id] = WF_OPT_REFERRED_CHECKED;
@@ -854,16 +884,19 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
         const uint64_t need = (uint64_t)start + (uint64_t)emit.op_count * 15u + 128u;
         WfOptEncReloc* const relocs =
             (WfOptEncReloc*)wf_opt_ir_arena_alloc(&cg->b2.arena, ((size_t)emit.op_count + 1u) * sizeof(WfOptEncReloc), 64u);
-        uint32_t* const label_off = emit.table_count != 0u
-                                        ? (uint32_t*)wf_opt_ir_arena_alloc(&cg->b2.arena, ((size_t)emit.label_count + 1u) * sizeof(uint32_t), 64u)
-                                        : NULL;
+        // A body with static label addresses is always the last one read.
+        // BLOCKADDR in code alone needs no copy of the encoder's offsets.
+        const bool block_addresses = cg->ssa.first_label_reloc != UINT32_MAX && cg->mc.statics.owner == cg->mc.fn_desc_to_sym[fi];
+        // After branch sizing the encoder replaces each label's op index with
+        // its final byte offset. Both kinds of tables use those same offsets.
+        uint32_t* const label_off = emit.table_count != 0u || block_addresses ? emit.label_op : NULL;
         WfOptEncWork enc;
         const bool enc_ok = emit.op_count <= BUSTER_WF_OPT_CG_OPS && wf_opt_enc_work_init(&enc, &cg->b2.arena, emit.op_count);
         if (need > eng->text_cap)
         {
             (void)wf_elf_map_grow_text_cold(eng, need);
         }
-        if (relocs == NULL || (emit.table_count != 0u && label_off == NULL) || !enc_ok || need > eng->text_cap)
+        if (relocs == NULL || !enc_ok || need > eng->text_cap)
         {
             cg->why = "no room to encode it";
         }
@@ -896,7 +929,14 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
                 {
                     wf_opt_emit_tables(&emit, label_off, eng->text + start);
                 }
+                WfOptBlockSites sites;
+                if (block_addresses)
+                {
+                    sites = (WfOptBlockSites){ &cg->mod.funcs[built], &b2, &emit, label_off, start };
+                    cg->sites = &sites;
+                }
                 wf_opt_codegen_append(cg, eng, fn, &emit, relocs, r.reloc_count, start, r.bytes);
+                cg->sites = NULL;
             }
         }
     }
@@ -907,6 +947,10 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
         wf_b1_drop_rows(&cg->mc);
     }
     const bool ok = cg->why == NULL && !eng->failed;
+    if (BUSTER_UNLIKELY(!ok && cg->mc.statics.owner != 0u && cg->mc.statics.owner == cg->mc.fn_desc_to_sym[fi]))
+    {
+        wf_b1_rewind_statics(&cg->mc);
+    }
     cg->emitted += ok ? 1u : 0u;
     cg->refused += ok ? 0u : 1u;
     return ok;

@@ -1404,6 +1404,8 @@ static BUSTER_WF_OPT_SSA_COLD_OZ bool wf_opt_analyze_cfg_into_ex(WfOptIrArena* s
 
             for (uint32_t root = 0u; root < nb; root += 1u)
             {
+                // A static initializer can take an address without a BLOCKADDR row.
+                out->has_addr_taken_bb |= (blocks[root].flags & BUSTER_WF_BB_ADDR_TAKEN) != 0u;
                 if (disc[root] != 0u)
                 {
                     continue;
@@ -2984,6 +2986,7 @@ static BUSTER_WF_OPT_SSA_HOT bool wf_opt_ssa_begin_func(WfOptSsaBuilder* b, uint
     b->writes_monotonic = true;
     b->has_ind_br = false;
     b->has_addr_bb = false;
+    b->first_label_reloc = UINT32_MAX;
     b->has_goto = true;
     b->has_expr_bb_switch = true;
     b->any_ssa_read_escaped = false;
@@ -6109,9 +6112,24 @@ static BUSTER_WF_OPT_SSA_COLD_OZ void wf_opt_ssa_flip_direct_phis_cold(
     }
 }
 
-static BUSTER_WF_OPT_SSA_COLD_OZ void wf_opt_ssa_patch_blockaddr_cold(WfOptFunc* fn, const uint32_t* old_to_new,
-                                                                      uint32_t nd, uint32_t nb)
+static BUSTER_WF_OPT_SSA_COLD_OZ void wf_opt_ssa_patch_blockaddr_cold(WfOptModule* mod, uint32_t sym, uint32_t first, WfOptFunc* fn,
+                                                                      const uint32_t* old_to_new, uint32_t nd, uint32_t nb)
 {
+    if (old_to_new != NULL)
+    {
+        for (uint32_t i = first; i < mod->reloc_count; i += 1u)
+        {
+            WfOptGlobalReloc* const r = &mod->relocs[i];
+            if (r->target_sym == BUSTER_WF_IR_SYM_NONE && wf_ir_aux_lo((uint64_t)r->addend) == sym)
+            {
+                const uint32_t bb = wf_ir_aux_hi((uint64_t)r->addend);
+                if (bb < nb)
+                {
+                    r->addend = (int64_t)wf_ir_aux_pack(sym, old_to_new[bb]);
+                }
+            }
+        }
+    }
     for (uint32_t fi = 0u; fi < nd; fi += 1u)
     {
         if (fn->insts[fi].op == WF_IR_OP_BLOCKADDR)
@@ -6624,7 +6642,7 @@ static BUSTER_WF_OPT_SSA_HOT bool wf_opt_ssa_finalize(WfOptSsaBuilder* b, WfOptM
 
                             if (BUSTER_UNLIKELY(b->has_addr_bb))
                             {
-                                wf_opt_ssa_patch_blockaddr_cold(fn, old_to_new, nd, nb);
+                                wf_opt_ssa_patch_blockaddr_cold(mod, sym_id, b->first_label_reloc, fn, old_to_new, nd, nb);
                             }
 
                             wf_opt_ssa_finish_sym(mod, fn, fn_idx, sym_id, ret_ty, fn_flags, param_tys, param_agg_sizes,
@@ -6730,11 +6748,12 @@ struct WfOptBinFuncHdr
 
 // All that a dump stores as it is in memory. A structure that changes here makes another format: raise the version with it. So does an
 // operation or an x86-64 instruction whose number means another one than before; new ones at the end of their list need no new version.
-_Static_assert(BUSTER_WF_IR_BIN_VERSION == 4u && sizeof(WfOptBinHdr) == 48u && sizeof(WfOptBinFuncHdr) == 88u && sizeof(WfOptSymbol) == 44u &&
+_Static_assert(BUSTER_WF_IR_BIN_VERSION == 5u && sizeof(WfOptBinHdr) == 48u && sizeof(WfOptBinFuncHdr) == 88u && sizeof(WfOptSymbol) == 44u &&
                    sizeof(WfOptGlobalReloc) == 16u && sizeof(WfOptBlock) == 48u && sizeof(WfOptInst) == 16u && sizeof(WfOptInstAux) == 16u &&
                    sizeof(WfOptSwitchCase) == 16u && sizeof(WfOptIndTarget) == 8u && sizeof(WfOptConst128) == 16u && sizeof(WfOptHomeWrite) == 8u,
                "a structure of the binary IR has another size: raise BUSTER_WF_IR_BIN_VERSION");
-_Static_assert(BUSTER_WF_IR_BIN_VERSION == 4u && WF_IR_OP_SYSCALL == 69 && WF_IR_OP_X86_NUL == 94 && WF_X86_LAST_UN == 5 && WF_X86_LAST_BIN == 6 &&
+_Static_assert(BUSTER_WF_IR_BIN_VERSION == 5u && BUSTER_WF_IR_SYM_NONE == UINT32_MAX && WF_IR_OP_SYSCALL == 69 && WF_IR_OP_X86_NUL == 94 &&
+                   WF_X86_LAST_UN == 5 && WF_X86_LAST_BIN == 6 &&
                    WF_X86_LAST_SYS == 18 && WF_X86_FS0 == 19,
                "a number of the binary IR means something else: raise BUSTER_WF_IR_BIN_VERSION");
 

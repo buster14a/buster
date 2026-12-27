@@ -3485,7 +3485,10 @@ static bool wf_opt_emit_func(WfOptIrArena* arena, const WfOptModule* mod, const 
     }
     uint32_t entries = 0u;
     uint32_t tables = 0u;
-    for (uint32_t ri = 0u; ri < b2->rpo_count; ri += 1u)
+    // Static label addresses need no switch table. Skip the walk when even
+    // all the cases in the function together could not fill one.
+    const uint32_t table_blocks = fn->switch_case_count >= BUSTER_WF_EMIT_TABLE_CASES ? b2->rpo_count : 0u;
+    for (uint32_t ri = 0u; ri < table_blocks; ri += 1u)
     {
         const WfOptBlock* const blk = &fn->blocks[b2->layout[ri]];
         const uint32_t term = blk->inst_off + blk->inst_count - 1u;
@@ -3589,9 +3592,35 @@ static bool wf_opt_emit_func(WfOptIrArena* arena, const WfOptModule* mod, const 
     }
     out->ops = e.ops;
     out->op_count = e.op_count;
+    out->block_label = e.block_label;
     out->label_count = e.label_count;
     out->refused = e.refused;
     return e.refused == NULL;
+}
+
+// Final addresses of the current function only. A computed goto on a
+// critical edge enters its move stub. The address in data and BLOCKADDR
+// in code must name exactly the same instruction.
+typedef struct WfOptBlockSites WfOptBlockSites;
+struct WfOptBlockSites
+{
+    const WfOptFunc* fn;
+    const WfOptB2FuncOut* b2;
+    const WfOptEmitOut* emit;
+    const uint32_t* label_off;
+    uint32_t start;
+};
+
+static bool wf_opt_emit_block_address(const WfOptBlockSites* sites, const WfOptGlobalReloc* r, uint32_t* addr)
+{
+    const uint32_t bb = wf_ir_aux_hi((uint64_t)r->addend);
+    const bool ok = sites != NULL && wf_ir_aux_lo((uint64_t)r->addend) == sites->fn->sym_id &&
+                    bb < sites->fn->block_count && sites->b2->rpo_num[bb] != UINT32_MAX;
+    if (ok)
+    {
+        *addr = sites->start + sites->label_off[sites->emit->block_label[bb]];
+    }
+    return ok;
 }
 
 // Writes the jump tables into the encoded function at TEXT, whose labels lie at LABEL_OFF.

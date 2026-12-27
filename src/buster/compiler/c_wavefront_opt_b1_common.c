@@ -376,6 +376,26 @@ enum
 
 #define BUSTER_WF_B1_LIBRARY 8u
 
+// The module before the first static local, which may precede the label table.
+// The inliner declines functions with their own data, so no other body can
+// refer to these objects when the function has to be retried.
+typedef struct WfB1StaticMark WfB1StaticMark;
+struct WfB1StaticMark
+{
+    uint32_t owner; // the function's symbol plus one
+    uint32_t syms;
+    uint32_t strings;
+    uint32_t bytes;
+    uint32_t relocs;
+    uint32_t libraries;
+    uint32_t calls;
+    uint32_t params;
+    uint32_t funcs;
+    uint32_t static_loc_seq;
+    uint32_t anon_str_seq;
+    WfOptSymbol function;
+};
+
 typedef struct WfB1ModuleCtx WfB1ModuleCtx;
 struct WfB1ModuleCtx
 {
@@ -449,6 +469,7 @@ struct WfB1ModuleCtx
     const char* library_names[BUSTER_WF_B1_LIBRARY];
     uint32_t library_syms[BUSTER_WF_B1_LIBRARY];
     uint32_t library_count;
+    WfB1StaticMark statics;
 };
 
 // ---------------------------------------------------------------------------
@@ -1119,6 +1140,36 @@ static __attribute__((unused)) bool wf_opt_mod_reuse_for_engine(WfOptModule* mod
         ok = wf_opt_mod_init_for_engine(mod, eng, arena_bytes, all);
     }
     return ok;
+}
+
+BUSTER_WF_OPT_B1_COLD_OZ
+static void wf_b1_rewind_statics(WfB1ModuleCtx* mc)
+{
+    WfOptModule* const mod = mc->mod;
+    const WfB1StaticMark m = mc->statics;
+    for (uint32_t i = 0u; i < mc->ident_cap; i += 1u)
+    {
+        if (mc->ident_to_sym[i] > m.syms)
+        {
+            mc->ident_to_sym[i] = 0u;
+        }
+        if (mc->ident_fn_cache[i] >= m.calls)
+        {
+            mc->ident_fn_cache[i] = 0u;
+        }
+    }
+    mc->fn_cache_count = m.calls;
+    mc->library_count = m.libraries;
+    mc->static_loc_seq = m.static_loc_seq;
+    mc->anon_str_seq = m.anon_str_seq;
+    mod->param_used = m.params;
+    mod->func_count = m.funcs;
+    mod->syms[m.owner - 1u] = m.function;
+    mod->sym_count = m.syms;
+    mod->str_used = m.strings;
+    mod->data_used = m.bytes;
+    mod->reloc_count = m.relocs;
+    mc->statics.owner = 0u;
 }
 
 // Gives back the room of the function that was lowered last. Nothing reads its rows any more.

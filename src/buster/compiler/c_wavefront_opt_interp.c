@@ -3786,9 +3786,13 @@ static void wf_interp_open(WfInterpState* out_st, const WfOptModule* mod, uint64
             for (uint32_t r = 0u; r < s->reloc_count && o != NULL; r += 1u)
             {
                 const WfOptGlobalReloc* const gr = &mod->relocs[s->reloc_off + r];
-                if (gr->target_sym < mod->sym_count && gr->byte_off + 8u <= o->size)
+                const bool label = gr->target_sym == BUSTER_WF_IR_SYM_NONE;
+                const uint32_t target = label ? wf_ir_aux_lo((uint64_t)gr->addend) : gr->target_sym;
+                if (target < mod->sym_count && (uint64_t)gr->byte_off + 8u <= o->size)
                 {
-                    const uint64_t val = st.sym_addr[gr->target_sym] + (uint64_t)gr->addend;
+                    const uint64_t val = label ? BUSTER_WF_INTERP_TAG_BLOCK | ((uint64_t)mod->syms[target].func_idx << 24) |
+                                                     wf_ir_aux_hi((uint64_t)gr->addend)
+                                               : st.sym_addr[target] + (uint64_t)gr->addend;
                     memcpy(o->data + (size_t)(o->base - o->page_base) + gr->byte_off, &val, 8u);
                 }
             }

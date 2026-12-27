@@ -24,9 +24,9 @@
 #define BUSTER_WF_IR_BIN_MAGIC0 UINT32_C(0x52494657) // "WFIR"
 #define BUSTER_WF_IR_BIN_MAGIC1 UINT32_C(0x314E4942) // "BIN1"
 // Version 2 has homes (#5601), version 3 each function's features (#6125), version 4 system calls under call.helper's number and
-// x86.nul (#6094). A dump holds structures and the numbers of operations and instructions as they are in memory. c_wavefront_opt_ir.c
-// ties the sizes and those numbers to the version, and wf_opt_load_bin reads no other one.
-#define BUSTER_WF_IR_BIN_VERSION 4u
+// x86.nul (#6094). Version 5 gives SYM_NONE in a global relocation the meaning of a function and block in its addend (#6065).
+// An older reader would silently leave that pointer null. wf_opt_load_bin reads only its own version.
+#define BUSTER_WF_IR_BIN_VERSION 5u
 
 // ---------------------------------------------------------------------------
 // 1. IR Value Types, Opcodes, Predicates & Effect Flags
@@ -1031,7 +1031,7 @@ typedef struct WfOptGlobalReloc WfOptGlobalReloc;
 struct WfOptGlobalReloc
 {
     uint32_t byte_off;
-    uint32_t target_sym;
+    uint32_t target_sym; // SYM_NONE for &&label, with (function symbol, block) in the two halves of addend
     int64_t addend;
 };
 
@@ -1343,6 +1343,7 @@ struct WfOptSsaBuilder
 
     uint32_t spare_bbs[8]; // blocks that wf_opt_ssa_go_back emptied, for the next ones that are needed
     uint32_t spare_bb_cnt;
+    uint32_t first_label_reloc; // first relocation to one of this function's blocks, or UINT32_MAX
 };
 
 // ---------------------------------------------------------------------------
