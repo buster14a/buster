@@ -35,7 +35,7 @@ The first failure is an object's verdict. In the order they are checked:
 | `call-alignment` | A stack pointer that is a multiple of 16 at each call |
 | `frame-bounds`, `return-address` | No access below the stack pointer (128 bytes below it in a function without calls), and no store over the return address |
 | `callee-saved` | `%rbx`, `%rbp` and `%r12` to `%r15` as at entry |
-| `unwind-row` | At each call, `.eh_frame`'s row gives the caller's stack pointer, return address and callee-saved registers where the code has them |
+| `unwind-row` | At every reachable instruction (rules version 2, #6568), `.eh_frame`'s row gives the caller's stack pointer, return address and callee-saved registers where the code has them, never reading a saved slot strictly below `rsp`, rejecting `DW_CFA_undefined` for live registers and failing (never falling back) on unreadable CFI ops or expressions |
 
 - **Relocated fields.** Each one in `.text` gets a number of its own before the decoding. The operand must then show that
   number, so that LLVM and not a table here says where the fields are.
@@ -45,8 +45,10 @@ The first failure is an object's verdict. In the order they are checked:
 - **What it can't see:** a wrong value, a wrong register in a well-formed instruction, a missing statement. It takes for
   granted that a store through a pointer it doesn't know, or with an index, stays in its object. It doesn't look at the
   symbols' types beyond functions, nor at debug information.
-- **Not followed.** A function whose flow it can't follow, such as one that loads another stack pointer, passes every
-  other rule and is counted with the reason (`fallbacks`). Functions in other sections than `.text` are too.
+- **Not followed.** A function whose flow it can't follow, such as one that loads another stack pointer (e.g. musl's
+  `__unmapself` at `CRTJMP`, whose instructions up to `CRTJMP` are still checked), passes every other rule and is
+  counted with the reason (`fallbacks`). Functions in other sections than `.text` are too. Unreadable `.eh_frame` rows
+  or expressions never fall back; they fail `unwind-row`.
 
 **The gate.** `wf_gates --only objcheck` compiles [the eight corpora](#the-corpora), Lua's `luac.c` and the value fixtures
 with `buster-cc` and with `buster-opt -O2`, and Lua and c-testsuite with clang `-O0`: 1,816 objects a path. The
@@ -94,17 +96,22 @@ a hash of files can't cover it.
 - **`equiv` and `number` take the units from here too.** `equiv` leaves out `radbin` and `lnk`, and keeps SQLite's loader of
   extensions, whose functions its list counts.
 
-**Faults.** `--faults` seeds 39 faults, at least one for each rule, at up to four places each in the bytes of an object
+**Faults.** `--faults` seeds 52 faults across all 19 rules (including every-instruction `.eh_frame` checks: `DW_CFA_undefined`
+for a live register, dropped `ret` CFA/restore transitions, missing `DW_CFA_restore_state` after realigned stubs and
+mid-function `ret`s, stale realigned CFA in epilogue/body, dropped `-O0` `DW_CFA_expression` and `-O2` `DW_CFA_register`
+borrows, off-by-one prologue advance, and unreadable CFI opcodes), at up to four places each in the bytes of an object
 that passes, and each must be rejected by its rule. `src/samples/compiler/objcheck/shapes.c` has a place for every one,
 and a fault without a place fails too.
 
-**Other compilers.** clang's objects pass at `-O0` and `-O2` but for these, none of which is a fault of the object:
+**Other compilers.** clang's objects pass at `-O0` (`wf_gates` passes `--allow-epilogue-below-rsp` for `clang-O0` alone
+because clang `-O0` omits `.cfi_restore` after epilogue pops and `leave`) and `-O2` but for these, none of which is a
+fault of the object:
 
 | Rule | Where |
 | --- | --- |
 | `unwind-cover` | An object compiled without `-fasynchronous-unwind-tables`, which `-ffreestanding` turns off |
 | `reloc-target` | A `switch` whose impossible cases lead to the function's end (musl's `execvp.c` at `-O0`, Lua's `lgc.c` at `-O2`) |
-| `unwind-row` | Inline assembly that pushes registers and calls (`callee_save_main.c`, `nested_regs_main.c`) |
+| `unwind-row` | Inline assembly that pushes registers and calls (`callee_save_main.c`, `nested_regs_main.c`); clang `-O0` without `--allow-epilogue-below-rsp` leaves popped callee-saved slots below `rsp` |
 | `stack-join`, `call-alignment` | gcc `-O2`: loops that probe the stack 4,096 bytes at a time, and calls of a local function that needs no alignment |
 
 **The record.** `--record F` writes one line of JSON for each object (`compiler/opt/cli_objrecord.h`):

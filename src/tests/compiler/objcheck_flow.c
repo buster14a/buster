@@ -7,7 +7,7 @@
 // callee-saved register's value at entry, the return address, or a stack pointer. Values only lose precision where paths
 // meet, so it ends. Two paths that meet with the stack pointer at two known distances break stack-join.
 //
-// .eh_frame is read once, and its rows are compared with the state at each call, which is where a program unwinds.
+// .eh_frame is read once, and its rows are proven against the state at every reachable instruction, with no fallback.
 
 enum OcValKind
 {
@@ -71,8 +71,19 @@ struct OcOperand
     int64_t value; // a constant or a displacement
 };
 
+enum OcRegRule
+{
+    OC_REG_SAME = 0,       // unchanged in the register itself (DW_CFA_same_value / initial)
+    OC_REG_UNDEFINED = 1,  // DW_CFA_undefined: caller value unavailable
+    OC_REG_OFFSET = 2,     // saved in memory at CFA + reg_off
+    OC_REG_REGISTER = 3,   // saved in another register src_reg (DW_CFA_register)
+    OC_REG_EXPRESSION = 4, // saved in memory at address computed by DWARF expr (DW_CFA_expression)
+    OC_REG_VAL_OFFSET = 5, // value itself is CFA + reg_off (DW_CFA_val_offset[_sf])
+    OC_REG_VAL_EXPR = 6,   // value itself is computed by DWARF expr (DW_CFA_val_expression)
+};
+
 // One row of a function's unwinding program: from .text address FROM on, the caller's stack pointer (the CFA) is REG + OFF
-// or what the expression says, and SAVED registers are at SAVED_AT from it.
+// or what the expression says, and each register 0..15 and 16 (return address) has an explicit DWARF CFI rule.
 typedef struct OcRow OcRow;
 struct OcRow
 {
@@ -81,8 +92,11 @@ struct OcRow
     uint32_t reg;
     uint32_t expr; // in .eh_frame, when expr_bytes isn't 0
     uint32_t expr_bytes;
-    uint32_t saved; // by register, and bit 16 for the return address
-    int64_t saved_at[17];
+    uint8_t rule[17];
+    uint8_t src_reg[17];
+    int64_t reg_off[17];
+    uint32_t reg_expr[17];
+    uint32_t reg_expr_bytes[17];
 };
 
 typedef struct OcFde OcFde;
@@ -771,6 +785,10 @@ static uint64_t oc_leb(OcReader* r, bool is_signed)
         v |= (byte & 0x7Fu) << shift;
         shift += 7u;
     }
+    if ((byte & 0x80u) != 0u)
+    {
+        r->bad = true;
+    }
     return is_signed && shift < 64u && (byte & 0x40u) != 0u ? v | (UINT64_MAX << shift) : v;
 }
 
@@ -829,13 +847,15 @@ static OcCie oc_cie(const uint8_t* data, uint32_t bytes, uint32_t at)
     return cie;
 }
 
-static void oc_row_save(OcRow* row, uint64_t reg, int64_t at)
+static void oc_row_set_off(OcRow* row, uint64_t reg, enum OcRegRule kind, int64_t at)
 {
     const uint32_t r = oc_dwarf_reg(reg);
     if (r != BUSTER_OC_NONE)
     {
-        row->saved |= 1u << r;
-        row->saved_at[r] = at;
+        row->rule[r] = (uint8_t)kind;
+        row->reg_off[r] = at;
+        row->reg_expr[r] = 0u;
+        row->reg_expr_bytes[r] = 0u;
     }
 }
 
@@ -844,8 +864,11 @@ static void oc_row_restore(OcRow* row, const OcRow* initial, uint64_t reg)
     const uint32_t r = oc_dwarf_reg(reg);
     if (r != BUSTER_OC_NONE)
     {
-        row->saved = (row->saved & ~(1u << r)) | (initial->saved & (1u << r));
-        row->saved_at[r] = initial->saved_at[r];
+        row->rule[r] = initial->rule[r];
+        row->src_reg[r] = initial->src_reg[r];
+        row->reg_off[r] = initial->reg_off[r];
+        row->reg_expr[r] = initial->reg_expr[r];
+        row->reg_expr_bytes[r] = initial->reg_expr_bytes[r];
     }
 }
 
@@ -872,7 +895,7 @@ static const char* oc_program(const uint8_t* data, uint32_t at, uint32_t end, co
         }
         else if (op >> 6 == 2u)
         {
-            oc_row_save(row, op & 0x3Fu, (int64_t)(oc_leb(&r, false) * (uint64_t)cie->data_align));
+            oc_row_set_off(row, op & 0x3Fu, OC_REG_OFFSET, (int64_t)(oc_leb(&r, false) * (uint64_t)cie->data_align));
         }
         else if (op >> 6 == 3u)
         {
@@ -885,7 +908,7 @@ static const char* oc_program(const uint8_t* data, uint32_t at, uint32_t end, co
         else if (op == 0x05u) // DW_CFA_offset_extended
         {
             const uint64_t reg = oc_leb(&r, false);
-            oc_row_save(row, reg, (int64_t)(oc_leb(&r, false) * (uint64_t)cie->data_align));
+            oc_row_set_off(row, reg, OC_REG_OFFSET, (int64_t)(oc_leb(&r, false) * (uint64_t)cie->data_align));
         }
         else if (op == 0x06u) // DW_CFA_restore_extended
         {
@@ -894,19 +917,57 @@ static const char* oc_program(const uint8_t* data, uint32_t at, uint32_t end, co
         else if (op == 0x07u || op == 0x08u) // DW_CFA_undefined, DW_CFA_same_value
         {
             const uint32_t reg = oc_dwarf_reg(oc_leb(&r, false));
-            row->saved &= reg != BUSTER_OC_NONE ? ~(1u << reg) : UINT32_MAX;
+            if (reg != BUSTER_OC_NONE)
+            {
+                row->rule[reg] = (uint8_t)(op == 0x07u ? OC_REG_UNDEFINED : OC_REG_SAME);
+                row->reg_expr[reg] = 0u;
+                row->reg_expr_bytes[reg] = 0u;
+            }
         }
-        else if (op == 0x0Au && depth < 8u) // DW_CFA_remember_state
+        else if (op == 0x09u) // DW_CFA_register
         {
-            stack[depth] = *row;
-            depth += 1u;
+            const uint32_t reg = oc_dwarf_reg(oc_leb(&r, false));
+            const uint32_t src = oc_dwarf_reg(oc_leb(&r, false));
+            if (reg != BUSTER_OC_NONE)
+            {
+                if (src < 16u)
+                {
+                    row->rule[reg] = (uint8_t)OC_REG_REGISTER;
+                    row->src_reg[reg] = (uint8_t)src;
+                    row->reg_expr[reg] = 0u;
+                    row->reg_expr_bytes[reg] = 0u;
+                }
+                else
+                {
+                    unread = "DW_CFA_register names an unsupported register";
+                }
+            }
         }
-        else if (op == 0x0Bu && depth != 0u) // DW_CFA_restore_state
+        else if (op == 0x0Au) // DW_CFA_remember_state
         {
-            const uint64_t from = row->from;
-            depth -= 1u;
-            *row = stack[depth];
-            row->from = from;
+            if (depth < 8u)
+            {
+                stack[depth] = *row;
+                depth += 1u;
+            }
+            else
+            {
+                unread = "DW_CFA_remember_state exceeded stack depth";
+            }
+        }
+        else if (op == 0x0Bu) // DW_CFA_restore_state
+        {
+            if (depth != 0u)
+            {
+                const uint64_t from = row->from;
+                depth -= 1u;
+                *row = stack[depth];
+                row->from = from;
+            }
+            else
+            {
+                unread = "DW_CFA_restore_state on an empty state stack";
+            }
         }
         else if (op == 0x0Cu) // DW_CFA_def_cfa
         {
@@ -916,11 +977,25 @@ static const char* oc_program(const uint8_t* data, uint32_t at, uint32_t end, co
         }
         else if (op == 0x0Du) // DW_CFA_def_cfa_register
         {
-            row->reg = oc_dwarf_reg(oc_leb(&r, false));
+            if (row->expr_bytes != 0u)
+            {
+                unread = "DW_CFA_def_cfa_register used while CFA is an expression";
+            }
+            else
+            {
+                row->reg = oc_dwarf_reg(oc_leb(&r, false));
+            }
         }
         else if (op == 0x0Eu) // DW_CFA_def_cfa_offset
         {
-            row->off = (int64_t)oc_leb(&r, false);
+            if (row->expr_bytes != 0u)
+            {
+                unread = "DW_CFA_def_cfa_offset used while CFA is an expression";
+            }
+            else
+            {
+                row->off = (int64_t)oc_leb(&r, false);
+            }
         }
         else if (op == 0x0Fu) // DW_CFA_def_cfa_expression
         {
@@ -929,6 +1004,51 @@ static const char* oc_program(const uint8_t* data, uint32_t at, uint32_t end, co
             row->expr = r.at;
             row->expr_bytes = r.bad ? 0u : (uint32_t)bytes;
             r.at += row->expr_bytes;
+        }
+        else if (op == 0x10u || op == 0x16u) // DW_CFA_expression, DW_CFA_val_expression
+        {
+            const uint32_t reg = oc_dwarf_reg(oc_leb(&r, false));
+            const uint64_t bytes = oc_leb(&r, false);
+            r.bad = r.bad || bytes > r.end - r.at || bytes == 0u;
+            if (!r.bad && reg != BUSTER_OC_NONE)
+            {
+                row->rule[reg] = (uint8_t)(op == 0x10u ? OC_REG_EXPRESSION : OC_REG_VAL_EXPR);
+                row->reg_expr[reg] = r.at;
+                row->reg_expr_bytes[reg] = (uint32_t)bytes;
+            }
+            r.at += r.bad ? 0u : (uint32_t)bytes;
+        }
+        else if (op == 0x11u) // DW_CFA_offset_extended_sf
+        {
+            const uint64_t reg = oc_leb(&r, false);
+            oc_row_set_off(row, reg, OC_REG_OFFSET, (int64_t)oc_leb(&r, true) * cie->data_align);
+        }
+        else if (op == 0x12u) // DW_CFA_def_cfa_sf
+        {
+            row->reg = oc_dwarf_reg(oc_leb(&r, false));
+            row->off = (int64_t)oc_leb(&r, true) * cie->data_align;
+            row->expr_bytes = 0u;
+        }
+        else if (op == 0x13u) // DW_CFA_def_cfa_offset_sf
+        {
+            if (row->expr_bytes != 0u)
+            {
+                unread = "DW_CFA_def_cfa_offset_sf used while CFA is an expression";
+            }
+            else
+            {
+                row->off = (int64_t)oc_leb(&r, true) * cie->data_align;
+            }
+        }
+        else if (op == 0x14u) // DW_CFA_val_offset
+        {
+            const uint64_t reg = oc_leb(&r, false);
+            oc_row_set_off(row, reg, OC_REG_VAL_OFFSET, (int64_t)(oc_leb(&r, false) * (uint64_t)cie->data_align));
+        }
+        else if (op == 0x15u) // DW_CFA_val_offset_sf
+        {
+            const uint64_t reg = oc_leb(&r, false);
+            oc_row_set_off(row, reg, OC_REG_VAL_OFFSET, (int64_t)oc_leb(&r, true) * cie->data_align);
         }
         else if (op == 0x2Eu) // DW_CFA_GNU_args_size
         {
@@ -1063,76 +1183,288 @@ static void oc_unwind_read(Oc* c, OcUnwind* u)
     }
 }
 
-// The CFA that ROW gives in the state S, or an unknown value. An expression may take a register, add and dereference.
-static OcVal oc_row_cfa(const Oc* c, OcFlow* w, const OcState* s, const OcRow* row)
+// Evaluates a DWARF expression at [EXPR_OFF, EXPR_OFF + EXPR_BYTES) in .eh_frame on a 16-entry value stack.
+// For DW_CFA_expression / DW_CFA_val_expression, PUSH_INIT is true and INIT_VAL is the current CFA.
+// Returns true with the top-of-stack value in *OUT_VAL, or false with a diagnostic in *ERR_OUT.
+static bool oc_eval_expr(const Oc* c, const OcState* s, uint32_t expr_off, uint32_t expr_bytes, bool push_init, OcVal init_val, OcVal* out_val, const char** err_out)
 {
-    OcVal v = row->reg < 16u ? oc_plus(s->reg[row->reg], row->off) : oc_any(BUSTER_OC_NO_MOD);
-    if (row->expr_bytes != 0u)
+    OcVal stk[16];
+    uint32_t sp = 0u;
+    if (push_init)
     {
-        OcReader r = {
-            .data = c->o.file + c->o.sections[c->eh_section].sh_offset,
-            .at = row->expr,
-            .end = row->expr + row->expr_bytes,
-        };
-        bool known = true;
-        while (r.at < r.end && known)
+        stk[sp++] = init_val;
+    }
+    OcReader r = {
+        .data = c->o.file + c->o.sections[c->eh_section].sh_offset,
+        .at = expr_off,
+        .end = expr_off + expr_bytes,
+    };
+    const char* err = expr_bytes == 0u ? "its unwinding expression is empty" : NULL;
+    while (r.at < r.end && err == NULL)
+    {
+        const uint32_t op = (uint32_t)oc_read(&r, 1u);
+        if (op >= 0x70u && op <= 0x7Fu) // DW_OP_breg0..15
         {
-            const uint32_t op = (uint32_t)oc_read(&r, 1u);
-            if (op >= 0x70u && op <= 0x7Fu) // DW_OP_breg0 to 15
+            const int64_t off = (int64_t)oc_leb(&r, true);
+            if (sp < 16u)
             {
-                v = oc_plus(s->reg[oc_dwarf_reg(op - 0x70u)], (int64_t)oc_leb(&r, true));
-            }
-            else if (op == 0x06u) // DW_OP_deref
-            {
-                const OcVal* const slot = oc_is_stack(v) ? oc_find_slot(s, v) : NULL;
-                v = slot != NULL ? *slot : oc_any(BUSTER_OC_NO_MOD);
-            }
-            else if (op == 0x23u) // DW_OP_plus_uconst
-            {
-                v = oc_plus(v, (int64_t)oc_leb(&r, false));
+                stk[sp++] = oc_plus(s->reg[oc_dwarf_reg(op - 0x70u)], off);
             }
             else
             {
-                known = false;
-                oc_flow_fallback(w, "its unwinding expression has an operation that this tool can't read");
+                err = "its unwinding expression overflowed the stack";
             }
         }
+        else if (op == 0x92u) // DW_OP_bregx
+        {
+            const uint32_t dr = oc_dwarf_reg(oc_leb(&r, false));
+            const int64_t off = (int64_t)oc_leb(&r, true);
+            if (dr < 16u && sp < 16u)
+            {
+                stk[sp++] = oc_plus(s->reg[dr], off);
+            }
+            else
+            {
+                err = dr >= 16u ? "DW_OP_bregx names an unsupported register" : "its unwinding expression overflowed the stack";
+            }
+        }
+        else if (op == 0x06u) // DW_OP_deref
+        {
+            if (sp != 0u)
+            {
+                const OcVal addr = stk[sp - 1u];
+                const OcVal* const slot = oc_is_stack(addr) ? oc_find_slot(s, addr) : NULL;
+                stk[sp - 1u] = slot != NULL ? *slot : oc_any(BUSTER_OC_NO_MOD);
+            }
+            else
+            {
+                err = "DW_OP_deref on an empty stack";
+            }
+        }
+        else if (op == 0x23u) // DW_OP_plus_uconst
+        {
+            const int64_t add = (int64_t)oc_leb(&r, false);
+            if (sp != 0u)
+            {
+                stk[sp - 1u] = oc_plus(stk[sp - 1u], add);
+            }
+            else
+            {
+                err = "DW_OP_plus_uconst on an empty stack";
+            }
+        }
+        else if (op == 0x22u || op == 0x1Cu) // DW_OP_plus, DW_OP_minus
+        {
+            if (sp >= 2u)
+            {
+                const OcVal b = stk[--sp];
+                const OcVal a = stk[sp - 1u];
+                stk[sp - 1u] = op == 0x22u ? oc_add(a, b) : oc_sub(a, b);
+            }
+            else
+            {
+                err = "its unwinding expression underflowed the stack";
+            }
+        }
+        else if (op >= 0x30u && op <= 0x4Fu) // DW_OP_lit0..31
+        {
+            if (sp < 16u)
+            {
+                stk[sp++] = oc_val(OC_VAL_CONST, 0u, (int64_t)(op - 0x30u));
+            }
+            else
+            {
+                err = "its unwinding expression overflowed the stack";
+            }
+        }
+        else if (op >= 0x08u && op <= 0x11u) // DW_OP_const1u..8s, constu, consts
+        {
+            int64_t k = 0;
+            if (op == 0x08u)
+            {
+                k = (int64_t)oc_read(&r, 1u);
+            }
+            else if (op == 0x09u)
+            {
+                k = (int64_t)(int8_t)oc_read(&r, 1u);
+            }
+            else if (op == 0x0Au)
+            {
+                k = (int64_t)oc_read(&r, 2u);
+            }
+            else if (op == 0x0Bu)
+            {
+                k = (int64_t)(int16_t)oc_read(&r, 2u);
+            }
+            else if (op == 0x0Cu)
+            {
+                k = (int64_t)oc_read(&r, 4u);
+            }
+            else if (op == 0x0Du)
+            {
+                k = (int64_t)(int32_t)oc_read(&r, 4u);
+            }
+            else if (op == 0x0Eu || op == 0x0Fu)
+            {
+                k = (int64_t)oc_read(&r, 8u);
+            }
+            else
+            {
+                k = (int64_t)oc_leb(&r, op == 0x11u);
+            }
+            if (sp < 16u)
+            {
+                stk[sp++] = oc_val(OC_VAL_CONST, 0u, k);
+            }
+            else
+            {
+                err = "its unwinding expression overflowed the stack";
+            }
+        }
+        else if (op == 0x12u) // DW_OP_dup
+        {
+            if (sp != 0u && sp < 16u)
+            {
+                stk[sp] = stk[sp - 1u];
+                sp += 1u;
+            }
+            else
+            {
+                err = "DW_OP_dup stack error";
+            }
+        }
+        else if (op == 0x13u) // DW_OP_drop
+        {
+            if (sp != 0u)
+            {
+                sp -= 1u;
+            }
+            else
+            {
+                err = "DW_OP_drop on an empty stack";
+            }
+        }
+        else if (op == 0x16u) // DW_OP_swap
+        {
+            if (sp >= 2u)
+            {
+                const OcVal t = stk[sp - 1u];
+                stk[sp - 1u] = stk[sp - 2u];
+                stk[sp - 2u] = t;
+            }
+            else
+            {
+                err = "DW_OP_swap on a shallow stack";
+            }
+        }
+        else
+        {
+            err = "its unwinding expression has an operation that this tool can't read";
+        }
+        err = r.bad && err == NULL ? "its unwinding expression is cut short" : err;
     }
-    return v;
+    if (err == NULL && sp == 0u)
+    {
+        err = "its unwinding expression left an empty stack";
+    }
+    *out_val = err == NULL ? stk[sp - 1u] : oc_any(BUSTER_OC_NO_MOD);
+    *err_out = err;
+    return err == NULL;
 }
 
-// Whether the function's unwinding rows find the caller at the call IN: its stack pointer, the return address, and every
-// callee-saved register, in a slot or still in place.
-static void oc_unwind_at(Oc* c, const OcUnwind* u, OcFlow* w, const OcState* s, const WfObjInsn* in)
+// Proves that the function's .eh_frame row at IN recovers the caller's CFA, return address and every callee-saved
+// register, with no fallback and without reading a saved slot strictly below rsp (except at ret under --allow-ret-below-rsp).
+static void oc_unwind_at(Oc* c, const OcUnwind* u, const OcFlow* w, const OcState* s, const WfObjInsn* in)
 {
     const OcRow* const rows = (const OcRow*)u->rows.data;
-    if (w->fde != NULL && w->fde->unread != NULL)
+    if (w->fde == NULL)
     {
-        oc_flow_fallback(w, w->fde->unread);
+        oc_fail(c, OC_RULE_UNWIND_ROW, w->f->name, in->addr, "at %s the function has no unwinding entry", in->mnemonic);
     }
-    else if (w->fde != NULL)
+    else if (w->fde->unread != NULL)
+    {
+        oc_fail(c, OC_RULE_UNWIND_ROW, w->f->name, in->addr, "at %s %s", in->mnemonic, w->fde->unread);
+    }
+    else
     {
         const OcRow* row = &rows[w->fde->row_first];
         for (uint32_t i = w->fde->row_first; i < w->fde->row_end; i += 1u)
         {
             row = rows[i].from <= in->addr ? &rows[i] : row;
         }
-        const OcVal cfa = oc_row_cfa(c, w, s, row);
-        const OcVal caller = oc_val(OC_VAL_ENTRY, BUSTER_OC_RSP, 8);
-        if (w->fallback == NULL && !oc_same(cfa, caller))
+        const char* expr_err = NULL;
+        OcVal cfa = row->reg < 16u ? oc_plus(s->reg[row->reg], row->off) : oc_any(BUSTER_OC_NO_MOD);
+        if (row->expr_bytes != 0u && !oc_eval_expr(c, s, row->expr, row->expr_bytes, false, cfa, &cfa, &expr_err))
         {
-            oc_fail(c, OC_RULE_UNWIND_ROW, w->f->name, in->addr, "at this call .eh_frame's row does not give the caller's stack pointer");
+            oc_fail(c, OC_RULE_UNWIND_ROW, w->f->name, in->addr, "at %s %s", in->mnemonic, expr_err);
         }
-        for (uint32_t r = 0u; r < 17u && w->fallback == NULL && oc_ok(c); r += 1u)
+        const OcVal caller = oc_val(OC_VAL_ENTRY, BUSTER_OC_RSP, 8);
+        if (oc_ok(c) && !oc_same(cfa, caller))
+        {
+            oc_fail(c, OC_RULE_UNWIND_ROW, w->f->name, in->addr, "at %s .eh_frame's row does not give the caller's stack pointer", in->mnemonic);
+        }
+        const OcVal sp = s->reg[BUSTER_OC_RSP];
+        for (uint32_t r = 0u; r < 17u && oc_ok(c); r += 1u)
         {
             const bool wanted = r == 16u || ((BUSTER_OC_CALLEE_SAVED >> r) & 1u) != 0u;
-            const bool saved = ((row->saved >> r) & 1u) != 0u;
-            const OcVal value = r == 16u ? oc_val(OC_VAL_RET, 0u, 0) : oc_val(OC_VAL_ENTRY, r, 0);
-            const OcVal* const slot = saved ? oc_find_slot(s, oc_plus(cfa, row->saved_at[r])) : r < 16u ? &s->reg[r] : NULL;
-            if (wanted && (slot == NULL || !oc_same(*slot, value)))
+            if (wanted)
             {
-                oc_fail(c, OC_RULE_UNWIND_ROW, w->f->name, in->addr, "at this call .eh_frame's row does not give the caller's %s",
-                        r == 16u ? "return address" : "callee-saved registers");
+                const char* const what = r == 16u ? "return address" : "callee-saved registers";
+                const OcVal want = r == 16u ? oc_val(OC_VAL_RET, 0u, 0) : oc_val(OC_VAL_ENTRY, r, 0);
+                const bool allow_below = c->allow_epilogue_below_rsp && r < 16u && oc_same(s->reg[r], want);
+                const enum OcRegRule rk = (enum OcRegRule)row->rule[r];
+                if (rk == OC_REG_UNDEFINED)
+                {
+                    oc_fail(c, OC_RULE_UNWIND_ROW, w->f->name, in->addr, "at %s .eh_frame marks the caller's %s undefined", in->mnemonic, what);
+                }
+                else if (rk == OC_REG_SAME)
+                {
+                    if (r >= 16u || !oc_same(s->reg[r], want))
+                    {
+                        oc_fail(c, OC_RULE_UNWIND_ROW, w->f->name, in->addr, "at %s .eh_frame's row does not give the caller's %s", in->mnemonic, what);
+                    }
+                }
+                else if (rk == OC_REG_REGISTER)
+                {
+                    if (row->src_reg[r] >= 16u || !oc_same(s->reg[row->src_reg[r]], want))
+                    {
+                        oc_fail(c, OC_RULE_UNWIND_ROW, w->f->name, in->addr, "at %s .eh_frame's register rule does not give the caller's %s", in->mnemonic, what);
+                    }
+                }
+                else if (rk == OC_REG_OFFSET || rk == OC_REG_EXPRESSION)
+                {
+                    OcVal addr = oc_plus(cfa, row->reg_off[r]);
+                    const char* reg_err = NULL;
+                    if (rk == OC_REG_EXPRESSION && !oc_eval_expr(c, s, row->reg_expr[r], row->reg_expr_bytes[r], true, cfa, &addr, &reg_err))
+                    {
+                        oc_fail(c, OC_RULE_UNWIND_ROW, w->f->name, in->addr, "at %s %s", in->mnemonic, reg_err);
+                    }
+                    else if (!allow_below && oc_is_stack(addr) && oc_same_base(addr, sp) && addr.off < sp.off)
+                    {
+                        oc_fail(c, OC_RULE_UNWIND_ROW, w->f->name, in->addr, "at %s .eh_frame reads the caller's %s from below the stack pointer", in->mnemonic, what);
+                    }
+                    else
+                    {
+                        const OcVal* const slot = oc_find_slot(s, addr);
+                        if (slot == NULL || !oc_same(*slot, want))
+                        {
+                            oc_fail(c, OC_RULE_UNWIND_ROW, w->f->name, in->addr, "at %s .eh_frame's row does not give the caller's %s", in->mnemonic, what);
+                        }
+                    }
+                }
+                else if (rk == OC_REG_VAL_OFFSET || rk == OC_REG_VAL_EXPR)
+                {
+                    OcVal val = oc_plus(cfa, row->reg_off[r]);
+                    const char* reg_err = NULL;
+                    if (rk == OC_REG_VAL_EXPR && !oc_eval_expr(c, s, row->reg_expr[r], row->reg_expr_bytes[r], true, cfa, &val, &reg_err))
+                    {
+                        oc_fail(c, OC_RULE_UNWIND_ROW, w->f->name, in->addr, "at %s %s", in->mnemonic, reg_err);
+                    }
+                    else if (!oc_same(val, want))
+                    {
+                        oc_fail(c, OC_RULE_UNWIND_ROW, w->f->name, in->addr, "at %s .eh_frame's value rule does not give the caller's %s", in->mnemonic, what);
+                    }
+                }
             }
         }
     }
@@ -1244,7 +1576,7 @@ static void oc_leave(Oc* c, const OcFlow* w, const OcState* s, const WfObjInsn* 
     }
 }
 
-static void oc_call(Oc* c, const OcUnwind* u, OcFlow* w, OcState* s, const WfObjInsn* in)
+static void oc_call(Oc* c, OcFlow* w, OcState* s, const WfObjInsn* in)
 {
     const OcVal sp = s->reg[BUSTER_OC_RSP];
     const uint32_t mod = oc_mod(sp);
@@ -1261,7 +1593,6 @@ static void oc_call(Oc* c, const OcUnwind* u, OcFlow* w, OcState* s, const WfObj
     {
         oc_fail(c, OC_RULE_CALL_ALIGNMENT, w->f->name, in->addr, "the stack pointer is %u past a multiple of 16 at this call", mod);
     }
-    oc_unwind_at(c, u, w, s, in);
     for (uint32_t r = 0u; r < 16u; r += 1u)
     {
         s->reg[r] = ((BUSTER_OC_CALLEE_SAVED >> r) & 1u) == 0u && r != BUSTER_OC_RSP ? oc_any(BUSTER_OC_NO_MOD) : s->reg[r];
@@ -1334,55 +1665,67 @@ static void oc_block(Oc* c, const OcUnwind* u, OcFlow* w, uint32_t first)
         {
             const WfObjInsn* const in = &insns[i];
             const char* const m = in->mnemonic;
-            if (oc_starts(m, "call"))
-            {
-                oc_call(c, u, w, &s, in);
-                more = !oc_never_returns(c, in);
-            }
-            else if (oc_starts(m, "ret"))
+            if (oc_starts(m, "ret"))
             {
                 oc_leave(c, w, &s, in);
+                if (oc_ok(c))
+                {
+                    oc_unwind_at(c, u, w, &s, in);
+                }
                 more = false;
-            }
-            else if (strcmp(m, "ud2") == 0 || strcmp(m, "hlt") == 0 || strcmp(m, "int3") == 0)
-            {
-                more = false;
-            }
-            else if (in->operands[0] == '*' && m[0] == 'j')
-            {
-                OcOperand ops[BUSTER_OC_OPERANDS];
-                if (oc_operands(in, ops) == 1u && ops[0].kind == 'm')
-                {
-                    (void)oc_load(c, w, &s, in, oc_address(&s, &ops[0]), 8u);
-                }
-                oc_indirect(c, w, &s, in);
-                more = false;
-            }
-            else if (oc_is_branch(in))
-            {
-                const uint64_t addr = in->rel_count == 0u ? strtoull(in->operands, NULL, 16) : 0u;
-                const bool inside = in->rel_count == 0u && addr >= w->f->start && addr < w->f->end;
-                if (oc_starts(m, "loop"))
-                {
-                    s.reg[BUSTER_OC_RCX] = oc_any(BUSTER_OC_NO_MOD);
-                }
-                if (inside)
-                {
-                    oc_flow_to(c, w, &s, oc_insn_at(c, addr), in);
-                }
-                else if (in->rel_count != 0u && oc_to_section(c, (const OcRel*)c->rels.data + in->rel_first))
-                {
-                    oc_flow_fallback(w, "it continues in another section");
-                }
-                else
-                {
-                    oc_leave(c, w, &s, in);
-                }
-                more = !oc_starts(m, "jmp");
             }
             else
             {
-                oc_step(c, w, &s, i);
+                oc_unwind_at(c, u, w, &s, in);
+                if (!oc_ok(c))
+                {
+                    more = false;
+                }
+                else if (oc_starts(m, "call"))
+                {
+                    oc_call(c, w, &s, in);
+                    more = !oc_never_returns(c, in);
+                }
+                else if (strcmp(m, "ud2") == 0 || strcmp(m, "hlt") == 0 || strcmp(m, "int3") == 0)
+                {
+                    more = false;
+                }
+                else if (in->operands[0] == '*' && m[0] == 'j')
+                {
+                    OcOperand ops[BUSTER_OC_OPERANDS];
+                    if (oc_operands(in, ops) == 1u && ops[0].kind == 'm')
+                    {
+                        (void)oc_load(c, w, &s, in, oc_address(&s, &ops[0]), 8u);
+                    }
+                    oc_indirect(c, w, &s, in);
+                    more = false;
+                }
+                else if (oc_is_branch(in))
+                {
+                    const uint64_t addr = in->rel_count == 0u ? strtoull(in->operands, NULL, 16) : 0u;
+                    const bool inside = in->rel_count == 0u && addr >= w->f->start && addr < w->f->end;
+                    if (oc_starts(m, "loop"))
+                    {
+                        s.reg[BUSTER_OC_RCX] = oc_any(BUSTER_OC_NO_MOD);
+                    }
+                    if (inside)
+                    {
+                        oc_flow_to(c, w, &s, oc_insn_at(c, addr), in);
+                    }
+                    else if (in->rel_count != 0u && oc_to_section(c, (const OcRel*)c->rels.data + in->rel_first))
+                    {
+                        oc_flow_fallback(w, "it continues in another section");
+                    }
+                    else
+                    {
+                        oc_leave(c, w, &s, in);
+                    }
+                    more = !oc_starts(m, "jmp");
+                }
+                else
+                {
+                    oc_step(c, w, &s, i);
+                }
             }
         }
     }

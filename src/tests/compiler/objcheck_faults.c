@@ -482,6 +482,81 @@ static OcPatch oc_fault_row_saved(const Oc* c, uint32_t i)
     return here ? oc_patch(oc_file_at(c, oc_eh_bytes(c, i + 9u)), 0x09u, 1u) : oc_no_patch();
 }
 
+static bool oc_eh_match(const Oc* c, uint32_t i, const uint8_t* pat, uint32_t len)
+{
+    return i + len <= c->o.sections[c->eh_section].sh_size && memcmp(oc_eh_bytes(c, i), pat, len) == 0;
+}
+
+// Replaces `DW_CFA_restore rbp; DW_CFA_nop` at ret (where rbp already holds entry rbp) with `DW_CFA_undefined rbp`,
+// proving the checker distinguishes undefined (0x07) from same_value (0x08).
+static OcPatch oc_fault_row_undefined(const Oc* c, uint32_t i)
+{
+    static const uint8_t pat[5] = { 0x0Cu, 0x07u, 0x08u, 0xC6u, 0x00u };
+    return oc_eh_match(c, i, pat, sizeof(pat)) ? oc_patch(oc_file_at(c, oc_eh_bytes(c, i + 3u)), 0x0607u, 2u) : oc_no_patch();
+}
+
+// Drops `DW_CFA_def_cfa rsp, 8; DW_CFA_restore rbp` at ret so CFA stays stale after leave.
+static OcPatch oc_fault_row_ret_cfa(const Oc* c, uint32_t i)
+{
+    static const uint8_t pat[4] = { 0x0Cu, 0x07u, 0x08u, 0xC6u };
+    return oc_eh_match(c, i, pat, sizeof(pat)) ? oc_patch(oc_file_at(c, oc_eh_bytes(c, i)), 0u, 4u) : oc_no_patch();
+}
+
+// Drops only `DW_CFA_restore rbp` at ret while keeping `DW_CFA_def_cfa rsp, 8`, leaving rbp's slot strictly below rsp.
+static OcPatch oc_fault_row_ret_below_rsp(const Oc* c, uint32_t i)
+{
+    static const uint8_t pat[4] = { 0x0Cu, 0x07u, 0x08u, 0xC6u };
+    return oc_eh_match(c, i, pat, sizeof(pat)) ? oc_patch(oc_file_at(c, oc_eh_bytes(c, i + 3u)), 0u, 1u) : oc_no_patch();
+}
+
+// Drops `DW_CFA_restore_state` after ret (realigned stub or mid-function ret in -O2) so the following code sees the ret row.
+static OcPatch oc_fault_row_restore_state(const Oc* c, uint32_t i)
+{
+    static const uint8_t pat[2] = { 0x41u, 0x0Bu };
+    return oc_eh_match(c, i, pat, sizeof(pat)) ? oc_patch(oc_file_at(c, oc_eh_bytes(c, i + 1u)), 0u, 1u) : oc_no_patch();
+}
+
+// Drops `DW_CFA_def_cfa rbp, 16` after `mov rbp, [rbp]` in a realigned epilogue.
+static OcPatch oc_fault_row_realign_epilogue(const Oc* c, uint32_t i)
+{
+    static const uint8_t pat[3] = { 0x0Cu, 0x06u, 0x10u };
+    return oc_eh_match(c, i, pat, sizeof(pat)) ? oc_patch(oc_file_at(c, oc_eh_bytes(c, i)), 0u, 3u) : oc_no_patch();
+}
+
+// Drops `DW_CFA_def_cfa_expression [breg6 0; deref; plus_uconst 16]` on a realigned body or stub tail jump.
+static OcPatch oc_fault_row_realign_expr(const Oc* c, uint32_t i)
+{
+    static const uint8_t pat[7] = { 0x0Fu, 0x05u, 0x76u, 0x00u, 0x06u, 0x23u, 0x10u };
+    return oc_eh_match(c, i, pat, sizeof(pat)) ? oc_patch(oc_file_at(c, oc_eh_bytes(c, i)), 0u, 7u) : oc_no_patch();
+}
+
+// Drops `DW_CFA_expression rbx, [breg7 0]` around an -O0 rbx borrow (cpuid / cmpxchg16b).
+static OcPatch oc_fault_row_borrow_expr(const Oc* c, uint32_t i)
+{
+    static const uint8_t pat[5] = { 0x10u, 0x03u, 0x02u, 0x77u, 0x00u };
+    return oc_eh_match(c, i, pat, sizeof(pat)) ? oc_patch(oc_file_at(c, oc_eh_bytes(c, i)), 0u, 5u) : oc_no_patch();
+}
+
+// Drops `DW_CFA_register rbx, r9` around an -O2 rbx borrow (cpuid / cmpxchg16b).
+static OcPatch oc_fault_row_borrow_reg(const Oc* c, uint32_t i)
+{
+    static const uint8_t pat[3] = { 0x09u, 0x03u, 0x09u };
+    return oc_eh_match(c, i, pat, sizeof(pat)) ? oc_patch(oc_file_at(c, oc_eh_bytes(c, i)), 0u, 3u) : oc_no_patch();
+}
+
+// Shifts prologue `DW_CFA_advance_loc 2` to 3 (one byte late over `mov rbp, rsp`).
+static OcPatch oc_fault_row_shift_one(const Oc* c, uint32_t i)
+{
+    const bool here = i >= 1u && oc_is_eh_prologue(c, i) && oc_eh_bytes(c, i - 1u)[0] == 0x42u;
+    return here ? oc_patch(oc_file_at(c, oc_eh_bytes(c, i - 1u)), 0x43u, 1u) : oc_no_patch();
+}
+
+// Replaces `DW_CFA_def_cfa_offset` with an invalid CFI opcode (0x3F): must fail unwind-row, never fallback.
+static OcPatch oc_fault_row_unreadable(const Oc* c, uint32_t i)
+{
+    return oc_is_eh_prologue(c, i) ? oc_patch(oc_file_at(c, oc_eh_bytes(c, i)), 0x3Fu, 1u) : oc_no_patch();
+}
+
 static const OcFault oc_fault_list[] = {
     { OC_RULE_FILE, OC_RULE_NONE, "the header names a section that doesn't exist", 'f', oc_fault_header },
     { OC_RULE_SECTION, OC_RULE_NONE, ".text grows over the next section", 'S', oc_fault_section_size },
@@ -525,6 +600,16 @@ static const OcFault oc_fault_list[] = {
     { OC_RULE_UNWIND_COVER, OC_RULE_NONE, "two unwinding entries for one function", 'r', oc_fault_cover_start },
     { OC_RULE_UNWIND_ROW, OC_RULE_NONE, "a row with the caller's frame 8 bytes off", 'e', oc_fault_row_cfa },
     { OC_RULE_UNWIND_ROW, OC_RULE_NONE, "a row with rbx in another slot", 'e', oc_fault_row_saved },
+    { OC_RULE_UNWIND_ROW, OC_RULE_NONE, "DW_CFA_undefined for a live callee-saved register", 'e', oc_fault_row_undefined },
+    { OC_RULE_UNWIND_ROW, OC_RULE_NONE, "a dropped ret transition leaving CFA stale after leave", 'e', oc_fault_row_ret_cfa },
+    { OC_RULE_UNWIND_ROW, OC_RULE_NONE, "missing DW_CFA_restore at ret leaving rbp below rsp", 'e', oc_fault_row_ret_below_rsp },
+    { OC_RULE_UNWIND_ROW, OC_RULE_NONE, "missing DW_CFA_restore_state after ret (stub or mid-function ret)", 'e', oc_fault_row_restore_state },
+    { OC_RULE_UNWIND_ROW, OC_RULE_NONE, "stale realigned CFA after mov rbp, [rbp] in epilogue", 'e', oc_fault_row_realign_epilogue },
+    { OC_RULE_UNWIND_ROW, OC_RULE_NONE, "dropped DW_CFA_def_cfa_expression on realigned body or stub", 'e', oc_fault_row_realign_expr },
+    { OC_RULE_UNWIND_ROW, OC_RULE_NONE, "dropped DW_CFA_expression on -O0 rbx borrow", 'e', oc_fault_row_borrow_expr },
+    { OC_RULE_UNWIND_ROW, OC_RULE_NONE, "dropped DW_CFA_register on -O2 rbx borrow", 'e', oc_fault_row_borrow_reg },
+    { OC_RULE_UNWIND_ROW, OC_RULE_NONE, "prologue CFI advance shifted one byte late", 'e', oc_fault_row_shift_one },
+    { OC_RULE_UNWIND_ROW, OC_RULE_NONE, "unreadable CFI opcode (must fail, not fallback)", 'e', oc_fault_row_unreadable },
 };
 #define BUSTER_OC_FAULTS (sizeof(oc_fault_list) / sizeof(oc_fault_list[0]))
 

@@ -80,6 +80,8 @@ struct WfEmit
     bool dirty;             // something writes more than 16 bytes to one of xmm0 to xmm15, so calls and returns need a vzeroupper
     bool passes_wide;       // the next call has more than 16 bytes of an argument in a register, and so must not have one
     const char* refused;
+    WfOptIrArena* arena;
+    uint32_t eh_cap;
 };
 
 static void wf_ke_refuse(WfEmit* e, const char* why)
@@ -477,6 +479,57 @@ static uint32_t wf_ke_new_label(WfEmit* e)
 static void wf_ke_place(WfEmit* e, uint32_t label)
 {
     e->out->label_op[label] = e->op_count;
+}
+
+__attribute__((noinline, cold))
+static void wf_ke_grow_eh_cold(WfEmit* e)
+{
+    const uint32_t next_cap = e->eh_cap * 2u;
+    WfOptEmitEh* const grown = (WfOptEmitEh*)wf_opt_ir_arena_alloc(e->arena, (size_t)next_cap * sizeof(WfOptEmitEh), 64u);
+    if (grown == NULL)
+    {
+        wf_ke_refuse(e, "no memory to emit it");
+    }
+    else
+    {
+        memcpy(grown, e->out->eh_events, (size_t)e->out->eh_event_count * sizeof(WfOptEmitEh));
+        e->out->eh_events = grown;
+        e->eh_cap = next_cap;
+    }
+}
+
+__attribute__((noinline))
+static void wf_ke_note_eh(WfEmit* e, uint8_t kind, uint8_t reg, uint8_t src_reg)
+{
+    if (BUSTER_UNLIKELY(e->out->eh_event_count >= e->eh_cap))
+    {
+        wf_ke_grow_eh_cold(e);
+    }
+    if (BUSTER_LIKELY(e->out->eh_event_count < e->eh_cap))
+    {
+        e->out->eh_events[e->out->eh_event_count] = (WfOptEmitEh){
+            .op_idx = e->op_count,
+            .kind = kind,
+            .reg = reg,
+            .src_reg = src_reg,
+            .pad = 0u,
+        };
+        e->out->eh_event_count += 1u;
+    }
+}
+
+__attribute__((noinline, cold))
+static void wf_ke_note_eh_borrow_cold(WfEmit* e, uint8_t kind, uint8_t reg)
+{
+    bool unsaved = reg < 16u && (((uint32_t)BUSTER_WF_B2_GPR_CALLEE_MASK >> reg) & 1u) != 0u;
+    for (uint32_t k = 0u; k < e->pushes; k += 1u)
+    {
+        unsaved = unsaved && wf_b2_saved_gprs[k] != reg;
+    }
+    if (unsaved)
+    {
+        wf_ke_note_eh(e, kind, reg, 0u);
+    }
 }
 
 static void wf_ke_jcc(WfEmit* e, uint8_t cc, uint32_t label)
@@ -1218,6 +1271,7 @@ static void wf_ke_return(WfEmit* e, WfOptPhysMop m)
         }
     }
     wf_ke_rr(e, WF_MACH_LEAVE, 0u, BUSTER_WF_EMIT_NONE, BUSTER_WF_EMIT_NONE, BUSTER_WF_EMIT_NONE);
+    wf_ke_note_eh(e, WF_EMIT_EH_RET, 0u, 0u);
     wf_ke_rr(e, WF_MOP2_RET, 0u, BUSTER_WF_EMIT_NONE, BUSTER_WF_EMIT_NONE, BUSTER_WF_EMIT_NONE);
 }
 
@@ -1715,11 +1769,19 @@ static void wf_ke_x86_sys(WfEmit* e, WfOptPhysMop m)
         wf_ke_load(e, 4u, BUSTER_WF_EMIT_RAX, at, 0);
         wf_ke_load(e, 4u, BUSTER_WF_B2_GPR_RCX, at, 8);
         wf_ke_move(e, kept, BUSTER_WF_B2_GPR_RBX, 8u);
+        if (e->pushes == 0u)
+        {
+            wf_ke_note_eh(e, WF_EMIT_EH_REG_IN_REG, BUSTER_WF_B2_GPR_RBX, kept);
+        }
         wf_ke_raw(e, 0xA20Fu, 2u);
         wf_ke_store(e, 4u, BUSTER_WF_B2_GPR_RBX, at, 4);
         wf_ke_store(e, 4u, BUSTER_WF_B2_GPR_RCX, at, 8);
         wf_ke_store(e, 4u, BUSTER_WF_B2_GPR_RDX, at, 12);
         wf_ke_move(e, BUSTER_WF_B2_GPR_RBX, kept, 8u);
+        if (e->pushes == 0u)
+        {
+            wf_ke_note_eh(e, WF_EMIT_EH_REG_RESTORE, BUSTER_WF_B2_GPR_RBX, 0u);
+        }
         wf_ke_store(e, 4u, BUSTER_WF_EMIT_RAX, at, 0);
     }
     else if (what == WF_X86_CMPXCHG16B)
@@ -1730,10 +1792,18 @@ static void wf_ke_x86_sys(WfEmit* e, WfOptPhysMop m)
         wf_ke_load(e, 8u, BUSTER_WF_B2_GPR_RCX, at, 24);
         wf_ke_load(e, 8u, object, at, 32);
         wf_ke_move(e, kept, BUSTER_WF_B2_GPR_RBX, 8u);
+        if (e->pushes == 0u)
+        {
+            wf_ke_note_eh(e, WF_EMIT_EH_REG_IN_REG, BUSTER_WF_B2_GPR_RBX, kept);
+        }
         wf_ke_load(e, 8u, BUSTER_WF_B2_GPR_RBX, at, 16);
         wf_ke_locked(e, 0xC70Fu, 2u, 1u, object, 8u);
         wf_ke_store(e, 8u, BUSTER_WF_B2_GPR_RDX, at, 8);
         wf_ke_move(e, BUSTER_WF_B2_GPR_RBX, kept, 8u);
+        if (e->pushes == 0u)
+        {
+            wf_ke_note_eh(e, WF_EMIT_EH_REG_RESTORE, BUSTER_WF_B2_GPR_RBX, 0u);
+        }
         wf_ke_store(e, 8u, BUSTER_WF_EMIT_RAX, at, 0);
     }
     else if (what == WF_X86_SHA256RNDS2)
@@ -3237,6 +3307,7 @@ static void wf_ke_thread_other(WfEmit* e, WfOptPhysMop m, uint32_t spare)
     if (borrows)
     {
         wf_ke_rr(e, WF_MACH_PUSH, 8u, BUSTER_WF_EMIT_NONE, extra, BUSTER_WF_EMIT_NONE);
+        wf_ke_note_eh_borrow_cold(e, WF_EMIT_EH_REG_AT_RSP, extra);
     }
     wf_ke_push(e, slot);
     m.imm32 = 0;
@@ -3258,6 +3329,7 @@ static void wf_ke_thread_other(WfEmit* e, WfOptPhysMop m, uint32_t spare)
     if (borrows)
     {
         wf_ke_rr(e, WF_MACH_POP, 8u, extra, BUSTER_WF_EMIT_NONE, BUSTER_WF_EMIT_NONE);
+        wf_ke_note_eh_borrow_cold(e, WF_EMIT_EH_REG_RESTORE, extra);
     }
 }
 
@@ -3314,6 +3386,7 @@ static void wf_ke_thread_locals(WfEmit* e, WfOptIrArena* arena)
     {
         const uint32_t cap = op_count + count * BUSTER_WF_EMIT_THREAD_OPS;
         const uint32_t spare = wf_ke_thread_spare(e);
+        const uint32_t old_eh = e->out->eh_event_count;
         uint32_t* const moved = (uint32_t*)wf_opt_ir_arena_alloc(arena, ((size_t)op_count + 1u) * sizeof(uint32_t), 64u);
         e->ops = (WfOptPhysMop*)wf_opt_ir_arena_alloc(arena, (size_t)cap * sizeof(WfOptPhysMop), 64u);
         e->op_count = 0u;
@@ -3354,6 +3427,10 @@ static void wf_ke_thread_locals(WfEmit* e, WfOptIrArena* arena)
         for (uint32_t l = 0u; l < e->label_count && e->refused == NULL; l += 1u)
         {
             e->out->label_op[l] = moved[e->out->label_op[l]];
+        }
+        for (uint32_t i = 0u; i < old_eh && e->refused == NULL; i += 1u)
+        {
+            e->out->eh_events[i].op_idx = moved[e->out->eh_events[i].op_idx];
         }
     }
 }
@@ -3452,12 +3529,15 @@ static bool wf_opt_emit_func(WfOptIrArena* arena, const WfOptModule* mod, const 
 {
     WfEmit e;
     memset(&e, 0, sizeof(e));
-    memset(out, 0, sizeof(*out));
+    memset(out, 0, offsetof(WfOptEmitOut, eh_inline));
+    e.arena = arena;
     e.mod = mod;
     e.fn = fn;
     e.b2 = b2;
     e.out = out;
     e.isa = isa;
+    e.eh_cap = BUSTER_WF_EMIT_EH_INLINE;
+    out->eh_events = out->eh_inline;
     e.callee = BUSTER_WF_EMIT_NONE;
     e.stack_align = 16u;
     e.special = b2->wide_bytes != 0u || b2->has_masks ? wf_ke_each : wf_ke_special;
@@ -3589,6 +3669,16 @@ static bool wf_opt_emit_func(WfOptIrArena* arena, const WfOptModule* mod, const 
         if (has_thread_locals && e.refused == NULL)
         {
             wf_ke_thread_locals(&e, arena);
+        }
+        if (e.refused == NULL)
+        {
+            out->no_end_ret = e.op_count == 0u || e.ops[e.op_count - 1u].op != WF_MOP2_RET;
+            // Ordinary single-trailing-`leave; ret` function with no borrows needs no per-instruction EH events.
+            if (!out->no_end_ret && out->eh_event_count == 1u && out->eh_events[0].kind == WF_EMIT_EH_RET &&
+                out->eh_events[0].op_idx + 1u == e.op_count)
+            {
+                out->eh_event_count = 0u;
+            }
         }
     }
     out->ops = e.ops;
