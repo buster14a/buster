@@ -983,6 +983,11 @@ static void receipt_check(Problems* problems, const char* directory, const Asked
     {
         problem(problems, "the candidate's tree has no inventory");
     }
+    // Without one the list would ask for nothing of C++'s, as after a move to a place that nobody told this check.
+    if (cxx_fixtures(wants->root).count == 0u)
+    {
+        problem(problems, "the candidate's tree has no C++ fixtures in %s", cxx_directories[sizeof(cxx_directories) / sizeof(cxx_directories[0]) - 1u]);
+    }
     for (uint32_t e = 0u; e < inventory.count; e += 1u)
     {
         for (uint32_t w = 0u; w < inventory.entries[e].way_count && inventory.entries[e].category == CATEGORY_NONE; w += 1u)
@@ -1408,6 +1413,7 @@ static const Fault faults[] = {
     { "a fixture of C++ that wasn't read", "sed -i '/cxx names declarations/d' cxx.report", "cxx names declarations is missing", true },
     { "a refused fixture of C++ that wasn't read", "sed -i '/cxx refused-names tokens/d' cxx.report", "cxx refused-names tokens is missing", true },
     { "a slower build", "sed -i 's/times develop within/times develop slower/' times.report", "times develop in times.report is `slower`", true },
+    { "C++ fixtures that have moved away", "rm \"$R\"/tests/wavefront/cxx/*.cpp && sed -i '/^evidence result cxx /d' *.report", "the candidate's tree has no C++ fixtures", true },
     { "a clean build whose wall time is open", "sed -i 's/times develop within/times develop open/' times.report", NULL, true },
     { "an edit whose wall time is open", "sed -i 's/times import within/times import open/' times.report", "times import in times.report is `open`", true },
     { "a check that failed", "sed -i 's/test a\\/hand pass/test a\\/hand fail/' hand.report", "test a/hand in hand.report is `fail`", true },
