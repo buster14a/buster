@@ -1047,6 +1047,9 @@ struct ForeignCorpusLoaded
 {
     char** files;
     uint64_t count;
+    // Files that it may have loaded beside those, or null: nothing of them is in the output but imports that they refer to.
+    char** opened;
+    uint64_t opened_count;
     char** wraps;
     uint32_t wrap_count;
     bool wraps_defined;

@@ -18,6 +18,9 @@ struct ForeignCorpusNamed
     ForeignCorpusHashes defined;
     ForeignCorpusHashes local;
     ForeignCorpusHashes referred;
+    // Whether the files are those that may have been loaded alone. Of their definitions only merged constants count and the signatures of
+    // groups, which mold's map doesn't have.
+    bool opened;
     // For its wrapped names alone.
     const ForeignCorpusOutput* line;
     Arena* arena;
@@ -37,6 +40,13 @@ static uint64_t foreign_corpus_bare_hash(const char* name)
     return foreign_corpus_name_hash(versioned ? bare : name);
 }
 
+// Whether a symbol is of a mergeable section or a group's own.
+static bool foreign_corpus_unmapped(const ForeignCorpusObject* object, uint64_t symbol)
+{
+    const ForeignCorpusSection* section = &object->sections[foreign_corpus_object_section(object, symbol)];
+    return (section->sh_flags & SHF_MERGE) != 0 || section->sh_type == SHT_GROUP;
+}
+
 static void foreign_corpus_named_file(void* context, String8 file, const char* path)
 {
     (void)path;
@@ -46,7 +56,10 @@ static void foreign_corpus_named_file(void* context, String8 file, const char* p
     const ForeignCorpusObject object = header.e_type == ET_REL ? foreign_corpus_object(file) : (ForeignCorpusObject){ 0 };
     for (uint64_t i = 1; i < object.first_global && i < object.symbol_count; i += 1)
     {
-        foreign_corpus_hashes_add(&named->local, foreign_corpus_bare_hash(foreign_corpus_object_name(&object, i)));
+        if (!named->opened || foreign_corpus_unmapped(&object, i))
+        {
+            foreign_corpus_hashes_add(&named->local, foreign_corpus_bare_hash(foreign_corpus_object_name(&object, i)));
+        }
     }
     for (uint64_t i = object.first_global; i < object.symbol_count; i += 1)
     {
@@ -55,7 +68,7 @@ static void foreign_corpus_named_file(void* context, String8 file, const char* p
         const uint64_t mark = named->arena->length;
         // A definition may be referred to by its file as well, by the name that wraps it.
         const char* reference = foreign_corpus_reference(named->line, own, named->arena);
-        if (!undefined)
+        if (!undefined && (!named->opened || foreign_corpus_unmapped(&object, i)))
         {
             foreign_corpus_hashes_add(&named->defined, foreign_corpus_bare_hash(own));
         }
@@ -94,6 +107,9 @@ static uint64_t foreign_corpus_foreign_names(const DynamicTestImage* image, cons
     if (output.ready)
     {
         foreign_corpus_each_file(loaded, foreign_corpus_named_file, &named);
+        const ForeignCorpusLoaded opened = { .files = loaded->opened, .count = loaded->opened_count };
+        named.opened = true;
+        foreign_corpus_each_file(&opened, foreign_corpus_named_file, &named);
         foreign_corpus_hashes_sort(&named.defined);
         foreign_corpus_hashes_sort(&named.local);
         foreign_corpus_hashes_sort(&named.referred);

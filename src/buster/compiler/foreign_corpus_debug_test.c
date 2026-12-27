@@ -515,7 +515,9 @@ static void foreign_corpus_check_debug(const ForeignCorpusOutput* output, Foreig
     const uint64_t mark = arena->length;
     const bool looked = debug->section_count != 0 || !output->drops_debug;
     ForeignCorpusDebugPart* parts = looked ? BUSTER_ARENA_PUSH_ARRAY(arena, ForeignCorpusDebugPart, object->section_count + 1) : 0;
+    // How many debug sections it has, but for a group's: one alone has to be there too. And whether .debug_info is among them.
     uint64_t wanted = 0;
+    bool info = false;
     uint64_t packed = 0;
     // Its .debug_line, which counts where there is no .debug_info.
     uint64_t lines = 0;
@@ -533,18 +535,18 @@ static void foreign_corpus_check_debug(const ForeignCorpusOutput* output, Foreig
         };
         parts[s].leads = parts[s].section != 0 && parts[s].section->leads;
         packed += strncmp(name, ".debug_", 7) == 0 && (section->sh_flags & SHF_COMPRESSED) != 0 ? 1 : 0;
-        wanted += part && strcmp(name, ".debug_info") == 0 ? 1 : 0;
+        wanted += part && (section->sh_flags & SHF_GROUP) == 0 ? 1 : 0;
+        info = info || (part && strcmp(name, ".debug_info") == 0);
         lines = part && strcmp(name, ".debug_line") == 0 ? s : lines;
         if (there != 0 && section->sh_type == SHT_PROGBITS && (section->sh_flags & SHF_MERGE) != 0)
         {
             there->merged = true;
         }
     }
-    const bool alone = wanted == 0 && lines != 0;
+    const bool alone = !info && lines != 0;
     if (alone)
     {
         parts[lines].leads = true;
-        wanted = 1;
     }
     for (uint64_t r = 1; parts != 0 && r < object->section_count; r += 1)
     {

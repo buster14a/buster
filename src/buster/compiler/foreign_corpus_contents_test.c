@@ -1158,6 +1158,56 @@ static void foreign_corpus_planted_sets(ForeignCorpus* corpus, String8 file, con
     }
 }
 
+// Two objects that have no .debug_info: one with a .debug_frame, which has to be there, and one with a .debug_ranges, which nothing
+// refers to. Where that is can't be said, which is no less wrong than a missing one.
+static void foreign_corpus_lone_sections(ForeignCorpus* corpus)
+{
+    static const struct
+    {
+        const char* name;
+        const char* text;
+        // The section that is left out of the output, or 0.
+        const char* left;
+        bool wrong;
+    } cases[] = {
+        { "a .debug_frame alone", ".cfi_sections .debug_frame\n.cfi_startproc\nret\n.cfi_endproc\n.size _start,.-_start\n", 0, false },
+        { "a .debug_frame alone, left out", ".cfi_sections .debug_frame\n.cfi_startproc\nret\n.cfi_endproc\n.size _start,.-_start\n", ".debug_frame", true },
+        { "a .debug_ranges alone", "ret\n.size _start,.-_start\n.section .debug_ranges,\"\",@progbits\n.long 7, 8, 9, 10\n", 0, true },
+        { "a .debug_ranges alone, left out", "ret\n.size _start,.-_start\n.section .debug_ranges,\"\",@progbits\n.long 7, 8, 9, 10\n", ".debug_ranges", true },
+    };
+    for (uint32_t c = 0; c < BUSTER_ARRAY_LENGTH(cases); c += 1)
+    {
+        const uint64_t mark = corpus->arena->length;
+        char source[BUSTER_FOREIGN_TEST_PATH_BYTES + 32];
+        char object[BUSTER_FOREIGN_TEST_PATH_BYTES + 32];
+        char output[BUSTER_FOREIGN_TEST_PATH_BYTES + 32];
+        char log[BUSTER_FOREIGN_TEST_PATH_BYTES + 32];
+        char text[512];
+        snprintf(source, sizeof(source), "%s/lone.s", corpus->directory);
+        snprintf(object, sizeof(object), "%s/lone.o", corpus->directory);
+        snprintf(output, sizeof(output), "%s/lone", corpus->directory);
+        snprintf(log, sizeof(log), "%s/lone.err", corpus->directory);
+        snprintf(text, sizeof(text), ".text\n.globl _start\n.type _start,@function\n_start:\n%s.section .note.GNU-stack,\"\",@progbits\n", cases[c].text);
+        char* assemble[] = { (char*)BUSTER_TEST_CC, (char*)"-c", source, (char*)"-o", object, 0 };
+        char* arguments[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-static", object, (char*)"-o", output, 0 };
+        const bool made = foreign_test_write(source, text, strlen(text)) && test_run(assemble, "/dev/null", log) == 0 && test_run(arguments, "/dev/null", log) == 0;
+        const String8 file = made ? foreign_test_read(corpus->arena, output) : (String8){ 0 };
+        const DynamicTestImage image = foreign_corpus_image(file);
+        Elf64_Shdr* section = image.valid && cases[c].left != 0 ? foreign_corpus_changed_section(&image, cases[c].left) : 0;
+        if (section != 0)
+        {
+            section->sh_name = 0;
+        }
+        char* files[] = { object };
+        const ForeignCorpusLoaded loaded = { .files = files, .count = 1 };
+        const uint64_t wrong = image.valid ? foreign_corpus_contents(&image, &loaded, true, corpus->arena).wrong : 0;
+        char what[128];
+        snprintf(what, sizeof(what), "%s: %" PRIu64 " wrong", cases[c].name, wrong);
+        foreign_test_expect(&corpus->tally, image.valid && (section != 0) == (cases[c].left != 0) && (wrong != 0) == cases[c].wrong, "an object without a .debug_info has to have its debug sections there", what);
+        arena_pop_to(corpus->arena, mark);
+    }
+}
+
 // Leaves whole debug sections out of an output with debug information, one alone by its name and all of them, and adds one that no
 // input has. The contents check has to see each.
 static void foreign_corpus_planted_debug(ForeignCorpus* corpus, String8 file, const ForeignCorpusLoaded* loaded, const char* detail)

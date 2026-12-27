@@ -116,7 +116,8 @@ import get a name that no file has. Whole debug sections are left out, one alone
 unit of its size with the same bytes, and its fields say where the object's other parts are. Then an address has to reach
 its symbol, where that has a sure place, an offset the same object's part of the other section, and one into merged
 strings the same string. Nothing else may be in those sections. What has to be there comes from the objects alone, so a section that
-the whole output lacks is missing, unless the link drops debug sections (`-S`), or makes an index in place of the names (`--gdb-index`). Of a COMDAT group's copies (`-g3`'s `.debug_macro`) lld,
+the whole output lacks is missing, unless the link drops debug sections (`-S`), or makes an index in place of the names (`--gdb-index`). That goes for each section, also in an
+object without a `.debug_info`. One that nothing leads to can't be found, and counts as missing. Of a COMDAT group's copies (`-g3`'s `.debug_macro`) lld,
 auld and `buster-ld` keep one and write 0 for the others, and mold, wild and bald keep all.
 
 **In the kinds that the contents check skips** a wrong value has to change what a program of the corpus does, in its status or
@@ -125,7 +126,8 @@ what it prints: for a thread-local field, one to a merged string or constant, an
 **`--output FOLDER FILE TRACE`** checks the contents of an output that some linker has made of a suite's link. `TRACE` names
 the files that the link loads, as `buster-ld --trace` prints them. A stripped output needs `--twin FILE`, the same linker's
 without `-s`: both have to be the same program, and the twin's fields are checked. `--redirects` is for lld and the
-linkers made from it (`--wrap`). [`check-linked`](check-linked.md) calls it.
+linkers made from it (`--wrap`). `--line FILE` has the link's whole line where it isn't the folder's `rsp` alone, and `--opened TRACE` names files that
+may have been loaded beside `TRACE`'s, for imports. [`check-linked`](check-linked.md) calls it.
 
 **`--suite DIR [LINK...]`** takes mold's benchmark suite
 ([#6363](https://github.com/buster14a/buster/issues/6363)) or a folder like it in place of the corpus: each

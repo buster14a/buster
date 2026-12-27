@@ -1285,13 +1285,13 @@ static bool foreign_corpus_unstripped(const char* folder, const char* path, Aren
     return result;
 }
 
-// What the comparison needs of `folder`'s response file, into `loaded`: the names that it wraps, --wrap=NAME or --wrap and
+// What the comparison needs of a link's line, `response` or, if that is null, `folder`'s response file, into `loaded`: the names that it wraps, --wrap=NAME or --wrap and
 // NAME on the next line, and whether it collects garbage.
-static void foreign_corpus_line(const char* folder, ForeignCorpusLoaded* loaded, Arena* arena)
+static void foreign_corpus_line(const char* folder, const char* response, ForeignCorpusLoaded* loaded, Arena* arena)
 {
-    char response[PATH_MAX + 8];
-    snprintf(response, sizeof(response), "%s/rsp", folder);
-    const String8 text = foreign_test_read(arena, response);
+    char own[PATH_MAX + 8];
+    snprintf(own, sizeof(own), "%s/rsp", folder);
+    const String8 text = foreign_test_read(arena, response != 0 ? response : own);
     uint32_t capacity = 0;
     for (uint64_t at = 0; at < text.length; at += 1)
     {
@@ -1567,7 +1567,7 @@ static void foreign_corpus_suite_link(ForeignCorpus* corpus, const char* folder,
             snprintf(trace, sizeof(trace), "%s.out", log);
             ours = file;
             our_files = foreign_corpus_loaded(trace, folder, arena);
-            foreign_corpus_line(folder, &our_files, arena);
+            foreign_corpus_line(folder, 0, &our_files, arena);
         }
         else
         {
@@ -1603,7 +1603,7 @@ static void foreign_corpus_suite_link(ForeignCorpus* corpus, const char* folder,
             snprintf(trace, sizeof(trace), "%s.out", log);
             const String8 file = foreign_corpus_map(output);
             ForeignCorpusLoaded files = lld ? foreign_corpus_loaded(trace, folder, arena) : (ForeignCorpusLoaded){ 0 };
-            foreign_corpus_line(folder, &files, arena);
+            foreign_corpus_line(folder, 0, &files, arena);
             files.wraps_defined = redirects;
             our_files.wraps_defined = redirects;
             const DynamicTestImage theirs = foreign_corpus_image(file);
@@ -1672,12 +1672,16 @@ static bool foreign_corpus_suite(ForeignCorpus* corpus, const char* suite, char*
 
 // One output of a suite's link, whichever linker made it (#6364): `trace` names the files that the link loads, as buster-ld
 // prints them, and `twin` is the output of the same linker without -s, where the response file has it. `redirects` is for
-// the linkers that --wrap an object's references to its own definitions too, as lld does.
-static void foreign_corpus_check_output(ForeignCorpus* corpus, const char* folder, const char* output, const char* trace, const char* twin, bool redirects)
+// the linkers that --wrap an object's references to its own definitions too, as lld does. `line` is a file with the link's whole line, or
+// null for the folder's response file, and `opened` names files that it may have loaded beside those of `trace`, or is null.
+static void foreign_corpus_check_output(ForeignCorpus* corpus, const char* folder, const char* output, const char* trace, const char* twin, bool redirects, const char* line, const char* opened)
 {
     Arena* arena = corpus->arena;
     ForeignCorpusLoaded loaded = foreign_corpus_loaded(trace, folder, arena);
-    foreign_corpus_line(folder, &loaded, arena);
+    const ForeignCorpusLoaded wide = opened != 0 ? foreign_corpus_loaded(opened, folder, arena) : (ForeignCorpusLoaded){ 0 };
+    loaded.opened = wide.files;
+    loaded.opened_count = wide.count;
+    foreign_corpus_line(folder, line, &loaded, arena);
     loaded.wraps_defined = redirects;
     const String8 file = foreign_corpus_map(output);
     const String8 whole = twin != 0 ? foreign_corpus_map(twin) : (String8){ 0 };
@@ -1755,6 +1759,8 @@ static int run_foreign_corpus_tests(int argc, char** argv)
     char* const* checked = 0;
     const char* twin = 0;
     bool redirects = false;
+    const char* line = 0;
+    const char* opened = 0;
     char* links[64];
     uint32_t link_count = 0;
     for (int i = 0; valid && i < argc; i += 1)
@@ -1805,6 +1811,14 @@ static int run_foreign_corpus_tests(int argc, char** argv)
         {
             twin = argv[++i];
         }
+        else if (strcmp(argv[i], "--line") == 0 && has_value)
+        {
+            line = argv[++i];
+        }
+        else if (strcmp(argv[i], "--opened") == 0 && has_value)
+        {
+            opened = argv[++i];
+        }
         else if (strcmp(argv[i], "--redirects") == 0)
         {
             redirects = true;
@@ -1842,13 +1856,13 @@ static int run_foreign_corpus_tests(int argc, char** argv)
     if (!valid)
     {
         printf("usage: test-foreign-corpus [--sqlite DIR] [--lua DIR] [--self DIR] [--llvm DIR] [--compilers LIST] [--linkers LIST] [--directory PATH] [--keep] [--suite DIR [LINK...]]\n"
-               "       test-foreign-corpus --output FOLDER FILE TRACE [--twin FILE] [--redirects]\n");
+               "       test-foreign-corpus --output FOLDER FILE TRACE [--twin FILE] [--redirects] [--line FILE] [--opened TRACE]\n");
     }
     else if (checked != 0)
     {
         corpus->arena = &arena;
         corpus->tally = (ForeignTestTally){ .check = "foreign corpus" };
-        foreign_corpus_check_output(corpus, checked[0], checked[1], checked[2], twin, redirects);
+        foreign_corpus_check_output(corpus, checked[0], checked[1], checked[2], twin, redirects, line, opened);
         passed = foreign_test_report(&corpus->tally);
     }
     else if (suite != 0 && foreign_corpus_in_memory(base))
@@ -2077,6 +2091,7 @@ static int run_foreign_corpus_tests(int argc, char** argv)
         foreign_test_expect(&corpus->tally, corpus->names[0] != 0 && corpus->names[1] != 0, "the corpus has a definition and an import to be renamed", compilers);
         foreign_test_expect(&corpus->tally, !clang || strstr(compilers, "gcc") == 0 || (corpus->debug_cases == (1u << BUSTER_FOREIGN_CORPUS_DEBUG_CASES) - 1 && corpus->cut_sets != 0), "the corpus has each kind of debug section to be left out", "gcc and clang");
         foreign_corpus_rewrite_test(corpus);
+        foreign_corpus_lone_sections(corpus);
         foreign_corpus_planted_collection(corpus);
         // The two programs' outputs have all of them, by either compiler.
         for (uint32_t part = 0; part < FOREIGN_CORPUS_PARTS; part += 1)
