@@ -439,6 +439,46 @@ static WfsCell wfs_next(const char* directory, const WfsSettings* settings, uint
     return next;
 }
 
+// The first entry of a selection that is none of the names, or there twice, and NULL if there is no such entry. `all` selects everything.
+// One that selects nothing would end as a comparison without a loss.
+static const char* wfs_misnamed(const char* only, const char* const* names, size_t count)
+{
+    const char* wrong = NULL;
+    const char* entry = strcmp(only, "all") == 0 ? NULL : only;
+    while (entry != NULL && wrong == NULL)
+    {
+        const size_t length = strcspn(entry, ",");
+        bool known = false;
+        for (size_t i = 0u; i < count; i += 1u)
+        {
+            known = known || (strlen(names[i]) == length && strncmp(names[i], entry, length) == 0);
+        }
+        for (const char* before = only; before < entry; before += strcspn(before, ",") + 1u)
+        {
+            known = known && (strcspn(before, ",") != length || strncmp(before, entry, length) != 0);
+        }
+        wrong = known ? NULL : wfb_text("%.*s", (int)length, entry);
+        entry = entry[length] == ',' ? entry + length + 1u : NULL;
+    }
+    return wrong;
+}
+
+// For the self-tests: whether a check of a selection, or of a directory, ends its process with a failure. It prints nothing here.
+static bool wfs_test_refuses(void (*check)(const char*), const char* text)
+{
+    fflush(NULL);
+    const pid_t child = fork();
+    if (child == 0)
+    {
+        (void)wfb_silence_stderr();
+        (void)dup2(2, 1);
+        check(text);
+        _exit(0);
+    }
+    int status = 0;
+    return child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) != 0;
+}
+
 // Ends the build on a name that --corpora doesn't know, before anything is built or timed.
 typedef enum WfsDriver
 {

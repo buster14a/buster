@@ -29,7 +29,8 @@ build/wf_bench --linker report build/linker-6269                 # 0 every row w
   and compares the files. Each is linked by `buster-ld`, by a `buster-ldc` that has only the daemon, and by one that has none
   and starts `buster-ld`. The inputs are made here from `DIR`'s sources, which takes a few minutes the first time.
 - **`BUSTER_LINKER_ONLY`** names what `build` prepares: inputs for their two links (`hello_pie,raddbg`), `daemon` for all
-  relinks, or single rows (`hello_pie-one`, `letter-synth_o`). **`BUSTER_LINKER_BASE`** is another base.
+  relinks, or single rows (`hello_pie-one`, `letter-synth_o`), each once. Any other name ends the command.
+  **`BUSTER_LINKER_BASE`** is another base.
 - **`BUSTER_LINKER_SPIN`** plants a delay in the head, to see what the comparison makes of it: `6000` for that many
   nanoseconds at the end of each link, or `daemon:6000` in the daemon, in front of each answer.
 
@@ -97,8 +98,8 @@ wrong in twelve ways, and it is built around them:
 
 **Only whole samples count.** The last line of a cell's samples is its receipt. It names the comparison, what was linked
 and the count of the rounds, and each of them has to be there once, for every build at every place, or for each daemon.
-A daemon that didn't have each set of files once in every four rounds isn't whole either. Anything else is timed again, and a
-comparison without it isn't finished.
+A daemon that didn't have each set of files once in every four rounds isn't whole either, and neither are samples with a line or
+a number that the harness doesn't write. Anything else is timed again, and a comparison without it isn't finished.
 
 - **What is linked** is hashed in each hold: the objects, the link lines, the system's objects in them, and the C and
   C++ libraries. If that changes after the first hold that times, the comparison ends and has to start over.
