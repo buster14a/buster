@@ -2190,7 +2190,8 @@ runtime. `--fuzz` hands control to `LLVMFuzzerRunDriver` before ordinary command
 dispatch, preserving engine options, coverage, mutation, crash artifacts,
 minimization and replay. Other compiler commands continue to work in that
 executable. A missing runtime or incompatible TSan configuration is an error.
-Where LeakSanitizer is linked, `--fuzz` first runs one recoverable leak scan,
+Where LeakSanitizer is linked, `--fuzz` and the compiler's own fuzzer
+(`src/tests/compiler/fuzz.c`) first run one recoverable leak scan,
 before the engine arms its `-timeout` alarm. LeakSanitizer's one-time ptrace
 probe forks and waits without retrying `EINTR`, and libFuzzer's `SIGALRM` has
 no `SA_RESTART`, so an alarm during that wait printed a false "ptrace appears
