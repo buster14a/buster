@@ -59,12 +59,48 @@ struct WfB1SinkScEntry
     uint32_t bb_lhs_exit;
     uint32_t bb_rhs;
     uint32_t bb_end;
-    uint32_t short_head; // chain of unresolved branches of && or ||, each draft ID plus one
+    uint32_t short_head; // the open edges of `&&` or `||` that decide it (wf_sink_edge)
+    uint32_t cond_row;   // the branch of a `?:` between its arms, if it is the only one that leads there, or else UINT32_MAX
     uint32_t true_val_id;
     uint32_t true_wty;
     uint32_t true_oty;
     uint32_t true_exit_bb;
-    WfB1Val true_val;
+    WfB1Val true_val;    // the first arm's value for a reader that only branches on it (wf_sink_side)
+};
+
+// The join of two sides that `&&`, `||` or `?:` made of its value, for a reader that turns out to branch on it (wf_sink_decide). Either
+// the first side is EDGE_COUNT edges that all mean TRUTH, or it ends with the jump LEFT_ROW and has the value LEFT there.
+#define BUSTER_WF_SINK_JOINS 8u
+#define BUSTER_WF_SINK_JOIN_EDGES 8u
+typedef struct WfB1SinkJoin WfB1SinkJoin;
+struct WfB1SinkJoin
+{
+    uint32_t seen;      // the value that its reader has, the phi or what `!` made of it, or UINT32_MAX for no join
+    uint32_t phi;
+    uint32_t bb;
+    uint32_t from;      // the block where the second side ends
+    uint32_t end;       // its rows without those that only made a value of RIGHT
+    uint32_t right_row; // its jump
+    uint32_t left_row;
+    uint32_t left_arm;  // the edge that leads to a side that is only a constant, or 0
+    uint32_t right_arm;
+    uint8_t blocks;     // how many blocks are behind the second side: the join, and before it one that only has the first side's constant
+    uint8_t edge_count;
+    bool truth;
+    bool flip;          // SEEN is the opposite of the phi
+    WfB1Val left;
+    WfB1Val right;
+    uint32_t edges[BUSTER_WF_SINK_JOIN_EDGES];
+};
+
+// A side of a join that still has to branch by itself.
+typedef struct WfB1SinkSide WfB1SinkSide;
+struct WfB1SinkSide
+{
+    WfB1Val v;
+    uint32_t row; // its jump
+    uint32_t arm; // as LEFT_ARM and RIGHT_ARM
+    bool flip;    // its reader wants the opposite
 };
 
 typedef struct WfB1SinkCtrl WfB1SinkCtrl;
@@ -73,7 +109,9 @@ struct WfB1SinkCtrl
     uint32_t bb_head;
     uint32_t bb_step;
     uint32_t bb_end;
-    uint32_t cond_br_id;
+    uint32_t others;   // the open edges of an `if` for a condition that doesn't hold. If KNOWN says anything, that is one branch's
+    uint32_t test_row; // the rows of its condition start here,
+    uint32_t body_row; // and end here
     uint32_t step_start;
     uint32_t step_end;
     uint32_t sw_idx;
@@ -167,6 +205,10 @@ struct WfB1SinkCtx
     WfB1SinkCtrl sctrl[BUSTER_WF_MAX_CONTROL];
     WfB1SinkSwitchRec sws[BUSTER_WF_SINK_MAX_SW];
     WfB1SinkCaseNode cases[BUSTER_WF_SINK_MAX_CASES];
+    uint32_t join_seen; // the value of the newest join, or UINT32_MAX
+    uint32_t join_next;
+    uint32_t ways[2]; // of a condition that wf_sink_sc_reduce decided: its open edges for false and for true
+    WfB1SinkJoin joins[BUSTER_WF_SINK_JOINS]; // the last ones, by turns
 };
 
 // Forward declarations of Arm 2 sink callbacks (defined in c_wavefront_opt_b1_sink.c).

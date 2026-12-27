@@ -1320,7 +1320,8 @@ static bool wf_opt_unseen(const WfGateCfg* cfg)
 // A local without an initializer holds nothing when a loop comes back to its declaration (#6074): only its own case stores it to the
 // frame and loads it again, once each, however the loop is made. A volatile one has just the accesses that the program makes. When its
 // old value lived on, the case that only calls moved it too, which no output shows. lives_on is the control: its double is declared
-// before the loop and that case changes it, so it has to have more moves than the others may.
+// before the loop, and that case changes it and stores it elsewhere, so it has to have more moves than the others may. Without that store
+// nothing needs what the case adds, and the double goes (#6075).
 static bool wf_opt_dead_locals(const WfGateCfg* cfg)
 {
     enum
@@ -1342,7 +1343,7 @@ static bool wf_opt_dead_locals(const WfGateCfg* cfg)
                                  "int by_goto(const int* code, double* v) { int i = 0; again: CASES(double n;, ) goto again; }\n"
                                  "int volatile_in_for(const int* code, double* v) { int i = 0; for (;;) { CASES(volatile double n;, ) } }\n"
                                  "int volatile_by_goto(const int* code, double* v) { int i = 0; again: CASES(volatile double n;, ) goto again; }\n"
-                                 "int lives_on(const int* code, double* v) { int i = 0; double n = v[0]; for (;;) { CASES(, n += 1.0;) } }\n");
+                                 "int lives_on(const int* code, double* v) { int i = 0; double n = v[0]; for (;;) { CASES(, n += 1.0; out = n;) } }\n");
     if (!ok)
     {
         fprintf(stderr, "[self] FAIL: can't write %s\n", src);

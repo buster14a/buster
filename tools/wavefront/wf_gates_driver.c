@@ -432,7 +432,7 @@ static bool wf_dr_start(WfFx* fx)
 }
 
 // ---------------------------------------------------------------------------
-// 2. options: rejected options
+// 2. options: rejected options, and outputs that are inputs
 // ---------------------------------------------------------------------------
 
 // Removes the directory's object files, and returns how many there were.
@@ -509,6 +509,268 @@ static void wf_dr_rejected(WfFx* fx)
             snprintf(named, sizeof(named), "'%s'", operands[i]);
             wf_dr_refuse(fx, named, drivers[d], "", "-c t.c %s", operands[i]);
         }
+    }
+}
+
+// A command line that has an output, named or by default, where one of its inputs is.
+typedef struct WfDrOwn WfDrOwn;
+struct WfDrOwn
+{
+    const char* arguments;
+    const char* input; // that input, in own/
+    const char* alias; // another name of it, or the same
+    bool symbolic;     // the alias is a symbolic link, not a hard one
+    bool dep;          // the depfile is what would replace it, not the object
+};
+
+// No output takes an input's place, by whatever name. The unit fails, and the input stays as it is: its object or depfile would
+// be written over the source, and a failed compile would delete it. The sources include three .c files, by which the drivers
+// take them for unity builds: they write the objects of those through a mapping if the file system is tmpfs.
+static void wf_dr_own_source(WfFx* fx)
+{
+    static const char* const sources[2] = {
+        "#include \"part.c\"\n#include \"part.c\"\n#include \"part.c\"\nint get(void) { return 5; }\n",
+        "#include \"part.c\"\n#include \"part.c\"\n#include \"part.c\"\nint get(void) { return missing; }\n",
+    };
+    static const WfDrOwn forms[] = {
+        { "-c own.c -o own.c", "own/own.c", "own/own.c", false, false },
+        { "-c own.c -o ./own.c", "own/own.c", "own/own.c", false, false },
+        { "-c own.o -o own.o", "own/own.o", "own/own.o", false, false },
+        { "-c own.c -o alias", "own/own.c", "own/alias", true, false },
+        { "-c own.c -o alias.o", "own/own.c", "own/alias.o", true, false },
+        { "-c own.c -o alias.o", "own/own.c", "own/alias.o", false, false },
+        { "-c own.c", "own/own.c", "own/own.o", true, false },
+        { "-c own.c", "own/own.c", "own/own.o", false, false },
+        { "-c alias.c -o own.o", "own/own.o", "own/alias.c", true, false },
+        { "-c own.c -o new.o -MD -MF own.c", "own/own.c", "own/own.c", false, true },
+        { "-c own.c -o new.o -MMD -MF alias.d", "own/own.c", "own/alias.d", true, true },
+        { "-c own.c -o new.o -MMD -MF alias.d", "own/own.c", "own/alias.d", false, true },
+        { "-x c -c own.d -o own.o -MD", "own/own.d", "own/own.d", false, true },
+        { "-c own.c -MD", "own/own.c", "own/own.d", false, true },
+        // Several inputs, where the output of one unit is the input of another.
+        { "-x c -c other.c other.o", "own/other.o", "own/other.o", false, false },
+        { "-x c -c other.c other.d -MD", "own/other.d", "own/other.d", false, true },
+        { "-c other.c own.c", "own/own.c", "own/other.o", true, false },
+        { "-c other.c own.c", "own/own.c", "own/other.o", false, false },
+        { "-c other.c own.c -MD", "own/own.c", "own/other.d", true, true },
+        { "-c own.c other.c -MD", "own/own.c", "own/other.d", false, true },
+        { "-c other.c own.c", "own/own.c", "own/own.o", false, false },
+        { "-c own.c other.c", "own/other.o", "own/own.c", true, false },
+        { "-c own.c other.c -MD", "own/other.d", "own/own.c", true, true },
+    };
+    char opt_driver[BUSTER_WF_FX_PATH];
+    snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-wf-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
+    const char* const drivers[3] = { fx->cc, fx->extra, opt_driver };
+    for (uint32_t i = 0u; i < 2u * 3u * BUSTER_WF_FX_COUNT(forms); i += 1u)
+    {
+        const WfDrOwn* const f = &forms[i / 6u];
+        const char* const driver = drivers[i / 2u % 3u];
+        const char* const source = sources[i % 2u];
+        const char* const refusal = i % 2u != 0u ? "fatal error: " : f->dep ? "the depfile is an input file" : "the output file is an input file";
+        wf_dr_fresh(fx, "own");
+        wf_dr_write(fx, "own/part.c", "// nothing\n");
+        wf_dr_write(fx, "own/other.c", "int other(void) { return 6; }\n");
+        wf_dr_write(fx, f->input, source);
+        if (strcmp(f->alias, f->input) != 0)
+        {
+            const char* const alias = wf_dr_at(fx, "%s", f->alias);
+            wf_fx_need(fx, f->symbolic ? symlink(wf_dr_name(f->input), alias) : link(wf_dr_at(fx, "%s", f->input), alias), "another name of the input");
+        }
+        wf_dr_refuse(fx, refusal, driver, "own", "%s", f->arguments);
+        wf_dr_need_text(fx, driver, f->input, source);
+        wf_dr_need_text(fx, driver, f->alias, source);
+        wf_dr_need_absent(fx, f->arguments, "own/new.o");
+    }
+    // Outputs that have another reason to be there already are written over, in place: one with the source's size and one with
+    // the source's text, one with a second name, and one that a symbolic link leads to. /dev/null may be input and output.
+    for (uint32_t d = 0u; d < 3u; d += 1u)
+    {
+        const char* const driver = drivers[d];
+        wf_dr_fresh(fx, "own");
+        wf_dr_write(fx, "own/own.c", "int get(void) { return 5; }\n");
+        wf_dr_write(fx, "own/other.c", "int other(void) { return 6; }\n");
+        wf_dr_write(fx, "own/copy.o", "int get(void) { return 5; }\n");
+        wf_dr_write(fx, "own/second", "an older object\n");
+        wf_dr_write(fx, "own/target", "an older object\n");
+        wf_fx_need(fx, link(wf_dr_at(fx, "own/second"), wf_dr_at(fx, "own/own.o")), "a second name");
+        wf_fx_need(fx, symlink("target", wf_dr_at(fx, "own/other.o")), "a symbolic link");
+        wf_dr_need(fx, "a copy of the source as the output", driver, "own", "-c own.c -o copy.o");
+        wf_dr_need(fx, "outputs with two names", driver, "own", "-c other.c own.c -MD");
+        wf_dr_need(fx, "/dev/null as input and output", driver, "own", "-c /dev/null -o /dev/null");
+        wf_dr_same(fx, driver, "an output written over", "own/copy.o", "own/own.o");
+        wf_dr_same(fx, driver, "the output's second name", "own/own.o", "own/second");
+        wf_dr_same(fx, driver, "the output that a link leads to", "own/other.o", "own/target");
+        struct stat st;
+        wf_fx_need(fx, lstat(wf_dr_at(fx, "own/other.o"), &st) == 0 && S_ISLNK(st.st_mode) ? 0 : 1, "the symbolic link stays one");
+    }
+}
+
+// The same in larger batches whose outputs are all there: the last input is a link to one of them. The drivers know of it if
+// they have read all inputs, as they do with 256 or more, or if an input before it is a link.
+static void wf_dr_own_source_batches(WfFx* fx)
+{
+    static const uint32_t batches[] = { 20u, 300u };
+    static const char source[] = "int get(void) { return 5; }\n";
+    char opt_driver[BUSTER_WF_FX_PATH], path[64];
+    snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-wf-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
+    const char* const drivers[3] = { fx->cc, fx->extra, opt_driver };
+    for (uint32_t i = 0u; i < 2u * 3u * BUSTER_WF_FX_COUNT(batches); i += 1u)
+    {
+        const uint32_t files = batches[i / 6u];
+        const char* const driver = drivers[i / 2u % 3u];
+        const char* const output = i % 2u == 0u ? "own/f5.o" : "own/f5.d";
+        // buster-wf-opt reads its inputs one after the other however many they are.
+        const bool link_first = files < 256u || driver == opt_driver;
+        wf_dr_fresh(fx, "own");
+        for (uint32_t f = 0u; f < files; f += 1u)
+        {
+            snprintf(path, sizeof(path), "own/%s%u.c", link_first && f == 0u ? "real" : "f", f);
+            wf_dr_writef(fx, path, "int f%u(void) { return %u; }\n", f, f);
+        }
+        wf_fx_need(fx, link_first ? symlink("real0.c", wf_dr_at(fx, "own/f0.c")) : 0, "a first input that is a link");
+        wf_dr_need(fx, "a batch without outputs", "sh", "own", "-c '%s -c f*.c -MD'", driver);
+        wf_dr_need(fx, "one unit of it alone", driver, "own", "-c f5.c -o alone.o -MD -MT f5.o");
+        wf_dr_write(fx, output, source);
+        wf_fx_need(fx, symlink(wf_dr_name(output), wf_dr_at(fx, "own/link.c")), "a link to an output");
+        wf_dr_refuse(fx, i % 2u == 0u ? "the output file is an input file" : "the depfile is an input file", "sh", "own", "-c '%s -c f*.c link.c -MD'", driver);
+        wf_dr_need_text(fx, driver, output, source);
+        // Without the link that file is an output like the others, which are written over.
+        wf_dr_need(fx, "a batch over its outputs", "sh", "own", "-c '%s -c f*.c -MD'", driver);
+        wf_dr_same(fx, driver, "an object written over in a batch", "own/alone.o", "own/f5.o");
+        wf_dr_same(fx, driver, "a depfile written over in a batch", "own/alone.d", "own/f5.d");
+    }
+}
+
+// Known to be missed (#6541): a later input that is a link to the output of a unit before it, if no input before it is a link and
+// the driver hasn't read them all ahead. To see it takes a system call for each input. The source is lost here. Once it isn't,
+// the two command lines belong into wf_dr_own_source's list.
+static void wf_dr_own_source_missed(WfFx* fx)
+{
+    static const char source[] = "int get(void) { return 5; }\n";
+    char opt_driver[BUSTER_WF_FX_PATH];
+    snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-wf-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
+    const char* const drivers[3] = { fx->cc, fx->extra, opt_driver };
+    for (uint32_t i = 0u; i < 6u; i += 1u)
+    {
+        const char* const driver = drivers[i / 2u];
+        const char* const output = i % 2u == 0u ? "own/other.o" : "own/other.d";
+        const char* const arguments = i % 2u == 0u ? "-c other.c own.c" : "-c other.c own.c -MD";
+        wf_dr_fresh(fx, "own");
+        wf_dr_write(fx, "own/other.c", "int other(void) { return 6; }\n");
+        wf_dr_write(fx, output, source);
+        wf_fx_need(fx, symlink(wf_dr_name(output), wf_dr_at(fx, "own/own.c")), "an input that is a link to an output");
+        (void)wf_dr_run(fx, driver, "own", "%s", arguments);
+        if (wf_dr_text_is(fx, output, source))
+        {
+            wf_fx_fail(fx, "%s %s, with own.c a link to the first output, keeps the source now: move it to wf_dr_own_source", wf_dr_name(driver), arguments);
+        }
+    }
+    printf("known: a later input that is a link to an earlier unit's output still loses its source (#6541)\n");
+}
+
+// The second input is a pipe, whose writer waits until the first unit's object is there. So it may not be opened before its
+// turn, or both would wait. The object of an earlier run is there already, which is when a driver asks who the inputs are.
+static void wf_dr_own_source_pipe(WfFx* fx)
+{
+    static const char older[] = "older\n";
+    static const char source[] = "int later(void) { return 7; }\n";
+    char opt_driver[BUSTER_WF_FX_PATH];
+    snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-wf-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
+    const char* const drivers[3] = { fx->cc, fx->extra, opt_driver };
+    for (uint32_t i = 0u; i < 6u; i += 1u)
+    {
+        const char* const driver = drivers[i / 2u];
+        wf_dr_fresh(fx, "own");
+        wf_dr_write(fx, "own/real.c", "int first(void) { return 6; }\n");
+        wf_dr_write(fx, "own/first.o", older);
+        // As a link it makes the driver ask who all inputs are.
+        wf_fx_need(fx, (i % 2u != 0u ? symlink : link)(i % 2u != 0u ? "real.c" : wf_dr_at(fx, "own/real.c"), wf_dr_at(fx, "own/first.c")), "the first input");
+        wf_fx_need(fx, mkfifo(wf_dr_at(fx, "own/later.c"), 0600), "a pipe");
+        const pid_t writer = fork();
+        if (writer == 0)
+        {
+            for (uint32_t t = 0u; t < 1000u && wf_dr_text_is(fx, "own/first.o", older); t += 1u)
+            {
+                usleep(10000u);
+            }
+            const int fd = wf_dr_text_is(fx, "own/first.o", older) ? -1 : open(wf_dr_at(fx, "own/later.c"), O_WRONLY);
+            _exit(fd >= 0 && write(fd, source, sizeof(source) - 1u) == (ssize_t)(sizeof(source) - 1u) ? 0 : 1);
+        }
+        const char* const argv[] = { driver, "-c", "first.c", "later.c", NULL };
+        const int rc = wf_run_proc((char* const*)argv, wf_dr_at(fx, "own"), NULL, fx->log, fx->log, NULL, 0u, 20u);
+        if (writer > 0)
+        {
+            kill(writer, SIGKILL);
+            waitpid(writer, NULL, 0);
+        }
+        if (writer < 0 || rc != 0 || !wf_dr_filled(fx, "own/later.o"))
+        {
+            wf_fx_fail(fx, "%s -c first.c later.c, whose second input is a pipe that waits for first.o: exit %d", wf_dr_name(driver), rc);
+        }
+    }
+}
+
+// Inputs that nobody can ask who they are, since a directory may not be searched, which root always may. No existing file is
+// written over then, and no name is removed after a failed unit. That goes for an input that is a link to nothing too.
+static void wf_dr_own_source_unknown(WfFx* fx)
+{
+    static const char* const forms[] = { "-c own.c -o own.c", "-c own.c -o new.o -MD -MF own.c", "-x c -c own.d -o own.o -MD" };
+    const bool root = geteuid() == 0u;
+    char opt_driver[BUSTER_WF_FX_PATH];
+    snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-wf-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
+    const char* const drivers[3] = { fx->cc, fx->extra, opt_driver };
+    for (uint32_t d = 0u; d < 3u; d += 1u)
+    {
+        const char* const driver = drivers[d];
+        wf_dr_fresh(fx, "own");
+        wf_dr_mkdir(fx, "own/closed");
+        wf_dr_write(fx, "own/closed/a.c", "int a(void) { return 5; }\n");
+        wf_dr_write(fx, "own/other.c", "int other(void) { return 6; }\n");
+        wf_dr_write(fx, "own/real.c", "int first(void) { return 7; }\n");
+        wf_fx_need(fx, symlink("real.c", wf_dr_at(fx, "own/first.c")), "a first input that is a link");
+        wf_fx_need(fx, chmod(wf_dr_at(fx, "own/closed"), 0), "a directory that may not be searched");
+        for (uint32_t k = 0u; k < 2u && !root; k += 1u)
+        {
+            // The first input makes the driver ask who all are.
+            const char* const output = k == 0u ? "own/other.o" : "own/other.d";
+            wf_dr_remove(fx, "own/other.o");
+            wf_dr_write(fx, output, "older\n");
+            wf_dr_refuse(fx, k == 0u ? "cannot tell whether the output file is an input file" : "cannot tell whether the depfile is an input file", driver, "own", "-c first.c other.c closed/a.c -MD");
+            wf_dr_need_text(fx, driver, output, "older\n");
+        }
+        for (uint32_t f = 0u; f < (root ? 1u : 2u) * BUSTER_WF_FX_COUNT(forms); f += 1u)
+        {
+            const char* const arguments = forms[f % BUSTER_WF_FX_COUNT(forms)];
+            const char* const input = strstr(arguments, "own.d") != NULL ? "own/own.d" : "own/own.c";
+            wf_dr_remove(fx, input);
+            wf_fx_need(fx, symlink(f < BUSTER_WF_FX_COUNT(forms) ? "nothing" : "closed/a.c", wf_dr_at(fx, "%s", input)), "a link that leads nowhere");
+            wf_dr_refuse(fx, "fatal error: ", driver, "own", "%s", arguments);
+            if (!wf_dr_exists(fx, input))
+            {
+                wf_fx_fail(fx, "%s %s: the input's name is gone", wf_dr_name(driver), arguments);
+            }
+        }
+        wf_fx_need(fx, chmod(wf_dr_at(fx, "own/closed"), 0700), "the directory can be searched again");
+    }
+}
+
+// Section 2 on tmpfs too, where objects are written through a mapping.
+static void wf_dr_own_source_mapped(WfFx* fx)
+{
+    char out[PATH_MAX];
+    char dir[] = "/dev/shm/wf_driver_own_XXXXXX";
+    struct statfs fs;
+    if (statfs("/dev/shm", &fs) != 0 || fs.f_type != TMPFS_MAGIC)
+    {
+        printf("/dev/shm is not tmpfs: outputs that are inputs are not tried with a mapping\n");
+    }
+    else if (wf_fx_need(fx, mkdtemp(dir) != NULL ? 0 : 1, "a directory in /dev/shm"))
+    {
+        snprintf(out, sizeof(out), "%s", fx->out);
+        snprintf(fx->out, sizeof(fx->out), "%s", dir);
+        wf_dr_own_source(fx);
+        wf_dr_remove(fx, "");
+        snprintf(fx->out, sizeof(fx->out), "%s", out);
     }
 }
 
@@ -696,6 +958,12 @@ static void wf_dr_options(WfFx* fx)
     if (wf_dr_start(fx))
     {
         wf_dr_rejected(fx);
+        wf_dr_own_source(fx);
+        wf_dr_own_source_mapped(fx);
+        wf_dr_own_source_batches(fx);
+        wf_dr_own_source_missed(fx);
+        wf_dr_own_source_pipe(fx);
+        wf_dr_own_source_unknown(fx);
         wf_dr_accepted(fx);
         wf_dr_literal_operands(fx);
         wf_dr_host_tier(fx);
@@ -2019,6 +2287,19 @@ static void wf_dr_manifest_refusals(WfFx* fx)
     wf_dr_same(fx, fx->cc, "a report over the manifest", "repcol.kept", "mf/repcol.manifest");
     wf_dr_need_absent(fx, "a report path that collides", "mf/out/rc2.o");
     wf_dr_need_absent(fx, "a report path that collides", "mf/out/rc2.d");
+
+    // A source that nobody can look up may be any existing destination. Root can look up all.
+    if (geteuid() != 0u)
+    {
+        wf_dr_fresh(fx, "mf/closed");
+        wf_dr_write(fx, "mf/closed/a.c", old);
+        wf_dr_write(fx, "mf/out/first.o", "sentinel\n");
+        wf_dr_manifest(fx, "dup.bin", "d1/a.c\tout/first.o\t\t\tf1\nclosed/a.c\tout/second.o\t\t\tf2\n");
+        wf_fx_need(fx, chmod(wf_dr_at(fx, "mf/closed"), 0), "a directory that may not be searched");
+        wf_dr_refuse(fx, "cannot tell which file an input path leads to", fx->cc, "mf", "-Iinc @../dup.bin");
+        wf_fx_need(fx, chmod(wf_dr_at(fx, "mf/closed"), 0700), "the directory can be searched again");
+        wf_dr_need_text(fx, fx->cc, "mf/out/first.o", "sentinel\n");
+    }
 
     static const WfDrFile malformed[] = {
         { "bad/empty.bin", "" },

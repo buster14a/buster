@@ -2974,6 +2974,7 @@ static BUSTER_WF_OPT_SSA_HOT bool wf_opt_ssa_begin_func(WfOptSsaBuilder* b, uint
     b->call_site_count = 0u;
     b->total_direct_phis = 0u;
     b->direct_phi_bb_cnt = 0u;
+    b->spare_bb_cnt = 0u;
     b->late_alloca_id = UINT32_MAX;
     b->late_objects = 0u;
     b->late_frame_size = 0u;
@@ -3521,6 +3522,58 @@ static BUSTER_WF_OPT_SSA_COLD_OZ uint32_t wf_opt_ssa_emit_direct_phi2(WfOptSsaBu
         b->total_direct_phis += 1u;
     }
     return id;
+}
+
+// Whether wf_opt_ssa_go_back can open block BB again: the COUNT blocks behind it, the current one among them, are the last ones, and
+// nothing was written to a variable there.
+static BUSTER_WF_OPT_SSA_COLD_OZ bool wf_opt_ssa_can_go_back(const WfOptSsaBuilder* b, uint32_t bb, uint32_t count)
+{
+    const uint32_t n = b->emit_order_cnt;
+    bool ok = b->all_bb_contig && b->cur_bb_contig && n > count && b->emit_order[n - 1u] == b->cur_bb && b->emit_order[n - 1u - count] == bb;
+    for (uint32_t i = 0u; i < count && ok; i += 1u)
+    {
+        ok = b->bb_write_head[b->emit_order[n - 1u - i]] == UINT32_MAX;
+    }
+    return ok;
+}
+
+// Opens block BB again, whose last row is the one before END, and forgets all rows from there on with the COUNT blocks they are in.
+static BUSTER_WF_OPT_SSA_COLD_OZ void wf_opt_ssa_go_back(WfOptSsaBuilder* b, uint32_t bb, uint32_t end, uint32_t count)
+{
+    for (uint32_t i = 0u; i < count; i += 1u)
+    {
+        b->emit_order_cnt -= 1u;
+        const uint32_t gone = b->emit_order[b->emit_order_cnt];
+        if (b->total_direct_phis != 0u && b->bb_direct_phi_cnt[gone] != 0u)
+        {
+            b->total_direct_phis -= b->bb_direct_phi_cnt[gone];
+            b->bb_direct_phi_cnt[gone] = 0u;
+            b->direct_phi_bb_cnt -= b->direct_phi_bb_cnt <= 64u ? 1u : 0u;
+        }
+        b->bb_head[gone] = UINT32_MAX;
+        b->bb_tail[gone] = UINT32_MAX;
+        b->bb_count[gone] = 0u;
+    }
+    for (uint32_t i = 0u; i < count; i += 1u)
+    {
+        // The newest number is free again. Another one waits for the next block.
+        const uint32_t gone = b->emit_order[b->emit_order_cnt + i];
+        if (gone + 1u == b->block_count)
+        {
+            b->block_count = gone;
+        }
+        else if (b->spare_bb_cnt < sizeof(b->spare_bbs) / sizeof(b->spare_bbs[0]))
+        {
+            b->spare_bbs[b->spare_bb_cnt] = gone;
+            b->spare_bb_cnt += 1u;
+        }
+    }
+    b->draft_count = end;
+    b->cur_bb = bb;
+    b->cur_bb_head = b->bb_head[bb];
+    b->last_emit_bb = bb;
+    // What it knew of its variables is forgotten: only a test of a value that it has already may follow.
+    b->cur_bb_epoch += 1u;
 }
 
 // AT, a multiple of 16 with ALIGN - 16 bytes to spare behind it, moved up to the next multiple of ALIGN, in block BB.

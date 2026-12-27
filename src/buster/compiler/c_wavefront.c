@@ -1517,6 +1517,11 @@ static void wf_engine_destroy(WfEngine* eng)
             }
         }
     }
+    if (eng->in_ids != NULL)
+    {
+        (void)munmap(eng->in_ids, ((size_t)eng->in_file_count + 7u) / 8u * sizeof(__m512i));
+        eng->in_ids = NULL;
+    }
     if (eng->src_arena_raw != NULL)
     {
         (void)munmap(eng->src_arena_raw, eng->src_arena_map_sz);
@@ -2606,6 +2611,7 @@ static void wf_init_src_frame_0(WfEngine* eng, const char* path, uint64_t sz)
     f0->virt_file_len = plen;
     f0->if_depth_base = 0u;
     f0->hdr_idx = -1;
+    eng->in_file = path;
 }
 
 BUSTER_WF_COLD
@@ -2863,18 +2869,36 @@ static bool wf_batch_load_source_cold(WfEngine* eng, const char* path, const uin
     return ok;
 }
 
+// NAME is a symbolic link: opens what it leads to.
+BUSTER_WF_COLD_END
+static long wf_open_link_cold(int dir_fd, const char* name, int flags, int mode, uint8_t* link)
+{
+    *link |= BUSTER_WF_IN_DOUBT;
+    return wf_sys_openat_raw(dir_fd, name, flags, mode);
+}
+
+// Opens NAME with FLAGS. *LINK gets BUSTER_WF_IN_DOUBT if NAME is a symbolic link, which is followed. It takes no other call to
+// learn that it isn't.
+static inline __attribute__((always_inline)) int wf_open_noting_link(int dir_fd, const char* name, int flags, int mode, uint8_t* link)
+{
+    long raw = wf_sys_openat_raw(dir_fd, name, flags | O_NOFOLLOW, mode);
+    if (BUSTER_UNLIKELY(raw == -ELOOP))
+    {
+        raw = wf_open_link_cold(dir_fd, name, flags, mode, link);
+    }
+    return raw >= 0 ? (int)raw : -1;
+}
+
 // A batch's sources come directory by directory: each opens through a cached descriptor of its directory, so the
 // kernel walks one path component instead of the whole path. On musl's 1,336-unit batch this is 0.5% faster and on
-// c-testsuite's 1.2% (#4961).
-BUSTER_WF_COLD
-static int wf_open_source_cold(WfEngine* eng, const char* path)
+// c-testsuite's 1.2% (#4961). Returns that descriptor and has *NAME at the name in it, or AT_FDCWD and leaves *NAME.
+static inline __attribute__((always_inline)) int wf_source_dir(WfEngine* eng, const char* path, const char** name)
 {
-    int fd = -1;
+    int dfd = -1;
     const char* const slash = strrchr(path, '/');
     if (eng->batch_mode && slash != NULL && slash != path && slash[1] != '\0' && (size_t)(slash - path) < sizeof(eng->src_dir_path[0]))
     {
         const uint32_t dlen = (uint32_t)(slash - path);
-        int dfd = -1;
         for (uint32_t i = 0u; i < 8u && dfd < 0; i += 1u)
         {
             if (eng->src_dir_fd[i] > 0 && eng->src_dir_len[i] == dlen && memcmp(eng->src_dir_path[i], path, dlen) == 0)
@@ -2907,15 +2931,24 @@ static int wf_open_source_cold(WfEngine* eng, const char* path)
                 memcpy(eng->src_dir_path[slot], path, dlen);
             }
         }
-        if (dfd > 0)
-        {
-            fd = openat(dfd, slash + 1, O_RDONLY);
-        }
+        *name = dfd > 0 ? slash + 1 : *name;
     }
-    if (fd < 0)
+    return dfd > 0 ? dfd : AT_FDCWD;
+}
+
+// Opens a unit's source, and notes whether its name may be another file's.
+BUSTER_WF_COLD
+static int wf_open_source_cold(WfEngine* eng, const char* path)
+{
+    const char* name = path;
+    const int dfd = wf_source_dir(eng, path, &name);
+    int fd = wf_open_noting_link(dfd, name, O_RDONLY, 0, &eng->in_doubt);
+    if (fd < 0 && dfd != AT_FDCWD)
     {
-        fd = open(path, O_RDONLY);
+        fd = wf_open_noting_link(AT_FDCWD, path, O_RDONLY, 0, &eng->in_doubt);
     }
+    // One that didn't open has not shown that it is no link.
+    eng->in_doubt |= fd < 0 ? BUSTER_WF_IN_DOUBT : 0u;
     return fd;
 }
 
@@ -3048,10 +3081,98 @@ static bool wf_read_source_into_slab(WfEngine* eng, const char* path)
     return result;
 }
 
+// Whether a name of N characters ends as those that outputs get in a run over several files, *.o and *.d: in any case, since
+// a directory may not tell them apart.
+static inline bool wf_is_like_output(const char* name, size_t n)
+{
+    const char last = n > 2u && name[n - 2u] == '.' ? (char)(name[n - 1u] | 0x20) : '\0';
+    return last == 'o' || last == 'd';
+}
+
+// Notes who every input is, by a stat relative to its directory. None is opened for this before its turn: it may be a pipe
+// whose writer waits for an earlier unit's object. One that can't be had, like all without memory, is asked again later.
+BUSTER_WF_COLD_END
+static void wf_note_inputs_cold(WfEngine* eng)
+{
+    const uint32_t count = eng->in_file_count;
+    void* const map = mmap(NULL, ((size_t)count + 7u) / 8u * sizeof(__m512i), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    eng->in_ids = map != MAP_FAILED ? (uint64_t*)map : NULL;
+    for (uint32_t i = 0u; i < count && eng->in_ids != NULL; i += 1u)
+    {
+        struct stat st;
+        const char* name = eng->in_files[i];
+        const int dfd = wf_source_dir(eng, name, &name);
+        const bool known = wf_sys_call6(SYS_newfstatat, dfd, (long)name, (long)&st, 0, 0, 0) == 0;
+        eng->in_ids[i] = known ? wf_file_id(&st) : 0u;
+    }
+}
+
+// Reads the inputs' names: whether one is called like an output or is no ordinary path, so that it can't be told from one. A
+// batch that reads its inputs ahead does this then.
+BUSTER_WF_COLD_END
+static void wf_read_input_names_cold(WfEngine* eng)
+{
+    eng->in_doubt = eng->in_doubt & (uint8_t)~BUSTER_WF_IN_NAMES_UNREAD;
+    for (uint32_t i = 0u; i < eng->in_file_count; i += 1u)
+    {
+        const char* const path = eng->in_files[i];
+        eng->in_doubt |= wf_is_like_output(path, strlen(path)) || wf_path_is_special_input(path) ? BUSTER_WF_IN_DOUBT : 0u;
+    }
+}
+
+// wf_may_write_over's answer when it isn't plain. ST is NULL if fstat failed.
+BUSTER_WF_COLD_END
+static bool wf_ask_inputs_cold(WfEngine* eng, const struct stat* st, bool link, const char* is_input, const char* may_be_input)
+{
+    WfSameFile result = WF_FILE_UNKNOWN;
+    if (st != NULL)
+    {
+        result = WF_FILE_OTHER;
+        if (S_ISREG(st->st_mode))
+        {
+            if ((eng->in_doubt & BUSTER_WF_IN_NAMES_UNREAD) != 0u)
+            {
+                wf_read_input_names_cold(eng);
+            }
+            const bool others = eng->in_file_count > 1u && (eng->in_doubt != 0u || link || st->st_nlink > 1u);
+            const bool own = eng->in_file != NULL && (eng->in_doubt != 0u || (uint64_t)st->st_size == eng->src_len);
+            result = own ? wf_is_file_cold(eng->in_file, st) : result;
+            if (others && result == WF_FILE_OTHER)
+            {
+                if (eng->in_ids == NULL)
+                {
+                    wf_note_inputs_cold(eng);
+                }
+                result = wf_is_input_cold(eng, st);
+            }
+        }
+    }
+    if (result != WF_FILE_OTHER)
+    {
+        eng->fail_reason = result == WF_FILE_SAME ? is_input : may_be_input;
+    }
+    return result == WF_FILE_OTHER;
+}
+
+// Whether an output may be written over the existing file FD, which then doesn't take the place of a file to compile. LINK says
+// that the output's own name is a symbolic link. Gives the file's status in ST, and the reason if it may not.
+//
+// What is known already rules nearly all out. The unit's own source has the size that was read. Another unit's source has this
+// file's one name only if it is called like an output, or its name or the output's is a link; in_doubt has the first two, for
+// the inputs opened so far. Those are all if the batch has read them ahead (wf_batch_preread_cold). Else one case is missed: a
+// later input that is a link to this output, if none before it was a link. To ask them all takes 0.27 us each on the 9700X,
+// 2.4% of c-testsuite's 220 files, and a pipe must not be opened early to find out.
+static inline __attribute__((always_inline)) bool wf_may_write_over(WfEngine* eng, int fd, bool link, struct stat* st, const char* is_input, const char* may_be_input)
+{
+    const bool known = fstat(fd, st) == 0;
+    const bool plain = known && eng->in_doubt == 0u && !link && st->st_nlink == 1u && (uint64_t)st->st_size != eng->src_len;
+    return BUSTER_LIKELY(plain) || wf_ask_inputs_cold(eng, known ? st : NULL, link, is_input, may_be_input);
+}
+
 // #5247 Part 2: open .o output via cached out_dir_fd and O_CREAT|O_EXCL fast path, switching to direct O_CREAT
 // after two consecutive EEXIST hits in a directory so overwrite builds pay no wasted EEXIST probes.
 BUSTER_WF_COLD
-static int wf_open_elf_out_cold(WfEngine* eng, const char* out_path, bool* out_is_fresh)
+static int wf_open_elf_out_cold(WfEngine* eng, const char* out_path, bool* out_is_fresh, uint8_t* out_is_link)
 {
     int dir_fd = AT_FDCWD;
     const char* rel_name = out_path;
@@ -3108,6 +3229,7 @@ static int wf_open_elf_out_cold(WfEngine* eng, const char* out_path, bool* out_i
     const bool skip_excl = (eexist_cnt != NULL && *eexist_cnt >= 2u);
     int fd = -1;
     bool is_fresh = false;
+    *out_is_link = 0u;
     if (!skip_excl)
     {
         const long raw = wf_sys_openat_raw(dir_fd, rel_name, O_WRONLY | O_CREAT | O_EXCL, 0644);
@@ -3126,12 +3248,12 @@ static int wf_open_elf_out_cold(WfEngine* eng, const char* out_path, bool* out_i
             {
                 *eexist_cnt += 1u;
             }
-            fd = openat(dir_fd, rel_name, O_WRONLY | O_CREAT, 0644);
+            fd = wf_open_noting_link(dir_fd, rel_name, O_WRONLY | O_CREAT, 0644, out_is_link);
         }
     }
     else
     {
-        fd = openat(dir_fd, rel_name, O_WRONLY | O_CREAT, 0644);
+        fd = wf_open_noting_link(dir_fd, rel_name, O_WRONLY | O_CREAT, 0644, out_is_link);
     }
     *out_is_fresh = is_fresh;
     return fd;
@@ -3224,24 +3346,25 @@ static bool wf_write_elf_file(WfEngine* eng, const char* out_path)
     if (!done && out_path != NULL)
     {
         bool is_fresh = false;
-        const int fd = is_stdout ? STDOUT_FILENO : wf_open_elf_out_cold(eng, out_path, &is_fresh);
+        uint8_t is_link = 0u;
+        const int fd = is_stdout ? STDOUT_FILENO : wf_open_elf_out_cold(eng, out_path, &is_fresh, &is_link);
         if (fd >= 0)
         {
             // Fresh O_EXCL files start at size 0 (zero fstat, zero ftruncate). Existing files are written over in
             // place and cut only if longer: ftruncate to a regular file's own size still walks its pages (#4961).
             bool cut = false;
+            ok = true;
             if (!is_stdout && !is_fresh)
             {
                 struct stat before;
-                const bool sized = fstat(fd, &before) == 0;
-                cut = !sized || (S_ISREG(before.st_mode) && (uint64_t)before.st_size > eng->elf_out_size);
+                ok = wf_may_write_over(eng, fd, is_link != 0u, &before, "the output file is an input file", "cannot tell whether the output file is an input file");
+                cut = ok && S_ISREG(before.st_mode) && (uint64_t)before.st_size > eng->elf_out_size;
             }
             uint32_t sent = 0u;
-            ok = true;
             const bool mapped = eng->elf_map != NULL;
             const bool direct_rodata = wf_elf_section_direct(eng, mapped, eng->rodata_used);
             const bool direct_tdata = wf_elf_section_direct(eng, mapped, eng->tdata_used);
-            if (eng->elf_data_off != 0u || direct_rodata || direct_tdata)
+            if (ok && (eng->elf_data_off != 0u || direct_rodata || direct_tdata))
             {
                 // Up to three section slabs replace spans of elf_out; each can add a prefix and the slab, plus the
                 // final suffix: 2 * 3 + 1 spans. Large sections stay in their slabs until the writev (#5238).
@@ -8363,9 +8486,10 @@ static bool wf_batch_preread_cold(WfEngine* eng, uint32_t in_count, char* const*
         uint8_t* const bump = base + off;
         const uint32_t bump_cap = BUSTER_WF_BATCH_BUF_BYTES - off;
 
-        // Pass 0: reject special inputs and duplicate .o basenames before opening any file.
+        // Pass 0: reject special inputs and duplicate .o basenames before opening any file, and note names like an output's.
         memset(ht, 0, (size_t)ht_cap * sizeof(uint32_t));
         bool paths_ok = true;
+        bool like_output = false;
         for (uint32_t fi = 0u; fi < in_count && paths_ok; fi += 1u)
         {
             const char* const path = in_files[fi];
@@ -8377,6 +8501,7 @@ static bool wf_batch_preread_cold(WfEngine* eng, uint32_t in_count, char* const*
             {
                 uint32_t slen = 0u;
                 const char* const stem = wf_batch_out_stem(path, &slen);
+                like_output = like_output || (stem[slen] == '\0' && wf_is_like_output(stem, slen));
                 if (slen >= 1020u)
                 {
                     paths_ok = false;
@@ -8407,6 +8532,7 @@ static bool wf_batch_preread_cold(WfEngine* eng, uint32_t in_count, char* const*
 
         if (paths_ok)
         {
+            eng->in_doubt = like_output ? BUSTER_WF_IN_DOUBT : 0u;
             const uint32_t prev_stg = wf_perf_push(eng, WF_STG_READ);
             memset(ht, 0, (size_t)ht_cap * sizeof(uint32_t));
             uint8_t canon_tmp[BUSTER_WF_PRE_MAX_BLOCK];

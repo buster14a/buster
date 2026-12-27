@@ -2108,26 +2108,43 @@ static inline void wf_opt_strip_attr_name(const uint8_t* s, uint32_t len, const 
     }
 }
 
+// The bits up to and with the first of CLOSE that closes a parenthesis which is open since before, or 0 if none does. DEEPER more were opened
+// after that one, and OPEN are the ones here. The Nth closing one is it if N - 1 were opened before it.
+static inline uint64_t wf_opt_up_to_closing(uint64_t open, uint64_t close, uint64_t deeper)
+{
+    uint64_t upto = 0u;
+    uint64_t left = close;
+    uint64_t closed = 0u;
+    while (left != 0u && upto == 0u)
+    {
+        const uint64_t before = _blsmsk_u64(left);
+        upto = (uint64_t)_mm_popcnt_u64(open & before) + deeper == closed ? before : 0u;
+        closed += 1u;
+        left = _blsr_u64(left);
+    }
+    return upto;
+}
+
+// The `)` of the parenthesis that was opened right before P, or LIMIT. The tokens may be read a vector further.
 static uint32_t wf_opt_find_matching_rparen(const uint8_t* kinds, uint32_t p, uint32_t limit)
 {
-    uint32_t depth = 1u;
-    while (p < limit && depth > 0u)
+    const __m512i opening = _mm512_set1_epi8((char)WF_TOK_LPAREN);
+    const __m512i closing = _mm512_set1_epi8((char)WF_TOK_RPAREN);
+    uint32_t found = p < limit ? limit : p;
+    uint32_t at = p;
+    uint64_t deeper = 0u;
+    while (at < limit)
     {
-        if (kinds[p] == WF_TOK_LPAREN)
-        {
-            depth += 1u;
-        }
-        else if (kinds[p] == WF_TOK_RPAREN)
-        {
-            depth -= 1u;
-            if (depth == 0u)
-            {
-                break;
-            }
-        }
-        p += 1u;
+        const __mmask64 live = _bzhi_u64(UINT64_MAX, limit - at < 64u ? limit - at : 64u);
+        const __m512i k = _mm512_loadu_si512((const void*)(kinds + at));
+        const uint64_t open = _mm512_mask_cmpeq_epi8_mask(live, k, opening);
+        const uint64_t close = _mm512_mask_cmpeq_epi8_mask(live, k, closing);
+        const uint64_t upto = wf_opt_up_to_closing(open, close, deeper);
+        found = upto != 0u ? at + (uint32_t)_mm_popcnt_u64(upto) - 1u : found;
+        deeper += (uint64_t)_mm_popcnt_u64(open) - (uint64_t)_mm_popcnt_u64(close);
+        at = upto != 0u ? limit : at + 64u;
     }
-    return p;
+    return found;
 }
 
 static uint32_t wf_opt_find_matching_rbrace(const uint8_t* kinds, uint32_t p, uint32_t limit)
@@ -4501,6 +4518,93 @@ static void wf_opt_record_struct_fields_cold(
     }
 }
 
+// Where the declarator at FROM ends with its initializer: at the first `,` or `;` outside of all brackets, or at END. HDR_END gets the end of
+// the declarator alone, at its `=`. It looks only at brackets, separators and `=`, and at none inside of plain parentheses. A closing bracket
+// that nothing opened doesn't count.
+static uint32_t wf_opt_decl_item_end(const WfTile* tile, uint32_t from, uint32_t end, uint32_t* hdr_end)
+{
+    _Static_assert(WF_TOK_LPAREN == 16 && WF_TOK_COMMA == 23, "the brackets, `;` and `,` are eight kinds in a row");
+    const __m512i eights = _mm512_set1_epi8((char)0xf8);
+    const __m512i first = _mm512_set1_epi8((char)WF_TOK_LPAREN);
+    const __m512i closing = _mm512_set1_epi8((char)WF_TOK_RPAREN);
+    const __m512i assign = _mm512_set1_epi8((char)WF_TOK_ASSIGN);
+    const uint8_t* const kinds = tile->kind;
+    uint32_t parens = 0u;
+    uint32_t brackets = 0u;
+    uint32_t braces = 0u;
+    uint32_t header = end;
+    uint32_t item_end = end;
+    uint32_t at = from;
+    bool initialized = false;
+    while (at < end)
+    {
+        const __mmask64 live = _bzhi_u64(UINT64_MAX, end - at < 64u ? end - at : 64u);
+        const __m512i k = _mm512_loadu_si512((const void*)(kinds + at));
+        const uint64_t open = _mm512_mask_cmpeq_epi8_mask(live, k, first);
+        const uint64_t close = _mm512_mask_cmpeq_epi8_mask(live, k, closing);
+        const uint64_t row = _mm512_mask_cmpeq_epi8_mask(live, _mm512_and_si512(k, eights), first);
+        const uint64_t others = row & ~(open | close);
+        uint64_t rest = row | _mm512_mask_cmpeq_epi8_mask(live, k, assign);
+        uint32_t next = at + 64u;
+        while (rest != 0u)
+        {
+            const uint32_t p = at + (uint32_t)_tzcnt_u64(rest);
+            const uint8_t kind = kinds[p];
+            const bool outside = (parens | brackets | braces) == 0u;
+            rest = _blsr_u64(rest);
+            if (kind == WF_TOK_LPAREN)
+            {
+                // Over the whole pair, unless it goes on behind this block or has other brackets in it.
+                const uint64_t pair = outside ? wf_opt_up_to_closing(rest & open, rest & close, 0u) : 0u;
+                const uint64_t skipped = (rest & others & pair) == 0u ? pair : 0u;
+                parens += skipped == 0u ? 1u : 0u;
+                rest &= ~skipped;
+            }
+            else if (kind == WF_TOK_RPAREN)
+            {
+                parens -= parens != 0u ? 1u : 0u;
+            }
+            else if (kind == WF_TOK_LBRACKET)
+            {
+                brackets += 1u;
+            }
+            else if (kind == WF_TOK_RBRACKET)
+            {
+                brackets -= brackets != 0u ? 1u : 0u;
+            }
+            else if (kind == WF_TOK_LBRACE && outside && initialized)
+            {
+                // Over the whole `{ ... }` of an initializer.
+                next = wf_next_bit(tile->rbrace_b0_mask, p, end) + 1u;
+                rest = 0u;
+            }
+            else if (kind == WF_TOK_LBRACE)
+            {
+                braces += 1u;
+            }
+            else if (kind == WF_TOK_RBRACE)
+            {
+                braces -= braces != 0u ? 1u : 0u;
+            }
+            else if (outside && kind == WF_TOK_ASSIGN)
+            {
+                header = initialized ? header : p;
+                initialized = true;
+            }
+            else if (outside)
+            {
+                header = initialized ? header : p;
+                item_end = p;
+                next = end;
+                rest = 0u;
+            }
+        }
+        at = next;
+    }
+    *hdr_end = header;
+    return item_end;
+}
+
 // Parse and record file-scope declaration(s) (typedef, global variables, or function prototypes) in [decl_start..decl_end).
 static void wf_opt_record_file_decl_cold(WfEngine* eng, uint32_t decl_start, uint32_t decl_end)
 {
@@ -4582,68 +4686,8 @@ static void wf_opt_record_file_decl_cold(WfEngine* eng, uint32_t decl_start, uin
                 uint32_t cur = p;
                 while (cur < decl_end)
                 {
-                    uint32_t hdr_end = cur;
-                    uint32_t item_end = cur;
-                    uint32_t pd = 0u;
-                    uint32_t br = 0u;
-                    uint32_t bd = 0u;
-                    bool saw_assign = false;
-                    while (item_end < decl_end)
-                    {
-                        const uint8_t k = kinds[item_end];
-                        if (k == WF_TOK_LPAREN)
-                        {
-                            pd += 1u;
-                        }
-                        else if (k == WF_TOK_RPAREN && pd > 0u)
-                        {
-                            pd -= 1u;
-                        }
-                        else if (k == WF_TOK_LBRACKET)
-                        {
-                            br += 1u;
-                        }
-                        else if (k == WF_TOK_RBRACKET && br > 0u)
-                        {
-                            br -= 1u;
-                        }
-                        else if (k == WF_TOK_LBRACE)
-                        {
-                            if (saw_assign && pd == 0u && br == 0u && bd == 0u)
-                            {
-                                // Jump straight across `{ ... }` initializer using Stage-3A AVX-512 rbrace_b0_mask!
-                                const uint32_t rb = wf_next_bit(eng->tile->rbrace_b0_mask, item_end, decl_end);
-                                item_end = rb < decl_end ? rb + 1u : decl_end;
-                                continue;
-                            }
-                            bd += 1u;
-                        }
-                        else if (k == WF_TOK_RBRACE && bd > 0u)
-                        {
-                            bd -= 1u;
-                        }
-                        else if (pd == 0u && br == 0u && bd == 0u)
-                        {
-                            if (k == WF_TOK_ASSIGN && !saw_assign)
-                            {
-                                hdr_end = item_end;
-                                saw_assign = true;
-                            }
-                            else if (k == WF_TOK_COMMA || k == WF_TOK_SEMI)
-                            {
-                                if (!saw_assign)
-                                {
-                                    hdr_end = item_end;
-                                }
-                                break;
-                            }
-                        }
-                        item_end += 1u;
-                    }
-                    if (!saw_assign && item_end == decl_end)
-                    {
-                        hdr_end = item_end;
-                    }
+                    uint32_t hdr_end = 0u;
+                    const uint32_t item_end = wf_opt_decl_item_end(eng->tile, cur, decl_end, &hdr_end);
                     WfOptDeclParsed dp;
                     wf_opt_parse_declarator_with_spec(eng, &sp, cur, hdr_end, &dp);
                     if (dp.ok && dp.name_id != 0u)

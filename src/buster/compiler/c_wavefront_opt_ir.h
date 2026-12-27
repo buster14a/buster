@@ -1340,6 +1340,9 @@ struct WfOptSsaBuilder
     uint32_t slab_block_cap;
     uint32_t slab_draft_cap;
     uint32_t slab_var_cap;
+
+    uint32_t spare_bbs[8]; // blocks that wf_opt_ssa_go_back emptied, for the next ones that are needed
+    uint32_t spare_bb_cnt;
     uint32_t first_label_reloc; // first relocation to one of this function's blocks, or UINT32_MAX
 };
 
