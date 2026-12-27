@@ -144,12 +144,16 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
     - `--out-state existing` preflights every arm and any `--raw` path read-only before opening
       `--raw` or pre-creating outputs: it canonicalizes each parent directory (`realpath`) and
       basename, resolves existing symlinks (refusing dangling or non-regular targets), and checks
-      both canonical paths and `(st_dev, st_ino)` across arms and against `--raw` before and after
-      pre-creation so aliases (`foo.o` vs `./foo.o`, symlinks, hard links) exit 2 without
-      truncating pre-existing targets. It pre-creates each arm's output once and checks that regular
-      file's size before and after every run. Explicit `-o` outputs stay on disk; `{out}`
-      placeholders live inside a fresh private `mkdtemp` subdirectory of `--copy-dir` with
-      uniform-length names and are removed on exit.
+      both canonical paths and `(st_dev, st_ino)` across arms and against `--raw` both before
+      pre-creation and by re-resolving all final outputs and `--raw` after the complete pre-creation
+      pass. When opening `--raw`, `wf_bench` opens without `O_TRUNC`, validates the opened file
+      descriptor's `(st_dev, st_ino)` against every arm's current output inode, and truncates a
+      regular log only after that check passes, so aliases (`foo.o` vs `./foo.o`, symlinks, hard
+      links, including aliases created during pre-creation) exit 2 without truncating pre-existing
+      or pre-created targets. It pre-creates each arm's output once and checks that regular file's
+      size before and after every run. Explicit `-o` outputs stay on disk; `{out}` placeholders live
+      inside a fresh private `mkdtemp` subdirectory of `--copy-dir` with uniform-length names and
+      are removed on exit.
     - `--core-cycles` opens a CPU-wide `cycles:u` + `cycles:k` perf group on `--cpu` across
       `posix_spawnp`..`wait4` (accounting for all user and kernel cycles on that pinned logical CPU
       including spawn/exit and interrupts), rejects multiplexing (`< 99.5%`), appends

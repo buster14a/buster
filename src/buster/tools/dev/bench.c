@@ -2207,7 +2207,9 @@ static int wfb_pair_out_setup(WfbPairOut* po, WfbOutState state, const char* dir
             }
         }
     }
-    // Pass 4: for existing mode, pre-create each arm's output once and verify post-creation inode uniqueness.
+    // Pass 4: for existing mode, pre-create every arm's output once, then re-resolve all final output paths and --raw
+    // so aliases created during pre-creation (e.g., hard links or symlinks to an initially absent --raw path) are
+    // caught before --raw is opened or truncated.
     if (rc == 0 && state == WFB_OUT_EXISTING)
     {
         for (uint32_t a = 0u; rc == 0 && a < arm_count; a += 1u)
@@ -2230,26 +2232,52 @@ static int wfb_pair_out_setup(WfbPairOut* po, WfbOutState state, const char* dir
                     fprintf(stderr, "wf_bench: --out-state existing: pre-created '%s' for arm %u is missing or empty\n", po->paths[a], a);
                     rc = 1;
                 }
+            }
+        }
+        for (uint32_t a = 0u; rc == 0 && a < arm_count; a += 1u)
+        {
+            rc = wfb_pair_out_resolve(po->paths[a], state, a, po->canon_paths[a], sizeof(po->canon_paths[a]), &po->has_ino[a], &po->devs[a], &po->inos[a], &new_exists[a]);
+            if (rc == 0)
+            {
+                struct stat st;
+                if (!po->has_ino[a] || stat(po->paths[a], &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0)
+                {
+                    fprintf(stderr, "wf_bench: --out-state existing: post-creation '%s' for arm %u is missing or empty\n", po->paths[a], a);
+                    rc = 1;
+                }
                 else
                 {
                     po->expected_size[a] = st.st_size;
                     po->devs[a] = st.st_dev;
                     po->inos[a] = st.st_ino;
-                    po->has_ino[a] = true;
-                    if (raw_has_ino && raw_dev == st.st_dev && raw_ino == st.st_ino)
-                    {
-                        fprintf(stderr, "wf_bench: --raw '%s' shares inode with pre-created output of arm %u ('%s')\n", raw_path, a, po->paths[a]);
-                        rc = 2;
-                    }
-                    for (uint32_t b = 0u; rc == 0 && b < a; b += 1u)
-                    {
-                        if (po->has_ino[b] && po->devs[a] == po->devs[b] && po->inos[a] == po->inos[b])
-                        {
-                            fprintf(stderr, "wf_bench: --out-state existing: arms %u and %u share inode after pre-creation ('%s' and '%s')\n",
-                                    b, a, po->paths[b], po->paths[a]);
-                            rc = 2;
-                        }
-                    }
+                }
+            }
+        }
+        for (uint32_t a = 0u; rc == 0 && a < arm_count; a += 1u)
+        {
+            for (uint32_t b = 0u; rc == 0 && b < a; b += 1u)
+            {
+                const bool same_canon = strcmp(po->canon_paths[a], po->canon_paths[b]) == 0;
+                const bool same_ino = po->has_ino[a] && po->has_ino[b] && po->devs[a] == po->devs[b] && po->inos[a] == po->inos[b];
+                if (same_canon || same_ino)
+                {
+                    fprintf(stderr, "wf_bench: --out-state existing: arms %u and %u alias after pre-creation ('%s' and '%s')\n",
+                            b, a, po->paths[b], po->paths[a]);
+                    rc = 2;
+                }
+            }
+        }
+        if (rc == 0 && raw_path != NULL && raw_path[0] != '\0')
+        {
+            rc = wfb_pair_raw_resolve(raw_path, raw_canon, sizeof(raw_canon), &raw_has_ino, &raw_dev, &raw_ino);
+            for (uint32_t a = 0u; rc == 0 && a < arm_count; a += 1u)
+            {
+                const bool same_canon = strcmp(raw_canon, po->canon_paths[a]) == 0;
+                const bool same_ino = raw_has_ino && po->has_ino[a] && raw_dev == po->devs[a] && raw_ino == po->inos[a];
+                if (same_canon || same_ino)
+                {
+                    fprintf(stderr, "wf_bench: --raw '%s' aliases output of arm %u ('%s') after pre-creation\n", raw_path, a, po->paths[a]);
+                    rc = 2;
                 }
             }
         }
@@ -2354,6 +2382,74 @@ static void wfb_pair_out_cleanup(WfbPairOut* po)
         (void)rmdir(po->priv_dir);
         po->has_priv_dir = false;
     }
+}
+
+// Opens `--raw` without O_TRUNC, validates the opened descriptor's (st_dev, st_ino) against every arm's current
+// output file before truncating a regular log, and wraps it in a stdio FILE*. Returns 0 on success, 2 on alias
+// refusal (without truncating the target), or 1 on open/fstat/ftruncate/fdopen error.
+static int wfb_pair_open_raw(const char* raw_path, const WfbPairOut* po, FILE** out_file)
+{
+    int rc = 0;
+    *out_file = NULL;
+    const int fd = open(raw_path, O_WRONLY | O_CREAT, 0666);
+    if (fd < 0)
+    {
+        perror("open raw");
+        rc = 1;
+    }
+    else
+    {
+        struct stat raw_st;
+        if (fstat(fd, &raw_st) != 0)
+        {
+            perror("fstat raw");
+            rc = 1;
+        }
+        else if (po->state != WFB_OUT_NONE && S_ISREG(raw_st.st_mode))
+        {
+            for (uint32_t a = 0u; rc == 0 && a < po->arm_count; a += 1u)
+            {
+                bool alias = po->has_ino[a] && raw_st.st_dev == po->devs[a] && raw_st.st_ino == po->inos[a];
+                if (!alias && po->paths[a][0] != '\0')
+                {
+                    struct stat out_st;
+                    if (stat(po->paths[a], &out_st) == 0 && S_ISREG(out_st.st_mode) &&
+                        raw_st.st_dev == out_st.st_dev && raw_st.st_ino == out_st.st_ino)
+                    {
+                        alias = true;
+                    }
+                }
+                if (alias)
+                {
+                    fprintf(stderr, "wf_bench: --raw '%s' shares inode with output of arm %u ('%s')\n", raw_path, a, po->paths[a]);
+                    rc = 2;
+                }
+            }
+        }
+        if (rc == 0 && S_ISREG(raw_st.st_mode) && ftruncate(fd, 0) != 0)
+        {
+            perror("ftruncate raw");
+            rc = 1;
+        }
+        if (rc == 0)
+        {
+            FILE* f = fdopen(fd, "w");
+            if (f == NULL)
+            {
+                perror("fdopen raw");
+                rc = 1;
+            }
+            else
+            {
+                *out_file = f;
+            }
+        }
+        if (rc != 0)
+        {
+            close(fd);
+        }
+    }
+    return rc;
 }
 
 // The summary of --pair: a line a unit with its medians after itself and after another unit, and the ratio of each to
@@ -2700,11 +2796,10 @@ static int wfb_pair_main(char** groups, int ngroups_args, const WfbPairConfig* c
         {
             if (config->raw_path != NULL)
             {
-                raw = fopen(config->raw_path, "w");
-                if (raw == NULL)
+                const int raw_rc = wfb_pair_open_raw(config->raw_path, &pair_out, &raw);
+                if (raw_rc != 0)
                 {
-                    perror("fopen raw");
-                    result = 1;
+                    result = raw_rc;
                     done = true;
                 }
                 else
@@ -4530,10 +4625,43 @@ static int wfb_self_test_pair_m0(void)
                     rbuf[rgot] = '\0';
                     l4_indep = strstr(rbuf, "sample round=1 ") != NULL;
                 }
+                // Post-creation alias controls: --raw is initially absent, and the existing-mode pre-create command
+                // writes its explicit output and hard-links or symlinks it to --raw. Must exit 2 and preserve both
+                // contents and inode without truncating.
+                char post_out[4200];
+                char post_raw[4200];
+                char post_sym_out[4200];
+                char post_sym_raw[4200];
+                char cmd_post_hard[4400];
+                char cmd_post_sym[4400];
+                snprintf(post_out, sizeof(post_out), "%s/post_out.o", dir);
+                snprintf(post_raw, sizeof(post_raw), "%s/post_raw.raw", dir);
+                snprintf(post_sym_out, sizeof(post_sym_out), "%s/post_sym_out.o", dir);
+                snprintf(post_sym_raw, sizeof(post_sym_raw), "%s/post_sym.raw", dir);
+                snprintf(cmd_post_hard, sizeof(cmd_post_hard), "printf 'post-create-keep' > \"$2\" && ln \"$2\" '%s'", post_raw);
+                snprintf(cmd_post_sym, sizeof(cmd_post_sym), "printf 'post-sym-keep-16' > \"$2\" && ln -s \"$2\" '%s'", post_sym_raw);
+                char* cli_post_hard[] = { self_path, f_pair, f_cpu, cpu_str, f_reps, f_two, f_sib, f_hun, f_ost, f_ex, f_raw, post_raw, f_dd, l0, sh, sc, cmd_post_hard, und, flag_o, post_out, NULL };
+                struct stat st_po;
+                struct stat st_pr;
+                const bool l5_post_hard = wfb_test_spawn_rc(cli_post_hard) == 2 &&
+                                          lstat(post_out, &st_po) == 0 && lstat(post_raw, &st_pr) == 0 &&
+                                          st_po.st_dev == st_pr.st_dev && st_po.st_ino == st_pr.st_ino &&
+                                          wfb_test_file_intact(post_out, "post-create-keep", 16u, st_po.st_dev, st_po.st_ino);
+                char* cli_post_sym[] = { self_path, f_pair, f_cpu, cpu_str, f_reps, f_two, f_sib, f_hun, f_ost, f_ex, f_raw, post_sym_raw, f_dd, l0, sh, sc, cmd_post_sym, und, flag_o, post_sym_out, NULL };
+                struct stat st_pso;
+                struct stat st_psr;
+                const bool l6_post_sym = wfb_test_spawn_rc(cli_post_sym) == 2 &&
+                                         lstat(post_sym_out, &st_pso) == 0 && lstat(post_sym_raw, &st_psr) == 0 &&
+                                         S_ISLNK(st_psr.st_mode) &&
+                                         wfb_test_file_intact(post_sym_out, "post-sym-keep-16", 16u, st_pso.st_dev, st_pso.st_ino);
+                (void)unlink(post_sym_raw);
+                (void)unlink(post_sym_out);
+                (void)unlink(post_raw);
+                (void)unlink(post_out);
                 (void)unlink(raw_indep);
                 (void)unlink(sent_hard);
                 (void)unlink(sent_path);
-                cli_raw_ok = l1_same && l2_hard && l3_ex && l4_indep;
+                cli_raw_ok = l1_same && l2_hard && l3_ex && l4_indep && l5_post_hard && l6_post_sym;
             }
 
             if (saved_stdout >= 0)
@@ -4562,7 +4690,7 @@ static int wfb_self_test_pair_m0(void)
     }
     else
     {
-        printf("wf_bench --self-test: --pair M0 (out-state, core-cycles, matched 95%% CIs) 6/6 PASS (cycles delta 7/7, paired-trim [%.4f, %.4f] + discordant 0.20 vs 1.00, copy-gmean [%.4f, %.4f] + round-trim [%.4f, %.4f] + sweep suppression, raw format compatible, out-state new/existing + 15 refusal/alias/CLI-raw controls)\n",
+        printf("wf_bench --self-test: --pair M0 (out-state, core-cycles, matched 95%% CIs) 6/6 PASS (cycles delta 7/7, paired-trim [%.4f, %.4f] + discordant 0.20 vs 1.00, copy-gmean [%.4f, %.4f] + round-trim [%.4f, %.4f] + sweep suppression, raw format compatible, out-state new/existing + 17 refusal/alias/CLI-raw controls)\n",
                r_ci.low, r_ci.high, c_welch.low, c_welch.high, c_round.low, c_round.high);
         result = 0;
     }
