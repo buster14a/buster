@@ -4391,22 +4391,18 @@ static void foreign_driver_test_none(ForeignTestTally* tally, const char* direct
     static const struct
     {
         const char* name;
-        bool kept;
+        // How many symbols of the name the output has.
+        uint32_t count;
     } names[] = {
-        { "h0", true },
-        { "h7", true },
-        { "h8", true },
-        { "h15", true },
-        { "h16", true },
-        { "h18", true },
-        { "used", true },
-        { "twice_first", true },
-        { "by_twice", true },
-        { "local", true },
-        { "by_kept", true },
-        { "dropped", false },
-        { "by_dropped", false },
-        { "twice_second", false },
+        { "used", 1 },
+        { "twice", 1 },
+        { "twice_first", 1 },
+        { "by_twice", 1 },
+        { "local", 1 },
+        { "by_kept", 1 },
+        { "dropped", 0 },
+        { "by_dropped", 0 },
+        { "twice_second", 0 },
     };
     static const char* const lanes[] = { "1", "3", "8" };
     const uint64_t mark = arena->length;
@@ -4434,11 +4430,15 @@ static void foreign_driver_test_none(ForeignTestTally* tally, const char* direct
         char* arguments[] = { objects[0], objects[1], (char*)"--gc-sections", (char*)"--lanes", (char*)lanes[l] };
         const String8 linked = foreign_driver_test_invoke(tally, directory, name, "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
         const ForeignDriverSymbolsTable table = foreign_driver_symbols_table(linked);
-        for (uint32_t n = 0; n < BUSTER_ARRAY_LENGTH(names); n += 1)
+        for (uint32_t n = 0; n < BUSTER_ARRAY_LENGTH(names) + 19; n += 1)
         {
             Elf64_Sym symbol;
-            const bool found = table.valid && foreign_driver_symbols_find(&table, names[n].name, &symbol) == 1;
-            foreign_test_expect(tally, table.valid && found == names[n].kept, names[n].kept ? "section GC keeps what an R_X86_64_NONE refers to" : "section GC drops what only a dropped section holds", names[n].name);
+            char held[8];
+            snprintf(held, sizeof(held), "h%u", n < 19 ? n : 0);
+            const char* wanted = n < 19 ? held : names[n - 19].name;
+            const uint32_t expected = n < 19 ? 1 : names[n - 19].count;
+            const uint32_t found = foreign_driver_symbols_find(&table, wanted, &symbol);
+            foreign_test_expect(tally, table.valid && found == expected, expected != 0 ? "section GC keeps what an R_X86_64_NONE refers to" : "section GC drops what only a dropped section holds", wanted);
         }
     }
     arena_pop_to(arena, mark);
