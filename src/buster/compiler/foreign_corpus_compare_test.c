@@ -2259,7 +2259,8 @@ static void foreign_corpus_planted(ForeignCorpus* corpus, String8 file, const ch
 //
 // The first of the two on the line is the one that is kept, so the same program linked in the other order is what another linker may
 // make of it. And a program with a symbol renamed, by leaving out its first letter, is what a wrong one may make: ours loses the old
-// name, so the new one is the only row that one side has alone. `with` is in a group with g, which _start calls.
+// name, so the new one is the only row that one side has alone. `with` is in a group with g, which _start calls. The first file's group
+// `shared` also has a section without a name, which nothing refers to, and that alone calls by_unnamed.
 static void foreign_corpus_planted_collection(ForeignCorpus* corpus)
 {
     static const struct
@@ -2294,6 +2295,7 @@ static void foreign_corpus_planted_collection(ForeignCorpus* corpus)
         { "a function that its group keeps", 0, 0, "xwith", false, true, true, true, 0, 0, 1 },
         { "a function that its group doesn't keep", 0, 0, "xwith", false, true, false, false, 0, 0, 0 },
         { "another function with the name of one that its group keeps", 0, 0, "ywith", false, true, true, false, 0, 0, 0 },
+        { "the name of a function that only a dropped section without a name calls", 0, 0, "xby_unnamed", false, true, false, false, 0, 0, 0 },
     };
     static const char macro[] = ".macro function name\n.globl \\name\n.type \\name,@function\n\\name:\n.endm\n.macro done name\nret\n.size \\name,.-\\name\n.endm\n"
                                 ".macro part name\n.section .text.\\name,\"ax\",@progbits\nfunction \\name\n.endm\n"
@@ -2301,14 +2303,16 @@ static void foreign_corpus_planted_collection(ForeignCorpus* corpus)
     static const char first_text[] =
         ".text\nfunction _start\ncall shared\ncall twice\ncall g\ndone _start\n"
         "function xunused\ndone xunused\nfunction xcalled\ndone xcalled\nfunction xstep\n.nops 5,1\ndone xstep\nfunction xonly_second\ndone xonly_second\n"
-        "function xsecond\nnop\ndone xsecond\nfunction xwith\nnop\nnop\ndone xwith\nfunction ywith\npush %rax\npop %rax\ndone ywith\n"
+        "function xsecond\nnop\ndone xsecond\nfunction xwith\nnop\ncall first\nnop\ndone xwith\nfunction ywith\npush %rax\ncall first\nnop\ndone ywith\n"
+        "function xby_unnamed\ndone xby_unnamed\n"
         "member shared, shared\ncall only_first\ncall zfirst\ncall first\ndone shared\n"
         "member twice, twices\nfunction second\nnop\nret\n.size twice,.-twice\n.size second,.-second\n"
-        "member g, g\ndone g\nmember with, g\nnop\nnop\ndone with\n.text\n";
+        "member g, g\ndone g\nmember with, g\nnop\ncall first\nnop\ndone with\n"
+        ".section .text.unnamed,\"axG\",@progbits,shared,comdat\ncall by_unnamed\nret\n.text\n";
     static const char second_text[] = "member shared, shared\ncall step\ncall nly_first\ncall first\ndone shared\nmember twice, twice\nnop\ndone twice\n";
     static const char parts_text[] = "part only_first\nnop\nnop\ndone only_first\npart nly_first\nnop\nnop\ndone nly_first\npart zfirst\nnop\ndone zfirst\npart first\nnop\ndone first\n"
                                      "part step\ncall only_second\ndone step\npart only_second\ndone only_second\n"
-                                     "part unused\ndone unused\npart called\ndone called\npart dropped\ncall called\ndone dropped\n";
+                                     "part by_unnamed\ndone by_unnamed\npart unused\ndone unused\npart called\ndone called\npart dropped\ncall called\ndone dropped\n";
     static const struct
     {
         const char* name;

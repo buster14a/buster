@@ -126,8 +126,10 @@ after their link, but with `--keep`. The corpus runs a suite of one link of its 
     the symbol, directly or through other sections that this side has alone, or has it as a second name, and another copy doesn't.
   - GNU ld and lld keep a COMDAT group as a whole, `buster-ld`, mold and wild each of its sections by itself.
 
-  Each reference on the way has to be in the output, and the symbol's own bytes too. What this can't see: of a local name that the
-  output has several times, which one is the extra one. A dropped section that is still needed shows in the contents.
+  Each reference on the way has to be seen in the output, reaching the symbol, and the symbol's own bytes too, by the rules of the
+  contents check. A reference in a section without a name can't be seen, so a symbol that only such a one explains fails.
+  Of a local name that the output has several times, the check can't tell which one is the extra one. A dropped section that is
+  still needed shows in the contents.
 
 The corpus is two original programs, always: C, of three translation units
 and an archive (two members that load, one that doesn't), with threads,
