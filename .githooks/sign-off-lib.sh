@@ -1,4 +1,4 @@
-# Sourced by commit-msg, enable-sign-off.sh and tools/dco/dco.c's status: the
+# Sourced by commit-msg, enable-sign-off.sh and src/buster/tools/ci/dco.c's status: the
 # one resolver of David's sign-off opt-in and of which commit-msg hook runs
 # (CONTRIBUTING.md, "Automatic mechanics and revocation"). Run it from inside
 # a working tree. Inspecting changes nothing.
@@ -64,7 +64,7 @@ dco_automatic()
 # Which commit-msg runs. dco_hooks_dir is Git's hooks directory (core.hooksPath
 # or the common .git/hooks), dco_commit_msg one of: direct (this worktree's
 # .githooks), worktree-copy (another worktree's .githooks, as the desktop
-# app's worktrees configure), adapter or dispatcher (tools/dco/dco.c compose),
+# app's worktrees configure), adapter or dispatcher (src/buster/tools/ci/dco.c compose),
 # foreign (a hook this setup doesn't own), absent (Git's directory holds hooks
 # but no commit-msg), none (no hooks at all).
 dco_hook_state()
@@ -91,7 +91,7 @@ dco_hook_state()
     fi
 }
 
-# Everything above as name=value lines, for tools/dco/dco.c's status.
+# Everything above as name=value lines, for src/buster/tools/ci/dco.c's status.
 dco_report()
 {
     dco_consent

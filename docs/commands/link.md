@@ -14,16 +14,16 @@ requirements. [Command index](README.md).
   implemented, and `benchmark-link` measures `link-foreign` against the other
   linkers (#5001 retired the direct path's binding, runtime snapshot and dynamic
   inputs, and #5156 deleted the earlier C compile path).
-- `src/buster/compiler/link.c` is the representation the import and the linker
+- `src/buster/linker/link.c` is the representation the import and the linker
   share: names, atoms, symbols and fixups in column arrays indexed by 32-bit
   ids, in arenas, and `link_add_code_fixups`, which turns a code generator's
-  marked instructions (`x86_instruction.h`) into fixups of the design's kinds.
+  marked instructions (`linker/link_x86.h`) into fixups of the design's kinds.
   `link_program.c` generates test programs (static ones without libc, and ones
   that call libc, from a seed and sizes) as GNU assembly, one file a unit,
   which clang assembles; it imports the objects into the representation and
   binds the units' references for the linker's tests and benchmarks, and
   `link_program_write_link` writes a link a test made by hand as objects the
-  same way. `link_test.c` holds the tests (`main.c` includes them;
+  same way. `tests/linker/link.c` holds the tests (`main.c` includes them;
   `./build/compiler test-link` runs them).
 
 When a serial link has more fixups than symbols, validation can keep each
@@ -106,7 +106,7 @@ program, run it and compare what it prints (the `static-*` directories with
 `-static -e _start`, the `libc-*` ones through `clang`, and the `shared-*` ones
 with `clang -shared`, each loaded by a program that calls its
 `buster_library_main` with `main`'s arguments, as `test_harness`
-(`test_process.c`) builds one):
+(`tests/process.c`) builds one):
 
 ```sh
 ./build/compiler test-link --print-assembly build/programs

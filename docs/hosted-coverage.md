@@ -2,7 +2,7 @@
 
 This map describes what the hosted correctness contract can establish about
 the **compiler's host implementation**. The authoritative commands are in
-[`correctness.tests`](../tools/ci/correctness.tests); its headings and the
+[`correctness.tests`](../src/buster/tools/ci/correctness.tests); its headings and the
 [command guides](commands/README.md) describe their individual fixtures. A
 passing row means its shards completed that inventory, subject to the
 exceptions below. It is not a function-level coverage report. The selection,
@@ -22,14 +22,14 @@ was the plain scope's only row, is gone: it repeated the vector plain
 configuration's inventory on the same qualifying CPUs.
 
 The `x86-64` rows, which built the scalar host's compiler, are gone (#2924, the
-owner's decision on 2026-11-17), and so is the scalar host: `host_isa.h` refuses a
+owner's decision on 2026-11-17), and so is the scalar host: `isa.h` refuses a
 target without every AVX-512 feature it names.
 
 The table describes runs that execute hosted tests; a nightly dispatch may
 reuse qualifying earlier plain-row evidence. The selector may exempt a pull
 request with no relevant code changes. A failed, cancelled, skipped or
 incomplete row is not a passing execution. Each `vector` compiler is built for x86-64-v4 plus the
-additional features in [`host_isa.h`](../src/buster/compiler/host_isa.h), which
+additional features in [`isa.h`](../src/buster/isa.h), which
 must take them. A candidate's CPU and OS must pass the
 feature probe before it receives an item; no vector emulation is used. A
 configuration's one item builds its own compiler (until #5464 its four shards
@@ -39,14 +39,14 @@ vector evidence of `-march=native` builds on whichever qualifying CPU models
 the draw found.
 
 Each drawn item records its target and predicate, then runs
-the vector kernel check (`tools/ci/vector-kernels.c`): `test-link`'s
+the vector kernel check (`src/buster/tools/ci/vector-kernels.c`): `test-link`'s
 checks of the link representation, whose programs' objects the vector import reads,
 which must pass on that CPU (`test-x86-encoder` until #5383 deleted it). This is
 direct execution evidence for those kernels, not a counter proving that every
 vector implementation ran. Until #5156 deleted the lexer, the check was
 `benchmark-lexer` over `x86_64_encoder.c`. The verdict
 requires a passing qualified execution of every item. The plain vector
-builder also runs the [seeded failure fixture](../tests/ci/vector-seeds.c): a
+builder also runs the [seeded failure fixture](../src/tests/tools/ci/vector-seeds.c): a
 one-item draw through the real evidence producer and verdict, with a stand-in
 compiler whose `test-link` passes, then reports a difference and fails,
 then crashes. Only the passing run may record the item's kernels and pass the
@@ -61,7 +61,7 @@ ASan+UBSan+LSan driver over the same corpora. Where the
 test job runs the sanitizer configurations (merge-queue candidates and the full scope), the `wavefront` row adds
 `m1` (MemorySanitizer with origins over `--test`, every corpus and the preamble pool's fixtures) and `t1`
 (ThreadSanitizer on `--wf-pipe` across SQLite at four tile sizes, Lua's units and `raddbg_main.c`, checking
-bit-identical objects against `buster-wf-cc`), each with `sanitizers.c` probe and report audit (#5467). As with
+bit-identical objects against `buster-cc`), each with `sanitizers.c` probe and report audit (#5467). As with
 `test-link`, this is direct execution evidence for the engine's kernels on that CPU, not a per-kernel counter.
 The 9700X's native `znver5` preparation runs all of `wf_gates`' gates before any benchmark block, and its
 `wavefront` measurement block tracks `wf_bench` on the pinned SQLite, Lua 33-unit, musl 1,336-unit, c-testsuite
@@ -75,8 +75,8 @@ claim about every kernel or input:
 
 | Host implementation area | Inventory evidence | Boundary or oracle covered |
 | --- | --- | --- |
-| Linkers and executable writer (`link.c`, `link_program.c`, `foreign*.c`, `executable*.c`) | `test-link`, `test-foreign --cross-check`, `test-foreign-corpus`, `test-executable` | Byte, ELF and execution checks against GNU ld, lld and GNU as where specified. Consult each [command guide](commands/README.md); execution of every host kernel is not separately attested. |
-| Wavefront compiler (`c_wavefront*.c`, `tools/wavefront/`) | `wf_gates --arch vector`, shared by `w1` and `w2` (#5466, #5966); `--only msan,equiv` (`m1`) and `--only tsan,csmith,number,gen` (`t1`) on merge-queue and full runs (#5467, #5524, #6249, #6274); `tools/wavefront/wf_fuzz.c` (`fw1`, #5468) | `buster-wf --test`; byte-identical objects across tile sizes, drivers, `--wf-pipe` and batches; program output against clang -O0 on c-testsuite (220), SQLite, Lua (5 scripts, 3 link orders), musl (1,336 units) and the RAD Debugger (5 programs, 8 tests); ASan+UBSan+LSan and the label check over every corpus; MSan with origins (including preamble pool fixtures) and TSan on `--wf-pipe` with fatal symbolized probes and report audit; machine code proved equal to clang -O0's for every input, function by function (`wf_equiv`); the integer code for floating constants against x87, SSE, libgcc and glibc, and the corpora's objects with every constant computed by it (`wf_number_test`); `fw1` compiles arbitrary inputs in-process under ASan+UBSan+libFuzzer with the label check, seeded by the `tests/wavefront/` corpus, with crash preservation and exact replay. |
+| Linkers and executable writer (`src/buster/linker/`) | `test-link`, `test-foreign --cross-check`, `test-foreign-corpus`, `test-executable` | Byte, ELF and execution checks against GNU ld, lld and GNU as where specified. Consult each [command guide](commands/README.md); execution of every host kernel is not separately attested. |
+| Wavefront compiler (`src/buster/compiler/`, `src/tests/compiler/`) | `wf_gates --arch vector`, shared by `w1` and `w2` (#5466, #5966); `--only msan,equiv` (`m1`) and `--only tsan,csmith,number,gen` (`t1`) on merge-queue and full runs (#5467, #5524, #6249, #6274); `src/tests/compiler/fuzz.c` (`fw1`, #5468) | `buster-wf --test`; byte-identical objects across tile sizes, drivers, `--wf-pipe` and batches; program output against clang -O0 on c-testsuite (220), SQLite, Lua (5 scripts, 3 link orders), musl (1,336 units) and the RAD Debugger (5 programs, 8 tests); ASan+UBSan+LSan and the label check over every corpus; MSan with origins (including preamble pool fixtures) and TSan on `--wf-pipe` with fatal symbolized probes and report audit; machine code proved equal to clang -O0's for every input, function by function (`wf_equiv`); the integer code for floating constants against x87, SSE, libgcc and glibc, and the corpora's objects with every constant computed by it (`wf_number_test`); `fw1` compiles arbitrary inputs in-process under ASan+UBSan+libFuzzer with the label check, seeded by the `src/samples/compiler/` corpus, with crash preservation and exact replay. |
 
 There is no scalar host build to fall back to: a host without the predicate
 can't build the compiler. Conversely, `-march=znver5`, `--simd`, and vector
@@ -100,9 +100,10 @@ compiler. Those options alone do not establish host-vector execution.
   `fl1` (the expanded linker libFuzzer entry, its 100-input override proof and
   the planted crash/replay proof, with first-parent compiler-object reuse
   where eligible) and `fw1` (the Wavefront C17 fuzzer from
-  `tools/wavefront/wf_fuzz.c`, ASan+UBSan+libFuzzer with
-  `BUSTER_WF_CHECK_LABELS=1`, seeded by `tests/wavefront/` fixtures, and its
-  own planted crash/replay proof). Their attestation covers only the inputs
+  `src/tests/compiler/fuzz.c`, ASan+UBSan+libFuzzer with
+  `BUSTER_WF_CHECK_LABELS=1`, seeded by `src/samples/compiler/` fixtures, and its
+  own planted crash/replay proof). `hosts.yml`'s `v3-5` runs `fw1`'s campaign
+  for the AVX2 version on any runner (#6270). Their attestation covers only the inputs
   their seeds and deterministic seed 133 reach, not per-function, feature,
   branch, lane-mask or instruction coverage.
 - ASan combines address, undefined-behavior, bounds, leak and stack-lifetime
@@ -116,7 +117,7 @@ compiler. Those options alone do not establish host-vector execution.
   behavior. Each nightly snapshot runs the full native suite and the native
   `znver5` `wf_gates` and `wf_bench` wavefront measurements before and beside
   its benchmark blocks (#5469). A backlog state
-  with qualifying full hosted evidence runs the [native smoke](../tools/ci/znver5-smoke.tests)
+  with qualifying full hosted evidence runs the [native smoke](../src/buster/tools/ci/znver5-smoke.tests)
   and its selected measurements. Other backlog states run the full native suite. Neither the hosted row nor this map establishes
   native performance or complete Zen 5 equivalence.
 

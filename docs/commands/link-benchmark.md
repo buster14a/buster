@@ -6,7 +6,7 @@ requirements. [Command index](README.md).
 
 ## Module overview
 
-- `src/buster/compiler/link_benchmark.c` provides `benchmark-link`, the whole
+- `src/buster/tools/dev/link_benchmark.c` provides `benchmark-link`, the whole
   link (step 5's last part): generated programs that call libc linked, from
   the objects clang assembles of them (`link_program.c`), by link-foreign and by GNU ld, lld, mold and
   wild as the design's appendix links them, with the work each does. Its
@@ -15,6 +15,9 @@ requirements. [Command index](README.md).
   `floors_benchmark.c` provides `benchmark-floors`: what the machine and the
   kernel charge a linker (the design's "The floors"). The two take over the
   appendix's harness and floor programs.
+
+For a change against its base, with the 1% gate, there is `wf_bench --linker`
+([guide](linker-comparison.md)).
 
 ## Link benchmark
 
