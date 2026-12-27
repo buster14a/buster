@@ -577,9 +577,25 @@ static int64_t wf_gang_stride(const WfGang* g, const WfOptInst* ins)
     {
         stride = 0;
     }
-    else if (op == WF_IR_OP_ZEXT || op == WF_IR_OP_SEXT || op == WF_IR_OP_BITCAST)
+    else if (op == WF_IR_OP_BITCAST)
     {
         stride = g->rows[ins->op0].stride;
+    }
+    else if (op == WF_IR_OP_ZEXT || op == WF_IR_OP_SEXT)
+    {
+        // Addition is affine modulo the old width. An extension across its
+        // wrap is not. Only the index itself has a no-overflow promise, and
+        // only in the signedness declared for it. Keep promotions of a
+        // narrower index through int when it fits the extension as well.
+        const uint32_t v = ins->op0;
+        const bool zero = op == WF_IR_OP_ZEXT;
+        const bool direct = v == g->iv && zero == g->loop->unsigned_index;
+        const bool promoted = v < g->src->inst_count && g->src->insts[v].op0 == g->iv &&
+                              ((g->src->insts[v].op == WF_IR_OP_SEXT && !zero) || g->src->insts[v].op == WF_IR_OP_ZEXT);
+        if (direct || promoted || g->rows[v].stride == 0)
+        {
+            stride = g->rows[v].stride;
+        }
     }
     else if (op == WF_IR_OP_ADD || op == WF_IR_OP_SUB || op == WF_IR_OP_PTRADD || op == WF_IR_OP_SHL || op == WF_IR_OP_MUL)
     {

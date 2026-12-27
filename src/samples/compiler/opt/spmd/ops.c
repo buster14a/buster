@@ -12,7 +12,16 @@
 #define descend serial_descend
 #define div32 serial_div32
 #define shared serial_shared
+#define extended serial_extended
 #endif
+
+void extended(uint64_t* out, unsigned n)
+{
+    _Foreach (unsigned i = 0; i < n; ++i) _Gang(32)
+    {
+        out[i] = (uint64_t)(i + 0xfffffffeu);
+    }
+}
 
 void shared(int* out, const int* in, const int* value, unsigned n, int enabled)
 {

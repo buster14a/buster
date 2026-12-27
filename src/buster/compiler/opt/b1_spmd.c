@@ -78,6 +78,7 @@ static void wf_spmd_header(WfB1FnCtx* fc, WfSpmdLoop* loop, uint32_t init, uint3
         wf_spmd_error(eng, loop, id, "expected the initialization of one local integer index");
     }
     loop->index = id;
+    loop->unsigned_index = wf_b1_wfty_is_unsigned(loc.wf_ty);
     loop->var = loc.var_id;
     loop->iv = UINT32_MAX;
     uint32_t cmp = cond;

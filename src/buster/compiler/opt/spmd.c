@@ -33,6 +33,7 @@ struct WfSpmdLoop
     int64_t step;
     uint32_t width;
     uint32_t lanes;
+    bool unsigned_index;
     bool strict;
     bool nested;
     bool checked;
