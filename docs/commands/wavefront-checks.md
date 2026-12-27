@@ -296,7 +296,9 @@ build/wf_gates --fixture errors build/buster-cc clang build/buster-opt # or name
 
 - **`errors`:** both drivers refuse the same units with the same message, exit 1 and no object. The units are those that the
   `diag`, `attributes`, `pragma` and `values` suites have `buster-cc` refuse, and `src/samples/compiler/diag/errors.txt`. The
-  valid units beside them must compile.
+  valid units beside them must compile. The comparison includes the first error's line (#6533). The required examples
+  check the line itself, including a function with a wrong member before another function with a wrong name, a macro in
+  an open conditional, and a missing semicolon. The driver suite checks a refusal that completing the input would hide.
 - **Errors beside refusals:** `diag/error-bodies.txt` has 38 bodies, one for each place in `-O0`'s lowering of a body whose
   error `buster-opt` lost when nothing but B1 read it. Each goes into eight functions (`wf_er_functions`): alone, held back until
   something names it, and in six that B1, K-Emit or the last step refuse. The error comes first, with `--opt-strict` too. A valid
@@ -445,14 +447,27 @@ outside initializers, and argument counts of `f()`/`f(void)` declarations.
   named like a typedef, a parenthesized declarator, `continue` in a switch in a loop, labels, distinct promoted case
   values, `#bogus` in a skipped group and `#warning`, `return g();` of a void `g`), must compile under both.
 
+## The first error's line (#6533)
+
+For a failed C unit, `buster-cc` and `buster-opt` print e.g. `demo.c:5: error: no member named 'z'`. A token check
+can already supply the line (#6190). Otherwise, after discarding the failed unit's outputs, the driver copies its
+source and reuses the engine to compile prefixes in memory (`compiler/cli_diagnostic.c`). A binary search over line
+ends looks for the shortest prefix that gives the same error. A probe closes open brackets, statements and conditional
+groups so the end of the prefix needn't be the end of a function. With no match, the original message stands without
+a line. A successful compile never enters this search.
+
+The line counts physical lines of the main file. For an error in a header this can be the include line. A check
+deferred until a function is used can point at the use. The drivers still give just the first error the compiler
+finds, which can be a bad token pair later in the file than an error in a type.
+
 ## Tokens that no reader consumes (#5836)
 
 The lowerer has many readers, and one that met a token it did not expect used to step over it: `return 0 1;`,
 `int a[2] = { 1 2 };`, `int float x;` and `if (a;)` compiled, and so did valid code that a reader could not read, with a
 part missing. Counting the arms that step (the C3 census) can't finish, because each new reader can add one. Three checks
-hold whichever reader it is. Each fails the compile with a message such as `line 3: unexpected '1' after '0'`: the line
-is the unit's own, that of the wrong token, and is left out where a header, a macro or a directive comes between it and
-the punctuator before it (#6190).
+hold whichever reader it is. Each fails the compile with a message such as `unexpected '1' after '0'`. The engine
+supplies the line of the wrong token where it can trace it back to the unit's own text (#6190). The drivers can
+also find a line across a macro or directive by the search above.
 
 - **Pairs** (`compiler/lower_token_pairs.c`). `wf_structure_tile` reads every token of the unit, 64 at a time, before
   any reader does. There it refuses two neighbours that no C program holds (a constant after a constant, a `;` after a

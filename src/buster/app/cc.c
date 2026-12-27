@@ -190,8 +190,7 @@ static bool wf_cc_try_batch_grouped_cold(WfEngine* e, WfCli* cli, uint32_t in_co
                     wf_elf_map_abort_cold(e, true);
                 }
                 wf_cli_remove_failed_unit(cli, obuf);
-                fprintf(stderr, "fatal error: wavefront compile failed (%s): %s\n", src_path,
-                        e->fail_reason != NULL ? e->fail_reason : "memory/io");
+                wf_cli_report_failure(e, src_path, e->fail_reason, NULL);
                 rc = 1;
                 break;
             }
@@ -561,8 +560,7 @@ static int wf_cc_main(int argc, char** argv)
                                 wf_elf_map_abort_cold(&eng, true);
                             }
                             wf_cli_remove_failed_unit(cli, dst_o);
-                            fprintf(stderr, "fatal error: wavefront compile failed (%s): %s\n", in_files[fi],
-                                    eng.fail_reason != NULL ? eng.fail_reason : "memory/io");
+                            wf_cli_report_failure(&eng, in_files[fi], eng.fail_reason, NULL);
                             result = 1;
                             done = true;
                             break;

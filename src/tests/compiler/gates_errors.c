@@ -402,10 +402,15 @@ static WfErSaid wf_er_ask(WfFx* fx, const char* driver, const char* standard, co
         (void)!fread(text, 1u, sizeof(text) - 1u, fp);
         fclose(fp);
     }
-    // `fatal error: wavefront compile failed (FILE): MESSAGE`, and the optimizer's says `wavefront opt compile failed`.
+    // Keep the line for comparison between drivers. A failure without a confirmed line keeps the
+    // original "wavefront [opt] compile failed (FILE): MESSAGE".
     const char* const failed = strstr(text, " failed (");
     const char* const message = failed != NULL ? strstr(failed, "): ") : NULL;
-    snprintf(said.message, sizeof(said.message), "%s", message != NULL ? message + 3 : "");
+    const size_t n = strlen(src);
+    uint32_t line = 0u;
+    int end = 0;
+    const bool located = strncmp(text, src, n) == 0 && sscanf(text + n, ":%u: error: %n", &line, &end) == 1 && line > 0u && end > 0 && text[n + end] != '\0';
+    snprintf(said.message, sizeof(said.message), "%s", located ? text + n : message != NULL ? message + 3 : "");
     said.message[strcspn(said.message, "\n")] = '\0';
     said.outcome = wf_er_outcome(said.rc, wf_path_exists(obj), said.message);
     return said;

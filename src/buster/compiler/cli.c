@@ -1486,6 +1486,9 @@ BUSTER_WF_COLD static bool wf_cli_write_depfile(const WfCli* cli, WfEngine* eng,
     return wf_cli_write_depfile_ex(cli, eng, in_file, obj_path, NULL, NULL);
 }
 
+#if !BUSTER_WF_OPT || BUSTER_WF_OPT_CODEGEN
+#include "cli_diagnostic.c"
+#endif
 #if !BUSTER_WF_OPT
 #include "cli_manifest.c"
 #endif
