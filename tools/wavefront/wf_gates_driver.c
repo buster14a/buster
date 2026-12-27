@@ -641,7 +641,7 @@ static void wf_dr_own_source_batches(WfFx* fx)
     }
 }
 
-// Known to be missed (#6532): a later input that is a link to the output of a unit before it, if no input before it is a link and
+// Known to be missed (#6541): a later input that is a link to the output of a unit before it, if no input before it is a link and
 // the driver hasn't read them all ahead. To see it takes a system call for each input. The source is lost here. Once it isn't,
 // the two command lines belong into wf_dr_own_source's list.
 static void wf_dr_own_source_missed(WfFx* fx)
@@ -665,7 +665,7 @@ static void wf_dr_own_source_missed(WfFx* fx)
             wf_fx_fail(fx, "%s %s, with own.c a link to the first output, keeps the source now: move it to wf_dr_own_source", wf_dr_name(driver), arguments);
         }
     }
-    printf("known: a later input that is a link to an earlier unit's output still loses its source (#6532)\n");
+    printf("known: a later input that is a link to an earlier unit's output still loses its source (#6541)\n");
 }
 
 // The second input is a pipe, whose writer waits until the first unit's object is there. So it may not be opened before its
