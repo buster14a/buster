@@ -950,8 +950,9 @@ static bool foreign_link_undefined(const ForeignLink* output, const Foreign* for
             for (uint64_t hits = _mm512_mask_cmpeq_epi8_mask(regular, resolution, undef_val); !unresolved && hits != 0; hits &= hits - 1)
             {
                 const uint32_t name = first + (uint32_t)__builtin_ctzll(hits);
-                unresolved = !foreign_link_linker_name(kind, names->bytes[name], names->length[name]) &&
-                             !foreign_link_relaxed_name(kind, names->bytes[name], names->length[name]);
+                // The linker defines its names without a version alone.
+                unresolved = foreign_name_versioned(names, name) || (!foreign_link_linker_name(kind, names->bytes[name], names->length[name]) &&
+                                                                    !foreign_link_relaxed_name(kind, names->bytes[name], names->length[name]));
             }
             if (!unresolved && !all_libraries_needed)
             {
@@ -1276,7 +1277,7 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
         }
     }
     else if (defined && names->winner[name].object - output->crt_first <= output->crt_last - output->crt_first &&
-             foreign_link_linker_name(kind, names->bytes[name], names->length[name]) && foreign_link_crt_object(foreign, names, name))
+             !versioned && foreign_link_linker_name(kind, names->bytes[name], names->length[name]) && foreign_link_crt_object(foreign, names, name))
     {
         // __data_start/data_start from a crt object's own definition are the linker's (#4906): the .data
         // section's start, wherever that object's .data contribution landed. (A program's own definition
@@ -2512,10 +2513,12 @@ struct ForeignLinkBounds
     ForeignLinkBound* sections;
 };
 
-// The suffix of a __start_ or __stop_ name, and whether it is __stop_'s; length 0 for another name.
-static String8 foreign_link_bound_suffix(const uint8_t* bytes, uint32_t length, bool* stop)
+// The suffix of a __start_ or __stop_ name, and whether it is __stop_'s; length 0 for another name. One with a version of its own is
+// another name: a section's bounds have none, as with GNU ld, lld and mold.
+static String8 foreign_link_bound_suffix(const ForeignNames* names, uint32_t name, bool* stop)
 {
-    return link_bound_suffix_bytes(bytes, length, stop);
+    const String8 suffix = link_bound_suffix_bytes(names->bytes[name], names->length[name], stop);
+    return suffix.length != 0 && foreign_name_versioned(names, name) ? (String8){ 0 } : suffix;
 }
 
 // Count undefined candidates 64 resolutions at a time without allocating. Only when candidates exist, gather their
@@ -2534,7 +2537,7 @@ static uint32_t foreign_link_bound_count(const ForeignNames* names)
         {
             const uint32_t name = first + (uint32_t)__builtin_ctzll(undefined);
             bool stop = false;
-            const String8 suffix = foreign_link_bound_suffix(names->bytes[name], names->length[name], &stop);
+            const String8 suffix = foreign_link_bound_suffix(names, name, &stop);
             result += suffix.length != 0 ? 1 : 0;
         }
     }
@@ -2549,7 +2552,7 @@ static void foreign_link_bound_names(const ForeignNames* names, ForeignLinkBound
         const uint8_t resolution = names->resolution[name];
         const bool undefined = resolution == FOREIGN_RESOLUTION_UNDEFINED || resolution == FOREIGN_RESOLUTION_WEAK_UNDEFINED;
         bool stop = false;
-        const String8 suffix = undefined ? foreign_link_bound_suffix(names->bytes[name], names->length[name], &stop) : (String8){ 0 };
+        const String8 suffix = undefined ? foreign_link_bound_suffix(names, name, &stop) : (String8){ 0 };
         if (suffix.length != 0)
         {
             uint32_t* slot = link_section_slot(index, suffix);
@@ -5373,7 +5376,7 @@ static __attribute__((noinline)) void foreign_link_script_names(ForeignLink* out
             const SymbolId symbol = output->names[name];
             const uint8_t source = symbol != 0 ? symbols->source[symbol] : BUSTER_LINK_SOURCE_ABSOLUTE;
             if ((source == BUSTER_LINK_SOURCE_NONE || source == BUSTER_LINK_SOURCE_LINKER) &&
-                foreign_link_bound_suffix(names->bytes[name], names->length[name], NULL).length != 0)
+                foreign_link_bound_suffix(names, name, NULL).length != 0)
             {
                 symbols->source[symbol] = BUSTER_LINK_SOURCE_NONE;
                 if ((weak >> at & 1) != 0)

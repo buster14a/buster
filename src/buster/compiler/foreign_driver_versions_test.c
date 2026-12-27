@@ -339,6 +339,101 @@ static void foreign_driver_test_version_copies(ForeignTestTally* tally, const ch
     }
 }
 
+// Names that the linker defines, with a version: the linker has no such version, so only an object's or a library's definition answers.
+// A strong reference without one is refused by its whole name, a weak one is 0 in a static program, and the names without a
+// version stay the linker's. GNU ld, lld and mold agree, but that lld refuses the weak one, and that __data_start is a startup
+// object's there.
+static void foreign_driver_test_version_linker_names(ForeignTestTally* tally, const char* directory, ForeignVersionsFiles* files, String8 interpreter, Arena* arena)
+{
+    static const char* const names[] = { "__start_demo", "__stop_demo", "__data_start", "_end", "__ehdr_start" };
+    static const char* const flags[] = { "-O1", "-fPIC" };
+    static const char* const lanes[] = { "--lanes=1", "--lanes=3" };
+    static const char script[] = "SECTIONS { . = 0x400000 + SIZEOF_HEADERS; .text : { *(.text*) } . = ALIGN(0x1000); demo : { *(demo) } .data : { *(.data*) } }\n";
+    static const char versions[] = "V1 { };\n";
+    enum
+    {
+        // The name alone, and with the version: strong, weak, defined by an object and by a library.
+        PLAIN,
+        STRONG,
+        WEAK,
+        OBJECT,
+        LIBRARY,
+        FORMS,
+    };
+    // What the program returns: 20 for the address 0, 21 for another, and 7 is what the definitions hold.
+    static const int statuses[FORMS] = { [PLAIN] = 21, [WEAK] = 20, [OBJECT] = 7, [LIBRARY] = 7 };
+    ForeignTestPath layout;
+    snprintf(layout, sizeof(layout), "%s/fversions_layout.ld", directory);
+    const bool ready = foreign_test_write(files->script, versions, sizeof(versions) - 1) && foreign_test_write(layout, script, sizeof(script) - 1);
+    foreign_test_expect(tally, ready, "write a version script and a layout", layout);
+    for (uint32_t n = 0; ready && n < BUSTER_ARRAY_LENGTH(names); n += 1)
+    {
+        char text[512];
+        ForeignTestPath source;
+        ForeignTestPath definition;
+        ForeignTestPath library;
+        snprintf(source, sizeof(source), "%s/fversions_named.c", directory);
+        snprintf(definition, sizeof(definition), "%s/fversions_named_%u.o", directory, n);
+        snprintf(library, sizeof(library), "%s/libfversions_named_%u.so", directory, n);
+        snprintf(text, sizeof(text), "int seven = 7;\n__asm__(\".symver seven,%s@V1\");\n", names[n]);
+        char* library_inputs[] = { (char*)"--version-script", files->script, definition };
+        const bool defined = foreign_driver_test_compile_c(tally, "compile a definition of a linker's name at a version", source, definition, text, flags, BUSTER_ARRAY_LENGTH(flags)) &&
+                             foreign_driver_test_link_shared(tally, directory, "versions_named_library", library, library_inputs, BUSTER_ARRAY_LENGTH(library_inputs));
+        for (uint32_t form = 0; defined && form < FORMS; form += 1)
+        {
+            char directives[160];
+            snprintf(directives, sizeof(directives), "%s%s%s", form == PLAIN ? "" : ".symver r,", form == PLAIN ? "" : names[n], form == PLAIN ? "" : form == WEAK ? "@V1\\n.weak r" : "@V1");
+            // By the GOT, and as the address itself.
+            ForeignTestPath objects[2];
+            bool compiled = true;
+            for (uint32_t o = 0; o < BUSTER_ARRAY_LENGTH(objects); o += 1)
+            {
+                snprintf(objects[o], sizeof(objects[o]), "%s/fversions_named_use_%u.o", directory, o);
+                snprintf(text, sizeof(text),
+                         "__attribute__((section(\"demo\"), used)) static int word = 1;\n__asm__(\"%s\");\n"
+                         "int use(void) { int* p; __asm__(\"%s %s%s(%%%%rip), %%0\" : \"=r\"(p)); return p == 0 ? 20 : %s; }\n",
+                         directives, o == 0 ? "mov" : "lea", form == PLAIN ? names[n] : "r", o == 0 ? "@GOTPCREL" : "", form == OBJECT || form == LIBRARY ? "*p" : "21");
+                compiled = foreign_driver_test_compile_c(tally, "compile a reference to a linker's name", source, objects[o], text, flags, BUSTER_ARRAY_LENGTH(flags)) && compiled;
+            }
+            // Static, static as a PIE, and with a linker script that has no place for a GOT; and for a library's definition two
+            // programs that the loader starts.
+            for (uint32_t way = 0; compiled && way < 3 * BUSTER_ARRAY_LENGTH(lanes); way += 1)
+            {
+                const uint32_t kind = way / BUSTER_ARRAY_LENGTH(lanes);
+                char* inputs[10] = { (char*)lanes[way % BUSTER_ARRAY_LENGTH(lanes)], files->start, objects[kind == 2 ? 1 : 0] };
+                uint32_t count = 3;
+                if (form == LIBRARY)
+                {
+                    char* loaded[] = { (char*)(kind == 0 ? "-pie" : "-no-pie"), (char*)"-dynamic-linker", interpreter.pointer, library };
+                    memcpy(&inputs[count], loaded, sizeof(loaded));
+                    count += BUSTER_ARRAY_LENGTH(loaded);
+                }
+                else
+                {
+                    char* fixed[3][2] = { { (char*)"-static", (char*)"--gc-sections" }, { (char*)"-pie", (char*)"--no-dynamic-linker" }, { (char*)"-T", layout } };
+                    memcpy(&inputs[count], fixed[kind], sizeof(fixed[kind]));
+                    count += 2;
+                    inputs[count] = form == OBJECT ? definition : 0;
+                    count += form == OBJECT ? 1 : 0;
+                }
+                // The script defines none of the names but a section's bounds.
+                const bool skipped = kind == 2 && (form == LIBRARY || (form == PLAIN && n >= 2));
+                char wanted[64];
+                snprintf(wanted, sizeof(wanted), "undefined symbol: %s@V1", names[n]);
+                if (form == STRONG && !skipped)
+                {
+                    const String8 refusal = foreign_driver_test_diagnostic(tally, directory, "versions_named_refused", inputs, count, arena);
+                    foreign_test_expect(tally, foreign_driver_test_contains(refusal, wanted), "a linker's name at a version is refused as undefined", refusal.pointer != 0 ? refusal.pointer : wanted);
+                }
+                else if (!skipped)
+                {
+                    foreign_driver_test_invoke(tally, directory, "versions_named", "-o", inputs, count, true, statuses[form], arena);
+                }
+            }
+        }
+    }
+}
+
 static void foreign_driver_test_versions(ForeignTestTally* tally, const char* directory, String8 interpreter, Arena* arena)
 {
     static ForeignVersionsFiles files;
@@ -348,5 +443,6 @@ static void foreign_driver_test_versions(ForeignTestTally* tally, const char* di
         foreign_driver_test_version_nodes(tally, directory, &files, arena);
         foreign_driver_test_version_places(tally, directory, &files, interpreter, arena);
         foreign_driver_test_version_copies(tally, directory, &files, interpreter, arena);
+        foreign_driver_test_version_linker_names(tally, directory, &files, interpreter, arena);
     }
 }
