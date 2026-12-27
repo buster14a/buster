@@ -148,11 +148,20 @@ the last one is the widest, since four holds are few.
   the truth less often. How often a row passes with both looks is a number of its own, and the only one that says how safe a
   verdict is.
 
-**How often a change passes is being measured for this sampling,** with fresh samples of two equal builds and of builds with a
-planted delay, for links and for relinks apart. Until those rates are here, [the earlier comparison][equal] gives an idea for the
-links: a single row that is 1% slower among 19 equal ones passed in 7% to 9% of the cases, one that is 1.5% slower in 0.1% at
-most, and one that is 2% slower never.
+**How often a single row passes,** [by the calculation][sampling] from samples of two equal builds. The numbers for slower heads
+are 95% upper bounds of the worst row:
 
+| The head is slower by | It passes in | It's found in |
+| ---: | ---: | ---: |
+| nothing | 98.5% to 100% | |
+| 1% | 4.3% at most | |
+| 1.5% | 0.1% at most | 50% to 100% |
+| 2% | 0.06% at most | 98% to 100% |
+
+- **In all other cases it's undecided,** and doesn't pass. With a planted delay for 1.5% four of six rows ended so: `hello_pie-one`,
+  `synth_g-default`, `letter-synthcpp_g` and `shared-synth_o`. So don't rely on them to find a slowdown of that size.
+- **A change that does nothing passes all 35 rows in about 94% of the comparisons,** if the rows are independent. That is an
+  estimate and no measured rate.
 - **An interval in the table is one row's.** All rows seldom have the truth at once, so a single row that reads 0.995
   [0.991, 0.999] is no finding. The gate asks each row one question: whether it is at most 1% slower.
 
@@ -163,6 +172,5 @@ most, and one that is 2% slower never.
 - **No other linkers.** `benchmark-link` and `benchmark-foreign --linkers` compare with those
   ([guide](link-benchmark.md)).
 
-[equal]: https://github.com/buster14a/buster-performance/tree/main/docs/measurements/linker-comparison-equal-builds-6269-2026-12-24
 [sampling]: https://github.com/buster14a/buster-performance/tree/main/docs/measurements/linker-sampling-6269-2026-12-25
 [record]: https://github.com/buster14a/buster-performance/tree/main/docs/measurements/linker-merge-default-5841-2026-12-23
