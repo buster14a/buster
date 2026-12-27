@@ -707,6 +707,7 @@ BUSTER_WF_COLD static void wf_cli_apply(const WfCli* cli, WfEngine* eng)
 {
     eng->in_files = cli->in_files;
     eng->in_file_count = cli->in_count;
+    eng->in_doubt = BUSTER_WF_IN_NAMES_UNREAD;
     eng->pp_nostdinc = cli->nostdinc;
     eng->pp_strict_ansi = cli->strict_ansi;
     eng->dep_track = cli->dep_write;
@@ -800,7 +801,7 @@ static int wf_cli_dep_dir_fd_seen[8];
 // Opens a depfile in place without O_TRUNC (#5826). In batch mode, shares the engine's cached output directory fds and
 // uses an O_CREAT|O_EXCL fast path (switching to direct O_CREAT after two consecutive EEXIST hits in a directory, like
 // wf_open_elf_out_cold). Single-unit compiles open directly with O_CREAT so incremental rebuilds avoid a wasted EEXIST.
-BUSTER_WF_COLD static int wf_cli_open_dep_cold(WfEngine* eng, const char* path, bool* out_is_fresh, bool* out_is_link)
+BUSTER_WF_COLD static int wf_cli_open_dep_cold(WfEngine* eng, const char* path, bool* out_is_fresh, uint8_t* out_is_link)
 {
     int dir_fd = AT_FDCWD;
     const char* rel_name = path;
@@ -863,7 +864,7 @@ BUSTER_WF_COLD static int wf_cli_open_dep_cold(WfEngine* eng, const char* path, 
     }
     int fd = -1;
     bool is_fresh = false;
-    *out_is_link = false;
+    *out_is_link = 0u;
     if (eng->batch_mode && (eexist_cnt == NULL || *eexist_cnt < 2u))
     {
         const long raw = wf_sys_openat_raw(dir_fd, rel_name, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
@@ -893,12 +894,12 @@ BUSTER_WF_COLD static int wf_cli_open_dep_cold(WfEngine* eng, const char* path, 
     return fd;
 }
 
-BUSTER_WF_COLD static void wf_cli_dep_open_if_needed(WfCliDepWriter* w)
+BUSTER_WF_COLD_END static void wf_cli_dep_open_if_needed(WfCliDepWriter* w)
 {
     if (!w->opened)
     {
         w->opened = true;
-        bool is_link = false;
+        uint8_t is_link = 0u;
         w->fd = wf_cli_open_dep_cold(w->eng, w->path, &w->is_fresh, &is_link);
         if (w->fd < 0)
         {
@@ -907,19 +908,13 @@ BUSTER_WF_COLD static void wf_cli_dep_open_if_needed(WfCliDepWriter* w)
         else if (!w->is_fresh)
         {
             struct stat before;
-            const bool known = fstat(w->fd, &before) == 0;
-            const WfSameFile input = known ? wf_out_is_input(w->eng, &before, is_link) : WF_FILE_UNKNOWN;
-            w->before_size = known && S_ISREG(before.st_mode) ? (uint64_t)before.st_size : 0u;
-            w->ok = input == WF_FILE_OTHER;
-            if (!w->ok)
-            {
-                w->eng->fail_reason = input == WF_FILE_SAME ? "the depfile is an input file" : "cannot tell whether the depfile is an input file";
-            }
+            w->ok = wf_may_write_over(w->eng, w->fd, is_link != 0u, &before, "the depfile is an input file", "cannot tell whether the depfile is an input file");
+            w->before_size = w->ok && S_ISREG(before.st_mode) ? (uint64_t)before.st_size : 0u;
         }
     }
 }
 
-BUSTER_WF_COLD static void wf_cli_dep_flush(WfCliDepWriter* w)
+BUSTER_WF_COLD_END static void wf_cli_dep_flush(WfCliDepWriter* w)
 {
     if (w->ok && !w->opened)
     {
@@ -1261,7 +1256,7 @@ BUSTER_WF_COLD static uint64_t* wf_cli_dep_mark_listed(const WfCli* cli, const W
 // Removes an output of a unit that failed if it is a regular file, as gcc and clang do. So special files such as /dev/null
 // are left alone, and a name that leads to no file or to one that nobody can ask about. An input stays as well, and what may
 // be one: a unit that failed has written to none, but its outputs may be named as one.
-BUSTER_WF_COLD static void wf_cli_unlink_regular(const WfCli* cli, const char* path)
+BUSTER_WF_COLD_END static void wf_cli_unlink_regular(const WfCli* cli, const char* path)
 {
     struct stat st;
     bool stale = path != NULL && path[0] != '\0' && stat(path, &st) == 0 && S_ISREG(st.st_mode);

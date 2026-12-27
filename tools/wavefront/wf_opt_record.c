@@ -62,7 +62,7 @@ static const char* wf_opt_default_object(const char* in_file, char buf[1024])
 }
 
 // PATH if it leads to the file that RECORD describes, or if nobody can say that it doesn't: SAME has which. Else NULL.
-BUSTER_WF_COLD static const char* wf_opt_record_hit(const struct stat* record, const char* path, WfSameFile* same)
+BUSTER_WF_COLD_END static const char* wf_opt_record_hit(const struct stat* record, const char* path, WfSameFile* same)
 {
     *same = path[0] != '\0' ? wf_is_file_cold(path, record) : WF_FILE_OTHER;
     return *same != WF_FILE_OTHER ? path : NULL;

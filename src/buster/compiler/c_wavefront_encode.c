@@ -223,7 +223,7 @@ static inline bool wf_is_file_unknown(long error)
     return error != 0 && error != -ENOENT && error != -ENOTDIR && error != -ELOOP;
 }
 
-BUSTER_WF_COLD
+BUSTER_WF_COLD_END
 static WfSameFile wf_is_file_cold(const char* path, const struct stat* st)
 {
     struct stat other;
@@ -239,7 +239,7 @@ static inline uint64_t wf_file_id(const struct stat* st)
 
 // Whether the file that ST describes is one of those the driver was given to compile, by whatever name. An input whose
 // identity isn't noted, in_ids having 0 or being NULL, is asked who it is.
-BUSTER_WF_COLD
+BUSTER_WF_COLD_END
 static WfSameFile wf_is_input_cold(const WfEngine* eng, const struct stat* st)
 {
     const __m512i id = _mm512_set1_epi64((long long)wf_file_id(st));

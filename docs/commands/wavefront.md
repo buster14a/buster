@@ -121,7 +121,7 @@ written over either (`cannot tell whether the output file is an input file`). Th
 something else replaces during the compile isn't protected. Headers aren't inputs here: `-o a.h` writes over `a.h`, as with
 gcc and clang.
 
-It costs 42 instructions a file and no system call (`wf_out_is_input`). The writers know the old file's size and link count anyway,
+It costs 42 instructions a file and no system call (`wf_may_write_over`). The writers know the old file's size and link count anyway,
 and every file is opened with `O_NOFOLLOW` first, which says whether its name is a link. Every input is asked who it is only
 where that leaves it open: an input is a link, is called `*.o` or `*.d` or didn't open, or an output is a link or has a second
 name. One case is missed, in a run over several files that hasn't read them all ahead, as `buster-wf-cc` does with 256 or more:
