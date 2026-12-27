@@ -1407,6 +1407,61 @@ static bool wf_test_attr_memo_renumbered(void)
     return ok;
 }
 
+// Force every token boundary independently of how the lexer batches this source.
+// The first declaration must be delivered, the following definition kept whole (#6486).
+static bool wf_test_kr_tiles(void)
+{
+    static const char* const units[] = {
+        "int g(int) __attribute__((unused)); int (*factory(k))(int) char k; { return k ? g : 0; }",
+        "int x __attribute__((aligned(8))); int (*row(a, i))[3] int (*a)[3]; int i; { return a + i; }",
+        "int g(void) __attribute__((weak)); int (*(*f(p, k))(int))(int) int (*(*p)(int))(int); char k; { return k ? p : 0; }",
+        "typedef int T; int (*f(k, p))(int) T k; int (*p)(int); { return k ? p : 0; }",
+    };
+    bool ok = wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES);
+    if (ok)
+    {
+        for (uint32_t u = 0u; ok && u < sizeof(units) / sizeof(units[0]); u += 1u)
+        {
+            if (u != 0u)
+            {
+                wf_engine_reset_warm(&eng);
+            }
+            const size_t len = strlen(units[u]);
+            memcpy(eng.src_arena, units[u], len);
+            memset(eng.src_arena + len, 0, BUSTER_WF_SRC_PAD);
+            eng.src = eng.src_arena;
+            eng.src_len = len;
+            eng.src_mapped_len = 0u;
+            eng.src_arena_used = 8192u;
+            wf_init_src_frame_0(&eng, "<kr_tiles>", len);
+            ok = wf_run_frontend_only(&eng, false);
+            const uint32_t count = eng.tile->count;
+            uint32_t first = 0u;
+            while (first < count && eng.tile->kind[first] != WF_TOK_SEMI)
+            {
+                first += 1u;
+            }
+            first += 1u;
+            ok = ok && first < count && eng.tile->kind[count - 1u] == WF_TOK_RBRACE;
+            for (uint32_t n = first; ok && n < count; n += 1u)
+            {
+                eng.carry_brace = 0u;
+                eng.carry_paren = 0u;
+                eng.tile->count = n;
+                wf_structure_tile(&eng);
+                const uint32_t limit = wf_find_tile_safe_limit_cold(eng.tile, n);
+                ok = !eng.failed && limit == first;
+                if (!ok)
+                {
+                    fprintf(stderr, "K&R unit %u at %u tokens: safe limit %u, expected %u\n", u, n, limit, first);
+                }
+            }
+        }
+        wf_engine_destroy(&eng);
+    }
+    return ok;
+}
+
 // Check the byte scan before the nesting checks reject wrapped input. All opens in one block
 // reach the biased total of 128. Mixed tokens move different counts across the eight-byte groups.
 static bool wf_test_depth_scan(void)
@@ -2370,7 +2425,7 @@ static int wf_run_oracle_test(void)
                                         }
                                         if (!done)
                                         {
-                                            if (!wf_test_depth_scan() || !wf_test_qualified_type_tables())
+                                            if (!wf_test_depth_scan() || !wf_test_kr_tiles() || !wf_test_qualified_type_tables())
                                             {
                                                 result = 1;
                                                 done = true;

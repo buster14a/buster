@@ -358,8 +358,11 @@ Part of [the wavefront guide](wavefront.md).
   old-style definitions whose parameters have full declarators. `wf_parse_kr_params_cold` reads each one with
   `wf_parse_decl_item_cold`, the file-scope declarator reader, asking it for parameter array extents (`[static 2]`,
   `[n]`, `[const 3]`), and adjusts arrays and functions to pointers; before, it read stars and a name alone, so
-  `int (*fp)(int)` stayed an `int`. `wf_find_tile_safe_limit_cold` passes over the declarators' parentheses when it
-  looks for the definition a `;` belongs to, so a tile never ends inside the declaration list. A malformed declaration in the list fails the compile. Rows: pointers to
+  `int (*fp)(int)` stayed an `int`. `wf_find_tile_safe_limit_cold` scans the tile masks backwards. If a
+  result declarator leads back to an identifier list followed by a declaration, all intervening semicolons stay with
+  the definition, even past 1,024 tokens ([#6486](https://github.com/buster14a/buster/issues/6486)). The result can
+  be a pointer to an array or a pointer to a function that itself returns a function pointer.
+  A malformed declaration in the list fails the compile. Rows: pointers to
   functions (prototyped, unprototyped, variadic) and to arrays, arrays of function pointers, function and array
   parameters and their typedefs, lists of declarators, an order other than the identifier list's, promoted `char`,
   `short` and `float` parameters, and calls past six integer and eight floating arguments, made without a prototype.
@@ -367,7 +370,10 @@ Part of [the wavefront guide](wavefront.md).
   gcc), linked with clang's `kr_declarator_main.c`, must print what clang `-O0` with clang `-O0` prints. Both files
   are checked at every tile target from 16 to 80 and compiled under ASan+UBSan in `san`. Beside them, six malformed
   lists that clang refuses must fail with their diagnostic and no object, two valid lists must compile, and a list
-  of 60 function pointers (about 720 tokens) must give the same object at tile targets from 100 to 900.
+  of 60 function pointers with nested callbacks must give the same object at targets 100 to 1,500 in steps of ten.
+  The suite also compares complete objects for `krd_pick` at 135 and a small factory at 26 and at the default cut
+  after padding. The driver's `--test` tries every prefix of four small definitions, including the cut after a
+  preceding attributed declaration or typedef.
 - `proto_declarator_callee.c`, `proto_declarator_caller.c`
   ([#5880](https://github.com/buster14a/buster/issues/5880), [#5881](https://github.com/buster14a/buster/issues/5881)):
   prototyped definitions whose parameters have full declarators. `wf_parse_fn_params_cold`'s fast path reads a type,
