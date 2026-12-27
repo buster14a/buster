@@ -2294,7 +2294,7 @@ static bool b2_run_agg_overlap_diff(bool quiet)
     for (uint32_t ci = 0u; ci < 11u && ok; ci += 1u)
     {
         char ir[2048];
-        char why[256];
+        char why[256] = "";
         const int nlen = snprintf(
             ir, sizeof(ir),
             "global @buf data align 16 size 160 = hex \"%s\"\n"
@@ -2322,7 +2322,8 @@ static bool b2_run_agg_overlap_diff(bool quiet)
                            wf_opt_verify_module(&v_arena, &s.mod).ok && b2x_compile(&s.code, &s.mod);
         if (!built)
         {
-            fprintf(stderr, "SELF-TEST FAIL [agg_overlap] %s: IR build/verify/B2 failed (%s)\n", cases[ci].name, why);
+            fprintf(stderr, "SELF-TEST FAIL [agg_overlap] %s: IR build/verify/B2 failed (%s)\n", cases[ci].name,
+                    why[0] != '\0' ? why : "init/verify/compile");
             ok = false;
         }
         else
@@ -2332,14 +2333,19 @@ static bool b2_run_agg_overlap_diff(bool quiet)
             WfOptInterpResult ires;
             wf_interp_open(&ist, &s.mod, BUSTER_WF_INTERP_VA_OBJ_BASE, 0u, &ires);
             const uint32_t copy_sym = wf_opt_mod_find_sym(&s.mod, "copy", 4u);
-            const WfInterpVal arg = { .ty = WF_IR_TY_PTR, .v.u64 = ist.objs[0].base };
-            wf_interp_call(&ist, copy_sym, &arg, 1u);
             uint8_t ir_buf[160];
-            const size_t ioff = (size_t)(ist.objs[0].base - ist.objs[0].page_base);
-            const bool ir_ok = ires.ok && ist.obj_count >= 1u && ist.objs[0].size == 160u;
+            bool ir_ok = ires.ok && copy_sym != UINT32_MAX && ist.objs != NULL && ist.obj_count >= 1u &&
+                         ist.objs[0].size == 160u && ist.objs[0].data != NULL;
             if (ir_ok)
             {
-                memcpy(ir_buf, ist.objs[0].data + ioff, 160u);
+                const WfInterpVal arg = { .ty = WF_IR_TY_PTR, .v.u64 = ist.objs[0].base };
+                wf_interp_call(&ist, copy_sym, &arg, 1u);
+                const size_t ioff = (size_t)(ist.objs[0].base - ist.objs[0].page_base);
+                ir_ok = ires.ok && ist.objs[0].size == 160u && ist.objs[0].data != NULL;
+                if (ir_ok)
+                {
+                    memcpy(ir_buf, ist.objs[0].data + ioff, 160u);
+                }
             }
             wf_interp_close(&ist);
             wf_opt_interp_result_destroy(&ires);
@@ -2421,6 +2427,258 @@ static bool b2_run_agg_overlap_diff(bool quiet)
     if (ok && !quiet)
     {
         printf("[SELF-TEST B2-SoA] PASS: 11 AGG_LOAD+AGG_STORE overlap/disjoint/16B-piece/80B-memcpy IR-vs-native cases match\n");
+    }
+    return ok;
+}
+
+// Independent B2 verifier test for AGG_STORE absorption: rejects planted one-copy folds on every overlapping / unknown-offset /
+// large-self-copy case, and accepts the real two-copy snapshots as well as legal single-piece, multi-hop disjoint, and fixed-alloca folds.
+static bool b2_run_agg_overlap_checker(bool quiet)
+{
+    static const struct
+    {
+        const char* name;
+        const char* ir;
+        bool plant_reject;
+        uint32_t size;
+        uint8_t copy_op;
+    } cases[14] = {
+        {
+            "fwd16_p0",
+            "fn @f(ptr) -> void [auto] {\nbb0:\n"
+            "  %0:ptr = param 0\n  %1:i64 = iconst 8\n  %2:ptr = ptradd %0, %1\n"
+            "  %3:agg = agg.load %0 size 16 piece 0 align 1 alias 0\n"
+            "  agg.store %2, %3 size 16 piece 0 align 1 alias 0\n  ret\n}\n",
+            true, 16u, WF_MOP2_COPY,
+        },
+        {
+            "bwd16_p0",
+            "fn @f(ptr) -> void [auto] {\nbb0:\n"
+            "  %0:ptr = param 0\n  %1:i64 = iconst 8\n  %2:ptr = ptradd %0, %1\n"
+            "  %3:agg = agg.load %2 size 16 piece 0 align 1 alias 0\n"
+            "  agg.store %0, %3 size 16 piece 0 align 1 alias 0\n  ret\n}\n",
+            true, 16u, WF_MOP2_COPY,
+        },
+        {
+            "fwd24_p0",
+            "fn @f(ptr) -> void [auto] {\nbb0:\n"
+            "  %0:ptr = param 0\n  %1:i64 = iconst 8\n  %2:ptr = ptradd %0, %1\n"
+            "  %3:agg = agg.load %0 size 24 piece 0 align 1 alias 0\n"
+            "  agg.store %2, %3 size 24 piece 0 align 1 alias 0\n  ret\n}\n",
+            true, 24u, WF_MOP2_COPY,
+        },
+        {
+            "fwd80_p0",
+            "fn @f(ptr) -> void [auto] {\nbb0:\n"
+            "  %0:ptr = param 0\n  %1:i64 = iconst 8\n  %2:ptr = ptradd %0, %1\n"
+            "  %3:agg = agg.load %0 size 80 piece 0 align 1 alias 0\n"
+            "  agg.store %2, %3 size 80 piece 0 align 1 alias 0\n  ret\n}\n",
+            true, 80u, WF_MOP2_MEMCPY,
+        },
+        {
+            "self80_p0",
+            "fn @f(ptr) -> void [auto] {\nbb0:\n"
+            "  %0:ptr = param 0\n"
+            "  %1:agg = agg.load %0 size 80 piece 0 align 1 alias 0\n"
+            "  agg.store %0, %1 size 80 piece 0 align 1 alias 0\n  ret\n}\n",
+            true, 80u, WF_MOP2_MEMCPY,
+        },
+        {
+            "hops_ovl16",
+            "fn @f(ptr) -> void [auto] {\nbb0:\n"
+            "  %0:ptr = param 0\n  %1:i64 = iconst 4\n  %2:ptr = ptradd %0, %1\n  %3:ptr = ptradd %2, %1\n"
+            "  %4:agg = agg.load %0 size 16 piece 0 align 1 alias 0\n"
+            "  agg.store %3, %4 size 16 piece 0 align 1 alias 0\n  ret\n}\n",
+            true, 16u, WF_MOP2_COPY,
+        },
+        {
+            "dyn_param16",
+            "fn @f(ptr, i64) -> void [auto] {\nbb0:\n"
+            "  %0:ptr = param 0\n  %1:i64 = param 1\n  %2:ptr = ptradd %0, %1\n"
+            "  %3:agg = agg.load %0 size 16 piece 0 align 1 alias 0\n"
+            "  agg.store %2, %3 size 16 piece 0 align 1 alias 0\n  ret\n}\n",
+            true, 16u, WF_MOP2_COPY,
+        },
+        {
+            "disj16_p0",
+            "fn @f(ptr) -> void [auto] {\nbb0:\n"
+            "  %0:ptr = param 0\n  %1:i64 = iconst 16\n  %2:ptr = ptradd %0, %1\n"
+            "  %3:agg = agg.load %0 size 16 piece 0 align 1 alias 0\n"
+            "  agg.store %2, %3 size 16 piece 0 align 1 alias 0\n  ret\n}\n",
+            false, 16u, WF_MOP2_COPY,
+        },
+        {
+            "fwd16_p16",
+            "fn @f(ptr) -> void [auto] {\nbb0:\n"
+            "  %0:ptr = param 0\n  %1:i64 = iconst 8\n  %2:ptr = ptradd %0, %1\n"
+            "  %3:agg = agg.load %0 size 16 piece 16 align 1 alias 0\n"
+            "  agg.store %2, %3 size 16 piece 16 align 1 alias 0\n  ret\n}\n",
+            false, 16u, WF_MOP2_COPY,
+        },
+        {
+            "bwd16_p16",
+            "fn @f(ptr) -> void [auto] {\nbb0:\n"
+            "  %0:ptr = param 0\n  %1:i64 = iconst 8\n  %2:ptr = ptradd %0, %1\n"
+            "  %3:agg = agg.load %2 size 16 piece 16 align 1 alias 0\n"
+            "  agg.store %0, %3 size 16 piece 16 align 1 alias 0\n  ret\n}\n",
+            false, 16u, WF_MOP2_COPY,
+        },
+        {
+            "disj80_p0",
+            "fn @f(ptr) -> void [auto] {\nbb0:\n"
+            "  %0:ptr = param 0\n  %1:i64 = iconst 80\n  %2:ptr = ptradd %0, %1\n"
+            "  %3:agg = agg.load %0 size 80 piece 0 align 1 alias 0\n"
+            "  agg.store %2, %3 size 80 piece 0 align 1 alias 0\n  ret\n}\n",
+            false, 80u, WF_MOP2_MEMCPY,
+        },
+        {
+            "hops_disj16",
+            "fn @f(ptr) -> void [auto] {\nbb0:\n"
+            "  %0:ptr = param 0\n  %1:i64 = iconst 8\n  %2:ptr = ptradd %0, %1\n  %3:ptr = ptradd %2, %1\n"
+            "  %4:agg = agg.load %0 size 16 piece 0 align 1 alias 0\n"
+            "  agg.store %3, %4 size 16 piece 0 align 1 alias 0\n  ret\n}\n",
+            false, 16u, WF_MOP2_COPY,
+        },
+        {
+            "two_allocas24",
+            "fn @f(ptr) -> void [auto] {\nbb0:\n"
+            "  %0:ptr = param 0\n  %1:ptr = alloca size 24 align 8\n  %2:ptr = alloca size 24 align 8\n"
+            "  %3:agg = agg.load %0 size 24 piece 0 align 1 alias 0\n"
+            "  agg.store %1, %3 size 24 piece 0 align 1 alias 0\n"
+            "  %4:agg = agg.load %1 size 24 piece 0 align 1 alias 0\n"
+            "  agg.store %2, %4 size 24 piece 0 align 1 alias 0\n"
+            "  %5:agg = agg.load %2 size 24 piece 0 align 1 alias 0\n"
+            "  agg.store %0, %5 size 24 piece 0 align 1 alias 0\n  ret\n}\n",
+            false, 24u, WF_MOP2_COPY,
+        },
+        {
+            "param_to_alloca24",
+            "fn @f(ptr) -> void [auto] {\nbb0:\n"
+            "  %0:ptr = param 0\n  %1:ptr = alloca size 24 align 8\n"
+            "  %2:agg = agg.load %0 size 24 piece 0 align 1 alias 0\n"
+            "  agg.store %1, %2 size 24 piece 0 align 1 alias 0\n"
+            "  %3:i64 = load %1 align 8 alias 0\n  store %0, %3 align 8 alias 0\n  ret\n}\n",
+            false, 24u, WF_MOP2_COPY,
+        },
+    };
+    bool ok = true;
+    for (uint32_t ci = 0u; ci < 14u && ok; ci += 1u)
+    {
+        char why[256] = "";
+        B2xSuite s;
+        WfOptIrArena v_arena;
+        memset(&s, 0, sizeof(s));
+        memset(&v_arena, 0, sizeof(v_arena));
+        const bool built = wf_opt_ir_arena_init(&v_arena, UINT64_C(2) << 20) &&
+                           wf_opt_mod_init(&s.mod, UINT64_C(8) << 20) &&
+                           wf_opt_parse_ir(cases[ci].ir, strlen(cases[ci].ir), &s.mod, why, sizeof(why)) &&
+                           wf_opt_verify_module(&v_arena, &s.mod).ok && b2x_compile(&s.code, &s.mod);
+        if (!built)
+        {
+            fprintf(stderr, "SELF-TEST FAIL [agg_overlap_checker] %s: build/B2 failed (%s)\n", cases[ci].name,
+                    why[0] != '\0' ? why : "init/verify/compile");
+            ok = false;
+        }
+        else
+        {
+            const WfOptFunc* const fn = &s.mod.funcs[0];
+            const WfOptB2FuncOut* const real_out = &s.code.outs[0];
+            WfOptB2VerifyErr real_err;
+            memset(&real_err, 0, sizeof(real_err));
+            real_err.ok = true;
+            const bool real_ok = wf_b2_verify_match(&v_arena, fn, 0u, real_out, &real_err) && real_err.ok;
+            uint32_t load_row = UINT32_MAX;
+            uint32_t store_row = UINT32_MAX;
+            for (uint32_t i = 0u; i < fn->inst_count; i += 1u)
+            {
+                if (fn->insts[i].op == WF_IR_OP_AGG_LOAD && load_row == UINT32_MAX)
+                {
+                    load_row = i;
+                }
+                else if (fn->insts[i].op == WF_IR_OP_AGG_STORE && fn->insts[i].op1 == load_row && store_row == UINT32_MAX)
+                {
+                    store_row = i;
+                }
+            }
+            if (!real_ok || load_row == UINT32_MAX || store_row == UINT32_MAX)
+            {
+                fprintf(stderr, "SELF-TEST FAIL [agg_overlap_checker] %s: real verify failed (%s)\n",
+                        cases[ci].name, real_err.msg[0] != '\0' ? real_err.msg : "missing load/store");
+                ok = false;
+            }
+            else if (cases[ci].plant_reject)
+            {
+                // Real lowering must keep the two-copy snapshot (not folded).
+                const bool kept_load = real_out->folded_away[load_row] == 0u;
+                WfOptMop vmops_buf[64];
+                uint8_t folded_buf[64];
+                uint32_t blk_off[4] = { 0u, 0u, 0u, 0u };
+                uint32_t blk_cnt[4] = { 0u, 0u, 0u, 0u };
+                uint32_t w = 0u;
+                bool mutated = false;
+                for (uint32_t k = 0u; k < real_out->vmop_count && w < 64u; k += 1u)
+                {
+                    WfOptMop m = real_out->vmops[k];
+                    if (m.ir_id == load_row)
+                    {
+                        continue;
+                    }
+                    if (m.ir_id == store_row && m.op == cases[ci].copy_op)
+                    {
+                        m.v_src1 = fn->insts[load_row].op0;
+                        m.flags = (uint8_t)(m.flags & ~BUSTER_WF_VMOP_F_HAS_MEM);
+                        m.cc_scale = 0u;
+                        m.aux = cases[ci].size;
+                        mutated = true;
+                    }
+                    vmops_buf[w++] = m;
+                }
+                memcpy(folded_buf, real_out->folded_away, fn->inst_count);
+                folded_buf[load_row] = 1u;
+                blk_cnt[0] = w;
+                WfOptB2FuncOut planted = *real_out;
+                planted.vmops = vmops_buf;
+                planted.vmop_count = w;
+                planted.bb_vmop_off = blk_off;
+                planted.bb_vmop_cnt = blk_cnt;
+                planted.folded_away = folded_buf;
+                WfOptB2VerifyErr perr;
+                memset(&perr, 0, sizeof(perr));
+                perr.ok = true;
+                wf_opt_ir_arena_reset(&v_arena);
+                const bool planted_accepted = wf_b2_verify_match(&v_arena, fn, 0u, &planted, &perr) && perr.ok;
+                if (!kept_load || !mutated || planted_accepted || perr.item_idx != store_row)
+                {
+                    fprintf(stderr, "SELF-TEST FAIL [agg_overlap_checker] %s: kept=%d mut=%d accepted=%d err_item=%u (want store %u)\n",
+                            cases[ci].name, (int)kept_load, (int)mutated, (int)planted_accepted, perr.item_idx, store_row);
+                    ok = false;
+                }
+            }
+            else
+            {
+                // Legal one-copy fold: every AGG_LOAD must be folded away and accepted by wf_b2_verify_match above.
+                bool all_folded = true;
+                for (uint32_t i = 0u; i < fn->inst_count; i += 1u)
+                {
+                    if (fn->insts[i].op == WF_IR_OP_AGG_LOAD && real_out->folded_away[i] == 0u)
+                    {
+                        all_folded = false;
+                    }
+                }
+                if (!all_folded)
+                {
+                    fprintf(stderr, "SELF-TEST FAIL [agg_overlap_checker] %s: legal fold did not absorb AGG_LOAD\n", cases[ci].name);
+                    ok = false;
+                }
+            }
+        }
+        b2x_free(&s.code);
+        wf_opt_mod_destroy(&s.mod);
+        wf_opt_ir_arena_destroy(&v_arena);
+    }
+    if (ok && !quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: independent checker rejects 7 planted overlapping/unknown/large-self folds and accepts 7 legal folds\n");
     }
     return ok;
 }
@@ -2639,7 +2897,7 @@ int main(int argc, char** argv)
               b2_run_access_choices(quiet) && b2_run_arith_choices(quiet) && b2_run_frame_places(quiet) && b2_run_operand_symbols(quiet) &&
               b2_run_wide_refusals(quiet) && b2_run_call_prices(quiet) && b2_run_call_choices(quiet) &&
               b2_run_price_memory(quiet) && b2_run_many_prices(quiet) && b2_run_write_blocks(quiet) &&
-              b2_run_agg_overlap_diff(quiet)) ? 0 : 1;
+              b2_run_agg_overlap_diff(quiet) && b2_run_agg_overlap_checker(quiet)) ? 0 : 1;
     }
     else if (arg_ok && do_exec && only_fn != NULL)
     {

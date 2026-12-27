@@ -1554,6 +1554,72 @@ static bool wf_b2v_absorbs_aggregate(const WfB2vCtx* c, uint32_t b, uint32_t i, 
            c->use_cnt[v] == 1u && c->mem_epoch[v] == c->mem_epoch[i];
 }
 
+// Whether absorbing AGG_LOAD at SRC into AGG_STORE at DST (COUNT bytes, copy piece width PIECE) preserves snapshot semantics.
+// Provenance assumptions: (1) a single-piece COPY (0/1/2/4/8 B, or 16 B when wf_b2_copy_piece selects 16 B) reads all source
+// bytes before writing any destination byte; (2) up to 4 constant-offset PTRADD hops bounded to [-2^30, +2^30] cannot overflow
+// int64_t, so equal bases with separation >= COUNT are disjoint, and exact self-copy (sep == 0) is allowed only for small COPY
+// (never >BUSTER_WF_B2_SMALL_COPY MEMCPY); (3) a fixed stack ALLOCA (op0 == NONE) is a fresh local object that cannot overlap
+// another distinct fixed ALLOCA, a pre-existing caller PARAM pointer, or static SYMADDR storage.
+static bool wf_b2v_copy_peel_safe(const WfB2vCtx* c, uint32_t dst_ptr, uint32_t src_ptr, uint32_t count, uint32_t piece)
+{
+    bool ok = count == 0u || count == 1u || count == 2u || count == 4u || count == 8u ||
+              (count == 16u && wf_b2_copy_piece(count, piece) == 16u);
+    if (!ok)
+    {
+        const WfOptFunc* const fn = c->fn;
+        const uint32_t ni = fn->inst_count;
+        uint32_t dbase = dst_ptr;
+        int64_t doff = 0;
+        bool dconst = true;
+        for (uint32_t hop = 0u; hop < 4u && dbase < ni && fn->insts[dbase].op == WF_IR_OP_PTRADD; hop += 1u)
+        {
+            const uint32_t o1 = fn->insts[dbase].op1;
+            const bool is_imm = o1 < ni && fn->insts[o1].op == WF_IR_OP_ICONST;
+            const int64_t step = is_imm ? (int64_t)fn->aux[o1].imm_u64 : 0;
+            if (is_imm && step >= -(INT64_C(1) << 30) && step <= (INT64_C(1) << 30))
+            {
+                doff += step;
+            }
+            else
+            {
+                dconst = false;
+            }
+            dbase = fn->insts[dbase].op0;
+        }
+        uint32_t sbase = src_ptr;
+        int64_t soff = 0;
+        bool sconst = true;
+        for (uint32_t hop = 0u; hop < 4u && sbase < ni && fn->insts[sbase].op == WF_IR_OP_PTRADD; hop += 1u)
+        {
+            const uint32_t o1 = fn->insts[sbase].op1;
+            const bool is_imm = o1 < ni && fn->insts[o1].op == WF_IR_OP_ICONST;
+            const int64_t step = is_imm ? (int64_t)fn->aux[o1].imm_u64 : 0;
+            if (is_imm && step >= -(INT64_C(1) << 30) && step <= (INT64_C(1) << 30))
+            {
+                soff += step;
+            }
+            else
+            {
+                sconst = false;
+            }
+            sbase = fn->insts[sbase].op0;
+        }
+        const int64_t diff_i = doff - soff;
+        const uint64_t sep = diff_i >= 0 ? (uint64_t)diff_i : (uint64_t)(-diff_i);
+        const bool same_disjoint = dbase == sbase && dconst && sconst &&
+                                   ((sep == 0u && count <= BUSTER_WF_B2_SMALL_COPY) || sep >= (uint64_t)count);
+        const uint8_t dop = dbase < ni ? fn->insts[dbase].op : (uint8_t)WF_IR_OP_INVALID;
+        const uint8_t sop = sbase < ni ? fn->insts[sbase].op : (uint8_t)WF_IR_OP_INVALID;
+        const bool d_alloca = dop == WF_IR_OP_ALLOCA && fn->insts[dbase].op0 == BUSTER_WF_IR_VAL_NONE;
+        const bool s_alloca = sop == WF_IR_OP_ALLOCA && fn->insts[sbase].op0 == BUSTER_WF_IR_VAL_NONE;
+        const bool d_ext = dop == WF_IR_OP_PARAM || dop == WF_IR_OP_SYMADDR;
+        const bool s_ext = sop == WF_IR_OP_PARAM || sop == WF_IR_OP_SYMADDR;
+        const bool diff_disjoint = dbase != sbase && ((d_alloca && (s_alloca || s_ext)) || (s_alloca && d_ext));
+        ok = same_disjoint || diff_disjoint;
+    }
+    return ok;
+}
+
 // Whether the registers of class CLS hold no byte behind an aggregate's SIZE.
 static bool wf_b2v_regs_fit(uint8_t cls, uint32_t size)
 {
@@ -2175,7 +2241,8 @@ static bool wf_b2v_memory_row(const WfB2vCtx* c, uint32_t b, uint32_t i, const W
         {
             const bool absorbs = wf_b2v_absorbs_aggregate(c, b, i, load);
             const uint32_t either = absorbs && wf_ir_aux_hi(fn->aux[load].imm_u64) > piece ? wf_ir_aux_hi(fn->aux[load].imm_u64) : piece;
-            ok = absorbs && wf_b2v_matches_copy(c, m, wf_b2v_copy(to, fn->insts[load].op0, count, either, frame, 0u, disp));
+            ok = absorbs && wf_b2v_copy_peel_safe(c, ins->op0, fn->insts[load].op0, count, either) &&
+                 wf_b2v_matches_copy(c, m, wf_b2v_copy(to, fn->insts[load].op0, count, either, frame, 0u, disp));
         }
     }
     else
