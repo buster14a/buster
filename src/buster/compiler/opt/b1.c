@@ -5133,13 +5133,35 @@ static WfB1Val wf_b1_store_agg_ssa_cold(WfB1FnCtx* fc, WfB1Val lhs, WfB1Val rhs,
     }
     if (!direct_done && wf_b1_ok(fc))
     {
-        const uint32_t dptr = wf_b1_addr_of(fc, lhs);
-        fc->ssa->promo_flags |= BUSTER_WF_SSA_PF_AGG_STORE;
-        (void)wf_b1_emit_checked(fc, WF_IR_OP_AGG_STORE, WF_IR_TY_VOID,
-                                 (uint16_t)(lmfl & BUSTER_WF_IR_F_VOLATILE),
-                                 dptr, rv_id, BUSTER_WF_IR_VAL_NONE,
-                                 wf_b1_copy_size(fc, lty), lalias, wf_ir_meta_pack(al, 0u));
-        res = rhs;
+        uint32_t src_val = rv_id;
+        const uint64_t copy_sz = wf_b1_copy_size(fc, lty);
+        if (wf_b1_v_kind(lhs) != WF_B1_V_VAR && rv_id < fc->ssa->draft_count &&
+            fc->ssa->draft_inst[rv_id].op == WF_IR_OP_AGG_LOAD && sz > 8u &&
+            !(sz == 16u && (wf_ir_aux_hi(copy_sz) | wf_ir_aux_hi(fc->ssa->draft_aux[rv_id].imm_u64)) >= 16u))
+        {
+            const uint32_t tmp = wf_opt_ssa_emit_stack(fc->ssa, sz, al);
+            if (tmp == BUSTER_WF_IR_VAL_NONE)
+            {
+                wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "temp alloca capacity exceeded");
+            }
+            else
+            {
+                (void)wf_b1_emit_checked(fc, WF_IR_OP_AGG_STORE, WF_IR_TY_VOID, 0u, tmp, rv_id,
+                                         BUSTER_WF_IR_VAL_NONE, copy_sz, 0u, wf_ir_meta_pack(al, 0u));
+                src_val = wf_b1_emit_checked(fc, WF_IR_OP_AGG_LOAD, WF_IR_TY_AGG, 0u, tmp, BUSTER_WF_IR_VAL_NONE,
+                                             BUSTER_WF_IR_VAL_NONE, copy_sz, 0u, wf_ir_meta_pack(al, 0u));
+            }
+        }
+        if (wf_b1_ok(fc))
+        {
+            const uint32_t dptr = wf_b1_addr_of(fc, lhs);
+            fc->ssa->promo_flags |= BUSTER_WF_SSA_PF_AGG_STORE;
+            (void)wf_b1_emit_checked(fc, WF_IR_OP_AGG_STORE, WF_IR_TY_VOID,
+                                     (uint16_t)(lmfl & BUSTER_WF_IR_F_VOLATILE),
+                                     dptr, src_val, BUSTER_WF_IR_VAL_NONE,
+                                     copy_sz, lalias, wf_ir_meta_pack(al, 0u));
+            res = rhs;
+        }
     }
     return res;
 }
@@ -5788,29 +5810,63 @@ static void wf_b1_note_alloca_deref_cold(WfB1FnCtx* fc, uint32_t ptr, uint32_t s
                     const uint32_t dsz = wf_ir_type_bytes(d_irty);
                     if (dsz != 0u && dsz <= 8u)
                     {
-                        const bool use_list = ssa->small_scal_count <= 16u;
-                        const uint32_t nscan = use_list ? (uint32_t)ssa->small_scal_count : ssa->var_count;
-                        uint32_t rem = ssa->addr_taken_small_scalars;
-                        for (uint32_t k = 0u; k < nscan && rem != 0u; k += 1u)
+                        if (base_aid == ssa->late_alloca_id)
                         {
-                            const uint32_t v = use_list ? (uint32_t)ssa->small_scal_vids[k] : k;
-                            WfOptSsaVar* const sv = &ssa->vars[v];
-                            if ((sv->read_flags & BUSTER_WF_SSA_VAR_ADDR_TAKEN_SMALL) != 0u)
+                            const uint32_t v = wf_opt_ssa_find_late_vid(ssa, base_off);
+                            if (v < ssa->var_count)
                             {
-                                if (sv->alloca_inst == base_aid && (uint64_t)sv->alloca_off == base_off)
+                                WfOptSsaVar* const sv = &ssa->vars[v];
+                                if ((sv->read_flags & BUSTER_WF_SSA_VAR_ADDR_TAKEN_SMALL) != 0u &&
+                                    wf_ir_type_bytes(sv->ir_ty) == dsz)
                                 {
-                                    if (wf_ir_type_bytes(sv->ir_ty) == dsz)
-                                    {
-                                        ssa->promo_flags |= BUSTER_WF_SSA_PF_ALLOCA_DEREF;
-                                        sv->read_flags =
-                                            (uint8_t)((sv->read_flags & ~BUSTER_WF_SSA_VAR_ADDR_TAKEN_SMALL) |
-                                                      BUSTER_WF_SSA_VAR_UNADDRESSED_SMALL);
-                                        ssa->unaddressed_small_scalars += 1u;
-                                        ssa->addr_taken_small_scalars -= 1u;
-                                    }
-                                    break;
+                                    ssa->promo_flags |= BUSTER_WF_SSA_PF_ALLOCA_DEREF;
+                                    sv->read_flags =
+                                        (uint8_t)((sv->read_flags & ~BUSTER_WF_SSA_VAR_ADDR_TAKEN_SMALL) |
+                                                  BUSTER_WF_SSA_VAR_UNADDRESSED_SMALL);
+                                    ssa->unaddressed_small_scalars += 1u;
+                                    ssa->addr_taken_small_scalars -= 1u;
                                 }
-                                rem -= 1u;
+                            }
+                        }
+                        else if (ssa->addr_scal_count != 0u)
+                        {
+                            const bool use_list = ssa->addr_scal_count <= 64u;
+                            const uint32_t nscan = use_list ? (uint32_t)ssa->addr_scal_count : ssa->var_count;
+                            uint32_t rem = ssa->addr_taken_small_scalars;
+                            for (uint32_t k = 0u; k < nscan && rem != 0u; k += 1u)
+                            {
+                                const uint32_t v = use_list ? (uint32_t)ssa->addr_scal_vids[k] : k;
+                                WfOptSsaVar* const sv = &ssa->vars[v];
+                                if ((sv->read_flags & BUSTER_WF_SSA_VAR_ADDR_TAKEN_SMALL) != 0u)
+                                {
+                                    if (sv->alloca_inst == base_aid && (uint64_t)sv->alloca_off == base_off)
+                                    {
+                                        if (wf_ir_type_bytes(sv->ir_ty) == dsz)
+                                        {
+                                            ssa->promo_flags |= BUSTER_WF_SSA_PF_ALLOCA_DEREF;
+                                            sv->read_flags =
+                                                (uint8_t)((sv->read_flags & ~BUSTER_WF_SSA_VAR_ADDR_TAKEN_SMALL) |
+                                                          BUSTER_WF_SSA_VAR_UNADDRESSED_SMALL);
+                                            ssa->unaddressed_small_scalars += 1u;
+                                            ssa->addr_taken_small_scalars -= 1u;
+                                            if (use_list)
+                                            {
+                                                ssa->addr_scal_count -= 1u;
+                                                ssa->addr_scal_vids[k] = ssa->addr_scal_vids[ssa->addr_scal_count];
+                                            }
+                                            if (ssa->small_scal_count < 128u && v <= UINT16_MAX)
+                                            {
+                                                ssa->small_scal_vids[ssa->small_scal_count++] = (uint16_t)v;
+                                            }
+                                            else
+                                            {
+                                                ssa->small_scal_count = 129u;
+                                            }
+                                        }
+                                        break;
+                                    }
+                                    rem -= 1u;
+                                }
                             }
                         }
                     }
@@ -5825,48 +5881,99 @@ static void wf_b1_clear_unaddressed_scalar_cold(WfB1FnCtx* fc, WfB1Val rhs)
 {
     WfOptSsaBuilder* const ssa = fc->ssa;
     const uint8_t rk = wf_b1_v_kind(rhs);
-    if (rk == WF_B1_V_VAR)
-    {
-        const uint32_t vid = wf_b1_v_id(rhs);
-        if (vid < ssa->var_count && (ssa->vars[vid].read_flags & BUSTER_WF_SSA_VAR_UNADDRESSED_SMALL) != 0u)
-        {
-            const bool track_rearm = fc->fn_desc->tok_count <= 512u;
-            ssa->vars[vid].read_flags =
-                (uint8_t)((ssa->vars[vid].read_flags & ~BUSTER_WF_SSA_VAR_UNADDRESSED_SMALL) |
-                          (track_rearm ? BUSTER_WF_SSA_VAR_ADDR_TAKEN_SMALL : 0u));
-            ssa->unaddressed_small_scalars -= 1u;
-            ssa->addr_taken_small_scalars += track_rearm ? 1u : 0u;
-        }
-    }
-    else if (rk == WF_B1_V_ADDR)
+    uint32_t hit_v = UINT32_MAX;
+    uint32_t hit_slot = UINT32_MAX;
+    bool hit_is_late = false;
+    if (rk == WF_B1_V_ADDR)
     {
         const uint32_t aid = wf_b1_v_id(rhs);
-        if (aid < ssa->draft_count && ssa->draft_inst[aid].op == WF_IR_OP_ALLOCA)
+        if (aid == ssa->late_alloca_id)
+        {
+            const uint32_t v = wf_opt_ssa_find_late_vid(ssa, (uint64_t)(uint32_t)wf_b1_v_disp(rhs));
+            if (v < ssa->var_count && (ssa->vars[v].read_flags & BUSTER_WF_SSA_VAR_UNADDRESSED_SMALL) != 0u)
+            {
+                hit_v = v;
+                hit_is_late = true;
+            }
+        }
+        else if (ssa->small_scal_count != 0u && aid < ssa->draft_count && ssa->draft_inst[aid].op == WF_IR_OP_ALLOCA)
         {
             const uint32_t asz = wf_ir_aux_lo(ssa->draft_aux[aid].imm_u64);
-            if (aid == ssa->late_alloca_id || (asz >= 1u && asz <= 16u && (asz & (asz - 1u)) == 0u))
+            if (asz >= 1u && asz <= 16u && (asz & (asz - 1u)) == 0u)
             {
-                const bool track_rearm = fc->fn_desc->tok_count <= 512u;
                 const uint32_t disp = (uint32_t)wf_b1_v_disp(rhs);
-                const bool use_list = ssa->small_scal_count <= 16u;
+                const bool use_list = ssa->small_scal_count <= 128u;
                 const uint32_t nscan = use_list ? (uint32_t)ssa->small_scal_count : ssa->var_count;
                 uint32_t rem = ssa->unaddressed_small_scalars;
                 for (uint32_t k = nscan; k > 0u && rem != 0u; k -= 1u)
                 {
                     const uint32_t v = use_list ? (uint32_t)ssa->small_scal_vids[k - 1u] : (k - 1u);
-                    WfOptSsaVar* const sv = &ssa->vars[v];
+                    const WfOptSsaVar* const sv = &ssa->vars[v];
                     if ((sv->read_flags & BUSTER_WF_SSA_VAR_UNADDRESSED_SMALL) != 0u)
                     {
                         if (sv->alloca_inst == aid && sv->alloca_off == disp)
                         {
-                            sv->read_flags = (uint8_t)((sv->read_flags & ~BUSTER_WF_SSA_VAR_UNADDRESSED_SMALL) |
-                                                       (track_rearm ? BUSTER_WF_SSA_VAR_ADDR_TAKEN_SMALL : 0u));
-                            ssa->unaddressed_small_scalars -= 1u;
-                            ssa->addr_taken_small_scalars += track_rearm ? 1u : 0u;
+                            hit_v = v;
+                            hit_slot = use_list ? (k - 1u) : UINT32_MAX;
                             break;
                         }
                         rem -= 1u;
                     }
+                }
+            }
+        }
+    }
+    else if (rk == WF_B1_V_VAR)
+    {
+        const uint32_t vid = wf_b1_v_id(rhs);
+        if (vid < ssa->var_count && (ssa->vars[vid].read_flags & BUSTER_WF_SSA_VAR_UNADDRESSED_SMALL) != 0u)
+        {
+            hit_v = vid;
+            hit_is_late = ssa->vars[vid].alloca_inst == ssa->late_alloca_id;
+            if (!hit_is_late && ssa->small_scal_count <= 128u)
+            {
+                for (uint32_t k = ssa->small_scal_count; k > 0u; k -= 1u)
+                {
+                    if ((uint32_t)ssa->small_scal_vids[k - 1u] == vid)
+                    {
+                        hit_slot = k - 1u;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    if (hit_v != UINT32_MAX)
+    {
+        const bool track_rearm = fc->fn_desc->tok_count <= 512u;
+        ssa->vars[hit_v].read_flags =
+            (uint8_t)((ssa->vars[hit_v].read_flags & ~BUSTER_WF_SSA_VAR_UNADDRESSED_SMALL) |
+                      (track_rearm ? BUSTER_WF_SSA_VAR_ADDR_TAKEN_SMALL : 0u));
+        ssa->unaddressed_small_scalars -= 1u;
+        if (track_rearm)
+        {
+            ssa->addr_taken_small_scalars += 1u;
+        }
+        if (!hit_is_late)
+        {
+            if (ssa->unaddressed_small_scalars == 0u)
+            {
+                ssa->small_scal_count = 0u;
+            }
+            else if (hit_slot != UINT32_MAX && ssa->small_scal_count <= 128u)
+            {
+                ssa->small_scal_count -= 1u;
+                ssa->small_scal_vids[hit_slot] = ssa->small_scal_vids[ssa->small_scal_count];
+            }
+            if (track_rearm)
+            {
+                if (ssa->addr_scal_count < 64u && hit_v <= UINT16_MAX)
+                {
+                    ssa->addr_scal_vids[ssa->addr_scal_count++] = (uint16_t)hit_v;
+                }
+                else
+                {
+                    ssa->addr_scal_count = 65u;
                 }
             }
         }

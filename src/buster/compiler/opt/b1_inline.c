@@ -4146,14 +4146,29 @@ static void wf_inl_note_small_alloca_arg_cold(WfOptSsaBuilder* ssa, const uint32
                     disp = (uint32_t)ssa->draft_aux[oi].imm_u64;
                 }
             }
-            if (aid != BUSTER_WF_IR_VAL_NONE)
+            if (aid == ssa->late_alloca_id)
             {
-                const bool use_list = ssa->small_scal_count <= 16u;
-                const uint32_t nscan = use_list ? (uint32_t)ssa->small_scal_count : ssa->var_count;
+                const uint32_t v = wf_opt_ssa_find_late_vid(ssa, (uint64_t)disp);
+                if (v < ssa->var_count)
+                {
+                    WfOptSsaVar* const sv = &ssa->vars[v];
+                    if ((sv->read_flags & BUSTER_WF_SSA_VAR_ADDR_TAKEN_SMALL) != 0u)
+                    {
+                        sv->read_flags = (uint8_t)((sv->read_flags & ~BUSTER_WF_SSA_VAR_ADDR_TAKEN_SMALL) |
+                                                   BUSTER_WF_SSA_VAR_UNADDRESSED_SMALL);
+                        ssa->unaddressed_small_scalars += 1u;
+                        ssa->addr_taken_small_scalars -= 1u;
+                    }
+                }
+            }
+            else if (aid != BUSTER_WF_IR_VAL_NONE && ssa->addr_scal_count != 0u)
+            {
+                const bool use_list = ssa->addr_scal_count <= 64u;
+                const uint32_t nscan = use_list ? (uint32_t)ssa->addr_scal_count : ssa->var_count;
                 uint32_t rem = ssa->addr_taken_small_scalars;
                 for (uint32_t k = 0u; k < nscan && rem != 0u; k += 1u)
                 {
-                    const uint32_t v = use_list ? (uint32_t)ssa->small_scal_vids[k] : k;
+                    const uint32_t v = use_list ? (uint32_t)ssa->addr_scal_vids[k] : k;
                     WfOptSsaVar* const sv = &ssa->vars[v];
                     if ((sv->read_flags & BUSTER_WF_SSA_VAR_ADDR_TAKEN_SMALL) != 0u)
                     {
@@ -4163,6 +4178,19 @@ static void wf_inl_note_small_alloca_arg_cold(WfOptSsaBuilder* ssa, const uint32
                                                        BUSTER_WF_SSA_VAR_UNADDRESSED_SMALL);
                             ssa->unaddressed_small_scalars += 1u;
                             ssa->addr_taken_small_scalars -= 1u;
+                            if (use_list)
+                            {
+                                ssa->addr_scal_count -= 1u;
+                                ssa->addr_scal_vids[k] = ssa->addr_scal_vids[ssa->addr_scal_count];
+                            }
+                            if (ssa->small_scal_count < 128u && v <= UINT16_MAX)
+                            {
+                                ssa->small_scal_vids[ssa->small_scal_count++] = (uint16_t)v;
+                            }
+                            else
+                            {
+                                ssa->small_scal_count = 129u;
+                            }
                             break;
                         }
                         rem -= 1u;

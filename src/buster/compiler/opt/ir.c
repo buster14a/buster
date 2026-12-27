@@ -74,9 +74,11 @@ static inline void wf_opt_metric_max_u64(uint64_t* dst, uint64_t val)
 #define BUSTER_WF_OPT_SSA_COLD_OZ __attribute__((noinline, cold, minsize))
 #if defined(__ELF__)
 #define BUSTER_WF_OPT_SSA_PROMO_COLD __attribute__((noinline, cold, preserve_most, aligned(16), section(".wf_opt_agg")))
+#define BUSTER_WF_OPT_SSA_SCAL_COLD __attribute__((noinline, cold, preserve_most, aligned(16), section(".wf_opt_promo_s")))
 #define BUSTER_WF_OPT_SSA_SCAL_OZ __attribute__((noinline, cold, preserve_most, minsize, aligned(16), section(".wf_opt_promo_s")))
 #else
 #define BUSTER_WF_OPT_SSA_PROMO_COLD __attribute__((noinline, cold, preserve_most))
+#define BUSTER_WF_OPT_SSA_SCAL_COLD __attribute__((noinline, cold, preserve_most))
 #define BUSTER_WF_OPT_SSA_SCAL_OZ __attribute__((noinline, cold, preserve_most, minsize))
 #endif
 #else
@@ -84,6 +86,7 @@ static inline void wf_opt_metric_max_u64(uint64_t* dst, uint64_t val)
 #define BUSTER_WF_OPT_SSA_OS __attribute__((noinline))
 #define BUSTER_WF_OPT_SSA_COLD_OZ BUSTER_WF_COLD
 #define BUSTER_WF_OPT_SSA_PROMO_COLD BUSTER_WF_COLD
+#define BUSTER_WF_OPT_SSA_SCAL_COLD BUSTER_WF_COLD
 #define BUSTER_WF_OPT_SSA_SCAL_OZ BUSTER_WF_COLD
 #endif
 
@@ -3706,29 +3709,67 @@ static BUSTER_WF_OPT_SSA_SCAL_OZ uint32_t wf_opt_ssa_append_late_sub_cold(WfOptS
     {
         if (b->late_sub_count == 1u)
         {
-            b->late_sub = (uint32_t*)wf_opt_ir_arena_alloc(&b->scratch, 128u * sizeof(uint32_t), 64u);
+            b->late_sub = (uint32_t*)wf_opt_ir_arena_alloc(&b->scratch, 192u * sizeof(uint32_t), 64u);
             if (b->late_sub != NULL)
             {
                 b->late_sub[0] = 0u;
                 b->late_sub[64] = prev_sz;
+                b->late_sub[128] = b->late_sub0_vid;
                 b->late_sub[1] = off;
                 b->late_sub[65] = sz;
+                b->late_sub[129] = UINT32_MAX;
                 b->late_sub_count = 2u;
             }
             else
             {
                 b->promo_flags |= BUSTER_WF_SSA_PF_LATE_SUB_OVERFLOW;
+                if (b->late_sub0_vid < b->var_count)
+                {
+                    const uint8_t rf = b->vars[b->late_sub0_vid].read_flags;
+                    if ((rf & BUSTER_WF_SSA_VAR_UNADDRESSED_SMALL) != 0u)
+                    {
+                        b->unaddressed_small_scalars -= 1u;
+                    }
+                    if ((rf & BUSTER_WF_SSA_VAR_ADDR_TAKEN_SMALL) != 0u)
+                    {
+                        b->addr_taken_small_scalars -= 1u;
+                    }
+                    b->vars[b->late_sub0_vid].read_flags =
+                        (uint8_t)(rf & ~(BUSTER_WF_SSA_VAR_UNADDRESSED_SMALL | BUSTER_WF_SSA_VAR_ADDR_TAKEN_SMALL));
+                }
             }
         }
         else if (b->late_sub_count >= 2u && b->late_sub_count < 64u && b->late_sub != NULL)
         {
             b->late_sub[b->late_sub_count] = off;
             b->late_sub[64u + (uint32_t)b->late_sub_count] = sz;
+            b->late_sub[128u + (uint32_t)b->late_sub_count] = UINT32_MAX;
             b->late_sub_count += 1u;
         }
         else
         {
             b->promo_flags |= BUSTER_WF_SSA_PF_LATE_SUB_OVERFLOW;
+            if (b->late_sub != NULL)
+            {
+                for (uint32_t k = 0u; k < (uint32_t)b->late_sub_count; k += 1u)
+                {
+                    const uint32_t v = b->late_sub[128u + k];
+                    if (v < b->var_count)
+                    {
+                        const uint8_t rf = b->vars[v].read_flags;
+                        if ((rf & BUSTER_WF_SSA_VAR_UNADDRESSED_SMALL) != 0u)
+                        {
+                            b->unaddressed_small_scalars -= 1u;
+                        }
+                        if ((rf & BUSTER_WF_SSA_VAR_ADDR_TAKEN_SMALL) != 0u)
+                        {
+                            b->addr_taken_small_scalars -= 1u;
+                        }
+                        b->vars[v].read_flags =
+                            (uint8_t)(rf & ~(BUSTER_WF_SSA_VAR_UNADDRESSED_SMALL | BUSTER_WF_SSA_VAR_ADDR_TAKEN_SMALL));
+                    }
+                }
+            }
         }
     }
     return off;
@@ -3825,21 +3866,76 @@ static BUSTER_WF_OPT_SSA_PROMO_COLD uint32_t wf_opt_ssa_copy_bb0_single_agg_cold
     return wf_opt_ssa_copy_bb0_non_param_agg_cold(b, fn, draft_to_final, out_i);
 }
 
+static BUSTER_WF_OPT_SSA_SCAL_COLD uint32_t wf_opt_ssa_find_late_vid(const WfOptSsaBuilder* ssa, uint64_t off)
+{
+    uint32_t vid = UINT32_MAX;
+    if ((ssa->promo_flags & BUSTER_WF_SSA_PF_LATE_SUB_OVERFLOW) == 0u)
+    {
+        if (ssa->late_sub_count == 1u)
+        {
+            vid = off == 0u ? ssa->late_sub0_vid : UINT32_MAX;
+        }
+        else if (ssa->late_sub_count >= 2u && ssa->late_sub != NULL)
+        {
+            uint32_t lo = 0u;
+            uint32_t hi = ssa->late_sub_count;
+            while (lo < hi)
+            {
+                const uint32_t mid = (lo + hi) >> 1;
+                if ((uint64_t)ssa->late_sub[mid] < off)
+                {
+                    lo = mid + 1u;
+                }
+                else
+                {
+                    hi = mid;
+                }
+            }
+            if (lo < (uint32_t)ssa->late_sub_count && (uint64_t)ssa->late_sub[lo] == off)
+            {
+                vid = ssa->late_sub[128u + lo];
+            }
+        }
+    }
+    return vid;
+}
+
 static BUSTER_WF_OPT_SSA_SCAL_OZ void wf_opt_ssa_note_small_scalar_cold(WfOptSsaBuilder* b, uint32_t var_id,
                                                                         uint8_t ir_ty, uint32_t size, uint16_t align)
 {
     if (size >= 1u && (size & (size - 1u)) == 0u && align <= 16u && wf_ir_type_bytes(ir_ty) == size)
     {
-        b->promo_flags |= BUSTER_WF_SSA_PF_SMALL_ALLOCA;
-        b->vars[var_id].read_flags = BUSTER_WF_SSA_VAR_UNADDRESSED_SMALL;
-        b->unaddressed_small_scalars += 1u;
-        if (b->small_scal_count < 16u && var_id <= UINT16_MAX)
+        const bool is_late = b->vars[var_id].alloca_inst == b->late_alloca_id;
+        if (is_late)
         {
-            b->small_scal_vids[b->small_scal_count++] = (uint16_t)var_id;
+            if ((b->promo_flags & BUSTER_WF_SSA_PF_LATE_SUB_OVERFLOW) == 0u)
+            {
+                b->promo_flags |= BUSTER_WF_SSA_PF_SMALL_ALLOCA;
+                b->vars[var_id].read_flags = BUSTER_WF_SSA_VAR_UNADDRESSED_SMALL;
+                b->unaddressed_small_scalars += 1u;
+                if (b->late_sub_count == 1u)
+                {
+                    b->late_sub0_vid = var_id;
+                }
+                else if (b->late_sub_count >= 2u && b->late_sub != NULL)
+                {
+                    b->late_sub[128u + (uint32_t)b->late_sub_count - 1u] = var_id;
+                }
+            }
         }
         else
         {
-            b->small_scal_count = 17u;
+            b->promo_flags |= BUSTER_WF_SSA_PF_SMALL_ALLOCA;
+            b->vars[var_id].read_flags = BUSTER_WF_SSA_VAR_UNADDRESSED_SMALL;
+            b->unaddressed_small_scalars += 1u;
+            if (b->small_scal_count < 128u && var_id <= UINT16_MAX)
+            {
+                b->small_scal_vids[b->small_scal_count++] = (uint16_t)var_id;
+            }
+            else
+            {
+                b->small_scal_count = 129u;
+            }
         }
     }
 }
@@ -3851,9 +3947,9 @@ static BUSTER_WF_OPT_SSA_SCAL_OZ void wf_opt_ssa_remap_promo_cold(WfOptSsaBuilde
     {
         b->late_alloca_id = draft_to_final[b->late_alloca_id];
     }
-    if (b->unaddressed_small_scalars != 0u)
+    if (b->small_scal_count != 0u && b->unaddressed_small_scalars != 0u)
     {
-        const bool use_list = b->small_scal_count <= 16u;
+        const bool use_list = b->small_scal_count <= 128u;
         const uint32_t nscan = use_list ? (uint32_t)b->small_scal_count : b->var_count;
         uint32_t rem = b->unaddressed_small_scalars;
         for (uint32_t k = 0u; k < nscan && rem != 0u; k += 1u)
@@ -3910,6 +4006,7 @@ static BUSTER_WF_OPT_SSA_COLD_OZ uint32_t wf_opt_ssa_emit_stack_off(WfOptSsaBuil
             b->draft_aux[aid].meta = wf_ir_meta_pack((uint16_t)al, 0u);
             off = 0u;
             b->late_sub_count = 1u;
+            b->late_sub0_vid = UINT32_MAX;
         }
         else
         {
@@ -4355,7 +4452,7 @@ static BUSTER_WF_OPT_SSA_COLD_OZ bool wf_opt_ssa_finalize_single_bb_slow(
             fn->block_cap = 1u;
             fn->inst_count = out_i;
             fn->inst_cap = max_final;
-            if (BUSTER_UNLIKELY(b->late_alloca_id < nd || b->unaddressed_small_scalars != 0u))
+            if (BUSTER_UNLIKELY(b->late_alloca_id < nd || b->small_scal_count != 0u))
             {
                 wf_opt_ssa_remap_promo_cold(b, draft_to_final, nd);
             }
@@ -6156,7 +6253,7 @@ static BUSTER_WF_OPT_SSA_COLD_OZ bool wf_opt_ssa_finalize_slow_cold(
 
             fn->inst_count = out_i;
             fn->inst_cap = max_final_insts;
-            if (BUSTER_UNLIKELY(!draft_is_identity && (b->late_alloca_id < nd || b->unaddressed_small_scalars != 0u)))
+            if (BUSTER_UNLIKELY(!draft_is_identity && (b->late_alloca_id < nd || b->small_scal_count != 0u)))
             {
                 wf_opt_ssa_remap_promo_cold(b, draft_to_final, nd);
             }

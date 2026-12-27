@@ -17,18 +17,21 @@
 #define BUSTER_WF_PROMO_COLD __attribute__((cold, section(".wf_opt_promo")))
 #define BUSTER_WF_PROMO_WARM __attribute__((noinline, minsize, section(".wf_opt_promo")))
 #define BUSTER_WF_PROMO_OZ __attribute__((noinline, minsize, section(".wf_opt_promo")))
+#define BUSTER_WF_PROMO_SCAL_COLD __attribute__((noinline, cold, aligned(16), section(".wf_opt_promo_s")))
 #define BUSTER_WF_PROMO_SCAL_WARM __attribute__((noinline, minsize, section(".wf_opt_promo_s")))
 #define BUSTER_WF_PROMO_SCAL_OZ __attribute__((noinline, minsize, section(".wf_opt_promo_s")))
 #elif defined(__GNUC__) && defined(__x86_64__) && defined(__ELF__)
 #define BUSTER_WF_PROMO_COLD __attribute__((cold, section(".wf_opt_promo")))
 #define BUSTER_WF_PROMO_WARM __attribute__((noinline, section(".wf_opt_promo")))
 #define BUSTER_WF_PROMO_OZ __attribute__((noinline, section(".wf_opt_promo")))
+#define BUSTER_WF_PROMO_SCAL_COLD __attribute__((noinline, cold, aligned(16), section(".wf_opt_promo_s")))
 #define BUSTER_WF_PROMO_SCAL_WARM __attribute__((noinline, section(".wf_opt_promo_s")))
 #define BUSTER_WF_PROMO_SCAL_OZ __attribute__((noinline, section(".wf_opt_promo_s")))
 #else
 #define BUSTER_WF_PROMO_COLD
 #define BUSTER_WF_PROMO_WARM __attribute__((noinline))
 #define BUSTER_WF_PROMO_OZ __attribute__((noinline))
+#define BUSTER_WF_PROMO_SCAL_COLD __attribute__((noinline))
 #define BUSTER_WF_PROMO_SCAL_WARM __attribute__((noinline))
 #define BUSTER_WF_PROMO_SCAL_OZ __attribute__((noinline))
 #endif
@@ -7031,7 +7034,7 @@ static BUSTER_WF_PROMO_SCAL_WARM void wf_promo_scal_scan_ptrs_avx512(WfPromoScal
 // Uses compact stack state (up to 254 objects, growable scratch ptr/hit buffers up to 4096/16384) and zero
 // instruction-array copies; rewrites promoted LOADs in-place via canonical same-type WF_IR_OP_BITCAST (or
 // copied ICONST) so zero operand-remapping pass is needed.
-static BUSTER_WF_PROMO_SCAL_OZ bool wf_opt_promote_scalars_fast(WfOptModule* mod, WfOptFunc* fn, WfOptIrArena* scratch,
+static BUSTER_WF_PROMO_SCAL_COLD bool wf_opt_promote_scalars_fast(WfOptModule* mod, WfOptFunc* fn, WfOptIrArena* scratch,
                                                            const WfOptSsaBuilder* ssa_hint, uint32_t late_id,
                                                            uint32_t late_small_count, uint64_t late_mask,
                                                            uint32_t cand_count, const uint32_t* stack_iid,
@@ -8053,47 +8056,63 @@ static BUSTER_WF_PROMO_SCAL_WARM bool wf_opt_promote_func(WfOptModule* mod, WfOp
         if (exact_scalars)
         {
             lmask = 0u;
-            const bool have_late =
-                (ssa_hint->promo_flags & BUSTER_WF_SSA_PF_LATE_SUB_OVERFLOW) == 0u && ssa_hint->late_sub_count >= 2u &&
-                ssa_hint->late_sub != NULL && ssa_hint->late_alloca_id < fn->inst_count &&
+            const bool late_ok =
+                (ssa_hint->promo_flags & BUSTER_WF_SSA_PF_LATE_SUB_OVERFLOW) == 0u &&
+                ssa_hint->late_alloca_id < fn->inst_count &&
                 insts[ssa_hint->late_alloca_id].op == WF_IR_OP_ALLOCA &&
                 insts[ssa_hint->late_alloca_id].op0 == BUSTER_WF_IR_VAL_NONE;
-            const bool use_list = ssa_hint->small_scal_count <= 16u;
-            const uint32_t nscan = use_list ? (uint32_t)ssa_hint->small_scal_count : ssa_hint->var_count;
-            uint32_t rem = ssa_hint->unaddressed_small_scalars;
-            for (uint32_t k = 0u; k < nscan && rem != 0u; k += 1u)
+            if (late_ok && ssa_hint->late_sub_count == 1u)
             {
-                const uint32_t v = use_list ? (uint32_t)ssa_hint->small_scal_vids[k] : k;
-                const WfOptSsaVar* const sv = &ssa_hint->vars[v];
-                if ((sv->read_flags & BUSTER_WF_SSA_VAR_UNADDRESSED_SMALL) != 0u)
+                const uint32_t v0 = ssa_hint->late_sub0_vid;
+                if (v0 < ssa_hint->var_count &&
+                    (ssa_hint->vars[v0].read_flags & BUSTER_WF_SSA_VAR_UNADDRESSED_SMALL) != 0u)
                 {
-                    rem -= 1u;
-                    const uint32_t id = sv->alloca_inst;
-                    if (have_late && id == ssa_hint->late_alloca_id)
+                    const uint32_t sz = wf_ir_aux_lo(aux[ssa_hint->late_alloca_id].imm_u64);
+                    if (wf_promo_size_ok(sz, true))
                     {
-                        const int32_t sub =
-                            wf_promo_bsearch_late_sub(ssa_hint->late_sub, ssa_hint->late_sub_count, sv->alloca_off);
-                        if (sub >= 0 && ssa_hint->late_sub[sub] == sv->alloca_off &&
-                            wf_promo_size_ok(ssa_hint->late_sub[64u + (uint32_t)sub], true))
-                        {
-                            const uint64_t bit = UINT64_C(1) << (uint32_t)sub;
-                            if ((lmask & bit) == 0u)
-                            {
-                                lmask |= bit;
-                                late_small_count += 1u;
-                            }
-                        }
+                        cand_iid[cand_count] = ssa_hint->late_alloca_id;
+                        cand_sz[cand_count] = (uint8_t)sz;
+                        cand_count += 1u;
                     }
-                    else if (cand_count < 64u && id < fn->inst_count &&
-                             (id != ssa_hint->late_alloca_id || ssa_hint->late_sub_count <= 1u) &&
-                             insts[id].op == WF_IR_OP_ALLOCA && insts[id].op0 == BUSTER_WF_IR_VAL_NONE)
+                }
+            }
+            else if (late_ok && ssa_hint->late_sub_count >= 2u && ssa_hint->late_sub != NULL)
+            {
+                for (uint32_t sub = 0u; sub < (uint32_t)ssa_hint->late_sub_count; sub += 1u)
+                {
+                    const uint32_t v = ssa_hint->late_sub[128u + sub];
+                    if (v < ssa_hint->var_count &&
+                        (ssa_hint->vars[v].read_flags & BUSTER_WF_SSA_VAR_UNADDRESSED_SMALL) != 0u &&
+                        wf_promo_size_ok(ssa_hint->late_sub[64u + sub], true))
                     {
-                        const uint32_t sz = wf_ir_aux_lo(aux[id].imm_u64);
-                        if (wf_promo_size_ok(sz, true))
+                        lmask |= UINT64_C(1) << sub;
+                        late_small_count += 1u;
+                    }
+                }
+            }
+            if (ssa_hint->small_scal_count != 0u)
+            {
+                const bool use_list = ssa_hint->small_scal_count <= 128u;
+                const uint32_t nscan = use_list ? (uint32_t)ssa_hint->small_scal_count : ssa_hint->var_count;
+                uint32_t rem = ssa_hint->unaddressed_small_scalars;
+                for (uint32_t k = 0u; k < nscan && rem != 0u; k += 1u)
+                {
+                    const uint32_t v = use_list ? (uint32_t)ssa_hint->small_scal_vids[k] : k;
+                    const WfOptSsaVar* const sv = &ssa_hint->vars[v];
+                    if ((sv->read_flags & BUSTER_WF_SSA_VAR_UNADDRESSED_SMALL) != 0u)
+                    {
+                        rem -= 1u;
+                        const uint32_t id = sv->alloca_inst;
+                        if (cand_count < 64u && id < fn->inst_count && id != ssa_hint->late_alloca_id &&
+                            insts[id].op == WF_IR_OP_ALLOCA && insts[id].op0 == BUSTER_WF_IR_VAL_NONE)
                         {
-                            cand_iid[cand_count] = id;
-                            cand_sz[cand_count] = (uint8_t)sz;
-                            cand_count += 1u;
+                            const uint32_t sz = wf_ir_aux_lo(aux[id].imm_u64);
+                            if (wf_promo_size_ok(sz, true))
+                            {
+                                cand_iid[cand_count] = id;
+                                cand_sz[cand_count] = (uint8_t)sz;
+                                cand_count += 1u;
+                            }
                         }
                     }
                 }
@@ -8269,7 +8288,7 @@ static BUSTER_WF_PROMO_SCAL_WARM bool wf_opt_promote_func(WfOptModule* mod, WfOp
                     (void)wf_opt_promote_scalars_fast(mod, fn, scratch, ssa_hint, late_id, late_small_count, lmask,
                                                       cand_count, stack_ptr, sz_ptr, alive_mask, allow_union, &rewrote,
                                                       &need_fallback);
-                    run_body = need_fallback && (ssa_hint == NULL || (fn->inst_count <= 512u && (allow_union || (ssa_hint->promo_flags & BUSTER_WF_SSA_PF_ALLOCA_DEREF) != 0u)));
+                    run_body = need_fallback && (ssa_hint == NULL || (fn->inst_count <= 512u && (ssa_hint->promo_flags & BUSTER_WF_SSA_PF_ALLOCA_DEREF) != 0u));
                 }
                 else if (scalar_only && (ssa_hint == NULL || fn->inst_count <= 512u))
                 {

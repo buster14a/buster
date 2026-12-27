@@ -1405,13 +1405,17 @@ struct WfOptSsaBuilder
     uint8_t promo_flags;
     uint8_t late_sub_count;
     uint8_t small_scal_count;
+    uint8_t addr_scal_count;
     uint16_t promo_cost_adj;
     uint16_t unaddressed_small_scalars;
     uint16_t addr_taken_small_scalars;
-    // Lazily allocated 128-u32 scratch buffer ([0..63] offsets, [64..127] sizes) when >= 2 late allocas exist.
+    // Lazily allocated 192-u32 scratch buffer ([0..63] offsets, [64..127] sizes, [128..191] var_ids) when >= 2 late allocas exist.
     uint32_t* late_sub;
-    // Inline var_id list of stack-homed <=16B scalar locals (small_scal_count == 17u signals overflow -> scan vars[]).
-    uint16_t small_scal_vids[16];
+    uint32_t late_sub0_vid;
+    // Standalone (non-late) live unaddressed <=16B scalar locals (swap-removed on clear; 129u = overflow).
+    uint16_t small_scal_vids[128];
+    // Standalone (non-late) live addr-taken <=16B scalar locals for tok_count <= 512 (swap-removed on re-arm; 65u = overflow).
+    uint16_t addr_scal_vids[64];
 };
 
 #define BUSTER_WF_SSA_PF_SMALL_ALLOCA      1u
