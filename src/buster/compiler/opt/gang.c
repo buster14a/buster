@@ -225,6 +225,11 @@ static uint32_t wf_gang_value(WfGang* g, uint32_t v)
         const uint8_t vt = wf_gang_vty(g, ty);
         const uint32_t what = ty == WF_IR_TY_F32 ? WF_VEC_SPLATSS : ty == WF_IR_TY_F64 ? WF_VEC_SPLATSD : WF_VEC_SPLATB + wf_gang_log(size);
         uint32_t value = 0u;
+        if (r->stride == BUSTER_WF_GANG_VARY && v < g->src->inst_count)
+        {
+            // Only a home can have lanes still waiting for a first assignment.
+            wf_gang_refuse(g, "missing vector for a varying operand");
+        }
         if (ty == WF_IR_TY_I1)
         {
             const uint8_t kt = wf_ir_mask_type(g->lanes);
@@ -598,7 +603,11 @@ static void wf_gang_order(WfGang* g)
             }
             for (uint32_t j = 0u; j < bb->hw_count; j += 1u)
             {
-                const uint32_t h = fn->home_writes[bb->hw_off + j].home;
+                const WfOptHomeWrite w = fn->home_writes[bb->hw_off + j];
+                const uint32_t h = w.home;
+                // A home write consumes the original result, even if its only
+                // instruction use can fold it away (e.g. a multiply-add).
+                g->rows[w.val].uses += 1u;
                 g->rows[fn->inst_count + h].stride = BUSTER_WF_GANG_VARY;
                 if ((h == g->loop->iv) != (b == g->latch))
                 {
@@ -1395,7 +1404,7 @@ static void wf_gang_body(WfGang* g, bool tail)
                 }
                 r->scalar = wf_rewrite_emit(&g->out, copy, fn->aux[i]);
             }
-            else if (!(ins.op == WF_IR_OP_PTRADD && r->address))
+            else if (!(ins.op == WF_IR_OP_PTRADD && r->address && r->uses == 1u))
             {
                 for (uint32_t p = 0u; p < g->parts && g->why == NULL; p += 1u)
                 {

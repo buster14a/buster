@@ -126,6 +126,10 @@ static bool wf_gate_spmd(const WfGateCfg* cfg)
         cmd[2] = "-march=x86-64";
         cmd[6] = lanes;
         ok = ok && wf_spmd_run(cfg, cmd, log, true, "-ffp-contract=fast");
+        cmd[2] = target;
+        cmd[6] = BUSTER_SPMD_DIR "reuse.c";
+        cmd[9] = "--opt-verify";
+        ok = ok && wf_spmd_run(cfg, cmd, log, false, "16 lanes") && wf_spmd_native(cfg, obj, cmd[6], NULL, log);
     }
     if (ok)
     {
