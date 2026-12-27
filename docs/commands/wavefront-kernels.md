@@ -9,7 +9,7 @@ of functions that do what the AVX-512 instructions do. `pair` proves two version
 operation of that layer:
 
 ```sh
-build/wf_equiv layer --known tests/wavefront/equiv/layer.tsv src/buster/compiler/host_isa.h
+build/wf_equiv layer --known src/samples/compiler/equiv/layer.tsv src/buster/isa.h
                                                                 # each operation, against the instruction of its name
 build/wf_equiv pair --all kernels.c                             # one file with both versions, under #ifdef __AVX512BW__
 build/wf_equiv pair --function NAME first.c second.c -- -Isrc   # two files, and why one function isn't proved
@@ -51,8 +51,9 @@ vector passed by value, and a few instructions that clang doesn't make for eithe
 
 `layer` reads the operations from the header. It writes a function for each, and for each value that clang accepts as an immediate, and
 compares them with 33 turns. All must be proved. An alias such as `_kand_mask16`, which shares a function of the layer with `_mm512_kand`, is
-compared with the instruction behind its own name. The tool fails if it doesn't understand an operation (`wf_equiv_layer.c` has a table of
-those with an immediate), and for a name that the header takes away from clang with `#undef` without defining it in that form.
+compared with the instruction behind its own name. The tool fails if it doesn't understand an operation (`tests/compiler/equiv_layer.c`
+has a table of those with an immediate), and for a name that the header takes away from clang with `#undef` without defining
+it in that form.
 
 **What is proved,** for the 248 operations of the layer (Host 1, [#6407](https://github.com/buster14a/buster/pull/6407)). A proof is about the bits of
 the result and about memory, and not about the floating-point status, also in the class `every input`:
@@ -63,17 +64,20 @@ the result and about memory, and not about the floating-point status, also in th
 | `chosen masks` | 3 | `_mm512_maskz_loadu_epi8`, `_mm512_mask_storeu_epi8` and `_mm512_mask_storeu_epi16`: a loop over their masks has too many paths. They are proved with any half of a mask beside an empty and a full other half, and with masks that repeat 16 bits. A mistake that only shows if both halves are partly set and differ may not be found. The independent control for that is `wf_host_isa_test`, which runs each operation with 256 random masks and every contiguous one beside the real instruction, with guard pages. It notices such mistakes in all three, but it's a test and no proof |
 | `no defined result` | 1 | `_mm512_undefined_epi32` |
 
-**`tests/wavefront/equiv/layer.tsv` has a line for each operation:** its public name, its class and the exact immediates. The gate fails for a name
-that is missing, new or there twice, for another class, and for another set of immediates. What counts are the proofs: each must be there
+**`src/samples/compiler/equiv/layer.tsv` has a line for each operation:** its public name, its class and the exact immediates. The gate fails for a
+name that is missing, new or there twice, for another class, and for another set of immediates. What counts are the proofs: each must be
+there
 once, and none stands in for another. A header without the layer fails. For a new operation the failure prints the line that it needs:
 add that to `layer.tsv` in the pull request that adds the operation.
 
 ## Tests
 
-- **`tests/wavefront/equiv/kernels.c`** has 28 vector operations in both versions, and 15 with a mistake that such a version could have.
-  `kernels.tsv` has the verdict of each: 28 proofs, two of them to 3 turns, and 15 differences. Any other verdict fails.
+- **`src/samples/compiler/equiv/kernels.c`** has 28 vector operations in both versions, and 15 with a mistake that such a version could
+  have. `kernels.tsv` has the verdict of each: 28 proofs, two of them to 3 turns, and 15 differences. Any other verdict
+  fails.
 - **The self-test** has 75 pairs of versions, 22 small layers and lists, and one in eight of 14,954 forms of vector instructions against the
-  processor. After a change to `wf_equiv_vector.c`, test all of them: `--self-test --every-form` takes about a minute more.
+  processor. After a change to `tests/compiler/equiv_vector.c`, test all of them: `--self-test --every-form` takes about a
+  minute more.
 - **56 of these forms are never tested,** and the tool leaves them undecided. clang doesn't make these for the engine: 36 expansions from memory,
   10 moves of one lane with a mask, and 9 `vpermilps` with a vector of indices. The last one is AVX10.2's `vmovd` between vector registers.
   `eq_wide_gaps` has the list. The self-test counts them among all forms every time, and fails for any other that it can't test.

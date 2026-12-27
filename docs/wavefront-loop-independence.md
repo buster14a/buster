@@ -23,7 +23,7 @@ three follows from disjoint input and output alone.
 
 ## What goes between B1 and B2
 
-In [`wf_opt_codegen_fn`](../src/buster/compiler/c_wavefront_opt_codegen.c), use the final, inlined `WfOptFunc` in
+In [`wf_opt_codegen_fn`](../src/buster/compiler/opt/codegen.c), use the final, inlined `WfOptFunc` in
 `WfOptIr` before `wf_b2_soa_build_func`. Work per function. Keep the original IR available until the replacement
 passes verification. Use one loop analysis and [K-Gang](spmd.md#k-gang) for both forms of C.
 
@@ -56,9 +56,9 @@ phi predecessor order. Rebuild invalidated CFG facts. Check the original and the
 including that the guards dominate every use of their facts. An internal verification failure is a compiler error.
 A refused loop is still plain optimized C and does not by itself fail `--opt-strict`.
 
-The [T1](../src/buster/compiler/c_wavefront_opt_t1.c) and [T3](../src/buster/compiler/c_wavefront_opt_t3.c)
+The [T1](../src/buster/compiler/opt/recognize_t1.c) and [T3](../src/buster/compiler/opt/recognize_t3.c)
 censuses find shapes. For example, change the output subscript of `t1_fir_f32_norestrict` in a copy of the
-[legality fixtures](../tests/wavefront/opt_bench/track2_legality.c) to `y[(unsigned char)i]`.
+[legality fixtures](../src/samples/compiler/opt/bench/track2_legality.c) to `y[(unsigned char)i]`.
 `wf_opt_b1_test --t1-list` can still report `unit`. At 257 outputs, iterations 0 and 256 write the same float.
 The narrowing is harmless only with a range proof, here `outputs <= 256`.
 
@@ -270,7 +270,7 @@ the [T4 proof](#t4-byte-tables) before testing any element beyond the hit.
 3. Only a miss with another demanded element permits the next block. Never unconditionally read ahead. With
    `p = page_end - 16`, `n = 4096` and a hit at 3, the correct answer is 3 with no access to the following page.
 
-This is a target-specific first-match operation. The [interpreter](../src/buster/compiler/c_wavefront_opt_interp.c)
+This is a target-specific first-match operation. The [interpreter](../src/buster/compiler/opt/interp.c)
 checks that `WF_IR_OP_LOAD_ALIGNED_PAGE` stays mapped **and** that every active lane is in the object. The first
 hit is unknown before the load, so a bound mask alone cannot meet that contract. For an unknown extent require
 an S4 operation that exposes only the first-match result. Its oracle checks the mapped block and demands defined
@@ -284,7 +284,7 @@ ordinary storage for all 16, 64 or 256 bytes. `& 63` proves only the former. Use
 object accessed through a pointer to that array, or a valid C17 `[static N]` parameter contract. A decayed
 `t[N]`, a cast and an arbitrary `restrict` pointer provide no such size.
 
-[`wf_opt_proven_extent`](../src/buster/compiler/c_wavefront_opt.c) returns **elements**. Preserve that fact with
+[`wf_opt_proven_extent`](../src/buster/compiler/opt/capture.c) returns **elements**. Preserve that fact with
 the originating value through lowering and inlining. Check the element size, remaining extent after offsets and
 lifetime at the use. At joins keep only what holds on every path. Drop stale facts. Require that extra reads
 are unobservable and that no write changes the table. Check output against the table and independently against
@@ -320,7 +320,7 @@ and XOR, with no other carried result. For example, the reflected 32-bit update 
 ### How many checks
 
 Count **dynamic alias pairs**, before any benefit from type-based alias analysis. These are upper bounds for
-the [core 19](../tests/wavefront/opt_bench/array_loops.c), omitting the `k_` prefix. They exclude count, extent,
+the [core 19](../src/samples/compiler/opt/bench/array_loops.c), omitting the `k_` prefix. They exclude count, extent,
 arithmetic and profitability tests. A range comparison can take several instructions.
 
 | Pairs per loop | Loops | Reason |
@@ -424,8 +424,8 @@ plain_matmul_f32 loop=2 refused level=k reason=ordered-fp-sum chosen=j
 plain_lut64      loop=0 refused level=i reason=unknown-table-extent need=64
 ```
 
-Have the [benchmark driver](../tools/wavefront/wf_opt_bench.c) build the plain and legality units with
-`buster-wf-opt -O2 --opt-strict --opt-report --opt-verify`. Keep the independent reference, hand and harness
+Have the [benchmark driver](../src/buster/tools/dev/opt_bench.c) build the plain and legality units with
+`buster-opt -O2 --opt-strict --opt-report --opt-verify`. Keep the independent reference, hand and harness
 builds. Check both the results and the expected decisions. Exercise both destinations of each dynamic check
 with a test-only trace outside timings. For example, on a profitable length `k_add_i32` should take the lane
 path with `d == a` and separate `b`, then the original path with `b == d + 1` even if `d == a`. Compare the
@@ -478,5 +478,5 @@ only. All performance gates remain to be measured with the implementation.
 [t3]: https://github.com/buster14a/buster-performance/tree/e03d85fa48dce4e72db586936246e19c506eba86/docs/measurements/wavefront-t3-census-4969-2026-12-21
 [model]: https://github.com/buster14a/buster-performance/tree/e03d85fa48dce4e72db586936246e19c506eba86/docs/measurements/simd-payoff-model-2026-12-21
 [s0]: https://github.com/buster14a/buster-performance/tree/e03d85fa48dce4e72db586936246e19c506eba86/docs/measurements/spmd-s0-2026-12-22
-[harness]: ../tests/wavefront/opt_bench/track2_harness.c
-[hand]: ../tests/wavefront/opt_bench/track2_hand.c
+[harness]: ../src/samples/compiler/opt/bench/track2_harness.c
+[hand]: ../src/samples/compiler/opt/bench/track2_hand.c

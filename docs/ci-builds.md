@@ -10,7 +10,7 @@ shared host lock.
 
 ## Immutable hosted Zen 5 bundles (#2035)
 
-`tools/ci/zen5-bundle.c` prepares a separate measurement product on a hosted
+`src/buster/tools/ci/zen5-bundle.c` prepares a separate measurement product on a hosted
 runner. It retains the existing build barrier below: one current/base batch,
 one base shared by every requested comparison, and the same ordinary
 executables. It does not extend the portable vector
@@ -35,7 +35,7 @@ and the sysroot's GCC prefix. The sysroot consists of the resolved hosted
 libraries and headers. Its package versions, contents and retained notices
 travel with the product. A content digest pins this resolution for both
 revisions, and preparation verifies the same digest after building. The
-producer also builds `buster-wf`, `buster-wf-cc`, `wf_gates` and `wf_bench` for
+producer also builds `buster-wf`, `buster-cc`, `wf_gates` and `wf_bench` for
 `znver5` alongside `buster-ld` and `build/compiler`; `measurement-bundle`
 requires all six executables on each side of the bundle.
 
@@ -53,7 +53,7 @@ recipe digest; and exact harness pin. The bundle contains:
 
 | Path | Contents |
 | --- | --- |
-| `head/`, optional `base/` | Each revision's complete tracked source/resources, `build/compiler`, `build/buster-ld`, `build/buster-wf`, `build/buster-wf-cc`, `build/wf_gates`, `build/wf_bench` and requested placements inside `build/placements/` |
+| `head/`, optional `base/` | Each revision's complete tracked source/resources, `build/compiler`, `build/buster-ld`, `build/buster-wf`, `build/buster-cc`, `build/wf_gates`, `build/wf_bench` and requested placements inside `build/placements/` |
 | `toolchain/`, `sysroot/` | Pinned compiler/resource headers/linkers/build tools and the explicit C build root |
 | `harness/` | The exact branch-sizing harness pin and its revision record |
 | `records/` | Effective configuration, compile/link commands, target probes, source identities, generated input digests, package provenance and preparation costs |
@@ -142,8 +142,8 @@ It never requests Benchpress. The existing
    their identities and a first run of each. It captures the current and base binaries' behavior
    against their host-built counterparts (`zen5-qualify.c`'s cases):
    `link-foreign` of a program's object and of an object it must refuse
-   (`tests/ci/zen5-bundle/`, assembled by clang), and the program's run. It runs from the campaign's saved source tree and uses its verified
-   host-built binaries, including when native preparation is resumed. Each
+   (`src/samples/tools/ci/zen5-bundle/`, assembled by clang), and the program's run. It runs from the campaign's saved source tree and uses
+   its verified host-built binaries, including when native preparation is resumed. Each
    qualification attempt gets a fresh capture in that job's artifact directory.
    The received bundle remains unchanged.
 5. A hosted job checks the exact capture inventory and independent capture
@@ -170,13 +170,13 @@ The installation supplies the admitted identity through `GITHUB_REPOSITORY_ID`,
 `GITHUB_RUN_ID`, `GITHUB_SHA`, `BUSTER_BUNDLE_ATTEMPT` and `BUSTER_BUNDLE_BASE`.
 
 ```sh
-clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/zen5-bundle.c -o build/zen5-bundle
+clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/zen5-bundle.c -o build/zen5-bundle
 build/zen5-bundle prepare OUTPUT BASE_SHA_OR_none true false
 build/zen5-bundle install DOWNLOAD ARCHIVE_SHA256 IDENTITY_SHA256 OUTPUT
-clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/measurement-bundle.c -o /tmp/measurement-bundle-test && /tmp/measurement-bundle-test
-clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/zen5-capabilities.c -o /tmp/zen5-capabilities-test && /tmp/zen5-capabilities-test
-clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/zen5-sysroot.c -o /tmp/zen5-sysroot-test && /tmp/zen5-sysroot-test
-clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/zen5-qualify.c -o /tmp/zen5-qualify-test && /tmp/zen5-qualify-test
+clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/measurement-bundle.c -o /tmp/measurement-bundle-test && /tmp/measurement-bundle-test
+clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/zen5-capabilities.c -o /tmp/zen5-capabilities-test && /tmp/zen5-capabilities-test
+clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/zen5-sysroot.c -o /tmp/zen5-sysroot-test && /tmp/zen5-sysroot-test
+clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/zen5-qualify.c -o /tmp/zen5-qualify-test && /tmp/zen5-qualify-test
 ```
 
 The manifest/transport, capability and report fixtures need no target CPU.
@@ -187,7 +187,7 @@ cancellation, descendant cleanup and base-reuse coverage.
 
 ## Selection and reuse
 
-`tools/ci/build-benchmarks.c` builds the current revision and, where the run
+`src/buster/tools/ci/build-benchmarks.c` builds the current revision and, where the run
 has a comparison base (`AB_BASE_SHA`: a pull request's, or a requested run's
 paired base for `/bench` and the measurement bundle), that base in a worktree
 pinned to it; the checker comparison (`build.sh shifts
@@ -195,7 +195,7 @@ pinned to it; the checker comparison (`build.sh shifts
 prepared went with the C compile path (#5156).
 
 Each tree's wavefront drivers are built with that tree's flags (#5964): the
-lists in its `tools/wavefront/drivers.flags`, and the host target's as its own
+lists in its `src/buster/app/drivers.flags`, and the host target's as its own
 `build.sh print-host-flags` prints them. A change to either is measured like a
 change to the source. A tree from before `drivers.flags` gets a fixed copy of
 the flags the file started with. The log and the job summary then say so, as do
@@ -217,7 +217,7 @@ not other worktrees.
 
 ## One physical-core budget
 
-`tools/ci/build-budget.c` reads the calling process's allowed CPU mask and
+`src/buster/tools/ci/build-budget.c` reads the calling process's allowed CPU mask and
 Linux package/core topology, keeping one allowed logical CPU per physical
 core. Missing topology is an error, not permission to count SMT siblings as
 independent cores. It divides these CPUs into disjoint command masks and
@@ -252,8 +252,8 @@ mean a speedup must be measured; no fixed speedup is claimed here.
 
 ## Regression coverage
 
-Run `clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/evidence-fixtures.c -o /tmp/evidence-fixtures-test && /tmp/evidence-fixtures-test build-benchmarks`. It builds the small C supervisor and
-probe, checks plans with 1 through 16 physical cores and SMT/socket fixtures,
+Run `clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/evidence-fixtures.c -o /tmp/evidence-fixtures-test && /tmp/evidence-fixtures-test build-benchmarks`. It builds the small C
+supervisor and probe, checks plans with 1 through 16 physical cores and SMT/socket fixtures,
 proves two builds overlap using a rendezvous rather than a timing threshold,
 and checks a one-core fallback. Disposable Git repositories and toolchain
 stand-ins exercise all selector combinations, exact base identity, every

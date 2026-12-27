@@ -34,7 +34,7 @@ correctness policy and do not queue hardware jobs.
    incomplete report with the preparation job's outcome and fails the aggregate.
 
 The source of the inventory is
-[`tools/ci/campaign-inventory.tsv`](../tools/ci/campaign-inventory.tsv). The
+[`src/buster/tools/ci/campaign-inventory.tsv`](../src/buster/tools/ci/campaign-inventory.tsv). The
 `frontend`, `paired`, `checker-compare`, `compiler`, `programs`, `vectors` and
 `helpers` blocks went with the C compile path (#5156).
 
@@ -141,7 +141,7 @@ runtime without it is rejected explicitly.
 
 ### Publication boundary
 
-`tools/ci/campaign-worker.c`'s `publish_file` publishes the temporary
+`src/buster/tools/ci/campaign-worker.c`'s `publish_file` publishes the temporary
 preparation files written by `prepare_tree` and `save_campaign`
 (`specification.json`, `contract.json`, `prepared.json`,
 `prepared.sha256` and `prepared.complete`) without spawning a child process
@@ -164,7 +164,7 @@ comparison:
 - This boundary changes only the publication comparison; permissions policy,
   cryptographic checks and the worker's other external commands are unchanged.
 
-`tests/ci/campaign-publication.c` runs empty, short and multi-block
+`src/tests/tools/ci/campaign-publication.c` runs empty, short and multi-block
 publication cases and a child-creation guard around every publication call;
 it can also be invoked directly as `campaign-publication publish TEMPORARY
 DESTINATION` for syscall tracing. The existing `campaign-transport` fixture
@@ -268,25 +268,25 @@ reservation, request budget and retry decisions remain in charge.
 
 ## Offline replay and validation
 
-The command and its Git, environment and artifact transport are C: `tools/ci/campaign-worker.c` compiles `tools/ci/campaign.c` with `cc`.
-The command reuses the performance tools' JSON and SHA-256 implementation.
+The command and its Git, environment and artifact transport are C: `src/buster/tools/ci/campaign-worker.c` compiles
+`src/buster/tools/ci/campaign.c` with `cc`. The command reuses the performance tools' JSON and SHA-256 implementation.
 
 ```sh
 cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing -Isrc -pthread \
-    tools/ci/campaign.c -lm -o build/campaign
+    src/buster/tools/ci/campaign.c -lm -o build/campaign
 build/campaign init CONTRACT STATE
 build/campaign begin CONTRACT STATE BLOCK ATTEMPT
 build/campaign step CONTRACT STATE BLOCK ATTEMPT CASE -- COMMAND ARG...
 build/campaign finish CONTRACT STATE BLOCK ATTEMPT OUTCOMES_JSON
 build/campaign report CONTRACT STATE
 
-clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/campaign-run.c -o /tmp/campaign-fixtures && /tmp/campaign-fixtures
-clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/campaign-publication.c -o /tmp/campaign-publication-fixture && /tmp/campaign-publication-fixture
-clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/campaign-transport.c -o /tmp/campaign-transport-test && /tmp/campaign-transport-test
-cc -std=c17 -O2 -Wall -Wextra -Werror tools/ci/changes.c -o build/changes
+clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/campaign-run.c -o /tmp/campaign-fixtures && /tmp/campaign-fixtures
+clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/campaign-publication.c -o /tmp/campaign-publication-fixture && /tmp/campaign-publication-fixture
+clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/campaign-transport.c -o /tmp/campaign-transport-test && /tmp/campaign-transport-test
+cc -std=c17 -O2 -Wall -Wextra -Werror src/buster/tools/ci/changes.c -o build/changes
 build/changes --self-test
-clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/evidence-fixtures.c -o /tmp/evidence-fixtures && /tmp/evidence-fixtures nightly
-clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/nightly-observe.c -o /tmp/nightly-observe-fixtures && /tmp/nightly-observe-fixtures
+clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/evidence-fixtures.c -o /tmp/evidence-fixtures && /tmp/evidence-fixtures nightly
+clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/nightly-observe.c -o /tmp/nightly-observe-fixtures && /tmp/nightly-observe-fixtures
 ```
 
 The campaign tests cover process cancellation, escaped descendants, parent

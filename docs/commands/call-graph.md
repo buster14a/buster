@@ -6,12 +6,12 @@ requirements. [Command index](README.md).
 
 ## Module overview
 
-- `src/buster/compiler/call_graph.c` is the call graph check, the coding
+- `src/buster/tools/dev/call_graph.c` is the call graph check, the coding
   style's rule against recursion checked mechanically: `check-call-graph`
   reads the LLVM IR of the translation units the build compiles, builds their
   call graph and reports every cycle (Tarjan's algorithm, iterative) that isn't
   in its allowlist, `call_graph_allowed`. `./build.sh check-call-graph` captures
-  that IR in the build's tree and runs it. `call_graph_test.c` holds its
+  that IR in the build's tree and runs it. `tests/tools/dev/call_graph.c` holds its
   tests (`main.c` includes both; `./build/compiler test-call-graph` runs them),
   and `call_graph_capture/` the C fixture that checks the IR capture itself.
 
@@ -29,19 +29,20 @@ doesn't emit an `extern inline` body at all) and without debug information,
 `call-graph/` (the `call-graph-ir` target, which recaptures only the units
 whose inputs changed), and runs `check-call-graph FILE.ll...` on them with
 `BUSTER_COMPILER`, which the parallel runner sets, or else the configuration's
-built executable (so it needs a build; `tools/codegen/build_step.c`).
-It captures the wavefront engine's drivers and optimizing-path test units (`tools/wavefront/wf_cc.c`, `wf_opt_cc.c`,
-`wf_opt_test.c`, `wf_opt_b1_test.c`, `wf_opt_b2_test.c`, `wf_opt_corpus_test.c`, `wf_opt_enc_test.c`, `wf_objcheck.c`, `wf_equiv.c`, `wf_number_test.c`, and `wf_driver.c`) the same way, into `call-graph/wavefront/`: each is a unity
+built executable (so it needs a build; `src/buster/tools/codegen/build_step.c`).
+It captures the wavefront engine's drivers and optimizing-path test units (`src/buster/app/cc.c`, `app/opt.c`,
+`tests/compiler/opt/opt.c`, `tests/compiler/opt/b1.c`, `tests/compiler/opt/b2.c`, `tests/compiler/opt/corpus.c`, `tests/compiler/opt/x86_64/enc.c`, `tests/compiler/objcheck.c`, `tests/compiler/equiv.c`, `tests/compiler/number.c`,
+and `tests/compiler/driver.c`) the same way, into `call-graph/wavefront/`: each is a unity
 build of the engine with its own `main`, so each runs alone, as `check-call-graph --wavefront FILE.ll` against
 `call_graph_wavefront_allowed` (#5365) — `--wavefront-opt-b1` for `wf_opt_b1_test.ll` (#5523), whose `BUSTER_WF_IR_SINK`
 build replaces `wf_lower_local_decl_loop_cold` with iterative `wf_sink_local_decl` and therefore lists the
 pre-existing `#5443` floating-point initializer component separately from the `wf_eval_expr`-anchored component (the
 static compound-literal component went with #5443's explicit initializer stack), and `--no-allowlist`
 for `wf_opt_b2_test.ll` (#5523 B2 SoA Sweep 2 & 3 kernels), `wf_opt_corpus_test.ll` (#5525 encoder corpus checker, zero cycles allowed), `wf_opt_enc_test.ll` (#5829/#5525 encoder, zero cycles allowed), `wf_objcheck.ll` (#5837 object checker, zero cycles allowed), `wf_equiv.ll` (#6249, zero cycles allowed), and `wf_number_test.ll` (#6274, zero cycles allowed). It captures `buster-ld`'s unit,
-`src/buster/compiler/buster_ld.c`, into `call-graph/buster-ld/` and checks it
+`src/buster/app/ld.c`, into `call-graph/buster-ld/` and checks it
 alone too, against the compiler's allowlist, whose cycles are all the
 linker's (#5465).
-First it captures `src/buster/compiler/call_graph_capture` the same way, a
+First it captures `src/samples/tools/dev/call-graph` the same way, a
 cycle through an `extern inline` body beside a strong definition in another
 unit, and fails unless the check reports it. CMake's `check-call-graph` target
 does the same with the configuration's executable.

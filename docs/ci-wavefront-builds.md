@@ -21,7 +21,7 @@ seconds and 423.95 compile CPU seconds in w1's second build. The matching 12 acc
 those CPU seconds. The 121-second step includes the comparison. The Wavefront verdict finished
 98 seconds after its last competing row. No saving has been measured on hosted jobs.
 
-`wf_build_wanted` in [the gates](../tools/wavefront/wf_gates.c) selects 27 possible slots. Alone, with
+`wf_build_wanted` in [the gates](../src/tests/compiler/gates.c) selects 27 possible slots. Alone, with
 `--linker clang`, build takes 24. It omits the linker and the MSan and TSan drivers. The table counts a
 static driver as one compile. Its link and checks are additional work. Slot numbers here are zero-based.
 
@@ -129,13 +129,14 @@ This describes the experimental decision. It leaves today's qualification rules 
   proof and the fatal report audit, including child processes. `fl1`, `fw1` and the separate
   `v3-5` campaign keep their own starts, corpora, settings, counts, planted crashes, exact replay
   and evidence retention. The extra inventory bindings live outside the gate list.
-- [The draw](../tools/ci/vector-draw.c) checks one qualified holder and passing evidence for each
-  item. It can accept an earlier assignment on a failed-jobs rerun. [Qualification](../tools/ci/qualification.c)
-  requires the test, Wavefront and hosts aggregates to agree and a code run to succeed. It sees
-  no individual PR host jobs. [Candidate coverage](../tools/ci/nightly.c) requires each named
-  host job once and successful. [The job reader](../tools/ci/nightly-worker.c) validates pages and
+- [The draw](../src/buster/tools/ci/vector-draw.c) checks one qualified holder and passing evidence for each
+  item. It can accept an earlier assignment on a failed-jobs rerun.
+  [Qualification](../src/buster/tools/ci/qualification.c) requires the test, Wavefront and hosts aggregates to agree and
+  a code run to succeed. It sees
+  no individual PR host jobs. [Candidate coverage](../src/buster/tools/ci/nightly.c) requires each named
+  host job once and successful. [The job reader](../src/buster/tools/ci/nightly-worker.c) validates pages and
   job IDs, then projects `filter=latest` results to run, status, conclusion and name. The
-  [inventory receipt](../tools/ci/receipt.c) enforces step coverage for a restructuring map change.
+  [inventory receipt](../src/buster/tools/ci/receipt.c) enforces step coverage for a restructuring map change.
 - Keep **Integration qualification** and **Measurement storage policy** on the exact revision.
   The extra proof belongs before qualification succeeds. Count a completion only after both required
   checks pass. Preserve review, provenance, same-code, placement and nightly/native coverage rules.

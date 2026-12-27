@@ -5,7 +5,7 @@ for it. [x86-64-encoder.md](https://github.com/buster14a/buster/blob/e89523b5876
 found; this is the method, so that the next stage can be tuned the same way. The lexer, `build.sh lexer-variant` and
 `benchmark-lexer`'s variants went with the C compile path (#5156), and the lexer's findings below are their record. The
 commands are `build.sh shifts`, `ab`, `time-runs`, `hot-loops`, `label-spills`, `spill-report` and `branch-misses`
-(`src/buster/compiler/profile.c`); `test-profile` checks them.
+(`src/buster/tools/dev/profile.c`); `test-profile` checks them.
 
 ## The rules
 
