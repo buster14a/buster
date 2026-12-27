@@ -735,6 +735,9 @@ static inline __attribute__((always_inline)) void wf_brace_depth_check(WfEngine*
     }
 }
 
+static uint32_t wf_group_start(const uint8_t* kinds, uint32_t p);
+BUSTER_WF_COLD_OZ static bool wf_kr_declarator_cold(const uint8_t* kinds, uint32_t p);
+
 #include <buster/compiler/lower_token_pairs.c>
 
 // The first eight bytes of running hold the brace depth and the last eight the parenthesis depth.
@@ -35557,71 +35560,110 @@ static void wf_flush_pragma_fn_cold(WfEngine* eng, uint32_t body_start, uint32_t
     eng->pragma_pack = next_pack;
 }
 
+// Follow a declarator back through the result suffixes and pointer groups of
+// `(*(*f(a, b))(int))(int)`. Only the identifier list at the name can start an
+// old-style definition. In particular, do not descend into an attribute's arguments.
 BUSTER_WF_COLD_OZ
-static uint32_t wf_find_tile_safe_limit_cold(const WfEngine* eng, const WfTile* tile, uint32_t count)
+static bool wf_kr_declarator_cold(const uint8_t* kinds, uint32_t p)
 {
-    uint32_t safe_limit = 0u;
-    const uint8_t* const kinds = tile->kind;
-    const uint32_t* const datas = tile->data;
-    for (int w = (int)((count - 1u) >> 6); w >= 0; w -= 1)
+    bool found = false;
+    while (p > 0u && kinds[p] == WF_TOK_RPAREN)
     {
-        uint64_t bits = tile->top_end_mask[w];
+        const uint32_t lp = wf_group_start(kinds, p);
+        if (lp == 0u || kinds[lp] != WF_TOK_LPAREN)
+        {
+            break;
+        }
+        const uint8_t before = kinds[lp - 1u];
+        if (before == WF_TOK_IDENT || before == WF_TOK_RPAREN)
+        {
+            uint32_t name = before == WF_TOK_RPAREN ? wf_group_start(kinds, lp - 1u) : lp;
+            uint32_t end = lp;
+            while (end - name >= 3u && kinds[name] == WF_TOK_LPAREN && kinds[end - 1u] == WF_TOK_RPAREN)
+            {
+                name += 1u;
+                end -= 1u;
+            }
+            if (before == WF_TOK_IDENT || (name + 1u == end && kinds[name] == WF_TOK_IDENT))
+            {
+                found = (p - lp) % 2u == 0u;
+                for (uint32_t t = lp + 1u; found && t < p; t += 1u)
+                {
+                    found = kinds[t] == ((t - lp) % 2u != 0u ? WF_TOK_IDENT : WF_TOK_COMMA);
+                }
+                break;
+            }
+            p = lp - 1u;
+        }
+        else
+        {
+            if (before == WF_TOK_KW_ATTRIBUTE || before == WF_TOK_KW_ASM || before == WF_TOK_KW_TYPEOF)
+            {
+                break;
+            }
+            p -= 1u;
+            while (p > lp && kinds[p] == WF_TOK_RBRACKET)
+            {
+                const uint32_t open = wf_group_start(kinds, p);
+                p = open > lp ? open - 1u : lp;
+            }
+        }
+    }
+    return found;
+}
+
+BUSTER_WF_COLD_OZ
+static bool wf_tile_kr_head_cold(const uint8_t* kinds, uint32_t p, uint32_t semi)
+{
+    uint32_t next = p + 1u;
+    while (next < semi && kinds[next] == WF_TOK_LBRACKET)
+    {
+        next = wf_group_end(kinds, next, semi);
+    }
+    while (next < semi && (kinds[next] == WF_TOK_KW_ATTRIBUTE || kinds[next] == WF_TOK_KW_ASM ||
+                           kinds[next] == WF_TOK_KW_EXTENSION))
+    {
+        next += 1u;
+        if (next < semi && kinds[next] == WF_TOK_LPAREN)
+        {
+            next = wf_group_end(kinds, next, semi);
+        }
+    }
+    // A typedef in this very tile need not have a binding yet.
+    return next < semi && (kinds[next] == WF_TOK_IDENT || (wf_role_lut[kinds[next]] & BUSTER_WF_ROLE_TYPE_START) != 0u) &&
+           wf_kr_declarator_cold(kinds, p);
+}
+
+BUSTER_WF_COLD_OZ
+static uint32_t wf_find_tile_safe_limit_cold(const WfTile* tile, uint32_t count)
+{
+    // Keep the latest semicolon tentative back to the preceding function body.
+    // Finding an old-style head rules out all intervening semicolons at once,
+    // however many declaration tokens the parameter list spans (#6486).
+    const uint8_t* const kinds = tile->kind;
+    uint32_t safe_limit = 0u;
+    bool done = false;
+    for (int w = (int)((count - 1u) >> 6); !done && w >= 0; w -= 1)
+    {
+        const uint64_t ends = tile->top_end_mask[w];
+        const uint64_t heads = tile->rparen_p0_mask[w] | tile->rbrace_b0_mask[w];
+        uint64_t bits = safe_limit == 0u ? ends : heads;
         while (bits != 0u)
         {
             const uint32_t b = 63u - (uint32_t)__builtin_clzll(bits);
             const uint32_t idx = ((uint32_t)w << 6) + b;
             if (kinds[idx] == WF_TOK_SEMI)
             {
-                bool in_kr = (idx + 1u < count && kinds[idx + 1u] == WF_TOK_LBRACE);
-                if (!in_kr)
-                {
-                    // Inside an old-style definition's declaration list, an earlier `name(...)` is followed by a
-                    // declaration. The parentheses of the declarators in between, `(*f)(int)`, are passed over (#5859).
-                    const uint32_t floor = idx > 1024u ? idx - 1024u : 0u;
-                    for (uint32_t q = idx; !in_kr && q > floor; q -= 1u)
-                    {
-                        const uint32_t p = q - 1u;
-                        if (tile->brace_depth[p] != 0u || kinds[p] == WF_TOK_RBRACE)
-                        {
-                            break;
-                        }
-                        if (kinds[p] == WF_TOK_RPAREN && tile->paren_depth[p] == 0u)
-                        {
-                            uint32_t lp = p;
-                            uint32_t pd = 1u;
-                            while (lp > 0u && pd > 0u)
-                            {
-                                lp -= 1u;
-                                if (kinds[lp] == WF_TOK_RPAREN)
-                                {
-                                    pd += 1u;
-                                }
-                                else if (kinds[lp] == WF_TOK_LPAREN)
-                                {
-                                    pd -= 1u;
-                                }
-                            }
-                            const uint32_t nt = p + 1u;
-                            if (pd == 0u && lp > 0u && kinds[lp - 1u] == WF_TOK_IDENT && nt < idx &&
-                                (wf_can_start_type(eng, kinds[nt], datas[nt]) ||
-                                 (kinds[nt] == WF_TOK_IDENT && nt + 1u < idx &&
-                                  (kinds[nt + 1u] == WF_TOK_IDENT || kinds[nt + 1u] == WF_TOK_STAR))))
-                            {
-                                in_kr = true;
-                            }
-                        }
-                    }
-                }
-                if (!in_kr)
-                {
-                    safe_limit = idx + 1u;
-                    w = -1;
-                    break;
-                }
-                bits &= ~(UINT64_C(1) << b);
-                continue;
+                safe_limit = idx + 1u;
             }
-            if (idx + 1u < count && tile->paren_depth[idx] == 0u)
+            else if (kinds[idx] == WF_TOK_RPAREN)
+            {
+                if (tile->brace_depth[idx] == 0u && wf_tile_kr_head_cold(kinds, idx, safe_limit - 1u))
+                {
+                    safe_limit = 0u;
+                }
+            }
+            else if (idx + 1u < count && tile->paren_depth[idx] == 0u)
             {
                 uint32_t mb = idx;
                 while (mb > 0u)
@@ -35638,32 +35680,18 @@ static uint32_t wf_find_tile_safe_limit_cold(const WfEngine* eng, const WfTile* 
                     bool is_fn_body = (pk == WF_TOK_SEMI);
                     if (pk == WF_TOK_RPAREN)
                     {
-                        uint32_t mp = mb - 1u;
-                        uint32_t pd = 1u;
-                        while (mp > 0u && pd > 0u)
-                        {
-                            mp -= 1u;
-                            if (kinds[mp] == WF_TOK_RPAREN)
-                            {
-                                pd += 1u;
-                            }
-                            else if (kinds[mp] == WF_TOK_LPAREN)
-                            {
-                                pd -= 1u;
-                            }
-                        }
-                        is_fn_body = (pd == 0u && mp > 0u &&
-                                      (kinds[mp - 1u] == WF_TOK_IDENT || kinds[mp - 1u] == WF_TOK_RPAREN));
+                        const uint32_t mp = wf_group_start(kinds, mb - 1u);
+                        is_fn_body = mp > 0u && (kinds[mp - 1u] == WF_TOK_IDENT || kinds[mp - 1u] == WF_TOK_RPAREN);
                     }
                     if (is_fn_body)
                     {
-                        safe_limit = idx + 1u;
-                        w = -1;
+                        safe_limit = safe_limit == 0u ? idx + 1u : safe_limit;
+                        done = true;
                         break;
                     }
                 }
             }
-            bits &= ~(UINT64_C(1) << b);
+            bits = _bzhi_u64(safe_limit == 0u ? ends : heads, b);
         }
     }
     return safe_limit;
@@ -36667,7 +36695,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
         uint32_t safe_limit = count;
         if (!is_eof && count > 0u)
         {
-            safe_limit = wf_find_tile_safe_limit_cold(eng, tile, count);
+            safe_limit = wf_find_tile_safe_limit_cold(tile, count);
             if (safe_limit == 0u)
             {
                 uint32_t sp_pos = 0u;
