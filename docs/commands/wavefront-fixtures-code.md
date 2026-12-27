@@ -66,6 +66,10 @@ Part of [the wavefront guide](wavefront.md).
   initializers to clang's exact 0/1 values. The `values` suite also checks that undeclared unknown `__builtin_*` names are
   refused with a diagnostic naming the builtin and leave no object, in calls, initializers, `sizeof` and value uses,
   while dormant macro bodies, skipped groups and declared functions keep compiling.
+- `overflow.c` ([#5638](https://github.com/buster14a/buster/issues/5638)): the three overflow builtins for 36 pairs of integer
+  types and eight types of the result, with 32 edge values for each operand, as a value, deep in an expression and as a condition, and with
+  bit-fields and `_Bool`. Each argument is evaluated once. The stores to a `volatile` object are counted, by faults on a protected page:
+  clang makes all six, gcc `-O2` two.
 - `builtin_args.c` ([#5862](https://github.com/buster14a/buster/issues/5862)): `va_end` evaluates its argument and
   `__builtin_expect` its second one, once each, `volatile` reads included. An argument proven free of side effects
   emits no code (`wf_arg_needs_eval_cold`). An object with static storage, a parameter, a dereference, a
@@ -109,7 +113,9 @@ Part of [the wavefront guide](wavefront.md).
   saturation falls back to `eng->struct_fields` via `wf_member_list_lookup_cold`). `lazy_member.c` exercises
   `<= 4` and `> 4` field structs across two waves of 4,992 filler struct fields forcing `member_l1` eviction,
   designated initializers (`wf_member_lookup_l2_fi`), anonymous struct/union flattening, and
-  `__attribute__((packed))` with bit-fields (verified against clang at every tile target from 16 to 80);
+  `__attribute__((packed))` with bit-fields. It also chains `.` and `->` through a stack object and a
+  stored pointer, then checks narrow promotions, a wide sum with an `int` literal and pointer equality.
+  The fixture runs against Clang at every tile target from 16 to 80.
   `memb_sat.c` saturates the 32,768-slot `eng->members` table with 42,000 struct fields (600 × 70) and checks
   offsets after `member_l1` eviction across pre-, boundary-, and post-saturation structs; `unity_grow.c` grows
   the packed deferred inline store across `wf_grow_inl_cold` (initial batch caps 4,096 dwords / 256 defs) and
@@ -413,9 +419,9 @@ Part of [the wavefront guide](wavefront.md).
 - `callee_save.c` ([#5302](https://github.com/buster14a/buster/issues/5302)): trims unused tail callee-saved
   prologue pushes (`WF_MOP_NOP`) and matching epilogue reloads (`wf_epilog_mops`) down to `eng->fn_next_callee`
   on the unflushed path (`eng->flush_gen == fn_gen`, gated on `fn_mops < BUSTER_WF_PROLOG_TRIM_MAX_MOPS` with
-  mid-body flushes at `BUSTER_WF_MOP_MID_FLUSH_AT` for `--tile-target` invariance), unconditionally patching
-  prologue `sub rsp` to keep the 16-byte-aligned frame floor for odd/even omitted push counts while leaving
-  flushed functions unchanged. `callee_save_main.c` checks all five callee-saved register canaries (`rbx`,
+  mid-body flushes at `BUSTER_WF_MOP_MID_FLUSH_AT` for `--tile-target` invariance), and patches the
+  prologue's `sub rsp` to the stack that the body used, a multiple of 16 with the saved registers. Longer functions keep
+  every push and at least 256 bytes. `callee_save_main.c` checks all five callee-saved register canaries (`rbx`,
   `r12`–`r15`), aligned `movaps` + `snprintf("%f")` calls across `0..5` used registers, small/large frames,
   multi-return, variadic, hidden `sret`, indirect calls, `cmpxchg16b`, `cpuid`, `setjmp`/`longjmp`,
   borderline-mop unflushed functions, and large flushed functions; the `values` suite checks exact prologue push counts
@@ -459,7 +465,7 @@ Part of [the wavefront guide](wavefront.md).
   across nested/sibling `for` loops, deep shadowing, forward/backward/computed `goto`, `switch` blocks and
   Duff's-device loops, `> 5` concurrent locals (including pointer `r12` avoidance), `volatile` + `setjmp`,
   `&x` vs `#5278` pointees, sub-32 narrowing, `({ ... })`, and nested floats/doubles; the `values` suite verifies exact
-  `objdump -d` push/reload counts and zero-frame-access loop bodies plus tile invariance from 16 to 80, and
+  `objdump -d` push/reload counts and frame sizes, and zero-frame-access loop bodies plus tile invariance from 16 to 80, and
   `san` compiles `nested_regs.c` under ASan+UBSan.
 - `compact_encode.c` ([#5239](https://github.com/buster14a/buster/issues/5239)): branch-free AVX-512 compact
   encodings in `wf_encode_flush` and `wf_encode_flush_sib_cold` (`disp0` and `disp8` with mandatory

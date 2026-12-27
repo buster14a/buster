@@ -47,6 +47,23 @@ a type that asks for more it has room to spare, and `wf_call_align_ret_cold` rou
 frame isn't realigned for it, which a variadic function and one with over 96 bytes of stack arguments refuse. The value of
 such a call is an lvalue through the address that the callee returns in `rax`, as `*p` is, not a frame slot.
 
+## Packed expression operands
+
+In `wf_eval_expr`, the result of a member lookup already holds the lvalue flag, the type and the member
+offset. Its register and stack flag are clear. A single addition puts the base register and stack flag into
+those free bits and sums the two 32-bit displacements. Only `.` keeps the base offset. For `->` the base
+is the pointer register, after the load if one was needed.
+
+For a binary operation the low seven bits of each type index `wf_operand_class`. Its 128 rows supply
+the load type, the promoted type and the bits still to test in a comparison. The check of the full
+operand keeps arrays and other special types on the general path. A pointer compares as an unsigned
+long and loads as a long.
+
+[Instruction counts and cold compiles](https://github.com/buster14a/buster-performance/tree/79fe69651681305810c01b9e8002a1d3f7a90e37/docs/measurements/wavefront-packed-operands-2026-12-26)
+showed 5.1–6.5% fewer instructions in the evaluator on eight projects. Whole-compile throughput rose
+0.15% across those projects, with 50 of 64 comparisons faster. All seven checked functions had the
+same page offsets in both builds at every placement.
+
 ## A value that nobody uses (#6230)
 
 The engine keeps the place of an object until something needs its value. Where nothing does, a `volatile` or `_Atomic` object
@@ -187,7 +204,7 @@ ones it has (`c_wavefront_c17_cold.c`):
 | 32-bit lane `*` | `pmulld` (SSE4.1) | two `pmuludq`, for even and odd lanes, and their low halves |
 | 64-bit lane `==`, `!=` | `pcmpeqq` (SSE4.1) | `pcmpeqd` of both halves |
 | 64-bit lane `<`, `<=`, `>`, `>=` | `pcmpgtq` (SSE4.2) | `pcmpgtd` of the high halves, or the borrow of `psubq` where they are equal |
-| `__builtin_popcount`, `l`, `ll` | `popcnt` | pairwise sums and a multiplication, with one scratch register |
+| `__builtin_popcount`, `__builtin_parity`, and their `l` and `ll` | `popcnt` | pairwise sums and a multiplication, with one scratch register |
 | `__builtin_floor`, `__builtin_ceil` | `roundsd` (SSE4.1) | truncation through a 64-bit integer below 2^52, corrected by 1, with `x`'s sign; a signaling NaN becomes quiet and raises `FE_INVALID` |
 
 - The population count saves its scratch register: an assignment's or a shift's value can be live in `r11`.

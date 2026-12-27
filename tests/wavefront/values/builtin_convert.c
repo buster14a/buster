@@ -38,6 +38,8 @@ static long long whole(double d)
 
 #define ONES(X, ...)                                                                                            \
     X(popcount, , __VA_ARGS__) X(popcountl, , __VA_ARGS__) X(popcountll, , __VA_ARGS__) X(clz, , __VA_ARGS__)   \
+    X(parity, , __VA_ARGS__) X(parityl, , __VA_ARGS__) X(parityll, , __VA_ARGS__) X(clzl, , __VA_ARGS__)       \
+    X(ctzl, , __VA_ARGS__) X(ffs, , __VA_ARGS__) X(ffsl, , __VA_ARGS__) X(ffsll, , __VA_ARGS__)                 \
     X(clzll, , __VA_ARGS__) X(ctz, , __VA_ARGS__) X(ctzll, , __VA_ARGS__) X(bswap16, , __VA_ARGS__)             \
     X(bswap32, , __VA_ARGS__) X(bswap64, , __VA_ARGS__) X(round_down, , __VA_ARGS__) X(round_up, , __VA_ARGS__) \
     X(ia32_tzcnt_u32, TARGET("bmi"), __VA_ARGS__) X(ia32_tzcnt_u64, TARGET("bmi"), __VA_ARGS__)                 \

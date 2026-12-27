@@ -43,10 +43,13 @@ made a link, while its address space is past 96 TiB, since each link keeps its
 arenas' reservations (64 GiB for the resolution's, 64 GiB a resolution lane's
 and 80 GiB for the link's). A reservation that fails anyway takes the oldest
 links' room. The link just made or patched always stays. The inputs' mappings
-are a separate cache, which a link's eviction leaves. A line with `-v`, `-V` or
-`--version` gets no response, so its client runs it itself: the version goes to
-standard output, which a response doesn't carry (#5844). Such a line takes no
-link's room.
+are a separate cache, which a link's eviction leaves. A line with `-v`, `-V`,
+`--version`, `--trace`, `-t`, `--print-map` or either spelling of
+`--print-icf-sections` gets no response, so its client runs it itself.
+The response cannot carry standard output (#5844, #6369). Such a line takes
+no link's room. For a cached
+`--icf=all` link, an edit can split or join a group of functions. The daemon
+relinks changed inputs in full.
 
 `buster-ldc` (`buster_ld_client.c`) is the client alone, 9 KB without a C
 library. Where no daemon serves the link, it starts the `buster-ld` beside it

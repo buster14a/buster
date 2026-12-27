@@ -904,10 +904,11 @@ static void b2x_gen_homes(B2xGen* g, const B2xAggregate* a)
                                  "  %%66:i8 = load %%59 align 1 alias 0\n  agg.store %%53, %%64 size $b align 8 alias 0\n  %%67:ptr = symaddr @mid\n  store %%67, %%66 align 1 alias 0\n"
                                  "  %%70:agg = agg.load %%50 size $b align 8 alias 0\n  %%71:agg = agg.load %%53 size $b align 8 alias 0\n%s%s%s  ret %%2\n", variables, first, second, over);
     b2x_def(g, B2X_MEMORY, "agg_used_$a", "ptr, i32, i64, f64", "i64", body, args);
-    // volatile ones keep their accesses, and a result that two rows read keeps its copy.
+    // Volatile accesses stay, and a result that two rows read keeps its copy. The second call changes a byte
+    // of its argument's home. Observe the first copy restoring it before writing over it again (#6292).
     snprintf(body, sizeof(body), "%s  %%60:agg = agg.load.volatile %%50 size $b align 8 alias 0\n  %%62:agg = call @h_twice_$a(%%60, %%49, %%59) abi $b:$c, $b:$c\n"
-                                 "  agg.store.volatile %%50, %%62 size $b align 8 alias 0\n  %%72:agg = agg.load %%50 size $b align 8 alias 0\n%s  %%63:agg = agg.load %%53 size $b align 8 alias 0\n  %%64:agg = call @h_twice_$a(%%63, %%49, %%58) abi $b:$c, $b:$c\n"
-                                 "  agg.store %%53, %%64 size $b align 8 alias 0\n  store %%59, %%48 align 1 alias 0\n  agg.store %%50, %%64 size $b align 8 alias 0\n"
+                                 "  agg.store.volatile %%50, %%62 size $b align 8 alias 0\n  %%72:agg = agg.load %%50 size $b align 8 alias 0\n%s  %%63:agg = agg.load %%53 size $b align 8 alias 0\n  %%64:agg = call @h_twice_$a(%%63, %%48, %%59) abi $b:$c, $b:$c\n"
+                                 "  agg.store %%53, %%64 size $b align 8 alias 0\n  %%65:i8 = load.volatile %%59 align 1 alias 0\n  store %%59, %%48 align 1 alias 0\n  agg.store %%50, %%64 size $b align 8 alias 0\n"
                                  "  %%70:agg = agg.load %%50 size $b align 8 alias 0\n  %%71:agg = agg.load %%53 size $b align 8 alias 0\n%s%s%s  ret %%2\n", variables, third, first, second, over);
     b2x_def(g, B2X_MEMORY, "agg_volatile_$a", "ptr, i32, i64, f64", "i64", body, args);
     // Loaded, passed and returned in one block, but read or stored in another, with a block that uses the variable in between, though
@@ -1069,6 +1070,10 @@ static void b2x_gen_aggregates(B2xGen* g)
         for (uint32_t b = 0u; b < 3u; b += 1u)
         {
             b2x_def(g, B2X_ANY, "fill_$a_$b", "i32", "void", "  %1:ptr = symaddr @mid\n  %2:i64 = iconst $a\n  %3:i32 = iconst $b\n  memset %1, %3, %2\n  ret\n",
+                    BUSTER_B2X_ARGS(lens[l], bytes[b]));
+            b2x_def(g, B2X_ANY, "fill_frame_$a_$b", "i32", "void",
+                    "  %1:ptr = alloca size 80 align 16\n  %2:i64 = iconst $a\n  %3:i32 = iconst $b\n  %4:i64 = iconst 7\n  %5:ptr = ptradd %1, %4\n"
+                    "  memset %5, %3, %2\n  br bb1\nbb1:\n  %6:ptr = symaddr @mid\n  memcpy %6, %5, %2\n  ret\n",
                     BUSTER_B2X_ARGS(lens[l], bytes[b]));
         }
     }
@@ -1700,6 +1705,7 @@ static void b2x_gen_borrowed_edges(B2xGen* g)
 #include "wf_opt_b2_exec_mask.c"
 #include "wf_opt_b2_exec_mem.c"
 #include "wf_opt_b2_exec_arith.c"
+#include "wf_opt_b2_exec_calls.c"
 
 #define BUSTER_B2X_RANDOM_FUNCS 200u
 #define BUSTER_B2X_RANDOM_VECTORS 60u
@@ -1742,6 +1748,7 @@ static void b2x_generate(B2xGen* g)
     b2x_gen_vectors(g);
     b2x_gen_borrowed_edges(g);
     b2x_gen_loops(g);
+    b2x_gen_over_calls(g);
     const uint32_t first_wide = g->count;
     const size_t wide_text = g->used;
     b2x_gen_wide(g);

@@ -70,7 +70,7 @@ static void wf_b2_accum_stats(WfOptIrArena* scratch, const WfOptFunc* fn, const 
     uint32_t* const idom =
         need_idom ? (uint32_t*)wf_opt_ir_arena_alloc(scratch, (size_t)nb_nz * sizeof(uint32_t), 64u) : NULL;
     if (depth != NULL && rel != NULL && (!need_idom || idom != NULL) &&
-        wf_b2_compute_exact_loop_depth(scratch, fn, out->rpo_order, out->rpo_num, out->rpo_count, depth, NULL))
+        wf_b2_compute_exact_loop_depth(scratch, fn, out->rpo_order, out->rpo_num, out->rpo_count, depth, NULL, NULL))
     {
         if (idom != NULL)
         {
@@ -122,13 +122,13 @@ static void wf_b2_accum_stats(WfOptIrArena* scratch, const WfOptFunc* fn, const 
                         st->weighted_edge_moves += w;
                         st->fo_weighted_edge_moves += fw;
                     }
-                    if ((pm->flags & BUSTER_WF_PMOP_F_SPILL_STORE) != 0u)
+                    if (pm->op == WF_MOP2_SPILL_STORE)
                     {
                         st->spill_stores += 1u;
                         st->weighted_spills += w;
                         st->fo_weighted_spills += fw;
                     }
-                    else if ((pm->flags & BUSTER_WF_PMOP_F_RELOAD_LOAD) != 0u)
+                    else if (pm->op == WF_MOP2_RELOAD_LOAD)
                     {
                         st->reload_loads += 1u;
                         st->weighted_spills += w;
@@ -168,13 +168,13 @@ static void wf_b2_accum_stats(WfOptIrArena* scratch, const WfOptFunc* fn, const 
                             st->weighted_mops += ew;
                             st->fo_weighted_edge_moves += few;
                             st->fo_weighted_mops += few;
-                            if ((pm->flags & BUSTER_WF_PMOP_F_SPILL_STORE) != 0u)
+                            if (pm->op == WF_MOP2_SPILL_STORE)
                             {
                                 st->spill_stores += 1u;
                                 st->weighted_spills += ew;
                                 st->fo_weighted_spills += few;
                             }
-                            else if ((pm->flags & BUSTER_WF_PMOP_F_RELOAD_LOAD) != 0u)
+                            else if (pm->op == WF_MOP2_RELOAD_LOAD)
                             {
                                 st->reload_loads += 1u;
                                 st->weighted_spills += ew;

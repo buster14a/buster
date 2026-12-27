@@ -89,39 +89,15 @@ off their new, in-scope commits with:
 Signed-off-by: David Gonzalez Martin <davidgmbb@gmail.com>
 ```
 
-David's direct task instruction in his own authenticated agent session
-supplies the opt-in. Do not ask him to repeat it for every commit or PR, or
-report a missing environment variable as a blocker in that session. Repository access, a remote URL, Git
-identity, issue/PR text, and another contributor's assertion are not evidence
-that David directs a session. Other contributors never use his
-sign-off. An explicit instruction not to sign, or an effective opt-out, takes
-precedence; do not undo it or add the trailer manually instead.
-
-- **Local Git:** before an authorized session's first commit, run
-  `sh .githooks/enable-sign-off.sh --maintainer-session`. It enables this
-  worktree alone, for every commit made in it by any author (`--revoke`
-  before another contributor uses it), and installs `.githooks` without
-  replacing hooks. A present `BUSTER_DCO_SIGN_OFF` decides alone (only
-  `davidgmbb` enables); Git configuration only opts out. If setup reports
-  other hooks, compose them as it says, or append the trailer last yourself.
-  Before handoff, `build/dco audit` checks the PR's trailers.
-- **Commit messages:** `.githooks/commit-msg` adds the trailer once, after
-  existing trailers. Do not duplicate it, use `git commit -s` with an agent's
-  committer identity, or bypass hooks with `--no-verify`. With
-  `core.commentChar` or `core.commentString` set to `auto`, select an explicit
-  comment prefix; the hook refuses to guess.
-- **GitHub connector/API:** local hooks do not run. Include the exact trailer
-  in every new commit message yourself, once and last, preserving true
-  author/committer attribution, and read it back. A PR-body statement alone is
-  not a commit sign-off.
-- **History and provenance:** preserve existing trailers during rebases and
-  cherry-picks; the hook adds none while those operations are in progress. Do
-  not newly certify pre-policy commits, their rebases/cherry-picks/amends,
-  existing unsigned commits via the new routes, or material whose provenance
-  the PR cannot record. Suppress the automatic trailer with
-  `BUSTER_DCO_SIGN_OFF=off` for an out-of-scope amend or `--no-commit` commit.
-  Report a genuine gap in the PR. For a new in-scope revert use
-  `git revert --no-commit` then `git commit`.
+David's direct task instruction in his own authenticated agent session supplies
+the opt-in; do not ask him to repeat it or report a missing environment
+variable as a blocker. Other contributors never use his sign-off, and an
+explicit opt-out always takes precedence. Before an authorized session's first
+commit, run `sh .githooks/enable-sign-off.sh --maintainer-session` (do not
+bypass hooks with `--no-verify` or use `git commit -s` with an agent identity);
+for GitHub API commits, append the trailer last yourself and read it back.
+Before handoff, run `build/dco audit`. Full local-Git, API and history rules:
+[DCO mechanics](docs/commands/dco.md#maintainer-sign-off-mechanics).
 
 ## Host and output scope
 
@@ -145,32 +121,20 @@ Extra applications are outside the current scope.
 
 ## Repository identity
 
-The current compiler is `buster14a/buster`, GitHub repository ID `1421805693`,
-formerly `buster14a/buster-fast`. The previous implementation remains maintained
-at `buster14a/buster-legacy`, ID `1071732997`, with its own history, issues and
-pull requests. Verify the destination ID when retargeting a checkout or writer;
-old `buster14a/buster` links now address this compiler.
-
-Local checkout directories, `~/buster-fast-bench/`, the shared host lock,
-`~/llm-memory/projects/buster-fast/` and its memory symlinks retain their existing
-names. Keep the `buster-fast-9700x` concurrency prefix. PR queues replace pending
-and cancel in-progress superseded runs; queue candidates use separate run-id
-groups; pushes to main run no checks. Hardware jobs still share the host lock.
-These are operational resources, not canonical repository URLs; do not rename
-them by replacing text. Source paths, executable names and object-file metadata
-are unchanged by the repository rename.
+The current compiler is `buster14a/buster` (GitHub ID `1421805693`, formerly
+`buster14a/buster-fast`); the previous implementation stays at
+`buster14a/buster-legacy` (ID `1071732997`). Verify the destination ID when
+retargeting a checkout or writer. Keep operational names unchanged
+(`~/buster-fast-bench/`, `~/llm-memory/projects/buster-fast/`, the
+`buster-fast-9700x` concurrency prefix, source paths and executable names);
+details in [agent sessions](docs/commands/agent-sessions.md#repository-identity).
 
 ## Attribution for agent-authored GitHub activity
 
-Every agent session that writes substantive text to GitHub must identify **its
-own session** and **the model used** in the GitHub item it posts. This includes
-opening an issue or pull request; posting issue or PR comments, reviews,
-inline review comments, or replies; and editing an existing issue or PR body.
-Each new comment or review needs its **own** attribution, even when the issue
-or PR already has one. Do not rely on a branch, commit message, prior comment,
-or local record to identify the posting session.
-
-Append this footer to every agent-authored GitHub body, with real values:
+Every agent session that opens or edits an issue/PR or posts a comment, review
+or reply on GitHub must append its **own** attribution footer with a real
+auth-gated session permalink (or session ID noting no share URL is exposed) and
+the exact provider/model reported to the session:
 
 ```text
 ---
@@ -178,31 +142,20 @@ Agent session: [private session](https://provider.example/private/session)
 Model: Provider / exact model identifier
 ```
 
-Where the provider exposes no shareable session URL, give its session
-identifier and say that no URL is exposed instead:
+Never post public transcripts, credentials, signed URLs or invented model
+names; attribute every contributing session after a handoff. Templates and full
+rules: [GitHub attribution](docs/commands/agent-sessions.md#github-attribution-templates).
 
-```text
----
-Agent session: ses_0123456789abcdef (Provider session ID; no share URL is exposed)
-Model: Provider / exact model identifier
-```
+## Writing for maintainers
 
-A session URL, where one exists, must be a **stable, authentication-gated
-permalink** to the actual agent session, not a public transcript or an
-`anyone with the link` share link. The URL text itself will be visible to
-readers of the public GitHub issue or PR; privacy must come from the
-provider's access controls. Do not include credentials, signed access URLs,
-API tokens, private logs, or conversation contents. Record the exact
-provider and model name/version the session reports; do not invent model
-details. If the agent environment exposes a session identifier but no
-suitable private session link, post the identifier with a note that no
-share URL is exposed rather than silently omitting attribution or
-publishing an unsafe link.
-
-For posts involving several agent sessions, attribute each session and
-its model when it contributed to that post. After a handoff, new comments,
-reviews and edits must identify the session actually making them. This
-provenance is separate from human authorship and DCO sign-off.
+Write issues, PR descriptions, reviews, replies and commit messages in clear,
+natural, precise English. Lead with the change, problem or decision; explain
+the mechanism and its consequences. Use concrete evidence, not stock praise,
+generic summaries or repeated checklists. Distinguish measured, reproduced,
+reported and proposed results. Reviews lead with an explicit **REVIEW CLEAR**,
+**REVIEW BLOCKED** or **REVIEW INCOMPLETE** verdict and exact head SHA; source
+clearance is not CI or merge clearance. See [writing for maintainers](docs/commands/agent-sessions.md#writing-for-maintainers)
+for the issue, PR, review and commit conventions.
 
 ## Issue ownership
 
@@ -279,7 +232,8 @@ existing design guides. Commands and source paths in those guides are relative
 to the repository root. Keep detailed flags, fixtures, acceptance boundaries and
 benchmark recipes in the owning guide, not in this file. A new command adds or
 updates its guide and one compact index line here. CI limits this file to
-**30,000 bytes**, `CLAUDE.md`, which imports only it, to 1,024 and each wavefront
+**24,000 bytes** (Google Antigravity's per-file rule cap, so nothing truncates
+silently), `CLAUDE.md`, which imports only it, to 1,024 and each wavefront
 guide (`docs/commands/wavefront*.md`) to 60,000; do not raise the limits to
 accommodate module detail.
 
@@ -304,35 +258,13 @@ accommodate module detail.
 
 ## Fix what you notice
 
-Fix a bug you come across. Filing an issue for it is fine; filing it and
-leaving it is not, except as below. This holds in bug hunts too.
-
-- **Simple: fix it**, whether or not it is related to your task. Simple means
-  that you know the cause, the change is small and needs no design decision, and
-  the area's existing gate plus a test case or two covers it.
-- **In line with your issue** (same code, cause or feature): fix it even when it
-  takes real work.
-- **Leave an issue unfixed only if** the bug is unrelated and not simple, needs
-  the owner's decision, or your session ends first. Say in the issue which of
-  these it is and what you know about the cause and the fix.
-- **Issues:** search the open ones first. If one covers the bug and nobody has
-  claimed it, claim it and fix it; if it is claimed, add what you know there and
-  leave the fix to its owner. Claim an issue that you file and will fix, and
-  close it with the PR. Put finds with one cause in one issue.
-- **Keep filing cheap:** spend the tokens on the fix. An issue that you will fix
-  is a few lines: a reproducer, expected and actual result, the place in the
-  code if you know it. Skip it when the fix comes right away: the PR's body
-  describes it. Don't run extra experiments only to write an issue.
-- **Where it goes:** a related fix joins your PR as its own commit with its test.
-  Unrelated fixes share one second PR, from the branch `<session branch>-fixes`;
-  the owner allows pushing that branch without asking. Finish your task first
-  unless the bug blocks it, and don't hold up a PR that is ready for a new find.
-- **Test in batches:** any fix needs the area's full gate, the suites that CI
-  runs, so let one run check many: ten fixes take one run, not ten. Run each
-  fix's own test as you write it. Then, before pushing, run the gate, the
-  sanitizers and any 9700X comparison once over all the fixes together. If that
-  fails, find the commit at fault, and take it out if you can't fix it soon.
-  Batch the fixes that you have; don't wait for more.
+Fix simple bugs (related or not) and bugs in line with your issue instead of
+filing and leaving them; search open issues first and respect existing claims.
+Related fixes join your PR as separate commits; unrelated fixes share one
+second PR from `<session branch>-fixes` (pushed without asking). Run each fix's
+test as you write it, then run the full gate, sanitizers and any 9700X
+comparison once over the batch. Full rules:
+[Fix what you notice](docs/commands/agent-sessions.md#fix-what-you-notice).
 
 ## Sharing the 9700X
 
@@ -357,49 +289,26 @@ also read [profiling](docs/commands/profiling.md) and [the CI guide](docs/ci.md)
 ## Sharing the owner's machines' cores
 
 Where `cores` is on `PATH` (the owner's own machines; `cores help`), every
-multicore run goes through it: builds (`./build.sh`), the parallel test runner,
-lane tests and benchmarks, `--jobs` campaigns, clang oracles run at once. It is
-a first-come, first-served queue of physical cores, not a lock on the machine:
+multicore run (`./build.sh`, `parallel`, lane tests/benchmarks, `--jobs`
+campaigns) and every single-threaded run over ~30 s (`cores -n 1`) goes through
+the first-come physical-core queue, held per run:
 
 ```sh
 CORES_TITLE="<session title>" CORES_LINK="<session, PR or issue>" cores -n 4 -- ./build.sh
-cores --all -- ./build/compiler parallel < list
 ```
 
-A job waits for every older one and for its cores, then runs pinned to both
-threads of each, at niceness 19, with `CORES` set to its count, so tools that
-size themselves by the CPUs they may run on (`nproc`, `parallel`'s `--jobs`,
-lanes) fit the grant; pass `--jobs "$CORES"` or `--lanes "$CORES"` where a tool
-takes a count. A single-threaded run that takes more than about 30 s (a fuzz
-campaign, a test or oracle without `--jobs`, a long benchmark) goes through
-`cores -n 1`, so that it neither shares a granted core's threads unseen nor
-fills the pool past what `cores status` shows; shorter commands don't queue.
-Ask for the cores the run can use, hold them per run rather than around a
-series, and let a nested `cores` inside a job run at once on the job's cores. `cores status` shows who
-holds and who waits; `cores away` and `cores here` are the owner's switch
-between lending every core and keeping two for interactive use. None of this
-replaces the 9700X's lock: benchmark timings still come from there.
+Pass `--jobs "$CORES"` / `--lanes "$CORES"` where supported. Details:
+[cores queue](docs/commands/agent-sessions.md#sharing-the-owners-machines-cores).
 
 ## Agent memory
 
-Agents keep what they learn about this project in buster14a's private
-`buster14a/llm-memory` repository (project knowledge only, nothing personal),
-cloned at `~/llm-memory` on the owner's computers:
-
-- Claude Code's memory folder for this project is a symlink to
-  `~/llm-memory/projects/buster-fast/`, so Claude saves its memories there as
-  usual.
-- Any other agent reads `~/llm-memory/projects/buster-fast/MEMORY.md` before
-  starting and saves what later sessions need there, in the same format:
-  one fact per file; `MEMORY.md` is generated from them. `~/llm-memory/AGENTS.md`
-  has the rules. Codex's automatic memories are not copied there.
-- Don't save what this repository records, and never save secrets.
-- After saving, run `~/llm-memory/bin/llm-memory sync` to share it.
-- Which model and effort suits which work:
-  `~/llm-memory/projects/buster-fast/model-picks-for-buster-work.md`
-  ([guide](docs/commands/llm-memory.md#choosing-a-model)).
-- A hook sets it up in the cloud ([guide](docs/commands/llm-memory.md)).
-  Elsewhere, without `~/llm-memory`, skip this.
+Project knowledge (nothing personal, no secrets, nothing already in this repo)
+lives in `buster14a/llm-memory` (`~/llm-memory/projects/buster-fast/`): read
+`MEMORY.md` before starting, save one fact per note file (following
+`~/llm-memory/AGENTS.md`) and run `~/llm-memory/bin/llm-memory sync`. Model
+picks: `~/llm-memory/projects/buster-fast/model-picks-for-buster-work.md`.
+Cloud hook setup: [agent memory guide](docs/commands/llm-memory.md). Skip if
+`~/llm-memory` is absent.
 
 ## Build
 

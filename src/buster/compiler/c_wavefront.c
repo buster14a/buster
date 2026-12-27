@@ -4110,7 +4110,8 @@ static void* wf_pipe_fe_thread(void* arg)
             }
         }
 
-        if (!fe->failed)
+        // A spill can still hold the header's final macro name. Drain it before popping the header (#5717).
+        if (!fe->failed && fe->pp_spill_head == fe->pp_spill_tail)
         {
             while (fe->lex_pos >= (uint64_t)fe->cur_src_end && fe->inc_depth > 0u && fe->inc_cont[fe->inc_depth].var_plus1 == 0u)
             {
@@ -4799,7 +4800,10 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
             break;
         }
 
-        while (eng->lex_pos >= (uint64_t)eng->cur_src_end && eng->inc_depth > 0u && eng->inc_cont[eng->inc_depth].var_plus1 == 0u)
+        // Only wf_drain_pp_spill turns a deferred spill tail back into a tile carry. Keep the header open
+        // until its last name is visible to wf_pp_end_name_cold, as it is before a directive (#5717).
+        while (eng->lex_pos >= (uint64_t)eng->cur_src_end && eng->inc_depth > 0u && eng->inc_cont[eng->inc_depth].var_plus1 == 0u &&
+               eng->pp_spill_head == eng->pp_spill_tail)
         {
             (void)wf_pp_pop_include_cold(eng);
         }

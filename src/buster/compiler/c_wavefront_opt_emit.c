@@ -1093,21 +1093,6 @@ static void wf_ke_params(WfEmit* e, const WfOptPhysMop* m, uint32_t count, const
     }
 }
 
-// The callee-saved registers in the order a prologue pushes them. .eh_frame describes a function by how many of them it
-// pushes (wf_eh_frame_measure), so the prologue is -O0's byte for byte and pushes every one up to the last it needs.
-static const uint8_t wf_ke_saved[5] = { BUSTER_WF_B2_GPR_RBX, BUSTER_WF_B2_GPR_R13, BUSTER_WF_B2_GPR_R14,
-                                          BUSTER_WF_B2_GPR_R15, BUSTER_WF_B2_GPR_R12 };
-
-static uint32_t wf_ke_pushes(uint32_t callee_mask)
-{
-    uint32_t count = 0u;
-    for (uint32_t k = 0u; k < 5u; k += 1u)
-    {
-        count = ((callee_mask >> wf_ke_saved[k]) & 1u) != 0u ? k + 1u : count;
-    }
-    return count;
-}
-
 static void wf_ke_prologue(WfEmit* e)
 {
     static const uint16_t push[5] = { 0x5340u, 0x5541u, 0x5641u, 0x5741u, 0x5441u };
@@ -1226,9 +1211,9 @@ static void wf_ke_return(WfEmit* e, WfOptPhysMop m)
     wf_ke_clean_uppers(e, m.width <= 16u && cls != WF_IR_ABI_VEC32 && cls != WF_IR_ABI_VEC64);
     for (uint32_t k = 0u; k < e->pushes; k += 1u)
     {
-        if (((e->callee_mask >> wf_ke_saved[k]) & 1u) != 0u)
+        if (((e->callee_mask >> wf_b2_saved_gprs[k]) & 1u) != 0u)
         {
-            wf_ke_load(e, 8u, wf_ke_saved[k], BUSTER_WF_EMIT_RBP, -8 * (int32_t)(k + 1u));
+            wf_ke_load(e, 8u, wf_b2_saved_gprs[k], BUSTER_WF_EMIT_RBP, -8 * (int32_t)(k + 1u));
         }
     }
     wf_ke_rr(e, WF_MACH_LEAVE, 0u, BUSTER_WF_EMIT_NONE, BUSTER_WF_EMIT_NONE, BUSTER_WF_EMIT_NONE);
@@ -1243,10 +1228,14 @@ static void wf_ke_return(WfEmit* e, WfOptPhysMop m)
 static void wf_ke_copy(WfEmit* e, WfOptPhysMop m)
 {
     const bool frame = (m.flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u;
-    const bool outgoing = m.cc_scale == BUSTER_WF_B2_OUTGOING;
+    const bool outgoing = (m.cc_scale & BUSTER_WF_B2_OUTGOING) != 0u;
     const uint8_t to = frame ? BUSTER_WF_EMIT_RBP : outgoing ? BUSTER_WF_EMIT_RSP : m.src0_reg;
     const int32_t base = frame ? m.disp - e->bias : outgoing ? m.disp : 0;
-    const uint32_t count = (uint32_t)m.imm32;
+    const uint32_t bytes = wf_b2_copy_frame_bytes(m.cc_scale);
+    const bool source = bytes != 0u;
+    const uint8_t src = source ? BUSTER_WF_EMIT_RBP : m.src1_reg;
+    const int32_t start = source ? m.imm32 - e->bias : 0;
+    const uint32_t count = source ? bytes : (uint32_t)m.imm32;
     for (uint32_t at = 0u; at < count;)
     {
         const uint32_t left = count - at;
@@ -1256,7 +1245,7 @@ static void wf_ke_copy(WfEmit* e, WfOptPhysMop m)
             piece *= 2u;
         }
         const uint32_t from = piece > left ? count - piece : at;
-        wf_ke_load(e, (uint8_t)piece, m.dst_reg, m.src1_reg, (int32_t)from);
+        wf_ke_load(e, (uint8_t)piece, m.dst_reg, src, start + (int32_t)from);
         wf_ke_store(e, (uint8_t)piece, m.dst_reg, to, base + (int32_t)from);
         at = from + piece;
     }
@@ -1265,7 +1254,10 @@ static void wf_ke_copy(WfEmit* e, WfOptPhysMop m)
 static void wf_ke_fill(WfEmit* e, WfOptPhysMop m)
 {
     const uint32_t count = (uint32_t)m.imm32;
-    const uint32_t byte = (uint32_t)m.disp & 0xFFu;
+    const bool frame = (m.flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u;
+    const uint32_t byte = frame ? m.cc_scale : (uint32_t)m.disp & 0xFFu;
+    const uint8_t dest = frame ? BUSTER_WF_EMIT_RBP : m.src0_reg;
+    const int32_t base = frame ? m.disp - e->bias : 0;
     const uint32_t most = byte == 0u || byte == 0xFFu ? 8u : 4u; // an 8-byte store sign-extends its constant
     for (uint32_t at = 0u; at < count;)
     {
@@ -1277,7 +1269,7 @@ static void wf_ke_fill(WfEmit* e, WfOptPhysMop m)
         }
         const uint32_t to = piece > left ? count - piece : at;
         const uint32_t pattern = byte * (piece == 1u ? 1u : piece == 2u ? 0x101u : 0x1010101u);
-        wf_ke_store_imm(e, (uint8_t)piece, (int32_t)pattern, m.src0_reg, (int32_t)to);
+        wf_ke_store_imm(e, (uint8_t)piece, (int32_t)pattern, dest, base + (int32_t)to);
         at = to + piece;
     }
 }
@@ -3480,8 +3472,9 @@ static bool wf_opt_emit_func(WfOptIrArena* arena, const WfOptModule* mod, const 
     for (uint32_t i = 0u; i < b2->pmop_count; i += 1u)
     {
         const WfOptPhysMop* const m = &b2->pmops[i];
-        const bool copies = (m->op == WF_MOP2_COPY || m->op == WF_MOP2_MEMCPY) && m->cc_scale == BUSTER_WF_B2_OUTGOING;
-        const uint32_t size = m->op == WF_MOP2_STK_ARG ? (m->width > 8u ? m->width : 8u) : copies ? (uint32_t)m->imm32 : 0u;
+        const bool copies = (m->op == WF_MOP2_COPY || m->op == WF_MOP2_MEMCPY) && (m->cc_scale & BUSTER_WF_B2_OUTGOING) != 0u;
+        const uint32_t bytes = wf_b2_copy_frame_bytes(m->cc_scale);
+        const uint32_t size = m->op == WF_MOP2_STK_ARG ? (m->width > 8u ? m->width : 8u) : copies ? (bytes != 0u ? bytes : (uint32_t)m->imm32) : 0u;
         // A conversion from long double to __int128 passes its operand on the stack.
         const uint32_t end = size != 0u ? wf_b2_frame_add((uint32_t)m->disp, size, 1u) : m->op == WF_MOP2_WIDE ? 16u : 0u;
         const bool several = m->op == WF_MOP2_WIDE || m->op == WF_MOP2_VA_ARG || m->op == WF_MOP2_COPY || m->op == WF_MOP2_FILL;
@@ -3530,7 +3523,7 @@ static bool wf_opt_emit_func(WfOptIrArena* arena, const WfOptModule* mod, const 
     if (e.refused == NULL)
     {
         e.label_count = fn->block_count;
-        e.pushes = wf_ke_pushes(e.callee_mask);
+        e.pushes = wf_b2_pushes(e.callee_mask);
         e.bias = (int32_t)((8u * e.pushes + 15u) & ~15u);
         e.hidden = (fn->flags & BUSTER_WF_IR_FN_RETURNS_IN_MEMORY) != 0u;
         e.variadic = va_starts;

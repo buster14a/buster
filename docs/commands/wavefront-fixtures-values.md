@@ -146,7 +146,9 @@ Part of [the wavefront guide](wavefront.md).
   subscripts from floating, `__int128` and overflowing operands, complex products and quotients, differences of addresses beside
   floating operands, `float` literals that lie next to the middle of two values
   ([#6263](https://github.com/buster14a/buster/issues/6263)), and `#if`'s shifts out of range and unevaluated divisions by
-  zero ([#6226](https://github.com/buster14a/buster/issues/6226)). The `self` gate compares `buster-wf-opt`'s objects at
+  zero ([#6226](https://github.com/buster14a/buster/issues/6226)). A macro's constant above `LONG_MAX` with an `L` or `LL`
+  suffix is unsigned, and `0x80000000`, an `unsigned int` elsewhere, is an `intmax_t` in `#if`
+  ([#6212](https://github.com/buster14a/buster/issues/6212)). The `self` gate compares `buster-wf-opt`'s objects at
   `-O0` and `-O2` too. The refusals, such as `#if 1 / 0` and `case 2.0:`, are in `diag/errors.txt`.
 - `nan_fold.c` ([#6266](https://github.com/buster14a/buster/issues/6266)): NaNs in folded `float`, `double`,
   `long double`, `__float128` and complex constants, bit for bit. `wf_real_binary` gives an invalid operation
