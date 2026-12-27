@@ -1757,6 +1757,78 @@ static bool b2_run_operand_symbols(bool quiet)
     return ok;
 }
 
+// Every tail ends at the end of the array. NOP counts once, including a real NOP next to zeroed lanes.
+static bool b2_emit_needs(void)
+{
+    const WfOptPhysMop tail[33] = {
+        [32] = { .op = WF_MOP2_COPY, .cc_scale = (11u << 1) | BUSTER_WF_B2_OUTGOING, .disp = 24, .imm32 = -80 },
+    };
+    bool ok = true;
+    for (uint32_t n = 0u; n <= 33u; n += 1u)
+    {
+        const WfEmitNeeds needs = wf_ke_needs(tail + (33u - n), n);
+        ok = ok && needs.expansions == (n == 0u ? 0u : n + 2u) && needs.outgoing == (n == 0u ? 0u : 35u) && !needs.va_starts && !needs.pairs;
+    }
+    static const WfOptPhysMop ops[] = {
+        { .op = WF_MOP2_WIDE }, { .op = WF_MOP2_MOV_RR }, { .op = WF_MOP2_PARAM_IN, .width = 8u },
+        { .op = WF_MOP2_STK_ARG, .width = 1u, .disp = 16 }, { .op = WF_MOP2_VA_ARG },
+        { .op = WF_MOP2_FILL, .disp = 100 }, { .op = WF_MOP2_COPY, .disp = 100, .imm32 = 8 },
+        { .op = WF_MOP2_MEMCPY, .cc_scale = BUSTER_WF_B2_OUTGOING, .disp = 8, .imm32 = 72 },
+        { .op = WF_MOP2_VA_START }, { .op = WF_MOP2_PARAM_IN, .width = 16u },
+        { .op = WF_MOP2_STK_ARG, .width = 32u, .disp = 64 }, { .op = WF_MOP2_STK_ARG, .width = 8u, .disp = INT32_MAX },
+    };
+    static const uint32_t outgoing[] = { 16u, 16u, 16u, 24u, 24u, 24u, 24u, 80u, 80u, 80u, 96u, BUSTER_WF_B2_FRAME_MOST };
+    static const uint32_t expansions[] = { 3u, 3u, 4u, 5u, 8u, 11u, 14u, 15u, 16u, 17u, 18u, 19u };
+    for (uint32_t i = 0u; i < sizeof(ops) / sizeof(ops[0]); i += 1u)
+    {
+        const WfEmitNeeds needs = wf_ke_needs(ops, i + 1u);
+        ok = ok && needs.expansions == expansions[i] && needs.outgoing == outgoing[i] && needs.va_starts == (i >= 8u) && needs.pairs == (i >= 9u);
+    }
+    return ok;
+}
+
+// A leading expansion, four plain ops, a short run before another expansion, then one last frame access.
+static bool b2_emit_groups(void)
+{
+    const WfOptPhysMop move = { .op = WF_MOP2_MOV_RR, .width = 8u, .dst_reg = 1u, .src0_reg = 2u };
+    const WfOptPhysMop slot = { .op = WF_MOP2_RELOAD_LOAD, .width = 8u, .dst_reg = 3u, .flags = BUSTER_WF_PMOP_F_MEM_FRAME, .disp = -8 };
+    const WfOptPhysMop input[] = { { .op = WF_MOP2_NOP }, move, move, slot, move, move, { .op = WF_MOP2_MOV_UNDEF }, slot };
+    WfOptPhysMop wanted[] = { move, move, slot, move, move, slot };
+    wanted[2].disp = -24;
+    wanted[5].disp = -24;
+    WfOptPhysMop ops[12];
+    WfEmit e = { .ops = ops, .op_cap = 12u, .bias = 16 };
+    wf_ke_ops(&e, input, sizeof(input) / sizeof(input[0]));
+    return e.refused == NULL && e.op_count == 6u && memcmp(ops, wanted, sizeof(wanted)) == 0;
+}
+
+// An unused fixed local takes no frame space but its alignment still constrains K-Emit.
+static bool b2_run_emit_needs(bool quiet)
+{
+    static const char ir[] = "fn @dead() -> void [auto] {\nbb0:\n  %0:ptr = alloca size 64 align 32\n  ret\n}\n";
+    B2xSuite s;
+    WfOptEmitOut emit;
+    char why[256];
+    memset(&s, 0, sizeof(s));
+    const bool made = wf_opt_mod_init(&s.mod, UINT64_C(16) << 20) && wf_opt_parse_ir(ir, sizeof(ir) - 1u, &s.mod, why, sizeof(why)) && b2x_compile(&s.code, &s.mod);
+    const bool refused = made && s.code.outs[0].static_alloca_bytes == 0u &&
+                         !wf_opt_emit_func(&s.code.work.arena, &s.mod, &s.mod.funcs[0], &s.code.outs[0], s.code.work.isa, false, &emit) &&
+                         emit.refused != NULL && strcmp(emit.refused, "a local aligned to more than 16 bytes") == 0;
+    b2x_free(&s.code);
+    wf_opt_mod_destroy(&s.mod);
+    const bool sizes = b2_emit_needs();
+    const bool groups = b2_emit_groups();
+    if (!refused || !sizes || !groups)
+    {
+        fprintf(stderr, "SELF-TEST FAIL [K-Emit]: %s\n", !refused ? "dead local's alignment or size" : !sizes ? "expansion or stack requirements" : "plain op groups");
+    }
+    else if (!quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: K-Emit sizes every tail, copies plain ops with frame bias and checks dead locals' alignment\n");
+    }
+    return refused && sizes && groups;
+}
+
 // Whether --dump-enc refuses values of 32 and 64 bytes, masks and an operation that baseline x86-64 lacks, each by name, and K-Emit takes
 // all of them. Both take a value of 16 bytes.
 static bool b2_run_wide_refusals(bool quiet)
@@ -2449,7 +2521,7 @@ int main(int argc, char** argv)
               b2_run_float_conditions(quiet) && b2_run_described(quiet) && b2_run_graphs(quiet) && b2_run_loop_order(quiet) &&
               b2_run_register_numbers(quiet) && b2_run_wide_choices(quiet) && b2_run_mask_choices(quiet) &&
               b2_run_access_choices(quiet) && b2_run_arith_choices(quiet) && b2_run_frame_places(quiet) && b2_run_operand_symbols(quiet) &&
-              b2_run_wide_refusals(quiet) && b2_run_call_prices(quiet) && b2_run_call_choices(quiet) &&
+              b2_run_emit_needs(quiet) && b2_run_wide_refusals(quiet) && b2_run_call_prices(quiet) && b2_run_call_choices(quiet) &&
               b2_run_price_memory(quiet) && b2_run_many_prices(quiet) && b2_run_write_blocks(quiet)) ? 0 : 1;
     }
     else if (arg_ok && do_exec && only_fn != NULL)
