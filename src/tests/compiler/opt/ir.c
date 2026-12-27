@@ -4583,6 +4583,8 @@ static bool test_vector_operations(void)
     // With FENV_ACCESS the same rows must have come from B1. Test the result types that don't say FP too.
     static const char* const fp[] = {
         "f32 = fadd%s %%0, %%0",
+        "f32 = x86.un%s sqrt %%0",
+        "i64 = x86.un%s cvtss2si %%0",
         "v512 = vec.bin%s addps %%1, %%1 imm 0",
         "v512 = vec.ter%s madd.f32 %%1, %%1, %%1 imm 0",
         "v512 = vec.un%s cvt.f32.i32 %%1 imm 0",

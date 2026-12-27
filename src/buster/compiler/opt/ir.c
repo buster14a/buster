@@ -484,7 +484,12 @@ static const uint32_t wf_ir_op_traits[WF_IR_OP_COUNT] = {
 static inline bool wf_ir_fp_row(uint8_t op, uint64_t imm)
 {
     bool fp = op < WF_IR_OP_COUNT && (wf_ir_op_traits[op] & WF_IR_TR_FP_FLAGS) != 0u;
-    if (op >= WF_IR_OP_VEC_UN && op <= WF_IR_OP_VEC_TER)
+    if (op == WF_IR_OP_X86_UN)
+    {
+        const uint32_t insn = wf_ir_vec_what((uint32_t)imm);
+        fp = insn > WF_X86_LAST_ASM && insn < WF_X86_COUNT;
+    }
+    else if (op >= WF_IR_OP_VEC_UN && op <= WF_IR_OP_VEC_TER)
     {
         const uint32_t v = wf_ir_vec_what((uint32_t)imm);
         fp = (v >= WF_VEC_ADDPS && v <= WF_VEC_CMPPD) || v == WF_VEC_CMPF32 || v == WF_VEC_CMPF64 ||
