@@ -55,7 +55,7 @@ static bool wf_gate_spmd(const WfGateCfg* cfg)
         snprintf(define, sizeof(define), "-DBUSTER_CASE=%u", i);
         char* cmd[] = { opt, "-O0", target, "--opt-verify", define, "-c", bad, "-o", obj, NULL };
         const char* const message = i == 36u ? "_Strict forbids a gather" : i == 37u ? "_Strict forbids a scatter" :
-                                    i != 0u ? "_Foreach at line" : NULL;
+                                    i != 0u ? "_Foreach," : NULL;
         ok = wf_spmd_run(cfg, cmd, log, i != 0u, message);
         cmd[1] = "-O2";
         ok = ok && wf_spmd_run(cfg, cmd, other, i != 0u, NULL) && wf_files_equal(log, other);

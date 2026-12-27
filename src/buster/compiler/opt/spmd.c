@@ -66,14 +66,16 @@ static void wf_spmd_error(WfEngine* eng, const WfSpmdLoop* loop, uint32_t name, 
 {
     if (!eng->failed)
     {
-        char* const text = eng->opt->fallback_diag;
+        // The driver recognizes the known line and does not have to
+        // replay the unit to find it. A replay resets fallback_diag.
+        char* const text = eng->fail_text;
         if (name == 0u)
         {
             name = loop->index;
         }
         const char* const expression = name != 0u ? (const char*)wf_ident_ptr(eng, name) : "_Foreach";
         const int length = name != 0u ? (int)eng->ident_str_len[name] : 8;
-        snprintf(text, sizeof(eng->opt->fallback_diag), "_Foreach at line %u, %.*s: %.80s", loop->line, length > 40 ? 40 : length, expression, reason);
+        snprintf(text, sizeof(eng->fail_text), "line %u: _Foreach, %.*s: %.80s", loop->line, length > 40 ? 40 : length, expression, reason);
         wf_fail_cold(eng, text);
     }
 }
