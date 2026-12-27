@@ -470,8 +470,8 @@ struct WfB1ModuleCtx
     const char* library_names[BUSTER_WF_B1_LIBRARY];
     uint32_t library_syms[BUSTER_WF_B1_LIBRARY];
     uint32_t library_count;
+    WfSpmdSummaries* spmd; // per-unit effects of checked callees, allocated only on first use
     WfB1StaticMark statics;
-    WfSpmdSummaries* spmd;
 };
 
 // ---------------------------------------------------------------------------
