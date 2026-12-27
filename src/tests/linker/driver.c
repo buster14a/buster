@@ -3276,6 +3276,7 @@ static void foreign_driver_test_archive_sum(ForeignTestTally* tally, const char*
     snprintf(started, sizeof(started), "%s/fdriver_archive_sum_start.o", directory);
     char* assemble[] = { (char*)"as", source, (char*)"-o", started, 0 };
     bool ready = foreign_test_write(source, start, sizeof(start) - 1) && test_run(assemble, output, errors) == 0;
+    foreign_test_expect(tally, ready, "assemble the program that starts from three archives", source);
     for (uint32_t above = 0; ready && above < 2; above += 1)
     {
         const uint64_t mark = arena->length;
