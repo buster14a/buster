@@ -4374,6 +4374,76 @@ static void foreign_driver_test_plain_groups(ForeignTestTally* tally, const char
     }
 }
 
+// What an R_X86_64_NONE refers to is kept under section GC with the section that has it, and what that needs too (#6544), as with GNU
+// ld, lld, mold and wild. _start holds 19 functions h0 to h18, so that some are past the last whole eight relocations, and two of
+// other files: one by a weak name that both files define, and one by the name of a section that shares its atom with others
+// (__start_kept's). A section that nothing refers to holds nothing.
+static void foreign_driver_test_none(ForeignTestTally* tally, const char* directory, Arena* arena)
+{
+    static const char macro[] = ".macro part name\n.section .text.\\name,\"ax\",@progbits\n.globl \\name\n.type \\name,@function\n\\name:\n.endm\n"
+                                ".macro hold name\n.reloc ., R_X86_64_NONE, \\name\n.endm\n";
+    static const char start[] = "part _start\nlea __start_kept(%rip),%rax\nmovl $0,%edi\n.irp n,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18\nhold h\\n\n.endr\n"
+                                "hold twice\nhold missing\n.weak missing\ncall used\nmovl $42,%edi\nmovl $60,%eax\nsyscall\n"
+                                ".irp n,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18\npart h\\n\nret\n.endr\n"
+                                "part used\nret\npart dropped\nhold by_dropped\nret\npart by_dropped\nret\n.weak twice\npart twice_first\n.weak twice\ntwice:\ncall by_twice\nret\n"
+                                "part by_twice\n.reloc ., R_X86_64_NONE, local\nret\n.section .text.local,\"ax\",@progbits\n.type local,@function\nlocal:\nret\n";
+    static const char other[] = "part twice_second\n.weak twice\ntwice:\nret\n.section kept,\"a\",@progbits\n.quad 1\nhold by_kept\n.quad 2\npart by_kept\nret\n";
+    static const struct
+    {
+        const char* name;
+        bool kept;
+    } names[] = {
+        { "h0", true },
+        { "h7", true },
+        { "h8", true },
+        { "h15", true },
+        { "h16", true },
+        { "h18", true },
+        { "used", true },
+        { "twice_first", true },
+        { "by_twice", true },
+        { "local", true },
+        { "by_kept", true },
+        { "dropped", false },
+        { "by_dropped", false },
+        { "twice_second", false },
+    };
+    static const char* const lanes[] = { "1", "3", "8" };
+    const uint64_t mark = arena->length;
+    const char* texts[] = { start, other };
+    char objects[2][BUSTER_FOREIGN_TEST_PATH_BYTES];
+    char log[BUSTER_FOREIGN_TEST_PATH_BYTES];
+    snprintf(log, sizeof(log), "%s/none.err", directory);
+    bool ready = true;
+    for (uint32_t o = 0; ready && o < BUSTER_ARRAY_LENGTH(objects); o += 1)
+    {
+        char source[BUSTER_FOREIGN_TEST_PATH_BYTES];
+        snprintf(source, sizeof(source), "%s/none_%u.s", directory, o);
+        snprintf(objects[o], sizeof(objects[o]), "%s/none_%u.o", directory, o);
+        FILE* file = fopen(source, "w");
+        ready = file != 0 && fprintf(file, "%s%s.section .note.GNU-stack,\"\",@progbits\n", macro, texts[o]) > 0;
+        ready = file != 0 && fclose(file) == 0 && ready;
+        char* assemble[] = { (char*)BUSTER_TEST_CC, (char*)"-c", source, (char*)"-o", objects[o], 0 };
+        ready = ready && test_run(assemble, "/dev/null", log) == 0;
+    }
+    foreign_test_expect(tally, ready, "assemble the files with R_X86_64_NONE relocations", log);
+    for (uint32_t l = 0; ready && l < BUSTER_ARRAY_LENGTH(lanes); l += 1)
+    {
+        char name[64];
+        snprintf(name, sizeof(name), "none_%s", lanes[l]);
+        char* arguments[] = { objects[0], objects[1], (char*)"--gc-sections", (char*)"--lanes", (char*)lanes[l] };
+        const String8 linked = foreign_driver_test_invoke(tally, directory, name, "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        const ForeignDriverSymbolsTable table = foreign_driver_symbols_table(linked);
+        for (uint32_t n = 0; n < BUSTER_ARRAY_LENGTH(names); n += 1)
+        {
+            Elf64_Sym symbol;
+            const bool found = table.valid && foreign_driver_symbols_find(&table, names[n].name, &symbol) == 1;
+            foreign_test_expect(tally, table.valid && found == names[n].kept, names[n].kept ? "section GC keeps what an R_X86_64_NONE refers to" : "section GC drops what only a dropped section holds", names[n].name);
+        }
+    }
+    arena_pop_to(arena, mark);
+}
+
 // Legacy .ctors/.dtors (#5028): GNU ld's order (prioritized groups first, plain entries reversed) in static and
 // PIE kinds, on the vector and exact paths alike.
 static void foreign_driver_test_ctors(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena)
@@ -10913,6 +10983,7 @@ static bool foreign_driver_test(const char* directory, Arena* arena, bool cross_
         foreign_driver_test_build_id(&tally, directory, &files, arena);
         foreign_driver_test_execstack(&tally, directory, &files, arena);
         foreign_driver_test_plain_groups(&tally, directory, &files, arena);
+        foreign_driver_test_none(&tally, directory, arena);
         foreign_driver_test_ctors(&tally, directory, &files, arena);
         foreign_driver_test_init_priorities(&tally, directory, &files, arena);
         foreign_driver_test_smallreloc(&tally, directory, &files, arena);

@@ -168,6 +168,9 @@ struct ForeignLink
     uint32_t* unwind_changed_symbol;
     bool unwind_has_changed;
     bool unwind_has_global_changed;
+    // Whether the inputs have an R_X86_64_NONE, which makes no fixup but keeps what it refers to under section GC
+    // (foreign_gc_link_holds).
+    bool has_none;
     // The copy relocations' definitions (foreign_link_copies): every symbol defined at a copy, its aliases among them,
     // each exported at its version; and per copy the one symbol its R_X86_64_COPY names.
     SymbolId* copy_exports;
@@ -5383,7 +5386,8 @@ static ForeignLinkResult foreign_link_build_once(ForeignLink* output, const Fore
                 all_checked = all_checked && obj_checked;
             }
         }
-        if (build.result.error == FOREIGN_LINK_ERROR_NONE && output->link.fixups.count - first_fixup != imported_entries && foreign_link_find_orphans(&build))
+        output->has_none = build.result.error == FOREIGN_LINK_ERROR_NONE && output->link.fixups.count - first_fixup != imported_entries;
+        if (output->has_none && foreign_link_find_orphans(&build))
         {
             build.result.error = FOREIGN_LINK_ERROR_INPUT;
         }
