@@ -46,7 +46,7 @@ assembler, disassembler, x86 semantics, target tables and branch sizing, and
 [#5396](https://github.com/buster14a/buster/issues/5396) the x86-64 encoder and
 the object writer, which no product used). The C compiler is the wavefront engine
 ([#4961](https://github.com/buster14a/buster/issues/4961), `c_wavefront*.c`,
-built as `buster-wf-cc` and `buster-wf`; [guide](docs/commands/wavefront.md));
+built as `buster-cc` and `buster-wf`; [guide](docs/commands/wavefront.md));
 the earlier C compile path was deleted in
 [#5156](https://github.com/buster14a/buster/issues/5156). C++ and then Rust
 front ends are being added to the same engine, one approved step at a time
@@ -104,11 +104,11 @@ Before handoff, run `build/dco audit`. Full local-Git, API and history rules:
 The Zen 5 requirement describes the **host compiler executable**, not necessarily
 the instruction set of every program it generates. Keep host ISA, generated-code
 ISA, and output ABI separate. The host needs the complete AVX-512 feature set
-`host_isa.h` names; a build for any other target stops there (#2924). `native`
+`isa.h` names; a build for any other target stops there (#2924). `native`
 is the default, `znver5` selects approved benchmark builds and `vector` is CI's
 explicit target: both are the Zen 5 version's flags, those features tuned for
 Zen 5, never `-march=znver5` (#5827). A shipped executable picks its version of the engine once, at
-start, from CPUID and XCR0 (`host_tier.h`): the Zen 5 version, or an
+start, from CPUID and XCR0 (`cpu.h`): the Zen 5 version, or an
 x86-64-v3 version that
 [#5672](https://github.com/buster14a/buster/issues/5672) is building (until
 then such a CPU is refused by name, not by SIGILL). Never dispatch per
@@ -368,32 +368,41 @@ index](docs/commands/README.md#detailed-sections).
 
 - `./build.sh, build-work`, `wf_bench --build-times` (against the base's) — [guide](docs/commands/build.md).
 - `check-call-graph, test-call-graph` — `call_graph.c` — [guide](docs/commands/call-graph.md).
-- `correctness.tests, costs, nightly observe, campaign, /bench` — `tools/ci/` — [guide](docs/commands/ci.md).
-- `dco status, audit, compose` — `tools/dco/dco.c` — [guide](docs/commands/dco.md).
-- `fetch-suite` (mold's benchmark suite, link by link) — `tools/ci/fetch-suite.c` — [guide](docs/commands/fetch-suite.md).
-- `single_return list, check` (one return per function) — `tools/ci/single_return.c` — [guide](docs/commands/ci.md).
-- `style list, show, lines, check, self-test` (layout rules, allowlist) — `tools/ci/style.c` — [guide](docs/commands/ci.md).
-- `receipt` (whether a change that only moves code has shown everything) — `tools/ci/receipt.c` — [guide](docs/commands/receipt.md).
-- `same-code` (whether two revisions have the same machine code) — `tools/ci/same-code.c` — [guide](docs/commands/same-code.md).
-- `inventory check` (`tests/inventory.txt` names every test and check) — `tools/ci/inventory.c` — [guide](docs/commands/ci.md#the-inventory).
-- `modules check` (what each module may use of the others) — `tools/ci/modules.c` — [guide](docs/modules.md#the-check).
+- `correctness.tests, costs, nightly observe, campaign, /bench` — `src/buster/tools/ci/` —
+  [guide](docs/commands/ci.md).
+- `dco status, audit, compose` — `src/buster/tools/ci/dco.c` — [guide](docs/commands/dco.md).
+- `fetch-suite` (mold's benchmark suite, link by link) — `src/buster/tools/ci/fetch-suite.c` —
+  [guide](docs/commands/fetch-suite.md).
+- `single_return list, check` (one return per function) — `src/buster/tools/ci/single_return.c` —
+  [guide](docs/commands/ci.md).
+- `style list, show, lines, check, self-test` (layout rules, allowlist) — `src/buster/tools/ci/style.c` —
+  [guide](docs/commands/ci.md).
+- `receipt` (whether a change that only moves code has shown everything) — `src/buster/tools/ci/receipt.c` —
+  [guide](docs/commands/receipt.md).
+- `same-code` (whether two revisions have the same machine code) — `src/buster/tools/ci/same-code.c` —
+  [guide](docs/commands/same-code.md).
+- `inventory check` (`src/tests/inventory.txt` names every test and check) — `src/buster/tools/ci/inventory.c` —
+  [guide](docs/commands/ci.md#the-inventory).
+- `modules check` (what each module may use of the others) — `src/buster/tools/ci/modules.c` —
+  [guide](docs/modules.md#the-check).
 - `build/compiler COMMAND`, `buster-ld`'s response files — `main.c` — [guide](docs/commands/driver.md).
-- `test-executable, benchmark-executable` — `executable.c` — [guide](docs/commands/executable.md).
+- `test-executable, benchmark-executable` — `linker/write.c` — [guide](docs/commands/executable.md).
 - `benchmark-floors, test-floors-input` — [guide](docs/commands/floors.md).
-- `test-foreign, benchmark-foreign` — `foreign.c` — [guide](docs/commands/foreign.md).
-- `test-foreign-corpus` — `foreign_corpus_test.c` — [guide](docs/commands/foreign-corpus.md).
-- `link-foreign (DWARF)` — `foreign_debug.c` — [guide](docs/commands/foreign-debug.md).
-- `test-inflate, test-zstd` — `inflate.c`, `zstd_decompress.c` — [guide](docs/commands/foreign-debug.md).
-- `link-foreign` — `foreign_driver.c` — [guide](docs/commands/foreign-driver.md).
-- `foreign-gc` (section GC) — `foreign_gc.c` — [guide](docs/commands/foreign-gc.md).
-- `--merge-strings` (string literals) — `foreign_literals.c` — [guide](docs/commands/foreign-literals.md).
-- `foreign-unwind` (COMDAT unwind pruning) — `foreign_unwind.c` — [guide](docs/commands/foreign-unwind.md).
+- `test-foreign, benchmark-foreign` — `linker/resolve.c` — [guide](docs/commands/foreign.md).
+- `test-foreign-corpus` — `tests/linker/corpus.c` — [guide](docs/commands/foreign-corpus.md).
+- `link-foreign (DWARF)` — `linker/debug.c` — [guide](docs/commands/foreign-debug.md).
+- `test-inflate, test-zstd` — `inflate.c`, `linker/zstd.c` — [guide](docs/commands/foreign-debug.md).
+- `link-foreign` — `linker/driver.c` — [guide](docs/commands/foreign-driver.md).
+- `foreign-gc` (section GC) — `linker/gc.c` — [guide](docs/commands/foreign-gc.md).
+- `--merge-strings` (string literals) — `linker/literals.c` — [guide](docs/commands/foreign-literals.md).
+- `foreign-unwind` (COMDAT unwind pruning) — `linker/unwind.c` — [guide](docs/commands/foreign-unwind.md).
 - `test-import, benchmark-import` — `import.c` — [guide](docs/commands/import.md).
 - `test-lanes, benchmark-lanes` — `lane.c` — [guide](docs/commands/lanes.md).
 - `test-link` — `link.c` — [guide](docs/commands/link.md).
 - `benchmark-link` — `link_benchmark.c` — [guide](docs/commands/link-benchmark.md).
-- `wf_bench --linker` (a linker change against its base on the 9700X) — `tools/wavefront/wf_bench_linker.c` — [guide](docs/commands/linker-comparison.md).
+- `wf_bench --linker` (a linker change against its base on the 9700X) — `src/buster/tools/dev/bench_linker.c` —
+  [guide](docs/commands/linker-comparison.md).
 - `parallel, test-parallel` — `parallel.c` — [guide](docs/commands/parallel.md).
 - `dev.c, ab, time-runs, test-profile, paired` — [guide](docs/commands/profiling.md).
-- `buster-wf-cxx, wf_cxx_check` (C++) — `cxx_*.c`, `tools/wavefront/` — [guide](docs/commands/cxx.md).
-- `buster-wf, buster-wf-cc, wf_gates, wf_fuzz, wf_gen, wf_calls, wf_opt_diff, wf_pptok, wf_sema, wf_objcheck, wf_equiv, wf_number_test, wf_bench, wf_memtrace, wf_t3_trips` — `tools/wavefront/` — [guide](docs/commands/wavefront.md).
+- `buster-cxx, wf_cxx_check` (C++) — `cxx_*.c`, `tools/wavefront/` — [guide](docs/commands/cxx.md).
+- `buster-wf, buster-cc, wf_gates, wf_fuzz, wf_gen, wf_calls, wf_opt_diff, wf_pptok, wf_sema, wf_objcheck, wf_equiv, wf_number_test, wf_bench, wf_memtrace, wf_t3_trips` — `tools/wavefront/` — [guide](docs/commands/wavefront.md).

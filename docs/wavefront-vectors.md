@@ -1,4 +1,4 @@
-# Vectors and masks in `buster-wf-opt`
+# Vectors and masks in `buster-opt`
 
 **Status: a design that is being built** ([#6125](https://github.com/buster14a/buster/issues/6125)). It says how the
 optimizing path keeps 32- and 64-byte vectors and masks in registers: the IR's rows, the machine records, the registers,
@@ -197,7 +197,7 @@ defined.
 ## Integer division
 
 **It has no row, because no instruction divides integers lane by lane.** A pass writes it with other rows, through floating point:
-`tools/wavefront/wf_opt_vec_division.c` has them for each width, with and without a sign, and the remainder.
+`src/tests/compiler/opt/vec_division.c` has them for each width, with and without a sign, and the remainder.
 
 - **No divisor traps while every floating-point exception is masked,** as in C's default environment. A divisor of 0 gives an infinity or a NaN,
   and those convert to some integer. So no divisor has to be replaced in a lane that isn't there, and each quotient depends on its own two
@@ -308,7 +308,7 @@ lanes" and the mask register, and `width` is the length in bytes.
   each value, from K-Match. Only the path for vectors and masks reads it (`wf_b2_soa_alloc_non_gpr`). One more check in
   the loop for general registers costs K-RA 2.5 to 5% ([#5680](https://github.com/buster14a/buster/issues/5680)).
 - **`k7` is reserved in every function with masks.** Giving it to functions without a gather isn't worth the code: in
-  clang's build of `buster-wf-cc`, 1 of 1,406 functions uses all seven masks and 7 spill one.
+  clang's build of `buster-cc`, 1 of 1,406 functions uses all seven masks and 7 spill one.
 - **A mask can be evicted,** as a vector can: one that a loop needs pushes out one that it doesn't.
 - **A result that overwrites a source shares a register with none but `v_src0`.** A register is free only after its value's
   last use, so K-RA keeps this already. `wf_b2_soa_emit_slow` relies on it: it copies `v_src0` to the result's register
@@ -377,7 +377,7 @@ call, at about 80 places in 14 files, some of them in hot loops. No value links 
 | K-RA | Reloads may come between the two, and nothing that writes `k7` | The forms with slots, and those with more values than registers |
 | Text and dump | Two rows like any others | `vector_operations` |
 | T1, T3 | They only look, and take no loop with such a row: T1 gives up at one, and T3's lists have them | `scan_effects`, for T3 |
-| `--dump-enc`, `wf_opt_finalize.c` | Refuses the function, as any with a mask | `wf_opt_b2_test --self-test` |
+| `--dump-enc`, `tests/compiler/opt/finalize.c` | Refuses the function, as any with a mask | `wf_opt_b2_test --self-test` |
 
 **Lanes may overlap:** two at one index, or in part, where the scale is smaller than the element.
 
@@ -483,7 +483,8 @@ change.
 - **VEX forms of SSE instructions** are chosen once for a function, see [above](#calls-and-upper-halves). The extra
   operand is the result's own register where the SSE form reads it, and none for a load, a store or a copy.
 - **`c_wavefront_opt_enc_wide.c` is gone (#5525).** Its tables, silicon checks and LLVM MC comparison live in K-Enc
-  (`c_wavefront_opt_enc.c`, `wf_opt_enc_test.c`, [#2924](https://github.com/buster14a/buster/issues/2924)).
+  (`compiler/opt/x86_64/enc.c`, `tests/compiler/opt/x86_64/enc.c`,
+  [#2924](https://github.com/buster14a/buster/issues/2924)).
 
 ## Worked cases
 
@@ -631,7 +632,8 @@ Places on `main` that what is left of stage 1 has to change, by file (`c_wavefro
 | `codegen.c` | `wf_opt_codegen_append` aligns a function's constants to 16 bytes, so a wide one that is loaded whole can cross a line |
 | `b2.h` | `wf_b2_type_is_wide` means `__int128` and `long double` |
 
-`enc_wide.c` and `wf_opt_enc_wide_test.c` were removed in #5525 once Bake-Off B4 selected K-Enc (`c_wavefront_opt_enc.c`).
+`enc_wide.c` and `wf_opt_enc_wide_test.c` were removed in #5525 once Bake-Off B4 selected K-Enc
+(`compiler/opt/x86_64/enc.c`).
 
 ## Stages
 
@@ -695,7 +697,7 @@ Where it went another way than this text first said:
 | Records of at most three sources, `MASK_IN`, saves at whole width, `k0` on edges | A throwaway copy of the optimizer. Nine functions give plain C's results in 20,000 random runs each, with wild addresses in lanes that aren't there. The checker refuses 15 planted faults |
 | Two sizes of slots don't change scalar code | The same copy gives the same output for 407 fixtures, `sqlite3.c` and Lua's 34 files |
 | Aligned slots, VEX forms | 25 pairs at each of four placements, two runs, rules pushed before timing. An interval above has 95% confidence |
-| `k7` reserved | Clang's `-O3` build of `buster-wf-cc`: of 1,406 functions, 331 use wide registers, 248 masks, 12 more than 16 wide registers and 1 all 32 |
+| `k7` reserved | Clang's `-O3` build of `buster-cc`: of 1,406 functions, 331 use wide registers, 248 masks, 12 more than 16 wide registers and 1 all 32 |
 | Slots from `rbp` for the hottest values | `wf_b2_soa_color_spills`, [#3826](https://github.com/buster14a/buster/issues/3826) |
 
 **What it doesn't show.** The copy was tested on nine functions built for it, and its code was printed by a harness, not

@@ -27,7 +27,7 @@ the others gets an issue that a session can start from, and the owner starts the
   target. Each host's programs are built on that host, so the first two are always the same system.
 - **Three instruction sets, kept apart:** what Buster's own programs need (their *version*), what a generated program
   may use (`-march`), and what the target's ABI assumes. None follows from another; only `-march=native` asks the CPU.
-- **Versions.** The *Zen 5 version* needs the AVX-512 set in `host_isa.h`, which Zen 4 and Intel's server CPUs from Ice
+- **Versions.** The *Zen 5 version* needs the AVX-512 set in `isa.h`, which Zen 4 and Intel's server CPUs from Ice
   Lake on have too. The *AVX2 version*, which the flags call `v3`, needs x86-64-v3 with AES-NI and a system that saves
   the AVX state. It is built with `-march=x86-64-v3 -maes`.
 - *Code* and *file* are [the two levels of "the same"](structure.md#the-same-code).
@@ -62,7 +62,7 @@ What isn't offered is refused by name, with exit status 1.
 
 ## The system layer
 
-- **`os.h` is the only way to the system.** `c_wavefront_sys.h` already is that for the compiler, with 26 calls. Its
+- **`os.h` is the only way to the system.** `os.h` already is that for the compiler, with 26 calls. Its
   functions get names of their own (`os_open`, `os_read`), because every module will include it.
 - **Three implementations:** Linux (today's raw calls, inline), macOS (libSystem) and Windows (Win32). Starting
   `buster-opt` from `buster-cc` is part of it. Windows has no `execve`, so there the driver starts a child, waits, and
@@ -86,10 +86,10 @@ What isn't offered is refused by name, with exit status 1.
 
 - **`isa.h` stays the only way in.** Without AVX-512 it defines the AVX-512 names that the source uses, on clang's
   generic 64-byte vectors. Seven shipped sources include x86's headers themselves today, and switch to it:
-  `c_wavefront_base.h`, `c_wavefront_opt.c`, `c_wavefront_opt_b2_soa.c`, `c_wavefront_opt_emit.c`,
-  `c_wavefront_opt_enc.c`, `c_wavefront_opt_ir.c` and `lane.c`. So does `c_wavefront_opt_interp.c`, which only tests
+  `compiler/engine.h`, `compiler/opt/capture.c`, `compiler/opt/b2_soa.c`, `compiler/opt/x86_64/emit.c`,
+  `compiler/opt/x86_64/enc.c`, `compiler/opt/ir.c` and `lane.c`. So does `compiler/opt/interp.c`, which only tests
   use.
-- **Size:** 192 operations of `buster-wf-cc` need more than AVX2 has, 220 of `buster-wf-opt`, 196 of `buster-wf-cxx` and
+- **Size:** 192 operations of `buster-cc` need more than AVX2 has, 220 of `buster-opt`, 196 of `buster-cxx` and
   231 of `buster-ld`, 320 in all. No shipped inline assembly uses AVX-512.
 - **Most need one definition for every host.** In a trial the generic compare gave the same code as hand-written AVX2.
   Byte permutes, compress and expand, masked loads and stores, gathers and AES get code of their own for AVX2 and for
@@ -240,8 +240,8 @@ directory, addresses, padding or uninitialized bytes, hash seeds, or the C rules
   fourteen gates (`v3-1`, `v3-2`). In the queue `v3-3` adds `msan` and `equiv`, and `v3-4` adds `tsan`, `csmith`, `number`
   and `gen`. `v3-5` is the compiler's fuzzer. The linker's checks and its fuzzer run for Zen 5 only until Host 2.
 - **An independent probe works out what a program should do on a machine:** run the Zen 5 version, run the AVX2 version,
-  or refuse. `tools/ci/vector-probe.c` does that for Zen 5 code today. The answer depends on the program and on a forced
-  version: a Haswell must refuse a Zen 5 program and `--host-tier=zen5`, and run the others.
+  or refuse. `src/buster/tools/ci/vector-probe.c` does that for Zen 5 code today. The answer depends on the program and
+  on a forced version: a Haswell must refuse a Zen 5 program and `--host-tier=zen5`, and run the others.
 
 | The program | Then |
 | --- | --- |
@@ -286,7 +286,7 @@ fault. Issues name [entries of the inventory](structure.md#the-inventory), which
 ## What to watch for
 
 - **Host 1.** These checks know only the Zen 5 version: `wf_b2_checker_alone` has a fixed list of files that the checker
-  may include, so `isa.h` needs a place there. `changes_vector_policy` compares the first `#if` of `host_isa.h` with
+  may include, so `isa.h` needs a place there. `changes_vector_policy` compares the first `#if` of `isa.h` with
   `vector-probe.c`. `wf_host_isa_linked` allows Zen 5's instructions, and at `v3` it must find any AVX-512.
   `wf_host_start_emulated` expects Haswell to be refused. `wf_wt_test_silicon_exec` runs AVX-512 code. And a program
   with the AVX2 version alone needs a message for `--host-tier=zen5`.

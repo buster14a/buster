@@ -6,7 +6,7 @@ requirements. [Command index](README.md).
 
 ## Module overview
 
-- `src/buster/compiler/foreign.c` is the first part of linking other
+- `src/buster/linker/resolve.c` is the first part of linking other
   compilers' objects (#86, steps 1 to 5 of the design's "Linking other
   compilers' objects"): a command line of ELF objects, archives (thin ones
   too), shared libraries and `libc.so`'s script subset opened across lanes,
@@ -17,8 +17,8 @@ requirements. [Command index](README.md).
   archive members loaded in frontier rounds (for the needed shared libraries'
   unversioned references too), and COMDAT groups picked by signature; GNU ld's results
   where they don't depend on the archives' order, lld's where they do.
-  `foreign_test.c` holds its tests (`main.c` includes both;
-  `./build/compiler test-foreign` runs them) and `foreign_benchmark.c`
+  `tests/linker/resolve.c` holds its tests (`main.c` includes both;
+  `./build/compiler test-foreign` runs them) and `tools/dev/resolve_benchmark.c`
   provides `benchmark-foreign`.
 - `ForeignObject.rare` holds which of the features few objects have an object
   may have (`BUSTER_FOREIGN_RARE_*`: notes, `.gnu.warning`, kept unallocated
@@ -34,7 +34,7 @@ requirements. [Command index](README.md).
   was given -- the writer's `PT_GNU_STACK` then carries `PF_X` -- or `-z noexecstack`
   overrides the request; unextracted archive
   members do not contribute. `test-import` covers metadata and retry parity;
-  `foreign_stack_test.c`, included by `test-foreign`, covers original
+  `tests/linker/stack.c`, included by `test-foreign`, covers original
   direct/archive/COMDAT selection and diagnostics at 1/2/3/8 lanes. The linker
   guide's "Explicit executable-stack requests in foreign objects" records
   the conservative grouped/excluded-marker policy and the boundaries of these
@@ -42,11 +42,11 @@ requirements. [Command index](README.md).
 
 ## Foreign tests
 
-`foreign_section_flags_test.c` covers `SHF_EXCLUDE` in direct inputs and selected
+`tests/linker/section_flags.c` covers `SHF_EXCLUDE` in direct inputs and selected
 regular/thin archive members, excluded definitions that retain their archive
 selection position, replacement definitions, live references to excluded
 definitions, nonallocated notes, pruned unwind records and section bounds.
-The original assembly inputs live in `tests/foreign/section-flags/`. References
+The original assembly inputs live in `src/samples/linker/section-flags/`. References
 retain the binding, type and visibility of excluded definitions, matching the
 external linkers. An excluded global definition makes a retained weak reference
 strong at final conversion; it still blocks a later replacement archive from
@@ -60,13 +60,13 @@ inputs in an unselected member or excluded section stay harmless; retained
 `SHF_LINK_ORDER` sections are ordered by their linked sections' addresses and
 kept or discarded with them under `--gc-sections`
 ([#4305](https://github.com/buster14a/buster/issues/4305), covered by
-`foreign_link_order_test.c`).
+`tests/linker/section_order.c`).
 GNU ld and lld link and run the supported controls under `--cross-check`.
 
 `./build/compiler test-foreign [--seed N] [--functions N] [--directory PATH]
 [--cross-check] [--keep]` (about 2.4 s on the 9700X, and 2.9 s with
 `--cross-check`, 1.7 s of each the slow lanes' pauses below) checks
-`foreign.c`. Every resolution runs with groups of 1, 2, 3
+`linker/resolve.c`. Every resolution runs with groups of 1, 2, 3
 and 8 lanes, with partitions of about 16 records
 (`ForeignCommand.partition_records`) so that the cases' few records spread
 over every lane, which must describe it byte for byte alike: the loaded
@@ -127,7 +127,7 @@ and every COMDAT group's fate.
   but the linker's; lld's, each one, since it prints a definition only when it
   takes the name over) must be the resolution's, and a link fails exactly when
   the resolution leaves a name undefined or defines one twice. Where a case
-  says a linker differs as `foreign.c` documents (GNU ld with back references
+  says a linker differs as `linker/resolve.c` documents (GNU ld with back references
   and an archive before a shared library and its object; lld with GNU ld's
   common rule, an as-needed library nothing needs, whose references it
   counts, and a thin archive of another archive's member, which lld 23
@@ -180,7 +180,7 @@ and every COMDAT group's fate.
   `SHN_COMMON` and `SHN_ABS`) beside an absolute and a common one: each must
   be what its `st_shndx` says, and with a second object that
   defines the first strongly too, a duplicate;
-- shared libraries' versions (`foreign_versions_test.c`, #1590), with
+- shared libraries' versions (`tests/linker/versions.c`, #1590), with
   `ForeignCommand.library_versions` enabled:
   libraries `clang` builds with version scripts, libA's `foo@V1` of
   `libB.so` against libBs of `foo@V1` alone and of `foo@@V2` alone, a libC of
@@ -244,6 +244,6 @@ loading, resolving and section resolution. Run it under the 9700X's lock with
 `docs/object-writer-and-linker.md` ("Steps 1 to 5, as built") has the numbers.
 The default 9700X job runs it after `benchmark-executable`, pinned to one allowed
 CPU: with `--linkers` on the daily and dispatched runs and on pull requests
-that change `foreign_benchmark.c`, since mold's and wild's times don't depend
+that change `tools/dev/resolve_benchmark.c`, since mold's and wild's times don't depend
 on a pull request, and without it on other pull requests. Like the others,
 its measurements are informational.

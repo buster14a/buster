@@ -72,7 +72,7 @@ Two readings follow, and the rest of the design is built on them.
 
 ## The price of an inline check
 
-`sqlite3.c`, one cold `buster-wf-cc` process on the 9700X. Measured rows are #5520's reference at `d3d4ae780`
+`sqlite3.c`, one cold `buster-cc` process on the 9700X. Measured rows are #5520's reference at `d3d4ae780`
 ([record](https://github.com/buster14a/buster-performance/blob/10097b6735e7f70d3e53ec87c95f9b9eeb4daf0b/docs/measurements/wavefront-4961-t1m-rolling-intern-2026-12-19/README.md)):
 
 | Stage | Cycles | Instructions | Mispredicts | A unit |
@@ -254,7 +254,7 @@ In every compile; no instruction on a hot path.
   beside `--census`); a gate requires the corpora's skip census to match a reviewed list, so a new silent skip is a
   diff in review. This is the single mechanism aimed at the largest class, 25 of 100.
 - **Limits saturate.** Each capacity fails with a diagnostic at its bound. A registry lists every limit macro
-  (`c_wavefront_base.h` has 44 `BUSTER_WF_MAX_*`, `*_CAP` and `*_LIMIT` names), its boundary generator and its
+  (`compiler/engine.h` has 44 `BUSTER_WF_MAX_*`, `*_CAP` and `*_LIMIT` names), its boundary generator and its
   expected behaviour at the bound; CI fails when a limit has no row. 13 of 100.
 - **Definitions are accounted for.** At a unit's end, each file-scope definition has a symbol or a recorded reason
   (an unused static); each function's token span, taken from the structure stage's brace matching, equals the span
@@ -362,9 +362,9 @@ result prevents qualification even when a duplicate preserves the total.
 
 | Rung | What builds what | Gate | State |
 | --- | --- | --- | --- |
-| S0 | `buster-wf-cc` and `buster-ld` build the repository's plain-C tools | Each tool's self-test, and its output over the repository equal to the clang-built tool's | Probe: the 11 tools tried compile; `style` and `single_return` match their clang builds on six invocations |
+| S0 | `buster-cc` and `buster-ld` build the repository's plain-C tools | Each tool's self-test, and its output over the repository equal to the clang-built tool's | Probe: the 11 tools tried compile; `style` and `single_return` match their clang builds on six invocations |
 | S1 | The self-built `wf_gates` runs the gates | The same verdicts as the clang-built runner | Open |
-| S2 | The linker, then the engine | `test-link`, `test-foreign`; `wf_gates` by a self-built compiler | Blocked at `host_isa.h`'s `#error`: no target-ISA macros (#5611, #5287), 28 `ia32_*` builtins (#5520 M4), alignment above 16 (#5571), attributes (#5572) |
+| S2 | The linker, then the engine | `test-link`, `test-foreign`; `wf_gates` by a self-built compiler | Blocked at `isa.h`'s `#error`: no target-ISA macros (#5611, #5287), 28 `ia32_*` builtins (#5520 M4), alignment above 16 (#5571), attributes (#5572) |
 | S3 | Stage 2 builds stage 3 | Stage 2 and stage 3 byte-identical; clang-built and self-built compilers emit byte-identical objects on every corpus | After S2 |
 | S4 | The optimizing path builds the compiler | S3's gates at each level; then the self-built compiler is a benchmark (#5520) | After `M4` |
 
@@ -404,7 +404,7 @@ Each is falsifiable and comes before the work it gates.
 | Census | Question | Decides |
 | --- | --- | --- |
 | C1 | On the 9700X, what do the existing `K-LiveDCE`, `K-Match` and `K-RA` validators cost a row on `sqlite3.wfir`, each alone? | Whether the planned 4.7% is a fair start, and which checker is rewritten as a sweep first |
-| C2 | Of mutants seeded in `c_wavefront_lower.c` and `c_wavefront_encode.c`, how many does each machine-level check catch that `wf_gates` misses? | Whether any `-O0` check enters the production compile |
+| C2 | Of mutants seeded in `compiler/lower.c` and `compiler/encode.c`, how many does each machine-level check catch that `wf_gates` misses? | Whether any `-O0` check enters the production compile |
 | C3 | How many tokens do the corpora's skipping arms consume, by arm? | The skip census's reviewed list, and the first refusals to write |
 | C4 | How many census cells (event × type × form pair) do the corpora reach, and how many does the expression generator add? | The generator's bound |
 | C5 | In its first run, how many new defects does each generator find an hour? | The order of the generators; one that finds nothing stops |

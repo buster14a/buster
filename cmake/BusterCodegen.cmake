@@ -3,7 +3,8 @@
 #
 # The units in parts (docs/commands/build.md, "Units in parts"; docs/stage1-build-design.md, #2559). In the Develop
 # configuration, and in Release with BUSTER_RELEASE_PARTS=1, every main.c unit compiles C to LLVM bitcode without any
-# LLVM pass, retaining CMake's depfile and compile database; tools/codegen/presplit.c deals its functions into parts by
+# LLVM pass, retaining CMake's depfile and compile database; src/buster/tools/codegen/presplit.c deals its functions
+# into parts by
 # file; Ninja schedules a job a part, which runs the O3 pipeline and the code generator on its part; a relocatable link
 # joins the parts in order and restores the source unit's public symbols before the ordinary final link. A rebuild
 # repeats only the parts whose bitcode changed. The configurations differ in what a part reads of the others and in
@@ -12,10 +13,10 @@
 # and the tests' own functions optnone (steps 1 to 3). No C boundary or private state moves between source units. The Debug configuration compiles every unit whole.
 #
 # Release otherwise generates the two longest units' native code in parallel after the ordinary O3 IR pipeline (#2058;
-# a sanitizer build's too, #2639): their object targets compile C through O3 to bitcode, tools/codegen/split.c
-# partitions that optimized IR in module order, and the same join restores the unit's symbols. The code is the single
-# object's, function for function (in a sanitizer build, instrumented by the whole module's pipeline). A sanitizer
-# build's Develop compiles every unit whole.
+# a sanitizer build's too, #2639): their object targets compile C through O3 to bitcode,
+# src/buster/tools/codegen/split.c partitions that optimized IR in module order, and the same join restores the unit's
+# symbols. The code is the single object's, function for function (in a sanitizer build, instrumented by the whole
+# module's pipeline). A sanitizer build's Develop compiles every unit whole.
 
 # split.c's code parts per unit, besides the part of its global variables: one per job of build.sh's default, a
 # physical core of the 9700X (8). Fourteen, one per hardware thread, ran in two waves there and took 74.0 s against
@@ -178,12 +179,12 @@ function(buster_codegen_tools available missing)
     set(${missing} "${absent}" PARENT_SCOPE)
 endfunction()
 
-# The build's own steps (tools/codegen/build_step.c), built once for every configuration: the splits and joins below,
-# and CMakeLists.txt's post-link check, stand-ins, shift padding, compile database and call-graph check. Its path is
-# BUSTER_BUILD_STEP, which each step's command names and depends on.
+# The build's own steps (src/buster/tools/codegen/build_step.c), built once for every configuration: the splits and
+# joins below, and CMakeLists.txt's post-link check, stand-ins, shift padding, compile database and call-graph check.
+# Its path is BUSTER_BUILD_STEP, which each step's command names and depends on.
 function(buster_build_step)
     set(directory "${CMAKE_BINARY_DIR}/codegen-tools")
-    get_filename_component(source "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../tools/codegen/build_step.c" ABSOLUTE)
+    get_filename_component(source "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../src/buster/tools/codegen/build_step.c" ABSOLUTE)
     add_custom_command(OUTPUT "${directory}/build_step"
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${directory}"
         COMMAND "${CMAKE_C_COMPILER}" -std=c17 -O2 -Wall -Wextra -Werror "${source}" -o "${directory}/build_step"
@@ -203,7 +204,7 @@ function(buster_codegen_splitter)
     set(presplitter "${directory}/presplit")
     set(comdat "${directory}/comdat")
     set(unreferenced "${directory}/unreferenced")
-    get_filename_component(tools "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../tools/codegen" ABSOLUTE)
+    get_filename_component(tools "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../src/buster/tools/codegen" ABSOLUTE)
     add_custom_command(OUTPUT "${comdat}"
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${directory}"
         COMMAND "${CMAKE_C_COMPILER}" -O2 -Wall -Wextra -Werror "${tools}/comdat.c" -o "${comdat}"
@@ -379,12 +380,12 @@ function(buster_codegen_unit name)
 endfunction()
 
 # Unit `name` in parts, in Develop and with BUSTER_RELEASE_PARTS=1 in Release (buster_parts_configurations): its object
-# target compiles C to bitcode without any LLVM pass, which tools/codegen/presplit.c splits into CONFIG/parts/NAME/
-# with the configuration's options; a part's job runs the unit's -march, the configuration's debug information and the
-# O3 pipeline and code generator on its part, and depends on its bitcode alone, which the split rewrites only when it
-# changed (Ninja's restat); the join is split.c's. Release in parts without debug information (BUSTER_DEBUG_INFO=0)
-# compiles the unit with line tables, which name each function's file for the plan, and presplit writes the parts
-# without them (--strip-debug).
+# target compiles C to bitcode without any LLVM pass, which src/buster/tools/codegen/presplit.c splits into
+# CONFIG/parts/NAME/ with the configuration's options; a part's job runs the unit's -march, the configuration's debug
+# information and the O3 pipeline and code generator on its part, and depends on its bitcode alone, which the split
+# rewrites only when it changed (Ninja's restat); the join is split.c's. Release in parts without debug information
+# (BUSTER_DEBUG_INFO=0) compiles the unit with line tables, which name each function's file for the plan, and presplit
+# writes the parts without them (--strip-debug).
 function(buster_parts_unit name)
     buster_codegen_merges(merges)
     # As in buster_codegen_unit: the commands name every input they read, so that they wait for those alone.

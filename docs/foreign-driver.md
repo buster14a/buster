@@ -195,7 +195,7 @@ value-taking option remains that option's value.
 
 ## What a dynamic PIE holds
 
-The conversion (`foreign_link.c`) makes of the resolved inputs what GNU ld and
+The conversion (`linker/convert.c`) makes of the resolved inputs what GNU ld and
 lld make of them, where the corpus test below compares it:
 
 - **Libraries:** each needed library once, by its soname (or its path
@@ -224,7 +224,7 @@ lld make of them, where the corpus test below compares it:
 - **Versions (#1590).** With
   `ForeignCommand.library_versions`, which `--no-undefined` and
   `--no-allow-shlib-undefined` set (as the C source driver's mixed links also
-  did before #5156), the resolution checks the libraries' versions (foreign.c's
+  did before #5156), the resolution checks the libraries' versions (linker/resolve.c's
   "Shared libraries' versions"): a needed library's strong reference that requires a version
   binds only to an export at that version, its name's default or not, of the
   first library on the line that has one, which an `--as-needed` library is
@@ -430,7 +430,7 @@ them to its exit ("Memory and the process's exit").
 ## Debug information
 
 The importer leaves the inputs' non-allocated sections out of the link, so the
-conversion describes the output's DWARF beside it (`foreign_debug.c`, #395): each
+conversion describes the output's DWARF beside it (`linker/debug.c`, #395): each
 selected object's debug sections (`.debug_info`, `.debug_abbrev`,
 `.debug_line`, `.debug_str`, `.debug_line_str`, `.debug_loclists`,
 `.debug_rnglists`, `.debug_aranges`, `.debug_addr`, `.debug_str_offsets`,
@@ -487,7 +487,7 @@ without a symbol is its addend, as GNU ld writes an address's (lld writes its
 tombstone for any relocation without a symbol in a debug section). A compressed section (`SHF_COMPRESSED` of type `ELFCOMPRESS_ZLIB`, which
 GNU as writes for `-g` by default and GCC's and clang's `-gz` ask for, or
 `ELFCOMPRESS_ZSTD`, which `-gz=zstd` asks for)
-is a part whose bytes `inflate.c` or `zstd_decompress.c` decompresses (written from RFCs 1950 and
+is a part whose bytes `inflate.c` or `linker/zstd.c` decompresses (written from RFCs 1950 and
 1951, and RFC 8878), at the size and alignment its compression header gives; another
 compression is refused, and so is a stream that doesn't
 decompress to its size, whose Adler-32 differs, or whose frame checksum differs, even where the header
@@ -591,7 +591,7 @@ A `-g` object has every string its DWARF names, and a C++ program's objects
 have the same ones over and over: #4273's 128 C++ objects carry 333 MB of
 `.debug_str`, 3.16 million strings of which 140,000 are distinct, 12 MB. GNU
 ld, lld, mold, wild and bald write each once; `link-foreign` does too
-(`foreign_debug_strings.c`), unless `--no-merge-debug-strings` asks for the
+(`linker/debug_strings.c`), unless `--no-merge-debug-strings` asks for the
 objects' sections one after another.
 
 - **What is merged.** A kept debug section of strings to merge, as compilers
@@ -726,7 +726,7 @@ definitions, and the temporary labels' filter on every tail and split through
 65 entries and at a `PROT_NONE` page. Both strip spellings must omit the
 regular tables while leaving dynamic sections byte-identical. A combined
 fixture checks all four CIE/literal pooling states, with and without GC,
-across all four lane counts. `foreign_copy_test.c` links
+across all four lane counts. `tests/linker/copy.c` links
 assembly that reads a library of its own by `PC32`, as GCC's `-fPIE` code
 reads a library's data (data with aliases, a weak alias, a 64-byte
 alignment, read-only data and a version script, which the library reads back
@@ -738,7 +738,7 @@ of a function and of an object of no size reached that way. Each, on 1/2/3/8
 lanes, writes a PIE that the loader runs, byte for byte
 alike; with `--cross-check`, lld links the same inputs, and its copied names
 (each one's version and size) and the names its COPY relocations copy must
-be ours. `foreign_bounds_test.c` links a table in a section of one name from
+be ours. `tests/linker/bounds.c` links a table in a section of one name from
 two objects and an archive member that loads (and one that doesn't, whose
 entry mustn't count) at alignments 8 and 16, a section writable in one object
 and read-only in another, which merges into one writable section, a weak
@@ -805,7 +805,7 @@ linker writes as its own valid choice is classified and counted, never
 dropped silently: mold's `IRELATIVE` relocation of a pointer to an IFUNC
 outside the GOT in a PIE, where `link-foreign` and lld relocate the pointer
 relative to the IFUNC's stub, must be one of `link-foreign`'s stub pointers,
-one for one. The foreign DWARF case (`foreign_debug_test.c`) compiles original C and
+one for one. The foreign DWARF case (`tests/linker/debug.c`) compiles original C and
 C++ fixtures with `-g` by gcc, whose GNU as compresses the debug sections, and by
 clang, which doesn't, at `-O0` and `-O2`, in DWARF 5 and 4, and with
 `-gz=zlib` and `-gz=none`, and links each as a PIE on 1 lane and on 8:

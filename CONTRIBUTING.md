@@ -154,7 +154,7 @@ For local Git, the existing session-start hooks install `.githooks` when an
 opt-in is already present. A directed agent runs the setup command above before
 its first commit, without asking David to repeat the standing authorization.
 `.githooks/sign-off-lib.sh` is the one resolver that the hook, the setup script
-and `tools/dco/dco.c status` share. In order:
+and `src/buster/tools/ci/dco.c status` share. In order:
 
 1. A present `BUSTER_DCO_SIGN_OFF` decides alone: only `davidgmbb` enables;
    `off`, an empty value or any other value disables. It lasts as long as the
@@ -223,7 +223,7 @@ app's worktrees configure), and the composition below. For other layouts it
 says to compose once, which David or a session he directs may do:
 
 ```sh
-cc -O2 -o build/dco tools/dco/dco.c && build/dco compose
+cc -O2 -o build/dco src/buster/tools/ci/dco.c && build/dco compose
 ```
 
 - **Default directory** (`core.hooksPath` unset, hooks in the common

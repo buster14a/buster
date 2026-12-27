@@ -9,8 +9,8 @@ order, lock and repeats that the guide asks for (docs/commands/wavefront-timing.
 Run from the repository root, with the change committed. The inputs are the ones `wf_gates --inputs` reads.
 
 ```sh
-clang -O2 tools/ci/fetch-pinned.c -o build/fetch-pinned && build/fetch-pinned wavefront /tmp/wf-inputs   # once a session
-clang -O2 tools/wavefront/wf_bench.c -o build/wf_bench -lm
+clang -O2 src/buster/tools/ci/fetch-pinned.c -o build/fetch-pinned && build/fetch-pinned wavefront /tmp/wf-inputs   # once a session
+clang -O2 src/buster/tools/dev/bench.c -o build/wf_bench -lm
 build/wf_bench --sweep build build/sweep-ISSUE /tmp/wf-inputs                                          # about 2 minutes
 build/wf_bench --sweep send build/sweep-ISSUE claude-ISSUE "SESSION TITLE" SESSION_OR_PR_LINK
 build/wf_bench --sweep report build/sweep-ISSUE                                                        # until it isn't 3
@@ -20,8 +20,8 @@ build/wf_bench --sweep report build/sweep-ISSUE                                 
 - **Which corpora:** `sqlite3,shell` by default, 42 s of the machine. Set
   `BUSTER_SWEEP_CORPORA=sqlite3,shell,lua33,musl1336,ctest220` when the change is in the lexer or preprocessor or is large, and
   add `raddbg,radbin,lnk` for big units. All eight take six minutes, in four holds.
-- **Both drivers:** if the change is in code that `buster-wf-opt` also compiles, sweep again in another directory with
-  `BUSTER_SWEEP_DRIVER=buster-wf-opt`.
+- **Both drivers:** if the change is in code that `buster-opt` also compiles, sweep again in another directory with
+  `BUSTER_SWEEP_DRIVER=buster-opt`.
 - **`report` exits 3 while it waits** for the lock or runs. Check back in a few minutes; don't poll in a loop.
 - **0, within 1%:** put the table in the pull request's body.
 - **1, over 1%:** it was already timed twice. Profile for one place to fix. Only then ask David for an exception, for this

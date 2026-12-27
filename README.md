@@ -25,7 +25,7 @@ A current bug to reproduce in ten minutes:
 - **The wavefront C compiler**
   ([#4961](https://github.com/buster14a/buster/issues/4961)):
   `src/buster/compiler/c_wavefront*.c` and `tools/wavefront/`, built as
-  `buster-wf-cc` and `buster-wf` ([guide](docs/commands/wavefront.md)).
+  `buster-cc` and `buster-wf` ([guide](docs/commands/wavefront.md)).
 - **C++ and Rust front ends** on the same engine
   ([#6135](https://github.com/buster14a/buster/issues/6135)): a
   [design](docs/cxx-rust-frontends.md) with measurements. Its first step, C++
@@ -61,7 +61,7 @@ requests.
 ## Build
 
 Build on the intended host. `build.sh` builds with CI's toolchain, the official
-Clang, CMake and Ninja releases that `tools/ci/hosted-tools.lock` pins, which it
+Clang, CMake and Ninja releases that `src/buster/tools/ci/hosted-tools.lock` pins, which it
 stages once in `~/.cache/buster` (`zstd` and the network needed then;
 `BUSTER_TOOLCHAIN=path` uses the Clang 23, CMake 3.25+ and Ninja on `PATH`):
 
@@ -85,7 +85,7 @@ choose explicitly. The build installs nothing and propagates linker failures.
 See [AGENTS.md](AGENTS.md) for test commands and the shared 9700X host lock, and
 [the object writer and linker design](docs/object-writer-and-linker.md).
 
-For the hand-edit loop, `tools/performance/dev.c` measures builds and
+For the hand-edit loop, `src/buster/tools/dev/performance/dev.c` measures builds and
 disassembles a function with Zen 4/5 instruction costs, locally or on
 benchpress.
 [Commands and worked example](docs/commands/profiling.md#measuring-a-hand-edit).

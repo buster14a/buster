@@ -9,7 +9,7 @@ requirements. [Command index](README.md).
 - `--icf=all` folds identical code and address-insignificant constants in a
   final link with the fixed layout. `--print-icf-sections` lists the selected
   sections and their duplicates. See [the folding pass and its tests](foreign-gc.md#identical-code-folding-6369).
-- `src/buster/compiler/foreign_driver.c` supplies `link-foreign`, a raw input
+- `src/buster/linker/driver.c` supplies `link-foreign`, a raw input
   command using the built-in resolver/converter/writer. The caller supplies
   startup objects and libraries in order, as GCC's driver hands them to GNU ld,
   whose `--eh-frame-hdr`, `--hash-style=gnu`, `-m elf_x86_64`, and whose
@@ -84,7 +84,7 @@ requirements. [Command index](README.md).
   files (the system's `crt1.o` or `rcrt1.o`, by identity, then `libc.a`'s
   `__libc_start_main`), which applies their `IRELATIVE` relocations, or
   `--startup-applies-irelative` says the program's own does. It keeps the
-  inputs' DWARF (`foreign_debug.c`), which `-S` and `-s` leave out and which
+  inputs' DWARF (`linker/debug.c`), which `-S` and `-s` leave out and which
   `--compress-debug-sections=none` leaves uncompressed as written (a
   compressor is refused by name, #5034). It takes
   GCC's `collect2` LTO plugin options (`-plugin` for `liblto_plugin.so` or
@@ -194,8 +194,8 @@ requirements. [Command index](README.md).
   counting the cores without `--lanes` (`BUSTER_LANE_SESSION_PER_CORE`), and
   runs it on one lane if they can't start, `--lanes` or not.
   On more than one lane on the vector path, the conversion
-  (`foreign_link.c`) runs its global names, objects' maps, relocations and
-  `link_check_lanes` (`link.c`) on that many lanes (`foreign_link_lanes.c`,
+  (`linker/convert.c`) runs its global names, objects' maps, relocations and
+  `link_check_lanes` (`link.c`) on that many lanes (`linker/convert_lanes.c`,
   #87), into the exact path's link; the resolution, the conversion and the
   write are rounds of the link's flow (a `LaneFlow`) on the session's lanes,
   which keep their scratch arenas from one to the next (#501), and `--time` reports
@@ -203,9 +203,9 @@ requirements. [Command index](README.md).
   objects' bytes and the resolution's, the conversion's and the writer's
   phases.
   [The command contract](../../docs/foreign-driver.md) has the details. Its tests
-  (`foreign_driver*_test.c`, `foreign_copy_test.c`, `foreign_bounds_test.c`)
+  (`foreign_driver*_test.c`, `tests/linker/copy.c`, `tests/linker/bounds.c`)
   run through `test-foreign --cross-check`, and `test-foreign-corpus`
-  (`foreign_corpus_test.c`) compares it with lld and mold on a corpus
+  (`tests/linker/corpus.c`) compares it with lld and mold on a corpus
   ([Foreign corpus test](foreign-corpus.md#foreign-corpus-test)).
   Static inputs may define `__tls_get_addr` as an ordinary function: its
   calls, address, GOT slot and unwind/debug references are preserved while
@@ -240,7 +240,7 @@ requirements. [Command index](README.md).
   passed over as GNU ld's needed list passes it (#4652).
   `SHF_LINK_ORDER` sections (#4305) are ordered by their linked sections'
   addresses, and kept by section GC exactly when those are, as lld keeps them;
-  `foreign_link_order_test.c` (`tests/foreign/link-order`) links the issue's
+  `tests/linker/section_order.c` (`src/samples/linker/link-order`) links the issue's
   reproducers and its own tables as static executables, static PIEs and shared
   libraries, with and without GC, on both paths and one and three lanes, and
   with `--cross-check` against GNU ld and lld.

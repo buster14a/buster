@@ -363,7 +363,7 @@ front end: `import vk = c("vulkan/vulkan.h");`. And declarations by hand: `code 
 program without C needs no linker. *It needs:* C's types as Buster's, pointers in structs among them, usable only in
 `unchecked` code (*proposed*).
 
-**Release mode.** The same program through an optimizer, first [`buster-wf-opt`](commands/wavefront-optimizer.md)'s IR,
+**Release mode.** The same program through an optimizer, first [`buster-opt`](commands/wavefront-optimizer.md)'s IR,
 by its [typed operations](wavefront-one-front-end.md#typed-operations). Buster's reader says there: integers wrap, shift
 counts and divisors are defined as above, an access has no alias class but what `mut` says. *It needs:* the types and
 the operand order that the fast mode computes anyway.
@@ -437,7 +437,7 @@ instructions.
 2. **Windows,** as above.
 3. **Flat tables,** pass by pass in tiles that fit L2, as Co-dfns and Pareas do.
 
-All three emit the engine's own micro-ops (`WfMopOp` in `c_wavefront_base.h`: 8 bytes each, with labels), the same ones
+All three emit the engine's own micro-ops (`WfMopOp` in `compiler/engine.h`: 8 bytes each, with labels), the same ones
 in the same order. The engine's encoder and object writer do the rest. So their objects are equal byte for byte, and
 that part costs the same as in the C compiler.
 
@@ -471,9 +471,9 @@ specification, and that is checked.
 
 | Gate | Passes if |
 | --- | --- |
-| Speed | the best of the three is at least 2 times as fast as `buster-wf-cc` |
+| Speed | the best of the three is at least 2 times as fast as `buster-cc` |
 | Lexer | the language's own lexer runs at most 1.5 times as long as the same lexer in C from clang -O2 |
-| Code | on 30 functions that do real work, fast mode's code is on average no slower than `buster-wf-cc`'s, and none is over 1.25 times slower. Over all functions it is at most 10% larger |
+| Code | on 30 functions that do real work, fast mode's code is on average no slower than `buster-cc`'s, and none is over 1.25 times slower. Over all functions it is at most 10% larger |
 | GPU, in the second part | faster than eight Zen 5 cores, measured over the same stages on 100 MB of source, copies included |
 
 ## What it takes from other languages
