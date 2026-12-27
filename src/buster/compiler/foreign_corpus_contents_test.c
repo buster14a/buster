@@ -566,8 +566,8 @@ static ForeignCorpusChecked foreign_corpus_field_at(const ForeignCorpusSection* 
 }
 
 // Which of a section's bytes a field may change, from `first` to before `last`: its own, and those of an instruction that was
-// rewritten, which foreign_corpus_rewrite has compared.
-static void foreign_corpus_field_bytes(const ForeignCorpusChecked* field, uint64_t* first, uint64_t* last)
+// rewritten, which foreign_corpus_rewrite has compared. Returns whether the section has all of the field.
+static bool foreign_corpus_field_bytes(const ForeignCorpusChecked* field, uint64_t* first, uint64_t* last)
 {
     uint32_t before = 0;
     const uint32_t type = field->type;
@@ -576,6 +576,7 @@ static void foreign_corpus_field_bytes(const ForeignCorpusChecked* field, uint64
     const uint64_t width = thread != 0 ? thread : type == R_X86_64_64 || type == R_X86_64_PC64 || type == R_X86_64_SIZE64 ? 8 : 4;
     *first = field->offset > begin ? field->offset - begin : 0;
     *last = field->offset + width < field->size ? field->offset + width : field->size;
+    return field->offset <= field->size && width <= field->size - field->offset;
 }
 
 // An output's symbols and dynamic relocations, for foreign_corpus_has_reference, or 0 if they can't be read.
@@ -614,29 +615,31 @@ static bool foreign_corpus_has_second_name(const ForeignCorpusOutput* output, co
 
 // Whether the output has a loaded file's definition at one of the places where it has its name: the same bytes but for those that a
 // relocated field may change, no instruction that the input's can't become, and no field that reaches another symbol, where its
-// name says which one.
+// name says which one. The output needn't have the rest of the section, so the definition is checked as a section of its own, and
+// a field that goes over its end is wrong.
 static bool foreign_corpus_has_bytes(const ForeignCorpusOutput* output, const ForeignCorpusObject* object, String8 file, uint64_t symbol)
 {
     const uint64_t place = foreign_corpus_object_section(object, symbol);
-    const ForeignCorpusSection* section = &object->sections[place];
-    const uint8_t* input = (const uint8_t*)file.pointer + section->sh_offset;
+    const char* name = foreign_corpus_object_name(object, symbol);
     const uint64_t begin = object->symbols[symbol].st_value;
     const uint64_t size = object->symbols[symbol].st_size;
-    const bool inside = begin <= section->sh_size && size <= section->sh_size - begin;
-    const bool empty = section->sh_type == SHT_NOBITS || size == 0;
-    uint8_t* expected = inside && !empty && foreign_corpus_inside(file, section) ? malloc(section->sh_size) : 0;
+    ForeignCorpusSection section = object->sections[place];
+    const bool empty = section.sh_type == SHT_NOBITS || size == 0;
+    const bool inside = !empty && foreign_corpus_inside(file, &section) && begin <= section.sh_size && size <= section.sh_size - begin;
+    const uint8_t* input = inside ? (const uint8_t*)file.pointer + section.sh_offset + begin : 0;
+    uint8_t* expected = inside ? malloc(size) : 0;
+    section.sh_size = size;
     const Elf64_Sym* named = 0;
-    const uint64_t count = foreign_corpus_named(output, foreign_corpus_object_name(object, symbol), &named);
+    const uint64_t count = foreign_corpus_named(output, name, &named);
     bool result = false;
     for (uint64_t n = 0; !result && n < count; n += 1)
     {
-        const Elf64_Sym* found = foreign_corpus_named_at(output, foreign_corpus_object_name(object, symbol), n);
-        const uint64_t base = found->st_value - begin;
+        const Elf64_Sym* found = foreign_corpus_named_at(output, name, n);
         const uint8_t* actual = found->st_size == size && expected != 0 ? foreign_corpus_at(output->image, found->st_value, size) : 0;
         result = found->st_size == size && (empty || actual != 0);
         if (actual != 0)
         {
-            memcpy(expected, input, section->sh_size);
+            memcpy(expected, input, size);
         }
         for (uint64_t s = 1; result && actual != 0 && s < object->section_count; s += 1)
         {
@@ -646,33 +649,32 @@ static bool foreign_corpus_has_bytes(const ForeignCorpusOutput* output, const Fo
             for (uint64_t r = 0; result && own && r < relocations->sh_size / sizeof(Elf64_Rela); r += 1)
             {
                 const uint64_t target = ELF64_R_SYM(entries[r].r_info);
-                const char* name = target < object->symbol_count ? foreign_corpus_object_name(object, target) : "";
-                const Elf64_Sym* only = target >= object->first_global && target < object->symbol_count ? foreign_corpus_only(output, name) : 0;
+                const char* target_name = target < object->symbol_count ? foreign_corpus_object_name(object, target) : "";
+                const Elf64_Sym* only = target >= object->first_global && target < object->symbol_count ? foreign_corpus_only(output, target_name) : 0;
                 const bool defined = only != 0 && only->st_shndx != SHN_UNDEF && ELF64_ST_TYPE(only->st_info) != STT_GNU_IFUNC && ELF64_ST_TYPE(only->st_info) != STT_TLS;
-                if (ELF64_R_TYPE(entries[r].r_info) != R_X86_64_NONE && entries[r].r_offset >= begin && entries[r].r_offset < begin + size)
+                if (ELF64_R_TYPE(entries[r].r_info) != R_X86_64_NONE && entries[r].r_offset >= begin && entries[r].r_offset - begin < size)
                 {
                     const ForeignCorpusTarget wanted = {
-                        .name = name,
+                        .name = target_name,
                         .address = defined ? only->st_value : 0,
                         .known = defined,
                         .fixed = defined && only->st_shndx == SHN_ABS,
                         .skipped = defined ? FOREIGN_CORPUS_FIELDS : FOREIGN_CORPUS_FIELD_NAME,
                     };
-                    const ForeignCorpusChecked field = foreign_corpus_field_at(section, input, actual - begin, base, &entries[r], wanted);
-                    bool right = true;
-                    uint64_t at = 0;
-                    const ForeignCorpusField kind = foreign_corpus_check_field(output, &field, &right, &at);
-                    result = right && (field.rewrite != FOREIGN_CORPUS_REWRITE_WRONG || kind == FOREIGN_CORPUS_FIELD_THREAD);
+                    ForeignCorpusRela entry = entries[r];
+                    entry.r_offset -= begin;
+                    const ForeignCorpusChecked field = foreign_corpus_field_at(&section, input, actual, found->st_value, &entry, wanted);
                     uint64_t first = 0;
                     uint64_t last = 0;
-                    foreign_corpus_field_bytes(&field, &first, &last);
-                    first = first > begin ? first : begin;
-                    last = last < begin + size ? last : begin + size;
-                    memcpy(expected + first, actual + (first - begin), last > first ? last - first : 0);
+                    bool right = foreign_corpus_field_bytes(&field, &first, &last);
+                    uint64_t at = 0;
+                    const ForeignCorpusField kind = right ? foreign_corpus_check_field(output, &field, &right, &at) : FOREIGN_CORPUS_FIELDS;
+                    result = right && (field.rewrite != FOREIGN_CORPUS_REWRITE_WRONG || kind == FOREIGN_CORPUS_FIELD_THREAD);
+                    memcpy(expected + first, actual + first, last - first);
                 }
             }
         }
-        result = result && (actual == 0 || memcmp(expected + begin, actual, size) == 0);
+        result = result && (actual == 0 || memcmp(expected, actual, size) == 0);
     }
     free(expected);
     return result;
