@@ -349,7 +349,7 @@ static const WfPhraseMemo wf_fs_refused = {
 // Reads the kinds in key, a declaration's tokens up to its first `(`, `[` or `;` without the attribute lists among them,
 // and remembers in e what they say of the declared name. That depends on nothing but the key and what is bound to the
 // first name from there on, which is the type's, or the declared name itself behind keywords and then new.
-BUSTER_WF_WARM
+BUSTER_WF_WARM_FE
 static const WfPhraseMemo* wf_fs_learn_phrase(uint64_t key, WfBind first_bind, uint16_t first_ex, WfPhraseMemo* e)
 {
     const WfPhraseMemo* result = &wf_fs_refused;
@@ -587,7 +587,7 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_param_tokens(const W
 
 // Binds id, whose phrase f ends at q, to an `extern` object of f's type or an array of it. Returns the token after the
 // declaration, or 0 to leave it to wf_lower_tile.
-BUSTER_WF_WARM
+BUSTER_WF_WARM_FE
 static uint32_t wf_fs_extern_object(WfEngine* eng, const WfPhraseMemo* f, uint32_t id, uint32_t q, uint32_t count, uint32_t vis)
 {
     const uint8_t* const kinds = eng->tile->kind;
@@ -697,7 +697,7 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
 // name, and returns the token after it. 0 leaves it to wf_lower_tile. An inline function's body is kept back until
 // something names it, as wf_try_defer_inline_lazy_cold does. When out_prefix is non-NULL and a plain-name `static
 // inline` definition with a <= 32-token prefix is stored, records its prefix stamped with gen for wf_fs_inline_run.
-BUSTER_WF_WARM
+BUSTER_WF_WARM_FE
 static uint32_t wf_fs_listed_decl(WfEngine* eng, uint32_t p, uint32_t count, WfFsInlPrefix* out_prefix, uint32_t gen)
 {
     const WfTile* const tile = eng->tile;
@@ -834,7 +834,7 @@ static uint32_t wf_fs_listed_decl(WfEngine* eng, uint32_t p, uint32_t count, WfF
 // Binds a streak of `static inline` definitions from *io_p on up to limit, reusing prefixes stamped with gen in
 // eng->inl_prefixes. Returns true if *io_p reached limit or a non-`static inline` declaration so wf_fs_phrase_run
 // should continue; false if *io_p stopped on a `static inline` declaration that wf_lower_tile must read.
-BUSTER_WF_WARM
+BUSTER_WF_WARM_FE
 static bool wf_fs_inline_run(WfEngine* eng, uint32_t* io_p, uint32_t limit, uint32_t count, uint32_t gen)
 {
     const WfTile* const tile = eng->tile;
@@ -909,7 +909,7 @@ static bool wf_fs_inline_run(WfEngine* eng, uint32_t* io_p, uint32_t limit, uint
 
 // Binds the declarations from p on that this file reads, each the first of its name, up to limit. Returns the first
 // token of one left to wf_lower_tile, or a position from limit on.
-BUSTER_WF_WARM
+BUSTER_WF_WARM_FE
 static uint32_t wf_fs_phrase_run(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t count)
 {
     const WfTile* const tile = eng->tile;

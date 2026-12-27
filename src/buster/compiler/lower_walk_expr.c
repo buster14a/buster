@@ -112,9 +112,9 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
 #endif
             {
                 const uint8_t k = kinds[p];
+#if BUSTER_WF_WALK_IR
                 if (BUSTER_LIKELY(k == WF_TOK_IDENT))
                 {
-#if BUSTER_WF_WALK_IR
                     const uint32_t id = datas[p];
                     if (BUSTER_UNLIKELY(kinds[p + 1u] == WF_TOK_LPAREN))
                     {
@@ -141,27 +141,35 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                         done = true;
                     }
                     break;
+                }
+                if (BUSTER_LIKELY(k == WF_TOK_INT))
+                {
+                    vtop = (WfB1Val){ (uint64_t)(int64_t)(int32_t)datas[p++], wf_ty_scalar(2u, false), (uint32_t)WF_B1_V_IMM_I };
+                    break;
+                }
 #else
-                    const uint32_t id = eng->tok_data[p];
-                    const uint8_t k1 = kinds[p + 1u];
+                if (BUSTER_LIKELY((uint32_t)(k - WF_TOK_IDENT) <= 1u))
+                {
+                    _Static_assert(WF_TOK_INT == WF_TOK_IDENT + 1u, "WF_TOK_IDENT and WF_TOK_INT must be adjacent");
+                    const uint32_t d = eng->tok_data[p];
+                    const uint32_t k1 = kinds[p + 1u];
                     d_osp &= ~UINT32_C(0xf000);
-                    if (BUSTER_UNLIKELY(k1 == WF_TOK_LPAREN))
+                    if (BUSTER_UNLIKELY((((uint32_t)k << 8) | k1) == (((uint32_t)WF_TOK_IDENT << 8) | WF_TOK_LPAREN)))
                     {
                         eng->expr_io[0] = (uint64_t)p;
                         eng->expr_io[2] = (uint64_t)d_osp;
                         eng->expr_io[3] = (uint64_t)vsp;
                         eng->mop_count = mc;
-                        vtop = wf_eval_direct_call_hot(eng, id);
+                        vtop = wf_eval_direct_call_hot(eng, d);
                         p = (uint32_t)eng->expr_io[0];
                         mc = eng->mop_count;
                         break;
                     }
-                    const WfBind bv = eng->binds[id];
-                    if (BUSTER_LIKELY(wf_bind_is_fast(bv)))
-                    {
-                        vtop = bv;
-                    }
-                    else
+                    const bool is_id = (k == WF_TOK_IDENT);
+                    const WfBind bv = eng->binds[is_id ? d : 0u];
+                    const WfVal imm_v = wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, (int32_t)d);
+                    vtop = is_id ? bv : imm_v;
+                    if (BUSTER_UNLIKELY((((uint32_t)bv & BUSTER_WF_VAL_FAST_LOCAL) | (uint32_t)(k ^ WF_TOK_IDENT)) == 0u))
                     {
                         eng->mop_count = mc;
                         vtop = wf_leaf_warm(eng, p, wf_sreg[((d_osp >> 16) & 7u) + vsp]);
@@ -169,18 +177,8 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                     }
                     p += 1u;
                     break;
-#endif
                 }
-                if (BUSTER_LIKELY(k == WF_TOK_INT))
-                {
-#if BUSTER_WF_WALK_IR
-                    vtop = (WfB1Val){ (uint64_t)(int64_t)(int32_t)datas[p++], wf_ty_scalar(2u, false), (uint32_t)WF_B1_V_IMM_I };
-#else
-                    vtop = wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, (int32_t)eng->tok_data[p++]);
-                    d_osp &= ~UINT32_C(0xf000);
 #endif
-                    break;
-                }
                 if ((wf_role_lut[k] & BUSTER_WF_ROLE_UNARY) != 0u)
                 {
                     if (otop != 0u)
