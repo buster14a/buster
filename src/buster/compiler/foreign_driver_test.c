@@ -9457,7 +9457,7 @@ static void foreign_driver_test_suite_options(ForeignTestTally* tally, const cha
 
 // The search for a library's DT_NEEDED below --sysroot (#6365): in the default directories, ld.so.conf's and those of a file
 // that it includes, -rpath's and the library's own run path's, all below the sysroot, but in -rpath-link's as written.
-// Without the needed library the reference to it is undefined, and the link fails.
+// Without the needed library the reference to it is undefined, and the link fails with that message.
 static void foreign_driver_test_sysroot_needed(ForeignTestTally* tally, const char* directory, Arena* arena)
 {
     static const char* const texts[] = {
@@ -9466,6 +9466,7 @@ static void foreign_driver_test_sysroot_needed(ForeignTestTally* tally, const ch
         "int fdriver_sr_a(void);\nvoid _start(void) { fdriver_sr_a(); }\n",
     };
     static const char* const flags[] = { "-O2", "-fPIC" };
+    // The place is a folder below the sysroot, or 0 for one outside it, whose path then follows the option.
     static const struct
     {
         const char* place;
@@ -9482,12 +9483,16 @@ static void foreign_driver_test_sysroot_needed(ForeignTestTally* tally, const ch
         { "opt/run", 0, false, false },
         { "opt/other", "-rpath=/opt/other", false, true },
         { "opt/other", "-rpath-link=/opt/other", false, false },
+        { 0, "-rpath-link=", false, true },
+        { 0, "-rpath=", false, false },
     };
     char root[BUSTER_FOREIGN_TEST_PATH_BYTES];
+    char outside[BUSTER_FOREIGN_TEST_PATH_BYTES];
     char path[BUSTER_FOREIGN_TEST_PATH_BYTES + 64];
     ForeignTestPath objects[3];
     snprintf(root, sizeof(root), "%s/fdriver_sysroot", directory);
-    bool ready = mkdir(root, 0755) == 0;
+    snprintf(outside, sizeof(outside), "%s/fdriver_outside", directory);
+    bool ready = mkdir(root, 0755) == 0 && mkdir(outside, 0755) == 0;
     static const char* const folders[] = { "usr", "usr/lib", "usr/lib/x86_64-linux-gnu", "lib64", "etc", "etc/conf.d", "opt", "opt/conf", "opt/included", "opt/other", "opt/run" };
     for (uint32_t f = 0; ready && f < BUSTER_ARRAY_LENGTH(folders); f += 1)
     {
@@ -9500,6 +9505,7 @@ static void foreign_driver_test_sysroot_needed(ForeignTestTally* tally, const ch
     ready = ready && foreign_test_write(path, conf, sizeof(conf) - 1);
     snprintf(path, sizeof(path), "%s/etc/conf.d/one.conf", root);
     ready = ready && foreign_test_write(path, included, sizeof(included) - 1);
+    foreign_test_expect(tally, ready, "make the sysroot's folders and configuration", root);
     for (uint32_t i = 0; ready && i < BUSTER_ARRAY_LENGTH(texts); i += 1)
     {
         ForeignTestPath source;
@@ -9525,17 +9531,22 @@ static void foreign_driver_test_sysroot_needed(ForeignTestTally* tally, const ch
     {
         ForeignTestPath program;
         ForeignTestPath errors;
-        snprintf(path, sizeof(path), "%s/%s/libfdriver_sr_b.so", root, cases[c].place);
+        const bool below = cases[c].place != 0;
+        char option[BUSTER_FOREIGN_TEST_PATH_BYTES + 16];
+        snprintf(option, sizeof(option), "%s%s", cases[c].option != 0 ? cases[c].option : "--build-id", below ? "" : outside);
+        snprintf(path, sizeof(path), "%s/%s/libfdriver_sr_b.so", below ? root : outside, below ? cases[c].place : ".");
         snprintf(program, sizeof(program), "%s/fdriver_sr_program", directory);
         snprintf(errors, sizeof(errors), "%s/fdriver_sr_program.err", directory);
         char* arguments[] = {
             (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-pie", (char*)"-dynamic-linker", (char*)"/lib64/ld-linux-x86-64.so.2", sysroot, objects[2],
-            libraries[cases[c].run_path ? 1 : 0], (char*)"-o", program, (char*)(cases[c].option != 0 ? cases[c].option : "--build-id"), 0,
+            libraries[cases[c].run_path ? 1 : 0], (char*)"-o", program, option, 0,
         };
         const bool placed = bytes.pointer != 0 && foreign_test_write(path, bytes.pointer, bytes.length);
         const bool linked = test_run(arguments, "/dev/null", errors) == 0;
-        foreign_test_expect(tally, placed && linked == cases[c].found, cases[c].found ? "a needed library is found below the sysroot" : "a needed library isn't found elsewhere", cases[c].place);
-        unlink(path);
+        const bool undefined = foreign_driver_test_contains(foreign_test_read(arena, errors), "undefined reference to 'fdriver_sr_b'");
+        const char* what = cases[c].found ? "a needed library is found where the search with a sysroot looks" : "a needed library isn't found elsewhere, and its name is undefined";
+        foreign_test_expect(tally, placed && linked == cases[c].found && undefined != cases[c].found, what, below ? cases[c].place : option);
+        foreign_test_expect(tally, unlink(path) == 0, "remove the needed library after its case", path);
     }
 }
 
