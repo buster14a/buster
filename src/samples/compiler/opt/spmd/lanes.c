@@ -67,6 +67,8 @@ LanesResult fn(T* out, const T* in, int n) \
         { \
             value = (T)(shifted | (T)0x03u); \
         } \
+        const int keep = !((v & (T)1u) && ((m & (T)4u) || (v & (T)8u))); \
+        value = (T)(value ^ (T)keep); \
         out[i] = value; \
         if ((v & (T)0x20u) != (T)0) \
         { \

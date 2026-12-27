@@ -36,6 +36,7 @@ struct Answers
     int index;
 };
 
+#pragma STDC FENV_ACCESS ON
 int main(void)
 {
     uint64_t x[BUSTER_N], y[BUSTER_N];
@@ -76,24 +77,59 @@ int main(void)
     {
         b[i] = (int)i + 3;
     }
-    bad |= feclearexcept(FE_ALL_EXCEPT) != 0;
-    bad |= feraiseexcept(FE_UNDERFLOW) != 0;
-    const int flags = fetestexcept(FE_ALL_EXCEPT);
-    environment(got, a, b, BUSTER_N);
-    bad |= fetestexcept(FE_ALL_EXCEPT) != flags;
-    for (unsigned i = 0; i < BUSTER_N; ++i)
+    // Only the two ordinary FENV_ACCESS functions run outside the default mode.
+    // The integer loop must preserve both clear and already raised flags.
+    const int modes[] = { FE_TONEAREST, FE_DOWNWARD, FE_UPWARD, FE_TOWARDZERO };
+    fenv_t saved;
+    if (fegetenv(&saved) != 0)
     {
-        bad |= got[i] != a[i] / b[i];
+        bad = 1;
     }
-    const Float8 left[] = { { 1, 2, 3, 4, 5, 6, 7, 8 }, { 1, 2, 3, 4, 5, 6, 7, 8 } };
-    const Float8 right[] = { { 1, 1, 1, 1, 1, 1, 1, 0 }, { 8, 7, 6, 5, 4, 3, 2, 1 } };
-    Float8 result[2];
-    bad |= feclearexcept(FE_ALL_EXCEPT) != 0;
-    explicit_vectors(result, left, right);
-    bad |= fetestexcept(FE_ALL_EXCEPT) != FE_DIVBYZERO || !isinf(result[0][7]);
-    for (unsigned i = 0; i < 8; ++i)
+    else
     {
-        bad |= result[1][i] != 9 || (i != 7 && result[0][i] != left[0][i]);
+        for (unsigned j = 0; j < sizeof(modes) / sizeof(modes[0]) && !bad; ++j)
+        {
+            bad |= fesetround(modes[j]) != 0 || fegetround() != modes[j];
+            for (unsigned n = 0; n <= BUSTER_N; ++n)
+            {
+                bad |= feclearexcept(FE_ALL_EXCEPT) != 0;
+                if ((n & 1u) != 0u)
+                {
+                    bad |= feraiseexcept(FE_UNDERFLOW | FE_INVALID) != 0;
+                }
+                const int flags = fetestexcept(FE_ALL_EXCEPT);
+                environment(got, a, b, n);
+                bad |= fetestexcept(FE_ALL_EXCEPT) != flags || fegetround() != modes[j];
+                for (unsigned i = 0; i < n; ++i)
+                {
+                    bad |= got[i] != a[i] / b[i];
+                }
+            }
+            Float8 left[2], right[2], result[2];
+            for (unsigned i = 0; i < 8; ++i)
+            {
+                left[0][i] = (i & 1u) != 0u ? -1.0f : 1.0f;
+                right[0][i] = i == 7 ? 0.0f : 3.0f;
+                left[1][i] = left[0][i];
+                right[1][i] = left[0][i] * 0x1.8p-24f;
+            }
+            bad |= feclearexcept(FE_ALL_EXCEPT) != 0;
+            explicit_vectors(result, left, right);
+            bad |= fetestexcept(FE_ALL_EXCEPT) != (FE_DIVBYZERO | FE_INEXACT) || fegetround() != modes[j];
+            bad |= !isinf(result[0][7]) || !signbit(result[0][7]);
+            for (unsigned i = 0; i < 8; ++i)
+            {
+                const int away = modes[j] == FE_TONEAREST || modes[j] == ((i & 1u) != 0u ? FE_DOWNWARD : FE_UPWARD);
+                const float exact = away ? 0x1.000002p0f : 1.0f;
+                bad |= result[1][i] != ((i & 1u) != 0u ? -exact : exact);
+                bad |= i != 7 && result[0][i] != left[0][i] / right[0][i];
+            }
+            if (bad)
+            {
+                fprintf(stderr, "SPMD environment mismatch in mode %d\n", modes[j]);
+            }
+        }
+        bad |= fesetenv(&saved) != 0;
     }
     return bad;
 }

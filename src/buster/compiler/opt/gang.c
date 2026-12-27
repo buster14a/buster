@@ -144,8 +144,24 @@ static uint32_t wf_gang_mask(WfGang* g, uint32_t mask, uint8_t ty)
 
 static uint32_t wf_gang_blend(WfGang* g, uint8_t ty, uint32_t a, uint32_t b, uint32_t mask)
 {
-    return mask == g->full || a == b ? b :
-        wf_gang_vec(g, WF_VEC_BLENDB + wf_gang_log(wf_gang_size(ty)), wf_gang_vty(g, ty), a, b, wf_gang_mask(g, mask, ty), 0u);
+    uint32_t value = b;
+    if (mask != g->full && a != b)
+    {
+        // A short-circuit expression joins predicates. Both inputs are
+        // masks, even when one edge supplies a constant false or true.
+        if (ty == WF_IR_TY_I1)
+        {
+            const uint8_t kt = wf_ir_mask_type(g->lanes);
+            const uint32_t no = wf_gang_bin(g, WF_VEC_KANDN, kt, mask, a);
+            const uint32_t yes = wf_gang_bin(g, WF_VEC_KAND, kt, mask, b);
+            value = wf_gang_bin(g, WF_VEC_KOR, kt, no, yes);
+        }
+        else
+        {
+            value = wf_gang_vec(g, WF_VEC_BLENDB + wf_gang_log(wf_gang_size(ty)), wf_gang_vty(g, ty), a, b, wf_gang_mask(g, mask, ty), 0u);
+        }
+    }
+    return value;
 }
 
 static uint32_t wf_gang_constant(WfGang* g, uint8_t vt, uint32_t size, uint64_t start, uint64_t step)
@@ -209,7 +225,25 @@ static uint32_t wf_gang_value(WfGang* g, uint32_t v)
         const uint8_t vt = wf_gang_vty(g, ty);
         const uint32_t what = ty == WF_IR_TY_F32 ? WF_VEC_SPLATSS : ty == WF_IR_TY_F64 ? WF_VEC_SPLATSD : WF_VEC_SPLATB + wf_gang_log(size);
         uint32_t value = 0u;
-        if (r->stride == BUSTER_WF_GANG_VARY)
+        if (ty == WF_IR_TY_I1)
+        {
+            const uint8_t kt = wf_ir_mask_type(g->lanes);
+            if (v < g->src->inst_count && g->src->insts[v].op == WF_IR_OP_ICONST)
+            {
+                value = (g->src->aux[v].imm_u64 & 1u) != 0u ? g->full : wf_gang_literal(g, kt, 0u);
+            }
+            else if (r->stride == 0)
+            {
+                const uint8_t it = WF_IR_TY_I8 + kt - WF_IR_TY_K8;
+                const uint32_t bits = wf_gang_op(g, WF_IR_OP_SEXT, it, wf_gang_scalar(g, v), BUSTER_WF_GANG_NONE);
+                value = wf_gang_bin(g, WF_VEC_KAND, kt, g->full, wf_gang_un(g, WF_VEC_KFROM, kt, bits));
+            }
+            else
+            {
+                value = wf_gang_literal(g, kt, 0u);
+            }
+        }
+        else if (r->stride == BUSTER_WF_GANG_VARY)
         {
             // A lane-local home before its first assignment. Its inactive lanes have no uses.
             value = wf_gang_constant(g, vt, size, 0u, 0u);
@@ -875,7 +909,7 @@ static void wf_gang_plan(WfGang* g, uint32_t request)
     for (uint32_t i = first; i < end; i += 1u)
     {
         WfGangRow* const r = &g->rows[i];
-        if (!r->skip && r->combine == 0u && r->stride == BUSTER_WF_GANG_VARY)
+        if (!r->skip && r->combine == 0u && r->stride == BUSTER_WF_GANG_VARY && fn->insts[i].ty != WF_IR_TY_I1)
         {
             const uint32_t what = wf_gang_binary(fn->insts[i].op, fn->insts[i].ty);
             r->binary = what == WF_VEC_COUNT ? 0u : (uint8_t)what;
@@ -1052,6 +1086,13 @@ static uint32_t wf_gang_row(WfGang* g, uint32_t i, uint32_t b)
     else if (op >= WF_IR_OP_TRUNC && op <= WF_IR_OP_BITCAST)
     {
         value = wf_gang_cast(g, op, from, ty, wf_gang_value(g, ins->op0));
+    }
+    else if (ty == WF_IR_TY_I1 && (op == WF_IR_OP_XOR || op == WF_IR_OP_AND || op == WF_IR_OP_OR))
+    {
+        const uint32_t what = op == WF_IR_OP_XOR ? WF_VEC_KXOR : op == WF_IR_OP_AND ? WF_VEC_KAND : WF_VEC_KOR;
+        const uint32_t x = wf_gang_value(g, ins->op0);
+        const uint32_t y = wf_gang_value(g, ins->op1);
+        value = wf_gang_bin(g, what, wf_ir_mask_type(g->lanes), x, y);
     }
     else if (op == WF_IR_OP_NEG || op == WF_IR_OP_FNEG || op == WF_IR_OP_NOT)
     {
