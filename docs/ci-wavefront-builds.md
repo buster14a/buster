@@ -2,8 +2,8 @@
 
 [Issue #6507](https://github.com/buster14a/buster/issues/6507) covers one part of the
 [27 December handoff](https://github.com/buster14a/buster/issues/6269#issuecomment-8116738331).
-The offline evidence supports testing **one change**. Let v3-2 own 12 compiles when its proof
-is already available. Keep the other 12 compiles in w1.
+Test whether v3-2 can own the proof for 12 compiles that w1 repeats. Keep the other 12 in w1.
+A ten-second delay in proving that v3-2 finished could erase enough of the gain to miss the target.
 [The hosted gates](ci.md#wavefront-gates-on-hosted-runners) still run in full. The proof needed to omit work on separate hosts does not yet exist.
 
 ## What repeats
@@ -95,8 +95,9 @@ runs before using any rule for omission. An omitted binary has no observed secon
 Use a trusted enumerator independent of the change to bind expected items to actual jobs and
 their completed steps. The identity includes repository, workflow revision and event, tested
 `github.sha` and tree, run ID and attempt, job ID, matrix item or draw assignment and holder,
-target, inventory and input fingerprints. A PR uses the tested merge SHA. A candidate uses the
-exact merge-group SHA. Bind the producer and manifest to that identity and validate contents,
+target, inventory and input fingerprints. A PR binds the head and base to the tested merge SHA.
+The Actions head can be the branch tip. A candidate needs fresh proof for the exact merge-group
+SHA even if it tests the same tree. Bind the producer and manifest to that identity and validate contents,
 counts and terminal success. A name, a green aggregate or an artifact supplied by the code under
 test cannot authenticate itself. The prototype exercises comparisons on local data. The trusted
 hosted producer and reader do not exist yet.
@@ -108,6 +109,7 @@ skipped, cancelled, failed, incomplete, untrusted or stale required result, even
 green. A fallback can resolve uncertainty about duplication. It cannot repair a missing required
 row, a bad result or an omission already made. A partial rerun that carries an older owner cannot
 qualify the partition. Require a fresh complete attempt, without automatically starting one.
+This describes the experimental decision. It leaves today's qualification rules in place.
 
 ## Keep the evidence chain intact
 
@@ -120,6 +122,8 @@ qualify the partition. Require a fresh complete attempt, without automatically s
   v3-2 keep `build,opt,san`. Both vector-layer checks stay, including the AVX-512 requirement on w1.
   Across the 20 gate names keep all 63 inventory IDs and 64 bindings. `compiler/constant-values`
   needs both `--const` and `--const-random`. A build row covers the slots and checks it actually ran.
+  The 73 relevant inventory IDs have 89 bindings in all, including 24 workflow steps and the
+  vector probe fixture. Keep each binding even when two of them can show the same ID.
 - m1 and v3-3 keep `msan,equiv`. t1 and v3-4 keep `tsan,csmith,number,gen`, including the other
   long-double links and object checks. Use clean directories for implicit builds. Keep each detector
   proof and the fatal report audit, including child processes. `fl1`, `fw1` and the separate
@@ -130,19 +134,25 @@ qualify the partition. Require a fresh complete attempt, without automatically s
   requires the test, Wavefront and hosts aggregates to agree and a code run to succeed. It sees
   no individual PR host jobs. [Candidate coverage](../tools/ci/nightly.c) requires each named
   host job once and successful. [The job reader](../tools/ci/nightly-worker.c) validates pages and
-  job IDs, then projects `filter=latest` results to run, status, conclusion and name. An attempt-only
-  mutation produced identical facts. The inventory receipt enforces step coverage for a restructuring
-  map change. It cannot supply an attempt check for an ordinary PR.
+  job IDs, then projects `filter=latest` results to run, status, conclusion and name. The
+  [inventory receipt](../tools/ci/receipt.c) enforces step coverage for a restructuring map change.
 - Keep **Integration qualification** and **Measurement storage policy** on the exact revision.
   The extra proof belongs before qualification succeeds. Count a completion only after both required
   checks pass. Preserve review, provenance, same-code, placement and nightly/native coverage rules.
 
 The [offline controls](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/ci-w1-v3-6507-2026-12-27/pre)
-exercise two different failure modes. Missing corpora, a compile error in `wf_equiv` and a
-one-byte change to an object or diagnostic each failed the relevant gate. With a saved green
-candidate, the offline reader rejected a missing, failed, skipped or wrong-attempt v3-2 and skipped
-steps inside successful jobs. The existing job facts lost the attempt change. Before trying this
-on hosted jobs, require the same rejections through the trusted producer and qualification path.
+show why a green job or a matching count is insufficient.
+
+- Empty inputs failed v3-2. An error in `wf_equiv`, a forbidden B2 include and a missing driver
+  each stopped the affected gate. One changed byte in an object or diagnostic failed both comparisons.
+- Removing one discovered C++ fixture let the comparison pass 130 cases. Renaming it restored the
+  count to 131. The independent case list caught both. Compare labels, inputs, outputs and verdicts.
+- On saved job pages the current worker rejected a missing, failed, skipped or cancelled v3-2.
+  Changing or removing its attempt and simulating a carried owner produced identical passing facts.
+  Even in enforcing mode, the receipt accepted a skipped v3-2 gate when another shard showed
+  `hosts/v3-gates`. Neither observation establishes that a real job was stale or incomplete.
+- The stricter offline reader rejected these job and checkout mutations in PR and candidate
+  exports. Test those refusals through the trusted producer and qualification path before a trial.
 
 ## Will the result arrive in time?
 
@@ -151,13 +161,22 @@ finished before w1 started the comparison on 50 of 62 successful PR runs and 19 
 Only 12 candidates ran all five host jobs. Eight of those owners finished early. Job completion
 is the earliest we could use a final result. Proof delivery can put it out of reach.
 
-Assume 65 seconds remain in the comparison step. Cap the possible reduction by w1's lead over
-the last other Wavefront candidate and the Wavefront verdict's lead over the last competing row.
-Give no credit on a fallback. With all else fixed, that models **38 seconds** less median time to
-both checks for PRs and **31** for candidates. Requiring 15 seconds of lead for delivery gives
-**26** in both groups. The latter misses the target even before charging for proof generation.
-These are sensitivity estimates on successful runs with changing inventories. A trial must count
-failures, measure proof overhead and hold the inventory fixed.
+Assume 65 seconds remain in the comparison step. Cap each reduction by the time from the last
+other Wavefront candidate finishing to w1 finishing and from the last competing row finishing
+to the Wavefront verdict. Floor at zero and give no credit on a fallback. Recompute the median
+of the resulting times to both checks.
+
+| Required lead for delivery | PR median reduction | Candidate median reduction |
+| --- | ---: | ---: |
+| More than 0 seconds | 38 s | 31 s |
+| More than 10 seconds | 32 s | 28 s |
+| More than 15 seconds | 26 s | 26 s |
+
+[One candidate](https://github.com/buster14a/buster/actions/runs/52027311740) had exactly ten
+seconds of lead. Losing that opportunity alone takes the candidate estimate below 30 seconds.
+At that cutoff even a zero-length comparison would give only 28 seconds. These are sensitivity
+estimates on successes with changing inventories and no added costs. Measure when the proof
+actually becomes usable, its cost on each host and the frequency of full fallback.
 
 ## Trial after Mod 2
 
@@ -179,21 +198,24 @@ revisions of the build system in a comparison.
    A rerun is cost, never another observation. Keep related revisions in the same statistical cluster.
 3. Match within a short time block by event, selected rows, auxiliary and reader set, change area
    and size, toolchain, image and available capacity. Randomize A/B order within blocks before
-   seeing results. Log actual CPU models, concurrent load, redraws and runner pickup. Keep
+   seeing results. Use the existing stream of work. Never resubmit or queue a change to fill a cell.
+   Log actual CPU models, concurrent load, redraws and runner pickup. Keep
    fallbacks, cancellations, failures and retries in the assigned arm. Report unmatched and
    unresolved observations with reasons. Collect more pairs if needed, without deleting failures.
 4. Clock from the original workflow creation to the later successful completion of the two exact
    contexts. Include startup, waits, redraws, retries and verification overhead. Report each cohort's
-   p50 and p95 (sorted ranks `ceil(p × n)`), maxima, paired differences and uncertainty by matched
-   block. At a predeclared cutoff report time to failure, unqualified counts and censored times.
+   p50 and p95 (sorted ranks `ceil(p × n)`), maxima and paired differences. Use the difference
+   between arm medians for the 30-second test. Resample whole matched blocks for uncertainty.
+   At a predeclared cutoff report time to failure, unqualified counts and censored times. Report
+   success-only percentiles separately. If fewer than 95% qualify, the all-entry p95 is unresolved.
    Never substitute a replay duration for live qualification.
 5. For each arm report attempted, allocated and successful rows, unique inventory and comparison
    counts, failures by cause, and how often the owner was ready. Sum user plus system compile
    CPU seconds across both tiers and all attempts. Separately measure total CPU including proof
    generation where available. Mark unavailable CPU as unknown. Sum allocated job seconds across
-   all attempts once per job ID, including losing draws, failures and cancellations, and divide
-   by 60. Exclude unallocated and skipped jobs. Report CPU seconds and runner minutes per enrolled and
-   per qualified change, including p50 and p95. Track review, provenance and native credit separately
+   all attempts (`filter=all`) once per job ID, including losing draws, failures and cancellations.
+   Divide by 60. Exclude unallocated and skipped jobs. Report CPU seconds and runner minutes per
+   enrolled and per qualified change, including p50 and p95. Track review, provenance and native credit separately
    at 24 hours, 48 hours and seven days. A green run alone cannot establish that a landing is covered.
 6. Require identical coverage and verdicts, a reduction of at least **30 seconds** in median time to
    both checks in **each** cohort, and no worse p95, failure rate, CPU demand or runner minutes.
