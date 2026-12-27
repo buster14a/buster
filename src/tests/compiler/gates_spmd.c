@@ -107,6 +107,14 @@ static bool wf_gate_spmd(const WfGateCfg* cfg)
         fall[2] = "--spmd-lanes=12";
         ok = ok && wf_spmd_run(cfg, fall, log, true, "--spmd-lanes");
     }
+    for (uint32_t mode = 0u; ok && mode < 4u; mode += 1u)
+    {
+        char* cmd[] = { opt, mode == 1u ? "-O0" : "-O2", mode == 2u ? "-march=x86-64" : target, "--opt-verify", "--spmd-report",
+                        "--spmd-lanes=8", mode == 0u ? "-DBUSTER_EXPECT=0" : "-DBUSTER_EXPECT=1", "-c", BUSTER_SPMD_DIR "fallback.c",
+                        "-o", obj, mode == 3u ? "--bisect-fn=9..10" : NULL, NULL };
+        ok = wf_spmd_run(cfg, cmd, log, false, mode == 0u ? "8 lanes" : "1 lane (serial)") &&
+             wf_file_has(log, "possible overlap between iterations") && wf_spmd_native(cfg, obj, NULL, NULL, log);
+    }
     char* const drivers[] = { cc, clang, opt };
     for (uint32_t i = 0u; ok && i < BUSTER_WF_FX_COUNT(drivers); i += 1u)
     {
