@@ -313,7 +313,8 @@ struct WfOptFnDesc
     uint8_t pragma_pack;
     uint8_t fp_contract;
     uint8_t fenv_access;
-    uint8_t pad0[3];
+    uint8_t spmd_calls; // unseen, on the path from a region, or checked
+    uint8_t pad0[2];
     uint64_t kr_promoted_mask; // WfFnJob's (#5882)
     WfSpmdLoop* spmd;
 };

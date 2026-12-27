@@ -242,6 +242,9 @@ static BUSTER_WF_COLD void wf_spmd_capture(WfEngine* eng, WfOptFnDesc* fn, uint3
                 d[out++] = d[i];
             }
             loop->body = out;
+            // Inner loops lose no clauses, so the length of the body
+            // is unchanged. The call check precedes either B1 reader.
+            loop->end = out + (outer_end - body);
             i = body;
         }
         else

@@ -965,6 +965,130 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
     return ok;
 }
 
+// Check the transitive callees before inline decisions can erase a call
+// or copy an effect into the loop. A draft (no inlining or finalization)
+// supplies qualifiers on the actual accesses. No rows enter the module.
+BUSTER_WF_COLD
+static void wf_spmd_callee(WfOptCodegen* cg, const WfSpmdLoop* loop, uint32_t fi)
+{
+    WfB1ModuleCtx* const mc = &cg->mc;
+    WfEngine* const eng = mc->eng;
+    const WfOptFnDesc* const fn = &eng->opt->store.fns[fi];
+    const WfOptMark mark = wf_opt_codegen_mark(eng, fn->name_id);
+    const WfInline saved = mc->inl;
+    mc->inl = (WfInline){ 0 };
+    mc->skip_finalize = true;
+    mc->roomy = true;
+    eng->tile->kind = cg->own_kind;
+    eng->tile->data = cg->own_data;
+    const bool read = wf_b1_sink_lower_fn(mc, fi);
+    if (!eng->failed)
+    {
+        if (!read || mc->last_unread)
+        {
+            wf_spmd_error(eng, loop, fn->name_id, "cannot check all effects of this callee");
+        }
+        else
+        {
+            wf_spmd_rows(mc, loop, 0u, fn->name_id);
+        }
+    }
+    wf_b1_drop_rows(mc);
+    if (mc->statics.owner != 0u)
+    {
+        wf_b1_rewind_statics(mc);
+    }
+    wf_opt_codegen_rewind(eng, &mark);
+    mc->roomy = false;
+    mc->skip_finalize = false;
+    mc->inl = saved;
+}
+
+// The path is explicit so that a long call chain cannot exhaust the C
+// stack. Each reached function is read at most once in the unit. An edge
+// back into the path is recursion, which counts as an unknown effect.
+typedef struct WfSpmdPath WfSpmdPath;
+struct WfSpmdPath
+{
+    WfSpmdPath* prev;
+    uint32_t fn;
+    uint32_t next;
+    uint32_t end;
+};
+
+BUSTER_WF_COLD
+static void wf_spmd_calls(WfOptCodegen* cg, const WfSpmdLoop* loop, uint32_t fi)
+{
+    WfB1ModuleCtx* const mc = &cg->mc;
+    WfEngine* const eng = mc->eng;
+    WfOptUnitStore* const s = &eng->opt->store;
+    const uint32_t names = wf_opt_names_for(eng, fi);
+    for (; loop != NULL && !eng->failed; loop = loop->next)
+    {
+        WfSpmdPath root = { NULL, fi, loop->body, loop->end };
+        WfSpmdPath* path = &root;
+        while (path != NULL && !eng->failed)
+        {
+            WfOptFnDesc* const fn = &s->fns[path->fn];
+            if (path->next >= path->end)
+            {
+                if (path != &root)
+                {
+                    wf_spmd_callee(cg, loop, path->fn);
+                    fn->spmd_calls = WF_SPMD_CHECKED;
+                    (void)wf_opt_names_for(eng, path->prev->fn);
+                }
+                path = path->prev;
+                continue;
+            }
+            const uint8_t* const k = s->tok_kind + fn->tok_off;
+            const uint32_t i = path->next++;
+            const uint32_t id = s->tok_data[fn->data_off + i];
+            if (path != &root && wf_spmd_forbidden(eng, k[i], id))
+            {
+                wf_spmd_error(eng, loop, fn->name_id, "asm, volatile, atomic or static in the callee");
+            }
+            else if (k[i] == WF_TOK_IDENT && k[i - 1u] != WF_TOK_DOT && k[i - 1u] != WF_TOK_ARROW &&
+                     k[wf_spmd_use(k, i, i + 1u).after] == WF_TOK_LPAREN && !wf_spmd_known_call(eng, id))
+            {
+                const uint32_t raw = id < mc->ident_cap ? mc->ident_to_fn_desc[id] : 0u;
+                if (raw == 0u)
+                {
+                    if (path != &root && (wf_bind_sym_kind(eng->binds[id]) == WF_SYM_FUNC ||
+                                          wf_spmd_word(eng, id, "__builtin_alloca") || wf_spmd_word(eng, id, "alloca")))
+                    {
+                        wf_spmd_error(eng, loop, id, "call without a definition, const or pure outside _Ordered");
+                    }
+                    continue;
+                }
+                WfOptFnDesc* const next = &s->fns[raw - 1u];
+                if (raw - 1u == fi || next->spmd_calls == WF_SPMD_ACTIVE)
+                {
+                    wf_spmd_error(eng, loop, id, "recursive call outside _Ordered");
+                }
+                else if (next->fenv_access)
+                {
+                    wf_spmd_error(eng, loop, id, "FENV_ACCESS ON in the callee");
+                }
+                else if (next->spmd_calls == WF_SPMD_UNSEEN)
+                {
+                    WfSpmdPath* const child = wf_grow_alloc_cold(eng, sizeof(*child));
+                    if (child == NULL)
+                    {
+                        wf_spmd_error(eng, loop, id, "no room for the region's call path");
+                        break;
+                    }
+                    *child = (WfSpmdPath){ path, raw - 1u, 1u, next->tok_count - 1u };
+                    path = child;
+                    next->spmd_calls = WF_SPMD_ACTIVE;
+                    (void)wf_opt_names_for(eng, path->fn);
+                }
+            }
+        }
+    }
+    (void)wf_opt_names_for(eng, names);
+}
+
 // Checks FN, which the capture store holds, and with the inliner lowers it, behind the functions that may go into it. The unit's state is made
 // on first use. *WHY is the reason of a refusal, and stays NULL for -O0 itself.
 static bool wf_opt_codegen_prepare(WfOptCodegen* cg, WfEngine* eng, WfOptFnDesc* fn, uint8_t* own_kind, uint32_t* own_data, const char** why)
@@ -986,7 +1110,11 @@ static bool wf_opt_codegen_prepare(WfOptCodegen* cg, WfEngine* eng, WfOptFnDesc*
         const uint32_t fi = (uint32_t)(fn - eng->opt->store.fns);
         cg->own_kind = own_kind;
         cg->own_data = own_data;
-        if (cg->mc.inl.fns != NULL)
+        if (fn->spmd != NULL)
+        {
+            wf_spmd_calls(cg, fn->spmd, fi);
+        }
+        if (!eng->failed && cg->mc.inl.fns != NULL)
         {
             WfOptReader reader = { cg, eng, own_kind, own_data };
             wf_inl_prepare(&cg->mc, fi, wf_opt_codegen_read, &reader);

@@ -9,34 +9,79 @@ static bool wf_spmd_assign(uint8_t k)
     return (k >= WF_TOK_ASSIGN && k <= WF_TOK_SHR_ASSIGN) || k == WF_TOK_INC || k == WF_TOK_DEC;
 }
 
+enum WfSpmdCalls
+{
+    WF_SPMD_UNSEEN,
+    WF_SPMD_ACTIVE,
+    WF_SPMD_CHECKED,
+};
+
+static bool wf_spmd_known_call(const WfEngine* eng, uint32_t id);
+
 // Qualifiers on a pointer's target, including ones hidden behind typedefs,
 // are known on the draft accesses. Check before B1's refusal can send a
 // region down the serial path, even at -O0.
+static void wf_spmd_rows(const WfB1ModuleCtx* mc, const WfSpmdLoop* loop, uint32_t first, uint32_t name)
+{
+    WfEngine* const eng = mc->eng;
+    const WfOptSsaBuilder* const ssa = mc->ssa;
+    for (uint32_t i = first; i < ssa->draft_count && !eng->failed; i += 1u)
+    {
+        const WfOptInst ins = ssa->draft_inst[i];
+        if (ins.op == WF_IR_OP_CALL_IND)
+        {
+            wf_spmd_error(eng, loop, name, "indirect call outside _Ordered");
+        }
+        else if (ins.op == WF_IR_OP_CALL)
+        {
+            // A function designator such as (*f) can still become a
+            // direct call. Require the actual destination to be checked.
+            const WfOptSymbol* const sym = &mc->mod->syms[ssa->draft_aux[i].alias_id];
+            const uint8_t* const text = (const uint8_t*)mc->mod->str_pool + sym->name_off;
+            const uint32_t id = wf_pp_intern_raw(eng, text, sym->name_len);
+            const uint32_t raw = id < mc->ident_cap ? mc->ident_to_fn_desc[id] : 0u;
+            if ((raw == 0u || eng->opt->store.fns[raw - 1u].spmd_calls != WF_SPMD_CHECKED) && !wf_spmd_known_call(eng, id))
+            {
+                wf_spmd_error(eng, loop, id, "unchecked call outside _Ordered");
+            }
+        }
+        else if (ins.op == WF_IR_OP_SYSCALL)
+        {
+            wf_spmd_error(eng, loop, name, "system call outside _Ordered");
+        }
+        else if (ins.op == WF_IR_OP_ALLOCA && ins.op0 != BUSTER_WF_IR_VAL_NONE)
+        {
+            wf_spmd_error(eng, loop, name, "variable length array or alloca in the body");
+        }
+        else if ((ins.flags & BUSTER_WF_IR_F_VOLATILE) != 0u || ins.op == WF_IR_OP_ATOMIC_LOAD ||
+                 ins.op == WF_IR_OP_ATOMIC_STORE || ins.op == WF_IR_OP_ATOMIC_RMW || ins.op == WF_IR_OP_ATOMIC_CAS ||
+                 ins.op == WF_IR_OP_FENCE)
+        {
+            wf_spmd_error(eng, loop, name, "volatile or atomic access");
+        }
+    }
+}
+
 static void wf_spmd_memory(WfB1FnCtx* fc, uint32_t body)
 {
-    const WfOptSsaBuilder* const ssa = fc->ssa;
     for (const WfSpmdLoop* loop = fc->fn_desc->spmd; loop != NULL; loop = loop->next)
     {
         if (loop->body == body)
         {
-            for (uint32_t i = loop->draft; i < ssa->draft_count && !fc->eng->failed; i += 1u)
+            wf_spmd_rows(fc->mc, loop, loop->draft, loop->access);
+            if (fc->eng->failed)
             {
-                const WfOptInst ins = ssa->draft_inst[i];
-                if (ins.op == WF_IR_OP_CALL_IND)
-                {
-                    wf_spmd_error(fc->eng, loop, 0u, "indirect call outside _Ordered");
-                    wf_b1_error_holds(fc->eng, false);
-                }
-                if ((ins.flags & BUSTER_WF_IR_F_VOLATILE) != 0u || ins.op == WF_IR_OP_ATOMIC_LOAD ||
-                    ins.op == WF_IR_OP_ATOMIC_STORE || ins.op == WF_IR_OP_ATOMIC_RMW || ins.op == WF_IR_OP_ATOMIC_CAS ||
-                    ins.op == WF_IR_OP_FENCE)
-                {
-                    wf_spmd_error(fc->eng, loop, loop->access, "volatile or atomic access");
-                    wf_b1_error_holds(fc->eng, false);
-                }
+                wf_b1_error_holds(fc->eng, false);
             }
         }
     }
+}
+
+static bool wf_spmd_forbidden(const WfEngine* eng, uint8_t t, uint32_t data)
+{
+    return wf_opt_is_atomic_tok(eng, t, data) || t == WF_TOK_KW_ASM || t == WF_TOK_KW_VOLATILE || t == WF_TOK_KW_STATIC ||
+           (t >= WF_TOK_KW_ATOMIC_LOAD_N && t <= WF_TOK_KW_SYNC_SYNCHRONIZE) ||
+           (t >= WF_TOK_KW_ATOMIC_EXCHANGE_N && t <= WF_TOK_KW_ATOMIC_FETCH_XOR);
 }
 
 // Treat parentheses on either side of an lvalue consistently. Stop at
@@ -162,14 +207,10 @@ static bool wf_spmd_reads_update(const uint8_t* k, WfSpmdUse use, uint32_t body)
 
 // Calls are serial in S2. Falling back must still reject an unknown
 // effect, and a call in the bound must be safe to evaluate only once.
-static bool wf_spmd_call(const WfB1FnCtx* fc, uint32_t id, bool bound)
+static bool wf_spmd_known_call(const WfEngine* eng, uint32_t id)
 {
-    const uint32_t attrs = id < fc->opt->ident_meta_cap ? fc->opt->ident_meta[id].attr_flags : 0u;
+    const uint32_t attrs = id < eng->opt->ident_meta_cap ? eng->opt->ident_meta[id].attr_flags : 0u;
     bool ok = (attrs & (BUSTER_WF_OPT_ATTR_CONST | BUSTER_WF_OPT_ATTR_PURE)) != 0u;
-    if (!ok && !bound && id < fc->mc->ident_cap && fc->mc->ident_to_fn_desc[id] != 0u && id != fc->fn_desc->name_id)
-    {
-        ok = true;
-    }
     if (!ok)
     {
         static const char* const names[] = {
@@ -178,7 +219,7 @@ static bool wf_spmd_call(const WfB1FnCtx* fc, uint32_t id, bool bound)
         };
         for (uint32_t i = 0u; i < sizeof(names) / sizeof(names[0]) && !ok; i += 1u)
         {
-            ok = wf_spmd_word(fc->eng, id, names[i]);
+            ok = wf_spmd_word(eng, id, names[i]);
         }
     }
     return ok;
@@ -318,7 +359,8 @@ static void wf_spmd_header(WfB1FnCtx* fc, WfSpmdLoop* loop, uint32_t init, uint3
         }
         if (k[i] == WF_TOK_IDENT)
         {
-            if (k[i + 1u] == WF_TOK_LPAREN && wf_bind_sym_kind(eng->binds[d[i]]) == WF_SYM_FUNC && !wf_spmd_call(fc, d[i], true))
+            if (k[wf_spmd_use(k, i, i + 1u).after] == WF_TOK_LPAREN &&
+                wf_bind_sym_kind(eng->binds[d[i]]) == WF_SYM_FUNC && !wf_spmd_known_call(eng, d[i]))
             {
                 wf_spmd_error(eng, loop, d[i], "call in the bound must be invariant");
             }
@@ -591,9 +633,7 @@ static void wf_spmd_body(WfB1FnCtx* fc, WfSpmdLoop* loop, uint32_t body_end)
         {
             wf_spmd_error(eng, loop, 0u, t == WF_TOK_KW_BREAK ? "break leaves the loop" : "return leaves the loop");
         }
-        else if (wf_opt_is_atomic_tok(eng, t, d[i]) || t == WF_TOK_KW_ASM || t == WF_TOK_KW_VOLATILE || t == WF_TOK_KW_STATIC ||
-                 (t >= WF_TOK_KW_ATOMIC_LOAD_N && t <= WF_TOK_KW_SYNC_SYNCHRONIZE) ||
-                 (t >= WF_TOK_KW_ATOMIC_EXCHANGE_N && t <= WF_TOK_KW_ATOMIC_FETCH_XOR))
+        else if (wf_spmd_forbidden(eng, t, d[i]))
         {
             wf_spmd_error(eng, loop, 0u, "asm, volatile, atomic or static in the body");
         }
@@ -622,7 +662,8 @@ static void wf_spmd_body(WfB1FnCtx* fc, WfSpmdLoop* loop, uint32_t body_end)
             {
                 wf_spmd_error(eng, loop, id, "cannot assign the index or take its address");
             }
-            else if (kind == WF_SYM_FUNC && k[use.after] == WF_TOK_LPAREN && !wf_spmd_call(fc, id, false))
+            else if (kind == WF_SYM_FUNC && k[use.after] == WF_TOK_LPAREN && !wf_spmd_known_call(eng, id) &&
+                     (id >= fc->mc->ident_cap || fc->mc->ident_to_fn_desc[id] == 0u))
             {
                 wf_spmd_error(eng, loop, id, "call without a definition, const or pure outside _Ordered");
             }

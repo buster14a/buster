@@ -4989,7 +4989,8 @@ static bool wf_opt_capture_fn_cold(
                 .pragma_pack = body_pack,
                 .fp_contract = fp_contract,
                 .fenv_access = fenv_access,
-                .pad0 = { 0u, 0u, 0u },
+                .spmd_calls = 0u,
+                .pad0 = { 0u, 0u },
                 .kr_promoted_mask = kr_promoted_mask,
             };
 

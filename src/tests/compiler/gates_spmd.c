@@ -64,6 +64,23 @@ static bool wf_gate_spmd(const WfGateCfg* cfg)
             fprintf(stderr, "[spmd] diagnostic pair %u failed\n", i);
         }
     }
+    const char* const effects[] = {
+        NULL, "volatile", "volatile or atomic access", "unknown: call without a definition", "recursive call", "recursive call",
+        "indirect call", "static in the callee", "variable length array", "FENV_ACCESS ON", "atomic", "recursive call", "unchecked call",
+    };
+    for (uint32_t i = 0u; ok && i < BUSTER_WF_FX_COUNT(effects); i += 1u)
+    {
+        char define[32];
+        snprintf(define, sizeof(define), "-DBUSTER_CASE=%u", i);
+        char* cmd[] = { opt, "-O0", target, "--opt-verify", "-fno-inline", define, "-c", BUSTER_SPMD_DIR "helper.c", "-o", obj, NULL };
+        ok = wf_spmd_run(cfg, cmd, log, i != 0u, effects[i]);
+        cmd[1] = "-O2";
+        ok = ok && wf_spmd_run(cfg, cmd, other, i != 0u, effects[i]) && wf_files_equal(log, other);
+        if (ok && i == 0u)
+        {
+            ok = wf_spmd_native(cfg, obj, BUSTER_SPMD_DIR "helper_check.c", NULL, log);
+        }
+    }
     for (uint32_t i = 0u; ok && i < BUSTER_WF_FX_COUNT(levels); i += 1u)
     {
         char* cmd[] = { opt, levels[i], target, "--opt-verify", "--opt-report", "-ffp-contract=off", "--spmd-lanes=8",

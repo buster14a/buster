@@ -243,6 +243,10 @@ void histogram(uint32_t* restrict bins, const uint32_t* restrict value, int n)
 - **`sqrt`, `fabs`, `floor`, `ceil`, `trunc`, `rint`, `fma`, `copysign`** and their `float` forms are operations that
   don't set `errno`.
 
+S2 follows calls from the region before inlining. It checks each reached definition once, including the types of its
+memory accesses. A recursive edge counts as a call without a definition. If B1 cannot read the whole callee to check
+its effects, the unit fails at the call. A valid call can still require the serial path until S3.
+
 ### `_Strict`
 
 A gather, a scatter, `_Ordered` or a serial fallback is an error that names the expression. The clause constrains the code
