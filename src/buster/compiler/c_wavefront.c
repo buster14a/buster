@@ -1522,11 +1522,6 @@ static void wf_engine_destroy(WfEngine* eng)
         (void)munmap(eng->in_ids, ((size_t)eng->in_file_count + 7u) / 8u * sizeof(__m512i));
         eng->in_ids = NULL;
     }
-    for (uint32_t i = eng->in_begun; i < eng->in_opened; i += 1u)
-    {
-        (void)close(eng->in_fds[BUSTER_WF_INPUTS_AHEAD - (eng->in_file_count - i)]);
-    }
-    eng->in_opened = eng->in_begun;
     if (eng->src_arena_raw != NULL)
     {
         (void)munmap(eng->src_arena_raw, eng->src_arena_map_sz);
@@ -2890,16 +2885,15 @@ static int wf_open_noting_link_cold(int dir_fd, const char* name, int flags, int
 
 // A batch's sources come directory by directory: each opens through a cached descriptor of its directory, so the
 // kernel walks one path component instead of the whole path. On musl's 1,336-unit batch this is 0.5% faster and on
-// c-testsuite's 1.2% (#4961).
+// c-testsuite's 1.2% (#4961). Returns that descriptor and has *NAME at the name in it, or AT_FDCWD and leaves *NAME.
 BUSTER_WF_COLD
-static int wf_open_input_cold(WfEngine* eng, const char* path)
+static int wf_source_dir_cold(WfEngine* eng, const char* path, const char** name)
 {
-    int fd = -1;
+    int dfd = -1;
     const char* const slash = strrchr(path, '/');
     if (eng->batch_mode && slash != NULL && slash != path && slash[1] != '\0' && (size_t)(slash - path) < sizeof(eng->src_dir_path[0]))
     {
         const uint32_t dlen = (uint32_t)(slash - path);
-        int dfd = -1;
         for (uint32_t i = 0u; i < 8u && dfd < 0; i += 1u)
         {
             if (eng->src_dir_fd[i] > 0 && eng->src_dir_len[i] == dlen && memcmp(eng->src_dir_path[i], path, dlen) == 0)
@@ -2932,70 +2926,25 @@ static int wf_open_input_cold(WfEngine* eng, const char* path)
                 memcpy(eng->src_dir_path[slot], path, dlen);
             }
         }
-        if (dfd > 0)
-        {
-            fd = wf_open_noting_link_cold(dfd, slash + 1, O_RDONLY, 0, &eng->in_doubt);
-        }
+        *name = dfd > 0 ? slash + 1 : *name;
     }
-    if (fd < 0)
-    {
-        fd = wf_open_noting_link_cold(AT_FDCWD, path, O_RDONLY, 0, &eng->in_doubt);
-        // One that didn't open has not shown that it is no link.
-        eng->in_doubt = eng->in_doubt || fd < 0;
-    }
-    return fd;
+    return dfd > 0 ? dfd : AT_FDCWD;
 }
 
-// Opens a unit's source, or gives the descriptor that was opened ahead of the unit.
+// Opens a unit's source, and notes whether its name may be another file's.
 BUSTER_WF_COLD
 static int wf_open_source_cold(WfEngine* eng, const char* path)
 {
-    int fd = -1;
-    const uint32_t at = eng->in_begun;
-    if (at < eng->in_file_count && path == eng->in_files[at])
+    const char* name = path;
+    const int dfd = wf_source_dir_cold(eng, path, &name);
+    int fd = wf_open_noting_link_cold(dfd, name, O_RDONLY, 0, &eng->in_doubt);
+    if (fd < 0 && dfd != AT_FDCWD)
     {
-        eng->in_begun = at + 1u;
-        if (at < eng->in_opened)
-        {
-            fd = eng->in_fds[BUSTER_WF_INPUTS_AHEAD - (eng->in_file_count - at)];
-        }
-        else
-        {
-            eng->in_opened = at + 1u;
-        }
+        fd = wf_open_noting_link_cold(AT_FDCWD, path, O_RDONLY, 0, &eng->in_doubt);
     }
-    return fd >= 0 ? fd : wf_open_input_cold(eng, path);
-}
-
-// Opens the inputs whose units are still to come. A batch does this before it writes over the first file, so that it knows
-// which of them are links. They are the calls that the units would make, only sooner. It is given up, and the inputs are in
-// doubt, if one doesn't open or too few descriptors are left for the units: a caller can have passed many on.
-BUSTER_WF_COLD
-static void wf_open_inputs_ahead_cold(WfEngine* eng)
-{
-    const uint32_t count = eng->in_file_count;
-    const uint32_t first = eng->in_opened;
-    struct rlimit limit;
-    bool known = count - first <= BUSTER_WF_INPUTS_AHEAD && syscall(SYS_prlimit64, 0, RLIMIT_NOFILE, NULL, &limit) == 0 && limit.rlim_cur / 2u >= count - first;
-    uint32_t end = first;
-    for (; end < count && known; end += 1u)
-    {
-        const int fd = wf_open_input_cold(eng, eng->in_files[end]);
-        eng->in_fds[BUSTER_WF_INPUTS_AHEAD - (count - end)] = fd;
-        known = fd >= 0 && (uint64_t)fd + BUSTER_WF_DESCRIPTORS_LEFT < limit.rlim_cur;
-    }
-    if (known)
-    {
-        eng->in_opened = count;
-    }
-    else
-    {
-        eng->in_doubt = true;
-        for (; end > first; end -= 1u)
-        {
-            (void)close(eng->in_fds[BUSTER_WF_INPUTS_AHEAD - (count - end + 1u)]);
-        }
-    }
+    // One that didn't open has not shown that it is no link.
+    eng->in_doubt = eng->in_doubt || fd < 0;
+    return fd;
 }
 
 BUSTER_WF_COLD
@@ -3127,12 +3076,32 @@ static bool wf_read_source_into_slab(WfEngine* eng, const char* path)
     return result;
 }
 
+// Notes who every input is, by a stat relative to its directory. None is opened for this before its turn: it may be a pipe
+// whose writer waits for an earlier unit's object. One that can't be had, like all without memory, is asked again later.
+BUSTER_WF_COLD
+static void wf_note_inputs_cold(WfEngine* eng)
+{
+    const uint32_t count = eng->in_file_count;
+    void* const map = mmap(NULL, ((size_t)count + 7u) / 8u * sizeof(__m512i), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    eng->in_ids = map != MAP_FAILED ? (uint64_t*)map : NULL;
+    for (uint32_t i = 0u; i < count && eng->in_ids != NULL; i += 1u)
+    {
+        struct stat st;
+        const char* name = eng->in_files[i];
+        const int dfd = wf_source_dir_cold(eng, name, &name);
+        const bool known = wf_sys_call6(SYS_newfstatat, dfd, (long)name, (long)&st, 0, 0, 0) == 0;
+        eng->in_ids[i] = known ? wf_file_id(&st) : 0u;
+    }
+}
+
 // Whether an output that is about to be written over the file ST describes would replace a file to compile. LINK says that the
 // output's own name is a symbolic link. Only WF_FILE_OTHER may be written over.
 //
-// To ask who each input is takes a stat for every one of them, 3% of musl's and c-testsuite's batches on the 9700X. What is
-// known already rules nearly all out. The unit's own source has the size that was read. Another unit's source has this file's
-// one name only if it is called like an output, or its name or the output's is a link; in_doubt has the first two.
+// What is known already rules nearly all out. The unit's own source has the size that was read. Another unit's source has this
+// file's one name only if it is called like an output, or its name or the output's is a link; in_doubt has the first two, for
+// the inputs opened so far. Those are all if the batch has read them ahead (wf_batch_preread_cold). Else one case is missed: a
+// later input that is a link to this output, if none before it was a link. To ask them all takes 0.27 us each on the 9700X,
+// 2.4% of c-testsuite's 220 files, and a pipe must not be opened early to find out.
 BUSTER_WF_COLD
 static WfSameFile wf_out_is_input_cold(WfEngine* eng, const struct stat* st, bool link)
 {
@@ -3144,13 +3113,14 @@ static WfSameFile wf_out_is_input_cold(WfEngine* eng, const struct stat* st, boo
         {
             result = wf_is_file_cold(own, st);
         }
-        if (result == WF_FILE_OTHER && eng->in_file_count > 1u)
+        const bool ask = eng->in_file_count > 1u && (eng->in_doubt || link || st->st_nlink > 1u);
+        if (ask && result == WF_FILE_OTHER)
         {
-            if (eng->in_opened < eng->in_file_count && !eng->in_doubt)
+            if (eng->in_ids == NULL)
             {
-                wf_open_inputs_ahead_cold(eng);
+                wf_note_inputs_cold(eng);
             }
-            result = link || st->st_nlink > 1u || eng->in_doubt ? wf_is_input_cold(eng, st) : WF_FILE_OTHER;
+            result = wf_is_input_cold(eng, st);
         }
     }
     return result;

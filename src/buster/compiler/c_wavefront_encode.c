@@ -237,34 +237,21 @@ static inline uint64_t wf_file_id(const struct stat* st)
     return (uint64_t)st->st_ino ^ ((uint64_t)st->st_dev << 32);
 }
 
-// Whether the file that ST describes is one of those the driver was given to compile, by whatever name. The first call for
-// several inputs notes the identity of each, so that the next ones don't have to ask again. One that can't be had, or all
-// without memory for them, is asked for every time.
+// Whether the file that ST describes is one of those the driver was given to compile, by whatever name. An input whose
+// identity isn't noted, in_ids having 0 or being NULL, is asked who it is.
 BUSTER_WF_COLD
-static WfSameFile wf_is_input_cold(WfEngine* eng, const struct stat* st)
+static WfSameFile wf_is_input_cold(const WfEngine* eng, const struct stat* st)
 {
-    const uint32_t count = eng->in_file_count;
-    const uint64_t ask = 0u;
-    if (eng->in_ids == NULL && count > 1u)
-    {
-        void* const map = mmap(NULL, ((size_t)count + 7u) / 8u * sizeof(__m512i), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        eng->in_ids = map != MAP_FAILED ? (uint64_t*)map : NULL;
-        for (uint32_t i = 0u; i < count && eng->in_ids != NULL; i += 1u)
-        {
-            struct stat input;
-            eng->in_ids[i] = stat(eng->in_files[i], &input) == 0 ? wf_file_id(&input) : ask;
-        }
-    }
     const __m512i id = _mm512_set1_epi64((long long)wf_file_id(st));
     WfSameFile result = WF_FILE_OTHER;
-    for (uint32_t i = 0u; i < count && result != WF_FILE_SAME; i += 8u)
+    for (uint32_t i = 0u; i < eng->in_file_count && result != WF_FILE_SAME; i += 8u)
     {
         const __m512i ids = eng->in_ids != NULL ? _mm512_loadu_si512((const void*)(eng->in_ids + i)) : _mm512_setzero_si512();
-        uint32_t left = (uint32_t)_mm512_cmpeq_epi64_mask(ids, id) | (uint32_t)_mm512_cmpeq_epi64_mask(ids, _mm512_set1_epi64((long long)ask));
+        uint32_t left = (uint32_t)_mm512_cmpeq_epi64_mask(ids, id) | (uint32_t)_mm512_testn_epi64_mask(ids, ids);
         for (; left != 0u && result != WF_FILE_SAME; left &= left - 1u)
         {
             const uint32_t at = i + (uint32_t)__builtin_ctz(left);
-            const WfSameFile same = at < count ? wf_is_file_cold(eng->in_files[at], st) : WF_FILE_OTHER;
+            const WfSameFile same = at < eng->in_file_count ? wf_is_file_cold(eng->in_files[at], st) : WF_FILE_OTHER;
             result = same != WF_FILE_OTHER ? same : result;
         }
     }
