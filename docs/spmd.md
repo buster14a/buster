@@ -1,7 +1,8 @@
 # SPMD C and ISPC in `buster-opt`
 
-**Status: a contract. Nothing here is built yet.** It says what SPMD C means, which ISPC programs will compile, and how
-both become AVX-512 code. The issues for the milestones below are filed once it is accepted. Part of
+**Status through [S2](https://github.com/buster14a/buster/issues/6126).** `buster-opt` accepts `_Foreach` and its
+three clauses. It widens acyclic bodies on AVX-512 targets. Inner loops, calls, standalone gang blocks, lane operations
+and ISPC are [later milestones](#milestones). This document gives the contract for all of them. Part of
 [#5520](https://github.com/buster14a/buster/issues/5520). Every measurement is from the Ryzen 7 9700X, in [this
 record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/spmd-s0-2026-12-22) unless another is
 named.
@@ -19,6 +20,24 @@ SPMD code is written for one element and runs on many at once, one in each lane 
 
 K-Gang is a new pass from IR to IR. `buster-cc` doesn't change by a byte: it compiles the serial loop that `<spmd.h>`
 gives every compiler without SPMD.
+
+### Compiling a loop
+
+Put [spmd.h](../include/spmd.h) in `include/` next to the directory that holds `buster-opt`, for example
+`bin/buster-opt` and `include/spmd.h`. The driver searches there after `-I` and `-isystem`, unless given
+`-nostdinc`. In a checkout, `-Iinclude` works with all three drivers.
+
+```sh
+build/buster-opt -O2 -march=x86-64-v4 --opt-verify --spmd-report -c loop.c -o loop.o
+build/buster-cc -Iinclude -c loop.c -o serial.o
+clang -std=c11 -Iinclude -c loop.c -o reference.o
+```
+
+`--spmd-lanes=N` chooses 4, 8, 16, 32 or 64 lanes unless the source fixes the width with `_Gang(N)`.
+`--opt-report` gives the width or the reason for taking the serial loop. `--spmd-report` reports just the
+regions and adds possible conflicts. A width on the command line still allows [fallback](#errors-and-fallback).
+For S2, `-march=x86-64-v4` or `-march=znver5` enables the vector path. At `-O0` a function with a required
+gang goes through that path too. A refusal discards the whole function's rewrite.
 
 **What it is for.** SQLite, Lua, musl and RAD hold almost no loops that would gain, by the counts that closed
 [#4967](https://github.com/buster14a/buster/issues/4967) and [#4969](https://github.com/buster14a/buster/issues/4969). The
@@ -373,8 +392,15 @@ that varies becomes one for each register of the gang.
 | Write | The vector rows | Common operations in batches of 16. Memory, phis, blends and calls one by one, from a compressed list |
 
 Shape, count and most of the writing work on rows, and are data-parallel. The order and the masks go by blocks, of which
-there are fewer, and stay sequential: a block's mask needs its predecessors'. S2 has to show by measurement that this
-costs little.
+there are fewer, and stay sequential because a block's mask needs its predecessors'. The
+[S2 measurements](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/spmd-s2-2026-12-27)
+time both steps.
+
+In S2, [K-Gang](../src/buster/compiler/opt/gang.c) checks B1's block order for forward edges within the body.
+It masks both arms of a branch, joins their masks and blends each changed value. The same row plan serves complete
+gangs and one masked tail. Contiguous addresses stay scalar. Uniform loads use a mask with one bit set if any lane
+needs the value. Runs of arithmetic have a fixed number of rows per operation, so multiplication gives the prefix
+sum. Irregular rows go through the checked writer one by one. The entry test skips even the seed update on a zero trip.
 
 An arm with a once-per-gang effect, a call, `_Ordered` or an inner loop is entered by a branch on its mask. Any other arm
 of less than about 50 instructions runs masked, since a test costs more than it saves ([payoff
@@ -446,8 +472,8 @@ places in the code that it touches. In short:
 
 ## Defaults
 
-From S0, which timed **hand-written stand-ins** for K-Gang's output. No compiled SPMD code exists, and the gates of S2 to
-S4 are what will measure it. Its rules were written down before the timings, and the record says where a prediction was
+S0 timed **hand-written stand-ins** for K-Gang's output. S2 timed the compiled loops to choose the width for loops
+without reductions. The rules were written down before the timings, and the record says where a prediction was
 wrong. The figures are for `znver5` code; `x86-64-v4` differs only where it is named. None of these defaults belongs to
 the language: `_Reduce`'s order for a given number of lanes is the only thing a program can see.
 
@@ -455,7 +481,7 @@ the language: `_Reduce`'s order for a given number of lanes is the only thing a 
 | --- | --- | --- |
 | The last turns of a loop | One masked copy of the body, all registers of the gang at once | Over lengths 1 to 256 within 0.1% of the best form at each length. A loop that is always masked takes 20% more cycles, a serial rest 81% more, and 93% more when lengths vary |
 | Lanes, with a sum, a claim or an inner loop | Four registers of the widest element: 64 lanes of 32 bits | At 4,096 elements 3.2 times as fast as one register for a fused `dot`, 1.8 for one that isn't fused, 2.6 for byte sums, 2.4 for escape-time, 1.2 for a filter with `lane_claim`. In the mean over lengths 1 to 256 the first four are between 1% slower and 1.9 times as fast |
-| Lanes, in other loops | **S2 decides between one and two registers.** Not four | The rule asked about four, and they lose 8 to 19% in the mean over short lengths. But with one register `axpy` takes 1.20 times clang's cycles at 4,096 elements and `clamp` 1.43 times. With two it is 0.96 and 1.08 |
+| Lanes, in other loops | Two registers of the widest element, up to 64 lanes | Under [the rule written first](https://github.com/buster14a/buster/issues/6126#issuecomment-8129687145), the worst ratio to clang on `axpy` and `clamp` across the two sizes was 1.080 with two registers and 1.556 with one |
 | Very short loops | No serial copy | From one element on, the vector form is at most about 2% behind the serial loop. Byte sums lose 1 to 2 cycles at 1 to 4 elements. A table lookup for `x86-64-v4` loses 5 to 21% there, from loading its table, which S4 has to settle |
 | Gather and scatter | The instructions | One move for each lane is as fast for a full gather. It is 15 to 20% slower for a full scatter in L1 and L2, and 15 to 33% slower with a quarter of the lanes there |
 | What a claim stores | `vpcompressd` in a register, then a store of the kept lanes under a mask | 11% fewer cycles than `vpcompressd` to memory with one register, 16% fewer with four |

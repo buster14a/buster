@@ -121,8 +121,8 @@ A widened loop runs operations in lanes that aren't there, and those can raise f
 off: a program that reads the flags then is undefined (C17 7.6.1). Where it is on:
 
 - **`ON` anywhere in a function applies to all of it.** B1 sets a bit in the function's `flags`. When it has lowered the
-  body, it puts `F_FP_FENV` on every floating-point row, vector rows included. Today only scalar rows get it
-  (`wf_b1_fn_fp_flags`), and the verifier rejects it on `vec.un` and `vec.bin`.
+  body, it puts `F_FP_FENV` on every floating-point row, vector rows included. B1 and the verifier share
+  `wf_ir_fp_row`, which also covers conversions and mask-producing comparisons.
 - **The mark says that the program itself asked for this operation in every lane.** Only B1 sets it. A pass that copies
   a row keeps it.
 - **In such a function the verifier refuses a floating-point row without the mark,** at every width, comparisons that
@@ -140,8 +140,9 @@ off: a program that reads the flags then is undefined (C17 7.6.1). Where it is o
 **B1 knows a masked intrinsic by its function,** not by its code: clang's header writes it as an unmasked operation and
 a select, just as a program can write a full addition and then a blend, which has to raise every lane's flags.
 
-A pragma inside a body is lost today and breaks the layout of structures after it
-([#6124](https://github.com/buster14a/buster/issues/6124)). The first rule needs that fixed.
+The [pragma capture fix](https://github.com/buster14a/buster/issues/6124) keeps a pragma inside the body.
+The [S2 gate](../src/tests/compiler/gates_spmd.c) checks both the flags left by integer division and those
+raised by an explicit vector division.
 
 ## Masks
 

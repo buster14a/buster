@@ -84,4 +84,16 @@ void environment(int* out, const int* a, const int* b, unsigned n)
     }
 }
 #pragma STDC FENV_ACCESS OFF
+
+// ON in one block covers the whole function. The division is in the
+// source and must still raise FE_DIVBYZERO for its last lane.
+typedef float Float8 __attribute__((vector_size(32)));
+void explicit_vectors(Float8* out, const Float8* a, const Float8* b)
+{
+    {
+#pragma STDC FENV_ACCESS ON
+        out[1] = a[1] + b[1];
+    }
+    out[0] = a[0] / b[0];
+}
 #endif

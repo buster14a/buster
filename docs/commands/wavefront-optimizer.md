@@ -381,10 +381,9 @@ code. The driver says so only when asked:
 - **`-fno-inline`** and **`-fno-inline-functions`** leave ordinary functions out of their callers, or those that aren't declared `inline`
   ([which calls take a body](wavefront-inlining.md#ordinary-functions)).
 
-Vector code for loops written in SPMD C, and for ISPC programs, has [a contract](../spmd.md) and isn't built yet. It needs wide
-vectors and masks in registers, which have [a design](../wavefront-vectors.md). The first part of that is there:
-[values of 32 and 64 bytes, arithmetic on them, comparisons and masks](wavefront-wide.md).
-For plain C, see [how to prove loop independence](../wavefront-loop-independence.md).
+[SPMD C](../spmd.md#compiling-a-loop) adds `_Foreach`, `--spmd-lanes=N` and `--spmd-report`. K-Gang rewrites B1
+with [wide vectors and masks](wavefront-wide.md) before B2. See the [design](../wavefront-vectors.md) and
+[loop independence in plain C](../wavefront-loop-independence.md).
 
 A refused function leaves nothing in the object. Only the last step writes there, and a function that fails in it, at a
 full section say, has its constants, data, relocations and symbols taken back (`wf_opt_codegen_append`).

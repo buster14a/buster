@@ -3,6 +3,7 @@
 // clang's serial oracle runs first with UBSan. Every negative index and every
 // division by zero here must be inactive, including in the last partial group.
 #include <fenv.h>
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -16,6 +17,8 @@
 BUSTER_DECL(serial_);
 BUSTER_DECL();
 void environment(int*, const int*, const int*, unsigned);
+typedef float Float8 __attribute__((vector_size(32)));
+void explicit_vectors(Float8*, const Float8*, const Float8*);
 
 #define BUSTER_N 131
 typedef struct Answers Answers;
@@ -77,6 +80,16 @@ int main(void)
     for (unsigned i = 0; i < BUSTER_N; ++i)
     {
         bad |= got[i] != a[i] / b[i];
+    }
+    const Float8 left[] = { { 1, 2, 3, 4, 5, 6, 7, 8 }, { 1, 2, 3, 4, 5, 6, 7, 8 } };
+    const Float8 right[] = { { 1, 1, 1, 1, 1, 1, 1, 0 }, { 8, 7, 6, 5, 4, 3, 2, 1 } };
+    Float8 result[2];
+    bad |= feclearexcept(FE_ALL_EXCEPT) != 0;
+    explicit_vectors(result, left, right);
+    bad |= fetestexcept(FE_ALL_EXCEPT) != FE_DIVBYZERO || !isinf(result[0][7]);
+    for (unsigned i = 0; i < 8; ++i)
+    {
+        bad |= result[1][i] != 9 || (i != 7 && result[0][i] != left[0][i]);
     }
     return bad;
 }
