@@ -8,18 +8,18 @@ on:
     paths:
       - '.github/workflows/zen5-bundle.yml'
       - '.github/workflows/prepare-zen5-bundle.yml'
-      - 'tools/ci/zen5-*.sh'
-      - 'tools/ci/zen5-*.c'
-      - 'tools/ci/measurement-bundle.c'
-      - 'tools/ci/zen5-capabilities.c'
-      - 'tools/ci/build-benchmarks.c'
-      - 'tools/wavefront/drivers.flags'
-      - 'tools/wavefront/wf_driver_flags.h'
-      - 'tools/ci/hosted-tools.lock'
-      - 'tools/ci/install-hosted-tools.c'
-      - 'tests/ci/measurement-bundle.c'
-      - 'tests/ci/zen5-*'
-      - 'tests/ci/zen5-*/**'
+      - 'src/buster/tools/ci/zen5-*.sh'
+      - 'src/buster/tools/ci/zen5-*.c'
+      - 'src/buster/tools/ci/measurement-bundle.c'
+      - 'src/buster/tools/ci/zen5-capabilities.c'
+      - 'src/buster/tools/ci/build-benchmarks.c'
+      - 'src/buster/app/drivers.flags'
+      - 'src/buster/tools/dev/driver_flags.h'
+      - 'src/buster/tools/ci/hosted-tools.lock'
+      - 'src/buster/tools/ci/install-hosted-tools.c'
+      - 'src/tests/tools/ci/measurement-bundle.c'
+      - 'src/tests/tools/ci/zen5-*'
+      - 'src/tests/tools/ci/zen5-*/**'
       - 'build.sh'
       - 'CMakeLists.txt'
       - 'cmake/**'
@@ -72,12 +72,12 @@ jobs:
           BUSTER_BUNDLE_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
           BUSTER_BUNDLE_BASE: ${{ github.event_name == 'pull_request' && github.sha || inputs.base || 'none' }}
         run: |
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/zen5-bundle.c -o "$RUNNER_TEMP/zen5-bundle"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/zen5-bundle.c -o "$RUNNER_TEMP/zen5-bundle"
           "$RUNNER_TEMP/zen5-bundle" install "$RUNNER_TEMP/download" "$DIGEST" "$IDENTITY_DIGEST" "$RUNNER_TEMP/installed"
       - name: Report hosted preparation and offline verification separately
         run: |
           test "$(head -n 1 "$RUNNER_TEMP/installed/records/head-ownership")" = passed
-          binaries='compiler buster-ld buster-wf buster-wf-cc wf_gates wf_bench'
+          binaries='compiler buster-ld buster-wf buster-cc wf_gates wf_bench'
           for name in $binaries; do
               test -x "$RUNNER_TEMP/installed/head/build/$name"
           done

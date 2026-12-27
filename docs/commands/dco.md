@@ -1,10 +1,10 @@
 # DCO sign-off tooling
 
-`tools/dco/dco.c` sits beside the Git hooks in `.githooks/`. It needs no
+`src/buster/tools/ci/dco.c` sits beside the Git hooks in `.githooks/`. It needs no
 compiler build:
 
 ```sh
-cc -O2 -o build/dco tools/dco/dco.c
+cc -O2 -o build/dco src/buster/tools/ci/dco.c
 build/dco status
 build/dco audit --base origin/main --head HEAD
 build/dco audit --api-pull pull.json --api-commits commits.json

@@ -1,14 +1,14 @@
 name: Publish hosted release-input mirror
 
-# Mirrors the exact, SHA-256-verified release inputs of tools/ci/hosted-tools.lock to GHCR (#1768). Only reviewed
-# default-branch code runs here: no pull_request trigger, and a dispatch on any other ref publishes nothing. The
-# printed manifest digest becomes the consumer pin only through a reviewed pull request (docs/hosted-toolchain.md).
+# Mirrors the exact, SHA-256-verified release inputs of src/buster/tools/ci/hosted-tools.lock to GHCR (#1768). Only
+# reviewed default-branch code runs here: no pull_request trigger, and a dispatch on any other ref publishes nothing.
+# The printed manifest digest becomes the consumer pin only through a reviewed pull request (docs/hosted-toolchain.md).
 on:
   push:
     branches: [main]
     paths:
-      - tools/ci/hosted-tools.lock
-      - tools/ci/hosted-release.c
+      - src/buster/tools/ci/hosted-tools.lock
+      - src/buster/tools/ci/hosted-release.c
       - .github/workflows/publish-hosted-inputs.yml
   workflow_dispatch:
 
@@ -40,7 +40,7 @@ jobs:
 
       - name: Check acquisition, mirror and installation fixtures
         run: |
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/hosted-tools.c -o "$RUNNER_TEMP/hosted-tools-fixtures"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/hosted-tools.c -o "$RUNNER_TEMP/hosted-tools-fixtures"
           "$RUNNER_TEMP/hosted-tools-fixtures"
 
       - name: Restore pinned release inputs
@@ -48,14 +48,14 @@ jobs:
         continue-on-error: true
         with:
           path: ${{ runner.temp }}/hosted-release-inputs
-          key: hosted-inputs-v1-linux-x64-${{ hashFiles('tools/ci/hosted-tools.lock') }}
+          key: hosted-inputs-v1-linux-x64-${{ hashFiles('src/buster/tools/ci/hosted-tools.lock') }}
 
       # Verified from the original upstream URLs (or the cache), never from the mirror being published.
       - name: Acquire and verify the original inputs
         env:
           BUSTER_HOSTED_MIRROR: 'off'
         run: |
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-release.c -o "$RUNNER_TEMP/hosted-release"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/hosted-release.c -o "$RUNNER_TEMP/hosted-release"
           "$RUNNER_TEMP/hosted-release" prepare "$RUNNER_TEMP/hosted-release-inputs"
 
       - name: Publish blobs and manifest; read the manifest back by digest
@@ -68,7 +68,7 @@ jobs:
           printf 'pin=%s\n' "$pin" >> "$GITHUB_OUTPUT"
           {
               printf '## Hosted release-input mirror\n\n'
-              printf 'Published from `%s`. To promote it, replace the `mirror` line of `tools/ci/hosted-tools.lock` in a reviewed PR with:\n\n' "$GITHUB_SHA"
+              printf 'Published from `%s`. To promote it, replace the `mirror` line of `src/buster/tools/ci/hosted-tools.lock` in a reviewed PR with:\n\n' "$GITHUB_SHA"
               printf '```text\n%s\n```\n\n' "$pin"
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -79,8 +79,8 @@ jobs:
           PIN: ${{ steps.publish.outputs.pin }}
         run: |
           set -euo pipefail
-          sed "s|^mirror .*|$PIN|" tools/ci/hosted-tools.lock > "$RUNNER_TEMP/public.lock"
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-release.c -o "$RUNNER_TEMP/hosted-release"
+          sed "s|^mirror .*|$PIN|" src/buster/tools/ci/hosted-tools.lock > "$RUNNER_TEMP/public.lock"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/hosted-release.c -o "$RUNNER_TEMP/hosted-release"
           BUSTER_HOSTED_LOCK="$RUNNER_TEMP/public.lock" "$RUNNER_TEMP/hosted-release" get llvm-license "$RUNNER_TEMP/public-read/llvm-license" 2> "$RUNNER_TEMP/public-read.log"
           cat "$RUNNER_TEMP/public-read.log"
           if grep -q 'component=llvm-license source=mirror verified=true' "$RUNNER_TEMP/public-read.log"; then

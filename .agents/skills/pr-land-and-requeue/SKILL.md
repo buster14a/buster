@@ -31,7 +31,7 @@ If there are conflicts, merge `origin/main` immediately, resolve conflicts, re-r
 3. **CI and sanitizers green on the current head:** do not push extra commits while a CI run is nearly finished (a push cancels it). Run local sanitizer rows before queueing when PR checks skip them.
 4. **DCO audit clean:**
    ```sh
-   cc -O2 -o build/dco tools/dco/dco.c
+   cc -O2 -o build/dco src/buster/tools/ci/dco.c
    build/dco audit --base origin/main --head HEAD
    ```
    (Unshallow first with `env -u GH_TOKEN git fetch --unshallow` if `audit` reports incomplete history.)

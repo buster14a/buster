@@ -2,8 +2,9 @@ name: Re-run hosted setup failures
 
 # A run of the workflow that runs the hosted correctness rows (9700x.yml, which calls hosted-correctness.yml) that fails
 # in its first attempt only because jobs stopped in setup, before any test ran, is re-run once: its failed jobs, by
-# rerun-failed-jobs (#2276; docs/commands/ci.md, "Setup failures re-run once"). tools/ci/rerun.c decides from the run's
-# jobs and steps and an explicit allowlist of setup steps; its `run` mode fetches them, requests the re-run and notes
+# rerun-failed-jobs (#2276; docs/commands/ci.md, "Setup failures re-run once"). src/buster/tools/ci/rerun.c decides from
+# the run's jobs and steps and an explicit allowlist of setup steps; its `run` mode fetches them, requests the re-run
+# and notes
 # it in this run's summary and on the pull request or the commit. A test failure, a build failure or a timeout outside
 # setup is never re-run. A second attempt is never re-run automatically, whatever stopped it. Its --self-test checks
 # that this trigger watches every workflow that calls hosted-correctness.yml, by name.
@@ -55,7 +56,7 @@ jobs:
 
       - name: Build the classifier and check its allowlist against the workflows
         run: |
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/rerun.c -o "$RUNNER_TEMP/rerun"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/rerun.c -o "$RUNNER_TEMP/rerun"
           "$RUNNER_TEMP/rerun" --self-test --root .
 
       - name: Re-run the failed jobs if every job that stopped did so in setup

@@ -6,8 +6,8 @@ requirements. [Command index](README.md).
 
 ## Module overview
 
-- `src/buster/compiler/foreign_gc.c` returns stable live atom/symbol/fixup
-  maps, and `foreign_gc_link.c` composes COMDAT and FDE/CIE reachability into
+- `src/buster/linker/gc.c` returns stable live atom/symbol/fixup
+  maps, and `linker/gc_link.c` composes COMDAT and FDE/CIE reachability into
   a fresh foreign link. Use `foreign_link_build_for_gc` to defer undefined
   references until collection; ordinary conversion remains eager. The
   adapter remaps external identities and retains explicit, init/fini,
@@ -21,14 +21,14 @@ requirements. [Command index](README.md).
 
 ## Identical code folding (#6369)
 
-`foreign_icf.c` uses the marked graph and its virtual unwind records. With
+`linker/icf.c` uses the marked graph and its virtual unwind records. With
 `--icf=all`, the driver and daemon run the same lane collective. A change to
 one input can split a whole group, so the daemon relinks changed inputs.
 No folding pass runs by default. See the [driver contract](../foreign-driver.md#transformation-and-ownership-contract).
 
 `test-foreign` runs the grouping algorithm on 1, 2, 3 and 8 lanes, including
 three rings where a difference must travel around one ring. It also forces a
-hash collision. The driver tests under `tests/foreign/icf` check identical
+hash collision. The driver tests under `src/samples/linker/icf` check identical
 output and reports across lane requests, mutual and self recursion, GC,
 different relocation targets and addends, symbol versions, preemption,
 address-significant data, debug tombstones and the remaining FDE count.

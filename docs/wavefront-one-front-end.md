@@ -1,6 +1,6 @@
-# One reader for `-O0` and `buster-wf-opt`
+# One reader for `-O0` and `buster-opt`
 
-**Status: built, but for what [waits for something else](#slices).** The design has `buster-wf-opt` read each function
+**Status: built, but for what [waits for something else](#slices).** The design has `buster-opt` read each function
 once instead of twice, and one piece of code decide what an expression or a statement means, for both paths. The single
 reading takes 14% off the compile of `sqlite3.c`. Of the [typed operations](#typed-operations), the first group is done,
 binary operators and conversions. The others come when C++ or AArch64 needs them, and run-time conversions from the types
@@ -12,22 +12,22 @@ measured or estimate. The measurements without a link are in [this design's
 record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-one-front-end-6089-2026-12-23),
 taken at `9dd989d`.
 
-**Words used here.** `-O0` is `buster-wf-cc`'s lowering, which is in `buster-wf-opt` too. B1 turns C into the
+**Words used here.** `-O0` is `buster-cc`'s lowering, which is in `buster-opt` too. B1 turns C into the
 optimizer's IR, and B2, K-Emit and the encoder turn that into code. The **first lowering** is `-O0`'s pass over each
-function in `buster-wf-opt`, whose code is thrown away. A **walk** is the loop over the tokens of an expression or a
+function in `buster-opt`, whose code is thrown away. A **walk** is the loop over the tokens of an expression or a
 body, and an **emitter** is what a walk calls to make code or IR. A function is **held back** if it is compiled only
 when something names it: an `inline` one, or any `static` one in a unity unit.
 
 ## In brief
 
-- **`buster-wf-opt` lowered each function with `-O0` first,** only to find errors. Then B1 read the same tokens again,
+- **`buster-opt` lowered each function with `-O0` first,** only to find errors. Then B1 read the same tokens again,
   with its checks off. Now B1 reads each function once and checks it.
 - **`-O0`'s copy of the reader reads a function again only where it has to:** to word an error that B1 found, to compile
   what B1 can't, and to check what B1 stepped over.
 - **The two walks are one text,** compiled once for `-O0`'s emitter and once for B1's.
 - **A function sees the names as they were at its definition,** although all bodies are read at the end of the file.
 - **Something that the optimizer can't do never hides an error.**
-- **`buster-wf-cc` writes the same objects.** Its own code changes for two things that it has in common with B1: the
+- **`buster-cc` writes the same objects.** Its own code changes for two things that it has in common with B1: the
   errors for incomplete types, and the rule for binary operators.
 
 ## Contents
@@ -49,17 +49,17 @@ are one now, in `src/buster/compiler/`:
 
 | Walk over | `-O0`'s before | B1's before | One text | Lines for both, for `-O0`, for B1 |
 | --- | --- | --- | --- | --- |
-| an expression | `wf_eval_expr`, 481 lines | `wf_sink_walk_expr`, 341 lines | `c_wavefront_walk_expr.c` | 145, 319, 193 |
-| a body | `wf_lower_function_body_impl`, 386 lines | `wf_sink_walk_body`, 257 lines | `c_wavefront_walk_body.c` | 118, 273, 93 |
+| an expression | `wf_eval_expr`, 481 lines | `wf_sink_walk_expr`, 341 lines | `compiler/lower_walk_expr.c` | 145, 319, 193 |
+| a body | `wf_lower_function_body_impl`, 386 lines | `wf_sink_walk_body`, 257 lines | `compiler/lower_walk_body.c` | 118, 273, 93 |
 
 **One fault went with B1's own text.** Where a token wasn't an operand, it kept the value before, so `static struct S s
 = (struct S){ { 4, 5 }, 6 };` in a function was `{ 4, 0, 0 }`. The shared text hands such a token to the reader of the
 rare operands, which refuses it. B1's search for the end of an initializer is corrected as well, so it compiles this one
 now ([#6168](https://github.com/buster14a/buster/issues/6168)).
 
-**B1 relied on the first lowering having checked.** Without it, `buster-wf-opt` missed 149 of the 495 errors that
-`buster-wf-cc` finds in 580 invalid units (measured). Five of them it misses today as well: two names that are declared
-later ([#6172](https://github.com/buster14a/buster/issues/6172)), and two attributes and a pragma that `buster-wf-cc`
+**B1 relied on the first lowering having checked.** Without it, `buster-opt` missed 149 of the 495 errors that
+`buster-cc` finds in 580 invalid units (measured). Five of them it misses today as well: two names that are declared
+later ([#6172](https://github.com/buster14a/buster/issues/6172)), and two attributes and a pragma that `buster-cc`
 doesn't support. So 144 would have been lost. For each of the 149 the call chain in `-O0` showed what brings it back:
 
 | What brings it back | Errors |
@@ -69,7 +69,7 @@ doesn't support. So 144 would have been lost. For each of the 149 the call chain
 | a check in B1's own reader for declarations in a body | 25 |
 | not a missing check: a limit of `-O0`'s, or an unknown `asm` | 4 |
 
-**That list wasn't all.** Units for every place where `buster-wf-cc` raises an error, as far as they could be found,
+**That list wasn't all.** Units for every place where `buster-cc` raises an error, as far as they could be found,
 showed 14 more kinds that B1's own readers lost: a missing comma in a vector's braces, for example, or a cast from an
 8-byte vector to a `double`. A fuzzer that changes tokens in valid files found some 35 more, such as arithmetic on a
 function's name. It also led to four faults that were wrong code for valid C on `main`: the bounds of a `case` range
@@ -108,7 +108,7 @@ functions. This design calls those functions and has none of its own.
 | every constraint, and its message | which builtins it has |
 | which held-back functions are referred to | |
 
-**How it is compiled.** `c_wavefront_lower.c` includes each walk's file twice, with `BUSTER_WF_WALK_IR` as 0 for `-O0`
+**How it is compiled.** `compiler/lower.c` includes each walk's file twice, with `BUSTER_WF_WALK_IR` as 0 for `-O0`
 and, in the optimizing driver, as 1 for B1. What stands outside `#if BUSTER_WF_WALK_IR` is the same for both. For `-O0`
 the rest is the lines that stood there before. For B1 it calls the IR emitter, in `.text.wf_opt_b1`. What a binary
 operator means is one function for both, [`wf_arith`](#typed-operations).
@@ -152,7 +152,7 @@ and this is the list, as C needs it.
   scalars, a pointer and a count, two pointers, vectors or complex values), what the operands are converted to and the
   result's type. If C has no such operation, it reports the error. `-O0`'s emitter asks it for the operands that its fast
   paths don't take, B1 for all of them, and both for compound assignments. B1 had three copies of these rules.
-- **`c_wavefront_opt_ops.c` has the operations of the IR:** `wf_op_convert`, `wf_op_binary`, `wf_op_step` and
+- **`compiler/opt/ops.c` has the operations of the IR:** `wf_op_convert`, `wf_op_binary`, `wf_op_step` and
   `wf_op_distance`. They take a `WfOpKind` and values, and no type of C.
 - **It costs no time,** and the compiler is 261 lines shorter
   ([measured](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-typed-operations-6089-2026-12-24)).
@@ -223,7 +223,7 @@ the alignment.
 
 ## Names as of the definition
 
-C17 6.2.1p7 starts a name's scope at its declaration. `buster-wf-opt` reads all bodies at the end of the file, and each
+C17 6.2.1p7 starts a name's scope at its declaration. `buster-opt` reads all bodies at the end of the file, and each
 one used to see what came after it. It accepted `int f(void) { return A; } enum { A = 3 };`, and it refused a valid call
 because of a later definition ([#6172](https://github.com/buster14a/buster/issues/6172)).
 
@@ -271,7 +271,7 @@ struct S { int a; };
 So a struct notes how many functions come before its body, and it is incomplete for those (`wf_opt_struct_is_late`). The
 tables and the cache of members always have the body, and every check asks. What needs the members or the size of an
 incomplete type is an error now, also if the type never gets a body: a member, a copy, pointer arithmetic, `sizeof *p`.
-So are objects, members, elements, parameters and results of such a type, in both drivers. `buster-wf-cc` reads
+So are objects, members, elements, parameters and results of such a type, in both drivers. `buster-cc` reads
 functions in batches and has no log, so there a type that gets its body in the same batch is complete.
 
 **What is parsed late** takes the names of the place where something needs it: struct bodies and prototypes that are
@@ -294,7 +294,7 @@ An **error** is the program's fault. A **refusal** is something that B1 or a lat
 
 | What happens | Then |
 | --- | --- |
-| B1 finds an error | it stops. `-O0`'s copy of the reader reads the function again and words the error, so both drivers say the same. If the function goes into callers, those are checked before it, in `buster-wf-cc`'s order |
+| B1 finds an error | it stops. `-O0`'s copy of the reader reads the function again and words the error, so both drivers say the same. If the function goes into callers, those are checked before it, in `buster-cc`'s order |
 | that copy finds none | the function gets its code. So a check of B1's that is too strict never refuses a valid program |
 | B1 finds an error that `-O0`'s reader has no check for (`wf_b1_error`) | it stands even if that copy finds none, in B1's words |
 | B1 steps over tokens: an `asm`, an arm of `_Generic` that isn't chosen, an operand that isn't evaluated | `-O0`'s copy checks the function afterwards |
@@ -316,12 +316,12 @@ and K-Emit made a negative `sub rsp` for one. It refuses it itself now.
 caught `bind` and `connect`, whose parameter is a transparent union, which `-O0` passes wrong
 ([#6261](https://github.com/buster14a/buster/issues/6261)). Only comparing objects shows such a thing.
 
-**clang and gcc say what is valid.** The aim is not to accept exactly what `buster-wf-cc` accepts. But no error that
+**clang and gcc say what is valid.** The aim is not to accept exactly what `buster-cc` accepts. But no error that
 either driver reports today may be lost, and the message and its position stay.
 
 ## References to held-back functions
 
-`buster-wf-cc` checks a held-back function if the code it makes refers to it. `buster-wf-opt` has to check the same
+`buster-cc` checks a held-back function if the code it makes refers to it. `buster-opt` has to check the same
 ones, also where the optimizer drops the reference. B1 records them where it reads the name (`wf_b1_refer`), and where
 `-O0`'s copy reads a function, the symbols that it leaves behind say so (`wf_opt_codegen_rewind`). Measured on
 `9dd989d`, with a function that has an error inside:
@@ -352,7 +352,7 @@ functions (measured). So it needs a decision of its own.
 B1 has builtins that `-O0` doesn't: `__builtin_memcpy`, `_memmove`, `_memset`, `_constant_p` and `_alloca`, and the two
 fences of `__atomic_`. So `-O0`'s copy says nothing of a builtin that it lacks while it only checks
 (`wf_only_checking`). There is one exception: when B1 has just refused the same builtin, neither has it. Then that copy
-names it, as `buster-wf-cc` does (`wf_builtin_is_missing`).
+names it, as `buster-cc` does (`wf_builtin_is_missing`).
 
 ## Until the types design is built
 
@@ -418,7 +418,7 @@ Compile time alone doesn't rule it out:
 
 | M cycles, with #6103 | Low | High |
 | --- | ---: | ---: |
-| `-O0`'s lowering without its encoder: in `buster-wf-cc`, and as the first lowering | 19.7 | 31.3 |
+| `-O0`'s lowering without its encoder: in `buster-cc`, and as the first lowering | 19.7 | 31.3 |
 | reading 295,651 micro-ops ([counted](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-opt10-encoder-corpus-5525-2026-12-22)) at 5 to 20 cycles, estimate | 1.5 | 5.9 |
 | building the IR, estimate | 8.0 | 15.2 |
 | **together** | **29.2** | **52.4** |
@@ -468,8 +468,8 @@ They are numbered as they were designed, and built in the order of this table. E
 | 1 | The tests below | | done |
 | 3, the walks | One walk over expressions and one over bodies | B1's own texts of `wf_sink_walk_expr` and `wf_sink_walk_body` | done |
 | 4, 5 and 6 | **Each function is read once.** The shared checks are on in B1, and its reader for declarations has the missing ones. The reader records references. `-O0`'s copy reads only what B1 refuses or steps over | the first lowering: its calls in `wf_opt_codegen_try`, and #6090's for a callee | done |
-| 2 | Names as of the definition, and errors for incomplete types in `buster-wf-opt` | names from later in the file | done |
-| part of #5564 | The same errors for incomplete types in `buster-wf-cc`, and for objects, members and definitions in both | | done |
+| 2 | Names as of the definition, and errors for incomplete types in `buster-opt` | names from later in the file | done |
+| part of #5564 | The same errors for incomplete types in `buster-cc`, and for objects, members and definitions in both | | done |
 | 3, the operations | The first group of [typed operations](#typed-operations), binary operators and conversions: one rule for both drivers, and operations of the IR without a type of C | B1's three copies of C's rules | done |
 | | The other twelve operations | | wait for X6 of the C++ design, or AArch64 |
 | 7 | Run-time conversions from the types design's functions, in `-O0` too. Keeps [#5996](https://github.com/buster14a/buster/issues/5996)'s, which `builtin_convert.c` tests, and [#5853](https://github.com/buster14a/buster/issues/5853)'s rule, which `value_type.c` tests | the lowering's own copies of the conversions, with the fixes of #6060 and [#6181](https://github.com/buster14a/buster/issues/6181) | [#6427](https://github.com/buster14a/buster/issues/6427), after the types design's T1 |
@@ -496,9 +496,9 @@ ordinary, held-back and recursive functions.
 **Slice 6 also needs all of this:**
 
 1. **Refusals** in the return type, in a parameter, or before or after an error in the body never hide that error.
-2. **References:** on every corpus, exactly the functions are checked that `buster-wf-cc` lowers.
+2. **References:** on every corpus, exactly the functions are checked that `buster-cc` lowers.
 3. **Qualifiers:** B1's IR has the right width, `volatile` and memory order for every access.
-4. **Errors:** none of the 144 is lost, and a sanitizer build survives every invalid unit. `buster-wf-opt` crashes today
+4. **Errors:** none of the 144 is lost, and a sanitizer build survives every invalid unit. `buster-opt` crashes today
    on a member of an `int` or of a pointer (`p.a`), and on a cast to a struct.
 5. **Valid code** is never refused, in the gates or in SQLite, Lua, musl and the RAD Debugger. The objects equal the
    parent's, except for faults fixed by name. `sqlite3VdbeExec`, `yy_reduce` and `luaV_execute` are optimized as before.
@@ -512,7 +512,7 @@ ordinary, held-back and recursive functions.
 Slice 1 brings all of them but the values, and changes nothing under `src/`. What is wrong today is listed by name
 and cause, and a test fails when any of it changes.
 
-- **Lost errors** (`wf_gates --fixture errors`): the 495 errors that `buster-wf-cc` finds in the record's units, through
+- **Lost errors** (`wf_gates --fixture errors`): the 495 errors that `buster-cc` finds in the record's units, through
   both drivers: status, message, position, no object. In function bodies, the lost ones are found at 38 places in
   `-O0`'s lowering. A body for each is also in a held-back function, and in functions that B1, K-Emit and the last step
   refuse. B2 refuses only when memory runs out.
@@ -536,14 +536,14 @@ and cause, and a test fails when any of it changes.
   whole programs, the objects stay the same from slice to slice, and `equiv` compares each function with clang's code.
 - **The IR's operations without a front end:** `wf_opt_b2_test --exec` generates functions in the IR, and compares their
   operations and their native code with the IR's interpreter
-  ([how](commands/wavefront-optimizer.md#running-b2s-operations-5833)). The functions of `c_wavefront_opt_ops.c` stand
+  ([how](commands/wavefront-optimizer.md#running-b2s-operations-5833)). The functions of `compiler/opt/ops.c` stand
   between that and the reader, and only the values above check them. C promotes integers of 8 and 16 bits, so it never asks
   them for arithmetic below 32 bits, and the IR's verifier refuses some of that. A front end that has such arithmetic
   widens it, and brings tests for it.
 - **Conversions,** in [`wf_sema`](https://github.com/buster14a/buster/pull/6200): every scalar type in every place where
   C converts a value at run time, against frozen answers of clang and gcc. The record's matrix has 43,474 such cells. At
-  `9dd989d` `buster-wf-cc` got 436 of them wrong, 124 of those by #6060 and #6181, which are fixed since.
-  `buster-wf-opt -O2` gets 76 wrong, all with an `_Atomic _Bool`
+  `9dd989d` `buster-cc` got 436 of them wrong, 124 of those by #6060 and #6181, which are fixed since.
+  `buster-opt -O2` gets 76 wrong, all with an `_Atomic _Bool`
   ([#6186](https://github.com/buster14a/buster/issues/6186)). `wf_gen` can't find most of them, because it draws no
   `_Atomic` objects, no `__int128` or `long double`, no builtins and no variable arguments.
 
@@ -554,7 +554,7 @@ reference, a lost `volatile`, a kind of state left out of the log.
 
 ## Left open
 
-- `buster-wf-cc` also lets a function see some names that come after it (#6172), if both are in the same tile. It has no
+- `buster-cc` also lets a function see some names that come after it (#6172), if both are in the same tile. It has no
   log and must not get slower, so it needs an answer of its own.
 - **Errors don't always come in the file's order.** One outside the functions hides an earlier one in a function, always
-  in `buster-wf-opt`, and in `buster-wf-cc` if both are in the same tile. The program is refused either way.
+  in `buster-opt`, and in `buster-cc` if both are in the same tile. The program is refused either way.

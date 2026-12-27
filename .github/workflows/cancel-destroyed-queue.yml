@@ -28,12 +28,12 @@ jobs:
         with:
           ref: main
           persist-credentials: false
-          sparse-checkout: tools/ci
+          sparse-checkout: src/buster/tools/ci
       - name: Cancel the runs of candidates GitHub dropped or rebuilt
         continue-on-error: true
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/nightly-worker.c -o "$RUNNER_TEMP/nightly-worker"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/nightly-worker.c -o "$RUNNER_TEMP/nightly-worker"
           "$RUNNER_TEMP/nightly-worker" stale "$RUNNER_TEMP/stale"
