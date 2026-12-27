@@ -329,6 +329,10 @@ rows of several words took 70% longer there. Otherwise what is alive into each b
 own rows, a batch's tokens have none until a unit is large, and the two tables that are cleared for every unit are as small as the unit. That took 0.9% off
 Lua's files, 2.3% off musl and 2.8% off the c-testsuite.
 
+**The c-testsuite pays for step 2 with its headers.** Where each declaration of a header ends was found token by token, with 3.9% of all instructions that its
+files take. `wf_opt_decl_item_end` looks only at the brackets and separators among 64 tokens at once and skips a pair of parentheses as a whole, and
+`wf_opt_find_matching_rparen` uses the same masks. That saves 2.1% to 2.6% of the instructions, and no object changes.
+
 **What step 3 would cost** is estimated from the work that was counted: +0.6 M for one more look at the operands of 222,000 operations, and about +1.0 M for the
 table, which each write of a register goes through.
 
