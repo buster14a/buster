@@ -93,26 +93,26 @@ the other five were within 0.25% either way, and the slowest of 64 comparisons r
 
 A process that compiles one small unit spends most of its cycles starting and faulting pages in. On the 9700X, a
 static program with no libc that only exits costs 0.029 M cycles and 1 page fault, a static glibc program that only
-returns 0.168 M and 26, and `buster-wf-cc` on `int x;` cost 0.385 M and 117; a first-touch page fault there is
+returns 0.168 M and 26, and `buster-cc` on `int x;` cost 0.385 M and 117; a first-touch page fault there is
 about 2,100 cycles.
 
-- **Own entry.** The kernel enters `wf_cc_start` (`tools/wavefront/wf_cc_start.c`), which moves the stack pointer
+- **Own entry.** The kernel enters `wf_cc_start` (`src/buster/app/cc_start.c`), which moves the stack pointer
   256 KiB down and runs the driver. An ordinary compile ends in `exit_group` having run none of glibc.
 - **The CPU is asked first** ([#5672](https://github.com/buster14a/buster/issues/5672)). The first C that runs,
   `wf_cc_start_c` (and `main` in a link without `-Wl,-e,wf_cc_start`), is baseline x86-64 on general registers
-  (`BUSTER_HOST_BASELINE`, `src/buster/compiler/host_tier.h`). It reads CPUID leaves 1, 7 and 0x80000001 and XCR0
-  and selects the engine's version: the Zen 5 version where the CPU and the OS have `host_isa.h`'s features (Zen 4
+  (`BUSTER_HOST_BASELINE`, `src/buster/cpu.h`). It reads CPUID leaves 1, 7 and 0x80000001 and XCR0
+  and selects the engine's version: the Zen 5 version where the CPU and the OS have `isa.h`'s features (Zen 4
   and Intel's AVX-512 CPUs from Ice Lake on too, since the version is built with those features and no others), the
   x86-64-v3 version otherwise. A build holds the Zen 5 version
   alone until #5672's later steps, so an x86-64-v3 CPU, or an OS or hypervisor that hides AVX-512's state, gets
-  `buster-wf-cc: error: this build has no x86-64-v3 version yet ...` and exit status 1, and anything older a line
+  `buster-cc: error: this build has no x86-64-v3 version yet ...` and exit status 1, and anything older a line
   that names what buster needs; neither reaches the engine's code or SIGILL. `--host-tier=zen5` or `--host-tier=v3`
   **as the first argument** forces a version (refused where the CPU doesn't run it or the build doesn't hold it) and
   is dropped before the driver reads its options; anywhere else it is an unsupported option. Static `buster-ld` enters
   at `buster_ld_entry`, which does the same before glibc starts (an amd64v3 libc's startup would itself need
   instructions an older CPU lacks); a link without that entry checks in `main`. `wf_gates`' build gate disassembles
   each static driver's `.text.buster_host_start` and `main`, and the linked `buster-ld`'s entry, `main` and
-  `host_tier.h` functions, and fails on a vector or mask register, a
+  `cpu.h` functions, and fails on a vector or mask register, a
   general-register instruction newer than baseline, or a call of the unit's AVX-512 `memcpy` family. It also assembles
   each linked executable's disassembly again with GNU `as` and `-march=` those features alone, and fails on an
   instruction `as` refuses outside glibc's and libgcc's own functions, which ask the CPU themselves (#5827). Where
@@ -137,17 +137,17 @@ about 2,100 cycles.
   registers and stack pointer and jumps to crt1's `_start` with the kernel's stack pointer, as the kernel would
   have. glibc initialises (4.7 KiB of stack with glibc 2.39), calls `main`, and `main` returns into the saved
   compile, which carries on. Diagnostics, the allocator, `__DATE__` and threads work as before.
-- **Raw system calls.** `c_wavefront_sys.h` gives the engine and every driver inline `syscall` wrappers under
+- **Raw system calls.** `os.h` gives the engine and every driver inline `syscall` wrappers under
   glibc's names (function-like macros: `open`, `read`, `mmap`, `madvise`, `fstat`, ...). They return what glibc's
   do (-1 for an error) and do not set `errno`; the engine never read it. Under Clang's static analyzer,
   MemorySanitizer and ThreadSanitizer (`BUSTER_WF_LIBC_SYSCALLS`), which can't see what an inline `syscall` wrote,
   they call glibc's wrappers instead; every other build's code is unchanged (#5465).
 - **The gate.** `snprintf`, `fprintf`, `fwrite`, `strtoul`, `time`, `localtime_r`, `clock_gettime`,
   `malloc`, `realloc`, `free`, `pthread_create` and `pthread_join` are macros that call `wf_libc_need()` first.
-  **A new glibc function needs a line in `c_wavefront_sys.h`**: before glibc has started there is no thread
+  **A new glibc function needs a line in `os.h`**: before glibc has started there is no thread
   pointer, and glibc's string functions are unrelocated IFUNCs. `wf_gates`' build gate and the `Clang Static
-  Analyzer` job fail when `nm -u` of the driver's object names anything outside `tools/wavefront/wf_cc_glibc.allow`.
-- **Memory and string functions.** `wf_cc_start.c` defines `memcpy`, `memmove`, `memset`, `memcmp`, `bcmp`,
+  Analyzer` job fail when `nm -u` of the driver's object names anything outside `src/buster/app/cc_glibc.allow`.
+- **Memory and string functions.** `app/cc_start.c` defines `memcpy`, `memmove`, `memset`, `memcmp`, `bcmp`,
   `strlen`, `memchr`, `strchr`, `strrchr`, `strcmp`, `strncmp` and `strstr` for the static driver, in AVX-512, since
   the compiler emits calls to the first four by name. `buster-wf` and the sanitizer build keep glibc's.
 - **What no longer needs glibc.** Include paths and `-D` lines are joined with `wf_str_put`, not `snprintf`. A
@@ -222,7 +222,7 @@ compiled them all.
   (5 to 2 huge pages) and 4 MiB on `lnk.c` and `radbin_main.c` (3 to 1 huge page).
 - **Other units** keep their packed store and the copy into the tile: musl's batch restores those tables with
   each preamble record, and aligned bodies cost it 0.6%.
-- **Measured** on the 9700X against `b4465d4d`, cold `buster-wf-cc`, user plus kernel cycles, mean of three code
+- **Measured** on the 9700X against `b4465d4d`, cold `buster-cc`, user plus kernel cycles, mean of three code
   placements with 21 runs each ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-4961-lazy-static-2026-12-16)):
 
   | RAD unit | functions emitted | `.text` bytes | cycles (millions) | user cycles |
@@ -243,13 +243,13 @@ compiled them all.
   64 KiB and the queue's test). `sqlite3.c`, `shell.c` and a Lua unit alone measured within 0.2%; Lua's and musl's
   batches read 0.5% and 0.6% slower as the mean of three placements, each build's best placement matching the
   base's, and the same binary without the scan read the same.
-- **Fixture:** `tests/wavefront/values/unity.c` ([the code fixtures](wavefront-fixtures-code.md)).
+- **Fixture:** `src/samples/compiler/values/unity.c` ([the code fixtures](wavefront-fixtures-code.md)).
 
 ## Header declarations are read by the phrase in front of their name (#5928)
 
 Headers mix keyword and named types, pointers, attributes and parentheses in no order a branch predictor knows, and
 most of what they declare is never used. But they spell few phrases: musl's 1,336 units have some 400 of them.
-`c_wavefront_decl_phrase.c` remembers what a phrase says, and binds a declaration without a branch on its spelling.
+`compiler/lower_decl_phrase.c` remembers what a phrase says, and binds a declaration without a branch on its spelling.
 
 - **What it reads:** the first declaration of a name when it is a prototype, a `typedef` of a type name or keywords with
   pointers, an `extern` object or one-dimensional array, or a `static inline` function with parameters, whose body is
@@ -269,7 +269,7 @@ most of what they declare is never used. But they spell few phrases: musl's 1,33
   starts the next declaration while it still reads this one. A plain prototype or typedef is 172 instructions, 219 with
   a list behind it, where `wf_lower_tile` takes 340 to 1,720. `wf_fs_listed_decl` gathers the tokens around attribute
   lists into the same phrase: the intrinsics' functions, objects, and results of type `struct tag *`.
-- **Measured** on the 9700X against `e54ca6b4`, cold `buster-wf-cc`, `wf_bench --pair --copies 4` at the eight standard
+- **Measured** on the 9700X against `e54ca6b4`, cold `buster-cc`, `wf_bench --pair --copies 4` at the eight standard
   placements, head over main ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-5928-header-phrases-2026-12-22)):
 
   | | `sqlite3.c` | `shell.c` | `radbin` | `lnk` | Lua, 33 units | musl, 1,336 units | `raddbg` | mean |
@@ -280,16 +280,16 @@ most of what they declare is never used. But they spell few phrases: musl's 1,33
   Objects are byte-identical. Branch-free reading without the memo took 432 instructions a declaration and was 0.4%
   slower than main: only one declaration then fits the core's window. The same memo for definitions' parameters
   removed their mispredictions from the reader and none from the compile, and was not kept.
-- **Fixtures:** `tests/wavefront/values/decl_phrase.c` compares types, qualifiers and calls with clang, at every tile
-  target. `buster-wf --test` has two: `wf_test_decl_phrase_parity` compiles seven texts at four tile targets both ways,
-  since the trace census sends every declaration to `wf_lower_tile`, and compares each name's binding, type extras,
-  symbol and waiting parameters; `wf_test_attr_memo_renumbered` has a warm reset that gives a remembered list's
+- **Fixtures:** `src/samples/compiler/values/decl_phrase.c` compares types, qualifiers and calls with clang, at every
+  tile target. `buster-wf --test` has two: `wf_test_decl_phrase_parity` compiles seven texts at four tile targets both
+  ways, since the trace census sends every declaration to `wf_lower_tile`, and compares each name's binding, type
+  extras, symbol and waiting parameters; `wf_test_attr_memo_renumbered` has a warm reset that gives a remembered list's
   identifiers to other names. A new form of declaration belongs in the first one's text.
 
 ## Batch preamble pool (#4961 M2.6c)
 
 In a multi-input run, a unit's leading block of `#include` lines is compiled once and its state is
-written back for later units with the same block (`wf_compile_unit_pooled` in `c_wavefront.c`).
+written back for later units with the same block (`wf_compile_unit_pooled` in `compiler/unit.c`).
 
 - **The key** is the block's canonical form: its `#include` lines in order, with comments and spacing
   ignored, plus the unit's directory when any include is quoted, and the configuration (`-D`, `-U`,
@@ -329,14 +329,14 @@ written back for later units with the same block (`wf_compile_unit_pooled` in `c
   - any block under `-include`.
 
   The census and the recorder turn the pool off.
-- **Flags** for `buster-wf-cc` and the `-c` form of `buster-wf`:
+- **Flags** for `buster-cc` and the `-c` form of `buster-wf`:
   - `--no-preamble-pool`;
   - `--preamble-stats`, which prints restores, captures, refusals by reason and first sights;
-  - `--preamble-trace` (`buster-wf-cc` only), one line a unit.
-- **First-seen preamble bucketing** (`buster-wf-cc` and `buster-wf -c`, unordered CLI batches with `>= 256` inputs, `#6333`):
+  - `--preamble-trace` (`buster-cc` only), one line a unit.
+- **First-seen preamble bucketing** (`buster-cc` and `buster-wf -c`, unordered CLI batches with `>= 256` inputs, `#6333`):
   - When the pool is active without `-include`, `-o`, `@manifest`, special inputs or duplicate `.o` basenames, `wf_batch_preread_cold` reads the batch once in original directory order (matching `wf_read_source_into_slab`'s `#5247` 64 KiB read-without-`fstat` fast path) into a bounded `8 MiB` source buffer inside the pool's THP mapping, scans each unit's preamble while hot in L1D, caches `#define`-free scans, and groups units in `O(N)` first-seen exact-key order so identical preambles compile consecutively and hit sticky warm resets (`wf_engine_reset_sticky_cold`).
   - Passing `--no-preamble-pool`, hitting the `8 MiB` cap, duplicate `.o` basenames (checked by path spelling; distinct `.o` basenames in the working directory are assumed not to alias through pre-existing symlinks or hardlinks), or a read failure preserves CLI order (reusing already-buffered sources). Once all inputs read cleanly, a compile error stops in first-seen bucket order (so earlier-bucket peers may emit `.o`/`.d` before stopping, and multiple errors report the first failing bucket member); `@manifest` or `--no-preamble-pool` keeps strict input order when error-stop order or aliased outputs matter.
-- **Header replay variants** (`c_wavefront_pp.c`, batches only):
+- **Header replay variants** (`compiler/pp.c`, batches only):
   - A header records at most 4 replay variants.
   - Recordings are compositional. A recording keeps each `#include` in its header's own text as an include point:
     the directive, the line after it and the `#if` levels open there. The child's tokens, definitions and
@@ -349,7 +349,7 @@ written back for later units with the same block (`wf_compile_unit_pooled` in `c
   - When a segment does not hold, the frame becomes the header's own frame again at the line after the include, with
     its `#if` levels restored, and the lexer goes on with the header's text.
   - On musl's 1,336-unit batch this is 20% faster in the given order and 15% shuffled, and Lua's and c-testsuite's
-    batches are 3% faster. `--no-hdr-compose` (`buster-wf-cc`) records flat variants as before.
+    batches are 3% faster. `--no-hdr-compose` (`buster-cc`) records flat variants as before.
   - Variants live in one process. `--hdr-cache`, which saved them to disk for later processes, is gone: it replayed
     changed headers and was slower on real projects (#5825). #5254 is its replacement.
 - **`--bench-restore ROUNDS [--reps N] [flags] -- units...`** (`buster-wf`) checks and times the pool:
@@ -358,7 +358,8 @@ written back for later units with the same block (`wf_compile_unit_pooled` in `c
   - a diff of the engine struct after a block's compile against reset plus restore;
   - the most used entry's reset plus restore, and its record bytes by table;
   - both batches end to end.
-- **Fixtures**: `tests/wavefront/preamble`, run by `wf_gates --fixture preamble BUSTER_WF_CC CLANG BUSTER_WF` in the `self` gate, and in
+- **Fixtures**: `src/samples/compiler/preamble`, run by `wf_gates --fixture preamble BUSTER_WF_CC CLANG BUSTER_WF` in the `self` gate,
+  and in
   `msan` with its driver as both. It
   asserts the pool's counts after the first pooled batch (`--expect 12,5,5`), compares pooled and
   plain batches in three orders, and compares each unit alone with the production driver's pooled
@@ -405,5 +406,5 @@ written back for later units with the same block (`wf_compile_unit_pooled` in `c
     a full store. `-include` turns the pool off.
 
   ```sh
-  ./build/wf_gates --fixture preamble build/buster-wf-cc clang build/buster-wf
+  ./build/wf_gates --fixture preamble build/buster-cc clang build/buster-wf
   ```

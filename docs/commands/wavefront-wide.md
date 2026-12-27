@@ -1,6 +1,6 @@
 # Wavefront: vectors of 32 and 64 bytes, and masks
 
-What `buster-wf-opt` does with them, and what other compilers do with C's. **Wide** means 32 or 64 bytes here. Part of
+What `buster-opt` does with them, and what other compilers do with C's. **Wide** means 32 or 64 bytes here. Part of
 [the wavefront guide](wavefront.md). [The optimizer's guide](wavefront-optimizer.md) has the rest of that driver, and [the
 design](../wavefront-vectors.md) the reasons.
 
@@ -32,13 +32,13 @@ The IR's `v256` and `v512` are loaded, stored, copied, chosen by `select`, merge
 
 ## Arithmetic (#6125)
 
-`BUSTER_WF_VEC_LIST` (`c_wavefront_opt_ir.h`) has 220 operations. 31 are for [masks](#masks-6125), and 24 for [memory under one and what
+`BUSTER_WF_VEC_LIST` (`compiler/opt/ir.h`) has 220 operations. 31 are for [masks](#masks-6125), and 24 for [memory under one and what
 packs vectors by one](#memory-under-a-mask-6125). The other 165 are arithmetic on vectors, each with one instruction or two:
 
 | For | Instruction | Its result |
 | --- | --- | --- |
-| `v128`, in 60 of them | A baseline one, for [#5994's builtins](wavefront-optimizer.md#optimized-code-buster-wf-opt--o1-and-up-5829) | Overwrites its first operand |
-| `v256` and `v512`, in 125, and `v128` in most of the 105 without a baseline one | The encoder's, from `BUSTER_WF_VI_LIST` (`c_wavefront_opt_vec.h`) | Has a register of its own, but for [twelve](#which-operand-is-written-over) |
+| `v128`, in 60 of them | A baseline one, for [#5994's builtins](wavefront-optimizer.md#optimized-code-buster-opt--o1-and-up-5829) | Overwrites its first operand |
+| `v256` and `v512`, in 125, and `v128` in most of the 105 without a baseline one | The encoder's, from `BUSTER_WF_VI_LIST` (`compiler/opt/x86_64/mop_vec.h`) | Has a register of its own, but for [twelve](#which-operand-is-written-over) |
 
 38 of these work on lanes of one size with one instruction for all widths:
 
@@ -70,7 +70,8 @@ The other 87:
 - **What a target has** stands in the encoder's list, and `wf_vi_has` reads it there, by the length of the operation's longest vector.
   `x86-64-v3` has 51 of the 87. It lacks 16-bit shifts and `sar.q`, integers made narrower, conversions of `u32` and of 64-bit integers, 64-bit
   minima and maxima, roundings, `quarter`, and all permutes but `perm.d`. `perm.b` and `perm2.b` need AVX512-VBMI, which `x86-64-v4` lacks too.
-  The IR's verifier refuses the rest: "a vector operation that the target lacks". `wf_opt_finalize.c`, which writes
+  The IR's verifier refuses the rest: "a vector operation that the target lacks". `tests/compiler/opt/finalize.c`, which
+  writes
   baseline objects, refuses all without a baseline instruction. Without AVX-512, K-Emit puts an integer in a vector register
   before it repeats it.
 - **Lanes of two sizes** are counted in the vector with the larger ones (`wf_ir_vec_two_sizes`), as in a gather. The other vector has as many in
@@ -186,9 +187,11 @@ multiplied by 1, 2, 4 or 8, for the immediates 0 to 3. `wf_ir_vec_gather_lanes` 
 ## Tests of all these
 
 - **`wf_opt_test --ir`** runs each operation at each width on 4,000 random and extreme inputs, undefined bits among them, and compares with
-  plain C that works lane by lane, and every order of a comparison with the processor. `wf_opt_ir_mem_test.c` does so with 4,000 accesses of
+  plain C that works lane by lane, and every order of a comparison with the processor. `tests/compiler/opt/ir_mem.c` does so with 4,000
+  accesses of
   each form that has a mask: in a room of one page with nothing around it, with indexes that lead anywhere, empty masks and undefined bits. In
-  3,600 scatters two lanes are for one place, and in 3,700 two overlap in part. `wf_opt_ir_arith_test.c` has the 87 operations of the second
+  3,600 scatters two lanes are for one place, and in 3,700 two overlap in part. `tests/compiler/opt/ir_arith.c` has the 87 operations of the
+  second
   table: 512,000 vectors against a reference that uses integers alone, that against the processor's scalar instructions, and roundings, sums that
   nearly cancel and undefined elements by name. It also divides: every pair of 8 bits, and for the other widths random pairs and every pair of
   numbers next to powers of two. Text and dump must come back, and 485 malformed rows are
@@ -200,27 +203,28 @@ multiplied by 1, 2, 4 or 8, for the immediates 0 to 3. `wf_ir_vec_gather_lanes` 
   `scan_effects` asks T3 about loops with an access under a mask.
 - **`wf_opt_enc_test --self-test`** asks the encoder about every instruction and width under 25 sets of features, and `wf_vi_has` must
   agree.
-- **`wf_opt_b2_test --exec`** has `tools/wavefront/wf_opt_b2_exec_vec.c`: each operation for `x86-64-v3` and `x86-64-v4` on operands that
+- **`wf_opt_b2_test --exec`** has `src/tests/compiler/opt/b2_exec_vec.c`: each operation for `x86-64-v3` and `x86-64-v4` on operands that
   live on or die, are the same, constant, in slots or a loop's; sums of all lanes; sixteen different NaNs in pairs; 20 functions with
   more vectors than registers; and 120 random ones. Then a twin, `X_constants`, of each of the 1,101 functions of
-  `wf_opt_b2_exec_wide.c` that load or take wide values: every third of these is a constant there, in eight forms.
-- **`tools/wavefront/wf_opt_b2_exec_mask.c`** has about 2,200 functions with masks there: each operation in the same places;
+  `tests/compiler/opt/b2_exec_wide.c` that load or take wide values: every third of these is a constant there, in eight
+  forms.
+- **`src/tests/compiler/opt/b2_exec_mask.c`** has about 2,200 functions with masks there: each operation in the same places;
   `if (x < y) ... else ...` under an active mask, as a vectorizer writes it; tests as a value, a branch and both; 40 vectors and 20 masks at
   once; masks across a 64-byte builtin; and 120 random ones. 344 are twins, `X_masks`, of the wide functions that only move their values,
   whose loops change the places of up to 40. Calls go to a function that writes `k1` to `k6` and all 32 vector registers.
-- **`tools/wavefront/wf_opt_b2_exec_mem.c`** has 1,161 functions with accesses under a mask, compress and expand: each access with 24 forms of
+- **`src/tests/compiler/opt/b2_exec_mem.c`** has 1,161 functions with accesses under a mask, compress and expand: each access with 24 forms of
   address, and all with operands in the same places as above. Unused lanes have indexes that lead nowhere, and 48 functions work at the first
   and the last byte of a page beside missing ones, there and at `NULL` with empty masks. Others have more of all values than registers; a
   scatter's rows at rows 61 to 66 of a function, since the passes take 64 at a time, with operands that nothing else uses, in registers or in
   slots; and accesses between a call that returns an aggregate and its store. 120 random ones mix them with scalar loads and stores of the
   same bytes.
-- **`tools/wavefront/wf_opt_b2_exec_arith.c`** has 3,730 functions with the 87 operations: each one at every length that `x86-64-v3` or `v4` has
+- **`src/tests/compiler/opt/b2_exec_arith.c`** has 3,730 functions with the 87 operations: each one at every length that `x86-64-v3` or `v4` has
   it at, with operands in the same places as above. Those with three operands also have each of them as a loop's variable that the result goes
   to, and four of them every choice of the operands that live on and of the constants. Then division at each width,
   `if (s[i] < 32) out[i] = 1u << s[i];`, and 120 random functions with lanes of all sizes, among calls, stores and loads of what was stored.
 - **GNU `as`** gets the code of all functions with wide values or masks back from `objdump`, for each target with exactly its features
-  (`wf_opt_b2_native_as.c`): 255,000 different instructions. It has to refuse a `vpcompressb` and a `vpermb` among those for `x86-64-v4` and a load
-  under a mask among those for `x86-64-v3`.
+  (`tests/compiler/opt/b2_native_as.c`): 255,000 different instructions. It has to refuse a `vpcompressb` and a `vpermb` among those for
+  `x86-64-v4` and a load under a mask among those for `x86-64-v3`.
 - **Planted mistakes:** another operation, another immediate, a result in its first operand's register, half of a constant, another mask, none,
   and a test with its operands the other way round. For accesses also no mask in `k7`, another one or that of the next scatter; a gather into
   its index's register or over an old value; another scale, displacement or size of the index. For fused operations and permutes also the other
@@ -237,9 +241,9 @@ multiplied by 1, 2, 4 or 8, for the immediates 0 to 3. `wf_ir_vec_gather_lanes` 
 
 ## Vectors wider than 16 bytes with an AVX target (#5849)
 
-With an AVX `-march` or `-mavx`, `buster-wf-opt` passes and returns a 32-byte vector in a `ymm` register, and with AVX-512 a
+With an AVX `-march` or `-mavx`, `buster-opt` passes and returns a 32-byte vector in a `ymm` register, and with AVX-512 a
 64-byte one in a `zmm`, as the x86-64 psABI says, and so too a struct or union whose value is one such vector
-(`WF_SYSV_WIDE`, `wf_opt_wide_class_cold` in `c_wavefront_opt.c`):
+(`WF_SYSV_WIDE`, `wf_opt_wide_class_cold` in `compiler/opt/capture.c`):
 
 - **The class** comes from every eightbyte of every member. The aggregate takes the register if a vector of its whole size is
   at its start and any other member is `float` or `double` in the first eightbyte or a vector at the start. An integer, a
@@ -257,7 +261,7 @@ With an AVX `-march` or `-mavx`, `buster-wf-opt` passes and returns a 32-byte ve
   structure of one goes in the same register, and at the next eightbyte on the stack: its class has `BUSTER_WF_IR_ABI_AT8` too (#6099). In
   the same way `BUSTER_WF_IR_ABI_AT16` places a structure of integers or doubles that is aligned to 16 (#6284).
 
-`buster-wf-cc` ignores `-march` and has none of this code.
+`buster-cc` ignores `-march` and has none of this code.
 
 clang 23 and gcc 13 disagree with each other in five places. Wavefront does what the psABI says, so a call between its code
 and the other compiler's fails there, as one between clang's and gcc's does:
@@ -270,5 +274,5 @@ and the other compiler's fails there, as one between clang's and gcc's does:
 | a 64-byte vector returned without AVX-512, or any wide one without AVX | memory | clang: two or more registers |
 | a variadic function's unnamed union of a vector and a shorter member | memory | gcc: a register, and its own `va_arg` crashes gcc |
 
-`opt_exec/wide_abi.c` passes 38 types between every two of clang, gcc and both of `buster-wf-opt`'s paths, and what the first
-three rows name between gcc and `buster-wf-opt` alone.
+`opt/exec/wide_abi.c` passes 38 types between every two of clang, gcc and both of `buster-opt`'s paths, and what the first
+three rows name between gcc and `buster-opt` alone.

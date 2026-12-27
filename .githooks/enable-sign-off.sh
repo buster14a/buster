@@ -74,7 +74,7 @@ if [ "$dco_on" = yes ]; then
             if [ "$dco_commit_msg" = none ] && [ -z "$dco_hooks_path" ]; then
                 git config --local core.hooksPath .githooks || exit 1
             else
-                echo "David's sign-off hook is off (Git runs hooks from '$dco_hooks_dir', whose commit-msg is $dco_commit_msg). Chain them once with 'cc -O2 -o build/dco tools/dco/dco.c && build/dco compose' (CONTRIBUTING.md), or write his authorized trailer yourself, last (AGENTS.md, \"David's sign-off\")."
+                echo "David's sign-off hook is off (Git runs hooks from '$dco_hooks_dir', whose commit-msg is $dco_commit_msg). Chain them once with 'cc -O2 -o build/dco src/buster/tools/ci/dco.c && build/dco compose' (CONTRIBUTING.md), or write his authorized trailer yourself, last (AGENTS.md, \"David's sign-off\")."
             fi
             ;;
     esac

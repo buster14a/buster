@@ -14,13 +14,13 @@ on:
       - CMakeLists.txt
       - CMakePresets.json
       - cmake/**
-      - tools/ci/session-toolchain.c
-      - tools/wavefront/drivers.flags
-      - tools/wavefront/wf_bench*.c
-      - tools/wavefront/wf_cc.c
-      - tools/wavefront/wf_hot_functions.h
-      - tools/wavefront/wf_opt_cc.c
-      - tools/wavefront/wf_pad.c
+      - src/buster/tools/ci/session-toolchain.c
+      - src/buster/app/drivers.flags
+      - src/buster/tools/dev/bench*.c
+      - src/buster/app/cc.c
+      - src/buster/tools/dev/hot_functions.h
+      - src/buster/app/opt.c
+      - src/buster/tools/dev/pad.c
   workflow_dispatch:
 
 permissions:
@@ -56,14 +56,14 @@ jobs:
         run: |
           set -euo pipefail
           export BUSTER_HOSTED_LLVM_LIBRARIES=0
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-release.c -o "$RUNNER_TEMP/hosted-release"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/hosted-release.c -o "$RUNNER_TEMP/hosted-release"
           if [ "$CACHE_READY" != true ]; then
               export BUSTER_HOSTED_RELEASES="$RUNNER_TEMP/hosted-release-inputs"
               "$RUNNER_TEMP/hosted-release" prepare "$BUSTER_HOSTED_RELEASES"
           fi
           root="$RUNNER_TEMP/buster-hosted-tools"
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/install-hosted-tools.c -o "$RUNNER_TEMP/install-hosted-tools"
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/setup-build-tools.c -o "$RUNNER_TEMP/setup-build-tools"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/install-hosted-tools.c -o "$RUNNER_TEMP/install-hosted-tools"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/setup-build-tools.c -o "$RUNNER_TEMP/setup-build-tools"
           BUSTER_SOURCE_ROOT="$PWD" "$RUNNER_TEMP/install-hosted-tools" "$root"
           version=$("$RUNNER_TEMP/hosted-release" version llvm)
           printf '%s\n' "$root/llvm-$version/bin" "$root/bin" >> "$GITHUB_PATH"
@@ -71,7 +71,7 @@ jobs:
       - name: Fetch the old revisions
         run: |
           set -euo pipefail
-          mapfile -t old < <(sed -n 's/^    "\([0-9a-f]\{40\}\)",.*/\1/p' tools/wavefront/wf_bench_builds.c)
+          mapfile -t old < <(sed -n 's/^    "\([0-9a-f]\{40\}\)",.*/\1/p' src/buster/tools/dev/bench_builds.c)
           test "${#old[@]}" -gt 0
           git fetch --quiet --no-tags --depth=1 origin "${old[@]}"
       - name: Build an old and a new revision as the comparisons do
@@ -79,5 +79,5 @@ jobs:
           BUSTER_TOOLCHAIN: path
         run: |
           set -euo pipefail
-          clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_bench.c -o "$RUNNER_TEMP/wf_bench" -lm
+          clang -O2 -Wall -Wextra -Werror src/buster/tools/dev/bench.c -o "$RUNNER_TEMP/wf_bench" -lm
           "$RUNNER_TEMP/wf_bench" --check-builds "$RUNNER_TEMP/builds"

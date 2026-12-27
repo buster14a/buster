@@ -86,7 +86,7 @@ that one side has alone is documented for such a name. Any other
 row one side has alone fails the test, and the first 12 are printed.
 
 **The contents** of each output, the other linkers' too, are checked for a part
-of its relocated fields (`foreign_corpus_contents_test.c`): in the sections that
+of its relocated fields (`tests/linker/corpus_contents.c`): in the sections that
 a strong global function or object outside COMDAT groups names, once in the
 output, each field must reach its symbol, directly, through a stub, by the
 dynamic relocation there or through the symbol's GOT slot, and the other bytes
@@ -121,7 +121,7 @@ after their link, but with `--keep`. The corpus runs a suite of one link of its 
 - `--wrap` in the response file is heeded. lld also redirects an object's references
   to its own definitions, unlike GNU ld, mold and `buster-ld`.
 - With `--gc-sections`, up to one symbol and one relative relocation in 10,000 may be
-  on one side alone, and each such symbol needs a reason that the files prove (`foreign_corpus_reach_test.c`):
+  on one side alone, and each such symbol needs a reason that the files prove (`tests/linker/corpus_reach.c`):
   - Files have different copies of a COMDAT group or a weak definition, and each linker keeps its own. One copy refers to
     the symbol, directly or through other sections that this side has alone, or has it as a second name, and another copy doesn't.
   - GNU ld and lld keep a COMDAT group as a whole, `buster-ld`, mold and wild each of its sections by itself.

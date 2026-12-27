@@ -4,9 +4,9 @@ This is the design of the modules that [the structure](structure.md) is made of:
 it may use, and who is responsible for the state that they share.
 [#6269](https://github.com/buster14a/buster/issues/6269) tracks the steps that build it.
 
-**Status.** Only [the check](#the-check) and its table, [`tools/ci/modules.txt`](../tools/ci/modules.txt), are built.
-The table describes today's files, and says of each definition that is to move where it goes. So the design is held
-against the code that there is.
+**Status.** Only [the check](#the-check) and its table,
+[`src/buster/tools/ci/modules.txt`](../src/buster/tools/ci/modules.txt), are built. The table describes today's files,
+and says of each definition that is to move where it goes. So the design is held against the code that there is.
 
 **Numbers** are from `main` at `465eeffff` (December 25, 2026). The check ran with the pinned clang 23.1.4, and the
 trial's builds are clang 23.1.8's. [The record](#evidence) has every name behind the numbers.
@@ -59,7 +59,7 @@ table lets hooks lead: [the rules](#uses-against-the-order).
 - **A field, a constant or an enumerator goes with its type,** except for the fields of the structures that all share.
   These have [owners](#the-shared-state).
 - **A header that only points to a structure declares its name** (`typedef struct WfHdrRecorder WfHdrRecorder;`). The
-  owner defines it. So 63 of the 116 structures in today's `c_wavefront_base.h` leave the shared header, and 37 of them
+  owner defines it. So 63 of the 116 structures in today's `compiler/engine.h` leave the shared header, and 37 of them
   are private to their module.
 - **What a header of the compiler calls in the optimizer or in C++ stands in a header of hooks:** `opt/capture_hooks.h`
   and `cxx/text_hooks.h`. `capture.h` and `text.h` themselves come after the compiler's headers. The compiler's `.c`
@@ -102,12 +102,12 @@ them. Mod 2 gives whole files their new names, and Mod 3 to 5 cut out the parts.
 | Module | Is for | Today | Then, in `src/buster/` |
 | --- | --- | --- | --- |
 | `base` | Types and attributes that everything needs | `src/buster/base.h`, part of `lane.c` | `base.h` |
-| `string` | Slices of bytes, and buffers | `string8.h`, part of `tools/performance/core.c` | `string.{h,c}` |
+| `string` | Slices of bytes, and buffers | `string.h`, part of `src/buster/tools/dev/performance/core.c` | `string.{h,c}` |
 | `sha256`, `file` | Hashes, and reading a file | part of `core.c` | `sha256.{h,c}`, `file.{h,c}` |
-| `json` | Reads JSON | `tools/performance/json.c` | `json.{h,c}` |
-| `isa` | The CPU features that a build needs, and the only way to the vector headers | `host_isa.h` | `isa.h` |
-| `cpu` | The check at the start: which version this CPU runs | `host_tier.h` | `cpu.h` |
-| `os` | System calls, and the C library's late start | `c_wavefront_sys.h` | `os.{h,c}` |
+| `json` | Reads JSON | `src/buster/json.c` | `json.{h,c}` |
+| `isa` | The CPU features that a build needs, and the only way to the vector headers | `isa.h` | `isa.h` |
+| `cpu` | The check at the start: which version this CPU runs | `cpu.h` | `cpu.h` |
+| `os` | System calls, and the C library's late start | `os.h` | `os.{h,c}` |
 | `arena` | Reserved and committed memory | part of `lane.c` | `arena.{h,c}` |
 | `lane` | Threads that run one function together, their barriers and scratch arenas | `lane.c` | `lane.{h,c}` |
 | `exit_helper` | Lets a program end before its memory is given back | part of `lane.c` | `exit_helper.{h,c}` |
@@ -121,49 +121,49 @@ Today's files are in `src/buster/compiler/`.
 
 | Module | Is for | Today | Then, in `linker/` |
 | --- | --- | --- | --- |
-| `inflate`, `zstd` | Decompress debug sections | `inflate.{h,c}`, `zstd_decompress.c` | `inflate.{h,c}`, `zstd.{h,c}` |
-| `link` | A link's tables: names, symbols, sections, relocations | `link.c`, `x86_instruction.h` | `link.{h,c}`, `link_x86.h` |
+| `inflate`, `zstd` | Decompress debug sections | `inflate.{h,c}`, `linker/zstd.c` | `inflate.{h,c}`, `zstd.{h,c}` |
+| `link` | A link's tables: names, symbols, sections, relocations | `link.c`, `linker/link_x86.h` | `link.{h,c}`, `link_x86.h` |
 | `import` | Reads objects, archives, libraries and the C library's linker scripts | `import.c` | `import.{h,c}` |
 | `runtime` | Finds the C runtime's files | `runtime.c`, `runtime_paths.h` | `runtime.{h,c}` |
-| `script` | A linker script's parse tree | `linker_script.c` | `script.{h,c}` |
-| `response` | Arguments from `@file` | `main_response.c` | `response.{h,c}` |
-| `write` | Lays out, patches and writes an executable | `executable.c`, `executable_impl.c` | `write.{h,c}`, `write_impl.c` |
-| `options` | Options about the output | `linker_options.c` | `options.{h,c}` |
-| `order` | The order of names that doesn't depend on lanes | `foreign_order.c` | `order.{h,c}` |
-| `resolve` | Opens the inputs, resolves names, picks COMDAT groups, prints input paths | `foreign.c`, part of `foreign_driver.c` | `resolve.{h,c}` |
-| `unwind` | Prunes unwind records | `foreign_unwind.c` | `unwind.{h,c}` |
-| `converted` | The types of a converted link, for `debug` and others before `convert` | parts of `foreign_link.c` and `foreign_unwind_link.c` | `converted.h` |
-| `debug` | Debug sections, with their strings merged | `foreign_debug.c`, `foreign_debug_strings.c` | `debug.{h,c}`, `debug_strings.c` |
-| `convert` | Makes a link of the resolved inputs | `foreign_link.c`, `foreign_link_lanes.c`, `foreign_unwind_link.c` | `convert.{h,c}`, `convert_lanes.c`, `convert_unwind.c` |
-| `literals` | Merges strings and constants | `foreign_literals.c`, `foreign_constants.c` | `literals.{h,c}`, `literals_constants.c` |
-| `gc` | Drops sections that nothing reaches | `foreign_gc.c`, most of `foreign_gc_link.c` | `gc.{h,c}`, `gc_link.c` |
-| `icf` | Folds identical sections between marking and compaction | `foreign_icf.c`, part of `foreign_gc_link.c` | `icf.{h,c}` |
-| `place` | Where `INSERT` and an order file put sections | `foreign_place.c` | `place.{h,c}` |
-| `relink` | `-r` | `foreign_relink.c` | `relink.{h,c}` |
-| `driver` | A whole link, from its command line on | `foreign_driver.c` | `driver.{h,c}` |
-| `wire` | What the daemon and its clients send each other | `buster_ld_wire.h` | `wire.h` |
-| `daemon` | Keeps links in memory and patches them | `buster_ld_daemon.c`, `buster_ld_merged.c` | `daemon.{h,c}`, `daemon_merged.c` |
+| `script` | A linker script's parse tree | `linker/script.c` | `script.{h,c}` |
+| `response` | Arguments from `@file` | `linker/response.c` | `response.{h,c}` |
+| `write` | Lays out, patches and writes an executable | `linker/write.c`, `linker/write_impl.c` | `write.{h,c}`, `write_impl.c` |
+| `options` | Options about the output | `linker/options.c` | `options.{h,c}` |
+| `order` | The order of names that doesn't depend on lanes | `linker/order.c` | `order.{h,c}` |
+| `resolve` | Opens the inputs, resolves names, picks COMDAT groups, prints input paths | `linker/resolve.c`, part of `linker/driver.c` | `resolve.{h,c}` |
+| `unwind` | Prunes unwind records | `linker/unwind.c` | `unwind.{h,c}` |
+| `converted` | The types of a converted link, for `debug` and others before `convert` | parts of `linker/convert.c` and `linker/convert_unwind.c` | `converted.h` |
+| `debug` | Debug sections, with their strings merged | `linker/debug.c`, `linker/debug_strings.c` | `debug.{h,c}`, `debug_strings.c` |
+| `convert` | Makes a link of the resolved inputs | `linker/convert.c`, `linker/convert_lanes.c`, `linker/convert_unwind.c` | `convert.{h,c}`, `convert_lanes.c`, `convert_unwind.c` |
+| `literals` | Merges strings and constants | `linker/literals.c`, `linker/literals_constants.c` | `literals.{h,c}`, `literals_constants.c` |
+| `gc` | Drops sections that nothing reaches | `linker/gc.c`, most of `linker/gc_link.c` | `gc.{h,c}`, `gc_link.c` |
+| `icf` | Folds identical sections between marking and compaction | `linker/icf.c`, part of `linker/gc_link.c` | `icf.{h,c}` |
+| `place` | Where `INSERT` and an order file put sections | `linker/place.c` | `place.{h,c}` |
+| `relink` | `-r` | `linker/relink.c` | `relink.{h,c}` |
+| `driver` | A whole link, from its command line on | `linker/driver.c` | `driver.{h,c}` |
+| `wire` | What the daemon and its clients send each other | `linker/wire.h` | `wire.h` |
+| `daemon` | Keeps links in memory and patches them | `linker/daemon.c`, `linker/daemon_merged.c` | `daemon.{h,c}`, `daemon_merged.c` |
 
 ### The state of the optimizer and of C++
 
 | Module | Is for | Today | Then, in `compiler/` |
 | --- | --- | --- | --- |
-| `opt_isa` | A target's features, a bit each | `c_wavefront_opt_isa.h` | `opt/x86_64/isa.h` |
-| `opt_state` | The optimizer's options, and what it keeps for a unit | `c_wavefront_opt.h` | `opt/state.h` |
-| `cxx_token` | The kinds of a C++ token | `cxx_token.h` | `cxx/token.h` |
-| `cxx_words` | C++'s keywords by dialect | `cxx_words.h` | `cxx/words.h` |
-| `cxx_state` | C++'s options, and what it keeps for a unit | `cxx.h` | `cxx/state.h` |
+| `opt_isa` | A target's features, a bit each | `compiler/opt/x86_64/isa.h` | `opt/x86_64/isa.h` |
+| `opt_state` | The optimizer's options, and what it keeps for a unit | `compiler/opt/state.h` | `opt/state.h` |
+| `cxx_token` | The kinds of a C++ token | `compiler/cxx/token.h` | `cxx/token.h` |
+| `cxx_words` | C++'s keywords by dialect | `compiler/cxx/words.h` | `cxx/words.h` |
+| `cxx_state` | C++'s options, and what it keeps for a unit | `compiler/cxx/state.h` | `cxx/state.h` |
 
 ### Compiler
 
-Today's files begin with `c_wavefront_`, but for `c_wavefront.c`.
+Today's files begin with `c_wavefront_`, but for `compiler/unit.c`.
 
 | Module | Is for | Today | Then, in `compiler/` |
 | --- | --- | --- | --- |
 | `number` | The arithmetic of floating constants, the same on every host | `number.{h,c}`, part of `constant.c` | `number.{h,c}` |
-| `engine` | `WfEngine`, the tile, C's token kinds, failures, counters | `base.h`, part of `c_wavefront.c` | `engine.{h,c}` |
+| `engine` | `WfEngine`, the tile, C's token kinds, failures, counters | `base.h`, part of `compiler/unit.c` | `engine.{h,c}` |
 | `integer` | One operation on two integers of a size and a sign | `integer.c` | `integer.{h,c}` |
-| `type` | C's types: the type word, structures, arrays, signatures, and what the target says of them | `type.c`, `target.h`, parts of `base.h`, `constant.c`, `c17_cold.c`, `lower.c` and `c_wavefront.c` | `type.{h,c}`, `type_target.h` |
+| `type` | C's types: the type word, structures, arrays, signatures, and what the target says of them | `type.c`, `target.h`, parts of `base.h`, `constant.c`, `c17_cold.c`, `lower.c` and `compiler/unit.c` | `type.{h,c}`, `type_target.h` |
 | `predefs` | The predefined macros, made ready (generated) | `predefs_baked.h` | `predefs.{h,c}` |
 | `numeral` | Numbers as they are written, and their pools | parts of `lex.c` and `base.h` | `numeral.{h,c}` |
 | `scan` | Finds words, literals, comments and line ends in source bytes | parts of `lex.c`, `lower.c` and `base.h` | `scan.{h,c}` |
@@ -174,13 +174,13 @@ Today's files begin with `c_wavefront_`, but for `c_wavefront.c`.
 | `lex` | Source bytes to tokens | `lex.c` | `lex.{h,c}` |
 | `constant` | Constant values, what is known of them, and the operations on them | `constant.c` | `constant.{h,c}` |
 | `lower` | Tokens to micro-operations | `lower.c`, `c17_cold.c`, `always_inline.c`, `decl_phrase.c`, `token_pairs.c`, `walk_expr.c`, `walk_body.c`, part of `base.h` | `lower.{h,c}`, `lower_c17.c`, and the others with `lower_` in front |
-| `unit` | Compiles one file, stage by stage | `c_wavefront.c` | `unit.{h,c}` |
-| `preamble` | Compiles many files, and keeps what their beginnings share | part of `c_wavefront.c` | `preamble.{h,c}` |
-| `trace` | The tracing of `buster-wf` | parts of `c_wavefront.c` and `base.h` | `trace.{h,c}`, until `buster-wf` goes |
+| `unit` | Compiles one file, stage by stage | `compiler/unit.c` | `unit.{h,c}` |
+| `preamble` | Compiles many files, and keeps what their beginnings share | part of `compiler/unit.c` | `preamble.{h,c}` |
+| `trace` | The tracing of `buster-wf` | parts of `compiler/unit.c` and `base.h` | `trace.{h,c}`, until `buster-wf` goes |
 
 ### Optimizer
 
-Today's files begin with `c_wavefront_opt_`, but for `c_wavefront_opt.c`.
+Today's files begin with `c_wavefront_opt_`, but for `compiler/opt/capture.c`.
 
 | Module | Is for | Today | Then, in `compiler/opt/` |
 | --- | --- | --- | --- |
@@ -189,13 +189,13 @@ Today's files begin with `c_wavefront_opt_`, but for `c_wavefront_opt.c`.
 | `verify`, `interp` | Check the IR, and run it | `verify.c`, `interp.c` | `verify.{h,c}`, `interp.{h,c}` |
 | `recognize` | Finds loops for T1 and T3, and reports them | `t1.c`, `t3.c` | `recognize.h`, `recognize_t1.c`, `recognize_t3.c` |
 | `b2_verify`, `b2_interp` | Check what B2 made, and run it | `b2_verify.c`, `b2_interp.c` | `b2_verify.{h,c}`, `x86_64/b2_interp.{h,c}` |
-| `capture` | Keeps each function's tokens and names for B1 | `c_wavefront_opt.c` | `capture.{h,c}` |
+| `capture` | Keeps each function's tokens and names for B1 | `compiler/opt/capture.c` | `capture.{h,c}` |
 | `b1` | C to IR, and inlining | `b1_sink_hdr.h`, `b1_common.c`, `b1_vec.c`, `b1_c17.c`, `b1_sink.c`, `inline.c`, `ops.c` | `b1.{h,c}`, `b1_vec.c`, `b1_c17.c`, `b1_sink.c`, `b1_inline.c`, `b1_ops.c` |
 | `b2` | IR to machine operations in registers | `b2.h`, `b2_order.c`, `b2_score.c`, `b2_edge.c`, `b2_soa.c` | the same |
 | `enc` | Machine operations to bytes, 64 at a time | `enc.{h,c}` | the same, in `x86_64/` |
 | `emit` | B2's operations to those that `enc` takes | `emit.{h,c}` | the same, in `x86_64/` |
-| `codegen` | A captured function to code in the object | `codegen.c`, part of `c_wavefront_opt.c` | `codegen.{h,c}` |
-| `opt` | The end of a unit | part of `c_wavefront_opt.c` | `opt.{h,c}` |
+| `codegen` | A captured function to code in the object | `codegen.c`, part of `compiler/opt/capture.c` | `codegen.{h,c}` |
+| `opt` | The end of a unit | part of `compiler/opt/capture.c` | `opt.{h,c}` |
 
 **`verify`, `interp`, `b2_verify` and `b2_interp` stand in front of what they judge.** So the order itself keeps a
 checker from using the code that it checks ([#5834](https://github.com/buster14a/buster/issues/5834)).
@@ -204,11 +204,11 @@ checker from using the code that it checks ([#5834](https://github.com/buster14a
 
 | Module | Is for | Today | Then, in `compiler/cxx/` |
 | --- | --- | --- | --- |
-| `cxx_text` | What C's lexer and preprocessor need to read C++'s text | `cxx_source.c`, `cxx_macros.c`, `cxx_clang_facts.h`, part of `cxx.h` | `text.{h,c}`, `text_macros.c`, `text_facts.h` |
-| `cxx_names` | The unit's memory and its names | `cxx_names.c` | `names.{h,c}` |
-| `cxx_tape` | The unit's tokens, one behind another | `cxx_tape.c` | `tape.{h,c}` |
-| `cxx_index` | The index of the declarations | `cxx_index.c` | `index.{h,c}` |
-| `cxx_print` | Prints both | `tools/wavefront/wf_cxx_print.c` | `print.{h,c}` |
+| `cxx_text` | What C's lexer and preprocessor need to read C++'s text | `compiler/cxx/text.c`, `compiler/cxx/text_macros.c`, `compiler/cxx/text_facts.h`, part of `compiler/cxx/state.h` | `text.{h,c}`, `text_macros.c`, `text_facts.h` |
+| `cxx_names` | The unit's memory and its names | `compiler/cxx/names.c` | `names.{h,c}` |
+| `cxx_tape` | The unit's tokens, one behind another | `compiler/cxx/tape.c` | `tape.{h,c}` |
+| `cxx_index` | The index of the declarations | `compiler/cxx/index.c` | `index.{h,c}` |
+| `cxx_print` | Prints both | `src/buster/compiler/cxx/print.c` | `print.{h,c}` |
 
 ### App
 
@@ -216,9 +216,9 @@ Today's files are in `tools/wavefront/`, the linker's two in `src/buster/compile
 
 | Module | Is for | Today | Then |
 | --- | --- | --- | --- |
-| `cli` | The compilers' command line, and lists of units | `wf_cli.c`, `wf_manifest.c` | `compiler/cli.{h,c}`, `compiler/cli_manifest.c` |
-| `opt_cli` | The optimizer's options, and its record of checked functions | `wf_opt_cli.c`, `wf_opt_record.c`, `wf_objrecord.h` | `compiler/opt/cli.{h,c}`, `cli_record.c`, `cli_objrecord.h` |
-| `entry` | Each program's `main` | `wf_cc.c`, `wf_opt_cc.c`, `wf_cxx.c`, `buster_ld.c`, `buster_ld_client.c` | `app/cc.c`, `opt.c`, `cxx.c`, `ld.c`, `ldc.c` |
+| `cli` | The compilers' command line, and lists of units | `compiler/cli.c`, `compiler/cli_manifest.c` | `compiler/cli.{h,c}`, `compiler/cli_manifest.c` |
+| `opt_cli` | The optimizer's options, and its record of checked functions | `compiler/opt/cli.c`, `compiler/opt/cli_record.c`, `compiler/opt/cli_objrecord.h` | `compiler/opt/cli.{h,c}`, `cli_record.c`, `cli_objrecord.h` |
+| `entry` | Each program's `main` | `app/cc.c`, `app/opt.c`, `app/cxx.c`, `app/ld.c`, `app/ldc.c` | `app/cc.c`, `opt.c`, `cxx.c`, `ld.c`, `ldc.c` |
 
 ### What is on its way
 
@@ -237,7 +237,7 @@ target's description a place of its own.
 **The table was tried on the open work.** On December 24 each of the 25 other open pull requests was merged into this
 one, and the check run:
 
-- **15 need no line.** Host 1's is among them, with 2,662 new lines in `host_isa.h`.
+- **15 need no line.** Host 1's is among them, with 2,662 new lines in `isa.h`.
 - **Seven need one to three lines,** for a new file, for a new function in a file that several modules share, or for a
   hook.
 - **#6398 and #6409** need more. #6357, which deletes `enc_wide`, conflicts with `main` itself and wasn't tried.
@@ -353,23 +353,23 @@ rest keep their file, under its new name.
 
 | From | To |
 | --- | --- |
-| `c_wavefront_base.h` | `type` 145, `pp` 126, `lower` 97, `intern` 52, `object` 23, `encode` 16, `preamble` 14, `trace` 11, `unit` 10, `numeral` 7, `scan` 7, `lex` 1 |
+| `compiler/engine.h` | `type` 145, `pp` 126, `lower` 97, `intern` 52, `object` 23, `encode` 16, `preamble` 14, `trace` 11, `unit` 10, `numeral` 7, `scan` 7, `lex` 1 |
 | `lane.c` | `arena` 126, `exit_helper` 50, `base` 1 |
-| `c_wavefront_lex.c` | `scan` 66, `numeral` 28, `pp` 7, `intern` 1 |
-| `c_wavefront.c` | `preamble` 41, `trace` 28, `pp` 6, `type` 4, `object` 3, `lower` 3, `intern` 2, `engine` 1, `encode` 1 |
-| `c_wavefront_encode.c` | `object` 86 |
-| `c_wavefront_intern.c` | `pp` 25, `unit` 1 |
-| `cxx.h` | `cxx_text` 16 |
-| `c_wavefront_constant.c` | `type` 9, `number` 5 |
-| `c_wavefront_opt.c` | `codegen` 8, `opt` 6 |
-| `c_wavefront_always_inline.c` | `engine` 11 |
-| `c_wavefront_lower.c` | `scan` 9, `type` 1 |
-| `tools/performance/core.c` | `sha256` 7, `file` 1 |
-| `foreign_link.c` | `converted` 7 |
-| `c_wavefront_c17_cold.c` | `type` 2 |
-| `foreign_order.c` | `resolve` 1 |
-| `foreign_unwind_link.c` | `converted` 1 |
-| `c_wavefront_pp.c` | `engine` 1 |
+| `compiler/lex.c` | `scan` 66, `numeral` 28, `pp` 7, `intern` 1 |
+| `compiler/unit.c` | `preamble` 41, `trace` 28, `pp` 6, `type` 4, `object` 3, `lower` 3, `intern` 2, `engine` 1, `encode` 1 |
+| `compiler/encode.c` | `object` 86 |
+| `compiler/intern.c` | `pp` 25, `unit` 1 |
+| `compiler/cxx/state.h` | `cxx_text` 16 |
+| `compiler/constant.c` | `type` 9, `number` 5 |
+| `compiler/opt/capture.c` | `codegen` 8, `opt` 6 |
+| `compiler/lower_always_inline.c` | `engine` 11 |
+| `compiler/lower.c` | `scan` 9, `type` 1 |
+| `src/buster/tools/dev/performance/core.c` | `sha256` 7, `file` 1 |
+| `linker/convert.c` | `converted` 7 |
+| `compiler/lower_c17.c` | `type` 2 |
+| `linker/order.c` | `resolve` 1 |
+| `linker/convert_unwind.c` | `converted` 1 |
+| `compiler/pp.c` | `engine` 1 |
 
 With the new file from [#6479](https://github.com/buster14a/buster/pull/6479) the table now has 79 modules, including `icf`.
 The table gives it `foreign_gc_link_compact` and its wrapper `foreign_gc_link`. They coordinate marking,
@@ -379,7 +379,7 @@ and its archive member.
 
 ## The check
 
-`tools/ci/modules.c` parses each program with clang's C library, so it sees what clang sees:
+`src/buster/tools/ci/modules.c` parses each program with clang's C library, so it sees what clang sees:
 
 - **The syntax tree** has every use of a function, type, field, enumerator, table and variable, whichever header made it
   visible.
@@ -409,16 +409,16 @@ proof that found nothing to try for some kind of name.
 
 ```sh
 llvm=PATH                         # with include/clang-c and lib/libclang.so
-clang -std=c17 -O2 -Wall -Wextra -Werror -I$llvm/include tools/ci/modules.c -o build/modules -L$llvm/lib -lclang -Wl,-rpath,$llvm/lib
+clang -std=c17 -O2 -Wall -Wextra -Werror -I$llvm/include src/buster/tools/ci/modules.c -o build/modules -L$llvm/lib -lclang -Wl,-rpath,$llvm/lib
 build/modules check               # about 3 s
 build/modules check --before /tmp/parents-modules.txt
-build/modules offers buster-wf-cc # what each module offers, by name, with its users and programs
+build/modules offers buster-cc # what each module offers, by name, with its users and programs
 build/modules state WfEngine      # each field with its owner, writers and readers
 build/modules circles             # the circles and hooks behind their reasons, last those that lack a line
-build/modules --self-test tests/ci/modules
+build/modules --self-test src/tests/tools/ci/modules
 ```
 
-**What it leaves out:** tests, and what stands in for the C library at the start (`wf_cc_start.c`). The table's
+**What it leaves out:** tests, and what stands in for the C library at the start (`app/cc_start.c`). The table's
 `outside` lines name them.
 
 **What it can't see:**
@@ -441,14 +441,14 @@ files.
 
 | Program | Files | Each compiles alone | Tests with the program made of modules | As one file: today's machine code |
 | --- | ---: | --- | --- | --- |
-| `buster-wf-cc` | 55 | yes | 816 units give the same object, and 258 are refused by both, with the same messages. None differs | yes, 1,441 functions and 1,497 other pieces |
-| `buster-wf-opt` | 70 | yes | the same, at `-O2` and at `-O0` | yes, 2,133 functions and 2,205 other pieces |
-| `buster-wf-cxx` | 55 | yes | `wf_cxx_check`: its four groups have 0 failures | yes, 1,346 functions and 2,925 other pieces |
+| `buster-cc` | 55 | yes | 816 units give the same object, and 258 are refused by both, with the same messages. None differs | yes, 1,441 functions and 1,497 other pieces |
+| `buster-opt` | 70 | yes | the same, at `-O2` and at `-O0` | yes, 2,133 functions and 2,205 other pieces |
+| `buster-cxx` | 55 | yes | `wf_cxx_check`: its four groups have 0 failures | yes, 1,346 functions and 2,925 other pieces |
 | `buster-ld` | 33 | yes | the suites of its clients and its daemon: 2,094 checks, 0 failures | yes, 432 functions and 977 other pieces |
 | `buster-wf` | 54 | yes | not run: a test program itself, which includes the engine | not compared |
 
-The 1,074 units are SQLite, its shell, Lua, c-testsuite, `tests/wavefront`, 400 files of musl and the main files of
-RAD's programs. Most of what is refused are samples in `tests/wavefront` that have to be.
+The 1,074 units are SQLite, its shell, Lua, c-testsuite, `src/samples/compiler`, 400 files of musl and the main files of
+RAD's programs. Most of what is refused are samples in `src/samples/compiler` that have to be.
 
 **It also corrected [the recipe of the one-file build](structure.md#build).** Clang's pragma mustn't cover variables
 inside functions, or the program doesn't link. The document has the new form.

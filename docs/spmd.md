@@ -1,4 +1,4 @@
-# SPMD C and ISPC in `buster-wf-opt`
+# SPMD C and ISPC in `buster-opt`
 
 **Status: a contract. Nothing here is built yet.** It says what SPMD C means, which ISPC programs will compile, and how
 both become AVX-512 code. The issues for the milestones below are filed once it is accepted. Part of
@@ -17,7 +17,7 @@ SPMD code is written for one element and runs on many at once, one in each lane 
 .ispc -> a new ISPC front end (buster-ispc) -----+
 ```
 
-K-Gang is a new pass from IR to IR. `buster-wf-cc` doesn't change by a byte: it compiles the serial loop that `<spmd.h>`
+K-Gang is a new pass from IR to IR. `buster-cc` doesn't change by a byte: it compiles the serial loop that `<spmd.h>`
 gives every compiler without SPMD.
 
 **What it is for.** SQLite, Lua, musl and RAD hold almost no loops that would gain, by the counts that closed
@@ -67,7 +67,7 @@ place, as `kept++` would.
 | `_Uniform` | `uniform` | A declaration inside: one object for the whole gang |
 
 The words are reserved identifiers, which C leaves to compilers. The short names are macros, and `SPMD_NO_SHORT_NAMES`,
-defined first, leaves them out. `buster-wf-opt` defines `__SPMD_C__` as 1. Lane operations are functions of the header
+defined first, leaves them out. `buster-opt` defines `__SPMD_C__` as 1. Lane operations are functions of the header
 (`lane_claim`, [and more](#lane-operations)).
 
 **In every other compiler** the header gives the serial meaning. It needs C11 and nothing else:
@@ -323,7 +323,7 @@ x is a scalar of any arithmetic or pointer type. A gang-wide result is uniform.
 **Whether a program is accepted never depends on `-O`.** The order is always the same:
 
 1. The [reader that both drivers share](wavefront-one-front-end.md) learns the words' syntax and the types.
-2. B1 applies this document's rules, at `-O0` too: `buster-wf-opt` captures every function that holds one of the words.
+2. B1 applies this document's rules, at `-O0` too: `buster-opt` captures every function that holds one of the words.
 3. `_Strict` is checked on what K-Gang makes.
 4. Only then may a loop fall back. Each message names the loop's line and the expression.
 
@@ -429,7 +429,7 @@ found.
 
 ### Machine operations, registers and the frame
 
-[Vectors and masks in `buster-wf-opt`](wavefront-vectors.md) has this design, with its reasons, worked cases and the
+[Vectors and masks in `buster-opt`](wavefront-vectors.md) has this design, with its reasons, worked cases and the
 places in the code that it touches. In short:
 
 | Question | Decision |

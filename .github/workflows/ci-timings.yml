@@ -47,11 +47,11 @@ on:
       - '.github/workflows/ci-timings.yml'
       # The test classifies the policy job's step names (#5151).
       - '.github/workflows/9700x.yml'
-      - 'tools/ci/timings*'
-      - 'tools/performance/core.c'
-      - 'tools/performance/json.c'
-      - 'tests/ci/timings*'
-      - 'tests/ci/timings/**'
+      - 'src/buster/tools/ci/timings*'
+      - 'src/buster/tools/dev/performance/core.c'
+      - 'src/buster/json.c'
+      - 'src/tests/tools/ci/timings*'
+      - 'src/tests/tools/ci/timings/**'
 
 permissions:
   contents: read
@@ -66,7 +66,7 @@ jobs:
           persist-credentials: false
       - name: Test bounded statistics and API extraction without network calls
         run: |
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/timings.c -o "$RUNNER_TEMP/timings-fixture"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/timings.c -o "$RUNNER_TEMP/timings-fixture"
           "$RUNNER_TEMP/timings-fixture"
 
   report:
@@ -97,7 +97,7 @@ jobs:
           CI_TIMINGS_HOSTED_CAPACITY: ${{ inputs.hosted_capacity || vars.CI_TIMINGS_HOSTED_CAPACITY }}
           CI_TIMINGS_CAPACITY_SOURCE: ${{ inputs.capacity_source || (!inputs.hosted_capacity && vars.CI_TIMINGS_CAPACITY_SOURCE) || '' }}
         run: |
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/timings-worker.c -o "$RUNNER_TEMP/timings-worker"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/timings-worker.c -o "$RUNNER_TEMP/timings-worker"
           "$RUNNER_TEMP/timings-worker" "$RUNNER_TEMP/ci-timings"
       - name: Publish summary
         if: always()

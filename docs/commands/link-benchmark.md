@@ -6,7 +6,7 @@ requirements. [Command index](README.md).
 
 ## Module overview
 
-- `src/buster/compiler/link_benchmark.c` provides `benchmark-link`, the whole
+- `src/buster/tools/dev/link_benchmark.c` provides `benchmark-link`, the whole
   link (step 5's last part): generated programs that call libc linked, from
   the objects clang assembles of them (`link_program.c`), by link-foreign and by GNU ld, lld, mold and
   wild as the design's appendix links them, with the work each does. Its
