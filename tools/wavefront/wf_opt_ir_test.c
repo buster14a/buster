@@ -198,6 +198,40 @@ static const char ir_dump_version_4[] =
     "03000000ffffffffffffffff00000000000000000000000000000000130000000000000000000000000000000000000000000000000000000000000000000000"
     "0100000000000000000000000000000000000000000000000000000000000000";
 
+// Version 5 (#6065), with -march=x86-64-v3 as above. After sum and ask:
+//     int dispatch(void) { static void* p = &&hit; goto *p; hit: return 42; }
+// An older reader must reject this dump before it can skip the relocation and leave p null.
+static const char ir_dump_version_5[] =
+    "5746495242494e3105000000283557c204000000020000001f000000080000000100000003000000000000000000000000000000030000000004000400000000"
+    "ffffffff00000000010000000000000000000000000000000100000004000000030000000005000401000000ffffffff00000000010000000000000000000000"
+    "010000000100000008000000080000000004000402000000ffffffff000000000100000000000000000000000200000000000000110000000d00000002070001"
+    "ffffffff000000000800000008000000000000000100000000000000000000000405000000000000000073756d0061736b006469737061746368005f5f77665f"
+    "736c6f635f325f3000000000000000000000000000ffffffff020000000100000000000000040000000000000008000000000000000100000001000000000000"
+    "0000000000040000000c000000040000000400000000000000000000000000000000000000000000000200000004000000ffff03000000000000000000040000"
+    "000000000000000000000000000000000001000000ffffffff000000000000000000000000020000000400000003000000000000000000000002000000010000"
+    "0002000000ffffffff0100000002000000000000000000000007000000040000000000000002000000010000000300000001000000ffffffff01000000020000"
+    "0002000000020000000b000000010000000000000003000000010000000400000000000000ffffffff0000000000000000000000000000000002040000ffffff"
+    "ffffffffffffffffff03040000ffffffffffffffffffffffff03040000ffffffffffffffffffffffff4b000000ffffffffffffffffffffffff03040000ffffff"
+    "ffffffffffffffffff230100000c00000004000000ffffffff4c0000000500000002000000030000000b0400000d0000000c000000ffffffff03040000ffffff"
+    "ffffffffffffffffff0c0400000c00000008000000ffffffff4b000000ffffffffffffffffffffffff4f0000000d000000ffffffffffffffff00000000000000"
+    "00000000000000000000000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000"
+    "00000000000000000004000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001000000000000"
+    "00000000000000000000000000000000000000000000000000010000000100000000000000000000000000000000000000000000000000000000000000020000"
+    "00010000000100000001000000020000000300000001000000040400000000000000000100000001000000010000000700000000000000090000000100000005"
+    "00000000000000040000000100000001000000000000000000000001000000010000000500000000000000000000000000000001000000000000000000000000"
+    "0000000000000000000000ffff030000000000000000000500000000000000000000000000000000000000000000000000000000000000000000000000000000"
+    "00000002050000ffffffffffffffffffffffff5e051000ffffffffffffffffffffffff3007000001000000ffffffffffffffff45050000ffffffffffffffffff"
+    "ffffff4f00000003000000ffffffffffffffff000000000000000000000000000000001300000000000000000000000000000000000000000000000000000000"
+    "0000000000000001000000000000000000000000000000000000000000000000000000000000000200000004000000000000006c000000020000000000000000"
+    "00000000000000000000000300000007000000020000000200000000000000000000000000000001000000000000000000000000000000ffff03000000000000"
+    "000000040000000000000000000000000000000000000001000000ffffffff000000000000000000000000000000000400000002000000000000000000000001"
+    "0000000100000000000000ffffffff0000000001000000000000000000000006000000010000000000000001000000010000000100000001000000ffffffff00"
+    "00000000000000000000000000000005070000ffffffffffffffffffffffff3307000000000000ffffffffffffffff03040000ffffffffffffffffffffffff4b"
+    "000000ffffffffffffffffffffffff03040000ffffffffffffffffffffffff4f00000004000000ffffffffffffffff4e00000001000000ffffffffffffffff03"
+    "0000000000000000000000000000000000000000000000000000000800000000000000000000000000000000000000020000000000000000000000000000002a"
+    "00000000000000000000000000000000000000000000000000000000000000000000000100000000000000000000000200000000000000020000000100000001"
+    "00000000000000";
+
 static size_t ir_dump_bytes(const char* hex, uint8_t* out)
 {
     size_t n = 0u;
@@ -252,13 +286,13 @@ static bool test_binary_version(void)
     if (bin != NULL && again != NULL && text != NULL && wf_opt_mod_init(&mod, UINT64_C(16) << 20) && wf_opt_ir_arena_init(&vs, UINT64_C(4) << 20))
     {
         char why[256] = "";
-        const char* const old[3] = { ir_dump_version_1, ir_dump_version_2, ir_dump_version_3 };
+        const char* const old[4] = { ir_dump_version_1, ir_dump_version_2, ir_dump_version_3, ir_dump_version_4 };
         ok = true;
-        for (uint32_t v = 0u; v < 3u; v += 1u)
+        for (uint32_t v = 0u; v < 4u; v += 1u)
         {
             char version[16];
             snprintf(version, sizeof(version), "version %u of", v + 1u);
-            const bool refused = !wf_opt_load_bin(bin, ir_dump_bytes(old[v], bin), &mod, why, sizeof(why)) && strstr(why, version) != NULL && strstr(why, "only version 4 ") != NULL &&
+            const bool refused = !wf_opt_load_bin(bin, ir_dump_bytes(old[v], bin), &mod, why, sizeof(why)) && strstr(why, version) != NULL && strstr(why, "only version 5 ") != NULL &&
                                  strstr(why, "wf_opt_b1_test --dump-bin") != NULL;
             if (!refused)
             {
@@ -267,7 +301,7 @@ static bool test_binary_version(void)
             ok = refused && ok;
         }
 
-        size_t len = ir_dump_bytes(ir_dump_version_4, bin);
+        size_t len = ir_dump_bytes(ir_dump_version_5, bin);
         size_t text_len = 0u;
         size_t again_len = 0u;
         WfInterpVal ten;
@@ -280,36 +314,40 @@ static bool test_binary_version(void)
         nothing.v.u64 = 0x1000u;
         WfOptInterpResult result;
         WfOptInterpResult answer;
+        WfOptInterpResult jump = { 0 };
         memset(&result, 0, sizeof(result));
         memset(&answer, 0, sizeof(answer));
         snprintf(why, sizeof(why), "loaded");
         const bool same = wf_opt_load_bin(bin, len, &mod, why, sizeof(why)) && wf_opt_verify_module(&vs, &mod).ok && wf_opt_print_ir(&mod, text, 4096u, &text_len) &&
                           strstr(text, sum) != NULL && strstr(text, ask) != NULL && wf_opt_dump_bin(&mod, again, 2048u, &again_len) && again_len == len && memcmp(bin, again, len) == 0 &&
                           wf_opt_interp_run(&mod, "sum", &ten, 1u, 1000u, &result) && (uint32_t)result.ret_u64 == 55u &&
-                          wf_opt_interp_run(&mod, "ask", &nothing, 1u, 1000u, &answer) && answer.ret_u64 == (uint64_t)-ENOSYS;
+                          wf_opt_interp_run(&mod, "ask", &nothing, 1u, 1000u, &answer) && answer.ret_u64 == (uint64_t)-ENOSYS &&
+                          strstr(text, "reloc 0:blockaddr @dispatch bb") != NULL &&
+                          wf_opt_interp_run(&mod, "dispatch", NULL, 0u, 1000u, &jump) && jump.ret_u64 == 42u;
         if (!same)
         {
-            fprintf(stderr, "FAIL [binary_version]: the stored dump of version 4 has other functions now (%s):\n%s\n", why, text);
+            fprintf(stderr, "FAIL [binary_version]: the stored dump of version 5 has other functions now (%s):\n%s\n", why, text);
         }
         wf_opt_interp_result_destroy(&result);
         wf_opt_interp_result_destroy(&answer);
+        wf_opt_interp_result_destroy(&jump);
 
         // Each refusal has its own reason: the version is read before the checksum, which a dump that is cut short lacks too.
         bin[len - 1u] ^= 1u;
         const bool sum_seen = !wf_opt_load_bin(bin, len, &mod, why, sizeof(why)) && strstr(why, "checksum") != NULL;
-        bin[8] = 5u;
-        const bool later_seen = !wf_opt_load_bin(bin, len, &mod, why, sizeof(why)) && strstr(why, "version 5 of") != NULL;
+        bin[8] = 6u;
+        const bool later_seen = !wf_opt_load_bin(bin, len, &mod, why, sizeof(why)) && strstr(why, "version 6 of") != NULL;
         const bool short_seen = !wf_opt_load_bin(bin, 40u, &mod, why, sizeof(why)) && strstr(why, "no dump") != NULL;
         bin[0] ^= 1u;
         const bool other_seen = !wf_opt_load_bin(bin, len, &mod, why, sizeof(why)) && strstr(why, "no dump") != NULL;
         if (!sum_seen || !later_seen || !short_seen || !other_seen)
         {
-            fprintf(stderr, "FAIL [binary_version]: refused for another reason: checksum %d, version 5 %d, cut short %d, another file %d\n", sum_seen, later_seen, short_seen, other_seen);
+            fprintf(stderr, "FAIL [binary_version]: refused for another reason: checksum %d, version 6 %d, cut short %d, another file %d\n", sum_seen, later_seen, short_seen, other_seen);
         }
         ok = ok && same && sum_seen && later_seen && short_seen && other_seen;
         if (ok)
         {
-            printf("  [binary_version] PASS (a stored dump of version 4 loads, prints and runs as it was written, those of versions 1 to 3 are refused with what to do)\n");
+            printf("  [binary_version] PASS (version 5 loads, prints and runs a static label jump, versions 1 to 4 are refused with what to do)\n");
         }
         wf_opt_ir_arena_destroy(&vs);
         wf_opt_mod_destroy(&mod);

@@ -80,10 +80,11 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
     first to its last place, and a variable's has stretches in between in which nobody needs it. A call that counts [has a
     price](../wavefront-registers.md#step-4-calls-have-a-price), with [tests](../wavefront-registers.md#tests) of its own (#6460).
   - **Back to SSA.** `wf_opt_homes_to_ssa` makes phis of homes again, which the loop passes T1 and T3 read.
-  - **Binary dumps** (`wf_opt_b1_test --dump-bin`) have the format's version in them. `wf_opt_load_bin` reads version 4, the
-    first in which `syscall` has the number that was `call.helper`'s, and refuses any other by its number. A stored structure that
-    changes, or a number that comes to mean another operation or instruction, needs the next version. Static assertions have the
-    structures' sizes and those numbers, and `wf_opt_test --ir` a stored dump, which must keep its two functions.
+  - **Binary dumps** (`wf_opt_b1_test --dump-bin`) carry a version. `wf_opt_load_bin` accepts only version 5. A global
+    relocation with `SYM_NONE` now names a function and block (#6065). A version 4 reader would skip it and leave a null
+    pointer. Regenerate older dumps from source. A change to a stored structure or a field's meaning requires a new
+    version. Static assertions check sizes and numbers. `wf_opt_test --ir` loads, prints, rewrites and runs a stored
+    dump with a computed goto through static data and rejects versions 1 through 4.
 
 - <a id="b2s-checker-5834"></a>**B2's checker (`wf_opt_b2_test --verify`, `src/buster/compiler/c_wavefront_opt_b2_verify.c`, #5834):**
   ```sh
