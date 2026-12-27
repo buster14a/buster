@@ -1223,12 +1223,16 @@ static bool wf_test_names_take(const char* first, const char* second, uint32_t t
         if (proto != 0u)
         {
             const WfLazyProto kept = eng.lazy_protos[proto];
+            const bool in_tile = (kept.tok_off & BUSTER_WF_LAZY_IN_TILE_BIT) != 0u;
+            const uint32_t raw_off = kept.tok_off & BUSTER_WF_LAZY_OFF_MASK;
+            const uint8_t* const tk = in_tile ? eng.main_tile->kind_buf0 + raw_off : eng.lazy_tok_k + raw_off;
+            const uint32_t* const td = in_tile ? eng.main_tile->data_buf0 + raw_off : eng.lazy_tok_d + raw_off;
             uint64_t sum = ((uint64_t)kept.ret_type << 32) | (kept.tok_len + 1u);
             for (uint32_t i = 0u; i < kept.tok_len; i += 1u)
             {
-                const uint8_t kind = eng.lazy_tok_k[kept.tok_off + i];
+                const uint8_t kind = tk[i];
                 const bool valued = kind >= WF_TOK_IDENT && kind <= WF_TOK_SPELL;
-                sum = sum * 1099511628211u + kind + (valued ? (uint64_t)eng.lazy_tok_d[kept.tok_off + i] << 8 : 0u);
+                sum = sum * 1099511628211u + kind + (valued ? (uint64_t)td[i] << 8 : 0u);
             }
             out->waiting[id] = sum;
         }
