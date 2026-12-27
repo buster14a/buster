@@ -6586,7 +6586,14 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
         {
             // Tags and enumerators that the body declares end with their block.
             eng->local_scope_depth = (uint16_t)(eng->local_scope_depth + 1u);
-            wf_sink_walk_body(eng, tile, 1u, fn->tok_count - 1u);
+            if (BUSTER_UNLIKELY(mc->skip_finalize && mc->spmd != NULL))
+            {
+                wf_spmd_summary(&fc, pids, nparams);
+            }
+            if (!eng->failed)
+            {
+                wf_sink_walk_body(eng, tile, 1u, fn->tok_count - 1u);
+            }
             eng->local_scope_depth = (uint16_t)(eng->local_scope_depth - 1u);
             for (uint32_t li = 0u; li < fc.lbl_count; li += 1u)
             {

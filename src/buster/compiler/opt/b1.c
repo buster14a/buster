@@ -396,6 +396,7 @@ struct WfB1StaticMark
     WfOptSymbol function;
 };
 
+typedef struct WfSpmdSummaries WfSpmdSummaries;
 typedef struct WfB1ModuleCtx WfB1ModuleCtx;
 struct WfB1ModuleCtx
 {
@@ -470,6 +471,7 @@ struct WfB1ModuleCtx
     uint32_t library_syms[BUSTER_WF_B1_LIBRARY];
     uint32_t library_count;
     WfB1StaticMark statics;
+    WfSpmdSummaries* spmd;
 };
 
 // ---------------------------------------------------------------------------

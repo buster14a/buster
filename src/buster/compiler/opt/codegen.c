@@ -974,34 +974,51 @@ static void wf_spmd_callee(WfOptCodegen* cg, const WfSpmdLoop* loop, uint32_t fi
     WfB1ModuleCtx* const mc = &cg->mc;
     WfEngine* const eng = mc->eng;
     const WfOptFnDesc* const fn = &eng->opt->store.fns[fi];
-    const WfOptMark mark = wf_opt_codegen_mark(eng, fn->name_id);
-    const WfInline saved = mc->inl;
-    mc->inl = (WfInline){ 0 };
-    mc->skip_finalize = true;
-    mc->roomy = true;
-    eng->tile->kind = cg->own_kind;
-    eng->tile->data = cg->own_data;
-    const bool read = wf_b1_sink_lower_fn(mc, fi);
-    if (!eng->failed)
+    if (mc->spmd == NULL)
     {
-        if (!read || mc->last_unread)
+        const size_t size = sizeof(*mc->spmd) + (size_t)eng->opt->store.fn_count * sizeof(*mc->spmd->uses);
+        mc->spmd = wf_grow_alloc_cold(eng, size);
+        if (mc->spmd != NULL)
         {
-            wf_spmd_error(eng, loop, fn->name_id, "cannot check all effects of this callee");
-        }
-        else
-        {
-            wf_spmd_rows(mc, loop, 0u, fn->name_id);
+            memset(mc->spmd, 0, size);
         }
     }
-    wf_b1_drop_rows(mc);
-    if (mc->statics.owner != 0u)
+    if (mc->spmd == NULL)
     {
-        wf_b1_rewind_statics(mc);
+        wf_spmd_error(eng, loop, fn->name_id, "no room for callee accesses");
     }
-    wf_opt_codegen_rewind(eng, &mark);
-    mc->roomy = false;
-    mc->skip_finalize = false;
-    mc->inl = saved;
+    else
+    {
+        mc->spmd->line = loop->line;
+        const WfOptMark mark = wf_opt_codegen_mark(eng, fn->name_id);
+        const WfInline saved = mc->inl;
+        mc->inl = (WfInline){ 0 };
+        mc->skip_finalize = true;
+        mc->roomy = true;
+        eng->tile->kind = cg->own_kind;
+        eng->tile->data = cg->own_data;
+        const bool read = wf_b1_sink_lower_fn(mc, fi);
+        if (!eng->failed)
+        {
+            if (!read || mc->last_unread)
+            {
+                wf_spmd_error(eng, loop, fn->name_id, "cannot check all effects of this callee");
+            }
+            else
+            {
+                wf_spmd_rows(mc, loop, 0u, fn->name_id);
+            }
+        }
+        wf_b1_drop_rows(mc);
+        if (mc->statics.owner != 0u)
+        {
+            wf_b1_rewind_statics(mc);
+        }
+        wf_opt_codegen_rewind(eng, &mark);
+        mc->roomy = false;
+        mc->skip_finalize = false;
+        mc->inl = saved;
+    }
 }
 
 // The path is explicit so that a long call chain cannot exhaust the C
@@ -1044,23 +1061,15 @@ static void wf_spmd_calls(WfOptCodegen* cg, const WfSpmdLoop* loop, uint32_t fi)
             const uint8_t* const k = s->tok_kind + fn->tok_off;
             const uint32_t i = path->next++;
             const uint32_t id = s->tok_data[fn->data_off + i];
-            if (path != &root && wf_spmd_forbidden(eng, k[i], id))
+            if (k[i] == WF_TOK_IDENT && k[i - 1u] != WF_TOK_DOT && k[i - 1u] != WF_TOK_ARROW &&
+                id < mc->ident_cap && mc->ident_to_fn_desc[id] != 0u && !wf_spmd_known_call(eng, id))
             {
-                wf_spmd_error(eng, loop, fn->name_id, "asm, volatile, atomic or static in the callee");
-            }
-            else if (k[i] == WF_TOK_IDENT && k[i - 1u] != WF_TOK_DOT && k[i - 1u] != WF_TOK_ARROW &&
-                     k[wf_spmd_use(k, i, i + 1u).after] == WF_TOK_LPAREN && !wf_spmd_known_call(eng, id))
-            {
-                const uint32_t raw = id < mc->ident_cap ? mc->ident_to_fn_desc[id] : 0u;
-                if (raw == 0u)
+                const uint32_t first = i > 1u && k[i - 1u] == WF_TOK_STAR ? i - 1u : i;
+                if (k[wf_spmd_use(k, first, i + 1u).after] != WF_TOK_LPAREN)
                 {
-                    if (path != &root && (wf_bind_sym_kind(eng->binds[id]) == WF_SYM_FUNC ||
-                                          wf_spmd_word(eng, id, "__builtin_alloca") || wf_spmd_word(eng, id, "alloca")))
-                    {
-                        wf_spmd_error(eng, loop, id, "call without a definition, const or pure outside _Ordered");
-                    }
                     continue;
                 }
+                const uint32_t raw = mc->ident_to_fn_desc[id];
                 WfOptFnDesc* const next = &s->fns[raw - 1u];
                 if (raw - 1u == fi || next->spmd_calls == WF_SPMD_ACTIVE)
                 {

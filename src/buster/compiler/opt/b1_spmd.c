@@ -405,34 +405,113 @@ static void wf_spmd_header(WfB1FnCtx* fc, WfSpmdLoop* loop, uint32_t init, uint3
     loop->step = step;
 }
 
+// A helper's base can be a global or a parameter, its subscript a
+// constant or another parameter plus a constant. Parameter numbers
+// are one-based. Arguments are substituted as we return up the path.
 typedef struct WfSpmdAccess WfSpmdAccess;
 struct WfSpmdAccess
 {
     WfSpmdAccess* next;
     uint32_t id;
+    uint32_t base;
+    uint32_t sub;
     int64_t offset;
     bool write;
     bool guarded;
 };
 
-// Only the two unconditional conflicts of the contract are errors. No alias analysis here.
-static void wf_spmd_access(WfB1FnCtx* fc, WfSpmdLoop* loop, WfSpmdAccess** accesses, uint32_t i, WfSpmdPlace place, bool guarded)
+struct WfSpmdSummaries
 {
+    uint32_t line;
+    WfSpmdAccess* uses[];
+};
+
+typedef struct WfSpmdBody WfSpmdBody;
+struct WfSpmdBody
+{
+    WfB1FnCtx* fc;
+    WfSpmdLoop* loop;
+    WfSpmdAccess* accesses;
+    const uint32_t* params;
+    uint32_t count;
+    bool helper;
+};
+
+static uint32_t wf_spmd_param(const WfSpmdBody* body, uint32_t id)
+{
+    uint32_t number = 0u;
+    for (uint32_t j = 0u; j < body->count; j += 1u)
+    {
+        if (body->params[j] == id)
+        {
+            number = j + 1u;
+        }
+    }
+    // A parameter may have become a different pointer or subscript.
+    // Substituting its original argument in that case is unsound.
+    if (number != 0u)
+    {
+        const WfEngine* const eng = body->fc->eng;
+        const uint8_t* const k = eng->tok_kind;
+        for (uint32_t i = 1u; i < body->loop->end; i += 1u)
+        {
+            if (k[i] == WF_TOK_IDENT && eng->tok_data[i] == id && body->loop->bindings[i] == 0u)
+            {
+                const WfSpmdPlace at = wf_spmd_place(eng, i, body->loop->end);
+                if (!at.memory && (at.use.op != 0u || wf_spmd_address(body->fc, at.use.first)))
+                {
+                    number = UINT32_MAX;
+                    break;
+                }
+            }
+        }
+    }
+    return number;
+}
+
+static void wf_spmd_note(WfSpmdBody* body, WfSpmdAccess access)
+{
+    WfSpmdAccess* const a = wf_grow_alloc_cold(body->fc->eng, sizeof(*a));
+    if (a == NULL)
+    {
+        wf_spmd_error(body->fc->eng, body->loop, access.id, "no room for array accesses");
+    }
+    else
+    {
+        *a = access;
+        a->next = body->accesses;
+        body->accesses = a;
+    }
+}
+
+// Only the two unconditional conflicts of the contract are errors. No alias analysis here.
+static void wf_spmd_access(WfSpmdBody* body, uint32_t id, uint32_t s, uint32_t e, int64_t add, bool write, bool guarded)
+{
+    WfB1FnCtx* const fc = body->fc;
+    WfSpmdLoop* const loop = body->loop;
     WfEngine* const eng = fc->eng;
     const uint8_t* const k = eng->tok_kind;
     const uint32_t* const d = eng->tok_data;
-    const bool write = place.use.op != 0u;
-    const uint32_t id = d[i];
-    uint32_t s = place.first;
-    uint32_t e = place.end;
     wf_spmd_peel(k, &s, &e);
+    uint32_t index = loop->index;
+    if (body->helper)
+    {
+        for (uint32_t j = s; j < e; j += 1u)
+        {
+            if (k[j] == WF_TOK_IDENT && loop->bindings[j] == 0u && wf_spmd_param(body, d[j]) != 0u)
+            {
+                index = d[j];
+                break;
+            }
+        }
+    }
     int64_t off = 0;
-    bool affine = wf_spmd_name(eng, s, e, loop->index);
+    bool affine = wf_spmd_name(eng, s, e, index);
     for (uint32_t j = s; j < e && !affine; j = wf_group_end(k, j, e))
     {
         if (j > s && (k[j] == WF_TOK_PLUS || k[j] == WF_TOK_MINUS) && j + 1u < e)
         {
-            if (wf_spmd_name(eng, s, j, loop->index))
+            if (wf_spmd_name(eng, s, j, index))
             {
                 affine = wf_try_const_expr_cold(eng, j, e, &off);
                 for (uint32_t p = j + 1u; affine && p < e; p = wf_group_end(k, p, e))
@@ -443,7 +522,7 @@ static void wf_spmd_access(WfB1FnCtx* fc, WfSpmdLoop* loop, WfSpmdAccess** acces
                     }
                 }
             }
-            else if (k[j] == WF_TOK_PLUS && wf_spmd_name(eng, j + 1u, e, loop->index))
+            else if (k[j] == WF_TOK_PLUS && wf_spmd_name(eng, j + 1u, e, index))
             {
                 affine = wf_try_const_expr_cold(eng, s, j, &off);
             }
@@ -453,11 +532,31 @@ static void wf_spmd_access(WfB1FnCtx* fc, WfSpmdLoop* loop, WfSpmdAccess** acces
     {
         loop->access = id;
     }
+    off = (int64_t)((uint64_t)off + (uint64_t)add);
     bool suspect = false;
-    if (affine)
+    if (body->helper)
+    {
+        int64_t constant = 0;
+        if (affine || s == e || wf_try_const_expr_cold(eng, s, e, &constant))
+        {
+            const uint32_t base = wf_spmd_param(body, id);
+            const uint32_t sub = affine ? wf_spmd_param(body, index) : 0u;
+            const int64_t offset = affine ? off : (int64_t)((uint64_t)constant + (uint64_t)add);
+            bool seen = false;
+            for (const WfSpmdAccess* a = body->accesses; a != NULL && !seen; a = a->next)
+            {
+                seen = a->id == id && a->sub == sub && a->offset == offset && a->write == write && a->guarded == guarded;
+            }
+            if (!seen && base != UINT32_MAX && sub != UINT32_MAX)
+            {
+                wf_spmd_note(body, (WfSpmdAccess){ NULL, id, base, sub, offset, write, guarded });
+            }
+        }
+    }
+    else if (affine)
     {
         const uint64_t stride = loop->step > 0 ? (uint64_t)loop->step : 0u - (uint64_t)loop->step;
-        for (const WfSpmdAccess* a = *accesses; a != NULL; a = a->next)
+        for (const WfSpmdAccess* a = body->accesses; a != NULL; a = a->next)
         {
             const uint64_t dist = off >= a->offset ? (uint64_t)off - (uint64_t)a->offset : (uint64_t)a->offset - (uint64_t)off;
             if (id == a->id && (write || a->write) && dist != 0u && stride != 0u && dist % stride == 0u)
@@ -469,16 +568,7 @@ static void wf_spmd_access(WfB1FnCtx* fc, WfSpmdLoop* loop, WfSpmdAccess** acces
                 suspect = true;
             }
         }
-        WfSpmdAccess* const a = wf_grow_alloc_cold(eng, sizeof(*a));
-        if (a != NULL)
-        {
-            *a = (WfSpmdAccess){ *accesses, id, off, write, guarded };
-            *accesses = a;
-        }
-        else
-        {
-            wf_spmd_error(eng, loop, id, "no room for array accesses");
-        }
+        wf_spmd_note(body, (WfSpmdAccess){ NULL, id, 0u, 0u, off, write, guarded });
     }
     else if (write)
     {
@@ -503,6 +593,63 @@ static void wf_spmd_access(WfB1FnCtx* fc, WfSpmdLoop* loop, WfSpmdAccess** acces
     {
         fprintf(stderr, "buster-opt: _Foreach at line %u, %.*s: possible overlap between iterations\n",
                 loop->line, (int)eng->ident_str_len[id], (const char*)wf_ident_ptr(eng, id));
+    }
+}
+
+// Skip nested groups when finding an actual argument. Ignore complex
+// pointer expressions: unlike a plain name their base may vary by lane.
+static void wf_spmd_actual(const WfSpmdBody* body, uint32_t open, uint32_t number, uint32_t* first, uint32_t* after)
+{
+    const uint8_t* const k = body->fc->eng->tok_kind;
+    const uint32_t end = wf_group_end(k, open, body->loop->end) - 1u;
+    uint32_t start = open + 1u;
+    uint32_t p = start;
+    for (; p < end; p = wf_group_end(k, p, end))
+    {
+        if (k[p] == WF_TOK_COMMA)
+        {
+            if (number == 1u)
+            {
+                break;
+            }
+            number -= 1u;
+            start = p + 1u;
+        }
+    }
+    *first = number == 1u ? start : p;
+    *after = p;
+    wf_spmd_peel(k, first, after);
+}
+
+static void wf_spmd_apply(WfSpmdBody* body, uint32_t fi, uint32_t open, bool guarded)
+{
+    WfB1ModuleCtx* const mc = body->fc->mc;
+    const uint8_t* const k = mc->eng->tok_kind;
+    const uint32_t* const d = mc->eng->tok_data;
+    for (const WfSpmdAccess* a = mc->spmd == NULL ? NULL : mc->spmd->uses[fi]; a != NULL; a = a->next)
+    {
+        uint32_t id = a->id;
+        uint32_t s = 0u;
+        uint32_t e = 0u;
+        if (a->base != 0u)
+        {
+            uint32_t p, end;
+            wf_spmd_actual(body, open, a->base, &p, &end);
+            if (end != p + 1u || k[p] != WF_TOK_IDENT || body->loop->bindings[p] >= body->loop->body)
+            {
+                continue;
+            }
+            id = d[p];
+        }
+        if (a->sub != 0u)
+        {
+            wf_spmd_actual(body, open, a->sub, &s, &e);
+            if (s == e)
+            {
+                continue;
+            }
+        }
+        wf_spmd_access(body, id, s, e, a->offset, a->write, guarded || a->guarded);
     }
 }
 
@@ -585,8 +732,10 @@ static uint32_t wf_spmd_guard_end(const uint8_t* k, uint32_t p, uint32_t end)
     return p;
 }
 
-static void wf_spmd_body(WfB1FnCtx* fc, WfSpmdLoop* loop, uint32_t body_end)
+static void wf_spmd_body(WfSpmdBody* body, uint32_t body_end)
 {
+    WfB1FnCtx* const fc = body->fc;
+    WfSpmdLoop* const loop = body->loop;
     WfEngine* const eng = fc->eng;
     const uint8_t* const k = eng->tok_kind;
     const uint32_t* const d = eng->tok_data;
@@ -594,7 +743,6 @@ static void wf_spmd_body(WfB1FnCtx* fc, WfSpmdLoop* loop, uint32_t body_end)
     uint32_t arm = 0u;
     uint32_t arm_end = 0u;
     uint32_t breakable = 0u;
-    WfSpmdAccess* accesses = NULL;
     for (uint32_t i = loop->body; i < loop->end && !eng->failed; i += 1u)
     {
         if (i == arm && conditional < arm_end)
@@ -629,13 +777,20 @@ static void wf_spmd_body(WfB1FnCtx* fc, WfSpmdLoop* loop, uint32_t body_end)
         {
             conditional = loop->end;
         }
+        else if (t == WF_TOK_KW_RETURN && body->helper)
+        {
+            if (i < conditional)
+            {
+                conditional = loop->end;
+            }
+        }
         else if ((t == WF_TOK_KW_BREAK && i >= breakable) || t == WF_TOK_KW_RETURN)
         {
             wf_spmd_error(eng, loop, 0u, t == WF_TOK_KW_BREAK ? "break leaves the loop" : "return leaves the loop");
         }
         else if (wf_spmd_forbidden(eng, t, d[i]))
         {
-            wf_spmd_error(eng, loop, 0u, "asm, volatile, atomic or static in the body");
+            wf_spmd_error(eng, loop, body->helper ? fc->fn_desc->name_id : 0u, "asm, volatile, atomic or static in the body");
         }
         else if (t == WF_TOK_IDENT && k[i - 1u] != WF_TOK_DOT && k[i - 1u] != WF_TOK_ARROW)
         {
@@ -662,26 +817,30 @@ static void wf_spmd_body(WfB1FnCtx* fc, WfSpmdLoop* loop, uint32_t body_end)
             {
                 wf_spmd_error(eng, loop, id, "cannot assign the index or take its address");
             }
-            else if (kind == WF_SYM_FUNC && k[use.after] == WF_TOK_LPAREN && !wf_spmd_known_call(eng, id) &&
-                     (id >= fc->mc->ident_cap || fc->mc->ident_to_fn_desc[id] == 0u))
+            else if (kind == WF_SYM_FUNC && k[use.after] == WF_TOK_LPAREN && !wf_spmd_known_call(eng, id))
             {
-                wf_spmd_error(eng, loop, id, "call without a definition, const or pure outside _Ordered");
+                const uint32_t raw = id < fc->mc->ident_cap ? fc->mc->ident_to_fn_desc[id] : 0u;
+                if (raw != 0u)
+                {
+                    wf_spmd_apply(body, raw - 1u, use.after, i < conditional);
+                }
+                else
+                {
+                    wf_spmd_error(eng, loop, id, "call without a definition, const or pure outside _Ordered");
+                }
             }
             else if (place.memory)
             {
                 if (local || global)
                 {
-                    wf_spmd_access(fc, loop, &accesses, i, place, i < conditional);
+                    wf_spmd_access(body, id, place.first, place.end, 0, op != 0u, i < conditional);
                 }
             }
             else if (op != 0u && global)
             {
-                if (i >= conditional)
-                {
-                    wf_spmd_error(eng, loop, id, "every iteration writes the same address");
-                }
+                wf_spmd_access(body, id, 0u, 0u, 0, true, i < conditional);
             }
-            else if (local && op != 0u)
+            else if (local && op != 0u && !body->helper)
             {
                 WfSpmdCarry* const c = wf_spmd_carry(eng, loop, id);
                 const uint8_t ty = wf_b1_ir_ty_from_wfty(eng, loc.wf_ty);
@@ -765,6 +924,22 @@ static void wf_spmd_body(WfB1FnCtx* fc, WfSpmdLoop* loop, uint32_t body_end)
     }
 }
 
+// The same source walk checks the helper with its parameters bound.
+// A return ends the call and the helper's own variables are per lane.
+BUSTER_WF_OPT_B1_COLD_OZ
+static void wf_spmd_summary(WfB1FnCtx* fc, const uint32_t* params, uint32_t count)
+{
+    WfSpmdSummaries* const summaries = fc->mc->spmd;
+    WfSpmdLoop region = { .line = summaries->line, .body = 1u, .end = fc->fn_desc->tok_count - 1u };
+    region.bindings = wf_spmd_locals(fc, &region, region.end);
+    if (region.bindings != NULL)
+    {
+        WfSpmdBody body = { .fc = fc, .loop = &region, .params = params, .count = count, .helper = true };
+        wf_spmd_body(&body, region.end);
+        summaries->uses[fc->fn_desc->fn_index] = body.accesses;
+    }
+}
+
 static void wf_spmd_home(WfB1FnCtx* fc, WfSpmdLoop* loop, uint32_t var, uint32_t* result)
 {
     WfOptHomeRequest* const r = wf_grow_alloc_cold(fc->eng, sizeof(*r));
@@ -800,7 +975,8 @@ static WfSpmdLoop* wf_spmd_check(WfB1FnCtx* fc, uint32_t start, uint32_t init, u
         if (loop->bindings != NULL)
         {
             wf_spmd_header(fc, loop, init, cond, close);
-            wf_spmd_body(fc, loop, end);
+            WfSpmdBody body = { .fc = fc, .loop = loop };
+            wf_spmd_body(&body, end);
             if (!fc->eng->failed)
             {
                 wf_spmd_home(fc, loop, loop->var, &loop->iv);

@@ -66,7 +66,8 @@ static bool wf_gate_spmd(const WfGateCfg* cfg)
     }
     const char* const effects[] = {
         NULL, "volatile", "volatile or atomic access", "unknown: call without a definition", "recursive call", "recursive call",
-        "indirect call", "static in the callee", "variable length array", "FENV_ACCESS ON", "atomic", "recursive call", "unchecked call",
+        "indirect call", "static in the body", "variable length array", "FENV_ACCESS ON", "atomic", "recursive call",
+        "unknown: call without a definition", "location: every iteration", "a: every iteration", "overlapping accesses", "a: every iteration",
     };
     for (uint32_t i = 0u; ok && i < BUSTER_WF_FX_COUNT(effects); i += 1u)
     {

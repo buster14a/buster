@@ -63,5 +63,61 @@ static int leaf(int i)
     return sum(i);
 #elif BUSTER_CASE == 12
     return (*unknown)(i);
+#else
+    return i;
 #endif
 }
+
+#if BUSTER_CASE == 0 || BUSTER_CASE >= 13
+int location;
+
+static int put(int* a, int j)
+{
+#if BUSTER_CASE == 13
+    location = j;
+#elif BUSTER_CASE == 14
+    *a = j;
+#else
+    a[j] = square(j);
+#endif
+    return j;
+}
+
+static int through(int* a, int j)
+{
+    return put(a, j);
+}
+
+static void record(int x)
+{
+    location = x;
+}
+
+static void advance(int* p, int j)
+{
+    p += j;
+    *p += 1;
+}
+
+int write_elements(int* a, int n)
+{
+    int s = 0;
+    _Foreach (int i = 0; i < n; ++i)
+    {
+        if (i == 3)
+        {
+            record(i);
+        }
+#if BUSTER_CASE == 16
+        s += through(a, 0);
+#else
+        s += through(a, i);
+#endif
+#if BUSTER_CASE == 15
+        s += a[i + 1];
+#endif
+        advance(a, i);
+    }
+    return s;
+}
+#endif
