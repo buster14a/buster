@@ -90,15 +90,22 @@ of its relocated fields (`foreign_corpus_contents_test.c`): in the sections that
 a strong global function or object outside COMDAT groups names, once in the
 output, each field must reach its symbol, directly, through a stub, by the
 dynamic relocation there or through the symbol's GOT slot, and the other bytes
-must be the input's. Thread-local fields, those to sections whose place isn't
-sure (merged strings and constants) and those to names without one definition are
-skipped. The report counts all of them.
+must be the input's.
+
+- **An instruction with a GOT slot** may become one of those that the psABI allows, with the same
+  register and width (`foreign_corpus_rewrite`). The test's table of them is from GNU ld's, lld's, mold's and wild's outputs.
+- **A dynamic relocation's type** has to write the address that is read there: a `JUMP_SLOT`, which may wait for its
+  stub's first call, is only for stubs. In an output that moves, an address without a relocation is wrong.
+- **What it skips:** thread-local fields, those to sections whose place isn't
+  sure (merged strings and constants) and those to names without one definition. The report counts all of them. An output in
+  which no field was checked, though its files have some, fails.
 
 **Faults are planted** into copies of `link-foreign`'s outputs, and each has to
 be seen, and it alone: swapped versions, a default version made hidden, imports
 from another library, a symbol of a name that no file defines, a longer data
-symbol, a relative relocation left out, a slot for another import, and a wrong
-value in the first checked field of each kind.
+symbol, a relative relocation left out, a slot for another import, a wrong
+value in the first checked field of each kind, and at the right address another register, another call or another type
+of dynamic relocation.
 
 **Debug sections** are checked in full, whatever order a linker gives them. An object's `.debug_info` is where the output has a
 unit of its size with the same bytes, and its fields say where the object's other parts are. Then an address has to reach
@@ -129,7 +136,8 @@ after their link, but with `--keep`. The corpus runs a suite of one link of its 
   to its own definitions, unlike GNU ld, mold and `buster-ld`.
 - With `--gc-sections`, up to one symbol and one relative relocation in 10,000 may be
   on one side alone. Each linker keeps its own copy of a COMDAT group, and what only
-  that copy reaches. A dropped section that is still needed shows in the contents.
+  that copy reaches. Such a symbol has to be one that a loaded file defines, with its type and size. A dropped section that is
+  still needed shows in the contents.
 
 The corpus is two original programs, always: C, of three translation units
 and an archive (two members that load, one that doesn't), with threads,

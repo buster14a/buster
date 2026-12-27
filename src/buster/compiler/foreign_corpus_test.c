@@ -458,6 +458,17 @@ enum
     FOREIGN_CORPUS_NOTICED = 16,
 };
 
+// The parts of an operation that the contents check's planted faults change (foreign_corpus_planted_contents).
+typedef enum ForeignCorpusPart
+{
+    FOREIGN_CORPUS_PART_REGISTER,
+    FOREIGN_CORPUS_PART_CALL,
+    FOREIGN_CORPUS_PART_BEFORE,
+    FOREIGN_CORPUS_PART_RELATIVE,
+    FOREIGN_CORPUS_PART_SYMBOLIC,
+    FOREIGN_CORPUS_PARTS,
+} ForeignCorpusPart;
+
 typedef struct ForeignCorpus ForeignCorpus;
 struct ForeignCorpus
 {
@@ -477,6 +488,8 @@ struct ForeignCorpus
     uint32_t noticed[FOREIGN_CORPUS_NOTICED];
     // How many outputs had a line table that stands alone (foreign_corpus_planted_contents).
     uint32_t tables;
+    // How many outputs had each of these parts to change.
+    uint32_t parts[FOREIGN_CORPUS_PARTS];
     uint32_t jobs;
     Arena* arena;
 };
@@ -2035,6 +2048,15 @@ static int run_foreign_corpus_tests(int argc, char** argv)
             clang = clang || strcmp(corpus->compilers[c], "clang") == 0;
         }
         foreign_test_expect(&corpus->tally, !clang || corpus->tables != 0, "a program of the corpus has a line table that stands alone", "clang");
+        foreign_corpus_rewrite_test(corpus);
+        foreign_corpus_planted_collection(corpus);
+        // The two programs' outputs have all of them, by either compiler.
+        for (uint32_t part = 0; part < FOREIGN_CORPUS_PARTS; part += 1)
+        {
+            char what[64];
+            snprintf(what, sizeof(what), "part %u, in %u outputs", part, corpus->parts[part]);
+            foreign_test_expect(&corpus->tally, corpus->parts[part] != 0, "an output has each part of an operation to plant a fault in", what);
+        }
         passed = foreign_test_report(&corpus->tally);
         free(programs);
     }

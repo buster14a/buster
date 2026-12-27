@@ -1300,7 +1300,8 @@ static void foreign_corpus_hashes_add(ForeignCorpusHashes* hashes, uint64_t hash
 // section, and only a reference by name may need a GOT slot; and a compiler gives a copy its own local parts
 // (f.isra.0, f.constprop.0) as it sees fit in that file. And the local names in mergeable sections, whose pieces garbage
 // collection may drop one by one, where a hidden name counts as local too, and those of functions' tables for unwinding (.gcc_except_table.FUNCTION), each with its
-// function's name at the same place in `owners`, until foreign_corpus_copies keeps those whose function we don't have.
+// function's name at the same place in `owners`, until foreign_corpus_copies keeps those whose function we don't have. And every
+// definition of the files, by its name, type and size, which a symbol that only one linker's garbage collection keeps has to be.
 typedef struct ForeignCorpusCopies ForeignCorpusCopies;
 struct ForeignCorpusCopies
 {
@@ -1310,9 +1311,15 @@ struct ForeignCorpusCopies
     ForeignCorpusHashes merged;
     ForeignCorpusHashes tables;
     ForeignCorpusHashes owners;
+    ForeignCorpusHashes defined;
     bool naming;
     bool read;
 };
+
+static uint64_t foreign_corpus_definition_hash(const char* name, uint8_t type, uint64_t size)
+{
+    return foreign_corpus_mix(foreign_corpus_mix(foreign_corpus_name_hash(name), type), size);
+}
 
 static void foreign_corpus_copies_file(void* context, String8 file, const char* path)
 {
@@ -1358,6 +1365,10 @@ static void foreign_corpus_copies_file(void* context, String8 file, const char* 
     }
     for (uint64_t i = 1; members != 0 && i < object.symbol_count; i += 1)
     {
+        if (object.symbols[i].st_shndx != SHN_UNDEF && object.symbols[i].st_name != 0)
+        {
+            foreign_corpus_hashes_add(&copies->defined, foreign_corpus_definition_hash(foreign_corpus_object_name(&object, i), ELF64_ST_TYPE(object.symbols[i].st_info), object.symbols[i].st_size));
+        }
         const bool local = i < object.first_global || ELF64_ST_VISIBILITY(object.symbols[i].st_other) == STV_HIDDEN || ELF64_ST_VISIBILITY(object.symbols[i].st_other) == STV_INTERNAL;
         const uint64_t section = local ? foreign_corpus_object_section(&object, i) : 0;
         if (section != 0 && members[section] != 0 && object.symbols[i].st_name != 0)
@@ -1385,6 +1396,17 @@ static void foreign_corpus_hashes_sort(ForeignCorpusHashes* hashes)
     }
 }
 
+static void foreign_corpus_free_copies(ForeignCorpusCopies* copies)
+{
+    free(copies->groups.values);
+    free(copies->names.values);
+    free(copies->locals.values);
+    free(copies->merged.values);
+    free(copies->tables.values);
+    free(copies->owners.values);
+    free(copies->defined.values);
+}
+
 // Reads the loaded files' groups, keeps those that are there more than once, and then reads what their copies refer to.
 static void foreign_corpus_read_copies(ForeignCorpusCopies* copies, const ForeignCorpusLoaded* loaded)
 {
@@ -1405,6 +1427,7 @@ static void foreign_corpus_read_copies(ForeignCorpusCopies* copies, const Foreig
     foreign_corpus_hashes_sort(&copies->names);
     foreign_corpus_hashes_sort(&copies->locals);
     foreign_corpus_hashes_sort(&copies->merged);
+    foreign_corpus_hashes_sort(&copies->defined);
     copies->read = true;
 }
 
@@ -1485,7 +1508,7 @@ static const char* const foreign_corpus_reasons[FOREIGN_CORPUS_REASONS] = {
     [FOREIGN_CORPUS_REASON_SCRIPTED_BOUNDS] = "the __start_ and __stop_ names that a version script makes local are exported, where GNU ld, mold and link-foreign write them local",
     [FOREIGN_CORPUS_REASON_COPY_KEPT] = "garbage collection keeps what one copy of a COMDAT group refers to and another copy, which the other linker kept, doesn't",
     [FOREIGN_CORPUS_REASON_KEPT_LABEL] = "a temporary label (.L) that an object's symbol table has is kept, where link-foreign drops them all",
-    [FOREIGN_CORPUS_REASON_COLLECTED] = "garbage collection keeps other sections, at most a symbol in 10,000: each linker keeps its own copy of a COMDAT group, and what only that one reaches",
+    [FOREIGN_CORPUS_REASON_COLLECTED] = "garbage collection keeps other definitions of the files, at most one in 10,000: each linker keeps its own copy of a COMDAT group, and what only that one reaches",
     [FOREIGN_CORPUS_REASON_VERSION_NAME] = "each version that the output defines is an absolute symbol of its name too, as in GNU ld's",
 };
 
@@ -1737,10 +1760,13 @@ static ForeignCorpusReason foreign_corpus_reason(ForeignCorpusContext* context, 
         }
         if (result == FOREIGN_CORPUS_REASON_NONE && !paired && row->place == FOREIGN_CORPUS_DEFINED)
         {
+            // Only what a loaded file defines so can be kept or collected.
             const ForeignCorpusHashes* names = &foreign_corpus_copies(context)->names;
-            result = foreign_corpus_is_among(names->values, names->count, name) ? FOREIGN_CORPUS_REASON_COPY_KEPT :
-                     context->loaded != 0 && context->loaded->collects          ? FOREIGN_CORPUS_REASON_COLLECTED :
-                                                                                  result;
+            const ForeignCorpusHashes* defined = &context->copies.defined;
+            const bool known = foreign_corpus_is_among(defined->values, defined->count, foreign_corpus_definition_hash(row->name, row->type, row->size));
+            result = known && foreign_corpus_is_among(names->values, names->count, name) ? FOREIGN_CORPUS_REASON_COPY_KEPT :
+                     known && context->loaded != 0 && context->loaded->collects          ? FOREIGN_CORPUS_REASON_COLLECTED :
+                                                                                           result;
         }
     }
     else if (category == FOREIGN_CORPUS_VERSIONS && !ours && context->lld && (strncmp(row->name, "__start_", 8) == 0 || strncmp(row->name, "__stop_", 7) == 0) &&
@@ -2105,6 +2131,97 @@ static void foreign_corpus_planted(ForeignCorpus* corpus, String8 file, const ch
     }
 }
 
+// Garbage collection's excuse for a symbol that one side has alone, on a link of so many functions that it covers two rows
+// (foreign_corpus_collected). The files define a function PREFIX_dropped, which nothing refers to, beside the kept
+// xPREFIX_dropped, for each of two prefixes: a copy whose symbol xPREFIX_dropped loses its first letter looks as if the other linker had kept
+// the one and collected the other. Another function's name without its first letter is one that no file defines.
+static void foreign_corpus_planted_collection(ForeignCorpus* corpus)
+{
+    enum
+    {
+        FUNCTIONS = 20400,
+    };
+    static const struct
+    {
+        const char* name;
+        const char* renamed[2];
+        bool collects;
+        bool same;
+    } cases[] = {
+        { "nothing", { 0 }, true, true },
+        { "a collected function for another", { "xa_dropped" }, true, true },
+        { "a collected function without --gc-sections", { "xa_dropped" }, false, false },
+        { "two collected functions, more than the share allows", { "xa_dropped", "xb_dropped" }, true, false },
+        { "a function that no file defines", { "f7" }, true, false },
+    };
+    Arena* arena = corpus->arena;
+    const uint64_t mark = arena->length;
+    char source[BUSTER_FOREIGN_TEST_PATH_BYTES + 32];
+    char object[BUSTER_FOREIGN_TEST_PATH_BYTES + 32];
+    char output[BUSTER_FOREIGN_TEST_PATH_BYTES + 32];
+    char log[BUSTER_FOREIGN_TEST_PATH_BYTES + 32];
+    snprintf(source, sizeof(source), "%s/collected.s", corpus->directory);
+    snprintf(object, sizeof(object), "%s/collected.o", corpus->directory);
+    snprintf(output, sizeof(output), "%s/collected", corpus->directory);
+    snprintf(log, sizeof(log), "%s/collected.err", corpus->directory);
+    FILE* file = fopen(source, "w");
+    if (file != 0)
+    {
+        fputs(".macro function name\n.globl \\name\n.type \\name,@function\n\\name:\nret\n.size \\name,.-\\name\n.endm\n"
+              ".text\nfunction _start\nfunction xa_dropped\nfunction xb_dropped\n", file);
+        for (uint32_t f = 0; f < FUNCTIONS; f += 1)
+        {
+            fprintf(file, "function f%u\n", f);
+        }
+        fputs(".section .text.a_dropped,\"ax\",@progbits\nfunction a_dropped\n.section .text.b_dropped,\"ax\",@progbits\nfunction b_dropped\n.section .note.GNU-stack,\"\",@progbits\n", file);
+    }
+    const bool written = file != 0 && fclose(file) == 0;
+    char* assemble[] = { (char*)BUSTER_TEST_CC, (char*)"-c", source, (char*)"-o", object, 0 };
+    char* arguments[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-static", (char*)"--gc-sections", object, (char*)"-o", output, 0 };
+    const bool linked = written && test_run(assemble, "/dev/null", log) == 0 && test_run(arguments, "/dev/null", log) == 0;
+    const String8 bytes = linked ? foreign_test_read(arena, output) : (String8){ 0 };
+    const DynamicTestImage ours = foreign_corpus_image(bytes);
+    foreign_test_expect(&corpus->tally, ours.valid, "link a program of many functions, two of which are collected", log);
+    char* files[] = { object };
+    for (uint32_t c = 0; ours.valid && c < BUSTER_ARRAY_LENGTH(cases); c += 1)
+    {
+        const uint64_t copy_mark = arena->length;
+        char* copy = arena_push(arena, bytes.length, 64);
+        memcpy(copy, bytes.pointer, copy != 0 ? bytes.length : 0);
+        const DynamicTestImage changed = foreign_corpus_image((String8){ .pointer = copy, .length = copy != 0 ? bytes.length : 0 });
+        const ForeignCorpusTable table = foreign_corpus_table(&changed, ".symtab");
+        uint32_t wanted = 0;
+        uint32_t renamed = 0;
+        for (uint32_t r = 0; r < BUSTER_ARRAY_LENGTH(cases[c].renamed) && cases[c].renamed[r] != 0; r += 1)
+        {
+            wanted += 1;
+            for (uint64_t i = 1; i < table.count; i += 1)
+            {
+                const bool found = strcmp(foreign_corpus_symbol_name(&changed, &table, i), cases[c].renamed[r]) == 0;
+                ((Elf64_Sym*)(uintptr_t)&table.symbols[i])->st_name += found ? 1 : 0;
+                renamed += found ? 1 : 0;
+            }
+        }
+        const ForeignCorpusLoaded loaded = { .files = files, .count = 1, .collects = cases[c].collects };
+        ForeignCorpusContext context = {
+            .linker = "the changed copy",
+            .lld = true,
+            .quiet = true,
+            .ours = &ours,
+            .theirs = &changed,
+            .loaded = &loaded,
+        };
+        const uint32_t differs = changed.valid && renamed == wanted ? foreign_corpus_judge(&context, arena) : UINT32_MAX;
+        const uint64_t excused = context.documented[FOREIGN_CORPUS_REASON_COLLECTED];
+        char what[256];
+        snprintf(what, sizeof(what), "%s: differs %#x, %" PRIu64 " rows excused", cases[c].name, differs, excused);
+        foreign_test_expect(&corpus->tally, differs == (cases[c].same ? 0 : BUSTER_FOREIGN_CORPUS_DIFFERS_SYMBOLS), "garbage collection excuses what a file defines, up to its share, and nothing else", what);
+        foreign_corpus_free_copies(&context.copies);
+        arena_pop_to(arena, copy_mark);
+    }
+    arena_pop_to(arena, mark);
+}
+
 // The comparison of link-foreign's file with one reference linker's (see the top of foreign_corpus_test.c), with the
 // files that each says it loaded.
 static void foreign_corpus_compare(ForeignCorpus* corpus, const DynamicTestImage* ours, const ForeignCorpusLoaded* our_files, String8 file,
@@ -2167,12 +2284,7 @@ static void foreign_corpus_compare(ForeignCorpus* corpus, const DynamicTestImage
                 printf("    %s differs, as documented: %" PRIu64 ": %s\n", linker, context.documented[reason], foreign_corpus_reasons[reason]);
             }
         }
-        free(context.copies.groups.values);
-        free(context.copies.names.values);
-        free(context.copies.locals.values);
-        free(context.copies.merged.values);
-        free(context.copies.tables.values);
-        free(context.copies.owners.values);
+        foreign_corpus_free_copies(&context.copies);
     }
     arena_pop_to(arena, mark);
 }
