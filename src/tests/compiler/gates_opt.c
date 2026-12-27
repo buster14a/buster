@@ -2973,7 +2973,7 @@ static bool wf_opt_tail(const WfGateCfg* cfg)
     // Indexed by the number of calls from the first function to the second.
     static const char* const pairs[][16] = {
         { "count count", "total total", "turn turn", "stack stack", "fill fill", "cancel cancel",
-          "product product", "bits bits", "both both", NULL },
+          "product product", "bits bits", "both both", "route route", "drain drain", NULL },
         { "fib fib", "local local", "parameter parameter", "dynamic dynamic", "vla vla", "aligned aligned", "twice twice",
           "replaceable replaceable", "variadic variadic", "duplicate duplicate", "after after",
           "rounded rounded", "odd even", "even odd", NULL },

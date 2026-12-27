@@ -69,6 +69,31 @@ long both(long n)
     return n + both(n - 1);
 }
 
+// Each table entry and the default must still reach its own argument and accumulator updates.
+unsigned route(unsigned n, unsigned x)
+{
+    if (!n) return x;
+    switch (n & 7u)
+    {
+        case 0: return route(n - 1, x + 3);
+        case 1: return x + route(n - 1, x ^ n);
+        case 2: return route(n - 1, x * 5);
+        case 3: return n + route(n - 1, x + 7);
+        case 4: return route(n - 1, x >> 1);
+        case 5: return route(n - 1, x - n);
+        default: return route(n - 1, x + n) + 1;
+    }
+}
+
+// No parameters and no accumulator, so the loop header has no phis.
+static volatile int remaining = 1000000;
+int drain(void)
+{
+    if (!remaining) return 17;
+    remaining -= 1;
+    return drain();
+}
+
 // These must keep calls. The preceding invocation's local, parameter or dynamic object is still live.
 int local(int n, int *p)
 {
@@ -158,6 +183,8 @@ int main(void)
     printf("%ld %ld %ld %ld %ld %d\n", count(40000000, 0), total(40000000), fib(20),
            turn(1000001, 1, 2, 3), stack(100001, 1, 2, 3, 4, 5, 6, 7), x);
     printf("%d %u %u %ld\n", cancel(2), product(13), bits(5), both(1000000));
+    int drained = drain();
+    printf("%u %d %d\n", route(1000000u, 42u), drained, remaining);
     printf("%d %d %d %d %d %d\n", local(3, &x), parameter(3, &x), dynamic(3, &x), vla(3, &x), aligned(3, &x), twice(2));
     int value = after(8);
     printf("%d %d %d %d %d %d %.17g %d\n", replaceable(3), variadic(3), mixed(6), duplicate(5), value, visits, rounded(13), even(12));

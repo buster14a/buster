@@ -124,7 +124,8 @@ A function's size is the number of its lowered rows, each of which is an operati
 
 - `wf_gates`' `self` gate runs `opt/exec/tail.c` at `-O2` with and without inlining, checks its output against clang
   and counts calls in the object. Both `count` and `total` run to depth 40,000,000. The tests also cover multiple
-  recursive edges, stack arguments, wrapping arithmetic, escaped addresses, `setjmp` and mutual recursion.
+  recursive edges, a switch table, a loop without parameters, stack arguments, wrapping arithmetic, escaped
+  addresses, `setjmp` and mutual recursion.
 
 - **Programs, in `wf_gates`' `self` gate:** `opt/exec/inline.c` has what the caller's code must keep: arguments, structures, names, control flow, stack objects,
   constants, calls, and the functions that stay calls. `opt/exec/inline_blocks.c` calls bodies of several blocks with arguments that say much,
