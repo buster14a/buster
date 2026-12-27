@@ -2268,6 +2268,9 @@ qualification can start.
 
 ## Wavefront gates on hosted runners
 
+The [offline comparison of w1 and the AVX2 shards](ci-wavefront-builds.md) records which compiles
+repeat and what each row must still prove (#6507).
+
 The wavefront compiler's fourteen gates (`tools/wavefront/wf_gates.c`, [guide](commands/wavefront.md#wf_gates)) run on
 every pull request and merge-queue candidate that changes code, and on every other run whose hosted rows run (#5466):
 9700x.yml's `wavefront` job, `Wavefront gates`, beside the rows, is drawn.yml's `wavefront` row, whose items `w1`
