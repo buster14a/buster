@@ -105,6 +105,12 @@ linker/client
   needs    linux
   today    correctness.tests: Test buster-ld's clients with and without its daemon
 
+linker/check-linked
+  proves   A linked program that has a wrong field, a missing name or files of another selection is refused, and a right one isn't
+  owner    runner
+  needs    linux
+  today    correctness.tests: Test the checker of linked programs
+
 linker/own-linker
   proves   Programs that buster links pass the tests themselves, and the start order is kept
   owner    runner
@@ -592,6 +598,11 @@ tools/fetch-suite
   proves   A link of mold's suite unpacked from the middle of the archive is what the whole has, and a changed or unsafe one is refused
   owner    runner
   today    9700x.yml glue fixture: fetch-suite
+
+tools/sandbox
+  proves   A program in the sandbox reaches no network, no file it wasn't given and no privilege, and ends with its limits
+  owner    runner
+  today    9700x.yml glue fixture: sandbox
 
 tools/source-checks
   proves   The style and one-return checks fail promptly without input and find what they should

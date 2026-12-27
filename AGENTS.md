@@ -373,6 +373,8 @@ index](docs/commands/README.md#detailed-sections).
 - `dco status, audit, compose` — `src/buster/tools/ci/dco.c` — [guide](docs/commands/dco.md).
 - `fetch-suite` (mold's benchmark suite, link by link) — `src/buster/tools/ci/fetch-suite.c` —
   [guide](docs/commands/fetch-suite.md).
+- `check-linked` (whether an output of it is right), `sandbox` — `src/buster/tools/ci/` —
+  [guide](docs/commands/check-linked.md).
 - `single_return list, check` (one return per function) — `src/buster/tools/ci/single_return.c` —
   [guide](docs/commands/ci.md).
 - `style list, show, lines, check, self-test` (layout rules, allowlist) — `src/buster/tools/ci/style.c` —
