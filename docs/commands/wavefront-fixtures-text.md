@@ -1,12 +1,12 @@
 # Wavefront value fixtures: text and preprocessing
 
-Fixtures of `tests/wavefront/values/`, which the `self` gate runs: each unit is built by `buster-wf-cc`
+Fixtures of `src/samples/compiler/values/`, which the `self` gate runs: each unit is built by `buster-cc`
 and by clang, linked with the same clang-built harness, and must print clang's values. The others are under
 [types, constants and initializers](wavefront-fixtures-values.md) and [expressions, calls and code](wavefront-fixtures-code.md).
 Part of [the wavefront guide](wavefront.md).
 
 ```sh
-./build/wf_gates --fixture values build/buster-wf-cc clang
+./build/wf_gates --fixture values build/buster-cc clang
 ```
 
 - `literals.c`: floating literals the lexer splits into pieces, in plain use, both conditional arms, a macro
@@ -38,6 +38,14 @@ Part of [the wavefront guide](wavefront.md).
 - `tiles.c`: literals of up to five pieces at every column, at every tile target from 16 to 80. A lexing
   round must not end inside a literal, and each object must equal the default target's. Its 64 `int loneN = 7 / 1;`
   lines hung the driver at 17 of those targets before #5312's fix (below).
+- `pp_runs.c` ([#5717](https://github.com/buster14a/buster/issues/5717)) checks function-like names before directives,
+  at the end of a header and across ordinary whitespace, including aliases, calls and pasted names. It also checks
+  nested lookups across define, undef and pop, and a pasted `__COUNTER__` that selects another expansion before
+  a conditional. Every tile target from 16 to 80 must give the same object. A batch repeats
+  `pp_runs_replay.h` to replay the parent around the name at the end of its child.
+- `pp_spill.c` ([#5717](https://github.com/buster14a/buster/issues/5717)) puts 262,144 null statements before
+  each of two function-like names, one at header EOF and one before a directive. At the default target both
+  names spill. Both must stay ordinary function calls. A 16-token target and a batch must give the cold object.
 - `pp_tmpl.c`: C17 preprocessor bytecode template, redefinition invalidation (`pdep` dedup and `>272`
   overflow fallback), dynamic `__LINE__` pasting, Tag-7 SIMD burst, Tag-8 fast patching, hoisted
   object/function X-list streaming, hideset disjointness, `#exp` spacing, and `__COUNTER__` exactness,
@@ -77,7 +85,9 @@ Part of [the wavefront guide](wavefront.md).
   instructions with it inside, 0.03 M (0.18%) with it outside, for about 5,500 candidate `#`s in 2,600 groups.
 - `hide_chain.c` ([#5372](https://github.com/buster14a/buster/issues/5372)): macro chains up to 300 levels deep,
   object-like and function-like, with `##`, through arguments and in `#if`, each ending in the macro at its top or
-  entered in its middle, which the hide set must still hold. Hide sets are runs of identifiers in `pp_hs_pool`
+  entered in its middle, which the hide set must still hold. One ends in a call whose name and parenthesis have
+  separate sets of over 300 identifiers, whose intersection is all of the chain (#6461): the search looked at the
+  low 8 bits of a count, and missed up to 16 in 256. Hide sets are runs of identifiers in `pp_hs_pool`
   with no size limit (63 before): a run under 255 is named by its start and length, a longer one by a two-word
   descriptor that descriptors grow down to from the pool's top (`wf_pp_hs_name`). A set that adds to a run ending
   at the pool's top extends it in place, so a nested expansion shares the hide set around it and a plain chain
@@ -254,7 +264,7 @@ Part of [the wavefront guide](wavefront.md).
   - **`wf_vl_long_names`** writes units with names of 65,535 characters in the source and in a header that each includes
     twice. Alone, in a batch, in reverse and without the preamble pool they give the same objects, which link with clang's
     harness.
-  - **C++:** `tests/wavefront/cxx/text-long.cpp` has raw strings and prefixes of those lengths.
+  - **C++:** `src/samples/compiler/cxx/text-long.cpp` has raw strings and prefixes of those lengths.
 - `str_lit.c` ([#5448](https://github.com/buster14a/buster/issues/5448)): `#` on a literal the engine keeps in its
   pools (a suffixed or wide integer, a floating constant, a u, U or negative character constant, and a plain
   integer or character constant from a replacement list) keeps its exact spelling at every macro level, including a

@@ -1,4 +1,4 @@
-# SPMD C and ISPC in `buster-wf-opt`
+# SPMD C and ISPC in `buster-opt`
 
 **Status: a contract. Nothing here is built yet.** It says what SPMD C means, which ISPC programs will compile, and how
 both become AVX-512 code. The issues for the milestones below are filed once it is accepted. Part of
@@ -17,7 +17,7 @@ SPMD code is written for one element and runs on many at once, one in each lane 
 .ispc -> a new ISPC front end (buster-ispc) -----+
 ```
 
-K-Gang is a new pass from IR to IR. `buster-wf-cc` doesn't change by a byte: it compiles the serial loop that `<spmd.h>`
+K-Gang is a new pass from IR to IR. `buster-cc` doesn't change by a byte: it compiles the serial loop that `<spmd.h>`
 gives every compiler without SPMD.
 
 **What it is for.** SQLite, Lua, musl and RAD hold almost no loops that would gain, by the counts that closed
@@ -67,7 +67,7 @@ place, as `kept++` would.
 | `_Uniform` | `uniform` | A declaration inside: one object for the whole gang |
 
 The words are reserved identifiers, which C leaves to compilers. The short names are macros, and `SPMD_NO_SHORT_NAMES`,
-defined first, leaves them out. `buster-wf-opt` defines `__SPMD_C__` as 1. Lane operations are functions of the header
+defined first, leaves them out. `buster-opt` defines `__SPMD_C__` as 1. Lane operations are functions of the header
 (`lane_claim`, [and more](#lane-operations)).
 
 **In every other compiler** the header gives the serial meaning. It needs C11 and nothing else:
@@ -175,6 +175,9 @@ _Foreach ( init ; condition ; step ) clauses statement       clauses: _Gang(N), 
 
 A neighbour in one bit-field unit counts as the same byte. **Breaking this rule is undefined behaviour, as breaking
 `restrict` is.** Within one iteration everything happens in C's order.
+
+In [plain C loops](wavefront-loop-independence.md) the compiler has to prove this rule itself. Overlapping
+accesses can have defined results that depend on the order of the iterations.
 
 ### What may cross iterations
 
@@ -320,7 +323,7 @@ x is a scalar of any arithmetic or pointer type. A gang-wide result is uniform.
 **Whether a program is accepted never depends on `-O`.** The order is always the same:
 
 1. The [reader that both drivers share](wavefront-one-front-end.md) learns the words' syntax and the types.
-2. B1 applies this document's rules, at `-O0` too: `buster-wf-opt` captures every function that holds one of the words.
+2. B1 applies this document's rules, at `-O0` too: `buster-opt` captures every function that holds one of the words.
 3. `_Strict` is checked on what K-Gang makes.
 4. Only then may a loop fall back. Each message names the loop's line and the expression.
 
@@ -396,15 +399,18 @@ language. I1 has to measure what stays scalar.
 
 ### Lanes that aren't there
 
-Each row is of one of three kinds. The IR verifier knows which, and refuses a row without the mask its kind needs.
+Each row is of one of two kinds. The IR verifier knows which, and refuses a row without the mask its kind needs.
 
 | Kind | Rows | In a lane that isn't there |
 | --- | --- | --- |
 | Masked | Loads, stores, gathers, scatters | No access, so no fault. A load or a gather gives 0 |
-| Guarded | Integer division and remainder | The divisor becomes 1, so nothing traps |
 | Total | All others | It runs, and its result isn't used |
 
-**A total row has a result for every input, and no effect but the floating-point status flags:**
+**Integer division and remainder are no rows.** No instruction divides integers lane by lane, so they are
+[written with total rows](wavefront-vectors.md#integer-division), through floating point. A divisor of 0 gives some number there and, in
+the environment below, no trap.
+
+**A total row has a result for every input and, with every exception masked, no effect but the floating-point status flags:**
 
 - Integer arithmetic wraps, with no `nsw`, `nuw` or `exact`. A shift by the width or more gives 0 or the sign, for bytes
   too.
@@ -413,8 +419,8 @@ Each row is of one of three kinds. The IR verifier knows which, and refuses a ro
   all ones if it is unsigned.
 
 **The floating-point environment** in a region is C's default: round to nearest, every exception masked, no flushing of
-subnormals. A region may raise flags that the serial loop wouldn't. C allows both while `FENV_ACCESS` is off, and makes
-running that code in another environment undefined (C17 7.6.1). So `FENV_ACCESS ON` at a region is an error. The
+subnormals. A region may raise flags that the serial loop wouldn't, by an integer division too. C allows both while
+`FENV_ACCESS` is off, and makes running that code in another environment undefined (C17 7.6.1). So `FENV_ACCESS ON` at a region is an error. The
 verifier also refuses [widened rows](wavefront-vectors.md#the-floating-point-environment) in a function that has it.
 Changing the environment inside a region is undefined, in a function that `_Ordered` calls too.
 
@@ -423,7 +429,7 @@ found.
 
 ### Machine operations, registers and the frame
 
-[Vectors and masks in `buster-wf-opt`](wavefront-vectors.md) has this design, with its reasons, worked cases and the
+[Vectors and masks in `buster-opt`](wavefront-vectors.md) has this design, with its reasons, worked cases and the
 places in the code that it touches. In short:
 
 | Question | Decision |

@@ -20,7 +20,7 @@ Do not add a push trigger or a candidate path filter. Do not treat a
 successful PR run or Measurement storage as a candidate's own hosted rows, and
 don't let native-evidence reuse suppress them. `changes --self-test` checks the
 triggers, concurrency and hosted-scope policy with counterexamples, a restored
-push trigger among them. `tests/ci/evidence-fixtures.c` nightly checks the candidates' evidence
+push trigger among them. `src/tests/tools/ci/evidence-fixtures.c` nightly checks the candidates' evidence
 and coverage. Before the queue, every push ran its own hosted rows (#1271):
 the plain rows in the nightly mode (#2057), and the full matrix before it.
 
@@ -31,7 +31,7 @@ item before its suite, and the advisory affected-test plan went with the C
 compile path (#5156). The records
 and their reproduction remain.
 
-`tools/ci/feedback.c` records each item's build and suite. Each record holds:
+`src/buster/tools/ci/feedback.c` records each item's build and suite. Each record holds:
 
 - the log and the exact inventory and runner arguments (`command.sh`,
   `selected.tests`);
@@ -44,14 +44,14 @@ and their reproduction remain.
   shard that the costs' deal gave none of a non-empty inventory's commands
   passes: shard 1's time outside the suite (`first-shard`) can exceed a short
   inventory's share, as it did on three rows when #5156 left 25 headings. A
-  runner that read no command at all stays incomplete. `tests/ci/feedback.c`
+  runner that read no command at all stays incomplete. `src/tests/tools/ci/feedback.c`
   (a glue fixture) checks each classification with a stand-in compiler.
 
 The item uploads the records as `feedback-ROW-SANITIZER-O3-shardK-ATTEMPT`.
 To replay one, check out its `revision` clean and run `bash
 /path/to/artifact/reproduce.sh` on Ubuntu 26.04:
 
-- The CPU must pass the vector probe (`tools/ci/vector-probe.c`). A `native`
+- The CPU must pass the vector probe (`src/buster/tools/ci/vector-probe.c`). A `native`
   record needs the recorded CPU model too.
 - It uses the original run's prepared offline inputs through `gh` while
   they're retained. Otherwise it acquires them again and refuses an apt closure
@@ -64,7 +64,7 @@ A full rerun on GitHub is `9700x.yml`'s `full` dispatch. Locally,
 the same records:
 
 ```sh
-clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/feedback.c -o /tmp/feedback && BUSTER_COMPILER=build/compiler /tmp/feedback run build/feedback full --jobs 4
+clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/feedback.c -o /tmp/feedback && BUSTER_COMPILER=build/compiler /tmp/feedback run build/feedback full --jobs 4
 ```
 
 ## The merge queue
@@ -81,6 +81,8 @@ nothing, since the queue tested it before it landed.
     #2924);
   - the Wavefront gates' items `w1`, `w2`, `m1` and `t1` in the drawn `wavefront`
     row (#5466, #5467, #5966; a pull request runs `w1` and `w2` alone);
+  - the same gates for the AVX2 version, `v3-1` to `v3-4` in `hosts.yml`, and
+    `fw1`'s campaign, `v3-5` (#6270; a pull request runs `v3-1` and `v3-2` alone);
   - the performance readers' one job and the CI glue fixtures (#5464);
   - two fuzz items in one drawn job, `fl1` (the expanded linker libFuzzer entry,
     override and crash/replay proof) and `fw1` (the Wavefront C17 libFuzzer
@@ -115,13 +117,13 @@ nothing, since the queue tested it before it landed.
   reads the list from the workflow. A CMake file whose change is to comments
   alone touches none (`changes_comment_only`; [the CI guide](../ci.md)). A
   pull request runs them from their own triggers.
-- **Invalidated candidates.** The `stale` job (`bash tools/ci/nightly-worker.c stale
+- **Invalidated candidates.** The `stale` job (`bash src/buster/tools/ci/nightly-worker.c stale
   DIR`, decided by `nightly stale --run RUN < CANDIDATES`) and
   `.github/workflows/cancel-destroyed-queue.yml` (on `merge_group: [destroyed]`)
   cancel unfinished candidate runs whose branch GitHub deleted or moved and whose
   commit isn't on main. Neither gates, and a failed read cancels nothing.
 - **Aggregate.** The required aggregate passes a candidate only through its
-  coverage step, `bash tools/ci/nightly-worker.c coverage DIR`. That step reads the
+  coverage step, `bash src/buster/tools/ci/nightly-worker.c coverage DIR`. That step reads the
   run's jobs and runs `nightly coverage --run RUN < FACTS`, which needs:
   - the performance readers' job, `First-party performance readers` (#5464;
     a native plain verdict, which it needed until then, counts for nothing);
@@ -155,7 +157,7 @@ nothing, since the queue tested it before it landed.
   (`timings --accounting`, #2034). Failed reads do not prove invalidation.
   Phases come from step-name prefixes: name a check `Check`, `Test`, `Keep`,
   `Qualify`, `Audit`, `Exercise`…, and an artifact step `Keep the`, `Upload`
-  or `Publish`. `tests/ci/timings.c` fails if a step of the policy job (the
+  or `Publish`. `src/tests/tools/ci/timings.c` fails if a step of the policy job (the
   first useful feedback) is not correctness, and lists every workflow step
   name `timings --classify` leaves unclassified (#5151).
 - **Policy pins.** `changes --self-test` pins the trigger, the concurrency
@@ -164,32 +166,33 @@ nothing, since the queue tested it before it landed.
   shared slot, a skipped selector or coverage step, an auxiliary workflow never
   called or not awaited, and its list unchecked.
 - **Campaign shell resolution.** The hosted policy job builds
-  `tools/ci/campaign-step.c` into `$RUNNER_TEMP/campaign-step-bin`, appends that
+  `src/buster/tools/ci/campaign-step.c` into `$RUNNER_TEMP/campaign-step-bin`, appends that
   directory to `$GITHUB_PATH`, and invokes a step through
   `shell: campaign-step {0}`. The preparation and measurement jobs install and
   use the same shell from PATH, which the runner resolves before launching a
   step.
 
 - **One return per function.** The policy job's `Check one return per
-  function` builds `tools/ci/single_return.c` with `clang` and runs `check`
-  over every tracked C file under `src/` and `tools/` (#5182). It lexes each
+  function` builds `src/buster/tools/ci/single_return.c` with `clang` and runs `check`
+  over every tracked C file under `src/` (#5182), but for the samples and the
+  programs in `src/tests/tools/ci/`. It lexes each
   file, skipping comments, literals and directives; each `#elif`/`#else` arm
   starts from its `#if`'s state, and `#endif` resumes from the first arm's end.
   A function body with more than one `return`, or one before its end, fails
   the check, which prints each with its line; `list` prints them as
   `path function`. From the repository root:
   ```sh
-  clang -std=c17 -O2 -Wall -Wextra -Werror -o build/single_return tools/ci/single_return.c
-  git ls-files -z -- 'src/*.[ch]' 'tools/*.[ch]' | build/single_return check
+  clang -std=c17 -O2 -Wall -Wextra -Werror -o build/single_return src/buster/tools/ci/single_return.c
+  git ls-files -z -- 'src/*.[ch]' ':!src/samples' ':!src/tests/tools/ci' | build/single_return check
   ```
   The path list is NUL-separated on standard input; a terminal or empty input
   fails promptly with that piped command instead of waiting or passing an
   empty scan.
 
 - **Layout rules.** The policy job's `Check the coding style's layout rules`
-  builds `tools/ci/style.c` with `clang`, runs its samples (`style self-test`) and
-  then `style check tools/ci/style-allowed.txt` over every tracked path
-  (#5338, part of #5337). In C files under `src/` and `tools/` it checks
+  builds `src/buster/tools/ci/style.c` with `clang`, runs its samples (`style self-test`) and
+  then `style check src/buster/tools/ci/style-allowed.txt` over every tracked path
+  (#5338, part of #5337). In C files under `src/`, with the same two exceptions, it checks
   `braces` (a block for every `if`, `else`, `for`, `while`, `switch` and `do`),
   `brace-line` (the opening brace of a function, statement or type body starts
   its line; `else` gets a line of its own), `statements` (nothing after a
@@ -199,7 +202,7 @@ nothing, since the queue tested it before it landed.
   own `#ifndef NAME` and a lower-case name, which renames an identifier as
   `#define main tool_main` does, aside). `paths` fails a repository path
   with a file extension that those files' comments or a Markdown file name and
-  Git doesn't track; a path inside a longer one (a URL, another repository's)
+  Git doesn't track, also one without its `src/buster/` or `src/` in front (`linker/gc.c`, `tests/lane.c`); a path inside a longer one (a URL, another repository's)
   or with a component in capitals (`NAME.c`) is not read as one. Macro bodies
   and string literals aren't checked.
   The allowlist's lines are `rule path count`: the most breaks of the rule the
@@ -210,28 +213,28 @@ nothing, since the queue tested it before it landed.
   format. After fixing a file, lower or remove its lines in the same change.
   `style lines PATH` prints clang-format's `--lines=N:N` arguments for PATH's
   breaks of `braces`, `brace-line` and `statements`, so that
-  `clang-format --style=file:tools/ci/style.clang-format $(git ls-files -z | build/style lines PATH) -i PATH`
+  `clang-format --style=file:src/buster/tools/ci/style.clang-format $(git ls-files -z | build/style lines PATH) -i PATH`
   lays out those lines and no others (#5353 did the wavefront engine so, its
   machine code unchanged); run it again until it prints nothing.
   From the repository root, the local invocation is:
   ```sh
-  clang -std=c17 -O2 -Wall -Wextra -Werror -o build/style tools/ci/style.c
-  git ls-files -z | build/style check tools/ci/style-allowed.txt
+  clang -std=c17 -O2 -Wall -Wextra -Werror -o build/style src/buster/tools/ci/style.c
+  git ls-files -z | build/style check src/buster/tools/ci/style-allowed.txt
   ```
   A terminal or empty input is refused promptly with the full piped command
   instead of waiting or treating an empty scan as a pass; `style self-test`
-  does not read standard input. `tests/ci/source-checks.c` checks terminal
+  does not read standard input. `src/tests/tools/ci/source-checks.c` checks terminal
   stdin (a PTY), `/dev/null`, an empty pipe and valid piped input for both
   checks in the `glue` job; run it locally with
-  `clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/source-checks.c -o build/source-checks`
-  and `build/source-checks build/style build/single_return`.
+  `clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/source-checks.c -o
+  build/source-checks` and `build/source-checks build/style build/single_return`.
 
 [The merge queue](../ci.md#the-merge-queue) has the details and the ruleset's
 settings.
 
 ## The inventory
 
-[`tests/inventory.txt`](../../tests/inventory.txt) names every test, gate and
+[`src/tests/inventory.txt`](../../src/tests/inventory.txt) names every test, gate and
 check, with what it proves, who runs it and how. Issues and designs use these
 names ([why](../structure.md#the-inventory)). The policy job's `Check the
 inventory of tests and checks` holds the file to what there is.
@@ -251,17 +254,18 @@ inventory of tests and checks` holds the file to what there is.
   entry's name stays.
 
 ```sh
-clang -std=c17 -O2 -Wall -Wextra -Werror -o build/inventory tools/ci/inventory.c
+clang -std=c17 -O2 -Wall -Wextra -Werror -o build/inventory src/buster/tools/ci/inventory.c
 build/inventory check
 ```
 
-It also fails on what stands there unrun: a file in `tests/ci`, a test command
+It also fails on what stands there unrun: a file in `src/tests/tools/ci`, a test command
 of `build/compiler`, and a workflow that is only called. For the first two it
 reads the commands of the steps, the fixtures and the rows, and the sources of
 the programs that these run. There a command counts, an `#include`, and a path
 in a call that compiles or opens it (`reach_literal` has the functions). A
 comment, a message or a longer name doesn't. A program that puts the path
-together needs a line of its own, `PROGRAM: FILE`.
+together needs a line of its own, `PROGRAM: FILE`. So does a tool that nothing
+runs but a person, `TOOL: OPTION FILE`.
 
 **It reads texts and traces nothing.** A step whose condition never holds, or a
 call that is never made, looks to it like any other. The results of a run are
@@ -289,9 +293,9 @@ job on GitHub-hosted Ubuntu 26.04. It checks the triggering merge revision,
 including documentation-only changes. The job uses the pinned CI Clang and
 the ordinary vector Release build's translation units and flags from
 `build.sh print-sources` and `build.sh print-compile-flags`, plus `buster-ld`'s
-unit (`src/buster/compiler/buster_ld.c`, the same flags) and the wavefront
-engine's drivers (`tools/wavefront/wf_cc.c` and `wf_driver.c`, with the compile flags
-of `tools/wavefront/drivers.flags`, #5465, #5964). It uses one
+unit (`src/buster/app/ld.c`, the same flags) and the wavefront
+engine's drivers (`src/buster/app/cc.c` and `tests/compiler/driver.c`, with the compile flags
+of `src/buster/app/drivers.flags`, #5465, #5964). It uses one
 analyzer process per available CPU. Static analysis does not execute the
 compiler or need an AVX-512 runner.
 
@@ -302,33 +306,33 @@ build configuration such as libFuzzer needs its own analysis invocation.
 [Hosted timing evidence](https://github.com/buster14a/buster-performance/tree/4087a9e563960f17e9e1fc2729f7904e12343270/docs/measurements/merge-queue-clang-analyzer-2026-11-18).
 
 The same job then compiles and links the wavefront drivers (`buster-wf`,
-`buster-wf-cc` and `wf_gates`, #4961) with the pinned Clang and `tools/wavefront/drivers.flags`
+`buster-cc` and `wf_gates`, #4961) with the pinned Clang and `src/buster/app/drivers.flags`
 ([the wavefront guide](wavefront.md#build-commands-zen-5--benchpress)), even when
 the analysis failed. They are no `build.sh` units. It builds them with the
 Zen 5 version's flags and does not run them; the `wavefront` job runs them, built with
 the same flags, on a drawn AVX-512 runner ([CI guide](../ci.md#wavefront-gates-on-hosted-runners), #5466).
-The step also builds the data-movement tracer's harness (`tools/wavefront/wf_memtrace.c`, #5687), runs its
+The step also builds the data-movement tracer's harness (`src/buster/tools/dev/memtrace.c`, #5687), runs its
 `--self-test` (plain C on a made-up trace, without Pin) and checks its stage-marked driver
-(`tools/wavefront/wf_memtrace_cc.c`) with `-fsyntax-only`, since nothing else builds them.
+(`src/buster/tools/dev/memtrace_cc.c`) with `-fsyntax-only`, since nothing else builds them.
 
 ## Sharing the 9700X
 
 Correctness CI runs on GitHub-hosted Ubuntu 26.04 with the official stable
 Clang/LLVM 23.1.4 release, in native host builds (the baseline `x86-64` rows
-are gone, #2924). A native build needs a CPU with `host_isa.h`'s complete
+are gone, #2924). A native build needs a CPU with `isa.h`'s complete
 vector feature set, so the native row was drawn on qualifying runners too,
 until #5464 dropped it as a duplicate of the vector row's plain configuration.
 The matrix is the vector row (#2033): the
-explicit vector target (`BUSTER_HOST_ARCH=vector`, `host_isa.h`'s predicate),
+explicit vector target (`BUSTER_HOST_ARCH=vector`, `isa.h`'s predicate),
 whose plain configuration's item (`n1`, one since #5464; 4 shards before) each draw's collector
 assigns, by rank, to the hosted runners whose probe found their CPU qualifies
-(`tools/ci/vector-draw.c`, tested by `tests/ci/vector-draw.c`), drawn in
+(`src/buster/tools/ci/vector-draw.c`, tested by `src/tests/tools/ci/vector-draw.c`), drawn in
 up to 4 levels, with no emulation; an item no qualifying CPU held fails it as
 incomplete ([The vector row](../ci.md#the-vector-row)). Where the sanitizer rows
 run, the vector row runs the plain and the three sanitizer
 configurations, 4 items in one pool of draws, the costliest first. Each
 configuration's item 1 builds its compiler; with more items it would publish it
-for the others to install (`tools/ci/hosted-product.c`, #2032), a publish that
+for the others to install (`src/buster/tools/ci/hosted-product.c`, #2032), a publish that
 `BUSTER_VECTOR_SHARDS` 1 skips (#5464). Its race fixture is
 `.github/workflows/vector-claim-race.yml`.
 Artifact rendezvous uses the job-scoped Results service through
@@ -337,7 +341,7 @@ vector rows have a 16-request REST ceiling, including quota observations;
 reruns use bounded identity reads and refuse unknown state. The verdict
 reports request ledgers and shared-quota headers; see [Vector REST
 budget](../ci.md#vector-rest-budget-2309). After changes, run the shell
-fixture above and `node tests/ci/vector-runtime.cjs`; both run in the PR's
+fixture above and `node src/tests/tools/ci/vector-runtime.cjs`; both run in the PR's
 `CI glue fixtures` job, which a pull request runs when it changes the glue's
 inputs (`glue`, `BUSTER_CHANGES_GLUE_PATHS`; every candidate runs it, #5464).
 The draw also times three fixed amounts of work on each qualified CPU
@@ -353,16 +357,16 @@ measurements, the exact threshold, timeouts, old artifacts and duplicate
 records. See [The vector row](../ci.md#the-vector-row) for the format and limits.
 Each row (`.github/workflows/hosted-correctness.yml`, which the test job calls
 per row) runs its inventory as its own number of shards, a runner each:
-`parallel --shard K/N --costs tools/ci/costs/ROW.costs` deals the commands by
+`parallel --shard K/N --costs src/buster/tools/ci/costs/ROW.costs` deals the commands by
 the row's hosted costs, the same deal on every shard's runner, so the shards run
 each command once ([Shard costs](#shard-costs)). Each vector configuration
 builds its compiler once, on a qualifying CPU, and its items verify and run that
-product (`tools/ci/hosted-product.c`; [Shared row
+product (`src/buster/tools/ci/hosted-product.c`; [Shared row
 products](../ci.md#shared-row-products), #2032); the `native` plain row's items,
 drawn on qualifying CPUs as the vector row's are (#2924), each built their own
 (a native build must run on the CPU it was built for), which is why the
 `native` sanitizer rows went (#2032) and the plain one in #5464. Run
-`tests/ci/hosted-product.c` after changing the product's packing, identity
+`src/tests/tools/ci/hosted-product.c` after changing the product's packing, identity
 or checks. A plain row's test step took 14.6 minutes on one 4-CPU runner; its
 4 shards took about 4 to 6; after #5396's deletions the inventory is 15 linker
 commands, and each configuration runs it as one item (#5464). The constrained
@@ -386,15 +390,15 @@ switching it recompiles that unit and relinks (#4616); the default entry,
 `fuzz.c`, dispatches by magic into ELF imports, shared libraries, archives,
 linker scripts and compressed debug streams (#5386, #5468). Hosted `fl1`
 builds the compiler once for the explicit vector target and runs its expanded
-default-entry campaign, a 100-input `entry_override.c` campaign and the
-`entry_probe.c` crash/replay proof in that tree; `fw1` builds
-`tools/wavefront/wf_fuzz.c` with clang and the explicit vector flags,
+default-entry campaign, a 100-input `tests/fuzz_entry_override.c` campaign and the
+`tests/fuzz_entry_probe.c` crash/replay proof in that tree; `fw1` builds
+`src/tests/compiler/fuzz.c` with clang and the explicit vector flags,
 ASan+UBSan+libFuzzer and `BUSTER_WF_CHECK_LABELS=1`, seeds it from
-`tests/wavefront/` and runs its own planted crash/replay proof. The two items
+`src/samples/compiler/` and runs its own planted crash/replay proof. The two items
 draw in parallel, each has 10,000 inputs on merge-queue candidates and 100,000
 on scheduled/manual runs, and only a failed run uploads its executables. The
 drawn matrix's compiler builds run at `-O3` throughout; the standalone
-Wavefront fuzzer builds with clang at `-O0 -g`.
+Wavefront fuzzer builds with clang at `-O0 -g`, and at `-O1 -g` for AVX2 (`v3-5`).
 `BUSTER_SANITIZER_OPTIMIZATION=1|2|3` remains available for explicit diagnostic builds.
 See `docs/ci.md` for usage and the precise coverage boundaries.
 After all the hosted variants and fuzz jobs a run has pass on the same triggering revision, Benchpress
@@ -403,16 +407,16 @@ benchmarks, reusing one build and the existing shared lock. Pull requests never
 run it (#2055, the owner's choice on 2026-11-10): hosted correctness qualifies a
 pull request, and native correctness and measurements run on its merged
 first-parent state in the nightly window. The required aggregate passes a pull
-request on its hosted rows and says so. Hosted rows and full native runs share `tools/ci/correctness.tests`.
+request on its hosted rows and says so. Hosted rows and full native runs share `src/buster/tools/ci/correctness.tests`.
 A backlog state reusing its exact merge-queue candidate's successful full vector
-contract runs `tools/ci/znver5-smoke.tests` on the measured binary. Snapshot and
+contract runs `src/buster/tools/ci/znver5-smoke.tests` on the measured binary. Snapshot and
 manual full runs exercise the complete native inventory. Benchmark preparation
 stages the pinned Wavefront corpora in the campaign directory and runs the full
 `wf_gates --inputs` suite natively before any block; the `wavefront` block reads
 the same staged inputs to track `wf_bench` on the pinned SQLite, Lua 33-unit,
 musl 1,336-unit, c-testsuite 220-unit and RAD corpora with CPU pinning and the
 harness's SMT-sibling check. Native preparation and the Zen 5 bundle build
-`buster-ld`, `buster-wf`, `buster-wf-cc`, `wf_gates` and `wf_bench` alongside
+`buster-ld`, `buster-wf`, `buster-cc`, `wf_gates` and `wf_bench` alongside
 `build/compiler`. The `wavefront` benchmark in `changes_benchmarks` selects
 those recipes for Wavefront-only changes; linker-only changes skip it. Failed, cancelled or
 skipped hosted tests cannot queue the hardware job; failed native tests cannot
@@ -432,7 +436,7 @@ Ready/draft transitions start a new run and cancel the superseded run in the
 same PR group. The required aggregate passes a code-changing draft on its hosted
 rows as it does a ready PR, and the selector's legitimate no-code exemption
 still passes. Its C predicate in
-`tools/ci/qualification.c` exhaustively tests the allowed outcomes, including
+`src/buster/tools/ci/qualification.c` exhaustively tests the allowed outcomes, including
 missing/invalid/skipped results and event/selector consistency.
 See [the CI guide](../../docs/ci.md) for tool and frozen-input setup.
 
@@ -479,14 +483,15 @@ there at a time, so everything takes one lock:
   what changes each. The daily and dispatched runs time them all. A step gated so also runs on
   the pull request that changes it.
   The same holds for the linkers' baselines and floors, mold's and wild's
-  foreign phases and the first-party performance readers' qualification (`tools/performance`, `docs/performance`,
+  foreign phases and the first-party performance readers' qualification (`src/buster/tools/dev/performance`,
+  `docs/performance`,
   `web/perf`, their pin; a change to `docs/performance` alone runs the job for
   it). A push
   to main runs none of them before the nightly mode: its pull request's run
   measured what it changes, and the full set took the job past its 10 minutes.
   The daily and dispatched runs, and the nightly snapshot's, have 25 minutes;
   a nightly backlog run has a pull request's 20.
-- The `changes` job's selector is `tools/ci/changes.c`, with those tables:
+- The `changes` job's selector is `src/buster/tools/ci/changes.c`, with those tables:
   the job builds it with the hosted runner's `clang`, then `--self-test` checks it
   before it decides, and fails the job (so that `test` runs everything) when
   its tables and the workflow disagree: an output a step reads that it doesn't
@@ -514,7 +519,7 @@ there at a time, so everything takes one lock:
   product is built once and verified by its items, for the triggering revision,
   with the ownership check on the build's tree, the items' wait for the build, its
   SHA-256 and their verified install, nothing from a cache or another run); and
-  when the vector row's probe, `host_isa.h`'s predicate and the build's vector
+  when the vector row's probe, `isa.h`'s predicate and the build's vector
   flags fall out of step, or its records and products stop being per attempt
   and non-overwriting, or its candidates take items without their collector's
   assignment, or a draw lacks its collector (`changes_vector_policy`); and
@@ -525,7 +530,7 @@ there at a time, so everything takes one lock:
   selector doesn't read the row workflow's steps: a change to that file runs
   the steps it gates on `performance`. Run it
   locally with `clang -std=c17 -O2 -Wall -Wextra -Werror -o /tmp/changes
-  tools/ci/changes.c && /tmp/changes --self-test` after changing a gate, a
+  src/buster/tools/ci/changes.c && /tmp/changes --self-test` after changing a gate, a
   benchmark's step, the tables, the rows or the shards. Its hosted policy pins the 9700X
   preparation job's `needs` (`[changes, evidence, test, fuzz, prepare-zen5]`),
   its `if:` (the `evidence` job's success and admission, hosted rows skipped only by evidenced reuse on a
@@ -543,13 +548,13 @@ Their setup reaches only GitHub's checkout, cache and artifact services, so an
 Ubuntu mirror, DNS or release-host outage can't fail a shard (#2275).
 
 - **Release inputs:** LLVM, CMake, Ninja, mold and wild, pinned by
-  `tools/ci/hosted-tools.lock` (`tools/ci/hosted-release.c`). They come from
+  `src/buster/tools/ci/hosted-tools.lock` (`src/buster/tools/ci/hosted-release.c`). They come from
   the `hosted-inputs-v1-…` cache, else the run's artifact `ARTIFACT-NAME`,
   which preparation publishes only when that cache didn't verify for it
   (#2372). It and the offline bundle below are kept 1 day. A job that installs
   none of LLVM's static libraries tries the smaller `hosted-tools-v1-…` cache
   first ([Reduced inputs](../hosted-toolchain.md#reduced-inputs-5967)).
-- **Offline inputs:** `tools/ci/hosted-offline.c`'s bundle, the run's
+- **Offline inputs:** `src/buster/tools/ci/hosted-offline.c`'s bundle, the run's
   companion artifact `ARTIFACT-NAME-offline`. It holds:
   - the apt closure of `setup-hosted.c`'s packages, resolved on the
     preparation's runner image, with a manifest of every package and version;
@@ -564,7 +569,7 @@ Ubuntu mirror, DNS or release-host outage can't fail a shard (#2275).
   `BUSTER_HOSTED_SET=wavefront`). Its apt closure adds the RAD Debugger's build
   packages, `qemu-user` (`qemu-x86_64` for the start check on CPUs without
   AVX-512) and Csmith to `setup-hosted.c`'s, and its `ci` directory holds
-  `tools/ci/fetch-pinned.c`'s corpora (the frozen corpus, c-testsuite, Lua
+  `src/buster/tools/ci/fetch-pinned.c`'s corpora (the frozen corpus, c-testsuite, Lua
   5.4.8 and the RAD Debugger, each through its pin) as `BUSTER_CI_CACHE` lays
   them out. Two caches keep it (`apt-key`, and `ci-key` from the pinning
   scripts), seeded by main's daily run. Only the wavefront item reads it: the
@@ -593,7 +598,7 @@ Ubuntu mirror, DNS or release-host outage can't fail a shard (#2275).
   (#2974), or an older image's `libdrm2` below mesa's floor (#4650), failed
   the job. In the merge queue, that dropped the candidate.
 
-Run `tests/ci/hosted-offline.c` after changing any of these scripts. It
+Run `src/tests/tools/ci/hosted-offline.c` after changing any of these scripts. It
 is network-free, and the preparation job runs it. `hosted-inputs-drill.yml`
 runs a shard's setup, and a warm preparation, with those hosts down. Details,
 failure handling and recovery: [Offline inputs](../hosted-toolchain.md#offline-inputs-2275).
@@ -601,16 +606,16 @@ failure handling and recovery: [Offline inputs](../hosted-toolchain.md#offline-i
 ## Shard costs
 
 Each hosted row deals its inventory to its shards by a table of its own,
-`tools/ci/costs/ARCH-SANITIZER-O3.costs` (#2031): the `native` and `vector`
+`src/buster/tools/ci/costs/ARCH-SANITIZER-O3.costs` (#2031): the `native` and `vector`
 rows (#2033), each sanitizer (the `x86-64` rows' tables went with them, #2924). Each table is
-`tools/ci/costs.c`'s output alone, never edited by hand. Its first line says
+`src/buster/tools/ci/costs.c`'s output alone, never edited by hand. Its first line says
 so, and `costs --self-test --root .`, which the selector's job runs on every
 pull request, fails a table that differs in any byte from what `costs refresh`
 would write. In particular it fails a table that lacks an inventory heading or
 names one the inventory doesn't have:
 
 ```sh
-cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing -Isrc tools/ci/costs.c -o build/costs
+cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing -Isrc src/buster/tools/ci/costs.c -o build/costs
 build/costs --self-test --root .
 ```
 
@@ -701,10 +706,10 @@ The 30 November collect is in
 - **Provenance.** The `#:` lines record the row, the runner's CPUs, the
   revisions measured and the CPUs drawn, each with its jobs.
 - **Collect.** After a full run (the nightly snapshot's, or a dispatched
-  `full` run), `clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/costs-worker.c -o /tmp/costs-worker && /tmp/costs-worker LOGS_DIRECTORY RUN...` fetches the given
-  runs' shard logs (`gh api repos/buster14a/buster/actions/jobs/ID/logs`, each
+  `full` run), `clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/costs-worker.c -o /tmp/costs-worker && /tmp/costs-worker LOGS_DIRECTORY RUN...`
+  fetches the given runs' shard logs (`gh api repos/buster14a/buster/actions/jobs/ID/logs`, each
   shard whose test step ran) and runs `costs collect --tests
-  tools/ci/correctness.tests --output tools/ci/costs LOG...`, then `costs
+  src/buster/tools/ci/correctness.tests --output src/buster/tools/ci/costs LOG...`, then `costs
   check`. Give it full runs together with recent main pushes, for more plain
   samples. `collect` writes each row the logs have. A log is data. One that
   lacks the job's name, its CPU, its checkout, or the runner's shard line and
@@ -714,27 +719,27 @@ The 30 November collect is in
   without the line, from its caller's one configuration), and its shard from its
   report, which must be the item's; a candidate that took no item has no
   report, and `costs-worker` skips it.
-- **Peaks.** `clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/costs-worker.c -o /tmp/costs-worker && /tmp/costs-worker --peaks LOGS_DIRECTORY RUN...` fetches the
-  runs' logs as a collect does and runs `costs peaks --tests
-  tools/ci/correctness.tests --costs tools/ci/costs LOG...`. It writes each row's
+- **Peaks.** `clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/costs-worker.c -o /tmp/costs-worker && /tmp/costs-worker --peaks LOGS_DIRECTORY RUN...`
+  fetches the runs' logs as a collect does and runs `costs peaks --tests
+  src/buster/tools/ci/correctness.tests --costs src/buster/tools/ci/costs LOG...`. It writes each row's
   peaks and the runners' memory into the existing tables and keeps their costs,
   for logs from runs since #2651, whose headings carry `MiB peak`. A command the
   logs don't sample keeps its peak. A later collect over such logs writes the
   peaks itself.
 - **Seed.** A row without logs yet takes another row's measurements: `build/costs
-  seed --tests tools/ci/correctness.tests --costs tools/ci/costs --row
+  seed --tests src/buster/tools/ci/correctness.tests --costs src/buster/tools/ci/costs --row
   vector-address-O3 --from native-address-O3`. Its `#: seeded ROW` line, first
   among the provenance lines, says whose they are; a collect over the row's own
   logs replaces the table, and a seeded table seeds no other. The vector
   sanitizer rows (#2033) ran their first full run (43027989712) on the native
   rows' seeded tables, and their tables are that run's draws' logs since.
 - **Refresh.** A pull request that adds, renames or removes a heading runs
-  `build/costs refresh --tests tools/ci/correctness.tests --costs
-  tools/ci/costs`. It keeps every measurement, estimates the new commands and
+  `build/costs refresh --tests src/buster/tools/ci/correctness.tests --costs
+  src/buster/tools/ci/costs`. It keeps every measurement, estimates the new commands and
   drops the removed ones; no logs are needed.
 - **Split.** A pull request that splits a heading into several, finer parts
   for the deal (#2658), runs `build/costs split --tests
-  tools/ci/correctness.tests --costs tools/ci/costs --map FILE` instead. FILE's
+  src/buster/tools/ci/correctness.tests --costs src/buster/tools/ci/costs --map FILE` instead. FILE's
   lines are `HEADING<TAB>NEW<TAB>WEIGHT`, one per new heading, and a heading
   may keep its title for one of them (or change `[N CPUs]` reservation, which
   rescales cost by `new_held / old_held` when `new_held < old_held` or vice
@@ -745,12 +750,12 @@ The 30 November collect is in
   measures it. Without the split, refresh would give a new part the row's median
   per CPU, a few seconds, and the deal would put a heading's parts on one shard.
   An unmeasured heading's parts stay estimates.
-- **Efficiency.** `build/costs efficiency --tests tools/ci/correctness.tests
+- **Efficiency.** `build/costs efficiency --tests src/buster/tools/ci/correctness.tests
   LOG...` reports measured CPU utilization (`cpu / (wall * held)`) for every
   multi-CPU `[N CPUs]` heading across shard logs, flagging over-reserved or
   overcommitted reservations.
-- **Plan.** `build/costs plan --tests tools/ci/correctness.tests --costs
-  tools/ci/costs/ROW.costs --shards 2-8 [--setup S] [--first S] [--deal
+- **Plan.** `build/costs plan --tests src/buster/tools/ci/correctness.tests --costs
+  src/buster/tools/ci/costs/ROW.costs --shards 2-8 [--setup S] [--first S] [--deal
   FILE]` predicts the runner's deal and schedule for each shard count, adding
   the table's `#: first-shard` to shard 1 unless `--first` gives another. For
   each N it prints the longest shard, the mean, the imbalance, the floor (the
@@ -761,7 +766,7 @@ The 30 November collect is in
   row's longest shard, mean, imbalance, span, runner-minutes and the CPUs drawn.
 
 The tables name their runner's CPUs (`#: runner-cpus 4`). With that line,
-`parallel` deals as `test_deal_scheduled` (`test_deal.h`) does: the costliest
+`parallel` deals as `test_deal_scheduled` (`tests/deal.h`) does: the costliest
 command first, each to the shard that, run on 4 CPUs as the runner runs it,
 would end the earliest with it. A deal by costs alone couldn't see that the
 shard holding a row's longest command also started its 8-CPU commands first,
@@ -792,7 +797,7 @@ A run of `9700x.yml` ("Tests and Zen 5 benchmarks", the only workflow that
 calls `hosted-correctness.yml`) whose first attempt failed only because jobs
 stopped in setup, before any test ran, has its failed jobs re-run once,
 automatically (#2276). `.github/workflows/rerun.yml` runs when the run
-completes (`workflow_run`). `tools/ci/rerun.c` decides from the attempt's jobs
+completes (`workflow_run`). `src/buster/tools/ci/rerun.c` decides from the attempt's jobs
 and steps and its cancelled jobs' annotations, and its `run` mode fetches them
 and asks for `rerun-failed-jobs`. The re-run runs tests that never ran,
 never ones that failed, so green keeps meaning the tests passed.
@@ -842,7 +847,7 @@ never ones that failed, so green keeps meaning the tests passed.
   | `Restore verified hosted release inputs` | `.github/actions/hosted-tools` |
   | `Acquire missing inputs once and verify the complete set`, `Acquire missing offline inputs once and check each as the jobs read it`, `Acquire missing wavefront inputs once and check each as the item reads it` | `prepare-hosted-tools.yml`'s acquisitions |
   | `Read the wavefront corpora from the offline bundle` | the wavefront item's read of its bundle (#5466) |
-  | `Install official Clang 23.1.4 and test tools`, `Install official Clang, sanitizer and libFuzzer runtimes` (the fuzz items' before #2924) | `tools/ci/setup-hosted.c` |
+  | `Install official Clang 23.1.4 and test tools`, `Install official Clang, sanitizer and libFuzzer runtimes` (the fuzz items' before #2924) | `src/buster/tools/ci/setup-hosted.c` |
   | `Fetch generic baseline startup objects and runtime for emulation` (historical: the scalar host's, gone with #2924) | the scalar host's baseline runtime script, removed |
 
   The corpus, c-testsuite and SQLite fetches it also listed went with the C
@@ -871,8 +876,8 @@ never ones that failed, so green keeps meaning the tests passed.
   It reads the files as text, so `changes` first parses every YAML file under
   `.github` with the runner's `yq`: `rerun.yml` didn't parse from 2026-12-19 to
   12-22, and GitHub ran none of its `workflow_run` triggers (#5962).
-  `tests/ci/rerun.c`, in the `CI glue fixtures` job, also runs
-  the cases recorded from the API in `tests/ci/rerun/cases.tsv` against their
+  `src/tests/tools/ci/rerun.c`, in the `CI glue fixtures` job, also runs
+  the cases recorded from the API in `src/samples/tools/ci/rerun/cases.tsv` against their
   reports and Markdown: the 2026-11-11 outage's push and pull request, test,
   build, timeout, fail-fast, lost-runner and self-hosted failures. It checks
   workflow mutants that the policy must refuse, and the glue against a fake
@@ -881,15 +886,15 @@ never ones that failed, so green keeps meaning the tests passed.
   --update` and read the difference.
 
 ```sh
-clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/rerun.c -o build/rerun
+clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/rerun.c -o build/rerun
 build/rerun --self-test --root .
-clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/rerun.c -o build/rerun-test
+clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/rerun.c -o build/rerun-test
 build/rerun-test
 ```
 
 ## Reuse and the nightly backlog
 
-`tools/ci/nightly.c` makes the decisions, `tools/ci/nightly-worker.c` is their API and
+`src/buster/tools/ci/nightly.c` makes the decisions, `src/buster/tools/ci/nightly-worker.c` is their API and
 Git glue, and [the CI guide](../../docs/ci.md#nightly-main-measurements) has
 the policy. In short:
 
@@ -913,7 +918,7 @@ the policy. In short:
   9700X run at a time, and only work that fits before 08:00, unless a manual
   `mode: run` gives an `override` reason. The snapshot's comprehensive run is
   required every cycle. States start at the epoch (the merge that added
-  `tools/ci/nightly.c`); earlier ones predate the worker and are reported as
+  `src/buster/tools/ci/nightly.c`); earlier ones predate the worker and are reported as
   out of scope. A state whose branch GitHub refuses to create is skipped for
   the rest of the job and reported ([docs/ci.md](../ci.md#the-coordinator-githubworkflowsnightly-backfillyml), "Refused branches").
 - The coordinator reads each state's immutable `nightly.c` declarations (its
@@ -940,10 +945,10 @@ the policy. In short:
   each state (native correctness, then its targeted measurements) in the
   02:00-08:00 window. `9700x.yml` has no daily schedule since 2026-11-05: the
   snapshot's comprehensive run is the daily run.
-- Tests: `clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/evidence-fixtures.c -o /tmp/evidence-fixtures && /tmp/evidence-fixtures nightly` (the self-test, also under ASan and UBSan,
-  and the glue against a fake `gh` and a merge history) and
-  `clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/evidence-fixtures.c -o /tmp/evidence-fixtures && /tmp/evidence-fixtures caches` (the 9700X's caches). Pull requests and
-  merge-queue candidates run both in the `glue` job (`CI glue fixtures`),
+- Tests: `clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/evidence-fixtures.c -o /tmp/evidence-fixtures && /tmp/evidence-fixtures nightly` (the self-test, also under ASan
+  and UBSan, and the glue against a fake `gh` and a merge history) and
+  `clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/evidence-fixtures.c -o /tmp/evidence-fixtures && /tmp/evidence-fixtures caches` (the 9700X's caches). Pull
+  requests and merge-queue candidates run both in the `glue` job (`CI glue fixtures`),
   beside the rows, which don't wait for them, and the required aggregate
   requires them (#2658); `changes` runs
   `nightly --self-test`, which also fails if the build or the inventory ever
@@ -954,7 +959,7 @@ the policy. In short:
 
 `nightly observe` assesses every expected closed Madrid date from
 **2026-11-07**, independently of the coordinator's success. Its read-only
-collector is `tools/ci/nightly-observe.c`; its independent hosted workflow is
+collector is `src/buster/tools/ci/nightly-observe.c`; its independent hosted workflow is
 `.github/workflows/nightly-observe.yml`, scheduled for 10:17, 14:17 and 20:17
 Europe/Madrid. It reads the existing ledger and exact coverage/run/attempt
 evidence, dispatches no work and creates no second ledger.
@@ -974,7 +979,7 @@ capture:
 
 ```sh
 mkdir -p build
-clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/nightly-observe.c -o build/nightly-observe
+clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/nightly-observe.c -o build/nightly-observe
 GITHUB_REPOSITORY=buster14a/buster build/nightly-observe build/nightly-observation
 ```
 
@@ -989,7 +994,7 @@ pass the observation's recorded epoch. This example uses 12:00 UTC on
 
 ```sh
 mkdir -p build
-cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/nightly.c -o build/nightly
+cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/nightly.c -o build/nightly
 build/nightly observe --since 2026-11-07 --now 1795694400 \
     --ledger build/nightly-observation/ledger.tsv \
     --observations build/nightly-observation/observations.tsv \
@@ -1007,8 +1012,8 @@ needed beyond the workflow artifacts' 90 days in `buster-performance`.
 Run the offline observer and existing nightly regressions:
 
 ```sh
-clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/nightly-observe.c -o /tmp/nightly-observe-fixtures && /tmp/nightly-observe-fixtures
-clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/evidence-fixtures.c -o /tmp/evidence-fixtures && /tmp/evidence-fixtures nightly
+clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/nightly-observe.c -o /tmp/nightly-observe-fixtures && /tmp/nightly-observe-fixtures
+clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/evidence-fixtures.c -o /tmp/evidence-fixtures && /tmp/evidence-fixtures nightly
 ```
 
 Fixtures cover whole-date loss, early failure, interruption, late records,
@@ -1020,8 +1025,8 @@ and report delivery must be observed separately.
 ## Queue and execution timing
 
 The hosted-only `CI latency report` workflow runs at 08:37 Europe/Madrid and
-on manual dispatch. `tools/ci/timings-worker.c` collects bounded API snapshots and
-`tools/ci/timings.c --accounting` reports all outcomes/collected attempts,
+on manual dispatch. `src/buster/tools/ci/timings-worker.c` collects bounded API snapshots and
+`src/buster/tools/ci/timings.c --accounting` reports all outcomes/collected attempts,
 first feedback and completion-proxy p50/p95, runner-minutes, reconciled phases,
 CPU classes, queue fate and finite-capacity limits. PR setup/build uses actual
 step spans and remains measurable without native tests. `Compare` and `Time`
@@ -1041,8 +1046,8 @@ scheduling or coverage policy. Backlog age links and quotes the existing
 #1439 nightly report rather than creating another ledger.
 
 Read [the metric definitions, configuration and replay recipe](../ci.md#ci-latency-baseline)
-before interpreting results. Run `clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/timings.c -o /tmp/timings-test && /tmp/timings-test` for the network-free
-regressions. Store raw live evidence in `buster-performance`, not this
+before interpreting results. Run `clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/timings.c -o /tmp/timings-test && /tmp/timings-test` for the
+network-free regressions. Store raw live evidence in `buster-performance`, not this
 repository's retired `docs/measurements` path.
 
 ## Campaigns and requested benchmarks
@@ -1058,7 +1063,7 @@ Failed-job reruns retain accepted blocks and their original observations.
 PR comments have a separate optional request path: exact commands, code
 trust, immutable identities, bounded native blocks and hosted reporting are in
 [Requested PR benchmarks](../ci.md#requested-pr-benchmarks). Its controller is
-`tools/ci/bench.c`; its API glue is `bench-request-worker.c`; `bench-run.c` extracts the
+`src/buster/tools/ci/bench.c`; its API glue is `bench-request-worker.c`; `bench-run.c` extracts the
 existing native recipes and replays their `time-runs` evidence, and also parses
 Wavefront recipes' paired `wf_bench` samples into the same metric/report shape
 (one metric object per group, with the corpora's medians summed in milliseconds);

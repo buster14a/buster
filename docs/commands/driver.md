@@ -6,7 +6,7 @@ requirements. [Command index](README.md).
 
 ## Module overview
 
-- `src/buster/compiler/main.c` is the executable's entry point:
+- `src/buster/app/main.c` is the executable's entry point:
   `./build/compiler COMMAND [ARGUMENT]...` runs one of its commands:
   `link-foreign`, `parallel`,
   `check-call-graph`, the profile tools ([profiling](profiling.md)) and the
@@ -22,7 +22,7 @@ requirements. [Command index](README.md).
   compiles no C, and has no `-c`, `-S`, `-E`, `-fsyntax-only`, `parse` or
   `check`, and no gcc-style link of sources and objects. The C compiler is the
   wavefront engine ([#4961](https://github.com/buster14a/buster/issues/4961)),
-  whose drivers are `buster-wf-cc` and `buster-wf` ([wavefront](wavefront.md)).
+  whose drivers are `buster-cc` and `buster-wf` ([wavefront](wavefront.md)).
   `link-foreign` links other compilers' objects
   ([foreign-driver](foreign-driver.md)). The assembler (`assemble`) and the
   disassembler (`disassemble`) were deleted in
@@ -43,17 +43,31 @@ made a link, while its address space is past 96 TiB, since each link keeps its
 arenas' reservations (64 GiB for the resolution's, 64 GiB a resolution lane's
 and 80 GiB for the link's). A reservation that fails anyway takes the oldest
 links' room. The link just made or patched always stays. The inputs' mappings
-are a separate cache, which a link's eviction leaves. A line with `-v`, `-V` or
-`--version` gets no response, so its client runs it itself: the version goes to
-standard output, which a response doesn't carry (#5844). Such a line takes no
-link's room.
+are a separate cache, which a link's eviction leaves. A line with `-v`, `-V`,
+`--version`, `--trace`, `-t`, `--print-map` or either spelling of
+`--print-icf-sections` gets no response, so its client runs it itself.
+The response cannot carry standard output (#5844, #6369). Such a line takes
+no link's room. For a cached
+`--icf=all` link, an edit can split or join a group of functions. The daemon
+relinks changed inputs in full.
+
+`buster-ldc` (`app/ldc.c`) is the client alone, 9 KB without a C
+library. Where no daemon serves the link, it starts the `buster-ld` beside it
+with the same arguments, and that one asks the daemon once more before it links
+by itself. Without a `buster-ld` beside it, it says so and ends with 127.
+So a daemon that never serves shows in no output. `src/tests/linker/client.c`, a
+correctness block, therefore puts a relay between each client and the daemon,
+which must have handed on one whole request, and runs `buster-ldc` alone in a
+directory. It also tries each client with no socket, a dead one and six false
+daemons, which close their listening socket with the first connection, so that
+nothing serves the second request.
 
 **What it checks before it serves a kept output**
 ([#6107](https://github.com/buster14a/buster/issues/6107)): the output, by its
 identity, size and time of modification; each input, by those and its time of
 its last change (`st_ctim`, which `touch -r` can't set back); and what else
 decided the link, which the link records as it looks (`foreign_ask` in
-`foreign.c`):
+`linker/resolve.c`):
 
 - the files of `--version-script`, `--dynamic-list`,
   `--export-dynamic-symbol-list`, `--symbol-ordering-file`, `-T` and `-dT`
@@ -83,9 +97,10 @@ directory is gone.
 A link that comes to read anything else of its process has to get it from there.
 Between links the daemon keeps the interpreter that it looked up on the host, for
 lines without `-dynamic-linker`, never one that a line gave. `buster-ld` and the
-thin client `buster-ldc` (`buster_ld_client.c`) each write the request: change
-both, and `BUSTER_LD_MAGIC` with them, so that a daemon of another version gives
-no answer. The test runs these cases through both.
+thin client `buster-ldc` (`app/ldc.c`) each write the request, whose
+form is in `linker/wire.h`, as is the answer's, for both, the daemon and the
+tests. Change `BUSTER_LD_MAGIC` there with it, so that a daemon of another
+version gives no answer. The test runs these cases through both.
 
 **Times that prove nothing.** Without the finer timestamps of Linux 6.13 and
 later (ext4, XFS, btrfs, tmpfs), the kernel stamps a change with its clock's
@@ -104,7 +119,7 @@ On the 9700X (#5397), a sweep of 220 small executables took 93 ms a pass with
 sqlite3's shell reached the byte budget at 743 MB of resident memory. With the
 1 TiB resolution arena that `link-foreign` reserves, the 149th cached link's
 reservations failed, so `buster-ld` reserves 64 GiB for it instead
-(`buster_ld.c`). `tests/foreign/daemon.c`, a correctness block, links through a
+(`app/ld.c`). `src/tests/linker/daemon.c`, a correctness block, links through a
 daemon and checks every patched output against a fresh link: its bytes, or, where
 a section was patched at a new size, its runs, symbols and line tables. Its table
 of what else decides a link (`daemon_test_besides`) has a row for each of the
@@ -163,7 +178,7 @@ A link with `-Map` or `--print-map` is relinked for every change of a size, and
 one with `--gc-sections` for every edit.
 
 **A link that merges**, as every link does but one with `--no-dedup-unwind` and
-`--no-merge-strings` (#5841), is patched where a fresh link would merge the same (`buster_ld_merged.c`,
+`--no-merge-strings` (#5841), is patched where a fresh link would merge the same (`linker/daemon_merged.c`,
 [#5900](https://github.com/buster14a/buster/issues/5900)). The daemon keeps what
 the merges left: the CIEs of each `.eh_frame` section that lost one, with where
 its FDEs point (`ExecutableCapture.cies`), and the literals' maps and pools
@@ -196,20 +211,20 @@ several (#5873), unless their order changes, which relinks.
 
 ## Response files
 
-`buster-ld`, the standalone linker executable (`buster_ld.c`, the CMake target
+`buster-ld`, the standalone linker executable (`app/ld.c`, the CMake target
 `buster-ld`, which `./build.sh --config Release` builds with the compiler and
 publishes as `build/buster-ld`, #5465), expands `@file` arguments before it reads its options
-(`main_response.c`, #1476). Arguments replace that word in place, including
+(`linker/response.c`, #1476). Arguments replace that word in place, including
 after `--`; write `./@name` to name a file whose basename starts with `@`.
 Nested paths use the process's working directory. `build/compiler link-foreign`
 expands none.
 
 Before anything else, `buster-ld`'s entry (`buster_ld_entry`, linked with `-Wl,-e,buster_ld_entry`; a link without
 it checks in `main`) asks the CPU which version of the linker it runs ([#5672](https://github.com/buster14a/buster/issues/5672),
-`host_tier.h`; [the wavefront guide](wavefront-throughput.md#start-up-a-compile-ends-before-glibc-starts-4961)
+`cpu.h`; [the wavefront guide](wavefront-throughput.md#start-up-a-compile-ends-before-glibc-starts-4961)
 has the selection). The entry runs before glibc starts, whose amd64v3 variant would itself need instructions an
 older CPU lacks. A build holds the Zen 5 version alone for now: a CPU or OS
-without `host_isa.h`'s AVX-512 gets one line on standard error and exit status
+without `isa.h`'s AVX-512 gets one line on standard error and exit status
 1, not SIGILL. `--host-tier=zen5` or `--host-tier=v3` as the first argument
 forces a version and is dropped before the options are read.
 

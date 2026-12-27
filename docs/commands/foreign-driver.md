@@ -6,7 +6,10 @@ requirements. [Command index](README.md).
 
 ## Module overview
 
-- `src/buster/compiler/foreign_driver.c` supplies `link-foreign`, a raw input
+- `--icf=all` folds identical code and address-insignificant constants in a
+  final link with the fixed layout. `--print-icf-sections` lists the selected
+  sections and their duplicates. See [the folding pass and its tests](foreign-gc.md#identical-code-folding-6369).
+- `src/buster/linker/driver.c` supplies `link-foreign`, a raw input
   command using the built-in resolver/converter/writer. The caller supplies
   startup objects and libraries in order, as GCC's driver hands them to GNU ld,
   whose `--eh-frame-hdr`, `--hash-style=gnu`, `-m elf_x86_64`, and whose
@@ -81,7 +84,7 @@ requirements. [Command index](README.md).
   files (the system's `crt1.o` or `rcrt1.o`, by identity, then `libc.a`'s
   `__libc_start_main`), which applies their `IRELATIVE` relocations, or
   `--startup-applies-irelative` says the program's own does. It keeps the
-  inputs' DWARF (`foreign_debug.c`), which `-S` and `-s` leave out and which
+  inputs' DWARF (`linker/debug.c`), which `-S` and `-s` leave out and which
   `--compress-debug-sections=none` leaves uncompressed as written (a
   compressor is refused by name, #5034). It takes
   GCC's `collect2` LTO plugin options (`-plugin` for `liblto_plugin.so` or
@@ -89,7 +92,10 @@ requirements. [Command index](README.md).
   refuses a direct object or loaded archive member that is a slim LTO object
   (one defining `__gnu_lto_slim`), or raw LLVM bitcode, by input, member and
   section (#816). A fat LTO object's ordinary sections link and its
-  `.gnu.lto_*`/`.llvm.lto` sections drop (#5032). The needed libraries' reference and version check for executable
+  `.gnu.lto_*`/`.llvm.lto` sections drop (#5032). It refuses
+  relocations that it doesn't read, clang's compact ones (`-Wa,--crel`,
+  `SHT_CREL`) and `SHT_REL`, by input, member and section, but takes those that
+  apply to an `SHF_EXCLUDE` section, as `-fprofile-use` objects have them (#6305). The needed libraries' reference and version check for executable
   kinds is on by default (#4947; `--allow-shlib-undefined` and `-z undefs`
   turn it off, `--no-undefined`/`--no-allow-shlib-undefined` and `-z defs`
   on, the last against `--allow-shlib-undefined`), and `--dynamic-list FILE` exports its listed defined
@@ -157,7 +163,8 @@ requirements. [Command index](README.md).
   (#5841): `--no-merge-strings`, `--no-dedup-unwind` and
   `--no-merge-debug-strings` turn them off. `-r` does neither of the first two,
   and refuses `--merge-strings` and `--dedup-unwind`; it drops clang's
-  `.llvm_addrsig`, whose symbol indices it would make wrong, and refuses an
+  `.llvm_addrsig`, whose symbol indices it would make wrong, and its
+  `.llvm.call-graph-profile` (#6305), and refuses an
   object with any other `SHF_EXCLUDE` section, which the import gives no atom,
   by its file and section, unless the section goes with a COMDAT group that
   lost (#5909). Section GC is off by default. Its process
@@ -177,7 +184,8 @@ requirements. [Command index](README.md).
   signal, a timeout, and the program's first line of standard error.
   It runs on the lanes its objects pay for (#594, `foreign_driver_lanes`): one,
   and one more per 3 MB of its objects, their compressed sections counted at
-  their decompressed size (#5847), at most 8 and one per core of the CPUs
+  their decompressed size (#5847), and the most where its archives have 5 MiB
+  of symbol indexes (#6429); at most 8 and one per core of the CPUs
   it may run on, which lane 0 decides by opening the command line's first inputs
   (`foreign_open_first`) before starting session threads, so that a link of a
   few objects runs on one lane with zero worker threads (#4273); or with
@@ -186,8 +194,8 @@ requirements. [Command index](README.md).
   counting the cores without `--lanes` (`BUSTER_LANE_SESSION_PER_CORE`), and
   runs it on one lane if they can't start, `--lanes` or not.
   On more than one lane on the vector path, the conversion
-  (`foreign_link.c`) runs its global names, objects' maps, relocations and
-  `link_check_lanes` (`link.c`) on that many lanes (`foreign_link_lanes.c`,
+  (`linker/convert.c`) runs its global names, objects' maps, relocations and
+  `link_check_lanes` (`link.c`) on that many lanes (`linker/convert_lanes.c`,
   #87), into the exact path's link; the resolution, the conversion and the
   write are rounds of the link's flow (a `LaneFlow`) on the session's lanes,
   which keep their scratch arenas from one to the next (#501), and `--time` reports
@@ -199,9 +207,9 @@ requirements. [Command index](README.md).
   including for a canonical name's `.symver` aliases. The [pattern matcher](../linker-suite.md#version-script-patterns)
   uses the linker's name table for exact names and scans for required substrings 64 bytes at a time.
   [The command contract](../../docs/foreign-driver.md) has the details. Its tests
-  (`foreign_driver*_test.c`, `foreign_copy_test.c`, `foreign_bounds_test.c`)
+  (`tests/linker/driver*.c`, `tests/linker/copy.c`, `tests/linker/bounds.c`)
   run through `test-foreign --cross-check`, and `test-foreign-corpus`
-  (`foreign_corpus_test.c`) compares it with lld and mold on a corpus
+  (`tests/linker/corpus.c`) compares it with lld and mold on a corpus
   ([Foreign corpus test](foreign-corpus.md#foreign-corpus-test)).
   Static inputs may define `__tls_get_addr` as an ordinary function: its
   calls, address, GOT slot and unwind/debug references are preserved while
@@ -236,7 +244,7 @@ requirements. [Command index](README.md).
   passed over as GNU ld's needed list passes it (#4652).
   `SHF_LINK_ORDER` sections (#4305) are ordered by their linked sections'
   addresses, and kept by section GC exactly when those are, as lld keeps them;
-  `foreign_link_order_test.c` (`tests/foreign/link-order`) links the issue's
+  `tests/linker/section_order.c` (`src/samples/linker/link-order`) links the issue's
   reproducers and its own tables as static executables, static PIEs and shared
   libraries, with and without GC, on both paths and one and three lanes, and
   with `--cross-check` against GNU ld and lld.

@@ -1,12 +1,12 @@
 # Wavefront value fixtures: expressions, calls and code
 
-Fixtures of `tests/wavefront/values/`, which the `self` gate runs: each unit is built by `buster-wf-cc`
+Fixtures of `src/samples/compiler/values/`, which the `self` gate runs: each unit is built by `buster-cc`
 and by clang, linked with the same clang-built harness, and must print clang's values. The others are under
 [text and preprocessing](wavefront-fixtures-text.md) and [types, constants and initializers](wavefront-fixtures-values.md).
 Part of [the wavefront guide](wavefront.md).
 
 ```sh
-./build/wf_gates --fixture values build/buster-wf-cc clang
+./build/wf_gates --fixture values build/buster-cc clang
 ```
 
 - `i128_array.c` ([#5575](https://github.com/buster14a/buster/issues/5575)): one-dimensional signed and unsigned
@@ -32,7 +32,7 @@ Part of [the wavefront guide](wavefront.md).
   loads each byte of the object once and no other: 1, 2, 4 and 8 in one load, 3, 5, 6 and 7 in two or three that don't overlap.
   An `_Atomic` object is as large as the power of two at or above its value, and up to 8 bytes are one load. The harness puts
   each value at the start and at the end of a page between two `PROT_NONE` ones and returns it through a pointer, an element, a
-  member, `?:`, past a `cleanup` variable (which `buster-wf-opt` leaves to this lowering), from a local, from a parameter in
+  member, `?:`, past a `cleanup` variable (which `buster-opt` leaves to this lowering), from a local, from a parameter in
   memory, out of an expanded body with seven operands waiting in registers, and from `const`, `volatile` and `_Atomic` objects.
   Values can't show a byte that is read twice or an object read in parts, so `wf_vl_returned_bytes` counts them in the object code.
 - `aligned_args_callee.c`, `aligned_args_caller.c` ([#6029](https://github.com/buster14a/buster/issues/6029)):
@@ -66,6 +66,10 @@ Part of [the wavefront guide](wavefront.md).
   initializers to clang's exact 0/1 values. The `values` suite also checks that undeclared unknown `__builtin_*` names are
   refused with a diagnostic naming the builtin and leave no object, in calls, initializers, `sizeof` and value uses,
   while dormant macro bodies, skipped groups and declared functions keep compiling.
+- `overflow.c` ([#5638](https://github.com/buster14a/buster/issues/5638)): the three overflow builtins for 36 pairs of integer
+  types and eight types of the result, with 32 edge values for each operand, as a value, deep in an expression and as a condition, and with
+  bit-fields and `_Bool`. Each argument is evaluated once. The stores to a `volatile` object are counted, by faults on a protected page:
+  clang makes all six, gcc `-O2` two.
 - `builtin_args.c` ([#5862](https://github.com/buster14a/buster/issues/5862)): `va_end` evaluates its argument and
   `__builtin_expect` its second one, once each, `volatile` reads included. An argument proven free of side effects
   emits no code (`wf_arg_needs_eval_cold`). An object with static storage, a parameter, a dereference, a
@@ -73,7 +77,7 @@ Part of [the wavefront guide](wavefront.md).
   `__builtin_nondeterministic_value` takes only its argument's type and evaluates nothing
   ([#6088](https://github.com/buster14a/buster/issues/6088)): the argument is lowered for its errors and its type, and
   then its code is taken back, so the object doesn't refer to what only the argument names.
-- `volatile_unused.c` ([#6230](https://github.com/buster14a/buster/issues/6230)): 131 functions with `volatile` and
+- `volatile_unused.c` ([#6230](https://github.com/buster14a/buster/issues/6230)): 133 functions with `volatile` and
   `_Atomic` objects whose value nobody uses, in every kind of statement, `for` part, comma operand and cast to `void`, beside
   assignments, calls, `&` and `sizeof`, which read nothing. The objects are on pages that `volatile_unused_main.c` closes: each
   access faults, is noted, and runs with the pages open for that one instruction. So it prints every access in order, and a
@@ -109,7 +113,9 @@ Part of [the wavefront guide](wavefront.md).
   saturation falls back to `eng->struct_fields` via `wf_member_list_lookup_cold`). `lazy_member.c` exercises
   `<= 4` and `> 4` field structs across two waves of 4,992 filler struct fields forcing `member_l1` eviction,
   designated initializers (`wf_member_lookup_l2_fi`), anonymous struct/union flattening, and
-  `__attribute__((packed))` with bit-fields (verified against clang at every tile target from 16 to 80);
+  `__attribute__((packed))` with bit-fields. It also chains `.` and `->` through a stack object and a
+  stored pointer, then checks narrow promotions, a wide sum with an `int` literal and pointer equality.
+  The fixture runs against Clang at every tile target from 16 to 80.
   `memb_sat.c` saturates the 32,768-slot `eng->members` table with 42,000 struct fields (600 × 70) and checks
   offsets after `member_l1` eviction across pre-, boundary-, and post-saturation structs; `unity_grow.c` grows
   the packed deferred inline store across `wf_grow_inl_cold` (initial batch caps 4,096 dwords / 256 defs) and
@@ -167,7 +173,7 @@ Part of [the wavefront guide](wavefront.md).
   - **Refused** are GNU C's and C23's uses: an array of variable length with `cleanup` or an initializer, a computed `goto`
     that may leave its scope and `typeof` of such an expression with a side effect; and more than 512 in scope at once,
     cleanup variables included.
-  - `buster-wf-opt` lowers an array with one extent whose address, size and type nothing asks for, where nothing declares it
+  - `buster-opt` lowers an array with one extent whose address, size and type nothing asks for, where nothing declares it
     again before the function returns, as a loop would, for its stack space goes back only then (`wf_b1_lowers_vla`). Any
     other function with a variably modified type takes `-O0`'s code.
   - An `always_inline` body's scopes are above `cleanup_base`, so that its blocks don't end its caller's: they ran the
@@ -190,11 +196,17 @@ Part of [the wavefront guide](wavefront.md).
   value's reader decides where the label's `:` is, in both compilers: `wf_eval_const_expr_typed_cold` takes a `:` only
   for an open `?`. It also reads GNU C's `c ?: b`, and refuses an expression with more than `BUSTER_WF_CONST_STACK`
   operands or operators waiting.
+- `dead_code.c` ([#6319](https://github.com/buster14a/buster/issues/6319)): code that can't run, before and between code
+  that uses the same strings, constants, `__func__`, static and thread-local objects and tables. Both take their places in the
+  object when they are first read, so what the first one put there must not be missed when it is taken back. Also values
+  waiting around such code, labels in it whose addresses a table has, and regions longer than the buffer of micro-ops.
+  `dc_twins_*` count where a `?:` whose condition is known has another type, value or pointer step than the same one with a
+  variable condition, for pairs of arithmetic and of pointer types in both orders: the two have a rule for the type each.
 - `stmt_expr_goto.c` ([#6051](https://github.com/buster14a/buster/issues/6051)): a `goto` out of a statement expression
   with values live around it. Those are pushed, by the statement expression or by a call or compound literal that it is
   an operand of; `push_bytes` counts them, each statement expression being lowered has its extent and its count in a
   `WfStmtExprScope`, and the jump first pops down to the count at its label (`wf_goto_pop_cold`), a `return` to zero. A
-  computed `goto` is refused when its function's labels are under different counts, which `buster-wf-opt` compiles.
+  computed `goto` is refused when its function's labels are under different counts, which `buster-opt` compiles.
   `wf_next_label_cold` finds the labels, for this and for the cleanups that a `goto` runs. A `break` or `continue` out of
   a statement expression to a loop or `switch` around it is refused by both drivers ("not in loop").
 - `stmt_expr_value.c` ([#6020](https://github.com/buster14a/buster/issues/6020)): a statement expression's value when
@@ -266,8 +278,8 @@ Part of [the wavefront guide](wavefront.md).
 - `always_linkage_a.c`, `always_linkage_b.c` and `always_linkage_main.c` with `always_linkage.h`
   ([#6080](https://github.com/buster14a/buster/issues/6080)): the same for `always_inline` C17 inline definitions, over two
   units whose bodies differ. A direct call has its own unit's body and needs no external definition, an address is the
-  external definition's, and a later `extern` declaration makes one. Objects of clang, `buster-wf-cc` and
-  `buster-wf-opt -O2` are linked in all nine pairings, their symbols are compared, and every tile target gives the same.
+  external definition's, and a later `extern` declaration makes one. Objects of clang, `buster-cc` and
+  `buster-opt -O2` are linked in all nine pairings, their symbols are compared, and every tile target gives the same.
 - `call_conversion.c` ([#5586](https://github.com/buster14a/buster/issues/5586)): ordinary calls through function
   pointers convert every argument to the pointed-to function's parameter types, in variables, struct members,
   array elements, callback parameters, typedefs, dereferences and `&` of a function, including variadic,
@@ -340,7 +352,7 @@ Part of [the wavefront guide](wavefront.md).
   `f64` for `float`, `i32` for `char`, `short` and `_Bool`,
   [#5926](https://github.com/buster14a/buster/issues/5926)) and converts it at entry (`wf_opt_b1_test`'s
   `kr_float_params` and `kr_narrow_params`). `wf_gates`'
-  `self` gate also builds `kr_call.c`, both `kr_declarator` files and `unity.c` with `buster-wf-opt --wf-opt` at
+  `self` gate also builds `kr_call.c`, both `kr_declarator` files and `unity.c` with `buster-opt --wf-opt` at
   `-O0` and `-O2`; every pairing of those objects with clang's must print what clang's objects print.
 - `kr_declarator_callee.c`, `kr_declarator_caller.c` ([#5859](https://github.com/buster14a/buster/issues/5859)):
   old-style definitions whose parameters have full declarators. `wf_parse_kr_params_cold` reads each one with
@@ -407,9 +419,9 @@ Part of [the wavefront guide](wavefront.md).
 - `callee_save.c` ([#5302](https://github.com/buster14a/buster/issues/5302)): trims unused tail callee-saved
   prologue pushes (`WF_MOP_NOP`) and matching epilogue reloads (`wf_epilog_mops`) down to `eng->fn_next_callee`
   on the unflushed path (`eng->flush_gen == fn_gen`, gated on `fn_mops < BUSTER_WF_PROLOG_TRIM_MAX_MOPS` with
-  mid-body flushes at `BUSTER_WF_MOP_MID_FLUSH_AT` for `--tile-target` invariance), unconditionally patching
-  prologue `sub rsp` to keep the 16-byte-aligned frame floor for odd/even omitted push counts while leaving
-  flushed functions unchanged. `callee_save_main.c` checks all five callee-saved register canaries (`rbx`,
+  mid-body flushes at `BUSTER_WF_MOP_MID_FLUSH_AT` for `--tile-target` invariance), and patches the
+  prologue's `sub rsp` to the stack that the body used, a multiple of 16 with the saved registers. Longer functions keep
+  every push and at least 256 bytes. `callee_save_main.c` checks all five callee-saved register canaries (`rbx`,
   `r12`–`r15`), aligned `movaps` + `snprintf("%f")` calls across `0..5` used registers, small/large frames,
   multi-return, variadic, hidden `sret`, indirect calls, `cmpxchg16b`, `cpuid`, `setjmp`/`longjmp`,
   borderline-mop unflushed functions, and large flushed functions; the `values` suite checks exact prologue push counts
@@ -417,7 +429,7 @@ Part of [the wavefront guide](wavefront.md).
 - `compare_exchange.c` ([#6259](https://github.com/buster14a/buster/issues/6259)): `__atomic_compare_exchange_n` on 1 to 16
   bytes writes `*expected` only when it fails. After a success that memory may be another thread's, which two threads show only
   by luck, so `expected` is also the object itself: the exchange always succeeds, and a store after it undoes it. In
-  `buster-wf-opt` the store has a block of its own (`wf_b1_begin_failed`), so operands, arguments and variables read before
+  `buster-opt` the store has a block of its own (`wf_b1_begin_failed`), so operands, arguments and variables read before
   the exchange, and stepped before it (`a++`), are also used behind that block.
 - `returns_twice.c` ([#6090](https://github.com/buster14a/buster/issues/6090)): values that only the second return of `_setjmp` needs keep
   their places in the frame while the code behind the first one fills others. Once under that name and once under one that only its
@@ -447,13 +459,13 @@ Part of [the wavefront guide](wavefront.md).
   `wf_lower_local_decl_loop_cold`, with block-exit register reuse (`WfUndo.prev_next_callee`, suppressed once
   any `goto`, named label, `&&label`, or computed `goto *` sets `fn_pad0` bit 1), high-water
   `eng->fn_peak_callee` for `#5302` prologue/epilogue trimming, top-level `volatile` tracking
-  (`BUSTER_WF_TYEX_TOP_VOLATILE`) pinning volatile locals across `setjmp`/`longjmp`, sub-32-bit integer
+  (`BUSTER_WF_TYPE_VOLATILE`) pinning volatile locals across `setjmp`/`longjmp`, sub-32-bit integer
   narrowing (`wf_emit_narrow_warm`) on register-homed initializers, `({ ... })` reentrancy, and braced scalar
   initializers. `nested_regs_main.c` checks values against clang and all five callee-saved register canaries
   across nested/sibling `for` loops, deep shadowing, forward/backward/computed `goto`, `switch` blocks and
   Duff's-device loops, `> 5` concurrent locals (including pointer `r12` avoidance), `volatile` + `setjmp`,
   `&x` vs `#5278` pointees, sub-32 narrowing, `({ ... })`, and nested floats/doubles; the `values` suite verifies exact
-  `objdump -d` push/reload counts and zero-frame-access loop bodies plus tile invariance from 16 to 80, and
+  `objdump -d` push/reload counts and frame sizes, and zero-frame-access loop bodies plus tile invariance from 16 to 80, and
   `san` compiles `nested_regs.c` under ASan+UBSan.
 - `compact_encode.c` ([#5239](https://github.com/buster14a/buster/issues/5239)): branch-free AVX-512 compact
   encodings in `wf_encode_flush` and `wf_encode_flush_sib_cold` (`disp0` and `disp8` with mandatory

@@ -1,0 +1,2 @@
+# A sample is data whose bytes count, its line ends too, so Git converts none of them on any system (docs/structure.md).
+/src/samples/** -text

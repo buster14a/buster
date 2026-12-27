@@ -18,55 +18,132 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
   ```sh
   ./build/buster-wf --census --census-json /dev/shm/census.json --census-fns /dev/shm/fns.tsv --census-skip-tsv /dev/shm/skip.tsv --record /dev/shm/trace.wfr --no-write -c [flags...] input.c ...
   ```
-  Counts all nine M0 categories (statements by kind/length and `<= 64`-token slice coverage, records by operator/form/type class and cold rate, calls by arity and argument forms, member accesses and offsets/bit-fields, macro stops by plan kind, directive lines and skipped groups, file-scope declarations vs used symbols, locals/shadows per function, body tokens, and C17/GNU idioms), category 10 (`#5521` M0.3 CFG acyclicity, structured loops, forward/backward/computed `goto`, Duff's-device / jump-into-loop / Tarjan multi-entry SCC irreducibility, and true explicit+implicit leaf counts, with optional per-function TSV via `--census-fns`), and category 11, the C3 skip census (`#5715`): 34 named lowerer arms that consume tokens without emitting, by arm tokens and hits. `--census-skip-tsv` writes `arm<TAB>tokens<TAB>hits` per arm; `--census-skip-expect` requires a reviewed TSV with all 34 arms exactly once as `arm<TAB>tokens<TAB>decision<TAB>reason` (`inert`, `handled`, `fix` or `refuse`), including zero-count arms, and fails on any unknown, duplicate, missing or changed arm, so a new skip arm or count differs in review. The reviewed corpus lists live under `tests/wavefront/skip_census/`; the `skip` gate checks SQLite, Lua, musl and c-testsuite against them. The run also writes a binary `WFR1` recording with `--record`, which the M1 kernel prototypes read (`wf_kernels.c`, deleted in #5358; [their record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-m1-2026-12-12) pins the commits that hold it). A recording is the `WfRec*` structures as they stand, so a reader refuses a `version` it was not written for; `BUSTER_WF_REC_VERSION` changes with them and is 3 since #6008, which made a symbol's type extras 32 bits, every pointer level's. `buster-wf --test` (`wf_test_record_format`) reads one back. All census hooks sit under `#if BUSTER_WF_ENABLE_TRACE`, leaving `buster-wf-cc` bit-identical.
+  Counts all nine M0 categories (statements by kind/length and `<= 64`-token slice coverage, records by operator/form/type class and cold rate, calls by arity and argument forms, member accesses and offsets/bit-fields, macro stops by plan kind, directive lines and skipped groups, file-scope declarations vs used symbols, locals/shadows per function, body tokens, and C17/GNU idioms), category 10 (`#5521` M0.3 CFG acyclicity, structured loops, forward/backward/computed `goto`, Duff's-device / jump-into-loop / Tarjan multi-entry SCC irreducibility, and true explicit+implicit leaf counts, with optional per-function TSV via `--census-fns`), and category 11, the C3 skip census (`#5715`): 34 named lowerer arms that consume tokens without emitting, by arm tokens and hits. `--census-skip-tsv` writes `arm<TAB>tokens<TAB>hits` per arm; `--census-skip-expect` requires a reviewed TSV with all 34 arms exactly once as `arm<TAB>tokens<TAB>decision<TAB>reason` (`inert`, `handled`, `fix` or `refuse`), including zero-count arms, and fails on any unknown, duplicate, missing or changed arm, so a new skip arm or count differs in review. The reviewed corpus lists live under `src/samples/compiler/skip_census/`; the `skip` gate checks SQLite, Lua, musl and c-testsuite against them. The run also writes a binary `WFR1` recording with `--record`, which the M1 kernel prototypes read (`wf_kernels.c`, deleted in #5358; [their record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-m1-2026-12-12) pins the commits that hold it). A recording is the `WfRec*` structures as they stand, so a reader refuses a `version` it was not written for; `BUSTER_WF_REC_VERSION` changes with them and is 4 since #6202, which gave symbols, parameters and members their type's code and the recording a section of the units' type rows, which those codes number. `buster-wf --test` (`wf_test_record_format`) reads one back. All census hooks sit under `#if BUSTER_WF_ENABLE_TRACE`, leaving `buster-cc`
+  bit-identical.
 
-## Timing and code placement (`wf_bench`, `wf_pad.c`)
+## Timing and code placement (`wf_bench`, `tools/dev/pad.c`)
 
-- **The 1% gate: `wf_bench --sweep`** (`tools/wavefront/wf_bench_sweep.c`) times a committed change against its merge base with
-  `origin/main` on the 9700X, whole: it builds both at the eight standard pads, checks the placements, copies them to the
-  machine, takes the lock for holds of under two minutes with pauses between them, and prints the table for the pull request.
+- **The 1% gate: `wf_bench --sweep`** (`src/buster/tools/dev/bench_sweep.c`) times a committed change against its merge base
+  with `origin/main` on the 9700X, whole: it builds both at the eight standard pads, checks the placements, copies them
+  to the machine, takes the lock for holds of under two minutes with pauses between them, and prints the table for the pull
+  request.
+
+  **Waiting for a turn.** Each driver (`buster-cc`, `buster-opt`) has one queue for all eight corpora and one
+  for subsets. One controller per queue can request time on the 9700X. Others in that queue wait until the controller
+  finishes or exits. Between holds it gives up the machine and pauses for 1 s after success or 30 s after failure.
+  Only `exclusive.sh` grants machine time. CI, older sweeps and other measurements still use the same machine lock.
+
+  The runner logs its admission delay separately from the machine wait. Each queue uses a file lock under
+  `~/buster-fast-bench/` named `.wf-sweep-{cc,opt}-{full,subset}`. Leave these files in place. The kernel releases
+  the lock when the controller exits. A hold already sent to `exclusive.sh` can still run to completion. The file
+  locks give no guarantee of arrival order or a maximum wait. Older controllers bypass admission until they finish,
+  so more than four sweeps can still be waiting for machine time during the transition.
+
+  Leave `BUSTER_SWEEP_LOCK` unset on the 9700X. Any nonempty value selects trial mode, even a wrapper around
+  `exclusive.sh`. Trial controllers share admission files only when their sweep directories have the same parent.
+  `BUSTER_SWEEP_PAUSE` overrides both pauses in a trial.
 
   ```sh
-  clang -O2 tools/wavefront/wf_bench.c -o build/wf_bench -lm
+  clang -O2 src/buster/tools/dev/bench.c -o build/wf_bench -lm
   build/wf_bench --sweep build build/sweep-6211 /tmp/wf-inputs   # inputs: fetch-pinned wavefront /tmp/wf-inputs
   build/wf_bench --sweep send build/sweep-6211 claude-6211 "Wavefront: packed bit-fields (#6211)" https://github.com/buster14a/buster/pull/6211
   build/wf_bench --sweep report build/sweep-6211                 # 0 within 1%, 1 over it, 3 not finished
   ```
 
-  - **Order.** Each of 25 rounds runs main, head, head and main, two fresh copies an arm, so four a build. An arm's place in
+  **Optional clocks (#6528).** Put `--clocks` before `send` above, or resume on the machine with
+  `./wf_bench --sweep --clocks run . >>run.log 2>&1`. Every start gets a new local ID. For sharing, extract only
+  the tab-separated clock rows. The rest of the log can name other sessions.
+
+  ```sh
+  awk -F '\t' '$1=="sweep-clock-v1" && NF==8' run.log >clocks.tsv
+  ```
+
+  The columns are `sweep-clock-v1`, manifest ID, `run.turn` (16 and 8 hex digits, turn zero for the controller),
+  event, begin and end in `CLOCK_MONOTONIC_RAW` nanoseconds on this boot, index and status. A point repeats its
+  time. Join on machine, boot, manifest and run, then turn. Keep a missing end or a mismatched key separate.
+
+  - `start`, `queue`, `admit` (the existing admission interval) and `end` cover the controller.
+    `request` to `return` covers the wrapper call. `pause` to `resume` measures the sleep after it.
+    `return` and `pause` carry the call's status. Three consecutive failures still stop the run.
+  - `entry` begins the inner command **after** the lock and any settling. Request to entry includes both
+    and process startup. A true lock wait needs an independent observation of blocking and acquisition.
+    Never subtract the time printed for another holder.
+  - `verify`, each `cell` and `held` reuse the holder's clocks and include status. Their rows are written
+    after the hold timer stops. Cell indices start at zero in pad then corpus order, with the retest indices
+    following all first passes. For `held` the index gives the number attempted. `oversize` repeats a cell
+    over 100 s for the owner to inspect. Count its time once. A cut can lose the whole batch of rows.
+  - To timestamp supersession, the **submitter** can copy the manifest ID and the controller key from the
+    `start` row and, on that same machine and boot, run
+    `./wf_bench --sweep superseded . MANIFEST RUN.00000000 2>>notes.tsv`. This checks the manifest and emits
+    one observation. Match it to that start before using it. It neither signals a controller nor changes
+    any work or result. Without an observation the owner's intent is unknown.
+
+  Only `report` decides completeness and the gate from samples and receipts. Neither clocks nor a successful
+  controller exit establish either.
+
+  - **Order.** Each round runs main, head, head and main, two fresh copies an arm, so four a build. An arm's place in
     the round alone reads up to 0.7%: c-testsuite's `main-again` was 1.0075 of `main` in the order main, head, main-again
     (#6214).
-  - **The gate** reads the slowest placement. A corpus over 1.01 at a pad is timed there again with eight copies a build, and
-    that ratio decides. The report gives both, and the second one's own control and copy spread.
+  - **The gate** reads the slowest placement. A corpus over 1.01 at a pad is timed there again for all 25 rounds with
+    eight copies a build, and that ratio decides. The report gives both, and the second one's own control and copy spread.
+  - **Clear passes.** The first pass takes up to 25 rounds at every placement. After odd rounds 13 through 23, a cell can
+    finish if every possible completion would put the 25-round ratio strictly below 1.0075 and within 0.5 percentage
+    points of the current estimate. This leaves 0.25 percentage points clear of the 1% limit. Otherwise the same copies
+    keep running. Standalone `--pair` and `--corpora` still use the requested round count.
+
+    For each copy, the median of 25 after-itself times is both the 13th smallest and the 13th largest. Its smallest
+    possible final value is the 13th largest time so far, and its largest possible value is the 13th smallest. Divide
+    the sum of head's upper bounds by the sum of main's lower bounds for the worst ratio. The opposite bounds give
+    the best ratio. The report marks shorter estimates with their round counts. The bounds apply to the gate ratio
+    for those copies. They say nothing about a new set of files or the precision of the controls.
   - **Inputs.** `BUSTER_SWEEP_CORPORA` names the corpora: `sqlite3,shell` by default, and `lua33`, `musl1336`, `ctest220`,
-    `raddbg`, `radbin` and `lnk`. `BUSTER_SWEEP_DRIVER=buster-wf-opt` times the optimizing driver at `-O2`, and
-    `BUSTER_SWEEP_BASE` names another base. The default two take one hold of 42 s, and all eight take four of about 90 s. At
-    `-O2` the default two take 26 s a pad, so three holds.
+    `raddbg`, `radbin` and `lnk`. `BUSTER_SWEEP_DRIVER=buster-opt` times the optimizing driver at `-O2`, and
+    `buster-cxx` C++'s, up to its index of a unit with most of libstdc++'s headers, its one corpus `headers`.
+    `BUSTER_SWEEP_BASE` names another base. All eight corpora at eight pads give 64 cells before retests. Each hold aims
+    for 100 s. To decide whether another cell fits, the runner uses that corpus's time per round and allows for all
+    25 rounds with the planned copy count. Until the corpus has run once, it uses the longest cell in the hold.
   - **What counts.** `DIR/manifest` has the corpora, the driver's flag, both revisions and the hashes of `wf_bench`, the drivers
     and the inputs. Its own hash names the sweep's directory on the 9700X and closes each corpus's samples at each pad, which
-    count only with every run of every round once, in order. Each hold first pins itself to CPU 2 and checks the files there
-    against the manifest, in under 0.2 s, or times nothing; its last line in `run.log` says what its time went on. Put the
-    manifest in the record beside `raw/`.
+    count only with every run of every recorded round once, in order. Use the current `wf_bench` for `report`. It checks
+    the receipt's `rounds=` against the samples and recomputes both bounds for short runs. Earlier 25-round receipts
+    still count. For tools that include `tools/dev/bench.c`, check `wfs_ratio`'s `read` flag and use that cell's
+    `rounds` for
+    both the sample count (`8 * copies * rounds`) and the medians. A retry has its own count. Historical `wall.c`,
+    `split.c` and `cold.c` scripts with a fixed 25 belong with their original records. Each hold first pins itself
+    to CPU 2 and checks the files there against the manifest in under 0.2 s. A mismatch stops the hold before timing.
+    Its last line in `run.log` says what its time went on. Put the manifest in the record beside `raw/`.
   - **After a failure.** A hold that is cut short costs one corpus at one pad: the next one goes on from there. Three failed
     holds in a row stop the sweep, and `report` shows the end of its log. Once the cause is gone, `./wf_bench --sweep run .` in
     its directory there goes on.
-- **`wf_bench --corpora`** (`tools/wavefront/wf_bench_corpora.c`) runs it once for each of the seven pinned corpora, as
-  the nightly campaign and `/bench wavefront` do; the file's comment has the environment it reads.
-- **`wf_bench`** (`tools/wavefront/wf_bench.c`) pins itself once to `--cpu N` (default 2). It times
+- **For the linker** there is `wf_bench --linker` ([guide](linker-comparison.md)).
+- **The comparisons' builds: `wf_bench --check-builds DIR [REV]`** (`src/buster/tools/dev/bench_builds.c`) says whether both
+  can
+  still build an old revision and a new one. They compile each side from its own tree's description, so a change to how the
+  programs are built can break them without anybody noticing. It builds `buster-cc` and `buster-opt` at two pads and
+  `buster-ld` at its four places, of `REV` (`HEAD`) and of each revision that the file names, checks the places and times
+  nothing: 77 s on four CPUs. `comparison-builds.yml` runs it on pull requests that change what the comparisons read. A step
+  of [the restructuring](../structure.md) that changes how a revision is built adds the last one before it.
+- **`wf_bench --corpora`** (`src/buster/tools/dev/bench_corpora.c`) runs it once for each of the seven pinned corpora,
+  as
+  the nightly campaign and `/bench wavefront` do; the file's comment has the environment it reads. What a corpus is stands in
+  [one table](wavefront-checks.md#the-corpora). It prints each corpus's hash and times nothing if one differs.
+- **`wf_bench`** (`src/buster/tools/dev/bench.c`) pins itself once to `--cpu N` (default 2). It times
   fresh processes with `posix_spawn` and `wait4`, so no launcher sits inside the timer.
   - It reports the SMT sibling's busy share over the timed window and fails above `--sibling-max`
     (default 2%). On the 9700X the sibling of CPU 2 is offline, and it says so.
   - The untimed warm-up run is printed as `first`. `--raw FILE` keeps every sample in run order.
   - `--perf-reps K` reads `perf stat -j` by key and rejects a running share that is not finite, is
     above 100 or under 99.5%, and any zero event runtime. `--self-test` checks the reader (7 cases),
-    `--pair`'s split by state (2 cases) and arm limit (2 cases), `--copies` (4 cases) and `--check-placements` (14 cases).
+    `--pair`'s split by state (2 cases) and arm limit (2 cases), `--copies` (4 cases) and `--check-placements` (17 cases).
   - `--check-placements BIN1 BIN2... [::: HEAD1 HEAD2...]` reads ELF64 `.symtab` from each linked executable or PIE
     (`ET_EXEC`/`ET_DYN`; rejects relocatable `.o` objects). It fails unless the hot `wf_eval_expr`,
     `wf_lower_function_body_fast`, `wf_lex_tile_core`, `wf_pp_expand_raw_to_tile` and `wf_encode_flush`, and the warm
     `wf_handle_directive` and `wf_warp_inactive_if`, each have pairwise distinct `addr & 0xfff` across an arm's
-    binaries, and so must B1's `wf_opt_ssa_finalize` where they have it: `buster-wf-opt` does. Where none does, the last line
-    says that B1's code is unchecked, and a `--sweep` of `buster-wf-opt` ends. With a second arm after `:::`, the head's binaries at the base's pads in the same order, each symbol
+    binaries, and so must B1's `wf_opt_ssa_finalize` where they have it: `buster-opt` does. Where none does, the last line
+    says that B1's code is unchecked, and a `--sweep` of `buster-opt` ends. With a second arm after `:::`, the head's binaries at the base's pads in the same order, each symbol
     must also have the same `addr & 0xfff` in both arms at each pad (#5237). It names every collision and mismatch.
+    `--line-places N` in front of the binaries also asks for `N` different places of each in its 64-byte line, and `--linker`
+    reads the hot functions of `buster-ld` instead. All three lists are in `src/buster/tools/dev/hot_functions.h`.
   - `--perproc-list FILE` times one command a line; with `--perf-reps` the whole list is counted
     through `--run-list-once`.
   - `--pair -- LABEL cmd... ::: LABEL cmd...` interleaves builds round by round. It takes 1 to 8 arms; more exit 2
@@ -87,14 +164,14 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
     pattern.
 
   ```sh
-  build/wf_bench --reps 31 --bytes 9507037 --raw pair.raw --pair -- base build/a/buster-wf-cc -c -w -Idir dir/sqlite3.c -o /dev/shm/a.o ::: head build/b/buster-wf-cc -c -w -Idir dir/sqlite3.c -o /dev/shm/b.o
+  build/wf_bench --reps 31 --bytes 9507037 --raw pair.raw --pair -- base build/a/buster-cc -c -w -Idir dir/sqlite3.c -o /dev/shm/a.o ::: head build/b/buster-cc -c -w -Idir dir/sqlite3.c -o /dev/shm/b.o
   ```
-- **The same bytes in another file time differently (#5789).** On the 9700X, fresh copies of one `buster-wf-cc`
+- **The same bytes in another file time differently (#5789).** On the 9700X, fresh copies of one `buster-cc`
   read `sqlite3.c` up to 1.1% apart in `--pair`'s after-itself medians. Each copy's figure holds from round to round, so
   one file per arm can put a ratio off by as much. `--pair`'s A/A control runs the first arm's file again and does not
   see this. The cause is where the file's page-cache pages sit in physical memory: the measurements are in
   [buster-performance `docs/measurements/wf-bench-copies-5789-2026-12-21`](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wf-bench-copies-5789-2026-12-21).
-  - No copy and no much-run original holds a large folio or THP (`/proc/kpageflags`). `buster-wf-cc`'s text mapping
+  - No copy and no much-run original holds a large folio or THP (`/proc/kpageflags`). `buster-cc`'s text mapping
     is 1.5 MiB, under the aligned 2 MiB that khugepaged needs to fold file text (`CONFIG_READ_ONLY_THP_FOR_FS`).
   - Dropping a copy's pages (`POSIX_FADV_DONTNEED`) and reading it back moves its counts. Folding each copy's first
     2 MiB into one huge folio (`MADV_COLLAPSE`) gives every copy the same frames modulo 2 MiB, and their counts then
@@ -122,9 +199,10 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
     the first arm's spread is not shown to be the code's; take more copies.
   - A copy gets its arm's whole argument list, however long (musl's corpus passes 1,336 sources); `--self-test` sends
     1,500 through a copy of `sh`.
-  - Raw lines append `copy=C prev_copy=C` after `rss_kb`, so `tools/ci/bench-run.c`, `wf_opt_bench --wf-bench-aa`
+  - Raw lines append `copy=C prev_copy=C` after `rss_kb`, so `src/buster/tools/ci/bench-run.c`, `wf_opt_bench
+    --wf-bench-aa`
     and the records' scripts read them unchanged. A copy has no sibling files: `--wf-opt`, which execs
-    `buster-wf-opt` beside the executable, fails from one.
+    `buster-opt` beside the executable, fails from one.
   - `--copies 1` gives every arm one fresh file at no extra cost. An arm that repeats the first arm's command is then
     the files' A/A control. The 9700X workflow's wavefront step runs `--copies 1`, its `/dev/shm` directory the
     `--copy-dir`, in both its pair and its compare modes, so the compare's `main-again` measures another file of main's
@@ -138,10 +216,10 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
     4 to 8 copies an arm, and the spread says how far to trust the mean.
 
   ```sh
-  build/wf_bench --reps 31 --bytes 9507037 --copies 4 --copy-dir /dev/shm --raw pair.raw --pair -- main build/a/buster-wf-cc -c -w -Idir dir/sqlite3.c -o /dev/shm/a.o ::: head build/b/buster-wf-cc -c -w -Idir dir/sqlite3.c -o /dev/shm/b.o
+  build/wf_bench --reps 31 --bytes 9507037 --copies 4 --copy-dir /dev/shm --raw pair.raw --pair -- main build/a/buster-cc -c -w -Idir dir/sqlite3.c -o /dev/shm/a.o ::: head build/b/buster-cc -c -w -Idir dir/sqlite3.c -o /dev/shm/b.o
   ```
-- **Code placement** (`tools/wavefront/wf_pad.c`, `BUSTER_WF_HOT_PAD_BYTES` in
-  `src/buster/compiler/c_wavefront_base.h`, #5237).
+- **Code placement** (`src/buster/tools/dev/pad.c`, `BUSTER_WF_HOT_PAD_BYTES` in
+  `src/buster/compiler/engine.h`, #5237).
   - Linking `wf_pad.o` (`-DWF_PAD_BYTES=N`) before the driver shifts ordinary `.text` and
     non-page-aligned warm sections, but does not vary the low 12 address bits (`addr & 0xfff`) of
     `.text.wf_hot_be`, `.text.wf_hot_enc` or `.text.wf_hot_fe`: the hot back-end and encoder heads
@@ -164,9 +242,12 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
   positions of a 64-byte line twice each and spread over the page. Give both pads the same value, so that the hot
   sections and the ordinary `.text` move together.
 
-  In `buster-wf-opt`, B1's code (`.text.wf_opt_b1`, `.text.wf_opt_ssa`) comes after the hot sections. So `wf_pad.o`
+  In `buster-opt`, B1's code (`.text.wf_opt_b1`, `.text.wf_opt_ssa`) comes after the hot sections. So `wf_pad.o`
   alone never moves it within its page, and two pads can leave it at one place in its cache line, as 0 and 528 do at
   `c1bdd07`. `--check-placements` compares its `wf_opt_ssa_finalize` too.
+
+  In `buster-cxx` two hot functions are marked cold, since C seldom runs them. They stand in `.text.unlikely`, in
+  front of everything that `wf_pad.o` moves. So `--sweep` pads that section there, and all behind it moves along.
 
   `--sweep build` makes all these drivers. By hand, with `head` a tree at the change and `base` one at its merge base:
 
@@ -174,11 +255,11 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
   mapfile -d '' -t zen5 < <(BUSTER_HOST_ARCH=znver5 ./build.sh print-host-flags)
   pads="0 528 1056 1584 2112 2640 3168 3696"
   for arm in base head; do
-    read -r -a compile < <(sed -n 's/^buster-wf-cc compile //p' $arm/tools/wavefront/drivers.flags)
-    read -r -a link < <(sed -n 's/^buster-wf-cc link //p' $arm/tools/wavefront/drivers.flags)
+    read -r -a compile < <(sed -n 's/^buster-cc compile //p' $arm/src/buster/app/drivers.flags)
+    read -r -a link < <(sed -n 's/^buster-cc link //p' $arm/src/buster/app/drivers.flags)
     for n in $pads; do
-      clang "${zen5[@]}" "${compile[@]}" -DBUSTER_WF_HOT_PAD_BYTES=$n -I$arm/src -c $arm/tools/wavefront/wf_cc.c -o build/$arm-p$n.o
-      clang -DWF_PAD_BYTES=$n -c $arm/tools/wavefront/wf_pad.c -o build/$arm-pad$n.o
+      clang "${zen5[@]}" "${compile[@]}" -DBUSTER_WF_HOT_PAD_BYTES=$n -I$arm/src -c $arm/src/buster/app/cc.c -o build/$arm-p$n.o
+      clang -DWF_PAD_BYTES=$n -c $arm/src/buster/tools/dev/pad.c -o build/$arm-pad$n.o
       clang build/$arm-pad$n.o build/$arm-p$n.o -o build/$arm-cc-p$n "${link[@]}"
     done
   done
@@ -197,13 +278,13 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
 
 ## Data movement by stage and buffer (`wf_memtrace`, #5687)
 
-`wf_memtrace` answers how many bytes one `buster-wf-cc` compile loads and stores for each byte of source, which stage
+`wf_memtrace` answers how many bytes one `buster-cc` compile loads and stores for each byte of source, which stage
 moves them and which buffer they move through. It counts instructions and bytes, not time, so it needs neither the
 9700X nor its lock; a cloud container gives the same numbers.
 
 ```sh
-clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_memtrace.c -o build/wf_memtrace
-build/wf_memtrace --pin /path/to/pinkit --lean build/buster-wf-cc --out /dev/shm/trace/sqlite3 -- \
+clang -O2 -Wall -Wextra -Werror src/buster/tools/dev/memtrace.c -o build/wf_memtrace
+build/wf_memtrace --pin /path/to/pinkit --lean build/buster-cc --out /dev/shm/trace/sqlite3 -- \
     -c -w -I"$corpus/sqlite" "$corpus/sqlite/sqlite3.c" -o /dev/shm/trace/sqlite3.o > sqlite3.report.tsv
 build/wf_memtrace --report /dev/shm/trace/sqlite3 --top 60 --all-rows
 build/wf_memtrace --self-test
@@ -219,19 +300,19 @@ refusals; it needs no Pin, and CI's `Clang Static Analyzer` job runs it and comp
 **What it needs.** An Intel Pin kit outside the repository (`--pin` or `PIN_ROOT`: the directory that holds `pin` and
 `source/tools/Config`), `g++` and `make` for the kit's makefiles, and `gdb` and `nm` for the engine's layout. The
 record below used Pin 3.32 from Intel SDE 9.58.0 (`sde-external-9.58.0-2025-06-16-lin.tar.xz`, its `pinkit/`). The kit
-is Intel's, under its own license, and is never committed here; `tools/wavefront/wf_memtrace.cpp` is C++ because Pin's
-instrumentation API is.
+is Intel's, under its own license, and is never committed here; `src/buster/tools/dev/memtrace_pin.cpp` is C++ because
+Pin's instrumentation API is.
 
 **How it works.**
 
-- *Stage marks.* `tools/wavefront/wf_memtrace_cc.c` is `tools/wavefront/wf_cc.c` compiled with the engine's trace hooks
-  (`BUSTER_WF_ENABLE_TRACE 1`, which `wf_cc.c` otherwise defines as 0) and a `WfPerfStages` without counters, so every
+- *Stage marks.* `src/buster/tools/dev/memtrace_cc.c` is `src/buster/app/cc.c` compiled with the engine's trace hooks
+  (`BUSTER_WF_ENABLE_TRACE 1`, which `app/cc.c` otherwise defines as 0) and a `WfPerfStages` without counters, so every
   stage switch calls `wf_perf_switch_cold` with the new stage and the Pin tool reads it there. Its objects are the lean
-  driver's: `--lean PATH` runs a lean `buster-wf-cc` on the same arguments and fails unless `-o`'s object is
+  driver's: `--lean PATH` runs a lean `buster-cc` on the same arguments and fails unless `-o`'s object is
   byte-identical. The marked driver retires about 0.1% more instructions than the lean one and makes one 24-byte
   `read()` of `/dev/zero` a switch, which the report leaves out. The tool reads the new stage from the first argument
   register (clang drops the constant engine argument) and checks every mark against the stage the engine then stored;
-  a trace with a misread mark, or with none, fails. `tools/wavefront/wf_memtrace_cc.c` stops compiling when
+  a trace with a misread mark, or with none, fails. `src/buster/tools/dev/memtrace_cc.c` stops compiling when
   `WfStageId` changes; update `wfm_stage_names` with it.
 - *The trace.* The Pin tool records every user-mode load and store by 64-byte line and stage (operations, bytes, and
   a mask of the bytes touched), the first touch of each page, every system call, calls, returns, pushes and pops, and
@@ -252,7 +333,7 @@ returns, pushes, pops) by stage. `load_B/src` and `store_B/src` divide by the so
 (`read()` returns and source files mapped privately); `uniq_*` are distinct bytes, `rd_reuse` and `wr_reuse` bytes moved
 per distinct byte, and `wr_line_amp` is 64 bytes a dirtied line over the distinct bytes written. `START` is everything
 before the first mark. The raw files stay beside the report as `PREFIX.*`: `.lines` (binary, `WfMemtraceLine` in
-`tools/wavefront/wf_memtrace.h`), `.pages`, `.stages` (size histograms and line splits), `.rtns` and `.rtnkinds` (by
+`src/buster/tools/dev/memtrace.h`), `.pages`, `.stages` (size histograms and line splits), `.rtns` and `.rtnkinds` (by
 routine), `.kinds`, `.sys`, `.maps`, `.smaps`, `.slots`, and the layout it was read with (`.engine_layout`,
 `.tile_layout`, `.nm`).
 

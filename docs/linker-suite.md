@@ -3,8 +3,10 @@
 This is a design. [#6363](https://github.com/buster14a/buster/issues/6363) tracks it, as part of
 [#5841](https://github.com/buster14a/buster/issues/5841).
 
-**Status.** [Version-script patterns](#version-script-patterns) are implemented. The [first steps](#first-steps)
-are under way. The owner starts each of the [later steps](#later-steps).
+**Status.** [Version-script patterns](#version-script-patterns) are implemented. The owner decided to land the
+[first steps](#first-steps): the inputs are in `main`, and so are the checks, the small options and the refusal of compact
+relocations once their pull requests land. [Comparing with other linkers](#compare-with-other-linkers) stays open, and he starts
+the [later steps](#later-steps). [The tracker](https://github.com/buster14a/buster/issues/6363) has the state of each.
 
 **What is measured and what is planned.** The suite's sizes and link times are its author's
 ([paper](https://arxiv.org/abs/2608.23228), [README](https://github.com/rui314/mold#benchmark)), on a Threadripper
@@ -102,10 +104,11 @@ by half.
 - **One link can be fetched alone,** by one range request. Every 1 to 3 MB the archive has a point from which it can be
   unpacked: a decoder that starts there with an empty history gives the right bytes once the history it lacks is out of
   reach. So a fetch starts some MB early, and every file's hash decides. Clang release is about 115 MB this way.
-- **A lock file** beside the others in `tools/ci` pins the archive's length and MD5. For each link it has the byte range,
-  where its first tar header is in the unpacked data, and a hash over sorted paths, types, link targets, modes and
-  contents (SHA-256; the MD5 only says that the archive is Zenodo's). An entry that is no file, folder, symbolic link or
-  GNU long name is refused, and so is a path twice, one that leaves the link's folder, or a link that points out of it.
+- **A lock file** beside the others in `src/buster/tools/ci` pins the archive's length and MD5. For each link it has the
+  byte range, where its first tar header is in the unpacked data, and a hash over sorted paths, types, link targets,
+  modes and contents (SHA-256; the MD5 only says that the archive is Zenodo's). An entry that is no file, folder,
+  symbolic link or GNU long name is refused, and so is a path twice, one that leaves the link's folder, or a link that
+  points out of it.
 - **A link appears whole or not at all:** it is unpacked into a folder beside its place, checked against the lock file,
   and then renamed. What a stopped fetch leaves behind never counts as a link.
 - **`--archive FILE`** takes a local copy, since Zenodo refuses some networks.
@@ -157,9 +160,11 @@ A link is *validated* when all of that passes.
   one look after a fixed number of rounds. Each hold's median is reported too, so that a hold that differs shows. Six
   rounds rank linkers that differ by far more than 1%; a row whose interval includes 1 has no winner. Debug links on one
   lane get three rounds and only an output that isn't there before, shown as a range.
-- **The 1% gate** takes the release links in a committed list, if 24 links fit in 60 s. Their rounds add up over several
-  holds, and the rule for deciding after each hold is #6322's. A row that can't be decided stays undecided, which is no
-  pass, and a listed link that fails fails the gate.
+- **The 1% gate** takes the release links in a committed list. A link gets in if its smallest batch fits in a hold: 34 links
+  with hashing and reading the inputs, the pauses and both output checks, measured as a whole. Their rounds add up over several
+  holds, and a row decides from 20 rounds in at least two holds on. That isn't #6322's rule for stopping, so it is
+  qualified by itself first, with two equal builds and planted delays, every look at a row counted. Until then these rows decide
+  nothing. A row that is open after 80 rounds stays undecided, which is no pass, and a listed link that fails fails the gate.
 - **The baseline** is the first such comparison, with `--time`'s stages and peak memory for every link that works.
 
 ## Later steps
@@ -197,7 +202,7 @@ streams are refused, and Chromium's objects are read.
 
 ### Identical code folding
 
-`--icf=all` keeps one of several functions that do the same. New file `foreign_icf.c`, after garbage collection has marked.
+`--icf=all` keeps one of several functions that do the same. New file `linker/icf.c`, after garbage collection has marked.
 
 1. **What may fold** is lld's rule: code, and constants whose address nothing compares by `.llvm_addrsig`. Never `.init`
    and `.fini`, sections named as a C identifier, or anything writable.
@@ -234,7 +239,7 @@ ranges and names.
 
 ### Section garbage collection
 
-`foreign_gc_link.c` runs on one lane. It marks from the roots, then copies every kept byte and adds each record to a new
+`linker/gc_link.c` runs on one lane. It marks from the roots, then copies every kept byte and adds each record to a new
 link one at a time. At least 7 of the 21 links use `--gc-sections`.
 
 - **Mark on the lanes,** with a shared bitset and a queue for each lane.

@@ -12,9 +12,9 @@ requirements. [Command index](README.md).
   [symbol-output contract](../../docs/executable-symbols.md) records producer
   ownership, supported definitions and pending parallel/performance gates.
 
-- `src/buster/compiler/executable.c` provides the writer's shared types and
+- `src/buster/linker/write.c` provides the writer's shared types and
   declaration, section names, hash helpers and unwind/debug readers.
-  `src/buster/compiler/executable_impl.c` contains the private layout, patching
+  `src/buster/linker/write_impl.c` contains the private layout, patching
   and output implementation. DYNAMIC emits the same `executable_write` entry
   point, while EXECUTABLE retains the private bodies for its direct tests.
   Standalone consumers and a configured fuzz DRIVER retain the complete
@@ -41,7 +41,7 @@ requirements. [Command index](README.md).
   through a `TPOFF64` slot for an imported thread-local; all from vector
   passes (#2924 deleted their exact twins).
   It also writes position-dependent dynamic executables (`-no-pie`, #1503:
-  `ExecutableDynamic.position_dependent`, which `foreign_link.c` sets for a
+  `ExecutableDynamic.position_dependent`, which `linker/convert.c` sets for a
   runtime of `RUNTIME_KIND_NO_PIE`): the layout's `dynamic` (it has `.dynamic`)
   and `pie` (it is at base 0 as `ET_DYN`, its own symbols relocated) are
   separate, and such an image is an `ET_EXEC` at `BUSTER_EXECUTABLE_BASE` with
@@ -99,15 +99,15 @@ requirements. [Command index](README.md).
   libraries are refused. Distinct general-/initial-exec slot columns allow
   both models to reference the same symbol. TLSGD target bitsets are reduced
   by whole symbol words, then expanded into slots.
-  The foreign objects' link (`foreign_link.c`) gives it what a dynamic
+  The foreign objects' link (`linker/convert.c`) gives it what a dynamic
   executable, a static executable, a static PIE or a shared library needs from
   its inputs (`ExecutableDynamic`, `ExecutableRuntime`); the direct path's
   `dynamic.c`, which gave it the same from the C runtime's snapshot and
   binding, and its tests (`test-dynamic`, `test-static`) went with the direct
-  path (#5001). `executable_test.c` holds the static executables' tests
+  path (#5001). `tests/linker/write.c` holds the static executables' tests
   without libc (`./build/compiler test-executable` runs them),
-  `dynamic_image_test.c` the dynamic files' readers that the foreign linker's
-  and the driver's tests share, and `executable_benchmark.c` provides
+  `tests/linker/dynamic_image.c` the dynamic files' readers that the foreign linker's
+  and the driver's tests share, and `tools/dev/write_benchmark.c` provides
   `benchmark-executable`.
   `ExecutableDynamic` borrows counted library/version arrays, so foreign
   producers can supply selected dependencies in input order. A version's

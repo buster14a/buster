@@ -1,6 +1,6 @@
 # Debug information for the wavefront compiler
 
-This is a design. None of it is built: `buster-wf-cc` accepts `-g` and writes the same object as without it. It is
+This is a design. None of it is built: `buster-cc` accepts `-g` and writes the same object as without it. It is
 tracked in [#6180](https://github.com/buster14a/buster/issues/6180), under the wavefront engine
 ([#4961](https://github.com/buster14a/buster/issues/4961)). [The wavefront guide](commands/wavefront.md) describes the
 engine as it is.
@@ -57,7 +57,7 @@ still finds the hot functions it checks in the ordinary one.
 - With `-g`, `--wf-pipe` runs on one thread until M4. The object is the same with or without it, as today.
 - The x86-64-v3 copy goes through #5672's shim and follows once that version ships. It has the same limit against its
   own plain compile, measured on the 9700X with that version forced.
-- `buster-wf`, the test driver, gets no debug copy. The gates test `-g` through `buster-wf-cc`.
+- `buster-wf`, the test driver, gets no debug copy. The gates test `-g` through `buster-cc`.
 
 ## Positions
 
@@ -250,7 +250,7 @@ address too: 2,667 more relocations and about 85 KB on `sqlite3.c`.
 | `--wf-memory-locals` (a proposed name) | Keeps every local in memory. The one option here that changes machine code |
 
 - The last level given wins, and so does the last prefix map that matches, as in clang.
-- `buster-wf-opt` reads the same table, so that `-O1` and above refuses every option that would turn debug information
+- `buster-opt` reads the same table, so that `-O1` and above refuses every option that would turn debug information
   on. Today it knows only `-g0` to `-g3`, `-ggdb` and `-gdwarf*`, and ignores the others.
 - `--wf-opt -O0` ignores `-g` today and stays that way. The guide will say to leave out `--wf-opt` for debug
   information.
@@ -429,6 +429,6 @@ check looks only at its place: hidden if it lives in a register, shown throughou
 - **Entries for types that nothing uses, and for string literals.**
 - **DWARF 4, DWARF64, split DWARF and compressed sections.**
 
-New code goes in `c_wavefront_debug.c`, beside the engine's other files. Reused: #5672's way of putting several engine
+New code goes in `debug.c` in `compiler/`, beside the engine's other files. Reused: #5672's way of putting several engine
 copies in one executable, `wf_objcheck`'s instruction walk, `wf_bench --pair --copies`, and the deleted tape path's
 DWARF writer (`c_tape_dwarf.c` at `bbd85c186ba5`) as a reference for the packer.

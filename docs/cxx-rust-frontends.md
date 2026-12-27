@@ -65,8 +65,8 @@ The owner's, of 22 and 23 December 2026:
 
 Only machinery is shared: arenas, hash buckets, interning, the work stack, the typed tape's format, the emitters and the
 object writer. C++ and Rust each keep their own types, declarations and instances. Anything else is shared only once R0
-shows that both need it. New files go in `src/buster/compiler/` as `wf_sem*.c`, `cxx_*.c` and `rs_*.c`. Separate drivers
-build `buster-wf-cxx` and `buster-wf-rs`, so C's executable doesn't grow.
+shows that both need it. New files go in `sem/`, `cxx/` and `rust/` below `src/buster/compiler/`. Separate drivers build
+`buster-cxx` and `buster-rs`, so C's executable doesn't grow.
 
 The rows. X1 has built the first three, and X2 fixes the others:
 
@@ -119,8 +119,8 @@ for it in the bodies before it reports an error.
 
 **Two tapes, two formats.** A typed tape is concrete: every type and declaration is known. A [template tape](#templates)
 has the same entries, and marks the ones that wait for the arguments. Instantiating it gives a typed tape. Only typed tapes
-reach the emitters and the evaluator. Their operations are the ones that [C's reader](wavefront-one-front-end.md#typed-operations)
-will use, because all three languages feed the same IR emitter. C++ adds calls that may throw and the places where they land.
+reach the emitters and the evaluator. Their operations are [the ones of C's reader](wavefront-one-front-end.md#typed-operations),
+because all three languages feed the same IR emitter. C++ adds calls that may throw and the places where they land.
 
 **Locations.** There is no table of them. The text stage gives the same tokens each time it reads the same text, and the text
 stays in memory until the process ends. So an error runs the stage again, up to the token that it names, and only then notes
@@ -218,7 +218,7 @@ static_assert(f<int>() == 1);
 The evaluator runs typed tapes. A pointer is an object and a path inside it, never an address, so comparing unrelated
 objects or leaving a member array is caught. It tracks lifetimes, the active union member, initialized parts and `constexpr`
 allocations. Failing is a result and not an error, so overload resolution can drop a candidate. The IR interpreter of the
-optimizing path (`c_wavefront_opt_interp.c`) can't serve: it compares raw addresses, and by then the unions and lifetimes are
+optimizing path (`compiler/opt/interp.c`) can't serve: it compares raw addresses, and by then the unions and lifetimes are
 gone.
 
 **An evaluation is not a fact.** Each call in it has its own frame, arguments, local objects and lifetimes, so a `constexpr`
@@ -362,7 +362,7 @@ The record has the method, the checks and the scripts of each.
 
 ## X1: what it built
 
-`buster-wf-cxx` reads a C++ unit into its tape and indexes its declarations. The [guide](commands/cxx.md) describes both. X1's
+`buster-cxx` reads a C++ unit into its tape and indexes its declarations. The [guide](commands/cxx.md) describes both. X1's
 record has the checks and timings.
 
 | Passes when | Result |
@@ -408,7 +408,7 @@ Each starts only when the owner says so, keeps C's objects identical and keeps C
 | X3 | `-O0` emission, exceptions, objects | json, fmt and pugixml pass their own tests, and objects mix with clang's and g++'s. `--unchecked` gives the same bytes |
 | X4 | LLVM with clang: PIC, EH, RTTI and the LLVM dylib off | the same `check-llvm` tests pass as in a clang build with the same flags, and both clangs compile `sqlite3.c` to the same object |
 | X5 | the header image | #5254's stale-file tests pass, and objects are identical |
-| X6 | IR emission, once C's `-O1` has settled ([#5520](https://github.com/buster14a/buster/issues/5520)) | the libraries pass with `--opt-verify` |
+| X6 | IR emission, once C's `-O1` has settled ([#5520](https://github.com/buster14a/buster/issues/5520)), with the twelve [typed operations](wavefront-one-front-end.md#typed-operations) that take C's types until then | the libraries pass with `--opt-verify` |
 | R0 | a Rust census: std's internal features, the control-flow form, the crate file, what `--unchecked` saves | the owner approves the report. It can start after X3 |
 | R1 to R3 | names and macros; types and traits; code and crate files | expansion and types equal rustc's on core, alloc and std, and std's own tests pass |
 | R4 | the borrow checker | the same verdict as rustc on its `tests/ui` for the covered errors. Rust isn't offered for use before this |

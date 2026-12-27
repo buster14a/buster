@@ -1,0 +1,104 @@
+# What wf_gates' equiv gate (#6249) expects of wf_equiv beside proofs: the unit, cc, opt or both, the function, the class and
+# the reason, with a tab between (docs/commands/wavefront-equiv.md).
+#
+#   at least             how many functions of a group must be proved for every input. One that our object leaves out, because
+#                        all its calls are inlined, counts as well
+#   at least to 3 turns  how many for every input that goes round each loop at most 3 times, the former among them
+#   refused              clang doesn't compile the unit
+#   differs              a difference that is no fault of ours, or the issue that has it
+#   order                equal but for whether something is read before or after a call or a store, and the checker can't tell that C
+#                        leaves that open. The reason does
+#
+# A name that ends in * and a number is that many functions that begin so. Any other difference fails the gate, and so does a
+# line that no longer happens.
+sqlite	cc	-	at least	2082
+sqlite	cc	-	at least to 3 turns	2575
+sqlite	opt	-	at least	2188
+sqlite	opt	-	at least to 3 turns	2492
+lua	cc	-	at least	855
+lua	cc	-	at least to 3 turns	995
+lua	opt	-	at least	875
+lua	opt	-	at least to 3 turns	988
+musl	cc	-	at least	2467
+musl	cc	-	at least to 3 turns	2686
+musl	opt	-	at least	2528
+musl	opt	-	at least to 3 turns	2707
+ctest	cc	-	at least	403
+ctest	cc	-	at least to 3 turns	408
+ctest	opt	-	at least	402
+ctest	opt	-	at least to 3 turns	407
+rad	cc	-	at least	1571
+rad	cc	-	at least to 3 turns	1881
+rad	opt	-	at least	1589
+rad	opt	-	at least to 3 turns	1877
+values	cc	-	at least	7756
+values	cc	-	at least to 3 turns	7952
+values	opt	-	at least	7719
+values	opt	-	at least to 3 turns	7931
+values_c17	cc	-	at least	5
+values_c17	cc	-	at least to 3 turns	5
+values_c17	opt	-	at least	5
+values_c17	opt	-	at least to 3 turns	5
+shapes	cc	-	at least	6
+shapes	cc	-	at least to 3 turns	7
+shapes	opt	-	at least	6
+shapes	opt	-	at least to 3 turns	7
+lua/lcode	cc	luaK_exp2const	differs	reads (void)fs->ls->L, whose value isn't used
+lua/lcode	cc	stringK	differs	reads (void)fs->ls->L, whose value isn't used
+musl/aio	both	io_thread_func	order	undefined: ret has no value where op is none of the switch's cases
+musl/lio_listio	cc	notify_signal	order	sev's fields are read before or after getpid(), all elements of one initializer, which come in any order
+musl/lio_listio	opt	wait_thread	order	as notify_signal, which is inlined
+musl/vfscanf	cc	arg_n	differs	reads the last va_arg, whose value isn't used
+musl/vfwscanf	cc	arg_n	differs	reads the last va_arg, whose value isn't used
+ctest/00214	cc	chk	differs	it returns no value, and its caller doesn't use one
+musl/fma	opt	a_clz_64	differs	what bsf and bsr leave of a zero, which is open
+rad/raddbg_main	cc	rd_regs_fill_slot_from_string	differs	evaluates an initializer that a later one overrides, which C allows
+rad/raddbg_main	cc	cfg_target_rect_from_panel_node_child	order	the checker takes two locals for each other: their addresses are first used in another order
+rad/raddbg_main	cc	ui_scroll_list_begin	order	params->row_height_px is read before or after fmodf(), operands of one sum; the budget ends before the proof
+rad/raddbg_main	opt	rd_eval_space_write	differs	evaluates an initializer that a later one overrides, which C allows
+rad/raddbg_main	opt	wm_get_events	order	XQueryPointer(lnx_wm_state->display, XDefaultRootWindow()): the first argument is read before or after the call in the second one
+values/aligned_results_caller	both	ar_places	order	nests[ar_32(1).k].in[...].k += ar_32(n).k: the calls of either side come first
+values/always_inline	cc	fact	differs	clang writes out one more level of a recursion
+values/always_inline	cc	odd	differs	clang writes out one more level of a recursion
+values/always_inline	cc	ai_borrowed	order	vsame(v) + ai_change(&v): v is read before or after the call
+values/always_inline_needed	cc	fact	differs	clang writes out one more level of a recursion
+values/always_inline_needed	cc	odd	differs	clang writes out one more level of a recursion
+values/always_inline_needed	cc	ai_borrowed	order	vsame(v) + ai_change(&v): v is read before or after the call
+values/asm_atomics	opt	plain_ctz	differs	what bsf and bsr leave of a zero, which is open
+values/asm_atomics	opt	plain_ctz_int	differs	what bsf and bsr leave of a zero, which is open
+values/asm_atomics	opt	plain_clz	differs	what bsf and bsr leave of a zero, which is open
+values/asm_atomics	opt	plain_log2	differs	what bsf and bsr leave of a zero, which is open
+values/atomic_paths	both	calls_post_b_copied	differs	clang writes an exchange for ++ of a _Bool, and ours a compare and exchange that is tried until it works
+values/atomic_paths	both	update_post_b_*11	differs	clang writes an exchange for ++ of a _Bool, and ours a compare and exchange that is tried until it works
+values/attr_cleanup	both	ac_freep	differs	the order of a store and a read in one expression
+values/builtins	opt	bi_trap_unreachable	differs	the checker can't tell clang's ud2 for __builtin_unreachable from the one for __builtin_trap
+values/const_arith	both	data arith_empties	differs	an object without a size takes a byte here, so that its address is its own
+values/const_arith	both	data arith_empty_rows	differs	an object without a size takes a byte here, so that its address is its own
+values/elvis_wide	cc	int_s_memory	order	undefined: only if out[i] overlaps an operand by a part, and both are aligned to their 16 bytes
+values/elvis_wide	cc	s_s_memory	order	undefined: only if out[i] overlaps an operand by a part, and both are aligned to their 16 bytes
+values/elvis_wide	cc	s_u_memory	order	undefined: only if out[i] overlaps an operand by a part, and both are aligned to their 16 bytes
+values/elvis_wide	cc	u_s_memory	order	undefined: only if out[i] overlaps an operand by a part, and both are aligned to their 16 bytes
+values/empty_asm	opt	ea_evaluation	differs	an asm says that it writes a register and doesn't, so the value is whatever was there
+values/empty_asm	cc	ea_keep_kept_int_alternatives	differs	the asm takes its operand from a register or from memory, and ours stores the register again
+values/float128_gnu	both	-	refused	clang has no _Float128 on this target
+values/fn_declarators	opt	functions	order	(*rowfn(1)(1))[0] + (*rowfn(0)(0))[0]: the first row is read before or after the calls of the second operand; the budget ends before the proof
+values/for_extension_gnu	both	-	refused	clang refuses GNU C that ours take
+values/init_range_gnu	both	-	refused	clang refuses GNU C that ours take
+values/line_sat	both	-	refused	clang refuses a #line number that ours take
+values/narrow_call_callee	both	nc_kr_arg	differs	an old-style _Bool parameter is an int that is 0 or 1, which the checker doesn't know
+values/open_array_gnu	both	-	refused	clang refuses GNU C that ours take
+values/open_string	both	-	refused	clang refuses GNU C that ours take
+values/pointee_addr	both	pa_stack_inner_amp	order	p[pa_peek_ptr(&p, 1)]: p is read before or after the call
+values/prototypes	both	truth	differs	C converts the int that arrives to _Bool (6.9.1p10), and clang takes its low bit
+values/stmt_expr_goto	both	sg_assigned	differs	the order of two calls in one expression
+values/transparent_union	both	floats_inlined	differs	clang converts a number to a transparent union's first member, where gcc and ours pass its bits
+values/transparent_union	opt	floats	differs	clang converts a number to a transparent union's first member, where gcc and ours pass its bits
+values/types	cc	selections	differs	#5754: a store to an _Atomic pointer is a plain one
+values/vector_cast	both	symbol table	differs	clang converts constants to binary128 when it compiles, and our code when it runs
+values/volatile_unused	cc	vu_address	differs	nobody uses the value, and clang's code leaves out the read of the pointer, which isn't volatile
+values/volatile_unused	cc	vu_array_name	differs	nobody uses the value, and clang's code leaves out the read of the pointer, which isn't volatile
+values/volatile_unused	cc	vu_cast_plain_members	differs	nobody uses the value, and clang's code leaves out the read of the pointer, which isn't volatile
+values/volatile_unused	cc	vu_cast_pointer_away	differs	nobody uses the value, and clang's code leaves out the read of the pointer, which isn't volatile
+values/volatile_unused	cc	vu_cast_pointer_void	differs	nobody uses the value, and clang's code leaves out the read of the pointer, which isn't volatile
+values/volatile_unused	cc	vu_member_plain	differs	nobody uses the value, and clang's code leaves out the read of the pointer, which isn't volatile
+values/volatile_unused	cc	vu_plain	differs	nobody uses the value, and clang's code leaves out the read of the pointer, which isn't volatile

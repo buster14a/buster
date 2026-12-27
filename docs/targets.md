@@ -47,9 +47,10 @@ The owner's, of December 22 to 24, 2026:
 ## Where a target meets the compiler
 
 1. **At B1's emitter,** which makes the IR. The shared reader decides what the source means and which conversions
-   happen. [The typed operations](wavefront-one-front-end.md#typed-operations) are to become this meeting point, and get
-   a plan of their own. Until then B1 builds the IR with the target's sizes, signs and ABI classes. Either way a struct
-   crosses as size, alignment and ABI class, and `va_*` get the list's address.
+   happen. [The typed operations](wavefront-one-front-end.md#typed-operations) are this meeting point for binary operators
+   and conversions. The other twelve come with C++'s IR emission, or with this port if it needs one sooner. Until then B1
+   builds the IR with the target's sizes, signs and ABI classes. Either way a struct crosses as size, alignment and ABI
+   class, and `va_*` get the list's address.
 2. **One optimizer for each target.** `buster-cc --target=aarch64-linux-gnu` starts it, as `--wf-opt` starts
    `buster-opt` today, and passes the target's options on. If that optimizer is missing or of another version,
    `buster-cc` says so by name.
@@ -80,7 +81,7 @@ The owner's, of December 22 to 24, 2026:
   and `format_elf64.h`, and a file for each target that includes its seven. `BUSTER_WF_TARGET` picks that file when
   Buster is built. A combination that no file describes can't be built.
 - **Every property has one name and one owner,** so steps can start in any order. Until its owner builds the part, a
-  property that a slice needs earlier goes into `c_wavefront_target.h` under the same name, as [the types
+  property that a slice needs earlier goes into `compiler/type_target.h` under the same name, as [the types
   design](c-types-and-constants.md#what-the-target-and-the-host-decide) does.
 - **The description has a version,** which [the files that Buster writes for
   itself](#files-that-buster-writes-for-itself) carry.
@@ -92,7 +93,7 @@ The names below stand behind `BUSTER_WF_TARGET_`. More can come with a step that
 | **Architecture,** Target 3 | `GP_COUNT` general registers | 16 | 31 |
 | | `GP_FIXED`, never allocated | `rsp`, `rbp` | `sp`, `x16`, `x17`, `x18`, `x29`, `x30` |
 | | `VEC_COUNT`, `VEC_BYTES` | 16 of 16, 32 or 64 bytes; 32 with AVX-512 | 32 of 16 bytes |
-| | `FEATURES`, a bit for each and the set of each level | `c_wavefront_opt_isa.h`, which exists | ARMv8.0, and a bit for each extension that is used |
+| | `FEATURES`, a bit for each and the set of each level | `compiler/opt/x86_64/isa.h`, which exists | ARMv8.0, and a bit for each extension that is used |
 | | `EDGE_SWAP`, how a cycle of moves on an edge is broken | `xchg` | through `x16` and `x17` |
 | | `BRANCH_REACH`, `TEST_REACH`, `CALL_REACH` | 2 GiB, –, 2 GiB | 1 MiB, 32 KiB, 128 MiB |
 | **Data layout,** Target 2 | `LONG_BYTES`, `POINTER_BYTES` | 8, 8 | 8, 8 |
@@ -137,7 +138,7 @@ before it reads the contents.
 
 ## The register allocator
 
-K-RA is the last part of `c_wavefront_opt_b2_soa.c`, 3,600 lines. By a rough count before
+K-RA is the last part of `compiler/opt/b2_soa.c`, 3,600 lines. By a rough count before
 [#6103](https://github.com/buster14a/buster/pull/6103), when it had 3,100, a quarter never mentioned the register file,
 half contained a register count or a set of 16 bits, and a quarter held x86's own rules. Target 3 counts again first.
 [#6125](https://github.com/buster14a/buster/issues/6125) adds x86's second vector bank and keeps 16 general registers,
@@ -268,7 +269,7 @@ messages, running, and clearing up or recovering.
 2. **The prototypes,** in the worker and inside the compiler, are measured against the best way there is by then. One of
    them must itself reach 1.5 times. The one inside the compiler also needs a contract that can be checked before a
    piece runs and still lets useful pieces in. If none is found, that one is dropped.
-3. **The JIT.** Only now is it built and verified, from the loader in `tools/wavefront/wf_opt_b2_native.c`.
+3. **The JIT.** Only now is it built and verified, from the loader in `src/tests/compiler/opt/b2_native.c`.
 
 What it would face is known from the same record. A static compiler can't look up library symbols, code refers to
 libc's data directly, thread-local variables use fixed offsets, the C runtime is already running, and a piece that

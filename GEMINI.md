@@ -24,4 +24,11 @@ your first GitHub call:
   either (`env -u GH_TOKEN bin/llm-memory sync`, or Git Data API pushes via
   Bearer curl if the plugin gets 403).
 
+- Workspace hooks and skills: `.agents/hooks.json` bootstraps `~/llm-memory`,
+  userspace `tailscaled`, and `PreToolUse` safety guards; use the
+  `agy-github-ops` skill (`.agents/skills/agy-github-ops/scripts/api-push.sh`
+  and `.agents/skills/agy-github-ops/scripts/api-post.sh`) instead of
+  hand-crafting Git Data API curl calls. Full guide:
+  [Antigravity setup](docs/commands/antigravity.md).
+
 Details: `projects/buster-fast/antigravity-vm-github-and-benchpress.md` in buster14a/llm-memory.
