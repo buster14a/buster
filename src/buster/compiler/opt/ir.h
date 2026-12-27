@@ -26,7 +26,8 @@
 // Version 2 has homes (#5601), version 3 each function's features (#6125), version 4 system calls under call.helper's number and
 // x86.nul (#6094). Version 5 gives SYM_NONE in a global relocation the meaning of a function and block in its addend (#6065).
 // An older reader would silently leave that pointer null. wf_opt_load_bin reads only its own version.
-#define BUSTER_WF_IR_BIN_VERSION 5u
+// Version 6 records FENV_ACCESS on the function. Earlier readers would allow an unmarked widening there.
+#define BUSTER_WF_IR_BIN_VERSION 6u
 
 // ---------------------------------------------------------------------------
 // 1. IR Value Types, Opcodes, Predicates & Effect Flags
@@ -1072,6 +1073,7 @@ struct WfOptSymbol
 #define BUSTER_WF_IR_FN_HAS_ADDR_TAKEN_BB (UINT32_C(1) << 6)
 #define BUSTER_WF_IR_FN_RETURNS_AGG (UINT32_C(1) << 7)
 #define BUSTER_WF_IR_FN_RETURNS_IN_MEMORY (UINT32_C(1) << 8) // through an address the caller passes first
+#define BUSTER_WF_IR_FN_FENV (UINT32_C(1) << 9)
 
 typedef struct WfOptFunc WfOptFunc;
 struct WfOptFunc

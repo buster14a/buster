@@ -628,10 +628,14 @@ static void wf_verify_check_inst_types_and_flags(WfOptVerifyResult* res, const W
         {
             wf_verify_fail(res, WF_VERIFY_ERR_FLAGS, fi, bb, iid, "volatile flag on non-memory op");
         }
-        else if (((fl & (BUSTER_WF_IR_F_FP_CONTRACT_MASK | BUSTER_WF_IR_F_FP_FAST | BUSTER_WF_IR_F_FP_FENV)) != 0u) &&
-                 !wf_verify_op_allows_fp_flags(op))
+        else if (((fl & (BUSTER_WF_IR_F_FP_CONTRACT_MASK | BUSTER_WF_IR_F_FP_FAST)) != 0u && !wf_verify_op_allows_fp_flags(op)) ||
+                 ((fl & BUSTER_WF_IR_F_FP_FENV) != 0u && !wf_ir_fp_row(op, aux->imm_u64)))
         {
             wf_verify_fail(res, WF_VERIFY_ERR_FLAGS, fi, bb, iid, "FP contract/fast/fenv flag on non-FP op");
+        }
+        else if ((fn->flags & BUSTER_WF_IR_FN_FENV) != 0u && (fl & BUSTER_WF_IR_F_FP_FENV) == 0u && wf_ir_fp_row(op, aux->imm_u64))
+        {
+            wf_verify_fail(res, WF_VERIFY_ERR_FLAGS, fi, bb, iid, "unmarked floating-point operation with FENV_ACCESS ON");
         }
         else if ((fl & BUSTER_WF_IR_F_ATOMIC_WEAK) != 0u && !wf_verify_op_allows_atomic_weak(op))
         {

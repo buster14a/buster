@@ -742,6 +742,10 @@ static void wf_ir_print_one_func(WfIrOutBuf* ob, const WfOptModule* mod, uint32_
     }
     wf_ir_out_cstr(ob, " [");
     bool need_comma = false;
+    if ((fn->flags & BUSTER_WF_IR_FN_FENV) != 0u)
+    {
+        wf_ir_out_cstr(ob, "fenv, ");
+    }
     if ((fn->flags & BUSTER_WF_IR_FN_STATIC) != 0u)
     {
         wf_ir_out_cstr(ob, "static");
@@ -3219,6 +3223,10 @@ static bool wf_opt_parse_ir(const char* src, size_t src_len, WfOptModule* mod, c
                         if (features)
                         {
                             // They are in ISA.
+                        }
+                        else if (wf_ir_word_eq(aw, alen, "fenv"))
+                        {
+                            fn_flags |= BUSTER_WF_IR_FN_FENV;
                         }
                         else if (wf_ir_word_eq(aw, alen, "static"))
                         {

@@ -6136,7 +6136,7 @@ static bool wf_b1_finalize_func(WfB1FnCtx* fc, uint32_t sym_id, const uint8_t* p
         }
         if (wf_b1_ok(fc))
         {
-            uint32_t fn_flags = 0u;
+            uint32_t fn_flags = fc->fn_desc->fenv_access ? BUSTER_WF_IR_FN_FENV : 0u;
             if (fc->is_variadic)
             {
                 fn_flags |= BUSTER_WF_IR_FN_VARIADIC;
@@ -6160,6 +6160,18 @@ static bool wf_b1_finalize_func(WfB1FnCtx* fc, uint32_t sym_id, const uint8_t* p
             }
             else
             {
+                if ((fn_flags & BUSTER_WF_IR_FN_FENV) != 0u)
+                {
+                    // This is the last point at which every operation came from the source.
+                    WfOptFunc* const fn = &fc->mc->mod->funcs[*out_fn_idx];
+                    for (uint32_t i = 0u; i < fn->inst_count; i += 1u)
+                    {
+                        if (wf_ir_fp_row(fn->insts[i].op, fn->aux[i].imm_u64))
+                        {
+                            fn->insts[i].flags |= BUSTER_WF_IR_F_FP_FENV;
+                        }
+                    }
+                }
                 ok = true;
             }
         }
