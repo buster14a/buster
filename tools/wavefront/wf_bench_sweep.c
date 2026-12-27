@@ -195,26 +195,37 @@ static void wfs_keep_revisions(const char* directory, const char* base, const ch
 
 // Says which commits and trees a finished comparison is about. A record needs them: the change that merges has to have this tree
 // and to start from this base (docs/structure.md). IDENTITY is the manifest's hash, and that has the executables' hashes.
-static void wfs_print_revisions(const char* directory, const char* identity)
+static const char* wfs_revision_lines(const char* directory, const char* identity)
 {
     char commits[2][64] = { "", "" };
     char trees[2][64] = { "", "" };
     FILE* const file = fopen(wfb_text("%s/revisions", directory), "r");
-    if (file != NULL && fscanf(file, "%63s %63s %63s %63s", commits[0], trees[0], commits[1], trees[1]) == 4)
-    {
-        printf("\nCompared: base `%s` with the tree `%s`, head `%s` with the tree `%s`. The manifest `%s` has the hashes of what was compared.\n", commits[0], trees[0], commits[1], trees[1], identity);
-    }
+    const bool read_both = file != NULL && fscanf(file, "%63s %63s %63s %63s", commits[0], trees[0], commits[1], trees[1]) == 4;
     if (file != NULL)
     {
         fclose(file);
     }
+    return read_both ? wfb_text("\nCompared: base `%s` with the tree `%s`, head `%s` with the tree `%s`. The manifest `%s` has the hashes of what was compared.\n"
+                                "evidence base %s %s\nevidence head %s %s\n",
+                                commits[0], trees[0], commits[1], trees[1], identity, commits[0], trees[0], commits[1], trees[1])
+                     : NULL;
+}
+
+static void wfs_print_revisions(const char* directory, const char* identity)
+{
+    const char* lines = wfs_revision_lines(directory, identity);
+    if (lines == NULL)
+    {
+        wfb_corpora_die("cannot read both revisions from %s/revisions", directory);
+    }
+    fputs(lines, stdout);
 }
 
 // What tools/ci/receipt.c wants to know of a comparison besides its results: the revisions, and the hash of each program at each
 // place from the manifest, whose files every hold has checked. PROGRAM is null where the comparison has none.
 static void wfs_print_evidence(const char* directory, const char* program)
 {
-    const int status = wfs_shell("cd '%s' && read -r a b c d < revisions && echo \"evidence base $a $b\" && echo \"evidence head $c $d\" && "
+    const int status = wfs_shell("cd '%s' && "
                                  "sed -nE 's#^([0-9a-f]{16})[0-9a-f]{48}  (base|head)/p([0-9]+)/.*#evidence program \\2 %s+\\3 \\1#p' manifest && echo evidence end",
                                  directory, program);
     wfs_expect(status, "printing the evidence");
@@ -1171,6 +1182,15 @@ static int wfb_self_test_sweep(void)
         {
             fprintf(stderr, "wf_bench --self-test FAIL: --sweep with %s reads %.4f\n", cases[i].what, got.ratio);
         }
+    }
+    // wfs_keep_revisions writes one commit and tree per line.
+    const char* revisions = wfb_text("%s/revisions", work);
+    const char* lines = ok && wfs_test_file(revisions, "a b\nc d\n") ? wfs_revision_lines(work, "id") : NULL;
+    if (lines == NULL || strstr(lines, "\nevidence base a b\nevidence head c d\n") == NULL ||
+        !wfs_test_file(revisions, "a b\n") || wfs_revision_lines(work, "id") != NULL)
+    {
+        fputs("wf_bench --self-test FAIL: the evidence needs both revisions and their trees\n", stderr);
+        ok = false;
     }
     // The order of work with two corpora: each cell stays the next one until its samples are whole, then lnk at p2640, which is
     // over 1%, comes again until twice the copies are.
