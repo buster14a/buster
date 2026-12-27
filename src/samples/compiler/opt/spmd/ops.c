@@ -14,7 +14,55 @@
 #define shared serial_shared
 #define extended serial_extended
 #define clamp_update serial_clamp_update
+#define repeat serial_repeat
+#define promoted serial_promoted
 #endif
+
+// The outer call can become a backedge with a phi for every parameter.
+// The inner loop must still find its own index, reduction and last value.
+unsigned repeat(const int* values, unsigned n, unsigned rounds, unsigned seed)
+{
+    unsigned sum = seed;
+    unsigned last = seed ^ 7u;
+    unsigned i;
+    _Foreach (i = 0; i < n; ++i) _Gang(16)
+    {
+        sum += (unsigned)values[i];
+        if (values[i] > 0)
+        {
+            last = i;
+        }
+    }
+    const unsigned next = sum ^ last ^ i;
+    if (rounds != 0u)
+    {
+        return repeat(values, n, rounds - 1u, next);
+    }
+    return next;
+}
+
+// Small objects can be promoted before K-Gang, appending more homes.
+unsigned promoted(const int* values, unsigned n)
+{
+    struct Pair { unsigned seed; unsigned step; };
+    struct Pair pair = { n, 3u };
+    if (n > 12u)
+    {
+        pair.seed += 4u;
+        pair.step = 2u;
+    }
+    unsigned sum = pair.seed;
+    unsigned last = pair.step;
+    _Foreach (unsigned i = 0; i < n; ++i) _Gang(16)
+    {
+        sum += (unsigned)values[i];
+        if (values[i] < 0)
+        {
+            last = i;
+        }
+    }
+    return (sum + last) * pair.step;
+}
 
 // Each lane writes its own element. A load in the arm must see the
 // new value even though the comparison sees the old one.

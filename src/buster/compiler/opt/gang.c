@@ -542,7 +542,8 @@ static void wf_gang_order(WfGang* g)
     g->iv = fn->inst_count + g->loop->iv;
     if (term->op != WF_IR_OP_COND_BR || term->op1 != g->head + 1u || g->exit <= g->head + 2u ||
         g->exit >= fn->block_count || g->loop->iv >= fn->home_count || term->op0 >= fn->inst_count ||
-        fn->insts[term->op0].op != WF_IR_OP_ICMP || fn->blocks[g->head].hw_count != 0u)
+        fn->insts[term->op0].op != WF_IR_OP_ICMP || fn->blocks[g->head].hw_count != 0u ||
+        fn->blocks[g->head].phi_count != 0u || fn->blocks[g->exit].phi_count != 0u)
     {
         wf_gang_refuse(g, "the loop needs a counted header");
     }
@@ -568,6 +569,13 @@ static void wf_gang_order(WfGang* g)
         {
             const WfOptBlock* const bb = &fn->blocks[b];
             const uint8_t op = fn->insts[wf_gang_end(fn, b)].op;
+            for (uint32_t j = 0u; j < bb->phi_count; j += 1u)
+            {
+                if (fn->insts[bb->inst_off + j].op != WF_IR_OP_PHI2)
+                {
+                    wf_gang_refuse(g, "only two-way joins inside the region");
+                }
+            }
             if (op != WF_IR_OP_BR && op != WF_IR_OP_COND_BR)
             {
                 wf_gang_refuse(g, "unsupported region exit");
@@ -1554,7 +1562,7 @@ static void wf_gang_copy(WfGang* g, uint32_t b)
                 aux.meta = 0u;
             }
         }
-        else if (ins.op == WF_IR_OP_BR_TABLE || ins.op == WF_IR_OP_INDIRECT_BR || ins.op == WF_IR_OP_BLOCKADDR || ins.op == WF_IR_OP_PHI)
+        else if (ins.op == WF_IR_OP_BR_TABLE || ins.op == WF_IR_OP_INDIRECT_BR || ins.op == WF_IR_OP_BLOCKADDR)
         {
             wf_gang_refuse(g, "unsupported control flow around the region");
         }
@@ -1593,6 +1601,17 @@ static void wf_gang_remap(WfGang* g)
                 {
                     ins->op0 = wf_hts_remap_val(ins->op0, base, fn->home_count, map, homes);
                     ins->op1 = wf_hts_remap_val(ins->op1, base, fn->home_count, map, homes);
+                }
+                else if (ins->op == WF_IR_OP_PHI)
+                {
+                    // A surrounding tail loop keeps its incoming edges in
+                    // order. Its backedge operands may follow the region.
+                    const uint32_t off = wf_ir_aux_lo(fn->aux[i].imm_u64);
+                    const uint32_t n = wf_ir_aux_hi(fn->aux[i].imm_u64);
+                    for (uint32_t j = 0u; j < n; j += 1u)
+                    {
+                        fn->phi_args[off + j] = wf_hts_remap_val(fn->phi_args[off + j], base, fn->home_count, map, homes);
+                    }
                 }
                 else
                 {
@@ -1636,14 +1655,20 @@ static void wf_gang_space(WfGang* g)
     fn->const_pool = wf_opt_ir_arena_alloc(arena, (size_t)fn->const_pool_cap * sizeof(*fn->const_pool), 64u);
     fn->call_args = wf_opt_ir_arena_alloc(arena, (size_t)src->call_arg_count * sizeof(*fn->call_args), 64u);
     fn->call_arg_cap = src->call_arg_count;
+    fn->phi_args = wf_opt_ir_arena_alloc(arena, (size_t)src->phi_arg_count * sizeof(*fn->phi_args), 64u);
+    fn->phi_arg_cap = src->phi_arg_count;
     if (fn->blocks == NULL || fn->insts == NULL || fn->aux == NULL || fn->home_tys == NULL ||
-        fn->home_writes == NULL || fn->const_pool == NULL || fn->call_args == NULL)
+        fn->home_writes == NULL || fn->const_pool == NULL || fn->call_args == NULL || fn->phi_args == NULL)
     {
         wf_gang_refuse(g, "no room for gang rows");
     }
     else
     {
         memcpy(fn->home_tys, src->home_tys, src->home_count);
+        if (src->phi_arg_count != 0u)
+        {
+            memcpy(fn->phi_args, src->phi_args, (size_t)src->phi_arg_count * sizeof(*fn->phi_args));
+        }
         if (src->call_arg_count != 0u)
         {
             memcpy(fn->call_args, src->call_args, (size_t)src->call_arg_count * sizeof(*fn->call_args));

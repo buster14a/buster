@@ -9,6 +9,8 @@
 #include <string.h>
 
 #define BUSTER_DECL(prefix) \
+    unsigned prefix##repeat(const int*, unsigned, unsigned, unsigned); \
+    unsigned prefix##promoted(const int*, unsigned); \
     void prefix##clamp_update(int*, int*, int, int); \
     void prefix##divide(uint64_t*, int64_t*, const uint64_t*, const uint64_t*, unsigned); \
     void prefix##div32(int*, unsigned*, const int*, const int*, unsigned); \
@@ -35,6 +37,8 @@ struct Answers
     int down[BUSTER_N];
     int input[BUSTER_N];
     int clamp[BUSTER_N];
+    unsigned folded;
+    unsigned promoted;
     int broadcast[BUSTER_N + 1];
     int index;
 };
@@ -63,6 +67,8 @@ int main(void)
             ref.input[i] = actual.input[i] = (int)(i % 47u) - 16;
         }
         serial_clamp_update(ref.clamp, ref.input, 7, (int)n);
+        ref.folded = serial_repeat(a, n, n % 5, 23);
+        ref.promoted = serial_promoted(a, n);
         serial_divide(ref.q, ref.r, x, y, n);
         serial_extended(ref.wide, n);
         serial_div32(ref.q32, ref.r32, a, b, n);
@@ -70,6 +76,8 @@ int main(void)
         ref.index = serial_descend(ref.down, a, (int)n);
         serial_shared(ref.broadcast, a, n & 1 ? b : NULL, n, n & 1);
         clamp_update(actual.clamp, actual.input, 7, (int)n);
+        actual.folded = repeat(a, n, n % 5, 23);
+        actual.promoted = promoted(a, n);
         divide(actual.q, actual.r, x, y, n);
         extended(actual.wide, n);
         div32(actual.q32, actual.r32, a, b, n);
