@@ -2250,30 +2250,139 @@ static void* b2_agg_copy_helper(void* dst, const void* src, size_t n)
     return memmove(dst, src, n);
 }
 
-// IR-interpreter vs native x86-64 differential for AGG_LOAD + AGG_STORE overlap, disjoint, and 16-byte single-piece controls.
+// IR-interpreter vs native x86-64 differential for AGG_LOAD + AGG_STORE overlap, disjoint, cross-root dynamic-offset, and 16-byte single-piece controls.
 static bool b2_run_agg_overlap_diff(bool quiet)
 {
     static const struct
     {
         const char* name;
+        const char* custom_body;
         uint32_t src_off;
         uint32_t dst_off;
         uint32_t size;
         uint32_t piece;
         uint32_t want_mops;
         uint8_t want_op;
-    } cases[11] = {
-        { "fwd16_p0", 0u, 8u, 16u, 0u, 2u, WF_MOP2_COPY },
-        { "bwd16_p0", 8u, 0u, 16u, 0u, 2u, WF_MOP2_COPY },
-        { "fwd24_p0", 0u, 8u, 24u, 0u, 2u, WF_MOP2_COPY },
-        { "bwd24_p0", 8u, 0u, 24u, 0u, 2u, WF_MOP2_COPY },
-        { "disj16_p0", 0u, 16u, 16u, 0u, 1u, WF_MOP2_COPY },
-        { "fwd16_p16", 0u, 8u, 16u, 16u, 1u, WF_MOP2_COPY },
-        { "bwd16_p16", 8u, 0u, 16u, 16u, 1u, WF_MOP2_COPY },
-        { "fwd80_p0", 0u, 8u, 80u, 0u, 2u, WF_MOP2_MEMCPY },
-        { "bwd80_p0", 8u, 0u, 80u, 0u, 2u, WF_MOP2_MEMCPY },
-        { "self80_p0", 0u, 0u, 80u, 0u, 2u, WF_MOP2_MEMCPY },
-        { "disj80_p0", 0u, 80u, 80u, 0u, 1u, WF_MOP2_MEMCPY },
+    } cases[14] = {
+        { "fwd16_p0", NULL, 0u, 8u, 16u, 0u, 2u, WF_MOP2_COPY },
+        { "bwd16_p0", NULL, 8u, 0u, 16u, 0u, 2u, WF_MOP2_COPY },
+        { "fwd24_p0", NULL, 0u, 8u, 24u, 0u, 2u, WF_MOP2_COPY },
+        { "bwd24_p0", NULL, 8u, 0u, 24u, 0u, 2u, WF_MOP2_COPY },
+        { "disj16_p0", NULL, 0u, 16u, 16u, 0u, 1u, WF_MOP2_COPY },
+        { "fwd16_p16", NULL, 0u, 8u, 16u, 16u, 1u, WF_MOP2_COPY },
+        { "bwd16_p16", NULL, 8u, 0u, 16u, 16u, 1u, WF_MOP2_COPY },
+        { "fwd80_p0", NULL, 0u, 8u, 80u, 0u, 2u, WF_MOP2_MEMCPY },
+        { "bwd80_p0", NULL, 8u, 0u, 80u, 0u, 2u, WF_MOP2_MEMCPY },
+        { "self80_p0", NULL, 0u, 0u, 80u, 0u, 2u, WF_MOP2_MEMCPY },
+        { "disj80_p0", NULL, 0u, 80u, 80u, 0u, 1u, WF_MOP2_MEMCPY },
+        {
+            "xalloca_dyn_fwd16",
+            "  %0:ptr = param 0\n"
+            "  %1:ptr = alloca size 16 align 8\n"
+            "  %2:ptr = alloca size 24 align 8\n"
+            "  %3:i64 = iconst 8\n"
+            "  %4:i64 = iconst 16\n"
+            "  %5:i64 = load %0 align 1 alias 0\n"
+            "  store %2, %5 align 1 alias 0\n"
+            "  %6:ptr = ptradd %0, %3\n"
+            "  %7:ptr = ptradd %2, %3\n"
+            "  %8:i64 = load %6 align 1 alias 0\n"
+            "  store %7, %8 align 1 alias 0\n"
+            "  %9:ptr = ptradd %0, %4\n"
+            "  %10:ptr = ptradd %2, %4\n"
+            "  %11:i64 = load %9 align 1 alias 0\n"
+            "  store %10, %11 align 1 alias 0\n"
+            "  %12:i64 = ptrtoint %1\n"
+            "  %13:i64 = ptrtoint %2\n"
+            "  %14:i64 = sub %13, %12\n"
+            "  %15:i64 = add %14, %3\n"
+            "  %16:ptr = ptradd %1, %15\n"
+            "  %17:agg = agg.load %2 size 16 piece 0 align 1 alias 0\n"
+            "  agg.store %16, %17 size 16 piece 0 align 1 alias 0\n"
+            "  %18:i64 = load %2 align 1 alias 0\n"
+            "  store %0, %18 align 1 alias 0\n"
+            "  %19:i64 = load %7 align 1 alias 0\n"
+            "  store %6, %19 align 1 alias 0\n"
+            "  %20:i64 = load %10 align 1 alias 0\n"
+            "  store %9, %20 align 1 alias 0\n"
+            "  ret\n",
+            0u, 0u, 16u, 0u, 2u, WF_MOP2_COPY,
+        },
+        {
+            "param_dyn_to_alloca16",
+            "  %0:ptr = param 0\n"
+            "  %1:ptr = alloca size 24 align 8\n"
+            "  %2:i64 = iconst 8\n"
+            "  %3:i64 = iconst 16\n"
+            "  %4:i64 = load %0 align 1 alias 0\n"
+            "  store %1, %4 align 1 alias 0\n"
+            "  %5:ptr = ptradd %0, %2\n"
+            "  %6:ptr = ptradd %1, %2\n"
+            "  %7:i64 = load %5 align 1 alias 0\n"
+            "  store %6, %7 align 1 alias 0\n"
+            "  %8:ptr = ptradd %0, %3\n"
+            "  %9:ptr = ptradd %1, %3\n"
+            "  %10:i64 = load %8 align 1 alias 0\n"
+            "  store %9, %10 align 1 alias 0\n"
+            "  %11:i64 = ptrtoint %0\n"
+            "  %12:i64 = ptrtoint %1\n"
+            "  %13:i64 = sub %12, %11\n"
+            "  %14:i64 = add %13, %2\n"
+            "  %15:ptr = ptradd %0, %14\n"
+            "  %16:agg = agg.load %1 size 16 piece 0 align 1 alias 0\n"
+            "  agg.store %15, %16 size 16 piece 0 align 1 alias 0\n"
+            "  %17:i64 = load %1 align 1 alias 0\n"
+            "  store %0, %17 align 1 alias 0\n"
+            "  %18:i64 = load %6 align 1 alias 0\n"
+            "  store %5, %18 align 1 alias 0\n"
+            "  %19:i64 = load %9 align 1 alias 0\n"
+            "  store %8, %19 align 1 alias 0\n"
+            "  ret\n",
+            0u, 0u, 16u, 0u, 2u, WF_MOP2_COPY,
+        },
+        {
+            "xalloca_inbounds_disj16",
+            "  %0:ptr = param 0\n"
+            "  %1:ptr = alloca size 32 align 8\n"
+            "  %2:ptr = alloca size 32 align 8\n"
+            "  %3:i64 = iconst 0\n"
+            "  %4:i64 = iconst 8\n"
+            "  %5:i64 = iconst 16\n"
+            "  %6:i64 = iconst 24\n"
+            "  %7:i64 = load %0 align 1 alias 0\n"
+            "  store %2, %7 align 1 alias 0\n"
+            "  %8:ptr = ptradd %0, %4\n"
+            "  %9:ptr = ptradd %2, %4\n"
+            "  %10:i64 = load %8 align 1 alias 0\n"
+            "  store %9, %10 align 1 alias 0\n"
+            "  %11:ptr = ptradd %0, %5\n"
+            "  %12:ptr = ptradd %2, %5\n"
+            "  %13:i64 = load %11 align 1 alias 0\n"
+            "  store %12, %13 align 1 alias 0\n"
+            "  %14:ptr = ptradd %0, %6\n"
+            "  %15:ptr = ptradd %2, %6\n"
+            "  %16:i64 = load %14 align 1 alias 0\n"
+            "  store %15, %16 align 1 alias 0\n"
+            "  store %1, %3 align 1 alias 0\n"
+            "  %17:ptr = ptradd %1, %4\n"
+            "  store %17, %3 align 1 alias 0\n"
+            "  %18:ptr = ptradd %1, %5\n"
+            "  store %18, %3 align 1 alias 0\n"
+            "  %19:ptr = ptradd %1, %6\n"
+            "  store %19, %3 align 1 alias 0\n"
+            "  %20:agg = agg.load %9 size 16 piece 0 align 1 alias 0\n"
+            "  agg.store %17, %20 size 16 piece 0 align 1 alias 0\n"
+            "  %21:i64 = load %1 align 1 alias 0\n"
+            "  store %0, %21 align 1 alias 0\n"
+            "  %22:i64 = load %17 align 1 alias 0\n"
+            "  store %8, %22 align 1 alias 0\n"
+            "  %23:i64 = load %18 align 1 alias 0\n"
+            "  store %11, %23 align 1 alias 0\n"
+            "  %24:i64 = load %19 align 1 alias 0\n"
+            "  store %14, %24 align 1 alias 0\n"
+            "  ret\n",
+            0u, 0u, 16u, 0u, 1u, WF_MOP2_COPY,
+        },
     };
     uint8_t init_buf[160];
     char hex_buf[321];
@@ -2291,25 +2400,36 @@ static bool b2_run_agg_overlap_diff(bool quiet)
     const bool page_ok = page != MAP_FAILED && wf_opt_ir_arena_init(&enc_arena, UINT64_C(2) << 20) &&
                          wf_opt_enc_work_init(&enc, &enc_arena, 4096u);
     ok = page_ok;
-    for (uint32_t ci = 0u; ci < 11u && ok; ci += 1u)
+    for (uint32_t ci = 0u; ci < 14u && ok; ci += 1u)
     {
-        char ir[2048];
+        char ir[3072];
         char why[256] = "";
-        const int nlen = snprintf(
-            ir, sizeof(ir),
-            "global @buf data align 16 size 160 = hex \"%s\"\n"
-            "fn @copy(ptr) -> void [auto] {\n"
-            "bb0:\n"
-            "  %%0:ptr = param 0\n"
-            "  %%1:i64 = iconst %u\n"
-            "  %%2:ptr = ptradd %%0, %%1\n"
-            "  %%3:i64 = iconst %u\n"
-            "  %%4:ptr = ptradd %%0, %%3\n"
-            "  %%5:agg = agg.load %%2 size %u piece %u align 1 alias 0\n"
-            "  agg.store %%4, %%5 size %u piece %u align 1 alias 0\n"
-            "  ret\n"
-            "}\n",
-            hex_buf, cases[ci].src_off, cases[ci].dst_off, cases[ci].size, cases[ci].piece, cases[ci].size, cases[ci].piece);
+        int nlen = 0;
+        if (cases[ci].custom_body != NULL)
+        {
+            nlen = snprintf(ir, sizeof(ir),
+                            "global @buf data align 16 size 160 = hex \"%s\"\n"
+                            "fn @copy(ptr) -> void [auto] {\nbb0:\n%s}\n",
+                            hex_buf, cases[ci].custom_body);
+        }
+        else
+        {
+            nlen = snprintf(
+                ir, sizeof(ir),
+                "global @buf data align 16 size 160 = hex \"%s\"\n"
+                "fn @copy(ptr) -> void [auto] {\n"
+                "bb0:\n"
+                "  %%0:ptr = param 0\n"
+                "  %%1:i64 = iconst %u\n"
+                "  %%2:ptr = ptradd %%0, %%1\n"
+                "  %%3:i64 = iconst %u\n"
+                "  %%4:ptr = ptradd %%0, %%3\n"
+                "  %%5:agg = agg.load %%2 size %u piece %u align 1 alias 0\n"
+                "  agg.store %%4, %%5 size %u piece %u align 1 alias 0\n"
+                "  ret\n"
+                "}\n",
+                hex_buf, cases[ci].src_off, cases[ci].dst_off, cases[ci].size, cases[ci].piece, cases[ci].size, cases[ci].piece);
+        }
         B2xSuite s;
         WfOptIrArena v_arena;
         WfOptEmitOut emit;
@@ -2426,13 +2546,14 @@ static bool b2_run_agg_overlap_diff(bool quiet)
     wf_opt_ir_arena_destroy(&enc_arena);
     if (ok && !quiet)
     {
-        printf("[SELF-TEST B2-SoA] PASS: 11 AGG_LOAD+AGG_STORE overlap/disjoint/16B-piece/80B-memcpy IR-vs-native cases match\n");
+        printf("[SELF-TEST B2-SoA] PASS: 14 AGG_LOAD+AGG_STORE overlap/disjoint/cross-root/16B-piece/80B-memcpy IR-vs-native cases match\n");
     }
     return ok;
 }
 
 // Independent B2 verifier test for AGG_STORE absorption: rejects planted one-copy folds on every overlapping / unknown-offset /
-// large-self-copy case, and accepts the real two-copy snapshots as well as legal single-piece, multi-hop disjoint, and fixed-alloca folds.
+// out-of-bounds / cross-root-unproven / large-self-copy case, and accepts the real two-copy snapshots as well as legal single-piece,
+// multi-hop disjoint, in-bounds distinct-alloca, and bare external-root folds.
 static bool b2_run_agg_overlap_checker(bool quiet)
 {
     static const struct
@@ -2442,7 +2563,7 @@ static bool b2_run_agg_overlap_checker(bool quiet)
         bool plant_reject;
         uint32_t size;
         uint8_t copy_op;
-    } cases[14] = {
+    } cases[22] = {
         {
             "fwd16_p0",
             "fn @f(ptr) -> void [auto] {\nbb0:\n"
@@ -2497,6 +2618,63 @@ static bool b2_run_agg_overlap_checker(bool quiet)
             "  %0:ptr = param 0\n  %1:i64 = param 1\n  %2:ptr = ptradd %0, %1\n"
             "  %3:agg = agg.load %0 size 16 piece 0 align 1 alias 0\n"
             "  agg.store %2, %3 size 16 piece 0 align 1 alias 0\n  ret\n}\n",
+            true, 16u, WF_MOP2_COPY,
+        },
+        {
+            "xalloca_dyn_fwd16",
+            "fn @f() -> void [auto] {\nbb0:\n"
+            "  %0:ptr = alloca size 16 align 8\n  %1:ptr = alloca size 24 align 8\n"
+            "  %2:i64 = ptrtoint %0\n  %3:i64 = ptrtoint %1\n  %4:i64 = sub %3, %2\n"
+            "  %5:i64 = iconst 8\n  %6:i64 = add %4, %5\n  %7:ptr = ptradd %0, %6\n"
+            "  %8:agg = agg.load %1 size 16 piece 0 align 1 alias 0\n"
+            "  agg.store %7, %8 size 16 piece 0 align 1 alias 0\n  ret\n}\n",
+            true, 16u, WF_MOP2_COPY,
+        },
+        {
+            "xalloca_oob_const16",
+            "fn @f() -> void [auto] {\nbb0:\n"
+            "  %0:ptr = alloca size 24 align 8\n  %1:ptr = alloca size 24 align 8\n"
+            "  %2:i64 = iconst 16\n  %3:ptr = ptradd %0, %2\n"
+            "  %4:agg = agg.load %1 size 16 piece 0 align 1 alias 0\n"
+            "  agg.store %3, %4 size 16 piece 0 align 1 alias 0\n  ret\n}\n",
+            true, 16u, WF_MOP2_COPY,
+        },
+        {
+            "xalloca_neg_const16",
+            "fn @f() -> void [auto] {\nbb0:\n"
+            "  %0:ptr = alloca size 24 align 8\n  %1:ptr = alloca size 24 align 8\n"
+            "  %2:i64 = iconst -8\n  %3:ptr = ptradd %0, %2\n"
+            "  %4:agg = agg.load %1 size 16 piece 0 align 1 alias 0\n"
+            "  agg.store %3, %4 size 16 piece 0 align 1 alias 0\n  ret\n}\n",
+            true, 16u, WF_MOP2_COPY,
+        },
+        {
+            "param_dyn_to_alloca16",
+            "fn @f(ptr) -> void [auto] {\nbb0:\n"
+            "  %0:ptr = param 0\n  %1:ptr = alloca size 24 align 8\n"
+            "  %2:i64 = ptrtoint %0\n  %3:i64 = ptrtoint %1\n  %4:i64 = sub %3, %2\n"
+            "  %5:i64 = iconst 8\n  %6:i64 = add %4, %5\n  %7:ptr = ptradd %0, %6\n"
+            "  %8:agg = agg.load %1 size 16 piece 0 align 1 alias 0\n"
+            "  agg.store %7, %8 size 16 piece 0 align 1 alias 0\n  ret\n}\n",
+            true, 16u, WF_MOP2_COPY,
+        },
+        {
+            "param_const_to_alloca16",
+            "fn @f(ptr) -> void [auto] {\nbb0:\n"
+            "  %0:ptr = param 0\n  %1:ptr = alloca size 24 align 8\n"
+            "  %2:i64 = iconst 8192\n  %3:ptr = ptradd %0, %2\n"
+            "  %4:agg = agg.load %1 size 16 piece 0 align 1 alias 0\n"
+            "  agg.store %3, %4 size 16 piece 0 align 1 alias 0\n  ret\n}\n",
+            true, 16u, WF_MOP2_COPY,
+        },
+        {
+            "sym_const_to_alloca16",
+            "global @g bss align 8 size 24\n"
+            "fn @f() -> void [auto] {\nbb0:\n"
+            "  %0:ptr = symaddr @g\n  %1:ptr = alloca size 24 align 8\n"
+            "  %2:i64 = iconst 8192\n  %3:ptr = ptradd %0, %2\n"
+            "  %4:agg = agg.load %1 size 16 piece 0 align 1 alias 0\n"
+            "  agg.store %3, %4 size 16 piece 0 align 1 alias 0\n  ret\n}\n",
             true, 16u, WF_MOP2_COPY,
         },
         {
@@ -2560,9 +2738,27 @@ static bool b2_run_agg_overlap_checker(bool quiet)
             "  %3:i64 = load %1 align 8 alias 0\n  store %0, %3 align 8 alias 0\n  ret\n}\n",
             false, 24u, WF_MOP2_COPY,
         },
+        {
+            "xalloca_inbounds_off16",
+            "fn @f() -> void [auto] {\nbb0:\n"
+            "  %0:ptr = alloca size 32 align 8\n  %1:ptr = alloca size 32 align 8\n"
+            "  %2:i64 = iconst 8\n  %3:ptr = ptradd %0, %2\n  %4:ptr = ptradd %1, %2\n"
+            "  %5:agg = agg.load %4 size 16 piece 0 align 1 alias 0\n"
+            "  agg.store %3, %5 size 16 piece 0 align 1 alias 0\n  ret\n}\n",
+            false, 16u, WF_MOP2_COPY,
+        },
+        {
+            "sym_bare_to_alloca24",
+            "global @g bss align 8 size 24\n"
+            "fn @f() -> void [auto] {\nbb0:\n"
+            "  %0:ptr = symaddr @g\n  %1:ptr = alloca size 24 align 8\n"
+            "  %2:agg = agg.load %0 size 24 piece 0 align 1 alias 0\n"
+            "  agg.store %1, %2 size 24 piece 0 align 1 alias 0\n  ret\n}\n",
+            false, 24u, WF_MOP2_COPY,
+        },
     };
     bool ok = true;
-    for (uint32_t ci = 0u; ci < 14u && ok; ci += 1u)
+    for (uint32_t ci = 0u; ci < 22u && ok; ci += 1u)
     {
         char why[256] = "";
         B2xSuite s;
@@ -2610,6 +2806,18 @@ static bool b2_run_agg_overlap_checker(bool quiet)
             {
                 // Real lowering must keep the two-copy snapshot (not folded).
                 const bool kept_load = real_out->folded_away[load_row] == 0u;
+                WfOptMop load_copy;
+                memset(&load_copy, 0, sizeof(load_copy));
+                bool have_load_copy = false;
+                for (uint32_t k = 0u; k < real_out->vmop_count; k += 1u)
+                {
+                    if (real_out->vmops[k].ir_id == load_row && real_out->vmops[k].op == cases[ci].copy_op)
+                    {
+                        load_copy = real_out->vmops[k];
+                        have_load_copy = true;
+                        break;
+                    }
+                }
                 WfOptMop vmops_buf[64];
                 uint8_t folded_buf[64];
                 uint32_t blk_off[4] = { 0u, 0u, 0u, 0u };
@@ -2623,12 +2831,12 @@ static bool b2_run_agg_overlap_checker(bool quiet)
                     {
                         continue;
                     }
-                    if (m.ir_id == store_row && m.op == cases[ci].copy_op)
+                    if (m.ir_id == store_row && m.op == cases[ci].copy_op && have_load_copy)
                     {
-                        m.v_src1 = fn->insts[load_row].op0;
-                        m.flags = (uint8_t)(m.flags & ~BUSTER_WF_VMOP_F_HAS_MEM);
-                        m.cc_scale = 0u;
-                        m.aux = cases[ci].size;
+                        m.v_src1 = load_copy.v_src1;
+                        m.flags = (uint8_t)((m.flags & ~BUSTER_WF_VMOP_F_HAS_MEM) | (load_copy.flags & BUSTER_WF_VMOP_F_HAS_MEM));
+                        m.cc_scale = load_copy.cc_scale;
+                        m.aux = load_copy.aux;
                         mutated = true;
                     }
                     vmops_buf[w++] = m;
@@ -2678,7 +2886,7 @@ static bool b2_run_agg_overlap_checker(bool quiet)
     }
     if (ok && !quiet)
     {
-        printf("[SELF-TEST B2-SoA] PASS: independent checker rejects 7 planted overlapping/unknown/large-self folds and accepts 7 legal folds\n");
+        printf("[SELF-TEST B2-SoA] PASS: independent checker rejects 13 planted unsafe folds and accepts 9 legal folds\n");
     }
     return ok;
 }

@@ -3148,8 +3148,14 @@ static BUSTER_B2_COLD bool wf_b2_soa_lands(const WfOptSoAFunc* sf, const WfB2Soa
     return ok && (!param || sf->op[to] == WF_IR_OP_ALLOCA);
 }
 
-// Whether peeling AGG_LOAD at S into AGG_STORE at A preserves snapshot semantics: single-piece copies (<= 8 B power of 2 or
-// 16 B with piece >= 16) load the whole value before storing; otherwise require proven non-overlap (or in-place small COPY).
+// Whether peeling AGG_LOAD at S into AGG_STORE at A preserves snapshot semantics:
+// (1) single-piece copies (<= 8 B power of 2 or 16 B with piece >= 16) load all source bytes before storing;
+// (2) equal bases with <= 4 constant PTRADD hops in [-2^30, +2^30] are disjoint when separation >= COUNT (or exact
+//     self-copy for inline COPY <= BUSTER_WF_B2_SMALL_COPY);
+// (3) distinct roots are proven disjoint only when each fixed ALLOCA range [off, off + count) lies strictly inside
+//     [0, alloca_size) via constant PTRADD hops, paired with either another in-bounds distinct fixed ALLOCA or a bare
+//     (0-hop) external root (PARAM predating the local frame or static SYMADDR whose single-object access cannot cross
+//     into a local ALLOCA). Any dynamic or out-of-bounds PTRADD retains the two-copy snapshot.
 static BUSTER_B2_PROMO_COLD_PMOST bool wf_b2_soa_copy_peel_cold(const WfOptSoAFunc* sf, uint32_t a, uint32_t s,
                                                                 uint32_t count, uint32_t comb_piece)
 {
@@ -3161,7 +3167,8 @@ static BUSTER_B2_PROMO_COLD_PMOST bool wf_b2_soa_copy_peel_cold(const WfOptSoAFu
         uint32_t dbase = a;
         int64_t doff = 0;
         bool dconst = true;
-        for (uint32_t hop = 0u; hop < 4u && dbase < ni && sf->op[dbase] == WF_IR_OP_PTRADD; hop += 1u)
+        uint32_t dhops = 0u;
+        for (; dhops < 4u && dbase < ni && sf->op[dbase] == WF_IR_OP_PTRADD; dhops += 1u)
         {
             const uint32_t o1 = sf->op1[dbase];
             const int64_t step = o1 < ni && sf->op[o1] == WF_IR_OP_ICONST ? (int64_t)sf->imm_u64[o1] : 0;
@@ -3179,7 +3186,8 @@ static BUSTER_B2_PROMO_COLD_PMOST bool wf_b2_soa_copy_peel_cold(const WfOptSoAFu
         uint32_t sbase = s;
         int64_t soff = 0;
         bool sconst = true;
-        for (uint32_t hop = 0u; hop < 4u && sbase < ni && sf->op[sbase] == WF_IR_OP_PTRADD; hop += 1u)
+        uint32_t shops = 0u;
+        for (; shops < 4u && sbase < ni && sf->op[sbase] == WF_IR_OP_PTRADD; shops += 1u)
         {
             const uint32_t o1 = sf->op1[sbase];
             const int64_t step = o1 < ni && sf->op[o1] == WF_IR_OP_ICONST ? (int64_t)sf->imm_u64[o1] : 0;
@@ -3196,15 +3204,20 @@ static BUSTER_B2_PROMO_COLD_PMOST bool wf_b2_soa_copy_peel_cold(const WfOptSoAFu
         }
         const int64_t diff_i = doff - soff;
         const uint64_t sep = diff_i >= 0 ? (uint64_t)diff_i : (uint64_t)(-diff_i);
-        const bool same_disjoint = dbase == sbase && dconst && sconst &&
+        const bool same_disjoint = dbase < ni && dbase == sbase && dconst && sconst &&
                                    ((sep == 0u && count <= BUSTER_WF_B2_SMALL_COPY) || sep >= (uint64_t)count);
         const uint8_t dop = dbase < ni ? sf->op[dbase] : (uint8_t)WF_IR_OP_INVALID;
         const uint8_t sop = sbase < ni ? sf->op[sbase] : (uint8_t)WF_IR_OP_INVALID;
-        const bool d_alloca = dop == WF_IR_OP_ALLOCA && sf->op0[dbase] == BUSTER_WF_IR_VAL_NONE;
-        const bool s_alloca = sop == WF_IR_OP_ALLOCA && sf->op0[sbase] == BUSTER_WF_IR_VAL_NONE;
-        const bool d_ext = dop == WF_IR_OP_PARAM || dop == WF_IR_OP_SYMADDR;
-        const bool s_ext = sop == WF_IR_OP_PARAM || sop == WF_IR_OP_SYMADDR;
-        const bool diff_disjoint = dbase != sbase && ((d_alloca && (s_alloca || s_ext)) || (s_alloca && d_ext));
+        const uint32_t dsz = dop == WF_IR_OP_ALLOCA ? wf_ir_aux_lo(sf->imm_u64[dbase]) : 0u;
+        const uint32_t ssz = sop == WF_IR_OP_ALLOCA ? wf_ir_aux_lo(sf->imm_u64[sbase]) : 0u;
+        const bool d_in_alloca = dop == WF_IR_OP_ALLOCA && sf->op0[dbase] == BUSTER_WF_IR_VAL_NONE && dconst &&
+                                 doff >= 0 && (uint64_t)doff <= (uint64_t)dsz && (uint64_t)count <= (uint64_t)dsz - (uint64_t)doff;
+        const bool s_in_alloca = sop == WF_IR_OP_ALLOCA && sf->op0[sbase] == BUSTER_WF_IR_VAL_NONE && sconst &&
+                                 soff >= 0 && (uint64_t)soff <= (uint64_t)ssz && (uint64_t)count <= (uint64_t)ssz - (uint64_t)soff;
+        const bool d_bare_ext = dhops == 0u && (dop == WF_IR_OP_PARAM || dop == WF_IR_OP_SYMADDR);
+        const bool s_bare_ext = shops == 0u && (sop == WF_IR_OP_PARAM || sop == WF_IR_OP_SYMADDR);
+        const bool diff_disjoint = dbase != sbase &&
+                                   ((d_in_alloca && (s_in_alloca || s_bare_ext)) || (s_in_alloca && d_bare_ext));
         ok = same_disjoint || diff_disjoint;
     }
     return ok;
