@@ -81,6 +81,9 @@ struct ForeignDriver
     // libraries' strong references and version needs are checked (#4954), as the mixed source driver's links check them.
     // Defaulted on at parse (#4947), GNU ld's and lld's executable default.
     bool refuse_shlib_undefined;
+    // Whether the last of those options was --no-allow-shlib-undefined: with -shared only that asks for the check, as with
+    // GNU ld, lld and mold.
+    bool refuse_shlib_undefined_asked;
     // --require-defined's names, in order given (#5034).
     String8* required;
     uint32_t required_count;
@@ -141,6 +144,8 @@ struct ForeignDriver
     bool cref;
     // For buster-ld's daemon: the options' files, and what the choice of the output's kind saw in the -L directories.
     ForeignAskedList asked;
+    // --trace (-t): the objects and archive members that the link loads, and the libraries that it needs, to stdout.
+    bool trace;
 };
 
 typedef struct ForeignDriverWrite ForeignDriverWrite;
@@ -739,7 +744,7 @@ static bool foreign_driver_version_script(ForeignDriver* driver, const char* pat
                                                             : (String8**)&driver->version_nodes[current_node].locals;
                         uint32_t* node_count = mode == 1 ? &driver->version_nodes[current_node].global_count : &driver->version_nodes[current_node].local_count;
                         uint32_t* node_capacity = mode == 1 ? &node_globals_capacity : &node_locals_capacity;
-                        resource = !foreign_driver_version_append(node_patterns, node_count, node_capacity, token, arena);
+                        resource = !foreign_driver_version_append(node_patterns, node_count, node_capacity, pattern, arena);
                         result = !resource;
                     }
                 }
@@ -1516,6 +1521,10 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         {
             driver->cref = true;
         }
+        else if (strcmp(argument, "--trace") == 0 || strcmp(argument, "-t") == 0)
+        {
+            driver->trace = true;
+        }
         else if (strcmp(argument, "-Map") == 0 || strcmp(argument, "--Map") == 0 || foreign_starts_with(argument, "-Map=") ||
                  foreign_starts_with(argument, "--Map=") || (argument[0] == '-' && argument[1] == 'M' && argument[2] == 'a' && argument[3] == 'p' &&
                                                             argument[4] != 0))
@@ -1754,10 +1763,12 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         else if (strcmp(argument, "--no-allow-shlib-undefined") == 0)
         {
             driver->refuse_shlib_undefined = true;
+            driver->refuse_shlib_undefined_asked = true;
         }
         else if (strcmp(argument, "--allow-shlib-undefined") == 0)
         {
             driver->refuse_shlib_undefined = false;
+            driver->refuse_shlib_undefined_asked = false;
         }
         else if (strcmp(argument, "--no-dynamic-linker") == 0)
         {
@@ -2009,7 +2020,7 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             valid = false;
         }
         driver->command.elf32 = driver->elf32;
-        if (valid && driver->refuse_shlib_undefined)
+        if (valid && driver->refuse_shlib_undefined && (driver->kind != RUNTIME_KIND_SHARED || driver->refuse_shlib_undefined_asked))
         {
             driver->command.library_versions = true;
             driver->command.output_shared = driver->kind == RUNTIME_KIND_SHARED;
@@ -3014,6 +3025,30 @@ static void foreign_driver_map_object(FILE* out, const Foreign* foreign, uint32_
     }
 }
 
+// --trace's lines: each file that the link takes something from, as GNU ld and lld name it, a line each: the objects and
+// the archives' members in the order they were loaded in, then the libraries that the output needs.
+static __attribute__((cold, noinline)) void foreign_driver_trace(FILE* out, const Foreign* foreign)
+{
+    for (uint32_t id = 1; id < foreign->object_count; id += 1)
+    {
+        if (foreign->objects[id].library == 0)
+        {
+            foreign_driver_map_object(out, foreign, id);
+            fputc('\n', out);
+        }
+    }
+    for (uint32_t l = 0; l < foreign->library_count; l += 1)
+    {
+        const ForeignInput* input = &foreign->inputs[foreign->libraries[l].input];
+        const String8 path = input->path.length != 0 ? input->path : input->name;
+        if (foreign->libraries[l].needed)
+        {
+            fprintf(out, "%.*s\n", (int)path.length, path.pointer);
+        }
+    }
+    fflush(out);
+}
+
 // The output file's section headers (names borrowed from `arena`), or 0 with *count 0 on any failure.
 static const Elf64_Shdr* foreign_driver_map_sections(const char* path, Arena* arena, String8* names, uint32_t* count)
 {
@@ -3405,6 +3440,10 @@ static int foreign_driver_link(ForeignDriverRun* run)
     {
         foreign_run_lanes(&foreign, lanes, 0);
         succeeded = foreign.failure.error == FOREIGN_ERROR_NONE;
+        if (succeeded && driver.trace)
+        {
+            foreign_driver_trace(stdout, &foreign);
+        }
         bool require_failed = false;
         if (succeeded && driver.require_defined_count != 0)
         {

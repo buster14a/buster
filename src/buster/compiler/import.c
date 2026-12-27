@@ -1255,14 +1255,15 @@ static uint8_t import_fixup_kind(uint32_t type)
 
 // The kind of a fixup that R_X86_64_GOTPCRELX or R_X86_64_REX_GOTPCRELX names (CALL_GOT or LOAD_GOT), from its
 // instruction, the bytes of its atom before its field at `offset`: those kinds are the instructions a linker may
-// rewrite (link.c), call or jmp [rip + slot] (ff 15, ff 25) and mov r64, [rip + slot] (REX.W 8b with a RIP-relative
-// ModRM), whose field ends the instruction (an addend of -4). GNU as marks test, binops (libgcc.a's decimal floating
-// point adds slots so) and a mov without REX.W with them too, and those read the slot as GOTPCREL does, which no linker
-// rewrites in a PIE. Every other kind is its own.
+// rewrite (link.c), call or jmp [rip + slot] (ff 15, ff 25) and mov r64 or r32, [rip + slot] (a REX prefix and 8b with a
+// RIP-relative ModRM), whose field ends the instruction (an addend of -4). A mov of 32 bits, as clang loads an address
+// that it only hashes, takes the address's low half, and so does the lea that it becomes. GNU as marks test and binops
+// (libgcc.a's decimal floating point adds slots so) with them too, and those read the slot as GOTPCREL does, which no
+// linker rewrites in a PIE. Every other kind is its own.
 static uint8_t import_got_kind(uint8_t kind, const uint8_t* bytes, uint64_t offset, int64_t addend)
 {
     const bool call = kind == BUSTER_LINK_FIXUP_CALL_GOT && bytes != 0 && offset >= 2 && bytes[offset - 2] == 0xff && (bytes[offset - 1] == 0x15 || bytes[offset - 1] == 0x25);
-    const bool load = kind == BUSTER_LINK_FIXUP_LOAD_GOT && bytes != 0 && offset >= 3 && (bytes[offset - 3] & 0xf8) == 0x48 && bytes[offset - 2] == 0x8b &&
+    const bool load = kind == BUSTER_LINK_FIXUP_LOAD_GOT && bytes != 0 && offset >= 3 && (bytes[offset - 3] & 0xf0) == 0x40 && bytes[offset - 2] == 0x8b &&
                       (bytes[offset - 1] & 0xc7) == 0x05;
     const bool got = kind == BUSTER_LINK_FIXUP_CALL_GOT || kind == BUSTER_LINK_FIXUP_LOAD_GOT;
     return got && !((call || load) && addend == -4) ? BUSTER_LINK_FIXUP_GOTPCREL : kind;
@@ -3970,7 +3971,7 @@ static __attribute__((noinline)) void import_vector_fixups_tail(const ImportFixu
                     const bool is_ld = ((load_off >> lane) & 1u) != 0;
                     uint32_t code = 0;
                     memcpy(&code, atom_bytes + r_off - (is_ld ? 3 : 2), sizeof(code));
-                    const bool ok = is_ld ? (code & 0x00c7fff8u) == 0x00058b48u : ((code & 0xffffu) == 0x15ffu || (code & 0xffffu) == 0x25ffu);
+                    const bool ok = is_ld ? (code & 0x00c7fff0u) == 0x00058b40u : ((code & 0xffffu) == 0x15ffu || (code & 0xffffu) == 0x25ffu);
                     relaxable |= (__mmask8)(ok ? (1u << lane) : 0u);
                 }
             }
@@ -4108,7 +4109,7 @@ static inline __attribute__((always_inline)) ImportVectorFixups import_vector_fi
                         const bool is_ld = ((load_off >> lane) & 1u) != 0;
                         uint32_t code = 0;
                         memcpy(&code, atom_bytes + r_off - (is_ld ? 3 : 2), sizeof(code));
-                        const bool ok = is_ld ? (code & 0x00c7fff8u) == 0x00058b48u : ((code & 0xffffu) == 0x15ffu || (code & 0xffffu) == 0x25ffu);
+                        const bool ok = is_ld ? (code & 0x00c7fff0u) == 0x00058b40u : ((code & 0xffffu) == 0x15ffu || (code & 0xffffu) == 0x25ffu);
                         relaxable |= (__mmask8)(ok ? (1u << lane) : 0u);
                     }
                 }

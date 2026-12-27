@@ -24,12 +24,18 @@ requirements. [Command index](README.md).
   (in `-shared` too, naming the symbol and its object) and whose `--no-allow-shlib-undefined` alone checks
   needed libraries' references (#5043, splitting #4977's merged check), whose `--sysroot` directory absolute
   linker-script members resolve under (#4983), whose `--version-script`
-  global patterns export and local patterns hide (#4989; a localized definition's own references bind
+  global patterns export and local patterns hide (#4989) by one rule, GNU ld's, lld's and mold's: an
+  exact name counts before a wildcard and that before a bare `*`, a global wildcard before a local one, of
+  equal wildcards the last (of bare `*`s the last node's, global or local), and a name that no pattern has is exported (a localized definition's own references bind
   locally, hidden rather than through a `.dynsym` entry it has none of, #5147), whose named
   version nodes write `.gnu.version_d` with each export at its node's
   version, and whose `.symver` definitions (`name@VER` hidden, `name@@VER`
-  default) export as alias symbols at their versions (#5025), without also
-  exporting a bare copy of a name that only versioned aliases define (#5554),
+  default) export at their versions (#5025), where a reference to the bare name reaches
+  the default version, without also exporting a bare copy of a name that only versioned aliases define (#5554),
+  nor of one beside its own version at the same place or in the same object. Two strong definitions of one version, or of
+  the bare name, which a default version and a plain definition both are, fail the link unless one object has the plain one and its
+  default version, as `.symver f,f@@V1` makes them. With `--allow-multiple-definition` the first one in the link wins, and
+  each version is exported once, at its default definition if it has one,
   whose refusals name their causes — a TLS
   mismatch by symbol, both inputs and the defining section; a discarded-COMDAT reference by symbol,
   referencing section and the discarded section; other relocations by section name and offset (#5037) —
@@ -116,6 +122,7 @@ requirements. [Command index](README.md).
   stands undefined (`required symbol 'SYM' not defined`, as GNU ld words
   it); `--undefined-version` is taken without effect and
   `--no-undefined-version` turns the needed libraries' check on (#5034).
+  `--trace` (`-t`) prints the objects and archive members that the link loads and the libraries that it needs,
   `-Map FILE`, `--print-map` and `--cref`
   write GNU ld's map after a successful link (#5034): memory configuration,
   output sections with their input sections, discarded input sections, and

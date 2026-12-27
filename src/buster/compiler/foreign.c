@@ -5595,20 +5595,37 @@ __attribute__((cold, noinline)) static bool foreign_common_grow(ForeignCommonPoo
     return result;
 }
 
-// ForeignWinner.strong_count's top bit: the winner is a versioned definition, which only stands in.
+// ForeignWinner.strong_count's top bit: the winner is a versioned definition, which only stands in; and the next one: it
+// is the name's default version (name@@VER).
 #define BUSTER_FOREIGN_STRONG_VERSIONED 0x80000000u
+#define BUSTER_FOREIGN_STRONG_DEFAULT 0x40000000u
 
-// A strong definition that is versioned (`versioned`), or whose name's winner is. A versioned definition (name@VER,
-// canonicalized to its base at the records, #5025) is not a competing definition of the base name: it never displaces a
-// plain winner and is not counted, standing only as the fallback winner when no plain definition exists.
-__attribute__((cold, noinline)) static void foreign_win_versioned(ForeignWinner* winner, uint32_t symbol, uint32_t object, bool versioned)
+// A strong definition that is versioned (`versioned`), or whose name's winner is. A plain definition and the default version's
+// (name@@VER) stand for the bare name, and the first of them in the link wins it, or the plain one of an object that has
+// both, as `.symver name,name@@VER` makes them. Two in other objects fail the link (foreign_link_version_conflicts) unless it
+// allows several. A hidden version (name@VER, canonicalized to its base at the
+// records, #5025) wins only where there is neither. The count is of the plain ones.
+__attribute__((cold, noinline)) static void foreign_win_versioned(ForeignWinner* winner, const Foreign* foreign, const ForeignSymbols* symbols, uint32_t at, uint32_t symbol,
+                                                                  uint32_t object, bool versioned)
 {
-    if (!versioned || winner->strong == 0)
+    // The suffix follows the base name in the string table, past the name's length.
+    const uint8_t* suffix = symbols->name[at] + symbols->length[at];
+    const bool is_default = versioned && suffix[0] == '@' && suffix[1] == '@';
+    const uint32_t flags = winner->strong_count & (BUSTER_FOREIGN_STRONG_VERSIONED | BUSTER_FOREIGN_STRONG_DEFAULT);
+    const uint32_t count = (winner->strong_count & ~flags) + (versioned ? 0 : 1);
+    const bool bare = !versioned || is_default;
+    const bool winner_bare = flags != BUSTER_FOREIGN_STRONG_VERSIONED;
+    const uint64_t position = foreign->positions[object];
+    const uint64_t winner_position = winner->strong != 0 ? foreign->positions[winner->strong_object] : 0;
+    const bool earlier = position < winner_position || (position == winner_position && symbol + 1 < winner->strong);
+    const bool beside = bare && winner_bare && winner->strong_object == object && versioned != ((flags & BUSTER_FOREIGN_STRONG_VERSIONED) != 0);
+    const bool wins = winner->strong == 0 || (bare && !winner_bare) || (bare == winner_bare && (beside ? !versioned : earlier));
+    if (wins)
     {
         winner->strong = symbol + 1;
         winner->strong_object = object;
-        winner->strong_count = versioned ? BUSTER_FOREIGN_STRONG_VERSIONED : 1;
     }
+    winner->strong_count = count | (!wins ? flags : versioned ? BUSTER_FOREIGN_STRONG_VERSIONED | (is_default ? BUSTER_FOREIGN_STRONG_DEFAULT : 0) : 0);
 }
 
 // Folds a record of round `round` into its name's winners (symbols as global ids plus 1, 0 for none).
@@ -5646,7 +5663,7 @@ static inline __attribute__((always_inline)) void foreign_win_record(ForeignWinn
         // A versioned definition, or one that stands, is out of the way (foreign_win_versioned): few links have one.
         if (BUSTER_UNLIKELY(marked || (winner->strong_count & BUSTER_FOREIGN_STRONG_VERSIONED) != 0))
         {
-            foreign_win_versioned(winner, symbol, object, marked);
+            foreign_win_versioned(winner, foreign, &round->symbols, at, symbol, object, marked);
         }
         else
         {
@@ -8777,7 +8794,7 @@ static void foreign_winners(Foreign* foreign, ForeignLane* lane)
                     .info = winner_info,
                     .other = winner_other,
                 };
-                names->definitions[id] = winner->strong_count & ~BUSTER_FOREIGN_STRONG_VERSIONED;
+                names->definitions[id] = winner->strong_count & ~(BUSTER_FOREIGN_STRONG_VERSIONED | BUSTER_FOREIGN_STRONG_DEFAULT);
                 names->second[id] = winner->second != 0 ? winner->second - 1 : 0;
                 names->common_size[id] = cw != 0 ? cw->size : 0;
                 names->common_alignment[id] = cw != 0 ? cw->alignment : 0;
