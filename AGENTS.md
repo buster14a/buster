@@ -310,6 +310,18 @@ picks: `~/llm-memory/projects/buster-fast/model-picks-for-buster-work.md`.
 Cloud hook setup: [agent memory guide](docs/commands/llm-memory.md). Skip if
 `~/llm-memory` is absent.
 
+## DeepSeek workers
+
+Frontier models at High effort or above (Opus, Fable, Sol, Astra, Neon, Carbon;
+Astra's Persistent mode counts) may hand investigation, code searches,
+independent reviews and simple fixes to DeepSeek subagents on the owner's
+minipc, without asking, through its `deepseek` command. Other models, lower or
+unknown effort, and the workers themselves may not. Check their claims, review
+every diff, and run the gate and commit yourself; never time anything there.
+Read `~/llm-memory/projects/buster-fast/deepseek-flash-workers.md` first
+(connection, commands, limits); without it, start none. Other subagents still
+need the owner's ask.
+
 ## Build
 
 Use `./build.sh` (CI's toolchain): Develop (parts at `-O3`) by default;
