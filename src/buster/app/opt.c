@@ -299,6 +299,7 @@ static int wf_cc_main(int argc, char** argv)
             }
             bool ready = wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, init_flags);
             eng.batch_mode = in_count > 1u; // on which the optimizer's memory depends
+            eng.batch_large = in_count >= BUSTER_WF_BATCH_MIN_UNITS;
             ready = ready && wf_opt_init_cold(&eng, &wf_opt_ctx, &cfg);
             if (!ready)
             {

@@ -843,8 +843,12 @@ static void wf_encode_flush(WfEngine* eng)
         uint32_t reloc_cap = eng->reloc_cap;
         uint32_t pc = eng->patch_count;
         uint32_t rc = eng->reloc_count;
-        uint32_t* restrict label_off = eng->label_off;
-        __m512i v_dummy_lbl = _mm512_set1_epi32((int)eng->label_off_cap);
+        if (BUSTER_UNLIKELY(eng->label_count > eng->label_off_cap && eng->label_off_cap < BUSTER_WF_LABEL_OFF_CAP))
+        {
+            (void)wf_grow_label_off_cold(eng);
+        }
+        uint32_t* const restrict label_off = eng->label_off;
+        const __m512i v_dummy_lbl = _mm512_set1_epi32((int)eng->label_off_cap);
 
         if (BUSTER_UNLIKELY((uint64_t)text_pos + (uint64_t)padded * 9u + 64u > (uint64_t)eng->text_cap))
         {
@@ -1104,19 +1108,10 @@ static void wf_encode_flush(WfEngine* eng)
 
                 // 1. Labels: branch-free 0..4-label VPCOMPRESSD + dummy trash slot at label_off[label_off_cap]!
                 const __mmask16 km_lbl_raw = _mm512_test_epi32_mask(v_lo, _mm512_set1_epi32(BUSTER_WF_MOP_FLAG_LABEL << 20));
-                __mmask16 km_lbl = _mm512_mask_cmplt_epu32_mask(km_lbl_raw, v_imm_raw, v_dummy_lbl);
+                const __mmask16 km_lbl = _mm512_mask_cmplt_epu32_mask(km_lbl_raw, v_imm_raw, v_dummy_lbl);
                 if (BUSTER_UNLIKELY(km_lbl != km_lbl_raw))
                 {
-                    if (eng->label_off_cap < BUSTER_WF_LABEL_OFF_CAP && wf_grow_label_off_cold(eng))
-                    {
-                        label_off = eng->label_off;
-                        v_dummy_lbl = _mm512_set1_epi32((int)eng->label_off_cap);
-                        km_lbl = _mm512_mask_cmplt_epu32_mask(km_lbl_raw, v_imm_raw, v_dummy_lbl);
-                    }
-                    if (km_lbl != km_lbl_raw)
-                    {
-                        wf_fail_cold(eng, "label capacity exceeded");
-                    }
+                    wf_fail_cold(eng, "label capacity exceeded");
                 }
                 const __m512i c_lid = _mm512_mask_compress_epi32(v_dummy_lbl, km_lbl, v_imm_raw);
                 const __m512i c_loff = _mm512_maskz_compress_epi32(km_lbl, v_off);
