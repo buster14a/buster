@@ -469,7 +469,6 @@ because the walk over expressions and statements is one text, and in buster-opt 
 hook   lower      b1         inline     wf_sink_stmt_value buster-opt wf_opt_b1_test
 hook   lower      b1         function   wf_b1_emit_member buster-opt wf_opt_b1_test
 hook   lower      b1         function   wf_b1_store_to_lval buster-opt wf_opt_b1_test
-hook   lower      b1         function   wf_b1d_ensure_structured buster-opt wf_opt_b1_test
 hook   lower      b1         function   wf_sink_close_brace buster-opt wf_opt_b1_test
 hook   lower      b1         function   wf_sink_close_single buster-opt wf_opt_b1_test
 hook   lower      b1         function   wf_sink_ensure_open_bb buster-opt wf_opt_b1_test

@@ -410,7 +410,6 @@ BUSTER_WF_OPT_B1_COLD_OZ
 static uint32_t wf_sink_unevaluated_type(WfB1SinkCtx* sink, uint32_t s, uint32_t e)
 {
     WfEngine* const eng = wf_sink_fc(sink)->eng;
-    wf_b1d_ensure_structured(eng, &sink->structured);
     const uint32_t binds = eng->undo_count;
     const uint32_t tags = eng->tag_undo_count;
     const uint32_t ty = wf_infer_value_type_cold(eng, s, e).word;
@@ -1366,7 +1365,7 @@ static WfB1Val wf_sink_eval_generic_cold(WfB1SinkCtx* sink, uint32_t* p_io)
     WfB1Val out = wf_b1_make_imm_i(0, wf_ty_scalar(2u, false));
 
     fc->unread = true; // the other associations, and where the chosen one's expression ends
-    wf_b1d_select_generic_branch_cold(fc, kinds, *p_io, sink->body_limit, &sink->structured, &sel_s, &sel_e, &end_p);
+    wf_b1d_select_generic_branch_cold(fc, kinds, *p_io, sink->body_limit, &sel_s, &sel_e, &end_p);
     if (sel_s != 0u)
     {
         const uint32_t saved_lim = sink->body_limit;
@@ -1390,7 +1389,7 @@ static WfB1Val wf_sink_offsetof_cold(WfB1SinkCtx* sink, uint32_t* p_io, uint32_t
     uint32_t count = 0u;
     const uint32_t size_ty = wf_ty_scalar(3u, true);
     const int64_t off = wf_b1d_eval_offsetof(
-        fc, fc->eng->tok_kind, fc->eng->tok_data, p_io, limit, &sink->structured, indexes, &count);
+        fc, fc->eng->tok_kind, fc->eng->tok_data, p_io, limit, indexes, &count);
     WfB1Val result = wf_b1_make_imm_i(off, size_ty);
     const uint32_t body_limit = sink->body_limit;
     for (uint32_t i = 0u; i < count; i += 1u)
@@ -1485,7 +1484,7 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
             uint32_t q = p + 1u;
             uint32_t tw = 0u;
             uint32_t to = 0u;
-            is_type = wf_b1d_parse_type_name(fc, kinds, datas, &q, limit, &tw, &to, &sink->structured) && q < limit &&
+            is_type = wf_b1d_parse_type_name(fc, kinds, datas, &q, limit, &tw, &to) && q < limit &&
                       kinds[q] == WF_TOK_RPAREN && !(q + 1u < limit && kinds[q + 1u] == WF_TOK_LBRACE);
             wf_expect(eng, is_type || kinds[q] == WF_TOK_RPAREN, q);
             if (is_type)
@@ -1502,10 +1501,9 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
         {
             // The whole unary expression, `(a)[i]` as much as `(a)` (#5989). An object or a typedef may be aligned to more
             // than its type: _Alignof takes the engine's evaluator, with the locals bound.
-            wf_b1d_ensure_structured(eng, &sink->structured);
             const uint32_t after = wf_unary_expr_end_cold(eng, p, limit);
             wf_b1d_check_nesting(fc, kinds, p, after);
-            sz = wf_b1d_expr_type_sizeof(fc, kinds, datas, p, after, is_al, &sink->structured);
+            sz = wf_b1d_expr_type_sizeof(fc, kinds, datas, p, after, is_al);
             p = after;
         }
         out = wf_b1_make_imm_i((int64_t)sz, wf_ty_scalar(3u, true));
@@ -1585,7 +1583,7 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
             }
             uint32_t vw = wf_ty_scalar(2u, false);
             uint32_t vo = 0u;
-            const bool named = wf_b1d_parse_type_name(fc, kinds, datas, &p, limit, &vw, &vo, &sink->structured);
+            const bool named = wf_b1d_parse_type_name(fc, kinds, datas, &p, limit, &vw, &vo);
             if (!named || p >= limit || kinds[p] != WF_TOK_RPAREN)
             {
                 wf_b1_error(eng, BUSTER_WF_VA_ARG_TYPE_ERROR);
@@ -1814,7 +1812,7 @@ static uint32_t wf_sink_eval_lparen_type(WfB1SinkCtx* sink, uint32_t* p_io, uint
         uint32_t q = p + 1u;
         uint32_t tw = 0u;
         uint32_t to = 0u;
-        if (wf_b1d_parse_type_name(fc, kinds, datas, &q, limit, &tw, &to, &sink->structured) &&
+        if (wf_b1d_parse_type_name(fc, kinds, datas, &q, limit, &tw, &to) &&
             q < limit && kinds[q] == WF_TOK_RPAREN)
         {
             q += 1u;
@@ -1823,7 +1821,6 @@ static uint32_t wf_sink_eval_lparen_type(WfB1SinkCtx* sink, uint32_t* p_io, uint
                 // C99 compound literal `(T){ ... }` -> stack-homed ALLOCA lvalue!
                 if ((tw & BUSTER_WF_TY_ARRAY) != 0u && wf_type_byte_size(eng, tw) == 0u)
                 {
-                    wf_b1d_ensure_structured(eng, &sink->structured);
                     const uint32_t ety = wf_ty_deref_ext(eng, tw);
                     const uint32_t cnt = wf_b1d_unsized_count(fc, kinds, ety, q, limit);
                     tw = wf_make_array_type_cold(eng, ety, cnt == 0u ? 1u : cnt);
@@ -2466,7 +2463,6 @@ static WfB1Null wf_sink_null_constant(WfB1SinkCtx* sink, WfB1Val v, uint32_t p, 
             }
             else
             {
-                wf_b1d_ensure_structured(eng, &sink->structured);
                 const uint32_t binds = eng->undo_count;
                 const uint32_t tags = eng->tag_undo_count;
                 uint32_t next = p;
@@ -5738,10 +5734,6 @@ static uint32_t wf_sink_local_decl_special_cold(WfB1SinkCtx* sink, const WfB1dDe
         else
         {
             uint32_t final_wty = v_wty;
-            if (has_init)
-            {
-                wf_b1d_ensure_structured(eng, &sink->structured);
-            }
             const uint32_t sym = wf_b1d_add_static_local_global(fc, kinds, datas, v_id, &final_wty,
                                                                 has_init, init_s, init_e, req_align);
             if (v_id != 0u && sym != BUSTER_WF_IR_SYM_NONE)
@@ -5804,7 +5796,6 @@ static uint32_t wf_sink_local_decl_unsized_cold(WfB1SinkCtx* sink, uint32_t v_wt
     WfB1FnCtx* const fc = wf_sink_fc(sink);
     WfEngine* const eng = fc->eng;
     const uint32_t ety = wf_ty_deref_ext(eng, v_wty);
-    wf_b1d_ensure_structured(eng, &sink->structured);
     uint32_t cnt = wf_b1d_unsized_count(fc, eng->tok_kind, ety, p, body_end);
     if (cnt == 0u)
     {
@@ -5864,7 +5855,7 @@ static uint32_t wf_sink_local_decl_list_cold(WfB1SinkCtx* sink, const WfB1dDeclS
     {
         fc->decl_align = spec_align;
         const WfB1dDeclarator d =
-            wf_b1d_parse_declarator(fc, kinds, datas, ds->wf_ty, ds->opt_ty, ds->code, &p, body_end, &sink->structured);
+            wf_b1d_parse_declarator(fc, kinds, datas, ds->wf_ty, ds->opt_ty, ds->code, &p, body_end);
         const uint32_t own = BUSTER_UNLIKELY((d.code & BUSTER_WF_TYPE_ROW) != 0u) && !d.is_fn_proto ? wf_type_alignment(eng, wf_type_make(d.wf_ty, d.code)) : 0u;
         const uint32_t req_align = fc->decl_align > own ? fc->decl_align : own;
         uint8_t bound = 0u;
@@ -6003,7 +5994,7 @@ static uint32_t wf_sink_local_decl_slow_cold(WfB1SinkCtx* sink, uint32_t p, uint
     const uint8_t* const kinds = eng->tok_kind;
     const uint32_t* const datas = eng->tok_data;
     fc->decl_align = 0u;
-    const WfB1dDeclSpec ds = wf_b1d_parse_decl_spec(fc, kinds, datas, &p, body_end, &sink->structured);
+    const WfB1dDeclSpec ds = wf_b1d_parse_decl_spec(fc, kinds, datas, &p, body_end);
     const uint32_t spec_align = fc->decl_align;
 
     wf_expect(eng, ds.seen, p);
@@ -6430,7 +6421,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
     eng->tok_kind = kinds;
     eng->tok_data = datas;
 
-    // The bracket depths and masks that the shared readers look at.
+    // This scan supplies every depth and mask for the whole body, including operands of declarations.
     eng->carry_brace = 0u;
     eng->carry_paren = 0u;
     const WfB1SinkPrescan ps = wf_b1_sink_prescan(eng, fn->tok_count);
@@ -6654,7 +6645,6 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
         sink_ctx.ways[1] = 0u;
         sink_ctx.sw_count = 0u;
         sink_ctx.case_used = 0u;
-        sink_ctx.structured = false;
         sink_ctx.failed = false;
         sink_ctx.live_head = NULL;
         sink_ctx.pre_vtop = wf_b1_v_none();
