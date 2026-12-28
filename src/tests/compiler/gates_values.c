@@ -2395,6 +2395,40 @@ static const WfVlRow wf_vl_asm[] = {
     { "int f(int x) { __asm__(\"\" : : \"r\"(x), \"r\"(x), \"r\"(x), \"r\"(x), \"r\"(x), \"r\"(x), \"r\"(x), \"r\"(x), \"m\"(x), \"m\"(x), \"m\"(x), \"m\"(x), \"m\"(x), \"m\"(x), \"m\"(x), \"m\"(x), \"m\"(x)); return x; }", "''", false },
 };
 
+// A local register variable's assembler name ends with its scope, and what shadows the variable has none (#5903).
+static const WfVlRow wf_vl_register_scope[] = {
+    { "long before(long x) { register long r10 __asm__(\"r10\") = x; return r10; } long f(long n, long x) { long r; long r10 = x; __asm__ volatile(\"syscall\" : \"=a\"(r) : \"a\"(n), \"D\"(1L), \"S\"(2L), \"d\"(3L), \"r\"(r10) : \"rcx\", \"r11\", \"memory\"); return r; }", "syscall", false },
+    { "long f(long n, long x) { long r; { register long r10 __asm__(\"r10\") = x; x = r10; } long r10 = x; __asm__ volatile(\"syscall\" : \"=a\"(r) : \"a\"(n), \"D\"(1L), \"S\"(2L), \"d\"(3L), \"r\"(r10) : \"rcx\", \"r11\", \"memory\"); return r; }", "syscall", false },
+    { "long f(long n, long x) { long r; register long r10 __asm__(\"r10\") = x; { long r10 = x; __asm__ volatile(\"syscall\" : \"=a\"(r) : \"a\"(n), \"D\"(1L), \"S\"(2L), \"d\"(3L), \"r\"(r10) : \"rcx\", \"r11\", \"memory\"); } return r + r10; }", "syscall", false },
+    { "long f(long n, long x) { long r; register long r10 __asm__(\"r10\") = x; { register long r10 __asm__(\"r8\") = x; __asm__ volatile(\"syscall\" : \"=a\"(r) : \"a\"(n), \"D\"(1L), \"S\"(2L), \"d\"(3L), \"r\"(r10) : \"rcx\", \"r11\", \"memory\"); } return r + r10; }", "syscall", false },
+    { "long f(long n, long x) { long r; register long r10 __asm__(\"r10\") = x; for (long r10 = 0; r10 < 1; r10 += 1) { __asm__ volatile(\"syscall\" : \"=a\"(r) : \"a\"(n), \"D\"(1L), \"S\"(2L), \"d\"(3L), \"r\"(r10) : \"rcx\", \"r11\", \"memory\"); } return r + r10; }", "syscall", false },
+    { "long r10 __asm__(\"r10\"); long f(long n) { long r; __asm__ volatile(\"syscall\" : \"=a\"(r) : \"a\"(n), \"D\"(1L), \"S\"(2L), \"d\"(3L), \"r\"(r10) : \"rcx\", \"r11\", \"memory\"); return r; }", "syscall", false },
+    { "int f(int x) { register int v __asm__(\"ebx\") = x; { int v = 1; x += v; } int r; __asm__(\"\" : \"=r\"(r) : \"0\"(v)); return r; }", "''", false },
+    { "long f(long n, long x) { long r; register long r10 __asm__(\"r8\") = x; { register long r10 __asm__(\"r10\") = x; __asm__ volatile(\"syscall\" : \"=a\"(r) : \"a\"(n), \"D\"(1L), \"S\"(2L), \"d\"(3L), \"r\"(r10) : \"rcx\", \"r11\", \"memory\"); } return r + r10; }", NULL, true },
+    { "long f(long n, long x) { long r; register long r10 __asm__(\"r10\") = x; { long r10 = x; x = r10; } __asm__ volatile(\"syscall\" : \"=a\"(r) : \"a\"(n), \"D\"(1L), \"S\"(2L), \"d\"(3L), \"r\"(r10) : \"rcx\", \"r11\", \"memory\"); return r + r10; }", NULL, true },
+    { "int before(int v) { register int x __asm__(\"ebx\"); __asm__(\"\" : \"=r\"(x) : \"0\"(v)); return x; } int f(int v) { int x = v, r; __asm__(\"\" : \"=r\"(r) : \"0\"(x)); return r; }", NULL, true },
+    { "int before(int v) { register int x __asm__(\"ebx\") = v; return x; } int f(int x) { int r; __asm__(\"\" : \"=r\"(r) : \"0\"(x)); return r; }", NULL, true },
+};
+
+// Nor does a local's label name a file-scope object x (#5903), before or after it.
+static const WfVlRow wf_vl_local_label[] = {
+    { "int x = 5; int f(int v) { register int x __asm__(\"ebx\") = v; return x; }", NULL, true },
+    { "int f(int v) { register int x __asm__(\"ebx\") = v; return x; } int x = 5;", NULL, true },
+    { "int x = 5; int f(void) { static int x __asm__(\"local\") = 1; return x++; }", NULL, true },
+};
+
+// The label of a declaration with linkage in a body is its symbol's in the whole unit.
+static const WfVlRow wf_vl_linked_label[] = {
+    { "int f(void) { extern int z __asm__(\"outside\"); return z; } int g(void) { extern int z; return z; }", NULL, true },
+    { "int f(void) { int z(int) __asm__(\"outside\"); return z(1); } int g(void) { int z(int); return z(2); }", NULL, true },
+    { "typedef int F(int); int f(void) { F z __asm__(\"outside\"); return z(1); } int g(void) { return 1; }", NULL, true },
+};
+
+// A static local has its own label, an array's too, and not that of the file-scope object it shadows (#5903).
+static const WfVlRow wf_vl_static_label[] = {
+    { "int y __asm__(\"other\") = 5; int f(void) { static int own = 2; static int y = 3; static int a[2] __asm__(\"array\") = { 1, 2 }; return y++ + own++ + a[1]++; }", NULL, true },
+};
+
 static const WfVlRow wf_vl_complex[] = {
     { "int _Complex x;", "_Complex", false },
     { "_Complex x;", "_Complex", false },
@@ -2636,6 +2670,10 @@ static const WfVlGroup wf_vl_groups[] = {
     // held to the same rule (#5856): these forms used to compile to nothing. gcc refuses some of them or gives another
     // value for the rest.
     { "asm", BUSTER_WF_VL_ROWS(wf_vl_asm), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "unsupported inline assembly" },
+    { "register variable scope", BUSTER_WF_VL_ROWS(wf_vl_register_scope), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "unsupported inline assembly", .defines = "f:T" },
+    { "local label", BUSTER_WF_VL_ROWS(wf_vl_local_label), .clang = WF_VL_CLANG_ACCEPTS, .defines = "f:T x:D" },
+    { "linked label", BUSTER_WF_VL_ROWS(wf_vl_linked_label), .clang = WF_VL_CLANG_ACCEPTS, .defines = "f:T g:T outside:U z:-" },
+    { "static label", BUSTER_WF_VL_ROWS(wf_vl_static_label), .clang = WF_VL_CLANG_ACCEPTS, .defines = "f:T other:D y:d array:d" },
     // Integer imaginary constants (also in unevaluated operands), _Complex or GNU __complex__/__complex with an integer type,
     // imaginary constants in #if and __real__/__imag__ of pointers or aggregates (#5562).
     { "complex", BUSTER_WF_VL_ROWS(wf_vl_complex), .clang = WF_VL_CLANG_UNASKED },
