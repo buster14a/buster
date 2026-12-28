@@ -3404,7 +3404,7 @@ struct WfEngine
     bool dep_track;
     bool hdr_compose;
     bool pp_has_line_macros;
-    bool pp_has_split_parens; // a macro whose own parentheses don't match has been read (wf_pp_parens_split); it stays set
+    bool pp_has_split_parens; // a macro whose own parentheses don't match has been read (wf_pp_parens_split); it stays set, as hdr_pool's plans stay
     bool pp_baked_lazy;
     bool small_unit;
     bool is_unity;

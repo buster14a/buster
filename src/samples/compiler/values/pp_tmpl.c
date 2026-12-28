@@ -671,8 +671,26 @@ enum
     pp_h_value_1 = 7,
     PP_H_NAME_char_1 = 8,
     PP_H_DECL_sinf = 6,
+    _1 = 60,
+    prprprprprprprprprprprprprprpr_1 = 50,
+    prprprprprprprprprprprprprprprp_1 = 52,
+    prprprprprprprprprprprprprprprpr_1 = 54,
 };
 #define PP_H_CAT(a, b) PP_GLUE2(a, b)
+// One less, as many and one more than the 32 operands that a plan's `##` can have, with the _1 of PP_H_CAT.
+#define PP_H_30(x, y) \
+    PP_H_CAT(x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y, _1)
+#define PP_H_31(x, y) \
+    PP_H_CAT(x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y##x, _1)
+#define PP_H_32(x, y) \
+    PP_H_CAT(x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y, _1)
+#define pqpqpqpqpqpqpqpqpqpqpqpqpqpqpq pp_h_value
+#define pqpqpqpqpqpqpqpqpqpqpqpqpqpqpqp pp_h_value
+#define pqpqpqpqpqpqpqpqpqpqpqpqpqpqpqpq pp_h_value
+// Nothing is left of any operand, or one.
+#define PP_H_NONE(x, y) (3 PP_H_KEEP(x##y))
+#define PP_H_NONE_NESTED(x, y) (4 PP_H_KEEP(PP_H_CAT(x##y, y##x) PP_H_CAT(x##x, PP_H_CAT(y##y, x##y))))
+#define PP_H_KEEP(x) x
 #define PP_H_SECOND(a, b, ...) b
 #define PP_H_PROBE(x) PP_H_SECOND(x 1, 0)
 #define PP_H_COMMA_int ,
@@ -745,6 +763,18 @@ const int pp_handed[] = {
     PP_H_HAS_AGAIN(int),
     PP_H_FIELD_AGAIN(int),
     PP_H_PREFIXED(),
+    PP_H_30(p, q),
+    PP_H_30(p, r),
+    PP_H_30(, ),
+    PP_H_31(p, q),
+    PP_H_31(p, r),
+    PP_H_31(, ),
+    PP_H_32(p, q),
+    PP_H_32(p, r),
+    PP_H_32(, ),
+    PP_H_NONE(, ),
+    PP_H_NONE(, +1),
+    PP_H_NONE_NESTED(, ),
 #define PP_H_COMMA_later ,
     PP_H_HAS_COMMA(later),
 #undef PP_H_COMMA_int
@@ -752,12 +782,16 @@ const int pp_handed[] = {
 };
 const unsigned pp_handed_count = sizeof(pp_handed) / sizeof(pp_handed[0]);
 
-// A __COUNTER__ beside an operand of several tokens counts once.
+// A plan that ends at the pasted name has taken its __COUNTER__ and made its strings already. The call that replaces it does so again.
+#define PP_H_NUMBERED(n, x) (n + PP_H_CAT(PP_H_NAME_##x, _1) - n)
+#define PP_H_SPELLED(n, x) ((int)sizeof(#n #x PP_STR1(n)) * 100 + PP_H_CAT(PP_H_NAME_##x, _1))
+
 int pp_counted_paste(void)
 {
     int before = __COUNTER__;
-    PP_H_CAT(int pp_h_counted, __COUNTER__) = 0;
-    return __COUNTER__ - before;
+    PP_H_CAT(int pp_h_counted, __COUNTER__) = 0; // beside an operand of several tokens
+    int pp_h_counted_value = PP_H_NUMBERED(__COUNTER__, int) + PP_H_NUMBERED(__COUNTER__, char) + PP_H_SPELLED(__COUNTER__, int);
+    return (__COUNTER__ - before) * 10000 + pp_h_counted_value;
 }
 
 // 21. The other ways in which a call written out in a plan can be another call than the one of the rescan (#6207).
@@ -799,6 +833,10 @@ enum
 #define PP_R_GIVE() PP_R_TAKE
 #define PP_R_TAKE(p) (p + PP_R_GIVE())
 #define PP_R_OUT(p) PP_R_GIVE()(p)
+// In an argument the next macro may bring the parenthesis for the name that one leaves.
+#define PP_R_LEAVES(x) PP_H_SUB
+#define PP_R_CALLS PP_R_ID(PP_H_SUB)
+#define PP_R_LEAVES_TOO PP_H_SUB
 
 const int pp_rescanned[] = {
     PP_R_WRAP(PP_R_PAIR),
@@ -815,6 +853,10 @@ const int pp_rescanned[] = {
     PP_R_ALL(PP_R_GET(1) PP_R_ARGS),
     PP_R_ID(PP_R_LATE(int)),
     PP_R_OUT(2),
+    PP_R_ID(PP_R_LEAVES(1) PP_R_ARGS),
+    PP_R_ID(PP_R_CALLS PP_R_ARGS),
+    PP_R_ID(PP_R_LEAVES_TOO PP_R_ARGS),
+    PP_R_ID(PP_R_ID(PP_R_CALLS) PP_R_ARGS),
 };
 const unsigned pp_rescanned_count = sizeof(pp_rescanned) / sizeof(pp_rescanned[0]);
 
@@ -827,9 +869,13 @@ static int PP_R_LOOP_1(int a)
 #define PP_R_LOOP_1(a) PP_R_OBJ_##a
 #define PP_R_START(x) PP_R_LOOP_1(x)
 
+// The second plan would take over the first one's, whose hidden names aren't in its tokens.
+#define PP_R_STARTS(...) PP_R_START(__VA_ARGS__)
+#define PP_R_STARTED(x) (PP_R_START(x) + 100)
+
 int pp_hidden_paste(int v)
 {
-    return PP_R_START(1) + v;
+    return PP_R_START(1) + PP_R_STARTS(1) + PP_R_STARTED(1) + v;
 }
 
 // Only here, where the file ends, does an argument that is a function-like macro's name alone stay in the plan: before, a `(`

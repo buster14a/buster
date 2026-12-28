@@ -396,18 +396,23 @@ the call. That one works step by step and is right in all of these cases.
   `exp_pmask`, since a comma in its replacement decides which argument is which.
 - **What replaces a parameter** may have a comma outside of parentheses (`wf_pp_toks_divide_args`). It may also have a parenthesis whose
   partner is elsewhere (`1)(`), but only if the unit has a macro with such a body. `wf_pp_parens_split` sees that as each used macro's body
-  is read, and until then nothing else looks for it (`pp_has_split_parens`). A dropped replacement isn't looked at
-  ([#6634](https://github.com/buster14a/buster/issues/6634)).
+  is read, and until then nothing else looks for it (`pp_has_split_parens`). A dropped replacement isn't looked at,
+  so its parentheses don't count and it takes no `__COUNTER__` ([#6634](https://github.com/buster14a/buster/issues/6634)).
 - **A name that becomes a call** only with the next tokens: behind an alias (`#define A G`, then `A(M)`), G has to get `M` as it is
   written, so `wf_pp_flat_go_on_cold` keeps the pass from replacing it. Where a parameter, a paste or a macro may supply the `(`, there
-  is no plan, or it ends (`wf_pp_plan_may_open`, `wf_pp_call_may_go_on`).
+  is no plan, or it ends (`wf_pp_plan_may_open`). In an argument that is replaced, `wf_pp_expand_range_soa` asks this behind each macro
+  (`wf_pp_call_may_go_on`): `F(G(1) T)` is a call if G leaves a macro's name and T is `(1, 2)`.
 - **What is hidden:** the names of the macros written out around a paste follow its operands in the bytecode
-  (`BUSTER_WF_BC_PASTE_HIDES`), and stay hidden while the pasted name's macro is replaced. A call's hide set is the one that its name and
-  its `)` share, as in the general expander. clang and gcc hide a macro for a shorter time
+  (`BUSTER_WF_BC_PASTE_HIDES`), and stay hidden while the pasted name's macro is replaced. A plan with such names isn't taken over into
+  another macro's (`wf_pp_tmpl_hides_names`), since its tokens don't show them. A call's hide set is the one that its name and its `)`
+  share, as in the general expander. clang and gcc hide a macro for a shorter time
   ([#6635](https://github.com/buster14a/buster/issues/6635)).
 - **An empty parameter** at the edge of a longer argument of `##` (`BUSTER_WF_PP_PARAM_EDGE`) ends the plan: the paste takes the token beside it.
-- **Fixtures:** `values/pp_tmpl.c`, sections 19 to 21, the end of `values/macro_nest.c`, and the families of macros in
-  `wf_cxx_check --generate` ([guide](cxx.md#checks)), which compares the tokens with clang's.
+- **In a batch** later units take a plan's bytecode as it is, with the marks and the hidden names, whose numbers last as long as the
+  plans do. `pp_has_split_parens` stays set for as long, so it needs no place in the plan.
+- **Fixtures:** `values/pp_tmpl.c`, sections 19 to 21, the end of `values/macro_nest.c`, the batches of `preamble/paste`, which the
+  sanitizer gates run too, and the families of macros in `wf_cxx_check --generate` ([guide](cxx.md#checks)), which compares the tokens
+  with clang's.
 
 ## The form of a condition (#5916)
 

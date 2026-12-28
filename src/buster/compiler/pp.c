@@ -18728,7 +18728,7 @@ static __attribute__((noinline)) bool wf_pp_fold_paste_flat(
                         opened |= 1u << first;
                         closed |= 1u << (an - 1u);
                     }
-                    first = ((opens >> c) & 1u) != 0u ? an : first;
+                    first = c < cn && ((opens >> c) & 1u) != 0u ? an : first; // cn can be 32
                 }
                 if (c == cn || !ok)
                 {
@@ -19375,6 +19375,25 @@ static void wf_pp_pdep_add_operand_cold(
     }
 }
 
+// Whether names stay hidden in what a paste of this plan makes. They are in its bytecode only, so another plan can't take its tokens.
+BUSTER_WF_WARM_FE
+static __attribute__((noinline)) bool wf_pp_tmpl_hides_names(const WfEngine* eng, const WfPpTmpl* tmpl)
+{
+    const uint32_t* const bc = eng->pp_bc + tmpl->bc_off;
+    bool hides = false;
+    for (uint32_t pc = 0u; pc < tmpl->bc_len && !hides;)
+    {
+        const uint32_t op = bc[pc];
+        pc += 1u;
+        if (op >> BUSTER_WF_BC_OP_SHIFT == BUSTER_WF_BC_PASTE)
+        {
+            hides = (uint8_t)(op >> BUSTER_WF_BC_PASTE_HIDES) != 0u;
+            pc += (uint8_t)op;
+        }
+    }
+    return hides;
+}
+
 BUSTER_WF_WARM_FE
 static __attribute__((noinline)) bool wf_pp_try_compose_func_cold(
     WfEngine* eng, WfMacro* sm_mut, uint32_t smid, uint32_t sid, uint32_t self_id, uint32_t mac_gen,
@@ -19425,7 +19444,7 @@ static __attribute__((noinline)) bool wf_pp_try_compose_func_cold(
             {
                 const bool st_has_paste = (st->flags & BUSTER_WF_TMPL_PASTE) != 0u;
                 const bool arg_has_paste = st_has_paste && wf_flat_range_has_kind(cur, arg_lo, arg_hi, WF_TOK_PP_PASTE);
-                if (!arg_has_paste)
+                if (!arg_has_paste && !(st_has_paste && wf_pp_tmpl_hides_names(eng, st)))
                 {
                     const bool arg_has_param = !*io_used_param_in_nested_call &&
                                                wf_flat_range_has_non_str_param(cur, arg_lo, arg_hi);
@@ -21370,8 +21389,7 @@ static void wf_pp_batch_tmpl_store_cold(WfEngine* eng, uint32_t mid, const WfMac
                 src_bc_off = tmpl_copy.bc_off;
                 bc_len = tmpl_copy.bc_len;
             }
-            // A plan that another unit takes says nothing of the macros in it, so none is kept once one's parentheses don't match.
-            bool ok = !eng->pp_has_split_parens && (cm != 7u || (tmpl_copy.flags & BUSTER_WF_TMPL_DYN) == 0u) &&
+            bool ok = (cm != 7u || (tmpl_copy.flags & BUSTER_WF_TMPL_DYN) == 0u) &&
                       (lit_len <= 1024u) &&
                       wf_hr_ensure_arr(pool, (void**)&pool->tmpl_toks, &pool->tmpl_tok_cap, pool->tmpl_tok_used, pool->tmpl_tok_used + lit_len, BUSTER_WF_HR_MAX_TMPL_TOKS, sizeof(WfBatchTok)) &&
                       wf_hr_ensure_arr(pool, (void**)&pool->tmpl_bc, &pool->tmpl_bc_cap, pool->tmpl_bc_used, pool->tmpl_bc_used + bc_len, BUSTER_WF_HR_MAX_TMPL_BC, sizeof(uint32_t)) &&
@@ -21711,7 +21729,7 @@ static void wf_pp_batch_va_store_cold(
             src_bc_off = tmpl_copy.bc_off;
             bc_len = tmpl_copy.bc_len;
         }
-        bool ok = !eng->pp_has_split_parens && (cm != 7u || (tmpl_copy.flags & BUSTER_WF_TMPL_DYN) == 0u) &&
+        bool ok = (cm != 7u || (tmpl_copy.flags & BUSTER_WF_TMPL_DYN) == 0u) &&
                   (lit_len <= 1024u) &&
                   wf_hr_ensure_arr(pool, (void**)&pool->tmpl_toks, &pool->tmpl_tok_cap, pool->tmpl_tok_used, pool->tmpl_tok_used + lit_len, BUSTER_WF_HR_MAX_TMPL_TOKS, sizeof(WfBatchTok)) &&
                   wf_hr_ensure_arr(pool, (void**)&pool->tmpl_bc, &pool->tmpl_bc_cap, pool->tmpl_bc_used, pool->tmpl_bc_used + bc_len, BUSTER_WF_HR_MAX_TMPL_BC, sizeof(uint32_t)) &&
@@ -22821,8 +22839,8 @@ static inline uint32_t wf_pp_exec_mac_soa_to(
     return next_i;
 }
 
-// Whether a call's replacement, whose last token is `last`, and what is behind the call may make another call. That is a `(`, or a macro
-// that may leave one there: then the two meet where the replaced argument that they stand in goes.
+// Whether what a macro in an argument left, whose last token is `last`, and what is behind it there may make a call where the argument
+// goes. Behind it is a `(` for that, or a macro that may leave one.
 static inline __attribute__((always_inline)) bool wf_pp_call_may_go_on(
     WfEngine* eng, uint8_t last, uint32_t last_data, const uint8_t* src_k, const uint32_t* src_d, uint32_t next_i, uint32_t src_end, bool src_is_body)
 {
@@ -22942,9 +22960,10 @@ static bool wf_pp_expand_range_soa(
             i = stop_i + 1u;
             continue;
         }
+        const uint32_t on0 = on;
         const uint32_t next_i = wf_pp_exec_mac_soa_to(ctx, stop_mid, src_k, src_d, stop_i, end_i, src_is_body,
                                                       out_k, out_d, &on, out_cap);
-        if (next_i == UINT32_MAX)
+        if (next_i == UINT32_MAX || (on > on0 && wf_pp_call_may_go_on(eng, out_k[on - 1u], out_d[on - 1u], src_k, src_d, next_i, end_i, src_is_body)))
         {
             ok = false;
             break;
@@ -23111,6 +23130,9 @@ static __attribute__((noinline)) WfPasted wf_pp_paste_marked(
 {
     WfEngine* const eng = ctx->eng;
     WfPasteToks toks;
+    toks.kind[0] = WF_TOK_PP_PLACEMARKER; // what is left if all operands are empty
+    toks.len[0] = 0u;
+    toks.data[0] = 0u;
     uint32_t n = 0u;
     uint32_t opens = 0u;  // bit t: an argument's own paste, of two tokens or more, begins with token t
     uint32_t closes = 0u; // or ends with it
@@ -24426,9 +24448,12 @@ static __attribute__((noinline)) uint32_t wf_pp_exec_tmpl_slow_cold(
         ctx->active_bloom = prev_bloom;
         ctx->scr_depth = saved_depth;
 
-        if (exec_ok && on > on0 && wf_pp_call_may_go_on(eng, out_k[on - 1u], out_d[on - 1u], src_k, src_d, next_i, src_end, src_is_body))
+        if (exec_ok && on > on0 && next_i < src_end && src_k[next_i] == WF_TOK_LPAREN)
         {
-            exec_ok = false;
+            if (wf_pp_tok_is_active_func(eng, out_k[on - 1u], out_d[on - 1u]))
+            {
+                exec_ok = false;
+            }
         }
         if (!exec_ok)
         {
@@ -25140,9 +25165,12 @@ static uint32_t wf_pp_exec_mac_soa(
                                 }
                             }
                         }
-                        if (exec_ok && on > on0 && wf_pp_call_may_go_on(eng, out_k[on - 1u], out_d[on - 1u], src_k, src_d, next_i, src_end, src_is_body))
+                        if (exec_ok && on > on0 && next_i < src_end && src_k[next_i] == WF_TOK_LPAREN)
                         {
-                            exec_ok = false;
+                            if (wf_pp_tok_is_active_func(eng, out_k[on - 1u], out_d[on - 1u]))
+                            {
+                                exec_ok = false;
+                            }
                         }
                         if (exec_ok)
                         {
