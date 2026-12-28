@@ -775,21 +775,87 @@ static bool b2n_plant_apart(WfOptB2FuncOut* b2, bool number)
     return planted;
 }
 
-// Whether op AT of EMIT, which stores a register to a wide slot, saves it for an operation that borrows it: what comes next on that
-// slot puts the same register back. K-RA saves it whether or not its value is read again, so nothing may show that it is lost.
-static bool b2n_saves_borrowed(const WfOptEmitOut* emit, uint32_t at)
+// A store to a wide slot in what B2 makes of a function: operation AT of its blocks' list, or of its edges'.
+typedef struct B2nStore B2nStore;
+struct B2nStore
 {
-    const WfOptPhysMop* const store = &emit->ops[at];
-    bool next = false;
-    bool saves = false;
-    for (uint32_t i = at + 1u; i < emit->op_count && !next; i += 1u)
+    uint32_t at;
+    bool edge;
+};
+
+#define BUSTER_B2N_MARK (1 << 24) // more than a frame has, and a multiple of every width: added to a slot's displacement, it finds the store in K-Emit's code
+
+// Whether B2's checker refuses F's function without one of the COUNT operations in PM and PC, a store to a wide slot: something reads
+// what it stores. *AT is the first such one.
+static bool b2n_store_matters(B2Faults* f, WfOptPhysMop* pm, WfOptPhysCert* pc, uint32_t* count, uint32_t* at)
+{
+    bool found = false;
+    for (uint32_t k = 0u; k < *count && !found; k += 1u)
     {
-        const WfOptPhysMop* const m = &emit->ops[i];
-        const bool load = b2n_is_vector(m, WF_VI_LOAD_Q);
-        next = (load || b2n_is_vector(m, WF_VI_STORE_Q)) && m->src0_reg == BUSTER_WF_B2_GPR_RSP && m->disp == store->disp;
-        saves = next && load && m->dst_reg == store->idx_reg;
+        const WfOptPhysMop pm0 = pm[k];
+        const WfOptPhysCert pc0 = pc[k];
+        if (pm0.op == WF_MOP2_SPILL_STORE && pm0.width > 16u && pc0.vmop == BUSTER_WF_B2_VMOP_NONE)
+        {
+            const size_t tail = (size_t)*count - k - 1u;
+            memmove(&pm[k], &pm[k + 1u], tail * sizeof(*pm));
+            memmove(&pc[k], &pc[k + 1u], tail * sizeof(*pc));
+            *count -= 1u;
+            found = !b2_fault_accepts(f, WF_B2_K_RA);
+            *count += 1u;
+            memmove(&pm[k + 1u], &pm[k], tail * sizeof(*pm));
+            memmove(&pc[k + 1u], &pc[k], tail * sizeof(*pc));
+            pm[k] = pm0;
+            pc[k] = pc0;
+            *at = k;
+        }
     }
-    return saves;
+    return found;
+}
+
+// The first store to a wide slot of function FI that must not write only 16 bytes. If it does, the slot keeps what it had above them.
+// That is right where it had the same value, and doesn't matter where nothing reads it, as when K-RA saves a register that an
+// operation borrows. So the checker has to refuse the code without the store.
+static bool b2n_find_store(B2nNative* n, uint32_t fi, B2nStore* store)
+{
+    B2xSuite* const s = &n->suite;
+    WfOptB2FuncOut out;
+    B2Faults f;
+    memset(&out, 0, sizeof(out));
+    memset(&f, 0, sizeof(f));
+    f.arena = &s->scratch;
+    f.mod = &s->mod;
+    f.fn = &s->mod.funcs[fi];
+    f.fi = fi;
+    f.out = &out;
+    const bool ran = wf_b2_soa_run_func(&s->code.work, &s->code.soa.funcs[fi], fi, WF_B2_K_ALL, true, &out);
+    bool found = false;
+    for (uint32_t r = 0u; ran && r < out.rpo_count && !found; r += 1u)
+    {
+        const WfOptBlock* const block = &f.fn->blocks[out.rpo_order[r]];
+        const uint32_t first = out.bb_pmop_off[out.rpo_order[r]];
+        uint32_t at = 0u;
+        found = b2n_store_matters(&f, &out.pmops[first], &out.pcerts[first], &out.bb_pmop_cnt[out.rpo_order[r]], &at);
+        *store = (B2nStore){ .at = first + at };
+        for (uint32_t e = block->succ_off; e < block->succ_off + block->succ_count && !found; e += 1u)
+        {
+            // Without any move the edges' tables have nothing.
+            if (out.edge_mop_count != 0u && out.edge_mop_cnt[e] != 0u)
+            {
+                found = b2n_store_matters(&f, &out.edge_mops[out.edge_mop_off[e]], &out.edge_certs[out.edge_mop_off[e]], &out.edge_mop_cnt[e], &at);
+                *store = (B2nStore){ .at = out.edge_mop_off[e] + at, .edge = true };
+            }
+        }
+    }
+    return found;
+}
+
+// Marks STORE in B2, the same code without certificates, for b2n_plant.
+static bool b2n_mark_store(WfOptB2FuncOut* b2, B2nStore store)
+{
+    WfOptPhysMop* const m = &(store.edge ? b2->edge_mops : b2->pmops)[store.at];
+    const bool same = m->op == WF_MOP2_SPILL_STORE && m->width > 16u && m->disp >= 0 && m->disp < BUSTER_B2N_MARK;
+    m->disp += same ? BUSTER_B2N_MARK : 0;
+    return same;
 }
 
 // Plants PLANT at the first op of EMIT that it fits, or at every return, since the inputs may reach only one. False if there is none.
@@ -826,12 +892,17 @@ static bool b2n_plant(const B2nNative* n, const WfOptB2FuncOut* b2, WfOptEmitOut
             i += 1u; // past the return, which has moved up
             planted = true;
         }
-        else if ((plant == B2N_PLANT_SLOT || plant == B2N_PLANT_HALF) && b2n_is_vector(m, WF_VI_STORE_Q) && m->src0_reg == BUSTER_WF_B2_GPR_RSP && !b2n_saves_borrowed(emit, i))
+        else if (plant == B2N_PLANT_SLOT && b2n_is_vector(m, WF_VI_STORE_Q) && m->src0_reg == BUSTER_WF_B2_GPR_RSP)
         {
             // B2nFunc.wide_slots says that the slots lie at rsp itself.
-            m->disp += plant == B2N_PLANT_SLOT ? (int32_t)b2->wide_bytes : 0;
-            m->width = plant == B2N_PLANT_HALF ? 16u : m->width;
+            m->disp += (int32_t)b2->wide_bytes;
             planted = m->disp < (int32_t)((uint32_t)b2->wide_slot_count * b2->wide_bytes);
+        }
+        else if (plant == B2N_PLANT_HALF && b2n_is_vector(m, WF_VI_STORE_Q) && m->disp >= BUSTER_B2N_MARK)
+        {
+            m->disp -= BUSTER_B2N_MARK;
+            m->width = 16u;
+            planted = true;
         }
         else if (plant == B2N_PLANT_VECTOR && b2n_vec_of(m, WF_VEC_PADDB, WF_VEC_PADDQ) != WF_VEC_COUNT)
         {
@@ -1081,6 +1152,8 @@ static const char* b2n_compile(B2nNative* n, uint32_t target, uint32_t fi, enum 
     WfOptEmitOut emit;
     const char* why = NULL;
     const bool swapped = target == B2N_TARGET_SWAPPED;
+    const bool half = plant == B2N_PLANT_HALF;
+    B2nStore store = { 0 };
     memset(&b2, 0, sizeof(b2));
     memset(&emit, 0, sizeof(emit));
     memset(f, 0, sizeof(*f));
@@ -1090,11 +1163,15 @@ static const char* b2n_compile(B2nNative* n, uint32_t target, uint32_t fi, enum 
     WfOptSymbol* const outside = &s->mod.syms[n->thread_syms[1]];
     const uint8_t kind = outside->kind;
     outside->kind = WF_IR_SYM_GLOBAL_EXTERN;
-    // Without certificates, as the compiler runs it.
     if (b2n_lacks_sha(n, &s->mod.funcs[fi]))
     {
         why = BUSTER_B2N_NO_SHA;
     }
+    else if (half && !b2n_find_store(n, fi, &store))
+    {
+        why = "there is no place for the mistake";
+    }
+    // Without certificates, as the compiler runs it.
     else if (!wf_b2_soa_run_func(work, &s->code.soa.funcs[fi], fi, WF_B2_K_ALL, false, &b2))
     {
         why = "B2 gives up on it";
@@ -1107,6 +1184,10 @@ static const char* b2n_compile(B2nNative* n, uint32_t target, uint32_t fi, enum 
     else if ((plant == B2N_PLANT_APART || plant == B2N_PLANT_NUMBER) && !b2n_plant_apart(&b2, plant == B2N_PLANT_NUMBER))
     {
         why = "there is no place for the mistake";
+    }
+    else if (half && !b2n_mark_store(&b2, store))
+    {
+        why = "another store than with certificates";
     }
     else if (!wf_opt_emit_func(&work->arena, &s->mod, &s->mod.funcs[fi], &b2, work->isa, true, &emit))
     {
