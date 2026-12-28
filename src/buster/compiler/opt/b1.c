@@ -3751,12 +3751,25 @@ static bool wf_b1_vec_cast_invalid(WfB1FnCtx* fc, uint32_t src, uint32_t dst)
 
 static uint32_t wf_b1_fn_ptr_type(WfB1FnCtx* fc, WfB1Val v);
 
+// The same for a conversion that no cast asks for: only one vector becomes another.
+BUSTER_WF_COLD
+static bool wf_b1_vec_convert_invalid(WfB1FnCtx* fc, uint32_t src, uint32_t dst)
+{
+    bool invalid = wf_b1_vec_cast_invalid(fc, src, dst);
+    if (!invalid && wf_ty_is_vector(fc->eng, src) != wf_ty_is_vector(fc->eng, dst))
+    {
+        wf_b1_invalid(fc->eng, wf_type_byte_size(fc->eng, src) == wf_type_byte_size(fc->eng, dst) ? BUSTER_WF_VEC_IMPLICIT_ERROR : BUSTER_WF_VEC_CAST_ERROR);
+        invalid = true;
+    }
+    return invalid;
+}
+
 BUSTER_WF_COLD
 static bool wf_b1_cast_invalid_cold(WfB1FnCtx* fc, WfB1Val v, uint32_t dst)
 {
     const uint32_t src = wf_b1_v_kind(v) == WF_B1_V_FN_SYM ? wf_b1_fn_ptr_type(fc, v) : v.wf_ty;
     return !wf_b1_is_void(dst) && !wf_ty_is_complex(fc->eng, src) &&
-           (wf_ty_is_vector(fc->eng, src) || wf_ty_is_vector(fc->eng, dst) ? wf_b1_vec_cast_invalid(fc, src, dst) : wf_cast_invalid_cold(fc->eng, src, dst));
+           (wf_ty_is_vector(fc->eng, src) || wf_ty_is_vector(fc->eng, dst) ? wf_b1_vec_convert_invalid(fc, src, dst) : wf_cast_invalid_cold(fc->eng, src, dst));
 }
 
 // Whether C has no conversion of V to the scalar type DST: from a struct or a void expression, or between a floating value and a
@@ -4982,6 +4995,10 @@ static WfB1Val wf_b1_emit_index(WfB1FnCtx* fc, WfB1Val base, WfB1Val idx)
         {
             WfB1Val pv = b_is_ptr ? base : idx;
             WfB1Val iv = b_is_ptr ? idx : base;
+            if (BUSTER_UNLIKELY(b_is_ptr && wf_ty_is_no_index(wf_ty_strip_bitfield(iv.wf_ty))))
+            {
+                wf_b1_invalid(fc->eng, BUSTER_WF_INDEX_ERROR);
+            }
             const WfB1Val sum = wf_b1_emit_binop(fc, WF_TOK_PLUS, pv, iv);
             res = wf_b1_emit_unary(fc, WF_TOK_STAR, sum);
         }

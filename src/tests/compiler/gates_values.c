@@ -423,6 +423,7 @@ struct WfVlUnit
 // vector_places.c has vector_size in every place of a declaration and of a type name (#5573): objects, lists, members, parameters, results,
 // typedefs and type names, at file scope and in blocks, and the scalars that may stand beside a vector. vector_large.c has vectors of
 // 128, 256 and 4,096 bytes: arithmetic, casts, shuffles, calls, objects and their alignment.
+// complex_to_scalar.c has complex values where a real type stands without a cast: initializers, assignments and arguments (#5573).
 // baseline_isa.c covers what baseline x86-64 has no instruction for (#5981): 32-bit lane multiplication, 64-bit lane
 // comparisons over every pair of 64 edge values, population counts beside live registers, and floor and ceil of edge
 // values in every rounding mode, which its harness sets, so the units link with -lm.
@@ -515,6 +516,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "case_range", false },
     { "comma_inside", true },
     { "complex", true },
+    { "complex_to_scalar", true },
     { "complex_fold", true },
     { "const_arith", true },
     { "const_fold", true },
@@ -1358,6 +1360,11 @@ static const WfVlRow wf_vl_vector_cast[] = {
 #define BUSTER_WF_VL_V4                                                                                                                                \
     "typedef int V4i __attribute__((vector_size(16))); typedef float V4f __attribute__((vector_size(16))); typedef int V2i __attribute__((vector_size(8)));\n" \
     "typedef short V8s __attribute__((vector_size(16)));\n"
+#define BUSTER_WF_VL_IMPLICIT "a vector and an integer convert to each other only by a cast"
+#define BUSTER_WF_VL_ARGUMENT "a structure, a union or a vector as the argument for a parameter that is none"
+#define BUSTER_WF_VL_V4_USES                                                                                                                           \
+    BUSTER_WF_VL_V4 "int take(int); int take_long(long); int take_char(char); int two(int, double); int seven(int, int, int, int, int, int, int); int any(); int more(int, ...); int half(V2i); " \
+    "static inline __attribute__((always_inline)) int now(int x) { return x; } static inline __attribute__((always_inline)) int wide(__int128 x) { return !!x; } struct R { int m; }; int f(V4i v, V2i h, V4f x, struct R r, int* p, long l, int g) { "
 static const WfVlRow wf_vl_vector_places[] = {
     // Sizes, and what is no size.
     { "int v __attribute__((vector_size(7)));", "the size of a vector is not a multiple of its elements' size", false },
@@ -1459,6 +1466,30 @@ static const WfVlRow wf_vl_vector_places[] = {
     { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return i ? v : r; }", "the operands of ?: have types that don't go together", false },
     { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return i ? p : v; }", "the operands of ?: have types that don't go together", false },
     { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { V4i call(V4i); v = (V4i)x; w = x; V4i z = x; return call(x) + (i ? v : z); }", NULL, true },
+    // A vector becomes an integer only by a cast, and a structure never does. Without a prototype any value is an argument.
+    { BUSTER_WF_VL_V4_USES "return take(v); }", BUSTER_WF_VL_ARGUMENT, false },
+    { BUSTER_WF_VL_V4_USES "return take(v + v); }", BUSTER_WF_VL_ARGUMENT, false },
+    { BUSTER_WF_VL_V4_USES "return take(r); }", BUSTER_WF_VL_ARGUMENT, false },
+    { BUSTER_WF_VL_V4_USES "return take_char(v); }", BUSTER_WF_VL_ARGUMENT, false },
+    { BUSTER_WF_VL_V4_USES "return take_long(h); }", BUSTER_WF_VL_ARGUMENT, false },
+    { BUSTER_WF_VL_V4_USES "return two(v, 1.0); }", BUSTER_WF_VL_ARGUMENT, false },
+    { BUSTER_WF_VL_V4_USES "return seven(1, 2, 3, 4, 5, 6, v); }", BUSTER_WF_VL_ARGUMENT, false },
+    { BUSTER_WF_VL_V4_USES "return more(v); }", BUSTER_WF_VL_ARGUMENT, false },
+    { BUSTER_WF_VL_V4_USES "return now(v); }", BUSTER_WF_VL_ARGUMENT, false },
+    { BUSTER_WF_VL_V4_USES "return wide(v); }", BUSTER_WF_VL_ARGUMENT, false },
+    { BUSTER_WF_VL_V4_USES "long z = h; return !!z; }", BUSTER_WF_VL_IMPLICIT, false },
+    { BUSTER_WF_VL_V4_USES "l = h; return !!l; }", BUSTER_WF_VL_IMPLICIT, false },
+    { BUSTER_WF_VL_V4_USES "long z[2] = { 1, h }; return !!z[1]; }", NULL, false },
+    { BUSTER_WF_VL_V4_USES "struct { int k; int m; } z = { .m = v }; return z.m; }", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V4_USES "__int128 z = v; return !!z; }", BUSTER_WF_VL_IMPLICIT, false },
+    { BUSTER_WF_VL_V4_USES "long double z = v; return !!z; }", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V4_USES "return p[v]; }", "array subscript is not an integer", false },
+    { BUSTER_WF_VL_V4_USES "return p[x[0]]; }", "array subscript is not an integer", false },
+    { BUSTER_WF_VL_V4_USES "return v[h]; }", "array subscript is not an integer", false },
+    { BUSTER_WF_VL_V4_USES "return ((int*)p)[v]; }", "array subscript is not an integer", false },
+    { BUSTER_WF_VL_V4_USES "p[v] += 1; return 0; }", "array subscript is not an integer", false },
+    { BUSTER_WF_VL_V4_USES "return take(v[0]) + take_long((long)h) + any(v) + more(1, v, h) + any(r) + half((V2i)l) + now(v[1]) + wide((__int128)v); }", NULL, true },
+    { BUSTER_WF_VL_V4_USES "l = (long)h; __int128 z = (__int128)v; p[v[1]] = v[g]; struct { int k; int m; } s = { .m = v[2] }; (void)v; return !!z + s.m + p[(char)g] + p[g > 1]; }", NULL, true },
     // Wherever an expression can stand, a constant that the lanes don't hold is found at its end.
     { "typedef float F __attribute__((vector_size(16))); typedef int N __attribute__((vector_size(16))); void take(int, F, int); int f(F v, N n, double d, int g) { v = (v * 0.1) + ({ F k = v; k; }); return g; }", NULL, false },
     { "typedef float F __attribute__((vector_size(16))); typedef int N __attribute__((vector_size(16))); void take(int, F, int); int f(F v, N n, double d, int g) { v = (v * 0.1) + (F){ (v * 0.5)[0] }; return g; }", NULL, false },

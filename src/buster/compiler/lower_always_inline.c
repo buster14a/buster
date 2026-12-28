@@ -663,6 +663,10 @@ static WfBind wf_ai_argument(WfEngine* eng, const WfAlwaysInline* st, const WfAl
         else
         {
             const bool wide = is_struct || wf_ty_is_i128(pty) || wf_ty_is_ldouble(pty);
+            if (!is_struct && wf_ty_is_uncastable_record(eng, vty) && wf_checks_on(eng))
+            {
+                wf_fail_cold(eng, BUSTER_WF_ARG_ERROR); // as for a call
+            }
             const uint32_t size = wide ? wf_type_byte_size(eng, pty) : 8u;
             if (wide)
             {
@@ -689,12 +693,12 @@ static WfBind wf_ai_argument(WfEngine* eng, const WfAlwaysInline* st, const WfAl
             }
             else if (wf_ty_is_ldouble(pty))
             {
-                v = wf_ty_ldouble_same(vty, pty) ? v : wf_emit_ldouble_cast_cold(eng, v, pty, WF_REG_RAX);
+                v = wf_ty_ldouble_same(vty, pty) ? v : wf_emit_cast_cold(eng, v, pty, WF_REG_RAX);
                 wf_emit_ldouble_copy_cold(eng, WF_REG_RBP, slot, wf_val_is_stack(v) ? WF_REG_RBP : wf_val_reg(v), wf_val_disp(v));
             }
             else if (wf_ty_is_i128(pty))
             {
-                v = wf_ty_is_i128(vty) ? v : wf_emit_i128_cast_cold(eng, v, pty, WF_REG_RAX);
+                v = wf_ty_is_i128(vty) ? v : wf_emit_cast_cold(eng, v, pty, WF_REG_RAX);
                 wf_emit_i128_copy_cold(eng, WF_REG_RBP, slot, wf_val_is_stack(v) ? WF_REG_RBP : wf_val_reg(v), wf_val_disp(v));
             }
             else
