@@ -1590,6 +1590,7 @@ static const WfFxUnit wf_fx_diagnostics[] = {
     { "sub_int", "subscripted value is not an array, pointer or vector", "typedef int I4 __attribute__((vector_size(16)));\nint f(int i, int j) { return i[j]; }" },
     { "sub_float", "subscripted value is not an array, pointer or vector", "typedef int I4 __attribute__((vector_size(16)));\nint f(double i, I4 v) { return i[v]; }" },
     { "sub_ok", NULL, "typedef int I4 __attribute__((vector_size(16)));\nint g[2][3];\nint f(int i, int *p, I4 v) { __typeof__(i[p]) r = i[p]; r += v[i] + i[g][2] + 2[i[g]] + i[\"abc\"] + (int)sizeof(i[g]); i[p] = v[2]; return r + *&i[p]; }" },
+    { "sub_atomic_ok", NULL, "int g[4];\n_Atomic(int *) a = g;\nint f(int i) { i[a] += 1; return a[i] + i[a] + (int)sizeof(i[a]); }" },
     { "call_int", "called object is not a function or function pointer", "int main(void) { int a = 1; return a(2); }" },
     { "call_ok", NULL, "int f(int (*t[2])(int), int (*fp)(int)) { return t[1](3) + fp(4); }" },
     { "struct_to_int", "a struct or union value cannot be converted to a scalar type", "struct s { int a; };\nint main(void) { struct s v = { 1 }; int x = v; return x; }" },

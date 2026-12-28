@@ -313,3 +313,5 @@ ext_builtin|int f(void) { return __builtin_expect(__extension__, 1); }
 ext_member|struct S { int a; } s = { __extension__ .a = 1 };
 ext_index|int a[2] = { __extension__ [0] = 1 };
 ext_far|int a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, d0, d1, d2;\nint f(int i) { __extension__; return i; }
+ext_block_edge_struct|;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;struct S { int a; __extension__; };
+ext_block_edge_last|;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;__extension__ return;
