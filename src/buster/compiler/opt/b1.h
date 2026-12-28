@@ -56,7 +56,12 @@ struct WfB1SinkScEntry
     uint8_t is_gnu_elvis;
     uint8_t dead;      // the arm of a `?:` that a constant condition leaves out: 1 = the first, 2 = the second
     uint8_t known;     // enum WfB1Known, of the left operand of `&&` and `||`
-    uint32_t bb_lhs_exit;
+    uint8_t true_null; // whether the first arm of a `?:` is `(void *)0` (wf_sink_is_null_constant)
+    union
+    {
+        uint32_t bb_lhs_exit; // of `&&` and `||`
+        uint32_t arm;         // of `?:`: the first token of the arm that is being read
+    };
     uint32_t bb_rhs;
     uint32_t bb_end;
     uint32_t short_head; // the open edges of `&&` or `||` that decide it (wf_sink_edge)
@@ -67,6 +72,7 @@ struct WfB1SinkScEntry
     uint32_t true_exit_bb;
     WfB1Val true_val;    // the first arm's value for a reader that only branches on it (wf_sink_side)
 };
+_Static_assert(sizeof(WfB1SinkScEntry) == 64u, "an entry of the operators that wait is one cache line");
 
 // The join of two sides that `&&`, `||` or `?:` made of its value, for a reader that turns out to branch on it (wf_sink_decide). Either
 // the first side is EDGE_COUNT edges that all mean TRUTH, or it ends with the jump LEFT_ROW and has the value LEFT there.
