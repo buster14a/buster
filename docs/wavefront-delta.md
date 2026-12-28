@@ -335,3 +335,67 @@ lookahead for a single group (`wave2`) used 512,801 and validating a whole condi
 with bit equations (`wave3`) used 536,581. The register stream matched all project
 objects and 12,288 generated cases of grouped tests in repeated headers, including
 1,979 diagnosed cases. This is a feasibility result pending hardware measurements.
+
+## Install declarations by interval
+
+An instruction trace of all 1,336 musl invocations gave 1,774 M instructions.
+Handling definitions consumed 409 M in `wf_define_streak_batch`,
+`wf_register_define_prehashed`, the full definition reader and the body and
+template builders. Name resolution is an additional cost. The medium-key
+insertion helper alone used 104 M, and searching for predefined names used 75 M.
+The same definition routines took only 3.8% of SQLite. The search for speedup
+has to account for very different mixes of work.
+
+Of 763,431 definitions in the streak reader on musl, 700,040 arrived in full
+groups of eight and 704,870 created a new name in a simple definition. That
+is enough density to try a different representation for a declaration. Use
+an interval of new identifiers and a parallel interval of macro numbers.
+Insert names into the hash table in source order so the next key sees exactly
+the right table. On a conflict, an existing key or a nontrivial definition,
+publish the completed prefix and let ordinary processing handle the suffix.
+Contiguous intervals allow vector stores for forward and reverse bindings,
+identifier lengths, versions and expansion data. The two membership bitmaps
+need one or two word updates regardless of how many names were inserted.
+
+There is one more constraint. In a short compilation, compiler-defined
+identifiers don't all have entries in the live hash table yet. Probing that
+table alone cannot prove a name is new. Give the compiler's existing 1,024
+predefined-name slots a 7-bit fingerprint and a 9-bit ID. Any insertion
+collision saturates the fingerprint at the **original** slot. A mismatch in
+a nonsaturated slot excludes every predefined name. A possible hit still
+goes through full spelling comparison. Preserve the exceptional short
+spellings and the separate snapshot format. The generator and reader both
+check the size limit. These constants depend only on compiler-defined names.
+
+In a third experiment a parser transposes eight physical lines into columns.
+Four scans compress newline positions, then the register containing each
+column holds eight independent 64-bit pieces of source. Combine the word
+masks, count trailing name bytes and use the lengths to gather the values.
+A pair of multiply-adds reduces four digits at a time. A second pair of
+columns produces eight ordinary identifier hashes. An unsupported byte
+cuts off the accepted prefix. No header or other source data is reused.
+
+| Build against pin | musl aio.c | musl getpid.c | musl strlen.c |
+| --- | ---: | ---: | ---: |
+| Pin | 6,398,297 | 1,291,928 | 651,722 |
+| Empty initial slot (`seed1`) | 6,089,300 | 1,176,319 | 632,571 |
+| Fingerprint (`seed2`) | 5,923,809 | 1,119,046 | 623,153 |
+| Also install intervals (`seed4`) | 5,806,511 | 1,034,982 | 616,976 |
+| Also transpose definitions (`seed6`) | 5,797,685 | 1,038,827 | 618,644 |
+
+These are traced instructions. The examples include the largest definition
+streak cost in the full musl trace (`aio.c`) and two smaller units. Most of
+the savings come before transposition. Two million source windows of varied
+line widths and mutated bytes checked every accepted column against a scalar
+grammar, value converter and the ordinary identifier hash.
+The compiled reader matched all 1,593 project outputs and 24,576 additional
+translation units with varying names, replacements, redefinitions and headers.
+The pin accepted 19,129 and diagnosed 5,447. Rebuilding the compiler's predefined
+table with the modified generator reproduced the committed bytes.
+
+For the conditional-group experiments, 16 hardware counter rounds on all seven
+projects favored simple lookahead. On musl the user cycle ratios were 1.039× for
+`wave1`, 1.040× for `wave4`, 1.007× for the memory queue and 1.022× for the
+register queue. The latter also cost 1.4–2.0% on Lua and c-testsuite. Keep
+`wave1` for the next integration. It uses ordinary name lookups and also accepts
+the form without parentheses.
