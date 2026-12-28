@@ -319,7 +319,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "vector_cast", 3u, "", 0u },
     { "vector_init", 20u, "", 0u },
     { "vla_align", 1u, "", 0u },
-    { "vla_scope", 16u, "", 0u },
+    { "vla_scope", 17u, "", 0u },
     { "vla_types", 39u, "", 0u },
     { "volatile_unused", 2u, "", 0u },
     { "x86_builtins", 0u, "bzhi 30 xgetbv 2 cmpxchg16b 2", 34u },
@@ -1103,13 +1103,78 @@ static bool wf_opt_frame_use(const WfGateCfg* cfg, const char* obj, const char* 
         *stores += !vector && to != NULL && strstr(to, "(%rbp)") != NULL ? 1u : 0u;
         *wide += vector ? 1u : 0u;
         unsigned size = 0u;
-        *bytes += insn != NULL && sscanf(insn + 1, "sub $0x%x,%%rsp", &size) == 1 ? size : 0u;
+        // Reading the immediate alone also succeeds for the loop counter in jump_lists.c.
+        int end = 0;
+        *bytes += insn != NULL && sscanf(insn + 1, "sub $0x%x,%%rsp%n", &size, &end) == 1 && end > 0 ? size : 0u;
     }
     if (fp != NULL)
     {
         fclose(fp);
     }
     return count != 0u;
+}
+
+static bool wf_opt_jump_compile(const WfGateCfg* cfg, uint32_t driver, char* src, char* obj, char* log)
+{
+    char* cc[] = { (char*)cfg->wf_cc_bin, "-w", "-c", src, "-o", obj, NULL };
+    char* opt[] = { (char*)cfg->wf_opt_cc_bin, "-w", "-O2", "--opt-strict", "--opt-verify", "-c", src, "-o", obj, NULL };
+    return wf_run_proc(driver == 0u ? cc : opt, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0;
+}
+
+// Only empty statements differ in the generated pair. Crossing the old 64K cutoff used to double f's
+// frame and add a full array copy in both readers (#6585). Keep a real back edge in g as a control.
+// Then check that only a jump inside a statement expression can see its array again.
+static bool wf_opt_jump_lists(const WfGateCfg* cfg)
+{
+    char src[PATH_MAX], obj[2][PATH_MAX], log[PATH_MAX], expr[PATH_MAX], exe[PATH_MAX];
+    snprintf(src, sizeof(src), "%s/jump_lists.c", cfg->tmp_dir);
+    snprintf(log, sizeof(log), "%s/jump_lists.log", cfg->tmp_dir);
+    snprintf(expr, sizeof(expr), "%s/src/samples/compiler/opt/exec/jump_lists.c", cfg->repo);
+    snprintf(exe, sizeof(exe), "%s/jump_lists", cfg->tmp_dir);
+    for (uint32_t i = 0u; i < 2u; i += 1u)
+    {
+        snprintf(obj[i], sizeof(obj[i]), "%s/jump_lists_%u.o", cfg->tmp_dir, i);
+    }
+    bool ok = true;
+    for (uint32_t driver = 0u; driver < 2u && ok; driver += 1u)
+    {
+        for (uint32_t i = 0u; i < 2u && ok; i += 1u)
+        {
+            static char pad[65538];
+            const uint32_t n = i == 0u ? 65408u : 65537u;
+            memset(pad, ';', n);
+            pad[n] = '\0';
+            FILE* const file = fopen(src, "w");
+            ok = file != NULL;
+            if (ok)
+            {
+                const int written = fprintf(file, "int f(int x) { L: ; int a[1024] = {x};\n%s\nreturn a[0]; }\n"
+                                                  "int g(int x) { L: ; int a[1024] = {x};\n%s\nif (x<0) { x=3; goto L; } return a[0]; }\n", pad, pad);
+                ok = fclose(file) == 0 && written > 0;
+            }
+            ok = ok && wf_opt_jump_compile(cfg, driver, src, obj[i], log);
+        }
+        ok = ok && wf_files_equal(obj[0], obj[1]);
+        if (!ok)
+        {
+            fprintf(stderr, "[self] FAIL: %s initializer lists across 64K tokens (#6585)\n", driver == 0u ? "buster-cc" : "buster-opt");
+            wf_print_file_tail(log, 2048u);
+        }
+        else
+        {
+            char* ld[] = { obj[1], "-o", exe, NULL };
+            uint32_t stores = 0u, wide = 0u, bytes = 0u;
+            ok = wf_opt_jump_compile(cfg, driver, expr, obj[1], log) &&
+                 wf_opt_frame_use(cfg, obj[1], "fresh", &stores, &wide, &bytes) && bytes != 0u && bytes < 8192u &&
+                 wf_link(cfg, ld, false, cfg->tmp_dir, log, 60u) && wf_opt_run_to(exe, cfg->tmp_dir, log) == 0;
+            if (!ok)
+            {
+                fprintf(stderr, "[self] FAIL: %s opt/exec/jump_lists.c (#6585), fresh frame %u bytes\n", driver == 0u ? "buster-cc" : "buster-opt", bytes);
+                wf_print_file_tail(log, 2048u);
+            }
+        }
+    }
+    return ok;
 }
 
 // Structures that go straight to where they are needed (#6086). opt/exec/struct_copies.c has 35 kinds, whose uses print what clang's
@@ -3143,7 +3208,7 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool inline_only = wf_opt_inline_only(cfg);
     const bool inline_sizes = wf_opt_inline_sizes(cfg);
     const bool inline_small = wf_opt_inline_small(cfg);
-    const bool struct_copies = wf_opt_struct_copies(cfg);
+    const bool struct_copies = wf_opt_struct_copies(cfg) && wf_opt_jump_lists(cfg);
     const bool periodic = wf_opt_periodic(cfg);
     const bool tail = wf_opt_tail(cfg);
     const bool arena_reuse = wf_opt_arena_reuse(cfg, cfg->wf_opt_cc_bin, "self", NULL, 0u, true);

@@ -1009,6 +1009,9 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     eng->tok_data = eng->tile->data;
     eng->expr_end = end;
     eng->fn_body_end = end;
+    // Expansion refuses jumps. A list here cannot be reached by a jump in the caller's tokens.
+    const uint32_t saved_jump_end = eng->jumps.end;
+    eng->jumps.end = 0u;
     eng->pragma_pack = d->pack;
     eng->decl_cleanup_fn = 0u;
     eng->cleanup_base = eng->cleanup_count;
@@ -1071,6 +1074,7 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     eng->lazy_tile_used = saved_used;
     eng->expr_end = saved_end;
     eng->fn_body_end = saved_body_end;
+    eng->jumps.end = saved_jump_end;
     eng->decl_req_align = saved_req;
     eng->decl_cleanup_fn = saved_cleanup;
     eng->cleanup_base = saved_scopes;

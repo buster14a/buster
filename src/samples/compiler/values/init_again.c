@@ -228,6 +228,49 @@ done:
     return sum;
 }
 
+// The first list sees only a forward reference to again. Its placement after the first query
+// must make the second list preserve the value read through p (#6585).
+static long placed_later(int x)
+{
+    int n = 0;
+    long sum = 0;
+    Pair* p = 0;
+    if (x == 0)
+    {
+        goto again;
+    }
+before:;
+    Pair first = { x, 9 };
+    sum += first.b;
+again:;
+    Pair next = { p != 0 ? p->b + x : 1, 7 };
+    p = &next;
+    sum = sum * 100 + p->a;
+    if (++n < 3)
+    {
+        goto again;
+    }
+    return sum;
+}
+
+// Two static tables use the same label names as the preceding function. B1 borrows and rewinds
+// the ordinary reader's label table separately for each. The literal is reached again by address.
+static long addressed_literal(int x)
+{
+    static void* const start[] = { &&again };
+    static void* const stop[] = { &&done };
+    const Pair* p = 0;
+    int n = 0;
+    long sum = 0;
+again:;
+    p = &(Pair){ p != 0 ? p->b + x : 1, 11 };
+    sum = sum * 100 + p->a;
+    n += 1;
+    goto *(n < 3 ? start[0] : stop[0]);
+done:
+    return sum;
+}
+
 // What the program writes between two passes is gone afterwards, also from the parts that the list leaves out.
 static long rest(int x)
 {
@@ -276,6 +319,8 @@ const IaCase ia_cases[] = {
     { "literal_inside", literal_inside },
     { "nested", nested },
     { "by_address", by_address },
+    { "placed_later", placed_later },
+    { "addressed_literal", addressed_literal },
     { "rest", rest },
     { "loops", loops },
 };
