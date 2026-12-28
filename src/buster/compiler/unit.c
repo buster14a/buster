@@ -32,6 +32,8 @@ BUSTER_WF_PRESERVE_FE_COLD static void wf_materialize_baked_pp_cold(WfEngine* en
 static uint32_t wf_test_short_write;
 // Test hook: --short-read N has no read of an input give more than N bytes.
 static uint32_t wf_test_short_read;
+// Test hook: --no-close-range is a kernel without that call.
+static bool wf_test_no_close_range;
 #endif
 
 BUSTER_WF_COLD
@@ -1606,7 +1608,12 @@ static void wf_close_sources_cold(WfEngine* eng)
             const uint64_t above = ~(left >> first);
             const uint32_t count = above != 0u ? (uint32_t)__builtin_ctzll(above) : 64u;
             const long from = (long)(w * 64u + first);
-            if (wf_sys_call3(SYS_close_range, from, from + count - 1, 0) != 0)
+#if BUSTER_WF_ENABLE_TRACE
+            const bool ask = !wf_test_no_close_range;
+#else
+            const bool ask = true;
+#endif
+            if (!ask || wf_sys_call3(SYS_close_range, from, from + count - 1, 0) != 0)
             {
                 for (uint32_t i = 0u; i < count; i += 1u)
                 {
@@ -3109,15 +3116,43 @@ static inline __attribute__((always_inline)) int wf_source_dir(WfEngine* eng, co
 
 #define BUSTER_WF_SRC_KEPT 64u
 
+#define BUSTER_WF_FREE_FIRST 256u
+#define BUSTER_WF_FREE_COUNT 128u
+
+// Whether there is room to keep BUSTER_WF_SRC_KEPT files open: the 128 descriptors from 256 on are free, and allowed. A caller
+// may have left us nearly none, and the headers and outputs need theirs, so what is kept takes at most half of those.
+BUSTER_WF_COLD
+static bool wf_has_free_descriptors_cold(void)
+{
+    struct rlimit limit;
+    bool result = syscall(SYS_prlimit64, 0, RLIMIT_NOFILE, NULL, &limit) == 0 && limit.rlim_cur >= BUSTER_WF_FREE_FIRST + BUSTER_WF_FREE_COUNT;
+    if (result)
+    {
+        struct pollfd ask[BUSTER_WF_FREE_COUNT];
+        for (uint32_t i = 0u; i < BUSTER_WF_FREE_COUNT; i += 1u)
+        {
+            ask[i] = (struct pollfd){ .fd = (int)(BUSTER_WF_FREE_FIRST + i) };
+        }
+        uint32_t unused = 0u;
+        if (wf_sys_call3(SYS_poll, (long)ask, BUSTER_WF_FREE_COUNT, 0) == (long)BUSTER_WF_FREE_COUNT)
+        {
+            for (uint32_t i = 0u; i < BUSTER_WF_FREE_COUNT; i += 1u)
+            {
+                unused += (ask[i].revents & POLLNVAL) != 0 ? 1u : 0u;
+            }
+        }
+        result = unused == BUSTER_WF_FREE_COUNT;
+    }
+    return result;
+}
+
 // A source's descriptor is done with. A run over several files closes them 64 at a time, which saves nearly a system call a
-// file. That pays for the one that finds the file's end (#6517). Not with a limit under 512, or if descriptors run high.
+// file. That pays for the one that finds the file's end (#6517).
 static inline void wf_source_fd_done(WfEngine* eng, int fd)
 {
     if (BUSTER_UNLIKELY(eng->src_kept_state == 0u))
     {
-        struct rlimit limit;
-        const bool many = eng->batch_mode && !eng->pipe_mode && syscall(SYS_prlimit64, 0, RLIMIT_NOFILE, NULL, &limit) == 0 && limit.rlim_cur >= 512u;
-        eng->src_kept_state = many ? 2u : 1u;
+        eng->src_kept_state = eng->batch_mode && !eng->pipe_mode && wf_has_free_descriptors_cold() ? 2u : 1u;
     }
     if (eng->src_kept_state == 2u && fd < 256)
     {

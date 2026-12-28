@@ -2789,6 +2789,90 @@ static void wf_dr_pieces(WfFx* fx)
     free(text);
 }
 
+// Runs PROGRAM in DIR under a limit of 512 descriptors, of which only the numbers FIRST, FIRST + STEP and so on are free, FREE of
+// them. The log takes its output.
+static int wf_dr_run_crowded(WfFx* fx, const char* program, const char* dir, uint32_t first, uint32_t step, uint32_t free_count, char* const* argv)
+{
+    const pid_t child = fork();
+    if (child == 0)
+    {
+        const int log = open(fx->log, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        const struct rlimit limit = { .rlim_cur = 512u, .rlim_max = 512u };
+        bool ok = log >= 0 && dup2(log, 1) == 1 && dup2(log, 2) == 2 && chdir(wf_dr_at(fx, "%s", dir)) == 0 && setrlimit(RLIMIT_NOFILE, &limit) == 0;
+        for (uint32_t fd = 3u; fd < 512u && ok; fd += 1u)
+        {
+            const bool stays_free = fd >= first && (fd - first) % step == 0u && (fd - first) / step < free_count;
+            ok = stays_free ? close((int)fd) == 0 || errno == EBADF : dup2(1, (int)fd) == (int)fd;
+        }
+        if (ok)
+        {
+            execv(program, argv);
+        }
+        _exit(126);
+    }
+    int status = 0;
+    return child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+// A run over several files keeps some of their descriptors for a while (#6517). It mustn't when few are free: as many as one unit
+// needs are enough for all, wherever they lie. With 700 files under a limit of 512, they all have to be closed at some time.
+static void wf_dr_descriptors(WfFx* fx)
+{
+    enum
+    {
+        FILES = 700
+    };
+    static char names[FILES][16];
+    static char* argv[FILES + 12];
+    char opt_driver[BUSTER_WF_FX_PATH];
+    snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
+    const char* const drivers[3] = { fx->cc, fx->extra, opt_driver };
+    wf_dr_fresh(fx, "many");
+    wf_dr_write(fx, "many/h.h", "#include <stddef.h>\n#define H 7\n");
+    for (uint32_t f = 0u; f < FILES; f += 1u)
+    {
+        char path[32];
+        snprintf(names[f], sizeof(names[f]), "f%03u.c", f);
+        snprintf(path, sizeof(path), "many/%s", names[f]);
+        wf_dr_writef(fx, path, "#include \"h.h\"\nint f%u(void) { return H + %u; }\n", f, f);
+    }
+    // Where the free descriptors begin, how far apart they are, how many there are, and the files.
+    static const uint32_t cases[][4] = { { 3u, 1u, 509u, FILES }, { 3u, 1u, 24u, 200u }, { 5u, 21u, 24u, 200u }, { 300u, 1u, 24u, 200u }, { 3u, 1u, 70u, 200u }, { 200u, 1u, 100u, 200u } };
+    for (uint32_t i = 0u; i < 4u * BUSTER_WF_FX_COUNT(cases); i += 1u)
+    {
+        const uint32_t* const c = cases[i / 4u];
+        const bool no_call = i % 4u == 3u;
+        const char* const driver = no_call ? fx->extra : drivers[i % 4u];
+        uint32_t n = 0u;
+        argv[n++] = (char*)driver;
+        if (no_call)
+        {
+            argv[n++] = "--no-close-range";
+        }
+        argv[n++] = "-MD";
+        argv[n++] = "-c";
+        const uint32_t options = n;
+        // One unit alone shows that the free ones are enough for it.
+        argv[n++] = names[0];
+        argv[n] = NULL;
+        (void)wf_dr_take_objects(fx, "many");
+        const int alone = wf_dr_run_crowded(fx, driver, "many", c[0], c[1], c[2], argv);
+        for (uint32_t f = 0u; f < c[3]; f += 1u)
+        {
+            argv[options + f] = names[f];
+        }
+        argv[options + c[3]] = NULL;
+        const int all = alone == 0 ? wf_dr_run_crowded(fx, driver, "many", c[0], c[1], c[2], argv) : -1;
+        const uint32_t objects = wf_dr_take_objects(fx, "many");
+        if (alone != 0 || all != 0 || objects != c[3])
+        {
+            wf_fx_fail(fx, "%s%s with %u free descriptors from %u in steps of %u: exit %d alone, %d and %u objects for %u files:", wf_dr_name(driver),
+                       no_call ? " --no-close-range" : "", c[2], c[0], c[1], alone, all, objects, c[3]);
+            wf_fx_print_file(fx->log);
+        }
+    }
+}
+
 // The nine trigraphs (#6535), which the strict -std= options replace and the others leave: clang's values, as main files, as
 // headers from every place that keeps a header's text, and in a definition of the command line.
 static void wf_dr_trigraphs(WfFx* fx)
@@ -3271,6 +3355,7 @@ static void wf_dr_driver(WfFx* fx)
         wf_dr_sizes(fx);
         wf_dr_spans(fx);
         wf_dr_pieces(fx);
+        wf_dr_descriptors(fx);
         wf_dr_trigraphs(fx);
         wf_dr_byte_order_marks(fx);
         wf_dr_line_markers(fx);
