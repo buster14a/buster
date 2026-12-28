@@ -5,9 +5,11 @@
 //
 //   queue-conflicts [--quiet] PR              against main and the queue as they are now
 //   queue-conflicts --at MAIN HEAD PEER...    offline, for commits this checkout has: PEER is each queued head, in order
+//   queue-conflicts --compare MAIN POSTED LOCAL    would pushing LOCAL change the tree merged into MAIN?
 //   queue-conflicts --self-test
 //
-// Exit status: 0 no conflict, 1 a conflict, 2 a wrong command, 3 unknown. It is advice for a person: it takes nothing
+// Exit status: 0 no conflict (equal trees for --compare), 1 a conflict, 2 a wrong command, 3 unknown, 4 different trees.
+// It is advice for a person: it takes nothing
 // out of the queue, changes no branch, cancels nothing, and a clean answer doesn't replace the queue's own candidate.
 //
 // Git's own merge engine decides, never a file name in both changes. It runs in a temporary bare repository, which has
@@ -42,6 +44,7 @@ enum QcStatus
     QC_CONFLICT = 1,
     QC_USAGE = 2,
     QC_UNKNOWN = 3,
+    QC_DIFFERENT = 4,
 };
 
 // One queued change: its pull request's number, 0 in a replay, the queue's candidate, and the head it merges.
@@ -677,7 +680,40 @@ static QcStatus qc_now(const char* number, bool quiet)
     return status;
 }
 
-static QcStatus qc_at(int count, char** commits)
+// A merge of main into a branch can leave the result on main exactly as it was. Compare the
+// two hypothetical merges against one fixed base. Neither conflict trees nor failures count.
+static QcStatus qc_compare_push(const char* main, const char* posted, const char* local)
+{
+    const QcMerge before = qc_merge(main, posted);
+    const QcMerge after = qc_merge(main, local);
+    QcStatus status = QC_UNKNOWN;
+    printf("main %s  posted %s  local %s\n", main, posted, local);
+    if (before.status == QC_UNKNOWN || after.status == QC_UNKNOWN)
+    {
+        puts("Unknown merge result. Check the three commits and their history.");
+    }
+    else if (before.status == QC_CONFLICT || after.status == QC_CONFLICT)
+    {
+        status = QC_CONFLICT;
+        printf("Conflict with main on %s. Resolve it before comparing trees.\n",
+               before.status != QC_CONFLICT ? "the local head" : after.status != QC_CONFLICT ? "the posted head" : "both heads");
+    }
+    else if (strcmp(before.tree, after.tree) == 0)
+    {
+        status = QC_CLEAR;
+        printf("Same merge tree %s. A refresh alone would restart PR checks.\n", before.tree);
+    }
+    else
+    {
+        status = QC_DIFFERENT;
+        printf("Different merge trees. Posted gives %s and local gives %s.\n", before.tree, after.tree);
+    }
+    free(before.paths);
+    free(after.paths);
+    return status;
+}
+
+static QcStatus qc_at(int count, char** commits, bool compare)
 {
     static QcSnapshot snapshot;
     qc_open_store();
@@ -696,8 +732,8 @@ static QcStatus qc_at(int count, char** commits)
     }
     snapshot.count = (uint32_t)count - 2;
     char key[(BUSTER_QC_ENTRIES + 2) * 41];
-    const QcStatus status = qc_compare(&snapshot, stdout, key, sizeof(key));
-    if (status == QC_CLEAR)
+    const QcStatus status = compare ? qc_compare_push(snapshot.main, snapshot.head, snapshot.entries[0].head) : qc_compare(&snapshot, stdout, key, sizeof(key));
+    if (!compare && status == QC_CLEAR)
     {
         printf("%.12s merges cleanly with main and the queue\n", snapshot.head);
     }
@@ -903,6 +939,15 @@ static int qc_self_test(void)
     qc_expect("a replay of commits", "--at main~1 refs/pull/12/head refs/pull/14/head refs/pull/10/head", QC_CONFLICT, ", 2 of 2 in the queue", NULL);
     qc_expect("a clean replay", "--at main~1 refs/pull/12/head refs/pull/14/head", QC_CLEAR, "merges cleanly", NULL);
     qc_expect("a commit that isn't here", "--at main nothing", QC_UNKNOWN, "no commit nothing", NULL);
+    qc_shell("git checkout -q -b refreshed refs/pull/14/head && git merge -qm refresh main");
+    qc_expect("refresh alone", "--compare main refs/pull/14/head refreshed", QC_CLEAR, "Same merge tree", NULL);
+    qc_expect("new content", "--compare main refs/pull/14/head refs/pull/11/head", QC_DIFFERENT, "Different merge trees", "Same merge tree");
+    qc_expect("conflicting posted head", "--compare main refs/pull/12/head refreshed", QC_CONFLICT, "the posted head", "Same merge tree");
+    qc_expect("conflicting local head", "--compare main refreshed refs/pull/12/head", QC_CONFLICT, "the local head", "Same merge tree");
+    qc_expect("same conflict twice", "--compare main refs/pull/12/head refs/pull/12/head", QC_CONFLICT, "both heads", "Same merge tree");
+    qc_expect("missing proposed commit", "--compare main refreshed missing", QC_UNKNOWN, "no commit missing", "Same merge tree");
+    qc_expect("unrelated proposed commit", "--compare main refreshed other", QC_UNKNOWN, "Unknown merge result", "Same merge tree");
+    qc_expect("missing argument", "--compare main refreshed", QC_USAGE, "usage", NULL);
     qc_expect("a wrong command", "12x", QC_USAGE, "usage", NULL);
     qc_shell("git clone -q --depth 1 --no-local \"$QC/origin.git\" \"$QC/shallow\"");
     qc_format(path, sizeof(path), "%s/shallow", qc_work);
@@ -930,7 +975,11 @@ int main(int argc, char** argv)
     }
     else if (argc >= 4 && strcmp(argv[1], "--at") == 0)
     {
-        status = qc_at(argc - 2, argv + 2);
+        status = qc_at(argc - 2, argv + 2, false);
+    }
+    else if (argc == 5 && strcmp(argv[1], "--compare") == 0)
+    {
+        status = qc_at(3, argv + 2, true);
     }
     else if (number[0] >= '1' && number[0] <= '9' && strlen(number) < 10 && strspn(number, "0123456789") == strlen(number))
     {
@@ -938,7 +987,7 @@ int main(int argc, char** argv)
     }
     else
     {
-        fprintf(stderr, "usage: queue-conflicts [--quiet] PR, --at MAIN HEAD PEER..., or --self-test\n");
+        fprintf(stderr, "usage: queue-conflicts [--quiet] PR, --at MAIN HEAD PEER..., --compare MAIN POSTED LOCAL, or --self-test\n");
     }
     return status;
 }
