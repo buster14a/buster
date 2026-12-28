@@ -419,7 +419,7 @@ and in a rebuild:
 
 ## Where the code goes
 
-- **New:** `app/start.c`, the start object. `ninja/`, an area of its own with `manifest`, `graph`, `log`, `command`, `guard`,
+- **New:** the start object, `start.c` beside the programs in `app/`. `ninja/`, an area of its own with `manifest`, `graph`, `log`, `command`, `guard`,
   `lock`, `run`, `archive` and `tools`. `compiler/service.{h,c}`, the only way from the scheduler to an engine. Tests in
   `src/tests/ninja/`, samples in `src/samples/ninja/`. The area can't be called `build`, which `.gitignore` hides everywhere.
 - **Changed:** options go through `wf_engine_configure` (`compiler/cli.c`, `pp.c`), and the depfile's buffers, static today, go to
