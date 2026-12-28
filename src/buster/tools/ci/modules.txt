@@ -1,6 +1,7 @@
 # The modules of buster, and what each may use of the others (docs/modules.md). `modules check` holds the source against it.
 #
-#   flags NAME FLAG...            a set of flags, which a program names as @NAME
+#   flags NAME FLAG...            a set of flags, which a program names as @NAME. The standard is the one that the builds use, clang's default: under
+#                                 C23, glibc 2.43 makes macros of four functions that buster-cc defines itself
 #   program NAME FILE FLAG...     what is parsed: together the programs compile every file below
 #   like NAME OLD...              the program NAME is new in this table and may have the circles and hooks that OLD had in the one
 #                                 before: it has another name now, or is a variant
@@ -20,7 +21,7 @@
 #
 # Of the lines `moves` and `owner` the last one that fits a name counts. A module's own file needs no line for what it keeps.
 
-flags zen5 -std=gnu2x -Isrc -O3 -fno-strict-aliasing -march=x86-64-v4 -maes -mgfni -mvaes -mavx512vbmi -mavx512vbmi2 \
+flags zen5 -std=gnu17 -Isrc -O3 -fno-strict-aliasing -march=x86-64-v4 -maes -mgfni -mvaes -mavx512vbmi -mavx512vbmi2 \
     -mavx512vpopcntdq -mavx512bitalg -mavx512vnni
 
 program buster-cc         src/buster/app/cc.c              @zen5

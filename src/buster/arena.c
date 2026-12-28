@@ -8,7 +8,6 @@
 #endif
 #include "arena_internal.h"
 #include "os.h"
-#include <assert.h>
 #include <cpuid.h>
 #include <elf.h>
 #include <errno.h>

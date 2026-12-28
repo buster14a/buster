@@ -8,7 +8,6 @@
 #endif
 #include "lane_internal.h"
 #include "os.h"
-#include <assert.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <sched.h>

@@ -6,7 +6,6 @@
 // defines it.
 #pragma once
 
-#include <assert.h>
 #include <cpuid.h>
 #include <elf.h>
 #include <errno.h>

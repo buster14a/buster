@@ -69,6 +69,10 @@ table lets hooks lead: [the rules](#uses-against-the-order).
 - **An inline function in a header has no static variable of its own.** clang's pragma for the one-file build can't make
   one internal, and the program wouldn't link. Ten functions have tables in them today. These go into the `.c` file, and
   the header declares them.
+- **`<assert.h>` stands in `base.h` alone** (later `system.h`), and in no other file of a module. It has no include
+  guard, and in some versions of glibc none around its declarations either, the 9700X's among them. Included again
+  inside the pragma, it declares them anew, and clang refuses that. The container's glibc and CI's have a guard there, so
+  neither finds the mistake.
 - **Switches come from the build,** such as `BUSTER_WF_OPT`, since a file that compiles alone doesn't see the entry file
   that defines them today.
 - **A text that is included twice belongs to the module that includes it.** `lower_walk_expr.c` and `lower_walk_body.c`

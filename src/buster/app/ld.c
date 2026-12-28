@@ -15,7 +15,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <limits.h>
-#include <assert.h>
 #include <errno.h>
 #include <time.h>
 #include <unistd.h>
@@ -23,6 +22,7 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 
+#include <buster/base.h>
 #include <buster/isa.h>
 #include <cpuid.h>
 // cpu's functions stay inside the program, as `static` ones do (docs/modules.md, "Programs that are still one file").
