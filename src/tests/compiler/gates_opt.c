@@ -297,6 +297,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "index_first", 1u, "", 0u },
     { "init_outer", 2u, "", 0u },
     { "init_walk", 61u, "", 0u },
+    { "kr_call", 2u, "", 0u },
     { "label_diff", 11u, "", 0u },
     { "own_align", 2u, "", 0u },
     { "paren_str", 1u, "", 0u },

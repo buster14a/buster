@@ -12,7 +12,8 @@
 // (refused, naming it). Each resolution, on both paths and 1/2/3/8 lanes, writes a PIE the loader runs, byte for byte
 // alike, whose symbols the test reads; with --cross-check, lld links the same inputs, which must run alike and define
 // the bounds alike. And section GC after the merge (foreign_bounds_test_gc): a retained section whose bounds only dead
-// code refers to, and a hook's FDE in a merged code section, both of which must survive.
+// code refers to, and a hook's FDE in a merged code section, both of which must survive. And what -r reads after the
+// conversion (foreign_bounds_test_relink).
 
 static const ForeignCopyTestSource foreign_bounds_test_sources[] = {
     {
@@ -406,6 +407,71 @@ static void foreign_bounds_test_gc(ForeignTestTally* tally, const char* director
     arena_pop_to(arena, saved);
 }
 
+// Writes over what a conversion gives back when it ends: its stack, and its thread's scratch memory.
+static __attribute__((noinline)) void foreign_bounds_test_overwrite(Arena* arena)
+{
+    volatile uint8_t stack[16384];
+    for (uint32_t i = 0; i < sizeof(stack); i += 1)
+    {
+        stack[i] = 0xa5;
+    }
+    const uint64_t length = 1u << 20;
+    Scratch scratch = scratch_begin(arena);
+    uint8_t* const bytes = arena_push(scratch.arena, length, 64);
+    if (bytes != 0)
+    {
+        memset(bytes, 0xa5, length);
+    }
+    scratch_end(scratch);
+}
+
+// What -r reads after the conversion (foreign_relink_write): where each section with bounds stands in its group. The output has to have kept it, also when
+// something else has used the conversion's memory since. fb_table has 16 bytes from fb_main.o, twice as much from fb_other.o and 16 from fb_member.o,
+// fb_bytes 5 from fb_other.o and 7 from fb_member.o, and no section is called fb_missing.
+static void foreign_bounds_test_relink(ForeignTestTally* tally, const char* directory, Arena* arena)
+{
+    static const uint32_t begins[] = { 0, 4, 6, 6 };
+    static const uint32_t objects[] = { 1, 2, 2, 3, 2, 3 };
+    static const uint64_t bases[] = { 0, 16, 32, 48, 0, 5 };
+    const uint64_t saved = arena->length;
+    char* arguments[] = {
+        foreign_test_path(directory, "fb_main.o", arena),
+        foreign_test_path(directory, "fb_other.o", arena),
+        foreign_test_path(directory, "fb_member.o", arena),
+    };
+    ForeignCommand command = { 0 };
+    const bool ready = arguments[0] != 0 && arguments[1] != 0 && arguments[2] != 0 && foreign_test_command(&command, arguments, BUSTER_ARRAY_LENGTH(arguments), arena);
+    foreign_test_expect(tally, ready, "prepare the command of a relocatable link with bounds", 0);
+    for (uint32_t l = 0; ready && l < BUSTER_ARRAY_LENGTH(foreign_test_lanes); l += 1)
+    {
+        const uint64_t iteration = arena->length;
+        Foreign foreign;
+        foreign_run(&foreign, &command, foreign_test_lanes[l], 0);
+        Arena names = arena_reserve(1ull << 28);
+        ForeignLink output = { 0 };
+        const ForeignLinkOptions options = {
+            .relink = true,
+        };
+        const bool built = foreign.failure.error == FOREIGN_ERROR_NONE &&
+                           foreign_link_build_kind(&output, &foreign, arena, &names, RUNTIME_KIND_STATIC, (String8){ 0 }, options).error == FOREIGN_LINK_ERROR_NONE;
+        foreign_bounds_test_overwrite(arena);
+        const ForeignLinkBounds* const bounds = built ? output.bounds : 0;
+        bool kept = bounds != 0 && bounds->group_count == BUSTER_ARRAY_LENGTH(begins) - 1 && memcmp(bounds->group_begin, begins, sizeof(begins)) == 0;
+        for (uint32_t b = 0; kept && b < BUSTER_ARRAY_LENGTH(bases); b += 1)
+        {
+            kept = bounds->sections[b].object == objects[b] && bounds->sections[b].base == bases[b];
+        }
+        char detail[32];
+        snprintf(detail, sizeof(detail), "%u lanes", foreign_test_lanes[l]);
+        foreign_test_expect(tally, built, "convert for a relocatable link with bounds", detail);
+        foreign_test_expect(tally, kept, "a relocatable link's output keeps where each section with bounds stands", detail);
+        arena_release(&names);
+        foreign_release(&foreign);
+        arena_pop_to(arena, iteration);
+    }
+    arena_pop_to(arena, saved);
+}
+
 static bool foreign_bounds_test(const char* directory, Arena* arena, bool cross_check)
 {
     ForeignTestTally tally = {
@@ -427,6 +493,7 @@ static bool foreign_bounds_test(const char* directory, Arena* arena, bool cross_
                 foreign_bounds_test_case(&tally, directory, arena, cross_check, runtime.loader_path, (ForeignBoundsTestCase)test);
             }
         }
+        foreign_bounds_test_relink(&tally, directory, arena);
     }
     runtime_release(&runtime);
     return foreign_test_report(&tally);

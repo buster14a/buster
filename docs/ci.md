@@ -249,7 +249,7 @@ changes keep their explicit no-code path. A nightly dispatch reports through
 its coverage record and has no such context, and neither does a scheduled run
 the nightly mode retired.
 
-A push to main runs nothing (#1430): its candidate's run qualified it before
+A push to main runs no checks (#1430): its candidate's run qualified it before
 it landed, and its state's nightly run qualifies it on the 9700X, recorded in
 the ledger. Before the queue, a push reused no pull request's native
 qualification (that run has none, and the `host-identity` job is gone); before
@@ -1299,11 +1299,17 @@ on 2026-11-10). It works like this:
 
 Main's own runs alone save the hosted input caches every branch reads: a
 push, a dispatch or a scheduled run on main. A candidate's caches would belong
-to its branch alone, and a nightly dispatch runs on a `nightly/` branch. Once
-pushes run nothing, `prepare-hosted-tools.yml`'s own daily schedule (05:41
-UTC) keeps the caches fresh, which `selfhost.yml`'s did before #5156 deleted
-it. The apt closure's key changes with
-each runner image.
+to its branch alone, and a nightly dispatch runs on a `nightly/` branch.
+`prepare-hosted-tools.yml`'s daily schedule (05:41 UTC, often hours late) keeps
+them fresh, since the apt closure's key changes with each runner image. The
+other keys hash files of the repository, and a push to main that changes one
+starts the workflow at once: every job of every branch would miss the renamed
+caches until the next daily run. After the files' move on December 27, 2026 each
+gate job read 1.27 GB instead of 235 MB for a day. The owner approved this
+exception to "a push to main runs nothing" on December 28; it takes about a
+minute on a hosted runner, tests nothing and gates nothing. The `hosted-offline`
+glue fixture fails when the push trigger's paths aren't the files that decide the
+keys. A job without the reduced inputs says so in a notice.
 
 **Hotfix entry.** The `hotfix` label lets a pull request enter the queue without waiting for its own rows, to land
 a fix as fast as possible. The queue admits a pull request only once the ruleset's contexts pass on the pull
@@ -2343,7 +2349,7 @@ Xfixes, Xrandr, GL, EGL), `qemu-user`'s `qemu-x86_64` for the start check on CPU
 directory the corpora `fetch-pinned wavefront` reads through their pins (the
 frozen SQLite and musl archive, c-testsuite's commit, Lua 5.4.8's archive and the commits of the RAD Debugger, zlib, libpng and PCRE2), about 32 MB.
 It is an artifact of its own, `wavefront-inputs-RUN-ATTEMPT`, so that no other job downloads or installs it; main's
-daily run of the preparation seeds its two caches. The item reads it with `BUSTER_CI_OFFLINE=1`: a missing or altered
+own runs of the preparation seed its two caches. The item reads it with `BUSTER_CI_OFFLINE=1`: a missing or altered
 input fails, and nothing is fetched. `hosted-inputs-drill.yml` sets the item up and reads its corpora with Ubuntu's
 mirrors, Lua's host and GitHub's sources down, and prepares the bundle warm with every source down.
 
