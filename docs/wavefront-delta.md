@@ -431,3 +431,61 @@ Zero of the 21,734 expression statement entries were in that group. The
 corresponding total on RAD was 6,239 of 137,752. A leaf recognizer around the
 entry point misses most of the opportunity. Look inside the 112,458 and
 380,944 operand dispatches instead.
+
+In a 16-round, four-way hardware counter comparison, `crest2` at
+`4b3a7f8305` reduced instructions across all seven. Direction and magnitude
+depend on the project. These counts cover whole projects including all
+compiler invocations. Cycle ratios omit kernel time and the parent.
+
+| Project | Pin M user insn | crest2 M user insn | User cycle speedup |
+| --- | ---: | ---: | ---: |
+| SQLite | 106.337 | 103.969 | 1.005× |
+| Lua | 188.922 | 177.228 | 1.035× |
+| musl | 1,777.313 | 1,398.380 | 1.129× |
+| c-testsuite | 125.114 | 107.504 | 1.088× |
+| RAD Debugger | 502.936 | 462.479 | 1.013× |
+| radbin | 129.782 | 128.077 | 1.005× |
+| lnk | 161.656 | 159.523 | 1.004× |
+
+## Remove one expression stack pointer
+
+Can we recover every pending value's position directly from its operator?
+Use a single cursor into two arrays. A record holds the current left operand
+and the preceding 32-bit operator. A prefix operator contributes a placeholder
+that saves no register. A zero predecessor ends the expression, so pushing
+and popping always transfer a record. In the native operator, six bits
+normally spent on an arithmetic shortcut now give the number of waiting
+values. Binary tokens recover that shortcut from the same operator table used
+for parsing. Unary token bytes split around the prefix bit. Branch operators
+carry a three-bit branch kind. Both the known and unknown paths through
+short circuit and conditional expressions use this representation.
+
+Nested calls must start at precisely the old stack boundary. For V values and
+O operators, reserve max(V + 1, O) slots, exactly as with O − 1 predecessors
+under the previous register top. The backing store has headroom for prefix
+chains near the recursion limit. The rejection thresholds stay fixed.
+
+A pending operator always has a nonzero payload below the associativity bit.
+The incoming precedence threshold has all these bits clear. A single
+comparison can therefore distinguish three actions. Greater reduces, equal
+finishes, less shifts or resumes postfix processing. The equality case is
+possible only with an empty stack and a terminating token.
+
+| Change against pin | Traced SQLite M insn | Conditional branches in evaluator, M |
+| --- | ---: | ---: |
+| Pin | 105.560 | 2.063 |
+| Save even a null predecessor (`heel2`) | 106.069 | 1.978 |
+| One cursor, 16-byte records (`heel3`) | 107.229 | 1.975 |
+| Same cursor, parallel arrays (`heel4`) | 105.877 | 1.975 |
+| Absolute position (`heel5`) | 108.071 | 1.975 |
+| Embed the value count (`heel8`) | 105.532 | 1.975 |
+| Also use three-way precedence (`heel9`) | 105.354 | 1.876 |
+| Preassign each nonterminal destination (`heel11`) | 106.115 | 1.826 |
+
+The 16-byte record needs extra address arithmetic. With parallel arrays the
+four- and eight-byte scales are directly usable. Moving the register choice
+earlier removed even more branches but increased the work of every shift.
+The variant with the smallest instruction count matched all 1,593 objects
+and diagnostics and 24,576 additional nesting tests, including 4,909 errors.
+Another 24,576 units combining binary operators, calls, differently typed
+members and pointers also agreed. Of those the pin diagnosed 7,964.

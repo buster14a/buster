@@ -1493,6 +1493,10 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
 #define BUSTER_WF_FIRST(pointer, bytes) { (void*)((uintptr_t)(pointer) & ~(uintptr_t)4095u), (bytes) }
                 const struct iovec first[] = {
                     BUSTER_WF_FIRST(t, 4096u),
+                    BUSTER_WF_FIRST(t->intern_id8_idxs, 4096u),
+                    BUSTER_WF_FIRST(t->intern_id24_idxs, 4096u),
+                    BUSTER_WF_FIRST(t->intern_int1_idxs, 4096u),
+                    BUSTER_WF_FIRST(t->semi_mask, 4096u),
                     BUSTER_WF_FIRST(t->rbrace_b0_mask, 4096u),
                     BUSTER_WF_FIRST(t->top_end_mask, 4096u),
                     BUSTER_WF_FIRST(t->amp_mask, 4096u),
