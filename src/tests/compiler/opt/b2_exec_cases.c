@@ -636,6 +636,21 @@ static void b2x_gen_memory(B2xGen* g)
             "  %12:ptr = load %11 align 8 alias 0\n  %13:ptr = ptradd %12, %7\n  %14:i32 = load %13 align 4 alias 0\n  %15:i64 = sext %14\n"
             "  %16:i64 = load %6 align 8 alias 0\n  %17:i8 = load %3 align 1 alias 0\n  %18:i64 = zext %17\n  %19:i64 = mul %15, %16\n  %20:i64 = xor %19, %18\n  ret %20\n",
             BUSTER_B2X_ARGS(""));
+    // The address one past a local's end, where nothing lies and where the next local starts (#6566).
+    b2x_def(g, B2X_ANY, "frame_end", "i64", "i64",
+            "  %1:ptr = alloca size 16 align 8\n  %2:i64 = iconst 16\n  %3:ptr = ptradd %1, %2\n  %4:i64 = ptrtoint %3\n"
+            "  %5:i64 = ptrtoint %1\n  %6:i64 = sub %4, %5\n  %7:i64 = xor %0, %6\n  ret %7\n", BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_ANY, "frame_end_adjacent", "i64", "i64",
+            "  %1:ptr = alloca size 8 align 8\n  %2:ptr = alloca size 16 align 8\n  %3:i64 = iconst 16\n  %4:ptr = ptradd %2, %3\n"
+            "  %5:i64 = ptrtoint %4\n  %6:i64 = ptrtoint %2\n  %7:i64 = sub %5, %6\n"
+            "  store %1, %0 align 8 alias 0\n  %8:i64 = load %1 align 8 alias 0\n  %9:i64 = xor %8, %7\n  ret %9\n", BUSTER_B2X_ARGS(""));
+    // A vector that starts eight bytes in front of a local, in the one below it, with a mask of the lanes inside.
+    g->isa = ", x86-64-v4";
+    b2x_def(g, B2X_ANY, "frame_front_masked", "i64", "i64",
+            "  %1:ptr = alloca size 16 align 8\n  %2:ptr = alloca size 8 align 8\n  store %1, %0 align 8 alias 0\n  store %2, %0 align 8 alias 0\n"
+            "  %3:i64 = iconst 0xfffffffffffffff8\n  %4:ptr = ptradd %1, %3\n  %5:k8 = iconst 12\n  %6:v128 = vec.load load.d %4, %5 imm 0\n"
+            "  %7:ptr = symaddr @out\n  store %7, %6 align 1 alias 0\n  %8:i64 = load %2 align 8 alias 0\n  ret %8\n", BUSTER_B2X_ARGS(""));
+    g->isa = NULL;
     b2x_def(g, B2X_INDEX, "alloca_index", "ptr, i64, i64", "i64",
             "  %3:ptr = alloca size 128 align 16\n  %4:i64 = iconst 64\n  %5:ptr = ptradd %3, %4\n  %6:i64 = iconst 3\n  %7:i64 = shl %1, %6\n  %8:ptr = ptradd %5, %7\n"
             "  store %8, %2 align 8 alias 0\n  %9:i64 = load %8 align 8 alias 0\n  ret %9\n", BUSTER_B2X_ARGS(""));
