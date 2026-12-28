@@ -2599,7 +2599,7 @@ static void wf_init_src_frame_0(WfEngine* eng, const char* path, uint64_t sz)
     sz = (uint64_t)start + length;
 #else
     const uint32_t start = wf_source_bom_len(eng->src_arena, sz);
-    if (BUSTER_UNLIKELY(eng->pp_strict_ansi))
+    if (BUSTER_UNLIKELY(eng->pp_strict_ansi && !eng->in_text_done))
     {
         const uint64_t length = (uint64_t)start + wf_replace_trigraphs_cold(eng, eng->src_arena + start, (uint32_t)sz - start);
         if (length != sz)
@@ -2853,7 +2853,9 @@ static bool wf_batch_load_source_cold(WfEngine* eng, const char* path, const uin
             eng->src_len = sz;
             eng->src_mapped_len = 0u;
             eng->src_arena_used = (uint32_t)(map_len + 4096u);
+            eng->in_text_done = true; // wf_batch_read_one_cold has replaced its trigraphs
             wf_init_src_frame_0(eng, path, sz);
+            eng->in_text_done = false;
             ok = true;
         }
     }

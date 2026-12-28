@@ -63,6 +63,25 @@ static uint32_t wf_src_arena_copy_str_cold(WfEngine* eng, const uint8_t* data, u
 static bool wf_test_no_trigraph_memory;
 #endif
 
+// Where the 256 bytes begin that hold the first two question marks in a row, or N. Hardly any file has them.
+static inline uint32_t wf_find_question_marks(const uint8_t* s, uint32_t n)
+{
+    const __m512i v_mark = _mm512_set1_epi8('?');
+    uint32_t at = 0u;
+    bool found = false;
+    while (at < n && !found)
+    {
+        const uint64_t m0 = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(s + at), v_mark);
+        const uint64_t m1 = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(s + at + 64u), v_mark);
+        const uint64_t m2 = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(s + at + 128u), v_mark);
+        const uint64_t m3 = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(s + at + 192u), v_mark);
+        // One at the very end counts, whatever follows it.
+        found = ((m0 & (m0 >> 1u | m1 << 63u)) | (m1 & (m1 >> 1u | m2 << 63u)) | (m2 & (m2 >> 1u | m3 << 63u)) | (m3 & (m3 >> 1u | UINT64_C(1) << 63u))) != 0u;
+        at += found ? 0u : 256u;
+    }
+    return at < n ? at : n;
+}
+
 // Replaces the trigraphs (C17 5.2.1.1) in the N bytes at S, which is done to a whole file as it is loaded and only under the
 // strict -std= options, as in clang and gcc (#6535). Returns the new length. The lines stay, and the bytes that are left over at
 // the end become 0, as the padding behind them is. S needs BUSTER_WF_SRC_PAD bytes of that, and may be a file's private mapping.
@@ -82,10 +101,11 @@ static uint32_t wf_replace_trigraphs_cold(WfEngine* eng, uint8_t* s, uint32_t n)
     const __m512i v_third = _mm512_load_si512(third);
     const __m512i v_meant = _mm512_load_si512(meant);
     const __m512i v_mark = _mm512_set1_epi8('?');
-    uint32_t out = 0u;
+    const uint32_t first = wf_find_question_marks(s, n);
+    uint32_t out = first;
     uint64_t carry = 0u; // the bytes of this block that belong to a trigraph of the one before
     bool writable = false;
-    for (uint32_t i = 0u; i < n; i += 64u)
+    for (uint32_t i = first; i < n; i += 64u)
     {
         const __m512i v0 = _mm512_loadu_si512(s + i);
         const __m512i v2 = _mm512_loadu_si512(s + i + 2u);
