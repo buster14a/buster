@@ -4104,7 +4104,15 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
                                 map_lim = eng->elf_map_pop_end < eng->elf_map_file_size ? eng->elf_map_pop_end : eng->elf_map_file_size;
                             }
                             st_name = strtab_w;
-                            memcpy(strtab_dst + strtab_w, nm, sl);
+                            if (BUSTER_LIKELY(sl <= 32u && (noff & BUSTER_WF_IDENT_SRC_BIT) != 0u &&
+                                              strtab_off + strtab_w + 32u <= map_lim))
+                            {
+                                _mm256_storeu_si256((__m256i*)(strtab_dst + strtab_w), _mm256_loadu_si256((const __m256i*)nm));
+                            }
+                            else
+                            {
+                                memcpy(strtab_dst + strtab_w, nm, sl);
+                            }
                             strtab_dst[strtab_w + sl] = 0;
                             strtab_w += nl;
                         }
@@ -4145,16 +4153,48 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
                 {
                     eh->e_shoff = shdr_off;
 
-                    // Serialize .rela.text using populated remap[] (bit 31 set => direct ELF section symbol!)
+                    // Serialize .rela.text 4-wide with AVX-512 masked gather + vpermt2q (96 B/iter, branch-free).
                     Elf64_Rela* const relas = (Elf64_Rela*)(out + rela_off);
                     const uint32_t nrel = eng->reloc_count;
-                    for (uint32_t i = 0u; i < nrel; i += 1u)
+                    const __m512i v_deint = _mm512_setr_epi32(0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15);
+                    const __m512i v_pack0 = _mm512_setr_epi64(0, 4, 8, 1, 5, 9, 2, 6);
+                    const __m512i v_pack1 = _mm512_setr_epi64(10, 3, 7, 11, 0, 0, 0, 0);
+                    const __m128i v_zero128 = _mm_setzero_si128();
+                    const __m128i v_sym_end = _mm_set1_epi32((int)sym_end);
+                    const __m128i v_sec_mask = _mm_set1_epi32(0x7fffffff);
+                    uint32_t ri = 0u;
+                    for (; ri + 4u <= nrel; ri += 4u)
                     {
-                        const WfObjReloc* const r = eng->relocs + i;
+                        const __m512i raw = _mm512_loadu_si512((const void*)(eng->relocs + ri));
+                        const __m512i di = _mm512_permutexvar_epi32(v_deint, raw);
+                        const __m128i voff32 = _mm512_castsi512_si128(di);
+                        const __m128i vsym = _mm512_extracti32x4_epi32(di, 1);
+                        const __m128i vadd32 = _mm512_extracti32x4_epi32(di, 2);
+                        const __m128i vtyp32 = _mm512_extracti32x4_epi32(di, 3);
+                        const __mmask8 is_sec = _mm_cmpgt_epi32_mask(v_zero128, vsym);
+                        const __mmask8 in_rng = (__mmask8)(~is_sec & _mm_cmplt_epu32_mask(vsym, v_sym_end));
+                        const __m128i vmap = _mm_mmask_i32gather_epi32(v_zero128, in_rng, vsym, remap, 4);
+                        const __m128i vesym = _mm_mask_and_epi32(vmap, is_sec, vsym, v_sec_mask);
+                        const __m256i voff64 = _mm256_cvtepu32_epi64(voff32);
+                        const __m256i vinf64 = _mm256_inserti128_si256(
+                            _mm256_castsi128_si256(_mm_unpacklo_epi32(vtyp32, vesym)),
+                            _mm_unpackhi_epi32(vtyp32, vesym), 1);
+                        const __m256i vadd64 = _mm256_cvtepi32_epi64(vadd32);
+                        const __m512i z_oi = _mm512_inserti64x4(_mm512_castsi256_si512(voff64), vinf64, 1);
+                        const __m512i z_aa = _mm512_castsi256_si512(vadd64);
+                        const __m512i out0 = _mm512_permutex2var_epi64(z_oi, v_pack0, z_aa);
+                        const __m512i z_out1 = _mm512_permutex2var_epi64(z_oi, v_pack1, z_aa);
+                        uint8_t* const dst = (uint8_t*)(relas + ri);
+                        _mm512_storeu_si512((void*)dst, out0);
+                        _mm256_storeu_si256((__m256i*)(dst + 64u), _mm512_castsi512_si256(z_out1));
+                    }
+                    for (; ri < nrel; ri += 1u)
+                    {
+                        const WfObjReloc* const r = eng->relocs + ri;
                         const uint32_t esym = (r->sym_idx & UINT32_C(0x80000000)) != 0u
                                                   ? (r->sym_idx & UINT32_C(0x7fffffff))
                                                   : (r->sym_idx < sym_end ? remap[r->sym_idx] : 0u);
-                        relas[i] = (Elf64_Rela){
+                        relas[ri] = (Elf64_Rela){
                             .r_offset = r->offset,
                             .r_info = ELF64_R_INFO(esym, r->type),
                             .r_addend = r->addend,
@@ -4165,13 +4205,39 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
                     {
                         Elf64_Rela* const drelas = (Elf64_Rela*)(out + data_rela_off);
                         const uint32_t ndrel = eng->data_reloc_count;
-                        for (uint32_t i = 0u; i < ndrel; i += 1u)
+                        uint32_t di_idx = 0u;
+                        for (; di_idx + 4u <= ndrel; di_idx += 4u)
                         {
-                            const WfObjReloc* const r = eng->data_relocs + i;
+                            const __m512i raw = _mm512_loadu_si512((const void*)(eng->data_relocs + di_idx));
+                            const __m512i di = _mm512_permutexvar_epi32(v_deint, raw);
+                            const __m128i voff32 = _mm512_castsi512_si128(di);
+                            const __m128i vsym = _mm512_extracti32x4_epi32(di, 1);
+                            const __m128i vadd32 = _mm512_extracti32x4_epi32(di, 2);
+                            const __m128i vtyp32 = _mm512_extracti32x4_epi32(di, 3);
+                            const __mmask8 is_sec = _mm_cmpgt_epi32_mask(v_zero128, vsym);
+                            const __mmask8 in_rng = (__mmask8)(~is_sec & _mm_cmplt_epu32_mask(vsym, v_sym_end));
+                            const __m128i vmap = _mm_mmask_i32gather_epi32(v_zero128, in_rng, vsym, remap, 4);
+                            const __m128i vesym = _mm_mask_and_epi32(vmap, is_sec, vsym, v_sec_mask);
+                            const __m256i voff64 = _mm256_cvtepu32_epi64(voff32);
+                            const __m256i vinf64 = _mm256_inserti128_si256(
+                                _mm256_castsi128_si256(_mm_unpacklo_epi32(vtyp32, vesym)),
+                                _mm_unpackhi_epi32(vtyp32, vesym), 1);
+                            const __m256i vadd64 = _mm256_cvtepi32_epi64(vadd32);
+                            const __m512i z_oi = _mm512_inserti64x4(_mm512_castsi256_si512(voff64), vinf64, 1);
+                            const __m512i z_aa = _mm512_castsi256_si512(vadd64);
+                            const __m512i out0 = _mm512_permutex2var_epi64(z_oi, v_pack0, z_aa);
+                            const __m512i z_out1 = _mm512_permutex2var_epi64(z_oi, v_pack1, z_aa);
+                            uint8_t* const dst = (uint8_t*)(drelas + di_idx);
+                            _mm512_storeu_si512((void*)dst, out0);
+                            _mm256_storeu_si256((__m256i*)(dst + 64u), _mm512_castsi512_si256(z_out1));
+                        }
+                        for (; di_idx < ndrel; di_idx += 1u)
+                        {
+                            const WfObjReloc* const r = eng->data_relocs + di_idx;
                             const uint32_t esym = (r->sym_idx & UINT32_C(0x80000000)) != 0u
                                                       ? (r->sym_idx & UINT32_C(0x7fffffff))
                                                       : (r->sym_idx < sym_end ? remap[r->sym_idx] : 0u);
-                            drelas[i] = (Elf64_Rela){
+                            drelas[di_idx] = (Elf64_Rela){
                                 .r_offset = r->offset,
                                 .r_info = ELF64_R_INFO(esym, r->type),
                                 .r_addend = r->addend,
