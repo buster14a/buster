@@ -305,8 +305,7 @@ static int wf_cc_main(int argc, char** argv)
                 eng->hdr_compose = hdr_compose;
                 eng->batch_mode = manifest.job_count > 1u;
                 eng->batch_large = manifest.job_count >= 256u;
-                eng->pre_pool_off = !preamble_pool || demand;
-                eng->dm_on = demand;
+                eng->pre_pool_off = !preamble_pool;
                 if (!wf_manifest_run(eng, cli, &manifest))
                 {
                     result = 1;
@@ -519,6 +518,8 @@ static int wf_cc_main(int argc, char** argv)
                 eng->hdr_compose = hdr_compose;
                 eng->batch_mode = in_count > 1u;
                 eng->batch_large = in_count >= BUSTER_WF_BATCH_MIN_UNITS;
+                // Depfiles list every header a unit enters, which the walk on demand does not.
+                demand = demand && !cli->dep_write && eng->batch_mode;
                 eng->pre_pool_off = !preamble_pool || demand;
                 eng->dm_on = demand;
 
@@ -575,7 +576,7 @@ static int wf_cc_main(int argc, char** argv)
                         }
                         else
                         {
-                            built = wf_compile_unit_pooled(eng, in_files[fi], false);
+                            built = wf_compile_unit_batch(eng, in_files[fi], false);
                         }
                         if (!built || (cli->dep_write && !wf_cli_write_depfile(cli, eng, in_files[fi], dst_o)) || !wf_write_elf_file(eng, dst_o))
                         {
@@ -584,6 +585,7 @@ static int wf_cc_main(int argc, char** argv)
                                 wf_elf_map_abort_cold(eng, true);
                             }
                             wf_cli_remove_failed_unit(cli, dst_o);
+                            eng->dm_on = false;
                             wf_cli_report_failure(eng, in_files[fi], eng->fail_reason, NULL);
                             result = 1;
                             done = true;

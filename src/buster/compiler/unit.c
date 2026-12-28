@@ -2588,6 +2588,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
         else
         {
             memcpy(eng->defined_bloom, snap->defined_bloom, sizeof(snap->defined_bloom));
+            eng->dm_bloom_full = false;
         }
         if (eng->snap_arenas_ptr != snap)
         {
@@ -8588,6 +8589,22 @@ static bool wf_compile_unit_pooled_ex(WfEngine* eng, const char* path, bool time
 static inline bool wf_compile_unit_pooled(WfEngine* eng, const char* path, bool timed)
 {
     return wf_compile_unit_pooled_ex(eng, path, timed, NULL);
+}
+
+// The same with headers on demand (demand.c). A unit that fails is compiled again with its headers in full, for its
+// diagnostic, and so is one whose implicit symbols need a declaration that was left out.
+BUSTER_MAYBE_UNUSED
+static bool wf_compile_unit_batch(WfEngine* eng, const char* path, bool timed)
+{
+    bool ok = wf_compile_unit_pooled(eng, path, timed);
+    if (BUSTER_UNLIKELY(eng->dm_on && (!ok || wf_dm_implicit_cold(eng))))
+    {
+        eng->dm_on = false;
+        wf_engine_reset_warm(eng);
+        ok = wf_compile_unit_pooled(eng, path, timed);
+        eng->dm_on = ok;
+    }
+    return ok;
 }
 
 #define BUSTER_WF_BU_HAS_SRC 1u

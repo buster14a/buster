@@ -16,7 +16,13 @@
 // - An item is taken when any name that it declares is mentioned, in whatever name space, so the closure takes too
 //   much at times and never too little. A tag is also declared by a mere mention at file scope: the first active item
 //   that mentions it is taken with those that define it.
-// - A header is read in full, with all its diagnostics, by the first unit that includes it.
+// - A header is read in full, with all its diagnostics, by the first unit that includes it. In a later unit the same
+//   declarations could only fail for want of a type name, or of a complete struct for an array. So a segment waits only
+//   where the type names that its declarations start with are typedefs that waiting segments declared, or its own; with
+//   an array of a struct that it does not define itself it never waits.
+// - `__builtin_f` mentions f, and so does the string of an alias attribute. The lowering calls a few functions that no
+//   token names: a unit where a header declares one of them with a visibility or an assembler name is compiled again
+//   without this (wf_dm_implicit_cold), as is a unit that fails, for its diagnostic.
 //
 // A header whose recordings all hold is walked as a small program (wf_dm_walk_cold): test the words of a segment's
 // needs, set the words of its macros, note that it is active, go to the header at its next #include unless its guard is
@@ -79,6 +85,9 @@ struct WfDmSeg
     uint32_t shared; // its macros that another segment defines too, a list in shares
     uint32_t condfx; // what it does to the conditional header's names, in condfx; 0 for nothing
     uint32_t top;    // the words of a set of identifiers before it hold its macros
+    uint32_t base;   // words of the typedef names that it needs from others, in words, then of those that it declares
+    uint16_t base_n;
+    uint16_t tdef_n;
 };
 
 // A name that several segments define: which definition is the segment's.
@@ -147,7 +156,13 @@ struct WfDemand
     uint32_t head[BUSTER_WF_MAX_IDENTS];
     uint32_t seen[BUSTER_WF_MAX_IDENTS];      // the unit that followed the name
     uint32_t in_item[BUSTER_WF_MAX_IDENTS];
-    uint8_t attr[BUSTER_WF_MAX_IDENTS];       // as an attribute: 1 harmless, 2 it keeps a declaration from waiting
+    uint8_t attr[BUSTER_WF_MAX_IDENTS];       // as an attribute: 1 harmless, 2 it keeps a declaration from waiting, 3 visibility
+    uint32_t named;                           // identifiers up to it were asked for a meaning of their own (wf_dm_new_names_cold)
+    uint64_t marked[BUSTER_WF_MAX_IDENTS / 64u]; // declared with a visibility or an assembler name
+    uint64_t known[BUSTER_WF_MAX_IDENTS / 64u];  // typedef names of the unit's segments
+    uint32_t known_top;                       // the words of known before it can be set
+    uint32_t def_mark[BUSTER_WF_MAX_IDENTS];  // the segment, by def_no, that declared the name as a typedef or a complete tag
+    uint32_t def_no;
     uint32_t rec_no;                          // for the parts of recordings
     uint32_t rec_mark[BUSTER_WF_MAX_IDENTS];  // the last part that noted the name as a dependency, times 4, and how strongly
     uint64_t mac_wait[BUSTER_WF_MAX_IDENTS / 64u]; // the unit's macros whose definitions are still to be filled in
@@ -207,6 +222,7 @@ static void wf_dm_reset_cold(WfDemand* dm, WfHdrReplayPool* pool, uint32_t epoch
         memset(dm->mac_seg, 0, sizeof(dm->mac_seg));
         memset(dm->hdrs, 0, sizeof(dm->hdrs));
         memset(dm->attr, 0, sizeof(dm->attr));
+        memset(dm->marked, 0, sizeof(dm->marked));
         memset(dm->cond_names, 0, sizeof(dm->cond_names));
         for (uint32_t i = 0u; i < pool->var_count; i += 1u)
         {
@@ -219,6 +235,7 @@ static void wf_dm_reset_cold(WfDemand* dm, WfHdrReplayPool* pool, uint32_t epoch
     }
     dm->cond = 0u;
     dm->condfx_count = 1u;
+    dm->named = 0u;
     dm->word_count = 0u;
     dm->share_count = 1u;
     dm->seg_count = 0u;
@@ -241,6 +258,8 @@ static inline void wf_dm_begin_unit(WfEngine* eng)
         memset(dm->mac_wait, 0, (size_t)dm->wait_top * sizeof(uint64_t));
         dm->wait_top = 0u;
         dm->waits = 0u;
+        memset(dm->known, 0, (size_t)dm->known_top * sizeof(uint64_t));
+        dm->known_top = 0u;
         dm->cond_known = dm->cond_base;
         dm->cond_quiet = false;
         memset(dm->cond_need, 0, sizeof(dm->cond_need));
@@ -728,9 +747,21 @@ static void wf_dm_apply_macs_cold(WfEngine* eng, const WfDmSeg* sg)
     {
         const uint32_t w = words[i].w;
         const uint64_t add = words[i].m & ~imb[w];
+        // Those that are macros already and not only wait: the unit's own text or a header read as text defined them.
+        uint64_t old = words[i].m & imb[w] & ~wait[w];
         imb[w] |= add;
         idb[w] |= add;
         wait[w] |= add;
+        while (BUSTER_UNLIKELY(old != 0u))
+        {
+            const uint32_t id = (w << 6) + (uint32_t)__builtin_ctzll(old);
+            old &= old - 1u;
+            if ((dm->mac_seg[id] & 0x80000000u) == 0u && eng->macro_def_hash[eng->macro_of_ident[id]] != eng->hdr_pool->macs[dm->mac_eff[id]].def_hash)
+            {
+                (void)wf_dm_define_cold(eng, id, dm->mac_eff[id]);
+                wf_pp_bump_macro_ver(eng, id);
+            }
+        }
     }
     dm->wait_top = sg->top > dm->wait_top ? sg->top : dm->wait_top;
     if (sg->condfx != 0u)
@@ -760,7 +791,11 @@ struct WfDmScan
     const uint32_t* d;
     WfEngine* eng;
     uint32_t item;
+    uint32_t base_n;     // words of the segment's typedef names from others, from the first free one in words on
+    uint32_t tdefs[64];  // typedef names that it declares
+    uint32_t tdef_n;
     bool ok;             // the item may wait for a mention
+    bool marks;          // an attribute or an assembler name of the item belongs to its symbol
 };
 
 static inline uint32_t wf_dm_group_end(const uint8_t* k, uint32_t p, uint32_t e)
@@ -845,7 +880,7 @@ static uint8_t wf_dm_attr_class_cold(const WfEngine* eng, uint32_t id)
     {
         result = strlen(wf_dm_acts[a]) == n && memcmp(wf_dm_acts[a], b, n) == 0 ? 2u : result;
     }
-    return result;
+    return n == 10u && memcmp(b, "visibility", 10u) == 0 ? 3u : result;
 }
 
 // An attribute group from p, after its keyword; returns the place after it. An attribute that makes a declaration
@@ -866,7 +901,8 @@ static uint32_t wf_dm_attribute_cold(WfDmScan* s, uint32_t p, uint32_t e)
                 {
                     *cls = wf_dm_attr_class_cold(s->eng, s->d[j]);
                 }
-                s->ok = s->ok && *cls == 1u;
+                s->ok = s->ok && *cls != 2u;
+                s->marks = s->marks || *cls == 3u;
             }
         }
     }
@@ -875,6 +911,24 @@ static uint32_t wf_dm_attribute_cold(WfDmScan* s, uint32_t p, uint32_t e)
         s->ok = false;
     }
     return r;
+}
+
+// A declaration starts with typedef name id: another segment has to have declared it, unless this one did or the
+// engine itself does.
+BUSTER_WF_COLD
+static void wf_dm_base_cold(WfDmScan* s, uint32_t id)
+{
+    WfDemand* const dm = s->dm;
+    const WfPredefSnap* const snap = s->eng->predef_snap;
+    const bool own = dm->def_mark[id] == dm->def_no || (snap != NULL && snap->valid && id <= snap->ident_count && snap->binds[id] != 0u);
+    if (!own && dm->word_count + s->base_n + 1u < BUSTER_WF_DM_MAX_WORDS)
+    {
+        s->base_n = wf_dm_add_word_cold(dm->words + dm->word_count, s->base_n, id);
+    }
+    else if (!own)
+    {
+        s->ok = false;
+    }
 }
 
 // The tags and enumerators that the declaration specifiers in [p, e) declare.
@@ -1001,6 +1055,7 @@ static bool wf_dm_item_cold(WfDmScan* s, uint32_t i, uint32_t e, bool body)
         else if (t == WF_TOK_IDENT && !typed)
         {
             typed = true;
+            wf_dm_base_cold(s, d[p]);
             p += 1u;
         }
         else
@@ -1029,11 +1084,13 @@ static bool wf_dm_item_cold(WfDmScan* s, uint32_t i, uint32_t e, bool body)
         while (s->ok && !done)
         {
             uint32_t name = 0u;
+            bool plain = true; // no `*` or `(` before the name
             while (s->ok && name == 0u)
             {
                 const uint8_t t = p < e ? k[p] : (uint8_t)WF_TOK_EOF;
                 if (t == WF_TOK_STAR || t == WF_TOK_LPAREN || t == WF_TOK_KW_CONST || t == WF_TOK_KW_VOLATILE || t == WF_TOK_KW_RESTRICT)
                 {
+                    plain = plain && t != WF_TOK_STAR && t != WF_TOK_LPAREN;
                     p += 1u;
                 }
                 else if (t == WF_TOK_KW_ATTRIBUTE)
@@ -1056,7 +1113,17 @@ static bool wf_dm_item_cold(WfDmScan* s, uint32_t i, uint32_t e, bool body)
                 wf_dm_declare_cold(s, name, false);
                 // An object that is not `extern` is a definition; a static one waits only as an inline function.
                 s->ok = is_typedef || is_fn || (is_extern && !is_static);
+                // An array needs a complete struct, whose definition has to come with it.
+                s->ok = s->ok && !(plain && p < e && k[p] == WF_TOK_LBRACKET && tag != 0u && !tag_defined && s->dm->def_mark[tag] != s->dm->def_no);
+                if (is_typedef && s->ok)
+                {
+                    s->dm->def_mark[name] = s->dm->def_no;
+                    s->ok = s->tdef_n < 64u;
+                    s->tdefs[s->tdef_n & 63u] = name;
+                    s->tdef_n += 1u;
+                }
             }
+            const uint32_t declared = name;
             bool next = false;
             while (s->ok && !done && !next)
             {
@@ -1079,6 +1146,7 @@ static bool wf_dm_item_cold(WfDmScan* s, uint32_t i, uint32_t e, bool body)
                 }
                 else if (t == WF_TOK_KW_ASM && p + 1u < e && k[p + 1u] == WF_TOK_LPAREN)
                 {
+                    s->marks = true;
                     p = wf_dm_group_end(k, p + 1u, e);
                 }
                 else if (t == WF_TOK_COMMA)
@@ -1101,7 +1169,15 @@ static bool wf_dm_item_cold(WfDmScan* s, uint32_t i, uint32_t e, bool body)
                     s->ok = false;
                 }
             }
+            if (s->marks && declared != 0u)
+            {
+                s->dm->marked[declared >> 6] |= UINT64_C(1) << (declared & 63u);
+            }
         }
+    }
+    if (s->ok && tag_defined && tag != 0u)
+    {
+        s->dm->def_mark[tag] = s->dm->def_no;
     }
     return s->ok;
 }
@@ -1194,6 +1270,8 @@ static uint32_t wf_dm_index_seg_cold(WfEngine* eng, WfDemand* dm, uint32_t var, 
             lazy = lazy && k[j] < WF_TOK_MACRO_IDENT; // no pragma among the tokens
         }
         uint32_t i = 0u;
+        WfDmScan s = { .dm = dm, .k = k, .d = d, .eng = eng };
+        dm->def_no += 1u;
         while (lazy && i < n)
         {
             bool body = false;
@@ -1202,7 +1280,9 @@ static uint32_t wf_dm_index_seg_cold(WfEngine* eng, WfDemand* dm, uint32_t var, 
             if (lazy && e > i + 1u)
             {
                 const uint32_t it = dm->item_count;
-                WfDmScan s = { .dm = dm, .k = k, .d = d, .eng = eng, .item = it, .ok = true };
+                s.item = it;
+                s.ok = true;
+                s.marks = false;
                 lazy = wf_dm_item_cold(&s, i, e, body);
                 dm->items[it] = (WfDmItem){ .tok = a + i, .tok_n = (uint16_t)(e - i), .seg = (uint16_t)seg };
                 dm->item_count += 1u;
@@ -1213,6 +1293,20 @@ static uint32_t wf_dm_index_seg_cold(WfEngine* eng, WfDemand* dm, uint32_t var, 
         dm->segs[seg] = (WfDmSeg){ .var = var, .no = no, .item = item0, .item_n = dm->item_count - item0, .lazy = lazy, .has_lit = has_lit, .tok_n = n };
         dm->seg_count += 1u;
         result = seg + 1u;
+        {
+            // The typedef names that it needs are in words already; those that it declares follow.
+            WfDmSeg* const sg = &dm->segs[seg];
+            sg->base = dm->word_count;
+            sg->base_n = (uint16_t)s.base_n;
+            dm->word_count += s.base_n;
+            uint32_t tn = 0u;
+            for (uint32_t j = 0u; j < s.tdef_n && j < 64u && dm->word_count + tn + 1u < BUSTER_WF_DM_MAX_WORDS; j += 1u)
+            {
+                tn = wf_dm_add_word_cold(dm->words + dm->word_count, tn, s.tdefs[j]);
+            }
+            sg->tdef_n = (uint16_t)tn;
+            dm->word_count += tn;
+        }
         wf_dm_index_macs_cold(pool, dm, seg, mac_a, mac_b);
         if (BUSTER_UNLIKELY(eng->pre_trace && n != 0u))
         {
@@ -1295,8 +1389,20 @@ static bool wf_dm_activate_cold(WfEngine* eng, WfDmSeg* sg, uint32_t fill, uint3
 {
     WfDemand* const dm = eng->dm;
     // A header without a guard may come twice: its second copy joins the tile.
-    const bool result = sg->lazy && !dm->filled && sg->unit != dm->unit && !eng->pp_deferred_macro && eng->pp_spill_head == eng->pp_spill_tail &&
-                        dm->act_count < BUSTER_WF_DM_MAX_ACTS && dm->unit_items + sg->item_n <= BUSTER_WF_DM_UNIT_ITEMS && wf_dm_at_file_scope(eng, dm, fill);
+    bool result = sg->lazy && !dm->filled && sg->unit != dm->unit && !eng->pp_deferred_macro && eng->pp_spill_head == eng->pp_spill_tail &&
+                  dm->act_count < BUSTER_WF_DM_MAX_ACTS && dm->unit_items + sg->item_n <= BUSTER_WF_DM_UNIT_ITEMS && wf_dm_at_file_scope(eng, dm, fill);
+    const WfBakedBit* const base = dm->words + sg->base;
+    uint64_t missing = 0u;
+    for (uint32_t i = 0u; i < sg->base_n; i += 1u)
+    {
+        missing |= base[i].m & ~dm->known[base[i].w];
+    }
+    result = result && missing == 0u;
+    for (uint32_t i = sg->base_n; i < (uint32_t)sg->base_n + sg->tdef_n; i += 1u)
+    {
+        dm->known[base[i].w] |= base[i].m;
+        dm->known_top = base[i].w >= dm->known_top ? base[i].w + 1u : dm->known_top;
+    }
     if (result)
     {
         sg->unit = dm->unit;
@@ -1441,6 +1547,92 @@ static void wf_hdr_copy_lits_cold(WfEngine* eng, const WfHdrVariant* v, uint32_t
     }
 }
 
+// Asks each identifier once whether mentioning it mentions another name. `__builtin_f` stands for f, too: its list is
+// one entry with f in place of an item. An attribute that takes a function's name as a string has an empty list.
+BUSTER_WF_WARM_FE
+static void wf_dm_new_names_cold(WfEngine* eng)
+{
+    WfDemand* const dm = eng->dm;
+    static const char* const wf_dm_quoting[] = { "alias", "ifunc", "weakref", "cleanup" };
+    const uint32_t end = eng->ident_count;
+    for (uint32_t id = dm->named + 1u; id <= end; id += 1u)
+    {
+        const uint8_t* const p = wf_ident_ptr(eng, id);
+        const uint32_t n = (uint32_t)eng->ident_str_len[id];
+        if (n > 10u && p[0] == '_' && p[2] == 'b' && memcmp(p, "__builtin_", 10u) == 0)
+        {
+            if (dm->head[id] == 0u && dm->ref_count + 1u < BUSTER_WF_DM_MAX_REFS)
+            {
+                char name[256];
+                const uint32_t len = n - 10u < sizeof(name) ? n - 10u : (uint32_t)sizeof(name);
+                memcpy(name, p + 10u, len);
+                const uint32_t to = wf_intern_one(eng, (const uint8_t*)name, len, NULL);
+                dm->refs[dm->ref_count] = (WfDmRef){ .item = to, .next = UINT32_MAX };
+                dm->head[id] = dm->ref_count;
+                dm->ref_count += 1u;
+                dm->has[id >> 6] |= UINT64_C(1) << (id & 63u);
+            }
+        }
+        else if (n >= 5u && n <= 11u)
+        {
+            const uint32_t q = p[0] == '_' && p[1] == '_' && n > 8u && p[n - 1u] == '_' && p[n - 2u] == '_' ? 2u : 0u;
+            for (uint32_t a = 0u; a < sizeof(wf_dm_quoting) / sizeof(wf_dm_quoting[0]); a += 1u)
+            {
+                if (strlen(wf_dm_quoting[a]) == n - 2u * q && memcmp(wf_dm_quoting[a], p + q, n - 2u * q) == 0)
+                {
+                    dm->has[id >> 6] |= UINT64_C(1) << (id & 63u);
+                }
+            }
+        }
+    }
+    dm->named = end;
+}
+
+// The tile has an attribute that names a function by a string: every string after a `(` counts as a mention.
+BUSTER_WF_COLD
+static uint32_t wf_dm_strings_cold(WfEngine* eng, uint32_t end, uint32_t n)
+{
+    WfDemand* const dm = eng->dm;
+    const WfTile* const tile = eng->tile;
+    for (uint32_t i = 1u; i < end; i += 1u)
+    {
+        if (tile->kind[i] == WF_TOK_STR && tile->kind[i - 1u] == WF_TOK_LPAREN && tile->data[i] < eng->src_arena_cap)
+        {
+            const uint8_t* const p = eng->src + tile->data[i];
+            uint32_t len = 1u;
+            while (p[0] == '"' && len < 256u && wf_ident_char_lut[p[len]] != 0u)
+            {
+                len += 1u;
+            }
+            if (len > 1u && p[len] == '"')
+            {
+                const uint32_t id = wf_intern_one(eng, p + 1, len - 1u, NULL);
+                const uint8_t kind = WF_TOK_IDENT;
+                n = wf_dm_scan(dm, &kind, &id, 1u, n);
+            }
+        }
+    }
+    return n;
+}
+
+// Whether the unit has a symbol that no token named and that a waiting header declared with a visibility or an
+// assembler name.
+BUSTER_WF_WARM_FE
+static bool wf_dm_implicit_cold(const WfEngine* eng)
+{
+    const WfDemand* const dm = eng->dm;
+    bool result = false;
+    if (dm != NULL && dm->filled)
+    {
+        for (uint32_t i = 0u; i < eng->sym_dirty_count && i < 2048u; i += 1u)
+        {
+            const uint32_t id = eng->sym_dirty_ids[i];
+            result = result || (((dm->marked[id >> 6] >> (id & 63u)) & 1u) != 0u && dm->seen[id] != dm->unit);
+        }
+    }
+    return result;
+}
+
 // Copies n tokens to the end of a run that ends at dst; what stands from dst on stays.
 static inline void wf_dm_copy_toks(uint8_t* restrict dk, uint32_t* restrict dd, const uint8_t* restrict sk, const uint32_t* restrict sd, uint32_t n)
 {
@@ -1477,6 +1669,7 @@ static uint32_t wf_dm_fill_cold(WfEngine* eng, uint32_t end)
     uint32_t* const td = tile->data;
     uint32_t added = 0u;
     dm->filled = true;
+    wf_dm_new_names_cold(eng);
     uint32_t names = wf_dm_scan(dm, tk, td, end, 0u);
     for (uint32_t w = 0u; w < names; w += 1u)
     {
@@ -1492,6 +1685,15 @@ static uint32_t wf_dm_fill_cold(WfEngine* eng, uint32_t end)
                 added += n;
                 names = wf_dm_scan(dm, pool->tok_kind + dm->items[item].tok, pool->tok_data_batch + dm->items[item].tok, n, names);
             }
+        }
+        else if (head == 0u)
+        {
+            names = wf_dm_strings_cold(eng, end, names);
+        }
+        else if (dm->refs[head].next == UINT32_MAX)
+        {
+            const uint8_t kind = WF_TOK_IDENT;
+            names = wf_dm_scan(dm, &kind, &dm->refs[head].item, 1u, names);
         }
         else
         {
