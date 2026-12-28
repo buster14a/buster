@@ -809,6 +809,12 @@ static bool wf_b1d_parse_type_name(WfB1FnCtx* fc, const uint8_t* kinds, const ui
                     pq |= BUSTER_WF_OPT_Q_VOLATILE;
                     p += 1u;
                 }
+                else if (kinds[p] == WF_TOK_KW_ATTRIBUTE)
+                {
+                    const uint32_t align = fc->decl_align; // of a declaration around it
+                    p = wf_b1d_decl_attrs(fc, kinds, datas, p, limit);
+                    fc->decl_align = align;
+                }
                 else
                 {
                     break;
@@ -1003,6 +1009,10 @@ static WfB1dDeclarator wf_b1d_parse_plain_declarator(WfB1FnCtx* fc, const uint8_
             {
                 pq |= BUSTER_WF_OPT_Q_VOLATILE;
                 p += 1u;
+            }
+            else if (kinds[p] == WF_TOK_KW_ATTRIBUTE)
+            {
+                p = wf_b1d_decl_attrs(fc, kinds, datas, p, limit); // the declarator's own (#6176)
             }
             else
             {

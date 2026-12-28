@@ -2880,7 +2880,7 @@ static bool wf_gate_self_opt(const WfGateCfg* cfg)
 
 // Old-style definitions' promoted float parameters on the optimizing driver's paths (#5882), folded NaNs (#6266), folded complex values and floating
 // literals (#6274), the arithmetic of constants (#6202), the values of assignments and unary operators (#5853), and the alignments that declarations
-// ask for (#6063). The value fixtures run buster-cc
+// ask for (#6063, #6176). The value fixtures run buster-cc
 // alone, so each unit here is built by buster-opt --wf-opt at -O0 and at -O2 too: every pairing of its
 // objects with clang's, linked with clang's harness, must print what clang's objects print.
 static bool wf_gate_self_opt_values(const WfGateCfg* cfg)
@@ -2901,6 +2901,7 @@ static bool wf_gate_self_opt_values(const WfGateCfg* cfg)
         { "complex_fold_main", { "complex_fold", NULL }, 1u },
         { "float_once_main", { "float_once", NULL }, 1u },
         { "own_align_main", { "own_align", NULL }, 1u },
+        { "attr_place_main", { "attr_place", NULL }, 1u },
     };
     char log[PATH_MAX];
     snprintf(log, sizeof(log), "%s/self_opt_values.log", cfg->tmp_dir);
@@ -5532,6 +5533,7 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "aligned_results_callee",
                                 "aligned_results_caller",
                                 "array_param",
+                                "attr_place",
                                 "brace_depth",
                                 "builtins",
                                 "builtin_convert",

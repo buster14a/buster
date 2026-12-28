@@ -466,6 +466,8 @@ struct WfVlUnit
 // break, continue, goto both ways, switch, do-while) and attr_init.c checks constructor/destructor priorities,
 // section(...) objects walked through __start_/__stop_, integer mode(...) typedefs and an ifunc; both at every tile
 // target too.
+// attr_place.c (#6176) has attributes behind a declarator's `*`, in its parentheses and in front of later declarators, own_align.c
+// (#6063) `_Alignof` of objects and members with an alignment of their own.
 // auto_type.c covers GNU __auto_type (#5576): objects at file scope, in blocks and in for-init clauses take their
 // initializer's type after lvalue, array and function conversions, statement-expression initializers and the
 // temporaries of a type-generic MAX macro and block-local arrays in a statement expression's last expression
@@ -487,6 +489,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "attr_cleanup", true },
     { "attr_front", true },
     { "attr_init", true },
+    { "attr_place", true },
     { "atomic_layout", true },
     { "atomic_paths", false },
     { "atomic_rmw", false },
@@ -2476,6 +2479,17 @@ static const WfVlRow wf_vl_prototype[] = {
     { "int f(int k) + { return k; }", "unexpected '{' after '+'", false },
 };
 
+// An attribute behind a declarator's `*` or in front of a later declarator (#6176) names nothing.
+static const WfVlRow wf_vl_attribute_alone[] = {
+    { "int * __attribute__((unused));", NULL, false },
+    { "int f(void) { int * __attribute__((unused)); return 0; }", NULL, false },
+    { "int f(void) { int x, __attribute__((unused)); return 0; }", NULL, false },
+    { "int f(void) { typedef int * __attribute__((unused)); return 0; }", NULL, false },
+    { "int f(void) { typedef int x, __attribute__((unused)); return 0; }", NULL, false },
+    { "struct S { int a; } __attribute__((unused));", NULL, true },
+    { "int f(void) { struct S { int a; } __attribute__((unused)); return 0; }", NULL, true },
+};
+
 static const WfVlRow wf_vl_align[] = {
     { "int g __attribute__((aligned(8192))) = 1;", "requested alignment above 4096 is not supported", false },
     { "static _Alignas(8192) char b[4]; char *f(void) { return b; }", "requested alignment above 4096 is not supported", false },
@@ -2696,6 +2710,7 @@ static const WfVlGroup wf_vl_groups[] = {
     // function or in one with over 96 bytes of stack arguments, compile under clang; a request that is not a power of two
     // fails under both. wf_vl_align_edge runs the largest supported cases.
     { "align", BUSTER_WF_VL_ROWS(wf_vl_align), .clang = WF_VL_CLANG_ACCEPTS },
+    { "attribute alone", BUSTER_WF_VL_ROWS(wf_vl_attribute_alone) },
     { "declarator", BUSTER_WF_VL_ROWS(wf_vl_declarator), .clang = WF_VL_CLANG_ACCEPTS },
     { "align, invalid", BUSTER_WF_VL_ROWS(wf_vl_align_invalid) },
     { "in a function", BUSTER_WF_VL_ROWS(wf_vl_in_function), .clang = WF_VL_CLANG_ACCEPTS },
