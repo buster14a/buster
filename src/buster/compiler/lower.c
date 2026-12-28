@@ -6277,15 +6277,28 @@ static uint64_t wf_parse_fast_type_warm(WfEngine* eng, uint32_t q, uint32_t end)
     const uint32_t* const datas = eng->tile->data;
     uint32_t words = 0u;
     WfType type = { 0 };
-    // Keywords alone in most lists that start with one: `const char`, `unsigned long int const`.
-    if (q < end && wf_spec_is_word(kinds[q]))
+    // Most lists are one token, or `const` and one.
+    if (q < end && kinds[q] == WF_TOK_KW_CONST)
+    {
+        words = WF_SPEC_CONST;
+        q += 1u;
+    }
+    if (q + 1u < end && wf_spec_plain(kinds[q]) != 0u && wf_spec_ends(kinds[q + 1u]) && kinds[q] != WF_TOK_KW_BOOL)
+    {
+        type = wf_type_make(wf_spec_plain(kinds[q]) - 1u, 0u);
+        words |= WF_SPEC_NAMED | WF_SPEC_INT;
+        q += 1u;
+    }
+    // More keywords, as in `unsigned long int const`.
+    else if (q < end && wf_spec_is_word(kinds[q]))
     {
         const WfSpecRun run = wf_spec_run(kinds + q, end - q);
-        words = run.words | ((run.longs & (run.longs - 1u)) != 0u ? WF_SPEC_LONG2 : 0u);
+        const uint32_t here = run.words | ((run.longs & (run.longs - 1u)) != 0u ? WF_SPEC_LONG2 : 0u);
         q += run.count;
-        const WfSpecType* const entry = wf_spec_type_entry(words & WF_SPEC_MIX);
-        const bool once = (uint32_t)__builtin_popcount(words) == run.count;
+        const WfSpecType* const entry = wf_spec_type_entry(here & WF_SPEC_MIX);
+        const bool once = (uint32_t)__builtin_popcount(here) == run.count;
         type = wf_spec_type_of(entry);
+        words |= here;
         words |= once && (entry->type & BUSTER_WF_SPEC_QUICK) != 0u && entry->mix == (words & WF_SPEC_MIX) ? WF_SPEC_NAMED : 0u;
         // What is no type for these callers has a word that they don't take.
         words |= once ? 0u : WF_SPEC_EXTENSION;

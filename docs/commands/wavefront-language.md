@@ -66,6 +66,9 @@ words to tell whether two types match.
 - **What else may stand there** is one mask for each place (`wf_spec_refused`, `WfSpecPlace`) and the rules about pairs
   (`wf_spec_storage_ok`). `wf_spec_rare_cold` words the errors. `inline`, `_Noreturn`, `_Thread_local` and a block function's storage class depend on
   the declarator: `wf_spec_check_declarator_cold`.
+- **Most lists are one token,** a keyword or a name, and the next token's kind shows it (`wf_spec_ends`). `wf_read_specs` and
+  `wf_parse_fast_type_warm` answer those from `wf_spec_plain_types` or the name's binding, without a set. Always making one cost
+  `sqlite3.c` 0.7% more instructions.
 - **The quick readers** use the same table: `wf_parse_fast_type_warm` for casts and locals, `wf_spec_quick` for parameters and declarations at
   file scope, the phrase reader, and in buster-opt B1's declarations and the capture's. They leave what they don't
   take to the general reader, and never refuse.

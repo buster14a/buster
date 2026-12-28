@@ -181,15 +181,26 @@ static const uint32_t wf_spec_plain_types[33] __attribute__((aligned(64))) = {
     [WF_TOK_KW_DOUBLE - WF_TOK_KW_VOID] = (3u | BUSTER_WF_TY_FLOAT) + 1u,
 };
 
+static inline __attribute__((always_inline)) uint32_t wf_spec_plain(uint8_t kind)
+{
+    const uint32_t at = (uint32_t)kind - WF_TOK_KW_VOID;
+    return at < 33u ? wf_spec_plain_types[at] : 0u;
+}
+
+// Whether a list ends in front of a token of this kind if a type stands in it: every keyword that goes on has a kind of its own.
+static inline __attribute__((always_inline)) bool wf_spec_ends(uint8_t kind)
+{
+    return kind < WF_TOK_KW_BASE;
+}
+
 // The type at kinds, one more than its word, if it is one keyword or `unsigned` and one more; else 0. The readers of parameters and of
 // declarations at file scope ask it: most of their lists are no longer, and the token behind it shows whether this one is.
 static inline __attribute__((always_inline)) uint32_t wf_spec_quick(const uint8_t* kinds, uint32_t* count)
 {
-    const uint32_t at = (uint32_t)kinds[0] - WF_TOK_KW_VOID;
     const uint32_t sized = (uint32_t)kinds[1] - WF_TOK_KW_CHAR;
-    uint32_t result = at < 33u ? wf_spec_plain_types[at] : 0u;
+    uint32_t result = wf_spec_plain(kinds[0]);
     *count = 1u;
-    if (at == WF_TOK_KW_UNSIGNED - WF_TOK_KW_VOID && sized < BUSTER_WF_LAST_PLAIN_KW)
+    if (kinds[0] == WF_TOK_KW_UNSIGNED && sized < BUSTER_WF_LAST_PLAIN_KW)
     {
         result = (sized | BUSTER_WF_TY_UNSIGNED) + 1u;
         *count = 2u;
@@ -411,12 +422,9 @@ static void wf_bind_half_float_cold(WfEngine* eng, uint32_t id)
     }
 }
 
-// Reads the specifiers from *pos_io on, and with stars the pointers and qualifiers behind them, up to limit. Returns their
-// words: 0 if there are none, in which case it may still have passed an `__extension__`, and WF_SPEC_EXTENSION if there are only
-// attributes. The type goes to *out_type and eng->last_type_code. A typedef's name is a type only where none stands in front of
-// it: any other is what the declaration declares (C17 6.7.8p3), as in `typedef int s; struct A { int s; };`.
+// wf_read_specs' lists that are more than one token. The type goes to *out_type, packed.
 BUSTER_WF_COLD_OZ
-static uint32_t wf_read_specs(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint32_t* out_type, WfSpecPlace place, bool stars)
+static uint32_t wf_read_spec_list_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint64_t* out_type, WfSpecPlace place)
 {
     const uint8_t* const kinds = eng->tile->kind;
     const uint32_t* const datas = eng->tile->data;
@@ -539,6 +547,52 @@ static uint32_t wf_read_specs(WfEngine* eng, uint32_t* pos_io, uint32_t limit, u
             }
         }
         type = wf_type_qualify(eng, type, wf_spec_quals(words));
+        words |= attributes ? WF_SPEC_EXTENSION : 0u;
+    }
+    else
+    {
+        type = wf_type_int(WF_RANK_INT, false);
+        words = 0u;
+    }
+    *out_type = wf_type_pack(type);
+    *pos_io = p;
+    return words;
+}
+
+// Reads the specifiers from *pos_io on, and with stars the pointers and qualifiers behind them, up to limit. Returns their
+// words: 0 if there are none, in which case it may still have passed an `__extension__`, and WF_SPEC_EXTENSION if there are only
+// attributes. The type goes to *out_type and eng->last_type_code. A typedef's name is a type only where none stands in front of
+// it: any other is what the declaration declares (C17 6.7.8p3), as in `typedef int s; struct A { int s; };`.
+BUSTER_WF_COLD_OZ
+static uint32_t wf_read_specs(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint32_t* out_type, WfSpecPlace place, bool stars)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    const uint32_t* const datas = eng->tile->data;
+    uint32_t p = *pos_io;
+    const uint8_t k = kinds[p];
+    // Most lists are one token, a keyword or a name, and the next one shows it.
+    const uint32_t plain = wf_spec_plain(k);
+    WfType type = wf_type_make(plain - 1u, 0u);
+    uint32_t words = plain != 0u ? UINT32_C(1) << wf_spec_bit[k - WF_TOK_KW_BASE] : 0u;
+    if (k == WF_TOK_IDENT)
+    {
+        const uint32_t id = datas[p];
+        const WfBind b = eng->binds[id];
+        words = wf_bind_sym_kind(b) == WF_SYM_TYPEDEF && id != BUSTER_WF_AUTO_TYPE_KW_ID ? WF_SPEC_NAMED : 0u;
+        type = wf_type_make(wf_val_type(b), wf_ident_code(eng, id));
+    }
+    if (words != 0u && p + 1u < limit && wf_spec_ends(kinds[p + 1u]))
+    {
+        p += 1u;
+    }
+    else
+    {
+        uint64_t packed;
+        words = wf_read_spec_list_cold(eng, &p, limit, &packed, place);
+        type = wf_type_unpack(packed);
+    }
+    if (words != 0u)
+    {
         while (stars && p < limit &&
                (kinds[p] == WF_TOK_STAR || (wf_role_lut[kinds[p]] & BUSTER_WF_ROLE_QUAL) != 0u || kinds[p] == WF_TOK_KW_ATTRIBUTE || wf_tok_is_atomic_kw(kinds[p], datas[p])))
         {
@@ -552,15 +606,9 @@ static uint32_t wf_read_specs(WfEngine* eng, uint32_t* pos_io, uint32_t limit, u
                 p += 1u;
             }
         }
-        *out_type = type.word;
         eng->last_type_code = type.code;
-        words |= attributes ? WF_SPEC_EXTENSION : 0u;
     }
-    else
-    {
-        *out_type = wf_ty_scalar(2u, false);
-        words = 0u;
-    }
+    *out_type = type.word;
     *pos_io = p;
     return words;
 }
