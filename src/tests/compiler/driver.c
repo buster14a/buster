@@ -1184,6 +1184,116 @@ static bool wf_test_dense_front_alloc_failures(void)
     return ok;
 }
 
+// Members behind _Atomic pointers (#5754), whose struct numbers stand for the pointers, while the compact tables of structs and members
+// grow (#5349) and where they can't. A number that no struct has is never followed.
+static bool wf_test_atomic_members(void)
+{
+    enum
+    {
+        STRUCTS = 320,
+        MEMBERS = 16,
+    };
+    bool ok = wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_MEDIUM_UNIT);
+    if (ok)
+    {
+        const uint32_t struct_cap = eng.struct_cap;
+        const uint32_t memb_mask = eng.memb_mask;
+        char* const dst = (char*)eng.src_arena;
+        const uint64_t cap = UINT64_C(1) << 20;
+        uint64_t pos = 0u;
+        bool fits = true;
+        // The first struct is used in front of all others, and again behind them.
+        for (uint32_t i = 0u; fits && i < STRUCTS; i += 1u)
+        {
+            fits = wf_test_medium_emit(dst, cap, &pos, "struct S%u { char pad[%u];", i, i + 1u);
+            for (uint32_t m = 0u; fits && m < MEMBERS; m += 1u)
+            {
+                fits = wf_test_medium_emit(dst, cap, &pos, " int m%u;", m);
+            }
+            fits = fits && wf_test_medium_emit(dst, cap, &pos, " }; struct S%u* _Atomic p%u; int first%u(void) { return p%u->m0 + (*p%u).m15; }\n", i, i, i, i, i);
+        }
+        fits = fits && wf_test_medium_emit(dst, cap, &pos, "int again(void) { return p0->m3 + (++p0)->m15 + p%u->m9; }\n", STRUCTS - 1u);
+        memset(eng.src_arena + pos, 0, BUSTER_WF_SRC_PAD);
+        eng.src = eng.src_arena;
+        eng.src_len = pos;
+        eng.src_mapped_len = 0u;
+        eng.src_arena_used = (uint32_t)(((pos + 4095u) & ~UINT64_C(4095)) + 4096u);
+        wf_init_src_frame_0(&eng, "<atomic_members>", pos);
+        const bool compiled = fits && wf_compile_memory(&eng, false);
+        const bool grew = eng.struct_cap > struct_cap && eng.memb_mask > memb_mask;
+        // Each pointer's number gives what its struct's does, as m9's offset says which one that is.
+        const uint32_t m9 = wf_intern_one(&eng, (const uint8_t*)"m9", 2u, NULL);
+        uint32_t right = 0u;
+        for (uint32_t sid = 1u; compiled && sid <= eng.struct_count; sid += 1u)
+        {
+            const uint32_t to = wf_atomic_pointee_sid(&eng, sid);
+            uint32_t fi = 0u;
+            uint32_t direct_fi = 0u;
+            const WfVal by_pointer = wf_member_lookup_l2_fi(&eng, (sid << 19) | m9, &fi);
+            right += to != 0u && by_pointer == wf_member_lookup_l2_fi(&eng, (to << 19) | m9, &direct_fi) && fi == direct_fi && fi != 0u &&
+                             by_pointer == wf_member_lookup_l2(&eng, (sid << 19) | m9)
+                         ? 1u
+                         : 0u;
+        }
+        // The entry behind the last one, which the table has room for, says that it stands for an atomic pointer to the first struct.
+        const uint32_t past = eng.struct_count + 1u;
+        bool held = past < eng.struct_cap;
+        if (held)
+        {
+            const WfStructInfo was = eng.structs[past];
+            eng.structs[past] = (WfStructInfo){ .vec_elem_ty = BUSTER_WF_TY_DEEP_POINTER | (1u << BUSTER_WF_TY_ID_SHIFT), .overlap_flags = BUSTER_WF_STRUCT_STANDS_IN, .complete = true };
+            const uint32_t behind = BUSTER_WF_TY_STRUCT | (past << BUSTER_WF_TY_ID_SHIFT);
+            held = wf_atomic_pointee_sid(&eng, past) == 0u && wf_atomic_pointee_sid(&eng, 0u) == 0u && wf_ty_fresh(&eng, behind) == behind;
+            eng.structs[past] = was;
+        }
+        ok = compiled && grew && right == STRUCTS && held;
+        if (!ok)
+        {
+            fprintf(stderr, "FAIL: wf_test_atomic_members: compiled=%d grew=%d right=%u held=%d past=%u of %u reason=%s\n", (int)compiled, (int)grew, right, (int)held, past,
+                    eng.struct_cap, eng.fail_reason != NULL ? eng.fail_reason : "none");
+        }
+        wf_engine_destroy(&eng);
+    }
+    else
+    {
+        fprintf(stderr, "FAIL: wf_test_atomic_members: no engine for the tables that grow\n");
+    }
+    const bool again = wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_MEDIUM_UNIT);
+    if (again)
+    {
+        // No room for a larger table: the last numbers are taken, and then the compile fails and 0 stands for nothing.
+        eng.use_dense_huge = false;
+        eng.slab.used = eng.slab.size;
+        const uint32_t room = eng.struct_cap - 1u - eng.struct_count;
+        uint32_t made = 0u;
+        uint32_t word = 0u;
+        for (uint32_t to = 1u; !eng.failed && to <= room + 1u; to += 1u)
+        {
+            word = wf_ty_atomic_pointer_cold(&eng, BUSTER_WF_TY_DEEP_POINTER | (to << BUSTER_WF_TY_ID_SHIFT)); // to the struct with this number
+            made += eng.failed ? 0u : 1u;
+        }
+        const uint32_t sid = (word & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+        const bool full = eng.failed && made == room && sid == 0u && eng.structs[0].overlap_flags == 0u && wf_atomic_pointee_sid(&eng, sid) == 0u;
+        ok = ok && full;
+        if (!full)
+        {
+            fprintf(stderr, "FAIL: wf_test_atomic_members, a full table: failed=%d made=%u of %u sid=%u reason=%s\n", (int)eng.failed, made, room, sid,
+                    eng.fail_reason != NULL ? eng.fail_reason : "none");
+        }
+        wf_engine_destroy(&eng);
+    }
+    else
+    {
+        fprintf(stderr, "FAIL: wf_test_atomic_members: no engine for the full table\n");
+        ok = false;
+    }
+    if (ok)
+    {
+        printf("wf_test_atomic_members: PASS (%u structs behind atomic pointers in tables that grow, a full table, and a number past the end)\n", (uint32_t)STRUCTS);
+    }
+    return ok;
+}
+
 // #6114: the notes of an initializer inside another one go when it ends, and the outer one's are all found again: under
 // the same list as the inner ones, when an inner one was about the same object, and at two depths.
 static bool wf_test_init_notes(void)
@@ -1611,6 +1721,7 @@ typedef enum
     WF_TEST_DEEP_PARAMS,    // pointers to functions with a six-pointer parameter
     WF_TEST_FUNCTION_TYPES, // pointers to functions with two three-pointer parameters
     WF_TEST_ENUMS,          // each with a row, its number
+    WF_TEST_ATOMIC_POINTERS, // to structs, two struct numbers each: the struct's and the one that stands for it (#5754)
 } WfTestTypes;
 
 // The rows of the types that are read in front of and behind six stars, for the count combinations of qualifiers from first
@@ -1639,7 +1750,7 @@ static uint32_t wf_test_deep_rows(uint32_t first, uint32_t count)
 
 static bool wf_test_qualified_types(WfTestTypes kind, uint32_t count, const char* reason)
 {
-    static const char* const names[4] = { "deep types", "deep parameters", "function types", "enums" };
+    static const char* const names[] = { "deep types", "deep parameters", "function types", "enums", "atomic pointers" };
     static const char* const quals[4] = { "", "const ", "volatile ", "const volatile " };
     bool ok = false;
     if (wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES))
@@ -1648,7 +1759,8 @@ static bool wf_test_qualified_types(WfTestTypes kind, uint32_t count, const char
         const uint32_t first = kind == WF_TEST_DEEP_TYPES ? 64u : (kind == WF_TEST_DEEP_PARAMS ? 1u : 0u);
         char* const dst = (char*)eng.src_arena;
         uint64_t pos = 0u;
-        bool fits = true;
+        // One struct more moves the end of the table from a pair's last pointer to in front of it.
+        bool fits = kind != WF_TEST_ATOMIC_POINTERS || reason == NULL || wf_test_medium_emit(dst, cap, &pos, "struct odd;\n");
         for (uint32_t i = 0u; fits && i <= count; i += 1u)
         {
             // Two bits a level, from the first one behind the type on, not all 0 from the fourth on for a deep type.
@@ -1662,6 +1774,10 @@ static bool wf_test_qualified_types(WfTestTypes kind, uint32_t count, const char
             if (kind == WF_TEST_ENUMS)
             {
                 fits = i < count ? wf_test_medium_emit(dst, cap, &pos, "enum e%u { c%u };\n", i, i) : wf_test_medium_emit(dst, cap, &pos, "extern enum e%u t;\n", type);
+            }
+            else if (kind == WF_TEST_ATOMIC_POINTERS)
+            {
+                fits = wf_test_medium_emit(dst, cap, &pos, "struct s%u; extern struct s%u* _Atomic t%u;\n", type, type, i);
             }
             else if (kind == WF_TEST_DEEP_PARAMS)
             {
@@ -1685,10 +1801,11 @@ static bool wf_test_qualified_types(WfTestTypes kind, uint32_t count, const char
         wf_init_src_frame_0(&eng, "<qualified_types>", pos);
         const bool compiled = wf_compile_memory(&eng, false);
         // The function types' table starts with va_list's.
-        const uint32_t entries = kind == WF_TEST_FUNCTION_TYPES ? eng.arr_count - 1u : eng.type_row_count;
+        const uint32_t entries = kind == WF_TEST_FUNCTION_TYPES ? eng.arr_count - 1u : kind == WF_TEST_ATOMIC_POINTERS ? eng.stand_in_count : eng.type_row_count;
         const uint32_t expected = kind == WF_TEST_DEEP_TYPES || kind == WF_TEST_DEEP_PARAMS ? wf_test_deep_rows(first, count) : count;
         const char* const why = eng.fail_reason != NULL ? eng.fail_reason : "none";
         ok = fits && (reason == NULL ? compiled && entries == expected : !compiled && strstr(why, reason) != NULL);
+        ok = ok && eng.structs[0].overlap_flags == 0u; // number 0 stands for no struct, in a full table too
         if (ok)
         {
             printf("wf_test_qualified_types: %u %s, %u entries, %s\n", count, names[kind], entries, compiled ? "compiled" : why);
@@ -1710,6 +1827,8 @@ static bool wf_test_qualified_type_tables(void)
            wf_test_qualified_types(WF_TEST_DEEP_PARAMS, 2045u, NULL) &&
            wf_test_qualified_types(WF_TEST_ENUMS, BUSTER_WF_MAX_TYPE_ROWS - 1u, NULL) &&
            wf_test_qualified_types(WF_TEST_ENUMS, BUSTER_WF_MAX_TYPE_ROWS, "more than 16383 enumerated") &&
+           wf_test_qualified_types(WF_TEST_ATOMIC_POINTERS, (BUSTER_WF_MAX_STRUCTS - 2u) / 2u, NULL) &&
+           wf_test_qualified_types(WF_TEST_ATOMIC_POINTERS, (BUSTER_WF_MAX_STRUCTS - 2u) / 2u, "struct table capacity exceeded") &&
            wf_test_qualified_types(WF_TEST_FUNCTION_TYPES, 2045u, NULL) &&
            wf_test_qualified_types(WF_TEST_FUNCTION_TYPES, 2046u, "function type table capacity exceeded");
 }
@@ -2961,7 +3080,7 @@ static int wf_run_oracle_test(void)
 #endif
                                         if (!done)
                                         {
-                                            if (!wf_test_medium_compact_growth() || !wf_test_dense_front_alloc_failures())
+                                            if (!wf_test_medium_compact_growth() || !wf_test_dense_front_alloc_failures() || !wf_test_atomic_members())
                                             {
                                                 result = 1;
                                                 done = true;
