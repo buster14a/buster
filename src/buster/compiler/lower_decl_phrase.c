@@ -917,7 +917,7 @@ static bool wf_fs_inline_run(WfEngine* eng, uint32_t* io_p, uint32_t limit, uint
                     if (BUSTER_LIKELY(id != 0u && eng->binds[id] == 0u && eng->ident_ty_extra[id] == 0u && np < 32u &&
                                       kinds[tail] == WF_TOK_LBRACE && room != 0u && eng->inl_def_count < eng->inl_def_cap))
                     {
-                        const uint32_t end = wf_next_bit_inbounds(tile->rbrace_b0_mask, tail + 1u, count);
+                        const uint32_t end = wf_next_close_top(tile, tail + 1u, count);
                         const uint32_t body = end + 1u - tail;
                         const bool is_void = np == 1u && kinds[ps] == WF_TOK_KW_VOID;
                         if (BUSTER_LIKELY(end < count && kinds[end] == WF_TOK_RBRACE && body < 4096u &&

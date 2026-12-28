@@ -868,7 +868,6 @@ static void wf_structure_tail_cold(WfEngine* eng, uint32_t i, uint32_t count, __
     const uint64_t m_p0 = (uint64_t)_mm512_testn_epi8_mask(fp, fp);
     const uint64_t m_rb0 = (uint64_t)mb_r & m_b0 & vmask;
     tile->semi_mask[w] = (uint64_t)m_semi & vmask;
-    tile->rbrace_b0_mask[w] = m_rb0;
     tile->top_end_mask[w] = (m_rb0 | ((uint64_t)m_semi & m_b0 & m_p0)) & vmask;
     if (body != NULL)
     {
@@ -919,6 +918,10 @@ static void wf_reject_stray_tile_cold(WfEngine* eng, WfTile* tile, uint32_t coun
 static inline __attribute__((always_inline)) void wf_structure_core(WfEngine* eng, WfBodyCounts* body)
 {
     WfTile* const tile = eng->tile;
+    if (BUSTER_UNLIKELY(tile->count > BUSTER_WF_RAW_WINDOW && tile->raw_window != NULL))
+    {
+        wf_raw_full_cold(tile, 0u);
+    }
     if (BUSTER_UNLIKELY(eng->saw_stray))
     {
         wf_reject_stray_tile_cold(eng, tile, tile->count);
@@ -974,7 +977,6 @@ static inline __attribute__((always_inline)) void wf_structure_core(WfEngine* en
         const uint64_t m_p0 = (uint64_t)_mm512_testn_epi8_mask(fp, fp);
         const uint64_t m_rb0 = (uint64_t)mb_r & m_b0;
         tile->semi_mask[w] = (uint64_t)m_semi;
-        tile->rbrace_b0_mask[w] = m_rb0;
         tile->top_end_mask[w] = m_rb0 | ((uint64_t)m_semi & m_b0 & m_p0);
         if (body != NULL)
         {
@@ -1000,7 +1002,6 @@ static inline __attribute__((always_inline)) void wf_structure_core(WfEngine* en
     }
     const uint32_t w_end = (count + 63u) >> 6;
     tile->semi_mask[w_end] = ~UINT64_C(0);
-    tile->rbrace_b0_mask[w_end] = ~UINT64_C(0);
     tile->top_end_mask[w_end] = ~UINT64_C(0);
 }
 
@@ -1112,6 +1113,20 @@ static inline __attribute__((always_inline)) uint32_t wf_next_bit_long(const uin
     }
     return result;
 }
+// A top-level close and a top-level semicolon never share a lane.
+// The ordinary case starts inside a brace pair so the first top-level
+// boundary is the wanted close. Retain the general search, including
+// on malformed input. Both masks predate any temporary token sentinels.
+static inline uint32_t wf_next_close_top(const WfTile* tile, uint32_t from, uint32_t end)
+{
+    uint32_t p = wf_next_bit_long(tile->top_end_mask, from, end);
+    while (BUSTER_UNLIKELY(p < end && ((tile->semi_mask[p >> 6] >> (p & 63u)) & 1u) != 0u))
+    {
+        p = wf_next_bit_long(tile->top_end_mask, p + 1u, end);
+    }
+    return p;
+}
+
 
 // A comma separating arguments or declarators must have the caller's
 // depths in both columns. Filter the entire row before extracting any
@@ -5079,7 +5094,7 @@ static inline __attribute__((always_inline)) void wf_lazy_structure_slice(WfTile
         {
             _mm512_store_si512((void*)(lt->paren_depth + i0), v_zero);
             _mm512_store_si512((void*)(lt->brace_depth + i0), v_zero);
-            lt->rbrace_b0_mask[w] = 0u;
+            lt->top_end_mask[w] = 0u;
         }
         else
         {
@@ -5089,11 +5104,56 @@ static inline __attribute__((always_inline)) void wf_lazy_structure_slice(WfTile
             running = depths.next;
             _mm512_store_si512((void*)(lt->brace_depth + i0), fb);
             _mm512_store_si512((void*)(lt->paren_depth + i0), fp);
-            lt->rbrace_b0_mask[w] = (uint64_t)mb_r & (uint64_t)_mm512_testn_epi8_mask(fb, fb);
+            lt->top_end_mask[w] = (uint64_t)mb_r & (uint64_t)_mm512_testn_epi8_mask(fb, fb);
         }
     }
     lt->semi_mask[w1] = ~UINT64_C(0);
-    lt->rbrace_b0_mask[w1] = ~UINT64_C(0);
+    lt->top_end_mask[w1] = ~UINT64_C(0);
+}
+
+// The cursor always includes 64 read-ahead slots. Keep another two
+// vectors of space in the short window. A nested request can cross
+// its end. Preserve the active prefix for a caller that still needs a
+// previous slice (in particular the inline body preceding its parameters).
+BUSTER_WF_PRESERVE_COLD
+static void wf_slice_switch_cold(WfEngine* eng, bool expand, uint32_t previous)
+{
+    WfTile* const lt = eng->lazy_tile;
+    if (expand && previous != 0u)
+    {
+        memcpy(lt->kind_buf0, lt->slice_k, previous);
+        memcpy(lt->data_buf0, lt->slice_d, (size_t)previous * sizeof(uint32_t));
+        memcpy(lt->tok_len_buf0, lt->slice_b, previous);
+        memcpy(lt->paren_buf0, lt->slice_p, previous);
+        memcpy(lt->backing.semis, lt->slice_semi, sizeof(lt->slice_semi));
+        memcpy(lt->backing.ends, lt->slice_top, sizeof(lt->slice_top));
+    }
+    const bool active_k = eng->tok_kind == lt->kind;
+    const bool active_d = eng->tok_data == lt->data;
+    lt->kind = expand ? lt->kind_buf0 : lt->slice_k;
+    lt->data = expand ? lt->data_buf0 : lt->slice_d;
+    lt->brace_depth = expand ? lt->tok_len_buf0 : lt->slice_b;
+    lt->paren_depth = expand ? lt->paren_buf0 : lt->slice_p;
+    lt->semi_mask = expand ? lt->backing.semis : lt->slice_semi;
+    lt->top_end_mask = expand ? lt->backing.ends : lt->slice_top;
+    if (active_k)
+    {
+        eng->tok_kind = lt->kind;
+    }
+    if (active_d)
+    {
+        eng->tok_data = lt->data;
+    }
+}
+
+static inline void wf_slice_cursor(WfEngine* eng, uint32_t end)
+{
+    const bool full = end > BUSTER_WF_SLICE_WINDOW - 128u;
+    if (BUSTER_UNLIKELY(full != (eng->lazy_tile->kind == eng->lazy_tile->kind_buf0)))
+    {
+        wf_slice_switch_cold(eng, full, eng->lazy_tile_used);
+    }
+    eng->lazy_tile_used = end;
 }
 
 BUSTER_WF_PRESERVE_MOST
@@ -5109,7 +5169,7 @@ static uint32_t wf_lazy_prepare_tile_slice_cold(WfEngine* eng, uint32_t tok_off,
     }
     else
     {
-        eng->lazy_tile_used = base + tok_len + 64u;
+        wf_slice_cursor(eng, base + tok_len + 64u);
         uint8_t* const dk = lt->kind + base;
         uint32_t* const dd = lt->data + base;
         if (tok_len > 0u)
@@ -5118,7 +5178,7 @@ static uint32_t wf_lazy_prepare_tile_slice_cold(WfEngine* eng, uint32_t tok_off,
             {
                 const uint32_t raw_off = tok_off & BUSTER_WF_LAZY_OFF_MASK;
                 memcpy(dk, eng->main_tile->kind_buf0 + raw_off, tok_len);
-                memcpy(dd, eng->main_tile->data_buf0 + raw_off, (size_t)tok_len * sizeof(uint32_t));
+                memcpy(dd, eng->main_tile->base_data + raw_off, (size_t)tok_len * sizeof(uint32_t));
             }
             else
             {
@@ -6057,7 +6117,7 @@ static void wf_materialize_struct_cold(WfEngine* eng, uint32_t sid)
         eng->last_type_code = prev_last_ex;
         eng->pragma_pack = prev_pack;
         eng->tile = prev_tile;
-        eng->lazy_tile_used = prev_lused;
+        wf_slice_cursor(eng, prev_lused);
 
         eng->local_scope_depth = prev_local_scope;
         if (BUSTER_UNLIKELY(saved_undo > 0u || saved_tag_undo > 0u))
@@ -6205,7 +6265,7 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
                              tile->brace_depth[p] == 1u && sid != 0u && !eng->structs[sid].complete &&
                              !eng->structs[sid].has_lazy))
         {
-            const uint32_t body_end = wf_next_bit_long(tile->rbrace_b0_mask, p + 1u, limit);
+            const uint32_t body_end = wf_next_close_top(tile, p + 1u, limit);
             if (body_end > p && body_end < limit && kinds[body_end] == WF_TOK_RBRACE)
             {
                 const uint32_t blen = body_end - p; // includes closing `}` at body_end
@@ -33009,7 +33069,7 @@ static uint32_t wf_try_defer_inline_lazy_cold(
     {
         c99_only = false;
     }
-    const uint32_t body_end = wf_next_bit_long(tile->rbrace_b0_mask, body_start + 1u, count);
+    const uint32_t body_end = wf_next_close_top(tile, body_start + 1u, count);
     if (BUSTER_LIKELY(!eng->decl_is_weak && eng->decl_alias_target_id == 0u &&
                          body_end > body_start && body_end < count &&
                          (body_end - body_start) + 1u + plen + 2u <= BUSTER_WF_TILE_MAX - 64u))
@@ -34279,7 +34339,7 @@ static void wf_enter_vm_params_cold(WfEngine* eng, uint32_t list, uint32_t npara
         eng->tok_data = caller->data;
         eng->last_type_code = saved_ex;
     }
-    eng->lazy_tile_used = saved_used;
+    wf_slice_cursor(eng, saved_used);
 }
 
 BUSTER_WF_PRESERVE_COLD
@@ -34549,7 +34609,7 @@ static void wf_materialize_fn_proto_cold(WfEngine* eng, uint32_t name_id)
             }
             eng->last_type_code = prev_last_ex;
             eng->tile = prev_tile;
-            eng->lazy_tile_used = prev_lused;
+            wf_slice_cursor(eng, prev_lused);
         }
         eng->fail_stays = eng->fail_stays || (eng->failed && !was_failed);
         eng->local_scope_depth = prev_local_scope;
@@ -35940,7 +36000,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
             eng->tile->body_pragmas = body_pragmas;
             bool in_tile_lazy = is_eof && !eng->multi_tile && eng->inl_def_count == 0u &&
                                 !eng->pipe_active && !body_pragmas &&
-                                tile == eng->main_tile && tile->kind == tile->kind_buf0 && tile->data == tile->data_buf0;
+                                tile == eng->main_tile && tile->kind == tile->kind_buf0 && tile->data == tile->base_data;
             // Most declarations of a header are read by their phrase (compiler/lower_decl_phrase.c). The trace census and
             // the optimizing path note each one below, so they read them all here, as is a body with a pragma.
             bool by_phrase = eng->undo_count == 0u && tile != eng->lazy_tile && !body_pragmas;
@@ -36640,7 +36700,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                         }
 #endif
                         const uint32_t body_start = p;
-                        const uint32_t body_end = wf_next_bit_long(tile->rbrace_b0_mask, p + 1u, count);
+                        const uint32_t body_end = wf_next_close_top(tile, p + 1u, count);
                         p = body_end < count ? body_end + 1u : count;
                         const uint32_t fn_flags = vm_list | (nparams << 2) | (has_special_param ? 2u : 0u) | (decl_flags & 1u);
                         const bool decl_gnu_inline = fn_gnu_inline || eng->decl_is_gnu_inline;

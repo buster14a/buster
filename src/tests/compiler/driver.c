@@ -1968,7 +1968,7 @@ static bool wf_test_names_take(const char* first, const char* second, uint32_t t
             const bool in_tile = (kept.tok_off & BUSTER_WF_LAZY_IN_TILE_BIT) != 0u;
             const uint32_t raw_off = kept.tok_off & BUSTER_WF_LAZY_OFF_MASK;
             const uint8_t* const tk = in_tile ? eng.main_tile->kind_buf0 + raw_off : eng.lazy_tok_k + raw_off;
-            const uint32_t* const td = in_tile ? eng.main_tile->data_buf0 + raw_off : eng.lazy_tok_d + raw_off;
+            const uint32_t* const td = in_tile ? eng.main_tile->base_data + raw_off : eng.lazy_tok_d + raw_off;
             uint64_t sum = ((uint64_t)kept.ret_type << 32) | (kept.tok_len + 1u);
             for (uint32_t i = 0u; i < kept.tok_len; i += 1u)
             {

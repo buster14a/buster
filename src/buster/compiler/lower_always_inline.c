@@ -194,7 +194,7 @@ static uint32_t wf_ai_place_body(WfEngine* eng, const WfDeferredInline* d)
 {
     WfTile* const lt = eng->lazy_tile;
     const uint32_t base = (eng->lazy_tile_used + 63u) & ~63u;
-    eng->lazy_tile_used = base + d->tok_count + 64u;
+    wf_slice_cursor(eng, base + d->tok_count + 64u);
 #if BUSTER_WF_OPT
     if (wf_opt_should_capture(eng))
     {
@@ -207,7 +207,7 @@ static uint32_t wf_ai_place_body(WfEngine* eng, const WfDeferredInline* d)
     if ((d->inl_flags & BUSTER_WF_INL_IN_TILE) != 0u)
     {
         memcpy(lt->kind + base, eng->main_tile->kind_buf0 + d->tok_off, d->tok_count);
-        memcpy(lt->data + base, eng->main_tile->data_buf0 + d->data_off, (size_t)d->tok_count * sizeof(uint32_t));
+        memcpy(lt->data + base, eng->main_tile->base_data + d->data_off, (size_t)d->tok_count * sizeof(uint32_t));
     }
     else if ((d->inl_flags & BUSTER_WF_INL_DATA_PACKED) != 0u)
     {
@@ -501,7 +501,7 @@ static uint32_t wf_ai_read_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t def_id
             wf_ai_read_names(eng, st, f, body, d->tok_count);
             flags = f->flags & ~(uint32_t)WF_AI_BUSY;
         }
-        eng->lazy_tile_used = saved_used;
+        wf_slice_cursor(eng, saved_used);
     }
     f->flags = (uint16_t)flags;
     return index;
@@ -1057,7 +1057,7 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     eng->late_clock = saved_clock;
     eng->fn_at_bloom = saved_bloom;
     eng->fn_nat = saved_nat;
-    eng->lazy_tile_used = saved_used;
+    wf_slice_cursor(eng, saved_used);
     eng->expr_end = saved_end;
     eng->fn_body_end = saved_body_end;
     eng->jumps.end = saved_jump_end;
