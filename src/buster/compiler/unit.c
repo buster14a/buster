@@ -1072,7 +1072,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
     bool ok = eng->src_arena != NULL &&
               (skip_hot_slab || wf_slab_init_ex(&eng->hot_slab, hot_slab_bytes, !is_small)) &&
               wf_slab_init_ex(&eng->slab, slab_bytes, false) &&
-              (!use_work_huge || wf_slab_init_ex(&eng->work_slab, BUSTER_WF_HUGE_PAGE * 3u, false)) &&
+              (!use_work_huge || wf_slab_init_ex(&eng->work_slab, BUSTER_WF_HUGE_PAGE * 4u, false)) &&
               (!use_dense_huge || wf_slab_init_ex(&eng->dense_slab, dense_slab_bytes, true));
     if (ok)
     {
@@ -2415,6 +2415,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->null_tests = 0u;
     eng->raw_reloc_count = 0u;
     eng->late_object_count = 0u;
+    eng->bss_has_gaps = false;
     eng->tls_reloc_count = 0u;
     eng->data_reloc_count = 0u;
     wf_data_reloc_index_cut(eng);
@@ -5303,6 +5304,12 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
     {
         wf_place_late_objects_cold(eng);
     }
+    // Before the optimizer's code, which names constants by their place in .bss.
+    if (BUSTER_UNLIKELY(eng->bss_has_gaps) && !eng->failed)
+    {
+        wf_close_bss_gaps_cold(eng, BUSTER_WF_SH_BSS);
+        wf_close_bss_gaps_cold(eng, BUSTER_WF_SH_TBSS);
+    }
 
 #if BUSTER_WF_OPT
     if (!eng->failed && wf_opt_should_capture(eng))
@@ -6524,11 +6531,6 @@ static const char* wf_pre_capture_cold(WfEngine* eng, WfPrePool* pool, WfPreEntr
             wf_pre_pack_scalars_cold(eng, &sc);
             ok = ok && wf_pre_put(pool, WF_PRE_K_SCALARS, 0u, 0u, &sc, (uint32_t)sizeof(sc));
         }
-        if (eng->keep_fn_count != 0u)
-        {
-            const uint32_t nk = eng->keep_fn_count < 32u ? eng->keep_fn_count : 32u;
-            ok = ok && wf_pre_put(pool, WF_PRE_K_FIELD, 0u, (uint32_t)offsetof(WfEngine, keep_fn_ids), eng->keep_fn_ids, nk * 4u);
-        }
         if (eng->init_fn_count != 0u)
         {
             ok = ok && wf_pre_put(pool, WF_PRE_K_FIELD, 0u, (uint32_t)offsetof(WfEngine, init_fns), eng->init_fns,
@@ -7684,6 +7686,7 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->null_tests = 0u;
     eng->raw_reloc_count = 0u;
     eng->late_object_count = 0u;
+    eng->bss_has_gaps = false;
     eng->tls_reloc_count = 0u;
     eng->data_reloc_count = 0u;
     wf_data_reloc_index_cut(eng);

@@ -50,7 +50,7 @@ Part of [the wavefront guide](wavefront.md).
   compilers. At every tile target too.
 - `own_align.c` ([#6063](https://github.com/buster14a/buster/issues/6063)): `_Alignof` of objects at file scope and in blocks and of
   members, packed, under `#pragma pack` and anonymous ones too, whose declarations ask for an alignment, and of expressions that
-  have only their type's. `attr_place.c` ([#6176](https://github.com/buster14a/buster/issues/6176)): attributes behind a
+  have only their type's, and names with an alignment, a visibility, `weak`, `used` and a register side by side. `attr_place.c` ([#6176](https://github.com/buster14a/buster/issues/6176)): attributes behind a
   declarator's `*`, in its parentheses and in front of later declarators, of objects, members, typedefs, parameters and in
   `for`, with the size, alignment and place of each and of its neighbours. Both are at every tile target, and `self` builds them
   with buster-opt too.
