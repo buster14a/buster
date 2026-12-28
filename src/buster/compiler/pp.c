@@ -9880,47 +9880,98 @@ static void wf_pp_params_check(WfEngine* eng, uint64_t p, uint64_t next)
     }
 }
 
-// Checks the '#' and '##' of a #define with a '#' or a '%' in src[p, next), the text behind its name (#5921). A line of up to 64
-// bytes without a literal, a comment, a splice or a digraph takes one load: a '##' is neither the first nor the last text of the
-// body, and the name behind each '#' is a parameter. The rest, and what is wrong, goes to wf_pp_hashes_check_cold.
-BUSTER_WF_WARM_FE
+// Whether the '#' or '##' at src[q] in the replacement list src[body, next) is right by the text beside it alone (#5921): so it is
+// then in code, and it doesn't matter if it stands in a literal or a comment. head is the 64 bytes from src[list - 1], the '(' of a
+// function-like macro, whose parameters start at the bits of `starts`; that is 0 for an object-like one.
+static inline bool wf_pp_hash_plain(const uint8_t* src, uint64_t body, uint64_t q, uint64_t next, __m512i head, uint64_t starts, bool function)
+{
+    const bool paste = src[q + 1u] == '#';
+    uint64_t before = q;
+    while (before > body && (src[before - 1u] == ' ' || src[before - 1u] == '\t'))
+    {
+        before -= 1u;
+    }
+    uint64_t behind = q + (paste ? 2u : 1u);
+    while (behind < next && (src[behind] == ' ' || src[behind] == '\t'))
+    {
+        behind += 1u;
+    }
+    const uint8_t last = before > body ? src[before - 1u] : 0u;
+    const uint8_t first = behind < next ? src[behind] : 0u;
+    bool plain;
+    if (paste)
+    {
+        // Text on both sides that is no end of a comment or a splice, and no start of one.
+        plain = last > ' ' && last != '/' && last != '\\' && first > ' ' && first != '/' && first != '\\' && first != '#';
+    }
+    else if (!function)
+    {
+        plain = first != '\\'; // `#\` and `#` on the next line are one `##`
+    }
+    else
+    {
+        // The parameters that start with the name's bytes, and of them the ones that end where it does.
+        uint64_t same = starts;
+        uint32_t len = 0u;
+        while (same != 0u && wf_ident_char_lut[src[behind + len]] != 0u)
+        {
+            same &= (uint64_t)_mm512_cmpeq_epi8_mask(head, _mm512_set1_epi8((char)src[behind + len])) >> len;
+            len += 1u;
+        }
+        const uint8_t end = src[behind + len];
+        plain = len != 0u && end < 0x80u && end != '\\' && (same & ~(wf_name_mask(head) >> (len & 63u))) != 0u;
+    }
+    return plain;
+}
+
+// Checks the '#' and '##' of a #define whose text behind the name, src[p, next), has a '#' or a '%' (#5921): no '##' at either end of the
+// body, and a parameter behind each '#' of a function-like macro. A digraph, a parameter list with a comment, a splice or no end in
+// 64 bytes, and what wf_pp_hash_plain leaves open go to wf_pp_hashes_check_cold, which reads the body's tokens.
+BUSTER_WF_PRESERVE_END_COLD
 static void wf_pp_hashes_check(WfEngine* eng, uint64_t p, uint64_t next)
 {
     const uint8_t* const src = eng->src;
     const bool function = src[p] == '(';
-    const __m512i v = _mm512_loadu_si512((const void*)(src + p));
-    const uint64_t inside = _bzhi_u64(UINT64_MAX, (uint32_t)(next - p < 64u ? next - p : 64u));
-    const uint64_t close = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(')')) & inside;
-    const uint64_t list = function ? _blsmsk_u64(close) : 0u; // the parameters, their parentheses included
-    const uint64_t body = inside & ~list;
-    const uint64_t hash = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('#')) & body;
-    const uint64_t blank = (uint64_t)(_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(' ')) |
-                                      _mm512_cmplt_epu8_mask(_mm512_sub_epi8(v, _mm512_set1_epi8('\t')), _mm512_set1_epi8(5)));
-    const uint64_t other = (uint64_t)(_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('"')) | _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\'')) |
-                                      _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('/')) | _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\\')) |
-                                      _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('%')) | _mm512_movepi8_mask(v)) & inside;
-    const uint64_t word = wf_name_mask(v) & inside;
-    const uint64_t text = body & ~blank;
-    const uint64_t single = hash & ~(hash << 1) & ~(hash >> 1);
-    const uint64_t paste = hash & ~single;
-    const uint64_t last = text != 0u ? UINT64_C(1) << (63u - (uint32_t)_lzcnt_u64(text)) : 0u;
-    const uint64_t starts = word & ~(word << 1) & list;
-    bool plain = next - p <= 64u && other == 0u && (!function || close != 0u) && (hash & (hash << 1) & (hash << 2)) == 0u &&
-                 (paste & (_blsi_u64(text) | last)) == 0u;
-    for (uint64_t left = function && plain ? single : 0u; left != 0u && plain; left = _blsr_u64(left))
+    __m512i head = _mm512_setzero_si512();
+    uint64_t starts = 0u;
+    uint64_t body = 0u;
+    bool plain = true;
+    for (uint64_t at = p; plain && at < next; at += 64u)
     {
-        const uint64_t behind = text & ~_blsmsk_u64(left);
-        const uint32_t at = (uint32_t)_tzcnt_u64(behind);
-        const uint32_t len = at < 64u ? (uint32_t)_tzcnt_u64(~(word >> at)) : 0u;
-        // The parameters that start with the name's bytes, and of them the ones that end where it does.
-        uint64_t same = starts;
-        for (uint32_t i = 0u; i < len && same != 0u; i += 1u)
+        const __m512i v = _mm512_loadu_si512((const void*)(src + at));
+        const uint64_t percent = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('%'));
+        const uint64_t hash = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('#'));
+        uint64_t left = _bzhi_u64(hash | percent, (uint32_t)(next - at < 64u ? next - at : 64u));
+        if (left != 0u && body == 0u)
         {
-            same &= (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8((char)src[p + at + i])) >> i;
+            body = p;
+            if (function)
+            {
+                head = _mm512_loadu_si512((const void*)(src + p));
+                const uint64_t close = (uint64_t)_mm512_cmpeq_epi8_mask(head, _mm512_set1_epi8(')'));
+                const uint64_t list = _blsmsk_u64(close);
+                const uint64_t word = wf_name_mask(head);
+                const uint64_t other = (uint64_t)(_mm512_cmpeq_epi8_mask(head, _mm512_set1_epi8('/')) | _mm512_cmpeq_epi8_mask(head, _mm512_set1_epi8('\\')) |
+                                                  _mm512_movepi8_mask(head));
+                starts = word & ~(word << 1) & list;
+                body = p + _tzcnt_u64(close) + 1u;
+                plain = close != 0u && (other & list) == 0u && body <= next;
+            }
         }
-        plain = len != 0u && (same & ~(word >> (len & 63u))) != 0u;
+        for (; left != 0u && plain; left = _blsr_u64(left))
+        {
+            const uint64_t q = at + _tzcnt_u64(left);
+            if (src[q] == '%')
+            {
+                plain = src[q + 1u] != ':' && src[q + 1u] != '\\';
+            }
+            else if (q == body || src[q - 1u] != '#') // not the second of a '##'
+            {
+                plain = wf_pp_hash_plain(src, body, q, next, head, starts, function);
+            }
+        }
     }
-    if (BUSTER_UNLIKELY(!plain))
+    if (!plain)
     {
         wf_pp_hashes_check_cold(eng, p, next);
     }
@@ -9970,34 +10021,33 @@ static void wf_pp_define_full_cold(WfEngine* eng, uint64_t name_start, uint32_t 
             }
             else
             {
-                // One load a window looks for __LINE__, which 98% of bodies lack, and for a '#' or a '%' (#5921): the windows
-                // overlap by the 7 bytes that a __LINE__ needs. A body of fewer than 8 bytes takes one too.
-                const __m512i vu = _mm512_set1_epi8('_');
-                const uint8_t* const bp = src + after_name;
-                const uint64_t lim = raw_len >= 8u ? raw_len - 7u : 1u;
-                bool found_line = false;
-                uint64_t hashes = 0u;
-                for (uint64_t off = 0u; off < lim; off += 57u)
+                if (raw_len >= 8u)
                 {
-                    const uint32_t rem = (lim - off) < 57u ? (uint32_t)(lim - off) : 57u;
-                    const uint64_t km = (UINT64_C(1) << rem) - 1u;
-                    const __m512i v0 = _mm512_loadu_si512((const void*)(bp + off));
-                    const uint64_t marks = (uint64_t)(_mm512_cmpeq_epi8_mask(v0, _mm512_set1_epi8('#')) | _mm512_cmpeq_epi8_mask(v0, _mm512_set1_epi8('%')));
-                    hashes |= _bzhi_u64(marks, (uint32_t)(raw_len - off < 64u ? raw_len - off : 64u));
-                    const uint64_t mu = (uint64_t)_mm512_cmpeq_epi8_mask(v0, vu);
-                    uint64_t cand = (mu & (mu >> 1)) & km;
-                    if (BUSTER_UNLIKELY(cand != 0u))
+                    // Single-load __LINE__ detector: 98% of bodies lack "__" so only 1 ZMM load + 1 vpcmpeqb executes!
+                    const __m512i vu = _mm512_set1_epi8('_');
+                    const uint8_t* const bp = src + after_name;
+                    const uint64_t lim = raw_len - 7u;
+                    bool found_line = false;
+                    for (uint64_t off = 0u; !found_line && off < lim; off += 57u)
                     {
-                        const uint64_t mL = (uint64_t)_mm512_cmpeq_epi8_mask(v0, _mm512_set1_epi8('L'));
-                        cand &= (mL >> 2);
-                        while (!found_line && cand != 0u)
+                        const uint32_t rem = (lim - off) < 57u ? (uint32_t)(lim - off) : 57u;
+                        const uint64_t km = (UINT64_C(1) << rem) - 1u;
+                        const __m512i v0 = _mm512_loadu_si512((const void*)(bp + off));
+                        const uint64_t mu = (uint64_t)_mm512_cmpeq_epi8_mask(v0, vu);
+                        uint64_t cand = (mu & (mu >> 1)) & km;
+                        if (BUSTER_UNLIKELY(cand != 0u))
                         {
-                            const uint32_t b = (uint32_t)__builtin_ctzll(cand);
-                            cand &= cand - 1u;
-                            if (memcmp(bp + off + b, "__LINE__", 8u) == 0)
+                            const uint64_t mL = (uint64_t)_mm512_cmpeq_epi8_mask(v0, _mm512_set1_epi8('L'));
+                            cand &= (mL >> 2);
+                            while (!found_line && cand != 0u)
                             {
-                                m.flags |= BUSTER_WF_MAC_HAS_LINE;
-                                found_line = true;
+                                const uint32_t b = (uint32_t)__builtin_ctzll(cand);
+                                cand &= cand - 1u;
+                                if (memcmp(bp + off + b, "__LINE__", 8u) == 0)
+                                {
+                                    m.flags |= BUSTER_WF_MAC_HAS_LINE;
+                                    found_line = true;
+                                }
                             }
                         }
                     }
@@ -10006,7 +10056,19 @@ static void wf_pp_define_full_cold(WfEngine* eng, uint64_t name_start, uint32_t 
                 {
                     wf_pp_params_check(eng, after_name + 1u, line_end);
                 }
-                if (BUSTER_UNLIKELY(hashes != 0u) && !eng->failed)
+                // A '#', or a '%' that may start a digraph (#5921).
+                uint64_t rest = raw_len;
+                uint64_t marks = 0u;
+                bool more = true;
+                while (more)
+                {
+                    const __m512i text = _mm512_loadu_si512((const void*)(src + line_end - rest));
+                    marks = (uint64_t)(_mm512_cmpeq_epi8_mask(text, _mm512_set1_epi8('#')) | _mm512_cmpeq_epi8_mask(text, _mm512_set1_epi8('%')));
+                    more = BUSTER_UNLIKELY(rest > 64u) && marks == 0u;
+                    rest -= more ? 64u : 0u;
+                }
+                marks = rest < 64u ? _bzhi_u64(marks, (uint32_t)rest) : marks;
+                if (BUSTER_UNLIKELY(marks != 0u) && !eng->failed)
                 {
                     wf_pp_hashes_check(eng, after_name, line_end);
                 }
@@ -14723,6 +14785,32 @@ static bool wf_pp_if_query_operand(const WfEngine* eng, uint32_t qid, const WfPp
 }
 #endif
 
+// Replaces the macros in toks[start, end), the operand of __has_include or __has_include_next that isn't a header's name, as an
+// #include's are (#6208). Writes at most 128 tokens to out, of which the first can always be read, and returns their number.
+BUSTER_WF_PRESERVE_END_COLD
+static uint32_t wf_pp_replace_header_operand_cold(WfEngine* eng, uint32_t qid, const WfPpTok* toks, uint32_t start, uint32_t end, WfPpTok* out)
+{
+    for (uint32_t i = start; i < end && eng->hdr_rec_active; i += 1u)
+    {
+        const uint32_t mid = toks[i].kind == WF_TOK_MACRO_IDENT ? eng->macro_of_ident[toks[i].data] : 0u;
+        if (mid != 0u)
+        {
+            wf_hdr_rec_use_macro_cold(eng, mid);
+        }
+    }
+    const uint32_t n = wf_pp_expand_stream_cold(eng, toks + start, end - start, out, 128u, false, NULL, NULL);
+    out[0].kind = n != 0u ? out[0].kind : (uint8_t)WF_TOK_OTHER;
+#if BUSTER_WF_CXX
+    BUSTER_UNUSED(qid);
+#else
+    if (!wf_pp_if_query_operand(eng, qid, out, 0u, n))
+    {
+        wf_fail_cold(eng, "expected \"FILENAME\" or <FILENAME>");
+    }
+#endif
+    return n;
+}
+
 BUSTER_WF_WARM_FE
 static int64_t wf_pp_eval_has_query_cold(WfEngine* eng, uint32_t qid, const WfPpTok* toks, uint32_t start, uint32_t end)
 {
@@ -14743,28 +14831,12 @@ static int64_t wf_pp_eval_has_query_cold(WfEngine* eng, uint32_t qid, const WfPp
             }
             char name[512];
             bool is_angled = false;
-            // Anything but a header's name is replaced first, as an #include's operand is (#6208).
             WfPpTok replaced[128];
             if (toks[start].kind != WF_TOK_STR && toks[start].kind != WF_TOK_LT && toks[start].kind != WF_TOK_STRAY)
             {
-                for (uint32_t i = start; i < end && eng->hdr_rec_active; i += 1u)
-                {
-                    const uint32_t mid = toks[i].kind == WF_TOK_MACRO_IDENT ? eng->macro_of_ident[toks[i].data] : 0u;
-                    if (mid != 0u)
-                    {
-                        wf_hdr_rec_use_macro_cold(eng, mid);
-                    }
-                }
-                end = wf_pp_expand_stream_cold(eng, toks + start, end - start, replaced, 128u, false, NULL, NULL);
-                replaced[0].kind = end != 0u ? replaced[0].kind : (uint8_t)WF_TOK_OTHER;
+                end = wf_pp_replace_header_operand_cold(eng, qid, toks, start, end, replaced);
                 toks = replaced;
                 start = 0u;
-#if !BUSTER_WF_CXX
-                if (!wf_pp_if_query_operand(eng, qid, toks, start, end))
-                {
-                    wf_fail_cold(eng, "expected \"FILENAME\" or <FILENAME>");
-                }
-#endif
             }
             if (toks[start].kind == WF_TOK_STR)
             {
@@ -15201,7 +15273,7 @@ static inline __attribute__((always_inline)) const WfPpTok* wf_pp_eval_if_lex(Wf
 #if BUSTER_WF_CXX
                 || cxx_is_query(eng, d)
 #else
-                || (k == WF_TOK_IDENT && i + 1u < nr && raw[i + 1u].kind == WF_TOK_LPAREN && wf_pp_if_unknown_query(eng, d))
+                || (!has_q && k == WF_TOK_IDENT && i + 1u < nr && raw[i + 1u].kind == WF_TOK_LPAREN && wf_pp_if_unknown_query(eng, d))
 #endif
                 )
             {

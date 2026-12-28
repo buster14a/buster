@@ -2322,8 +2322,8 @@ static const WfVlRow wf_vl_directive_end[] = {
     { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", NULL, false },
 };
 
-// '#' and '##' in a replacement list (#5921, C17 6.10.3.2p1, 6.10.3.3p1), in macros that nothing uses. wf_pp_hashes_check takes the
-// lines without a literal, a comment or a splice of up to 64 bytes and wf_pp_hashes_check_cold the others.
+// '#' and '##' in a replacement list (#5921, C17 6.10.3.2p1, 6.10.3.3p1), in macros that nothing uses. wf_pp_hashes_check settles
+// what the text beside each shows, and wf_pp_hashes_check_cold the rest.
 static const WfVlRow wf_vl_replacement[] = {
     { "#define B ## x", NULL, false },
     { "#define B x ##", NULL, false },

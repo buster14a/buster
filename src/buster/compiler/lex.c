@@ -3736,7 +3736,7 @@ static void wf_pp_params_check_cold(WfEngine* eng, uint64_t p, uint64_t next)
 }
 
 // Whether the names at a[p, p_end) and b[q, q_end) are the same without their splices.
-BUSTER_WF_PRESERVE_COLD
+BUSTER_WF_PRESERVE_END_COLD
 static bool wf_pp_name_same_cold(const uint8_t* a, uint64_t p, uint64_t p_end, const uint8_t* b, uint64_t q, uint64_t q_end)
 {
     while (p < p_end && q < q_end && a[p] == b[q])
@@ -3750,7 +3750,7 @@ static bool wf_pp_name_same_cold(const uint8_t* a, uint64_t p, uint64_t p_end, c
 // Whether a '#' may stand before src[name] in the body of the function-like macro whose parameters start at src[list] (#5921): a
 // parameter, `__VA_ARGS__` for a `...` without a name, or `__VA_OPT__` in a variadic macro. The list is one that
 // wf_pp_params_check accepted. *out_body is the place behind its ')'.
-BUSTER_WF_PRESERVE_COLD
+BUSTER_WF_PRESERVE_END_COLD
 static bool wf_pp_names_param_cold(const uint8_t* src, uint64_t list, uint64_t name, uint64_t next, uint64_t* out_body)
 {
     static const uint8_t va_args[] = "__VA_ARGS__";
@@ -3790,7 +3790,7 @@ static bool wf_pp_names_param_cold(const uint8_t* src, uint64_t list, uint64_t n
 }
 
 // One past the preprocessing number that starts at src[p], and any splices behind it.
-BUSTER_WF_PRESERVE_COLD
+BUSTER_WF_PRESERVE_END_COLD
 static uint64_t wf_pp_number_over_cold(const uint8_t* src, uint64_t p, uint64_t next)
 {
     uint8_t last = 0u;
@@ -3811,9 +3811,9 @@ static uint64_t wf_pp_number_over_cold(const uint8_t* src, uint64_t p, uint64_t 
 
 // Checks the '#' and '##' of a #define (#5921), whose text behind the name is src[p, next): no '##' at either end of the
 // replacement list, and in a function-like macro a parameter behind each '#' (C17 6.10.3.2p1, 6.10.3.3p1). They hold for a
-// macro that is never used, whose body nothing else reads. wf_pp_hashes_check takes the short bodies without a literal, a
-// comment or a splice; the others come here with everything that is wrong.
-BUSTER_WF_PRESERVE_COLD
+// macro that is never used, whose body nothing else reads. wf_pp_hashes_check settles nearly all of them by the text beside
+// each; the others come here with everything that is wrong.
+BUSTER_WF_PRESERVE_END_COLD
 static void wf_pp_hashes_check_cold(WfEngine* eng, uint64_t p, uint64_t next)
 {
     const uint8_t* const src = eng->src;
