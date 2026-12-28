@@ -166,8 +166,13 @@ Fix a bug you come across instead of filing an issue and walking away:
 
 ## PR updates
 
-Before opening a PR, include the tests, measurement links and fixes already
-in hand. While it is open, collect the review findings you have, fix them
+Before a long sweep or first PR push, check the committed work against
+[`queue-conflicts --local`](ci.md#will-a-queued-change-conflict-with-mine).
+Resolve conflicts with main before spending machine time. A queued change
+can still drop out, so coordinate with its owner on overlapping edits.
+
+Include the tests, measurement links and fixes already in hand when opening
+the PR. While it is open, collect the review findings you have, fix them
 together in separate commits, and validate the resulting head once. Push that
 batch once. Keep intermediate checkpoints on `-wip`. When the required
 checks and reviews clear, follow the owner's queue instructions promptly.

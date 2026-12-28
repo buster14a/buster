@@ -239,10 +239,16 @@ follow up on a claim, before a long 9700X sweep, and before you queue:
 
 ```sh
 clang -std=c17 -O2 -Wall -Wextra -Werror -o build/queue-conflicts src/buster/tools/ci/queue-conflicts.c
+build/queue-conflicts --local       # committed HEAD against origin's main and the visible queue before opening a PR
 build/queue-conflicts PR            # --quiet PR prints only a conflict, once for each head and queued change
 build/queue-conflicts --at MAIN HEAD PEER...   # offline: commits that this checkout has, the queued heads in order
 ```
 
+- **Before publication**, `--local` checks the committed tip of a full checkout.
+  It reads the remote refs and fetches into the temporary repository. It needs
+  no PR number, pushes nothing and ignores uncommitted changes. A shallow or
+  partial checkout can give an unknown result. Once queued, use the PR number
+  so the check can stop at your own candidate.
 - **Its answer** names each queued change ahead of yours that conflicts, its
   place, the paths, and which comparisons of your head the resolved source may
   need again. A conflict with `main` hides the others. Exit status: 0 none, 1 a
