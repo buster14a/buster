@@ -3119,6 +3119,19 @@ static bool b1_run_capacity_retries(void)
         "#define X64 X16 X16 X16 X16\n"
         "#define X256 X64 X64 X64 X64\n"
         "int main(void) { return X256 X256 X256 X256 *p; }\n";
+    // 480 increments of a bit-field, then loads of a field that isn't at its object's start. PAD moves where the draft ends:
+    // with two adds, at the address of g.b (the case of #6606's fix), and with none or one, at another instruction.
+    // The increments add up to 29232 and the loads to 18.
+#define BUSTER_B1_FIELD_LOADS(PAD)                                                                           \
+    "struct S { unsigned f : 7; unsigned b : 7; };\n"                                                        \
+    "struct G { int a; int b; };\n"                                                                          \
+    "static struct G g = { 1, 3 };\n"                                                                        \
+    "#define B r += ++s->b;\n"                                                                               \
+    "#define B10 B B B B B B B B B B\n"                                                                      \
+    "#define B80 B10 B10 B10 B10 B10 B10 B10 B10\n"                                                          \
+    "int many(struct S* s) { int r = 0; B80 B80 B80 B80 B80 B80 " PAD                                        \
+    " r += g.b + g.b + g.b + g.b + g.b + g.b; return r; }\n"                                                 \
+    "int main(void) { struct S s = { 1, 2 }; return many(&s); }\n"
     static const struct
     {
         const char* name;
@@ -3129,7 +3142,11 @@ static bool b1_run_capacity_retries(void)
         { "exchange_second_block", BUSTER_B1_EXCHANGES(""), 2u, 610305 },
         { "exchange_first_block", BUSTER_B1_EXCHANGES("*p ? 1 : 2,"), 2u, 610305 },
         { "load_after_full_draft", load, 1u, 1024 },
+        { "field_load_after_full_draft", BUSTER_B1_FIELD_LOADS(""), 2u, 29250 },
+        { "field_load_one_add_later", BUSTER_B1_FIELD_LOADS("r = r + 1;"), 2u, 29251 },
+        { "field_load_two_adds_later", BUSTER_B1_FIELD_LOADS("r = r + 1; r = r + 1;"), 2u, 29252 },
     };
+#undef BUSTER_B1_FIELD_LOADS
 #undef BUSTER_B1_EXCHANGES
     bool ok = true;
     for (uint32_t u = 0u; u < sizeof(cases) / sizeof(cases[0]) && ok; u += 1u)
@@ -3166,7 +3183,7 @@ static bool b1_run_capacity_retries(void)
     }
     if (ok)
     {
-        printf("[capacity_retries] PASS (both exchange blocks and a load with a full instruction buffer)\n");
+        printf("[capacity_retries] PASS (both exchange blocks, and loads of a global and of its field with a full instruction buffer)\n");
     }
     return ok;
 }
