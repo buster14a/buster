@@ -3318,6 +3318,7 @@ static WfConst wf_eval_const_expr_named_cold(WfEngine* eng, uint32_t p, uint32_t
             if (k == WF_TOK_FLOAT)
             {
                 top = wf_const_literal_real(eng, datas[p++]);
+                eng->const_unsure = true;
                 got_atom = true;
                 break;
             }
@@ -3349,7 +3350,7 @@ static WfConst wf_eval_const_expr_named_cold(WfEngine* eng, uint32_t p, uint32_t
                 else
                 {
                     top = wf_const_name(id);
-                    eng->const_named = true;
+                    eng->const_unsure = true;
                     missing = missing == 0u && b == 0u ? id : missing;
                 }
                 got_atom = true;

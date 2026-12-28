@@ -1515,9 +1515,13 @@ static inline uint32_t wf_ce_prefix(uint8_t k)
 
 // What x has after an assignment or a step: its type, and no value.
 BUSTER_WF_COLD
-static WfCeVal wf_ce_changed_cold(WfCeVal x)
+static WfCeVal wf_ce_changed_cold(WfEngine* eng, WfCeVal x)
 {
     const WfType type = wf_type_of_word(wf_ty_strip_atomic(wf_ty_promote_bitfield(x.c.type.word)));
+    if (!x.lvalue && wf_const_known(&x.c) && wf_checks_on(eng))
+    {
+        wf_fail_cold(eng, "the operand of an assignment, '++' or '--' is not an lvalue");
+    }
     WfCeVal r = wf_ce_value(wf_const_unknown(type, x.lvalue ? WF_REASON_CHANGES : WF_REASON_NOT_LVALUE));
     r.is_fn = false;
     return r;
@@ -1553,6 +1557,27 @@ static void wf_ce_not_null_cold(WfEngine* eng, const WfCe* c, const WfCeVal* x)
     }
 }
 
+// Refuses an operator that doesn't take its operands' types (C17 6.5.3.3, 6.5.5 to 6.5.12). That is an error in an operand that isn't evaluated,
+// too. A type that isn't known is void. B is A for a unary operator.
+BUSTER_WF_COLD
+static void wf_ce_check_types_cold(WfEngine* eng, uint8_t token, const WfConst* a, const WfConst* b)
+{
+    const bool unary = a == b;
+    const bool typed = !wf_arith_void(a->type.word) && !wf_arith_void(b->type.word);
+    const bool other = token == WF_TOK_LAND || token == WF_TOK_LOR || token == WF_TOK_LNOT || token == WF_TOK_COMMA || token == WF_TOK_KW_REAL || token == WF_TOK_KW_IMAG;
+    if (typed && !other)
+    {
+        const bool complement = token == WF_TOK_BITNOT && wf_type_is_real(a->type) && !wf_ty_is_complex(eng, a->type.word);
+        // To this check a complex type is a structure. Its operators are those of a floating one, but for `<` and the like.
+        const uint32_t left = wf_ty_is_complex(eng, a->type.word) ? wf_ty_float(true) : wf_ty_strip_bitfield(a->type.word);
+        const uint32_t right = wf_ty_is_complex(eng, b->type.word) ? wf_ty_float(true) : wf_ty_strip_bitfield(b->type.word);
+        if (unary ? complement || wf_type_is_pointer(a->type) : wf_binop_operands_invalid_cold(eng, token, left, right))
+        {
+            wf_fail_cold(eng, "invalid operand to a unary operator");
+        }
+    }
+}
+
 // Applies the operator on top of the stack to its operands and pushes the result; ends the unevaluated operand it
 // opened, if any.
 BUSTER_WF_COLD
@@ -1581,7 +1606,7 @@ static void wf_ce_reduce_cold(WfEngine* eng, WfCe* c, WfCeStacks* s)
     else if (op.kind < WF_CE_GROUP && op.prec == BUSTER_WF_CE_PREC_ASSIGN)
     {
         (void)wf_ce_pop_val_cold(c, s);
-        r = wf_ce_changed_cold(wf_ce_pop_val_cold(c, s));
+        r = wf_ce_changed_cold(eng, wf_ce_pop_val_cold(c, s));
     }
     else if (op.kind < WF_CE_GROUP)
     {
@@ -1593,6 +1618,10 @@ static void wf_ce_reduce_cold(WfEngine* eng, WfCe* c, WfCeStacks* s)
             wf_ce_not_null_cold(eng, c, &b);
         }
         const bool vector = op.kind != WF_TOK_COMMA && (wf_ty_is_vector(eng, a.c.type.word) || wf_ty_is_vector(eng, b.c.type.word));
+        if (!vector)
+        {
+            wf_ce_check_types_cold(eng, (uint8_t)op.kind, &a.c, &b.c);
+        }
         r = wf_ce_value(vector ? wf_ce_vector_op_cold(eng, (uint8_t)op.kind, false, &a.c, &b.c) : wf_const_binary(eng, (uint8_t)op.kind, a.c, b.c));
         r.is_fn = op.kind == WF_TOK_COMMA ? b.is_fn : wf_type_is_pointer(r.c.type) && (a.is_fn || b.is_fn);
         r = wf_ce_from(r, op.kind == WF_TOK_COMMA || a.name == 0u ? &b : &a);
@@ -1620,7 +1649,7 @@ static void wf_ce_reduce_cold(WfEngine* eng, WfCe* c, WfCeStacks* s)
         }
         else if (op.kind == WF_CE_STEP)
         {
-            r = wf_ce_changed_cold(x);
+            r = wf_ce_changed_cold(eng, x);
         }
         else if ((op.kind == WF_CE_REAL || op.kind == WF_CE_IMAG) && wf_ty_is_complex(eng, ty) && x.lvalue)
         {
@@ -1645,7 +1674,12 @@ static void wf_ce_reduce_cold(WfEngine* eng, WfCe* c, WfCeStacks* s)
             };
             const WfCeVal from = wf_ce_rvalue_cold(eng, x);
             const uint8_t token = tokens[op.kind - WF_CE_PLUS];
-            r = wf_ce_value(wf_ty_is_vector(eng, from.c.type.word) ? wf_ce_vector_op_cold(eng, token, true, &from.c, &from.c) : wf_const_unary(eng, token, from.c));
+            const bool vector = wf_ty_is_vector(eng, from.c.type.word);
+            if (!vector)
+            {
+                wf_ce_check_types_cold(eng, token, &from.c, &from.c);
+            }
+            r = wf_ce_value(vector ? wf_ce_vector_op_cold(eng, token, true, &from.c, &from.c) : wf_const_unary(eng, token, from.c));
             if (op.kind == WF_CE_LNOT)
             {
                 wf_ce_not_null_cold(eng, c, &from);
@@ -2512,7 +2546,7 @@ static WfCeVal wf_ce_expr_cold(WfEngine* eng, WfCe* c)
         }
         else if (k == WF_TOK_INC || k == WF_TOK_DEC)
         {
-            wf_ce_push_val_cold(c, &s, wf_ce_changed_cold(wf_ce_pop_val_cold(c, &s)));
+            wf_ce_push_val_cold(c, &s, wf_ce_changed_cold(eng, wf_ce_pop_val_cold(c, &s)));
             c->p += 1u;
         }
         else if (prec > BUSTER_WF_CE_PREC_COMMA || (prec != 0u && wf_ce_in_group(&s)))
@@ -2847,16 +2881,17 @@ static uint32_t wf_ce_lone_string_cold(WfEngine* eng, uint32_t p, uint32_t limit
     return found && open == 0u && wf_init_value_ends(kinds, q, limit) ? p : 0u;
 }
 
-// What the evaluator of integers says of the constant at P. *TYPED: it met no name that isn't constant, whose type it takes for int, so that
-// the value has the right type. One expression can be read inside another, whose own mark then stays.
+// What the evaluator of integers says of the constant at P. *TYPED: it met no name that isn't constant, whose type it takes for int, and no
+// floating constant, which some operators don't take. Then the value has the right type, and nothing in it has to be refused. One
+// expression can be read inside another, whose own mark then stays.
 BUSTER_WF_COLD
 static WfConst wf_const_by_integers_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next, bool* typed)
 {
-    const bool outer = eng->const_named;
-    eng->const_named = false;
+    const bool outer = eng->const_unsure;
+    eng->const_unsure = false;
     const WfConst c = wf_eval_const_expr_named_cold(eng, p, limit, out_next);
-    *typed = !eng->const_named;
-    eng->const_named = outer;
+    *typed = !eng->const_unsure;
+    eng->const_unsure = outer;
     return c;
 }
 

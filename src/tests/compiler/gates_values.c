@@ -1636,6 +1636,13 @@ static const WfVlRow wf_vl_address[] = {
     { "int f(void) { const int a = 1; { int a = 2; static int x = a; return x; } }", "it reads an object 'a'", false },
     { "int f(void) { { const int a = 1; } { const int a; static int x = a; return x; } }", "it reads an object 'a'", false },
     { "int x = ((int[]){ 1, 2 })[1];", NULL, false },
+    // What an operator doesn't take is an error in an operand that isn't evaluated, too.
+    { "double d; int x = 1 ? 3 : (int)(d & 255);", "invalid operands to a binary operator", false },
+    { "int x = 1 ? 3 : (1 << 2.5);", "invalid operands to a binary operator", false },
+    { "int x = 1 ? 3 : (brr + arr != 0);", "invalid operands to a binary operator", false },
+    { "int x = 1 ? 3 : (int)~2.5;", "invalid operand to a unary operator", false },
+    { "int x = 1 ? 3 : -arr;", "invalid operand to a unary operator", false },
+    { "int x = 1 ? 3 : --1;", "is not an lvalue", false },
     // A constant that needs an address not to be null, and a declaration that lets it be (#6163).
     { "extern int w; int x = &w != 0; extern int w __attribute__((weak));", "a weak declaration behind a constant", false },
     { "void w(void); int x = w ? 1 : 2; void w(void) __attribute__((weak));", "a weak declaration behind a constant", false },
@@ -1682,8 +1689,8 @@ static const WfVlRow wf_vl_label_diff[] = {
     { "static const short t[] = { &&a + 1 }", "narrower than a pointer", false },
     { "static const void *const t[] = { &&a 5 }", "unexpected '5' after 'a'", false },
     { "static const int t[] = { &&a - &&b 5 }", "unexpected '5' after 'b'", false },
-    { "static const long t[] = { &&a + &&b }", "unsupported operation", false },
-    { "static const long t[] = { &&a - &&b - &&c }", "unsupported operation", false },
+    { "static const long t[] = { &&a + &&b }", "invalid operands to a binary operator: a pointer", false },
+    { "static const long t[] = { &&a - &&b - &&c }", "invalid operands to a binary operator: a pointer", false },
     { "static const long t[] = { 1 - (&&a - &&b) }", "unsupported operation", false },
     { "static const int t[] = { (&&a - &&b) / 4 }", "unsupported operation", false },
     { "static const int t[] = { (&&a - &&b) * 2 }", "unsupported operation", false },
@@ -2671,7 +2678,7 @@ static const WfVlGroup wf_vl_groups[] = {
     { "_Pragma", BUSTER_WF_VL_ROWS(wf_vl_pragma), .clang = WF_VL_CLANG_UNASKED, .pattern = "_Pragma" },
     // Address expressions no relocation can hold (#5577).
     { "address", BUSTER_WF_VL_ROWS(wf_vl_address), .clang = WF_VL_CLANG_UNASKED,
-      .pattern = "not a compile-time constant|statement expression not allowed at file scope|a weak declaration behind a constant",
+      .pattern = "not a compile-time constant|statement expression not allowed at file scope|a weak declaration behind a constant|invalid operand|is not an lvalue",
       .prefix = "static int arr[4];\nstatic int brr[4];\n" },
     // GNU __auto_type (#5576): forms it cannot deduce from.
     { "__auto_type", BUSTER_WF_VL_ROWS(wf_vl_auto_type), .clang = WF_VL_CLANG_UNASKED, .pattern = "__auto_type" },

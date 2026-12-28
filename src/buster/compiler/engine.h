@@ -3871,7 +3871,7 @@ struct WfEngine
     uint32_t const_wanted_count;
     bool const_resolving;      // an initializer is being evaluated for a constant expression
     bool const_locals_wait;    // one of const_locals may still have to be
-    bool const_named;          // the evaluator of integers met a name that isn't constant, whose type it takes for int
+    bool const_unsure;         // the evaluator of integers met what it doesn't check the type of (wf_const_by_integers_cold)
     bool init_keeps_notes;     // the object being initialized is one whose value can be read, so its notes stay
     WfTypeCode code_before; // the code that wf_declare_ty_extra replaced
     WfPhraseMemo phrase_memos[BUSTER_WF_PHRASE_MEMOS]; // what the tokens before a declared name mean, in any unit
