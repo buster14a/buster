@@ -893,6 +893,13 @@ static void wf_er_errors(WfFx* fx)
         const WfFxUnit* const unit = &wf_fx_diagnostics[i];
         wf_er_add(fx, (WfErUnit){ "required", unit->name, unit->message != NULL ? unit->message : "ok", "", NULL, unit->text, false, NULL, NULL, NULL });
     }
+    const uint32_t clauses = wf_fx_read_clauses(fx);
+    for (uint32_t i = 0u; i < clauses; i += 1u)
+    {
+        const WfFxClause* const pair = &wf_fx_clauses[i];
+        wf_er_add(fx, (WfErUnit){ "diag/clauses.txt", pair->name, pair->message, "", NULL, wf_er_format("%s\n", pair->unit[0]), false, "-std=c17", NULL, NULL });
+        wf_er_add(fx, (WfErUnit){ "diag/clauses.txt, valid", pair->name, "ok", "", NULL, wf_er_format("%s\n", pair->unit[1]), false, "-std=c17", NULL, NULL });
+    }
     wf_er_add_values(fx, &taken);
     wf_er_add_refused(fx, "attributes", wf_fx_attribute_refused, BUSTER_WF_FX_COUNT(wf_fx_attribute_refused), &taken);
     wf_er_add_refused(fx, "pragma", wf_fx_pragma_refused, BUSTER_WF_FX_COUNT(wf_fx_pragma_refused), &taken);
