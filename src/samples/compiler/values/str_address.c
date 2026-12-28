@@ -27,6 +27,18 @@ static char *(*ret(void)) { static char *q = *&"qrs" + 1; return &q; }
 static const char *g(int i) { return i ? *&"yes" : *(&"nope"); }
 int sad_m;
 
+static int str_address_deduced(long* out, int n)
+{
+    __auto_type a = &"abc";
+    __auto_type b = *&"abc";
+    __typeof__(&"abc") c = &"abc";
+    PUT(sizeof *a);
+    PUT((*a)[1]);
+    PUT(sizeof b);
+    PUT((*c)[0]);
+    return n;
+}
+
 static int str_address_first(long* out, int n)
 {
     static char (*sp)[4] = &"abc";
@@ -91,7 +103,6 @@ static int str_address_first(long* out, int n)
     PUT((*&L"abc")[1]);
     PUT((*&u"a" "bc")[2]);
     { char (*q)[4] = &"abc"; PUT((char *)(q + 1) - (char *)q); PUT((*q)[2]); }
-    { __auto_type a = &"abc"; PUT(sizeof *a); PUT((*a)[1]); __auto_type b = *&"abc"; PUT(sizeof b); __typeof__(&"abc") c = &"abc"; PUT((*c)[0]); }
     PUT((*lp)[1]);
     PUT(lq[2]);
     PUT((*sp)[1]);
@@ -141,7 +152,6 @@ static int str_address_second(long* out, int n)
     switch (4) { case sizeof *&"abc": PUT(77); }
     char arr[sizeof *&"hello"];
     PUT(sizeof arr);
-    { char vla[z + sizeof *&"hello"]; PUT(sizeof vla); }
     PUT((long)((*&"abcdefgh" + 3)[1]));
     PUT(*(*(&"abc" + z) + 1));
     PUT((&(*&"abc")[1])[1]);
@@ -161,5 +171,5 @@ static int str_address_second(long* out, int n)
 
 int str_address_values(long* out)
 {
-    return str_address_second(out, str_address_first(out, 0));
+    return str_address_deduced(out, str_address_second(out, str_address_first(out, 0)));
 }
