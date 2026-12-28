@@ -3974,6 +3974,9 @@ static uint32_t wf_pool_label_cold(WfEngine* eng, const uint8_t* name, uint32_t 
     }
     if (result != 0u)
     {
+        // The zero before it ends the string there. Where the pool grows down there is none yet, but maybe a rest of the unit before, which
+        // must not make this one a builtin's (wf_sym_is_builtin_use_cold).
+        eng->str_pool[result - 1u] = 0;
         memcpy(eng->str_pool + result, name, len);
         eng->str_pool[result + len] = 0;
         eng->has_asm_renames = true;
