@@ -299,7 +299,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "init_walk", 61u, "", 0u },
     { "kr_call", 2u, "", 0u },
     { "label_diff", 11u, "", 0u },
-    { "one_reader", 3u, "", 0u },
+    { "one_reader", 13u, "", 0u },
     { "own_align", 2u, "", 0u },
     { "paren_str", 1u, "", 0u },
     { "pragma_in_body", 1u, "", 0u },
