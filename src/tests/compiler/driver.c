@@ -1557,6 +1557,7 @@ typedef enum
     WF_JUMP_TEST_LONG,
     WF_JUMP_TEST_BACK,
     WF_JUMP_TEST_COMPUTED,
+    WF_JUMP_TEST_COMMAS,
 } WfJumpTest;
 
 static bool wf_test_jump_text(char* dst, uint64_t cap, uint64_t* pos, WfJumpTest test, uint32_t n)
@@ -1565,6 +1566,7 @@ static bool wf_test_jump_text(char* dst, uint64_t cap, uint64_t* pos, WfJumpTest
     const bool lists = test >= WF_JUMP_TEST_FORWARD;
     const bool long_list = test >= WF_JUMP_TEST_LONG;
     const bool distinct = test == WF_JUMP_TEST_DISTINCT || test == WF_JUMP_TEST_RANGE;
+    const bool commas = test == WF_JUMP_TEST_COMMAS;
     if (test == WF_JUMP_TEST_RANGE)
     {
         // An outside origin that goes just past these scopes forces a query on a proper subrange.
@@ -1578,7 +1580,14 @@ static bool wf_test_jump_text(char* dst, uint64_t cap, uint64_t* pos, WfJumpTest
     const uint32_t decls = test == WF_JUMP_TEST_EXITS ? 1u : n;
     for (uint32_t i = 0u; i < decls && ok; i += 1u)
     {
-        ok = wf_test_medium_emit(dst, cap, pos, lists ? "int a%u[8] = {x};\n" : "int a%u[x];\n", i);
+        if (commas)
+        {
+            ok = wf_test_medium_emit(dst, cap, pos, "%sa%u[8] = {%s}%s\n", i == 0u ? "int " : "", i, i + 1u < n ? "1" : "x", i + 1u < n ? "," : ";");
+        }
+        else
+        {
+            ok = wf_test_medium_emit(dst, cap, pos, lists ? "int a%u[8] = {x};\n" : "int a%u[x];\n", i);
+        }
     }
     if (long_list)
     {
@@ -1590,7 +1599,7 @@ static bool wf_test_jump_text(char* dst, uint64_t cap, uint64_t* pos, WfJumpTest
         }
         if (test != WF_JUMP_TEST_LONG)
         {
-            ok = ok && wf_test_medium_emit(dst, cap, pos, "if (x == 1) goto %s;\n", test == WF_JUMP_TEST_BACK ? "L0" : "*&&L0");
+            ok = ok && wf_test_medium_emit(dst, cap, pos, "if (x == 1) goto %s;\n", test == WF_JUMP_TEST_COMPUTED ? "*&&L0" : "L0");
         }
     }
     else if (test != WF_JUMP_TEST_UNUSED)
@@ -1627,6 +1636,7 @@ static bool wf_test_jump_work(void)
         { WF_JUMP_TEST_BACK, 1u },
         { WF_JUMP_TEST_LONG, 128u },
         { WF_JUMP_TEST_COMPUTED, 1u },
+        { WF_JUMP_TEST_COMMAS, 512u },
         { WF_JUMP_TEST_UNUSED, 64u },
     };
     bool ok = wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES);
@@ -1651,9 +1661,9 @@ static bool wf_test_jump_work(void)
         eng.census = &census;
         wf_init_src_frame_0(&eng, "<jump_work>", pos);
         ok = ok && wf_compile_memory(&eng, false);
-        const uint64_t copies = test == WF_JUMP_TEST_BACK || test == WF_JUMP_TEST_COMPUTED ? 1u : 0u;
+        const uint64_t copies = test >= WF_JUMP_TEST_BACK ? 1u : 0u;
         const bool extra = test == WF_JUMP_TEST_RANGE || test == WF_JUMP_TEST_COMPUTED;
-        const uint64_t origins = test == WF_JUMP_TEST_UNUSED || test == WF_JUMP_TEST_LONG ? 0u : n + (extra ? 1u : 0u);
+        const uint64_t origins = test == WF_JUMP_TEST_UNUSED || test == WF_JUMP_TEST_LONG ? 0u : test == WF_JUMP_TEST_COMMAS ? 1u : n + (extra ? 1u : 0u);
         const bool grammar = test == WF_JUMP_TEST_EXITS || test == WF_JUMP_TEST_DISTINCT || test == WF_JUMP_TEST_RANGE;
         // One 64-token walk at most, one grammar walk for VM with jumps, and at most logarithmic queries.
         const uint64_t tokens = eng.stats.total_tokens;
@@ -1661,7 +1671,7 @@ static bool wf_test_jump_work(void)
              (census.jump_grammar != 0u) == grammar && census.jump_grammar <= tokens && census.jump_scope_tokens <= tokens &&
              (census.jump_scope_tokens != 0u) == (test == WF_JUMP_TEST_RANGE) && census.jump_names <= 10u * n &&
              census.jump_steps <= (test == WF_JUMP_TEST_RANGE ? 48u : test == WF_JUMP_TEST_DISTINCT ? 12u : 4u) * n &&
-             census.jump_lists == (test >= WF_JUMP_TEST_FORWARD ? n : 0u) && census.jump_copies == copies;
+             (test != WF_JUMP_TEST_COMMAS || census.jump_steps == n) && census.jump_lists == (test >= WF_JUMP_TEST_FORWARD ? n : 0u) && census.jump_copies == copies;
         if (!ok)
         {
             fprintf(stderr, "FAIL: jump work unit %u (%s), %llu tokens, %llu windows, %llu origins, %llu names, %llu grammar, %llu scopes, %llu steps, %llu lists, %llu copies\n",

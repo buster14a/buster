@@ -452,7 +452,7 @@ static bool wf_jump_back_cold(WfEngine* eng, uint32_t p)
         else if (j->expr.placed)
         {
             back = j->expr.back >= p || j->computed >= p;
-            if (j->expr.back < p && j->computed >= j->expr.end && eng->tile->kind[p] == WF_TOK_LBRACE)
+            if (j->expr.back < p && j->computed >= j->expr.end)
             {
                 const WfJumpScope* const scopes = wf_jump_scopes_cold(eng);
                 back = scopes == NULL || scopes[p].computed < j->expr.end;
@@ -460,6 +460,30 @@ static bool wf_jump_back_cold(WfEngine* eng, uint32_t p)
         }
     }
     return back;
+}
+
+// A later declarator or operand can have a name even if this list has none. Test for
+// the first identifier and the drop below the opening brace's depth in the same pass.
+BUSTER_WF_PRESERVE_END_COLD_OZ
+static bool wf_jump_copy_cold(WfEngine* eng, uint32_t p, uint32_t limit)
+{
+    const WfTile* const tile = eng->tile;
+    uint64_t names = 0u;
+    uint64_t closed = 0u;
+    if (p < limit && tile->kind[p] == WF_TOK_LBRACE && wf_jump_back_cold(eng, p))
+    {
+        const __m512i depth = _mm512_set1_epi8((char)tile->brace_depth[p]);
+        for (uint32_t t = p + 1u; t < limit && (names | closed) == 0u; t += 64u)
+        {
+            BUSTER_WF_JUMP_COUNT(eng, jump_steps, 1u);
+            const __mmask64 in = _bzhi_u64(UINT64_MAX, limit - t < 64u ? limit - t : 64u);
+            names = _mm512_mask_cmpeq_epi8_mask(in, _mm512_maskz_loadu_epi8(in, tile->kind + t), _mm512_set1_epi8(WF_TOK_IDENT));
+            closed = _mm512_mask_cmplt_epu8_mask(in, _mm512_maskz_loadu_epi8(in, tile->brace_depth + t), depth);
+        }
+    }
+    const bool copy = _tzcnt_u64(names) < _tzcnt_u64(closed);
+    BUSTER_WF_JUMP_COUNT(eng, jump_copies, copy ? 1u : 0u);
+    return copy;
 }
 
 // For the outermost block the function end is already known, even in a clipped reader.

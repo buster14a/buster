@@ -5299,20 +5299,6 @@ static uint32_t wf_sink_object_beside(WfB1FnCtx* fc, uint32_t ptr, uint32_t wty)
     return vid == UINT32_MAX ? ptr : wf_opt_ssa_var_addr(fc->ssa, vid);
 }
 
-// A crossing is necessary before even looking for an identifier in the list (#6323).
-BUSTER_WF_OPT_B1_COLD_OZ
-static bool wf_sink_list_again(const WfB1FnCtx* fc, uint32_t p, uint32_t limit)
-{
-    const uint8_t* const kinds = fc->eng->tok_kind;
-    bool again = false;
-    if (wf_jump_back_cold(fc->eng, p))
-    {
-        const uint32_t end = wf_b1d_skip_balanced(kinds, p, limit, WF_TOK_LBRACE, WF_TOK_RBRACE);
-        again = wf_has_kind(kinds, p, end, WF_TOK_IDENT);
-    }
-    return again;
-}
-
 // Lowers the initializer list at P for the object of type WTY at PTR. As in wf_init_place_cold, a list that may read the object from the last time
 // makes its own beside it, and the copy comes last (#6323).
 BUSTER_WF_OPT_B1_COLD_OZ
@@ -5320,8 +5306,7 @@ static uint32_t wf_sink_lower_list(WfB1SinkCtx* sink, uint32_t ptr, uint32_t wty
 {
     WfB1FnCtx* const fc = wf_sink_fc(sink);
     const uint32_t size = wf_type_byte_size(fc->eng, wty);
-    const bool again = BUSTER_UNLIKELY(fc->lbl_count != 0u) && size != 0u && wf_sink_list_again(fc, p, limit);
-    BUSTER_WF_JUMP_COUNT(fc->eng, jump_copies, again ? 1u : 0u);
+    const bool again = BUSTER_UNLIKELY(fc->lbl_count != 0u) && size != 0u && wf_jump_copy_cold(fc->eng, p, limit);
     const uint32_t made = again ? wf_sink_object_beside(fc, ptr, wty) : ptr;
     p = wf_sink_lower_brace_init(sink, made, wty, oty, p, limit, 0u);
     if (made != ptr && wf_b1_ok(fc))

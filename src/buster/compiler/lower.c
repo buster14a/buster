@@ -14087,9 +14087,8 @@ BUSTER_WF_PRESERVE_COLD_OZ
 static int32_t wf_init_place_cold(WfEngine* eng, int32_t slot, uint32_t size, uint32_t ty, uint32_t p, uint32_t end)
 {
     int32_t result = slot;
-    if (BUSTER_UNLIKELY(eng->goto_label_count != 0u) && wf_jump_back_cold(eng, p) && wf_has_kind(eng->tile->kind, p, end, WF_TOK_IDENT))
+    if (BUSTER_UNLIKELY(eng->goto_label_count != 0u) && wf_jump_copy_cold(eng, p, end))
     {
-        BUSTER_WF_JUMP_COUNT(eng, jump_copies, 1u);
         eng->fn_next_slot = (eng->fn_next_slot - 15) & ~15;
         (void)wf_frame_sub(eng, (size + 15u) & ~15u);
         wf_local_align_slot(eng, wf_type_align(eng, ty));

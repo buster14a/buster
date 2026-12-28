@@ -247,7 +247,9 @@ Part of [the wavefront guide](wavefront.md).
   behind the list goes back over it (`wf_jump_back_cold`), the list makes its object in another place and copies it.
   The ordinary path can zero the omitted elements first. For [#6585](https://github.com/buster14a/buster/issues/6585),
   both readers track the last direct jump to a label already placed and the last computed jump. Only a crossing
-  requires looking for a name in the list. The fixture checks a label placed after an earlier query and a compound
+  requires looking for a name in the list. Both readers stop at its closing brace. The jump work test puts 512
+  lists in one declaration with a back edge and checks that only the last, which names an object, needs a copy.
+  The fixture checks a label placed after an earlier query and a compound
   literal read through an alias on computed re-entry. The self gate compares both drivers' objects on either side of
   the old 65,536-token cutoff, with and without a real back edge. A statement expression keeps its own
   record of placed labels through its final operand. In `opt/exec/jump_lists.c` the self gate checks that
