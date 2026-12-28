@@ -149,228 +149,75 @@ static inline __attribute__((always_inline)) WfVal wf_expr_binary(
     return vtop;
 }
 
-// Columns are incoming operators, rows are pending operators. The first
-// matching later column is the point at which a pending operator reduces.
-// Bit 15 of an incoming opcode adds one to the threshold for right
-// associativity. The zero column following the operators closes the group.
-static inline __attribute__((always_inline)) uint64_t wf_expr_columns(__m128i operators, uint32_t count)
+static inline __attribute__((always_inline)) WfVal wf_expr_packet_value(WfEngine* eng, uint32_t p, uint32_t code, bool* ok)
 {
-#define BUSTER_WF_LIMIT(i) ((uint8_t)(wf_op_lut32[(i)] >> 15))
-#define BUSTER_WF_LIMIT8(i)                                                                                       \
-    BUSTER_WF_LIMIT(i), BUSTER_WF_LIMIT(i + 1), BUSTER_WF_LIMIT(i + 2), BUSTER_WF_LIMIT(i + 3),                     \
-    BUSTER_WF_LIMIT(i + 4), BUSTER_WF_LIMIT(i + 5), BUSTER_WF_LIMIT(i + 6), BUSTER_WF_LIMIT(i + 7)
-    static const uint8_t limits[64] __attribute__((aligned(64))) = {
-        [32] = BUSTER_WF_LIMIT8(32), BUSTER_WF_LIMIT8(40), BUSTER_WF_LIMIT8(48), BUSTER_WF_LIMIT8(56),
-    };
-#undef BUSTER_WF_LIMIT8
-#undef BUSTER_WF_LIMIT
-    const __m512i limit = _mm512_permutexvar_epi8(_mm512_zextsi128_si512(operators), _mm512_load_si512(limits));
-    const __m512i index = _mm512_setr_epi64(0, 0x0101010101010101LL, 0x0202020202020202LL, 0x0303030303030303LL,
-                                             0x0404040404040404LL, 0x0505050505050505LL, 0x0606060606060606LL, 0x0707070707070707LL);
-    const __m512i rows = _mm512_permutexvar_epi8(index, _mm512_and_si512(limit, _mm512_set1_epi8(-2)));
-    const __m512i cols = _mm512_broadcastq_epi64(_mm512_castsi512_si128(limit));
-    const uint64_t upper = _bzhi_u64(UINT64_C(0x0080c0e0f0f8fcfe), count * 8u);
-    const __m128i cmp = _mm_cvtsi64_si128((long long)(upper & _mm512_cmpge_epu8_mask(rows, cols)));
-    const __m128i first = _mm_and_si128(cmp, _mm_sub_epi8(_mm_setzero_si128(), cmp));
-    // Transpose the one-hot endpoints. GFNI reverses the order within
-    // each byte, so compression visits equal endpoints in LIFO order.
-    const __m128i bits = _mm_cvtsi64_si128((long long)UINT64_C(0x8040201008040201));
-    const __m128i ends = _mm_gf2p8affine_epi64_epi8(bits, first, 0);
-    const __m512i cells = _mm512_setr_epi64(
-        0x0001020304050607LL, 0x08090a0b0c0d0e0fLL, 0x1011121314151617LL, 0x18191a1b1c1d1e1fLL,
-        0x2021222324252627LL, 0x28292a2b2c2d2e2fLL, 0x3031323334353637LL, 0x38393a3b3c3d3e3fLL);
-    const __mmask64 lanes = (__mmask64)_mm_cvtsi128_si64(ends);
-    const __m512i order = _mm512_maskz_compress_epi8(lanes, cells);
-    return (uint64_t)_mm_cvtsi128_si64(_mm512_castsi512_si128(order));
+    const uint32_t d = eng->tok_data[p];
+    const bool id = (code & 4u) == 0u;
+    const WfBind value = eng->binds[id ? d : 0u];
+    const bool bad_member = (code & 8u) != 0u && (value & (BUSTER_WF_VAL_IMM | (BUSTER_WF_TY_ARRAY << 8))) != 0u;
+    *ok &= !id || (wf_bind_is_fast(value) && !bad_member);
+    return id ? value : wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, (int32_t)d);
 }
 
-// The value for an interval lives at its right endpoint. A scheduled
-// reduction (j, r) joins the intervals ending at j and r and writes r.
-// After k reductions there are r - k values to its left. No operator stack,
-// value stack or precedence tests are needed in this loop.
-static inline WfVal wf_expr_wait(
-    WfEngine* eng, WfVal value, uint32_t slot, uint8_t op, uint32_t* cursor)
+static WfExprOut wf_eval_expr_action(WfEngine* eng, uint32_t p, uint32_t d_osp);
+
+BUSTER_WF_HOT_BE_PM
+static WfExprOut wf_expr_packet_emit(WfEngine* eng, uint32_t p, uint32_t d_osp, uint32_t path)
 {
-    uint32_t mc = *cursor;
-    if (BUSTER_UNLIKELY(slot >= 5u))
+    const uint32_t base = (d_osp >> 16) & 7u;
+    const bool lmem = (path & 2u) != 0u;
+    const bool rmem = (path & 32u) != 0u;
+    const bool bin = path >= 16u;
+    const uint32_t op = p + (path & 3u);
+    const uint32_t rp = op + 1u;
+    uint32_t mc = eng->mop_count;
+    const uint32_t next = op + (bin ? 1u + ((path >> 4) & 3u) : 0u);
+    bool ok = next <= eng->expr_end && eng->expr_stk_top < BUSTER_WF_EXPR_STACK_CAP - 32u && base < 5u &&
+              (d_osp & 0xff00003fu) == 0u && mc < BUSTER_WF_MOP_RING_CAP - 131u;
+    WfVal left = wf_expr_packet_value(eng, p, path, &ok);
+    WfVal right = bin ? wf_expr_packet_value(eng, rp, path >> 4, &ok) : 0u;
+    WfExprOut out = { 0 };
+    if (ok)
     {
-        eng->expr_io[0] = value;
-        eng->expr_io[1] = wf_op_lut32[op];
+        d_osp &= ~UINT32_C(0xf000);
+        if (lmem)
+        {
+            left = wf_expr_member(eng, left, p + 1u, (path & 8u) != 0u, wf_sreg[base], &mc);
+        }
+        WfVal result = left;
+        if (bin)
+        {
+            if (BUSTER_UNLIKELY(((BUSTER_WF_PUSH_MOVE_REGS >> ((uint32_t)left & 0x2fu)) & 1u) != 0u))
+            {
+                const uint8_t nr = wf_sreg[base];
+                wf_mop_put(eng, mc++, wf_mop_pack(WF_MOP_MOV_RR, 3u, nr, wf_val_reg(left), 0u, 0u, 0));
+                left = (left & ~UINT64_C(15)) | (uint64_t)nr;
+            }
+            if (rmem)
+            {
+                right = wf_expr_member(eng, right, rp + 1u, (path & 128u) != 0u, wf_sreg[base + 1u], &mc);
+            }
+            const uint32_t packed = wf_op_lut32[eng->tok_kind[op]] & ~UINT32_C(0x8000);
+            result = wf_expr_binary(eng, left, right, packed, 0u, 0u, &d_osp, &mc);
+        }
         eng->mop_count = mc;
-        value = wf_expr_spill_vtop_io_cold(eng);
-        mc = eng->mop_count;
+        out = (WfExprOut){ .v = result, .next_p = next, .cc = (d_osp >> 12) & 15u };
     }
-    else if (BUSTER_UNLIKELY(((BUSTER_WF_PUSH_MOVE_REGS >> ((uint32_t)value & 0x2fu)) & 1u) != 0u))
+    else
     {
-        const uint8_t reg = wf_sreg[slot];
-        wf_mop_put(eng, mc++, wf_mop_pack(WF_MOP_MOV_RR, 3u, reg, wf_val_reg(value), 0u, 0u, 0));
-        value = (value & ~UINT64_C(15)) | (uint64_t)reg;
+        out = wf_eval_expr_action(eng, p, d_osp);
     }
-    *cursor = mc;
-    return value;
-}
-
-static inline __attribute__((always_inline)) WfVal wf_expr_lane(__m512i values, uint32_t i)
-{
-    const __m512i picked = _mm512_permutexvar_epi64(_mm512_set1_epi64((long long)i), values);
-    return (WfVal)_mm_cvtsi128_si64(_mm512_castsi512_si128(picked));
+    return out;
 }
 
 BUSTER_WF_HOT_BE_PM
-static WfExprOut wf_expr_run_columns(
-    WfEngine* eng, __m512i values, uint32_t p, uint32_t end, uint64_t positions, uint32_t members,
-    uint64_t operators, uint64_t reductions, uint32_t n, uint32_t state)
+static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
 {
-    uint32_t mc = eng->mop_count;
-    const uint32_t base = (state >> 16) & 7u;
-    state &= ~UINT32_C(0xf000);
-    const __m512i move = _mm512_set1_epi64((long long)BUSTER_WF_PUSH_MOVE_REGS);
-    const __m512i idx = _mm512_and_si512(values, _mm512_set1_epi64(0x2f));
-    const __mmask8 scratch = _mm512_test_epi64_mask(_mm512_srlv_epi64(move, idx), _mm512_set1_epi64(1));
-    const uint32_t effects = members | scratch;
-    uint32_t first = 0u;
-    uint32_t k = 0u;
-    for (;;)
-    {
-        const uint32_t j = (uint32_t)reductions & 7u;
-        const uint32_t r = ((uint32_t)reductions >> 3) & 7u;
-        // Interleave observable reads with reductions in exactly source order.
-        // Plain leaves need no work unless they must move or wait in memory.
-        if (first <= r)
-        {
-            const uint32_t new_mask = _bzhi_u32(UINT32_MAX, r + 1u) & (UINT32_MAX << first);
-            if ((effects & new_mask) != 0u || base + r - k > 5u || mc >= BUSTER_WF_MOP_RING_CAP - 128u)
-            {
-                for (uint32_t i = first; i <= r; i += 1u)
-                {
-                    if (BUSTER_UNLIKELY(mc >= BUSTER_WF_MOP_RING_CAP - 128u))
-                    {
-                        eng->mop_count = mc;
-                        wf_flush_mops_cold(eng);
-                        mc = eng->mop_count;
-                    }
-                    const uint32_t slot = base + i - k;
-                    WfVal v = wf_expr_lane(values, i);
-                    if ((members & (1u << i)) != 0u)
-                    {
-                        const uint32_t q = p + (uint8_t)(positions >> (8u * i)) + 1u;
-                        v = wf_expr_member(eng, v, q, eng->tok_kind[q] == WF_TOK_ARROW, wf_sreg[slot], &mc);
-                    }
-                    if (i < r)
-                    {
-                        v = wf_expr_wait(eng, v, slot, (uint8_t)(operators >> (8u * i)), &mc);
-                    }
-                    values = _mm512_mask_set1_epi64(values, (__mmask8)(1u << i), (long long)v);
-                }
-            }
-            first = r + 1u;
-        }
-        if (n == 0u)
-        {
-            break;
-        }
-        const uint32_t op = wf_op_lut32[(uint8_t)(operators >> (8u * j))] & ~UINT32_C(0x8000);
-        const uint32_t slot = r - k - 1u;
-        k += 1u;
-        WfVal v = wf_expr_binary(eng, wf_expr_lane(values, j), wf_expr_lane(values, r), op, n - k, slot, &state, &mc);
-        if (k == n)
-        {
-            values = _mm512_set1_epi64((long long)v);
-            break;
-        }
-        reductions >>= 8;
-        if ((((uint32_t)reductions >> 3) & 7u) > r)
-        {
-            v = wf_expr_wait(eng, v, base + slot, (uint8_t)(operators >> (8u * r)), &mc);
-            state &= ~UINT32_C(0xf000);
-        }
-        values = _mm512_mask_set1_epi64(values, (__mmask8)(1u << r), (long long)v);
-    }
-    eng->mop_count = mc;
-    return (WfExprOut){ .v = wf_expr_lane(values, 0u), .next_p = end, .cc = (state >> 12) & 15u };
+    const WfTile* const tile = eng->tile;
+    const uint32_t path = p >= tile->shape_start && p < tile->shape_end ? tile->tok_len_buf0[p] : 0u;
+    return (path & 1u) != 0u ? wf_expr_packet_emit(eng, p, d_osp, path) : wf_eval_expr_action(eng, p, d_osp);
 }
 
-// Prove the complete flat infix grammar with alternating masks. One member
-// selection per primary is allowed. All other grammar, stack pressure and
-// nonlocal names stay with the ordinary walk before we have emitted anything.
-static inline __attribute__((always_inline)) bool wf_expr_matrix(WfEngine* eng, uint32_t p, uint32_t state, WfExprOut* out)
-{
-    bool ok = false;
-    const uint8_t* const kinds = eng->tok_kind + p;
-    const __m256i k = _mm256_loadu_si256((const __m256i*)kinds);
-    // Atom, member link, infix, arrow, hard stop, comma stop and literal
-    // are independent bits. The two bytes of each probe select alternating
-    // grammatical roles. A stop is accepted only at the first mismatch.
-    static const uint8_t classes[64] __attribute__((aligned(64))) = {
-        [WF_TOK_IDENT] = 1u, [WF_TOK_INT] = 0x81u,
-        [WF_TOK_DOT] = 2u, [WF_TOK_ARROW] = 10u,
-        [WF_TOK_EOF] = 16u, [WF_TOK_RPAREN] = 16u, [WF_TOK_SEMI] = 16u,
-        [WF_TOK_RBRACE] = 16u, [WF_TOK_RBRACKET] = 16u, [WF_TOK_COLON] = 16u,
-        [WF_TOK_COMMA] = 32u,
-        [WF_TOK_ASSIGN ... WF_TOK_SHR_ASSIGN] = 4u,
-        [WF_TOK_BITOR ... WF_TOK_PERCENT] = 4u,
-    };
-    const __mmask32 in_range = _mm256_cmplt_epu8_mask(k, _mm256_set1_epi8(64));
-    const __m256i tag = _mm256_maskz_permutex2var_epi8(in_range, _mm256_load_si256((const __m256i*)classes),
-                                                        k, _mm256_load_si256((const __m256i*)(classes + 32)));
-    const uint32_t syntax = _mm256_test_epi8_mask(tag, _mm256_set1_epi16(0x0601));
-    const uint32_t terminators = _mm256_test_epi8_mask(tag, _mm256_set1_epi8((state & 0x40u) != 0u ? 16 : 48));
-    const uint32_t stop = (syntax + 1u) & ~syntax;
-    if ((stop & terminators & 0xaaaaaaaau) != 0u && (state & 0xff00003fu) == 0u)
-    {
-        const uint32_t mask = stop - 1u;
-        const uint32_t len = (uint32_t)__builtin_ctz(stop);
-        const uint32_t ints = (uint32_t)_mm256_movemask_epi8(tag);
-        const uint32_t links = mask & _mm256_test_epi8_mask(tag, _mm256_set1_epi8(2));
-        const uint32_t arrows = _mm256_test_epi8_mask(tag, _mm256_set1_epi8(8));
-        const uint32_t ops = mask & 0xaaaaaaaau & ~links;
-        const uint32_t n = (uint32_t)__builtin_popcount(ops);
-        const uint32_t bad = links & ((ints << 1) | (ints >> 1) | (links << 2));
-        if (n == 0u && links == 0u && eng->mop_count < BUSTER_WF_MOP_RING_CAP - 128u)
-        {
-            const uint32_t d = eng->tok_data[p];
-            const bool id = (ints & 1u) == 0u;
-            const WfBind value = eng->binds[id ? d : 0u];
-            if (!id || (value & BUSTER_WF_VAL_FAST_LOCAL) != 0u)
-            {
-                out->v = id ? value : wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, (int32_t)d);
-                out->next_p = p + 1u;
-                out->cc = 0u;
-                ok = true;
-            }
-        }
-        else if (bad == 0u && n <= 7u)
-        {
-            const uint32_t starts = 1u | (ops << 1);
-            const __m256i seq = _mm256_setr_epi8(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
-                                                   16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31);
-            const __m128i pos = _mm256_castsi256_si128(_mm256_maskz_compress_epi8(starts, seq));
-            const __m256i ix = _mm256_cvtepu8_epi32(pos);
-            const __mmask8 live = (__mmask8)((2u << n) - 1u);
-            const __mmask8 names = live & (__mmask8)~_pext_u32(ints, starts);
-            const __m512i lo = _mm512_loadu_si512(eng->tok_data + p);
-            const __m512i hi = _mm512_loadu_si512(eng->tok_data + p + 16u);
-            const __m256i data = _mm512_castsi512_si256(_mm512_permutex2var_epi32(lo, _mm512_zextsi256_si512(ix), hi));
-            const __m512i tag = _mm512_set1_epi64((long long)wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, 0));
-            const __m512i literal = _mm512_or_si512(tag, _mm512_slli_epi64(_mm512_cvtepu32_epi64(data), 32));
-            const __m512i values = _mm512_mask_i32gather_epi64(literal, names, data, eng->binds, 8);
-            const __mmask8 fast = _mm512_test_epi64_mask(values, _mm512_set1_epi64(BUSTER_WF_VAL_FAST_LOCAL));
-            const __mmask8 indirect = (__mmask8)_pext_u32(arrows >> 1, starts);
-            const __mmask8 slow = _mm512_test_epi64_mask(values, _mm512_set1_epi64(BUSTER_WF_VAL_IMM | (BUSTER_WF_TY_ARRAY << 8)));
-            if (((names & ~fast) | (indirect & slow)) == 0u)
-            {
-                const __m128i operators = _mm256_castsi256_si128(_mm256_maskz_compress_epi8(ops, k));
-                const uint64_t positions = (uint64_t)_mm_cvtsi128_si64(pos);
-                const uint32_t members = _pext_u32(links >> 1, starts);
-                const uint64_t actions = n > 1u ? wf_expr_columns(operators, n) : n << 3;
-                *out = wf_expr_run_columns(eng, values, p, p + len, positions, members,
-                                           (uint64_t)_mm_cvtsi128_si64(operators), actions, n, state);
-                ok = true;
-            }
-        }
-    }
-    return ok;
-}
 #endif
 
 #if BUSTER_WF_WALK_IR
@@ -401,7 +248,7 @@ __attribute__((noinline, section(".text.wf_opt_b1")))
 static WfB1Val wf_sink_walk_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
 #else
 BUSTER_WF_HOT_BE_PM
-static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
+static WfExprOut wf_eval_expr_action(WfEngine* eng, uint32_t p, uint32_t d_osp)
 #endif
 {
     const uint8_t* const restrict kinds = eng->tok_kind;
@@ -434,7 +281,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
         wf_fail_cold(eng, "expression stack capacity exceeded");
         result = (WfExprOut){ .v = wf_val_pack((uint8_t)((d_osp >> 8) & 15u), 0u, wf_ty_scalar(2u, false), 0), .next_p = p, .cc = 0u };
     }
-    else if (!wf_expr_matrix(eng, p, d_osp, &result))
+    else
     {
 #endif
         uint32_t vsp = 0u;

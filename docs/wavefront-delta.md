@@ -199,3 +199,35 @@ register version (`tree3`) used 107.032 M and 506.485 M traced instructions vs 1
 and 502.484 M. Removing work on a parser stack does little for the common cost of deciding
 what kind of expression this is, reading a name, choosing the operand conversions and
 emitting the result. A useful vector group would need to span many independent operations.
+
+## Filling lanes across statements
+
+Adjacent compatible statements give little more room. At each of the 74,601 statement
+visits in the SQLite trace I tested a local assignment from a local or integer, allowing
+one field on either operand, before checking types. Only 1,970 such statements participated
+in runs of at least two in the 32-token windows, and 410 in runs of four or more. For
+RAD the corresponding figures were 2,828 and 533 at 113,390 visits.
+
+I tried doing the syntax work for **all possible starts** in parallel, even though
+the decisions about where to enter the walk have to stay sequential. After preprocessing,
+the length byte of each token in the current function is available. The first variant
+propagates terminal bits backwards across fields and operators. The second uses a nibble
+per operand. A permutation by each operand's end reads its operator, and another permutation
+reads a possible complete right operand. Windows advance by 56 tokens so that a form of
+eight tokens can straddle the boundary. Truncating a nested expression still takes precedence.
+Bindings and the evaluation of accesses stay on the original timeline.
+
+The second variant (`ribbon2`) dispatched 15,657 of 50,674 SQLite calls to the new reader.
+It used 104.918 M and 503.146 M traced instructions, including the cost of the new pass.
+Inlining the reader into the ordinary walk increased the evaluator's code size to 6,416
+bytes and lost almost all the SQLite saving. Sharing the typed reduction as a separate
+function instead increased dynamic saves and restores.
+
+A further experiment (`ribbon6`) put declaration shapes in the same bytes. An even nonzero
+descriptor points to a declarator's name. Only a typedef binding or the keyword `int` may
+activate one. The binding itself carries the type reader's eligibility check across uses,
+including scope restoration. An ambiguous `a * b` still takes its meaning from the binding at
+the point of use. This used 105.735 M and 505.118 M instructions. Testing 12,288 generated
+translation units with typedefs, shadowing, pointers, alignment, scope exits and invalid
+declarations yielded 10,419 accepted and 1,869 diagnosed, all matching the reference.
+Paying to check positions the reader never visits consumed the savings in the type reader.
