@@ -24,7 +24,7 @@ stand on this machine alone; the few side findings that rest on the 9700X say so
 | `radbin_main.c` | 1 | 25.41 ms | 25.36 ms | 0.998 (0.990 to 1.007) | no change | 129.3 M to 129.4 M | 1.001 |
 | `lnk.c` | 1 | 32.51 ms | 32.46 ms | 0.999 (0.994 to 1.003) | no change | 161.4 M to 161.6 M | 1.001 |
 
-**On the Ryzen 7 9700X, in addition.** The goal ruled that machine out; the owner lifted this during the session. The same harness, five corpora, every run under the shared lock. The slowest
+**On the Ryzen 7 9700X, in addition.** The goal ruled that machine out; the owner lifted this during the session and decided that these results stay. The same harness, five corpora, every run under the shared lock. The slowest
 single placement reads 1.0049, within the 1% gate.
 
 | corpus | `main` | prototype | time ratio, lowest to highest placement | speedup |
