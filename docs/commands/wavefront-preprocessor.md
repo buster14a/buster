@@ -221,6 +221,10 @@ opens it, with the `fstat` that `wf_pp_push_fd_cold` needs for every header, so 
 a `__has_include` that finds a file makes one `stat` more. Before, the directory was read as an empty header. The
 `driver` fixtures (`wf_dr_directory_headers`) hold it against clang.
 
+An include directory without entries is skipped once it has been listed, but not for a name that begins with a dot:
+`<../x.h>` leaves the directory, so it doesn't matter what is in it (#6707). Before, the next directory's `../x.h` was
+taken without a word. `wf_dr_empty_directory` holds it against clang.
+
 - **Fixtures**: `src/samples/compiler/include`, checked in C by `wf_gates`' `self` gate (`wf_gate_self_include`):
   missing `<...>`, `"..."`, generated header and probe, `#include_next` with no later file, one of them over a stale
   object; and the controls, the generated header present (`-Igen`), `#include_next` reaching `next_b`, `__has_include`,
