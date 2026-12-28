@@ -4564,6 +4564,37 @@ static void wf_vl_old_declarators(WfFx* fx)
     }
 }
 
+// `register` far before the label of a file-scope object (#5901). A tile ends behind a whole declaration alone, so at every tile
+// target the specifiers are still there when the label is read; also where an initializer goes over many tiles.
+static void wf_vl_far_register(WfFx* fx)
+{
+    static const char* const heads[2] = { "register struct __attribute__((packed)) T { ", "register unsigned long sp[] __asm__(\"rsp\") = { " };
+    static const char* const tails[2] = { "} *sp __asm__(\"rsp\");\n", "};\n" };
+    static const char* const targets[8] = { "16", "17", "64", "100", "256", "1000", "4096", "49152" };
+    for (uint32_t form = 0u; form < 2u; form += 1u)
+    {
+        FILE* const fp = fopen(wf_dr_at(fx, "far.c"), "wb");
+        if (wf_fx_need(fx, fp != NULL ? 0 : 1, "writing far.c"))
+        {
+            fprintf(fp, "int before(register int x) { return x; }\n%s", heads[form]);
+            for (uint32_t i = 0u; i < (form == 0u ? 400u : 60000u); i += 1u)
+            {
+                fprintf(fp, form == 0u ? "int m%u; " : "%u, ", i);
+            }
+            fputs(tails[form], fp);
+            fclose(fp);
+            for (uint32_t t = 0u; t < BUSTER_WF_FX_COUNT(targets); t += 1u)
+            {
+                const int rc = BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "--tile-target", targets[t], "-c", "-w", wf_dr_at(fx, "far.c"), "-o", wf_dr_at(fx, "far.o"));
+                if (!wf_fx_exited_refusing(rc) || !wf_file_has(fx->log, "'sp' is a register variable at file scope"))
+                {
+                    wf_fx_fail(fx, "a register variable far before its label, form %u: not refused at tile target %s (exit %d)", form, targets[t], rc);
+                }
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 12. Relocations
 // ---------------------------------------------------------------------------
@@ -5266,6 +5297,7 @@ static WfVlCheck* const wf_vl_checks[] = {
     wf_vl_inline_linkage,
     wf_vl_always_linkage,
     wf_vl_old_declarators,
+    wf_vl_far_register,
     wf_vl_narrow_calls,
     wf_vl_variadic_long_double,
     wf_vl_aligned_arguments,
