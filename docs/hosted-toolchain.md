@@ -86,10 +86,10 @@ other branches read.
 
 The key hashes the lock and `hosted-release.c`, which holds the member list and
 the recipe. Only `prepare-hosted-tools.yml`'s own runs on main (its daily
-schedule, or a dispatch) make and save the entry, so no run's preparation
-waits for it. After a change to either file, until main's next such run, those
-items miss and read the full inputs exactly as before; dispatch the workflow to
-seed the entry at once. An entry that doesn't verify is dropped and the item
+schedule, or a dispatch) make and save the entry, so no run's preparation waits
+for it. Without it those
+items read the full inputs, 1.27 GB instead of 235 MB, and say so in a notice.
+Dispatch the workflow then. An entry that doesn't verify is dropped and the item
 falls back the same way: `.github/actions/release-inputs` verifies it before it
 decides whether to restore the full cache, for the `hosted-tools` action and the
 two jobs that read the caches alone. Delete a corrupt entry as below.
@@ -312,7 +312,8 @@ says the resolution carried them. The job then publishes
 the bundle as the attempt's companion artifact, `ARTIFACT-NAME-offline`, on
 every run (kept 1 day). As for the release inputs, only a push, dispatch or
 scheduled run on `main` saves the cache: `prepare-hosted-tools.yml`'s own daily
-schedule (05:41 UTC) keeps it fresh.
+schedule (05:41 UTC) keeps it fresh. Dispatch it after a change to
+`setup-hosted.c`, `hosted-offline.c`, `fetch-pinned.c` or `cached-download.c`.
 
 **Consumers.** The `hosted-tools` action downloads the companion artifact. It
 reads no cache: the artifact is this run's resolution, so every job of the run
