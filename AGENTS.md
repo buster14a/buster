@@ -244,9 +244,10 @@ accommodate module detail.
   the module's `test-*` for the linker). Don't repeat passes on unchanged code.
 - Benchmark a change to a default path, a throughput claim, or what another
   rule here asks to be measured: one complete main-vs-head experiment on the
-  9700X, with its numbers in the PR (`wf_bench --sweep` for the wavefront
-  compiler, `wf_bench --linker` for the linker; don't script them again). Complete means all that the owning guide
-  requires (placements, copies, controls, the 1% gate), not one placement.
+  9700X, [after review](docs/commands/wavefront-timing.md#when), with its numbers
+  in the PR (`wf_bench --sweep` for the compiler, `--linker` for the linker;
+  don't script them again). Complete means all that the owning guide
+  requires (placements, copies, controls, the 1% gate).
   Repeat it when the tested source, its base or a configuration it covers
   changes in a way that can move the result, or noise hides the answer.
 - Check as much as needed for wrong code, a hard-to-reproduce failure, and the
