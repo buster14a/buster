@@ -785,6 +785,13 @@ struct B2nStore
 
 #define BUSTER_B2N_MARK (1 << 24) // more than a frame has, and a multiple of every width: added to a slot's displacement, it finds the store in K-Emit's code
 
+// Whether M stores a register to a wide slot: a spill, or a parameter that lives there from the start.
+static bool b2n_is_wide_store(const WfOptPhysMop* m)
+{
+    const bool param = m->op == WF_MOP2_PARAM_IN && (m->flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u;
+    return (m->op == WF_MOP2_SPILL_STORE || param) && m->width > 16u && m->disp >= 0 && m->disp < BUSTER_B2N_MARK;
+}
+
 // Whether B2's checker refuses F's function without one of the COUNT operations in PM and PC, a store to a wide slot: something reads
 // what it stores. *AT is the first such one.
 static bool b2n_store_matters(B2Faults* f, WfOptPhysMop* pm, WfOptPhysCert* pc, uint32_t* count, uint32_t* at)
@@ -794,7 +801,7 @@ static bool b2n_store_matters(B2Faults* f, WfOptPhysMop* pm, WfOptPhysCert* pc, 
     {
         const WfOptPhysMop pm0 = pm[k];
         const WfOptPhysCert pc0 = pc[k];
-        if (pm0.op == WF_MOP2_SPILL_STORE && pm0.width > 16u && pc0.vmop == BUSTER_WF_B2_VMOP_NONE)
+        if (b2n_is_wide_store(&pm0))
         {
             const size_t tail = (size_t)*count - k - 1u;
             memmove(&pm[k], &pm[k + 1u], tail * sizeof(*pm));
@@ -853,7 +860,7 @@ static bool b2n_find_store(B2nNative* n, uint32_t fi, B2nStore* store)
 static bool b2n_mark_store(WfOptB2FuncOut* b2, B2nStore store)
 {
     WfOptPhysMop* const m = &(store.edge ? b2->edge_mops : b2->pmops)[store.at];
-    const bool same = m->op == WF_MOP2_SPILL_STORE && m->width > 16u && m->disp >= 0 && m->disp < BUSTER_B2N_MARK;
+    const bool same = b2n_is_wide_store(m);
     m->disp += same ? BUSTER_B2N_MARK : 0;
     return same;
 }
