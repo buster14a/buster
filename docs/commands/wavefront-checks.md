@@ -607,22 +607,24 @@ control: exit 0 with a fresh object and depfile.
     message is what follows the first label. Its path words (any word holding a `/`) and the unit's file name are
     blanked first, so a token in a file or directory name does not count. The answer is `pass`, `missing`, `wrong` (diagnostics, none naming it: a wrong-stage failure) or `crash`.
   - **Promise:** did the driver keep its promise?
-  - **Location and wording:** the reported line against the manifest's, and the severity and message. These are
-    recorded, not judged.
+  - **Location and wording:** the reported line against the manifest's, which both compilers must give, and the severity
+    and message, which are recorded, not judged.
 
   A pair passes when its `-bad` half passes diagnostic and promise and its control passes promise without
   reporting the token. Rejecting both halves fails the pair. The summary reports the six diagnostics and the six
   controls separately: `c17-diag-01 buster-cc: diagnostics D/6, refusals R/6, controls C/6, pairs P/6, location
   parity L/6`.
-- **Required:** the digests, Clang passing all six pairs at the manifest's lines and the checker's self-test. The
-  self-test judges a missing diagnostic, a rejected control, a control that reports the token, a wrong diagnostic, a
+- **Required:** the digests, Clang and `buster-cc` passing all six pairs at the manifest's lines, and the checker's self-test.
+  The self-test judges a missing diagnostic, a rejected control, a control that reports the token, a wrong diagnostic, a
   token that appears only in a file or directory name or before the label, a stale object and a leftover depfile
   after a refusal, a warning without a refusal and a crash, and each must fail. It also checks pairs that reject both halves. Then `true` runs as the
   candidate, and it must miss all six diagnostics and fail all six controls.
-- **Advisory:** `buster-cc`'s results print after the gate's PASS line and do not fail it while any pair fails.
-  At `e5323c4` it compiled all twelve units with exit 0 and no output: diagnostics 0/6, refusals 0/6, controls 6/6.
-  The engine fixes belong to [#5564](https://github.com/buster14a/buster/issues/5564). Once all six pairs pass, the
-  candidate's pairs become required.
-- **Scope:** the shards grow in reviewed clause groups toward 200 distinct required diagnostics with controls.
+- **Pairs by clause:** `diag/clauses.txt` has 236 more, a line each: `CLAUSE|NAME|MESSAGE|INVALID|VALID`, from 6.4 to 6.10. It is where a new
+  pair goes. The `diag` suite has Clang (`-std=c17 -pedantic-errors`) and `buster-cc -std=c17` refuse the invalid unit and compile the valid
+  one. `buster-cc` must say MESSAGE and leave no object. The `errors` suite asks the same of `buster-opt -O2`. A violation that `main` accepts
+  has no pair: the issues under [#5564](https://github.com/buster14a/buster/issues/5564) add theirs.
+- **Count:** the suite prints `diagnostics: 242 C17 pairs`, the six and those by clause, and fails below issue #5636's target of 200. The
+  units of `wf_fx_diagnostics` (`gates_fixtures.c`) and `tokens-bad.txt` are required too, but don't count: some need GNU extensions, such as
+  case ranges, and several test one rule.
   GNU-profile checks, optional warnings and invalid programs without a diagnostic obligation stay outside that count.
   The subset cannot certify C17 conformance.
