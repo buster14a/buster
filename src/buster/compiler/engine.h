@@ -2748,6 +2748,13 @@ struct WfSwitchCase
     uint32_t label_id;
 };
 
+typedef struct WfSwitchCaseHi WfSwitchCaseHi;
+struct WfSwitchCaseHi
+{
+    int64_t val_hi;
+    int64_t hi_hi;
+};
+
 typedef struct WfSwitchFrame WfSwitchFrame;
 struct WfSwitchFrame
 {
@@ -4066,6 +4073,8 @@ struct WfEngine
     uint32_t dead_name_cap;
     uint32_t dead_names_first[BUSTER_WF_DEAD_NAMES_FIRST]; // enough for most units, which then need no new page
     WfSwitchKnown switch_known[16]; // by switch_stack's index
+    WfSwitchCaseHi* switch_cases_hi; // lazy 2048-entry high 64-bit halves for __int128 switches (#6239)
+    void* b1_switch_i128_cases; // lazy 2048-entry B1 case pool for __int128 switches (#6239)
     uint8_t ctrl_leaves[BUSTER_WF_MAX_CONTROL]; // by control frame: BUSTER_WF_LEAVES_* of the jumps in its statement
     // The operands that wait in the integer constants being read (wf_eval_const_expr_named_cold), WfConsts: one stack for an
     // expression and those inside its types, `sizeof(int[sizeof(int[...` among them, whose readers call one another. At the
