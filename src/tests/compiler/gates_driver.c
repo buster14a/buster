@@ -801,17 +801,25 @@ static void wf_dr_accepted(WfFx* fx)
         "-isystem A -I B order.c", "-isystemA -IB order.c", "-I A -isystem B order.c", "-iquote A -I B order.c", "-iquote Q -I Q quote.c",
         "-iquote Q quote.c", "-iquoteQ quote.c", "-idirafter d1 after.c", "-idirafterd1 after.c", "-idirafter A -I B order.c",
         "-isystem A -idirafter B order.c", "-include Q/q.h t.c",
+        // A directory that is given twice, in any spelling, is searched once (#6574).
+        "-I A -I B -isystem A order.c", "-I A -I B -isystem A/../A order.c", "-I A/. -I B -idirafter A order.c", "-I B -isystem A -isystem B order.c",
+        "-isystem A -isystem B -isystem A order.c", "-I A -I B -I A order.c", "-I A -I A/. -I B next.c", "-isystem A -isystem ./A -isystem B next.c",
+        "-iquote A -I A -I B next.c", "-iquote A -iquote A/. -I B -isystem B next.c", "-I none -I A -I none -I B next.c",
+        "-I A -I B -I /usr/include -I d1 after.c",
     };
     // Each header defines `which`, so the header chosen shows in the linked program's output.
     static const WfDrFile files[] = {
         { "A/x.h", "int which = 1;\n" },
         { "B/x.h", "int which = 2;\n" },
+        { "A/next.h", "#ifdef AGAIN\nint which = 6;\n#else\n#define AGAIN\n#include_next <next.h>\n#endif\n" },
+        { "B/next.h", "int which = 5;\n" },
         { "Q/time.h", "#define QUOTE_SERVED_ANGLED 1\n" },
         { "Q/q.h", "int which = 3;\n" },
         { "d1/after.h", "int which = 4;\n" },
         { "order.c", "#include <x.h>\nint get(void) { return which; }\n" },
         { "quote.c", "#include <time.h>\n#include \"q.h\"\n#ifdef QUOTE_SERVED_ANGLED\nint get(void) { return -1; }\n#else\n"
                      "int get(void) { return which + (int)sizeof(time_t); }\n#endif\n" },
+        { "next.c", "#include <next.h>\nint get(void) { return which; }\n" },
         { "after.c", "#include <after.h>\nint get(void) { return which; }\n" },
         { "macros.c", "#ifndef _REENTRANT\n#define _REENTRANT 0\n#endif\n#ifndef __STRICT_ANSI__\n#define __STRICT_ANSI__ 0\n#endif\n"
                       "int get(void) { return (int)(__STDC_VERSION__ % 100000) * 1000 + __STDC_HOSTED__ * 100 + _REENTRANT * 10 + __STRICT_ANSI__; }\n" },

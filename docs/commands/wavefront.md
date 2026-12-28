@@ -138,6 +138,8 @@ the `-idirafter` directories, each kind in command-line order. The driver passes
 with `inc_quote_count`, `inc_isystem_count` and `inc_after_count`; `wf_pp_init_sys_dirs_cold` puts the system
 directories between `-isystem` and `-idirafter` and sets `inc_sys_start` at the first `-isystem` directory, so
 `-isystem` headers are system headers for `-MMD`. The VFS and preamble-pool keys include the three counts.
+A directory that is given twice is searched once, by device and inode and not by its spelling (#6574): where it comes
+first, or in its place among the `-isystem`, system and `-idirafter` directories if it is one of those.
 
 **Depfiles** (`wf_cli_write_depfile`): before a unit's object is published, `-MD`/`-MMD` write one make rule to `-MF`'s file or
 to the object's path with `.d` for its suffix. Its targets are the `-MT`/`-MQ` ones or the object (quoted as `-MQ`
