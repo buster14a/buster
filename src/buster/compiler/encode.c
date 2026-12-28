@@ -3634,21 +3634,10 @@ static void wf_write_relas(const WfEngine* eng, const WfObjReloc* relocs, uint32
         const __m128i number = _mm_mask_i32gather_epi32(section, (const int*)eng->sym_remap, sym, unit, 4);
         const __m512i named = _mm512_mask_permutexvar_epi32(r, 0x2222, records, _mm512_castsi128_si512(number));
         const __m512i signs = _mm512_srai_epi32(r, 31);
-        const __m512i words = _mm512_permutex2var_epi32(named, first, signs);
-        const __m256i rest = _mm512_castsi512_si256(_mm512_permutex2var_epi32(named, last, signs));
+        const uint32_t words = _bzhi_u32(UINT32_MAX, 6u * n);
         uint32_t* const to = (uint32_t*)(void*)(out + i);
-        if (BUSTER_LIKELY(n == 4u))
-        {
-            // The file's pages are new, and the first store to one of them is slow under a mask.
-            _mm512_storeu_si512((void*)to, words);
-            _mm256_storeu_si256((__m256i*)(void*)(to + 16u), rest);
-        }
-        else
-        {
-            const uint32_t used = _bzhi_u32(UINT32_MAX, 6u * n);
-            _mm512_mask_storeu_epi32(to, (__mmask16)used, words);
-            _mm512_mask_storeu_epi32(to + 16u, (__mmask16)(used >> 16u), _mm512_castsi256_si512(rest));
-        }
+        _mm512_mask_storeu_epi32(to, (__mmask16)words, _mm512_permutex2var_epi32(named, first, signs));
+        _mm512_mask_storeu_epi32(to + 16u, (__mmask16)(words >> 16u), _mm512_permutex2var_epi32(named, last, signs));
     }
 }
 
@@ -4188,15 +4177,7 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
                                 map_lim = eng->elf_map_pop_end < eng->elf_map_file_size ? eng->elf_map_pop_end : eng->elf_map_file_size;
                             }
                             st_name = strtab_w;
-                            if (BUSTER_LIKELY(sl <= 32u && (noff & BUSTER_WF_IDENT_SRC_BIT) != 0u &&
-                                              strtab_off + strtab_w + 32u <= map_lim))
-                            {
-                                _mm256_storeu_si256((__m256i*)(strtab_dst + strtab_w), _mm256_loadu_si256((const __m256i*)nm));
-                            }
-                            else
-                            {
-                                memcpy(strtab_dst + strtab_w, nm, sl);
-                            }
+                            memcpy(strtab_dst + strtab_w, nm, sl);
                             strtab_dst[strtab_w + sl] = 0;
                             strtab_w += nl;
                         }
