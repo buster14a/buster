@@ -650,3 +650,191 @@ int pp_plan_sum(void)
     return PP_OUTER PP_CALLS(9);
 }
 const char pp_plan_blanks_again[] = PP_B1 "|" PP_STR(PP_OUTER) "|" PP_B3 "|" PP_STR(PP_CALLS(4));
+
+// 19. Two macros that are a parenthesis each can enclose a comma that a plan takes for the call's (#6207). They stand in front of the
+//     other macros whose parentheses don't match: the first one that is read has all plans look for them.
+#define PP_O_LEFT (
+#define PP_O_RIGHT )
+#define PP_O_FIRST(a, ...) a
+#define PP_O_GROUPED(p, q) PP_O_FIRST(p 1, 2 q)
+
+int pp_grouped(void)
+{
+    return PP_O_GROUPED(PP_O_LEFT, PP_O_RIGHT);
+}
+
+// 20. A pasted name that a macro hands to another one is replaced before that call (C17 6.10.3.1p1), so a plan with the call written
+//     out can't use it (#6207). A row for each place that the name can have, and one where it names no macro.
+enum
+{
+    pp_h_value = 40,
+    pp_h_value_1 = 7,
+    PP_H_NAME_char_1 = 8,
+    PP_H_DECL_sinf = 6,
+};
+#define PP_H_CAT(a, b) PP_GLUE2(a, b)
+#define PP_H_SECOND(a, b, ...) b
+#define PP_H_PROBE(x) PP_H_SECOND(x 1, 0)
+#define PP_H_COMMA_int ,
+#define PP_H_HAS_COMMA(x) PP_H_PROBE(PP_H_COMMA_##x)
+#define PP_H_SEQ_int 1)(
+#define PP_H_ONE(_) PP_H_TWO
+#define PP_H_TWO(_) PP_H_THREE
+#define PP_H_P_PP_H_TWO 12
+#define PP_H_P_PP_H_THREE 13
+#define PP_H_COUNT(seq) PP_H_CAT(PP_H_P_, PP_H_ONE seq)
+#define PP_H_COUNT_OF(x) PP_H_COUNT((PP_H_SEQ_##x))
+#define PP_H_NAME_int pp_h_value
+#define PP_H_FIELD(x) PP_H_CAT(PP_H_NAME_##x, _1)
+#define PP_H_OPS_int (3, 4)
+#define PP_H_SUB(a, b) ((a) - (b))
+#define PP_H_SUB_int(a, b) ((a) * (b))
+#define PP_H_CALL(f, args) f args
+#define PP_H_USE(x) PP_H_CALL(PP_H_SUB, PP_H_OPS_##x)
+#define PP_H_USE_BOTH(x) PP_H_CALL(PP_H_SUB_##x, PP_H_OPS_##x)
+#define PP_H_USE_ARGS(x, args) PP_H_CALL(PP_H_SUB_##x, args)
+#define PP_H_APPLY(x, args) PP_H_SUB_##x args
+// glibc's math.h: the paste is the second operand of another one.
+#define PP_H_DECL_sin 5
+#define PP_H_DECL_cosq 9
+#define PP_H_sinq PP_H_cosq
+#define PP_H_DECL(name) PP_H_CAT(PP_H_DECL_, name)
+#define PP_H_VEC(name, suffix) PP_H_DECL(PP_H_CAT(name, suffix))
+#define PP_H_DECL_PP_H_cosq 10
+#define PP_H_BOTH(x, y) PP_H_CAT(PP_H_LEFT_##x, PP_H_RIGHT_##y)
+#define PP_H_LEFT_1 pp_h_
+#define PP_H_RIGHT_2 value
+#define PP_H_LEFT_3 pp_h_value
+#define PP_H_RIGHT_4 _1
+#define PP_H_THREE(a, b) PP_H_CAT(PP_H_CAT(PP_H_WHOLE_, PP_H_CAT(a, b)), _1)
+#define PP_H_WHOLE_xy pp_h_value
+#define PP_H_PLAIN pp_h_value
+#define PP_H_ALONE(x, y) PP_H_CAT(x##y, _1)
+#define PP_H_SUFFIXED(x) PP_H_CAT(x##_t, _1)
+#define pp_h_x_t pp_h_value
+#define PP_H_FN_int 10 - PP_H_SUB
+#define PP_H_CALLED(x) PP_H_FN_##x(9, 4)
+// The same through a macro whose plan is there already, which is put into this one's.
+#define PP_H_HAS_AGAIN(x) PP_H_PROBE(PP_H_COMMA_##x)
+#define PP_H_FIELD_AGAIN(x) PP_H_FIELD(x)
+// An empty parameter beside other tokens leaves them to the paste.
+#define PP_H_PREFIXED(p) PP_H_CAT(pp_h_, p value)
+
+const int pp_handed[] = {
+    PP_H_HAS_COMMA(int),
+    PP_H_HAS_COMMA(char),
+    PP_H_HAS_COMMA(later),
+    PP_H_COUNT_OF(int),
+    PP_H_COUNT_OF(char),
+    PP_H_FIELD(int),
+    PP_H_FIELD(char),
+    PP_H_USE(int),
+    PP_H_USE_BOTH(int),
+    PP_H_USE_ARGS(int, (5, 6)),
+    PP_H_APPLY(int, (7, 8)),
+    PP_H_VEC(sin, ),
+    PP_H_VEC(sin, f),
+    PP_H_VEC(PP_H_sin, q),
+    PP_H_BOTH(1, 2),
+    PP_H_BOTH(3, 4),
+    PP_H_THREE(x, y),
+    PP_H_ALONE(PP_H_PLAIN, ),
+    PP_H_SUFFIXED(pp_h_x),
+    PP_H_CALLED(int),
+    PP_H_PROBE(5),
+    PP_H_HAS_AGAIN(int),
+    PP_H_FIELD_AGAIN(int),
+    PP_H_PREFIXED(),
+#define PP_H_COMMA_later ,
+    PP_H_HAS_COMMA(later),
+#undef PP_H_COMMA_int
+    PP_H_HAS_COMMA(int),
+};
+const unsigned pp_handed_count = sizeof(pp_handed) / sizeof(pp_handed[0]);
+
+// A __COUNTER__ beside an operand of several tokens counts once.
+int pp_counted_paste(void)
+{
+    int before = __COUNTER__;
+    PP_H_CAT(int pp_h_counted, __COUNTER__) = 0;
+    return __COUNTER__ - before;
+}
+
+// 21. The other ways in which a call written out in a plan can be another call than the one of the rescan (#6207).
+enum
+{
+    PP_R_TAKE = 21,
+};
+#define PP_R_PAIR 1, +5
+#define PP_R_REST(a, ...) (0 __VA_ARGS__)
+#define PP_R_WRAP(p) PP_R_REST(p)
+#define PP_R_SPLIT 3) + (4
+#define PP_R_DOUBLE(p) (p * 2)
+#define PP_R_HAND(p) PP_R_DOUBLE(p)
+#define PP_R_FIXED() PP_R_DOUBLE(PP_R_SPLIT)
+#define PP_R_OPEN (1 +
+#define PP_R_CLOSED(p) PP_R_DOUBLE(p 2))
+// The same `3) + (4` from each kind of macro, before it has a plan of its own and with one.
+#define PP_R_FRESH 3) + (4
+#define PP_R_FRESH_FIXED() PP_R_DOUBLE(PP_R_FRESH)
+#define PP_R_SPLITS() 3) + (4
+#define PP_R_CALL_FIXED() PP_R_DOUBLE(PP_R_SPLITS())
+#define PP_R_CALL_AGAIN() PP_R_DOUBLE(PP_R_SPLITS())
+#define PP_R_LEFT (
+#define PP_R_RIGHT )
+#define PP_R_TOKEN_FIXED() PP_R_DOUBLE(3 PP_R_RIGHT + PP_R_LEFT 4)
+#define PP_R_ID(x) x
+#define PP_R_FOO 1
+#define PP_R_ALIAS PP_STR1
+#define PP_R_ALIASED() PP_R_ALIAS(PP_R_FOO)
+#define PP_R_FIRST(a, ...) a
+#define PP_R_PICK() PP_R_FIRST
+#define PP_R_PICKED() PP_R_PICK()(PP_R_PAIR, 9)
+#define PP_R_ALL(...) (__VA_ARGS__)
+#define PP_R_GOT_1(a, b) ((a) * 10 + (b))
+#define PP_R_GET(p) PP_R_GOT_##p
+#define PP_R_ARGS (6, 7)
+#define PP_R_LATE(x) PP_H_SUB PP_H_OPS_##x
+#define PP_R_BEFORE(f, x) f PP_H_OPS_##x
+#define PP_R_GIVE() PP_R_TAKE
+#define PP_R_TAKE(p) (p + PP_R_GIVE())
+#define PP_R_OUT(p) PP_R_GIVE()(p)
+
+const int pp_rescanned[] = {
+    PP_R_WRAP(PP_R_PAIR),
+    PP_R_HAND(PP_R_SPLIT),
+    PP_R_FIXED(),
+    PP_R_CLOSED(PP_R_OPEN),
+    PP_R_FRESH_FIXED(),
+    PP_R_CALL_FIXED(),
+    (PP_R_SPLITS()),
+    PP_R_CALL_AGAIN(),
+    PP_R_TOKEN_FIXED(),
+    sizeof(PP_R_ALIASED()),
+    PP_R_PICKED(),
+    PP_R_ALL(PP_R_GET(1) PP_R_ARGS),
+    PP_R_ID(PP_R_LATE(int)),
+    PP_R_OUT(2),
+};
+const unsigned pp_rescanned_count = sizeof(pp_rescanned) / sizeof(pp_rescanned[0]);
+
+// The macros around a paste stay hidden in what the pasted name stands for.
+static int PP_R_LOOP_1(int a)
+{
+    return a + 40;
+}
+#define PP_R_OBJ_1 PP_R_LOOP_1(1) + 1
+#define PP_R_LOOP_1(a) PP_R_OBJ_##a
+#define PP_R_START(x) PP_R_LOOP_1(x)
+
+int pp_hidden_paste(int v)
+{
+    return PP_R_START(1) + v;
+}
+
+// Only here, where the file ends, does an argument that is a function-like macro's name alone stay in the plan: before, a `(`
+// could follow it.
+int pp_name_before_paste(int v)
+{
+    return PP_R_ID(PP_R_BEFORE(PP_H_SUB, int)) * v;
+}

@@ -300,7 +300,7 @@ owner pp           WfEngine.line_ident_id WfEngine.file_ident_id WfEngine.counte
 owner pp           WfEngine.pp_if_* WfEngine.pp_elif_resume WfEngine.pp_deferred_* WfEngine.pp_stream_* WfEngine.pp_counter WfEngine.pp_macro_* \
                    WfEngine.pp_sys_dirs_inited WfEngine.pp_base_seeded WfEngine.pp_predefs_seeded WfEngine.pp_tok_* WfEngine.pp_param_* \
                    WfEngine.pp_hs_* WfEngine.pp_flat_* WfEngine.pp_dep_* WfEngine.pp_work_* WfEngine.pp_spill* WfEngine.pp_plan_* WfEngine.pp_tmpl* \
-                   WfEngine.pp_bc* WfEngine.pp_p2_state WfEngine.pp_has_line_macros WfEngine.pp_dyn_unit_bound WfEngine.pp_pragma_pending \
+                   WfEngine.pp_bc* WfEngine.pp_p2_state WfEngine.pp_has_line_macros WfEngine.pp_has_split_parens WfEngine.pp_dyn_unit_bound WfEngine.pp_pragma_pending \
                    WfEngine.pp_exp_frames
 owner pp           WfEngine.inc_depth WfEngine.inc_stack WfEngine.inc_cont WfEngine.inc_dir_fds WfEngine.inc_dir_misses WfEngine.inc_dir_has_bloom \
                    WfEngine.inc_dir_empty WfEngine.inc_dir_bloom WfEngine.inc_sys_start WfEngine.sys_inc_buf WfEngine.hdr_cache* WfEngine.hdr_rec* \
