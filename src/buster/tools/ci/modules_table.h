@@ -176,6 +176,16 @@ struct ModulesTest
     char** flags; // up to a null
 };
 
+// A function that may reach the system by itself, in an area where only one module may.
+typedef struct ModulesPast ModulesPast;
+struct ModulesPast
+{
+    const char* pattern; // a * stands for any characters
+    uint32_t file;
+    uint32_t line;
+    bool used;
+};
+
 typedef struct ModulesTable ModulesTable;
 struct ModulesTable
 {
@@ -212,6 +222,14 @@ struct ModulesTable
     uint32_t reason_count;
     uint32_t reason_capacity;
     uint32_t reason; // the one for the lines that come now, or BUSTER_MODULES_NONE
+    uint32_t way;       // the module that alone reaches the system, or BUSTER_MODULES_NONE
+    uint32_t way_areas; // a mask of the areas where that counts
+    char** calls;       // the C library's functions that reach it
+    uint32_t call_count;
+    uint32_t call_capacity;
+    ModulesPast* pasts;
+    uint32_t past_count;
+    uint32_t past_capacity;
 };
 
 static uint32_t modules_find(const ModulesTable* table, const char* name)
@@ -274,7 +292,7 @@ static void modules_table_line(ModulesTable* table, char** words, uint32_t count
 {
     const char* const what = words[0];
     // A reason stands for the uses right behind it.
-    table->reason = strcmp(what, "circle") == 0 || strcmp(what, "hook") == 0 ? table->reason : BUSTER_MODULES_NONE;
+    table->reason = strcmp(what, "circle") == 0 || strcmp(what, "hook") == 0 || strcmp(what, "past") == 0 ? table->reason : BUSTER_MODULES_NONE;
     const bool alone = strcmp(what, "alone") == 0;
     if ((strcmp(what, "flags") == 0 && count >= 3u && table->set_count < 32u) || (alone && count >= 3u && table->alone_count < 8u))
     {
@@ -388,6 +406,43 @@ static void modules_table_line(ModulesTable* table, char** words, uint32_t count
             table->switch_count += 1u;
         }
     }
+    else if (strcmp(what, "way") == 0 && count >= 3u && table->way == BUSTER_MODULES_NONE)
+    {
+        table->way = modules_find(table, words[1]);
+        for (uint32_t w = 2u; w < count; w += 1u)
+        {
+            const uint32_t area = modules_area(table, words[w]);
+            if (table->way == BUSTER_MODULES_NONE || area == BUSTER_MODULES_NONE)
+            {
+                modules_die("%s:%u: there is no %s %s", table->path, line, area == BUSTER_MODULES_NONE ? "area" : "module", area == BUSTER_MODULES_NONE ? words[w] : words[1]);
+            }
+            table->way_areas |= 1u << area;
+        }
+    }
+    else if (strcmp(what, "calls") == 0 && count >= 2u)
+    {
+        for (uint32_t w = 1u; w < count; w += 1u)
+        {
+            table->calls = modules_grow(table->calls, &table->call_capacity, table->call_count + 1u, sizeof(char*));
+            table->calls[table->call_count] = words[w];
+            table->call_count += 1u;
+        }
+    }
+    else if (strcmp(what, "past") == 0 && count >= 3u)
+    {
+        const uint32_t file = modules_find_file(table, words[1]);
+        if (file == BUSTER_MODULES_NONE || table->reason == BUSTER_MODULES_NONE)
+        {
+            modules_die(file == BUSTER_MODULES_NONE ? "%s:%u: no module has the file %s" : "%s:%u: no line `because` in front of this one says why %s may do that", table->path, line, words[1]);
+        }
+        table->reasons[table->reason].uses += 1u;
+        for (uint32_t w = 2u; w < count; w += 1u)
+        {
+            table->pasts = modules_grow(table->pasts, &table->past_capacity, table->past_count + 1u, sizeof(ModulesPast));
+            table->pasts[table->past_count] = (ModulesPast){ .pattern = words[w], .file = file, .line = line };
+            table->past_count += 1u;
+        }
+    }
     else if ((strcmp(what, "owner") == 0 && count >= 3u) || (strcmp(what, "moves") == 0 && count >= 4u))
     {
         const bool moves = what[0] == 'm';
@@ -498,7 +553,7 @@ static ModulesTable modules_table_text(const char* path, char* text)
     {
         modules_die("can't read the table %s", path);
     }
-    ModulesTable table = { .path = path, .reason = BUSTER_MODULES_NONE, .only = BUSTER_MODULES_NONE };
+    ModulesTable table = { .path = path, .reason = BUSTER_MODULES_NONE, .only = BUSTER_MODULES_NONE, .way = BUSTER_MODULES_NONE };
     uint32_t line = 1u;
     for (char* at = text; *at != '\0';)
     {
@@ -560,8 +615,12 @@ static ModulesTable modules_table_text(const char* path, char* text)
     {
         if (table.reasons[r].uses == 0u)
         {
-            modules_die("%s:%u: this reason stands in front of no circle and no hook", path, table.reasons[r].line);
+            modules_die("%s:%u: this reason stands in front of no circle, no hook and no line `past`", path, table.reasons[r].line);
         }
+    }
+    if ((table.way == BUSTER_MODULES_NONE) != (table.call_count == 0u) || (table.way == BUSTER_MODULES_NONE && table.past_count != 0u))
+    {
+        modules_die("%s: `way`, `calls` and `past` belong together, and one of them is missing", path);
     }
     return table;
 }
