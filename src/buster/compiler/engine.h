@@ -2242,6 +2242,7 @@ struct WfTile
     uint32_t count;
     bool saw_char;
     bool saw_float;
+    bool has_amp;
     // What wf_parse_int_slow_ext left for wf_intern_tile to drop: 1 for the WF_TOK_OTHER tokens of a signed exponent, 2 for the
     // tokens behind a WF_TOK_NUMBER_HEAD, which wf_number_tails_cold marks first (#5913).
     uint8_t exp_hole;
@@ -2278,11 +2279,24 @@ struct WfTile
         uint64_t top_end_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
         uint16_t intern_int1_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
     };
-    uint16_t intern_xlong_idxs[BUSTER_WF_INTERN_ACC + 128u] __attribute__((aligned(64)));
-    uint16_t intern_int2_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
-    uint16_t intern_int3_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
     union
     {
+        uint64_t amp_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
+        uint16_t intern_xlong_idxs[BUSTER_WF_INTERN_ACC + 128u] __attribute__((aligned(64)));
+    };
+    union
+    {
+        uint64_t comma_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
+        uint16_t intern_int2_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
+    };
+    union
+    {
+        uint64_t rparen_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
+        uint16_t intern_int3_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
+    };
+    union
+    {
+        uint64_t rparen_p0_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
         uint16_t intern_int4p_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
         struct
         {

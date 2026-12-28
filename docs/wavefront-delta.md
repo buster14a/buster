@@ -1277,3 +1277,83 @@ alone frees at most about 2% here. For musl, the biggest changes in
 The include handler still takes 38.52 ms. These are useful bounds on
 what to tackle next, conditional on the rest of the design and this
 fresh-process measurement protocol.
+
+## Price the missing bitmaps
+
+The [eight-arm run](https://github.com/buster14a/buster-performance/blob/03f05e5160c22971c1f1dd139e8b2285fed99da0/docs/measurements/wf4961-delta-cad166/runs/wake-count.tsv)
+has 16 counter rounds after round zero. The first pair of columns uses
+the pin as the reference. The second pair compares the two candidates
+directly in the same round. All columns are reference divided by
+`wake6`, with larger better. These are user events.
+
+| Project | Pin insns | Pin cycles | `harbor2` insns | `harbor2` cycles |
+| --- | ---: | ---: | ---: | ---: |
+| SQLite | 1.02945× | 1.01755× | 1.00236× | 1.00522× |
+| Lua | 1.06605× | 1.04541× | 1.00163× | 1.00224× |
+| musl | 1.22665× | 1.15119× | 1.00182× | 1.00150× |
+| c-testsuite | 1.16484× | 1.10488× | 1.00150× | 1.01367× |
+| RAD Debugger | 1.09812× | 1.01922× | 1.00739× | 1.00174× |
+| radbin | 1.02053× | 1.01295× | 1.00610× | 0.99958× |
+| lnk | 1.02132× | 1.01176× | 1.00597× | 1.00208× |
+
+The work saved shows up on every input. Some extra cycles appear
+where consumers must recreate a mask. Measure the isolated
+address-taking change as `wake7` alongside the four missing masks
+before deciding how much of this to include.
+
+## Put grammar context in the operator word
+
+An incoming binary operator needs its precedence, associativity,
+token number and emission index. The waiting operator loses its
+associativity bit. Its low fifteen bits are always nonzero. The
+parser already keeps relative parenthesis depth in its high byte
+and permission for a comma at bit 6. Give the incoming operator
+a second job in the unused bits of its key.
+
+* Ordinary operators carry bit 23. Include that bit in the accept
+  mask unconditionally.
+* Colon accepts any nonzero depth. Comma accepts a nonzero depth
+  or comma permission. The descriptor has ones at those positions.
+* A postfix token resumes immediately, unless it comes just after a
+  closing parenthesis. In that case a key of precedence 15 at the
+  remaining depth drains the inner group. A low byte of 128 and
+  no other low payload marks the restart.
+
+A single nonzero intersection selects the new key with depth
+or a stop key of zero. Compare the waiting operator with the high
+part of this key. Greater reduces, equal finishes, less processes
+the incoming action. The native walk advances the cursor only at
+a shift. The IR reader retains its precise cursor on refusal.
+Both readers still perform checks, binding and emission in order.
+
+I tested seven builds on top of `harbor2`. First use the operator
+table for postfix classification too. Next try keeping the cursor
+on the boundary, then the three-way comparison, and then the original
+cursor convention with that comparison. The last three builds use
+the new context bits. `eddy6` keeps the cursor at the boundary and
+`eddy7` also tests an empty stack and zero action earlier. Here is the
+instruction and branch cost of the expression walker itself, in millions
+of dynamic executions from the cloud trace. The last column of each
+group counts less-frequent outcomes per conditional branch. It cannot
+predict the cost of the corresponding hardware misses.
+
+| Build | SQL insns | SQL conditional | SQL minority | RAD insns | RAD conditional | RAD minority |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `harbor2` | 18.781 | 2.010 | 0.359 | 53.078 | 6.233 | 1.388 |
+| `eddy1` | 18.867 | 2.002 | 0.357 | 53.163 | 6.158 | 1.366 |
+| `eddy2` | 18.496 | 2.031 | 0.387 | 52.382 | 6.264 | 1.421 |
+| `eddy3` | 18.353 | 1.987 | 0.390 | 52.054 | 6.168 | 1.462 |
+| `eddy4` | 18.898 | 1.903 | 0.349 | 53.722 | 5.976 | 1.363 |
+| `eddy5` | 19.214 | 1.792 | 0.341 | 54.536 | 5.583 | 1.276 |
+| `eddy6` | 18.660 | 1.792 | 0.341 | 53.047 | 5.583 | 1.276 |
+| `eddy7` | 18.714 | 1.850 | 0.349 | 53.369 | 5.717 | 1.292 |
+
+The [enumeration](https://github.com/buster14a/buster-performance/blob/03f05e5160c22971c1f1dd139e8b2285fed99da0/docs/measurements/wf4961-delta-cad166/oracle/actiontest.c)
+checks all 131,072 combinations after removing closing parentheses.
+Every build agreed on the 1,593 objects and diagnostics. The sixth
+also matched 49,152 generated expression units with 8,384 diagnoses.
+I ran 5,120 additional comparisons on the optimizing driver at
+`-O1` and 2,048 on that driver for `wake6`. These check compatibility
+at the other consumer of the same expression grammar. The reader,
+compiler sources and secondary driver build commands are in the
+[archive](https://github.com/buster14a/buster-performance/tree/03f05e5160c22971c1f1dd139e8b2285fed99da0/docs/measurements/wf4961-delta-cad166).
