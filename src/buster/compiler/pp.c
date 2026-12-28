@@ -25508,6 +25508,7 @@ static __attribute__((noinline)) uint32_t wf_pp_expand_raw_to_tile(
             const uint32_t mac_gen = eng->pp_macro_gen;
             const uint32_t fast_gen_ok = (mac_gen < 65535u) ? mac_gen : 65535u;
             const __m512i vmac = _mm512_set1_epi8((char)WF_TOK_MACRO_IDENT);
+            bool saw_var_mac = false;
             uint32_t in_i = 0u;
 
             while (in_i < src_end)
@@ -25593,6 +25594,7 @@ static __attribute__((noinline)) uint32_t wf_pp_expand_raw_to_tile(
                 }
 
                 {
+                    saw_var_mac = true;
                     const uint32_t tag = (uint32_t)(uint8_t)mf64;
                     bool handled = false;
                     switch (tag)
@@ -25757,6 +25759,7 @@ static __attribute__((noinline)) uint32_t wf_pp_expand_raw_to_tile(
                     }
                 }
             }
+            eng->pp_prev_var_macro = saw_var_mac;
         }
     }
 
@@ -25885,9 +25888,11 @@ static uint32_t wf_pp_expand_tile(WfEngine* eng, uint32_t start_count, bool is_e
         {
             const uint32_t rem = wf_pp_detach_tail_cold(tile, detach_pos, count);
             res = wf_pp_expand_raw_to_tile(eng, tile->alt_kind, tile->alt_data, rem, detach_pos, start_count, detach_pos, is_eof);
+            eng->pp_prev_var_macro = (detach_pos - start_count) < ((count - start_count) >> 1);
         }
         else
         {
+            eng->pp_prev_var_macro = false;
             tile->dyn_line_count = 0u;
         }
     }

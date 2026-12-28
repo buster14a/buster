@@ -2247,6 +2247,7 @@ struct WfTile
     // tokens behind a WF_TOK_NUMBER_HEAD, which wf_number_tails_cold marks first (#5913).
     uint8_t exp_hole;
     bool body_pragmas; // a pragma stands inside braces: set by wf_lower_tile (#6139)
+    uint8_t saw_macro; // bit 0 set if wf_intern_tile emitted any token with kind >= 128 (incl. WF_TOK_MACRO_IDENT)
     uint32_t dyn_line_count;
     uint32_t dyn_line_idx[BUSTER_WF_MAX_DYN_LINE];
     uint32_t dyn_line_off[BUSTER_WF_MAX_DYN_LINE];
@@ -3236,6 +3237,7 @@ struct WfEngine
     bool pp_deferred_macro;
     bool pp_stream_saw_dynamic;
     bool pp_stream_saw_paste;
+    bool pp_prev_var_macro;
     uint32_t pp_deferred_pos;
     uint32_t pp_counter;
     uint32_t pp_macro_gen;

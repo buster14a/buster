@@ -3393,14 +3393,34 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, u
         .settled = pos,
         .first = src[pos - 1u] == '\n',
     };
+    const __m512i lookup = _mm512_broadcast_i32x4(_mm_setr_epi8(1, 0, 0, '#', 0, '%', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
     bool done = false;
     while (pos < len && !done)
     {
+        while (pos + 256u <= len)
+        {
+            const __m512i v0 = _mm512_loadu_si512((const void*)(src + pos));
+            const __m512i v1 = _mm512_loadu_si512((const void*)(src + pos + 64u));
+            const __m512i v2 = _mm512_loadu_si512((const void*)(src + pos + 128u));
+            const __m512i v3 = _mm512_loadu_si512((const void*)(src + pos + 192u));
+            const uint64_t m0 = (uint64_t)_mm512_cmpeq_epi8_mask(v0, _mm512_shuffle_epi8(lookup, v0));
+            const uint64_t m1 = (uint64_t)_mm512_cmpeq_epi8_mask(v1, _mm512_shuffle_epi8(lookup, v1));
+            const uint64_t m2 = (uint64_t)_mm512_cmpeq_epi8_mask(v2, _mm512_shuffle_epi8(lookup, v2));
+            const uint64_t m3 = (uint64_t)_mm512_cmpeq_epi8_mask(v3, _mm512_shuffle_epi8(lookup, v3));
+            if (BUSTER_UNLIKELY((m0 | m1 | m2 | m3) != 0u))
+            {
+                break;
+            }
+            pos += 256u;
+        }
         const __m512i v = _mm512_loadu_si512((const void*)(src + pos));
-        const __m512i lookup = _mm512_broadcast_i32x4(_mm_setr_epi8(1, 0, 0, '#', 0, '%', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
         const uint64_t markers = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_shuffle_epi8(lookup, v));
         const uint64_t base = pos;
         pos += 64u;
+        if (BUSTER_LIKELY(markers == 0u))
+        {
+            continue;
+        }
         uint64_t names = wf_skip_name_candidates(src + base, markers);
         while (names != 0u && !done)
         {
@@ -7547,6 +7567,11 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
                     sp_next_pos = bc_pos;
                     post_special = 2u;
                 }
+                else if (sc == '/' && src[pos + sp + 1u] == '/')
+                {
+                    sp_next_pos = pos + sp + 2u;
+                    post_special = 3u;
+                }
                 else if (sc == '#' && pre_empty)
                 {
                     tile->count = count;
@@ -7776,6 +7801,43 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
             }
             if (lex_done)
             {
+                break;
+            }
+            continue;
+        }
+        else if (post_special == 3u)
+        {
+            const __m512i vnl = _mm512_set1_epi8('\n');
+            for (;;)
+            {
+                uint64_t cpos = pos;
+                pos = len;
+                while (cpos < len)
+                {
+                    const uint64_t m = (uint64_t)_mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(src + cpos)), vnl);
+                    if (m != 0u)
+                    {
+                        const uint64_t nl_pos = cpos + (uint64_t)_tzcnt_u64(m);
+                        if (nl_pos >= len)
+                        {
+                            pos = len;
+                            break;
+                        }
+                        if (BUSTER_UNLIKELY(src[nl_pos - 1u] == '\\' || (src[nl_pos - 1u] == '\r' && src[nl_pos - 2u] == '\\')))
+                        {
+                            cpos = nl_pos + 1u;
+                            continue;
+                        }
+                        pos = nl_pos + 1u;
+                        break;
+                    }
+                    cpos += 64u;
+                }
+                if (pos < len && src[pos] == '/' && src[pos + 1u] == '/')
+                {
+                    pos += 2u;
+                    continue;
+                }
                 break;
             }
             continue;

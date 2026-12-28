@@ -4304,7 +4304,7 @@ static void* wf_pipe_fe_thread(void* arg)
 
             const uint32_t lex_cap = fe->pp_deferred_macro ? defer_cap : cur_target;
 #ifndef BUSTER_WF_PP_SUBTILE_CAP
-#define BUSTER_WF_PP_SUBTILE_CAP 49152u
+#define BUSTER_WF_PP_SUBTILE_CAP 4096u
 #endif
             const bool use_raw = (BUSTER_WF_PP_SUBTILE_CAP != 0u && fe->has_macros && !fe->pp_deferred_macro &&
                                   ((uint64_t)fe->cur_src_end - fe->lex_pos >= 4096u || fe->inc_depth != 0u));
@@ -4946,7 +4946,8 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
 
             const uint32_t prev_fill = fill;
             const uint32_t lex_cap = eng->pp_deferred_macro ? defer_cap : cur_target;
-            const bool use_raw = (BUSTER_WF_PP_SUBTILE_CAP != 0u && eng->has_macros && !eng->pp_deferred_macro && !eng->hdr_rec_active &&
+            const bool use_raw = (BUSTER_WF_PP_SUBTILE_CAP != 0u && eng->has_macros && eng->pp_prev_var_macro &&
+                                  !eng->pp_deferred_macro && !eng->hdr_rec_active &&
                                   ((uint64_t)eng->cur_src_end - eng->lex_pos >= 4096u || eng->inc_depth != 0u));
             WfTile* const ltile = eng->tile;
             uint8_t* const out_k = ltile->kind;
@@ -5028,6 +5029,12 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
                 if (use_raw)
                 {
                     fill = wf_pp_expand_raw_to_tile(eng, ltile->alt_kind, ltile->alt_data, raw_end, 0u, fill, fill, chunk_eof);
+                }
+                else if (BUSTER_LIKELY(!eng->pp_deferred_macro && ltile->saw_macro == 0u && !eng->pp_pragma_pending))
+                {
+                    fill = ltile->count;
+                    eng->pp_deferred_pos = fill;
+                    ltile->dyn_line_count = 0u;
                 }
                 else
                 {
