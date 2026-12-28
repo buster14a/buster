@@ -115,7 +115,7 @@ static inline void wf_clear_section(uint8_t* bytes, uint32_t from, uint32_t to)
 BUSTER_WF_PRESERVE_END_COLD_OZ
 static void wf_obj_rewind(WfEngine* eng, const WfObjMark* m)
 {
-    wf_clear_section(eng->rodata, m->rodata_used, eng->rodata_used);
+    wf_rodata_rewind(eng, m->rodata_used);
     wf_clear_section(eng->data_sec, m->data_used, eng->data_used);
     wf_clear_section(eng->tdata, m->tdata_used, eng->tdata_used);
     bool renamed = false; // a symbol with a name of its own: an asm label's
@@ -148,7 +148,6 @@ static void wf_obj_rewind(WfEngine* eng, const WfObjMark* m)
         }
     }
     eng->text_used = m->text_used;
-    eng->rodata_used = m->rodata_used;
     eng->data_used = m->data_used;
     eng->bss_used = m->bss_used;
     eng->tdata_used = m->tdata_used;
@@ -768,7 +767,7 @@ static bool wf_sc_reduce_known_cold(WfEngine* eng, uint64_t saved, uint32_t sc, 
     {
         if (decided)
         {
-            if ((wf_val_type(v) & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT)
+            if ((wf_val_type(v) & BUSTER_WF_TY_PTR_MASK) == 0u && (wf_val_type(v) & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_VOID)) != 0u)
             {
                 // It can't run, but like any operand it has to convert to a truth value (C17 6.5.13p2, 6.5.14p2).
                 (void)wf_emit_cast_cold(eng, v, wf_ty_bool(), WF_REG_RAX);
@@ -805,6 +804,10 @@ static WfVal wf_cond_chosen_cold(WfEngine* eng, WfVal v, uint32_t other, bool se
     if (wf_ty_is_plain_void(vty) || wf_ty_is_plain_void(other))
     {
         result = wf_val_pack(0u, BUSTER_WF_VAL_IMM, BUSTER_WF_TY_VOID, 0);
+    }
+    else if (BUSTER_UNLIKELY(wf_arms_are_odd(tty, fty)) && wf_arms_invalid_cold(eng, wf_ty_promote_bitfield(tty), wf_ty_promote_bitfield(fty)))
+    {
+        result = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), 0);
     }
     else if (wf_ty_tern_in_memory(tty) || wf_ty_tern_in_memory(fty))
     {

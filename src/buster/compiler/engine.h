@@ -1929,6 +1929,110 @@ struct WfObjReloc
     uint32_t type;
 };
 
+// A compound literal of the constant expressions that are being read, which finds it by its `{`; and what the sections and tables held
+// before it, for an expression whose value doesn't need it.
+typedef struct WfConstLit WfConstLit;
+struct WfConstLit
+{
+    uint32_t lbrace;
+    uint32_t after; // the token behind its `}`, 0 while it is being initialized
+    uint32_t ty;
+    uint32_t off;   // in .data
+    WfTypeCode code;
+    uint32_t data_used;
+    uint32_t data_align;
+    uint32_t rodata_used;
+    uint32_t relocs;
+    uint32_t reloc_max;
+    uint32_t labels;
+};
+#define BUSTER_WF_MAX_CONST_LITS 4096u
+
+// An object with static storage whose value a constant expression can read: `const` itself, defined with an initializer and not weak
+// there. Its symbol is in const_syms, and its bytes, relocations and union members (init_notes) are where the definition put them.
+typedef struct WfConstObject WfConstObject;
+struct WfConstObject
+{
+    uint32_t word;      // its type's
+    uint32_t held_back; // how many functions had been held back by then: those see a declaration without a value
+    uint32_t stored;    // the same of the optimizer's
+};
+#define BUSTER_WF_MAX_CONST_OBJECTS 65536u
+// Where .data has a pointer of which the relocation doesn't say what it designates: one past an array's end, which has ELEMENTS, or
+// nothing (0), as after a cast to another type.
+typedef struct WfConstLeaf WfConstLeaf;
+struct WfConstLeaf
+{
+    uint32_t off;
+    uint32_t elements;
+};
+#define BUSTER_WF_MAX_CONST_LEAVES 32768u
+
+// A `const` object of a function: its initializer, which is evaluated when a constant expression asks for its value, with the names as they
+// were there. A block that defines a tag has those that wait evaluated first, since a type can become complete then.
+typedef enum WfConstLocalState : uint8_t
+{
+    WF_CONST_LOCAL_WAITS,
+    WF_CONST_LOCAL_ACTIVE,   // it is being evaluated, or needs one that is
+    WF_CONST_LOCAL_VALUE,    // const_images has its bytes
+    WF_CONST_LOCAL_NO_VALUE, // it has no initializer, or not a constant one
+} WfConstLocalState;
+
+typedef struct WfConstLocal WfConstLocal;
+struct WfConstLocal
+{
+    const struct WfTile* tile;
+    uint32_t id;
+    uint32_t word;
+    uint32_t init_s;       // its initializer's first token, 0 without one
+    uint32_t init_e;       // the end of the declaration
+    uint32_t image;        // where its bytes are in const_images
+    uint32_t relocs;       // and its relocations in const_image_relocs, from this one
+    uint32_t relocs_end;   // up to here
+    uint32_t notes;        // what its initializer noted about unions, in const_image_notes: from this one
+    uint32_t notes_end;
+    uint32_t strings;      // the string literals of its initializer, in const_images too
+    uint32_t strings_size;
+    uint32_t strings_at;   // where they are in .rodata, or UINT32_MAX while no address needs them there
+    uint16_t undo;         // its entry in the undo log
+    uint16_t tag_undo;     // the entries that the tags' log had
+    uint8_t state;
+};
+#define BUSTER_WF_MAX_CONST_LOCALS 1024u
+#define BUSTER_WF_MAX_CONST_NOT_NULL 1024u
+#define BUSTER_WF_CONST_IMAGE_BYTES 262144u
+#define BUSTER_WF_CONST_IMAGE_RELOCS 4096u
+#define BUSTER_WF_CONST_IMAGE_NOTES 1024u
+#define BUSTER_WF_CONST_LANE_BYTES 65536u
+
+// Which member a union has, as an initializer that is being read left it (init_notes).
+typedef struct WfInitNote WfInitNote;
+struct WfInitNote
+{
+    int32_t base;
+    uint32_t sid;
+    uint32_t fi; // 0: no longer true
+    uint32_t prev; // the number from 1 on of the one before it in the list, or 0
+};
+
+// What constant expressions read: one allocation, of which most units use no page.
+typedef struct WfConstTables WfConstTables;
+struct WfConstTables
+{
+    _Alignas(4096) WfConstLit const_lits[BUSTER_WF_MAX_CONST_LITS]; // of the expressions being read now, a stack
+    _Alignas(4096) uint32_t const_syms[BUSTER_WF_MAX_CONST_OBJECTS];
+    _Alignas(4096) WfConstObject const_objects[BUSTER_WF_MAX_CONST_OBJECTS];
+    _Alignas(4096) WfConstLeaf const_leaves[BUSTER_WF_MAX_CONST_LEAVES];
+    _Alignas(4096) WfConstLocal const_locals[BUSTER_WF_MAX_CONST_LOCALS]; // of the function that is being lowered
+    _Alignas(4096) uint8_t const_images[BUSTER_WF_CONST_IMAGE_BYTES];
+    _Alignas(4096) WfObjReloc const_image_relocs[BUSTER_WF_CONST_IMAGE_RELOCS];
+    WfInitNote const_image_notes[BUSTER_WF_CONST_IMAGE_NOTES];
+    _Alignas(4096) uint8_t const_lanes[BUSTER_WF_CONST_LANE_BYTES]; // the vectors that an expression computes
+    _Alignas(4096) uint32_t const_not_null[BUSTER_WF_MAX_CONST_NOT_NULL]; // the names whose address a constant took for one that isn't null (#6163)
+    _Alignas(4096) WfUndo const_aside[BUSTER_WF_MAX_UNDO]; // the bindings that came after an object, while its initializer is read
+    _Alignas(4096) WfTagUndo const_aside_tags[BUSTER_WF_MAX_TAG_UNDO];
+};
+
 // An object at file scope that the end of the unit may have to place again (wf_place_late_objects_cold).
 typedef struct WfLateObject WfLateObject;
 struct WfLateObject
@@ -2815,15 +2919,6 @@ struct WfInitFrame
 #define BUSTER_WF_INIT_NOTES (UINT32_C(1) << 22)
 #define BUSTER_WF_INIT_NOTE_BLOCK 64u
 #define BUSTER_WF_INIT_NOTE_HEADS 65536u
-typedef struct WfInitNote WfInitNote;
-struct WfInitNote
-{
-    int32_t base;
-    uint32_t sid;
-    uint32_t fi; // 0: no longer true
-    uint32_t prev; // the number from 1 on of the one before it in the list, or 0
-};
-
 typedef struct WfInitNotes WfInitNotes;
 struct WfInitNotes
 {
@@ -2852,20 +2947,16 @@ struct WfStreamInit
     WfInitFrame st[16];
 };
 
-// A compound literal a static initializer's scalar names, `(T){...}` or `&(T){...}`, reserved in .data at `aoff` and
-// waiting for its own initializer (wf_eval_global_scalar_cold), after which wf_eval_global_lit_finish_cold re-evaluates
-// the scalar at `expr_p` with the literal's `lbrace`/end mapped to it and stores its value at `ptr_off` (#5443).
+// A compound literal of a constant expression, `(T){...}`, reserved in .data at `aoff` and waiting for its own initializer
+// (wf_eval_global_scalar_cold). When that has run, wf_end_global_lit_cold says where it ends, and the expression is read again (#5443).
 typedef struct WfGlobalLit WfGlobalLit;
 struct WfGlobalLit
 {
-    uint32_t ptr_off;
     uint32_t aoff;
     uint32_t cty;
-    uint32_t target_ty;
-    uint32_t expr_p;
-    uint32_t lbrace;
+    uint32_t number;          // in const_lits
     uint32_t outer_reloc_max; // data_reloc_max_off of the object that names it, put back when the literal ends
-    bool in_tls; // ptr_off is in .tdata
+    bool in_tls; // the object that names it is in .tdata
 };
 
 // A static initializer's scalar element, possibly the last of a GNU range, part way through: a compound literal that it
@@ -2878,7 +2969,8 @@ struct WfGInitScalar
     uint32_t target_ty;
     uint32_t val_p;
     uint32_t rep; // as a frame's
-    bool evaluated;
+    uint32_t lits; // the first of const_lits that belongs to it
+    bool started;
     bool scalar_braced;
 };
 
@@ -2889,8 +2981,8 @@ typedef enum WfGInitState
 {
     WF_GINIT_START, // at the initializer's `{` (or its string): nothing read yet
     WF_GINIT_FRAMES, // in wf_init_global_step_cold's frames
-    WF_GINIT_SCALAR, // in a scalar element whose literal has just been initialized
-    WF_GINIT_ROOT_SCALAR, // a declaration's scalar initializer whose literal has just been initialized
+    WF_GINIT_SCALAR, // in a scalar element, one of whose literals has just been initialized
+    WF_GINIT_ROOT_SCALAR, // the same of a declaration's scalar initializer
 } WfGInitState;
 
 typedef struct WfGInitLevel WfGInitLevel;
@@ -2916,6 +3008,7 @@ struct WfGInitLevel
     bool root_unbounded;
     bool started; // the start above is recorded: not a stream's frames, nor a scalar's
     bool restarted;
+    bool overlaid;            // a literal was placed on bytes of it that had no room reserved, which its end takes back
 };
 
 // Each literal opens a parenthesis, so the tile's nesting cap (#5373) bounds a declaration's levels to about 256; a
@@ -3365,6 +3458,7 @@ struct WfEngine
     // Fits in existing 4 B padding before fail_reason (#5488): zero field-offset shift.
     uint16_t raw_reloc_count;
     bool fail_untyped; // the failure is only that the typer has no type for something, which may be right (wf_fail_untyped_cold)
+    bool fail_stays; // it is in a body or a prototype, which was read for an expression and isn't read again (wf_failure_take_back)
     const char* fail_reason;
     WfTimings stats;
 
@@ -3910,11 +4004,28 @@ struct WfEngine
     // the declarations gave the identifiers in link_log.
     WfTypeTables* types;
     uint32_t atomic_fn_syms[BUSTER_WF_ATOMIC_FNS]; // the symbols of libatomic's functions (wf_atomic_symbol, #5754)
+    WfConstTables* constants;
     uint32_t type_row_count;
     uint32_t stand_in_count; // the struct numbers that stand for another type: BUSTER_WF_STRUCT_IS_ENUM, BUSTER_WF_STRUCT_IS_POINTER
     uint32_t late_clock; // while the body of held-back function n is read, n + 1; else 0
     uint32_t link_log_count;
     uint32_t redeclared_count;
+    uint32_t const_lit_count;
+    uint32_t const_object_count;
+    uint32_t const_leaf_count;
+    uint32_t const_local_count;
+    uint32_t const_image_used;
+    uint32_t const_image_reloc_count;
+    uint32_t const_image_note_count;
+    uint32_t const_lane_used;
+    uint32_t const_not_null_count; // one more than there is room for if some are missing
+    uint32_t const_wanted[16]; // const_locals that the initializer being evaluated needs, from 0 on
+    uint32_t const_wanted_count;
+    bool const_resolving;      // an initializer is being evaluated for a constant expression
+    bool const_locals_wait;    // one of const_locals may still have to be
+    bool const_unsure;         // the evaluator of integers met what it doesn't check the type of (wf_const_by_integers_cold)
+    bool const_image_open;     // a `const` object of a function is evaluated, whose bytes no section keeps
+    bool init_keeps_notes;     // the object being initialized is one whose value can be read, so its notes stay
     WfTypeCode code_before; // the code that wf_declare_ty_extra replaced
     WfPhraseMemo phrase_memos[BUSTER_WF_PHRASE_MEMOS]; // what the tokens before a declared name mean, in any unit
     // The last '#' that wf_hash_starts_line_cold lexed up to: a place outside comments and literals, from which its next
@@ -4108,6 +4219,8 @@ static void wf_opt_own_names(WfEngine* eng, const uint8_t* kinds, const uint32_t
 static inline bool wf_opt_struct_is_late(const WfEngine* eng, uint32_t sid);
 static void wf_opt_store_names(WfEngine* eng);
 static inline bool wf_opt_changes_later(const WfEngine* eng, uint32_t id);
+static inline uint32_t wf_opt_stored_functions(const WfEngine* eng);
+static inline uint32_t wf_opt_reading_function(const WfEngine* eng);
 static inline bool wf_opt_is_atomic_tok(const WfEngine* eng, uint8_t kind, uint32_t data);
 static inline bool wf_opt_should_capture(const WfEngine* eng);
 BUSTER_WF_COLD static void wf_opt_seed_predefs_cold(WfEngine* eng);
