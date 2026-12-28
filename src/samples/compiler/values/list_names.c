@@ -71,6 +71,59 @@ union ln_other { char a[17]; };
 static int ln_old(p, x) struct ln_s { int a, b; } *p; enum ln_e { LN_OLD = 21 } x; { return sizeof *p + sizeof x + (p == 0); }
 static int ln_old_nested(p) int (*p)(struct ln_s { int a; long b; } *); { return (p == 0) + sizeof(struct ln_s); }
 
+// Sizes that a function computes at its entry, where its list is read again. What stands behind the call is declared like the rest, for the
+// body and for the parameters behind it.
+static int ln_count(int a) { return a; }
+static int ln_entry(int (*p)[ln_count(3) + sizeof(enum { LN_A = 2 })]) { return LN_A * 100 + sizeof *p; }
+static int ln_entry_tag(int (*p)[ln_count(3) + sizeof(struct ln_s { int b; })]) { struct ln_s s = { 5 }; return s.b * 100 + sizeof *p; }
+static int ln_entry_both(char (*p)[sizeof(struct ln_s) + sizeof(enum ln_s { LN_A = 45 }) + ln_count(1)]) { return LN_A * 100 + sizeof(enum ln_s) * 10 + sizeof *p; }
+static int ln_entry_next(char (*p)[ln_count(1) + sizeof(struct ln_s { char b[6]; })], char (*q)[sizeof(struct ln_s) + LN_A]) { return sizeof *p * 100 + sizeof *q; }
+static int ln_entry_choice(int m, char (*p)[m ? ln_count(4) : sizeof(enum { LN_A = 31 })]) { return LN_A * 100 + sizeof *p; }
+static int ln_entry_only(int n, int p[ln_count(2) + sizeof(enum { LN_A = 32 })]) { return LN_A + n; }
+static int ln_entry_value(struct ln_s { long b; } p, char (*q)[ln_count(2)]) { struct ln_s s = p, *t = &p; return s.b * 10 + t->b + sizeof *q; }
+static int ln_entry_again(struct ln_s { long b; } *p, int m, char (*q)[ln_count(2)])
+{
+    struct ln_s s = { m };
+    return m > 3 ? p->b + sizeof *q : ln_entry_again(&s, m + 1, q) + 1;
+}
+static inline int ln_entry_inline(char (*p)[ln_count(3) + sizeof(enum { LN_A = 34 })]) { return LN_A * 100 + sizeof *p; }
+static inline __attribute__((always_inline)) int ln_entry_expanded(char (*p)[ln_count(3) + sizeof(enum { LN_A = 35 })]) { return LN_A * 100 + sizeof *p; }
+static int ln_entry_old(p, m) char (*p)[sizeof(struct ln_s { char b[7]; }) + ln_count(1)]; int m; { return sizeof *p + m; }
+void ln_entry_prototype(char (*p)[ln_count(1) + sizeof(struct ln_s { char b[6]; })], char (*q)[sizeof(struct ln_s) + LN_A]);
+// The tag is the list's, though the file has one of the name behind it.
+static int ln_entry_later(union ln_after *p, char (*q)[ln_count(1) + sizeof(union ln_after { long b[2]; })]) { return sizeof *p * 100 + sizeof *q; }
+union ln_after { char c; };
+static int ln_entry_other(struct ln_after_too *p, int q[ln_count(4)]) { return p == 0; }
+union ln_after_too { char c; };
+
+// A list is one scope, whatever parentheses a tag has in it, and a list inside it is another one.
+static int ln_parens(union ln_t *p, char (*q)[sizeof(union ln_t { short b[9]; })]) { return sizeof *p * 100 + sizeof *q; }
+static int ln_parens_nested(int p[sizeof(struct ln_s { long b[4]; })], int (*q)(struct ln_s { char c; } *), int (*r)(enum ln_s { LN_A = 8 } *))
+{
+    return sizeof(struct ln_s) + LN_A;
+}
+static int ln_parens_old(p, q) union ln_t *p; char (*q)[sizeof(union ln_t { short b[3]; })]; { return sizeof *p * 100 + sizeof *q; }
+
+// What a prototype's or a pointer's sizes define in a block isn't the block's.
+static int ln_block_sizes(void)
+{
+    int ln_sized(char p[sizeof(enum { LN_A = 71 })], char (*q)[ln_count(1) + sizeof(struct ln_s { char b[66]; })]);
+    int (*p)(char (*q)[sizeof(struct ln_s { char b[67]; })], char (*r)[ln_count(1) + sizeof(enum { LN_A = 72 })]) = 0;
+    int ln_sized_too(char (*p)[ln_count(1) + ({ enum { LN_A = 73 }; ln_count(LN_A); })], char (*q)[sizeof(char[LN_A]) + sizeof(enum { LN_A = 74 })]);
+    return (p == 0) * 100 + sizeof(struct ln_s) * 10 + LN_A;
+}
+
+// A block's own names, in front of a file's and of a list that reads the file's at its entry.
+static int ln_block_first(int m)
+{
+    enum { LN_LATE = 4 };
+    struct ln_late { int a; } s = { m };
+    return s.a + LN_LATE;
+}
+enum { LN_LATE = 9 };
+struct ln_late { char c[12]; };
+static int ln_entry_file(char (*p)[ln_count(4) > 2 ? LN_LATE : 5], char (*q)[ln_count(4) > 2 ? sizeof(struct ln_late) : 5]) { return sizeof *p * 100 + sizeof *q; }
+
 int list_names_values(long *out)
 {
     int n = 0;
@@ -92,5 +145,26 @@ int list_names_values(long *out)
     PUT(sizeof(struct ln_s));
     PUT(sizeof(union ln_later) + sizeof(union ln_other));
     PUT(LN_A);
+    PUT(ln_entry(0));
+    PUT(ln_entry_tag(0));
+    PUT(ln_entry_both(0));
+    PUT(ln_entry_next(0, 0));
+    PUT(ln_entry_choice(0, 0));
+    PUT(ln_entry_choice(1, 0));
+    PUT(ln_entry_only(1, 0));
+    PUT(((int (*)(long, void *))ln_entry_value)(9, 0));
+    PUT(ln_entry_again(0, 0, 0));
+    PUT(ln_entry_inline(0));
+    PUT(ln_entry_expanded(0));
+    PUT(ln_entry_old(0, 100));
+    PUT(ln_entry_later(0, 0));
+    PUT(ln_entry_other(0, 0));
+    PUT(ln_parens(0, 0));
+    PUT(ln_parens_nested(0, 0, 0));
+    PUT(ln_parens_old(0, 0));
+    PUT(ln_block_sizes());
+    PUT(ln_block_first(1));
+    PUT(ln_entry_file(0, 0));
+    PUT(sizeof(struct ln_s) * 100 + LN_A);
     return n;
 }

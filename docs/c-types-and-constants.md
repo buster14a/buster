@@ -856,7 +856,12 @@ only then:
   the body of a definition goes on with them. They go into the undo logs of blocks, and `wf_leave_list_cold` takes them back
   at the `)`. Those of a definition stay in `eng->list_names` under the function, and `wf_enter_list_names_cold` binds them
   where its body begins, whether that is read at once, later or in a caller. An old-style definition's declarations are
-  handled alike, as in gcc.
+  handled alike, as in gcc. Parentheses inside a list are no scope of their own: `eng->list_scope` is the list's.
+- **A list with a size that isn't constant** is read twice, in place and at the function's entry, which computes the size
+  (`wf_enter_vm_params_cold`). The body gets the names of the second reading, whose types its parameters have. The first one
+  stops computing at `f()` in `f() + sizeof(struct S { ... })`, but `wf_declare_unread_size_cold` still declares what stands
+  behind it, for the parameters that follow. Text that is read once more for another reason forgets its names in between
+  (`wf_forget_names_cold`).
 - **A body or list that is read late** can meet a tag that the file gives another kind behind it. That is no error, and one
   in front of it is, as for text that is read in place. `wf_tag_is_later` tells them apart. A function that is queued or held
   back has the number of tags from before it (`tags_known`). For a stored prototype, the tag's value says how many prototypes

@@ -2382,6 +2382,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->undo_count = 0u;
     eng->tag_undo_count = 0u;
     eng->list_names_kept = 0u;
+    eng->list_scope = 0u;
     eng->list_name_count = 0u;
     eng->local_scope_depth = 0u;
     eng->cur_fn_name_id = 0u;
@@ -7813,6 +7814,7 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->undo_count = 0u;
     eng->tag_undo_count = 0u;
     eng->list_names_kept = 0u;
+    eng->list_scope = 0u;
     eng->list_name_count = 0u;
     eng->local_scope_depth = 0u;
     eng->cur_fn_name_id = 0u;

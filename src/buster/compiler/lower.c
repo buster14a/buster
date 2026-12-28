@@ -20,13 +20,25 @@ static inline uint32_t wf_tag_scope_at(const WfEngine* eng, uint32_t tok)
     uint32_t result = 0u;
     if (eng->local_scope_depth != 0u && eng->tile != NULL)
     {
-        result = ((uint32_t)eng->tile->brace_depth[tok] << 8) | eng->tile->paren_depth[tok];
+        const uint32_t braces = eng->tile->brace_depth[tok];
+        result = (braces << 8) | eng->tile->paren_depth[tok];
         result = result != 0u ? result : UINT32_C(0xff);
+        // A parameter list is one scope (C17 6.2.1p4), whatever parentheses the tag has in it: `int (*a)[sizeof(struct S { int x; })]`.
+        const uint32_t list = eng->list_scope;
+        result = list != 0u && list >> 8 == (braces & 0xffu) ? list : result;
     }
     return result & UINT32_C(0xffff);
 }
 
 // Scope of the innermost active local binding for a tag (zero for a file-scope tag).
+// The parameter at token tok, or the old-style declaration, is read as part of its list now. Returns what goes back to eng->list_scope behind it.
+static inline uint16_t wf_enter_list_scope(WfEngine* eng, uint32_t tok)
+{
+    const uint16_t outer = eng->list_scope;
+    eng->list_scope = 0u;
+    eng->list_scope = (uint16_t)wf_tag_scope_at(eng, tok);
+    return outer;
+}
 static inline uint32_t wf_tag_current_scope(const WfEngine* eng, uint32_t tid)
 {
     uint32_t result = 0u;
@@ -3694,6 +3706,46 @@ static int64_t wf_eval_const_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit
     return wf_const_is_integer(&c) ? (int64_t)c.integer : 0;
 }
 
+// Declares the tags and enumerators that a size defines from token p up to end, where nothing reads it further because it isn't constant and
+// isn't computed here: what stands behind it in the same scope sees them (C17 6.2.1p7), as in
+// `int f(int (*a)[g() + sizeof(struct S { int x; })], char (*b)[sizeof(struct S)]);`. A statement expression's are its own.
+BUSTER_WF_COLD
+static void wf_declare_unread_size_cold(WfEngine* eng, uint32_t p, uint32_t end)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    const uint32_t* const datas = eng->tile->data;
+    // Only a body defines something.
+    const __m512i brace = _mm512_set1_epi8((char)WF_TOK_LBRACE);
+    bool bodies = false;
+    for (uint32_t i = p; !bodies && i < end; i += 64u)
+    {
+        const __mmask64 in = (__mmask64)_bzhi_u64(~UINT64_C(0), end - i < 64u ? end - i : 64u);
+        bodies = _mm512_mask_cmpeq_epi8_mask(in, _mm512_maskz_loadu_epi8(in, kinds + i), brace) != 0u;
+    }
+    while (bodies && p < end && !eng->failed)
+    {
+        uint32_t next = p + 1u;
+        if (kinds[p] == WF_TOK_LPAREN && next < end && kinds[next] == WF_TOK_LBRACE)
+        {
+            uint32_t depth = 0u;
+            do
+            {
+                depth += kinds[next] == WF_TOK_LBRACE ? 1u : 0u;
+                depth -= kinds[next] == WF_TOK_RBRACE ? 1u : 0u;
+                next += 1u;
+            } while (next < end && depth != 0u);
+        }
+        else if (kinds[p] != WF_TOK_IDENT && wf_can_start_type(eng, kinds[p], datas[p]))
+        {
+            uint32_t q = p;
+            uint32_t type = 0u;
+            (void)wf_parse_type_flat(eng, &q, end, &type);
+            next = q > p ? q : next;
+        }
+        p = next;
+    }
+}
+
 // The number of elements in an array declarator's brackets, from p on: 0 for a constant that isn't positive. MAY_VARY where
 // C17 6.7.6.2p2 has arrays of variable length, in a function's block and in a parameter: a size there that isn't a constant
 // expression gives a variable count (#5560), and *out_next is the `]`. In a parameter list (IN_LIST) a size may have a name
@@ -3704,6 +3756,8 @@ static uint32_t wf_eval_array_bound_cold(WfEngine* eng, uint32_t p, uint32_t lim
     const uint8_t* const kinds = eng->tile->kind;
     const bool was_failed = eng->failed;
     const char* const was_reason = eng->fail_reason;
+    const uint32_t mark = eng->undo_count;
+    const uint32_t tag_mark = eng->tag_undo_count;
     uint32_t next = p;
     uint32_t result;
     const WfConst c = wf_eval_const_expr_named_cold(eng, p, limit, &next);
@@ -3732,6 +3786,14 @@ static uint32_t wf_eval_array_bound_cold(WfEngine* eng, uint32_t p, uint32_t lim
             // What isn't a constant is no error here, and the code that computes the size checks it.
             eng->failed = was_failed;
             eng->fail_reason = was_reason;
+        }
+        if (!eng->vm_eval)
+        {
+            wf_declare_unread_size_cold(eng, next, close);
+        }
+        else if (eng->undo_count != mark || eng->tag_undo_count != tag_mark)
+        {
+            wf_forget_names_cold(eng, mark, tag_mark);
         }
         result = wf_vla_count_cold(eng, p, close);
         next = close;
@@ -32264,7 +32326,7 @@ static void wf_scan_addr_taken_check_warm(WfEngine* eng, const WfTile* tile, uin
     }
 }
 
-BUSTER_WF_COLD static void wf_enter_vm_params_cold(WfEngine* eng, uint32_t list, uint32_t nparams, uint32_t ret_type);
+BUSTER_WF_COLD static void wf_enter_vm_params_cold(WfEngine* eng, uint32_t fn, uint32_t list, uint32_t nparams, uint32_t ret_type);
 
 BUSTER_WF_HOT_BE_HEAD
 static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
@@ -32402,13 +32464,13 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
     eng->fn_return_jumps = fn_id == eng->main_ident_id; // its implicit `return 0`
     eng->fn_used_callee = (uint8_t)used_callee;
     eng->fn_peak_callee = eng->fn_next_callee;
+    if (BUSTER_UNLIKELY(has_special_params) && BUSTER_UNLIKELY(flags_nparams >> BUSTER_WF_FN_VM_LIST_SHIFT != 0u))
+    {
+        wf_enter_vm_params_cold(eng, fn_id, (flags_nparams >> BUSTER_WF_FN_VM_LIST_SHIFT) - 1u, nparams, ret_type);
+    }
     if (BUSTER_UNLIKELY(has_special_params) && BUSTER_UNLIKELY(eng->list_names_kept != 0u))
     {
         wf_enter_list_names_cold(eng, fn_id);
-    }
-    if (BUSTER_UNLIKELY(has_special_params) && BUSTER_UNLIKELY(flags_nparams >> BUSTER_WF_FN_VM_LIST_SHIFT != 0u))
-    {
-        wf_enter_vm_params_cold(eng, (flags_nparams >> BUSTER_WF_FN_VM_LIST_SHIFT) - 1u, nparams, ret_type);
     }
 #if BUSTER_WF_ENABLE_TRACE
     if (BUSTER_UNLIKELY(eng->trace_on != 0u))
@@ -35230,6 +35292,7 @@ static uint32_t wf_parse_fn_param_slow_cold(
     uint32_t tp = p;
     // What it declares besides the parameter is the list's (wf_leave_list_cold).
     eng->local_scope_depth = (uint16_t)(eng->local_scope_depth + 1u);
+    const uint16_t outer_list = wf_enter_list_scope(eng, p);
     uint32_t pid = 0u;
     uint32_t pty = 0u;
     WfTypeCode pex = 0u;
@@ -35329,6 +35392,7 @@ static uint32_t wf_parse_fn_param_slow_cold(
     {
         wf_fail_cold(eng, "function parameter count exceeds BUSTER_WF_MAX_PARAMS");
     }
+    eng->list_scope = outer_list;
     eng->local_scope_depth = (uint16_t)(eng->local_scope_depth - 1u);
     return p;
 }
@@ -35602,10 +35666,32 @@ static uint32_t wf_parse_kr_params_cold(
     WfEngine* eng, uint32_t p, uint32_t count, uint32_t nparams,
     uint32_t* pids, uint32_t* ptys, bool* has_special_io, bool* record_sig_io);
 
-// The entry of a function whose parameter list, at list in the lazy token store, has sizes to compute: the list is read
-// again with its parameters bound, which evaluates the sizes (C17 6.9.1p10), and gives the parameters their types.
+// How many tokens the parameter list at list in the lazy token store has, with its end and without the `{` in front of old-style declarations.
 BUSTER_WF_COLD
-static void wf_enter_vm_params_cold(WfEngine* eng, uint32_t list, uint32_t nparams, uint32_t ret_type)
+static uint32_t wf_vm_list_length_cold(const WfEngine* eng, uint32_t list)
+{
+    const bool old_style = eng->lazy_tok_k[list] == WF_TOK_LBRACE;
+    const uint8_t opening = old_style ? WF_TOK_LBRACE : WF_TOK_LPAREN;
+    const uint8_t closing = old_style ? WF_TOK_RBRACE : WF_TOK_RPAREN;
+    const uint8_t* const kinds = eng->lazy_tok_k + list + (old_style ? 1u : 0u);
+    uint32_t len = 0u;
+    uint32_t depth = 1u;
+    while (depth != 0u)
+    {
+        const uint8_t k = kinds[len];
+        const bool body = old_style && depth == 1u && k == WF_TOK_LBRACE && len != 0u && kinds[len - 1u] == WF_TOK_SEMI;
+        depth += k == opening ? 1u : 0u;
+        depth = body ? 0u : depth - (k == closing ? 1u : 0u);
+        len += 1u;
+    }
+    return len;
+}
+
+// The entry of the function fn, whose parameter list, at list in the lazy token store, has sizes to compute: the list is read
+// again with its parameters bound, which evaluates the sizes (C17 6.9.1p10), and gives the parameters their types. The tags and
+// enumerators that this reading declares are the body's: the first one ends a size at what isn't constant, `f() + sizeof(enum { K })`.
+BUSTER_WF_COLD
+static void wf_enter_vm_params_cold(WfEngine* eng, uint32_t fn, uint32_t list, uint32_t nparams, uint32_t ret_type)
 {
     uint32_t ids[BUSTER_WF_MAX_PARAMS];
     uint32_t tys[BUSTER_WF_MAX_PARAMS];
@@ -35615,19 +35701,8 @@ static void wf_enter_vm_params_cold(WfEngine* eng, uint32_t list, uint32_t npara
     const WfTypeCode saved_ex = eng->last_type_code;
     // The list ends at the `)` that its `(` had, and old-style declarations at the body's `{`.
     const bool old_style = eng->lazy_tok_k[list] == WF_TOK_LBRACE;
-    const uint8_t opening = old_style ? WF_TOK_LBRACE : WF_TOK_LPAREN;
-    const uint8_t closing = old_style ? WF_TOK_RBRACE : WF_TOK_RPAREN;
-    uint32_t len = 0u;
-    uint32_t depth = 1u;
+    const uint32_t len = wf_vm_list_length_cold(eng, list);
     list += old_style ? 1u : 0u;
-    while (depth != 0u)
-    {
-        const uint8_t k = eng->lazy_tok_k[list + len];
-        const bool body = old_style && depth == 1u && k == WF_TOK_LBRACE && eng->lazy_tok_k[list + len - 1u] == WF_TOK_SEMI;
-        depth += k == opening ? 1u : 0u;
-        depth = body ? 0u : depth - (k == closing ? 1u : 0u);
-        len += 1u;
-    }
     const uint32_t base = wf_lazy_prepare_tile_slice_cold(eng, list, len - 1u);
     const uint32_t rp = base + len - 1u;
     if (!eng->failed)
@@ -35645,6 +35720,10 @@ static void wf_enter_vm_params_cold(WfEngine* eng, uint32_t list, uint32_t npara
         };
         eng->vm_live = 0u;
         eng->vm_eval = true;
+        const uint16_t body_depth = eng->local_scope_depth;
+        eng->local_scope_depth = 0u; // the list is a definition's (wf_leave_list_cold)
+        eng->list_declares = false;
+        wf_hide_list_tags_cold(eng, fn);
         if (old_style)
         {
             bool special = false;
@@ -35657,6 +35736,11 @@ static void wf_enter_vm_params_cold(WfEngine* eng, uint32_t list, uint32_t npara
         else
         {
             (void)wf_parse_fn_params_cold(eng, base, rp + 2u, ret_type, &pr);
+        }
+        eng->local_scope_depth = body_depth;
+        if (eng->list_declares)
+        {
+            wf_keep_list_names_cold(eng, fn);
         }
         eng->vm_eval = false;
         eng->vm_effects = false;
@@ -36729,6 +36813,7 @@ static uint32_t wf_parse_kr_params_cold(
     const uint32_t mark = eng->undo_count;
     const uint32_t tag_mark = eng->tag_undo_count;
     eng->local_scope_depth = (uint16_t)(eng->local_scope_depth + 1u);
+    const uint16_t outer_list = wf_enter_list_scope(eng, p);
     while (p < count && kinds[p] != WF_TOK_LBRACE && kinds[p] != WF_TOK_SEMI)
     {
         const uint32_t old_kp = p;
@@ -36793,6 +36878,7 @@ static uint32_t wf_parse_kr_params_cold(
             p += 1u;
         }
     }
+    eng->list_scope = outer_list;
     eng->local_scope_depth = (uint16_t)(eng->local_scope_depth - 1u);
     if (eng->undo_count != mark || eng->tag_undo_count != tag_mark)
     {

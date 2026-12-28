@@ -1883,6 +1883,7 @@ struct WfListName
     uint32_t id;
     uint32_t fn;  // the function, or 0 while it isn't known, and once it was defined again
     bool is_tag;
+    bool is_new;  // the tag meant nothing outside of the list
 };
 
 #define BUSTER_WF_MAX_LIST_NAMES 65536u
@@ -3770,6 +3771,7 @@ struct WfEngine
     bool vm_types;   // a type of variable size was made: buster-opt leaves its function to -O0
     WfListName* list_names; // mapped by the first list that has one
     uint32_t list_names_kept; // those of definitions
+    uint16_t list_scope; // of the parameter list being read, as wf_tag_scope_at has it, or 0
     uint32_t list_name_count; // and with those of the last list outside of every function
     uint32_t vm_live;
     uint32_t sizeof_vla; // the type of variable size that wf_eval_sizeof_size_cold's operand has, or 0

@@ -203,7 +203,12 @@ static void wf_leave_list_cold(WfEngine* eng, uint32_t mark, uint32_t tag_mark)
             {
                 const bool is_tag = i < tags;
                 const uint32_t id = is_tag ? eng->tag_undo[tag_mark + i].ident_id : eng->undo[mark + i - tags].ident_id;
-                names[i] = (WfListName){ .value = is_tag ? eng->tag_struct_id[id] : eng->binds[id], .id = id, .is_tag = is_tag };
+                names[i] = (WfListName){
+                    .value = is_tag ? eng->tag_struct_id[id] : eng->binds[id],
+                    .id = id,
+                    .is_tag = is_tag,
+                    .is_new = is_tag && eng->tag_undo[tag_mark + i].prev == 0u,
+                };
             }
             eng->list_name_count = eng->list_names_kept + count;
             eng->list_declares = true;
@@ -223,6 +228,29 @@ static void wf_keep_list_names_cold(WfEngine* eng, uint32_t fn)
         name->fn = i >= eng->list_names_kept ? fn : (name->fn == fn ? 0u : name->fn);
     }
     eng->list_names_kept = eng->list_name_count;
+}
+
+// The parameter list of fn is read again at the function's entry, maybe behind later declarations of the file. A tag that it declared where
+// nothing had that name means nothing yet, so its first mention declares it again.
+BUSTER_WF_PRESERVE_COLD
+static void wf_hide_list_tags_cold(WfEngine* eng, uint32_t fn)
+{
+    for (uint32_t i = 0u; i < eng->list_names_kept; i += 1u)
+    {
+        const WfListName name = eng->list_names[i];
+        if (name.fn == fn && name.is_new && eng->tag_struct_id[name.id] != 0u)
+        {
+            wf_tag_bind_local(eng, name.id, 0u, 0u);
+        }
+    }
+}
+
+// Forgets the tags and enumerators that were declared since the two marks, by text that is read again now.
+BUSTER_WF_PRESERVE_COLD
+static void wf_forget_names_cold(WfEngine* eng, uint32_t mark, uint32_t tag_mark)
+{
+    wf_bind_pop_to(eng, mark);
+    wf_tag_pop_to(eng, tag_mark);
 }
 
 // Binds what the parameter list of fn declared, where its body begins: both are in the scope of the body's outermost block.

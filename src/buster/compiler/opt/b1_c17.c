@@ -727,6 +727,8 @@ BUSTER_WF_OPT_B1_COLD_OZ
 static bool wf_b1d_extent_is_runtime(const WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas, uint32_t s, uint32_t e)
 {
     bool runtime = false;
+    const uint32_t mark = fc->eng->undo_count;
+    const uint32_t tag_mark = fc->eng->tag_undo_count;
     for (uint32_t t = s; t < e && !runtime; t += 1u)
     {
         const uint8_t k = kinds[t];
@@ -758,6 +760,11 @@ static bool wf_b1d_extent_is_runtime(const WfB1FnCtx* fc, const uint8_t* kinds, 
                       (id <= fc->eng->ident_count && !wf_val_is_imm(fc->eng->binds[id]) && !wf_bind_is_enum_const(fc->eng->binds[id]) &&
                        wf_bind_sym_kind(fc->eng->binds[id]) != WF_SYM_TYPEDEF);
         }
+    }
+    if (BUSTER_UNLIKELY(fc->eng->undo_count != mark || fc->eng->tag_undo_count != tag_mark))
+    {
+        // The declarator is read for its types elsewhere, and what a parameter's extent defines is its list's.
+        wf_forget_names_cold(fc->eng, mark, tag_mark);
     }
     return runtime;
 }
