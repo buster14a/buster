@@ -19,7 +19,8 @@ build/wf_bench --linker report build/linker-6269                 # 0 every row w
 - **`build DIR INPUTS [REV]`** builds `buster-ld` of `REV` (`HEAD`) and of its merge base with `origin/main`, each at
   four places, and collects the sources of the inputs. It takes a minute.
 - **`send DIR OWNER TITLE LINK`** copies all that to the 9700X, checks it there and starts the timing. That takes the
-  lock for one hold after another, each under two minutes, with a pause between them.
+  lock for one hold after another, each under two minutes, at its turn in [the line](wavefront-timing.md#line) that it
+  shares with the compiler's sweeps.
 - **`report DIR`** fetches the samples and prints the tables, ready for the pull request.
 - **`qualify equal DIR...`** and **`qualify delayed DIR...`** say what comparisons show whose difference is known, a line for
   each row. They are for a change to this command itself. Two equal builds have to lie within 1% on *both* sides: one that

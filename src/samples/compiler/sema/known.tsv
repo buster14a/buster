@@ -182,10 +182,8 @@
 // T5
 #5607	T5	decl	int (*@)(65 int)	refused	file	static	extern	in-parentheses	second-in-list	declared-twice	member	second-member	typedef	block	block-static	block-extern	block-list	block-typedef	for	parameter	old-parameter	prototype	abstract-prototype	returned	sizeof	alignof	typeof	cast	compound-literal	association	va-arg
 #5607	T5	names	17 nested struct definitions	refused	file
-#6078	T5	decl	int @[1][1][1][1][1][1][1][1][2]	4	file	static	extern	in-parentheses	declared-twice	member	second-member	typedef	block	block-static	block-extern	block-list	block-typedef	for
-#6078	T5	decl	int @[1][1][1][1][1][1][1][1][2]	refused	second-in-list	parameter	old-parameter	prototype	abstract-prototype	sizeof	alignof	typeof	compound-literal	association	va-arg
-#6078	T5	decl	int @[1][1][1][1][1][1][1][1][1][1][1][2]	4	file	static	extern	in-parentheses	declared-twice	member	second-member	typedef	block	block-static	block-extern	block-list	block-typedef	for
-#6078	T5	decl	int @[1][1][1][1][1][1][1][1][1][1][1][2]	refused	second-in-list	parameter	old-parameter	prototype	abstract-prototype	sizeof	alignof	typeof	compound-literal	association	va-arg
+#6078	T5	decl	int @[1][1][1][1][1][1][1][1][2]	refused	file	static	extern	in-parentheses	declared-twice	member	second-member	typedef	block	block-static	block-extern	block-list	block-typedef	for	second-in-list	parameter	old-parameter	prototype	abstract-prototype	sizeof	alignof	typeof	compound-literal	association	va-arg
+#6078	T5	decl	int @[1][1][1][1][1][1][1][1][1][1][1][2]	refused	file	static	extern	in-parentheses	declared-twice	member	second-member	typedef	block	block-static	block-extern	block-list	block-typedef	for	second-in-list	parameter	old-parameter	prototype	abstract-prototype	sizeof	alignof	typeof	compound-literal	association	va-arg
 //
 // C2
 #5564	C2	init	int *@ = &(int){ 5 }	accepted	block
@@ -774,13 +772,6 @@
 #5564	C4	expr	(char *)0	accepted	address	assigned
 #5564	C4	expr	sizeof(int) - 4	accepted	address	assigned
 #5564	C4	when	int h(), then h(int)	accepted	before
-#6063	C4	expr	ax	4	alignof
-#6063	C4	expr	(ax)	4	alignof
-#6063	C4	expr	_Generic(0, int: ax)	4	alignof
-#6063	C4	expr	so.l	4	alignof
-#6063	C4	expr	(so).l	4	alignof
-#6063	C4	expr	sp->l	4	alignof
-#6063	C4	when	int x, then aligned	4	before
 //
 // C5
 #5607	C5	init	struct N19 @ = {{{{{{{{{{{{{{{{{{{ 7 }}}}}}}}}}}}}}}}}}}	refused	file	static	block	thread

@@ -14,33 +14,6 @@ static void wf_refuse_again_cold(WfEngine* eng, uint32_t id, const char* why)
     }
 }
 
-// Notes that the type of the object id, which a declaration has bound already, changes from before to after. The functions that are
-// held back by now are read with the first one.
-BUSTER_WF_PRESERVE_COLD
-static void wf_note_redeclared_cold(WfEngine* eng, uint32_t id, WfType before, WfType after)
-{
-    if (eng->inl_def_count != 0u && !wf_type_is_one(before, after))
-    {
-        if (eng->redeclared_count < BUSTER_WF_MAX_REDECLARED)
-        {
-            const WfBind known = eng->binds[id];
-            eng->types->redeclared[eng->redeclared_count] = (WfRedeclared){
-                .before = known,
-                .after = wf_bind_retyped(known, after.word),
-                .id = id,
-                .held_back = eng->inl_def_count,
-                .before_code = before.code,
-                .after_code = after.code,
-            };
-            eng->redeclared_count += 1u;
-        }
-        else
-        {
-            wf_fail_cold(eng, "too many objects that a second declaration completes");
-        }
-    }
-}
-
 // Whether a declaration gave the object id an array type with a size already, whose elements it counts in *count. One behind it that
 // leaves the size open has the same, however many elements its initializer has: `extern int a[4]; int a[] = { 1 };` (C17 6.2.7p3-4).
 BUSTER_WF_PRESERVE_COLD
@@ -102,7 +75,7 @@ static WfType wf_declare_object_again_cold(WfEngine* eng, uint32_t id, WfType no
     else if (!wf_type_is_one(before, now))
     {
         both = wf_type_composite(eng, before, now);
-        wf_note_redeclared_cold(eng, id, before, both);
+        wf_note_redeclared_cold(eng, id, before, both, wf_object_align_code(eng, id));
         wf_set_bind(eng, id, wf_bind_retyped(known, both.word));
         wf_set_ty_extra(eng, id, both.code);
     }

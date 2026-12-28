@@ -223,6 +223,16 @@ void ra_locals(RaEmit e)
     small[0] = (char)(pad1 + pad2);
     RA_MOD(e, small, 64);
     RA_MOD(e, lines, 64);
+    // Smaller than the 16 bytes that they ask for, between objects of 8 bytes.
+    _Alignas(16) char tiny = 3;
+    long eight = 4;
+    int four __attribute__((aligned(16))) = 5;
+    _Alignas(16) short two[1] = { 6 };
+    RA_MOD(e, &tiny, 16);
+    RA_MOD(e, &eight, 8);
+    RA_MOD(e, &four, 16);
+    RA_MOD(e, two, 16);
+    e("tiny", (unsigned long)(tiny + eight + four + two[0]));
     e("recurse", (unsigned long)ra_recurse(e, 4));
     RaBig big = { 10, 20, 30, 40 };
     e("stack args", (unsigned long)ra_stack_args(e, 1, 2, 3, 4, 5, 6, 7, big, 8));
