@@ -5078,7 +5078,9 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
             eng->tile->dyn_line_count = 0u;
         }
 
-        if (fill == 0u)
+        // A unit without a token of its own can have declarations of its headers that wait (demand.c), definitions among them.
+        const bool only_headers = fill == 0u && true_eof && eng->dm != NULL && eng->dm->act_count != 0u;
+        if (fill == 0u && !only_headers)
         {
             if (true_eof)
             {
@@ -5091,7 +5093,7 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
         const bool has_defer = eng->pp_deferred_macro && eng->pp_deferred_pos < fill;
         uint32_t lower_end = has_defer ? eng->pp_deferred_pos : fill;
         const uint32_t defer_n = fill - lower_end;
-        if (lower_end == 0u)
+        if (lower_end == 0u && !only_headers)
         {
             if (true_eof)
             {
@@ -5124,7 +5126,7 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
             fill += added;
             eng->pp_deferred_pos += has_defer ? added : 0u;
             pending_exp += added;
-            if (eng->failed)
+            if (eng->failed || lower_end == 0u)
             {
                 break;
             }

@@ -1821,7 +1821,7 @@ static bool wf_dm_edge_take_cold(WfEngine* eng, WfDmEdge* e, uint32_t fill)
     }
     bool ok = missing == 0u && !dm->filled && !eng->pp_deferred_macro && eng->pp_spill_head == eng->pp_spill_tail &&
               dm->act_count + e->op_n <= BUSTER_WF_DM_MAX_ACTS && dm->unit_items + e->item_n <= BUSTER_WF_DM_UNIT_ITEMS &&
-              (e->op_n == 0u || wf_dm_at_file_scope(eng, dm, fill));
+              (e->op_n == 0u || (!eng->dm_full && wf_dm_at_file_scope(eng, dm, fill)));
     const uint32_t unit = dm->unit;
     for (uint32_t i = 0u; i < e->op_n; i += 1u)
     {

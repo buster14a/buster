@@ -2683,6 +2683,13 @@ static void wf_fx_batch_waiting(WfFx* fx)
           "int w1(int* p) { return w1_get(p) + sizeof(struct w1); }\n" },
         // Objects that a kept `#pragma` is open for.
         { "#pragma GCC visibility push(hidden)\nextern int wz_v;\nint wz_f(void);\n#pragma GCC visibility pop\nint wz_g(void);\n", "int wz(void) { return wz_v + wz_f() + wz_g(); }\n" },
+        // Strings of wider characters behind others: what the unit before left in the bytes between them isn't this one's.
+        { "int w5_p(const char*, ...);\n", "int w5(void) { return w5_p(\"%d\", 5); }\n" },
+        { "extern const int w4_v;\n", "const unsigned short* w4_a(void) { return u\"ab\"; }\nconst int* w4_b(void) { return L\"c\"; }\nconst unsigned short* w4_c = u\"de\";\n"
+                                     "const int* w4_d = L\"f\";\nconst unsigned short* w4_e = u\"gh\";\nconst unsigned* w4_f = U\"i\" + 1;\n" },
+        // A unit that has nothing but the header's definitions, and one whose header has none.
+        { "int w2_table[3] = { 1, 2, 3 };\nint w2_get(int i) { return w2_table[i]; }\ntypedef int w2_t;\n", "" },
+        { "typedef int w3_t;\nextern w3_t w3_v;\n", "" },
     };
     static char all[4096], names[BUSTER_WF_FX_COUNT(rows) + 1u][16];
     WfFxBatch group = {
