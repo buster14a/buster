@@ -94,6 +94,9 @@ case_not_constant_call|not a constant in an integer constant expression: 'g'||in
 static_reads_parameter|not a constant in an integer constant expression: 'x'||int f(int x) { static int y = x; return y; }
 dup_label|redefinition of label 'l'||int f(void) { l: ; l: return 1; }
 label_twice_nested|redefinition of label 'l'||int f(int a) { if (a) { l: a = 1; } l: return a; }
+# At a direct jump under pushed values, cc first checks all definitions for the same depth. Opt reaches the redefinition (#6582).
+label_twice_live|:7: error: a computed goto in a statement expression with values live around it, in a function with labels in and out of it, is not supported|opt refuses: :7: error: redefinition of label 'x'|int id(int);\nint f(int n) {\n    return id(n)+({\n        goto x;\n        x: n;\n    });\nx: return n;\n}
+label_twice_same_depth|:5: error: redefinition of label 'x'||int id(int);\nint f(int n) {\n    return id(n)+({\n        goto x;\n        x: x: n;\n    });\n}
 sizeof_incomplete|sizeof or _Alignof of an incomplete struct or union type||struct T; int f(void) { return sizeof(struct T); }
 sizeof_open_rows|sizeof or _Alignof of an array whose size is not known||unsigned long f(int n, int (*a)[][n]) { return sizeof *a; }
 incomplete_alignof|sizeof or _Alignof of an incomplete struct or union type||struct T; int f(void) { return _Alignof(struct T); }
