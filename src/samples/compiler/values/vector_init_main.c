@@ -20,7 +20,7 @@ void vi_large(const L4*, L4*);
 struct Held vi_members(V4, U4, S4);
 int vi_loop(V4, int);
 extern int vi_makes, vi_others;
-V4 vi_once(int), vi_excess(int), vi_excess_lane(int), vi_arm(int), vi_volatile(volatile V4*), vi_excess_member(int);
+V4 vi_once(int), vi_excess(int), vi_excess_lane(int), vi_arm(int), vi_volatile(volatile V4*), vi_excess_member(int), vi_constant_first(V4, V4, int), vi_constant_lanes(V4, int), vi_literal_first(int);
 
 static void print(const char* name, V4 v)
 {
@@ -70,6 +70,12 @@ int main(void)
     print_calls("excess member", vi_excess_member(6));
     print_calls("arm", vi_arm(0));
     print_calls("arm", vi_arm(7));
+    for (int i = 0; i < 4; i++)
+    {
+        print_calls("constant first", vi_constant_first(x, y, i));
+    }
+    print_calls("constant lanes", vi_constant_lanes(x, 3));
+    print("literal first", vi_literal_first(3));
     volatile V4 watched = { 5, 6, 7, 8 };
     print_calls("volatile", vi_volatile(&watched));
     return 0;

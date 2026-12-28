@@ -16940,7 +16940,9 @@ static bool wf_match_compound_lit_cold(WfEngine* eng, uint32_t p, uint32_t limit
                     rp += 1u;
                     q += 1u;
                 }
-                if (rp == outer_p && (q >= limit || (kinds[q] != WF_TOK_DOT && kinds[q] != WF_TOK_ARROW && kinds[q] != WF_TOK_LBRACKET)))
+                // The value goes on behind it in `(T){...}.a`, `(T){...}[1]` and, for a vector, `(T){...} + 1`.
+                const uint8_t next = q < limit ? kinds[q] : (uint8_t)WF_TOK_SEMI;
+                if (rp == outer_p && (next == WF_TOK_COMMA || next == WF_TOK_RBRACE || next == WF_TOK_SEMI || next == WF_TOK_RPAREN || next == WF_TOK_EOF))
                 {
                     *out_lbrace = cn;
                     *out_outer_p = outer_p;
@@ -19807,7 +19809,10 @@ static bool wf_init_is_vector_expr_cold(WfEngine* eng, uint32_t p, uint32_t limi
 {
     const WfTile* const tile = eng->tile;
     const uint8_t first = tile->kind[p];
-    const bool other = first == WF_TOK_LBRACE || first == WF_TOK_INT || first == WF_TOK_INT64 || first == WF_TOK_FLOAT || first == WF_TOK_CHAR;
+    const uint8_t next = p + 1u < limit ? tile->kind[p + 1u] : (uint8_t)WF_TOK_RBRACE;
+    const bool constant = first == WF_TOK_INT || first == WF_TOK_INT64 || first == WF_TOK_FLOAT || first == WF_TOK_CHAR;
+    // A constant alone is a lane's value, but `2 * x` begins with one, too.
+    const bool other = first == WF_TOK_LBRACE || (constant && (next == WF_TOK_COMMA || next == WF_TOK_RBRACE));
     const uint32_t end = other ? p : wf_init_find_elem_end_cold(tile->kind, tile->brace_depth, tile->paren_depth, p, limit);
     bool result = false;
     if (end > p)

@@ -99,6 +99,32 @@ V4 vi_arm(int a)
 {
     return (V4){ a ? vi_make(a) : (vi_other(), vi_make(9)) };
 }
+// A value that begins with a constant can be a vector as well, and one that begins with a vector a lane.
+V4 vi_constant_first(V4 x, V4 y, int a)
+{
+    V4 r = { 2 * x };
+    V4 list[4] = { 3 - x, { 1 ? x : y }, { 'a' * y }, { 1.5 > 1 ? r : y } };
+    struct Held h = { 1, { 10000000000 ? y : x }, { { 1 + a, 2 }, 2 * (S4){ 1, 2 } }, 3 };
+    return (V4){ 1 && a ? vi_make(a) : x } + list[a & 3] * 10 + h.v + h.s[0][0] * 100 + h.s[1][1] * 1000;
+}
+// A compound literal at the start isn't all of the value where an operator, a member or a subscript comes behind it.
+struct Lanes
+{
+    int at[2];
+    V4 v;
+};
+V4 vi_literal_first(int a)
+{
+    V4 r = { (V4){ 4, 3, 2, a } + 1 };
+    V4 list[4] = { (V4){ 1, a } * 2, ((V4){ 5, 6, 7, 8 }) - r, { ((V4){ 9 }) }, { (V4){ 3, a }[1], (V4){ 0, 0, 7 }[2] } };
+    struct Held h = { 1, (V4){ a, 2, 3 } << 1, { { (S4){ 1, 2 } | 4 } }, 5 };
+    struct Lanes lanes = { { (struct Lanes){ { a, 6 } }.at[1], 8 }, { (struct Lanes){ .v = { 1, 2, a } }.v } };
+    return r + list[0] * 10 + list[1] * 100 + list[2] * 1000 + list[3] * 10000 + h.v * 100000 + h.s[0][1] + lanes.v * 1000000 + lanes.at[0];
+}
+V4 vi_constant_lanes(V4 x, int a)
+{
+    return (V4){ 7 * a, 1 ? a : 5, 0 ?: 6 } + (V4){ x[1], 2 } + (V4){ 1, 2, 3, 4 };
+}
 V4 vi_volatile(volatile V4* x)
 {
     return (V4){ *x };
