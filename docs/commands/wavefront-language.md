@@ -76,8 +76,13 @@ words to tell whether two types match.
   `_Complex` alone is GNU C's `_Complex double`.
 - **Attributes** don't take the keywords behind them. When they did, `__attribute__((unused)) _Thread_local int x;` was an
   ordinary object that all threads shared.
-- **Tests:** `buster-wf --specs` ([the checks guide](wavefront-checks.md#specifiers-buster-wf---specs-6202)), `values/specifiers.c`, and
-  `diag/errors.txt` (`specifiers_*`).
+- **Tests:** `src/tests/compiler/specs.c` takes every set of up to five of the 25 specifier keywords, 142,505 with repeats, in 13 places:
+  1.85 million cells against clang's frozen answers, compiled in one process in 2 s on four CPUs. Those with a `const` are judged as lists of
+  6 to 20 tokens too. Its first comment has the forms and the answers that aren't clang's.
+  - `buster-wf --specs src/samples/compiler/specs/expected.tsv` is for `-O0`, and `wf_opt_test --specs` for the capture. `buster-wf --specs-driver
+    BUSTER_OPT FILE` starts `buster-opt` for sets of up to three in function bodies, since only it has B1.
+  - `buster-wf --specs-refresh CLANG FILE` asks clang again, in half a minute. `--specs-unit PLACE LETTERS` prints a cell.
+  - `values/specifiers.c` and `diag/errors.txt` (`specifiers_*`) have the types and the messages.
 
 ## Complex types (#5562)
 
