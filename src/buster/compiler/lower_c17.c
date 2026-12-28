@@ -3947,6 +3947,48 @@ static void wf_skip_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, u
     *pos_io = p;
 }
 
+// Where the pool has the LEN bytes at NAME from here on, as the name of a symbol, or 0 with the unit failed.
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_pool_label_cold(WfEngine* eng, const uint8_t* name, uint32_t len)
+{
+    uint32_t result = 0u;
+    if (BUSTER_UNLIKELY(eng->pipe_active))
+    {
+        // With room for the zero before it: the byte below may be the other pool's last one, which the front end's thread writes.
+        if (BUSTER_LIKELY(eng->asm_str_top >= eng->str_pool_cap + len + 2u))
+        {
+            result = eng->asm_str_top - (len + 1u);
+            eng->asm_str_top = result;
+        }
+    }
+    else
+    {
+        if (BUSTER_UNLIKELY(eng->str_pool_used + len + 1u > eng->str_pool_cap))
+        {
+            (void)wf_grow_str_pool_cold(eng, eng->str_pool_used + len + 1u);
+        }
+        if (BUSTER_LIKELY(eng->str_pool_used + len + 1u <= eng->str_pool_cap))
+        {
+            result = eng->str_pool_used;
+            eng->str_pool_used = result + len + 1u;
+        }
+    }
+    if (result != 0u)
+    {
+        // The zero before it ends the string there. Where the pool grows down there is none yet, but maybe a rest of the unit before, which
+        // must not make this one a builtin's (wf_sym_is_builtin_use_cold).
+        eng->str_pool[result - 1u] = 0;
+        memcpy(eng->str_pool + result, name, len);
+        eng->str_pool[result + len] = 0;
+        eng->has_asm_renames = true;
+    }
+    else
+    {
+        wf_fail_cold(eng, "string pool capacity exceeded");
+    }
+    return result;
+}
+
 // Reads an asm label, whose keyword is at *POS_IO, and moves past it. Returns where the pool has its name, 0 for none.
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_read_asm_label_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit)
@@ -3991,41 +4033,7 @@ static uint32_t wf_read_asm_label_cold(WfEngine* eng, uint32_t* pos_io, uint32_t
             }
             if (total > 0u)
             {
-                uint32_t soff = 0u;
-                bool ok_s = false;
-                if (BUSTER_UNLIKELY(eng->pipe_active))
-                {
-                    if (BUSTER_LIKELY(eng->asm_str_top >= eng->str_pool_cap + total + 1u))
-                    {
-                        soff = eng->asm_str_top - (total + 1u);
-                        eng->asm_str_top = soff;
-                        ok_s = true;
-                    }
-                }
-                else
-                {
-                    if (BUSTER_UNLIKELY(eng->str_pool_used + total + 1u > eng->str_pool_cap))
-                    {
-                        (void)wf_grow_str_pool_cold(eng, eng->str_pool_used + total + 1u);
-                    }
-                    if (BUSTER_LIKELY(eng->str_pool_used + total + 1u <= eng->str_pool_cap))
-                    {
-                        soff = eng->str_pool_used;
-                        eng->str_pool_used = soff + total + 1u;
-                        ok_s = true;
-                    }
-                }
-                if (ok_s)
-                {
-                    memcpy(eng->str_pool + soff, abuf, total);
-                    eng->str_pool[soff + total] = 0;
-                    eng->has_asm_renames = true;
-                    result = soff;
-                }
-                else
-                {
-                    wf_fail_cold(eng, "string pool capacity exceeded");
-                }
+                result = wf_pool_label_cold(eng, abuf, total);
             }
             p = end_p < limit ? end_p + 1u : limit;
         }
@@ -7826,10 +7834,18 @@ static bool wf_eval_named_builtin_cold(
         break;
         case WF_BUILTIN_ASSUME: break; // its argument isn't evaluated
         case WF_BUILTIN_CONSTANT_P: // #6123
-        case WF_BUILTIN_MEMCPY:
-        case WF_BUILTIN_MEMMOVE:
-        case WF_BUILTIN_MEMSET:
         case WF_BUILTIN_ALLOCA: known = false; break;
+        case WF_BUILTIN_FABS:
+        case WF_BUILTIN_FABSF:
+        {
+            // Its bits without the sign's.
+            const uint32_t size = which == WF_BUILTIN_FABS ? 3u : 2u;
+            wf_eval_builtin_arg_cold(eng, params[0], as[0], ae[0], dst_reg, outer_live);
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SHL_RI, size, dst_reg, 0u, 0u, 0u, 1));
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SHR_RI, size, dst_reg, 0u, 0u, 0u, 1));
+            *out_val = wf_val_pack(dst_reg, 0u, rty, 0);
+        }
+        break;
         case WF_BUILTIN_COMPLEX: *out_val = wf_eval_builtin_complex_cold(eng, lparen, rparen, dst_reg, outer_live); break;
         case WF_BUILTIN_ROTATELEFT32:
         case WF_BUILTIN_ROTATELEFT64:
