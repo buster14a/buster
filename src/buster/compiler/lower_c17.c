@@ -4024,14 +4024,16 @@ static WfType wf_read_type_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t l
     return BUSTER_UNLIKELY(vector != 0u) ? wf_type_vector_cold(eng, t, vector) : t;
 }
 
+// Reads an asm label, whose keyword is at *POS_IO, and moves past it. Returns where the pool has its name, 0 for none.
 BUSTER_WF_PRESERVE_COLD
-static void wf_parse_asm_rename_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint32_t ident_id)
+static uint32_t wf_read_asm_label_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit)
 {
     const WfTile* const tile = eng->tile;
     const uint8_t* const kinds = tile->kind;
     const uint32_t* const datas = tile->data;
     const uint8_t* const pdepths = tile->paren_depth;
     uint32_t p = *pos_io;
+    uint32_t result = 0u;
 #if BUSTER_WF_ENABLE_TRACE
     const uint32_t skip_s = p;
 #endif
@@ -4043,71 +4045,63 @@ static void wf_parse_asm_rename_cold(WfEngine* eng, uint32_t* pos_io, uint32_t l
             const uint8_t pd = pdepths[p];
             p += 1u;
             const uint32_t end_p = wf_find_rparen_depth(tile->rparen_mask, pdepths, p, limit, pd);
-            if (ident_id != 0u && ident_id < BUSTER_WF_MAX_IDENTS)
+            uint8_t abuf[1024];
+            uint32_t total = 0u;
+            while (p < end_p)
             {
-                uint8_t abuf[1024];
-                uint32_t total = 0u;
-                while (p < end_p)
+                if (kinds[p] == WF_TOK_STR)
                 {
-                    if (kinds[p] == WF_TOK_STR)
+                    const uint32_t d = datas[p];
+                    const uint32_t rl = (uint32_t)(wf_scan_string(eng->src, d, eng->src_arena_cap) - d);
+                    const uint32_t slen = rl >= 2u ? rl - 2u : 0u;
+                    if (BUSTER_LIKELY(total + slen + 2u <= sizeof(abuf)))
                     {
-                        const uint32_t d = datas[p];
-                        const uint32_t rl = (uint32_t)(wf_scan_string(eng->src, d, eng->src_arena_cap) - d);
-                        const uint32_t slen = rl >= 2u ? rl - 2u : 0u;
-                        if (BUSTER_LIKELY(total + slen + 2u <= sizeof(abuf)))
-                        {
-                            total += wf_unescape_str_cold(eng, eng->src + d + 1u, slen, abuf + total);
-                        }
-                        else
-                        {
-                            wf_fail_cold(eng, "asm rename string capacity exceeded");
-                            break;
-                        }
+                        total += wf_unescape_str_cold(eng, eng->src + d + 1u, slen, abuf + total);
                     }
-                    p += 1u;
+                    else
+                    {
+                        wf_fail_cold(eng, "asm rename string capacity exceeded");
+                        break;
+                    }
                 }
-                if (total > 0u)
+                p += 1u;
+            }
+            if (total > 0u)
+            {
+                uint32_t soff = 0u;
+                bool ok_s = false;
+                if (BUSTER_UNLIKELY(eng->pipe_active))
                 {
-                    uint32_t soff = 0u;
-                    bool ok_s = false;
-                    if (BUSTER_UNLIKELY(eng->pipe_active))
+                    if (BUSTER_LIKELY(eng->asm_str_top >= eng->str_pool_cap + total + 1u))
                     {
-                        if (BUSTER_LIKELY(eng->asm_str_top >= eng->str_pool_cap + total + 1u))
-                        {
-                            soff = eng->asm_str_top - (total + 1u);
-                            eng->asm_str_top = soff;
-                            ok_s = true;
-                        }
+                        soff = eng->asm_str_top - (total + 1u);
+                        eng->asm_str_top = soff;
+                        ok_s = true;
                     }
-                    else
+                }
+                else
+                {
+                    if (BUSTER_UNLIKELY(eng->str_pool_used + total + 1u > eng->str_pool_cap))
                     {
-                        if (BUSTER_UNLIKELY(eng->str_pool_used + total + 1u > eng->str_pool_cap))
-                        {
-                            (void)wf_grow_str_pool_cold(eng, eng->str_pool_used + total + 1u);
-                        }
-                        if (BUSTER_LIKELY(eng->str_pool_used + total + 1u <= eng->str_pool_cap))
-                        {
-                            soff = eng->str_pool_used;
-                            eng->str_pool_used = soff + total + 1u;
-                            ok_s = true;
-                        }
+                        (void)wf_grow_str_pool_cold(eng, eng->str_pool_used + total + 1u);
                     }
-                    if (ok_s)
+                    if (BUSTER_LIKELY(eng->str_pool_used + total + 1u <= eng->str_pool_cap))
                     {
-                        memcpy(eng->str_pool + soff, abuf, total);
-                        eng->str_pool[soff + total] = 0;
-                        wf_set_asm_off(eng, ident_id, soff);
-                        eng->has_asm_renames = true;
-                        const uint32_t si = eng->ident_sym_idx[ident_id];
-                        if (si != 0u)
-                        {
-                            eng->syms[si].name_off = soff;
-                        }
+                        soff = eng->str_pool_used;
+                        eng->str_pool_used = soff + total + 1u;
+                        ok_s = true;
                     }
-                    else
-                    {
-                        wf_fail_cold(eng, "string pool capacity exceeded");
-                    }
+                }
+                if (ok_s)
+                {
+                    memcpy(eng->str_pool + soff, abuf, total);
+                    eng->str_pool[soff + total] = 0;
+                    eng->has_asm_renames = true;
+                    result = soff;
+                }
+                else
+                {
+                    wf_fail_cold(eng, "string pool capacity exceeded");
                 }
             }
             p = end_p < limit ? end_p + 1u : limit;
@@ -4117,6 +4111,65 @@ static void wf_parse_asm_rename_cold(WfEngine* eng, uint32_t* pos_io, uint32_t l
 #if BUSTER_WF_ENABLE_TRACE
     wf_census_skip(eng, WF_CSKIP_ASM_TOK, p - skip_s);
 #endif
+    return result;
+}
+
+// Reads the asm label of the function or object IDENT_ID, which has linkage: every declaration of it has the label's name.
+BUSTER_WF_PRESERVE_COLD
+static void wf_parse_asm_rename_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint32_t ident_id)
+{
+    const uint32_t label = wf_read_asm_label_cold(eng, pos_io, limit);
+    if (label != 0u && ident_id != 0u && ident_id < BUSTER_WF_MAX_IDENTS)
+    {
+        wf_set_asm_off(eng, ident_id, label);
+        const uint32_t si = eng->ident_sym_idx[ident_id];
+        if (si != 0u)
+        {
+            eng->syms[si].name_off = label;
+        }
+    }
+}
+
+// A register variable's assembler name belongs to its declaration (#5903), so the register is in the undo entry of its
+// binding, which leaves scope with it. This notes the register LABEL names in the last entry, that of the local just bound.
+BUSTER_WF_PRESERVE_COLD
+static void wf_note_local_asm_reg_cold(WfEngine* eng, uint32_t label)
+{
+    const char* const name = (const char*)(eng->str_pool + label);
+    uint32_t reg = BUSTER_WF_ASM_REG_OTHER;
+    if (strcmp(name, "r10") == 0)
+    {
+        reg = WF_REG_R10;
+    }
+    else if (strcmp(name, "r8") == 0)
+    {
+        reg = WF_REG_R8;
+    }
+    else if (strcmp(name, "r9") == 0)
+    {
+        reg = WF_REG_R9;
+    }
+    if (!eng->failed)
+    {
+        eng->undo[eng->undo_count - 1u].prev_next_callee |= (uint16_t)(reg << BUSTER_WF_UNDO_ASM_REG_SHIFT);
+    }
+}
+
+// The register that the assembler name of the local ID in scope gives it: R8, R9 or R10, BUSTER_WF_ASM_REG_OTHER for any
+// other name, 0 for a local without one and for everything that is no local.
+BUSTER_WF_PRESERVE_COLD
+static uint8_t wf_local_asm_reg_cold(const WfEngine* eng, uint32_t id)
+{
+    uint32_t u = wf_bind_is_fast(eng->binds[id]) ? eng->undo_count : 0u;
+    uint8_t result = 0u;
+    bool found = false;
+    while (!found && u > 0u)
+    {
+        u -= 1u;
+        found = eng->undo[u].ident_id == id;
+        result = found ? (uint8_t)(eng->undo[u].prev_next_callee >> BUSTER_WF_UNDO_ASM_REG_SHIFT) : 0u;
+    }
+    return result;
 }
 
 // Arrays of variable length and the types derived from them (#5560). Such an array type has its size in bytes in a frame
@@ -9050,6 +9103,9 @@ static WfVal wf_eval_atomic_rmw_cold(WfEngine* eng, uint8_t kw, uint32_t arg_s, 
                 const uint8_t dbase = wf_val_is_stack(dv) ? WF_REG_RBP : wf_val_reg(dv);
                 wf_emit_i128_copy_cold(eng, WF_REG_RBP, dslot, dbase, wf_val_disp(dv));
                 wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_PUSH_R, 3u, WF_REG_RBX, 0u, 0u, 0u, 0));
+                const uint32_t eh_s = eng->label_count++;
+                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)eh_s));
+                wf_eh_note_pending_cold(eng, eh_s, WF_EH_EV_REG_AT_RSP, BUSTER_WF_TARGET_DWARF_RBX, 0u);
                 wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_R11, WF_REG_RBP, 0u, 0u, pslot));
                 wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_R10, WF_REG_RBP, 0u, 0u, eslot));
                 wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RAX, WF_REG_R10, 0u, 0u, 0));
@@ -9069,6 +9125,9 @@ static WfVal wf_eval_atomic_rmw_cold(WfEngine* eng, uint8_t kw, uint32_t arg_s, 
                 wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RI32, 2u, WF_REG_RAX, 0u, 0u, 0u, 1));
                 wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)lbl_done));
                 wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_POP_R, 3u, WF_REG_RBX, 0u, 0u, 0u, 0));
+                const uint32_t eh_e = eng->label_count++;
+                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)eh_e));
+                wf_eh_note_pending_cold(eng, eh_e, WF_EH_EV_REG_RESTORE, BUSTER_WF_TARGET_DWARF_RBX, 0u);
             }
             else
             {
@@ -9472,31 +9531,9 @@ static bool wf_asm_shape_cold(const WfAsmOp* ops, uint32_t n_outs, uint32_t n_op
 BUSTER_WF_PRESERVE_COLD
 static uint8_t wf_asm_reg_var_cold(WfEngine* eng, const WfAsmOp* op)
 {
-    const uint8_t* const kinds = eng->tile->kind;
-    const uint32_t* const datas = eng->tile->data;
-    uint8_t result = 0u;
-    if (op->expr_s + 1u == op->expr_e && kinds[op->expr_s] == WF_TOK_IDENT)
-    {
-        const uint32_t id = datas[op->expr_s];
-        const uint32_t aoff = eng->ident_asm_off[id];
-        if (aoff != 0u)
-        {
-            const char* const an = (const char*)(eng->str_pool + aoff);
-            if (strcmp(an, "r10") == 0)
-            {
-                result = WF_REG_R10;
-            }
-            else if (strcmp(an, "r8") == 0)
-            {
-                result = WF_REG_R8;
-            }
-            else if (strcmp(an, "r9") == 0)
-            {
-                result = WF_REG_R9;
-            }
-        }
-    }
-    return result;
+    const bool is_name = op->expr_s + 1u == op->expr_e && eng->tile->kind[op->expr_s] == WF_TOK_IDENT;
+    const uint8_t reg = is_name ? wf_local_asm_reg_cold(eng, eng->tile->data[op->expr_s]) : 0u;
+    return reg != BUSTER_WF_ASM_REG_OTHER ? reg : 0u;
 }
 
 // Checks a `syscall` statement against the System V syscall convention musl's syscall_arch.h uses and fills IN_REGS
@@ -9773,7 +9810,7 @@ static bool wf_empty_asm_type_cold(WfEngine* eng, const WfAsmOp* op, WfEmptyAsmO
     {
         out->cls = BUSTER_WF_ASM_OTHER;
     }
-    out->reg_var = id != 0u && wf_bind_is_fast(eng->binds[id]) && eng->ident_asm_off[id] != 0u;
+    out->reg_var = id != 0u && wf_local_asm_reg_cold(eng, id) != 0u;
     // A register operand reads its variable, which needs no code in a register of its own or when the variable can't
     // be volatile (#5862's rule: static storage and parameters don't record it) or _Atomic. "m" alone reads nothing.
     const bool read_plain = out->set == BUSTER_WF_ASM_SET_MEM || (id != 0u && wf_bind_is_local_reg(eng->binds[id])) ||
@@ -10497,6 +10534,9 @@ static uint32_t wf_lower_inline_asm_cold(WfEngine* eng, uint32_t p, uint32_t bod
             eng->fn_next_slot -= 32;
             const int32_t rslot = eng->fn_next_slot;
             wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_PUSH_R, 3u, WF_REG_RBX, 0u, 0u, 0u, 0));
+            const uint32_t eh_s = eng->label_count++;
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)eh_s));
+            wf_eh_note_pending_cold(eng, eh_s, WF_EH_EV_REG_AT_RSP, BUSTER_WF_TARGET_DWARF_RBX, 0u);
             wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 2u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, lslot));
             if (cslot != 0)
             {
@@ -10513,6 +10553,9 @@ static uint32_t wf_lower_inline_asm_cold(WfEngine* eng, uint32_t p, uint32_t bod
             wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 2u, WF_REG_RCX, WF_REG_RBP, 0u, 0u, rslot + 16));
             wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 2u, WF_REG_RDX, WF_REG_RBP, 0u, 0u, rslot + 24));
             wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_POP_R, 3u, WF_REG_RBX, 0u, 0u, 0u, 0));
+            const uint32_t eh_e = eng->label_count++;
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)eh_e));
+            wf_eh_note_pending_cold(eng, eh_e, WF_EH_EV_REG_RESTORE, BUSTER_WF_TARGET_DWARF_RBX, 0u);
             for (uint32_t oi = 0u; oi < 4u; oi += 1u)
             {
                 wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 2u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, rslot + (int32_t)(oi * 8u)));
