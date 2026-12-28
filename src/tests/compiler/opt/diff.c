@@ -524,6 +524,20 @@ static bool diff_inline_all(const DiffCfg* cfg, const char* path, bool needed)
     return ok;
 }
 
+// What LINE of a compiler's says: MESSAGE of `FILE:LINE: error: MESSAGE` (#6560) or of `fatal error: ... (FILE): MESSAGE`, else all of it.
+static const char* diff_message(const char* line)
+{
+    const char* const error = strstr(line, ": error: ");
+    const char* number = error;
+    while (number != NULL && number > line && isdigit((unsigned char)number[-1]))
+    {
+        number -= 1;
+    }
+    const bool located = number != error && number > line + 1 && number[-1] == ':';
+    const char* const message = strstr(line, "): ");
+    return located ? error + 9 : message != NULL ? message + 3 : line;
+}
+
 // The last line of LOG that says something, for a report.
 static void diff_last_line(const char* log, char* out, size_t cap)
 {
@@ -533,12 +547,9 @@ static void diff_last_line(const char* log, char* out, size_t cap)
     while (file != NULL && fgets(line, sizeof(line), file) != NULL)
     {
         line[strcspn(line, "\n")] = '\0';
-        // `fatal error: ... (FILE): MESSAGE`, or `FILE:LINE: error: MESSAGE` where the compiler knows the line (#6560).
-        const char* const message = strstr(line, "): ");
-        const char* const located = strstr(line, ": error: ");
         if (line[0] != '\0')
         {
-            snprintf(out, cap, "%.150s", located != NULL && located != line && isdigit((unsigned char)located[-1]) ? located + 9 : message != NULL ? message + 3 : line);
+            snprintf(out, cap, "%.150s", diff_message(line));
         }
     }
     if (file != NULL)
@@ -1380,12 +1391,41 @@ static bool diff_check(const DiffCfg* cfg, uint32_t i)
     return ok;
 }
 
+// A line that has no place in front of its error stays whole, so that it isn't taken for a listed refusal.
+static bool diff_check_messages(void)
+{
+    static const char* const lines[][2] = {
+        { "/a b/case.c:1: error: too many", "too many" },
+        { "c:120: error: too many", "too many" },
+        { "fatal error: compile failed (case.c): too many", "too many" },
+        { "limit 64: error: too many", "limit 64: error: too many" },
+        { "limit: 64: error: too many", "limit: 64: error: too many" },
+        { "case.c: error: too many", "case.c: error: too many" },
+        { "case.c:: error: too many", "case.c:: error: too many" },
+        { ":12: error: too many", ":12: error: too many" },
+        { "12: error: too many", "12: error: too many" },
+        { ": error: too many", ": error: too many" },
+        { "too many", "too many" },
+    };
+    bool ok = true;
+    for (uint32_t i = 0u; i < sizeof(lines) / sizeof(lines[0]); i += 1u)
+    {
+        const char* const got = diff_message(lines[i][0]);
+        if (strcmp(got, lines[i][1]) != 0)
+        {
+            fprintf(stderr, "wf_opt_diff self-test: FAIL: \"%s\" says \"%s\" and not \"%s\"\n", lines[i][0], got, lines[i][1]);
+            ok = false;
+        }
+    }
+    return ok;
+}
+
 static int diff_self_test(const DiffCfg* cfg)
 {
     const uint32_t count = BUSTER_DIFF_CHECKS;
     const uint32_t workers = cfg->jobs < count ? cfg->jobs : count;
     pid_t pids[BUSTER_DIFF_MAX_JOBS];
-    bool ok = true;
+    bool ok = diff_check_messages();
     (void)fflush(NULL);
     for (uint32_t w = 0u; w < workers; w += 1u)
     {
