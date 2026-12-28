@@ -57,6 +57,16 @@ struct RelinkPart
     uint64_t padding;
 };
 
+// Which contributions may join a merged section, besides its name's, type's, flags' and entry size's.
+typedef enum RelinkMergedKind
+{
+    RELINK_MERGED_ANY,
+    // .eh_frame's, which no other section's bytes come between, even if a script gives both one name.
+    RELINK_MERGED_FRAMES,
+    // None: a COMDAT group's member. Groups' members may have one name (.debug_types), but a section can be in one group.
+    RELINK_MERGED_ALONE,
+} RelinkMergedKind;
+
 typedef struct RelinkMerged RelinkMerged;
 struct RelinkMerged
 {
@@ -69,10 +79,9 @@ struct RelinkMerged
     uint64_t cursor;
     bool has_atoms;
     bool has_inputs;
-    // Whether its contributions are .eh_frame's, which no other section's bytes come between, even if a script gives both
-    // one name; whether one ended the section's records, so that the next one starts another section; and 1 plus the last
-    // part with records, or 0 (relink_join_frames).
-    bool frames;
+    RelinkMergedKind kind;
+    // Whether an .eh_frame contribution ended the section's records, so that the next one starts another section; and 1
+    // plus the last part with records, or 0 (relink_join_frames).
     bool ended;
     uint32_t frame_part;
     uint64_t rela_count;
@@ -118,13 +127,13 @@ struct RelinkState
     uint64_t build_id_offset;
 };
 
-static uint32_t relink_find_merged(RelinkState* state, String8 name, uint32_t type, uint64_t flags, uint64_t entsize, bool frames)
+static uint32_t relink_find_merged(RelinkState* state, String8 name, uint32_t type, uint64_t flags, uint64_t entsize, RelinkMergedKind kind)
 {
     uint32_t result = UINT32_MAX;
-    for (uint32_t i = 0; i < state->merged_count; i += 1)
+    for (uint32_t i = 0; kind != RELINK_MERGED_ALONE && i < state->merged_count; i += 1)
     {
         const RelinkMerged* merged = &state->merged[i];
-        if (!merged->ended && merged->frames == frames && merged->type == type && merged->flags == flags && merged->entsize == entsize && merged->name.length == name.length &&
+        if (!merged->ended && merged->kind == kind && merged->type == type && merged->flags == flags && merged->entsize == entsize && merged->name.length == name.length &&
             (name.length == 0 || memcmp(merged->name.pointer, name.pointer, name.length) == 0))
         {
             result = i;
@@ -150,7 +159,7 @@ static uint32_t relink_find_merged(RelinkState* state, String8 name, uint32_t ty
         if (!state->failed)
         {
             result = state->merged_count;
-            state->merged[state->merged_count] = (RelinkMerged){ .name = name, .type = type, .flags = flags, .entsize = entsize, .frames = frames };
+            state->merged[state->merged_count] = (RelinkMerged){ .name = name, .type = type, .flags = flags, .entsize = entsize, .kind = kind };
             state->merged_count += 1;
         }
     }
@@ -449,6 +458,8 @@ static void relink_place_all(RelinkState* state)
             const bool script_mapped = name.length != input_name.length || (name.length != 0 && memcmp(name.pointer, input_name.pointer, name.length) != 0);
             const uint64_t key_flags = script_mapped ? ~(uint64_t)(SHF_MERGE | SHF_STRINGS) : ~(uint64_t)0;
             const uint64_t key_entsize = script_mapped ? 0 : header.sh_entsize;
+            // Where a script places a group's member, it goes with the others there.
+            const bool grouped = (header.sh_flags & SHF_GROUP) != 0 && !script_mapped;
             if (script_discarded)
             {
                 continue;
@@ -457,7 +468,7 @@ static void relink_place_all(RelinkState* state)
             {
                 if (!state->gnu_property_emitted && state->converted->gnu_property != 0)
                 {
-                    const uint32_t merged = relink_find_merged(state, name, SHT_NOTE, SHF_ALLOC, 0, false);
+                    const uint32_t merged = relink_find_merged(state, name, SHT_NOTE, SHF_ALLOC, 0, RELINK_MERGED_ANY);
                     state->failed = state->failed || merged == UINT32_MAX;
                     if (!state->failed)
                     {
@@ -502,7 +513,7 @@ static void relink_place_all(RelinkState* state)
                 alignment = frames && size == 0 && alignment < 8 ? 8 : alignment;
                 const uint32_t merged = relink_find_merged(state, name, header.sh_type,
                                                            header.sh_flags & ~(uint64_t)(SHF_GROUP | (compressed ? SHF_COMPRESSED : 0)) & key_flags,
-                                                           key_entsize, frames);
+                                                           key_entsize, grouped ? RELINK_MERGED_ALONE : frames ? RELINK_MERGED_FRAMES : RELINK_MERGED_ANY);
                 state->failed = state->failed || ((merged == UINT32_MAX || (compressed && bytes == 0 && size != 0)));
                 if (!state->failed)
                 {
@@ -536,7 +547,8 @@ static void relink_place_all(RelinkState* state)
                 uint64_t alignment = 1;
                 const uint8_t* bytes = relink_section_bytes(state, input, &header, &size, &alignment);
                 const uint32_t merged = relink_find_merged(state, name, header.sh_type,
-                                                           header.sh_flags & ~(uint64_t)(SHF_GROUP | SHF_COMPRESSED) & key_flags, key_entsize, false);
+                                                           header.sh_flags & ~(uint64_t)(SHF_GROUP | SHF_COMPRESSED) & key_flags, key_entsize,
+                                                           grouped ? RELINK_MERGED_ALONE : RELINK_MERGED_ANY);
                 state->failed = state->failed || ((merged == UINT32_MAX || (bytes == 0 && size != 0 && header.sh_type != SHT_NOBITS)));
                 if (!state->failed)
                 {
@@ -571,7 +583,7 @@ static void relink_place_all(RelinkState* state)
             state->failed = !discarded && link->atoms.size[atom] != 0;
             continue;
         }
-        const uint32_t merged = relink_find_merged(state, (String8){ .pointer = (char*)".bss", .length = 4 }, SHT_NOBITS, SHF_WRITE | SHF_ALLOC, 0, false);
+        const uint32_t merged = relink_find_merged(state, (String8){ .pointer = (char*)".bss", .length = 4 }, SHT_NOBITS, SHF_WRITE | SHF_ALLOC, 0, RELINK_MERGED_ANY);
         state->failed = state->failed || ((merged == UINT32_MAX || state->merged[merged].has_inputs));
         if (!state->failed)
         {
@@ -632,7 +644,7 @@ static void relink_place_build_id(RelinkState* state, const ForeignRelinkBuildId
     // appends it (a part of bytes beside their atoms: it has no relocations, so it stays out of the atom-or-input
     // rule the relocations' passes need); otherwise relink_find_merged appends a section at the end, which then moves to `at`.
     const uint32_t before = state->merged_count;
-    const uint32_t appended = !state->failed ? relink_find_merged(state, (String8){ .pointer = (char*)".note.gnu.build-id", .length = 18 }, SHT_NOTE, SHF_ALLOC, 0, false) : UINT32_MAX;
+    const uint32_t appended = !state->failed ? relink_find_merged(state, (String8){ .pointer = (char*)".note.gnu.build-id", .length = 18 }, SHT_NOTE, SHF_ALLOC, 0, RELINK_MERGED_ANY) : UINT32_MAX;
     state->failed = state->failed || appended == UINT32_MAX;
     at = state->merged_count == before ? appended : at;
     if (!state->failed && state->merged_count != before)

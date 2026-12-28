@@ -511,7 +511,8 @@ them, #5200), locals folded to merged section symbols in the relocations
 (a PC-relative one folded into its own output section too: `-r` leaves the
 field unresolved, so only `--emit-relocs` may drop it), COMDAT groups
 preserved (`.group` sections rewritten, member sections and their relocations'
-flagged), hidden symbols still global, as GNU ld and lld keep them, a linker
+flagged, and none merged with another section, whose name two groups may share),
+hidden symbols still global, as GNU ld and lld keep them, a linker
 script placing sections, and no entry point required; `--build-id` (any
 style) writes a `.note.gnu.build-id` after `.note.gnu.property`, or first,
 appended after an input's own build-id notes, its digest over the written
@@ -807,10 +808,11 @@ retained section whose bounds only dead code refers to must keep its bytes,
 and a hook in a merged code section its FDE, while the dead code goes.
 
 `tests/linker/relink_frames.c` walks the stack through three functions whose
-objects went through `-r`, in thirteen ways for one input's frames to end where the
+objects went through `-r`, in fourteen ways for one input's frames to end where the
 next one's don't start: padding of 3 to 12 bytes, an empty section with a symbol,
 terminators in each place, both section types, a script that gives another
-section the frames' name, a discarded COMDAT function, and an `-r` of an `-r`. On 1, 2, 3 and 8 lanes the merged objects and the programs
+section the frames' name, a discarded COMDAT function, groups whose members share
+a name, and an `-r` of an `-r`. On 1, 2, 3 and 8 lanes the merged objects and the programs
 must be the same bytes; the merged object's records, each function's entry in
 `.eh_frame_hdr` and its instructions are read back; and with `--cross-check` GNU
 ld and lld link the merged objects too, and those programs must find the same

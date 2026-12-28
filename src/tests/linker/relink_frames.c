@@ -9,8 +9,9 @@
 // of which the partial link dropped some. Include after tests/linker/driver_dedup.c.
 
 // `hop` is a function that calls `next`: its CIE is 24 bytes and its FDE 24 and `nops` more, so that 4 of them end the
-// section 4 bytes past a multiple of 8. `grouped` is a function of a COMDAT group, with its records. `terminator` ends the
-// section's records, and `label` is an empty section with a symbol, as crtbeginT.o's is.
+// section 4 bytes past a multiple of 8. `grouped` is a function of a COMDAT group, with its records, and `member` a section
+// of one that has the same name in every group, as .debug_types has. `terminator` ends the section's records, and `label`
+// is an empty section with a symbol, as crtbeginT.o's is.
 static const char foreign_relink_frames_macros[] =
     ".section .note.GNU-stack,\"\",@progbits\n"
     ".macro frames name, first, last, length, align, type\n.section .eh_frame,\"a\",\\type\n.p2align \\align\n"
@@ -23,6 +24,7 @@ static const char foreign_relink_frames_macros[] =
     ".byte 0x40+.Lin_\\number-relink_hop_\\number,14,16,0x40+.Lout_\\number-.Lin_\\number,14,8\n.zero 1+\\nops\n.endm\n"
     ".macro grouped\n.section .text.relink_shared,\"axG\",@progbits,relink_shared,comdat\n.weak relink_shared\n.type relink_shared,@function\n"
     "relink_shared:\n.Lshared:\nret\n.Lshared_end:\n.size relink_shared,.-relink_shared\nframes shared, .Lshared, .Lshared_end, 20, 3, @unwind\n.zero 7\n.endm\n"
+    ".macro member group\n.section .relink_member,\"G\",@progbits,\\group,comdat\n.quad .text\n.endm\n"
     ".macro terminator\n.section .eh_frame,\"a\",@unwind\n.p2align 2\n.long 0\n.endm\n"
     ".macro label align\n.section .eh_frame,\"a\",@unwind\n.p2align \\align\n.globl relink_label\nrelink_label:\n.endm\n";
 
@@ -198,6 +200,17 @@ static const ForeignRelinkFramesCase foreign_relink_frames_cases[] = {
         },
         .sections = 1,
         .fdes = 4,
+    },
+    {
+        // Members of one name in four groups, one of them discarded, and an ungrouped section of that name.
+        .name = "groups",
+        .sources = {
+            "member relink_group_1\nmember relink_group_2\nhop 1, relink_hop_2, 4\n",
+            "member relink_group_2\nmember relink_group_3\nhop 2, relink_hop_3, 4\n",
+            ".section .relink_member,\"\",@progbits\n.quad .text\nhop 3, relink_observe, 4\n",
+        },
+        .sections = 1,
+        .fdes = 3,
     },
     {
         .name = "again",
