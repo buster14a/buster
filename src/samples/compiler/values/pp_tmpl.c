@@ -670,6 +670,7 @@ enum
     pp_h_value = 40,
     pp_h_value_1 = 7,
     PP_H_NAME_char_1 = 8,
+    PP_H_PART_char = 9,
     PP_H_DECL_sinf = 6,
     _1 = 60,
     prprprprprprprprprprprprprprpr_1 = 50,
@@ -735,6 +736,11 @@ enum
 // The same through a macro whose plan is there already, which is put into this one's.
 #define PP_H_HAS_AGAIN(x) PP_H_PROBE(PP_H_COMMA_##x)
 #define PP_H_FIELD_AGAIN(x) PP_H_FIELD(x)
+#define PP_H_PART_int 3, 4
+#define PP_H_PICK(a, ...) (a)
+#define PP_H_MID(a) PP_H_PICK(a)
+#define PP_H_PART(x) PP_H_MID(PP_H_PART_##x)
+#define PP_H_PART_AGAIN(x) (PP_H_PART(x) + 5)
 // An empty parameter beside other tokens leaves them to the paste.
 #define PP_H_PREFIXED(p) PP_H_CAT(pp_h_, p value)
 
@@ -762,6 +768,9 @@ const int pp_handed[] = {
     PP_H_PROBE(5),
     PP_H_HAS_AGAIN(int),
     PP_H_FIELD_AGAIN(int),
+    PP_H_PART(int),
+    PP_H_PART_AGAIN(int),
+    PP_H_PART_AGAIN(char),
     PP_H_PREFIXED(),
     PP_H_30(p, q),
     PP_H_30(p, r),
