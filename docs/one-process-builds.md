@@ -208,26 +208,45 @@ doesn't start.
 - **A mark in Ninja's log, for stock Ninja.** It is a line with the command's hash inverted, the smallest time there is,
   `INT64_MIN`, and 1 and 0 as start and end. Ninja then takes the output for out of date. No finished command has such a start
   and end, and Ninja's tools copy them.
-- **An entry in a list in `.buster_lock`, for Buster.** It has the output and the time. It depends neither on where the log is
-  nor on what other tools do with it. A lane notes its next few units together.
+- **An entry in a list in `.buster_lock`, for Buster.** There is one for each command, with all its outputs. It depends neither on
+  where the log is nor on what other tools do with it. A lane notes its next few units together.
 
-When the command has succeeded, all its outputs are closed and its dependencies are recorded, the log gets its real line. After a
-failure nothing is put back: stock Ninja can take what a failed command left for finished, and after Buster it won't.
+When the command has succeeded, all its outputs are closed and its dependencies are recorded, the log gets a real line for each
+output. Only then does the list say that the command has finished. After a failure nothing is put back: stock Ninja can take what a
+failed command left for finished, and after Buster it won't.
 
-**An entry in the list ends when:**
+**Only two things end an entry:**
 
-- the build ended in order and the command had succeeded,
-- the log in use has a real line for the output that is newer than the entry, because the command had finished before a kill, or
-  because stock Ninja has run it since,
-- for `build.ninja` and the files that it includes, the log shows that a `-t restat` has touched the mark. CMake calls that
-  with all names after its last rename, whichever Ninja it is set up for,
-- `buster-ninja -t restat FILE` names the output, outside of a build.
+1. **Buster has run the command, and it succeeded.** The line that says so comes after the last real line in the log. It names the
+   entry by its number and holds for all outputs of the command.
+2. **`buster-ninja -t restat FILE...` has named all its outputs, outside of a build.** Whoever calls that says that these files are
+   right. CMake does, if it is set up for Buster: with the names of all the files that its command makes, after the last one is in
+   its place, and not when it fails.
 
-If somebody deletes `.buster_lock`, Buster still honours the marks in the log.
+**Nothing in Ninja's log ends one, and no time is compared.** A real line can be older than the entry, or come from another
+log. Ninja's times don't order commands of different builds, least of all with `restat`, where an output keeps its time. And
+the log doesn't show whether CMake called `-t restat` or somebody who wanted something else. So where Buster can't know that a
+command has finished, it runs the command again. This costs:
+
+- after `kill -9` or a crash, the commands that were running, and up to 16 finished units a lane whose end wasn't noted yet
+- the same commands once more if stock Ninja has built them in between
+- one more run of CMake if somebody has repaired an interrupted regeneration with `cmake`, set up for stock Ninja
+
+**An entry stays as long as nobody needs its output.** If a build needs the file and no command makes it any more, Buster stops with
+an error that names it.
+
+If somebody deletes `.buster_lock`, Buster still honours the marks in the log. A line is a mark by its start and end, so a
+`-t restat` doesn't end it.
 
 | What happens after an interruption | The next Buster | Stock Ninja |
 | --- | --- | --- |
-| Stock `-t restat` includes the output, by name or not | runs the command again | takes the output of a `generator` command for finished, because only the time counts there |
+| The command had finished, but the list doesn't say so yet. Its output may have kept its time (`restat`) | runs the command again | right: the log has its real line, or still the mark |
+| It has several outputs, and only some have their real line | runs it again, for all of them | runs it again, for all of them |
+| It failed, and the log has a real line from an earlier build | runs it again | runs it again: the mark is the later line |
+| Somebody calls stock `-t restat`, with the output's name or without names | runs it again | takes the output of a `generator` command for finished, because only the time counts there |
+| The same for `build.ninja`, half written or not | runs CMake again. Without a command for it, stops with an error that names the file | takes it for whole |
+| CMake finishes a generation by hand and calls stock `-t restat build.ninja` | the same. The log looks as in the row above | right |
+| CMake finishes one and calls `buster-ninja -t restat build.ninja` | right, without another run | right |
 | A new `build.ninja` moves the log (`builddir`) | runs it again | takes it for finished, if the command is a `generator` or an older log still has a line for it |
 | Somebody deletes the log | runs it again | takes the output of a `generator` command for finished |
 | The log is lost, and stock Ninja makes a new one while it builds something else | runs it again | takes the output of a `generator` command for finished |
@@ -245,9 +264,9 @@ lock compacts a log.
 | `build.ninja` and the files that it includes, by CMake | Each one is renamed into place, so each is always whole. Every mix of old and new ones has the command that makes `build.ninja` | Right, or an error until `cmake` has run again |
 | The same without that command: a generator that writes in place was cut off, or a change turns CMake's regeneration off (`CMAKE_SUPPRESS_REGENERATION`, with several configurations) | | Buster stops with an error that names the file. Stock Ninja takes it for whole |
 
-**Buster's error** comes from one more check: a file that it has just read is still in its list, but no command makes that
-file. The error ends when the entry ends: after a run of `cmake`, or after any other generator with
-`buster-ninja -t restat build.ninja`.
+**Buster's error** is the one from above: `build.ninja` or a file that it includes is still in the list, and no command makes it.
+It ends with the entry. If CMake is set up for Buster, one run of `cmake` does that. After any other generator, or with CMake set up
+for stock Ninja, it takes `buster-ninja -t restat build.ninja` as well. The message says so, with the whole command.
 
 ### Ctrl-C
 
@@ -281,19 +300,22 @@ one by one. Buster and the guard aren't among them.
 **For Buster also:**
 
 - A `build.ninja` that was cut off inside the command that makes it.
-- One without that command, if a `-t restat` without names has touched its mark before its generator has run again.
+- A file that somebody names in `buster-ninja -t restat FILE` although it isn't whole.
 - A cut-off output of a `generator` command, if somebody deletes both the log and `.buster_lock`.
 
 ### What the reviews found
 
-The last two reviews of the plan for this document found these. Each was reproduced with Ninja 1.13.2 and CMake 4.4.3.
+The last two reviews of the plan for this document found the first four. Each was reproduced with Ninja 1.13.2 and CMake 4.4.3. The
+last two come from the document's own first review.
 
 | Finding | Answer here |
 | --- | --- |
 | Changing `builddir` loses the marks | Buster's list doesn't depend on the log's place. For stock Ninja a log that stays in its place is a condition |
-| A `build.ninja` that `cmake` has repaired was still rejected, if CMake was set up for stock Ninja | The entry ends when `-t restat` has touched the mark, whichever Ninja did it. Criterion G tests both |
+| A `build.ninja` that `cmake` has repaired was still rejected, if CMake was set up for stock Ninja | If it has a command, Buster runs that once more and goes on. Without one it can't tell the repaired file from a half written one, so the error stays until `buster-ninja -t restat build.ninja` |
 | The exception for `-t restat` was too narrow | It covers every `-t restat` that includes the output, by name or not |
 | An interrupted build loses its log, then stock Ninja makes a new one at the same place while it builds an unrelated target, and the partial output of a `generator` command is accepted | The list again: the new log has no line for that output, so its entry stays and the command runs again |
+| An entry ended when the log had a "newer" line, but Ninja's times don't say which of two builds came first | No line in the log ends an entry. Buster notes the end of its own commands itself |
+| An entry for `build.ninja` ended with any `-t restat` in the log, also for a file that was still half written | It only ends when Buster itself is called with the name |
 
 ## CMake, and which trees gain what
 
@@ -352,8 +374,11 @@ unit's, and by an unrelated program:
 | `kill -9` of a nested build while its guard is suspended | Buster once the outer build has ended, stock Ninja after `-t settle` | right |
 | `kill -9` of the guard | Buster and stock Ninja, once Buster has stopped with its error | right |
 | An end of CMake's regeneration before and after each rename, with a target that is new, gone or has other flags, for Ninja and Ninja Multi-Config | Buster and stock Ninja | right, or an error that names a file, and right after one run of `cmake` |
-| The same with `CMAKE_SUPPRESS_REGENERATION` turned on, after `common.ninja` and before `impl-Debug.ninja` | Buster | an error that names a file. After one run of `cmake` it's right, with `cmake` set up for stock Ninja and for Buster |
+| The same with `CMAKE_SUPPRESS_REGENERATION` turned on, after `common.ninja` and before `impl-Debug.ninja` | Buster | an error that names a file. Set up for Buster, it's right after one run of `cmake`. Set up for stock Ninja, the error stays after `cmake`, and it's right after `buster-ninja -t restat build.ninja` |
+| The same half-written tree, with the command and without, and then stock `-t restat`, with the names and without | Buster | with the command it regenerates. Without it, the error stays |
 | An end of a generator that writes `build.ninja` in place, before `builddir` and before its own command | Buster | an error that names the file |
+| `kill -9` of Buster at every write around the end of a command: a `restat` one whose output keeps its time, one that failed and has a real line from before, and one with two outputs, also between their two lines | Buster and stock Ninja | what a clean build gives. Buster runs a command again unless its list says that it has finished, and then it doesn't |
+| The same, and stock Ninja builds before Buster does | Buster | what a clean build gives. Each unfinished command runs once more, and never a third time |
 | An end of a `generator` command whose input is dated before 1970 | Buster and stock Ninja | it runs again |
 | An end of a `generator` command, and then stock `-t restat` with its name or without, a regeneration that moves the log, a deleted log, or a lost log that stock Ninja makes anew while it builds an unrelated target | Buster | it runs again |
 
