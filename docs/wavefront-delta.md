@@ -5,8 +5,8 @@ The reference tree is `1c4e6c05de1031a2c9f0b822fff075fa416a6d90`. Keep that tree
 comparisons. Use identical Clang 23.1.4 release flags from `src/buster/app/drivers.flags` and
 `BUSTER_HOST_ARCH=vector ./build.sh print-host-flags`.
 
-The [experiment archive](https://github.com/buster14a/buster-performance/tree/156ee3bbb16302faa48f45d7c03a64e39f596084/docs/measurements/wf4961-delta-cad166)
-contains independent source patches for all 223 trials through `hull10`,
+The [experiment archive](https://github.com/buster14a/buster-performance/tree/f06891113177710b2cbd386cc14e1af30b931e95/docs/measurements/wf4961-delta-cad166)
+contains independent source patches for 235 trials through `post3`,
 the build script, launch and counter samples, input identities, replay
 commands, analysis and differential tests. Later measurements follow on
 the [matching evidence branch](https://github.com/buster14a/buster-performance/tree/codex/wf4961-delta-cad166/docs/measurements/wf4961-delta-cad166).
@@ -15,6 +15,79 @@ integrated timed comparison and `ledger4` to
 replay the subsequent deferred-definition experiment. I rebuilt both
 and the reference from the archive and matched all three executable
 digests. The rebuilt `ledger4` matched all 1,593 objects and diagnostics.
+
+## Recommendation and cold result
+
+Keep **`shelf10`** for the owner's comparison. This is the compiler
+on this branch. It falls well short of 2×. The most useful change for
+small sources is to schedule one working set across stages. For larger
+sources, eliminate work in several passes together. A 64-byte source
+window resolves punctuation and lexical events, a bit matrix orders
+preprocessor reductions, a checked field map packs initializer rows,
+and the body reader derives several indexes from the tokens when
+needed. The encoder still writes native x86-64 ELF with the existing
+branch patches and relocations. There is no input reuse across runs.
+
+These are two development comparisons of the same binaries on one
+hardware thread. Each row totals fresh processes for the entire project.
+Source files are resident. Wall time runs from spawn to wait, including
+writing a new regular object in tmpfs. The hardware counters measure
+user instructions in the compiler from exec through exit. Reference
+divided by prototype gives each paired speedup. Absolute values are
+independent medians. Time and counts come from separate runs.
+
+| Project | Pin ms | Branch ms | Speedup | Repeat | Pin M insn | Branch M insn |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| SQLite | 9.236 | 9.138 | 1.0104× | 1.0065× | 106.337 | 103.389 |
+| Lua | 25.822 | 24.905 | 1.0378× | 1.0364× | 188.922 | 177.365 |
+| musl | 306.598 | 268.121 | 1.1438× | 1.1469× | 1777.313 | 1450.160 |
+| c-testsuite | 31.926 | 29.257 | 1.0889× | 1.0965× | 125.114 | 107.499 |
+| RAD Debugger | 36.058 | 35.337 | 1.0211× | 1.0162× | 502.936 | 458.662 |
+| radbin | 10.168 | 10.044 | 1.0117× | 1.0044× | 129.781 | 127.416 |
+| lnk | 13.057 | 12.920 | 1.0113× | 1.0060× | 161.656 | 158.574 |
+
+The equal-project geometric means were **1.0454×** and **1.0435×**.
+Adding the seven projects by round before pairing gives **1.1111×**
+and **1.1120×**. In the first run musl alone accounts for 71% of
+the reference time. Counting all 1,593 sources once, the medians are
+432.87 and 389.74 ms and 2,992.06 and 2,583.06 million instructions.
+All four archived counter comparisons with this compiler give the
+same aggregate instruction ratio to four decimals, 1.1583×.
+This is much more work saved than time saved.
+
+Reproduce with [the build and input guide](https://github.com/buster14a/buster-performance/tree/f06891113177710b2cbd386cc14e1af30b931e95/docs/measurements/wf4961-delta-cad166) and
+[the compiler identities](https://github.com/buster14a/buster-performance/blob/f06891113177710b2cbd386cc14e1af30b931e95/docs/measurements/wf4961-delta-cad166/arms.tsv).
+Use sides 0 and 3 of [port-time](https://github.com/buster14a/buster-performance/blob/f06891113177710b2cbd386cc14e1af30b931e95/docs/measurements/wf4961-delta-cad166/runs/port-time.tsv)
+and [shapes-count](https://github.com/buster14a/buster-performance/blob/f06891113177710b2cbd386cc14e1af30b931e95/docs/measurements/wf4961-delta-cad166/runs/shapes-count.tsv)
+for the first estimates. The repeat is sides 0 and 1 of
+[hull-time](https://github.com/buster14a/buster-performance/blob/f06891113177710b2cbd386cc14e1af30b931e95/docs/measurements/wf4961-delta-cad166/runs/hull-time.tsv). Sides 0 and 1 in
+[beam-count](https://github.com/buster14a/buster-performance/blob/f06891113177710b2cbd386cc14e1af30b931e95/docs/measurements/wf4961-delta-cad166/runs/beam-count.tsv),
+[quiver-count](https://github.com/buster14a/buster-performance/blob/f06891113177710b2cbd386cc14e1af30b931e95/docs/measurements/wf4961-delta-cad166/runs/quiver-count.tsv) and
+[hulls-count](https://github.com/buster14a/buster-performance/blob/f06891113177710b2cbd386cc14e1af30b931e95/docs/measurements/wf4961-delta-cad166/runs/hulls-count.tsv) repeat the counters.
+Discard round zero, take the geometric mean of the two ratios in
+each adjacent reversed pair, then the median across pairs. The
+[wall detail](#save-space-by-scheduling-storage) gives uncertainty
+within one comparison. This is a screen. Repeated measurements of
+the same binaries do not remove code-placement effects.
+
+For correctness, compare the ordinary compiler and the instrumented
+compiler separately with the pin. Both matched all 1,593 complete
+objects and diagnostic streams. This checks emitted bytes, symbols
+and relocation records on the chosen inputs. The additional generated
+tests include rejected programs. This evidence does not establish
+language equivalence for untested inputs.
+
+**What would change the recommendation?** Under the measured
+[phase budget](#account-for-each-invocation-from-entry-to-exit),
+halving the combined front and body time still misses 2× on SQLite
+and RAD. On musl and c-testsuite even erasing both leaves over half
+the compile. The process controls alone cost over one tenth of the
+c-testsuite wall time. These bounds hold with the other costs fixed.
+They are not a proof against a new architecture. A credible 2×
+proposal must price the remaining work, including diagnostics,
+first touch and header resolution, simultaneously with the new parser
+and emitter. I would take the working-set design to comparison and
+decline a rewrite based on parser or encoder kernels in isolation.
 
 ## Price the target first
 
@@ -1811,3 +1884,24 @@ In the separate [ELF counter run](https://github.com/buster14a/buster-performanc
 the equal-project geometric means of paired user-cycle ratios against
 `shelf10` were 0.9908× for `hull8`, 1.0051× for `hull9` and 1.0018× for
 `hull10`. All three increased instructions by about 0.05%.
+
+## Encode the lexical transition as a token change
+
+[Four supplemental builds](https://github.com/buster14a/buster-performance/tree/f06891113177710b2cbd386cc14e1af30b931e95/docs/measurements/wf4961-delta-cad166/edges)
+test a direct table and an additive index into a sparse table. The
+second uses eight offsets, one per possible second operator byte.
+Each of 19 accepting positions contains the XOR difference between
+the plain token and the combined kind. Every other reachable position
+is zero. Thus one lookup gives both the merge predicate and the
+change to the token. The result on an overlapping pair suppressed
+by longest match is immaterial because its first byte is inside a
+token already taken. A table check compared all 65,536 byte pairs
+against the reference in both C and C++ modes.
+
+Two builds additionally restart at a word touching the end of the
+window. This avoids publishing an incomplete length and repairing
+it later. The SQLite lexer loop in `edge3` executed 7.058 M traced
+instructions versus 8.098 M in `shelf10`. All four builds matched
+all seven projects. The overlapping windows need more tests near
+tile limits and none of these kernel results is a cold speedup.
+Leave them out of the selected compiler.
