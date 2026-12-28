@@ -377,6 +377,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     objects with both linkers. Ten inputs go through zlib between clang's build and each of the engine's, in both directions.
     Four PngSuite images decode to the frozen pixels, and a wrong one is named with its row, column and channel.
     `pcre2test` prints what upstream says for its test files 1, 4, 5 and 6. zlib's `example` and libpng's `pngtest` run too.
+    Each run builds in a new directory, `libraries_XXXXXX`. `--linker clang` links everything externally.
     `src/samples/compiler/libraries/` has the two programs and the frozen results. `--libraries DIR` holds `zlib`, `libpng` and
     `pcre2`, each from `fetch-pinned NAME DIR/NAME`; without `--inputs` it is `~/buster-fast-bench/wf-m1/corpora`.
   - `skip` runs the C3 skip census (`#5715`) of SQLite, Lua, musl and c-testsuite with the trace `buster-wf` under

@@ -84,10 +84,14 @@ static const WfLibSource wf_lib_sources[WF_LIB_COUNT] = {
     },
 };
 
+// The run's own directory. It is new each time, so that no object, archive or output of an earlier run in the same --tmp can pass for one
+// that a compiler or a program should have written now.
+static char wf_lib_root[PATH_MAX];
+
 // The directory of LIBRARY's files, or of what COMPILER made of them.
-static void wf_lib_directory(const WfGateCfg* cfg, char* text, size_t size, WfLibrary library, const char* compiler)
+static void wf_lib_directory(char* text, size_t size, WfLibrary library, const char* compiler)
 {
-    snprintf(text, size, "%s/libraries/%s%s%s", cfg->tmp_dir, wf_lib_sources[library].name, compiler != NULL ? "/" : "", compiler != NULL ? compiler : "");
+    snprintf(text, size, "%s/%s%s%s", wf_lib_root, wf_lib_sources[library].name, compiler != NULL ? "/" : "", compiler != NULL ? compiler : "");
 }
 
 // Compiles UNIT, the program's or the archive's, to the object at OBJECT.
@@ -95,7 +99,7 @@ static pid_t wf_lib_compile(const WfGateCfg* cfg, WfLibrary library, WfLibCompil
 {
     const WfLibSource* const lib = &wf_lib_sources[library];
     char dir[PATH_MAX], source[PATH_MAX + 128], include[4][PATH_MAX + 32];
-    wf_lib_directory(cfg, dir, sizeof(dir), library, NULL);
+    wf_lib_directory(dir, sizeof(dir), library, NULL);
     if (unit[0] == '@')
     {
         snprintf(source, sizeof(source), "%s/src/samples/compiler/libraries/%s", cfg->repo, unit + 1);
@@ -175,7 +179,7 @@ static bool wf_lib_make(const WfGateCfg* cfg, WfLibrary library, WfLibCompiler c
     static char logs[BUSTER_WF_LIB_UNITS + 4u][PATH_MAX + 32];
     const char* names[BUSTER_WF_LIB_UNITS + 4u];
     char* av[BUSTER_WF_LIB_UNITS + 8u] = { "ar", "rcsD", archive };
-    wf_lib_directory(cfg, dir, sizeof(dir), library, wf_lib_compilers[compiler]);
+    wf_lib_directory(dir, sizeof(dir), library, wf_lib_compilers[compiler]);
     snprintf(archive, sizeof(archive), "%s/lib.a", dir);
     snprintf(log, sizeof(log), "%s/ar.log", dir);
     bool ok = wf_mkdir_p(dir);
@@ -224,10 +228,10 @@ static bool wf_lib_make(const WfGateCfg* cfg, WfLibrary library, WfLibCompiler c
 }
 
 // The path of BUILD's program I of LIBRARY.
-static void wf_lib_program(const WfGateCfg* cfg, char* text, size_t size, WfLibrary library, const WfLibBuild* build, uint32_t i)
+static void wf_lib_program(char* text, size_t size, WfLibrary library, const WfLibBuild* build, uint32_t i)
 {
     char dir[PATH_MAX];
-    wf_lib_directory(cfg, dir, sizeof(dir), library, NULL);
+    wf_lib_directory(dir, sizeof(dir), library, NULL);
     snprintf(text, size, "%s/%s_%u", dir, build->name, i);
 }
 
@@ -239,8 +243,8 @@ static bool wf_lib_link(const WfGateCfg* cfg, WfLibrary library)
     {
         const WfLibBuild* const build = &wf_lib_builds[b];
         char dir[PATH_MAX], zlib[PATH_MAX], archive[PATH_MAX + 32], zlib_archive[PATH_MAX + 32], log[PATH_MAX + 64];
-        wf_lib_directory(cfg, dir, sizeof(dir), library, wf_lib_compilers[build->compiler]);
-        wf_lib_directory(cfg, zlib, sizeof(zlib), WF_LIB_ZLIB, wf_lib_compilers[build->compiler]);
+        wf_lib_directory(dir, sizeof(dir), library, wf_lib_compilers[build->compiler]);
+        wf_lib_directory(zlib, sizeof(zlib), WF_LIB_ZLIB, wf_lib_compilers[build->compiler]);
         snprintf(archive, sizeof(archive), "%s/lib.a", dir);
         snprintf(zlib_archive, sizeof(zlib_archive), "%s/lib.a", zlib);
         snprintf(log, sizeof(log), "%s/%s.log", dir, build->name);
@@ -248,7 +252,7 @@ static bool wf_lib_link(const WfGateCfg* cfg, WfLibrary library)
         {
             char object[PATH_MAX + 32], program[PATH_MAX + 64];
             snprintf(object, sizeof(object), "%s/program_%u.o", dir, i);
-            wf_lib_program(cfg, program, sizeof(program), library, build, i);
+            wf_lib_program(program, sizeof(program), library, build, i);
             char* png[] = { object, archive, zlib_archive, "-lm", "-o", program, NULL };
             char* other[] = { object, archive, "-o", program, NULL };
             ok = wf_link(cfg, library == WF_LIB_PNG ? png : other, build->external, dir, log, BUSTER_WF_LIB_SECONDS);
@@ -282,7 +286,7 @@ static bool wf_lib_zlib(const WfGateCfg* cfg)
 {
     char dir[PATH_MAX], want[PATH_MAX + 64], example[PATH_MAX + 64], log[PATH_MAX + 32];
     char programs[BUSTER_WF_LIB_BUILDS][PATH_MAX + 64], packed[BUSTER_WF_LIB_BUILDS][PATH_MAX + 64];
-    wf_lib_directory(cfg, dir, sizeof(dir), WF_LIB_ZLIB, NULL);
+    wf_lib_directory(dir, sizeof(dir), WF_LIB_ZLIB, NULL);
     snprintf(want, sizeof(want), "%s/src/samples/compiler/libraries/zlib_round_trip.txt", cfg->repo);
     snprintf(example, sizeof(example), "%s/src/samples/compiler/libraries/zlib_example.txt", cfg->repo);
     snprintf(log, sizeof(log), "%s/pack.log", dir);
@@ -290,8 +294,8 @@ static bool wf_lib_zlib(const WfGateCfg* cfg)
     for (uint32_t b = 0u; b < BUSTER_WF_LIB_BUILDS && ok; b += 1u)
     {
         char program[PATH_MAX + 64];
-        wf_lib_program(cfg, program, sizeof(program), WF_LIB_ZLIB, &wf_lib_builds[b], 0u);
-        wf_lib_program(cfg, programs[b], sizeof(programs[b]), WF_LIB_ZLIB, &wf_lib_builds[b], 1u);
+        wf_lib_program(program, sizeof(program), WF_LIB_ZLIB, &wf_lib_builds[b], 0u);
+        wf_lib_program(programs[b], sizeof(programs[b]), WF_LIB_ZLIB, &wf_lib_builds[b], 1u);
         snprintf(packed[b], sizeof(packed[b]), "%s/%s.packed", dir, wf_lib_builds[b].name);
         char* run[] = { program, NULL };
         char* pack[] = { programs[b], "pack", packed[b], NULL };
@@ -348,7 +352,7 @@ static bool wf_lib_png(const WfGateCfg* cfg)
     // Gray, palette with transparency, RGB and RGBA.
     static const char* const images[4] = { "basn0g08.png", "ftbbn3p08.png", "basn2c08.png", "basn6a08.png" };
     char dir[PATH_MAX], want[PATH_MAX + 64], log[PATH_MAX + 32], reference[PATH_MAX + 64], test_image[PATH_MAX + 32], paths[4][PATH_MAX + 64];
-    wf_lib_directory(cfg, dir, sizeof(dir), WF_LIB_PNG, NULL);
+    wf_lib_directory(dir, sizeof(dir), WF_LIB_PNG, NULL);
     snprintf(want, sizeof(want), "%s/src/samples/compiler/libraries/png_pixels.txt", cfg->repo);
     snprintf(log, sizeof(log), "%s/pngtest.log", dir);
     snprintf(test_image, sizeof(test_image), "%s/libpng/pngtest.png", cfg->libraries);
@@ -360,8 +364,8 @@ static bool wf_lib_png(const WfGateCfg* cfg)
     for (uint32_t b = 0u; b < BUSTER_WF_LIB_BUILDS && ok; b += 1u)
     {
         char test[PATH_MAX + 64], program[PATH_MAX + 64], pixels[PATH_MAX + 64];
-        wf_lib_program(cfg, test, sizeof(test), WF_LIB_PNG, &wf_lib_builds[b], 0u);
-        wf_lib_program(cfg, program, sizeof(program), WF_LIB_PNG, &wf_lib_builds[b], 1u);
+        wf_lib_program(test, sizeof(test), WF_LIB_PNG, &wf_lib_builds[b], 0u);
+        wf_lib_program(program, sizeof(program), WF_LIB_PNG, &wf_lib_builds[b], 1u);
         snprintf(b == 0u ? reference : pixels, sizeof(pixels), "%s/%s.rgba", dir, wf_lib_builds[b].name);
         char* run[] = { program, b == 0u ? reference : pixels, paths[0], paths[1], paths[2], paths[3], NULL };
         char* self[] = { test, test_image, NULL };
@@ -386,12 +390,12 @@ static bool wf_lib_pcre2(const WfGateCfg* cfg)
     // Matches with captures and patterns without one, the same with Unicode, Unicode's options and errors, and the other matcher.
     static const uint32_t tests[4] = { 1u, 4u, 5u, 6u };
     char dir[PATH_MAX];
-    wf_lib_directory(cfg, dir, sizeof(dir), WF_LIB_PCRE2, NULL);
+    wf_lib_directory(dir, sizeof(dir), WF_LIB_PCRE2, NULL);
     bool ok = true;
     for (uint32_t b = 0u; b < BUSTER_WF_LIB_BUILDS && ok; b += 1u)
     {
         char program[PATH_MAX + 64];
-        wf_lib_program(cfg, program, sizeof(program), WF_LIB_PCRE2, &wf_lib_builds[b], 0u);
+        wf_lib_program(program, sizeof(program), WF_LIB_PCRE2, &wf_lib_builds[b], 0u);
         for (uint32_t t = 0u; t < 4u && ok; t += 1u)
         {
             char input[PATH_MAX + 64], want[PATH_MAX + 64], out[PATH_MAX + 128], log[PATH_MAX + 32];
@@ -424,12 +428,17 @@ static bool wf_gate_libraries(const WfGateCfg* cfg)
         { "every pixel of four images with libpng, and its pngtest", wf_lib_png },
         { "four of PCRE2's own test files, 8-bit and without its JIT", wf_lib_pcre2 },
     };
-    bool ok = true;
+    snprintf(wf_lib_root, sizeof(wf_lib_root), "%s/libraries_XXXXXX", cfg->tmp_dir);
+    bool ok = mkdtemp(wf_lib_root) != NULL;
+    if (!ok)
+    {
+        fprintf(stderr, "[libraries] FAIL: can't make a directory in %s\n", cfg->tmp_dir);
+    }
     for (uint32_t l = 0u; l < WF_LIB_COUNT && ok; l += 1u)
     {
         const double start = wf_now_sec();
         char dir[PATH_MAX];
-        wf_lib_directory(cfg, dir, sizeof(dir), (WfLibrary)l, NULL);
+        wf_lib_directory(dir, sizeof(dir), (WfLibrary)l, NULL);
         ok = wf_mkdir_p(dir) && wf_lib_prepare(cfg, (WfLibrary)l, dir);
         for (uint32_t c = 0u; c < WF_LIB_COMPILERS && ok; c += 1u)
         {

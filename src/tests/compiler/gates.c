@@ -6700,6 +6700,12 @@ static bool wf_inputs_present(WfGateCfg* cfg, bool rad_system)
             if (!wf_path_exists(path))
             {
                 fprintf(stderr, "fatal: missing input, %s: no %s\n", need[i].what, path);
+                if (need[i].dir == cfg->libraries)
+                {
+                    // "zlib/zlib.h": the first part is fetch-pinned's name for it.
+                    const int length = (int)strcspn(need[i].file, "/");
+                    fprintf(stderr, "       fetch it: fetch-pinned %.*s %s/%.*s (src/buster/tools/ci/fetch-pinned.c)\n", length, need[i].file, cfg->libraries, length, need[i].file);
+                }
                 result = false;
             }
         }
