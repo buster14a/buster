@@ -33413,13 +33413,14 @@ static void wf_bind_func_sig_cold(
                 (gp_var ? BUSTER_WF_FUNC_GP_VAR_BIT : 0u) | kept_linkage);
 }
 
+// A declaration marks function name_id `used`, its definition or one apart from it.
 static inline void wf_keep_fn_note(WfEngine* eng, uint32_t name_id)
 {
-    if (eng->keep_fn_count < 32u)
+    if ((wf_ident_link(eng, name_id) & BUSTER_WF_LINK_LOG_KEEP) == 0u)
     {
-        eng->keep_fn_ids[eng->keep_fn_count] = name_id;
+        wf_note_ident_link(eng, name_id, BUSTER_WF_LINK_LOG_KEEP);
+        eng->keep_fn_count += 1u;
     }
-    eng->keep_fn_count += eng->keep_fn_count <= 32u ? 1u : 0u;
 }
 
 // A unity unit keeps megabytes of deferred bodies: pack each body contiguously inside `eng->inl_data` as
@@ -37977,7 +37978,7 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
     }
     if (any_work)
     {
-        // The targets of aliases and the functions a separate declaration marks `used` are emitted though nothing
+        // The targets of aliases and the functions that a declaration marks `used` are emitted though nothing
         // else names them. Most alias targets are defined by now and have their symbol.
         for (uint32_t ai = 0u; ai < eng->sym_alias_count; ai += 1u)
         {
@@ -37989,12 +37990,11 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
         }
         if (BUSTER_UNLIKELY(eng->keep_fn_count != 0u))
         {
-            const bool keep_all = eng->keep_fn_count > 32u;
-            const uint32_t nkeep = keep_all ? eng->inl_def_count : eng->keep_fn_count;
-            for (uint32_t ki = 0u; ki < nkeep; ki += 1u)
+            for (uint32_t di = 0u; di < eng->inl_def_count; di += 1u)
             {
-                const uint32_t tid = keep_all ? defs[ki].name_id : eng->keep_fn_ids[ki];
-                if (eng->ident_sym_idx[tid] == 0u && (keep_all || wf_inl_has_def(eng, tid)))
+                const uint32_t tid = defs[di].name_id;
+                if ((wf_ident_link(eng, tid) & BUSTER_WF_LINK_LOG_KEEP) != 0u &&
+                    ((defs[di].inl_flags & BUSTER_WF_INL_C99_ONLY) == 0u || wf_bind_fn_needs_extdef(eng->binds[tid])))
                 {
                     wf_name_deferred_fn_cold(eng, tid);
                 }

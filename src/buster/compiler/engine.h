@@ -1022,8 +1022,9 @@ _Static_assert(sizeof(WfTypeSlot) == 32u, "two slots in a cache line");
 // An entry of link_log: an identifier, and above it what its declarations gave it so far, which ident_link has too.
 #define BUSTER_WF_LINK_LOG_VIS_SHIFT 20u
 #define BUSTER_WF_LINK_LOG_WEAK (UINT32_C(1) << 22)
+#define BUSTER_WF_LINK_LOG_KEEP (UINT32_C(1) << 23) // `used` and the like: a held-back function is emitted though nothing names it
 #define BUSTER_WF_LINK_LOG_ID_MASK 0xfffffu
-#define BUSTER_WF_LINK_LOG_CAP (2u * BUSTER_WF_MAX_IDENTS) // `weak` and a visibility, once each
+#define BUSTER_WF_LINK_LOG_CAP (3u * BUSTER_WF_MAX_IDENTS) // `weak`, `used` and a visibility, once each
 
 #define BUSTER_WF_MAX_REDECLARED 4096u
 
@@ -3039,10 +3040,7 @@ struct WfEngine
     bool inl_store_huge;
     uint32_t unit_text_start;
     uint32_t unit_text_len;
-    // Functions a declaration apart from the definition marks `used`: emitted as if something named them. Past
-    // the list's capacity every kept-back function is.
-    uint32_t keep_fn_ids[32];
-    uint32_t keep_fn_count;
+    uint32_t keep_fn_count; // the functions with BUSTER_WF_LINK_LOG_KEEP
     WfSwitchCase* switch_cases;
     uint32_t switch_case_count;
     WfSwitchFrame switch_stack[16];
@@ -4486,7 +4484,7 @@ static inline uint8_t wf_ident_vis_get(const WfEngine* eng, uint32_t id)
     return (uint8_t)((wf_ident_link(eng, id) >> BUSTER_WF_LINK_LOG_VIS_SHIFT) & 3u);
 }
 
-// Appends an entry with bits, BUSTER_WF_LINK_LOG_WEAK or a visibility, and those that id has.
+// Appends an entry with bits, BUSTER_WF_LINK_LOG_WEAK, BUSTER_WF_LINK_LOG_KEEP or a visibility, and those that id has.
 BUSTER_WF_PRESERVE_COLD
 static void wf_note_ident_link(WfEngine* eng, uint32_t id, uint32_t bits)
 {
@@ -4500,7 +4498,7 @@ static void wf_note_ident_link(WfEngine* eng, uint32_t id, uint32_t bits)
     }
     else
     {
-        wf_fail_cold(eng, "too many names with a visibility or the weak attribute");
+        wf_fail_cold(eng, "too many names with a visibility or the weak or used attribute");
     }
 }
 

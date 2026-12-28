@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// Units that fill the optimizer's tables (#6396) and lists of both drivers (#6105), which tests/compiler/gates_fixtures.c
+// Units that fill the optimizer's tables (#6396) and lists of both drivers (#6105, #6580), which tests/compiler/gates_fixtures.c
 // includes:
 //   wf_gates --fixture tables BUSTER_WF_CC CLANG BUSTER_WF_OPT
 // The module's tables for symbols, names, data and relocations start with an estimate for the unit. One that is full has to grow, where a
@@ -26,6 +26,7 @@ enum WfTbUnit
     WF_TB_SMALL,      // N functions
     WF_TB_UNUSED,     // N static functions that nothing calls
     WF_TB_LINES,      // N places in one function, and N functions, for each way to ask for the line (#6105)
+    WF_TB_USED,       // N `used` functions that are held back, and others that would need a function from elsewhere (#6580)
     WF_TB_HEADER,     // a header of 6,000 functions with long names
     WF_TB_INCLUDES,   // and the unit that includes it
 };
@@ -122,6 +123,24 @@ static bool wf_tb_write(const char* path, WfTbUnit unit, uint32_t n)
         }
         fprintf(file, "    printf(\"%%u\\n\", h);\n    return 0;\n}\n");
     }
+    else if (ok && unit == WF_TB_USED)
+    {
+        // The mark is on the definition, on a declaration before it, or on two of them.
+        fprintf(file, "int printf(const char* format, ...);\nint elsewhere(void);\nstatic inline int called(void) { return 1; }\n");
+        for (uint32_t i = 0u; i < n; i += 1u)
+        {
+            for (uint32_t k = 0u; k < i % 3u; k += 1u)
+            {
+                fprintf(file, "static inline int kept_%u(void) __attribute__((used));\n", i);
+            }
+            fprintf(file, "static inline %sint kept_%u(void) { return called() + %u; }\n", i % 3u == 0u ? "__attribute__((used)) " : "", i, i);
+        }
+        for (uint32_t i = 0u; i < 1024u; i += 1u)
+        {
+            fprintf(file, "static inline int cold_%u(void) { return elsewhere() + %u; }\n", i, i);
+        }
+        fprintf(file, "int main(void)\n{\n    printf(\"%u\\n\");\n    return 0;\n}\n", n);
+    }
     else if (ok && unit == WF_TB_HEADER)
     {
         for (uint32_t i = 0u; i < n; i += 1u)
@@ -169,6 +188,32 @@ static void wf_tb_program(WfFx* fx, const char* name, const char* src, bool both
             wf_fx_need(fx, BUSTER_WF_FX_RUN(fx->out, out[0], exe[0]), "running it") && !wf_files_equal(out[0], out[1]))
         {
             wf_fx_fail(fx, "%s from %s prints something else than clang's program", name, opt ? "buster-opt" : "buster-cc");
+        }
+    }
+}
+
+// SRC's object from either driver has KEPT functions with `used`, what they call, and none that nothing asks for.
+static void wf_tb_used(WfFx* fx, const char* src, uint32_t kept)
+{
+    char obj[BUSTER_WF_FX_PATH];
+    wf_fx_out(fx, obj, "used.%u.o", kept);
+    for (uint32_t i = 0u; i < 2u; i += 1u)
+    {
+        uint32_t found = 0u;
+        uint32_t others = 0u;
+        if (wf_fx_need(fx, wf_tb_compile(fx, i == 0u ? fx->cc : fx->extra, i == 0u ? "-O0" : "-O2", NULL, src, obj), "used functions"))
+        {
+            WfFxLines names = wf_fx_view(obj, WF_FX_NAMES);
+            for (uint32_t k = 0u; k < names.count; k += 1u)
+            {
+                found += strstr(names.line[k], " kept_") != NULL ? 1u : 0u;
+                others += strstr(names.line[k], " cold_") != NULL || strstr(names.line[k], " elsewhere") != NULL ? 1u : 0u;
+            }
+            wf_fx_free(&names);
+            if (found != kept || others != 0u)
+            {
+                wf_fx_fail(fx, "%s emits %u of %u used functions, and %u names that nothing asks for", i == 0u ? "buster-cc" : "buster-opt", found, kept, others);
+            }
         }
     }
 }
@@ -271,6 +316,11 @@ static void wf_tb_item(WfFx* fx, uint32_t item)
         { "no_memory", WF_TB_SMALL, BUSTER_WF_TB_FUNCTIONS },
         { "lines", WF_TB_LINES, 1100u },
         { "many_lines", WF_TB_LINES, 12000u },
+        { "used", WF_TB_USED, 16u },
+        { "used", WF_TB_USED, 17u },
+        { "used", WF_TB_USED, 32u },
+        { "used", WF_TB_USED, 33u },
+        { "used", WF_TB_USED, 5000u },
         { "strings", WF_TB_STRINGS, 8000u },
         { "addresses", WF_TB_ADDRESSES, 5000u },
     };
@@ -297,11 +347,15 @@ static void wf_tb_item(WfFx* fx, uint32_t item)
     {
         wf_tb_program(fx, units[i].name, src, false);
     }
-    else if (units[i].unit == WF_TB_LINES)
+    else if (units[i].unit == WF_TB_LINES || units[i].unit == WF_TB_USED)
     {
         char name[64];
         snprintf(name, sizeof(name), "%s_%u", units[i].name, n);
         wf_tb_program(fx, name, src, true);
+        if (units[i].unit == WF_TB_USED)
+        {
+            wf_tb_used(fx, src, n);
+        }
     }
     else if (strcmp(units[i].name, "too_many") == 0)
     {
@@ -321,7 +375,7 @@ static void wf_tb_item(WfFx* fx, uint32_t item)
     }
 }
 
-#define BUSTER_WF_TB_ITEMS (11u + 2u * BUSTER_WF_TB_AROUND)
+#define BUSTER_WF_TB_ITEMS (16u + 2u * BUSTER_WF_TB_AROUND)
 
 static void wf_tb_work(WfFx* fx, const void* data, uint32_t worker, uint32_t workers)
 {

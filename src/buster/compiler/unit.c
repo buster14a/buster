@@ -6349,11 +6349,6 @@ static const char* wf_pre_capture_cold(WfEngine* eng, WfPrePool* pool, WfPreEntr
             wf_pre_pack_scalars_cold(eng, &sc);
             ok = ok && wf_pre_put(pool, WF_PRE_K_SCALARS, 0u, 0u, &sc, (uint32_t)sizeof(sc));
         }
-        if (eng->keep_fn_count != 0u)
-        {
-            const uint32_t nk = eng->keep_fn_count < 32u ? eng->keep_fn_count : 32u;
-            ok = ok && wf_pre_put(pool, WF_PRE_K_FIELD, 0u, (uint32_t)offsetof(WfEngine, keep_fn_ids), eng->keep_fn_ids, nk * 4u);
-        }
         if (eng->init_fn_count != 0u)
         {
             ok = ok && wf_pre_put(pool, WF_PRE_K_FIELD, 0u, (uint32_t)offsetof(WfEngine, init_fns), eng->init_fns,

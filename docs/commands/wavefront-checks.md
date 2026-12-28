@@ -287,6 +287,9 @@ after a failed step, so that one run reports every failure. A one-line unit is a
 
 - **Lines** ([#6105](https://github.com/buster14a/buster/issues/6105)): 1,100 and 12,000 places whose line is needed, in four spellings and in as
   many functions. A tile has room for one at each of its tokens.
+- **`used`** ([#6580](https://github.com/buster14a/buster/issues/6580)): 16 to 5,000 `used` functions that are held back, marked where they are
+  defined or apart from it, beside 1,024 that nothing asks for and that would need a function from elsewhere. `preamble` has such marks
+  in a header that a batch restores.
 
 ### Errors, names and references from both drivers (#6089)
 

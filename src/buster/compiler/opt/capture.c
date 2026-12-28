@@ -5334,26 +5334,13 @@ static void wf_opt_finish_unit_cold(WfEngine* eng)
                     }
                 }
             }
-            if (eng->keep_fn_count != 0u && !eng->failed)
+            for (uint32_t fi = 0u; eng->keep_fn_count != 0u && fi < s->fn_count && !eng->failed; fi += 1u)
             {
-                const bool keep_all = eng->keep_fn_count > 32u;
-                const uint32_t nkeep = keep_all ? s->fn_count : eng->keep_fn_count;
-                for (uint32_t ki = 0u; ki < nkeep; ki += 1u)
+                const WfOptFnDesc* const fn = &s->fns[fi];
+                if ((wf_ident_link(eng, fn->name_id) & BUSTER_WF_LINK_LOG_KEEP) != 0u && (fn->flags & BUSTER_WF_OPT_FN_DEFERRED_INLINE) != 0u &&
+                    ((fn->flags & BUSTER_WF_OPT_FN_C99_INLINE) == 0u || wf_bind_fn_needs_extdef(eng->binds[fn->name_id])))
                 {
-                    const uint32_t tid = keep_all ? s->fns[ki].name_id : eng->keep_fn_ids[ki];
-                    if (tid != 0u && eng->ident_sym_idx[tid] == 0u)
-                    {
-                        for (uint32_t fi = 0u; fi < s->fn_count; fi += 1u)
-                        {
-                            if (s->fns[fi].name_id == tid && (s->fns[fi].flags & BUSTER_WF_OPT_FN_DEFERRED_INLINE) != 0u &&
-                                (((s->fns[fi].flags & BUSTER_WF_OPT_FN_C99_INLINE) == 0u) ||
-                                 wf_bind_fn_needs_extdef(eng->binds[tid])))
-                            {
-                                wf_name_deferred_fn_cold(eng, tid);
-                                break;
-                            }
-                        }
-                    }
+                    wf_name_deferred_fn_cold(eng, fn->name_id);
                 }
             }
             for (uint32_t fi = 0u; fi < s->fn_count && !eng->failed; fi += 1u)
