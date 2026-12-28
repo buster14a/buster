@@ -975,6 +975,7 @@ static inline void wf_opt_touch_field(WfOptCtx* opt, uint32_t fi)
 
 static void wf_opt_reset_unit_cold(WfEngine* eng)
 {
+    eng->jumps.stored = NULL;
     WfOptCtx* const opt = eng->opt;
     if (opt != NULL && opt->initialized)
     {
@@ -5185,7 +5186,7 @@ static void wf_opt_lower_base_cold(WfEngine* eng, const WfOptFnDesc* fn, uint8_t
     eng->decl_is_weak = (fn->flags & BUSTER_WF_OPT_FN_WEAK) != 0u;
     opt->emitting_fallback = true;
     eng->cur_param_kr_promoted_mask = fn->kr_promoted_mask;
-    wf_lower_function(eng, fn->name_id, fn->wf_ret_ty, fn_flags, 0u, fn->tok_count - 1u);
+    wf_lower_function(eng, fn->name_id, fn->wf_ret_ty, fn_flags, 0u, fn->tok_count - 1u, true);
     eng->cur_param_kr_promoted_mask = 0u;
     opt->emitting_fallback = false;
     if (eng->mop_count != 0u || eng->fn_fixup_count != 0u || eng->patch_count != 0u)

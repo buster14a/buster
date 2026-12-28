@@ -5195,10 +5195,6 @@ static uint32_t wf_generic_pick_cold(WfEngine* eng, uint32_t q, uint32_t end, Wf
     return pick_e > pick_s ? (chosen ? BUSTER_WF_GENERIC_CHOSEN : BUSTER_WF_GENERIC_FIRST) : BUSTER_WF_GENERIC_NONE;
 }
 
-#if BUSTER_WF_OPT && defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK
-static void wf_b1d_ensure_structured(WfEngine* eng, bool* io_structured);
-#endif
-
 // The result expression [*out_s, *out_e) of the generic selection at p in a constant expression, whose type, value and
 // kind the selection has (C17 6.5.1.1p4), and in *out_next the token after its `)`. False when the selection is
 // malformed or no association is chosen. A constant expression can stand in the middle of a declaration, whose
@@ -5216,14 +5212,6 @@ static bool wf_generic_const_pick_cold(WfEngine* eng, uint32_t p, uint32_t limit
         if (kinds[close - 1u] == WF_TOK_RPAREN && ctrl_s < ctrl_e && ctrl_e < close - 1u)
         {
             const WfTypeCode saved_code = eng->last_type_code;
-#if BUSTER_WF_OPT && defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK
-            // B1 gives a body's tile its parenthesis depths only when something needs them, as the associations do.
-            if (!wf_checks_on(eng))
-            {
-                bool structured = false;
-                wf_b1d_ensure_structured(eng, &structured);
-            }
-#endif
             const WfType control = wf_infer_generic_type_cold(eng, ctrl_s, ctrl_e);
             result = wf_generic_pick_cold(eng, ctrl_e + 1u, close - 1u, control, out_s, out_e) == BUSTER_WF_GENERIC_CHOSEN;
             eng->last_type_code = saved_code;

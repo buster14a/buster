@@ -123,7 +123,7 @@ module encode      src/buster/compiler/encode.c
 module pp          src/buster/compiler/pp.c
 module lex         src/buster/compiler/lex.c
 module constant    src/buster/compiler/constant.c
-module lower       src/buster/compiler/lower.c src/buster/compiler/lower_c17.c \
+module lower       src/buster/compiler/lower.c src/buster/compiler/lower_jumps.c src/buster/compiler/lower_c17.c \
                    src/buster/compiler/lower_always_inline.c src/buster/compiler/lower_decl_phrase.c \
                    src/buster/compiler/lower_token_pairs.c src/buster/compiler/lower_dead_code.c src/buster/compiler/lower_atomic.c \
                    src/buster/compiler/lower_walk_expr.c src/buster/compiler/lower_walk_body.c
@@ -316,7 +316,7 @@ owner object       WfInitFn.* WfInitSection.* WfLabelDataFixup.* WfSecObj.* WfSy
 owner encode       WfFnSymFixup.* WfRawReloc.*
 owner pp           WfDepExtra.* WfHdrCont.* WfIncFrame.* WfMacroSaved.* WfPhase2State.* WfPpStreamArgs.*
 owner lower        WfAttrMemo.* WfCleanup.* WfCtrlFrame.* WfGotoLabel.* WfInitFrame.* WfInitRep.* WfPhraseMemo.* WfStreamInit.* WfSwitchFrame.* \
-                   WfTagUndo.* WfUndo.*
+                   WfTagUndo.* WfUndo.* WfJumpFacts.* WfJumpName.* WfJumpTarget.* WfJumpScope.* WfJumpExpr.*
 owner lex          WfEngine.raw_byte* WfEngine.lex_in_raw_init WfEngine.lex_raw_need_comma WfEngine.lex_hash_pos WfEngine.pp_skip_else \
                    WfEngine.pp_skip_deep
 owner lower        WfEngine.expr_* WfEngine.call_leaf_* WfEngine.addr_taken_ids WfEngine.cur_param_* WfEngine.cur_fn_name_* WfEngine.fn_next_* \
@@ -324,8 +324,8 @@ owner lower        WfEngine.expr_* WfEngine.call_leaf_* WfEngine.addr_taken_ids 
                    WfEngine.fn_epilogue_label WfEngine.fn_is_variadic WfEngine.fn_return_jumps WfEngine.fn_n_* WfEngine.fn_nparams \
                    WfEngine.fn_peak_callee WfEngine.fn_va_* WfEngine.fn_sret_* WfEngine.fn_local_align WfEngine.fn_param_align WfEngine.param_* \
                    WfEngine.def_param_* WfEngine.qfn* WfEngine.push_bytes WfEngine.local_scope_depth WfEngine.stmt_expr WfEngine.carry_*
-owner lower        WfEngine.goto_* WfEngine.switch_* WfEngine.ctrl WfEngine.ctrl_* WfEngine.undo WfEngine.undo_count WfEngine.tag_undo* \
-                   WfEngine.cleanup* WfEngine.vm_* WfEngine.sizeof_vla
+owner lower        WfEngine.jumps WfEngine.goto_* WfEngine.switch_* WfEngine.ctrl WfEngine.ctrl_* WfEngine.undo WfEngine.undo_count \
+                   WfEngine.tag_undo* WfEngine.cleanup* WfEngine.vm_* WfEngine.sizeof_vla
 owner lower        WfEngine.decl_* WfEngine.emitting_deferred WfEngine.keep_fn_* WfEngine.unity_checked \
                    WfEngine.pragma_pack* WfEngine.pragma_visibility* WfEngine.attr_memo* WfEngine.tail_memos \
                    WfEngine.phrase_memos
@@ -469,7 +469,6 @@ because the walk over expressions and statements is one text, and in buster-opt 
 hook   lower      b1         inline     wf_sink_stmt_value buster-opt wf_opt_b1_test
 hook   lower      b1         function   wf_b1_emit_member buster-opt wf_opt_b1_test
 hook   lower      b1         function   wf_b1_store_to_lval buster-opt wf_opt_b1_test
-hook   lower      b1         function   wf_b1d_ensure_structured buster-opt wf_opt_b1_test
 hook   lower      b1         function   wf_sink_close_brace buster-opt wf_opt_b1_test
 hook   lower      b1         function   wf_sink_close_single buster-opt wf_opt_b1_test
 hook   lower      b1         function   wf_sink_ensure_open_bb buster-opt wf_opt_b1_test
