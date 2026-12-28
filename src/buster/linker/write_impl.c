@@ -9468,25 +9468,7 @@ static ExecutableShared* executable_allocate(Arena* arena, const Link* link, uin
         fits = shared->canonical_bits != 0;
         if (fits && shared->scope == BUSTER_EXECUTABLE_SCOPE_IMPORTS)
         {
-            memset(shared->canonical_bits, 0, shared->words_per_lane * sizeof(uint64_t));
-            for (AtomId atom = 1; atom < link->atoms.count; atom += 1)
-            {
-                const bool written = link_class_is_written(link->atoms.class[atom]);
-                const FixupId begin = link->atoms.fixup_begin[atom];
-                for (FixupId f = begin; f < begin + link->atoms.fixup_count[atom]; f += 1)
-                {
-                    const uint8_t kind = link->fixups.kind[f] & BUSTER_LINK_FIXUP_KIND;
-                    const SymbolId target = link->fixups.target[f];
-                    const uint8_t source = link->symbols.source[target];
-                    if ((kind == BUSTER_LINK_FIXUP_PC32 || kind == BUSTER_LINK_FIXUP_PC64 || kind == BUSTER_LINK_FIXUP_ABS32 ||
-                         kind == BUSTER_LINK_FIXUP_ABS32S || (kind == BUSTER_LINK_FIXUP_ABS64 && !written)) &&
-                        (source == BUSTER_LINK_SOURCE_RUNTIME_SHARED || source == BUSTER_LINK_SOURCE_FOREIGN_SHARED) &&
-                        (link->symbols.flags[target] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_FUNCTION)
-                    {
-                        shared->canonical_bits[target / 64] |= 1ull << (target % 64);
-                    }
-                }
-            }
+            link_mark_canonical(link, shared->canonical_bits);
         }
     }
     if (fits)

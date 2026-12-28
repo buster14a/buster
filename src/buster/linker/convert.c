@@ -3734,32 +3734,13 @@ static ForeignLinkError foreign_link_dynamic_finish(ForeignLink* output, const F
         uint64_t* canonical = 0;
         if (position_dependent)
         {
-            // Canonical PLT entries (#4950): an imported function a PC32, PC64, ABS32, ABS32S or ABS64 fixup reaches
-            // is exported at its stub, so however the library or the executable refers to it, it binds there too.
+            // Canonical PLT entries (link_mark_canonical) are exported at their stubs, so however the library or the
+            // executable refers to such a function, it binds there too.
             const uint64_t canonical_words = (output->link.symbols.count + 63) / 64;
             canonical = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint64_t, canonical_words);
             if (canonical != 0)
             {
-                memset(canonical, 0, canonical_words * sizeof(uint64_t));
-                const Link* link = &output->link;
-                for (AtomId atom = 1; atom < link->atoms.count; atom += 1)
-                {
-                    const bool written = link_class_is_written(link->atoms.class[atom]);
-                    const FixupId begin = link->atoms.fixup_begin[atom];
-                    for (FixupId f = begin; f < begin + link->atoms.fixup_count[atom]; f += 1)
-                    {
-                        const uint8_t kind = link->fixups.kind[f] & BUSTER_LINK_FIXUP_KIND;
-                        const SymbolId target = link->fixups.target[f];
-                        if ((kind == BUSTER_LINK_FIXUP_PC32 || kind == BUSTER_LINK_FIXUP_PC64 || kind == BUSTER_LINK_FIXUP_ABS32 ||
-                             kind == BUSTER_LINK_FIXUP_ABS32S || (kind == BUSTER_LINK_FIXUP_ABS64 && !written)) &&
-                            (link->symbols.source[target] == BUSTER_LINK_SOURCE_RUNTIME_SHARED ||
-                             link->symbols.source[target] == BUSTER_LINK_SOURCE_FOREIGN_SHARED) &&
-                            (link->symbols.flags[target] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_FUNCTION)
-                        {
-                            canonical[target / 64] |= 1ull << (target % 64);
-                        }
-                    }
-                }
+                link_mark_canonical(&output->link, canonical);
                 for (uint32_t n = 0; n < foreign->names.count; n += 1)
                 {
                     const SymbolId symbol = output->names[n];

@@ -1891,27 +1891,7 @@ static void foreign_link_lane(void* argument)
         if (lane == 0 && state->canonical_bits != 0)
         {
             // Canonical PLT entries (#4950), as the exact finish marks them: one scan, read by every lane below.
-            const uint64_t words = (output->link.symbols.count + 63) / 64;
-            memset(state->canonical_bits, 0, words * sizeof(uint64_t));
-            const Link* link = &output->link;
-            for (AtomId atom = 1; atom < link->atoms.count; atom += 1)
-            {
-                const bool written = link_class_is_written(link->atoms.class[atom]);
-                const FixupId begin = link->atoms.fixup_begin[atom];
-                for (FixupId f = begin; f < begin + link->atoms.fixup_count[atom]; f += 1)
-                {
-                    const uint8_t kind = link->fixups.kind[f] & BUSTER_LINK_FIXUP_KIND;
-                    const SymbolId target = link->fixups.target[f];
-                    if ((kind == BUSTER_LINK_FIXUP_PC32 || kind == BUSTER_LINK_FIXUP_PC64 || kind == BUSTER_LINK_FIXUP_ABS32 ||
-                         kind == BUSTER_LINK_FIXUP_ABS32S || (kind == BUSTER_LINK_FIXUP_ABS64 && !written)) &&
-                        (link->symbols.source[target] == BUSTER_LINK_SOURCE_RUNTIME_SHARED ||
-                         link->symbols.source[target] == BUSTER_LINK_SOURCE_FOREIGN_SHARED) &&
-                        (link->symbols.flags[target] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_FUNCTION)
-                    {
-                        state->canonical_bits[target / 64] |= 1ull << (target % 64);
-                    }
-                }
-            }
+            link_mark_canonical(&output->link, state->canonical_bits);
         }
         if (state->canonical_bits != 0)
         {
