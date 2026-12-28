@@ -3218,6 +3218,158 @@ static bool b1_run_span_sort_unit(void)
     return ok;
 }
 
+// Local constant aggregate initializers materialize contiguous runs into .rodata + memcpy and drop redundant clears (#6600).
+static bool b1_run_const_table_init(void)
+{
+    bool ok = true;
+    char* const src = (char*)malloc(262144u);
+    WfOptModule mod;
+    WfOptSsaBuilder ssa;
+    WfOptIrArena scratch;
+    memset(&mod, 0, sizeof(mod));
+    memset(&ssa, 0, sizeof(ssa));
+    memset(&scratch, 0, sizeof(scratch));
+    if (src == NULL || !wf_opt_mod_init(&mod, UINT64_C(32) << 20) || !wf_opt_ssa_init(&ssa, UINT64_C(16) << 20) ||
+        !wf_opt_ir_arena_init(&scratch, UINT64_C(16) << 20))
+    {
+        fprintf(stderr, "FAIL [const_table_init]: arena init failed\n");
+        ok = false;
+    }
+    else
+    {
+        size_t u = 0u;
+        u += (size_t)snprintf(src + u, 262144u - u,
+                              "enum { F_A = 1, F_B = 2, F_C = 0x3020, E_SHADOW = 99 };\n"
+                              "static int g_hits = 0;\n"
+                              "static int bump(void) { g_hits += 1; return 77; }\n"
+                              "unsigned pick_2048(unsigned k) {\n"
+                              "  unsigned char a[2048] = {");
+        for (uint32_t i = 0u; i < 2048u; i += 1u)
+        {
+            const uint32_t c = 65u + ((i * 37u + (i % 17u)) % 26u);
+            u += (size_t)snprintf(src + u, 262144u - u, "'%c'%s", (int)c, i + 1u < 2048u ? "," : "");
+        }
+        u += (size_t)snprintf(src + u, 262144u - u,
+                              "};\n  return a[k & 2047u];\n}\n"
+                              "int pick_cfg(unsigned k) {\n"
+                              "  int cfg[19] = { F_C, F_A | F_B, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160, -1 };\n"
+                              "  return cfg[k];\n}\n"
+                              "unsigned pick_partial(unsigned k) {\n"
+                              "  unsigned char p[256] = {");
+        for (uint32_t i = 0u; i < 64u; i += 1u)
+        {
+            u += (size_t)snprintf(src + u, 262144u - u, "%u%s", (i * 3u + 1u) & 255u, i + 1u < 64u ? "," : "");
+        }
+        u += (size_t)snprintf(src + u, 262144u - u, "%s",
+                              "};\n  return p[k & 255u];\n}\n"
+                              "unsigned pick_edge(unsigned k, int E_SHADOW, int rt) {\n"
+                              "  int mix[24] = { rt, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, E_SHADOW, rt + 1 };\n"
+                              "  int rep[20] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, [0] = 42, [19] = 99 };\n"
+                              "  int side[20] = { [0] = bump(), [1] = 1, [2] = 2, [3] = 3, [4] = 4, [5] = 5, [6] = 6, [7] = 7, [0] = 55 };\n"
+                              "  int selfr[20] = { 10, 20, 30, 40, 50, 60, 70, 80, [8] = selfr[0] + selfr[1], 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19 };\n"
+                              "  _Bool flags[20] = { 0, 1, 2, -5, 0, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 0 };\n"
+                              "  unsigned char rng[32] = { [0 ... 15] = 'X', [16 ... 31] = 'Y' };\n"
+                              "  return (unsigned)(mix[k] + rep[k % 20u] + side[k % 20u] + selfr[k % 20u] + flags[k % 20u] + rng[k % 32u]);\n}\n"
+                              "unsigned pick_vol(unsigned k) {\n"
+                              "  volatile unsigned char v[24] = { 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24 };\n"
+                              "  return v[k % 24u];\n}\n"
+                              "unsigned pick_vol_elided(unsigned k) {\n"
+                              "  struct { volatile unsigned char a[24]; } s = { 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24 };\n"
+                              "  return s.a[k % 24u];\n}\n"
+                              "int pick_struct_pad(unsigned k) {\n"
+                              "  struct { char c; int v; } s[8] = { {'A',1},{'B',2},{'C',3},{'D',4},{'E',5},{'F',6},{'G',7},{'H',8} };\n"
+                              "  return s[k & 7u].c + s[k & 7u].v;\n}\n"
+                              "int main(void) {\n"
+                              "  for (unsigned i = 0; i < 2048u; i += 1u) {\n"
+                              "    if (pick_2048(i) != 65u + ((i * 37u + (i % 17u)) % 26u)) return 1;\n"
+                              "  }\n"
+                              "  if (pick_cfg(0) != 0x3020 || pick_cfg(1) != 3 || pick_cfg(18) != -1) return 2;\n"
+                              "  for (unsigned i = 0; i < 256u; i += 1u) {\n"
+                              "    unsigned want = i < 64u ? ((i * 3u + 1u) & 255u) : 0u;\n"
+                              "    if (pick_partial(i) != want) return 3;\n"
+                              "  }\n"
+                              "  if (pick_edge(0, 7, 100) != (unsigned)(100 + 42 + 55 + 10 + 0 + 'X')) return 4;\n"
+                              "  if (pick_edge(22, 7, 100) != (unsigned)(7 + 3 + 2 + 30 + 1 + 'Y')) return 5;\n"
+                              "  if (pick_edge(8, 7, 100) != (unsigned)(8 + 9 + 0 + 30 + 0 + 'X')) return 6;\n"
+                              "  if (pick_edge(3, 7, 100) != (unsigned)(3 + 4 + 3 + 40 + 1 + 'X')) return 7;\n"
+                              "  if (g_hits != 4) return 8;\n"
+                              "  if (pick_vol(0) != 1 || pick_vol(23) != 24) return 9;\n"
+                              "  if (pick_vol_elided(0) != 1 || pick_vol_elided(23) != 24) return 10;\n"
+                              "  if (pick_struct_pad(0) != 'A' + 1 || pick_struct_pad(7) != 'H' + 8) return 11;\n"
+                              "  return 0;\n}\n");
+        WfB1Stats st;
+        memset(&st, 0, sizeof(st));
+        if (!b1_compile_and_build_mem("const_table_init", src, &mod, &ssa, &st) || st.refused_fns != 0u ||
+            !wf_opt_verify_module(&scratch, &mod).ok)
+        {
+            fprintf(stderr, "FAIL [const_table_init]: build/verify failed\n");
+            ok = false;
+        }
+        else
+        {
+            // Check IR shapes: pick_2048, pick_cfg, pick_struct_pad must use one memcpy with no memset or scalar stores;
+            // pick_partial must use one memcpy and one tail memset with no scalar stores;
+            // pick_vol and pick_vol_elided must keep scalar stores and emit no memcpy.
+            const char* const names[6] = { "pick_2048", "pick_cfg", "pick_struct_pad", "pick_partial", "pick_vol", "pick_vol_elided" };
+            uint32_t found = 0u;
+            for (uint32_t fi = 0u; fi < mod.func_count; fi += 1u)
+            {
+                const WfOptFunc* const fn = &mod.funcs[fi];
+                const char* const nm = fn->sym_id < mod.sym_count ? mod.str_pool + mod.syms[fn->sym_id].name_off : "";
+                for (uint32_t t = 0u; t < 6u; t += 1u)
+                {
+                    if (strcmp(nm, names[t]) != 0)
+                    {
+                        continue;
+                    }
+                    found |= 1u << t;
+                    uint32_t mcp = 0u;
+                    uint32_t mset = 0u;
+                    uint32_t stores = 0u;
+                    for (uint32_t k = 0u; k < fn->inst_count; k += 1u)
+                    {
+                        const uint8_t op = fn->insts[k].op;
+                        mcp += op == WF_IR_OP_MEMCPY ? 1u : 0u;
+                        mset += op == WF_IR_OP_MEMSET ? 1u : 0u;
+                        stores += op == WF_IR_OP_STORE ? 1u : 0u;
+                    }
+                    const bool shape_ok = t < 3u    ? (mcp == 1u && mset == 0u && stores == 0u)
+                                          : t == 3u ? (mcp == 1u && mset == 1u && stores == 0u)
+                                                    : (mcp == 0u && stores == 24u);
+                    if (!shape_ok)
+                    {
+                        fprintf(stderr, "FAIL [const_table_init]: %s got memcpy=%u memset=%u stores=%u\n",
+                                nm, mcp, mset, stores);
+                        ok = false;
+                    }
+                }
+            }
+            if (found != 63u)
+            {
+                fprintf(stderr, "FAIL [const_table_init]: missing expected functions (mask=0x%x)\n", found);
+                ok = false;
+            }
+            WfOptInterpResult r;
+            memset(&r, 0, sizeof(r));
+            if (ok && (!b1_run_interp_main(&mod, "const_table_init", &r) || r.exit_code != 0))
+            {
+                fprintf(stderr, "FAIL [const_table_init]: interp exit=%d (want 0)\n", r.exit_code);
+                ok = false;
+            }
+            wf_opt_interp_result_destroy(&r);
+        }
+        wf_opt_ir_arena_destroy(&scratch);
+        wf_opt_ssa_destroy(&ssa);
+        wf_opt_mod_destroy(&mod);
+    }
+    free(src);
+    if (ok)
+    {
+        printf("[const_table_init] PASS: local constant tables materialize to .rodata + memcpy and preserve edge semantics\n");
+    }
+    return ok;
+}
+
 static bool b1_run_span_sort(void)
 {
     bool ok = b1_run_span_sort_unit();
@@ -4536,6 +4688,10 @@ int main(int argc, char** argv)
             all_ok = false;
         }
         if (!b1_run_span_sort())
+        {
+            all_ok = false;
+        }
+        if (!b1_run_const_table_init())
         {
             all_ok = false;
         }
