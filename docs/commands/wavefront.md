@@ -41,6 +41,10 @@ the build that the linker has, on AVX2, Arm, macOS and Windows, and writing code
 ([#6265](https://github.com/buster14a/buster/issues/6265)). They are designs; the engine runs on Linux x86-64 with AVX-512
 and writes code for x86-64 Linux only.
 
+[Whole builds in one process](../one-process-builds.md): Buster in Ninja's place under CMake, with an engine on each of its
+threads, and what an engine may keep between units ([#6702](https://github.com/buster14a/buster/issues/6702)). It is a
+design; today `buster-cc` compiles a batch on one thread and doesn't link.
+
 ## Guides
 
 Read the one for what you change; this file has what every change needs: the tools, the options, the build and the gates.
