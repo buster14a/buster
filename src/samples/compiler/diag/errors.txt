@@ -262,6 +262,10 @@ overflow_of_two|too few arguments to function call||int f(int a) { return __buil
 bswap_of_none|expected an expression after '('||unsigned f(void) { return __builtin_bswap32(); }
 expect_of_none|expected an expression after '('||long f(void) { return __builtin_expect(); }
 floor_of_none|expected an expression after '('||double f(void) { return __builtin_floor(); }
+strlen_of_two|too many arguments to function call||unsigned long f(char* p) { return __builtin_strlen(p, p); }
+strlen_of_double|a floating value and a pointer cannot be converted to each other||unsigned long f(double d) { return __builtin_strlen(d); }
+abort_behind_its_builtin|call of undeclared function 'abort'||void f(void) { __builtin_abort(); } void g(void) { abort(); }
+object_named_strlen|an object has the name of a library function||int strlen = 5; unsigned long f(const char* s) { return __builtin_strlen(s); }
 memcpy_of_two|too few arguments to function call||void* f(char* p) { return __builtin_memcpy(p, p); }
 memset_of_four|too many arguments to function call||void* f(char* p) { return __builtin_memset(p, 1, 2, 3); }
 undeclared_in_sizeof_call|use of undeclared identifier 'nowhere'|cc accepts, opt accepts, #5564|int g(int); int f(void) { return sizeof(g(nowhere)); }

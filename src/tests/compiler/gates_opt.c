@@ -300,7 +300,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "init_walk", 61u, "", 0u },
     { "kr_call", 2u, "", 0u },
     { "label_diff", 11u, "", 0u },
-    { "own_align", 2u, "", 0u },
+    { "own_align", 3u, "", 0u },
     { "paren_str", 1u, "", 0u },
     { "pragma_in_body", 1u, "", 0u },
     { "prototypes", 4u, "", 0u },
@@ -315,6 +315,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "union_cast", 8u, "", 0u },
     { "value_type", 28u, "", 0u },
     { "vector_cast", 3u, "", 0u },
+    { "vector_init", 20u, "", 0u },
     { "vector_large", 8u, "", 0u }, // four that pass such a vector, one with 1,024 lanes, and three that are too long
     { "vector_places", 3u, "", 0u },
     { "vla_align", 1u, "", 0u },

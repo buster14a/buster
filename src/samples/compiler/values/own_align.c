@@ -242,6 +242,36 @@ static void oa_locals(OaEmit emit, int n)
     emit("in a statement expression", ({ int x ALIGNED(64); (int)_Alignof(x); }));
 }
 
+// Names have an alignment, a visibility, `weak` and `used` side by side, and a later one of them keeps the others (#6580). A block's names
+// with an alignment and a register stand over those.
+extern int oa_marked ALIGNED(16);
+extern int oa_marked __attribute__((visibility("hidden")));
+int oa_marked ALIGNED(64) = 3;
+__attribute__((weak)) int oa_weak ALIGNED(32) = 4;
+static inline int oa_kept(void) __attribute__((used));
+static inline int oa_called(void)
+{
+    return _Alignof(oa_marked) + _Alignof(oa_weak);
+}
+static inline int oa_kept(void)
+{
+    int oa_marked ALIGNED(16) = 1;
+    register long oa_weak __asm__("r12") ALIGNED(128) = 2;
+    __asm__ __volatile__("" : "+r"(oa_weak));
+    return (int)(_Alignof(oa_marked) * 1000 + _Alignof(oa_weak)) + oa_marked + (int)oa_weak;
+}
+extern int oa_weak ALIGNED(256);
+
+static int oa_marks(void)
+{
+    int result = 0;
+    {
+        char oa_kept ALIGNED(8) = 0;
+        result = _Alignof(oa_kept) + oa_kept;
+    }
+    return result * 100000 + oa_kept() + oa_called() + oa_marked + oa_weak;
+}
+
 void oa_run(OaEmit emit)
 {
     oa_file(emit);
@@ -249,4 +279,7 @@ void oa_run(OaEmit emit)
     oa_locals(emit, 3);
     oa_variable(emit, 3);
     emit("registers", oa_registers());
+    emit("marks", oa_marks());
+    emit("marked", _Alignof(oa_marked));
+    emit("weak", _Alignof(oa_weak));
 }

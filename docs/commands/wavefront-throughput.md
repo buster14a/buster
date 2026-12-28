@@ -210,7 +210,8 @@ compiled them all.
 - **What is kept back:** a `static` function that nothing has named when its definition is lowered
   (`wf_flush_queued_fns`). One that earlier code already named is lowered where it stands, and so is one marked
   `used`, `constructor` or `destructor`. `used` on a declaration apart from the definition, and on a `static inline`
-  function in any unit, names the function at the unit's end (`keep_fn_ids`).
+  function in any unit, names the function at the unit's end: `link_log` has its
+  mark, so no number of them is too many (#6580).
 - **The store (#5487):** in unity units, `wf_inl_store_body_packed_cold` stores each deferred body contiguously
   inside `eng->inl_data` (`BUSTER_WF_INL_DATA_PACKED`) as `[kind bytes][0..3 B align][VPCOMPRESSD payload dwords]`,
   compressing out zero-payload `tile->data` dwords (only token kinds `< 16` or `>= 142` carry a payload, ~30% of
