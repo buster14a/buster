@@ -26587,6 +26587,16 @@ static inline bool wf_try_pack_small_struct_u64(
     return ok;
 }
 
+// Whether a narrow string literal goes to an object of the pointer's type TY, as those that wf_try_match_narrow_str_ptr finds do.
+static inline __attribute__((always_inline)) void wf_check_string_pointer(WfEngine* eng, uint32_t ty)
+{
+    const uint32_t string = wf_ty_ptr(wf_ty_scalar(0u, false), 0u);
+    if (BUSTER_UNLIKELY(wf_convert_may_fail(ty, string)))
+    {
+        (void)wf_convert_invalid_cold(eng, ty, string, false);
+    }
+}
+
 // Register-resident tight struct-field burst extracted from wf_init_global_step_cold (#5234):
 // handles scalars, bitfields, sizeof("str") +/- INT, narrow unescaped string pointers, small flat int sub-arrays,
 // <=8 B nested/designated scalar sub-structs/unions, 2-field {ptr,int} string sub-structs, and consecutive array-of-struct rows.
@@ -26655,6 +26665,7 @@ static uint32_t wf_init_global_struct_burst_cold(
                     if (st_base + f.byte_off + 8u <= eng->data_cap && roff + 64u <= eng->rodata_cap &&
                         wf_try_match_narrow_str_ptr(eng, kinds, datas, p, limit, &sv, &slen, &np))
                     {
+                        wf_check_string_pointer(eng, fty);
                         if (bf_off != UINT32_MAX)
                         {
                             eng->data_sec[bf_off] = row_fresh
@@ -26868,6 +26879,7 @@ static uint32_t wf_init_global_struct_burst_cold(
                                                     {
                                                         memset(eng->data_sec + sbase, 0, sub_sz);
                                                     }
+                                                    wf_check_string_pointer(eng, sf0.field_type);
                                                     _mm512_storeu_si512((void*)(eng->rodata + roff), sv);
                                                     eng->rodata[roff + slen] = 0u;
                                                     eng->rodata_used = roff + slen + 1u;
@@ -27302,6 +27314,10 @@ static uint32_t wf_init_global_step_cold(
             if (wf_try_parse_init_int_or_chain(eng, kinds, datas, p, limit, &iv, &next_p) ||
                 (kinds[p] == WF_TOK_KW_SIZEOF && wf_try_parse_init_sizeof_str(eng, kinds, datas, p, limit, &iv, &next_p)))
             {
+                if (BUSTER_UNLIKELY((target_ty & BUSTER_WF_TY_PTR_MASK) != 0u && iv != 0))
+                {
+                    (void)wf_convert_invalid_cold(eng, target_ty, wf_ty_scalar(2u, false), false);
+                }
                 wf_store_global_int_inline(eng, target_off, target_ty, iv);
                 p = next_p;
                 const uint32_t end_w = (target_off - data_off) + wf_type_byte_size_fast(eng, target_ty);
