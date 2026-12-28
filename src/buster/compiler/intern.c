@@ -3111,64 +3111,9 @@ static void wf_intern_t1s_miss_ctx(
     wf_intern_t1s_miss_body(ctx->eng, ctx->seg_base, idx, src_off, k, sidx);
 }
 
-// Read eight spellings by permuting bytes from a pair of source blocks. Lanes
-// outside the 128-byte span (including a splice that goes backwards) use their
-// own address. The low byte of each dword is broadcast into the eight positions
-// for the corresponding spelling. Every source has BUSTER_WF_SRC_PAD at its end.
-static inline __attribute__((always_inline)) __m512i wf_name_keys(
-    const uint8_t* src, __m512i d0, __m512i d1, __m512i d2, __m512i d3, __m512i vl, __m512i ix32, __m512i ix8)
-{
-    _Static_assert(BUSTER_WF_SRC_PAD >= 128u && BUSTER_WF_TILE_PAD >= 64u, "source and token windows");
-    const __m512i low = _mm512_permutex2var_epi32(d0, ix32, d1);
-    const __m512i high = _mm512_permutex2var_epi32(d2, ix32, d3);
-    const __m512i off32 = _mm512_mask_blend_epi32(_mm512_test_epi32_mask(ix32, _mm512_set1_epi32(32)), low, high);
-    const __m256i offsets = _mm512_castsi512_si256(off32);
-    const uint32_t base = (uint32_t)_mm256_extract_epi32(offsets, 0);
-    const __m512i lengths = _mm512_permutexvar_epi8(ix8, vl);
-    const __m256i delta = _mm256_sub_epi32(offsets, _mm256_set1_epi32((int)base));
-    const __mmask8 far = _mm256_cmpgt_epu32_mask(delta, _mm256_set1_epi32(120));
-    const __m512i lo = _mm512_loadu_si512((const void*)(src + base));
-    const __m512i hi = _mm512_loadu_si512((const void*)(src + base + 64u));
-    const __m512i rows = _mm512_setr_epi64(0, 0x0404040404040404LL, 0x0808080808080808LL, 0x0c0c0c0c0c0c0c0cLL,
-                                           0x1010101010101010LL, 0x1414141414141414LL, 0x1818181818181818LL, 0x1c1c1c1c1c1c1c1cLL);
-    const __m512i off = _mm512_permutexvar_epi8(rows, _mm512_castsi256_si512(delta));
-    const __m512i lanes = _mm512_add_epi8(off, _mm512_set1_epi64(0x0706050403020100LL));
-    __m512i raw = _mm512_permutex2var_epi8(lo, lanes, hi);
-    if (BUSTER_UNLIKELY(far != 0u))
-    {
-        raw = _mm512_mask_i64gather_epi64(raw, far, _mm512_cvtepu32_epi64(offsets), src, 1);
-    }
-    const __m512i bits = _mm512_slli_epi64(_mm512_cvtepu8_epi64(_mm512_castsi512_si128(lengths)), 3);
-    const __m512i shift = _mm512_sub_epi64(_mm512_set1_epi64(64), bits);
-    return _mm512_and_si512(raw, _mm512_srlv_epi64(_mm512_set1_epi64(-1), shift));
-}
-
-// Two independent four-way sets in a register. Each one's key is unique,
-// and every valid payload has a nonzero kind. A zero payload denotes
-// a spelling for the ordered resolver.
-static inline __attribute__((always_inline)) __m128i wf_name_pair(
-    const WfT1Set8* sets, __m512i keys, __m512i loc, uint32_t first)
-{
-    const WfT1Set8* a = sets + (uint32_t)loc[first];
-    const WfT1Set8* b = sets + (uint32_t)loc[first + 1u];
-    const __m512i k = _mm512_inserti64x4(_mm512_castsi256_si512(_mm256_load_si256((const __m256i*)a->k)),
-                                         _mm256_load_si256((const __m256i*)b->k), 1);
-    const __m512i dk = _mm512_inserti64x4(_mm512_castsi256_si512(_mm256_load_si256((const __m256i*)a->dk)),
-                                          _mm256_load_si256((const __m256i*)b->dk), 1);
-    const __m512i sel = _mm512_mask_set1_epi64(_mm512_set1_epi64(first), 0xf0u, (long long)first + 1);
-    const __mmask8 hits = _mm512_cmpeq_epi64_mask(k, _mm512_permutexvar_epi64(sel, keys));
-    const __m128i payloads = _mm512_castsi512_si128(_mm512_maskz_compress_epi64(hits, dk));
-    const __mmask8 positions = (__mmask8)(2u | ((hits & 15u) != 0u));
-    return _mm_maskz_expand_epi64(positions, payloads);
-}
-
-static inline __attribute__((always_inline)) uint32_t wf_emit_idx_zmm(
-    uint16_t* restrict dst, uint32_t n, __mmask64 km, __m512i vi64, __m512i vbase);
-
 // 4-way SoA T1S batch interner for 1..8B identifiers.
 BUSTER_WF_HOT_FE
-static void wf_intern_batch_t1s_4w(WfEngine* restrict eng, uint32_t seg_base, uint16_t* restrict idxs,
-                                   uint32_t count, uint32_t begin, uint32_t end)
+static void wf_intern_batch_t1s_4w(WfEngine* restrict eng, uint32_t seg_base, const uint16_t* restrict idxs, uint32_t count)
 {
     WfTile* const restrict tile = eng->tile;
     uint8_t* const restrict kinds = tile->kind + seg_base;
@@ -3179,66 +3124,8 @@ static void wf_intern_batch_t1s_4w(WfEngine* restrict eng, uint32_t seg_base, ui
     WfT1sMissCtx ctx = { eng, seg_base, 0u, count };
     const WfT1Set8* t1s_sets = eng->t1s_sets;
     uint32_t rsh = 64u - eng->t1s_shift;
-    const __m512i seq = _mm512_load_si512((const void*)wf_iota64);
-    uint32_t pending = 0u;
-    for (uint32_t row = begin & ~63u; row < end; row += 64u)
-    {
-        uint64_t todo = tile->intern_id8_masks[(row / 64u) % BUSTER_WF_NAME_ROWS];
-        if (todo == 0u)
-        {
-            continue;
-        }
-        const uint32_t at = row - seg_base;
-        const __m512i vl = _mm512_load_si512((const void*)(lens + at));
-        __m512i vk = _mm512_load_si512((const void*)(kinds + at));
-        __m512i d0 = _mm512_loadu_si512((const void*)(datas + at));
-        __m512i d1 = _mm512_loadu_si512((const void*)(datas + at + 16u));
-        __m512i d2 = _mm512_loadu_si512((const void*)(datas + at + 32u));
-        __m512i d3 = _mm512_loadu_si512((const void*)(datas + at + 48u));
-        uint64_t failed = todo;
-        while (todo != 0u)
-        {
-            // Duplicate the first token in unused lanes to keep loads confined to
-            // actual name offsets. Deposit only result bits for real input lanes.
-            const uint32_t first = (uint32_t)__builtin_ctzll(todo);
-            const __m512i ix8 = _mm512_mask_compress_epi8(_mm512_set1_epi8((char)first), (__mmask64)todo, seq);
-            const __m512i ix32 = _mm512_cvtepu8_epi32(_mm512_castsi512_si128(ix8));
-            const __m512i keys = wf_name_keys(src, d0, d1, d2, d3, vl, ix32, ix8);
-            const __m512i hashes = _mm512_mullo_epi64(keys, _mm512_set1_epi64((long long)UINT64_C(0x9e3779b97f4a7c15)));
-            const __m512i loc = _mm512_srl_epi64(hashes, _mm_cvtsi32_si128((int)rsh));
-            const __m128i a = wf_name_pair(t1s_sets, keys, loc, 0u);
-            const __m128i b = wf_name_pair(t1s_sets, keys, loc, 2u);
-            const __m128i c = wf_name_pair(t1s_sets, keys, loc, 4u);
-            const __m128i d = wf_name_pair(t1s_sets, keys, loc, 6u);
-            const __m512i dk = _mm512_inserti32x4(_mm512_inserti32x4(_mm512_inserti32x4(_mm512_castsi128_si512(a), b, 1), c, 2), d, 3);
-            const __mmask8 hits = _mm512_test_epi64_mask(dk, dk);
-            const uint64_t select = _pdep_u64((uint64_t)hits, todo);
-            // The rank of a set bit in todo indexes both the ID vector and its kind.
-            // Replace those lanes only. All unprocessed offsets remain live in d0..d3.
-            const __m512i rank = _mm512_maskz_expand_epi8((__mmask64)todo, seq);
-            const __m512i ids = _mm512_castsi256_si512(_mm512_cvtepi64_epi32(dk));
-            const __m512i tk = _mm512_castsi128_si512(_mm512_cvtepi64_epi8(_mm512_srli_epi64(dk, 32)));
-            vk = _mm512_mask_permutexvar_epi8(vk, (__mmask64)select, rank, tk);
-            d0 = _mm512_mask_permutexvar_epi32(d0, (__mmask16)(select >> 0u),
-                                               _mm512_cvtepu8_epi32(_mm512_extracti32x4_epi32(rank, 0)), ids);
-            d1 = _mm512_mask_permutexvar_epi32(d1, (__mmask16)(select >> 16u),
-                                               _mm512_cvtepu8_epi32(_mm512_extracti32x4_epi32(rank, 1)), ids);
-            d2 = _mm512_mask_permutexvar_epi32(d2, (__mmask16)(select >> 32u),
-                                               _mm512_cvtepu8_epi32(_mm512_extracti32x4_epi32(rank, 2)), ids);
-            d3 = _mm512_mask_permutexvar_epi32(d3, (__mmask16)(select >> 48u),
-                                               _mm512_cvtepu8_epi32(_mm512_extracti32x4_epi32(rank, 3)), ids);
-            failed ^= select;
-            todo = _pdep_u64(~UINT64_C(255), todo);
-        }
-        _mm512_store_si512((void*)(kinds + at), vk);
-        _mm512_storeu_si512((void*)(datas + at), d0);
-        _mm512_storeu_si512((void*)(datas + at + 16u), d1);
-        _mm512_storeu_si512((void*)(datas + at + 32u), d2);
-        _mm512_storeu_si512((void*)(datas + at + 48u), d3);
-        pending = wf_emit_idx_zmm(idxs, pending, (__mmask64)failed, seq, _mm512_set1_epi16((short)row));
-    }
     const uint16_t* p = idxs;
-    const uint16_t* const pe = idxs + pending;
+    const uint16_t* const pe = idxs + count;
 #pragma clang loop vectorize(disable) unroll(disable)
     for (; p < pe; p += 1u)
     {
@@ -4903,15 +4790,7 @@ static inline __attribute__((always_inline)) void wf_intern_chunk64(
     const __mmask64 k_id24 = _kandn_mask64(k_xl, k_gt8);
     const uint32_t b8 = *n_id8;
     const uint32_t b24 = *n_id24;
-    uint32_t e8 = b8 + (uint32_t)__builtin_popcountll((uint64_t)k_le8);
-    if (BUSTER_UNLIKELY(eng->batch_ident_persist && eng->has_macros))
-    {
-        e8 = wf_emit_idx_zmm(tile->intern_id8_idxs, b8, k_le8, vi64, vbase);
-    }
-    else
-    {
-        tile->intern_id8_masks[(i / 64u) % BUSTER_WF_NAME_ROWS] = (uint64_t)k_le8;
-    }
+    const uint32_t e8 = wf_emit_idx_zmm(tile->intern_id8_idxs, b8, k_le8, vi64, vbase);
     const uint32_t e24 = wf_emit_idx_zmm(tile->intern_id24_idxs, b24, k_id24, vi64, vbase);
     *n_id8 = e8;
     *n_id24 = e24;
@@ -4991,7 +4870,6 @@ static uint32_t wf_intern_block_scan(WfEngine* eng, uint32_t seg_base, uint32_t 
             if ((nums | braces | commas) == UINT64_MAX && (i + 64u >= count || kinds[i + 64u] != WF_TOK_DOT) &&
                 wf_intern_decimal_block(eng->src, datas + i, lens + i, nums))
             {
-                tile->intern_id8_masks[(i / 64u) % BUSTER_WF_NAME_ROWS] = 0u;
                 continue;
             }
         }
@@ -5142,7 +5020,7 @@ static void wf_intern_tile(WfEngine* eng, uint32_t start_count)
             if (BUSTER_LIKELY(n_id8 != 0u))
             {
                 eng->stats.total_idents += n_id8;
-                wf_intern_batch_t1s_4w(eng, seg_base, tile->intern_id8_idxs, n_id8, blk_start, blk_end);
+                wf_intern_batch_t1s_4w(eng, seg_base, tile->intern_id8_idxs, n_id8);
             }
             if (n_id24 != 0u)
             {
