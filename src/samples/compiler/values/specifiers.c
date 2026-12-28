@@ -61,6 +61,24 @@ long sp_locals(int x)
 // The optimizer refuses a function with a complex type, so this isn't in sp_sizes.
 const long sp_complex_size = sizeof(_Complex);
 
+// Longer than the eight tokens that a run has, with the type's words and other things on both sides of its end.
+const const const const const const const long const const const unsigned const const const long int const sp_far = 0xfffffffffffffff1;
+const volatile const volatile const volatile const volatile short const __attribute__((unused)) const unsigned sp_far_attribute = 0xfff1;
+const const const const const const const const Word const const const sp_far_name = 0xfffffff1;
+const const const const const const const const char const const signed sp_far_char = -5;
+
+long sp_far_locals(int x)
+{
+    const const const const const const const long const const const unsigned const const long int a = (unsigned long long)x * 3u;
+    const const const const const const const const char const const unsigned b = (char)x;
+    const const const const __attribute__((unused)) const const const const const short const unsigned c = (short)x;
+    const const const const const const const const const Word const const d = (Word)x;
+    static const const const const const const const const _Thread_local const const int e = 12;
+    const long f = (long)(const const const const const const const const unsigned const const char)x;
+    return (long)(a / 5u) + b / 3 + c / 3 + d / 3u + e + f + (long)sizeof(const const const const const const const long const const const long) +
+           10 * (long)sizeof(const const const const const const const const const unsigned const const short);
+}
+
 long sp_sizes(void)
 {
     return sizeof(long unsigned int long) + 10 * sizeof(short unsigned) + 100 * sizeof(char const signed) + 1000 * _Alignof(double long);

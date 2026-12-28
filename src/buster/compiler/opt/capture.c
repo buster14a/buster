@@ -2605,6 +2605,20 @@ static uint8_t wf_opt_spec_prim(uint32_t words)
     return kind;
 }
 
+// The same for one keyword that is a type by itself.
+static const uint8_t wf_opt_plain_prims[256] = {
+    [WF_TOK_KW_INT] = WF_OPT_TY_INT,
+    [WF_TOK_KW_VOID] = WF_OPT_TY_VOID,
+    [WF_TOK_KW_CHAR] = WF_OPT_TY_CHAR,
+    [WF_TOK_KW_SHORT] = WF_OPT_TY_SHORT,
+    [WF_TOK_KW_LONG] = WF_OPT_TY_LONG,
+    [WF_TOK_KW_UNSIGNED] = WF_OPT_TY_UINT,
+    [WF_TOK_KW_DOUBLE] = WF_OPT_TY_DOUBLE,
+    [WF_TOK_KW_FLOAT128] = WF_OPT_TY_LDOUBLE,
+    [WF_TOK_KW_FLOAT] = WF_OPT_TY_FLOAT,
+    [WF_TOK_KW_BOOL] = WF_OPT_TY_BOOL,
+};
+
 // BUSTER_WF_OPT_Q_*'s qualifiers for the words of a set.
 static inline uint8_t wf_opt_spec_quals(uint32_t words)
 {
@@ -2639,6 +2653,12 @@ static inline __attribute__((always_inline)) WfOptTypeId wf_opt_fast_base_spec(
                           : wf_opt_type_from_wftype(eng, opt, wf_val_type(eng->binds[id]));
                 fp += 1u;
             }
+        }
+        else if (fp + 1u < limit && wf_opt_plain_prims[bk] != 0u && wf_spec_ends(kinds[fp + 1u]))
+        {
+            // One keyword, as most lists are.
+            bty = opt->prim_ty[wf_opt_plain_prims[bk]];
+            fp += 1u;
         }
         else if (wf_spec_is_word(bk))
         {

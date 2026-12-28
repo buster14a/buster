@@ -625,4 +625,9 @@ specifiers_static_function_in_block|a function that a block declares has a stora
 specifiers_restrict_int|restrict on a type that isn't a pointer to an object||int f(void) { int restrict x = 1; return x; }
 specifiers_restrict_typedef|restrict on a type that isn't a pointer to an object||typedef int T; int f(int x) { return (T restrict)x; }
 specifiers_atomic_void|_Atomic on an incomplete type||_Atomic void f(void);
+specifiers_far_types|type specifiers that don't go together||int f(void) { const const const const const const const const long const const const float x = 1; return (int)x; }
+specifiers_far_types_attribute|type specifiers that don't go together||int f(void) { int const const const const const const const __attribute__((unused)) const const char x = 1; return x; }
+specifiers_far_name|type specifiers that don't go together||typedef int T; T const const const const const const const const const const long x;
+specifiers_far_storage|storage classes or function specifiers that don't go together||int f(void) { static const const const const const const const const const int extern x; return 1; }
+specifiers_far_cast|a storage class or function specifier where C allows none||int f(int x) { return (const const const const const const const const const int static)x; }
 specifiers_valid|ok||typedef int T; typedef int *P; typedef int F(void); int *A[2]; P restrict p; int *const restrict q = 0; static; const; struct S { T T; }; int f(P restrict a, register int b) { extern F g; extern int h(void); static _Thread_local int t; long T = b; return a[0] + t + (int)T; }

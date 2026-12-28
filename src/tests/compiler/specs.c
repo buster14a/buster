@@ -24,6 +24,9 @@
 // --specs-driver starts buster-opt -O2 for each set of up to three keywords in the places that B1 reads. That a type is right there is
 // for the value fixtures.
 //
+// Qualifiers can be repeated without changing the answer. So each set that has a `const` is also judged as a list of 6 to 20 tokens,
+// longer than the runs of eight that the engine reads, with more `const`s and an attribute in any place.
+//
 // The engine gets a set that is refused in one order of its keywords, which depends on the set and the place, and one that is
 // valid in every order. clang gets each valid set in two orders.
 #include <limits.h>
@@ -38,12 +41,14 @@ struct WfSpKeyword
 };
 
 #define BUSTER_WF_SP_KEYWORDS 25u
-static const WfSpKeyword sp_keywords[BUSTER_WF_SP_KEYWORDS] = {
+#define BUSTER_WF_SP_CONST 13u
+#define BUSTER_WF_SP_ATTRIBUTE BUSTER_WF_SP_KEYWORDS // no keyword, and in no set of the frozen answers
+static const WfSpKeyword sp_keywords[BUSTER_WF_SP_KEYWORDS + 1u] = {
     { 'v', "void" }, { 'c', "char" }, { 's', "short" }, { 'i', "int" }, { 'l', "long" }, { 'f', "float" }, { 'd', "double" },
     { 'g', "signed" }, { 'u', "unsigned" }, { 'b', "_Bool" }, { 'x', "_Complex" }, { 'w', "__int128" }, { 'q', "__float128" },
     { 'K', "const" }, { 'V', "volatile" }, { 'R', "restrict" }, { 'A', "_Atomic" },
     { 'T', "typedef" }, { 'E', "extern" }, { 'S', "static" }, { 'O', "auto" }, { 'G', "register" }, { 'L', "_Thread_local" },
-    { 'I', "inline" }, { 'N', "_Noreturn" },
+    { 'I', "inline" }, { 'N', "_Noreturn" }, { '_', "__attribute__((unused))" },
 };
 
 // A place: a cell's text, and a pointer to the type that it makes. `%` is the specifiers and `@` the cell's number.
@@ -77,19 +82,20 @@ static const WfSpPlace sp_places[BUSTER_WF_SP_PLACES] = {
 #define BUSTER_WF_SP_LITERAL 11u
 
 #define BUSTER_WF_SP_LENGTH 5u
+#define BUSTER_WF_SP_LONG 20u // with the repeated qualifiers and the attribute
 #define BUSTER_WF_SP_SETS 142505u // of 1 to 5 of 25 keywords
 #define BUSTER_WF_SP_CELLS (BUSTER_WF_SP_SETS * BUSTER_WF_SP_PLACES)
 #define BUSTER_WF_SP_TYPES 1024u
 #define BUSTER_WF_SP_TYPE_BYTES 96u
 #define BUSTER_WF_SP_JOBS 64u
 #define BUSTER_WF_SP_REPORTS 40u
-#define BUSTER_WF_SP_UNIT_BYTES (48u << 10)
+#define BUSTER_WF_SP_UNIT_BYTES (64u << 10)
 #define BUSTER_WF_SP_BATCH 64u // valid cells in a unit
 
 typedef struct WfSpSet WfSpSet;
 struct WfSpSet
 {
-    uint8_t word[BUSTER_WF_SP_LENGTH]; // in the order of sp_keywords
+    uint8_t word[BUSTER_WF_SP_LONG]; // in the order of sp_keywords; BUSTER_WF_SP_LENGTH in a set of the answers
     uint8_t length;
 };
 
@@ -242,10 +248,9 @@ static bool wf_sp_next_order(WfSpSet* set)
     return more;
 }
 
-// One order for a cell, other than the ascending one for most.
-static WfSpSet wf_sp_shuffled(uint32_t cell)
+// One order of a cell's set, other than the ascending one for most.
+static WfSpSet wf_sp_shuffle(WfSpSet set, uint32_t cell)
 {
-    WfSpSet set = sp_sets[cell / BUSTER_WF_SP_PLACES];
     uint32_t random = cell * UINT32_C(2654435761);
     for (uint32_t i = set.length; i > 1u; i -= 1u)
     {
@@ -257,6 +262,36 @@ static WfSpSet wf_sp_shuffled(uint32_t cell)
         set.word[i - 1u] = w;
     }
     return set;
+}
+
+static WfSpSet wf_sp_shuffled(uint32_t cell)
+{
+    return wf_sp_shuffle(sp_sets[cell / BUSTER_WF_SP_PLACES], cell);
+}
+
+static bool wf_sp_has_const(const WfSpSet* set)
+{
+    bool has = false;
+    for (uint32_t i = 0u; i < set->length; i += 1u)
+    {
+        has = has || set->word[i] == BUSTER_WF_SP_CONST;
+    }
+    return has;
+}
+
+// The long list of a cell whose set has a `const`.
+static WfSpSet wf_sp_lengthened(uint32_t cell)
+{
+    WfSpSet set = sp_sets[cell / BUSTER_WF_SP_PLACES];
+    const uint32_t length = 6u + (cell * UINT32_C(2246822519) >> 16u) % (BUSTER_WF_SP_LONG - 5u);
+    set.word[set.length] = BUSTER_WF_SP_ATTRIBUTE;
+    set.length += (cell / BUSTER_WF_SP_PLACES) % 2u != 0u ? 1u : 0u;
+    while (set.length < length)
+    {
+        set.word[set.length] = BUSTER_WF_SP_CONST;
+        set.length += 1u;
+    }
+    return wf_sp_shuffle(set, cell);
 }
 
 // Appends text with the specifiers and the number put in.
@@ -610,6 +645,8 @@ struct WfSpCounts
     uint64_t compiled;
     uint32_t valid;   // cells
     uint32_t refused; // the same
+    uint32_t lists;   // the long ones of both kinds
+    uint32_t batches; // units of valid cells that are refused, though each cell alone isn't
     uint32_t wrong[3][BUSTER_WF_SP_PLACES]; // a valid one refused, another type, and one that should be refused
     uint32_t silent; // refusals without a message, or without the one that names what is unsupported
 };
@@ -646,6 +683,74 @@ static void wf_sp_judge_valid(const WfSpJudge* judge, WfSpCounts* counts, uint32
     }
 }
 
+// Judges a unit of valid cells. One that is refused though each cell alone passes is a failure of its own.
+static void wf_sp_judge_batch(const WfSpJudge* judge, WfSpCounts* counts, uint32_t place, const char* text, size_t n, const WfSpSet* batch, const uint32_t* cells, uint32_t held)
+{
+    counts->compiled += 1u;
+    if (!wf_sp_compile(text, n))
+    {
+        const char* const reason = sp_engine->fail_reason;
+        const uint32_t before = counts->wrong[0][place] + counts->wrong[1][place];
+        for (uint32_t i = 0u; i < held; i += 1u)
+        {
+            wf_sp_judge_valid(judge, counts, place, &batch[i], cells[i]);
+        }
+        if (counts->wrong[0][place] + counts->wrong[1][place] == before)
+        {
+            counts->batches += 1u;
+            if (counts->batches <= judge->reports)
+            {
+                printf("  refused together, though each is valid alone, %s:\n%s", reason != NULL ? reason : "without a message", text);
+            }
+        }
+    }
+}
+
+// Judges a cell that has to be refused.
+static void wf_sp_judge_refused(const WfSpJudge* judge, WfSpCounts* counts, uint32_t place, const WfSpSet* set, uint32_t cell)
+{
+    static char alone[4096];
+    const size_t n = (size_t)(wf_sp_unit(alone, place, set, cell, "struct s *") - alone);
+    // Without the check, whose failure isn't the refusal that is asked for.
+    const char* const check = strstr(alone, " _Static_assert(_Generic(");
+    char* const no = strstr(alone, ", struct s *: 1, default: 0)");
+    if (check != NULL && no != NULL)
+    {
+        memcpy(no, ", struct s *: 1, default: 1)", 28u);
+    }
+    counts->compiled += 1u;
+    if (wf_sp_compile(alone, n))
+    {
+        wf_sp_report(counts, judge->reports, 2u, place, alone);
+    }
+    else if (sp_engine->fail_reason == NULL || (sp_answers[cell] != 0u && strstr(sp_engine->fail_reason, "_Complex is supported only") == NULL))
+    {
+        counts->silent += 1u;
+    }
+}
+
+// Two valid cells in a unit that ends with a stray `)`: it has to count as a unit refused as a whole, and neither cell as wrong.
+static bool wf_sp_judge_control(void)
+{
+    static WfSpCounts counts;
+    const WfSpJudge judge = { .counts = &counts };
+    const uint32_t place = 5u; // parameter
+    char text[4096];
+    char* end = text;
+    WfSpSet batch[2];
+    uint32_t cells[2];
+    for (uint32_t i = 0u; i < 2u; i += 1u)
+    {
+        batch[i] = (WfSpSet){ .word = { 3u + i }, .length = 1u }; // `int` and `long`
+        cells[i] = wf_sp_find(&batch[i]) * BUSTER_WF_SP_PLACES + place;
+        end = wf_sp_unit(end, place, &batch[i], i, sp_types[sp_answers[cells[i]]]);
+    }
+    memcpy(end, ")\n", 3u);
+    end += 2;
+    wf_sp_judge_batch(&judge, &counts, place, text, (size_t)(end - text), batch, cells, 2u);
+    return counts.batches == 1u && counts.wrong[0][place] == 0u && counts.wrong[1][place] == 0u && counts.compiled == 3u;
+}
+
 static bool wf_sp_judge_job(uint32_t index, uint32_t jobs, void* state)
 {
     static char text[BUSTER_WF_SP_UNIT_BYTES];
@@ -669,31 +774,23 @@ static bool wf_sp_judge_job(uint32_t index, uint32_t jobs, void* state)
             if (!last && (sp_answers[cell] == 0u || unsupported))
             {
                 const WfSpSet set = wf_sp_shuffled(cell);
-                static char alone[4096];
-                const size_t n = (size_t)(wf_sp_unit(alone, place, &set, cell, "struct s *") - alone);
-                // Without the check, whose failure isn't the refusal that is asked for.
-                const char* const check = strstr(alone, " _Static_assert(_Generic(");
-                char* const no = strstr(alone, ", struct s *: 1, default: 0)");
-                if (check != NULL && no != NULL)
-                {
-                    memcpy(no, ", struct s *: 1, default: 1)", 28u);
-                }
-                counts->compiled += 1u;
                 counts->refused += 1u;
-                if (wf_sp_compile(alone, n))
+                wf_sp_judge_refused(judge, counts, place, &set, cell);
+                if (wf_sp_has_const(&sp_sets[s]))
                 {
-                    wf_sp_report(counts, judge->reports, 2u, place, alone);
-                }
-                else if (sp_engine->fail_reason == NULL || (sp_answers[cell] != 0u && strstr(sp_engine->fail_reason, "_Complex is supported only") == NULL))
-                {
-                    counts->silent += 1u;
+                    const WfSpSet list = wf_sp_lengthened(cell);
+                    counts->lists += 1u;
+                    wf_sp_judge_refused(judge, counts, place, &list, cell);
                 }
             }
             else
             {
                 WfSpSet set = last ? (WfSpSet){ 0 } : sp_sets[s];
+                const bool lengthen = !last && wf_sp_has_const(&set);
                 counts->valid += last ? 0u : 1u;
+                counts->lists += lengthen ? 1u : 0u;
                 bool more = true;
+                bool long_one = false;
                 while (more)
                 {
                     if (!last)
@@ -703,15 +800,17 @@ static bool wf_sp_judge_job(uint32_t index, uint32_t jobs, void* state)
                         end = wf_sp_unit(end, place, &set, held, sp_types[sp_answers[cell]]);
                         held += 1u;
                     }
-                    more = !last && wf_sp_next_order(&set);
+                    // The orders of the set, and then its long list.
+                    more = !last && !long_one && wf_sp_next_order(&set);
+                    if (!more && lengthen && !long_one)
+                    {
+                        set = wf_sp_lengthened(cell);
+                        long_one = true;
+                        more = true;
+                    }
                     if (held == BUSTER_WF_SP_BATCH || (last && held != 0u))
                     {
-                        counts->compiled += 1u;
-                        const bool good = wf_sp_compile(text, (size_t)(end - text));
-                        for (uint32_t i = 0u; i < held && !good; i += 1u)
-                        {
-                            wf_sp_judge_valid(judge, counts, place, &batch[i], cells[i]);
-                        }
+                        wf_sp_judge_batch(judge, counts, place, text, (size_t)(end - text), batch, cells, held);
                         held = 0u;
                         end = text;
                     }
@@ -731,8 +830,13 @@ static bool wf_sp_judge(WfEngine* engine, uint32_t jobs, uint32_t reports)
     sp_engine = engine;
     engine->pp_nostdinc = true;
     engine->pre_pool_off = true;
-    bool ok = judge.counts != MAP_FAILED && wf_sp_fork(jobs, wf_sp_judge_job, &judge);
-    if (!ok)
+    const bool control = wf_sp_judge_control();
+    bool ok = control && judge.counts != MAP_FAILED && wf_sp_fork(jobs, wf_sp_judge_job, &judge);
+    if (!control)
+    {
+        fprintf(stderr, "FAIL [specs]: a unit that is refused though its cells are valid alone isn't noticed\n");
+    }
+    else if (!ok)
     {
         fprintf(stderr, "FAIL [specs]: a job ended early\n");
     }
@@ -747,6 +851,8 @@ static bool wf_sp_judge(WfEngine* engine, uint32_t jobs, uint32_t reports)
             sum.valid += c->valid;
             sum.refused += c->refused;
             sum.silent += c->silent;
+            sum.lists += c->lists;
+            sum.batches += c->batches;
             for (uint32_t k = 0u; k < 3u * BUSTER_WF_SP_PLACES; k += 1u)
             {
                 sum.wrong[k / BUSTER_WF_SP_PLACES][k % BUSTER_WF_SP_PLACES] += c->wrong[k / BUSTER_WF_SP_PLACES][k % BUSTER_WF_SP_PLACES];
@@ -757,9 +863,9 @@ static bool wf_sp_judge(WfEngine* engine, uint32_t jobs, uint32_t reports)
         {
             printf("  %-14s %6u valid refused, %6u of another type, %6u accepted that have to be refused\n", sp_places[p].name, sum.wrong[0][p], sum.wrong[1][p], sum.wrong[2][p]);
         }
-        ok = wrong == 0u && sum.silent == 0u && sum.valid + sum.refused == BUSTER_WF_SP_CELLS && sum.valid != 0u;
-        printf("  [specs] %s: %u valid sets in every order and %u to refuse, in %u places, %llu units: %u wrong, %u refusals without their message\n", ok ? "PASS" : "FAIL",
-               sum.valid, sum.refused, BUSTER_WF_SP_PLACES, (unsigned long long)sum.compiled, wrong, sum.silent);
+        ok = wrong == 0u && sum.silent == 0u && sum.batches == 0u && sum.lists != 0u && sum.valid + sum.refused == BUSTER_WF_SP_CELLS && sum.valid != 0u;
+        printf("  [specs] %s: %u valid sets in every order and %u to refuse, in %u places, and %u of them as lists of 6 to %u tokens, %llu units: %u wrong, %u units refused as a whole, %u refusals without their message\n",
+               ok ? "PASS" : "FAIL", sum.valid, sum.refused, BUSTER_WF_SP_PLACES, sum.lists, BUSTER_WF_SP_LONG, (unsigned long long)sum.compiled, wrong, sum.batches, sum.silent);
     }
     return ok;
 }
@@ -790,6 +896,12 @@ struct WfSpDriver
     uint32_t* cells; // the same
 };
 
+// How many units a set makes.
+static uint32_t wf_sp_body_units(const WfSpSet* set)
+{
+    return set->length > BUSTER_WF_SP_BODY_LENGTH ? 0u : wf_sp_has_const(set) ? 2u * BUSTER_WF_SP_BODIES : BUSTER_WF_SP_BODIES;
+}
+
 static bool wf_sp_driver_job(uint32_t index, uint32_t jobs, void* state)
 {
     const WfSpDriver* const d = state;
@@ -803,11 +915,14 @@ static bool wf_sp_driver_job(uint32_t index, uint32_t jobs, void* state)
     setvbuf(stdout, NULL, _IOLBF, 1u << 14);
     for (uint32_t s = index; s < BUSTER_WF_SP_SETS && ok; s += jobs)
     {
-        for (uint32_t b = 0u; b < BUSTER_WF_SP_BODIES && sp_sets[s].length <= BUSTER_WF_SP_BODY_LENGTH && ok; b += 1u)
+        // Each set as it is, and one with a `const` as a long list too.
+        const uint32_t units = wf_sp_body_units(&sp_sets[s]);
+        for (uint32_t u = 0u; u < units && ok; u += 1u)
         {
+            const uint32_t b = u % BUSTER_WF_SP_BODIES;
             const uint32_t cell = s * BUSTER_WF_SP_PLACES + sp_bodies[b].place;
-            const WfSpSet set = wf_sp_shuffled(cell);
-            char text[256];
+            const WfSpSet set = u < BUSTER_WF_SP_BODIES ? wf_sp_shuffled(cell) : wf_sp_lengthened(cell);
+            char text[1024];
             const size_t n = (size_t)(wf_sp_put(text, sp_bodies[b].unit, &set, 0u) - text);
             FILE* const file = fopen(source, "w");
             const bool written = file != NULL && fwrite(text, 1u, n, file) == n;
@@ -849,8 +964,13 @@ static bool wf_sp_judge_driver(char* driver, uint32_t jobs)
         cells += d.cells[j];
     }
     rmdir(d.directory);
-    ok = ok && wrong == 0u && cells != 0u;
-    printf("  [specs] %s: %u sets of up to %u keywords and places in function bodies, from %s: %u wrong\n", ok ? "PASS" : "FAIL", cells, BUSTER_WF_SP_BODY_LENGTH, driver, wrong);
+    uint32_t expected = 0u;
+    for (uint32_t s = 0u; s < BUSTER_WF_SP_SETS; s += 1u)
+    {
+        expected += wf_sp_body_units(&sp_sets[s]);
+    }
+    ok = ok && wrong == 0u && cells == expected;
+    printf("  [specs] %s: %u of %u units with sets of up to %u keywords in function bodies, from %s: %u wrong\n", ok ? "PASS" : "FAIL", cells, expected, BUSTER_WF_SP_BODY_LENGTH, driver, wrong);
     return ok;
 }
 
