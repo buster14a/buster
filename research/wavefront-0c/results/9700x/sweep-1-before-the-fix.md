@@ -22,3 +22,11 @@ Timed again with twice the copies:
 **Over the 1% gate**: the slowest placement reads 1.1051.
 
 Compared: base `1c4e6c05de1031a2c9f0b822fff075fa416a6d90` with the tree `3db1edd385ffb36ab708ee0e2db9ad3453b1a14d`, head `56de30ac816b9e96dc66792bc18a46ad7eaccbde` with the tree `8e238a781ddb79d7983e1742a319788add3b1ffd`. The manifest `d17b4bd83ae692ed` has the hashes of what was compared.
+
+Times behind it (`research/wavefront-0c/tools/sweeptable.py`):
+
+| corpus | placements | `main`, ms | prototype, ms | time ratio | lowest to highest | after another program |
+|---|---:|---:|---:|---:|---:|---:|
+| musl1336 | 8 | 24.959 | 18.718 | 0.7499 | 0.7463 to 0.7533 | 0.7660 |
+| lua33 | 8 | 7.477 | 6.837 | 0.9143 | 0.9085 to 0.9206 | 0.9118 |
+| ctest220 | 8 | 2.447 | 2.691 | 1.0997 | 1.0960 to 1.1051 | 1.0845 |

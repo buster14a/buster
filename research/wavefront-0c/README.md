@@ -5,37 +5,39 @@ No issue was claimed, no pull request opened, and no other participant's branch 
 
 ## Result
 
-**Update, first runs on the 9700X.** At eight placements the head `56de30ac8` read 0.750 on musl, 0.914 on Lua and 1.100 on c-testsuite: 10% slower. The cause was
-one missing `madvise`: that machine gives 2 MiB pages to every mapping, so the new tables cleared 12 MiB that they never used. The VM below doesn't do that. With the
-fix (`dc8b8cc07`) its counters read 0.711, 0.871 and 1.001 of `main`'s cycles (`research/wavefront-0c/results/9700x/counters.md`). A second sweep, of the fixed head, is running.
-
-A working prototype, on by default for batches in `buster-cc`. It does not reach 2x. It is **1.44x** faster on musl and **1.18x** on Lua, level
+A working prototype, on by default for batches in `buster-cc`. It does not reach 2x. It is **1.41x** faster on musl and **1.16x** on Lua, level
 on c-testsuite, and changes nothing for a single file.
 
-Cold processes, one thread, one process a corpus, pinned to one CPU, interleaved with pinned `main`. The ratio is the median of paired runs with
-its 95% interval. Instructions are exact counts under Pin.
+On the Ryzen 7 9700X, with the repository's `wf_bench --sweep`: cold processes, one thread, one process a corpus, eight code placements of each program, `main` at
+the pinned revision, the prototype at `30687f2b3`. The slowest single placement of any corpus reads 1.0047, within the 1% gate. Instructions are exact counts under Pin.
 
-| corpus | files | `main` | prototype | time ratio | speedup | instructions, `main` to prototype | ratio |
+| corpus | files | `main` | prototype | time ratio, lowest to highest placement | speedup | instructions, `main` to prototype | ratio |
 |---|---:|---:|---:|---|---:|---:|---:|
-| musl | 1,336 | 63.58 ms | 44.27 ms | 0.696 [0.693, 0.697] | **1.44x** | 284.9 M to 174.2 M | 0.611 |
-| Lua | 33 | 14.63 ms | 12.44 ms | 0.851 [0.849, 0.853] | **1.18x** | 86.9 M to 69.8 M | 0.804 |
-| c-testsuite | 220 | 6.27 ms | 6.24 ms | 0.994 [0.991, 1.000] | level | 22.16 M to 21.68 M | 0.978 |
-| `sqlite3.c` | 1 | 21.50 ms | 21.30 ms | 0.993 [0.992, 0.997] | no change | 105.44 M to 105.50 M | 1.001 |
-| `raddbg_main.c` | 1 | 84.94 ms | 84.60 ms | 0.993 [0.990, 1.001] | no change | 514.2 M to 514.4 M | 1.000 |
-| `radbin_main.c` | 1 | 24.17 ms | 24.12 ms | 0.998 [0.994, 1.001] | no change | 129.3 M to 129.4 M | 1.001 |
-| `lnk.c` | 1 | 30.99 ms | 30.93 ms | 0.998 [0.994, 1.003] | no change | 161.4 M to 161.6 M | 1.001 |
-| `shell.c` | 1 | 6.20 ms | 6.15 ms | 0.994 [0.989, 0.995] | no change | 39.03 M to 39.07 M | 1.001 |
+| musl | 1,336 | 25.01 ms | 17.80 ms | 0.712 (0.707 to 0.716) | **1.41x** | 284.9 M to 174.2 M | 0.611 |
+| Lua | 33 | 7.45 ms | 6.43 ms | 0.864 (0.860 to 0.871) | **1.16x** | 86.9 M to 69.8 M | 0.804 |
+| c-testsuite | 220 | 2.42 ms | 2.41 ms | 0.997 (0.994 to 0.999) | level | 22.16 M to 21.68 M | 0.978 |
+| `sqlite3.c` | 1 | 8.95 ms | 8.95 ms | 1.000 (0.991 to 1.004) | no change | 105.44 M to 105.50 M | 1.001 |
+| `shell.c` | 1 | 3.38 ms | 3.38 ms | 0.999 (0.995 to 1.005) | no change | 39.03 M to 39.07 M | 1.001 |
 
-**Code placement doesn't explain it.** `wf_bench --sweep` in its trial mode, at eight placements of both programs on the same VM, gives 0.684 on musl
-(0.641 to 0.703), 0.853 on Lua (0.844 to 0.860) and 1.001 on c-testsuite. Each run came after one of the same program. After another program's run they are
-0.706, 0.856 and 1.003.
+These are times after a run of the same program. After another program's run musl reads 0.743, the others the same as above.
 
-**These times are not from the 9700X.** They come from a cloud VM: 4 cores of a Sapphire Rapids Xeon with AVX-512 and no hardware counters. The design
-is not active for a single file, so the 0.2 to 0.7% there is what a new layout of the program moves, not a gain. The reuse is within one
-invocation, as `main`'s own batch mode has it: nothing is read from or written to a cache.
+The RAD Debugger's three programs are left for the owner's qualification. The design is not active for a single file, and on a cloud VM (Sapphire Rapids, paired cold runs with
+95% intervals) nothing moved:
 
-**Recommendation:** take the design for batches, and let it replace the preamble pool. Qualify it on the 9700X first. Do not expect 2x from any
-one idea on the single files; the arithmetic below says why.
+| file | `main` | prototype | time ratio | instructions, `main` to prototype | ratio |
+|---|---:|---:|---|---:|---:|
+| `raddbg_main.c` | 84.94 ms | 84.60 ms | 0.993 [0.990, 1.001] | 514.2 M to 514.4 M | 1.000 |
+| `radbin_main.c` | 24.17 ms | 24.12 ms | 0.998 [0.994, 1.001] | 129.3 M to 129.4 M | 1.001 |
+| `lnk.c` | 30.99 ms | 30.93 ms | 0.998 [0.994, 1.003] | 161.4 M to 161.6 M | 1.001 |
+
+**The first sweep found a regression.** At `56de30ac8` c-testsuite was 10% *slower* on the 9700X (1.100), Lua read 0.914 and musl 0.750. The VM had shown c-testsuite level. The 9700X's
+kernel gives 2 MiB pages to every mapping unless told otherwise. `main` opts its tables out, and the new tables weren't: a run touched about fifty of their pages and cleared 12 MiB
+for that. One `madvise` fixed it (`dc8b8cc07`). The numbers above are from after the fix.
+
+The reuse is within one invocation, as `main`'s own batch mode has it: nothing is read from or written to a cache.
+
+**Recommendation:** take the design for batches, and let it replace the preamble pool. Do not expect 2x from any one idea on the single files; the
+arithmetic below says why.
 
 ## Where the time goes, and the ceiling
 
@@ -57,6 +59,9 @@ Costs per lowered token on pinned `main`. Instructions are exact. Mispredicts co
 **A single file has no class of work worth 2x.** On `sqlite3.c`, 2x means removing 27.5 of 55.0 cycles a token. Every mispredict in the compiler
 together is 21.7 (1.65x if free). Everything before lowering together is 18.9 (1.52x if free). Header declarations and macros that the file never
 uses are 9.5% (1.10x if free). `raddbg_main.c` is flatter still: after `wf_eval_expr` (10%) and the lexer's core (6%), no function has more than 3.3%.
+
+**On Zen 5 both builds mostly wait for instructions.** By the 9700X's counters, 47 to 54% of `main`'s dispatch slots get no instruction from the front end in the three
+batches, and 51 to 55% of the prototype's. The back end holds up 11 to 17%. The prototype removes the work, not that share.
 
 **In a batch the largest class is headers that a file doesn't use.** Counting what each file's own text names, transitively:
 
@@ -107,7 +112,8 @@ The code is `src/buster/compiler/demand.c` (2,141 lines) and the walk in `src/bu
 
 **What each step gave**, musl in millions of instructions: replay alone (`main --no-preamble-pool`) 402.2; with the preamble pool (`main`) 284.9;
 declarations and macros on demand with the walk 188.7; kept includes 180.2; cheaper indexing 178.8; equal definitions shared 174.2. The prototype doesn't
-use the pool. It also needs less memory (17.7 MiB in place of 31.6 on musl), but takes 1,185 page faults in place of 476.
+use the pool. It also needs less memory (17.7 MiB in place of 31.6 on musl), but takes more page faults: 1,222 in place of 493 on the
+9700X. Its kernel time there is still 22% lower.
 
 ## Checks
 
@@ -118,7 +124,7 @@ use the pool. It also needs less memory (17.7 MiB in place of 31.6 on musl), but
 | Generated headers and files, compared with `main` in objects, messages and exit codes: 3,600 batches on the final build, 26,172 objects, 293 batches with errors | no difference. Nor in 6,100 batches on the builds before it, since the one bug below |
 | The three batches under 19 sets of options each, forced includes among them (19,247 objects) | no difference; two failing batches stop at another file, as explained below |
 | The generator again, with very small tables, so that every limit is hit, and with all identifiers dropped every 23 files (1,400 batches) | no difference |
-| `wf_gates`, all fifteen default gates, ASan, UBSan and LSan included | all pass |
+| `wf_gates`, all fifteen default gates, ASan, UBSan and LSan included | all pass. After the one-line page fix: build, self, ctest, lua and musl again |
 | `wf_gates --only msan,equiv,tsan` | all pass |
 | `wf_gates --arch v3`, the AVX2 version: build, self, ctest, lua, musl, san | all pass |
 | The rules for returns, inventory and the vector layer; the module table | pass; the table has the same 3 findings as `main` here |
@@ -135,7 +141,7 @@ generator now covers that case.
 ## What it does not do
 
 - **One process a file gains nothing.** Every header is then read for the first time. This is how most build systems call a compiler, and it is far
-  slower to begin with: musl takes 870 ms that way and 50 ms as one batch on `main`. Compiling a project in one invocation is the one lever here
+  slower to begin with: on the VM, musl takes 870 ms that way and 50 ms as one batch on `main`. Compiling a project in one invocation is the one lever here
   worth more than 2x, and `main` has it already.
 - **Small batches gain little.** On random musl files, in instructions: 8 files, 1.01; 32 files, 0.89; 128 files, 0.71; 400 files, 0.61. The order
   doesn't matter to it, as it does to the preamble pool: with musl shuffled the ratio is 0.56.
@@ -152,19 +158,19 @@ generator now covers that case.
 | Record the exact trace of each `#include` | musl's 2,749 includes gave 694 different traces. It was built, measured and replaced by the walk |
 | A trie over `#include` prefixes | 1,478 of musl's 3,181 steps are new, and all 358 of Lua's |
 | Reuse the lowering of repeated statements | Already refuted: 27 to 36% of `sqlite3.c`'s body tokens repeat, worth 1 to 3% (`wavefront-4961-unit-template-census-2026-12-21`) |
-| Process several files a phase at a time, for the instruction cache | An instruction of musl takes 5 to 17% longer than one of `sqlite3.c` on this host, file I/O taken out, which bounds it here. Worth another look on Zen 5, where instruction cache misses are four to six times as frequent as modelled here |
-| Fewer or smaller memory pages | On c-testsuite, a bare process that touches the same memory needs 1.2 to 1.4 of its 6 ms. 4 KiB pages in place of 2 MiB ones: no change |
+| Process several files a phase at a time, for the instruction cache | An instruction of musl takes 5 to 17% longer than one of `sqlite3.c` on the VM, file I/O taken out, which bounds it there. Not tried on Zen 5, where half of the dispatch slots wait for instructions |
+| Other page sizes for `main`'s own tables | On the VM, a bare process that touches as much memory needs 1.2 to 1.4 of c-testsuite's 6 ms. 4 KiB pages in place of 2 MiB ones changed nothing |
 | A profile-guided build or layout | Already measured: 0.6% from clang's (#5248), 1.3% from BOLT (`wavefront-5822-multi-token-lowerer-2026-12-22`) |
 | Remove one overhead that all code shares | There is none. Pushes and pops are 5 to 7% of instructions, stack loads 5 to 6%, register moves about 10%, loads of engine pointers 1 to 2% |
 
 ## Recommendation
 
-1. **Qualify this branch on the 9700X** with `wf_bench --sweep`. Compare musl and Lua in batches, and check that the single files stay within the 1% gate.
-2. **If it holds, finish it as a replacement of the preamble pool.** That pool is 31 functions and 3,218 lines, so the change would end with less code than
-   it starts. What is missing for that: note each entered header for `-MD`, turn the mode on in `buster-wf` and `buster-opt`, and port the fuzzer to C as a
+1. **Qualify this branch on the 9700X** with `wf_bench --sweep` over all eight corpora. Five of them are measured above; the RAD Debugger's three are not.
+2. **If it holds, finish it as a replacement of the preamble pool.** That pool is 31 functions and 3,218 lines, about what this
+   change adds. What is missing for that: note each entered header for `-MD`, turn the mode on in `buster-wf` and `buster-opt`, and port the fuzzer to C as a
    `wf_gates` fixture.
-3. **Look for the next gain in the instruction cache, not in tokens.** After this change lowering is 54% of musl. The architecture search of 26 December measured 3.8 M
-   instruction cache misses on `sqlite3.c` and 15.9 M on musl on the 9700X. That is where a design for single files has to start.
+3. **Look for the next gain in the instruction cache, not in tokens.** Half of the dispatch slots are empty for want of
+   instructions, in `main` and in the prototype. That is where a design for single files has to start. The architecture search of 26 December came to the same conclusion.
 
 ## Reproduce
 
@@ -179,10 +185,12 @@ It builds pinned `main` and the head with the production flags, fetches the pinn
 
 - `xcold.c`: the cold timer. `objcmp.py`: objects against `main`. `shufcmp.py`: random orders and subsets. `flagcmp.py`: other options.
   `fuzz_headers.py`: the generator of headers.
+- `counters.sh`: Zen 5's counters for whole batches. `sweeptable.py`: the times behind a sweep's table.
 - `pmu`: the software counters, a Pin tool. `spmu.py`, `pm.sh`: run it and compare two builds by function. `stages.py`: the table by stage.
 - `oracle_env.py`, `oracle_bodies.py`: the source trees behind the bounds.
 
-`research/wavefront-0c/results` has the raw samples of the first table, the eight placements, and the costs by stage for all corpora.
+Results, in `research/wavefront-0c/results`: `9700x` has both sweeps' tables, their manifests and the counters; `vm` has the VM's raw samples and placements;
+`stages.md` has the costs by stage for all corpora.
 
 Records read before designing, all in `buster-performance`: those of #4961 up to 26 December 2026, among them `wavefront-4961-strict-10x-2026-12-26` (its best
 complete design gave 1.044x) and `wavefront-arch-10x-search-2026-12-26`.
