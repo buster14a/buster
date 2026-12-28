@@ -40,20 +40,29 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
   - **No more corpora than the change needs:** `sqlite3,shell`, and what **Inputs** below adds for the lexer, the
     preprocessor and large changes. The first two take 42 s of the machine, all eight take six minutes.
 
-  **Waiting for a turn.** Each driver (`buster-cc`, `buster-opt`) has one queue for all eight corpora and one
-  for subsets. One controller per queue can request time on the 9700X. Others in that queue wait until the controller
-  finishes or exits. Between holds it gives up the machine and pauses for 1 s after success or 30 s after failure.
-  Only `exclusive.sh` grants machine time. CI, older sweeps and other measurements still use the same machine lock.
+  <a id="line"></a>**Waiting for a turn.** `--sweep`, `--linker` and `--build-times` stand in one line for the 9700X
+  (`src/buster/tools/dev/bench_line.c`), and only the first in it asks `exclusive.sh` for the machine:
 
-  The runner logs its admission delay separately from the machine wait. Each queue uses a file lock under
-  `~/buster-fast-bench/` named `.wf-sweep-{cc,opt}-{full,subset}`. Leave these files in place. The kernel releases
-  the lock when the controller exits. A hold already sent to `exclusive.sh` can still run to completion. The file
-  locks give no guarantee of arrival order or a maximum wait. Older controllers bypass admission until they finish,
-  so more than four sweeps can still be waiting for machine time during the transition.
+  - **The comparison with the least time left goes first.** So a sweep of a minute goes between two holds of a linker
+    comparison of a hundred minutes. `run.log` says at each turn how long it waited and about how much is left.
+  - **Every fourth turn goes to the one that joined the line first,** until that is finished. So the oldest always gets on, and each
+    one is the oldest some day. Until then a long one can go for hours without a turn while shorter ones come.
+  - **`exclusive.sh` still grants the machine alone,** one hold at a time. CI and everything else ask there as before, and
+    have at most one of these holds in front of them, not one for each comparison.
+  - **A failed hold** pauses for 30 s, and others go meanwhile. A controller that ends, however that happens, keeps nobody, and one
+    that is stopped (`SIGSTOP`) while it waits is passed over after a minute.
+  - **A controller that is stopped during its turn keeps everybody.** If no comparison gets on although the machine is free, ask who
+    has the front: `lslocks -o PID,MODE,PATH | grep wf-line/front`. The one with `WRITE` has it, those with `WRITE*` wait. Look at that
+    process with `ps -o pid,stat,args -p PID`. If it's a `wf_bench ... run` in state `T`, end it, and the next one goes. Leave any
+    other alone. A hold of its that still runs ends by itself, since `exclusive.sh` has the machine's lock for it.
+
+  The line is `~/buster-fast-bench/.wf-line`, with a ticket for each controller and the lock `front`. Leave its files alone: a
+  dead controller's ticket is removed by the next one that looks. A `wf_bench` from before the line asks `exclusive.sh` by
+  itself, so merge `main` before you send a comparison.
 
   Leave `BUSTER_SWEEP_LOCK` unset on the 9700X. Any nonempty value selects trial mode, even a wrapper around
-  `exclusive.sh`. Trial controllers share admission files only when their sweep directories have the same parent.
-  `BUSTER_SWEEP_PAUSE` overrides both pauses in a trial.
+  `exclusive.sh`. A trial has a line beside its directory, which it shares with trials that have the same parent.
+  `BUSTER_SWEEP_PAUSE` is the pause after a failed hold in a trial.
 
   ```sh
   clang -O2 src/buster/tools/dev/bench.c -o build/wf_bench -lm
@@ -74,8 +83,9 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
   event, begin and end in `CLOCK_MONOTONIC_RAW` nanoseconds on this boot, index and status. A point repeats its
   time. Join on machine, boot, manifest and run, then turn. Keep a missing end or a mismatched key separate.
 
-  - `start`, `queue`, `admit` (the existing admission interval) and `end` cover the controller.
-    `request` to `return` covers the wrapper call. `pause` to `resume` measures the sleep after it.
+  - `start`, `queue`, `admit` (the wait in the line for the first turn) and `end` cover the controller.
+    `request` to `return` covers the wrapper call. `pause` to `resume` is the time to the next turn: in the line, and
+    after a failed call the sleep before it.
     `return` and `pause` carry the call's status. Three consecutive failures still stop the run.
   - `entry` begins the inner command **after** the lock and any settling. Request to entry includes both
     and process startup. A true lock wait needs an independent observation of blocking and acquisition.
