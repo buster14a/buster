@@ -367,6 +367,7 @@ struct WfVlUnit
 // index, pointer and element; at every tile target too.
 // assign_operand.c uses assignments, compound assignments, ++ and -- on double, float, _Bool and narrow objects as operands
 // (#5751), with every arithmetic right side and up to three operands waiting to their left; at every tile target too.
+// loop_return.c returns from loops without braces that end their function (#6715); at every tile target too.
 // comma_inside.c has commas and colons in the braces and brackets of a _Generic's associations and of arguments; at every tile target too.
 // init_again.c runs initializer lists again with a goto, which read what their objects have from the last time (#6323); at every tile target too.
 // transparent_union.c passes pointers and numbers for parameters of a transparent union, as bind and accept have (#6261); at every tile target too.
@@ -617,6 +618,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "literals", false },
     { "local_init", true },
     { "local_sizeof", true },
+    { "loop_return", true },
     { "long_double", true },
     { "long_double_conv", true },
     { "long_string", false },
