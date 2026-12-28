@@ -1066,7 +1066,7 @@ typedef enum WfRank
 #define BUSTER_WF_RANK_MARKED (BUSTER_WF_TARGET_LONG_BYTES == 8u ? WF_RANK_LONG_LONG : WF_RANK_LONG)
 
 // Whether `long` has `int`'s word and the mark. The quick readers of specifiers give a word alone, or take `long long` to be the
-// marked one, so they leave `long` to wf_type_of_specs then.
+// marked one, so they leave `long` to wf_read_specs then.
 #define BUSTER_WF_LONG_IS_MARKED (BUSTER_WF_TARGET_LONG_BYTES == 4u)
 // The last of `void`, `char`, `short`, `int` and `long`, by their kinds from `void`'s on, whose word alone is its type.
 #define BUSTER_WF_LAST_PLAIN_KW (BUSTER_WF_LONG_IS_MARKED ? 3u : 4u)
@@ -3957,7 +3957,6 @@ BUSTER_WF_COLD static void wf_opt_seed_predefs_cold(WfEngine* eng);
 BUSTER_WF_COLD static uint32_t wf_opt_wide_class_cold(WfEngine* eng, uint32_t sid, bool* in_array);
 BUSTER_WF_COLD static uint32_t wf_opt_pragma_stdc_code_cold(const WfEngine* eng, uint64_t p, uint64_t next);
 BUSTER_WF_COLD static void wf_opt_apply_pragma_stdc_cold(WfEngine* eng, uint32_t code);
-static uint32_t wf_opt_parse_atomic_wf_ty_cold(const WfEngine* eng, uint32_t start, uint32_t end);
 static void wf_opt_record_typedef_struct_cold(WfEngine* eng, uint32_t tag_id, uint32_t typedef_id, uint32_t sid, bool is_union);
 static void wf_opt_record_struct_fields_cold(
     WfEngine* eng, uint32_t sid, bool is_union, bool is_packed, uint32_t attr_align,

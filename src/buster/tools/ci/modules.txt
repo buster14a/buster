@@ -435,7 +435,6 @@ hook   lower      capture    function   wf_opt_later_tag_cold buster-opt wf_opt_
 hook   lower      capture    function   wf_opt_names_for buster-opt wf_opt_b1_test
 hook   lower      capture    function   wf_opt_names_in_body buster-opt wf_opt_b1_test
 hook   lower      capture    function   wf_opt_own_names buster-opt wf_opt_b1_test
-hook   lower      capture    function   wf_opt_parse_atomic_wf_ty_cold buster-opt wf_opt_b1_test
 hook   lower      capture    function   wf_opt_record_file_decl_cold buster-opt wf_opt_b1_test
 hook   lower      capture    function   wf_opt_record_struct_fields_cold buster-opt wf_opt_b1_test
 hook   lower      capture    function   wf_opt_record_typedef_struct_cold buster-opt wf_opt_b1_test

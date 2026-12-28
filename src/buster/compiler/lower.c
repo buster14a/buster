@@ -28332,7 +28332,7 @@ static uint32_t wf_lower_local_decl_cold(WfEngine* eng, uint32_t p)
     {
         if (BUSTER_UNLIKELY((words & (WF_SPEC_FUNCTION | WF_SPEC_STORAGE)) != 0u))
         {
-            wf_spec_check_declarator_cold(eng, words, dp, body_end, base_ty);
+            wf_spec_check_declarator_cold(eng, words, dp, body_end, base_ty, WF_SPEC_IN_BLOCK);
         }
         const bool is_tls = eng->decl_is_tls;
         const WfTypeCode base_ex = eng->last_type_code;
@@ -35659,7 +35659,7 @@ static bool wf_lower_tile_slow_decl_cold(WfEngine* eng, uint32_t count, WfSlowDe
         p = tp;
         if (BUSTER_UNLIKELY((words & (WF_SPEC_FUNCTION | WF_SPEC_THREAD_LOCAL)) != 0u))
         {
-            wf_spec_check_declarator_cold(eng, words, p, count, pt_spec);
+            wf_spec_check_declarator_cold(eng, words, p, count, pt_spec, WF_SPEC_IN_FILE);
         }
         if (kinds[p] == WF_TOK_SEMI)
         {

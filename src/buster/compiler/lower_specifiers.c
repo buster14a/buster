@@ -250,6 +250,45 @@ static uint32_t wf_spec_twice_cold(const uint8_t* kinds, uint32_t count)
     return twice;
 }
 
+// A list's words so far.
+typedef struct WfSpecSet WfSpecSet;
+struct WfSpecSet
+{
+    uint32_t words; // a second `long` has its word from wf_spec_set_end on
+    uint32_t twice; // those that stand there more than once
+    uint32_t longs; // how many `long`s
+};
+
+// Takes the keywords from *pos_io on into the set, 8 at most.
+static inline __attribute__((always_inline)) void wf_spec_take(WfSpecSet* set, const uint8_t* kinds, uint32_t* pos_io, uint32_t limit)
+{
+    const uint32_t p = *pos_io;
+    const WfSpecRun run = wf_spec_run(kinds + p, limit - p);
+    set->twice |= set->words & run.words;
+    // Each token has a word of its own, but for the second `long`.
+    if (BUSTER_UNLIKELY((uint32_t)__builtin_popcount(run.words) + (uint32_t)__builtin_popcount(run.longs & (run.longs - 1u)) != run.count))
+    {
+        set->twice |= wf_spec_twice_cold(kinds + p, run.count);
+    }
+    set->words |= run.words;
+    set->longs += (uint32_t)__builtin_popcount(run.longs);
+    *pos_io = p + run.count;
+}
+
+// Takes one word into the set.
+static inline __attribute__((always_inline)) void wf_spec_add(WfSpecSet* set, uint32_t word)
+{
+    set->twice |= set->words & word;
+    set->words |= word;
+}
+
+// The list is read: two `long`s are WF_SPEC_LONG2, and more stand there too often.
+static inline __attribute__((always_inline)) void wf_spec_set_end(WfSpecSet* set)
+{
+    set->words |= set->longs == 2u ? WF_SPEC_LONG2 : 0u;
+    set->twice = (set->twice & ~(uint32_t)WF_SPEC_LONG) | (set->longs > 2u ? WF_SPEC_LONG : 0u);
+}
+
 // ---------------------------------------------------------------------------
 // What C refuses
 // ---------------------------------------------------------------------------
@@ -284,17 +323,17 @@ static inline __attribute__((always_inline)) bool wf_spec_storage_ok(uint32_t wo
 }
 
 // Whether a set's type words name the type of entry, no word stands twice that may not, and nothing else needs a look.
-static inline __attribute__((always_inline)) bool wf_spec_is_plain(uint32_t words, uint32_t twice, const WfSpecType* entry, WfSpecPlace place)
+static inline __attribute__((always_inline)) bool wf_spec_is_plain(const WfSpecSet* set, const WfSpecType* entry, WfSpecPlace place)
 {
-    return entry->mix == (words & WF_SPEC_MIX) && (twice & ~WF_SPEC_REPEATED) == 0u &&
-           (words & (WF_SPEC_COMPLEX | WF_SPEC_RESTRICT | WF_SPEC_ATOMIC)) == 0u && wf_spec_storage_ok(words, place);
+    return entry->mix == (set->words & WF_SPEC_MIX) && (set->twice & ~WF_SPEC_REPEATED) == 0u &&
+           (set->words & (WF_SPEC_COMPLEX | WF_SPEC_RESTRICT | WF_SPEC_ATOMIC)) == 0u && wf_spec_storage_ok(set->words, place);
 }
 
 // Refuses a set that C has no declaration for, and gives one with `_Complex` its type. type is what its other words name.
 BUSTER_WF_PRESERVE_COLD
-static uint64_t wf_spec_rare_cold(WfEngine* eng, uint32_t words, uint32_t twice, uint32_t word, uint32_t code, WfSpecPlace place)
+static uint64_t wf_spec_rare_cold(WfEngine* eng, uint32_t words, uint32_t twice, uint64_t packed, WfSpecPlace place)
 {
-    WfType type = wf_type_make(word, code);
+    WfType type = wf_type_unpack(packed);
     const uint32_t mix = words & WF_SPEC_MIX;
     const bool known = wf_spec_type_entry(mix)->mix == mix;
     const bool is_complex = (words & WF_SPEC_COMPLEX) != 0u;
@@ -365,9 +404,7 @@ static uint32_t wf_read_specs(WfEngine* eng, uint32_t* pos_io, uint32_t limit, u
     const uint8_t* const kinds = eng->tile->kind;
     const uint32_t* const datas = eng->tile->data;
     uint32_t p = *pos_io;
-    uint32_t words = 0u;
-    uint32_t twice = 0u;
-    uint32_t longs = 0u;
+    WfSpecSet set = { 0 };
     bool attributes = false;
     WfType type = { 0 };
     bool more = p < limit;
@@ -378,44 +415,20 @@ static uint32_t wf_read_specs(WfEngine* eng, uint32_t* pos_io, uint32_t limit, u
         uint32_t word = 0u; // of a token that no run has
         if (wf_spec_is_word(k))
         {
-            const WfSpecRun run = wf_spec_run(kinds + p, limit - p);
-            twice |= words & run.words;
-            // Each token has a word of its own, but for the second `long`.
-            if (BUSTER_UNLIKELY((uint32_t)__builtin_popcount(run.words) + (uint32_t)__builtin_popcount(run.longs & (run.longs - 1u)) != run.count))
-            {
-                twice |= wf_spec_twice_cold(kinds + p, run.count);
-            }
+            wf_spec_take(&set, kinds, &p, limit);
 #if BUSTER_WF_ENABLE_TRACE
-            for (uint32_t i = 0u; i < run.count; i += 1u)
+            for (uint32_t i = at; i < p; i += 1u)
             {
-                wf_census_skip(eng, WF_CSKIP_EXTENSION_TOK, kinds[p + i] == WF_TOK_KW_EXTENSION ? 1u : 0u);
+                wf_census_skip(eng, WF_CSKIP_EXTENSION_TOK, kinds[i] == WF_TOK_KW_EXTENSION ? 1u : 0u);
             }
 #endif
-            words |= run.words;
-            longs += (uint32_t)__builtin_popcount(run.longs);
-            p += run.count;
         }
         else if (k == WF_TOK_IDENT)
         {
             const uint32_t id = datas[p];
-#if BUSTER_WF_OPT
-            if (BUSTER_UNLIKELY(wf_opt_is_atomic_tok(eng, k, id)))
+            if ((set.words & (WF_SPEC_MIX | WF_SPEC_COMPLEX)) == 0u)
             {
-                word = WF_SPEC_ATOMIC;
-                p += 1u;
-                if (p < limit && kinds[p] == WF_TOK_LPAREN)
-                {
-                    const uint32_t rp = wf_find_rparen_depth(eng->tile->rparen_mask, eng->tile->paren_depth, p + 1u, limit, eng->tile->paren_depth[p]);
-                    type = wf_type_make(wf_opt_parse_atomic_wf_ty_cold(eng, p + 1u, rp), 0u);
-                    word = WF_SPEC_NAMED;
-                    p = rp < limit ? rp + 1u : limit;
-                }
-            }
-            else
-#endif
-            if ((words & (WF_SPEC_MIX | WF_SPEC_COMPLEX)) == 0u)
-            {
-                if (BUSTER_UNLIKELY((words & WF_SPEC_TYPEDEF) != 0u && eng->binds[id] == 0u && p + 1u < limit && kinds[p + 1u] == WF_TOK_IDENT))
+                if (BUSTER_UNLIKELY((set.words & WF_SPEC_TYPEDEF) != 0u && eng->binds[id] == 0u && p + 1u < limit && kinds[p + 1u] == WF_TOK_IDENT))
                 {
                     wf_bind_half_float_cold(eng, id);
                 }
@@ -465,15 +478,13 @@ static uint32_t wf_read_specs(WfEngine* eng, uint32_t* pos_io, uint32_t limit, u
             }
             p += p == at ? 1u : 0u;
         }
-        twice |= words & word;
-        words |= word;
+        wf_spec_add(&set, word);
         more = p != at && p < limit;
     }
-    const uint32_t result = words & ~(uint32_t)WF_SPEC_EXTENSION;
-    if (result != 0u || attributes)
+    wf_spec_set_end(&set);
+    uint32_t words = set.words;
+    if ((words & ~(uint32_t)WF_SPEC_EXTENSION) != 0u || attributes)
     {
-        words |= longs == 2u ? WF_SPEC_LONG2 : 0u;
-        twice = longs > 2u ? twice | WF_SPEC_LONG : twice & ~(uint32_t)WF_SPEC_LONG;
         eng->decl_is_inline |= (words & WF_SPEC_INLINE) != 0u;
         eng->decl_is_tls |= (words & WF_SPEC_THREAD_LOCAL) != 0u;
         if (BUSTER_UNLIKELY((words & WF_SPEC_NORETURN) != 0u))
@@ -485,7 +496,7 @@ static uint32_t wf_read_specs(WfEngine* eng, uint32_t* pos_io, uint32_t limit, u
         {
             type = wf_spec_type_of(entry);
         }
-        if (BUSTER_UNLIKELY(!wf_spec_is_plain(words, twice, entry, place)))
+        if (BUSTER_UNLIKELY(!wf_spec_is_plain(&set, entry, place)))
         {
             const bool typeless = (words & (WF_SPEC_MIX | WF_SPEC_COMPLEX)) == 0u;
             if (typeless && p < limit && kinds[p] == WF_TOK_SEMI)
@@ -498,7 +509,7 @@ static uint32_t wf_read_specs(WfEngine* eng, uint32_t* pos_io, uint32_t limit, u
             }
             else
             {
-                type = wf_type_unpack(wf_spec_rare_cold(eng, words, twice, type.word, type.code, place));
+                type = wf_type_unpack(wf_spec_rare_cold(eng, words, set.twice, wf_type_pack(type), place));
             }
         }
         type = wf_type_qualify(eng, type, wf_spec_quals(words));
@@ -532,10 +543,10 @@ static uint32_t wf_read_specs(WfEngine* eng, uint32_t* pos_io, uint32_t limit, u
 // `_Thread_local` an object's (6.7.1p4). In a block a function has no storage class but `extern` (6.7.1p7). type is the
 // specifiers', and the first declarator starts at p. One that isn't `name`, `*name` or `(*name)` is taken for right.
 BUSTER_WF_PRESERVE_COLD
-static void wf_spec_check_declarator_cold(WfEngine* eng, uint32_t words, uint32_t p, uint32_t limit, uint32_t type)
+static void wf_spec_check_declarator_cold(WfEngine* eng, uint32_t words, uint32_t p, uint32_t limit, uint32_t type, WfSpecPlace place)
 {
     const uint8_t* const kinds = eng->tile->kind;
-    const uint32_t in_block = eng->tile->brace_depth[p] != 0u ? WF_SPEC_STATIC | WF_SPEC_AUTO | WF_SPEC_REGISTER : 0u;
+    const uint32_t in_block = place == WF_SPEC_IN_BLOCK ? WF_SPEC_STATIC | WF_SPEC_AUTO | WF_SPEC_REGISTER : 0u;
     bool pointer = false;
     bool group = false;
     bool more = true;
