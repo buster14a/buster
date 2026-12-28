@@ -3732,10 +3732,59 @@ static void wf_place_late_objects_cold(WfEngine* eng)
                 *used = wf_section_end(eng, off, size);
                 sym->value = off;
                 sym->size = size;
+                eng->bss_has_gaps = true;
             }
         }
     }
     eng->late_object_count = 0u;
+}
+
+// Moves the objects of SECTION, .bss or .tbss, down over the places that others left (#6587). Code and data refer to them by their
+// symbols, so nothing else has to follow.
+BUSTER_WF_COLD
+static void wf_close_bss_gaps_cold(WfEngine* eng, uint16_t section)
+{
+    const bool is_tls = section == BUSTER_WF_SH_TBSS;
+    const uint32_t sec_align = is_tls ? eng->tbss_align : eng->bss_align;
+    WfObjSym* const syms = eng->syms;
+    uint32_t* const order = eng->sym_remap; // free until the object is built
+    uint32_t count = 0u;
+    for (uint32_t si = 1u; si < eng->sym_count; si += 1u)
+    {
+        order[count] = si;
+        count += syms[si].shndx == section ? 1u : 0u;
+    }
+    // By their places, which most have in the order of their symbols. No two objects with bytes share one.
+    uint32_t step = 1u;
+    while (step < count / 3u)
+    {
+        step = 3u * step + 1u;
+    }
+    for (; step != 0u; step /= 3u)
+    {
+        for (uint32_t i = step; i < count; i += 1u)
+        {
+            const uint32_t si = order[i];
+            uint32_t at = i;
+            while (at >= step && syms[order[at - step]].value > syms[si].value)
+            {
+                order[at] = order[at - step];
+                at -= step;
+            }
+            order[at] = si;
+        }
+    }
+    uint32_t end = 0u;
+    for (uint32_t i = 0u; i < count; i += 1u)
+    {
+        // Its place is a multiple of the alignment it needs, which isn't noted anywhere: it keeps the largest one that this can be.
+        WfObjSym* const sym = &syms[order[i]];
+        const uint32_t place = sym->value | sec_align;
+        const uint32_t align = place & (0u - place);
+        sym->value = (uint32_t)(((uint64_t)end + align - 1u) & ~(uint64_t)(align - 1u));
+        end = sym->value + sym->size;
+    }
+    *(is_tls ? &eng->tbss_used : &eng->bss_used) = end;
 }
 
 // A static assertion, `_Static_assert ( constant-expression , string-literal ) ;` (C17 6.7.10), at file, member or
@@ -32606,6 +32655,8 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
             uint32_t sym_idx = eng->ident_sym_idx[cur_name];
             if (sym_idx != 0u)
             {
+                const uint16_t old_sh = eng->syms[sym_idx].shndx;
+                eng->bss_has_gaps = eng->bss_has_gaps || old_sh == BUSTER_WF_SH_BSS || old_sh == BUSTER_WF_SH_TBSS;
                 const bool was_local = (eng->syms[sym_idx].bind == STB_LOCAL);
                 const bool is_local = (sbind == STB_LOCAL);
                 if (was_local != is_local)
@@ -32712,6 +32763,7 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
                 }
                 eng->syms[sym_idx].value = boff;
                 eng->syms[sym_idx].size = min_sz;
+                eng->bss_has_gaps = true;
                 wf_apply_pragma_visibility_sym(eng, cur_name, sym_idx);
                 wf_set_bind(eng, cur_name, wf_bind_sym(skind, gty));
             }
@@ -34287,6 +34339,7 @@ static uint32_t wf_stream_init_continue_cold(WfEngine* eng, uint32_t p, bool is_
         uint32_t sym_idx = eng->ident_sym_idx[si->cur_name];
         if (sym_idx != 0u)
         {
+            eng->bss_has_gaps = eng->bss_has_gaps || eng->syms[sym_idx].shndx == BUSTER_WF_SH_BSS;
             const bool was_local = (eng->syms[sym_idx].bind == STB_LOCAL);
             const bool is_local = (si->sbind == STB_LOCAL);
             if (was_local != is_local)

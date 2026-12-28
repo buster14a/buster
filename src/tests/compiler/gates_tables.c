@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// Units that fill the optimizer's tables (#6396) and lists of both drivers (#6105, #6580), which tests/compiler/gates_fixtures.c
+// Units that fill the optimizer's tables (#6396) and lists of both drivers (#6105, #6580, #6587), which tests/compiler/gates_fixtures.c
 // includes:
 //   wf_gates --fixture tables BUSTER_WF_CC CLANG BUSTER_WF_OPT
 // The module's tables for symbols, names, data and relocations start with an estimate for the unit. One that is full has to grow, where a
@@ -27,6 +27,7 @@ enum WfTbUnit
     WF_TB_UNUSED,     // N static functions that nothing calls
     WF_TB_LINES,      // N places in one function, and N functions, for each way to ask for the line (#6105)
     WF_TB_USED,       // N `used` functions that are held back, and others that would need a function from elsewhere (#6580)
+    WF_TB_MOVED,      // objects that get a value only in a later declaration, the first one of N elements (#6587)
     WF_TB_HEADER,     // a header of 6,000 functions with long names
     WF_TB_INCLUDES,   // and the unit that includes it
 };
@@ -141,6 +142,25 @@ static bool wf_tb_write(const char* path, WfTbUnit unit, uint32_t n)
         }
         fprintf(file, "int main(void)\n{\n    printf(\"%u\\n\");\n    return 0;\n}\n", n);
     }
+    else if (ok && unit == WF_TB_MOVED)
+    {
+        // Objects stand before, between and behind the ones that move, and pointers to all of them come first.
+        fprintf(file, "int printf(const char* format, ...);\nstatic char first;\nint moved[%u];\nstatic int between;\n_Alignas(64) int aligned;\nstatic int grows[1];\nint later[];\nstatic int behind;\n"
+                      "_Thread_local int own[1000];\n_Thread_local int own_between;\nstatic _Thread_local int own_zero[10];\n_Thread_local _Alignas(32) int own_aligned;\n"
+                      "int* const at[6] = { &moved[%u], &between, &aligned, grows, &later[99], &behind };\n"
+                      "static int count(void)\n{\n    static int calls;\n    calls += 1 + own[0];\n    return calls;\n}\n",
+                n, n - 1u);
+        fprintf(file, "_Thread_local int own[1000] = { 5 };\nstatic _Thread_local int own_zero[10] = { 0 };\nint later[100];\nint moved[%u] = {\n", n);
+        for (uint32_t i = 0u; i < n; i += 1u)
+        {
+            fprintf(file, "%u,\n", i & 7u);
+        }
+        fprintf(file, "};\nint last;\nint main(void)\n{\n    first = 1;\n    between = 2;\n    aligned = 3;\n    grows[0] = 4;\n    later[99] = 5;\n    behind = 6;\n    last = 7;\n    own_between = 8;\n    own_zero[9] = 9;\n"
+                      "    own_aligned = 10;\n    count();\n    unsigned s = 0u;\n    for (int i = 0; i < 6; i += 1)\n    {\n        s = s * 31u + (unsigned)*at[i];\n    }\n"
+                      "    for (int i = 0; i < %u; i += 1)\n    {\n        s = s * 31u + (unsigned)moved[i];\n    }\n    for (int i = 0; i < 99; i += 1)\n    {\n        s = s * 31u + (unsigned)later[i];\n    }\n"
+                      "    printf(\"%%u %%d %%d %%d %%d %%d %%d %%d\\n\", s, first, last, count(), own[0], own_between, own_zero[9], own_aligned);\n"
+                      "    return (int)(((unsigned long)&aligned & 63u) | ((unsigned long)&own_aligned & 31u));\n}\n", n);
+    }
     else if (ok && unit == WF_TB_HEADER)
     {
         for (uint32_t i = 0u; i < n; i += 1u)
@@ -214,6 +234,29 @@ static void wf_tb_used(WfFx* fx, const char* src, uint32_t kept)
             {
                 wf_fx_fail(fx, "%s emits %u of %u used functions, and %u names that nothing asks for", i == 0u ? "buster-cc" : "buster-opt", found, kept, others);
             }
+        }
+    }
+}
+
+// Objects that move leave no room behind in .bss or .tbss, and the others keep their alignment (#6587).
+static void wf_tb_moved(WfFx* fx, const char* src, uint32_t n)
+{
+    char obj[BUSTER_WF_FX_PATH];
+    wf_fx_out(fx, obj, "moved.%u.o", n);
+    for (uint32_t i = 0u; i < 2u; i += 1u)
+    {
+        if (wf_fx_need(fx, wf_tb_compile(fx, i == 0u ? fx->cc : fx->extra, i == 0u ? "-O0" : "-O2", NULL, src, obj), "objects that move"))
+        {
+            // The objects that stay take 432 and 48 bytes, and what their alignment adds.
+            WfFxLines sizes = wf_fx_view(obj, WF_FX_ZERO_SIZES);
+            unsigned bss = 0u;
+            unsigned tbss = 0u;
+            const bool read = sizes.count == 2u && sscanf(sizes.line[0], ".bss %u", &bss) == 1 && sscanf(sizes.line[1], ".tbss %u", &tbss) == 1;
+            if (!read || bss < 432u || bss > 600u || tbss < 48u || tbss > 100u)
+            {
+                wf_fx_fail(fx, "%s: objects that moved leave %u bytes in .bss and %u in .tbss", i == 0u ? "buster-cc" : "buster-opt", bss, tbss);
+            }
+            wf_fx_free(&sizes);
         }
     }
 }
@@ -321,6 +364,8 @@ static void wf_tb_item(WfFx* fx, uint32_t item)
         { "used", WF_TB_USED, 32u },
         { "used", WF_TB_USED, 33u },
         { "used", WF_TB_USED, 5000u },
+        { "moved", WF_TB_MOVED, 1000u },
+        { "moved", WF_TB_MOVED, 300000u }, // more than a tile's tokens
         { "strings", WF_TB_STRINGS, 8000u },
         { "addresses", WF_TB_ADDRESSES, 5000u },
     };
@@ -347,7 +392,7 @@ static void wf_tb_item(WfFx* fx, uint32_t item)
     {
         wf_tb_program(fx, units[i].name, src, false);
     }
-    else if (units[i].unit == WF_TB_LINES || units[i].unit == WF_TB_USED)
+    else if (units[i].unit == WF_TB_LINES || units[i].unit == WF_TB_USED || units[i].unit == WF_TB_MOVED)
     {
         char name[64];
         snprintf(name, sizeof(name), "%s_%u", units[i].name, n);
@@ -355,6 +400,10 @@ static void wf_tb_item(WfFx* fx, uint32_t item)
         if (units[i].unit == WF_TB_USED)
         {
             wf_tb_used(fx, src, n);
+        }
+        else if (units[i].unit == WF_TB_MOVED)
+        {
+            wf_tb_moved(fx, src, n);
         }
     }
     else if (strcmp(units[i].name, "too_many") == 0)
@@ -375,7 +424,7 @@ static void wf_tb_item(WfFx* fx, uint32_t item)
     }
 }
 
-#define BUSTER_WF_TB_ITEMS (16u + 2u * BUSTER_WF_TB_AROUND)
+#define BUSTER_WF_TB_ITEMS (18u + 2u * BUSTER_WF_TB_AROUND)
 
 static void wf_tb_work(WfFx* fx, const void* data, uint32_t worker, uint32_t workers)
 {

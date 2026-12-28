@@ -212,6 +212,7 @@ enum WfFxView
     WF_FX_OBJECTS,    // the same without functions: size, type, binding, visibility, defined or not, name
     WF_FX_SECTIONS,   // sections.c's own: name, type, flags
     WF_FX_TEXT_ALIGN, // .text's alignment
+    WF_FX_ZERO_SIZES, // the sizes of .bss and .tbss, where the object has them
     WF_FX_FUNCTIONS,  // fn_align.c's functions in an executable: start and end address
     WF_FX_KINDS,      // every symbol but sections' and files': name, and nm's letter for its section and binding
     WF_FX_SIZES,      // every defined symbol but sections', files' and .L ones: name, size
@@ -434,7 +435,7 @@ static void wf_fx_view_file(WfFxLines* lines, WfFxView view, const uint8_t* file
     for (uint32_t s = 0u; s < header.e_shnum && lines->ok; s += 1u)
     {
         const Elf64_Shdr* const section = &sections[s];
-        if (view == WF_FX_SECTIONS || view == WF_FX_TEXT_ALIGN)
+        if (view == WF_FX_SECTIONS || view == WF_FX_TEXT_ALIGN || view == WF_FX_ZERO_SIZES)
         {
             const char* const name = wf_fx_string(file, size, &sections[header.e_shstrndx], section->sh_name);
             if (name == NULL)
@@ -448,6 +449,10 @@ static void wf_fx_view_file(WfFxLines* lines, WfFxView view, const uint8_t* file
             else if (view == WF_FX_TEXT_ALIGN && strcmp(name, ".text") == 0)
             {
                 wf_fx_add(lines, "%" PRIu64, (uint64_t)section->sh_addralign);
+            }
+            else if (view == WF_FX_ZERO_SIZES && (strcmp(name, ".bss") == 0 || strcmp(name, ".tbss") == 0))
+            {
+                wf_fx_add(lines, "%s %" PRIu64, name, (uint64_t)section->sh_size);
             }
         }
         else if (view == WF_FX_RELOCATIONS || view == WF_FX_TABLE)

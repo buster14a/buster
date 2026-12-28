@@ -3143,6 +3143,7 @@ struct WfEngine
     bool decl_is_tls;
     bool decl_is_packed;
     bool elf_direct_data;  // File consumer permits writev from section slabs.
+    bool bss_has_gaps;     // An object left the place in .bss or .tbss that an earlier declaration gave it (wf_close_bss_gaps_cold).
     uint32_t elf_data_off; // Zero for a contiguous object in elf_out.
     uint8_t* elf_out;
     uint32_t elf_out_cap;

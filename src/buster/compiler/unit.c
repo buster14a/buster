@@ -2267,6 +2267,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->null_tests = 0u;
     eng->raw_reloc_count = 0u;
     eng->late_object_count = 0u;
+    eng->bss_has_gaps = false;
     eng->tls_reloc_count = 0u;
     eng->data_reloc_count = 0u;
     wf_data_reloc_index_cut(eng);
@@ -5151,6 +5152,12 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
     {
         wf_place_late_objects_cold(eng);
     }
+    // Before the optimizer's code, which names constants by their place in .bss.
+    if (BUSTER_UNLIKELY(eng->bss_has_gaps) && !eng->failed)
+    {
+        wf_close_bss_gaps_cold(eng, BUSTER_WF_SH_BSS);
+        wf_close_bss_gaps_cold(eng, BUSTER_WF_SH_TBSS);
+    }
 
 #if BUSTER_WF_OPT
     if (!eng->failed && wf_opt_should_capture(eng))
@@ -7498,6 +7505,7 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->null_tests = 0u;
     eng->raw_reloc_count = 0u;
     eng->late_object_count = 0u;
+    eng->bss_has_gaps = false;
     eng->tls_reloc_count = 0u;
     eng->data_reloc_count = 0u;
     wf_data_reloc_index_cut(eng);
