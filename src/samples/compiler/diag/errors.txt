@@ -471,6 +471,8 @@ int_returned_as_struct|a returned value's type is incompatible with the function
 cast_to_enum_to_come|a cast to an incomplete type||enum E; int f(void) { return (enum E)1; }
 cast_to_struct_to_come|a cast to an incomplete type||struct S; void f(int a) { (struct S)a; }
 cast_to_union_without_member|a cast to a union that has no member of the operand's type||union U { int a; }; int f(double a) { return ((union U)a).a; }
+sizeof_cast_to_union_without_member|a cast to a union that has no member of the operand's type||union U { int i; }; int f(void) { return sizeof((union U)1.0); }
+generic_cast_to_union_without_member|a cast to a union that has no member of the operand's type||union U { int i; }; int f(double x) { return _Generic((union U)x, union U: 1, default: 2); }
 # Both drivers compile these. B1 refuses the functions (wf_opt_b1_test's refusals), so buster-opt has -O0's code for them.
 cast_to_struct|*|cc accepts, opt accepts, #5564|struct S { int a; }; int f(int a) { return ((struct S)a).a; }
 dot_on_ptr|*|cc accepts, opt accepts, #5564|struct S { int a; }; int f(struct S* s) { return s.a; }

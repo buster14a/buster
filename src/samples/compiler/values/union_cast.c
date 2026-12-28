@@ -141,7 +141,7 @@ __attribute__((noinline)) static void uc_places(int x)
     u = (x++, (U)x);
     printf("%d\n", u.a);
     u = (U)(U)x;
-    printf("%d %d %d\n", u.a, (int)sizeof((U)uc_next(1)), _Generic((U)x, U: 1, default: 2));
+    printf("%d %d %d\n", u.a, (int)sizeof((U)uc_next(1)), _Generic((U)uc_next(1), U: 1, default: 2));
     U again = ((U)x);
     printf("%d\n", again.a + ((U)x).a * 2 + -((U)x++).a);
     printf("%d\n", x);

@@ -15489,14 +15489,14 @@ static bool wf_cast_to_union_cold(WfEngine* eng, uint32_t ty)
     return result;
 }
 
-// The member of the union CTY that a cast of the expression [first, end) to it gives the value (GNU C, #6241): the first of the value's type. 0 if
-// the expression has the union's own type, whose cast changes nothing, or if no member has the value's, which fails the unit. The members
-// of an unnamed member count as the union's.
+// The member of the union CTY that a cast to it of an operand of type T gives the value (GNU C, #6241): the first of the value's type. 0 if
+// the operand has the union's own type, whose cast changes nothing, or if no member has the value's, which fails the unit. The members
+// of an unnamed member count as the union's. The typer asks, too, for a cast that nothing evaluates.
 BUSTER_WF_PRESERVE_COLD_OZ
-static uint32_t wf_union_cast_member_cold(WfEngine* eng, uint32_t cty, uint32_t first, uint32_t end)
+static uint32_t wf_union_cast_member_cold(WfEngine* eng, uint32_t cty, WfType t)
 {
     const uint32_t sid = (cty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
-    const WfType value = wf_type_value(eng, wf_infer_expr_type_cold(eng, first, end, NULL).type);
+    const WfType value = wf_type_value(eng, t);
     const bool own = (value.word & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT &&
                      (value.word & BUSTER_WF_TY_SID_MASK) == (cty & BUSTER_WF_TY_SID_MASK);
     uint32_t fi = own ? 0u : eng->structs[sid].first_field;
@@ -15570,7 +15570,7 @@ static uint32_t wf_expr_lparen_rare_cold(WfEngine* eng, uint32_t p, uint32_t end
             if (!literal && wf_cast_to_union_cold(eng, cty))
             {
                 operand_end = wf_cast_operand_end_cold(eng, cnext, end);
-                union_member = wf_union_cast_member_cold(eng, cty, cnext, operand_end);
+                union_member = wf_union_cast_member_cold(eng, cty, wf_infer_expr_type_cold(eng, cnext, operand_end, NULL).type);
             }
             uint32_t save_mask = outer_live;
             if (literal || varies || union_member != 0u)
@@ -17643,6 +17643,10 @@ static WfExprInfo wf_expr_prefix_cold(WfEngine* eng, uint8_t op, WfExprInfo x, W
         if (BUSTER_UNLIKELY(x.type.word == wf_ty_void() && result.category != WF_CAT_VOID))
         {
             wf_fail_void_operand_cold(eng);
+        }
+        else if (wf_cast_to_union_cold(eng, cast.word))
+        {
+            (void)wf_union_cast_member_cold(eng, cast.word, x.type);
         }
         // A null pointer constant is an integer constant 0, or one cast to `void *` (C17 6.3.2.3p3).
         const bool zero = (x.flags & BUSTER_WF_EXPR_NULL_POINTER) != 0u && wf_type_is_int(x.type);

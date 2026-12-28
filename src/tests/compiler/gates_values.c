@@ -2573,6 +2573,14 @@ static const WfVlRow wf_vl_union_cast[] = {
     { BUSTER_WF_VL_UNION "struct uc_s { int a; };\nvoid uc_bad(struct uc_s x) { union uc_u u = { 0 }; u = (union uc_u)x; (void)u; }", NULL, false },
     { "union uc_u { int : 4; float g; };\nfloat uc_bad(void) { return ((union uc_u)0).g; }", NULL, false },
     { "union uc_u;\nvoid uc_bad(int x) { (union uc_u)x; }", "a cast to an incomplete type", false },
+    // Where nothing evaluates the cast (the review of #6632).
+    { BUSTER_WF_VL_UNION "int uc_bad(void) { return sizeof((union uc_u)1.0); }", NULL, false },
+    { BUSTER_WF_VL_UNION "int uc_bad(double x) { return _Generic((union uc_u)x, union uc_u: 1, default: 2); }", NULL, false },
+    { BUSTER_WF_VL_UNION "int uc_bad(void) { __typeof__((union uc_u)1.0) u = { 3 }; return u.a; }", NULL, false },
+    { BUSTER_WF_VL_UNION "int uc_bad(double x) { return sizeof(((union uc_u)x).a); }", NULL, false },
+    { BUSTER_WF_VL_UNION "_Static_assert(sizeof((union uc_u)1.0) == 8, \"\");", NULL, false },
+    { BUSTER_WF_VL_UNION "union uc_t { int a; };\nint uc_bad(union uc_t x) { return sizeof((union uc_u)x); }", NULL, false },
+    { BUSTER_WF_VL_UNION "_Static_assert(sizeof((union uc_u)1) == 8 && _Generic((union uc_u)(union uc_u)1.0f, union uc_u: 1, default: 0), \"\");", NULL, true },
     { BUSTER_WF_VL_UNION "int uc_ok(int x, float f) { return ((union uc_u)x).a + (((union uc_u)f).f > 1.0f); }", NULL, true },
 };
 
