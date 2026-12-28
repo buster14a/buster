@@ -33,7 +33,7 @@
 #include <buster/compiler/opt/interp.c>
 
 #define BUSTER_WF_B2I_TAG_STACK UINT64_C(0x0005000000000000) // an address in the machine's stack
-#define BUSTER_WF_B2I_MAX_ARGS 64u
+#define BUSTER_WF_B2I_MAX_ARGS BUSTER_WF_MAX_PARAMS
 #define BUSTER_WF_B2I_OUT_CAP 65536u // bytes of one call's arguments in memory
 #define BUSTER_WF_B2I_SPILL_CAP (UINT32_C(4) << 20)
 #define BUSTER_WF_B2I_ARG_REGS 32u // the general and vector registers

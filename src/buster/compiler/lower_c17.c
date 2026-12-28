@@ -8395,6 +8395,7 @@ static int32_t wf_call_emit_stack_args_cold(
     const uint32_t* arg_szs, const int32_t* arg_slots)
 {
     int32_t rsp_slot = 0;
+    wf_maybe_flush_mops(eng);
     if (BUSTER_UNLIKELY(stack_align > 16u))
     {
         rsp_slot = wf_call_align_stack_cold(eng, stack_bytes, stack_align);

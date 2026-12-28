@@ -5046,10 +5046,10 @@ static void wf_interp_call(WfInterpState* stp, uint32_t esym, const WfInterpVal*
             {
                 const uint32_t off = wf_ir_aux_lo(aux->imm_u64);
                 const uint32_t cnt = wf_ir_aux_hi(aux->imm_u64);
-                WfInterpVal cargs[64];
-                if (cnt > 64u)
+                WfInterpVal cargs[BUSTER_WF_MAX_PARAMS];
+                if (cnt > BUSTER_WF_MAX_PARAMS)
                 {
-                    wf_interp_fail(&st, WF_INTERP_ERR_OOM, "call exceeds 64-argument interpreter limit");
+                    wf_interp_fail(&st, WF_INTERP_ERR_OOM, "call has too many arguments");
                     break;
                 }
                 for (uint32_t k = 0u; k < cnt; k += 1u)
