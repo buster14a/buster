@@ -579,6 +579,7 @@ typedef struct WfB1LocUndo WfB1LocUndo;
 struct WfB1LocUndo
 {
     uint32_t ident_id;
+    uint32_t entered; // length of the already marked run ending at this binding
     WfB1LocFast prev;
 };
 
@@ -2266,6 +2267,7 @@ static void wf_b1_loc_push(WfB1FnCtx* fc, uint32_t ident_id, WfBind bind, WfType
             {
                 WfB1LocUndo* const u = &fc->loc_undo[fc->loc_undo_count++];
                 u->ident_id = ident_id;
+                u->entered = 0u;
                 u->prev.var_id = 0u;
                 u->prev.wf_ty = 0u;
                 u->prev.meta_fast = 0u;
@@ -2280,6 +2282,7 @@ static void wf_b1_loc_push(WfB1FnCtx* fc, uint32_t ident_id, WfBind bind, WfType
         {
             WfB1LocUndo* const u = &fc->loc_undo[fc->loc_undo_count++];
             u->ident_id = ident_id;
+            u->entered = 0u;
             u->prev.var_id = slot->var_id;
             u->prev.wf_ty = slot->wf_ty;
             u->prev.meta_fast = slot->meta_fast;
@@ -2357,6 +2360,7 @@ static void wf_b1_loc_bind_local(WfB1FnCtx* fc, uint32_t ident_id, uint32_t var_
         WfB1LocUndo* const u = &fc->loc_undo[ucnt];
         fc->loc_undo_count = ucnt + 1u;
         u->ident_id = ident_id;
+        u->entered = 0u;
         if (BUSTER_LIKELY((paux & BUSTER_WF_B1_LOC_DIRTY) == 0u))
         {
             const uint32_t dcnt = fc->loc_dirty_count;
@@ -2417,14 +2421,26 @@ static inline void wf_b1_loc_entered(WfB1FnCtx* fc, WfB1LocFast at)
     }
 }
 
-// A label stands in the scope of what was declared from MARK on, so control may enter there without running the declarations.
+// A label can bypass the declarations from MARK on. A case starts at its switch, a named label at zero.
+// Walk backwards, linking each visited row straight to MARK. A pop leaves every surviving link valid.
 BUSTER_WF_OPT_B1_COLD_OZ
 static void wf_b1_label_enters(WfB1FnCtx* fc, uint32_t mark)
 {
-    for (uint32_t i = mark; i < fc->loc_undo_count; i += 1u)
+    for (uint32_t i = fc->loc_undo_count; i > mark;)
     {
-        wf_b1_loc_entered(fc, fc->mc->loc_fast[fc->loc_undo[i].ident_id]);
-        wf_b1_loc_entered(fc, fc->loc_undo[i].prev); // one that a later declaration of the name hides
+        BUSTER_WF_JUMP_COUNT(fc->eng, jump_steps, 1u);
+        WfB1LocUndo* const u = &fc->loc_undo[i - 1u];
+        const uint32_t skip = u->entered;
+        if (skip == 0u)
+        {
+            wf_b1_loc_entered(fc, fc->mc->loc_fast[u->ident_id]);
+            wf_b1_loc_entered(fc, u->prev); // the binding this one hides
+        }
+        if (skip < i - mark)
+        {
+            u->entered = i - mark;
+        }
+        i -= skip == 0u ? 1u : skip;
     }
 }
 
@@ -2440,20 +2456,17 @@ static inline void wf_b1_loc_clear_all(WfB1FnCtx* fc)
 }
 
 BUSTER_WF_OPT_B1_COLD_OZ
-static uint32_t wf_b1_get_label_bb(WfB1FnCtx* fc, uint32_t ident_id, bool mark_addr_taken)
+static uint32_t wf_b1_label_bb(WfB1FnCtx* fc, uint32_t ident_id, WfJumpName* name, bool mark_addr_taken)
 {
+    const uint32_t i = name->b1_slot;
     uint32_t bb = BUSTER_WF_IR_BB_NONE;
-    for (uint32_t i = 0u; i < fc->lbl_count; i += 1u)
+    if (i < fc->lbl_count && fc->lbl_ident[i] == ident_id)
     {
-        if (fc->lbl_ident[i] == ident_id)
+        bb = fc->lbl_bb[i];
+        if (mark_addr_taken)
         {
-            bb = fc->lbl_bb[i];
-            if (mark_addr_taken)
-            {
-                fc->lbl_addr_taken[i] = 1u;
-                wf_opt_ssa_mark_bb_addr_taken_cold(fc->ssa, bb);
-            }
-            break;
+            fc->lbl_addr_taken[i] = 1u;
+            wf_opt_ssa_mark_bb_addr_taken_cold(fc->ssa, bb);
         }
     }
     if (bb == BUSTER_WF_IR_BB_NONE)
@@ -2472,6 +2485,7 @@ static uint32_t wf_b1_get_label_bb(WfB1FnCtx* fc, uint32_t ident_id, bool mark_a
             else
             {
                 const uint32_t idx = fc->lbl_count++;
+                name->b1_slot = (uint16_t)idx;
                 fc->lbl_ident[idx] = ident_id;
                 fc->lbl_bb[idx] = bb;
                 fc->lbl_defined[idx] = 0u;
@@ -2484,6 +2498,11 @@ static uint32_t wf_b1_get_label_bb(WfB1FnCtx* fc, uint32_t ident_id, bool mark_a
         }
     }
     return bb;
+}
+
+static inline uint32_t wf_b1_get_label_bb(WfB1FnCtx* fc, uint32_t ident_id, bool mark_addr_taken)
+{
+    return wf_b1_label_bb(fc, ident_id, wf_jump_name_cold(fc->eng, ident_id), mark_addr_taken);
 }
 
 BUSTER_WF_OPT_B1_COLD_OZ

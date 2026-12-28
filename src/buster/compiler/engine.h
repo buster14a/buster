@@ -2567,9 +2567,106 @@ struct WfCleanup
 {
     int32_t slot_off;
     uint32_t fn_id;
-    uint32_t bdepth;
+    uint16_t bdepth;
+    uint16_t last_call; // stack height at the innermost cleanup function in this prefix, or 0
     uint32_t pos;
     uint32_t end; // of an array of variable length in a `for`'s first clause: past the statement; else 0
+};
+
+// Per-function facts, built by lower_jumps.c. Only the names seen in this body have rows.
+typedef struct WfJumpName WfJumpName;
+struct WfJumpName
+{
+    uint32_t id;
+    uint32_t first;
+    uint32_t last;
+    uint32_t address;
+    uint32_t label; // first row of this name in targets, if defined
+    uint32_t definitions;
+    uint16_t cc_slot;
+    uint16_t b1_slot;
+    uint8_t placed; // which reading of this body placed the label
+#if BUSTER_WF_OPT
+    uint32_t whole;
+#endif
+};
+
+typedef struct WfJumpNames WfJumpNames;
+struct WfJumpNames
+{
+    uint32_t slot[BUSTER_WF_MAX_IDENTS];
+    WfJumpName rows[BUSTER_WF_MAX_IDENTS];
+};
+
+// Labels in token order, and a range tree over them. For n labels, positions use [0,n) and the tree uses
+// [1,2n) with leaves [n,2n). Even on invalid input each leaf costs two tokens (the name and the colon).
+// The first and last direct origins suffice. A label with no jump gets first UINT32_MAX and last zero.
+typedef struct WfJumpTarget WfJumpTarget;
+struct WfJumpTarget
+{
+    uint32_t pos;
+    uint32_t first;
+    uint32_t last;
+};
+
+// The end of the enclosing block, the next case not hidden by a switch and, for an opening
+// delimiter, for or switch, the token past the group or statement. The reverse walk also links
+// the semicolon of a for clause to the closing parenthesis and that parenthesis to its for.
+typedef struct WfJumpScope WfJumpScope;
+struct WfJumpScope
+{
+    uint32_t end;
+    uint32_t next_case;
+    uint32_t past;
+    union
+    {
+        uint32_t close;
+        uint32_t loop;
+        uint32_t peak; // pending ifs and dos in a cached for or switch
+        uint32_t computed; // at a list's opening brace, the next indirect jump
+    };
+};
+
+// Only a jump back to a label in this statement expression can see one of its objects again.
+typedef struct WfJumpExpr WfJumpExpr;
+struct WfJumpExpr
+{
+    uint32_t end;
+    uint32_t back;
+    bool placed;
+};
+
+typedef struct WfJumpFacts WfJumpFacts;
+struct WfJumpFacts
+{
+    uint32_t start;
+    uint32_t end;
+    bool current;
+    uint8_t reading;
+    WfJumpNames* names;
+    WfJumpName unavailable;
+    uint32_t used;
+    uint32_t back;
+    uint32_t computed;
+    uint32_t first;
+    uint32_t last;
+    bool placed;
+    bool origins;
+    bool cases;
+    bool labeled;
+    bool tree;
+    bool scoped;
+    uint32_t count;
+    uint32_t first_addressed;
+    uint32_t last_addressed;
+    WfJumpTarget* targets;
+    WfJumpScope* scopes;
+    WfJumpExpr expr;
+#if BUSTER_WF_OPT
+    const uint8_t* stored;
+    uint64_t* repeat; // bit t - 1 marks a token that B1's stack allocator could revisit
+    bool repeats_known;
+#endif
 };
 
 typedef struct WfSwitchCase WfSwitchCase;
@@ -3952,6 +4049,7 @@ struct WfEngine
     uint64_t memb_heap_sz;
     uint32_t vfs_base;
     bool static_front;
+    WfJumpFacts jumps;
 #if BUSTER_WF_CXX
     CxxUnit cxx;
 #endif
@@ -6752,6 +6850,15 @@ struct WfCensus
     uint64_t data_reloc_seen; // the relocations looked at for an earlier one at an offset (#6179)
     uint64_t data_reloc_indexed; // the searches that data_reloc_index answered (#6254), none with data_reloc_scan
     bool data_reloc_scan;
+    // Work on jumps and re-entry, including functions lowered more than once (#6582, #6585).
+    uint64_t jump_windows;
+    uint64_t jump_origins;
+    uint64_t jump_names;
+    uint64_t jump_grammar;
+    uint64_t jump_scope_tokens;
+    uint64_t jump_steps;
+    uint64_t jump_lists;
+    uint64_t jump_copies;
     uint64_t fs_fn_decl;
     uint64_t fs_fn_def;
     uint64_t fs_fn_used;

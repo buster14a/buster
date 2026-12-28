@@ -202,7 +202,6 @@ struct WfB1SinkCtx
     uint32_t case_used;
     uint32_t expr_next_p;
     uint32_t loops; // those around the statement that is being lowered
-    bool structured;
     bool failed;
     WfB1LiveFrame* live_head;
 
