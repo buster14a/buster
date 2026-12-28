@@ -1465,6 +1465,15 @@ static void wf_b1_name_sym(WfB1ModuleCtx* mc, uint32_t ident_id, uint32_t sym)
     }
 }
 
+// The module's symbol of the library function NAME, which returns RET. An object can have the same name (#6555).
+BUSTER_WF_OPT_B1_COLD_OZ
+static uint32_t wf_b1_add_library_fn(WfOptModule* mod, const char* name, uint8_t ret)
+{
+    const uint32_t sym = wf_opt_mod_add_sym(mod, name, WF_IR_SYM_FUNC_EXTERN, ret);
+    const bool other = sym != BUSTER_WF_IR_SYM_NONE && mod->syms[sym].kind != WF_IR_SYM_FUNC_EXTERN && mod->syms[sym].kind != WF_IR_SYM_FUNC_DEF;
+    return other ? wf_opt_mod_add_sym_unique(mod, name, (uint32_t)strlen(name), WF_IR_SYM_FUNC_EXTERN, ret) : sym;
+}
+
 BUSTER_WF_OPT_B1_COLD_OZ
 static uint32_t wf_b1_get_or_add_ident_sym_slow_cold(WfB1ModuleCtx* mc, uint32_t ident_id, bool is_func, uint8_t ret_ty)
 {
@@ -1491,7 +1500,10 @@ static uint32_t wf_b1_get_or_add_ident_sym_slow_cold(WfB1ModuleCtx* mc, uint32_t
                 const char* const nm = (const char*)wf_ident_ptr(mc->eng, ident_id);
                 const uint32_t nlen = (uint32_t)mc->eng->ident_str_len[ident_id];
                 const uint8_t sk = is_func ? WF_IR_SYM_FUNC_EXTERN : WF_IR_SYM_GLOBAL_EXTERN;
-                sym = wf_opt_mod_add_sym_unique(mc->mod, nm, nlen, sk, is_func ? ret_ty : WF_IR_TY_PTR);
+                // A builtin's name for a library function is no symbol's. The function may have one already, by its own name.
+                const WfLibraryBuiltin* const library = is_func ? wf_library_builtin_of(mc->eng, ident_id) : NULL;
+                sym = library != NULL ? wf_b1_add_library_fn(mc->mod, library->name, ret_ty)
+                                      : wf_opt_mod_add_sym_unique(mc->mod, nm, nlen, sk, is_func ? ret_ty : WF_IR_TY_PTR);
                 if (sym != BUSTER_WF_IR_SYM_NONE)
                 {
                     if (wf_b1_ident_is_thread_local(mc->eng, ident_id))
@@ -1535,7 +1547,7 @@ static uint32_t wf_b1_library_sym(WfB1ModuleCtx* mc, const char* name, uint8_t r
     {
         at += 1u;
     }
-    const uint32_t sym = at < mc->library_count ? mc->library_syms[at] : wf_opt_mod_add_sym(mc->mod, name, WF_IR_SYM_FUNC_EXTERN, ret);
+    const uint32_t sym = at < mc->library_count ? mc->library_syms[at] : wf_b1_add_library_fn(mc->mod, name, ret);
     if (at == mc->library_count && at < BUSTER_WF_B1_LIBRARY && sym != BUSTER_WF_IR_SYM_NONE)
     {
         mc->library_names[at] = name;
