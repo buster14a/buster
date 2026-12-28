@@ -42,6 +42,9 @@ static const EqImmediate eq_immediates[] = {
     { "_mm512_i32gather_epi32", 4u, true, "__m512i", "__m512i a, const void* p, int n" },
     { "_mm512_mask_i32gather_epi32", 4u, true, "__m512i", "__m512i a, __mmask16 k, __m512i b, const void* p, int n" },
     { "_mm512_mask_i32gather_epi64", 4u, true, "__m512i", "__m512i a, __mmask8 k, __m256i b, const void* p, int n" },
+    { "_mm512_i32gather_epi64", 4u, true, "__m512i", "__m256i a, const void* p, int n" },
+    { "_mm512_mask_i32scatter_epi32", 4u, true, NULL, NULL },
+    { "_mm_gf2p8affine_epi64_epi8", 256u, false, NULL, NULL },
     { "_mm_cmp_sd_mask", 32u, false, "__mmask8", "__m128d a, __m128d b, int n" },
 };
 
@@ -180,10 +183,11 @@ static bool eq_find_layer_function(const char* text, const char* function, EqOpe
     return found;
 }
 
-// How many lanes the mask of OP's access to memory has, or 0 if it has none. MASK gets the mask's number among the parameters.
+// How many lanes the mask has with which OP accesses memory or expands bytes, or 0 if it has none. MASK gets the mask's number among the
+// parameters.
 static uint32_t eq_masked_lanes(const EqOperation* op, uint32_t* mask)
 {
-    bool memory = false;
+    bool memory = strstr(op->name, "_expand_epi8") != NULL;
     uint32_t lanes = 0u;
     *mask = op->count;
     for (uint32_t i = 0u; i < op->count; i += 1u)

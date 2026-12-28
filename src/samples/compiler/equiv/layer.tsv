@@ -3,8 +3,9 @@
 # so does another class or another set of immediates. A new operation gets the line that the failure prints.
 #
 #   every input         proved for all vectors, masks and addresses. Of a cast to a longer vector only the lower part has a defined value
-#   chosen masks        a loop over 64 bits, or over 32 with a store, has too many paths for all masks at once. Proved for any half beside an empty
-#                       or a full other half, and for masks that repeat 16 bits. A mistake that needs both halves partly set isn't found
+#   chosen masks        a loop over 64 bits, or over 32 with a store, has too many paths for all masks at once, and an expansion of bytes too many counts.
+#                       Proved for any half beside an empty or a full other half, and for masks that repeat 16 bits. A mistake that needs both halves
+#                       partly set isn't found
 #   no defined result   there is nothing to prove
 #
 # Proved are the bits of the result and what happens to memory, in C's default floating-point environment. The status flags that a comparison such as
@@ -37,6 +38,7 @@ _mm512_set1_epi32	every input	-
 _mm512_set1_epi64	every input	-
 _mm512_maskz_set1_epi8	every input	-
 _mm512_mask_set1_epi32	every input	-
+_mm256_mask_set1_epi8	every input	-
 _mm512_set_epi8	every input	-
 _mm512_set_epi16	every input	-
 _mm512_set_epi64	every input	-
@@ -44,6 +46,7 @@ _mm512_setr_epi32	every input	-
 _mm512_setr_epi64	every input	-
 _mm512_castsi128_si512	every input	-
 _mm512_zextsi128_si512	every input	-
+_mm512_zextsi256_si512	every input	-
 _mm512_castsi256_si512	every input	-
 _mm512_castsi512_si128	every input	-
 _mm512_castsi512_si256	every input	-
@@ -111,6 +114,7 @@ _mm512_mullo_epi32	every input	-
 _mm_mullo_epi64	every input	-
 _mm512_mullo_epi64	every input	-
 _mm512_popcnt_epi8	every input	-
+_mm512_popcnt_epi16	every input	-
 _mm512_popcnt_epi64	every input	-
 _mm512_aesenc_epi128	every input	-
 _mm512_slli_epi16	every input	-
@@ -134,6 +138,7 @@ _mm512_rol_epi32	every input	0-255
 _mm512_bslli_epi128	every input	0-255
 _mm512_i32gather_epi32	every input	1,2,4,8
 _mm512_mask_i32gather_epi32	every input	1,2,4,8
+_mm512_i32gather_epi64	every input	1,2,4,8
 _mm512_mask_i32gather_epi64	every input	1,2,4,8
 _mm_cmp_sd_mask	every input	0-31
 _mm512_mask_blend_epi8	every input	-
@@ -221,12 +226,14 @@ _mm256_cvtepi16_epi8	every input	-
 _mm512_cvtepi16_epi8	every input	-
 _mm512_cvtepi32_epi16	every input	-
 _mm512_cvtepi32_epi8	every input	-
+_mm512_cvtepi64_epi8	every input	-
 _mm512_cvtepi64_epi32	every input	-
 _mm512_cvtepu8_epi16	every input	-
 _mm512_cvtepu8_epi32	every input	-
 _mm512_maskz_cvtepu8_epi32	every input	-
 _mm512_cvtepu8_epi64	every input	-
 _mm512_cvtepu16_epi32	every input	-
+_mm512_cvtepu16_epi64	every input	-
 _mm512_cvtepu32_epi64	every input	-
 _mm512_shuffle_epi8	every input	-
 _mm512_mask_shuffle_epi8	every input	-
@@ -242,7 +249,9 @@ _mm512_permutex2var_epi8	every input	-
 _mm512_maskz_permutex2var_epi8	every input	-
 _mm256_maskz_permutex2var_epi8	every input	-
 _mm256_permutexvar_epi16	every input	-
+_mm512_permutexvar_epi16	every input	-
 _mm512_permutexvar_epi32	every input	-
+_mm512_mask_permutexvar_epi32	every input	-
 _mm512_permutex2var_epi32	every input	-
 _mm_permutex2var_epi32	every input	-
 _mm512_permutex2var_epi64	every input	-
@@ -252,6 +261,9 @@ _mm512_mask_compress_epi32	every input	-
 _mm256_maskz_compress_epi64	every input	-
 _mm512_maskz_compress_epi64	every input	-
 _mm512_maskz_expand_epi32	every input	-
+_mm512_maskz_expand_epi8	chosen masks	-
+_mm512_mask_expand_epi8	chosen masks	-
+_mm_gf2p8affine_epi64_epi8	every input	0-255
 _mm512_reduce_add_epi32	every input	-
 _mm512_reduce_add_epi64	every input	-
 _mm512_reduce_max_epu32	every input	-
