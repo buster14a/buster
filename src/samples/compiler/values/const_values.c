@@ -142,6 +142,10 @@ struct
 } cv_ce = { 1, { 2, 3 }, 4 };
 double cv_nan = __builtin_nan(""), cv_huge = __builtin_huge_val();
 float cv_payload = __builtin_nanf("0x123");
+// The type of an operand that isn't evaluated counts, also when another constant is read after it.
+extern unsigned cv_unsigned;
+int cv_typed = ((1 ? -1 : cv_unsigned) > 0) + __builtin_offsetof(struct Outer, in[1]) * 0;
+int cv_typed_too = __builtin_offsetof(struct Outer, in[1]) * 0 + (int)sizeof(char[2 + 1]) * ((0 ? cv_unsigned : -1) > 0);
 double cv_magnitude = __builtin_fabs(-1.5) + __builtin_copysign(4.0, -0.0); // -2.5
 int cv_ba = __builtin_popcount(cv_five) + __builtin_ctz(8) * 10 + __builtin_clzll(1) * 100;
 int cv_bb = __builtin_strlen(cv_text) * 100 + __builtin_strlen("four" + 1) * 10 + __builtin_abs(-cv_five);
@@ -246,7 +250,7 @@ int const_values_run(void)
     cv_bytes("nan", &cv_nan, sizeof cv_nan);
     cv_bytes("huge", &cv_huge, sizeof cv_huge);
     cv_bytes("payload", &cv_payload, sizeof cv_payload);
-    printf("%g\n", cv_magnitude);
+    printf("%g %d %d\n", cv_magnitude, cv_typed, cv_typed_too);
     printf("%d %d %d %lu %d %d %d %d\n", cv_vj, cv_ba, cv_bb, cv_bc, cv_bd, cv_be, cv_bf, cv_bg);
     printf("%d %d\n", cv_scopes(3), cv_scopes(4));
     return 0;

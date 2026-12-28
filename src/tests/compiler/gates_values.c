@@ -1040,6 +1040,10 @@ static const WfVlRow wf_vl_not_constant[] = {
     { "typedef int T[n];", "'n'", false },
     { "int (*p)[n];", "'n'", false },
     { "int v = sizeof(int[n]);", "'n'", false },
+    // An error in a body that is read for the initializer, whose first reading is taken back.
+    { "struct B { _Alignas(n) char c; }; int v = sizeof(struct B) + 1;", "'n'", false },
+    { "int v = 2 + sizeof(enum { A = 4 / n });", "'n'", false },
+    { "int f(int ()(int)); int v = 1 + _Generic(&f, int (*)(int): 1, default: 2);", NULL, false },
     { "int a[1 || n];", NULL, true },
     { "struct S { int a[n]; } s;", "'n'", false },
     { "struct S { int x : n + 1; } s;", "'n'", false },
@@ -1638,6 +1642,10 @@ static const WfVlRow wf_vl_address[] = {
     { "extern int w __attribute__((weak)); int x = &w ? 1 : 2;", "the address of a weak symbol can be null", false },
     // The same with other attributes on the name, and from a function that is held back until something calls it.
     { "__attribute__((used, visibility(\"hidden\"))) extern int w; int x = &w != 0; extern int w __attribute__((aligned(16), weak));", "a weak declaration behind a constant", false },
+    { "_Pragma(\"weak w\") extern int w; int x = &w != 0;", "the address of a weak symbol can be null", false },
+    { "_Pragma(\"weak w\") int w(void); int x = w ? 1 : 2;", "the address of a weak symbol can be null", false },
+    { "_Pragma(\"weak w\") extern int w; int* const p = &w; int x = p != 0;", "the address of a weak symbol can be null", false },
+    { "_Pragma(\"weak w\") const int w = 3; int x = w;", "it reads an object 'w'", false },
     { "extern int w; static inline int f(void) { static int s = &w != 0; return s; } extern int w __attribute__((weak)); int g(void) { return f(); }", "the address of a weak symbol can be null", false },
     { "_Thread_local int t; _Thread_local int* p = &t;", NULL, false },
     { "_Thread_local int t[2]; _Thread_local int* p = t;", NULL, false },

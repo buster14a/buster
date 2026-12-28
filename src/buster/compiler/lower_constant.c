@@ -305,11 +305,31 @@ static inline bool wf_type_has_value(const WfEngine* eng, WfType t)
     return (wf_type_own_quals(eng, t.code) & (BUSTER_WF_TYPE_CONST | BUSTER_WF_TYPE_VOLATILE)) == BUSTER_WF_TYPE_CONST;
 }
 
+// Whether a `#pragma weak` in front of its declaration names ID. The object file binds it weak at the end, and nothing says so before.
+BUSTER_WF_COLD
+static bool wf_is_pragma_weak_cold(const WfEngine* eng, uint32_t id)
+{
+    bool found = false;
+    for (uint32_t i = 0u; i < eng->pragma_weak_count && !found; i += 1u)
+    {
+        found = eng->pragma_weak_ids[i] == id;
+    }
+    return found;
+}
+
+// Whether the object file binds the symbol SYM weak, as far as the unit has been read.
+static inline bool wf_sym_is_weak(const WfEngine* eng, uint32_t sym)
+{
+    const uint32_t name = eng->syms[sym].name_off;
+    const bool pragma = BUSTER_UNLIKELY(eng->pragma_weak_count != 0u) && (name & BUSTER_WF_IDENT_SRC_BIT) != 0u && wf_is_pragma_weak_cold(eng, name & ~BUSTER_WF_IDENT_SRC_BIT);
+    return eng->syms[sym].bind == STB_WEAK || pragma;
+}
+
 // The object with symbol SYM and type T has just been defined, with an initializer. One that is weak there has no value (#6163), and a
 // `weak` that comes later takes none away.
 static inline void wf_note_const_object(WfEngine* eng, uint32_t sym, WfType t)
 {
-    if (wf_type_has_value(eng, t) && eng->syms[sym].bind != STB_WEAK)
+    if (wf_type_has_value(eng, t) && !wf_sym_is_weak(eng, sym))
     {
         wf_note_const_object_cold(eng, sym, t.word);
     }
@@ -915,7 +935,7 @@ static WfConst wf_ce_reloc_value_cold(WfEngine* eng, const WfCePlace* at, const 
     const bool named = wf_ce_base_is(r->sym_idx, 0u);
     WfBaseStorage storage = is_fn ? WF_BASE_FUNCTION : WF_BASE_STATIC;
     storage = r->sym_idx == BUSTER_WF_CE_SYM_RODATA || wf_ce_base_is(r->sym_idx, BUSTER_WF_CE_SYM_STRINGS) ? WF_BASE_STRING : storage;
-    storage = named && eng->syms[r->sym_idx].bind == STB_WEAK ? WF_BASE_WEAK : storage;
+    storage = named && wf_sym_is_weak(eng, r->sym_idx) ? WF_BASE_WEAK : storage;
     WfConst c = wf_const_object(r->sym_idx, storage, r->addend, wf_type_of_word(wf_ty_void()));
     uint32_t end = 0u;
     const WfCeLeaf leaf = wf_ce_leaf_cold(eng, at, r->type, off, &end);
@@ -1329,7 +1349,8 @@ static WfCeVal wf_ce_name_cold(WfEngine* eng, WfCe* c, uint32_t id)
         {
             sym_idx = c->dead == 0u && !c->no_symbols ? wf_intern_undef_sym_cold(eng, id) : no_symbol;
         }
-        const bool weak = own == 0u && ((wf_ident_link(eng, id) & BUSTER_WF_LINK_LOG_WEAK) != 0u || (sym_idx != no_symbol && eng->syms[sym_idx].bind == STB_WEAK));
+        const bool weak = own == 0u && ((wf_ident_link(eng, id) & BUSTER_WF_LINK_LOG_WEAK) != 0u || (sym_idx != no_symbol && wf_sym_is_weak(eng, sym_idx)) ||
+                                        (eng->pragma_weak_count != 0u && wf_is_pragma_weak_cold(eng, id)));
         r.lvalue = true;
         r.is_fn = !object;
         r.c = wf_const_object(sym_idx, weak ? WF_BASE_WEAK : (r.is_fn ? WF_BASE_FUNCTION : WF_BASE_STATIC), 0, wf_type_of_word(r.is_fn ? 0u : wf_val_type(b)));
@@ -2826,6 +2847,19 @@ static uint32_t wf_ce_lone_string_cold(WfEngine* eng, uint32_t p, uint32_t limit
     return found && open == 0u && wf_init_value_ends(kinds, q, limit) ? p : 0u;
 }
 
+// What the evaluator of integers says of the constant at P. *TYPED: it met no name that isn't constant, whose type it takes for int, so that
+// the value has the right type. One expression can be read inside another, whose own mark then stays.
+BUSTER_WF_COLD
+static WfConst wf_const_by_integers_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next, bool* typed)
+{
+    const bool outer = eng->const_named;
+    eng->const_named = false;
+    const WfConst c = wf_eval_const_expr_named_cold(eng, p, limit, out_next);
+    *typed = !eng->const_named;
+    eng->const_named = outer;
+    return c;
+}
+
 // Whether the initializer at the cursor of an object of the integer type TY is an integer to the evaluator of integers, which then has its
 // value and goes behind it. It reads the sums of casts and enumerators that tables have in a fraction of the time.
 BUSTER_WF_COLD
@@ -2839,9 +2873,9 @@ static bool wf_ce_is_integer_cold(WfEngine* eng, WfCe* c, uint32_t ty, WfConst* 
     {
         const WfFailure was = wf_failure_now(eng);
         uint32_t next = c->p;
-        eng->const_named = false;
-        const WfConst value = wf_eval_const_expr_named_cold(eng, c->p, c->limit, &next);
-        taken = wf_const_is_integer(&value) && !eng->const_named && eng->failed == was.failed && wf_init_value_ends(eng->tile->kind, next, c->limit) &&
+        bool typed = false;
+        const WfConst value = wf_const_by_integers_cold(eng, c->p, c->limit, &next, &typed);
+        taken = wf_const_is_integer(&value) && typed && eng->failed == was.failed && wf_init_value_ends(eng->tile->kind, next, c->limit) &&
                 wf_init_expr_end_cold(eng, c->p, c->limit) == next;
         if (taken)
         {
@@ -3021,9 +3055,9 @@ static WfConst wf_const_expr_cold(WfEngine* eng, uint32_t s, uint32_t e)
 {
     const WfFailure was = wf_failure_now(eng);
     uint32_t next = s;
-    eng->const_named = false;
-    WfConst c = wf_eval_const_expr_named_cold(eng, s, e, &next);
-    if (!wf_const_known(&c) || eng->const_named || next != e || eng->failed != was.failed)
+    bool typed = false;
+    WfConst c = wf_const_by_integers_cold(eng, s, e, &next, &typed);
+    if (!wf_const_known(&c) || !typed || next != e || eng->failed != was.failed)
     {
         wf_failure_take_back(eng, was);
         c = wf_ce_fold_cold(eng, s, e);
