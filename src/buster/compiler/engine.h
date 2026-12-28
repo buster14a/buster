@@ -3198,7 +3198,6 @@ struct WfEngine
     uint8_t* f64_kind;
     uint32_t f64_count;
     uint16_t* ident_ty_extra; // the type's code, and BUSTER_WF_IDENT_LINK_BIT
-    uint16_t last_type_code;
     WfMacro* macros;
     struct WfMacFast* mac_fast;
     uint16_t* macro_of_ident;
@@ -5579,7 +5578,6 @@ struct WfPreScalars
     uint8_t pragma_visibility;
     uint8_t pragma_visibility_sp;
     uint8_t pragma_visibility_stk[16];
-    uint16_t last_type_code;
     uint8_t cond_active_cidx;
     uint8_t cond_active_inc_depth;
     bool has_macros;

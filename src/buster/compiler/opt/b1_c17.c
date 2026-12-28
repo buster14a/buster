@@ -837,11 +837,12 @@ static bool wf_b1d_parse_type_name(WfB1FnCtx* fc, const uint8_t* kinds, const ui
         if (p < limit && kinds[p] == WF_TOK_LPAREN)
         {
             // Pointers to functions, with their parameters, and to arrays: the engine's reader.
-            WfType type = wf_type_make(wty, 0u);
             const bool returns_void = wty == wf_ty_void();
+            WfDeclItem item;
             wf_b1d_ensure_structured(fc->eng, io_structured);
-            wf_parse_abstract_declarator_cold(fc->eng, &p, limit, wf_walk_type(), &type);
-            wty = type.word;
+            p = wf_parse_decl_item_cold(fc->eng, p, limit, wf_type_make(wty, 0u), WF_DECL_MODE_TYPE_NAME, wf_walk_type(), &item);
+            wf_expect(fc->eng, item.ok, p);
+            wty = item.ok ? wf_decl_item_type(fc->eng, &item, limit).word : wty;
             oty = returns_void && wf_ty_is_fnptr(wty) ? wf_b1d_void_fn_opt_ty(fc->opt) : oty;
         }
         else if (p < limit && kinds[p] == WF_TOK_LBRACKET)
@@ -923,11 +924,11 @@ static bool wf_b1d_parse_grouped_declarator(WfB1FnCtx* fc, const uint8_t* kinds,
         before = qualifier || k == WF_TOK_KW_ATTRIBUTE ? before : k;
         at = k == WF_TOK_KW_ATTRIBUTE ? wf_b1d_skip_attrs(kinds, at, limit) : at + 1u;
     }
-    const uint32_t end = wf_parse_decl_item_cold(fc->eng, *pos_io, limit, base_wty, base_code, WF_DECL_MODE_FILE, wf_walk_type(), &item);
+    const uint32_t end = wf_parse_decl_item_cold(fc->eng, *pos_io, limit, wf_type_make(base_wty, base_code), WF_DECL_MODE_BLOCK, wf_walk_type(), &item);
     wf_b1d_refuse_runtime_extents(fc, kinds, datas, *pos_io, end);
     if (item.ok)
     {
-        uint32_t under = item.ty;
+        uint32_t under = item.type.word;
         uint32_t depth = 0u;
         while ((under & BUSTER_WF_TY_ARRAY) != 0u && depth < 8u)
         {
@@ -937,8 +938,8 @@ static bool wf_b1d_parse_grouped_declarator(WfB1FnCtx* fc, const uint8_t* kinds,
         uint32_t ret_ty = 0u;
         const bool returns_void = !item.is_function && wf_ty_fnptr_desc_get(fc->eng, under, &ret_ty) && ret_ty == wf_ty_void();
         d->name_id = item.name_id;
-        d->wf_ty = item.ty;
-        d->code = item.code;
+        d->wf_ty = item.type.word;
+        d->code = item.type.code;
         d->opt_ty = returns_void ? wf_b1d_void_fn_opt_ty(fc->opt) : base_oty;
         for (uint32_t k = 0u; returns_void && k < depth && fc->opt != NULL; k += 1u)
         {
@@ -950,10 +951,10 @@ static bool wf_b1d_parse_grouped_declarator(WfB1FnCtx* fc, const uint8_t* kinds,
             uint32_t next = item.fn_lparen;
             const bool before = fc->eng->failed;
             d->params = item.fn_lparen;
-            d->fnptr_ty = wf_parse_fnptr_type_cold(fc->eng, item.ty, item.fn_lparen, limit, &next);
+            d->fnptr_ty = wf_parse_fnptr_type_cold(fc->eng, item.type.word, item.fn_lparen, limit, &next);
             wf_b1_error_holds(fc->eng, before); // that copy doesn't look at the parameters of a function that is known
         }
-        d->is_unsized_arr = (item.ty & BUSTER_WF_TY_ARRAY) != 0u && wf_type_byte_size(fc->eng, item.ty) == 0u;
+        d->is_unsized_arr = wf_type_is_array(item.type) && wf_type_byte_size(fc->eng, item.type.word) == 0u;
         d->ok = true;
         for (uint32_t q = *pos_io; q < end; q += 1u)
         {

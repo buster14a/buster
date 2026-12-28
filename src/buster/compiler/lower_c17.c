@@ -15,7 +15,7 @@ BUSTER_WF_PRESERVE_COLD static void wf_eval_builtin_arg_cold(WfEngine* eng, uint
 BUSTER_WF_PRESERVE_TAIL_COLD static uint32_t wf_shuffle_type_cold(WfEngine* eng, uint32_t vty, uint32_t lanes);
 static inline __attribute__((always_inline)) WfVal wf_lower_expr_slice(WfEngine* eng, uint32_t start, uint32_t end, uint8_t dst_reg);
 static inline __attribute__((always_inline)) WfVal wf_lower_expr_complex(WfEngine* eng, uint32_t start, uint32_t end, uint8_t dst_reg, uint32_t outer_live);
-static bool wf_parse_type_flat(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint32_t* out_type);
+static bool wf_parse_type_spec(WfEngine* eng, uint32_t* pos_io, uint32_t limit, WfType* out, bool* out_static, bool* out_extern, bool* out_typedef, WfWalk walk);
 static int64_t wf_eval_const_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next);
 BUSTER_WF_PRESERVE_COLD static bool wf_arg_needs_eval_cold(const WfEngine* eng, uint32_t start, uint32_t end);
 BUSTER_WF_PRESERVE_COLD_OZ static WfVal wf_emit_assign_op(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rhs, uint8_t dst_reg);
@@ -3911,18 +3911,16 @@ static void wf_skip_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, u
                     // `_Alignas(type)` asks for the type's alignment, an aligned typedef's included; `_Alignas(N)`
                     // for N, where 0 asks for nothing (C17 6.7.5).
                     uint32_t ap = inner_s;
-                    uint32_t aty = 0u;
+                    WfType named;
                     uint32_t want = 0u;
-                    const WfTypeCode saved_code = eng->last_type_code;
-                    if (wf_parse_type_flat(eng, &ap, p, &aty))
+                    if (wf_read_type_name_cold(eng, &ap, p, wf_walk_type(), &named))
                     {
-                        want = wf_type_alignment(eng, wf_type_make(aty, eng->last_type_code));
+                        want = wf_type_alignment(eng, named);
                     }
                     else
                     {
                         want = wf_req_align_expr_cold(eng, inner_s, p, &ap);
                     }
-                    eng->last_type_code = saved_code;
                     if (want > eng->decl_req_align)
                     {
                         eng->decl_req_align = want;
@@ -4246,7 +4244,6 @@ static uint32_t wf_vla_count_cold(WfEngine* eng, uint32_t s, uint32_t e, WfWalk 
     if (walk.mode == WF_WALK_SIZES)
     {
         // The expression may hold declarations of its own, in a statement expression.
-        const WfTypeCode saved_code = eng->last_type_code;
         const uint32_t saved_req = eng->decl_req_align;
         const uint32_t saved_cleanup = eng->decl_cleanup_fn;
         const uint8_t saved_link = eng->decl_link_attrs;
@@ -4267,7 +4264,6 @@ static uint32_t wf_vla_count_cold(WfEngine* eng, uint32_t s, uint32_t e, WfWalk 
             wf_em_d(eng, WF_MOP_STORE_DISP | (3u << 6), WF_REG_RAX, WF_REG_RBP, slot);
             result = wf_count_of_slot(slot);
         }
-        eng->last_type_code = saved_code;
         eng->decl_req_align = saved_req;
         eng->decl_cleanup_fn = saved_cleanup;
         eng->decl_link_attrs = saved_link;
@@ -4515,28 +4511,31 @@ static inline uint32_t wf_ty_adjust_param(const WfEngine* eng, uint32_t t)
 static WfType wf_decl_item_type(WfEngine* eng, const WfDeclItem* item, uint32_t limit)
 {
     uint32_t ignored = item->fn_lparen;
-    const WfType t = wf_type_make(item->ty, item->code);
-    return item->is_function ? wf_parse_function_type_cold(eng, t, item->fn_lparen, limit, &ignored) : t;
+    return item->is_function ? wf_parse_function_type_cold(eng, item->type, item->fn_lparen, limit, &ignored) : item->type;
 }
 
-// Parses the abstract declarator behind a parsed base type and its stars: `(*)[N]`, `(*(*)(int))[N]`, `[N]` or `(int)`.
-// Updates *pos_io and *type_io when there is one; leaves them alone otherwise. Kept in the cold tail section, out of the
-// hot sections; only cold type-name and `_Generic` paths reach it.
+// Reads the type name at *pos_io, up to end (C17 6.7.7): specifiers and an abstract declarator, `int (*(*)(int))[N]`. False if
+// no type stands there, and *pos_io stays.
 BUSTER_WF_PRESERVE_TAIL_COLD
-static void wf_parse_abstract_declarator_cold(WfEngine* eng, uint32_t* pos_io, uint32_t end, WfWalk walk, WfType* type_io)
+static bool wf_read_type_name_cold(WfEngine* eng, uint32_t* pos_io, uint32_t end, WfWalk walk, WfType* out)
 {
     const uint8_t* const kinds = eng->tile->kind;
-    const uint32_t p = *pos_io;
-    if (p + 1u < end && (kinds[p] == WF_TOK_LBRACKET || (kinds[p] == WF_TOK_LPAREN && kinds[p + 1u] != WF_TOK_LBRACE)))
+    uint32_t p = *pos_io;
+    WfType type;
+    const bool result = wf_parse_type_spec(eng, &p, end, &type, NULL, NULL, NULL, walk);
+    if (result)
     {
-        WfDeclItem item;
-        const uint32_t next = wf_parse_decl_item_cold(eng, p, end, type_io->word, type_io->code, WF_DECL_MODE_TYPE_NAME, walk, &item);
-        if (item.ok)
+        if (p < end && kinds[p] != WF_TOK_RPAREN)
         {
-            *type_io = wf_decl_item_type(eng, &item, end);
-            *pos_io = next;
+            WfDeclItem item;
+            p = wf_parse_decl_item_cold(eng, p, end, type, WF_DECL_MODE_TYPE_NAME, walk, &item);
+            wf_expect(eng, item.ok, p);
+            type = item.ok ? wf_decl_item_type(eng, &item, end) : type;
         }
+        *out = type;
+        *pos_io = p;
     }
+    return result;
 }
 
 static inline bool wf_ret_struct_needs_full(WfEngine* eng, uint32_t ret_type)
@@ -4952,8 +4951,9 @@ static int64_t wf_offsetof_walk_cold(
         const uint8_t pd = pdepths[p];
         const uint32_t end_p = wf_find_rparen_depth(tile->rparen_mask, pdepths, p + 1u, limit, pd);
         p += 1u;
-        uint32_t cur_ty = 0u;
-        (void)wf_parse_type_flat(eng, &p, end_p, &cur_ty);
+        WfType record = { 0 };
+        (void)wf_read_type_name_cold(eng, &p, end_p, wf_walk_type(), &record);
+        uint32_t cur_ty = record.word;
         if (p < end_p && kinds[p] == WF_TOK_COMMA)
         {
             p += 1u;
@@ -5137,13 +5137,10 @@ static uint32_t wf_generic_pick_cold(WfEngine* eng, uint32_t q, uint32_t end, Wf
         }
         else if (te > ts)
         {
-            uint32_t aty = 0u;
             uint32_t tp = ts;
-            eng->last_type_code = 0u;
-            if (wf_parse_type(eng, &tp, te, &aty, NULL, NULL, NULL, wf_walk_type()))
+            WfType association;
+            if (wf_read_type_name_cold(eng, &tp, te, wf_walk_type(), &association))
             {
-                WfType association = wf_type_make(aty, eng->last_type_code);
-                wf_parse_abstract_declarator_cold(eng, &tp, te, wf_walk_type(), &association);
                 bool twice = false;
                 for (uint32_t i = 0u; i < named_count && !twice; i += 1u)
                 {
@@ -5200,7 +5197,6 @@ static bool wf_generic_const_pick_cold(WfEngine* eng, uint32_t p, uint32_t limit
         const uint32_t ctrl_e = wf_find_comma(kinds, ctrl_s, close - 1u);
         if (kinds[close - 1u] == WF_TOK_RPAREN && ctrl_s < ctrl_e && ctrl_e < close - 1u)
         {
-            const WfTypeCode saved_code = eng->last_type_code;
 #if BUSTER_WF_OPT && defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK
             // B1 gives a body's tile its parenthesis depths only when something needs them, as the associations do.
             if (!wf_checks_on(eng))
@@ -5211,7 +5207,6 @@ static bool wf_generic_const_pick_cold(WfEngine* eng, uint32_t p, uint32_t limit
 #endif
             const WfType control = wf_infer_generic_type_cold(eng, ctrl_s, ctrl_e);
             result = wf_generic_pick_cold(eng, ctrl_e + 1u, close - 1u, control, out_s, out_e) == BUSTER_WF_GENERIC_CHOSEN;
-            eng->last_type_code = saved_code;
             *out_next = close;
         }
     }
