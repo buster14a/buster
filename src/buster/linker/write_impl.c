@@ -3788,7 +3788,7 @@ struct ExecutableDynamicCounts
     uint64_t abs64_written;
     uint64_t abs64_relative;
     uint64_t abs64_symbolic;
-    // The ABS64 fixups in text atoms a dynamic relocation rewrites (-z notext's DT_TEXTREL).
+    // The ABS64 fixups outside the atoms the loader writes that a dynamic relocation rewrites (-z notext's DT_TEXTREL).
     uint64_t text_relocations;
     uint64_t relr_relocations;
     uint64_t relr_words;
@@ -3858,7 +3858,7 @@ struct ExecutableDynamicTotals
     // position-dependent executable's.
     bool pie;
     bool static_tls;
-    // Whether a text atom's ABS64 fixup takes a dynamic relocation (-z notext's DT_TEXTREL).
+    // Whether an ABS64 fixup outside the atoms the loader writes takes a dynamic relocation (-z notext's DT_TEXTREL).
     bool textrel;
     bool has_init_array;
     bool has_fini_array;
@@ -3901,7 +3901,7 @@ struct ExecutableShared
     // symbols that have stubs (words_per_lane words each, reduced into row 0 as the GOT's are); each lane's bitset of
     // the library's version indices that its imports need (version_words words of indices below version_limit each),
     // and lane 0's numbers for them in the executable (from 2, 0 for an index no import needs); and with RELR, the RELR
-    // words of each atom the loader writes (executable_class_is_written; the others' are never read), with
+    // words of each atom the loader writes (executable_relocated_atoms; the others' are never read), with
     // BUSTER_EXECUTABLE_RELR_DENSE and BUSTER_EXECUTABLE_RELR_RELA. With the static runtime, the filters, the counts
     // and the stubs' bitsets too, for its IFUNCs, whose bitset (words_per_lane words) is ifunc_bits; each lane's bitset
     // of the IFUNCs that a fixup reaches other than through the GOT or by a call (words_per_lane words each), whose
@@ -3925,7 +3925,8 @@ struct ExecutableShared
     bool pie;
     uint32_t symbolic_mode;
     bool relr;
-    // Whether -z notext was given: text atoms' ABS64 fixups take dynamic relocations (DT_TEXTREL).
+    // Whether -z notext was given: ABS64 fixups take dynamic relocations in every atom, also in one that the loader
+    // doesn't write otherwise (DT_TEXTREL).
     bool notext;
     // Whether the executable relaxes its general- and local-dynamic TLS accesses (with the static runtime, and a dynamic
     // PIE), and its __tls_get_addr (ExecutableRuntime.tls_get_addr, ExecutableDynamic.tls_get_addr), or 0.
@@ -5695,7 +5696,8 @@ struct ExecutableFrames
 //     by a hash of their bytes and fixups (executable_frame_cies, executable_share_cies). The atoms that must keep all
 //     of theirs are marked in `whole`: one that a symbol names a place in, or that a fixup reaches through its section's
 //     symbol, whose offsets would no longer be the atom's (executable_frame_symbols, executable_frame_references); and in
-//     a position-independent output one with an ABS64, which the loader relocates at the atom's address.
+//     a position-independent output, or with -z notext, one with an ABS64, which the loader relocates at the atom's
+//     address.
 //   - After the count's sync each lane interns the distinct CIEs of the lanes up to its own, in their order, which gives
 //     the first of each kind the same id in every lane; and so knows which of its own go, and its atoms' bytes and pieces,
 //     which are .eh_frame's counts for the layout (executable_pool_frames). The count and the placement of the other
@@ -5846,7 +5848,7 @@ static __attribute__((noinline)) bool executable_frame_cies(const Link* link, Ex
         frames->cie_counts[frames->count] = (uint8_t)count;
         frames->cie_count += count;
     }
-    if (shared->pie && !plain)
+    if ((shared->pie || shared->notext) && !plain)
     {
         bool relocated = false;
         for (FixupId group = begin; !relocated && group < end; group += 64)
@@ -6923,15 +6925,16 @@ static bool executable_atom_is_dense(const Link* link, const ExecutableShared* s
     return dense;
 }
 
-// A written atom's ABS64 fixups, one at a time: into `counts`, how many, and how many .rela.dyn and .relr.dyn
-// relocate; the RELR words they take. The filter says which targets may be outside the image.
+// An atom's ABS64 fixups, one at a time: into `counts`, how many, and how many .rela.dyn and .relr.dyn relocate; the
+// RELR words they take. .relr.dyn has the written atoms' alone (executable_relr_relocations walks their pieces): any
+// other's, with -z notext, are .rela.dyn's. The filter says which targets may be outside the image.
 static uint64_t executable_classify_atom(const Link* link, const ExecutableShared* shared, const ExecutableFilter* filter, AtomId atom, ExecutableDynamicCounts* counts)
 {
     const LinkFixups* fixups = &link->fixups;
     const FixupId begin = link->atoms.fixup_begin[atom];
     const FixupId atom_end = begin + link->atoms.fixup_count[atom];
     const uint8_t alignment_log2 = link->atoms.alignment_log2[atom];
-    const bool text = link->atoms.class[atom] == BUSTER_LINK_CLASS_TEXT;
+    const bool written = executable_class_is_written(link->atoms.class[atom]);
     ExecutableRelr relr = { 0 };
     for (FixupId group = begin; group < atom_end; group += 16)
     {
@@ -6946,11 +6949,11 @@ static uint64_t executable_classify_atom(const Link* link, const ExecutableShare
             const bool outside = ((outside_mask >> k) & 1) != 0;
             const uint8_t class = abs64 ? executable_abs64_class(link, shared, target, link->atoms.class[atom], outside) : BUSTER_EXECUTABLE_RELOCATION_NONE;
             const bool relative = class == BUSTER_EXECUTABLE_RELOCATION_RELATIVE;
-            const bool packed = relative && shared->relr && executable_relr_eligible(alignment_log2, fixups->offset[fixup]);
+            const bool packed = relative && written && shared->relr && executable_relr_eligible(alignment_log2, fixups->offset[fixup]);
             counts->abs64_written += abs64 ? 1 : 0;
             counts->abs64_symbolic += class == BUSTER_EXECUTABLE_RELOCATION_SYMBOLIC ? 1 : 0;
             counts->abs64_relative += relative && !packed ? 1 : 0;
-            counts->text_relocations += text && (relative || class == BUSTER_EXECUTABLE_RELOCATION_SYMBOLIC) ? 1 : 0;
+            counts->text_relocations += !written && (relative || class == BUSTER_EXECUTABLE_RELOCATION_SYMBOLIC) ? 1 : 0;
             counts->relr_relocations += packed ? 1 : 0;
             if (packed)
             {
@@ -6960,13 +6963,6 @@ static uint64_t executable_classify_atom(const Link* link, const ExecutableShare
     }
     executable_relr_end(&relr);
     return relr.count;
-}
-
-// Of the 64 atoms from `first`, those in `valid` that are text atoms: -z notext's ABS64 relocations' home.
-static uint64_t executable_text_atoms(const LinkAtoms* atoms, AtomId first, uint64_t valid)
-{
-    const __m512i classes = _mm512_maskz_loadu_epi8(valid, atoms->class + first);
-    return valid & _mm512_cmpeq_epi8_mask(classes, _mm512_set1_epi8(BUSTER_LINK_CLASS_TEXT));
 }
 
 // Of the 64 atoms from `first`, those in `valid` that the loader writes: their classes looked up in
@@ -6981,8 +6977,15 @@ static uint64_t executable_written_atoms(const LinkAtoms* atoms, const Executabl
     return result;
 }
 
+// Of the 64 atoms from `first`, those in `valid` whose ABS64 fixups may take dynamic relocations: the ones that the
+// loader writes, and with -z notext every one (#5034, #6147).
+static uint64_t executable_relocated_atoms(const LinkAtoms* atoms, const ExecutableShared* shared, AtomId first, uint64_t valid)
+{
+    return shared->notext ? valid : executable_written_atoms(atoms, shared, first, valid);
+}
+
 // A dynamic PIE's ABS64 fixups in this lane's range of the atoms the loader writes (found 64 at a time, with
-// executable_written_atoms): how many, how many .rela.dyn relocates (to a dynamic symbol, R_X86_64_64; to the image,
+// executable_relocated_atoms): how many, how many .rela.dyn relocates (to a dynamic symbol, R_X86_64_64; to the image,
 // RELATIVE, when .relr.dyn can't: without RELR, or at an address that may be odd), and each atom's RELR words for the
 // rest: an atom's RELATIVE relocations at even addresses encoded from its first one's (executable_relr_add), so that
 // their words don't depend on where the layout puts the atom, and the section's size is known before it. A dense atom
@@ -6997,12 +7000,7 @@ static void executable_classify(const Link* link, ExecutableShared* shared, cons
     {
         const uint64_t remaining = end - first;
         const uint64_t valid = remaining >= 64 ? ~0ull : (1ull << remaining) - 1;
-        uint64_t selected = executable_written_atoms(atoms, shared, first, valid);
-        if (shared->notext)
-        {
-            selected |= executable_text_atoms(atoms, first, valid);
-        }
-        for (uint64_t left = selected; left != 0; left &= left - 1)
+        for (uint64_t left = executable_relocated_atoms(atoms, shared, first, valid); left != 0; left &= left - 1)
         {
             const AtomId atom = first + (AtomId)__builtin_ctzll(left);
             const bool dense = shared->relr && executable_class_is_written(atoms->class[atom]) &&
@@ -7065,7 +7063,7 @@ static bool executable_is_refused(const Link* link, const ExecutableShared* shar
                            (kind == BUSTER_LINK_FIXUP_PC32 || kind == BUSTER_LINK_FIXUP_PC64 || kind == BUSTER_LINK_FIXUP_ABS32 ||
                             kind == BUSTER_LINK_FIXUP_ABS32S || kind == BUSTER_LINK_FIXUP_ABS64) &&
                            (link->symbols.flags[target] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_FUNCTION;
-    // -z notext's ABS64s in text atoms take dynamic relocations instead (#5034); ABS32s still refuse, as GNU ld's do.
+    // With -z notext every atom's ABS64s take dynamic relocations instead (#5034); ABS32s still refuse, as GNU ld's do.
     const bool text = kind == BUSTER_LINK_FIXUP_ABS64 && !shared->notext && !canonical && !executable_class_is_written(atom_class);
     const bool module_kind = kind == BUSTER_LINK_FIXUP_DTPOFF32 || kind == BUSTER_LINK_FIXUP_DTPOFF64;
     const bool dynamic_tls = scope == BUSTER_EXECUTABLE_SCOPE_SHARED && (kind == BUSTER_LINK_FIXUP_TLSGD || kind == BUSTER_LINK_FIXUP_TLSLD ||
@@ -8814,15 +8812,11 @@ static void executable_dynamic_relocations(const Link* link, ExecutableShared* s
     {
         const uint64_t remaining = atoms_end - first;
         const uint64_t valid = remaining >= 64 ? ~0ull : (1ull << remaining) - 1;
-        // The written atoms, and with -z notext the text atoms whose ABS64s the counts classified (#5034).
-        uint64_t selected = executable_written_atoms(atoms, shared, first, valid);
-        if (shared->notext)
+        // The atoms whose ABS64s the counts classified (executable_classify).
+        for (uint64_t left = executable_relocated_atoms(atoms, shared, first, valid); left != 0; left &= left - 1)
         {
-            selected |= executable_text_atoms(atoms, first, valid);
-        }
-        for (uint64_t written = selected; written != 0; written &= written - 1)
-        {
-            const AtomId atom = first + (AtomId)__builtin_ctzll(written);
+            const AtomId atom = first + (AtomId)__builtin_ctzll(left);
+            const bool written = executable_class_is_written(atoms->class[atom]);
             const bool skipped = shared->relr && (shared->relr_words[atom] & BUSTER_EXECUTABLE_RELR_RELA) == 0;
             const FixupId begin = atoms->fixup_begin[atom];
             const FixupId end = skipped ? begin : begin + atoms->fixup_count[atom];
@@ -8839,7 +8833,7 @@ static void executable_dynamic_relocations(const Link* link, ExecutableShared* s
                     const bool outside = ((outside_mask >> k) & 1) != 0;
                     const uint8_t class = (kind & BUSTER_LINK_FIXUP_KIND) == BUSTER_LINK_FIXUP_ABS64 ? executable_abs64_class(link, shared, target, atoms->class[atom], outside)
                                                                                                          : BUSTER_EXECUTABLE_RELOCATION_NONE;
-                    const bool packed = shared->relr && executable_relr_eligible(atoms->alignment_log2[atom], fixups->offset[fixup]);
+                    const bool packed = shared->relr && written && executable_relr_eligible(atoms->alignment_log2[atom], fixups->offset[fixup]);
                     const int64_t addend = (kind & BUSTER_LINK_FIXUP_WIDE) != 0 ? fixups->wide_addends[(uint32_t)fixups->addend[fixup]] : fixups->addend[fixup];
                     const uint64_t place = layout->base + atoms->address[atom] + fixups->offset[fixup];
                     if (class == BUSTER_EXECUTABLE_RELOCATION_RELATIVE && !packed)
