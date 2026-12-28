@@ -152,9 +152,10 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                 {
                     _Static_assert(WF_TOK_INT == WF_TOK_IDENT + 1u, "WF_TOK_IDENT and WF_TOK_INT must be adjacent");
                     const uint32_t d = eng->tok_data[p];
-                    const uint32_t k1 = kinds[p + 1u];
+                    uint16_t pair;
+                    __builtin_memcpy(&pair, &kinds[p], sizeof(pair));
                     d_osp &= ~UINT32_C(0xf000);
-                    if (BUSTER_UNLIKELY((((uint32_t)k << 8) | k1) == (((uint32_t)WF_TOK_IDENT << 8) | WF_TOK_LPAREN)))
+                    if (BUSTER_UNLIKELY(pair == (((uint32_t)WF_TOK_LPAREN << 8) | WF_TOK_IDENT)))
                     {
                         eng->expr_io[0] = (uint64_t)p;
                         eng->expr_io[2] = (uint64_t)d_osp;
@@ -169,7 +170,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                     const WfBind bv = eng->binds[is_id ? d : 0u];
                     const WfVal imm_v = wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, (int32_t)d);
                     vtop = is_id ? bv : imm_v;
-                    if (BUSTER_UNLIKELY((((uint32_t)bv & BUSTER_WF_VAL_FAST_LOCAL) | (uint32_t)(k ^ WF_TOK_IDENT)) == 0u))
+                    if (BUSTER_UNLIKELY(is_id && !wf_bind_is_fast(bv)))
                     {
                         eng->mop_count = mc;
                         vtop = wf_leaf_warm(eng, p, wf_sreg[((d_osp >> 16) & 7u) + vsp]);
@@ -345,10 +346,13 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                     }
                 }
 #else
-#pragma clang loop vectorize(disable) unroll(disable)
-                while ((wf_role_lut[kinds[p]] & BUSTER_WF_ROLE_POSTFIX) != 0u)
+                // One action per following token. The high precedence band represents a postfix operand
+                // which consumes the value in place. A ')' can expose this band after a reduction.
+                uint8_t ik = kinds[p];
+                uint32_t push_op = wf_op_lut32[ik];
+                if (push_op == 0x1f0000u)
                 {
-                    const uint8_t pk = kinds[p];
+                    const uint8_t pk = ik;
                     const uint8_t sv = wf_sreg[((d_osp >> 16) & 7u) + vsp];
                     d_osp &= ~UINT32_C(0xf000);
                     if (BUSTER_LIKELY(pk == WF_TOK_ARROW || pk == WF_TOK_DOT))
@@ -380,8 +384,8 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                     vtop = wf_expr_postfix_slow_io_cold(eng);
                     p = (uint32_t)eng->expr_io[1];
                     mc = eng->mop_count;
+                    continue;
                 }
-                uint8_t ik = kinds[p];
 #endif
                 // 3. Infix / closing parens / stop (single-LUT dispatch via wf_op_lut32[256] -> kills 5 branches/token!)
                 if (BUSTER_UNLIKELY(((uint32_t)(ik == WF_TOK_RPAREN) & (uint32_t)(d_osp >= 0x01000000u)) != 0u))
@@ -392,21 +396,16 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                         d_osp -= 0x01000000u;
                         p += 1u;
                         ik = kinds[p];
-                        if ((wf_role_lut[ik] & BUSTER_WF_ROLE_POSTFIX) != 0u)
-                        {
-                            break;
-                        }
                     }
                     while (ik == WF_TOK_RPAREN && d_osp >= 0x01000000u);
+#if !BUSTER_WF_WALK_IR
+                    push_op = wf_op_lut32[ik];
+#endif
                 }
 
+#if BUSTER_WF_WALK_IR
                 uint32_t push_op = wf_op_lut32[ik];
-                if (BUSTER_UNLIKELY((push_op | otop) == 0u))
-                {
-                    done = true;
-                    break;
-                }
-                p += 1u;
+#endif
                 if (BUSTER_LIKELY(push_op < 0x100000u))
                 {
                     push_op |= (d_osp & 0xff000000u) & (0u - (uint32_t)(push_op != 0u));
@@ -414,7 +413,6 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                 else if (push_op == 0x1f0000u)
                 {
                     push_op = (d_osp & 0xff000000u) | 0xf0000u;
-                    p -= 1u;
                 }
                 else if (d_osp >= 0x01000000u || ((push_op & 1u) != 0u && (d_osp & 0x40u) != 0u))
                 {
@@ -426,16 +424,12 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                 }
 
                 // 4. Precedence-climb reduction
-                uint32_t thresh = push_op & UINT32_C(0xffff8000);
+                const uint32_t thresh = push_op & UINT32_C(0xffff8000);
 #pragma clang loop vectorize(disable) unroll(disable)
-                for (;;)
+                while (otop > thresh)
                 {
-                    uint32_t op_packed = otop;
+                    const uint32_t op_packed = otop;
 #if BUSTER_WF_WALK_IR
-                    if (otop <= thresh)
-                    {
-                        break;
-                    }
                     const uint32_t has_o = (uint32_t)((d_osp & 0x3fu) != 0u);
                     d_osp -= has_o;
                     const uint32_t popped = eng->expr_ostk[sb + (d_osp & 0x3fu)];
@@ -443,73 +437,24 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                     __asm__("" : "+r"(mo));
                     otop = popped & mo;
 #else
-                    WfVal left = 0u;
-                    if (otop <= thresh)
+                    if ((d_osp & 0x3fu) != 0u)
                     {
-                        // Fold a whole reduction at the edge between two operands. No operator stack entry,
-                        // value stack entry, or visit to the atom and postfix loops for the new right operand.
-                        // The normal push can make a register move, spill, diagnose overflow or flush the ring.
-                        // Leave all such cases to it before looking through the next two tokens.
-                        if (push_op == 0u || (push_op & 0xfff00080u) != 0u || push_op >= 0xf0000u)
-                        {
-                            break;
-                        }
-                        const uint32_t ak = kinds[p];
-                        const uint32_t next = wf_op_lut32[kinds[p + 1u]];
-                        const uint32_t op = push_op & ~UINT32_C(0x8000);
-                        const uint32_t cut = next & UINT32_C(0xffff8000);
-                        if ((uint32_t)(ak - WF_TOK_IDENT) > 1u || op <= cut ||
-                            ((BUSTER_WF_PUSH_MOVE_REGS >> ((uint32_t)vtop & 0x2fu)) & 1u) != 0u ||
-                            ((d_osp >> 16) & 7u) + vsp >= 5u || sb + vsp + 1u >= BUSTER_WF_EXPR_STACK_CAP ||
-                            (d_osp & 0x3fu) >= BUSTER_WF_EXPR_OSP_LIMIT || mc >= BUSTER_WF_MOP_RING_CAP - 128u)
-                        {
-                            break;
-                        }
-                        const uint32_t d = eng->tok_data[p];
-                        const bool id = ak == WF_TOK_IDENT;
-                        const WfBind value = eng->binds[id ? d : 0u];
-                        if (BUSTER_UNLIKELY(id && !wf_bind_is_fast(value)))
-                        {
-                            break;
-                        }
-                        left = vtop;
-                        vtop = id ? value : wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, (int32_t)d);
-                        d_osp &= ~UINT32_C(0xf000);
-                        op_packed = op;
-                        push_op = next;
-                        thresh = cut;
-                        p += 2u;
+                        d_osp -= 1u;
+                        otop = eng->expr_ostk[sb + (d_osp & 0x3fu)];
                     }
                     else
                     {
-                        if ((d_osp & 0x3fu) != 0u)
-                        {
-                            d_osp -= 1u;
-                            otop = eng->expr_ostk[sb + (d_osp & 0x3fu)];
-                        }
-                        else
-                        {
-                            otop = 0u;
-                        }
-                        if ((op_packed & 0x180u) == 0u)
-                        {
-                            if (BUSTER_UNLIKELY(vsp == 0u))
-                            {
-                                break;
-                            }
-                            vsp -= 1u;
-                            left = eng->expr_vstk[sb + vsp];
-                        }
+                        otop = 0u;
                     }
 #endif
                     if (BUSTER_LIKELY((op_packed & 0x180u) == 0u))
                     {
-#if BUSTER_WF_WALK_IR
                         if (BUSTER_UNLIKELY(vsp == 0u))
                         {
                             break;
                         }
                         vsp -= 1u;
+#if BUSTER_WF_WALK_IR
                         const WfB1Val lv = sink->vstk[sb + vsp];
                         const uint8_t tok = (uint8_t)((op_packed >> 9) & 0x3fu);
                         WfB1FnCtx* const fc = (WfB1FnCtx*)sink->fc_ptr;
@@ -517,7 +462,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                                : BUSTER_UNLIKELY(tok < WF_TOK_LOR) ? wf_b1_emit_assign(fc, tok, lv, vtop)
                                                                     : wf_b1_emit_binop(fc, tok, lv, vtop);
 #else
-                        const WfVal lv = left;
+                        const WfVal lv = eng->expr_vstk[sb + vsp];
                         const WfVal rv = vtop;
                         const uint8_t target_reg = ((push_op | otop) == 0u) ? (uint8_t)((d_osp >> 8) & 15u) : wf_sreg[((d_osp >> 16) & 7u) + vsp];
                         const uint32_t lv_lo = (uint32_t)lv;
@@ -713,6 +658,16 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                 }
 #endif
 
+                if ((push_op & 0xffffu) == 0u)
+                {
+                    if (push_op != 0u)
+                    {
+                        continue;
+                    }
+                    done = true;
+                    break;
+                }
+                p += 1u;
                 if (BUSTER_UNLIKELY((push_op & 0x80u) != 0u))
                 {
 #if BUSTER_WF_WALK_IR
@@ -742,16 +697,6 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                     mc = eng->mop_count;
 #endif
                     break;
-                }
-                if (BUSTER_UNLIKELY((push_op & 0xffffu) == 0u))
-                {
-                    if (push_op == 0u)
-                    {
-                        p -= 1u;
-                        done = true;
-                        break;
-                    }
-                    continue;
                 }
 #if !BUSTER_WF_WALK_IR
                 const uint32_t rslot = ((d_osp >> 16) & 7u) + vsp;
@@ -790,11 +735,8 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                 d_osp += (uint32_t)(otop != 0u);
 #else
                 eng->expr_vstk[sb + vsp++] = vtop;
-                if (otop != 0u)
-                {
-                    eng->expr_ostk[sb + (d_osp & 0x3fu)] = otop;
-                    d_osp += 1u;
-                }
+                eng->expr_ostk[sb + (d_osp & 0x3fu)] = otop;
+                d_osp += (uint32_t)(otop != 0u);
 #endif
                 otop = push_op & ~UINT32_C(0x8000);
 #if !BUSTER_WF_WALK_IR
