@@ -5,8 +5,8 @@ The reference tree is `1c4e6c05de1031a2c9f0b822fff075fa416a6d90`. Keep that tree
 comparisons. Use identical Clang 23.1.4 release flags from `src/buster/app/drivers.flags` and
 `BUSTER_HOST_ARCH=vector ./build.sh print-host-flags`.
 
-The [experiment archive](https://github.com/buster14a/buster-performance/tree/a9afde59caab1e08c24ecb1e4805474c6ce7141e/docs/measurements/wf4961-delta-cad166)
-contains independent source patches for all 217 trials through `hull4`,
+The [experiment archive](https://github.com/buster14a/buster-performance/tree/156ee3bbb16302faa48f45d7c03a64e39f596084/docs/measurements/wf4961-delta-cad166)
+contains independent source patches for all 223 trials through `hull10`,
 the build script, launch and counter samples, input identities, replay
 commands, analysis and differential tests. Later measurements follow on
 the [matching evidence branch](https://github.com/buster14a/buster-performance/tree/codex/wf4961-delta-cad166/docs/measurements/wf4961-delta-cad166).
@@ -1705,3 +1705,63 @@ with arm 1 as the numerator. The last encoder gained 1.0043× in
 SQLite user cycles but fell to 0.9859× in musl and 0.9868× in
 c-testsuite. A six-lane encoding pays a fixed cost even with one
 argument. Leave it out.
+
+## Follow the last reader through ELF emission
+
+The [active tile trial](https://github.com/buster14a/buster-performance/blob/156ee3bbb16302faa48f45d7c03a64e39f596084/docs/measurements/wf4961-delta-cad166/variants/hull1.patch)
+decouples the tile control block and a small lazy declaration slice
+from the full columns behind them. Allocate the two active views in
+the shared header page in a medium one-shot compile. The pipe and
+other tiers retain full frames. Now late readers can refer to the same
+tile independently of where each column lives.
+
+The first limit is the lifetime of a deferred function. I tried
+sharing a byte column between the lexer and brace depths in a
+short unit. Restoring the full buffer after lowering broke musl
+`src/math/exp.c` at line 41. Waiting for the next refill **still**
+failed. A probe showed 5,565 tokens consumed, an empty refill at EOF,
+then late emission of functions at 4,172 and 4,908. These readers use
+the depths in place. The second body saw zero depth at token 4,971
+and rejected a valid statement. Case 1 of the [regression generator](https://github.com/buster14a/buster-performance/blob/156ee3bbb16302faa48f45d7c03a64e39f596084/docs/measurements/wf4961-delta-cad166/checks/hull.inc)
+reproduces the problem. Keep the final depths through late emission
+and limit the short depth column to a final tile with no deferred tail.
+Both lexer paths can use the space before then. A crossing copies the
+lengths the interner still needs and retains the original capacity.
+
+| Cumulative trial | Lua | musl | c-testsuite |
+| --- | ---: | ---: | ---: |
+| Control, `shelf10` | 986 | 24,548 | 7,652 |
+| Separate active tile views, `hull1` | 946 | 21,914 | 7,508 |
+| Also borrow raw lengths, `hull4` | 946 | 21,914 | 7,508 |
+| Keep final depths there, `hull6` | 944 | 21,844 | 7,505 |
+| Prefix of 64 header entries, `hull7` | 940 | 20,515 | 7,440 |
+| Also cover direct lexing, `hull8` | 936 | 19,390 | 7,381 |
+| Keep only needed linkage history, `hull9` | 896 | 17,287 | 7,381 |
+| Start the native object here, `hull10` | 867 | 15,853 | 7,312 |
+
+These are resident 4 KiB pages in the general arena summed over the
+project in pass 0 of each [page probe](https://github.com/buster14a/buster-performance/tree/156ee3bbb16302faa48f45d7c03a64e39f596084/docs/measurements/wf4961-delta-cad166/cloud).
+They exclude the shared page. The `hull8x` subrange probe attributes
+1,153 musl pages to a log of linkage changes and 1,161 to the current
+linkage byte of each name. Outside preamble reuse only weak labels
+need the historical entries. Preserve their order and the full change
+count for diagnostics. Keep the current bytes beside the identifier
+table until the table grows. The native writer can similarly start a
+16 KiB object in place. Use the existing capacity check at a flush to
+move live code if needed. Before writing ELF records, bound the whole
+string table by the name lengths and choose the full output slab for
+any alternate spelling or possible overflow.
+
+The [wall run](https://github.com/buster14a/buster-performance/blob/156ee3bbb16302faa48f45d7c03a64e39f596084/docs/measurements/wf4961-delta-cad166/runs/hull-time.tsv)
+covers the first five successful alternatives after the control,
+14 rotated and reversed rounds. `hull8` reduced median musl minor faults
+from 79,681 to 74,534. Median elapsed time went from 268.02 to
+268.73 ms. The seven-project paired wall ratio was 0.9998×. Reducing
+resident pages does not establish a speedup.
+
+`hull10` matched all 1,593 builds, 24,576 generated programs and
+1,088 [header fixtures](https://github.com/buster14a/buster-performance/blob/156ee3bbb16302faa48f45d7c03a64e39f596084/docs/measurements/wf4961-delta-cad166/checks/vfsroll.c)
+including exact dependency output. Its sanitizer build matched the
+full projects and 2,688 more cases. Both auxiliary drivers built and
+the optimizing driver matched another 2,064 generated programs.
+Keep these as separate experiments pending the hardware results.
