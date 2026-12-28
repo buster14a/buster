@@ -4703,6 +4703,52 @@ static WfB1Val wf_b1_emit_unary_other_cold(WfB1FnCtx* fc, uint8_t tok_op, WfB1Va
     return res;
 }
 
+// The optimizer's type of a pointer to the function type FUNCTION if a call of it returns a pointer to something volatile or atomic, or else 0.
+BUSTER_WF_OPT_B1_COLD_OZ
+static uint32_t wf_b1_fn_ptr_opt_type(WfOptCtx* opt, uint32_t function)
+{
+    uint32_t type = 0u;
+    if (function < opt->type_count && opt->types[function].kind == WF_OPT_TY_FUNC)
+    {
+        const uint32_t sig = opt->types[function].target;
+        const uint32_t result = sig != 0u && sig < opt->fn_sig_count ? opt->fn_sigs[sig].ret_ty : 0u;
+        type = result < opt->type_count && opt->types[result].meta_flags != 0u ? wf_opt_make_ptr(opt, function, 0u, 0u, 0u) : 0u;
+    }
+    return type;
+}
+
+// The optimizer's type of the address of V. It matters only for what is volatile or atomic there, and is 0 otherwise. A member of a
+// volatile structure has the mark on its place alone.
+BUSTER_WF_OPT_B1_COLD_OZ
+static uint32_t wf_b1_address_opt_type(WfB1FnCtx* fc, WfB1Val v)
+{
+    WfOptCtx* const opt = fc->opt;
+    const uint32_t own = wf_b1_v_opt_ty(v);
+    const uint32_t name = wf_b1_v_kind(v) == WF_B1_V_FN_SYM ? wf_b1_v_fn_ident(v) : 0u;
+    const bool is_volatile = (wf_b1_v_mfl(v) & BUSTER_WF_IR_F_VOLATILE) != 0u;
+    uint32_t type = 0u;
+    if (opt == NULL)
+    {
+        // Nothing keeps types.
+    }
+    else if (name != 0u)
+    {
+        type = name < opt->ident_meta_cap ? wf_b1_fn_ptr_opt_type(opt, opt->ident_meta[name].opt_ty) : 0u;
+    }
+    else if (own < opt->type_count && (is_volatile || opt->types[own].meta_flags != 0u))
+    {
+        const uint32_t target = own != 0u ? own : wf_opt_type_from_wftype(fc->eng, opt, wf_ty_strip_bitfield(v.wf_ty));
+        type = wf_opt_make_ptr(opt, wf_opt_add_quals(opt, target, is_volatile ? BUSTER_WF_OPT_Q_VOLATILE : 0u, BUSTER_WF_OPT_TF_MAY_ALIAS, 0u), 0u, 0u, 0u);
+    }
+    return type;
+}
+
+// Whether the type T is a pointer to a function, and not one to such a pointer.
+static inline bool wf_b1_points_to_function(uint32_t t)
+{
+    return wf_ty_is_fnptr(t) && (t & 3u) == 3u && (t & BUSTER_WF_TY_PTR_MASK) == (UINT32_C(1) << BUSTER_WF_TY_PTR_SHIFT);
+}
+
 BUSTER_WF_OPT_B1_COLD_OZ
 static WfB1Val wf_b1_emit_unary(WfB1FnCtx* fc, uint8_t tok_op, WfB1Val rhs)
 {
@@ -4728,7 +4774,7 @@ static WfB1Val wf_b1_emit_unary(WfB1FnCtx* fc, uint8_t tok_op, WfB1Val rhs)
             {
                 pty = wf_ty_pointer_to(fc->eng, rty);
             }
-            res = wf_b1_make_rval(ptr, pty, 0u);
+            res = wf_b1_make_rval(ptr, pty, wf_b1_address_opt_type(fc, rhs));
         }
         else if (tok_op == WF_TOK_STAR && rk == WF_B1_V_FN_SYM)
         {
@@ -4743,8 +4789,7 @@ static WfB1Val wf_b1_emit_unary(WfB1FnCtx* fc, uint8_t tok_op, WfB1Val rhs)
             }
             const uint32_t ptr = wf_b1_materialize_rval(fc, rhs);
             const uint32_t roty = wf_b1_v_opt_ty(rhs);
-            if (wf_ty_is_fnptr(decayed) && (decayed & 3u) == 3u &&
-                (decayed & BUSTER_WF_TY_PTR_MASK) == (UINT32_C(1) << BUSTER_WF_TY_PTR_SHIFT))
+            if (wf_b1_points_to_function(decayed))
             {
                 uint32_t fn_oty = roty;
                 if (fc->opt != NULL && roty != 0u && roty < fc->opt->type_count &&
@@ -5133,6 +5178,11 @@ static WfB1Val wf_b1_emit_index(WfB1FnCtx* fc, WfB1Val base, WfB1Val idx)
         else if (BUSTER_UNLIKELY(!b_is_ptr && wf_ty_is_vector(fc->eng, wf_ty_strip_bitfield(base.wf_ty))))
         {
             res = wf_b1_vec_index(fc, base, idx);
+        }
+        else if (BUSTER_UNLIKELY(wf_b1_points_to_function(b_is_ptr ? base.wf_ty : idx.wf_ty)))
+        {
+            // `*` gives such a pointer back, so without this any number of subscripts would pass (#5564).
+            wf_b1_invalid(fc->eng, "a subscript with a pointer to a function");
         }
         else
         {
