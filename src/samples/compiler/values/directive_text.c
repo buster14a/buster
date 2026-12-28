@@ -59,6 +59,44 @@ int dt_long_if(void)
 #endif
 }
 
+// The header of a __has_include behind macros (#6208): one bit for each condition that holds.
+#define DT_MISSING "directive_text_missing.h"
+#define DT_ANGLED <stddef.h>
+#define DT_NAMES(x) <x.h>
+#define DT_SPELL(x) #x
+#define DT_SAME(x) x
+#define DT_BEHIND DT_SAME(DT_ANGLED)
+int dt_has_macro(void)
+{
+    int found = 0;
+#if __has_include(DT_HEADER)
+    found |= 1;
+#endif
+#if __has_include(DT_MISSING)
+    found |= 2;
+#endif
+#if __has_include(DT_ANGLED) && !__has_include(DT_MISSING)
+    found |= 4;
+#endif
+#if __has_include(DT_NAMES(stddef))
+    found |= 8;
+#endif
+#if __has_include(DT_NAMES(directive_text_missing))
+    found |= 16;
+#endif
+#if __has_include(DT_SPELL(directive_text.h))
+    found |= 32;
+#endif
+#if 0
+#elif defined(DT_HEADER) && __has_include(DT_BEHIND)
+    found |= 64;
+#endif
+#if __has_include_next(DT_ANGLED)
+    found |= 128;
+#endif
+    return found;
+}
+
 #line 500 "directive.c"
 int dt_line(void) { return __LINE__; }
 const char* dt_file(void) { return __FILE__; }
