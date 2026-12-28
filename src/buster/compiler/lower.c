@@ -28731,6 +28731,12 @@ static uint32_t wf_lower_local_decl_loop_cold(
                     const WfBind prev_fb = eng->binds[vid];
                     const uint32_t lead_req = eng->decl_req_align;
                     eng->vm_eval = false;
+                    if (item_params == 0u)
+                    {
+                        // Before the list is read, which could be an old-style definition's.
+                        p = wf_group_end(kinds, params, stmt_semi);
+                        wf_local_fn_def_check_cold(eng, params, p, stmt_semi);
+                    }
                     if (wf_bind_sym_kind(prev_fb) != WF_SYM_FUNC || !wf_fn_has_prototype_cold(eng, vid))
                     {
                         const WfBind fb = wf_bind_block_proto_cold(eng, vid, dty, params, stmt_semi);
@@ -28743,24 +28749,6 @@ static uint32_t wf_lower_local_decl_loop_cold(
                             wf_set_bind(eng, vid, fb);
                             wf_set_ty_extra(eng, vid, dex);
                         }
-                    }
-                    if (item_params == 0u)
-                    {
-                        uint32_t pd = 1u;
-                        p += 1u;
-                        while (p < stmt_semi && pd > 0u)
-                        {
-                            if (kinds[p] == WF_TOK_LPAREN)
-                            {
-                                pd += 1u;
-                            }
-                            else if (kinds[p] == WF_TOK_RPAREN)
-                            {
-                                pd -= 1u;
-                            }
-                            p += 1u;
-                        }
-                        wf_local_fn_def_check_cold(eng, params, p, stmt_semi);
                     }
                     eng->decl_req_align = lead_req;
                     p = wf_skip_declarator_attrs(eng, p, stmt_semi, vid);
@@ -34779,6 +34767,23 @@ static uint32_t wf_parse_param_array_extent_cold(WfEngine* eng, uint32_t* pos_io
     return dim;
 }
 
+// An undeclared or misspelt type is one of these names (C17 6.7.6.3p3, #5976).
+#define BUSTER_WF_NAMES_ALONE "a parameter list without types is only allowed in a function definition"
+
+typedef struct WfFnParamRes WfFnParamRes;
+struct WfFnParamRes
+{
+    uint32_t* dst_pids; // wf_param_pack's words
+    uint32_t* dst_ptys;
+    uint32_t nparams;
+    uint32_t p64_mask;
+    bool is_variadic;
+    bool has_special;
+    bool record_sig;
+    bool may_be_names; // set by the caller: the list may be an old-style definition's, `(a, b)`
+    bool has_names;    // and it is one
+};
+
 // Reads the prototype parameter at p, whose list starts at first, and returns the position of the `,` or `)` after it.
 // Its declarator, named or abstract, is parsed in full and adjusted as a parameter (C17 6.7.6.3p7-8). A parameter that
 // can't be read fails the compile and returns count: a list read in part would drop its definition or give its calls
@@ -34787,7 +34792,7 @@ BUSTER_WF_COLD_OZ
 static uint32_t wf_parse_fn_param_slow_cold(
     WfEngine* eng, uint32_t first, uint32_t p, uint32_t count,
     uint32_t* dst_pids, uint32_t* dst_ptys, uint32_t* nparams_io, uint32_t* p64_mask_io,
-    bool* has_special_io, bool* record_sig_io)
+    bool* has_special_io, bool* record_sig_io, WfFnParamRes* list)
 {
     const WfTile* const tile = eng->tile;
     const uint8_t* const kinds = tile->kind;
@@ -34863,6 +34868,8 @@ static uint32_t wf_parse_fn_param_slow_cold(
         // before this one and the one after it are too. Any other unknown name is a missing type.
         pid = datas[p++];
         pty = wf_ty_scalar(2u, false);
+        list->has_names = true;
+        fail = list->may_be_names ? NULL : BUSTER_WF_NAMES_ALONE;
     }
     else
     {
@@ -34950,18 +34957,6 @@ static uint32_t wf_vm_list_cold(WfEngine* eng, uint32_t first)
     }
     return wf_vm_keep_cold(eng, first, depth == 0u ? e - first : 0u, false);
 }
-
-typedef struct WfFnParamRes WfFnParamRes;
-struct WfFnParamRes
-{
-    uint32_t* dst_pids; // wf_param_pack's words
-    uint32_t* dst_ptys;
-    uint32_t nparams;
-    uint32_t p64_mask;
-    bool is_variadic;
-    bool has_special;
-    bool record_sig;
-};
 
 BUSTER_WF_WARM_FE
 static uint32_t wf_parse_fn_params_cold(
@@ -35142,7 +35137,7 @@ static uint32_t wf_parse_fn_params_cold(
             }
         }
 
-        p = wf_parse_fn_param_slow_cold(eng, first, p, count, dst_pids, dst_ptys, &nparams, &p64_mask, &has_special_param, &record_sig);
+        p = wf_parse_fn_param_slow_cold(eng, first, p, count, dst_pids, dst_ptys, &nparams, &p64_mask, &has_special_param, &record_sig, io);
         if (BUSTER_UNLIKELY(p >= count))
         {
             break;
@@ -35211,6 +35206,7 @@ static void wf_enter_vm_params_cold(WfEngine* eng, uint32_t list, uint32_t npara
         WfFnParamRes pr = {
             .dst_pids = ids,
             .dst_ptys = tys,
+            .may_be_names = true,
         };
         eng->vm_live = 0u;
         eng->vm_eval = true;
@@ -37437,6 +37433,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                     bool has_special_param = false;
                     bool record_sig = false;
                     bool kr_definition = false;
+                    bool names_alone = false;
                     uint32_t vm_list = 0u;
                     uint32_t po = eng->qfn_pused;
                     uint32_t* dst_pids;
@@ -37472,6 +37469,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                         WfFnParamRes pr = {
                             .dst_pids = dst_pids,
                             .dst_ptys = dst_ptys,
+                            .may_be_names = pk_after != WF_TOK_SEMI && pk_after != WF_TOK_COMMA,
                         };
                         const uint32_t list_s = p + 1u;
                         eng->vm_params = false; // an earlier prototype's
@@ -37485,6 +37483,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                         is_variadic = pr.is_variadic;
                         has_special_param = pr.has_special;
                         record_sig = pr.record_sig;
+                        names_alone = pr.has_names;
                     }
                     if (BUSTER_UNLIKELY(item_end != 0u))
                     {
@@ -37514,6 +37513,10 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                             kr_definition = true;
                             wf_expect(eng, p < count && kinds[p] == WF_TOK_LBRACE, p);
                         }
+                    }
+                    if (BUSTER_UNLIKELY(names_alone && (kinds[p] == WF_TOK_SEMI || kinds[p] == WF_TOK_COMMA)))
+                    {
+                        wf_fail_cold(eng, BUSTER_WF_NAMES_ALONE); // behind an attribute or an assembler name
                     }
                     uint64_t kr_promoted_mask = 0u;
                     if (BUSTER_UNLIKELY(kr_definition))
@@ -37987,6 +37990,7 @@ static void wf_emit_one_deferred_inline_cold(
             WfFnParamRes pr = {
                 .dst_pids = eng->param_ids_ext,
                 .dst_ptys = eng->param_types_ext,
+                .may_be_names = true,
             };
             eng->vm_params = false;
             (void)wf_parse_fn_params_cold(eng, p_start, p_limit, d->ret_ty, &pr);

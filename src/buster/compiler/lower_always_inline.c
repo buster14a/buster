@@ -463,6 +463,7 @@ static uint32_t wf_ai_read_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t def_id
             WfFnParamRes pr = {
                 .dst_pids = st->param_ids + st->param_used,
                 .dst_ptys = st->param_types + st->param_used,
+                .may_be_names = true,
             };
             eng->vm_params = false;
             (void)wf_parse_fn_params_cold(eng, base, rp + 2u, ret, &pr);

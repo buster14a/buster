@@ -5107,6 +5107,7 @@ static void wf_opt_lower_base_cold(WfEngine* eng, const WfOptFnDesc* fn, uint8_t
         WfFnParamRes pr = {
             .dst_pids = eng->param_ids_ext,
             .dst_ptys = eng->param_types_ext,
+            .may_be_names = true,
         };
         eng->vm_params = false;
         (void)wf_parse_fn_params_cold(eng, 1u, bpos, fn->wf_ret_ty, &pr);

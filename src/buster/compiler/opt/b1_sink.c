@@ -5534,7 +5534,7 @@ static uint32_t wf_sink_local_decl_special_cold(WfB1SinkCtx* sink, const WfB1dDe
     }
     else if (d->is_fn_proto && d->params != 0u && kinds[d->params + 1u] == WF_TOK_IDENT && !wf_sink_is_decl_ident(sink, datas[d->params + 1u]))
     {
-        wf_b1_error(eng, "a function's declaration names its parameters without their types");
+        wf_b1_error(eng, BUSTER_WF_NAMES_ALONE);
     }
     else if (d->is_vla && (ds->is_static || ds->is_extern || ds->is_thread_local))
     {
@@ -6252,6 +6252,7 @@ static void wf_b1_sink_resolve_lazy_params_cold(WfEngine* eng, const WfOptFnDesc
     WfFnParamRes pr = {
         .dst_pids = eng->param_ids_ext,
         .dst_ptys = eng->param_types_ext,
+        .may_be_names = true,
     };
     eng->vm_params = false;
     (void)wf_parse_fn_params_cold(eng, 1u, bpos, fn->wf_ret_ty, &pr);

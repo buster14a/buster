@@ -2479,6 +2479,38 @@ static const WfVlRow wf_vl_prototype[] = {
     { "int f(int k) + { return k; }", "unexpected '{' after '+'", false },
 };
 
+// A parameter list of names alone is an old-style definition's (C17 6.7.6.3p3). Anywhere else each is a type that nothing declares, which
+// was an `int` (#5976).
+#define BUSTER_WF_VL_NAMES "a parameter list without types is only allowed in a function definition"
+static const WfVlRow wf_vl_names_alone[] = {
+    { "double f(double (*g)(real, other), double a, double b) { return g(b, a); }", BUSTER_WF_VL_NAMES, false },
+    { "int (*g)(unknown);", BUSTER_WF_VL_NAMES, false },
+    { "typedef int (*G)(unknown);", BUSTER_WF_VL_NAMES, false },
+    { "typedef int G(a, b);", BUSTER_WF_VL_NAMES, false },
+    { "struct S { int (*m)(unknown); } s;", BUSTER_WF_VL_NAMES, false },
+    { "int g(a, b); int f(void) { return g(1, 2); }", BUSTER_WF_VL_NAMES, false },
+    { "double g(a); double f(void) { return g(1); }", BUSTER_WF_VL_NAMES, false },
+    { "int x, g(a);", BUSTER_WF_VL_NAMES, false },
+    { "int g(a) __attribute__((unused)); int f(void) { return g(1); }", BUSTER_WF_VL_NAMES, false },
+    { "int g(a) __asm__(\"other\"); int f(void) { return g(1); }", BUSTER_WF_VL_NAMES, false },
+    { "int f(int g(unknown), int k) { return k; }", BUSTER_WF_VL_NAMES, false },
+    { "int f(a) int (*a)(b); { return 0; }", BUSTER_WF_VL_NAMES, false },
+    { "int (*f(int a))(unknown) { return 0; }", BUSTER_WF_VL_NAMES, false },
+    { "int f(int k) { int (*h)(unknown) = 0; return k; }", BUSTER_WF_VL_NAMES, false },
+    { "int f(int k) { int h(unknown); return h(k); }", BUSTER_WF_VL_NAMES, false },
+    { "int f(int k) { typedef int H(unknown); return k; }", BUSTER_WF_VL_NAMES, false },
+    { "int f(void *p) { return ((int (*)(unknown))p)(1); }", BUSTER_WF_VL_NAMES, false },
+    { "int x = sizeof(int (*)(unknown));", BUSTER_WF_VL_NAMES, false },
+    { "__typeof__(int (*)(a)) p;", BUSTER_WF_VL_NAMES, false },
+    { "int f(int (*g)(), int k) { return g(k); }", NULL, true },
+    { "int f(a) int a; { return a; }", NULL, true },
+    { "int f(a, b) long b; int a; { return a + b; }", NULL, true },
+    { "int f(a) __attribute__((unused)) int a; { return a; }", NULL, true },
+    { "int (*f(a, b))(int) int a, b; { return 0; }", NULL, true },
+    { "static inline int f(a) int a; { return a; } int h(void) { return f(1); }", NULL, true },
+    { "typedef int T; int f(T, T); int g(void) { return f(1, 2); }", NULL, true },
+};
+
 // An attribute behind a declarator's `*` or in front of a later declarator (#6176) names nothing.
 static const WfVlRow wf_vl_attribute_alone[] = {
     { "int * __attribute__((unused));", NULL, false },
@@ -2710,6 +2742,7 @@ static const WfVlGroup wf_vl_groups[] = {
     // function or in one with over 96 bytes of stack arguments, compile under clang; a request that is not a power of two
     // fails under both. wf_vl_align_edge runs the largest supported cases.
     { "align", BUSTER_WF_VL_ROWS(wf_vl_align), .clang = WF_VL_CLANG_ACCEPTS },
+    { "names alone", BUSTER_WF_VL_ROWS(wf_vl_names_alone), .standard = "-std=gnu17" },
     { "attribute alone", BUSTER_WF_VL_ROWS(wf_vl_attribute_alone) },
     { "declarator", BUSTER_WF_VL_ROWS(wf_vl_declarator), .clang = WF_VL_CLANG_ACCEPTS },
     { "align, invalid", BUSTER_WF_VL_ROWS(wf_vl_align_invalid) },
