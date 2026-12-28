@@ -329,10 +329,10 @@ static uint64_t link_benchmark_spawn(char* const* arguments, const char* output_
     struct rusage ignored;
     int waited_status = 0;
     pid_t child = 0;
-    const uint64_t start = executable_now();
+    const uint64_t start = os_now_ns();
     const bool spawned = ready && posix_spawnp(&child, arguments[0], &actions, 0, arguments, environ) == 0;
     const pid_t waited = spawned ? wait4(child, &waited_status, 0, usage != 0 ? usage : &ignored) : -1;
-    const uint64_t end = executable_now();
+    const uint64_t end = os_now_ns();
     if (initialized)
     {
         posix_spawn_file_actions_destroy(&actions);
