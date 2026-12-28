@@ -2474,7 +2474,7 @@ static int tf_cmd_self_test(const TfCfg* cfg)
         char known_file[PATH_MAX];
         char known_match[PATH_MAX];
         char known_wrong[PATH_MAX];
-        char ro_dir[PATH_MAX];
+        char taken_dir[PATH_MAX];
         char log[PATH_MAX];
         snprintf(sample, sizeof(sample), "%s/sample.c", dir);
         snprintf(big, sizeof(big), "%s/big.c", dir);
@@ -2483,7 +2483,7 @@ static int tf_cmd_self_test(const TfCfg* cfg)
         snprintf(known_file, sizeof(known_file), "%s/known.tsv", dir);
         snprintf(known_match, sizeof(known_match), "%s/known_match.tsv", dir);
         snprintf(known_wrong, sizeof(known_wrong), "%s/known_wrong.tsv", dir);
-        snprintf(ro_dir, sizeof(ro_dir), "%s/ro", dir);
+        snprintf(taken_dir, sizeof(taken_dir), "%s/taken", dir);
         snprintf(log, sizeof(log), "%s/st.log", dir);
         // Valid C file with directives (which must never be mutated) and varied C constructs.
         static const char sample_src[] =
@@ -2632,14 +2632,17 @@ static int tf_cmd_self_test(const TfCfg* cfg)
         }
         if (ok)
         {
-            ok = mkdir(ro_dir, 0755) == 0 && chmod(ro_dir, 0555) == 0;
+            // A directory where the worker's file belongs refuses root's write as well, which 0555 doesn't.
+            char taken[PATH_MAX + 16];
+            snprintf(taken, sizeof(taken), "%s/w0.c", taken_dir);
+            ok = mkdir(taken_dir, 0755) == 0 && mkdir(taken, 0755) == 0;
             if (ok)
             {
-                char* av_ro[] = { (char*)cfg->self, "run", "--cc", (char*)cfg->cc_bin[0], "--opt", (char*)cfg->opt_bin[0], "--dir", ro_dir, "--seed", "7", "--cases", "5", "--jobs", "1", sample, NULL };
-                ok = tf_self_expect("unwritable dir", av_ro, 2, "cannot write mutant", log, NULL, 0u);
+                char* av_ro[] = { (char*)cfg->self, "run", "--cc", (char*)cfg->cc_bin[0], "--opt", (char*)cfg->opt_bin[0], "--dir", taken_dir, "--seed", "7", "--cases", "5", "--jobs", "1", sample, NULL };
+                ok = tf_self_expect("unwritable file", av_ro, 2, "cannot write mutant", log, NULL, 0u);
             }
-            (void)chmod(ro_dir, 0755);
-            (void)rmdir(ro_dir);
+            (void)rmdir(taken);
+            (void)rmdir(taken_dir);
         }
         if (ok)
         {
