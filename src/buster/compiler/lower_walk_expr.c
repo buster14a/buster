@@ -475,7 +475,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                         const uint8_t tok = (uint8_t)((op_packed >> 9) & 0x3fu);
                         if (tok == WF_TOK_ASSIGN)
                         {
-                            const uint32_t lm = (lv_ty & BUSTER_WF_TY_PTR_MASK) != 0u ? BUSTER_WF_TY_ARRAY : ~7u;
+                            const uint32_t lm = (lv_ty & BUSTER_WF_TY_PTR_MASK) != 0u ? eng->ptr_assign_cold : ~7u;
                             const uint32_t rm = (rv_ty & BUSTER_WF_TY_PTR_MASK) != 0u ? BUSTER_WF_TY_ARRAY : ~7u;
                             const uint32_t lsz = (lv_ty & BUSTER_WF_TY_PTR_MASK) != 0u ? 3u : (lv_ty & 3u);
                             const uint32_t rsz = (rv_ty & BUSTER_WF_TY_PTR_MASK) != 0u ? 3u : (rv_ty & 3u);

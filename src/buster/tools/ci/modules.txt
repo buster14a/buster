@@ -125,8 +125,8 @@ module lex         src/buster/compiler/lex.c
 module constant    src/buster/compiler/constant.c
 module lower       src/buster/compiler/lower.c src/buster/compiler/lower_c17.c \
                    src/buster/compiler/lower_always_inline.c src/buster/compiler/lower_decl_phrase.c \
-                   src/buster/compiler/lower_token_pairs.c src/buster/compiler/lower_dead_code.c src/buster/compiler/lower_walk_expr.c \
-                   src/buster/compiler/lower_walk_body.c
+                   src/buster/compiler/lower_token_pairs.c src/buster/compiler/lower_dead_code.c src/buster/compiler/lower_atomic.c \
+                   src/buster/compiler/lower_walk_expr.c src/buster/compiler/lower_walk_body.c
 module unit        src/buster/compiler/unit.c
 module preamble
 module trace
@@ -243,7 +243,7 @@ moves number       src/buster/compiler/constant.c wf_real_*
 moves type         src/buster/compiler/lower.c wf_type_pointee_size wf_type_pointee_size_rare wf_type_byte_size wf_type_align \
                    wf_atomic_adjust_type_cold wf_new_struct_sid wf_check_object_type_cold wf_ty_is_incomplete
 moves engine       src/buster/compiler/lower.c wf_checks_on
-moves type         src/buster/compiler/lower_c17.c wf_ty_deref_ext wf_ty_fnptr_desc_get wf_ty_fnptr_from_params_cold wf_array_word_cold wf_fnptr_* \
+moves type         src/buster/compiler/lower_c17.c wf_ty_deref_ext wf_ty_pointee_word wf_ty_fnptr_desc_get wf_ty_fnptr_from_params_cold wf_array_word_cold wf_fnptr_* \
                    wf_fn_sig_same wf_ty_is_vla
 # An enum's body gives its names and prototypes their type and lets go of queued functions, which only lower has.
 moves lower        src/buster/compiler/type.c wf_enum_complete_cold wf_enum_refresh_names_cold
