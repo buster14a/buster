@@ -3846,6 +3846,110 @@ static void executable_test_frame_overflow(ExecutableTestTally* tally)
         executable_test_big_cie(&frames, 1, 0x00, 0);
         executable_test_frame_overflow_check(tally, &tables, &names, &atom_bytes, &frames, marks, again, entries, expected, &shared, references, UINT32_MAX, 9,
                                              "unreferenced unindexable ninth CIE refused", 0);
+
+        // Focused scratch-exhaustion control isolating the exact initial (64 entries = 512 B, 9th CIE) and
+        // growth (64 -> 128 entries = 1024 B, 73rd CIE) allocations in executable_cie_overflow_push.
+        Scratch probe = scratch_begin(0);
+        const bool probe_ready = probe.arena != 0 && arena_push(probe.arena, 0, sizeof(uint64_t)) != 0;
+        executable_test_expect(tally, probe_ready, "focused overflow OOM scratch probe", 0);
+        if (probe_ready)
+        {
+            const uint64_t base_length = probe.arena->length;
+            const uint64_t saved_capacity = probe.arena->capacity;
+            static const uint32_t oom_counts[] = { 9, 72, 73, 73 };
+            static const uint64_t oom_budgets[] = {
+                63 * sizeof(uint64_t),
+                127 * sizeof(uint64_t),
+                127 * sizeof(uint64_t),
+                128 * sizeof(uint64_t),
+            };
+            static const uint64_t pass_budgets[] = {
+                64 * sizeof(uint64_t),
+                127 * sizeof(uint64_t),
+                128 * sizeof(uint64_t),
+                128 * sizeof(uint64_t),
+            };
+            for (uint32_t k = 0; k < BUSTER_ARRAY_LENGTH(oom_counts); k += 1)
+            {
+                const uint32_t n = oom_counts[k];
+                const bool malformed = k == 3;
+                frames.size = 0;
+                frames.cie_count = 0;
+                frames.fde_count = 0;
+                frames.fixup_count = 0;
+                for (uint32_t i = 0; i < n; i += 1)
+                {
+                    const uint32_t cie = executable_test_big_cie(&frames, 1, BUSTER_EXECUTABLE_EH_PE_PCREL_SDATA4, 0);
+                    executable_test_big_fde(&frames, cie, 1 + i % BUSTER_EXECUTABLE_TEST_FRAMES_SYMBOLS, (int64_t)(16 * i), BUSTER_LINK_FIXUP_PC32, 16);
+                }
+                if (malformed)
+                {
+                    const uint32_t bad_ptr = 4;
+                    memcpy(frames.bytes + frames.fde_offsets[n - 1] + 4, &bad_ptr, 4);
+                }
+                tables.length = 0;
+                names.length = 0;
+                atom_bytes.length = 0;
+                const LinkCapacity oom_cap = {
+                    .names = 16,
+                    .atoms = 4,
+                    .symbols = BUSTER_EXECUTABLE_TEST_FRAMES_SYMBOLS + 4,
+                    .fixups = frames.fixup_count + 4,
+                    .wide_addends = 8,
+                };
+                Link link;
+                bool built = link_initialize(&link, &tables, &names, oom_cap);
+                for (uint32_t s = 1; built && s <= BUSTER_EXECUTABLE_TEST_FRAMES_SYMBOLS; s += 1)
+                {
+                    char name[16];
+                    snprintf(name, sizeof(name), "function_%u", s);
+                    built = executable_test_symbol(&link, name, BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_FUNCTION) == s;
+                    link.symbols.reference[s] = references[s];
+                }
+                const AtomId atom = built ? executable_test_big_atom(&link, &atom_bytes, &frames) : 0;
+                executable_test_expect(tally, atom != 0, "focused overflow OOM atom", k);
+                if (atom != 0)
+                {
+                    bool plain = true;
+                    ExecutableCieCache oom_cache = { 0 };
+                    probe.arena->capacity = base_length + oom_budgets[k];
+                    const uint32_t tight_count = executable_eh_frame(&link, atom, marks, &plain, &oom_cache);
+                    const uint64_t tight_after = probe.arena->length;
+                    probe.arena->capacity = saved_capacity;
+                    if (k == 0 || k == 2)
+                    {
+                        executable_test_expect(tally, tight_count == UINT32_MAX && !plain && oom_cache.out_of_memory && tight_after == base_length,
+                                               k == 0 ? "initial 64-entry overflow push OOM at 504 B" : "64->128 overflow growth push OOM at 1016 B", n);
+                    }
+                    else if (k == 1)
+                    {
+                        executable_test_expect(tally, tight_count == n && !plain && !oom_cache.out_of_memory && tight_after == base_length,
+                                               "72 CIEs succeed without growth at 1016 B", n);
+                    }
+                    else
+                    {
+                        executable_test_expect(tally, tight_count == UINT32_MAX && !plain && !oom_cache.out_of_memory && tight_after == base_length,
+                                               "malformed 73-CIE atom at exact 1024 B budget does not set out_of_memory", n);
+                    }
+                    if (k == 0 || k == 2)
+                    {
+                        plain = true;
+                        ExecutableCieCache exact_cache = { 0 };
+                        probe.arena->capacity = base_length + pass_budgets[k];
+                        const uint32_t exact_count = executable_eh_frame(&link, atom, marks, &plain, &exact_cache);
+                        const uint64_t exact_after = probe.arena->length;
+                        probe.arena->capacity = saved_capacity;
+                        executable_test_expect(tally, exact_count == n && !plain && !exact_cache.out_of_memory && exact_cache.walked_count == n && exact_after == base_length,
+                                               k == 0 ? "initial 64-entry overflow push succeeds at exact 512 B" : "64->128 overflow growth push succeeds at exact 1024 B", n);
+                    }
+                }
+            }
+            probe.arena->capacity = saved_capacity;
+        }
+        if (probe.arena != 0)
+        {
+            scratch_end(probe);
+        }
     }
     arena_release(&atom_bytes);
     arena_release(&names);
