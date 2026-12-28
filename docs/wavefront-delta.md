@@ -399,3 +399,35 @@ projects favored simple lookahead. On musl the user cycle ratios were 1.039× fo
 register queue. The latter also cost 1.4–2.0% on Lua and c-testsuite. Keep
 `wave1` for the next integration. It uses ordinary name lookups and also accepts
 the form without parentheses.
+
+## Integrating the three header changes
+
+The definition fingerprint alone saved 6.5% of musl user instructions and
+5.5% of user cycles across 14 interleaved counter rounds. Adding interval
+installation saved 9.5% and 5.6% respectively. The transposed reader gave
+back about two points of the cycle saving. A medium-sized name table is
+already very efficient. The important part is avoiding the lookup entirely.
+Drop the transpose and compare both other forms when linked with the rest of
+the changes.
+
+`crest1` combines `strip1`, `logic3`, `wave1` and the fingerprint from
+`seed2`. `crest2` also installs intervals as in `seed4`. Both matched all
+1,593 objects and diagnostic streams. Traced counts help price the change
+before native timing. The last three rows are individual musl translation units.
+
+| Source | Pin M insn | crest1 M insn | crest2 M insn |
+| --- | ---: | ---: | ---: |
+| SQLite | 105.560 | 103.377 | 103.238 |
+| RAD Debugger | 502.484 | 462.661 | 462.340 |
+| radbin | 129.103 | 127.616 | 127.445 |
+| lnk | 160.990 | 159.048 | 158.875 |
+| aio.c | 6.398 | 5.342 | 5.225 |
+| getpid.c | 1.292 | 1.076 | 0.992 |
+| strlen.c | 0.652 | 0.488 | 0.481 |
+
+A second instrumented build of the pin recorded expression entries by caller.
+For SQLite only 2,629 of 50,674 invocations were single, ordinary leaves.
+Zero of the 21,734 expression statement entries were in that group. The
+corresponding total on RAD was 6,239 of 137,752. A leaf recognizer around the
+entry point misses most of the opportunity. Look inside the 112,458 and
+380,944 operand dispatches instead.
