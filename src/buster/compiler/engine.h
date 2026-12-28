@@ -1715,10 +1715,19 @@ static inline uint32_t wf_bind_fn_plain_nparams(WfBind b)
 // The signature number of a function without a prototype, `int f();` in a block or `int f() { ... }` (wf_bind_fn_is_open).
 // No signature has it, so it reads as none, as the number 0 does, which `(void)` leaves.
 #define BUSTER_WF_FUNC_OPEN_SIG 0x7fffu
+// The same of a function whose first declaration is a definition with an empty list, `int f() { ... }`: a prototype behind it has to take
+// no parameters (C17 6.7.6.3p15), though a call isn't checked (wf_keep_no_params_cold).
+#define BUSTER_WF_FUNC_NO_PARAMS_SIG 0x7ffeu
 
 static inline WfBind wf_bind_func_open(uint32_t ret_type)
 {
     return wf_bind_func(ret_type, BUSTER_WF_FUNC_OPEN_SIG, false, 0u);
+}
+
+// The binding of a function without a signature, or with one of these two numbers, with the number SIG.
+static inline WfBind wf_bind_func_renumbered(WfBind b, uint32_t sig)
+{
+    return (b & ~(UINT64_C(0xffff) << 33)) | ((uint64_t)sig << 33);
 }
 
 // Whether b is a function that takes no arguments, `f(void)`, whose return type needs no signature.
@@ -2604,8 +2613,8 @@ _Static_assert(BUSTER_WF_MAX_PARAMS >= 1u && BUSTER_WF_MAX_PARAMS <= 64u,
 #define BUSTER_WF_SIG_META_PLAN_OK UINT8_C(0x02)
 #define BUSTER_WF_SIG_META_PLAN_BAD UINT8_C(0x04)
 #define BUSTER_WF_SIG_META_NFP_SHIFT 3u
-// Of a function without a prototype whose old-style definition was read: param_words has how many parameters that has, and then
-// the words of the first ones as an argument passes them.
+// Of a function without a prototype whose old-style definition was read: param_words has how many parameters that has, and
+// then their words as an argument passes them, or, for BUSTER_WF_SIG_INLINE_PARAMS and more, where those stand in fn_sig_ext_words.
 #define BUSTER_WF_SIG_META_OLD_STYLE UINT8_C(0x80)
 
 typedef struct WfFnSig WfFnSig;

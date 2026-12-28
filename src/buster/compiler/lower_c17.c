@@ -4853,7 +4853,7 @@ static uint32_t wf_ty_fnptr_sig_cold(WfEngine* eng, uint32_t ret_ty, uint32_t si
 static bool wf_bind_fn_is_open(const WfEngine* eng, WfBind b)
 {
     const uint32_t sig = wf_bind_fn_call_sig(b);
-    return sig == BUSTER_WF_FUNC_OPEN_SIG ||
+    return sig >= BUSTER_WF_FUNC_NO_PARAMS_SIG ||
            (sig != 0u && sig <= eng->fn_sig_count && eng->fn_sigs[sig].nparams == 0u && wf_fn_sig_is_variadic(&eng->fn_sigs[sig]));
 }
 

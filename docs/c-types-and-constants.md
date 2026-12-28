@@ -834,9 +834,9 @@ only then:
 | --- | --- |
 | `wf_declare_object_again_cold` | an object. Returns the composite type, which the name has from there on |
 | `wf_take_count_before_cold` | an array that leaves its size open behind one with a size: its initializer fills that one |
-| `wf_declare_fn_again_cold` | a function, from its parameters' tokens, or as read for an old-style definition and a typedef |
+| `wf_declare_fn_by_tokens`, `wf_declare_fn_again_cold` | a function, from its parameters' tokens, or as read for an old-style definition and a typedef |
 | `wf_declare_typedef_again_cold`, `wf_declare_enumerator_again_cold` | a typedef, which has to be the same type, and an enumerator, which can't be repeated |
-| `wf_meet_tag_cold`, `wf_defines_first` | a tag's kind and its one body, and whether that is read for the first time: some constants are read twice |
+| `wf_meet_tag`, `wf_defines_first` | a tag's kind and its one body, and whether that is read for the first time: some constants are read twice |
 
 - **Functions are compared by their tokens first.** Most of a unit's second declarations are definitions behind their
   prototypes, 1,372 in `sqlite3.c`, whose parameter list isn't read before something needs it. `wf_params_read_alike` drops
@@ -844,6 +844,9 @@ only then:
   way is read and compared by its types.
 - **Two bodies** show at the symbol, or, where a function waits until something names it, in one pass over those
   (`wf_check_defined_once_cold`) at the end of a unit that has a definition behind another declaration.
+- **An old-style definition** has no prototype, but one behind it has to agree with its parameters (C17 6.7.6.3p15). So the
+  function's signature keeps the words of all of them, and a binding with the number `BUSTER_WF_FUNC_NO_PARAMS_SIG` says that a
+  definition's list was empty, up to the next `f()`.
 - **What counts as an error is what both clang and gcc refuse.** Where they differ, C17 decides, and otherwise the unit is
   accepted: `static` behind a declaration that is only `inline`, and a `gnu_inline` body beside another.
 

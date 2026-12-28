@@ -43,6 +43,23 @@ static inline void wf_check_tag(WfEngine* eng, uint32_t id, uint32_t val, uint32
     }
 }
 
+// The tag id at token p, of KIND, as wf_check_tag has it. IS_KNOWN says that it means the tag that is visible, and not one that it declares
+// for its own block, and DEFINES that a body for the file follows it: a type has one at most (C17 6.7.2.3p1). Most mentions of a tag need
+// no more than a look at its kind.
+static inline __attribute__((always_inline)) void wf_meet_tag(WfEngine* eng, uint32_t id, uint32_t p, uint32_t kind, bool is_known, bool defines)
+{
+    const uint32_t val = eng->tag_struct_id[id];
+    if (val == 0u)
+    {
+        // wf_defines_first's note of the first one.
+        eng->defs_end = defines && eng->tile != eng->lazy_tile ? p + 1u : eng->defs_end;
+    }
+    else if (BUSTER_UNLIKELY(defines || (val & BUSTER_WF_TAG_KIND_MASK) != kind))
+    {
+        wf_meet_tag_cold(eng, id, p, kind, is_known, defines);
+    }
+}
+
 // The parameters of a function as wf_parse_fn_params_cold reads them.
 typedef struct WfFnParamRes WfFnParamRes;
 struct WfFnParamRes
@@ -76,6 +93,8 @@ typedef enum WfFnAgain
     WF_FN_OWN,  // the declaration's own type counts from here on: the ones before gave no prototype
     WF_FN_SAME, // it has the type of the ones before
     WF_FN_KEPT, // it is bound with the composite type, which this declaration alone doesn't have
+    WF_FN_LATER,         // that shows once the parameters are read (wf_declare_read_fn_cold)
+    WF_FN_LATER_OWN_TAG, // the same, and the list declares a tag (wf_params_declare_tag)
 } WfFnAgain;
 
 BUSTER_WF_PRESERVE_COLD static bool wf_counted_before_cold(const WfEngine* eng, uint32_t id, uint32_t* count);
@@ -83,15 +102,19 @@ BUSTER_WF_PRESERVE_COLD static WfType wf_declare_object_again_cold(WfEngine* eng
 BUSTER_WF_PRESERVE_COLD static void wf_declare_typedef_again_cold(WfEngine* eng, uint32_t id, WfType now);
 BUSTER_WF_PRESERVE_COLD static void wf_declare_enumerator_again_cold(WfEngine* eng, uint32_t id);
 // Whether one of a function's two definitions can wait until something names it, so that wf_check_defined_once_cold has to look: this one,
-// with wf_lower_tile's flags, or one before it, behind which the function has the binding before.
+// with wf_lower_tile's flags, or one before it, behind which the function has the binding before. A plain declaration between the two takes
+// `inline` alone out of the binding, so any inline function that waits and isn't static counts.
 static inline bool wf_may_be_kept_back(const WfEngine* eng, WfBind before, uint32_t flags)
 {
-    const bool only_inline = !wf_bind_fn_needs_extdef(before) && !wf_bind_fn_is_static(before);
     // buster-opt keeps every function until the unit's end.
-    return BUSTER_WF_OPT || (flags & 4u) != 0u || only_inline || wf_bind_fn_is_static_inline(before) || (eng->lazy_static_fns && (flags & 1u) != 0u);
+    return BUSTER_WF_OPT || (flags & 4u) != 0u || eng->inl_has_nonstatic || wf_bind_fn_is_static_inline(before) || (eng->lazy_static_fns && (flags & 1u) != 0u);
 }
 
 BUSTER_WF_PRESERVE_COLD static WfFnAgain wf_declare_fn_again_cold(WfEngine* eng, uint32_t id, const WfFnDeclared* d);
+static WfFnAgain wf_declare_fn_by_tokens(WfEngine* eng, uint32_t id, uint32_t result, uint32_t p, uint32_t flags);
+BUSTER_WF_PRESERVE_COLD static WfFnAgain wf_declare_read_fn_cold(
+    WfEngine* eng, uint32_t id, uint32_t result, uint32_t p, uint32_t flags, bool own_tag, bool old_style, const WfFnParamRes* read);
 static bool wf_params_declare_tag(const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t count);
+BUSTER_WF_PRESERVE_COLD static void wf_keep_no_params_cold(WfEngine* eng, uint32_t id);
 BUSTER_WF_PRESERVE_COLD static void wf_keep_old_style_cold(WfEngine* eng, uint32_t id, const uint32_t* types, const uint32_t* idents, uint32_t count);
 BUSTER_WF_PRESERVE_COLD static void wf_check_defined_once_cold(WfEngine* eng);

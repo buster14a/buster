@@ -1083,6 +1083,25 @@ static const WfVlRow wf_vl_const_object[] = {
     { "int f(int i) { switch (i) { case k: return 1; } return 0; }", "'k'", false },
 };
 
+// A definition with an empty list, which clang compares with nothing behind it. gcc and C17 6.7.6.3p15 have it take no parameters, but gcc
+// forgets that where `()` declares the function as well.
+static const WfVlRow wf_vl_no_parameters[] = {
+    { "int f() { return 0; } int f(int);", NULL, false },
+    { "int f() { return 0; } int f(double);", NULL, false },
+    { "static int f() { return 0; } static int f(int); int g(void) { return f(1); }", NULL, false },
+    { "static inline int f() { return 0; } static inline int f(int);", NULL, false },
+    { "double f() { return 0; } double f(int);", NULL, false },
+    { "struct S { int a[9]; } f() { return (struct S){ { 0 } }; } struct S f(int);", NULL, false },
+    { "int (*f())(int) { return 0; } int (*f(int))(int);", NULL, false },
+    { "typedef int F(int); int f() { return 0; } F f;", NULL, false },
+    { "int f() { return 0; } int f(void); int f(); int f(void);", NULL, true },
+    { "double f() { return 0; } double f(void); int g(void) { return f(); }", NULL, true },
+    { "int f() { return 0; } int f(); int f(int);", NULL, true },
+    { "double f() { return 0; } double f(); double f(int);", NULL, true },
+    { "int f(); int f() { return 0; } int f(int);", NULL, true },
+    { "int f() { return 0; } int g(void) { return f(1) + f(); }", NULL, true },
+};
+
 // The most subscripts that vary in one __builtin_offsetof, whose value offsetof_index.c checks, and one more.
 static const WfVlRow wf_vl_offsetof_indexes[] = {
     { "unsigned long f(int n) { return __builtin_offsetof(T, s[n][n][n][n][n][n][n].m[n][1]); }", NULL, true },
@@ -2697,6 +2716,7 @@ static const WfVlGroup wf_vl_groups[] = {
     // A name that is not a constant where C asks for one (#6109), which was read as 0.
     { "not constant", BUSTER_WF_VL_ROWS(wf_vl_not_constant), .prefix = "int n = 3;\n", .defines = "n:D" },
     { "const object", BUSTER_WF_VL_ROWS(wf_vl_const_object), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "not a constant in an integer constant expression", .prefix = "const int k = 3;\n" },
+    { "no parameters", BUSTER_WF_VL_ROWS(wf_vl_no_parameters), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "'f' is declared again with another type" },
     { "offsetof indexes", BUSTER_WF_VL_ROWS(wf_vl_offsetof_indexes), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "more than eight subscripts", .prefix = "typedef struct { struct { char c; int m[3][3]; } s[2][2][2][2][2][2][2]; } T;\n", .defines = "f:T" },
     // An integer constant with more waiting operands or operators than the evaluator keeps (#6079): the last that fits, and one more.
     { "deep constant", BUSTER_WF_VL_ROWS(wf_vl_deep_constant), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "constant expression nested too deeply", .prefix = "#define OR_4(x) 0 ?: 0 ?: 0 ?: 0 ?: x\n#define OR_16(x) OR_4(OR_4(OR_4(OR_4(x))))\n#define OR_64(x) OR_16(OR_16(OR_16(OR_16(x))))\n#define NOT_4(x) !!!!x\n#define NOT_16(x) NOT_4(NOT_4(NOT_4(NOT_4(x))))\n#define NOT_64(x) NOT_16(NOT_16(NOT_16(NOT_16(x))))\nint f(int);\n" },
