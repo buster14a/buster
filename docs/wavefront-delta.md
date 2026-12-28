@@ -1419,3 +1419,53 @@ diagnostics. The third also matched 29,696 generated cases, including
 12,288 focused on nesting and crossing the short-window boundary.
 The residency result justifies measuring the design. It does not
 establish a throughput improvement.
+
+## Share a page across lexing, indexing and lookup
+
+The largest remaining tile costs in the musl page census come from
+the queues, the raw side of preprocessing and the expanded payloads.
+A small translation unit can give all three space in the same 2 MiB
+page that it already uses for header text and hot tables. That saves
+faults only if the displaced headers don't cost just as much.
+The following counts are over 1,336 separate compiler invocations.
+The last column counts units whose final header cursor crosses the
+2 MiB boundary. Header spill pages fall outside the general slab.
+
+| Change, cumulative | General slab pages | Header spills |
+| --- | ---: | ---: |
+| `shelf3` | 46,257 | 1 |
+| `shelf4` share index and queue storage | 34,893 | 1 |
+| `shelf5` keep short raw tokens on this page | 31,024 | 191 |
+| `shelf6` trim advance page population | 28,940 | 191 |
+| `shelf7` place payloads across the page boundary | 23,421 | 200 |
+| `shelf8` reduce short-column and index reservations | 23,976 | 58 |
+
+The index overwrites the drained queues at the end of preprocessing.
+The raw kind bytes become the parenthesis depths. At an unfinished
+lexer boundary, move the live raw prefix to full storage if the next
+step won't fit. Detachment and depth scanning need no such copy as
+they write their output from the beginning. An oversized index uses
+the original full capacity. Expose a full payload array of which
+only the first 20 KiB lie in the large page. The remaining zero-fill
+storage fits in the virtual address gap before the header spill.
+The source locator, header allocator and deferred inline reader must
+all agree about these addresses. The added virtual reservation for
+header spill space compensates for the newly occupied part of the
+page. This experiment uses no data from another translation unit.
+
+In the 14-round hardware screen of the first four changes,
+`shelf4` took 1,450 M user instructions on musl, against 1,777 M
+on the pin and 1,449 M on `wake6`. The gain in memory footprint
+is not an instruction-count win. These are development results
+from a single placement.
+
+All eight implementations matched the seven projects. The eighth
+also matched 20,952 generated programs with 8,813 diagnostics and
+3,164 further programs in the optimizing driver. The seventh and
+eighth both matched all project objects and diagnostics with address,
+undefined behavior and bounds sanitizers enabled. Rebuilding the
+eighth compiler from the independent patch reproduced its executable
+digest. A fresh sanitizer build from the same replay matched 660
+additional programs using oversized headers, macro expansion across
+tile boundaries and payloads spanning the end of the page. See the
+[replay, all 188 trial patches and raw data](https://github.com/buster14a/buster-performance/tree/f51b98df053b9127e4261abf363f1c0b50b44f4d/docs/measurements/wf4961-delta-cad166).

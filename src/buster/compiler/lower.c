@@ -897,6 +897,15 @@ BUSTER_WF_HOT_FE
 static void wf_structure_tile(WfEngine* eng)
 {
     WfTile* const tile = eng->tile;
+    if (BUSTER_UNLIKELY(tile->count > BUSTER_WF_RAW_WINDOW && tile->raw_window != NULL))
+    {
+        wf_raw_full_cold(tile, 0u);
+    }
+    if (BUSTER_UNLIKELY(tile->count > BUSTER_WF_WORK_WORDS * 64u))
+    {
+        tile->semi_mask = tile->backing.semis;
+        tile->top_end_mask = tile->backing.ends;
+    }
     if (BUSTER_UNLIKELY(eng->saw_stray))
     {
         wf_reject_stray_tile_cold(eng, tile, tile->count);
@@ -4750,8 +4759,8 @@ static void wf_slice_switch_cold(WfEngine* eng, bool expand, uint32_t previous)
         memcpy(lt->data_buf0, lt->slice_d, (size_t)previous * sizeof(uint32_t));
         memcpy(lt->tok_len_buf0, lt->slice_b, previous);
         memcpy(lt->paren_buf0, lt->slice_p, previous);
-        memcpy(lt->semi_store, lt->slice_semi, sizeof(lt->slice_semi));
-        memcpy(lt->top_end_store, lt->slice_top, sizeof(lt->slice_top));
+        memcpy(lt->backing.semis, lt->slice_semi, sizeof(lt->slice_semi));
+        memcpy(lt->backing.ends, lt->slice_top, sizeof(lt->slice_top));
     }
     const bool active_k = eng->tok_kind == lt->kind;
     const bool active_d = eng->tok_data == lt->data;
@@ -4759,8 +4768,8 @@ static void wf_slice_switch_cold(WfEngine* eng, bool expand, uint32_t previous)
     lt->data = expand ? lt->data_buf0 : lt->slice_d;
     lt->brace_depth = expand ? lt->tok_len_buf0 : lt->slice_b;
     lt->paren_depth = expand ? lt->paren_buf0 : lt->slice_p;
-    lt->semi_mask = expand ? lt->semi_store : lt->slice_semi;
-    lt->top_end_mask = expand ? lt->top_end_store : lt->slice_top;
+    lt->semi_mask = expand ? lt->backing.semis : lt->slice_semi;
+    lt->top_end_mask = expand ? lt->backing.ends : lt->slice_top;
     if (active_k)
     {
         eng->tok_kind = lt->kind;
@@ -4803,7 +4812,7 @@ static uint32_t wf_lazy_prepare_tile_slice_cold(WfEngine* eng, uint32_t tok_off,
             {
                 const uint32_t raw_off = tok_off & BUSTER_WF_LAZY_OFF_MASK;
                 memcpy(dk, eng->main_tile->kind_buf0 + raw_off, tok_len);
-                memcpy(dd, eng->main_tile->data_buf0 + raw_off, (size_t)tok_len * sizeof(uint32_t));
+                memcpy(dd, eng->main_tile->base_data + raw_off, (size_t)tok_len * sizeof(uint32_t));
             }
             else
             {
@@ -37006,7 +37015,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
             eng->tile->body_pragmas = body_pragmas;
             bool in_tile_lazy = is_eof && !eng->multi_tile && eng->inl_def_count == 0u &&
                                 !eng->pre_capturing && !eng->pre_building && !eng->pipe_active && !body_pragmas &&
-                                tile == eng->main_tile && tile->kind == tile->kind_buf0 && tile->data == tile->data_buf0;
+                                tile == eng->main_tile && tile->kind == tile->kind_buf0 && tile->data == tile->base_data;
             // Most declarations of a header are read by their phrase (compiler/lower_decl_phrase.c). The trace census and
             // the optimizing path note each one below, so they read them all here, as is a body with a pragma.
             bool by_phrase = eng->undo_count == 0u && tile != eng->lazy_tile && !body_pragmas;

@@ -2236,6 +2236,61 @@ struct WfMacroSaved
 
 // 32,768-token L2-resident SoA tile with precomputed Stage 3 structural bitmasks (O(1) tzcnt scans!).
 #define BUSTER_WF_TILE_WORDS (BUSTER_WF_TILE_MAX / 64u)
+#ifndef BUSTER_WF_INTERN_BLK
+#define BUSTER_WF_INTERN_BLK 2048u
+#endif
+#define BUSTER_WF_INTERN_ACC (BUSTER_WF_INTERN_BLK * 2u)
+
+// The preprocessor empties the interner queues before the structure
+// scan produces the two indexes. A single block owns both lifetimes.
+#define BUSTER_WF_WORK_WORDS 2048u
+typedef union WfTileWork WfTileWork;
+union WfTileWork
+{
+    struct
+    {
+        uint16_t intern_xlong_idxs[BUSTER_WF_INTERN_ACC + 128u] __attribute__((aligned(64)));
+        uint16_t intern_id8_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
+        uint16_t intern_int1_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
+        uint16_t intern_id24_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
+        uint16_t intern_int2_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
+        uint16_t intern_int3_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
+        uint16_t intern_int4p_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
+        __m256i intern_m_key[128] __attribute__((aligned(64)));
+        uint32_t intern_batch_off[128] __attribute__((aligned(64)));
+        uint32_t intern_l2_hash[128] __attribute__((aligned(64)));
+        uint8_t intern_l2_j[128] __attribute__((aligned(64)));
+    };
+    struct
+    {
+        uint64_t semis[BUSTER_WF_WORK_WORDS + 8u] __attribute__((aligned(64)));
+        uint64_t ends[BUSTER_WF_WORK_WORDS + 8u] __attribute__((aligned(64)));
+    };
+};
+
+typedef union WfTileBacking WfTileBacking;
+union WfTileBacking
+{
+    WfTileWork queues;
+    struct
+    {
+        uint64_t semis[BUSTER_WF_TILE_WORDS + 8u] __attribute__((aligned(64)));
+        uint64_t ends[BUSTER_WF_TILE_WORDS + 8u] __attribute__((aligned(64)));
+    };
+};
+
+// The lexer writes the raw side of the tile in steps of at most
+// 4096 tokens. Reserve the same 2048 slots of headroom as the full
+// tile in addition to the interner's padding.
+#define BUSTER_WF_RAW_WINDOW 8192u
+#define BUSTER_WF_RAW_SPACE (BUSTER_WF_RAW_WINDOW + 2048u + BUSTER_WF_TILE_PAD)
+typedef struct WfRawWindow WfRawWindow;
+struct WfRawWindow
+{
+    uint8_t kinds[BUSTER_WF_RAW_SPACE] __attribute__((aligned(64)));
+    uint32_t data[BUSTER_WF_RAW_SPACE] __attribute__((aligned(64)));
+};
+
 typedef struct WfTile WfTile;
 struct WfTile
 {
@@ -2264,55 +2319,17 @@ struct WfTile
     uint32_t* buf1_data;
     uint64_t* semi_mask;
     uint64_t* top_end_mask;
-
-    // The interner has drained every queue when the preprocessor receives a tile.
-    // The structure scan writes the whole live range of each mask, plus its sentinel,
-    // before lowering. Give the two common queues the same first cache lines as the masks.
-    // The two uses never overlap, even in a tile assembled from several fills.
-#ifndef BUSTER_WF_INTERN_BLK
-#define BUSTER_WF_INTERN_BLK 2048u
-#endif
-#define BUSTER_WF_INTERN_ACC (BUSTER_WF_INTERN_BLK * 2u)
-    // The second tile never runs the interner. Its short declarations
-    // can keep all six columns in the long-name queue's storage.
+    WfTileWork* work;
+    WfRawWindow* raw_window;
+    uint32_t* base_data;
 #define BUSTER_WF_SLICE_WINDOW 512u
-    union
-    {
-        uint16_t intern_xlong_idxs[BUSTER_WF_INTERN_ACC + 128u] __attribute__((aligned(64)));
-        struct
-        {
-            uint8_t slice_k[BUSTER_WF_SLICE_WINDOW] __attribute__((aligned(64)));
-            uint8_t slice_b[BUSTER_WF_SLICE_WINDOW] __attribute__((aligned(64)));
-            uint8_t slice_p[BUSTER_WF_SLICE_WINDOW] __attribute__((aligned(64)));
-            uint32_t slice_d[BUSTER_WF_SLICE_WINDOW] __attribute__((aligned(64)));
-            uint64_t slice_semi[BUSTER_WF_SLICE_WINDOW / 64u + 8u] __attribute__((aligned(64)));
-            uint64_t slice_top[BUSTER_WF_SLICE_WINDOW / 64u + 8u] __attribute__((aligned(64)));
-        };
-    };
-    union
-    {
-        uint64_t semi_store[BUSTER_WF_TILE_WORDS + 8u] __attribute__((aligned(64)));
-        uint16_t intern_id8_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
-    };
-    uint16_t intern_int1_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
-    union
-    {
-        uint64_t top_end_store[BUSTER_WF_TILE_WORDS + 8u] __attribute__((aligned(64)));
-        uint16_t intern_id24_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
-    };
-    uint16_t intern_int2_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
-    uint16_t intern_int3_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
-    union
-    {
-        uint16_t intern_int4p_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
-        struct
-        {
-            __m256i intern_m_key[128] __attribute__((aligned(64)));
-            uint32_t intern_batch_off[128] __attribute__((aligned(64)));
-            uint32_t intern_l2_hash[128] __attribute__((aligned(64)));
-            uint8_t intern_l2_j[128] __attribute__((aligned(64)));
-        };
-    };
+    uint8_t slice_k[BUSTER_WF_SLICE_WINDOW] __attribute__((aligned(64)));
+    uint8_t slice_b[BUSTER_WF_SLICE_WINDOW] __attribute__((aligned(64)));
+    uint8_t slice_p[BUSTER_WF_SLICE_WINDOW] __attribute__((aligned(64)));
+    uint32_t slice_d[BUSTER_WF_SLICE_WINDOW] __attribute__((aligned(64)));
+    uint64_t slice_semi[BUSTER_WF_SLICE_WINDOW / 64u + 8u] __attribute__((aligned(64)));
+    uint64_t slice_top[BUSTER_WF_SLICE_WINDOW / 64u + 8u] __attribute__((aligned(64)));
+    WfTileBacking backing;
     uint32_t dyn_line_idx[BUSTER_WF_MAX_DYN_LINE];
     uint32_t dyn_line_off[BUSTER_WF_MAX_DYN_LINE];
     // Lexing and interning need token lengths. The structure scan replaces
@@ -3884,16 +3901,20 @@ struct WfEngine
 #endif
 };
 
+// The last 20 KiB of the header page start a full-size expanded
+// token data column. Its suffix in .bss costs no pages until touched.
+#define BUSTER_WF_HEAD_DATA_BYTES 20480u
 typedef struct WfStaticFront WfStaticFront;
 struct WfStaticFront
 {
     uint8_t src_head[BUSTER_WF_HUGE_PAGE];
     WfEngine eng;
-    uint8_t vfs_tail[BUSTER_WF_HUGE_PAGE - sizeof(WfEngine)];
+    uint8_t vfs_tail[BUSTER_WF_HUGE_PAGE - sizeof(WfEngine) - BUSTER_WF_HEAD_DATA_BYTES];
+    uint32_t data[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD];
 };
-_Static_assert(sizeof(WfEngine) < BUSTER_WF_HUGE_PAGE, "WfEngine must fit inside 2 MiB front THP");
 _Static_assert(offsetof(WfStaticFront, eng) == BUSTER_WF_HUGE_PAGE, "WfEngine must be 2 MiB aligned in WfStaticFront");
-_Static_assert(sizeof(WfStaticFront) == BUSTER_WF_HUGE_PAGE * 2u, "WfStaticFront must be exactly 4 MiB");
+_Static_assert(offsetof(WfStaticFront, data) == BUSTER_WF_HUGE_PAGE * 2u - BUSTER_WF_HEAD_DATA_BYTES, "payload must begin at the hole");
+_Static_assert(sizeof(WfStaticFront) <= BUSTER_WF_HUGE_PAGE * 3u, "payload must end before the header spill");
 
 // The C17 type of a floating literal in the f64 pool: double, float, or long double.
 static inline uint32_t wf_f64_literal_type(const WfEngine* eng, uint32_t fid)

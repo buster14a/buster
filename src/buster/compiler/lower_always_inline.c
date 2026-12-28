@@ -207,7 +207,7 @@ static uint32_t wf_ai_place_body(WfEngine* eng, const WfDeferredInline* d)
     if ((d->inl_flags & BUSTER_WF_INL_IN_TILE) != 0u)
     {
         memcpy(lt->kind + base, eng->main_tile->kind_buf0 + d->tok_off, d->tok_count);
-        memcpy(lt->data + base, eng->main_tile->data_buf0 + d->data_off, (size_t)d->tok_count * sizeof(uint32_t));
+        memcpy(lt->data + base, eng->main_tile->base_data + d->data_off, (size_t)d->tok_count * sizeof(uint32_t));
     }
     else if ((d->inl_flags & BUSTER_WF_INL_DATA_PACKED) != 0u)
     {

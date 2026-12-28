@@ -845,6 +845,26 @@ static inline bool wf_ensure_struct_cap(WfEngine* eng)
 // Defined in compiler/intern.c below: the lexer and interner give every WF_TOK_PP_NUMBER token an interned spelling
 // identifier, so preprocessing and lowering never guess whether its data is an identifier or a source offset (#5562).
 static inline uint32_t wf_intern_one(WfEngine* eng, const uint8_t* p, uint32_t len, uint32_t* out_hash);
+
+// The two uses of the raw kind column are disjoint. At a lexer
+// boundary retain the unfinished prefix. Detachment and the depth
+// scan overwrite their destinations, so those callers pass zero.
+BUSTER_WF_PRESERVE_FE_COLD
+static void wf_raw_full_cold(WfTile* tile, uint32_t keep)
+{
+    if (keep != 0u)
+    {
+        memcpy(tile->paren_buf0, tile->alt_kind, keep);
+        memcpy(tile->buf1_data, tile->alt_data, (size_t)keep * sizeof(uint32_t));
+        tile->kind = tile->paren_buf0;
+        tile->data = tile->buf1_data;
+    }
+    tile->alt_kind = tile->paren_buf0;
+    tile->alt_data = tile->buf1_data;
+    tile->buf1_kind = tile->paren_buf0;
+    tile->raw_window = NULL;
+}
+
 #include <buster/compiler/number.c>
 #include <buster/compiler/integer.c>
 #include <buster/compiler/lex.c>
@@ -1378,11 +1398,14 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
             // Each raw macro window has drained before wf_structure_tile writes
             // parenthesis depths. The pipe has its own producer and slot buffers.
             eng->tile->buf1_kind = eng->tile->paren_buf0;
-            eng->tile->semi_mask = eng->tile->semi_store;
-            eng->tile->top_end_mask = eng->tile->top_end_store;
+            eng->tile->work = &eng->tile->backing.queues;
+            eng->tile->raw_window = NULL;
+            eng->tile->base_data = eng->tile->data_buf0;
+            eng->tile->semi_mask = eng->tile->backing.semis;
+            eng->tile->top_end_mask = eng->tile->backing.ends;
             eng->tile->kind = eng->tile->kind_buf0;
             eng->tile->tok_len = eng->tile->tok_len_buf0;
-            eng->tile->data = eng->tile->data_buf0;
+            eng->tile->data = eng->tile->base_data;
             eng->tile->alt_kind = eng->tile->buf1_kind;
             eng->tile->alt_data = eng->tile->buf1_data;
             eng->main_tile = eng->tile;
@@ -1543,6 +1566,30 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         if (ok && used_static_front && is_medium && !is_batch)
         {
             wf_literal_prefix_start(eng, &vfs_slab);
+            WfTileWork* const hot = (WfTileWork*)wf_slab_alloc(&vfs_slab, sizeof(WfTileWork), 64u);
+            if (hot != NULL)
+            {
+                eng->tile->work = hot;
+                eng->tile->semi_mask = hot->semis;
+                eng->tile->top_end_mask = hot->ends;
+                WfRawWindow* const raw = (WfRawWindow*)wf_slab_alloc(&vfs_slab, sizeof(WfRawWindow), 64u);
+                if (raw != NULL)
+                {
+                    eng->tile->raw_window = raw;
+                    eng->tile->buf1_kind = raw->kinds;
+                    eng->tile->alt_kind = raw->kinds;
+                    eng->tile->alt_data = raw->data;
+                }
+            }
+            // The one-shot driver owns WfStaticFront. Keep the rest of
+            // the header arena disjoint from the entire payload column.
+            if (vfs_slab.used <= BUSTER_WF_HUGE_PAGE - BUSTER_WF_HEAD_DATA_BYTES)
+            {
+                WfStaticFront* const front = (WfStaticFront*)eng->src_arena;
+                eng->vfs_hole_start = (uint32_t)BUSTER_WF_HUGE_PAGE - BUSTER_WF_HEAD_DATA_BYTES;
+                eng->tile->base_data = front->data;
+                eng->tile->data = front->data;
+            }
             eng->vfs_floor = (uint32_t)vfs_slab.used;
             eng->vfs_used = eng->vfs_floor;
         }
@@ -1586,38 +1633,32 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
             }
             if (is_medium)
             {
-                // What every unit with an include still touches in 4 KiB slab pages, mapped in one call: the first
-                // page of each tile array and of the tables the first declaration, preprocessor work and the object
-                // are written to (#4961). The compact identifier, macro, str_pool, pp_tok, symbol, relocation, patch,
-                // struct, field, fn_sig, lazy_proto and lazy_tok tables live in the already-mapped shared huge page
-                // and are not in this list (#5349). Each mapped page was a fault of its own, about 2,100 cycles on
-                // the 9700X: a unit with <stdio.h> alone took 108 and took 59. The same list for a unit without an
-                // include (65 faults to 31) saved nothing.
+                // Populate only cold slab pages. The queues and masks, the
+                // raw side of the lexer and both literal prefixes use space
+                // already written in the shared header page on a short unit.
                 WfTile* const t = eng->tile;
-#define BUSTER_WF_FIRST(pointer, bytes) { (void*)((uintptr_t)(pointer) & ~(uintptr_t)4095u), (bytes) }
+#define BUSTER_WF_FIRST(pointer) { (void*)((uintptr_t)(pointer) & ~(uintptr_t)4095u), 4096u }
                 const struct iovec first[] = {
-                    BUSTER_WF_FIRST(t, 4096u),
-                    BUSTER_WF_FIRST(t->semi_mask, 4096u),
-                    BUSTER_WF_FIRST(t->top_end_mask, 4096u),
-                    BUSTER_WF_FIRST(t->paren_depth, 4096u),
-                    BUSTER_WF_FIRST(t->kind, 4096u),
-                    BUSTER_WF_FIRST(t->tok_len, 4096u),
-                    BUSTER_WF_FIRST(t->data, 4096u),
-                    BUSTER_WF_FIRST(t->alt_data, 4096u),
-                    BUSTER_WF_FIRST(eng->pp_param_ids, 4096u),
-                    BUSTER_WF_FIRST(eng->pp_hs_pool, 4096u),
-                    BUSTER_WF_FIRST(eng->lazy_tile, 4096u),
-                    BUSTER_WF_FIRST(eng->vfs_entries, 4096u),
-                    BUSTER_WF_FIRST(eng->elf_out, 4096u),
-                    BUSTER_WF_FIRST(eng->f64_pool, 4096u),
-                    BUSTER_WF_FIRST(eng->f64_kind, 4096u),
-                    BUSTER_WF_FIRST(eng->i64_pool, 4096u),
-                    BUSTER_WF_FIRST(eng->i64_type, 4096u),
-                    BUSTER_WF_FIRST(eng->i64_is_ll, 4096u),
+                    BUSTER_WF_FIRST(t->kind),
+                    BUSTER_WF_FIRST(t->tok_len),
+                    BUSTER_WF_FIRST(t->data),
+                    BUSTER_WF_FIRST(eng->lazy_tile),
+                    BUSTER_WF_FIRST(eng->vfs_entries),
+                    BUSTER_WF_FIRST(eng->elf_out),
+                    BUSTER_WF_FIRST(t->paren_depth),
+                    BUSTER_WF_FIRST(t->alt_data),
+                    BUSTER_WF_FIRST(t->semi_mask),
+                    BUSTER_WF_FIRST(t->top_end_mask),
+                    BUSTER_WF_FIRST(eng->f64_pool),
+                    BUSTER_WF_FIRST(eng->f64_kind),
+                    BUSTER_WF_FIRST(eng->i64_pool),
+                    BUSTER_WF_FIRST(eng->i64_type),
+                    BUSTER_WF_FIRST(eng->i64_is_ll),
                 };
 #undef BUSTER_WF_FIRST
+                const uint32_t needed = t->raw_window != NULL ? 6u : (t->work != &t->backing.queues ? 8u : 10u);
                 const uint32_t pages = (uint32_t)(sizeof(first) / sizeof(first[0]));
-                wf_map_ranges_cold(first, pages - (eng->literal_prefix != NULL ? 5u : 0u));
+                wf_map_ranges_cold(first, eng->literal_prefix != NULL ? needed : pages);
             }
             else if (is_unity)
             {
@@ -2778,7 +2819,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->pp_dep_capture_on = 0u;
     eng->tile->kind = eng->tile->kind_buf0;
     eng->tile->tok_len = eng->tile->tok_len_buf0;
-    eng->tile->data = eng->tile->data_buf0;
+    eng->tile->data = eng->tile->base_data;
     eng->tile->alt_kind = eng->tile->buf1_kind;
     eng->tile->alt_data = eng->tile->buf1_data;
 }
@@ -3867,6 +3908,12 @@ static void wf_push_cli_include_cold(WfEngine* eng, const char* name)
 BUSTER_WF_COLD
 static void wf_prepare_unit_cold(WfEngine* eng)
 {
+    WfTile* const tile = eng->tile;
+    if (tile->raw_window != NULL)
+    {
+        tile->alt_kind = tile->raw_window->kinds;
+        tile->alt_data = tile->raw_window->data;
+    }
     if (BUSTER_UNLIKELY(eng->dep_track))
     {
         (void)wf_dep_ensure_cold(eng);
@@ -4679,8 +4726,11 @@ static bool wf_compile_memory_pipe_cold(
         pipe->fe_alt_data = pipe->fe_tile.data_buf0;
         pipe->fe_tile.tok_len = pipe->fe_tile.tok_len_buf0;
         pipe->fe_tile.paren_depth = pipe->fe_tile.paren_buf0;
-        pipe->fe_tile.semi_mask = pipe->fe_tile.semi_store;
-        pipe->fe_tile.top_end_mask = pipe->fe_tile.top_end_store;
+        pipe->fe_tile.work = &pipe->fe_tile.backing.queues;
+        pipe->fe_tile.raw_window = NULL;
+        pipe->fe_tile.base_data = pipe->fe_tile.data_buf0;
+        pipe->fe_tile.semi_mask = pipe->fe_tile.backing.semis;
+        pipe->fe_tile.top_end_mask = pipe->fe_tile.backing.ends;
 
         pipe->fe_eng = *eng;
         pipe->fe_eng.tile = &pipe->fe_tile;
@@ -7913,7 +7963,7 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->pp_dep_capture_on = 0u;
     eng->tile->kind = eng->tile->kind_buf0;
     eng->tile->tok_len = eng->tile->tok_len_buf0;
-    eng->tile->data = eng->tile->data_buf0;
+    eng->tile->data = eng->tile->base_data;
     eng->tile->alt_kind = eng->tile->buf1_kind;
     eng->tile->alt_data = eng->tile->buf1_data;
     const uint32_t src_start = wf_source_bom_len(eng->src_arena, eng->src_len);
@@ -8487,7 +8537,7 @@ static bool wf_compile_unit_pooled_ex(WfEngine* eng, const char* path, bool time
                         eng->pp_dep_capture_on = 0u;
                         eng->tile->kind = eng->tile->kind_buf0;
                         eng->tile->tok_len = eng->tile->tok_len_buf0;
-                        eng->tile->data = eng->tile->data_buf0;
+                        eng->tile->data = eng->tile->base_data;
                         eng->tile->alt_kind = eng->tile->buf1_kind;
                         eng->tile->alt_data = eng->tile->buf1_data;
                         memset(&eng->stats, 0, sizeof(eng->stats));

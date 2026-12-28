@@ -1591,8 +1591,8 @@ static bool test_opt1_decl_item_end(void)
     bool ok = true;
     uint32_t runs = 0u;
     tile.kind = kinds;
-    tile.semi_mask = tile.semi_store;
-    tile.top_end_mask = tile.top_end_store;
+    tile.semi_mask = tile.backing.semis;
+    tile.top_end_mask = tile.backing.ends;
     for (uint32_t c = 0u; c < sizeof(cases) / sizeof(cases[0]); c += 1u)
     {
         const uint32_t n = (uint32_t)strlen(cases[c].tokens);
