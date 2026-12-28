@@ -298,6 +298,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "gnu_asm", 9u, "", 0u },
     { "index_first", 1u, "", 0u },
     { "init_outer", 2u, "", 0u },
+    { "init_str_reuse", 1u, "", 0u }, // sr_check_c2_images_and_rollbacks reads const local objects
     { "init_walk", 61u, "", 0u },
     { "kr_call", 2u, "", 0u },
     { "label_diff", 11u, "", 0u },
