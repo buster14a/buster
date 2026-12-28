@@ -1096,12 +1096,18 @@ static void wf_opt_reset_unit_cold(WfEngine* eng)
 
 static WfOptTypeId wf_opt_intern_type(WfOptCtx* opt, WfOptType t);
 
+// Whether the units' functions are captured, which needs every declaration as it stands.
+static bool wf_opt_captures(const WfOptCtx* opt)
+{
+    return opt != NULL && opt->initialized && opt->cfg.opt_active && (opt->cfg.opt_level != WF_OPT_O0 || opt->cfg.force_capture);
+}
+
 static void wf_opt_begin_unit_cold(WfEngine* eng)
 {
     WfOptCtx* const opt = eng->opt;
     if (opt != NULL && opt->initialized && opt->cfg.opt_active)
     {
-        opt->capture_active = (opt->cfg.opt_level != WF_OPT_O0 || opt->cfg.force_capture);
+        opt->capture_active = wf_opt_captures(opt);
         opt->unit_finished = false;
         opt->emitting_fallback = false;
         opt->fallback_diag[0] = '\0';

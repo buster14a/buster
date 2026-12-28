@@ -1184,20 +1184,12 @@ static void wf_pp_undef_id(WfEngine* eng, uint32_t id)
         }
         wf_note_snap_id(eng, id);
         const uint64_t bit = UINT64_C(1) << (id & 63u);
-        const bool was_def = (eng->is_defined_bits[id >> 6] & bit) != 0u;
         eng->is_defined_bits[id >> 6] &= ~bit;
         if ((eng->is_macro_bits[id >> 6] & bit) != 0u)
         {
             wf_dm_forget(eng, id);
             const uint32_t old_mid = eng->macro_of_ident[id];
-            if (old_mid != 0u && old_mid <= eng->pre_hwm_macro)
-            {
-                wf_pre_undo_undef_cold(eng, old_mid, id);
-            }
-            else
-            {
-                wf_note_mac_mut(eng, old_mid, id);
-            }
+            wf_note_mac_mut(eng, old_mid, id);
             if (old_mid != 0u && old_mid < BUSTER_WF_MAX_MACROS)
             {
                 eng->mac_fast[old_mid].fast_tag = 0u;
@@ -1207,10 +1199,6 @@ static void wf_pp_undef_id(WfEngine* eng, uint32_t id)
             eng->macro_of_ident[id] = 0u;
             wf_pp_bump_macro_ver(eng, id);
             wf_pp_update_ident_caches(eng, id, wf_pp_base_kind_for_eng(eng, id));
-        }
-        else if (BUSTER_UNLIKELY(was_def))
-        {
-            eng->pre_mac_dirty = true;
         }
     }
 }
@@ -1281,7 +1269,7 @@ static bool wf_pp_save_plan_deps_cold(
     bool ok = false;
     if (mid != 0u && mid < BUSTER_WF_MAX_MACROS)
     {
-        wf_note_mac_cache_mut(eng, mid, 0u);
+        wf_note_mac_mut(eng, mid, 0u);
         if (overflow || dep_cnt > 255u)
         {
             eng->macro_pdep[mid] = UINT32_MAX;
@@ -1472,7 +1460,7 @@ static void wf_pp_save_flat_deps_cold(WfEngine* eng, uint32_t mid, const uint32_
     bool done = false;
     if (eng->batch_mode && mid != 0u && mid < BUSTER_WF_MAX_MACROS)
     {
-        wf_note_mac_cache_mut(eng, mid, 0u);
+        wf_note_mac_mut(eng, mid, 0u);
         if (dep_cnt == 0u)
         {
             eng->macro_flat_dep[mid] = 0u;
@@ -1571,10 +1559,6 @@ static void wf_pp_save_flat_deps_cold(WfEngine* eng, uint32_t mid, const uint32_
                         {
                             const uint32_t dm = merged[i];
                             eng->pp_flat_deps[s + i] = dm;
-                            if (BUSTER_UNLIKELY(mid <= eng->pre_hwm_macro && dm > eng->pre_hwm_macro))
-                            {
-                                eng->pre_mac_dirty = true;
-                            }
                         }
                         eng->pp_flat_dep_used = s + mcnt;
                         eng->macro_flat_dep[mid] = (s << 8) | mcnt;
@@ -4197,10 +4181,6 @@ static void wf_hdr_replay_guards_cold(WfEngine* eng, const WfHdrVariant* v)
         {
             if (he->pragma_once != 0u)
             {
-                if ((uint32_t)ci < eng->pre_hwm_hdr)
-                {
-                    eng->pre_mut_mask |= BUSTER_WF_PMUT_HDR_CACHE;
-                }
                 eng->hdr_cache[ci].pragma_once = true;
                 const int16_t cvi = eng->hdr_cache[ci].vfs_idx;
                 if (cvi >= 0 && cvi < 1024)
@@ -4408,19 +4388,6 @@ static uint32_t wf_hdr_replay_seg_full_cold(WfEngine* eng, const WfHdrVariant* v
     const bool has_pdep = (eng->pp_plan_dep_used != 0u);
     bool has_def = eng->has_defines;
     bool any_def = false;
-    if (BUSTER_UNLIKELY(eng->pre_capturing && eng->pre_pool != NULL))
-    {
-        for (uint32_t di = sg.dep_a; di < sg.dep_b; di += 1u)
-        {
-            const WfHdrDep* const d = &pool->deps[v->dep_start + di];
-            wf_pre_note_tested_cold(eng, pool->strs + d->name_off, d->name_len, d->hash);
-        }
-        for (uint32_t si = sg.sym_a; si < sg.sym_b; si += 1u)
-        {
-            const WfHdrSym* const sy = &pool->syms[v->sym_start + si];
-            wf_pre_note_tested_cold(eng, pool->strs + sy->name_off, sy->name_len, sy->hash);
-        }
-    }
     // Pre-baked contiguous AVX-512 memcpy replay when all macros in the segment are fresh (~98% of musl/lua replays!).
     if (BUSTER_LIKELY(fast_id && !parent_rec && !eng->pp_has_line_macros &&
                          (nmac > mi) && (mac_cnt + (nmac - mi) < eng->macro_cap)))
@@ -7755,7 +7722,6 @@ static WfPpTok wf_pp_eval_dynamic_cold(WfEngine* eng, const WfMacro* m, const Wf
     {
         // __FILE__ / __BASE_FILE__ (cached per WfIncFrame — O(1), zero arena bloat!)
         uint8_t flen = 0u;
-        eng->pp_dyn_unit_bound |= m->dyn_kind == 6u;
         const uint32_t soff = wf_pp_get_quoted_file(eng, m->dyn_kind == 6u ? 0u : eng->inc_depth, &flen);
         out.kind = WF_TOK_STR;
         out.data = soff;
@@ -7765,7 +7731,6 @@ static WfPpTok wf_pp_eval_dynamic_cold(WfEngine* eng, const WfMacro* m, const Wf
     {
         // _Pragma (#5303): its operand follows in the tile; the end of this PP step takes them.
         eng->pp_pragma_pending = true;
-        eng->pp_dyn_unit_bound = true;
         out.kind = WF_TOK_PRAGMA_OP;
         out.data = inv->src_off;
         out.len = 7u;
@@ -7786,7 +7751,6 @@ static WfPpTok wf_pp_eval_dynamic_cold(WfEngine* eng, const WfMacro* m, const Wf
     }
     else if (m->dyn_kind == 4u)
     {
-        eng->pp_dyn_unit_bound = true;
         static const char* const mon[12] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
         const time_t now = time(NULL);
         struct tm tmv;
@@ -7800,7 +7764,6 @@ static WfPpTok wf_pp_eval_dynamic_cold(WfEngine* eng, const WfMacro* m, const Wf
     }
     else
     {
-        eng->pp_dyn_unit_bound = true;
         const time_t now = time(NULL);
         struct tm tmv;
         localtime_r(&now, &tmv);
@@ -9284,7 +9247,7 @@ static bool wf_pp_batch_pmac_lookup_cold(WfEngine* eng, uint32_t mid, uint32_t i
                         m.tok_start = dst_off;
                     }
                     eng->macros[mid] = m;
-                    wf_pp_sync_mac_fast_cache(eng, mid, &eng->macros[mid]);
+                    wf_pp_sync_mac_fast(eng, mid, &eng->macros[mid]);
                     hit = true;
                 }
                 break;
@@ -10615,7 +10578,7 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
             }
 
             *slot = m;
-            wf_pp_sync_mac_fast_cache(eng, mid, slot);
+            wf_pp_sync_mac_fast(eng, mid, slot);
             if (eng->batch_ident_persist && eng->hdr_pool != NULL && def_hash != 0u)
             {
                 wf_pp_batch_pmac_store_cold(eng, slot, def_hash);
@@ -10627,14 +10590,8 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
 BUSTER_WF_WARM_FE
 static void wf_pp_materialize_macro_cold(WfEngine* eng, uint32_t mid)
 {
-    wf_note_mac_cache_mut(eng, mid, 0u);
-    const uint32_t saved_src_used = eng->src_arena_used;
-    const bool saved_has_line = eng->pp_has_line_macros;
+    wf_note_mac_mut(eng, mid, 0u);
     wf_pp_parse_macro_body_cold(eng, mid, false);
-    if (BUSTER_UNLIKELY(mid <= eng->pre_hwm_macro))
-    {
-        wf_pre_keep_macro_text_cold(eng, saved_src_used, saved_has_line);
-    }
 }
 
 // Checks a function-like #define's parameters, which the body parser reads only when the macro is used (#6340). The '('
@@ -13173,21 +13130,6 @@ static bool wf_cond_hdr_try_cold(
                                     }
                                 }
                             }
-                            if (BUSTER_UNLIKELY(eng->pre_capturing && eng->pre_pool != NULL))
-                            {
-                                for (uint32_t bi = 0u; bi < ccount; bi += 1u)
-                                {
-                                    wf_pre_note_id_cold(eng, ch->pos_id[bi], true);
-                                    if (ch->neg_id[bi] != 0u)
-                                    {
-                                        wf_pre_note_id_cold(eng, ch->neg_id[bi], true);
-                                    }
-                                }
-                                for (uint32_t di = 0u; di < (uint32_t)ch->du_count; di += 1u)
-                                {
-                                    wf_pre_note_id_cold(eng, ch->du_ids[di], false);
-                                }
-                            }
 
                             // Repeat no-op exit: if no conditional blocks fired and all pure #define/#undef symbols still match post-run state!
                             if (!any_cond && ch->du_count > 0u && (eng->cond_ran_mask & (UINT32_C(1) << cidx)) != 0u)
@@ -13401,10 +13343,6 @@ static uint64_t wf_pp_push_cached_hdr_cold(WfEngine* eng, int32_t hit, uint32_t 
     }
     if (!ce->pragma_once && !ce->guard_checked)
     {
-        if ((uint32_t)hit < eng->pre_hwm_hdr && !eng->batch_ident_persist)
-        {
-            eng->pre_mut_mask |= BUSTER_WF_PMUT_HDR_CACHE;
-        }
         const uint32_t gep = ce->guard_endif_pos;
         ce->guard_checked = true;
         uint32_t goff = 0u;
@@ -15313,11 +15251,6 @@ static bool wf_pp_pop_include_cold(WfEngine* eng)
             if (eng->hdr_pool != NULL && cidx < eng->hdr_pool->cond_count)
             {
                 const WfCondHeader* const ch = &eng->hdr_pool->conds[cidx];
-                if (BUSTER_UNLIKELY(eng->last_pre_ent != NULL && eng->pre_pool != NULL &&
-                                    (eng->pre_pool->sticky.hwm.cond_ran_mask & (UINT32_C(1) << cidx)) != 0u))
-                {
-                    eng->pre_sticky_tainted = true;
-                }
                 uint16_t dmask = 0u;
                 for (uint32_t di = 0u; di < (uint32_t)ch->du_count; di += 1u)
                 {
@@ -15485,7 +15418,6 @@ static uint32_t wf_pp_pragma_object_cold(WfEngine* eng, uint64_t kw_s, uint32_t 
             {
                 wf_hdr_rec_abort_cold(eng);
             }
-            eng->pp_dyn_unit_bound = true;
             code = BUSTER_WF_PRAGMA_WEAK_BIT | wf_pp_intern_raw(eng, src + ns, nlen);
         }
     }
@@ -15754,10 +15686,6 @@ static void wf_pp_handle_pragma_cold(WfEngine* eng, uint64_t q, uint64_t next)
         const int32_t hidx = eng->inc_stack[eng->inc_depth].hdr_idx;
         if (hidx >= 0 && (uint32_t)hidx < eng->hdr_cache_count)
         {
-            if ((uint32_t)hidx < eng->pre_hwm_hdr)
-            {
-                eng->pre_mut_mask |= BUSTER_WF_PMUT_HDR_CACHE;
-            }
             eng->hdr_cache[hidx].pragma_once = true;
             const int16_t vi = eng->hdr_cache[hidx].vfs_idx;
             if (vi >= 0 && vi < 1024)
@@ -17724,17 +17652,6 @@ static bool wf_ifx_expand(WfIfx* x, const WfIfxTok* toks, uint32_t n, WfIfxTok* 
         {
             // Not a macro: 0, unless defined some other way (a builtin name), which the general evaluator decides.
             ok = !wf_pp_id_is_defined(eng, id);
-            if (BUSTER_UNLIKELY(eng->pre_pool != NULL && (eng->inc_depth > 0u || eng->pre_capturing)))
-            {
-                if (by_name)
-                {
-                    wf_pre_note_tested_cold(eng, name, t.u.s.len, hash);
-                }
-                else
-                {
-                    wf_pre_note_id_cold(eng, id, true);
-                }
-            }
             if (ok && BUSTER_UNLIKELY(eng->hdr_rec_active))
             {
                 if (by_name)
@@ -18170,10 +18087,6 @@ static void wf_pp_if_note_name_cold(WfEngine* eng, const uint8_t* name, uint32_t
     const uint32_t hash = len <= 24u ? wf_hash_24_u32(name, len) : wf_hash_long(name, len);
     const bool macro = id != 0u && id < BUSTER_WF_MAX_IDENTS && (((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u);
     const uint32_t mid = macro ? wf_mid_of(eng, id) : 0u;
-    if (eng->pre_pool != NULL && (eng->inc_depth > 0u || eng->pre_capturing))
-    {
-        wf_pre_note_tested_cold(eng, name, len, hash);
-    }
     if (eng->hdr_rec_active && mid != 0u)
     {
         wf_hdr_rec_use_macro_cold(eng, mid);
@@ -18186,7 +18099,7 @@ static void wf_pp_if_note_name_cold(WfEngine* eng, const uint8_t* name, uint32_t
 
 static inline bool wf_pp_if_notes_names(const WfEngine* eng)
 {
-    return eng->hdr_rec_active || (eng->pre_pool != NULL && (eng->inc_depth > 0u || eng->pre_capturing));
+    return eng->hdr_rec_active;
 }
 
 // The ident of the len bytes at name, or 0, noted.
@@ -23310,9 +23223,7 @@ BUSTER_WF_WARM_FE
 static __attribute__((noinline)) void wf_pp_compile_tmpl_cold(
     WfEngine* eng, uint32_t mid, WfMacro* mac, uint32_t mac_gen)
 {
-    const uint32_t saved_src_used = eng->src_arena_used;
-    const bool saved_has_line = eng->pp_has_line_macros;
-    wf_pp_sync_mac_fast_cache(eng, mid, mac);
+    wf_pp_sync_mac_fast(eng, mid, mac);
     const bool is_func = (mac->mac_kind == WF_MAC_FUNC);
     const bool batch_cache_elig = eng->batch_ident_persist && eng->hdr_pool != NULL;
     const uint64_t def_hash = (batch_cache_elig && mid != 0u && mid < BUSTER_WF_MAX_MACROS) ? eng->macro_def_hash[mid] : 0u;
@@ -23791,10 +23702,6 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_cold(
     if (use_batch_cache && !cache_hit && (mac->flags & BUSTER_WF_MAC_VA_OPT) == 0u)
     {
         wf_pp_batch_tmpl_store_cold(eng, mid, mac, def_hash);
-    }
-    if (BUSTER_UNLIKELY(mid <= eng->pre_hwm_macro))
-    {
-        wf_pre_keep_macro_text_cold(eng, saved_src_used, saved_has_line);
     }
 }
 
@@ -26078,7 +25985,7 @@ static __attribute__((noinline)) bool wf_pp_prepare_va_spec_cold(
                             dir_idx = eng->pp_tmpl_used;
                             eng->pp_tmpl_used = dir_idx + 3u;
                             memset(eng->pp_tmpls + dir_idx, 0, sizeof(WfPpVaDir));
-                            wf_note_mac_cache_mut(eng, mid, 0u);
+                            wf_note_mac_mut(eng, mid, 0u);
                             mac->param_start = dir_idx;
                             mac->cached_has_flt |= BUSTER_WF_CF_VA_SPEC;
                             have_dir = true;
@@ -26118,8 +26025,6 @@ static __attribute__((noinline)) bool wf_pp_prepare_va_spec_cold(
                                 spec_dh = UINT64_C(1);
                             }
                             const bool use_batch = (spec_dh != 0u);
-                            const uint32_t saved_src_used = eng->src_arena_used;
-                            const bool saved_has_line = eng->pp_has_line_macros;
                             bool cache_hit = false;
                             if (use_batch && wf_pp_batch_va_lookup_cold(eng, mac->ident_id, spec_dh, &tmpl_idx, &cf_flags, &pdep_slot))
                             {
@@ -26142,10 +26047,6 @@ static __attribute__((noinline)) bool wf_pp_prepare_va_spec_cold(
                                 {
                                     wf_pp_batch_va_store_cold(eng, mac, spec_dh, tmpl_idx, cf_flags, pdep_slot);
                                 }
-                            }
-                            if (BUSTER_UNLIKELY(mid <= eng->pre_hwm_macro))
-                            {
-                                wf_pre_keep_macro_text_cold(eng, saved_src_used, saved_has_line);
                             }
                             memcpy(&dir, eng->pp_tmpls + dir_idx, sizeof(dir));
                             dir.tmpl_idx[k] = tmpl_idx;

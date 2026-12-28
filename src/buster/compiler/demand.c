@@ -1458,10 +1458,6 @@ static uint32_t wf_dm_index_seg_cold(WfEngine* eng, WfDemand* dm, uint32_t var, 
             dm->word_count += tn;
         }
         wf_dm_index_macs_cold(pool, dm, seg, mac_a, mac_b);
-        if (BUSTER_UNLIKELY(eng->pre_trace && n != 0u))
-        {
-            fprintf(stderr, "demand: variant %u segment %u: %u tokens, %u items, %s\n", var, no, n, dm->item_count - item0, lazy ? "waits" : "in full");
-        }
     }
     return result;
 }

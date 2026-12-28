@@ -699,10 +699,6 @@ static uint32_t wf_sysv_classify_struct_cold(WfEngine* eng, uint32_t sid)
                         cls = map[(eb[0] << 2) | eb[1]];
                     }
                 }
-                if (sid <= eng->pre_hwm_struct)
-                {
-                    wf_pre_undo_struct_cold(eng, sid);
-                }
                 WfStructInfo* const si_out = &eng->structs[sid];
                 si_out->complete = (uint8_t)((si_out->complete & 7u) | (cls << 3));
                 result = cls;
@@ -8070,7 +8066,6 @@ static void wf_mark_transparent_cold(WfEngine* eng, uint32_t ty)
             {
                 wf_fail_cold(eng, "a transparent union with an unnamed member or an array, or whose first member alone goes in other registers, is not supported");
             }
-            eng->pre_mut_mask |= sid <= eng->pre_hwm_struct ? BUSTER_WF_PMUT_STRUCTS : 0u;
             eng->structs[sid].overlap_flags |= BUSTER_WF_STRUCT_TRANSPARENT;
         }
     }

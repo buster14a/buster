@@ -83,8 +83,8 @@ static int wf_cc_main(int argc, char** argv)
     cfg.arch = WF_OPT_ARCH_X86_64;
     cfg.fp_contract = WF_OPT_FP_CONTRACT_ON;
 
-    bool preamble_pool = true;
-    bool preamble_stats = false;
+    bool demand = true;
+    bool demand_stats = false;
     uint32_t tile_target = 0u;
     bool hdr_compose = true;
 
@@ -100,13 +100,13 @@ static int wf_cc_main(int argc, char** argv)
         {
             hdr_compose = false;
         }
-        else if (strcmp(a, "--no-preamble-pool") == 0)
+        else if (strcmp(a, "--no-demand") == 0)
         {
-            preamble_pool = false;
+            demand = false;
         }
-        else if (strcmp(a, "--preamble-stats") == 0)
+        else if (strcmp(a, "--demand-stats") == 0)
         {
-            preamble_stats = true;
+            demand_stats = true;
         }
         else if ((strcmp(a, "--lanes") == 0 || strcmp(a, "--lane-cpus") == 0) && i + 1 < argc)
         {
@@ -281,7 +281,7 @@ static int wf_cc_main(int argc, char** argv)
             }
             bool ready = wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, init_flags);
             eng.batch_mode = in_count > 1u; // on which the optimizer's memory depends
-            eng.batch_large = in_count >= BUSTER_WF_BATCH_MIN_UNITS;
+            eng.batch_large = in_count >= BUSTER_WF_BATCH_LARGE;
             ready = ready && wf_opt_init_cold(&eng, &wf_opt_ctx, &cfg);
             if (!ready)
             {
@@ -300,8 +300,7 @@ static int wf_cc_main(int argc, char** argv)
                 wf_cli_apply(cli, &eng);
                 eng.tile_target = tile_target;
                 eng.hdr_compose = hdr_compose;
-                // Disable -O0 preamble pool while opt capture is active so every batch unit builds complete side tables.
-                eng.pre_pool_off = !preamble_pool || (cfg.opt_level != WF_OPT_O0) || cfg.force_capture;
+                eng.demand_off = !demand;
 
                 char obuf[1024];
                 for (uint32_t fi = 0u; fi < in_count; fi += 1u)
@@ -331,7 +330,7 @@ static int wf_cc_main(int argc, char** argv)
                     }
                     else
                     {
-                        built = wf_compile_unit_pooled(&eng, in_files[fi], false);
+                        built = wf_compile_unit(&eng, in_files[fi], false);
                     }
                     if (!built || (cli->dep_write && !wf_cli_write_depfile(cli, &eng, in_files[fi], dst_o)) ||
                         !wf_write_elf_file(&eng, dst_o) ||
@@ -363,9 +362,9 @@ static int wf_cc_main(int argc, char** argv)
                 }
                 if (!done)
                 {
-                    if (preamble_stats)
+                    if (demand_stats)
                     {
-                        wf_pre_pool_report(&eng, stderr);
+                        wf_dm_report_cold(eng.dm);
                     }
 #if __has_feature(address_sanitizer)
                     result = 0;

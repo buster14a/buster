@@ -153,56 +153,6 @@ static void wf_cc_exec_opt_cold(int argc, char** argv)
     wf_sys_exit(1);
 }
 
-// Compiles an unordered large CLI batch in first-seen preamble-bucket order with zero duplicate I/O (#6333).
-// Returns false without compiling anything when pre-read grouping does not apply, so the caller runs its
-// standard CLI-order loop unchanged.
-BUSTER_WF_COLD_END
-static bool wf_cc_try_batch_grouped_cold(WfEngine* e, WfCli* cli, uint32_t in_count, char* const* in_files, const char* out_path, int* out_result)
-{
-    bool handled = false;
-    WfBatchPlan plan;
-    if (!e->pre_pool_off && cli->include_count == 0u && out_path == NULL && wf_batch_preread_cold(e, in_count, in_files, &plan))
-    {
-        handled = true;
-        int rc = 0;
-        char obuf[1024];
-        for (uint32_t idx = 0u; idx < in_count; idx += 1u)
-        {
-            const uint32_t fi = plan.order[idx];
-            const char* const src_path = in_files[fi];
-            if (idx != 0u)
-            {
-                if (wf_pre_pool_active(e))
-                {
-                    e->deferred_warm_reset = true;
-                }
-                else
-                {
-                    wf_engine_reset_warm(e);
-                }
-            }
-            e->batch_rem_plus1 = in_count - idx;
-            uint32_t slen = 0u;
-            const char* const stem = wf_batch_out_stem(src_path, &slen);
-            (void)wf_str_put(obuf, (uint32_t)sizeof(obuf), wf_str_put(obuf, (uint32_t)sizeof(obuf), 0u, stem, slen), ".o", 2u);
-            const bool built = wf_batch_compile_unit_cold(e, &plan, fi, src_path);
-            if (!built || (cli->dep_write && !wf_cli_write_depfile(cli, e, src_path, obuf)) || !wf_write_elf_file(e, obuf))
-            {
-                if (e->elf_map != NULL)
-                {
-                    wf_elf_map_abort_cold(e, true);
-                }
-                wf_cli_remove_failed_unit(cli, obuf);
-                wf_cli_report_failure(e, src_path, e->fail_reason, NULL);
-                rc = 1;
-                break;
-            }
-        }
-        *out_result = rc;
-    }
-    return handled;
-}
-
 // The driver: entered by wf_cc_start before glibc has initialised, or by main after it has (app/cc_start.c).
 static int wf_cc_main(int argc, char** argv)
 {
@@ -220,9 +170,6 @@ static int wf_cc_main(int argc, char** argv)
     int result;
     bool done = false;
     WfCli* const cli = &wf_cc_cli;
-    bool preamble_pool = true;
-    bool preamble_stats = false;
-    bool pre_trace = false;
     uint32_t tile_target = 0u;
     bool pipe_mode = false;
     bool hdr_compose = true;
@@ -245,10 +192,6 @@ static int wf_cc_main(int argc, char** argv)
         {
             hdr_compose = false;
         }
-        else if (strcmp(a, "--no-preamble-pool") == 0)
-        {
-            preamble_pool = false;
-        }
         else if (strcmp(a, "--no-demand") == 0)
         {
             demand = false;
@@ -256,16 +199,6 @@ static int wf_cc_main(int argc, char** argv)
         else if (strcmp(a, "--demand-stats") == 0)
         {
             demand_stats = true;
-        }
-        else if (strcmp(a, "--preamble-stats") == 0)
-        {
-            // The preamble pool does nothing where headers come on demand.
-            preamble_stats = true;
-            demand = false;
-        }
-        else if (strcmp(a, "--preamble-trace") == 0)
-        {
-            pre_trace = true;
         }
         else if ((strcmp(a, "--lanes") == 0 || strcmp(a, "--lane-cpus") == 0) && i + 1 < argc)
         {
@@ -302,7 +235,6 @@ static int wf_cc_main(int argc, char** argv)
             }
             else
             {
-                eng->pre_trace = pre_trace;
                 eng->elf_direct_data = true;
                 wf_cli_apply(cli, eng);
                 if (manifest.any_dep)
@@ -313,17 +245,17 @@ static int wf_cc_main(int argc, char** argv)
                 eng->pipe_mode = pipe_mode;
                 eng->hdr_compose = hdr_compose;
                 eng->batch_mode = manifest.job_count > 1u;
-                eng->batch_large = manifest.job_count >= 256u;
-                eng->pre_pool_off = !preamble_pool;
+                eng->batch_large = manifest.job_count >= BUSTER_WF_BATCH_LARGE;
+                eng->demand_off = !demand;
                 if (!wf_manifest_run(eng, cli, &manifest))
                 {
                     result = 1;
                 }
                 else
                 {
-                    if (preamble_stats)
+                    if (demand_stats)
                     {
-                        wf_pre_pool_report(eng, stderr);
+                        wf_dm_report_cold(eng->dm);
                     }
                     _exit(0);
                 }
@@ -495,96 +427,72 @@ static int wf_cc_main(int argc, char** argv)
             }
             else
             {
-                eng->pre_trace = pre_trace;
                 eng->elf_direct_data = true;
                 wf_cli_apply(cli, eng);
                 eng->tile_target = tile_target;
                 eng->pipe_mode = pipe_mode;
                 eng->hdr_compose = hdr_compose;
                 eng->batch_mode = in_count > 1u;
-                eng->batch_large = in_count >= BUSTER_WF_BATCH_MIN_UNITS;
-                // Depfiles list every header a unit enters, which the walk on demand does not.
-                demand = demand && !cli->dep_write && eng->batch_mode;
-                eng->pre_pool_off = !preamble_pool || demand;
-                eng->dm_on = demand;
+                eng->batch_large = in_count >= BUSTER_WF_BATCH_LARGE;
+                eng->demand_off = !demand;
 
-                if (BUSTER_UNLIKELY(eng->batch_large) && wf_cc_try_batch_grouped_cold(eng, cli, in_count, in_files, out_path, &result))
+                char obuf[1024];
+                for (uint32_t fi = 0u; fi < in_count; fi += 1u)
                 {
-                    done = (result != 0);
-                }
-                else
-                {
-                    char obuf[1024];
-                    for (uint32_t fi = 0u; fi < in_count; fi += 1u)
+                    if (fi != 0u)
                     {
-                        if (fi != 0u)
+                        wf_engine_reset_warm(eng);
+                    }
+                    const char* dst_o = out_path;
+                    if (dst_o == NULL)
+                    {
+                        const char* slash = strrchr(in_files[fi], '/');
+                        const char* base = slash != NULL ? slash + 1 : in_files[fi];
+                        size_t blen = strlen(base);
+                        if (blen >= 2u && base[blen - 2u] == '.' && base[blen - 1u] == 'c')
                         {
-                            if (wf_pre_pool_active(eng))
-                            {
-                                eng->deferred_warm_reset = true;
-                            }
-                            else
-                            {
-                                wf_engine_reset_warm(eng);
-                            }
+                            blen -= 2u;
                         }
-                        eng->batch_rem_plus1 = in_count - fi;
-                        const char* dst_o = out_path;
-                        if (dst_o == NULL)
+                        (void)wf_str_put(obuf, (uint32_t)sizeof(obuf), wf_str_put(obuf, (uint32_t)sizeof(obuf), 0u, base, (uint32_t)blen), ".o", 2u);
+                        dst_o = obuf;
+                    }
+                    if (fi == 0u && try_direct_elf)
+                    {
+                        const bool is_unity = (init_flags & BUSTER_WF_INIT_UNITY) != 0u;
+                        const uint32_t init_res = is_unity ? (16u << 20) : (4u << 20);
+                        const uint64_t fallback_huge = is_unity ? (UINT64_C(24) << 20) : BUSTER_WF_HUGE_PAGE;
+                        (void)wf_elf_map_begin_cold(eng, dst_o, init_res, is_unity, true, fallback_huge);
+                    }
+                    bool built = false;
+                    if (fi == 0u && have_prebuf)
+                    {
+                        built = wf_load_source_buf_into_slab(eng, in_files[fi], wf_cc_prebuf, single_sz) && wf_compile_memory(eng, false);
+                    }
+                    else if (fi == 0u && single_fd >= 0)
+                    {
+                        built = wf_read_source_fd_into_slab_ex(eng, in_files[fi], single_fd, single_sz, wf_cc_prebuf, single_pre_got) && wf_compile_memory(eng, false);
+                        single_fd = -1;
+                    }
+                    else
+                    {
+                        built = wf_compile_unit(eng, in_files[fi], false);
+                    }
+                    if (!built || (cli->dep_write && !wf_cli_write_depfile(cli, eng, in_files[fi], dst_o)) || !wf_write_elf_file(eng, dst_o))
+                    {
+                        if (eng->elf_map != NULL)
                         {
-                            const char* slash = strrchr(in_files[fi], '/');
-                            const char* base = slash != NULL ? slash + 1 : in_files[fi];
-                            size_t blen = strlen(base);
-                            if (blen >= 2u && base[blen - 2u] == '.' && base[blen - 1u] == 'c')
-                            {
-                                blen -= 2u;
-                            }
-                            (void)wf_str_put(obuf, (uint32_t)sizeof(obuf), wf_str_put(obuf, (uint32_t)sizeof(obuf), 0u, base, (uint32_t)blen), ".o", 2u);
-                            dst_o = obuf;
+                            wf_elf_map_abort_cold(eng, true);
                         }
-                        if (fi == 0u && try_direct_elf)
-                        {
-                            const bool is_unity = (init_flags & BUSTER_WF_INIT_UNITY) != 0u;
-                            const uint32_t init_res = is_unity ? (16u << 20) : (4u << 20);
-                            const uint64_t fallback_huge = is_unity ? (UINT64_C(24) << 20) : BUSTER_WF_HUGE_PAGE;
-                            (void)wf_elf_map_begin_cold(eng, dst_o, init_res, is_unity, true, fallback_huge);
-                        }
-                        bool built = false;
-                        if (fi == 0u && have_prebuf)
-                        {
-                            built = wf_load_source_buf_into_slab(eng, in_files[fi], wf_cc_prebuf, single_sz) && wf_compile_memory(eng, false);
-                        }
-                        else if (fi == 0u && single_fd >= 0)
-                        {
-                            built = wf_read_source_fd_into_slab_ex(eng, in_files[fi], single_fd, single_sz, wf_cc_prebuf, single_pre_got) && wf_compile_memory(eng, false);
-                            single_fd = -1;
-                        }
-                        else
-                        {
-                            built = wf_compile_unit_batch(eng, in_files[fi], false);
-                        }
-                        if (!built || (cli->dep_write && !wf_cli_write_depfile(cli, eng, in_files[fi], dst_o)) || !wf_write_elf_file(eng, dst_o))
-                        {
-                            if (eng->elf_map != NULL)
-                            {
-                                wf_elf_map_abort_cold(eng, true);
-                            }
-                            wf_cli_remove_failed_unit(cli, dst_o);
-                            eng->dm_on = false;
-                            wf_cli_report_failure(eng, in_files[fi], eng->fail_reason, NULL);
-                            result = 1;
-                            done = true;
-                            break;
-                        }
+                        wf_cli_remove_failed_unit(cli, dst_o);
+                        wf_cli_report_failure(eng, in_files[fi], eng->fail_reason, NULL);
+                        result = 1;
+                        done = true;
+                        break;
                     }
                 }
                 if (!done)
                 {
-                    if (preamble_stats)
-                    {
-                        wf_pre_pool_report(eng, stderr);
-                    }
-                    if (demand_stats && eng->dm != NULL)
+                    if (demand_stats)
                     {
                         wf_dm_report_cold(eng->dm);
                     }

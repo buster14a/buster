@@ -5618,7 +5618,7 @@ static uint64_t wf_guard_run(WfEngine* eng, uint64_t q, uint64_t len)
     _Static_assert(BUSTER_WF_SRC_PAD >= 200u, "conditional scan window");
     const uint8_t* const src = eng->src;
     uint64_t pos = 0u;
-    while (!eng->hdr_rec_active && eng->pre_pool == NULL)
+    while (!eng->hdr_rec_active)
     {
         const uint64_t lo = wf_arm_events(src + q);
         const uint64_t mi = wf_arm_events(src + q + 64u);
