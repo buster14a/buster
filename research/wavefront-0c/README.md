@@ -107,11 +107,11 @@ use the pool. It also needs less memory (17.7 MiB in place of 31.6 on musl), but
 |---|---|
 | Objects of all eight corpora, byte for byte | 1,593 of 1,594 equal |
 | Random orders and random subsets of the three batches (120 batches, 36,502 objects) | equal but for `iconv.o`, 25 times |
-| Generated headers and files, compared with `main` in objects, messages and exit codes (over 6,000 batches) | no difference; about a tenth of them have errors |
+| Generated headers and files, compared with `main` in objects, messages and exit codes: 3,600 batches on the final build, 26,172 objects, 293 batches with errors | no difference. Nor in 6,100 batches on the builds before it, since the one bug below |
 | The same with very small tables, so that every limit is hit, and with all identifiers dropped every 23 files (1,400 batches) | no difference |
 | `wf_gates`, all fifteen default gates, ASan, UBSan and LSan included | all pass |
-| `wf_gates --only msan,equiv,tsan` | running |
-| `wf_gates --arch v3`: build, self, ctest, lua, musl | pass, before the last change |
+| `wf_gates --only msan,equiv,tsan` | all pass |
+| `wf_gates --arch v3`, the AVX2 version: build, self, ctest, lua, musl, san | all pass |
 | The rules for returns, inventory and the vector layer; the module table | pass; the table has the same 3 findings as `main` here |
 
 **The one different object** is musl's `iconv.o`. The file spans two tiles, and its second tile is the first to name some header functions. Their
@@ -128,7 +128,8 @@ generator now covers that case.
 - **One process a file gains nothing.** Every header is then read for the first time. This is how most build systems call a compiler, and it is far
   slower to begin with: musl takes 870 ms that way and 50 ms as one batch on `main`. Compiling a project in one invocation is the one lever here
   worth more than 2x, and `main` has it already.
-- **Small batches gain little.** On random musl files: 8 files, 1.01 in instructions; 32 files, 0.89; 128 files, 0.71; 400 files, 0.62.
+- **Small batches gain little.** On random musl files, in instructions: 8 files, 1.01; 32 files, 0.89; 128 files, 0.71; 400 files, 0.61. The order
+  doesn't matter to it, as it does to the preamble pool: with musl shuffled the ratio is 0.56.
 - It is off with depfiles (`-MD`), with a manifest and in `buster-wf` and `buster-opt`. Those still use the preamble pool.
 
 ## Rejected alternatives
