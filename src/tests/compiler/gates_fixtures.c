@@ -2763,6 +2763,39 @@ static void wf_fx_batch_nested(WfFx* fx)
     }
 }
 
+// A unit whose own tokens fill a tile, so that what it names of its header has no room there: it is compiled again with the
+// header in full, and the unit behind it, which names something else, is none the worse.
+static void wf_fx_batch_full(WfFx* fx)
+{
+    static const char* const files[][2] = {
+        { "f.h", "typedef unsigned f_t;\nstruct f { f_t n; };\nint f_use(struct f*);\ntypedef int f_other;\nextern f_other f_v;\n" },
+        { "g.h", "extern int g_v;\n" },
+        { "small.c", "#include \"f.h\"\n#include \"g.h\"\nint small(void) { return g_v; }\n" },
+        { "full.c", "#include \"f.h\"\n#define A extern f_t a;\n#define B A A A A A A A A A A A A A A A A\n#define C B B B B B B B B B B B B B B B B\n#define D C C C C C C C C C C C C C C C C\n"
+                    "D D D D D D D D D D D D D D D D D\nint full(struct f* p) { return f_use(p) + a; }\n" },
+    };
+    const WfFxBatch group = {
+        .name = "full",
+        .written = true,
+        .waits = true,
+        .depfiles = true,
+        .unit_count = 4u,
+        .units = { "small.c", "small.c", "full.c", "small.c" },
+    };
+    char path[BUSTER_WF_FX_PATH];
+    wf_fx_out(fx, path, "full");
+    bool ok = wf_mkdir_p(path);
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(files) && ok; i += 1u)
+    {
+        wf_fx_out(fx, path, "full/%s", files[i][0]);
+        ok = wf_write_text(path, files[i][1]);
+    }
+    if (wf_fx_need(fx, ok ? 0 : 1, "writing full/"))
+    {
+        wf_fx_batch(fx, &group);
+    }
+}
+
 // Units that must be refused behind others that read their header, with the words that they are refused with alone.
 static void wf_fx_batch_refused(WfFx* fx)
 {
@@ -3310,6 +3343,7 @@ static void wf_fx_batches_run(WfFx* fx)
         }
         wf_fx_batch_waiting(fx);
         wf_fx_batch_nested(fx);
+        wf_fx_batch_full(fx);
         wf_fx_batch_refused(fx);
         wf_fx_batch_huge(fx);
         wf_fx_batch_neighbours(fx);

@@ -2244,6 +2244,8 @@ static uint32_t wf_dm_fill_cold(WfEngine* eng, uint32_t end, bool goes_on)
     {
         if (end + added + 1024u > BUSTER_WF_TILE_MAX)
         {
+            // The unit is compiled again with its headers in full; nothing stays marked for the next one.
+            memset(dm->need, 0, (size_t)((dm->unit_items + 63u) >> 6) * sizeof(dm->need[0]));
             wf_fail_cold(eng, "demanded header declarations exceed tile capacity");
         }
         else

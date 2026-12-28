@@ -5036,7 +5036,7 @@ struct WfPredefSnap
     uint16_t f64_ld_hi[BUSTER_WF_PSNAP_MAX_LITS];
 };
 
-// What a batch keeps of the headers that it read (Phase E2b): recordings of their tokens and macros, and what a recording needs of
+// What a batch keeps of the headers that it read: recordings of their tokens and macros, and what a recording needs of
 // the state before it. They name identifiers by number, so they last as long as the numbers do.
 #define BUSTER_WF_HR_MAX_VARS 4096u
 #define BUSTER_WF_HR_INO_HT 4096u
