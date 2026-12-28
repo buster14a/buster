@@ -171,8 +171,9 @@ verdict for each section below. Keep the existing gates intact while collecting 
 
 ### Q03 · M0 selection
 
-[`wf_opt_bench --check-m0`][selection] can return success with optional suites absent. Declare the selection
-independently of command construction. Reconcile starts and verified completions on a compatible vector host
+`wf_opt_bench --check-m0` names the suites that didn't run on its last line, and `--profile full` fails unless all four
+ran ([#5633](https://github.com/buster14a/buster/issues/5633)); [until then][selection] it could return success without them.
+Declare the selection independently of command construction. Reconcile starts and verified completions on a compatible vector host
 before scratch cleanup. Preserve failed, blocked and unstarted selections.
 
 | Profile | Required evidence, in execution order | Reject |
@@ -233,17 +234,16 @@ including the pilot cases, excluding repeats and the local 60.
 
 ### Q12 · Selected musl
 
-[The original gate][old-musl] checked a minimum of 1,300 against a 1,336-unit inventory. Use a distinct profile
-for [`52cba9610`][musl]. From musl 1.2.5's pinned manifest, take `src/*/x86_64/*.c` first, then `src/*/*.c`,
-each in C locale path order. Keep the first occurrence of each basename. Separate `src/complex` and keep the
-remaining order for sampling. Pin generated headers, include order and freestanding flags. Use the Lua list
-digest format with paths relative to `libc/musl` in selection order.
+The `musl` gate compiles musl 1.2.5's 1,336 units, the 68 of `src/complex` included
+([#5562](https://github.com/buster14a/buster/issues/5562)); [the original gate][old-musl] accepted any 1,300. Its
+collector takes `src/*/x86_64/*.c` first, then `src/*/*.c`, each in C locale path order, and keeps the first
+occurrence of each basename.
 
-| Inventory | Required evidence | SHA-256 of digest list |
+| Inventory | Required evidence | Check |
 | --- | --- | --- |
-| 1,268 selected | Fresh object for each batch unit | `abe11a169e07cd10f46e2ae5611ecd25b221cda68556361f5d71f4c6f2a6dc33` |
-| 68 complex | Nonzero exit, `_Complex` diagnostic and no object per unit | `a37a8a045c52afb4141a97ce2adfcf8e8c21f88a405cbbf6fcf4cee99cfebaf5` |
-| 67 sampled | Batch equals single, starting at index 0 with stride 19 | `106275b884f255a0d10e8a7e8a29f69515c1794ea488d679c7388c1a5b7ea1a1` |
+| 1,336 units | Fresh object for each batch unit | The exact count, and SHA-256 `7572aa039a4d9107b5d6336e6fc2443db84406a76e34de9019d50eab98fed22d` of the names below `libc/musl`, sorted by byte, a newline behind each. The `skip` and sanitizer gates check it too. |
+| 67 sampled | Batch equals single | The names in `wf_musl_sample` (`src/tests/compiler/gates.c`), so the sample doesn't move with the count. |
+| 9 functions of the run set | Defined in every executable, not imported | `wf_musl_calls` (`src/tests/compiler/gates_opt.c`), which must be just what the gate's program calls beside the host's functions. glibc gives the same answers to `strverscmp` and `bsearch`. |
 
 Retain the three-routine Clang-driver comparison. Separately, with one external C driver, test
 `strverscmp("v1.10","v1.2") > 0` and `bsearch` finding 31 in the gate's sorted array across C-E, W-E, C-B and
