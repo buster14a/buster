@@ -242,6 +242,10 @@ arithmetic on vectors (`-(V)5LL`), which gcc and clang fold and the constant eva
 `src/samples/compiler/values/vector_cast.c` is compared with clang and `extra/vector_incdec.c` with gcc.
 What may be a vector, and what may stand beside one, is in [the language guide](wavefront-language.md#gnu-c-vectors-vector_size-and-what-a-vector-can-be-an-operand-of-5573).
 
+A list whose first value is a vector gives a vector object all of it, as in clang: `(v4){ x }` is `x`, and more values are
+dropped (`wf_init_is_vector_expr_cold`, `values/vector_init.c`). gcc refuses such a list. A vector or a struct for a scalar in any list is
+an error.
+
 ## Switch dispatch: jump tables (#5744)
 
 `wf_emit_switch_dispatch_cold` (`compiler/lower.c`) emits a `switch` with at least 48 cases whose values span at
