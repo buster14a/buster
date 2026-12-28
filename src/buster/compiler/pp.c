@@ -57,6 +57,68 @@ static uint32_t wf_src_arena_copy_str_cold(WfEngine* eng, const uint8_t* data, u
     return off;
 }
 
+#if !BUSTER_WF_CXX
+// Replaces the trigraphs (C17 5.2.1.1) in the N bytes at S, which is done to a whole file as it is loaded and only under the
+// strict -std= options, as in clang and gcc (#6535). Returns the new length. The lines stay, and the bytes that are left over at
+// the end become 0, as the padding behind them is. S needs BUSTER_WF_SRC_PAD bytes of that, and may be a file's private mapping.
+//
+// Two trigraphs can't overlap, since the third character is never a '?'. So each 64 bytes are three compares, a table and a
+// compress. And no new one can arise, so text that was done before stays as it is.
+BUSTER_WF_COLD
+static uint32_t wf_replace_trigraphs_cold(WfEngine* eng, uint8_t* s, uint32_t n)
+{
+    // By the low six bits of the third character: the character itself, so that no other one passes, and what it stands for.
+    static const _Alignas(64) uint8_t third[64] = {
+        [0] = 1u, ['='] = '=', ['/'] = '/', ['\''] = '\'', ['('] = '(', [')'] = ')', ['!'] = '!', ['<'] = '<', ['>'] = '>', ['-'] = '-',
+    };
+    static const _Alignas(64) uint8_t meant[64] = {
+        ['='] = '#', ['/'] = '\\', ['\''] = '^', ['('] = '[', [')'] = ']', ['!'] = '|', ['<'] = '{', ['>'] = '}', ['-'] = '~',
+    };
+    const __m512i v_third = _mm512_load_si512(third);
+    const __m512i v_meant = _mm512_load_si512(meant);
+    const __m512i v_mark = _mm512_set1_epi8('?');
+    uint32_t out = 0u;
+    uint64_t carry = 0u; // the bytes of this block that belong to a trigraph of the one before
+    bool writable = false;
+    for (uint32_t i = 0u; i < n && !eng->failed; i += 64u)
+    {
+        const __m512i v0 = _mm512_loadu_si512(s + i);
+        const __m512i v2 = _mm512_loadu_si512(s + i + 2u);
+        const uint64_t pairs = _mm512_cmpeq_epi8_mask(v0, v_mark) & _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(s + i + 1u), v_mark);
+        const uint64_t starts = _mm512_mask_cmpeq_epi8_mask(pairs, _mm512_permutexvar_epi8(v2, v_third), v2);
+        if (starts != 0u && !writable)
+        {
+            const uintptr_t from = (uintptr_t)(s + i) & ~(uintptr_t)4095u;
+            writable = wf_sys_mprotect((void*)from, (uintptr_t)(s + n) - from, PROT_READ | PROT_WRITE) == 0;
+            if (!writable)
+            {
+                wf_fail_cold(eng, "no memory to replace the trigraphs in");
+            }
+        }
+        const uint32_t left = n - i;
+        const uint64_t keep = (left < 64u ? (UINT64_C(1) << left) - 1u : UINT64_MAX) & ~(carry | starts << 1u | starts << 2u);
+        if (writable)
+        {
+            const __m512i text = _mm512_mask_permutexvar_epi8(v0, starts, v2, v_meant);
+            const uint32_t count = (uint32_t)__builtin_popcountll(keep);
+            const __mmask64 to = count < 64u ? (UINT64_C(1) << count) - 1u : UINT64_MAX;
+            _mm512_mask_storeu_epi8(s + out, to, _mm512_maskz_compress_epi8(keep, text));
+            out += count;
+        }
+        else
+        {
+            out += left < 64u ? left : 64u;
+        }
+        carry = starts >> 63u | starts >> 62u;
+    }
+    if (out < n)
+    {
+        memset(s + out, 0, n - out);
+    }
+    return out;
+}
+#endif
+
 // A string token points at the opening quote. Lowering reads the preceding
 // bytes for a wide prefix and its identifier boundary. Give copied literals
 // their own boundary, even when reusing an arena with dirty alignment gaps.
@@ -12846,6 +12908,11 @@ static uint64_t wf_pp_push_fd_cold(
                             got -= bom;
 #if BUSTER_WF_CXX
                             cxx_normalise(eng, &start, &got);
+#else
+                            if (BUSTER_UNLIKELY(eng->pp_strict_ansi))
+                            {
+                                got = wf_replace_trigraphs_cold(eng, eng->src_arena + start, got);
+                            }
 #endif
                             plen = (uint32_t)strlen(full_path);
                             poff = start >= BUSTER_WF_VFS_ARENA_BASE
@@ -26248,6 +26315,12 @@ static void wf_pp_seed_cli_predefs_cold(WfEngine* eng)
                 line[name_len] = ' ';
                 memcpy(line + name_len + 1u, value, value_len);
                 memset(line + length, 0, BUSTER_WF_SRC_PAD);
+#if !BUSTER_WF_CXX
+                if (BUSTER_UNLIKELY(eng->pp_strict_ansi))
+                {
+                    (void)wf_replace_trigraphs_cold(eng, line, (uint32_t)length);
+                }
+#endif
                 wf_pp_define_cstr_line_cold(eng, (const char*)line);
             }
         }

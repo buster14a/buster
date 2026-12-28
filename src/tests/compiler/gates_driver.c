@@ -2554,7 +2554,7 @@ static void wf_dr_make(WfFx* fx)
 }
 
 // ---------------------------------------------------------------------------
-// 12. driver: inputs that arrive in pieces
+// 12. driver: inputs that arrive in pieces, and trigraphs
 // ---------------------------------------------------------------------------
 
 // Writes TEXT to the pipe at PATH, CUT bytes first and the rest once a reader has taken those, so that no read() gets both.
@@ -2701,6 +2701,111 @@ static void wf_dr_pieces(WfFx* fx)
     free(text);
 }
 
+// The nine trigraphs (#6535), which the strict -std= options replace and the others leave: clang's values, as main files, as
+// headers from every place that keeps a header's text, and in a definition of the command line.
+static void wf_dr_trigraphs(WfFx* fx)
+{
+    // Written with \?, or clang takes them for trigraphs of this file. Each unit adds up what a mode makes of it, so a unit that compiles under both gives two values.
+    static const WfDrFile files[] = {
+        { "tri/string.c", "static const char s[] = \"\?\?=\?\?/?/\?\?'\?\?(\?\?)\?\?!\?\?<\?\?>\?\?-\";\n"
+                          "int get(void) { int v = (int)sizeof(s); for (unsigned i = 0; i < sizeof(s); i++) v = v * 31 % 65521 + s[i]; return v; }\n" },
+        { "tri/stay.c", "static const char s[] = \"\?\?\?=\?\?\?\?=\?\?\" \"=\?\?a\?\?;\?\?\?\?\?-\?\?\";\n"
+                        "int get(void) { int v = (int)sizeof(s); for (unsigned i = 0; i < sizeof(s); i++) v = v * 31 % 65521 + s[i]; return v; }\n" },
+        { "tri/char.c", "int get(void) { return '\?\?=' + '\?\?-' * 3 + '\?\?'' * 5 + '\?\?!' * 7 + '\?\?(' % 11 + '\?\?)' % 13; }\n" },
+        { "tri/quote.c", "static const char s[] = \"a\?\?/\"b\?\?/n\?\?/x41\?\?/101\";\nint get(void) { return (int)sizeof(s) * 256 + s[1] + s[3] + s[4] + s[5]; }\n" },
+        { "tri/hash.c", "\?\?=define JOIN(a, b) a \?\?=\?\?= b\n\?\?=define TEXT(a) \?\?=a\n%:define ONE 1\n\?\?=if ONE\n"
+                        "int JOIN(ge, t)(void) \?\?< int a\?\?(3\?\?) = \?\?< 4, 5, 6 \?\?>; return a\?\?(1\?\?) \?\?' 1 \?\?! 64 \?\?!\?\?! 0 ? (int)sizeof(TEXT(xy)) + \?\?-a\?\?(0\?\?) : 0; \?\?>\n\?\?=endif\n" },
+        { "tri/splice.c", "int get(void)\n{\n    int v = 1;\n    // joined \?\?/\n    v = 100;\n    v +\?\?/\n= 2; /* \?\?/\n \?\?= */\n    ret\?\?/\nurn v * 100 + __LINE__;\n}\n" },
+        { "tri/header.c", "#include \"h.h\"\nint get(void) { return (int)sizeof(H_TEXT) * 100 + H_LINE; }\n" },
+        { "tri/h.h", "\?\?=define H_TEXT \"\?\?=\?\?-\"\n// \?\?/\n\?\?=error not here\n\?\?=define H_LINE __LINE__ \?\?/\n  + 1\n" },
+        { "tri/plain.c", "int get(void) { return (int)sizeof(H_TEXT) * 100 + H_LINE; }\n" },
+        { "tri/defined.c", "int get(void) { return (int)sizeof(TEXT); }\n" },
+    };
+    static const char* const strict[] = { "-std=c99", "-std=c11", "-std=c17" };
+    static const char* const units[] = {
+        "tri/string.c", "tri/stay.c", "tri/char.c", "tri/quote.c", "tri/hash.c", "tri/splice.c", "tri/header.c", "-include tri/h.h tri/plain.c",
+        "'-DTEXT=\"a\?\?=\?\?/n\"' tri/defined.c",
+    };
+    // Those that the other modes compile too.
+    static const char* const both[] = { "tri/string.c", "tri/stay.c", "'-DTEXT=\"a\?\?=\?\?/n\"' tri/defined.c" };
+    char opt_driver[BUSTER_WF_FX_PATH];
+    snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
+    const char* const drivers[3] = { fx->cc, fx->extra, opt_driver };
+    wf_dr_write_files(fx, files, BUSTER_WF_FX_COUNT(files));
+    // Trigraphs at each place of a block of 64 bytes and over its end, in files that are read and mapped.
+    for (uint32_t big = 0u; big < 2u; big += 1u)
+    {
+        FILE* const fp = fopen(wf_dr_at(fx, "tri/%s.h", big != 0u ? "mapped" : "read"), "w");
+        wf_fx_need(fx, fp != NULL ? 0 : 1, "a header");
+        for (uint32_t i = 0u; i < (big != 0u ? 2000u : 200u) && fp != NULL; i += 1u)
+        {
+            fprintf(fp, "static const char s%u[] = \"%*s\?\?=%s\";\n", i, (int)(i % 67u), "", i % 3u == 0u ? "\?\?/n\?\?)" : "");
+        }
+        if (fp != NULL)
+        {
+            fprintf(fp, "static int all(void) { return __LINE__ + (int)(sizeof(s7) + sizeof(s66) + sizeof(s150)) + s63[63]; }\n");
+            fclose(fp);
+        }
+        wf_dr_writef(fx, big != 0u ? "tri/mapped.c" : "tri/read.c", "#include \"%s.h\"\nint get(void) { return all(); }\n", big != 0u ? "mapped" : "read");
+        char arguments[64];
+        for (uint32_t m = 0u; m < 2u; m += 1u)
+        {
+            snprintf(arguments, sizeof(arguments), "-w -std=%s17 tri/%s.c", m != 0u ? "gnu" : "c", big != 0u ? "mapped" : "read");
+            wf_dr_same_value(fx, arguments, NULL);
+        }
+        // The same text as the main file.
+        wf_fx_need(fx, wf_copy_file(wf_dr_at(fx, "tri/%s.h", big != 0u ? "mapped" : "read"), wf_dr_at(fx, "tri/main_text.c")) ? 0 : 1, "a copy");
+        FILE* const more = fopen(wf_dr_at(fx, "tri/main_text.c"), "a");
+        wf_fx_need(fx, more != NULL && fputs("int get(void) { return all(); }\n", more) >= 0 && fclose(more) == 0 ? 0 : 1, "a main file");
+        wf_dr_same_value(fx, "-w -std=c17 tri/main_text.c", NULL);
+        wf_dr_same_value(fx, "-w -std=gnu17 tri/main_text.c", NULL);
+    }
+    char arguments[256];
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(strict) * BUSTER_WF_FX_COUNT(units); i += 1u)
+    {
+        snprintf(arguments, sizeof(arguments), "-w %s %s", strict[i % 3u], units[i / 3u]);
+        wf_dr_same_value(fx, arguments, NULL);
+        const char* const want = wf_dr_value(fx, fx->cc, arguments);
+        const char* const got = wf_dr_value(fx, opt_driver, arguments);
+        if (strcmp(want, got) != 0)
+        {
+            wf_fx_fail(fx, "buster-opt %s: value %s, buster-cc's %s", arguments, got, want);
+        }
+    }
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(both); i += 1u)
+    {
+        snprintf(arguments, sizeof(arguments), "-w -std=gnu17 %s", both[i]);
+        wf_dr_same_value(fx, arguments, NULL);
+    }
+    // Batches keep headers and whole preambles, whose place in the text they note: few units, and so many that they are read ahead.
+    for (uint32_t i = 0u; i < 6u; i += 1u)
+    {
+        const char* const driver = drivers[i % 3u];
+        const uint32_t count = i / 3u != 0u ? 300u : 8u;
+        wf_dr_fresh(fx, "tri/batch");
+        for (uint32_t u = 0u; u < count; u += 1u)
+        {
+            char path[64];
+            snprintf(path, sizeof(path), "tri/batch/b%03u.c", u);
+            wf_dr_writef(fx, path, "\?\?=include <stddef.h>\n#include \"../h.h\" // \?\?-\n%s\nint b%u(void) { return (int)sizeof(H_TEXT) + H_LINE + '\?\?=' + %u; }\n",
+                         u % 5u == 0u ? "\?\?=define X 1" : "", u, u);
+        }
+        wf_dr_need(fx, "a batch with trigraphs", "sh", "tri/batch", "-c '%s -std=c17 -c b*.c'", driver);
+        for (uint32_t u = 0u; u < count; u += count / 8u)
+        {
+            char batch[64];
+            snprintf(batch, sizeof(batch), "tri/batch/b%03u.o", u);
+            wf_dr_need(fx, "one unit of it alone", driver, "tri/batch", "-std=c17 -c b%03u.c -o alone.o", u);
+            wf_dr_same(fx, driver, "alone and in a batch", "tri/batch/alone.o", batch);
+        }
+        // The text is shorter than the file now, and the file is still known as the input.
+        static const char source[] = "int get(void) { return '\?\?='; }\n";
+        wf_dr_write(fx, "tri/batch/own.c", source);
+        wf_dr_refuse(fx, "the output file is an input file", driver, "tri/batch", "-std=c17 -c own.c -o own.c");
+        wf_dr_need_text(fx, driver, "tri/batch/own.c", source);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 13. driver: the suite
 // ---------------------------------------------------------------------------
@@ -2720,6 +2825,7 @@ static void wf_dr_driver(WfFx* fx)
         wf_dr_sizes(fx);
         wf_dr_spans(fx);
         wf_dr_pieces(fx);
+        wf_dr_trigraphs(fx);
         wf_dr_byte_order_marks(fx);
         wf_dr_line_markers(fx);
         wf_dr_include_next(fx);

@@ -136,6 +136,11 @@ hide a source that is bind-mounted, as a single file, over a name of its own.
 read is a `pread`, which a pipe refuses and which stops short in a file only at its end. So a small file still takes one call. A
 batch that reads its inputs ahead leaves a pipe open for its turn, since its writer may wait for an earlier object.
 
+**Trigraphs** (#6535) are replaced under `-std=c99`, `c11` and `c17`, and not in the GNU modes, as in clang and gcc.
+`wf_replace_trigraphs_cold` does it once for each file as it is loaded, before anything looks at the text, so the caches of headers
+and preambles hold replaced text. All units of a process have one mode. A `-D` definition gets the same. The C++ driver doesn't
+replace any yet, not even where C++14 and older do.
+
 **Include search** is gcc's: `#include "..."` searches the including file's directory, then the `-iquote`
 directories; both forms then search every `-I` directory, every `-isystem` directory, the system directories and
 the `-idirafter` directories, each kind in command-line order. The driver passes the directories grouped by kind
