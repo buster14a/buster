@@ -33,15 +33,6 @@
 #5917	\\ud800x	str,str-nested,str-body	"\xed\xa0\x80x"
 #5917	\\ud800x	str-variadic	"\xed\xa0\x80x, z"
 #5917	\\ud800x	str-neighbours	"( \xed\xa0\x80x )"
-// #5921: the constraints on # and ## in a replacement list.
-#5921	#	unused-function	1
-#5921	##	str-body	""
-#5921	##	drop-body,drop-if-body,unused-object,unused-function	1
-#5921	%:	str-body	"#"
-#5921	%:	unused-function	1
-#5921	%:%:	str-body	""
-#5921	%:%:	drop-body,drop-if-body,unused-object,unused-function	1
-#5921	x%:	unused-function	1
 // #6388: an empty initializer for a scalar in a static aggregate.
 #6388	<%%>	live-list	refused
 #6388	<% %>	live-list	refused

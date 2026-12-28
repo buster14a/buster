@@ -318,6 +318,10 @@ a line number is missing or is none; before, each was skipped or read as somethi
   function-like `#define`. One load accepts a plain list by its masks, with the `)` looked for only before the
   logical line's end. Comments, splices, `...`, long lists and errors go to `wf_pp_params_check_cold`.
   It doesn't look for a name used twice.
+- **`#` and `##`** (#5921): `wf_pp_define_full_cold` looks for a `#` or a `%` in the load that already looks for `__LINE__`. Only a
+  body with one is read at its definition, by `wf_pp_hashes_check`: no `##` at either end, and a parameter behind each `#` of a
+  function-like macro. That takes one load for a line of up to 64 bytes without a literal, a comment, a splice or a `%`;
+  the others, and what is wrong, go to `wf_pp_hashes_check_cold`. The `values` suite's `replacement list` rows test both.
 - **Line numbers:** `#line` or a line marker without a decimal number (`#1x`, `#line X`) is refused.
 - **Tests:** the `values` suite's `directive name` refusal rows and `directive_name.c`.
 

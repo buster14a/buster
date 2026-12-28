@@ -3674,6 +3674,18 @@ static uint64_t wf_pp_macro_name_cold(WfEngine* eng, uint64_t q, uint64_t next)
     return p;
 }
 
+// One past the name that starts at src[p], and any splices behind it. A '\\' is part of it only as the start of a universal
+// character name; the splices between two characters are stepped over.
+BUSTER_WF_PRESERVE_COLD
+static uint64_t wf_pp_name_over_cold(const uint8_t* src, uint64_t p, uint64_t next)
+{
+    while (p < next && (wf_ident_char_lut[src[p]] != 0u || src[p] >= 0x80u || wf_pp_name_starts_cold(src, p, next)))
+    {
+        p = wf_spl_skip(src, p + 1u, next);
+    }
+    return p;
+}
+
 // Checks the parameters of a function-like #define, whose '(' is at src[p - 1] (#6340). wf_pp_params_check takes the
 // plain lists; the comments, splices, `...`, `$` and long lists come here with everything that is wrong.
 BUSTER_WF_PRESERVE_COLD
@@ -3691,12 +3703,7 @@ static void wf_pp_params_check_cold(WfEngine* eng, uint64_t p, uint64_t next)
         const bool named = wf_pp_name_starts_cold(src, p, next);
         if (named)
         {
-            // '\\' only as the start of a universal character name; the splices between two characters are stepped over.
-            while (p < next && (wf_ident_char_lut[src[p]] != 0u || src[p] >= 0x80u || wf_pp_name_starts_cold(src, p, next)))
-            {
-                p = wf_spl_skip(src, p + 1u, next);
-            }
-            p = wf_skip_hash_gap_cold(src, p, next, &unclosed);
+            p = wf_skip_hash_gap_cold(src, wf_pp_name_over_cold(src, p, next), next, &unclosed);
         }
         if (p < next && src[p] == '.')
         {
@@ -3721,6 +3728,152 @@ static void wf_pp_params_check_cold(WfEngine* eng, uint64_t p, uint64_t next)
         open = error == NULL && c == ',';
         first = false;
         p += 1u;
+    }
+    if (error != NULL)
+    {
+        wf_fail_cold(eng, error);
+    }
+}
+
+// Whether the names at a[p, p_end) and b[q, q_end) are the same without their splices.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_pp_name_same_cold(const uint8_t* a, uint64_t p, uint64_t p_end, const uint8_t* b, uint64_t q, uint64_t q_end)
+{
+    while (p < p_end && q < q_end && a[p] == b[q])
+    {
+        p = wf_spl_skip(a, p + 1u, p_end);
+        q = wf_spl_skip(b, q + 1u, q_end);
+    }
+    return p >= p_end && q >= q_end;
+}
+
+// Whether a '#' may stand before src[name] in the body of the function-like macro whose parameters start at src[list] (#5921): a
+// parameter, `__VA_ARGS__` for a `...` without a name, or `__VA_OPT__` in a variadic macro. The list is one that
+// wf_pp_params_check accepted. *out_body is the place behind its ')'.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_pp_names_param_cold(const uint8_t* src, uint64_t list, uint64_t name, uint64_t next, uint64_t* out_body)
+{
+    static const uint8_t va_args[] = "__VA_ARGS__";
+    static const uint8_t va_opt[] = "__VA_OPT__";
+    const uint64_t name_end = wf_pp_name_over_cold(src, name, next);
+    bool unclosed = false;
+    bool named = false;
+    bool found = false;
+    uint64_t p = wf_skip_hash_gap_cold(src, list, next, &unclosed);
+    while (p < next && src[p] != ')')
+    {
+        if (wf_pp_name_starts_cold(src, p, next))
+        {
+            const uint64_t end = wf_pp_name_over_cold(src, p, next);
+            found = found || wf_pp_name_same_cold(src, p, end, src, name, name_end);
+            named = true;
+            p = end;
+        }
+        else
+        {
+            if (src[p] == '.')
+            {
+                found = found || (!named && wf_pp_name_same_cold(src, name, name_end, va_args, 0u, sizeof(va_args) - 1u)) ||
+                        wf_pp_name_same_cold(src, name, name_end, va_opt, 0u, sizeof(va_opt) - 1u);
+                named = true; // the other two dots
+            }
+            else
+            {
+                named = false; // a comma
+            }
+            p += 1u;
+        }
+        p = wf_skip_hash_gap_cold(src, p, next, &unclosed);
+    }
+    *out_body = p < next ? p + 1u : next;
+    return found && name < name_end;
+}
+
+// One past the preprocessing number that starts at src[p], and any splices behind it.
+BUSTER_WF_PRESERVE_COLD
+static uint64_t wf_pp_number_over_cold(const uint8_t* src, uint64_t p, uint64_t next)
+{
+    uint8_t last = 0u;
+    bool more = true;
+    while (more)
+    {
+        last = src[p];
+        p = wf_spl_skip(src, p + 1u, next);
+        const uint8_t c = p < next ? src[p] : 0u;
+        const bool exponent = last == 'e' || last == 'E' || last == 'p' || last == 'P';
+        more = wf_ident_char_lut[c] != 0u || c == '.' || (exponent && (c == '+' || c == '-'));
+#if BUSTER_WF_CXX
+        more = more || (c == '\'' && p + 1u < next && wf_ident_char_lut[src[p + 1u]] != 0u); // a digit separator
+#endif
+    }
+    return p;
+}
+
+// Checks the '#' and '##' of a #define (#5921), whose text behind the name is src[p, next): no '##' at either end of the
+// replacement list, and in a function-like macro a parameter behind each '#' (C17 6.10.3.2p1, 6.10.3.3p1). They hold for a
+// macro that is never used, whose body nothing else reads. wf_pp_hashes_check takes the short bodies without a literal, a
+// comment or a splice; the others come here with everything that is wrong.
+BUSTER_WF_PRESERVE_COLD
+static void wf_pp_hashes_check_cold(WfEngine* eng, uint64_t p, uint64_t next)
+{
+    const uint8_t* const src = eng->src;
+    const char* error = NULL;
+    const bool function = src[p] == '(';
+    const uint64_t list = p + 1u;
+    bool unclosed = false;
+    bool first = true;
+    bool paste = false;
+    if (function)
+    {
+        (void)wf_pp_names_param_cold(src, list, next, next, &p);
+    }
+    p = wf_skip_hash_gap_cold(src, p, next, &unclosed);
+    while (error == NULL && !wf_pp_line_ends(src, p, next))
+    {
+        const uint8_t c = src[p];
+        const uint64_t second = wf_spl_skip(src, p + 1u, next);
+        const uint8_t c1 = second < next ? src[second] : 0u;
+        paste = false;
+        if (c == '"' || c == '\'')
+        {
+            p = wf_spl_literal(src, p, next).end;
+        }
+        else if ((uint8_t)(c - '0') <= 9u || (c == '.' && (uint8_t)(c1 - '0') <= 9u))
+        {
+            p = wf_pp_number_over_cold(src, p, next);
+        }
+        else if (wf_pp_name_starts_cold(src, p, next))
+        {
+            p = wf_pp_name_over_cold(src, p, next);
+        }
+        else if (c == '#' || (c == '%' && c1 == ':'))
+        {
+            // '#' and '##', or the digraphs '%:' and '%:%:'.
+            p = c == '#' ? second : wf_spl_skip(src, second + 1u, next);
+            const uint64_t fourth = c == '#' ? p : wf_spl_skip(src, p + 1u, next);
+            paste = p < next && src[p] == c && (c == '#' || (fourth < next && src[fourth] == ':'));
+            if (paste)
+            {
+                p = fourth + 1u;
+                error = first ? "'##' cannot appear at start of macro expansion" : NULL;
+            }
+            else if (function)
+            {
+                uint64_t body = 0u;
+                p = wf_skip_hash_gap_cold(src, p, next, &unclosed);
+                error = wf_pp_names_param_cold(src, list, p, next, &body) ? NULL : "function-like macro '#' is not followed by a macro parameter";
+            }
+        }
+        else
+        {
+            p = second;
+        }
+        first = false;
+        p = wf_skip_hash_gap_cold(src, p, next, &unclosed);
+    }
+    if (error == NULL && paste)
+    {
+        error = "'##' cannot appear at end of macro expansion";
     }
     if (error != NULL)
     {
