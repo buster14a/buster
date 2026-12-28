@@ -29,6 +29,7 @@
 #include <unistd.h>
 #include "../../buster/tools/dev/driver_flags.h"
 #include "../../buster/tools/dev/scratch.h"
+#include "../../buster/compiler/opt/cli_objrecord.h" // SHA-256
 
 typedef struct WfGateCfg WfGateCfg;
 // The Zen 5 version's flags, cmake/BusterSettings.cmake's for BUSTER_HOST_ARCH=znver5 and vector (#5827);
@@ -3646,7 +3647,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         { "cond", "self-cond.log", 120u, "conditional fixtures (unmatched, unterminated and repeated #else per file, headers, batches) PASS against clang" },
         { "pragma", "self-pragma.log", 120u, "pragma fixtures (#pragma weak and GCC visibility against clang's symbols; redefine_extname and others refused)" },
         { "driver", "self-driver.log", 300u, "driver files (depfiles including in-place/link/interrupted across buster-cc, buster-wf and buster-opt -O2, manifest batches, ninja, GNU Make, byte order marks, line markers, #include_next, directories with a header's name, inputs from pipes in pieces, trigraphs) PASS against clang" },
-        { "diag", "self-diag.log", 120u, "C17 diagnostic pairs c17-diag-01 (#5636: digests, checker self-test, clang 6/6 pairs at the manifest's lines; buster-cc advisory) and required diagnostics (#5564: failed static assertions, undeclared names and members, misplaced break/continue/labels, duplicate cases, invalid directives, unclosed brackets, return values, refused with their message; valid controls compiled) and tokens no reader may step over (#5836) PASS" },
+        { "diag", "self-diag.log", 120u, "C17 diagnostic pairs c17-diag-01 (#5636: digests, checker self-test, clang and buster-cc 6/6 pairs at the manifest's lines), the pairs by clause of diag/clauses.txt (#5636) and required diagnostics (#5564: failed static assertions, undeclared names and members, misplaced break/continue/labels, duplicate cases, invalid directives, unclosed brackets, return values, refused with their message; valid controls compiled) and tokens no reader may step over (#5836) PASS" },
         { "attributes", "self-attributes.log", 120u, "attribute fixtures (#5572, #5855: weak, visibility, ifunc and object alias symbols and added sections against clang's; aligned functions (#5861) linked with GNU ld and buster-ld; ms_abi, unsupported modes and others refused) PASS" },
         { "outside", "self-outside.log", 120u, "addresses of functions and weak symbols from outside (#6106: from the global offset table as clang's, linked by GNU ld as a PIE, at a fixed address and statically)" },
         { "pptok", "self-pptok.log", 120u, "preprocessing tokens by macro place (#5895: 223 spellings in 45 places against clang's and gcc's frozen answers, known failures by issue) PASS" },
@@ -3725,6 +3726,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
             if (strcmp(steps[i].suite, "diag") == 0)
             {
                 wf_print_file_lines(log[i], "self", "c17-diag-01 buster-cc");
+                wf_print_file_lines(log[i], "self", "diagnostics: ");
             }
             else if (strcmp(steps[i].suite, "sema") == 0)
             {
@@ -4136,6 +4138,8 @@ static bool wf_gate_ctest(const WfGateCfg* cfg)
 // ---------------------------------------------------------------------------
 // Gate 5: SQLite 3.53.2 (default 0-D + 14-D CLI + bench.sql byte-equal clang -O0)
 // ---------------------------------------------------------------------------
+#include "gates_sqlite.c"
+
 static bool wf_gate_sqlite(const WfGateCfg* cfg)
 {
     bool result;
@@ -4306,6 +4310,23 @@ static bool wf_gate_sqlite(const WfGateCfg* cfg)
                 result = false;
                 done = true;
                 break;
+            }
+            if (mode == 0u)
+            {
+                // The engine's objects through the external linker too, so that one it would reject can't pass.
+                char exe_ext[PATH_MAX];
+                snprintf(exe_ext, sizeof(exe_ext), "%s/sqlite_%s_wf_ext", cfg->tmp_dir, tag);
+                char* lk_ext[] = { o_wf, o_sh_wf, "-lm", "-ldl", "-lpthread", "-o", exe_ext, NULL };
+                const char* const shells[3] = { exe_c0, exe_ext, exe_wf };
+                static const char* const names[3] = { "clang", "wavefront_external", "wavefront_buster-ld" };
+                if (!wf_link(cfg, lk_ext, true, cfg->tmp_dir, log, 60u) || !wf_sqlite_on_disk(cfg, shells, names, 3u))
+                {
+                    fprintf(stderr, "[sqlite] FAIL: databases on disk (%s)\n", tag);
+                    wf_print_file_tail(log, 2048u);
+                    result = false;
+                    done = true;
+                    break;
+                }
             }
             char* opt_flags[24] = { sql_inc };
             for (uint32_t e = 0u; e < ne; e += 1u)
@@ -4659,15 +4680,74 @@ static uint32_t wf_collect_musl_files(const char* corpus, char** out, uint32_t m
     return result;
 }
 
+// musl's inventory (#5642): how many units the collector finds, and the SHA-256 of their names below libc/musl, sorted, each with a
+// newline behind it.
+#define BUSTER_WF_MUSL_UNITS 1336u
+#define BUSTER_WF_MUSL_NAMES "7572aa039a4d9107b5d6336e6fc2443db84406a76e34de9019d50eab98fed22d"
+
+// The units that the gate compiles alone as well, by name: every twentieth of the inventory when this list was made.
+static const char* const wf_musl_sample[] = {
+    "math/x86_64/fabs", "aio/lio_listio", "complex/casinl", "complex/clogf", "complex/csqrt", "crypt/crypt_sha512",
+    "ctype/iswblank", "dirent/closedir", "env/setenv", "fenv/feholdexcept", "ipc/semctl", "legacy/euidaccess",
+    "linux/clock_adjtime", "linux/name_to_handle_at", "linux/setns", "locale/__mo_lookup", "locale/strxfrm",
+    "math/__fpclassifyf", "math/__signbitf", "math/atan", "math/cosh", "math/expm1l", "math/frexpl", "math/lgammal",
+    "math/logf", "math/nexttowardl", "math/scalbn", "math/tanhl", "misc/gethostid", "misc/setdomainname", "mq/mq_close",
+    "multibyte/mbsnrtowcs", "network/freeaddrinfo", "network/hstrerror", "network/netname", "network/sendto", "passwd/getspnam",
+    "process/execle", "process/posix_spawnattr_init", "sched/sched_get_priority_max", "setjmp/longjmp", "signal/siginterrupt",
+    "stat/__xstat", "stdio/__fclose_ca", "stdio/fclose", "stdio/fread", "stdio/getwc", "stdio/rewind", "stdio/vdprintf",
+    "stdlib/atoll", "string/bzero", "string/strcspn", "string/strverscmp", "string/wcsrchr", "termios/tcdrain",
+    "thread/cnd_signal", "thread/pthread_attr_setscope", "thread/pthread_condattr_setpshared", "thread/pthread_mutex_trylock",
+    "thread/pthread_rwlockattr_setpshared", "thread/sem_open", "time/__secs_to_tm", "time/localtime", "unistd/alarm",
+    "unistd/gethostname", "unistd/preadv", "unistd/setxid",
+};
+
+// Collects musl's units into FILES, which the caller frees. False, with a message from GATE, if they aren't the inventory's.
+static bool wf_musl_units(const WfGateCfg* cfg, const char* gate, char** files, uint32_t max, uint32_t* count)
+{
+    char root[PATH_MAX], hash[65] = "";
+    const uint32_t cnt = wf_collect_musl_files(cfg->corpus, files, max);
+    const size_t skip = (size_t)snprintf(root, sizeof(root), "%s/libc/musl/", cfg->corpus);
+    char** const sorted = malloc((cnt + 1u) * sizeof(*sorted));
+    size_t bytes = 0u;
+    for (uint32_t i = 0u; i < cnt; i += 1u)
+    {
+        bytes += strlen(files[i]) - skip + 1u;
+    }
+    char* const text = malloc(bytes + 1u);
+    bool ok = sorted != NULL && text != NULL;
+    if (ok)
+    {
+        size_t at = 0u;
+        for (uint32_t i = 0u; i < cnt; i += 1u)
+        {
+            sorted[i] = files[i] + skip;
+        }
+        qsort(sorted, cnt, sizeof(*sorted), wf_cmp_strptr);
+        for (uint32_t i = 0u; i < cnt; i += 1u)
+        {
+            at += (size_t)sprintf(text + at, "%s\n", sorted[i]);
+        }
+        wf_sha256_hex((const uint8_t*)text, bytes, hash);
+        ok = cnt == BUSTER_WF_MUSL_UNITS && strcmp(hash, BUSTER_WF_MUSL_NAMES) == 0;
+    }
+    if (!ok)
+    {
+        fprintf(stderr, "[%s] FAIL: musl has %u units whose names hash to %s, and not the %u of %s\n", gate, cnt, hash, BUSTER_WF_MUSL_UNITS, BUSTER_WF_MUSL_NAMES);
+    }
+    free(text);
+    free(sorted);
+    *count = cnt;
+    return ok;
+}
+
 static bool wf_gate_musl(const WfGateCfg* cfg)
 {
     bool result;
     bool done = false;
     char* files[2048];
-    const uint32_t cnt = wf_collect_musl_files(cfg->corpus, files, 2048u);
-    if (cnt < 1300u)
+    uint32_t cnt = 0u;
+    if (!wf_musl_units(cfg, "musl", files, 2048u, &cnt))
     {
-        fprintf(stderr, "[musl] FAIL: expected >=1300 units, found %u\n", cnt);
         for (uint32_t i = 0u; i < cnt; i += 1u)
         {
             free(files[i]);
@@ -4729,25 +4809,24 @@ static bool wf_gate_musl(const WfGateCfg* cfg)
         }
         if (!done)
         {
-            // Verify batch == single on a spread of 64 units across all subdirectories (keeps gate fast < 3s)
+            // Verify batch == single on the sample, which has units of all subdirectories (keeps gate fast < 3s). Its units are
+            // the inventory's: one that isn't has no object in the batch.
             bool ok = true;
-            const uint32_t stride = cnt > 64u ? (cnt / 64u) : 1u;
             uint32_t checked = 0u;
-            for (uint32_t i = 0u; i < cnt && ok; i += stride)
+            for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(wf_musl_sample) && ok; i += 1u)
             {
-                const char* base = strrchr(files[i], '/');
-                base = base != NULL ? base + 1 : files[i];
-                const size_t blen = strlen(base) - 2u;
-                char os[PATH_MAX], ob[PATH_MAX];
-                snprintf(os, sizeof(os), "%s/%.*s.o", d_s, (int)blen, base);
-                snprintf(ob, sizeof(ob), "%s/%.*s.o", d_b, (int)blen, base);
+                const char* const base = strrchr(wf_musl_sample[i], '/') + 1;
+                char src[PATH_MAX], os[PATH_MAX], ob[PATH_MAX];
+                snprintf(src, sizeof(src), "%s/libc/musl/src/%s.c", cfg->corpus, wf_musl_sample[i]);
+                snprintf(os, sizeof(os), "%s/%s.o", d_s, base);
+                snprintf(ob, sizeof(ob), "%s/%s.o", d_b, base);
                 char* av_s[] = {
                     (char*)cfg->wf_cc_bin, "-w", "-std=c99", "-nostdinc", "-ffreestanding", "-D_XOPEN_SOURCE=700",
-                    i0, i1, i2, i3, i4, i5, i6, "-c", files[i], "-o", os, NULL,
+                    i0, i1, i2, i3, i4, i5, i6, "-c", src, "-o", os, NULL,
                 };
                 if (wf_run_proc(av_s, d_s, NULL, log, log, NULL, 0u, 30u) != 0 || !wf_files_equal(os, ob))
                 {
-                    fprintf(stderr, "[musl] FAIL: batch != single on %s\n", base);
+                    fprintf(stderr, "[musl] FAIL: batch != single on %s\n", wf_musl_sample[i]);
                     ok = false;
                     break;
                 }
@@ -4864,6 +4943,7 @@ static bool wf_gate_musl(const WfGateCfg* cfg)
                     wf_print_file_tail(log, 2048u);
                     ok = false;
                 }
+                ok = ok && wf_musl_driver_calls(drv_o) && wf_musl_defines(exe_w) && wf_musl_defines(exe_c);
                 char* options[] = { "-w", "-std=c99", "-nostdinc", "-ffreestanding", "-D_XOPEN_SOURCE=700", i0, i1, i2, i3, i4, i5, i6 };
                 ok = ok && wf_opt_musl(cfg, files, cnt, options, 12u, run_units, 9u, drv_o, out_c);
             }
@@ -4873,7 +4953,7 @@ static bool wf_gate_musl(const WfGateCfg* cfg)
             }
             if (ok)
             {
-                printf("  [musl] %u/%u compiled (batch==single on %u sampled + run set and mutex/spin lock smoke PASS)\n", cnt, cnt, checked);
+                printf("  [musl] %u/%u compiled, the inventory's names (batch==single on %u sampled by name + run set and mutex/spin lock smoke, whose executables define the musl functions they call, PASS)\n", cnt, cnt, checked);
             }
             result = ok;
         }
@@ -5416,7 +5496,8 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                     // 9e. musl 1,336u batch
                     {
                         char* files[2048];
-                        const uint32_t cnt = wf_collect_musl_files(cfg->corpus, files, 2048u);
+                        uint32_t cnt = 0u;
+                        const bool inventory = wf_musl_units(cfg, tag, files, 2048u, &cnt);
                         char i0[PATH_MAX], i1[PATH_MAX], i2[PATH_MAX], i3[PATH_MAX], i4[PATH_MAX], i5[PATH_MAX], i6[PATH_MAX];
                         snprintf(i0, sizeof(i0), "-I%s/libc/musl/arch/x86_64", cfg->corpus);
                         snprintf(i1, sizeof(i1), "-I%s/libc/musl/arch/generic", cfg->corpus);
@@ -5447,7 +5528,7 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                             av[k++] = files[i];
                         }
                         av[k] = NULL;
-                        const int rc = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, env, env_cnt, 180u);
+                        const int rc = !inventory ? 1 : wf_run_proc(av, cfg->tmp_dir, NULL, log, log, env, env_cnt, 180u);
                         for (uint32_t i = 0u; i < cnt; i += 1u)
                         {
                             free(files[i]);
@@ -5877,10 +5958,9 @@ static bool wf_gate_skip(const WfGateCfg* cfg)
     if (result)
     {
         char* files[2048];
-        const uint32_t cnt = wf_collect_musl_files(cfg->corpus, files, 2048u);
-        if (cnt < 1300u)
+        uint32_t cnt = 0u;
+        if (!wf_musl_units(cfg, "skip", files, 2048u, &cnt))
         {
-            fprintf(stderr, "[skip] FAIL: expected >=1300 musl units, found %u\n", cnt);
             result = false;
         }
         else

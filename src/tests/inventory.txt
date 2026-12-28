@@ -295,7 +295,7 @@ compiler/c-testsuite
   today    wf_gates ctest
 
 compiler/sqlite
-  proves   SQLite compiles, and its shell gives clang's results
+  proves   SQLite compiles, and its shell gives clang's results. Other processes read what it commits on disk
   owner    runner
   needs    x86-64
   today    wf_gates sqlite
