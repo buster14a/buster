@@ -381,22 +381,24 @@ the linker and the order apart.
   `timeout` ends it. When a gate fails, the logs and the files made since that gate began stay there, and the
   run's last lines name it. `--keep-tmp` keeps everything; a directory given by `--tmp` is removed only after a pass.
 
-  <a id="wf_gates"></a>**On any AVX-512 host** ([#5466](https://github.com/buster14a/buster/issues/5466); CI's `w1`, `w2`,
+  <a id="wf_gates"></a>**On any AVX-512 host** ([#5466](https://github.com/buster14a/buster/issues/5466); CI's `w1` to `w3`,
   `m1` and `t1` items, [CI guide](../ci.md#wavefront-gates-on-hosted-runners)):
   ```sh
   clang -O2 src/buster/tools/ci/fetch-pinned.c -o build/fetch-pinned && build/fetch-pinned wavefront /tmp/wf-inputs
   ./build/wf_gates --arch vector --inputs /tmp/wf-inputs
-  ./build/wf_gates --except opt,san,calls --arch vector --inputs /tmp/wf-inputs     # CI's w1
-  ./build/wf_gates --only build,opt,san,calls --arch vector --inputs /tmp/wf-inputs # CI's w2, without calls on a pull request
+  ./build/wf_gates --except self,san,calls --arch vector --inputs /tmp/wf-inputs    # CI's w1
+  ./build/wf_gates --only build,san --arch vector --inputs /tmp/wf-inputs           # CI's w2
+  ./build/wf_gates --only build,self,calls --arch vector --inputs /tmp/wf-inputs    # CI's w3, without calls on a pull request
   ./build/wf_gates --only msan,equiv --arch vector --inputs /tmp/wf-inputs
   ./build/wf_gates --only tsan,csmith,number,gen --arch vector --inputs /tmp/wf-inputs
   ```
-  CI splits the same default gates differently on AVX2, and runs them [only in the merge queue](../ci.md#queue-only-checks).
-  Run them yourself before you queue a change to `isa.h` or to code that is chosen by the host's CPU. Both items use the
+  CI splits the same default gates alike on AVX2, and runs them [only in the merge queue](../ci.md#queue-only-checks).
+  Run them yourself before you queue a change to `isa.h` or to code that is chosen by the host's CPU. All items use the
   same inputs.
   ```sh
-  ./build/wf_gates --except opt,san,cxx --arch v3 --linker clang --inputs /tmp/wf-inputs     # CI's v3-1
-  ./build/wf_gates --only build,opt,san,cxx --arch v3 --linker clang --inputs /tmp/wf-inputs # CI's v3-2
+  ./build/wf_gates --except self,san,calls --arch v3 --linker clang --inputs /tmp/wf-inputs  # CI's v3-1
+  ./build/wf_gates --only build,san --arch v3 --linker clang --inputs /tmp/wf-inputs         # CI's v3-2
+  ./build/wf_gates --only build,self,calls --arch v3 --linker clang --inputs /tmp/wf-inputs  # CI's v3-6
   ```
   The default (`all`) runs the fifteen gates; `--only msan`, `--only tsan` (#5467), `--only csmith`
   ([the optimizer guide](wavefront-optimizer.md#differential-runs-wf_opt_diff-5524)), `--only equiv`

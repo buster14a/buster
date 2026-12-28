@@ -7,8 +7,9 @@ and the [27 December handoff](https://github.com/buster14a/buster/issues/6269#is
 set the coverage and timing targets.
 
 The measurements and slot owners below describe Mod 2. In the
-[current split](ci.md#wavefront-gates-on-hosted-runners), `calls` runs on w2 and the AVX2
-C++ builds (slots 18, 19 and 20) run on v3-2. The comparison still builds all 24 slots.
+[current split](ci.md#wavefront-gates-on-hosted-runners) there are three items for each version. `self` and
+`calls` run on w3 and v3-6, `san` runs alone on w2 and v3-2, and the optimizer's and C++ builds (slots 7 to 16 and
+18 to 20) are on w1 and v3-1. So the owners named below have changed too. The comparison still builds all 24 slots.
 Since December 28, 2026 [pull requests run neither the comparison nor the AVX2 jobs](ci.md#queue-only-checks),
 so what follows about pull requests is history and the plan is about candidates.
 Before using this plan, check which builds still match and when their results become available.
@@ -166,11 +167,11 @@ complete attempt without automatically starting one. Today's qualification rules
 
 | Scope | Drawn Wavefront items | Other hosts | Additional protections |
 | --- | --- | --- | --- |
-| Code PR | w1 and w2, without `calls` and the comparison | None | Plain vector tests, analyzer, policy, selected glue and performance readers |
-| Candidate | w1, w2, m1 and t1 | v3-1 to v3-5 | Plain, address, thread and memory vector tests, analyzer, policy, glue, readers, both fuzz items and applicable auxiliary jobs |
+| Code PR | w1, w2 and w3, without `calls` and the comparison | None | Plain vector tests, analyzer, policy, selected glue and performance readers |
+| Candidate | w1, w2, w3, m1 and t1 | v3-1 to v3-6 | Plain, address, thread and memory vector tests, analyzer, policy, glue, readers, both fuzz items and applicable auxiliary jobs |
 
-- Keep `build,self,tile,ctest,sqlite,lua,musl,rad,libraries,skip,objcheck` on w1 and v3-1, and
-  `build,opt,san` on w2 and v3-2. Keep `cxx` on w1 and v3-2, and `calls` on w2 and v3-1.
+- Keep `build,tile,ctest,sqlite,lua,musl,rad,libraries,skip,objcheck,opt,cxx` on w1 and v3-1,
+  `build,san` on w2 and v3-2, and `build,self,calls` on w3 and v3-6.
   Both vector-layer checks stay, including the AVX-512 requirement on w1.
   Across the 20 gate names keep all 63 inventory IDs and 64 bindings. `compiler/constant-values`
   needs both `--const` and `--const-random`. A build row covers the slots and checks it actually ran.
