@@ -1,0 +1,4 @@
+basn0g08.png: 32x32, depth 8, type 0, 262ef46d
+ftbbn3p08.png: 32x32, depth 8, type 3, 82bf9a57
+basn2c08.png: 32x32, depth 8, type 2, 1fc92bc5
+basn6a08.png: 32x32, depth 8, type 6, b472197d

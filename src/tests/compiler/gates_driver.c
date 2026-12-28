@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // The fixture suites of the drivers' command line (#5301, #5324, #5992), against clang where it decides, which
-// tests/compiler/gates_fixtures.c includes: `options` (sections 2 to 5) and `driver` (6 to 13). Both take EXTRA, a
+// tests/compiler/gates_fixtures.c includes: `options` (sections 2 to 5) and `driver` (6 to 14). Both take EXTRA, a
 // buster-wf, and find buster-opt beside BUSTER_WF_CC. They write their units in the temporary directory, where every
 // command runs:
 // a path here is relative to it.
@@ -2700,13 +2700,13 @@ static int wf_dr_run_fed(WfFx* fx, const char* driver, const char* fifo, const c
 // of a batch that is read ahead, and as a header. The object is the same text's from an ordinary file.
 static void wf_dr_pieces(WfFx* fx)
 {
-    static const uint32_t lengths[] = { 60u, 8191u, 8192u, 8193u, 65536u, 65537u, 300000u };
+    static const uint32_t lengths[] = { 60u, 8191u, 8192u, 8193u, 65536u, 65537u, 300000u, 3000000u };
     static const char first[] = "int first(void) { return 3; }\n";
     static const char last[] = "\nint get(void) { return 73; }\n";
     char opt_driver[BUSTER_WF_FX_PATH];
     snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
     const char* const drivers[3] = { fx->cc, fx->extra, opt_driver };
-    char* const text = (char*)malloc(300001u);
+    char* const text = (char*)malloc(3000001u);
     wf_fx_need(fx, text != NULL ? 0 : 1, "memory");
     for (uint32_t i = 0u; i < 3u * BUSTER_WF_FX_COUNT(lengths) && text != NULL; i += 1u)
     {
@@ -2937,7 +2937,323 @@ static void wf_dr_trigraphs(WfFx* fx)
 }
 
 // ---------------------------------------------------------------------------
-// 13. driver: the suite
+// 13. driver: dense memory front compatibility (#5349)
+// ---------------------------------------------------------------------------
+
+// Runs WANT and GOT; both must exit 0 with the same standard output, which is reported otherwise.
+static void wf_dr_dense_run_pair(WfFx* fx, const char* what, const char* want, const char* got)
+{
+    char want_exe[BUSTER_WF_FX_PATH], got_exe[BUSTER_WF_FX_PATH];
+    char want_out[BUSTER_WF_FX_PATH], got_out[BUSTER_WF_FX_PATH];
+    wf_fx_out(fx, want_exe, "%s", want);
+    wf_fx_out(fx, got_exe, "%s", got);
+    wf_fx_out(fx, want_out, "%s.out", want);
+    wf_fx_out(fx, got_out, "%s.out", got);
+    int want_rc = 0, got_rc = 0;
+    const bool same = wf_fx_programs_agree(want_exe, want_out, &want_rc, got_exe, got_out, &got_rc);
+    if (!same)
+    {
+        wf_fx_fail(fx, "%s: exits %d and %d, or prints other than clang's:", what, got_rc, want_rc);
+        wf_fx_print_file(want_out);
+        printf("---\n");
+        wf_fx_print_file(got_out);
+    }
+}
+
+// Compiles SOURCE with clang and buster-cc, links each object with clang, and compares the programs' output.
+static void wf_dr_dense_compare(WfFx* fx, const char* what, const char* name, const char* source, const char* clang_options, const char* cc_options)
+{
+    bool ok = wf_dr_need(fx, what, fx->clang, "", "-O0 -w %s -c %s -o df5349/%s_clang.o", clang_options, source, name);
+    if (ok)
+    {
+        ok = wf_dr_need(fx, what, fx->clang, "", "-no-pie df5349/%s_clang.o -o df5349/%s_clang", name, name);
+    }
+    if (ok)
+    {
+        ok = wf_dr_need(fx, what, fx->cc, "", "-O0 -w %s -c %s -o df5349/%s_cc.o", cc_options, source, name);
+    }
+    if (ok)
+    {
+        ok = wf_dr_need(fx, what, fx->clang, "", "-no-pie df5349/%s_cc.o -o df5349/%s_cc", name, name);
+    }
+    if (ok)
+    {
+        char want[256], got[256];
+        snprintf(want, sizeof(want), "df5349/%s_clang", name);
+        snprintf(got, sizeof(got), "df5349/%s_cc", name);
+        wf_dr_dense_run_pair(fx, what, want, got);
+    }
+}
+
+// 42 structs of 100 distinct fields: their 4,200 fields pass the compact members grow limit (3,072).
+static bool wf_dr_dense_write_members(const WfFx* fx)
+{
+    FILE* const fp = fopen(wf_dr_at(fx, "%s", "df5349/df_members.c"), "wb");
+    bool ok = fp != NULL;
+    if (ok)
+    {
+        ok = fputs("#include \"df_m.h\"\n"
+                   "int printf(const char *, ...);\n"
+                   "#define DF_FIELDS(X, S) ", fp) >= 0;
+        for (uint32_t k = 0u; ok && k < 100u; k += 1u)
+        {
+            ok = fprintf(fp, "X(S, %u)%s", k, k == 99u ? "\n" : " ") > 0;
+        }
+        ok = ok && fputs("#define DF_DECL(S, k) int f##S##_##k;\n"
+                         "#define DF_SET(S, k) s##S.f##S##_##k = (S) * 100 + (k) + DF_M_BASE;\n"
+                         "#define DF_SUM(S, k) t += s##S.f##S##_##k;\n", fp) >= 0;
+        for (uint32_t s = 0u; ok && s < 42u; s += 1u)
+        {
+            ok = fprintf(fp, "struct S%u { DF_FIELDS(DF_DECL, %u) };\n", s, s) > 0;
+        }
+        for (uint32_t s = 0u; ok && s < 42u; s += 1u)
+        {
+            ok = fprintf(fp, "static struct S%u s%u;\n", s, s) > 0;
+        }
+        ok = ok && fputs("int main(void)\n{\n    int t = 0;\n", fp) >= 0;
+        for (uint32_t s = 0u; ok && s < 42u; s += 1u)
+        {
+            ok = fprintf(fp, "    DF_FIELDS(DF_SET, %u)\n", s) > 0;
+        }
+        for (uint32_t s = 0u; ok && s < 42u; s += 1u)
+        {
+            ok = fprintf(fp, "    DF_FIELDS(DF_SUM, %u)\n", s) > 0;
+        }
+        ok = ok && fputs("    t += df_m_add(DF_M_BASE);\n    printf(\"%d\\n\", t);\n    return 0;\n}\n", fp) >= 0;
+        ok = fclose(fp) == 0 && ok;
+    }
+    return ok;
+}
+
+// 3,400 long-named functions whose parameters, locals and labels add 13,600 distinct >24-byte identifiers.
+static bool wf_dr_dense_write_l2(const WfFx* fx)
+{
+    FILE* const h = fopen(wf_dr_at(fx, "%s", "df5349/df_l2.h"), "wb");
+    FILE* const c = h != NULL ? fopen(wf_dr_at(fx, "%s", "df5349/df_l2.c"), "wb") : NULL;
+    bool ok = h != NULL && c != NULL;
+    if (ok)
+    {
+        ok = fputs("#ifndef DF_L2_H\n#define DF_L2_H\n", h) >= 0;
+        for (uint32_t i = 0u; ok && i < 3400u; i += 1u)
+        {
+            ok = fprintf(h,
+                         "static int long_identifier_name_over_24_bytes_stress_%04u(int long_parameter_identifier_stress_%04u)\n"
+                         "{\n"
+                         "    int long_local_variable_identifier_stress_%04u;\n"
+                         "long_label_identifier_stress_%04u: long_local_variable_identifier_stress_%04u = long_parameter_identifier_stress_%04u + %u;\n"
+                         "    return long_local_variable_identifier_stress_%04u;\n"
+                         "}\n",
+                         i, i, i, i, i, i, i, i) > 0;
+        }
+        ok = ok && fputs("#define DF_L2_APPLY_ALL(X) ", h) >= 0;
+        for (uint32_t i = 0u; ok && i < 3400u; i += 1u)
+        {
+            ok = fprintf(h, "X(long_identifier_name_over_24_bytes_stress_%04u)", i) > 0;
+        }
+        ok = ok && fputs("\n#endif\n", h) >= 0;
+        ok = ok && fputs("#include \"df_l2.h\"\n"
+                         "#define DF_L2_CALL(name) total += name(0);\n"
+                         "int printf(const char *, ...);\n"
+                         "int main(void)\n"
+                         "{\n"
+                         "    int total = 0;\n"
+                         "    total += long_identifier_name_over_24_bytes_stress_0000(0);\n"
+                         "    total += long_identifier_name_over_24_bytes_stress_1700(0);\n"
+                         "    total += long_identifier_name_over_24_bytes_stress_3399(0);\n"
+                         "    DF_L2_APPLY_ALL(DF_L2_CALL)\n"
+                         "    printf(\"%d\\n\", total);\n"
+                         "    return 0;\n"
+                         "}\n", c) >= 0;
+    }
+    if (h != NULL)
+    {
+        ok = fclose(h) == 0 && ok;
+    }
+    if (c != NULL)
+    {
+        ok = fclose(c) == 0 && ok;
+    }
+    return ok;
+}
+
+// A headerless unit whose 4,096 if/else branches make more than 8,192 codegen labels.
+static bool wf_dr_dense_write_labels(const WfFx* fx)
+{
+    FILE* const fp = fopen(wf_dr_at(fx, "%s", "df5349/df_lab.c"), "wb");
+    bool ok = fp != NULL;
+    if (ok)
+    {
+        ok = fputs("int printf(const char *, ...);\n"
+                   "#define DF_B1(k) if (((v + (k)) & 1) != 0) { s += 1; } else { s -= 2; }\n"
+                   "#define DF_B4(k) DF_B1(k) DF_B1((k) + 1) DF_B1((k) + 2) DF_B1((k) + 3)\n"
+                   "#define DF_B16(k) DF_B4(k) DF_B4((k) + 4) DF_B4((k) + 8) DF_B4((k) + 12)\n"
+                   "#define DF_B64(k) DF_B16(k) DF_B16((k) + 16) DF_B16((k) + 32) DF_B16((k) + 48)\n"
+                   "int df_lab(int v)\n{\n    int s = 0;\n", fp) >= 0;
+        for (uint32_t i = 0u; ok && i < 64u; i += 1u)
+        {
+            ok = fprintf(fp, "    DF_B64(%u)\n", i * 64u) > 0;
+        }
+        ok = ok && fputs("    return s;\n}\n"
+                         "int main(void)\n{\n    printf(\"%d\\n\", df_lab(1234567));\n    return 0;\n}\n", fp) >= 0;
+        ok = fclose(fp) == 0 && ok;
+    }
+    return ok;
+}
+
+// 5,120 stringified 992-byte identifiers: more than 5 MiB of string literals, past src_head and vfs_tail.
+static bool wf_dr_dense_write_strings(const WfFx* fx)
+{
+    FILE* const fp = fopen(wf_dr_at(fx, "%s", "df5349/df_str.c"), "wb");
+    bool ok = fp != NULL;
+    if (ok)
+    {
+        ok = fputs("int printf(const char *, ...);\n"
+                   "#define DF_S0(x) #x\n"
+                   "#define DF_S(x) DF_S0(x)\n"
+                   "#define DF_S2(x) DF_S(x), DF_S(x)\n"
+                   "#define DF_S4(x) DF_S2(x), DF_S2(x)\n"
+                   "#define DF_S8(x) DF_S4(x), DF_S4(x)\n"
+                   "#define DF_S16(x) DF_S8(x), DF_S8(x)\n"
+                   "#define DF_S32(x) DF_S16(x), DF_S16(x)\n"
+                   "#define DF_S64(x) DF_S32(x), DF_S32(x)\n"
+                   "#define DF_S128(x) DF_S64(x), DF_S64(x)\n"
+                   "#define DF_S256(x) DF_S128(x), DF_S128(x)\n"
+                   "#define DF_S512(x) DF_S256(x), DF_S256(x)\n"
+                   "#define DF_S1024(x) DF_S512(x), DF_S512(x)\n"
+                   "#define DF_LONG_A ", fp) >= 0;
+        for (uint32_t i = 0u; ok && i < 31u; i += 1u)
+        {
+            ok = fputs("abcdefghijklmnopqrstuvwxyz_01234", fp) >= 0;
+        }
+        ok = ok && fputs("\n#define DF_LONG_B ", fp) >= 0;
+        for (uint32_t i = 0u; ok && i < 31u; i += 1u)
+        {
+            ok = fputs("ABCDEFGHIJKLMNOPQRSTUVWXYZ_98765", fp) >= 0;
+        }
+        ok = ok && fputs("\nstatic const char* const df_strs[] = {\n"
+                         "    DF_S1024(DF_LONG_A),\n"
+                         "    DF_S1024(DF_LONG_A),\n"
+                         "    DF_S1024(DF_LONG_A),\n"
+                         "    DF_S1024(DF_LONG_A),\n"
+                         "    DF_S1024(DF_LONG_B),\n"
+                         "};\n"
+                         "static unsigned df_len(const char* p)\n{\n    const char* q = p;\n    while (*q != '\\0')\n    {\n        q += 1;\n    }\n    return (unsigned)(q - p);\n}\n"
+                         "static unsigned df_sum(const char* p)\n{\n    unsigned s = 0;\n    while (*p != '\\0')\n    {\n        s = s * 131u + (unsigned char)*p;\n        p += 1;\n    }\n    return s;\n}\n"
+                         "int main(void)\n{\n"
+                         "    const unsigned n = sizeof(df_strs) / sizeof(df_strs[0]);\n"
+                         "    const unsigned l0 = df_len(df_strs[0]);\n"
+                         "    const unsigned ln = df_len(df_strs[n - 1u]);\n"
+                         "    printf(\"%u %u %u %u\\n\", l0, df_sum(df_strs[0]), ln, df_sum(df_strs[n - 1u]));\n"
+                         "    return (l0 == 992u && ln == 992u) ? 0 : 1;\n"
+                         "}\n", fp) >= 0;
+        ok = fclose(fp) == 0 && ok;
+    }
+    return ok;
+}
+
+// More than 3 MiB of comment makes the header outgrow vfs_tail and land in the spill mapping.
+static bool wf_dr_dense_write_big_header(const WfFx* fx)
+{
+    FILE* const fp = fopen(wf_dr_at(fx, "%s", "df5349/df_big.h"), "wb");
+    bool ok = fp != NULL;
+    if (ok)
+    {
+        ok = fputs("#ifndef DF_BIG_H\n#define DF_BIG_H\n"
+                   "#define DF_BIG_START(x) ((x) + 101)\n"
+                   "static inline int df_big_start_fn(int x) { return x * 3 + 7; }\n"
+                   "/*\n", fp) >= 0;
+        for (uint32_t i = 0u; ok && i < 40000u; i += 1u)
+        {
+            ok = fputs("df5349 big header filler 0123456789 abcdefghijklmnopqrstuvwxyz ABCDEFGHIJKLMNOPQRSTUVWXYZ\n", fp) >= 0;
+        }
+        ok = ok && fputs("*/\n"
+                         "#define DF_BIG_END(x) ((x) * 2 + 3)\n"
+                         "static inline int df_big_end_fn(int x) { return x - 11; }\n"
+                         "#endif\n", fp) >= 0;
+        ok = fclose(fp) == 0 && ok;
+    }
+    return ok;
+}
+
+// A large header spills into the static front's spill tail; --wf-pipe uses the non-static layout and must match it.
+static void wf_dr_dense_spill(WfFx* fx)
+{
+    bool ok = wf_dr_need(fx, "large header", fx->clang, "", "-O0 -w -c df5349/df_spill.c -o df5349/df_spill_clang.o");
+    if (ok)
+    {
+        ok = wf_dr_need(fx, "large header", fx->clang, "", "-no-pie df5349/df_spill_clang.o -o df5349/df_spill_clang");
+    }
+    if (ok)
+    {
+        ok = wf_dr_need(fx, "large header", fx->cc, "", "-O0 -w -c df5349/df_spill.c -o df5349/df_spill.o");
+    }
+    if (ok)
+    {
+        ok = wf_dr_need(fx, "large header", fx->clang, "", "-no-pie df5349/df_spill.o -o df5349/df_spill");
+    }
+    if (ok)
+    {
+        ok = wf_dr_need(fx, "large header --wf-pipe", fx->cc, "", "--wf-pipe -O0 -w -c df5349/df_spill.c -o df5349/df_spill_pipe.o");
+    }
+    if (ok)
+    {
+        ok = wf_dr_same(fx, fx->cc, "large header --wf-pipe", "df5349/df_spill.o", "df5349/df_spill_pipe.o");
+    }
+    if (ok)
+    {
+        ok = wf_dr_need(fx, "large header --wf-pipe", fx->clang, "", "-no-pie df5349/df_spill_pipe.o -o df5349/df_spill_pipe");
+    }
+    if (ok)
+    {
+        wf_dr_dense_run_pair(fx, "large header spill", "df5349/df_spill_clang", "df5349/df_spill");
+        wf_dr_dense_run_pair(fx, "large header --wf-pipe spill", "df5349/df_spill_clang", "df5349/df_spill_pipe");
+    }
+}
+
+static void wf_dr_dense_front_compat(WfFx* fx)
+{
+    bool ok = true;
+    wf_dr_mkdir(fx, "df5349");
+    wf_dr_write(fx, "df5349/df_m.h",
+                "#ifndef DF_M_H\n#define DF_M_H\n#define DF_M_BASE 7\n"
+                "static inline int df_m_add(int x) { return x + DF_M_BASE; }\n#endif\n");
+    ok = wf_fx_need(fx, wf_dr_dense_write_members(fx) ? 0 : 1, "writing the members unit") && ok;
+    ok = wf_fx_need(fx, wf_dr_dense_write_l2(fx) ? 0 : 1, "writing the l2 unit") && ok;
+    ok = wf_fx_need(fx, wf_dr_dense_write_labels(fx) ? 0 : 1, "writing the label unit") && ok;
+    wf_dr_write(fx, "df5349/df_lab_med.c", "#include \"df_lab.c\"\n");
+    ok = wf_fx_need(fx, wf_dr_dense_write_strings(fx) ? 0 : 1, "writing the stringification unit") && ok;
+    wf_dr_write(fx, "df5349/df_d.c",
+                "int printf(const char *, ...);\n"
+                "#line 123 \"virtual_small.c\"\n"
+                "int main(void) { printf(\"%d %d %s\\n\", __LINE__, FRONT_DEF, __FILE__); return 0; }\n");
+    ok = wf_fx_need(fx, wf_dr_dense_write_big_header(fx) ? 0 : 1, "writing the large header") && ok;
+    wf_dr_write(fx, "df5349/df_spill.c",
+                "#include \"df_big.h\"\n"
+                "int printf(const char *, ...);\n"
+                "int main(void)\n{\n"
+                "    int t = DF_BIG_START(5) + df_big_start_fn(3) + DF_BIG_END(7) + df_big_end_fn(20);\n"
+                "    printf(\"%d\\n\", t);\n"
+                "    return 0;\n"
+                "}\n");
+    if (ok)
+    {
+        wf_dr_dense_compare(fx, "members", "df_members", "df5349/df_members.c", "", "");
+        wf_dr_dense_compare(fx, "l2 idents", "df_l2", "df5349/df_l2.c", "", "");
+        wf_dr_dense_compare(fx, "labels small", "df_lab_s", "df5349/df_lab.c", "", "");
+        wf_dr_dense_compare(fx, "labels medium", "df_lab_m", "df5349/df_lab_med.c", "", "");
+        wf_dr_dense_compare(fx, "dense -D -MD #line", "df_d", "df5349/df_d.c", "-DFRONT_DEF=41", "-DFRONT_DEF=41 -MD -MF df5349/df_d.d");
+        const bool dep_ok = wf_dr_filled(fx, "df5349/df_d.d") && wf_file_has(wf_dr_at(fx, "%s", "df5349/df_d.d"), "df_d.c");
+        if (!dep_ok)
+        {
+            wf_fx_fail(fx, "df_d: -MD -MF did not write a depfile naming df_d.c");
+        }
+        wf_dr_dense_compare(fx, "macro stringification spill", "df_str", "df5349/df_str.c", "", "");
+        wf_dr_dense_spill(fx);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 14. driver: the suite
 // ---------------------------------------------------------------------------
 
 static void wf_dr_driver(WfFx* fx)
@@ -2966,6 +3282,7 @@ static void wf_dr_driver(WfFx* fx)
         wf_dr_manifest_refusals(fx);
         wf_dr_manifest_failures(fx);
         wf_dr_make(fx);
+        wf_dr_dense_front_compat(fx);
     }
     printf("driver fixtures: %u failures\n", fx->bad);
 }
