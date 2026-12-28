@@ -71,10 +71,12 @@
 #include <poll.h>
 #include <sys/inotify.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 #include <sys/sendfile.h>
 #endif
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/wait.h>
 
 #define BUSTER_EXECUTABLE_TEST_REPORTED 3
@@ -5283,6 +5285,115 @@ static bool executable_test_unnamed_refusal(void)
 // sanitizer build's executables leave tools/dev/write_benchmark.c out (docs/commands/build.md, "Develop"): their
 // stand-in exits with 1 having written nothing to standard output (its refusal goes to standard error), which passes,
 // as test-preprocessor takes benchmark-preprocessor's.
+// Failures of the kernel itself in executable_write_all. In front of each, errno has a number that isn't the call's: the error is the call's value (os.h),
+// so a caller that still read errno would go wrong here.
+#define BUSTER_EXECUTABLE_TEST_ERRNO ENOTTY
+#define BUSTER_EXECUTABLE_TEST_PIPE_BYTES 300000
+#define BUSTER_EXECUTABLE_TEST_FILE_LIMIT 10000
+// Linux's F_SETPIPE_SZ, which fcntl.h has only with _GNU_SOURCE.
+#define BUSTER_EXECUTABLE_TEST_SETPIPE_SZ 1031
+
+static volatile sig_atomic_t executable_test_alarms;
+
+static void executable_test_alarm(int number)
+{
+    BUSTER_UNUSED(number);
+    executable_test_alarms += 1;
+}
+
+static bool executable_test_system_failures(const ExecutableTestDirectory* directory, uint64_t seed)
+{
+    ExecutableTestTally tally = {
+        .check = "failures of the system",
+    };
+    Scratch scratch = scratch_begin(0);
+    uint8_t* bytes = arena_push(scratch.arena, BUSTER_EXECUTABLE_TEST_PIPE_BYTES, 64);
+    uint64_t state = seed;
+    for (uint32_t i = 0; bytes != 0 && i < BUSTER_EXECUTABLE_TEST_PIPE_BYTES; i += 1)
+    {
+        bytes[i] = (uint8_t)executable_test_random(&state);
+    }
+    const struct iovec pieces[] = {
+        { .iov_base = bytes, .iov_len = 100001 },
+        { .iov_base = bytes != 0 ? bytes + 100001 : 0, .iov_len = 1 },
+        { .iov_base = bytes != 0 ? bytes + 100002 : 0, .iov_len = BUSTER_EXECUTABLE_TEST_PIPE_BYTES - 100002 },
+    };
+
+    // A pipe with room for a page, whose reader takes its time, and a timer: most writes are cut short, and those that wait for room are interrupted.
+    int ends[2] = { -1, -1 };
+    const bool ready = bytes != 0 && pipe(ends) == 0 && fcntl(ends[1], BUSTER_EXECUTABLE_TEST_SETPIPE_SZ, 4096) == 4096;
+    executable_test_expect(&tally, ready, "a small pipe", 0);
+    fflush(0);
+    const pid_t reader = ready ? fork() : -1;
+    if (reader == 0)
+    {
+        close(ends[1]);
+        uint8_t block[1000];
+        uint64_t read_bytes = 0;
+        bool same = true;
+        for (ssize_t got = 1; got > 0;)
+        {
+            usleep(300);
+            got = read(ends[0], block, sizeof(block));
+            same = same && got >= 0 && read_bytes + (uint64_t)got <= BUSTER_EXECUTABLE_TEST_PIPE_BYTES && memcmp(block, bytes + read_bytes, (uint64_t)got) == 0;
+            read_bytes += got > 0 ? (uint64_t)got : 0;
+        }
+        _exit(same && read_bytes == BUSTER_EXECUTABLE_TEST_PIPE_BYTES ? 0 : 1);
+    }
+    if (reader > 0)
+    {
+        // Without SA_RESTART a write that has moved nothing yet returns with EINTR.
+        const struct sigaction action = { .sa_handler = executable_test_alarm };
+        struct sigaction previous;
+        const struct itimerval every = { .it_interval = { .tv_usec = 100 }, .it_value = { .tv_usec = 100 } };
+        executable_test_alarms = 0;
+        const bool timed = sigaction(SIGALRM, &action, &previous) == 0 && setitimer(ITIMER_REAL, &every, 0) == 0;
+        errno = BUSTER_EXECUTABLE_TEST_ERRNO;
+        const int error = executable_write_all(ends[1], pieces, BUSTER_ARRAY_LENGTH(pieces), 0, true);
+        const bool kept = errno == BUSTER_EXECUTABLE_TEST_ERRNO;
+        const uint64_t alarms = (uint64_t)executable_test_alarms;
+        const struct itimerval never = { 0 };
+        setitimer(ITIMER_REAL, &never, 0);
+        sigaction(SIGALRM, &previous, 0);
+        close(ends[1]);
+        int status = 0;
+        executable_test_expect(&tally, timed && alarms >= 10, "the timer interrupts", alarms);
+        executable_test_expect(&tally, error == 0, "writes that a signal interrupts go on", (uint64_t)error);
+        executable_test_expect(&tally, kept, "errno isn't touched", 0);
+        executable_test_expect(&tally, waitpid(reader, &status, 0) == reader && WIFEXITED(status) && WEXITSTATUS(status) == 0, "the reader gets all bytes in their order", (uint64_t)status);
+    }
+    if (ends[0] >= 0)
+    {
+        close(ends[0]);
+    }
+
+    // A file that may not grow past a limit: the write that reaches it is short, and the next one fails.
+    char path_bytes[BUSTER_EXECUTABLE_TEST_PATH_BYTES];
+    const String8 path = executable_test_path(directory, "failures", path_bytes);
+    for (uint32_t count = 1; bytes != 0 && count <= BUSTER_ARRAY_LENGTH(pieces); count += 2)
+    {
+        unlink(path.pointer);
+        fflush(0);
+        const pid_t writer = fork();
+        if (writer == 0)
+        {
+            const struct rlimit limit = { .rlim_cur = BUSTER_EXECUTABLE_TEST_FILE_LIMIT, .rlim_max = BUSTER_EXECUTABLE_TEST_FILE_LIMIT };
+            const int file = open(path.pointer, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+            const bool limited = file >= 0 && signal(SIGXFSZ, SIG_IGN) != SIG_ERR && setrlimit(RLIMIT_FSIZE, &limit) == 0;
+            errno = BUSTER_EXECUTABLE_TEST_ERRNO;
+            const int error = limited ? executable_write_all(file, pieces, count, 0, false) : -1;
+            _exit(error == EFBIG && errno == BUSTER_EXECUTABLE_TEST_ERRNO ? 0 : 1);
+        }
+        int status = 0;
+        struct stat written;
+        executable_test_expect(&tally, writer > 0 && waitpid(writer, &status, 0) == writer && WIFEXITED(status) && WEXITSTATUS(status) == 0, "a write past the limit says so", count);
+        executable_test_expect(&tally, stat(path.pointer, &written) == 0 && written.st_size == BUSTER_EXECUTABLE_TEST_FILE_LIMIT, "what fits is written", count);
+    }
+    unlink(path.pointer);
+    scratch_end(scratch);
+    return executable_test_report(&tally);
+}
+
 static bool executable_test_benchmark_ramp(void)
 {
     static const char ramp[] = "Before the rows, the core ran for ";
@@ -5384,6 +5495,7 @@ static int run_executable_tests(int argc, char** argv)
         passed = executable_test_blocks(&directory, seed) && passed;
         passed = executable_test_kernel(seed) && passed;
         passed = executable_test_symbols(&directory) && passed;
+        passed = executable_test_system_failures(&directory, seed) && passed;
         passed = executable_test_benchmark_ramp() && passed;
         result = passed ? 0 : 1;
         if (keep)
