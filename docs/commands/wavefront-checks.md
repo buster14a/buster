@@ -403,7 +403,7 @@ object. These now stop the compile with exit 1, a message and no object:
   (`use of undeclared identifier 'y'`, `call of undeclared function 'foo'`), at every lookup that already fell back to
   `wf_func_name_bind_cold`. An undeclared name of a builtin family (`__builtin_`, `__sync_`, `__atomic_`, `__c11_`) that
   nothing lowers and that isn't a function of the library ([the language guide](wavefront-language.md#builtins)) fails as `unknown builtin 'NAME' is not supported` (`wf_check_unknown_builtin_cold`, #5565, #5611). In a static initializer the object being declared may name itself
-  (`T nil = { &nil };`, `wf_init_ident_bind_cold` finds the name among the declaration's tokens).
+  (`T nil = { &nil };`).
 - **Members**: a member a complete struct or union does not have, in an expression, a designator or `offsetof`
   (`wf_fail_no_member_cold`, on the member table's miss paths).
 - **Statements**: `break` outside a loop or switch and `continue` outside a loop (`wf_fail_break_cont_cold`); a

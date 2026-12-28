@@ -1760,6 +1760,18 @@ static void wf_opt_bind_changes_cold(WfEngine* eng, uint32_t id, WfBind val)
     }
 }
 
+// How many functions have been stored: a place in the file, for what a later declaration adds without changing a name.
+static inline uint32_t wf_opt_stored_functions(const WfEngine* eng)
+{
+    return eng->opt != NULL ? eng->opt->store.fn_count : 0u;
+}
+
+// The function that the names are for, which sees what the first so many functions had before them; the end of the file sees everything.
+static inline uint32_t wf_opt_reading_function(const WfEngine* eng)
+{
+    return eng->opt != NULL ? eng->opt->store.name_fn : BUSTER_WF_OPT_NAMES_END;
+}
+
 // Whether a declaration behind the place where the names are now changes identifier ID.
 static inline bool wf_opt_changes_later(const WfEngine* eng, uint32_t id)
 {
