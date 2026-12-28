@@ -325,11 +325,11 @@ minipc is up (`tailscale status`). Other subagents still need the owner's ask.
 
 ## Build
 
-Use `./build.sh` with CI's toolchain. Develop (parts at `-O3`) is the default.
-Use `--config Release` for **every timing and benchmark** and `--config Debug`
-for a debugger. Builds in `build/cmake/VARIANT` publish `build/compiler` under
-the lock and `cores` rules. `BUSTER_DEBUG_INFO=0` omits Release's `-g`.
-Read [build details](docs/commands/build.md) before
+Use `./build.sh` (CI tools, Develop in parts at `-O3`). It publishes
+`build/compiler` from `build/cmake/VARIANT`. Lock and `cores` rules apply.
+`--target wf-edit` runs a quick Wavefront fixture. Use `--config Release`
+for **all timings and benchmarks** (`BUSTER_DEBUG_INFO=0` omits `-g`),
+`--config Debug` to debug. Read [build details](docs/commands/build.md) before
 changing translation units, flags or code-placement experiments.
 `build/` is disposable; never commit generated binaries or captures.
 

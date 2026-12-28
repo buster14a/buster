@@ -257,6 +257,9 @@ failure statuses, depfiles through the manifest and the GNU Make `$(file >>manif
 
 ## Build commands (Zen 5 / `benchpress`)
 
+For [local fixture work](build.md#a-quick-wavefront-edit), `./build.sh --target wf-edit`
+builds the driver and runner incrementally at `-O0`. Use the optimized commands below for qualification.
+
 ```sh
 mapfile -d '' -t zen5 < <(BUSTER_HOST_ARCH=znver5 ./build.sh print-host-flags)
 clang -g "${zen5[@]}" -O3 -fno-strict-aliasing -fsigned-char -ffp-contract=off -Wall -Wextra -Werror -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie -Isrc src/tests/compiler/driver.c -o build/buster-wf -no-pie -lm
