@@ -2489,8 +2489,8 @@ static const WfVlRow wf_vl_align_invalid[] = {
     { "int g __attribute__((aligned(24))) = 1;", "requested alignment is not a power of 2", false },
 };
 
-// A declarator that wf_parse_decl_item_cold reads whole has eight levels of up to eight array dimensions each (#6041). A
-// dimension past them was dropped, and the type's size with it.
+// A declarator has eight array dimensions in a row, and one that wf_parse_decl_item_cold reads whole up to eight levels of them (#6041).
+// A ninth was dropped, and the type's size with it, by each reader that a declaration has a shorter way through (#6078).
 static const WfVlRow wf_vl_declarator[] = {
     { "int (*(*p)(void))[2][1][1][1][1][1][1][3]; _Static_assert(sizeof *p() == 24, \"\");", NULL, true },
     { "int (*(*p)(void))[2][1][1][1][1][1][1][1][3];", "more than eight array dimensions", false },
@@ -2501,6 +2501,40 @@ static const WfVlRow wf_vl_declarator[] = {
     { "struct S { int (*(*m)(void))[2][1][1][1][1][1][1][1][3]; }; struct S s; int f(void) { return s.m != 0; }", "more than eight array dimensions", false },
     { "int f(int (*p)[2][1][1][1][1][1][1][3]) { return sizeof *p; }", NULL, true },
     { "int f(void) { int (*(*p)(void))[2][1][1][1][1][1][1][1][3] = 0; return p != 0; }", "more than eight array dimensions", false },
+    { "int a[2][1][1][1][1][1][1][3]; _Static_assert(sizeof a == 24, \"\");", NULL, true },
+    { "int a[2][1][1][1][1][1][1][1][3]; _Static_assert(sizeof a == 24, \"\");", "more than eight array dimensions", false },
+    { "int b, a[2][1][1][1][1][1][1][3]; int s = sizeof a;", NULL, true },
+    { "int b, a[2][1][1][1][1][1][1][1][3]; int s = sizeof a;", "more than eight array dimensions", false },
+    { "int a[][1][1][1][1][1][1][3] = { 0 };", NULL, true },
+    { "int a[][1][1][1][1][1][1][1][3] = { 0 };", "more than eight array dimensions", false },
+    { "int (*a)[2][1][1][1][1][1][1][3]; int s = sizeof *a;", NULL, true },
+    { "int (*a)[2][1][1][1][1][1][1][1][3]; int s = sizeof *a;", "more than eight array dimensions", false },
+    { "struct S { int a[2][1][1][1][1][1][1][3]; } s; _Static_assert(sizeof s == 24, \"\");", NULL, true },
+    { "struct S { int a[2][1][1][1][1][1][1][1][3]; } s; _Static_assert(sizeof s == 24, \"\");", "more than eight array dimensions", false },
+    { "struct S { int (*a)[2][1][1][1][1][1][1][3]; } s; int n = sizeof *s.a;", NULL, true },
+    { "struct S { int (*a)[2][1][1][1][1][1][1][1][3]; } s; int n = sizeof *s.a;", "more than eight array dimensions", false },
+    { "struct S { struct { int i; } a[2][1][1][1][1][1][1][3]; } s; int n = sizeof s;", NULL, true },
+    { "struct S { struct { int i; } a[2][1][1][1][1][1][1][1][3]; } s; int n = sizeof s;", "more than eight array dimensions", false },
+    { "typedef int A[2][1][1][1][1][1][1][3]; int s = sizeof(A);", NULL, true },
+    { "typedef int A[2][1][1][1][1][1][1][1][3]; int s = sizeof(A);", "more than eight array dimensions", false },
+    { "typedef int (*A)[2][1][1][1][1][1][1][3]; A a; int s = sizeof *a;", NULL, true },
+    { "typedef int (*A)[2][1][1][1][1][1][1][1][3]; A a; int s = sizeof *a;", "more than eight array dimensions", false },
+    { "int f(void) { int a[2][1][1][1][1][1][1][3]; return sizeof a; }", NULL, true },
+    { "int f(void) { int a[2][1][1][1][1][1][1][1][3]; return sizeof a; }", "more than eight array dimensions", false },
+    { "int f(void) { static int a[2][1][1][1][1][1][1][3]; return sizeof a; }", NULL, true },
+    { "int f(void) { static int a[2][1][1][1][1][1][1][1][3]; return sizeof a; }", "more than eight array dimensions", false },
+    { "int f(void) { extern int a[2][1][1][1][1][1][1][3]; return sizeof a; }", NULL, true },
+    { "int f(void) { extern int a[2][1][1][1][1][1][1][1][3]; return sizeof a; }", "more than eight array dimensions", false },
+    { "int f(void) { int (*a)[2][1][1][1][1][1][1][3] = 0; return sizeof *a; }", NULL, true },
+    { "int f(void) { int (*a)[2][1][1][1][1][1][1][1][3] = 0; return sizeof *a; }", "more than eight array dimensions", false },
+    { "int f(void) { typedef int A[2][1][1][1][1][1][1][3]; return sizeof(A); }", NULL, true },
+    { "int f(void) { typedef int A[2][1][1][1][1][1][1][1][3]; return sizeof(A); }", "more than eight array dimensions", false },
+    { "int f(void) { return sizeof(({ int a[2][1][1][1][1][1][1][3]; a; })[0]); }", NULL, true },
+    { "int f(void) { return sizeof(({ int a[2][1][1][1][1][1][1][1][3]; a; })[0]); }", "more than eight array dimensions", false },
+    { "int f(int a[2][1][1][1][1][1][1][3]) { return sizeof *a; }", NULL, true },
+    { "int f(int a[2][1][1][1][1][1][1][1][3]) { return sizeof *a; }", "more than eight array dimensions", false },
+    { "int f(int a[2][1][1][1][1][1][1][3]); int g(void) { return f(0); }", NULL, true },
+    { "int f(int a[2][1][1][1][1][1][1][1][3]); int g(void) { return f(0); }", "more than eight array dimensions", false },
     { "int (*(*(*(*(*(*(*p)(void))(void))(void))(void))(void))(void))(void);", NULL, true },
     { "int (*(*(*(*(*(*(*(*p)(void))(void))(void))(void))(void))(void))(void))(void);", "unexpected '('", false },
     // Up to sixteen stars in a row have qualifiers (#6077).

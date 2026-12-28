@@ -749,15 +749,12 @@ static uint32_t wf_b1d_void_fn_opt_ty(WfOptCtx* opt)
     return opt != NULL ? wf_opt_intern_type(opt, ft) : 0u;
 }
 
-// How many array dimensions in a row a declarator may have, as in -O0's readers.
-#define BUSTER_WF_B1D_DIMS 8u
-
 // Adds an array's next dimension, as wf_type_array_of takes it, to the ND that DIMS has, and returns how many there are then. It has
 // COUNT elements, if SIZED: GNU C has arrays of none.
 static uint32_t wf_b1d_add_dim(WfEngine* eng, uint32_t* dims, uint32_t nd, bool sized, int64_t count)
 {
     const uint32_t dim = sized ? wf_count_of_dim(wf_array_dim(eng, count)) : 0u;
-    if (nd < BUSTER_WF_B1D_DIMS)
+    if (nd < BUSTER_WF_MAX_DIMS)
     {
         dims[nd] = dim;
         nd += 1u;
@@ -832,7 +829,7 @@ static bool wf_b1d_parse_type_name(WfB1FnCtx* fc, const uint8_t* kinds, const ui
         }
         else if (p < limit && kinds[p] == WF_TOK_LBRACKET)
         {
-            uint32_t dims[BUSTER_WF_B1D_DIMS];
+            uint32_t dims[BUSTER_WF_MAX_DIMS];
             uint32_t nd = 0u;
             while (p < limit && kinds[p] == WF_TOK_LBRACKET)
             {
@@ -909,10 +906,7 @@ static bool wf_b1d_parse_grouped_declarator(WfB1FnCtx* fc, const uint8_t* kinds,
         before = qualifier || k == WF_TOK_KW_ATTRIBUTE ? before : k;
         at = k == WF_TOK_KW_ATTRIBUTE ? wf_b1d_skip_attrs(kinds, at, limit) : at + 1u;
     }
-    const bool failed = fc->eng->failed;
     const uint32_t end = wf_parse_decl_item_cold(fc->eng, *pos_io, limit, base_wty, base_code, WF_DECL_MODE_FILE, &item);
-    // -O0's copy has a quicker reader for some, which loses a ninth dimension (#6078).
-    wf_b1_error_holds(fc->eng, failed);
     wf_b1d_refuse_runtime_extents(fc, kinds, datas, *pos_io, end);
     if (item.ok)
     {
@@ -1029,7 +1023,7 @@ static WfB1dDeclarator wf_b1d_parse_plain_declarator(WfB1FnCtx* fc, const uint8_
     d.is_unsized_arr = (type.word & BUSTER_WF_TY_ARRAY) != 0u && (p >= limit || kinds[p] != WF_TOK_LBRACKET) && wf_type_byte_size(fc->eng, type.word) == 0u;
     if (p < limit && kinds[p] == WF_TOK_LBRACKET)
     {
-        uint32_t dims[BUSTER_WF_B1D_DIMS];
+        uint32_t dims[BUSTER_WF_MAX_DIMS];
         uint32_t nd = 0u;
         while (p < limit && kinds[p] == WF_TOK_LBRACKET)
         {

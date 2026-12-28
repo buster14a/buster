@@ -3802,7 +3802,7 @@ static WfOptTypeId wf_opt_param_declarator(WfEngine* eng, uint32_t lo, uint32_t 
         }
         if (array)
         {
-            uint32_t dims[8];
+            uint32_t dims[BUSTER_WF_MAX_DIMS];
             uint32_t dim_count = 0u;
             while (q < layer->end && kinds[q] == WF_TOK_LBRACKET)
             {
@@ -3812,7 +3812,7 @@ static WfOptTypeId wf_opt_param_declarator(WfEngine* eng, uint32_t lo, uint32_t 
                 wf_opt_parse_bracket(eng, &q, layer->end, &dim, &is_static, &quals);
                 first_static = dim_count == 0u ? is_static : first_static;
                 first_quals = dim_count == 0u ? quals : first_quals;
-                if (dim_count < 8u)
+                if (dim_count < BUSTER_WF_MAX_DIMS) // -O0's reader refuses one more where something names the function (#6078)
                 {
                     dims[dim_count] = dim;
                     dim_count += 1u;
@@ -4156,7 +4156,7 @@ static void wf_opt_parse_declarator_slow_cold(
         const uint32_t se = ly->suffix_end;
         if (sq < se && kinds[sq] == WF_TOK_LBRACKET)
         {
-            uint32_t dims[8];
+            uint32_t dims[BUSTER_WF_MAX_DIMS];
             uint32_t nd = 0u;
             while (sq < se && kinds[sq] == WF_TOK_LBRACKET)
             {
@@ -4164,7 +4164,7 @@ static void wf_opt_parse_declarator_slow_cold(
                 bool st = false;
                 uint8_t bq = 0u;
                 wf_opt_parse_bracket(eng, &sq, se, &d, &st, &bq);
-                if (nd < 8u)
+                if (nd < BUSTER_WF_MAX_DIMS) // as in wf_opt_param_declarator
                 {
                     dims[nd++] = d;
                 }

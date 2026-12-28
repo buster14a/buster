@@ -5130,7 +5130,7 @@ static uint32_t wf_attach_nested_cold(WfEngine* eng, WfStructFrame* par, const W
             }
             if (fid != 0u)
             {
-                uint32_t dims[8];
+                uint32_t dims[BUSTER_WF_MAX_DIMS];
                 uint32_t ndims = 0u;
                 while (p < limit && kinds[p] == WF_TOK_LBRACKET)
                 {
@@ -5145,10 +5145,7 @@ static uint32_t wf_attach_nested_cold(WfEngine* eng, WfStructFrame* par, const W
                     {
                         p += 1u;
                     }
-                    if (ndims < 8u)
-                    {
-                        dims[ndims++] = dval;
-                    }
+                    ndims = wf_dim_add(eng, dims, ndims, dval);
                 }
                 for (int di = (int)ndims - 1; di >= 0; di -= 1)
                 {
@@ -5449,7 +5446,7 @@ static void wf_parse_struct_body_cold(
             }
             else if (fid != 0u || is_fp || is_ptr_arr)
             {
-                uint32_t dims[8];
+                uint32_t dims[BUSTER_WF_MAX_DIMS];
                 uint32_t ndims = 0u;
                 while (p < limit && kinds[p] == WF_TOK_LBRACKET)
                 {
@@ -5464,10 +5461,7 @@ static void wf_parse_struct_body_cold(
                     {
                         p += 1u;
                     }
-                    if (ndims < 8u)
-                    {
-                        dims[ndims++] = dval;
-                    }
+                    ndims = wf_dim_add(eng, dims, ndims, dval);
                 }
                 WfType stored = wf_type_make(dty, field_ex);
                 for (int di = (int)ndims - 1; di >= 0; di -= 1)
@@ -17293,7 +17287,7 @@ static void wf_stmt_expr_declare_cold(WfEngine* eng, uint32_t p, uint32_t end)
                 dp += 1u;
             }
             uint32_t name_id = 0u;
-            uint32_t dims[8];
+            uint32_t dims[BUSTER_WF_MAX_DIMS];
             uint32_t nd = 0u;
             if (dp < end && kinds[dp] == WF_TOK_LPAREN)
             {
@@ -17313,11 +17307,10 @@ static void wf_stmt_expr_declare_cold(WfEngine* eng, uint32_t p, uint32_t end)
             else if (dp < end && kinds[dp] == WF_TOK_IDENT && (dp + 1u >= end || kinds[dp + 1u] != WF_TOK_LPAREN))
             {
                 name_id = datas[dp++];
-                while (dp < end && kinds[dp] == WF_TOK_LBRACKET && nd < 8u)
+                while (dp < end && kinds[dp] == WF_TOK_LBRACKET)
                 {
                     const uint32_t close = wf_group_end(kinds, dp, end);
-                    dims[nd] = close > dp + 2u ? wf_count_of_dim(wf_eval_array_bound_cold(eng, dp + 1u, close, NULL, true, false)) : 0u;
-                    nd += 1u;
+                    nd = wf_dim_add(eng, dims, nd, close > dp + 2u ? wf_count_of_dim(wf_eval_array_bound_cold(eng, dp + 1u, close, NULL, true, false)) : 0u);
                     dp = close;
                 }
             }
@@ -28457,7 +28450,7 @@ static uint32_t wf_lower_local_decl_loop_cold(
                 is_ptr_to_arr = kinds[p] == WF_TOK_LBRACKET;
                 if (is_ptr_to_arr)
                 {
-                    uint32_t dims[8];
+                    uint32_t dims[BUSTER_WF_MAX_DIMS];
                     uint32_t nd = 0u;
                     while (p < stmt_semi && kinds[p] == WF_TOK_LBRACKET)
                     {
@@ -28471,10 +28464,7 @@ static uint32_t wf_lower_local_decl_loop_cold(
                         {
                             p += 1u;
                         }
-                        if (nd < 8u)
-                        {
-                            dims[nd++] = d;
-                        }
+                        nd = wf_dim_add(eng, dims, nd, d);
                     }
                     for (int di = (int)nd - 1; di >= 0; di -= 1)
                     {
@@ -28614,7 +28604,7 @@ static uint32_t wf_lower_local_decl_loop_cold(
                     }
                     continue;
                 }
-                uint32_t dims[8];
+                uint32_t dims[BUSTER_WF_MAX_DIMS];
                 uint32_t nd = 0u;
                 bool unsized_arr = false;
                 if (!is_ptr_to_arr)
@@ -28635,10 +28625,7 @@ static uint32_t wf_lower_local_decl_loop_cold(
                         {
                             p += 1u;
                         }
-                        if (nd < 8u)
-                        {
-                            dims[nd++] = d;
-                        }
+                        nd = wf_dim_add(eng, dims, nd, d);
                     }
                 }
                 if (p < stmt_semi && kinds[p] == WF_TOK_KW_ATTRIBUTE)
@@ -29120,7 +29107,7 @@ static uint32_t wf_lower_local_decl_cold(WfEngine* eng, uint32_t p)
                 if (p < stmt_semi && (kinds[p] == WF_TOK_IDENT || kinds[p] == WF_TOK_LPAREN))
                 {
                     uint32_t tid = 0u;
-                    uint32_t dims[8];
+                    uint32_t dims[BUSTER_WF_MAX_DIMS];
                     uint32_t nd = 0u;
                     if (kinds[p] == WF_TOK_IDENT)
                     {
@@ -29142,10 +29129,7 @@ static uint32_t wf_lower_local_decl_cold(WfEngine* eng, uint32_t p)
                         {
                             p += 1u;
                         }
-                        if (nd < 8u)
-                        {
-                            dims[nd++] = d;
-                        }
+                        nd = wf_dim_add(eng, dims, nd, d);
                     }
                     for (int di = (int)nd - 1; di >= 0; di -= 1)
                     {
@@ -32009,7 +31993,7 @@ typedef struct WfDeclLevel WfDeclLevel;
 struct WfDeclLevel
 {
     WfStars stars;
-    uint32_t dims[8];
+    uint32_t dims[BUSTER_WF_MAX_DIMS];
     uint32_t ndims;
     uint32_t fn_lparen;
     uint32_t fn_after;
@@ -32139,14 +32123,7 @@ static uint32_t wf_parse_decl_item_cold(
                             p += 1u;
                         }
                     }
-                    if (lv[L].ndims < 8u)
-                    {
-                        lv[L].dims[lv[L].ndims++] = d;
-                    }
-                    else
-                    {
-                        wf_fail_cold(eng, "a declarator with more than eight array dimensions in a row is not supported");
-                    }
+                    lv[L].ndims = wf_dim_add(eng, lv[L].dims, lv[L].ndims, d);
                 }
                 else if (kinds[p] == WF_TOK_LPAREN)
                 {
@@ -32343,7 +32320,7 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
     for (;;)
     {
         wf_note_ident_vis(eng, cur_name, wf_decl_vis(eng));
-        uint32_t dims[8];
+        uint32_t dims[BUSTER_WF_MAX_DIMS];
         uint32_t nd = 0u;
         bool unsized_arr = false;
         while (p < count && kinds[p] == WF_TOK_LBRACKET)
@@ -32366,10 +32343,7 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
             {
                 p += 1u;
             }
-            if (nd < 8u)
-            {
-                dims[nd++] = d;
-            }
+            nd = wf_dim_add(eng, dims, nd, d);
         }
         const uint8_t lead_link = eng->decl_link_attrs;
         while (p < count && (kinds[p] == WF_TOK_KW_ATTRIBUTE || kinds[p] == WF_TOK_KW_ASM))
@@ -33060,7 +33034,7 @@ static uint32_t wf_lower_typedef_cold(WfEngine* eng, uint32_t p, uint32_t count,
             p += 2u;
             if (kinds[p] == WF_TOK_LBRACKET)
             {
-                uint32_t dims[8];
+                uint32_t dims[BUSTER_WF_MAX_DIMS];
                 uint32_t nd = 0u;
                 while (p < count && kinds[p] == WF_TOK_LBRACKET)
                 {
@@ -33074,10 +33048,7 @@ static uint32_t wf_lower_typedef_cold(WfEngine* eng, uint32_t p, uint32_t count,
                     {
                         p += 1u;
                     }
-                    if (nd < 8u)
-                    {
-                        dims[nd++] = d;
-                    }
+                    nd = wf_dim_add(eng, dims, nd, d);
                 }
                 for (int di = (int)nd - 1; di >= 0; di -= 1)
                 {
@@ -33093,7 +33064,7 @@ static uint32_t wf_lower_typedef_cold(WfEngine* eng, uint32_t p, uint32_t count,
         else if (p < count && kinds[p] == WF_TOK_IDENT)
         {
             tid = datas[p++];
-            uint32_t dims[8];
+            uint32_t dims[BUSTER_WF_MAX_DIMS];
             uint32_t nd = 0u;
             while (p < count && kinds[p] == WF_TOK_LBRACKET)
             {
@@ -33107,10 +33078,7 @@ static uint32_t wf_lower_typedef_cold(WfEngine* eng, uint32_t p, uint32_t count,
                 {
                     p += 1u;
                 }
-                if (nd < 8u)
-                {
-                    dims[nd++] = d;
-                }
+                nd = wf_dim_add(eng, dims, nd, d);
             }
             for (int di = (int)nd - 1; di >= 0; di -= 1)
             {
@@ -34456,7 +34424,7 @@ static uint32_t wf_try_begin_stream_init_cold(WfEngine* eng, uint32_t count)
                 {
                     const uint32_t cur_name = datas[p++];
 
-                    uint32_t dims[8];
+                    uint32_t dims[BUSTER_WF_MAX_DIMS];
                     uint32_t nd = 0u;
                     bool unsized_arr = false;
                     while (p < count && kinds[p] == WF_TOK_LBRACKET)
@@ -34479,10 +34447,7 @@ static uint32_t wf_try_begin_stream_init_cold(WfEngine* eng, uint32_t count)
                         {
                             p += 1u;
                         }
-                        if (nd < 8u)
-                        {
-                            dims[nd++] = d;
-                        }
+                        nd = wf_dim_add(eng, dims, nd, d);
                     }
                     while (p < count && (kinds[p] == WF_TOK_KW_ATTRIBUTE || kinds[p] == WF_TOK_KW_ASM))
                     {
@@ -36484,7 +36449,7 @@ static bool wf_lower_tile_slow_decl_cold(WfEngine* eng, uint32_t count, WfSlowDe
                 WfType declared = wf_type_make(pt_ty, pt_decl_ex);
                 if (kinds[p] == WF_TOK_LBRACKET)
                 {
-                    uint32_t dims[8];
+                    uint32_t dims[BUSTER_WF_MAX_DIMS];
                     uint32_t nd = 0u;
                     while (p < count && kinds[p] == WF_TOK_LBRACKET)
                     {
@@ -36499,10 +36464,7 @@ static bool wf_lower_tile_slow_decl_cold(WfEngine* eng, uint32_t count, WfSlowDe
                         {
                             p += 1u;
                         }
-                        if (nd < 8u)
-                        {
-                            dims[nd++] = d;
-                        }
+                        nd = wf_dim_add(eng, dims, nd, d);
                     }
                     for (int di = (int)nd - 1; di >= 0; di -= 1)
                     {
