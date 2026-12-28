@@ -1186,13 +1186,91 @@ static inline __attribute__((always_inline)) void wf_member_l1_put(
 #define BUSTER_WF_MEMB_MAX_PROBES 128u
 #define BUSTER_WF_MEMB_SATURATED 2050u
 
+BUSTER_WF_COLD
+static bool wf_member_grow_cold(WfEngine* eng)
+{
+    bool ok = false;
+    if (eng->memb_mask < BUSTER_WF_MEMB_MASK)
+    {
+        const uint64_t map_sz = BUSTER_WF_HUGE_PAGE * 2u;
+        void* const raw = mmap(NULL, map_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        if (raw != MAP_FAILED)
+        {
+            const uintptr_t aligned = ((uintptr_t)raw + BUSTER_WF_HUGE_PAGE - 1u) & ~(uintptr_t)(BUSTER_WF_HUGE_PAGE - 1u);
+            (void)madvise(raw, map_sz, MADV_NOHUGEPAGE);
+            (void)madvise((void*)aligned, BUSTER_WF_HUGE_PAGE, MADV_HUGEPAGE);
+            WfMemberSet* const to = (WfMemberSet*)aligned;
+            const uint32_t old_sets = eng->memb_mask + 1u;
+            const WfMemberSet* const old = eng->members;
+            bool all_ok = true;
+            for (uint32_t si = 0u; all_ok && si < old_sets; si += 1u)
+            {
+                const WfMemberSet* const src = old + si;
+                for (uint32_t sw = 0u; sw < 4u; sw += 1u)
+                {
+                    const uint32_t fk = src->full_key[sw];
+                    if (fk == 0u)
+                    {
+                        break;
+                    }
+                    uint32_t idx = (fk * UINT32_C(0x9e3779b1)) >> (32u - BUSTER_WF_MEMB_SHIFT);
+                    bool placed = false;
+                    for (uint32_t p = 0u; !placed && p < BUSTER_WF_MEMB_MAX_PROBES; p += 1u)
+                    {
+                        WfMemberSet* const dst = to + idx;
+                        for (uint32_t dw = 0u; dw < 4u; dw += 1u)
+                        {
+                            if (dst->full_key[dw] == 0u)
+                            {
+                                dst->full_key[dw] = fk;
+                                dst->byte_off[dw] = src->byte_off[sw];
+                                dst->field_type[dw] = src->field_type[sw];
+                                dst->field_idx[dw] = src->field_idx[sw];
+                                placed = true;
+                                break;
+                            }
+                        }
+                        if (!placed)
+                        {
+                            idx = (idx + 1u) & BUSTER_WF_MEMB_MASK;
+                        }
+                    }
+                    if (!placed)
+                    {
+                        all_ok = false;
+                        break;
+                    }
+                }
+            }
+            if (all_ok)
+            {
+                eng->members = to;
+                eng->memb_heap_raw = raw;
+                eng->memb_heap_sz = map_sz;
+                eng->memb_rshift = 32u - BUSTER_WF_MEMB_SHIFT;
+                eng->memb_mask = BUSTER_WF_MEMB_MASK;
+                eng->memb_grow_limit = UINT32_MAX;
+                eng->memb_dirty_count = 2049u;
+                eng->pre_sticky_tainted = true;
+                ok = true;
+            }
+            else
+            {
+                (void)munmap(raw, map_sz);
+            }
+        }
+    }
+    return ok;
+}
+
 BUSTER_WF_COLD_OZ
 static bool wf_member_hash_insert_cold(
     WfEngine* eng, uint32_t fkey, uint32_t byte_off, uint32_t field_type, uint32_t fi)
 {
     bool done = false;
     const uint32_t h = fkey * UINT32_C(0x9e3779b1);
-    uint32_t idx = h >> (32u - BUSTER_WF_MEMB_SHIFT);
+    const uint32_t mask = eng->memb_mask;
+    uint32_t idx = h >> eng->memb_rshift;
     uint32_t ins_w = 0u;
     bool ins_empty = false;
     for (uint32_t p = 0u; !done && p < BUSTER_WF_MEMB_MAX_PROBES; p += 1u)
@@ -1219,18 +1297,22 @@ static bool wf_member_hash_insert_cold(
                 set->byte_off[w] = byte_off;
                 set->field_type[w] = field_type;
                 set->field_idx[w] = fi;
+                eng->memb_used += (uint32_t)ins_empty;
                 done = true;
                 break;
             }
         }
         if (!done)
         {
-            idx = (idx + 1u) & BUSTER_WF_MEMB_MASK;
+            idx = (idx + 1u) & mask;
         }
     }
     if (BUSTER_UNLIKELY(!done))
     {
-        eng->memb_dirty_count = BUSTER_WF_MEMB_SATURATED;
+        if (eng->memb_grow_limit == UINT32_MAX)
+        {
+            eng->memb_dirty_count = BUSTER_WF_MEMB_SATURATED;
+        }
     }
     else if (BUSTER_UNLIKELY(eng->last_pre_ent != NULL))
     {
@@ -1262,7 +1344,15 @@ static inline __attribute__((always_inline)) void wf_member_index(
     if (BUSTER_UNLIKELY((si->overlap_flags & BUSTER_WF_STRUCT_MEMBERS_INDEXED) != 0u &&
                          eng->memb_dirty_count != BUSTER_WF_MEMB_SATURATED))
     {
-        (void)wf_member_hash_insert_cold(eng, fkey, byte_off, field_type, fi);
+        if (BUSTER_UNLIKELY(eng->memb_used >= eng->memb_grow_limit))
+        {
+            (void)wf_member_grow_cold(eng);
+        }
+        if (BUSTER_UNLIKELY(!wf_member_hash_insert_cold(eng, fkey, byte_off, field_type, fi)) &&
+            eng->memb_grow_limit != UINT32_MAX && wf_member_grow_cold(eng))
+        {
+            (void)wf_member_hash_insert_cold(eng, fkey, byte_off, field_type, fi);
+        }
     }
 }
 
@@ -1513,6 +1603,10 @@ static WfVal wf_member_lookup_unindexed_cold(WfEngine* eng, uint32_t fkey, uint3
             uint32_t cur = si->first_field;
             while (cur != 0u && all_ok)
             {
+                if (BUSTER_UNLIKELY(eng->memb_used + 8u >= eng->memb_grow_limit))
+                {
+                    (void)wf_member_grow_cold(eng);
+                }
                 uint32_t batch_fi[8];
                 uint32_t batch_fk[8];
                 uint32_t nb = 0u;
@@ -1520,7 +1614,7 @@ static WfVal wf_member_lookup_unindexed_cold(WfEngine* eng, uint32_t fkey, uint3
                 {
                     const WfStructField* const sf = sfs + cur;
                     const uint32_t sf_fk = sid_bits | (sf->field_id & 0x7ffffu);
-                    const uint32_t idx = (sf_fk * UINT32_C(0x9e3779b1)) >> (32u - BUSTER_WF_MEMB_SHIFT);
+                    const uint32_t idx = (sf_fk * UINT32_C(0x9e3779b1)) >> eng->memb_rshift;
                     _mm_prefetch((const char*)(eng->members + idx), _MM_HINT_T0);
                     batch_fi[nb] = cur;
                     batch_fk[nb] = sf_fk;
@@ -1538,6 +1632,11 @@ static WfVal wf_member_lookup_unindexed_cold(WfEngine* eng, uint32_t fkey, uint3
                     const WfStructField* const sf = sfs + batch_fi[bi];
                     if (BUSTER_UNLIKELY(!wf_member_hash_insert_cold(eng, batch_fk[bi], sf->byte_off, sf->field_type, batch_fi[bi])))
                     {
+                        if (eng->memb_grow_limit != UINT32_MAX && wf_member_grow_cold(eng) &&
+                            wf_member_hash_insert_cold(eng, batch_fk[bi], sf->byte_off, sf->field_type, batch_fi[bi]))
+                        {
+                            continue;
+                        }
                         all_ok = false;
                         break;
                     }
@@ -1627,7 +1726,8 @@ static WfVal wf_member_lookup_l2(WfEngine* eng, uint32_t fkey)
     {
         const __m128i vfk = _mm_set1_epi32((int)fkey);
         const uint32_t h = fkey * UINT32_C(0x9e3779b1);
-        uint32_t idx = h >> (32u - BUSTER_WF_MEMB_SHIFT);
+        const uint32_t mask = eng->memb_mask;
+        uint32_t idx = h >> eng->memb_rshift;
 
         for (uint32_t p = 0u; p < BUSTER_WF_MEMB_MAX_PROBES; p += 1u)
         {
@@ -1647,7 +1747,7 @@ static WfVal wf_member_lookup_l2(WfEngine* eng, uint32_t fkey)
             {
                 break;
             }
-            idx = (idx + 1u) & BUSTER_WF_MEMB_MASK;
+            idx = (idx + 1u) & mask;
         }
         if (!done)
         {
@@ -1682,7 +1782,8 @@ static WfVal wf_member_lookup_l2_fi(WfEngine* eng, uint32_t fkey, uint32_t* out_
     {
         const __m128i vfk = _mm_set1_epi32((int)fkey);
         const uint32_t h = fkey * UINT32_C(0x9e3779b1);
-        uint32_t idx = h >> (32u - BUSTER_WF_MEMB_SHIFT);
+        const uint32_t mask = eng->memb_mask;
+        uint32_t idx = h >> eng->memb_rshift;
 
         for (uint32_t p = 0u; p < BUSTER_WF_MEMB_MAX_PROBES; p += 1u)
         {
@@ -1704,7 +1805,7 @@ static WfVal wf_member_lookup_l2_fi(WfEngine* eng, uint32_t fkey, uint32_t* out_
             {
                 break;
             }
-            idx = (idx + 1u) & BUSTER_WF_MEMB_MASK;
+            idx = (idx + 1u) & mask;
         }
         if (!done)
         {
@@ -20040,7 +20141,12 @@ static void wf_init_note(WfEngine* eng, int32_t base, uint32_t sid, uint32_t fi)
     if (eng->init_notes == NULL)
     {
         void* const m = mmap(NULL, sizeof(WfInitNotes), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-        eng->init_notes = m != MAP_FAILED ? (WfInitNotes*)m : NULL;
+        if (m != MAP_FAILED)
+        {
+            // Few of its 64.25 MiB pages are touched; prevent THP=always from promoting at[0] (+256 KiB) to a 2 MiB huge page (#5349).
+            (void)madvise(m, sizeof(WfInitNotes), MADV_NOHUGEPAGE);
+            eng->init_notes = (WfInitNotes*)m;
+        }
     }
     if (eng->init_notes == NULL || eng->init_note_count >= BUSTER_WF_INIT_NOTES)
     {
@@ -29431,6 +29537,10 @@ static void wf_realign_frame_cold(WfEngine* eng, uint32_t epilogue_idx, uint32_t
         eng->mops[mc++] = end_mop;
         eng->mop_count = mc;
         wf_encode_flush(eng);
+        if (!eng->failed && (fn_start_lbl >= eng->label_off_cap || stub_lbl >= eng->label_off_cap || fn_end_lbl >= eng->label_off_cap))
+        {
+            wf_fail_cold(eng, "label capacity exceeded");
+        }
         if (!eng->failed)
         {
             uint8_t* const text = eng->text;
@@ -30008,7 +30118,7 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
     else
     {
         const int32_t needed = total_below_rbp - (int32_t)(ep_used_callee * 8u);
-        if (needed > initial_stack)
+        if (!eng->failed && needed > initial_stack && fn_start_lbl < eng->label_off_cap)
         {
             const uint32_t patch_off = eng->label_off[fn_start_lbl] + 8u + 2u * ep_used_callee;
             if (patch_off + 4u <= eng->text_used)

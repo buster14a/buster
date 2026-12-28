@@ -239,9 +239,9 @@ accommodate module detail.
 
 ## How much to check
 
-- Run the tests for what you changed, once. Before a PR push, run the area's full
-  gate once: `wf_gates` for the wavefront compiler, the module's `test-*`
-  commands for the linker. Don't re-run a check that passed on the same code.
+- [Batch PR updates](docs/commands/agent-sessions.md#pr-updates). Test each
+  change once. Before a PR push run the full gate once (`wf_gates` for Wavefront,
+  the module's `test-*` for the linker). Don't repeat passes on unchanged code.
 - Benchmark a change to a default path, a throughput claim, or what another
   rule here asks to be measured: one complete main-vs-head experiment on the
   9700X, with its numbers in the PR (`wf_bench --sweep` for the wavefront
@@ -325,11 +325,11 @@ minipc is up (`tailscale status`). Other subagents still need the owner's ask.
 
 ## Build
 
-Use `./build.sh` (CI's toolchain): Develop (parts at `-O3`) by default;
-`--config Release` for **every timing and benchmark**; `--config Debug` for a
-debugger; incremental in `build/cmake/VARIANT`, published as
-`build/compiler`, under the lock and `cores` rules. `BUSTER_DEBUG_INFO=0`
-omits Release's `-g`. Read [build details](docs/commands/build.md) before
+Use `./build.sh` (CI tools, Develop in parts at `-O3`). It publishes
+`build/compiler` from `build/cmake/VARIANT`. Lock and `cores` rules apply.
+`--target wf-edit` runs a quick Wavefront fixture. Use `--config Release`
+for **all timings and benchmarks** (`BUSTER_DEBUG_INFO=0` omits `-g`),
+`--config Debug` to debug. Read [build details](docs/commands/build.md) before
 changing translation units, flags or code-placement experiments.
 `build/` is disposable; never commit generated binaries or captures.
 
