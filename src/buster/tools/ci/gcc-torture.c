@@ -478,7 +478,7 @@ static void process_reap_blocking(pid_t child, int* status, bool* harness_error)
 // harness error, never a successful exit or an ordinary compiler diagnostic.
 static ProcessResult run_process(char* const argv[], const char* cwd, int timeout_ms, bool capture, long long stack_min)
 {
-    ProcessResult result = { 0 };
+    ProcessResult result = { .exit_code = -1 };
     int descriptors[2] = { -1, -1 };
     bool pipe_ok = !capture || pipe(descriptors) == 0;
     bool available = command_available(argv[0]);
@@ -671,7 +671,7 @@ static ProcessResult run_process(char* const argv[], const char* cwd, int timeou
                 process_set_harness_error(&result, "compiler ended without an exit status");
             }
         }
-        if (result.timed_out)
+        if (result.timed_out || result.harness_error)
         {
             result.exit_code = -1;
         }
