@@ -80,6 +80,7 @@ values/asm_atomics	opt	plain_log2	differs	what bsf and bsr leave of a zero, whic
 values/atomic_exact	both	-	refused	clang refuses the += of an atomic pointer that ours take
 values/atomic_objects	both	update_*87	differs	clang writes an atomic pointer's step as a compare and exchange that is tried until it works, and ours as one locked addition
 values/atomic_objects	both	race_updates	differs	clang writes an atomic pointer's step as a compare and exchange that is tried until it works, and ours as one locked addition
+values/atomic_objects	both	stand_ins	differs	clang writes an atomic pointer's step as a compare and exchange that is tried until it works, and ours as one locked addition
 values/atomic_objects	both	large_loop_mul_uwide_*7	differs	clang copies what it has read to another local for the exchange, and ours leaves it where it is
 values/atomic_objects	both	large_load_*29	differs	clang has the library write the result to where it goes, and ours to a copy
 values/atomic_objects	both	large_store_*29	differs	clang gives the library the value where it is, and ours a copy

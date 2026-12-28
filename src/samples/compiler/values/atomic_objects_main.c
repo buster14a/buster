@@ -194,6 +194,7 @@ static void others(void)
 double waiting_double(double, double, double, _Atomic Extended*, _Atomic Wide*), waiting_small(double, double, _Atomic Bytes3*, Bytes3);
 double waiting_arguments(double, double, _Atomic Extended*, _Atomic Wide*, _Atomic CDouble*), waiting_arms(double, double, _Atomic Extended*, int);
 double waiting_elements(double, long, double*, _Atomic Wide*), durations(Text, Bytes12, int);
+int stand_ins(int*);
 float waiting_float(float, float, _Atomic Wide*, _Atomic CDouble*);
 Lanes waiting_lanes(Lanes, Lanes, _Atomic Wide*, _Atomic Lanes*);
 Extended waiting_extended(Extended, Extended, _Atomic Extended*);
@@ -222,7 +223,8 @@ static void waiting(void)
     printf(" %g %g", waiting_arguments(2, 3, &x, &w, &z), waiting_arms(2, 3, &x, 1));
     printf(" %g %Lg", waiting_arms(2, 3, &x, 0), (Extended)x);
     printf(" %g %g", waiting_elements(1, 1, list, &w), durations(text, make_bytes12(2), 5));
-    printf(" %g %d\n", durations(text, make_bytes12(4), -6), ((Bytes12)thread_bytes).at[11]);
+    int seven = 7;
+    printf(" %g %d %d\n", durations(text, make_bytes12(4), -6), ((Bytes12)thread_bytes).at[11], stand_ins(&seven));
 }
 
 enum

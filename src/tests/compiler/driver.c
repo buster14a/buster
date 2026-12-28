@@ -1068,6 +1068,7 @@ typedef enum
     WF_TEST_DEEP_PARAMS,    // pointers to functions with a six-pointer parameter
     WF_TEST_FUNCTION_TYPES, // pointers to functions with two three-pointer parameters
     WF_TEST_ENUMS,          // each with a row, its number
+    WF_TEST_ATOMIC_POINTERS, // to structs, two struct numbers each: the struct's and the one that stands for it (#5754)
 } WfTestTypes;
 
 // The rows of the types that are read in front of and behind six stars, for the count combinations of qualifiers from first
@@ -1096,7 +1097,7 @@ static uint32_t wf_test_deep_rows(uint32_t first, uint32_t count)
 
 static bool wf_test_qualified_types(WfTestTypes kind, uint32_t count, const char* reason)
 {
-    static const char* const names[4] = { "deep types", "deep parameters", "function types", "enums" };
+    static const char* const names[] = { "deep types", "deep parameters", "function types", "enums", "atomic pointers" };
     static const char* const quals[4] = { "", "const ", "volatile ", "const volatile " };
     bool ok = false;
     if (wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES))
@@ -1105,7 +1106,8 @@ static bool wf_test_qualified_types(WfTestTypes kind, uint32_t count, const char
         const uint32_t first = kind == WF_TEST_DEEP_TYPES ? 64u : (kind == WF_TEST_DEEP_PARAMS ? 1u : 0u);
         char* const dst = (char*)eng.src_arena;
         uint64_t pos = 0u;
-        bool fits = true;
+        // One struct more moves the end of the table from a pair's last pointer to in front of it.
+        bool fits = kind != WF_TEST_ATOMIC_POINTERS || reason == NULL || wf_test_medium_emit(dst, cap, &pos, "struct odd;\n");
         for (uint32_t i = 0u; fits && i <= count; i += 1u)
         {
             // Two bits a level, from the first one behind the type on, not all 0 from the fourth on for a deep type.
@@ -1119,6 +1121,10 @@ static bool wf_test_qualified_types(WfTestTypes kind, uint32_t count, const char
             if (kind == WF_TEST_ENUMS)
             {
                 fits = i < count ? wf_test_medium_emit(dst, cap, &pos, "enum e%u { c%u };\n", i, i) : wf_test_medium_emit(dst, cap, &pos, "extern enum e%u t;\n", type);
+            }
+            else if (kind == WF_TEST_ATOMIC_POINTERS)
+            {
+                fits = wf_test_medium_emit(dst, cap, &pos, "struct s%u; extern struct s%u* _Atomic t%u;\n", type, type, i);
             }
             else if (kind == WF_TEST_DEEP_PARAMS)
             {
@@ -1142,10 +1148,11 @@ static bool wf_test_qualified_types(WfTestTypes kind, uint32_t count, const char
         wf_init_src_frame_0(&eng, "<qualified_types>", pos);
         const bool compiled = wf_compile_memory(&eng, false);
         // The function types' table starts with va_list's.
-        const uint32_t entries = kind == WF_TEST_FUNCTION_TYPES ? eng.arr_count - 1u : eng.type_row_count;
+        const uint32_t entries = kind == WF_TEST_FUNCTION_TYPES ? eng.arr_count - 1u : kind == WF_TEST_ATOMIC_POINTERS ? eng.stand_in_count : eng.type_row_count;
         const uint32_t expected = kind == WF_TEST_DEEP_TYPES || kind == WF_TEST_DEEP_PARAMS ? wf_test_deep_rows(first, count) : count;
         const char* const why = eng.fail_reason != NULL ? eng.fail_reason : "none";
         ok = fits && (reason == NULL ? compiled && entries == expected : !compiled && strstr(why, reason) != NULL);
+        ok = ok && eng.structs[0].overlap_flags == 0u; // number 0 stands for no struct, in a full table too
         if (ok)
         {
             printf("wf_test_qualified_types: %u %s, %u entries, %s\n", count, names[kind], entries, compiled ? "compiled" : why);
@@ -1167,6 +1174,8 @@ static bool wf_test_qualified_type_tables(void)
            wf_test_qualified_types(WF_TEST_DEEP_PARAMS, 2045u, NULL) &&
            wf_test_qualified_types(WF_TEST_ENUMS, BUSTER_WF_MAX_TYPE_ROWS - 1u, NULL) &&
            wf_test_qualified_types(WF_TEST_ENUMS, BUSTER_WF_MAX_TYPE_ROWS, "more than 16383 enumerated") &&
+           wf_test_qualified_types(WF_TEST_ATOMIC_POINTERS, (BUSTER_WF_MAX_STRUCTS - 2u) / 2u, NULL) &&
+           wf_test_qualified_types(WF_TEST_ATOMIC_POINTERS, (BUSTER_WF_MAX_STRUCTS - 2u) / 2u, "struct table capacity exceeded") &&
            wf_test_qualified_types(WF_TEST_FUNCTION_TYPES, 2045u, NULL) &&
            wf_test_qualified_types(WF_TEST_FUNCTION_TYPES, 2046u, "function type table capacity exceeded");
 }

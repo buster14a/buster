@@ -132,20 +132,21 @@ BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_ty_fresh_cold(const WfEngine* eng, uint32_t t)
 {
     uint32_t fresh = t;
-    bool again = true;
-    while (again)
+    uint32_t number = (t & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+    while (number != 0u)
     {
-        const WfStructInfo* const si = &eng->structs[(fresh & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT];
+        const WfStructInfo* const si = &eng->structs[number];
         const uint32_t stands_in = si->overlap_flags & BUSTER_WF_STRUCT_STANDS_IN;
         const uint32_t rest = fresh & ~(BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_SID_MASK);
-        again = false;
+        uint32_t next = 0u;
         if (stands_in == BUSTER_WF_STRUCT_STANDS_IN)
         {
             const uint32_t pointer = si->vec_elem_ty;
             const uint32_t function = wf_ty_fn_type_of_fnptr(pointer);
             fresh = rest | (wf_ty_is_void_pointer(pointer) ? wf_ty_void() : function != pointer ? function : wf_ty_pointee_word(eng, pointer));
             // That can be such a number again: an enum's without its body yet, or a pointer's of more than seven levels.
-            again = function == pointer && (fresh & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT;
+            const bool numbered = function == pointer && (fresh & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT;
+            next = numbered ? (fresh & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT : 0u;
         }
         else if (stands_in == BUSTER_WF_STRUCT_IS_POINTER)
         {
@@ -156,6 +157,8 @@ static uint32_t wf_ty_fresh_cold(const WfEngine* eng, uint32_t t)
             const uint32_t word = wf_enum_word_cold(eng, si->vec_elem_ty >> BUSTER_WF_TY_ID_SHIFT);
             fresh = word != 0u ? rest | word : fresh;
         }
+        // A number's word is written once, when it is made, so it names only smaller ones, and this ends at the latest after 8,191 turns.
+        number = next < number ? next : 0u;
     }
     return fresh;
 }
@@ -181,14 +184,17 @@ static uint32_t wf_ty_deep_pointer_cold(WfEngine* eng, uint32_t to)
     if (sid == 0u)
     {
         sid = wf_new_struct_sid(eng);
-        eng->structs[sid] = (WfStructInfo){
-            .size = 8u,
-            .align = 8u,
-            .vec_elem_ty = to,
-            .overlap_flags = BUSTER_WF_STRUCT_IS_POINTER,
-            .complete = true,
-        };
-        eng->stand_in_count += 1u;
+        if (sid != 0u)
+        {
+            eng->structs[sid] = (WfStructInfo){
+                .size = 8u,
+                .align = 8u,
+                .vec_elem_ty = to,
+                .overlap_flags = BUSTER_WF_STRUCT_IS_POINTER,
+                .complete = true,
+            };
+            eng->stand_in_count += 1u;
+        }
     }
     return BUSTER_WF_TY_DEEP_POINTER | (sid << BUSTER_WF_TY_ID_SHIFT);
 }
@@ -249,14 +255,17 @@ static uint32_t wf_ty_atomic_pointer_cold(WfEngine* eng, uint32_t pointer)
     if (sid == 0u)
     {
         sid = wf_new_struct_sid(eng);
-        eng->structs[sid] = (WfStructInfo){
-            .size = 8u,
-            .align = 8u,
-            .vec_elem_ty = pointer,
-            .overlap_flags = BUSTER_WF_STRUCT_STANDS_IN,
-            .complete = true,
-        };
-        eng->stand_in_count += 1u;
+        if (sid != 0u)
+        {
+            eng->structs[sid] = (WfStructInfo){
+                .size = 8u,
+                .align = 8u,
+                .vec_elem_ty = pointer,
+                .overlap_flags = BUSTER_WF_STRUCT_STANDS_IN,
+                .complete = true,
+            };
+            eng->stand_in_count += 1u;
+        }
     }
     return BUSTER_WF_TY_DEEP_POINTER | BUSTER_WF_TY_PUNSIGNED | (sid << BUSTER_WF_TY_ID_SHIFT);
 }
@@ -293,10 +302,13 @@ static WfType wf_enum_type(WfEngine* eng, uint32_t number)
     if (BUSTER_UNLIKELY(info->word == 0u && info->struct_id == 0u && number != 0u))
     {
         const uint32_t sid = wf_new_struct_sid(eng);
-        eng->structs[sid].overlap_flags = BUSTER_WF_STRUCT_IS_ENUM;
-        eng->structs[sid].vec_elem_ty = number << BUSTER_WF_TY_ID_SHIFT;
-        info->struct_id = sid;
-        eng->stand_in_count += 1u;
+        if (sid != 0u)
+        {
+            eng->structs[sid].overlap_flags = BUSTER_WF_STRUCT_IS_ENUM;
+            eng->structs[sid].vec_elem_ty = number << BUSTER_WF_TY_ID_SHIFT;
+            info->struct_id = sid;
+            eng->stand_in_count += 1u;
+        }
     }
     const uint32_t incomplete = BUSTER_WF_TY_STRUCT | (info->struct_id << BUSTER_WF_TY_ID_SHIFT);
     const uint32_t word = info->struct_id != 0u ? wf_enum_word_cold(eng, number) : info->word;

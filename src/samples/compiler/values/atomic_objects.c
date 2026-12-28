@@ -210,6 +210,41 @@ int update_deep_pointer(int* _Atomic* _Atomic* q, int* x)
     return *(*q)[-1];
 }
 
+// To an enum whose body comes later, to a pointer behind more levels than a type word counts, and to another atomic pointer.
+enum Late;
+enum Late* _Atomic late;
+enum Late** _Atomic lates[2];
+enum Late* late_get(void)
+{
+    return late;
+}
+enum Late
+{
+    SOON = 3,
+    LATER = 9,
+};
+typedef int******** Eight;
+_Atomic(Eight) eight;
+_Atomic(Eight*) nine;
+_Atomic(Eight* _Atomic*) ten;
+int stand_ins(int* x)
+{
+    enum Late list[2] = { SOON, LATER };
+    enum Late* place = list;
+    int *a = x, **b = &a, ***c = &b, ****d = &c, *****e = &d, ******f = &e, *******g = &f;
+    Eight levels[2] = { &g, 0 };
+    late = list;
+    late++;
+    lates[1] = &place;
+    eight = levels[0];
+    nine = levels;
+    ten = &nine;
+    ++nine;
+    --*ten;
+    return *late + *late_get() * 10 + **lates[1] * 100 + (int)sizeof(*late) * 1000 + ********eight * 10000 + *********nine * 100000 + **********ten * 1000000 +
+           _Generic(*late, unsigned: 1, default: 0) + 2 * _Generic(*nine, Eight: 1, default: 0) + 4 * _Generic(**ten, Eight: 1, default: 0);
+}
+
 // In lists, and through __typeof__, _Generic and compound literals.
 struct Mixed
 {
