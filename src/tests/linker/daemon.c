@@ -350,13 +350,16 @@ static bool daemon_test_start(DaemonTest* test, const char* entries)
                  posix_spawn(&test->daemon, test->ld, &actions, NULL, arguments, environ) == 0;
         posix_spawn_file_actions_destroy(&actions);
     }
+    // bind creates the socket before listen accepts clients. A link in that gap succeeds locally and leaves the
+    // daemon's cache empty, so wait for the daemon to answer a request before the first link.
+    char* ping[] = { (char*)test->ld, "--ping", "--socket", test->socket, NULL };
     struct stat st = { 0 };
     long long waited = 0;
     long pause = 100000;
     bool listening = false;
     while (result && !listening && waited < BUSTER_DAEMON_TEST_START_TIMEOUT)
     {
-        listening = stat(test->socket, &st) == 0 && S_ISSOCK(st.st_mode);
+        listening = stat(test->socket, &st) == 0 && S_ISSOCK(st.st_mode) && daemon_test_spawn(test, ping, environ, NULL) == 0;
         if (!listening)
         {
             const struct timespec interval = { .tv_sec = 0, .tv_nsec = pause };
