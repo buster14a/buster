@@ -2987,6 +2987,14 @@ static void wf_dr_trigraphs(WfFx* fx)
                         "int get(void) { int v = (int)sizeof(s); for (unsigned i = 0; i < sizeof(s); i++) v = v * 31 % 65521 + s[i]; return v; }\n" },
         { "tri/char.c", "int get(void) { return '\?\?=' + '\?\?-' * 3 + '\?\?'' * 5 + '\?\?!' * 7 + '\?\?(' % 11 + '\?\?)' % 13; }\n" },
         { "tri/quote.c", "static const char s[] = \"a\?\?/\"b\?\?/n\?\?/x41\?\?/101\";\nint get(void) { return (int)sizeof(s) * 256 + s[1] + s[3] + s[4] + s[5]; }\n" },
+        { "tri/escape.c", "#define S(...) #__VA_ARGS__\n"
+                          "#define X(x) S(x)\n"
+                          "#define M a\?\?/n \"b\?\?/t\"\n"
+                          "static const char s[] = \"\?\?/x41\?\?/u00e9\" S(\"\?\?/n\") S(\"\?\?/x\") S(\"\?\?/u12\") S(\?\?/n) S(a \?\?/ b \"\?\?/\"\") X(M) S('\?\?/'') S('\?\?/x');\n"
+                          "int get(void) { const char (*p)[4] = &\"a\?\?/x41z\"; int v = (int)sizeof(s) + (int)sizeof(*p) + (*p)[1];\n"
+                          "    for (unsigned i = 0; i < sizeof(s); i++) v = v * 31 % 65521 + (s[i] & 255); return v; }\n" },
+        { "tri/digits.c", "const char *get(void) { return \"a\?\?/x\"; }\n" },
+        { "tri/name.c", "const char *get(void) { return \"a\?\?/u12\"; }\n" },
         { "tri/hash.c", "\?\?=define JOIN(a, b) a \?\?=\?\?= b\n\?\?=define TEXT(a) \?\?=a\n%:define ONE 1\n\?\?=if ONE\n"
                         "int JOIN(ge, t)(void) \?\?< int a\?\?(3\?\?) = \?\?< 4, 5, 6 \?\?>; return a\?\?(1\?\?) \?\?' 1 \?\?! 64 \?\?!\?\?! 0 ? (int)sizeof(TEXT(xy)) + \?\?-a\?\?(0\?\?) : 0; \?\?>\n\?\?=endif\n" },
         { "tri/splice.c", "int get(void)\n{\n    int v = 1;\n    // joined \?\?/\n    v = 100;\n    v +\?\?/\n= 2; /* \?\?/\n \?\?= */\n    ret\?\?/\nurn v * 100 + __LINE__;\n}\n" },
@@ -2997,7 +3005,7 @@ static void wf_dr_trigraphs(WfFx* fx)
     };
     static const char* const strict[] = { "-std=c99", "-std=c11", "-std=c17" };
     static const char* const units[] = {
-        "tri/string.c", "tri/stay.c", "tri/char.c", "tri/quote.c", "tri/hash.c", "tri/splice.c", "tri/header.c", "-include tri/h.h tri/plain.c",
+        "tri/string.c", "tri/stay.c", "tri/char.c", "tri/quote.c", "tri/escape.c", "tri/hash.c", "tri/splice.c", "tri/header.c", "-include tri/h.h tri/plain.c",
         "'-DTEXT=\"a\?\?=\?\?/n\"' tri/defined.c",
     };
     // Those that the other modes compile too.
@@ -3053,6 +3061,14 @@ static void wf_dr_trigraphs(WfFx* fx)
     {
         snprintf(arguments, sizeof(arguments), "-w -std=gnu17 %s", both[i]);
         wf_dr_same_value(fx, arguments, NULL);
+    }
+    // An escape that a trigraph begins is checked like any other one (#5917). The GNU modes see question marks and no escape.
+    for (uint32_t d = 0u; d < 3u; d += 1u)
+    {
+        wf_dr_refuse(fx, "\\x used with no following hex digits", drivers[d], "", "-std=c17 -c tri/digits.c -o run/v.o");
+        wf_dr_refuse(fx, "incomplete universal character name", drivers[d], "", "-std=c17 -c tri/name.c -o run/v.o");
+        wf_dr_need(fx, "no escape in a GNU mode", drivers[d], "", "-std=gnu17 -c tri/digits.c -o run/v.o");
+        wf_dr_need(fx, "no universal character name in a GNU mode", drivers[d], "", "-std=gnu17 -c tri/name.c -o run/v.o");
     }
     // The first two question marks on both sides of each 64 bytes that are looked at together, behind a byte order mark or none, in a
     // file that ends with one or two more. Alone, and in a batch that reads its files ahead: object, depfile and value.
