@@ -2330,7 +2330,7 @@ main one, when its caller passes `wavefront: true`; `src/buster/tools/ci/hosted-
 the apt closure of setup-hosted.c's packages and the RAD Debugger's build packages (pkg-config, FreeType, X11, Xext,
 Xfixes, Xrandr, GL, EGL), `qemu-user`'s `qemu-x86_64` for the start check on CPUs without AVX-512, Csmith for the `csmith` gate, and in its `ci`
 directory the corpora `fetch-pinned wavefront` reads through their pins (the
-frozen SQLite and musl archive, c-testsuite's commit, Lua 5.4.8's archive and the commits of the RAD Debugger, zlib and libpng), about 26 MB.
+frozen SQLite and musl archive, c-testsuite's commit, Lua 5.4.8's archive and the commits of the RAD Debugger, zlib, libpng and PCRE2), about 32 MB.
 It is an artifact of its own, `wavefront-inputs-RUN-ATTEMPT`, so that no other job downloads or installs it; main's
 daily run of the preparation seeds its two caches. The item reads it with `BUSTER_CI_OFFLINE=1`: a missing or altered
 input fails, and nothing is fetched. `hosted-inputs-drill.yml` sets the item up and reads its corpora with Ubuntu's

@@ -1093,7 +1093,7 @@ static const char wavefront_setup_script[] =
     "git_upstream \"$work/sources/raddebugger\" src/raddbg/raddbg_main.c src/radbin/radbin_main.c src/raddbg_server/raddbg_server_main.c src/linker/lnk.c src/metagen/metagen_main.c src/third_party/blake3/blake3_avx512_x86-64_unix.S\n"
     "git -C \"$work/sources/c-testsuite\" rev-parse HEAD > \"$work/ct-commit\"\n"
     "git -C \"$work/sources/raddebugger\" rev-parse HEAD > \"$work/rad-commit\"\n"
-    "for library in zlib libpng; do\n"
+    "for library in zlib libpng pcre2; do\n"
     "    git_upstream \"$work/sources/$library\" \"$library.c\"\n"
     "    git -C \"$work/sources/$library\" rev-parse HEAD > \"$work/$library-commit\"\n"
     "done\n"
@@ -1857,12 +1857,13 @@ int main(void)
     setenv("BUSTER_C_TESTSUITE_COMMIT", ct_commit, 1);
     setenv("BUSTER_RADDEBUGGER_URL", format_alloc("file://%s/sources/raddebugger", work), 1);
     setenv("BUSTER_RADDEBUGGER_COMMIT", rad_commit, 1);
-    // The libraries gate's checkouts: name, URL's variable, commit's variable.
-    static const char* const libraries[2][3] = {
+    // The libraries gate's three checkouts: name, URL's variable, commit's variable.
+    static const char* const libraries[3][3] = {
         { "zlib", "BUSTER_ZLIB_URL", "BUSTER_ZLIB_COMMIT" },
         { "libpng", "BUSTER_LIBPNG_URL", "BUSTER_LIBPNG_COMMIT" },
+        { "pcre2", "BUSTER_PCRE2_URL", "BUSTER_PCRE2_COMMIT" },
     };
-    for (size_t i = 0; i < 2; i += 1)
+    for (size_t i = 0; i < 3; i += 1)
     {
         char* library_commit = trimmed(slurp(format_alloc("%s/%s-commit", work, libraries[i][0])));
         if (library_commit == NULL)
@@ -1959,7 +1960,7 @@ int main(void)
     {
         fail("a wavefront mirror lacks its commit");
     }
-    for (size_t i = 0; i < 2; i += 1)
+    for (size_t i = 0; i < 3; i += 1)
     {
         if (run("git -C '%s/ci/%s.git' cat-file -e 'refs/pinned/%s^{commit}'", wbundle, libraries[i][0], getenv(libraries[i][2])) != 0)
         {
@@ -2029,7 +2030,7 @@ int main(void)
     {
         fail("a corpus was not read");
     }
-    for (size_t i = 0; i < 2; i += 1)
+    for (size_t i = 0; i < 3; i += 1)
     {
         if (run("test -f '%s/read/%s/%s.c'", work, libraries[i][0], libraries[i][0]) != 0)
         {
@@ -2120,7 +2121,7 @@ int main(void)
     unsetenv("BUSTER_C_TESTSUITE_COMMIT");
     unsetenv("BUSTER_RADDEBUGGER_URL");
     unsetenv("BUSTER_RADDEBUGGER_COMMIT");
-    for (size_t i = 0; i < 2; i += 1)
+    for (size_t i = 0; i < 3; i += 1)
     {
         unsetenv(libraries[i][1]);
         unsetenv(libraries[i][2]);

@@ -2,10 +2,10 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // The wavefront gates' corpora (src/tests/compiler/gates.c, #5466) and the pins they come by:
 //
-//   fetch-pinned c-testsuite|raddebugger|zlib|libpng|corpus|wavefront DESTINATION
+//   fetch-pinned c-testsuite|raddebugger|zlib|libpng|pcre2|corpus|wavefront DESTINATION
 //   fetch-pinned corpus --verify DESTINATION
 //
-// `c-testsuite`, `raddebugger`, `zlib` and `libpng` are pinned Git checkouts, fetched through a verified shallow mirror when
+// `c-testsuite`, `raddebugger`, `zlib`, `libpng` and `pcre2` are pinned Git checkouts, fetched through a verified shallow mirror when
 // BUSTER_CI_CACHE names a persistent directory. The mirror holds refs/pinned/COMMIT under a per-tool lock and is
 // repaired from the pinned URL when missing or corrupt. Git runs as argv with maintenance disabled; checkouts use no
 // Git template, so no hooks are installed. BUSTER_C_TESTSUITE_URL/COMMIT and the others' like it exist for
@@ -15,7 +15,7 @@
 // by cached-download.c and verified file by file after it is extracted. --verify only checks an extracted one.
 //
 // `wavefront` is the layout `wf_gates --inputs` reads: corpus/ (or a link to BUSTER_WAVEFRONT_CORPUS_SOURCE, which the
-// 9700X already has), c-testsuite/, raddebugger/, zlib/, libpng/ and lua/ (Lua 5.4.8's release archive). Each comes through its own
+// 9700X already has), c-testsuite/, raddebugger/, zlib/, libpng/, pcre2/ and lua/ (Lua 5.4.8's release archive). Each comes through its own
 // pin: with BUSTER_CI_OFFLINE=1, from the prepared bundle in BUSTER_CI_CACHE alone
 // (src/buster/tools/ci/hosted-offline.c), so that a hosted job never reaches the network.
 #ifndef _GNU_SOURCE
@@ -87,7 +87,8 @@ static const PinnedProfile raddebugger_profile = {
     .required_files = raddebugger_required_files
 };
 
-// The libraries gate's two (#5641, #5643): zlib 1.3.1, and libpng 1.6.59, whose tree has PngSuite's basic images.
+// The libraries gate's three (#5641, #5643, #5644): zlib 1.3.1, libpng 1.6.59, whose tree has PngSuite's basic images, and PCRE2 10.50 without the
+// submodules that its JIT needs.
 static const PinnedProfile zlib_profile = {
     .script_name = "fetch-pinned zlib",
     .url_env = "BUSTER_ZLIB_URL",
@@ -107,6 +108,17 @@ static const PinnedProfile libpng_profile = {
     .default_commit = "cd952f49f95bb27154ae77dbb103032d95f6e580",
     .mirror_name = "libpng.git",
     .lock_name = "libpng.lock",
+    .required_files = NULL
+};
+
+static const PinnedProfile pcre2_profile = {
+    .script_name = "fetch-pinned pcre2",
+    .url_env = "BUSTER_PCRE2_URL",
+    .default_url = "https://github.com/PCRE2Project/pcre2",
+    .commit_env = "BUSTER_PCRE2_COMMIT",
+    .default_commit = "0553d50c83f3862d5100518110f83ff7f7fe3e49",
+    .mirror_name = "pcre2.git",
+    .lock_name = "pcre2.lock",
     .required_files = NULL
 };
 
@@ -328,7 +340,7 @@ static const char* env_or_default(const char* name, const char* fallback)
 static const PinnedProfile* find_profile(const char* name)
 {
     static const PinnedProfile* const profiles[] = {
-        &c_testsuite_profile, &raddebugger_profile, &zlib_profile, &libpng_profile
+        &c_testsuite_profile, &raddebugger_profile, &zlib_profile, &libpng_profile, &pcre2_profile
     };
     const PinnedProfile* result = NULL;
     for (size_t i = 0; i < sizeof(profiles) / sizeof(profiles[0]) && result == NULL; i += 1)
@@ -773,8 +785,8 @@ static int count_program(const char* path, const struct stat* info, int kind, st
 
 static bool fetch_wavefront(const char* destination)
 {
-    static const char* const names[] = { "corpus", "c-testsuite", "raddebugger", "lua", "zlib", "libpng" };
-    char paths[6][PATH_MAX];
+    static const char* const names[] = { "corpus", "c-testsuite", "raddebugger", "lua", "zlib", "libpng", "pcre2" };
+    char paths[7][PATH_MAX];
     bool ok = make_directories(destination);
     for (size_t i = 0; ok && i < sizeof(names) / sizeof(names[0]); i += 1)
     {
@@ -805,6 +817,7 @@ static bool fetch_wavefront(const char* destination)
     ok = ok && fetch_profile(&raddebugger_profile, paths[2]);
     ok = ok && fetch_profile(&zlib_profile, paths[4]);
     ok = ok && fetch_profile(&libpng_profile, paths[5]);
+    ok = ok && fetch_profile(&pcre2_profile, paths[6]);
     // Lua 5.4.8, the version wf_gates' lua, tile and san gates were checked against (#4961).
     ok = ok && fetch_archive("https://www.lua.org/ftp/lua-5.4.8.tar.gz", "4f18ddae154e793e46eeab727c59ef1c0c0c2b744e7b94219710d76f530629ae",
                              "1", paths[3]);
@@ -842,7 +855,7 @@ int main(int argc, char** argv)
     bool ok = false;
     if ((argc != 3 && !verify) || destination[0] == 0)
     {
-        fputs("usage: fetch-pinned c-testsuite|raddebugger|zlib|libpng|corpus|wavefront DESTINATION\n"
+        fputs("usage: fetch-pinned c-testsuite|raddebugger|zlib|libpng|pcre2|corpus|wavefront DESTINATION\n"
               "       fetch-pinned corpus --verify DESTINATION\n", stderr);
     }
     else if (verify)

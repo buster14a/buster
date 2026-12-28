@@ -372,13 +372,13 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   ([the checks guide](wavefront-checks.md#generated-expressions-and-initializers-wf_gen-5638)) run only when named and build only their own drivers (plus `buster-cc`
   for `tsan`'s single-threaded object oracle):
   - `libraries` ([#5641](https://github.com/buster14a/buster/issues/5641), [#5643](https://github.com/buster14a/buster/issues/5643),
-    `src/tests/compiler/gates_libraries.c`) builds zlib and libpng
-    as static archives with `buster-cc`, `buster-opt -O2` and clang, and links `buster-cc`'s
+    [#5644](https://github.com/buster14a/buster/issues/5644), `src/tests/compiler/gates_libraries.c`) builds zlib, libpng and
+    8-bit PCRE2 without its JIT as static archives with `buster-cc`, `buster-opt -O2` and clang, and links `buster-cc`'s
     objects with both linkers. Ten inputs go through zlib between clang's build and each of the engine's, in both directions.
     Four PngSuite images decode to the frozen pixels, and a wrong one is named with its row, column and channel.
-    zlib's `example` and libpng's `pngtest` run too.
-    `src/samples/compiler/libraries/` has the two programs and the frozen results. `--libraries DIR` holds `zlib` and `libpng`,
-    each from `fetch-pinned NAME DIR/NAME`; without `--inputs` it is `~/buster-fast-bench/wf-m1/corpora`.
+    `pcre2test` prints what upstream says for its test files 1, 4, 5 and 6. zlib's `example` and libpng's `pngtest` run too.
+    `src/samples/compiler/libraries/` has the two programs and the frozen results. `--libraries DIR` holds `zlib`, `libpng` and
+    `pcre2`, each from `fetch-pinned NAME DIR/NAME`; without `--inputs` it is `~/buster-fast-bench/wf-m1/corpora`.
   - `skip` runs the C3 skip census (`#5715`) of SQLite, Lua, musl and c-testsuite with the trace `buster-wf` under
     the frozen corpus headers and compares every arm's token count with the reviewed list under
     `src/samples/compiler/skip_census/`. A changed count, missing arm or unreviewed arm fails. RAD is not gated here:
@@ -414,7 +414,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   CI's explicit target; `native`); `--host-flags FLAGS` gives the flags verbatim; neither builds the Zen 5 version's
   flags, which are `vector`'s too. The `build` gate fails for flags with more features than those, such as
   `--host-flags -march=znver5`, or `--arch native` on a Zen 5 (#5827). `--inputs DIR` reads `fetch-pinned wavefront`'s layout (`src/buster/tools/ci/fetch-pinned.c`): `DIR/corpus` (the frozen
-  SQLite and musl archive), `DIR/c-testsuite`, `DIR/lua` (Lua 5.4.8), `DIR/zlib`, `DIR/libpng` and `DIR/raddebugger` (the RAD Debugger at
+  SQLite and musl archive), `DIR/c-testsuite`, `DIR/lua` (Lua 5.4.8), `DIR/zlib`, `DIR/libpng`, `DIR/pcre2` and `DIR/raddebugger` (the RAD Debugger at
   `5b0d5f6`), each
   fetched through its pin. The Lua scripts default to `src/samples/compiler/lua`. The RAD Debugger's tree is `--rad`'s
   `raddebugger/` (the 9700X's, beside its frozen `headers/`) or `--rad` itself (a checkout); without `headers/gui` the

@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// Two libraries as other projects use them (#5641, #5643): static archives and the programs that link them, which
+// Three libraries as other projects use them (#5641, #5643, #5644): static archives and the programs that link them, which
 // tests/compiler/gates.c includes. The sources are pinned checkouts that src/buster/tools/ci/fetch-pinned.c fetches.
 //   zlib    ten inputs, compressed by one compiler's build and decompressed by another's, and zlib's own example program
 //   libpng  four images of PngSuite, with every pixel compared, and libpng's own pngtest. Its zlib is the same compiler's
+//   PCRE2   8-bit, without its JIT: four of its own test files, whose output has to be what upstream says
 // buster-cc's, buster-opt's and clang's builds all have to give the frozen results, buster-cc's through both linkers.
 
 #define BUSTER_WF_LIB_UNITS 32u
@@ -41,11 +42,12 @@ enum WfLibrary
 {
     WF_LIB_ZLIB,
     WF_LIB_PNG,
+    WF_LIB_PCRE2,
     WF_LIB_COUNT,
 };
 
 // UNITS are the archive's, PROGRAM_UNITS the programs'. A name is one of the checkout, DIR, unless it starts with '@', for a file of this
-// repository's samples.
+// repository's samples, or '+', for one that the gate makes in the library's directory.
 typedef struct WfLibSource WfLibSource;
 struct WfLibSource
 {
@@ -69,6 +71,17 @@ static const WfLibSource wf_lib_sources[WF_LIB_COUNT] = {
                    "pngwio.c", "pngwrite.c", "pngwtran.c", "pngwutil.c" },
         .program_units = { "pngtest.c", "@png_pixels.c" },
     },
+    {
+        .name = "pcre2",
+        .flags = { "-DHAVE_CONFIG_H", "-DHAVE_UNISTD_H", "-DSUPPORT_PCRE2_8", "-DSUPPORT_UNICODE", "-DPCRE2_CODE_UNIT_WIDTH=8" },
+        .units = { "+pcre2_chartables.c", "src/pcre2_auto_possess.c", "src/pcre2_chkdint.c", "src/pcre2_compile.c", "src/pcre2_compile_cgroup.c",
+                   "src/pcre2_compile_class.c", "src/pcre2_config.c", "src/pcre2_context.c", "src/pcre2_convert.c", "src/pcre2_dfa_match.c", "src/pcre2_error.c",
+                   "src/pcre2_extuni.c", "src/pcre2_find_bracket.c", "src/pcre2_jit_compile.c", "src/pcre2_maketables.c", "src/pcre2_match.c",
+                   "src/pcre2_match_data.c", "src/pcre2_match_next.c", "src/pcre2_newline.c", "src/pcre2_ord2utf.c", "src/pcre2_pattern_info.c",
+                   "src/pcre2_script_run.c", "src/pcre2_serialize.c", "src/pcre2_string_utils.c", "src/pcre2_study.c", "src/pcre2_substitute.c",
+                   "src/pcre2_substring.c", "src/pcre2_tables.c", "src/pcre2_ucd.c", "src/pcre2_valid_utf.c", "src/pcre2_xclass.c", "src/pcre2posix.c" },
+        .program_units = { "src/pcre2test.c" },
+    },
 };
 
 // The directory of LIBRARY's files, or of what COMPILER made of them.
@@ -78,7 +91,7 @@ static void wf_lib_directory(const WfGateCfg* cfg, char* text, size_t size, WfLi
 }
 
 // Compiles UNIT, the program's or the archive's, to the object at OBJECT.
-static pid_t wf_lib_compile(const WfGateCfg* cfg, WfLibrary library, WfLibCompiler compiler, const char* unit, const char* object, const char* log)
+static pid_t wf_lib_compile(const WfGateCfg* cfg, WfLibrary library, WfLibCompiler compiler, const char* unit, bool program, const char* object, const char* log)
 {
     const WfLibSource* const lib = &wf_lib_sources[library];
     char dir[PATH_MAX], source[PATH_MAX + 128], include[4][PATH_MAX + 32];
@@ -87,23 +100,36 @@ static pid_t wf_lib_compile(const WfGateCfg* cfg, WfLibrary library, WfLibCompil
     {
         snprintf(source, sizeof(source), "%s/src/samples/compiler/libraries/%s", cfg->repo, unit + 1);
     }
+    else if (unit[0] == '+')
+    {
+        snprintf(source, sizeof(source), "%s/%s", dir, unit + 1);
+    }
     else
     {
         snprintf(source, sizeof(source), "%s/%s/%s", cfg->libraries, lib->name, unit);
     }
     snprintf(include[0], sizeof(include[0]), "-I%s", dir);
     snprintf(include[1], sizeof(include[1]), "-I%s/%s", cfg->libraries, lib->name);
+    snprintf(include[2], sizeof(include[2]), "-I%s/%s/src", cfg->libraries, lib->name);
     snprintf(include[3], sizeof(include[3]), "-I%s/zlib", cfg->libraries);
     const char* const compilers[WF_LIB_COMPILERS] = { cfg->clang_bin, cfg->wf_cc_bin, cfg->wf_opt_cc_bin };
     char* av[24] = { (char*)compilers[compiler], compiler == WF_LIB_OPT ? "-O2" : "-O0", "-w", "-c", source, "-o", (char*)object, include[0], include[1] };
     uint32_t k = 9u;
+    if (library == WF_LIB_PCRE2)
+    {
+        av[k++] = include[2];
+    }
     if (library == WF_LIB_PNG)
     {
         av[k++] = include[3];
     }
     for (uint32_t i = 0u; i < 8u && lib->flags[i] != NULL; i += 1u)
     {
-        av[k++] = (char*)lib->flags[i];
+        // pcre2test.c asks for no width: it is for all three.
+        if (!program || library != WF_LIB_PCRE2 || strncmp(lib->flags[i], "-DPCRE2_CODE", 12u) != 0)
+        {
+            av[k++] = (char*)lib->flags[i];
+        }
     }
     return wf_spawn_proc(av, dir, NULL, log, log, NULL, 0u, BUSTER_WF_LIB_SECONDS);
 }
@@ -118,6 +144,9 @@ static bool wf_lib_prepare(const WfGateCfg* cfg, WfLibrary library, const char* 
         const char* to;
     } files[] = {
         { WF_LIB_PNG, "scripts/pnglibconf.h.prebuilt", "pnglibconf.h" },
+        { WF_LIB_PCRE2, "src/config.h.generic", "config.h" },
+        { WF_LIB_PCRE2, "src/pcre2.h.generic", "pcre2.h" },
+        { WF_LIB_PCRE2, "src/pcre2_chartables.c.dist", "pcre2_chartables.c" },
     };
     bool ok = true;
     for (uint32_t i = 0u; i < sizeof(files) / sizeof(files[0]) && ok; i += 1u)
@@ -173,7 +202,7 @@ static bool wf_lib_make(const WfGateCfg* cfg, WfLibrary library, WfLibCompiler c
         for (uint32_t i = first; i < end; i += 1u)
         {
             snprintf(logs[i], sizeof(logs[i]), "%s/unit_%02u.log", dir, i);
-            pids[i - first] = wf_lib_compile(cfg, library, compiler, names[i], objects[i], logs[i]);
+            pids[i - first] = wf_lib_compile(cfg, library, compiler, names[i], i >= members, objects[i], logs[i]);
         }
         for (uint32_t i = first; i < end; i += 1u)
         {
@@ -352,7 +381,38 @@ static bool wf_lib_png(const WfGateCfg* cfg)
     return ok;
 }
 
-// Runs each library's checks. A run's files stay in the gate's directory, so that a failure can be looked at.
+static bool wf_lib_pcre2(const WfGateCfg* cfg)
+{
+    // Matches with captures and patterns without one, the same with Unicode, Unicode's options and errors, and the other matcher.
+    static const uint32_t tests[4] = { 1u, 4u, 5u, 6u };
+    char dir[PATH_MAX];
+    wf_lib_directory(cfg, dir, sizeof(dir), WF_LIB_PCRE2, NULL);
+    bool ok = true;
+    for (uint32_t b = 0u; b < BUSTER_WF_LIB_BUILDS && ok; b += 1u)
+    {
+        char program[PATH_MAX + 64];
+        wf_lib_program(cfg, program, sizeof(program), WF_LIB_PCRE2, &wf_lib_builds[b], 0u);
+        for (uint32_t t = 0u; t < 4u && ok; t += 1u)
+        {
+            char input[PATH_MAX + 64], want[PATH_MAX + 64], out[PATH_MAX + 128], log[PATH_MAX + 32];
+            snprintf(input, sizeof(input), "%s/pcre2/testdata/testinput%u", cfg->libraries, tests[t]);
+            snprintf(want, sizeof(want), "%s/pcre2/testdata/testoutput%u", cfg->libraries, tests[t]);
+            snprintf(out, sizeof(out), "%s/%s.testoutput%u", dir, wf_lib_builds[b].name, tests[t]);
+            snprintf(log, sizeof(log), "%s/run.log", dir);
+            char* run[] = { program, "-q", "-8", input, out, NULL };
+            ok = wf_run_proc(run, dir, "/dev/null", log, log, NULL, 0u, BUSTER_WF_LIB_SECONDS) == 0 && wf_files_equal(out, want);
+            if (!ok)
+            {
+                fprintf(stderr, "[libraries] FAIL: %s isn't %s. Its end:\n", out, want);
+                wf_print_file_tail(out, 1024u);
+                wf_print_file_tail(log, 2048u);
+            }
+        }
+    }
+    return ok;
+}
+
+// Runs the three libraries' checks. A run's files stay in the gate's directory, so that a failure can be looked at.
 static bool wf_gate_libraries(const WfGateCfg* cfg)
 {
     static const struct
@@ -362,6 +422,7 @@ static bool wf_gate_libraries(const WfGateCfg* cfg)
     } checks[WF_LIB_COUNT] = {
         { "zlib's ten inputs, packed and unpacked across compilers, and its example", wf_lib_zlib },
         { "every pixel of four images with libpng, and its pngtest", wf_lib_png },
+        { "four of PCRE2's own test files, 8-bit and without its JIT", wf_lib_pcre2 },
     };
     bool ok = true;
     for (uint32_t l = 0u; l < WF_LIB_COUNT && ok; l += 1u)
