@@ -172,7 +172,6 @@ static int wf_cc_main(int argc, char** argv)
     WfCli* const cli = &wf_cc_cli;
     uint32_t tile_target = 0u;
     bool pipe_mode = false;
-    bool hdr_compose = true;
     bool demand = true;
     bool demand_stats = false;
 
@@ -187,10 +186,6 @@ static int wf_cc_main(int argc, char** argv)
         else if (strcmp(a, "--wf-pipe") == 0)
         {
             pipe_mode = true;
-        }
-        else if (strcmp(a, "--no-hdr-compose") == 0)
-        {
-            hdr_compose = false;
         }
         else if (strcmp(a, "--no-demand") == 0)
         {
@@ -243,7 +238,6 @@ static int wf_cc_main(int argc, char** argv)
                 }
                 eng->tile_target = tile_target;
                 eng->pipe_mode = pipe_mode;
-                eng->hdr_compose = hdr_compose;
                 eng->batch_mode = manifest.job_count > 1u;
                 eng->batch_large = manifest.job_count >= BUSTER_WF_BATCH_LARGE;
                 eng->demand_off = !demand;
@@ -431,7 +425,6 @@ static int wf_cc_main(int argc, char** argv)
                 wf_cli_apply(cli, eng);
                 eng->tile_target = tile_target;
                 eng->pipe_mode = pipe_mode;
-                eng->hdr_compose = hdr_compose;
                 eng->batch_mode = in_count > 1u;
                 eng->batch_large = in_count >= BUSTER_WF_BATCH_LARGE;
                 eng->demand_off = !demand;

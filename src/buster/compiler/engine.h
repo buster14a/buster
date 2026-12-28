@@ -2230,7 +2230,6 @@ typedef struct WfDepBuf WfDepBuf;
 struct WfDepBuf
 {
     WfDepExtra extra[BUSTER_WF_MAX_DEP_EXTRA];
-    uint32_t enter_seq[BUSTER_WF_MAX_HDR_CACHE];
     uint32_t seen_off[BUSTER_WF_DEP_SEEN_SLOTS];
     uint32_t seen_gen[BUSTER_WF_DEP_SEEN_SLOTS];
     uint32_t seen_idx[BUSTER_WF_DEP_SEEN_SLOTS];
@@ -3450,7 +3449,6 @@ struct WfEngine
     // A driver writes a depfile from hdr_cache and dep_extra, which then must hold every file the unit lists: under
     // dep_track variants keep the files their guard effects would not recreate, and replays add them (#5368).
     bool dep_track;
-    bool hdr_compose;
     bool pp_has_line_macros;
     bool pp_has_split_parens; // a macro whose own parentheses don't match has been read (wf_pp_parens_split); it stays set, as hdr_pool's plans stay
     bool pp_baked_lazy;
@@ -3597,9 +3595,6 @@ struct WfEngine
     char fail_text[576]; // a failure that names its input (a header not found); fail_reason points here
     // The files a depfile lists beyond hdr_cache, kept only under dep_track (#5301, wf_dep_note_cold).
     uint32_t dep_extra_count;
-    // Under dep_track, when each hdr_cache entry was last re-entered (wf_pp_push_cached_hdr_cold): a recording keeps
-    // the headers it re-entered, which its guard effects do not recreate (#5368). The counter only grows.
-    uint32_t dep_enter_counter;
     // The path offsets a unit's replays already added to dep_extra (#5368): an open-addressed set whose slots count
     // only under the current dep_seen_epoch, so a unit starts empty without clearing it.
     uint32_t dep_seen_epoch;
@@ -4908,16 +4903,20 @@ struct WfPredefSnap
 #define BUSTER_WF_HR_MAX_MAC_EFFS 524288u
 #define BUSTER_WF_HR_MAX_HDR_EFFS 32768u
 #define BUSTER_WF_HR_MAX_DEP_FILES 32768u
-#define BUSTER_WF_HR_MAX_I64 16384u
-#define BUSTER_WF_HR_MAX_F64 8192u
+#define BUSTER_WF_HR_MAX_I64 131072u
+#define BUSTER_WF_HR_MAX_F64 32768u
 #define BUSTER_WF_HR_STR_CAP (16u << 20)
-#define BUSTER_WF_HR_REC_MAX_TOKS 24576u
-#define BUSTER_WF_HR_REC_MAX_DEPS 512u
-#define BUSTER_WF_HR_REC_MAX_SYMS 2048u
-#define BUSTER_WF_HR_REC_MAX_MACS 4096u
-#define BUSTER_WF_HR_REC_MAX_LDEFS 4096u
-#define BUSTER_WF_HR_REC_MAX_LITS 512u
-#define BUSTER_WF_HR_REC_MAX_IPS 64u
+// What a recorder has room for at first. Its arrays grow in the pool's arena, up to 65,535 names and a million tokens, as the
+// headers of a graphics or a platform interface need.
+#define BUSTER_WF_HR_REC_TOKS 24576u
+#define BUSTER_WF_HR_REC_DEPS 512u
+#define BUSTER_WF_HR_REC_SYMS 2048u
+#define BUSTER_WF_HR_REC_MACS 4096u
+#define BUSTER_WF_HR_REC_LDEFS 4096u
+#define BUSTER_WF_HR_REC_LITS 512u
+#define BUSTER_WF_HR_REC_IPS 64u
+#define BUSTER_WF_HR_REC_MAX_TOKS (1u << 20)
+#define BUSTER_WF_HR_REC_MAX_NAMES 65535u
 #define BUSTER_WF_HR_MAX_IPS 32768u
 #define BUSTER_WF_HR_IP_IF_SNAP 8u
 
@@ -4937,9 +4936,7 @@ struct WfPredefSnap
 #define BUSTER_WF_HR_MAX_BAKED_WORDS 6144u
 #define BUSTER_WF_HR_MAX_BAKED_RUNS 4096u
 #define BUSTER_WF_HR_MAX_VAL_SEGS 2048u
-#define BUSTER_WF_HR_MAX_VAL_DW 4096u
-#define BUSTER_WF_HR_MAX_VAL_K1 2048u
-#define BUSTER_WF_HR_MAX_VAL_SW 3072u
+#define BUSTER_WF_HR_MAX_VAL_WORDS 262144u
 
 // #4961 compositional replay: a recording keeps each #include in its header's own text as an include point instead
 // of the child's tokens, so its variant does not depend on its children's state. At replay the directive is run
@@ -5132,6 +5129,25 @@ struct WfCondHeader
 
 #define BUSTER_WF_HR_REC_STACK 8u
 
+// A recorder's names by a key of 32 bits: open addressing, with two slots for each entry that there is room for. A slot has its
+// entry's number + 1, or 0.
+typedef struct WfHdrIndex WfHdrIndex;
+struct WfHdrIndex
+{
+    uint16_t* slots;
+    uint32_t* keys;  // by entry
+    uint32_t cap;    // entries: a power of two, or 0
+    uint32_t shift;  // the product of a key by the golden ratio, shifted by it, is the first slot to look at
+    uint32_t first;  // the first entry that is in slots: each segment has names of its own
+};
+
+typedef struct WfHdrName WfHdrName;
+struct WfHdrName
+{
+    uint32_t off; // in the pool's strs
+    uint32_t len;
+};
+
 typedef struct WfHdrRecorder WfHdrRecorder;
 struct WfHdrRecorder
 {
@@ -5154,32 +5170,29 @@ struct WfHdrRecorder
     uint32_t ldef_count;
     uint32_t i64_count;
     uint32_t f64_count;
-    uint8_t tok_kind[BUSTER_WF_HR_REC_MAX_TOKS];
-    uint32_t tok_data[BUSTER_WF_HR_REC_MAX_TOKS];
-    WfHdrDep deps[BUSTER_WF_HR_REC_MAX_DEPS];
-    uint16_t dep_ht[1024];
-    uint16_t dep_ht_dirty[BUSTER_WF_HR_REC_MAX_DEPS];
-    WfHdrSym syms[BUSTER_WF_HR_REC_MAX_SYMS];
-    uint32_t sym_ident_ids[BUSTER_WF_HR_REC_MAX_SYMS];
-    uint16_t sym_ht[4096];
-    uint16_t sym_ht_dirty[BUSTER_WF_HR_REC_MAX_SYMS];
-    WfHdrMacEff macs[BUSTER_WF_HR_REC_MAX_MACS];
-    uint32_t ldef_hashes[BUSTER_WF_HR_REC_MAX_LDEFS];
-    uint32_t ldef_name_off[BUSTER_WF_HR_REC_MAX_LDEFS];
-    uint16_t ldef_name_len[BUSTER_WF_HR_REC_MAX_LDEFS];
-    uint16_t ldef_ht[8192];
-    uint16_t ldef_ht_dirty[BUSTER_WF_HR_REC_MAX_LDEFS];
-    WfHdrI64Lit i64s[BUSTER_WF_HR_REC_MAX_LITS];
-    WfHdrF64Lit f64s[BUSTER_WF_HR_REC_MAX_LITS];
+    uint32_t tok_cap; // of tok_kind and tok_data; 0 before the recorder's first use
+    uint32_t mac_cap;
+    uint32_t i64_cap;
+    uint32_t f64_cap;
+    uint32_t ip_cap;
+    uint8_t* tok_kind;
+    uint32_t* tok_data;
+    WfHdrDep* deps;
+    WfHdrIndex dep_index;
+    WfHdrSym* syms;
+    WfHdrIndex sym_index; // by identifier
+    WfHdrMacEff* macs;
+    WfHdrName* ldefs; // the macros that the header defined or undefined itself
+    WfHdrIndex ldef_index;
+    WfHdrI64Lit* i64s;
+    WfHdrF64Lit* f64s;
     uint32_t str_rec_start;
-    bool compose;
     uint32_t suspend_depth; // non-zero while a child of the header runs: its frame's depth
     uint32_t ip_count;
-    WfHdrIncPoint ips[BUSTER_WF_HR_REC_MAX_IPS];
+    WfHdrIncPoint* ips;
     bool part;               // it records a part of a header, whose frame is already there (demand.c)
     uint32_t part_no;        // the number of its segment among all, for wf_dm_rec_fresh; 0 for none
     uint32_t dep_extra_base; // dep_extra_count when the recording started (#5368)
-    uint32_t dep_enter_base; // dep_enter_counter when the recording started (#5368)
     int32_t dep_includer;    // the hdr_cache entry of the header that included the recorded one, -1 for the main file
 };
 
@@ -5268,12 +5281,12 @@ typedef struct WfBakedValSeg WfBakedValSeg;
 struct WfBakedValSeg
 {
     uint32_t epoch;
-    uint16_t dw_off;
-    uint16_t dw_cnt;
-    uint16_t k1_off;
-    uint16_t k1_cnt;
-    uint16_t sw_off;
-    uint16_t sw_cnt;
+    uint32_t dw_off;
+    uint32_t dw_cnt;
+    uint32_t k1_off;
+    uint32_t k1_cnt;
+    uint32_t sw_off;
+    uint32_t sw_cnt;
 };
 
 typedef struct WfBakedMacSeg WfBakedMacSeg;
@@ -5348,6 +5361,10 @@ struct WfHdrReplayPool
     uint32_t tmpl_bc_cap;
     uint32_t tmpl_dep_cap;
     uint32_t dep_file_cap;
+    uint32_t baked_val_dw_cap;
+    uint32_t baked_val_k1_cap;
+    uint32_t baked_val_sw_cap;
+    uint32_t remap_cap;
     WfCondHeader* conds;
     WfMacro* baked_macs;
     WfMacFast* baked_mf;
@@ -5374,6 +5391,10 @@ struct WfHdrReplayPool
     uint32_t* var_dep_file_start;
     uint32_t* var_dep_file_count;
     WfDepExtra* dep_files;
+    WfBakedDepWord* baked_val_dw;
+    WfBatchDep* baked_val_k1;
+    WfBakedBit* baked_val_sw;
+    uint32_t* replay_remap; // room for the names of each variant
     WfHdrInoSlot ino_ht[BUSTER_WF_HR_INO_HT];
     WfHdrVariant vars[BUSTER_WF_HR_MAX_VARS];
     WfBakedMacSeg baked_segs[BUSTER_WF_HR_MAX_BAKED_SEGS];
@@ -5381,12 +5402,8 @@ struct WfHdrReplayPool
     WfBakedBit baked_bl[BUSTER_WF_HR_MAX_BAKED_WORDS];
     WfBakedRun baked_runs[BUSTER_WF_HR_MAX_BAKED_RUNS];
     WfBakedValSeg baked_val_segs[BUSTER_WF_HR_MAX_VAL_SEGS];
-    WfBakedDepWord baked_val_dw[BUSTER_WF_HR_MAX_VAL_DW];
-    WfBatchDep baked_val_k1[BUSTER_WF_HR_MAX_VAL_K1];
-    WfBakedBit baked_val_sw[BUSTER_WF_HR_MAX_VAL_SW];
     uint16_t pmac_ht[BUSTER_WF_HR_PMAC_HT];
     uint16_t tmpl_ht[BUSTER_WF_HR_TMPL_HT];
-    uint32_t replay_remap[BUSTER_WF_HR_REC_MAX_SYMS];
     WfHdrI64Lit tmpl_i64s[BUSTER_WF_HR_MAX_TMPL_I64S];
     WfHdrF64Lit tmpl_f64s[BUSTER_WF_HR_MAX_TMPL_F64S];
     // Where those literals are spelled in the VFS arena, for `#` and `##` (#6326); 0 for one without a spelling.

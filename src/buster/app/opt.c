@@ -86,7 +86,6 @@ static int wf_cc_main(int argc, char** argv)
     bool demand = true;
     bool demand_stats = false;
     uint32_t tile_target = 0u;
-    bool hdr_compose = true;
 
     cli->tool = "buster-opt";
     for (int i = 1; i < argc; i += 1)
@@ -95,10 +94,6 @@ static int wf_cc_main(int argc, char** argv)
         if (strcmp(a, "--tile-target") == 0 && i + 1 < argc)
         {
             tile_target = (uint32_t)strtoul(argv[++i], NULL, 10);
-        }
-        else if (strcmp(a, "--no-hdr-compose") == 0)
-        {
-            hdr_compose = false;
         }
         else if (strcmp(a, "--no-demand") == 0)
         {
@@ -299,7 +294,6 @@ static int wf_cc_main(int argc, char** argv)
                 wf_opt_ctx.fell_back = cfg.record_path != NULL ? wf_opt_record_fell_back : NULL;
                 wf_cli_apply(cli, &eng);
                 eng.tile_target = tile_target;
-                eng.hdr_compose = hdr_compose;
                 eng.demand_off = !demand;
 
                 char obuf[1024];
