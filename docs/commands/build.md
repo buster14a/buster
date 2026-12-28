@@ -328,6 +328,35 @@ copy leaves both published files intact even when a new cached database exists.
 
 ## Targets and outputs
 
+### A quick Wavefront edit
+
+From the repository root, `./build.sh --target wf-edit` builds the C driver
+and fixture runner at `-O0` and runs the conditional preprocessing fixtures.
+Ninja tracks each driver's unity includes. A fixture-only edit leaves the
+driver built, a driver-only edit leaves the runner built, and a repeat always
+runs the fixture. Use this for feedback while editing. Run the normal
+[`wf_gates`](wavefront.md#wf_gates) before pushing a PR, and use the prescribed
+optimized builds for measurements.
+
+```sh
+./build.sh --target wf-edit
+dir=$(dirname "$(./build.sh print-output)")
+"$dir/wf-edit-gates" --fixture pragma "$dir/wf-edit-cc" clang
+./build.sh --target wf-edit-opt
+"$dir/wf-edit-gates" --fixture names "$dir/wf-edit-cc" clang "$dir/wf-edit-opt"
+```
+
+Use the [same Clang](#the-toolchain) for the fixture oracle. The separate
+targets `wf-edit-cc`, `wf-edit-opt`, `wf-edit-wf`, `wf-edit-cxx` and
+`wf-edit-gates` build just their named program. They use the selected host
+flags and the drivers' own compile and link options from `drivers.flags`,
+with the driver's optimization overridden to `-O0`. The runner builds
+with plain Clang. These targets are for ordinary trees without sanitizers
+or fuzzing, stay out of the default build and compilation database, and
+publish no executables. They retain their `wf-edit-` names in every configuration.
+
+### Build products
+
 In `build/cmake/VARIANT/` (a preset's tree is the same):
 
 - `buster_UNIT`, an object library per source, defined in the compile order

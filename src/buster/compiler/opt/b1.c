@@ -4749,7 +4749,7 @@ static WfVal wf_b1_member_lookup_l2_warm(WfEngine* eng, uint32_t fkey)
     {
         const __m128i vfk = _mm_set1_epi32((int)fkey);
         const uint32_t h = fkey * UINT32_C(0x9e3779b1);
-        const uint32_t idx = h >> (32u - BUSTER_WF_MEMB_SHIFT);
+        const uint32_t idx = h >> eng->memb_rshift;
         const WfMemberSet* const set = eng->members + idx;
         const __m128i keys = _mm_load_si128((const __m128i*)set->full_key);
         const uint32_t eq = (uint32_t)_mm_cmpeq_epi32_mask(keys, vfk);
