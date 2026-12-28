@@ -716,6 +716,25 @@ static inline uint32_t wf_count_of_dim(uint32_t dim)
     return dim != 0u ? dim : BUSTER_WF_COUNT_NONE;
 }
 
+// How many array dimensions in a row a declarator may have. Every reader keeps them in an array of this size.
+#define BUSTER_WF_MAX_DIMS 8u
+
+// Adds dim to the nd dimensions of a declarator that dims has, and returns how many there are then. One too many is refused: a type
+// without it would be too small (#6078).
+static uint32_t wf_dim_add(WfEngine* eng, uint32_t* dims, uint32_t nd, uint32_t dim)
+{
+    if (nd < BUSTER_WF_MAX_DIMS)
+    {
+        dims[nd] = dim;
+        nd += 1u;
+    }
+    else
+    {
+        wf_fail_cold(eng, "a declarator with more than eight array dimensions in a row is not supported");
+    }
+    return nd;
+}
+
 // Whether t is an enum whose body hasn't been read.
 static inline bool wf_type_is_open_enum(const WfEngine* eng, WfType t)
 {
