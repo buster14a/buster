@@ -46,6 +46,38 @@ static inline __attribute__((always_inline)) uint32_t wf_stmt_expr_warm(WfEngine
     return result;
 }
 
+#if !BUSTER_WF_WALK_IR
+// The expression statement that begins with a call of the name at P. Most are nothing else, and the call reader takes those without the walk over an
+// expression.
+__attribute__((noinline, section(".text.wf_warm_be")))
+static uint32_t wf_stmt_call_warm(WfEngine* eng, uint32_t p, uint32_t ctrl_st)
+{
+    const uint8_t* const kinds = eng->tok_kind;
+    if (BUSTER_UNLIKELY(eng->mop_count >= (BUSTER_WF_MOP_RING_CAP - 128u)))
+    {
+        wf_flush_mops_cold(eng);
+    }
+    eng->stmt_p = p;
+    eng->expr_io[0] = (uint64_t)p;
+    eng->expr_io[2] = (uint64_t)BUSTER_WF_EXPR_UNUSED;
+    eng->expr_io[3] = 0u;
+    WfVal v = wf_eval_direct_call_hot(eng, eng->tok_data[p]);
+    uint32_t end = (uint32_t)eng->expr_io[0];
+    if (BUSTER_UNLIKELY(kinds[end] != WF_TOK_SEMI))
+    {
+        const WfExprOut er = wf_eval_rest_cold(eng, v, end, BUSTER_WF_EXPR_UNUSED);
+        v = er.v;
+        end = er.next_p;
+    }
+    uint32_t result = end + 1u;
+    if (BUSTER_UNLIKELY(wf_val_is_lval(v) || kinds[end] != WF_TOK_SEMI))
+    {
+        result = wf_stmt_end_rare(eng, v, p, end, ctrl_st);
+    }
+    return result;
+}
+#endif
+
 #if BUSTER_WF_WALK_IR
 #define BUSTER_WF_WALK_STMT_EXPR() wf_sink_stmt_expr(eng, sink, kinds, p, p, body_end)
 // A statement that can be reached gets a block where the one before it ended in a jump.
@@ -193,6 +225,10 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
                 // `F f;` through a function typedef declares a function: the cold path binds it (#5740).
                 next = BUSTER_UNLIKELY(wf_ty_is_fn_type(wf_val_type(lb)) && k1 == WF_TOK_IDENT) ? wf_lower_local_decl_cold(eng, p)
                                                                                     : wf_stmt_local_decl_warm(eng, p);
+            }
+            else if (k1 == WF_TOK_LPAREN)
+            {
+                next = wf_stmt_call_warm(eng, p, ctrl_st);
             }
             else if (k1 == WF_TOK_ASSIGN && kinds[p + 3u] == WF_TOK_SEMI &&
                      (kinds[p + 2u] == WF_TOK_INT || kinds[p + 2u] == WF_TOK_IDENT))

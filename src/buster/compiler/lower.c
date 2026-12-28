@@ -16807,6 +16807,7 @@ static uint32_t wf_expr_lparen_type_io_cold(WfEngine* eng)
     return rc;
 }
 
+#define BUSTER_WF_WALK_REST 0
 #if defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK
 // The walk over an expression, making the optimizer's IR: wf_sink_walk_expr.
 #define BUSTER_WF_WALK_IR 1
@@ -16825,6 +16826,10 @@ static uint32_t wf_expr_lparen_type_io_cold(WfEngine* eng)
 // The same walk, making -O0's micro-ops: wf_eval_expr.
 #define BUSTER_WF_WALK_IR 0
 #include <buster/compiler/lower_walk_expr.c>
+#undef BUSTER_WF_WALK_REST
+#define BUSTER_WF_WALK_REST 1
+#include <buster/compiler/lower_walk_expr.c>
+#undef BUSTER_WF_WALK_REST
 #undef BUSTER_WF_WALK_IR
 
 #if defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK
@@ -16902,6 +16907,81 @@ static void wf_emit_cond_slow_cold(WfEngine* eng, WfVal cv, uint32_t false_label
 #define BUSTER_WF_COND_NEVER 1u
 #define BUSTER_WF_COND_ALWAYS 2u
 
+// The condition at token P if it is a local x or its member `x->y` or `x.y` alone, or a comparison of one with an integer constant or a local: the
+// walk's value, and what it makes for a comparison but for the SETCC, whose place the jump takes. Returns whether it is one.
+static inline __attribute__((always_inline)) bool wf_cond_short(WfEngine* eng, uint32_t p, uint32_t false_label, WfExprOut* out)
+{
+    const uint8_t* const kinds = eng->tok_kind;
+    const uint32_t* const datas = eng->tok_data;
+    WfVal lv = eng->binds[kinds[p] == WF_TOK_IDENT ? datas[p] : 0u];
+    uint32_t mc = eng->mop_count;
+    bool usable = (lv & BUSTER_WF_VAL_FAST_LOCAL) != 0u && mc < (BUSTER_WF_MOP_RING_CAP - 128u);
+    uint32_t q = p + 1u;
+    if (usable && (kinds[q] | 1u) == WF_TOK_ARROW)
+    {
+        // As the walk selects a member (compiler/lower_walk_expr.c).
+        const bool is_arrow = kinds[q] == WF_TOK_ARROW;
+        const uint8_t after = kinds[q + 2u];
+        const uint32_t shape = ((uint32_t)lv ^ (wf_member_shape(is_arrow) << 8)) & ((BUSTER_WF_TY_SHAPE << 8) | (is_arrow ? (uint32_t)BUSTER_WF_VAL_IMM : 0u));
+        usable = shape == 0u && (after == WF_TOK_RPAREN || ((uint8_t)(after - WF_TOK_EQ) <= WF_TOK_GE - WF_TOK_EQ && kinds[q + 4u] == WF_TOK_RPAREN && (uint8_t)(kinds[q + 3u] - WF_TOK_IDENT) <= 1u));
+        if (usable)
+        {
+            const WfVal member = wf_member_lookup(eng, wf_val_struct_id(lv), datas[q + 1u]);
+            const uint32_t loads = (uint32_t)(is_arrow && (lv & BUSTER_WF_VAL_LVAL) != 0u);
+            wf_mop_put(eng, mc, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, wf_sreg[0], wf_val_reg(lv), 0u, 0u, wf_val_disp(lv)));
+            mc += loads;
+            const WfVal dot_mask = UINT64_C(0xffffffff00000000) | BUSTER_WF_VAL_STACK | 15u;
+            lv = member + (loads != 0u ? wf_sreg[0] : lv & (is_arrow ? UINT64_C(15) : dot_mask));
+            q += 2u;
+        }
+    }
+    const uint8_t op = kinds[q];
+    bool done = false;
+    if (!usable)
+    {
+        // Something else.
+    }
+    else if (op == WF_TOK_RPAREN)
+    {
+        eng->mop_count = mc;
+        *out = (WfExprOut){ .v = lv, .next_p = q, .cc = 0u };
+        done = true;
+    }
+    else if (op >= WF_TOK_EQ && op <= WF_TOK_GE && kinds[q + 2u] == WF_TOK_RPAREN && (uint8_t)(kinds[q + 1u] - WF_TOK_IDENT) <= 1u)
+    {
+        // As the walk applies a comparison.
+        const uint32_t d = datas[q + 1u];
+        const WfVal rv = kinds[q + 1u] == WF_TOK_INT ? wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, (int32_t)d) : eng->binds[d];
+        const uint32_t lv_lo = (uint32_t)lv;
+        const uint32_t rv_lo = (uint32_t)rv;
+        const uint32_t op_idx = (uint32_t)(op - WF_TOK_BITOR);
+        const uint32_t rv_op_sz = wf_binop_op64[op_idx | (rv_lo & 0x30u)];
+        const uint32_t l_info = wf_operand_class[(lv_lo >> 8) & 127u];
+        const uint32_t r_info = wf_operand_class[(rv_lo >> 8) & 127u];
+        const uint32_t l_eff = l_info & 7u;
+        const uint32_t r_eff = r_info & 7u;
+        const uint32_t bad = ((l_info & lv_lo) | (r_info & rv_lo)) & BUSTER_WF_BIN_CHECK;
+        const uint32_t r_imm32 = (uint32_t)((rv_lo & ((BUSTER_WF_TY_MASK << 8) | BUSTER_WF_VAL_IMM)) == ((2u << 8) | BUSTER_WF_VAL_IMM));
+        const uint32_t sz_bad = ((l_eff ^ r_eff) & 1u) & (r_imm32 ^ 1u);
+        const bool simple = kinds[q + 1u] == WF_TOK_INT || (rv_lo & BUSTER_WF_VAL_FAST_LOCAL) != 0u;
+        if (BUSTER_LIKELY(simple && ((rv_op_sz & 0x100u) | bad | sz_bad) == 0u && (rv_lo & 0x210u) != 0x10u && ((lv_lo & rv_lo) & BUSTER_WF_VAL_IMM) == 0u &&
+                             (rv_lo & 0x6fu) != (uint32_t)WF_REG_RAX))
+        {
+            const bool in_reg = (lv_lo & 0x30u) == 0u;
+            const uint8_t op_dst = in_reg ? (uint8_t)(lv_lo & 15u) : WF_REG_RAX;
+            wf_store_mop32(eng, mc, wf_load_mop_lut[(((lv_lo >> 4) & 3u) << 3) | ((l_info >> 3) & 7u)] | ((uint32_t)WF_REG_RAX << 8) | ((lv_lo & 15u) << 12), (uint32_t)(lv >> 32));
+            mc += (uint32_t)(!in_reg && ((lv_lo & 0x3fu) != (uint32_t)WF_REG_RAX));
+            const uint8_t cc = wf_cc_lut[((l_eff | r_eff) >> 2) & 1u][(op_idx - 3u) & 7u];
+            wf_store_mop32(eng, mc++, (rv_op_sz & 0xffu) | ((l_eff & 1u) << 6) | ((uint32_t)op_dst << 8) | ((rv_lo & 15u) << 12), (uint32_t)(rv >> 32));
+            wf_mop_put(eng, mc++, wf_mop_pack(WF_MOP_JCC_REL32, 2u, 0u, 0u, (uint32_t)(cc ^ 1u), BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)false_label));
+            eng->mop_count = mc;
+            *out = (WfExprOut){ .v = 0u, .next_p = q + 2u, .cc = 1u };
+            done = true;
+        }
+    }
+    return done;
+}
+
 // Single shared warm branch-on-false helper (used by if/while/for -> zero HOT_BE duplication!). Returns where the condition ends,
 // and from bit 32 on what it is known to be: then there is no branch. In code that is taken back nothing is known.
 BUSTER_WF_WARM_OZ
@@ -16909,10 +16989,14 @@ static uint64_t wf_emit_cond(
     WfEngine* eng, uint32_t p, uint32_t false_label)
 {
     uint64_t result;
-    const uint32_t prev_cfl = eng->expr_cond_false_lbl;
-    eng->expr_cond_false_lbl = false_label;
-    const WfExprOut r = wf_eval_value(eng, p, 0x80040u);
-    eng->expr_cond_false_lbl = prev_cfl;
+    WfExprOut r;
+    if (!wf_cond_short(eng, p, false_label, &r))
+    {
+        const uint32_t prev_cfl = eng->expr_cond_false_lbl;
+        eng->expr_cond_false_lbl = false_label;
+        r = wf_eval_value(eng, p, 0x80040u);
+        eng->expr_cond_false_lbl = prev_cfl;
+    }
     if (BUSTER_LIKELY(r.cc != 0u && eng->mop_count > 0u))
     {
         if (BUSTER_LIKELY(r.cc != 1u))
