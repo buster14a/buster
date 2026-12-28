@@ -1060,12 +1060,23 @@ for the shortest edit rather than Release in parts' code:
 - **DWARF 4 line tables** (`-gdwarf-4 -gline-tables-only`, whatever
   `BUSTER_DEBUG_INFO` says), which record no file's checksum, so that an edit
   of a file recompiles only the parts its edit changed.
-- **The heavy files are apart** (`--deal 90`). The hash of a file's path says
-  which part its functions begin in, so a move deals the files anew. After
+- **The heavy files are apart** (`--deal 475512`). The hash of a file's path
+  says which part its functions begin in, so a move deals the files anew. After
   #6269's, by bad luck, an edit of the linker waited 5.2 s instead of 3.9 s for
-  one large part. `--deal` is a number mixed into that hash. After a move, time
-  the edits (`wf_bench --build-times`), and if they are slower, try other
-  numbers: `presplit --report` prints each part's cost.
+  one large part, and when `lane.c` was taken apart, `arena.c` came into parts
+  that an edit of `import.c` rebuilds. `--deal` is a number mixed into that
+  hash. **After a move, look for another one,** by calculation and not by timing:
+  - No unit's largest part may be larger than before the move.
+  - An edit is made in each file of the base and the linker, one after another,
+    and the real `part*.bc` are compared before and after it. What counts is the
+    cost of the parts that changed (`presplit --report`), over all files,
+    weighted by their lines. An edit that `wf_bench --build-times` times may
+    cost no more than before the move.
+  - The lowest wins. For the base's modules that is 149,102 on average. Before
+    the move it was 200,728, and after it 182,291 with the old number, 90. The
+    [record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/base-modules-6269-2026-12-28)
+    has the scripts, with a model that tries a million numbers in 25 s.
+  - Then time the edits once (`wf_bench --build-times`).
 
 **The benchmark units are built on demand**: Develop's executable leaves out
 the 10 `*_benchmark.c` units that `BUSTER_DEVELOP_ON_DEMAND`
