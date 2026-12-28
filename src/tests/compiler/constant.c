@@ -1035,8 +1035,8 @@ static bool wf_ct_addresses(void)
     WfEngine* const eng = &ct_eng;
     const WfType int_type = wf_type_int(WF_RANK_INT, false);
     const WfType long_type = wf_type_int(WF_RANK_LONG, false);
-    const WfType row = wf_type_of_word(wf_make_array_type_cold(eng, int_type.word, 4u), wf_walk_type());
-    const WfType table = wf_type_of_word(wf_make_array_type_cold(eng, row.word, 3u), wf_walk_type());
+    const WfType row = wf_type_of_word(wf_make_array_type_cold(eng, int_type.word, 4u, wf_walk_type()));
+    const WfType table = wf_type_of_word(wf_make_array_type_cold(eng, row.word, 3u, wf_walk_type()));
     const WfType int_pointer = wf_type_of_word(wf_ty_ptr(int_type.word, 0u));
     const WfType unsigned_pointer = wf_type_of_word(wf_ty_ptr(wf_type_int(WF_RANK_INT, true).word, 0u));
     const WfType void_pointer = wf_type_of_word(wf_ty_ptr(wf_ty_void(), 0u));
