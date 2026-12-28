@@ -2420,6 +2420,11 @@ static const WfVlRow wf_vl_header_operand[] = {
     { "#if __has_include(ID(NUMBER))\n#endif", NULL, false },
     { "#if __has_include(ID())\n#endif", NULL, false },
     { "#if __has_include(GONE)\n#endif", NULL, false },
+    // A name that is still a macro's: a function-like one without its arguments, and ones that are their own replacement.
+    { "#if __has_include(ID)\n#endif", NULL, false },
+    { "#if __has_include(SELF)\n#endif", NULL, false },
+    { "#if __has_include(ID(SELF))\n#endif", NULL, false },
+    { "#if __has_include(LOOP)\n#endif", NULL, false },
     { "#if __has_include_next(NUMBER)\n#endif", NULL, false },
     { "#if __has_include_next(EMPTY)\n#endif", NULL, false },
     { "#if __has_include_next(NAME)\n#endif", NULL, false },
@@ -2734,7 +2739,7 @@ static const WfVlGroup wf_vl_groups[] = {
     { "replacement list", BUSTER_WF_VL_ROWS(wf_vl_replacement),
       .pattern = "'##' cannot appear at (start|end) of macro expansion|not followed by a macro parameter" },
     { "header operand", BUSTER_WF_VL_ROWS(wf_vl_header_operand), .pattern = "expected \"FILENAME\" or <FILENAME>",
-      .prefix = "#define NUMBER 3\n#define EMPTY\n#define NAME x\n#define TWO \"a\" \"b\"\n#define OPEN <a.h\n#define MORE <a.h> x\n#define PLAIN \"none.h\"\n#define ANGLED <none.h>\n#define ID(x) x\n#define SPELL(x) #x\n#define GONE \"a\"\n#undef GONE\n" },
+      .prefix = "#define NUMBER 3\n#define EMPTY\n#define NAME x\n#define TWO \"a\" \"b\"\n#define OPEN <a.h\n#define MORE <a.h> x\n#define PLAIN \"none.h\"\n#define ANGLED <none.h>\n#define ID(x) x\n#define SPELL(x) #x\n#define GONE \"a\"\n#undef GONE\n#define SELF SELF\n#define LOOP BACK\n#define BACK LOOP\n" },
     // A #line filename that does not close on its line (at the end of the file, before a newline, after an escaped backslash):
     // it was scanned to the source arena's capacity, and a batch or the fuzzer's reused engine then decoded it over its own
     // source (#5761's merge-queue fuzz campaign).
