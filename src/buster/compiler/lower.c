@@ -28229,17 +28229,30 @@ static uint32_t wf_lower_local_decl_cold(WfEngine* eng, uint32_t p)
     return result;
 }
 
-// Where the ampersands are among the 64 tokens at i, up to END.
+// The ampersands among the 64 tokens at i, up to END, that may take the address of a name: not those with a value in front, which are
+// operators, nor `&p->` and `&p[`, which address what p points to. A `)` in front may end a cast, as in `(void*)&x`, so it doesn't count.
 static inline __attribute__((always_inline)) uint64_t wf_addr_word(const uint8_t* kinds, uint32_t i, uint32_t end)
 {
-    const uint32_t n = end - i;
-    const __mmask64 live = n < 64u ? (UINT64_C(1) << n) - 1u : ~(__mmask64)0;
-    const __m512i vk = _mm512_maskz_loadu_epi8(live, (const void*)(kinds + i));
-    return (uint64_t)_mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_AMP));
+    const __m512i vk = _mm512_loadu_si512((const void*)(kinds + i));
+    uint64_t amps = (uint64_t)_mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_AMP)) & (end - i < 64u ? (UINT64_C(1) << (end - i)) - 1u : UINT64_MAX);
+    if (amps != 0u)
+    {
+        const __mmask64 values = UINT64_C(1) << WF_TOK_IDENT | UINT64_C(1) << WF_TOK_INT | UINT64_C(1) << WF_TOK_INT64 | UINT64_C(1) << WF_TOK_STR |
+                                 UINT64_C(1) << WF_TOK_RBRACKET | UINT64_C(1) << WF_TOK_INC | UINT64_C(1) << WF_TOK_DEC;
+        const __m512i before = _mm512_loadu_si512((const void*)(kinds + i - 1u));
+        const __m512i first = _mm512_loadu_si512((const void*)(kinds + i + 1u));
+        const __m512i second = _mm512_loadu_si512((const void*)(kinds + i + 2u));
+        const uint64_t value = (uint64_t)_mm512_movepi8_mask(_mm512_permutexvar_epi8(before, _mm512_movm_epi8(values))) &
+                               (uint64_t)_mm512_cmplt_epu8_mask(before, _mm512_set1_epi8(64));
+        const uint64_t through = (uint64_t)_mm512_cmpeq_epi8_mask(second, _mm512_set1_epi8(WF_TOK_ARROW)) |
+                                 (uint64_t)_mm512_cmpeq_epi8_mask(second, _mm512_set1_epi8(WF_TOK_LBRACKET));
+        amps &= ~(value | ((uint64_t)_mm512_cmpeq_epi8_mask(first, _mm512_set1_epi8(WF_TOK_IDENT)) & through));
+    }
+    return amps;
 }
 
 // The names in a body whose address is taken, for the functions that are lowered: up to 64, and beyond that every name counts as one.
-BUSTER_WF_WARM_OZ
+BUSTER_WF_WARM
 static void wf_scan_addr_taken(WfEngine* eng, uint32_t body_start, uint32_t body_end)
 {
     bool done = false;
@@ -28257,78 +28270,71 @@ static void wf_scan_addr_taken(WfEngine* eng, uint32_t body_start, uint32_t body
         while (bits != 0u)
         {
             const uint32_t ai = i + (uint32_t)__builtin_ctzll(bits);
-            const uint8_t pk = kinds[ai - 1u];
-            // Never exclude WF_TOK_RPAREN so casts like `(void*)&x` ALWAYS mark `x` address-taken!
-            const bool is_bin_amp = (pk == WF_TOK_IDENT || pk == WF_TOK_INT || pk == WF_TOK_INT64 || pk == WF_TOK_STR ||
-                                     pk == WF_TOK_RBRACKET || pk == WF_TOK_INC || pk == WF_TOK_DEC);
-            if (!is_bin_amp)
+            // Direct-pointee address-taken precision (#5278):
+            // After `&` and `lp` opening `(`, an identifier `q` followed by at most `lp` closing `)` and then
+            // `->` or `[` (`&p->f`, `&p->a.b`, `&p[i]`, `&(p->f)`, `&((p)[i])`, `&((p))->f`) addresses the
+            // pointee/element rather than `q` itself and only reads `q` (pointer or integer index).
+            // Invariant: all 4 register-allocation sites (`wf_lower_function`, `wf_bind_params_slow_cold`,
+            // `wf_stmt_local_decl_warm`, `wf_lower_local_decl_loop_cold`) unconditionally stack-allocate local
+            // arrays (`BUSTER_WF_TY_ARRAY`), structs/unions, and GCC vectors (`BUSTER_WF_TY_STRUCT` without
+            // pointer bits) regardless of `addr_taken`, while array parameters decay to pointers
+            // (`wf_ty_decay_array`) and pointer-to-array (`BUSTER_WF_TY_COMPLEX_ARR`) keeps
+            // `BUSTER_WF_TY_PTR_MASK` and lives safely in a non-r12 register.
+            // Closing `)` skips are capped at `lp` so `(&p)[0]`, `(&(p))[0]`, and `(&((p)))[0]` stop at the
+            // outer `)` and still mark `p`. Struct member `.` (`&s.f`, `&(s.f)`, `&((s.f))`) and bare/parens
+            // `&p`, `&(p)`, `&((p))` stay marked; an inner `&p` (e.g. `&p[foo(&p)]`, `&(&p)[0]`) has its own
+            // bit in the word and marks `p` independently. Missing a mark leaves a variable in a register
+            // and is wrong code; an extra one costs a frame slot.
+            // `&__extension__ x` and `&__real__ x` address x too. What `&_Generic(...)` addresses, its type decides: any name may be it.
+            uint32_t aid = 0u;
+            uint32_t q = ai + 1u;
+            uint32_t words = 0u;
+            while (q < body_end && kinds[q] != WF_TOK_IDENT &&
+                   (kinds[q] == WF_TOK_LPAREN || kinds[q] == WF_TOK_KW_EXTENSION || kinds[q] == WF_TOK_KW_REAL || kinds[q] == WF_TOK_KW_IMAG))
             {
-                // Direct-pointee address-taken precision (#5278):
-                // After `&` and `lp` opening `(`, an identifier `q` followed by at most `lp` closing `)` and then
-                // `->` or `[` (`&p->f`, `&p->a.b`, `&p[i]`, `&(p->f)`, `&((p)[i])`, `&((p))->f`) addresses the
-                // pointee/element rather than `q` itself and only reads `q` (pointer or integer index).
-                // Invariant: all 4 register-allocation sites (`wf_lower_function`, `wf_bind_params_slow_cold`,
-                // `wf_stmt_local_decl_warm`, `wf_lower_local_decl_loop_cold`) unconditionally stack-allocate local
-                // arrays (`BUSTER_WF_TY_ARRAY`), structs/unions, and GCC vectors (`BUSTER_WF_TY_STRUCT` without
-                // pointer bits) regardless of `addr_taken`, while array parameters decay to pointers
-                // (`wf_ty_decay_array`) and pointer-to-array (`BUSTER_WF_TY_COMPLEX_ARR`) keeps
-                // `BUSTER_WF_TY_PTR_MASK` and lives safely in a non-r12 register.
-                // Closing `)` skips are capped at `lp` so `(&p)[0]`, `(&(p))[0]`, and `(&((p)))[0]` stop at the
-                // outer `)` and still mark `p`. Struct member `.` (`&s.f`, `&(s.f)`, `&((s.f))`) and bare/parens
-                // `&p`, `&(p)`, `&((p))` stay marked; an inner `&p` (e.g. `&p[foo(&p)]`, `&(&p)[0]`) has its own
-                // bit in the word and marks `p` independently. Missing a mark leaves a variable in a register
-                // and is wrong code; an extra one costs a frame slot.
-                // `&__extension__ x` and `&__real__ x` address x too. What `&_Generic(...)` addresses, its type decides: any name may be it.
-                uint32_t aid = 0u;
-                uint32_t q = ai + 1u;
-                uint32_t words = 0u;
-                while (q < body_end && kinds[q] != WF_TOK_IDENT &&
-                       (kinds[q] == WF_TOK_LPAREN || kinds[q] == WF_TOK_KW_EXTENSION || kinds[q] == WF_TOK_KW_REAL || kinds[q] == WF_TOK_KW_IMAG))
+                words += kinds[q] != WF_TOK_LPAREN ? 1u : 0u;
+                q += 1u;
+            }
+            if (BUSTER_UNLIKELY(q < body_end && kinds[q] == WF_TOK_KW_GENERIC))
+            {
+                eng->fn_at_bloom = ~UINT64_C(0);
+                eng->fn_nat = 255u;
+                done = true;
+                break;
+            }
+            if (q < body_end && kinds[q] == WF_TOK_IDENT)
+            {
+                const uint32_t lp = q - (ai + 1u) - words;
+                uint32_t r = q + 1u;
+                uint32_t closed = 0u;
+                while (closed < lp && r < body_end && kinds[r] == WF_TOK_RPAREN)
                 {
-                    words += kinds[q] != WF_TOK_LPAREN ? 1u : 0u;
-                    q += 1u;
+                    r += 1u;
+                    closed += 1u;
                 }
-                if (BUSTER_UNLIKELY(q < body_end && kinds[q] == WF_TOK_KW_GENERIC))
+                const uint8_t rk = r < body_end ? kinds[r] : WF_TOK_EOF;
+                const bool pointee = (rk == WF_TOK_ARROW || rk == WF_TOK_LBRACKET);
+                if (!pointee && (lp <= 1u || closed == lp || rk == WF_TOK_DOT))
                 {
-                    eng->fn_at_bloom = ~UINT64_C(0);
-                    eng->fn_nat = 255u;
-                    done = true;
-                    break;
+                    aid = datas[q];
                 }
-                if (q < body_end && kinds[q] == WF_TOK_IDENT)
+            }
+            if (aid != 0u)
+            {
+                const uint64_t bbit = UINT64_C(1) << (aid & 63u);
+                if ((bloom & bbit) == 0u || !wf_is_addr_taken(addr_taken_ids, nat, aid))
                 {
-                    const uint32_t lp = q - (ai + 1u) - words;
-                    uint32_t r = q + 1u;
-                    uint32_t closed = 0u;
-                    while (closed < lp && r < body_end && kinds[r] == WF_TOK_RPAREN)
+                    if (nat < 64u)
                     {
-                        r += 1u;
-                        closed += 1u;
+                        addr_taken_ids[nat++] = aid;
+                        bloom |= bbit;
                     }
-                    const uint8_t rk = r < body_end ? kinds[r] : WF_TOK_EOF;
-                    const bool pointee = (rk == WF_TOK_ARROW || rk == WF_TOK_LBRACKET);
-                    if (!pointee && (lp <= 1u || closed == lp || rk == WF_TOK_DOT))
+                    else
                     {
-                        aid = datas[q];
-                    }
-                }
-                if (aid != 0u)
-                {
-                    const uint64_t bbit = UINT64_C(1) << (aid & 63u);
-                    if ((bloom & bbit) == 0u || !wf_is_addr_taken(addr_taken_ids, nat, aid))
-                    {
-                        if (nat < 64u)
-                        {
-                            addr_taken_ids[nat++] = aid;
-                            bloom |= bbit;
-                        }
-                        else
-                        {
-                            eng->fn_at_bloom = ~UINT64_C(0);
-                            eng->fn_nat = 255u;
-                            done = true;
-                            break;
-                        }
+                        eng->fn_at_bloom = ~UINT64_C(0);
+                        eng->fn_nat = 255u;
+                        done = true;
+                        break;
                     }
                 }
             }
