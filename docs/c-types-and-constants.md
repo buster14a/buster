@@ -849,6 +849,13 @@ only then:
   definition's list was empty.
 - **Looser than C17 in one place:** `int f() { ... } int f(); int f(int);` breaks 6.7p4, but clang and gcc both forget the
   definition's list at the `f()`. So we do, too, by the next rule.
+- **A parameter list is a scope** (6.2.1p4): `struct S { ... }`, a first `struct S *` and an enumerator in it end with it, and
+  the body of a definition goes on with them. They go into the undo logs of blocks, and `wf_leave_list_cold` takes them back
+  at the `)`. Those of a definition stay in `eng->list_names` under the function, and `wf_enter_list_names_cold` binds them
+  where its body begins, whether that is read at once, later or in a caller. An old-style definition's declarations are
+  handled alike, as in gcc.
+- **A body or list that is read late** can meet a tag that the file gives another kind behind it. That is no error. A queued
+  body knows how many tags the file had before it (`eng->tags_known`), and for what is held back none is refused.
 - **What counts as an error is what both clang and gcc refuse.** Where they differ, C17 decides, and otherwise the unit is
   accepted: `static` behind a declaration that is only `inline`, and a `gnu_inline` body beside another.
 

@@ -5109,8 +5109,7 @@ static void wf_opt_lower_base_cold(WfEngine* eng, const WfOptFnDesc* fn, uint8_t
             .dst_pids = eng->param_ids_ext,
             .dst_ptys = eng->param_types_ext,
         };
-        eng->vm_params = false;
-        (void)wf_parse_fn_params_cold(eng, 1u, bpos, fn->wf_ret_ty, &pr);
+        wf_read_kept_list_cold(eng, fn->name_id, 1u, bpos, fn->wf_ret_ty, &pr);
         if (eng->fn_proto_idx[fn->name_id] != 0u)
         {
             const WfBind pb = eng->binds[fn->name_id];

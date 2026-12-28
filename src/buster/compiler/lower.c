@@ -13,13 +13,15 @@
 #endif
 
 // A tag token's lexical scope for local tag declarations: the block and parenthesis nesting at that token inside a
-// function body, zero at file scope. (The definition's own `{` is after the tag token, so it does not perturb it.)
+// function body or a parameter list, zero at file scope. (The definition's own `{` is after the tag token, so it does not perturb it.)
+// The declarations of an old-style definition's parameters, which are in neither, have one that no list inside them has.
 static inline uint32_t wf_tag_scope_at(const WfEngine* eng, uint32_t tok)
 {
     uint32_t result = 0u;
     if (eng->local_scope_depth != 0u && eng->tile != NULL)
     {
         result = ((uint32_t)eng->tile->brace_depth[tok] << 8) | eng->tile->paren_depth[tok];
+        result = result != 0u ? result : UINT32_C(0xff);
     }
     return result & UINT32_C(0xffff);
 }
@@ -32006,6 +32008,10 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
     eng->fn_return_jumps = fn_id == eng->main_ident_id; // its implicit `return 0`
     eng->fn_used_callee = (uint8_t)used_callee;
     eng->fn_peak_callee = eng->fn_next_callee;
+    if (BUSTER_UNLIKELY(has_special_params) && BUSTER_UNLIKELY(eng->list_names_kept != 0u))
+    {
+        wf_enter_list_names_cold(eng, fn_id);
+    }
     if (BUSTER_UNLIKELY(has_special_params) && BUSTER_UNLIKELY(flags_nparams >> BUSTER_WF_FN_VM_LIST_SHIFT != 0u))
     {
         wf_enter_vm_params_cold(eng, (flags_nparams >> BUSTER_WF_FN_VM_LIST_SHIFT) - 1u, nparams, ret_type);
@@ -34821,6 +34827,8 @@ static uint32_t wf_parse_fn_param_slow_cold(
     const uint32_t nparams = *nparams_io;
     const char* fail = NULL;
     uint32_t tp = p;
+    // What it declares besides the parameter is the list's (wf_leave_list_cold).
+    eng->local_scope_depth = (uint16_t)(eng->local_scope_depth + 1u);
     uint32_t pid = 0u;
     uint32_t pty = 0u;
     WfTypeCode pex = 0u;
@@ -34920,6 +34928,7 @@ static uint32_t wf_parse_fn_param_slow_cold(
     {
         wf_fail_cold(eng, "function parameter count exceeds BUSTER_WF_MAX_PARAMS");
     }
+    eng->local_scope_depth = (uint16_t)(eng->local_scope_depth - 1u);
     return p;
 }
 
@@ -34995,6 +35004,8 @@ static uint32_t wf_parse_fn_params_cold(
                              ((base_ty & BUSTER_WF_TY_STRUCT) != 0u && (base_ty & BUSTER_WF_TY_PTR_MASK) == 0u);
     bool record_sig = has_special_param;
     const uint32_t first = p;
+    const uint32_t mark = eng->undo_count;
+    const uint32_t tag_mark = eng->tag_undo_count;
     for (;;)
     {
         const uint8_t pk0 = kinds[p];
@@ -35170,6 +35181,11 @@ static uint32_t wf_parse_fn_params_cold(
     }
     if (nparams > 6u)
     {
+        has_special_param = true;
+    }
+    if (BUSTER_UNLIKELY(eng->undo_count != mark || eng->tag_undo_count != tag_mark))
+    {
+        wf_leave_list_cold(eng, mark, tag_mark);
         has_special_param = true;
     }
     io->nparams = nparams;
@@ -35742,6 +35758,7 @@ static void wf_flush_queued_fns(WfEngine* eng)
             eng->cur_param_ids = qpids + job.p_off;
             eng->cur_param_types = qptys + job.p_off;
             eng->cur_param_kr_promoted_mask = job.kr_promoted_mask;
+            eng->tags_known = job.tags_known;
             eng->fn_is_variadic = (job.is_variadic != 0u);
             eng->decl_is_weak = (job.is_weak != 0u);
             if (BUSTER_UNLIKELY(eng->fn_align_count != 0u))
@@ -35750,6 +35767,7 @@ static void wf_flush_queued_fns(WfEngine* eng)
             }
             wf_lower_function(eng, job.name_id, job.ret_ty, job.fn_flags, job.body_start, job.body_end);
         }
+        eng->tags_known = 0u;
         wf_perf_pop(eng, prev_stg);
         eng->decl_is_weak = saved_weak;
         eng->decl_is_inline = saved_inl;
@@ -36303,13 +36321,21 @@ static uint32_t wf_parse_kr_params_cold(
 {
     const WfTile* const tile = eng->tile;
     const uint8_t* const kinds = tile->kind;
+    const uint32_t mark = eng->undo_count;
+    const uint32_t tag_mark = eng->tag_undo_count;
+    eng->local_scope_depth = (uint16_t)(eng->local_scope_depth + 1u);
     while (p < count && kinds[p] != WF_TOK_LBRACE && kinds[p] != WF_TOK_SEMI)
     {
         const uint32_t old_kp = p;
         uint32_t kty = 0u;
         if (wf_parse_type_spec(eng, &p, count, &kty, NULL, NULL, NULL))
         {
-            const uint32_t ksemi = wf_next_bit(tile->semi_mask, p, count);
+            uint32_t ksemi = wf_next_bit(tile->semi_mask, p, count);
+            while (ksemi < count && tile->brace_depth[ksemi] > tile->brace_depth[p])
+            {
+                // That of a member: `int (*f)(struct S { int a; } *);`.
+                ksemi = wf_next_bit(tile->semi_mask, ksemi + 1u, count);
+            }
             const WfTypeCode kex = eng->last_type_code;
             bool more = p < ksemi;
             while (more)
@@ -36361,6 +36387,12 @@ static uint32_t wf_parse_kr_params_cold(
             wf_fail_no_type_cold(eng, p);
             p += 1u;
         }
+    }
+    eng->local_scope_depth = (uint16_t)(eng->local_scope_depth - 1u);
+    if (eng->undo_count != mark || eng->tag_undo_count != tag_mark)
+    {
+        wf_leave_list_cold(eng, mark, tag_mark);
+        *has_special_io = true;
     }
     return p;
 }
@@ -37539,11 +37571,16 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                         };
                         const uint32_t list_s = p + 1u;
                         eng->vm_params = false; // an earlier prototype's
+                        eng->list_declares = false;
                         p = wf_parse_fn_params_cold(eng, list_s, count, base_ty, &pr);
                         nparams = pr.nparams;
                         if (BUSTER_UNLIKELY(eng->vm_params))
                         {
                             vm_list = wf_vm_list_cold(eng, list_s);
+                        }
+                        if (BUSTER_UNLIKELY(eng->list_declares) && kinds[item_end != 0u ? item_end : p] == WF_TOK_LBRACE)
+                        {
+                            wf_keep_list_names_cold(eng, name_id);
                         }
                         p64_mask = pr.p64_mask;
                         is_variadic = pr.is_variadic;
@@ -37572,6 +37609,10 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                             if (BUSTER_UNLIKELY(eng->vm_params))
                             {
                                 vm_list = wf_vm_kr_list_cold(eng, list_s, p);
+                            }
+                            if (BUSTER_UNLIKELY(eng->list_declares))
+                            {
+                                wf_keep_list_names_cold(eng, name_id);
                             }
                             has_special_param = kr_sp;
                             record_sig = kr_rs;
@@ -37764,10 +37805,11 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                             .body_start = body_start,
                             .body_end = body_end,
                             .p_off = job_po,
-                            .nparams = (uint16_t)nparams,
+                            .nparams = (uint8_t)nparams,
                             .is_variadic = is_variadic ? 1u : 0u,
                             .is_weak = eng->decl_is_weak ? 1u : 0u,
                             .keep = eng->decl_keep_fn,
+                            .tags_known = eng->struct_count | eng->type_row_count << 16,
                             .kr_promoted_mask = kr_promoted_mask,
                         };
                         if (BUSTER_UNLIKELY(pragmas))
@@ -38069,8 +38111,7 @@ static void wf_emit_one_deferred_inline_cold(
                 .dst_pids = eng->param_ids_ext,
                 .dst_ptys = eng->param_types_ext,
             };
-            eng->vm_params = false;
-            (void)wf_parse_fn_params_cold(eng, p_start, p_limit, d->ret_ty, &pr);
+            wf_read_kept_list_cold(eng, d->name_id, p_start, p_limit, d->ret_ty, &pr);
             if (eng->fn_proto_idx[d->name_id] != 0u)
             {
                 const WfBind pb = eng->binds[d->name_id];

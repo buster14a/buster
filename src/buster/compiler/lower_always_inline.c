@@ -464,8 +464,7 @@ static uint32_t wf_ai_read_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t def_id
                 .dst_pids = st->param_ids + st->param_used,
                 .dst_ptys = st->param_types + st->param_used,
             };
-            eng->vm_params = false;
-            (void)wf_parse_fn_params_cold(eng, base, rp + 2u, ret, &pr);
+            wf_read_kept_list_cold(eng, d->name_id, base, rp + 2u, ret, &pr);
             eng->tile = saved_tile;
             eng->last_type_code = saved_code;
             f->nparams = (uint16_t)pr.nparams;
@@ -979,6 +978,10 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
         {
             wf_ai_bind(eng, id, bound[a], (WfTypeCode)(word >> BUSTER_WF_PARAM_CODE_SHIFT));
         }
+    }
+    if (BUSTER_UNLIKELY(eng->list_names_kept != 0u))
+    {
+        wf_enter_list_names_cold(eng, d->name_id);
     }
     st->active[st->depth] = fi;
     st->call_tokens = st->depth == 0u ? d->tok_count : st->call_tokens + d->tok_count;

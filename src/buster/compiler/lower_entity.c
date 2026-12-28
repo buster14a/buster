@@ -124,13 +124,24 @@ static void wf_declare_typedef_again_cold(WfEngine* eng, uint32_t id, WfType now
     }
 }
 
+// Whether the file may have declared the tag id, whose value is VAL, behind the body or parameter list that is being read, which doesn't
+// mean it then (#6172). A queued function's body is read with what stands behind it. For a prototype or a function that was kept nobody
+// knows, so none is refused. At file scope a mention declares the tag, so that another kind behind it is an error all the same.
+static bool wf_tag_may_be_later(const WfEngine* eng, uint32_t id, uint32_t val)
+{
+    const uint32_t sid = wf_tag_struct_sid_value(val);
+    const bool is_kept = eng->tile == eng->lazy_tile || eng->late_clock != 0u;
+    const bool is_later = sid != 0u ? sid > (eng->tags_known & UINT32_C(0xffff)) : wf_tag_enum_number(val) > eng->tags_known >> 16;
+    return eng->local_scope_depth != 0u && (is_kept || (eng->tags_known != 0u && is_later)) && wf_tag_current_scope(eng, id) == 0u;
+}
+
 // wf_meet_tag's rest.
 BUSTER_WF_PRESERVE_COLD
 static void wf_meet_tag_cold(WfEngine* eng, uint32_t id, uint32_t p, uint32_t kind, bool is_known, bool defines)
 {
     const uint32_t val = eng->tag_struct_id[id];
     const bool first = defines && wf_defines_first(eng, p);
-    if (is_known)
+    if (is_known && !wf_tag_may_be_later(eng, id, val))
     {
         wf_check_tag(eng, id, val, kind);
     }
@@ -153,6 +164,72 @@ static void wf_declare_enumerator_again_cold(WfEngine* eng, uint32_t id)
 {
     const WfBind known = eng->binds[id];
     wf_refuse_again_cold(eng, id, wf_bind_is_imm(known) || wf_bind_is_enum_const(known) ? BUSTER_WF_AGAIN_TWICE : BUSTER_WF_AGAIN_KIND);
+}
+
+// Ends the scope of a parameter list, or of an old-style definition's declarations, that declared tags or enumerators: they are the undo
+// logs' entries from the two marks on. A list that belongs to a definition gives them to the function's body too (C17 6.2.1p4), which is
+// read later, so those of a list outside of every function are noted for wf_keep_list_names_cold.
+BUSTER_WF_PRESERVE_COLD
+static void wf_leave_list_cold(WfEngine* eng, uint32_t mark, uint32_t tag_mark)
+{
+    if (eng->local_scope_depth == 0u)
+    {
+        const uint32_t tags = eng->tag_undo_count - tag_mark;
+        const uint32_t count = tags + eng->undo_count - mark;
+        if (eng->list_names == NULL)
+        {
+            void* const m = mmap(NULL, BUSTER_WF_MAX_LIST_NAMES * sizeof(WfListName), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+            eng->list_names = m != MAP_FAILED ? (WfListName*)m : NULL;
+        }
+        if (eng->list_names == NULL || count > BUSTER_WF_MAX_LIST_NAMES - eng->list_names_kept)
+        {
+            wf_fail_cold(eng, "no room for the tags and enumerators that parameter lists declare");
+        }
+        else
+        {
+            WfListName* const names = eng->list_names + eng->list_names_kept;
+            for (uint32_t i = 0u; i < count; i += 1u)
+            {
+                const bool is_tag = i < tags;
+                const uint32_t id = is_tag ? eng->tag_undo[tag_mark + i].ident_id : eng->undo[mark + i - tags].ident_id;
+                names[i] = (WfListName){ .value = is_tag ? eng->tag_struct_id[id] : eng->binds[id], .id = id, .is_tag = is_tag };
+            }
+            eng->list_name_count = eng->list_names_kept + count;
+            eng->list_declares = true;
+        }
+    }
+    wf_bind_pop_to(eng, mark);
+    wf_tag_pop_to(eng, tag_mark);
+}
+
+// The list that was just left, with names of its own, is that of the definition of fn, which may have been read before.
+BUSTER_WF_PRESERVE_COLD
+static void wf_keep_list_names_cold(WfEngine* eng, uint32_t fn)
+{
+    for (uint32_t i = 0u; i < eng->list_name_count; i += 1u)
+    {
+        WfListName* const name = &eng->list_names[i];
+        name->fn = i >= eng->list_names_kept ? fn : (name->fn == fn ? 0u : name->fn);
+    }
+    eng->list_names_kept = eng->list_name_count;
+}
+
+// Binds what the parameter list of fn declared, where its body begins: both are in the scope of the body's outermost block.
+BUSTER_WF_PRESERVE_COLD
+static void wf_enter_list_names_cold(WfEngine* eng, uint32_t fn)
+{
+    for (uint32_t i = 0u; i < eng->list_names_kept; i += 1u)
+    {
+        const WfListName name = eng->list_names[i];
+        if (name.fn == fn && name.is_tag)
+        {
+            wf_tag_bind_local(eng, name.id, (uint32_t)name.value, UINT32_C(1) << 8);
+        }
+        else if (name.fn == fn)
+        {
+            wf_bind_push(eng, name.id, name.value, 0u);
+        }
+    }
 }
 
 // The parameters of a function: their words (wf_param_word), or none of them where it has no prototype.
@@ -456,6 +533,19 @@ static inline __attribute__((always_inline)) bool wf_params_read_alike(const WfE
 
 BUSTER_WF_PRESERVE_COLD static void wf_materialize_fn_proto_cold(WfEngine* eng, uint32_t name_id);
 BUSTER_WF_WARM_FE static uint32_t wf_parse_fn_params_cold(WfEngine* eng, uint32_t p, uint32_t count, uint32_t base_ty, WfFnParamRes* io);
+
+// Reads the parameter list from token p on, which was kept with the definition of fn.
+BUSTER_WF_PRESERVE_COLD
+static void wf_read_kept_list_cold(WfEngine* eng, uint32_t fn, uint32_t p, uint32_t limit, uint32_t result, WfFnParamRes* out)
+{
+    eng->vm_params = false;
+    eng->list_declares = false;
+    (void)wf_parse_fn_params_cold(eng, p, limit, result, out);
+    if (eng->list_declares)
+    {
+        wf_keep_list_names_cold(eng, fn);
+    }
+}
 BUSTER_WF_COLD static void wf_bind_func_sig_cold(WfEngine* eng, uint32_t name_id, uint32_t ret_type, const uint32_t* param_types,
                                                  const uint32_t* param_idents, uint32_t nparams, bool is_variadic, uint64_t linkage_bits);
 

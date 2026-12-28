@@ -1873,6 +1873,19 @@ struct WfTagUndo
 };
 _Static_assert(sizeof(WfTagUndo) == 12u, "WfTagUndo must stay 12 bytes");
 
+// A tag or an enumerator that the parameter list of a definition declares, whose scope is the list and the function's body
+// (C17 6.2.1p4).
+typedef struct WfListName WfListName;
+struct WfListName
+{
+    WfBind value; // the enumerator's binding, or the tag's value
+    uint32_t id;
+    uint32_t fn;  // the function, or 0 while it isn't known, and once it was defined again
+    bool is_tag;
+};
+
+#define BUSTER_WF_MAX_LIST_NAMES 65536u
+
 typedef struct WfObjSym WfObjSym;
 struct WfObjSym
 {
@@ -2869,10 +2882,11 @@ struct WfFnJob
     uint32_t body_start;
     uint32_t body_end;
     uint32_t p_off;
-    uint16_t nparams;
+    uint8_t nparams;
     uint8_t is_variadic;
     uint8_t is_weak;
-    uint32_t keep; // `used`, `constructor` or `destructor`: lowered where it stands in a unity unit too
+    uint8_t keep; // `used`, `constructor` or `destructor`: lowered where it stands in a unity unit too
+    uint32_t tags_known; // WfEngine's
     uint64_t kr_promoted_mask; // an old-style definition's float parameters that arrive as double, and _Bool ones that arrive as int
 };
 
@@ -3752,7 +3766,11 @@ struct WfEngine
     bool vm_eval;
     bool vm_effects; // a parameter's size that is not constant has a side effect
     bool vm_params;  // a parameter list has a size that its function's entry computes
+    bool list_declares; // the last names in list_names are those that a parameter list declared
     bool vm_types;   // a type of variable size was made: buster-opt leaves its function to -O0
+    WfListName* list_names; // mapped by the first list that has one
+    uint32_t list_names_kept; // those of definitions
+    uint32_t list_name_count; // and with those of the last list outside of every function
     uint32_t vm_live;
     uint32_t sizeof_vla; // the type of variable size that wf_eval_sizeof_size_cold's operand has, or 0
     WfCleanup cleanups[BUSTER_WF_MAX_CLEANUPS];
@@ -3779,6 +3797,9 @@ struct WfEngine
     uint32_t type_row_count;
     uint32_t stand_in_count; // the struct numbers that stand for another type: BUSTER_WF_STRUCT_IS_ENUM, BUSTER_WF_STRUCT_IS_POINTER
     uint32_t late_clock; // while the body of held-back function n is read, n + 1; else 0
+    // While the body of a queued function is read, what the file had declared before it: struct_count, and type_row_count in the high
+    // half. Else 0, which struct_count never is.
+    uint32_t tags_known;
     uint32_t link_log_count;
     uint32_t redeclared_count;
     WfTypeCode code_before; // the code that wf_declare_ty_extra replaced

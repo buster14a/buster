@@ -1682,6 +1682,11 @@ static void wf_engine_destroy(WfEngine* eng)
         eng->memb_heap_raw = NULL;
         eng->memb_heap_sz = 0u;
     }
+    if (eng->list_names != NULL)
+    {
+        (void)munmap(eng->list_names, BUSTER_WF_MAX_LIST_NAMES * sizeof(WfListName));
+        eng->list_names = NULL;
+    }
     if (eng->init_notes != NULL)
     {
         (void)munmap(eng->init_notes, sizeof(*eng->init_notes));
@@ -2310,6 +2315,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     wf_type_rows_drop(eng, 0u);
     eng->stand_in_count = 0u;
     eng->late_clock = 0u;
+    eng->tags_known = 0u;
     eng->link_log_count = 0u;
     eng->redeclared_count = 0u;
     eng->struct_field_count = 0u;
@@ -2374,6 +2380,8 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->pragma_visibility_sp = 0u;
     eng->undo_count = 0u;
     eng->tag_undo_count = 0u;
+    eng->list_names_kept = 0u;
+    eng->list_name_count = 0u;
     eng->local_scope_depth = 0u;
     eng->cur_fn_name_id = 0u;
     eng->cur_fn_name_sym = 0u;
@@ -6394,7 +6402,7 @@ static const char* wf_pre_capture_cold(WfEngine* eng, WfPrePool* pool, WfPreEntr
         why = "the preamble made relocations or symbol aliases";
     }
     else if (eng->fn_fixup_count != 0u || eng->label_data_fixup_count != 0u || eng->label_count != 0u || eng->patch_count != 0u ||
-             eng->undo_count != 0u || eng->stream_init.active)
+             eng->undo_count != 0u || eng->list_names_kept != 0u || eng->stream_init.active)
     {
         why = "the preamble left function state";
     }
@@ -7800,6 +7808,8 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->vm_params = false;
     eng->undo_count = 0u;
     eng->tag_undo_count = 0u;
+    eng->list_names_kept = 0u;
+    eng->list_name_count = 0u;
     eng->local_scope_depth = 0u;
     eng->cur_fn_name_id = 0u;
     eng->cur_fn_name_sym = 0u;

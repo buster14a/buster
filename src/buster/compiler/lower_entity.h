@@ -15,6 +15,9 @@
 #define BUSTER_WF_AGAIN_TAG " is the tag of another kind of type"
 
 BUSTER_WF_PRESERVE_COLD static void wf_refuse_again_cold(WfEngine* eng, uint32_t id, const char* why);
+BUSTER_WF_PRESERVE_COLD static void wf_leave_list_cold(WfEngine* eng, uint32_t mark, uint32_t tag_mark);
+BUSTER_WF_PRESERVE_COLD static void wf_keep_list_names_cold(WfEngine* eng, uint32_t fn);
+BUSTER_WF_PRESERVE_COLD static void wf_enter_list_names_cold(WfEngine* eng, uint32_t fn);
 BUSTER_WF_PRESERVE_COLD static void wf_meet_tag_cold(WfEngine* eng, uint32_t id, uint32_t p, uint32_t kind, bool is_known, bool defines);
 
 // Whether a declaration has bound the name id to a file-scope object.
