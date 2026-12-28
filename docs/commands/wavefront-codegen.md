@@ -31,6 +31,8 @@ same bytes and objects stay the same at every tile target. Its FDE adds `DW_CFA_
 `DW_CFA_def_cfa_expression` `[rbp] + 16` (`wf_eh_mark_realigned`, a pass of its own run only when the unit has such
 a function). A request that is not a power of two or is above 4096 fails, and so does an over-aligned local in a
 variadic function or with over 96 bytes of stack arguments, unless a stack parameter is aligned to as much.
+A local smaller than 16 bytes that asks for 16 has its 8-byte slot moved to a multiple of 16.
+
 `src/samples/compiler/values/request_align.c` compares layouts and placements with clang, and `unwind.c`'s
 `uw_aligned` throws and walks through a realigned frame.
 
