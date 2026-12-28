@@ -323,6 +323,42 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
   and require the sign to hold at every pad; a difference smaller than an arm's own placement spread is decided on
   `--perf-stages` cycles and instructions, with an untouched stage as the control.
 
+## Cold process per source (`wf_cold`, #4961)
+
+For an architecture experiment that must exclude even within-process reuse of headers across units,
+`src/buster/tools/dev/cold.c` takes the files and flags from `corpora.h` but executes each unit separately.
+Each one writes a **new** regular tmpfs file, checked for an x86-64 ELF relocatable header outside the timer.
+Use the same binaries for the three modes and pin the runner to one logical CPU. Its children inherit that mask.
+
+```sh
+clang -std=c17 -O2 -Wall -Wextra -Werror src/buster/tools/dev/cold.c -o build/wf_cold
+mkdir -p "$inputs/raddebugger/build"   # fetch-pinned wavefront "$inputs" as in wavefront.md
+taskset -c 2 build/wf_cold "$inputs" verify 1 all "$base" "$head"
+taskset -c 2 build/wf_cold "$inputs" time 20 sqlite3 "$base" "$head"
+taskset -c 2 build/wf_cold "$inputs" count 4 sqlite3 "$base" "$head"
+```
+
+Choose `sqlite3`, `lua33`, `musl1336`, `ctest220`, `raddbg`, `radbin` or `lnk`, or `all` for these seven.
+`shell` selects SQLite's shell alone. If Clang's headers are outside `/usr/lib/clang/23/include`, append
+`"$(clang -print-resource-dir)/include"`. This names RAD's resource directory and passes it via `-isystem`
+where the driver would otherwise find it itself. A final optional directory supplies RAD's GUI includes
+(`freetype2`, `libpng16` and the X11 and GL headers beneath it). The corpus hashes cover the sources,
+project headers and standard flags. Record host header paths separately.
+
+* `verify` compares the complete object and standard error byte for byte and requires successful exits.
+  It fixes the clock macros on RAD in this mode alone. An error retains the failing unit's files for inspection.
+* `time` uses CLOCK_MONOTONIC_RAW just before posix_spawn and just after wait4. It sums the intervals
+  and resource usage across the project. Each side compiles all units in order. Alternate which side goes
+  first across rounds. Keep the samples of round zero separately and report the remaining paired rounds.
+* `count` attaches a four-event Linux perf group to each child while the child waits for permission to exec.
+  Counting starts at exec. The group measures user instructions, user cycles, user branch misses and kernel
+  cycles. Counts are raw. Any unit whose group runs for under 99.5% of its enabled time fails the run.
+  A counter run has no wall-time result. Neither the child setup nor the parent enters the instruction count.
+
+The TSV labels base as side 0 and head as side 1. Columns outside a mode's measurements are zero, except
+for the initial running share of one in timing mode. This is a development check. Leave the owner's
+qualification procedure unchanged.
+
 ## Data movement by stage and buffer (`wf_memtrace`, #5687)
 
 `wf_memtrace` answers how many bytes one `buster-cc` compile loads and stores for each byte of source, which stage
