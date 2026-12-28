@@ -3113,7 +3113,7 @@ static void wf_intern_t1s_miss_ctx(
 
 // 4-way SoA T1S batch interner for 1..8B identifiers.
 BUSTER_WF_HOT_FE
-static void wf_intern_batch_t1s_4w(WfEngine* restrict eng, uint32_t seg_base, const uint16_t* restrict idxs, uint32_t count)
+static void wf_intern_batch_t1s_4w(WfEngine* restrict eng, uint32_t seg_base, uint16_t* restrict idxs, uint32_t count)
 {
     WfTile* const restrict tile = eng->tile;
     uint8_t* const restrict kinds = tile->kind + seg_base;
@@ -3125,7 +3125,48 @@ static void wf_intern_batch_t1s_4w(WfEngine* restrict eng, uint32_t seg_base, co
     const WfT1Set8* t1s_sets = eng->t1s_sets;
     uint32_t rsh = 64u - eng->t1s_shift;
     const uint16_t* p = idxs;
-    const uint16_t* const pe = idxs + count;
+    const uint16_t* pe = idxs + count;
+
+    // Hit the first two ways in parallel for eight names. A dynamic
+    // occurrence has the high bit set on its dictionary key, so can never
+    // match. New names, collisions and locations outside one kind vector
+    // re-enter the ordered interner through the compacted input list.
+    uint16_t* pending = idxs;
+    for (; pe - p >= 8; p += 8)
+    {
+        const uint32_t base = p[0];
+        const __m128i ix16 = _mm_loadu_si128((const __m128i*)p);
+        const __m256i ix = _mm256_cvtepu16_epi32(ix16);
+        const __m128i local16 = _mm_sub_epi16(ix16, _mm_set1_epi16((short)base));
+        const __m512i local = _mm512_cvtepu16_epi64(local16);
+        const __m512i slot = _mm512_sllv_epi64(_mm512_set1_epi64(1), local);
+        const __mmask8 fits = _mm512_test_epi64_mask(slot, slot);
+        const __m512i len = _mm512_permutexvar_epi8(_mm512_castsi128_si512(_mm_cvtepi16_epi8(local16)),
+                                                     _mm512_loadu_si512(lens + base));
+        const __m512i shift = _mm512_slli_epi64(_mm512_sub_epi64(_mm512_set1_epi64(8),
+                                                                 _mm512_cvtepu8_epi64(_mm512_castsi512_si128(len))), 3);
+        const __m256i off = _mm256_mmask_i32gather_epi32(_mm256_setzero_si256(), 255, ix, datas, 4);
+        const __m512i raw = _mm512_i64gather_epi64(_mm512_cvtepu32_epi64(off), src, 1);
+        const __m512i key = _mm512_and_si512(raw, _mm512_srlv_epi64(_mm512_set1_epi64(-1), shift));
+        const __m512i hash = _mm512_mullo_epi64(key, _mm512_set1_epi64((long long)UINT64_C(0x9e3779b97f4a7c15)));
+        const __m512i loc = _mm512_slli_epi64(_mm512_srl_epi64(hash, _mm_cvtsi32_si128((int)rsh)), 3);
+        const __mmask8 hit0 = _mm512_mask_cmpeq_epi64_mask(fits, key, _mm512_i64gather_epi64(loc, t1s_sets->k, 8));
+        const __mmask8 hit1 = _mm512_mask_cmpeq_epi64_mask(fits, key, _mm512_i64gather_epi64(loc, t1s_sets->k + 1, 8));
+        const __mmask8 hit = hit0 | hit1;
+        const __m512i way = _mm512_mask_add_epi64(loc, hit1, loc, _mm512_set1_epi64(1));
+        const __m512i dk = _mm512_i64gather_epi64(way, t1s_sets->dk, 8);
+        _mm256_mask_i32scatter_epi32(datas, hit, ix, _mm512_cvtepi64_epi32(dk), 4);
+        const __m128i tk = _mm512_cvtepi64_epi8(_mm512_srli_epi64(dk, 32));
+        const __mmask64 lanes = (__mmask64)_mm512_reduce_or_epi64(_mm512_maskz_mov_epi64(hit, slot));
+        const __m512i value = _mm512_castsi128_si512(_mm_maskz_compress_epi8(hit, tk));
+        _mm512_mask_storeu_epi8(kinds + base, lanes, _mm512_maskz_expand_epi8(lanes, value));
+        _mm_mask_compressstoreu_epi16(pending, (__mmask8)~hit, ix16);
+        pending += 8u - (unsigned)__builtin_popcount(hit);
+    }
+    const __mmask8 tail = (__mmask8)((1u << (unsigned)(pe - p)) - 1u);
+    _mm_mask_storeu_epi16(pending, tail, _mm_maskz_loadu_epi16(tail, p));
+    pe = pending + (pe - p);
+    p = idxs;
 #pragma clang loop vectorize(disable) unroll(disable)
     for (; p < pe; p += 1u)
     {
