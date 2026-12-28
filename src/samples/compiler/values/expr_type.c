@@ -333,7 +333,7 @@ void et_behavior(long* longs, double* doubles)
     struct EtS s0 = { 1, 2.0, "abc", 3, 4 };
     struct EtS* ps = &s0;
     struct EtS two[2] = { { 1, 1.0, "a", 1, 1 }, { 2, 2.0, "b", 2, 2 } };
-    __auto_type scaled = sizeof(int) * d / 4;
+    __typeof__(sizeof(int) * d) scaled = sizeof(int) * d / 4;
     longs[0] = et_max(arr[1], arr[3]);
     doubles[0] = et_max(ps->d, 0.5);
     doubles[1] = et_max(ps->d, i + d);
