@@ -2891,12 +2891,12 @@ struct WfPhraseMemo
     uint32_t fn_mask;     // all ones for a function
     uint16_t kept[2];     // all ones if the function waits for its parameters to be read, by bind's index
     uint16_t first_ex;    // ident_ty_extra of the first name
-    uint16_t code;      // the declared name's
+    uint16_t code;        // the declared name's
     uint8_t params_at;    // a function's first parameter token
     uint8_t use;          // WF_PHRASE_*
 } __attribute__((aligned(64)));
 
-#define BUSTER_WF_INL_PREFIXES 16u
+#define BUSTER_WF_INL_PREFIXES 64u
 
 // A `static inline` prefix cached within a single wf_fs_phrase_run call (#6506).
 typedef struct WfFsInlPrefix WfFsInlPrefix;
@@ -2912,6 +2912,39 @@ struct WfFsInlPrefix
     uint16_t code;
     uint8_t plen;
     uint8_t made_inline;
+};
+
+// Per-instruction .eh_frame events (#6568, M5 of #6180): populated only for functions that differ from the ordinary
+// single-trailing-`leave; ret` frame (realigned frames, -O0 rbx borrows, and -O2 mid/multi/no-ret or borrowed regs).
+enum WfEhEvKind
+{
+    WF_EH_EV_NONE = 0,
+    WF_EH_EV_REG_AT_RSP = 1,  // DW_CFA_expression reg, [DW_OP_breg7 0]
+    WF_EH_EV_REG_IN_REG = 2,  // DW_CFA_register reg, src_reg
+    WF_EH_EV_REG_RESTORE = 3, // DW_CFA_restore reg
+    WF_EH_EV_RET_MID = 4,     // -O2 ret followed by more bytes: remember_state + ret CFI; +1: restore_state
+    WF_EH_EV_RET_END = 5,     // -O2 ret at fn_end - 1: ret CFI
+    WF_EH_EV_NO_END_RET = 6,  // -O2 function without trailing `leave; ret` at fn_end - 1
+};
+
+typedef struct WfEhEvent WfEhEvent;
+struct WfEhEvent
+{
+    uint32_t text_off;
+    uint8_t kind;
+    uint8_t reg;
+    uint8_t src_reg;
+    uint8_t pad;
+};
+
+typedef struct WfEhPending WfEhPending;
+struct WfEhPending
+{
+    uint32_t label_id;
+    uint8_t kind;
+    uint8_t reg;
+    uint8_t src_reg;
+    uint8_t pad;
 };
 
 // How far the object goes: its sections, their alignments, its symbols and its relocations. wf_obj_rewind takes it back there.
@@ -2941,6 +2974,7 @@ struct WfObjMark
     uint32_t tls_reloc_count;
     uint32_t sec_obj_count;
     uint32_t realign_fn_count;
+    uint32_t eh_event_count;
     uint16_t raw_reloc_count;
 };
 
@@ -2954,6 +2988,7 @@ struct WfDeadMark
     uint32_t flush_gen;
     uint32_t label;          // of its first byte, for when a flush encodes some of it
     uint32_t label_data_fixup_count;
+    uint32_t eh_pending_count;
     int32_t fn_next_slot;
     uint32_t fn_local_align;
     uint8_t fn_peak_callee;
@@ -3360,6 +3395,11 @@ struct WfEngine
     bool raw_byte_thp_done;
     bool lex_in_raw_init;
     bool lex_raw_need_comma;
+    bool in_tile_lazy;
+    bool has_in_tile_lazy;
+    bool multi_tile;
+    bool inl_has_nonstatic;
+    bool inl_has_c99;
     struct WfLazyStruct* lazy_structs;
     struct WfLazyProto* lazy_protos;
     uint16_t* fn_proto_idx;
@@ -3411,6 +3451,7 @@ struct WfEngine
     bool pre_pool_off;
     bool pre_trace;
     bool pre_capturing;
+    bool pre_building;
     // A batch opens its sources through these cached directory descriptors (#4961): see wf_open_source_cold.
     uint32_t src_dir_next;
     int src_dir_fd[8];
@@ -3776,6 +3817,15 @@ struct WfEngine
     uint64_t* in_ids; // wf_file_id of each, made when an output first has a reason to ask
     uint32_t in_file_count;
     uint8_t in_doubt; // BUSTER_WF_IN_* bits: 0 if their names, as far as they have been opened, tell them from any output
+    // Main tile pointer for zero-copy in-tile lazy reads (#6506). Written once at init; stays at tail.
+    WfTile* main_tile;
+    // Extra per-instruction .eh_frame events (#6568, M5 of #6180). Lazy-allocated at the tail so no hot field moves.
+    WfEhEvent* eh_events;
+    uint32_t eh_event_count;
+    uint32_t eh_event_cap;
+    WfEhPending* eh_pending;
+    uint32_t eh_pending_count;
+    uint32_t eh_pending_cap;
 #if BUSTER_WF_CXX
     CxxUnit cxx;
 #endif
@@ -5436,6 +5486,8 @@ struct WfPreScalars
     bool decl_is_gnu_inline;
     bool decl_is_tls;
     bool decl_is_packed;
+    bool inl_has_nonstatic;
+    bool inl_has_c99;
     uint64_t hdr_vfs_seen[16];
     uint64_t hdr_vfs_po[16];
 };
@@ -5821,6 +5873,9 @@ static void wf_pre_undo_memb_cold(WfEngine* eng, uint32_t idx, uint32_t ins_w, b
 #define BUSTER_WF_INL_C99_ONLY 0x08u
 #define BUSTER_WF_INL_KR_PROMOTED 0x10u // an old-style definition with a float or _Bool parameter that arrives promoted (#5882)
 #define BUSTER_WF_INL_ALWAYS 0x20u   // `always_inline` (#5830)
+#define BUSTER_WF_INL_IN_TILE 0x40u  // body and parameter tokens stay zero-copy in eng->main_tile->kind_buf0/data_buf0 (#6506)
+#define BUSTER_WF_LAZY_IN_TILE_BIT UINT32_C(0x80000000)
+#define BUSTER_WF_LAZY_OFF_MASK UINT32_C(0x7fffffff)
 
 typedef struct WfDeferredInline WfDeferredInline;
 struct WfDeferredInline

@@ -217,6 +217,9 @@ enum WfFxView
     WF_FX_SIZES,      // every defined symbol but sections', files' and .L ones: name, size
     WF_FX_RELOCATIONS, // each relocation section: its name; each relocation: the section's name, type, symbol or its section
     WF_FX_TABLE,      // each symbol whose address code reads from the global offset table, once
+    WF_FX_DEFINED,    // every defined STT_FUNC symbol: name
+    WF_FX_IMPORTS,    // every undefined symbol of the dynamic symbol table: name, without its version
+    WF_FX_TEXT_ADDR,  // every defined STT_FUNC symbol: zero-padded hex st_value and name, sorted by offset
 };
 
 typedef struct WfFxLines WfFxLines;
@@ -361,6 +364,18 @@ static void wf_fx_view_symbol(WfFxLines* lines, WfFxView view, const Elf64_Sym* 
     {
         wf_fx_add(lines, "%" PRIx64 " %" PRIx64, (uint64_t)sym->st_value, (uint64_t)(sym->st_value + sym->st_size));
     }
+    else if (view == WF_FX_DEFINED && type == STT_FUNC && sym->st_shndx != SHN_UNDEF)
+    {
+        wf_fx_add(lines, "%s", name);
+    }
+    else if (view == WF_FX_IMPORTS && sym->st_shndx == SHN_UNDEF)
+    {
+        wf_fx_add(lines, "%s", name);
+    }
+    else if (view == WF_FX_TEXT_ADDR && type == STT_FUNC && sym->st_shndx != SHN_UNDEF)
+    {
+        wf_fx_add(lines, "%016" PRIx64 " %s", (uint64_t)sym->st_value, name);
+    }
 }
 
 static bool wf_fx_has_line(const WfFxLines* lines, const char* text)
@@ -452,7 +467,7 @@ static void wf_fx_view_file(WfFxLines* lines, WfFxView view, const uint8_t* file
                 wf_fx_view_relocations(lines, view, file, size, &header, sections, section);
             }
         }
-        else if (section->sh_type == SHT_SYMTAB)
+        else if (section->sh_type == (view == WF_FX_IMPORTS ? SHT_DYNSYM : SHT_SYMTAB))
         {
             lines->ok = section->sh_link < header.e_shnum && section->sh_offset <= size && section->sh_size <= size - section->sh_offset;
             for (uint64_t i = 0u; lines->ok && i < section->sh_size / sizeof(Elf64_Sym); i += 1u)
@@ -1764,6 +1779,120 @@ static void wf_fx_tokens(WfFx* fx)
     printf("tokens: %u failures over %u invalid units, refused with a message, and %u valid ones, compiled\n", fx->bad - before, refused, compiled);
 }
 
+// The pairs of C17 constraints of src/samples/compiler/diag/clauses.txt (#5636), a line each. It lives as long as the process.
+typedef struct WfFxClause WfFxClause;
+struct WfFxClause
+{
+    const char* clause;
+    const char* name;
+    const char* message;
+    const char* unit[2]; // the invalid one and its valid neighbour
+};
+
+#define BUSTER_WF_FX_CLAUSES 1024u
+#define BUSTER_WF_FX_SHARD_PAIRS 6u  // c17-diag-01's, which check_pairs.c counts
+#define BUSTER_WF_FX_PAIRS_MIN 200u // #5636's target
+static WfFxClause wf_fx_clauses[BUSTER_WF_FX_CLAUSES];
+
+// Reads the pairs, and returns how many there are. A line that isn't one, or repeats another's name or invalid unit, fails.
+static uint32_t wf_fx_read_clauses(WfFx* fx)
+{
+    static char text[1u << 20];
+    char path[BUSTER_WF_FX_PATH];
+    uint32_t count = 0u;
+    wf_fx_in(fx, path, "diag/clauses.txt");
+    FILE* const fp = fopen(path, "rb");
+    const size_t n = fp != NULL ? fread(text, 1u, sizeof(text) - 1u, fp) : 0u;
+    if (fp != NULL)
+    {
+        fclose(fp);
+    }
+    text[n] = '\0';
+    char* rest = NULL;
+    for (char* line = strtok_r(text, "\n", &rest); line != NULL; line = strtok_r(NULL, "\n", &rest))
+    {
+        char* columns[5] = { line };
+        uint32_t found = 1u;
+        char* to = line;
+        for (const char* from = line; *from != '\0'; from += 1)
+        {
+            const bool newline = from[0] == '\\' && from[1] == 'n';
+            const bool bar = *from == '|' && found < 5u;
+            *to++ = newline ? '\n' : bar ? '\0' : *from;
+            if (bar)
+            {
+                columns[found++] = to;
+            }
+            from += newline ? 1 : 0;
+        }
+        *to = '\0';
+        if (line[0] == '#')
+        {
+            // A comment.
+        }
+        else if (found != 5u || columns[2][0] == '\0' || count == BUSTER_WF_FX_CLAUSES)
+        {
+            wf_fx_fail(fx, "diag/clauses.txt: a line without 5 columns and a message, or no room for it: %s", line);
+        }
+        else
+        {
+            for (uint32_t i = 0u; i < count; i += 1u)
+            {
+                if (strcmp(wf_fx_clauses[i].name, columns[1]) == 0 || strcmp(wf_fx_clauses[i].unit[0], columns[3]) == 0)
+                {
+                    wf_fx_fail(fx, "diag/clauses.txt: %s repeats %s", columns[1], wf_fx_clauses[i].name);
+                }
+            }
+            wf_fx_clauses[count++] = (WfFxClause){ columns[0], columns[1], columns[2], { columns[3], columns[4] } };
+        }
+    }
+    if (n == 0u || n == sizeof(text) - 1u || count == 0u)
+    {
+        wf_fx_fail(fx, "%s: no pairs, or too long", path);
+    }
+    return count;
+}
+
+static void wf_fx_clauses_worker(WfFx* fx, const void* data, uint32_t worker, uint32_t workers)
+{
+    const uint32_t count = *(const uint32_t*)data;
+    char src[BUSTER_WF_FX_PATH], obj[BUSTER_WF_FX_PATH], text[4096];
+    wf_fx_out(fx, src, "clause-%u.c", worker);
+    wf_fx_out(fx, obj, "clause-%u.o", worker);
+    for (uint32_t i = worker; i < 2u * count; i += workers)
+    {
+        const WfFxClause* const pair = &wf_fx_clauses[i / 2u];
+        const bool valid = i % 2u != 0u;
+        const char* const half = valid ? "valid" : "invalid";
+        const int n = snprintf(text, sizeof(text), "%s\n", pair->unit[i % 2u]);
+        wf_fx_need(fx, n < (int)sizeof(text) && wf_write_text(src, text) ? 0 : 1, "writing a unit");
+        (void)unlink(obj);
+        const int rc = BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-std=c17", "-c", src, "-o", obj);
+        const bool right = valid ? rc == 0 && wf_path_exists(obj) : rc == 1 && !wf_path_exists(obj) && wf_file_has(fx->log, pair->message);
+        if (!right)
+        {
+            wf_fx_fail(fx, "%s %s: the %s unit %s (exit %d): %s", pair->clause, pair->name, half, valid ? "does not compile" : "is not refused with its message and no object", rc, text);
+            wf_fx_print_file(fx->log);
+        }
+        const int clang_rc = BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-std=c17", "-pedantic-errors", "-fsyntax-only", src);
+        if (valid ? clang_rc != 0 : !wf_fx_exited_refusing(clang_rc))
+        {
+            wf_fx_fail(fx, "%s %s: clang %s the %s unit (exit %d): %s", pair->clause, pair->name, valid ? "refuses" : "doesn't refuse", half, clang_rc, text);
+            wf_fx_print_file(fx->log);
+        }
+    }
+}
+
+// The errors suite has buster-opt say the same as buster-cc.
+static uint32_t wf_fx_check_clauses(WfFx* fx)
+{
+    const uint32_t before = fx->bad;
+    const uint32_t count = wf_fx_read_clauses(fx);
+    wf_fx_split(fx, "clauses", wf_fx_clauses_worker, &count);
+    printf("clauses: %u failures over %u pairs of C17 constraints, the invalid unit refused with its message and the valid one compiled\n", fx->bad - before, count);
+    return count;
+}
+
 // Builds a checker of its own from the repository's SRC, as the file EXE.
 static bool wf_fx_build_checker(WfFx* fx, const char* source, const char* exe)
 {
@@ -1787,8 +1916,8 @@ static void wf_fx_checker(WfFx* fx, const char* what, const char* const* argv)
 // violation and one minimally changed -ok control per id; check_pairs.c compiles each unit alone, compile-only, with
 // clang -std=c17 -pedantic-errors and with buster-cc -std=c17, and judges the diagnostic, the driver's refusal or compile
 // and the location separately. The shard's digests, clang passing every pair at the manifest's lines and the checker's
-// self-test are required; buster-cc's results are advisory (printed, and in EXTRA, a TSV of every run) until every pair
-// passes. The required diagnostics and the tokens that no reader may step over follow.
+// self-test are required, and buster-cc passing every pair at those lines (EXTRA is a TSV of every run). The required
+// diagnostics, the pairs by clause and the tokens that no reader may step over follow.
 static void wf_fx_diag(WfFx* fx)
 {
     char exe[BUSTER_WF_FX_PATH], shard[BUSTER_WF_FX_PATH], work[BUSTER_WF_FX_PATH];
@@ -1803,6 +1932,14 @@ static void wf_fx_diag(WfFx* fx)
         wf_fx_checker(fx, "check_pairs", (const char* const[]){ exe, shard, work, fx->clang, fx->cc, fx->extra[0] != '\0' ? fx->extra : NULL, NULL });
     }
     wf_fx_required(fx);
+    // Each pair is C17's, by its clause, and clang takes the valid unit with -pedantic-errors. The other two lists have GNU
+    // units and several units for one rule, so they don't count.
+    const uint32_t pairs = BUSTER_WF_FX_SHARD_PAIRS + wf_fx_check_clauses(fx);
+    printf("diagnostics: %u C17 pairs, each a required diagnostic and its control (#5636)\n", pairs);
+    if (pairs < BUSTER_WF_FX_PAIRS_MIN)
+    {
+        wf_fx_fail(fx, "diagnostics: %u C17 pairs, and there must be %u", pairs, BUSTER_WF_FX_PAIRS_MIN);
+    }
     wf_fx_tokens(fx);
 }
 

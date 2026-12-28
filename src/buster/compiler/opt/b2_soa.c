@@ -4793,7 +4793,8 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_match(WfOptB2Work* work, const WfOptSoA
                     shared_dispatch |= block->pred_count > 1u && block->succ_count > 1u;
                     jumps &= jumps - 1u;
                 }
-                uint64_t am = alloca_bits[w] & live_bits[w];
+                // K-Emit checks the alignment of every fixed local. Only the live ones take frame space.
+                uint64_t am = alloca_bits[w];
                 BUSTER_B2_NOVEC
                 while (am != 0u)
                 {
@@ -4802,12 +4803,14 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_match(WfOptB2Work* work, const WfOptSoA
                     const uint32_t ai = (w << 6) + bit;
                     if (sf->op0[ai] == BUSTER_WF_IR_VAL_NONE)
                     {
-                        uint32_t sz = wf_ir_aux_lo(sf->imm_u64[ai]);
-                        uint32_t al = wf_ir_aux_hi(sf->imm_u64[ai]);
-                        sz = sz == 0u ? 8u : sz;
-                        al = al < 8u ? 8u : al;
-                        frame_off = wf_b2_frame_add(frame_off, sz, al);
-                        alloca_off[ai] = frame_off;
+                        const uint32_t al = wf_ir_aux_hi(sf->imm_u64[ai]);
+                        out->has_overaligned_local |= al > 16u;
+                        if (((live_bits[w] >> bit) & 1u) != 0u)
+                        {
+                            const uint32_t sz = wf_ir_aux_lo(sf->imm_u64[ai]);
+                            frame_off = wf_b2_frame_add(frame_off, sz == 0u ? 8u : sz, al < 8u ? 8u : al);
+                            alloca_off[ai] = frame_off;
+                        }
                     }
                 }
             }

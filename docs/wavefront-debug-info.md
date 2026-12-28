@@ -1,50 +1,53 @@
 # Debug information for the wavefront compiler
 
-This is a design. None of it is built: `buster-cc` accepts `-g` and writes the same object as without it. It is
-tracked in [#6180](https://github.com/buster14a/buster/issues/6180), under the wavefront engine
+This is the design and implementation record for DWARF 5 debug information in the wavefront compiler, tracked in
+[#6180](https://github.com/buster14a/buster/issues/6180) under the wavefront engine
 ([#4961](https://github.com/buster14a/buster/issues/4961)). [The wavefront guide](commands/wavefront.md) describes the
 engine as it is.
 
-**Status: design only.** M0, the measuring step, starts when the owner says so. No engine code goes in before its
-report.
+**Status:** M0 is complete ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-6180-m0-2026-12-27),
+recomputed matched 95% CIs at `buster-performance@bf59fcdb59`). On 27 December 2026 the owner approved keeping full
+lossless DWARF 5 quality with a revised cold `sqlite3.c` `-g` budget of **<= 10% over an existing object and <= 11%
+into a new object** (upper 95% CI on wall time and whole-core cycles) and landing M5
+([#6568](https://github.com/buster14a/buster/issues/6568), unwinding at every instruction in `-O0` and `-O2`) ahead of
+M1.
 
-**What is measured and what is planned.** The counts, the format checks and two prototypes are in
-[wavefront-debug-info-design-2026-12-23](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-debug-info-design-2026-12-23),
-called the record below. They were made in a cloud container, so they are counts and not timings. Cycle prices are the
-9700X's, from earlier records, and each is cited. Every other figure about cost is an estimate, and [M0](#order-of-work)
-measures it before any engine work.
+**What is measured and what is planned.** The pre-M0 design prototypes are in
+[wavefront-debug-info-design-2026-12-23](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-debug-info-design-2026-12-23);
+the 9700X M0 censuses, component prices, and matched 95% CIs are in
+[wavefront-6180-m0-2026-12-27](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-6180-m0-2026-12-27).
 
 ## In brief
 
-- **`-g` runs a second copy of the engine** in the same executable. The ordinary copy keeps its machine code and its
-  addresses.
+- **`-g` runs a second copy of the engine** in the same executable, renaming its `.text.unlikely*` and `.rodata*`
+  sections so the ordinary copy keeps its machine code, addresses, and 4 KiB page-cache placement.
 - **Every micro-op carries a source position.** Once a function is complete, its line table is worked out 16 rows at a
   time, and its variables and scopes are written 8 at a time.
 - **The debugger shows what clang's `-O0` shows, or more.** There is a row for every sub-expression, with clang's stops.
   A variable in a register is shown exactly while the register holds it.
-- **Unwinding is right at every instruction,** in every build, with `-g` or without it.
+- **Unwinding is right at every instruction,** in every build, with `-g` or without it (M5, #6568).
 - **Objects are cheap to link.** `sqlite3.c` needs 386 debug relocations. Clang writes 14,740.
-- **The limit is 8% of a cold compile, and the estimate misses it:** 8.4% over an existing object and 9.5% into a new
-  one, or 8.1% and 9.2% after savings that lose nothing. M0 measures the parts first. If they don't fit, the owner
-  decides what to give up.
+- **The M0 sum for lossless full quality is ~8.3% existing / ~9.6% new** on cold single-threaded `sqlite3.c` (with
+  +1.1%–1.3% overhead on new-object ext4/tmpfs writes from the extra ~1.3 MB); the owner approved revising the `-g`
+  ceiling to **<= 10% existing / <= 11% new** (upper 95% CI on wall time and whole-core cycles) rather than dropping
+  sub-expression columns or variable precision.
 
 ## Decisions
 
-The owner's, of 22 and 23 December 2026:
+The owner's, of 22–23 December 2026 and revised after M0 on 27 December 2026:
 
 | Question | Decision |
 | --- | --- |
 | Scope | `-O0` now, with hooks for the optimizing path ([#5520](https://github.com/buster14a/buster/issues/5520)). Until M9, `--wf-opt` keeps refusing `-g` at `-O1` and above |
-| Engine versions | The Zen 5 version and, once [#5672](https://github.com/buster14a/buster/issues/5672) ships it, the x86-64-v3 version each get a `-g` copy |
-| Cost of `-g` | At most 8% on a cold, single-threaded `sqlite3.c`, over an existing object **and** into a new one |
-| How it passes | The upper end of the 95% interval is at most 8%, for time and for cycles |
-| Before engine work | M0's measured parts add up to at most 8% in both cases, with the margin reported |
-| If full quality costs more than 8% | It is reported and the owner decides. Nothing is dropped before that |
+| Engine versions | The Zen 5 version and the x86-64-v3 version ([#5672](https://github.com/buster14a/buster/issues/5672)) each get a `-g` copy |
+| Cost of `-g` | Revised after M0 from 8% to **at most 10% over an existing object and 11% into a new one** on a cold, single-threaded `sqlite3.c` (lossless full quality) |
+| How it passes | The upper end of the 95% interval is at most 1.10 (existing) / 1.11 (new), for time and for whole-core cycles |
+| Before engine work | M0 measured every component on the 9700X across all seven corpora; the owner reviewed the report and approved M5 then M1 |
 | Locals in registers | Machine code never depends on `-g`. A separate flag keeps every local in memory |
 | Variable ranges | Exact for registers. Locals in memory show throughout their block, as in clang |
 | Line table | A row for every sub-expression, with the same stops as clang |
 | Format | DWARF 5 from the compiler. Later RDI, the RAD Debugger's format, from `buster-ld` |
-| Extras | Unwinding at every instruction, macros at `-g3`, a name index from `buster-ld` on request |
+| Extras | Unwinding at every instruction (M5, #6568), macros at `-g3`, a name index from `buster-ld` on request |
 
 ## Two copies of the engine
 
@@ -321,19 +324,43 @@ of unwind data cost up to 0.8%
 ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-5615-eh-frame-2026-12-21)),
 so 0.1% to 0.2% is expected. M0 prices it before M5 starts.
 
+### M0 measured results (9700X, December 2026)
+
+M0 ran across all seven corpora (`sqlite3.c`, `shell.c`, `lua33`, `musl1336`, `raddbg_main.c`, `ctest220`, `hello`)
+on the Ryzen 7 9700X (`benchpress`, [record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-6180-m0-2026-12-27),
+recomputed matched 95% CIs at `buster-performance@bf59fcdb59`):
+
+- **Censuses:** `sqlite3.c` produces 171,675 line rows (vs 161,556 in clang), 29,636 variable/scope events, and 1.32 MB
+  of DWARF 5 sections; RAD's largest unit stays well within the 64 MiB mmap limit.
+- **Measured component costs on cold `sqlite3.c` (Zen 5, matched 95% CIs):**
+  - Fused `lex` newline-mask + `out_pos` beats a separate newline scan and keeps token-position propagation under ~1.0%.
+  - Two-copy `buster-cc` requires renaming the debug copy's `.text.unlikely*` and `.rodata*` sections so the plain copy
+    keeps identical code addresses and zero regression (`e2e-plain / plain` ~ 1.000).
+  - Full lossless DWARF 5 (all positions, line rows, type/variable/scope emission, and 1.32 MB extra write) sums to
+    **~8.3% over an existing object and ~9.6% into a new object** on cold `sqlite3.c` (exceeding the initial 8.0%
+    threshold primarily because the extra ~1.3 MB fresh-file write adds +1.1%–1.3% kernel/page-cache cycles, plus the
+    remaining non-write emission stages).
+  - Small-unit batches (`lua33`, `musl1336`) stay bounded with 4 KiB-then-2 MiB arenas (`#6142`).
+  - M5's every-instruction `.eh_frame` rows add ~25 KB on `sqlite3.c` and are qualified by the ordinary 1% 9700X
+    `wf_bench --sweep` gate plus a balanced fresh-output check.
+- **Decision (27 December 2026):** Keep lossless full quality (no dropped sub-expression columns or variable ranges),
+  revise the cold `sqlite3.c` `-g` gate to **upper 95% CI <= 1.10 (existing) and <= 1.11 (new)** on wall time and
+  whole-core cycles, and land M5 (`#6568`) before M1.
+
 ### How it is measured
 
-M0 adds three things to `wf_bench --pair`:
+M0 added three things to `wf_bench --pair` (#6563):
 
-1. **The output file's state.** For a new object, every run gets a path that doesn't exist, warm-ups included, removed
-   outside the timer. For an existing one, each arm has its own file, made beforehand at its full size. Every run checks
-   the state before it starts.
-2. **Whole-core cycles,** user and kernel with process exit, for every paired run, beside its time.
-3. **95% intervals** of the paired ratio.
+1. **The output file's state.** For a new object (`--out-state new`), every run gets a path that doesn't exist,
+   warm-ups included, removed outside the timer. For an existing one (`--out-state existing`), each arm has its own
+   file, made beforehand at its full size. Every run checks the state before and after.
+2. **Whole-core cycles** (`--core-cycles`), user and kernel with process exit, for every paired run, beside its time.
+3. **Matched 95% intervals** of the paired ratio (`paired-trim` for single-file, `copy-gmean` Welch + `round-trim` for
+   multi-copy `--copies >= 2`).
 
-It passes when the upper end of the interval of `-g` against plain is at most 1.08, for time and for cycles, in both
-cases. Identical copies run alongside. If their interval misses 1.00 or is wider than half a point each way, the run is
-repeated.
+Under the post-M0 budget, full `-g` passes when the upper end of the 95% interval of `-g` against plain is at most
+**1.10 over an existing object and 1.11 into a new object**, for wall time and whole-core cycles. Identical copies run
+alongside. If their interval misses 1.00 or is wider than half a point each way, the run is repeated.
 
 **Small units are measured too,** because `sqlite3.c` can't show a fixed cost per object. M0 and M3 compile a batch of
 many small units with `-g`, Lua's and musl's, and report its page faults, its CPU time and its output size, each on its
@@ -341,16 +368,16 @@ own.
 
 ## Order of work
 
-M5 lands before M3, which relies on its unwind rows. Each milestone has its own issue and pull request, and its tests
-run on every host version that exists by then.
+M5 (#6568) lands before M1/M3, which rely on its unwind rows. Each milestone has its own issue and pull request, and its
+tests run on every host version that exists by then.
 
-| | What it builds | It passes when |
+| | What it builds | Status / It passes when |
 | --- | --- | --- |
-| M0 | Censuses of positions, rows, rows that don't fit the template, type identity and variable lifetimes on the seven corpora. The three `wf_bench` additions. Every part's price on the 9700X, from throwaway code, with the extra write, M5's rows and a batch of small units | The measured parts add up to at most 8% in both cases, with the margin reported. If not, the owner sees it before M1 |
-| M1 | The debug copy, positions through every lowering path, `#line`, the options, `-g1` | The ordinary copy is unchanged, a `-g` object without its debug sections equals the plain one, positions equal clang's token dump, and every function has its lines |
+| M0 | Censuses of positions, rows, rows that don't fit the template, type identity and variable lifetimes on the seven corpora. The three `wf_bench` additions (#6563). Every part's price on the 9700X, with the extra write, M5's rows and a batch of small units | **Done.** Measured ~8.3% existing / ~9.6% new for lossless full quality; owner revised `-g` budget to <= 10% existing / <= 11% new |
+| M5 | Unwinding at every instruction in `-O0` and `-O2` (#6568): `ret` restores, realigned epilogue + stub transitions, `-O0` `DW_CFA_expression` borrows, `-O2` `DW_CFA_register`/`DW_CFA_expression` borrows & mid/multi/no-ret FDEs, `wf_objcheck` rules v2 (52 faults), and `SIGTRAP` + libgcc runtime stepping | **Implemented (#6568).** `wf_objcheck` proves the row at every reachable instruction, with no fallback, and tells `undefined` from "same value". musl's `__unmapself`, which leaves its stack on purpose, is checked up to `CRTJMP` and listed on its own. Plain compiles stay inside the 1% gate |
+| M1 | The debug copy (with `.text.unlikely*`/`.rodata*` rename), fused `lex` `nl_mask` + `out_pos`, positions through every lowering path, `#line`, the options, `-g1` | The ordinary copy is unchanged, a `-g` object without its debug sections equals the plain one, positions equal clang's token dump, and every function has its lines |
 | M2 | Rows for every sub-expression | Rows from the engine's own positions agree with clang's lines, columns and marks, apart from reviewed exceptions, and give clang's stops. No row is missing. No default is chosen yet |
-| M5 | Unwinding at every instruction | `wf_objcheck` proves the row at every reachable instruction, with no fallback, and tells `undefined` from "same value". musl's `__unmapself`, which leaves its stack on purpose, is listed and checked on its own. Plain compiles stay inside the 1% gate |
-| M3 | Types, variables, scopes, globals with thread-locals, the memory flag | The variable table holds at every instruction, types match clang's, the readers above and RAD's converter read it, and full quality passes the 8% test. The default is decided here |
+| M3 | Types, variables, scopes, globals with thread-locals, the memory flag | The variable table holds at every instruction, types match clang's, the readers above and RAD's converter read it, and full quality passes the <= 10% existing / <= 11% new test. The default is decided here |
 | M4 | Inlined calls with their own lines and variables. Header reuse in batches and `--wf-pipe`, which `-g` turns off until then | The same checks pass there |
 | M6 | Macros at `-g3` | gdb expands them, and `-g` pays nothing |
 | M7 | `buster-ld --debug-names` | Debuggers use the index, for gcc's and clang's objects too |
