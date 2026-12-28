@@ -73,8 +73,10 @@ struct WfOptCodegen
     const WfOptBlockSites* sites; // valid only while appending the owning function
 };
 
-// Capacity of the persistent L1/L2-hot encoder workspace carved from the front of b2.arena (zero extra mmap or page faults).
-// 1024 ops covers 98.9% of SQLite functions and 99.9% of Lua functions within ~64.4 KiB (reserved in an 80 KiB page-aligned prefix).
+// Capacity bounds of the persistent L1/L2-hot encoder workspace carved from the front of b2.arena (zero extra mmap).
+// Capacity grows lazily inside the same 80 KiB VA prefix (128 -> 256 -> 512 -> 1024 ops) so small translation units touch
+// only ~14 KiB (avoiding extra 4 KiB minor page faults) while large units cover 98.9% of SQLite and 99.9% of Lua functions.
+#define BUSTER_WF_OPT_ENC_SLAB_MIN_OPS 128u
 #define BUSTER_WF_OPT_ENC_SLAB_OPS 1024u
 #define BUSTER_WF_OPT_ENC_SLAB_BYTES ((size_t)80u << 10)
 
@@ -111,7 +113,7 @@ static void wf_opt_codegen_advise_b2_huge(WfOptCodegen* cg, size_t est_bytes)
 }
 
 // Reserves a fixed page-aligned prefix of b2.arena once per process for the encoder's persistent work buffers and relocation scratch.
-// Reusing fixed virtual addresses keeps encoder buffers hot in L1/L2 across functions and eliminates per-function arena churn without a new mmap.
+// Buffers are sized lazily on demand inside this prefix so small units avoid faulting unused pages while larger units keep fixed L1/L2-hot addresses.
 static bool wf_opt_codegen_init_b2_and_enc_slab(WfOptCodegen* cg)
 {
     bool ok = cg->b2.arena.owned;
@@ -121,27 +123,41 @@ static bool wf_opt_codegen_init_b2_and_enc_slab(WfOptCodegen* cg)
         if (ok)
         {
             const size_t resv = BUSTER_WF_OPT_ENC_SLAB_BYTES;
-            WfOptIrArena sub = {
-                .base = cg->b2.arena.base,
-                .cap = resv,
-                .used = 0u,
-                .high_water = 0u,
-                .owned = false,
-            };
-            const bool enc_ok = wf_opt_enc_work_init(&cg->enc_work, &sub, BUSTER_WF_OPT_ENC_SLAB_OPS);
-            WfOptEncReloc* const relocs =
-                enc_ok ? (WfOptEncReloc*)wf_opt_ir_arena_alloc(&sub, ((size_t)BUSTER_WF_OPT_ENC_SLAB_OPS + 1u) * sizeof(WfOptEncReloc), 64u) : NULL;
-            ok = enc_ok && relocs != NULL;
-            if (ok)
-            {
-                cg->enc_slab_base = cg->b2.arena.base;
-                cg->enc_slab_bytes = resv;
-                cg->enc_relocs = relocs;
-                cg->enc_work.arena = &cg->b2.arena;
-                cg->b2.arena.base += resv;
-                cg->b2.arena.cap -= resv;
-            }
+            cg->enc_slab_base = cg->b2.arena.base;
+            cg->enc_slab_bytes = resv;
+            cg->enc_relocs = NULL;
+            memset(&cg->enc_work, 0, sizeof(cg->enc_work));
+            cg->enc_work.arena = &cg->b2.arena;
+            cg->b2.arena.base += resv;
+            cg->b2.arena.cap -= resv;
         }
+    }
+    return ok;
+}
+
+// Grows the persistent encoder slab's capacity inside the reserved b2.arena prefix (128 -> 256 -> 512 -> 1024 ops).
+static __attribute__((noinline)) bool wf_opt_codegen_grow_enc_slab_cold(WfOptCodegen* cg, uint32_t need_ops)
+{
+    uint32_t cap = BUSTER_WF_OPT_ENC_SLAB_MIN_OPS;
+    while (cap < need_ops && cap < BUSTER_WF_OPT_ENC_SLAB_OPS)
+    {
+        cap <<= 1;
+    }
+    WfOptIrArena sub = {
+        .base = cg->enc_slab_base,
+        .cap = cg->enc_slab_bytes,
+        .used = 0u,
+        .high_water = 0u,
+        .owned = false,
+    };
+    const bool enc_ok = wf_opt_enc_work_init(&cg->enc_work, &sub, cap);
+    WfOptEncReloc* const relocs =
+        enc_ok ? (WfOptEncReloc*)wf_opt_ir_arena_alloc(&sub, ((size_t)cap + 1u) * sizeof(WfOptEncReloc), 64u) : NULL;
+    const bool ok = enc_ok && relocs != NULL;
+    if (ok)
+    {
+        cg->enc_relocs = relocs;
+        cg->enc_work.arena = &cg->b2.arena;
     }
     return ok;
 }
@@ -1000,11 +1016,19 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
         WfOptEncWork* enc_ptr = &cg->enc_work;
         WfOptEncReloc* relocs = cg->enc_relocs;
         bool enc_ok = true;
-        if (BUSTER_UNLIKELY(emit.op_count > cg->enc_work.op_cap))
+        if (BUSTER_UNLIKELY(emit.op_count > cg->enc_work.op_cap || cg->enc_relocs == NULL))
         {
-            relocs = (WfOptEncReloc*)wf_opt_ir_arena_alloc(&cg->b2.arena, ((size_t)emit.op_count + 1u) * sizeof(WfOptEncReloc), 64u);
-            enc_ok = emit.op_count <= BUSTER_WF_OPT_CG_OPS && wf_opt_enc_work_init(&enc_big, &cg->b2.arena, emit.op_count);
-            enc_ptr = &enc_big;
+            if (emit.op_count <= BUSTER_WF_OPT_ENC_SLAB_OPS)
+            {
+                enc_ok = wf_opt_codegen_grow_enc_slab_cold(cg, emit.op_count);
+                relocs = cg->enc_relocs;
+            }
+            else
+            {
+                relocs = (WfOptEncReloc*)wf_opt_ir_arena_alloc(&cg->b2.arena, ((size_t)emit.op_count + 1u) * sizeof(WfOptEncReloc), 64u);
+                enc_ok = emit.op_count <= BUSTER_WF_OPT_CG_OPS && wf_opt_enc_work_init(&enc_big, &cg->b2.arena, emit.op_count);
+                enc_ptr = &enc_big;
+            }
         }
         else if (BUSTER_UNLIKELY(cg->enc_work.align_cap > BUSTER_WF_ENC_ALIGN_INLINE || cg->enc_work.br_align_cap != 0u))
         {
