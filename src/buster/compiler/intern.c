@@ -4399,7 +4399,7 @@ static bool wf_fixup_float_at_cold(WfEngine* eng, WfTile* tile, uint32_t i)
         }
         else if (BUSTER_LIKELY(eng->f64_count < BUSTER_WF_MAX_F64_POOL))
         {
-            const uint32_t fid = eng->f64_count++;
+            const uint32_t fid = wf_literal_slot(eng, &eng->f64_count);
             eng->f64_pool[fid] = bits;
             eng->f64_kind[fid] = kind;
             eng->f64_ld_hi[fid] = hi;

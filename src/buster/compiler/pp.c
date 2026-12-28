@@ -483,19 +483,26 @@ static void wf_restore_spelled_ints(WfEngine* eng)
 }
 
 BUSTER_WF_COLD
-static bool wf_static_front_map_spill_cold(WfEngine* eng)
+static bool wf_static_front_map_spill_cold(WfEngine* eng, uint64_t tail)
 {
     bool mapped = false;
     const uint64_t spill_len = UINT64_C(192) << 20;
+    // A single reservation can supply the header spill and the separate
+    // working slab. Both sides are page-aligned and can be unmapped alone.
+    const uint64_t reserve = spill_len + tail;
     uint8_t* const front_base = (uint8_t*)eng - BUSTER_WF_HUGE_PAGE;
     for (uint32_t hole_mb = 2u; !mapped && hole_mb <= 8u; hole_mb += 2u)
     {
         uint8_t* const spill_addr = front_base + ((uint64_t)(4u + hole_mb) << 20);
-        void* const sp = mmap(spill_addr, spill_len, PROT_READ | PROT_WRITE,
+        void* const sp = mmap(spill_addr, reserve, PROT_READ | PROT_WRITE,
                               MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | BUSTER_WF_MAP_FIXED_NOREPLACE, -1, 0);
         if (sp == spill_addr)
         {
-            (void)madvise(spill_addr, spill_len, MADV_NOHUGEPAGE);
+            (void)madvise(spill_addr, reserve, MADV_NOHUGEPAGE);
+            if (tail != 0u)
+            {
+                eng->slab = (WfSlab){ .base = spill_addr + spill_len, .size = tail };
+            }
             eng->src_arena_raw = spill_addr;
             eng->src_arena_map_sz = spill_len;
             eng->src_arena_cap = ((uint64_t)(4u + hole_mb) << 20) + spill_len;
@@ -508,7 +515,7 @@ static bool wf_static_front_map_spill_cold(WfEngine* eng)
         }
         else if (sp != MAP_FAILED)
         {
-            (void)munmap(sp, spill_len);
+            (void)munmap(sp, reserve);
         }
     }
     return mapped;
@@ -527,7 +534,7 @@ static uint32_t wf_vfs_arena_alloc_cold(WfEngine* eng, uint32_t bytes, uint32_t 
     uint64_t abs_off = (uint64_t)BUSTER_WF_VFS_BASE(eng) + (uint64_t)rel;
     if (abs_off + (uint64_t)bytes + 256u > (uint64_t)eng->src_map_limit &&
         eng->static_front && eng->src_arena_raw == NULL &&
-        wf_static_front_map_spill_cold(eng))
+        wf_static_front_map_spill_cold(eng, 0u))
     {
         if (rel < eng->vfs_hole_end && (uint64_t)rel + (uint64_t)bytes + 256u > (uint64_t)eng->vfs_hole_start)
         {
@@ -4938,7 +4945,7 @@ static uint32_t wf_hdr_replay_seg_full_cold(WfEngine* eng, const WfHdrVariant* v
     for (uint32_t i = 0u; i < ni64; i += 1u)
     {
         const WfHdrI64Lit lit = pool->i64s[v->i64_start + i];
-        const uint32_t dst = eng->i64_count++;
+        const uint32_t dst = wf_literal_slot(eng, &eng->i64_count);
         eng->i64_pool[dst] = lit.val;
         eng->i64_type[dst] = lit.ty;
         eng->i64_is_ll[dst] = lit.is_ll;
@@ -4947,7 +4954,7 @@ static uint32_t wf_hdr_replay_seg_full_cold(WfEngine* eng, const WfHdrVariant* v
     for (uint32_t i = 0u; i < nf64; i += 1u)
     {
         const WfHdrF64Lit flt = pool->f64s[v->f64_start + i];
-        const uint32_t dst = eng->f64_count++;
+        const uint32_t dst = wf_literal_slot(eng, &eng->f64_count);
         eng->f64_pool[dst] = flt.bits;
         eng->f64_kind[dst] = flt.kind;
         eng->f64_ld_hi[dst] = flt.ld_hi;
@@ -5673,7 +5680,7 @@ static uint32_t wf_pp_macro_char_tok_cold(WfEngine* eng, WfCharConst cc, uint8_t
         }
         else if (BUSTER_LIKELY(eng->i64_count < BUSTER_WF_MAX_I64_POOL))
         {
-            result = eng->i64_count++;
+            result = wf_literal_slot(eng, &eng->i64_count);
             eng->i64_pool[result] = (uint64_t)cc.value;
             eng->i64_type[result] = cc.ty;
             eng->i64_is_ll[result] = 0u;
@@ -5773,7 +5780,7 @@ static WfPpTok wf_pp_parse_num_tok_cold(WfEngine* eng, const uint8_t* buf, uint3
             }
             else
             {
-                const uint32_t fid = eng->f64_count++;
+                const uint32_t fid = wf_literal_slot(eng, &eng->f64_count);
                 eng->f64_pool[fid] = bits;
                 eng->f64_kind[fid] = kind;
                 eng->f64_ld_hi[fid] = hi;
@@ -5973,7 +5980,7 @@ static WfPpTok wf_pp_parse_num_tok_cold(WfEngine* eng, const uint8_t* buf, uint3
 
                 if (BUSTER_LIKELY(eng->i64_count < BUSTER_WF_MAX_I64_POOL))
                 {
-                    const uint32_t idx = eng->i64_count++;
+                    const uint32_t idx = wf_literal_slot(eng, &eng->i64_count);
                     eng->i64_pool[idx] = val;
                     eng->i64_type[idx] = ty;
                     eng->i64_is_ll[idx] = mark;
@@ -7578,7 +7585,7 @@ static __attribute__((noinline)) bool wf_pp_paste_pair_fast(
                 const uint64_t val = (uint64_t)cd;
                 const bool is_l = (l_cnt != 0u);
                 const uint32_t ty = is_l ? wf_ty_scalar(3u, is_u) : wf_ty_scalar(2u, true);
-                const uint32_t idx = eng->i64_count++;
+                const uint32_t idx = wf_literal_slot(eng, &eng->i64_count);
                 eng->i64_pool[idx] = val;
                 eng->i64_type[idx] = ty;
                 eng->i64_is_ll[idx] = (l_cnt >= 2u) ? 1u : 0u;
@@ -22494,7 +22501,7 @@ static void wf_pp_batch_tmpl_lits_cold(WfEngine* eng, const WfHdrReplayPool* poo
     {
         const WfHdrI64Lit lit = pool->tmpl_i64s[bt->i64_off + i];
         const uint32_t src_off = pool->tmpl_i64_src[bt->i64_off + i];
-        const uint32_t dst = eng->i64_count++;
+        const uint32_t dst = wf_literal_slot(eng, &eng->i64_count);
         eng->i64_pool[dst] = lit.val;
         eng->i64_type[dst] = lit.ty;
         eng->i64_is_ll[dst] = lit.is_ll;
@@ -22504,7 +22511,7 @@ static void wf_pp_batch_tmpl_lits_cold(WfEngine* eng, const WfHdrReplayPool* poo
     {
         const WfHdrF64Lit flt = pool->tmpl_f64s[bt->f64_off + i];
         const uint32_t src_off = pool->tmpl_f64_src[bt->f64_off + i];
-        const uint32_t dst = eng->f64_count++;
+        const uint32_t dst = wf_literal_slot(eng, &eng->f64_count);
         eng->f64_pool[dst] = flt.bits;
         eng->f64_kind[dst] = flt.kind;
         eng->f64_ld_hi[dst] = flt.ld_hi;
