@@ -302,6 +302,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "pragma_in_body", 1u, "", 0u },
     { "prototypes", 4u, "", 0u },
     { "return_bounds", 38u, "", 0u },
+    { "sizeof_operand", 1u, "", 0u },
     { "stmt_expr_goto", 3u, "", 0u },
     { "stmt_expr_return", 1u, "", 0u },
     { "stmt_expr_value", 1u, "", 0u },

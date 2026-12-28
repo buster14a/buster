@@ -655,6 +655,17 @@ arms_pointer_and_float|operands of a conditional expression that don't go togeth
 arms_of_a_known_condition|operands of a conditional expression that don't go together||struct S { int n; }; void f(struct S s) { (void)(1 ? s : 0); }
 arms_of_a_known_false_condition|operands of a conditional expression that don't go together||struct S { int n; }; struct T { int n; }; void f(struct S s, struct T t) { (void)(0 ? s : t); }
 arms_in_sizeof|operands of a conditional expression that don't go together||struct S { int n; }; int f(struct S s, int k) { return sizeof(k ? s : 0); }
+void_arm_in_a_sum|a void expression cannot be used as a value||void g(void); int f(int c, int x) { return (c ? g() : x) + 1; }
+void_arm_first_in_a_sum|a void expression cannot be used as a value||void g(void); int f(int c, int x) { return 1 - (c ? x : g()); }
+void_arm_negated|a void expression cannot be used as a value||void g(void); int f(int c, int x) { return -(c ? g() : x); }
+void_arm_under_not|a void expression cannot be used as a value||void g(void); int f(int c, int x) { return !(c ? x : g()); }
+void_arm_as_a_condition|a void expression cannot be used as a value||void g(void); int f(int c, int x) { return (c ? g() : x) ? 1 : 2; }
+void_arm_under_or|a void expression cannot be used as a value||void g(void); int f(int c, int x) { return x || (c ? g() : x); }
+void_arm_of_a_known_condition|a void expression cannot be used as a value||void g(void); int f(int x) { return (1 ? x : g()) + 1; }
+void_arm_behind_a_comma|a void expression cannot be used as a value||void g(void); int f(int c, int x) { return (x, c ? g() : x) * 2; }
+void_arm_beside_a_pointer|a void expression cannot be used as a value||void g(void); int f(int c, int* p) { return (c ? g() : p) + 1 != 0; }
+void_arm_in_sizeof|an operand of type 'void' where its value is needed||void g(void); int f(int c, int x) { return sizeof((c ? g() : x) + 1); }
+subscript_of_a_pointer_to_a_function|subscripted value is not an array, pointer or vector||int f(int (*p)(void)) { return 0[p] != 0; }
 distance_of_types|a subtraction of pointers to types that aren't compatible||long f(int* a, long* b) { return a - b; }
 distance_of_signs|a subtraction of pointers to types that aren't compatible||long f(char* a, unsigned char* b) { return a - b; }
 distance_to_void|a subtraction of pointers to types that aren't compatible||long f(void* a, char* b) { return b - a; }
@@ -666,6 +677,7 @@ cast_struct_to_struct|a cast to a struct type||struct S { int n; }; struct T { i
 cast_to_struct_in_sizeof|a cast to a struct type||struct S { int n; }; int f(int a) { return sizeof((struct S)a); }
 members_of_all_kinds|ok||struct S { int n[3]; struct { int m; }; } s, *p, a[2]; struct S g(void); int f(struct S (*r)[2]) { return a->n[1] + p->m + (*p).m + (&s)->m + (*a).m + a[1].m + (p + 1)->m + (p, s).m + (*r)->m + (*r)[1].m + g().n[2] + ((struct S*)0 ? 0 : (int)sizeof(g().n)); }
 subscripts_of_all_kinds|ok||struct S { int a : 3; long b : 40; }; enum E { A }; typedef int V __attribute__((vector_size(16))); int f(int n, int m[n][n], int* p, struct S s, _Bool b, enum E e, V v, int (*g[2])(void)) { return p[s.a] + s.b[p] + p[b] + p[e] + p[A] + 1[p] + p[1ul] + p[(__int128)1] + m[1][2] + 2[m[1]] + "ab"[1] + 1["ab"] + v[n] + g[1]() + sizeof(p[s.a]) + sizeof(1[p]) + sizeof(v[1]); }
+pointers_to_function_pointers|ok||int f(int (*a[2])(void), int (**p)(void), int (*(*r)[2])(void)) { return a[1]() + 1[a]() + p[1]() + 1[p]() + (*r)[1]() + r[0][1]() + sizeof(a[1]) + sizeof(p[1]()); }
 operators_of_all_kinds|ok||typedef int V __attribute__((vector_size(16))); int g(void); void h(void); struct S { int n; }; struct S t(void); int f(int x, double d, _Complex double z, V v, int* p, const int* q, struct S s, void* w, enum E { A } * e, unsigned* u) { (void)(~v + -v); (void)(~z - -z); x ? h() : (void)0; (void)(x ? s : t()); (void)(x ? p : 0); (void)(x ? w : p); return !d + !p + !z + -x + ~x + (*g)() + (**g)() + (int)(p - q) + (int)(w - w) + (int)(e - u) + (x || p) + (d && z) + ((struct S)s).n; }
 arms_void_and_struct|ok||void g(void); struct S { int n; }; void f(int x, struct S s) { x ? g() : s; x ? s : g(); 1 ? g() : s; 0 ? g() : s; }
 arms_void_and_wide|ok||void g(void); void f(int c, long double x, __int128 w, _Complex double z) { c ? g() : x; c ? x : g(); c ? g() : w; c ? w : g(); c ? z : g(); (void)(c ? (void)0 : x); }

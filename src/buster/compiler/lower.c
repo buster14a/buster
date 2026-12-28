@@ -14112,7 +14112,11 @@ static WfVal wf_lower_cond_join_cold(WfEngine* eng, uint64_t saved, WfVal fv)
     const uint32_t tty = wf_ty_promote_bitfield((uint32_t)((saved >> 8) & BUSTER_WF_TY_MASK));
     const uint32_t fty = wf_ty_promote_bitfield(wf_val_type(fv));
     const bool pointer = ((tty | fty) & BUSTER_WF_TY_PTR_MASK) != 0u;
-    const uint32_t rty = pointer ? wf_tern_pointer_type_cold(eng, tty, (saved & BUSTER_WF_COND_NULL) != 0u, fty, wf_val_is_null_constant(fv)) : wf_ty_common(tty, fty);
+    // GNU C's `c ? (void)0 : x` has no value.
+    const bool none = tty == wf_ty_void() || fty == wf_ty_void();
+    const uint32_t rty = pointer ? wf_tern_pointer_type_cold(eng, tty, (saved & BUSTER_WF_COND_NULL) != 0u, fty, wf_val_is_null_constant(fv))
+                         : none  ? wf_ty_void()
+                                 : wf_ty_common(tty, fty);
     bool t_converts = false;
     if (wf_ty_is_arith(tty) && wf_ty_is_arith(fty))
     {
