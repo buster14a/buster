@@ -1339,7 +1339,7 @@ static bool wf_test_ro_str_reuse(void)
                 "const char* after0 = \"drop0\";\n"
                 "const char* live1 = \"keep_me\";\n";
             ok = wf_test_ro_str_compile(u1, sizeof(u1) - 1u, "<u1_reset>", true);
-            ok = ok && eng.rodata_used == 50u && eng.ro_str.use_ht;
+            ok = ok && eng.rodata_used == 50u && eng.ro_str.use_ht && !eng.ro_str.ht_mapped;
             ok = ok && wf_test_ro_str_compile(u2, sizeof(u2) - 1u, "<u2_reset>", true);
             const bool u2_ok = eng.rodata_used == 14u &&
                                memcmp(eng.rodata, "keep_me\0drop0\0", 14u) == 0 &&
@@ -1354,13 +1354,50 @@ static bool wf_test_ro_str_reuse(void)
                 ok = false;
             }
         }
+        // Case 7: > 3,072 distinct literals spill cleanly from slab (uint16_t slots) to mmap (uint32_t slots),
+        // deduplicate all 3,200 repeats, and reset cleanly back to the slab table on the next unit.
+        if (ok)
+        {
+            size_t n = (size_t)snprintf(buf, cap, "const char* big_tbl[] = {\n");
+            for (uint32_t pass = 0u; pass < 2u; pass += 1u)
+            {
+                for (uint32_t i = 0u; i < 3200u; i += 1u)
+                {
+                    n += (size_t)snprintf(buf + n, cap - n, "\"s%04u\",", i);
+                }
+            }
+            n += (size_t)snprintf(buf + n, cap - n, "};\n");
+            ok = wf_test_ro_str_compile(buf, n, "<spill_3200>", true);
+            bool spill_ok = ok && eng.rodata_used == 19200u && eng.data_reloc_count == 6400u &&
+                            eng.ro_str.use_ht && eng.ro_str.ht_mapped;
+            for (uint32_t i = 0u; spill_ok && i < 3200u; i += 1u)
+            {
+                spill_ok = eng.data_relocs[i].addend == (int64_t)(i * 6u) &&
+                           eng.data_relocs[i + 3200u].addend == eng.data_relocs[i].addend;
+            }
+            static const char u_after[] =
+                "const char* b[] = { \"a0\", \"a1\", \"a2\", \"a3\", \"a4\", \"a5\", \"a6\", \"a7\", \"a8\", \"a0\" };\n";
+            if (spill_ok)
+            {
+                spill_ok = wf_test_ro_str_compile(u_after, sizeof(u_after) - 1u, "<after_spill>", true) &&
+                           eng.rodata_used == 27u && eng.data_reloc_count == 10u &&
+                           eng.ro_str.use_ht && !eng.ro_str.ht_mapped &&
+                           eng.data_relocs[9].addend == eng.data_relocs[0].addend;
+            }
+            if (!spill_ok)
+            {
+                fprintf(stderr, "FAIL: wf_test_ro_str_reuse case 7 (spill/reset): ok=%d rodata=%u relocs=%u mapped=%d\n",
+                        ok ? 1 : 0, eng.rodata_used, eng.data_reloc_count, eng.ro_str.ht_mapped ? 1 : 0);
+                ok = false;
+            }
+        }
         wf_engine_destroy(&eng);
     }
 
     free(buf);
     if (ok)
     {
-        printf("wf_test_ro_str_reuse: 6/6 PASS (8193x1024B macro, named control, wide u/U/L, flat-struct burst, 5MiB dup/10MiB fail, reset+rollback)\n");
+        printf("wf_test_ro_str_reuse: 7/7 PASS (8193x1024B macro, named control, wide u/U/L, flat-struct burst, 5MiB dup/10MiB fail, reset+rollback, 3200-spill)\n");
     }
     return ok;
 }

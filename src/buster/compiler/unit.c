@@ -1328,6 +1328,13 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->predef_snap = (WfPredefSnap*)wf_slab_alloc(is_batch ? &vfs_slab : ((use_dense_huge && !is_large_single && !is_unity) ? ds : s), sizeof(WfPredefSnap), 64u);
         eng->rodata_cap = 8u << 20;
         eng->rodata = (uint8_t*)wf_slab_alloc(s, eng->rodata_cap, 64u);
+        uint8_t* const ro_str_slab = (uint8_t*)wf_slab_alloc(s, BUSTER_WF_RO_STR_SLAB_BYTES, 64u);
+        if (ro_str_slab != NULL)
+        {
+            eng->ro_str.slab_ctrl = ro_str_slab;
+            eng->ro_str.slab_slot16 = (uint16_t*)(ro_str_slab + BUSTER_WF_RO_STR_SLAB_CAP);
+            eng->ro_str.slab_ent = (WfRoStrEntry*)(ro_str_slab + BUSTER_WF_RO_STR_SLAB_CAP + BUSTER_WF_RO_STR_SLAB_CAP * sizeof(uint16_t));
+        }
         eng->ro_str.gen = 1u;
         const bool direct_elf = (init_flags & BUSTER_WF_INIT_DIRECT_ELF) != 0u;
         const bool elf_huge = !is_small && !is_medium;
@@ -1693,16 +1700,22 @@ static void wf_engine_destroy(WfEngine* eng)
         (void)munmap(eng->data_reloc_index, BUSTER_WF_DATA_RELOC_WORDS * sizeof(uint32_t));
         eng->data_reloc_index = NULL;
     }
-    if (eng->ro_str.ht_ctrl != NULL)
+    if (eng->ro_str.ht_mapped && eng->ro_str.ht_ctrl != NULL)
     {
         (void)munmap(eng->ro_str.ht_ctrl, eng->ro_str.map_bytes);
-        eng->ro_str.ht_ctrl = NULL;
-        eng->ro_str.ht_slot = NULL;
-        eng->ro_str.entries = NULL;
-        eng->ro_str.ht_cap = 0u;
-        eng->ro_str.ent_cap = 0u;
-        eng->ro_str.map_bytes = 0u;
     }
+    eng->ro_str.ht_ctrl = NULL;
+    eng->ro_str.ht_slot16 = NULL;
+    eng->ro_str.ht_slot32 = NULL;
+    eng->ro_str.entries = NULL;
+    eng->ro_str.slab_ctrl = NULL;
+    eng->ro_str.slab_slot16 = NULL;
+    eng->ro_str.slab_ent = NULL;
+    eng->ro_str.ht_cap = 0u;
+    eng->ro_str.ent_cap = 0u;
+    eng->ro_str.map_bytes = 0u;
+    eng->ro_str.ht_mapped = false;
+    eng->ro_str.use_ht = false;
     if (eng->ginit != NULL)
     {
         (void)munmap(eng->ginit, (size_t)BUSTER_WF_GINIT_MAX_LEVELS * sizeof(WfGInitLevel));

@@ -3011,19 +3011,18 @@ struct WfDeadMark
 // Static-initializer string-literal storage reuse pool (#6591): deduplicates identical decoded string literals
 // (same element width, full byte length including embedded NULs and terminator, and decoded bytes) in .rodata.
 #define BUSTER_WF_RO_STR_INLINE 8u
-#define BUSTER_WF_RO_STR_INIT_HT_CAP 512u
+#define BUSTER_WF_RO_STR_SLAB_CAP 4096u
+#define BUSTER_WF_RO_STR_SLAB_ENTS 3072u
+#define BUSTER_WF_RO_STR_SLAB_BYTES (BUSTER_WF_RO_STR_SLAB_CAP + BUSTER_WF_RO_STR_SLAB_CAP * sizeof(uint16_t) + BUSTER_WF_RO_STR_SLAB_ENTS * sizeof(WfRoStrEntry))
 #define BUSTER_WF_RO_STR_MAX_HT_CAP (UINT32_C(1) << 22)
 #define BUSTER_WF_RO_STR_SRC_SLOTS 16u
 
 typedef struct WfRoStrEntry WfRoStrEntry;
 struct WfRoStrEntry
 {
-    uint64_t hash;
     uint32_t ro_off;
-    uint32_t total_len;
+    uint32_t len_width; // (total_len << 2) | (width >> 1): width 1=>0, 2=>1, 4=>2
     uint32_t ht_pos;
-    uint8_t width;
-    uint8_t pad[3];
 };
 
 typedef struct WfRoStrSrcSlot WfRoStrSrcSlot;
@@ -3046,10 +3045,15 @@ struct WfRoStrPool
     uint32_t ht_tomb;
     uint32_t min_off;
     bool use_ht;
-    uint8_t pad[3];
+    bool ht_mapped;
+    uint8_t pad[2];
+    uint8_t* slab_ctrl;
+    uint16_t* slab_slot16;
+    WfRoStrEntry* slab_ent;
     WfRoStrEntry* entries;
     uint8_t* ht_ctrl;
-    uint32_t* ht_slot;
+    uint16_t* ht_slot16;
+    uint32_t* ht_slot32;
     size_t map_bytes;
     _Alignas(64) uint64_t inline_hash[BUSTER_WF_RO_STR_INLINE];
     WfRoStrEntry inline_ent[BUSTER_WF_RO_STR_INLINE];
