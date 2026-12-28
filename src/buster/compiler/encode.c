@@ -1622,19 +1622,27 @@ BUSTER_WF_COLD_END
 static void wf_encode_resolve_eh_pending_cold(WfEngine* eng)
 {
     const uint32_t* const labels = eng->label_off;
+    const uint32_t lcap = eng->label_off_cap;
     for (uint32_t i = 0u; i < eng->eh_pending_count && !eng->failed; i += 1u)
     {
         const WfEhPending p = eng->eh_pending[i];
-        const uint32_t text_off = labels[p.label_id];
-#if BUSTER_WF_CHECK_LABELS
-        if (text_off == UINT32_MAX)
+        if (BUSTER_UNLIKELY(p.label_id >= lcap))
         {
-            wf_fail_cold(eng, "unresolved .eh_frame event label");
+            wf_fail_cold(eng, "label capacity exceeded");
         }
         else
-#endif
         {
-            wf_eh_note_event_cold(eng, text_off, p.kind, p.reg, p.src_reg);
+            const uint32_t text_off = labels[p.label_id];
+#if BUSTER_WF_CHECK_LABELS
+            if (text_off == UINT32_MAX)
+            {
+                wf_fail_cold(eng, "unresolved .eh_frame event label");
+            }
+            else
+#endif
+            {
+                wf_eh_note_event_cold(eng, text_off, p.kind, p.reg, p.src_reg);
+            }
         }
     }
     eng->eh_pending_count = 0u;
