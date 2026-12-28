@@ -16845,6 +16845,13 @@ static uint32_t wf_adj_str_len_cold(WfEngine* eng, uint32_t p, uint32_t limit)
 // literals never enter this pool. Small units (<= 8 distinct literals) stay inline with one AVX-512 8-way hash check;
 // larger units lazily promote to a 64-way ZMM Swiss-table hash index backed by a single anonymous mmap. Single-token
 // macro repeats additionally hit a 16-slot generation-stamped src_off cache without re-decoding.
+//
+// src_off lifetime contract: within one translation unit, every emitted WF_TOK_STR offset points into eng->src
+// (main file, monotonic bump-allocated wf_src_arena_alloc_cold, or monotonic wf_vfs_arena_alloc_cold). Tile fills
+// overwrite only WfTile arrays; wf_splice_rewrite_cold normalizes a logical line before any token on it is emitted;
+// macro stringification, pasting, and #include reads only append new non-overlapping offsets; wf_pipe_pad_arenas only
+// advances src_arena_used upward; and opt/capture.c reads eng->src read-only. Every unit reset, preamble restore/reuse
+// (wf_engine_reset_warm, wf_engine_reset_sticky_cold, wf_pre_restore_cold, cap_live), and .rodata rewind bumps gen.
 
 static inline void wf_ro_str_bump_gen(WfRoStrPool* p)
 {

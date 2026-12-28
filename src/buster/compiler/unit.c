@@ -7240,6 +7240,7 @@ static void wf_pre_restore_cold(WfEngine* eng, const WfPrePool* pool, const WfPr
         p = pay + ((r->len + 15u) & ~15u);
     }
     eng->src_arena_used = ent->src_hwm;
+    wf_ro_str_reset(eng);
     wf_pre_refresh_spellings_cold(eng, eng->i64_count, eng->f64_count, ent->src_hwm);
     wf_type_rows_index(eng);
     wf_link_log_apply_cold(eng);
@@ -8378,6 +8379,7 @@ static bool wf_compile_unit_pooled_ex(WfEngine* eng, const char* path, bool time
                     {
                         // Reuse the just-captured live preamble state directly (zero reset, zero restore!).
                         eng->src_arena_used = ent->src_hwm;
+                        wf_ro_str_reset(eng);
                         eng->lex_pos = 0u;
                         eng->carry_brace = 0u;
                         eng->carry_paren = 0u;

@@ -2970,19 +2970,98 @@ static void wf_dr_static_str_reuse(WfFx* fx)
             }
         }
 
-        // 4. Multi-unit batch reset isolation: unit 2 must not inherit unit 1's cached .rodata offsets.
-        wf_dr_write(fx, "sr6591/batch/u1.c", "const char* u1_s[] = { \"alpha\", \"alpha\", \"beta\" };\n");
-        wf_dr_write(fx, "sr6591/batch/u2.c",
+        // 4. Multi-unit batch reset + preamble-pool replay isolation: shared header + differing per-unit main-file
+        // literals at overlapping source offsets and per-unit #x stringizations must never alias across units.
+        wf_dr_write(fx, "sr6591/batch/hdr.h",
+                    "#ifndef SR6591_HDR_H\n#define SR6591_HDR_H\n"
+                    "#define SR_HDR_LIT \"header_shared_literal\"\n"
+                    "#define SR_STR(x) #x\n"
+                    "static inline int sr_hdr_ok(const char* p) { return p[0] == 'h' && p[20] == 'l' && p[21] == 0; }\n"
+                    "#endif\n");
+        wf_dr_write(fx, "sr6591/batch/u1.c",
+                    "#include \"hdr.h\"\n"
                     "#include <string.h>\n"
-                    "const char* u2_s[] = { \"gamma\", \"delta\", \"gamma\" };\n"
-                    "int main(void) { return strcmp(u2_s[0], \"gamma\") != 0 || strcmp(u2_s[1], \"delta\") != 0 || strcmp(u2_s[2], \"gamma\") != 0; }\n");
-        if (wf_dr_need(fx, "sr6591 batch", fx->cc, "sr6591/batch", "-std=c17 -c u1.c u2.c") &&
-            wf_dr_need(fx, "sr6591 batch link", fx->clang, "", "-no-pie sr6591/batch/u2.o -o sr6591/batch/u2"))
+                    "const char* u1_s[] = { SR_HDR_LIT, \"alpha_unit_one\", SR_STR(tok_one), \"alpha_unit_one\" };\n"
+                    "int main(void) { return !sr_hdr_ok(u1_s[0]) || strcmp(u1_s[1], \"alpha_unit_one\") != 0 || strcmp(u1_s[2], \"tok_one\") != 0 || strcmp(u1_s[3], \"alpha_unit_one\") != 0; }\n");
+        wf_dr_write(fx, "sr6591/batch/u2.c",
+                    "#include \"hdr.h\"\n"
+                    "#include <string.h>\n"
+                    "const char* u2_s[] = { SR_HDR_LIT, \"gamma_unit_two\", SR_STR(tok_two), \"gamma_unit_two\" };\n"
+                    "int main(void) { return !sr_hdr_ok(u2_s[0]) || strcmp(u2_s[1], \"gamma_unit_two\") != 0 || strcmp(u2_s[2], \"tok_two\") != 0 || strcmp(u2_s[3], \"gamma_unit_two\") != 0; }\n");
+        wf_dr_write(fx, "sr6591/batch/u3.c",
+                    "#include \"hdr.h\"\n"
+                    "#include <string.h>\n"
+                    "const char* u3_s[] = { SR_HDR_LIT, \"omega_unit_thr\", SR_STR(tok_thr), \"omega_unit_thr\" };\n"
+                    "int main(void) { return !sr_hdr_ok(u3_s[0]) || strcmp(u3_s[1], \"omega_unit_thr\") != 0 || strcmp(u3_s[2], \"tok_thr\") != 0 || strcmp(u3_s[3], \"omega_unit_thr\") != 0; }\n");
+        if (wf_dr_need(fx, "sr6591 preamble batch", fx->cc, "sr6591/batch", "-std=c17 -c --preamble-stats u1.c u2.c u3.c"))
         {
-            const int rc = wf_dr_exec(fx, wf_dr_at(fx, "sr6591/batch/u2"), "", NULL, NULL, "");
-            if (rc != 0)
+            wf_dr_need_restored(fx, fx->cc, "sr6591 preamble batch");
+            for (uint32_t u = 1u; u <= 3u; u += 1u)
             {
-                wf_fx_fail(fx, "sr6591 batch u2 exited %d", rc);
+                char obj[64];
+                char bin[64];
+                snprintf(obj, sizeof(obj), "sr6591/batch/u%u.o", u);
+                snprintf(bin, sizeof(bin), "sr6591/batch/u%u", u);
+                if (wf_dr_need(fx, "sr6591 batch link", fx->clang, "", "-no-pie %s -o %s", obj, bin))
+                {
+                    const int rc = wf_dr_exec(fx, wf_dr_at(fx, "%s", bin), "", NULL, NULL, "");
+                    if (rc != 0)
+                    {
+                        wf_fx_fail(fx, "sr6591 preamble batch u%u exited %d", u, rc);
+                    }
+                }
+            }
+        }
+
+        // 5. Multi-tile (> 64 KiB) + macro stringification + line-spliced literal across tile fills on both drivers.
+        n = 0u;
+        n += (size_t)snprintf(big + n, cap - n,
+                              "#include <string.h>\n"
+                              "#define SR_T \"tile_macro_payload\"\n"
+                              "#define SR_MK(x) #x\n"
+                              "const char* mt_before[] = { SR_T, SR_MK(str_a), \"spliced_\\\n"
+                              "lit\", SR_T };\n");
+        for (uint32_t i = 0u; i < 2500u; i += 1u)
+        {
+            n += (size_t)snprintf(big + n, cap - n, "static const int mt_pad_%u = %u;\n", i, i);
+        }
+        n += (size_t)snprintf(big + n, cap - n,
+                              "const char* mt_after[] = { SR_T, SR_MK(str_a), SR_MK(str_b), \"spliced_lit\", SR_T };\n"
+                              "static char exp_t[] = \"tile_macro_payload\";\n"
+                              "static char exp_a[] = \"str_a\";\n"
+                              "static char exp_b[] = \"str_b\";\n"
+                              "static char exp_s[] = \"spliced_lit\";\n"
+                              "int main(void)\n{\n"
+                              "    if (strcmp(mt_before[0], exp_t) != 0 || strcmp(mt_before[3], exp_t) != 0) return 1;\n"
+                              "    if (strcmp(mt_before[1], exp_a) != 0 || strcmp(mt_before[2], exp_s) != 0) return 2;\n"
+                              "    if (strcmp(mt_after[0], exp_t) != 0 || strcmp(mt_after[1], exp_a) != 0) return 3;\n"
+                              "    if (strcmp(mt_after[2], exp_b) != 0 || strcmp(mt_after[3], exp_s) != 0) return 4;\n"
+                              "    if (strcmp(mt_after[4], exp_t) != 0 || mt_before[0] == exp_t) return 5;\n"
+                              "    return mt_pad_0 + mt_pad_2499 == 2499 ? 0 : 6;\n"
+                              "}\n");
+        wf_dr_write(fx, "sr6591/multitile.c", big);
+        for (uint32_t m = 0u; m < 2u; m += 1u)
+        {
+            char obj[64];
+            char bin[64];
+            snprintf(obj, sizeof(obj), "sr6591/multitile_%s.o", mode_tag[m]);
+            snprintf(bin, sizeof(bin), "sr6591/multitile_%s", mode_tag[m]);
+            if (wf_dr_need(fx, "sr6591 multitile", fx->cc, "", "%s -c sr6591/multitile.c -o %s", mode_flags[m], obj))
+            {
+                const uint64_t ro_sz = wf_dr_elf_sec_size(wf_dr_at(fx, "%s", obj), ".rodata");
+                if (ro_sz > 64u)
+                {
+                    wf_fx_fail(fx, "sr6591/multitile (%s): .rodata size %llu exceeds 64 B",
+                               mode_tag[m], (unsigned long long)ro_sz);
+                }
+                if (wf_dr_need(fx, "sr6591 multitile link", fx->clang, "", "-no-pie %s -o %s", obj, bin))
+                {
+                    const int rc = wf_dr_exec(fx, wf_dr_at(fx, "%s", bin), "", NULL, NULL, "");
+                    if (rc != 0)
+                    {
+                        wf_fx_fail(fx, "sr6591/multitile (%s): exited %d", mode_tag[m], rc);
+                    }
+                }
             }
         }
         free(big);
