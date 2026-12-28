@@ -31,6 +31,17 @@ same bytes and objects stay the same at every tile target. Its FDE adds `DW_CFA_
 `DW_CFA_def_cfa_expression` `[rbp] + 16` (`wf_eh_mark_realigned`, a pass of its own run only when the unit has such
 a function). A request that is not a power of two or is above 4096 fails, and so does an over-aligned local in a
 variadic function or with over 96 bytes of stack arguments, unless a stack parameter is aligned to as much.
+A local smaller than 16 bytes that asks for 16 has its 8-byte slot moved to a multiple of 16.
+
+`_Alignof` of an object or a member is its own alignment ([#6063](https://github.com/buster14a/buster/issues/6063)), as clang has it:
+the largest that its declarations ask for, larger or smaller than its type's, and for a member no more than its place in the record
+gives it. The typer's record of an expression has it (`WfExprInfo.alignment`). A local's is in its undo entry, in the upper half of
+`prev_next_callee`; a member's request in the first byte of `bf_meta`; and that of a name at file scope in `link_log`. A body that
+is read late sees what was declared before it: `WfRedeclared` and buster-opt's name log have the earlier alignment. An `aligned` on a
+parameter has no effect, so `_Alignof` of the parameter is its type's; clang aligns the parameter, and gcc refuses it.
+
+An attribute behind a declarator's `*`, in its parentheses or in front of a later declarator belongs to that declarator
+([#6176](https://github.com/buster14a/buster/issues/6176)); one among the specifiers belongs to each.
 `src/samples/compiler/values/request_align.c` compares layouts and placements with clang, and `unwind.c`'s
 `uw_aligned` throws and walks through a realigned frame.
 
@@ -193,6 +204,34 @@ offset.
   function of its own, and new cold code is `preserve_most` (else its warm callers spill around the call). Two forms had cost much
   more: the empty statement behind `fail();;`, which is skipped now, and an interpreter's loop behind `goto *to[*p];`, which was
   read to its end three times although a label that the table names stands first in it.
+
+## `_Atomic` objects (#5754)
+
+Every read, store and update of an `_Atomic` object is one access of all its bytes, sequentially consistent, whatever expression leads
+to it (`compiler/lower_atomic.c`, and `wf_emit_atomic_xadd_cold` and its neighbours in `lower.c` for scalars up to 8 bytes). Initializers are plain stores, as C17 7.17.2.1 has them.
+
+| Object | Read | Store | `++`, `--`, `op=` |
+| --- | --- | --- | --- |
+| integers, `float`, `double` | `mov` | `xchg` | `lock xadd`, or a loop of `lock cmpxchg` |
+| pointers | `mov` | `xchg` | `lock xadd` of the step in bytes |
+| structs, unions, complex numbers and vectors of up to 8 bytes | one `mov` | `xchg` | `lock cmpxchg` loop |
+| `__int128` | `__atomic_load` | `__atomic_store` | `__atomic_fetch_add_16`, `sub`, `and`, `or` and `xor`, else a loop of `__atomic_compare_exchange` |
+| `long double`, `__float128` and what else has over 8 bytes | `__atomic_load` | `__atomic_store` | loop of `__atomic_compare_exchange` |
+
+- **libatomic:** a program with an object of over 8 bytes needs `-latomic`, as with clang and gcc, whose objects can share it:
+  the library alone decides between `cmpxchg16b` and a lock, so none of these is written out here.
+- **Padding:** a store writes 0 to the bytes that the value doesn't have, the 6 of a `long double` and those between a struct's size and its
+  atomic one. The loops compare all bytes of what they read, so they end whatever was there before.
+- **A plain struct behind `*p = s`, an argument or an initializer** gives its own bytes, not the atomic object's larger size.
+- **Optimizer:** `buster-opt` has the pointers in its IR (`wf_b1_step_atomic_pointer`). A function that touches an atomic struct or a type of
+  over 8 bytes takes `-O0`'s code.
+- **clang 23 differs** in four places, where this follows C17: it refuses `p += n`, which 6.5.16.2p1 allows; it updates a complex
+  number by a load and a store, which loses other threads' updates; it converts the `1.5` of `i += 1.5` to `__int128` before it adds;
+  and `x += 1` on a `long double` never ends if the object's padding isn't 0.
+- **Not there:** steps of an atomic pointer to an array of variable length are refused by name. Reading a member of an atomic struct is
+  undefined (6.5.2.3p5) and stays a plain access, as in clang.
+- **Fixtures:** `atomic_objects.c` against clang, with the instructions and calls of its 759 functions, and `atomic_exact.c`
+  ([fixtures](wavefront-fixtures-code.md)).
 
 ## Instructions outside baseline x86-64 (#5981)
 
