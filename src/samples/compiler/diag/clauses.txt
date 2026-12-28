@@ -30,13 +30,22 @@
 6.5.2p1|call_trailing_comma|unexpected ')' after ','|int g(int); int f(void) { return g(1,); }|int g(int); int f(void) { return g(1); }
 6.5.2p1|member_number|unexpected '.1' after 'v'|struct s { int a; }; int f(struct s v) { return v.1; }|struct s { int a; }; int f(struct s v) { return v.a; }
 6.5.2p1|arrow_no_name|unexpected ';' after '->'|struct s { int a; }; int f(struct s *v) { return v->; }|struct s { int a; }; int f(struct s *v) { return v->a; }
+6.5.2.1p1|subscript_int|subscripted value is not an array, pointer or vector|int f(int a) { return a[1]; }|int f(int *a) { return a[1]; }
+6.5.2.1p1|subscript_two_pointers|an array subscript that is no integer|int f(int *a, int *b) { return a[b]; }|int f(int *a, int *b) { return a[*b]; }
+6.5.2.1p1|subscript_float|an array subscript that is no integer|int f(int *a) { return a[0.5]; }|int f(int *a) { return a[(int)0.5]; }
+6.5.2.1p1|subscript_float_sizeof|an array subscript that is no integer|int f(int *p) { return sizeof p[2.0]; }|int f(int *p) { return sizeof p[2]; }
+6.5.2.1p1|subscript_function|subscripted value is not an array, pointer or vector|int f(int (*p)(void)) { return p[0](); }|int f(int (**p)(void)) { return p[0](); }
 6.5.2.2p1|call_struct|called object is not a function or function pointer|struct s { int a; }; int f(struct s v) { return v(); }|struct s { int (*a)(void); }; int f(struct s v) { return v.a(); }
 6.5.2.2p1|call_incomplete|a function takes or returns an incomplete type|struct s; struct s g(void); void f(void) { g(); }|struct s; struct s *g(void); void f(void) { g(); }
 6.5.2.2p2|call_too_many|too many arguments to function call|int g(int); int f(void) { return g(1, 2); }|int g(int, ...); int f(void) { return g(1, 2); }
 6.5.2.2p2|call_int_for_struct|an argument's type is incompatible with its structure, union or vector parameter|struct s { int a; }; int g(struct s); int f(int v) { return g(v); }|struct s { int a; }; int g(struct s); int f(int v) { return g((struct s){ v }); }
 6.5.2.3p1|member_unknown|no member named 'c'|struct s { int b; }; int f(struct s a) { return a.c; }|struct s { int b, c; }; int f(struct s a) { return a.c; }
+6.5.2.3p1|member_pointer|a member of what is no struct or union|struct s { int n; }; int f(struct s *v) { return v.n; }|struct s { int n; }; int f(struct s *v) { return (*v).n; }
+6.5.2.3p1|member_int|a member of what is no struct or union|int f(int v) { return v.n; }|struct s { int n; }; int f(struct s v) { return v.n; }
 6.5.2.3p2|arrow_unknown|no member named 'c'|struct s { int b; }; int f(struct s *a) { return a->c; }|union s { int b, c; }; int f(union s *a) { return a->c; }
 6.5.2.3p2|arrow_incomplete|a member of an incomplete struct or union|struct s; int f(struct s *a) { return a->b; }|struct s; struct s { int b; }; int f(struct s *a) { return a->b; }
+6.5.2.3p2|arrow_struct|'->' of what is no pointer to a struct or union|struct s { int n; }; int f(struct s v) { return v->n; }|struct s { int n; }; int f(struct s v) { return (&v)->n; }
+6.5.2.3p2|arrow_two_levels|'->' of what is no pointer to a struct or union|struct s { int n; }; int f(struct s **v) { return v->n; }|struct s { int n; }; int f(struct s **v) { return (*v)->n; }
 6.5.2.5p1|literal_incomplete|an object of incomplete type|struct s; void *f(void) { return &(struct s){ 0 }; }|struct s { int a; }; void *f(void) { return &(struct s){ 0 }; }
 6.5.2.5p1|literal_vla|a compound literal of variable length|int f(int n) { return ((int[n]){ 0 })[0]; }|int f(int n) { return ((int[]){ n })[0]; }
 6.5.3p1|sizeof_nothing|unexpected ';' after 'sizeof'|int f(void) { return sizeof; }|int f(void) { return sizeof 1; }
@@ -46,14 +55,22 @@
 6.5.3.2p2|deref_int|indirection requires a pointer operand|int f(int a) { return *a; }|int f(int *a) { return *a; }
 6.5.3.2p2|deref_double|indirection requires a pointer operand|int f(double a) { return *a; }|int f(double *a) { return *a; }
 6.5.3.2p2|deref_struct|indirection requires a pointer operand|struct s { int a; }; int f(struct s v) { return *v; }|struct s { int *a; }; int f(struct s v) { return *v.a; }
+6.5.3.2p2|deref_sum|indirection requires a pointer operand|int f(int i) { return *(i + 1); }|int f(int *i) { return *(i + 1); }
+6.5.3.2p2|deref_call|indirection requires a pointer operand|int g(void); int f(void) { return *g(); }|int *g(void); int f(void) { return *g(); }
+6.5.3.2p2|deref_sizeof|indirection requires a pointer operand|int f(int i) { return sizeof(*i); }|int f(int *i) { return sizeof(*i); }
 6.5.3.3p1|plus_struct|a struct or union value cannot be converted to a scalar type|struct s { int a; }; int f(struct s v) { return +v; }|struct s { int a; }; int f(struct s v) { return +v.a; }
 6.5.3.3p1|minus_struct|a struct or union value cannot be converted to a scalar type|struct s { int a; }; int f(struct s v) { return -v; }|struct s { int a; }; int f(struct s v) { return -v.a; }
+6.5.3.3p1|plus_pointer|invalid operand of a unary operator: a pointer|void f(int *p) { (void)+p; }|void f(int *p) { (void)+*p; }
+6.5.3.3p1|minus_pointer|invalid operand of a unary operator: a pointer|void f(int *p) { (void)-p; }|void f(long p) { (void)-p; }
+6.5.3.3p1|complement_double|'~' of a pointer or a floating value|void f(double d) { (void)~d; }|void f(double d) { (void)~(unsigned)d; }
+6.5.3.3p1|not_struct|a struct or union value cannot be converted to a scalar type|struct s { int n; }; int f(struct s v) { return !v; }|struct s { int n; }; int f(struct s v) { return !v.n; }
 6.5.3.4p1|sizeof_incomplete|sizeof or _Alignof of an incomplete struct or union type|struct s; int a = sizeof(struct s);|struct s; int a = sizeof(struct s *);
 6.5.3.4p1|sizeof_expression|sizeof or _Alignof of an incomplete struct or union type|struct s; int f(struct s *p) { return sizeof *p; }|struct s; int f(struct s *p) { return sizeof p; }
 6.5.3.4p1|sizeof_array_unknown|sizeof or _Alignof of an array whose size is not known|extern int a[]; int f(void) { return sizeof a; }|extern int a[]; int f(void) { return sizeof a[0]; }
 6.5.3.4p1|alignof_incomplete|sizeof or _Alignof of an incomplete struct or union type|struct s; int a = _Alignof(struct s);|struct s; int a = _Alignof(struct s *);
 6.5.4p1|cast_nothing|expected an expression after ')'|int f(void) { return (int); }|int f(void) { return (int)1; }
 6.5.4p2|cast_from_struct|a struct or union value cannot be converted to a scalar type|struct s { int a; }; int f(struct s v) { return (int)v; }|struct s { int a; }; int f(struct s v) { return (int)v.a; }
+6.5.4p2|cast_to_struct|a cast to a struct type|struct s { int n; }; int f(int v) { return ((struct s)v).n; }|struct s { int n; }; int f(int v) { return ((struct s){ v }).n; }
 6.5.4p4|cast_double_to_pointer|a floating value and a pointer cannot be converted to each other|void *f(double a) { return (void *)a; }|void *f(double a) { return (void *)(long)a; }
 6.5.4p4|cast_pointer_to_float|a floating value and a pointer cannot be converted to each other|float f(int *a) { return (float)a; }|float f(int *a) { return (float)(long)a; }
 6.5.5p1|mul_nothing|unexpected ';' after '*'|int f(int a) { return a *; }|int f(int a) { return a * a; }
@@ -71,6 +88,8 @@
 6.5.6p3|sub_int_pointer|invalid operands to a binary operator: a pointer|int *f(int *a) { return 1 - a; }|int *f(int *a) { return a - 1; }
 6.5.6p3|sub_double|a floating value and a pointer cannot be converted to each other|int *f(int *a) { return a - 1.0; }|int *f(int *a) { return a - 1L; }
 6.5.6p3|sub_incomplete|arithmetic on a pointer to an incomplete struct or union|struct s; long f(struct s *a, struct s *b) { return a - b; }|struct s { int a; }; long f(struct s *a, struct s *b) { return a - b; }
+6.5.6p3|distance_types|a subtraction of pointers to types that aren't compatible|long f(int *a, long *b) { return a - b; }|long f(int *a, const int *b) { return a - b; }
+6.5.6p3|distance_rows|a subtraction of pointers to types that aren't compatible|long f(int (*a)[2], int (*b)[3]) { return a - b; }|long f(int (*a)[3], int (*b)[3]) { return a - b; }
 6.5.7p1|shift_nothing|unexpected ';' after '<<'|int f(int a) { return a <<; }|int f(int a) { return a << 1; }
 6.5.7p2|shl_double|invalid operands to a binary operator: '%', a shift or a bitwise operator on a floating value|int f(double a) { return a << 1; }|int f(double a) { return (int)a << 1; }
 6.5.7p2|shr_by_double|invalid operands to a binary operator: '%', a shift or a bitwise operator on a floating value|int f(int a) { return a >> 1.0; }|int f(int a) { return a >> 1L; }
@@ -90,9 +109,14 @@
 6.5.11p2|xor_struct|invalid operands to a binary operator: a struct or union value|struct s { int a; }; int f(struct s a) { return a ^ 1; }|struct s { int a; }; int f(struct s a) { return a.a ^ 1; }
 6.5.13p1|land_nothing|unexpected ';' after '&&'|int f(int a) { return a &&; }|int f(int a) { return a && 1; }
 6.5.13p2|land_struct|a struct or union value cannot be converted to a scalar type|struct s { int a; }; int f(struct s a) { return a && 1; }|struct s { int a; }; int f(struct s a) { return a.a && 1; }
+6.5.13p2|and_void|a void expression cannot be used as a value|void g(void); int f(int x) { return x && g(); }|void g(void); int f(int x) { return x && (g(), 1); }
 6.5.15p1|cond_no_colon|expected ':' after the second operand of '?'|int f(int a) { return a ? 1; }|int f(int a) { return a ? 1 : 2; }
 6.5.15p1|cond_no_middle|expected an expression after ':'|int f(int a) { return a ? 1 : ; }|int f(int a) { return a ? 1 : 2; }
 6.5.15p2|cond_struct_test|a struct or union value cannot be converted to a scalar type|struct s { int a; }; int f(struct s a) { return a ? 1 : 2; }|struct s { int a; }; int f(struct s a) { return a.a ? 1 : 2; }
+6.5.15p2|condition_void|a void expression cannot be used as a value|void g(void); int f(void) { return g() ? 1 : 2; }|int g(void); int f(void) { return g() ? 1 : 2; }
+6.5.15p3|arms_struct_int|operands of a conditional expression that don't go together|struct s { int n; }; void f(struct s v, int k) { (void)(k ? v : 0); }|struct s { int n; }; void f(struct s v, int k) { (void)(k ? v : v); }
+6.5.15p3|arms_two_structs|operands of a conditional expression that don't go together|struct s { int n; }; struct t { int n; }; void f(struct s v, struct t w, int k) { (void)(k ? v : w); }|struct s { int n; }; void f(struct s v, struct s w, int k) { (void)(k ? v : w); }
+6.5.15p3|arms_pointer_double|operands of a conditional expression that don't go together|void f(int *p, int k) { (void)(k ? p : 1.5); }|void f(int *p, int k) { (void)(k ? p : 0); }
 6.5.16p1|assign_nothing|unexpected ';' after '='|void f(int a) { a = ; }|void f(int a) { a = 1; }
 6.5.16.1p1|assign_int_struct|a struct or union value cannot be converted to a scalar type|struct s { int a; }; void f(struct s v, int w) { w = v; }|struct s { int a; }; void f(struct s v, int w) { w = v.a; }
 6.5.16.1p1|assign_double_pointer|a floating value and a pointer cannot be converted to each other|void f(double d, int *p) { d = p; }|void f(double d, int *p) { d = *p; }
@@ -178,6 +202,7 @@
 6.8.4p1|else_without_if|unexpected 'else' after '{'|int f(int a) { else return 1; return a; }|int f(int a) { if (a) ; else return 1; return a; }
 6.8.4p1|switch_no_parenthesis|unexpected 'a' after 'switch'|int f(int a) { switch a { default: return 1; } }|int f(int a) { switch (a) { default: return 1; } }
 6.8.4.1p1|if_struct|a struct or union value cannot be converted to a scalar type|struct s { int a; }; int f(struct s a) { if (a) return 1; return 0; }|struct s { int a; }; int f(struct s a) { if (a.a) return 1; return 0; }
+6.8.4.1p1|if_void|a void expression cannot be used as a value|void g(void); void f(void) { if (g()) { } }|int g(void); void f(void) { if (g()) { } }
 6.8.4.2p2|switch_into_vla|a jump into the scope of a variably modified declaration|int f(int n) { switch (n) { int a[n]; case 1: return sizeof a; } return 0; }|int f(int n) { switch (n) { case 1: { int a[n]; return sizeof a; } } return 0; }
 6.8.4.2p3|case_variable|not a constant in an integer constant expression: 'b'|int f(int a, int b) { switch (a) { case b: return 1; } return 0; }|enum { b }; int f(int a) { switch (a) { case b: return 1; } return 0; }
 6.8.5p1|while_empty_condition|expected an expression after '('|void f(void) { while () { } }|void f(int a) { while (a) { a--; } }
@@ -187,6 +212,7 @@
 6.8.5p2|while_struct|a struct or union value cannot be converted to a scalar type|struct s { int a; }; void f(struct s a) { while (a) a.a--; }|struct s { int a; }; void f(struct s a) { while (a.a) a.a--; }
 6.8.5p2|do_struct|a struct or union value cannot be converted to a scalar type|struct s { int a; }; void f(struct s a) { do a.a--; while (a); }|struct s { int a; }; void f(struct s a) { do a.a--; while (a.a); }
 6.8.5p2|for_struct|a struct or union value cannot be converted to a scalar type|struct s { int a; }; void f(struct s a) { for (; a;) a.a--; }|struct s { int a; }; void f(struct s a) { for (; a.a;) a.a--; }
+6.8.5p2|while_void|a void expression cannot be used as a value|void g(void); void f(void) { while (g()) { } }|int g(void); void f(void) { while (g()) { } }
 6.8.6p1|goto_number|unexpected '1' after 'goto'|void f(void) { goto 1; }|void f(void) { goto l; l: ; }
 6.8.6p1|goto_nothing|unexpected ';' after 'goto'|void f(void) { goto ; }|void f(void) { goto l; l: ; }
 6.8.6p1|break_value|unexpected '1' after 'break'|void f(void) { while (1) { break 1; } }|void f(void) { while (1) { break; } }
