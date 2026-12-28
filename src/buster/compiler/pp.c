@@ -10808,6 +10808,31 @@ static void wf_pp_clang_include_dir(char* out, uint32_t capacity, uint32_t versi
     (void)wf_str_put(out, capacity, used, "/include", 8u);
 }
 
+// A directory that is given twice is searched once, however it is spelled (#6574), or `#include_next` would find the header that it is in again. As for
+// clang and gcc its place is the first one, or, if a system directory is the same, that one's. The `-iquote` directories are a list of their own.
+// The other places keep their numbers and find nothing.
+BUSTER_WF_COLD
+static void wf_pp_empty_repeated_dirs_cold(WfEngine* eng)
+{
+    struct stat ids[BUSTER_WF_MAX_INC_DIRS];
+    bool unknown[BUSTER_WF_MAX_INC_DIRS];
+    for (uint32_t d = 0u; d < eng->inc_dir_count; d += 1u)
+    {
+        unknown[d] = stat(eng->inc_dirs[d], &ids[d]) != 0;
+        uint32_t same = unknown[d] ? d : d < eng->inc_quote_count ? 0u : eng->inc_quote_count;
+        while (same < d && (unknown[same] || eng->inc_dir_empty[same] || ids[same].st_ino != ids[d].st_ino || ids[same].st_dev != ids[d].st_dev))
+        {
+            same += 1u;
+        }
+        if (same < d)
+        {
+            const uint32_t repeated = d >= eng->inc_sys_start && same < eng->inc_sys_start ? same : d;
+            eng->inc_dir_empty[repeated] = true;
+            eng->inc_dir_fds[repeated] = -1;
+        }
+    }
+}
+
 static void wf_pp_init_sys_dirs_cold(WfEngine* eng)
 {
     if (!eng->pp_sys_dirs_inited)
@@ -10821,6 +10846,7 @@ static void wf_pp_init_sys_dirs_cold(WfEngine* eng)
         {
             after_dirs[i] = eng->inc_dirs[user_end + i];
         }
+        const uint32_t given = eng->inc_dir_count;
         eng->inc_dir_count = user_end;
         eng->inc_sys_start = eng->inc_isystem_count <= user_end ? user_end - eng->inc_isystem_count : 0u;
 
@@ -10891,6 +10917,10 @@ static void wf_pp_init_sys_dirs_cold(WfEngine* eng)
             eng->inc_dir_misses[d] = 0u;
             eng->inc_dir_has_bloom[d] = false;
             eng->inc_dir_empty[d] = false;
+        }
+        if (given != 0u)
+        {
+            wf_pp_empty_repeated_dirs_cold(eng);
         }
     }
 }

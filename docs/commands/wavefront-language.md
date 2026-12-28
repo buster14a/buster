@@ -85,15 +85,15 @@ real operand's conversion or a library call uses, which save and restore them). 
   `BUSTER_WF_ROLE_UNARY` so expressions parse them like unary `-`. On a complex value they yield the addressed part
   as an lvalue of the element type (`__real__ z = x`, `&__imag__ z`, `__imag__ p->d`, `__real__ arr[i]`); on an
   arithmetic value `__imag__` yields a +0 of its type and `__real__` the value itself. `wf_emit_cx_part_cold` emits
-  those, constant initializers fold them in `wf_float_init_cast_term_cold` and `wf_float_init_group_cold`, integer
-  constant expressions in `wf_eval_const_expr_typed_cold`, and their addresses in `wf_eval_global_addr_cold`;
+  those, constant initializers fold them and their addresses in `compiler/lower_constant.c`, integer
+  constant expressions in `wf_eval_const_expr_typed_cold`;
   pointers and other aggregates fail with a diagnostic.
 - **Conversions:** to a complex type takes a real value and +0, or the parts converted through one correctly rounded
   x87 store. A complex value converted to a real type gives its real part, to `_Bool` whether either part is nonzero.
   Assignments, initializers, arguments, returns and conditional-operator arms convert this way.
 - **Constants:** an imaginary constant (`1.0i`, `2.5iF`, `1.0fi`, `0x1p-3j`, `1e3iL`) is a complex value with a +0
   real part, float with an `f` suffix and long double with `l`. Static initializers fold complex constant
-  expressions in `wf_float_init_group_cold` (`WfConst`'s imaginary part); braces around a complex initializer give
+  expressions (`WfConst`'s imaginary part); braces around a complex initializer give
   its real and imaginary parts, as clang's extension does. `__builtin_complex(re, im)` (glibc's and musl's `CMPLX`)
   makes a value from two real floating operands of one type.
 

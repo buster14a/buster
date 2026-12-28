@@ -129,7 +129,7 @@ module pp          src/buster/compiler/pp.c
 module lex         src/buster/compiler/lex.c
 module constant    src/buster/compiler/constant.c
 module lower       src/buster/compiler/lower.c src/buster/compiler/lower_jumps.c src/buster/compiler/lower_c17.c \
-                   src/buster/compiler/lower_always_inline.c src/buster/compiler/lower_decl_phrase.c \
+                   src/buster/compiler/lower_constant.c src/buster/compiler/lower_always_inline.c src/buster/compiler/lower_decl_phrase.c \
                    src/buster/compiler/lower_token_pairs.c src/buster/compiler/lower_dead_code.c src/buster/compiler/lower_atomic.c \
                    src/buster/compiler/lower_walk_expr.c src/buster/compiler/lower_walk_body.c
 module unit        src/buster/compiler/unit.c
@@ -214,7 +214,8 @@ moves lex          src/buster/compiler/engine.h WfRawBytes
 moves lower        src/buster/compiler/engine.h wf_note_noreturn wf_val_* BUSTER_WF_VAL_* wf_bind_local_* wf_bind_f* wf_bind_is_* wf_bind_sym_kind \
                    wf_bind_enum_* wf_bind_retyped BUSTER_WF_FUNC_* wf_ctrl_* BUSTER_WF_CTRL_* WfStmtExprScope WfOffsetofIndex \
                    BUSTER_WF_OFFSETOF_INDEXES BUSTER_WF_GOTO_LABEL_PLACED WfSwitchCase BUSTER_WF_ATTR_VIS_DEFAULT WfInitNote \
-                   WfInitNotes BUSTER_WF_INIT_NOTE_BLOCK WfGlobalLit WfGInit* BUSTER_WF_GINIT_MAX_LEVELS WfFnJob WfLazyProto \
+                   WfInitNotes BUSTER_WF_INIT_NOTE_BLOCK WfConstLit WfConstObject WfConstLeaf WfConstLocal* WfConstTables BUSTER_WF_MAX_CONST_* \
+                   BUSTER_WF_CONST_IMAGE_* BUSTER_WF_CONST_LANE_BYTES WfGlobalLit WfGInit* BUSTER_WF_GINIT_MAX_LEVELS WfFnJob WfLazyProto \
                    BUSTER_WF_INL_VARIADIC BUSTER_WF_INL_PARAMS_LAZY BUSTER_WF_INL_DATA_PACKED BUSTER_WF_INL_C99_ONLY BUSTER_WF_INL_KR_PROMOTED BUSTER_WF_INL_ALWAYS \
                    BUSTER_WF_INL_IN_TILE BUSTER_WF_LAZY_IN_TILE_BIT BUSTER_WF_LAZY_OFF_MASK \
                    WfDeferredInline wf_decl_vis wf_reset_decl_link_attrs wf_frame_sub wf_tok_is_atomic_kw BUSTER_WF_PROLOG_TRIM_MAX_MOPS BUSTER_WF_REALIGN_BYTES_MAX \
@@ -337,6 +338,9 @@ owner lower        WfEngine.decl_* WfEngine.emitting_deferred WfEngine.keep_fn_*
 owner type         WfEngine.structs WfEngine.struct_* WfEngine.members WfEngine.member_l1* WfEngine.memb_dirty* WfEngine.arr_* WfEngine.fn_sig* \
                    WfEngine.vec_type_* WfEngine.va_list_type WfEngine.lazy_structs
 owner lower        WfEngine.enum_const_*
+owner lower        WfEngine.constants WfEngine.const_lit_count WfEngine.const_object_count WfEngine.const_leaf_count WfEngine.const_local* \
+                   WfEngine.const_image_* WfEngine.const_lane_used WfEngine.const_not_null_count WfEngine.const_wanted* WfEngine.const_resolving WfEngine.const_unsure WfEngine.init_keeps_notes \
+                   WfConstTables.* WfConstLit.* WfConstObject.* WfConstLeaf.* WfConstLocal.*
 owner lower        WfEngine.stream_init* WfEngine.ginit* WfEngine.init_rep* WfEngine.init_note* WfEngine.init_whole_* WfEngine.init_self_* \
                    WfEngine.inl_* WfEngine.always_inline* WfEngine.lazy_proto* WfEngine.lazy_tok_* WfEngine.lazy_tile_used \
                    WfEngine.lazy_saved_locals
@@ -422,6 +426,8 @@ hook   intern     capture    inline     wf_opt_proto_changes buster-opt wf_opt_b
 hook   lower      capture    inline     wf_opt_bind_changes buster-opt wf_opt_b1_test
 hook   lower      capture    inline     wf_opt_changes_later buster-opt wf_opt_b1_test
 hook   lower      capture    inline     wf_opt_name_changes buster-opt wf_opt_b1_test
+hook   lower      capture    inline     wf_opt_reading_function buster-opt wf_opt_b1_test
+hook   lower      capture    inline     wf_opt_stored_functions buster-opt wf_opt_b1_test
 because lower captures each function's tokens, names and types as it reads them
 hook   lower      opt_state  type       WfOptFnDesc buster-opt wf_opt_b1_test
 hook   lower      opt_state  type       WfOptUnitStore buster-opt wf_opt_b1_test
