@@ -5276,7 +5276,7 @@ struct WfBatchDep
 #define BUSTER_WF_HDR_NOTE_EXACT 8u // its definition
 #define BUSTER_WF_HDR_NOTE_BITS 4u
 
-#define BUSTER_WF_HR_REC_STACK 8u
+#define BUSTER_WF_HR_REC_STACK (BUSTER_WF_MAX_INC_DEPTH + 1u)
 
 typedef struct WfHdrRecorder WfHdrRecorder;
 struct WfHdrRecorder

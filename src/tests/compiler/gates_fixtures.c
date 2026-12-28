@@ -2046,6 +2046,8 @@ struct WfFxBatch
     bool written;
     // Declarations of the group's headers must have waited for a unit that names them.
     bool waits;
+    // At least so many segments of its headers are recorded.
+    uint32_t segments;
     // -MD: the depfiles of the batch must be the same as alone too.
     bool depfiles;
     // A text that every object of the batch must hold.
@@ -2120,6 +2122,15 @@ static bool wf_fx_waited(const WfFx* fx)
     return wf_file_has(fx->log, " waited=") && !wf_file_has(fx->log, " waited=0 ");
 }
 
+// How many segments of headers were recorded in that batch.
+static uint32_t wf_fx_segments(const WfFx* fx)
+{
+    static const char name[] = " segments=";
+    char text[64];
+    wf_fx_string_at(fx->log, name, text, sizeof(text));
+    return text[0] != '\0' ? (uint32_t)strtoul(text + sizeof(name) - 1u, NULL, 10) : 0u;
+}
+
 // The group's units alone and as one batch give the same objects. Then buster-wf compiles them in one process with their headers in full
 // and on demand, in this order, backwards and shuffled (--check-batch), again with one object a unit.
 static void wf_fx_batch(WfFx* fx, const WfFxBatch* group)
@@ -2189,9 +2200,9 @@ static void wf_fx_batch(WfFx* fx, const WfFxBatch* group)
         if (wf_fx_need(fx, wf_mkdir_p(work) ? 0 : 1, "making a batch's directory") &&
             wf_fx_need(fx, wf_run_proc((char* const*)argv, work, NULL, fx->log, fx->log, NULL, 0u, BUSTER_WF_FX_TIMEOUT), what))
         {
-            if (group->waits && !wf_fx_waited(fx))
+            if ((group->waits && !wf_fx_waited(fx)) || wf_fx_segments(fx) < group->segments)
             {
-                wf_fx_fail(fx, "%s: no declaration waited:", what);
+                wf_fx_fail(fx, "%s: no declaration waited, or fewer than %u segments are recorded:", what, group->segments);
                 wf_fx_print_file(fx->log);
             }
             for (uint32_t u = 0u; u < group->unit_count; u += 1u)
@@ -2709,6 +2720,44 @@ static void wf_fx_batch_waiting(WfFx* fx)
     group.units[0] = names[BUSTER_WF_FX_COUNT(rows)];
     wf_fx_out(fx, path, "waiting/all.c");
     if (wf_fx_need(fx, ok && wf_write_text(path, all) ? 0 : 1, "writing waiting/"))
+    {
+        wf_fx_batch(fx, &group);
+    }
+}
+
+// Forty headers, each of which includes the next one: all are recorded, however deep they are.
+#define BUSTER_WF_FX_NESTED 40u
+
+static void wf_fx_batch_nested(WfFx* fx)
+{
+    WfFxBatch group = {
+        .name = "nested",
+        .written = true,
+        .waits = true,
+        .segments = BUSTER_WF_FX_NESTED,
+        .depfiles = true,
+        .unit_count = 4u,
+        .units = { "n0.c", "n1.c", "n2.c", "n3.c" },
+    };
+    char path[BUSTER_WF_FX_PATH], text[512], next[32];
+    wf_fx_out(fx, path, "nested");
+    bool ok = wf_mkdir_p(path);
+    for (uint32_t h = 0u; h < BUSTER_WF_FX_NESTED && ok; h += 1u)
+    {
+        snprintf(next, sizeof(next), "#include \"n%u.h\"\n", h + 1u);
+        snprintf(text, sizeof(text), "#ifndef N%u\n#define N%u %u\n%stypedef struct n%u { char c[N%u + 1]; } n%u;\nstatic inline int n%u_f(n%u* p) { return p->c[0] + N%u; }\n#endif\n",
+                 h, h, h, h + 1u < BUSTER_WF_FX_NESTED ? next : "", h, h, h, h, h, h);
+        wf_fx_out(fx, path, "nested/n%u.h", h);
+        ok = wf_write_text(path, text);
+    }
+    for (uint32_t u = 0u; u < group.unit_count && ok; u += 1u)
+    {
+        const uint32_t h = 3u + 11u * u;
+        snprintf(text, sizeof(text), "#include \"n0.h\"\nint use%u(n%u* p) { return n%u_f(p) + sizeof(*p); }\n", u, h, h);
+        wf_fx_out(fx, path, "nested/%s", group.units[u]);
+        ok = wf_write_text(path, text);
+    }
+    if (wf_fx_need(fx, ok ? 0 : 1, "writing nested/"))
     {
         wf_fx_batch(fx, &group);
     }
@@ -3260,6 +3309,7 @@ static void wf_fx_batches_run(WfFx* fx)
             wf_fx_batch(fx, &wf_fx_batches[i]);
         }
         wf_fx_batch_waiting(fx);
+        wf_fx_batch_nested(fx);
         wf_fx_batch_refused(fx);
         wf_fx_batch_huge(fx);
         wf_fx_batch_neighbours(fx);
