@@ -952,6 +952,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
     const bool is_med_dense = is_medium && ((init_flags & BUSTER_WF_INIT_DENSE_TILE) != 0u);
     eng->small_unit = is_small;
     eng->is_unity = is_unity;
+    const bool pack_tile = want_static_front && is_medium && !is_med_dense && (init_flags & BUSTER_WF_INIT_ALREADY_ZERO) != 0u;
     const uint32_t t1s_shift = is_small ? 10u : (is_medium ? 11u : (is_unity ? BUSTER_WF_T1S_UNITY_SHIFT : BUSTER_WF_T1S_DEFAULT_SHIFT));
     const uint32_t t1s_nsets = 1u << t1s_shift;
     const uint64_t t1s_bytes = (uint64_t)t1s_nsets * sizeof(WfT1Set8);
@@ -1277,21 +1278,10 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->pp_work_out = (WfPpTok*)wf_slab_alloc(s, (uint64_t)eng->pp_work_cap * sizeof(WfPpTok), 64u);
         eng->pp_spill_cap = 262144u;
         eng->pp_spill = (WfPpTok*)wf_slab_alloc(s, (uint64_t)eng->pp_spill_cap * sizeof(WfPpTok), 64u);
-        if (eng->tile != NULL)
-        {
-            const uint64_t tsz = (uint64_t)(BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD);
-            uint8_t* const b1d = (uint8_t*)wf_slab_alloc(s, tsz * 4u + 704u, 64u);
-            WfSlab* const b1k_s = (use_dense_huge && !is_batch_tier && !is_unity) ? ds : s;
-            uint8_t* const b1k = (uint8_t*)wf_slab_alloc(b1k_s, tsz + 704u, 64u);
-            eng->tile->buf1_data = b1d != NULL ? (uint32_t*)(b1d + 192u) : NULL;
-            eng->tile->buf1_kind = b1k != NULL ? (b1k + 704u) : NULL;
-            eng->tile->kind = eng->tile->kind_buf0;
-            eng->tile->tok_len = eng->tile->tok_len_buf0;
-            eng->tile->data = eng->tile->data_buf0;
-            eng->tile->alt_kind = eng->tile->buf1_kind;
-            eng->tile->alt_data = eng->tile->buf1_data;
-            eng->main_tile = eng->tile;
-        }
+        const uint64_t column_tokens = (uint64_t)(BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD);
+        uint8_t* const b1d = (uint8_t*)wf_slab_alloc(s, column_tokens * 4u + 704u, 64u);
+        WfSlab* const b1k_s = (use_dense_huge && !is_batch_tier && !is_unity) ? ds : s;
+        uint8_t* const b1k = (uint8_t*)wf_slab_alloc(b1k_s, column_tokens + 704u, 64u);
 
         eng->data_cap = BUSTER_WF_DATA_CAP;
         eng->data_sec = (uint8_t*)wf_slab_alloc(s, eng->data_cap, BUSTER_WF_HUGE_PAGE);
@@ -1386,6 +1376,30 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         }
         eng->vfs_floor = (uint32_t)vfs_slab.used;
         eng->vfs_used = eng->vfs_floor;
+        // Move the main tile's interning queues and structure masks into the page the
+        // engine already owns. The full token arrays extend into the sparse tail.
+        // Every header allocation skips the hole. Choose the backing before touching
+        // any bytes in the original reservation.
+        const uint32_t tile_at = (uint32_t)(BUSTER_WF_HUGE_PAGE - (160u << 10));
+        _Static_assert(sizeof(WfTile) <= BUSTER_WF_HUGE_PAGE + (416u << 10), "the tile fits the sparse tail");
+        const bool shared_tile = pack_tile && used_static_front && eng->vfs_floor <= tile_at &&
+                                 eng->vfs_hole_end >= tile_at + sizeof(WfTile) && eng->tile != NULL;
+        if (shared_tile)
+        {
+            eng->vfs_hole_start = tile_at;
+            eng->tile = (WfTile*)(void*)(vfs_slab.base + tile_at);
+        }
+        if (eng->tile != NULL)
+        {
+            eng->tile->buf1_data = b1d != NULL ? (uint32_t*)(b1d + 192u) : NULL;
+            eng->tile->buf1_kind = b1k != NULL ? (b1k + 704u) : NULL;
+            eng->tile->kind = eng->tile->kind_buf0;
+            eng->tile->tok_len = eng->tile->tok_len_buf0;
+            eng->tile->data = eng->tile->data_buf0;
+            eng->tile->alt_kind = eng->tile->buf1_kind;
+            eng->tile->alt_data = eng->tile->buf1_data;
+            eng->main_tile = eng->tile;
+        }
         // Appended after the hot tables so their addresses and cache placement are unchanged.
         eng->enum_const_pool = (uint64_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_ENUM_POOL * sizeof(uint64_t), 64u);
         eng->f64_ld_hi = (uint16_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_F64_POOL * sizeof(uint16_t), 64u);
@@ -1493,10 +1507,6 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
 #define BUSTER_WF_FIRST(pointer, bytes) { (void*)((uintptr_t)(pointer) & ~(uintptr_t)4095u), (bytes) }
                 const struct iovec first[] = {
                     BUSTER_WF_FIRST(t, 4096u),
-                    BUSTER_WF_FIRST(t->intern_id8_idxs, 4096u),
-                    BUSTER_WF_FIRST(t->intern_id24_idxs, 4096u),
-                    BUSTER_WF_FIRST(t->intern_int1_idxs, 4096u),
-                    BUSTER_WF_FIRST(t->semi_mask, 4096u),
                     BUSTER_WF_FIRST(t->rbrace_b0_mask, 4096u),
                     BUSTER_WF_FIRST(t->top_end_mask, 4096u),
                     BUSTER_WF_FIRST(t->amp_mask, 4096u),
@@ -1522,7 +1532,8 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
                     BUSTER_WF_FIRST(eng->elf_out, 4096u),
                 };
 #undef BUSTER_WF_FIRST
-                wf_map_ranges_cold(first, (uint32_t)(sizeof(first) / sizeof(first[0])));
+                const uint32_t skip = shared_tile ? 5u : 0u;
+                wf_map_ranges_cold(first + skip, (uint32_t)(sizeof(first) / sizeof(first[0])) - skip);
             }
             else if (is_unity)
             {
