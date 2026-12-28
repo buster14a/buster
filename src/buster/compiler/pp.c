@@ -1077,7 +1077,15 @@ static inline __attribute__((always_inline)) void wf_pp_install_macro_hashed(
                 }
                 if (BUSTER_UNLIKELY(eng->raw_body_count != 0u))
                 {
-                    wf_raw_mac_log_push_cold(eng, id, prev_mid, (uint16_t)mid, prev_def, 1u);
+                    if (prev_mid == 0u && prev_def == 0u && eng->raw_mac_birth != NULL &&
+                        eng->raw_mac_birth[id] == 0u && eng->raw_body_count < 0xfffeu)
+                    {
+                        eng->raw_mac_birth[id] = (uint16_t)eng->raw_body_count;
+                    }
+                    else
+                    {
+                        wf_raw_mac_log_push_cold(eng, id, prev_mid, (uint16_t)mid, prev_def, 1u);
+                    }
                 }
             }
             const bool has_line = ((mm.flags & BUSTER_WF_MAC_HAS_LINE) != 0u) ||
@@ -8386,7 +8394,9 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
             if (tok.kind == WF_TOK_MACRO_IDENT)
             {
                 const uint32_t id = tok.data;
-                const uint32_t mid = (id < BUSTER_WF_MAX_IDENTS && (((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u))
+                const uint32_t mid = (id < BUSTER_WF_MAX_IDENTS && (((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u) &&
+                                      (BUSTER_LIKELY(eng->raw_mac_epoch_plus1 == 0u) ||
+                                       (uint32_t)(uint16_t)(eng->raw_mac_birth[id] + 1u) <= eng->raw_mac_epoch_plus1))
                                          ? eng->macro_of_ident[id]
                                          : 0u;
                 if (mid == 0u || (tok.flags & BUSTER_WF_PP_NO_EXPAND) != 0u || wf_pp_hs_contains(eng, &tok, id))
@@ -17378,7 +17388,9 @@ static bool wf_pp_if_name_value(WfEngine* eng, const uint8_t* s, uint32_t ns, ui
 
 static inline bool wf_pp_id_is_macro_bit(const WfEngine* eng, uint32_t id)
 {
-    return id < BUSTER_WF_MAX_IDENTS && (((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u);
+    return id < BUSTER_WF_MAX_IDENTS && (((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u) &&
+           (BUSTER_LIKELY(eng->raw_mac_epoch_plus1 == 0u) ||
+            (uint32_t)(uint16_t)(eng->raw_mac_birth[id] + 1u) <= eng->raw_mac_epoch_plus1);
 }
 
 static inline bool wf_pp_single_is_plain(const WfEngine* eng, const WfMacro* mac)
@@ -18741,6 +18753,8 @@ static uint64_t wf_pp_flat_mac_mask_soa(const WfEngine* eng, const WfFlatSoA* cu
     const __m512i vkw0 = _mm512_set1_epi8((char)WF_TOK_KW_FIRST);
     const __m512i vkwr = _mm512_set1_epi8((char)(WF_TOK_KW_LAST - WF_TOK_KW_FIRST));
     const uint64_t* const mbits = eng->is_macro_bits;
+    const uint32_t epoch_lim = eng->raw_mac_epoch_plus1;
+    const uint16_t* const rmb = eng->raw_mac_birth;
     const uint32_t* const ds = cur->data;
     uint64_t any_mac = 0u;
     uint32_t w = 0u;
@@ -18759,7 +18773,11 @@ static uint64_t wf_pp_flat_mac_mask_soa(const WfEngine* eng, const WfFlatSoA* cu
             const uint32_t id = ds[i + b];
             const uint64_t ok_id = (uint64_t)(id < BUSTER_WF_MAX_IDENTS);
             const uint32_t sid = ok_id != 0u ? id : 0u;
-            const uint64_t is_m = (mbits[sid >> 6] >> (sid & 63u)) & ok_id;
+            uint64_t is_m = (mbits[sid >> 6] >> (sid & 63u)) & ok_id;
+            if (BUSTER_UNLIKELY(epoch_lim != 0u && is_m != 0u))
+            {
+                is_m &= (uint64_t)((uint32_t)(uint16_t)(rmb[sid] + 1u) <= epoch_lim);
+            }
             mm |= is_m << b;
         }
         mac_mask[w] = mm;
@@ -25616,7 +25634,7 @@ static __attribute__((noinline)) uint32_t wf_pp_expand_raw_to_tile(
             uint32_t out_cap_eff = max_tile;
             const WfMacFast* const restrict mac_fast_id = eng->mac_fast_id;
             const uint32_t mac_gen = eng->pp_macro_gen;
-            const uint32_t fast_gen_ok = (mac_gen < 65535u) ? mac_gen : 65535u;
+            const uint32_t fast_gen_ok = BUSTER_UNLIKELY(eng->raw_mac_epoch_plus1 != 0u) ? 0u : ((mac_gen < 65535u) ? mac_gen : 65535u);
             const __m512i vmac = _mm512_set1_epi8((char)WF_TOK_MACRO_IDENT);
             uint32_t in_i = 0u;
 
@@ -26655,6 +26673,10 @@ static void wf_raw_mac_log_push_cold(WfEngine* eng, uint32_t id, uint16_t old_mi
     }
     if (eng->raw_mac_log_count < eng->raw_mac_log_cap)
     {
+        if (eng->raw_mac_birth != NULL && id < BUSTER_WF_MAX_IDENTS && eng->raw_mac_birth[id] == 0u)
+        {
+            eng->raw_mac_birth[id] = 0xffffu;
+        }
         WfRawMacLog* const log = (WfRawMacLog*)eng->raw_mac_log;
         log[eng->raw_mac_log_count++] = (WfRawMacLog){
             .id_flags = (id & 0x3fffffffu) | (new_def != 0u ? (UINT32_C(1) << 30) : 0u) | (old_def != 0u ? (UINT32_C(1) << 31) : 0u),
@@ -26682,7 +26704,10 @@ static inline void wf_raw_mac_apply_state(WfEngine* eng, uint32_t id, uint16_t m
         {
             eng->is_macro_bits[id >> 6] |= bit;
             eng->macro_of_ident[id] = mid;
-            wf_pp_sync_mac_fast_raw(eng, mid, &eng->macros[mid]);
+            if (BUSTER_LIKELY(eng->mac_fast_id != NULL))
+            {
+                eng->mac_fast_id[id] = eng->mac_fast[mid];
+            }
         }
         else
         {
@@ -26694,7 +26719,7 @@ static inline void wf_raw_mac_apply_state(WfEngine* eng, uint32_t id, uint16_t m
     }
 }
 
-BUSTER_WF_COLD
+BUSTER_WF_WARM_FE
 static void wf_raw_mac_seek_cold(WfEngine* eng, uint32_t target_pos)
 {
     const WfRawMacLog* const log = (const WfRawMacLog*)eng->raw_mac_log;
@@ -26726,7 +26751,7 @@ static void wf_raw_mac_seek_cold(WfEngine* eng, uint32_t target_pos)
     }
 }
 
-BUSTER_WF_COLD
+BUSTER_WF_WARM_FE
 static uint32_t wf_materialize_raw_body_cold(
     WfEngine* eng, uint32_t rb_idx, uint8_t* dst_kind, uint32_t* dst_data, uint32_t dst_cap)
 {
@@ -26779,8 +26804,10 @@ static uint32_t wf_materialize_raw_body_cold(
             const bool sv_dep_cap = eng->pp_dep_capture_on;
             const bool sv_pp_prag = eng->pp_pragma_pending;
             const bool sv_mat = eng->raw_body_materializing;
+            const uint32_t sv_ep = eng->raw_mac_epoch_plus1;
 
             wf_raw_mac_seek_cold(eng, rb.mac_log_pos);
+            eng->raw_mac_epoch_plus1 = (rb_idx < 0xfffeu) ? (rb_idx + 1u) : 0xffffu;
 
             eng->raw_body_materializing = true;
             eng->hdr_rec_active = false;
@@ -26819,49 +26846,85 @@ static uint32_t wf_materialize_raw_body_cold(
                 tile->data = eng->raw_mat_data;
                 tile->count = 0u;
                 tile->dyn_line_count = 0u;
-                const uint32_t raw_cap = BUSTER_WF_TILE_MAX - 64u;
-                const uint32_t lex_n = wf_lex_tile(eng, 0u, raw_cap);
+                tile->saw_char = false;
+                bool saw_char = false;
+                const uint32_t raw_cap = BUSTER_WF_TILE_MAX - 2048u;
+                const uint32_t lex_n = wf_lex_tile_core(eng, 0u, raw_cap, &saw_char);
+                tile->count = lex_n;
+                tile->saw_char = saw_char;
+                memset(eng->raw_mat_kind + lex_n, 0, BUSTER_WF_TILE_PAD);
                 if (lex_n == 0u)
                 {
                     break;
                 }
                 wf_intern_tile(eng, 0u);
                 const uint32_t rn = tile->count;
+                bool any_mac = false;
                 if (eng->has_macros)
                 {
                     uint8_t* const rk = eng->raw_mat_kind;
                     const uint32_t* const rd = eng->raw_mat_data;
                     const uint64_t* const mbits = eng->is_macro_bits;
-                    for (uint32_t i = 0u; i < rn; i += 1u)
+                    const uint16_t* const rmb = eng->raw_mac_birth;
+                    const uint32_t ep_lim = eng->raw_mac_epoch_plus1;
+                    const __m512i v_id = _mm512_set1_epi8((char)WF_TOK_IDENT);
+                    const __m512i v_mac = _mm512_set1_epi8((char)WF_TOK_MACRO_IDENT);
+                    const __m512i v_kw0 = _mm512_set1_epi8((char)WF_TOK_KW_FIRST);
+                    const __m512i v_kwr = _mm512_set1_epi8((char)(WF_TOK_KW_LAST - WF_TOK_KW_FIRST));
+                    for (uint32_t base = 0u; base < rn; base += 64u)
                     {
-                        const uint8_t k = rk[i];
-                        if (k == WF_TOK_IDENT || k == WF_TOK_MACRO_IDENT || (k >= WF_TOK_KW_FIRST && k <= WF_TOK_KW_LAST))
+                        const uint32_t rem = rn - base;
+                        const uint64_t valid = rem >= 64u ? ~UINT64_C(0) : ((UINT64_C(1) << rem) - 1u);
+                        const __m512i vk = _mm512_loadu_si512((const void*)(rk + base));
+                        uint64_t m = ((uint64_t)_mm512_cmpeq_epi8_mask(vk, v_id) |
+                                      (uint64_t)_mm512_cmpeq_epi8_mask(vk, v_mac) |
+                                      (uint64_t)_mm512_cmple_epu8_mask(_mm512_sub_epi8(vk, v_kw0), v_kwr)) & valid;
+                        while (m != 0u)
                         {
-                            const uint32_t id = rd[i];
-                            const bool is_m = (id < BUSTER_WF_MAX_IDENTS) && (((mbits[id >> 6] >> (id & 63u)) & 1u) != 0u);
+                            const uint32_t idx = base + (uint32_t)_tzcnt_u64(m);
+                            m &= m - 1u;
+                            const uint32_t id = rd[idx];
+                            const bool is_m = (id < BUSTER_WF_MAX_IDENTS) &&
+                                              (((mbits[id >> 6] >> (id & 63u)) & 1u) != 0u) &&
+                                              (rmb == NULL || (uint32_t)(uint16_t)(rmb[id] + 1u) <= ep_lim);
                             if (is_m)
                             {
-                                rk[i] = WF_TOK_MACRO_IDENT;
+                                rk[idx] = WF_TOK_MACRO_IDENT;
+                                any_mac = true;
                             }
-                            else if (k == WF_TOK_MACRO_IDENT)
+                            else if (rk[idx] == WF_TOK_MACRO_IDENT)
                             {
-                                rk[i] = wf_kw_kind_for_eng(eng, id);
+                                rk[idx] = wf_kw_kind_for_eng(eng, id);
                             }
                         }
                     }
                 }
-                tile->kind = dst_kind;
-                tile->data = dst_data;
-                const bool is_end = (eng->lex_pos >= (uint64_t)eng->cur_src_end);
-                out_n = wf_pp_expand_raw_to_tile(eng, eng->raw_mat_kind, eng->raw_mat_data, rn, 0u, out_n, out_n, is_end);
-                if (BUSTER_UNLIKELY(eng->pp_pragma_pending))
+                if (!any_mac)
                 {
-                    out_n = wf_pp_pragma_ops_cold(eng, out_n);
+                    if (BUSTER_UNLIKELY(out_n + rn > dst_cap))
+                    {
+                        wf_fail_cold(eng, "materialized raw body exceeds tile capacity");
+                        break;
+                    }
+                    memcpy(dst_kind + out_n, eng->raw_mat_kind, rn);
+                    memcpy(dst_data + out_n, eng->raw_mat_data, (size_t)rn * sizeof(uint32_t));
+                    out_n += rn;
                 }
-                if (BUSTER_UNLIKELY(out_n > dst_cap))
+                else
                 {
-                    wf_fail_cold(eng, "materialized raw body exceeds tile capacity");
-                    break;
+                    tile->kind = dst_kind;
+                    tile->data = dst_data;
+                    const bool is_end = (eng->lex_pos >= (uint64_t)eng->cur_src_end);
+                    out_n = wf_pp_expand_raw_to_tile(eng, eng->raw_mat_kind, eng->raw_mat_data, rn, 0u, out_n, out_n, is_end);
+                    if (BUSTER_UNLIKELY(eng->pp_pragma_pending))
+                    {
+                        out_n = wf_pp_pragma_ops_cold(eng, out_n);
+                    }
+                    if (BUSTER_UNLIKELY(out_n > dst_cap))
+                    {
+                        wf_fail_cold(eng, "materialized raw body exceeds tile capacity");
+                        break;
+                    }
                 }
             }
 
@@ -26886,6 +26949,7 @@ static uint32_t wf_materialize_raw_body_cold(
             eng->pp_dep_capture_on = sv_dep_cap;
             eng->pp_pragma_pending = sv_pp_prag;
             eng->raw_body_materializing = sv_mat;
+            eng->raw_mac_epoch_plus1 = sv_ep;
         }
     }
     return out_n;

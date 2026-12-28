@@ -2480,70 +2480,130 @@ static inline __attribute__((always_inline)) void wf_def_commit_macro(
             _mm_storeu_si128((__m128i*)(mp + 16), _mm_set_epi32(0, (int)vb, (int)va, 0));
             _mm_storeu_si128((__m128i*)(mp + 32), _mm_setzero_si128());
             mf64 = 0u;
-            const uint8_t* const rp = eng->src + va;
-            if (vb == 6u && memcmp(rp, "static", 6u) == 0)
+            const uint8_t* rp = eng->src + va;
+            uint32_t rl = vb;
+            while (rl > 0u && (rp[0] == ' ' || rp[0] == '\t'))
             {
-                wf_raw_mac_note_def(eng, id, name, name_len, 1u);
+                rp += 1u;
+                rl -= 1u;
             }
-            else if ((vb == 6u && memcmp(rp, "inline", 6u) == 0) ||
-                     (vb == 8u && memcmp(rp, "__inline", 8u) == 0) ||
-                     (vb == 10u && memcmp(rp, "__inline__", 10u) == 0))
+            while (rl > 0u && (rp[rl - 1u] == ' ' || rp[rl - 1u] == '\t' || rp[rl - 1u] == '\r' || rp[rl - 1u] == '\n'))
             {
-                wf_raw_mac_note_def(eng, id, name, name_len, 2u);
+                rl -= 1u;
             }
-            else if ((vb == 13u && memcmp(rp, "static inline", 13u) == 0) ||
-                     (vb == 17u && memcmp(rp, "static __inline__", 17u) == 0))
+            uint8_t si_kind = 0u;
+            if (rl == 6u && memcmp(rp, "static", 6u) == 0)
             {
-                wf_raw_mac_note_def(eng, id, name, name_len, 3u);
+                si_kind = 1u;
+            }
+            else if ((rl == 6u && memcmp(rp, "inline", 6u) == 0) ||
+                     (rl == 8u && memcmp(rp, "__inline", 8u) == 0) ||
+                     (rl == 10u && memcmp(rp, "__inline__", 10u) == 0))
+            {
+                si_kind = 2u;
+            }
+            else if ((rl == 13u && memcmp(rp, "static inline", 13u) == 0) ||
+                     (rl == 17u && memcmp(rp, "static __inline__", 17u) == 0) ||
+                     (rl == 15u && memcmp(rp, "static __inline", 15u) == 0))
+            {
+                si_kind = 3u;
+            }
+            else if (rl > 7u && memcmp(rp, "inline ", 7u) == 0 && memcmp(rp + 7u, "__attribute__", 13u) == 0 && rl >= 20u)
+            {
+                si_kind = 2u;
+            }
+            else if (eng->raw_static_mac_count != 0u && rl >= 1u && rl <= 24u)
+            {
+                for (uint32_t mi = 0u; mi < eng->raw_static_mac_count; mi += 1u)
+                {
+                    if (rl == eng->raw_static_mac_len[mi] && memcmp(rp, eng->raw_static_mac_name[mi], rl) == 0)
+                    {
+                        si_kind = eng->raw_static_mac_kind[mi];
+                        break;
+                    }
+                }
+            }
+            if (si_kind != 0u)
+            {
+                wf_raw_mac_note_def(eng, id, name, name_len, si_kind);
             }
             else if (BUSTER_UNLIKELY(eng->raw_static_mac_count != 0u))
             {
                 wf_raw_mac_unmark(eng, id);
             }
-            if (!eng->pp_has_unbalanced_brace_macro)
+            if (!eng->pp_has_unbalanced_brace_macro && rl != 0u)
             {
-                int32_t bbal = 0;
-                int32_t bmin = 0;
-                uint8_t in_q = 0u;
-                for (uint32_t bi = 0u; bi < vb; bi += 1u)
+                bool maybe_brace = true;
+                if (BUSTER_LIKELY(rl <= 64u))
                 {
-                    const uint8_t bc = rp[bi];
-                    if (in_q != 0u)
-                    {
-                        if (bc == '\\' && bi + 1u < vb)
-                        {
-                            bi += 1u;
-                        }
-                        else if (bc == in_q)
-                        {
-                            in_q = 0u;
-                        }
-                    }
-                    else if (bc == '"' || bc == '\'')
-                    {
-                        in_q = bc;
-                    }
-                    else if (bc == '{')
-                    {
-                        bbal += 1;
-                    }
-                    else if (bc == '}')
-                    {
-                        bbal -= 1;
-                        if (bbal < bmin)
-                        {
-                            bmin = bbal;
-                        }
-                    }
-                    else if (bc == '%' && ((bi + 1u < vb && rp[bi + 1u] == '>') || (bi > 0u && rp[bi - 1u] == '<')))
-                    {
-                        bmin = -1;
-                        break;
-                    }
+                    const __m512i vr = _mm512_maskz_loadu_epi8(
+                        rl == 64u ? ~(__mmask64)0 : (__mmask64)((UINT64_C(1) << rl) - 1u), rp);
+                    const uint64_t mb = (uint64_t)_mm512_cmpeq_epi8_mask(vr, _mm512_set1_epi8('{')) |
+                                        (uint64_t)_mm512_cmpeq_epi8_mask(vr, _mm512_set1_epi8('}')) |
+                                        (uint64_t)_mm512_cmpeq_epi8_mask(vr, _mm512_set1_epi8('%'));
+                    maybe_brace = (mb != 0u);
                 }
-                if (bbal != 0 || bmin < 0)
+                if (BUSTER_UNLIKELY(maybe_brace))
                 {
-                    eng->pp_has_unbalanced_brace_macro = true;
+                    int32_t bbal = 0;
+                    int32_t bmin = 0;
+                    uint8_t in_q = 0u;
+                    for (uint32_t bi = 0u; bi < rl; bi += 1u)
+                    {
+                        const uint8_t bc = rp[bi];
+                        if (in_q != 0u)
+                        {
+                            if (bc == '\\' && bi + 1u < rl)
+                            {
+                                bi += 1u;
+                            }
+                            else if (bc == in_q)
+                            {
+                                in_q = 0u;
+                            }
+                        }
+                        else if (bc == '/' && bi + 1u < rl && rp[bi + 1u] == '/')
+                        {
+                            break;
+                        }
+                        else if (bc == '/' && bi + 1u < rl && rp[bi + 1u] == '*')
+                        {
+                            bi += 2u;
+                            while (bi + 1u < rl && !(rp[bi] == '*' && rp[bi + 1u] == '/'))
+                            {
+                                bi += 1u;
+                            }
+                            if (bi + 1u < rl)
+                            {
+                                bi += 1u;
+                            }
+                        }
+                        else if (bc == '"' || bc == '\'')
+                        {
+                            in_q = bc;
+                        }
+                        else if (bc == '{')
+                        {
+                            bbal += 1;
+                        }
+                        else if (bc == '}')
+                        {
+                            bbal -= 1;
+                            if (bbal < bmin)
+                            {
+                                bmin = bbal;
+                            }
+                        }
+                        else if (bc == '%' && ((bi + 1u < rl && rp[bi + 1u] == '>') || (bi > 0u && rp[bi - 1u] == '<')))
+                        {
+                            bmin = -1;
+                            break;
+                        }
+                    }
+                    if (bbal != 0 || bmin < 0)
+                    {
+                        eng->pp_has_unbalanced_brace_macro = true;
+                    }
                 }
             }
         }
@@ -2562,7 +2622,14 @@ static inline __attribute__((always_inline)) void wf_def_commit_macro(
         eng->macro_pdep[mid] = 0u;
         if (BUSTER_UNLIKELY(eng->raw_body_count != 0u))
         {
-            wf_raw_mac_log_push_cold(eng, id, (uint16_t)old_mid, (uint16_t)mid, old_def, 1u);
+            if (old_mid == 0u && old_def == 0u && eng->raw_mac_birth != NULL && eng->raw_mac_birth[id] == 0u && eng->raw_body_count < 0xfffeu)
+            {
+                eng->raw_mac_birth[id] = (uint16_t)eng->raw_body_count;
+            }
+            else
+            {
+                wf_raw_mac_log_push_cold(eng, id, (uint16_t)old_mid, (uint16_t)mid, old_def, 1u);
+            }
         }
         if (track_dh)
         {

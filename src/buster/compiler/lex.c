@@ -7687,6 +7687,16 @@ static uint32_t wf_raw_body_alloc_cold(WfEngine* eng, uint32_t lb_pos, uint32_t 
             eng->raw_body_cap = cap;
         }
     }
+    if (eng->raw_mac_birth == NULL && eng->raw_bodies != NULL)
+    {
+        void* const bm = mmap(NULL, (size_t)BUSTER_WF_MAX_IDENTS * sizeof(uint16_t), PROT_READ | PROT_WRITE,
+                              MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        if (bm != MAP_FAILED)
+        {
+            (void)madvise(bm, (size_t)BUSTER_WF_MAX_IDENTS * sizeof(uint16_t), MADV_NOHUGEPAGE);
+            eng->raw_mac_birth = (uint16_t*)bm;
+        }
+    }
     if (eng->raw_bodies != NULL && eng->raw_body_count < eng->raw_body_cap)
     {
         const WfIncFrame* const fr = &eng->inc_stack[eng->inc_depth];
@@ -7725,7 +7735,7 @@ static uint64_t wf_lex_brace_event_cold(WfEngine* eng, uint32_t tok_start, uint3
         const uint8_t k = kinds[ti];
         if (k == WF_TOK_LBRACE)
         {
-            if (bd == 0)
+            if (bd == 0 && !eng->pp_has_unbalanced_brace_macro)
             {
                 // Check if tokens before `ti` in this buffer form a deferrable static/inline function header ending in `)`.
                 uint32_t j = ti;
@@ -7924,12 +7934,16 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
     uint8_t* const out_len = tile->tok_len;
     uint32_t* const out_data = tile->data;
 #if !BUSTER_WF_CXX
-    const bool can_raw_skip = !eng->hdr_rec_active && !eng->pp_dep_capture_on && !eng->raw_body_materializing &&
+    const bool can_raw_skip = (eng->lazy_static_fns || eng->inc_depth > 0u) &&
+                              !eng->hdr_rec_active && !eng->pp_dep_capture_on && !eng->raw_body_materializing &&
                               !eng->pp_has_unbalanced_brace_macro && !eng->batch_ident_persist && !eng->pipe_active
 #if BUSTER_WF_OPT
                               && eng->opt == NULL
 #endif
                               ;
+    int32_t raw_bd = can_raw_skip ? eng->lex_raw_bdepth : -1;
+    const uint64_t raw_en_mask = can_raw_skip ? ~UINT64_C(0) : 0u;
+    const uint64_t tail_safe = eng->raw_body_materializing ? (len >= 64u ? len - 64u : 0u) : UINT64_MAX;
 #endif
 
     const __m512i lut_lo = _mm512_load_si512((const void*)wf_ascii_lut_lo);
@@ -7966,10 +7980,12 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
         // When materializing a mid-file raw body slice, mask lanes past len to 0 so no bytes past `}` leak in.
         _mm_prefetch((const char*)(src + pos + 1024u), _MM_HINT_T0);
         __m512i v = _mm512_loadu_si512((const void*)(src + pos));
-        if (BUSTER_UNLIKELY(pos + 64u > len))
+#if !BUSTER_WF_CXX
+        if (BUSTER_UNLIKELY(pos > tail_safe))
         {
             v = _mm512_maskz_mov_epi8((__mmask64)((UINT64_C(1) << (len - pos)) - 1u), v);
         }
+#endif
         __m512i cls = _mm512_or_si512(_mm512_permutex2var_epi8(lut_lo, v, lut_hi), _mm512_and_si512(v, v_80));
 
         uint64_t ws = (uint64_t)_mm512_testn_epi8_mask(cls, cls);
@@ -8265,20 +8281,35 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
             }
             count += ntok;
 #if !BUSTER_WF_CXX
-            if (can_raw_skip)
             {
                 const uint64_t m_br = (uint64_t)_mm512_mask_cmple_epu8_mask(
-                    (__mmask64)starts, _mm512_sub_epi8(cls, _mm512_set1_epi8(WF_TOK_LBRACE)), _mm512_set1_epi8(1));
+                    (__mmask64)(starts & raw_en_mask), _mm512_sub_epi8(cls, _mm512_set1_epi8(WF_TOK_LBRACE)), _mm512_set1_epi8(1));
                 if (BUSTER_UNLIKELY(m_br != 0u))
                 {
-                    tile->count = count;
-                    const uint64_t skip_to = wf_lex_brace_event_cold(eng, count - ntok, count, len);
-                    if (BUSTER_UNLIKELY(skip_to != 0u))
+                    const uint64_t m_lb = (uint64_t)_mm512_mask_cmpeq_epi8_mask((__mmask64)m_br, cls, _mm512_set1_epi8(WF_TOK_LBRACE));
+                    const uint64_t m_rb = m_br & ~m_lb;
+                    const int32_t nr = (int32_t)__builtin_popcountll(m_rb);
+                    if (BUSTER_LIKELY(raw_bd > nr))
                     {
-                        count = tile->count;
-                        pos = skip_to;
-                        prev_len = 0u;
-                        continue;
+                        raw_bd += (int32_t)__builtin_popcountll(m_lb) - nr;
+                    }
+                    else if (m_lb == 0u)
+                    {
+                        raw_bd = 0;
+                    }
+                    else
+                    {
+                        eng->lex_raw_bdepth = raw_bd;
+                        tile->count = count;
+                        const uint64_t skip_to = wf_lex_brace_event_cold(eng, count - ntok, count, len);
+                        raw_bd = eng->lex_raw_bdepth;
+                        if (BUSTER_UNLIKELY(skip_to != 0u))
+                        {
+                            count = tile->count;
+                            pos = skip_to;
+                            prev_len = 0u;
+                            continue;
+                        }
                     }
                 }
             }
@@ -8417,8 +8448,25 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
                     saw_char = true;
                 }
                 tile->count = count;
+                const uint32_t rare_prev_c = count;
                 pos = wf_consume_special_rare(eng, pos);
                 count = tile->count;
+#if !BUSTER_WF_CXX
+                if (raw_bd >= 0 && count > rare_prev_c)
+                {
+                    for (uint32_t ri = rare_prev_c; ri < count; ri += 1u)
+                    {
+                        if (out_kind[ri] == WF_TOK_LBRACE)
+                        {
+                            raw_bd += 1;
+                        }
+                        else if (out_kind[ri] == WF_TOK_RBRACE && raw_bd > 0)
+                        {
+                            raw_bd -= 1;
+                        }
+                    }
+                }
+#endif
                 len = (uint64_t)eng->cur_src_end;
                 if (BUSTER_UNLIKELY(eng->lex_stopped_at_dir || eng->failed))
                 {
@@ -8479,6 +8527,12 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
         }
     }
 
+#if !BUSTER_WF_CXX
+    if (raw_bd >= 0)
+    {
+        eng->lex_raw_bdepth = raw_bd;
+    }
+#endif
     eng->lex_pos = pos < len ? pos : len;
     tile->count = count;
     *saw_char_io = saw_char;

@@ -3851,6 +3851,8 @@ struct WfEngine
     uint32_t raw_mac_log_count;
     uint32_t raw_mac_log_cap;
     uint32_t raw_mac_cursor;
+    uint16_t* raw_mac_birth;
+    uint32_t raw_mac_epoch_plus1;
     uint8_t* raw_mat_kind;
     uint8_t* raw_mat_len;
     uint32_t* raw_mat_data;
@@ -5974,8 +5976,8 @@ static void wf_pre_undo_memb_cold(WfEngine* eng, uint32_t idx, uint32_t ins_w, b
 
 BUSTER_WF_PRESERVE_COLD static void wf_unit_resolve_unity_cold(WfEngine* eng);
 BUSTER_WF_COLD static void wf_raw_mac_log_push_cold(WfEngine* eng, uint32_t id, uint16_t old_mid, uint16_t new_mid, uint32_t old_def, uint32_t new_def);
-BUSTER_WF_COLD static void wf_raw_mac_seek_cold(WfEngine* eng, uint32_t target_pos);
-BUSTER_WF_COLD static uint32_t wf_materialize_raw_body_cold(WfEngine* eng, uint32_t rb_idx, uint8_t* dst_kind, uint32_t* dst_data, uint32_t dst_cap);
+BUSTER_WF_WARM_FE static void wf_raw_mac_seek_cold(WfEngine* eng, uint32_t target_pos);
+BUSTER_WF_WARM_FE static uint32_t wf_materialize_raw_body_cold(WfEngine* eng, uint32_t rb_idx, uint8_t* dst_kind, uint32_t* dst_data, uint32_t dst_cap);
 
 static inline void wf_raw_mac_note_def(WfEngine* eng, uint32_t id, const uint8_t* name, uint32_t name_len, uint8_t kind)
 {
