@@ -15786,10 +15786,6 @@ static void wf_pp_handle_pragma_cold(WfEngine* eng, uint64_t q, uint64_t next)
         {
             if (kw_len == 4u && memcmp(src + kw_s, "pack", 4u) == 0)
             {
-                if (BUSTER_UNLIKELY(eng->hdr_rec_active))
-                {
-                    wf_hdr_rec_abort_cold(eng);
-                }
                 const uint32_t code = wf_pp_pragma_pack_code_cold(eng, p, next);
                 if (code != UINT32_MAX)
                 {

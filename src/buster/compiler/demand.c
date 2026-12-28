@@ -259,6 +259,18 @@ struct WfDemand
     uint32_t names[BUSTER_WF_MAX_IDENTS + 64u]; // declared names that the unit mentions, each once
 };
 
+// The names of waiting macros are not entered in the filter of defined names one by one, so it lets every question through as long
+// as macros can wait. It stays so until a unit starts with an empty one.
+static inline void wf_dm_open_filter(WfEngine* eng)
+{
+    if (!eng->dm_bloom_full)
+    {
+        memset(eng->defined_bloom, 0xff, sizeof(eng->defined_bloom));
+        eng->dm_bloom_full = true;
+    }
+}
+
+// The state is there from the first header on that a unit takes again, so it may come in the middle of a unit.
 BUSTER_WF_COLD
 static WfDemand* wf_dm_ensure_cold(WfEngine* eng)
 {
@@ -273,6 +285,7 @@ static WfDemand* wf_dm_ensure_cold(WfEngine* eng)
             (void)madvise(p, sizeof(WfDemand), MADV_NOHUGEPAGE);
             dm = (WfDemand*)p;
             eng->dm = dm;
+            wf_dm_open_filter(eng);
         }
     }
     return dm;
@@ -342,11 +355,9 @@ static inline void wf_dm_begin_unit(WfEngine* eng)
         dm->cond_quiet = false;
         memset(dm->cond_need, 0, sizeof(dm->cond_need));
         memset(dm->cond_have, 0, sizeof(dm->cond_have));
-        if (eng->dm_on && !eng->dm_bloom_full)
+        if (eng->dm_on)
         {
-            // The names of waiting macros are not entered one by one, so the filter lets every question through. It stays so.
-            memset(eng->defined_bloom, 0xff, sizeof(eng->defined_bloom));
-            eng->dm_bloom_full = true;
+            wf_dm_open_filter(eng);
         }
     }
 }
