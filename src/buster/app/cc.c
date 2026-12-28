@@ -224,6 +224,7 @@ static int wf_cc_main(int argc, char** argv)
     uint32_t tile_target = 0u;
     bool pipe_mode = false;
     bool hdr_compose = true;
+    bool demand = true;
 
     cli->tool = "buster-cc";
     for (int i = 1; i < argc; i += 1)
@@ -244,6 +245,10 @@ static int wf_cc_main(int argc, char** argv)
         else if (strcmp(a, "--no-preamble-pool") == 0)
         {
             preamble_pool = false;
+        }
+        else if (strcmp(a, "--no-demand") == 0)
+        {
+            demand = false;
         }
         else if (strcmp(a, "--preamble-stats") == 0)
         {
@@ -300,7 +305,8 @@ static int wf_cc_main(int argc, char** argv)
                 eng->hdr_compose = hdr_compose;
                 eng->batch_mode = manifest.job_count > 1u;
                 eng->batch_large = manifest.job_count >= 256u;
-                eng->pre_pool_off = !preamble_pool;
+                eng->pre_pool_off = !preamble_pool || demand;
+                eng->dm_on = demand;
                 if (!wf_manifest_run(eng, cli, &manifest))
                 {
                     result = 1;
@@ -507,7 +513,8 @@ static int wf_cc_main(int argc, char** argv)
                 eng->hdr_compose = hdr_compose;
                 eng->batch_mode = in_count > 1u;
                 eng->batch_large = in_count >= BUSTER_WF_BATCH_MIN_UNITS;
-                eng->pre_pool_off = !preamble_pool;
+                eng->pre_pool_off = !preamble_pool || demand;
+                eng->dm_on = demand;
 
                 if (BUSTER_UNLIKELY(eng->batch_large) && wf_cc_try_batch_grouped_cold(eng, cli, in_count, in_files, out_path, &result))
                 {

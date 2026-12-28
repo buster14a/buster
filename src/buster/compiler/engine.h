@@ -3841,6 +3841,9 @@ struct WfEngine
     uint64_t memb_heap_sz;
     uint32_t vfs_base;
     bool static_front;
+    // Header declarations on demand (demand.c): the index, and whether this process uses it.
+    bool dm_on;
+    struct WfDemand* dm;
 #if BUSTER_WF_CXX
     CxxUnit cxx;
 #endif
@@ -4980,6 +4983,7 @@ struct WfPredefSnap
 // #4961 compositional replay: a recording keeps each #include in its header's own text as an include point instead
 // of the child's tokens, so its variant does not depend on its children's state. At replay the directive is run
 // again from a continuation frame, and each segment after it is checked against the macro state the child left.
+typedef struct WfDemand WfDemand;
 typedef struct WfHdrIncPoint WfHdrIncPoint;
 struct WfHdrIncPoint
 {
@@ -5004,7 +5008,8 @@ struct WfHdrIncPoint
     uint32_t dx_resume;        // resumes, so the child's files stay out of the variant, and the variant's dep files up to
     uint32_t df_end;           // this include point: its segment's end in them
     uint8_t cached_is_angled;  // 1 if literal <...>, 0 if literal "..."
-    uint8_t cached_pad[3];
+    uint8_t cached_pad;
+    uint16_t dm_seg;           // the segment after this include point in the index of demand.c: its number + 1, 0 = untried
 };
 
 typedef struct WfHdrDep WfHdrDep;
@@ -5110,6 +5115,7 @@ struct WfHdrVariant
     uint32_t batch_tok_epoch;
     uint16_t baked_seg0; // 0 = untried, 0xffff = ineligible, else (index + 1) in pool->baked_segs
     uint16_t val_seg0;   // 0 = untried, 0xfffe = trivially valid, 0xffff = ineligible, else (index + 1) in pool->baked_val_segs
+    uint16_t dm_seg0;    // its first segment in the index of demand.c: the number + 1, 0 = untried
 };
 
 typedef struct WfHdrInoSlot WfHdrInoSlot;

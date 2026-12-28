@@ -757,6 +757,7 @@ static inline uint32_t wf_intern_one(WfEngine* eng, const uint8_t* p, uint32_t l
 #include <buster/compiler/integer.c>
 #include <buster/compiler/lex.c>
 #include <buster/compiler/intern.c>
+#include <buster/compiler/demand.c>
 #include <buster/compiler/pp.c>
 #if BUSTER_WF_CXX
 #include <buster/compiler/cxx/text.c>
@@ -4878,6 +4879,7 @@ static void wf_pop_unity_data_cold(WfEngine* eng)
 static bool wf_compile_memory(WfEngine* eng, bool timed)
 {
     wf_prepare_unit_cold(eng);
+    wf_dm_begin_unit(eng);
 #if BUSTER_WF_OPT
     wf_opt_begin_unit_cold(eng);
 #endif
@@ -5118,7 +5120,7 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
 
         WfTile* const tile = eng->tile;
         const bool has_defer = eng->pp_deferred_macro && eng->pp_deferred_pos < fill;
-        const uint32_t lower_end = has_defer ? eng->pp_deferred_pos : fill;
+        uint32_t lower_end = has_defer ? eng->pp_deferred_pos : fill;
         const uint32_t defer_n = fill - lower_end;
         if (lower_end == 0u)
         {
@@ -5154,6 +5156,29 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
                     wf_pre_mark_cap_id(pp, td[ti]);
                 }
             }
+        }
+
+        // The header declarations that this tile's tokens name join it before it is lowered (demand.c).
+        const bool demand = eng->dm != NULL && eng->dm->act_count != 0u;
+        if (demand)
+        {
+            const uint32_t added = wf_dm_fill_cold(eng, lower_end);
+            for (uint32_t dk = 0u; dk < tile->dyn_line_count; dk += 1u)
+            {
+                tile->dyn_line_idx[dk] += added;
+            }
+            lower_end += added;
+            fill += added;
+            eng->pp_deferred_pos += has_defer ? added : 0u;
+            pending_exp += added;
+            if (eng->failed)
+            {
+                break;
+            }
+        }
+        else if (eng->dm != NULL)
+        {
+            eng->dm->filled = true;
         }
 
         const uint32_t ps_st = wf_perf_push(eng, WF_STG_STRUCT);
@@ -5198,6 +5223,11 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
         {
             eng->stats.struct_ns += t3 - t2;
             eng->stats.lower_ns += t4 - t3;
+        }
+
+        if (demand && !true_eof)
+        {
+            wf_dm_consumed_cold(eng, consumed);
         }
 
         if (consumed < lower_end || (defer_n > 0u && !true_eof))

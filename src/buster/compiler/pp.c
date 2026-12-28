@@ -3081,6 +3081,7 @@ static void wf_hdr_rec_finish_cold(WfEngine* eng)
                     v->batch_tok_epoch = 0u;
                     v->baked_seg0 = 0u;
                     v->val_seg0 = 0u;
+                    v->dm_seg0 = 0u;
                     v->tok_start = pool->tok_used;
                     v->tok_count = rec->tok_count;
                     if (rec->tok_count > 0u)
@@ -4817,8 +4818,17 @@ static uint32_t wf_hdr_replay_seg_cold(WfEngine* eng, const WfHdrVariant* v, uin
         tile->saw_float = true;
     }
 
-    // 5. Blast post-PP tokens directly into WfTile (pure 2x memcpy when tok_batch_ok && !has_i64 && !has_f64!).
-    const uint32_t nt = sg.tok_b - sg.tok_a;
+    // 5. Blast post-PP tokens directly into WfTile (pure 2x memcpy when tok_batch_ok && !has_i64 && !has_f64!), unless
+    // they can wait in the pool for a mention (demand.c).
+    uint32_t nt = sg.tok_b - sg.tok_a;
+    if (eng->dm_on && nt > 0u && tok_batch_ok && !parent_rec)
+    {
+        uint16_t* const slot = seg == 0u ? &pool->vars[(uint32_t)(v - pool->vars)].dm_seg0 : &pool->ips[v->ip_start + seg - 1u].dm_seg;
+        if (wf_dm_activate_cold(eng, v, seg, slot, v->tok_start + sg.tok_a, v->tok_start + sg.tok_b, fill, i64_base, f64_base))
+        {
+            nt = 0u;
+        }
+    }
     const uint32_t max_tile = BUSTER_WF_TILE_MAX - 64u;
     const uint32_t avail = max_tile > fill ? (max_tile - fill) : 0u;
     const uint32_t fit = nt < avail ? nt : avail;
