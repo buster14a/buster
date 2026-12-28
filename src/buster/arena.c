@@ -7,7 +7,6 @@
 #define _GNU_SOURCE
 #endif
 #include "arena_internal.h"
-#include <assert.h>
 #include <cpuid.h>
 #include <elf.h>
 #include <errno.h>

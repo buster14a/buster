@@ -7,7 +7,6 @@
 #define _GNU_SOURCE
 #endif
 #include "lane_internal.h"
-#include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
