@@ -900,9 +900,9 @@ static bool wf_opt_inline_only(const WfGateCfg* cfg)
     return ok;
 }
 
-// The direct calls in OBJ, as objdump reads its instructions: "CALLER CALLEE" a line, and for a function's address "CALLER &CALLEE". A
-// call that has a relocation names its callee there.
-static WfFxLines wf_opt_inline_calls(const WfGateCfg* cfg, const char* obj, const char* log)
+// A sibling jump is still a call for the inlining tests. For TAIL distinguish "CALLER >CALLEE" from
+// "CALLER CALLEE" and record indirect targets as "*". A function's address is "CALLER &CALLEE".
+static WfFxLines wf_opt_inline_calls(const WfGateCfg* cfg, const char* obj, const char* log, bool tail)
 {
     WfFxLines calls = { 0 };
     char out[PATH_MAX], line[1024], caller[256] = "", callee[256];
@@ -910,7 +910,9 @@ static WfFxLines wf_opt_inline_calls(const WfGateCfg* cfg, const char* obj, cons
     char* av[] = { "objdump", "-dr", "--no-show-raw-insn", (char*)obj, NULL };
     FILE* const fp = wf_run_proc(av, cfg->tmp_dir, NULL, out, log, NULL, 0u, 30u) == 0 ? fopen(out, "r") : NULL;
     calls.ok = fp != NULL;
-    bool is_call = false; // the last instruction was one
+    bool is_call = false;
+    bool leave = false;
+    bool jump = false;
     while (fp != NULL && fgets(line, sizeof(line), fp) != NULL)
     {
         const char* const relocation = strstr(line, "R_X86_64_");
@@ -923,13 +925,20 @@ static WfFxLines wf_opt_inline_calls(const WfGateCfg* cfg, const char* obj, cons
         else if (insn == NULL)
         {
             is_call = false;
+            leave = false;
             (void)sscanf(line, "%*x <%255[^>]>:", caller);
         }
         else
         {
             const bool is_lea = strncmp(insn + 1, "lea ", 4u) == 0;
-            is_call = strncmp(insn + 1, "call ", 5u) == 0;
-            named = is_call && sscanf(insn + 1, "call %*x <%255[^>]>", callee) == 1 && strchr(callee, '+') == NULL;
+            jump = leave && strncmp(insn + 1, "jmp ", 4u) == 0;
+            leave = strncmp(insn + 1, "leave", 5u) == 0;
+            is_call = jump || strncmp(insn + 1, "call ", 5u) == 0;
+            named = is_call && sscanf(insn + 1, "%*s %*x <%255[^>]>", callee) == 1 && strchr(callee, '+') == NULL;
+            if (tail && is_call && strchr(insn, '*') != NULL)
+            {
+                wf_fx_add(&calls, "%s %s*", caller, jump ? ">" : "");
+            }
             if (is_lea && strchr(insn, '#') != NULL && sscanf(strchr(insn, '#'), "# %*x <%255[^>]>", callee) == 1 && strchr(callee, '+') == NULL)
             {
                 wf_fx_add(&calls, "%s &%s", caller, callee);
@@ -937,7 +946,7 @@ static WfFxLines wf_opt_inline_calls(const WfGateCfg* cfg, const char* obj, cons
         }
         if (named)
         {
-            wf_fx_add(&calls, "%s %s", caller, callee);
+            wf_fx_add(&calls, "%s %s%s", caller, tail && jump ? ">" : "", callee);
         }
     }
     if (fp != NULL)
@@ -1008,7 +1017,7 @@ static bool wf_opt_inline_sizes(const WfGateCfg* cfg)
         ok = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0;
         // Sorted, the ones of each kind follow each other in the same order.
         WfFxLines lines = wf_fx_view(obj, WF_FX_SIZES);
-        WfFxLines called = wf_opt_inline_calls(cfg, obj, log);
+        WfFxLines called = wf_opt_inline_calls(cfg, obj, log, false);
         uint32_t first[KINDS] = { 0 };
         uint32_t count[KINDS] = { 0 };
         for (uint32_t i = lines.count; i > 0u; i -= 1u)
@@ -1164,7 +1173,7 @@ static bool wf_opt_struct_copies(const WfGateCfg* cfg)
 static bool wf_opt_inline_letters(const WfGateCfg* cfg, const char* obj, const char* log, uint32_t letter, uint32_t* callers, char* wrong, size_t cap)
 {
     WfFxLines symbols = wf_fx_view(obj, WF_FX_KINDS);
-    WfFxLines calls = wf_opt_inline_calls(cfg, obj, log);
+    WfFxLines calls = wf_opt_inline_calls(cfg, obj, log, false);
     const bool ok = symbols.ok && calls.ok;
     size_t used = 0u;
     *callers = 0u;
@@ -2971,13 +2980,20 @@ static bool wf_opt_periodic(const WfGateCfg* cfg)
 static bool wf_opt_tail(const WfGateCfg* cfg)
 {
     // Indexed by the number of calls from the first function to the second.
-    static const char* const pairs[][16] = {
+    static const char* const pairs[][32] = {
         { "count count", "total total", "turn turn", "stack stack", "fill fill", "cancel cancel",
           "product product", "bits bits", "both both", "route route", "drain drain", NULL },
         { "fib fib", "local local", "parameter parameter", "dynamic dynamic", "vla vla", "aligned aligned", "twice twice",
           "replaceable replaceable", "variadic variadic", "duplicate duplicate", "after after",
-          "rounded rounded", "odd even", "even odd", NULL },
+          "rounded rounded", "odd >even", "even >odd", "cycle >*", "start >*", "swap >*", "shuffle digits", "shuffle >digits",
+          "short_frame digits", "escape read_local", "variable read_at", "allocated read_at", "realigned read_at",
+          "second odd", "from_var odd", "to_var var", "convert odd", "work odd", "discard odd", NULL },
         { "mixed mixed", NULL },
+    };
+    static const char* const disabled[][32] = {
+        { "odd >even", "even >odd", "cycle >*", "start >*", "swap >*", "shuffle >digits", NULL },
+        { "count count", "odd even", "even odd", "cycle *", "start *", "swap *", NULL },
+        { "shuffle digits", NULL },
     };
     char src[PATH_MAX], obj[PATH_MAX], exe[PATH_MAX], want[PATH_MAX], out[PATH_MAX], log[PATH_MAX];
     snprintf(src, sizeof(src), "%s/src/samples/compiler/opt/exec/tail.c", cfg->repo);
@@ -2990,39 +3006,44 @@ static bool wf_opt_tail(const WfGateCfg* cfg)
     char* ld[] = { obj, "-o", exe, NULL };
     bool ok = wf_run_proc(cc, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 &&
               wf_link(cfg, ld, true, cfg->tmp_dir, log, 60u) && wf_opt_run_to(exe, cfg->tmp_dir, want) == 0;
-    for (uint32_t k = 0u; k < 2u && ok; k += 1u)
+    for (uint32_t k = 0u; k < 3u && ok; k += 1u)
     {
+        const char* const (*checks)[32] = k == 2u ? disabled : pairs;
         char* av[] = { (char*)cfg->wf_opt_cc_bin, "-std=gnu17", "-O2", "--opt-strict", "--opt-verify",
-                       k == 0u ? "-finline" : "-fno-inline", "-c", src, "-o", obj, NULL };
+                       k == 0u ? "-finline" : "-fno-inline", "-c", src, "-o", obj,
+                       k == 0u ? NULL : "-fno-optimize-sibling-calls", k == 1u ? "-foptimize-sibling-calls" : NULL, NULL };
         if (wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) != 0)
         {
             ok = false;
             break;
         }
-        WfFxLines calls = wf_opt_inline_calls(cfg, obj, log);
+        WfFxLines calls = wf_opt_inline_calls(cfg, obj, log, true);
         ok = calls.ok;
         for (uint32_t expected = 0u; expected < sizeof(pairs) / sizeof(pairs[0]) && ok; expected += 1u)
         {
-            for (uint32_t i = 0u; pairs[expected][i] != NULL; i += 1u)
+            for (uint32_t i = 0u; checks[expected][i] != NULL; i += 1u)
             {
                 uint32_t found = 0u;
                 for (uint32_t c = 0u; c < calls.count; c += 1u)
                 {
-                    found += strcmp(calls.line[c], pairs[expected][i]) == 0;
+                    found += strcmp(calls.line[c], checks[expected][i]) == 0;
                 }
                 if (found != expected)
                 {
-                    fprintf(stderr, "[self] FAIL: tail.c %s %s has %u calls, expected %u\n", av[5], pairs[expected][i], found, expected);
+                    fprintf(stderr, "[self] FAIL: tail.c %s %s has %u transfers, expected %u\n", k == 2u ? av[10] : av[5], checks[expected][i], found, expected);
                     ok = false;
                 }
             }
         }
         wf_fx_free(&calls);
-        ok = ok && wf_link(cfg, ld, false, cfg->tmp_dir, log, 60u) && wf_opt_run_to(exe, cfg->tmp_dir, out) == 0 && wf_files_equal(want, out);
+        if (k != 2u)
+        {
+            ok = ok && wf_link(cfg, ld, false, cfg->tmp_dir, log, 60u) && wf_opt_run_to(exe, cfg->tmp_dir, out) == 0 && wf_files_equal(want, out);
+        }
     }
     if (ok)
     {
-        printf("  [self] self tail calls (#6538) match clang at depth 40000000 and keep the expected calls PASS\n");
+        printf("  [self] self, mutual and indirect tail calls (#6538) match clang to depth 40000001 and keep the expected calls and jumps PASS\n");
     }
     else
     {

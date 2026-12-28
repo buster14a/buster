@@ -20,7 +20,28 @@ at the result width because the new order can overflow earlier. In `fib(n-1) + f
 
 The call and definition must agree on parameter and result types. B1 keeps calls for replaceable definitions, variable
 arguments, stack objects (even fixed ones), wide or aggregate values, label addresses, assembly, indirect calls and
-functions that can return twice or call one that can. Calls of other functions follow the ordinary inlining rules below.
+functions that can return twice or call one that can.
+
+## Sibling calls (#6538)
+
+After inlining and register allocation, K-Emit can end a function with a jump to another function or through a pointer.
+The IR must return exactly the call's result (or both return void), either immediately or through a return block
+whose only work is selecting that result on this edge. K-Emit checks the IR even if a conversion or later computation
+would leave the result in the same machine register. It drops the result copies and the return edge for that path.
+
+This covers fixed-prototype scalar SysV calls. K-Emit keeps calls with narrow results, stack objects including
+addressable parameters, dynamic allocation, realigned frames, wide or aggregate values, variable arguments, label
+addresses or returns-twice functions. Wavefront rejects Win64 `ms_abi` in the front end, including pointer types.
+
+The usual parallel copies set the argument registers. Stack arguments go to the named incoming slots at `rbp+16`
+and above, after K-Emit has read the parameters. If even one slot would need padding or more space, the call stays.
+An indirect target goes into `r11` before restoring the saved registers. After `leave`, `rsp` points at the original
+return address with the same alignment as on entry. The jump pushes nothing, so each cycle needs only its largest
+frame. The unwind row for the caller covers the entire jump, then the body row resumes if another block follows.
+
+`-fno-optimize-sibling-calls` disables **both** the B1 self transformation and K-Emit's sibling jumps.
+`-foptimize-sibling-calls` enables them again. The last flag wins, independently of `-fno-inline`.
+`wf_gates --only self` inspects the transfers in `opt/exec/tail.c` and compares its deep runs with clang.
 
 ## Inlined calls in optimized code (#6090)
 
