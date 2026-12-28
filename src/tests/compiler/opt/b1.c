@@ -3455,10 +3455,10 @@ static bool b1_run_label_diff_refusal(void)
     return ok;
 }
 
-// Suite 1i: a compare-exchange ends its block and needs two more (#6259). 300 in a function are more than the 512 that one is given at
-// first, so B1 gives up in the middle and lowers it again with more room. In the first unit the second of an exchange's two blocks is
-// the one that is missing, and in the other, whose `?:` makes three, the first. Each has builders of its own: they keep what they get.
-static bool b1_run_exchange_room(void)
+// Suite 1i: retries with more room. Each compare-exchange needs two more blocks (#6259), so 300 exceed the initial 512.
+// The first unit runs out on the second block of an exchange. In the next, the three blocks of `?:` shift that to the first.
+// Give each unit its own builders since they keep their enlarged buffers.
+static bool b1_run_capacity_retries(void)
 {
 #define BUSTER_B1_EXCHANGES(BEFORE)                                                                          \
     "#define E __atomic_compare_exchange_n(p, p, *p + 1, 0, 5, 5),\n"                                        \
@@ -3467,17 +3467,54 @@ static bool b1_run_exchange_room(void)
     "int many(int* p) { return " BEFORE " E100 E100 E100 *p; }\n"                                            \
     "int main(void) { int x = 5; int was = 4; int n = many(&x) + x; /* 610 */\n"                             \
     "                 n += __atomic_compare_exchange_n(&x, &was, 1, 0, 5, 5) * 1000; return n * 1000 + was; }\n"
-    static const char* const src[2] = { BUSTER_B1_EXCHANGES(""), BUSTER_B1_EXCHANGES("*p ? 1 : 2,") };
+    // Each ++*p takes eight instructions. The address of p in the final *p needs the first slot beyond the initial 8192.
+    static const char load[] =
+        "short g, *p = &g;\n"
+        "#define X ++*p,\n"
+        "#define X4 X X X X\n"
+        "#define X16 X4 X4 X4 X4\n"
+        "#define X64 X16 X16 X16 X16\n"
+        "#define X256 X64 X64 X64 X64\n"
+        "int main(void) { return X256 X256 X256 X256 *p; }\n";
+    // 480 increments of a bit-field, then loads of a field that isn't at its object's start. PAD moves where the draft ends:
+    // with two adds, at the address of g.b (the case of #6606's fix), and with none or one, at another instruction.
+    // The increments add up to 29232 and the loads to 18.
+#define BUSTER_B1_FIELD_LOADS(PAD)                                                                           \
+    "struct S { unsigned f : 7; unsigned b : 7; };\n"                                                        \
+    "struct G { int a; int b; };\n"                                                                          \
+    "static struct G g = { 1, 3 };\n"                                                                        \
+    "#define B r += ++s->b;\n"                                                                               \
+    "#define B10 B B B B B B B B B B\n"                                                                      \
+    "#define B80 B10 B10 B10 B10 B10 B10 B10 B10\n"                                                          \
+    "int many(struct S* s) { int r = 0; B80 B80 B80 B80 B80 B80 " PAD                                        \
+    " r += g.b + g.b + g.b + g.b + g.b + g.b; return r; }\n"                                                 \
+    "int main(void) { struct S s = { 1, 2 }; return many(&s); }\n"
+    static const struct
+    {
+        const char* name;
+        const char* src;
+        uint32_t functions;
+        int result;
+    } cases[] = {
+        { "exchange_second_block", BUSTER_B1_EXCHANGES(""), 2u, 610305 },
+        { "exchange_first_block", BUSTER_B1_EXCHANGES("*p ? 1 : 2,"), 2u, 610305 },
+        { "load_after_full_draft", load, 1u, 1024 },
+        { "field_load_after_full_draft", BUSTER_B1_FIELD_LOADS(""), 2u, 29250 },
+        { "field_load_one_add_later", BUSTER_B1_FIELD_LOADS("r = r + 1;"), 2u, 29251 },
+        { "field_load_two_adds_later", BUSTER_B1_FIELD_LOADS("r = r + 1; r = r + 1;"), 2u, 29252 },
+    };
+#undef BUSTER_B1_FIELD_LOADS
 #undef BUSTER_B1_EXCHANGES
     bool ok = true;
-    for (uint32_t u = 0u; u < 2u && ok; u += 1u)
+    for (uint32_t u = 0u; u < sizeof(cases) / sizeof(cases[0]) && ok; u += 1u)
     {
+        const char* const name = cases[u].name;
         WfOptModule mod;
         WfOptSsaBuilder ssa;
         WfOptIrArena scratch;
         if (!wf_opt_mod_init(&mod, UINT64_C(8) << 20) || !wf_opt_ssa_init(&ssa, UINT64_C(4) << 20) || !wf_opt_ir_arena_init(&scratch, UINT64_C(4) << 20))
         {
-            fprintf(stderr, "FAIL [exchange_room]: allocation failed\n");
+            fprintf(stderr, "FAIL [%s]: allocation failed\n", name);
             ok = false;
         }
         else
@@ -3486,13 +3523,14 @@ static bool b1_run_exchange_room(void)
             WfOptInterpResult r;
             memset(&st, 0, sizeof(st));
             memset(&r, 0, sizeof(r));
-            const bool built = b1_compile_and_build_mem("exchange_room", src[u], &mod, &ssa, &st) && wf_opt_verify_module(&scratch, &mod).ok;
-            ok = built && st.refused_fns == 1u && st.refusal_counts[WF_B1_REFUSE_CAP_EXCEEDED] == 1u && mod.func_count == 2u &&
-                 b1_run_interp_main(&mod, "exchange_room", &r) && r.exit_code == 610305;
+            const bool built = b1_compile_and_build_mem(name, cases[u].src, &mod, &ssa, &st) && wf_opt_verify_module(&scratch, &mod).ok;
+            ok = built && st.refused_fns == 1u && st.refusal_counts[WF_B1_REFUSE_CAP_EXCEEDED] == 1u && mod.func_count == cases[u].functions &&
+                 b1_run_interp_main(&mod, name, &r) && r.exit_code == cases[u].result;
             if (!ok)
             {
-                fprintf(stderr, "FAIL [exchange_room]: unit %u: %u refusals, %u of them for room, %u functions, main returns %d (want 1, 1, 2, 610305)%s\n", u, st.refused_fns,
-                        st.refusal_counts[WF_B1_REFUSE_CAP_EXCEEDED], mod.func_count, r.exit_code, built ? "" : ", and the unit isn't built or verified");
+                fprintf(stderr, "FAIL [%s]: %u refusals, %u of them for room, %u functions, main returns %d (want 1, 1, %u, %d)%s\n", name, st.refused_fns,
+                        st.refusal_counts[WF_B1_REFUSE_CAP_EXCEEDED], mod.func_count, r.exit_code, cases[u].functions, cases[u].result,
+                        built ? "" : ", and the unit isn't built or verified");
             }
             wf_opt_interp_result_destroy(&r);
             wf_opt_ir_arena_destroy(&scratch);
@@ -3502,7 +3540,7 @@ static bool b1_run_exchange_room(void)
     }
     if (ok)
     {
-        printf("[exchange_room] PASS (300 exchanges, refused at the first and at the second of an exchange's blocks, are lowered again and right)\n");
+        printf("[capacity_retries] PASS (both exchange blocks, and loads of a global and of its field with a full instruction buffer)\n");
     }
     return ok;
 }
@@ -4454,7 +4492,7 @@ int main(int argc, char** argv)
         {
             all_ok = false;
         }
-        if (!b1_run_exchange_room())
+        if (!b1_run_capacity_retries())
         {
             all_ok = false;
         }
