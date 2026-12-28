@@ -1,5 +1,5 @@
 # Which file each definition goes to when Mod 3 takes the base's files apart (#6269, docs/modules.md, "Mod 3: the base"). restructure.c reads it, and
-# says there what each line means. The line `staged` above keeps it out of force: `apply --staged` takes the line away.
+# says there what each line means. In force since December 28, 2026. A list that is only tried begins with the line `staged`.
 
 file src/buster/string.h
 to src/buster/string.h *
@@ -23,6 +23,7 @@ file src/buster/cpu.h
 to src/buster/cpu.c *
 in src/buster/cpu.h BUSTER_HOST_BASELINE BUSTER_HOST_BASELINE_CODE HostTier HostCpu host_cpu_read host_tier_select host_tier_start host_tier_exit host_tier_unbuilt host_tier_unbuilt_zen5
 declare BUSTER_HOST_BASELINE BUSTER_HOST_BASELINE_DECLARED
+without buster-wf* its test of the selection is a program of its own now, src/tests/cpu.c
 include src/buster/cpu.c
 
 file src/buster/os.h
