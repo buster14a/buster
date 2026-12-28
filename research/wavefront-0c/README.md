@@ -56,6 +56,8 @@ All of this is measured on the 9700X in total cycles, user and kernel (`research
 - **The second bound** takes the prototype and removes every cycle that it spends on managing headers. It has none of the oracle's own cost, which reads the needed
   declarations as text in every file.
 - **The last column** is an imaginary compiler that gets all headers for nothing. Even that one stays below 2x on every batch.
+- **Reading a header once has no single waste to remove.** It costs 10.1 M cycles for musl's headers, 6.0 M for Lua's and 3.2 M for c-testsuite's. In Lua's, the largest of its
+  functions has 9% of it and the third largest 6%.
 
 To double musl, a design would have to reach the first bound *and* cut a quarter of the work on the files' own text. For Lua it is half, for c-testsuite 85%.
 
@@ -108,7 +110,7 @@ It is safe for the same reason in each case: what can't be proved harmless doesn
 without a mention, or a declaration whose types aren't all known is replayed in full, as before. That is exactly what `main` diagnoses in a declaration that
 nothing uses. A file that fails is compiled again the ordinary way, so its messages are `main`'s.
 
-The code is `src/buster/compiler/demand.c` (2243 lines) and the walk in `src/buster/compiler/pp.c`. The guide is
+The code is `src/buster/compiler/demand.c` (2,243 lines) and the walk in `src/buster/compiler/pp.c`. The guide is
 `docs/commands/wavefront-throughput.md`, "Headers on demand".
 
 **What each step gave**, musl in millions of instructions: replay alone (`main --no-preamble-pool`) 402.2; with the preamble pool (`main`) 284.9;
