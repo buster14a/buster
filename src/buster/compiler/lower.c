@@ -9588,6 +9588,12 @@ enum
     WF_OPERAND_SCALAR = WF_OPERAND_ARITHMETIC | WF_OPERAND_POINTER,
 };
 
+// Whether each of the types whose words are combined in TYPES is an integer that a register holds: every operator but `*x` takes it.
+static inline __attribute__((always_inline)) bool wf_operands_are_plain(uint32_t types)
+{
+    return (types & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID | BUSTER_WF_TY_FLOAT)) == 0u;
+}
+
 BUSTER_WF_PRESERVE_COLD_OZ
 static uint32_t wf_operand_class_cold(const WfEngine* eng, uint32_t type)
 {
@@ -18185,16 +18191,21 @@ static void wf_fail_void_operand_cold(WfEngine* eng)
 BUSTER_WF_PRESERVE_TAIL_COLD
 static WfExprInfo wf_expr_binary_cold(WfEngine* eng, uint8_t op, WfExprInfo a, WfExprInfo b)
 {
+    // Two integers can't break a rule here.
+    const bool plain = wf_operands_are_plain(a.type.word | b.type.word);
     const bool pa = wf_type_is_pointer(a.type);
     const bool pb = wf_type_is_pointer(b.type);
-    const bool va = wf_ty_is_vector(eng, a.type.word);
-    const bool vb = wf_ty_is_vector(eng, b.type.word);
-    const bool complex = wf_ty_is_complex(eng, a.type.word) || wf_ty_is_complex(eng, b.type.word);
+    const bool va = !plain && wf_ty_is_vector(eng, a.type.word);
+    const bool vb = !plain && wf_ty_is_vector(eng, b.type.word);
+    const bool complex = !plain && (wf_ty_is_complex(eng, a.type.word) || wf_ty_is_complex(eng, b.type.word));
     WfType t = wf_type_int(WF_RANK_INT, false);
     if (op == WF_TOK_LAND || op == WF_TOK_LOR)
     {
-        (void)wf_operand_invalid_cold(eng, a.type.word, WF_OPERAND_SCALAR, BUSTER_WF_VEC_CAST_ERROR);
-        (void)wf_operand_invalid_cold(eng, b.type.word, WF_OPERAND_SCALAR, BUSTER_WF_VEC_CAST_ERROR);
+        if (!plain)
+        {
+            (void)wf_operand_invalid_cold(eng, a.type.word, WF_OPERAND_SCALAR, BUSTER_WF_VEC_CAST_ERROR);
+            (void)wf_operand_invalid_cold(eng, b.type.word, WF_OPERAND_SCALAR, BUSTER_WF_VEC_CAST_ERROR);
+        }
     }
     else if (BUSTER_UNLIKELY(op != WF_TOK_QUESTION && (a.category == WF_CAT_VOID || b.category == WF_CAT_VOID)))
     {
@@ -18217,7 +18228,7 @@ static WfExprInfo wf_expr_binary_cold(WfEngine* eng, uint8_t op, WfExprInfo a, W
         }
         t = op == WF_TOK_EQ || op == WF_TOK_NE || !has_operator ? t : wf_type_arithmetic(eng, a.type, b.type);
     }
-    else if (!va && !vb && wf_binop_operands_invalid_cold(eng, op, a.type.word, b.type.word))
+    else if (!plain && !va && !vb && wf_binop_operands_invalid_cold(eng, op, a.type.word, b.type.word))
     {
         // It has failed, or the checks are off.
     }
@@ -18261,7 +18272,7 @@ static WfExprInfo wf_expr_prefix_cold(WfEngine* eng, uint8_t op, WfExprInfo x, W
                           : op == BUSTER_WF_TYPE_INVERT  ? WF_TOK_BITNOT
                           : op == BUSTER_WF_TYPE_NOT     ? WF_TOK_LNOT
                                                          : WF_TOK_EOF;
-    if (wf_unary_invalid_cold(eng, unary, x.type.word))
+    if ((unary == WF_TOK_STAR || (unary != WF_TOK_EOF && !wf_operands_are_plain(x.type.word))) && wf_unary_invalid_cold(eng, unary, x.type.word))
     {
         result = wf_expr_value(wf_type_int(WF_RANK_INT, false));
     }
@@ -18279,6 +18290,10 @@ static WfExprInfo wf_expr_prefix_cold(WfEngine* eng, uint8_t op, WfExprInfo x, W
         if (BUSTER_UNLIKELY(x.type.word == wf_ty_void() && result.category != WF_CAT_VOID))
         {
             wf_fail_void_operand_cold(eng);
+        }
+        else if (BUSTER_LIKELY((cast.word & BUSTER_WF_TY_STRUCT) == 0u))
+        {
+            // The usual cast: neither to a union nor to a struct.
         }
         else if (wf_cast_to_union_cold(eng, cast.word))
         {
@@ -19148,6 +19163,12 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
                     fstk[top].lhs_done = 1u;
                     cur_s = fstk[top].rhs_s;
                     cur_e = fstk[top].rhs_e;
+                    if (cur_s + 1u == cur_e && (kinds[cur_s] == WF_TOK_INT || kinds[cur_s] == WF_TOK_CHAR))
+                    {
+                        // A number needs no look for operators.
+                        x = wf_expr_number_cold(eng, kinds[cur_s], datas[cur_s]);
+                        continue;
+                    }
                     break;
                 }
                 const uint8_t bop = fstk[top].bin_op;
