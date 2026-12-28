@@ -112,7 +112,8 @@ use the pool. It also needs less memory (17.7 MiB in place of 31.6 on musl), but
 | Objects of all eight corpora, byte for byte | 1,593 of 1,594 equal |
 | Random orders and random subsets of the three batches (120 batches, 36,502 objects) | equal but for `iconv.o`, 25 times |
 | Generated headers and files, compared with `main` in objects, messages and exit codes: 3,600 batches on the final build, 26,172 objects, 293 batches with errors | no difference. Nor in 6,100 batches on the builds before it, since the one bug below |
-| The same with very small tables, so that every limit is hit, and with all identifiers dropped every 23 files (1,400 batches) | no difference |
+| The three batches under 19 sets of options each, forced includes among them (19,247 objects) | no difference; two failing batches stop at another file, as explained below |
+| The generator again, with very small tables, so that every limit is hit, and with all identifiers dropped every 23 files (1,400 batches) | no difference |
 | `wf_gates`, all fifteen default gates, ASan, UBSan and LSan included | all pass |
 | `wf_gates --only msan,equiv,tsan` | all pass |
 | `wf_gates --arch v3`, the AVX2 version: build, self, ctest, lua, musl, san | all pass |
@@ -122,7 +123,7 @@ use the pool. It also needs less memory (17.7 MiB in place of 31.6 on musl), but
 symbols are created later, so the string table lists them in another order. Code, data, symbols and relocations are the same.
 
 **One difference in errors:** in a batch of 256 files or more, `main` sorts the files by their includes, so the first error reported can be a later file's. The prototype
-keeps the given order.
+keeps the given order, as `main --no-preamble-pool` does. With that option both write the same objects and messages.
 
 The fuzzer found one real bug during the work, a waiting macro that did not replace a different definition from the file's own text. It is fixed, and the
 generator now covers that case.
@@ -149,6 +150,7 @@ generator now covers that case.
 | Reuse the lowering of repeated statements | Already refuted: 27 to 36% of `sqlite3.c`'s body tokens repeat, worth 1 to 3% (`wavefront-4961-unit-template-census-2026-12-21`) |
 | Process several files a phase at a time, for the instruction cache | An instruction of musl takes 5 to 17% longer than one of `sqlite3.c` on this host, file I/O taken out, which bounds it here. Worth another look on Zen 5, where instruction cache misses are four to six times as frequent as modelled here |
 | Fewer or smaller memory pages | On c-testsuite, a bare process that touches the same memory needs 1.2 to 1.4 of its 6 ms. 4 KiB pages in place of 2 MiB ones: no change |
+| A profile-guided build or layout | Already measured: 0.6% from clang's (#5248), 1.3% from BOLT (`wavefront-5822-multi-token-lowerer-2026-12-22`) |
 | Remove one overhead that all code shares | There is none. Pushes and pops are 5 to 7% of instructions, stack loads 5 to 6%, register moves about 10%, loads of engine pointers 1 to 2% |
 
 ## Recommendation
@@ -171,7 +173,8 @@ CL=/path/to/clang-23.1.4/bin/clang PIN_KIT=/path/to/pin research/wavefront-0c/to
 It builds pinned `main` and the head with the production flags, fetches the pinned inputs, compares all objects and times both cold. Tools, all in
 `research/wavefront-0c/tools`:
 
-- `xcold.c`: the cold timer. `objcmp.py`: objects against `main`. `shufcmp.py`: random orders and subsets. `fuzz_headers.py`: the generator of headers.
+- `xcold.c`: the cold timer. `objcmp.py`: objects against `main`. `shufcmp.py`: random orders and subsets. `flagcmp.py`: other options.
+  `fuzz_headers.py`: the generator of headers.
 - `pmu`: the software counters, a Pin tool. `spmu.py`, `pm.sh`: run it and compare two builds by function. `stages.py`: the table by stage.
 - `oracle_env.py`, `oracle_bodies.py`: the source trees behind the bounds.
 
