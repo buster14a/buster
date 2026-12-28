@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// Try with -fno-inline at -O0 and -O2. Definitions on both sides of
+// Try with and without -fno-inline at -O0 and -O2. Definitions on both sides of
 // the region, two callers of one helper, and an unrelated effect.
 extern int unknown(int);
 extern int square(int) __attribute__((const));

@@ -530,6 +530,7 @@ struct WfSpmdAccess
 
 struct WfSpmdSummaries
 {
+    uint16_t* calls;
     uint32_t line;
     WfSpmdAccess* uses[];
 };

@@ -977,10 +977,12 @@ static void wf_spmd_callee(WfOptCodegen* cg, const WfSpmdLoop* loop, uint32_t fi
     if (mc->spmd == NULL)
     {
         const size_t size = sizeof(*mc->spmd) + (size_t)eng->opt->store.fn_count * sizeof(*mc->spmd->uses);
-        mc->spmd = wf_grow_alloc_cold(eng, size);
+        const size_t calls = (size_t)mc->ident_cap * sizeof(*mc->ident_fn_cache);
+        mc->spmd = wf_grow_alloc_cold(eng, size + calls);
         if (mc->spmd != NULL)
         {
-            memset(mc->spmd, 0, size);
+            memset(mc->spmd, 0, size + calls);
+            mc->spmd->calls = (uint16_t*)((uint8_t*)mc->spmd + size);
         }
     }
     if (mc->spmd == NULL)
@@ -992,12 +994,20 @@ static void wf_spmd_callee(WfOptCodegen* cg, const WfSpmdLoop* loop, uint32_t fi
         mc->spmd->line = loop->line;
         const WfOptMark mark = wf_opt_codegen_mark(eng, fn->name_id);
         const WfInline saved = mc->inl;
+        // A cached direct call may ask for an inline body. Let the draft
+        // resolve prototypes without reading or recording inline decisions.
+        uint16_t* const cache = mc->ident_fn_cache;
+        const uint32_t cap = mc->fn_cache_cap;
+        mc->ident_fn_cache = mc->spmd->calls;
+        mc->fn_cache_cap = 0u;
         mc->inl = (WfInline){ 0 };
         mc->skip_finalize = true;
         mc->roomy = true;
         eng->tile->kind = cg->own_kind;
         eng->tile->data = cg->own_data;
         const bool read = wf_b1_sink_lower_fn(mc, fi);
+        mc->ident_fn_cache = cache;
+        mc->fn_cache_cap = cap;
         if (!eng->failed)
         {
             if (!read || mc->last_unread)
