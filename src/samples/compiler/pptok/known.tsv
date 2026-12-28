@@ -10,13 +10,7 @@
 #5564	&&&	live-operator,live-operator-body	1
 // #5915: universal character names and UTF-8 in identifiers.
 #5915	\xc3\xa9	name,name-body,if,if-argument,if-body,if-elif,if-parentheses,if-and,if-or,if-or-body,if-choice,if-defined,if-defined-bare	refused
-#5915	\\u00e9	str,str-nested,str-body	"\\u00e9"
-#5915	\\u00e9	str-variadic	"\\u00e9, z"
-#5915	\\u00e9	str-neighbours	"( \\u00e9 )"
 #5915	\\u00e9	name,name-body,if,if-argument,if-body,if-elif,if-parentheses,if-and,if-or,if-or-body,if-choice,if-defined,if-defined-bare	refused
-#5915	\\ud800x	str,str-nested,str-body	"\\ud800x"
-#5915	\\ud800x	str-variadic	"\\ud800x, z"
-#5915	\\ud800x	str-neighbours	"( \\ud800x )"
 #5915	\\ud800x	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
 // #5917: a malformed escape in a string literal.
 #5917	"\\x"	live,live-argument,live-body	0
@@ -33,9 +27,12 @@
 #5917	L"\\x"	live-function,live-static	1
 #5917	U"\\ud800"	live,live-argument,live-body	0
 #5917	U"\\ud800"	live-function,live-static	1
-#5917	\\u12	str,str-nested,str-body	"\\u12"
-#5917	\\u12	str-variadic	"\\u12, z"
-#5917	\\u12	str-neighbours	"( \\u12 )"
+#5917	\\u12	str,str-nested,str-body	"\x12"
+#5917	\\u12	str-variadic	"\x12, z"
+#5917	\\u12	str-neighbours	"( \x12 )"
+#5917	\\ud800x	str,str-nested,str-body	"\xed\xa0\x80x"
+#5917	\\ud800x	str-variadic	"\xed\xa0\x80x, z"
+#5917	\\ud800x	str-neighbours	"( \xed\xa0\x80x )"
 // #5921: the constraints on # and ## in a replacement list.
 #5921	#	unused-function	1
 #5921	##	str-body	""

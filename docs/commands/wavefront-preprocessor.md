@@ -417,6 +417,9 @@ after expansion refuses it.
 - **Stray bytes** (#5450, and the control bytes but NUL, tab, LF, VT, FF and CR, #5914): always a `WF_TOK_STRAY`, which `wf_reject_stray_tile_cold` refuses after expansion and
   `wf_pp_reject_stray_tokens_cold` in a `#if`. The lexer doesn't ask whether it is inside a macro call: in `C(D)(@)`,
   with `C(x)` giving `x`, the call only exists after an expansion.
+  Its `#` is the byte itself: only a literal's `\` and `"` get a backslash (#5973), so `#` of `\n` is a newline. A lone `\` left at
+  the string's end is dropped, as in clang and gcc, and one in front of a string without a prefix is doubled, so that the
+  string's quote keeps its own.
 - **Numbers:** a malformed one is a `WF_TOK_PP_NUMBER` or a `WF_TOK_SPELL`, refused by the same readers (#5719).
 - **Numbers behind an exponent's sign** (#5913): `0x1e+1` is one pp-number, whatever its radix (C17 6.4.8). The lexer makes a
   token of each word, dot and sign, and the interner joins them. A number that ends in an e or a p with a sign behind it, and
@@ -426,11 +429,11 @@ after expansion refuses it.
   `values/pp_number.c` cuts these numbers at every tile target from 16 to 80 (`wf_lex_piece_joins` keeps them whole). A letter
   in front of a quote is no prefix where it belongs to a number, as in `1.L"a"` (`wf_num_covers_cold`).
 
-`wf_pptok` checks the rule as a matrix, 223 spellings in 45 places, so that a class of tokens or a kind of place is
+`wf_pptok` checks the rule as a matrix, 226 spellings in 45 places, so that a class of tokens or a kind of place is
 tested whole. Each cell is a unit of its own, and its answer is the refusal or the value of its `s`.
 
 - **Run:** `wf_gates --fixture pptok BUSTER_WF_CC [CLANG]`, by `wf_gates`' `self` gate. It takes about three
-  seconds on four CPUs: 10,035 compiles by `buster-cc` and none by clang or gcc, whose answers are in `expected.tsv`.
+  seconds on four CPUs: 10,170 compiles by `buster-cc` and none by clang or gcc, whose answers are in `expected.tsv`.
 - **`known.tsv`** lists the cells that are known to be wrong, by issue, with the driver's wrong answer. An unlisted
   wrong cell fails. So does a listed one that is right, since a fix removes its lines, and one that is wrong in another
   way. A crash, a hang, a refusal without a message or an object left behind fails even when listed.

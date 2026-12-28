@@ -5404,12 +5404,25 @@ static uint32_t wf_pp_spell_stray_cold(const WfEngine* eng, uint32_t off, uint8_
     return n;
 }
 
+// Whether an odd number of backslashes ends buf[1, w). Text of a stringized operand that isn't a literal keeps its backslashes as
+// they are (#5973), so the last of an odd number would escape what is written next.
+static inline bool wf_pp_backslash_left(const uint8_t* buf, uint32_t w)
+{
+    uint32_t n = 0u;
+    while (w - n > 1u && buf[w - n - 1u] == '\\')
+    {
+        n += 1u;
+    }
+    return (n & 1u) != 0u;
+}
+
 // '#' of an open string (#5894), spelled sp[0, sl): clang and gcc keep its backslashes as they are, so its escapes are
-// decoded; a quote gets one unless it has its own. Appends to buf at w, below cap - 4, and returns the new w.
+// decoded; a quote gets one unless it has its own, from in front of the string too. Appends to buf at w, below cap - 4,
+// and returns the new w.
 BUSTER_WF_COLD
 static uint32_t wf_pp_stringize_open_cold(const uint8_t* sp, uint32_t sl, uint8_t* buf, uint32_t w, uint32_t cap)
 {
-    bool escaped = false;
+    bool escaped = wf_pp_backslash_left(buf, w);
     for (uint32_t j = 0u; j < sl && w + 4u < cap; j += 1u)
     {
         if (sp[j] == '"' && !escaped)
@@ -5419,8 +5432,6 @@ static uint32_t wf_pp_stringize_open_cold(const uint8_t* sp, uint32_t sl, uint8_
         buf[w++] = sp[j];
         escaped = sp[j] == '\\' && !escaped;
     }
-    // A backslash left last would take the character after the text; clang and gcc drop it.
-    w -= escaped ? 1u : 0u;
     return w;
 }
 
@@ -6100,6 +6111,18 @@ static uint32_t wf_pp_str_prefix_cold(const WfEngine* eng, uint32_t soff, uint8_
     return result;
 }
 
+// Writes the encoding prefix of the string whose quote is at eng->src[soff] to buf at w, and returns the new w. One without a
+// prefix behind a lone backslash gets a second one: `\"a"` is `\\` and `\"a\"`, whose value is the operand's text.
+static inline uint32_t wf_pp_stringize_prefix(const WfEngine* eng, uint32_t soff, uint8_t* buf, uint32_t w)
+{
+    const uint32_t prefix = wf_pp_str_prefix_cold(eng, soff, buf + w);
+    if (prefix == 0u && BUSTER_UNLIKELY(wf_pp_backslash_left(buf, w)))
+    {
+        buf[w++] = '\\';
+    }
+    return w + prefix;
+}
+
 // Whether a token's spelling of SL characters, which fill SP_CAP bytes if it was cut, fits in the string at W of CAP bytes: in
 // front of it come a space and a prefix, behind the last one the quote, and each character may need a backslash.
 static inline bool wf_pp_spelling_fits(uint32_t sl, uint32_t sp_cap, uint32_t w, uint32_t cap)
@@ -6138,12 +6161,11 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_stringify_text(
                 w += wf_pp_str_prefix_cold(eng, toks[i].data, buf + w);
                 w = wf_pp_stringize_open_cold(sp, sl, buf, w, cap);
             }
-            else if (toks[i].kind == WF_TOK_STR || toks[i].kind == WF_TOK_INT64 || toks[i].kind == WF_TOK_SPELL ||
-                toks[i].kind == WF_TOK_STRAY)
+            else if (toks[i].kind == WF_TOK_STR || toks[i].kind == WF_TOK_INT64 || toks[i].kind == WF_TOK_SPELL)
             {
                 if (toks[i].kind == WF_TOK_STR)
                 {
-                    w += wf_pp_str_prefix_cold(eng, toks[i].data, buf + w);
+                    w = wf_pp_stringize_prefix(eng, toks[i].data, buf, w);
                 }
                 for (uint32_t j = 0u; j < sl; j += 1u)
                 {
@@ -6169,6 +6191,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_stringify_text(
             }
         }
     }
+    w -= BUSTER_UNLIKELY(wf_pp_backslash_left(buf, w)) ? 1u : 0u; // clang and gcc drop a lone one at the end
     buf[w++] = '"';
     return fits ? w : 0u;
 }
@@ -17529,7 +17552,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_stringify_soa_text(
 #else
                 sl = wf_pp_spell_tok_cold(eng, &tmp, sp, sp_cap - 1u);
 #endif
-                lit_raw = k == WF_TOK_INT64 || k == WF_TOK_SPELL || k == WF_TOK_STRAY;
+                lit_raw = k == WF_TOK_INT64 || k == WF_TOK_SPELL;
             }
             fits = wf_pp_spelling_fits(sl, sp_cap, w, cap);
             if (BUSTER_UNLIKELY(!fits))
@@ -17545,7 +17568,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_stringify_soa_text(
             {
                 if (k == WF_TOK_STR)
                 {
-                    w += wf_pp_str_prefix_cold(eng, datas[ti], buf + w);
+                    w = wf_pp_stringize_prefix(eng, datas[ti], buf, w);
                 }
                 for (uint32_t j = 0u; j < sl; j += 1u)
                 {
@@ -17571,6 +17594,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_stringify_soa_text(
             }
         }
     }
+    w -= BUSTER_UNLIKELY(wf_pp_backslash_left(buf, w)) ? 1u : 0u; // clang and gcc drop a lone one at the end
     buf[w++] = '"';
     return fits ? w : 0u;
 }
