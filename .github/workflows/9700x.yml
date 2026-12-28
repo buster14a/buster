@@ -404,6 +404,7 @@ jobs:
             'performance-dev|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/performance-dev.c -o "$RUNNER_TEMP/performance-dev-fixtures" && "$RUNNER_TEMP/performance-dev-fixtures"'
             'zen5-capabilities|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/zen5-capabilities.c -o "$RUNNER_TEMP/zen5-capabilities-fixtures" && "$RUNNER_TEMP/zen5-capabilities-fixtures"'
             'source-checks|clang -std=c17 -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/style" src/buster/tools/ci/style.c && clang -std=c17 -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/single_return" src/buster/tools/ci/single_return.c && clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/source-checks.c -o "$RUNNER_TEMP/source-checks-fixtures" && "$RUNNER_TEMP/source-checks-fixtures" "$RUNNER_TEMP/style" "$RUNNER_TEMP/single_return"'
+            'module-tests|clang -std=c17 -O2 -Wall -Wextra -Werror src/buster/tools/ci/module-tests.c -o "$RUNNER_TEMP/module-tests" && mkdir -p "$RUNNER_TEMP/module-tests.out" && "$RUNNER_TEMP/module-tests" --self-test "$RUNNER_TEMP/module-tests.out"'
             'receipt|clang -std=c17 -O2 -Wall -Wextra -Werror src/buster/tools/ci/receipt.c -o "$RUNNER_TEMP/receipt" && "$RUNNER_TEMP/receipt" --self-test'
             'same-code|clang -std=c17 -O2 -Wall -Wextra -Werror src/buster/tools/ci/same-code.c -o "$RUNNER_TEMP/same-code" && "$RUNNER_TEMP/same-code" --self-test src/tests/tools/ci/same-code.c'
             'queue-conflicts|clang -std=c17 -O2 -Wall -Wextra -Werror src/buster/tools/ci/queue-conflicts.c -o "$RUNNER_TEMP/queue-conflicts" && "$RUNNER_TEMP/queue-conflicts" --self-test'
@@ -522,7 +523,7 @@ jobs:
           CACHE_READY: ${{ steps.releases.outputs.ready }}
         run: |
           set -euo pipefail
-          export BUSTER_HOSTED_LLVM_LIBRARIES=0
+          export BUSTER_HOSTED_LLVM_LIBRARIES=0 BUSTER_HOSTED_LIBCLANG=1
           clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/hosted-release.c -o "$RUNNER_TEMP/hosted-release"
           if [ "$CACHE_READY" != true ]; then
               export BUSTER_HOSTED_RELEASES="$RUNNER_TEMP/hosted-release-inputs"
@@ -535,6 +536,19 @@ jobs:
           version=$("$RUNNER_TEMP/hosted-release" version llvm)
           printf '%s\n' "$root/llvm-$version/bin" "$root/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/setup-build-tools" "$root/build-tools" >> "$GITHUB_PATH"
+      # What each module of the base uses and includes of the others, by clang's own parser, also as the sanitizer builds have it. Then each one compiled
+      # alone and tested (docs/modules.md, "The check" and "Their tests"). For plain x86-64: this runner may lack AVX-512, and the base doesn't need it.
+      - name: Check the base's modules and test each by itself
+        shell: bash
+        run: |
+          set -euo pipefail
+          llvm=$(dirname "$(dirname "$(readlink -f "$(command -v clang)")")")
+          clang -std=c17 -O2 -Wall -Wextra -Werror "-I$llvm/include" src/buster/tools/ci/modules.c -o "$RUNNER_TEMP/modules" "-L$llvm/lib" -lclang "-Wl,-rpath,$llvm/lib"
+          "$RUNNER_TEMP/modules" --self-test src/tests/tools/ci/modules
+          "$RUNNER_TEMP/modules" check --area base --builds src/buster/tools/ci/modules-builds.txt
+          clang -std=c17 -O2 -Wall -Wextra -Werror src/buster/tools/ci/module-tests.c -o "$RUNNER_TEMP/module-tests"
+          mkdir "$RUNNER_TEMP/module-tests.out"
+          "$RUNNER_TEMP/module-tests" "$RUNNER_TEMP/module-tests.out" -- -march=x86-64
       # Each Release compiler translation unit, buster-ld's (src/buster/app/ld.c, the same flags) and the
       # wavefront engine's two drivers (src/buster/app/cc.c and tests/compiler/driver.c, with
       # docs/commands/wavefront.md's flags), analyzed at once, one unit per CPU (#5465).

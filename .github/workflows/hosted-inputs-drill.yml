@@ -209,6 +209,7 @@ jobs:
       - name: Reduce them, install both and compare the trees
         env:
           BUSTER_HOSTED_LLVM_LIBRARIES: '0'
+          BUSTER_HOSTED_LIBCLANG: '1'
         run: |
           set -euo pipefail
           export BUSTER_SOURCE_ROOT="$PWD" TIMEFORMAT=%R
