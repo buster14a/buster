@@ -25,8 +25,8 @@ static const char foreign_relink_frames_macros[] =
     ".macro grouped\n.section .text.relink_shared,\"axG\",@progbits,relink_shared,comdat\n.weak relink_shared\n.type relink_shared,@function\n"
     "relink_shared:\n.Lshared:\nret\n.Lshared_end:\n.size relink_shared,.-relink_shared\nframes shared, .Lshared, .Lshared_end, 20, 3, @unwind\n.zero 7\n.endm\n"
     ".macro member group\n.section .relink_member,\"G\",@progbits,\\group,comdat\n.quad .text\n.endm\n"
-    ".macro terminator\n.section .eh_frame,\"a\",@unwind\n.p2align 2\n.long 0\n.endm\n"
-    ".macro label align\n.section .eh_frame,\"a\",@unwind\n.p2align \\align\n.globl relink_label\nrelink_label:\n.endm\n";
+    ".macro terminator type=@unwind\n.section .eh_frame,\"a\",\\type\n.p2align 2\n.long 0\n.endm\n"
+    ".macro label number, align, type=@unwind\n.section .eh_frame,\"a\",\\type\n.p2align \\align\n.globl relink_label_\\number\nrelink_label_\\number:\n.endm\n";
 
 // The hops' instructions: after 4 bytes the CFA is 16 above the stack pointer, and after 9 more 8 again.
 static const uint8_t foreign_relink_frames_instructions[] = { 0, 0x44, 14, 16, 0x49, 14, 8 };
@@ -58,10 +58,12 @@ struct ForeignRelinkFramesCase
     uint32_t earlier;
     // The -r's linker script, or null.
     const char* script;
-    // What the merged object has: its .eh_frame sections, and the FDEs and terminators a reader of each one meets.
+    // What the merged object has: its .eh_frame sections, the FDEs and terminators a reader of each one meets, and the
+    // labels, each of which has to be where a CIE starts, there and in the program.
     uint32_t sections;
     uint32_t fdes;
     uint32_t terminators;
+    uint32_t labels;
     // Whether the final link refuses the objects themselves, for a record whose length isn't a multiple of 4; and whether
     // GNU ld, lld and our section GC refuse the frames of one of them.
     bool refused;
@@ -102,16 +104,63 @@ static const ForeignRelinkFramesCase foreign_relink_frames_cases[] = {
         .fdes = 3,
     },
     {
-        // The symbol of the empty section aligned to 4 has to name the second hop's CIE, not the padding before it.
+        // The symbol of an empty section aligned to 4 has to name the second hop's CIE, not the padding before it.
         .name = "label",
         .sources = {
             "hop 1, relink_hop_2, 4\n",
-            "label 2\n",
+            "label 1, 2\n",
             "hop 2, relink_hop_3, 4\n",
             "hop 3, relink_observe, 4\n",
         },
+        .sections = 2,
+        .fdes = 3,
+        .labels = 1,
+    },
+    {
+        // So do those of several empty sections, before records aligned to more than any of them.
+        .name = "wide_labels",
+        .sources = {
+            "hop 1, relink_hop_2, 4\n",
+            "label 1, 2\n",
+            "label 2, 3\n",
+            "hop 2, relink_hop_3, 4, 5\n",
+            "hop 3, relink_observe, 4, 4\n",
+        },
+        .sections = 2,
+        .fdes = 3,
+        .labels = 2,
+    },
+    {
+        // The labels first, which the records then follow in the same section, through an -r of an -r.
+        .name = "again_labelled",
+        .sources = {
+            "hop 1, relink_hop_2, 4\n",
+            "label 1, 2\n",
+            "hop 2, relink_hop_3, 4, 5\n",
+            "label 2, 3\n",
+            "hop 3, relink_observe, 4, 5\n",
+        },
+        .earlier = 2,
+        .sections = 3,
+        .fdes = 3,
+        .labels = 2,
+    },
+    {
+        // The C runtime's: GCC's empty section with a symbol first and its terminator last, around clang's records. A
+        // reader that starts at the symbol, as crtbeginT.o's registration has libgcc do, has to meet the records first.
+        .name = "around",
+        .sources = {
+            "label 1, 2, @progbits\n",
+            "hop 1, relink_hop_2, 4\n",
+            "hop 2, relink_hop_3, 4\n",
+            "hop 3, relink_observe, 4\n",
+            "terminator @progbits\n",
+        },
+        .progbits = 1u << 0 | 1u << 4,
         .sections = 1,
         .fdes = 3,
+        .terminators = 1,
+        .labels = 1,
     },
     {
         .name = "last_terminator",
@@ -172,7 +221,7 @@ static const ForeignRelinkFramesCase foreign_relink_frames_cases[] = {
             "hop 3, relink_observe, 4, 3, @progbits\n",
         },
         .progbits = 1u << 0 | 1u << 2,
-        .sections = 2,
+        .sections = 1,
         .fdes = 3,
     },
     {
@@ -245,27 +294,37 @@ struct ForeignRelinkFramesShape
     uint32_t sections;
     uint32_t fdes;
     uint32_t terminators;
-    // Whether relink_label is where a CIE starts.
-    bool labelled;
     // Whether every record read is whole, and every FDE points back to a CIE and has a PC32 at its function's field.
     bool valid;
 };
 
-// An object's symbol `name`, zero for none.
-static Elf64_Sym foreign_relink_frames_symbol(const ExecutableTestImage* image, String8 file, const char* name)
+// How many symbols relink_label_N a file of ELF type `type` has where one of the fixtures' CIEs starts, or UINT32_MAX if one
+// is elsewhere.
+static uint32_t foreign_relink_frames_labels(String8 file, uint16_t type)
 {
-    Elf64_Sym result = { 0 };
-    for (uint32_t s = 1; image->valid && s < image->header->e_shnum; s += 1)
+    static const char prefix[] = "relink_label_";
+    const ExecutableTestImage image = executable_test_image_of(file, type);
+    uint32_t found = 0;
+    for (uint32_t s = 1; image.valid && s < image.header->e_shnum; s += 1)
     {
-        const Elf64_Shdr* table = &image->section_headers[s];
+        const Elf64_Shdr* table = &image.section_headers[s];
         for (uint64_t i = 0; table->sh_type == SHT_SYMTAB && i < table->sh_size / sizeof(Elf64_Sym); i += 1)
         {
             Elf64_Sym symbol;
             memcpy(&symbol, file.pointer + table->sh_offset + i * sizeof(symbol), sizeof(symbol));
-            result = strcmp(file.pointer + image->section_headers[table->sh_link].sh_offset + symbol.st_name, name) == 0 ? symbol : result;
+            const char* name = file.pointer + image.section_headers[table->sh_link].sh_offset + symbol.st_name;
+            if (strncmp(name, prefix, sizeof(prefix) - 1) == 0)
+            {
+                const Elf64_Shdr* section = symbol.st_shndx < image.header->e_shnum ? &image.section_headers[symbol.st_shndx] : &image.section_headers[0];
+                const uint64_t at = symbol.st_value - section->sh_addr;
+                const uint8_t* bytes = (const uint8_t*)file.pointer + section->sh_offset + at;
+                const bool starts = strcmp(image.names + section->sh_name, ".eh_frame") == 0 && at <= section->sh_size && section->sh_size - at >= 24 &&
+                                    executable_load32(bytes) == 20 && executable_load32(bytes + 4) == 0;
+                found = starts && found != UINT32_MAX ? found + 1 : UINT32_MAX;
+            }
         }
     }
-    return result;
+    return image.valid ? found : UINT32_MAX;
 }
 
 // Whether an object's symbols before its table's sh_info are local and the others aren't, as every reader of one asks. A
@@ -293,7 +352,6 @@ static ForeignRelinkFramesShape foreign_relink_frames_shape(String8 file)
 {
     ForeignRelinkFramesShape shape = { 0 };
     const ExecutableTestImage image = executable_test_image_of(file, ET_REL);
-    const Elf64_Sym label = foreign_relink_frames_symbol(&image, file, "relink_label");
     shape.valid = image.valid;
     for (uint32_t s = 1; shape.valid && s < image.header->e_shnum; s += 1)
     {
@@ -321,11 +379,7 @@ static ForeignRelinkFramesShape foreign_relink_frames_shape(String8 file)
                 if (shape.valid && !ended)
                 {
                     const uint32_t pointer = executable_load32(bytes + at + 4);
-                    if (pointer == 0)
-                    {
-                        shape.labelled = shape.labelled || (label.st_shndx == s && label.st_value == at);
-                    }
-                    else
+                    if (pointer != 0)
                     {
                         bool placed = false;
                         for (uint64_t r = 0; r < relocation_count; r += 1)
@@ -520,7 +574,8 @@ static void foreign_relink_frames_test_links(ForeignTestTally* tally, const char
         snprintf(detail, sizeof(detail), "%s: %u sections, %u FDEs, %u terminators%s", name, shape.sections, shape.fdes, shape.terminators, shape.valid ? "" : ", malformed");
         foreign_test_expect(tally, shape.valid && shape.sections == fixture->sections && shape.fdes == fixture->fdes && shape.terminators == fixture->terminators,
                             "a reader of the merged object's frames meets every FDE", detail);
-        foreign_test_expect(tally, shape.labelled == (strcmp(name, "label") == 0), "an empty section's symbol names the next one's records", name);
+        foreign_test_expect(tally, foreign_relink_frames_labels(first_merged, ET_REL) == fixture->labels, "an empty section's symbol names the next one's records in the merged object", name);
+        foreign_test_expect(tally, foreign_relink_frames_labels(first_program, ET_DYN) == fixture->labels, "an empty section's symbol names the next one's records in the program", name);
         for (uint32_t hop = 1; hop <= 3; hop += 1)
         {
             foreign_test_expect(tally, foreign_relink_frames_indexed(first_program, hop), "the header finds each function's FDE, with nops alone added", name);

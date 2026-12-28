@@ -529,10 +529,13 @@ So `-r` makes that padding part of the record before it, by its length, where it
 reads as `DW_CFA_nop`s; GNU ld does the same. An input that doesn't end with a
 record, as `crtend.o`, whose `.eh_frame` is a terminator, ends its output
 section: the next input's frames start another `.eh_frame`, so that a terminator
-ends only the records it ended in its own object. Frames of different section
-types (GNU as's `PROGBITS`, clang's and ours `X86_64_UNWIND`) were always in
-sections of their own. `ld.lld -r` 23 leaves such padding as a terminator, and
-the records after it in that input stay lost, as they are without `-r`.
+ends only the records it ended in its own object. An empty `.eh_frame` starts
+another one too, with the frames after it, whose place its symbol names
+(`crtbeginT.o`'s `__EH_FRAME_BEGIN__`): no padding can then come between them,
+whatever those frames' alignment is. Otherwise all frames keep the inputs' order
+in one section, of the first one's type, whether theirs is GNU as's `PROGBITS` or
+clang's and ours, `X86_64_UNWIND`. `ld.lld -r` 23 leaves padding as a terminator,
+and the records after it in that input stay lost, as they are without `-r`.
 
 The conversion's part is a plan and two passes. The plan, on the calling thread
 or lane 0, places each section in its output section, lists the parts by kind
@@ -808,8 +811,8 @@ retained section whose bounds only dead code refers to must keep its bytes,
 and a hook in a merged code section its FDE, while the dead code goes.
 
 `tests/linker/relink_frames.c` walks the stack through three functions whose
-objects went through `-r`, in fourteen ways for one input's frames to end where the
-next one's don't start: padding of 3 to 12 bytes, an empty section with a symbol,
+objects went through `-r`, in seventeen ways for one input's frames to end where the
+next one's don't start: padding of 3 to 12 bytes, empty sections with a symbol,
 terminators in each place, both section types, a script that gives another
 section the frames' name, a discarded COMDAT function, groups whose members share
 a name, and an `-r` of an `-r`. On 1, 2, 3 and 8 lanes the merged objects and the programs

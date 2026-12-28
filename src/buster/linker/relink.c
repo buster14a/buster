@@ -4,8 +4,9 @@
 //
 // Partial linking (-r, #5034): the selected input objects merged into one relocatable object, as GNU ld's and
 // lld's -r write it: sections merged by name, type, flags and entry size in first-appearance order, each input's
-// contribution at its alignment (commons allocated into .bss; .eh_frame's padding inside the record before it, and another
-// .eh_frame section after a terminator, #6598), defined globals and undefined symbols kept by
+// contribution at its alignment (commons allocated into .bss; .eh_frame's of either type in the inputs' order, its padding
+// inside the record before it, and another .eh_frame section after a terminator and at an empty one, #6598), defined
+// globals and undefined symbols kept by
 // name, locals kept under each of their input's FILE symbols (relocations to them folded to the merged section
 // symbol, as GNU ld folds them, except a named local in an SHF_MERGE section, which stays the target), and the
 // merged relocations written back per section, every one of them (the imported fixups for atom sections, the
@@ -61,7 +62,8 @@ struct RelinkPart
 typedef enum RelinkMergedKind
 {
     RELINK_MERGED_ANY,
-    // .eh_frame's, which no other section's bytes come between, even if a script gives both one name.
+    // .eh_frame's, of either type (GNU as's SHT_PROGBITS, clang's SHT_X86_64_UNWIND), so that they keep the inputs' order;
+    // no other section's bytes come between them, even if a script gives both one name.
     RELINK_MERGED_FRAMES,
     // None: a COMDAT group's member. Groups' members may have one name (.debug_types), but a section can be in one group.
     RELINK_MERGED_ALONE,
@@ -80,8 +82,8 @@ struct RelinkMerged
     bool has_atoms;
     bool has_inputs;
     RelinkMergedKind kind;
-    // Whether an .eh_frame contribution ended the section's records, so that the next one starts another section; and 1
-    // plus the last part with records, or 0 (relink_join_frames).
+    // Whether .eh_frame's section takes no more, so that the next contribution starts another one; and 1 plus the last
+    // part with records, or 0 (relink_join_frames).
     bool ended;
     uint32_t frame_part;
     uint64_t rela_count;
@@ -133,7 +135,7 @@ static uint32_t relink_find_merged(RelinkState* state, String8 name, uint32_t ty
     for (uint32_t i = 0; kind != RELINK_MERGED_ALONE && i < state->merged_count; i += 1)
     {
         const RelinkMerged* merged = &state->merged[i];
-        if (!merged->ended && merged->kind == kind && merged->type == type && merged->flags == flags && merged->entsize == entsize && merged->name.length == name.length &&
+        if (!merged->ended && merged->kind == kind && (merged->type == type || kind == RELINK_MERGED_FRAMES) && merged->flags == flags && merged->entsize == entsize && merged->name.length == name.length &&
             (name.length == 0 || memcmp(merged->name.pointer, name.pointer, name.length) == 0))
         {
             result = i;
@@ -507,13 +509,18 @@ static void relink_place_all(RelinkState* state)
                 {
                     bytes = relink_section_bytes(state, input, &header, &size, &alignment);
                 }
-                // An empty .eh_frame's symbol is where the records after it start (crtbeginT.o's __EH_FRAME_BEGIN__), and
-                // those are aligned to 8: at 4 it could name the padding before them.
                 const bool frames = !compressed && link->atoms.class[atom] == BUSTER_LINK_CLASS_EH_FRAME;
-                alignment = frames && size == 0 && alignment < 8 ? 8 : alignment;
-                const uint32_t merged = relink_find_merged(state, name, header.sh_type,
-                                                           header.sh_flags & ~(uint64_t)(SHF_GROUP | (compressed ? SHF_COMPRESSED : 0)) & key_flags,
-                                                           key_entsize, grouped ? RELINK_MERGED_ALONE : frames ? RELINK_MERGED_FRAMES : RELINK_MERGED_ANY);
+                const RelinkMergedKind kind = grouped ? RELINK_MERGED_ALONE : frames ? RELINK_MERGED_FRAMES : RELINK_MERGED_ANY;
+                const uint64_t flags = header.sh_flags & ~(uint64_t)(SHF_GROUP | (compressed ? SHF_COMPRESSED : 0)) & key_flags;
+                uint32_t merged = relink_find_merged(state, name, header.sh_type, flags, key_entsize, kind);
+                if (frames && header.sh_size == 0 && merged != UINT32_MAX && state->merged[merged].frame_part != 0)
+                {
+                    // An empty .eh_frame's symbol is where the records after it start (crtbeginT.o's __EH_FRAME_BEGIN__). It
+                    // starts another section with them: after records, the padding that aligns the next ones, by whatever
+                    // they ask, could come between the symbol and them.
+                    state->merged[merged].ended = true;
+                    merged = relink_find_merged(state, name, header.sh_type, flags, key_entsize, kind);
+                }
                 state->failed = state->failed || ((merged == UINT32_MAX || (compressed && bytes == 0 && size != 0)));
                 if (!state->failed)
                 {
