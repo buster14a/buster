@@ -160,6 +160,8 @@ reading `/proc/1/stat`, goes through `os.h`.
   moves. Data can shift a little, so one full comparison goes with this change.
 - **It never overwrites anything.** The program is mapped with `MAP_FIXED_NOREPLACE`. If the place is taken, or the
   section is missing, cut short, changed or of another version, it refuses by name.
+- **[One-process builds](one-process-builds.md#one-file-several-names) change the start code too:** there one file is
+  compiler, linker and Ninja by its name. That is one program with one C library, not a second one stored in the file.
 
 **The loader has to give the AVX2 program what the kernel gives a new one:**
 
