@@ -13548,6 +13548,21 @@ BUSTER_WF_HOT_BE
 #endif
 static void wf_lower_function_body_fast(WfEngine* eng, const WfTile* tile, uint32_t p, uint32_t body_end);
 
+// The register of an immediate `void *` that is 0 but no null pointer constant, as `(const void *)0` is. Any other's is 0.
+#define BUSTER_WF_NOT_NULL_CONSTANT WF_REG_RSP
+
+// Whether v is `(void *)0`. Between a pointer and an integer 0 it doesn't matter to a `?:`.
+static inline bool wf_val_is_null_constant(WfVal v)
+{
+    return wf_val_is_imm(v) && wf_val_disp(v) == 0 && wf_val_reg(v) != BUSTER_WF_NOT_NULL_CONSTANT && wf_ty_is_void_pointer(wf_val_type(v));
+}
+
+// V, the value of an operator that no constant expression has.
+static inline WfVal wf_val_no_null_constant(WfVal v)
+{
+    return BUSTER_UNLIKELY(wf_val_is_null_constant(v)) ? wf_val_pack(BUSTER_WF_NOT_NULL_CONSTANT, BUSTER_WF_VAL_IMM, wf_val_type(v), 0) : v;
+}
+
 BUSTER_WF_PRESERVE_COLD_OZ
 static WfVal wf_eval_stmt_expr_cold(WfEngine* eng, uint32_t p, uint32_t end, uint8_t dst_reg, uint32_t live_mask, uint32_t* out_next)
 {
@@ -13655,6 +13670,7 @@ static WfVal wf_eval_stmt_expr_cold(WfEngine* eng, uint32_t p, uint32_t end, uin
                 res = wf_val_pack(dst_reg, 0u, wf_ty_strip_bitfield(rty), 0);
             }
         }
+        res = wf_val_no_null_constant(res);
     }
     else if (blk_end > blk_s)
     {
@@ -13737,15 +13753,6 @@ static inline bool wf_cond_arm_converts(uint32_t src, uint32_t dst)
         converts = (dst & 3u) == 3u && (s & 3u) < 3u;
     }
     return converts;
-}
-
-// The register of an immediate `void *` that is 0 but no null pointer constant, as `(const void *)0` is. Any other's is 0.
-#define BUSTER_WF_NOT_NULL_CONSTANT WF_REG_RSP
-
-// Whether v is `(void *)0`. Between a pointer and an integer 0 it doesn't matter to a `?:`.
-static inline bool wf_val_is_null_constant(WfVal v)
-{
-    return wf_val_is_imm(v) && wf_val_disp(v) == 0 && wf_val_reg(v) != BUSTER_WF_NOT_NULL_CONSTANT && wf_ty_is_void_pointer(wf_val_type(v));
 }
 
 // The type of `c ? t : f` whose arms, a pointer among them, have the types t_ty and f_ty (C17 6.5.15p6, #6148). What the arms'
@@ -15164,6 +15171,25 @@ static inline __attribute__((always_inline)) bool wf_expr_push_room(WfEngine* en
     return room;
 }
 
+// Whether the right operand of a `,`, which starts at token P, is `(void *)0`, in any number of parentheses, but not in front of a `?`.
+static inline bool wf_comma_right_is_null(const WfTile* tile, uint32_t p, uint32_t end)
+{
+    const uint8_t* const kinds = tile->kind;
+    uint32_t q = p;
+    while (q < end && kinds[q] == WF_TOK_LPAREN)
+    {
+        q += 1u;
+    }
+    const uint32_t closes = q - p - 1u; // behind the 0
+    bool null = q != p && q + 4u + closes < end && kinds[q] == WF_TOK_KW_VOID && kinds[q + 1u] == WF_TOK_STAR && kinds[q + 2u] == WF_TOK_RPAREN &&
+                kinds[q + 3u] == WF_TOK_INT && tile->data[q + 3u] == 0u && kinds[q + 4u + closes] != WF_TOK_QUESTION;
+    for (uint32_t i = 0u; i < closes && null; i += 1u)
+    {
+        null = kinds[q + 4u + i] == WF_TOK_RPAREN;
+    }
+    return null;
+}
+
 BUSTER_WF_PRESERVE_COLD_OZ
 static bool wf_expr_tern_push_cold(WfEngine* eng)
 {
@@ -15231,6 +15257,24 @@ static bool wf_expr_tern_push_cold(WfEngine* eng)
         if (sc_kind == 5u && wf_val_is_lval(vtop))
         {
             wf_discard_rare(eng, vtop, wf_comma_left_cold(tile->kind, p - 1u), p - 1u, sreg[vsp]);
+        }
+        if (sc_kind == 5u && wf_comma_right_is_null(tile, p, end))
+        {
+            // `(x, (void *)0)` is no null pointer constant, as if the operand was cast to `void *` once more.
+            const uint32_t slot = eng->expr_cast_top + ((d_osp >> 20) & 15u);
+            pushed = wf_expr_push_room(eng, vsp, d_osp) && ((d_osp >> 20) & 15u) < 15u && slot < BUSTER_WF_CAST_STACK_CAP;
+            if (pushed)
+            {
+                eng->expr_cast_tys[slot] = BUSTER_WF_CAST_TO_VOID_POINTER | p;
+                ostk[d_osp & 0x3fu] = otop;
+                d_osp += 0x100000u + (otop != 0u ? 1u : 0u);
+                eng->expr_io[2] = d_osp;
+                eng->expr_io[3] = (uint64_t)((d_osp & 0xff000000u) | 0xe0100u | 0xfeu);
+            }
+            else
+            {
+                wf_fail_cold(eng, "expression stack capacity exceeded");
+            }
         }
         if (sc_kind == 4u)
         {
@@ -15590,8 +15634,8 @@ static uint32_t wf_expr_lparen_type_io_cold(WfEngine* eng)
         }
         if (cp < end && kinds[cp] == WF_TOK_RPAREN && !(cp + 1u < end && kinds[cp + 1u] == WF_TOK_LBRACE))
         {
-            // More than `void *` in front of what can be a constant is read again for its qualifiers.
-            if (BUSTER_UNLIKELY(cp > p + 3u) && (kinds[cp + 1u] == WF_TOK_INT || kinds[cp + 1u] == WF_TOK_LPAREN) && wf_ty_is_void_pointer(fty))
+            // More than `void *` in front of what can be a constant, or a typedef's name, is read again for its qualifiers.
+            if (BUSTER_UNLIKELY(cp > p + 3u || kinds[p + 1u] == WF_TOK_IDENT) && (kinds[cp + 1u] == WF_TOK_INT || kinds[cp + 1u] == WF_TOK_LPAREN) && wf_ty_is_void_pointer(fty))
             {
                 uint32_t named = 0u;
                 (void)wf_parse_type_name_cold(eng, p + 1u, end, &named);

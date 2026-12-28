@@ -343,6 +343,87 @@ static int conditionals(long* out, int n, int one, int* ip, void* vp, double d, 
     return n;
 }
 
+// The same where a program runs, in functions that the optimizer compiles itself: `one` is 1 and `zero` is 0 (#6148). BOTH has the
+// operand in either place, taken or not, and a step of the result shows what it points to.
+typedef void* plain_pointer;
+typedef const void* const_pointer;
+struct arm
+{
+    int a, b;
+};
+static int is_three(double x)
+{
+    return x == 3.0;
+}
+static int is_three_wide(float x, double y)
+{
+    return x == 3.0f && y == 3.0;
+}
+#define STEP(e) ((long)((const char*)((e) + 1) - (const char*)(e)))
+#define BOTH(e) (STEP(zero ? (e) : ip) * 1000 + STEP(one ? ip : (e)) * 100 + STEP(0 ? (e) : ip) * 10 + STEP(1 ? ip : (e)))
+static __attribute__((noinline)) int arms_used(long* out, int n, int one, int zero, int* ip, struct arm* sp)
+{
+    PUT(*(zero ? (void*)0 : ip));
+    PUT((zero ? (void*)0 : sp)->b);
+    PUT((zero ? (void*)0 : ip)[one]);
+    PUT((zero ? sp : (void*)sp) == sp);
+    *(zero ? (void*)0 : ip + 3) = 0x55667788;
+    PUT(ip[3]);
+    PUT((*(zero ? (void*)0 : ip + 3))++);
+    PUT(ip[3]);
+    PUT(*(one ? ip + 1 : (void*)0));
+    PUT((1 ? sp : (void*)0)->a);
+    return n;
+}
+static __attribute__((noinline)) int arms_stepped(long* out, int n, int one, int zero, int* ip, void* vp, struct arm* sp, int (*row)[5], int* (*pointers)[5])
+{
+    PUT(STEP(one ? ip : vp) * 1000 + STEP(zero ? ip : vp) * 100 + STEP(one ? vp : ip) * 10 + STEP(zero ? vp : ip));
+    PUT(STEP(one ? sp : ip) * 10 + STEP(zero ? sp : ip));
+    PUT(STEP(one ? row : (void*)0) * 1000 + STEP(zero ? (void*)0 : row));
+    PUT(STEP(one ? pointers : (void*)0) * 1000 + STEP(zero ? (void*)0 : pointers));
+    PUT(STEP(one ? pointers : vp) * 1000 + STEP(one ? sp : (void*)0) * 10 + STEP(zero ? (void*)0 : sp));
+    PUT(STEP(one ? (zero ? (void*)0 : ip) : ip) * 100 + STEP(zero ? ip : zero ? (void*)0 : ip) * 10 + STEP(zero ? ip : one ? (void*)0 : (void*)0));
+    return n;
+}
+static __attribute__((noinline)) int arms_null(long* out, int n, int one, int zero, int* ip, void* vp)
+{
+    // Null pointer constants, which leave the type to the other operand ...
+    PUT(BOTH((void*)0) + 10000 * BOTH(((void*)0)));
+    PUT(BOTH((void*)(2 - 2)) + 10000 * BOTH((void*)(1 == 2)));
+    PUT(BOTH((void*)(long)0) + 10000 * BOTH((void*)'\0'));
+    PUT(BOTH((void*)(sizeof(int) - 4)) + 10000 * BOTH((void*)(1 ? 0 : 5)));
+    PUT(BOTH((void*)(int)0.0) + 10000 * BOTH((plain_pointer)0));
+    PUT(BOTH(_Generic(one, int: (void*)0, default: vp)) + 10000 * BOTH((void*)AGAIN_A));
+    PUT(BOTH((void*)&((struct arm*)0)->a) + 10000 * BOTH((void*)__builtin_offsetof(struct arm, a)));
+    // ... and null pointers that aren't.
+    PUT(BOTH((const void*)0) + 10000 * BOTH((void*)(void*)0));
+    PUT(BOTH((void*)(int*)0) + 10000 * BOTH((void*)(0 && zero)));
+    PUT(BOTH((void*)(zero * 0)) + 10000 * BOTH((const_pointer)0));
+    PUT(BOTH((one, (void*)0)) + 10000 * BOTH((one, ((void*)0))));
+    PUT(BOTH(({ (void*)0; })) + 10000 * BOTH((vp = (void*)0)));
+    PUT(BOTH((one ? (void*)0 : (void*)0)) + 10000 * BOTH((void*)zero));
+    return n;
+}
+static __attribute__((noinline)) int arms_by_condition(long* out, int n, int one, int* ip, void* vp)
+{
+    PUT(STEP((void*)0 ?: ip) * 1000 + STEP(((void*)0) ?: ip) * 100 + STEP((void*)(2 - 2) ?: ip) * 10 + STEP((one, (void*)0) ?: ip));
+    PUT(STEP(ip ?: (void*)0) * 1000 + STEP(vp ?: ip) * 100 + STEP(ip ?: vp) * 10 + STEP((one, (void*)0 ?: ip)));
+    PUT(*(one ? (void*)0 ?: ip : ip + 1));
+    return n;
+}
+// A function without a prototype beside one with it: the call converts its arguments as the composite says (C17 6.5.2.2p7).
+static __attribute__((noinline)) int arms_called(long* out, int n, int one, int zero)
+{
+    int (*open)() = is_three;
+    int (*fixed)(double) = is_three;
+    int (*open_wide)() = (int (*)())is_three_wide;
+    int (*fixed_wide)(float, double) = is_three_wide;
+    PUT((one ? open : fixed)(3) * 1000 + (zero ? open : fixed)(3) * 100 + (one ? fixed : open)(3) * 10 + (zero ? fixed : open)(3));
+    PUT((one ? open : is_three)(3) * 100 + (1 ? open : fixed)(3) * 10 + (0 ? fixed : open)(3));
+    PUT((one ? fixed_wide : (void*)0)(3, 3) * 10 + (zero ? (void*)0 : fixed_wide)(3, 3));
+    return n + (open_wide == 0);
+}
+
 // Steps over a function and an empty struct, and over the arrays of a pointer.
 struct empty
 {
@@ -570,8 +651,6 @@ static int nones(long* out, int n, int one, int (*none)[0], int (*open)[], int (
 // The type of `?:` in an address constant: the one that both operands have in common, whichever is taken, where `(void*)0`
 // leaves it to the other one (C17 6.5.15p6). A step shows it.
 static int selected_object[8];
-typedef void* plain_pointer;
-typedef const void* const_pointer;
 static void* const selected[] = {
     (1 ? (int*)8 : (void*)4) + 1,
     (0 ? (void*)4 : (int*)8) + 1,
@@ -628,6 +707,8 @@ int types_values(long* out)
     static const unsigned char bytes[32] = { 9, 1, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 8, 3, 0, 0, 0, 7, 7, 7, 7, 7, 7, 7 };
     static const _Alignas(16) char lines[24] = { 0, 5, 0, 0, 0, 0, 0, 0, 0, 6 };
     int numbers[4] = { 31, 32, 33, 34 };
+    int arm_numbers[4] = { 0x01020304, 0x05060708, 3, 4 };
+    struct arm pair = { 5, 6 };
     struct late s = { &table[0], &narrows[0], { &lows[0], &lows[1] } };
     const char* const text = "t";
     const char* const volatile* const first = &text;
@@ -635,6 +716,11 @@ int types_values(long* out)
     n = alignments(out, n, bytes);
     n = vectors(out, n, lines, 1);
     n = conditionals(out, n, 1, numbers, numbers, 2.5, 1.5f);
+    n = arms_used(out, n, 1, 0, arm_numbers, &pair);
+    n = arms_stepped(out, n, 1, 0, arm_numbers, arm_numbers, &pair, grid, 0);
+    n = arms_null(out, n, 1, 0, arm_numbers, arm_numbers);
+    n = arms_by_condition(out, n, 1, arm_numbers, arm_numbers);
+    n = arms_called(out, n, 1, 0);
     n = steps(out, n, 3, twice, empties, numbers);
     n = positions(out, n);
     n = lanes_apart(out, n, (longs){ 1, 2 }, (wides){ 3, 4 }, 0, (chars){ 5 }, (signeds){ 6 });
