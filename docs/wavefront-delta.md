@@ -985,3 +985,50 @@ macro redefinitions, pastes and line directives. All agreed, including
 tile cases agreed with 3,711 and 439 diagnosed respectively. Gathers
 and scatters each count as one instruction in this trace. The native
 counters are the critical comparison.
+
+In 36 counter rounds on CPU 2 the user cycle ratios on SQLite and
+RAD were 0.9966× and 0.9992× for `stamp1`, 0.9042× and 0.9474× for
+`stamp2`, 0.9030× and 0.9447× for `stamp3`, 0.9580× and 0.9758× for
+`stamp5`, and 0.9568× and 0.9757× for `stamp6`. Reject all eight.
+The scalar loop can overlap probes for different names. The vector
+gathers block on the last lane, and even the register reduction needs
+to transfer the eight indices out of the vector. The expression joins
+also lost on cycles in a separate 36-round comparison. For `arc4`
+SQLite took 2.7% more user cycles and 2.5% more branch misses.
+
+## Suspend definitions until a name escapes
+
+An object-like definition can reserve its identifier and macro numbers
+and publish the name and membership bits without immediately making
+a 48-byte macro record, two fast records and reverse bindings. Store
+the macro index, class, replacement extent and value in one 64-bit
+word in the ID table. Mark the dictionary entry with a zero kind and
+the bit that forces a slow lookup. Dynamic builtins retain their
+nonzero kinds. No preexisting token can have the newly allocated ID.
+The first lookup to expose this ID publishes the remaining fields
+before returning, even on a definition test, a redefinition or an
+undefinition. A table move carries the marker with its key.
+
+The first version, `ledger1`, tried this for new 9–24 byte names in
+the simple definition reader in `harbor2`. Counts from an instrumented
+build over the full projects follow. Each number is per project,
+without the duplicate measurement round. No definition is reused
+between units.
+
+| Project | Reservations | Published on demand |
+| --- | ---: | ---: |
+| SQLite | 2,168 | 1,386 |
+| Lua | 14,898 | 5,308 |
+| musl | 651,972 | 56,766 |
+| c-testsuite | 8,639 | 4,599 |
+| RAD Debugger | 9,785 | 1,609 |
+| radbin | 2,764 | 1,018 |
+| lnk | 2,798 | 1,074 |
+
+In `ledger2` the interval allocator forms eight compact records at
+once, including short names. In `ledger3` it reserves the spelling
+space but copies from the full key only on publication. In `ledger4`
+an ordinary one-to-eight digit unsigned spelling without an octal
+prefix can travel as a checked source offset and length until needed.
+All four matched 1,593 objects and diagnostic streams. This is a
+development checkpoint awaiting the performance comparison.
