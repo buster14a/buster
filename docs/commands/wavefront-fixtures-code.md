@@ -77,6 +77,8 @@ Part of [the wavefront guide](wavefront.md).
   `__builtin_nondeterministic_value` takes only its argument's type and evaluates nothing
   ([#6088](https://github.com/buster14a/buster/issues/6088)): the argument is lowered for its errors and its type, and
   then its code is taken back, so the object doesn't refer to what only the argument names.
+  Lists that are parameters, `const`, a typedef's, an array's element and copies of each other give their arguments
+  ([#5637](https://github.com/buster14a/buster/issues/5637)).
 - `volatile_unused.c` ([#6230](https://github.com/buster14a/buster/issues/6230)): 133 functions with `volatile` and
   `_Atomic` objects whose value nobody uses, in every kind of statement, `for` part, comma operand and cast to `void`, beside
   assignments, calls, `&` and `sizeof`, which read nothing. The objects are on pages that `volatile_unused_main.c` closes: each

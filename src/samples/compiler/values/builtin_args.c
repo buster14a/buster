@@ -213,6 +213,47 @@ int ba_vol_bits(int z, struct ba_vmember* p)
     return (int)__builtin_expect(z, p->bits);
 }
 
+// A list keeps its type as a parameter, where it is a pointer, through typedefs, with qualifiers and in a copy (#5637).
+typedef va_list ba_list;
+typedef ba_list ba_list_again;
+
+double ba_list_param(ba_list_again ap)
+{
+    double sum = va_arg(ap, int);
+    sum += va_arg(ap, double);
+    va_end(ap);
+    return sum;
+}
+
+long ba_list_copies(const ba_list from, ba_list* to)
+{
+    ba_list_again own;
+    va_copy(own, from);
+    va_copy(*to, own);
+    const long first = va_arg(own, int);
+    __typeof__(from) same = own;
+    const long second = (long)(va_arg(own, double) * 2);
+    va_end(own);
+    return first * 100 + second * 10 + (same == own);
+}
+
+long ba_lists(int n, ...)
+{
+    struct ba_holder h;
+    ba_list ap;
+    ba_list two[2];
+    int i = 0;
+    va_start(ap, n);
+    va_copy(h.ap, ap);
+    const long copies = ba_list_copies(ap, &two[1]);
+    const long param = (long)(ba_list_param(two[i += 1]) * 2);
+    const long held = (va_arg((h.ap), int)) + (long)va_arg(*(i ? &h.ap : &ap), double);
+    va_end(*(i-- ? &h.ap : &ap));
+    va_end(two[++i]);
+    va_end((i += 2, ap));
+    return copies * 10000 + param * 100 + held * 10 + i;
+}
+
 int ba_vol_deref(int z, volatile int* p)
 {
     return (int)__builtin_expect(z, *p);

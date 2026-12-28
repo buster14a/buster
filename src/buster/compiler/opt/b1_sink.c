@@ -1679,7 +1679,7 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
             uint32_t vw = wf_ty_scalar(2u, false);
             uint32_t vo = 0u;
             const bool named = wf_b1d_parse_type_name(fc, kinds, datas, &p, limit, &vw, &vo, &sink->structured);
-            if (!named || kinds[p] != WF_TOK_RPAREN)
+            if (!named || p >= limit || kinds[p] != WF_TOK_RPAREN)
             {
                 wf_b1_error(eng, BUSTER_WF_VA_ARG_TYPE_ERROR);
             }

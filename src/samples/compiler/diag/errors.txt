@@ -575,6 +575,15 @@ va_arg_of_a_number|expected a type name in va_arg||int f(int n, ...) { __builtin
 va_arg_with_a_name|expected a type name in va_arg||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return __builtin_va_arg(ap, int x); }
 va_arg_with_three_operands|expected a type name in va_arg||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return __builtin_va_arg(ap, int, 3); }
 va_arg_without_a_type|expected a type name in va_arg||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return __builtin_va_arg(ap); }
+va_arg_not_closed_in_parentheses|a '(' is never closed||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return (__builtin_va_arg(ap, int); }
+va_arg_not_closed_in_subscript|unexpected ']' after 'int'||int f(int n, ...) { __builtin_va_list ap; int a[2] = { 0 }; __builtin_va_start(ap, n); return a[__builtin_va_arg(ap, int]; }
+va_arg_not_closed_in_braces|unexpected '}' after 'int'||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); int a[2] = { __builtin_va_arg(ap, int }; return a[0]; }
+va_arg_not_closed_at_the_end|unexpected '}' after 'int'||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return __builtin_va_arg(ap, int }
+va_arg_with_an_empty_type|unexpected ')' after ','||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return __builtin_va_arg(ap, ); }
+va_arg_without_operands|expected an expression after '('||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return __builtin_va_arg(); }
+va_arg_of_a_pointer_to_a_list|isn't a va_list||int f(__builtin_va_list* p) { return __builtin_va_arg(p, int); }
+va_arg_of_another_record|isn't a va_list||struct L { unsigned a, b; void *c, *d; }; int f(struct L* p) { return __builtin_va_arg(p, int); }
+va_end_of_a_list_record|isn't a va_list||void f(__builtin_va_list p) { __builtin_va_end(*p); }
 va_arg_of_an_int|isn't a va_list||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return __builtin_va_arg(n, int); }
 va_start_of_an_int|isn't a va_list||int f(int n, ...) { __builtin_va_start(n, n); return n; }
 va_end_of_an_int|isn't a va_list||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); __builtin_va_end(n); return n; }
