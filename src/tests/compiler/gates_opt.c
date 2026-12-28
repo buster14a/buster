@@ -312,6 +312,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "union_cast", 8u, "", 0u },
     { "value_type", 28u, "", 0u },
     { "vector_cast", 3u, "", 0u },
+    { "vector_init", 20u, "", 0u },
     { "vla_align", 1u, "", 0u },
     { "vla_scope", 16u, "", 0u },
     { "vla_types", 39u, "", 0u },
