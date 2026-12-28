@@ -4506,7 +4506,7 @@ static uint32_t wf_own_align_code_cold(const WfEngine* eng, uint32_t id)
     {
         at -= 1u;
     }
-    return at != 0u ? (uint32_t)eng->undo[at - 1u].prev_next_callee >> 4 : wf_object_align_code(eng, id);
+    return at != 0u ? ((uint32_t)eng->undo[at - 1u].prev_next_callee >> 4) & 15u : wf_object_align_code(eng, id);
 }
 
 // The same for what an `extern` declaration of id in a block repeats (C17 6.2.2p4): one in a block around it, or else at file scope.
