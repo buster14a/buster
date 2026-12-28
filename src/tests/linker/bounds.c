@@ -12,7 +12,7 @@
 // (refused, naming it). Each resolution, on both paths and 1/2/3/8 lanes, writes a PIE the loader runs, byte for byte
 // alike, whose symbols the test reads; with --cross-check, lld links the same inputs, which must run alike and define
 // the bounds alike. And section GC after the merge (foreign_bounds_test_gc): a retained section whose bounds only dead
-// code refers to, and a hook's FDE in a merged code section, both of which must survive. And what -r reads after the
+// code refers to, and a hook's FDE in a merged code section, both of which must survive. And what -r writes after the
 // conversion (foreign_bounds_test_relink).
 
 static const ForeignCopyTestSource foreign_bounds_test_sources[] = {
@@ -425,14 +425,38 @@ static __attribute__((noinline)) void foreign_bounds_test_overwrite(Arena* arena
     scratch_end(scratch);
 }
 
-// What -r reads after the conversion (foreign_relink_write): where each section with bounds stands in its group. The output has to have kept it, also when
-// something else has used the conversion's memory since. fb_table has 16 bytes from fb_main.o, twice as much from fb_other.o and 16 from fb_member.o,
-// fb_bytes 5 from fb_other.o and 7 from fb_member.o, and no section is called fb_missing.
+// Whether a relocatable file refers to each of the bounds that the sources name, and defines none of them.
+static bool foreign_bounds_test_open(String8 bytes)
+{
+    static const char* const names[] = { "__start_fb_table", "__stop_fb_table", "__start_fb_bytes", "__stop_fb_bytes", "__start_fb_missing" };
+    const ExecutableTestImage image = executable_test_image_of(bytes, ET_REL);
+    const Elf64_Shdr* const table = executable_test_section(&image, ".symtab");
+    const Elf64_Shdr* const strings = executable_test_section(&image, ".strtab");
+    const bool valid = table != 0 && strings != 0 && table->sh_offset + table->sh_size <= bytes.length && strings->sh_offset + strings->sh_size <= bytes.length;
+    uint32_t seen = 0;
+    bool open = valid;
+    for (uint64_t i = 0; open && i < table->sh_size / sizeof(Elf64_Sym); i += 1)
+    {
+        Elf64_Sym symbol;
+        memcpy(&symbol, bytes.pointer + table->sh_offset + i * sizeof(symbol), sizeof(symbol));
+        const char* const name = symbol.st_name < strings->sh_size ? bytes.pointer + strings->sh_offset + symbol.st_name : "";
+        for (uint32_t n = 0; n < BUSTER_ARRAY_LENGTH(names); n += 1)
+        {
+            if (strcmp(name, names[n]) == 0)
+            {
+                open = open && symbol.st_shndx == SHN_UNDEF;
+                seen += 1;
+            }
+        }
+    }
+    return open && seen == BUSTER_ARRAY_LENGTH(names);
+}
+
+// What -r writes after the conversion (foreign_relink_write) comes from what the conversion's output keeps, and not from memory that the conversion has given
+// back: the object is the same, byte for byte, when something else has used that memory in between. And it leaves the sections' bounds open, for the final link
+// may have more of the sections (foreign_driver_test_version_partial links such a program and runs it).
 static void foreign_bounds_test_relink(ForeignTestTally* tally, const char* directory, Arena* arena)
 {
-    static const uint32_t begins[] = { 0, 4, 6, 6 };
-    static const uint32_t objects[] = { 1, 2, 2, 3, 2, 3 };
-    static const uint64_t bases[] = { 0, 16, 32, 48, 0, 5 };
     const uint64_t saved = arena->length;
     char* arguments[] = {
         foreign_test_path(directory, "fb_main.o", arena),
@@ -442,11 +466,13 @@ static void foreign_bounds_test_relink(ForeignTestTally* tally, const char* dire
     ForeignCommand command = { 0 };
     const bool ready = arguments[0] != 0 && arguments[1] != 0 && arguments[2] != 0 && foreign_test_command(&command, arguments, BUSTER_ARRAY_LENGTH(arguments), arena);
     foreign_test_expect(tally, ready, "prepare the command of a relocatable link with bounds", 0);
-    for (uint32_t l = 0; ready && l < BUSTER_ARRAY_LENGTH(foreign_test_lanes); l += 1)
+    String8 reference = { 0 };
+    for (uint32_t run = 0; ready && run < 2 * BUSTER_ARRAY_LENGTH(foreign_test_lanes); run += 1)
     {
-        const uint64_t iteration = arena->length;
+        const bool overwrite = (run & 1) != 0;
+        const uint32_t lanes = foreign_test_lanes[run / 2];
         Foreign foreign;
-        foreign_run(&foreign, &command, foreign_test_lanes[l], 0);
+        foreign_run(&foreign, &command, lanes, 0);
         Arena names = arena_reserve(1ull << 28);
         ForeignLink output = { 0 };
         const ForeignLinkOptions options = {
@@ -454,20 +480,27 @@ static void foreign_bounds_test_relink(ForeignTestTally* tally, const char* dire
         };
         const bool built = foreign.failure.error == FOREIGN_ERROR_NONE &&
                            foreign_link_build_kind(&output, &foreign, arena, &names, RUNTIME_KIND_STATIC, (String8){ 0 }, options).error == FOREIGN_LINK_ERROR_NONE;
-        foreign_bounds_test_overwrite(arena);
-        const ForeignLinkBounds* const bounds = built ? output.bounds : 0;
-        bool kept = bounds != 0 && bounds->group_count == BUSTER_ARRAY_LENGTH(begins) - 1 && memcmp(bounds->group_begin, begins, sizeof(begins)) == 0;
-        for (uint32_t b = 0; kept && b < BUSTER_ARRAY_LENGTH(bases); b += 1)
+        if (overwrite)
         {
-            kept = bounds->sections[b].object == objects[b] && bounds->sections[b].base == bases[b];
+            foreign_bounds_test_overwrite(arena);
         }
-        char detail[32];
-        snprintf(detail, sizeof(detail), "%u lanes", foreign_test_lanes[l]);
-        foreign_test_expect(tally, built, "convert for a relocatable link with bounds", detail);
-        foreign_test_expect(tally, kept, "a relocatable link's output keeps where each section with bounds stands", detail);
+        ForeignTestPath path;
+        snprintf(path, sizeof(path), "%s/fb_joined_%u.o", directory, run);
+        const String8 destination = {
+            .pointer = path,
+            .length = strlen(path),
+        };
+        const bool written = built && foreign_relink_write(&output, &foreign, destination, NULL, arena).error == FOREIGN_LINK_ERROR_NONE;
+        const String8 bytes = written ? foreign_test_read(arena, path) : (String8){ 0 };
+        reference = run == 0 ? bytes : reference;
+        char detail[64];
+        snprintf(detail, sizeof(detail), "%u lanes%s", lanes, overwrite ? ", the conversion's memory overwritten" : "");
+        foreign_test_expect(tally, written, "write a relocatable link with bounds", detail);
+        foreign_test_expect(tally, foreign_bounds_test_open(bytes), "a relocatable link leaves the bounds open", detail);
+        foreign_test_expect(tally, bytes.length != 0 && bytes.length == reference.length && memcmp(bytes.pointer, reference.pointer, bytes.length) == 0,
+                            "a relocatable link writes the same object after the conversion's memory has been used", detail);
         arena_release(&names);
         foreign_release(&foreign);
-        arena_pop_to(arena, iteration);
     }
     arena_pop_to(arena, saved);
 }
