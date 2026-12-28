@@ -52,8 +52,9 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
     ask there as before, and can have one hold of each comparison in front of them.
   - **Who asked isn't who is timed.** `exclusive.sh` names the comparison whose request it was. The one that has the hold says so in its
     own `run.log`, with the name of the one that asked. What `exclusive.sh` said to a request is in `line.log`.
-  - **A hold is its comparison's own, whoever asked:** it has its controller's environment, directory, CPUs, limits and priority, and
-    otherwise doesn't start, which is a failed hold.
+  - **A hold is its comparison's own, whoever asked:** it has its controller's environment, directory, CPUs, limits, priority and
+    output, and otherwise doesn't start, which is a failed hold. Whatever `exclusive.sh` sets for what it runs stays as it has set it:
+    today that is `BUSTER_9700X_HELD` alone.
   - **A failed hold** pauses for 30 s, and others go meanwhile. A controller that ends or is stopped (`SIGSTOP`) keeps nobody. A
     stopped one gets one more hold at most until it goes on.
   - **A comparison that is finished ends at once.** Its last request stays at `exclusive.sh` and serves somebody else. So a

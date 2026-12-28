@@ -21,7 +21,8 @@
 // finds that out. None of this says that anything was timed: only the samples and their receipts do.
 //
 // A hold is the comparison's own in everything but its parent, which has the machine's lock: it has its controller's environment,
-// directory, CPUs, limits, priority and output (wfl_adopt), or it doesn't start. A ticket has a command that others run. So the line and its files
+// directory, CPUs, limits, priority and output (wfl_adopt), or it doesn't start. What exclusive.sh sets on its way to a hold stays as it has set
+// it. That is one variable today, BUSTER_9700X_HELD. A ticket has a command that others run. So the line and its files
 // belong to one user and nobody else may read or write there (wfl_expect_private).
 //
 // A comparison that is finished ends at once and takes its ticket along, so nothing does a hold of its again. Its last request stays at
@@ -34,10 +35,13 @@
 #include <sys/pidfd.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
+#include <sys/socket.h>
 
 #define BUSTER_WFL_OLDEST 4u // every so many turns the one that joined first is first
 #define BUSTER_WFL_AGAIN_MS 500u // so long a server waits for the one that it has served to come back into the line
 #define BUSTER_WFL_LOOK_S 300 // so often a controller that hears nothing looks what has become of its hold
+#define BUSTER_WFL_NO_HOLD 126 // the status of a hold that didn't start
+#define BUSTER_WFL_ASKED "BUSTER_WFL_ASKED"
 #define BUSTER_WFL_ENDED (SIGRTMIN + 3) // tells a controller that a hold of its has ended, with the status
 
 typedef struct WflTicket WflTicket;
@@ -190,13 +194,80 @@ static const char* wfl_first(const char* directory, unsigned long long turn, Wfl
 // Serving a turn
 // ---------------------------------------------------------------------------
 
-// Gives this process the directory, the CPUs, the limits and the priority of the controller, and says what environment it was started with. Or
-// NULL if one of them can't be had. The machine is held already, which a script below the hold may ask.
+// The CPUs, the priority and the limits of a process.
+typedef struct WflBounds WflBounds;
+struct WflBounds
+{
+    cpu_set_t cpus;
+    struct rlimit limits[RLIM_NLIMITS];
+    int priority;
+    int unused; // so that every byte has a value
+};
+
+static bool wfl_bounds(pid_t process, WflBounds* bounds)
+{
+    memset(bounds, 0, sizeof(*bounds));
+    bool good = sched_getaffinity(process, sizeof(bounds->cpus), &bounds->cpus) == 0;
+    errno = 0;
+    bounds->priority = getpriority(PRIO_PROCESS, (id_t)process);
+    good = good && errno == 0;
+    for (int which = 0; good && which < RLIM_NLIMITS; which += 1)
+    {
+        good = prlimit(process, (__rlimit_resource_t)which, NULL, &bounds->limits[which]) == 0;
+    }
+    return good;
+}
+
+// Notes for the server how this process is bounded as it asks. What is different when the request is granted, exclusive.sh has changed.
+static bool wfl_note_bounds(void)
+{
+    WflBounds bounds;
+    char text[2u * sizeof(bounds) + 1u];
+    const bool good = wfl_bounds(0, &bounds);
+    for (size_t i = 0u; i < sizeof(bounds); i += 1u)
+    {
+        snprintf(text + 2u * i, 3u, "%02x", ((const unsigned char*)&bounds)[i]);
+    }
+    return good && setenv(BUSTER_WFL_ASKED, text, 1) == 0;
+}
+
+static bool wfl_noted_bounds(WflBounds* bounds)
+{
+    const char* const text = getenv(BUSTER_WFL_ASKED);
+    bool good = text != NULL && strlen(text) == 2u * sizeof(*bounds);
+    for (size_t i = 0u; good && i < sizeof(*bounds); i += 1u)
+    {
+        unsigned byte = 0u;
+        good = sscanf(text + 2u * i, "%2x", &byte) == 1;
+        ((unsigned char*)bounds)[i] = (unsigned char)byte;
+    }
+    return good;
+}
+
+// Gives this process the CPUs, the priority and the limits of the controller, but for those that exclusive.sh has changed.
+static bool wfl_adopt_bounds(pid_t controller)
+{
+    WflBounds asked;
+    WflBounds mine;
+    WflBounds its;
+    bool good = wfl_noted_bounds(&asked) && wfl_bounds(0, &mine) && wfl_bounds(controller, &its);
+    good = good && (!CPU_EQUAL(&asked.cpus, &mine.cpus) || sched_setaffinity(0, sizeof(its.cpus), &its.cpus) == 0);
+    good = good && (asked.priority != mine.priority || setpriority(PRIO_PROCESS, 0, its.priority) == 0);
+    for (int which = 0; good && which < RLIM_NLIMITS; which += 1)
+    {
+        good = memcmp(&asked.limits[which], &mine.limits[which], sizeof(struct rlimit)) != 0 || setrlimit((__rlimit_resource_t)which, &its.limits[which]) == 0;
+    }
+    return good;
+}
+
+// Gives this process the bounds and the directory of the controller, and says what environment that was started with, with exclusive.sh's own
+// variables as they are here. Or NULL if one of them can't be had.
 static char** wfl_adopt(long controller)
 {
+    static const char wrapper[] = "BUSTER_9700X_";
     static char text[1u << 20];
     static char* environment[4096];
-    const pid_t pid = (pid_t)controller;
+    const size_t room = sizeof(environment) / sizeof(environment[0]);
     const int file = open(wfb_text("/proc/%ld/environ", controller), O_RDONLY | O_CLOEXEC);
     size_t size = 0u;
     ssize_t got = file >= 0 ? 1 : -1;
@@ -209,30 +280,27 @@ static char** wfl_adopt(long controller)
     {
         close(file);
     }
-    cpu_set_t cpus;
-    CPU_ZERO(&cpus);
-    bool good = got == 0 && chdir(wfb_text("/proc/%ld/cwd", controller)) == 0 && sched_getaffinity(pid, sizeof(cpus), &cpus) == 0 && sched_setaffinity(0, sizeof(cpus), &cpus) == 0;
-    errno = 0;
-    const int priority = getpriority(PRIO_PROCESS, (id_t)pid);
-    good = good && errno == 0 && setpriority(PRIO_PROCESS, 0, priority) == 0;
-    for (int which = 0; good && which < RLIM_NLIMITS; which += 1)
-    {
-        struct rlimit limit;
-        good = prlimit(pid, (__rlimit_resource_t)which, NULL, &limit) == 0 && setrlimit((__rlimit_resource_t)which, &limit) == 0;
-    }
+    bool good = got == 0 && chdir(wfb_text("/proc/%ld/cwd", controller)) == 0 && wfl_adopt_bounds((pid_t)controller);
     size_t count = 0u;
     for (size_t at = 0u; good && at < size; at += strlen(text + at) + 1u)
     {
-        if (strncmp(text + at, "BUSTER_9700X_HELD=", 18u) != 0)
+        good = count + 1u < room;
+        if (good && strncmp(text + at, wrapper, sizeof(wrapper) - 1u) != 0)
         {
             environment[count] = text + at;
             count += 1u;
         }
-        good = count + 2u < sizeof(environment) / sizeof(environment[0]);
     }
-    static char held[] = "BUSTER_9700X_HELD=1";
-    environment[count] = held;
-    environment[count + 1u] = NULL;
+    for (char** at = environ; good && *at != NULL; at += 1)
+    {
+        good = count + 1u < room;
+        if (good && strncmp(*at, wrapper, sizeof(wrapper) - 1u) == 0)
+        {
+            environment[count] = *at;
+            count += 1u;
+        }
+    }
+    environment[count] = NULL;
     return good ? environment : NULL;
 }
 
@@ -244,22 +312,21 @@ static int wfl_hold(const WflTicket* ticket)
     if (child == 0)
     {
         const char* const owner = wfb_corpora_setting("EXCLUSIVE_OWNER", "nobody");
-        for (int output = 1; output <= 2; output += 1)
+        // Without its log a hold would be done and nobody would see what it said, so it isn't done.
+        bool good = true;
+        for (int output = 1; good && output <= 2; output += 1)
         {
             const int there = open(wfb_text("/proc/%ld/fd/%d", ticket->controller, output), O_WRONLY | O_APPEND | O_CLOEXEC | O_NOCTTY);
-            if (there >= 0)
-            {
-                (void)dup2(there, output);
-            }
+            good = there >= 0 && dup2(there, output) == output;
         }
-        dprintf(1, "line: its turn after %.1f s, with about %.0f s to go, by the request of %s\n", 1e-9 * (double)(wfb_now_ns() - ticket->asked), ticket->left, owner);
-        char** const environment = wfl_adopt(ticket->controller);
+        good = good && dprintf(1, "line: its turn after %.1f s, with about %.0f s to go, by the request of %s\n", 1e-9 * (double)(wfb_now_ns() - ticket->asked), ticket->left, owner) > 0;
+        char** const environment = good ? wfl_adopt(ticket->controller) : NULL;
         if (environment != NULL)
         {
             execle("/bin/sh", "sh", "-c", ticket->hold, (char*)NULL, environment);
         }
-        dprintf(2, "line: this hold can't have its controller's environment: %s\n", strerror(errno));
-        _exit(127);
+        dprintf(2, "line: a hold of controller %ld can't have its %s: %s\n", ticket->controller, good ? "environment" : "output", strerror(errno));
+        _exit(BUSTER_WFL_NO_HOLD);
     }
     int status = -1;
     while (child > 0 && waitpid(child, &status, 0) < 0 && errno == EINTR)
@@ -426,6 +493,10 @@ static pid_t wfl_request(const WflLine* line, const char* lock, const sigset_t* 
             (void)dup2(log, 2);
         }
         (void)sigprocmask(SIG_SETMASK, before, NULL);
+        if (!wfl_note_bounds())
+        {
+            _exit(BUSTER_WFL_NO_HOLD);
+        }
         execl("/bin/sh", "sh", "-c", wfb_text("exec \"%s\" '%s' --line serve '%s'", lock, line->self, line->directory), (char*)NULL);
         _exit(127);
     }
@@ -878,10 +949,32 @@ static bool wfl_test_cleaned(const char* directory)
     return ok && strcmp(wfl_test_log(&trial), "cddd") == 0 && access(wfb_text("%s/c", directory), F_OK) != 0 && wfl_test_count(&trial, true) == 0u;
 }
 
-// A process that takes over another one's circumstances has its environment, directory, CPUs, limits and priority, and none of its own.
+// Whether a process that adopts OTHER's circumstances, after `changes` as exclusive.sh might make them, passes the shell's `test`.
+static bool wfl_test_adopted(pid_t other, bool changes, const char* test)
+{
+    fflush(NULL);
+    const pid_t child = fork();
+    if (child == 0)
+    {
+        const struct rlimit files = { 55u, 78u };
+        bool ok = wfl_note_bounds() && setenv("BUSTER_9700X_HELD", "1", 1) == 0 && setenv("BUSTER_WFL_TEST", "mine", 1) == 0;
+        ok = ok && (!changes || (setrlimit(RLIMIT_NOFILE, &files) == 0 && setpriority(PRIO_PROCESS, 0, 3) == 0));
+        char** const environment = ok ? wfl_adopt((long)other) : NULL;
+        if (environment != NULL)
+        {
+            execle("/bin/sh", "sh", "-c", test, (char*)NULL, environment);
+        }
+        _exit(BUSTER_WFL_NO_HOLD);
+    }
+    int status = 0;
+    return child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == (test != NULL ? 0 : BUSTER_WFL_NO_HOLD);
+}
+
+// A process that takes over another one's circumstances has its environment, directory, CPUs, limits and priority, and none of its own. But
+// what exclusive.sh has set stays: its variables, and here a limit and the priority.
 static bool wfl_test_adopt(const char* directory)
 {
-    bool ok = mkdir(directory, 0700) == 0 && setenv("BUSTER_WFL_TEST", "own", 1) == 0;
+    bool ok = mkdir(directory, 0700) == 0;
     fflush(NULL);
     const pid_t other = ok ? fork() : -1;
     if (other == 0)
@@ -900,7 +993,7 @@ static bool wfl_test_adopt(const char* directory)
         const struct rlimit files = { 77u, 78u };
         if (ready && chdir(directory) == 0 && sched_setaffinity(0, sizeof(cpus), &cpus) == 0 && setrlimit(RLIMIT_NOFILE, &files) == 0 && setpriority(PRIO_PROCESS, 0, 5) == 0)
         {
-            execle("/bin/sh", "sh", "-c", "echo > ready; exec sleep 60", (char*)NULL, (char* const[]){ (char[]){ "PATH=/usr/bin:/bin" }, (char[]){ "ITS=own" }, (char[]){ "BUSTER_9700X_HELD=" }, NULL });
+            execle("/bin/sh", "sh", "-c", "echo > ready; exec sleep 60", (char*)NULL, (char* const[]){ (char[]){ "PATH=/usr/bin:/bin" }, (char[]){ "ITS=own" }, (char[]){ "BUSTER_9700X_HELD=its" }, NULL });
         }
         _exit(1);
     }
@@ -908,33 +1001,44 @@ static bool wfl_test_adopt(const char* directory)
     {
         wfl_nap(5u);
     }
-    fflush(NULL);
-    const pid_t child = ok ? fork() : -1;
-    if (child == 0)
-    {
-        char** const environment = wfl_adopt((long)other);
-        if (environment != NULL)
-        {
-            execle("/bin/sh", "sh", "-c", "test \"$ITS$BUSTER_9700X_HELD$BUSTER_WFL_TEST\" = own1 && test -e ready && test \"$(ulimit -Sn) $(ulimit -Hn) $(nice) $(nproc)\" = '77 78 5 1'", (char*)NULL, environment);
-        }
-        _exit(1);
-    }
-    ok = wfl_test_ends(child) && ok;
+    static const char all[] = "test \"$ITS$BUSTER_9700X_HELD$BUSTER_WFL_TEST\" = own1 && test -e ready && test \"$(ulimit -Sn) $(ulimit -Hn) $(nice) $(nproc)\" = ";
+    ok = ok && wfl_test_adopted(other, false, wfb_text("%s'77 78 5 1'", all)) && wfl_test_adopted(other, true, wfb_text("%s'55 78 3 1'", all));
     // One that is gone has none, so its hold doesn't start.
     if (other > 0)
     {
         (void)kill(other, SIGKILL);
         (void)waitpid(other, NULL, 0);
     }
+    return ok && wfl_test_adopted(other, false, NULL);
+}
+
+// A controller whose output nobody else can open: its hold doesn't start, and that is a failed one. No other one hears of it.
+static bool wfl_test_mute(const char* directory)
+{
+    WflTrial trial;
+    bool ok = wfl_test_trial(directory, &trial);
+    const char* const comparison = wfb_text("%s/m", directory);
+    char program[4096] = "";
+    ok = ok && readlink("/proc/self/exe", program, sizeof(program) - 1u) > 0 && mkdir(comparison, 0700) == 0;
+    ok = ok && wfl_test_script(wfb_text("%s/wf_bench", comparison), wfb_text("#!/bin/sh\nif [ \"$1\" = --line ]; then exec '%s' \"$@\"; fi\nprintf m >> '%s/log'\n", program, directory));
+    int ends[2] = { -1, -1 };
+    ok = ok && socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, ends) == 0;
+    wfl_test_free(&trial);
     fflush(NULL);
-    const pid_t none = ok ? fork() : -1;
-    if (none == 0)
+    const pid_t child = ok ? fork() : -1;
+    if (child == 0)
     {
-        _exit(wfl_adopt((long)other) == NULL ? 0 : 1);
+        (void)prctl(PR_SET_PDEATHSIG, SIGKILL);
+        const bool mute = dup2(ends[0], 1) == 1;
+        WflLine line = wfl_join(wfb_text("%s/line", directory), wfb_text("%s/wf_bench", comparison), comparison);
+        const int status = wfl_turn(&line, trial.lock, "--test", 10.0);
+        wfl_leave(&line);
+        _exit(mute && status == BUSTER_WFL_NO_HOLD ? 0 : 1);
     }
-    ok = wfl_test_ends(none) && ok;
-    (void)unsetenv("BUSTER_WFL_TEST");
-    return ok;
+    ok = wfl_test_ends(child) && ok;
+    close(ends[0]);
+    close(ends[1]);
+    return ok && access(wfb_text("%s/log", directory), F_OK) != 0 && system(wfb_text("grep -q \"can't have its output\" '%s/line.log'", comparison)) == 0;
 }
 
 // Without exclusive.sh there is no machine to wait for. And a line that others could write to isn't served.
@@ -961,7 +1065,7 @@ static bool wfl_test(const char* work)
 {
     // A line that keeps somebody for ever ends the self-test, which takes seconds here.
     (void)alarm(60u);
-    static bool (*const tests[])(const char*) = { wfl_test_order, wfl_test_turns, wfl_test_stopped, wfl_test_killed, wfl_test_late, wfl_test_slow, wfl_test_cleaned, wfl_test_adopt, wfl_test_nothing };
+    static bool (*const tests[])(const char*) = { wfl_test_order, wfl_test_turns, wfl_test_stopped, wfl_test_killed, wfl_test_late, wfl_test_slow, wfl_test_cleaned, wfl_test_adopt, wfl_test_mute, wfl_test_nothing };
     bool ok = true;
     for (size_t i = 0u; i < sizeof(tests) / sizeof(tests[0]); i += 1u)
     {
