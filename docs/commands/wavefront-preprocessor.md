@@ -159,8 +159,7 @@ before #5312's fix a round with one slot left that held only `10` of `10\⏎;` o
 - **Skipped groups.** `wf_warp_inactive_if` finds `%:` with `#` in each 64-byte block and reads the name after the
   `:`; `wf_lex_resume_elif_cold` takes a `%:elif`. Strings and comments stay inert.
 - **Headers.** A `%:` directive makes `wf_pp_detect_guard_cold` and `wf_cond_hdr_build_cold` read the header in full,
-  so it is never taken for a guarded or dispatch header. The preamble scan treats a `%:` in a `#define` value as it
-  treats `#`, and the unity check counts `%:include`.
+  so it is never taken for a guarded or dispatch header. The unity check counts `%:include`.
 - **Macros.** `wf_pp_lex_buffer_cold` and `wf_pp_parse_macro_body_cold` lex the six digraphs with their length. 2 (4
   for `%:%:`) keeps their spelling, which `wf_pp_spell_tok_cold` uses for `#`, as it does a tile token's source bytes:
   `STR(<:)` is `"<:"` and `a %:%: b` pastes.
@@ -419,7 +418,7 @@ the call. That one works step by step and is right in all of these cases.
 - **An empty parameter** at the edge of a longer argument of `##` (`BUSTER_WF_PP_PARAM_EDGE`) ends the plan: the paste takes the token beside it.
 - **In a batch** later units take a plan's bytecode as it is, with the marks and the hidden names, whose numbers last as long as the
   plans do. `pp_has_split_parens` stays set for as long, so it needs no place in the plan.
-- **Fixtures:** `values/pp_tmpl.c`, sections 19 to 21, the end of `values/macro_nest.c`, the batches of `preamble/paste`, which the
+- **Fixtures:** `values/pp_tmpl.c`, sections 19 to 21, the end of `values/macro_nest.c`, the batches of `batch/paste`, which the
   sanitizer gates run too, and the families of macros in `wf_cxx_check --generate` ([guide](cxx.md#checks)), which compares the tokens
   with clang's.
 

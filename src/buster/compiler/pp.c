@@ -4541,7 +4541,7 @@ static uint32_t wf_pp_spell_tok_cold(const WfEngine* eng, const WfPpTok* t, uint
                         int w = 0;
                         if (kind == WF_FLOAT_LIT_LONG_DOUBLE)
                         {
-                            // Keep the x87 type when the source spelling is absent (baked predefines, preamble snapshots).
+                            // Keep the x87 type when the source spelling is absent (baked predefines, header recordings).
                             char text[BUSTER_WF_REAL_SPELL_F80_MAX];
                             w = (int)wf_real_spell_f80(wf_f64_literal_ldouble(eng, t->data), text);
                             memcpy(dst, text, (uint32_t)w < cap ? (uint32_t)w : cap - 1u);

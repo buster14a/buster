@@ -3813,7 +3813,7 @@ struct WfEngine
     uint32_t cur_fn_name_sym;
     uint32_t cur_fn_name_ty;
     // Values of binary128 literals, append-only so a literal's f64_pool index stays valid in every copy of its token
-    // (macro expansions, preamble snapshots); grown on the first one (#5600).
+    // (macro expansions, header recordings); grown on the first one (#5600).
     WfF128* f128_lit_pool;
     uint32_t f128_lit_count;
     uint32_t f128_lit_cap;
@@ -3867,7 +3867,7 @@ struct WfEngine
     uint32_t decl_cleanup_fn;
     uint32_t decl_ifunc_id;
     // Per unit: declarations that made an identifier weak (bit 15 of ident_ty_extra), constructor and destructor
-    // functions, and objects placed in named sections. Each count is in WfPreScalars and each list a captured field.
+    // functions, and objects placed in named sections.
     uint32_t attr_weak_count;
     uint32_t init_fn_count;
     uint32_t sec_obj_count;
@@ -3893,8 +3893,7 @@ struct WfEngine
     uint32_t sizeof_vla; // the type of variable size that wf_eval_sizeof_size_cold's operand has, or 0
     WfCleanup cleanups[BUSTER_WF_MAX_CLEANUPS];
     // Per unit (#5861): one entry for each declaration that gave a function `aligned` or raised its value, so that the
-    // largest entry of a name is its alignment and dropping a unit's entries restores the preamble's (the count is in
-    // WfPreScalars and both lists are captured fields); and the largest alignment a function in .text asked for.
+    // largest entry of a name is its alignment; and the largest alignment a function in .text asked for.
     uint32_t fn_align_count;
     uint32_t text_align;
     uint32_t fn_align_ids[BUSTER_WF_MAX_FN_ALIGNS];

@@ -34314,7 +34314,7 @@ static inline void wf_keep_fn_note(WfEngine* eng, uint32_t name_id)
 // A unity unit keeps megabytes of deferred bodies: pack each body contiguously inside `eng->inl_data` as
 // `[kind bytes][0..3B align][VPCOMPRESSD payload-only data dwords]` (only kinds `< 16 || >= 142` carry data,
 // ~3.2-3.5x smaller `data` and 2-3 fewer 2 MiB THPs), then expand into L1/L2-hot `own_kind`/`own_data` when
-// emitted (#5487). Other units keep a few small bodies copied with preamble records in separate `inl_kind`/`inl_data`.
+// emitted (#5487). Other units keep a few small bodies in separate `inl_kind`/`inl_data`.
 static inline uint64_t wf_inl_need_toks(const WfEngine* eng, uint32_t tok_count)
 {
     uint64_t need;

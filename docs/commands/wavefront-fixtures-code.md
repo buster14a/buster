@@ -287,7 +287,7 @@ Part of [the wavefront guide](wavefront.md).
   inheritance (`STB_LOCAL`) from prior file-scope `static` and `static inline` function prototypes onto subsequent
   non-`static`, `extern`, `inline`, K&R, `ret_fnptr`, and `used` declarations/definitions, plus unreferenced
   `static inline` deferral, `gnu_inline` external-linkage preservation, file-scope `static`+`extern` object
-  initializers, and multi-TU link, warm-engine, header-replay, and preamble-pool isolation (`static_linkage_hdr.h`).
+  initializers, and multi-TU link, warm-engine and header-replay isolation (`static_linkage_hdr.h`).
   Verified against clang values and `nm` bindings, at every tile target from 16 to 80, and under ASan+UBSan in `san`.
 - `inline_linkage_a.c`, `inline_linkage_b.c`, `inline_linkage_c.c`, `inline_linkage_d.c` and `inline_linkage_main.c`
   with `inline_linkage.h` ([#5605](https://github.com/buster14a/buster/issues/5605)): ordinary C99 §6.7.4p7
@@ -296,7 +296,7 @@ Part of [the wavefront guide](wavefront.md).
   declaration and an inline definition after either provide the external definition. A `WfBind` bit records that a
   file-scope external declaration was not `inline` without `extern`; pure C99 inline definitions are kept in
   `WfDeferredInline` with `BUSTER_WF_INL_C99_ONLY` and skipped unless that bit is set, while GNU inline keeps its
-  mode. The `values` suite compares values and `nm` bindings with clang, cold/batch/reverse-order/no-preamble-pool objects,
+  mode. The `values` suite compares values and `nm` bindings with clang, cold/batch/reverse-order/`--no-demand` objects,
   `--wf-opt -O2` cold and batch objects and symbols, cross-linked callers and providers, every tile target from 16
   to 80, and that linking without an external definition fails like clang. Verified under ASan+UBSan in `san`.
 - `always_linkage_a.c`, `always_linkage_b.c` and `always_linkage_main.c` with `always_linkage.h`

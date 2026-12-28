@@ -221,8 +221,8 @@ compiled them all.
   `raddbg_main.c` takes six passes that way and ten upward. The next named body's packed bytes are prefetched one
   body ahead (`wf_inl_prefetch_body`). On the 9700X this shrinks unity deferred-store RSS by 6 MiB on `raddbg_main.c`
   (5 to 2 huge pages) and 4 MiB on `lnk.c` and `radbin_main.c` (3 to 1 huge page).
-- **Other units** keep their packed store and the copy into the tile: musl's batch restores those tables with
-  each preamble record, and aligned bodies cost it 0.6%.
+- **Other units** keep their packed store and the copy into the tile. Aligned bodies cost musl's batch 0.6% when
+  they were measured, while its units still copied those tables from a pool.
 - **Measured** on the 9700X against `b4465d4d`, cold `buster-cc`, user plus kernel cycles, mean of three code
   placements with 21 runs each ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-4961-lazy-static-2026-12-16)):
 
