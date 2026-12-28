@@ -654,3 +654,53 @@ matched 24,576 generated source inputs varying the operand types,
 storage, operators and uses, including 12,904 diagnostic cases. The
 table is a prototype. Its size, key extraction and dependency length
 still need to earn their cost on the target processor.
+
+The first 36-round hardware test of `weft2` gave user cycle ratios
+1.0274×, 1.0175×, 1.0172× and 1.0221× across the four single-source
+projects. But the unchanged SQLite reference took 47.54 M user cycles
+here, about a million more than in the other tests. It ran at 46.38 M
+in the original budget. Hold judgement pending a control with multiple
+separate copies of identical binaries.
+
+## How many pages does a literal need?
+
+A small input with headers can start with 20 wide integers and 15
+floating constants before a single one from source. The compiler's own
+predefined macros supply them. Eight separate columns hold the values,
+spelling locations, integer types, suffixes, floating representations
+and high bits of extended values. Booking virtual address space is cheap,
+but committing a page for each column on every invocation isn't.
+
+The `pocket1` experiment carves a single record for the first 96 entries
+of each pool out of the hot slab used for header processing. Its 3,888
+bytes include six pointers to the original backing arrays. The compiler
+always reserves full capacity. All twelve producers append through the
+same operation. At the first crossing of either limit, copy all columns
+to the original arrays and use those directly from then on. Existing
+indices keep their values. No reader has a two-part address calculation.
+The transformation is confined to single-unit static fronts with headers.
+The upper bound on the predefined count is asserted at compile time.
+
+Three additional experiments change which region owns a piece of memory.
+
+* In `pocket2` the first read goes directly into the source head of the
+  driver's static arena. If the engine selects another layout it still
+  copies into the chosen arena. The same padding and source frame apply.
+* In `pocket3` the reservation for the overflow of the header arena also
+  supplies the working slab. Both subranges remain page aligned with
+  their own lifetime and limits. If no combined range is free, try the
+  ordinary separate reservations.
+* `pocket4` also shares the interning queues and structure masks as
+  in `mat3`. All of the above matched every project object and diagnostic.
+  I also compared 8,192 generated sources with mixed literal pools,
+  macro pastes and stringification against `pocket1`, and 4,096 cases
+  around input-size boundaries up to 64 KiB against `pocket4`.
+  The respective 432 and 791 diagnosed cases matched too.
+
+In four cloud rounds of musl the median minor fault counts were 142,153
+on the pin, 122,947 with just `mat3`, 124,883 with `pocket1` and 104,471
+with `pocket4`. Turning off the medium front's huge page (`pocket5`)
+raised that to 521,357. Even with smaller growable name tables
+(`pocket6`) it was 422,376. The cloud has highly variable scheduling
+and page allocation times. The effect on faults is measurable there,
+but determine elapsed time separately.
