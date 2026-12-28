@@ -3261,6 +3261,124 @@ static bool wf_opt_tail(const WfGateCfg* cfg)
     return ok;
 }
 
+// src/samples/compiler/opt/exec/frame_rank.c (#6314): ranked frames with over-aligned objects, VLAs, alloca,
+// 64 KiB / 270-local frames, incoming/outgoing stack arguments, callee-saved pressure, varargs, setjmp,
+// 16- and 32-byte spills, escaping addresses, and _Unwind_Backtrace through .eh_frame, cross-linked with clang.
+// Also verifies via objdump that fn_hot_ranked actually places its hot locals within -128(%rbp) (disp8).
+static bool wf_opt_frame_rank_disp8(const WfGateCfg* cfg, const char* obj, const char* fn_name, uint32_t* near_out)
+{
+    char dis[PATH_MAX], log[PATH_MAX];
+    snprintf(dis, sizeof(dis), "%s/opt_frame_rank.dis", cfg->tmp_dir);
+    snprintf(log, sizeof(log), "%s/opt_frame_rank.dis.log", cfg->tmp_dir);
+    char* av[] = { "objdump", "-dw", "--no-show-raw-insn", (char*)obj, NULL };
+    bool ok = wf_run_proc(av, cfg->tmp_dir, NULL, dis, log, NULL, 0u, 30u) == 0;
+    uint32_t near = 0u;
+    bool in_fn = false;
+    FILE* const fp = ok ? fopen(dis, "rb") : NULL;
+    ok = fp != NULL;
+    char header[128];
+    snprintf(header, sizeof(header), "<%s>:", fn_name);
+    char line[512];
+    while (ok && fgets(line, sizeof(line), fp) != NULL)
+    {
+        if (strstr(line, ">:") != NULL)
+        {
+            in_fn = strstr(line, header) != NULL;
+        }
+        else if (in_fn)
+        {
+            const char* const bp = strstr(line, "(%rbp)");
+            if (bp != NULL)
+            {
+                const char* p = bp;
+                while (p > line && p[-1] != ',' && p[-1] != ' ' && p[-1] != '\t')
+                {
+                    p -= 1;
+                }
+                if (*p == '-')
+                {
+                    const unsigned long d = strtoul(p + 1, NULL, 16);
+                    if (d > 48ul && d <= 128ul)
+                    {
+                        near += 1u;
+                    }
+                }
+            }
+        }
+    }
+    if (fp != NULL)
+    {
+        fclose(fp);
+    }
+    *near_out = near;
+    return ok;
+}
+
+static bool wf_opt_frame_rank(const WfGateCfg* cfg)
+{
+    char log[PATH_MAX], src[PATH_MAX], ref_out[PATH_MAX], cand_out[PATH_MAX], exe[PATH_MAX];
+    char c_body[PATH_MAX], c_drv[PATH_MAX], o_body[PATH_MAX], o_drv[PATH_MAX];
+    snprintf(log, sizeof(log), "%s/opt_frame_rank.log", cfg->tmp_dir);
+    snprintf(src, sizeof(src), "%s/src/samples/compiler/opt/exec/frame_rank.c", cfg->repo);
+    snprintf(ref_out, sizeof(ref_out), "%s/opt_frame_rank_ref.out", cfg->tmp_dir);
+    snprintf(cand_out, sizeof(cand_out), "%s/opt_frame_rank_cand.out", cfg->tmp_dir);
+    snprintf(c_body, sizeof(c_body), "%s/opt_frame_rank_cb.o", cfg->tmp_dir);
+    snprintf(c_drv, sizeof(c_drv), "%s/opt_frame_rank_cd.o", cfg->tmp_dir);
+    snprintf(o_body, sizeof(o_body), "%s/opt_frame_rank_ob.o", cfg->tmp_dir);
+    snprintf(o_drv, sizeof(o_drv), "%s/opt_frame_rank_od.o", cfg->tmp_dir);
+    snprintf(exe, sizeof(exe), "%s/opt_frame_rank_exe", cfg->tmp_dir);
+
+    bool ok = true;
+    uint32_t near_disp8 = 0u;
+    for (uint32_t pass = 0u; pass < 2u && ok; pass += 1u)
+    {
+        const bool vec32 = pass == 1u;
+        const char* const arch = vec32 ? "-march=x86-64-v3" : "-march=x86-64";
+        const char* const def = vec32 ? "-DBUSTER_TEST_VEC32=1" : "-UBUSTER_TEST_VEC32";
+        char* av_cb[] = { (char*)cfg->clang_bin, "-O2", (char*)arch, (char*)def, "-DBUSTER_FRAME_BODY", "-w", "-c", src, "-o", c_body, NULL };
+        char* av_cd[] = { (char*)cfg->clang_bin, "-O2", (char*)arch, (char*)def, "-w", "-c", src, "-o", c_drv, NULL };
+        char* av_ob[] = { (char*)cfg->wf_opt_cc_bin, "-O2", "--opt-strict", "--opt-verify", (char*)arch, (char*)def, "-DBUSTER_FRAME_BODY", "-w", "-c", src, "-o", o_body, NULL };
+        char* av_od[] = { (char*)cfg->wf_opt_cc_bin, "-O2", "--opt-strict", "--opt-verify", (char*)arch, (char*)def, "-w", "-c", src, "-o", o_drv, NULL };
+        ok = wf_run_proc(av_cb, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0 &&
+             wf_run_proc(av_cd, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0 &&
+             wf_run_proc(av_ob, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0 &&
+             wf_run_proc(av_od, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0;
+        if (ok && !vec32)
+        {
+            ok = wf_opt_frame_rank_disp8(cfg, o_body, "fn_hot_ranked", &near_disp8) && near_disp8 >= 12u;
+        }
+        if (ok && wf_path_exists(cfg->wf_objcheck_bin))
+        {
+            char* oc[] = { (char*)cfg->wf_objcheck_bin, o_body, NULL };
+            ok = wf_run_proc(oc, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0;
+        }
+        char* ld_ref[] = { c_body, c_drv, "-o", exe, NULL };
+        ok = ok && wf_link(cfg, ld_ref, false, cfg->tmp_dir, log, 60u) && wf_opt_run_to(exe, cfg->tmp_dir, ref_out) == 0;
+        char* pairs[3][2] = {
+            { o_body, c_drv },
+            { c_body, o_drv },
+            { o_body, o_drv },
+        };
+        for (uint32_t pi = 0u; pi < 3u && ok; pi += 1u)
+        {
+            char* ld[] = { pairs[pi][0], pairs[pi][1], "-o", exe, NULL };
+            ok = wf_link(cfg, ld, false, cfg->tmp_dir, log, 60u) && wf_opt_run_to(exe, cfg->tmp_dir, cand_out) == 0 &&
+                 wf_files_equal(ref_out, cand_out);
+        }
+    }
+    if (ok)
+    {
+        printf("  [self] ranked frame placement (#6314: over-aligned, VLA/alloca, 64KiB/270-local, stack args, callee-saved, varargs, setjmp, 16/32B spills, escaping addrs, _Unwind_Backtrace; %u disp8 sites in fn_hot_ranked) PASS\n",
+               near_disp8);
+    }
+    else
+    {
+        fprintf(stderr, "[self] FAIL: opt/exec/frame_rank.c (near_disp8=%u):\n", near_disp8);
+        wf_print_file_tail(log, 2048u);
+    }
+    return ok;
+}
+
 static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
 {
     const bool verifies = wf_opt_verifies(cfg);
@@ -3282,6 +3400,7 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool atomic = wf_opt_atomic(cfg);
     const bool thread_pointer = wf_opt_thread_pointer(cfg);
     const bool abi = wf_opt_abi(cfg);
+    const bool frame_rank = wf_opt_frame_rank(cfg);
     const bool wide_abi = wf_opt_wide_abi(cfg);
     const bool old_style = wf_opt_old_style(cfg);
     const bool wide_local = wf_opt_wide_local(cfg);
@@ -3292,7 +3411,7 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool linkage = wf_opt_suite(cfg, "attributes", "weak and hidden names (#5572, #6423: with a label and in a body, too) from buster-opt -O2 against clang's symbols") && outside;
     const bool pragmas = wf_opt_suite(cfg, "pragma", "pragma fixtures (#5303, #6124: weak and visibility, inside functions too) from buster-opt -O2 against clang's symbols") && linkage;
     const bool values = wf_opt_values(cfg);
-    return verifies && records && room && diff && refusals && late && inline_only && inline_sizes && inline_small && struct_copies && periodic && tail && arena_reuse && isa && unseen && dead_locals && atomic && thread_pointer && abi && wide_abi && old_style && wide_local && thread_local_objects && sema && pragmas && values;
+    return verifies && records && room && diff && refusals && late && inline_only && inline_sizes && inline_small && struct_copies && periodic && tail && arena_reuse && isa && unseen && dead_locals && atomic && thread_pointer && abi && frame_rank && wide_abi && old_style && wide_local && thread_local_objects && sema && pragmas && values;
 }
 
 // ---------------------------------------------------------------------------
