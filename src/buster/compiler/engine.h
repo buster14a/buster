@@ -698,10 +698,37 @@ static inline __attribute__((always_inline)) bool wf_ty_is_bool_pointee(uint32_t
            (t & (BUSTER_WF_TY_UNSIGNED | BUSTER_WF_TY_PUNSIGNED)) == BUSTER_WF_TY_PUNSIGNED;
 }
 
-// Conversions without a cast that C doesn't have and that an option allows, as clang and gcc 14 do: between pointers to incompatible types
-// (-Wno-incompatible-pointer-types), and between a pointer and an integer (-Wno-int-conversion).
+// Conversions without a cast that C doesn't have and that an option or `#pragma GCC diagnostic` allows, as with clang and gcc 14: between
+// pointers to incompatible types, of which clang names those to two functions apart, and between a pointer and an integer.
 #define BUSTER_WF_ALLOW_POINTERS 1u
 #define BUSTER_WF_ALLOW_INTEGERS 2u
+#define BUSTER_WF_ALLOW_FUNCTIONS 4u
+#define BUSTER_WF_ALLOW_ALL 7u
+// eng->pragma_pack has them above the packing, so that they go with a body wherever that does.
+#define BUSTER_WF_PRAGMA_PACKING 31u
+#define BUSTER_WF_PRAGMA_ALLOW_SHIFT 5u
+
+// What the warning NAME, as in `-Wno-NAME`, says about them.
+static inline uint32_t wf_warning_allows(const char* name, size_t length)
+{
+    static const struct
+    {
+        const char* name;
+        uint32_t allows;
+    } warnings[] = {
+        { "incompatible-pointer-types", BUSTER_WF_ALLOW_POINTERS | BUSTER_WF_ALLOW_FUNCTIONS },
+        { "incompatible-function-pointer-types", BUSTER_WF_ALLOW_FUNCTIONS },
+        { "int-conversion", BUSTER_WF_ALLOW_INTEGERS },
+        { "conversion", BUSTER_WF_ALLOW_INTEGERS },
+        { "everything", BUSTER_WF_ALLOW_ALL },
+    };
+    uint32_t allows = 0u;
+    for (uint32_t i = 0u; i < (uint32_t)(sizeof(warnings) / sizeof(warnings[0])) && allows == 0u; i += 1u)
+    {
+        allows = strlen(warnings[i].name) == length && memcmp(name, warnings[i].name, length) == 0 ? warnings[i].allows : 0u;
+    }
+    return allows;
+}
 
 // A one-level pointer to void: wf_ty_ptr leaves both UNSIGNED and PUNSIGNED clear only for a plain void pointee at
 // depth one, with no pointee-size bits, struct, float, array or void/fnptr marker; bool*, char/fn/array/struct
@@ -1718,6 +1745,11 @@ static inline uint32_t wf_bind_fn_sig(WfBind b)
     return (uint32_t)((b >> 33) & 0xffffu);
 }
 
+static inline WfBind wf_bind_fn_with_sig(WfBind b, uint32_t sig_idx)
+{
+    return (b & ~(UINT64_C(0xffff) << 33)) | ((uint64_t)(sig_idx & 0xffffu) << 33);
+}
+
 // Plain function designator signatures live in eng->fn_sig_ext_words and keep the binding's call signature
 // empty: bits [33:48] hold 0x8000 | word offset, and bits [58:63] hold nparams - 1 (1..64).
 // Call paths test any signature index against eng->fn_sig_count, so the marked value always reads as none.
@@ -1846,6 +1878,13 @@ static inline WfBind wf_bind_retyped(WfBind b, uint32_t word)
 static inline uint32_t wf_bind_sym_kind(WfBind b)
 {
     return (uint32_t)(b & 0x8fu);
+}
+
+// The binding B, which another declaration of a name left, with what the binding NOW has besides a type: a function's linkage.
+static inline WfBind wf_bind_linked_as(WfBind b, WfBind now)
+{
+    const uint64_t kept = wf_bind_sym_kind(now) == WF_SYM_FUNC ? BUSTER_WF_FUNC_LINKAGE_MASK : 0u;
+    return (b & ~kept) | (now & kept);
 }
 
 // A 64-bit enumeration constant binding: its pool index is in bits [32:63] and its type in [8:31]. 32-bit enum
@@ -3585,7 +3624,7 @@ struct WfEngine
     uint32_t inl_tok_cap;
     uint32_t vec_type_cache[BUSTER_WF_MAX_VEC_TYPES];
     uint32_t vec_type_count;
-    uint8_t pragma_pack;
+    uint8_t pragma_pack; // BUSTER_WF_PRAGMA_PACKING, and what conversions are allowed above it
     uint8_t pragma_pack_sp;
     uint8_t pragma_pack_stk[16];
     uint16_t stream_init_lead; // tokens wf_stream_init_continue_cold left open at the next tile's front (#5453)
@@ -3855,6 +3894,10 @@ struct WfEngine
 #define BUSTER_WF_PRAGMA_VIS_BIT 0x40000000u
 #define BUSTER_WF_PRAGMA_VIS_PUSH 1u
 #define BUSTER_WF_PRAGMA_VIS_POP 2u
+// One whose code has this bit is `#pragma GCC diagnostic`, with the BUSTER_WF_ALLOW_* from there on below it (lower_pragma.c).
+#define BUSTER_WF_PRAGMA_ALLOW_BIT 0x10000000u
+// One whose code has this bit is in a body whose pragmas have taken effect (wf_take_body_pragmas_cold): below it is pragma_pack from there on.
+#define BUSTER_WF_PRAGMA_STATE_BIT 0x08000000u
     uint32_t pragma_weak_count;
     uint32_t pragma_weak_ids[BUSTER_WF_MAX_PRAGMA_WEAK];
     // Bit d: the switch at depth d has a case value outside int32_t, which cmp's sign-extended imm32 cannot hold
@@ -3878,8 +3921,12 @@ struct WfEngine
     // `#pragma GCC visibility` state (#5303): current STV_* for global declarations/definitions, its push stack.
     uint8_t pragma_visibility;
     uint8_t pragma_visibility_sp;
-    uint8_t pragma_conversions; // BUSTER_WF_ALLOW_*, from `#pragma GCC diagnostic` up to here
     uint8_t pragma_visibility_stk[16];
+    // `#pragma GCC diagnostic` as the preprocessor has it: the BUSTER_WF_ALLOW_* that hold, and those that its pushes keep.
+#define BUSTER_WF_PP_ALLOWED_DEPTH 64u
+    uint8_t pp_allowed;
+    uint8_t pp_allowed_stk[BUSTER_WF_PP_ALLOWED_DEPTH];
+    uint32_t pp_allowed_sp;
     // A stray byte token was lexed into a macro argument or replacement list (#5450), or a macro body has a '#' that is
     // no operator (#5912), so tiles need the cold scan before lowering. False for nearly every valid unit, keeping the
     // check to one predicted branch per tile.
@@ -4027,7 +4074,6 @@ struct WfEngine
     uint32_t late_clock; // while the body of held-back function n is read, n + 1; else 0
     uint32_t link_log_count;
     uint32_t redeclared_count;
-    uint32_t prototypes_after; // how many functions had been held back when one without a prototype last got one
     uint32_t const_lit_count;
     uint32_t const_object_count;
     uint32_t const_leaf_count;
@@ -5496,6 +5542,7 @@ struct WfHdrRecorder
     uint32_t dir_idx;
     uint32_t inc_depth;
     uint32_t if_depth_base;
+    uint32_t allowed_sp; // pp_allowed_sp at the header's start
     uint32_t hdr_cache_base;
     uint32_t var_count_start;
     uint64_t used_kw_mask[2];
@@ -5840,14 +5887,12 @@ struct WfPreScalars
     uint32_t ptr_assign_cold;
     uint32_t link_log_count;
     uint32_t redeclared_count;
-    uint32_t prototypes_after; // how many functions had been held back when one without a prototype last got one
     uint32_t cond_ran_mask;
     uint8_t pragma_pack;
     uint8_t pragma_pack_sp;
     uint8_t pragma_pack_stk[16];
     uint8_t pragma_visibility;
     uint8_t pragma_visibility_sp;
-    uint8_t pragma_conversions; // BUSTER_WF_ALLOW_*, from `#pragma GCC diagnostic` up to here
     uint8_t pragma_visibility_stk[16];
     uint16_t last_type_code;
     uint8_t cond_active_cidx;
@@ -6265,7 +6310,7 @@ struct WfDeferredInline
     uint8_t inl_flags;
     bool emitted;
     uint8_t pad;
-    uint8_t pack; // `#pragma pack` at the definition: the body's own records are laid out under it
+    uint8_t pack; // pragma_pack at the definition
 };
 
 #if BUSTER_WF_OPT

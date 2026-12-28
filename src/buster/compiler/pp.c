@@ -2545,6 +2545,7 @@ static void wf_hdr_rec_start_cold(WfEngine* eng, uint64_t dev, uint64_t ino, uin
             rec->dir_idx = dir_idx;
             rec->inc_depth = eng->inc_depth;
             rec->if_depth_base = eng->pp_if_depth;
+            rec->allowed_sp = eng->pp_allowed_sp;
             rec->hdr_cache_base = hdr_cache_base;
             rec->var_count_start = pool->var_count;
             rec->str_rec_start = pool->str_used;
@@ -3082,7 +3083,7 @@ static void wf_hdr_rec_finish_cold(WfEngine* eng)
         const uint32_t rec_inc_depth = rec->inc_depth;
 
         const bool ok_commit = !rec->aborted && !eng->failed &&
-                               eng->pp_if_depth == rec->if_depth_base &&
+                               eng->pp_if_depth == rec->if_depth_base && eng->pp_allowed_sp == rec->allowed_sp &&
                                !eng->pp_deferred_macro && eng->pp_spill_head == eng->pp_spill_tail &&
                                pool->var_count < BUSTER_WF_HR_MAX_VARS &&
                                pool->tok_used + rec->tok_count <= BUSTER_WF_HR_MAX_TOKS &&
@@ -14717,27 +14718,69 @@ static uint32_t wf_pp_pragma_pack_code_cold(WfEngine* eng, uint64_t p, uint64_t 
 }
 
 // Pragmas that change the object (#5303), with the keyword at kw_s (kw_len bytes) and its operands from p to next.
-// `#pragma GCC diagnostic ignored "-Wint-conversion"` and its like, from their word on (`warning` does the same): the unit may use such
-// conversions from there on. `pop` and `error` don't end that, since the pragma can stand within an expression, which has no token for it.
+// `#pragma GCC diagnostic`, or clang's, from its next word at p to next: where it changes which conversions are allowed, the code of the token
+// that says so to lowering, else 0. `pop` goes back to the last `push`, and is nothing without one, as in clang.
 BUSTER_WF_COLD
-static void wf_pp_pragma_diagnostic_cold(WfEngine* eng, uint64_t p, uint64_t next)
+static uint32_t wf_pp_pragma_diagnostic_cold(WfEngine* eng, uint64_t p, uint64_t next)
 {
-    static const char* const lines[4] = { "ignored \"-Wincompatible-pointer-types\"", "ignored \"-Wint-conversion\"", "warning \"-Wincompatible-pointer-types\"", "warning \"-Wint-conversion\"" };
-    for (uint32_t i = 0u; i < 4u; i += 1u)
+    const uint8_t* const src = eng->src;
+    const uint64_t word = p;
+    while (p < next && wf_pp_is_ident_cont(src[p]))
     {
-        const uint64_t word = 7u;
-        const uint64_t quoted = strlen(lines[i]) - word - 1u;
-        const uint64_t at = p + word < next ? wf_pp_skip_ws(eng->src, p + word, next) : next;
-        if (at + quoted <= next && memcmp(eng->src + p, lines[i], word) == 0 && memcmp(eng->src + at, lines[i] + word + 1u, quoted) == 0)
-        {
-            if (BUSTER_UNLIKELY(eng->hdr_rec_active))
-            {
-                wf_hdr_rec_abort_cold(eng);
-            }
-            eng->pp_dyn_unit_bound = true;
-            eng->pragma_conversions |= (i & 1u) == 0u ? BUSTER_WF_ALLOW_POINTERS : BUSTER_WF_ALLOW_INTEGERS;
-        }
+        p += 1u;
     }
+    const uint64_t length = p - word;
+    const bool lifts = (length == 7u && memcmp(src + word, "ignored", 7u) == 0) || (length == 7u && memcmp(src + word, "warning", 7u) == 0);
+    const bool sets = (length == 5u && memcmp(src + word, "error", 5u) == 0) || (length == 5u && memcmp(src + word, "fatal", 5u) == 0);
+    uint32_t allowed = eng->pp_allowed;
+    const bool pops = length == 3u && memcmp(src + word, "pop", 3u) == 0;
+    // What a header under record does here must not depend on the state that it was entered with: its record is for units with another one, too.
+    bool depends = eng->hdr_rec_active && pops && eng->hdr_rec != NULL && eng->pp_allowed_sp <= eng->hdr_rec->allowed_sp;
+    if (length == 4u && memcmp(src + word, "push", 4u) == 0)
+    {
+        if (eng->pp_allowed_sp < BUSTER_WF_PP_ALLOWED_DEPTH)
+        {
+            eng->pp_allowed_stk[eng->pp_allowed_sp] = (uint8_t)allowed;
+        }
+        eng->pp_allowed_sp += 1u;
+    }
+    else if (pops && eng->pp_allowed_sp != 0u)
+    {
+        eng->pp_allowed_sp -= 1u;
+        allowed = eng->pp_allowed_sp < BUSTER_WF_PP_ALLOWED_DEPTH ? eng->pp_allowed_stk[eng->pp_allowed_sp] : BUSTER_WF_ALLOW_ALL; // it wasn't kept
+    }
+    else if (lifts || sets)
+    {
+        // The option is a string literal, or more of them, with nothing behind.
+        char option[64];
+        uint32_t n = 0u;
+        bool ok = true;
+        p = wf_pp_skip_ws(src, p, next);
+        while (ok && p < next)
+        {
+            ok = src[p] == '"';
+            p += 1u;
+            while (ok && p < next && src[p] != '"')
+            {
+                ok = n < sizeof(option);
+                option[n & (sizeof(option) - 1u)] = (char)src[p];
+                n += 1u;
+                p += 1u;
+            }
+            ok = ok && p < next;
+            p = ok ? wf_pp_skip_ws(src, p + 1u, next) : p;
+        }
+        const uint32_t named = ok && n > 2u && option[0] == '-' && option[1] == 'W' ? wf_warning_allows(option + 2, n - 2u) : 0u;
+        allowed = lifts ? allowed | named : allowed & ~named;
+        depends = named != 0u;
+    }
+    const bool changes = allowed != eng->pp_allowed && !BUSTER_WF_CXX;
+    if (BUSTER_UNLIKELY(eng->hdr_rec_active) && (changes || depends))
+    {
+        wf_hdr_rec_abort_cold(eng);
+    }
+    eng->pp_allowed = (uint8_t)allowed;
+    return changes ? BUSTER_WF_PRAGMA_ALLOW_BIT | allowed : 0u;
 }
 
 // `weak NAME` returns a WF_TOK_PRAGMA_PACK coded BUSTER_WF_PRAGMA_WEAK_BIT | id; `GCC visibility push(v)` and `pop`
@@ -14745,7 +14788,8 @@ static void wf_pp_pragma_diagnostic_cold(WfEngine* eng, uint64_t p, uint64_t nex
 // `internal` to STV_HIDDEN). Lowering takes both in token order where it takes a pack. Clang's result for a weak NAME
 // depends on what of NAME was emitted before the pragma, so lowering takes it only before any declaration of NAME and
 // fails the compile otherwise; `weak NAME = ALIAS` fails too. `redefine_extname`, `ms_struct on`, `clang section` and
-// `clang attribute` fail the compile, naming the pragma. Returns 0 for every pragma ignored here, and for `diagnostic`.
+// `clang attribute` fail the compile, naming the pragma. `GCC diagnostic` returns
+// BUSTER_WF_PRAGMA_ALLOW_BIT and what it allows. Returns 0 for every pragma ignored here.
 BUSTER_WF_COLD
 static uint32_t wf_pp_pragma_object_cold(WfEngine* eng, uint64_t kw_s, uint32_t kw_len, uint64_t p, uint64_t next)
 {
@@ -14837,7 +14881,7 @@ static uint32_t wf_pp_pragma_object_cold(WfEngine* eng, uint64_t kw_s, uint32_t 
     }
     else if (nlen == 10u && memcmp(src + ns, "diagnostic", 10u) == 0)
     {
-        wf_pp_pragma_diagnostic_cold(eng, after, next);
+        code = wf_pp_pragma_diagnostic_cold(eng, after, next);
     }
     else if (kw_len == 16u && memcmp(src + kw_s, "redefine_extname", 16u) == 0)
     {
@@ -14932,7 +14976,8 @@ static uint32_t wf_pp_pragma_operand_cold(WfEngine* eng, uint32_t d, uint8_t pre
             if (object_code != 0u)
             {
                 code = object_code;
-                if (!(prev_kind == WF_TOK_SEMI || prev_kind == WF_TOK_LBRACE || prev_kind == WF_TOK_RBRACE ||
+                if ((code & (BUSTER_WF_PRAGMA_VIS_BIT | BUSTER_WF_PRAGMA_WEAK_BIT)) != 0u &&
+                    !(prev_kind == WF_TOK_SEMI || prev_kind == WF_TOK_LBRACE || prev_kind == WF_TOK_RBRACE ||
                       prev_kind == WF_TOK_PRAGMA_PACK))
                 {
                     wf_fail_cold(eng, "_Pragma pragma that changes the object inside a declaration or expression is not supported");

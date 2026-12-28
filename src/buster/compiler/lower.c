@@ -4823,33 +4823,38 @@ static void wf_note_fn_align_cold(WfEngine* eng, uint32_t name_id, uint32_t want
     }
 }
 
-// Notes that the type of the object id, which a declaration has bound already, changes from before to after, or its alignment to the
-// wf_align_code align. The functions that are held back by now are read with the first one.
+// Notes that a declaration changes what the name id is bound to, BEFORE, whose type is BEFORE_TYPE, to the type AFTER and the wf_align_code
+// align. The functions that are held back by now are read with the first one.
+BUSTER_WF_PRESERVE_COLD
+static void wf_log_redeclared_cold(WfEngine* eng, uint32_t id, WfBind before, WfType before_type, WfType after, uint32_t align)
+{
+    if (eng->redeclared_count < BUSTER_WF_MAX_REDECLARED)
+    {
+        eng->types->redeclared[eng->redeclared_count] = (WfRedeclared){
+            .before = before,
+            .after = wf_bind_retyped(before, after.word),
+            .id = id,
+            .held_back = eng->inl_def_count,
+            .before_code = before_type.code,
+            .after_code = after.code,
+            .before_align = (uint8_t)wf_object_align_code(eng, id),
+            .after_align = (uint8_t)align,
+        };
+        eng->redeclared_count += 1u;
+    }
+    else
+    {
+        wf_fail_cold(eng, "too many names to which a second declaration gives a more complete type or an alignment");
+    }
+}
+
+// The same for an object, if something changes.
 BUSTER_WF_PRESERVE_COLD
 static void wf_note_redeclared_cold(WfEngine* eng, uint32_t id, WfType before, WfType after, uint32_t align)
 {
-    const uint32_t before_align = wf_object_align_code(eng, id);
-    if (eng->inl_def_count != 0u && (!wf_type_is_one(before, after) || align != before_align))
+    if (eng->inl_def_count != 0u && (!wf_type_is_one(before, after) || align != wf_object_align_code(eng, id)))
     {
-        if (eng->redeclared_count < BUSTER_WF_MAX_REDECLARED)
-        {
-            const WfBind known = eng->binds[id];
-            eng->types->redeclared[eng->redeclared_count] = (WfRedeclared){
-                .before = known,
-                .after = wf_bind_retyped(known, after.word),
-                .id = id,
-                .held_back = eng->inl_def_count,
-                .before_code = before.code,
-                .after_code = after.code,
-                .before_align = (uint8_t)before_align,
-                .after_align = (uint8_t)align,
-            };
-            eng->redeclared_count += 1u;
-        }
-        else
-        {
-            wf_fail_cold(eng, "too many objects that a second declaration completes or aligns");
-        }
+        wf_log_redeclared_cold(eng, id, eng->binds[id], before, after, align);
     }
 }
 
@@ -4963,6 +4968,18 @@ static inline __attribute__((always_inline)) void wf_note_decl_link(WfEngine* en
     }
 }
 
+// The `#pragma pack` that holds, or 0.
+static inline uint32_t wf_packing(const WfEngine* eng)
+{
+    return eng->pragma_pack & BUSTER_WF_PRAGMA_PACKING;
+}
+
+// Nothing has a larger alignment than 16 by itself, so a larger packing changes nothing.
+static inline void wf_set_packing(WfEngine* eng, uint32_t bytes)
+{
+    eng->pragma_pack = (uint8_t)((eng->pragma_pack & ~BUSTER_WF_PRAGMA_PACKING) | (bytes <= 16u ? bytes : 0u));
+}
+
 static inline void wf_apply_pragma_pack(WfEngine* eng, uint32_t code)
 {
     const uint32_t op = code >> 16;
@@ -4981,11 +4998,16 @@ static inline void wf_apply_pragma_pack(WfEngine* eng, uint32_t code)
         wf_opt_apply_pragma_stdc_cold(eng, code);
     }
 #endif
+    else if (BUSTER_UNLIKELY((code & (BUSTER_WF_PRAGMA_ALLOW_BIT | BUSTER_WF_PRAGMA_STATE_BIT)) != 0u))
+    {
+        const uint32_t allowed = (code & BUSTER_WF_ALLOW_ALL) << BUSTER_WF_PRAGMA_ALLOW_SHIFT;
+        eng->pragma_pack = (uint8_t)((code & BUSTER_WF_PRAGMA_STATE_BIT) != 0u ? code : (eng->pragma_pack & BUSTER_WF_PRAGMA_PACKING) | allowed);
+    }
     else if (op == 1u)
     {
         if (BUSTER_LIKELY(eng->pragma_pack_sp < 16u))
         {
-            eng->pragma_pack_stk[eng->pragma_pack_sp++] = eng->pragma_pack;
+            eng->pragma_pack_stk[eng->pragma_pack_sp++] = (uint8_t)wf_packing(eng);
         }
         else
         {
@@ -4993,27 +5015,27 @@ static inline void wf_apply_pragma_pack(WfEngine* eng, uint32_t code)
         }
         if (val != 0xffffu)
         {
-            eng->pragma_pack = (uint8_t)val;
+            wf_set_packing(eng, val);
         }
     }
     else if (op == 2u)
     {
         if (eng->pragma_pack_sp > 0u)
         {
-            eng->pragma_pack = eng->pragma_pack_stk[--eng->pragma_pack_sp];
+            wf_set_packing(eng, eng->pragma_pack_stk[--eng->pragma_pack_sp]);
         }
         else
         {
-            eng->pragma_pack = 0u;
+            wf_set_packing(eng, 0u);
         }
         if (val != 0xffffu && val != 0u)
         {
-            eng->pragma_pack = (uint8_t)val;
+            wf_set_packing(eng, val);
         }
     }
     else
     {
-        eng->pragma_pack = (uint8_t)val;
+        wf_set_packing(eng, val);
     }
 }
 
@@ -5080,8 +5102,8 @@ static bool wf_fn_names_before_cold(const WfTile* tile, uint32_t id, uint32_t bo
 
 // Takes the pragmas of the function body at body_start in the tile, count tokens, where the body stands in the file (#6124,
 // #6139): a pack, visibility or weak one holds for what follows, past the function's end too. The body is lowered later, never or
-// more than once, so in datas, the body's or a copy of it, a pragma's token is left with just the packing from it on. The body
-// needs the packing from before this call.
+// more than once, so in datas, the body's or a copy of it, a pragma's token is left with just pragma_pack from it on. The body
+// needs the one from before this call.
 BUSTER_WF_COLD
 static void wf_take_body_pragmas_cold(WfEngine* eng, uint32_t* datas, uint32_t body_start, uint32_t count)
 {
@@ -5106,7 +5128,7 @@ static void wf_take_body_pragmas_cold(WfEngine* eng, uint32_t* datas, uint32_t b
             {
                 wf_apply_pragma_pack(eng, code);
             }
-            datas[i] = eng->pragma_pack;
+            datas[i] = BUSTER_WF_PRAGMA_STATE_BIT | eng->pragma_pack;
         }
     }
 }
@@ -5784,8 +5806,8 @@ static uint32_t wf_open_nested_cold(
             .member_packed = lead_packed,
             .is_tagged = tag_tok != 0u,
             .is_transparent = nested_transparent,
-            .pack = eng->pragma_pack,
-            .packs = nested_packed || eng->pragma_pack != 0u,
+            .pack = (uint8_t)wf_packing(eng),
+            .packs = nested_packed || wf_packing(eng) != 0u,
         };
     }
     return body;
@@ -5814,8 +5836,8 @@ static void wf_parse_struct_body_cold(
         .type_align = attr_align,
         .is_union = top_is_union,
         .is_packed = top_packed,
-        .pack = eng->pragma_pack,
-        .packs = top_packed || eng->pragma_pack != 0u,
+        .pack = (uint8_t)wf_packing(eng),
+        .packs = top_packed || wf_packing(eng) != 0u,
     };
 
     // A member's `_Alignas` and `aligned` raise its own offset, not only the struct's alignment (#5571); the
@@ -7934,18 +7956,11 @@ static uint32_t wf_vec_cmp_result_type_cold(WfEngine* eng, uint32_t vty)
 
 #define BUSTER_WF_CALLED_ERROR "called object is not a function or function pointer"
 
-// Whether calls are checked against the prototype that is known now. The body of a held-back function is read late, and a function that it
-// calls can have got its prototype since: `int h(); static inline int f(void) { return h(1, 2); } int h(int);`.
-static inline bool wf_calls_have_prototypes(const WfEngine* eng)
-{
-    return eng->late_clock == 0u || eng->prototypes_after < eng->late_clock;
-}
-
 // The count of arguments that a call may pass by its function's prototype (C17 6.5.2.2p2, #5564): COUNT, or that and more if VARIADIC.
 BUSTER_WF_PRESERVE_COLD
 static void wf_call_count_cold(WfEngine* eng, uint32_t count, bool variadic, uint32_t nargs)
 {
-    if (wf_checks_on(eng) && wf_calls_have_prototypes(eng) && (nargs < count || (nargs > count && !variadic)))
+    if (wf_checks_on(eng) && (nargs < count || (nargs > count && !variadic)))
     {
         wf_fail_cold(eng, nargs < count ? "too few arguments to function call" : "too many arguments to function call");
     }
@@ -9506,7 +9521,7 @@ static uint32_t wf_group_start(const uint8_t* kinds, uint32_t p)
 
 // The end of the statement at p in a statement expression's block, which ends at end: past its `;`, or past the `}` of a
 // compound statement. The `}` of an initializer, a compound literal or a struct body is inside its statement: after a
-// `)`, only the one of an if, while, for or switch, a `{` opens a compound statement.
+// `)`, only the one of an if, while, for or switch, a `{` opens a compound statement. A pragma's token is one by itself.
 static uint32_t wf_stmt_end_cold(const uint8_t* kinds, uint32_t p, uint32_t end)
 {
     uint32_t q = p;
@@ -9527,7 +9542,7 @@ static uint32_t wf_stmt_end_cold(const uint8_t* kinds, uint32_t p, uint32_t end)
         }
         else
         {
-            done = k == WF_TOK_SEMI;
+            done = k == WF_TOK_SEMI || (q == p && k == WF_TOK_PRAGMA_PACK);
             q += 1u;
         }
         header = k == WF_TOK_LPAREN && (prev == WF_TOK_KW_IF || prev == WF_TOK_KW_WHILE || prev == WF_TOK_KW_FOR || prev == WF_TOK_KW_SWITCH);
@@ -9555,7 +9570,7 @@ static WfStmtKind wf_stmt_kind_cold(const WfEngine* eng, uint32_t p, uint32_t en
     const bool other = k == WF_TOK_SEMI || k == WF_TOK_LBRACE || k == WF_TOK_KW_IF || k == WF_TOK_KW_ELSE || k == WF_TOK_KW_WHILE ||
                        k == WF_TOK_KW_FOR || k == WF_TOK_KW_DO || k == WF_TOK_KW_SWITCH || k == WF_TOK_KW_CASE ||
                        k == WF_TOK_KW_DEFAULT || k == WF_TOK_KW_GOTO || k == WF_TOK_KW_RETURN || k == WF_TOK_KW_BREAK ||
-                       k == WF_TOK_KW_CONTINUE || k == WF_TOK_KW_ASM || k == WF_TOK_KW_STATIC_ASSERT;
+                       k == WF_TOK_KW_CONTINUE || k == WF_TOK_KW_ASM || k == WF_TOK_KW_STATIC_ASSERT || k == WF_TOK_PRAGMA_PACK;
     WfStmtKind result = other ? WF_STMT_NO_VALUE : WF_STMT_EXPRESSION;
     if (!other && wf_can_start_type(eng, k, eng->tile->data[p]))
     {
@@ -10026,7 +10041,11 @@ static bool wf_convert_invalid_cold(WfEngine* eng, uint32_t dst, uint32_t src, b
     const uint32_t d = wf_operand_class_cold(eng, to);
     const uint32_t s = wf_operand_class_cold(eng, from);
     const char* wrong = NULL;
-    const uint32_t allowed = (d | s) == WF_OPERAND_POINTER ? BUSTER_WF_ALLOW_POINTERS : (d | s) == (WF_OPERAND_POINTER | WF_OPERAND_INTEGER) ? BUSTER_WF_ALLOW_INTEGERS : 0u;
+    const bool functions = (d | s) == WF_OPERAND_POINTER && wf_ty_is_callable(to) && wf_ty_is_callable(from);
+    const uint32_t allowed = functions                                                ? BUSTER_WF_ALLOW_FUNCTIONS
+                             : (d | s) == WF_OPERAND_POINTER                          ? BUSTER_WF_ALLOW_POINTERS
+                             : (d | s) == (WF_OPERAND_POINTER | WF_OPERAND_INTEGER)   ? BUSTER_WF_ALLOW_INTEGERS
+                                                                                      : 0u;
     if (d == WF_OPERAND_VOID || wf_type_is_open_enum(eng, wf_type_make(to, 0u)) || wf_ty_is_incomplete(eng, to))
     {
         // No object has this type, which is for the caller to say.
@@ -10060,7 +10079,7 @@ static bool wf_convert_invalid_cold(WfEngine* eng, uint32_t dst, uint32_t src, b
     {
         wrong = "a pointer converts to a number only with a cast";
     }
-    wrong = ((eng->allowed_conversions | eng->pragma_conversions) & allowed) != 0u ? NULL : wrong;
+    wrong = (((uint32_t)eng->pragma_pack >> BUSTER_WF_PRAGMA_ALLOW_SHIFT) & allowed) != 0u ? NULL : wrong;
     if (BUSTER_UNLIKELY(wrong != NULL) && wf_checks_on(eng))
     {
         wf_fail_cold(eng, wrong);
@@ -10132,7 +10151,7 @@ static bool wf_convert_arg_type_invalid_cold(WfEngine* eng, uint32_t dst, uint32
     const uint32_t from = wf_ty_decay_array(eng, src); // most that come here are arrays for a pointer to their elements
     const bool record = (to & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_VOID)) == BUSTER_WF_TY_STRUCT;
     const bool transparent = record && (eng->structs[(to & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT].overlap_flags & BUSTER_WF_STRUCT_TRANSPARENT) != 0u;
-    return !transparent && wf_convert_may_fail(to, from) && wf_calls_have_prototypes(eng) && wf_convert_invalid_cold(eng, to, from, zero);
+    return !transparent && wf_convert_may_fail(to, from) && wf_convert_invalid_cold(eng, to, from, zero);
 }
 
 BUSTER_WF_PRESERVE_COLD_OZ
@@ -12177,6 +12196,7 @@ static uint32_t wf_next_label_cold(const uint8_t* kinds, WfLabelScan* scan)
 }
 
 #include <buster/compiler/lower_jumps.c>
+#include <buster/compiler/lower_pragma.c>
 
 // The bytes pushed around the statement expression that token t is in, of those being lowered.
 static uint32_t wf_push_bytes_at(const WfEngine* eng, uint32_t t)
@@ -14647,13 +14667,13 @@ static WfVal wf_eval_stmt_expr_cold(WfEngine* eng, uint32_t p, uint32_t end, uin
         last_semi = blk_end - 1u;
     }
     // A `;` at the block's depth ends a statement. A `}` there may be a compound statement's or a compound literal's, so
-    // the statements between the last such `;` and the end are walked forward if there is one.
+    // the statements between the last such `;` and the end are walked forward if there is one, or a pragma.
     uint32_t last_s = last_semi;
     bool braces = false;
     while (last_s > blk_s && !(kinds[last_s - 1u] == WF_TOK_SEMI && bdepths[last_s - 1u] == blk_bd && pdepths[last_s - 1u] == blk_pd))
     {
         last_s -= 1u;
-        braces = braces || kinds[last_s] == WF_TOK_RBRACE;
+        braces = braces || kinds[last_s] == WF_TOK_RBRACE || kinds[last_s] == WF_TOK_PRAGMA_PACK;
     }
     uint32_t next_s = braces ? wf_stmt_end_cold(kinds, last_s, blk_end) : blk_end;
     while (next_s < blk_end)
@@ -20324,7 +20344,7 @@ static uint32_t wf_comma_left_cold(const uint8_t* kinds, uint32_t e)
         }
         else
         {
-            more = k != WF_TOK_LPAREN && k != WF_TOK_LBRACKET && k != WF_TOK_LBRACE && k != WF_TOK_COMMA && k != WF_TOK_SEMI && k != WF_TOK_KW_RETURN &&
+            more = k != WF_TOK_LPAREN && k != WF_TOK_LBRACKET && k != WF_TOK_LBRACE && k != WF_TOK_COMMA && k != WF_TOK_SEMI && k != WF_TOK_PRAGMA_PACK && k != WF_TOK_KW_RETURN &&
                    k != WF_TOK_KW_ELSE && k != WF_TOK_KW_DO && k != WF_TOK_KW_CASE && k != WF_TOK_KW_DEFAULT && (k != WF_TOK_QUESTION || colons != 0u);
             colons -= more && k == WF_TOK_QUESTION ? 1u : 0u;
             s -= more ? 1u : 0u;
@@ -33644,6 +33664,10 @@ static uint32_t wf_try_defer_inline_lazy_cold(
                          (body_end - body_start) + 1u + plen + 2u <= BUSTER_WF_TILE_MAX - 64u))
     {
         bool deferred = false;
+        if (plen != 0u)
+        {
+            wf_note_prototype(eng, name_id);
+        }
         const WfBind prev_b = eng->binds[name_id];
         const bool prev_is_fn = (wf_bind_sym_kind(prev_b) == WF_SYM_FUNC);
         const uint16_t prev_pidx = eng->fn_proto_idx[name_id];
@@ -35643,6 +35667,10 @@ static uint32_t wf_lower_global_fn_proto_cold(WfEngine* eng, uint32_t p, uint32_
     {
         wf_flush_queued_fns(eng);
     }
+    if (eng->tile->kind[item->fn_lparen + 1u] != WF_TOK_RPAREN)
+    {
+        wf_note_prototype(eng, name);
+    }
     const WfBind prev_b = eng->binds[name];
     const bool prev_is_fn = (wf_bind_sym_kind(prev_b) == WF_SYM_FUNC);
     if (prev_is_fn && wf_bind_fn_is_static(prev_b))
@@ -35787,6 +35815,10 @@ static void wf_bind_fn_typedef_decl_cold(WfEngine* eng, uint32_t name_id, uint32
             wf_flush_queued_fns(eng);
         }
         wf_note_ident_vis(eng, name_id, wf_decl_vis(eng));
+        if (nparams != 0u || !is_variadic)
+        {
+            wf_note_prototype(eng, name_id);
+        }
         wf_set_ty_extra(eng, name_id, decl_ex);
         const WfBind prev_b = eng->binds[name_id];
         const bool prev_is_fn = (wf_bind_sym_kind(prev_b) == WF_SYM_FUNC);
@@ -36534,6 +36566,13 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
         wf_fail_unclosed_cold(eng);
     }
     const uint32_t prev_stg = wf_perf_push(eng, WF_STG_FILE_SCOPE);
+    const bool pragmas = BUSTER_UNLIKELY(wf_has_pragma(eng->tile->kind, eng->tile->count));
+    if (BUSTER_UNLIKELY(pragmas) && wf_place_pragmas_cold(eng))
+    {
+        eng->carry_brace = 0u;
+        eng->carry_paren = 0u;
+        wf_structure_tile(eng);
+    }
     if (BUSTER_UNLIKELY(eng->stream_init.active))
     {
         const uint32_t r = wf_stream_init_continue_cold(eng, 0u, is_eof);
@@ -36567,7 +36606,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
         if (!done)
         {
             const WfBind* const binds = eng->binds;
-            const bool body_pragmas = BUSTER_UNLIKELY(wf_has_pragma(kinds, safe_limit)) && wf_pragma_in_braces_cold(tile, safe_limit);
+            const bool body_pragmas = BUSTER_UNLIKELY(pragmas) && wf_pragma_in_braces_cold(tile, safe_limit);
             eng->tile->body_pragmas = body_pragmas;
             bool in_tile_lazy = is_eof && !eng->multi_tile && eng->inl_def_count == 0u &&
                                 !eng->pre_capturing && !eng->pre_building && !eng->pipe_active && !body_pragmas &&
@@ -37196,6 +37235,10 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                         kr_promoted_mask = wf_kr_promoted_mask_cold(eng, name_id, dst_ptys, nparams);
                     }
 
+                    if (plen_def != 0u && !kr_definition)
+                    {
+                        wf_note_prototype(eng, name_id);
+                    }
                     const WfBind prev_fb = eng->binds[name_id];
                     const bool prev_fb_is_fn = (wf_bind_sym_kind(prev_fb) == WF_SYM_FUNC);
                     const uint64_t keep_hi = (prev_fb_is_fn ? (prev_fb & BUSTER_WF_FUNC_LINKAGE_MASK) : 0u) | fn_linkage_bits;
@@ -37515,10 +37558,26 @@ static void wf_name_deferred_fn_cold(WfEngine* eng, uint32_t tid)
     }
 }
 
-// Gives the objects that a second declaration completed the types that they had where late_clock is CLOCK, the last change first.
+// Reads the prototypes that wait among those that the functions in the log got behind the body where late_clock is CLOCK, so that nothing
+// binds such a function again while its earlier type stands in.
+BUSTER_WF_PRESERVE_COLD
+static void wf_read_late_prototypes_cold(WfEngine* eng, uint32_t clock)
+{
+    for (uint32_t i = 0u; i < eng->redeclared_count; i += 1u)
+    {
+        const WfRedeclared* const e = &eng->types->redeclared[i];
+        if (e->held_back >= clock && wf_bind_sym_kind(e->before) == WF_SYM_FUNC && eng->fn_proto_idx[e->id] != 0u)
+        {
+            wf_materialize_fn_proto_cold(eng, e->id);
+        }
+    }
+}
+
+// Gives the names whose type a second declaration completed the types that they had where late_clock is CLOCK, the last change first.
 BUSTER_WF_PRESERVE_COLD
 static void wf_names_at_cold(WfEngine* eng, uint32_t clock)
 {
+    wf_read_late_prototypes_cold(eng, clock);
     for (uint32_t i = eng->redeclared_count; i > 0u; i -= 1u)
     {
         WfRedeclared* const e = &eng->types->redeclared[i - 1u];
@@ -37527,7 +37586,7 @@ static void wf_names_at_cold(WfEngine* eng, uint32_t clock)
             e->after = eng->binds[e->id];
             e->after_code = wf_ident_code(eng, e->id);
             e->after_align = (uint8_t)wf_object_align_code(eng, e->id);
-            eng->binds[e->id] = e->before;
+            eng->binds[e->id] = wf_bind_linked_as(e->before, e->after);
             wf_set_ty_extra(eng, e->id, e->before_code);
             wf_set_object_align_code(eng, e->id, e->before_align);
         }
@@ -37543,7 +37602,7 @@ static void wf_names_back_cold(WfEngine* eng, uint32_t clock)
         const WfRedeclared* const e = &eng->types->redeclared[i];
         if (e->held_back >= clock)
         {
-            eng->binds[e->id] = e->after;
+            eng->binds[e->id] = wf_bind_linked_as(e->after, eng->binds[e->id]);
             wf_set_ty_extra(eng, e->id, e->after_code);
             wf_set_object_align_code(eng, e->id, e->after_align);
         }

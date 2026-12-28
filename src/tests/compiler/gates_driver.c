@@ -932,7 +932,10 @@ static void wf_dr_accepted(WfFx* fx)
 }
 
 // Which conversions without a cast compile (#6497): those that C doesn't have are errors, as clang's are, unless an option or a pragma
-// says that the program means them. Clang decides each, and the pragma of one unit says nothing about the next one of a batch.
+// says that the program means them. Clang decides each. A pragma counts from its place on, up to a `pop` or `error`, in a body that is read
+// later as well. It says nothing about the next unit of a batch, which can come to a header with another state than the one before.
+#define BUSTER_WF_DR_ALLOWED "#pragma GCC diagnostic push\n#pragma GCC diagnostic ignored \"-Wint-conversion\"\n"
+#define BUSTER_WF_DR_RESTORED "#pragma GCC diagnostic pop\n"
 static void wf_dr_conversions(WfFx* fx)
 {
     static const WfDrFile files[] = {
@@ -947,11 +950,40 @@ static void wf_dr_conversions(WfFx* fx)
         { "pragma_other.c", "#pragma GCC diagnostic ignored \"-Wincompatible-pointer-types-discards-qualifiers\"\nint* f(float* p) { return p; }\n" },
         { "allow.h", "#pragma GCC diagnostic ignored \"-Wincompatible-pointer-types\"\n" },
         { "pragma_header.c", "#include \"allow.h\"\nint* f(float* p) { return p; }\n" },
+        { "functions.c", "int g(int);\nint (*f(void))(long) { return g; }\n" },
+        { "to_function.c", "int v;\nint (*f(void))(int) { return &v; }\n" },
+        { "allow_functions.c", "#pragma GCC diagnostic ignored \"-Wincompatible-function-pointer-types\"\nint g(int);\nint (*f(void))(long) { return g; }\n" },
+        { "allow_group.c", "#pragma GCC diagnostic ignored \"-Wconversion\"\nint* f(long i) { return i; }\n" },
+        { "allow_all.c", "#pragma GCC diagnostic warning \"-Weverything\"\nint* f(long i) { return i; }\nint* g(float* p) { return p; }\n" },
+        { "allow_more.c", "#pragma GCC diagnostic ignored \"-Wint-conversion\" more\nint* f(long i) { return i; }\n" },
+        { "error.c", "#pragma GCC diagnostic error \"-Wint-conversion\"\nint* f(long i) { return i; }\n" },
+        { "error_popped.c", "#pragma GCC diagnostic push\n#pragma GCC diagnostic error \"-Wint-conversion\"\n#pragma GCC diagnostic pop\nint* f(long i) { return i; }\n" },
+        { "pop_alone.c", "#pragma GCC diagnostic ignored \"-Wint-conversion\"\n#pragma GCC diagnostic pop\nint* f(long i) { return i; }\n" },
+        { "popped.c", BUSTER_WF_DR_ALLOWED "int* f(long i) { return i; }\n" BUSTER_WF_DR_RESTORED "int* g(long i) { return i; }\n" },
+        { "popped_body.c", "int* f(long i)\n{\n" BUSTER_WF_DR_ALLOWED "    int* p = i;\n" BUSTER_WF_DR_RESTORED "    return p ? p : i;\n}\n" },
+        { "popped_branch.c", "int* f(long i)\n{\n    int* p = 0;\n" BUSTER_WF_DR_ALLOWED "    if (i) { p = i; }\n" BUSTER_WF_DR_RESTORED "    else { p = 0; }\n    return p;\n}\n" },
+        { "popped_branch_late.c", "int* f(long i)\n{\n    int* p = 0;\n" BUSTER_WF_DR_ALLOWED "    if (i) { p = i; }\n" BUSTER_WF_DR_RESTORED "    else { p = 0; }\n    return i;\n}\n" },
+        { "within.c", "void g(int, int*);\nint* f(long i)\n{\n    g(1,\n" BUSTER_WF_DR_ALLOWED "    i);\n" BUSTER_WF_DR_RESTORED "    return 0;\n}\n" },
+        { "within_late.c", "void g(int, int*);\nint* f(long i)\n{\n    g(1,\n" BUSTER_WF_DR_ALLOWED "    i);\n" BUSTER_WF_DR_RESTORED "    return i;\n}\n" },
+        { "late_body.c", BUSTER_WF_DR_ALLOWED "static inline int* f(long i) { return i; }\n" BUSTER_WF_DR_RESTORED "int* g(long i) { return f(i); }\n" },
+        { "late_body_before.c", "static inline int* f(long i) { return i; }\n" BUSTER_WF_DR_ALLOWED "int* g(long i) { return f(i); }\n" },
+        { "expanded.c", BUSTER_WF_DR_ALLOWED "static inline __attribute__((always_inline)) int* f(long i) { return i; }\n" BUSTER_WF_DR_RESTORED "int* g(long i) { return f(i); }\n" },
+        { "expanded_before.c", "static inline __attribute__((always_inline)) int* f(long i) { return i; }\n" BUSTER_WF_DR_ALLOWED "int* g(long i) { return f(i); }\n" },
+        { "operators.c", "#define QUIET(x) ({ _Pragma(\"GCC diagnostic push\") _Pragma(\"GCC diagnostic ignored \\\"-Wint-conversion\\\"\") int* q = x; _Pragma(\"GCC diagnostic pop\") q; })\nint* f(long i) { return QUIET(i); }\n" },
+        { "operators_late.c", "#define QUIET(x) ({ _Pragma(\"GCC diagnostic push\") _Pragma(\"GCC diagnostic ignored \\\"-Wint-conversion\\\"\") int* q = x; _Pragma(\"GCC diagnostic pop\") q; })\nint* f(long i) { int* p = QUIET(i); return p ? p : i; }\n" },
+        { "begin.h", BUSTER_WF_DR_ALLOWED "int begun(void);\n" },
+        { "end.h", BUSTER_WF_DR_RESTORED "int ended(void);\n" },
+        { "quiet.h", "#pragma GCC diagnostic ignored \"-Wint-conversion\"\nint quiet(void);\n" },
+        { "quiet_twice.c", "#include \"begin.h\"\n#include \"quiet.h\"\nint* f(long i) { return i; }\n" },
+        { "quiet_once.c", "#include \"quiet.h\"\nint* f(long i) { return i; }\n" },
+        { "end_alone.c", "#include \"end.h\"\nint* f(long i) { return 0; }\n" },
+        { "begin_end.c", "#include \"begin.h\"\nint* f(long i) { return i; }\n#include \"end.h\"\nint* g(long i) { return 0; }\n" },
+        { "begin_end_late.c", "#include \"begin.h\"\nint* f(long i) { return i; }\n#include \"end.h\"\nint* g(long i) { return i; }\n" },
     };
     static const char* const options[] = {
         "", "-w", "-Wno-error", "-Wno-incompatible-pointer-types", "-Wno-error=incompatible-pointer-types", "-Wno-int-conversion", "-Wno-error=int-conversion",
         "-Wno-int-conversion -Wno-incompatible-pointer-types", "-Wno-everything", "-Wno-int-conversion -Werror=int-conversion", "-Werror=int-conversion -Wno-int-conversion",
-        "-Wno-incompatible-pointer-types-discards-qualifiers",
+        "-Wno-incompatible-pointer-types-discards-qualifiers", "-Wno-incompatible-function-pointer-types", "-Wno-conversion", "-Wno-error=conversion",
     };
     char opt_driver[BUSTER_WF_FX_PATH];
     snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
@@ -984,8 +1016,13 @@ static void wf_dr_conversions(WfFx* fx)
         wf_dr_refuse(fx, "pointers.c:1: error: a pointer converts to one of an incompatible type only with a cast", drivers[d], "", "-c pragma_header.c pointers.c pragma_pointers.c");
         wf_dr_need_filled(fx, drivers[d], "pragma_header.o");
         wf_dr_need_absent(fx, "the unit behind one with a pragma", "pointers.o");
+        // A lane keeps a header's tokens for the next unit. Here each is first read where its pragma changes nothing.
+        wf_dr_need(fx, "a header that allows again what is allowed", drivers[d], "", "--lanes 1 -c quiet_twice.c quiet_once.c end_alone.c begin_end.c");
+        wf_dr_refuse(fx, "begin_end_late.c:4: error: a value that is neither a pointer", drivers[d], "", "--lanes 1 -c end_alone.c begin_end_late.c");
     }
 }
+#undef BUSTER_WF_DR_ALLOWED
+#undef BUSTER_WF_DR_RESTORED
 
 // ---------------------------------------------------------------------------
 // 4. options: operands spelled --wf-opt (#5522)

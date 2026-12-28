@@ -4890,6 +4890,55 @@ static bool wf_fn_has_prototype_cold(const WfEngine* eng, uint32_t id)
     return wf_bind_sym_kind(b) == WF_SYM_FUNC && (waits != 0u ? eng->lazy_protos[waits].tok_len != 0u : !wf_bind_fn_is_open(eng, b));
 }
 
+// The function ID has no prototype so far, and the declaration that is being read gives it one. The functions that call it and are queued
+// are lowered first. Those that are held back are read later, with the type that it had where they stand:
+// `int h(); static inline int f(void) { return h(1, 2); } int h(int);`.
+BUSTER_WF_PRESERVE_COLD_OZ
+static void wf_note_prototype_cold(WfEngine* eng, uint32_t id)
+{
+    if (!wf_fn_has_prototype_cold(eng, id))
+    {
+        if (eng->qfn_count != 0u)
+        {
+            wf_flush_queued_fns(eng);
+        }
+        if (eng->inl_def_count != 0u)
+        {
+            wf_materialize_fn_proto_cold(eng, id);
+            WfBind before = eng->binds[id];
+            const uint32_t sig = wf_bind_fn_sig(before);
+            if (eng->fn_sig_count + 1u >= eng->fn_sig_cap)
+            {
+                (void)wf_grow_fn_sigs_cold(eng);
+            }
+            if (sig != BUSTER_WF_FUNC_OPEN_SIG && eng->fn_sig_count + 1u < eng->fn_sig_cap)
+            {
+                // The prototype takes the function's own signature.
+                eng->fn_sig_count += 1u;
+                eng->fn_sigs[eng->fn_sig_count] = eng->fn_sigs[sig];
+                before = wf_bind_fn_with_sig(before, eng->fn_sig_count);
+            }
+            else if (sig != BUSTER_WF_FUNC_OPEN_SIG)
+            {
+                wf_fail_cold(eng, "function signature table capacity exceeded");
+            }
+            const WfType same = wf_type_make(wf_val_type(before), wf_ident_code(eng, id));
+            wf_log_redeclared_cold(eng, id, before, same, same, wf_object_align_code(eng, id));
+        }
+    }
+}
+
+// The same where most functions have one by now, or none before.
+static inline void wf_note_prototype(WfEngine* eng, uint32_t id)
+{
+    const WfBind b = eng->binds[id];
+    const uint32_t waits = eng->fn_proto_idx[id];
+    if (wf_bind_sym_kind(b) == WF_SYM_FUNC && (waits != 0u ? eng->lazy_protos[waits].tok_len == 0u : wf_bind_fn_call_sig(b) != 0u))
+    {
+        wf_note_prototype_cold(eng, id);
+    }
+}
+
 // Whether calls of the function id stay as they are behind one more declaration of it, with a prototype if GIVES_ONE.
 BUSTER_WF_PRESERVE_COLD_OZ
 static bool wf_fn_keeps_type_cold(WfEngine* eng, uint32_t id, bool gives_one)
@@ -4902,9 +4951,7 @@ static bool wf_fn_keeps_type_cold(WfEngine* eng, uint32_t id, bool gives_one)
     }
     else if (gives_one)
     {
-        // The functions that are waiting call it without one, and so do those that are held back.
-        wf_flush_queued_fns(eng);
-        eng->prototypes_after = eng->inl_def_count;
+        wf_note_prototype_cold(eng, id);
     }
     return keeps;
 }
@@ -4935,6 +4982,22 @@ static uint32_t wf_ty_fnptr_fn_bind_cold(WfEngine* eng, uint32_t id, WfBind bind
         result = wf_ty_fnptr_sig_cold(eng, ret_ty, wf_bind_fn_sig(b));
     }
     return result;
+}
+
+// The type of the function id as a value that goes to the type TO. That is TO itself, without another type being made, for the pointers in
+// most tables of functions.
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_ty_fnptr_for_cold(WfEngine* eng, uint32_t id, uint32_t to)
+{
+    if (eng->fn_proto_idx[id] != 0u)
+    {
+        wf_materialize_fn_proto_cold(eng, id);
+    }
+    const WfBind b = eng->binds[id];
+    const bool plain = wf_ty_is_callable(to) && wf_bind_fn_has_plain_sig(b);
+    return plain && wf_fnptr_desc_match_params(eng, (to & BUSTER_WF_TY_ID_MASK) >> BUSTER_WF_TY_ID_SHIFT, wf_val_type(b), eng->fn_sig_ext_words + wf_bind_fn_plain_off(b), wf_bind_fn_plain_nparams(b), false, false)
+               ? to
+               : wf_ty_fnptr_fn_bind_cold(eng, id, b);
 }
 
 // Whether [s, e) is an integer constant expression, and its value. Nothing in it fails the unit.

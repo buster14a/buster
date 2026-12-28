@@ -2317,7 +2317,6 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->late_clock = 0u;
     eng->link_log_count = 0u;
     eng->redeclared_count = 0u;
-    eng->prototypes_after = 0u;
     eng->const_lit_count = 0u;
     eng->const_object_count = 0u;
     eng->const_not_null_count = 0u;
@@ -2381,11 +2380,10 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->inl_has_nonstatic = false;
     eng->inl_has_c99 = false;
     eng->vec_type_count = 0u;
-    eng->pragma_pack = 0u;
+    eng->pragma_pack = (uint8_t)(eng->allowed_conversions << BUSTER_WF_PRAGMA_ALLOW_SHIFT);
     eng->pragma_pack_sp = 0u;
     eng->pragma_visibility = STV_DEFAULT;
     eng->pragma_visibility_sp = 0u;
-    eng->pragma_conversions = 0u;
     eng->undo_count = 0u;
     eng->tag_undo_count = 0u;
     eng->local_scope_depth = 0u;
@@ -3907,6 +3905,8 @@ static void wf_prepare_unit_cold(WfEngine* eng)
     eng->eof_unconsumed = 0u;
     eng->pp_dyn_unit_bound = false;
     eng->pp_pragma_pending = false;
+    eng->pp_allowed = eng->allowed_conversions;
+    eng->pp_allowed_sp = 0u;
     eng->saw_stray = false;
     eng->lex_hash_pos = 0u;
     eng->pragma_weak_count = 0u;
@@ -6228,14 +6228,12 @@ static void wf_pre_pack_scalars_cold(const WfEngine* eng, WfPreScalars* out)
     out->ptr_assign_cold = eng->ptr_assign_cold;
     out->link_log_count = eng->link_log_count;
     out->redeclared_count = eng->redeclared_count;
-    out->prototypes_after = eng->prototypes_after;
     out->cond_ran_mask = eng->cond_ran_mask;
     out->pragma_pack = eng->pragma_pack;
     out->pragma_pack_sp = eng->pragma_pack_sp;
     memcpy(out->pragma_pack_stk, eng->pragma_pack_stk, sizeof(out->pragma_pack_stk));
     out->pragma_visibility = eng->pragma_visibility;
     out->pragma_visibility_sp = eng->pragma_visibility_sp;
-    out->pragma_conversions = eng->pragma_conversions;
     memcpy(out->pragma_visibility_stk, eng->pragma_visibility_stk, sizeof(out->pragma_visibility_stk));
     out->last_type_code = eng->last_type_code;
     out->cond_active_cidx = eng->cond_active_cidx;
@@ -6316,7 +6314,6 @@ static void wf_pre_apply_scalars_cold(WfEngine* eng, const WfPreScalars* sc)
     eng->ptr_assign_cold = sc->ptr_assign_cold;
     eng->link_log_count = sc->link_log_count;
     eng->redeclared_count = sc->redeclared_count;
-    eng->prototypes_after = sc->prototypes_after;
     eng->cond_ran_mask = sc->cond_ran_mask;
     eng->pragma_pack = sc->pragma_pack;
     eng->pragma_pack_sp = sc->pragma_pack_sp;
@@ -6326,7 +6323,6 @@ static void wf_pre_apply_scalars_cold(WfEngine* eng, const WfPreScalars* sc)
     }
     eng->pragma_visibility = sc->pragma_visibility;
     eng->pragma_visibility_sp = sc->pragma_visibility_sp;
-    eng->pragma_conversions = sc->pragma_conversions;
     if (sc->pragma_visibility_sp != 0u)
     {
         memcpy(eng->pragma_visibility_stk, sc->pragma_visibility_stk, sizeof(eng->pragma_visibility_stk));
@@ -6439,6 +6435,10 @@ static const char* wf_pre_capture_cold(WfEngine* eng, WfPrePool* pool, WfPreEntr
     else if (eng->pp_dyn_unit_bound)
     {
         why = "the preamble expanded __DATE__, __TIME__ or __BASE_FILE__";
+    }
+    else if (eng->pp_allowed_sp != 0u || eng->pp_allowed != eng->allowed_conversions)
+    {
+        why = "the preamble changed what #pragma GCC diagnostic allows";
     }
     else if (eng->saw_stray)
     {
@@ -7737,7 +7737,6 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->stand_in_count = hwm->stand_in_count;
     eng->ptr_assign_cold = hwm->ptr_assign_cold;
     eng->redeclared_count = hwm->redeclared_count;
-    eng->prototypes_after = hwm->prototypes_after;
     eng->const_lit_count = 0u;
     eng->const_object_count = 0u;
     eng->const_not_null_count = 0u;
@@ -7780,7 +7779,6 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     }
     eng->pragma_visibility = hwm->pragma_visibility;
     eng->pragma_visibility_sp = hwm->pragma_visibility_sp;
-    eng->pragma_conversions = hwm->pragma_conversions;
     if (hwm->pragma_visibility_sp != 0u)
     {
         memcpy(eng->pragma_visibility_stk, hwm->pragma_visibility_stk, sizeof(eng->pragma_visibility_stk));

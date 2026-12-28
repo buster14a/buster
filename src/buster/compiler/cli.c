@@ -308,29 +308,15 @@ BUSTER_WF_COLD static void wf_cli_add_dep_target(WfCli* cli, const char* target,
     }
 }
 
-// Reads the option A of a warning. There are no warnings here, so it matters only for two that are errors by default: `-Wno-NAME` and
+// Reads the option A of a warning. There are no warnings here, so it matters only for those that are errors by default: `-Wno-NAME` and
 // `-Wno-error=NAME` let the program compile, and a later `-Werror=NAME` refuses it again, as with clang.
 BUSTER_WF_COLD static void wf_cli_warning(WfCli* cli, const char* a)
 {
-    static const struct
-    {
-        const char* name;
-        uint8_t allows;
-    } options[] = {
-        { "incompatible-pointer-types", BUSTER_WF_ALLOW_POINTERS },
-        { "int-conversion", BUSTER_WF_ALLOW_INTEGERS },
-        { "everything", BUSTER_WF_ALLOW_POINTERS | BUSTER_WF_ALLOW_INTEGERS },
-    };
     const bool allow = wf_cli_starts_with(a, "-Wno-");
     const bool refuse = wf_cli_starts_with(a, "-Werror=");
     const char* const name = allow ? a + (wf_cli_starts_with(a, "-Wno-error=") ? 11u : 5u) : refuse ? a + 8u : "";
-    for (uint32_t i = 0u; i < (uint32_t)(sizeof(options) / sizeof(options[0])); i += 1u)
-    {
-        if (strcmp(name, options[i].name) == 0)
-        {
-            cli->allowed_conversions = (uint8_t)(allow ? cli->allowed_conversions | options[i].allows : cli->allowed_conversions & ~options[i].allows);
-        }
-    }
+    const uint32_t allows = wf_warning_allows(name, strlen(name));
+    cli->allowed_conversions = (uint8_t)(allow ? cli->allowed_conversions | allows : cli->allowed_conversions & ~allows);
 }
 
 BUSTER_WF_COLD static void wf_cli_std(WfCli* cli, const char* a)
@@ -738,6 +724,8 @@ BUSTER_WF_COLD static void wf_cli_apply(const WfCli* cli, WfEngine* eng)
     eng->pp_nostdinc = cli->nostdinc;
     eng->pp_strict_ansi = cli->strict_ansi;
     eng->allowed_conversions = cli->allowed_conversions;
+    eng->pp_allowed = cli->allowed_conversions;
+    eng->pragma_pack = (uint8_t)(cli->allowed_conversions << BUSTER_WF_PRAGMA_ALLOW_SHIFT);
     eng->dep_track = cli->dep_write;
 #if BUSTER_WF_CXX
     eng->cxx.no_library_dirs = cli->no_library_dirs;

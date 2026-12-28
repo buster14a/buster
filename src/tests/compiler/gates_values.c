@@ -402,7 +402,7 @@ struct WfVlUnit
 // atomic_members.c reads members behind atomic pointers of 320 structs before and after the tables of structs and members grow.
 // extra/atomic_exact_main.c has C17's results for atomic_exact.c, where clang 23's aren't. compare_exchange.c has __atomic_compare_exchange_n at every width, which writes `*expected` only when it
 // fails (#6259), with operands, arguments and stepped variables that wait for its value.
-// volatile_unused.c has volatile objects whose value nobody uses, in 133 functions (#6230): its main closes the objects' pages and prints every
+// volatile_unused.c has volatile objects whose value nobody uses, in 134 functions (#6230): its main closes the objects' pages and prints every
 // access of each function in order.
 // narrow_call_callee.c and narrow_call_caller.c are the two sides of calls with _Bool, char and short parameters and
 // results (#5557, #5669): the caller extends each such argument to 32 bits by the parameter's type and each such result

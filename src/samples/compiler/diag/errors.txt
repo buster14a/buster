@@ -1157,3 +1157,73 @@ static_initializer_51|a pointer converts to one of an incompatible type only wit
 static_initializer_right_74|ok||typedef unsigned long U8; typedef struct { char* s; U8 n; } Str; struct S { int k; Str a; } t[2] = { { 1, { "abc", 3 } }, { 2, { "d", 1 } } };
 static_initializer_right_75|ok||typedef unsigned long U8; typedef struct { unsigned char* s; U8 n; } Str; struct S { int k; Str a; } t[2] = { { 1, { "abc", 3 } }, { 2, { "d", sizeof("d") - 1 } } };
 static_initializer_52|a pointer converts to one of an incompatible type only with a cast||typedef unsigned long U8; typedef struct { int* s; U8 n; } Str; struct S { int k; Str a; } t[2] = { { 1, { "abc", 3 } }, { 2, { "d", 1 } } };
+
+# The type that a function has where a body stands that is read later (#6492).
+late_prototype_right_1|ok||int h(); static inline int f(void) { return h(1, 2); } int h(int); int k(void) { return f(); }
+late_prototype_right_2|ok||int h(); static inline int f(void) { return h(1, 2); } int h(int a) { return a; } int k(void) { return f(); }
+late_prototype_right_3|ok||int h(); static inline int f(void) { return h(1, 2); } int (h)(int); int k(void) { return f(); }
+late_prototype_right_4|ok||int h(); static inline int f(void) { return h(1, 2); } extern int h(int), z; int k(void) { return f(); }
+late_prototype_right_5|ok||int h(); static inline int f(void) { return h(1, 2); } typedef int F(int); F h; int k(void) { return f(); }
+late_prototype_right_6|ok||int h(); static inline __attribute__((always_inline)) int f(void) { return h(1, 2); } int h(int); int k(void) { return f(); }
+late_prototype_right_7|ok||int h(); static inline __attribute__((always_inline)) int f(void) { return h(1, 2); } int h(int a) { return a; } int k(void) { return f(); }
+late_prototype_right_8|ok||int h(); static int f(void) { return h(1, 2); } int h(int); int k(void) { return f(); }
+late_prototype_right_9|ok||int h(); static inline int f(int* p) { return h(p); } int h(double); int k(void) { return f(0); }
+late_prototype_1|too many arguments to function call||int g(int); int h(); static inline int f(void) { return g(1, 2); } int h(int); int k(void) { return f(); }
+late_prototype_2|too few arguments to function call||int g(int); int h(); static inline int f(void) { return g(); } int h(int); int k(void) { return f(); }
+late_prototype_3|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int g(int*); int h(); static inline int f(void) { return g(5); } int h(int); int k(void) { return f(); }
+late_prototype_4|a pointer converts to a number only with a cast||int g(int); int h(); static inline int f(int* p) { return g(p); } int h(int); int k(void) { return f(0); }
+late_prototype_5|too many arguments to function call||int g(int); int h(); static inline __attribute__((always_inline)) int f(void) { return g(1, 2); } int h(int); int k(void) { return f(); }
+late_prototype_6|too many arguments to function call||int h(); static inline int f(void) { return h(1, 2); } int h(int); static inline int f2(void) { return h(1, 2); } int k(void) { return f() + f2(); }
+late_prototype_right_10|ok||int h(); static inline int f(void) { return h(1, 2); } int h(int); static inline int f2(void) { return h(1); } int k(void) { return f() + f2(); }
+late_prototype_7|too many arguments to function call||int h(); static inline int f(void) { return h(1, 2); } int h(int); int k(void) { return f() + h(1, 2); }
+late_prototype_right_11|ok||int h(); static inline int f(void) { return h(1, 2); } int h(int); int k(void) { return f() + h(1); }
+late_prototype_8|too many arguments to function call||int h(int); static inline int f(void) { return h(1, 2); } int h(); int k(void) { return f(); }
+late_prototype_right_12|ok||int h(int); static inline int f(void) { return h(1); } int h(); int k(void) { return f(); }
+late_prototype_right_13|ok||int h(), h2(); static inline int f(void) { return h(1, 2) + h2(3, 4); } int h(int); static inline int f3(void) { return h(1) + h2(5, 6); } int h2(int); static inline int f4(void) { return h(1) + h2(1); } int k(void) { return f() + f3() + f4(); }
+late_prototype_9|too many arguments to function call||int h(), h2(); static inline int f(void) { return h(1, 2) + h2(3, 4); } int h(int); static inline int f3(void) { return h(1) + h2(5, 6); } int h2(int); static inline int f4(void) { return h(1) + h2(1, 2); } int k(void) { return f() + f3() + f4(); }
+late_prototype_10|too many arguments to function call||int h(), h2(); static inline int f(void) { return h(1, 2) + h2(3, 4); } int h(int); static inline int f3(void) { return h(1, 2) + h2(5, 6); } int h2(int); int k(void) { return f() + f3(); }
+late_prototype_right_14|ok||int h(); static inline int f(void) { return _Generic(&h, int (*)(double): 1, default: 2); } int h(int); int k(void) { return f(); }
+late_prototype_right_15|ok||static int h(); static inline int f(void) { return h(1, 2); } static int h(int a, int b) { return a + b; } int k(void) { return f(); }
+late_prototype_right_16|ok||static int h(); static inline int f(void) { return h(1, 2); } static int h(int a) { return a; } int k(void) { return f(); }
+late_prototype_right_17|ok||static inline int h(); static inline int f(void) { return h(1, 2); } static inline int h(int a, int b) { return a + b; } int k(void) { return f(); }
+late_prototype_right_18|ok||static int h(); static int f(void) { return h(1, 2); } static int h(void) { return 9; } int k(void) { return f(); }
+late_prototype_right_19|ok||static int h(); static int f(void) { return h(1, 2); } static int h(int a) { return 9; } int k(void) { return f(); }
+late_prototype_right_20|ok||int h(); static int f(void) { return h(1, 2); } int h(void) { return 9; } int k(void) { return f(); }
+late_prototype_right_21|ok||int h(); static inline int f(void) { return h(1, 2); } int h(void) { return 9; } int k(void) { return f(); }
+late_prototype_right_22|ok||int h(); static inline int f(void) { return h(1, 2); } int h(void); int k(void) { return f(); }
+late_prototype_right_23|ok||int h(); static inline int f(void) { return h(1, 2); } static inline int g(void) { return h(1, 2); } int h(void); int k(void) { return f() + g(); }
+late_prototype_right_24|ok||int h(); static inline __attribute__((always_inline)) int f(void) { return h(1, 2); } int h(void) { return 9; } int k(void) { return f(); }
+late_prototype_right_25|ok||int h(); static inline __attribute__((always_inline)) int f(void) { return h(1, 2); } int h(int a) { return 9; } int k(void) { return f(); }
+late_prototype_right_26|ok||static int h(); static inline __attribute__((always_inline)) int f(void) { return h(1, 2); } static int h(int a) { return 9; } int k(void) { return f(); }
+late_prototype_right_27|ok||static int h(); int k(void) { return h(1, 2); } static int h(int a) { return 9; }
+late_prototype_right_28|ok||static int h(); static inline __attribute__((always_inline)) int f(void) { return h(1, 2); } int k(void) { return f(); } static int h(int a) { return 9; }
+late_prototype_right_29|ok||int h(); static inline __attribute__((always_inline)) int f(void) { return h(1, 2); } int k(void) { return f(); } int h(int a) { return 9; }
+late_prototype_right_30|ok||int h(); static inline __attribute__((always_inline)) int f(void) { return h(1, 2); } int k(void) { return f(); } int h(int a);
+late_prototype_right_31|ok||int h(); static inline __attribute__((always_inline)) int f(void) { return h(1, 2); } static inline int g(void) { return f(); } int h(int a); int k(void) { return g(); }
+late_prototype_right_32|ok||int h(); static inline __attribute__((always_inline)) int f(void) { return h(1, 2); } static int g(void) { return f(); } int h(int a) { return 1; } int k(void) { return g(); }
+late_prototype_right_33|ok||int h(); static inline __attribute__((always_inline)) int f(void) { return h(1, 2); } static inline __attribute__((always_inline)) int g(void) { return f(); } int h(int a) { return 1; } int k(void) { return g(); }
+late_prototype_right_34|ok||int h(); static inline __attribute__((always_inline)) int f(void) { return h(1, 2); } static inline __attribute__((always_inline)) int g(void) { return h(3, 4) + f(); } int h(int a) { return 1; } int k(void) { return g(); }
+late_prototype_right_35|ok||int h(); static inline __attribute__((always_inline)) int f(void) { return h(1, 2); } static inline __attribute__((always_inline)) int g(void) { return f() + h(3, 4); } int h(int a) { return 1; } int k(void) { return g(); }
+late_prototype_right_36|ok||int h(); static inline __attribute__((always_inline)) int f(void) { return h(1, 2); } static inline __attribute__((always_inline)) int g(void) { return f(); } static int m(void) { return g(); } int h(int a) { return 1; } int k(void) { return m(); }
+late_prototype_right_37|ok||int h(); static inline __attribute__((always_inline)) int f(void) { return h(1, 2); } static int m(void) { return f() + h(1, 2); } int h(int a) { return 1; } int k(void) { return m(); }
+late_prototype_right_38|ok||int h(); static inline __attribute__((always_inline)) int f(void) { return h(1, 2); } static int m(void) { return f() + f(); } int h(int a) { return 1; } int k(void) { return m(); }
+late_prototype_right_39|ok||int h(); static inline __attribute__((always_inline)) int f(void) { return h(1, 2); } int h(int a) { return 1; } int k(void) { return f() + f(); }
+late_prototype_right_40|ok||int h(); static inline __attribute__((always_inline)) int f(void) { return h(1, 2); } static inline __attribute__((always_inline)) int g(void) { return h(3, 4) + f(); } static int m(void) { return g() + f(); } int h(int a) { return 1; } int k(void) { return m(); }
+late_prototype_right_41|ok||int h(); static inline __attribute__((always_inline)) int c0(void) { return h(1, 2); } static inline __attribute__((always_inline)) int c1(void) { return h(1, 2, 3) + c0(); } static int c3(void) { return h(1) + c0() + c1(); } int h(int a, int b) { return 1; } int k(void) { return c0() + c1() + c3(); }
+
+# Where a diagnostic pragma counts (#6497). gates_driver.c has more, with lines of their own.
+pragma_scope_right_1|ok||_Pragma("GCC diagnostic push") _Pragma("GCC diagnostic ignored \"-Wint-conversion\"") int* f(long i) { return i; } _Pragma("GCC diagnostic pop") int* g(long i) { return 0; }
+pragma_scope_1|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||_Pragma("GCC diagnostic push") _Pragma("GCC diagnostic ignored \"-Wint-conversion\"") int* f(long i) { return i; } _Pragma("GCC diagnostic pop") int* g(long i) { return i; }
+pragma_scope_2|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||_Pragma("GCC diagnostic push") _Pragma("GCC diagnostic ignored \"-Wint-conversion\"") int* p = 5; _Pragma("GCC diagnostic pop") int* q = 5;
+pragma_scope_right_2|ok||_Pragma("GCC diagnostic push") _Pragma("GCC diagnostic ignored \"-Wint-conversion\"") int* p = 5; _Pragma("GCC diagnostic pop") int* q = 0;
+pragma_scope_right_3|ok||int* a[2] = { 0, _Pragma("GCC diagnostic ignored \"-Wint-conversion\"") 5 }; int* p = 0;
+pragma_scope_right_4|ok||int* f(long i, int k) { int* q = 0; do { q = 0; } _Pragma("GCC diagnostic ignored \"-Wint-conversion\"") while (k--); q = i; return q; }
+pragma_scope_right_5|ok||int* f(long i, int k) { int* q = 0; switch (k) { _Pragma("GCC diagnostic ignored \"-Wint-conversion\"") case 1: q = i; break; default: q = i; } return q; }
+pragma_scope_3|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int* f(long i, int k) { int* q = 0; _Pragma("GCC diagnostic push") _Pragma("GCC diagnostic ignored \"-Wint-conversion\"") if (k) { q = i; } _Pragma("GCC diagnostic pop") else { q = 0; } return i; }
+pragma_scope_right_6|ok||int* f(i, k) long i; _Pragma("GCC diagnostic ignored \"-Wint-conversion\"") int k; { return i; }
+pragma_scope_right_7|ok||struct S { int a; _Pragma("GCC diagnostic ignored \"-Wint-conversion\"") int b; } s; int* p = 5;
+pragma_scope_right_8|ok||enum E { A, _Pragma("GCC diagnostic ignored \"-Wint-conversion\"") B }; int* p = 5;
+pragma_scope_right_9|ok||int* f(long i) { if (0) { _Pragma("GCC diagnostic ignored \"-Wint-conversion\"") i = 1; } return i; }
+pragma_scope_right_10|ok||int* f(long i) { return 0; _Pragma("GCC diagnostic ignored \"-Wint-conversion\"") l: return i; }
+pragma_scope_4|unexpected '1' after ','||int* f(long i) { int* q; int z = ({ i; _Pragma("GCC diagnostic ignored \"-Wint-conversion\"") }, 1) + (q = i, 1); return q; }
+pragma_scope_right_11|ok||int f(void) { return ({ _Pragma("GCC diagnostic ignored \"-Wint-conversion\"") int* p = 5; p != 0; }); } int* q = 5;

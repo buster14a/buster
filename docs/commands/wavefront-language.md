@@ -42,7 +42,8 @@ words to tell whether two types match.
   it agree with clang on the static assertions of `diag/windows_types.c`.
 - **Second declarations:** an object has the composite of both types from there on (`wf_declare_again_cold`). While functions are held
   back, `eng->types->redeclared` keeps what it was, and a body that is read late has the type of its own place: at `-O0` by
-  `wf_names_at_cold` and, for one that is expanded in its caller, `wf_ai_names_at`; in `buster-opt` by its log of names.
+  `wf_names_at_cold` and, for one that is expanded in its caller, `wf_ai_names_at`; in `buster-opt` by its log of names. So does a
+  function that gets its first prototype while others are held back (`wf_note_prototype`): their calls of it stay without one.
   A function has the prototype that any of its declarations gives (`wf_fn_has_prototype_cold`): `f()` behind `f(long)`, an old-style
   definition too, takes nothing back, and a later prototype completes it. A block's prototype holds in the block. An old-style
   definition reads what its prototype passes (`wf_fn_passes_as_cold`), which in GNU C can be a `float` or a `char`.
@@ -51,8 +52,6 @@ words to tell whether two types match.
   A function that nothing declares before a block does keeps the block's declaration for the rest of the file. In C its scope ends
   with the block (C17 6.2.1p4), so a later call without a declaration has to be refused, and a later `f()` has no prototype
   (`names/names.txt`, `block_*`; step T4).
-  At `-O0` an inline function that is held back knows a prototype behind it, which `_Generic` can show (step T4 of
-  [#6202](https://github.com/buster14a/buster/issues/6202)).
 - **Fixtures:** `src/samples/compiler/values/type_quals.c` names 286 types from every kind of declaration, call and expression,
   functions
   included; `types.c` computes 186 values with types that have rows, and `deep_pointers.c` reads through up to twelve levels; both against clang, at every tile target. The preamble
@@ -206,7 +205,7 @@ and the value of `a || b` or `a && b` with a long double or `__int128` last oper
 ## Pragmas that change the object (#5303)
 
 `#pragma` and `_Pragma` either give clang's object or stop the compile with a diagnostic naming the pragma
-(`wf_pp_pragma_object_cold`); pragmas that only affect diagnostics stay ignored.
+(`wf_pp_pragma_object_cold`). Of those that only affect diagnostics, `GCC diagnostic` counts, and the others stay ignored.
 
 - **`weak NAME`** leaves a `WF_TOK_PRAGMA_PACK` coded `BUSTER_WF_PRAGMA_WEAK_BIT | id` in the token stream, so lowering
   takes it in token order wherever it takes a pack, and its declaration dispatch keeps its code. `wf_apply_pragma_pack`
@@ -219,7 +218,7 @@ and the value of `a || b` or `a && b` with a long double or `__int128` last oper
 - <a id="pragmas-in-a-captured-body"></a>**In a function body (#6124, #6139),** a pragma takes effect where it stands in the
   file, as in clang: a `pack`, `visibility` or `weak` holds for the code after the function too, also when the function is
   never emitted. The body itself is lowered later, never or more than once, so `wf_take_body_pragmas_cold` applies its pragmas
-  before that and leaves each one's token with just the packing from there on; the body starts with the packing of its own
+  before that and leaves each one's token with just `eng->pragma_pack` from there on; the body starts with that of its own
   place. It runs where the optimizer captures a body and where `-O0` queues or keeps one. A queued function with a pragma is
   lowered at once, behind the ones queued before it (`wf_flush_pragma_fn_cold`). `-O0` looks for the pragma's token once a
   tile (`wf_has_pragma`), and a tile with one inside braces is read without phrases. A `weak` whose name the
@@ -243,6 +242,15 @@ and the value of `a || b` or `a && b` with a long double or `__int128` last oper
   `st_other`. A `_Pragma("GCC visibility ...")` inside a declaration or expression fails; a direct `#pragma` inside a
   function body changes the visibility of the file-scope declarations that follow it, as in clang. Preamble pool
   snapshots carry the visibility stack in `WfPreScalars`.
+- <a id="diagnostic-pragmas"></a>**`GCC diagnostic` and `clang diagnostic` (#6497)** matter for the conversions that are errors by default and that a warning's name
+  allows (`wf_warning_allows`, which reads `-Wno-NAME` too). The preprocessor keeps the state and its pushes, up to 64 deep
+  (`wf_pp_pragma_diagnostic_cold`). Where the state changes, it leaves a `WF_TOK_PRAGMA_PACK` coded `BUSTER_WF_PRAGMA_ALLOW_BIT` with the
+  whole of it, which lowering keeps above the packing in `eng->pragma_pack`, so it goes with a body wherever the packing does.
+  The line can stand anywhere, and lowering takes the token only between two statements of a block or two declarations of the file.
+  `wf_place_pragmas_cold` (`compiler/lower_pragma.c`) moves any other one before a tile's structure is read: what it allows
+  counts from the beginning of the statement or declaration around it, and what it takes back from the next one on. So within that one
+  statement more compiles than with clang, and never less. A header whose pragmas depend on the state that it was entered with isn't
+  recorded for replay, and a preamble that leaves another state isn't pooled.
 - **Refused:** `redefine_extname`, `ms_struct` (but `off` and `reset`), `clang section` and `clang attribute` fail.
 - **Fixtures:** `wf_gates --fixture pragma BUSTER_WF_CC [CLANG]` ([suites](wavefront-checks.md#fixture-suites-5992)), run by `wf_gates`' `self` gate.
   - `weak.c`: weak definitions, objects and undefined references, through `#pragma` and `_Pragma` (also from a

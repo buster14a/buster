@@ -50,7 +50,8 @@ integers that differ in their sign. Two pointers need compatible targets or a `v
 
 `wf_call_count_check_cold` counts the arguments of a call by name, and `wf_call_through_check_cold` those of any other callee, which has to be a
 function or a pointer to one. A variadic function needs its named ones. A function without a prototype, `f()` or an old-style definition,
-takes any count and type but void.
+takes any count and type but void. What counts is the declaration that the calling body has seen: one that is read late doesn't know a
+prototype from behind it ([second declarations](wavefront-language.md)).
 
 ## Switches
 
