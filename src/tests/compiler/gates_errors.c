@@ -883,8 +883,111 @@ static void wf_er_together(WfFx* fx)
     }
 }
 
+// The first diagnostic alone cannot tell an omitted error from a cascade. Compare the
+// complete output, and start with stale files so a successful replay cannot hide a leak.
+static void wf_er_multiple(WfFx* fx, const char* what, const char* text, const char* expected)
+{
+    wf_dr_write(fx, "multi.c", text);
+    wf_dr_write(fx, "multi.expected", expected);
+    const char* const drivers[] = { fx->cc, fx->extra };
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(drivers); i += 1u)
+    {
+        wf_dr_write(fx, "multi.d", "stale\n");
+        wf_dr_write(fx, "multi.o", "stale\n");
+        const int rc = wf_dr_run(fx, drivers[i], "", "%s -c multi.c -MMD -o multi.o", i == 0u ? "-O0" : "-O2");
+        if (rc != 1 || !wf_files_equal(fx->log, wf_dr_at(fx, "multi.expected")))
+        {
+            wf_fx_fail(fx, "%s, %s: expected exit 1 and\n%sbut got exit %d and", wf_dr_name(drivers[i]), what, expected, rc);
+            wf_fx_print_file(fx->log);
+        }
+        wf_dr_need_absent(fx, what, "multi.o");
+        wf_dr_need_absent(fx, what, "multi.d");
+    }
+}
+
+static void wf_er_recovery(WfFx* fx)
+{
+    wf_er_multiple(fx, "issue example", "struct point { int x,y; };\n\nint sum(struct point p)\n{\n    return p.x + p.z;\n}\n\nint twice(int n)\n{\n    return 2 * m;\n}\n",
+                   "multi.c:5: error: no member named 'z'\n"
+                   "multi.c:10: error: use of undeclared identifier 'm'\n");
+    wf_er_multiple(fx, "repeated name", "void f(void) {\n  u = 1;\n}\nvoid g(void) {\n  u = 2;\n}\n",
+                   "multi.c:2: error: use of undeclared identifier 'u'\n"
+                   "multi.c:5: error: use of undeclared identifier 'u'\n");
+    wf_er_multiple(fx, "same line", "void f(void) { int i = 1; x = i; y = i; }\n",
+                   "multi.c:1: error: use of undeclared identifier 'x'\n"
+                   "multi.c:1: error: use of undeclared identifier 'y'\n");
+    wf_er_multiple(fx, "initializers", "int f(void) {\n  int x = nope;\n  int y = x + missing;\n  return x + y;\n}\nint g(void) { return f(); }\n",
+                   "multi.c:2: error: use of undeclared identifier 'nope'\n"
+                   "multi.c:3: error: use of undeclared identifier 'missing'\n");
+    wf_er_multiple(fx, "lost declaration", "struct S;\nvoid f(void) {\n  struct S x;\n  x;\n  y = 2;\n}\n",
+                   "multi.c:3: error: a variable has an incomplete struct or union type\n"
+                   "multi.c:5: error: use of undeclared identifier 'y'\n");
+    wf_er_multiple(fx, "token pair first", "foo_t x;\nint 3;\nint g(void) { return later; }\n",
+                   "multi.c:2: error: unexpected '3' after 'int'\n"
+                   "multi.c:1: error: unknown type name 'foo_t'\n"
+                   "multi.c:3: error: use of undeclared identifier 'later'\n");
+    wf_er_multiple(fx, "macro and skipped branch", "#define M missing\r\n#if 0\r\nint hidden(void) { return ghost; }\r\n#else\r\nint f(void) { return M; }\r\n#endif\r\nint g(void) { return other; }",
+                   "multi.c:5: error: use of undeclared identifier 'missing'\n"
+                   "multi.c:7: error: use of undeclared identifier 'other'\n");
+    wf_er_multiple(fx, "comments and literals", "void f(void) {\n  char *s = \"};(\";\n  /* x;\n  } */ x = 1; // y; {\n  y = ';';\n}\n",
+                   "multi.c:4: error: use of undeclared identifier 'x'\n"
+                   "multi.c:5: error: use of undeclared identifier 'y'\n");
+    wf_er_multiple(fx, "label and branches", "int f(int x) {\n  goto end;\n  if (x) return abc;\n  else return def;\nend:\n  return ghi;\n}\n",
+                   "multi.c:3: error: use of undeclared identifier 'abc'\n"
+                   "multi.c:4: error: use of undeclared identifier 'def'\n"
+                   "multi.c:6: error: use of undeclared identifier 'ghi'\n");
+    wf_er_multiple(fx, "directive", "#bogus\n#error test\nint f(void) { return a; }\n",
+                   "multi.c:1: error: invalid preprocessing directive '#bogus'\n"
+                   "multi.c:2: error: #error directive\n"
+                   "multi.c:3: error: use of undeclared identifier 'a'\n");
+    wf_er_multiple(fx, "missing separators", "int f(void) {\n  int a = 0 // text\n  int b = 2\n  return a + b + missing;\n}\n",
+                   "multi.c:2: error: unexpected 'int' after '0'\n"
+                   "multi.c:3: error: unexpected 'return' after '2'\n"
+                   "multi.c:4: error: use of undeclared identifier 'missing'\n");
+    wf_er_multiple(fx, "compound literal", "struct S { int a; };\nint f(void) { return ((struct S){ .b = 1 }).a; }\nint g(void) { return later; }\n",
+                   "multi.c:2: error: no member named 'b'\n"
+                   "multi.c:3: error: use of undeclared identifier 'later'\n");
+    wf_er_multiple(fx, "statement boundaries", "void f(void) {\n  break;\n}\nvoid g(void) {\n  continue;\n}\n",
+                   "multi.c:2: error: 'break' statement not in loop or switch statement\n"
+                   "multi.c:5: error: 'continue' statement not in loop statement\n");
+    wf_er_multiple(fx, "control expression", "int f(int x) {\n  if (bad) {\n    return a;\n  }\n  return b;\n}\n",
+                   "multi.c:2: error: use of undeclared identifier 'bad'\n"
+                   "multi.c:3: error: use of undeclared identifier 'a'\n"
+                   "multi.c:5: error: use of undeclared identifier 'b'\n");
+
+    wf_er_multiple(fx, "pointer initializer", "int f(void) {\n  int *p = first;\n  int n = *p + second;\n  return n + third;\n}\n",
+                   "multi.c:2: error: use of undeclared identifier 'first'\n"
+                   "multi.c:3: error: use of undeclared identifier 'second'\n"
+                   "multi.c:4: error: use of undeclared identifier 'third'\n");
+    wf_er_multiple(fx, "required initializer", "void f(void) {\n  __auto_type v = never;\n  (void)v;\n  z = 2;\n}\n",
+                   "multi.c:2: error: use of undeclared identifier 'never'\n"
+                   "multi.c:4: error: use of undeclared identifier 'z'\n");
+    wf_er_multiple(fx, "for loop", "void f(void) {\n  for (int i = 0; i < bad; ++i) {\n    y = i;\n  }\n  z = 2;\n}\n",
+                   "multi.c:2: error: use of undeclared identifier 'bad'\n"
+                   "multi.c:3: error: use of undeclared identifier 'y'\n"
+                   "multi.c:5: error: use of undeclared identifier 'z'\n");
+    wf_er_multiple(fx, "lost second declarator", "int f(void) { int a = 1 int b = 2; return a + b; }\n",
+                   "multi.c:1: error: unexpected 'int' after '1'\n");
+
+    char source[1024] = "void f(void) {\n";
+    char expected[2048] = { 0 };
+    for (uint32_t i = 0u; i < 25u; i += 1u)
+    {
+        const size_t n = strlen(source);
+        snprintf(source + n, sizeof(source) - n, "a%u = 1;\n", i);
+        if (i < 20u)
+        {
+            const size_t at = strlen(expected);
+            snprintf(expected + at, sizeof(expected) - at, "multi.c:%u: error: use of undeclared identifier 'a%u'\n", i + 2u, i);
+        }
+    }
+    strcat(source, "}\n");
+    wf_er_multiple(fx, "limit", source, expected);
+}
+
 static void wf_er_errors(WfFx* fx)
 {
+    wf_er_recovery(fx);
     uint32_t taken = 0u;
     wf_er_add_file(fx, "diag/tokens-bad.txt", "diag/tokens-bad.txt", "*");
     wf_er_add_file(fx, "diag/tokens-ok.txt", "diag/tokens-ok.txt", "ok");

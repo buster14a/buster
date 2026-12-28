@@ -385,14 +385,30 @@ static WfDiagSite wf_diag_locate(WfEngine* eng, const char* path, const WfDiagSo
 BUSTER_WF_DIAG_COLD
 static void wf_diag_blank(WfDiagSource* unit, uint32_t first, uint32_t end, bool may_declare)
 {
+    if (may_declare)
+    {
+        for (uint32_t p = first; p < end;)
+        {
+            p = (uint32_t)(wf_skip_blank_cold(unit->src + p) - unit->src);
+            if (p >= end)
+            {
+                break;
+            }
+            if (unit->src[p] == '"' || unit->src[p] == '\'')
+            {
+                p = (uint32_t)wf_spl_literal(unit->src, p, end).end;
+            }
+            else
+            {
+                unit->removed[p] = unit->src[p];
+                p += 1u;
+            }
+        }
+    }
     for (uint32_t p = first; p < end; p += 1u)
     {
         if (unit->src[p] != '\n' && unit->src[p] != '\r')
         {
-            if (may_declare)
-            {
-                unit->removed[p] = unit->src[p];
-            }
             unit->src[p] = ' ';
         }
     }
@@ -425,16 +441,73 @@ static bool wf_diag_control(const uint8_t* src, uint32_t first, uint32_t open)
            (n == 5u && memcmp(s, "while", n) == 0) || (n == 6u && memcmp(s, "switch", n) == 0);
 }
 
-// A statement on a later line can be the first to mention a variable with a bad
-// initializer. Where the declarator stands alone, drop just the initializer.
+// Keep a simple declarator, including its type and pointer stars. Removing a required
+// initializer (in particular __auto_type) would itself be a new error.
 BUSTER_WF_DIAG_COLD
 static bool wf_diag_declaration(const uint8_t* src, uint32_t first, uint32_t equal)
 {
     const uint32_t type_end = wf_name_end_padded(src, first, equal);
-    const uint32_t name = (uint32_t)(wf_skip_blank_cold(src + type_end) - src);
-    const uint32_t end = wf_name_end_padded(src, name, equal);
-    return type_end > first && (type_end - first != 6u || memcmp(src + first, "return", 6u) != 0) &&
-           name < end && wf_skip_blank_cold(src + end) == src + equal && src[equal + 1u] != '=';
+    const uint8_t* name = wf_skip_blank_cold(src + type_end);
+    while (*name == '*')
+    {
+        name = wf_skip_blank_cold(name + 1u);
+    }
+    const uint32_t start = (uint32_t)(name - src);
+    const uint32_t end = wf_name_end_padded(src, start, equal);
+    return type_end > first && (type_end - first != 11u || memcmp(src + first, "__auto_type", 11u) != 0) &&
+           start < end && wf_skip_blank_cold(src + end) == src + equal && src[equal + 1u] != '=';
+}
+
+typedef struct WfDiagStatement WfDiagStatement;
+struct WfDiagStatement
+{
+    uint32_t first;
+    uint32_t control;
+    uint32_t equal;
+    uint32_t comma;
+    uint32_t semis;
+    uint32_t separators[2];
+};
+
+// Do not erase the body of a loop or leave an orphaned else. In a for header the
+// two semicolons are part of the syntax, and the initializer may declare a name.
+BUSTER_WF_DIAG_COLD
+static bool wf_diag_erase(WfDiagSource* unit, const WfDiagStatement* stmt, uint32_t end, const char* reason)
+{
+    uint8_t* const src = unit->src;
+    const uint32_t first = stmt->first;
+    bool changed = false;
+    if (stmt->control < end)
+    {
+        const uint32_t arg = (uint32_t)(wf_skip_blank_cold(src + stmt->control + 1u) - src);
+        const bool loop = memcmp(src + first, "for", 3u) == 0;
+        if (arg < end && (!loop || stmt->semis == 2u))
+        {
+            wf_diag_blank(unit, arg, end, loop);
+            if (loop)
+            {
+                src[stmt->separators[0]] = ';';
+                src[stmt->separators[1]] = ';';
+            }
+            else
+            {
+                src[arg] = '1';
+            }
+            changed = true;
+        }
+    }
+    else
+    {
+        const uint32_t name_end = wf_name_end_padded(src, first, end);
+        const bool ret = name_end == first + 6u && memcmp(src + first, "return", 6u) == 0;
+        // A bad pair can straddle two declarations with a missing semicolon. Either
+        // declarator might then be lost, just as in a comma-separated declaration.
+        const bool init = !ret && stmt->equal < end && wf_diag_declaration(src, first, stmt->equal);
+        const bool names = !ret && (!init || stmt->comma < end || strstr(reason, "unexpected '") != NULL);
+        wf_diag_blank(unit, init ? stmt->equal : first, end, names);
+        changed = true;
+    }
+    return changed;
 }
 
 // Find the statement, not the entire line. Where several end on that line, check the
@@ -444,22 +517,21 @@ static bool wf_diag_recover(WfEngine* eng, const char* path, WfDiagSource* unit,
 {
     uint8_t* const src = unit->src;
     const uint32_t len = unit->len;
-    uint32_t first = len;
+    WfDiagStatement stmt = { .first = len };
     uint32_t depth = 0u;
-    uint32_t control = len;
-    uint32_t equal = len;
     uint32_t probes = 0u;
-    uint32_t separators = 0u;
     const bool paren = strcmp(reason, BUSTER_WF_DIAG_PAREN) == 0;
     bool changed = site.separator != 0u;
     if (changed)
     {
         wf_diag_insert(unit, site.separator, ';');
     }
-    for (uint32_t p = wf_source_bom_len(src, len); !changed && p < len;)
+    // A missing 'while' after 'do { ... }' is still missing after masking the next statement.
+    const bool structural = strstr(reason, "' after '}'") != NULL;
+    for (uint32_t p = wf_source_bom_len(src, len); !changed && !structural && p < len;)
     {
         p = (uint32_t)(wf_skip_blank_cold(src + p) - src);
-        if (p >= len || (first == len && p >= site.end))
+        if (p >= len || (stmt.first == len && p >= site.end))
         {
             break;
         }
@@ -476,11 +548,11 @@ static bool wf_diag_recover(WfEngine* eng, const char* path, WfDiagSource* unit,
                 }
                 break;
             }
-            first = len;
+            stmt.first = len;
             p = end;
             continue;
         }
-        if (first == len)
+        if (stmt.first == len)
         {
             // Preserve labels and the introducers of an unbraced statement.
             const uint32_t end = wf_name_end_padded(src, p, len);
@@ -494,10 +566,7 @@ static bool wf_diag_recover(WfEngine* eng, const char* path, WfDiagSource* unit,
                     continue;
                 }
             }
-            first = p;
-            separators = 0u;
-            equal = len;
-            control = len;
+            stmt = (WfDiagStatement){ .first = p, .equal = len, .control = len, .comma = len };
         }
         if (c == '"' || c == '\'')
         {
@@ -506,18 +575,22 @@ static bool wf_diag_recover(WfEngine* eng, const char* path, WfDiagSource* unit,
         }
         // Braces inside an expression belong to it (a compound literal, statement
         // expression or braced initializer). Never cut between them and the outer ';'.
-        if (paren && depth == 1u && p >= site.start && control != len &&
-            (c == '{' || (c == ';' && memcmp(src + first, "while", 5u) == 0)))
+        if (paren && depth == 1u && p >= site.start && stmt.control != len &&
+            (c == '{' || (c == ';' && memcmp(src + stmt.first, "while", 5u) == 0)))
         {
             wf_diag_insert(unit, p, ')');
             changed = true;
             break;
         }
-        if (c == '(' || c == '[' || (c == '{' && (depth != 0u || equal != len)))
+        if (paren && c == '{' && depth != 0u && p >= site.start)
         {
-            if (c == '(' && depth == 0u && wf_diag_control(src, first, p))
+            break;
+        }
+        if (c == '(' || c == '[' || (c == '{' && (depth != 0u || stmt.equal != len)))
+        {
+            if (c == '(' && depth == 0u && wf_diag_control(src, stmt.first, p))
             {
-                control = p;
+                stmt.control = p;
             }
             depth += 1u;
         }
@@ -527,24 +600,32 @@ static bool wf_diag_recover(WfEngine* eng, const char* path, WfDiagSource* unit,
         }
         else if (c == '{' || c == '}')
         {
-            first = len;
+            stmt.first = len;
         }
-        else if (c == '=' && depth == 0u && equal == len)
+        else if (c == '=' && depth == 0u && stmt.equal == len)
         {
-            equal = p;
+            stmt.equal = p;
         }
-        if (control != len && depth == 1u && c == ';')
+        else if (c == ',' && depth == 0u && stmt.equal != len)
         {
-            separators += 1u;
+            stmt.comma = p;
         }
-        const bool header = c == ')' && depth == 0u && control != len;
-        if (header && memcmp(src + first, "for", 3u) == 0 && separators != 2u)
+        if (stmt.control != len && depth == 1u && c == ';')
+        {
+            if (stmt.semis < 2u)
+            {
+                stmt.separators[stmt.semis] = p;
+            }
+            stmt.semis += 1u;
+        }
+        const bool header = c == ')' && depth == 0u && stmt.control != len;
+        if (header && memcmp(src + stmt.first, "for", 3u) == 0 && stmt.semis != 2u)
         {
             break;
         }
-        if (header || (c == ';' && (depth == 0u || (paren && p >= site.start && control == len))))
+        if (header || (c == ';' && (depth == 0u || (paren && depth == 1u && p >= site.start && stmt.control == len))))
         {
-            if (first < p && first < site.end && p >= site.start)
+            if (stmt.first < p && stmt.first < site.end && p >= site.start)
             {
                 bool same = true;
                 if (header || (p + 1u < site.end && wf_skip_blank_cold(src + p + 1u) < src + site.end))
@@ -555,33 +636,13 @@ static bool wf_diag_recover(WfEngine* eng, const char* path, WfDiagSource* unit,
                         break;
                     }
                 }
-                if (same && header)
+                if (same)
                 {
-                    const uint32_t arg = (uint32_t)(wf_skip_blank_cold(src + control + 1u) - src);
-                    if (arg >= p || memcmp(src + first, "for", 3u) == 0)
-                    {
-                        break;
-                    }
-                    wf_diag_blank(unit, arg, p, false);
-                    src[arg] = '1';
-                    changed = true;
-                }
-                else if (same)
-                {
-                    const bool init = equal < p && wf_diag_declaration(src, first, equal);
-                    // Replacing a required 'while' after 'do { ... }' by ';' would only
-                    // change the unexpected token. Leave the structural error alone.
-                    if (strstr(reason, "' after '}'") != NULL)
-                    {
-                        break;
-                    }
-                    const uint32_t name_end = wf_name_end_padded(src, first, p);
-                    const bool ret = name_end == first + 6u && memcmp(src + first, "return", 6u) == 0;
-                    wf_diag_blank(unit, init ? equal : first, p, !ret);
-                    changed = true;
+                    changed = wf_diag_erase(unit, &stmt, p, reason);
+                    break;
                 }
             }
-            first = len;
+            stmt.first = len;
             depth = 0u;
         }
         p += 1u;
