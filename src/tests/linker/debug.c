@@ -494,6 +494,250 @@ static void foreign_debug_test_variant(ForeignTestTally* tally, const char* dire
     arena_pop_to(arena, mark);
 }
 
+// --emit-relocs across lanes (#5932): a link with enough atoms and relocations for the layout lanes to overlap
+// must write identical bytes on 1, 2, 3 and 8 lanes, run, and keep sorted in-range .rela.* entries for every
+// relocated section. Also covers multi-lane --emit-relocs with DWARF sections.
+static void foreign_debug_test_emit_relocs_lanes(ForeignTestTally* tally, const char* directory, ForeignTestSystem* system, Arena* arena)
+{
+    const uint64_t mark = arena->length;
+    const uint32_t units = 8;
+    const uint32_t per_unit = 2048;
+    const uint32_t total = units * per_unit;
+    ForeignTestPath errors;
+    snprintf(errors, sizeof(errors), "%s/emit_lanes.err", directory);
+    ForeignTestPath start_src;
+    ForeignTestPath start_obj;
+    snprintf(start_src, sizeof(start_src), "%s/emit_lanes_start.s", directory);
+    snprintf(start_obj, sizeof(start_obj), "%s/emit_lanes_start.o", directory);
+    char start_text[512];
+    const int start_len = snprintf(start_text, sizeof(start_text),
+                                   ".text\n"
+                                   ".globl _start\n"
+                                   "_start:\n"
+                                   "    call f0\n"
+                                   "    call f%u\n"
+                                   "    call f%u\n"
+                                   "    mov $60, %%eax\n"
+                                   "    xor %%edi, %%edi\n"
+                                   "    syscall\n",
+                                   total / 2, total - 1);
+    bool ready = start_len > 0 && (size_t)start_len < sizeof(start_text) && foreign_test_write(start_src, start_text, (uint64_t)start_len);
+    if (ready)
+    {
+        char* assemble[] = {
+            (char*)"clang",
+            (char*)"-c",
+            start_src,
+            (char*)"-o",
+            start_obj,
+            0,
+        };
+        ready = test_run(assemble, "/dev/null", errors) == 0;
+    }
+    ForeignTestPath* objects = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignTestPath, units);
+    const uint64_t buf_cap = 1024 * 1024;
+    char* buf = BUSTER_ARENA_PUSH_ARRAY(arena, char, buf_cap);
+    ready = ready && objects != 0 && buf != 0;
+    for (uint32_t u = 0; ready && u < units; u += 1)
+    {
+        ForeignTestPath src;
+        snprintf(src, sizeof(src), "%s/emit_lanes_%u.s", directory, u);
+        snprintf(objects[u], sizeof(objects[u]), "%s/emit_lanes_%u.o", directory, u);
+        uint64_t pos = 0;
+        for (uint32_t j = 0; ready && j < per_unit; j += 1)
+        {
+            const uint32_t id = u * per_unit + j;
+            const int wrote = (id % 8 != 0)
+                                  ? snprintf(buf + pos, buf_cap - pos,
+                                             ".section .text.f%u,\"ax\",@progbits\n"
+                                             ".globl f%u\n"
+                                             "f%u:\n"
+                                             "    .cfi_startproc\n"
+                                             "    lea d%u(%%rip), %%rax\n"
+                                             "    call f%u\n"
+                                             "    ret\n"
+                                             "    .cfi_endproc\n"
+                                             ".section .rodata.r%u,\"a\",@progbits\n"
+                                             "r%u: .quad f%u\n"
+                                             ".section .data.d%u,\"aw\",@progbits\n"
+                                             "d%u: .quad r%u\n",
+                                             id, id, id, id, id - 1, id, id, id, id, id, id)
+                                  : snprintf(buf + pos, buf_cap - pos,
+                                             ".section .text.f%u,\"ax\",@progbits\n"
+                                             ".globl f%u\n"
+                                             "f%u:\n"
+                                             "    .cfi_startproc\n"
+                                             "    lea d%u(%%rip), %%rax\n"
+                                             "    ret\n"
+                                             "    .cfi_endproc\n"
+                                             ".section .rodata.r%u,\"a\",@progbits\n"
+                                             "r%u: .quad f%u\n"
+                                             ".section .data.d%u,\"aw\",@progbits\n"
+                                             "d%u: .quad r%u\n",
+                                             id, id, id, id, id, id, id, id, id, id);
+            ready = wrote > 0 && pos + (uint64_t)wrote < buf_cap;
+            pos += ready ? (uint64_t)wrote : 0;
+        }
+        ready = ready && foreign_test_write(src, buf, pos);
+        if (ready)
+        {
+            char* assemble[] = {
+                (char*)"clang",
+                (char*)"-c",
+                src,
+                (char*)"-o",
+                objects[u],
+                0,
+            };
+            ready = test_run(assemble, "/dev/null", errors) == 0;
+        }
+    }
+    foreign_test_expect(tally, ready, "assemble large --emit-relocs multi-lane fixtures", errors);
+    if (ready)
+    {
+        ForeignTestPath base_out;
+        snprintf(base_out, sizeof(base_out), "%s/emit_lanes_1", directory);
+        char* args[24];
+        uint32_t argc = 0;
+        args[argc++] = (char*)"/proc/self/exe";
+        args[argc++] = (char*)"link-foreign";
+        args[argc++] = (char*)"-static";
+        args[argc++] = (char*)"--emit-relocs";
+        args[argc++] = (char*)"--lanes=1";
+        args[argc++] = (char*)"-o";
+        args[argc++] = base_out;
+        args[argc++] = start_obj;
+        for (uint32_t u = 0; u < units; u += 1)
+        {
+            args[argc++] = objects[u];
+        }
+        args[argc] = 0;
+        const int base_status = test_run(args, "/dev/null", errors);
+        const String8 base_bytes = foreign_test_read(arena, base_out);
+        ImportElf elf;
+        bool base_ok = base_status == 0 && base_bytes.pointer != 0 && import_elf(&elf, base_bytes, ET_EXEC, NULL).error == IMPORT_ERROR_NONE;
+        uint64_t symtab_count = 0;
+        for (uint32_t s = 1; base_ok && s < elf.section_count; s += 1)
+        {
+            const Elf64_Shdr header = import_section_header(&elf, s);
+            if (header.sh_type == SHT_SYMTAB)
+            {
+                symtab_count = header.sh_size / sizeof(Elf64_Sym);
+            }
+        }
+        bool have_text = false;
+        bool have_rodata = false;
+        bool have_data = false;
+        bool have_eh = false;
+        bool relas_ok = symtab_count != 0;
+        for (uint32_t s = 1; base_ok && s < elf.section_count; s += 1)
+        {
+            const Elf64_Shdr header = import_section_header(&elf, s);
+            if (header.sh_type != SHT_RELA)
+            {
+                continue;
+            }
+            const char* name = header.sh_name < elf.section_names.length ? elf.section_names.pointer + header.sh_name : "";
+            have_text = have_text || strcmp(name, ".rela.text") == 0;
+            have_rodata = have_rodata || strcmp(name, ".rela.rodata") == 0;
+            have_data = have_data || strcmp(name, ".rela.data") == 0;
+            have_eh = have_eh || strcmp(name, ".rela.eh_frame") == 0;
+            const bool info_valid = header.sh_info != 0 && header.sh_info < elf.section_count;
+            const Elf64_Shdr target = info_valid ? import_section_header(&elf, header.sh_info) : (Elf64_Shdr){ 0 };
+            const String8 entries = import_section_bytes(&elf, &header);
+            const uint64_t count = header.sh_size / sizeof(Elf64_Rela);
+            relas_ok = relas_ok && info_valid && count != 0;
+            uint64_t previous = 0;
+            for (uint64_t at = 0; relas_ok && at < count; at += 1)
+            {
+                Elf64_Rela relocation;
+                memcpy(&relocation, entries.pointer + at * sizeof(Elf64_Rela), sizeof(relocation));
+                relas_ok = relas_ok && (at == 0 || relocation.r_offset > previous);
+                previous = relocation.r_offset;
+                relas_ok = relas_ok && ELF64_R_SYM(relocation.r_info) < symtab_count && ELF64_R_TYPE(relocation.r_info) != R_X86_64_NONE;
+                relas_ok = relas_ok && relocation.r_offset >= target.sh_addr && relocation.r_offset - target.sh_addr < target.sh_size;
+            }
+        }
+        char* run_cmd[] = {
+            base_out,
+            0,
+        };
+        const bool ran = base_ok && test_run(run_cmd, "/dev/null", errors) == 0;
+        foreign_test_expect(tally, base_ok && have_text && have_rodata && have_data && have_eh && relas_ok && ran,
+                            "--emit-relocs 1-lane large static link runs with sorted in-range .rela.{text,rodata,data,eh_frame}", errors);
+
+        static const char* const lane_flags[] = {
+            "--lanes=2",
+            "--lanes=3",
+            "--lanes=8",
+        };
+        bool all_match = base_ok;
+        for (uint32_t round = 0; all_match && round < 4; round += 1)
+        {
+            for (uint32_t l = 0; all_match && l < BUSTER_ARRAY_LENGTH(lane_flags); l += 1)
+            {
+                const uint64_t inner = arena->length;
+                ForeignTestPath out_l;
+                snprintf(out_l, sizeof(out_l), "%s/emit_lanes_r%u_%u", directory, round, l);
+                args[4] = (char*)lane_flags[l];
+                args[6] = out_l;
+                const int status = test_run(args, "/dev/null", errors);
+                const String8 bytes = foreign_test_read(arena, out_l);
+                all_match = status == 0 && bytes.pointer != 0 && bytes.length == base_bytes.length &&
+                            memcmp(bytes.pointer, base_bytes.pointer, base_bytes.length) == 0;
+                arena_pop_to(arena, inner);
+            }
+        }
+        foreign_test_expect(tally, all_match, "--emit-relocs writes identical bytes on 1, 2, 3 and 8 lanes for large links", errors);
+    }
+
+    // Multi-lane --emit-relocs with DWARF sections (.rela.debug_info) must also match 1 lane byte for byte.
+    {
+        ForeignTestLine* line = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignTestLine, 1);
+        char** arguments = BUSTER_ARENA_PUSH_ARRAY(arena, char*, BUSTER_FOREIGN_TEST_MAX_ARGUMENTS + 16);
+        ForeignTestPath out1;
+        ForeignTestPath out3;
+        snprintf(out1, sizeof(out1), "%s/emit_dbg_1", directory);
+        snprintf(out3, sizeof(out3), "%s/emit_dbg_3", directory);
+        uint32_t count = 0;
+        if (line != 0 && arguments != 0)
+        {
+            *line = (ForeignTestLine){ 0 };
+            foreign_test_pie_begin(line, system);
+            foreign_test_add(line, foreign_test_path(directory, "gcc-O2-dbg_main.c.o", arena), true, true);
+            foreign_test_add(line, foreign_test_path(directory, "gcc-O2-dbg_sum.c.o", arena), true, true);
+            foreign_test_pie_end(line, system);
+            arguments[count++] = (char*)"/proc/self/exe";
+            arguments[count++] = (char*)"link-foreign";
+            arguments[count++] = (char*)"-pie";
+            arguments[count++] = (char*)"--dynamic-linker";
+            arguments[count++] = (char*)"/lib64/ld-linux-x86-64.so.2";
+            arguments[count++] = (char*)"--emit-relocs";
+            arguments[count++] = (char*)"--lanes=1";
+            arguments[count++] = (char*)"-o";
+            arguments[count++] = out1;
+            for (uint32_t i = 0; i < line->our_count; i += 1)
+            {
+                arguments[count++] = line->ours[i];
+            }
+            arguments[count] = 0;
+        }
+        const int s1 = arguments != 0 ? test_run(arguments, "/dev/null", errors) : -1;
+        if (arguments != 0)
+        {
+            arguments[6] = (char*)"--lanes=3";
+            arguments[8] = out3;
+        }
+        const int s3 = arguments != 0 ? test_run(arguments, "/dev/null", errors) : -1;
+        const String8 b1 = foreign_test_read(arena, out1);
+        const String8 b3 = foreign_test_read(arena, out3);
+        foreign_test_expect(tally, s1 == 0 && s3 == 0 && b1.pointer != 0 && b3.pointer != 0 && b1.length == b3.length &&
+                                   memcmp(b1.pointer, b3.pointer, b1.length) == 0,
+                            "--emit-relocs with DWARF writes identical bytes on 1 and 3 lanes", errors);
+    }
+    arena_pop_to(arena, mark);
+}
+
 // --emit-relocs: the dbg fixtures linked with it keep .rela.text and .rela.debug_info over the output's symbols
 // (offsets sorted and in their sections, section symbols in .symtab); without it, neither.
 static void foreign_debug_test_emit_relocs(ForeignTestTally* tally, const char* directory, ForeignTestSystem* system, Arena* arena)
@@ -601,6 +845,7 @@ static void foreign_debug_test_emit_relocs(ForeignTestTally* tally, const char* 
                                         "without --emit-relocs no .rela.text",
                             errors);
     }
+    foreign_debug_test_emit_relocs_lanes(tally, directory, system, arena);
     arena_pop_to(arena, mark);
 }
 

@@ -9749,11 +9749,12 @@ static bool executable_debug_string_place(const ExecutableDebugStrings* strings,
 static bool executable_debug_symbol_value(const Link* link, const ExecutableLayout* layout, SymbolId symbol, uint8_t kind, uint32_t section, int64_t addend,
                                           uint64_t* value);
 
-// --emit-relocs' fill (lane 0, in executable_prepare): each .rela.* section's entries from the imported fixups
-// (and, for the debug kinds, the parts' relocations), resolved as executable_rela_resolve decided and counted in
-// the layout totals, sorted by field offset. A debug relocation whose value is a place or a tombstone names the
-// field's own debug section (its symbol's value is 0 there, so the addend carries the value; the target section
-// is not encoded in its meaning). False on anything the totals did not already refuse.
+// --emit-relocs' fill (lane 0, in the dynamic phase after layout and symbol resolution): each .rela.* section's
+// entries from the imported fixups (and, for the debug kinds, the parts' relocations), resolved as
+// executable_rela_resolve decided and counted in the layout totals, sorted by field offset. A debug relocation
+// whose value is a place or a tombstone names the field's own debug section (its symbol's value is 0 there, so
+// the addend carries the value; the target section is not encoded in its meaning). False on anything the totals
+// did not already refuse.
 static bool executable_prepare_relas(Arena* arena, const Link* link, const ExecutableLayout* layout, ExecutableShared* shared,
                                      const ExecutableSymbols* selected)
 {
@@ -9946,8 +9947,7 @@ static bool executable_prepare_relas(Arena* arena, const Link* link, const Execu
     return result;
 }
 
-static bool executable_prepare(Arena* arena, const Link* link, ExecutableShared* shared, const ExecutableLayout* layout, uint32_t lanes,
-                               const ExecutableSymbols* selected)
+static bool executable_prepare(Arena* arena, const Link* link, ExecutableShared* shared, const ExecutableLayout* layout, uint32_t lanes)
 {
     const uint64_t parts = BUSTER_LANE_PARTS_PER_LANE * (uint64_t)lanes;
     shared->got = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, 8 * (layout->got_slots + 1));
@@ -10007,7 +10007,6 @@ static bool executable_prepare(Arena* arena, const Link* link, ExecutableShared*
             memset(shared->section_bytes[EXECUTABLE_SECTION_VERSYM], 0, sizeof(Elf64_Half));
         }
     }
-    result = result && executable_prepare_relas(arena, link, layout, shared, selected);
     shared->debug_begin = UINT64_MAX;
     shared->debug_end = 0;
     for (uint32_t section = EXECUTABLE_SECTION_DEBUG_INFO; shared->debug_sections != 0 && section < EXECUTABLE_SECTION_SYMTAB; section += 1)
@@ -12458,8 +12457,8 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
         layout->bound_sections = &shared->bound_sections;
     }
     // --emit-relocs: the .rela.* sections' sizes from the imported fixups (and the debug parts' relocations),
-    // validated now so the fill in executable_prepare cannot refuse; .symtab grows by the section symbols, counted
-    // from a probe layout (the real one's sizes, before it runs).
+    // validated now so the fill in executable_prepare_relas cannot refuse; .symtab grows by the section symbols,
+    // counted from a probe layout (the real one's sizes, before it runs).
     uint32_t emitted_sections = 0;
     if (ok && symbols && options->emit_relocs)
     {
@@ -12592,7 +12591,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
         executable_lane_fail(executable_error(shared, EXECUTABLE_PHASE_LAYOUT, lane, lanes), EXECUTABLE_ERROR_MEMORY, 0, 0, 0);
     }
     arena_pop_to(scratch.arena, sorted);
-    if (laid_out && lane == 0 && !executable_prepare(scratch.arena, link, shared, layout, lanes, &selected))
+    if (laid_out && lane == 0 && !executable_prepare(scratch.arena, link, shared, layout, lanes))
     {
         executable_lane_fail(executable_error(shared, EXECUTABLE_PHASE_LAYOUT, lane, lanes), EXECUTABLE_ERROR_MEMORY, 0, 0, 0);
     }
@@ -12704,6 +12703,15 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
     if (ok && symbols)
     {
         executable_symbol_sections(link, layout, shared, &selected, lane);
+    }
+    if (ok && layout->emit_relocs && lane == 0)
+    {
+        const uint64_t rela_mark = scratch.arena->length;
+        if (!executable_prepare_relas(scratch.arena, link, layout, shared, &selected))
+        {
+            executable_lane_fail(executable_error(shared, EXECUTABLE_PHASE_DYNAMIC, lane, lanes), EXECUTABLE_ERROR_MEMORY, 0, 0, 0);
+        }
+        arena_pop_to(scratch.arena, rela_mark);
     }
     if (dynamic || indexed || runtime || options->debug_sections != 0 || symbols)
     {
