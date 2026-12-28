@@ -3823,7 +3823,7 @@ static int wf_dump_baked_predefs_cold(const char* out_path)
                         const uint8_t* const p = eng.str_pool + eng.ident_str_off[id];
                         const uint32_t len = (uint32_t)eng.ident_str_len[id];
                         const uint32_t hlo = len <= 24u ? wf_hash_24_u32(p, len) : wf_hash_long(p, len);
-const uint32_t home = hlo & 1023u;
+                        const uint32_t home = hlo & 1023u;
                         uint32_t slot = home;
                         while (id_ht[slot] != 0u)
                         {

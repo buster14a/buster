@@ -487,7 +487,7 @@ Part of [the wavefront guide](wavefront.md).
   `f_idx_enum`/`f_idx_neg`, no `push` in `f_bf_const`) and tile invariance from 16 to 80; `san` compiles `fold64.c`
   under ASan+UBSan.
 - `pointee_addr.c` ([#5278](https://github.com/buster14a/buster/issues/5278)): direct-pointee address-taken
-  precision in `wf_scan_addr_taken_cold` (`&p->f`, `&p->a.b`, `&p[i]`, `&(p->f)`, `&((p)[i])`, `&(*p)` keep
+  precision in `wf_scan_addr_taken` (`&p->f`, `&p->a.b`, `&p[i]`, `&(p->f)`, `&((p)[i])`, `&(*p)` keep
   pointer params/locals register-eligible) alongside mandatory soundness cases (`&p` later in same scope,
   `&(p)`, `&((p))`, outer-subscripted `(&p)[0]` / `(&(p))[0]` / `(&((p)))[0]`, inner `&p` inside `&p[...]`,
   `(__typeof__(p)*)&p`, struct `&s.f` / `&(s.f)` / `&((s.f))`, inner-block shadowing, local 1D/2D/typedef
