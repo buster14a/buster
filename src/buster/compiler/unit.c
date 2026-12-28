@@ -1666,6 +1666,11 @@ static void wf_engine_destroy(WfEngine* eng)
         (void)munmap(eng->raw_mac_birth, (size_t)BUSTER_WF_MAX_IDENTS * sizeof(uint16_t));
         eng->raw_mac_birth = NULL;
     }
+    if (eng->raw_mac_hdr_safe != NULL)
+    {
+        (void)munmap(eng->raw_mac_hdr_safe, (size_t)BUSTER_WF_MAX_MACROS);
+        eng->raw_mac_hdr_safe = NULL;
+    }
     if (eng->raw_mat_kind != NULL)
     {
         const size_t stride = (size_t)((BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD + 63u) & ~63u);
@@ -1961,6 +1966,10 @@ static void wf_engine_reset_warm(WfEngine* eng)
     if (eng->raw_body_count != 0u && eng->raw_mac_birth != NULL)
     {
         memset(eng->raw_mac_birth, 0, (size_t)(eng->ident_count + 1u) * sizeof(uint16_t));
+    }
+    if (eng->raw_body_count != 0u && eng->raw_mac_hdr_safe != NULL)
+    {
+        memset(eng->raw_mac_hdr_safe, 0, (size_t)(eng->macro_count + 1u));
     }
     eng->raw_body_count = 0u;
     eng->raw_mac_log_count = 0u;

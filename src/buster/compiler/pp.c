@@ -26751,13 +26751,159 @@ static void wf_raw_mac_seek_cold(WfEngine* eng, uint32_t target_pos)
     }
 }
 
+static bool wf_raw_hdr_unsafe_ident(const uint8_t* s, uint32_t l)
+{
+    bool bad = false;
+    if ((l == 4u && (memcmp(s, "used", 4u) == 0 || memcmp(s, "weak", 4u) == 0)) ||
+        (l == 5u && (memcmp(s, "alias", 5u) == 0 || memcmp(s, "ifunc", 5u) == 0)) ||
+        (l == 7u && (memcmp(s, "section", 7u) == 0 || memcmp(s, "_Pragma", 7u) == 0)) ||
+        (l == 8u && (memcmp(s, "__used__", 8u) == 0 || memcmp(s, "__weak__", 8u) == 0)) ||
+        (l == 9u && (memcmp(s, "__alias__", 9u) == 0 || memcmp(s, "__ifunc__", 9u) == 0)) ||
+        (l == 10u && (memcmp(s, "gnu_inline", 10u) == 0 || memcmp(s, "destructor", 10u) == 0 || memcmp(s, "visibility", 10u) == 0)) ||
+        (l == 11u && (memcmp(s, "constructor", 11u) == 0 || memcmp(s, "__section__", 11u) == 0 || memcmp(s, "__COUNTER__", 11u) == 0)) ||
+        (l == 14u && (memcmp(s, "__gnu_inline__", 14u) == 0 || memcmp(s, "__destructor__", 14u) == 0 || memcmp(s, "__visibility__", 14u) == 0)) ||
+        (l == 15u && memcmp(s, "__constructor__", 15u) == 0))
+    {
+        bad = true;
+    }
+    return bad;
+}
+
 BUSTER_WF_WARM_FE
-static uint32_t wf_materialize_raw_body_cold(
-    WfEngine* eng, uint32_t rb_idx, uint8_t* dst_kind, uint32_t* dst_data, uint32_t dst_cap)
+static uint8_t wf_raw_mac_hdr_safe_cold(WfEngine* eng, uint32_t mid, uint32_t depth)
+{
+    uint8_t state = 2u;
+    if (mid != 0u && mid < BUSTER_WF_MAX_MACROS && depth < 6u)
+    {
+        if (eng->raw_mac_hdr_safe == NULL)
+        {
+            void* const sm = mmap(NULL, (size_t)BUSTER_WF_MAX_MACROS, PROT_READ | PROT_WRITE,
+                                  MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+            if (sm != MAP_FAILED)
+            {
+                (void)madvise(sm, (size_t)BUSTER_WF_MAX_MACROS, MADV_NOHUGEPAGE);
+                eng->raw_mac_hdr_safe = (uint8_t*)sm;
+            }
+        }
+        if (eng->raw_mac_hdr_safe != NULL && eng->raw_mac_hdr_safe[mid] != 0u)
+        {
+            state = eng->raw_mac_hdr_safe[mid];
+        }
+        else
+        {
+            WfMacro* m = &eng->macros[mid];
+            if (m->mac_kind == WF_MAC_LAZY)
+            {
+                wf_pp_materialize_macro_cold(eng, mid);
+                m = &eng->macros[mid];
+            }
+            if (m->mac_kind == WF_MAC_EMPTY)
+            {
+                state = 1u;
+            }
+            else if (m->mac_kind == WF_MAC_SINGLE)
+            {
+                const uint8_t sk = m->single_kind;
+                if (sk == WF_TOK_KW_EXTERN || sk == WF_TOK_KW_TYPEDEF || sk == WF_TOK_KW_STRUCT ||
+                    sk == WF_TOK_KW_UNION || sk == WF_TOK_KW_ENUM || sk == WF_TOK_SEMI ||
+                    sk == WF_TOK_LBRACE || sk == WF_TOK_RBRACE || sk == WF_TOK_ASSIGN ||
+                    sk == WF_TOK_LPAREN || sk == WF_TOK_RPAREN || sk == WF_TOK_COMMA)
+                {
+                    state = 2u;
+                }
+                else if (sk == WF_TOK_IDENT || (sk >= WF_TOK_KW_FIRST && sk <= WF_TOK_KW_LAST))
+                {
+                    const uint32_t tid = m->single_data;
+                    if (tid != 0u && tid < BUSTER_WF_MAX_IDENTS &&
+                        (((eng->is_macro_bits[tid >> 6] >> (tid & 63u)) & 1u) != 0u))
+                    {
+                        const uint32_t tmid = eng->macro_of_ident[tid];
+                        state = (tmid != mid) ? wf_raw_mac_hdr_safe_cold(eng, tmid, depth + 1u) : 2u;
+                    }
+                    else if (tid != 0u && tid < BUSTER_WF_MAX_IDENTS &&
+                             wf_raw_hdr_unsafe_ident(wf_ident_ptr(eng, tid), (uint32_t)eng->ident_str_len[tid]))
+                    {
+                        state = 2u;
+                    }
+                    else
+                    {
+                        state = 1u;
+                    }
+                }
+                else
+                {
+                    state = 1u;
+                }
+            }
+            else if (m->mac_kind == WF_MAC_OBJECT && (m->flags & (BUSTER_WF_MAC_HAS_PASTE | BUSTER_WF_MAC_HAS_LINE)) == 0u)
+            {
+                const uint32_t bstart = m->tok_start;
+                const uint32_t bcount = m->tok_count;
+                bool ok = true;
+                int32_t pd = 0;
+                for (uint32_t bi = 0u; bi < bcount && ok; bi += 1u)
+                {
+                    const uint8_t tk = eng->pp_tok_kind[bstart + bi];
+                    const uint32_t td = eng->pp_tok_data[bstart + bi];
+                    if (tk == WF_TOK_LPAREN)
+                    {
+                        pd += 1;
+                    }
+                    else if (tk == WF_TOK_RPAREN)
+                    {
+                        pd -= 1;
+                        if (pd < 0)
+                        {
+                            ok = false;
+                        }
+                    }
+                    else if (tk == WF_TOK_SEMI || tk == WF_TOK_LBRACE || tk == WF_TOK_RBRACE || tk == WF_TOK_ASSIGN ||
+                             tk == WF_TOK_KW_EXTERN || tk == WF_TOK_KW_TYPEDEF || tk == WF_TOK_KW_STRUCT ||
+                             tk == WF_TOK_KW_UNION || tk == WF_TOK_KW_ENUM || tk == WF_TOK_PRAGMA_OP ||
+                             (tk == WF_TOK_COMMA && pd == 0))
+                    {
+                        ok = false;
+                    }
+                    else if ((tk == WF_TOK_IDENT || (tk >= WF_TOK_KW_FIRST && tk <= WF_TOK_KW_LAST)) &&
+                             td != 0u && td < BUSTER_WF_MAX_IDENTS)
+                    {
+                        if ((((eng->is_macro_bits[td >> 6] >> (td & 63u)) & 1u) != 0u))
+                        {
+                            const uint32_t tmid = eng->macro_of_ident[td];
+                            if (tmid == mid || wf_raw_mac_hdr_safe_cold(eng, tmid, depth + 1u) != 1u)
+                            {
+                                ok = false;
+                            }
+                        }
+                        else if (wf_raw_hdr_unsafe_ident(wf_ident_ptr(eng, td), (uint32_t)eng->ident_str_len[td]))
+                        {
+                            ok = false;
+                        }
+                    }
+                }
+                if (pd != 0)
+                {
+                    ok = false;
+                }
+                state = ok ? 1u : 2u;
+            }
+            if (eng->raw_mac_hdr_safe != NULL)
+            {
+                eng->raw_mac_hdr_safe[mid] = state;
+            }
+        }
+    }
+    return state;
+}
+
+BUSTER_WF_WARM_FE
+static uint32_t wf_materialize_raw_slice_cold(
+    WfEngine* eng, uint32_t rb_idx, uint32_t slice_start, uint32_t slice_end,
+    uint8_t* dst_kind, uint32_t* dst_data, uint32_t dst_cap)
 {
     uint32_t out_n = 0u;
     const WfRawBody* const rbs = (const WfRawBody*)eng->raw_bodies;
-    if (rbs == NULL || rb_idx >= eng->raw_body_count)
+    if (rbs == NULL || rb_idx >= eng->raw_body_count || slice_end < slice_start)
     {
         wf_fail_cold(eng, "invalid raw body reference");
     }
@@ -26822,7 +26968,7 @@ static uint32_t wf_materialize_raw_body_cold(
             eng->inc_stack[0] = (WfIncFrame){
                 .src_start = rb.inc_src_start,
                 .src_end = rb.inc_src_end,
-                .saved_pos = rb.src_start,
+                .saved_pos = slice_start,
                 .line_off = rb.line_off,
                 .line_num = rb.line_num,
                 .dir_idx = 0u,
@@ -26835,8 +26981,8 @@ static uint32_t wf_materialize_raw_body_cold(
                 .hdr_idx = -1,
             };
             eng->cur_src_start = rb.inc_src_start;
-            eng->cur_src_end = rb.src_end + 1u;
-            eng->lex_pos = (uint64_t)rb.src_start;
+            eng->cur_src_end = slice_end + 1u;
+            eng->lex_pos = (uint64_t)slice_start;
             tile->body_pragmas = false;
 
             while (eng->lex_pos < (uint64_t)eng->cur_src_end && !eng->failed)
@@ -26951,6 +27097,23 @@ static uint32_t wf_materialize_raw_body_cold(
             eng->raw_body_materializing = sv_mat;
             eng->raw_mac_epoch_plus1 = sv_ep;
         }
+    }
+    return out_n;
+}
+
+BUSTER_WF_WARM_FE
+static uint32_t wf_materialize_raw_body_cold(
+    WfEngine* eng, uint32_t rb_idx, uint8_t* dst_kind, uint32_t* dst_data, uint32_t dst_cap)
+{
+    uint32_t out_n = 0u;
+    const WfRawBody* const rbs = (const WfRawBody*)eng->raw_bodies;
+    if (rbs == NULL || rb_idx >= eng->raw_body_count)
+    {
+        wf_fail_cold(eng, "invalid raw body reference");
+    }
+    else
+    {
+        out_n = wf_materialize_raw_slice_cold(eng, rb_idx, rbs[rb_idx].src_start, rbs[rb_idx].src_end, dst_kind, dst_data, dst_cap);
     }
     return out_n;
 }

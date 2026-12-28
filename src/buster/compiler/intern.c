@@ -5177,6 +5177,56 @@ static __attribute__((noinline)) void wf_intern_tile_batch_mac_cold(WfEngine* en
     }
 }
 
+#if !BUSTER_WF_CXX
+BUSTER_WF_WARM_FE
+static uint32_t wf_raw_ident_macro_mid(WfEngine* eng, const uint8_t* p, uint32_t len)
+{
+    uint32_t mid = 0u;
+    if (eng->has_macros && len != 0u)
+    {
+        uint32_t hash = 0u;
+        const uint32_t id = wf_lookup_ident_bloom_hit_src(eng, p, len, &hash);
+        if (id != 0u && id < BUSTER_WF_MAX_IDENTS && (((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u))
+        {
+            mid = eng->macro_of_ident[id];
+        }
+    }
+    return mid;
+}
+
+BUSTER_WF_WARM_FE
+static void wf_intern_raw_fns_cold(WfEngine* eng, uint32_t start_count, uint32_t count)
+{
+    WfRawBody* const rbs = (WfRawBody*)eng->raw_bodies;
+    if (rbs != NULL && count > start_count)
+    {
+        const uint8_t* const kinds = eng->tile->kind;
+        const uint32_t* const datas = eng->tile->data;
+        const __m512i v_rfn = _mm512_set1_epi8((char)WF_TOK_RAW_FN);
+        for (uint32_t base = start_count; base < count; base += 64u)
+        {
+            const uint32_t rem = count - base;
+            const uint64_t valid = rem >= 64u ? ~UINT64_C(0) : ((UINT64_C(1) << rem) - 1u);
+            uint64_t m = (uint64_t)_mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(kinds + base)), v_rfn) & valid;
+            while (m != 0u)
+            {
+                const uint32_t idx = base + (uint32_t)_tzcnt_u64(m);
+                m &= m - 1u;
+                const uint32_t rb_idx = datas[idx];
+                if (rb_idx < eng->raw_body_count)
+                {
+                    WfRawBody* const rb = &rbs[rb_idx];
+                    if (rb->name_id == 0u && rb->name_len != 0u)
+                    {
+                        rb->name_id = wf_intern_one(eng, eng->src + rb->name_off, rb->name_len, NULL);
+                    }
+                }
+            }
+        }
+    }
+}
+#endif
+
 BUSTER_WF_HOT_FE
 static void wf_intern_tile(WfEngine* eng, uint32_t start_count)
 {
@@ -5251,5 +5301,11 @@ static void wf_intern_tile(WfEngine* eng, uint32_t start_count)
 #endif
             wf_compact_skipped_cold(tile, start_count);
         }
+#if !BUSTER_WF_CXX
+        if (BUSTER_UNLIKELY(eng->raw_body_count != 0u && !eng->raw_body_materializing))
+        {
+            wf_intern_raw_fns_cold(eng, start_count, tile->count);
+        }
+#endif
     }
 }

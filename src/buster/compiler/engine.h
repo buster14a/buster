@@ -441,6 +441,7 @@ enum WfTokKind
     WF_TOK_PP_VA_OPT_OPEN,
     WF_TOK_PP_VA_OPT_CLOSE,
     WF_TOK_RAW_BODY,
+    WF_TOK_RAW_FN,
 #else
     WF_TOK_KW_LAST = 146,
     WF_TOK_MACRO_IDENT = 147,
@@ -457,6 +458,7 @@ enum WfTokKind
     WF_TOK_PP_VA_OPT_OPEN = 158, // __VA_OPT__ opening marker in a stored macro body (#5599)
     WF_TOK_PP_VA_OPT_CLOSE = 159, // __VA_OPT__ closing marker in a stored macro body (#5599)
     WF_TOK_RAW_BODY = 160, // deferred raw source body `{ ... }` skipped in lexer until referenced
+    WF_TOK_RAW_FN = 161, // deferred whole static-inline function (header + body) skipped in lexer until referenced
 #endif
     WF_TOK_NUMBER_HEAD = 253, // a pp-number whose later pieces are still tokens, only inside wf_intern_tile (wf_number_tails_cold)
     WF_TOK_HASH = 254,
@@ -3852,6 +3854,7 @@ struct WfEngine
     uint32_t raw_mac_log_cap;
     uint32_t raw_mac_cursor;
     uint16_t* raw_mac_birth;
+    uint8_t* raw_mac_hdr_safe;
     uint32_t raw_mac_epoch_plus1;
     uint8_t* raw_mat_kind;
     uint8_t* raw_mat_len;
@@ -3872,8 +3875,12 @@ struct WfEngine
 typedef struct WfRawBody WfRawBody;
 struct WfRawBody
 {
+    uint32_t hdr_start;
     uint32_t src_start;
     uint32_t src_end;
+    uint32_t name_off;
+    uint32_t name_len;
+    uint32_t name_id;
     uint32_t inc_src_start;
     uint32_t inc_src_end;
     uint32_t file_path_off;
@@ -5972,11 +5979,16 @@ static void wf_pre_undo_memb_cold(WfEngine* eng, uint32_t idx, uint32_t ins_w, b
 #define BUSTER_WF_INL_IN_TILE 0x40u  // body and parameter tokens stay zero-copy in eng->main_tile->kind_buf0/data_buf0 (#6506)
 #define BUSTER_WF_INL_RAW_BODY 0x80u // body stays in raw source eng->raw_bodies[tok_off] until referenced
 #define BUSTER_WF_LAZY_IN_TILE_BIT UINT32_C(0x80000000)
+#define BUSTER_WF_LAZY_RAW_FN_BIT UINT32_C(0x40000000)
+#define BUSTER_WF_LAZY_RAW_FN_MASK UINT32_C(0x3fffffff)
 #define BUSTER_WF_LAZY_OFF_MASK UINT32_C(0x7fffffff)
 
 BUSTER_WF_PRESERVE_COLD static void wf_unit_resolve_unity_cold(WfEngine* eng);
 BUSTER_WF_COLD static void wf_raw_mac_log_push_cold(WfEngine* eng, uint32_t id, uint16_t old_mid, uint16_t new_mid, uint32_t old_def, uint32_t new_def);
 BUSTER_WF_WARM_FE static void wf_raw_mac_seek_cold(WfEngine* eng, uint32_t target_pos);
+BUSTER_WF_WARM_FE static uint32_t wf_raw_ident_macro_mid(WfEngine* eng, const uint8_t* p, uint32_t len);
+BUSTER_WF_WARM_FE static uint8_t wf_raw_mac_hdr_safe_cold(WfEngine* eng, uint32_t mid, uint32_t depth);
+BUSTER_WF_WARM_FE static uint32_t wf_materialize_raw_slice_cold(WfEngine* eng, uint32_t rb_idx, uint32_t slice_start, uint32_t slice_end, uint8_t* dst_kind, uint32_t* dst_data, uint32_t dst_cap);
 BUSTER_WF_WARM_FE static uint32_t wf_materialize_raw_body_cold(WfEngine* eng, uint32_t rb_idx, uint8_t* dst_kind, uint32_t* dst_data, uint32_t dst_cap);
 
 static inline void wf_raw_mac_note_def(WfEngine* eng, uint32_t id, const uint8_t* name, uint32_t name_len, uint8_t kind)

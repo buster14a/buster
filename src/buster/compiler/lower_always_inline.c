@@ -429,7 +429,12 @@ static void wf_ai_read_names(WfEngine* eng, WfAlwaysInline* st, WfAlwaysInlineFn
 BUSTER_WF_COLD
 static void wf_ai_materialize_raw_def_cold(WfEngine* eng, uint32_t def_idx)
 {
-    WfDeferredInline* const defs = (WfDeferredInline*)eng->inl_defs;
+    WfDeferredInline* defs = (WfDeferredInline*)eng->inl_defs;
+    if (defs != NULL && def_idx < eng->inl_def_count && (defs[def_idx].param_off & BUSTER_WF_LAZY_RAW_FN_BIT) != 0u)
+    {
+        wf_materialize_fn_proto_cold(eng, defs[def_idx].name_id);
+        defs = (WfDeferredInline*)eng->inl_defs;
+    }
     if (defs != NULL && def_idx < eng->inl_def_count && (defs[def_idx].inl_flags & BUSTER_WF_INL_RAW_BODY) != 0u)
     {
         WfDeferredInline* const dm = &defs[def_idx];
