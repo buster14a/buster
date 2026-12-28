@@ -317,7 +317,8 @@ static uint32_t wf_ai_name_flags(WfEngine* eng, WfAlwaysInline* st, const WfAlwa
     }
     else if (b == 0u && len > 10u && memcmp(name, "__builtin_", 10u) == 0)
     {
-        result = len >= 16u && memcmp(name + 10u, "alloca", 6u) == 0 ? WF_AI_REFUSE : 0u;
+        const bool refuses = len >= 16u && memcmp(name + 10u, "alloca", 6u) == 0;
+        result = refuses ? WF_AI_REFUSE : wf_library_builtin_of(eng, id) != NULL ? WF_AI_REACHES : 0u;
     }
     else if ((b == 0u && wf_func_name_is_ident(eng, id)) || (len == 6u && memcmp(name, "alloca", 6u) == 0))
     {
@@ -463,6 +464,7 @@ static uint32_t wf_ai_read_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t def_id
             WfFnParamRes pr = {
                 .dst_pids = st->param_ids + st->param_used,
                 .dst_ptys = st->param_types + st->param_used,
+                .may_be_names = true,
             };
             eng->vm_params = false;
             (void)wf_parse_fn_params_cold(eng, base, rp + 2u, ret, &pr);
@@ -641,7 +643,7 @@ static WfBind wf_ai_argument(WfEngine* eng, const WfAlwaysInline* st, const WfAl
     // A vector's elements can be addressed without a mark on its name, so its function may reach no memory at all.
     const bool apart = is_vector && (f->flags & WF_AI_REACHES) == 0u;
     WfBind result = 0u;
-    if (e == s + 1u && id != 0u && keeps && wf_bind_is_fast(b) && wf_val_type(b) == pty && !wf_ty_is_atomic(pty) &&
+    if (e == s + 1u && id != 0u && keeps && wf_bind_is_fast(b) && wf_val_type(b) == pty && wf_ty_unatomic(eng, pty) == pty &&
         (pty & BUSTER_WF_TY_ARRAY) == 0u && (wf_type_own_quals(eng, wf_ident_code(eng, id)) & BUSTER_WF_TYPE_VOLATILE) == 0u &&
         (is_struct ? apart : (!wf_is_addr_taken_fast(eng, id) || wf_ai_body_is_private(st) || wf_val_is_imm(b))))
     {
@@ -677,7 +679,11 @@ static WfBind wf_ai_argument(WfEngine* eng, const WfAlwaysInline* st, const WfAl
             wf_maybe_flush_mops(eng);
             if (is_struct)
             {
-                if (!wf_ty_is_complex(eng, pty) && wf_arg_is_member(eng, pty, vty))
+                if (wf_ty_is_atomic_record(eng, pty))
+                {
+                    v = wf_emit_atomic_argument_cold(eng, v, pty);
+                }
+                else if (!wf_ty_is_complex(eng, pty) && wf_arg_is_member(eng, pty, vty))
                 {
                     v = wf_transparent_union_cold(eng, v, pty);
                 }
@@ -740,6 +746,7 @@ static void wf_ai_hide_caller(WfEngine* eng, const WfAlwaysInlineFn* f)
             if (!seen)
             {
                 wf_ai_bind(eng, entry.ident_id, entry.prev, entry.prev_code);
+                wf_note_own_align(eng, wf_object_align_code(eng, entry.ident_id));
             }
         }
     }
@@ -781,6 +788,7 @@ static void wf_ai_names_at(WfEngine* eng, uint32_t from, uint32_t to)
         if (e->held_back >= low && e->held_back < high)
         {
             wf_ai_bind(eng, e->id, to < start ? e->before : e->after, to < start ? e->before_code : e->after_code);
+            wf_note_own_align(eng, to < start ? e->before_align : e->after_align);
         }
     }
 }
@@ -993,6 +1001,9 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     eng->tok_data = eng->tile->data;
     eng->expr_end = end;
     eng->fn_body_end = end;
+    // Expansion refuses jumps. A list here cannot be reached by a jump in the caller's tokens.
+    const uint32_t saved_jump_end = eng->jumps.end;
+    eng->jumps.end = 0u;
     eng->pragma_pack = d->pack;
     eng->decl_cleanup_fn = 0u;
     eng->cleanup_base = eng->cleanup_count;
@@ -1054,6 +1065,7 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     eng->lazy_tile_used = saved_used;
     eng->expr_end = saved_end;
     eng->fn_body_end = saved_body_end;
+    eng->jumps.end = saved_jump_end;
     eng->decl_req_align = saved_req;
     eng->decl_cleanup_fn = saved_cleanup;
     eng->cleanup_base = saved_scopes;

@@ -784,6 +784,21 @@ a\x7fz	live,live-argument,live-body,live-twice,live-list,live-function,live-stat
 '\x7f'	live,live-argument,live-body,live-list	127
 '\x7f'	live-twice	254
 '\x7f'	live-operator,live-operator-body,live-range,live-range-body,name,name-body,if-operator,if-defined,if-defined-bare	refused
+\\b	str,str-nested,str-body	"\x08"
+\\b	str-variadic	"\x08, z"
+\\b	str-neighbours	"( \x08 )"
+\\b	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+\\b	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body,if-elif,if-parentheses,if-operator,if-and,if-or,if-or-body,if-choice,if-defined,if-defined-bare	refused
+\\n@	str,str-nested,str-body	"\x0a@"
+\\n@	str-variadic	"\x0a@, z"
+\\n@	str-neighbours	"( \x0a@ )"
+\\n@	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+\\n@	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body,if-elif,if-parentheses,if-operator,if-and,if-or,if-or-body,if-choice,if-defined,if-defined-bare	refused
+\\"a"	str,str-nested,str-body	"\\"a""
+\\"a"	str-variadic	"\\"a", z"
+\\"a"	str-neighbours	"( \\"a" )"
+\\"a"	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+\\"a"	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body,if-elif,if-parentheses,if-operator,if-and,if-or,if-or-body,if-choice,if-defined,if-defined-bare	refused
 \\u12	str,str-nested,str-variadic,str-body,str-neighbours,live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body,if-elif,if-parentheses,if-operator,if-and,if-or,if-or-body,if-choice,if-defined,if-defined-bare	refused
 \\u12	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
 \\u00e9	str,str-nested,str-body	"\xc3\xa9"

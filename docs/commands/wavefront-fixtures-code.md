@@ -77,6 +77,8 @@ Part of [the wavefront guide](wavefront.md).
   `__builtin_nondeterministic_value` takes only its argument's type and evaluates nothing
   ([#6088](https://github.com/buster14a/buster/issues/6088)): the argument is lowered for its errors and its type, and
   then its code is taken back, so the object doesn't refer to what only the argument names.
+  Lists that are parameters, `const`, a typedef's, an array's element and copies of each other give their arguments
+  ([#5637](https://github.com/buster14a/buster/issues/5637)).
 - `volatile_unused.c` ([#6230](https://github.com/buster14a/buster/issues/6230)): 133 functions with `volatile` and
   `_Atomic` objects whose value nobody uses, in every kind of statement, `for` part, comma operand and cast to `void`, beside
   assignments, calls, `&` and `sizeof`, which read nothing. The objects are on pages that `volatile_unused_main.c` closes: each
@@ -87,6 +89,8 @@ Part of [the wavefront guide](wavefront.md).
 - `builtin_types.c` ([#6341](https://github.com/buster14a/buster/issues/6341),
   [#6083](https://github.com/buster14a/buster/issues/6083)): the type of each builtin where nothing evaluates it, in `sizeof`,
   `_Generic`, `__typeof__` and `__auto_type`, and shuffles to 63, 64 and 128 lanes, `_mm512_unpacklo_epi8`'s among them.
+- `library_builtins.c` ([#6555](https://github.com/buster14a/buster/issues/6555)): the library's functions under their builtins' names,
+  their results' types and arguments that convert, without a header; functions that end in `__builtin_abort`, and variables with the functions' names.
 - `builtin_convert.c` ([#5996](https://github.com/buster14a/buster/issues/5996)): each scalar builtin with an operand of each
   arithmetic type, `_Complex` ones and bit-fields too, as a value, from volatile memory and deep in an expression. A builtin
   converts it to its parameter's type, and `__builtin_expect` is a `long`.
@@ -169,7 +173,19 @@ Part of [the wavefront guide](wavefront.md).
     `wf_enter_vm_params_cold` reads them again with the parameters bound.
   - **C17** has every form, so `__STDC_NO_VLA__` (6.10.8.3) is not defined; the fixture fails to compile if it is. A
     `goto` or a `switch` that jumps into the scope of a variably modified declaration (6.8.6.1p1, 6.8.4.2p2) is
-    diagnosed (`wf_check_jumps_into_cold`).
+    diagnosed at the declaration (`wf_check_jumps_into_cold`).
+  - **Jump scopes** ([#6582](https://github.com/buster14a/buster/issues/6582)). Both readers build the facts in
+    `lower_jumps.c` on demand for the complete function body. A single mask scan finds possible origins. When a
+    scope query needs labels, one grammar walk puts them in token order. A range tree combines each target's
+    first and last origins. For the labels after a declaration and before
+    its closing brace (or the end of its entire `for`), either extreme outside the scope proves an illegal entry.
+    A separate suffix records the next case or default, skipping inner switches and excluding generic associations.
+    A jump out keeps the prefix of open scopes containing the destination. A single stack restore releases the
+    arrays being left, in place among cleanup calls. `vs_siblings` checks this among sibling blocks at equal depth.
+    In B1 a label can bypass earlier declarations. Each binding records how many already checked bindings a
+    later label can skip. On leaving a statement expression only the last enclosing initializer can still finish
+    and need checking again (`after_expression` in `opt/exec/verified.c`).
+    `buster-wf --test` counts the work on unused labels, repeated targets, distinct targets and initializer lists.
   - **Refused** are GNU C's and C23's uses: an array of variable length with `cleanup` or an initializer, a computed `goto`
     that may leave its scope and `typeof` of such an expression with a side effect; and more than 512 in scope at once,
     cleanup variables included.
@@ -232,8 +248,16 @@ Part of [the wavefront guide](wavefront.md).
   braces, uses it where a bracket stands between. `_Generic(x, int: (T){ 1, 2 }, default: 0)` once selected `(T){ 1`.
 - `init_again.c` ([#6323](https://github.com/buster14a/buster/issues/6323)): declarations and compound literals that a
   `goto` runs again in their block, whose values read the object's last value. Where a value names something and a `goto`
-  behind the list goes back over it (`wf_list_again_cold`), the list makes its object in another place and copies it.
-  Otherwise the zeros of the parts without a value came first.
+  behind the list goes back over it (`wf_jump_back_cold`), the list makes its object in another place and copies it.
+  The ordinary path can zero the omitted elements first. For [#6585](https://github.com/buster14a/buster/issues/6585),
+  both readers track the last direct jump to a label already placed and the last computed jump. Only a crossing
+  requires looking for a name in the list. Both readers stop at its closing brace. The jump work test puts 512
+  lists in one declaration with a back edge and checks that only the last, which names an object, needs a copy.
+  The fixture checks a label placed after an earlier query and a compound
+  literal read through an alias on computed re-entry. The self gate compares both drivers' objects on either side of
+  the old 65,536-token cutoff, with and without a real back edge. A statement expression keeps its own
+  record of placed labels through its final operand. In `opt/exec/jump_lists.c` the self gate checks that
+  an outer jump needs no second array slot and that jumps within the expression preserve the old value.
 - `value_type.c` ([#5853](https://github.com/buster14a/buster/issues/5853)): who uses the value of an operation gets it in
   the operation's type, already converted. An assignment to a `char` or `short` in memory, in 28 contexts and at seven
   places: the hot store in `wf_eval_expr` leaves the right operand as the value where the assignment ends its expression,
@@ -258,7 +282,8 @@ Part of [the wavefront guide](wavefront.md).
 - `ternary_wide.c` ([#6181](https://github.com/buster14a/buster/issues/6181)): `c ? a : b` with an `__int128` arm and
   another arithmetic arm. Both arms take their common type (C17 6.5.15p5): with a `float` or `double` arm the result
   is a floating value in a register, not an address like other results with a 16-byte arm (`wf_tern_reduce_i128_fp_cold`),
-  and with an `unsigned __int128` arm it is unsigned.
+  and with an `unsigned __int128` arm it is unsigned. One arm of type void leaves no value
+  ([#6499](https://github.com/buster14a/buster/issues/6499)).
 - `static_linkage.c` ([#5394](https://github.com/buster14a/buster/issues/5394)): ISO C17 §6.2.2 ¶4–5 internal-linkage
   inheritance (`STB_LOCAL`) from prior file-scope `static` and `static inline` function prototypes onto subsequent
   non-`static`, `extern`, `inline`, K&R, `ret_fnptr`, and `used` declarations/definitions, plus unreferenced
@@ -354,6 +379,9 @@ Part of [the wavefront guide](wavefront.md).
   `kr_float_params` and `kr_narrow_params`). `wf_gates`'
   `self` gate also builds `kr_call.c`, both `kr_declarator` files and `unity.c` with `buster-opt --wf-opt` at
   `-O0` and `-O2`; every pairing of those objects with clang's must print what clang's objects print.
+  `double g();` in a block has the signature that it has at file scope, variadic and without parameters, so its calls
+  promote too ([#5637](https://github.com/buster14a/buster/issues/5637)). `buster-cc` used to make such a call by the
+  path for integers and pointers, which turned a `float`, `long double`, `_Complex` or `struct` argument into an integer.
 - `kr_declarator_callee.c`, `kr_declarator_caller.c` ([#5859](https://github.com/buster14a/buster/issues/5859)):
   old-style definitions whose parameters have full declarators. `wf_parse_kr_params_cold` reads each one with
   `wf_parse_decl_item_cold`, the file-scope declarator reader, asking it for parameter array extents (`[static 2]`,
@@ -380,7 +408,8 @@ Part of [the wavefront guide](wavefront.md).
   members and block-scope prototypes.
   A list that can't be read (no known type, a malformed declarator, an array of functions, a function returning an
   array or a function, a trailing comma, `...` before the end) and anything but a body, `,` or `;` after a function
-  declarator fail the compile. A prototype nothing names, and a static inline function nothing calls, keep their
+  declarator fail the compile. So does a list of names alone, `(a, b)`, unless it is a definition's own: the list's reader takes it
+  only where its caller sets `may_be_names` ([#5976](https://github.com/buster14a/buster/issues/5976)). A prototype nothing names, and a static inline function nothing calls, keep their
   lists unread, so theirs are not diagnosed.
   The fixture is paired, checked at every tile target and compiled in `san` as `kr_declarator`'s is. Beside it, 23
   lists that clang refuses must fail with their diagnostic and no object, and four valid ones must define `f`.
@@ -431,6 +460,18 @@ Part of [the wavefront guide](wavefront.md).
   by luck, so `expected` is also the object itself: the exchange always succeeds, and a store after it undoes it. In
   `buster-opt` the store has a block of its own (`wf_b1_begin_failed`), so operands, arguments and variables read before
   the exchange, and stepped before it (`a++`), are also used behind that block.
+- `atomic_objects.c` ([#5754](https://github.com/buster14a/buster/issues/5754)): pointers, `__int128`, `long double`, `__float128`,
+  complex numbers, structs of 1 to 40 bytes and unions behind `_Atomic`, read, stored, stepped and updated through pointers, members,
+  elements, calls, `?:` and commas, and initialized from plain ones. The harness prints every byte of the objects, padding
+  included, puts them at the end of a page in front of a closed one, and updates them in four threads. Operands of every kind
+  wait over the library's calls (`waiting_*`), and `durations` has objects of each storage duration. Each function's name says which
+  instruction or which of libatomic's functions it has to have (`large_loop_*` calls `__atomic_load` and `__atomic_compare_exchange`), and `wf_opt_atomic` reads those from both
+  drivers' objects, since a missing lock shows only by luck.
+- `atomic_members.c` reads the members of 320 structs through atomic pointers, each when it is new and again when the tables of
+  structs and members have grown (#5349). `buster-wf --test` (`wf_test_atomic_members`) checks that they do grow for such a unit, and what a full
+  table and a number that no struct has give.
+- `atomic_exact.c` has what clang 23 refuses or gets wrong there
+  ([the list](wavefront-codegen.md#_atomic-objects-5754)). `extra/atomic_exact_main.c` prints C17's results, which `wf_opt_atomic` has as text.
 - `returns_twice.c` ([#6090](https://github.com/buster14a/buster/issues/6090)): values that only the second return of `_setjmp` needs keep
   their places in the frame while the code behind the first one fills others. Once under that name and once under one that only its
   declaration, `returns_twice`, makes known. `returns_twice_main.c` has that function, which jumps to `_setjmp`.
@@ -449,7 +490,8 @@ Part of [the wavefront guide](wavefront.md).
   precision in `wf_scan_addr_taken_cold` (`&p->f`, `&p->a.b`, `&p[i]`, `&(p->f)`, `&((p)[i])`, `&(*p)` keep
   pointer params/locals register-eligible) alongside mandatory soundness cases (`&p` later in same scope,
   `&(p)`, `&((p))`, outer-subscripted `(&p)[0]` / `(&(p))[0]` / `(&((p)))[0]`, inner `&p` inside `&p[...]`,
-  `(__typeof__(p)*)&p`, struct `&s.f` / `&(s.f)` / `&((s.f))`, inner-block shadowing, local 1D/2D/typedef
+  `(__typeof__(p)*)&p`, `&__extension__ x`, `&__real__ x` and `&_Generic(...)`, struct `&s.f` / `&(s.f)` /
+  `&((s.f))`, inner-block shadowing, local 1D/2D/typedef
   arrays and GCC vectors, pointer-to-array `&pa[i][j]` including the 5th callee-saved slot, inverted `&i[p]`,
   and the 64-entry `addr_taken_ids` overflow boundary at 63/64/65 real marks). The `values` suite verifies values
   against clang, checks `objdump -d` register vs stack homing, and verifies tile invariance from 16 to 80;
