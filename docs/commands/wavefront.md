@@ -108,7 +108,7 @@ Both drivers read their gcc/clang options through `src/buster/compiler/cli.c` (`
 An option that takes an operand (`-imacros`, `-isysroot`, `--sysroot`, `-iprefix`, `-iwithprefix`, `-Xclang`,
 `-Xpreprocessor`, `-MJ`, `-target`, `--param`, `-L`, `-l`, ...) consumes it whether it is supported or rejected, so
 the operand is never compiled as an input. Limits (64 include directories, 253 `-D`, 64 `-U`, 16 `-include`, 2,048
-inputs) are errors, not truncation. `-fpie`/`-fPIE`/`-fno-pic` are ignored because the engine's relocations (`PC32`,
+inputs) are errors, not truncation. A definition's text has no limit of its own (#6575): Linux takes arguments up to 128 KiB. `-fpie`/`-fPIE`/`-fno-pic` are ignored because the engine's relocations (`PC32`,
 `PLT32`, `64`, `TPOFF32`, `GOTTPOFF`, `REX_GOTPCRELX`) link into non-PIC and PIE executables, whose linker may be GNU `ld`,
 `lld` or `buster-ld` ([addresses from outside](wavefront-codegen.md#addresses-from-outside-the-unit-6106)); `-fpic`/`-fPIC`
 are rejected, since `PC32` data references and local-exec TLS cannot go into a shared object.
@@ -125,12 +125,27 @@ gcc and clang.
 It costs 40 instructions a file and no system call (`wf_may_write_over`). The writers know the old file's size and link count
 anyway, and every file is opened with `O_NOFOLLOW` first, which says whether its name is a link. Every input is asked who it is
 only where that leaves it open: an input is a link, is called `*.o` or `*.d` or didn't open, or an output is a link or has a
-second name. One case is missed, in a run over several files that hasn't read them all ahead, as `buster-cc` does with 256 or
-more: an input that is a symbolic link to the output of a unit before it, if no input before it is a link (#6541). To ask all
-inputs always closes that and takes 0.27 µs each on the 9700X, 2.4% of c-testsuite's 220 files and nothing measurable on Lua's 33
+second name. In a run over several files that hasn't read them all ahead, as `buster-cc` does with 256 or more, a later input
+can also be a symbolic link to the output of a unit before it (#6541). To ask all inputs always takes 0.27 µs each on the
+9700X, 2.4% of c-testsuite's 220 files and nothing measurable on Lua's 33
 ([measured](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/jolt-comparison-2026-12-26/outputs-6532)).
+So such a run asks them once, when a file is there that isn't as long as what will be written over it and is no ELF file, which no
+source is. It looks into at most 32 files before it asks all the same. A rebuild of the same sources does neither. A depfile of
+another length always asks.
+**One case is left,** and #6541 open for it: a source that is exactly as long as the output that replaces it
+is lost. The `options` suite runs it as a known failure.
 None is opened before its turn to find out, since it may be a pipe whose writer waits for an earlier object. Several files also
 hide a source that is bind-mounted, as a single file, over a name of its own.
+
+**An input or header may be a pipe,** whose text ends when its writers close it, not at the first short read (#6517). An input is
+read with `pread`, which a pipe refuses, until a call gives nothing: a short one doesn't end a file either, in a file system that
+answers in pieces. That is one call more for a small file, about 0.7% of the time of musl's 1,336 files on the 9700X. A batch that reads its inputs ahead leaves a pipe open for its
+turn, since its writer may wait for an earlier object.
+
+**Trigraphs** (#6535) are replaced under `-std=c99`, `c11` and `c17`, and not in the GNU modes, as in clang and gcc.
+`wf_replace_trigraphs_cold` does it once for each file as it is loaded, before anything looks at the text, so the caches of headers
+and preambles hold replaced text. All units of a process have one mode. A `-D` definition gets the same. The C++ driver doesn't
+replace any yet, not even where C++14 and older do.
 
 **Include search** is gcc's: `#include "..."` searches the including file's directory, then the `-iquote`
 directories; both forms then search every `-I` directory, every `-isystem` directory, the system directories and

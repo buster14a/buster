@@ -16,7 +16,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/mount.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
@@ -822,6 +824,9 @@ struct WfLdShape
 
 #define BUSTER_WF_LD_SHAPES 8u
 #define BUSTER_WF_LD_MAX_ARGS 1024u
+
+// libatomic for the programs that need it, whose objects call __atomic_load and its like (#5754).
+#define BUSTER_WF_LIBATOMIC "-Wl,--as-needed,-latomic"
 
 static WfLdShape wf_ld_shapes[BUSTER_WF_LD_SHAPES];
 static uint32_t wf_ld_shape_next;
@@ -3647,12 +3652,12 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         { "values", "self-values.log", 300u, "value fixtures (literals, conditional arms, dense data and calls, 65 tile targets) PASS against clang" },
         { "cond", "self-cond.log", 120u, "conditional fixtures (unmatched, unterminated and repeated #else per file, headers, batches) PASS against clang" },
         { "pragma", "self-pragma.log", 120u, "pragma fixtures (#pragma weak and GCC visibility against clang's symbols; redefine_extname and others refused)" },
-        { "driver", "self-driver.log", 300u, "driver files (depfiles including in-place/link/interrupted across buster-cc, buster-wf and buster-opt -O2, manifest batches, ninja, GNU Make, byte order marks, line markers, #include_next, directories with a header's name) PASS against clang" },
+        { "driver", "self-driver.log", 300u, "driver files (depfiles including in-place/link/interrupted across buster-cc, buster-wf and buster-opt -O2, manifest batches, ninja, GNU Make, byte order marks, line markers, #include_next, directories with a header's name, inputs from pipes in pieces, trigraphs) PASS against clang" },
         { "diag", "self-diag.log", 120u, "C17 diagnostic pairs c17-diag-01 (#5636: digests, checker self-test, clang and buster-cc 6/6 pairs at the manifest's lines), the pairs by clause of diag/clauses.txt (#5636) and required diagnostics (#5564: failed static assertions, undeclared names and members, misplaced break/continue/labels, duplicate cases, invalid directives, unclosed brackets, return values, refused with their message; valid controls compiled) and tokens no reader may step over (#5836) PASS" },
         { "attributes", "self-attributes.log", 120u, "attribute fixtures (#5572, #5855: weak, visibility, ifunc and object alias symbols and added sections against clang's; aligned functions (#5861) linked with GNU ld and buster-ld; ms_abi, unsupported modes and others refused) PASS" },
         { "outside", "self-outside.log", 120u, "addresses of functions and weak symbols from outside (#6106: from the global offset table as clang's, linked by GNU ld as a PIE, at a fixed address and statically)" },
         { "pptok", "self-pptok.log", 120u, "preprocessing tokens by macro place (#5895: 223 spellings in 45 places against clang's and gcc's frozen answers, known failures by issue) PASS" },
-        { "options", "self-options.log", 300u, "driver options (rejected, ignored, include order, --wf-opt as an operand, --host-tier, --bench-front) PASS against clang" },
+        { "options", "self-options.log", 300u, "driver options (rejected, ignored, include order, long definitions, outputs that are inputs, --wf-opt as an operand, --host-tier, --bench-front) PASS against clang" },
         { "sema", "self-sema.log", 300u, "types and constant expressions (#4961: forms by place against clang's and gcc's frozen answers, known failures by issue and slice) PASS" },
         { "errors", "self-errors.log", 120u, "errors from buster-opt -O2 as from buster-cc (#6089: every invalid unit of the other suites and of diag/errors.txt, 38 errors in functions that it refuses, with --opt-strict too) PASS" },
         { "names", "self-names.log", 120u, "names as they are where a function stands, from both drivers (#6172: later and hidden ones, known failures by issue) PASS against clang" },

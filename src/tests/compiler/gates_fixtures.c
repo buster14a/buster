@@ -2302,6 +2302,17 @@ static const WfFxBatch wf_fx_batches[] = {
         .unit_count = 9u,
         .units = { "u1.c", "u2.c", "u3.c", "u4.c", "u5.c", "u6.c", "u7.c", "u8.c", "u9.c" },
     },
+    // Plans with a paste in a call's argument (#6207), which later units take from the batch's templates with the paste's marks and
+    // its hidden names. u1.c has no macro like SPLIT, whose parentheses don't match, some units behind it do, and u4.c and u6.c
+    // define the pasted names otherwise. Each unit asserts its values.
+    {
+        .name = "paste",
+        .no_pool = true,
+        .reverse = true,
+        .both_drivers = true,
+        .unit_count = 6u,
+        .units = { "u1.c", "u2.c", "u3.c", "u4.c", "u5.c", "u6.c" },
+    },
     // Baked header-segment replay and validation bitmask regression (#5272 Phase 1 + #5273 Ideas 1 & 2): exercises
     // contiguous full-run (>32 macros) and multi-run vector copy, bitmask-AND overlap fallback, has_pdep ident_mac_ver
     // bumping, k0/k1/k2 and multi-word must_not_be_macro pass/fail on both seg 0 (wf_hdr_try_match_cold) and seg >= 1

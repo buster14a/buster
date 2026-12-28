@@ -31,10 +31,10 @@ rad	cc	-	at least	1571
 rad	cc	-	at least to 3 turns	1881
 rad	opt	-	at least	1589
 rad	opt	-	at least to 3 turns	1877
-values	cc	-	at least	7756
-values	cc	-	at least to 3 turns	7952
-values	opt	-	at least	7719
-values	opt	-	at least to 3 turns	7931
+values	cc	-	at least	8489
+values	cc	-	at least to 3 turns	8688
+values	opt	-	at least	8452
+values	opt	-	at least to 3 turns	8667
 values_c17	cc	-	at least	5
 values_c17	cc	-	at least to 3 turns	5
 values_c17	opt	-	at least	5
@@ -77,6 +77,18 @@ values/asm_atomics	opt	plain_ctz	differs	what bsf and bsr leave of a zero, which
 values/asm_atomics	opt	plain_ctz_int	differs	what bsf and bsr leave of a zero, which is open
 values/asm_atomics	opt	plain_clz	differs	what bsf and bsr leave of a zero, which is open
 values/asm_atomics	opt	plain_log2	differs	what bsf and bsr leave of a zero, which is open
+values/atomic_exact	both	-	refused	clang refuses the += of an atomic pointer that ours take
+values/atomic_members	both	again_*320	differs	clang writes an atomic pointer's step as a compare and exchange that is tried until it works, and ours as one locked addition
+values/atomic_objects	both	update_*87	differs	clang writes an atomic pointer's step as a compare and exchange that is tried until it works, and ours as one locked addition
+values/atomic_objects	both	race_updates	differs	clang writes an atomic pointer's step as a compare and exchange that is tried until it works, and ours as one locked addition
+values/atomic_objects	both	stand_ins	differs	clang writes an atomic pointer's step as a compare and exchange that is tried until it works, and ours as one locked addition
+values/atomic_objects	both	large_loop_mul_uwide_*7	differs	clang copies what it has read to another local for the exchange, and ours leaves it where it is
+values/atomic_objects	both	large_load_*29	differs	clang has the library write the result to where it goes, and ours to a copy
+values/atomic_objects	both	large_store_*29	differs	clang gives the library the value where it is, and ours a copy
+values/atomic_objects	both	large_both_*8	differs	clang gives the library the value where it is, and ours a copy
+values/atomic_objects	both	store_chain_*8	differs	*q = object = *r: C doesn't order the two stores
+values/atomic_objects	both	large_load_*6	order	a local list's values are in the frame before or after the library reads the object, and nobody else has their address
+values/atomic_objects	both	large_store_*32	order	the assignment's value is read before or after the library has it, from a copy that nobody else has
 values/atomic_paths	both	calls_post_b_copied	differs	clang writes an exchange for ++ of a _Bool, and ours a compare and exchange that is tried until it works
 values/atomic_paths	both	update_post_b_*11	differs	clang writes an exchange for ++ of a _Bool, and ours a compare and exchange that is tried until it works
 values/attr_cleanup	both	ac_freep	differs	the order of a store and a read in one expression
@@ -102,9 +114,9 @@ values/open_string	both	-	refused	clang refuses GNU C that ours take
 values/pointee_addr	both	pa_stack_inner_amp	order	p[pa_peek_ptr(&p, 1)]: p is read before or after the call
 values/prototypes	both	truth	differs	C converts the int that arrives to _Bool (6.9.1p10), and clang takes its low bit
 values/stmt_expr_goto	both	sg_assigned	differs	the order of two calls in one expression
+values/stringize_escape	both	-	refused	clang refuses a string that ends in a backslash once it is preprocessed
 values/transparent_union	both	floats_inlined	differs	clang converts a number to a transparent union's first member, where gcc and ours pass its bits
 values/transparent_union	opt	floats	differs	clang converts a number to a transparent union's first member, where gcc and ours pass its bits
-values/types	cc	selections	differs	#5754: a store to an _Atomic pointer is a plain one
 values/union_cast	both	uc_mix	differs	a union has no value behind the member that a cast gives one: ours is 0, and clang writes nothing
 values/union_cast	both	uc_return_big	differs	a union has no value behind the member that a cast gives one: ours is 0, and clang writes nothing
 values/union_cast	cc	uc_take_big	order	a parameter in memory is read behind the stores to the callee's own frame, which lies below it
