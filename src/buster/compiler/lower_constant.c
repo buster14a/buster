@@ -1757,7 +1757,8 @@ static void wf_ce_reduce_cold(WfEngine* eng, WfCe* c, WfCeStacks* s)
 BUSTER_WF_COLD
 static void wf_ce_reduce_above_cold(WfEngine* eng, WfCe* c, WfCeStacks* s, uint32_t floor)
 {
-    while (!c->bad && s->osp > 0u && s->ops[s->osp - 1u].prec > floor)
+    // What stands between a `?` and its `:` is an expression of its own, a `,` or an assignment too.
+    while (!c->bad && s->osp > 0u && s->ops[s->osp - 1u].prec > floor && s->ops[s->osp - 1u].kind != WF_CE_QUESTION)
     {
         wf_ce_reduce_cold(eng, c, s);
     }
@@ -2631,13 +2632,13 @@ static bool wf_ce_colon_cold(WfEngine* eng, WfCe* c, WfCeStacks* s)
     return found;
 }
 
-// Whether something is open that a comma can stand in.
+// Whether something is open that a comma can stand in: a group, or a `?` whose `:` is still to come.
 static bool wf_ce_in_group(const WfCeStacks* s)
 {
     bool found = false;
     for (uint32_t i = s->osp; i > 0u && !found; i -= 1u)
     {
-        found = s->ops[i - 1u].kind == WF_CE_GROUP || s->ops[i - 1u].kind == WF_CE_BRACKET;
+        found = s->ops[i - 1u].kind == WF_CE_GROUP || s->ops[i - 1u].kind == WF_CE_BRACKET || s->ops[i - 1u].kind == WF_CE_QUESTION;
     }
     return found;
 }
@@ -3258,13 +3259,14 @@ static inline bool wf_const_ends_at(const uint8_t* kinds, uint32_t p, uint32_t l
            k == WF_TOK_KW_ATTRIBUTE || range;
 }
 
-// The end of the constant expression at P, whatever it holds: the first such token outside groups that no `?` waits for.
+// The end of the constant expression at P, whatever it holds: the first such token outside groups that isn't an open `?`'s, as its `:` is and a
+// `,` in front of that.
 BUSTER_WF_COLD
 static uint32_t wf_const_end_cold(const uint8_t* kinds, uint32_t p, uint32_t limit)
 {
     uint32_t q = p;
     uint32_t waits = 0u;
-    while (q < limit && !(wf_const_ends_at(kinds, q, limit) && !(kinds[q] == WF_TOK_COLON && waits != 0u)))
+    while (q < limit && !(wf_const_ends_at(kinds, q, limit) && !((kinds[q] == WF_TOK_COLON || kinds[q] == WF_TOK_COMMA) && waits != 0u)))
     {
         const uint8_t k = kinds[q];
         waits += k == WF_TOK_QUESTION ? 1u : 0u;

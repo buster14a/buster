@@ -132,6 +132,28 @@ _Static_assert(sizeof(__typeof__(sizeof(int[2]) ? (char)1 : (char)2)) == 4, "typ
 const struct CxPair cx_pairs[2] = { { 1, 2 }, { 3, 4 } };
 struct CxPair cx_chosen[] = { __builtin_choose_expr(0, 5, cx_pairs[1]), __builtin_choose_expr(1, 6, cx_pairs[1]), __builtin_popcount(7) };
 
+// The operand between `?` and `:` is a whole expression (C17 6.5.15), so a comma or an assignment can stand in it without parentheses.
+enum { CX_COMMA = 0 ? 1, 2 : 3, CX_COMMA_TAKEN = 1 ? 1, 2 : 3, CX_COMMA_BUILTIN = 0 ? __builtin_strlen("a"), 2 : 4, CX_COMMA_CALL = 0 ? cx_calls = 1, 2 : 5 };
+enum { CX_COMMA_NESTED = 0 ? 0 ? 5, 6 : 7, 8 : 9, CX_COMMA_AFTER = 10 };
+_Static_assert(0 ? 1, 0 : 1, "the comma is the operand's");
+struct CxComma { unsigned a : 0 ? 1, 2 : 3; unsigned b : 1 ? 4 : 5; } cx_comma_fields = { ~0u, ~0u };
+int cx_comma[] = { [0 ? 1, 2 : 1] = 0 ? 1.5, 6 : 7, 8, 0 ? __builtin_strlen("a"), 2 : 9 };
+const char* cx_comma_text[] = { 0 ? "ab", "cd" : "ef", "gh" };
+_Alignas(0 ? 1, 2 : 32) char cx_comma_aligned;
+int cx_comma_code(int n)
+{
+    int* p = 0;
+    static int sizes[0 ? 1, 2 : 3];
+    // Only a comma that isn't evaluated leaves an integer constant expression, and with it a null pointer constant.
+    const int nulls = _Generic(1 ? p : (void*)(0 ? 2, 3 : 0), int*: 1, void*: 2) * 10 + _Generic(1 ? p : (void*)(1 ? 2, 0 : 3), int*: 1, void*: 2);
+    switch (n)
+    {
+        case 0 ? 1, 2 : 3: return nulls;
+        case 0 ? 1.0, 2 : 4 ... 6: return (int)sizeof sizes;
+    }
+    return __builtin_choose_expr(0 ? 1, 0 : 1, _Generic(0 ? 1, 2 : 3.0, double: 5, default: 6), n);
+}
+
 // Builtins that fold, in code that runs: nothing in what isn't chosen or asked about is evaluated.
 int cx_code(int n, struct CxPair* pair, double d)
 {
@@ -166,6 +188,10 @@ int const_contexts_run(void)
     printf("%d %d %d %d %d %d %d\n", cx_label(5), cx_label(1), cx_label(3), cx_label(9), cx_label(12), cx_label(16777216), cx_label(4));
     printf("%d %d %d\n", cx_block(1), cx_nulls(cx_file), cx_code(11, &pair, 2.5));
     printf("%d %d\n", cx_calls, pair.a);
+    printf("%d %d %d %d %d %d %d %d %d\n", CX_COMMA, CX_COMMA_TAKEN, CX_COMMA_BUILTIN, CX_COMMA_CALL, CX_COMMA_NESTED, CX_COMMA_AFTER, cx_comma_fields.a, cx_comma_fields.b,
+           (int)((unsigned long)&cx_comma_aligned % 32));
+    printf("%d %d %d %d %s %s %d %d %d\n", (int)(sizeof cx_comma / sizeof cx_comma[0]), cx_comma[1], cx_comma[2], cx_comma[3], cx_comma_text[0], cx_comma_text[1], cx_comma_code(3),
+           cx_comma_code(5), cx_comma_code(9));
     printf("%d %d %d %d %d\n", (int)(sizeof cx_chosen / sizeof cx_chosen[0]), cx_chosen[0].a, cx_chosen[0].b, cx_chosen[1].a, cx_chosen[1].b);
     return 0;
 }

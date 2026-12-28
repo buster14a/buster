@@ -1791,6 +1791,10 @@ static const WfVlRow wf_vl_contexts[] = {
     { "enum { A = 1 ? n : 2 };", "not a constant in an integer constant expression: 'n'", false },
     { "enum { A = 1.5 };", "not an integer constant expression", false },
     { "enum { A = 1 ? 0 : nope };", "use of undeclared identifier 'nope'", false },
+    { "enum { A = 1 ? 2, 3 };", "not an integer constant expression", false }, // the `,` is the operand's, whose `:` is missing
+    { "enum { A = 1 ? n = 1, 3 : 2 };", "not an integer constant expression: it changes an object", false },
+    { "enum { A = 0 ? nope, 3 : 2 };", "use of undeclared identifier 'nope'", false },
+    { "struct S { int a : 0 ? 1, 2 : 0; } s;", "a bit-field with a name has a width of 0", false },
     { "_Alignas(1 ? 8 : n) int a;", "not an integer constant expression", false },
     { "_Alignas((int)(8.5 + 0.1)) int a;", "not an integer constant expression", false },
     { "int a[(!__builtin_constant_p(n) ? 5 : n) + 100];", "not an integer constant expression", false },

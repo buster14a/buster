@@ -4191,14 +4191,17 @@ static uint32_t wf_static_assert_cold(WfEngine* eng, uint32_t p, uint32_t limit)
     }
     else
     {
-        // The condition ends at the `,` or `)` outside every bracket.
+        // The condition ends at the `,` or `)` outside every bracket. A `,` between a `?` and its `:` is an operator.
         uint32_t end = open + 1u;
         uint32_t depth = 0u;
+        uint32_t waits = 0u;
         bool found = false;
         while (end < limit && !found)
         {
             const uint8_t k = kinds[end];
-            found = depth == 0u && (k == WF_TOK_COMMA || k == WF_TOK_RPAREN || k == WF_TOK_SEMI);
+            found = depth == 0u && ((k == WF_TOK_COMMA && waits == 0u) || k == WF_TOK_RPAREN || k == WF_TOK_SEMI);
+            waits += k == WF_TOK_QUESTION && depth == 0u ? 1u : 0u;
+            waits -= k == WF_TOK_COLON && depth == 0u && waits != 0u ? 1u : 0u;
             depth += (k == WF_TOK_LPAREN || k == WF_TOK_LBRACKET || k == WF_TOK_LBRACE) ? 1u : 0u;
             depth -= ((k == WF_TOK_RPAREN || k == WF_TOK_RBRACKET || k == WF_TOK_RBRACE) && depth > 0u) ? 1u : 0u;
             end += found ? 0u : 1u;
@@ -18116,13 +18119,16 @@ static void wf_type_scope_close_cold(WfEngine* eng, WfTypeFrame* frame)
     frame->scoped = false;
 }
 
-// The first token of kind K in [p, end) outside parentheses, brackets and braces, or end. It doesn't know `?:`, whose middle operand may have a
-// `,` of its own without parentheses.
+// The first token of kind K in [p, end) outside parentheses, brackets and braces, and between no `?` and its `:`, whose operand can have a `,` of
+// its own; or end.
 static uint32_t wf_find_outside(const uint8_t* kinds, uint32_t p, uint32_t end, uint8_t k)
 {
-    while (p < end && kinds[p] != k)
+    uint32_t waits = 0u;
+    while (p < end && !(kinds[p] == k && waits == 0u))
     {
         const uint8_t at = kinds[p];
+        waits += at == WF_TOK_QUESTION ? 1u : 0u;
+        waits -= at == WF_TOK_COLON && waits != 0u ? 1u : 0u;
         p = at == WF_TOK_LPAREN || at == WF_TOK_LBRACKET || at == WF_TOK_LBRACE ? wf_group_end(kinds, p, end) : p + 1u;
     }
     return p;
@@ -22745,20 +22751,23 @@ static void wf_store_global_const_cold(WfEngine* eng, uint32_t data_off, uint32_
 }
 
 // The end of the initializer at p that is an expression: the first `,`, `}` or `;` outside its own parentheses, brackets and braces, as those of
-// `(struct S){ 1, 2 }.b`, or the `)` that closes one opened before it.
+// `(struct S){ 1, 2 }.b`, or the `)` that closes one opened before it. A `,` between a `?` and its `:` is an operator.
 BUSTER_WF_COLD
 static uint32_t wf_init_expr_end_cold(WfEngine* eng, uint32_t p, uint32_t limit)
 {
     const uint8_t* const kinds = eng->tile->kind;
     uint32_t depth = 0u;
+    uint32_t waits = 0u;
     uint32_t q = p;
     bool open = true;
     while (open && q < limit)
     {
         const uint8_t k = kinds[q];
-        open = !((k == WF_TOK_COMMA || k == WF_TOK_RBRACE || k == WF_TOK_SEMI || k == WF_TOK_RPAREN) && depth == 0u);
+        open = !(((k == WF_TOK_COMMA && waits == 0u) || k == WF_TOK_RBRACE || k == WF_TOK_SEMI || k == WF_TOK_RPAREN) && depth == 0u);
         if (open)
         {
+            waits += k == WF_TOK_QUESTION && depth == 0u ? 1u : 0u;
+            waits -= k == WF_TOK_COLON && depth == 0u && waits != 0u ? 1u : 0u;
             depth += k == WF_TOK_LPAREN || k == WF_TOK_LBRACKET || k == WF_TOK_LBRACE ? 1u : 0u;
             depth -= (k == WF_TOK_RPAREN || k == WF_TOK_RBRACKET || k == WF_TOK_RBRACE) && depth != 0u ? 1u : 0u;
             q += 1u;
