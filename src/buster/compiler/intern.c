@@ -2168,7 +2168,7 @@ static bool wf_try_get_macro_int_exact(WfEngine* eng, const uint8_t* name, uint3
                 }
                 else
                 {
-                    const uint32_t mid = eng->macro_of_ident[id];
+                    const uint32_t mid = wf_mid_of(eng, id);
                     if (mid == 0u)
                     {
                         result = false;
@@ -2432,7 +2432,7 @@ static inline __attribute__((always_inline)) void wf_def_commit_macro(
     uint32_t dkind, uint32_t va, uint32_t vb, uint32_t mid_hwm, bool track_dh)
 {
     bool done = false;
-    uint32_t mid = eng->macro_of_ident[id];
+    uint32_t mid = wf_mid_of(eng, id);
     if (BUSTER_LIKELY(mid == 0u))
     {
         if (BUSTER_UNLIKELY(eng->macro_count + 1u >= eng->macro_cap))
@@ -2805,6 +2805,7 @@ static void wf_unregister_define(WfEngine* eng, const uint8_t* name, uint32_t na
                 eng->is_defined_bits[id >> 6] &= ~bit;
                 if (eng->has_macros && ((eng->is_macro_bits[id >> 6] & bit) != 0u))
                 {
+                    wf_dm_forget(eng, id);
                     const uint32_t old_mid = eng->macro_of_ident[id];
                     if (old_mid != 0u && old_mid <= eng->pre_hwm_macro)
                     {

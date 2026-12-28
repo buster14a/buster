@@ -2165,13 +2165,16 @@ struct WfIncFrame
 typedef struct WfHdrCont WfHdrCont;
 struct WfHdrCont
 {
-    uint32_t var_plus1; // 0: the frame at this depth is not a continuation
+    uint32_t var_plus1; // 0: the frame at this depth is not a continuation; BUSTER_WF_CONT_COND: a conditional header's
     uint32_t next_ip;   // include points already performed
     int32_t hdr_idx;    // the header's own hdr_cache entry, for resuming it from source
     uint32_t if_base;   // pp_if_depth when the header's replay started
     uint32_t i64_base;  // where the variant's literals were copied
     uint32_t f64_base;
 };
+
+// The continuation of a conditional header (wf_cond_hdr_advance_cold): hdr_idx is its place in conds.
+#define BUSTER_WF_CONT_COND UINT32_MAX
 
 typedef struct WfHdrCacheEntry WfHdrCacheEntry;
 struct WfHdrCacheEntry
@@ -3843,6 +3846,7 @@ struct WfEngine
     bool static_front;
     // Header declarations on demand (demand.c): the index, and whether this process uses it.
     bool dm_on;
+    bool dm_bloom_full; // defined_bloom has every bit
     struct WfDemand* dm;
 #if BUSTER_WF_CXX
     CxxUnit cxx;
@@ -5165,6 +5169,7 @@ struct WfCondHeader
     WfCondGuard guards[BUSTER_WF_CH_CONDS_MAX] __attribute__((aligned(64)));
     uint32_t pos_id[BUSTER_WF_CH_CONDS_MAX];
     uint32_t neg_id[BUSTER_WF_CH_CONDS_MAX];
+    uint16_t item_var[BUSTER_WF_CH_ITEMS_MAX]; // each item's recording that held last (demand.c): its number + 1
 };
 
 #define BUSTER_WF_HR_REC_STACK 8u
@@ -5213,6 +5218,7 @@ struct WfHdrRecorder
     uint32_t suspend_depth; // non-zero while a child of the header runs: its frame's depth
     uint32_t ip_count;
     WfHdrIncPoint ips[BUSTER_WF_HR_REC_MAX_IPS];
+    bool part;               // it records a part of a header, whose frame is already there (demand.c)
     uint32_t dep_extra_base; // dep_extra_count when the recording started (#5368)
     uint32_t dep_enter_base; // dep_enter_counter when the recording started (#5368)
     int32_t dep_includer;    // the hdr_cache entry of the header that included the recorded one, -1 for the main file

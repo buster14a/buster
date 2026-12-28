@@ -756,8 +756,8 @@ static inline uint32_t wf_intern_one(WfEngine* eng, const uint8_t* p, uint32_t l
 #include <buster/compiler/number.c>
 #include <buster/compiler/integer.c>
 #include <buster/compiler/lex.c>
-#include <buster/compiler/intern.c>
 #include <buster/compiler/demand.c>
+#include <buster/compiler/intern.c>
 #include <buster/compiler/pp.c>
 #if BUSTER_WF_CXX
 #include <buster/compiler/cxx/text.c>
@@ -2576,7 +2576,19 @@ static void wf_engine_reset_warm(WfEngine* eng)
             memcpy(eng->is_macro_bits, snap->is_macro_bits, sbw);
             memcpy(eng->is_defined_bits, snap->is_defined_bits, sbw);
         }
-        memcpy(eng->defined_bloom, snap->defined_bloom, sizeof(snap->defined_bloom));
+        if (eng->dm_on)
+        {
+            // The names of waiting macros are not entered one by one: the filter lets every question through.
+            if (!eng->dm_bloom_full)
+            {
+                memset(eng->defined_bloom, 0xff, sizeof(eng->defined_bloom));
+                eng->dm_bloom_full = true;
+            }
+        }
+        else
+        {
+            memcpy(eng->defined_bloom, snap->defined_bloom, sizeof(snap->defined_bloom));
+        }
         if (eng->snap_arenas_ptr != snap)
         {
             memcpy(eng->macro_ident_id, snap->macro_ident_id, (size_t)(snap->macro_count + 1u) * sizeof(uint32_t));
