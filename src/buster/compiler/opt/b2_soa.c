@@ -2228,6 +2228,12 @@ static inline bool wf_b2_soa_may_name(const WfB2SoaCtx* ctx, uint32_t sym)
     return ctx->syms == NULL || (ctx->syms[sym].flags & BUSTER_WF_IR_SYM_ADDRESS_FIRST) == 0u;
 }
 
+// Whether D bytes from a local that lies OFF bytes below the frame's top are in reach of rbp, wherever K-Emit puts that top.
+static inline bool wf_b2_soa_frame_reaches(uint32_t off, int32_t d)
+{
+    return (int64_t)d - (int64_t)off >= (int64_t)INT32_MIN + BUSTER_WF_B2_PUSHED_MOST;
+}
+
 static BUSTER_B2_NOINLINE WfB2SoaAddr wf_b2_soa_match_addr_slow(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx,
                                                                 const uint32_t* restrict alloca_off,
                                                                 uint8_t* restrict folded, uint64_t* restrict match_bits,
@@ -2265,7 +2271,7 @@ static BUSTER_B2_NOINLINE WfB2SoaAddr wf_b2_soa_match_addr_slow(const WfOptSoAFu
                 wf_b2_soa_fold(folded, match_bits, p1);
             }
             const uint8_t op0 = sf_op[p0];
-            if (op0 == WF_IR_OP_ALLOCA && sf_op0[p0] == BUSTER_WF_IR_VAL_NONE)
+            if (op0 == WF_IR_OP_ALLOCA && sf_op0[p0] == BUSTER_WF_IR_VAL_NONE && wf_b2_soa_frame_reaches(alloca_off[p0], d))
             {
                 am.base_v = ni;
                 am.mem_flags = BUSTER_WF_VMOP_F_MEM_FRAME;

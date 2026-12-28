@@ -1796,6 +1796,97 @@ static bool b2_run_frame_places(bool quiet)
     return ok;
 }
 
+// Whether ACCESS at BY bytes from a local of 16 bytes, in a function that needs SAVED registers across a call, reaches that place:
+// from rbp if it FOLDS and that takes 32 bits however many registers are saved, else from a register (#6565).
+static bool b2_reaches(const char* access, bool folds, int32_t by, uint32_t saved, char* why, size_t room)
+{
+    char ir[2048];
+    int at = snprintf(ir, sizeof(ir),
+                      "extern fn @other() -> void\nfn @far(i64, i64, i64, i64, i64) -> i64 [auto] {\nbb0:\n  %%0:i64 = param 0\n  %%1:i64 = param 1\n  %%2:i64 = param 2\n"
+                      "  %%3:i64 = param 3\n  %%4:i64 = param 4\n  %%5:ptr = alloca size 16 align 16\n  %%6:i64 = iconst 0x%llx\n  %%7:i32 = trunc %%0\n  %%8:ptr = ptradd %%5, %%6\n"
+                      "%s  %%30:i64 = sext %%20\n%s",
+                      (unsigned long long)(int64_t)by, access, saved != 0u ? "  call @other()\n" : "");
+    for (uint32_t k = 0u; k < saved; k += 1u)
+    {
+        at += snprintf(ir + at, sizeof(ir) - (size_t)at, "  %%%u:i64 = add %%%u, %%%u\n", 31u + k, 30u + k, k);
+    }
+    at += snprintf(ir + at, sizeof(ir) - (size_t)at, "  ret %%%u\n}\n", 30u + saved);
+    B2xSuite s;
+    WfOptEmitOut emit;
+    const WfOptB2FuncOut* const b2 = b2_mask_compile(&s, ir, (size_t)at, &emit);
+    const uint32_t bias = b2 != NULL ? (8u * wf_b2_pushes(b2->callee_saved_mask) + 15u) & ~15u : 0u;
+    const bool near = folds && (int64_t)by - 16 >= (int64_t)INT32_MIN + 48;
+    const int32_t want = near ? by - 16 - (int32_t)bias : by;
+    uint32_t far = 0u;
+    bool ok = b2 != NULL && (saved == 0u ? bias == 0u : saved < 5u || bias == 48u);
+    for (uint32_t i = 0u; ok && i < emit.op_count; i += 1u)
+    {
+        const WfOptPhysMop m = emit.ops[i];
+        const bool memory = (m.flags & BUSTER_WF_PMOP_F_HAS_MEM) != 0u || m.op == WF_MOP2_LEA_SIB;
+        const bool frame = (m.flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u;
+        const bool wrapped = m.disp > INT32_MAX / 2;
+        far += memory && m.disp < INT32_MIN / 2 ? 1u : 0u;
+        ok = !memory || (!wrapped && (m.disp >= INT32_MIN / 2 || (frame == near && m.disp == want)));
+    }
+    ok = ok && far != 0u;
+    WfOptB2VerifyErr err = { 0 };
+    const bool opened = b2 != NULL && wf_opt_ir_arena_init(&s.scratch, UINT64_C(16) << 20);
+    const bool accepted = opened && b2x_accepted(&s, s.mod.func_count - 1u, &err);
+    if (!ok || !accepted)
+    {
+        snprintf(why, room, "%d bytes from a local, %u registers saved, %u far accesses: %s\n%s", by, saved, far, opened && !accepted ? err.msg : "another place", access);
+    }
+    if (opened)
+    {
+        wf_opt_ir_arena_destroy(&s.scratch);
+    }
+    b2_mask_close(&s);
+    return ok && accepted;
+}
+
+static bool b2_run_far_places(bool quiet)
+{
+    // Each leaves its result in %20. An address with two readers, or a copy's, has a register anyway.
+    static const struct
+    {
+        const char* rows;
+        bool folds;
+    } accesses[] = {
+        { "  %20:i32 = load %8 align 1 alias 0\n", true },
+        { "  store %8, %7 align 1 alias 0\n  %20:i32 = not %7\n", true },
+        { "  %9:i32 = iconst 77\n  store %8, %9 align 1 alias 0\n  %20:i32 = not %7\n", true },
+        { "  %9:i32 = load %8 align 1 alias 0\n  %20:i32 = xor %7, %9\n", true },
+        { "  %9:i32 = load %8 align 1 alias 0\n  %10:i32 = add %9, %7\n  store %8, %10 align 1 alias 0\n  %20:i32 = not %7\n", false },
+        { "  %9:i64 = iconst 16\n  memcpy %8, %5, %9\n  %20:i32 = not %7\n", false },
+    };
+    // From INT32_MIN on. The local is 16 bytes below the frame's top, which is up to 48 below rbp.
+    static const int32_t from[] = { 0, 1, 15, 16, 17, 31, 32, 48, 63, 64, 65, 80 };
+    static const uint32_t saved[] = { 0u, 1u, 5u };
+    char why[512] = "";
+    bool ok = true;
+    uint32_t count = 0u;
+    for (uint32_t a = 0u; a < sizeof(accesses) / sizeof(accesses[0]); a += 1u)
+    {
+        for (uint32_t d = 0u; d < sizeof(from) / sizeof(from[0]); d += 1u)
+        {
+            for (uint32_t r = 0u; ok && r < sizeof(saved) / sizeof(saved[0]); r += 1u)
+            {
+                ok = b2_reaches(accesses[a].rows, accesses[a].folds, INT32_MIN + from[d], saved[r], why, sizeof(why));
+                count += 1u;
+            }
+        }
+    }
+    if (!ok)
+    {
+        fprintf(stderr, "SELF-TEST FAIL [far places]: %s", why);
+    }
+    else if (!quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: %u accesses 2^31 bytes from a local, from rbp only where it reaches\n", count);
+    }
+    return ok;
+}
+
 // Whether memory operands name a symbol, at its start and behind it, unless it has BUSTER_WF_IR_SYM_ADDRESS_FIRST (#6106). Of two symbols
 // first none has it, then the first one, and then the workspace doesn't know the module's symbols, which leaves both in operands.
 static bool b2_run_operand_symbols(bool quiet)
@@ -2607,7 +2698,7 @@ int main(int argc, char** argv)
         rc = (b2_run_columns(quiet) && b2_run_self_test(dump_mop_path, quiet) && b2_run_tie_fixture(quiet) && b2_static_labels(quiet) &&
               b2_run_float_conditions(quiet) && b2_run_described(quiet) && b2_run_graphs(quiet) && b2_run_loop_order(quiet) &&
               b2_run_register_numbers(quiet) && b2_run_wide_choices(quiet) && b2_run_mask_choices(quiet) &&
-              b2_run_access_choices(quiet) && b2_run_arith_choices(quiet) && b2_run_frame_places(quiet) && b2_run_operand_symbols(quiet) &&
+              b2_run_access_choices(quiet) && b2_run_arith_choices(quiet) && b2_run_frame_places(quiet) && b2_run_far_places(quiet) && b2_run_operand_symbols(quiet) &&
               b2_run_emit_needs(quiet) && b2_run_wide_refusals(quiet) && b2_run_call_prices(quiet) && b2_run_call_choices(quiet) &&
               b2_run_price_memory(quiet) && b2_run_many_prices(quiet) && b2_run_write_blocks(quiet) && b2_run_unused_results(quiet) && b2_run_short_stores(quiet)) ? 0 : 1;
     }
