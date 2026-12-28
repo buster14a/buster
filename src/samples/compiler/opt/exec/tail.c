@@ -202,6 +202,15 @@ long shuffle(long a, long b, long c, long d, long e, long f, long g, long h)
 double swap(double (*fn)(double, double), double a, double b) { return fn(b, a); }
 double sub(double a, double b) { return a - b; }
 
+// C17. Call promoted before and after its prototype, directly and through compatible pointers.
+long promoted();
+long old_direct(float a, short b) { return promoted(a, b); }
+long old_indirect(long (*fn)(), float a, short b) { return fn(a, b); }
+int old_integer(int (*fn)(), signed char a) { return fn(a); } // no XMM argument, still no prototype
+__attribute__((noinline)) long promoted(double a, int b) { return (long)(4 * a) + b; }
+long fixed_direct(float a, short b) { return promoted(a, b); }
+long fixed_indirect(long (*fn)(double, int), float a, short b) { return fn(a, b); }
+
 // Refusals. In particular the padding above the seventh argument is not an eighth argument.
 long short_frame(long a, long b, long c, long d, long e, long f, long g)
 {
@@ -237,6 +246,8 @@ int main(void)
     printf("%d %d %d %d %d %d %.17g %d\n", replaceable(3), variadic(3), mixed(6), duplicate(5), value, visits, rounded(13), even(40000001));
     printf("%ld %ld %.1f %ld\n", start(next, 4000003), shuffle(1, 2, 3, 4, 5, 6, 7, 8), swap(sub, 1.0, 3.0),
            short_frame(1, 2, 3, 4, 5, 6, 7));
+    printf("%ld %ld %d %ld %ld\n", old_direct(1.75f, -3), old_indirect(promoted, -1.25f, -5), old_integer(odd, 5),
+           fixed_direct(1.75f, -3), fixed_indirect(promoted, -1.25f, -5));
     printf("%d %d %d %d %d %d %d %ld %d %d\n", escape(23), variable(7), allocated(16), realigned(4), second(3),
            from_var(5, 7), to_var(9), convert(2), work(3), discard(7));
     return 0;

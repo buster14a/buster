@@ -33,11 +33,20 @@ This covers fixed-prototype scalar SysV calls. K-Emit keeps calls with narrow re
 addressable parameters, dynamic allocation, realigned frames, wide or aggregate values, variable arguments, label
 addresses or returns-twice functions. Wavefront rejects Win64 `ms_abi` in the front end, including pointer types.
 
+For both direct and indirect scalar calls, B1 sets `BUSTER_WF_IR_CALL_MAYBE_VARIADIC` for a variadic signature
+or a call without a prototype, including K&R. K-Match encodes those calls with `cc_scale` equal to one plus
+the number of XMM argument registers. Even with no XMM arguments, that gives one. K-Emit requires zero.
+The type at the call site matters. In C17, a call through `long (*)()` still promotes a float and a short to
+double and int and stays a call even if the target has the compatible prototype `long (double, int)`.
+
 The usual parallel copies set the argument registers. Stack arguments go to the named incoming slots at `rbp+16`
 and above, after K-Emit has read the parameters. If even one slot would need padding or more space, the call stays.
 An indirect target goes into `r11` before restoring the saved registers. After `leave`, `rsp` points at the original
 return address with the same alignment as on entry. The jump pushes nothing, so each cycle needs only its largest
 frame. The unwind row for the caller covers the entire jump, then the body row resumes if another block follows.
+The encoder's final offset includes earlier branch growth and padding. Subtracting adjacent unrelaxed offsets
+gives the exact length of these fixed exits (one byte for `ret`, three for `jmp *%r11`, five for `jmp rel32`),
+excluding any alignment padding before the next block.
 
 `-fno-optimize-sibling-calls` disables **both** the B1 self transformation and K-Emit's sibling jumps.
 `-foptimize-sibling-calls` enables them again. The last flag wins, independently of `-fno-inline`.

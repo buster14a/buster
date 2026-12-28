@@ -2990,19 +2990,20 @@ static bool wf_opt_periodic(const WfGateCfg* cfg)
 static bool wf_opt_tail(const WfGateCfg* cfg)
 {
     // Indexed by the number of calls from the first function to the second.
-    static const char* const pairs[][32] = {
+    static const char* const pairs[][40] = {
         { "count count", "total total", "turn turn", "stack stack", "fill fill", "cancel cancel",
           "product product", "bits bits", "both both", "route route", "drain drain", NULL },
         { "fib fib", "local local", "parameter parameter", "dynamic dynamic", "vla vla", "aligned aligned", "twice twice",
           "replaceable replaceable", "variadic variadic", "duplicate duplicate", "after after",
           "rounded rounded", "odd >even", "even >odd", "cycle >*", "start >*", "swap >*", "shuffle digits", "shuffle >digits",
+          "old_direct promoted", "old_indirect *", "old_integer *", "fixed_direct >promoted", "fixed_indirect >*",
           "short_frame digits", "escape read_local", "variable read_at", "allocated read_at", "realigned read_at",
           "second odd", "from_var odd", "to_var var", "convert odd", "work odd", "discard odd", NULL },
         { "mixed mixed", NULL },
     };
-    static const char* const disabled[][32] = {
-        { "odd >even", "even >odd", "cycle >*", "start >*", "swap >*", "shuffle >digits", NULL },
-        { "count count", "odd even", "even odd", "cycle *", "start *", "swap *", NULL },
+    static const char* const disabled[][40] = {
+        { "odd >even", "even >odd", "cycle >*", "start >*", "swap >*", "shuffle >digits", "fixed_direct >promoted", "fixed_indirect >*", NULL },
+        { "count count", "odd even", "even odd", "cycle *", "start *", "swap *", "fixed_direct promoted", "fixed_indirect *", NULL },
         { "shuffle digits", NULL },
     };
     char src[PATH_MAX], obj[PATH_MAX], exe[PATH_MAX], want[PATH_MAX], out[PATH_MAX], log[PATH_MAX];
@@ -3018,7 +3019,7 @@ static bool wf_opt_tail(const WfGateCfg* cfg)
               wf_link(cfg, ld, true, cfg->tmp_dir, log, 60u) && wf_opt_run_to(exe, cfg->tmp_dir, want) == 0;
     for (uint32_t k = 0u; k < 3u && ok; k += 1u)
     {
-        const char* const (*checks)[32] = k == 2u ? disabled : pairs;
+        const char* const (*checks)[40] = k == 2u ? disabled : pairs;
         char* av[] = { (char*)cfg->wf_opt_cc_bin, "-std=gnu17", "-O2", "--opt-strict", "--opt-verify",
                        k == 0u ? "-finline" : "-fno-inline", "-c", src, "-o", obj,
                        k == 0u ? NULL : "-fno-optimize-sibling-calls", k == 1u ? "-foptimize-sibling-calls" : NULL, NULL };
