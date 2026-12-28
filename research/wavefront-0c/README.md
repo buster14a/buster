@@ -15,12 +15,16 @@ its 95% interval. Instructions are exact counts under Pin.
 |---|---:|---:|---:|---|---:|---:|---:|
 | musl | 1,336 | 63.58 ms | 44.27 ms | 0.696 [0.693, 0.697] | **1.44x** | 284.9 M to 174.2 M | 0.611 |
 | Lua | 33 | 14.63 ms | 12.44 ms | 0.851 [0.849, 0.853] | **1.18x** | 86.9 M to 69.8 M | 0.804 |
-| c-testsuite | 220 | 6.27 ms | 6.24 ms | 0.994 [0.991, 1.000] | 1.01x | 22.16 M to 21.68 M | 0.978 |
+| c-testsuite | 220 | 6.27 ms | 6.24 ms | 0.994 [0.991, 1.000] | level | 22.16 M to 21.68 M | 0.978 |
 | `sqlite3.c` | 1 | 21.50 ms | 21.30 ms | 0.993 [0.992, 0.997] | no change | 105.44 M to 105.50 M | 1.001 |
 | `raddbg_main.c` | 1 | 84.94 ms | 84.60 ms | 0.993 [0.990, 1.001] | no change | 514.2 M to 514.4 M | 1.000 |
 | `radbin_main.c` | 1 | 24.17 ms | 24.12 ms | 0.998 [0.994, 1.001] | no change | 129.3 M to 129.4 M | 1.001 |
 | `lnk.c` | 1 | 30.99 ms | 30.93 ms | 0.998 [0.994, 1.003] | no change | 161.4 M to 161.6 M | 1.001 |
 | `shell.c` | 1 | 6.20 ms | 6.15 ms | 0.994 [0.989, 0.995] | no change | 39.03 M to 39.07 M | 1.001 |
+
+**Code placement doesn't explain it.** `wf_bench --sweep` in its trial mode, at eight placements of both programs on the same VM, gives 0.684 on musl
+(0.641 to 0.703), 0.853 on Lua (0.844 to 0.860) and 1.001 on c-testsuite. Each run came after one of the same program. After another program's run they are
+0.706, 0.856 and 1.003.
 
 **These times are not from the 9700X.** They come from a cloud VM: 4 cores of a Sapphire Rapids Xeon with AVX-512 and no hardware counters. The design
 is not active for a single file, so the 0.2 to 0.7% there is what a new layout of the program moves, not a gain. The reuse is within one
@@ -171,7 +175,7 @@ It builds pinned `main` and the head with the production flags, fetches the pinn
 - `pmu`: the software counters, a Pin tool. `spmu.py`, `pm.sh`: run it and compare two builds by function. `stages.py`: the table by stage.
 - `oracle_env.py`, `oracle_bodies.py`: the source trees behind the bounds.
 
-`research/wavefront-0c/results` has the raw samples and counts of the tables above.
+`research/wavefront-0c/results` has the raw samples of the first table, the eight placements, and the costs by stage for all corpora.
 
 Records read before designing, all in `buster-performance`: those of #4961 up to 26 December 2026, among them `wavefront-4961-strict-10x-2026-12-26` (its best
 complete design gave 1.044x) and `wavefront-arch-10x-search-2026-12-26`.
