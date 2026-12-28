@@ -2748,16 +2748,17 @@ static Slice head_line(const CodeLine* line, size_t end, const char* const* word
     return (Slice){ text.bytes, text.length };
 }
 
-// Writes a piece as it is, or without `static` where a header declares its name.
-static void output_piece(Output* output, Code* code, const Piece* piece, bool bare, size_t lead, Text* taken)
+// A piece's lines as they are, or without `static` in the head where a header declares its name.
+static Text piece_text(const Code* code, const Piece* piece, bool bare, Text* taken)
 {
+    Text text = { 0 };
+    text_add(&text, "", 0u);
     size_t head = piece->first;
     size_t at = 0u;
     if (bare)
     {
         head_end(code, piece, &head, &at);
     }
-    output_begin(output, code, piece, lead);
     for (size_t i = piece->first; i <= piece->last; i += 1u)
     {
         const bool in_head = bare && i <= head;
@@ -2766,11 +2767,19 @@ static void output_piece(Output* output, Code* code, const Piece* piece, bool ba
         // A line that had nothing but these words goes.
         if (!in_head || i == head || trimmed(line).length != 0u || trimmed(whole).length == 0u)
         {
-            text_add(&output->text, line.bytes, line.length);
-            text_add(&output->text, whole.bytes + (in_head && i == head ? at : whole.length), in_head && i == head ? whole.length - at : 0u);
-            text_add(&output->text, "\n", 1u);
+            text_add(&text, line.bytes, line.length);
+            text_add(&text, whole.bytes + (in_head && i == head ? at : whole.length), in_head && i == head ? whole.length - at : 0u);
+            text_add(&text, "\n", 1u);
         }
     }
+    return text;
+}
+
+static void output_piece(Output* output, Code* code, const Piece* piece, bool bare, size_t lead, Text* taken)
+{
+    const Text text = piece_text(code, piece, bare, taken);
+    output_begin(output, code, piece, lead);
+    text_add(&output->text, text.bytes, text.length);
 }
 
 // Writes the declaration of what a piece defines. `lead` is where its comments begin, or its first line if they stay with the definition.
@@ -2835,6 +2844,18 @@ struct Learned
     Pairs lines; // text without a place, FILE\nLINE, with the line's number
 };
 
+// Whether a piece defines what a header can declare.
+static bool piece_defines(const Piece* piece)
+{
+    return (piece->gives == GIVES_BODY && !piece->is_inline) || piece->gives == GIVES_INITIALIZED || piece->gives == GIVES_TENTATIVE;
+}
+
+// Whether a piece loses `static`, because a header declares its name.
+static bool piece_is_bare(const Place* place, const Piece* piece)
+{
+    return place->header.length != 0u && (piece_defines(piece) || piece->gives == GIVES_PROTOTYPE);
+}
+
 static bool gives_definition(Gives gives)
 {
     return gives == GIVES_BODY || gives == GIVES_TYPE || gives == GIVES_ALIAS || gives == GIVES_INITIALIZED || gives == GIVES_TENTATIVE || gives == GIVES_MACRO;
@@ -2884,7 +2905,7 @@ static bool write_include(const Names* names, Slice file, Slice line, Text* outp
     const char* const close = open != NULL ? memchr(open, '>', line.length - (size_t)(open - line.bytes)) : NULL;
     const Slice bracket = close != NULL ? (Slice){ open + 1, (size_t)(close - open) - 1u } : (Slice){ 0 };
     Slice rest;
-    const bool asks = directive_of(trimmed(line), &rest) == DIRECTIVE_OTHER && (quoted.length != 0u || slice_starts(bracket, slice_of("buster/")));
+    const bool asks = directive_of(trimmed(line), &rest) == DIRECTIVE_OTHER && (quoted.length != 0u || slice_starts(bracket, slice_of("buster/")) || slice_starts(bracket, slice_of("tests/")));
     const char* const path = !asks ? "" : quoted.length != 0u ? joined_path(directory_of(file), quoted) : formatted("src/%.*s", (int)bracket.length, bracket.bytes);
     const Section* const section = asks ? section_of(names, slice_of(path)) : NULL;
     const bool other = section != NULL && section->includes.count != 0u && !(section->includes.count == 1u && slice_compare(section->includes.items[0].old, section->file) == 0);
@@ -2929,7 +2950,6 @@ static size_t section_move(const Names* names, const Section* section, Code* cod
         const size_t number = code->lines[piece.first].number;
         const Place place = place_of(names, section, piece.name);
         const Slice file = piece.gives == GIVES_ASSERTION ? near : place_for(&place, piece.gives, piece.is_inline);
-        const bool defines = (piece.gives == GIVES_BODY && !piece.is_inline) || piece.gives == GIVES_INITIALIZED || piece.gives == GIVES_TENTATIVE;
         if (piece.gives == GIVES_OTHER || (piece.name.length != 0u && place.gone))
         {
             lines_drop(code, piece.lead, piece.last + 1u, dropped);
@@ -2949,9 +2969,9 @@ static size_t section_move(const Names* names, const Section* section, Code* cod
         else
         {
             const Slice key = slice_of(formatted("%.*s\n%.*s", (int)code->path.length, code->path.bytes, (int)piece.name.length, piece.name.bytes));
-            const bool bare = place.header.length != 0u && (defines || piece.gives == GIVES_PROTOTYPE);
+            const bool bare = piece_is_bare(&place, &piece);
             const bool object = piece.gives == GIVES_INITIALIZED || piece.gives == GIVES_TENTATIVE;
-            const bool declares = place.header.length != 0u && defines && pairs_find(&declared, piece.name) == NULL;
+            const bool declares = bare && piece_defines(&piece) && pairs_find(&declared, piece.name) == NULL;
             if (declares)
             {
                 output_declaration(output_of(outputs, names, place.header), code, &piece, section, object ? piece.lead : piece.first);
@@ -3352,6 +3372,7 @@ struct Cuts
     size_t count;
     size_t capacity;
     bool** seen; // for each file's pieces, whether clang has them
+    bool is_old; // of the tree before the move
 };
 
 static void cuts_add(Cuts* cuts, Code code)
@@ -3454,36 +3475,22 @@ static size_t cuts_agree(const Names* names, const Cuts* cuts, const Rows* rows,
     return wrong;
 }
 
-// A definition's words, without those that the move takes off or puts on.
-static char* piece_words(const Code* code, const Piece* piece)
-{
-    Text text = { 0 };
-    text_add(&text, "", 0u);
-    for (size_t i = piece->first; i <= piece->last; i += 1u)
-    {
-        const Slice line = head_line(&code->lines[i], code->lines[i].text.length, restructure_static, sizeof(restructure_static) / sizeof(restructure_static[0]), NULL, NULL);
-        Slice rest = line;
-        for (Slice word = next_word(&rest); word.length != 0u; word = next_word(&rest))
-        {
-            text_add(&text, word.bytes, word.length);
-            text_add(&text, " ", 1u);
-        }
-    }
-    return text.bytes;
-}
-
-// A definition as a sorted list has it: what it gives and its name, and what is to be compared.
-static void piece_list(const Cuts* cuts, size_t first, size_t end, Pairs* list)
+// A definition as a sorted list has it: what it gives and its name, and its text, byte for byte. Of the tree before the move that is the text which the
+// move writes.
+static void piece_list(const Names* names, const Cuts* cuts, size_t first, size_t end, Pairs* list)
 {
     for (size_t c = first; c < end; c += 1u)
     {
         const Code* const code = &cuts->items[c];
+        const Section* const section = cuts->is_old ? section_of(names, code->path) : NULL;
         for (size_t p = 0u; p < code->piece_count; p += 1u)
         {
             const Piece* const piece = &code->pieces[p];
             if (gives_definition(piece->gives) || piece->gives == GIVES_ASSERTION)
             {
-                pairs_add(list, slice_of(formatted("%.*s %s", (int)piece->name.length, piece->name.bytes, gives_names[piece->gives])), slice_of(piece_words(code, piece)));
+                const Place place = section != NULL ? place_of(names, section, piece->name) : (Place){ 0 };
+                const Text text = piece_text(code, piece, piece_is_bare(&place, piece), NULL);
+                pairs_add(list, slice_of(formatted("%.*s %s", (int)piece->name.length, piece->name.bytes, gives_names[piece->gives])), (Slice){ text.bytes, text.length });
             }
         }
     }
@@ -3606,7 +3613,7 @@ static bool account(const Names* names, const char* old_root, const char* old_li
         }
     }
     // The old files, first as the move decides their conditions, then for each other value.
-    Cuts old_cuts = { 0 };
+    Cuts old_cuts = { .is_old = true };
     Cuts new_cuts = { 0 };
     Pairs dropped = { 0 };
     for (size_t i = 0u; i < names->section_count; i += 1u)
@@ -3651,8 +3658,8 @@ static bool account(const Names* names, const char* old_root, const char* old_li
     // The text of each definition, whichever build has it.
     Pairs old_texts = { 0 };
     Pairs new_texts = { 0 };
-    piece_list(&old_cuts, 0u, decided, &old_texts);
-    piece_list(&new_cuts, 0u, new_cuts.count, &new_texts);
+    piece_list(names, &old_cuts, 0u, decided, &old_texts);
+    piece_list(names, &new_cuts, 0u, new_cuts.count, &new_texts);
     pairs_sort_whole(&old_texts);
     pairs_sort_whole(&new_texts);
     wrong += lists_differ(names, &old_texts, &new_texts, &tops, &(Pairs){ 0 }, "text", "the text of");
@@ -4138,7 +4145,7 @@ static const char test_names[] =
     "outside lane_linked the linker makes it\n"
     "hand lane_count returns another number since\n"
     "to src/buster/arena.c arena_* Arena* ARENA_*\n"
-    "in src/buster/arena.h Arena arena_take arena_size ARENA_BYTES arena_shared arena_limit arena_made\n"
+    "in src/buster/arena.h Arena arena_take arena_size ARENA_BYTES arena_shared arena_limit arena_made arena_calls\n"
     "state src/buster/arena_state.c arena_shared\n"
     "to src/buster/lane.c *\n"
     "in src/buster/lane.h lane_count LaneKind lane_linked\n"
@@ -4146,13 +4153,17 @@ static const char test_names[] =
     "to src/buster/text.c text_*\n"
     "in src/buster/text.h text_length\n"
     "include src/buster/text.c\n"
+    "file src/tests/old.c\n"
+    "to src/tests/old_text.c *\n"
+    "include src/tests/old_text.c\n"
     "new src/buster/arena.h\n| // Arenas.\n| #pragma once\n|\n| #include <stdint.h>\n"
     "new src/buster/arena.c\n| #include \"arena.h\"\n"
     "new src/buster/arena_state.c\n| #include \"arena.h\"\n"
     "new src/buster/lane.h\n| #pragma once\n| #include \"arena.h\"\n"
     "new src/buster/lane.c\n| #include \"lane.h\"\n"
     "new src/buster/text.h\n| #pragma once\n"
-    "new src/buster/text.c\n| #include \"text.h\"\n";
+    "new src/buster/text.c\n| #include \"text.h\"\n"
+    "new src/tests/old_text.c\n| // Its tests.\n";
 
 #define BUSTER_TEST_LANE "src/buster/lane.c"
 
@@ -4245,13 +4256,28 @@ static const Sample names_before[] = {
       "static __attribute__((destructor)) void report(void)\n"
       "{\n"
       "}\n"
-      "#endif\n" },
+      "#endif\n"
+      "\n"
+      "static const char* arena_name(void)\n"
+      "{\n"
+      "    static uint32_t asked;\n"
+      "    asked += 1u;\n"
+      "    return asked != 0u ? \"an  arena\" : \"\";\n"
+      "}\n"
+      "\n"
+      "static uint32_t arena_calls(void)\n"
+      "{\n"
+      "    static uint32_t calls;\n"
+      "    calls += 1u;\n"
+      "    return calls;\n"
+      "}\n" },
     { "src/buster/tools/core.c", "/* Text. */\nstatic unsigned text_step(const char* text)\n{\n    return *text != 0;\n}\n\nstatic unsigned text_length(const char* text)\n{\n    return text_step(text);\n}\n" },
     { "src/buster/tools/user.c", "#include \"core.c\"\n#include \"../lane.c\" // the lanes\nint user;\n" },
-    { "src/tests/user.c", "#include <buster/lane.c>\n#include <buster/tools/core.c>\n#include <stdio.h>\nconst char* text = \"#include <buster/lane.c>\";\n" },
+    { "src/tests/user.c", "#include <buster/lane.c>\n#include <buster/tools/core.c>\n#include <tests/old.c>\n#include <stdio.h>\nconst char* text = \"#include <buster/lane.c>\";\n" },
     { "src/samples/sample.c", "#include \"../buster/lane.c\"\n" },
     { BUSTER_RESTRUCTURE_MAP, "file tools/old/* ?\nfile tools/lane.c src/buster/lane.c\nfile tools/core.c src/buster/tools/core.c\nfile tools/* src/buster/tools/*\n" },
     { BUSTER_RESTRUCTURE_NAMES, test_names },
+    { "src/tests/old.c", "static int old_test;\n" },
 };
 
 static const Sample names_after[] = {
@@ -4284,7 +4310,9 @@ static const Sample names_after[] = {
       "uint32_t arena_size(const Arena* arena);\n"
       "\n"
       "// The most.\n"
-      "extern uint32_t arena_limit;\n" },
+      "extern uint32_t arena_limit;\n"
+      "\n"
+      "uint32_t arena_calls(void);\n" },
     { "src/buster/arena.c",
       "#include \"arena.h\"\n"
       "\n"
@@ -4315,7 +4343,21 @@ static const Sample names_after[] = {
       "    return arena->used;\n"
       "}\n"
       "\n"
-      "BUSTER_PLACE uint32_t arena_limit = ARENA_BYTES;\n" },
+      "BUSTER_PLACE uint32_t arena_limit = ARENA_BYTES;\n"
+      "\n"
+      "static const char* arena_name(void)\n"
+      "{\n"
+      "    static uint32_t asked;\n"
+      "    asked += 1u;\n"
+      "    return asked != 0u ? \"an  arena\" : \"\";\n"
+      "}\n"
+      "\n"
+      "uint32_t arena_calls(void)\n"
+      "{\n"
+      "    static uint32_t calls;\n"
+      "    calls += 1u;\n"
+      "    return calls;\n"
+      "}\n" },
     { "src/buster/arena_state.c", "#include \"arena.h\"\n\n_Thread_local uint32_t arena_shared;\n" },
     { "src/buster/lane.h",
       "#pragma once\n"
@@ -4354,9 +4396,10 @@ static const Sample names_after[] = {
     { "src/buster/text.h", "#pragma once\n\nunsigned text_length(const char* text);\n" },
     { "src/buster/text.c", "#include \"text.h\"\n\nstatic unsigned text_step(const char* text)\n{\n    return *text != 0;\n}\n\nunsigned text_length(const char* text)\n{\n    return text_step(text);\n}\n" },
     { "src/buster/tools/user.c", "#include \"../text.c\"\n#include \"../unity.c\" // the lanes\nint user;\n" },
-    { "src/tests/user.c", "#include <buster/unity.c>\n#include <buster/text.c>\n#include <stdio.h>\nconst char* text = \"#include <buster/lane.c>\";\n" },
+    { "src/tests/user.c", "#include <buster/unity.c>\n#include <buster/text.c>\n#include <tests/old_text.c>\n#include <stdio.h>\nconst char* text = \"#include <buster/lane.c>\";\n" },
     { "src/samples/sample.c", "#include \"../buster/lane.c\"\n" },
     { BUSTER_RESTRUCTURE_NAMES, test_names + sizeof("staged\n") - 1u },
+    { "src/tests/old_text.c", "// Its tests.\n\nstatic int old_test;\n" },
 };
 
 // A text of the repository with one place replaced; ends the test if there is no such place, or a second one.
@@ -4527,6 +4570,14 @@ static const struct
       "tool: in its place, arena_size body: the old tree has it, and the new one doesn't" },
     { "an object that becomes a declaration", "src/buster/arena_state.c", "_Thread_local uint32_t arena_shared;", "extern _Thread_local uint32_t arena_shared;", "app: 0 of its units define arena_shared, and it has to be one" },
     { "a line that goes", "src/buster/arena.c", "    arena->used += arena_step(size);\n", "\n", "text: the text of arena_take body: the old tree has it, and the new one doesn't" },
+    { "another blank in a string", "src/buster/arena.c", "\"an  arena\"", "\"an arena\"", "text: the text of arena_name body: the old tree has it, and the new one doesn't" },
+    { "a tab for a blank in a string", "src/buster/arena.c", "\"an  arena\"", "\"an \tarena\"", "text: the text of arena_name body: the old tree has it, and the new one doesn't" },
+    { "another blank in a macro", "src/buster/arena.h", "#define ARENA_BYTES 64u", "#define ARENA_BYTES  64u", "text: the text of ARENA_BYTES text: the old tree has it, and the new one doesn't" },
+    { "another indentation", "src/buster/arena.c", "    asked += 1u;", "        asked += 1u;", "text: the text of arena_name body: the old tree has it, and the new one doesn't" },
+    { "a variable in a function that loses its `static`", "src/buster/arena.c", "    static uint32_t asked;", "    uint32_t asked = 0u;", "text: the text of arena_name body: the old tree has it, and the new one doesn't" },
+    { "the same, and nothing else", "src/buster/arena.c", "    static uint32_t asked;", "    uint32_t asked;", "text: the text of arena_name body: the old tree has it, and the new one doesn't" },
+    { "a function of its file that loses its `static`", "src/buster/arena.c", "static const char* arena_name(void)", "const char* arena_name(void)", "text: the text of arena_name body: the old tree has it, and the new one doesn't" },
+    { "a declared function that keeps its `static`", "src/buster/arena.c", "uint32_t arena_size(const Arena* arena)\n{", "static uint32_t arena_size(const Arena* arena)\n{", "text: the text of arena_size body: the old tree has it, and the new one doesn't" },
     { "a type that loses its body", "src/buster/lane.h", "typedef enum LaneKind : uint8_t\n{\n    LANE_ONE,\n    LANE_TWO,\n} LaneKind;\n", "typedef enum LaneKind LaneKind;\n\n\n\n\n", "LaneKind type: the old tree has it" },
     { "a definition that is there twice", "src/buster/text.c", "unsigned text_length(", "static unsigned text_step(const char* text)\n{\n    return *text != 0;\n}\n\nunsigned text_length(", "text_step body: the new tree has it, and the old one doesn't" },
     { "a definition in another file", BUSTER_TEST_LANE, "/* A comment of", "static unsigned text_other(void)\n{\n    return 0;\n}\n\n/* A comment of", "text_other body: the new tree has it, and the old one doesn't" },
@@ -4596,6 +4647,8 @@ static bool self_test_names(const char* root)
     Pairs new_files = { 0 };
     pairs_add(&old_files, slice_of(BUSTER_TEST_LANE), (Slice){ 0 });
     pairs_add(&old_files, slice_of("src/buster/tools/core.c"), (Slice){ 0 });
+    pairs_add(&old_files, slice_of("src/tests/old.c"), (Slice){ 0 });
+    pairs_add(&new_files, slice_of("src/tests/old_text.c"), (Slice){ 0 });
     for (size_t i = 0u; i < 7u; i += 1u)
     {
         pairs_add(&new_files, slice_of(names_after[i].path), (Slice){ 0 });
@@ -4670,6 +4723,7 @@ static bool self_test_names(const char* root)
     file_write(formatted("%s/tools/lane.c", root), slice_of(names_before[0].text), 0644);
     file_write(formatted("%s/tools/core.c", root), slice_of(names_before[1].text), 0644);
     file_write(formatted("%s/tools/user.c", root), slice_of("#include \"core.c\"\nint user;\n"), 0644);
+    file_write(formatted("%s/src/tests/old.c", root), slice_of("static int old_test;\n"), 0644);
     file_write(formatted("%s/tools/old/known.c", root), slice_of("int known;\n"), 0644);
     test_commit(root, "before the files moved");
     git(root, "branch", "topic");

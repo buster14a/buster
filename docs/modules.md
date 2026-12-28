@@ -429,7 +429,9 @@ without a trace. So there is a second proof ([how to run it](commands/restructur
   has its body or only its name. Macros and assertions are kinds of their own.
 - **`restructure account` compares these lists** of the tree before and after the move. It only reads them. In each build,
   every definition has to be there again exactly once: of the same kind, in the file that the list of names gives, and
-  with the same text but for the words that the move takes off. Declarations don't count as definitions.
+  with the same text, byte for byte. What the move itself takes off is taken off the old text first, by the tool's own
+  routine, and nothing else may differ: no blank in a string, no indentation, no `static` of a local variable.
+  Declarations don't count as definitions.
 - **A variable that units share has exactly one owner among them,** by its name and for each kind of build.
 - **The tool's own cut has to agree with clang,** piece by piece, on the name and on what it contributes. Two definitions
   of one name count apart, such as the two of `wf_sys_call6`. A piece that clang never sees needs a line with the reason.
