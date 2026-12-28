@@ -145,7 +145,7 @@ __asm__(
 #define BUSTER_WF_PRESERVE_END_COLD __attribute__((noinline, cold, preserve_most, section(".text.wf_cold_end")))
 #define BUSTER_WF_PRESERVE_END_COLD_OZ __attribute__((noinline, cold, preserve_most, minsize, section(".text.wf_cold_end")))
 #define BUSTER_WF_HOT_BE_PM __attribute__((noinline, minsize, aligned(64), section(".text.wf_hot_be"))) BUSTER_WF_HOT_SUBLINE
-#define BUSTER_WF_HOT_BE_PM_CC __attribute__((noinline, preserve_most, minsize, aligned(64), section(".text.wf_hot_be"))) BUSTER_WF_HOT_SUBLINE
+#define BUSTER_WF_HOT_BE_PM_CC __attribute__((noinline, minsize, aligned(64), section(".text.wf_hot_be"))) BUSTER_WF_HOT_SUBLINE
 #define BUSTER_WF_WARM_OZ __attribute__((noinline, minsize, section(".text.wf_warm_be")))
 #define BUSTER_WF_UNLIKELY_OZ __attribute__((noinline, minsize, section(".text.unlikely.")))
 #define BUSTER_WF_PRESERVE_UNLIKELY __attribute__((noinline, preserve_most, section(".text.unlikely.")))
@@ -197,7 +197,7 @@ __asm__(
 #define BUSTER_WF_T1S_UNITY_SHIFT 13u
 #define BUSTER_WF_T1_DEFAULT_SHIFT 14u
 #define BUSTER_WF_T1_UNITY_SHIFT 15u
-#define BUSTER_WF_T1_GROW_PCT 55u
+#define BUSTER_WF_T1_GROW_PCT 75u
 
 #define BUSTER_WF_VFS_BASE(eng) ((eng)->vfs_base)
 
@@ -2247,7 +2247,6 @@ struct WfTile
     // tokens behind a WF_TOK_NUMBER_HEAD, which wf_number_tails_cold marks first (#5913).
     uint8_t exp_hole;
     bool body_pragmas; // a pragma stands inside braces: set by wf_lower_tile (#6139)
-    uint8_t saw_macro;
     uint32_t dyn_line_count;
     uint32_t dyn_line_idx[BUSTER_WF_MAX_DYN_LINE];
     uint32_t dyn_line_off[BUSTER_WF_MAX_DYN_LINE];

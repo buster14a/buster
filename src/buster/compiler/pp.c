@@ -25888,26 +25888,8 @@ static uint32_t wf_pp_expand_tile(WfEngine* eng, uint32_t start_count, bool is_e
 
         if (detach_pos != UINT32_MAX)
         {
-            const uint32_t tail_rem = count - detach_pos;
-            if (eng->use_dense_huge && !eng->batch_mode && count <= 53248u && detach_pos < tail_rem && tile->alt_kind != NULL && tile->alt_data != NULL)
-            {
-                if (detach_pos > 0u)
-                {
-                    wf_soa_copy_warm(tile->alt_kind, tile->alt_data, tile->kind, tile->data, detach_pos);
-                }
-                uint8_t* const old_k = tile->kind;
-                uint32_t* const old_d = tile->data;
-                tile->kind = tile->alt_kind;
-                tile->data = tile->alt_data;
-                tile->alt_kind = old_k;
-                tile->alt_data = old_d;
-                res = wf_pp_expand_raw_to_tile(eng, old_k + detach_pos, old_d + detach_pos, tail_rem, detach_pos, start_count, detach_pos, is_eof);
-            }
-            else
-            {
-                const uint32_t rem = wf_pp_detach_tail_cold(tile, detach_pos, count);
-                res = wf_pp_expand_raw_to_tile(eng, tile->alt_kind, tile->alt_data, rem, detach_pos, start_count, detach_pos, is_eof);
-            }
+            const uint32_t rem = wf_pp_detach_tail_cold(tile, detach_pos, count);
+            res = wf_pp_expand_raw_to_tile(eng, tile->alt_kind, tile->alt_data, rem, detach_pos, start_count, detach_pos, is_eof);
         }
         else
         {

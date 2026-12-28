@@ -13017,7 +13017,7 @@ static inline __attribute__((always_inline)) bool wf_expr_op_is_deep(WfVal lv, W
 
 BUSTER_WF_PRESERVE_COLD_OZ
 static WfVal wf_expr_deep_binop_cold(WfEngine* eng);
-BUSTER_WF_PRESERVE_WARM_PM
+BUSTER_WF_WARM_OZ
 static WfVal wf_expr_binop_io_cold(WfEngine* eng);
 
 // Cold spill helper when expression stack depth >= 5: spills volatile scratch-reg operands to an rbp slot so
@@ -14311,7 +14311,7 @@ static WfVal wf_expr_rare_atom_io_cold(WfEngine* eng)
 }
 
 // Compact warm handler for CHAR, single STR (AVX-512), and INT64 -> kills .text.unlikely escapes!
-BUSTER_WF_PRESERVE_WARM_PM
+BUSTER_WF_WARM_OZ
 static WfVal wf_expr_rare_atom_warm(WfEngine* eng)
 {
     WfVal result;
@@ -14417,7 +14417,7 @@ static WfVal wf_expr_rare_atom_warm(WfEngine* eng)
     return result;
 }
 
-BUSTER_WF_PRESERVE_WARM_PM
+BUSTER_WF_WARM_OZ
 static WfVal wf_leaf_warm(WfEngine* eng, uint32_t p, uint8_t sv)
 {
     WfVal result;
@@ -14622,7 +14622,7 @@ static void wf_postfix_stride_add_cold(WfEngine* eng, uint8_t sreg_v, uint8_t br
 }
 
 // Unified warm postfix handler: compact [C]/[i] fast paths in .text.wf_warm_be; recursive [expr] outlined (#5486).
-BUSTER_WF_PRESERVE_WARM_PM
+BUSTER_WF_WARM_OZ
 static WfVal wf_expr_postfix_slow_io_cold(WfEngine* eng)
 {
     WfVal result;
@@ -14805,7 +14805,7 @@ static WfVal wf_expr_cassign_cold(WfEngine* eng, uint8_t tok, WfVal lv, WfVal rv
     return wf_val_pack(cur, 0u, lv_ty, 0);
 }
 
-BUSTER_WF_PRESERVE_WARM_PM
+BUSTER_WF_WARM_OZ
 static WfVal wf_expr_binop_io_cold(WfEngine* eng)
 {
     WfVal result;
@@ -14991,7 +14991,7 @@ static WfVal wf_integer_to_void_pointer_cold(WfEngine* eng, WfVal v, uint32_t en
     return null || zero ? wf_val_pack(null ? 0u : BUSTER_WF_NOT_NULL_CONSTANT, BUSTER_WF_VAL_IMM, wf_ty_ptr(wf_ty_void(), 0u), 0) : v;
 }
 
-BUSTER_WF_PRESERVE_WARM_PM
+BUSTER_WF_WARM_OZ
 static WfVal wf_expr_unary_io_cold(WfEngine* eng)
 {
     WfVal result;
@@ -15432,7 +15432,7 @@ static WfVal wf_expr_sc_val_reduce_cold(WfEngine* eng, WfVal vtop, uint8_t targe
     return wf_val_pack(target_reg, 0u, wf_ty_scalar(2u, false), 0);
 }
 
-BUSTER_WF_PRESERVE_WARM_PM
+BUSTER_WF_WARM_OZ
 static WfVal wf_expr_sc_reduce_io_cold(WfEngine* eng)
 {
     WfVal result;
@@ -15534,7 +15534,7 @@ static void wf_expr_sc_test_rare_cold(WfEngine* eng, WfVal vtop, uint8_t treg)
     wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_TEST_RR, 2u, treg, treg, 0u, 0u, 0));
 }
 
-BUSTER_WF_PRESERVE_WARM_PM
+BUSTER_WF_WARM_OZ
 static bool wf_expr_sc_push_io_cold(WfEngine* eng)
 {
     bool pushed = true;
@@ -15688,7 +15688,7 @@ static uint32_t wf_expr_lparen_rare_cold(WfEngine* eng, uint32_t p, uint32_t end
 }
 
 // 1-arg warm helper for `(` followed by type starter (uses zero-canary wf_parse_fast_type_warm; pushes cast directly!).
-BUSTER_WF_PRESERVE_WARM_PM
+BUSTER_WF_WARM_OZ
 static uint32_t wf_expr_lparen_type_io_cold(WfEngine* eng)
 {
     const uint8_t* const kinds = eng->tile->kind;
