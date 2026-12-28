@@ -849,10 +849,10 @@ static BUSTER_WF_PROMO_SCAL_WARM bool wf_promo_dom_bounded(const WfOptBlock* blo
         {
             ok = true;
         }
-        else if (cur > def_bb && blocks[cur].pred_count > 1u)
+        else if (cur > def_bb && blocks[cur].pred_count > 1u && blocks[cur].pred_count <= 8u)
         {
-            uint32_t wl[32];
-            uint32_t seen[32];
+            uint32_t wl[12];
+            uint32_t seen[12];
             uint32_t sp = 1u;
             uint32_t seen_cnt = 1u;
             bool failed = false;
@@ -865,7 +865,7 @@ static BUSTER_WF_PROMO_SCAL_WARM bool wf_promo_dom_bounded(const WfOptBlock* blo
                 const uint32_t u = wl[sp];
                 const uint32_t poff = blocks[u].pred_off;
                 const uint32_t pcnt = blocks[u].pred_count;
-                if (pcnt == 0u)
+                if (pcnt == 0u || pcnt > 8u)
                 {
                     failed = true;
                 }
@@ -876,7 +876,7 @@ static BUSTER_WF_PROMO_SCAL_WARM bool wf_promo_dom_bounded(const WfOptBlock* blo
                     {
                         hit_def = true;
                     }
-                    else if (p == 0u)
+                    else if (p < def_bb)
                     {
                         failed = true;
                     }
@@ -889,7 +889,7 @@ static BUSTER_WF_PROMO_SCAL_WARM bool wf_promo_dom_bounded(const WfOptBlock* blo
                         }
                         if (!dup)
                         {
-                            if (seen_cnt < 32u)
+                            if (seen_cnt < 12u)
                             {
                                 seen[seen_cnt++] = p;
                                 wl[sp++] = p;
@@ -7588,7 +7588,7 @@ static BUSTER_WF_PROMO_SCAL_COLD bool wf_opt_promote_scalars_fast(WfOptModule* m
                     {
                         hit_bb = (uint32_t*)wf_opt_ir_arena_alloc(scratch, (size_t)sc.hit_cnt * sizeof(uint32_t), 64u);
                     }
-                    const bool try_dom = old_nb <= 512u;
+                    const bool try_dom = old_nb <= 128u;
                     uint32_t cur_b = 0u;
                     uint32_t store_hits = 0u;
                     for (uint32_t h = 0u; h < sc.hit_cnt; h += 1u)

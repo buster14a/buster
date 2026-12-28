@@ -6179,18 +6179,9 @@ static uint32_t wf_sink_local_decl_list_cold(WfB1SinkCtx* sink, const WfB1dDeclS
             const bool is_arr = (v_wty & BUSTER_WF_TY_ARRAY) != 0u;
             const uint8_t ir_ty = wf_b1_ir_ty_from_wfty(eng, v_wty);
             const bool is_agg = (ir_ty == WF_IR_TY_AGG) || is_arr;
-            bool at = is_agg || (v_id != 0u && (wf_is_addr_taken_fast(eng, v_id) ||
-                                                (ir_ty == WF_IR_TY_V128 && wf_b1_vec_ident_is_written(fc, v_id))));
+            const bool at = is_agg || (v_id != 0u && (wf_is_addr_taken_fast(eng, v_id) ||
+                                                      (ir_ty == WF_IR_TY_V128 && wf_b1_vec_ident_is_written(fc, v_id))));
             const bool vol_at = (mfl & (BUSTER_WF_IR_F_VOLATILE | BUSTER_WF_IR_F_MO_MASK)) != 0u || wf_b1_is_atomic(v_wty);
-            if (BUSTER_UNLIKELY(at && !is_agg && !vol_at && bound == 0u && ir_ty != WF_IR_TY_V128 && ir_ty != WF_IR_TY_VOID))
-            {
-                const uint32_t dp = has_init ? p - 1u : p;
-                if (fc->fn_desc->tok_count <= 2048u && fc->ssa->var_count < 48u && dp < body_end &&
-                    eng->tile->brace_depth[dp] >= 2u)
-                {
-                    at = wf_b1_is_addr_taken_in_scope_cold(fc, v_id, dp, body_end);
-                }
-            }
             const uint32_t sz = wf_type_byte_size(eng, v_wty);
             if (BUSTER_UNLIKELY((v_wty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT &&
                                 wf_ty_is_incomplete(eng, v_wty)))
@@ -6496,22 +6487,13 @@ static uint32_t wf_sink_local_decl(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
                         if ((ir_ty >= WF_IR_TY_I8 && ir_ty <= WF_IR_TY_I64) || ir_ty == WF_IR_TY_PTR ||
                             ir_ty == WF_IR_TY_F32 || ir_ty == WF_IR_TY_F64)
                         {
-                            bool at = wf_is_addr_taken_fast(eng, v_id);
-                            uint32_t sz = 0u;
-                            if (BUSTER_UNLIKELY(at))
-                            {
-                                if (fc->fn_desc->tok_count <= 2048u && fc->ssa->var_count < 48u &&
-                                    eng->tile->brace_depth[q + 1u] >= 2u)
-                                {
-                                    at = wf_b1_is_addr_taken_in_scope_cold(fc, v_id, q + 1u, body_end);
-                                }
-                                if (at)
-                                {
-                                    sz = (ir_ty == WF_IR_TY_PTR || ir_ty == WF_IR_TY_F64)
-                                             ? 8u
-                                             : (ir_ty == WF_IR_TY_F32 ? 4u : (UINT32_C(1) << (ir_ty - WF_IR_TY_I8)));
-                                }
-                            }
+                            const bool at = wf_is_addr_taken_fast(eng, v_id);
+                            const uint32_t sz =
+                                BUSTER_UNLIKELY(at)
+                                    ? ((ir_ty == WF_IR_TY_PTR || ir_ty == WF_IR_TY_F64)
+                                           ? 8u
+                                           : (ir_ty == WF_IR_TY_F32 ? 4u : (UINT32_C(1) << (ir_ty - WF_IR_TY_I8))))
+                                    : 0u;
                             const uint32_t vid = wf_opt_ssa_decl_local(fc->ssa, ir_ty, at, false, sz, (uint16_t)sz);
                             if (BUSTER_UNLIKELY(vid == UINT32_MAX))
                             {

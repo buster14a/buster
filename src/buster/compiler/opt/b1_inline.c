@@ -3911,21 +3911,19 @@ static bool wf_inl_judge(WfB1ModuleCtx* mc, uint32_t fi, const WfOptFunc* g)
 {
     WfInlFn* const f = &mc->inl.fns[fi];
     const uint32_t n = g->inst_count;
-    const uint32_t eff_n = n + (uint32_t)g->promo_cost_adj;
     const bool always = (f->flags & WF_INL_ALWAYS) != 0u;
     const WfInlRule* const rule = always ? NULL : wf_inl_rule_of(mc, fi);
-    bool ok = (always || (rule != NULL && eff_n <= rule->few)) && (f->flags & WF_INL_OWN_DATA) == 0u &&
-              g->block_count < BUSTER_WF_INL_BLOCKS && n + g->home_count < BUSTER_WF_INL_ROWS && g->param_count <= n;
+    bool ok = (always || (rule != NULL && n + (uint32_t)g->promo_cost_adj <= rule->few)) &&
+              (f->flags & WF_INL_OWN_DATA) == 0u && g->block_count < BUSTER_WF_INL_BLOCKS &&
+              n + g->home_count < BUSTER_WF_INL_ROWS && g->param_count <= n;
     uint32_t returns = 0u;
     uint64_t bytes = 0u;
     uint32_t calls = 0u;
     // The parameters come first, in their order.
     uint32_t params = 0u;
-    uint32_t has_ptr_param = 0u;
     for (uint32_t i = 0u; i < g->param_count && ok; i += 1u)
     {
         ok = g->insts[i].op == WF_IR_OP_PARAM && wf_ir_aux_lo(g->aux[i].imm_u64) == i;
-        has_ptr_param |= (uint32_t)(g->insts[i].ty == WF_IR_TY_PTR);
     }
     for (uint32_t i = 0u; i < n && ok; i += 16u)
     {
@@ -3946,12 +3944,26 @@ static bool wf_inl_judge(WfB1ModuleCtx* mc, uint32_t fi, const WfOptFunc* g)
                  (in->op != WF_IR_OP_PHI2 || (in->op0 - g->param_count < n - g->param_count && in->op1 - g->param_count < n - g->param_count));
         }
     }
-    const uint32_t where = always ? WF_INL_MAY : ok ? wf_inl_worth(mc, rule, fi, eff_n, calls) : 0u;
+    const uint32_t where = always ? WF_INL_MAY : ok ? wf_inl_worth(mc, rule, fi, n + (uint32_t)g->promo_cost_adj, calls) : 0u;
     ok = ok && params == g->param_count && where != 0u;
-    const uint32_t agg_homes = (uint32_t)(((g->flags & BUSTER_WF_IR_FN_HAS_AGG_OPS) != 0u) & (g->home_count > 0u) &
-                                          ((f->flags & (WF_INL_ALWAYS | WF_INL_NEEDED)) == 0u));
-    f->flags |= (uint16_t)((where & (WF_INL_FEW | WF_INL_LOOPS)) | (has_ptr_param ? WF_INL_PTR_PARAM : 0u) |
-                           (agg_homes ? WF_INL_AGG_HOMES : 0u));
+    uint16_t extra_flags = (uint16_t)(where & (WF_INL_FEW | WF_INL_LOOPS));
+    if (ok)
+    {
+        for (uint32_t i = 0u; i < g->param_count; i += 1u)
+        {
+            if (g->insts[i].ty == WF_IR_TY_PTR)
+            {
+                extra_flags |= WF_INL_PTR_PARAM;
+                break;
+            }
+        }
+        if ((g->flags & BUSTER_WF_IR_FN_HAS_AGG_OPS) != 0u && g->home_count > 0u &&
+            (f->flags & (WF_INL_ALWAYS | WF_INL_NEEDED)) == 0u)
+        {
+            extra_flags |= WF_INL_AGG_HOMES;
+        }
+    }
+    f->flags |= extra_flags;
     f->bytes = bytes < UINT32_MAX ? (uint32_t)bytes : UINT32_MAX;
     // Each call that waits for another one's end would keep a large object in the frame, too.
     return ok && returns != 0u && (always || bytes <= BUSTER_WF_INL_FRAME) && !wf_inl_returns_twice(mc, g);

@@ -2465,8 +2465,7 @@ static inline uint32_t wf_b2_soa_folded_aux(const WfB2SoaAddr* am, uint32_t load
 }
 
 // 4 x 64-bit packed WfOptMop store (replaces 10 scalar stores & shrinks K-Match L1I 2.5x!).
-static inline __attribute__((always_inline)) WfOptMop* wf_b2_soa_push_m(WfOptMop* cur_m, uint8_t op, uint8_t w,
-                                                                        uint8_t cs, uint8_t fl, uint32_t ir_id,
+static inline WfOptMop* wf_b2_soa_push_m(WfOptMop* cur_m, uint8_t op, uint8_t w, uint8_t cs, uint8_t fl, uint32_t ir_id,
                                          uint32_t vd, uint32_t s0, uint32_t s1, uint32_t s2, int32_t disp, uint32_t aux)
 {
     WfOptMop* const m = cur_m - 1;
@@ -2721,19 +2720,15 @@ static BUSTER_B2_PROMO_COLD_PMOST WfOptMop* wf_b2_soa_match_ret_agg_cold(const W
                                                                          uint64_t* match_bits, WfOptMop* cur_m,
                                                                          uint32_t b, uint32_t i);
 
-static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_rare(const WfOptSoAFunc* sf, WfB2SoaCtx* ctx,
+static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_rare(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx,
                                                      const uint64_t* restrict live_bar_bits, uint8_t* folded,
-                                                     uint64_t* match_bits, WfOptMop* cur_m, uint32_t* frame_off,
-                                                     uint32_t b, uint32_t i, uint8_t op, uint8_t w, uint32_t vd)
+                                                     uint64_t* match_bits, WfOptMop* cur_m, uint32_t b, uint32_t i,
+                                                     uint8_t op, uint8_t w, uint32_t vd)
 {
     const uint32_t ni = sf->val_count;
     uint32_t* const use_cnt = ctx->use_cnt;
     const uint8_t se_fl = wf_b2_bit_get(ctx->root_bits, i) ? BUSTER_WF_VMOP_F_SIDE_EFFECT : 0u;
-    if (op >= WF_IR_OP_AGG_GET && op <= WF_IR_OP_AGG_MAKE2)
-    {
-        cur_m = wf_b2_soa_match_agg_op_cold(sf, ctx, cur_m, frame_off, b, i);
-    }
-    else if (op == WF_IR_OP_ICMP || op == WF_IR_OP_FCMP)
+    if (op == WF_IR_OP_ICMP || op == WF_IR_OP_FCMP)
     {
         const uint32_t pred = wf_ir_aux_lo(sf->imm_u64[i]);
         bool swap = false;
@@ -5199,9 +5194,14 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_match(WfOptB2Work* work, const WfOptSoA
                                                          i, vd, sf->op0[i], nval, nval, at, wf_ir_aux_lo(sf->imm_u64[i]));
                                 break;
                             }
+                            case WF_IR_OP_AGG_GET:
+                            case WF_IR_OP_AGG_MAKE:
+                            case WF_IR_OP_AGG_MAKE2:
+                                cur_m = wf_b2_soa_match_agg_op_cold(sf, ctx, cur_m, &frame_off, b, i);
+                                break;
                             default:
-                                cur_m = wf_b2_soa_match_rare(sf, ctx, live_bar_bits, folded, match_bits, cur_m, &frame_off, b,
-                                                             i, op, w, vd);
+                                cur_m = wf_b2_soa_match_rare(sf, ctx, live_bar_bits, folded, match_bits, cur_m, b, i,
+                                                             op, w, vd);
                                 mw = match_bits[w_idx];
                                 break;
                         }
@@ -6844,10 +6844,6 @@ static BUSTER_B2_NOINLINE void wf_b2_soa_emit_slow(WfB2SoaEmitCtx* ec, uint32_t 
     {
         wf_b2_soa_emit_arg(ec, j, m, r0_loc);
     }
-    else if (BUSTER_UNLIKELY(m->op == WF_MOP2_RESULT))
-    {
-        wf_b2_soa_emit_result_cold(ec, j, m, rd_loc);
-    }
     // Evicted or call-crossing remat def: skip dead def immediately (ZERO sync, ZERO rmask)!
     else if (!(m->v_dst < ni && (rd_loc & UINT32_C(0x80000000)) != 0u && wf_b2_soa_is_remat(sf, m->v_dst)))
     {
@@ -6944,19 +6940,13 @@ static BUSTER_B2_NOINLINE void wf_b2_soa_emit_slow(WfB2SoaEmitCtx* ec, uint32_t 
         {
             // Nothing runs after it to give a borrowed register back. A return needs none kept; a jump takes a free one, and
             // without any it reads the slot. A constant has none, so it goes into the second scratch slot.
-            if (mop != WF_MOP2_RET)
+            lr0 = mop != WF_MOP2_RET                                  ? wf_b2_soa_emit_free_gpr(ec, j, pos, pinned)
+                  : wf_b2_type_rclass(sf->ty[c_s0]) == WF_B2_RC_XMM ? (uint8_t)BUSTER_WF_B2_XMM_BASE
+                                                                      : (uint8_t)BUSTER_WF_B2_GPR_RAX;
+            if (BUSTER_UNLIKELY(mop == WF_MOP2_RET && c_s1 < ni && ((pinned >> lr0) & 1u) != 0u))
             {
-                lr0 = wf_b2_soa_emit_free_gpr(ec, j, pos, pinned);
-            }
-            else if (wf_b2_type_rclass(sf->ty[c_s0]) == WF_B2_RC_XMM)
-            {
-                const uint8_t pref = (uint8_t)BUSTER_WF_B2_XMM_BASE;
-                lr0 = ((pinned >> pref) & 1u) == 0u ? pref : (uint8_t)(BUSTER_WF_B2_XMM_BASE + 1u);
-            }
-            else
-            {
-                const uint8_t pref = (uint8_t)BUSTER_WF_B2_GPR_RAX;
-                lr0 = ((pinned >> pref) & 1u) == 0u ? pref : (uint8_t)BUSTER_WF_B2_GPR_RDX;
+                lr0 = lr0 == (uint8_t)BUSTER_WF_B2_XMM_BASE ? (uint8_t)(BUSTER_WF_B2_XMM_BASE + 1u)
+                                                            : (uint8_t)BUSTER_WF_B2_GPR_RDX;
             }
             if (lr0 != BUSTER_WF_B2_REG_NONE)
             {
@@ -10070,6 +10060,13 @@ static BUSTER_B2_NOINLINE WfOptPhysMop* wf_b2_soa_emit_nonfast(WfB2SoaEmitCtx* e
         memcpy((uint8_t*)pm_p + 8u, &hi, 8u);
         pm_p += 1;
     }
+    else if (BUSTER_UNLIKELY(mop == WF_MOP2_RESULT))
+    {
+        WfOptPhysMop* const pm_arr = ec->mbuf->mops;
+        ec->mbuf->count = (uint32_t)(pm_p - pm_arr);
+        wf_b2_soa_emit_result_cold(ec, j, m, rd_loc);
+        pm_p = pm_arr + ec->mbuf->count;
+    }
     else
     {
         WfOptPhysMop* const pm_arr = ec->mbuf->mops;
@@ -10379,6 +10376,10 @@ static BUSTER_B2_COLD bool wf_b2_soa_ra_emit_certs(WfOptIrArena* arena, const Wf
                                     spilled ? wf_b2_slot_disp(slots, sd_slot) : m->disp, (int32_t)m->aux };
                 const uint16_t p_slot = spilled ? sd_slot : BUSTER_WF_B2_SLOT_NONE;
                 wf_b2_emit_pmop(&mbuf, pm, wf_b2_cert_selected(wf_b2_soa_op_at(&ec, j), p_slot));
+            }
+            else if (BUSTER_UNLIKELY(mop == WF_MOP2_RESULT))
+            {
+                wf_b2_soa_emit_result_cold(&ec, j, m, rd_loc);
             }
             else
             {

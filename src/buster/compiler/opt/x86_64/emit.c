@@ -17,7 +17,7 @@
 #define BUSTER_WF_EMIT_RBP BUSTER_WF_B2_GPR_RBP
 
 #if defined(__clang__) && defined(__x86_64__) && defined(__ELF__)
-#define BUSTER_WF_EMIT_PROMO_COLD __attribute__((noinline, cold, preserve_most, aligned(16), section(".wf_opt_agg")))
+#define BUSTER_WF_EMIT_PROMO_COLD __attribute__((noinline, cold, aligned(16), section(".wf_opt_agg")))
 #else
 #define BUSTER_WF_EMIT_PROMO_COLD __attribute__((noinline, cold))
 #endif
@@ -224,7 +224,7 @@ static uint32_t wf_ke_mover(uint8_t reg, uint8_t width, bool stores)
 }
 
 // A register or memory at [BASE + DISP]; BASE rbp is the frame, whose displacements are final here.
-static inline __attribute__((always_inline)) void wf_ke_load(WfEmit* e, uint8_t width, uint8_t dst, uint8_t base, int32_t disp)
+static void wf_ke_load(WfEmit* e, uint8_t width, uint8_t dst, uint8_t base, int32_t disp)
 {
     const uint32_t vi = wf_ke_mover(dst, width, false);
     WfOptPhysMop m = wf_ke_mop(vi != WF_VI_NONE ? wf_vi_op(vi) : WF_MOP2_LOAD, width, dst, base, BUSTER_WF_EMIT_NONE);
@@ -235,7 +235,7 @@ static inline __attribute__((always_inline)) void wf_ke_load(WfEmit* e, uint8_t 
     wf_ke_push(e, m);
 }
 
-static inline __attribute__((always_inline)) void wf_ke_store(WfEmit* e, uint8_t width, uint8_t src, uint8_t base, int32_t disp)
+static void wf_ke_store(WfEmit* e, uint8_t width, uint8_t src, uint8_t base, int32_t disp)
 {
     const uint32_t vi = wf_ke_mover(src, width, true);
     WfOptPhysMop m = wf_ke_mop(vi != WF_VI_NONE ? wf_vi_op(vi) : WF_MOP2_STORE, width, BUSTER_WF_EMIT_NONE, base, BUSTER_WF_EMIT_NONE);
@@ -272,7 +272,7 @@ static void wf_ke_store_imm(WfEmit* e, uint8_t width, int32_t imm, uint8_t base,
     wf_ke_push(e, m);
 }
 
-static inline __attribute__((always_inline)) void wf_ke_lea(WfEmit* e, uint8_t dst, uint8_t base, int32_t disp)
+static void wf_ke_lea(WfEmit* e, uint8_t dst, uint8_t base, int32_t disp)
 {
     const bool frame = base == BUSTER_WF_EMIT_RBP;
     WfOptPhysMop m = wf_ke_mop(frame ? WF_MOP2_LEA_FRAME : WF_MOP2_LEA_SIB, 8u, dst, frame ? BUSTER_WF_EMIT_NONE : base,
@@ -1085,7 +1085,7 @@ static int32_t wf_ke_param_at(const WfEmit* e, const WfEmitPlaces* p, uint32_t k
 
 // Cold entry-block parameter emission when one or more aggregate parameters are unpacked directly from registers/stack parts.
 static BUSTER_WF_EMIT_PROMO_COLD void wf_ke_params_parts_cold(WfEmit* e, const WfOptPhysMop* m, uint32_t count,
-                                                                    const WfEmitPlaces* p)
+                                                              const WfEmitPlaces* p)
 {
     WfEmitCopies c;
     wf_ke_copies_init(&c);
@@ -1358,30 +1358,6 @@ static void wf_ke_prologue(WfEmit* e)
 static void wf_ke_copy(WfEmit* e, WfOptPhysMop m);
 static void wf_ke_memory_call(WfEmit* e, WfOptPhysMop m);
 
-static BUSTER_WF_EMIT_PROMO_COLD void wf_ke_return_agg_regs(WfEmit* e, WfOptPhysMop m, uint8_t cls)
-{
-    WfEmitCopies c;
-    wf_ke_copies_init(&c);
-    const uint8_t srcs[2] = { m.src0_reg, m.src1_reg };
-    uint32_t si = 0u;
-    const uint8_t pb = wf_ir_abi_part_bytes(cls);
-    for (uint32_t part = 0u; part < 2u; part += 1u)
-    {
-        const uint8_t reg = wf_ke_result_reg(cls, part);
-        if (reg != BUSTER_WF_EMIT_NONE && si < 2u && srcs[si] != BUSTER_WF_EMIT_NONE)
-        {
-            c.from[reg] = srcs[si];
-            if (BUSTER_UNLIKELY(pb > 16u))
-            {
-                c.kind[reg] = WF_KE_COPY_WIDE;
-                c.width[reg] = pb;
-            }
-            si += 1u;
-        }
-    }
-    wf_ke_copies(e, &c);
-}
-
 static void wf_ke_return(WfEmit* e, WfOptPhysMop m)
 {
     const uint8_t value = m.src0_reg;
@@ -1414,11 +1390,7 @@ static void wf_ke_return(WfEmit* e, WfOptPhysMop m)
     }
     else if (cls != WF_IR_ABI_NONE)
     {
-        if (value != BUSTER_WF_EMIT_NONE && (m.flags & BUSTER_WF_PMOP_F_HAS_IMM) != 0u)
-        {
-            wf_ke_return_agg_regs(e, m, cls);
-        }
-        else if (value != BUSTER_WF_EMIT_NONE && cls == WF_IR_ABI_X87)
+        if (value != BUSTER_WF_EMIT_NONE && cls == WF_IR_ABI_X87 && (m.flags & BUSTER_WF_PMOP_F_HAS_IMM) == 0u)
         {
             wf_ke_load(e, 16u, BUSTER_WF_B2_XMM_BASE, value, 0);
             wf_ke_store(e, 16u, BUSTER_WF_B2_XMM_BASE, BUSTER_WF_EMIT_RBP, at);
@@ -1426,17 +1398,37 @@ static void wf_ke_return(WfEmit* e, WfOptPhysMop m)
         }
         else if (value != BUSTER_WF_EMIT_NONE)
         {
+            const bool regs = (m.flags & BUSTER_WF_PMOP_F_HAS_IMM) != 0u;
+            const uint8_t pb = wf_ir_abi_part_bytes(cls);
             WfEmitCopies c;
             wf_ke_copies_init(&c);
+            uint32_t si = 0u;
             for (uint32_t part = 0u; part < 2u; part += 1u)
             {
                 const uint8_t reg = wf_ke_result_reg(cls, part);
                 if (reg != BUSTER_WF_EMIT_NONE)
                 {
-                    c.from[reg] = value;
-                    c.kind[reg] = WF_KE_COPY_LOAD;
-                    c.width[reg] = wf_ir_abi_part_bytes(cls);
-                    c.at[reg] = 8 * (int32_t)part;
+                    if (regs)
+                    {
+                        const uint8_t src = si == 0u ? value : m.src1_reg;
+                        if (src != BUSTER_WF_EMIT_NONE)
+                        {
+                            c.from[reg] = src;
+                            if (BUSTER_UNLIKELY(pb > 16u))
+                            {
+                                c.kind[reg] = WF_KE_COPY_WIDE;
+                                c.width[reg] = pb;
+                            }
+                            si += 1u;
+                        }
+                    }
+                    else
+                    {
+                        c.from[reg] = value;
+                        c.kind[reg] = WF_KE_COPY_LOAD;
+                        c.width[reg] = pb;
+                        c.at[reg] = 8 * (int32_t)part;
+                    }
                 }
             }
             wf_ke_copies(e, &c);

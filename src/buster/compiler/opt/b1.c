@@ -5981,7 +5981,11 @@ static WfB1Val wf_b1_emit_unary(WfB1FnCtx* fc, uint8_t tok_op, WfB1Val rhs)
             if (BUSTER_UNLIKELY(fc->ssa->unaddressed_small_scalars != 0u &&
                                 ((rk == WF_B1_V_VAR && wf_b1_v_id(rhs) < fc->ssa->var_count &&
                                   (fc->ssa->vars[wf_b1_v_id(rhs)].read_flags & BUSTER_WF_SSA_VAR_UNADDRESSED_SMALL) != 0u) ||
-                                 rk == WF_B1_V_ADDR)))
+                                 (rk == WF_B1_V_ADDR &&
+                                  (wf_b1_v_id(rhs) == fc->ssa->late_alloca_id ||
+                                   (fc->ssa->small_scal_count != 0u && wf_b1_v_id(rhs) < fc->ssa->draft_count &&
+                                    fc->ssa->draft_inst[wf_b1_v_id(rhs)].op == WF_IR_OP_ALLOCA &&
+                                    wf_ir_aux_lo(fc->ssa->draft_aux[wf_b1_v_id(rhs)].imm_u64) <= 16u))))))
             {
                 wf_b1_clear_unaddressed_scalar_cold(fc, rhs);
             }
