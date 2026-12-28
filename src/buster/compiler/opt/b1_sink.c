@@ -581,7 +581,8 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
                 const uint32_t by = wf_b1_emit_op2(fc, WF_IR_OP_AND, ty, words[1], mask);
                 const uint32_t rest = wf_b1_emit_op2(fc, WF_IR_OP_AND, ty, wf_b1_emit_op1(fc, WF_IR_OP_NEG, ty, words[1]), mask);
                 const uint32_t up = wf_b1_emit_op2(fc, WF_IR_OP_SHL, ty, words[0], left ? by : rest);
-                *out = wf_b1_make_rval(wf_b1_emit_op2(fc, WF_IR_OP_OR, ty, up, wf_b1_emit_op2(fc, WF_IR_OP_LSHR, ty, words[0], left ? rest : by)), rty, 0u);
+                const uint32_t dn = wf_b1_emit_op2(fc, WF_IR_OP_LSHR, ty, words[0], left ? rest : by);
+                *out = wf_b1_make_rval(up == dn ? up : wf_b1_emit_op2(fc, WF_IR_OP_OR, ty, up, dn), rty, 0u);
             }
             break;
             case WF_BUILTIN_SHUFFLEVECTOR:
