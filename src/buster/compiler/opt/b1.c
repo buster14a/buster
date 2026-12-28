@@ -2442,7 +2442,8 @@ static inline bool wf_b1_op2_might_fold(const WfOptSsaBuilder* ssa, uint8_t op, 
                                     ((uint32_t)((uint32_t)bv == UINT32_MAX) |
                                      ((uint32_t)(ty <= WF_IR_TY_I16) & (uint32_t)((uint8_t)bv == UINT8_MAX)));
         const uint32_t is_div1 = (uint32_t)((uint8_t)bv == 1u) &
-                                 ((uint32_t)(op == WF_IR_OP_SDIV) | (uint32_t)(op == WF_IR_OP_UDIV));
+                                 ((uint32_t)(op == WF_IR_OP_SDIV) | (uint32_t)(op == WF_IR_OP_UDIV) |
+                                  (uint32_t)(op == WF_IR_OP_SREM) | (uint32_t)(op == WF_IR_OP_UREM));
         uint32_t fold = c1 & (c0 | is_z | is_mul_p2 | is_and_all | is_div1);
         __asm__("" : "+r"(fold));
         res = fold != 0u;
@@ -2451,6 +2452,7 @@ static inline bool wf_b1_op2_might_fold(const WfOptSsaBuilder* ssa, uint8_t op, 
 }
 
 // The row that OP of type TY on OP0 and OP1 comes to without a new operation: a constant, or OP0 when OP1 leaves it as it is.
+// A remainder by one is 0; OP0 has run already.
 // BUSTER_WF_IR_VAL_NONE when there is none. *OP and *OP1 may change to a cheaper operation: a multiplication by a power of two
 // is a shift, which an address can hold.
 BUSTER_WF_OPT_B1_WARM
@@ -2487,6 +2489,10 @@ static uint32_t wf_b1_fold(WfB1FnCtx* fc, uint8_t* op, uint8_t ty, uint32_t op0,
         if (same)
         {
             id = op0;
+        }
+        else if (b == 1u && (*op == WF_IR_OP_SREM || *op == WF_IR_OP_UREM))
+        {
+            id = wf_b1_emit_imm(fc, WF_IR_OP_ICONST, ty, 0u);
         }
         else if (*op == WF_IR_OP_MUL && b != 0u && (b & (b - 1u)) == 0u)
         {
@@ -2534,7 +2540,7 @@ static uint32_t wf_b1_emit_op2(WfB1FnCtx* fc, uint8_t op, uint8_t ty, uint32_t o
                                (op == WF_IR_OP_MUL && (bm & (bm - 1u)) == 0u) ||
                                (op == WF_IR_OP_AND &&
                                 ((uint32_t)bv == UINT32_MAX || (ty <= WF_IR_TY_I16 && (uint8_t)bv == UINT8_MAX))) ||
-                               ((uint8_t)bv == 1u && (op == WF_IR_OP_SDIV || op == WF_IR_OP_UDIV));
+                               ((uint8_t)bv == 1u && (op == WF_IR_OP_SDIV || op == WF_IR_OP_UDIV || op == WF_IR_OP_SREM || op == WF_IR_OP_UREM));
             fast_ok = !might;
         }
         else
@@ -4738,7 +4744,7 @@ static WfVal wf_b1_member_lookup_l2_warm(WfEngine* eng, uint32_t fkey)
     {
         const __m128i vfk = _mm_set1_epi32((int)fkey);
         const uint32_t h = fkey * UINT32_C(0x9e3779b1);
-        const uint32_t idx = h >> (32u - BUSTER_WF_MEMB_SHIFT);
+        const uint32_t idx = h >> eng->memb_rshift;
         const WfMemberSet* const set = eng->members + idx;
         const __m128i keys = _mm_load_si128((const __m128i*)set->full_key);
         const uint32_t eq = (uint32_t)_mm_cmpeq_epi32_mask(keys, vfk);

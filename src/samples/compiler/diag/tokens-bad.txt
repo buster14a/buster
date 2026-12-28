@@ -288,3 +288,30 @@ eof8|int f(int a) { return f(a,
 eof9|int f(int a) { return sizeof
 eof10|int a[3 *
 eof11|int f(int a) { a = (int)
+ext_struct|struct S { int a; __extension__; };
+ext_struct_first|struct S { __extension__; int a; };
+ext_struct_end|struct S { int a; __extension__ };
+ext_union|union U { int a; __extension__; };
+ext_stmt|int f(int i) { __extension__; return i; }
+ext_label|int f(int i) { l: __extension__; return i; }
+ext_block|int f(int i) { __extension__ { i++; } return i; }
+ext_return|int f(int i) { __extension__ return i; }
+ext_if|int f(int i) { __extension__ if (i) i++; return i; }
+ext_close|int f(int i) { __extension__ }
+ext_elem|int f(int i) { int x = { __extension__ }; return x; }
+ext_elem_last|int x[] = { 1, __extension__ };
+ext_for_cond|int f(int i) { for (i = 0; __extension__; i++) { break; } return i; }
+ext_for_step|int f(int i) { for (;; __extension__) { break; } return i; }
+ext_switch|int f(int i) { switch (__extension__) { case 1: ; } return i; }
+ext_case|int f(int i) { switch (i) { case __extension__: ; } return i; }
+ext_stmt_expr|int f(int i) { i = ({ __extension__; 1; }); return i; }
+ext_do|int f(int i) { do i++; while (__extension__); return i; }
+ext_sizeof|int x = sizeof(__extension__);
+ext_generic|int f(int i) { return _Generic(i, int: __extension__); }
+ext_array|int a[__extension__];
+ext_builtin|int f(void) { return __builtin_expect(__extension__, 1); }
+ext_member|struct S { int a; } s = { __extension__ .a = 1 };
+ext_index|int a[2] = { __extension__ [0] = 1 };
+ext_far|int a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, d0, d1, d2;\nint f(int i) { __extension__; return i; }
+ext_block_edge_struct|;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;struct S { int a; __extension__; };
+ext_block_edge_last|;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;__extension__ return;

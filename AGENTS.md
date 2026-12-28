@@ -154,8 +154,8 @@ the mechanism and its consequences. Use concrete evidence, not stock praise,
 generic summaries or repeated checklists. Distinguish measured, reproduced,
 reported and proposed results. Reviews lead with an explicit **REVIEW CLEAR**,
 **REVIEW BLOCKED** or **REVIEW INCOMPLETE** verdict and exact head SHA; source
-clearance is not CI or merge clearance. See [writing for maintainers](docs/commands/agent-sessions.md#writing-for-maintainers)
-for the issue, PR, review and commit conventions.
+clearance is not CI or merge clearance. Conventions:
+[writing for maintainers](docs/commands/agent-sessions.md#writing-for-maintainers).
 
 ## Issue ownership
 
@@ -239,19 +239,21 @@ accommodate module detail.
 
 ## How much to check
 
-- Run the tests for what you changed, once. Before pushing, run the area's full
-  gate once: `wf_gates` for the wavefront compiler, the module's `test-*`
-  commands for the linker. Don't re-run a check that passed on the same code.
+- [Batch PR updates](docs/commands/agent-sessions.md#pr-updates). Test each
+  change once. Before a PR push run the full gate once (`wf_gates` for Wavefront,
+  the module's `test-*` for the linker). Don't repeat passes on unchanged code.
 - Benchmark a change to a default path, a throughput claim, or what another
   rule here asks to be measured: one complete main-vs-head experiment on the
   9700X, with its numbers in the PR (`wf_bench --sweep` for the wavefront
   compiler, `wf_bench --linker` for the linker; don't script them again). Complete means all that the owning guide
   requires (placements, copies, controls, the 1% gate), not one placement.
   Repeat it when the tested source, its base or a configuration it covers
-  changes in a way that can move the result, or when noise hides the answer.
-- Check as much as you need to for wrong code, a failure that is hard to
-  reproduce, and the sanitizer runs a change needs before it is queued.
-- Do what was asked, and fix what you notice on the way as the next section says.
+  changes in a way that can move the result, or noise hides the answer.
+- Check as much as needed for wrong code, a hard-to-reproduce failure, and the
+  sanitizer runs a change needs before it is queued.
+- Do what was asked; fix what you notice (next section).
+- Push unfinished work each step or 20 min, with no gate or PR
+  ([how](docs/commands/agent-sessions.md#checkpoints)).
 - Judge other agents' reviews and warnings yourself: fix what you confirm and
   answer the rest with the reason. Issue claims, the 9700X's lock and the
   `cores` queue still bind.
@@ -264,7 +266,7 @@ Related fixes join your PR as separate commits; unrelated fixes share one
 second PR from `<session branch>-fixes` (pushed without asking). Run each fix's
 test as you write it, then run the full gate, sanitizers and any 9700X
 comparison once over the batch. Full rules:
-[Fix what you notice](docs/commands/agent-sessions.md#fix-what-you-notice).
+[guide](docs/commands/agent-sessions.md#fix-what-you-notice).
 
 ## Sharing the 9700X
 
@@ -323,18 +325,18 @@ minipc is up (`tailscale status`). Other subagents still need the owner's ask.
 
 ## Build
 
-Use `./build.sh` (CI's toolchain): Develop (parts at `-O3`) by default;
-`--config Release` for **every timing and benchmark**; `--config Debug` for a
-debugger; incremental in `build/cmake/VARIANT`, published as
-`build/compiler`, under the lock and `cores` rules. `BUSTER_DEBUG_INFO=0`
-omits Release's `-g`. Read [build details](docs/commands/build.md) before
+Use `./build.sh` (CI tools, Develop in parts at `-O3`). It publishes
+`build/compiler` from `build/cmake/VARIANT`. Lock and `cores` rules apply.
+`--target wf-edit` runs a quick Wavefront fixture. Use `--config Release`
+for **all timings and benchmarks** (`BUSTER_DEBUG_INFO=0` omits `-g`),
+`--config Debug` to debug. Read [build details](docs/commands/build.md) before
 changing translation units, flags or code-placement experiments.
 `build/` is disposable; never commit generated binaries or captures.
 
 ## Current repository and exact smoke commands
 
-From the repository root, on the approved Linux Ryzen 7 9700X host. This is a
-list to pick from, not a checklist: build, then run the commands of the module
+From the repository root, on the approved Linux Ryzen 7 9700X host. Pick from
+this list: build, then run the commands of the module
 you changed, and its benchmark only where "How much to check" asks for one. The
 wavefront compiler's gate is `wf_gates` ([guide](docs/commands/wavefront.md#wf_gates)).
 
@@ -368,7 +370,7 @@ index](docs/commands/README.md#detailed-sections).
 
 - `./build.sh, build-work`, `wf_bench --build-times` (against the base's) — [guide](docs/commands/build.md).
 - `check-call-graph, test-call-graph` — `call_graph.c` — [guide](docs/commands/call-graph.md).
-- `correctness.tests, costs, nightly observe, campaign, /bench` — `src/buster/tools/ci/` —
+- `correctness.tests, costs, nightly observe, nightly-incident, queue-conflicts, campaign, /bench` — `src/buster/tools/ci/` —
   [guide](docs/commands/ci.md).
 - `dco status, audit, compose` — `src/buster/tools/ci/dco.c` — [guide](docs/commands/dco.md).
 - `fetch-suite` (mold's benchmark suite, link by link) — `src/buster/tools/ci/fetch-suite.c` —
@@ -387,7 +389,7 @@ index](docs/commands/README.md#detailed-sections).
   [guide](docs/commands/ci.md#the-inventory).
 - `modules check` (what each module may use of the others) — `src/buster/tools/ci/modules.c` —
   [guide](docs/modules.md#the-check).
-- `restructure merge COMMIT` (a branch from before the files moved, #6269), `check` —
+- `restructure merge COMMIT` (a branch from before a move), `check`, `account` —
   `src/buster/tools/ci/restructure.c` — [guide](docs/commands/restructure.md).
 - `build/compiler COMMAND`, `buster-ld`'s response files — `main.c` — [guide](docs/commands/driver.md).
 - `test-executable, benchmark-executable` — `linker/write.c` — [guide](docs/commands/executable.md).

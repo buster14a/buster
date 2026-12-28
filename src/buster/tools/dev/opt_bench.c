@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Wavefront optimizing-path M0 benchmark, verification, and non-parametric statistics tool (#5521, #5520):
-//   - --self-test: unit-tests Wilcoxon signed-rank exact/asymptotic p-values, deterministic bootstrap 95% CI,
+//   - --self-test: unit-tests --check-m0's options, Wilcoxon signed-rank exact/asymptotic p-values, deterministic bootstrap 95% CI,
 //     geometric mean, and wf_bench --pair --raw parser.
 //   - --pair-run: CPU-pinned (default CPU 2) SMT-sibling-checked interleaved paired runner with round-by-round
 //     turn-order rotation (A,B then B,A), optional pre-run reset command (e.g. speedtest1 DB cleanup outside the
@@ -11,7 +11,8 @@
 //     noise analysis (median ratio, Wilcoxon p, bootstrap 95% CI, max drift).
 //   - --check-m0: builds and checksum-verifies all M0.1 suites (array_loops, track2 + guard-page probes,
 //     optional Lua 5.4.8 33u x 3 link orders x 5 scripts, optional SQLite speedtest1 --verify) under CI clang
-//     (-O0/-O2/-O3 x86-64 & znver5) and Wavefront -O0 (buster-cc).
+//     (-O0/-O2/-O3 x86-64 & znver5) and Wavefront -O0 (buster-cc). Its last line names the suites that passed, failed
+//     and didn't run, and --profile full fails unless all four passed (#5633).
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -1518,83 +1519,255 @@ static bool wob_check_lua(const char* repo, const char* clang_bin, const char* w
     return ok;
 }
 
-static int wob_cmd_check_m0(int argc, char** argv)
+enum WobSuite
 {
-    int rc = 1;
-    const char* repo = ".";
-    const char* clang_bin = "clang";
-    const char* wf_cc = "build/buster-cc";
-    const char* host_arch = "znver5";
-    const char* sqlite_dir = NULL;
-    const char* speedtest_c = NULL;
-    const char* lua_src = NULL;
-    const char* lua_scripts = NULL;
-    char tmp_dir[PATH_MAX];
-    snprintf(tmp_dir, sizeof(tmp_dir), "/tmp/wf_opt_m0_check_%d", (int)getpid());
-    for (int i = 2; i < argc; i += 1)
+    WOB_SUITE_ARRAY_LOOPS,
+    WOB_SUITE_TRACK2,
+    WOB_SUITE_SPEEDTEST1,
+    WOB_SUITE_LUA,
+    WOB_SUITE_COUNT,
+};
+
+static const char* const wob_suite_names[WOB_SUITE_COUNT] = { "array_loops", "track2", "speedtest1", "lua" };
+
+typedef struct WobM0 WobM0;
+struct WobM0
+{
+    const char* repo;
+    const char* clang_bin;
+    const char* wf_cc;
+    const char* host_arch;
+    const char* sqlite_dir;
+    const char* speedtest_c;
+    const char* lua_src;
+    const char* lua_scripts;
+    const char* tmp;
+    const char* profile;
+};
+
+// Reads --check-m0's options. An unknown one, one without its operand, and half of a suite's inputs are refused (#5633): what
+// is wrong, with the argument in *AT, or NULL.
+static const char* wob_m0_options(int argc, char* const* argv, WobM0* m0, const char** at)
+{
+    const struct
     {
-        if (strcmp(argv[i], "--repo") == 0 && i + 1 < argc)
+        const char* name;
+        const char** value;
+    } options[] = {
+        { "--repo", &m0->repo },
+        { "--clang", &m0->clang_bin },
+        { "--wf-cc", &m0->wf_cc },
+        { "--host-arch", &m0->host_arch },
+        { "--sqlite", &m0->sqlite_dir },
+        { "--speedtest", &m0->speedtest_c },
+        { "--lua", &m0->lua_src },
+        { "--lua-scripts", &m0->lua_scripts },
+        { "--tmp", &m0->tmp },
+        { "--profile", &m0->profile },
+    };
+    const char* wrong = NULL;
+    for (int i = 2; i < argc && wrong == NULL; i += 2)
+    {
+        const char** value = NULL;
+        for (size_t o = 0; o < sizeof(options) / sizeof(options[0]); o += 1)
         {
-            repo = argv[++i];
+            value = strcmp(argv[i], options[o].name) == 0 ? options[o].value : value;
         }
-        else if (strcmp(argv[i], "--clang") == 0 && i + 1 < argc)
+        *at = argv[i];
+        if (value == NULL)
         {
-            clang_bin = argv[++i];
+            wrong = "unknown option";
         }
-        else if (strcmp(argv[i], "--wf-cc") == 0 && i + 1 < argc)
+        else if (i + 1 >= argc || argv[i + 1][0] == '\0' || strncmp(argv[i + 1], "--", 2u) == 0)
         {
-            wf_cc = argv[++i];
+            wrong = "needs an operand";
         }
-        else if (strcmp(argv[i], "--host-arch") == 0 && i + 1 < argc)
+        else
         {
-            host_arch = argv[++i];
-        }
-        else if (strcmp(argv[i], "--sqlite") == 0 && i + 1 < argc)
-        {
-            sqlite_dir = argv[++i];
-        }
-        else if (strcmp(argv[i], "--speedtest") == 0 && i + 1 < argc)
-        {
-            speedtest_c = argv[++i];
-        }
-        else if (strcmp(argv[i], "--lua") == 0 && i + 1 < argc)
-        {
-            lua_src = argv[++i];
-        }
-        else if (strcmp(argv[i], "--lua-scripts") == 0 && i + 1 < argc)
-        {
-            lua_scripts = argv[++i];
-        }
-        else if (strcmp(argv[i], "--tmp") == 0 && i + 1 < argc)
-        {
-            snprintf(tmp_dir, sizeof(tmp_dir), "%s", argv[++i]);
+            *value = argv[i + 1];
         }
     }
-    char default_lua_scripts[PATH_MAX];
-    if (lua_scripts == NULL)
+    if (wrong != NULL)
     {
-        snprintf(default_lua_scripts, sizeof(default_lua_scripts), "%s/src/samples/compiler/lua", repo);
-        lua_scripts = default_lua_scripts;
+        // The argument is named already.
     }
-    if (mkdir(tmp_dir, 0755) == 0 || errno == EEXIST)
+    else if ((m0->sqlite_dir == NULL) != (m0->speedtest_c == NULL))
     {
-        bool ok = wob_check_array_loops(repo, clang_bin, wf_cc, host_arch, tmp_dir);
-        ok = ok && wob_check_track2(repo, clang_bin, wf_cc, host_arch, tmp_dir);
-        if (ok && sqlite_dir != NULL && speedtest_c != NULL)
+        *at = m0->sqlite_dir != NULL ? "--sqlite" : "--speedtest";
+        wrong = "--sqlite and --speedtest need each other";
+    }
+    else if (m0->lua_scripts != NULL && m0->lua_src == NULL)
+    {
+        *at = "--lua-scripts";
+        wrong = "needs --lua";
+    }
+    else if (m0->profile != NULL && strcmp(m0->profile, "full") != 0)
+    {
+        *at = m0->profile;
+        wrong = "unknown profile; full is the only one";
+    }
+    else if (m0->profile != NULL && (m0->sqlite_dir == NULL || m0->lua_src == NULL))
+    {
+        *at = "--profile full";
+        wrong = "needs --sqlite, --speedtest and --lua";
+    }
+    return wrong;
+}
+
+static bool wob_self_test_m0_options(void)
+{
+    static const struct
+    {
+        const char* wrong; // a part of the message, or NULL for options that are taken
+        char* args[8];
+    } cases[] = {
+        { NULL, { NULL } },
+        { NULL, { "--repo", ".", "--lua", "L", "--lua-scripts", "S" } },
+        { NULL, { "--profile", "full", "--sqlite", "D", "--speedtest", "F", "--lua", "L" } },
+        { "unknown option", { "--sqlite-dir", "D" } },
+        { "unknown option", { "--lua", "L", "--speedtest1", "F" } },
+        { "unknown option", { "stray" } },
+        { "operand", { "--lua" } },
+        { "operand", { "--lua", "" } },
+        { "operand", { "--lua", "--repo", "." } },
+        { "each other", { "--sqlite", "D" } },
+        { "each other", { "--speedtest", "F", "--lua", "L" } },
+        { "needs --lua", { "--lua-scripts", "S" } },
+        { "unknown profile", { "--profile", "core" } },
+        { "needs --sqlite", { "--profile", "full" } },
+        { "needs --sqlite", { "--profile", "full", "--lua", "L" } },
+        { "needs --sqlite", { "--profile", "full", "--sqlite", "D", "--speedtest", "F" } },
+    };
+    bool ok = true;
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c += 1)
+    {
+        char* argv[10] = { "wf_opt_bench", "--check-m0" };
+        int argc = 2;
+        for (size_t a = 0; a < 8u && cases[c].args[a] != NULL; a += 1)
         {
-            ok = wob_check_speedtest1(repo, clang_bin, wf_cc, sqlite_dir, speedtest_c, host_arch, tmp_dir);
+            argv[argc++] = cases[c].args[a];
         }
-        if (ok && lua_src != NULL)
+        WobM0 m0 = { 0 };
+        const char* at = NULL;
+        const char* const wrong = wob_m0_options(argc, argv, &m0, &at);
+        if (cases[c].wrong == NULL ? wrong != NULL : wrong == NULL || strstr(wrong, cases[c].wrong) == NULL)
         {
-            ok = wob_check_lua(repo, clang_bin, wf_cc, lua_src, lua_scripts, host_arch, tmp_dir);
+            fprintf(stderr, "self-test FAIL: --check-m0 options %zu: %s\n", c, wrong != NULL ? wrong : "taken");
+            ok = false;
         }
+    }
+    return ok;
+}
+
+// The absolute path of *PATH in OUT, which *PATH then names: the suites run in other directories. NULL stays NULL.
+static bool wob_m0_absolute(const char* option, const char** path, char out[static PATH_MAX])
+{
+    bool ok = true;
+    if (*path != NULL)
+    {
+        ok = realpath(*path, out) != NULL;
         if (ok)
         {
-            printf("=== M0.1 SUITES CHECK: PASS ===\n");
-            rc = 0;
+            *path = out;
         }
+        else
+        {
+            fprintf(stderr, "wf_opt_bench --check-m0: %s %s: %s\n", option, *path, strerror(errno));
+        }
+    }
+    return ok;
+}
+
+static void wob_m0_print_suites(const char* label, const bool* suites)
+{
+    const char* separator = " ";
+    printf("%s", label);
+    for (uint32_t s = 0u; s < WOB_SUITE_COUNT; s += 1u)
+    {
+        if (suites[s])
+        {
+            printf("%s%s", separator, wob_suite_names[s]);
+            separator = ", ";
+        }
+    }
+    printf("%s", strcmp(separator, " ") == 0 ? " none" : "");
+}
+
+static int wob_cmd_check_m0(int argc, char** argv)
+{
+    int rc = 2;
+    WobM0 m0 = { .repo = ".", .clang_bin = "clang", .host_arch = "znver5" };
+    static char repo[PATH_MAX], clang_bin[PATH_MAX], wf_cc[PATH_MAX], sqlite_dir[PATH_MAX], speedtest_c[PATH_MAX], lua_src[PATH_MAX], lua_scripts[PATH_MAX], tmp[PATH_MAX];
+    static char default_wf_cc[PATH_MAX + 64], default_scripts[PATH_MAX + 64], default_tmp[64];
+    const char* at = NULL;
+    const char* const wrong = wob_m0_options(argc, argv, &m0, &at);
+    if (wrong != NULL)
+    {
+        fprintf(stderr, "wf_opt_bench --check-m0: %s: %s\n", at, wrong);
+    }
+    bool ok = wrong == NULL && wob_m0_absolute("--repo", &m0.repo, repo);
+    if (ok && m0.wf_cc == NULL)
+    {
+        snprintf(default_wf_cc, sizeof(default_wf_cc), "%s/build/buster-cc", m0.repo);
+        m0.wf_cc = default_wf_cc;
+    }
+    if (ok && m0.lua_src != NULL && m0.lua_scripts == NULL)
+    {
+        snprintf(default_scripts, sizeof(default_scripts), "%s/src/samples/compiler/lua", m0.repo);
+        m0.lua_scripts = default_scripts;
+    }
+    if (ok && m0.tmp == NULL)
+    {
+        snprintf(default_tmp, sizeof(default_tmp), "/tmp/wf_opt_m0_check_%d", (int)getpid());
+        m0.tmp = default_tmp;
+    }
+    // A bare clang is looked up on PATH.
+    ok = ok && (strchr(m0.clang_bin, '/') == NULL || wob_m0_absolute("--clang", &m0.clang_bin, clang_bin));
+    ok = ok && wob_m0_absolute("--wf-cc", &m0.wf_cc, wf_cc);
+    ok = ok && wob_m0_absolute("--sqlite", &m0.sqlite_dir, sqlite_dir);
+    ok = ok && wob_m0_absolute("--speedtest", &m0.speedtest_c, speedtest_c);
+    ok = ok && wob_m0_absolute("--lua", &m0.lua_src, lua_src);
+    ok = ok && wob_m0_absolute("--lua-scripts", &m0.lua_scripts, lua_scripts);
+    // The directory is removed at the end, so it has to be a new one.
+    if (ok && mkdir(m0.tmp, 0755) != 0)
+    {
+        fprintf(stderr, "wf_opt_bench --check-m0: can't make the directory %s: %s\n", m0.tmp, strerror(errno));
+        ok = false;
+    }
+    if (ok && wob_m0_absolute("--tmp", &m0.tmp, tmp))
+    {
+        bool passed[WOB_SUITE_COUNT] = { false };
+        bool failed[WOB_SUITE_COUNT] = { false };
+        bool not_run[WOB_SUITE_COUNT] = { false };
+        bool all = true;
+        for (uint32_t s = 0u; s < WOB_SUITE_COUNT; s += 1u)
+        {
+            const bool selected = s == WOB_SUITE_SPEEDTEST1 ? m0.sqlite_dir != NULL : s != WOB_SUITE_LUA || m0.lua_src != NULL;
+            not_run[s] = !selected || !ok;
+            if (!not_run[s])
+            {
+                switch ((enum WobSuite)s)
+                {
+                    case WOB_SUITE_ARRAY_LOOPS: ok = wob_check_array_loops(m0.repo, m0.clang_bin, m0.wf_cc, m0.host_arch, m0.tmp); break;
+                    case WOB_SUITE_TRACK2: ok = wob_check_track2(m0.repo, m0.clang_bin, m0.wf_cc, m0.host_arch, m0.tmp); break;
+                    case WOB_SUITE_SPEEDTEST1: ok = wob_check_speedtest1(m0.repo, m0.clang_bin, m0.wf_cc, m0.sqlite_dir, m0.speedtest_c, m0.host_arch, m0.tmp); break;
+                    case WOB_SUITE_LUA: ok = wob_check_lua(m0.repo, m0.clang_bin, m0.wf_cc, m0.lua_src, m0.lua_scripts, m0.host_arch, m0.tmp); break;
+                    case WOB_SUITE_COUNT: ok = false; break;
+                }
+                passed[s] = ok;
+                failed[s] = !ok;
+            }
+            all = all && passed[s];
+        }
+        ok = ok && (m0.profile == NULL || all);
+        printf("=== M0.1 SUITES CHECK: %s;", ok ? "PASS" : "FAIL");
+        wob_m0_print_suites(" passed:", passed);
+        wob_m0_print_suites("; failed:", failed);
+        wob_m0_print_suites("; not run:", not_run);
+        printf(" ===\n");
+        rc = ok ? 0 : 1;
         char rm_cmd[PATH_MAX + 32];
-        snprintf(rm_cmd, sizeof(rm_cmd), "rm -rf '%s'", tmp_dir);
+        snprintf(rm_cmd, sizeof(rm_cmd), "rm -rf '%s'", m0.tmp);
         (void)wob_run_shell(rm_cmd, NULL);
     }
     return rc;
@@ -1605,7 +1778,7 @@ int main(int argc, char** argv)
     int rc = 2;
     if (argc >= 2 && strcmp(argv[1], "--self-test") == 0)
     {
-        rc = wob_self_test() ? 0 : 1;
+        rc = wob_self_test_m0_options() && wob_self_test() ? 0 : 1;
     }
     else if (argc >= 2 && strcmp(argv[1], "--pair-run") == 0)
     {
@@ -1621,7 +1794,7 @@ int main(int argc, char** argv)
     }
     else
     {
-        fprintf(stderr, "usage: wf_opt_bench --self-test | --pair-run ... | --wf-bench-aa RAW | --check-m0 [--repo DIR] [--clang PATH] [--wf-cc PATH]\n");
+        fprintf(stderr, "usage: wf_opt_bench --self-test | --pair-run ... | --wf-bench-aa RAW | --check-m0 [--repo DIR] [--clang PATH] [--wf-cc PATH] [--host-arch ARCH] [--sqlite DIR --speedtest FILE] [--lua DIR [--lua-scripts DIR]] [--profile full] [--tmp NEW_DIR]\n");
     }
     return rc;
 }

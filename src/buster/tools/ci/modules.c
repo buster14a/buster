@@ -12,9 +12,13 @@
 //                                         the first are found and nothing else is
 //   modules oracle COUNT SEED [PROGRAM...] renames definitions, in memory, and compares clang's errors with the uses: COUNT of
 //                                         each kind in a program, or each once if there are no more
+//   modules raw [PROGRAM...]              all of it for a script, such as `restructure account`: a line for each definition
+//                                         and declaration (program, file, lines, the name's line, kind, what it gives,
+//                                         linkage, name), and one for each use
 //   modules --self-test DIR               the same rules on a small program (src/tests/tools/ci/modules), one planted case after another
 //
 //   --table FILE   another table than src/buster/tools/ci/modules.txt
+//   --builds FILE  more programs, such as src/buster/tools/ci/modules-builds.txt with the sanitizer builds: lines `program`
 //   --root DIR     another tree than the working directory
 //   --as-is        as if no definition moved: the lines `moves` don't count
 //   CLANG          in the environment: another clang than PATH's, for its own headers
@@ -50,6 +54,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -145,6 +150,25 @@ typedef enum ModulesKind
 } ModulesKind;
 
 static const char* const modules_kinds[MODULES_KINDS] = { "function", "inline", "type", "field", "enumerator", "macro", "table" };
+
+// What an item gives its program. Two that differ only in this have one name, one file and the same lines, as a function's body
+// and a prototype in its place.
+typedef enum ModulesGives
+{
+    MODULES_GIVES_BODY,        // of a function, a structure or an enumeration
+    MODULES_GIVES_PROTOTYPE,   // a function's
+    MODULES_GIVES_NAME,        // of a type alone
+    MODULES_GIVES_TYPEDEF,
+    MODULES_GIVES_INITIALIZED, // an object, with a value
+    MODULES_GIVES_TENTATIVE,   // an object that has none. Several of these are one object
+    MODULES_GIVES_EXTERN,      // an object's declaration
+    MODULES_GIVES_TEXT,        // a macro's
+    MODULES_GIVES_INSIDE,      // a macro in the middle of another definition
+    MODULES_GIVES_ASSERTION,
+    MODULES_GIVES,
+} ModulesGives;
+
+static const char* const modules_gives[MODULES_GIVES] = { "body", "prototype", "name", "typedef", "initialized", "tentative", "extern", "text", "inside", "assertion" };
 
 typedef struct ModulesProgram ModulesProgram;
 struct ModulesProgram
@@ -600,6 +624,25 @@ static ModulesTable modules_table(const char* path)
     return modules_table_text(path, modules_read(path));
 }
 
+// The table with the lines of another file behind it: programs that only some proofs need.
+static ModulesTable modules_table_with(const char* path, const char* builds)
+{
+    char* text = modules_read(path);
+    if (builds != NULL)
+    {
+        char* const more = modules_read(builds);
+        const size_t length = strlen(text) + strlen(more) + 2u;
+        char* const both = malloc(length);
+        if (both == NULL)
+        {
+            modules_die("out of memory");
+        }
+        snprintf(both, length, "%s\n%s", text, more);
+        text = both;
+    }
+    return modules_table_text(path, text);
+}
+
 // Whether USER may use OWNER's names without a line of its own: an earlier module of its area, or an earlier area that it
 // isn't kept apart from.
 static bool modules_ordered(const ModulesTable* table, uint32_t user, uint32_t owner)
@@ -660,6 +703,8 @@ struct ModulesItem
     uint32_t place; // the line of its name, 0 for an assertion behind it
     uint32_t order; // in the program's text, among all but macros
     ModulesKind kind;
+    ModulesGives gives;
+    bool external;  // another object could use it
     bool inside;    // a macro in the middle of another definition, which it goes with
 };
 
@@ -1183,10 +1228,11 @@ static void modules_note(ModulesWalk* walk, uint32_t user, uint32_t line, Module
     }
 }
 
-static void modules_item(ModulesWalk* walk, char* name, ModulesKind kind, uint32_t file, uint32_t first, uint32_t last, uint32_t place)
+static void modules_item(ModulesWalk* walk, char* name, ModulesKind kind, ModulesGives gives, bool external, uint32_t file, uint32_t first, uint32_t last, uint32_t place)
 {
     walk->items = modules_grow(walk->items, &walk->item_capacity, walk->item_count + 1u, sizeof(ModulesItem));
-    walk->items[walk->item_count] = (ModulesItem){ .name = name, .file = file, .first = first, .last = last < first ? first : last, .place = place, .order = walk->item_count, .kind = kind };
+    walk->items[walk->item_count] =
+        (ModulesItem){ .name = name, .file = file, .first = first, .last = last < first ? first : last, .place = place, .order = walk->item_count, .kind = kind, .gives = gives, .external = external };
     walk->item_count += 1u;
 }
 
@@ -1224,6 +1270,31 @@ static uint32_t modules_asserted(const ModulesWalk* walk, uint32_t file, uint32_
     return found;
 }
 
+// What a declaration at the top level gives. clang's own `is a definition` says no to a tentative one, as to `extern`.
+static ModulesGives modules_given_by(CXCursor cursor, enum CXCursorKind kind)
+{
+    const bool defines = clang_isCursorDefinition(cursor) != 0u;
+    ModulesGives gives = MODULES_GIVES_TYPEDEF;
+    if (kind == CXCursor_StaticAssert)
+    {
+        gives = MODULES_GIVES_ASSERTION;
+    }
+    else if (kind == CXCursor_FunctionDecl)
+    {
+        gives = defines ? MODULES_GIVES_BODY : MODULES_GIVES_PROTOTYPE;
+    }
+    else if (kind == CXCursor_VarDecl)
+    {
+        const bool valued = !clang_Cursor_isNull(clang_Cursor_getVarDeclInitializer(cursor));
+        gives = valued ? MODULES_GIVES_INITIALIZED : clang_Cursor_getStorageClass(cursor) == CX_SC_Extern ? MODULES_GIVES_EXTERN : MODULES_GIVES_TENTATIVE;
+    }
+    else if (kind != CXCursor_TypedefDecl)
+    {
+        gives = defines ? MODULES_GIVES_BODY : MODULES_GIVES_NAME;
+    }
+    return gives;
+}
+
 // Keeps a declaration at the top level as an item.
 static void modules_top(ModulesWalk* walk, CXCursor cursor, enum CXCursorKind cursor_kind)
 {
@@ -1236,14 +1307,15 @@ static void modules_top(ModulesWalk* walk, CXCursor cursor, enum CXCursorKind cu
     const uint32_t asserted = cursor_kind == CXCursor_StaticAssert && file != BUSTER_MODULES_NONE ? modules_asserted(walk, file, first, last) : BUSTER_MODULES_NONE;
     if (asserted != BUSTER_MODULES_NONE)
     {
-        modules_item(walk, strdup(walk->items[asserted].name), walk->items[asserted].kind, file, first, last, 0u); // another piece of the same name
+        modules_item(walk, strdup(walk->items[asserted].name), walk->items[asserted].kind, MODULES_GIVES_ASSERTION, false, file, first, last, 0u); // another piece of the same name
     }
     else if (file != BUSTER_MODULES_NONE && (record || function || cursor_kind == CXCursor_VarDecl || cursor_kind == CXCursor_TypedefDecl))
     {
         const CXCursor definition = clang_getCursorDefinition(cursor);
         const bool inlined = function && clang_Cursor_isFunctionInlined(clang_Cursor_isNull(definition) ? cursor : definition);
-        modules_item(walk, modules_word(modules_string(clang_getCursorSpelling(cursor))), inlined ? MODULES_INLINE : function ? MODULES_FUNCTION : cursor_kind == CXCursor_VarDecl ? MODULES_TABLE : MODULES_TYPE, file,
-                     first, last, line);
+        const ModulesKind kind = inlined ? MODULES_INLINE : function ? MODULES_FUNCTION : cursor_kind == CXCursor_VarDecl ? MODULES_TABLE : MODULES_TYPE;
+        const bool external = (function || cursor_kind == CXCursor_VarDecl) && clang_getCursorLinkage(cursor) == CXLinkage_External;
+        modules_item(walk, modules_word(modules_string(clang_getCursorSpelling(cursor))), kind, modules_given_by(cursor, cursor_kind), external, file, first, last, line);
     }
 }
 
@@ -1309,7 +1381,7 @@ static void modules_macro_text(ModulesWalk* walk, CXCursor cursor, uint32_t file
     walk->macros = modules_grow(walk->macros, &walk->macro_capacity, walk->macro_count + 1u, sizeof(ModulesMacro));
     walk->macros[walk->macro_count] = (ModulesMacro){ .name = strdup(count != 0u ? tokens[0] : ""), .file = file, .line = line, .order = walk->order };
     walk->macro_count += 1u;
-    modules_item(walk, modules_word(strdup(count != 0u ? tokens[0] : "")), MODULES_MACRO, file, line, modules_last_line(cursor), line);
+    modules_item(walk, modules_word(strdup(count != 0u ? tokens[0] : "")), MODULES_MACRO, MODULES_GIVES_TEXT, false, file, line, modules_last_line(cursor), line);
     for (uint32_t i = parameters_end; i < count; i += 1u)
     {
         char pattern[512] = "";
@@ -1757,7 +1829,7 @@ static void modules_write(ModulesWalk* walk)
         const ModulesItem* const item = &walk->items[i];
         const uint32_t around = item->kind == MODULES_MACRO ? modules_item_at(walk, item->file, item->first) : i;
         const uint32_t inside = around != BUSTER_MODULES_NONE && walk->items[around].kind != MODULES_MACRO && around != i ? 1u : 0u;
-        fprintf(walk->out, "%u %u %u %u %u %u %u %s\n", item->file, item->first, item->last, item->place, item->order, (uint32_t)item->kind, inside, item->name);
+        fprintf(walk->out, "%u %u %u %u %u %u %u %u %u %s\n", item->file, item->first, item->last, item->place, item->order, (uint32_t)item->kind, (uint32_t)item->gives, item->external ? 1u : 0u, inside, item->name);
     }
     for (uint32_t i = 0u; i < walk->member_count; i += 1u)
     {
@@ -1893,9 +1965,13 @@ static ModulesTree modules_tree(const ModulesTable* table, uint32_t program, FIL
     {
         ModulesItem item = { 0 };
         uint32_t kind = 0u;
+        uint32_t gives = 0u;
+        uint32_t external = 0u;
         uint32_t inside = 0u;
-        good = fscanf(in, "%u %u %u %u %u %u %u %4095s", &item.file, &item.first, &item.last, &item.place, &item.order, &kind, &inside, name) == 8 && kind < MODULES_KINDS;
+        good = fscanf(in, "%u %u %u %u %u %u %u %u %u %4095s", &item.file, &item.first, &item.last, &item.place, &item.order, &kind, &gives, &external, &inside, name) == 10 && kind < MODULES_KINDS && gives < MODULES_GIVES;
         item.kind = (ModulesKind)kind;
+        item.gives = (ModulesGives)gives;
+        item.external = external != 0u;
         item.inside = inside != 0u;
         item.name = modules_keep(name);
         tree.items[i] = item;
@@ -2043,7 +2119,9 @@ static void modules_stranger(ModulesUses* uses, const char* name)
 
 // Which uses are read: those of another module's names, also those inside a module, or all of them as they are, which are
 // printed for a script: program, user's file, line, kind and definition, the name's file, line, kind and definition, the
-// name's own kind, how it is used (r, w for writes, p for a structure behind a pointer) and the name. Before them stand the definitions: program, file, first and last line, kind and name.
+// name's own kind, how it is used (r, w for writes, p for a structure behind a pointer) and the name. Before them stand the
+// definitions and declarations: program, file, first and last line, the name's line (0 for an assertion), kind, what it gives,
+// linkage and name. An assertion has the kind and the name of what it goes with.
 typedef enum ModulesTake ModulesTake;
 enum ModulesTake
 {
@@ -2058,14 +2136,15 @@ static void modules_print_raw(const ModulesTable* table, const ModulesTree* tree
     for (uint32_t i = 0u; i < tree->item_count; i += 1u)
     {
         const ModulesItem* const item = &tree->items[i];
-        printf("%s %s %u-%u %s %s\n", name, table->files[item->file].path, item->first, item->last, modules_kinds[item->kind], item->name);
+        fprintf(modules_out, "%s %s %u-%u %u %s %s %s %s\n", name, table->files[item->file].path, item->first, item->last, item->place, modules_kinds[item->kind],
+                modules_gives[item->inside ? MODULES_GIVES_INSIDE : item->gives], item->external ? "external" : "internal", item->name);
     }
     for (uint32_t i = 0u; i < tree->use_count; i += 1u)
     {
         const ModulesPlace* const use = &tree->uses[i];
         const ModulesItem* const user = use->item != BUSTER_MODULES_NONE ? &tree->items[use->item] : NULL;
         const ModulesItem* const item = use->target_item != BUSTER_MODULES_NONE ? &tree->items[use->target_item] : NULL;
-        printf("%s %s %u %s %s %s %u %s %s %s %c %s\n", name, table->files[use->file].path, use->line, user != NULL ? modules_kinds[user->kind] : "-", user != NULL ? user->name : "-",
+        fprintf(modules_out, "%s %s %u %s %s %s %u %s %s %s %c %s\n", name, table->files[use->file].path, use->line, user != NULL ? modules_kinds[user->kind] : "-", user != NULL ? user->name : "-",
                table->files[use->target].path, use->target_line, item != NULL ? modules_kinds[item->kind] : "-", item != NULL ? item->name : "-", modules_kinds[use->kind], "rwp"[use->how], use->name);
     }
 }
@@ -3983,6 +4062,33 @@ static const ModulesCase modules_tables[] = {
 };
 
 // Two tables, each the fixture's own with some edits: the one before and the one now. A circle may only go, or leave a program.
+// What `raw` says that a definition or a declaration gives. Each text begins at line 6 of first.c, and the names are Probe, probe
+// or PROBE. Where two differ in what they give alone, everything else on their lines is the same.
+typedef struct ModulesRole ModulesRole;
+struct ModulesRole
+{
+    const char* text;
+    const char* says; // all lines of `raw` for those names, without the program and the file
+};
+
+static const ModulesRole modules_roles[] = {
+    { "static int probe(void) { return 1; }\n", "6-6 6 function body internal probe\n" },
+    { "static int probe(void);\n", "6-6 6 function prototype internal probe\n" },
+    { "int probe(void) { return 1; }\n", "6-6 6 function body external probe\n" },
+    { "#pragma clang attribute push(__attribute__((internal_linkage)), apply_to = function)\nint probe(void) { return 1; }\n#pragma clang attribute pop\n", "7-7 7 function body internal probe\n" },
+    { "static inline int probe(void) { return 1; }\n", "6-6 6 inline body internal probe\n" },
+    { "_Thread_local int probe;\n", "6-6 6 table tentative external probe\n" },
+    { "extern _Thread_local int probe;\n", "6-6 6 table extern external probe\n" },
+    { "int probe = 3;\n", "6-6 6 table initialized external probe\n" },
+    { "extern int probe = 3;\n", "6-6 6 table initialized external probe\n" },
+    { "static int probe;\nstatic int probe = 3;\n", "6-6 6 table tentative internal probe\n7-7 7 table initialized internal probe\n" },
+    { "struct Probe;\n", "6-6 6 type name internal Probe\n" },
+    { "typedef struct Probe Probe;\nstruct Probe\n{\n    int one;\n};\n", "6-6 6 type name internal Probe\n6-6 6 type typedef internal Probe\n7-10 7 type body internal Probe\n" },
+    { "struct Probe { int one; };\n_Static_assert(sizeof(struct Probe) == 4, \"one\");\n", "6-6 6 type body internal Probe\n7-7 0 type assertion internal Probe\n" },
+    { "#define PROBE 1\n", "6-6 6 macro text internal PROBE\n" },
+    { "static int probe(void)\n{\n#define PROBE 1\n    return PROBE;\n}\n", "6-10 6 function body internal probe\n8-8 8 macro inside internal PROBE\n" },
+};
+
 typedef struct ModulesStep ModulesStep;
 struct ModulesStep
 {
@@ -4338,6 +4444,48 @@ static uint32_t modules_test_lines(uint32_t* checks)
     return failures;
 }
 
+// Wants the programs that the command line names, or all of them if it names none.
+static void modules_want(ModulesTable* table, const char* const* names, uint32_t count)
+{
+    for (uint32_t p = 0u; count != 0u && p < table->program_count; p += 1u)
+    {
+        table->programs[p].wanted = false;
+    }
+    for (uint32_t n = 0u; n < count; n += 1u)
+    {
+        const uint32_t program = modules_program(table, names[n]);
+        if (program == BUSTER_MODULES_NONE)
+        {
+            modules_die("%s has no program %s", table->path, names[n]);
+        }
+        table->programs[program].wanted = true;
+    }
+}
+
+// The lines of `raw` about definitions in first.c that are called Probe in any case, without the program and the file.
+static char* modules_role_lines(const char* printed)
+{
+    char* said = NULL;
+    size_t length = 0u;
+    FILE* const out = open_memstream(&said, &length);
+    const char* const start = "one first.c ";
+    for (const char* line = printed; *line != '\0'; line = strchr(line, '\n') + 1)
+    {
+        uint32_t first = 0u;
+        uint32_t last = 0u;
+        char words[4][64] = { 0 };
+        char name[64] = "";
+        const bool own = strncmp(line, start, strlen(start)) == 0;
+        const bool item = own && sscanf(line + strlen(start), "%u-%u %63s %63s %63s %63s %63s", &first, &last, words[0], words[1], words[2], words[3], name) == 7;
+        if (item && strcasecmp(name, "probe") == 0)
+        {
+            fprintf(out, "%u-%u %s %s %s %s %s\n", first, last, words[0], words[1], words[2], words[3], name);
+        }
+    }
+    fclose(out);
+    return said;
+}
+
 static uint32_t modules_self_test(const char* directory)
 {
     const char* const path = "modules.txt";
@@ -4452,6 +4600,29 @@ static uint32_t modules_self_test(const char* directory)
         }
         free(text);
     }
+    for (uint32_t c = 0u; c < sizeof(modules_roles) / sizeof(modules_roles[0]); c += 1u)
+    {
+        const ModulesCase test = { .edits = { { "first.c", "// top\n", modules_roles[c].text } } };
+        const bool edited = modules_edit(&test);
+        const char* const only[] = { "one" };
+        ModulesTable table = modules_table(path);
+        modules_want(&table, only, 1u);
+        char* printed = NULL;
+        size_t length = 0u;
+        modules_out = open_memstream(&printed, &length);
+        (void)modules_uses(&table, root, MODULES_RAW);
+        fclose(modules_out);
+        modules_out = stdout;
+        char* const said = modules_role_lines(printed);
+        checks += 1u;
+        if (!edited || strcmp(said, modules_roles[c].says) != 0)
+        {
+            failures += 1u;
+            printf("modules --self-test: FAIL: raw says of\n%s%sand should say\n%s", modules_roles[c].text, said, modules_roles[c].says);
+        }
+        free(said);
+        free(printed);
+    }
     for (uint32_t c = 0u; c < sizeof(modules_spans) / sizeof(modules_spans[0]); c += 1u)
     {
         const ModulesSpan* const span = &modules_spans[c];
@@ -4544,29 +4715,11 @@ static uint32_t modules_number(const char* word)
     return (uint32_t)number;
 }
 
-// Wants the programs that the command line names, or all of them if it names none.
-static void modules_want(ModulesTable* table, const char* const* names, uint32_t count)
-{
-    for (uint32_t p = 0u; count != 0u && p < table->program_count; p += 1u)
-    {
-        table->programs[p].wanted = false;
-    }
-    for (uint32_t n = 0u; n < count; n += 1u)
-    {
-        const uint32_t program = modules_program(table, names[n]);
-        if (program == BUSTER_MODULES_NONE)
-        {
-            modules_die("%s has no program %s", table->path, names[n]);
-        }
-        table->programs[program].wanted = true;
-    }
-}
-
 // Runs a command on the tree of the working directory. How many problems it found.
-static uint32_t modules_run(ModulesCommand command, const char* const* words, uint32_t count, const char* table_path, const char* before_path, bool as_is)
+static uint32_t modules_run(ModulesCommand command, const char* const* words, uint32_t count, const char* table_path, const char* builds_path, const char* before_path, bool as_is)
 {
     char* const root = realpath(".", NULL);
-    ModulesTable table = modules_table(table_path);
+    ModulesTable table = modules_table_with(table_path, builds_path);
     table.as_is = as_is;
     uint32_t problems = 0u;
     if (command == MODULES_PLANT || command == MODULES_ORACLE)
@@ -4622,6 +4775,7 @@ static int modules_command(int argc, char** argv)
 {
     const char* table_path = "src/buster/tools/ci/modules.txt";
     const char* before_path = NULL;
+    const char* builds_path = NULL;
     const char** const words = calloc((size_t)argc + 1u, sizeof(char*));
     uint32_t count = 0u;
     ModulesCommand command = MODULES_COMMANDS;
@@ -4631,12 +4785,13 @@ static int modules_command(int argc, char** argv)
     {
         const char* const word = argv[i];
         const char* const value = i + 1 < argc ? argv[i + 1] : NULL;
-        const bool takes_value = strcmp(word, "--table") == 0 || strcmp(word, "--root") == 0 || strcmp(word, "--before") == 0;
+        const bool takes_value = strcmp(word, "--table") == 0 || strcmp(word, "--root") == 0 || strcmp(word, "--before") == 0 || strcmp(word, "--builds") == 0;
         if (takes_value)
         {
             good = value != NULL;
             table_path = good && word[2] == 't' ? value : table_path;
-            before_path = good && word[2] == 'b' ? value : before_path;
+            before_path = good && strcmp(word, "--before") == 0 ? value : before_path;
+            builds_path = good && strcmp(word, "--builds") == 0 ? value : builds_path;
             if (good && word[2] == 'r' && chdir(value) != 0)
             {
                 modules_die("there is no directory %s", value);
@@ -4673,12 +4828,12 @@ static int modules_command(int argc, char** argv)
               "       modules state STRUCTURE...\n"
               "       modules plant|oracle COUNT SEED [PROGRAM...]\n"
               "       modules --self-test DIR\n"
-              "each but the last with [--table FILE] [--root DIR] [--as-is]\n",
+              "each but the last with [--table FILE] [--builds FILE] [--root DIR] [--as-is]\n",
               stderr);
     }
     else
     {
-        const uint32_t problems = modules_run(command, words, count, table_path, before_path, as_is);
+        const uint32_t problems = modules_run(command, words, count, table_path, builds_path, before_path, as_is);
         result = problems == 0u ? 0 : 1;
     }
     free(words);
