@@ -122,8 +122,13 @@ where it is called, and one count of arguments.
   function with more gets `-O0`'s code.
 - **`__builtin_constant_p`** has no type for the typer: its value decides whether a cast of it is a null pointer constant
   ([#6123](https://github.com/buster14a/buster/issues/6123)).
+- **`va_start`, `va_arg`, `va_end` and `va_copy`** take a `va_list`, or the pointer that a parameter of that type is. Any other operand is an
+  error, and so is a second operand of `va_arg` that isn't a type name alone (`wf_check_va_list_cold`, [#5637](https://github.com/buster14a/buster/issues/5637)).
 - **Refused:** too many or too few arguments, an operand that can't convert, a vector of another size, two different vectors in a
   shuffle, and a lane that neither has. A pointer for an integer parameter is accepted, as in any call.
+
+**`typeof`** is `__typeof__` in the GNU modes, which are the default, and an ordinary identifier with `-std=c17`, as `asm` is
+(`wf_kw_kind_for_eng`).
 
 ## GNU `__auto_type` (#5576)
 
@@ -431,6 +436,11 @@ the compile stops with exit 1, a `fatal error: wavefront compile failed` message
 | An array dimension | below 2^31 | `array dimension reaches 2^31` |
 | A function's frame below `%rbp` | below 2^31 - 16 bytes | `local frame reaches 2^31 bytes` |
 | `.bss`, `.tbss` | at most 2^32 - 16 bytes each | `.bss or .tbss passes 2^32 - 16 bytes` |
+| Array dimensions in a row, in one declarator | 8 | `a declarator with more than eight array dimensions in a row is not supported` |
+
+Every reader of a declarator adds a dimension with `wf_dim_add`, which refuses the ninth
+([#6078](https://github.com/buster14a/buster/issues/6078)). buster-opt's capture of signatures drops it: `-O0`'s reader refuses the
+prototype when something names it.
 
 C17 requires 65,535 bytes in an object. Before the checks, structs from 512 MiB and arrays from 2 GiB compiled with
 exit 0 to wrong sizes and offsets. The checks are `wf_checked_size`, `wf_array_dim`, `wf_frame_sub` and

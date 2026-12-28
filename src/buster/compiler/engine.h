@@ -564,8 +564,8 @@ typedef uint32_t WfTypeCode; // 15 bits, which tables keep in 16
 #define BUSTER_WF_MAX_TYPE_ROWS 16384u // numbers from 1 on
 #define BUSTER_WF_MAX_VEC_TYPES 128u  // vector and complex types that are looked up before the others
 #define BUSTER_WF_MAX_VECTOR 4096u     // bytes of a vector_size, which is also its alignment: as many as `aligned` takes
-// ident_ty_extra has the code of an identifier's type, and in bit 15 whether link_log has an entry for it: the visibility
-// or `weak` that a declaration gave it (#5303, #5572).
+// ident_ty_extra has the code of an identifier's type, and in bit 15 whether link_log has an entry for it: the visibility,
+// `weak` or an object's alignment that a declaration gave it (#5303, #5572, #6063).
 #define BUSTER_WF_IDENT_LINK_BIT 0x8000u
 // A parameter's identifier and its type's code in one word, as the parameter lists keep them. BUSTER_WF_TYPE_ROW is then the
 // word's sign.
@@ -1021,13 +1021,15 @@ _Static_assert(sizeof(WfTypeSlot) == 32u, "two slots in a cache line");
 // An entry of link_log: an identifier, and above it what its declarations gave it so far, which ident_link has too.
 #define BUSTER_WF_LINK_LOG_VIS_SHIFT 20u
 #define BUSTER_WF_LINK_LOG_WEAK (UINT32_C(1) << 22)
+#define BUSTER_WF_LINK_LOG_ALIGN_SHIFT 24u // the wf_align_code of an object, the largest that its declarations ask for (#6063)
+#define BUSTER_WF_LINK_LOG_ALIGN (UINT32_C(15) << BUSTER_WF_LINK_LOG_ALIGN_SHIFT)
 #define BUSTER_WF_LINK_LOG_ID_MASK 0xfffffu
-#define BUSTER_WF_LINK_LOG_CAP (2u * BUSTER_WF_MAX_IDENTS) // `weak` and a visibility, once each
+#define BUSTER_WF_LINK_LOG_CAP (3u * BUSTER_WF_MAX_IDENTS) // `weak` and a visibility, once each, and wf_note_object_align_cold's share
 
 #define BUSTER_WF_MAX_REDECLARED 4096u
 
-// An object whose type a second declaration completed while functions were held back: a body from before it is read with the first
-// binding and code.
+// An object whose type a second declaration completed, or whose alignment it raised, while functions were held back: a body from before it
+// is read with the first binding, code and alignment.
 typedef struct WfRedeclared WfRedeclared;
 struct WfRedeclared
 {
@@ -1037,6 +1039,8 @@ struct WfRedeclared
     uint32_t held_back; // how many functions had been held back by then
     WfTypeCode before_code;
     WfTypeCode after_code;
+    uint8_t before_align; // wf_object_align_code
+    uint8_t after_align;
 };
 
 // The unit's types with rows and what else belongs to its declarations: one allocation, which most units use two pages of.
@@ -1847,7 +1851,9 @@ typedef struct WfUndo WfUndo;
 struct WfUndo
 {
     uint32_t ident_id;
-    uint16_t prev_next_callee; // the high byte: the register that the binding's assembler name gives it (wf_local_asm_reg_cold)
+    // The low four bits: the callee count to go back to. The next four: the wf_align_code that the new binding's own declaration asked
+    // for (#6063). The high byte: the register that the binding's assembler name gives it (wf_local_asm_reg_cold).
+    uint16_t prev_next_callee;
     uint16_t prev_code; // of the identifier's type, which leaves scope with the binding
     WfBind prev;
 };
@@ -2549,8 +2555,14 @@ struct WfStructField
     uint32_t byte_off;
     uint32_t field_type;
     uint32_t next_field;
-    uint32_t bf_meta; // bits [0:7]=bit_off, [8:15]=bit_width, [16:30]=the code of the field's type
+    // Bits [0:7]=bit_off, [8:15]=bit_width, [16:30]=the code of the field's type. A field that isn't a bit-field has
+    // BUSTER_WF_FIELD_* in the first eight.
+    uint32_t bf_meta;
 };
+// What the declaration of a member that isn't a bit-field says of its alignment, for _Alignof (#6063).
+#define BUSTER_WF_FIELD_ALIGN 0x0fu   // the wf_align_code that it asked for
+#define BUSTER_WF_FIELD_PACKED 0x10u  // it or its record is packed
+#define BUSTER_WF_FIELD_ALIGNED 0x20u // the code above is the member's whole answer, by the anonymous record that it came from
 
 typedef struct WfArrayInfo WfArrayInfo;
 struct WfArrayInfo
@@ -3689,6 +3701,7 @@ struct WfEngine
     // the largest an object placed in each section asked for (16 when smaller), and realign_fn_count counts the
     // unit's realigned functions, so that .eh_frame looks for none in a unit without them.
     uint32_t decl_req_align;
+    uint32_t decl_spec_req; // what the specifiers at file scope ask for, where decl_req_align isn't 0: for each of their declarators
     uint32_t fn_local_align;
     // Of the function being lowered (#6029): the eightbytes its named parameters take on the stack, padding included,
     // and, when there are any, the largest alignment above 16 among those parameters (0 for none; stale without them).
@@ -4554,11 +4567,12 @@ static inline uint8_t wf_ident_vis_get(const WfEngine* eng, uint32_t id)
     return (uint8_t)((wf_ident_link(eng, id) >> BUSTER_WF_LINK_LOG_VIS_SHIFT) & 3u);
 }
 
-// Appends an entry with bits, BUSTER_WF_LINK_LOG_WEAK or a visibility, and those that id has.
+// Appends an entry with bits, BUSTER_WF_LINK_LOG_WEAK, a visibility or an alignment, and what id has of the others.
 BUSTER_WF_PRESERVE_COLD
 static void wf_note_ident_link(WfEngine* eng, uint32_t id, uint32_t bits)
 {
-    const uint32_t all = wf_ident_link(eng, id) | bits;
+    const uint32_t kept = (bits & BUSTER_WF_LINK_LOG_ALIGN) != 0u ? ~BUSTER_WF_LINK_LOG_ALIGN : UINT32_MAX;
+    const uint32_t all = (wf_ident_link(eng, id) & kept) | bits;
     if (BUSTER_LIKELY(eng->link_log_count < BUSTER_WF_LINK_LOG_CAP))
     {
         eng->types->link_log[eng->link_log_count] = id | all;
@@ -4568,7 +4582,29 @@ static void wf_note_ident_link(WfEngine* eng, uint32_t id, uint32_t bits)
     }
     else
     {
-        wf_fail_cold(eng, "too many names with a visibility or the weak attribute");
+        wf_fail_cold(eng, "too many names with a visibility, an alignment or the weak attribute");
+    }
+}
+
+// An alignment as its log2 plus 1, and 0 for none.
+static inline uint32_t wf_align_code(uint32_t align)
+{
+    return 32u - _lzcnt_u32(align);
+}
+
+// What the declarations of the object id at file scope ask for with `_Alignas` and `aligned`, as a wf_align_code.
+static inline uint32_t wf_object_align_code(const WfEngine* eng, uint32_t id)
+{
+    return (wf_ident_link(eng, id) & BUSTER_WF_LINK_LOG_ALIGN) >> BUSTER_WF_LINK_LOG_ALIGN_SHIFT;
+}
+
+// Gives the object id, whose alignment link_log has, another one for a while: the one that an earlier body sees.
+static inline void wf_set_object_align_code(WfEngine* eng, uint32_t id, uint32_t code)
+{
+    if (BUSTER_UNLIKELY(code != wf_object_align_code(eng, id)))
+    {
+        const uint32_t link = (wf_ident_link(eng, id) & ~BUSTER_WF_LINK_LOG_ALIGN) | (code << BUSTER_WF_LINK_LOG_ALIGN_SHIFT);
+        eng->types->ident_link[id] = (uint8_t)(link >> BUSTER_WF_LINK_LOG_VIS_SHIFT);
     }
 }
 

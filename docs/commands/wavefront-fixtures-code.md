@@ -77,6 +77,8 @@ Part of [the wavefront guide](wavefront.md).
   `__builtin_nondeterministic_value` takes only its argument's type and evaluates nothing
   ([#6088](https://github.com/buster14a/buster/issues/6088)): the argument is lowered for its errors and its type, and
   then its code is taken back, so the object doesn't refer to what only the argument names.
+  Lists that are parameters, `const`, a typedef's, an array's element and copies of each other give their arguments
+  ([#5637](https://github.com/buster14a/buster/issues/5637)).
 - `volatile_unused.c` ([#6230](https://github.com/buster14a/buster/issues/6230)): 133 functions with `volatile` and
   `_Atomic` objects whose value nobody uses, in every kind of statement, `for` part, comma operand and cast to `void`, beside
   assignments, calls, `&` and `sizeof`, which read nothing. The objects are on pages that `volatile_unused_main.c` closes: each
@@ -354,6 +356,9 @@ Part of [the wavefront guide](wavefront.md).
   `kr_float_params` and `kr_narrow_params`). `wf_gates`'
   `self` gate also builds `kr_call.c`, both `kr_declarator` files and `unity.c` with `buster-opt --wf-opt` at
   `-O0` and `-O2`; every pairing of those objects with clang's must print what clang's objects print.
+  `double g();` in a block has the signature that it has at file scope, variadic and without parameters, so its calls
+  promote too ([#5637](https://github.com/buster14a/buster/issues/5637)). `buster-cc` used to make such a call by the
+  path for integers and pointers, which turned a `float`, `long double`, `_Complex` or `struct` argument into an integer.
 - `kr_declarator_callee.c`, `kr_declarator_caller.c` ([#5859](https://github.com/buster14a/buster/issues/5859)):
   old-style definitions whose parameters have full declarators. `wf_parse_kr_params_cold` reads each one with
   `wf_parse_decl_item_cold`, the file-scope declarator reader, asking it for parameter array extents (`[static 2]`,
@@ -380,7 +385,8 @@ Part of [the wavefront guide](wavefront.md).
   members and block-scope prototypes.
   A list that can't be read (no known type, a malformed declarator, an array of functions, a function returning an
   array or a function, a trailing comma, `...` before the end) and anything but a body, `,` or `;` after a function
-  declarator fail the compile. A prototype nothing names, and a static inline function nothing calls, keep their
+  declarator fail the compile. So does a list of names alone, `(a, b)`, unless it is a definition's own: the list's reader takes it
+  only where its caller sets `may_be_names` ([#5976](https://github.com/buster14a/buster/issues/5976)). A prototype nothing names, and a static inline function nothing calls, keep their
   lists unread, so theirs are not diagnosed.
   The fixture is paired, checked at every tile target and compiled in `san` as `kr_declarator`'s is. Beside it, 23
   lists that clang refuses must fail with their diagnostic and no object, and four valid ones must define `f`.

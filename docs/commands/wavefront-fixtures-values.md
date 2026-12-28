@@ -48,6 +48,12 @@ Part of [the wavefront guide](wavefront.md).
   ([the rules](wavefront-language.md#record-layout-6117-6118-6119)). It holds the sizes, alignments and offsets, initialized
   objects and functions that take and return the types; clang builds the harness from the same header, so each type crosses
   compilers. At every tile target too.
+- `own_align.c` ([#6063](https://github.com/buster14a/buster/issues/6063)): `_Alignof` of objects at file scope and in blocks and of
+  members, packed, under `#pragma pack` and anonymous ones too, whose declarations ask for an alignment, and of expressions that
+  have only their type's. `attr_place.c` ([#6176](https://github.com/buster14a/buster/issues/6176)): attributes behind a
+  declarator's `*`, in its parentheses and in front of later declarators, of objects, members, typedefs, parameters and in
+  `for`, with the size, alignment and place of each and of its neighbours. Both are at every tile target, and `self` builds them
+  with buster-opt too.
 - `bitfield_bounds.c` ([#6006](https://github.com/buster14a/buster/issues/6006)): bit-fields of packed structs and unions
   whose bits lie in one to seven bytes, fewer than their type's unit has. The record may end with them, so the layout marks
   such a field in its type word (`wf_ty_make_narrow_bitfield`: an offset and width pair that no other field has) and both
@@ -213,6 +219,13 @@ Part of [the wavefront guide](wavefront.md).
   the current object's own maximum. A compound literal starts with none, and the object that names it gets its own
   back when the literal ends. Before, nearly every address in an array of literals searched the unit's whole table;
   `wf_driver --test` counts what is looked at (`wf_test_literal_relocs`).
+- `union_cast.c` ([#6241](https://github.com/buster14a/buster/issues/6241)): GNU C's cast to a union gives the member of the
+  operand's type its value. `wf_expr_union_cast_cold` makes an object of its own for it, as a compound literal does. No
+  member of a compatible type is an error, as in clang and gcc; members of an unnamed member count too, which both refuse. `buster-opt`
+  leaves such a function to `-O0`'s code.
+- `array_literal.c` ([#6192](https://github.com/buster14a/buster/issues/6192)): an array in a function takes a compound literal of its type, in
+  GNU C. The literal's list makes the array itself (`wf_array_literal_init_cold`). Any other expression is an error. clang also refuses
+  a literal with side effects, which the engine evaluates once. `buster-opt` leaves these functions to `-O0`'s code.
 - `init_walk.c` ([#6113](https://github.com/buster14a/buster/issues/6113),
   [#6114](https://github.com/buster14a/buster/issues/6114), [#6115](https://github.com/buster14a/buster/issues/6115),
   [#6120](https://github.com/buster14a/buster/issues/6120), [#6205](https://github.com/buster14a/buster/issues/6205)):

@@ -301,3 +301,28 @@ int vp_deduced(int i)
     __auto_type c = n;
     return q[i] + c[i] + (int)sizeof(q);
 }
+
+// Objects in registers that the declaration names, and names that they hide.
+int VP16 vp_hidden = { 9, 8, 7, 6 };
+
+int vp_registers(int i)
+{
+    register int a __asm__("xmm5") VP16 = { 1, 2, 3, 4 };
+    register int VP16 b __asm__("xmm6") = { 5, 6, 7, 8 }, c __asm__("xmm7") = { 1, 1, 1, 1 };
+    __asm__("" : "+x"(a) : "x"(b));
+    a += b;
+    int r = a[i] + c[i] + (int)sizeof(a) + (int)sizeof(b) + (int)sizeof(c) + vp_hidden[i];
+    {
+        register long vp_hidden __asm__("rbx") = 40;
+        register int y __asm__("r12") = 2;
+        __asm__("" : "+r"(vp_hidden) : "r"(y));
+        vp_hidden += y;
+        {
+            int vp_hidden VP16 = { 1, 2, 3, 4 };
+            r += vp_hidden[i] + (int)sizeof(vp_hidden);
+        }
+        r += (int)vp_hidden;
+    }
+    extern int vp_hidden VP16;
+    return r + vp_hidden[i];
+}

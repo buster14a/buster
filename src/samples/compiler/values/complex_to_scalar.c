@@ -105,3 +105,32 @@ double* cs_bits(double* out, Cd d)
     *out++ = (double)some.d;
     return out;
 }
+
+// Values that only the parameter's own type has, for functions with a compact signature (integers and pointers alone) and with a full one,
+// and with the parameter in a register and on the stack.
+#define CS_WIDE_CALLEES(NAME, T)                                                                                               \
+    double cs_w1_##NAME(T x);                                                                                                  \
+    double cs_w2_##NAME(T x, double d);                                                                                        \
+    double cs_w8_##NAME(int a, int b, int c, int d, int e, int f, long g, T x);
+#define CS_WIDE(NAME, V)                                                                                                       \
+    *out++ = cs_w1_##NAME(V);                                                                                                  \
+    *out++ = cs_w2_##NAME(V, 1.0);                                                                                             \
+    *out++ = cs_w8_##NAME(1, 2, 3, 4, 5, 6, 7, V);
+
+CS_WIDE_CALLEES(unsigned, unsigned)
+CS_WIDE_CALLEES(long, long)
+CS_WIDE_CALLEES(ulong, unsigned long)
+
+double* cs_wide(double* out, Cd d, Cf f, Cl l)
+{
+    CS_WIDE(unsigned, d * 0x1.8p31)
+    CS_WIDE(unsigned, f * 0x1.8p31f)
+    CS_WIDE(unsigned, l * 0x1.8p31L)
+    CS_WIDE(long, d * 0x1p40)
+    CS_WIDE(long, f * -0x1p40f)
+    CS_WIDE(long, l * 0x1p40L)
+    CS_WIDE(ulong, d * 0x1.8p63)
+    CS_WIDE(ulong, f * 0x1.8p63f)
+    CS_WIDE(ulong, l * 0x1.8p63L)
+    return out;
+}

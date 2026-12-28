@@ -38,6 +38,19 @@ do_struct|a struct or union value cannot be converted to a scalar type||struct S
 if_vector|a vector converts only to and from a vector or an integer of its size||typedef int V __attribute__((vector_size(16))); int f(V* v) { if (*v) return 1; return 2; }
 assign_struct_to_int|a struct or union value cannot be converted to a scalar type||struct S { int a; }; int f(struct S s) { int a; a = s; return a; }
 struct_arg|a struct or union value cannot be converted to a scalar type||struct S { int a; }; int g(double); int f(struct S s) { return g(s); }
+double_for_pointer_param|a floating value and a pointer cannot be converted to each other||int g(int*); int f(double d) { return g(d); }
+constant_for_pointer_param|a floating value and a pointer cannot be converted to each other||int g(int*); int f(void) { return g(1.5); }
+double_for_second_pointer|a floating value and a pointer cannot be converted to each other||int g(int, int*, int); int f(double d) { return g(1, d + 1, 2); }
+long_double_for_pointer_param|a floating value and a pointer cannot be converted to each other||int g(void*, double); int f(long double d) { return g(d, 1.0); }
+complex_for_pointer_param|a floating value and a pointer cannot be converted to each other||int g(int*); int f(_Complex double z) { return g(z); }
+complex_in_pointer|a floating value and a pointer cannot be converted to each other||int f(_Complex double z) { int* p = z; return p != 0; }
+# h's parameter stands right behind g's in the pool, since both were called: an argument too many isn't checked against it.
+too_many_doubles|too many arguments to function call||int g(int); int h(int*); int b(int* p) { return g(1) + h(p); } int f(double d) { return g(1, d + 1); }
+too_many_doubles_first|too many arguments to function call||int g(int); int h(int*); int b(int* p) { return g(1) + h(p); } int f(double d) { return g(d, d); }
+too_many_complex|too many arguments to function call||int g(int); int h(int*); int b(int* p) { return g(1) + h(p); } int f(_Complex double z) { return g(1, z); }
+too_many_vectors|too many arguments to function call||int g(int); int h(int*); int b(int* p) { return g(1) + h(p); } typedef int V __attribute__((vector_size(16))); int f(V v) { return g(1, v); }
+too_many_structs|too many arguments to function call||int g(int); int h(int*); int b(int* p) { return g(1) + h(p); } struct S { int a; }; int f(struct S s) { return g(1, s); }
+too_many_in_a_call|too many arguments to function call||int g(int); int h(int*); int b(int* p) { return g(1) + h(p); } int f(double d) { return g(g((int)d), ({ d; })); }
 incomplete_param_use|a structure, a union or a vector as the argument for a parameter that is none||struct T; int g(struct T*); int f(struct T* p) { return g(*p); }
 init_struct_in_int|a struct or union value cannot be converted to a scalar type||struct S { int a; }; int f(struct S s) { int a = s; return a; }
 incomplete_local|a variable has an incomplete struct or union type||struct T; int f(void) { struct T t; return 0; }
@@ -318,7 +331,7 @@ va_arg_without_comma|unexpected 'T' after 'ap'||typedef long T; long f(int n, ..
 vector_function_name_index|a vector converts only to and from a vector or an integer of its size||typedef float V __attribute__((vector_size(32))); V r(int); float f(void) { return r[0]; }
 incomplete_assigned_from_int|an incomplete struct or union has no value||struct S; int f(struct S* s) { return *s = 0; }
 late_prototype_without_type|a function takes or returns an incomplete type||int* p(struct Nowhere s); int f(void) { p(); return 0; }
-declaration_names_parameters|a function's declaration names its parameters without their types|cc accepts, #5564|int f(int x) { int h(x); return x; }
+declaration_names_parameters|a parameter list without types is only allowed in a function definition||int f(int x) { int h(x); return x; }
 declaration_in_parentheses_names_parameters|this parenthesized declarator of a local variable is not supported||int f(int x) { int (h(x)); return x; }
 struct_without_name_or_members|unexpected '*' after 'struct'||int f(int x) { struct *y = 0; return x; }
 union_without_name_or_members|unexpected ')' after 'union'||int f(int x) { return sizeof(union); }
@@ -335,7 +348,7 @@ extension_for_empty|unexpected ';' after '__extension__'||int f(int i) { for (__
 extension_for_empty_twice|unexpected ';' after '__extension__'||int f(int i) { for (__extension__ __extension__; i < 3; i++) { } return i; }
 extension_for_empty_nested|unexpected ';' after '__extension__'||int f(int i) { if (i) for (__extension__; i < 3; i++) for (__extension__; i < 2; i++) ; return i; }
 extension_for_statement|unexpected 'return' after '__extension__'||int f(int i) { for (__extension__ return 1; i < 3; i++) { } return i; }
-va_end_without_arguments|a builtin without its arguments|cc accepts, #5564|int f(int x) { return x * __builtin_va_end + 1; }
+va_end_without_arguments|expected an expression after '__builtin_va_end'||int f(int x) { return x * __builtin_va_end + 1; }
 fetch_add_without_arguments|a builtin without its arguments|cc accepts, #5564|int f(int x) { return x * __atomic_fetch_add + 1; }
 array_string_with_operator|unexpected '+' after '"..."'||int f(void) { char s[4] = "abc" + 1; return s[0]; }
 array_string_incremented|unexpected '++' after '"..."'||int f(void) { char s[] = "abc" ++; return s[0]; }
@@ -468,8 +481,12 @@ label_address_of_expression|expected a label's name after '&&'||void* f(int a) {
 vector_returned_as_struct|a returned value's type is incompatible with the function's structure or vector type||typedef int V __attribute__((vector_size(16))); struct S { int a[4]; }; struct S f(V v) { return v; }
 int128_returned_as_vector|a returned value's type is incompatible with the function's structure or vector type||typedef int V __attribute__((vector_size(16))); V f(__int128 q) { return q; }
 int_returned_as_struct|a returned value's type is incompatible with the function's structure or vector type||struct S { int a; }; struct S f(int a) { return a; }
+cast_to_enum_to_come|a cast to an incomplete type||enum E; int f(void) { return (enum E)1; }
+cast_to_struct_to_come|a cast to an incomplete type||struct S; void f(int a) { (struct S)a; }
+cast_to_union_without_member|a cast to a union that has no member of the operand's type||union U { int a; }; int f(double a) { return ((union U)a).a; }
+sizeof_cast_to_union_without_member|a cast to a union that has no member of the operand's type||union U { int i; }; int f(void) { return sizeof((union U)1.0); }
+generic_cast_to_union_without_member|a cast to a union that has no member of the operand's type||union U { int i; }; int f(double x) { return _Generic((union U)x, union U: 1, default: 2); }
 # Both drivers compile these. B1 refuses the functions (wf_opt_b1_test's refusals), so buster-opt has -O0's code for them.
-cast_to_enum_to_come|*|cc accepts, opt accepts, #5564|enum E; int f(void) { return (enum E)1; }
 cast_to_struct|*|cc accepts, opt accepts, #5564|struct S { int a; }; int f(int a) { return ((struct S)a).a; }
 dot_on_ptr|*|cc accepts, opt accepts, #5564|struct S { int a; }; int f(struct S* s) { return s.a; }
 member_int|*|cc accepts, opt accepts, #5564|int f(int a) { return a.b; }
@@ -569,3 +586,26 @@ void_list_behind_an_open_definition|ok||int g() { return 1; } int f(void) { retu
 prototype_behind_a_call|ok||int g(); int f(void) { return 0 && g(1, 2); } int g(int);
 prototype_of_another_block|ok||int g(); int f(void) { { int g(int); g(1); } return 0 && g(1, 2); }
 empty_list_of_a_definition|ok||double g() { return 1; } double f(void) { return 0 ? g(3) : 0; }
+va_arg_unknown_name|expected a type name in va_arg||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return __builtin_va_arg(ap, foo); }
+va_arg_of_a_variable|expected a type name in va_arg||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return __builtin_va_arg(ap, n); }
+va_arg_of_a_number|expected a type name in va_arg||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return __builtin_va_arg(ap, 5); }
+va_arg_with_a_name|expected a type name in va_arg||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return __builtin_va_arg(ap, int x); }
+va_arg_with_three_operands|expected a type name in va_arg||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return __builtin_va_arg(ap, int, 3); }
+va_arg_without_a_type|expected a type name in va_arg||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return __builtin_va_arg(ap); }
+va_arg_not_closed_in_parentheses|a '(' is never closed||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return (__builtin_va_arg(ap, int); }
+va_arg_not_closed_in_subscript|unexpected ']' after 'int'||int f(int n, ...) { __builtin_va_list ap; int a[2] = { 0 }; __builtin_va_start(ap, n); return a[__builtin_va_arg(ap, int]; }
+va_arg_not_closed_in_braces|unexpected '}' after 'int'||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); int a[2] = { __builtin_va_arg(ap, int }; return a[0]; }
+va_arg_not_closed_at_the_end|unexpected '}' after 'int'||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return __builtin_va_arg(ap, int }
+va_arg_with_an_empty_type|unexpected ')' after ','||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return __builtin_va_arg(ap, ); }
+va_arg_without_operands|expected an expression after '('||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return __builtin_va_arg(); }
+va_arg_of_a_pointer_to_a_list|isn't a va_list||int f(__builtin_va_list* p) { return __builtin_va_arg(p, int); }
+va_arg_of_another_record|isn't a va_list||struct L { unsigned a, b; void *c, *d; }; int f(struct L* p) { return __builtin_va_arg(p, int); }
+va_end_of_a_list_record|isn't a va_list||void f(__builtin_va_list p) { __builtin_va_end(*p); }
+va_arg_of_an_int|isn't a va_list||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return __builtin_va_arg(n, int); }
+va_start_of_an_int|isn't a va_list||int f(int n, ...) { __builtin_va_start(n, n); return n; }
+va_end_of_an_int|isn't a va_list||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); __builtin_va_end(n); return n; }
+va_end_of_an_int_with_an_effect|isn't a va_list||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); __builtin_va_end(n++); return n; }
+va_copy_to_an_int|isn't a va_list||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); __builtin_va_copy(n, ap); return n; }
+va_copy_from_an_int|isn't a va_list||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); __builtin_va_list b; __builtin_va_copy(b, n); return n; }
+va_list_places|ok||typedef __builtin_va_list V; struct S { V ap; V two[2]; }; static V g; int f(int n, V a, V* p, struct S* s) { int i = __builtin_va_arg(a, int) + __builtin_va_arg(*p, int) + __builtin_va_arg(s->ap, int) + __builtin_va_arg(s->two[n], int) + __builtin_va_arg(*(n ? &g : p), int); __builtin_va_copy(g, a); __builtin_va_copy(s->two[1], (*p)); __builtin_va_end(g); __builtin_va_end(s->two[n++]); return i + __builtin_va_arg((a), int (*)(int))(n); }
+typeof_names_a_type|ok||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); typeof(n) x = __builtin_va_arg(ap, typeof(n)); typeof(&x) p = &x; return *p; }
