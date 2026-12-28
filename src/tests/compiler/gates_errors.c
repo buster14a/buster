@@ -335,7 +335,7 @@ static void wf_er_add_values(WfFx* fx, uint32_t* taken)
             const bool takes = !row->compiles && wf_er_optimizer_does(row->text, taken);
             const char* const expected = row->compiles ? "ok" : row->message != NULL ? row->message : "*";
             const char* const known = takes ? "opt accepts" : "";
-            wf_er_add(fx, (WfErUnit){ group->name, wf_er_format("%u", i + 1u), expected, known, row->compiles || known[0] != '\0' ? NULL : "=",
+            wf_er_add(fx, (WfErUnit){ group->name, wf_er_format("%u", i + 1u), expected, known, row->compiles || known[0] != '\0' || group->unoptimized ? NULL : "=",
                                       wf_er_format("%s%s%s", group->prefix != NULL ? group->prefix : "", row->text, group->suffix != NULL ? group->suffix : "\n"), false, group->standard, NULL, NULL });
         }
     }

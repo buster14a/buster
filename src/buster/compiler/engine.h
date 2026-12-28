@@ -601,11 +601,12 @@ _Static_assert(BUSTER_WF_MAX_IDENTS <= BUSTER_WF_PARAM_ID_MASK + 1u, "a paramete
 #define BUSTER_WF_TY_VOID (UINT32_C(1) << 21)
 #define BUSTER_WF_TY_ARRAY (UINT32_C(1) << 22)
 #define BUSTER_WF_TY_PUNSIGNED (UINT32_C(1) << 23)
-// `_Atomic` qualifier for scalar integer, float and double objects uses bit 17 of the type encoding, which lies inside
+// `_Atomic` qualifier for arithmetic types that aren't complex uses bit 17 of the type encoding, which lies inside
 // the otherwise unused id field of scalar types; plain pointers to atomic scalars carry the same bit as their pointee
-// marker. An atomic pointer object has no such bit (struct pointers use the whole id field for the struct id).
-// Array, struct and function-pointer encodings use the id field for their own ids, so the helpers below restrict
-// the marker to scalar types and plain scalar pointers.
+// marker. Array, struct and function-pointer encodings use the id field for their own ids, so the helpers below restrict
+// the marker to scalar types and plain scalar pointers. An atomic pointer is a pointer to a struct number that stands for
+// what it points to, with BUSTER_WF_TY_PUNSIGNED, which no other pointer to a struct number has (wf_ty_is_atomic_pointer),
+// and an atomic struct, union, complex or vector type has a struct number of its own (wf_ty_is_atomic_record, #5754).
 #define BUSTER_WF_TY_ATOMIC (UINT32_C(1) << 17)
 #define BUSTER_WF_TY_MASK 0x00ffffffu
 
@@ -851,6 +852,19 @@ static inline __attribute__((always_inline)) bool wf_ty_is_atomic_pointee_ptr(ui
 {
     return (t & BUSTER_WF_TY_PTR_MASK) != 0u && (t & BUSTER_WF_TY_ATOMIC) != 0u &&
            (t & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID)) == 0u;
+}
+
+// An `_Atomic` __int128, long double or binary128, whose accesses are calls to libatomic.
+static inline __attribute__((always_inline)) bool wf_ty_is_atomic_wide(uint32_t t)
+{
+    return wf_ty_is_atomic(t) && (wf_ty_is_i128(t) || wf_ty_is_ldouble(t));
+}
+
+// The pointer itself is `_Atomic`, not what it points to.
+static inline __attribute__((always_inline)) bool wf_ty_is_atomic_pointer(uint32_t t)
+{
+    const uint32_t kind = BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_PUNSIGNED;
+    return (t & kind) == ((1u << BUSTER_WF_TY_PTR_SHIFT) | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PUNSIGNED);
 }
 
 // A signature's word for a parameter: its type word with its code from level 1 on, since a parameter's own qualifiers
@@ -1961,6 +1975,8 @@ struct WfFnSymFixup
 // What a pointer of more levels than a type's word has room for points to: a pointer, whose word is vec_elem_ty (#6077).
 #define BUSTER_WF_STRUCT_IS_POINTER 0x40u
 #define BUSTER_WF_STRUCT_IS_ENUM 0x20u // the number that an enum has until its body (#6225); its row's stands from bit 8 of vec_elem_ty on
+// Both: what an `_Atomic` pointer points to. vec_elem_ty is the word of that pointer without `_Atomic` (#5754).
+#define BUSTER_WF_STRUCT_STANDS_IN (BUSTER_WF_STRUCT_IS_POINTER | BUSTER_WF_STRUCT_IS_ENUM)
 
 typedef struct WfStructInfo WfStructInfo;
 struct WfStructInfo
@@ -3046,6 +3062,8 @@ struct WfOutput
     uint64_t size;
 };
 
+#define BUSTER_WF_ATOMIC_FNS 8u // of libatomic, that the compiler's own code calls (compiler/lower_atomic.c)
+
 // Whole-compiler persistent state (all large buffers live in WfSlab; hot ring stays in L1D).
 typedef struct WfEngine WfEngine;
 struct WfEngine
@@ -3078,6 +3096,9 @@ struct WfEngine
     uint64_t lane_checks; // tokens of operators with a scalar beside a vector that may be no constant which its lanes hold (wf_check_lanes_cold)
     const uint8_t* tok_kind;
     const uint32_t* tok_data;
+    // The bits of a pointer's word with which the walks leave an assignment to it to wf_expr_binop_io_cold: BUSTER_WF_TY_ARRAY, and
+    // BUSTER_WF_TY_STRUCT, too, once the unit has an `_Atomic` type that wf_has_atomic_objects is about (#5754).
+    uint32_t ptr_assign_cold;
     uint32_t expr_outer_live;
     uint32_t expr_ol_top;
     uint32_t expr_ol_stk[32];
@@ -3792,6 +3813,7 @@ struct WfEngine
     // The unit's types that have rows, from number 1 on. They belong to a unit, as numbers of structs do, and so does what
     // the declarations gave the identifiers in link_log.
     WfTypeTables* types;
+    uint32_t atomic_fn_syms[BUSTER_WF_ATOMIC_FNS]; // the symbols of libatomic's functions (wf_atomic_symbol, #5754)
     uint32_t type_row_count;
     uint32_t stand_in_count; // the struct numbers that stand for another type: BUSTER_WF_STRUCT_IS_ENUM, BUSTER_WF_STRUCT_IS_POINTER
     uint32_t late_clock; // while the body of held-back function n is read, n + 1; else 0
@@ -5586,6 +5608,7 @@ struct WfPreScalars
     uint32_t fn_align_count;
     uint32_t type_row_count;
     uint32_t stand_in_count;
+    uint32_t ptr_assign_cold;
     uint32_t link_log_count;
     uint32_t redeclared_count;
     uint32_t cond_ran_mask;
