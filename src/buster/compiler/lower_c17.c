@@ -4964,6 +4964,11 @@ static int64_t wf_offsetof_walk_cold(
         p += 1u;
         uint32_t cur_ty = 0u;
         (void)wf_parse_type_flat(eng, &p, end_p, &cur_ty);
+        if (BUSTER_UNLIKELY(eng->has_half_float_typedef))
+        {
+            (void)wf_type_byte_size(eng, cur_ty);
+            wf_check_half_float(eng, cur_ty);
+        }
         if (p < end_p && kinds[p] == WF_TOK_COMMA)
         {
             p += 1u;
@@ -5127,6 +5132,7 @@ static uint32_t wf_generic_pick_cold(WfEngine* eng, uint32_t q, uint32_t end, Wf
     WfType named[BUSTER_WF_GENERIC_COMPARED];
     uint32_t named_count = 0u;
     const uint32_t start = q;
+    wf_check_half_float(eng, control.word);
     while (q < end)
     {
         const uint32_t ts = q;
@@ -5154,6 +5160,7 @@ static uint32_t wf_generic_pick_cold(WfEngine* eng, uint32_t q, uint32_t end, Wf
             {
                 WfType association = wf_type_make(aty, eng->last_type_code);
                 wf_parse_abstract_declarator_cold(eng, &tp, te, &association);
+                wf_check_half_float(eng, association.word);
                 bool twice = false;
                 for (uint32_t i = 0u; i < named_count && !twice; i += 1u)
                 {

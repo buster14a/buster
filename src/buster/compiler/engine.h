@@ -606,6 +606,11 @@ _Static_assert(BUSTER_WF_MAX_IDENTS <= BUSTER_WF_PARAM_ID_MASK + 1u, "a paramete
 // the marker to scalar types and plain scalar pointers. An atomic pointer is a pointer to a struct number that stands for
 // what it points to, with BUSTER_WF_TY_PUNSIGNED, which no other pointer to a struct number has (wf_ty_is_atomic_pointer),
 // and an atomic struct, union, complex or vector type has a struct number of its own (wf_ty_is_atomic_record, #5754).
+// Half-precision floating types (`_Float16` and `__bf16`, #6028) use bit 16 in the same scalar/plain-pointer id bits as
+// BUSTER_WF_TY_ATOMIC, with size_log2 == 1 (2 bytes) and BUSTER_WF_TY_UNSIGNED distinguishing `__bf16` from `_Float16`.
+// Keeping BUSTER_WF_TY_FLOAT clear avoids colliding with long double / binary128 predicates while letting headers'
+// vector typedefs and deferred static inline functions parse without treating used values as integers.
+#define BUSTER_WF_TY_HALF_FLOAT (UINT32_C(1) << 16)
 #define BUSTER_WF_TY_ATOMIC (UINT32_C(1) << 17)
 #define BUSTER_WF_TY_MASK 0x00ffffffu
 
@@ -834,6 +839,23 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_promote_bitfield(uin
         }
     }
     return result;
+}
+
+static inline __attribute__((always_inline)) uint32_t wf_ty_half_float(bool is_bf16)
+{
+    return 1u | (is_bf16 ? BUSTER_WF_TY_UNSIGNED : 0u) | BUSTER_WF_TY_HALF_FLOAT;
+}
+
+static inline __attribute__((always_inline)) bool wf_ty_is_half_float(uint32_t t)
+{
+    return (t & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID |
+                 BUSTER_WF_TY_BITFIELD | BUSTER_WF_TY_HALF_FLOAT)) == BUSTER_WF_TY_HALF_FLOAT;
+}
+
+static inline __attribute__((always_inline)) bool wf_ty_is_half_float_pointee_ptr(uint32_t t)
+{
+    return (t & BUSTER_WF_TY_PTR_MASK) != 0u && (t & BUSTER_WF_TY_HALF_FLOAT) != 0u &&
+           (t & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID)) == 0u;
 }
 
 static inline __attribute__((always_inline)) bool wf_ty_is_atomic(uint32_t t)
@@ -1200,9 +1222,10 @@ static uint32_t wf_ty_ptr_slow_cold(uint32_t base)
         const uint32_t pelem_bits = (base & BUSTER_WF_TY_STRUCT) != 0u ? 0u : (plog << BUSTER_WF_TY_PELEM_SHIFT);
         const uint32_t pfloat = base_i128 ? BUSTER_WF_TY_FLOAT : ((base & BUSTER_WF_TY_STRUCT) == 0u ? (base & BUSTER_WF_TY_FLOAT) : 0u);
         const bool atomic_pointee = wf_ty_is_atomic(base) || wf_ty_is_atomic_pointee_ptr(base);
+        const bool half_pointee = wf_ty_is_half_float(base) || wf_ty_is_half_float_pointee_ptr(base);
         result = 3u | ((bool_pointee || void_pointee) ? 0u : BUSTER_WF_TY_UNSIGNED) | pfloat | (depth << BUSTER_WF_TY_PTR_SHIFT) |
                  (base & BUSTER_WF_TY_STRUCT) | sid_bits | pelem_bits | punsigned |
-                 (atomic_pointee ? BUSTER_WF_TY_ATOMIC : 0u);
+                 (atomic_pointee ? BUSTER_WF_TY_ATOMIC : 0u) | (half_pointee ? BUSTER_WF_TY_HALF_FLOAT : 0u);
     }
     return result;
 }
@@ -1270,6 +1293,10 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_deref(uint32_t t)
             if (wf_ty_is_atomic_pointee_ptr(t))
             {
                 out |= BUSTER_WF_TY_ATOMIC;
+            }
+            if (wf_ty_is_half_float_pointee_ptr(t))
+            {
+                out |= BUSTER_WF_TY_HALF_FLOAT;
             }
         }
         result = out;
@@ -3657,6 +3684,8 @@ struct WfEngine
     bool multi_tile;
     bool inl_has_nonstatic;
     bool inl_has_c99;
+    bool has_half_float_typedef;
+    bool has_half_float_struct;
     struct WfLazyStruct* lazy_structs;
     struct WfLazyProto* lazy_protos;
     uint16_t* fn_proto_idx;
@@ -5842,6 +5871,8 @@ struct WfPreScalars
     bool decl_is_packed;
     bool inl_has_nonstatic;
     bool inl_has_c99;
+    bool has_half_float_typedef;
+    bool has_half_float_struct;
     uint64_t hdr_vfs_seen[16];
     uint64_t hdr_vfs_po[16];
 };

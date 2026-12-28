@@ -628,6 +628,7 @@ static uint32_t wf_fs_extern_object(WfEngine* eng, const WfPhraseMemo* f, uint32
             // The size is of no use here, but a struct whose body still waits to be read is read for it.
             (void)wf_type_byte_size(eng, type.word);
         }
+        wf_check_half_float(eng, type.word);
         wf_fs_bind_new(eng, id, wf_bind_sym(WF_SYM_GLOBAL_DATA, type.word), type.code, vis);
         wf_set_ident_sym_idx(eng, id, wf_add_sym_id(eng, id, SHN_UNDEF, 0u, 0u, STB_GLOBAL, STT_OBJECT));
         next = end + 1u;
