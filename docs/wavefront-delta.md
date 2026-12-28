@@ -489,3 +489,66 @@ The variant with the smallest instruction count matched all 1,593 objects
 and diagnostics and 24,576 additional nesting tests, including 4,909 errors.
 Another 24,576 units combining binary operators, calls, differently typed
 members and pointers also agreed. Of those the pin diagnosed 7,964.
+
+## End-to-end test of the header work
+
+Four executables in one timing run, 24 rounds of each project after round zero.
+Use the same balanced pairs and intervals as for `strip1`, with twelve pairs
+here. Rotate the first compiler every two rounds. Counts for `crest1` are from
+the same counter run as `crest2`. These are development results on CPU 2.
+
+| Project | Pin ms | crest1 ms | crest1 speedup [interval] | crest1 M user insn | crest2 ms | crest2 speedup |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| SQLite | 9.227 | 9.167 | 1.0052 [1.0007, 1.0092] | 104.119 | 9.204 | 1.0032 |
+| Lua | 25.693 | 24.961 | 1.0305 [1.0276, 1.0336] | 177.739 | 25.029 | 1.0269 |
+| musl | 306.067 | 285.374 | 1.0728 [1.0719, 1.0737] | 1,451.901 | 285.017 | 1.0752 |
+| c-testsuite | 31.990 | 30.333 | 1.0566 [1.0463, 1.0605] | 107.608 | 30.298 | 1.0566 |
+| RAD Debugger | 36.034 | 35.681 | 1.0100 [1.0088, 1.0111] | 462.810 | 35.659 | 1.0101 |
+| radbin | 9.959 | 9.927 | 1.0061 [0.9985, 1.0084] | 128.264 | 9.915 | 1.0041 |
+| lnk | 13.033 | 13.041 | 1.0027 [0.9967, 1.0048] | 159.712 | 12.983 | 1.0043 |
+
+The seven-project geometric means are 1.0092× for `strip1`, 1.0259× for
+`crest1` and 1.0254× for `crest2`. The latter two are effectively tied.
+Use the simpler `crest1` as the starting point for the next integration.
+The extra interval logic saves nearly 53 M more instructions on musl, yet
+the difference in median compile time is under half a millisecond across
+the entire library.
+
+## Lex comments and literals as intervals
+
+Form bit maps O and C with a bit at the slash of a block opener and closer.
+For nonoverlapping delimiters, the borrow into bit i of C − O gives the state
+before byte i. An opener sets it, a closer clears it, every other byte passes
+it on. Thus `((C - O) ^ C) | O` covers comments including both slashes.
+Clip at the last close, abandon ambiguous overlaps, and stop at the first
+other event. A second subtraction from a newline map handles complete line
+comments when the intervals are disjoint and free of escapes. The scalar
+reader handles the rest, including splices.
+
+A quoted token can be an operator with many bytes. Deposit alternating bits
+at quote positions to get L, then R is the remaining quotes. R − L marks
+the internal boundaries to erase when compressing token starts and ends.
+Use the first byte for the kind and keep the original position and length.
+Literal prefixes, unmatched pairs, newlines and special characters still
+take the existing paths. A single-quoted pair must be exactly two positions
+apart and have a valid middle byte.
+
+Two adversarial cases caught mistakes missed by all seven projects.
+
+* If a later delimiter shares a byte and disables the parallel mask, a valid
+  early close can remain in the block. The slow scan must start just past the
+  opener. Skipping to byte 63 lost both declarations in
+  `/*x*/ int a; /*/y*/ int b;` followed by a long block comment.
+* Shifting a left single quote in lane 62 by two silently drops it. With a
+  double quote in lane 63 the compiler could then report the wrong error.
+  Check the high bits explicitly before accepting any character constant.
+
+With both fixes, the prefix scanner plus literal edges (`tide7`) matched
+all seven projects, 8,192 randomized comment cases and 16,384 literal cases.
+For SQLite it used 105.085 M traced instructions vs 104.707 M for the
+simpler prefix scanner. Extra parallel recognition has to pay for itself
+on the many windows where there is nothing to recognize.
+The variant combining both subtractions and both kinds of literal
+(`tide10`) also matched the seven projects, the two adversarial inputs and
+8,192 randomized literal cases. Its implementation is kept in this
+experiment's checkpoint for study.

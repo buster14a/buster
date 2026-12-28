@@ -3036,8 +3036,8 @@ struct WfEngine
 
     // 64 KB AoS MicroOp ring starting at offset +0x40 (1-byte disp8, single 8-byte store per micro-op!) + L1D expr/control stacks
     uint64_t mops[BUSTER_WF_MOP_RING_CAP + 16u] __attribute__((aligned(64)));
-    WfVal expr_vstk[BUSTER_WF_EXPR_STACK_CAP + 64u] __attribute__((aligned(64)));
-    uint32_t expr_ostk[BUSTER_WF_EXPR_STACK_CAP + 64u] __attribute__((aligned(64)));
+    WfVal expr_vstk[BUSTER_WF_EXPR_STACK_CAP] __attribute__((aligned(64)));
+    uint32_t expr_ostk[BUSTER_WF_EXPR_STACK_CAP] __attribute__((aligned(64)));
     uint32_t expr_cast_tys[BUSTER_WF_CAST_STACK_CAP] __attribute__((aligned(64)));
     uint64_t expr_io[6];
     uint32_t expr_end;
