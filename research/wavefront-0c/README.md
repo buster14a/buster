@@ -39,31 +39,40 @@ The reuse is within one invocation, as `main`'s own batch mode has it: nothing i
 **Recommendation:** take the design for batches, and let it replace the preamble pool. Do not expect 2x from any one idea on the single files; the
 arithmetic below says why.
 
-## Where the time goes, and the ceiling
+## The ceiling, measured
 
-Costs per lowered token on pinned `main`. Instructions are exact. Mispredicts come from a modelled TAGE predictor (573 K on `sqlite3.c`, where the
-9700X reads 649 K). Cycles use the records' price: 0.17 an instruction, 26 a mispredict, 8 an L1I miss.
+All of this is measured on the 9700X in total cycles, user and kernel (`research/wavefront-0c/results/9700x/ceilings.md`).
 
-| stage | `sqlite3.c`: instructions, mispredicts, cycles | `raddbg_main.c` | musl |
-|---|---|---|---|
-| lowering the bodies and declarations | 86.6, 0.542, 33.4 | 77.3, 0.168, 21.9 | 55.5, 0.167, 21.1 |
-| macro expansion | 14.9, 0.083, 5.7 | 17.8, 0.040, 4.7 | 5.2, 0.026, 2.7 |
-| directives | 11.9, 0.075, 4.7 | 5.8, 0.026, 2.0 | 15.4, 0.031, 5.0 |
-| interning | 15.6, 0.046, 4.3 | 16.0, 0.035, 3.9 | 7.5, 0.015, 2.3 |
-| lexing | 13.4, 0.064, 4.1 | 10.5, 0.017, 2.3 | 5.2, 0.008, 1.5 |
-| encoding, ELF, structure | 10.3, 0.021, 2.3 | 7.4, 0.008, 1.6 | 5.2, 0.007, 2.0 |
-| header replay, preamble pool, recording | 0.2, 0.001, 0.1 | 0.2, 0.000, 0.1 | 21.8, 0.042, 6.7 |
-| resets, copies | 0.5, 0.002, 0.3 | 0.5, 0.001, 0.2 | 8.9, 0.024, 3.1 |
-| **all** | **153.5, 0.833, 55.0** | **135.5, 0.297, 36.6** | **124.8, 0.320, 44.5** |
+**Batches: 2x is out of reach for any design that attacks headers, and headers are the largest class.** Two independent bounds:
 
-**A single file has no class of work worth 2x.** On `sqlite3.c`, 2x means removing 27.5 of 55.0 cycles a token. Every mispredict in the compiler
-together is 21.7 (1.65x if free). Everything before lowering together is 18.9 (1.52x if free). Header declarations and macros that the file never
-uses are 9.5% (1.10x if free). `raddbg_main.c` is flatter still: after `wf_eval_expr` (10%) and the lexer's core (6%), no function has more than 3.3%.
+| batch | prototype | bound by an oracle | bound by the prototype's own profile | if no header were ever read (not legal) |
+|---|---:|---:|---:|---:|
+| musl | 1.41x | 1.63x | 1.71x | 1.87 to 1.96x |
+| Lua | 1.16x | 1.38x | 1.43x | 1.81 to 1.85x |
+| c-testsuite | level | 1.21x | 1.16x | 1.58 to 1.68x |
 
-**On Zen 5 both builds mostly wait for instructions.** By the 9700X's counters, 47 to 54% of `main`'s dispatch slots get no instruction from the front end in the three
-batches, and 51 to 55% of the prototype's. The back end holds up 11 to 17%. The prototype removes the work, not that share.
+- **The oracle** cuts each file's headers down to what the file's text names, transitively, and leaves the text alone. `main` compiles that, and reading each header of the batch
+  once is added, which diagnostics require of any design. In a few files the reduced headers changed the code; those are left out.
+- **The second bound** takes the prototype and removes every cycle that it spends on managing headers. It has none of the oracle's own cost, which reads the needed
+  declarations as text in every file.
+- **The last column** is an imaginary compiler that gets all headers for nothing. Even that one stays below 2x on every batch.
 
-**In a batch the largest class is headers that a file doesn't use.** Counting what each file's own text names, transitively:
+To double musl, a design would have to reach the first bound *and* cut a quarter of the work on the files' own text. For Lua it is half, for c-testsuite 85%.
+
+**Single files: no stage is worth 2x, even at no cost at all.** From pinned `main`'s own counters by stage:
+
+| file | all function bodies free | lexing, interning and preprocessing all free | no branch ever mispredicted | unused headers free (not legal) |
+|---|---:|---:|---:|---:|
+| `sqlite3.c` | 1.97x | 1.65x | 1.55 to 1.94x | 1.15x |
+| `shell.c` | 1.71x | 1.86x | 1.50 to 1.83x | 1.45x |
+| `radbin_main.c` | 1.44x | 2.33x | 1.35 to 1.55x | 1.41x |
+| `lnk.c` | 1.70x | 1.88x | 1.39 to 1.63x | 1.30x |
+| `raddbg_main.c` | 1.62x | 1.79x | 1.26 to 1.40x | not made |
+
+A single file reads each header once already, so it has nothing to share. The one entry above 2x needs `radbin_main.c` to be compiled without lexing, interning or
+preprocessing it. The best complete design in the earlier records gave 1.044x.
+
+**Why headers are the class to attack.** Counting what each file's own text names, transitively:
 
 | corpus | header items needed, of those seen | header macros needed |
 |---|---:|---:|
@@ -71,18 +80,10 @@ batches, and 51 to 55% of the prototype's. The back end holds up 11 to 17%. The 
 | Lua | 2,807 of 18,893 | 2,649 of 37,562 |
 | musl | 11,078 of 294,066 | 8,740 of 933,411 |
 
-**The ceiling of the idea** is an oracle that leaves each file's text alone and cuts its headers down to what that text names. It is not a legal
-design, since it skips reading the headers at all. In a few files the reduced headers changed the code; those are left out:
+**On Zen 5 both builds mostly wait for instructions.** 47 to 54% of `main`'s dispatch slots get no instruction from the front end in the three batches, 34 to 48% in the single
+files, and 51 to 55% of the prototype's. The back end holds up 11 to 17%. The prototype removes work, not that share.
 
-| corpus, same files in each column | `main` | prototype | oracle | share of the possible taken |
-|---|---:|---:|---:|---:|
-| musl, 1,275 files | 264.7 M | 162.2 M | 140.3 M | 82% |
-| Lua, 29 files | 64.0 M | 50.0 M | 36.2 M | 51% |
-| c-testsuite | 22.2 M | 21.7 M | 13.2 M | 5% |
-
-The rest is mostly the first full reading of each header. The rules require it, because `main` diagnoses headers in full. With 33 or 220 files it
-weighs a lot; with 1,336 it is spread thin. So this idea is bounded at 1.9x (musl), 1.8x (Lua) and 1.7x (c-testsuite) in instructions, and in
-practice by how often a header comes back.
+Costs by stage and per token for every corpus, exact in instructions and modelled in mispredicts, are in `research/wavefront-0c/results/stages.md`.
 
 ## The design
 
@@ -107,7 +108,7 @@ It is safe for the same reason in each case: what can't be proved harmless doesn
 without a mention, or a declaration whose types aren't all known is replayed in full, as before. That is exactly what `main` diagnoses in a declaration that
 nothing uses. A file that fails is compiled again the ordinary way, so its messages are `main`'s.
 
-The code is `src/buster/compiler/demand.c` (2,141 lines) and the walk in `src/buster/compiler/pp.c`. The guide is
+The code is `src/buster/compiler/demand.c` (2243 lines) and the walk in `src/buster/compiler/pp.c`. The guide is
 `docs/commands/wavefront-throughput.md`, "Headers on demand".
 
 **What each step gave**, musl in millions of instructions: replay alone (`main --no-preamble-pool`) 402.2; with the preamble pool (`main`) 284.9;
@@ -159,7 +160,10 @@ generator now covers that case.
 | A trie over `#include` prefixes | 1,478 of musl's 3,181 steps are new, and all 358 of Lua's |
 | Reuse the lowering of repeated statements | Already refuted: 27 to 36% of `sqlite3.c`'s body tokens repeat, worth 1 to 3% (`wavefront-4961-unit-template-census-2026-12-21`) |
 | Process several files a phase at a time, for the instruction cache | An instruction of musl takes 5 to 17% longer than one of `sqlite3.c` on the VM, file I/O taken out, which bounds it there. Not tried on Zen 5, where half of the dispatch slots wait for instructions |
-| Other page sizes for `main`'s own tables | On the VM, a bare process that touches as much memory needs 1.2 to 1.4 of c-testsuite's 6 ms. 4 KiB pages in place of 2 MiB ones changed nothing |
+| 4 KiB pages in place of 2 MiB ones everywhere | On the 9700X 1 to 6% slower on all five corpora tried |
+| Keep lowered header declarations between files | Lowering them again is 5.5 of musl's 174 M instructions |
+| Many small files in one tile | An empty file costs 3,600 instructions, 3% of what a file of musl costs |
+| Number include states by the set of active headers, not their order | musl 1,402 includes taken whole in place of 1,386, Lua and c-testsuite none more |
 | A profile-guided build or layout | Already measured: 0.6% from clang's (#5248), 1.3% from BOLT (`wavefront-5822-multi-token-lowerer-2026-12-22`) |
 | Remove one overhead that all code shares | There is none. Pushes and pops are 5 to 7% of instructions, stack loads 5 to 6%, register moves about 10%, loads of engine pointers 1 to 2% |
 
@@ -169,7 +173,9 @@ generator now covers that case.
 2. **If it holds, finish it as a replacement of the preamble pool.** That pool is 31 functions and 3,218 lines, about what this
    change adds. What is missing for that: note each entered header for `-MD`, turn the mode on in `buster-wf` and `buster-opt`, and port the fuzzer to C as a
    `wf_gates` fixture.
-3. **Look for the next gain in the instruction cache, not in tokens.** Half of the dispatch slots are empty for want of
+3. **Finish the bookkeeping only as far as it pays.** It is 18% of the prototype's cycles on musl and 19% on Lua. The largest known waste is the recorder's table of name strings, which
+   persistent identifiers make unnecessary: about 1% on c-testsuite and less on the others.
+4. **Look for the next gain in the instruction cache, not in tokens.** Half of the dispatch slots are empty for want of
    instructions, in `main` and in the prototype. That is where a design for single files has to start. The architecture search of 26 December came to the same conclusion.
 
 ## Reproduce

@@ -1,0 +1,215 @@
+== sqlite3
+=== PERF-STAGES (/dev/shm/claude-4961-proof/in/corpus/sqlite/sqlite3.c, 5 reps, src=9507037 B, toks=669727, funcs=2544, mops=294018) ===
+uninstrumented_ref: 8.397 ms/iter | cycles=45.048M insns=105.676M ipc=2.35 branches=14.340M bmiss=623.1K (running=100.00%)
+
+Pass 1 (HW core, per-iter average, transitions/iter=6222, min_running=100.00%):
+STAGE        CYCLES_M   INSNS_M    IPC  BRANCH_M   BMISS_K
+READ            0.081     0.001   0.01     0.000      0.23
+LEX             8.674    18.803   2.17     2.772    111.35
+INTERN          3.801    10.654   2.80     0.944     35.01
+PP              5.250    10.408   1.98     1.602     66.09
+STRUCT          0.692     1.817   2.62     0.067      5.22
+FILE_SCOPE      2.162     6.008   2.78     0.916     25.52
+FUNC_BODY      22.203    51.194   2.31     7.713    363.44
+ENCODE          1.844     5.764   3.13     0.239     15.06
+ELF_WRITE       0.400     1.059   2.65     0.102      3.69
+SUM_STAGES     45.107   105.707   2.34    14.355    625.61
+stage_sum_vs_uninstr_cycles: +0.13%
+
+Pass 2 (L1/TLB caches, per-iter average):
+STAGE        L1D_LD_M  L1D_MS_K  L1I_MS_K DTLB_MS_K
+READ            0.020      0.05      0.07      0.48
+LEX             7.395    108.44     74.11      2.28
+INTERN          4.827    137.50     22.41      0.02
+PP              5.912    154.44     41.10      0.11
+STRUCT          0.582     64.38      0.81      0.00
+FILE_SCOPE      2.413     58.42     18.64      0.10
+FUNC_BODY      18.226    183.05    233.46      0.46
+ENCODE          2.217     95.17      1.55      0.00
+ELF_WRITE       0.423     37.91      0.15      0.07
+SUM_STAGES     42.015    839.35    392.30      3.53
+
+Pass 3 (Zen 5 raw frontend/backend/op-cache, per-iter average):
+STAGE       OC_MISS_M FE_NOOP_M BE_STAL_M  RETOPS_M
+READ            0.006     0.343     0.237     0.040
+LEX             1.267    28.435    12.035    17.407
+INTERN          0.398     9.731     5.086    11.282
+PP              0.749    17.242     8.317     9.647
+STRUCT          0.019     0.731     2.083     1.897
+FILE_SCOPE      0.271     6.981     2.811     5.394
+FUNC_BODY       3.914   103.285     7.491    45.245
+ENCODE          0.040     2.234     4.277     6.257
+ELF_WRITE       0.006     0.552     1.352     1.077
+SUM_STAGES      6.671   169.532    43.689    98.246
+== shell
+=== PERF-STAGES (/dev/shm/claude-4961-proof/in/corpus/sqlite/shell.c, 5 reps, src=1182638 B, toks=162501, funcs=546, mops=83058) ===
+uninstrumented_ref: 2.830 ms/iter | cycles=15.262M insns=37.071M ipc=2.43 branches=5.354M bmiss=196.8K (running=100.00%)
+
+Pass 1 (HW core, per-iter average, transitions/iter=4902, min_running=100.00%):
+STAGE        CYCLES_M   INSNS_M    IPC  BRANCH_M   BMISS_K
+READ            0.012     0.000   0.04     0.000      0.05
+LEX             4.302     9.191   2.14     1.529     55.17
+INTERN          1.348     3.266   2.42     0.325     14.30
+PP              1.500     3.511   2.34     0.578     18.34
+STRUCT          0.198     0.509   2.57     0.023      1.53
+FILE_SCOPE      0.822     2.185   2.66     0.346      9.48
+FUNC_BODY       6.420    16.141   2.51     2.426     91.52
+ENCODE          0.617     1.807   2.93     0.081      6.24
+ELF_WRITE       0.244     0.449   1.84     0.045      3.63
+SUM_STAGES     15.463    37.060   2.40     5.354    200.25
+stage_sum_vs_uninstr_cycles: +1.32%
+
+Pass 2 (L1/TLB caches, per-iter average):
+STAGE        L1D_LD_M  L1D_MS_K  L1I_MS_K DTLB_MS_K
+READ            0.004      0.03      0.07      0.07
+LEX             3.850     61.08     52.35      0.52
+INTERN          1.651     32.18     11.00      0.01
+PP              1.821     42.46     14.64      0.04
+STRUCT          0.161     17.63      0.26      0.00
+FILE_SCOPE      0.912     19.17      7.76      0.05
+FUNC_BODY       5.729     64.96     82.55      0.07
+ENCODE          0.645     30.59      0.54      0.00
+ELF_WRITE       0.254     18.37      0.15      0.01
+SUM_STAGES     15.026    286.48    169.31      0.78
+
+Pass 3 (Zen 5 raw frontend/backend/op-cache, per-iter average):
+STAGE       OC_MISS_M FE_NOOP_M BE_STAL_M  RETOPS_M
+READ            0.001     0.063     0.018     0.006
+LEX             0.804    16.341     4.397     8.349
+INTERN          0.192     4.198     1.227     3.390
+PP              0.288     5.448     1.741     3.244
+STRUCT          0.006     0.265     0.573     0.527
+FILE_SCOPE      0.117     2.774     1.009     1.972
+FUNC_BODY       1.296    28.762     2.436    14.436
+ENCODE          0.018     0.853     1.346     1.938
+ELF_WRITE       0.005     0.469     0.511     0.481
+SUM_STAGES      2.728    59.172    13.260    34.344
+== radbin
+=== PERF-STAGES (../src/radbin/radbin_main.c, 5 reps, src=2597 B, toks=611438, funcs=572, mops=176482) ===
+uninstrumented_ref: 8.362 ms/iter | cycles=45.929M insns=131.471M ipc=2.86 branches=19.240M bmiss=459.9K (running=100.00%)
+
+Pass 1 (HW core, per-iter average, transitions/iter=12542, min_running=100.00%):
+STAGE        CYCLES_M   INSNS_M    IPC  BRANCH_M   BMISS_K
+READ            0.001     0.000   0.25     0.000      0.01
+LEX            10.016    22.887   2.29     3.481    120.21
+INTERN          6.639    17.191   2.59     1.710     69.21
+PP              9.613    29.547   3.07     5.086     92.58
+STRUCT          0.754     2.485   3.30     0.066      1.75
+FILE_SCOPE      3.859    13.004   3.37     2.024     28.65
+FUNC_BODY      13.973    41.198   2.95     6.576    149.23
+ENCODE          1.011     3.362   3.32     0.120      6.27
+ELF_WRITE       0.195     0.496   2.54     0.057      1.69
+SUM_STAGES     46.061   130.169   2.83    19.121    469.60
+stage_sum_vs_uninstr_cycles: +0.29%
+
+Pass 2 (L1/TLB caches, per-iter average):
+STAGE        L1D_LD_M  L1D_MS_K  L1I_MS_K DTLB_MS_K
+READ            0.000      0.02      0.02      0.00
+LEX             9.284    203.53    113.62      0.03
+INTERN          8.564    223.31     37.69      0.00
+PP             13.843    251.56     70.42      0.01
+STRUCT          0.614     97.17      0.92      0.00
+FILE_SCOPE      5.516    117.64     26.19      0.01
+FUNC_BODY      14.636    186.17    208.50      0.02
+ENCODE          1.230     58.97      0.85      0.00
+ELF_WRITE       0.202     21.71      0.22      0.00
+SUM_STAGES     53.889   1160.07    458.44      0.07
+
+Pass 3 (Zen 5 raw frontend/backend/op-cache, per-iter average):
+STAGE       OC_MISS_M FE_NOOP_M BE_STAL_M  RETOPS_M
+READ            0.000     0.007     0.001     0.000
+LEX             1.818    35.850    10.912    21.229
+INTERN          0.721    17.736     8.599    17.415
+PP              1.361    27.522    13.691    26.579
+STRUCT          0.013     0.396     2.803     2.589
+FILE_SCOPE      0.446     9.300     7.156    11.939
+FUNC_BODY       3.101    59.889     6.667    36.782
+ENCODE          0.022     0.908     2.637     3.669
+ELF_WRITE       0.006     0.284     0.542     0.508
+SUM_STAGES      7.488   151.892    53.007   120.709
+== lnk
+=== PERF-STAGES (../src/linker/lnk.c, 5 reps, src=324871 B, toks=763718, funcs=1620, mops=285573) ===
+uninstrumented_ref: 10.885 ms/iter | cycles=59.589M insns=161.292M ipc=2.71 branches=23.204M bmiss=647.6K (running=100.00%)
+
+Pass 1 (HW core, per-iter average, transitions/iter=14736, min_running=100.00%):
+STAGE        CYCLES_M   INSNS_M    IPC  BRANCH_M   BMISS_K
+READ            0.004     0.000   0.09     0.000      0.02
+LEX            10.350    24.027   2.32     3.605    121.63
+INTERN          7.318    18.854   2.58     1.735     72.85
+PP              9.957    29.045   2.92     4.960    103.84
+STRUCT          0.802     2.623   3.27     0.070      1.98
+FILE_SCOPE      4.208    13.311   3.16     2.056     37.03
+FUNC_BODY      24.224    63.646   2.63    10.114    295.32
+ENCODE          1.761     5.677   3.22     0.239     12.41
+ELF_WRITE       0.349     0.967   2.77     0.117      3.13
+SUM_STAGES     58.973   158.150   2.68    22.895    648.20
+stage_sum_vs_uninstr_cycles: -1.03%
+
+Pass 2 (L1/TLB caches, per-iter average):
+STAGE        L1D_LD_M  L1D_MS_K  L1I_MS_K DTLB_MS_K
+READ            0.001      0.04      0.04      0.03
+LEX             9.266    219.00    114.52      1.68
+INTERN          8.816    285.10     37.13      0.02
+PP             14.161    274.68     72.97      0.12
+STRUCT          0.654    102.65      1.02      0.00
+FILE_SCOPE      5.645    137.13     30.69      0.12
+FUNC_BODY      22.817    299.43    407.02      0.11
+ENCODE          2.036    102.81      1.57      0.01
+ELF_WRITE       0.358     36.49      0.23      0.01
+SUM_STAGES     63.752   1457.34    665.19      2.10
+
+Pass 3 (Zen 5 raw frontend/backend/op-cache, per-iter average):
+STAGE       OC_MISS_M FE_NOOP_M BE_STAL_M  RETOPS_M
+READ            0.001     0.030     0.003     0.002
+LEX             1.826    36.419    12.059    22.312
+INTERN          0.722    18.339    11.012    19.200
+PP              1.417    29.684    13.780    26.116
+STRUCT          0.016     0.458     2.940     2.733
+FILE_SCOPE      0.503    11.459     6.876    12.181
+FUNC_BODY       6.002   113.133     8.058    56.870
+ENCODE          0.040     1.846     4.335     6.164
+ELF_WRITE       0.007     0.507     0.937     0.950
+SUM_STAGES     10.535   211.877    59.999   146.528
+== raddbg
+=== PERF-STAGES (../src/raddbg/raddbg_main.c, 5 reps, src=44272 B, toks=2932329, funcs=2417, mops=854964) ===
+uninstrumented_ref: 30.138 ms/iter | cycles=162.369M insns=503.025M ipc=3.10 branches=69.494M bmiss=1272.5K (running=100.00%)
+
+Pass 1 (HW core, per-iter average, transitions/iter=22900, min_running=100.00%):
+STAGE        CYCLES_M   INSNS_M    IPC  BRANCH_M   BMISS_K
+READ            0.001     0.000   0.23     0.000      0.01
+LEX            26.000    68.362   2.63     8.975    219.78
+INTERN         21.670    74.133   3.42     6.524    147.41
+PP             21.835    69.507   3.18    12.075    185.44
+STRUCT          3.873    13.136   3.39     0.446      6.76
+FILE_SCOPE     17.095    72.113   4.22    11.809     77.98
+FUNC_BODY      60.090   179.735   2.99    28.277    596.65
+ENCODE          5.098    16.692   3.27     0.617     33.38
+ELF_WRITE       1.990     3.129   1.57     0.362     10.00
+SUM_STAGES    157.652   496.807   3.15    69.084   1277.43
+stage_sum_vs_uninstr_cycles: -2.90%
+
+Pass 2 (L1/TLB caches, per-iter average):
+STAGE        L1D_LD_M  L1D_MS_K  L1I_MS_K DTLB_MS_K
+READ            0.000      0.03      0.02      0.00
+LEX            22.979    563.86    170.98      7.13
+INTERN         30.459    899.17     66.54      0.11
+PP             30.605    824.71    125.52      1.22
+STRUCT          3.755    436.27      3.01      0.01
+FILE_SCOPE     24.011    428.41     77.71      0.82
+FUNC_BODY      62.228    846.74    860.29      1.64
+ENCODE          5.902    273.99      3.17      0.23
+ELF_WRITE       1.357    197.64      0.31      0.84
+SUM_STAGES    181.297   4470.83   1307.54     12.01
+
+Pass 3 (Zen 5 raw frontend/backend/op-cache, per-iter average):
+STAGE       OC_MISS_M FE_NOOP_M BE_STAL_M  RETOPS_M
+READ            0.000     0.007     0.001     0.000
+LEX             2.893    62.334    57.226    64.413
+INTERN          1.468    35.417    45.005    72.485
+PP              2.518    52.936    40.930    61.877
+STRUCT          0.077     1.445    14.493    13.846
+FILE_SCOPE      1.262    27.508    37.326    64.905
+FUNC_BODY      12.607   244.846    38.471   160.963
+ENCODE          0.116     4.480    13.605    18.085
+ELF_WRITE       0.020     1.438     9.315     3.339
+SUM_STAGES     20.961   430.411   256.372   459.912
