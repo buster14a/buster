@@ -2857,12 +2857,23 @@ static void wf_dr_descriptors(WfFx* fx)
             argv[options + f] = names[f];
         }
         argv[options + c[3]] = NULL;
+        // Only what this run writes counts.
+        const uint32_t first = wf_dr_take_objects(fx, "many");
+        wf_dr_remove(fx, "many/f000.d");
         const int all = alone == 0 ? wf_dr_run_crowded(fx, driver, "many", c[0], c[1], c[2], argv) : -1;
         const uint32_t objects = wf_dr_take_objects(fx, "many");
-        if (alone != 0 || all != 0 || objects != c[3])
+        uint32_t depfiles = 0u;
+        for (uint32_t f = 0u; f < c[3]; f += 1u)
         {
-            wf_fx_fail(fx, "%s with %u free descriptors from %u in steps of %u: exit %d alone, %d and %u objects for %u files:", wf_dr_name(driver),
-                       c[2], c[0], c[1], alone, all, objects, c[3]);
+            char path[32];
+            snprintf(path, sizeof(path), "many/f%03u.d", f);
+            depfiles += wf_dr_filled(fx, path) ? 1u : 0u;
+            wf_dr_remove(fx, path);
+        }
+        if (alone != 0 || first != 1u || all != 0 || objects != c[3] || depfiles != c[3])
+        {
+            wf_fx_fail(fx, "%s with %u free descriptors from %u in steps of %u: exit %d alone, %d and %u objects and %u depfiles for %u files:", wf_dr_name(driver),
+                       c[2], c[0], c[1], alone, all, objects, depfiles, c[3]);
             wf_fx_print_file(fx->log);
         }
     }
