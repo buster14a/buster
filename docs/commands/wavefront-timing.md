@@ -111,7 +111,10 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
     both the sample count (`8 * copies * rounds`) and the medians. A retry has its own count. Historical `wall.c`,
     `split.c` and `cold.c` scripts with a fixed 25 belong with their original records. Each hold first pins itself
     to CPU 2 and checks the files there against the manifest in under 0.2 s. A mismatch stops the hold before timing.
-    Its last line in `run.log` says what its time went on. Put the manifest in the record beside `raw/`.
+    Each timed cell also rechecks the selected corpus before taking any samples. SHA-256 of the files and
+    descriptor uses the same implementation as `fetch-suite` on x86-64 with SHA, SSSE3 and SSE4.1, and
+    the portable object-record implementation elsewhere. No digest is cached across cells.
+    The last line of a hold in `run.log` says what its time went on. Put the manifest in the record beside `raw/`.
   - **After a failure.** A hold that is cut short costs one corpus at one pad: the next one goes on from there. Three failed
     holds in a row stop the sweep, and `report` shows the end of its log. Once the cause is gone, `./wf_bench --sweep run .` in
     its directory there goes on.
