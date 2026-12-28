@@ -13901,13 +13901,14 @@ static WfVal wf_eval_stmt_expr_cold(WfEngine* eng, uint32_t p, uint32_t end, uin
     }
     const uint32_t blk_s = lbrace + 1u;
 
-    // Save active control stack and outer volatile regs so `({ ... })` is 100% reentrant inside loops/ifs/expressions!
+    // Save active control stack (bounded by statement-expression token span + 2 frames) and outer volatile regs.
+    const uint32_t n_ctrl = (blk_end - blk_s) + 2u < BUSTER_WF_MAX_CONTROL ? ((blk_end - blk_s) + 2u) : BUSTER_WF_MAX_CONTROL;
     WfCtrlFrame saved_ctrl[BUSTER_WF_MAX_CONTROL];
     uint32_t saved_cont[BUSTER_WF_MAX_CONTROL];
     uint8_t saved_leaves[BUSTER_WF_MAX_CONTROL];
-    memcpy(saved_ctrl, eng->ctrl, sizeof(saved_ctrl));
-    memcpy(saved_cont, eng->ctrl_cont_lbl, sizeof(saved_cont));
-    memcpy(saved_leaves, eng->ctrl_leaves, sizeof(saved_leaves));
+    memcpy(saved_ctrl, eng->ctrl, (size_t)n_ctrl * sizeof(WfCtrlFrame));
+    memcpy(saved_cont, eng->ctrl_cont_lbl, (size_t)n_ctrl * sizeof(uint32_t));
+    memcpy(saved_leaves, eng->ctrl_leaves, (size_t)n_ctrl * sizeof(uint8_t));
     const uint32_t saved_body_end = eng->fn_body_end;
     const uint32_t saved_undo = eng->undo_count;
     const uint32_t saved_tag_undo = eng->tag_undo_count;
@@ -14028,9 +14029,9 @@ static WfVal wf_eval_stmt_expr_cold(WfEngine* eng, uint32_t p, uint32_t end, uin
     }
     eng->fn_body_end = saved_body_end;
     eng->fn_return_jumps = saved_return_jumps;
-    memcpy(eng->ctrl, saved_ctrl, sizeof(saved_ctrl));
-    memcpy(eng->ctrl_cont_lbl, saved_cont, sizeof(saved_cont));
-    memcpy(eng->ctrl_leaves, saved_leaves, sizeof(saved_leaves));
+    memcpy(eng->ctrl, saved_ctrl, (size_t)n_ctrl * sizeof(WfCtrlFrame));
+    memcpy(eng->ctrl_cont_lbl, saved_cont, (size_t)n_ctrl * sizeof(uint32_t));
+    memcpy(eng->ctrl_leaves, saved_leaves, (size_t)n_ctrl * sizeof(uint8_t));
     eng->stmt_p = saved_stmt;
     eng->no_return_p = saved_no_return;
     eng->walk_base = saved_base;

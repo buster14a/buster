@@ -248,30 +248,25 @@ static inline uint8_t wf_kw_kind_for_eng(const WfEngine* eng, uint32_t id)
     uint8_t result = wf_kw_kind_for_id(id);
     if (BUSTER_UNLIKELY(id > BUSTER_WF_KW_COUNT))
     {
+        // The keywords' other spellings. Each new name comes by here, and hardly any has one of their lengths and first letters.
+        const uint32_t lengths = 1u << 6 | 1u << 8 | 1u << 9 | 1u << 10 | 1u << 11 | 1u << 17 | 1u << 18;
         const uint32_t len = eng->ident_str_len[id];
-        if (len == 11u || len == 10u || len == 9u)
+        const uint8_t* const name = wf_ident_ptr(eng, id);
+        if (len <= 18u && (lengths >> len & 1u) != 0u && (name[0] == '_' || name[0] == 't'))
         {
-            const uint8_t* const name = wf_ident_ptr(eng, id);
-            if ((len == 10u && memcmp(name, "__float128", 10u) == 0) ||
-                (len == 9u && memcmp(name, "_Float128", 9u) == 0))
+            if ((len == 10u && memcmp(name, "__float128", 10u) == 0) || (len == 9u && memcmp(name, "_Float128", 9u) == 0))
             {
                 result = WF_TOK_KW_FLOAT128;
             }
-            else if ((len == 11u && memcmp(name, "__complex__", 11u) == 0) ||
-                     (len == 9u && memcmp(name, "__complex", 9u) == 0))
+            else if ((len == 11u && memcmp(name, "__complex__", 11u) == 0) || (len == 9u && memcmp(name, "__complex", 9u) == 0))
             {
                 result = WF_TOK_KW_COMPLEX;
             }
-        }
-        else if (len == 8u || len == 6u)
-        {
-            const uint8_t* const name = wf_ident_ptr(eng, id);
-            const bool dunder = name[0] == '_' && name[1] == '_';
-            if (dunder && ((len == 8u && memcmp(name, "__real__", 8u) == 0) || (len == 6u && memcmp(name, "__real", 6u) == 0)))
+            else if ((len == 8u && memcmp(name, "__real__", 8u) == 0) || (len == 6u && memcmp(name, "__real", 6u) == 0))
             {
                 result = WF_TOK_KW_REAL;
             }
-            else if (dunder && ((len == 8u && memcmp(name, "__imag__", 8u) == 0) || (len == 6u && memcmp(name, "__imag", 6u) == 0)))
+            else if ((len == 8u && memcmp(name, "__imag__", 8u) == 0) || (len == 6u && memcmp(name, "__imag", 6u) == 0))
             {
                 result = WF_TOK_KW_IMAG;
             }
@@ -279,24 +274,11 @@ static inline uint8_t wf_kw_kind_for_eng(const WfEngine* eng, uint32_t id)
             {
                 result = WF_TOK_KW_TYPEOF;
             }
-        }
-        else if (len == 17u || len == 18u)
-        {
-            const uint8_t* const name = wf_ident_ptr(eng, id);
-            if (memcmp(name, "__builtin_signbit", 17u) == 0)
+            else if (len >= 17u && memcmp(name, "__builtin_signbit", 17u) == 0)
             {
-                if (len == 17u)
-                {
-                    result = WF_TOK_KW_BUILTIN_SIGNBIT;
-                }
-                else if (name[17] == 'f')
-                {
-                    result = WF_TOK_KW_BUILTIN_SIGNBITF;
-                }
-                else if (name[17] == 'l')
-                {
-                    result = WF_TOK_KW_BUILTIN_SIGNBITL;
-                }
+                result = len == 17u ? (uint8_t)WF_TOK_KW_BUILTIN_SIGNBIT : result;
+                result = len == 18u && name[17] == 'f' ? (uint8_t)WF_TOK_KW_BUILTIN_SIGNBITF : result;
+                result = len == 18u && name[17] == 'l' ? (uint8_t)WF_TOK_KW_BUILTIN_SIGNBITL : result;
             }
         }
     }
