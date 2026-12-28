@@ -1032,8 +1032,9 @@ static bool wf_link(const WfGateCfg* cfg, char* const* args, bool external, cons
         }
         if (!ready)
         {
-            char shape_log[PATH_MAX + 16];
-            snprintf(shape_log, sizeof(shape_log), "%s/ld_shape.txt", cfg->tmp_dir);
+            char shape_log[PATH_MAX + 32];
+            // Gates run beside each other, each in a process with shapes of its own.
+            snprintf(shape_log, sizeof(shape_log), "%s/ld_shape_%d.txt", cfg->tmp_dir, (int)getpid());
             argv[0] = (char*)cfg->clang_bin;
             argv[1] = "-###";
             argv[2] = "-no-pie";
@@ -6848,6 +6849,94 @@ static int wf_failed_remove_entry(const char* path, const struct stat* st, int k
     return 0;
 }
 
+// One gate. Those that say BESIDE use one or two CPUs each and nothing of each other's, and run at once.
+typedef struct WfGate WfGate;
+struct WfGate
+{
+    const char* name;
+    bool (*fn)(const WfGateCfg*);
+    bool beside;
+};
+
+typedef struct WfGateRun WfGateRun;
+struct WfGateRun
+{
+    double start;
+    double end;
+    bool ok;
+    bool done;
+};
+
+// Runs the selected ones of the COUNT gates that say BESIDE, each in a process of its own with its output in two files of the
+// run's directory, and waits for all of them. RUNS gets their times and results.
+static void wf_gates_beside(const WfGateCfg* cfg, const WfGate* gates, uint32_t count, WfGateRun* runs)
+{
+    pid_t pids[32];
+    // Only this process can wait for the compiles it started: buster-ld's and wf_opt_corpus_test's, which these gates use.
+    const bool built = wf_build_wait(cfg, 3u) && wf_build_wait(cfg, 15u);
+    WfGateRun* const shared = mmap(NULL, count * sizeof(WfGateRun), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    const bool ready = built && shared != MAP_FAILED && count <= sizeof(pids) / sizeof(pids[0]);
+    fflush(stdout);
+    fflush(stderr);
+    for (uint32_t g = 0u; g < count; g += 1u)
+    {
+        const bool selected = gates[g].beside && wf_gate_selected(cfg, gates[g].name);
+        runs[g].done = selected;
+        runs[g].start = wf_now_sec();
+        if (g < sizeof(pids) / sizeof(pids[0]))
+        {
+            pids[g] = selected && ready ? wf_fork_worker() : -1;
+            if (pids[g] == 0)
+            {
+                char out[PATH_MAX + 32], err[PATH_MAX + 32];
+                snprintf(out, sizeof(out), "%s/gate_%s.out", cfg->tmp_dir, gates[g].name);
+                snprintf(err, sizeof(err), "%s/gate_%s.err", cfg->tmp_dir, gates[g].name);
+                bool ok = freopen(out, "w", stdout) != NULL && freopen(err, "w", stderr) != NULL;
+                wf_gate_now = gates[g].name;
+                ok = ok && gates[g].fn(cfg);
+                ok = fflush(stdout) == 0 && fflush(stderr) == 0 && ok;
+                shared[g] = (WfGateRun){ .end = wf_now_sec(), .ok = ok };
+                _exit(ok ? 0 : 1);
+            }
+        }
+    }
+    for (uint32_t g = 0u; g < count && ready; g += 1u)
+    {
+        if (runs[g].done)
+        {
+            const bool ended = pids[g] > 0 && wf_wait_proc(pids[g]) == 0;
+            runs[g].ok = ended && shared[g].ok;
+            runs[g].end = shared[g].end != 0.0 ? shared[g].end : wf_now_sec();
+        }
+    }
+    if (shared != MAP_FAILED)
+    {
+        (void)munmap(shared, count * sizeof(WfGateRun));
+    }
+}
+
+// What the gate NAME wrote while it ran beside others.
+static void wf_gate_print(const WfGateCfg* cfg, const char* name)
+{
+    FILE* const streams[2] = { stdout, stderr };
+    static const char* const ends[2] = { "out", "err" };
+    for (uint32_t s = 0u; s < 2u; s += 1u)
+    {
+        char path[PATH_MAX + 32], bytes[4096];
+        snprintf(path, sizeof(path), "%s/gate_%s.%s", cfg->tmp_dir, name, ends[s]);
+        FILE* const file = fopen(path, "rb");
+        for (size_t n = file != NULL ? fread(bytes, 1u, sizeof(bytes), file) : 0u; n != 0u; n = fread(bytes, 1u, sizeof(bytes), file))
+        {
+            (void)fwrite(bytes, 1u, n, streams[s]);
+        }
+        if (file != NULL)
+        {
+            fclose(file);
+        }
+        fflush(streams[s]);
+    }
+}
+
 static int wf_gates_main(int argc, char** argv)
 {
     int result;
@@ -7109,37 +7198,39 @@ static int wf_gates_main(int argc, char** argv)
 
         const double t_start = wf_now_sec();
         wf_gates_start = t_start;
-        static const struct
-        {
-            const char* name;
-            bool (*fn)(const WfGateCfg*);
-        } gates[] = {
-            { "build", wf_gate_build },
-            { "self", wf_gate_self },
-            { "tile", wf_gate_tile },
-            { "ctest", wf_gate_ctest },
-            { "sqlite", wf_gate_sqlite },
-            { "lua", wf_gate_lua },
-            { "musl", wf_gate_musl },
-            { "rad", wf_gate_rad },
-            { "libraries", wf_gate_libraries },
-            { "skip", wf_gate_skip },
-            { "objcheck", wf_gate_objcheck },
-            { "opt", wf_gate_opt },
-            { "san", wf_gate_san },
-            { "cxx", wf_gate_cxx },
-            { "calls", wf_gate_calls },
-            { "msan", wf_gate_msan },
-            { "tsan", wf_gate_tsan },
-            { "csmith", wf_gate_csmith },
-            { "equiv", wf_gate_equiv },
-            { "number", wf_gate_number },
-            { "gen", wf_gate_gen },
+        static const WfGate gates[] = {
+            { "build", wf_gate_build, false },
+            { "self", wf_gate_self, false },
+            { "tile", wf_gate_tile, true },
+            { "ctest", wf_gate_ctest, true },
+            { "sqlite", wf_gate_sqlite, true },
+            { "lua", wf_gate_lua, true },
+            { "musl", wf_gate_musl, true },
+            { "rad", wf_gate_rad, true },
+            { "libraries", wf_gate_libraries, true },
+            { "skip", wf_gate_skip, true },
+            { "objcheck", wf_gate_objcheck, false },
+            { "opt", wf_gate_opt, false },
+            { "san", wf_gate_san, false },
+            { "cxx", wf_gate_cxx, false },
+            { "calls", wf_gate_calls, false },
+            { "msan", wf_gate_msan, false },
+            { "tsan", wf_gate_tsan, false },
+            { "csmith", wf_gate_csmith, false },
+            { "equiv", wf_gate_equiv, false },
+            { "number", wf_gate_number, false },
+            { "gen", wf_gate_gen, false },
         };
 
         bool all_ok = true;
+        WfGateRun runs[sizeof(gates) / sizeof(gates[0])] = { 0 };
         for (uint32_t g = 0u; g < sizeof(gates) / sizeof(gates[0]); g += 1u)
         {
+            if (!all_ok && !runs[g].done)
+            {
+                // A gate that ran beside a failed one still says what it found.
+                continue;
+            }
             if (g > 0u && !wf_gate_selected(&cfg, gates[g].name))
             {
                 continue;
@@ -7156,19 +7247,30 @@ static int wf_gates_main(int argc, char** argv)
                     continue;
                 }
             }
-            const double tg0 = wf_now_sec();
-            (void)clock_gettime(CLOCK_REALTIME_COARSE, &wf_failed_since); // the clock of the files' times
-            wf_gate_now = gates[g].name;
-            printf("==> GATE [%s] at %.2fs ...\n", gates[g].name, tg0 - t_start);
-            fflush(stdout);
-            const bool ok = gates[g].fn(&cfg);
-            printf("==> GATE [%s]: %s (%.2fs)\n", gates[g].name, ok ? "PASS" : "FAIL", wf_now_sec() - tg0);
-            fflush(stdout);
-            if (!ok)
+            if (gates[g].beside && !runs[g].done)
             {
-                all_ok = false;
-                break;
+                (void)clock_gettime(CLOCK_REALTIME_COARSE, &wf_failed_since); // the clock of the files' times
+                wf_gate_now = gates[g].name;
+                wf_gates_beside(&cfg, gates, sizeof(gates) / sizeof(gates[0]), runs);
             }
+            if (runs[g].done)
+            {
+                printf("==> GATE [%s] at %.2fs ...\n", gates[g].name, runs[g].start - t_start);
+                wf_gate_print(&cfg, gates[g].name);
+                printf("==> GATE [%s]: %s (%.2fs, beside others)\n", gates[g].name, runs[g].ok ? "PASS" : "FAIL", runs[g].end - runs[g].start);
+                all_ok = all_ok && runs[g].ok;
+            }
+            else
+            {
+                const double tg0 = wf_now_sec();
+                (void)clock_gettime(CLOCK_REALTIME_COARSE, &wf_failed_since);
+                wf_gate_now = gates[g].name;
+                printf("==> GATE [%s] at %.2fs ...\n", gates[g].name, tg0 - t_start);
+                fflush(stdout);
+                all_ok = gates[g].fn(&cfg);
+                printf("==> GATE [%s]: %s (%.2fs)\n", gates[g].name, all_ok ? "PASS" : "FAIL", wf_now_sec() - tg0);
+            }
+            fflush(stdout);
         }
 
         wf_gate_now = "none";
