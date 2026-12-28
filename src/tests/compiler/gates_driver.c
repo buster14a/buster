@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // The fixture suites of the drivers' command line (#5301, #5324, #5992), against clang where it decides, which
-// tests/compiler/gates_fixtures.c includes: `options` (sections 2 to 5) and `driver` (6 to 11). Both take EXTRA, a
+// tests/compiler/gates_fixtures.c includes: `options` (sections 2 to 5) and `driver` (6 to 14). Both take EXTRA, a
 // buster-wf, and find buster-opt beside BUSTER_WF_CC. They write their units in the temporary directory, where every
 // command runs:
 // a path here is relative to it.
@@ -643,12 +643,89 @@ static void wf_dr_own_source_batches(WfFx* fx)
     }
 }
 
-// Known to be missed (#6541): a later input that is a link to the output of a unit before it, if no input before it is a link and
-// the driver hasn't read them all ahead. To see it takes a system call for each input. The source is lost here. Once it isn't,
-// the two command lines belong into wf_dr_own_source's list.
-static void wf_dr_own_source_missed(WfFx* fx)
+// A later input that is a link to the output of a unit before it (#6541). Without a link before it and without reading ahead, the
+// drivers ask who their inputs are once a file is there that isn't as long as what they are about to write over it.
+static void wf_dr_own_source_later(WfFx* fx)
+{
+    char opt_driver[BUSTER_WF_FX_PATH];
+    snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
+    const char* const drivers[3] = { fx->cc, fx->extra, opt_driver };
+    // The second text begins like the depfile that replaces it, which is no reason to give it up.
+    static const char* const sources[2] = { "int get(void) { return 5; }\n", "other.o: other.c \\\n a.h b.h\n" };
+    for (uint32_t i = 0u; i < 24u; i += 1u)
+    {
+        const char* const source = sources[i / 12u];
+        const char* const driver = drivers[i / 4u % 3u];
+        const bool dep = i % 2u != 0u;
+        // The first unit's outputs are there from an earlier run and are as long as the new ones, so that the second unit's ask.
+        const bool second = i / 2u % 2u != 0u;
+        char output[32], arguments[64];
+        snprintf(output, sizeof(output), "own/%s.%c", second ? "other" : "first", dep ? 'd' : 'o');
+        snprintf(arguments, sizeof(arguments), "-c first.c other.c own.c%s", dep ? " -MD" : "");
+        wf_dr_fresh(fx, "own");
+        wf_dr_write(fx, "own/first.c", "int first(void) { return 4; }\n");
+        wf_dr_write(fx, "own/other.c", "int other(void) { return 6; }\n");
+        if (second)
+        {
+            wf_dr_need(fx, "an earlier run", driver, "own", "-c first.c -MD");
+        }
+        wf_dr_write(fx, output, source);
+        wf_fx_need(fx, symlink(wf_dr_name(output), wf_dr_at(fx, "own/own.c")), "an input that is a link to an output");
+        wf_dr_refuse(fx, dep ? "the depfile is an input file" : "the output file is an input file", driver, "own", "%s", arguments);
+        wf_dr_need_text(fx, driver, output, source);
+        // An input that isn't there doesn't keep the units before it from being written.
+        wf_dr_remove(fx, "own/own.c");
+        wf_dr_refuse(fx, "cannot open or read source file", driver, "own", "%s", arguments);
+        if (wf_dr_text_is(fx, output, source) || !wf_dr_filled(fx, "own/other.o"))
+        {
+            wf_fx_fail(fx, "%s %s: a missing last input keeps %s from being written", wf_dr_name(driver), arguments, output);
+        }
+    }
+}
+
+// The same where many objects of an earlier run have another length. The drivers look into the first of them and find objects.
+// After 32 they ask their inputs. The source is behind the output of the first unit, or of one behind those 32.
+static void wf_dr_own_source_looks(WfFx* fx)
 {
     static const char source[] = "int get(void) { return 5; }\n";
+    char opt_driver[BUSTER_WF_FX_PATH], path[64];
+    snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
+    const char* const drivers[3] = { fx->cc, fx->extra, opt_driver };
+    for (uint32_t i = 0u; i < 9u; i += 1u)
+    {
+        const char* const driver = drivers[i / 3u];
+        const char* const output = i % 3u == 0u ? "own/f10.o" : i % 3u == 1u ? "own/f59.o" : NULL;
+        wf_dr_fresh(fx, "own");
+        wf_dr_write(fx, "own/longer.c", "int a(void) { return 1; }\nint b(void) { return a(); }\nint c[9] = { 1 };\n");
+        wf_dr_need(fx, "a longer object", driver, "own", "-c longer.c -o longer");
+        for (uint32_t f = 10u; f < 60u; f += 1u)
+        {
+            snprintf(path, sizeof(path), "own/f%u.c", f);
+            wf_dr_writef(fx, path, "int f%u(void) { return %u; }\n", f, f);
+            snprintf(path, sizeof(path), "own/f%u.o", f);
+            wf_fx_need(fx, wf_copy_file(wf_dr_at(fx, "own/longer"), wf_dr_at(fx, "%s", path)) ? 0 : 1, "an older object");
+        }
+        if (output != NULL)
+        {
+            wf_dr_write(fx, output, source);
+            wf_fx_need(fx, symlink(wf_dr_name(output), wf_dr_at(fx, "own/link.c")), "a link to an output");
+            wf_dr_refuse(fx, "the output file is an input file", "sh", "own", "-c '%s -c f*.c link.c'", driver);
+            wf_dr_need_text(fx, driver, output, source);
+        }
+        else
+        {
+            wf_dr_need(fx, "a run over longer objects", "sh", "own", "-c '%s -c f*.c'", driver);
+            wf_dr_need(fx, "one unit of it alone", driver, "own", "-c f59.c -o alone.o");
+            wf_dr_same(fx, driver, "an object over a longer one", "own/alone.o", "own/f59.o");
+        }
+    }
+}
+
+// Known to be missed (#6541): the same, if the file is exactly as long as the output that replaces it. The source is lost here. Once
+// it isn't, wf_dr_own_source_later gets this length too.
+static void wf_dr_own_source_missed(WfFx* fx)
+{
+    static const char source[] = "int own;\n";
     char opt_driver[BUSTER_WF_FX_PATH];
     snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
     const char* const drivers[3] = { fx->cc, fx->extra, opt_driver };
@@ -657,17 +734,23 @@ static void wf_dr_own_source_missed(WfFx* fx)
         const char* const driver = drivers[i / 2u];
         const char* const output = i % 2u == 0u ? "own/other.o" : "own/other.d";
         const char* const arguments = i % 2u == 0u ? "-c other.c own.c" : "-c other.c own.c -MD";
+        struct stat st = { 0 };
         wf_dr_fresh(fx, "own");
         wf_dr_write(fx, "own/other.c", "int other(void) { return 6; }\n");
-        wf_dr_write(fx, output, source);
+        wf_dr_need(fx, "an earlier run", driver, "own", "-c other.c -MD");
+        wf_fx_need(fx, stat(wf_dr_at(fx, "%s", output), &st), output);
+        const uint32_t length = (uint32_t)strlen(source);
+        const uint32_t spaces = st.st_size > (off_t)length ? (uint32_t)st.st_size - length : 0u;
+        wf_dr_write_filled(fx, output, source, ' ', spaces, "");
+        wf_dr_write_filled(fx, "own/kept", source, ' ', spaces, "");
         wf_fx_need(fx, symlink(wf_dr_name(output), wf_dr_at(fx, "own/own.c")), "an input that is a link to an output");
         (void)wf_dr_run(fx, driver, "own", "%s", arguments);
-        if (wf_dr_text_is(fx, output, source))
+        if (wf_files_equal(wf_dr_at(fx, "%s", output), wf_dr_at(fx, "own/kept")))
         {
-            wf_fx_fail(fx, "%s %s, with own.c a link to the first output, keeps the source now: move it to wf_dr_own_source", wf_dr_name(driver), arguments);
+            wf_fx_fail(fx, "%s %s, with own.c a link to an output of its length, keeps the source now: move it to wf_dr_own_source_later", wf_dr_name(driver), arguments);
         }
     }
-    printf("known: a later input that is a link to an earlier unit's output still loses its source (#6541)\n");
+    printf("known: a later input that is a link to an earlier unit's output of the same length still loses its source (#6541)\n");
 }
 
 // The second input is a pipe, whose writer waits until the first unit's object is there. So it may not be opened before its
@@ -955,6 +1038,83 @@ static void wf_dr_bench_front(WfFx* fx)
     }
 }
 
+// A -D definition of any length (#6575), around the 1,024 bytes that the drivers cut it at once and up to the longest argument
+// that Linux takes. Its last operation has to arrive, as a macro and as one with a parameter, and -U removes a long name.
+static void wf_dr_long_definitions(WfFx* fx)
+{
+    static const uint32_t lengths[] = { 1021u, 1022u, 1023u, 1024u, 1025u, 1026u, 4097u, 65535u, 65537u, 131069u };
+    const uint32_t most = 131072u;
+    char* const text = (char*)malloc(2u * most);
+    char opt_driver[BUSTER_WF_FX_PATH];
+    snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
+    const char* const drivers[3] = { fx->cc, fx->extra, opt_driver };
+    wf_dr_write(fx, "long.c", "int get(void) { return VALUE; }\n");
+    wf_dr_write(fx, "long_call.c", "int get(void) { return VALUE(5); }\n");
+    wf_fx_need(fx, text != NULL ? 0 : 1, "memory");
+    for (uint32_t i = 0u; i < 6u * BUSTER_WF_FX_COUNT(lengths) && text != NULL; i += 1u)
+    {
+        const char* const driver = drivers[i / 2u % 3u];
+        const bool call = i % 2u != 0u;
+        const uint32_t length = lengths[i / 6u]; // of "NAME replacement", without the -D
+        uint32_t n = (uint32_t)sprintf(text, "%s", call ? "-DVALUE(x)=x" : "-DVALUE=1");
+        while (n + 4u <= length + 2u)
+        {
+            memcpy(text + n, "+0", 2u);
+            n += 2u;
+        }
+        memset(text + n, ' ', length + 2u - n);
+        memcpy(text + length, "+6", 3u);
+        const char* const argv[] = { driver, "-std=c17", text, "-c", call ? "long_call.c" : "long.c", "-o", "run/long.o", NULL };
+        (void)unlink(wf_dr_at(fx, "run/long.o"));
+        const int rc = wf_run_proc((char* const*)argv, fx->out, NULL, fx->log, fx->log, NULL, 0u, BUSTER_WF_FX_TIMEOUT);
+        const char* const value = rc == 0 ? wf_dr_linked(fx, "run/long.o") : "-";
+        if (strcmp(value, call ? "11" : "7") != 0)
+        {
+            wf_fx_fail(fx, "%s: a -D definition of %u bytes%s gives %s (exit %d)", wf_dr_name(driver), length, call ? " with a parameter" : "", value, rc);
+        }
+    }
+    for (uint32_t i = 0u; i < 3u && text != NULL; i += 1u)
+    {
+        char* const removal = text + most;
+        uint32_t n = (uint32_t)sprintf(text, "-D");
+        memset(text + n, 'a', 3000u);
+        memcpy(text + n + 3000u, "=7", 3u);
+        sprintf(removal, "-U%.*s", 3000, text + n);
+        FILE* const fp = fopen(wf_dr_at(fx, "long_name.c"), "w");
+        const int written = fp != NULL ? fprintf(fp, "#ifdef %s\nint get(void) { return %s; }\n#else\nint get(void) { return 3; }\n#endif\n", removal + 2, removal + 2) : -1;
+        wf_fx_need(fx, written > 0 && fclose(fp) == 0 ? 0 : 1, "long_name.c");
+        for (uint32_t k = 0u; k < 2u; k += 1u)
+        {
+            const char* const argv[] = { drivers[i], text, k != 0u ? removal : "-w", "-c", "long_name.c", "-o", "run/long.o", NULL };
+            const int rc = wf_run_proc((char* const*)argv, fx->out, NULL, fx->log, fx->log, NULL, 0u, BUSTER_WF_FX_TIMEOUT);
+            const char* const value = rc == 0 ? wf_dr_linked(fx, "run/long.o") : "-";
+            if (strcmp(value, k != 0u ? "3" : "7") != 0)
+            {
+                wf_fx_fail(fx, "%s: a name of 3,000 bytes with -D%s gives %s (exit %d)", wf_dr_name(drivers[i]), k != 0u ? " and -U" : "", value, rc);
+            }
+        }
+    }
+    // -include finds a file whose whole path is longer than 1,024 bytes.
+    char deep[1400];
+    uint32_t used = (uint32_t)sprintf(deep, "deep");
+    for (uint32_t i = 0u; i < 6u; i += 1u)
+    {
+        memset(deep + used, 'd', 200u);
+        deep[used] = '/';
+        used += 200u;
+    }
+    deep[used] = '\0';
+    wf_dr_mkdir(fx, deep);
+    char header[1500];
+    snprintf(header, sizeof(header), "%s/far.h", deep);
+    wf_dr_write(fx, header, "#define FAR 8\n");
+    wf_dr_write(fx, "far.c", "int get(void) { return FAR; }\n");
+    char arguments[1600];
+    snprintf(arguments, sizeof(arguments), "-I%s -include far.h far.c", deep);
+    wf_dr_same_value(fx, arguments, "8");
+    free(text);
+}
+
 static void wf_dr_options(WfFx* fx)
 {
     if (wf_dr_start(fx))
@@ -963,10 +1123,13 @@ static void wf_dr_options(WfFx* fx)
         wf_dr_own_source(fx);
         wf_dr_own_source_mapped(fx);
         wf_dr_own_source_batches(fx);
+        wf_dr_own_source_later(fx);
+        wf_dr_own_source_looks(fx);
         wf_dr_own_source_missed(fx);
         wf_dr_own_source_pipe(fx);
         wf_dr_own_source_unknown(fx);
         wf_dr_accepted(fx);
+        wf_dr_long_definitions(fx);
         wf_dr_literal_operands(fx);
         wf_dr_host_tier(fx);
         wf_dr_bench_front(fx);
@@ -2426,7 +2589,7 @@ static void wf_dr_manifest_failures(WfFx* fx)
 }
 
 // ---------------------------------------------------------------------------
-// 11. driver: GNU Make, and the suite
+// 11. driver: GNU Make
 // ---------------------------------------------------------------------------
 
 // GNU Make $(file >>manifest) replay: a clean build, a header edit that rebuilds only its dependents, and a no-op that writes no
@@ -2503,7 +2666,480 @@ static void wf_dr_make(WfFx* fx)
 }
 
 // ---------------------------------------------------------------------------
-// 12. driver: dense memory front compatibility (#5349)
+// 12. driver: inputs that arrive in pieces, and trigraphs
+// ---------------------------------------------------------------------------
+
+// Writes TEXT to the pipe at PATH, CUT bytes first and the rest once a reader has taken those, so that no read() gets both.
+static pid_t wf_dr_feed(const char* path, const char* text, size_t length, size_t cut)
+{
+    const pid_t writer = fork();
+    if (writer == 0)
+    {
+        signal(SIGPIPE, SIG_IGN);
+        const int fd = open(path, O_WRONLY);
+        bool ok = fd >= 0;
+        size_t at = 0u;
+        while (ok && at < length)
+        {
+            const size_t end = at < cut ? cut : length;
+            const ssize_t n = write(fd, text + at, end - at);
+            ok = n > 0;
+            at += ok ? (size_t)n : 0u;
+            int waiting = at == cut ? 1 : 0;
+            while (ok && waiting != 0)
+            {
+                struct pollfd reader = { .fd = fd, .events = POLLOUT };
+                ok = ioctl(fd, FIONREAD, &waiting) == 0 && poll(&reader, 1u, 0) >= 0 && (reader.revents & POLLERR) == 0;
+                usleep(50u);
+            }
+        }
+        _exit(ok ? 0 : 1);
+    }
+    return writer;
+}
+
+// Runs DRIVER in the directory io/pipe with the arguments while the pipe FIFO gets TEXT in two pieces. The writer must get rid of
+// all of it, unless REFUSED.
+static int wf_dr_run_fed(WfFx* fx, const char* driver, const char* fifo, const char* text, size_t length, size_t cut, bool refused, const char* arguments)
+{
+    const char* const path = wf_dr_at(fx, "io/pipe/%s", fifo);
+    (void)unlink(path);
+    wf_fx_need(fx, mkfifo(path, 0600), "a pipe");
+    const pid_t writer = wf_dr_feed(path, text, length, cut);
+    char split[512];
+    snprintf(split, sizeof(split), "%s", arguments);
+    const int rc = wf_dr_exec(fx, driver, "io/pipe", NULL, NULL, split);
+    int status = 0;
+    while (writer > 0 && waitpid(writer, &status, WNOHANG) == 0)
+    {
+        // The driver has ended. A writer that still waits for a reader gets one that goes at once.
+        close(open(path, O_RDONLY | O_NONBLOCK));
+        usleep(1000u);
+    }
+    if (writer < 0 || (!refused && status != 0))
+    {
+        wf_fx_fail(fx, "%s %s: the writer of %s couldn't write all of it", wf_dr_name(driver), arguments, fifo);
+    }
+    return rc;
+}
+
+// A pipe's text is all that comes until it is closed, not what the first read gives (#6517): as the only input, one of a few or
+// of a batch that is read ahead, and as a header. The object is the same text's from an ordinary file.
+static void wf_dr_pieces(WfFx* fx)
+{
+    static const uint32_t lengths[] = { 60u, 8191u, 8192u, 8193u, 65536u, 65537u, 300000u, 3000000u };
+    static const char first[] = "int first(void) { return 3; }\n";
+    static const char last[] = "\nint get(void) { return 73; }\n";
+    char opt_driver[BUSTER_WF_FX_PATH];
+    snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
+    const char* const drivers[3] = { fx->cc, fx->extra, opt_driver };
+    char* const text = (char*)malloc(3000001u);
+    wf_fx_need(fx, text != NULL ? 0 : 1, "memory");
+    for (uint32_t i = 0u; i < 3u * BUSTER_WF_FX_COUNT(lengths) && text != NULL; i += 1u)
+    {
+        const char* const driver = drivers[i % 3u];
+        const uint32_t length = lengths[i / 3u];
+        memset(text, ' ', length);
+        text[length] = '\0';
+        memcpy(text, first, sizeof(first) - 1u);
+        memcpy(text + length - (sizeof(last) - 1u), last, sizeof(last) - 1u);
+        wf_dr_fresh(fx, "io/plain");
+        wf_dr_fresh(fx, "io/pipe");
+        wf_dr_write(fx, "io/plain/piece.c", text);
+        wf_dr_write(fx, "io/pipe/before.c", "int before(void) { return 1; }\n");
+        wf_dr_need(fx, "a file", driver, "io/plain", "-c piece.c");
+        const char* const value = wf_dr_linked(fx, "io/plain/piece.o");
+        if (strcmp(value, "73") != 0)
+        {
+            wf_fx_fail(fx, "%s: a file of %u bytes gives %s, not 73", wf_dr_name(driver), length, value);
+        }
+        static const char* const forms[] = { "-c piece.c", "-c before.c piece.c" };
+        // A file system may answer in pieces, too. buster-wf has the hook for that.
+        wf_dr_need(fx, "a file that comes in pieces", fx->extra, "io/plain", "--short-read 1000 -c piece.c -o short.o");
+        wf_dr_same(fx, fx->extra, "a file that comes in pieces", "io/plain/piece.o", "io/plain/short.o");
+        for (uint32_t f = 0u; f < 2u; f += 1u)
+        {
+            (void)unlink(wf_dr_at(fx, "io/pipe/piece.o"));
+            wf_fx_need(fx, wf_dr_run_fed(fx, driver, "piece.c", text, length, sizeof(first) - 1u, false, forms[f]), forms[f]);
+            wf_dr_same(fx, driver, forms[f], "io/plain/piece.o", "io/pipe/piece.o");
+        }
+        // What comes later can make the unit wrong. Its older outputs go then.
+        text[length - 1u] = '}';
+        wf_dr_write(fx, "io/pipe/piece.o", "older\n");
+        wf_dr_write(fx, "io/pipe/piece.d", "older\n");
+        const int rc = wf_dr_run_fed(fx, driver, "piece.c", text, length, sizeof(first) - 1u, true, "-c piece.c -MD");
+        if (!wf_fx_exited_refusing(rc))
+        {
+            wf_fx_fail(fx, "%s: an invalid second piece at %u bytes: exit %d", wf_dr_name(driver), length, rc);
+        }
+        wf_dr_need_absent(fx, "a pipe with an invalid second piece", "io/pipe/piece.o");
+        wf_dr_need_absent(fx, "a pipe with an invalid second piece", "io/pipe/piece.d");
+        // As a header it is read once for the unit, however often it is included.
+        text[length - 1u] = '\n';
+        text[0] = ' ';
+        wf_dr_write(fx, "io/pipe/quoted.c", "#include \"piece.h\"\nint more(void) { return get(); }\n");
+        wf_dr_write(fx, "io/pipe/forced.c", "int more(void) { return get(); }\n");
+        static const char* const headers[] = { "-c quoted.c -o header.o", "-include piece.h -c forced.c -o header.o" };
+        memcpy(text, "int first;       ", 17u);
+        memset(text + 17, ' ', sizeof(first) - 18u);
+        for (uint32_t f = 0u; f < 2u; f += 1u)
+        {
+            (void)unlink(wf_dr_at(fx, "io/pipe/header.o"));
+            wf_fx_need(fx, wf_dr_run_fed(fx, driver, "piece.h", text, length, sizeof(first) - 1u, false, headers[f]), headers[f]);
+            const char* const got = wf_dr_linked(fx, "io/pipe/header.o");
+            if (strcmp(got, "73") != 0)
+            {
+                wf_fx_fail(fx, "%s %s: a header of %u bytes from a pipe gives %s, not 73", wf_dr_name(driver), headers[f], length, got);
+            }
+        }
+    }
+    // A batch that is read ahead leaves the pipe to its turn. The files behind it follow then.
+    for (uint32_t d = 0u; d < 3u && text != NULL; d += 1u)
+    {
+        wf_dr_fresh(fx, "io/pipe");
+        for (uint32_t f = 0u; f < 300u; f += 1u)
+        {
+            char path[64];
+            snprintf(path, sizeof(path), "io/pipe/f%03u.c", f);
+            wf_dr_writef(fx, path, "#include <stddef.h>\nint f%u(void) { return %u; }\n", f, f);
+        }
+        static const char body[] = "#include <stddef.h>\nint first(void) { return 3; }\n\nint get(void) { return 73; }\n";
+        char command[BUSTER_WF_FX_PATH + 64u];
+        snprintf(command, sizeof(command), "-c '%s -c f*.c'", drivers[d]);
+        wf_fx_need(fx, wf_dr_run_fed(fx, "/bin/sh", "f150.c", body, sizeof(body) - 1u, 50u, false, command), "a batch with a pipe");
+        const char* const got = wf_dr_linked(fx, "io/pipe/f150.o");
+        if (strcmp(got, "73") != 0 || !wf_dr_filled(fx, "io/pipe/f299.o"))
+        {
+            wf_fx_fail(fx, "%s: a pipe in a batch of 300 gives %s, not 73", wf_dr_name(drivers[d]), got);
+        }
+    }
+    free(text);
+}
+
+// Runs PROGRAM in DIR under a limit of 512 descriptors, of which only the numbers FIRST, FIRST + STEP and so on are free, FREE of
+// them. The log takes its output.
+static int wf_dr_run_crowded(WfFx* fx, const char* program, const char* dir, uint32_t first, uint32_t step, uint32_t free_count, char* const* argv)
+{
+    const pid_t child = fork();
+    if (child == 0)
+    {
+        const int log = open(fx->log, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        const struct rlimit limit = { .rlim_cur = 512u, .rlim_max = 512u };
+        bool ok = log >= 0 && dup2(log, 1) == 1 && dup2(log, 2) == 2 && chdir(wf_dr_at(fx, "%s", dir)) == 0 && setrlimit(RLIMIT_NOFILE, &limit) == 0;
+        for (uint32_t fd = 3u; fd < 512u && ok; fd += 1u)
+        {
+            const bool stays_free = fd >= first && (fd - first) % step == 0u && (fd - first) / step < free_count;
+            ok = stays_free ? close((int)fd) == 0 || errno == EBADF : dup2(1, (int)fd) == (int)fd;
+        }
+        if (ok)
+        {
+            execv(program, argv);
+        }
+        _exit(126);
+    }
+    int status = 0;
+    return child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+// A run over several files closes each source: as many free descriptors as one unit needs are enough for all, wherever they lie, and
+// 700 files compile under a limit of 512.
+static void wf_dr_descriptors(WfFx* fx)
+{
+    enum
+    {
+        FILES = 700
+    };
+    static char names[FILES][16];
+    static char* argv[FILES + 12];
+    char opt_driver[BUSTER_WF_FX_PATH];
+    snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
+    const char* const drivers[3] = { fx->cc, fx->extra, opt_driver };
+    wf_dr_fresh(fx, "many");
+    wf_dr_write(fx, "many/h.h", "#include <stddef.h>\n#define H 7\n");
+    for (uint32_t f = 0u; f < FILES; f += 1u)
+    {
+        char path[32];
+        snprintf(names[f], sizeof(names[f]), "f%03u.c", f);
+        snprintf(path, sizeof(path), "many/%s", names[f]);
+        wf_dr_writef(fx, path, "#include \"h.h\"\nint f%u(void) { return H + %u; }\n", f, f);
+    }
+    // Where the free descriptors begin, how far apart they are, how many there are, and the files.
+    static const uint32_t cases[][4] = { { 3u, 1u, 509u, FILES }, { 3u, 1u, 24u, 200u }, { 5u, 21u, 24u, 200u }, { 300u, 1u, 24u, 200u }, { 3u, 1u, 70u, 200u }, { 200u, 1u, 100u, 200u } };
+    for (uint32_t i = 0u; i < 3u * BUSTER_WF_FX_COUNT(cases); i += 1u)
+    {
+        const uint32_t* const c = cases[i / 3u];
+        const char* const driver = drivers[i % 3u];
+        uint32_t n = 0u;
+        argv[n++] = (char*)driver;
+        argv[n++] = "-MD";
+        argv[n++] = "-c";
+        const uint32_t options = n;
+        // One unit alone shows that the free ones are enough for it.
+        argv[n++] = names[0];
+        argv[n] = NULL;
+        (void)wf_dr_take_objects(fx, "many");
+        const int alone = wf_dr_run_crowded(fx, driver, "many", c[0], c[1], c[2], argv);
+        for (uint32_t f = 0u; f < c[3]; f += 1u)
+        {
+            argv[options + f] = names[f];
+        }
+        argv[options + c[3]] = NULL;
+        // Only what this run writes counts.
+        const uint32_t first = wf_dr_take_objects(fx, "many");
+        wf_dr_remove(fx, "many/f000.d");
+        const int all = alone == 0 ? wf_dr_run_crowded(fx, driver, "many", c[0], c[1], c[2], argv) : -1;
+        const uint32_t objects = wf_dr_take_objects(fx, "many");
+        uint32_t depfiles = 0u;
+        for (uint32_t f = 0u; f < c[3]; f += 1u)
+        {
+            char path[32];
+            snprintf(path, sizeof(path), "many/f%03u.d", f);
+            depfiles += wf_dr_filled(fx, path) ? 1u : 0u;
+            wf_dr_remove(fx, path);
+        }
+        if (alone != 0 || first != 1u || all != 0 || objects != c[3] || depfiles != c[3])
+        {
+            wf_fx_fail(fx, "%s with %u free descriptors from %u in steps of %u: exit %d alone, %d and %u objects and %u depfiles for %u files:", wf_dr_name(driver),
+                       c[2], c[0], c[1], alone, all, objects, depfiles, c[3]);
+            wf_fx_print_file(fx->log);
+        }
+    }
+}
+
+// A short read ends no source, whatever it is (#6517). buster-wf's --short-read cuts every one, as a file system that answers in
+// pieces does: of a file, a link, and a file that is mounted over a name on its own.
+static void wf_dr_short_reads(WfFx* fx)
+{
+    static const char start[] = "int first(void) { return 3; }\n";
+    static const char* const argv[] = { "sh", "-c", "exec \"$0\" --short-read 1000 -c \"$1\"/a.c \"$1\"/b.c", NULL, NULL, NULL };
+    const char* const directory = "/var/tmp";
+    char made[64], source[96], target[96];
+    snprintf(made, sizeof(made), "%s/wf_short_XXXXXX", directory);
+    const bool ready = mkdtemp(made) != NULL;
+    wf_dr_fresh(fx, "short");
+    wf_dr_write_filled(fx, "short/whole.c", start, ' ', 2000u, "\nint get(void) { return 73; }\n");
+    snprintf(source, sizeof(source), "%s/b.c", made);
+    snprintf(target, sizeof(target), "%s/a.c", made);
+    if (!ready)
+    {
+        wf_fx_fail(fx, "no directory in %s", directory);
+    }
+    else
+    {
+        wf_fx_need(fx, wf_write_text(target, "int a(void) { return 1; }\n") ? 0 : 1, target);
+        for (uint32_t kind = 0u; kind < 3u; kind += 1u)
+        {
+            static const char* const names[3] = { "a file of the directory", "a link", "a mounted file" };
+            (void)unlink(source);
+            (void)unlink(wf_dr_at(fx, "short/b.o"));
+            const char* const whole = wf_dr_at(fx, "short/whole.c");
+            bool set = kind == 1u ? symlink(whole, source) == 0 : kind == 0u ? wf_copy_file(whole, source) : wf_write_text(source, "int empty;\n");
+            wf_fx_need(fx, set ? 0 : 1, names[kind]);
+            const pid_t child = fork();
+            if (child == 0)
+            {
+                char* run[6];
+                memcpy(run, argv, sizeof(run));
+                run[3] = fx->extra;
+                run[4] = made;
+                const int log = open(fx->log, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+                bool ok = log >= 0 && dup2(log, 1) == 1 && dup2(log, 2) == 2 && chdir(wf_dr_at(fx, "short")) == 0;
+                if (ok && kind == 2u)
+                {
+                    ok = (unshare(CLONE_NEWNS) == 0 || unshare(CLONE_NEWUSER | CLONE_NEWNS) == 0) && mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) == 0 &&
+                         mount(whole, source, NULL, MS_BIND, NULL) == 0;
+                }
+                if (ok)
+                {
+                    execv("/bin/sh", run);
+                }
+                _exit(125);
+            }
+            int status = 0;
+            const int rc = child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+            const char* const value = rc == 0 ? wf_dr_linked(fx, "short/b.o") : "-";
+            const bool right = rc == 0 && strcmp(value, "73") == 0;
+            if (kind == 2u && rc == 125)
+            {
+                printf("note: this host allows no mount, so a mounted source isn't tried\n");
+            }
+            else if (!right)
+            {
+                wf_fx_fail(fx, "buster-wf --short-read 1000, %s of 2,059 bytes: exit %d, value %s", names[kind], rc, value);
+                wf_fx_print_file(fx->log);
+            }
+        }
+        (void)unlink(source);
+        (void)unlink(target);
+        (void)rmdir(made);
+    }
+}
+
+// The nine trigraphs (#6535), which the strict -std= options replace and the others leave: clang's values, as main files, as
+// headers from every place that keeps a header's text, and in a definition of the command line.
+static void wf_dr_trigraphs(WfFx* fx)
+{
+    // Written with \?, or clang takes them for trigraphs of this file. Each unit adds up what a mode makes of it, so a unit that compiles under both gives two values.
+    static const WfDrFile files[] = {
+        { "tri/string.c", "static const char s[] = \"\?\?=\?\?/?/\?\?'\?\?(\?\?)\?\?!\?\?<\?\?>\?\?-\";\n"
+                          "int get(void) { int v = (int)sizeof(s); for (unsigned i = 0; i < sizeof(s); i++) v = v * 31 % 65521 + s[i]; return v; }\n" },
+        { "tri/stay.c", "static const char s[] = \"\?\?\?=\?\?\?\?=\?\?\" \"=\?\?a\?\?;\?\?\?\?\?-\?\?\";\n"
+                        "int get(void) { int v = (int)sizeof(s); for (unsigned i = 0; i < sizeof(s); i++) v = v * 31 % 65521 + s[i]; return v; }\n" },
+        { "tri/char.c", "int get(void) { return '\?\?=' + '\?\?-' * 3 + '\?\?'' * 5 + '\?\?!' * 7 + '\?\?(' % 11 + '\?\?)' % 13; }\n" },
+        { "tri/quote.c", "static const char s[] = \"a\?\?/\"b\?\?/n\?\?/x41\?\?/101\";\nint get(void) { return (int)sizeof(s) * 256 + s[1] + s[3] + s[4] + s[5]; }\n" },
+        { "tri/escape.c", "#define S(...) #__VA_ARGS__\n"
+                          "#define X(x) S(x)\n"
+                          "#define M a\?\?/n \"b\?\?/t\"\n"
+                          "static const char s[] = \"\?\?/x41\?\?/u00e9\" S(\"\?\?/n\") S(\"\?\?/x\") S(\"\?\?/u12\") S(\?\?/n) S(a \?\?/ b \"\?\?/\"\") X(M) S('\?\?/'') S('\?\?/x');\n"
+                          "int get(void) { const char (*p)[4] = &\"a\?\?/x41z\"; int v = (int)sizeof(s) + (int)sizeof(*p) + (*p)[1];\n"
+                          "    for (unsigned i = 0; i < sizeof(s); i++) v = v * 31 % 65521 + (s[i] & 255); return v; }\n" },
+        { "tri/digits.c", "const char *get(void) { return \"a\?\?/x\"; }\n" },
+        { "tri/name.c", "const char *get(void) { return \"a\?\?/u12\"; }\n" },
+        { "tri/hash.c", "\?\?=define JOIN(a, b) a \?\?=\?\?= b\n\?\?=define TEXT(a) \?\?=a\n%:define ONE 1\n\?\?=if ONE\n"
+                        "int JOIN(ge, t)(void) \?\?< int a\?\?(3\?\?) = \?\?< 4, 5, 6 \?\?>; return a\?\?(1\?\?) \?\?' 1 \?\?! 64 \?\?!\?\?! 0 ? (int)sizeof(TEXT(xy)) + \?\?-a\?\?(0\?\?) : 0; \?\?>\n\?\?=endif\n" },
+        { "tri/splice.c", "int get(void)\n{\n    int v = 1;\n    // joined \?\?/\n    v = 100;\n    v +\?\?/\n= 2; /* \?\?/\n \?\?= */\n    ret\?\?/\nurn v * 100 + __LINE__;\n}\n" },
+        { "tri/header.c", "#include \"h.h\"\nint get(void) { return (int)sizeof(H_TEXT) * 100 + H_LINE; }\n" },
+        { "tri/h.h", "\?\?=define H_TEXT \"\?\?=\?\?-\"\n// \?\?/\n\?\?=error not here\n\?\?=define H_LINE __LINE__ \?\?/\n  + 1\n" },
+        { "tri/plain.c", "int get(void) { return (int)sizeof(H_TEXT) * 100 + H_LINE; }\n" },
+        { "tri/defined.c", "int get(void) { return (int)sizeof(TEXT); }\n" },
+    };
+    static const char* const strict[] = { "-std=c99", "-std=c11", "-std=c17" };
+    static const char* const units[] = {
+        "tri/string.c", "tri/stay.c", "tri/char.c", "tri/quote.c", "tri/escape.c", "tri/hash.c", "tri/splice.c", "tri/header.c", "-include tri/h.h tri/plain.c",
+        "'-DTEXT=\"a\?\?=\?\?/n\"' tri/defined.c",
+    };
+    // Those that the other modes compile too.
+    static const char* const both[] = { "tri/string.c", "tri/stay.c", "'-DTEXT=\"a\?\?=\?\?/n\"' tri/defined.c" };
+    char opt_driver[BUSTER_WF_FX_PATH];
+    snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
+    const char* const drivers[3] = { fx->cc, fx->extra, opt_driver };
+    wf_dr_write_files(fx, files, BUSTER_WF_FX_COUNT(files));
+    // Trigraphs at each place of a block of 64 bytes and over its end, in files that are read and mapped.
+    for (uint32_t big = 0u; big < 2u; big += 1u)
+    {
+        FILE* const fp = fopen(wf_dr_at(fx, "tri/%s.h", big != 0u ? "mapped" : "read"), "w");
+        wf_fx_need(fx, fp != NULL ? 0 : 1, "a header");
+        for (uint32_t i = 0u; i < (big != 0u ? 2000u : 200u) && fp != NULL; i += 1u)
+        {
+            fprintf(fp, "static const char s%u[] = \"%*s\?\?=%s\";\n", i, (int)(i % 67u), "", i % 3u == 0u ? "\?\?/n\?\?)" : "");
+        }
+        if (fp != NULL)
+        {
+            fprintf(fp, "static int all(void) { return __LINE__ + (int)(sizeof(s7) + sizeof(s66) + sizeof(s150)) + s63[63]; }\n");
+            fclose(fp);
+        }
+        wf_dr_writef(fx, big != 0u ? "tri/mapped.c" : "tri/read.c", "#include \"%s.h\"\nint get(void) { return all(); }\n", big != 0u ? "mapped" : "read");
+        char arguments[64];
+        for (uint32_t m = 0u; m < 2u; m += 1u)
+        {
+            snprintf(arguments, sizeof(arguments), "-w -std=%s17 tri/%s.c", m != 0u ? "gnu" : "c", big != 0u ? "mapped" : "read");
+            wf_dr_same_value(fx, arguments, NULL);
+        }
+        // Without memory for it the unit is refused, and nothing is written to the text, which is read-only where it is mapped.
+        wf_dr_refuse(fx, "no memory to replace the trigraphs in", fx->extra, "", "--no-trigraph-memory -std=c17 -c tri/%s.c -o run/v.o", big != 0u ? "mapped" : "read");
+        // The same text as the main file.
+        wf_fx_need(fx, wf_copy_file(wf_dr_at(fx, "tri/%s.h", big != 0u ? "mapped" : "read"), wf_dr_at(fx, "tri/main_text.c")) ? 0 : 1, "a copy");
+        FILE* const more = fopen(wf_dr_at(fx, "tri/main_text.c"), "a");
+        wf_fx_need(fx, more != NULL && fputs("int get(void) { return all(); }\n", more) >= 0 && fclose(more) == 0 ? 0 : 1, "a main file");
+        wf_dr_same_value(fx, "-w -std=c17 tri/main_text.c", NULL);
+        wf_dr_same_value(fx, "-w -std=gnu17 tri/main_text.c", NULL);
+        wf_dr_refuse(fx, "no memory to replace the trigraphs in", fx->extra, "", "--no-trigraph-memory -std=c17 -c tri/main_text.c -o run/v.o");
+    }
+    char arguments[256];
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(strict) * BUSTER_WF_FX_COUNT(units); i += 1u)
+    {
+        snprintf(arguments, sizeof(arguments), "-w %s %s", strict[i % 3u], units[i / 3u]);
+        wf_dr_same_value(fx, arguments, NULL);
+        const char* const want = wf_dr_value(fx, fx->cc, arguments);
+        const char* const got = wf_dr_value(fx, opt_driver, arguments);
+        if (strcmp(want, got) != 0)
+        {
+            wf_fx_fail(fx, "buster-opt %s: value %s, buster-cc's %s", arguments, got, want);
+        }
+    }
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(both); i += 1u)
+    {
+        snprintf(arguments, sizeof(arguments), "-w -std=gnu17 %s", both[i]);
+        wf_dr_same_value(fx, arguments, NULL);
+    }
+    // An escape that a trigraph begins is checked like any other one (#5917). The GNU modes see question marks and no escape.
+    for (uint32_t d = 0u; d < 3u; d += 1u)
+    {
+        wf_dr_refuse(fx, "\\x used with no following hex digits", drivers[d], "", "-std=c17 -c tri/digits.c -o run/v.o");
+        wf_dr_refuse(fx, "incomplete universal character name", drivers[d], "", "-std=c17 -c tri/name.c -o run/v.o");
+        wf_dr_need(fx, "no escape in a GNU mode", drivers[d], "", "-std=gnu17 -c tri/digits.c -o run/v.o");
+        wf_dr_need(fx, "no universal character name in a GNU mode", drivers[d], "", "-std=gnu17 -c tri/name.c -o run/v.o");
+    }
+    // The first two question marks on both sides of each 64 bytes that are looked at together, behind a byte order mark or none, in a
+    // file that ends with one or two more. Alone, and in a batch that reads its files ahead: object, depfile and value.
+    static const uint32_t places[] = { 62u, 63u, 64u, 126u, 127u, 128u, 190u, 191u, 192u, 254u, 255u, 256u, 257u };
+    wf_dr_fresh(fx, "tri/edge");
+    wf_dr_mkdir(fx, "tri/edge/alone");
+    for (uint32_t i = 0u; i < 300u; i += 1u)
+    {
+        static const char start[] = "int get(void) { return (int)sizeof(\"";
+        const bool marked = i % 2u != 0u;
+        const uint32_t place = i / 2u < BUSTER_WF_FX_COUNT(places) ? places[i / 2u] : 70u;
+        const int spaces = (int)(place - (uint32_t)strlen(start) - (marked ? 3u : 0u));
+        char path[64];
+        snprintf(path, sizeof(path), "tri/edge/e%03u.c", i);
+        wf_dr_writef(fx, path, "%s%s%*s\?\?=\"); }\n// %s", marked ? "\xef\xbb\xbf" : "", start, spaces, "", i % 4u < 2u ? "\?" : "\?\?");
+    }
+    for (uint32_t d = 0u; d < 3u; d += 1u)
+    {
+        wf_dr_need(fx, "a batch with trigraphs at the edges of blocks", "sh", "tri/edge", "-c '%s -std=c17 -MD -c e*.c'", drivers[d]);
+        for (uint32_t i = 0u; i < 2u * BUSTER_WF_FX_COUNT(places); i += 1u)
+        {
+            char name[2][64];
+            for (uint32_t dep = 0u; dep < 2u; dep += 1u)
+            {
+                snprintf(name[0], sizeof(name[0]), "tri/edge/e%03u.%c", i, dep != 0u ? 'd' : 'o');
+                snprintf(name[1], sizeof(name[1]), "tri/edge/alone/e%03u.%c", i, dep != 0u ? 'd' : 'o');
+                if (dep == 0u)
+                {
+                    wf_dr_need(fx, "one unit of it alone", drivers[d], "tri/edge", "-std=c17 -MD -MT e%03u.o -c e%03u.c -o alone/e%03u.o", i, i, i);
+                }
+                wf_dr_same(fx, drivers[d], "alone and in a batch", name[1], name[0]);
+            }
+            if (d == 0u)
+            {
+                char unit[64];
+                snprintf(unit, sizeof(unit), "-w -std=c17 tri/edge/e%03u.c", i);
+                wf_dr_same_value(fx, unit, NULL);
+            }
+        }
+    }
+    // Batches keep headers and whole preambles, whose place in the text they note: few units, and so many that they are read ahead.
+    for (uint32_t i = 0u; i < 6u; i += 1u)
+    {
+        const char* const driver = drivers[i % 3u];
+        const uint32_t count = i / 3u != 0u ? 300u : 8u;
+        wf_dr_fresh(fx, "tri/batch");
+        for (uint32_t u = 0u; u < count; u += 1u)
+        {
+            char path[64];
+            snprintf(path, sizeof(path), "tri/batch/b%03u.c", u);
+            wf_dr_writef(fx, path, "\?\?=include <stddef.h>\n#include \"../h.h\" // \?\?-\n%s\nint b%u(void) { return (int)sizeof(H_TEXT) + H_LINE + '\?\?=' + %u; }\n",
+                         u % 5u == 0u ? "\?\?=define X 1" : "", u, u);
+        }
+        wf_dr_need(fx, "a batch with trigraphs", "sh", "tri/batch", "-c '%s -std=c17 -c b*.c'", driver);
+        for (uint32_t u = 0u; u < count; u += count / 8u)
+        {
+            char batch[64];
+            snprintf(batch, sizeof(batch), "tri/batch/b%03u.o", u);
+            wf_dr_need(fx, "one unit of it alone", driver, "tri/batch", "-std=c17 -c b%03u.c -o alone.o", u);
+            wf_dr_same(fx, driver, "alone and in a batch", "tri/batch/alone.o", batch);
+        }
+        // The text is shorter than the file now, and the file is still known as the input.
+        static const char source[] = "int get(void) { return '\?\?='; }\n";
+        wf_dr_write(fx, "tri/batch/own.c", source);
+        wf_dr_refuse(fx, "the output file is an input file", driver, "tri/batch", "-std=c17 -c own.c -o own.c");
+        wf_dr_need_text(fx, driver, "tri/batch/own.c", source);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 13. driver: dense memory front compatibility (#5349)
 // ---------------------------------------------------------------------------
 
 // Runs WANT and GOT; both must exit 0 with the same standard output, which is reported otherwise.
@@ -2818,6 +3454,10 @@ static void wf_dr_dense_front_compat(WfFx* fx)
     }
 }
 
+// ---------------------------------------------------------------------------
+// 14. driver: the suite
+// ---------------------------------------------------------------------------
+
 static void wf_dr_driver(WfFx* fx)
 {
     if (wf_dr_start(fx) && wf_fx_build_checker(fx, "src/tests/compiler/manifest_tool.c", wf_dr_at(fx, "manifest_tool")))
@@ -2832,6 +3472,10 @@ static void wf_dr_driver(WfFx* fx)
         wf_dr_symlinks(fx);
         wf_dr_sizes(fx);
         wf_dr_spans(fx);
+        wf_dr_pieces(fx);
+        wf_dr_descriptors(fx);
+        wf_dr_short_reads(fx);
+        wf_dr_trigraphs(fx);
         wf_dr_byte_order_marks(fx);
         wf_dr_line_markers(fx);
         wf_dr_include_next(fx);

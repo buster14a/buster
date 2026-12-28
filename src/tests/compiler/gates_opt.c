@@ -307,6 +307,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "stmt_expr_goto", 3u, "", 0u },
     { "stmt_expr_return", 1u, "", 0u },
     { "stmt_expr_value", 1u, "", 0u },
+    { "str_address", 1u, "", 0u }, // __auto_type
     { "tls_addr", 1u, "", 0u },
     { "tls_label", 3u, "", 0u },
     { "type_quals", 1u, "", 0u },
