@@ -1014,6 +1014,24 @@ static void wf_er_recovery(WfFx* fx)
     wf_er_multiple(fx, "header token pair", "#include \"wrong.h\"\nint f(void) { return other; }\n",
                    "multi.c:1: error: unexpected '3' after 'int'\n");
 
+    wf_er_multiple(fx, "shadowed member type", "struct A { int old; };\nstruct B { int member; };\nstruct A v;\nint f(void) {\n  __auto_type v = (struct B){ bad };\n  int x = v.member;\n  _Static_assert(0, \"real\");\n  return later;\n}\n",
+                   "multi.c:5: error: use of undeclared identifier 'bad'\n"
+                   "multi.c:7: error: static assertion failed: real\n"
+                   "multi.c:8: error: use of undeclared identifier 'later'\n");
+    wf_er_multiple(fx, "shadowed constant expression", "int *v;\nvoid f(void) {\n  __auto_type v = (int)bad;\n  _Static_assert(sizeof(v) == sizeof(int), \"type changed\");\n  _Static_assert(0, \"real\");\n  later = 1;\n}\n",
+                   "multi.c:3: error: use of undeclared identifier 'bad'\n"
+                   "multi.c:5: error: static assertion failed: real\n"
+                   "multi.c:6: error: use of undeclared identifier 'later'\n");
+    wf_er_multiple(fx, "for condition preserves shadow", "int *i;\nvoid f(void){\n for (int i = 0; bad; ++i) {\n   _Static_assert(sizeof(i) == sizeof(int), \"type changed\");\n   y = i;\n }\n later = 1;\n}\n",
+                   "multi.c:3: error: use of undeclared identifier 'bad'\n"
+                   "multi.c:5: error: use of undeclared identifier 'y'\n"
+                   "multi.c:7: error: use of undeclared identifier 'later'\n");
+    wf_er_multiple(fx, "for condition preserves a real type error", "void f(void){\n for (int i = 0; bad; ++i) {\n   int x = *i;\n   y = i;\n }\n later = 1;\n}\n",
+                   "multi.c:2: error: use of undeclared identifier 'bad'\n"
+                   "multi.c:3: error: indirection requires a pointer operand\n"
+                   "multi.c:4: error: use of undeclared identifier 'y'\n"
+                   "multi.c:6: error: use of undeclared identifier 'later'\n");
+
     char source[1024] = "void f(void) {\n";
     char expected[2048] = { 0 };
     for (uint32_t i = 0u; i < 25u; i += 1u)

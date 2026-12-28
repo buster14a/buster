@@ -307,7 +307,8 @@ build/wf_gates --fixture errors build/buster-cc clang build/buster-opt # or name
   check the line itself, including a function with a wrong member before another function with a wrong name, a macro in
   an open conditional, and a missing semicolon. `wf_er_recovery` compares the entire diagnostic stream from each
   driver, including the 20-error limit, and checks for stale objects and depfiles. The driver suite checks a refusal
-  that completing the input would hide and the report of a failed manifest request with two errors.
+  that completing the input would hide and the report of a failed manifest request with two errors. The next
+  request stays unstarted until a new invocation runs it with a separate report.
 - **Errors beside refusals:** `diag/error-bodies.txt` has 38 bodies, one for each place in `-O0`'s lowering of a body whose
   error `buster-opt` lost when nothing but B1 read it. Each goes into eight functions (`wf_er_functions`): alone, held back until
   something names it, and in six that B1, K-Emit or the last step refuse. The error comes first, with `--opt-strict` too. A valid
@@ -475,11 +476,16 @@ distinguish them. A probe's own diagnostic never goes to stderr. Only compiling 
 another error, and the driver must locate it before printing it.
 
 The drivers suppress a repeated message on the same line and skip missing names that an earlier edit may have
-removed. They print at most 20 errors, with at most 40 recovery attempts including suppressed errors. Recovery stops
+removed. A removed declaration can also uncover an outer name of another type. They keep a `for` initializer
+while trying to clear its condition and increment. If a declaration is lost, they skip possible type and
+constant-expression errors on lines that mention its name.
+
+They print at most 20 errors, with at most 40 recovery attempts including suppressed errors. Recovery stops
 on success or when the driver cannot isolate the next error. The original compile still fails. A manifest keeps its
 first diagnostic in the report and includes the request ID on each line of stderr.
 
-Recovery is best effort. One edit can hide other errors in the same expression. A conditional that depends on a
+Recovery is best effort. An edit can expose a problem that the original unit did not have, and the name check
+can hide a real error. One edit can hide other errors in the same expression. A conditional that depends on a
 macro can hide a bracket from the compiler but leave it visible to the scanner. The line counts physical lines of
 the main file. For an error in a header this can be the include line. A check deferred until a function is used
 can point at the use.

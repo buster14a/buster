@@ -218,6 +218,7 @@ struct WfDiagSource
     uint32_t* ends;
     uint32_t len;
     uint32_t count;
+    bool lost_names;
 };
 
 // Only the scanners use this view. The compiler always sees the original directive text,
@@ -509,6 +510,7 @@ static void wf_diag_blank(WfDiagSource* unit, uint32_t first, uint32_t end, bool
             else
             {
                 unit->removed[p] = unit->src[p];
+                unit->lost_names = true;
                 p += 1u;
             }
         }
@@ -593,12 +595,16 @@ static bool wf_diag_erase(WfDiagSource* unit, const WfDiagStatement* stmt, uint3
     {
         const uint32_t arg = (uint32_t)(wf_skip_blank_cold(src + stmt->control + 1u) - src);
         const bool loop = memcmp(src + first, "for", 3u) == 0;
-        const bool empty = loop && stmt->semis == 2u && arg == stmt->separators[0] &&
-                           wf_skip_blank_cold(src + arg + 1u) == src + stmt->separators[1] && wf_skip_blank_cold(src + stmt->separators[1] + 1u) == src + end;
+        // Preserve the initializer while clearing the condition and increment. A
+        // variable it declares can hide an outer variable with another type.
+        const bool tail = loop && stmt->semis == 2u &&
+                          (wf_skip_blank_cold(src + stmt->separators[0] + 1u) != src + stmt->separators[1] ||
+                           wf_skip_blank_cold(src + stmt->separators[1] + 1u) != src + end);
+        const bool empty = loop && stmt->semis == 2u && !tail && arg == stmt->separators[0];
         const bool constant = !loop && src[arg] == '1' && wf_skip_blank_cold(src + arg + 1u) == src + end;
         if (arg < end && (!loop || stmt->semis == 2u) && !empty && !constant)
         {
-            wf_diag_blank(unit, arg, end, loop);
+            wf_diag_blank(unit, tail ? stmt->separators[0] + 1u : arg, end, loop && !tail);
             if (loop)
             {
                 src[stmt->separators[0]] = ';';
@@ -627,13 +633,17 @@ static bool wf_diag_erase(WfDiagSource* unit, const WfDiagStatement* stmt, uint3
         if (single && strstr(reason, "undeclared") == NULL)
         {
             memcpy(unit->removed + first, src + first, name_end - first);
+            unit->lost_names = true;
         }
-        const bool names = !ret && decl && (!init || stmt->comma < end || strstr(reason, "unexpected '") != NULL);
+        const bool multiple = stmt->comma < end || strstr(reason, "unexpected '") != NULL;
+        const bool names = !ret && decl && (!init || multiple);
         // The leading type name itself was not declared by this statement.
         const uint32_t start = init ? stmt->equal : first;
         const uint32_t record = names && !init ? name_end : start;
+        const uint32_t stop = names && !multiple && stmt->equal < end ? stmt->equal : end;
         wf_diag_blank(unit, start, record, false);
-        wf_diag_blank(unit, record, end, names);
+        wf_diag_blank(unit, record, stop, names);
+        wf_diag_blank(unit, stop, end, false);
         changed = true;
     }
     return changed;
@@ -828,32 +838,86 @@ struct WfDiagError
 };
 
 BUSTER_WF_DIAG_COLD
-static bool wf_diag_quiet(const WfDiagSource* unit, const WfDiagError* errors, uint32_t count, uint32_t line, const char* message)
+static bool wf_diag_removed(const WfDiagSource* unit, const uint8_t* name, size_t n)
 {
-    bool duplicate = false;
-    for (uint32_t i = 0u; i < count; i += 1u)
+    const uint8_t* const gone = unit->removed;
+    bool found = false;
+    for (uint32_t p = 0u; !found && n != 0u && p + n <= unit->len; p += 1u)
     {
-        if (strcmp(errors[i].text, message) == 0)
+        const uint8_t* const start = memchr(gone + p, name[0], unit->len - p - n + 1u);
+        if (start == NULL)
         {
-            duplicate = duplicate || errors[i].line == line;
+            break;
+        }
+        p = (uint32_t)(start - gone);
+        found = (p == 0u || !wf_is_name_byte(start[-1])) && !wf_is_name_byte(start[n]) && memcmp(start, name, n) == 0;
+    }
+    return found;
+}
+
+// A lost shadowing declaration may expose an outer name. Its type can then produce
+// a new constraint error or a failed assertion, with no name in the message at all.
+// Be conservative on a line that still mentions a possible lost declarator.
+BUSTER_WF_DIAG_COLD
+static bool wf_diag_depends(const WfDiagSource* unit, WfDiagSite site)
+{
+    const uint8_t* const src = unit->view;
+    bool depends = false;
+    uint32_t names = 0u;
+    for (uint32_t p = site.start; !depends && p < site.end;)
+    {
+        p = (uint32_t)(wf_skip_blank_cold(src + p) - src);
+        if (p >= site.end)
+        {
+            break;
+        }
+        if (src[p] == '"' || src[p] == '\'')
+        {
+            p = (uint32_t)wf_spl_literal(src, p, site.end).end;
+        }
+        else if (wf_is_name_byte(src[p]))
+        {
+            const uint32_t end = wf_name_end_padded(src, p, site.end);
+            if (end == p)
+            {
+                break;
+            }
+            if (src[p] < '0' || src[p] > '9')
+            {
+                names += 1u;
+                depends = names > 64u || wf_diag_removed(unit, src + p, end - p);
+            }
+            p = end;
+        }
+        else
+        {
+            p += 1u;
         }
     }
-    bool quiet = duplicate;
-    if (!quiet && (strstr(message, "undeclared") != NULL || strncmp(message, "unknown type name", 17u) == 0 ||
-                   strncmp(message, "no member named", 15u) == 0))
+    return depends;
+}
+
+BUSTER_WF_DIAG_COLD
+static bool wf_diag_quiet(const WfDiagSource* unit, const WfDiagError* errors, uint32_t count, WfDiagSite site, const char* message)
+{
+    bool quiet = false;
+    for (uint32_t i = 0u; !quiet && i < count; i += 1u)
     {
-        const char* const quote = strchr(message, '\'');
-        if (quote != NULL)
+        quiet = errors[i].line == site.line && strcmp(errors[i].text, message) == 0;
+    }
+    if (!quiet && unit->lost_names)
+    {
+        const bool missing = strstr(message, "undeclared") != NULL || strncmp(message, "unknown type name", 17u) == 0;
+        if (missing || strncmp(message, "no member named", 15u) == 0)
         {
-            const char* const name = quote + 1u;
-            const char* const end = strchr(name, '\'');
-            const size_t n = end != NULL ? (size_t)(end - name) : 0u;
-            const uint8_t* const gone = unit->removed;
-            for (uint32_t p = 0u; !quiet && n != 0u && p + n <= unit->len; p += 1u)
-            {
-                quiet = gone[p] == (uint8_t)name[0] && (p == 0u || !wf_is_name_byte(gone[p - 1u])) &&
-                        !wf_is_name_byte(gone[p + n]) && memcmp(gone + p, name, n) == 0;
-            }
+            const char* const quote = strchr(message, '\'');
+            const char* const end = quote != NULL ? strchr(quote + 1u, '\'') : NULL;
+            quiet = end != NULL && wf_diag_removed(unit, (const uint8_t*)quote + 1u, (size_t)(end - quote - 1));
+        }
+        // A missing binding cannot introduce a bad token pair.
+        if (!quiet && !missing && strncmp(message, "unexpected '", 12u) != 0)
+        {
+            quiet = wf_diag_depends(unit, site);
         }
     }
     return quiet;
@@ -929,7 +993,7 @@ static void wf_diag_report(FILE* out, WfEngine* eng, const char* path, const cha
             }
             break;
         }
-        if (count == 0u || !wf_diag_quiet(unit, errors, count, site.line, message))
+        if (count == 0u || !wf_diag_quiet(unit, errors, count, site, message))
         {
             wf_diag_print(out, path, request, site.line, message);
             errors[count].line = site.line;
@@ -983,6 +1047,8 @@ static void wf_cli_write_error(FILE* out, WfEngine* eng, const char* path, const
             }
         }
 #if BUSTER_WF_OPT
+        const bool report = eng->opt->cfg.opt_report;
+        void (*const fallback)(const char*, uint32_t, const char*) = eng->opt->fell_back;
         eng->opt->cfg.opt_report = false;
         eng->opt->fell_back = NULL;
 #endif
@@ -994,6 +1060,12 @@ static void wf_cli_write_error(FILE* out, WfEngine* eng, const char* path, const
             memcpy(original, reason, sizeof(original));
         }
         wf_diag_report(out, eng, path, request, &unit);
+#if BUSTER_WF_OPT
+        eng->opt->cfg.opt_report = report;
+        eng->opt->fell_back = fallback;
+#endif
+        eng->failed = true;
+        eng->fail_reason = reason;
         if (restore)
         {
             memcpy(eng->fail_text, original, sizeof(original));
