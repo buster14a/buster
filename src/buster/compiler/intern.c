@@ -4033,6 +4033,7 @@ static void wf_parse_ints_batch(WfEngine* eng, uint32_t seg_base, uint32_t nint1
         }
         else
         {
+#pragma clang loop vectorize(disable) unroll(disable)
             for (uint32_t j = 0u; j < 4u; j += 1u)
             {
                 const uint32_t idx = int2_idxs[k2 + j];
@@ -4044,6 +4045,17 @@ static void wf_parse_ints_batch(WfEngine* eng, uint32_t seg_base, uint32_t nint1
                 if (d0 != 0u && d1 <= 9u)
                 {
                     datas[idx] = d0 * 10u + d1;
+                }
+                else if (d0 <= 9u && ((uint8_t)(raw2 >> 8) | 0x20u) == 'u' && tile->exp_hole == 0u &&
+                         BUSTER_LIKELY(eng->i64_count < BUSTER_WF_MAX_I64_POOL))
+                {
+                    const uint32_t iid = eng->i64_count++;
+                    eng->i64_pool[iid] = (uint64_t)d0;
+                    eng->i64_type[iid] = wf_ty_scalar(2u, true);
+                    eng->i64_is_ll[iid] = 0u;
+                    wf_lit_src_put(eng, eng->i64_src, iid, datas[idx]);
+                    tile->kind[seg_base + idx] = WF_TOK_INT64;
+                    datas[idx] = iid;
                 }
                 else
                 {
@@ -4064,6 +4076,17 @@ static void wf_parse_ints_batch(WfEngine* eng, uint32_t seg_base, uint32_t nint1
         if (BUSTER_LIKELY(d0 != 0u && d1 <= 9u))
         {
             datas[idx] = d0 * 10u + d1;
+        }
+        else if (d0 <= 9u && ((uint8_t)(raw2 >> 8) | 0x20u) == 'u' && tile->exp_hole == 0u &&
+                 BUSTER_LIKELY(eng->i64_count < BUSTER_WF_MAX_I64_POOL))
+        {
+            const uint32_t iid = eng->i64_count++;
+            eng->i64_pool[iid] = (uint64_t)d0;
+            eng->i64_type[iid] = wf_ty_scalar(2u, true);
+            eng->i64_is_ll[iid] = 0u;
+            wf_lit_src_put(eng, eng->i64_src, iid, datas[idx]);
+            tile->kind[seg_base + idx] = WF_TOK_INT64;
+            datas[idx] = iid;
         }
         else
         {
@@ -4103,6 +4126,7 @@ static void wf_parse_ints_batch(WfEngine* eng, uint32_t seg_base, uint32_t nint1
         }
         else
         {
+#pragma clang loop vectorize(disable) unroll(disable)
             for (uint32_t j = 0u; j < 4u; j += 1u)
             {
                 const uint32_t idx = int3_idxs[k3 + j];
@@ -4114,6 +4138,23 @@ static void wf_parse_ints_batch(WfEngine* eng, uint32_t seg_base, uint32_t nint1
                 {
                     const uint32_t dd = d + 1u;
                     datas[idx] = ((dd & 0xffu) * 10u + ((dd >> 8) & 0xffu)) * 10u + (dd >> 16);
+                }
+                else if (tile->exp_hole == 0u && (raw4 & 0xdfffu) == 0x5830u && wf_hex_lut[p[2]] != 0u &&
+                         !(((p[2] | 0x20u) == 'e') && wf_num_is_sign(p[3])))
+                {
+                    tile->kind[seg_base + idx] = WF_TOK_SPELL;
+                }
+                else if (tile->exp_hole == 0u && ((p[2] | 0x20u) == 'u') &&
+                         (uint32_t)(p[0] - '1') <= 8u && (uint32_t)(p[1] - '0') <= 9u &&
+                         BUSTER_LIKELY(eng->i64_count < BUSTER_WF_MAX_I64_POOL))
+                {
+                    const uint32_t iid = eng->i64_count++;
+                    eng->i64_pool[iid] = (uint64_t)((uint32_t)(p[0] - '0') * 10u + (uint32_t)(p[1] - '0'));
+                    eng->i64_type[iid] = wf_ty_scalar(2u, true);
+                    eng->i64_is_ll[iid] = 0u;
+                    wf_lit_src_put(eng, eng->i64_src, iid, datas[idx]);
+                    tile->kind[seg_base + idx] = WF_TOK_INT64;
+                    datas[idx] = iid;
                 }
                 else
                 {
@@ -4134,6 +4175,11 @@ static void wf_parse_ints_batch(WfEngine* eng, uint32_t seg_base, uint32_t nint1
         {
             const uint32_t dd = d + 1u;
             datas[idx] = ((dd & 0xffu) * 10u + ((dd >> 8) & 0xffu)) * 10u + (dd >> 16);
+        }
+        else if (tile->exp_hole == 0u && (raw4 & 0xdfffu) == 0x5830u && wf_hex_lut[p[2]] != 0u &&
+                 !(((p[2] | 0x20u) == 'e') && wf_num_is_sign(p[3])))
+        {
+            tile->kind[seg_base + idx] = WF_TOK_SPELL;
         }
         else
         {
@@ -4208,6 +4254,28 @@ static void wf_parse_ints_batch(WfEngine* eng, uint32_t seg_base, uint32_t nint1
         if (BUSTER_LIKELY(p[0] != '0' && wf_parse_int_3p_fast(p, tlen, &v)))
         {
             datas[idx] = v;
+        }
+        else if (tile->exp_hole == 0u && p[0] == '0' && tlen <= 10u && (p[1] | 0x20u) == 'x' &&
+                 (tlen < 10u || (uint32_t)(p[2] - '0') <= 7u) &&
+                 !(((p[tlen - 1u] | 0x20u) == 'e') && wf_num_is_sign(p[tlen])))
+        {
+            uint64_t raw;
+            memcpy(&raw, p + 2u, 8u);
+            const uint32_t sh = (10u - tlen) << 3;
+            const uint64_t t = (raw << sh) | _bzhi_u64(UINT64_C(0x3030303030303030), sh);
+            const uint64_t th = t | UINT64_C(0x8080808080808080);
+            const uint64_t is_d = (th - UINT64_C(0x3030303030303030)) & ~(th - UINT64_C(0x3a3a3a3a3a3a3a3a));
+            const uint64_t lh = t | UINT64_C(0xa0a0a0a0a0a0a0a0);
+            const uint64_t is_a = (lh - UINT64_C(0x6161616161616161)) & ~(lh - UINT64_C(0x6767676767676767));
+            if (BUSTER_LIKELY((t & UINT64_C(0x8080808080808080)) == 0u &&
+                              ((is_d | is_a) & UINT64_C(0x8080808080808080)) == UINT64_C(0x8080808080808080)))
+            {
+                tile->kind[seg_base + idx] = WF_TOK_SPELL;
+            }
+            else
+            {
+                wf_parse_int_slow_ext(eng, tile, seg_base + idx, p, tlen);
+            }
         }
         else
         {

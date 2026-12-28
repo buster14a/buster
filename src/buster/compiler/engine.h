@@ -197,7 +197,7 @@ __asm__(
 #define BUSTER_WF_T1S_UNITY_SHIFT 13u
 #define BUSTER_WF_T1_DEFAULT_SHIFT 14u
 #define BUSTER_WF_T1_UNITY_SHIFT 15u
-#define BUSTER_WF_T1_GROW_PCT 75u
+#define BUSTER_WF_T1_GROW_PCT 55u
 
 #define BUSTER_WF_VFS_BASE(eng) ((eng)->vfs_base)
 

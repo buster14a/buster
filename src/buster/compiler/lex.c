@@ -3394,13 +3394,60 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, u
         .first = src[pos - 1u] == '\n',
     };
     bool done = false;
+    const __m512i lookup = _mm512_broadcast_i32x4(_mm_setr_epi8(1, 0, 0, '#', 0, '%', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
     while (pos < len && !done)
     {
-        const __m512i v = _mm512_loadu_si512((const void*)(src + pos));
-        const __m512i lookup = _mm512_broadcast_i32x4(_mm_setr_epi8(1, 0, 0, '#', 0, '%', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
-        const uint64_t markers = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_shuffle_epi8(lookup, v));
+        uint64_t markers = 0u;
+        while (pos + 256u <= len)
+        {
+            const __m512i v0 = _mm512_loadu_si512((const void*)(src + pos));
+            const __m512i v1 = _mm512_loadu_si512((const void*)(src + pos + 64u));
+            const __m512i v2 = _mm512_loadu_si512((const void*)(src + pos + 128u));
+            const __m512i v3 = _mm512_loadu_si512((const void*)(src + pos + 192u));
+            const uint64_t m0 = (uint64_t)_mm512_cmpeq_epi8_mask(v0, _mm512_shuffle_epi8(lookup, v0));
+            const uint64_t m1 = (uint64_t)_mm512_cmpeq_epi8_mask(v1, _mm512_shuffle_epi8(lookup, v1));
+            const uint64_t m2 = (uint64_t)_mm512_cmpeq_epi8_mask(v2, _mm512_shuffle_epi8(lookup, v2));
+            const uint64_t m3 = (uint64_t)_mm512_cmpeq_epi8_mask(v3, _mm512_shuffle_epi8(lookup, v3));
+            if (BUSTER_UNLIKELY((m0 | m1 | m2 | m3) != 0u))
+            {
+                if (m0 != 0u)
+                {
+                    markers = m0;
+                }
+                else if (m1 != 0u)
+                {
+                    pos += 64u;
+                    markers = m1;
+                }
+                else if (m2 != 0u)
+                {
+                    pos += 128u;
+                    markers = m2;
+                }
+                else
+                {
+                    pos += 192u;
+                    markers = m3;
+                }
+                break;
+            }
+            pos += 256u;
+        }
+        if (markers == 0u)
+        {
+            if (pos >= len)
+            {
+                break;
+            }
+            const __m512i v = _mm512_loadu_si512((const void*)(src + pos));
+            markers = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_shuffle_epi8(lookup, v));
+        }
         const uint64_t base = pos;
         pos += 64u;
+        if (markers == 0u)
+        {
+            continue;
+        }
         uint64_t names = wf_skip_name_candidates(src + base, markers);
         while (names != 0u && !done)
         {
