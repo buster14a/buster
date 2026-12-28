@@ -4541,6 +4541,7 @@ static void wf_pipe_sync_fe_back(WfEngine* eng, const WfEngine* fe)
     eng->pp_counter = fe->pp_counter;
     eng->pp_exp_frames = fe->pp_exp_frames; // mapped by the front end's deep expansion (#5378), unmapped by eng
     eng->pp_has_line_macros = fe->pp_has_line_macros;
+    eng->pp_has_split_parens = eng->pp_has_split_parens || fe->pp_has_split_parens;
     eng->pp_dyn_unit_bound = fe->pp_dyn_unit_bound;
     eng->pp_baked_lazy = fe->pp_baked_lazy;
     eng->inc_depth = fe->inc_depth;

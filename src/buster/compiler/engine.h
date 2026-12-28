@@ -1996,6 +1996,13 @@ enum WfMacroKind
 #define BUSTER_WF_PP_PARAM_RAW 0x08u
 #define BUSTER_WF_PP_PARAM_STR_EXP 0x10u
 #define BUSTER_WF_PP_APART 0x20u // while a plan is made: a parenthesis that no name before it calls (wf_pp_flat_set_apart_cold)
+// While a plan is made, of a parameter (the bit is a parenthesis' above): it begins or ends an argument of several tokens that `##`
+// takes. If nothing replaces it, `##` takes its neighbour.
+#define BUSTER_WF_PP_PARAM_EDGE 0x20u
+// While a plan is made, of a `##`: with its left operand begins, and with its right one ends, a chain that stands in an argument whose
+// macros are replaced (wf_flat_mark_arg_pastes).
+#define BUSTER_WF_PP_PASTE_OPENS 0x40u
+#define BUSTER_WF_PP_PASTE_CLOSES 0x80u
 
 #define BUSTER_WF_MAX_DYN_LINE BUSTER_WF_TILE_MAX // each token can need its line (#6105)
 #define BUSTER_WF_MAX_INC_DEPTH 64u
@@ -3408,6 +3415,7 @@ struct WfEngine
     bool dep_track;
     bool hdr_compose;
     bool pp_has_line_macros;
+    bool pp_has_split_parens; // a macro whose own parentheses don't match has been read (wf_pp_parens_split); it stays set, as hdr_pool's plans stay
     bool pp_baked_lazy;
     bool small_unit;
     bool is_unity;
@@ -4733,6 +4741,17 @@ struct WfPlanDep
 #define BUSTER_WF_BC_DYN 5u
 #define BUSTER_WF_BC_PASTE 6u
 #define BUSTER_WF_BC_CALL_OBJ 7u
+// A paste's payload is the number of its operands, which come next, and that of the names behind them (at BUSTER_WF_BC_PASTE_HIDES):
+// the macros written out around the paste, which what it makes can't call again.
+#define BUSTER_WF_BC_PASTE_HIDES 8u
+// Of an operand: with it ends a paste that stands in an argument whose macros are replaced, so what that made may not name a macro.
+// Of the paste: one of its operands has this.
+#define BUSTER_WF_BC_PASTE_IN_ARG (1u << 27)
+// Of an operand behind others: such a paste begins with it, and is made before it joins what is in front of it.
+#define BUSTER_WF_BC_PASTE_OPENS (1u << 26)
+// Of a parameter as an operand, and of its paste: the plan ends if nothing replaces it (BUSTER_WF_PP_PARAM_EDGE).
+#define BUSTER_WF_BC_PASTE_FILLED (1u << 24)
+#define BUSTER_WF_BC_PASTE_OPERAND ((1u << 24) - 1u)
 
 static inline uint32_t wf_bc_make(uint32_t op, uint32_t payload)
 {
