@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // C17 5.2.4.1's limits (#5607, #6202): 127 parameters and arguments, a macro with 127 parameters, 63 struct definitions inside
-// one another, and 12 pointers, arrays and functions in a declarator. Calls go to clang's code and come from it.
+// one another, and 12 pointers, arrays and functions in a declarator, dimensions alone among them. Calls go to clang's code and come
+// from it.
 #include <stdarg.h>
+#include <string.h>
 #include "limits.h"
 
 LIM_MIXED(lim_ours_mixed)
@@ -180,4 +182,40 @@ int lim_mixed_declarators(void)
     const int same = _Generic(&local, int* (*(*(*(*(*(**)[2])(void))[2])(void))[2])(void): 2, default: 0);
     return first * 100 + lim_through((int* (*(*(*(*(*(*)[2])(void))[2])(void))[2])(void))(void*)lim_twelve) * 10 + same +
            (int)sizeof(*local) + (int)sizeof(*(*(*local)[1])());
+}
+
+// Twelve dimensions, in a declarator and in typedefs, whose elements say the array's alignment.
+#define LIM_TWELVE [2][1][3][1][2][1][1][2][1][1][2][3]
+typedef short lim_d6[1][2][1][1][2][3];
+typedef lim_d6 lim_d12[2][1][3][1][2][1];
+
+struct lim_dimensions
+{
+    char before;
+    short spelled LIM_TWELVE;
+    char between;
+    lim_d12 named;
+    char after;
+};
+
+static short lim_element(short a LIM_TWELVE, int i)
+{
+    return a[1][0][i][0][1][0][0][1][0][0][1][2];
+}
+
+long lim_dimension_values(void)
+{
+    static struct lim_dimensions s;
+    short local LIM_TWELVE = { 0 };
+    int n = 0;
+    for (short* p = (short*)local; p != (short*)(&local + 1); p += 1)
+    {
+        n += 1;
+        *p = (short)n;
+    }
+    memcpy(s.spelled, local, sizeof(local));
+    memcpy(s.named, s.spelled, sizeof(short LIM_TWELVE));
+    const int same = _Generic(&s.spelled, lim_d12*: 1, default: 0);
+    return (long)sizeof(s) * 1000000 + (long)__builtin_offsetof(struct lim_dimensions, named) * 1000 + lim_element(s.named, 2) + lim_element(local, 1) + same +
+           (long)_Alignof(short LIM_TWELVE) + (long)sizeof(s.spelled[0][0]);
 }

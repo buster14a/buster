@@ -255,6 +255,11 @@ Part of [the wavefront guide](wavefront.md).
   - **Without braces**, a union takes one value or one member's: `wf_init_field_after_cold` steps every walk behind it,
     also when it starts with a bit-field or holds an anonymous struct.
   - `buster-opt` refuses a function where a designator changes a union's member, or may, so it gets `-O0`'s code.
+- `limits.c` ([#5607](https://github.com/buster14a/buster/issues/5607)): C17 5.2.4.1's limits. 127 parameters of ten types, among them
+  structs in registers and in memory, `long double` and `__int128`, go from our code to clang's and back, through a prototype, a
+  pointer, an old-style definition and `...`. The last digit of a parameter's number says its type, so a wrong value names its place. A
+  macro has 127 parameters, a struct 63 definitions inside one another, and declarators have 12 pointers, 12 levels of
+  pointers, arrays and functions, and 12 dimensions, whose elements say how the array is aligned in a struct.
 - `wide.c` (#5310): constant byte offsets at and past the signed 32-bit limit, from a literal subscript
   (pointer, stack array, global array, a pointer held in a frame slot or a global), pointer `+`/`-` a
   constant, `+=`/`-=`, and a member offset after a subscript. The final displacement is computed at full

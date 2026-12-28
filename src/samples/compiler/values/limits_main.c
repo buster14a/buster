@@ -15,6 +15,7 @@ long lim_macro(void);
 long lim_nested(void* p);
 int lim_pointers(void);
 int lim_mixed_declarators(void);
+long lim_dimension_values(void);
 
 LIM_MIXED(lim_clang_mixed)
 LIM_OLD(lim_clang_old)
@@ -43,5 +44,6 @@ int main(void)
     printf("%ld\n", lim_nested(nested));
     printf("%d\n", lim_pointers());
     printf("%d\n", lim_mixed_declarators());
+    printf("%ld\n", lim_dimension_values());
     return 0;
 }

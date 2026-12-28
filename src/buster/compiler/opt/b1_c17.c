@@ -761,7 +761,7 @@ static uint32_t wf_b1d_add_dim(WfEngine* eng, uint32_t* dims, uint32_t nd, bool 
     }
     else
     {
-        wf_b1_invalid(eng, "a declarator with more than eight array dimensions in a row is not supported");
+        wf_b1_invalid(eng, "a declarator with more than sixteen array dimensions in a row is not supported");
     }
     return nd;
 }
