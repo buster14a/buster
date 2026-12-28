@@ -6302,7 +6302,20 @@ static uint32_t wf_pp_spell_tok_cold(const WfEngine* eng, const WfPpTok* t, uint
         const uint8_t k = t->kind;
         if (k == WF_TOK_IDENT || k == WF_TOK_MACRO_IDENT || k == WF_TOK_PP_NUMBER || (k >= WF_TOK_KW_FIRST && k <= WF_TOK_KW_LAST))
         {
-            const uint32_t id = t->data;
+            uint32_t id = t->data;
+#if !BUSTER_WF_CXX
+            if (id == 0u && k >= WF_TOK_KW_FIRST && k <= WF_TOK_KW_LAST)
+            {
+                for (uint32_t j = 1u; j <= BUSTER_WF_KW_COUNT; j += 1u)
+                {
+                    if (wf_kw_tok_kind[j] == k)
+                    {
+                        id = j;
+                        break;
+                    }
+                }
+            }
+#endif
             if (id != 0u && id < BUSTER_WF_MAX_IDENTS)
             {
                 const uint32_t sl = (uint32_t)eng->ident_str_len[id];
