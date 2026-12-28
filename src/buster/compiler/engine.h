@@ -2552,7 +2552,17 @@ struct WfJumpScope
         uint32_t close;
         uint32_t loop;
         uint32_t peak; // pending ifs and dos in a cached for or switch
+        uint32_t computed; // at a list's opening brace, the next indirect jump
     };
+};
+
+// Only a jump back to a label in this statement expression can see one of its objects again.
+typedef struct WfJumpExpr WfJumpExpr;
+struct WfJumpExpr
+{
+    uint32_t end;
+    uint32_t back;
+    bool placed;
 };
 
 typedef struct WfJumpFacts WfJumpFacts;
@@ -2580,6 +2590,7 @@ struct WfJumpFacts
     uint32_t last_addressed;
     WfJumpTarget* targets;
     WfJumpScope* scopes;
+    WfJumpExpr expr;
 #if BUSTER_WF_OPT
     const uint8_t* stored;
     uint64_t* repeat; // bit t - 1 marks a token that B1's stack allocator could revisit

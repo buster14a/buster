@@ -316,7 +316,7 @@ owner object       WfInitFn.* WfInitSection.* WfLabelDataFixup.* WfSecObj.* WfSy
 owner encode       WfFnSymFixup.* WfRawReloc.*
 owner pp           WfDepExtra.* WfHdrCont.* WfIncFrame.* WfMacroSaved.* WfPhase2State.* WfPpStreamArgs.*
 owner lower        WfAttrMemo.* WfCleanup.* WfCtrlFrame.* WfGotoLabel.* WfInitFrame.* WfInitRep.* WfPhraseMemo.* WfStreamInit.* WfSwitchFrame.* \
-                   WfTagUndo.* WfUndo.* WfJumpFacts.* WfJumpName.* WfJumpTarget.* WfJumpScope.*
+                   WfTagUndo.* WfUndo.* WfJumpFacts.* WfJumpName.* WfJumpTarget.* WfJumpScope.* WfJumpExpr.*
 owner lex          WfEngine.raw_byte* WfEngine.lex_in_raw_init WfEngine.lex_raw_need_comma WfEngine.lex_hash_pos WfEngine.pp_skip_else \
                    WfEngine.pp_skip_deep
 owner lower        WfEngine.expr_* WfEngine.call_leaf_* WfEngine.addr_taken_ids WfEngine.cur_param_* WfEngine.cur_fn_name_* WfEngine.fn_next_* \

@@ -16,6 +16,7 @@
 static inline void wf_jump_begin(WfEngine* eng, uint32_t start, uint32_t end, bool stored)
 {
     WfJumpFacts* const j = &eng->jumps;
+    j->expr = (WfJumpExpr){ 0 };
 #if !BUSTER_WF_OPT
     (void)stored;
 #else
@@ -164,25 +165,17 @@ static WfJumpFacts* wf_jump_origins_cold(WfEngine* eng)
 static inline void wf_jump_place(WfEngine* eng, WfJumpName* name)
 {
     WfJumpFacts* const j = &eng->jumps;
+    if (j->expr.end != 0u)
+    {
+        // A goto into a statement expression is invalid. No label already placed outside
+        // can keep an object inside alive. The final operand is still inside, though.
+        (void)wf_jump_origins_cold(eng);
+        j->expr.placed = true;
+        j->expr.back = name->last > j->expr.back ? name->last : j->expr.back;
+    }
     name->placed = j->reading;
     j->placed = true;
     j->back = name->last > j->back ? name->last : j->back;
-}
-
-// A list at p may run again in the same block if a later jump reaches a label already placed (#6323).
-// An indirect jump may reach any such label. The caller checks for names in the list only on a crossing.
-BUSTER_WF_PRESERVE_END_COLD_OZ
-static bool wf_jump_back_cold(WfEngine* eng, uint32_t p)
-{
-    BUSTER_WF_JUMP_COUNT(eng, jump_lists, 1u);
-    WfJumpFacts* const j = &eng->jumps;
-    bool back = false;
-    if (j->current && j->placed && p < j->end)
-    {
-        (void)wf_jump_origins_cold(eng);
-        back = j->back >= p || j->computed >= p;
-    }
-    return back;
 }
 
 // On ill-formed input a jump can see several definitions at different stack depths. Preserve the earlier
@@ -374,6 +367,7 @@ static WfJumpScope* wf_jump_scopes_cold(WfEngine* eng)
             uint32_t parens[257] = { 0 };
             uint32_t bracket = 0u;
             uint32_t next = end;
+            uint32_t computed = end;
             for (uint32_t t = end; t > start + 1u;)
             {
                 BUSTER_WF_JUMP_COUNT(eng, jump_scope_tokens, 1u);
@@ -393,6 +387,11 @@ static WfJumpScope* wf_jump_scopes_cold(WfEngine* eng)
                 else if (k == WF_TOK_LBRACE)
                 {
                     s->past = block < end ? block + 1u : end;
+                    s->computed = computed;
+                }
+                else if (k == WF_TOK_KW_GOTO && kinds[t + 1u] == WF_TOK_STAR)
+                {
+                    computed = t;
                 }
                 else if (k == WF_TOK_RPAREN)
                 {
@@ -436,6 +435,35 @@ static WfJumpScope* wf_jump_scopes_cold(WfEngine* eng)
         }
     }
     return j->end <= BUSTER_WF_TILE_MAX ? j->scopes : NULL;
+}
+
+// Only a later jump to a label already placed can make a list run again (#6323).
+// An indirect jump can reach any such label. If the last one is outside the expression,
+// use the same reverse index as the scope checks to find the next one after this brace.
+BUSTER_WF_PRESERVE_END_COLD_OZ
+static bool wf_jump_back_cold(WfEngine* eng, uint32_t p)
+{
+    BUSTER_WF_JUMP_COUNT(eng, jump_lists, 1u);
+    WfJumpFacts* const j = &eng->jumps;
+    bool back = false;
+    if (j->current && j->placed && p < j->end)
+    {
+        if (j->expr.end == 0u)
+        {
+            (void)wf_jump_origins_cold(eng);
+            back = j->back >= p || j->computed >= p;
+        }
+        else if (j->expr.placed)
+        {
+            back = j->expr.back >= p || j->computed >= p;
+            if (j->expr.back < p && j->computed >= j->expr.end && eng->tile->kind[p] == WF_TOK_LBRACE)
+            {
+                const WfJumpScope* const scopes = wf_jump_scopes_cold(eng);
+                back = scopes == NULL || scopes[p].computed < j->expr.end;
+            }
+        }
+    }
+    return back;
 }
 
 // For the outermost block the function end is already known, even in a clipped reader.

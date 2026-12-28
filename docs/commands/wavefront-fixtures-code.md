@@ -249,7 +249,9 @@ Part of [the wavefront guide](wavefront.md).
   both readers track the last direct jump to a label already placed and the last computed jump. Only a crossing
   requires looking for a name in the list. The fixture checks a label placed after an earlier query and a compound
   literal read through an alias on computed re-entry. The self gate compares both drivers' objects on either side of
-  the old 65,536-token cutoff, with and without a real back edge.
+  the old 65,536-token cutoff, with and without a real back edge. A statement expression keeps its own
+  record of placed labels through its final operand. In `opt/exec/jump_lists.c` the self gate checks that
+  an outer jump needs no second array slot and that jumps within the expression preserve the old value.
 - `value_type.c` ([#5853](https://github.com/buster14a/buster/issues/5853)): who uses the value of an operation gets it in
   the operation's type, already converted. An assignment to a `char` or `short` in memory, in 28 contexts and at seven
   places: the hot store in `wf_eval_expr` leaves the right operand as the value where the assignment ends its expression,

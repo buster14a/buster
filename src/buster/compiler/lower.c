@@ -13763,6 +13763,8 @@ static WfVal wf_eval_stmt_expr_cold(WfEngine* eng, uint32_t p, uint32_t end, uin
         .outer = eng->stmt_expr,
     };
     eng->stmt_expr = &scope;
+    const WfJumpExpr saved_jumps = eng->jumps.expr;
+    eng->jumps.expr = (WfJumpExpr){ .end = blk_end };
 
     // Check if the final statement before `}` is a value-producing expression statement.
     uint32_t last_semi = blk_end;
@@ -13832,6 +13834,7 @@ static WfVal wf_eval_stmt_expr_cold(WfEngine* eng, uint32_t p, uint32_t end, uin
         res = wf_release_vlas_cold(eng, saved_cleanups, res);
     }
     eng->stmt_expr = scope.outer;
+    eng->jumps.expr = saved_jumps;
 
     // A value or an address in one of the saved registers moves out of the way of its restore.
     const uint8_t res_reg = wf_val_reg(res);

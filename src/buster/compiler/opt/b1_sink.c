@@ -1763,7 +1763,10 @@ static uint32_t wf_sink_eval_lparen_type(WfB1SinkCtx* sink, uint32_t* p_io, uint
                 const uint32_t saved_ct = sink->cast_top;
                 sink->cast_top = saved_ct + ((*d_osp_io >> 20) & 15u);
                 sink->stmt_last_val = wf_b1_make_imm_i(0, wf_ty_void());
+                const WfJumpExpr saved_jumps = eng->jumps.expr;
+                eng->jumps.expr = (WfJumpExpr){ .end = inner_end };
                 wf_lower_function_body_fast(eng, eng->tile, p + 2u, inner_end);
+                eng->jumps.expr = saved_jumps;
                 sink->cast_top = saved_ct;
                 sink->live_depth = saved_ld;
                 *out_val = sink->stmt_last_val;
