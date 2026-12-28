@@ -977,70 +977,6 @@ static void wf_structure_tile(WfEngine* eng)
     tile->has_amp = (amp_any != 0u);
 }
 
-// Lean 64-wide structural scan for already-validated deferred function bodies: skips spelled-int restoration,
-// stray checks, pair validation, and file-scope-only bitmasks (top_end/rbrace_b0/rparen_p0).
-BUSTER_WF_WARM_FE
-static void wf_structure_deferred_body(WfEngine* eng)
-{
-    WfTile* const tile = eng->tile;
-    const uint32_t count = tile->count;
-    const uint8_t* const kinds = tile->kind;
-    uint8_t* const bdepth = tile->brace_depth;
-    uint8_t* const pdepth = tile->paren_depth;
-
-    const __m512i v_lb = _mm512_set1_epi8(WF_TOK_LBRACE);
-    const __m512i v_rb = _mm512_set1_epi8(WF_TOK_RBRACE);
-    const __m512i v_lp = _mm512_set1_epi8(WF_TOK_LPAREN);
-    const __m512i v_rp = _mm512_set1_epi8(WF_TOK_RPAREN);
-    const __m512i v_rbr = _mm512_set1_epi8(WF_TOK_RBRACKET);
-    const __m512i v_semi = _mm512_set1_epi8(WF_TOK_SEMI);
-    const __m512i v_amp = _mm512_set1_epi8(WF_TOK_AMP);
-    const __m512i v_comma = _mm512_set1_epi8(WF_TOK_COMMA);
-    const __m512i v_id = _mm512_set1_epi8(WF_TOK_IDENT);
-    const __m512i v_one = _mm512_set1_epi8(1);
-    const __m512i v_three = _mm512_set1_epi8(3);
-    __m128i running = _mm_setzero_si128();
-    uint64_t prev_val = 0u;
-    uint64_t amp_any = 0u;
-
-    for (uint32_t i = 0u; i < count; i += 64u)
-    {
-        const uint32_t w = i >> 6;
-        const __m512i vk = _mm512_loadu_si512((const void*)(kinds + i));
-        const __mmask64 mb_l = _mm512_cmpeq_epi8_mask(vk, v_lb);
-        const __mmask64 mb_r = _mm512_cmpeq_epi8_mask(vk, v_rb);
-        const __mmask64 mp_l = _mm512_cmpeq_epi8_mask(vk, v_lp);
-        const __mmask64 mp_r = _mm512_cmpeq_epi8_mask(vk, v_rp);
-        const __mmask64 m_semi = _mm512_cmpeq_epi8_mask(vk, v_semi);
-        const __mmask64 m_amp = _mm512_cmpeq_epi8_mask(vk, v_amp);
-        const __mmask64 m_comma = _mm512_cmpeq_epi8_mask(vk, v_comma);
-        const uint64_t m_id = (uint64_t)_mm512_cmpeq_epi8_mask(vk, v_id);
-        const uint64_t m_val = (uint64_t)_mm512_cmplt_epu8_mask(_mm512_sub_epi8(vk, v_one), v_three) |
-                               (uint64_t)_mm512_cmpeq_epi8_mask(vk, v_rbr);
-
-        const WfDepths depths = wf_scan_depths(running, mb_l, mb_r, mp_l, mp_r);
-        running = depths.next;
-        _mm512_store_si512((void*)(bdepth + i), depths.braces);
-        _mm512_store_si512((void*)(pdepth + i), depths.parens);
-
-        tile->semi_mask[w] = (uint64_t)m_semi;
-        const uint64_t amp_w = (uint64_t)m_amp & ~((m_val << 1) | prev_val) & (((m_id | (uint64_t)mp_l) >> 1) | (UINT64_C(1) << 63));
-        tile->amp_mask[w] = amp_w;
-        amp_any |= amp_w;
-        tile->comma_mask[w] = (uint64_t)m_comma;
-        tile->rparen_mask[w] = (uint64_t)mp_r;
-        prev_val = m_val >> 63;
-    }
-    eng->carry_brace = (uint8_t)_mm_extract_epi8(running, 0);
-    eng->carry_paren = (uint8_t)_mm_extract_epi8(running, 8);
-    const uint32_t w_end = (count + 63u) >> 6;
-    tile->semi_mask[w_end] = ~UINT64_C(0);
-    tile->amp_mask[w_end] = ~UINT64_C(0);
-    tile->comma_mask[w_end] = ~UINT64_C(0);
-    tile->rparen_mask[w_end] = ~UINT64_C(0);
-    tile->has_amp = (amp_any != 0u);
-}
-
 BUSTER_WF_PRESERVE_COLD_OZ
 static uint32_t wf_next_bit_slow(const uint64_t* mask, uint32_t w, uint32_t end)
 {
@@ -38075,7 +38011,7 @@ static void wf_emit_one_deferred_inline_cold(
                 tile->count = own_count;
                 eng->carry_brace = 0u;
                 eng->carry_paren = 0u;
-                wf_structure_deferred_body(eng);
+                wf_structure_tile(eng);
             }
         }
         if (params_lazy)
@@ -38128,7 +38064,7 @@ static void wf_emit_one_deferred_inline_cold(
             if (BUSTER_LIKELY(data_packed))
             {
                 // Expand unified packed body (`kind` + payload-only `data` in `eng->inl_data`) into L1/L2-hot
-                // `own_kind`/`own_data` so `wf_structure_deferred_body` gets 64B-aligned kinds and lowering stays cache-hot.
+                // `own_kind`/`own_data` so `wf_structure_tile` gets 64B-aligned kinds and lowering stays cache-hot.
                 wf_inl_expand_data_cold((const uint8_t*)eng->inl_data + d->tok_off, eng->inl_data + d->data_off,
                                         own_kind, own_data, d->tok_count);
                 memset(own_kind + d->tok_count, 0, BUSTER_WF_TILE_PAD);
@@ -38144,7 +38080,7 @@ static void wf_emit_one_deferred_inline_cold(
             bpos = 0u;
             eng->carry_brace = 0u;
             eng->carry_paren = 0u;
-            wf_structure_deferred_body(eng);
+            wf_structure_tile(eng);
         }
         eng->decl_is_weak = false;
         const uint8_t unit_pack = eng->pragma_pack;

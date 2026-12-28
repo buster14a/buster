@@ -25889,7 +25889,7 @@ static uint32_t wf_pp_expand_tile(WfEngine* eng, uint32_t start_count, bool is_e
         if (detach_pos != UINT32_MAX)
         {
             const uint32_t tail_rem = count - detach_pos;
-            if (eng->use_dense_huge && !eng->batch_mode && detach_pos < tail_rem && tile->alt_kind != NULL && tile->alt_data != NULL)
+            if (eng->use_dense_huge && !eng->batch_mode && count <= 53248u && detach_pos < tail_rem && tile->alt_kind != NULL && tile->alt_data != NULL)
             {
                 if (detach_pos > 0u)
                 {

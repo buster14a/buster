@@ -980,7 +980,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
     const bool use_work_huge = (!is_small && !is_medium) || (init_flags & BUSTER_WF_INIT_DENSE_TILE) != 0u;
     const bool is_large_4m = (init_flags & BUSTER_WF_INIT_LARGE_4M) != 0u;
     const bool use_dense_huge = (!is_small && !is_medium);
-    const uint64_t dense_slab_bytes = is_unity ? (BUSTER_WF_HUGE_PAGE * 6u) : (is_large_4m ? (BUSTER_WF_HUGE_PAGE * 2u) : BUSTER_WF_HUGE_PAGE);
+    const uint64_t dense_slab_bytes = is_unity ? (BUSTER_WF_HUGE_PAGE * 5u) : (is_large_4m ? (BUSTER_WF_HUGE_PAGE * 2u) : BUSTER_WF_HUGE_PAGE);
     eng->use_dense_huge = use_dense_huge;
     // Keep the 192 MiB source capacity when borrowing part of the header area.
     // The main file still grows only up to the 96 MiB header boundary.
@@ -1280,9 +1280,8 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         if (eng->tile != NULL)
         {
             const uint64_t tsz = (uint64_t)(BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD);
-            WfSlab* const b1d_s = is_unity ? ds : s;
-            uint8_t* const b1d = (uint8_t*)wf_slab_alloc(b1d_s, tsz * 4u + 704u, 64u);
-            WfSlab* const b1k_s = (use_dense_huge && !is_batch_tier) ? ds : s;
+            uint8_t* const b1d = (uint8_t*)wf_slab_alloc(s, tsz * 4u + 704u, 64u);
+            WfSlab* const b1k_s = (use_dense_huge && !is_batch_tier && !is_unity) ? ds : s;
             uint8_t* const b1k = (uint8_t*)wf_slab_alloc(b1k_s, tsz + 704u, 64u);
             eng->tile->buf1_data = b1d != NULL ? (uint32_t*)(b1d + 192u) : NULL;
             eng->tile->buf1_kind = b1k != NULL ? (b1k + 704u) : NULL;
