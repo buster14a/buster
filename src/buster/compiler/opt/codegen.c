@@ -314,8 +314,12 @@ static void wf_opt_forget_function_cold(uint32_t id)
 static uint32_t wf_opt_codegen_named(WfEngine* eng, const char* name, uint32_t len)
 {
     const uint32_t id = wf_pp_intern_raw(eng, (const uint8_t*)name, len);
-    const uint32_t known = eng->ident_sym_idx[id];
-    return known != 0u ? known : wf_intern_undef_sym_cold(eng, id);
+    uint32_t sym = eng->ident_sym_idx[id];
+    if (BUSTER_UNLIKELY(sym != 0u && wf_library_function_find_cold(name, len) != NULL && wf_sym_is_object_cold(eng, &eng->syms[sym])))
+    {
+        sym = wf_add_sym_id(eng, id, SHN_UNDEF, 0u, 0u, STB_GLOBAL, STT_NOTYPE); // the library's, beside a static object (#6555)
+    }
+    return sym != 0u ? sym : wf_intern_undef_sym_cold(eng, id);
 }
 
 // A section of the object that globals go to: its bytes, or NULL where it has only a size, and how far it goes.
