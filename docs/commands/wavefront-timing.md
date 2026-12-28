@@ -50,14 +50,17 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
     one is the oldest some day. Until then a long one can go for hours without a turn while shorter ones come.
   - **`exclusive.sh` still grants the machine alone,** one hold at a time and in the order of the requests. CI and everything else
     ask there as before, and can have one hold of each comparison in front of them.
-  - **Who asked isn't who is timed.** `exclusive.sh` names the comparison whose request it was. Which one has the hold is in the
-    `run.log` of that one: its hold writes there, whoever serves it. What `exclusive.sh` said to a request is in `line.log`.
+  - **Who asked isn't who is timed.** `exclusive.sh` names the comparison whose request it was. The one that has the hold says so in its
+    own `run.log`, with the name of the one that asked. What `exclusive.sh` said to a request is in `line.log`.
+  - **A hold is its comparison's own, whoever asked:** it has its controller's environment, directory, CPUs, limits and priority, and
+    otherwise doesn't start, which is a failed hold.
   - **A failed hold** pauses for 30 s, and others go meanwhile. A controller that ends or is stopped (`SIGSTOP`) keeps nobody. A
     stopped one gets one more hold at most until it goes on.
   - **A comparison that is finished ends at once.** Its last request stays at `exclusive.sh` and serves somebody else. So a
-    `wf_bench --line serve` whose comparison is over is no mistake, and needs its directory until then.
+    `wf_bench --line serve` whose comparison is over is no mistake. If its directory is gone by then, it serves nobody.
 
-  The line is `~/buster-fast-bench/.wf-turns`, with a ticket for each controller and the count of the turns. Leave its files alone: a
+  The line is `~/buster-fast-bench/.wf-turns`, with a ticket for each controller and the count of the turns. A ticket has a command
+  that others run, so the directory belongs to one user (mode 0700), and `wf_bench` refuses any other. Leave its files alone: a
   dead controller's ticket is removed by the next one that looks. A `wf_bench` from before the line asks `exclusive.sh` for
   itself, and those of December 28, 2026 have a line of their own (`.wf-line`), of which only one asks at a time. That one place
   is all they have, so merge `main` before you send a comparison.
@@ -78,16 +81,18 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
   the tab-separated clock rows. The rest of the log can name other sessions.
 
   ```sh
-  awk -F '\t' '$1=="sweep-clock-v1" && NF==8' run.log >clocks.tsv
+  awk -F '\t' '$1=="sweep-clock-v2" && NF==8' run.log >clocks.tsv
   ```
 
-  The columns are `sweep-clock-v1`, manifest ID, `run.turn` (16 and 8 hex digits, turn zero for the controller),
+  The columns are `sweep-clock-v2`, manifest ID, `run.turn` (16 and 8 hex digits, turn zero for the controller),
   event, begin and end in `CLOCK_MONOTONIC_RAW` nanoseconds on this boot, index and status. A point repeats its
   time. Join on machine, boot, manifest and run, then turn. Keep a missing end or a mismatched key separate.
 
   - `start`, `queue`, `admit` and `end` cover the controller. `queue` and `admit` are the same moment.
-    `request` to `return` is from joining the line until the end of the hold, so it includes the wait for the turn. `pause` to
-    `resume` is the sleep after a failed hold, or nothing.
+    `request` to `return` is from asking for a turn until the controller hears of the hold's end, so it includes the wait in the line.
+    `pause` to `resume` is the sleep after a failed hold, or nothing. In `sweep-clock-v1` the wait in the line was between
+    `queue` and `admit` and between `pause` and `resume`, and `request` to `return` was the call of `exclusive.sh` alone. So don't
+    compare the spans of the two.
     `return` and `pause` carry the hold's status. Three consecutive failures still stop the run.
   - `entry` begins the inner command **after** the lock and any settling. Request to entry includes both, the wait in
     the line and process startup. A true lock wait needs an independent observation of blocking and acquisition.

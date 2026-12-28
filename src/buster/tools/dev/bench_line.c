@@ -15,20 +15,29 @@
 //
 // The line is a directory. Each controller has a ticket there, with its time left and how to do a hold of its, and keeps the ticket's file
 // locked while it lives. So a ticket that can be locked is a dead one's and is removed. Whoever serves a turn has the machine, so there is
-// only one at a time and nothing else needs a lock: it chooses a ticket, notes that its controller doesn't wait any more, does the hold
-// with that controller's output, and tells it the status by a signal. Nobody polls. A controller that is stopped gets one hold and isn't
-// chosen again before it goes on. If the server dies, the controller's own request comes back some day and finds that out.
+// only one at a time. It chooses a ticket, notes that its controller doesn't wait any more, does the hold, and tells the controller the
+// status by a signal, with the number of the turn, so that a late one isn't taken for another hold's. Nobody polls. A controller that is
+// stopped gets one hold and isn't chosen again before it goes on. If the server dies, the controller's own request comes back some day and
+// finds that out. None of this says that anything was timed: only the samples and their receipts do.
 //
-// A comparison that is finished ends at once. Its last request stays at exclusive.sh and serves whoever is first then.
+// A hold is the comparison's own in everything but its parent, which has the machine's lock: it has its controller's environment,
+// directory, CPUs, limits, priority and output (wfl_adopt), or it doesn't start. A ticket has a command that others run. So the line and its files
+// belong to one user and nobody else may read or write there (wfl_expect_private).
+//
+// A comparison that is finished ends at once and takes its ticket along, so nothing does a hold of its again. Its last request stays at
+// exclusive.sh and serves whoever is first then, or nobody if its wf_bench is gone.
 // Layout: the tickets; who is first; serving a turn; joining and waiting for a hold; the self-test.
 
 #include <dirent.h>
 #include <signal.h>
 #include <sys/file.h>
+#include <sys/pidfd.h>
 #include <sys/prctl.h>
+#include <sys/resource.h>
 
 #define BUSTER_WFL_OLDEST 4u // every so many turns the one that joined first is first
 #define BUSTER_WFL_AGAIN_MS 500u // so long a server waits for the one that it has served to come back into the line
+#define BUSTER_WFL_LOOK_S 300 // so often a controller that hears nothing looks what has become of its hold
 #define BUSTER_WFL_ENDED (SIGRTMIN + 3) // tells a controller that a hold of its has ended, with the status
 
 typedef struct WflTicket WflTicket;
@@ -39,6 +48,7 @@ struct WflTicket
     double left;    // seconds of the machine, about
     int waits;      // for a hold, not during one or a pause
     long controller;
+    unsigned turn;  // of the controller, counted from 1
     char hold[3u * 4096u]; // the command that does one
 };
 
@@ -51,6 +61,7 @@ struct WflLine
     const char* comparison;
     uint64_t joined;
     int ticket;
+    unsigned turn;
     pid_t request; // at exclusive.sh, or 0
 };
 
@@ -76,12 +87,39 @@ static void wfl_nap(unsigned milliseconds)
     }
 }
 
+// Its controller and a server both write a ticket. Each has this lock for as long as it reads one and writes it back. It's independent of the
+// one by which the controller lives.
+static void wfl_edit(int file, bool begins)
+{
+    struct flock range = { .l_type = begins ? F_WRLCK : F_UNLCK, .l_whence = SEEK_SET };
+    int status = -1;
+    do
+    {
+        status = fcntl(file, F_OFD_SETLKW, &range);
+    }
+    while (status != 0 && errno == EINTR);
+    if (status != 0)
+    {
+        wfb_corpora_die("can't lock a ticket: %s", strerror(errno));
+    }
+}
+
+// Ends this process if the line isn't this user's alone.
+static void wfl_expect_private(const char* directory)
+{
+    struct stat status;
+    if (lstat(directory, &status) != 0 || !S_ISDIR(status.st_mode) || status.st_uid != geteuid() || (status.st_mode & 077u) != 0u)
+    {
+        wfb_corpora_die("%s has to be a directory of this user's that nobody else can use", directory);
+    }
+}
+
 // The first line of a ticket is always as long, so that a new one covers the old one whole. The command behind it can change its length.
 static void wfl_write_ticket(int file, const WflTicket* ticket)
 {
     char text[sizeof(ticket->hold) + 128u];
-    const int length = snprintf(text, sizeof(text), "%020llu %020llu %012.1f %d %010ld\n%s\n", (unsigned long long)ticket->joined, (unsigned long long)ticket->asked, ticket->left, ticket->waits,
-                                ticket->controller, ticket->hold);
+    const int length = snprintf(text, sizeof(text), "%020llu %020llu %012.1f %d %010ld %010u\n%s\n", (unsigned long long)ticket->joined, (unsigned long long)ticket->asked, ticket->left,
+                                ticket->waits, ticket->controller, ticket->turn, ticket->hold);
     if (length >= (int)sizeof(text) || pwrite(file, text, (size_t)length, 0) != length || ftruncate(file, length) != 0)
     {
         wfb_corpora_die("can't write a ticket: %s", strerror(errno));
@@ -96,7 +134,7 @@ static bool wfl_read_ticket(int file, WflTicket* ticket)
     unsigned long long asked = 0u;
     int start = 0;
     text[length > 0 ? length : 0] = '\0';
-    bool read = sscanf(text, "%llu %llu %lf %d %ld%n", &joined, &asked, &ticket->left, &ticket->waits, &ticket->controller, &start) == 5 && text[start] == '\n';
+    bool read = sscanf(text, "%llu %llu %lf %d %ld %u%n", &joined, &asked, &ticket->left, &ticket->waits, &ticket->controller, &ticket->turn, &start) == 6 && text[start] == '\n';
     const size_t size = read ? strlen(text + start + 1) : 0u;
     read = read && size > 1u && size <= sizeof(ticket->hold) && text[(size_t)start + size] == '\n';
     if (read)
@@ -152,6 +190,52 @@ static const char* wfl_first(const char* directory, unsigned long long turn, Wfl
 // Serving a turn
 // ---------------------------------------------------------------------------
 
+// Gives this process the directory, the CPUs, the limits and the priority of the controller, and says what environment it was started with. Or
+// NULL if one of them can't be had. The machine is held already, which a script below the hold may ask.
+static char** wfl_adopt(long controller)
+{
+    static char text[1u << 20];
+    static char* environment[4096];
+    const pid_t pid = (pid_t)controller;
+    const int file = open(wfb_text("/proc/%ld/environ", controller), O_RDONLY | O_CLOEXEC);
+    size_t size = 0u;
+    ssize_t got = file >= 0 ? 1 : -1;
+    while (got > 0 && size < sizeof(text) - 1u)
+    {
+        got = read(file, text + size, sizeof(text) - 1u - size);
+        size += got > 0 ? (size_t)got : 0u;
+    }
+    if (file >= 0)
+    {
+        close(file);
+    }
+    cpu_set_t cpus;
+    CPU_ZERO(&cpus);
+    bool good = got == 0 && chdir(wfb_text("/proc/%ld/cwd", controller)) == 0 && sched_getaffinity(pid, sizeof(cpus), &cpus) == 0 && sched_setaffinity(0, sizeof(cpus), &cpus) == 0;
+    errno = 0;
+    const int priority = getpriority(PRIO_PROCESS, (id_t)pid);
+    good = good && errno == 0 && setpriority(PRIO_PROCESS, 0, priority) == 0;
+    for (int which = 0; good && which < RLIM_NLIMITS; which += 1)
+    {
+        struct rlimit limit;
+        good = prlimit(pid, (__rlimit_resource_t)which, NULL, &limit) == 0 && setrlimit((__rlimit_resource_t)which, &limit) == 0;
+    }
+    size_t count = 0u;
+    for (size_t at = 0u; good && at < size; at += strlen(text + at) + 1u)
+    {
+        if (strncmp(text + at, "BUSTER_9700X_HELD=", 18u) != 0)
+        {
+            environment[count] = text + at;
+            count += 1u;
+        }
+        good = count + 2u < sizeof(environment) / sizeof(environment[0]);
+    }
+    static char held[] = "BUSTER_9700X_HELD=1";
+    environment[count] = held;
+    environment[count + 1u] = NULL;
+    return good ? environment : NULL;
+}
+
 // Does a hold of the ticket's comparison, and gives its status. What it writes goes where its controller writes.
 static int wfl_hold(const WflTicket* ticket)
 {
@@ -159,6 +243,7 @@ static int wfl_hold(const WflTicket* ticket)
     const pid_t child = fork();
     if (child == 0)
     {
+        const char* const owner = wfb_corpora_setting("EXCLUSIVE_OWNER", "nobody");
         for (int output = 1; output <= 2; output += 1)
         {
             const int there = open(wfb_text("/proc/%ld/fd/%d", ticket->controller, output), O_WRONLY | O_APPEND | O_CLOEXEC | O_NOCTTY);
@@ -167,8 +252,13 @@ static int wfl_hold(const WflTicket* ticket)
                 (void)dup2(there, output);
             }
         }
-        dprintf(1, "line: its turn after %.1f s, with about %.0f s to go\n", 1e-9 * (double)(wfb_now_ns() - ticket->asked), ticket->left);
-        execl("/bin/sh", "sh", "-c", ticket->hold, (char*)NULL);
+        dprintf(1, "line: its turn after %.1f s, with about %.0f s to go, by the request of %s\n", 1e-9 * (double)(wfb_now_ns() - ticket->asked), ticket->left, owner);
+        char** const environment = wfl_adopt(ticket->controller);
+        if (environment != NULL)
+        {
+            execle("/bin/sh", "sh", "-c", ticket->hold, (char*)NULL, environment);
+        }
+        dprintf(2, "line: this hold can't have its controller's environment: %s\n", strerror(errno));
         _exit(127);
     }
     int status = -1;
@@ -178,39 +268,89 @@ static int wfl_hold(const WflTicket* ticket)
     return child > 0 && WIFEXITED(status) ? WEXITSTATUS(status) : 1;
 }
 
+// What the signal says: the status of a hold, and of which turn. The turns come round again after eight million.
+static int wfl_says(unsigned turn, int status)
+{
+    return (int)((turn & 0x7fffffu) << 8u) | (status & 255);
+}
+
+// Notes in the ticket that its hold begins now, if it's still the one that was chosen. PROCESS is its controller then: while nobody can lock the
+// ticket, the number belongs to no other one.
+static bool wfl_begin(int file, const WflTicket* chosen, int* process)
+{
+    WflTicket ticket;
+    *process = pidfd_open((pid_t)chosen->controller, 0u);
+    wfl_edit(file, true);
+    const bool begins = *process >= 0 && flock(file, LOCK_SH | LOCK_NB) != 0 && wfl_read_ticket(file, &ticket) && ticket.waits != 0 && ticket.turn == chosen->turn && ticket.joined == chosen->joined;
+    if (begins)
+    {
+        ticket.waits = 0;
+        wfl_write_ticket(file, &ticket);
+    }
+    wfl_edit(file, false);
+    return begins;
+}
+
+// Tells the controller that its hold has ended, and waits a moment for it to come back into the line if it has more to do.
+static void wfl_end(int file, const char* path, const WflTicket* ticket, int process, int status)
+{
+    siginfo_t says = { .si_signo = BUSTER_WFL_ENDED, .si_code = SI_QUEUE };
+    says.si_pid = getpid();
+    says.si_uid = getuid();
+    says.si_value.sival_int = wfl_says(ticket->turn, status);
+    bool back = pidfd_send_signal(process, BUSTER_WFL_ENDED, &says, 0u) != 0;
+    for (unsigned waited = 0u; !back && waited < BUSTER_WFL_AGAIN_MS; waited += 5u)
+    {
+        WflTicket now;
+        wfl_nap(5u);
+        wfl_edit(file, true);
+        back = !wfl_read_ticket(file, &now) || now.waits != 0 || access(path, F_OK) != 0;
+        wfl_edit(file, false);
+    }
+}
+
 // Serves one turn, with the machine: `wf_bench --line serve DIRECTORY` under exclusive.sh. Its own status says only whether it could.
 static int wfl_serve(const char* directory)
 {
+    wfl_expect_private(directory);
     const int turns = open(wfb_text("%s/turns", directory), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
     char text[32] = "";
-    if (turns < 0 || pread(turns, text, sizeof(text) - 1u, 0) < 0)
+    // It keeps this lock to its end, which says that a server lives. If exclusive.sh ever let two have the machine, they still wouldn't serve
+    // at once.
+    wfl_lock(turns, "the count of the turns");
+    if (pread(turns, text, sizeof(text) - 1u, 0) < 0)
     {
         wfb_corpora_die("can't read whose turn it is in %s: %s", directory, strerror(errno));
     }
     const unsigned long long turn = strtoull(text, NULL, 10);
-    WflTicket ticket = { 0 };
-    const char* const name = wfl_first(directory, turn, &ticket);
-    const int file = name[0] != '\0' ? openat(AT_FDCWD, wfb_text("%s/%s", directory, name), O_RDWR | O_CLOEXEC | O_NOFOLLOW) : -1;
-    if (file >= 0)
+    bool served = false;
+    // One that ends or gives up between the two looks isn't the one any more.
+    for (unsigned tries = 0u; !served && tries < 100u; tries += 1u)
     {
-        const int length = snprintf(text, sizeof(text), "%020llu\n", turn + 1u);
-        if (pwrite(turns, text, (size_t)length, 0) != length)
+        WflTicket ticket = { 0 };
+        const char* const name = wfl_first(directory, turn, &ticket);
+        const char* const path = wfb_text("%s/%s", directory, name);
+        const int file = name[0] != '\0' ? open(path, O_RDWR | O_CLOEXEC | O_NOFOLLOW) : -1;
+        int process = -1;
+        if (file >= 0 && wfl_begin(file, &ticket, &process))
         {
-            wfb_corpora_die("can't write whose turn it was: %s", strerror(errno));
+            const int length = snprintf(text, sizeof(text), "%020llu\n", turn + 1u);
+            if (pwrite(turns, text, (size_t)length, 0) != length)
+            {
+                wfb_corpora_die("can't write whose turn it was: %s", strerror(errno));
+            }
+            wfl_end(file, path, &ticket, process, wfl_hold(&ticket));
+            served = true;
         }
-        ticket.waits = 0;
-        wfl_write_ticket(file, &ticket);
-        const int status = wfl_hold(&ticket);
-        // The controller lives as long as nobody can lock its ticket, so this is no other process by now.
-        const bool lives = flock(file, LOCK_SH | LOCK_NB) != 0;
-        bool again = !lives || sigqueue((pid_t)ticket.controller, BUSTER_WFL_ENDED, (union sigval){ .sival_int = status }) != 0;
-        for (unsigned waited = 0u; !again && waited < BUSTER_WFL_AGAIN_MS; waited += 5u)
+        served = served || name[0] == '\0';
+        if (process >= 0)
         {
-            // If it has more to do, it's in line again before the next one is chosen.
-            wfl_nap(5u);
-            again = !wfl_read_ticket(file, &ticket) || ticket.waits != 0 || access(wfb_text("%s/%s", directory, name), F_OK) != 0;
+            close(process);
         }
-        close(file);
+        if (file >= 0)
+        {
+            close(file);
+        }
     }
     close(turns);
     return 0;
@@ -241,6 +381,7 @@ static WflLine wfl_join(const char* directory, const char* self, const char* com
             wfb_corpora_die("no path for the line: %s", i == 0u ? directory : i == 1u ? self : comparison);
         }
     }
+    wfl_expect_private(paths[0]);
     line.directory = paths[0];
     line.self = paths[1];
     line.comparison = paths[2];
@@ -291,8 +432,51 @@ static pid_t wfl_request(const WflLine* line, const char* lock, const sigset_t* 
     return child;
 }
 
+// What has become of the hold that a ticket asks for.
+typedef enum WflHold
+{
+    WFL_WAITS,
+    WFL_BEGUN, // and a server lives, this one's or another one's by now
+    WFL_LOST,  // begun, and no server lives
+} WflHold;
+
+static WflHold wfl_look(const WflLine* line)
+{
+    WflTicket now;
+    wfl_edit(line->ticket, true);
+    const bool begun = wfl_read_ticket(line->ticket, &now) && now.waits == 0;
+    wfl_edit(line->ticket, false);
+    const int turns = begun ? open(wfb_text("%s/turns", line->directory), O_RDONLY | O_CLOEXEC | O_NOFOLLOW) : -1;
+    const bool lives = turns >= 0 && flock(turns, LOCK_SH | LOCK_NB) != 0;
+    if (turns >= 0)
+    {
+        close(turns);
+    }
+    return !begun ? WFL_WAITS : lives ? WFL_BEGUN : WFL_LOST;
+}
+
+// Whether the request at exclusive.sh has come back, and what was wrong with it.
+static bool wfl_is_back(WflLine* line, int* failed)
+{
+    int ended = 0;
+    const bool back = line->request > 0 && waitpid(line->request, &ended, WNOHANG) == line->request;
+    if (back)
+    {
+        line->request = 0;
+        *failed = !WIFEXITED(ended) ? 128 + WTERMSIG(ended) : WEXITSTATUS(ended);
+    }
+    return back;
+}
+
+static void wfl_ask(const WflLine* line, const WflTicket* ticket)
+{
+    wfl_edit(line->ticket, true);
+    wfl_write_ticket(line->ticket, ticket);
+    wfl_edit(line->ticket, false);
+}
+
 // Waits until a hold of this comparison has ended, which has about `left` seconds of the machine to go, and gives the hold's status. Or that
-// of a request that failed: then there is no machine to wait for.
+// of a request that failed before any hold of its began: then there is no machine to wait for.
 static int wfl_turn(WflLine* line, const char* lock, const char* option, double left)
 {
     fflush(NULL);
@@ -301,49 +485,58 @@ static int wfl_turn(WflLine* line, const char* lock, const char* option, double 
     sigset_t ends;
     (void)sigemptyset(&ends);
     (void)sigaddset(&ends, BUSTER_WFL_ENDED);
-    (void)sigemptyset(&signals);
+    signals = ends;
     (void)sigaddset(&signals, SIGCHLD);
-    (void)sigaddset(&signals, BUSTER_WFL_ENDED);
     (void)sigprocmask(SIG_BLOCK, &signals, &before);
-    WflTicket ticket = { .joined = line->joined, .asked = wfb_now_ns(), .left = left, .waits = 1, .controller = (long)getpid() };
+    line->turn += 1u;
+    WflTicket ticket = { .joined = line->joined, .asked = wfb_now_ns(), .left = left, .waits = 1, .controller = (long)getpid(), .turn = line->turn };
     if (snprintf(ticket.hold, sizeof(ticket.hold), "exec '%s' %s hold '%s'", line->self, option, line->comparison) >= (int)sizeof(ticket.hold))
     {
         wfb_corpora_die("no room for %s in a ticket", line->comparison);
     }
-    wfl_write_ticket(line->ticket, &ticket);
+    wfl_ask(line, &ticket);
     int status = -1;
     while (status < 0)
     {
-        int ended = 0;
-        const bool back = line->request > 0 && waitpid(line->request, &ended, WNOHANG) == line->request;
-        if (back)
-        {
-            line->request = 0;
-            status = WIFEXITED(ended) && WEXITSTATUS(ended) == 0 ? -1 : WIFEXITED(ended) ? WEXITSTATUS(ended) : 1;
-        }
-        // Its server says that a hold has ended before it gives the machine back. So if this controller's own request has had the
-        // machine since, and it still hasn't heard of a hold that began, then that one's server is dead.
-        siginfo_t heard = { 0 };
-        const struct timespec now = { 0 };
-        if (back && sigtimedwait(&ends, &heard, &now) == BUSTER_WFL_ENDED)
-        {
-            status = heard.si_value.sival_int;
-        }
-        else if (back && status < 0)
-        {
-            wfl_write_ticket(line->ticket, &ticket);
-        }
-        if (status < 0 && line->request <= 0)
+        int failed = 0;
+        if (line->request <= 0)
         {
             line->request = wfl_request(line, lock, &before);
+            failed = line->request < 0 ? 1 : 0;
         }
-        if (status < 0 && sigwaitinfo(&signals, &heard) == BUSTER_WFL_ENDED)
+        siginfo_t heard = { 0 };
+        const struct timespec now = { 0 };
+        // One that came back while the controller did something else has no signal any more.
+        bool back = wfl_is_back(line, &failed);
+        int signal = 0;
+        if (!back && failed == 0)
         {
-            status = heard.si_value.sival_int;
+            const struct timespec soon = { .tv_sec = BUSTER_WFL_LOOK_S };
+            signal = sigtimedwait(&signals, &heard, &soon);
+            back = wfl_is_back(line, &failed);
+        }
+        // A server says that a hold has ended before it ends itself. So if none lives, whatever there is to hear has been said.
+        const WflHold hold = wfl_look(line);
+        signal = signal != BUSTER_WFL_ENDED ? sigtimedwait(&ends, &heard, &now) : signal;
+        while (signal == BUSTER_WFL_ENDED && status < 0)
+        {
+            // Another turn's comes late, when its request had failed meanwhile. It says nothing about this one.
+            status = heard.si_value.sival_int >> 8 == wfl_says(line->turn, 0) >> 8 ? heard.si_value.sival_int & 255 : -1;
+            signal = status < 0 ? sigtimedwait(&ends, &heard, &now) : 0;
+        }
+        if (status < 0 && failed != 0)
+        {
+            // No machine for this request. If another one has begun the hold, its end is still to come.
+            status = hold == WFL_BEGUN ? -1 : failed;
+            wfl_nap(status < 0 ? 1000u : 0u);
+        }
+        else if (status < 0 && hold == WFL_LOST)
+        {
+            wfl_ask(line, &ticket);
         }
     }
     ticket.waits = 0;
-    wfl_write_ticket(line->ticket, &ticket);
+    wfl_ask(line, &ticket);
     (void)sigprocmask(SIG_SETMASK, &before, NULL);
     return status;
 }
@@ -418,6 +611,24 @@ static bool wfl_test_order(const char* directory)
     ok = ok && wfl_test_first(directory, 3u, &lines[2]);
     wfl_leave(&young);
     ok = ok && fcntl(lines[0].ticket, F_GETFD) == FD_CLOEXEC;
+    // A hold begins once, and only the one that was chosen: not that of another turn, and not if its controller is gone.
+    WflTicket chosen = { 0 };
+    const char* const name = wfl_first(directory, 3u, &chosen);
+    const int file = open(wfb_text("%s/%s", directory, name), O_RDWR | O_CLOEXEC);
+    int processes[4] = { -1, -1, -1, -1 };
+    WflTicket other = chosen;
+    other.turn += 1u;
+    other.controller = (long)getpid();
+    chosen.controller = other.controller;
+    ok = ok && file >= 0 && !wfl_begin(file, &other, &processes[0]) && wfl_begin(file, &chosen, &processes[1]) && !wfl_begin(file, &chosen, &processes[2]);
+    wfl_write_ticket(lines[2].ticket, &chosen);
+    (void)flock(lines[2].ticket, LOCK_UN);
+    ok = ok && !wfl_begin(file, &chosen, &processes[3]);
+    for (uint32_t i = 0u; i < 4u; i += 1u)
+    {
+        close(processes[i]);
+    }
+    close(file);
     for (uint32_t i = 0u; i < 5u; i += 1u)
     {
         if (i != 1u)
@@ -470,7 +681,8 @@ static void wfl_test_free(const WflTrial* trial)
 }
 
 // Starts a controller with `turns` holds of ten seconds to go, as it says. Its holds write its letter into the log and then do `also`. It takes
-// status 7 for its second hold and 0 for the others if it's `b`, and tries again after a status that no hold gives. Gives it once it waits.
+// status 7 for its second hold if it's `b`, and 0 for all others. If it's `l`, it comes back later than a server waits. After a status that no
+// hold gives it tries again. Gives it once it waits.
 static pid_t wfl_test_controller(const WflTrial* trial, char letter, unsigned turns, const char* also)
 {
     const char* const comparison = wfb_text("%s/%c", trial->directory, letter);
@@ -494,7 +706,7 @@ static pid_t wfl_test_controller(const WflTrial* trial, char letter, unsigned tu
             const int status = wfl_turn(&line, trial->lock, "--test key", 10.0 * (turns - turn));
             const bool expected = status == (letter == 'b' && turn == 1u ? 7 : 0);
             printf("turn %u\n", turn);
-            wfl_nap(20u); // as if it read its samples
+            wfl_nap(letter == 'l' ? BUSTER_WFL_AGAIN_MS + 200u : 20u); // as if it read its samples
             ok = (expected || status > 128) && tries < 100u;
             turn += expected ? 1u : 0u;
         }
@@ -572,7 +784,7 @@ static bool wfl_test_turns(const char* directory)
     for (uint32_t i = 0u; ok && i < 3u; i += 1u)
     {
         const char letter = (char)('a' + (int)i);
-        ok = system(wfb_text("awk 'NR %% 3 == 1 && /^line: its turn after [0-9.]+ s, with about [0-9]+ s to go$/ || NR %% 3 == 2 && $0 == \"hold of %c\" || NR %% 3 == 0 && $0 == \"turn \" NR / 3 - 1 { n += 1 } END { exit n != %u || NR != n }' '%s/%c/run.log'",
+        ok = system(wfb_text("awk 'NR %% 3 == 1 && /^line: its turn after [0-9.]+ s, with about [0-9]+ s to go, by the request of [a-z]+$/ || NR %% 3 == 2 && $0 == \"hold of %c\" || NR %% 3 == 0 && $0 == \"turn \" NR / 3 - 1 { n += 1 } END { exit n != %u || NR != n }' '%s/%c/run.log'",
                              letter, 3u * turns[i], directory, letter)) == 0;
     }
     return ok;
@@ -621,13 +833,127 @@ static bool wfl_test_killed(const char* directory)
     return ok;
 }
 
-// Without exclusive.sh there is no machine to wait for.
+// The end of another turn's hold comes while a controller waits, and it goes on waiting.
+static bool wfl_test_late(const char* directory)
+{
+    WflTrial trial;
+    bool ok = wfl_test_trial(directory, &trial);
+    const pid_t controller = ok ? wfl_test_controller(&trial, 'q', 2u, "") : -1;
+    ok = ok && wfl_test_waiting(&trial, 1u) && sigqueue(controller, BUSTER_WFL_ENDED, (union sigval){ .sival_int = wfl_says(2u, 0) }) == 0;
+    wfl_nap(100u);
+    ok = ok && wfl_test_count(&trial, false) == 1u && access(wfb_text("%s/log", directory), F_OK) != 0;
+    wfl_test_free(&trial);
+    ok = wfl_test_ends(controller) && ok;
+    return ok && strcmp(wfl_test_log(&trial), "qq") == 0;
+}
+
+// One takes longer to come back than a server waits, so that its own request comes back in between, which it doesn't hear.
+static bool wfl_test_slow(const char* directory)
+{
+    WflTrial trial;
+    bool ok = wfl_test_trial(directory, &trial);
+    const pid_t controller = ok ? wfl_test_controller(&trial, 'l', 2u, "") : -1;
+    wfl_test_free(&trial);
+    ok = wfl_test_ends(controller) && ok;
+    return ok && strcmp(wfl_test_log(&trial), "ll") == 0;
+}
+
+// One finishes by the other one's request, and its directory is deleted while its own still waits. Nothing of it comes back.
+static bool wfl_test_cleaned(const char* directory)
+{
+    WflTrial trial;
+    bool ok = wfl_test_trial(directory, &trial);
+    const pid_t other = ok ? wfl_test_controller(&trial, 'd', 3u, "") : -1;
+    ok = ok && wfl_test_waiting(&trial, 1u);
+    WflTrial late = trial;
+    late.lock = wfb_text("%s/late", directory);
+    ok = ok && wfl_test_script(late.lock, wfb_text("#!/bin/sh\nsleep 0.3\nexec '%s' \"$@\"\n", trial.lock));
+    const pid_t finished = ok ? wfl_test_controller(&late, 'c', 1u, "") : -1;
+    ok = ok && wfl_test_waiting(&trial, 2u);
+    wfl_test_free(&trial);
+    ok = wfl_test_ends(finished) && ok;
+    ok = ok && system(wfb_text("rm -r '%s/c'", directory)) == 0;
+    ok = wfl_test_ends(other) && ok;
+    wfl_nap(500u);
+    return ok && strcmp(wfl_test_log(&trial), "cddd") == 0 && access(wfb_text("%s/c", directory), F_OK) != 0 && wfl_test_count(&trial, true) == 0u;
+}
+
+// A process that takes over another one's circumstances has its environment, directory, CPUs, limits and priority, and none of its own.
+static bool wfl_test_adopt(const char* directory)
+{
+    bool ok = mkdir(directory, 0700) == 0 && setenv("BUSTER_WFL_TEST", "own", 1) == 0;
+    fflush(NULL);
+    const pid_t other = ok ? fork() : -1;
+    if (other == 0)
+    {
+        (void)prctl(PR_SET_PDEATHSIG, SIGKILL);
+        cpu_set_t cpus;
+        CPU_ZERO(&cpus);
+        const bool ready = sched_getaffinity(0, sizeof(cpus), &cpus) == 0;
+        int last = CPU_SETSIZE - 1;
+        while (last > 0 && !CPU_ISSET(last, &cpus))
+        {
+            last -= 1;
+        }
+        CPU_ZERO(&cpus);
+        CPU_SET(last, &cpus);
+        const struct rlimit files = { 77u, 78u };
+        if (ready && chdir(directory) == 0 && sched_setaffinity(0, sizeof(cpus), &cpus) == 0 && setrlimit(RLIMIT_NOFILE, &files) == 0 && setpriority(PRIO_PROCESS, 0, 5) == 0)
+        {
+            execle("/bin/sh", "sh", "-c", "echo > ready; exec sleep 60", (char*)NULL, (char* const[]){ (char[]){ "PATH=/usr/bin:/bin" }, (char[]){ "ITS=own" }, (char[]){ "BUSTER_9700X_HELD=" }, NULL });
+        }
+        _exit(1);
+    }
+    for (unsigned tries = 0u; tries < 1000u && access(wfb_text("%s/ready", directory), F_OK) != 0; tries += 1u)
+    {
+        wfl_nap(5u);
+    }
+    fflush(NULL);
+    const pid_t child = ok ? fork() : -1;
+    if (child == 0)
+    {
+        char** const environment = wfl_adopt((long)other);
+        if (environment != NULL)
+        {
+            execle("/bin/sh", "sh", "-c", "test \"$ITS$BUSTER_9700X_HELD$BUSTER_WFL_TEST\" = own1 && test -e ready && test \"$(ulimit -Sn) $(ulimit -Hn) $(nice) $(nproc)\" = '77 78 5 1'", (char*)NULL, environment);
+        }
+        _exit(1);
+    }
+    ok = wfl_test_ends(child) && ok;
+    // One that is gone has none, so its hold doesn't start.
+    if (other > 0)
+    {
+        (void)kill(other, SIGKILL);
+        (void)waitpid(other, NULL, 0);
+    }
+    fflush(NULL);
+    const pid_t none = ok ? fork() : -1;
+    if (none == 0)
+    {
+        _exit(wfl_adopt((long)other) == NULL ? 0 : 1);
+    }
+    ok = wfl_test_ends(none) && ok;
+    (void)unsetenv("BUSTER_WFL_TEST");
+    return ok;
+}
+
+// Without exclusive.sh there is no machine to wait for. And a line that others could write to isn't served.
 static bool wfl_test_nothing(const char* directory)
 {
     WflLine line = wfl_join(directory, "/proc/self/exe", directory);
     const int status = wfl_turn(&line, wfb_text("%s/nothing", directory), "--test", 10.0);
-    const bool ok = status == 127 && line.request == 0 && wfl_test_first(directory, 0u, NULL);
+    bool ok = status == 127 && line.request == 0 && wfl_test_first(directory, 0u, NULL);
     wfl_leave(&line);
+    fflush(NULL);
+    const pid_t child = ok && chmod(directory, 0770) == 0 ? fork() : -1;
+    if (child == 0)
+    {
+        (void)wfb_silence_stderr();
+        (void)wfl_serve(directory);
+        _exit(0);
+    }
+    int ended = 0;
+    ok = ok && child > 0 && waitpid(child, &ended, 0) == child && WIFEXITED(ended) && WEXITSTATUS(ended) == 1;
     return ok;
 }
 
@@ -635,7 +961,7 @@ static bool wfl_test(const char* work)
 {
     // A line that keeps somebody for ever ends the self-test, which takes seconds here.
     (void)alarm(60u);
-    static bool (*const tests[])(const char*) = { wfl_test_order, wfl_test_turns, wfl_test_stopped, wfl_test_killed, wfl_test_nothing };
+    static bool (*const tests[])(const char*) = { wfl_test_order, wfl_test_turns, wfl_test_stopped, wfl_test_killed, wfl_test_late, wfl_test_slow, wfl_test_cleaned, wfl_test_adopt, wfl_test_nothing };
     bool ok = true;
     for (size_t i = 0u; i < sizeof(tests) / sizeof(tests[0]); i += 1u)
     {

@@ -793,7 +793,7 @@ static void wfs_clock(const WfsSettings* settings, const char* key, const char* 
 {
     if (key != NULL)
     {
-        fprintf(stderr, "sweep-clock-v1\t%s\t%s\t%s\t%llu\t%llu\t%u\t%d\n", settings->identity, key, event, (unsigned long long)begin, (unsigned long long)end, index, status);
+        fprintf(stderr, "sweep-clock-v2\t%s\t%s\t%s\t%llu\t%llu\t%u\t%d\n", settings->identity, key, event, (unsigned long long)begin, (unsigned long long)end, index, status);
     }
 }
 
