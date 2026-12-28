@@ -85,6 +85,27 @@ static __inline__ __attribute__((__always_inline__)) dp_wide dp_unused(dp_wide n
     return never + (dp_wide)used.a;
 }
 
+// Parameter token counts on either side of the two copy boundaries (#6506). Changing the spelling of the
+// attribute evicts the prefix at the same slot. Relearn it before the 31-token hit and the 32-token fallback.
+#define DP_P16 const int a, const int b, int c, int d, int e
+#define DP_P17 int a, int b, int c, int d, int e, int f
+#define DP_P31 DP_P16, int f, int g, int h, int i, int j
+#define DP_P32 DP_P17, int g, int h, int i, int j, int k
+#define DP_SUM (a + 2 * b + 3 * c + 4 * d + 5 * e)
+#define DP_MORE (DP_SUM + 6 * f + 7 * g + 8 * h + 9 * i + 10 * j)
+#define DP_STREAK(t, name, bias)                                                                 \
+    static inline t __attribute__((unused)) name##_warm(void) { return bias; }                   \
+    static inline t __attribute__((unused)) name##16(DP_P16) { return DP_SUM + bias; }          \
+    static inline t __attribute__((unused)) name##17(DP_P17) { return DP_SUM + 6 * f + bias; }  \
+    static inline t __attribute__((__unused__)) name##_evict(void) { return bias + 1; }         \
+    static inline t __attribute__((unused)) name##_again(void) { return bias + 2; }             \
+    static inline t __attribute__((unused)) name##_zero(void) { return bias + 3; }              \
+    static inline t __attribute__((unused)) name##31(DP_P31) { return DP_MORE + bias; }         \
+    static inline t __attribute__((unused)) name##32(DP_P32) { return DP_MORE + 11 * k + bias; }
+
+DP_STREAK(int, dp_i, 5)
+DP_STREAK(double, dp_d, 0.75)
+
 #define DP_KIND(x)               \
     _Generic((x),                \
         signed char: 1,          \
@@ -201,5 +222,20 @@ int dp_calls(long* out)
     out[n++] = dp_inline(14);
     out[n++] = (long)dp_inline_wide(3, -1);
     out[n++] = dp_inline_tag(&dp_object, 2) - &dp_object;
+#define DP_CALL(t, fn, params, ...)                         \
+    do                                                       \
+    {                                                        \
+        t (*via)(params) = &fn;                              \
+        out[n++] = (long)(4 * fn(__VA_ARGS__));              \
+        out[n++] = (long)(4 * via(__VA_ARGS__));             \
+    } while (0)
+#define DP_CALLS(t, name)                                                    \
+    DP_CALL(t, name##_zero, void,);                                           \
+    DP_CALL(t, name##16, DP_P16, 1, 2, 3, 4, 5);                            \
+    DP_CALL(t, name##17, DP_P17, 1, 2, 3, 4, 5, 6);                         \
+    DP_CALL(t, name##31, DP_P31, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10);            \
+    DP_CALL(t, name##32, DP_P32, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)
+    DP_CALLS(int, dp_i);
+    DP_CALLS(double, dp_d);
     return n;
 }

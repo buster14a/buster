@@ -4340,18 +4340,26 @@ static void wf_vl_deferred_worklist(WfFx* fx)
     wf_dr_write(fx, "du_a.c", "/* unity part a */\n");
     wf_dr_write(fx, "du_b.c", "/* unity part b */\n");
     wf_dr_write(fx, "du_c.c", "/* unity part c */\n");
-    wf_dr_write(fx, "dw_main.c", "#include <stdio.h>\nint dw_run(int seed);\nint main(void) { printf(\"%d %d\\n\", dw_run(1), dw_run(-4)); return 0; }\n");
+    wf_dr_write(fx, "dw_main.c", "#include <stdio.h>\nint dw_run(int seed);\nint dw_ext_lbl(int x) { return x * 17 - 3; }\n"
+                                 "int main(void) { printf(\"%d %d\\n\", dw_run(1), dw_run(-4)); return 0; }\n");
     for (uint32_t ci = 0u; ci < 3u; ci += 1u)
     {
         const uint32_t n = counts[ci];
         for (uint32_t desc = 0u; desc < 2u; desc += 1u)
         {
-            for (uint32_t with_asm = 0u; with_asm < 2u; with_asm += 1u)
+            for (uint32_t mode = 0u; mode < 3u; mode += 1u)
             {
+                const bool with_asm = mode == 1u;
+                const char* const variant = with_asm ? "asm" : mode == 2u ? "block" : "plain";
+                // In the block case the initial worklist has ordinary names only. A new untagged symbol precedes
+                // the references to dw_b and dw_g in the first body, so the refresh must discover both of them.
+                const char* const first_body = mode == 2u ? "extern int dw_ext(int) __asm__(\"dw_ext_lbl\"); int v = dw_ext(x); "
+                                                            "return dw_b(x + 1) + dw_g(x + 2) + v;"
+                                                          : "return dw_b(x + 1) + dw_g(x + 2);";
                 char src_name[64];
                 char label[128];
-                snprintf(src_name, sizeof(src_name), "dw_%u_%s_%s.c", n, desc != 0u ? "desc" : "asc", with_asm != 0u ? "asm" : "plain");
-                snprintf(label, sizeof(label), "deferred worklist %u %s %s", n, desc != 0u ? "desc" : "asc", with_asm != 0u ? "asm+hidden" : "plain");
+                snprintf(src_name, sizeof(src_name), "dw_%u_%s_%s.c", n, desc != 0u ? "desc" : "asc", variant);
+                snprintf(label, sizeof(label), "deferred worklist %u %s %s", n, desc != 0u ? "desc" : "asc", variant);
                 FILE* const fp = fopen(wf_dr_at(fx, "%s", src_name), "wb");
                 if (fp == NULL)
                 {
@@ -4362,7 +4370,7 @@ static void wf_vl_deferred_worklist(WfFx* fx)
                 {
                     fprintf(fp, "#include \"du_a.c\"\n#include \"du_b.c\"\n#include \"du_c.c\"\n");
                 }
-                if (with_asm != 0u)
+                if (with_asm)
                 {
                     fprintf(fp, "static int dw_b(int x) __asm__(\"dw_b_lbl\");\n"
                                 "#pragma GCC visibility push(hidden)\n"
@@ -4377,16 +4385,16 @@ static void wf_vl_deferred_worklist(WfFx* fx)
                 fprintf(fp, "static inline int dw_end(int x);\nstatic inline int dw_p31(int x);\n");
                 if (desc == 0u)
                 {
-                    fprintf(fp, "static inline int dw_a(int x) { return dw_b(x + 1) + dw_g(x + 2); }\n"
+                    fprintf(fp, "static inline int dw_a(int x) { %s }\n"
                                 "static inline int dw_b(int x) { return x * 3 + 23; }\n"
-                                "static inline int dw_c(int x) { return dw_end(x + 5) + 17; }\n");
-                    if (with_asm != 0u)
+                                "static inline int dw_c(int x) { return dw_end(x + 5) + 17; }\n", first_body);
+                    if (with_asm)
                     {
                         fprintf(fp, "#pragma GCC visibility push(hidden)\n");
                     }
                     fprintf(fp, "static inline int dw_f(int x) { return x * 5 + 7; }\n"
                                 "static inline int dw_g(int x) { return x * 7 + 11; }\n");
-                    if (with_asm != 0u)
+                    if (with_asm)
                     {
                         fprintf(fp, "#pragma GCC visibility pop\n");
                     }
@@ -4403,33 +4411,37 @@ static void wf_vl_deferred_worklist(WfFx* fx)
                     {
                         fprintf(fp, "static inline int dw_p%u(int x) { return x + %u; }\n", k, k * 11u + 3u);
                     }
-                    if (with_asm != 0u)
+                    if (with_asm)
                     {
                         fprintf(fp, "#pragma GCC visibility push(hidden)\n");
                     }
                     fprintf(fp, "static inline int dw_f(int x) { return x * 5 + 7; }\n"
                                 "static inline int dw_g(int x) { return x * 7 + 11; }\n");
-                    if (with_asm != 0u)
+                    if (with_asm)
                     {
                         fprintf(fp, "#pragma GCC visibility pop\n");
                     }
                     fprintf(fp, "static inline int dw_a(int x) { return dw_end(x + 5) + 17; }\n"
                                 "static inline int dw_b(int x) { return x * 3 + 23; }\n"
-                                "static inline int dw_c(int x) { return dw_b(x + 1) + dw_g(x + 2); }\n");
+                                "static inline int dw_c(int x) { %s }\n", first_body);
                 }
                 fprintf(fp, "int dw_run(int seed) { return dw_a(seed) + dw_c(seed) + dw_f(seed); }\n");
                 fclose(fp);
                 wf_vl_differential(fx, label, wf_dr_at(fx, "%s", src_name), wf_dr_at(fx, "dw_main.c"), NULL, "-no-pie", NULL);
-                const char* const o_single = wf_dr_at(fx, "dw_s_%u_%u_%u.o", n, desc, with_asm);
-                const char* const o_tiled = wf_dr_at(fx, "dw_t_%u_%u_%u.o", n, desc, with_asm);
+                const char* const o_single = wf_dr_at(fx, "dw_s_%u_%u_%u.o", n, desc, mode);
+                const char* const o_tiled = wf_dr_at(fx, "dw_t_%u_%u_%u.o", n, desc, mode);
                 if (wf_fx_need(fx, BUSTER_WF_FX_RUN(fx->out, fx->log, fx->cc, "-c", "-w", wf_dr_at(fx, "%s", src_name), "-o", o_single), label) &&
                     wf_fx_need(fx, BUSTER_WF_FX_RUN(fx->out, fx->log, fx->cc, "-c", "-w", "--tile-target", "256", wf_dr_at(fx, "%s", src_name), "-o", o_tiled), label))
                 {
                     wf_vl_same_object(fx, label, o_single, o_tiled);
-                    const char* const b_sym = with_asm != 0u ? "dw_b_lbl" : "dw_b";
-                    if (with_asm != 0u)
+                    const char* const b_sym = with_asm ? "dw_b_lbl" : "dw_b";
+                    if (with_asm)
                     {
                         wf_vl_need_symbols(fx, label, o_single, "dw_b_lbl:t dw_f_hid_lbl:t dw_g_hid_lbl:t");
+                    }
+                    else if (mode == 2u)
+                    {
+                        wf_vl_need_symbols(fx, label, o_single, "dw_ext_lbl:U dw_b:t dw_g:t");
                     }
                     if (desc == 0u)
                     {
