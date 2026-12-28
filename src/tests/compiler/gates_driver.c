@@ -681,6 +681,44 @@ static void wf_dr_own_source_later(WfFx* fx)
     }
 }
 
+// The same where many objects of an earlier run have another length. The drivers look into the first of them and find objects.
+// After 32 they ask their inputs. The source is behind the output of the first unit, or of one behind those 32.
+static void wf_dr_own_source_looks(WfFx* fx)
+{
+    static const char source[] = "int get(void) { return 5; }\n";
+    char opt_driver[BUSTER_WF_FX_PATH], path[64];
+    snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
+    const char* const drivers[3] = { fx->cc, fx->extra, opt_driver };
+    for (uint32_t i = 0u; i < 9u; i += 1u)
+    {
+        const char* const driver = drivers[i / 3u];
+        const char* const output = i % 3u == 0u ? "own/f10.o" : i % 3u == 1u ? "own/f59.o" : NULL;
+        wf_dr_fresh(fx, "own");
+        wf_dr_write(fx, "own/longer.c", "int a(void) { return 1; }\nint b(void) { return a(); }\nint c[9] = { 1 };\n");
+        wf_dr_need(fx, "a longer object", driver, "own", "-c longer.c -o longer");
+        for (uint32_t f = 10u; f < 60u; f += 1u)
+        {
+            snprintf(path, sizeof(path), "own/f%u.c", f);
+            wf_dr_writef(fx, path, "int f%u(void) { return %u; }\n", f, f);
+            snprintf(path, sizeof(path), "own/f%u.o", f);
+            wf_fx_need(fx, wf_copy_file(wf_dr_at(fx, "own/longer"), wf_dr_at(fx, "%s", path)) ? 0 : 1, "an older object");
+        }
+        if (output != NULL)
+        {
+            wf_dr_write(fx, output, source);
+            wf_fx_need(fx, symlink(wf_dr_name(output), wf_dr_at(fx, "own/link.c")), "a link to an output");
+            wf_dr_refuse(fx, "the output file is an input file", "sh", "own", "-c '%s -c f*.c link.c'", driver);
+            wf_dr_need_text(fx, driver, output, source);
+        }
+        else
+        {
+            wf_dr_need(fx, "a run over longer objects", "sh", "own", "-c '%s -c f*.c'", driver);
+            wf_dr_need(fx, "one unit of it alone", driver, "own", "-c f59.c -o alone.o");
+            wf_dr_same(fx, driver, "an object over a longer one", "own/alone.o", "own/f59.o");
+        }
+    }
+}
+
 // Known to be missed (#6541): the same, if the file is exactly as long as the output that replaces it. The source is lost here. Once
 // it isn't, wf_dr_own_source_later gets this length too.
 static void wf_dr_own_source_missed(WfFx* fx)
@@ -1084,6 +1122,7 @@ static void wf_dr_options(WfFx* fx)
         wf_dr_own_source_mapped(fx);
         wf_dr_own_source_batches(fx);
         wf_dr_own_source_later(fx);
+        wf_dr_own_source_looks(fx);
         wf_dr_own_source_missed(fx);
         wf_dr_own_source_pipe(fx);
         wf_dr_own_source_unknown(fx);

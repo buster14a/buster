@@ -2965,6 +2965,16 @@ struct WfDeadMark
 #define BUSTER_WF_IN_NAMES_UNREAD 2u
 // There are inputs that weren't opened yet, so that one may still be a link (#6541).
 #define BUSTER_WF_IN_LINKS_UNKNOWN 4u
+#define BUSTER_WF_IN_LOOKS 32u // how many existing files a run looks into before it asks its inputs
+
+// What a driver is about to write over an existing file.
+typedef struct WfOutput WfOutput;
+struct WfOutput
+{
+    const char* path;
+    const uint8_t* bytes;
+    uint64_t size;
+};
 
 // Whole-compiler persistent state (all large buffers live in WfSlab; hot ring stays in L1D).
 typedef struct WfEngine WfEngine;
@@ -3783,6 +3793,7 @@ struct WfEngine
     const char* in_file;
     uint64_t* in_ids; // wf_file_id of each, made when an output first has a reason to ask
     uint32_t in_file_count;
+    uint8_t in_looks; // how often wf_is_older_output_cold was asked
     uint8_t in_doubt; // BUSTER_WF_IN_* bits: 0 if their names, as far as they have been opened, tell them from any output
     bool in_text_done;          // the source that is being loaded has no trigraph left (#6535)
     bool in_stream;             // the source that was read last is a pipe or the like, whose text can't be read again (#6517)
