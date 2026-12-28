@@ -235,7 +235,7 @@ static inline uint8_t wf_kw_kind_for_id(uint32_t id)
     return result;
 }
 
-// `asm` is the GNU alternate spelling only in GNU modes; strict ISO C17 keeps it an ordinary identifier.
+// `asm` and `typeof` are GNU's alternate spellings only in GNU modes; strict ISO C17 keeps them ordinary identifiers.
 // The two IEEE binary128 spellings are reserved GCC/Clang type names, GNU's __complex__/__complex are alternate
 // spellings of `_Complex` in every mode, and GNU's __real__/__imag__ (or the short __real/__imag spellings) are
 // operator keywords in every mode; giving them a keyword token kind lets every type parser diagnose the former
@@ -274,6 +274,10 @@ static inline uint8_t wf_kw_kind_for_eng(const WfEngine* eng, uint32_t id)
             else if (dunder && ((len == 8u && memcmp(name, "__imag__", 8u) == 0) || (len == 6u && memcmp(name, "__imag", 6u) == 0)))
             {
                 result = WF_TOK_KW_IMAG;
+            }
+            else if (len == 6u && memcmp(name, "typeof", 6u) == 0 && !eng->pp_strict_ansi)
+            {
+                result = WF_TOK_KW_TYPEOF;
             }
         }
         else if (len == 17u || len == 18u)

@@ -365,11 +365,13 @@ the linker and the order apart.
   clang -O2 src/buster/tools/ci/fetch-pinned.c -o build/fetch-pinned && build/fetch-pinned wavefront /tmp/wf-inputs
   ./build/wf_gates --arch vector --inputs /tmp/wf-inputs
   ./build/wf_gates --except opt,san,calls --arch vector --inputs /tmp/wf-inputs     # CI's w1
-  ./build/wf_gates --only build,opt,san,calls --arch vector --inputs /tmp/wf-inputs # CI's w2
+  ./build/wf_gates --only build,opt,san,calls --arch vector --inputs /tmp/wf-inputs # CI's w2, without calls on a pull request
   ./build/wf_gates --only msan,equiv --arch vector --inputs /tmp/wf-inputs
   ./build/wf_gates --only tsan,csmith,number,gen --arch vector --inputs /tmp/wf-inputs
   ```
-  CI splits the same default gates differently on AVX2. Both items use the same inputs.
+  CI splits the same default gates differently on AVX2, and runs them [only in the merge queue](../ci.md#queue-only-checks).
+  Run them yourself before you queue a change to `isa.h` or to code that is chosen by the host's CPU. Both items use the
+  same inputs.
   ```sh
   ./build/wf_gates --except opt,san,cxx --arch v3 --linker clang --inputs /tmp/wf-inputs     # CI's v3-1
   ./build/wf_gates --only build,opt,san,cxx --arch v3 --linker clang --inputs /tmp/wf-inputs # CI's v3-2
@@ -447,7 +449,9 @@ the linker and the order apart.
   and a guard process ends those that still run when `wf_gates` itself is ended (#6245).
   That needs Linux 6.9 or later, and `wf_gates` stops at once on an older kernel. The `self` gate runs `--test` and its fixture suites at once, `values` its jobs in
   a process per CPU; the `rad` gate runs the
-  five clang -O0 reference compiles at once. The nine gates before `skip` took 46 to 50 s in a 4-CPU container (59.0 s
+  five clang -O0 reference compiles at once. `tile`, `ctest`, `sqlite`, `lua`, `musl`, `rad`, `libraries` and `skip` run beside each other,
+  each in a process of its own, and are printed in that order; when one fails, the others still say what they found. `san` runs the
+  optimizer's sanitized tests beside its sweep. A new gate that uses few CPUs and no file of another gate gets `true` in `wf_gates_main`'s table. The nine gates before `skip` took 46 to 50 s in a 4-CPU container (59.0 s
   before, 108.8 s before that); the `skip` gate adds four trace-census runs of about 0.2 s together.
   **Linking** ([#5398](https://github.com/buster14a/buster/issues/5398)): the wavefront executables link with
   `buster-ld`, which the `build` gate compiles from the same tree beside `buster-wf` (`--linker built`, the default;

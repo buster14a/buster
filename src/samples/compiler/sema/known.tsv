@@ -879,7 +879,6 @@
 #5607	C5	local	struct N17 @ = {{{{{{{{{{{{{{{{{ 7 }}}}}}}}}}}}}}}}}	refused	bytes
 #5607	C5	local	struct N19 @ = { 7 }	refused	bytes
 #5607	C5	local	struct N19 @ = {{{{{{{{{{{{{{{{{{{ 7 }}}}}}}}}}}}}}}}}}}	refused	bytes
-#6192	C5	local	int @[2] = (int[]){ 7, 8 }	unsteady	bytes
 //
 // No slice
 #5564	-	vector	typedef int @ __attribute__((vector_size(16)))	assigned	accepted	*
