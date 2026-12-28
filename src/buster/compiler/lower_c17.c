@@ -1592,6 +1592,7 @@ static WfVal wf_emit_bitfield_store_imm_cold(WfEngine* eng, WfVal lhs, WfVal rhs
 
 BUSTER_WF_PRESERVE_COLD_OZ static WfVal wf_emit_scalar_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg);
 BUSTER_WF_PRESERVE_COLD_OZ static WfVal wf_emit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg);
+BUSTER_WF_PRESERVE_COLD_OZ static WfVal wf_emit_explicit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg);
 BUSTER_WF_PRESERVE_COLD static int32_t wf_vec_alloc_slot_cold(WfEngine* eng, uint32_t sz);
 BUSTER_WF_PRESERVE_COLD_OZ static void wf_emit_zero_slot_cold(WfEngine* eng, int32_t slot_off, uint32_t zsz, uint32_t live_mask);
 BUSTER_WF_PRESERVE_COLD static WfVal wf_emit_vec_binop_cold(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rhs);
@@ -3145,6 +3146,19 @@ static WfVal wf_emit_vec_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, ui
     return result;
 }
 
+// The conversion of SRC without a cast, where SRC or DST_TY is a vector: only one vector becomes another, of its size.
+BUSTER_WF_PRESERVE_COLD
+static WfVal wf_emit_vec_convert_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg)
+{
+    const uint32_t src_ty = wf_ty_strip_bitfield(wf_val_type(src));
+    const uint32_t other = wf_ty_is_vector(eng, src_ty) ? dst_ty : src_ty;
+    if (wf_ty_is_vec_cast_int(other) && wf_type_byte_size(eng, src_ty) == wf_type_byte_size(eng, dst_ty) && wf_checks_on(eng))
+    {
+        wf_fail_cold(eng, BUSTER_WF_VEC_IMPLICIT_ERROR);
+    }
+    return wf_emit_vec_cast_cold(eng, src, dst_ty, dst_reg);
+}
+
 // General C17 value conversion (loads value into dst_reg if needed and applies exact cast semantics).
 BUSTER_WF_PRESERVE_COLD_OZ
 static WfVal wf_emit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg)
@@ -3161,7 +3175,7 @@ static WfVal wf_emit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_
         {
             if (wf_ty_is_vector(eng, dst_ty))
             {
-                result = wf_emit_vec_cast_cold(eng, src, dst_ty, dst_reg);
+                result = wf_emit_vec_convert_cold(eng, src, dst_ty, dst_reg);
             }
             else if (wf_ty_is_complex(eng, dst_ty))
             {
@@ -3178,7 +3192,7 @@ static WfVal wf_emit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_
         }
         else if (wf_ty_is_vector(eng, src_ty))
         {
-            result = wf_emit_vec_cast_cold(eng, src, dst_ty, dst_reg);
+            result = wf_emit_vec_convert_cold(eng, src, dst_ty, dst_reg);
         }
         else if (BUSTER_UNLIKELY((((src_ty & BUSTER_WF_TY_PTR_MASK) == 0u && (src_ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_VOID)) != 0u) ||
                                   (((src_ty | dst_ty) & BUSTER_WF_TY_FLOAT) != 0u && ((src_ty | dst_ty) & BUSTER_WF_TY_PTR_MASK) != 0u)) &&
@@ -3206,6 +3220,15 @@ static WfVal wf_emit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_
         }
     }
     return result;
+}
+
+// `(DST_TY)SRC` as it is written: a vector may become an integer of its size, and the other way round.
+BUSTER_WF_PRESERVE_COLD_OZ
+static WfVal wf_emit_explicit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg)
+{
+    const bool to_void = (dst_ty & BUSTER_WF_TY_VOID) != 0u && (dst_ty & BUSTER_WF_TY_PTR_MASK) == 0u;
+    const bool vector = !to_void && (wf_ty_is_vector(eng, dst_ty) || wf_ty_is_vector(eng, wf_ty_strip_bitfield(wf_val_type(src))));
+    return vector ? wf_emit_vec_cast_cold(eng, src, dst_ty, dst_reg) : wf_emit_cast_cold(eng, src, dst_ty, dst_reg);
 }
 
 // Ordinary __builtin_signbit/__builtin_signbitf/__builtin_signbitl (#5565): convert the argument to the builtin's
@@ -8259,7 +8282,7 @@ static WfVal wf_call_full_cast_arg_cold(
         }
         else if (BUSTER_UNLIKELY(a_st) && wf_checks_on(eng))
         {
-            wf_fail_cold(eng, "a structure, a union or a vector as the argument for a parameter that is none");
+            wf_fail_cold(eng, BUSTER_WF_ARG_ERROR);
         }
         else if (!p_st && !a_st)
         {

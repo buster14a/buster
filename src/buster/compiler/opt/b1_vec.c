@@ -808,7 +808,7 @@ static WfB1Val wf_b1_vec_index(WfB1FnCtx* fc, WfB1Val base, WfB1Val idx)
     const uint32_t ity = wf_ty_strip_bitfield(idx.wf_ty);
     if (wf_b1_v_kind(idx) == WF_B1_V_FN_SYM || (!wf_ty_is_vec_cast_int(ity) && !wf_ty_is_bool(ity)))
     {
-        wf_b1_invalid(fc->eng, "a vector's index that isn't an integer");
+        wf_b1_invalid(fc->eng, BUSTER_WF_INDEX_ERROR);
     }
     if (wf_b1_ok(fc))
     {
