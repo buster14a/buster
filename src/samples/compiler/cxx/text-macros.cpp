@@ -48,6 +48,15 @@ variant<ENUM_PARAMS(T)>;
 #define DROP(a, b) b
 CAT(call, CAT(NO_TOKEN)) NO_TOKEN_EITHER DROP(NO_TOKEN, too);
 
+// 31 and 32 operands with one more behind them: the plan's `##` can have 32. And nothing is left of all operands.
+#define KEEP(x) x
+#define LONG_31(x, y) CAT2(x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y##x, _1) KEEP(x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y##x)
+#define LONG_32(x, y) CAT2(x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y, _1) KEEP(x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y##x##y)
+#define pqpqpqpqpqpqpqpqpqpqpqpqpqpqpqp long_31
+#define pqpqpqpqpqpqpqpqpqpqpqpqpqpqpqpq long_32
+LONG_31(p, q) LONG_31(p, r) LONG_31(, ) LONG_31(p, );
+LONG_32(p, q) LONG_32(p, r) LONG_32(, ) LONG_32(, q);
+
 // A string that # makes takes a prefix and a suffix.
 #define S(op) #op##_sr, #op ## _sr, L ## #op, u8 ## #op ## _sr, #op ## sv
 #define Q(op) op ## _sr

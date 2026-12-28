@@ -1396,7 +1396,7 @@ static void check_random_item(CheckRandom* r, CheckText* t, uint32_t family, uin
     }
     else
     {
-        // P(p, ...) is `p`, Q(p, ...) its other arguments, and A stands for Q. G takes a suffix first.
+        // P(p, ...) is `p`, Q(p, ...) its other arguments, and A stands for Q. C(p) leaves R, which takes two. G takes a suffix first.
         const uint32_t callee = check_random(r, 3u + calls);
         if (callee < 3u)
         {
@@ -1409,6 +1409,11 @@ static void check_random_item(CheckRandom* r, CheckText* t, uint32_t family, uin
         for (uint32_t n = check_random(r, 2u); n < 2u; n += 1u)
         {
             check_random_item(r, t, family, calls, body, depth + 1u);
+            if (check_random(r, 4u) == 0u)
+            {
+                // A call leaves a macro's name, and the parenthesis for it may come from the next macro.
+                check_printf(t, " C%u(1) T%u_%c", family, family, "abcd"[check_random(r, 4u)]);
+            }
             check_printf(t, "%s", n == 0u ? ", " : "");
         }
         check_printf(t, ")");
@@ -1424,6 +1429,7 @@ static void check_random_family(CheckRandom* r, CheckText* t, uint32_t family)
     static const char* const targets[] = { ",", "( 1 , 2 )", "", "7", "1 , 2", "P%u", "Q%u", "A%u", "x1 y1", "P%u ( 8 , 9 )" };
     static const char* const names[] = { "a", "b", "V%u_c", "" };
     check_printf(t, "#define P%u(p, ...) p\n#define Q%u(p, ...) < __VA_ARGS__ >\n#define A%u Q%u\n", family, family, family, family);
+    check_printf(t, "#define R%u(p, q) [ q p ]\n#define C%u(p) R%u\n", family, family, family);
     check_printf(t, "#define JJ%u(a, b, ...) a ## b\n#define J%u(a, b, ...) JJ%u(a, b)\n", family, family, family);
     check_printf(t, "#define E%u(e, s) J%u(W, e V%u_ ## s)\n", family, family, family);
     const uint32_t macros = 1u + check_random(r, 3u);
@@ -1436,6 +1442,14 @@ static void check_random_family(CheckRandom* r, CheckText* t, uint32_t family)
             check_random_item(r, t, family, i, true, 0u);
         }
         check_printf(t, "\n");
+    }
+    // Often the inner macros are used first, so that the outer ones' plans take over the plans that are there.
+    const uint32_t first = check_random(r, 2u) == 0u ? macros : 0u;
+    for (uint32_t i = 0u; i < first; i += 1u)
+    {
+        check_printf(t, "G%u_%u(%c, ", family, i, "abcd"[check_random(r, 4u)]);
+        check_random_item(r, t, family, macros, false, 1u);
+        check_printf(t, ") ;\n");
     }
     for (uint32_t line = 4u + check_random(r, 12u); line != 0u; line -= 1u)
     {
