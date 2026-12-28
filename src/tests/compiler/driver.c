@@ -1358,15 +1358,15 @@ static bool wf_test_ro_str_reuse(void)
         // deduplicate all 3,200 repeats, and reset cleanly back to the slab table on the next unit.
         if (ok)
         {
-            size_t n = (size_t)snprintf(buf, cap, "const char* big_tbl[] = {\n");
+            size_t n = (size_t)snprintf(buf, buf_cap, "const char* big_tbl[] = {\n");
             for (uint32_t pass = 0u; pass < 2u; pass += 1u)
             {
                 for (uint32_t i = 0u; i < 3200u; i += 1u)
                 {
-                    n += (size_t)snprintf(buf + n, cap - n, "\"s%04u\",", i);
+                    n += (size_t)snprintf(buf + n, buf_cap - n, "\"s%04u\",", i);
                 }
             }
-            n += (size_t)snprintf(buf + n, cap - n, "};\n");
+            n += (size_t)snprintf(buf + n, buf_cap - n, "};\n");
             ok = wf_test_ro_str_compile(buf, n, "<spill_3200>", true);
             bool spill_ok = ok && eng.rodata_used == 19200u && eng.data_reloc_count == 6400u &&
                             eng.ro_str.use_ht && eng.ro_str.ht_mapped;
