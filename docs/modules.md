@@ -465,14 +465,14 @@ sanitizer, the engine as the static analyzer sees it, `build/compiler`'s units, 
 
 ### Tried before it was decided
 
-**The tool of 3a** has made the whole move in a trial, on `9c1d795e1`
+**The tool of 3a** has made the whole move in a trial, on `87f7c0909`
 ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/definitions-move-tool-6269-2026-12-28)).
 The changes by hand that clang needs were a script's.
 
 | | |
 | --- | --- |
-| Definitions, over 26 builds | 5,514, each there again once, where the list says, with its text. 17 and 19 shared variables, each with one owner |
-| The 25 open pull requests of that hour | 23 give the same files whether they come over the move, or merge first and are moved then. The other two have conflicts with `main` itself |
+| Definitions, over 26 builds | 5,514, each there again once, where the list says, with its text byte for byte. 17 and 19 shared variables, each with one owner |
+| The 26 open pull requests of that hour | 23 give the same files whether they come over the move, or merge first and are moved then. The other three have conflicts with `main` itself |
 | The 113 commits that had changed `lane.c`, moved before and after | No changed line is lost. In 48 of them something changes that has no place after the move, and there `merge` stops |
 
 **Before that,** a script did the move of `lane.c` alone, and clang judged the result ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/base-modules-trial-6269-2026-12-28)):
