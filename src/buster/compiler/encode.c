@@ -3626,7 +3626,6 @@ static void wf_write_relas(const WfEngine* eng, const WfObjReloc* relocs, uint32
     for (uint32_t i = 0u; i < count; i += 4u)
     {
         const uint32_t n = count - i < 4u ? count - i : 4u;
-        const uint32_t words = _bzhi_u32(UINT32_MAX, 6u * n);
         const __m512i r = _mm512_maskz_loadu_epi32((__mmask16)_bzhi_u32(UINT32_MAX, 4u * n), (const void*)(relocs + i));
         const __m128i sym = _mm512_castsi512_si128(_mm512_permutexvar_epi32(symbols, r));
         const __m128i top = _mm_srai_epi32(sym, 31);
@@ -3635,11 +3634,24 @@ static void wf_write_relas(const WfEngine* eng, const WfObjReloc* relocs, uint32
         const __m128i number = _mm_mask_i32gather_epi32(section, (const int*)eng->sym_remap, sym, unit, 4);
         const __m512i named = _mm512_mask_permutexvar_epi32(r, 0x2222, records, _mm512_castsi128_si512(number));
         const __m512i signs = _mm512_srai_epi32(r, 31);
+        const __m512i words = _mm512_permutex2var_epi32(named, first, signs);
+        const __m256i rest = _mm512_castsi512_si256(_mm512_permutex2var_epi32(named, last, signs));
         uint32_t* const to = (uint32_t*)(void*)(out + i);
-        _mm512_mask_storeu_epi32(to, (__mmask16)words, _mm512_permutex2var_epi32(named, first, signs));
-        _mm512_mask_storeu_epi32(to + 16u, (__mmask16)(words >> 16u), _mm512_permutex2var_epi32(named, last, signs));
+        if (BUSTER_LIKELY(n == 4u))
+        {
+            // The file's pages are new, and the first store to one of them is slow under a mask.
+            _mm512_storeu_si512((void*)to, words);
+            _mm256_storeu_si256((__m256i*)(void*)(to + 16u), rest);
+        }
+        else
+        {
+            const uint32_t used = _bzhi_u32(UINT32_MAX, 6u * n);
+            _mm512_mask_storeu_epi32(to, (__mmask16)used, words);
+            _mm512_mask_storeu_epi32(to + 16u, (__mmask16)(used >> 16u), _mm512_castsi256_si512(rest));
+        }
     }
 }
+
 // Attribute `weak` on any declaration of a name (#5572): its global symbols are bound STB_WEAK, defined or not, as
 // clang binds a name one of whose declarations is weak; on a static one it fails, as in clang.
 BUSTER_WF_COLD

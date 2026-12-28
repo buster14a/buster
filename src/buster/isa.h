@@ -306,11 +306,6 @@ BUSTER_ISA_INLINE __m512i buster_isa_mm512_mask_set1_epi32(__m512i src, __mmask1
         buster_isa_blend256_epi32(buster_isa_hi256(src), h, (__mmask8)(k >> 8)));
 }
 
-BUSTER_ISA_INLINE __m256i buster_isa_mm256_mask_set1_epi8(__m256i src, __mmask32 k, char a)
-{
-    return buster_isa_blend256_epi8(src, _mm256_set1_epi8(a), k);
-}
-
 BUSTER_ISA_INLINE __m512i buster_isa_mm512_set_epi8(
     char e63, char e62, char e61, char e60, char e59, char e58, char e57, char e56,
     char e55, char e54, char e53, char e52, char e51, char e50, char e49, char e48,
@@ -368,11 +363,6 @@ BUSTER_ISA_INLINE __m512i buster_isa_mm512_castsi128_si512(__m128i a)
 BUSTER_ISA_INLINE __m512i buster_isa_mm512_zextsi128_si512(__m128i a)
 {
     return buster_isa_join256(_mm256_zextsi128_si256(a), _mm256_setzero_si256());
-}
-
-BUSTER_ISA_INLINE __m512i buster_isa_mm512_zextsi256_si512(__m256i a)
-{
-    return buster_isa_join256(a, _mm256_setzero_si256());
 }
 
 BUSTER_ISA_INLINE __m512i buster_isa_mm512_castsi256_si512(__m256i a)
@@ -2183,27 +2173,6 @@ BUSTER_ISA_INLINE __m512i buster_isa_mm512_maskz_expand_epi32(__mmask16 k, __m51
     return buster_isa_mm512_loadu_si512(out);
 }
 
-BUSTER_ISA_INLINE __m512i buster_isa_mm512_maskz_expand_epi8(__mmask64 k, __m512i a)
-{
-    uint8_t in[72] = { 0 };
-    uint64_t out[8];
-    buster_isa_mm512_storeu_si512(in, a);
-    uint32_t off = 0u;
-    for (unsigned int c = 0u; c < 8u; c += 1u)
-    {
-        const uint32_t m8 = (uint32_t)((k >> (c * 8u)) & 0xFFu);
-        const uint64_t bmask = _pdep_u64((uint64_t)m8, UINT64_C(0x0101010101010101)) * UINT64_C(0xFF);
-        out[c] = _pdep_u64((uint64_t)_mm_cvtsi128_si64(_mm_loadl_epi64((const __m128i*)(const void*)(in + off))), bmask);
-        off += (uint32_t)_mm_popcnt_u32(m8);
-    }
-    return buster_isa_mm512_loadu_si512(out);
-}
-
-BUSTER_ISA_INLINE __m512i buster_isa_mm512_mask_expand_epi8(__m512i src, __mmask64 k, __m512i a)
-{
-    return buster_isa_mm512_mask_blend_epi8(k, src, buster_isa_mm512_maskz_expand_epi8(k, a));
-}
-
 // Bit b of each byte is the parity of that byte of x and byte 7 - b of its half's matrix, turned by bit b of imm.
 BUSTER_ISA_INLINE __m128i buster_isa_mm_gf2p8affine_epi64_epi8(__m128i x, __m128i matrix, int imm)
 {
@@ -2331,8 +2300,6 @@ BUSTER_ISA_INLINE long long buster_isa_mm512_reduce_or_epi64(__m512i a)
 #define _mm512_maskz_set1_epi8 buster_isa_mm512_maskz_set1_epi8
 #undef _mm512_mask_set1_epi32
 #define _mm512_mask_set1_epi32 buster_isa_mm512_mask_set1_epi32
-#undef _mm256_mask_set1_epi8
-#define _mm256_mask_set1_epi8 buster_isa_mm256_mask_set1_epi8
 #undef _mm512_set_epi8
 #define _mm512_set_epi8 buster_isa_mm512_set_epi8
 #undef _mm512_set_epi16
@@ -2347,8 +2314,6 @@ BUSTER_ISA_INLINE long long buster_isa_mm512_reduce_or_epi64(__m512i a)
 #define _mm512_castsi128_si512 buster_isa_mm512_castsi128_si512
 #undef _mm512_zextsi128_si512
 #define _mm512_zextsi128_si512 buster_isa_mm512_zextsi128_si512
-#undef _mm512_zextsi256_si512
-#define _mm512_zextsi256_si512 buster_isa_mm512_zextsi256_si512
 #undef _mm512_castsi256_si512
 #define _mm512_castsi256_si512 buster_isa_mm512_castsi256_si512
 #undef _mm512_castsi512_si128
@@ -2807,10 +2772,6 @@ BUSTER_ISA_INLINE long long buster_isa_mm512_reduce_or_epi64(__m512i a)
 #define _mm512_maskz_compress_epi64 buster_isa_mm512_maskz_compress_epi64
 #undef _mm512_maskz_expand_epi32
 #define _mm512_maskz_expand_epi32 buster_isa_mm512_maskz_expand_epi32
-#undef _mm512_maskz_expand_epi8
-#define _mm512_maskz_expand_epi8 buster_isa_mm512_maskz_expand_epi8
-#undef _mm512_mask_expand_epi8
-#define _mm512_mask_expand_epi8 buster_isa_mm512_mask_expand_epi8
 #undef _mm_gf2p8affine_epi64_epi8
 #define _mm_gf2p8affine_epi64_epi8 buster_isa_mm_gf2p8affine_epi64_epi8
 

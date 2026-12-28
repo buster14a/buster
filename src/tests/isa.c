@@ -248,11 +248,6 @@ static void wf_isa_fn__mm512_mask_set1_epi32(const WfIsaArgs* a, WfIsaOut* o)
     wf_isa_st512(o, _mm512_mask_set1_epi32(wf_isa_ld512(a->v[0]), (__mmask16)a->k[0], (int)a->s[0]));
 }
 
-static void wf_isa_fn__mm256_mask_set1_epi8(const WfIsaArgs* a, WfIsaOut* o)
-{
-    wf_isa_st256(o, _mm256_mask_set1_epi8(wf_isa_ld256(a->v[0]), (__mmask32)a->k[0], (char)a->s[0]));
-}
-
 static void wf_isa_fn__mm512_set_epi8(const WfIsaArgs* a, WfIsaOut* o)
 {
     const char* const p = (const char*)a->v[0];
@@ -309,11 +304,6 @@ static void wf_isa_fn__mm512_castsi128_si512(const WfIsaArgs* a, WfIsaOut* o)
 static void wf_isa_fn__mm512_zextsi128_si512(const WfIsaArgs* a, WfIsaOut* o)
 {
     wf_isa_st512(o, _mm512_zextsi128_si512(wf_isa_ld128(a->v[0])));
-}
-
-static void wf_isa_fn__mm512_zextsi256_si512(const WfIsaArgs* a, WfIsaOut* o)
-{
-    wf_isa_st512(o, _mm512_zextsi256_si512(wf_isa_ld256(a->v[0])));
 }
 
 static void wf_isa_fn__mm512_castsi256_si512(const WfIsaArgs* a, WfIsaOut* o)
@@ -1072,8 +1062,6 @@ static void wf_isa_fn__mm256_maskz_compress_epi64(const WfIsaArgs* a, WfIsaOut* 
 
 BUSTER_ISA_DEF_KU512(_mm512_maskz_compress_epi64, __mmask8)
 BUSTER_ISA_DEF_KU512(_mm512_maskz_expand_epi32, __mmask16)
-BUSTER_ISA_DEF_KU512(_mm512_maskz_expand_epi8, __mmask64)
-BUSTER_ISA_DEF_VKU512(_mm512_mask_expand_epi8, __mmask64)
 
 // The low half of v0 through the matrices in the next one.
 static void wf_isa_fn__mm_gf2p8affine_epi64_epi8(const WfIsaArgs* a, WfIsaOut* o)
@@ -1197,7 +1185,6 @@ const WfIsaEntry wf_isa_entries_emu[] = {
     BUSTER_ISA_ROW(_mm512_set1_epi64, WF_ISA_K_SCALAR_V, 0, 8, 64, 0),
     BUSTER_ISA_ROW(_mm512_maskz_set1_epi8, WF_ISA_K_MASK_SCALAR_V, 64, 1, 64, 0),
     BUSTER_ISA_ROW(_mm512_mask_set1_epi32, WF_ISA_K_VM_SCALAR_V, 16, 4, 64, 0),
-    BUSTER_ISA_ROW(_mm256_mask_set1_epi8, WF_ISA_K_VM_SCALAR_V, 32, 0, 32, 0),
     BUSTER_ISA_ROW(_mm512_set_epi8, WF_ISA_K_SET_LANES, 0, 1, 64, 0),
     BUSTER_ISA_ROW(_mm512_set_epi16, WF_ISA_K_SET_LANES, 0, 2, 64, 0),
     BUSTER_ISA_ROW(_mm512_set_epi64, WF_ISA_K_SET_LANES, 0, 8, 64, 0),
@@ -1205,7 +1192,6 @@ const WfIsaEntry wf_isa_entries_emu[] = {
     BUSTER_ISA_ROW(_mm512_setr_epi64, WF_ISA_K_SET_LANES, 0, 8, 64, 0),
     BUSTER_ISA_ROW(_mm512_castsi128_si512, WF_ISA_K_UNARY_V, 0, 0, 16, 0),
     BUSTER_ISA_ROW(_mm512_zextsi128_si512, WF_ISA_K_UNARY_V, 0, 0, 64, 0),
-    BUSTER_ISA_ROW(_mm512_zextsi256_si512, WF_ISA_K_UNARY_V, 0, 0, 64, 0),
     BUSTER_ISA_ROW(_mm512_castsi256_si512, WF_ISA_K_UNARY_V, 0, 0, 32, 0),
     BUSTER_ISA_ROW(_mm512_castsi512_si128, WF_ISA_K_UNARY_V, 0, 0, 16, 0),
     BUSTER_ISA_ROW(_mm512_castsi512_si256, WF_ISA_K_UNARY_V, 0, 0, 32, 0),
@@ -1428,8 +1414,6 @@ const WfIsaEntry wf_isa_entries_emu[] = {
     BUSTER_ISA_ROW(_mm256_maskz_compress_epi64, WF_ISA_K_MASK_UNARY_V, 8, 0, 32, 0),
     BUSTER_ISA_ROW(_mm512_maskz_compress_epi64, WF_ISA_K_MASK_UNARY_V, 8, 0, 64, 0),
     BUSTER_ISA_ROW(_mm512_maskz_expand_epi32, WF_ISA_K_MASK_UNARY_V, 16, 0, 64, 0),
-    BUSTER_ISA_ROW(_mm512_maskz_expand_epi8, WF_ISA_K_MASK_UNARY_V, 64, 0, 64, 0),
-    BUSTER_ISA_ROW(_mm512_mask_expand_epi8, WF_ISA_K_VM_UNARY_V, 64, 0, 64, 0),
     BUSTER_ISA_ROW(_mm_gf2p8affine_epi64_epi8, WF_ISA_K_BSLLI_IMM, 0, 0, 16, 0),
     BUSTER_ISA_ROW(_mm512_reduce_add_epi32, WF_ISA_K_UNARY_S, 0, 0, 0, 0),
     BUSTER_ISA_ROW(_mm512_reduce_add_epi64, WF_ISA_K_UNARY_S, 0, 0, 0, 0),

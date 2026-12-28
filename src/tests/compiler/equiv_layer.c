@@ -182,11 +182,10 @@ static bool eq_find_layer_function(const char* text, const char* function, EqOpe
     return found;
 }
 
-// How many lanes the mask has with which OP accesses memory or expands bytes, or 0 if it has none. MASK gets the mask's number among the
-// parameters.
+// How many lanes the mask of OP's access to memory has, or 0 if it has none. MASK gets the mask's number among the parameters.
 static uint32_t eq_masked_lanes(const EqOperation* op, uint32_t* mask)
 {
-    bool memory = strstr(op->name, "_expand_epi8") != NULL;
+    bool memory = false;
     uint32_t lanes = 0u;
     *mask = op->count;
     for (uint32_t i = 0u; i < op->count; i += 1u)
