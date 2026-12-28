@@ -817,8 +817,8 @@ top.
 - **A range is evaluated once and its block repeated** (`[off, off + len)`, N times). So nested ranges work, and one
   compound literal serves every element ([#5760](https://github.com/buster14a/buster/issues/5760)). GNU C defines the
   once; clang can't compile a range with a side effect.
-- **An array takes a compound literal of its type** as its value, element by element, and an automatic one does so already
-  ([#6192](https://github.com/buster14a/buster/issues/6192)).
+- **An array takes a compound literal of its type** as its value, element by element, and does so already
+  ([#6192](https://github.com/buster14a/buster/issues/6192), [#6388](https://github.com/buster14a/buster/issues/6388)).
 
 ## Redeclarations
 
