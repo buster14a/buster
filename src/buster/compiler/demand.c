@@ -252,6 +252,9 @@ static WfDemand* wf_dm_ensure_cold(WfEngine* eng)
         void* const p = mmap(NULL, sizeof(WfDemand), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
         if (p != MAP_FAILED)
         {
+            // A unit touches some fifty of its pages, all over it. Where the kernel gives huge pages to every mapping, as
+            // on the 9700X, each touch would clear 2 MiB: that made c-testsuite's batch 10% slower.
+            (void)madvise(p, sizeof(WfDemand), MADV_NOHUGEPAGE);
             dm = (WfDemand*)p;
             eng->dm = dm;
         }
