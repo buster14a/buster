@@ -3646,7 +3646,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         { "cond", "self-cond.log", 120u, "conditional fixtures (unmatched, unterminated and repeated #else per file, headers, batches) PASS against clang" },
         { "pragma", "self-pragma.log", 120u, "pragma fixtures (#pragma weak and GCC visibility against clang's symbols; redefine_extname and others refused)" },
         { "driver", "self-driver.log", 300u, "driver files (depfiles including in-place/link/interrupted across buster-cc, buster-wf and buster-opt -O2, manifest batches, ninja, GNU Make, byte order marks, line markers, #include_next, directories with a header's name) PASS against clang" },
-        { "diag", "self-diag.log", 120u, "C17 diagnostic pairs c17-diag-01 (#5636: digests, checker self-test, clang 6/6 pairs at the manifest's lines; buster-cc advisory) and required diagnostics (#5564: failed static assertions, undeclared names and members, misplaced break/continue/labels, duplicate cases, invalid directives, unclosed brackets, return values, refused with their message; valid controls compiled) and tokens no reader may step over (#5836) PASS" },
+        { "diag", "self-diag.log", 120u, "C17 diagnostic pairs c17-diag-01 (#5636: digests, checker self-test, clang and buster-cc 6/6 pairs at the manifest's lines), the pairs by clause of diag/clauses.txt (#5636) and required diagnostics (#5564: failed static assertions, undeclared names and members, misplaced break/continue/labels, duplicate cases, invalid directives, unclosed brackets, return values, refused with their message; valid controls compiled) and tokens no reader may step over (#5836) PASS" },
         { "attributes", "self-attributes.log", 120u, "attribute fixtures (#5572, #5855: weak, visibility, ifunc and object alias symbols and added sections against clang's; aligned functions (#5861) linked with GNU ld and buster-ld; ms_abi, unsupported modes and others refused) PASS" },
         { "outside", "self-outside.log", 120u, "addresses of functions and weak symbols from outside (#6106: from the global offset table as clang's, linked by GNU ld as a PIE, at a fixed address and statically)" },
         { "pptok", "self-pptok.log", 120u, "preprocessing tokens by macro place (#5895: 223 spellings in 45 places against clang's and gcc's frozen answers, known failures by issue) PASS" },
@@ -3725,6 +3725,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
             if (strcmp(steps[i].suite, "diag") == 0)
             {
                 wf_print_file_lines(log[i], "self", "c17-diag-01 buster-cc");
+                wf_print_file_lines(log[i], "self", "diagnostics: ");
             }
             else if (strcmp(steps[i].suite, "sema") == 0)
             {

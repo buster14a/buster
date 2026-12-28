@@ -23,9 +23,8 @@
 // The units' SHA-256 must match the manifest, and the reference must pass every pair with the manifest's lines: they
 // check the shard. The self-test, run first, feeds the judge a missing diagnostic, a rejected control, a pair rejected
 // on both halves, a wrong diagnostic, a token only in a file or directory name or before the label, a warning that
-// does not refuse and stale outputs, and runs `true` as a candidate; each must fail. The exit status covers those; the
-// candidate's results are advisory (they print and go to REPORT) until every pair passes and the suite makes them
-// required.
+// does not refuse and stale outputs, and runs `true` as a candidate; each must fail. The candidate must pass every pair at
+// the manifest's lines too. The exit status covers all of it.
 //
 // Layout: SHA-256 (sha256_*); the manifest (PairUnit, pairs_read_manifest); a run (PairRun, pairs_spawn,
 // pairs_observe); the judge (PairVerdict, pairs_judge); the self-test (pairs_self_test); main.
@@ -957,7 +956,11 @@ int main(int argc, char** argv)
         if (ok)
         {
             pairs_print_score("buster-cc", &candidate);
-            printf("c17-diag-01 buster-cc is advisory while any pair fails (#5636)\n");
+            ok = candidate.ids != 0u && candidate.pairs == candidate.ids && candidate.located == candidate.ids;
+            if (!ok)
+            {
+                fprintf(stderr, "FAIL: buster-cc does not pass every pair at the manifest's lines\n");
+            }
         }
         if (report != NULL)
         {
