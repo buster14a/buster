@@ -2,7 +2,7 @@
 
 [Issue #6314](https://github.com/buster14a/buster/issues/6314) · [Register allocation](wavefront-registers.md) · [Census, source pins, code and reproduction](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-frame-distance-6314-2026-12-27)
 
-**Status:** a design, not built. Its numbers come from an offline model of main before Mod 2 and weren't measured again since. Most of the tables behind them are lost ([what is left](https://github.com/buster14a/buster-performance/blob/main/docs/measurements/wavefront-frame-distance-6314-2026-12-27/RECOVERY.md)), so count again on current main before building it.
+**Status:** step 1 (bounded static-local ranking before K-Match address folding and independent frame-map checking in `b2_verify.c`) is implemented in `compiler/opt/b2_soa.c` (#6314). The census and counterfactual tables below are from the pre-move offline model ([what is left](https://github.com/buster14a/buster-performance/blob/main/docs/measurements/wavefront-frame-distance-6314-2026-12-27/RECOVERY.md)).
 
 **First try a bounded change to K-Match.** A frame reference at `-128(%rbp)` can take three fewer bytes than one at `-129(%rbp)`. On RAD, the largest opportunity comes from placing whole locals before selecting instructions. Spill slots alone offer little room behind the objects. This design uses the last main before Mod 2, [26024aa7f](https://github.com/buster14a/buster/commit/26024aa7ff434c8013c06b9e750b89f694c0c2c9). The numbers below are an offline test of the idea.
 
