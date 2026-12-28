@@ -1326,12 +1326,12 @@ static bool wf_b1d_static_target(WfB1FnCtx* fc, WfB1dStaticInit* st, WfObjReloc 
         }
         else if (sec == BUSTER_WF_SH_DATA)
         {
-            sym = wf_b1_find_span(mc->data_spans, mc->data_span_count, off, &base);
+            sym = wf_b1_find_span(mc, &mc->data_spans, off, &base);
             add -= (int64_t)base;
         }
         else if (sec == BUSTER_WF_SH_BSS)
         {
-            sym = wf_b1_find_span(mc->bss_spans, mc->bss_span_count, off, &base);
+            sym = wf_b1_find_span(mc, &mc->bss_spans, off, &base);
             add -= (int64_t)base;
         }
     }

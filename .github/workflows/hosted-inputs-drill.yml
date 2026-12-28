@@ -21,6 +21,8 @@ on:
       - src/buster/tools/ci/setup-hosted.c
       - src/buster/tools/ci/fetch-pinned.c
       - src/buster/tools/ci/cached-download.c
+      - src/buster/tools/ci/gcc_torture_pin.h
+      - src/buster/tools/ci/suite_hash.h
       - .github/actions/hosted-tools/action.yml
       - .github/actions/release-inputs/action.yml
       - .github/workflows/prepare-hosted-tools.yml

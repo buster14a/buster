@@ -117,15 +117,27 @@ where it is called, and one count of arguments.
   `__int128` in `-O0`, and compare it with what the third argument's type keeps. The store has the object's qualifiers, so one to a `volatile` object
   stays. A `const` or `_Atomic` object is refused, as by clang and gcc, and a `_Bool`, as by gcc alone. The three types may differ and have up to 64 bits: a 128-bit
   one is refused by name ([#6475](https://github.com/buster14a/buster/issues/6475)).
-- **`memcpy`, `memmove` and `memset`** are the library's functions, called with the row's types (`buster-opt` alone).
+- **The library's functions** (`__builtin_strlen`, `__builtin_printf`, `__builtin_abort`, `__builtin_memcpy`, `__builtin_sqrt` and 200 more,
+  [#6555](https://github.com/buster14a/buster/issues/6555)) have a table of their own, `wf_library_builtins`, with a prototype for each.
+  The first use of one declares it (`wf_library_builtin_bind_cold`), at file scope and with the function's name as its asm label. From there
+  on both drivers have an ordinary declared function: its arguments convert, `printf` is variadic and nothing comes behind `abort`. To add one,
+  write its row. `puts`, `putchar`, `fprintf`, `vfprintf` and `exit` are gcc's alone; clang doesn't know them. As in gcc, the address of one can be
+  taken, which clang refuses. A call is a constant expression only if the reader
+  of constants folds it, as `strlen` of a literal, `abs` and `copysign` (`wf_ce_builtins`).
+- **`__builtin_fabs` and `__builtin_fabsf`** clear the sign without a call, so they need no `-lm`, as in clang and gcc. `__builtin_fabsl` calls `fabsl`.
 - **`__builtin_shufflevector`** has as many lanes as it is given, which aren't counted as a call's arguments. B1 takes 64, and a
   function with more gets `-O0`'s code.
 - **`__builtin_constant_p`, `__builtin_types_compatible_p` and `__builtin_choose_expr`** are read by the reader of constants
   (`compiler/lower_constant.c`), in code too ([#6123](https://github.com/buster14a/buster/issues/6123)). The first is 1 for what
   that reader finds constant, as clang's is without its optimizer, and its operand is never evaluated. The last is the operand
   that it takes, an lvalue too, and the other one isn't read. B1 leaves functions with the last two to `-O0`'s code.
+- **`va_start`, `va_arg`, `va_end` and `va_copy`** take a `va_list`, or the pointer that a parameter of that type is. Any other operand is an
+  error, and so is a second operand of `va_arg` that isn't a type name alone (`wf_check_va_list_cold`, [#5637](https://github.com/buster14a/buster/issues/5637)).
 - **Refused:** too many or too few arguments, an operand that can't convert, a vector of another size, two different vectors in a
   shuffle, and a lane that neither has. A pointer for an integer parameter is accepted, as in any call.
+
+**`typeof`** is `__typeof__` in the GNU modes, which are the default, and an ordinary identifier with `-std=c17`, as `asm` is
+(`wf_kw_kind_for_eng`).
 
 ## GNU `__auto_type` (#5576)
 

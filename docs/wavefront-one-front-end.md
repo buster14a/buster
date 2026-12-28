@@ -349,7 +349,7 @@ functions (measured). So it needs a decision of its own.
 
 ## Builtins
 
-B1 has builtins that `-O0` doesn't: `__builtin_memcpy`, `_memmove`, `_memset` and `_alloca`, and the two
+B1 has a builtin that `-O0` doesn't, `__builtin_alloca`, and the two
 fences of `__atomic_`. So `-O0`'s copy says nothing of a builtin that it lacks while it only checks
 (`wf_only_checking`). There is one exception: when B1 has just refused the same builtin, neither has it. Then that copy
 names it, as `buster-cc` does (`wf_builtin_is_missing`).

@@ -1816,7 +1816,7 @@ static const WfCeBuiltinRow wf_ce_builtins[] = {
     { "clrsbll", WF_CE_BUILTIN_CLRSB, WF_BT_LONG, WF_BT_INT, 1u },
     { "abs", WF_CE_BUILTIN_ABS, WF_BT_INT, WF_BT_INT, 1u },
     { "labs", WF_CE_BUILTIN_ABS, WF_BT_LONG, WF_BT_LONG, 1u },
-    { "llabs", WF_CE_BUILTIN_ABS, WF_BT_LONG, WF_BT_LONG, 1u },
+    { "llabs", WF_CE_BUILTIN_ABS, WF_BT_LLONG, WF_BT_LLONG, 1u },
     { "fabs", WF_CE_BUILTIN_FABS, WF_BT_DOUBLE, WF_BT_DOUBLE, 1u },
     { "fabsf", WF_CE_BUILTIN_FABS, WF_BT_FLOAT, WF_BT_FLOAT, 1u },
     { "fabsl", WF_CE_BUILTIN_FABS, WF_BT_NONE, WF_BT_NONE, 1u },
@@ -1864,7 +1864,8 @@ static const WfCeBuiltinRow* wf_ce_keyword_builtin(uint8_t k)
     return row;
 }
 
-// The row of the builtin that the call at token p is one of, or NULL.
+// The row of the builtin that the call at token p is one of, or NULL. A library function that has its declaration from its first use as a
+// builtin (wf_library_builtin_bind_cold), be it by the evaluator of integers just before, is still one.
 BUSTER_WF_COLD
 static const WfCeBuiltinRow* wf_ce_builtin_at_cold(const WfEngine* eng, uint32_t p)
 {
@@ -1875,7 +1876,7 @@ static const WfCeBuiltinRow* wf_ce_builtin_at_cold(const WfEngine* eng, uint32_t
     {
         row = wf_ce_keyword_builtin(k);
     }
-    else if (k == WF_TOK_IDENT && eng->binds[id] == 0u && id != 0u && id <= eng->ident_count)
+    else if (k == WF_TOK_IDENT && id != 0u && id <= eng->ident_count && (eng->binds[id] == 0u || wf_library_builtin_of(eng, id) != NULL))
     {
         const uint32_t len = eng->ident_str_len[id];
         const char* const name = (const char*)wf_ident_ptr(eng, id);
@@ -1892,7 +1893,7 @@ static const WfCeBuiltinRow* wf_ce_builtin_at_cold(const WfEngine* eng, uint32_t
 // The type that TYPE names in a row: the target's `long double` for WF_BT_NONE.
 static WfType wf_ce_builtin_type(WfEngine* eng, uint8_t type)
 {
-    return type == WF_BT_NONE ? wf_type_of_word(wf_ty_ldouble()) : wf_type_of_word(wf_builtin_type_cold(eng, type).word);
+    return type == WF_BT_NONE ? wf_type_of_word(wf_ty_ldouble()) : wf_builtin_type_cold(eng, type);
 }
 
 // The length of the string that starts at the address c, or why it isn't known: it has to end inside its array.
@@ -3290,7 +3291,8 @@ static WfConst wf_const_read_long_cold(WfEngine* eng, uint32_t p, uint32_t limit
         memcpy(text, eng->fail_text, sizeof(text)); // the first one's, which the other reader's can take the place of
         const uint32_t name = !wf_const_known(&c) && c.reason == WF_REASON_NAME ? c.name : 0u;
         // It takes the builtins that only the other reader knows for names.
-        const bool named = name != 0u && (eng->binds[name] != 0u || wf_named_builtin_find_cold(eng, name) == NULL);
+        const bool builtin = name != 0u && (eng->binds[name] == 0u ? wf_named_builtin_find_cold(eng, name) != NULL : wf_library_builtin_of(eng, name) != NULL);
+        const bool named = name != 0u && !builtin;
         wf_failure_take_back(eng, was);
         eng->const_undecided = false;
         const WfConst value = wf_ce_fold_cold(eng, p, end);
