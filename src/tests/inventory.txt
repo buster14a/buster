@@ -189,6 +189,8 @@ compiler/preamble
   proves   A unit gives the same object with the preamble pool, in any order and alone
   owner    runner
   today    wf_gates --fixture preamble
+  today    wf_gates san: the preamble pool under ASan+UBSan
+  today    wf_gates msan: the preamble pool under MSan
 
 compiler/values
   proves   Expressions, calls, layouts and initializers have clang's values

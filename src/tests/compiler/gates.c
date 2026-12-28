@@ -6166,6 +6166,20 @@ static bool wf_gate_opt(const WfGateCfg* cfg)
     return ok && b2_ok && t3_ok && corpora_ok;
 }
 
+// The preamble pool's fixtures with a sanitized driver as both of their drivers, for the san and msan gates.
+static bool wf_gate_preamble_sanitized(const WfGateCfg* cfg, const char* tag, const char* what, const char* bin, const char* const* env, uint32_t env_count)
+{
+    char log[PATH_MAX + 32];
+    snprintf(log, sizeof(log), "%s/%s-preamble.log", cfg->tmp_dir, tag);
+    const int rc = wf_wait_proc(wf_fx_start(cfg, "preamble", bin, bin, log, env, env_count, 300u));
+    if (rc != 0)
+    {
+        fprintf(stderr, "[%s] FAIL: wf_gates --fixture preamble under %s exited %d:\n", tag, what, rc);
+        wf_print_file_tail(log, 4096u);
+    }
+    return rc == 0;
+}
+
 static bool wf_gate_san(const WfGateCfg* cfg)
 {
     // LeakSanitizer too (#5467): the drivers leave by exit_group, where os.h checks first under ASan, so
@@ -6178,7 +6192,8 @@ static bool wf_gate_san(const WfGateCfg* cfg)
     bool result = wf_build_wait(cfg, 2u) && wf_build_wait(cfg, 8u) && wf_build_wait(cfg, 10u) &&
                   wf_build_wait(cfg, 11u) && wf_build_wait(cfg, 12u) && wf_build_wait(cfg, 14u) &&
                   wf_build_wait(cfg, 16u) && wf_build_wait(cfg, 22u) &&
-                  wf_san_sweep(cfg, "san", "ASan+UBSan", cfg->wf_san_bin, san_env, 2u);
+                  wf_san_sweep(cfg, "san", "ASan+UBSan", cfg->wf_san_bin, san_env, 2u) &&
+                  wf_gate_preamble_sanitized(cfg, "san", "ASan+UBSan+LSan", cfg->wf_san_bin, san_env, 2u);
     if (result)
     {
         result = wf_opt_arena_reuse(cfg, cfg->wf_opt_san_bin, "san", san_env, 2u, false) && wf_opt_small_tables(cfg, san_env, 2u) &&
@@ -6307,7 +6322,7 @@ static bool wf_gate_san(const WfGateCfg* cfg)
     }
     if (result)
     {
-        printf("  [san] ASan+UBSan, LeakSanitizer and the label check clean across --test, wf_opt_test (--opt1, --ir, --const), wf_opt_b1_test, wf_opt_b2_test, wf_opt_corpus_test, wf_opt_enc_test, SQLite14, Lua 33u, RAD raddbg_main, musl 1,336u, c-testsuite 220u, value fixtures\n");
+        printf("  [san] ASan+UBSan, LeakSanitizer and the label check clean across --test, wf_opt_test (--opt1, --ir, --const), wf_opt_b1_test, wf_opt_b2_test, wf_opt_corpus_test, wf_opt_enc_test, SQLite14, Lua 33u, RAD raddbg_main, musl 1,336u, c-testsuite 220u, value fixtures, preamble pool fixtures\n");
     }
     return result;
 }
@@ -6336,19 +6351,8 @@ static bool wf_gate_msan(const WfGateCfg* cfg)
 {
     const char* env[1];
     const uint32_t env_cnt = wf_sanitizer_env("MSAN_OPTIONS", "MSAN_OPTIONS=halt_on_error=1", env);
-    bool result = wf_build_wait(cfg, 4u) && wf_san_sweep(cfg, "msan", "MSan", cfg->wf_msan_bin, env, env_cnt);
-    if (result)
-    {
-        char log[PATH_MAX + 32];
-        snprintf(log, sizeof(log), "%s/msan-preamble.log", cfg->tmp_dir);
-        const int rc = wf_wait_proc(wf_fx_start(cfg, "preamble", cfg->wf_msan_bin, cfg->wf_msan_bin, log, env, env_cnt, 300u));
-        if (rc != 0)
-        {
-            fprintf(stderr, "[msan] FAIL: wf_gates --fixture preamble under MSan exited %d:\n", rc);
-            wf_print_file_tail(log, 4096u);
-            result = false;
-        }
-    }
+    const bool result = wf_build_wait(cfg, 4u) && wf_san_sweep(cfg, "msan", "MSan", cfg->wf_msan_bin, env, env_cnt) &&
+                        wf_gate_preamble_sanitized(cfg, "msan", "MSan", cfg->wf_msan_bin, env, env_cnt);
     if (result)
     {
         printf("  [msan] MSan (origins) clean across --test, SQLite14, Lua 33u, RAD raddbg_main, musl 1,336u, c-testsuite 220u, value fixtures, preamble pool fixtures\n");
