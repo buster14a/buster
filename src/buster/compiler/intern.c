@@ -2052,6 +2052,24 @@ static void wf_pre_note_id_cold(WfEngine* eng, uint32_t id, bool tested)
     }
 }
 
+static inline __attribute__((always_inline)) bool wf_guard_defined(
+    WfEngine* eng, const uint8_t* name, uint32_t length, __m512i bytes)
+{
+    // Use the scanner's register contents for the negative test. A hit is
+    // only a hint, so the existing lookup still decides the answer.
+    bool possible = true;
+    if (length <= 24u)
+    {
+        const __m256i key = _mm256_maskz_mov_epi8((__mmask32)((1u << length) - 1u), _mm512_castsi512_si256(bytes));
+        const uint32_t sm = wf_t1s_hash8((uint64_t)_mm_cvtsi128_si64(_mm256_castsi256_si128(key)));
+        const uint32_t md = wf_h64_to_l2(wf_t1_hash24_ymm(key));
+        const uint32_t hash = length <= 8u ? sm : md;
+        const uint64_t tests = wf_bloom_mask(hash);
+        possible = (eng->defined_bloom[wf_bloom_word(hash)] & tests) == tests;
+    }
+    return possible && wf_is_macro_defined_src(eng, name, length);
+}
+
 BUSTER_WF_WARM_FE
 static bool wf_is_macro_defined_src(WfEngine* eng, const uint8_t* name, uint32_t name_len)
 {

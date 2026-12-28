@@ -5316,6 +5316,144 @@ static inline __attribute__((always_inline)) bool wf_classify_define_le64(
     return ok;
 }
 
+static inline __attribute__((always_inline)) bool wf_guard_defined(
+    WfEngine* eng, const uint8_t* name, uint32_t length, __m512i bytes);
+
+// A stream of ordinary defined-tests can reduce directly from the source.
+// Do not speculate when a lookup has to record a header dependency. The
+// in-order reader then sees every name that matters just once.
+static inline __attribute__((always_inline)) uint64_t wf_guard_line(WfEngine* eng, const uint8_t* s, uint64_t remaining)
+{
+    uint64_t q = 0u;
+    uint64_t result = 0u;
+    bool clause = true;
+    bool done = false;
+    for (;;)
+    {
+        const uint32_t invert = (uint32_t)(s[q] == '!');
+        q += invert;
+        uint64_t prefix;
+        memcpy(&prefix, s + q, sizeof(prefix));
+        if ((prefix & UINT64_C(0xf7ffffffffffffff)) != UINT64_C(0x2064656e69666564))
+        {
+            break;
+        }
+        const uint32_t paren = (uint32_t)(s[q + 7u] == '(');
+        q += 8u;
+        const __m512i bytes = _mm512_loadu_si512((const void*)(s + q));
+        const uint32_t length = (uint32_t)_tzcnt_u64(~(uint64_t)wf_name_mask(bytes));
+        const uint64_t end = q + length;
+        if ((wf_name_start_mask(bytes) & 1u) == 0u || length >= 64u || (paren && s[end] != ')'))
+        {
+            break;
+        }
+        if (clause && !done)
+        {
+            clause = wf_guard_defined(eng, s + q, length, bytes) != invert;
+        }
+        q = end + paren;
+        q += (uint32_t)(s[q] == ' ' || s[q] == '\t');
+        if (s[q] == '\n' && q < remaining)
+        {
+            result = ((q + 1u) << 1) | (uint64_t)(done || clause);
+            break;
+        }
+        uint16_t op;
+        memcpy(&op, s + q, sizeof(op));
+        if (op != 0x2626u && op != 0x7c7cu)
+        {
+            break;
+        }
+        const bool or_next = op == 0x7c7cu;
+        done |= or_next && clause;
+        clause |= or_next;
+        q += 2u;
+        q += (uint32_t)(s[q] == ' ' || s[q] == '\t');
+    }
+    return result;
+}
+
+// There can be no directive affecting nesting before the first event below. A slash or
+// backslash could start a comment or a splice, and % could start the # digraph. Events
+// followed by d or u cannot do any of those things or begin any conditional directive.
+static inline __attribute__((always_inline)) uint64_t wf_arm_events(const uint8_t* src)
+{
+    const __m512i lookup = _mm512_broadcast_i32x4(_mm_setr_epi8(1, 0, 0, '#', 0, '%', 0, 0, 0, 0, 0, 0, '\\', 0, 0, '/'));
+    const __m512i chars = _mm512_loadu_si512((const void*)src);
+    const __m512i next = _mm512_loadu_si512((const void*)(src + 1u));
+    const __mmask64 events = _mm512_cmpeq_epi8_mask(chars, _mm512_shuffle_epi8(lookup, chars));
+    const __mmask64 skip = _mm512_cmpeq_epi8_mask(next, _mm512_set1_epi8('d')) | _mm512_cmpeq_epi8_mask(next, _mm512_set1_epi8('u'));
+    return (uint64_t)_kandn_mask64(skip, events);
+}
+
+// Look for control directives and the line's end independently. An accepted
+// test cannot contain any event. The first possible event after a false
+// condition must be an unambiguous #endif or the full skip scanner takes over.
+BUSTER_WF_WARM_FE
+static uint64_t wf_guard_run(WfEngine* eng, uint64_t q, uint64_t len)
+{
+    _Static_assert(BUSTER_WF_SRC_PAD >= 256u, "conditional scan window");
+    const uint8_t* const src = eng->src;
+    uint64_t pos = 0u;
+    uint64_t base = 0u;
+    uint64_t events = 0u;
+    const __m512i ord = _mm512_load_si512((const void*)wf_iota64);
+    while (!eng->hdr_rec_active && eng->pre_pool == NULL && q < len)
+    {
+        if (events == 0u)
+        {
+            base = q;
+            // Cut the stream after eight events. A zero byte is an unused
+            // lane because no test accepted here starts with an event.
+#pragma clang loop unroll(full)
+            for (int j = 192; j >= 0; j -= 64)
+            {
+                const uint64_t m = wf_arm_events(src + q + (uint32_t)j);
+                const __m512i v = _mm512_add_epi8(ord, _mm512_set1_epi8((char)j));
+                const __m512i pack = _mm512_maskz_compress_epi8((__mmask64)m, v);
+                const uint32_t shift = (uint32_t)__builtin_popcountll(m) * 8u;
+                const uint64_t rest = shift < 64u ? events << shift : 0u;
+                events = (uint64_t)_mm_cvtsi128_si64(_mm512_castsi512_si128(pack)) | rest;
+            }
+        }
+        const uint64_t at = base + (uint8_t)events;
+        const bool flat = events != 0u && at + 7u <= len && memcmp(src + at - 1u, "\n#endif\n", 8u) == 0;
+        const uint64_t guard = wf_guard_line(eng, src + q, len - q);
+        if (guard == 0u)
+        {
+            break;
+        }
+        const uint64_t start = q + (guard >> 1);
+        if ((guard & 1u) != 0u)
+        {
+            if (eng->pp_if_depth < 64u)
+            {
+                eng->pp_if_stack[eng->pp_if_depth++] = 1u;
+            }
+            pos = start;
+            break;
+        }
+        if (!flat || at < start)
+        {
+            pos = wf_warp_inactive_if(eng, start, len, 1u);
+            break;
+        }
+        pos = at + 7u;
+        if (BUSTER_UNLIKELY(eng->inc_depth > 0u && eng->pp_if_depth <= eng->inc_stack[eng->inc_depth].if_depth_base))
+        {
+            wf_hdr_guard_note_cold(eng, pos, false, false);
+        }
+        const uint64_t hp = pos + (uint32_t)(src[pos] == '\n');
+        if (hp + 4u > len || memcmp(src + hp, "#if ", 4u) != 0)
+        {
+            break;
+        }
+        events >>= 16;
+        q = hp + 4u;
+    }
+    return pos;
+}
+
 BUSTER_WF_PRESERVE_WARM_FE
 static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
 {
@@ -5670,31 +5808,46 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
                             {
                                 q += 1u;
                             }
-                            const uint64_t next = wf_skip_dir_line_end_fast(eng, q, len);
-                            const uint32_t elen = (next > q) ? (uint32_t)(next - q - (src[next - 1u] == '\n' ? 1u : 0u)) : 0u;
-                            bool ftrue = false;
-                            const bool cond_ok = (elen > 0u && wf_try_eval_if_flat(eng, src + q, elen, &ftrue))
-                                                     ? ftrue
-                                                     : (wf_pp_eval_if_cold(eng, q, next) != 0);
-                            if (BUSTER_UNLIKELY(eng->pp_if_counter_stop))
+                            uint64_t after = 0u;
+#if BUSTER_WF_ENABLE_TRACE
+                            if (eng->census == NULL)
+#endif
                             {
-                                // It read __COUNTER__ while text waits (#5317): stop at its '#', as #define does.
-                                eng->pp_if_counter_stop = false;
-                                eng->lex_stopped_at_dir = true;
-                                stop_lex = true;
+                                after = wf_guard_run(eng, q, len);
                             }
-                            else if (cond_ok)
+                            if (after != 0u)
                             {
-                                if (eng->pp_if_depth < 64u)
-                                {
-                                    eng->pp_if_stack[eng->pp_if_depth++] = 1u;
-                                }
-                                pos = next;
+                                pos = after;
+                                stop_lex = eng->lex_stopped_at_dir;
                             }
                             else
                             {
-                                pos = wf_warp_inactive_if(eng, next, len, 1u);
-                                stop_lex = eng->lex_stopped_at_dir; // an #elif in the skip can stop the lex (#5317)
+                                const uint64_t next = wf_skip_dir_line_end_fast(eng, q, len);
+                                const uint32_t elen = (next > q) ? (uint32_t)(next - q - (src[next - 1u] == '\n' ? 1u : 0u)) : 0u;
+                                bool ftrue = false;
+                                const bool cond_ok = (elen > 0u && wf_try_eval_if_flat(eng, src + q, elen, &ftrue))
+                                                         ? ftrue
+                                                         : (wf_pp_eval_if_cold(eng, q, next) != 0);
+                                if (BUSTER_UNLIKELY(eng->pp_if_counter_stop))
+                                {
+                                    // It read __COUNTER__ while text waits (#5317): stop at its '#', as #define does.
+                                    eng->pp_if_counter_stop = false;
+                                    eng->lex_stopped_at_dir = true;
+                                    stop_lex = true;
+                                }
+                                else if (cond_ok)
+                                {
+                                    if (eng->pp_if_depth < 64u)
+                                    {
+                                        eng->pp_if_stack[eng->pp_if_depth++] = 1u;
+                                    }
+                                    pos = next;
+                                }
+                                else
+                                {
+                                    pos = wf_warp_inactive_if(eng, next, len, 1u);
+                                    stop_lex = eng->lex_stopped_at_dir; // an #elif in the skip can stop the lex (#5317)
+                                }
                             }
                         }
                         handled = true;

@@ -275,3 +275,63 @@ zero to seven and 2,000,000 more with varied nesting. The production compiler ma
 all seven projects. Two additional differential sets of 6,144 translation units each
 tested conditions and pasted names, with 2,723 and 3,783 accepted respectively.
 The other cases matched the reference's failure status and diagnostic text.
+
+## Cold results from the first integrations
+
+These are development comparisons on CPU 2. `strip1` is commit `3d44306e4e`.
+Each timing is the median of 20 complete project compiles in milliseconds. Alternate
+which executable goes first, combine adjacent log ratios, then exponentiate their
+median for speedup. This controls for order, so dividing the two column medians
+can give a slightly different answer. Brackets give the middle 95% of 4,096 resamples
+of those ten pairs. They describe run-to-run variation at this placement. They do
+not account for selecting among designs or variation between linked executables.
+The last two columns use a separate 14-round experiment with user instruction counters.
+
+| Project | Pin ms | strip1 ms | Speedup [interval] | Pin M insn | strip1 M insn |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| SQLite | 9.108 | 9.118 | 1.0009 [0.9995, 1.0023] | 106.337 | 104.599 |
+| Lua | 25.674 | 25.506 | 1.0074 [1.0032, 1.0086] | 188.922 | 187.988 |
+| musl | 305.411 | 299.123 | 1.0213 [1.0187, 1.0236] | 1777.313 | 1774.627 |
+| c-testsuite | 31.764 | 31.018 | 1.0189 [1.0130, 1.0313] | 125.114 | 124.520 |
+| RAD Debugger | 36.033 | 35.606 | 1.0125 [1.0099, 1.0139] | 502.936 | 463.050 |
+| radbin | 9.886 | 9.862 | 1.0030 [1.0024, 1.0048] | 129.782 | 128.618 |
+| lnk | 12.898 | 12.876 | 1.0013 [1.0003, 1.0033] | 161.656 | 160.065 |
+
+The geometric mean speedup is 1.0093×. The project that saved the most instructions
+didn't save the most time. On musl, median minor faults fell from 142,111 to 121,503
+and kernel cycles from 683.6 M to 660.1 M. Reducing the number of pages that must
+exist just to start compilation is valuable even with almost no instruction savings.
+
+The independent `logic3` build at `a5b5794232` had a different profile. In a six-way,
+12-round counter experiment it reduced user instructions from 125.1 M to 110.0 M on
+c-testsuite and from 188.9 M to 180.1 M on Lua. User cycle speedups were 1.059×
+and 1.021× respectively. The other five projects were within 0.5% of the reference
+in user cycles. Both statement classifiers (`ribbon2` and `ribbon6`) increased user
+cycles on all seven projects, by about 2% on SQLite. Drop those classifiers.
+
+## Can skipped groups stay in registers?
+
+A false condition is enough to skip the ordinary tokens, but the compiler must
+still account for nesting, alternate arms, malformed expressions, comments, line
+splicing and header state. For a sequence of tests of macro existence, prove the
+grammar and compute the truth value straight from source. Keep a running conjunction
+and whether an earlier disjunct succeeded. Check the grammar in short-circuited
+operands too. Read the current definition bitmap on any possible Bloom hit.
+Decline speculation during header dependency tracking.
+
+In parallel with the test, look for bytes that could change the end of the group.
+Require an unambiguous line containing only the closing directive as the first such
+event. An earlier slash, backslash, digraph or ambiguous marker forces the ordinary
+skip scanner. After a successful close, the next test can follow directly.
+The cursor advances past a test only on success. A failure to recognize the next
+one leaves it for the ordinary reader.
+
+In `wave6`, four vector scans produce up to eight byte offsets relative to the same
+base. Compress each mask against a ramp, combine the results in one register and
+consume two offsets each time a group and the following opener both check out.
+A refilled register needs no carry across reads. On the sampled musl file this took
+517,431 traced instructions against 651,722 for the reference. The three-vector
+lookahead for a single group (`wave2`) used 512,801 and validating a whole condition
+with bit equations (`wave3`) used 536,581. The register stream matched all project
+objects and 12,288 generated cases of grouped tests in repeated headers, including
+1,979 diagnosed cases. This is a feasibility result pending hardware measurements.
