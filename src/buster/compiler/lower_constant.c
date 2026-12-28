@@ -2049,7 +2049,7 @@ static bool wf_ce_type_name_cold(WfEngine* eng, uint32_t p, uint32_t end, WfType
 {
     uint32_t word = 0u;
     eng->last_type_code = 0u;
-    const bool read = wf_parse_type(eng, &p, end, &word, NULL, NULL, NULL);
+    const bool read = wf_read_specs(eng, &p, end, &word, WF_SPEC_IN_TYPE_NAME, true) != 0u;
     *out = wf_type_make(word, eng->last_type_code);
     if (read)
     {
