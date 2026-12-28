@@ -406,6 +406,9 @@ struct WfVlUnit
 // kind of operand, static objects included, and `+`, `-`, unary `-`, scalar broadcasts and subscripts of __int128, long
 // double and __float128 lanes. extra/vector_incdec.c, compiled by wavefront and by gcc, checks `++` and `--` on vectors,
 // which clang refuses in C.
+// union_cast.c covers GNU C's casts to a union (#6241): every kind of member, wherever such a cast can stand. array_literal.c
+// covers arrays in functions that a compound literal of their type initializes (#6192), which is GNU C too. What clang refuses
+// of both is refused below.
 // vector_mul.c covers ordinary integer GCC/clang vector multiplication (#5573): signed and unsigned byte, short,
 // int, long and long long lanes at 8, 16, 32 and 64 bytes, vector by vector, vector by scalar on both sides,
 // compound assignment and nested expressions.
@@ -480,6 +483,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "addr_const", false },
     { "agg_copy", true },
     { "anon_member", false },
+    { "array_literal", true },
     { "array_param", true },
     { "array_typedef_ptr", false },
     { "asm_atomics", true },
@@ -686,6 +690,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "transparent_union", true },
     { "two_phase", true },
     { "type_quals", true },
+    { "union_cast", true },
     { "types", true },
     { "ucn", false },
     { "uint_fold", false },
@@ -2600,7 +2605,51 @@ static const WfVlRow wf_vl_old_designator[] = {
     { "int f(void) { struct S s = { .a = 1 }; return s.a; } struct S s = { .a = 1 };", NULL, true },
 };
 
+// Casts to a union without a member of the operand's type (#6241).
+#define BUSTER_WF_VL_UNION "union uc_u { int a; float f; const int* p; long l; };\n"
+static const WfVlRow wf_vl_union_cast[] = {
+    { BUSTER_WF_VL_UNION "union uc_u uc_bad(double x) { return (union uc_u)x; }", NULL, false },
+    { BUSTER_WF_VL_UNION "union uc_u uc_bad(char x) { return (union uc_u)x; }", NULL, false },
+    { BUSTER_WF_VL_UNION "union uc_u uc_bad(unsigned x) { return (union uc_u)x; }", NULL, false },
+    { BUSTER_WF_VL_UNION "union uc_u uc_bad(long long x) { return (union uc_u)x; }", NULL, false },
+    { BUSTER_WF_VL_UNION "union uc_u uc_bad(int* x) { return (union uc_u)x; }", NULL, false },
+    { BUSTER_WF_VL_UNION "int uc_bad(void) { return ((union uc_u)'a' , (union uc_u)0u).a; }", NULL, false },
+    { BUSTER_WF_VL_UNION "enum uc_e { E0, E1 };\nint uc_bad(enum uc_e x) { return ((union uc_u)x).a; }", NULL, false },
+    { BUSTER_WF_VL_UNION "void uc_v(void);\nint uc_bad(void) { return ((union uc_u)uc_v()).a; }", NULL, false },
+    { BUSTER_WF_VL_UNION "union uc_t { int a; };\nint uc_bad(union uc_t x) { return ((union uc_u)x).a; }", NULL, false },
+    { BUSTER_WF_VL_UNION "struct uc_s { int a; };\nvoid uc_bad(struct uc_s x) { union uc_u u = { 0 }; u = (union uc_u)x; (void)u; }", NULL, false },
+    { "union uc_u { int : 4; float g; };\nfloat uc_bad(void) { return ((union uc_u)0).g; }", NULL, false },
+    { "union uc_u;\nvoid uc_bad(int x) { (union uc_u)x; }", "a cast to an incomplete type", false },
+    // Where nothing evaluates the cast (the review of #6632).
+    { BUSTER_WF_VL_UNION "int uc_bad(void) { return sizeof((union uc_u)1.0); }", NULL, false },
+    { BUSTER_WF_VL_UNION "int uc_bad(double x) { return _Generic((union uc_u)x, union uc_u: 1, default: 2); }", NULL, false },
+    { BUSTER_WF_VL_UNION "int uc_bad(void) { __typeof__((union uc_u)1.0) u = { 3 }; return u.a; }", NULL, false },
+    { BUSTER_WF_VL_UNION "int uc_bad(double x) { return sizeof(((union uc_u)x).a); }", NULL, false },
+    { BUSTER_WF_VL_UNION "_Static_assert(sizeof((union uc_u)1.0) == 8, \"\");", NULL, false },
+    { BUSTER_WF_VL_UNION "union uc_t { int a; };\nint uc_bad(union uc_t x) { return sizeof((union uc_u)x); }", NULL, false },
+    { BUSTER_WF_VL_UNION "_Static_assert(sizeof((union uc_u)1) == 8 && _Generic((union uc_u)(union uc_u)1.0f, union uc_u: 1, default: 0), \"\");", NULL, true },
+    { BUSTER_WF_VL_UNION "int uc_ok(int x, float f) { return ((union uc_u)x).a + (((union uc_u)f).f > 1.0f); }", NULL, true },
+};
+
+// Expressions that have no value for an array in a function (#6192). The literal's type must be the array's.
+static const WfVlRow wf_vl_array_literal[] = {
+    { "int al_bad(void) { int x[2] = (int[]){ 1, 2, 3 }; return x[0]; }", NULL, false },
+    { "int al_bad(void) { int x[2] = (long[]){ 1, 2 }; return x[0]; }", NULL, false },
+    { "int al_bad(void) { int x[2] = (unsigned[]){ 1, 2 }; return x[0]; }", NULL, false },
+    { "int al_bad(void) { int x[2] = (int[]){ 1, 2 } + 1; return x[0]; }", NULL, false },
+    { "int al_bad(void) { int x[2] = (int){ 1 }; return x[0]; }", NULL, false },
+    { "int al_bad(void) { int y[2] = { 1, 2 }; int x[2] = y; return x[0]; }", NULL, false },
+    { "int al_bad(void) { int y[2] = { 1, 2 }; int x[] = y; return x[0]; }", NULL, false },
+    { "struct al_s { int a[2]; };\nint al_bad(struct al_s s) { int x[2] = s.a; return x[0]; }", NULL, false },
+    { "int al_bad(void) { int x[2] = 5; return x[0]; }", NULL, false },
+    { "int al_bad(void) { char s[] = __func__; return s[0]; }", NULL, false },
+    { "int al_ok(int n) { int x[] = ((int[]){ n, 2 }); return x[0]; }", NULL, true },
+};
+
 static const WfVlGroup wf_vl_groups[] = {
+    { "union_cast", BUSTER_WF_VL_ROWS(wf_vl_union_cast), .clang = WF_VL_CLANG_AGREES, .pattern = "a cast to a union that has no member of the operand's type|incomplete" },
+    { "array_literal", BUSTER_WF_VL_ROWS(wf_vl_array_literal), .clang = WF_VL_CLANG_AGREES,
+      .pattern = "an array needs an initializer list, a string literal or a compound literal of its own type" },
     // A string literal, in parentheses (#5892) or bare (#5977), that doesn't fit the array's element type: outside braces,
     // and in braces where its address doesn't fit the element.
     { "paren_str", BUSTER_WF_VL_ROWS(wf_vl_paren_str), .pattern = "array initialized from a string literal of another element type" },
@@ -2830,14 +2879,38 @@ static void wf_vl_tile(WfFx* fx, const char* name, const char* src, const char* 
     }
 }
 
+// The units' objects at the tile target are those of the default one. One process compiles them all: each target in a process of its
+// own for each unit was 12,000 processes. A batch ends at the first unit that it refuses, whose name is in its message.
 static void wf_vl_unit_tiles(WfFx* fx, uint32_t target)
 {
-    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(wf_vl_units); i += 1u)
+    char number[16], what[256], manifest[BUSTER_WF_FX_PATH];
+    wf_fx_out(fx, manifest, "tiles.txt");
+    snprintf(number, sizeof(number), "%u", target);
+    snprintf(what, sizeof(what), "the units at tile target %u, in one batch", target);
+    FILE* const file = fopen(manifest, "wb");
+    bool written = file != NULL && fputs("#buster-wf-manifest-v1\n", file) >= 0;
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(wf_vl_units) && written; i += 1u)
     {
         const char* const name = wf_vl_units[i].name;
         if (wf_vl_units[i].tiled)
         {
-            wf_vl_tile(fx, name, wf_vl_unit_source(fx, name), NULL, target, BUSTER_WF_VL_SHARED("%s-wf.o", name));
+            written = fprintf(file, "job %s\nsrc %s\nobj %s\ndep \ntarget \n", name, wf_vl_unit_source(fx, name), wf_dr_at(fx, "tile-%s.o", name)) > 0;
+        }
+    }
+    written = file != NULL && fclose(file) == 0 && written;
+    if (wf_fx_need(fx, written ? 0 : 1, manifest) &&
+        wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "--tile-target", number, "-c", "-w", "--manifest", manifest), what))
+    {
+        for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(wf_vl_units); i += 1u)
+        {
+            const char* const name = wf_vl_units[i].name;
+            if (wf_vl_units[i].tiled)
+            {
+                const char* const object = wf_dr_at(fx, "tile-%s.o", name);
+                snprintf(what, sizeof(what), "%s: tile target %u", name, target);
+                wf_vl_same_object(fx, what, BUSTER_WF_VL_SHARED("%s-wf.o", name), object);
+                (void)unlink(object);
+            }
         }
     }
 }

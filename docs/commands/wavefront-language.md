@@ -122,8 +122,13 @@ where it is called, and one count of arguments.
   function with more gets `-O0`'s code.
 - **`__builtin_constant_p`** has no type for the typer: its value decides whether a cast of it is a null pointer constant
   ([#6123](https://github.com/buster14a/buster/issues/6123)).
+- **`va_start`, `va_arg`, `va_end` and `va_copy`** take a `va_list`, or the pointer that a parameter of that type is. Any other operand is an
+  error, and so is a second operand of `va_arg` that isn't a type name alone (`wf_check_va_list_cold`, [#5637](https://github.com/buster14a/buster/issues/5637)).
 - **Refused:** too many or too few arguments, an operand that can't convert, a vector of another size, two different vectors in a
   shuffle, and a lane that neither has. A pointer for an integer parameter is accepted, as in any call.
+
+**`typeof`** is `__typeof__` in the GNU modes, which are the default, and an ordinary identifier with `-std=c17`, as `asm` is
+(`wf_kw_kind_for_eng`).
 
 ## GNU `__auto_type` (#5576)
 

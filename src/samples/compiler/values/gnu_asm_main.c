@@ -28,6 +28,7 @@ extern int* ga_held_pointer(int*, int*);
 extern unsigned ga_cpuid_plus(void);
 extern unsigned ga_cpuid_header(void);
 extern unsigned ga_cpuid_header_dialects(void);
+extern long ga_typeof(short, int, const double*);
 
 int ga_real_impl(int v)
 {
@@ -90,6 +91,7 @@ int main(void)
     };
     printf("%d %d %d %d %d\n", held[0], held[1], held[2], held[3], held[4]);
     printf("%u %u %u\n", ga_cpuid_plus(), ga_cpuid_header(), ga_cpuid_header_dialects());
+    printf("%ld %ld\n", ga_typeof(7, 9, &(double){ 3.5 }), ga_typeof(-300, 70000, &(double){ -3.5 }));
     // All five have to be right, whatever the reference prints.
     return held[0] && held[1] && held[2] && held[3] && held[4] ? 0 : 1;
 }
