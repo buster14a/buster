@@ -941,8 +941,10 @@ static inline __attribute__((always_inline)) void wf_pp_install_macro_hashed(
     bool done = false;
     if (!(id == 0u || id >= BUSTER_WF_MAX_IDENTS))
     {
-        uint32_t mid = eng->macro_of_ident[id];
-        if (mid == 0u)
+        const uint16_t prev_mid = eng->macro_of_ident[id];
+        const uint32_t prev_def = (uint32_t)((eng->is_defined_bits[id >> 6] >> (id & 63u)) & 1u);
+        uint32_t mid = prev_mid;
+        if (mid == 0u || BUSTER_UNLIKELY(eng->raw_body_count != 0u))
         {
             if (BUSTER_UNLIKELY(eng->macro_count + 1u >= eng->macro_cap))
             {
@@ -993,6 +995,91 @@ static inline __attribute__((always_inline)) void wf_pp_install_macro_hashed(
             eng->defined_bloom[wf_bloom_word(hash)] |= wf_bloom_mask(hash);
             eng->has_macros = true;
             eng->has_defines = true;
+            {
+                const uint8_t kw_k = wf_kw_kind_for_eng(eng, id);
+                if (BUSTER_UNLIKELY(kw_k == WF_TOK_KW_STATIC || kw_k == WF_TOK_KW_INLINE))
+                {
+                    eng->pp_has_unbalanced_brace_macro = true;
+                }
+                if (mm.mac_kind == WF_MAC_SINGLE)
+                {
+                    const uint8_t sk = mm.single_kind;
+                    if (sk == WF_TOK_KW_STATIC)
+                    {
+                        wf_raw_mac_note_def(eng, id, name, len, 1u);
+                    }
+                    else if (sk == WF_TOK_KW_INLINE)
+                    {
+                        wf_raw_mac_note_def(eng, id, name, len, 2u);
+                    }
+                    else
+                    {
+                        if (BUSTER_UNLIKELY(eng->raw_static_mac_count != 0u))
+                        {
+                            wf_raw_mac_unmark(eng, id);
+                        }
+                        if (BUSTER_UNLIKELY(sk == WF_TOK_LBRACE || sk == WF_TOK_RBRACE))
+                        {
+                            eng->pp_has_unbalanced_brace_macro = true;
+                        }
+                    }
+                }
+                else
+                {
+                    if (BUSTER_UNLIKELY(eng->raw_static_mac_count != 0u))
+                    {
+                        wf_raw_mac_unmark(eng, id);
+                    }
+                    if (mm.mac_kind == WF_MAC_OBJECT || mm.mac_kind == WF_MAC_FUNC)
+                    {
+                        const uint8_t* const bk = eng->pp_tok_kind + mm.tok_start;
+                        uint8_t si_bits = 0u;
+                        bool si_clean = (mm.mac_kind == WF_MAC_OBJECT) && mm.tok_count <= 4u;
+                        int32_t bd = 0;
+                        bool unbal = false;
+                        for (uint32_t bi = 0u; bi < mm.tok_count; bi += 1u)
+                        {
+                            const uint8_t bki = bk[bi];
+                            if (bki == WF_TOK_KW_STATIC)
+                            {
+                                si_bits |= 1u;
+                            }
+                            else if (bki == WF_TOK_KW_INLINE)
+                            {
+                                si_bits |= 2u;
+                            }
+                            else
+                            {
+                                si_clean = false;
+                            }
+                            if (bki == WF_TOK_LBRACE)
+                            {
+                                bd += 1;
+                            }
+                            else if (bki == WF_TOK_RBRACE)
+                            {
+                                bd -= 1;
+                                if (bd < 0)
+                                {
+                                    unbal = true;
+                                }
+                            }
+                        }
+                        if (unbal || bd != 0)
+                        {
+                            eng->pp_has_unbalanced_brace_macro = true;
+                        }
+                        if (si_clean && si_bits != 0u)
+                        {
+                            wf_raw_mac_note_def(eng, id, name, len, si_bits);
+                        }
+                    }
+                }
+                if (BUSTER_UNLIKELY(eng->raw_body_count != 0u))
+                {
+                    wf_raw_mac_log_push_cold(eng, id, prev_mid, (uint16_t)mid, prev_def, 1u);
+                }
+            }
             const bool has_line = ((mm.flags & BUSTER_WF_MAC_HAS_LINE) != 0u) ||
                                   (eng->line_ident_id != 0u && id == eng->line_ident_id);
             if (BUSTER_UNLIKELY((mm.flags & BUSTER_WF_MAC_HAS_LINE) != 0u))
@@ -1089,7 +1176,11 @@ static void wf_pp_undef_id(WfEngine* eng, uint32_t id)
             {
                 wf_note_mac_mut(eng, old_mid, id);
             }
-            if (old_mid != 0u && old_mid < BUSTER_WF_MAX_MACROS)
+            if (BUSTER_UNLIKELY(eng->raw_static_mac_count != 0u))
+            {
+                wf_raw_mac_unmark(eng, id);
+            }
+            if (old_mid != 0u && old_mid < BUSTER_WF_MAX_MACROS && eng->raw_body_count == 0u)
             {
                 eng->mac_fast[old_mid].fast_tag = 0u;
             }
@@ -1097,10 +1188,18 @@ static void wf_pp_undef_id(WfEngine* eng, uint32_t id)
             eng->is_macro_bits[id >> 6] &= ~bit;
             eng->macro_of_ident[id] = 0u;
             wf_pp_bump_macro_ver(eng, id);
+            if (BUSTER_UNLIKELY(eng->raw_body_count != 0u))
+            {
+                wf_raw_mac_log_push_cold(eng, id, (uint16_t)old_mid, 0u, was_def ? 1u : 0u, 0u);
+            }
             wf_pp_update_ident_caches(eng, id, wf_pp_base_kind_for_eng(eng, id));
         }
         else if (BUSTER_UNLIKELY(was_def))
         {
+            if (BUSTER_UNLIKELY(eng->raw_body_count != 0u))
+            {
+                wf_raw_mac_log_push_cold(eng, id, 0u, 0u, 1u, 0u);
+            }
             eng->pre_mac_dirty = true;
         }
     }
@@ -13175,6 +13274,11 @@ static uint64_t wf_pp_push_fd_cold(
                         nf->hdr_idx = cidx;
                         eng->cur_src_start = start;
                         eng->cur_src_end = start + got;
+                        if (BUSTER_UNLIKELY(!eng->unity_checked && plen >= 2u &&
+                                             eng->src[poff + plen - 2u] == '.' && eng->src[poff + plen - 1u] == 'c'))
+                        {
+                            wf_unit_resolve_unity_cold(eng);
+                        }
                         result = (uint64_t)start;
                     }
                 }
@@ -13970,6 +14074,12 @@ static uint64_t wf_pp_handle_include_impl_cold(
                     nf->hdr_idx = cidx;
                     eng->cur_src_start = ve->src_start;
                     eng->cur_src_end = ve->src_end;
+                    if (BUSTER_UNLIKELY(!eng->unity_checked && ve->path_len >= 2u &&
+                                         eng->src[ve->path_off + ve->path_len - 2u] == '.' &&
+                                         eng->src[ve->path_off + ve->path_len - 1u] == 'c'))
+                    {
+                        wf_unit_resolve_unity_cold(eng);
+                    }
                     if (!is_next && wf_hdr_replay_on(eng) && eng->inc_depth >= 1u && eng->inc_depth <= BUSTER_WF_HR_REC_STACK &&
                         !eng->pp_deferred_macro && ve->src_start >= BUSTER_WF_VFS_BASE(eng))
                     {
@@ -25508,7 +25618,6 @@ static __attribute__((noinline)) uint32_t wf_pp_expand_raw_to_tile(
             const uint32_t mac_gen = eng->pp_macro_gen;
             const uint32_t fast_gen_ok = (mac_gen < 65535u) ? mac_gen : 65535u;
             const __m512i vmac = _mm512_set1_epi8((char)WF_TOK_MACRO_IDENT);
-            bool saw_var_mac = false;
             uint32_t in_i = 0u;
 
             while (in_i < src_end)
@@ -25594,7 +25703,6 @@ static __attribute__((noinline)) uint32_t wf_pp_expand_raw_to_tile(
                 }
 
                 {
-                    saw_var_mac = true;
                     const uint32_t tag = (uint32_t)(uint8_t)mf64;
                     bool handled = false;
                     switch (tag)
@@ -25759,7 +25867,6 @@ static __attribute__((noinline)) uint32_t wf_pp_expand_raw_to_tile(
                     }
                 }
             }
-            eng->pp_prev_var_macro = saw_var_mac;
         }
     }
 
@@ -25888,11 +25995,9 @@ static uint32_t wf_pp_expand_tile(WfEngine* eng, uint32_t start_count, bool is_e
         {
             const uint32_t rem = wf_pp_detach_tail_cold(tile, detach_pos, count);
             res = wf_pp_expand_raw_to_tile(eng, tile->alt_kind, tile->alt_data, rem, detach_pos, start_count, detach_pos, is_eof);
-            eng->pp_prev_var_macro = (detach_pos - start_count) < ((count - start_count) >> 1);
         }
         else
         {
-            eng->pp_prev_var_macro = false;
             tile->dyn_line_count = 0u;
         }
     }
@@ -26526,4 +26631,262 @@ static void wf_pp_seed_predefines_cold(WfEngine* eng)
 #if !BUSTER_WF_CXX // cxx_push_command_text has -D and -U
     wf_pp_seed_cli_predefs_cold(eng);
 #endif
+}
+
+BUSTER_WF_COLD
+static void wf_raw_mac_log_push_cold(WfEngine* eng, uint32_t id, uint16_t old_mid, uint16_t new_mid, uint32_t old_def, uint32_t new_def)
+{
+    if (eng->raw_mac_log_count >= eng->raw_mac_log_cap)
+    {
+        const uint32_t old_cap = eng->raw_mac_log_cap;
+        const uint32_t new_cap = old_cap == 0u ? 65536u : old_cap * 2u;
+        void* const nm = mmap(NULL, (size_t)new_cap * sizeof(WfRawMacLog), PROT_READ | PROT_WRITE,
+                              MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        if (nm != MAP_FAILED)
+        {
+            if (eng->raw_mac_log != NULL && old_cap != 0u)
+            {
+                memcpy(nm, eng->raw_mac_log, (size_t)eng->raw_mac_log_count * sizeof(WfRawMacLog));
+                (void)munmap(eng->raw_mac_log, (size_t)old_cap * sizeof(WfRawMacLog));
+            }
+            eng->raw_mac_log = nm;
+            eng->raw_mac_log_cap = new_cap;
+        }
+    }
+    if (eng->raw_mac_log_count < eng->raw_mac_log_cap)
+    {
+        WfRawMacLog* const log = (WfRawMacLog*)eng->raw_mac_log;
+        log[eng->raw_mac_log_count++] = (WfRawMacLog){
+            .id_flags = (id & 0x3fffffffu) | (new_def != 0u ? (UINT32_C(1) << 30) : 0u) | (old_def != 0u ? (UINT32_C(1) << 31) : 0u),
+            .old_mid = old_mid,
+            .new_mid = new_mid,
+        };
+        eng->raw_mac_cursor = eng->raw_mac_log_count;
+    }
+}
+
+static inline void wf_raw_mac_apply_state(WfEngine* eng, uint32_t id, uint16_t mid, bool is_def)
+{
+    if (id != 0u && id < BUSTER_WF_MAX_IDENTS)
+    {
+        const uint64_t bit = UINT64_C(1) << (id & 63u);
+        if (is_def)
+        {
+            eng->is_defined_bits[id >> 6] |= bit;
+        }
+        else
+        {
+            eng->is_defined_bits[id >> 6] &= ~bit;
+        }
+        if (mid != 0u)
+        {
+            eng->is_macro_bits[id >> 6] |= bit;
+            eng->macro_of_ident[id] = mid;
+            wf_pp_sync_mac_fast_raw(eng, mid, &eng->macros[mid]);
+        }
+        else
+        {
+            eng->is_macro_bits[id >> 6] &= ~bit;
+            eng->macro_of_ident[id] = 0u;
+            wf_pp_mac_fast_id_clear_slot(eng, id);
+        }
+        eng->ident_mac_ver[id] += 1u;
+    }
+}
+
+BUSTER_WF_COLD
+static void wf_raw_mac_seek_cold(WfEngine* eng, uint32_t target_pos)
+{
+    const WfRawMacLog* const log = (const WfRawMacLog*)eng->raw_mac_log;
+    uint32_t cur = eng->raw_mac_cursor;
+    if (target_pos > eng->raw_mac_log_count)
+    {
+        target_pos = eng->raw_mac_log_count;
+    }
+    if (log != NULL && cur != target_pos)
+    {
+        while (cur > target_pos)
+        {
+            cur -= 1u;
+            const WfRawMacLog e = log[cur];
+            const uint32_t id = e.id_flags & 0x3fffffffu;
+            const bool old_def = (e.id_flags >> 31) != 0u;
+            wf_raw_mac_apply_state(eng, id, e.old_mid, old_def);
+        }
+        while (cur < target_pos)
+        {
+            const WfRawMacLog e = log[cur];
+            cur += 1u;
+            const uint32_t id = e.id_flags & 0x3fffffffu;
+            const bool new_def = ((e.id_flags >> 30) & 1u) != 0u;
+            wf_raw_mac_apply_state(eng, id, e.new_mid, new_def);
+        }
+        eng->raw_mac_cursor = cur;
+        eng->pp_macro_gen += 1u;
+    }
+}
+
+BUSTER_WF_COLD
+static uint32_t wf_materialize_raw_body_cold(
+    WfEngine* eng, uint32_t rb_idx, uint8_t* dst_kind, uint32_t* dst_data, uint32_t dst_cap)
+{
+    uint32_t out_n = 0u;
+    const WfRawBody* const rbs = (const WfRawBody*)eng->raw_bodies;
+    if (rbs == NULL || rb_idx >= eng->raw_body_count)
+    {
+        wf_fail_cold(eng, "invalid raw body reference");
+    }
+    else
+    {
+        if (eng->raw_mat_kind == NULL)
+        {
+            const size_t stride = (size_t)((BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD + 63u) & ~63u);
+            uint8_t* const bm = (uint8_t*)mmap(NULL, stride * 6u, PROT_READ | PROT_WRITE,
+                                               MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+            if (bm == MAP_FAILED)
+            {
+                wf_fail_cold(eng, "failed to allocate raw body materialization scratch");
+            }
+            else
+            {
+                eng->raw_mat_kind = bm;
+                eng->raw_mat_len = bm + stride;
+                eng->raw_mat_data = (uint32_t*)(bm + stride * 2u);
+            }
+        }
+        if (!eng->failed)
+        {
+            const WfRawBody rb = rbs[rb_idx];
+            WfTile* const tile = eng->tile;
+            uint8_t* const sv_k = tile->kind;
+            uint8_t* const sv_l = tile->tok_len;
+            uint32_t* const sv_d = tile->data;
+            const uint32_t sv_cnt = tile->count;
+            const uint32_t sv_dl = tile->dyn_line_count;
+            const bool sv_bp = tile->body_pragmas;
+            const uint64_t sv_lex_pos = eng->lex_pos;
+            const uint32_t sv_cur_s = eng->cur_src_start;
+            const uint32_t sv_cur_e = eng->cur_src_end;
+            const uint32_t sv_inc_d = eng->inc_depth;
+            const WfIncFrame sv_inc0 = eng->inc_stack[0];
+            const bool sv_def_mac = eng->pp_deferred_macro;
+            const uint32_t sv_def_pos = eng->pp_deferred_pos;
+            const uint32_t sv_sp_h = eng->pp_spill_head;
+            const uint32_t sv_sp_t = eng->pp_spill_tail;
+            const bool sv_lex_dir = eng->lex_stopped_at_dir;
+            const int32_t sv_bdepth = eng->lex_raw_bdepth;
+            const bool sv_hdr_rec = eng->hdr_rec_active;
+            const bool sv_dep_cap = eng->pp_dep_capture_on;
+            const bool sv_pp_prag = eng->pp_pragma_pending;
+            const bool sv_mat = eng->raw_body_materializing;
+
+            wf_raw_mac_seek_cold(eng, rb.mac_log_pos);
+
+            eng->raw_body_materializing = true;
+            eng->hdr_rec_active = false;
+            eng->pp_dep_capture_on = false;
+            eng->pp_deferred_macro = false;
+            eng->pp_deferred_pos = 0u;
+            eng->pp_spill_head = 0u;
+            eng->pp_spill_tail = 0u;
+            eng->lex_stopped_at_dir = false;
+            eng->pp_pragma_pending = false;
+            eng->inc_depth = 0u;
+            eng->inc_stack[0] = (WfIncFrame){
+                .src_start = rb.inc_src_start,
+                .src_end = rb.inc_src_end,
+                .saved_pos = rb.src_start,
+                .line_off = rb.line_off,
+                .line_num = rb.line_num,
+                .dir_idx = 0u,
+                .file_path_off = rb.file_path_off,
+                .file_path_len = rb.file_path_len,
+                .virt_file_off = rb.virt_file_off,
+                .virt_file_len = rb.virt_file_len,
+                .quoted_file_len = 0u,
+                .if_depth_base = 0u,
+                .hdr_idx = -1,
+            };
+            eng->cur_src_start = rb.inc_src_start;
+            eng->cur_src_end = rb.src_end + 1u;
+            eng->lex_pos = (uint64_t)rb.src_start;
+            tile->body_pragmas = false;
+
+            while (eng->lex_pos < (uint64_t)eng->cur_src_end && !eng->failed)
+            {
+                tile->kind = eng->raw_mat_kind;
+                tile->tok_len = eng->raw_mat_len;
+                tile->data = eng->raw_mat_data;
+                tile->count = 0u;
+                tile->dyn_line_count = 0u;
+                const uint32_t raw_cap = BUSTER_WF_TILE_MAX - 64u;
+                const uint32_t lex_n = wf_lex_tile(eng, 0u, raw_cap);
+                if (lex_n == 0u)
+                {
+                    break;
+                }
+                wf_intern_tile(eng, 0u);
+                const uint32_t rn = tile->count;
+                if (eng->has_macros)
+                {
+                    uint8_t* const rk = eng->raw_mat_kind;
+                    const uint32_t* const rd = eng->raw_mat_data;
+                    const uint64_t* const mbits = eng->is_macro_bits;
+                    for (uint32_t i = 0u; i < rn; i += 1u)
+                    {
+                        const uint8_t k = rk[i];
+                        if (k == WF_TOK_IDENT || k == WF_TOK_MACRO_IDENT || (k >= WF_TOK_KW_FIRST && k <= WF_TOK_KW_LAST))
+                        {
+                            const uint32_t id = rd[i];
+                            const bool is_m = (id < BUSTER_WF_MAX_IDENTS) && (((mbits[id >> 6] >> (id & 63u)) & 1u) != 0u);
+                            if (is_m)
+                            {
+                                rk[i] = WF_TOK_MACRO_IDENT;
+                            }
+                            else if (k == WF_TOK_MACRO_IDENT)
+                            {
+                                rk[i] = wf_kw_kind_for_eng(eng, id);
+                            }
+                        }
+                    }
+                }
+                tile->kind = dst_kind;
+                tile->data = dst_data;
+                const bool is_end = (eng->lex_pos >= (uint64_t)eng->cur_src_end);
+                out_n = wf_pp_expand_raw_to_tile(eng, eng->raw_mat_kind, eng->raw_mat_data, rn, 0u, out_n, out_n, is_end);
+                if (BUSTER_UNLIKELY(eng->pp_pragma_pending))
+                {
+                    out_n = wf_pp_pragma_ops_cold(eng, out_n);
+                }
+                if (BUSTER_UNLIKELY(out_n > dst_cap))
+                {
+                    wf_fail_cold(eng, "materialized raw body exceeds tile capacity");
+                    break;
+                }
+            }
+
+            tile->kind = sv_k;
+            tile->tok_len = sv_l;
+            tile->data = sv_d;
+            tile->count = sv_cnt;
+            tile->dyn_line_count = sv_dl;
+            tile->body_pragmas = sv_bp;
+            eng->lex_pos = sv_lex_pos;
+            eng->cur_src_start = sv_cur_s;
+            eng->cur_src_end = sv_cur_e;
+            eng->inc_depth = sv_inc_d;
+            eng->inc_stack[0] = sv_inc0;
+            eng->pp_deferred_macro = sv_def_mac;
+            eng->pp_deferred_pos = sv_def_pos;
+            eng->pp_spill_head = sv_sp_h;
+            eng->pp_spill_tail = sv_sp_t;
+            eng->lex_stopped_at_dir = sv_lex_dir;
+            eng->lex_raw_bdepth = sv_bdepth;
+            eng->hdr_rec_active = sv_hdr_rec;
+            eng->pp_dep_capture_on = sv_dep_cap;
+            eng->pp_pragma_pending = sv_pp_prag;
+            eng->raw_body_materializing = sv_mat;
+        }
+    }
+    return out_n;
 }

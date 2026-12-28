@@ -1649,6 +1649,26 @@ static void wf_engine_destroy(WfEngine* eng)
             }
         }
     }
+    if (eng->raw_bodies != NULL)
+    {
+        (void)munmap(eng->raw_bodies, (size_t)eng->raw_body_cap * sizeof(WfRawBody));
+        eng->raw_bodies = NULL;
+        eng->raw_body_cap = 0u;
+    }
+    if (eng->raw_mac_log != NULL)
+    {
+        (void)munmap(eng->raw_mac_log, (size_t)eng->raw_mac_log_cap * sizeof(WfRawMacLog));
+        eng->raw_mac_log = NULL;
+        eng->raw_mac_log_cap = 0u;
+    }
+    if (eng->raw_mat_kind != NULL)
+    {
+        const size_t stride = (size_t)((BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD + 63u) & ~63u);
+        (void)munmap(eng->raw_mat_kind, stride * 6u);
+        eng->raw_mat_kind = NULL;
+        eng->raw_mat_len = NULL;
+        eng->raw_mat_data = NULL;
+    }
     if (eng->in_ids != NULL)
     {
         (void)munmap(eng->in_ids, ((size_t)eng->in_file_count + 7u) / 8u * sizeof(__m512i));
@@ -1933,6 +1953,13 @@ static void wf_engine_reset_warm(WfEngine* eng)
 #endif
     eng->warm_reset_count += 1u;
     eng->deferred_warm_reset = false;
+    eng->raw_body_count = 0u;
+    eng->raw_mac_log_count = 0u;
+    eng->raw_mac_cursor = 0u;
+    eng->lex_raw_bdepth = 0;
+    eng->raw_body_materializing = false;
+    eng->pp_has_unbalanced_brace_macro = false;
+    eng->raw_static_mac_count = 0u;
     eng->pre_sticky_tainted = false;
     eng->pre_mat_active_sid = 0u;
     if (eng->pre_pool != NULL)
@@ -3793,6 +3820,7 @@ static void wf_prepare_unit_cold(WfEngine* eng)
         eng->unit_text_len = (uint32_t)(unit_len < 65536u ? unit_len : 65536u);
         eng->unity_checked = false;
         eng->lazy_static_fns = false;
+        eng->lex_raw_bdepth = 0;
     }
     // No continuation frame survives a unit, even one that failed part way through a compositional replay.
     memset(eng->inc_cont, 0, sizeof(eng->inc_cont));
@@ -4304,7 +4332,7 @@ static void* wf_pipe_fe_thread(void* arg)
 
             const uint32_t lex_cap = fe->pp_deferred_macro ? defer_cap : cur_target;
 #ifndef BUSTER_WF_PP_SUBTILE_CAP
-#define BUSTER_WF_PP_SUBTILE_CAP 4096u
+#define BUSTER_WF_PP_SUBTILE_CAP 49152u
 #endif
             const bool use_raw = (BUSTER_WF_PP_SUBTILE_CAP != 0u && fe->has_macros && !fe->pp_deferred_macro &&
                                   ((uint64_t)fe->cur_src_end - fe->lex_pos >= 4096u || fe->inc_depth != 0u));
@@ -4946,8 +4974,7 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
 
             const uint32_t prev_fill = fill;
             const uint32_t lex_cap = eng->pp_deferred_macro ? defer_cap : cur_target;
-            const bool use_raw = (BUSTER_WF_PP_SUBTILE_CAP != 0u && eng->has_macros && eng->pp_prev_var_macro &&
-                                  !eng->pp_deferred_macro && !eng->hdr_rec_active &&
+            const bool use_raw = (BUSTER_WF_PP_SUBTILE_CAP != 0u && eng->has_macros && !eng->pp_deferred_macro && !eng->hdr_rec_active &&
                                   ((uint64_t)eng->cur_src_end - eng->lex_pos >= 4096u || eng->inc_depth != 0u));
             WfTile* const ltile = eng->tile;
             uint8_t* const out_k = ltile->kind;
@@ -5029,12 +5056,6 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
                 if (use_raw)
                 {
                     fill = wf_pp_expand_raw_to_tile(eng, ltile->alt_kind, ltile->alt_data, raw_end, 0u, fill, fill, chunk_eof);
-                }
-                else if (BUSTER_LIKELY(!eng->pp_deferred_macro && ltile->saw_macro == 0u && !eng->pp_pragma_pending))
-                {
-                    fill = ltile->count;
-                    eng->pp_deferred_pos = fill;
-                    ltile->dyn_line_count = 0u;
                 }
                 else
                 {

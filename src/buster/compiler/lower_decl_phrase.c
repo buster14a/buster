@@ -647,7 +647,13 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
     uint32_t data_off = 0u;
     uint32_t tok_off;
     uint8_t base_inl = made_inline ? BUSTER_WF_INL_ALWAYS : 0u;
-    if (eng->in_tile_lazy)
+    if (body == 3u && kinds[tail + 1u] == WF_TOK_RAW_BODY)
+    {
+        tok_off = datas[tail + 1u];
+        data_off = 0u;
+        base_inl |= BUSTER_WF_INL_RAW_BODY;
+    }
+    else if (eng->in_tile_lazy)
     {
         tok_off = tail;
         data_off = tail;

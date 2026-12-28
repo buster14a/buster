@@ -440,6 +440,7 @@ enum WfTokKind
     WF_TOK_STRAY,
     WF_TOK_PP_VA_OPT_OPEN,
     WF_TOK_PP_VA_OPT_CLOSE,
+    WF_TOK_RAW_BODY,
 #else
     WF_TOK_KW_LAST = 146,
     WF_TOK_MACRO_IDENT = 147,
@@ -455,6 +456,7 @@ enum WfTokKind
     WF_TOK_STRAY = 157, // a stray '@', '`', '\\' or non-ASCII byte carried through macro arguments until it survives or is discarded/stringized (#5450), or the quote of a string its line leaves open (#5894)
     WF_TOK_PP_VA_OPT_OPEN = 158, // __VA_OPT__ opening marker in a stored macro body (#5599)
     WF_TOK_PP_VA_OPT_CLOSE = 159, // __VA_OPT__ closing marker in a stored macro body (#5599)
+    WF_TOK_RAW_BODY = 160, // deferred raw source body `{ ... }` skipped in lexer until referenced
 #endif
     WF_TOK_NUMBER_HEAD = 253, // a pp-number whose later pieces are still tokens, only inside wf_intern_tile (wf_number_tails_cold)
     WF_TOK_HASH = 254,
@@ -2247,7 +2249,6 @@ struct WfTile
     // tokens behind a WF_TOK_NUMBER_HEAD, which wf_number_tails_cold marks first (#5913).
     uint8_t exp_hole;
     bool body_pragmas; // a pragma stands inside braces: set by wf_lower_tile (#6139)
-    uint8_t saw_macro; // bit 0 set if wf_intern_tile emitted any token with kind >= 128 (incl. WF_TOK_MACRO_IDENT)
     uint32_t dyn_line_count;
     uint32_t dyn_line_idx[BUSTER_WF_MAX_DYN_LINE];
     uint32_t dyn_line_off[BUSTER_WF_MAX_DYN_LINE];
@@ -3237,7 +3238,6 @@ struct WfEngine
     bool pp_deferred_macro;
     bool pp_stream_saw_dynamic;
     bool pp_stream_saw_paste;
-    bool pp_prev_var_macro;
     uint32_t pp_deferred_pos;
     uint32_t pp_counter;
     uint32_t pp_macro_gen;
@@ -3843,9 +3843,52 @@ struct WfEngine
     uint64_t memb_heap_sz;
     uint32_t vfs_base;
     bool static_front;
+    // Raw-source lazy function body deferral (Pillar 2A): allocated lazily on first skipped body.
+    void* raw_bodies; // WfRawBody*
+    uint32_t raw_body_count;
+    uint32_t raw_body_cap;
+    void* raw_mac_log; // WfRawMacLog*
+    uint32_t raw_mac_log_count;
+    uint32_t raw_mac_log_cap;
+    uint32_t raw_mac_cursor;
+    uint8_t* raw_mat_kind;
+    uint8_t* raw_mat_len;
+    uint32_t* raw_mat_data;
+    int32_t lex_raw_bdepth;
+    bool raw_body_materializing;
+    bool pp_has_unbalanced_brace_macro;
+    uint32_t raw_static_mac_count;
+    uint32_t raw_static_mac_id[32];
+    uint8_t raw_static_mac_kind[32]; // bit 0 = static, bit 1 = inline
+    uint8_t raw_static_mac_len[32];
+    uint8_t raw_static_mac_name[32][24];
 #if BUSTER_WF_CXX
     CxxUnit cxx;
 #endif
+};
+
+typedef struct WfRawBody WfRawBody;
+struct WfRawBody
+{
+    uint32_t src_start;
+    uint32_t src_end;
+    uint32_t inc_src_start;
+    uint32_t inc_src_end;
+    uint32_t file_path_off;
+    uint32_t file_path_len;
+    uint32_t virt_file_off;
+    uint32_t virt_file_len;
+    uint32_t line_off;
+    uint32_t mac_log_pos;
+    int64_t line_num;
+};
+
+typedef struct WfRawMacLog WfRawMacLog;
+struct WfRawMacLog
+{
+    uint32_t id_flags; // bits [0:29] = ident_id, bit 30 = new_def, bit 31 = old_def
+    uint16_t old_mid;
+    uint16_t new_mid;
 };
 
 typedef struct WfStaticFront WfStaticFront;
@@ -5925,8 +5968,62 @@ static void wf_pre_undo_memb_cold(WfEngine* eng, uint32_t idx, uint32_t ins_w, b
 #define BUSTER_WF_INL_KR_PROMOTED 0x10u // an old-style definition with a float or _Bool parameter that arrives promoted (#5882)
 #define BUSTER_WF_INL_ALWAYS 0x20u   // `always_inline` (#5830)
 #define BUSTER_WF_INL_IN_TILE 0x40u  // body and parameter tokens stay zero-copy in eng->main_tile->kind_buf0/data_buf0 (#6506)
+#define BUSTER_WF_INL_RAW_BODY 0x80u // body stays in raw source eng->raw_bodies[tok_off] until referenced
 #define BUSTER_WF_LAZY_IN_TILE_BIT UINT32_C(0x80000000)
 #define BUSTER_WF_LAZY_OFF_MASK UINT32_C(0x7fffffff)
+
+BUSTER_WF_PRESERVE_COLD static void wf_unit_resolve_unity_cold(WfEngine* eng);
+BUSTER_WF_COLD static void wf_raw_mac_log_push_cold(WfEngine* eng, uint32_t id, uint16_t old_mid, uint16_t new_mid, uint32_t old_def, uint32_t new_def);
+BUSTER_WF_COLD static void wf_raw_mac_seek_cold(WfEngine* eng, uint32_t target_pos);
+BUSTER_WF_COLD static uint32_t wf_materialize_raw_body_cold(WfEngine* eng, uint32_t rb_idx, uint8_t* dst_kind, uint32_t* dst_data, uint32_t dst_cap);
+
+static inline void wf_raw_mac_note_def(WfEngine* eng, uint32_t id, const uint8_t* name, uint32_t name_len, uint8_t kind)
+{
+    if (kind != 0u && name_len >= 1u && name_len <= 24u)
+    {
+        uint32_t slot = eng->raw_static_mac_count;
+        for (uint32_t i = 0u; i < eng->raw_static_mac_count; i += 1u)
+        {
+            if (eng->raw_static_mac_id[i] == id)
+            {
+                slot = i;
+                break;
+            }
+        }
+        if (slot < 32u)
+        {
+            eng->raw_static_mac_id[slot] = id;
+            eng->raw_static_mac_kind[slot] = kind;
+            eng->raw_static_mac_len[slot] = (uint8_t)name_len;
+            memcpy(eng->raw_static_mac_name[slot], name, name_len);
+            if (slot == eng->raw_static_mac_count)
+            {
+                eng->raw_static_mac_count = slot + 1u;
+            }
+        }
+    }
+}
+
+static inline void wf_raw_mac_unmark(WfEngine* eng, uint32_t id)
+{
+    const uint32_t n = eng->raw_static_mac_count;
+    for (uint32_t i = 0u; i < n; i += 1u)
+    {
+        if (eng->raw_static_mac_id[i] == id)
+        {
+            const uint32_t last = n - 1u;
+            if (i != last)
+            {
+                eng->raw_static_mac_id[i] = eng->raw_static_mac_id[last];
+                eng->raw_static_mac_kind[i] = eng->raw_static_mac_kind[last];
+                eng->raw_static_mac_len[i] = eng->raw_static_mac_len[last];
+                memcpy(eng->raw_static_mac_name[i], eng->raw_static_mac_name[last], 24u);
+            }
+            eng->raw_static_mac_count = last;
+            break;
+        }
+    }
+}
 
 typedef struct WfDeferredInline WfDeferredInline;
 struct WfDeferredInline

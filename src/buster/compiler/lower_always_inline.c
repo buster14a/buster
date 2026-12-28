@@ -426,11 +426,60 @@ static void wf_ai_read_names(WfEngine* eng, WfAlwaysInline* st, WfAlwaysInlineFn
 
 // Reads the function of definition def_idx: what its body holds, and if it may be expanded, its parameters and names. The
 // names of the function being lowered are hidden meanwhile, as they are for its lazy parameter lists.
+BUSTER_WF_COLD
+static void wf_ai_materialize_raw_def_cold(WfEngine* eng, uint32_t def_idx)
+{
+    WfDeferredInline* const defs = (WfDeferredInline*)eng->inl_defs;
+    if (defs != NULL && def_idx < eng->inl_def_count && (defs[def_idx].inl_flags & BUSTER_WF_INL_RAW_BODY) != 0u)
+    {
+        WfDeferredInline* const dm = &defs[def_idx];
+        const uint32_t saved_cur = eng->raw_mac_cursor;
+        const uint32_t base = (eng->lazy_tile_used + 63u) & ~63u;
+        if (base + 256u < BUSTER_WF_TILE_MAX)
+        {
+            WfTile* const lt = eng->lazy_tile;
+            const uint32_t dst_cap = BUSTER_WF_TILE_MAX - base - 64u;
+            const uint32_t mat_n = wf_materialize_raw_body_cold(eng, dm->tok_off, lt->kind_buf0 + base, lt->data_buf0 + base, dst_cap);
+            wf_raw_mac_seek_cold(eng, saved_cur);
+            if (!eng->failed && mat_n >= 2u)
+            {
+                if (BUSTER_UNLIKELY(!wf_inl_store_fits(eng, mat_n)))
+                {
+                    const uint64_t need_toks = wf_inl_need_toks(eng, mat_n);
+                    const uint32_t grow_toks = need_toks <= 4194304u ? (uint32_t)need_toks : 4194305u;
+                    (void)wf_grow_inl_cold(eng, eng->inl_def_count, grow_toks);
+                }
+                if (wf_inl_store_fits(eng, mat_n))
+                {
+                    uint8_t* const sv_k = lt->kind;
+                    uint32_t* const sv_d = lt->data;
+                    lt->kind = lt->kind_buf0;
+                    lt->data = lt->data_buf0;
+                    uint32_t doff = 0u;
+                    const uint32_t toff = wf_inl_store_body(eng, lt, base, mat_n, &doff);
+                    lt->kind = sv_k;
+                    lt->data = sv_d;
+                    dm->tok_off = toff;
+                    dm->data_off = doff;
+                    dm->tok_count = mat_n;
+                    dm->inl_flags = (uint8_t)((dm->inl_flags & ~(uint8_t)(BUSTER_WF_INL_RAW_BODY | BUSTER_WF_INL_IN_TILE)) |
+                                              (eng->lazy_static_fns ? BUSTER_WF_INL_DATA_PACKED : 0u));
+                }
+            }
+        }
+    }
+}
+
 BUSTER_WF_AI_TEXT
 static uint32_t wf_ai_read_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t def_idx)
 {
     WfDeferredInline room;
-    const WfDeferredInline* const d = wf_ai_def(eng, (const WfDeferredInline*)eng->inl_defs, def_idx, &room);
+    const WfDeferredInline* d = wf_ai_def(eng, (const WfDeferredInline*)eng->inl_defs, def_idx, &room);
+    if (BUSTER_UNLIKELY((d->inl_flags & BUSTER_WF_INL_RAW_BODY) != 0u))
+    {
+        wf_ai_materialize_raw_def_cold(eng, def_idx);
+        d = wf_ai_def(eng, (const WfDeferredInline*)eng->inl_defs, def_idx, &room);
+    }
     const uint32_t index = st->fn_count++;
     WfAlwaysInlineFn* const f = &st->fns[index];
     st->fn_names[index] = d->name_id;
