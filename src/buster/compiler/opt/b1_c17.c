@@ -353,9 +353,9 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
         }
         else if (k == WF_TOK_KW_ENUM)
         {
-            if (BUSTER_UNLIKELY(p + 2u < limit && kinds[p + 1u] == WF_TOK_IDENT && (kinds[p + 2u] == WF_TOK_IDENT || kinds[p + 2u] == WF_TOK_RPAREN) &&
-                                wf_opt_changes_later(eng, datas[p + 1u]) &&
-                                eng->tag_struct_id[datas[p + 1u]] == 0u))
+            const uint32_t tag = wf_enum_tag(kinds, p + 1u, limit);
+            if (BUSTER_UNLIKELY(tag + 1u < limit && kinds[tag] == WF_TOK_IDENT && (kinds[tag + 1u] == WF_TOK_IDENT || kinds[tag + 1u] == WF_TOK_RPAREN) &&
+                                wf_opt_changes_later(eng, datas[tag]) && eng->tag_struct_id[datas[tag]] == 0u))
             {
                 wf_b1_error(eng, "an enumeration that is declared later");
             }

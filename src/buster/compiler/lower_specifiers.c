@@ -407,6 +407,19 @@ static uint64_t wf_spec_rare_cold(WfEngine* eng, uint32_t words, uint32_t twice,
 // The reader
 // ---------------------------------------------------------------------------
 
+// Where the tag is that an `enum` in front of p names. Both compilers ignore the attributes of `enum __attribute__((x)) E e;`, so
+// they are passed. In front of a body they count, and p stays at them, which refuses it.
+static inline uint32_t wf_enum_tag(const uint8_t* kinds, uint32_t p, uint32_t limit)
+{
+    uint32_t result = p;
+    if (BUSTER_UNLIKELY(p + 1u < limit && kinds[p] == WF_TOK_KW_ATTRIBUTE))
+    {
+        const uint32_t tag = wf_group_end(kinds, p + 1u, limit);
+        result = tag + 1u < limit && kinds[tag] == WF_TOK_IDENT && kinds[tag + 1u] != WF_TOK_LBRACE ? tag : p;
+    }
+    return result;
+}
+
 // `_Float16` and `__bf16` have no type here, but clang's <emmintrin.h> names vectors of them (`typedef _Float16 __v8hf
 // __attribute__((__vector_size__(16)));`), so every program that includes an SSE2 header would be refused. The typedef
 // makes the name an unsigned integer of the same size.
