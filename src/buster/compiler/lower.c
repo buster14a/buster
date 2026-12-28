@@ -5659,7 +5659,8 @@ BUSTER_WF_PRESERVE_COLD
 static void wf_materialize_struct_cold(WfEngine* eng, uint32_t sid)
 {
     const uintptr_t stack_now = (uintptr_t)__builtin_frame_address(0);
-    bool parse = sid != 0u && sid <= eng->struct_count && eng->structs[sid].has_lazy;
+    // Nothing is read behind an error, and the optimizer reads the function again then: the body has to be there still.
+    bool parse = sid != 0u && sid <= eng->struct_count && eng->structs[sid].has_lazy && !eng->failed;
 #if BUSTER_WF_OPT
     parse = parse && !wf_struct_is_late(eng, sid); // the names in it may be declared later, too
 #endif
