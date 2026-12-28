@@ -1492,11 +1492,22 @@ static void wf_fail_no_operand_cold(WfEngine* eng, uint32_t p)
     }
 }
 
+#if BUSTER_WF_OPT
+// Whether the symbol of ID, a name with no binding, can be there for the optimizer's own call of a library function, which declares nothing:
+// one for a builtin or a copy (#6555).
+BUSTER_WF_COLD
+static bool wf_is_own_library_sym_cold(const WfEngine* eng, uint32_t id)
+{
+    return eng->syms[eng->ident_sym_idx[id]].shndx == SHN_UNDEF &&
+           wf_library_function_find_cold((const char*)wf_ident_ptr(eng, id), (uint32_t)eng->ident_str_len[id]) != NULL;
+}
+#endif
+
 // Whether the unit has a symbol for ID, a name with no binding: it was declared in a form that the binder does not record.
 static inline bool wf_unbound_has_sym(const WfEngine* eng, uint32_t id)
 {
 #if BUSTER_WF_OPT
-    return eng->ident_sym_idx[id] != 0u && !wf_opt_changes_later(eng, id);
+    return eng->ident_sym_idx[id] != 0u && !wf_opt_changes_later(eng, id) && !wf_is_own_library_sym_cold(eng, id);
 #else
     return eng->ident_sym_idx[id] != 0u;
 #endif
@@ -2543,10 +2554,9 @@ typedef enum WfNamedBuiltin : uint8_t
     WF_BUILTIN_PREFETCH,
     WF_BUILTIN_ASSUME,
     WF_BUILTIN_CONSTANT_P,
-    WF_BUILTIN_MEMCPY,
-    WF_BUILTIN_MEMMOVE,
-    WF_BUILTIN_MEMSET,
     WF_BUILTIN_ALLOCA,
+    WF_BUILTIN_FABS,
+    WF_BUILTIN_FABSF,
     WF_BUILTIN_COMPLEX,
     WF_BUILTIN_ROTATELEFT32,
     WF_BUILTIN_ROTATELEFT64,
@@ -2616,10 +2626,10 @@ static const WfNamedBuiltinRow wf_named_builtins[WF_BUILTIN_COUNT] __attribute__
     [WF_BUILTIN_ASSUME] = { "assume", { WF_BT_VOID, 1u, 1u, { WF_BT_TYPED } }, 0u },
     // An int, but its value decides types, too: `(void*)__builtin_constant_p(x)` can be a null pointer constant. So the typer refuses it (#6123).
     [WF_BUILTIN_CONSTANT_P] = { "constant_p", { WF_BT_NONE, 1u, 1u, { WF_BT_TYPED } }, 0u },
-    [WF_BUILTIN_MEMCPY] = { "memcpy", { WF_BT_POINTER, 3u, 3u, { WF_BT_POINTER, WF_BT_POINTER, WF_BT_ULONG } }, 0u },
-    [WF_BUILTIN_MEMMOVE] = { "memmove", { WF_BT_POINTER, 3u, 3u, { WF_BT_POINTER, WF_BT_POINTER, WF_BT_ULONG } }, 0u },
-    [WF_BUILTIN_MEMSET] = { "memset", { WF_BT_POINTER, 3u, 3u, { WF_BT_POINTER, WF_BT_INT, WF_BT_ULONG } }, 0u },
     [WF_BUILTIN_ALLOCA] = { "alloca", { WF_BT_POINTER, 1u, 1u, { WF_BT_ULONG } }, 0u },
+    // Without a call, as clang and gcc have them: glibc's are in libm, which a program that only takes a magnitude may not link.
+    [WF_BUILTIN_FABS] = { "fabs", { WF_BT_DOUBLE, 1u, 1u, { WF_BT_DOUBLE } }, 0u },
+    [WF_BUILTIN_FABSF] = { "fabsf", { WF_BT_FLOAT, 1u, 1u, { WF_BT_FLOAT } }, 0u },
     [WF_BUILTIN_COMPLEX] = { "complex", { WF_BT_COMPLEX, 2u, 2u, { WF_BT_ANY, WF_BT_ANY } }, 0u },
     [WF_BUILTIN_ROTATELEFT32] = { "rotateleft32", { WF_BT_UINT, 2u, 2u, { WF_BT_UINT, WF_BT_UINT } }, 0u },
     [WF_BUILTIN_ROTATELEFT64] = { "rotateleft64", { WF_BT_ULONG, 2u, 2u, { WF_BT_ULONG, WF_BT_ULONG } }, 0u },
@@ -2713,6 +2723,89 @@ static const WfNamedBuiltinRow* wf_named_builtin_find_cold(const WfEngine* eng, 
     return result;
 }
 
+BUSTER_WF_COLD
+static void wf_bind_func_sig_cold(
+    WfEngine* eng, uint32_t name_id, uint32_t ret_type, const uint32_t* param_types, const uint32_t* param_idents, uint32_t nparams,
+    bool is_variadic, uint64_t linkage_bits);
+BUSTER_WF_PRESERVE_COLD static uint32_t wf_pool_label_cold(WfEngine* eng, const uint8_t* name, uint32_t len);
+
+// The type that a letter of WfLibraryBuiltin.type stands for.
+BUSTER_WF_COLD
+static WfType wf_library_type_cold(WfEngine* eng, char letter)
+{
+    WfType result = wf_type_int(WF_RANK_INT, false);
+    switch (letter)
+    {
+        case 'v': result = wf_type_make(wf_ty_void(), 0u); break;
+        case 'l': result = wf_type_int(WF_RANK_LONG, false); break;
+        case 'L': result = wf_type_int(WF_RANK_LONG_LONG, false); break;
+        case 'z': result = BUSTER_WF_TARGET_SIZE_T; break;
+        case 'f': result = wf_type_make(wf_ty_float(false), 0u); break;
+        case 'd': result = wf_type_make(wf_ty_float(true), 0u); break;
+        case 'D': result = wf_type_make(wf_ty_ldouble(), 0u); break;
+        case 'p': result = wf_type_pointer_to(eng, wf_type_make(wf_ty_void(), 0u)); break;
+        case 'P': result = wf_type_pointer_to(eng, wf_type_make(wf_ty_void(), BUSTER_WF_TYPE_CONST)); break;
+        case 'c': result = wf_type_pointer_to(eng, wf_type_int(WF_RANK_CHAR, false)); break;
+        case 'C': result = wf_type_pointer_to(eng, wf_type_qualify(eng, wf_type_int(WF_RANK_CHAR, false), BUSTER_WF_TYPE_CONST)); break;
+        case 'I': result = wf_type_pointer_to(eng, wf_type_int(WF_RANK_INT, false)); break;
+        case 'E': result = wf_type_pointer_to(eng, wf_type_make(wf_ty_float(true), 0u)); break;
+        default: break; // i
+    }
+    return result;
+}
+
+// Declares the library function that the undeclared identifier ID names as a builtin, at file scope and with the function's own name as its
+// asm label: from here on it is any other declared function. Returns its binding, or 0 for another name (#6555).
+BUSTER_WF_COLD
+static WfBind wf_library_builtin_bind_cold(WfEngine* eng, uint32_t id)
+{
+    const WfLibraryBuiltin* const row = eng->binds[id] == 0u ? wf_library_builtin_of(eng, id) : NULL;
+    if (row != NULL)
+    {
+        uint32_t types[4];
+        uint32_t idents[4];
+        uint32_t n = 0u;
+        const char* letter = row->type + 1;
+        while (*letter != '\0' && *letter != '.' && *letter != '!')
+        {
+            const WfType type = wf_library_type_cold(eng, *letter);
+            types[n] = type.word;
+            idents[n] = wf_param_pack(0u, type.code);
+            n += 1u;
+            letter += 1u;
+        }
+        const WfType ret = wf_library_type_cold(eng, row->type[0]);
+        const uint64_t linkage = *letter == '!' ? BUSTER_WF_FUNC_NORETURN_BIT : 0u;
+#if BUSTER_WF_OPT
+        // The name means this in every function, also in those that the optimizer has stored, so it isn't a change that it has to undo.
+        void* const opt = eng->opt;
+        eng->opt = NULL;
+#endif
+        if (n != 0u)
+        {
+            wf_bind_func_sig_cold(eng, id, ret.word, types, idents, n, *letter == '.', linkage);
+        }
+        else
+        {
+            wf_set_bind(eng, id, wf_bind_func(ret.word, 0u, false, 0u) | linkage);
+        }
+        wf_set_ty_extra_full(eng, id, (uint16_t)ret.code);
+#if BUSTER_WF_OPT
+        eng->opt = opt;
+#endif
+        // The label is the end of the builtin's name, by which the object writer knows whose symbol it is.
+        uint8_t name[10u + sizeof(row->name)];
+        const uint32_t len = eng->ident_str_len[id];
+        memcpy(name, wf_ident_ptr(eng, id), len);
+        const uint32_t label = wf_pool_label_cold(eng, name, len);
+        if (label != 0u)
+        {
+            wf_set_asm_off(eng, id, label + 10u);
+        }
+    }
+    return eng->binds[id];
+}
+
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_make_vector_type_cold(WfEngine* eng, uint32_t elem_ty, uint32_t vec_bytes, uint32_t vec_align);
 
 static inline bool wf_builtin_type_is_vector(uint8_t type)
@@ -2778,10 +2871,15 @@ static uint32_t wf_count_args_cold(const uint8_t* kinds, uint32_t p, uint32_t en
 }
 
 // An undeclared name of a builtin family is a builtin the engine does not implement; diagnose it by name wherever an
-// expression lowers or infers it, instead of emitting an undefined call or a silent 0 (#5565, #5611).
+// expression lowers or infers it, instead of emitting an undefined call or a silent 0 (#5565, #5611). One of the library's functions gets
+// its declaration instead, so a caller reads the binding behind this.
 BUSTER_WF_PRESERVE_COLD
 static void wf_check_unknown_builtin_cold(WfEngine* eng, uint32_t id)
 {
+    if (id != 0u && id <= eng->ident_count && eng->binds[id] == 0u)
+    {
+        (void)wf_library_builtin_bind_cold(eng, id);
+    }
     if (BUSTER_UNLIKELY(wf_builtin_is_missing(eng, id) && !eng->failed && id != 0u && id <= eng->ident_count && eng->binds[id] == 0u))
     {
         const uint32_t flen = eng->ident_str_len[id];
@@ -7842,7 +7940,8 @@ __asm__(
 
 // An identifier used with no declaration in scope (C17 6.5.1p2; a call of an undeclared function is not an implicit
 // declaration after C90, and clang refuses it in C99 and later): fails the unit naming it (#5564). Names of builtin
-// families are left to wf_check_unknown_builtin_cold and to B1, which has some that this lowering lacks (#5565).
+// families are left to wf_check_unknown_builtin_cold and to B1, which has some that this lowering lacks (#5565), unless they are the library's,
+// which have a binding and are no constants (#6555).
 BUSTER_WF_PRESERVE_COLD
 static void wf_fail_undeclared_cold(WfEngine* eng, uint32_t id, const char* what)
 {
@@ -7850,7 +7949,7 @@ static void wf_fail_undeclared_cold(WfEngine* eng, uint32_t id, const char* what
     {
         const uint32_t len = (uint32_t)eng->ident_str_len[id];
         const char* const name = (const char*)wf_ident_ptr(eng, id);
-        if (!wf_is_builtin_family(name, len))
+        if (eng->binds[id] != 0u || !wf_is_builtin_family(name, len))
         {
             const uint32_t cap = (uint32_t)sizeof(eng->fail_text) - 1u;
             const uint32_t wl = (uint32_t)strlen(what);
@@ -7894,6 +7993,7 @@ static inline bool wf_func_name_is_ident(const WfEngine* eng, uint32_t id)
 // The implicit C17 6.4.2.2 `static const char __func__[] = "name";` object of the current function, and the GNU
 // spellings clang/gcc accept for it. It is emitted into .rodata and given a local STT_OBJECT symbol on first use in
 // the function; the object and its array type are cached across inner block scopes so every use names the same array.
+// The library's functions under their builtins' names are the other names without a declaration (wf_library_builtin_bind_cold).
 BUSTER_WF_PRESERVE_END_COLD
 static WfBind wf_func_name_lookup_cold(WfEngine* eng, uint32_t id)
 {
@@ -7945,6 +8045,10 @@ static WfBind wf_func_name_lookup_cold(WfEngine* eng, uint32_t id)
         {
             result = wf_bind_sym(WF_SYM_GLOBAL_RODATA, eng->cur_fn_name_ty) | ((uint64_t)eng->cur_fn_name_sym << 32);
         }
+    }
+    else if (id != 0u && id <= eng->ident_count)
+    {
+        result = wf_library_builtin_bind_cold(eng, id);
     }
     return result;
 }
@@ -12779,6 +12883,8 @@ static uint32_t wf_take_no_return_cold(WfEngine* eng)
     return p;
 }
 
+BUSTER_WF_PRESERVE_UNLIKELY static void wf_mark_no_return_cold(WfEngine* eng, uint32_t p);
+
 // Cold escape (.text.wf_cold_end) for direct <=6 GP / <=16B struct / <=8 SSE calls, variadic GP leaf calls, and cold fallback (#6504).
 // Keep `cold` + `preserve_most` on the entry so callers in .text.wf_hot_be keep identical branch layout (+0 B!).
 BUSTER_WF_PRESERVE_END_COLD_OZ
@@ -12787,6 +12893,11 @@ static WfExprOut wf_expr_call_slow_cold(
 {
     WfExprOut result;
     bool done = false;
+    const bool undeclared = fb0 == 0u && fid != 0u;
+    if (BUSTER_UNLIKELY(undeclared))
+    {
+        fb0 = wf_library_builtin_bind_cold(eng, fid);
+    }
     const WfTile* const tile = eng->tile;
     const uint8_t call_dst = (uint8_t)(dst_live & 15u);
     const uint32_t call_live = dst_live >> 8;
@@ -12846,6 +12957,11 @@ static WfExprOut wf_expr_call_slow_cold(
             .next_p = next_p,
             .cc = 0u,
         };
+    }
+    if (BUSTER_UNLIKELY(undeclared && (fb0 & BUSTER_WF_FUNC_NORETURN_BIT) != 0u && bk == WF_SYM_FUNC))
+    {
+        // The caller looks at the binding that it had.
+        wf_mark_no_return_cold(eng, result.next_p);
     }
     return result;
 }

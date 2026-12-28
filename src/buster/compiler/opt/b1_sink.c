@@ -649,17 +649,15 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
             break;
             case WF_BUILTIN_ASSUME: break;
             case WF_BUILTIN_CONSTANT_P: *out = wf_b1_make_imm_i(0, wf_ty_scalar(2u, false)); break;
-            case WF_BUILTIN_MEMCPY:
-            case WF_BUILTIN_MEMMOVE:
-            case WF_BUILTIN_MEMSET:
+            case WF_BUILTIN_FABS:
+            case WF_BUILTIN_FABSF:
             {
-                // The library's function, with the arguments as its parameters' types.
-                for (uint32_t k = 0u; k < 3u; k += 1u)
-                {
-                    args[k] = wf_b1_make_rval(words[k], wf_builtin_type_cold(eng, params[k]).word, 0u);
-                }
-                const uint32_t sym = wf_b1_library_sym(fc->mc, row->name, WF_IR_TY_PTR);
-                *out = wf_b1_emit_call(fc, wf_b1_v_make_fn_sym(sym, 0u, rty, 0u), args, 3u);
+                // Its bits without the sign's.
+                const bool wide = which == WF_BUILTIN_FABS;
+                const uint8_t bits = wide ? WF_IR_TY_I64 : WF_IR_TY_I32;
+                const uint32_t mask = wf_b1_emit_iconst(fc, bits, wide ? INT64_MAX : INT32_MAX);
+                const uint32_t v = wf_b1_emit_op2(fc, WF_IR_OP_AND, bits, wf_b1_emit_op1(fc, WF_IR_OP_BITCAST, bits, words[0]), mask);
+                *out = wf_b1_make_rval(wf_b1_emit_op1(fc, WF_IR_OP_BITCAST, wide ? WF_IR_TY_F64 : WF_IR_TY_F32, v), rty, 0u);
             }
             break;
             case WF_BUILTIN_ALLOCA:
@@ -764,7 +762,12 @@ static WfB1Val wf_sink_eval_undeclared_ident_cold(WfB1SinkCtx* sink, uint32_t id
     const uint32_t nl = (uint32_t)eng->ident_str_len[id];
     uint32_t p = p_io != NULL ? *p_io : 0u;
 
-    if (is_call_site &&
+    if (eng->binds[id] == 0u && wf_library_builtin_bind_cold(eng, id) != 0u)
+    {
+        fc->mc->ident_fn_cache[id < fc->mc->ident_cap ? id : 0u] = 0u; // from when the name had no meaning
+        iv = wf_b1d_eval_ident_fast(fc, id);
+    }
+    else if (is_call_site &&
         ((nl == 21u && memcmp(nm, "__atomic_thread_fence", 21u) == 0) ||
          (nl == 21u && memcmp(nm, "__atomic_signal_fence", 21u) == 0)))
     {
