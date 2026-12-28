@@ -29,7 +29,6 @@
 #5564	T2	decl	A @	accepted	returned	cast
 #5564	T2	decl	A @[2]	accepted	cast
 #5564	T2	decl	const A @	accepted	returned	cast
-#5564	T2	decl	struct P @	accepted	cast
 #5564	T2	decl	V @	accepted	cast
 #5564	T2	decl	_Atomic int @	accepted	va-arg
 #5564	T2	decl	int *_Atomic @	accepted	va-arg
@@ -443,7 +442,6 @@
 #5564	C3	const	1 ? 3 : sizeof(char[x])	accepted	block-extent	pointer-extent	typedef-extent
 #5564	C3	const	1 ? 3 : __builtin_offsetof(struct S, a[1 / 0])	accepted	block-extent	pointer-extent	typedef-extent	alignas	aligned
 #5564	C3	const	_Generic(0, int: (int)(0.5 + 0.6))	accepted	block-extent	pointer-extent	typedef-extent	alignas	aligned
-#5564	C3	const	0 && nope	accepted	null
 #6123	C3	const	0	refused	constant-p
 #6123	C3	const	5	refused	constant-p
 #6123	C3	const	-1	refused	constant-p
@@ -738,26 +736,6 @@
 #6195	C3	const	1 ? 3 : ((1, 0) && (1 / 0))	refused	literal-extent
 //
 // C4
-#5564	C4	arith	_Bool	shift	accepted	*
-#5564	C4	arith	char	shift	accepted	*
-#5564	C4	arith	signed char	shift	accepted	*
-#5564	C4	arith	unsigned char	shift	accepted	*
-#5564	C4	arith	short	shift	accepted	*
-#5564	C4	arith	unsigned short	shift	accepted	*
-#5564	C4	arith	int	shift	accepted	*
-#5564	C4	arith	unsigned	shift	accepted	*
-#5564	C4	arith	long	shift	accepted	*
-#5564	C4	arith	unsigned long	shift	accepted	*
-#5564	C4	arith	long long	shift	accepted	*
-#5564	C4	arith	unsigned long long	shift	accepted	*
-#5564	C4	arith	__int128	shift	accepted	*
-#5564	C4	arith	unsigned __int128	shift	accepted	*
-#5564	C4	arith	float	shift	accepted	*
-#5564	C4	arith	double	shift	accepted	*
-#5564	C4	arith	long double	shift	accepted	*
-#5564	C4	arith	_Complex float	shift	accepted	*
-#5564	C4	arith	_Complex double	shift	accepted	*
-#5564	C4	arith	enum N	shift	accepted	*
 #5564	C4	expr	+x	accepted	address	assigned
 #5564	C4	expr	~x	accepted	address	assigned
 #5564	C4	expr	!x	accepted	address	assigned
@@ -778,12 +756,12 @@
 #5564	C4	expr	+ax	accepted	address	assigned
 #5564	C4	expr	+uc	accepted	address	assigned
 #5564	C4	expr	-d	accepted	address	assigned	null
-#5564	C4	expr	so	accepted	promoted	null
+#5564	C4	expr	so	accepted	null
 #5564	C4	expr	so.k	accepted	assigned
 #5564	C4	expr	cs.b	accepted	assigned
 #5564	C4	expr	cs.a	accepted	assigned
 #5564	C4	expr	cs.a[1]	accepted	assigned
-#5564	C4	expr	fs()	accepted	address	promoted	null
+#5564	C4	expr	fs()	accepted	address	null
 #5564	C4	expr	fs().b	accepted	address	assigned
 #5564	C4	expr	(c ? so : so).b	accepted	address	assigned
 #5564	C4	expr	so.u	accepted	address	sizeof	alignof	typeof
@@ -874,48 +852,48 @@
 #5564	-	vector	typedef int @ __attribute__((vector_size(16), may_alias))	assigned	accepted	*
 #5564	-	vector	typedef V @ __attribute__((aligned(1)))	assigned	accepted	*
 #5564	-	vector	typedef unsigned @ __attribute__((vector_size(16)))	assigned	accepted	*
-#5564	-	run	ip	accepted	member	call
-#5564	-	run	vp	accepted	index	member	increment	call
-#5564	-	run	fp	accepted	index	member	store	increment
-#5564	-	run	one ? ip : (void *)0	accepted	member	call
-#5564	-	run	zero ? (void *)0 : ip	accepted	member	call
-#5564	-	run	one ? ip : 0	accepted	member	call
-#5564	-	run	zero ? 0 : ip	accepted	member	call
-#5564	-	run	one ? ip : vp	accepted	index	member	increment	call
-#5564	-	run	zero ? ip : vp	accepted	index	member	increment	call
-#5564	-	run	one ? vp : ip	accepted	index	member	increment	call
-#5564	-	run	zero ? vp : ip	accepted	index	member	increment	call
-#5564	-	run	zero ? (void *)(2 - 2) : ip	accepted	member	call
-#5564	-	run	zero ? (one ? (void *)0 : ip) : ip	accepted	member	call
-#5564	-	run	one ? (zero ? (void *)0 : ip) : ip	accepted	member	call
-#5564	-	run	ip ?: (void *)0	accepted	member	call
-#5564	-	run	one ? iv : (void *)0	accepted	member	call
-#5564	-	run	zero ? (void *)0 : iv	accepted	member	call
-#5564	-	run	one ? cp : ip	accepted	member	store	increment	call
-#5564	-	run	one ? ip : cp	accepted	member	store	increment	call
-#5564	-	run	zero ? (void *)0 : lp	accepted	member	call
-#5564	-	run	zero ? (void *)0 : dp	accepted	member	call
+#5564	-	run	ip	accepted	call
+#5564	-	run	vp	accepted	index	increment	call
+#5564	-	run	fp	accepted	store	increment
+#5564	-	run	one ? ip : (void *)0	accepted	call
+#5564	-	run	zero ? (void *)0 : ip	accepted	call
+#5564	-	run	one ? ip : 0	accepted	call
+#5564	-	run	zero ? 0 : ip	accepted	call
+#5564	-	run	one ? ip : vp	accepted	index	increment	call
+#5564	-	run	zero ? ip : vp	accepted	index	increment	call
+#5564	-	run	one ? vp : ip	accepted	index	increment	call
+#5564	-	run	zero ? vp : ip	accepted	index	increment	call
+#5564	-	run	zero ? (void *)(2 - 2) : ip	accepted	call
+#5564	-	run	zero ? (one ? (void *)0 : ip) : ip	accepted	call
+#5564	-	run	one ? (zero ? (void *)0 : ip) : ip	accepted	call
+#5564	-	run	ip ?: (void *)0	accepted	call
+#5564	-	run	one ? iv : (void *)0	accepted	call
+#5564	-	run	zero ? (void *)0 : iv	accepted	call
+#5564	-	run	one ? cp : ip	accepted	store	increment	call
+#5564	-	run	one ? ip : cp	accepted	store	increment	call
+#5564	-	run	zero ? (void *)0 : lp	accepted	call
+#5564	-	run	zero ? (void *)0 : dp	accepted	call
 #5564	-	run	one ? sp : (void *)0	accepted	increment
 #5564	-	run	zero ? (void *)0 : sp	accepted	increment
-#5564	-	run	one ? row : (void *)0	accepted	member	store	increment	call
-#5564	-	run	zero ? (void *)0 : row	accepted	member	store	increment	call
-#5564	-	run	one ? nrow : (void *)0	accepted	member	store	increment	call
-#5564	-	run	one ? srow : (void *)0	accepted	member	store	increment	call
-#5564	-	run	one ? srow : vp	accepted	index	member	increment	call
-#5564	-	run	one ? fp : (void *)0	accepted	index	member	store	increment
-#5564	-	run	zero ? (void *)0 : fp	accepted	index	member	store	increment
-#5564	-	run	1 ? ip : (void *)0	accepted	member	call
-#5564	-	run	0 ? (void *)0 : ip	accepted	member	call
-#5564	-	run	1 ? ip : vp	accepted	index	member	increment	call
-#5564	-	run	0 ? vp : ip	accepted	index	member	increment	call
-#5564	-	run	one ? ip : (void *)(0 && zero)	accepted	index	member	increment	call
-#5564	-	run	zero ? (void *)(0 && zero) : ip	accepted	index	member	increment	call
-#5564	-	run	1 ? ip : (void *)(0 && zero)	accepted	index	member	increment	call
-#5564	-	run	0 ? (void *)(0 && zero) : ip	accepted	index	member	increment	call
-#5564	-	run	one ? ip : (void *)(zero, 0)	accepted	index	member	increment	call
-#5564	-	run	zero ? (void *)(zero, 0) : ip	accepted	index	member	increment	call
-#5564	-	run	one ? ip : (void *)(int)0.0	accepted	member	call
-#5564	-	run	zero ? (void *)(int)0.0 : ip	accepted	member	call
+#5564	-	run	one ? row : (void *)0	accepted	store	increment	call
+#5564	-	run	zero ? (void *)0 : row	accepted	store	increment	call
+#5564	-	run	one ? nrow : (void *)0	accepted	store	increment	call
+#5564	-	run	one ? srow : (void *)0	accepted	store	increment	call
+#5564	-	run	one ? srow : vp	accepted	index	increment	call
+#5564	-	run	one ? fp : (void *)0	accepted	store	increment
+#5564	-	run	zero ? (void *)0 : fp	accepted	store	increment
+#5564	-	run	1 ? ip : (void *)0	accepted	call
+#5564	-	run	0 ? (void *)0 : ip	accepted	call
+#5564	-	run	1 ? ip : vp	accepted	index	increment	call
+#5564	-	run	0 ? vp : ip	accepted	index	increment	call
+#5564	-	run	one ? ip : (void *)(0 && zero)	accepted	index	increment	call
+#5564	-	run	zero ? (void *)(0 && zero) : ip	accepted	index	increment	call
+#5564	-	run	1 ? ip : (void *)(0 && zero)	accepted	index	increment	call
+#5564	-	run	0 ? (void *)(0 && zero) : ip	accepted	index	increment	call
+#5564	-	run	one ? ip : (void *)(zero, 0)	accepted	index	increment	call
+#5564	-	run	zero ? (void *)(zero, 0) : ip	accepted	index	increment	call
+#5564	-	run	one ? ip : (void *)(int)0.0	accepted	call
+#5564	-	run	zero ? (void *)(int)0.0 : ip	accepted	call
 #6172	-	names	int g(void) { return A; } enum { A = 3 };	accepted	file
 #6172	-	names	int g(void) { T a = 1; return a; } typedef int T;	accepted	file
 #6172	-	names	int g(void) { return f(); } int f(void);	accepted	file

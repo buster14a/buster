@@ -103,3 +103,24 @@ double loop(int n, S s, double d)
     }
     return sum;
 }
+
+// GNU C's `?:` with one arm of type void has none, whatever the other arm is (#6499). The arm that is chosen is evaluated, and only that.
+static int steps;
+static long double step_ld(long double x) { steps += 1; return x * 2; }
+static S step_s(S x) { steps += 100; return x; }
+static void step(void) { steps += 10; }
+int void_arms(int c, long double x, S w, long double* y)
+{
+    steps = 0;
+    c ? step() : step_ld(x);
+    c ? step_ld(x) : step();
+    c ? step() : (void)(*y = step_ld(x));
+    c ? (*y = x + 1) : step();
+    c ? step_s(w) : step();
+    c ? step() : (w = step_s(7));
+    (void)(c ? step_ld(1) : step());
+    for (int i = 0; i < 3; c ? step() : step_ld(i), i += 1)
+    {
+    }
+    return steps * 10 + (int)w;
+}

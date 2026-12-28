@@ -385,7 +385,8 @@ or in front of a later one of a list, it belongs to that declarator alone and ap
   immediate to `-O0`'s copy of the reader, by `unread`, and keeps its own code. An operand of `sizeof` isn't checked for this.
 - **Without a cast** a vector becomes another of its size and nothing else, in an assignment, an initializer, an argument, a result and
   `?:` (`wf_record_value_invalid_cold`). `wf_emit_explicit_cast_cold` is the cast's own function, and the only one that makes an integer
-  of a vector: `wf_emit_cast_cold`, which every other conversion uses, refuses that. clang also takes a scalar in `?:`, for every lane,
+  of a vector: `wf_emit_cast_cold`, which every other conversion uses, refuses that. `wf_type_conditional` has the rule for `?:`, which
+  both emitters and the typer ask. clang also takes a scalar there, for every lane,
   and a vector of one element where a scalar stands; gcc refuses both, and so do we.
 - **Refused, too:** `!v`, `v && w`, `~` of floating lanes, and a vector as a condition or in `switch`.
 - **Sizes above 16 bytes** are objects in memory for both emitters, which compute them in pieces of 16. They are passed and returned in
