@@ -283,6 +283,10 @@
 6.10.3p4|macro_too_few|too few arguments provided to function-like macro invocation|#define A(x, y) x + y\nint a = A(1);|#define A(x, y) x + y\nint a = A(1, 2);
 6.10.3p4|macro_too_many|too many arguments provided to function-like macro invocation|#define A(x) x\nint a = A(1, 2);|#define A(x) x\nint a = A((1 + 2));
 6.10.3p4|macro_open|a '(' is never closed (expected ')')|#define A(x) x\nint a = A(1;|#define A(x) x\nint a = A(1);
+6.10.3.2p1|hash_no_parameter|'#' is not followed by a macro parameter|#define A(x) #y\nint a;|#define A(x) #x\nint a;
+6.10.3.3p1|paste_first|'##' cannot appear at start of macro expansion|#define A(x) ## x\nint a;|#define A(x) a ## x\nint a;
+6.10.3.3p1|paste_last|'##' cannot appear at end of macro expansion|#define A(x) x ##\nint a;|#define A(x) x ## a\nint a;
+6.10.3.3p1|paste_object|'##' cannot appear at end of macro expansion|#define A 1 ##\nint a;|#define A 1 ## 2\nint a;
 6.10.3.5p1|undef_no_name|macro name missing|#undef\nint a;|#undef A\nint a;
 6.10.3.5p1|undef_number|macro name must be an identifier|#undef 3\nint a;|#undef A\nint a;
 6.10.4p3|line_not_digits|#line directive requires a simple digit sequence|#line abc\nint a;|#line 12\nint a;

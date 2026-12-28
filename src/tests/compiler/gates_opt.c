@@ -264,6 +264,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "always_inline_c99", 1u, "", 0u },
     { "always_inline_needed", 1u, "", 0u },
     { "always_inline_scope", 3u, "", 0u },
+    { "array_literal", 2u, "", 0u },
     { "asm_atomics", 1u, "", 0u },
     { "atomic_paths", 72u, "", 0u },
     { "atomic_rmw", 4u, "", 0u },
@@ -295,6 +296,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "index_first", 1u, "", 0u },
     { "init_outer", 2u, "", 0u },
     { "init_walk", 61u, "", 0u },
+    { "kr_call", 2u, "", 0u },
     { "label_diff", 11u, "", 0u },
     { "paren_str", 1u, "", 0u },
     { "pragma_in_body", 1u, "", 0u },
@@ -307,6 +309,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "tls_label", 3u, "", 0u },
     { "type_quals", 1u, "", 0u },
     { "types", 2u, "", 0u }, // `[0]` beside `[]` in `?:` until the optimizer has the shared types (#6202, O1)
+    { "union_cast", 8u, "", 0u },
     { "value_type", 28u, "", 0u },
     { "vector_cast", 3u, "", 0u },
     { "vla_align", 1u, "", 0u },

@@ -8,6 +8,7 @@ int dt_call_include(void);
 int dt_if(void);
 int dt_elif(void);
 int dt_long_if(void);
+int dt_has_macro(void);
 int dt_line(void);
 const char* dt_file(void);
 int dt_long_line(void);
@@ -17,6 +18,7 @@ int main(void)
 {
     printf("include %d %d\n", dt_macro_include(), dt_call_include());
     printf("if %d %d %d\n", dt_if(), dt_elif(), dt_long_if());
+    printf("macro %d\n", dt_has_macro());
     printf("line %d %s\n", dt_line(), dt_file());
     printf("line %d %s\n", dt_long_line(), dt_long_file());
     return 0;

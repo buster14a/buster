@@ -3,6 +3,7 @@
 // GNU alternate keyword `asm` and empty inline-asm barriers (#5588): the barrier's operand must keep its value,
 // including when `asm` is used as a trailing symbol-rename keyword. The x87 supported templates, musl's atomics and
 // the accepted cpuid forms (#5574) also keep their values. gnu_asm_main.c prints the results and the values suite compares them with clang's.
+// `typeof` is the other keyword of the GNU modes alone (#5637): as a specifier, in type names, in macros, and pasted together.
 
 int ga_barrier(int x)
 {
@@ -221,4 +222,55 @@ unsigned ga_cpuid_header_dialects(void)
           : "=a"(a), "=r"(b), "=c"(c), "=d"(d)
           : "0"(0u));
     return a ^ b ^ c ^ d;
+}
+
+struct GaMember
+{
+    char c;
+    short s;
+    int i;
+};
+
+typedef struct
+{
+    char x[5];
+} GaFive;
+
+#define GA_PASTE(a, b) a##b
+#define GA_TYPE typeof
+#define GA_MAX(a, b) ({ typeof(a) a_ = (a); GA_TYPE(b) b_ = (b); a_ > b_ ? a_ : b_; })
+#define GA_OWNER(p, type, member) ({ const typeof(((type*)0)->member)* p_ = (p); (type*)((char*)p_ - __builtin_offsetof(type, member)); })
+
+static const typeof(1.5f) ga_static = 2;
+extern typeof(ga_barrier) ga_barrier;
+
+static int ga_variadic(int n, ...)
+{
+    GaFive five;
+    double d;
+    __builtin_va_list ap;
+    __builtin_va_start(ap, n);
+    five = __builtin_va_arg(ap, typeof(five));
+    d = __builtin_va_arg(ap, __typeof(d));
+    const typeof(five) again = __builtin_va_arg(ap, __typeof__(five));
+    __builtin_va_end(ap);
+    return five.x[4] * 100 + (int)d * 10 + again.x[0];
+}
+
+long ga_typeof(short s, typeof(int) i, const typeof(double)* d)
+{
+    typeof(s) narrow = i;
+    GA_PASTE(type, of)(s) pasted = 4;
+    const typeof(s)* volatile p = &narrow;
+    typeof(int[3]) three = { 1, 2, i };
+    struct GaMember m = { 1, 2, i };
+    const GaFive five = { { 1, 2, 3, 4, 5 } };
+    long sum = GA_MAX(s, i) + (long)GA_MAX(*d, 1) * 3 + (typeof(s))(i + 65536) * 5L;
+    for (typeof(s) k = 0; k < 2; k += 1)
+    {
+        sum += *p * 7 + three[k + 1] * 11 + pasted + sizeof(typeof(s)*) * 13;
+    }
+    sum += GA_OWNER(&m.s, struct GaMember, s)->i * 17 + ((typeof(m)){ 1, 2, 3 }).i * 19 + __builtin_offsetof(typeof(m), i) * 23;
+    sum += _Generic(m.s, typeof(m.c): 1, typeof(m.s): 2, default: 3) * 29 + _Alignof(typeof(m)) * 31 + sizeof(typeof(five)) * 37 + (long)ga_static * 41;
+    return sum * 1000 + ga_variadic(1, five, *d, five);
 }
