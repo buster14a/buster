@@ -193,9 +193,8 @@ Part of [the wavefront guide](wavefront.md).
   that brings a constant to a home's spill slot must not be one that another home of the same block has just got. Also a
   `switch` on a constant, which finds no register free and has no spill slot either.
 - `case_conditional.c` ([#6079](https://github.com/buster14a/buster/issues/6079)): case labels with a `?:` in them. The
-  value's reader decides where the label's `:` is, in both compilers: `wf_eval_const_expr_typed_cold` takes a `:` only
-  for an open `?`. It also reads GNU C's `c ?: b`, and refuses an expression with more than `BUSTER_WF_CONST_STACK`
-  operands or operators waiting.
+  value's reader decides where the label's `:` is, in both compilers: `wf_eval_const_expr_named_cold` takes a `:` only
+  for an open `?`. It also reads GNU C's `c ?: b`.
 - `dead_code.c` ([#6319](https://github.com/buster14a/buster/issues/6319)): code that can't run, before and between code
   that uses the same strings, constants, `__func__`, static and thread-local objects and tables. Both take their places in the
   object when they are first read, so what the first one put there must not be missed when it is taken back. Also values

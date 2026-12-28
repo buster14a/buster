@@ -586,7 +586,9 @@ static void wf_ce_evaluate_local_cold(WfEngine* eng, WfConstLocal* local)
     const bool vm_eval = eng->vm_eval;
     const uint32_t size = wf_type_byte_size(eng, local->word);
     const uint32_t off = wf_obj_offset(eng, eng->data_used, local->word, 0u, &eng->data_align);
+    const bool undecided = eng->const_undecided;
     bool ok = (uint64_t)off + size <= eng->data_cap && size != 0u;
+    eng->const_undecided = false;
     eng->init_self_id = 0u;
     eng->vm_eval = false;
     eng->const_wanted_count = 0u;
@@ -598,8 +600,10 @@ static void wf_ce_evaluate_local_cold(WfEngine* eng, WfConstLocal* local)
         eng->data_reloc_max_off = 0u;
         eng->init_keeps_notes = true;
         (void)wf_init_global_mem_cold(eng, off, local->word, &p, local->init_e);
-        ok = !eng->failed && eng->const_wanted_count == 0u && wf_init_value_ends(eng->tile->kind, p, local->init_e) && wf_ce_keep_image_cold(eng, local, off, size, marks.relocs, marks.rodata_used, notes);
+        ok = !eng->failed && !eng->const_undecided && eng->const_wanted_count == 0u && wf_init_value_ends(eng->tile->kind, p, local->init_e) &&
+             wf_ce_keep_image_cold(eng, local, off, size, marks.relocs, marks.rodata_used, notes);
     }
+    eng->const_undecided = undecided;
     if (eng->rodata_used > marks.rodata_used)
     {
         memset(eng->rodata + marks.rodata_used, 0, eng->rodata_used - marks.rodata_used);
@@ -2120,7 +2124,7 @@ static WfCeVal wf_ce_primary_cold(WfEngine* eng, WfCe* c)
     else if (k == WF_TOK_KW_SIZEOF || k == WF_TOK_KW_ALIGNOF)
     {
         x.c = wf_const_integer((int64_t)wf_eval_sizeof_size_cold(eng, p, c->limit, k == WF_TOK_KW_ALIGNOF, &c->p), BUSTER_WF_TARGET_SIZE_T);
-        x.c = eng->sizeof_vla == 0u ? x.c : wf_const_lose(x.c, x.c.type, WF_REASON_VARIABLE_SIZE);
+        x.c = eng->sizeof_vla == 0u ? x.c : wf_const_unknown(x.c.type, WF_REASON_VARIABLE_SIZE);
     }
     else if (k == WF_TOK_KW_BUILTIN_OFFSETOF)
     {
@@ -2140,6 +2144,57 @@ static WfCeVal wf_ce_primary_cold(WfEngine* eng, WfCe* c)
         wf_ce_syntax_cold(c, WF_REASON_SYNTAX);
     }
     return x;
+}
+
+// Whether __builtin_constant_p says yes to the value c: a number, or the start of a string literal.
+static bool wf_ce_is_constant(const WfConst* c)
+{
+    const bool address = c->kind == WF_CONST_ADDRESS;
+    const bool string = address && c->address.storage == WF_BASE_STRING && c->address.designates && c->address.index == 0u;
+    return wf_const_known(c) && (c->kind == WF_CONST_INT || c->kind == WF_CONST_FLOAT || string || (address && c->address.storage == WF_BASE_NONE));
+}
+
+BUSTER_WF_COLD static WfConst wf_ce_fold_cold(WfEngine* eng, uint32_t s, uint32_t e);
+
+// Whether a compound literal's braces are among the tokens [P, END).
+BUSTER_WF_COLD
+static bool wf_ce_has_literal_cold(const uint8_t* kinds, uint32_t p, uint32_t end)
+{
+    bool found = false;
+    for (uint32_t q = p + 1u; q < end && !found; q += 1u)
+    {
+        found = kinds[q] == WF_TOK_LBRACE && kinds[q - 1u] == WF_TOK_RPAREN;
+    }
+    return found;
+}
+
+// Whether the operand [FROM, END) of __builtin_constant_p, in which a compound literal stands, is constant. It is read by itself, as far as
+// eight calls inside each other.
+BUSTER_WF_COLD
+static bool wf_ce_asks_apart_cold(WfEngine* eng, uint32_t from, uint32_t end)
+{
+    const WfFailure was = wf_failure_now(eng);
+    bool constant = false;
+    if (eng->const_asking < 8u)
+    {
+        eng->const_asking += 1u;
+        const WfConst x = wf_ce_fold_cold(eng, from, end);
+        eng->const_asking -= 1u;
+        constant = eng->failed == was.failed && wf_ce_is_constant(&x);
+        if (eng->local_scope_depth != 0u)
+        {
+            wf_failure_take_back(eng, was); // a literal of a function can have elements that aren't constant
+        }
+    }
+    return constant;
+}
+
+// The value of a call of __builtin_constant_p whose operand is constant or not, and what the operand's tokens [FROM, END) say of a 0.
+BUSTER_WF_COLD
+static WfCeVal wf_ce_asked_cold(WfEngine* eng, const WfCe* c, bool constant, uint32_t from, uint32_t end)
+{
+    eng->const_undecided = eng->const_undecided || (!constant && c->dead == 0u && !wf_tokens_have_effect_cold(eng->tile->kind, from, end));
+    return wf_ce_value(wf_const_asked(constant));
 }
 
 // Starts to read the call at the cursor of a builtin that folds: its value, or a frame for what has to be read first.
@@ -2175,6 +2230,13 @@ static void wf_ce_call_builtin_cold(WfEngine* eng, WfCe* c, WfCeStacks* s, const
         wf_ce_push_val_cold(c, s, wf_ce_value(value));
         *expect = false;
     }
+    else if (row->builtin == WF_CE_BUILTIN_CONSTANT_P && wf_ce_has_literal_cold(kinds, from, end))
+    {
+        c->operand = c->p;
+        c->p = next;
+        wf_ce_push_val_cold(c, s, wf_ce_asked_cold(eng, c, wf_ce_asks_apart_cold(eng, from, end), from, end));
+        *expect = false;
+    }
     else
     {
         // __builtin_constant_p's operand is never evaluated.
@@ -2182,14 +2244,6 @@ static void wf_ce_call_builtin_cold(WfEngine* eng, WfCe* c, WfCeStacks* s, const
         frame.kind = row->builtin == WF_CE_BUILTIN_CHOOSE ? WF_CE_FRAME_CHOOSE : WF_CE_FRAME_ARG;
         wf_ce_enter_cold(eng, c, s, frame, from, to);
     }
-}
-
-// Whether __builtin_constant_p says yes to the value c: a number, or the start of a string literal.
-static bool wf_ce_is_constant(const WfConst* c)
-{
-    const bool address = c->kind == WF_CONST_ADDRESS;
-    const bool string = address && c->address.storage == WF_BASE_STRING && c->address.designates && c->address.index == 0u;
-    return wf_const_known(c) && (c->kind == WF_CONST_INT || c->kind == WF_CONST_FLOAT || string || (address && c->address.storage == WF_BASE_NONE));
 }
 
 // The end of the innermost frame, whose expression has just been read and is on the stack: its value takes the place of the whole, or
@@ -2236,7 +2290,7 @@ static void wf_ce_leave_cold(WfEngine* eng, WfCe* c, WfCeStacks* s, bool* expect
     {
         const WfConst x = wf_ce_rvalue_cold(eng, wf_ce_pop_val_cold(c, s)).c;
         c->dead -= 1u;
-        wf_ce_push_val_cold(c, s, wf_ce_value(wf_const_asked(wf_ce_is_constant(&x))));
+        wf_ce_push_val_cold(c, s, wf_ce_asked_cold(eng, c, wf_ce_is_constant(&x), start + 2u, frame.next - 1u));
     }
     else if (frame.kind == WF_CE_FRAME_ARG)
     {
@@ -2799,6 +2853,10 @@ static void wf_begin_global_lit_cold(WfEngine* eng, WfType type, uint32_t lbrace
         const uint32_t element = eng->arr_info[arr].elem_type;
         ty = wf_make_array_type_cold(eng, element, wf_count_unsized_elems_cold(eng, element, lbrace, limit));
     }
+    if (BUSTER_UNLIKELY(wf_ty_varies_cold(eng, ty, true)))
+    {
+        wf_fail_cold(eng, "a compound literal of variable length");
+    }
     const uint32_t size = wf_type_byte_size(eng, ty);
     const bool in_tls = wf_tls_init_active(eng);
     if (BUSTER_UNLIKELY(in_tls))
@@ -3105,9 +3163,11 @@ static WfConst wf_ce_fold_cold(WfEngine* eng, uint32_t s, uint32_t e)
     const uint32_t lits = eng->const_lit_count;
     const uint32_t lanes = eng->const_lane_used;
     const uint32_t notes = eng->init_note_count;
+    const bool vm_eval = eng->vm_eval; // its type names are not the declarator's: no code computes their sizes here
     WfCe c;
     WfCeVal r;
     bool more = true;
+    eng->vm_eval = false;
     while (more)
     {
         c = (WfCe){
@@ -3152,6 +3212,7 @@ static WfConst wf_ce_fold_cold(WfEngine* eng, uint32_t s, uint32_t e)
     wf_ce_drop_literals_cold(eng, lits, &number, eng->data_reloc_count);
     wf_init_note_rewind(eng, notes);
     eng->const_lane_used = lanes;
+    eng->vm_eval = vm_eval;
     return r.c;
 }
 
@@ -3169,4 +3230,166 @@ static WfConst wf_const_expr_cold(WfEngine* eng, uint32_t s, uint32_t e)
         c = wf_ce_fold_cold(eng, s, e);
     }
     return c;
+}
+
+// Whether the token at P ends an integer constant expression of a list, a label, a member, a designator or a group.
+static inline bool wf_const_ends_at(const uint8_t* kinds, uint32_t p, uint32_t limit)
+{
+    const uint8_t k = p < limit ? kinds[p] : (uint8_t)WF_TOK_EOF;
+    const bool range = k == WF_TOK_DOT && p + 2u < limit && kinds[p + 1u] == WF_TOK_DOT && kinds[p + 2u] == WF_TOK_DOT;
+    return k == WF_TOK_EOF || k == WF_TOK_COMMA || k == WF_TOK_RBRACE || k == WF_TOK_RBRACKET || k == WF_TOK_RPAREN || k == WF_TOK_SEMI || k == WF_TOK_COLON ||
+           k == WF_TOK_KW_ATTRIBUTE || range;
+}
+
+// The end of the constant expression at P, whatever it holds: the first such token outside groups that no `?` waits for.
+BUSTER_WF_COLD
+static uint32_t wf_const_end_cold(const uint8_t* kinds, uint32_t p, uint32_t limit)
+{
+    uint32_t q = p;
+    uint32_t waits = 0u;
+    while (q < limit && !(wf_const_ends_at(kinds, q, limit) && !(kinds[q] == WF_TOK_COLON && waits != 0u)))
+    {
+        const uint8_t k = kinds[q];
+        waits += k == WF_TOK_QUESTION ? 1u : 0u;
+        waits -= k == WF_TOK_COLON ? 1u : 0u;
+        const bool group = k == WF_TOK_LPAREN || k == WF_TOK_LBRACKET || k == WF_TOK_LBRACE;
+        q = group ? wf_group_end(kinds, q, limit) : q + 1u;
+    }
+    return q;
+}
+
+// Whether C is what CONTEXT needs.
+static bool wf_const_suits(const WfConst* c, WfConstContext context)
+{
+    const bool accepted = wf_facts_accepted(c->facts) == WF_ANSWER_YES;
+    const bool folds = context < WF_CONTEXT_EXTENT || (context == WF_CONTEXT_EXTENT && (c->facts & BUSTER_WF_FACT_OVERFLOWED) == 0u);
+    return wf_const_is_integer(c) && (accepted || folds);
+}
+
+// Reads the constant expression at P up to the token that ends it, *OUT_NEXT. If it has no value, the unit fails only for what is wrong
+// with it anywhere.
+//
+// The evaluator of integers reads nearly all of them, and in a fraction of the time. What it doesn't take whole, the other reader reads. If
+// that has no value for it either, the first one's answer stands: it knows more about broken syntax.
+BUSTER_WF_COLD
+static WfConst wf_const_read_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    const WfFailure was = wf_failure_now(eng);
+    uint32_t next = p;
+    bool typed = false;
+    WfConst c = wf_const_by_integers_cold(eng, p, limit, &next, &typed);
+    const bool ends = wf_const_ends_at(kinds, next, limit);
+    const bool refused = eng->failed && !was.failed;
+    const bool whole = ends && typed && !refused && wf_const_is_integer(&c) && (next == p + 1u || wf_const_end_cold(kinds, p, limit) == next);
+    const uint32_t end = whole ? next : wf_const_end_cold(kinds, p, limit);
+    if (!whole && end > p)
+    {
+        const WfFailure first = wf_failure_now(eng);
+        char text[sizeof(eng->fail_text)];
+        memcpy(text, eng->fail_text, sizeof(text)); // the first one's, which the other reader's can take the place of
+        const uint32_t name = !wf_const_known(&c) && c.reason == WF_REASON_NAME ? c.name : 0u;
+        // It takes the builtins that only the other reader knows for names.
+        const bool named = name != 0u && (eng->binds[name] != 0u || wf_named_builtin_find_cold(eng, name) == NULL);
+        wf_failure_take_back(eng, was);
+        eng->const_undecided = false;
+        const WfConst value = wf_ce_fold_cold(eng, p, end);
+        const bool known = wf_const_known(&value) && (!eng->failed || was.failed);
+        const bool nothing = next == p && wf_const_is_missing(&c) && !wf_const_known(&value) && value.reason == WF_REASON_SYNTAX;
+        if (known || !(refused || named || nothing || (wf_const_is_integer(&c) && !ends)))
+        {
+            c = value;
+            next = end;
+            // Where only a second evaluation gives the size of an array, that stops at such a 0 as it does at an overflow.
+            c.facts |= known && eng->const_undecided ? BUSTER_WF_FACT_OVERFLOWED : 0u;
+        }
+        else if (refused && !eng->fail_stays)
+        {
+            wf_failure_take_back(eng, first);
+            memcpy(eng->fail_text, text, sizeof(text));
+        }
+    }
+    *out_next = next;
+    return c;
+}
+
+// The integer constant at P, where CONTEXT wants one, and in *OUT_NEXT the token behind it: the one entry point of enumerators, labels,
+// widths and the rest. A missing expression is left to the caller, which tells it by wf_const_is_missing. Anything else fails the unit, and
+// the result is missing too.
+BUSTER_WF_COLD
+static WfConst wf_const_int_cold(WfEngine* eng, uint32_t p, uint32_t limit, WfConstContext context, uint32_t* out_next)
+{
+    uint32_t next = p;
+    WfConst c = wf_const_read_cold(eng, p, limit, &next);
+    if (!wf_const_suits(&c, context) && !wf_const_is_missing(&c))
+    {
+        wf_const_refuse_cold(eng, &c);
+        c = wf_const_unknown(wf_type_of_word(wf_ty_void()), WF_REASON_NONE);
+    }
+    if (out_next != NULL)
+    {
+        *out_next = next;
+    }
+    return c;
+}
+
+// The same as a number, 0 where there is none.
+BUSTER_WF_COLD
+static int64_t wf_const_count_cold(WfEngine* eng, uint32_t p, uint32_t limit, WfConstContext context, uint32_t* out_next)
+{
+    const WfConst c = wf_const_int_cold(eng, p, limit, context, out_next);
+    if (context == WF_CONTEXT_EXTENT || context == WF_CONTEXT_BLOCK_EXTENT)
+    {
+        wf_check_extent_cold(eng, &c);
+    }
+    else if (BUSTER_UNLIKELY(context == WF_CONTEXT_DESIGNATOR && wf_const_is_integer(&c) && (c.integer < 0 || c.integer >= INT32_MAX)))
+    {
+        wf_fail_cold(eng, c.integer < 0 ? "an array designator is negative" : "array dimension reaches 2^31");
+    }
+    return wf_const_is_integer(&c) ? (int64_t)c.integer : 0;
+}
+
+// Whether [S, E), which is cast to `void *`, makes a null pointer constant: an integer constant expression with the value 0 (C17 6.3.2.3p3).
+BUSTER_WF_COLD
+static bool wf_const_is_null_cold(WfEngine* eng, uint32_t s, uint32_t e)
+{
+    const WfConst c = wf_const_expr_cold(eng, s, e);
+    const uint32_t name = !wf_const_known(&c) && c.reason == WF_REASON_NAME ? c.name : 0u;
+    if (name != 0u && eng->binds[name] == 0u)
+    {
+        wf_const_refuse_cold(eng, &c); // not declared, which is an error in what isn't evaluated too
+    }
+    return wf_const_is_integer(&c) && c.integer == 0 && wf_facts_accepted(c.facts) == WF_ANSWER_YES;
+}
+
+// Whether the token at P is the name of a builtin that only the reader of constants knows, and its type.
+BUSTER_WF_COLD
+static bool wf_folded_builtin_type_cold(WfEngine* eng, uint32_t p, WfType* out)
+{
+    const WfCeBuiltinRow* const row = wf_ce_builtin_at_cold(eng, p);
+    const bool found = row != NULL && row->builtin != WF_CE_BUILTIN_CHOOSE;
+    *out = found ? wf_ce_builtin_type(eng, row->result) : *out;
+    return found;
+}
+
+// The operand that __builtin_choose_expr takes, whose arguments are between LPAREN and RPAREN. The other one isn't read.
+BUSTER_WF_COLD
+static bool wf_choose_pick_cold(WfEngine* eng, uint32_t lparen, uint32_t rparen, uint32_t* out_s, uint32_t* out_e)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    const uint32_t first = wf_find_comma(kinds, lparen + 1u, rparen);
+    const uint32_t second = first < rparen ? wf_find_comma(kinds, first + 1u, rparen) : rparen;
+    const WfConst c = wf_const_expr_cold(eng, lparen + 1u, first);
+    const bool known = wf_const_is_integer(&c) && wf_facts_accepted(c.facts) == WF_ANSWER_YES;
+    if (second + 1u >= rparen || first + 1u >= second || wf_find_comma(kinds, second + 1u, rparen) != rparen)
+    {
+        wf_fail_cold(eng, "__builtin_choose_expr takes a condition and two expressions");
+    }
+    else if (!known)
+    {
+        wf_fail_cold(eng, wf_const_reason_text(WF_REASON_CHOICE));
+    }
+    *out_s = c.integer != 0 ? first + 1u : second + 1u;
+    *out_e = c.integer != 0 ? second : rparen;
+    return known && !eng->failed;
 }

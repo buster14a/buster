@@ -663,11 +663,11 @@ static WfLaterCase wf_later_case_cold(WfEngine* eng, uint32_t p)
             result = clear ? WF_LATER_CASE_NONE : WF_LATER_CASE_UNSURE;
             if (clear)
             {
-                const int64_t val = wf_eval_const_expr_cold(eng, q, end, &q);
+                const int64_t val = wf_const_count_cold(eng, q, end, WF_CONTEXT_CASE, &q);
                 int64_t hi = val;
                 if (q + 3u < end && kinds[q] == WF_TOK_DOT)
                 {
-                    hi = wf_eval_const_expr_cold(eng, q + 3u, end, &q);
+                    hi = wf_const_count_cold(eng, q + 3u, end, WF_CONTEXT_CASE, &q);
                 }
                 result = wf_switch_chooses(eng, val, hi) ? WF_LATER_CASE_HAS_IT : WF_LATER_CASE_NONE;
             }
