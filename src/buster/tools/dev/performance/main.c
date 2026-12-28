@@ -11,7 +11,9 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#include "core.c"
+#include "../../../string.c"
+#include "../../../sha256.c"
+#include "../../../file.c"
 #include "../../../json.c"
 #include "schema.c"
 #include "arrow.c"

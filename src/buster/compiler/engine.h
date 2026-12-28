@@ -32,6 +32,7 @@
 
 // After every system header: its macros carry glibc's names.
 #include <buster/os.h>
+#include <buster/compiler/os_names.h>
 #include <buster/compiler/type_target.h>
 
 // The floating literal pool stores the ten bytes of a long double literal: the significand in f64_pool and the sign and

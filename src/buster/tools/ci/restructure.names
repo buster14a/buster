@@ -1,4 +1,3 @@
-staged
 # Which file each definition goes to when Mod 3 takes the base's files apart (#6269, docs/modules.md, "Mod 3: the base"). restructure.c reads it, and
 # says there what each line means. The line `staged` above keeps it out of force: `apply --staged` takes the line away.
 

@@ -24,7 +24,7 @@
 #include <sys/stat.h>
 
 #include <buster/isa.h>
-#include <buster/cpu.h>
+#include <buster/cpu.c>
 #include <buster/string.h>
 
 #define BUSTER_COMPILE_TIME_STRING_LENGTH(literal) (sizeof(literal) - 1)
@@ -38,7 +38,7 @@
 #endif
 
 
-#include <buster/lane.c>
+#include <buster/base_unity.c>
 #include <buster/linker/link.c>
 #include <buster/linker/import.c>
 #include <buster/linker/runtime.c>

@@ -86,9 +86,14 @@
 
 // The lane base layer (groups of threads, and the arenas they allocate from) and its tests, for the test-lanes command.
 // Its benchmark is another translation unit.
-#include <buster/lane.c>
+#include <buster/base_unity.c>
 #if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) || BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
+#include <tests/test.c>
+#include <tests/cores.h>
+#include <tests/arena.c>
+#include <tests/exit_helper.c>
 #include <tests/lane.c>
+#include <tests/app/main.c>
 #endif
 int run_lane_benchmark(int argc, char** argv);
 

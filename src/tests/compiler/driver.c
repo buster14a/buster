@@ -6,7 +6,7 @@
 #include <buster/compiler/cli.c>
 #include "mops.c"
 #include <stdarg.h>
-#include <buster/cpu.h>
+#include <buster/cpu.c>
 #include <limits.h>
 #include <linux/perf_event.h>
 #include <sys/ioctl.h>

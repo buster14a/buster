@@ -18,7 +18,7 @@
 // of the engine it runs before any of the engine's code does (#5672): a CPU or OS without this build's AVX-512 gets a
 // line on standard error and exit status 1, not SIGILL. The including driver names itself in BUSTER_WF_CC_TOOL.
 
-#include <buster/cpu.h>
+#include <buster/cpu.c>
 
 static int wf_cc_main(int argc, char** argv);
 
