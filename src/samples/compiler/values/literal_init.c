@@ -102,6 +102,15 @@ Z li_from_narrow = (ZF){ 0.1 };
 ZF li_from_wide = ((Z){ 0.1 });
 _Thread_local Z li_thread_complex = (long){ 3 };
 
+// What one value of a list fills: a whole complex number, a vector of any type of its size, and a structure of the element's type.
+Z li_complexes[] = (Z[]){ 1, { 2, 3 }, (int){ 4 }, (ZF){ 5, 6 } };
+int li_behind_complexes = 17;
+Z li_two_complexes[2] = (Z[]){ 1, 2 };
+I4 li_vectors[] = (I4[]){ (F4){ 1 }, (I4){ 2 }, { 3 }, __extension__ (F4){ 4 } };
+int li_behind_vectors = 18;
+A li_mixed[] = (A[]){ (A){ 1, 2 }, 3, 4, { 5 }, __extension__ (A){ 6 } };
+int li_behind_mixed = 19;
+
 static const A li_source = (A){ 21, 22 };
 static const Z li_complex_source = (int){ 2.5 };
 int li_read_back = li_source.b + 1;
@@ -163,12 +172,25 @@ void li_locals(void)
     DUMP(bits);
 }
 
+// The same count for automatic arrays, whose size decides where the next object lies.
+int li_automatic_counts(F4 v, A a)
+{
+    I4 vectors[] = { (F4){ 1 }, v, { 3 } };
+    A records[] = { a, 3, 4, __extension__ (A){ 5, 6 }, a };
+    int behind = 7;
+    return (int)(sizeof(vectors) + sizeof(records)) * 1000 + vectors[2][0] * 100 + records[3].b * 10 + behind;
+}
+
 // buster-opt leaves a complex value and an automatic array from a literal to -O0's code. They have a function of their own, so that the static
 // objects above take B1's.
 void li_unoptimized(void)
 {
     static Z complex = (int){ 4.5 };
+    static Z complexes[] = { 1, 2, 3 };
+    const Z automatic[] = { 4, { 5, 6 }, 7 };
     const int open[] = (const int[]){ 1, 2, 3 };
+    DUMP(complexes);
+    DUMP(automatic);
     DUMP(complex);
     DUMP(open);
 }
@@ -242,6 +264,14 @@ void li_run(void)
     DUMP(li_thread_complex);
     DUMP(li_read_back);
     DUMP(li_complex_back);
+    DUMP(li_complexes);
+    DUMP(li_behind_complexes);
+    DUMP(li_two_complexes);
+    DUMP(li_vectors);
+    DUMP(li_behind_vectors);
+    DUMP(li_mixed);
+    DUMP(li_behind_mixed);
+    printf("%d\n", li_automatic_counts((F4){ 2 }, (A){ 8, 9 }));
     DUMP(li_behind_nested);
     DUMP(li_behind_nested_twice);
     DUMP(li_behind_strings);

@@ -21034,6 +21034,18 @@ static uint32_t wf_init_literal_ty_cold(WfEngine* eng, WfType literal, uint32_t 
     return result;
 }
 
+// Whether the value at token P is a compound literal for the whole aggregate TARGET_TY. The literal may be an array without a size: its elements
+// aren't counted, since this counts elements itself, and who reads the value compares the sizes.
+BUSTER_WF_COLD
+static bool wf_init_is_literal_of_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t target_ty)
+{
+    uint32_t lbrace = 0u;
+    uint32_t word = 0u;
+    uint8_t outer = 0u;
+    return p < limit && wf_starts_literal(eng->tile->kind[p]) && wf_match_compound_lit_cold(eng, p, limit, &lbrace, &outer, &word) &&
+           wf_init_literal_ty_cold(eng, wf_type_make(word, eng->last_type_code), target_ty) != 0u;
+}
+
 // Whether the frame fr stands for the elements of a range, some with values from before, and has no braces: what gets no
 // value keeps the one that it had in each element, so each value goes to all of them, not the whole element when it
 // ends (#6334). Without earlier values the elements are alike. A run of raw bytes starts at a brace, never in such a frame.
@@ -21681,7 +21693,9 @@ static uint32_t wf_count_init_elems_cold(WfEngine* eng, uint32_t elem_ty, uint32
             }
             const bool sub_arr = have_target && (target_ty & BUSTER_WF_TY_ARRAY) != 0u;
             const bool sub_st = have_target && !sub_arr && (target_ty & BUSTER_WF_TY_STRUCT) != 0u && (target_ty & BUSTER_WF_TY_PTR_MASK) == 0u;
-            const bool sub_agg = (sub_arr || sub_st) && sp < 16u;
+            // A complex member is a scalar unless braces give its parts (#5562).
+            const bool braces = raw_left == 0u && kinds[p] == WF_TOK_LBRACE;
+            const bool sub_agg = (sub_arr || (sub_st && (braces || !wf_ty_is_complex(eng, target_ty)))) && sp < 16u;
             uint32_t pe = 0u;
             uint32_t str_s = 0u;
             if (raw_left != 0u)
@@ -21696,15 +21710,15 @@ static uint32_t wf_count_init_elems_cold(WfEngine* eng, uint32_t elem_ty, uint32
                     raw_left -= 1u;
                 }
             }
-            else if (kinds[p] == WF_TOK_LBRACE && sub_agg)
+            else if (braces && sub_agg)
             {
                 st[sp] = wf_make_init_frame_cold(eng, 0, target_ty, true);
                 sp += 1u;
                 p += 1u;
             }
-            else if (sub_agg && kinds[p] != WF_TOK_LBRACE &&
-                     !(sub_arr && wf_init_whole_str(eng, p, limit, target_ty, &str_s)) &&
-                     !(sub_st && wf_init_is_matching_struct_expr_cold(eng, p, limit, target_ty, &pe)))
+            else if (sub_agg && !(sub_arr && wf_init_whole_str(eng, p, limit, target_ty, &str_s)) && !wf_init_is_literal_of_cold(eng, p, limit, target_ty) &&
+                     !(sub_st && (wf_init_is_matching_struct_expr_cold(eng, p, limit, target_ty, &pe) ||
+                                  (wf_ty_is_vector(eng, target_ty) && wf_init_is_vector_expr_cold(eng, p, limit)))))
             {
                 // Brace elision: the member's own members take this value and the ones after it.
                 st[sp] = wf_make_init_frame_cold(eng, 0, target_ty, false);
