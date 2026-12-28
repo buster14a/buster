@@ -368,7 +368,7 @@ index](docs/commands/README.md#detailed-sections).
 
 - `./build.sh, build-work`, `wf_bench --build-times` (against the base's) — [guide](docs/commands/build.md).
 - `check-call-graph, test-call-graph` — `call_graph.c` — [guide](docs/commands/call-graph.md).
-- `correctness.tests, costs, nightly observe, campaign, /bench` — `src/buster/tools/ci/` —
+- `correctness.tests, costs, nightly observe, nightly-incident, queue-conflicts, campaign, /bench` — `src/buster/tools/ci/` —
   [guide](docs/commands/ci.md).
 - `dco status, audit, compose` — `src/buster/tools/ci/dco.c` — [guide](docs/commands/dco.md).
 - `fetch-suite` (mold's benchmark suite, link by link) — `src/buster/tools/ci/fetch-suite.c` —
