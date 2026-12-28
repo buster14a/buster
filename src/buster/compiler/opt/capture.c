@@ -1718,6 +1718,7 @@ static void wf_opt_log_name_cold(WfEngine* eng, uint32_t id)
         wf_opt_touch_ident(opt, id);
         s->name_log[s->name_count] = (WfOptNameLog){
             .id = id,
+            .align = wf_object_align_code(eng, id),
             .opt_ty = m->opt_ty,
             .bind = eng->binds[id],
             .tag = eng->tag_struct_id[id],
@@ -1852,6 +1853,7 @@ static void wf_opt_swap_name_cold(WfEngine* eng, WfOptNameLog* e)
     WfOptIdentMeta* const m = &eng->opt->ident_meta[e->id];
     const WfOptNameLog now = {
         .id = e->id,
+        .align = wf_object_align_code(eng, e->id),
         .opt_ty = m->opt_ty,
         .bind = eng->binds[e->id],
         .tag = eng->tag_struct_id[e->id],
@@ -1868,6 +1870,7 @@ static void wf_opt_swap_name_cold(WfEngine* eng, WfOptNameLog* e)
     eng->tag_struct_id[e->id] = e->tag;
     eng->ident_ty_extra[e->id] = (uint16_t)((eng->ident_ty_extra[e->id] & ~BUSTER_WF_TYPE_CODE_MASK) | e->ex);
     eng->fn_proto_idx[e->id] = e->proto;
+    wf_set_object_align_code(eng, e->id, e->align);
     wf_opt_forget_function_cold(e->id);
     *e = now;
     eng->opt->stats.name_swaps += 1u;

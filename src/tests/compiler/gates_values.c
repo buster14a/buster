@@ -501,6 +501,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "builtins", false },
     { "builtin_convert", true },
     { "overflow", true },
+    { "own_align", true },
     { "builtin_types", true },
     { "brace_depth", true },
     { "enum_scope", true },

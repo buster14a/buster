@@ -1367,11 +1367,14 @@ static void wf_b1d_eval_static_init(WfB1FnCtx* fc, const uint8_t* kinds, const u
             const WfB1LocFast lf = mc->loc_fast[id];
             const uint32_t sym = (lf.aux & BUSTER_WF_B1_LOC_HAS_SYM) != 0u ? lf.var_id : BUSTER_WF_B1D_LOCAL_SYM - 1u;
             const WfBind bind = wf_bind_sym(WF_SYM_GLOBAL_DATA, lf.wf_ty) | ((uint64_t)(BUSTER_WF_B1D_LOCAL_SYM | sym) << 32);
+            const uint32_t align = wf_own_align_code_cold(eng, id);
             wf_bind_push(eng, id, bind, wf_ident_code(eng, id));
+            wf_note_own_align(eng, align);
         }
     }
     // The object itself, which sizeof may name (#6205), hides an outer one of its name; an address goes by init_self_id.
     wf_bind_push(eng, name_id, wf_bind_sym(WF_SYM_GLOBAL_DATA, wty), wf_ident_code(eng, name_id));
+    wf_note_own_align(eng, wf_align_code(fc->decl_align));
     eng->data_used = st->off + st->size + 16u; // so that no compound literal starts right at the object's end
     eng->init_self_id = name_id;
     eng->init_self_ty = wty;
@@ -1765,7 +1768,7 @@ static uint32_t wf_b1d_expr_type_sizeof(WfB1FnCtx* fc, const uint8_t* kinds, con
                     e = rp - 1u;
                 }
             }
-            // Functions and a string's alignment are the engine's to answer, below.
+            // Functions and the alignment of an object or a string are the engine's to answer, below.
             const uint32_t name = p + (p < e && kinds[p] == WF_TOK_STAR ? 1u : 0u);
             const bool plain = name < e && kinds[name] == WF_TOK_IDENT && !wf_b1d_is_function_value(fc, datas[name]);
             if (p < e && kinds[p] == WF_TOK_STR && p + 1u == e && !is_alignof)
@@ -1775,7 +1778,7 @@ static uint32_t wf_b1d_expr_type_sizeof(WfB1FnCtx* fc, const uint8_t* kinds, con
                 (void)wf_b1_decode_str_to_rodata(fc, kinds, datas, &sp, e, &sl, NULL);
                 sz = sl;
             }
-            else if (plain && name == p && p + 1u == e && (!is_alignof || wf_b1d_is_local_ident(fc->mc, datas[p])))
+            else if (plain && name == p && p + 1u == e && !is_alignof)
             {
                 const uint32_t id = datas[p];
                 uint32_t wty = wf_ty_scalar(2u, false);
@@ -1806,15 +1809,11 @@ static uint32_t wf_b1d_expr_type_sizeof(WfB1FnCtx* fc, const uint8_t* kinds, con
                     }
                 }
                 const WfType type = wf_type_make(wty, wf_ident_code(fc->eng, id));
-                sz = is_alignof ? wf_type_alignment(fc->eng, type) : wf_type_byte_size(fc->eng, wty);
-                if (BUSTER_UNLIKELY(!is_alignof && wf_ty_may_be_incomplete(wty, sz) && !wf_type_complete(fc->eng, type)))
+                sz = wf_type_byte_size(fc->eng, wty);
+                if (BUSTER_UNLIKELY(wf_ty_may_be_incomplete(wty, sz) && !wf_type_complete(fc->eng, type)))
                 {
                     wf_b1_error(fc->eng, wf_type_is_array(type) ? "sizeof or _Alignof of an array whose size is not known"
                                                                 : "sizeof or _Alignof of an incomplete struct or union type");
-                }
-                if (BUSTER_UNLIKELY(is_alignof && fc->eng->fn_align_count != 0u))
-                {
-                    sz = wf_expr_fn_align_cold(fc->eng, kinds, datas, p, e, sz);
                 }
             }
             else if (plain && name != p && p + 2u == e)
