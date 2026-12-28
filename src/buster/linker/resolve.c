@@ -790,6 +790,9 @@ struct ForeignNames
     uint8_t* flags;
     uint32_t count;
     uint32_t capacity;
+    // Whether any name has a version of its own (foreign_name_versioned). Few links have one, and without this each question would
+    // read the name's hash, which another lane has written.
+    bool versioned;
 };
 
 #define BUSTER_FOREIGN_NAME_REFERENCED 0x01
@@ -1112,8 +1115,13 @@ static inline __attribute__((always_inline)) uint32_t foreign_base_length(const 
 // Whether a name of the names' columns has a version of its own, and its text with that.
 static bool foreign_name_versioned(const ForeignNames* names, uint32_t name)
 {
-    const uint8_t* suffix = names->bytes[name] + names->length[name];
-    return (names->hash[name] & BUSTER_FOREIGN_VERSION_MARK) == BUSTER_FOREIGN_VERSION_MARK && names->length[name] != 0 && suffix[0] == '@' && suffix[1] != '@';
+    bool result = false;
+    if (BUSTER_UNLIKELY(names->versioned))
+    {
+        const uint8_t* suffix = names->bytes[name] + names->length[name];
+        result = (names->hash[name] & BUSTER_FOREIGN_VERSION_MARK) == BUSTER_FOREIGN_VERSION_MARK && names->length[name] != 0 && suffix[0] == '@' && suffix[1] != '@';
+    }
+    return result;
 }
 
 static BUSTER_MAYBE_UNUSED String8 foreign_name_text(const ForeignNames* names, uint32_t name)
@@ -4429,6 +4437,10 @@ __attribute__((cold, noinline)) static bool foreign_version_symbol(Foreign* fore
             };
             ready = foreign_list_default(foreign, &definition, lane);
         }
+        else
+        {
+            __atomic_store_n(&foreign->names.versioned, true, __ATOMIC_RELAXED);
+        }
         symbols->name[at] = standing ? name : text;
         symbols->length[at] = standing ? base : whole;
         symbols->hash[at] = standing ? link_hash(name, base) : hash;
@@ -5045,6 +5057,7 @@ static bool foreign_round_columns(Foreign* foreign, ForeignRound* round)
             const uint32_t base = at != 0 ? (uint32_t)(at - copy) : 0;
             const bool versioned = base != 0 && base + 1 < name.length && copy[base + 1] != '@';
             columns->hash[u] = versioned ? foreign_versioned_hash(copy, base, (uint32_t)name.length) : link_hash(copy, name.length);
+            foreign->names.versioned = foreign->names.versioned || versioned;
             columns->section[u] = SHN_UNDEF;
             columns->info[u] = ELF64_ST_INFO(STB_GLOBAL, STT_NOTYPE);
             columns->other[u] = STV_DEFAULT;
