@@ -36,6 +36,11 @@ A current bug to reproduce in ten minutes:
   [other hosts](docs/hosts.md) and for [AArch64 Linux](docs/targets.md) as a
   target. Everything here runs on Linux x86-64 with AVX-512 and writes code for
   x86-64 Linux so far.
+- **Whole builds in one process**
+  ([#6702](https://github.com/buster14a/buster/issues/6702)): a
+  [design](docs/one-process-builds.md) in which Buster takes Ninja's place under
+  CMake, and compiles, archives and links on its own threads. Nothing of it is
+  built yet.
 - **The linker**: `build/compiler link-foreign` and the standalone
   `build/buster-ld`, a separate executable, with the link representation, the
   object import, the foreign linker and the executable writer
