@@ -128,6 +128,10 @@ _Static_assert(_Generic((sizeof(int) && cx_calls), int: 1, default: 0), "a logic
 _Static_assert(_Generic((sizeof(int) + 1), unsigned long: 1, default: 0), "a sum");
 _Static_assert(sizeof(__typeof__(sizeof(int[2]) ? (char)1 : (char)2)) == 4, "typeof");
 
+// The structure that a builtin chooses, as an element with its braces left out.
+const struct CxPair cx_pairs[2] = { { 1, 2 }, { 3, 4 } };
+struct CxPair cx_chosen[] = { __builtin_choose_expr(0, 5, cx_pairs[1]), __builtin_choose_expr(1, 6, cx_pairs[1]), __builtin_popcount(7) };
+
 // Builtins that fold, in code that runs: nothing in what isn't chosen or asked about is evaluated.
 int cx_code(int n, struct CxPair* pair, double d)
 {
@@ -162,5 +166,6 @@ int const_contexts_run(void)
     printf("%d %d %d %d %d %d %d\n", cx_label(5), cx_label(1), cx_label(3), cx_label(9), cx_label(12), cx_label(16777216), cx_label(4));
     printf("%d %d %d\n", cx_block(1), cx_nulls(cx_file), cx_code(11, &pair, 2.5));
     printf("%d %d\n", cx_calls, pair.a);
+    printf("%d %d %d %d %d\n", (int)(sizeof cx_chosen / sizeof cx_chosen[0]), cx_chosen[0].a, cx_chosen[0].b, cx_chosen[1].a, cx_chosen[1].b);
     return 0;
 }

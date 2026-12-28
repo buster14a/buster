@@ -22773,9 +22773,9 @@ static bool wf_init_takes_whole_cold(WfEngine* eng, uint32_t p, uint32_t limit, 
     bool may = vector || k == WF_TOK_LPAREN || k == WF_TOK_STAR || k == WF_TOK_KW_GENERIC;
     if (k == WF_TOK_IDENT && !vector)
     {
-        // Most start with a function's or a number's name.
-        const uint32_t ty = wf_val_type(eng->binds[eng->tile->data[p]]);
-        may = wf_bind_sym_kind(eng->binds[eng->tile->data[p]]) != WF_SYM_FUNC && (ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY)) != 0u;
+        // Most start with a function's or a number's name. One without a declaration can be __builtin_choose_expr's.
+        const WfBind b = eng->binds[eng->tile->data[p]];
+        may = b == 0u || (wf_bind_sym_kind(b) != WF_SYM_FUNC && (wf_val_type(b) & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY)) != 0u);
     }
     bool whole = false;
     if (may)
