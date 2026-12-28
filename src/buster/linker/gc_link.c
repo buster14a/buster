@@ -686,7 +686,8 @@ static ForeignLinkResult foreign_gc_link_maps(ForeignGcLinkState* state, const F
         if (kept)
         {
             const uint8_t binding = link->symbols.flags[symbol] & BUSTER_LINK_SYMBOL_BINDING;
-            const bool shared_undefined = input->dynamic.shared && (link->symbols.flags[symbol] & BUSTER_LINK_SYMBOL_VISIBILITY) == BUSTER_LINK_SYMBOL_DEFAULT;
+            const bool shared_undefined = input->dynamic.shared && !input->no_undefined &&
+                                          (link->symbols.flags[symbol] & BUSTER_LINK_SYMBOL_VISIBILITY) == BUSTER_LINK_SYMBOL_DEFAULT;
             // A static link's __tls_get_addr stays undefined for the writer's TLS relaxation (ExecutableRuntime.tls_get_addr).
             const bool relaxed = symbol == input->runtime.tls_get_addr;
             if (link->symbols.source[symbol] == BUSTER_LINK_SOURCE_NONE && binding != BUSTER_LINK_SYMBOL_WEAK && !shared_undefined && !relaxed)

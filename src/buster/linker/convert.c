@@ -3640,6 +3640,22 @@ static bool foreign_link_pattern_listed(const String8* patterns, uint32_t count,
     return result;
 }
 
+static uint32_t foreign_link_defsym_of(const ForeignLink* output, String8 name);
+
+// Whether -E exports name `n`: a regular object defines it (strong, weak or common), or --defsym does, as with GNU ld and
+// lld. An INSERT script's label, also in that list, isn't one.
+static bool foreign_link_export_dynamic(const ForeignLink* output, const Foreign* foreign, uint32_t n)
+{
+    const uint8_t resolution = foreign->names.resolution[n];
+    bool result = resolution == FOREIGN_RESOLUTION_STRONG || resolution == FOREIGN_RESOLUTION_WEAK || resolution == FOREIGN_RESOLUTION_COMMON;
+    if (!result && output->defsym_count != 0)
+    {
+        const uint32_t defsym = foreign_link_defsym_of(output, (String8){ .pointer = (char*)foreign->names.bytes[n], .length = foreign->names.length[n] });
+        result = defsym != output->defsym_count && !output->defsyms[defsym].label;
+    }
+    return result;
+}
+
 static ForeignLinkError foreign_link_dynamic_finish(ForeignLink* output, const Foreign* foreign, Arena* arena, ForeignLinkOptions options, bool position_dependent)
 {
     Scratch scratch = scratch_begin(arena);
@@ -3674,13 +3690,9 @@ static ForeignLinkError foreign_link_dynamic_finish(ForeignLink* output, const F
         }
         if (options.export_dynamic)
         {
-            // -E: every name a regular object defines (strong, weak or common), as GNU ld exports them.
             for (uint32_t n = 0; n < foreign->names.count; n += 1)
             {
-                const uint8_t resolution = foreign->names.resolution[n];
-                if ((resolution == FOREIGN_RESOLUTION_STRONG || resolution == FOREIGN_RESOLUTION_WEAK ||
-                     resolution == FOREIGN_RESOLUTION_COMMON) &&
-                    marked[n] == 0)
+                if (marked[n] == 0 && foreign_link_export_dynamic(output, foreign, n))
                 {
                     marked[n] = 1;
                     marked_count += 1;

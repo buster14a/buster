@@ -242,6 +242,8 @@ struct ForeignCommand
     // The entry's place among them plus one, or 0: the one that fails the link where nothing defines it. The others may
     // stay undefined, as in GNU ld and lld.
     uint32_t undefined_entry;
+    // How many of the last of them are weak: --defsym's own names, which no archive's member is loaded for.
+    uint32_t undefined_weak_count;
     // -m elf_i386: the inputs are ELF32 (widened at import) and the output is too.
     bool elf32;
     // How many records each partition of the exchange aims at: 0 for BUSTER_FOREIGN_PARTITION_RECORDS. The tests take
@@ -3083,7 +3085,7 @@ static bool foreign_first_round(Foreign* foreign, ForeignLane* lane)
     }
     if (result)
     {
-        // Object 0: the command line's references, one strong undefined symbol each, which round 0's placement fills.
+        // Object 0: the command line's references, one undefined symbol each, which round 0's placement fills.
         foreign->objects[0] = (ForeignObject){
             .position = BUSTER_FOREIGN_COMMAND_POSITION,
             .input = UINT32_MAX,
@@ -4878,7 +4880,8 @@ static bool foreign_round_columns(Foreign* foreign, ForeignRound* round)
             columns->length[u] = (uint32_t)name.length;
             columns->hash[u] = link_hash(copy, name.length);
             columns->section[u] = SHN_UNDEF;
-            columns->info[u] = ELF64_ST_INFO(STB_GLOBAL, STT_NOTYPE);
+            const bool weak = u < command->undefined_count && u >= command->undefined_count - command->undefined_weak_count;
+            columns->info[u] = ELF64_ST_INFO(weak ? STB_WEAK : STB_GLOBAL, STT_NOTYPE);
             columns->other[u] = STV_DEFAULT;
         }
     }

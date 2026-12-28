@@ -1803,9 +1803,10 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             fprintf(stderr, "link-foreign: invalid input option: %s%s%.*s\n", inputs[failure.argument], failure.detail_length != 0 ? ": " : "",
                     (int)failure.detail_length, failure.detail);
         }
-        // The command line's other references, after -u's (foreign_arguments): --require-defined's names bring in archives'
-        // members as -u's do. An unreferenced --defsym still defines its symbol in every output kind, as GNU ld's does
-        // (#5034), and a symbol that one takes its place from is one too, as in lld, so that an archive can define it (#5848).
+        // The command line's other references, after -u's (foreign_arguments). --require-defined's names bring in archives'
+        // members as -u's do, and so does a symbol that a --defsym takes its place from, as in lld (#5848). A --defsym's own
+        // name is a weak one: it defines its symbol in every output kind without another reference, as GNU ld's does
+        // (#5034), and no archive's member is loaded to define it again.
         uint32_t reference_count = driver->command.undefined_count + driver->required_count;
         String8* references = valid ? BUSTER_ARENA_PUSH_ARRAY(arena, String8, reference_count + 2 * (uint64_t)driver->defsym_count + 1) : 0;
         valid = references != 0;
@@ -1818,8 +1819,6 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             }
             for (uint32_t d = 0; d < driver->defsym_count; d += 1)
             {
-                references[reference_count] = driver->defsyms[d].name;
-                reference_count += 1;
                 references[reference_count] = driver->defsyms[d].target;
                 reference_count += driver->defsyms[d].target.length != 0 ? 1 : 0;
             }
@@ -1833,6 +1832,12 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
                 reference_count += 1;
                 driver->command.undefined_entry = reference_count;
             }
+            for (uint32_t d = 0; d < driver->defsym_count; d += 1)
+            {
+                references[reference_count] = driver->defsyms[d].name;
+                reference_count += 1;
+            }
+            driver->command.undefined_weak_count = driver->defsym_count;
             driver->command.undefined = references;
             driver->command.undefined_count = reference_count;
         }
