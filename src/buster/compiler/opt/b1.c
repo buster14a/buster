@@ -1491,7 +1491,10 @@ static uint32_t wf_b1_get_or_add_ident_sym_slow_cold(WfB1ModuleCtx* mc, uint32_t
                 const char* const nm = (const char*)wf_ident_ptr(mc->eng, ident_id);
                 const uint32_t nlen = (uint32_t)mc->eng->ident_str_len[ident_id];
                 const uint8_t sk = is_func ? WF_IR_SYM_FUNC_EXTERN : WF_IR_SYM_GLOBAL_EXTERN;
-                sym = wf_opt_mod_add_sym_unique(mc->mod, nm, nlen, sk, is_func ? ret_ty : WF_IR_TY_PTR);
+                // A builtin's name for a library function is no symbol's. The function may have one already, by its own name.
+                const WfLibraryBuiltin* const library = is_func ? wf_library_builtin_of(mc->eng, ident_id) : NULL;
+                sym = library != NULL ? wf_opt_mod_add_sym(mc->mod, library->name, sk, ret_ty)
+                                      : wf_opt_mod_add_sym_unique(mc->mod, nm, nlen, sk, is_func ? ret_ty : WF_IR_TY_PTR);
                 if (sym != BUSTER_WF_IR_SYM_NONE)
                 {
                     if (wf_b1_ident_is_thread_local(mc->eng, ident_id))

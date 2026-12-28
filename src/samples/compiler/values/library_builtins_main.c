@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+// Calls library_builtins.c's functions and prints what they give.
+#include <math.h>
+#include <stdio.h>
+
+int lb_print(signed char c, float f, unsigned short u);
+int lb_forward(char* to, const char* format, ...);
+int lb_scan(const char* text, int* a, double* b);
+int lb_strings(const char* a, const char* b, int n);
+unsigned long lb_memory(unsigned char n);
+long lb_magnitudes(int i, long l, signed char c);
+double lb_fabs(double x);
+float lb_fabsf(float x);
+double lb_fabs_int(int x);
+double lb_fabs_deep(double a, double b, double c);
+long double lb_fabsl(long double x);
+double lb_floats(float x, int n);
+int lb_shadowed(const char* text);
+unsigned long lb_inlined(const char* text);
+unsigned long lb_both(const char* text);
+int lb_ends(int x);
+int lb_unless(int x);
+void lb_goodbye(int status);
+
+int main(void)
+{
+    char text[32];
+    int a = 0;
+    double b = 0;
+    printf("print %d\n", lb_print(-7, 2.5f, 65535));
+    printf("forward %d", lb_forward(text, "%d %s %.1f", 3, "x", 0.5));
+    printf(" %s\n", text);
+    printf("scan %d", lb_scan("12 2.25", &a, &b));
+    printf(" %d %a\n", a, b);
+    printf("strings %d\n", lb_strings("abc", "abd", 2));
+    printf("memory %lu\n", lb_memory(9));
+    printf("magnitudes %ld\n", lb_magnitudes(-3, -(1L << 40), -128));
+    const double values[] = { 0.0, -0.0, 1.5, -1.5, -5e-324, -INFINITY, INFINITY };
+    for (unsigned i = 0; i < sizeof(values) / sizeof(values[0]); i += 1)
+    {
+        printf("fabs %a %a %La\n", lb_fabs(values[i]), (double)lb_fabsf((float)values[i]), lb_fabsl(values[i]));
+    }
+    printf("nan %d %d\n", signbit(lb_fabs(-__builtin_nan(""))) != 0, signbit(lb_fabsf(-__builtin_nanf(""))) != 0);
+    printf("mixed %a %a\n", lb_fabs_int(-9), lb_fabs_deep(-3.5, 2.25, -8));
+    printf("floats %a\n", lb_floats(6.25f, 4));
+    printf("names %d %lu %lu\n", lb_shadowed("seven77"), lb_inlined("ab"), lb_both("abc"));
+    printf("ends %d %d\n", lb_ends(4), lb_unless(4));
+    lb_goodbye(0);
+    return 1;
+}
