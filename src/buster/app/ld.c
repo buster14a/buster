@@ -24,7 +24,11 @@
 #include <sys/stat.h>
 
 #include <buster/isa.h>
+#include <cpuid.h>
+// cpu's functions stay inside the program, as `static` ones do (docs/modules.md, "Programs that are still one file").
+#pragma clang attribute push(__attribute__((internal_linkage)), apply_to = function)
 #include <buster/cpu.c>
+#pragma clang attribute pop
 #include <buster/string.h>
 
 #define BUSTER_COMPILE_TIME_STRING_LENGTH(literal) (sizeof(literal) - 1)

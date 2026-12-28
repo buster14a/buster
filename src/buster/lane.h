@@ -136,8 +136,6 @@ typedef struct LaneTestResources LaneTestResources;
 struct LaneTestResources
 {
     bool no_threads;
-    bool arena_limited;
-    uint64_t arena_limit;
 };
 
 extern LaneTestResources lane_test_resources;

@@ -10,6 +10,15 @@
 
 #if __has_feature(address_sanitizer) || __has_feature(undefined_behavior_sanitizer) || __has_feature(thread_sanitizer) || __has_feature(memory_sanitizer)
 bool arena_test_reservation_allowed(uint64_t bytes);
+// An injected limit, the process's rather than a thread's: lanes reserve their arenas on their own threads. A test sets it before the lanes start and
+// puts it back after they end.
+typedef struct ArenaTestResources ArenaTestResources;
+struct ArenaTestResources
+{
+    bool limited;
+    uint64_t limit;
+};
+extern ArenaTestResources arena_test_resources;
 #endif
 
 // Code that runs while FS is a generated program's TLS block takes no detector's instrumentation, which reaches its

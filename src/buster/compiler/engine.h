@@ -30,8 +30,12 @@
 #include <time.h>
 #include <unistd.h>
 
-// After every system header: its macros carry glibc's names.
+// After every system header. What os.h declares stays inside the program, as if it were `static` (docs/modules.md, "Programs that are still one
+// file").
+#pragma clang attribute push(__attribute__((internal_linkage)), apply_to = any(function, variable(is_global)))
 #include <buster/os.h>
+#pragma clang attribute pop
+// Its macros carry glibc's names.
 #include <buster/compiler/os_names.h>
 #include <buster/compiler/type_target.h>
 

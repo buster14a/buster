@@ -34,8 +34,9 @@ program wf_opt_enc_test      src/tests/compiler/opt/x86_64/enc.c    @zen5
 
 switch BUSTER_WF_ENABLE_TRACE BUSTER_WF_OPT BUSTER_WF_IR_SINK BUSTER_WF_OPT_CODEGEN BUSTER_WF_CXX BUSTER_WF_NO_BAKED_PREDEFS BUSTER_WF_CC_TOOL
 switch BUSTER_LINKER_ENTRY BUSTER_LD_DAEMON BUSTER_FOREIGN_ARENA_BYTES
+switch _GNU_SOURCE
 
-outside src/buster/app/cc_start.c
+outside src/buster/app/cc_start.c src/buster/base_unity.c
 outside src/buster/tools/ci/dco.c src/tests/compiler/driver.c src/tests/compiler/mops.c src/tests/compiler/opt/corpus.h src/tests/compiler/opt/b1.c \
         src/tests/compiler/opt/b2.c src/tests/compiler/opt/b2_exec.c src/tests/compiler/opt/b2_exec_cases.c \
         src/tests/compiler/opt/b2_exec_loops.c src/tests/compiler/opt/b2_exec_wide.c src/tests/compiler/opt/b2_exec_vec.c \
@@ -48,22 +49,17 @@ outside src/buster/tools/ci/dco.c src/tests/compiler/driver.c src/tests/compiler
 # ---------------------------------------------------------------------------------------------------------------------
 area base
 module base        src/buster/base.h
-module string      src/buster/string.h src/buster/tools/dev/performance/core.c
-module sha256
-module file
-module json        src/buster/json.c
+module string      src/buster/string.h src/buster/string.c
+module sha256      src/buster/sha256.h src/buster/sha256.c
+module json        src/buster/json.h src/buster/json.c
 module isa         src/buster/isa.h
-module cpu         src/buster/cpu.h
-module os          src/buster/os.h
-module arena
-module lane        src/buster/lane.c
-module exit_helper
+module cpu         src/buster/cpu.h src/buster/cpu.c
+module os          src/buster/os.h src/buster/os.c
+module file        src/buster/file.h src/buster/file.c
+module arena       src/buster/arena.h src/buster/arena_internal.h src/buster/arena_state.c src/buster/arena.c
+module lane        src/buster/lane.h src/buster/lane_internal.h src/buster/lane_state.c src/buster/lane.c
+module exit_helper src/buster/exit_helper.h src/buster/exit_helper_internal.h src/buster/exit_helper.c
 
-moves sha256       src/buster/tools/dev/performance/core.c perf_sha256* perf_rotate_right PerfSha256*
-moves file         src/buster/tools/dev/performance/core.c perf_read_file
-moves arena        src/buster/lane.c arena_* Arena* BUSTER_ARENA_* ProcmapQuery BUSTER_PROCMAP_*
-moves base         src/buster/lane.c BUSTER_SANITIZER_*
-moves exit_helper  src/buster/lane.c lane_exit_* LaneExit* BUSTER_LANE_EXIT_* buster_start_*
 
 # ---------------------------------------------------------------------------------------------------------------------
 area linker
@@ -111,7 +107,7 @@ module cxx_state   src/buster/compiler/cxx/state.h
 # ---------------------------------------------------------------------------------------------------------------------
 area compiler apart linker opt_state cxx_state
 module number      src/buster/compiler/number.h src/buster/compiler/number.c
-module engine      src/buster/compiler/engine.h
+module engine      src/buster/compiler/engine.h src/buster/compiler/os_names.h
 module integer     src/buster/compiler/integer.c
 module type        src/buster/compiler/type_target.h src/buster/compiler/type.c
 module predefs     src/buster/compiler/predefs.h

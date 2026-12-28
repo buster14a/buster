@@ -1669,6 +1669,6 @@ void arena_static_base_pages(void)
 #if BUSTER_SANITIZER_RESOURCES
 bool arena_test_reservation_allowed(uint64_t bytes)
 {
-    return !lane_test_resources.arena_limited || bytes <= lane_test_resources.arena_limit;
+    return !arena_test_resources.limited || bytes <= arena_test_resources.limit;
 }
 #endif

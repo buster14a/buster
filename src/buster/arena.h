@@ -19,7 +19,7 @@
 #include <stdio.h>
 #include <sys/uio.h>
 
-// Where the driver's unit of build/compiler puts its small state, which it defines in front of this file (app/main.c).
+// Where the driver's unit of build/compiler puts its small zero-initialized state: it defines this in front of the modules (app/main.c).
 #ifndef BUSTER_START_DATA
 #define BUSTER_START_DATA
 #endif

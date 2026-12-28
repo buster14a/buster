@@ -84,16 +84,40 @@
 // The tests' normalized temporary directory, for the test files and benchmarks that build their trees from it.
 #include <tests/paths.h>
 
-// The lane base layer (groups of threads, and the arenas they allocate from) and its tests, for the test-lanes command.
-// Its benchmark is another translation unit.
+// The base's modules, of which arena and lane have their state in the driver's unit alone (base_unity.c).
+#if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && defined(BUSTER_HOST_STATIC) && BUSTER_HOST_STATIC
+// The small zero-initialized state every compile reads or writes (#2886), together in one base page instead of beside the tests' and benchmarks' large
+// .bss arrays. The static lld link places this subsection after .bss, still between __bss_start and _end, so arena_static_base_pages advises it too.
+// Each object starts on a cache line: the atomics that workers update (arena_regions, arena_medium_splits and arena_warm) share no line with another
+// object. Only the driver's unit has it, not the other programs that include these modules.
+#define BUSTER_START_DATA __attribute__((section(".bss.buster_start"), aligned(64)))
+#endif
 #include <buster/base_unity.c>
-#if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) || BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
+#if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER)
+// The threads the process's lanes started (LaneProcess.threads_created), written at its exit to the file BUSTER_TEST_THREADS names, for the tests that
+// count a command's threads (#652): a library preloaded into a dynamic executable counts its calls of pthread_create too, which a static one doesn't
+// load.
+static __attribute__((destructor)) void lane_threads_report(void)
+{
+    const char* path = getenv("BUSTER_TEST_THREADS");
+    FILE* file = path != 0 ? fopen(path, "w") : 0;
+    if (file != 0)
+    {
+        fprintf(file, "%llu\n", (unsigned long long)__atomic_load_n(&lane_process.threads_created, __ATOMIC_RELAXED));
+        fclose(file);
+    }
+}
+#endif
+// The base's tests, and those of this program, for the test-lanes command. The linker's tests ask which CPUs share a core. The base's benchmark is
+// another translation unit.
+#if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER)
 #include <tests/test.c>
-#include <tests/cores.h>
 #include <tests/arena.c>
 #include <tests/exit_helper.c>
-#include <tests/lane.c>
 #include <tests/app/main.c>
+#include <tests/lane.c>
+#elif BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
+#include <tests/cores.h>
 #endif
 int run_lane_benchmark(int argc, char** argv);
 

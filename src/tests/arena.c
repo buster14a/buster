@@ -1955,8 +1955,8 @@ static bool lane_test_arenas(void)
             fclose(statm);
         }
 #if BUSTER_SANITIZER_RESOURCES
-        lane_test_resources.arena_limited = true;
-        lane_test_resources.arena_limit = 32ull << 20;
+        arena_test_resources.limited = true;
+        arena_test_resources.limit = 32ull << 20;
         const bool limited = sized;
 #else
         struct rlimit space;

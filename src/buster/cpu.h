@@ -28,8 +28,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-// The same for a declaration, on which clang refuses no_builtin.
-#define BUSTER_HOST_BASELINE_DECLARED __attribute__((target("arch=x86-64,general-regs-only"), section(".text.buster_host_start")))
+// The same for a declaration, on which clang refuses no_builtin. `unused`, because in a program that is one file each function is internal, and none
+// uses them all.
+#define BUSTER_HOST_BASELINE_DECLARED __attribute__((target("arch=x86-64,general-regs-only"), section(".text.buster_host_start"), unused))
 
 // BUSTER_HOST_BASELINE_CODE alone leaves a function in its unit's .text: buster-cc's main, a few bytes that the
 // engine's own memory functions follow, which would otherwise move within their 64-byte lines.

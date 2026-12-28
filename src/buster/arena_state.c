@@ -33,3 +33,7 @@ BUSTER_START_DATA ArenaLimits arena_limits;
 ArenaSlots arena_slots;
 
 BUSTER_START_DATA ArenaRegions arena_regions;
+
+#if BUSTER_SANITIZER_RESOURCES
+ArenaTestResources arena_test_resources;
+#endif

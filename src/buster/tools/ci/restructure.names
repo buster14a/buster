@@ -97,6 +97,9 @@ state src/buster/lane_state.c thread_context lane_test_resources lane_process
 file src/tests/lane.c
 decide BUSTER_UNIT=0 BUSTER_UNIT_DRIVER=0 BUSTER_UNIT_LINK=3 BUSTER_UNIT_EXECUTABLE=4 BUSTER_UNIT_DYNAMIC=5
 include src/tests/test.c src/tests/cores.h src/tests/arena.c src/tests/exit_helper.c src/tests/lane.c src/tests/app/main.c
+hand lane_test_arenas sets arena's own switch
+hand BUSTER_LANE_TEST_SMAPS_BYTES the unit of the linker's tests had it too, without a use
+hand lane_test_cpuinfo_cores the assertion behind it now counts in that unit too
 to src/tests/test.c lane_test_mix lane_test_random
 in src/tests/test.h lane_test_mix lane_test_random BUSTER_LANE_TEST_GOLDEN_RATIO
 to src/tests/cores.h lane_test_cpuinfo_key lane_test_cpuinfo_value lane_test_cpuinfo_read lane_test_cpuinfo lane_test_cpuinfo_cores lane_test_process_cores lane_test_sibling_masks

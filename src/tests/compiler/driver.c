@@ -6,7 +6,11 @@
 #include <buster/compiler/cli.c>
 #include "mops.c"
 #include <stdarg.h>
+#include <cpuid.h>
+// cpu's functions stay inside the program, as `static` ones do (docs/modules.md, "Programs that are still one file").
+#pragma clang attribute push(__attribute__((internal_linkage)), apply_to = function)
 #include <buster/cpu.c>
+#pragma clang attribute pop
 #include <limits.h>
 #include <linux/perf_event.h>
 #include <sys/ioctl.h>

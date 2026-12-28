@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+//
+// The base's modules in a program that is one file, until Mod 4 brings the build table (docs/modules.md, "Programs that are still one file"). Their
+// names stay inside the program, so clang sees them as it sees `static`. build/compiler's units share arena's and lane's state: only the driver's unit
+// defines it.
+#pragma once
+
+#include <assert.h>
+#include <cpuid.h>
+#include <elf.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <linux/futex.h>
+#include <pthread.h>
+#include <sched.h>
+#include <signal.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/auxv.h>
+#include <sys/file.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/prctl.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/uio.h>
+#include <sys/utsname.h>
+#include <sys/vfs.h>
+#include <time.h>
+#include <unistd.h>
+#include <x86intrin.h>
+#include "base.h"
+
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunused-function"
+#pragma clang diagnostic ignored "-Wunused-variable"
+
+#if defined(BUSTER_UNIT)
+#pragma clang attribute push(__attribute__((internal_linkage)), apply_to = function)
+#include "arena_internal.h"
+#include "lane_internal.h"
+#pragma clang attribute pop
+#else
+#pragma clang attribute push(__attribute__((internal_linkage)), apply_to = any(function, variable(is_global)))
+#include "arena_internal.h"
+#include "lane_internal.h"
+#pragma clang attribute pop
+#endif
+#pragma clang attribute push(__attribute__((internal_linkage)), apply_to = any(function, variable(is_global)))
+#include "exit_helper_internal.h"
+#pragma clang attribute pop
+
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_DRIVER
+#include "arena_state.c"
+#include "lane_state.c"
+#endif
+
+#pragma clang attribute push(__attribute__((internal_linkage)), apply_to = function)
+#include "arena.c"
+#include "lane.c"
+#include "exit_helper.c"
+#pragma clang attribute pop
+#pragma clang diagnostic pop
