@@ -292,6 +292,11 @@ Part of [the wavefront guide](wavefront.md).
 - `list_names.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 17 values of tags and enumerators that a parameter list
   declares under names that the file has too, for functions that are read at once, held back or expanded, and for lists without
   a body. Behind each the file's names mean what they did.
+- `scopes.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 20 values that depend on which declaration a name
+  means, where blocks, `for`, statement expressions, expanded functions and parameter lists declare it again: where its scope
+  begins and ends, what may stand twice, an enumerator that hides a variable, a parameter that the rest of its list names, and
+  one that hides a prototype which nothing has read yet. The units that have to be refused are in `diag/clauses.txt` under
+  6.7p3, and in `wf_fx_diagnostics` as `again_local_*` and `again_param_*`.
 - `prototypes.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): functions that are declared more than once, with a
   prototype, without one, by a typedef, in a list, in a block and by an old-style definition, in 52 orders: whether a call converts its
   argument, and what `_Generic` says; then every kind of parameter. All of it is C17 but for `gnu_inline`, and gcc agrees.

@@ -2122,6 +2122,18 @@ BUSTER_ISA_INLINE __m512i buster_isa_mm512_maskz_compress_epi64(__mmask8 k, __m5
     return buster_isa_mm512_loadu_si512(out);
 }
 
+BUSTER_ISA_INLINE __m512i buster_isa_mm512_maskz_conflict_epi32(__mmask16 k, __m512i a)
+{
+    const BusterIsaV16u32 v = (BusterIsaV16u32)a;
+    const BusterIsaV16u32 lane = { 0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u, 11u, 12u, 13u, 14u, 15u };
+    BusterIsaV16u32 out = { 0u };
+    for (uint32_t i = 0u; i < 15u; i += 1u)
+    {
+        out |= (BusterIsaV16u32)(v == v[i]) & (BusterIsaV16u32)(lane > i) & (UINT32_C(1) << i);
+    }
+    return buster_isa_mm512_maskz_mov_epi32(k, (__m512i)out);
+}
+
 BUSTER_ISA_INLINE __m512i buster_isa_mm512_maskz_expand_epi32(__mmask16 k, __m512i a)
 {
     const BusterIsaV16u32 v = (BusterIsaV16u32)a;
@@ -2701,6 +2713,8 @@ BUSTER_ISA_INLINE long long buster_isa_mm512_reduce_or_epi64(__m512i a)
 #define _mm256_maskz_compress_epi64 buster_isa_mm256_maskz_compress_epi64
 #undef _mm512_maskz_compress_epi64
 #define _mm512_maskz_compress_epi64 buster_isa_mm512_maskz_compress_epi64
+#undef _mm512_maskz_conflict_epi32
+#define _mm512_maskz_conflict_epi32 buster_isa_mm512_maskz_conflict_epi32
 #undef _mm512_maskz_expand_epi32
 #define _mm512_maskz_expand_epi32 buster_isa_mm512_maskz_expand_epi32
 

@@ -2380,6 +2380,8 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->pragma_visibility = STV_DEFAULT;
     eng->pragma_visibility_sp = 0u;
     eng->undo_count = 0u;
+    eng->undo_base = 0u;
+    eng->undo_hidden = 0u;
     eng->tag_undo_count = 0u;
     eng->list_names_kept = 0u;
     eng->list_name_count = 0u;
@@ -7811,6 +7813,8 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->vm_effects = false;
     eng->vm_params = false;
     eng->undo_count = 0u;
+    eng->undo_base = 0u;
+    eng->undo_hidden = 0u;
     eng->tag_undo_count = 0u;
     eng->list_names_kept = 0u;
     eng->list_name_count = 0u;

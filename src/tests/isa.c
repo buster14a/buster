@@ -1035,6 +1035,7 @@ static void wf_isa_fn__mm256_maskz_compress_epi64(const WfIsaArgs* a, WfIsaOut* 
 
 BUSTER_ISA_DEF_KU512(_mm512_maskz_compress_epi64, __mmask8)
 BUSTER_ISA_DEF_KU512(_mm512_maskz_expand_epi32, __mmask16)
+BUSTER_ISA_DEF_KU512(_mm512_maskz_conflict_epi32, __mmask16)
 
 static void wf_isa_fn__mm512_reduce_add_epi32(const WfIsaArgs* a, WfIsaOut* o)
 {
@@ -1365,6 +1366,7 @@ const WfIsaEntry wf_isa_entries_emu[] = {
     BUSTER_ISA_ROW(_mm256_maskz_compress_epi64, WF_ISA_K_MASK_UNARY_V, 8, 0, 32, 0),
     BUSTER_ISA_ROW(_mm512_maskz_compress_epi64, WF_ISA_K_MASK_UNARY_V, 8, 0, 64, 0),
     BUSTER_ISA_ROW(_mm512_maskz_expand_epi32, WF_ISA_K_MASK_UNARY_V, 16, 0, 64, 0),
+    BUSTER_ISA_ROW(_mm512_maskz_conflict_epi32, WF_ISA_K_MASK_UNARY_V, 16, 0, 64, 0),
     BUSTER_ISA_ROW(_mm512_reduce_add_epi32, WF_ISA_K_UNARY_S, 0, 0, 0, 0),
     BUSTER_ISA_ROW(_mm512_reduce_add_epi64, WF_ISA_K_UNARY_S, 0, 0, 0, 0),
     BUSTER_ISA_ROW(_mm512_reduce_max_epu32, WF_ISA_K_UNARY_S, 0, 0, 0, 0),

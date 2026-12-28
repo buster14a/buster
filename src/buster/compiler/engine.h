@@ -1870,7 +1870,7 @@ struct WfTagUndo
     uint32_t ident_id;
     uint32_t prev;
     uint16_t scope;
-    uint16_t pad0;
+    uint16_t body; // the last bits of the token whose body this scope has read for the tag, plus one; 0 for none
 };
 _Static_assert(sizeof(WfTagUndo) == 12u, "WfTagUndo must stay 12 bytes");
 
@@ -1886,6 +1886,14 @@ struct WfListName
 };
 
 #define BUSTER_WF_MAX_LIST_NAMES 65536u
+
+// WfEngine's undo_hidden and undo_base from before wf_undo_suspend_scopes.
+typedef struct WfHiddenScopes WfHiddenScopes;
+struct WfHiddenScopes
+{
+    uint32_t hidden;
+    uint32_t base;
+};
 
 typedef struct WfObjSym WfObjSym;
 struct WfObjSym
@@ -3568,6 +3576,9 @@ struct WfEngine
     WfCtrlFrame ctrl[BUSTER_WF_MAX_CONTROL];
     WfFnSymFixup fn_fixups[BUSTER_WF_MAX_FN_FIXUPS];
     WfUndo undo[BUSTER_WF_MAX_UNDO];
+    uint32_t undo_at[BUSTER_WF_MAX_UNDO]; // by an entry of undo: one more than the token that declared the name (wf_declare_local), 0 for none
+    uint32_t undo_base;                   // the first entry whose token stands in eng->tile: an expanded body has a tile of its own
+    uint32_t undo_hidden;                 // the entries before this one are of scopes that wf_undo_suspend_scopes hides
     uint32_t ctrl_cont_lbl[BUSTER_WF_MAX_CONTROL];
     WfGotoLabel goto_labels[BUSTER_WF_MAX_GOTO_LABELS];
     WfLabelDataFixup label_data_fixups[BUSTER_WF_MAX_LABEL_DATA_FIXUPS];
@@ -6006,6 +6017,12 @@ struct WfDeferredInline
     uint8_t pack; // `#pragma pack` at the definition: the body's own records are laid out under it
     uint32_t tags_known; // WfEngine's
 };
+
+// Whether only the file's names are bound: no function's, and no parameters in their list.
+static inline bool wf_in_no_scope(const WfEngine* eng)
+{
+    return eng->undo_count == eng->undo_hidden;
+}
 
 #if BUSTER_WF_OPT
 #define BUSTER_WF_B1_INVALID 255u // *b1_refused where the function has an error

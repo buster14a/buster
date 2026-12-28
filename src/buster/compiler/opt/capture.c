@@ -1823,7 +1823,7 @@ static inline void wf_opt_struct_completes(WfEngine* eng, uint32_t sid, uint32_t
 {
     WfOptCtx* const opt = eng->opt;
     if (opt != NULL && sid != 0u && (sid <= opt->store.name_sid || (tag != 0u && tag <= opt->store.name_max && wf_opt_is_named(eng, &opt->store, tag))) &&
-        eng->local_scope_depth == 0u && eng->undo_count == 0u)
+        eng->local_scope_depth == 0u && wf_in_no_scope(eng))
     {
         opt->struct_from[sid] = opt->store.fn_count;
         opt->store.late_sid = sid > opt->store.late_sid ? sid : opt->store.late_sid;
@@ -2004,9 +2004,9 @@ static uint32_t wf_opt_names_in_body(WfEngine* eng, uint32_t fi)
 {
     const uint32_t saved_undo = eng->undo_count;
     const uint32_t saved_tag_undo = eng->tag_undo_count;
-    wf_undo_suspend_scopes(eng, saved_undo, saved_tag_undo, eng->lazy_saved_locals);
+    const WfHiddenScopes hidden = wf_undo_suspend_scopes(eng, saved_undo, saved_tag_undo, eng->lazy_saved_locals);
     const uint32_t was = wf_opt_names_for(eng, fi);
-    wf_undo_resume_scopes(eng, saved_undo, saved_tag_undo, eng->lazy_saved_locals);
+    wf_undo_resume_scopes(eng, saved_undo, saved_tag_undo, eng->lazy_saved_locals, hidden);
     return was;
 }
 

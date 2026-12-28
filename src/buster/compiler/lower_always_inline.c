@@ -527,9 +527,10 @@ static uint32_t wf_ai_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t name_id, bo
             const uint32_t saved_tag_undo = eng->tag_undo_count;
             const uint16_t saved_scope = eng->local_scope_depth;
             WfBind* const saved_locals = eng->lazy_saved_locals;
+            WfHiddenScopes hidden = { 0 };
             if (saved_undo != 0u || saved_tag_undo != 0u)
             {
-                wf_undo_suspend_scopes(eng, saved_undo, saved_tag_undo, saved_locals);
+                hidden = wf_undo_suspend_scopes(eng, saved_undo, saved_tag_undo, saved_locals);
             }
             eng->local_scope_depth = 0u;
 #if BUSTER_WF_OPT
@@ -546,7 +547,7 @@ static uint32_t wf_ai_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t name_id, bo
             eng->local_scope_depth = saved_scope;
             if (saved_undo != 0u || saved_tag_undo != 0u)
             {
-                wf_undo_resume_scopes(eng, saved_undo, saved_tag_undo, saved_locals);
+                wf_undo_resume_scopes(eng, saved_undo, saved_tag_undo, saved_locals, hidden);
             }
         }
     }
@@ -987,8 +988,11 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     }
     if (BUSTER_UNLIKELY(eng->list_names_kept != 0u))
     {
-        wf_enter_list_names_cold(eng, d->name_id);
+        wf_enter_list_names_cold(eng, d->name_id, UINT32_MAX);
     }
+    // The body's own names stand in a tile of their own.
+    const uint32_t saved_undo_base = eng->undo_base;
+    eng->undo_base = eng->undo_count;
     st->active[st->depth] = fi;
     st->call_tokens = st->depth == 0u ? d->tok_count : st->call_tokens + d->tok_count;
     st->fn_tokens = st->fn_name == eng->cur_fn_name_id ? st->fn_tokens + d->tok_count : d->tok_count;
@@ -1047,6 +1051,7 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
         eng->binds[u.ident_id] = u.prev;
         (void)wf_swap_local_ex(eng, u.ident_id, u.prev_code);
     }
+    eng->undo_base = saved_undo_base;
     if (saved_tag_undo < eng->tag_undo_count)
     {
         wf_tag_pop_to(eng, saved_tag_undo);

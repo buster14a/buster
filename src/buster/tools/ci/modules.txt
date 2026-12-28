@@ -206,7 +206,7 @@ moves pp           src/buster/compiler/engine.h wf_hdr_* wf_ino_hash wf_vfs_* wf
                    WfHdrRecorder WfHdrReplayPool BUSTER_WF_HR_* WfCondItem WfCondGuard WfCondHeader WfBatchTok WfBatchDep \
                    WfBatchParsedMac WfBatchTmpl WfBaked*
 moves lex          src/buster/compiler/engine.h WfRawBytes
-moves lower        src/buster/compiler/engine.h wf_note_noreturn wf_set_tag_struct_id wf_val_* BUSTER_WF_VAL_* wf_bind_local_* wf_bind_f* wf_bind_is_* wf_bind_sym_kind \
+moves lower        src/buster/compiler/engine.h wf_note_noreturn wf_in_no_scope wf_set_tag_struct_id wf_val_* BUSTER_WF_VAL_* wf_bind_local_* wf_bind_f* wf_bind_is_* wf_bind_sym_kind \
                    wf_bind_enum_* wf_bind_retyped BUSTER_WF_FUNC_* wf_ctrl_* BUSTER_WF_CTRL_* WfStmtExprScope WfOffsetofIndex \
                    BUSTER_WF_OFFSETOF_INDEXES BUSTER_WF_GOTO_LABEL_PLACED WfSwitchCase BUSTER_WF_ATTR_VIS_DEFAULT WfInitNote \
                    WfInitNotes BUSTER_WF_INIT_NOTE_BLOCK WfGlobalLit WfGInit* BUSTER_WF_GINIT_MAX_LEVELS WfFnJob WfLazyProto \
@@ -524,6 +524,8 @@ hook   lower      b1         macro      BUSTER_WF_B1_LOC_TYPEDEF buster-opt wf_o
 because the walk has a binary operator with both of its operands, and in buster-opt B1 makes the operation
 hook   lower      b1         function   wf_b1_emit_assign buster-opt wf_opt_b1_test
 hook   lower      b1         function   wf_b1_emit_binop buster-opt wf_opt_b1_test
+because an enumerator that hides a variable leaves the function to -O0, which lower's reader of enums says to B1
+hook   lower      b1         function   wf_b1_declare_enumerator_cold buster-opt wf_opt_b1_test
 because -O0's lowering also runs for its checks alone, and B1 knows builtins that it doesn't
 hook   lower      codegen    field      WfOptCtx.checking buster-opt wf_opt_b1_test
 because a call that doesn't return ends B1's block, and only the walk knows where its statement ends

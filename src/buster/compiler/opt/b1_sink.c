@@ -242,6 +242,18 @@ static bool wf_sink_is_decl_ident(WfB1SinkCtx* sink, uint32_t id)
     return is_d;
 }
 
+// A block declares the enumerator id. If B1 reads the block, a variable of this name in an outer one would still be found first
+// (loc_fast), so the function takes -O0's code.
+BUSTER_WF_OPT_B1_COLD_OZ
+static void wf_b1_declare_enumerator_cold(WfEngine* eng, uint32_t id)
+{
+    WfB1SinkCtx* const sink = eng->opt != NULL ? (WfB1SinkCtx*)eng->opt->b1_sink : NULL;
+    if (sink != NULL && wf_b1d_is_local_ident(wf_sink_fc(sink)->mc, id))
+    {
+        wf_b1_refuse(wf_sink_fc(sink), WF_B1_REFUSE_UNSUPPORTED_STMT, "an enumerator that hides a variable");
+    }
+}
+
 BUSTER_WF_OPT_B1_COLD_OZ
 static void wf_sink_push_block_ctrl(WfB1SinkCtx* sink, uint32_t csp, uint8_t nbd)
 {
@@ -5728,12 +5740,13 @@ static uint32_t wf_sink_local_decl_special_cold(WfB1SinkCtx* sink, const WfB1dDe
     {
         wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_STMT, "a local function declaration through a typedef");
     }
+    else if (d->is_fn_proto && ds->is_static)
+    {
+        wf_refuse_again_cold(eng, v_id, BUSTER_WF_BLOCK_STATIC);
+    }
     else if (d->is_fn_proto && d->params != 0u && v_id != 0u && v_id <= eng->ident_count && !wf_b1d_is_local_ident(fc->mc, v_id) && eng->binds[v_id] == 0u)
     {
-        // Its first declaration is this one, and holds behind the block too, as in -O0's copy.
-        const WfBind fb = wf_bind_block_proto_cold(eng, v_id, v_wty, d->params, body_end);
-        wf_set_bind(eng, v_id, fb);
-        wf_set_ty_extra(eng, v_id, d->code);
+        wf_declare_local(eng, v_id, wf_bind_block_proto_cold(eng, v_id, v_wty, d->params, body_end), d->code, fc->decl_at);
     }
     else if (d->is_fn_proto && (v_id == 0u || v_id > eng->ident_count || wf_b1d_is_local_ident(fc->mc, v_id) ||
                                 wf_bind_sym_kind(eng->binds[v_id]) != WF_SYM_FUNC))
@@ -5746,7 +5759,11 @@ static uint32_t wf_sink_local_decl_special_cold(WfB1SinkCtx* sink, const WfB1dDe
     }
     else if (ds->is_extern || d->is_fn_proto)
     {
-        if (v_id != 0u && !d->is_fn_proto)
+        if (d->is_fn_proto)
+        {
+            wf_declare_visible_fn(eng, v_id, fc->decl_at);
+        }
+        else if (v_id != 0u)
         {
             const uint32_t sym = wf_b1_get_or_add_ident_sym(fc->mc, v_id, false, WF_IR_TY_PTR);
             if (ds->is_thread_local && sym != BUSTER_WF_IR_SYM_NONE)
@@ -5759,7 +5776,9 @@ static uint32_t wf_sink_local_decl_special_cold(WfB1SinkCtx* sink, const WfB1dDe
             const bool again = wf_b1d_is_local_ident(fc->mc, v_id) && (outer.aux & BUSTER_WF_B1_LOC_STATIC) != 0u && (v_wty & BUSTER_WF_TY_ARRAY) != 0u &&
                                wf_type_byte_size(eng, v_wty) == 0u;
             const WfType whole = again ? wf_composite_array_cold(eng, wf_type_make(outer.wf_ty, wf_ident_code(eng, v_id)), asked) : wf_composite_array(eng, v_id, asked);
-            wf_b1_loc_bind(fc, v_id, UINT32_MAX, sym, whole.word, whole.code, v_oty, 2u);
+            // Only what a block declares with linkage has this binding there (wf_local_is_linked).
+            (void)wf_b1_refuse_type(fc, whole.word);
+            wf_b1_loc_push(fc, v_id, wf_bind_sym(ds->is_thread_local ? WF_SYM_TLS : WF_SYM_GLOBAL_DATA, whole.word), whole.code, UINT32_MAX, sym, whole.word, v_oty, 2u);
         }
     }
     else if (ds->is_static)
@@ -5921,6 +5940,7 @@ static uint32_t wf_sink_local_decl_list_cold(WfB1SinkCtx* sink, const WfB1dDeclS
     while (p < body_end && kinds[p] != WF_TOK_SEMI && wf_b1_ok(fc))
     {
         fc->decl_align = spec_align;
+        fc->decl_at = p;
         const WfB1dDeclarator d =
             wf_b1d_parse_declarator(fc, kinds, datas, ds->wf_ty, ds->opt_ty, ds->code, &p, body_end, &sink->structured);
         const uint32_t own = BUSTER_UNLIKELY((d.code & BUSTER_WF_TYPE_ROW) != 0u) && !d.is_fn_proto ? wf_type_alignment(eng, wf_type_make(d.wf_ty, d.code)) : 0u;
@@ -6270,6 +6290,7 @@ static uint32_t wf_sink_local_decl(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
             for (;;)
             {
                 const uint32_t decl_start = q;
+                fc->decl_at = q;
                 WfType v_type = wf_type_make(base_wty, base_code);
                 uint32_t v_oty = base_oty;
                 while (q < body_end && kinds[q] == WF_TOK_STAR)
@@ -6735,7 +6756,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
             eng->local_scope_depth = (uint16_t)(eng->local_scope_depth + 1u);
             if (BUSTER_UNLIKELY(eng->list_names_kept != 0u))
             {
-                wf_enter_list_names_cold(eng, fn->name_id);
+                wf_enter_list_names_cold(eng, fn->name_id, 0u);
             }
             wf_sink_walk_body(eng, tile, 1u, fn->tok_count - 1u);
             eng->local_scope_depth = (uint16_t)(eng->local_scope_depth - 1u);
