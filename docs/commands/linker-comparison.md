@@ -2,7 +2,7 @@
 
 `wf_bench --linker` times a change to `buster-ld` against its merge base on the 9700X, for the 1% gate. It is for the
 linker what [`--sweep`](wavefront-timing.md) is for the compiler: one command builds, sends and reports, and nobody
-scripts it again.
+scripts it again. It runs [once, after the review](wavefront-timing.md#when).
 
 Run commands from the repository root. Follow the [shared agent rules](../../AGENTS.md), including the 9700X's lock.
 [Command index](README.md).

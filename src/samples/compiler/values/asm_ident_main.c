@@ -8,6 +8,7 @@ extern int ai_call(int (*)(int), int);
 extern int ai_use_rename(int);
 extern int ai_macro_use(void);
 extern int ai_macro_body(void);
+extern int ai_typeof(int (*)(int), int);
 
 int ai_twice(int x)
 {
@@ -21,6 +22,6 @@ int ai_real_impl(int v)
 
 int main(void)
 {
-    printf("%d %d %d %d %d\n", ai_use(-7), ai_call(ai_twice, 9), ai_use_rename(5), ai_macro_use(), ai_macro_body());
+    printf("%d %d %d %d %d %d\n", ai_use(-7), ai_call(ai_twice, 9), ai_use_rename(5), ai_macro_use(), ai_macro_body(), ai_typeof(ai_twice, 9));
     return 0;
 }

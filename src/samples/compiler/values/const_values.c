@@ -155,6 +155,8 @@ int cv_typed_too = __builtin_offsetof(struct Outer, in[1]) * 0 + (int)sizeof(cha
 double cv_magnitude = __builtin_fabs(-1.5) + __builtin_copysign(4.0, -0.0); // -2.5
 int cv_ba = __builtin_popcount(cv_five) + __builtin_ctz(8) * 10 + __builtin_clzll(1) * 100;
 int cv_bb = __builtin_strlen(cv_text) * 100 + __builtin_strlen("four" + 1) * 10 + __builtin_abs(-cv_five);
+// Its first use has declared strlen (#6555), and it is still a constant.
+double cv_declared = __builtin_strlen("abcdef") + 0.5;
 unsigned long cv_bc = __builtin_bswap32(1) + __builtin_expect(cv_five, 0);
 int cv_bd = __builtin_types_compatible_p(int[], const int[3]) * 10 + __builtin_types_compatible_p(long, long long);
 int cv_be = __builtin_choose_expr(sizeof(int) == 4, 6, cv_twice(1));
@@ -251,6 +253,7 @@ int const_values_run(void)
     cv_bytes("cb", &cv_cb, sizeof cv_cb);
     cv_bytes("cc", &cv_cc.z, sizeof cv_cc.z);
     cv_bytes("cd", &cv_cd, sizeof cv_cd);
+    cv_bytes("declared", &cv_declared, sizeof cv_declared);
     cv_bytes("cmplx", &cv_cmplx, sizeof cv_cmplx);
     cv_bytes("cmplxf", &cv_cmplxf.z, sizeof cv_cmplxf.z);
     printf("%Lg %Lg %d\n", __real__ cv_ce.z, __imag__ cv_ce.z, cv_ce.after);

@@ -12,7 +12,7 @@ draws and qualification rules are in [CI](ci.md#the-vector-row).
 
 | Run | Vector host | Other coverage |
 | --- | --- | --- |
-| Code-changing pull request | `vector`, plain, with the constrained arenas | No sanitizer rows or libFuzzer campaigns; the Wavefront `w1` and `w2` gates; Clang Static Analyzer over the compiler, `buster-ld` and the Wavefront drivers; the performance readers and the CI glue fixtures where it changes their inputs |
+| Code-changing pull request | `vector`, plain, with the constrained arenas | No sanitizer rows, libFuzzer campaigns or AVX2 jobs; the Wavefront `w1` and `w2` gates without `calls` and the AVX2 comparison; Clang Static Analyzer over the compiler, `buster-ld` and the Wavefront drivers; the performance readers and the CI glue fixtures where it changes their inputs |
 | Merge-queue candidate and full daily/dispatched runs | `vector`, plain (with the constrained arenas), ASan/UBSan, TSan and MSan | The Wavefront gates `w1`, `w2`, `m1` (MSan) and `t1` (TSan); Clang Static Analyzer over the compiler, `buster-ld` and the Wavefront drivers; the performance readers' job; the CI glue fixtures on candidates; the expanded linker libFuzzer item `fl1` and the Wavefront C17 libFuzzer item `fw1`, each with a planted crash/replay proof |
 | Plain-scope nightly runs | `vector`, plain, with the constrained arenas | The Wavefront `w1` and `w2` gates where the hosted rows run |
 
@@ -92,7 +92,8 @@ compiler. Those options alone do not establish host-vector execution.
   A passing row therefore does not qualify every vector implementation or
   every tail, alignment and fallback boundary.
 - Pull requests have no sanitizer rows or hosted libFuzzer campaigns in their
-  own run; they do run the Wavefront `w1` and `w2` gate items and Clang Static Analyzer.
+  own run, no AVX2 jobs, no generated calls and no comparison with the AVX2 version's output
+  ([why](ci.md#queue-only-checks)); they do run the Wavefront `w1` and `w2` gate items and Clang Static Analyzer.
   The merge-queue candidate runs the full contract on its own revision,
   including the Wavefront MSan/TSan `m1`/`t1` items and both fuzz items. The
   drawn `fuzz` row (#2924, #5468) runs two parallel items, both

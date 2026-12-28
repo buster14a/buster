@@ -1860,7 +1860,8 @@ static const WfCeBuiltinRow* wf_ce_keyword_builtin(uint8_t k)
     return row;
 }
 
-// The row of the builtin that the call at token p is one of, or NULL.
+// The row of the builtin that the call at token p is one of, or NULL. A library function that has its declaration from its first use as a
+// builtin (wf_library_builtin_bind_cold), be it by the evaluator of integers just before, is still one.
 BUSTER_WF_COLD
 static const WfCeBuiltinRow* wf_ce_builtin_at_cold(const WfEngine* eng, uint32_t p)
 {
@@ -1871,7 +1872,7 @@ static const WfCeBuiltinRow* wf_ce_builtin_at_cold(const WfEngine* eng, uint32_t
     {
         row = wf_ce_keyword_builtin(k);
     }
-    else if (k == WF_TOK_IDENT && eng->binds[id] == 0u && id != 0u && id <= eng->ident_count)
+    else if (k == WF_TOK_IDENT && id != 0u && id <= eng->ident_count && (eng->binds[id] == 0u || wf_library_builtin_of(eng, id) != NULL))
     {
         const uint32_t len = eng->ident_str_len[id];
         const char* const name = (const char*)wf_ident_ptr(eng, id);
