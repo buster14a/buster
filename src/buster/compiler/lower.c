@@ -24499,14 +24499,61 @@ static inline __attribute__((always_inline)) bool wf_try_parse_init_int_or_chain
     const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t p, uint32_t limit,
     int64_t* out_val, uint32_t* out_next);
 
-// Register-resident 1-or-2-word (<=16 B, <=32 fields) fixed-shape flat struct array loop (#5234):
-// 1-ZMM separator/kind validation + branchless split-word GPR accumulation with 64-byte f_sb[32] + _bzhi_u64.
+// Each 16-bit layout lane holds absolute bit position and width. A field that
+// straddles the low word contributes in both accumulators. An OR chain uses the
+// very same layout with a repeated lane for each additional operand.
+static inline __attribute__((always_inline)) bool wf_init_pack_words(
+    const WfEngine* eng, const uint32_t* rd, uint32_t count, __m512i layout,
+    uint32_t names, uint32_t wide, uint64_t* out0, uint64_t* out1)
+{
+    const __m512i imm = _mm512_set1_epi64((long long)(BUSTER_WF_VAL_FAST_LOCAL | BUSTER_WF_VAL_IMM));
+    __m512i a = _mm512_setzero_si512();
+    __m512i b = _mm512_setzero_si512();
+    __m512i tags = imm;
+    for (uint32_t j = 0u; j < count; j += 8u)
+    {
+        const __mmask8 live = (__mmask8)_bzhi_u32(UINT32_MAX, count - j);
+        const __m512i raw = _mm512_maskz_loadu_epi64(live, rd + 2u * j);
+        const __m256i ix = _mm512_cvtepi64_epi32(raw);
+        const __mmask8 id = (__mmask8)(names >> j);
+        const __mmask8 i64 = (__mmask8)(wide >> j);
+        const __m512i bind = _mm512_mask_i32gather_epi64(imm, id, ix, eng->binds, 8);
+        tags = _mm512_and_si512(tags, bind);
+        const __m512i value = _mm512_srai_epi64(_mm512_mask_slli_epi64(bind, (__mmask8)~id, raw, 32), 32);
+        const __m512i v = _mm512_mask_i32gather_epi64(value, i64, ix, eng->i64_pool, 8);
+        const __m512i spec = _mm512_cvtepu16_epi64(_mm512_castsi512_si128(layout));
+        const __m512i pos = _mm512_and_si512(spec, _mm512_set1_epi64(255));
+        const __m512i width = _mm512_srli_epi64(spec, 8);
+        const __m512i bits = _mm512_andnot_si512(_mm512_sllv_epi64(_mm512_set1_epi64(-1), width), v);
+        a = _mm512_or_si512(a, _mm512_sllv_epi64(bits, pos));
+        const __m512i high = _mm512_sllv_epi64(bits, _mm512_sub_epi64(pos, _mm512_set1_epi64(64)));
+        const __m512i carry = _mm512_srlv_epi64(bits, _mm512_sub_epi64(_mm512_set1_epi64(64), pos));
+        b = _mm512_ternarylogic_epi64(b, high, carry, 0xfe);
+        layout = _mm512_alignr_epi32(layout, layout, 4);
+    }
+    *out0 = (uint64_t)_mm512_reduce_or_epi64(a);
+    *out1 = (uint64_t)_mm512_reduce_or_epi64(b);
+    return _mm512_cmpeq_epi64_mask(tags, imm) == 0xffu;
+}
+
+// Operand j is in the field numbered by the preceding comma count. Scan two
+// halves independently and supply the low half's total to the high lanes.
+static inline __m512i wf_init_expand_words(__m512i layout, uint32_t commas)
+{
+    const __m256i before = _mm256_setr_epi16(0, 1, 3, 7, 15, 31, 63, 127,
+                                             255, 511, 1023, 2047, 4095, 8191, 16383, 32767);
+    const __m512i bits = _mm512_mask_blend_epi16(0xffff0000u, _mm512_set1_epi16((short)commas),
+                                                 _mm512_set1_epi16((short)(commas >> 16)));
+    const __m512i count = _mm512_popcnt_epi16(_mm512_and_si512(bits, _mm512_broadcast_i64x4(before)));
+    const __m512i prev = _mm512_set1_epi16((short)__builtin_popcount(commas & 0xffffu));
+    return _mm512_permutexvar_epi16(_mm512_mask_add_epi16(count, 0xffff0000u, count, prev), layout);
+}
+
 BUSTER_WF_PRESERVE_UNLIKELY
 static uint32_t wf_init_flat_struct_u128_rows_cold(
     const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint8_t* dst_base,
     uint32_t stride, uint32_t nf, uint32_t row_toks,
-    const uint16_t* f_sb, uint32_t w0_mask, uint32_t w1_mask,
-    uint32_t straddle_f, uint64_t st_msk, uint32_t st_lsh, uint32_t st_rsh,
+    const uint16_t* f_sb,
     __mmask64 km_sep0, __mmask64 km_val0, __m512i v_sep0, bool tail_rbrace_only,
     uint32_t* idx_io, uint32_t max_lim, uint32_t p, uint32_t stop_at, uint32_t limit)
 {
@@ -24514,11 +24561,8 @@ static uint32_t wf_init_flat_struct_u128_rows_cold(
     const __m512i v_ident8 = _mm512_set1_epi8((char)WF_TOK_IDENT);
     const __m512i v_int8 = _mm512_set1_epi8((char)WF_TOK_INT);
     const __m512i v_i648 = _mm512_set1_epi8((char)WF_TOK_INT64);
-    const WfBind* const binds = eng->binds;
-    const uint64_t* const i64_pool = eng->i64_pool;
-    const uint32_t valid_m = (nf == 32u) ? ~UINT32_C(0) : ((UINT32_C(1) << nf) - 1u);
     const uint32_t st_sh = (stride & 7u) * 8u;
-    const uint64_t imm_bits = BUSTER_WF_VAL_FAST_LOCAL | BUSTER_WF_VAL_IMM;
+    const __m512i layout = _mm512_maskz_loadu_epi16((__mmask32)_bzhi_u32(UINT32_MAX, nf), f_sb);
 
     while (p + row_toks <= stop_at && idx < max_lim)
     {
@@ -24537,89 +24581,11 @@ static uint32_t wf_init_flat_struct_u128_rows_cold(
         }
         const uint32_t id_m = (uint32_t)_pext_u64((uint64_t)id0, UINT64_C(0xaaaaaaaaaaaaaaaa));
         const uint32_t i64_m = (uint32_t)_pext_u64((uint64_t)i640, UINT64_C(0xaaaaaaaaaaaaaaaa));
-        const uint32_t int_m = valid_m & ~(id_m | i64_m);
-        const uint32_t* const rd = datas + p + 1u;
-
-        uint64_t r0 = 0u;
-        uint64_t r1 = 0u;
-        uint64_t all_eb = imm_bits;
-
-        uint32_t m = id_m & w0_mask;
-        while (m != 0u)
-        {
-            const uint32_t f = (uint32_t)__builtin_ctz(m);
-            m &= m - 1u;
-            const WfBind eb = binds[rd[f << 1]];
-            all_eb &= eb;
-            const uint32_t sb = f_sb[f];
-            r0 |= _bzhi_u64((uint64_t)((int64_t)eb >> 32), sb >> 8) << (sb & 63u);
-        }
-        m = id_m & w1_mask;
-        while (m != 0u)
-        {
-            const uint32_t f = (uint32_t)__builtin_ctz(m);
-            m &= m - 1u;
-            const WfBind eb = binds[rd[f << 1]];
-            all_eb &= eb;
-            const uint32_t sb = f_sb[f];
-            r1 |= _bzhi_u64((uint64_t)((int64_t)eb >> 32), sb >> 8) << (sb & 63u);
-        }
-        m = i64_m & w0_mask;
-        while (m != 0u)
-        {
-            const uint32_t f = (uint32_t)__builtin_ctz(m);
-            m &= m - 1u;
-            const uint32_t sb = f_sb[f];
-            r0 |= _bzhi_u64(i64_pool[rd[f << 1]], sb >> 8) << (sb & 63u);
-        }
-        m = i64_m & w1_mask;
-        while (m != 0u)
-        {
-            const uint32_t f = (uint32_t)__builtin_ctz(m);
-            m &= m - 1u;
-            const uint32_t sb = f_sb[f];
-            r1 |= _bzhi_u64(i64_pool[rd[f << 1]], sb >> 8) << (sb & 63u);
-        }
-        m = int_m & w0_mask;
-        while (m != 0u)
-        {
-            const uint32_t f = (uint32_t)__builtin_ctz(m);
-            m &= m - 1u;
-            const uint32_t sb = f_sb[f];
-            r0 |= _bzhi_u64((uint64_t)(int64_t)(int32_t)rd[f << 1], sb >> 8) << (sb & 63u);
-        }
-        m = int_m & w1_mask;
-        while (m != 0u)
-        {
-            const uint32_t f = (uint32_t)__builtin_ctz(m);
-            m &= m - 1u;
-            const uint32_t sb = f_sb[f];
-            r1 |= _bzhi_u64((uint64_t)(int64_t)(int32_t)rd[f << 1], sb >> 8) << (sb & 63u);
-        }
-        if (straddle_f < 32u)
-        {
-            const uint32_t bit = UINT32_C(1) << straddle_f;
-            uint64_t sv;
-            if ((id_m & bit) != 0u)
-            {
-                const WfBind eb = binds[rd[straddle_f << 1]];
-                all_eb &= eb;
-                sv = (uint64_t)((int64_t)eb >> 32);
-            }
-            else if ((i64_m & bit) != 0u)
-            {
-                sv = i64_pool[rd[straddle_f << 1]];
-            }
-            else
-            {
-                sv = (uint64_t)(int64_t)(int32_t)rd[straddle_f << 1];
-            }
-            sv &= st_msk;
-            r0 |= sv << st_lsh;
-            r1 |= sv >> st_rsh;
-        }
+        uint64_t r0;
+        uint64_t r1;
+        const bool ok = wf_init_pack_words(eng, datas + p + 1u, nf, layout, id_m, i64_m, &r0, &r1);
         const uint8_t after = (p + row_toks < limit) ? kinds[p + row_toks] : 0u;
-        if (BUSTER_UNLIKELY((all_eb & imm_bits) != imm_bits ||
+        if (BUSTER_UNLIKELY(!ok ||
                              (after != WF_TOK_COMMA && after != WF_TOK_RBRACE)))
         {
             break;
@@ -24815,7 +24781,7 @@ static bool wf_init_flat_struct_bitor_scalar_row_cold(
 }
 
 // Register-resident `|`-bitmask / variable-length flat struct array loop for non-straddling <=16 B structs (#5234).
-// Uses distributive-OR AVX-512 row validation + _pdep_u64 w0/w1 split + _bzhi_u32/popcnt field index + branchless tzcnt loops.
+// Distribute the same field mask and shift across every operand of a bitwise OR.
 BUSTER_WF_PRESERVE_UNLIKELY
 static uint32_t wf_init_flat_struct_bitor_rows_cold(
     const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint8_t* dst_base,
@@ -24824,11 +24790,8 @@ static uint32_t wf_init_flat_struct_bitor_rows_cold(
     uint32_t* idx_io, uint32_t max_lim, uint32_t p, uint32_t stop_at, uint32_t limit)
 {
     uint32_t idx = *idx_io;
-    const WfBind* const binds = eng->binds;
-    const uint64_t* const i64_pool = eng->i64_pool;
     const uint32_t st_sh = (stride & 7u) * 8u;
-    const uint64_t imm_bits = BUSTER_WF_VAL_FAST_LOCAL | BUSTER_WF_VAL_IMM;
-    const uint64_t split_probe = (split_f > 0u && split_f < nf) ? (UINT64_C(1) << (split_f - 1u)) : 0u;
+    const __m512i layout = _mm512_maskz_loadu_epi16((__mmask32)_bzhi_u32(UINT32_MAX, nf), f_sb);
     const __m512i v_rbrace8 = _mm512_set1_epi8((char)WF_TOK_RBRACE);
     const __m512i v_ident8 = _mm512_set1_epi8((char)WF_TOK_IDENT);
     const __m512i v_int8 = _mm512_set1_epi8((char)WF_TOK_INT);
@@ -24864,75 +24827,8 @@ static uint32_t wf_init_flat_struct_bitor_rows_cold(
                     const uint32_t i64_m = (uint32_t)_pext_u64(km_i64, UINT64_C(0xaaaaaaaaaaaaaaaa));
                     const uint32_t cm_m = (uint32_t)_pext_u64(km_cm, UINT64_C(0x5555555555555554));
                     const uint32_t nvals = row_end >> 1;
-                    const uint32_t valid_m = (UINT32_C(1) << nvals) - 1u;
-                    const uint32_t int_m = valid_m & ~(id_m | i64_m);
-                    uint32_t w0_jm;
-                    if (split_probe != 0u)
-                    {
-                        const uint64_t sp_bit = _pdep_u64(split_probe, (uint64_t)cm_m);
-                        w0_jm = (sp_bit != 0u) ? ((uint32_t)(sp_bit | (sp_bit - 1u)) & valid_m) : valid_m;
-                    }
-                    else
-                    {
-                        w0_jm = (split_f == 0u) ? 0u : valid_m;
-                    }
-                    const uint32_t w1_jm = valid_m & ~w0_jm;
-                    const uint32_t* const rd = datas + p + 1u;
-                    uint64_t all_eb = imm_bits;
-
-                    uint32_t m = id_m & w0_jm;
-                    while (m != 0u)
-                    {
-                        const uint32_t j = (uint32_t)__builtin_ctz(m);
-                        m &= m - 1u;
-                        const WfBind eb = binds[rd[j << 1]];
-                        all_eb &= eb;
-                        const uint32_t sb = f_sb[(uint32_t)__builtin_popcount(_bzhi_u32(cm_m, j))];
-                        r0 |= _bzhi_u64((uint64_t)((int64_t)eb >> 32), sb >> 8) << (sb & 63u);
-                    }
-                    m = id_m & w1_jm;
-                    while (m != 0u)
-                    {
-                        const uint32_t j = (uint32_t)__builtin_ctz(m);
-                        m &= m - 1u;
-                        const WfBind eb = binds[rd[j << 1]];
-                        all_eb &= eb;
-                        const uint32_t sb = f_sb[(uint32_t)__builtin_popcount(_bzhi_u32(cm_m, j))];
-                        r1 |= _bzhi_u64((uint64_t)((int64_t)eb >> 32), sb >> 8) << (sb & 63u);
-                    }
-                    m = i64_m & w0_jm;
-                    while (m != 0u)
-                    {
-                        const uint32_t j = (uint32_t)__builtin_ctz(m);
-                        m &= m - 1u;
-                        const uint32_t sb = f_sb[(uint32_t)__builtin_popcount(_bzhi_u32(cm_m, j))];
-                        r0 |= _bzhi_u64(i64_pool[rd[j << 1]], sb >> 8) << (sb & 63u);
-                    }
-                    m = i64_m & w1_jm;
-                    while (m != 0u)
-                    {
-                        const uint32_t j = (uint32_t)__builtin_ctz(m);
-                        m &= m - 1u;
-                        const uint32_t sb = f_sb[(uint32_t)__builtin_popcount(_bzhi_u32(cm_m, j))];
-                        r1 |= _bzhi_u64(i64_pool[rd[j << 1]], sb >> 8) << (sb & 63u);
-                    }
-                    m = int_m & w0_jm;
-                    while (m != 0u)
-                    {
-                        const uint32_t j = (uint32_t)__builtin_ctz(m);
-                        m &= m - 1u;
-                        const uint32_t sb = f_sb[(uint32_t)__builtin_popcount(_bzhi_u32(cm_m, j))];
-                        r0 |= _bzhi_u64((uint64_t)(int64_t)(int32_t)rd[j << 1], sb >> 8) << (sb & 63u);
-                    }
-                    m = int_m & w1_jm;
-                    while (m != 0u)
-                    {
-                        const uint32_t j = (uint32_t)__builtin_ctz(m);
-                        m &= m - 1u;
-                        const uint32_t sb = f_sb[(uint32_t)__builtin_popcount(_bzhi_u32(cm_m, j))];
-                        r1 |= _bzhi_u64((uint64_t)(int64_t)(int32_t)rd[j << 1], sb >> 8) << (sb & 63u);
-                    }
-                    if (BUSTER_LIKELY((all_eb & imm_bits) == imm_bits))
+                    const __m512i spec = wf_init_expand_words(layout, cm_m);
+                    if (BUSTER_LIKELY(wf_init_pack_words(eng, datas + p + 1u, nvals, spec, id_m, i64_m, &r0, &r1)))
                     {
                         row_end_tok = row_end + 1u;
                         row_done = true;
@@ -25133,7 +25029,7 @@ static uint32_t wf_init_flat_struct_array_avx512(
                                     f_w[nf] = (uint8_t)w;
                                     f_sh[nf] = (uint8_t)sh;
                                     f_hi_sh[nf] = (sh + bw > 64u) ? (uint8_t)(64u - sh) : 0u;
-                                    f_sb[nf] = (uint16_t)((bw << 8) | sh);
+                                    f_sb[nf] = (uint16_t)((bw << 8) | bit_pos);
                                     nf += 1u;
                                 }
                                 if (!done)
@@ -25428,33 +25324,9 @@ static uint32_t wf_init_flat_struct_array_avx512(
                                         const uint64_t imm_bits = BUSTER_WF_VAL_FAST_LOCAL | BUSTER_WF_VAL_IMM;
                                         if (nwords <= 2u && nf <= 32u && p + row_toks <= stop_at && idx < max_lim)
                                         {
-                                            uint32_t w0_mask = 0u;
-                                            uint32_t w1_mask = 0u;
-                                            uint32_t straddle_f = 64u;
-                                            for (uint32_t f = 0u; f < nf; f += 1u)
-                                            {
-                                                if (f_w[f] == 0u)
-                                                {
-                                                    if (f_hi_sh[f] != 0u)
-                                                    {
-                                                        straddle_f = f;
-                                                    }
-                                                    else
-                                                    {
-                                                        w0_mask |= UINT32_C(1) << f;
-                                                    }
-                                                }
-                                                else
-                                                {
-                                                    w1_mask |= UINT32_C(1) << f;
-                                                }
-                                            }
-                                            const uint64_t st_msk = straddle_f < 32u ? f_mask[straddle_f] : 0u;
-                                            const uint32_t st_lsh = straddle_f < 32u ? f_sh[straddle_f] : 0u;
-                                            const uint32_t st_rsh = straddle_f < 32u ? f_hi_sh[straddle_f] : 0u;
                                             p = wf_init_flat_struct_u128_rows_cold(
                                                 eng, kinds, datas, dst_base, stride, nf, row_toks,
-                                                f_sb, w0_mask, w1_mask, straddle_f, st_msk, st_lsh, st_rsh,
+                                                f_sb,
                                                 km_sep0, km_val0, v_sep0, tail_rbrace_only,
                                                 &idx, max_lim, p, stop_at, limit);
                                             if (small_flat && p < stop_at && idx < max_lim && kinds[p] == WF_TOK_LBRACE)

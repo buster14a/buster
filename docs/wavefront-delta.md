@@ -91,3 +91,81 @@ SQLite's interner has 140 K L1D misses versus the body's 181 K, and RAD's has 88
 Those misses include L2 hits. Counts do not assign separate cycles to memory stalls. This motivates
 attempts to remove control transfers in the body and to avoid dependent address construction in name
 handling. The actual savings have to survive a complete source-to-object comparison.
+
+## Where the stalls are
+
+Five more cold reference runs for each event group on CPU 2 gave the following means.
+These are unmultiplexed user events. The L2 data miss estimate subtracts hits from requests.
+
+| Mean count | SQLite | RAD Debugger |
+| --- | ---: | ---: |
+| `l2_cache_req_stat.dc_access_in_l2` | 1,199,570 | 5,879,508 |
+| `l2_cache_req_stat.dc_hit_in_l2` | 1,056,161 | 5,172,787 |
+| Estimated L2 data misses | 143,409 | 706,721 |
+| `l2_cache_req_stat.ic_fill_miss` | 132,631 | 312,584 |
+| `ls_dmnd_fills_from_sys.local_ccx` | 95,275 | 365,189 |
+| `ls_dmnd_fills_from_sys.dram_io_all` | 684 | 59,229 |
+
+About 88% of the reported data requests hit in L2 in both workloads. Nor does every L2 miss go
+to DRAM. The events have different scopes, and in particular the SQLite DRAM/IO event had 37%
+reported variation. A bandwidth model that charges every L1 miss as a DRAM access would grossly
+overstate the return from eliminating a token buffer.
+
+To locate expensive branches I sampled user cycles at period 30,109 with the taken-branch stack
+enabled, using 55 fresh SQLite and 16 RAD compiles. I filtered to addresses in the compiler and
+excluded the newest stack entry per sample. SQLite showed 7,376 recorded mispredicted transfers
+in the expression evaluator, 4,554 in the body walker and 4,309 in the encoder. The encoder's
+rare-format guard and extra relocation loop accounted for 1,468 and 1,569 entries. On RAD the
+same two branches accounted for 651 and 1,047 entries. These stacks overrepresent expensive
+windows and miss untaken branches. They identify candidates but cannot price the savings. In
+particular, **all** of encoding was only about 1.85 M warm SQLite cycles.
+
+## First integrated experiment
+
+The common idea is to move a proof of what to do to a boundary where it covers several values.
+Keep addresses relative to that boundary, use a mask or permutation for placement and leave
+unsupported input for the ordinary compiler. Nothing survives from one source invocation to
+the next.
+
+* The lexer consumes byte events in 64-byte windows. Short hexadecimal integers can be
+  converted as a group when interning resolves the remaining token payloads.
+* The expander can handle calls separated by punctuation in one window. Slot masks and
+  permutations splice arguments, including runs of several tokens. Expansion stops before
+  a call that needs a different macro rule.
+* An initializer can derive its destination map while checking the first ordinary row.
+  Every later row must match the complete syntax and the designator names. Revalidate
+  the new values and enum bindings before **any** write. Accumulate into four words and
+  preserve bits outside the stores, including padding. A nested aggregate clear is an
+  ordered effect too. Refuse the map on overlap or an unsupported operation.
+* For flat rows, encode width and absolute bit position together. Prefix counts of commas
+  produce a lane-to-field map even through bitwise OR chains. The same vector loop now
+  handles both fixed and variable rows and deposits carries across the 64-bit boundary.
+* The native encoder assigns each register its REX and ModRM contributions together and
+  transposes relocation lanes into records in object order. The original slot counts and
+  width selection remain visible to the branch patcher, prologue patcher and object writer.
+* Per-tile interning scratch and downstream structural masks have disjoint lifetimes.
+  Overlap their storage and keep the warm working set small on short translation units.
+
+For triage I counted dynamic basic blocks under Intel Pin on the cloud VM. The counts below
+are instructions in the static executable, with a repeat instruction counted once. These numbers
+exclude the kernel and differ from the hardware instruction events. Each row is a separate build
+against the pin. Code placement and effects in common callees make summing the rows unreliable.
+
+| Independent build | SQLite M instructions | RAD Debugger M instructions |
+| --- | ---: | ---: |
+| Reference | 105.560 | 502.484 |
+| Lexical byte events (`stride2`) | 104.707 | 501.328 |
+| Deferred hexadecimal values (`num2`) | 105.514 | 489.827 |
+| Macro substitutions (`mesh1`) | 105.438 | 492.490 |
+| Typed nested row map (`map3`) | 105.652 | 493.666 |
+| Common flat row packer (`flat1`) | 105.559 | 498.392 |
+| Register roles and side records (`press4`) | 104.759 | 499.602 |
+| Scratch overlap (`mat3`) | 105.559 | 502.389 |
+| Combined (`strip1`) | 103.832 | 462.869 |
+
+This removes 7.9% of the traced instructions on RAD and only 1.6% on SQLite. All 1,593
+source invocations had identical object bytes and diagnostic output on the cloud VM.
+The shared shape of these savings matters. Large batches of fields, names and substitutions
+exist in generated data. They are much less common in control flow, where a new mechanism
+must address binding, decisions and emission together. An instruction reduction on one large
+unit is insufficient evidence of an overall win.
