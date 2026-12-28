@@ -2329,7 +2329,7 @@ static bool wf_test_census_skip(void)
             "int f(void)\n"
             "{\n"
             "    ;\n"
-            "    __extension__ ;\n"
+            "    __extension__ f(); ;\n"
             "    _Static_assert(1, \"ok\");\n"
             "    ((void)(0));\n"
             "    return 0;\n"

@@ -5441,14 +5441,12 @@ static uint32_t wf_sink_lower_init(WfB1SinkCtx* sink, uint32_t ptr, uint32_t wty
     }
     else if (!wf_sink_try_str_arr_init(fc, kinds, fc->eng->tok_data, &p, limit, ptr, wty))
     {
-        const uint32_t start = p;
-        const WfB1Val v = wf_sink_eval_expr_val(sink, p, 0u, &p);
-        if (BUSTER_UNLIKELY((wty & BUSTER_WF_TY_ARRAY) != 0u) &&
-            ((v.wf_ty & BUSTER_WF_TY_ARRAY) == 0u || kinds[wf_kind_run_end(kinds, start, limit, WF_TOK_LPAREN)] == WF_TOK_STR))
+        if (BUSTER_UNLIKELY((wty & BUSTER_WF_TY_ARRAY) != 0u))
         {
-            // Only a list, a whole string of its own element type or, in GNU C, a compound literal can.
-            wf_b1_invalid(fc->eng, "an array initialized from an expression");
+            // GNU C's compound literal of the array's type, or a mistake (#6192): -O0 tells which, and has the code for the first.
+            wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "an array initialized from an expression");
         }
+        const WfB1Val v = wf_b1_ok(fc) ? wf_sink_eval_expr_val(sink, p, 0u, &p) : wf_b1_v_none();
         if (wf_b1_ok(fc))
         {
             wf_sink_init_store(fc, ptr, wty, oty, v);
