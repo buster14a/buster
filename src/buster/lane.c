@@ -7,20 +7,17 @@
 #define _GNU_SOURCE
 #endif
 #include "lane_internal.h"
+#include "os.h"
 #include <assert.h>
-#include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
-#include <linux/futex.h>
 #include <sched.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
-#include <sys/syscall.h>
 #include <time.h>
-#include <unistd.h>
 // x86intrin.h has AMD's monitorx and mwaitx besides immintrin.h: lane_wait uses them where the build's target has mwaitx, __MWAITX__.
 #include <x86intrin.h>
 
@@ -86,9 +83,7 @@ uint64_t lane_wait_ticks(uint64_t now)
     if (result == 0)
     {
         result = BUSTER_LANE_MWAITX_TICKS;
-        struct timespec time;
-        clock_gettime(CLOCK_MONOTONIC, &time);
-        const uint64_t nanoseconds = (uint64_t)time.tv_sec * 1000000000ull + (uint64_t)time.tv_nsec;
+        const uint64_t nanoseconds = os_now_ns();
         if (thread_context.wait_origin_nanoseconds == 0)
         {
             thread_context.wait_origin_ticks = now;
@@ -126,7 +121,7 @@ uint32_t lane_sleep(uint32_t* word, uint32_t value)
         else
         {
             // Returns at once if the word is no longer `current`, and on a wake or a signal.
-            syscall(SYS_futex, word, FUTEX_WAIT_PRIVATE, current, 0, 0, 0);
+            os_futex_wait(word, current);
             thread_context.sleeps += 1;
             current = __atomic_load_n(word, __ATOMIC_ACQUIRE);
         }
@@ -142,11 +137,11 @@ uint32_t lane_sleep(uint32_t* word, uint32_t value)
 bool lane_cpus_short(void)
 {
     char text[128];
-    const int file = open("/proc/loadavg", O_RDONLY | O_CLOEXEC);
-    const ssize_t length = file >= 0 ? read(file, text, sizeof(text)) : -1;
+    const int file = os_open("/proc/loadavg", O_RDONLY | O_CLOEXEC, 0);
+    const long length = file >= 0 ? os_read(file, text, sizeof(text)) : -1;
     if (file >= 0)
     {
-        close(file);
+        os_close(file);
     }
     const uint64_t runnable = length > 0 ? arena_loadavg_runnable(text, (uint64_t)length) : 0;
     const bool result = runnable > lane_cpu_count();
@@ -215,7 +210,7 @@ void lane_publish(uint32_t* word, uint32_t value)
     const uint32_t previous = __atomic_exchange_n(word, value, __ATOMIC_RELEASE);
     if ((previous & 1u) != 0)
     {
-        syscall(SYS_futex, word, FUTEX_WAKE_PRIVATE, INT_MAX, 0, 0, 0);
+        os_futex_wake(word, INT_MAX);
     }
 }
 
@@ -229,7 +224,7 @@ void lane_advance(uint32_t* word)
     if ((previous & 1u) != 0)
     {
         __atomic_fetch_and(word, ~1u, __ATOMIC_RELAXED);
-        syscall(SYS_futex, word, FUTEX_WAKE_PRIVATE, INT_MAX, 0, 0, 0);
+        os_futex_wake(word, INT_MAX);
     }
 }
 
@@ -604,7 +599,7 @@ void lane_widen(void)
 uint32_t lane_cpu_count(void)
 {
     uint64_t mask[BUSTER_LANE_CPU_MASK_WORDS] = { 0 };
-    const long written = syscall(SYS_sched_getaffinity, 0, sizeof(mask), mask);
+    const long written = os_get_affinity(mask, sizeof(mask));
     const uint32_t words = written > 0 ? (uint32_t)((uint64_t)written / 8) : 0;
     uint32_t result = 0;
     for (uint32_t word = 0; word < words && word < BUSTER_LANE_CPU_MASK_WORDS; word += 1)
@@ -631,7 +626,7 @@ bool lane_pin(uint32_t cpu)
     if (cpu < BUSTER_LANE_CPU_MASK_WORDS * 64)
     {
         mask[cpu / 64] = 1ull << (cpu % 64);
-        result = syscall(SYS_sched_setaffinity, 0, sizeof(mask), mask) == 0;
+        result = os_set_affinity(mask, sizeof(mask)) == 0;
     }
     return result;
 }
@@ -652,7 +647,7 @@ uint32_t lane_team_wait(uint32_t* word, uint32_t value)
         }
         else
         {
-            syscall(SYS_futex, word, FUTEX_WAIT_PRIVATE, current, 0, 0, 0);
+            os_futex_wait(word, current);
             thread_context.sleeps += 1;
             current = __atomic_load_n(word, __ATOMIC_ACQUIRE);
         }
@@ -733,18 +728,18 @@ bool lane_team_start(LaneTeam* team, uint32_t capacity, const uint32_t* cpus)
         *team = (LaneTeam){
             .capacity = capacity,
             .owner = pthread_self(),
-            .process = getpid(),
+            .process = os_getpid(),
             .has_cpus = cpus != 0,
         };
         if (cpus != 0)
         {
             memcpy(team->cpus, cpus, capacity * sizeof(*cpus));
             uint64_t affinity[BUSTER_LANE_CPU_MASK_WORDS];
-            const bool saved = syscall(SYS_sched_getaffinity, 0, sizeof(affinity), affinity) > 0;
+            const bool saved = os_get_affinity(affinity, sizeof(affinity)) > 0;
             result = saved && lane_pin(cpus[0]);
             if (saved)
             {
-                result = syscall(SYS_sched_setaffinity, 0, sizeof(affinity), affinity) == 0 && result;
+                result = os_set_affinity(affinity, sizeof(affinity)) == 0 && result;
             }
         }
         uint32_t created = 1;
@@ -780,7 +775,7 @@ void lane_team_stop(LaneTeam* team)
 {
     if (team != 0 && thread_context.team == team && !thread_context.running)
     {
-        if (team->process != getpid())
+        if (team->process != os_getpid())
         {
             // fork copied the memory but not the other threads. There is no live group to signal or join here.
             thread_context.team = 0;
@@ -804,14 +799,14 @@ void lane_team_keep_scratch(LaneTeam* team)
 
 bool lane_team_run(LaneTeam* team, uint32_t count, void (*entry)(void* argument), void* argument, const uint32_t* cpus)
 {
-    bool result = !thread_context.running && team->process == getpid() && pthread_equal(team->owner, pthread_self()) &&
+    bool result = !thread_context.running && team->process == os_getpid() && pthread_equal(team->owner, pthread_self()) &&
                   count >= 1 && count <= team->capacity && entry != 0 && team->has_cpus == (cpus != 0);
     for (uint32_t i = 0; result && cpus != 0 && i < count; i += 1)
     {
         result = cpus[i] == team->cpus[i];
     }
     uint64_t affinity[BUSTER_LANE_CPU_MASK_WORDS];
-    const bool saved = result && cpus != 0 && syscall(SYS_sched_getaffinity, 0, sizeof(affinity), affinity) > 0;
+    const bool saved = result && cpus != 0 && os_get_affinity(affinity, sizeof(affinity)) > 0;
     result = result && (cpus == 0 || (saved && lane_pin(cpus[0])));
     if (result)
     {
@@ -847,7 +842,7 @@ bool lane_team_run(LaneTeam* team, uint32_t count, void (*entry)(void* argument)
     }
     if (saved)
     {
-        result = syscall(SYS_sched_setaffinity, 0, sizeof(affinity), affinity) == 0 && result;
+        result = os_set_affinity(affinity, sizeof(affinity)) == 0 && result;
     }
     return result;
 }
@@ -906,7 +901,7 @@ bool lane_run_cold(uint32_t count, void (*entry)(void* argument), void* argument
     if (started)
     {
         uint64_t affinity[BUSTER_LANE_CPU_MASK_WORDS] = { 0 };
-        const bool saved = cpus != 0 && syscall(SYS_sched_getaffinity, 0, sizeof(affinity), affinity) > 0;
+        const bool saved = cpus != 0 && os_get_affinity(affinity, sizeof(affinity)) > 0;
         pinned = cpus == 0 || (saved && lane_pin(cpus[0]));
         const Lane previous = thread_context.lane;
         const uint64_t taken = thread_context.taken;
@@ -924,7 +919,7 @@ bool lane_run_cold(uint32_t count, void (*entry)(void* argument), void* argument
         thread_context.lane = previous;
         if (saved)
         {
-            pinned = syscall(SYS_sched_setaffinity, 0, sizeof(affinity), affinity) == 0 && pinned;
+            pinned = os_set_affinity(affinity, sizeof(affinity)) == 0 && pinned;
         }
     }
     for (uint32_t i = 1; i < created; i += 1)
@@ -963,7 +958,7 @@ bool lane_run(uint32_t count, void (*entry)(void* argument), void* argument, con
 LaneSession* lane_session_current(void)
 {
     LaneSession* session = thread_context.session;
-    if (session != 0 && session->process != getpid())
+    if (session != 0 && session->process != os_getpid())
     {
         // fork copied this lane but not the others, as with a team (lane_team_stop): there is no group to meet here.
         thread_context.session = 0;
@@ -1005,11 +1000,11 @@ uint32_t lane_cores(const char* topology, const uint64_t* mask, uint32_t words)
             char path[256];
             char text[512];
             const int written = snprintf(path, sizeof(path), "%s/cpu%u/topology/core_cpus_list", topology, cpu);
-            const int fd = written > 0 && (uint32_t)written < sizeof(path) ? open(path, O_RDONLY | O_CLOEXEC) : -1;
-            const ssize_t length = fd >= 0 ? read(fd, text, sizeof(text)) : -1;
+            const int fd = written > 0 && (uint32_t)written < sizeof(path) ? os_open(path, O_RDONLY | O_CLOEXEC, 0) : -1;
+            const long length = fd >= 0 ? os_read(fd, text, sizeof(text)) : -1;
             if (fd >= 0)
             {
-                close(fd);
+                os_close(fd);
             }
             // The list's items, "a" or "a-b", up to a newline or its end; a list the buffer cuts, or with anything else,
             // is none. Its CPUs past the mask's don't count.
@@ -1049,7 +1044,7 @@ uint32_t lane_cores(const char* topology, const uint64_t* mask, uint32_t words)
 uint32_t lane_core_count(void)
 {
     uint64_t mask[BUSTER_LANE_CPU_MASK_WORDS] = { 0 };
-    const long written = syscall(SYS_sched_getaffinity, 0, sizeof(mask), mask);
+    const long written = os_get_affinity(mask, sizeof(mask));
     const char* topology = lane_process.topology != 0 ? lane_process.topology : "/sys/devices/system/cpu";
     return written > 0 ? lane_cores(topology, mask, (uint32_t)((uint64_t)written / 8)) : 1;
 }
@@ -1170,7 +1165,7 @@ uint32_t lane_session_run(LaneSession* session, uint32_t capacity, const uint32_
     {
         memset(session, 0, sizeof(*session));
         session->capacity = lanes;
-        session->process = getpid();
+        session->process = os_getpid();
         session->owner = pthread_self();
         session->entry = entry;
         session->argument = argument;
@@ -1192,7 +1187,7 @@ uint32_t lane_session_run(LaneSession* session, uint32_t capacity, const uint32_
             memcpy(session->cpus, cpus, lanes * sizeof(*cpus));
         }
         uint64_t affinity[BUSTER_LANE_CPU_MASK_WORDS];
-        const bool saved = cpus != 0 && syscall(SYS_sched_getaffinity, 0, sizeof(affinity), affinity) > 0;
+        const bool saved = cpus != 0 && os_get_affinity(affinity, sizeof(affinity)) > 0;
         bool valid = cpus == 0 || (saved && lane_pin(cpus[0]));
         uint32_t created = 1;
         if (lanes > 1 && !session->pending)
@@ -1267,7 +1262,7 @@ uint32_t lane_session_run(LaneSession* session, uint32_t capacity, const uint32_
         }
         if (saved)
         {
-            syscall(SYS_sched_setaffinity, 0, sizeof(affinity), affinity);
+            os_set_affinity(affinity, sizeof(affinity));
         }
         result = run_entry ? session->count : 0;
     }
