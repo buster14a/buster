@@ -5732,7 +5732,6 @@ static uint32_t wf_sink_local_decl_special_cold(WfB1SinkCtx* sink, const WfB1dDe
         {
             wf_fail_cold(eng, BUSTER_WF_INCOMPLETE_OBJECT);
         }
-        WfType declared = wf_type_make(v_wty, d->code);
         uint32_t init_s = p;
         uint32_t init_e = p;
         if (has_init)
@@ -5753,11 +5752,6 @@ static uint32_t wf_sink_local_decl_special_cold(WfB1SinkCtx* sink, const WfB1dDe
                 p = wf_sink_init_skip(kinds, p, semi);
             }
             init_e = p;
-            if (BUSTER_UNLIKELY((v_wty & BUSTER_WF_TY_ARRAY) != 0u && kinds[init_s] != WF_TOK_LBRACE))
-            {
-                // GNU C's compound literal of the array's type, which gives an array without a size its own, or a mistake (#6388).
-                (void)wf_array_literal_init_cold(eng, init_s, init_e, &declared);
-            }
         }
         if (has_init && ds->is_thread_local && wf_b1d_init_has_blockaddr(kinds, init_s, init_e))
         {
@@ -5765,7 +5759,7 @@ static uint32_t wf_sink_local_decl_special_cold(WfB1SinkCtx* sink, const WfB1dDe
         }
         else
         {
-            uint32_t final_wty = declared.word;
+            uint32_t final_wty = v_wty;
             const uint32_t sym = wf_b1d_add_static_local_global(fc, kinds, datas, v_id, &final_wty,
                                                                 has_init, init_s, init_e, req_align);
             if (v_id != 0u && sym != BUSTER_WF_IR_SYM_NONE)
@@ -5774,7 +5768,7 @@ static uint32_t wf_sink_local_decl_special_cold(WfB1SinkCtx* sink, const WfB1dDe
                 {
                     wf_b1_mark_thread_local(fc->mc, sym);
                 }
-                wf_b1_loc_bind(fc, v_id, UINT32_MAX, sym, final_wty, declared.code, v_oty, 2u);
+                wf_b1_loc_bind(fc, v_id, UINT32_MAX, sym, final_wty, d->code, v_oty, 2u);
                 wf_note_own_align(eng, own_align);
             }
         }

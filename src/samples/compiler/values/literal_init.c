@@ -80,6 +80,20 @@ int* li_address_list[] = (int*[]){ &li_behind_open, li_rows[1], (int[]){ 4, 5 } 
 Pointers li_pointers = { (int[2]){ 1, 2 }, (int[1]){ 3 }, (A[2]){ { 5, 6 } }, (A[1]){ { 7, 8 } }, 9 };
 size_t li_sizes[] = (size_t[]){ sizeof(li_open), sizeof(li_typedef), sizeof(li_long_text) };
 
+// GNU C's __extension__ before a literal and inside its parentheses, arrays without an element, and sizes from an earlier declaration.
+int li_extension[] = __extension__ (int[]){ 1, 2 };
+int li_extension_sized[3] = (__extension__ ((int[3]){ 3, 4 }));
+A li_extension_record = __extension__ (A){ 5, 6 };
+I4 li_extension_bits = __extension__ (F4){ 1 };
+Pointers li_extension_members = { __extension__ (int[2]){ 1, 2 }, 0, (__extension__ (A[2]){ { 3, 4 } }), 0, 7 };
+int li_none[] = (int[]){};
+int li_behind_none = 15;
+A li_no_records[] = (A[]){};
+A li_zero_record = (A){};
+extern int li_known_size[3];
+int li_known_size[] = (int[]){ 1, 2, 3 };
+int li_behind_known_size = 16;
+
 Z li_complex = (Z){ 1, 2 };
 Z li_from_int = (int){ 1 };
 Z li_from_cut = (int){ 1.5 };
@@ -87,6 +101,15 @@ static Z li_from_float = (float){ 0.1 };
 Z li_from_narrow = (ZF){ 0.1 };
 ZF li_from_wide = ((Z){ 0.1 });
 _Thread_local Z li_thread_complex = (long){ 3 };
+
+// What one value of a list fills: a whole complex number, a vector of any type of its size, and a structure of the element's type.
+Z li_complexes[] = (Z[]){ 1, { 2, 3 }, (int){ 4 }, (ZF){ 5, 6 } };
+int li_behind_complexes = 17;
+Z li_two_complexes[2] = (Z[]){ 1, 2 };
+I4 li_vectors[] = (I4[]){ (F4){ 1 }, (I4){ 2 }, { 3 }, __extension__ (F4){ 4 } };
+int li_behind_vectors = 18;
+A li_mixed[] = (A[]){ (A){ 1, 2 }, 3, 4, { 5 }, __extension__ (A){ 6 } };
+int li_behind_mixed = 19;
 
 static const A li_source = (A){ 21, 22 };
 static const Z li_complex_source = (int){ 2.5 };
@@ -131,6 +154,14 @@ void li_locals(void)
     static Open open = (Open){ 6, 7 };
     static char texts[][3] = (char[][3]){ "ab", "c" };
     static I4 bits = (F4){ 1, 2 };
+    static int extension[] = __extension__ (int[]){ 8, 9 };
+    static A record = __extension__ (A){ 3 };
+    static int none[] = (int[]){};
+    static int behind_none = 81;
+    DUMP(extension);
+    DUMP(record);
+    DUMP(none);
+    DUMP(behind_none);
     DUMP(counted);
     DUMP(longer);
     DUMP(behind);
@@ -141,12 +172,25 @@ void li_locals(void)
     DUMP(bits);
 }
 
+// The same count for automatic arrays, whose size decides where the next object lies.
+int li_automatic_counts(F4 v, A a)
+{
+    I4 vectors[] = { (F4){ 1 }, v, { 3 } };
+    A records[] = { a, 3, 4, __extension__ (A){ 5, 6 }, a };
+    int behind = 7;
+    return (int)(sizeof(vectors) + sizeof(records)) * 1000 + vectors[2][0] * 100 + records[3].b * 10 + behind;
+}
+
 // buster-opt leaves a complex value and an automatic array from a literal to -O0's code. They have a function of their own, so that the static
 // objects above take B1's.
 void li_unoptimized(void)
 {
     static Z complex = (int){ 4.5 };
+    static Z complexes[] = { 1, 2, 3 };
+    const Z automatic[] = { 4, { 5, 6 }, 7 };
     const int open[] = (const int[]){ 1, 2, 3 };
+    DUMP(complexes);
+    DUMP(automatic);
     DUMP(complex);
     DUMP(open);
 }
@@ -200,6 +244,17 @@ void li_run(void)
     DUMP(li_from_const);
     DUMP(li_ranges);
     DUMP(li_sizes);
+    DUMP(li_extension);
+    DUMP(li_extension_sized);
+    DUMP(li_extension_record);
+    DUMP(li_extension_bits);
+    printf("%d %d %d\n", li_extension_members.p[0][1], li_extension_members.q[0][0].b, li_extension_members.k);
+    DUMP(li_none);
+    DUMP(li_behind_none);
+    DUMP(li_no_records);
+    DUMP(li_zero_record);
+    DUMP(li_known_size);
+    DUMP(li_behind_known_size);
     DUMP(li_complex);
     DUMP(li_from_int);
     DUMP(li_from_cut);
@@ -209,6 +264,14 @@ void li_run(void)
     DUMP(li_thread_complex);
     DUMP(li_read_back);
     DUMP(li_complex_back);
+    DUMP(li_complexes);
+    DUMP(li_behind_complexes);
+    DUMP(li_two_complexes);
+    DUMP(li_vectors);
+    DUMP(li_behind_vectors);
+    DUMP(li_mixed);
+    DUMP(li_behind_mixed);
+    printf("%d\n", li_automatic_counts((F4){ 2 }, (A){ 8, 9 }));
     DUMP(li_behind_nested);
     DUMP(li_behind_nested_twice);
     DUMP(li_behind_strings);
