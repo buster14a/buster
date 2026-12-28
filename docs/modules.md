@@ -386,11 +386,13 @@ Until Mod 4 brings the build table, `base_unity.c` puts the base into each progr
 
 **`build/compiler` is four units that share state.** The modules don't know of it, and have no line with `BUSTER_UNIT`:
 
-- **One unit defines the shared variables, and the other three declare them.** They stand in `arena_state.c` and
+- **One unit defines the shared variables, and the other three declare them.** They stand in `os.c`, `arena_state.c` and
   `lane_state.c`, which `base_unity.c` includes in the unit of `main` alone, and in every program that is one file. A
   weak definition in each unit wouldn't do: thread-local data would take its space once per unit.
-- **There are 17 of them,** and 19 in sanitizer builds, with the two switches that let a test limit threads and memory.
+- **There are 19 of them,** and 21 in sanitizer builds, with the two switches that let a test limit threads and memory.
   `arena` and `lane` have one each, since `arena` may not use `lane`.
+- **The two of `os.c` are the benchmarks' too.** The C library starts once in a process,
+  while a benchmark has an arena and lanes of its own.
 - **The three variables of `exit_helper` are each unit's own.**
 - **The report of the threads,** which runs at the end of the process, stands in the unit of `main`.
 - **Mod 4 puts the variables back** into the `.c` files.
