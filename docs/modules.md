@@ -7,7 +7,8 @@ it may use, and who is responsible for the state that they share.
 **Status.** The base is made of modules since [Mod 3b](#mod-3-the-base). For the linker and the compiler
 [`src/buster/tools/ci/modules.txt`](../src/buster/tools/ci/modules.txt), the table that [the check](#the-check) reads,
 describes today's files, and says of each definition that is to move where it goes. So the design is held against the
-code that there is. Next is Mod 3c.
+code that there is. The base and the linker reach the system through [`os.h`](hosts.md#the-system-layer) alone since
+Mod 3c. Next is Mod 4.
 
 **Numbers** are from `main` at `465eeffff` (December 25, 2026). The check ran with the pinned clang 23.1.4, and the
 trial's builds are clang 23.1.8's. [The record](#evidence) has every name behind the numbers.
@@ -112,7 +113,7 @@ them. Mod 2 gives whole files their new names, and Mod 3 to 5 cut out the parts.
 | `json` | Reads JSON | `src/buster/json.c` | `json.{h,c}` |
 | `isa` | The CPU features that a build needs, and the only way to the vector headers | `isa.h` | `isa.h` |
 | `cpu` | The check at the start: which version this CPU runs | `cpu.h` | `cpu.{h,c}` |
-| `os` | System calls, and the C library's late start. The clock from Mod 3c on | `os.h` | `os.{h,c}` |
+| `os` | System calls, the clock, and the C library's late start | `os.h` | `os.{h,c}` |
 | `file` | Reads a file | part of `core.c` | `file.{h,c}` |
 | `arena` | Reserved and committed memory | part of `lane.c` | `arena.{h,c}`, `arena_internal.h` |
 | `lane` | Threads that run one function together, their barriers and scratch arenas | `lane.c` | `lane.{h,c}`, `lane_internal.h` |
@@ -126,7 +127,7 @@ them. Mod 2 gives whole files their new names, and Mod 3 to 5 cut out the parts.
 **Three modules of [the layout](structure.md#layout-and-modules) can't be cut out of a file,** so they aren't in the
 table yet. `system.h` and `process` come with Mod 4, which has the build and the test programs that need them, and
 `elf.h` with Host 6. A header for time, for hashes or for CRC-32 isn't needed: compiler and linker share only tiny
-functions, and the clock goes into `os.h`.
+functions, and the clock is in `os.h`.
 
 ### Linker
 
@@ -473,7 +474,7 @@ build/module-tests build/modules-out arena os -- -march=native -fsanitize=addres
 
 ### The last part: `buster-ld` on `os.h`
 
-3c changes `buster-ld`'s code, so other proofs take the place of `same-code` there:
+3c changed `buster-ld`'s code, so other proofs took the place of `same-code` there:
 
 - **What it links stays the same.** `wf_bench --linker outputs` links the ten inputs of the full comparison directly,
   through the daemon, and by the client's fallback, and compares the files with the parent's.
@@ -588,11 +589,16 @@ build/modules --self-test src/tests/tools/ci/modules
   array of it is one, and between areas any pointer is.
 - **A write through a pointer** that a function has kept. The place where it got the pointer counts as a write.
 
+**It also refuses [ways past `os.h`](hosts.md#past-osh).** The table's line `way` names the module that alone may reach
+the system, and the areas where that counts, `calls` the C library's functions that reach it, and `past` the exceptions
+with a reason each. A call counts by the name of a function that the program has no body of, whoever declares it, and so
+does a `syscall` instruction. An exception that nothing needs any more is a problem too.
+
 **CI runs it** for the base, in the static analyzer's job, also over the sanitizer builds, where `arena` uses more. The
-other areas follow with Mod 4 and 5. From Mod 3c on it refuses [ways past `os.h`](hosts.md#past-osh). For that it has to
-look at calls before it drops the functions that no line of its table names, as it does today. The library is 43 MB
-compressed and 207 MB on disk. It comes with [the reduced toolchain](hosted-toolchain.md#reduced-inputs-5967), and only
-this job unpacks it (`BUSTER_HOSTED_LIBCLANG=1`).
+other areas follow with Mod 4 and 5. But who may reach the system is `os`'s rule, so there it covers the linker already.
+The library is 43 MB compressed and 207 MB on disk. It comes with
+[the reduced toolchain](hosted-toolchain.md#reduced-inputs-5967), and only this job unpacks it
+(`BUSTER_HOSTED_LIBCLANG=1`).
 
 ## How it was proven
 
