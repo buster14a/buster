@@ -502,6 +502,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "attr_front", true },
     { "attr_init", true },
     { "attr_place", true },
+    { "atomic_128", true },
     { "atomic_layout", true },
     { "atomic_members", true },
     { "atomic_objects", true },
@@ -1326,6 +1327,48 @@ static const WfVlRow wf_vl_atomic_functions[] = {
     { "void g(_Atomic __int128 *p) { *p += 1; }\n__int128 f(__int128 *p) { return __atomic_fetch_add_16(p, 1, 5); }", "'__atomic_fetch_add_16'", false },
     { "__int128 g(_Atomic __int128 *p) { return *p; }\nvoid __atomic_load(unsigned long, const void *, void *, int);\nvoid f(int *p, int *q) { __atomic_load(4, p, q, 5); }", NULL, true },
     { "void __atomic_load(unsigned long, const void *, void *, int);\nvoid f(int *p, int *q) { __atomic_load(4, p, q, 5); }\n__int128 g(_Atomic __int128 *p) { return *p; }", NULL, true },
+};
+
+// Operand types that __atomic_* value builtins must refuse on both drivers instead of silently emitting a narrower access (#6679),
+// plus valid controls (including 16-byte integers and confirming libatomic's *_16 calls don't declare those names).
+static const WfVlRow wf_vl_atomic_operands[] = {
+    { "struct S16 { long a, b; }; struct S16 f(struct S16 *p) { return __atomic_load_n(p, 0); }", "atomic builtin operand type is not supported", false },
+    { "struct S16 { long a, b; }; void f(struct S16 *p, struct S16 v) { __atomic_store_n(p, v, 0); }", "atomic builtin operand type is not supported", false },
+    { "struct S16 { long a, b; }; struct S16 f(struct S16 *p, struct S16 v) { return __atomic_exchange_n(p, v, 0); }", "atomic builtin operand type is not supported", false },
+    { "struct S16 { long a, b; }; _Bool f(struct S16 *p, struct S16 *e, struct S16 d) { return __atomic_compare_exchange_n(p, e, d, 0, 0, 0); }", "atomic builtin operand type is not supported", false },
+    { "struct S16 { long a, b; }; void f(struct S16 *p) { (void)__atomic_fetch_add(p, 1, 0); }", "atomic builtin operand type is not supported", false },
+    { "struct S4 { int a; }; struct S4 f(struct S4 *p) { return __atomic_load_n(p, 0); }", "atomic builtin operand type is not supported", false },
+    { "struct S24 { long a, b, c; }; struct S24 f(struct S24 *p) { return __atomic_load_n(p, 0); }", "atomic builtin operand type is not supported", false },
+    { "long double f(long double *p) { return __atomic_load_n(p, 0); }", "atomic builtin operand type is not supported", false },
+    { "void f(long double *p, long double v) { __atomic_store_n(p, v, 0); }", "atomic builtin operand type is not supported", false },
+    { "long double f(long double *p, long double v) { return __atomic_exchange_n(p, v, 0); }", "atomic builtin operand type is not supported", false },
+    { "_Bool f(long double *p, long double *e, long double d) { return __atomic_compare_exchange_n(p, e, d, 0, 0, 0); }", "atomic builtin operand type is not supported", false },
+    { "long double f(long double *p) { return __atomic_fetch_add(p, 1, 0); }", "atomic builtin operand type is not supported", false },
+    { "__float128 f(__float128 *p) { return __atomic_load_n(p, 0); }", "atomic builtin operand type is not supported", false },
+    { "void f(__float128 *p, __float128 v) { __atomic_store_n(p, v, 0); }", "atomic builtin operand type is not supported", false },
+    { "__float128 f(__float128 *p, __float128 v) { return __atomic_exchange_n(p, v, 0); }", "atomic builtin operand type is not supported", false },
+    { "_Bool f(__float128 *p, __float128 *e, __float128 d) { return __atomic_compare_exchange_n(p, e, d, 0, 0, 0); }", "atomic builtin operand type is not supported", false },
+    { "__float128 f(__float128 *p) { return __atomic_fetch_add(p, 1, 0); }", "atomic builtin operand type is not supported", false },
+    { "typedef int V4 __attribute__((vector_size(16))); V4 f(V4 *p) { return __atomic_load_n(p, 0); }", "atomic builtin operand type is not supported", false },
+    { "typedef int V4 __attribute__((vector_size(16))); void f(V4 *p, V4 v) { __atomic_store_n(p, v, 0); }", "atomic builtin operand type is not supported", false },
+    { "double _Complex f(double _Complex *p) { return __atomic_load_n(p, 0); }", "atomic builtin operand type is not supported", false },
+    { "void f(void *p) { (void)__atomic_load_n(p, 0); }", "atomic builtin operand type is not supported", false },
+    { "void f(void *p) { __atomic_store_n(p, 1, 0); }", "atomic builtin operand type is not supported", false },
+    { "int f(int x) { return __atomic_load_n(x, 0); }", "atomic builtin requires a pointer to an object", false },
+    { "void f(int x) { __atomic_store_n(x, 1, 0); }", "atomic builtin requires a pointer to an object", false },
+    { "int f(int x) { return __atomic_fetch_add(x, 1, 0); }", "atomic builtin requires a pointer to an object", false },
+    { "int f(int (*fp)(void)) { return __atomic_load_n(fp, 0); }", "atomic builtin requires a pointer to an object", false },
+    { "float f(float *p) { return __atomic_fetch_add(p, 1.0f, 0); }", "atomic builtin operand type is not supported", false },
+    { "double f(double *p) { return __atomic_fetch_or(p, 1, 0); }", "atomic builtin operand type is not supported", false },
+    { "_Bool f(float *p, float *e, float d) { return __atomic_compare_exchange_n(p, e, d, 0, 0, 0); }", "atomic builtin operand type is not supported", false },
+    { "unsigned __int128 g(unsigned __int128 *p) { return __atomic_load_n(p, 0); }\nunsigned __int128 f(unsigned __int128 *p) { return __atomic_load_16(p, 0); }", "'__atomic_load_16'", false },
+    { "unsigned __int128 f(unsigned __int128 *p) { return __atomic_load_16(p, 0); }\nunsigned __int128 g(unsigned __int128 *p) { return __atomic_load_n(p, 0); }", "'__atomic_load_16'", false },
+    { "void g(unsigned __int128 *p, unsigned __int128 v) { __atomic_store_n(p, v, 0); }\nvoid f(unsigned __int128 *p, unsigned __int128 v) { __atomic_store_16(p, v, 0); }", "'__atomic_store_16'", false },
+    { "void f(unsigned __int128 *p, unsigned __int128 v) { __atomic_store_16(p, v, 0); }\nvoid g(unsigned __int128 *p, unsigned __int128 v) { __atomic_store_n(p, v, 0); }", "'__atomic_store_16'", false },
+    { "unsigned __int128 f(unsigned __int128 *p, unsigned __int128 v) { __atomic_store_n(p, v, 0); return __atomic_fetch_add(p, v, 0) + __atomic_load_n(p, 0); }", NULL, true },
+    { "float f(float *p, float v) { __atomic_store_n(p, v, 0); return __atomic_load_n(p, 0); }", NULL, true },
+    { "void *f(void **p) { return __atomic_load_n(p, 0); }", NULL, true },
+    { "int (*f(int (**pp)(void)))(void) { return __atomic_load_n(pp, 0); }", NULL, true },
 };
 
 static const WfVlRow wf_vl_vector[] = {
@@ -3021,6 +3064,8 @@ static const WfVlGroup wf_vl_groups[] = {
     // So with the names of the atomic families; a program that declares such a function itself may call it.
     { "unknown_atomic", BUSTER_WF_VL_ROWS(wf_vl_atomic_builtins), .clang = WF_VL_CLANG_UNASKED, .pattern = "unknown builtin" },
     { "unknown_atomic, beside the engine's", BUSTER_WF_VL_ROWS(wf_vl_atomic_functions), .clang = WF_VL_CLANG_UNASKED, .pattern = "unknown builtin", .unoptimized = true },
+    { "atomic_builtin_operands", BUSTER_WF_VL_ROWS(wf_vl_atomic_operands), .clang = WF_VL_CLANG_UNASKED,
+      .pattern = "atomic builtin (operand type is not supported|requires a pointer to an object)|unknown builtin" },
     // Unsupported vector element types for `/`, `%`, `/=` and `%=`, and wider-lane (`__int128`, long double, `__float128`)
     // shifts and comparisons (including comparison result type inference in `sizeof`). clang accepts the __int128 cases, long
     // double divisions and long double/__float128 comparisons; it rejects floating-point `%` and long double/__float128
