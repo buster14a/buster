@@ -320,6 +320,12 @@ compiler/rad
   needs    x86-64
   today    wf_gates rad
 
+compiler/libraries
+  proves   zlib, libpng and PCRE2 as static archives give frozen results from both paths, through both linkers
+  owner    runner
+  needs    x86-64
+  today    wf_gates libraries
+
 compiler/skipped-tokens
   proves   The tokens that the compiler steps over are the reviewed ones
   owner    runner
@@ -794,10 +800,20 @@ ci/nightly
   today    nightly-backfill.yml test: Test the decisions, and the glue against fixtures, without network access
   today    nightly-backfill.yml dry-run: Harvest and plan without dispatching
 
+ci/nightly-incident
+  proves   The nightly's failed attempts are grouped by their first failing step, and a cooldown's replay defers only proven failures
+  owner    ci
+  today    9700x.yml glue fixture: nightly-incident
+
 ci/nightly-observer
   proves   The observer judges each night from what it can read
   owner    ci
   today    nightly-observe.yml test: Test calendar decisions and bounded read-only collection
+
+ci/queue-conflicts
+  proves   A pull request's conflict with a queued change is found by Git's own merge, with nothing checked out or run
+  owner    ci
+  today    9700x.yml glue fixture: queue-conflicts
 
 ci/timings
   proves   CI's own times are read and summed

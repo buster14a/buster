@@ -541,7 +541,7 @@ compiler; three items, `r1` to `r3`, each running its shard of
 compiler tree, and `fw1`, the Wavefront C17 fuzzer built and run with clang for
 the explicit vector target; both have planted crash-replay proofs; see
 "In-process coverage-guided fuzzing"), and `wavefront` (`9700x.yml`'s Wavefront
-gate items, #5466, #5467: `w1` and `w2`, which share `wf_gates`' fourteen gates
+gate items, #5466, #5467: `w1` and `w2`, which share `wf_gates`' fifteen gates
 (#5966), and `m1` and
 `t1`, its MemorySanitizer and ThreadSanitizer gates where the caller's
 `configurations` adds them; see "Wavefront gates on hosted runners").
@@ -2272,13 +2272,13 @@ qualification can start.
 
 ## Wavefront gates on hosted runners
 
-The wavefront compiler's fourteen default gates (`src/tests/compiler/gates.c`, [guide](commands/wavefront.md#wf_gates)) run on
+The wavefront compiler's fifteen default gates (`src/tests/compiler/gates.c`, [guide](commands/wavefront.md#wf_gates)) run on
 every pull request and merge-queue candidate that changes code, and on every other run whose hosted rows run (#5466):
 9700x.yml's `wavefront` job, `Wavefront gates`, beside the rows, is drawn.yml's `wavefront` row, whose items `w1`
 and `w2` draw an AVX-512 runner each as the rows' items do ([the vector row](#the-vector-row)); a pull request therefore draws three
 items, `n1`, `w1` and `w2`, 3 candidates each. Where the test job runs the sanitizer configurations (merge-queue candidates
 and the full scope), `drawn.yml`'s `configurations` input switches the `wavefront` row to `wavefront memory thread`
-(#5467): `w1` and `w2` (the fourteen gates, now with LeakSanitizer enabled in `san`), `m1` (`wf_gates --only msan,equiv`:
+(#5467): `w1` and `w2` (the fifteen gates, now with LeakSanitizer enabled in `san`), `m1` (`wf_gates --only msan,equiv`:
 MemorySanitizer with origins over `--test`, every corpus and the preamble pool's fixtures; and the plain drivers'
 [machine code against clang's](commands/wavefront-equiv.md), here because `m1`
 ended first of its row, at 150 s, about 120 s before the last one, on 24 December 2026) and `t1` (`wf_gates --only tsan,csmith,number,gen`:
@@ -2295,8 +2295,8 @@ apply as on the linker sanitizer items. The `w1` and `w2` items build `wf_gates`
 
 ```sh
 "$RUNNER_TEMP/fetch-pinned" wavefront "$RUNNER_TEMP/wavefront-inputs"
-# w1 keeps the three drivers for the comparison. w2 uses --only build,opt,san without --keep-tmp.
-"$RUNNER_TEMP/wf_gates" --except opt,san --keep-tmp --arch vector --inputs "$RUNNER_TEMP/wavefront-inputs" --clang "$(command -v clang)" \
+# w1 keeps the three drivers for the comparison. w2 uses --only build,opt,san,calls without --keep-tmp.
+"$RUNNER_TEMP/wf_gates" --except opt,san,calls --keep-tmp --arch vector --inputs "$RUNNER_TEMP/wavefront-inputs" --clang "$(command -v clang)" \
   --tmp /dev/shm/wf_gates --require-qemu
 ```
 
@@ -2305,14 +2305,15 @@ On the same AVX-512 runner, w1 also runs `--only build --arch v3 --linker clang`
 directories. The [offline comparison of w1 and the AVX2 shards](ci-wavefront-builds.md)
 records which compiles repeat and what each item must still prove (#6507).
 
-**Two items (#5966).** One item ran every gate until 22 December 2026, when it was the job that a pull request waited
-for: compiling took more than half of its CPU time. `w2` runs `opt`, the optimizing compiler's `wf_opt_*` suites, and
-`san`. For their vector builds, `wf_gates` compiles only what the selected gates use. Both items build just one
-program in common, `wf_opt_corpus_test`, for `sqlite` on w1 and `opt` on w2. `w1` names what it leaves out, so a
-new default gate runs there unless it is given to `w2`. `src/buster/tools/ci/changes.c` checks the two lists.
-In a 4-CPU container the two took 115 s and 69 s, and the whole
-run 193 s.
-
+**Two items (#5966).** While `w1` also builds the AVX2 comparison, `w2` runs the optimizer suites
+(`opt`), `san` and every generated caller/callee pairing (`calls`). This costs two extra vector builds
+on `w2` for `buster-cc` and `buster-opt`. Each item still builds `wf_opt_corpus_test` for its own tests.
+The AVX2 items have no second comparison build. `calls` stays on `v3-1` to share both C drivers with
+`self`. The C++ checks run on `v3-2` alongside `opt` and `san`. Only `cxx` uses its three builds
+(the static driver, the sanitized driver and the checker), so they all move with it.
+`w1` and `v3-1` name what they leave out. A new default gate runs on both until assigned elsewhere.
+`src/buster/tools/ci/changes.c` checks both splits and rejects missing or repeated `calls` on vector
+and `cxx` on AVX2.
 
 `--arch vector` builds the drivers, the ASan+UBSan driver with the label check and `buster-ld` for build.sh's
 `print-host-flags` target, which every drawn runner runs; the gates' executables link with that `buster-ld`. The `skip`
@@ -2330,7 +2331,7 @@ main one, when its caller passes `wavefront: true`; `src/buster/tools/ci/hosted-
 the apt closure of setup-hosted.c's packages and the RAD Debugger's build packages (pkg-config, FreeType, X11, Xext,
 Xfixes, Xrandr, GL, EGL), `qemu-user`'s `qemu-x86_64` for the start check on CPUs without AVX-512, Csmith for the `csmith` gate, and in its `ci`
 directory the corpora `fetch-pinned wavefront` reads through their pins (the
-frozen SQLite and musl archive, c-testsuite's commit, Lua 5.4.8's archive and the RAD Debugger's commit), about 22 MB.
+frozen SQLite and musl archive, c-testsuite's commit, Lua 5.4.8's archive and the commits of the RAD Debugger, zlib, libpng and PCRE2), about 32 MB.
 It is an artifact of its own, `wavefront-inputs-RUN-ATTEMPT`, so that no other job downloads or installs it; main's
 daily run of the preparation seeds its two caches. The item reads it with `BUSTER_CI_OFFLINE=1`: a missing or altered
 input fails, and nothing is fetched. `hosted-inputs-drill.yml` sets the item up and reads its corpora with Ubuntu's
@@ -2455,6 +2456,17 @@ claim binds one worker to the receipt. The native jobs have read-only repository
 permissions; only hosted jobs can post comments or cancel superseded optional
 workers. `bench-report.yml` is a distinct completion workflow, avoiding a
 workflow-trigger loop and reporting cancellations as well as successes.
+
+**A comment that asks for nothing starts no reader** (#6529). Its command run
+is skipped, so its worker is too, and the worker's definition on `main` then
+ends the run's title with `no-request-v1`. `bench-report.yml` leaves its job out
+only for a first attempt of a worker that was skipped and has that marker. The
+marker needs the *first* attempt of the command to have been skipped, and the
+reader accepts a request only from a first attempt that succeeded, so there was
+nothing for it to find. A skipped worker alone doesn't prove that: running an
+accepted command again starts a worker that skips, and its reader can still end
+the request that the first attempt accepted. Every other title, one from
+before the marker too, and every other result keeps the reader.
 
 The worker extracts the existing scripts from the **pinned trusted**
 `.github/workflows/9700x.yml`, using a deliberately limited parser that rejects

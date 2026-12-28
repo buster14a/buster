@@ -7,7 +7,7 @@ it may use, and who is responsible for the state that they share.
 **Status.** Only [the check](#the-check) and its table,
 [`src/buster/tools/ci/modules.txt`](../src/buster/tools/ci/modules.txt), are built. The table describes today's files,
 and says of each definition that is to move where it goes. So the design is held against the code that there is.
-[Mod 3](#mod-3-the-base) is next. Its three pull requests make the base's modules.
+[Mod 3](#mod-3-the-base) is on its way: the tool for it is built (3a), and no definition has moved yet.
 
 **Numbers** are from `main` at `465eeffff` (December 25, 2026). The check ran with the pinned clang 23.1.4, and the
 trial's builds are clang 23.1.8's. [The record](#evidence) has every name behind the numbers.
@@ -368,8 +368,10 @@ are judged apart:
 the eight corpora at `-O0`, `buster-opt` on them at `-O2`, `buster-cxx` on its `headers`, and `buster-ld` and
 `buster-ldc` by the linker's comparison. Each has to stay within 1%. Build times are compared in both.
 
-**Mod 3 needs no hold and no receipt,** unlike Mod 2, 4, 5 and 8. It touches few files, and none that an open pull
-request changed on December 28 is taken apart.
+**Mod 3 needs no hold and no receipt,** unlike Mod 2, 4, 5 and 8, because it touches few files. But others go on changing
+them, such as `os.h` in [#6625](https://github.com/buster14a/buster/pull/6625). So the proofs of a trial don't count for the
+merge. 3b takes the files apart again on the `main` that it merges into, accounts for the definitions there, and tries the
+merge of every open branch that changes one of these files.
 
 ### Programs that are still one file
 
@@ -395,8 +397,8 @@ reads it, and a second thread finds state of its own.
 
 ### How definitions move
 
-[`restructure`](commands/restructure.md) learns to move definitions, from a committed list beside its map,
-`restructure.names`. It needs no libclang, so every session can bring its branch over.
+[`restructure`](commands/restructure.md) moves them, from a committed list beside its map, `restructure.names`. It needs no
+libclang, so every session can bring its branch over.
 
 - **The list** says which names go to which file. In a header a function or a variable is only declared, and its
   definition goes to the module's `.c`. It also has the top of each new file, what an `#include` of an old file becomes,
@@ -421,21 +423,22 @@ Mod 4 and 5 use the same tool. There `modules` writes the list from the uses tha
 ### Every definition is accounted for
 
 `same-code` sees five programs. A function that they don't use, or one that only sanitizer builds have, could get lost
-without a trace. So 3a brings a second proof:
+without a trace. So there is a second proof ([how to run it](commands/restructure.md#try-a-move)):
 
-- **`modules raw` says what each item contributes.** Today it prints the same row for a prototype and for a body. A
-  function has a body or is a prototype. A variable is declared `extern`, or defined tentatively, or initialized. A type
+- **`modules raw` says what each item contributes.** A function has a body or is a prototype. A variable is declared `extern`, or defined tentatively, or initialized. A type
   has its body or only its name. Macros and assertions are kinds of their own.
 - **`restructure account` compares these lists** of the tree before and after the move. It only reads them. In each build,
   every definition has to be there again exactly once: of the same kind, in the file that the list of names gives, and
-  with the same text but for the words that the move takes off. Declarations don't count as definitions.
+  with the same text, byte for byte. What the move itself takes off is taken off the old text first, by the tool's own
+  routine, and nothing else may differ: no blank in a string, no indentation, no `static` of a local variable.
+  Declarations don't count as definitions.
 - **A variable that units share has exactly one owner among them,** by its name and for each kind of build.
 - **The tool's own cut has to agree with clang,** piece by piece, on the name and on what it contributes. Two definitions
   of one name count apart, such as the two of `wf_sys_call6`. A piece that clang never sees needs a line with the reason.
   Today that is one, a branch of `os.h` for GCC. What is changed by hand gets such a line too.
 
-**The builds** are the shipped programs, `build/compiler`'s units, a benchmark and a tool, plain and under each sanitizer,
-and the engine as the static analyzer sees it.
+**The builds** are those of `modules.txt` and of `modules-builds.txt` beside it: `buster-ld` and `buster-cc` under each
+sanitizer, the engine as the static analyzer sees it, `build/compiler`'s units, plain and with ASan, and a benchmark.
 
 ### Their tests
 
@@ -462,7 +465,17 @@ and the engine as the static analyzer sees it.
 
 ### Tried before it was decided
 
-A script did the move of `lane.c`, and clang judged the result ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/base-modules-trial-6269-2026-12-28)):
+**The tool of 3a** has made the whole move in a trial, on `87f7c0909`
+([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/definitions-move-tool-6269-2026-12-28)).
+The changes by hand that clang needs were a script's.
+
+| | |
+| --- | --- |
+| Definitions, over 26 builds | 5,514, each there again once, where the list says, with its text byte for byte. 17 and 19 shared variables, each with one owner |
+| The 26 open pull requests of that hour | 23 give the same files whether they come over the move, or merge first and are moved then. The other three have conflicts with `main` itself |
+| The 113 commits that had changed `lane.c`, moved before and after | No changed line is lost. In 48 of them something changes that has no place after the move, and there `merge` stops |
+
+**Before that,** a script did the move of `lane.c` alone, and clang judged the result ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/base-modules-trial-6269-2026-12-28)):
 
 | | |
 | --- | --- |
@@ -541,6 +554,7 @@ build/modules check --before /tmp/parents-modules.txt
 build/modules offers buster-cc # what each module offers, by name, with its users and programs
 build/modules state WfEngine      # each field with its owner, writers and readers
 build/modules circles             # the circles and hooks behind their reasons, last those that lack a line
+build/modules raw buster-ld       # each definition and declaration with what it gives, and each use, for a script
 build/modules --self-test src/tests/tools/ci/modules
 ```
 
@@ -594,10 +608,10 @@ inside functions, or the program doesn't link. The document has the new form.
 ### Open
 
 - **The step's own pull requests** prove the same again, on the code of their day, and run the whole inventory.
-- **Speed is not timed.** The machine code is the same, and so is its order in the file.
-- **Build times are not measured** for the modules. Mod 4 and 5 compare them with their parents.
-- **The trial's script** is no tool of this repository. Mod 3a brings one that moves definitions, written in C, and
-  that [converts branches](#how-definitions-move).
+- **The first trial timed nothing,** neither speed nor builds. The machine code was the same, and so was its order in the
+  file. [Mod 3b and 3c](#mod-3-the-base) do time: every program with a hot function that has moved, and the builds.
+- **The first trial's script** is no tool of this repository. [`restructure`](commands/restructure.md) is, and it
+  [converts branches](#how-definitions-move) too.
 - **No module has a test of its own yet.** In the trial each compiles alone, but it is only linked with all others.
 
 ## Evidence

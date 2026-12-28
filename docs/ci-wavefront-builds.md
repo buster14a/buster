@@ -4,8 +4,12 @@
 12 of w1's 24 secondary compiles matched v3-2 locally. Separate hosted jobs do not yet
 supply enough evidence to omit any of them. [Issue #6507](https://github.com/buster14a/buster/issues/6507)
 and the [27 December handoff](https://github.com/buster14a/buster/issues/6269#issuecomment-8116738331)
-set the coverage and timing targets. [The hosted gates](ci.md#wavefront-gates-on-hosted-runners)
-are unchanged.
+set the coverage and timing targets.
+
+The measurements and slot owners below describe Mod 2. In the
+[current split](ci.md#wavefront-gates-on-hosted-runners), `calls` runs on w2 and the AVX2
+C++ builds (slots 18, 19 and 20) run on v3-2. The comparison still builds all 24 slots.
+Before using this plan, check which builds still match and when their results become available.
 
 ## What repeats
 
@@ -163,8 +167,9 @@ complete attempt without automatically starting one. Today's qualification rules
 | Code PR | w1 and w2 | v3-1 and v3-2 | Plain vector tests, analyzer, policy, selected glue and performance readers |
 | Candidate | w1, w2, m1 and t1 | v3-1 to v3-5 | Plain, address, thread and memory vector tests, analyzer, policy, glue, readers, both fuzz items and applicable auxiliary jobs |
 
-- w1 and v3-1 keep `build,self,tile,ctest,sqlite,lua,musl,rad,skip,objcheck,cxx,calls`. w2 and
-  v3-2 keep `build,opt,san`. Both vector-layer checks stay, including the AVX-512 requirement on w1.
+- Keep `build,self,tile,ctest,sqlite,lua,musl,rad,libraries,skip,objcheck` on w1 and v3-1, and
+  `build,opt,san` on w2 and v3-2. Keep `cxx` on w1 and v3-2, and `calls` on w2 and v3-1.
+  Both vector-layer checks stay, including the AVX-512 requirement on w1.
   Across the 20 gate names keep all 63 inventory IDs and 64 bindings. `compiler/constant-values`
   needs both `--const` and `--const-random`. A build row covers the slots and checks it actually ran.
   The 73 relevant IDs have **90 bindings** at Mod 2. In addition to the 64, keep 24 workflow

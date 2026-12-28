@@ -164,6 +164,70 @@ Fix a bug you come across instead of filing an issue and walking away:
   drop it if you cannot fix it soon. Batch the fixes you have; do not wait for
   more.
 
+## PR updates
+
+Before a long sweep or first PR push, check the committed work against
+[`queue-conflicts --local`](ci.md#will-a-queued-change-conflict-with-mine).
+Resolve conflicts with main before spending machine time. A queued change
+can still drop out, so coordinate with its owner on overlapping edits.
+
+Include the tests, measurement links and fixes already in hand when opening
+the PR. While it is open, collect the review findings you have, fix them
+together in separate commits, and validate the resulting head once. Push that
+batch once. Keep intermediate checkpoints on `-wip`. When the required
+checks and reviews clear, follow the owner's queue instructions promptly.
+Do not wait for hypothetical feedback.
+
+Avoid merging or rebasing solely to refresh a clean PR. If in doubt,
+[`queue-conflicts --compare`](ci.md#would-a-refresh-change-what-lands)
+shows whether your proposed update changes the tree that would land.
+Put a report link or clarification in the PR body when it needs no tracked
+change. Resolve real conflicts, required base updates and review requests.
+Preserve necessary history and redo affected checks and measurements when
+their inputs change. The queue still checks its exact candidate.
+
+## Checkpoints
+
+A session can end at any moment: its usage runs out, its container is
+discarded, or its provider stops it. Work that exists only in that session is
+then lost, or takes hours to rebuild: an exported Codex transcript has the
+commands and the prose, but no diffs and no command output.
+So in any task longer than a few minutes, keep the unfinished work on GitHub:
+
+- **When:** commit and push after each step that works, before each long run
+  (a gate, a fuzz campaign, a 9700X sweep), as soon as a plan is frozen, and at
+  least every 20 minutes in which something changed or was learned. A failed
+  experiment, an investigation without a build and a finished sweep count too.
+  If the tree doesn't build, the message says so. A checkpoint needs no gate or
+  benchmark: those come once, before the pull request.
+- **Where:** the session's own branch until its pull request is open. After
+  that, `<session branch>-wip`, because each push to a pull request restarts
+  its CI. The owner allows pushing that branch without asking. Open no pull
+  request for a checkpoint, and push none to another session's branch.
+- **Message:** start the subject with `WIP:`. The body lets a new session go on
+  without the transcript: the goal, what is done, what was tried and rejected,
+  what is next, and the exact commands with their results. An empty commit
+  (`--allow-empty`) carries findings that changed no file, but never goes to a
+  pull request's branch.
+- **Raw results:** push them to `buster-performance` when a run ends, rejected
+  experiments included, and name the record in the message. A folder on
+  `benchpress` or in a container is not a backup: both get deleted.
+- **Claim:** name the branch in the issue's claim comment, once, so that the
+  next session finds it.
+- **Cleaning up:** squash the `WIP:` commits into coherent ones before the pull
+  request opens, keeping their trailers. Delete the `-wip` branch only when
+  everything in it has merged or is recorded elsewhere. Rewrite only your own
+  branch, never one that another session has taken over.
+
+After an ordinary interruption, a new session goes on from the branch and its
+last message. First look at what finished without it: the worktree, the branch,
+subagents, and sweeps on `benchpress`, which run on.
+
+Checkpoints are for durability, not for getting around a safety restriction. If
+a provider blocked a request, don't repeat or disguise it in a new session.
+If the block looks wrong, report it through the provider's feedback or support
+and tell the owner. The saved work stays usable for whatever is permitted.
+
 ## Sharing the owner's machines' cores
 
 Where `cores` is on `PATH` (the owner's own machines; `cores help`), every
