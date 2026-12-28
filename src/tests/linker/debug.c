@@ -1295,7 +1295,7 @@ static void foreign_debug_test_relink_script_symbols(ForeignTestTally* tally, co
                       ELF64_ST_BIND(sym.st_info) == STB_LOCAL;
             syms_ok = syms_ok && foreign_debug_test_relink_find_sym(b1, "prov_ref", &sym, &sec) && sym.st_shndx == SHN_ABS && sym.st_value == 0x3000;
             syms_ok = syms_ok && !foreign_debug_test_relink_find_sym(b1, "prov_unref", &sym, &sec);
-            syms_ok = syms_ok && !foreign_debug_test_relink_find_sym(b1, "prov_helper", &sym, &sec);
+            syms_ok = syms_ok && foreign_debug_test_relink_find_sym(b1, "prov_helper", &sym, &sec) && sym.st_shndx == SHN_ABS && sym.st_value == 0x100;
             syms_ok = syms_ok && foreign_debug_test_relink_find_sym(b1, "from_prov", &sym, &sec) && sym.st_shndx == SHN_ABS && sym.st_value == 0x105;
             syms_ok = syms_ok && foreign_debug_test_relink_find_sym(b1, "defined_var", &sym, &sec) && sym.st_shndx != SHN_ABS &&
                       sec.length == 5 && memcmp(sec.pointer, ".data", 5) == 0;
@@ -1442,16 +1442,90 @@ static void foreign_debug_test_relink_script_symbols(ForeignTestTally* tally, co
             }
         }
 
-        // 4. Refusals: un-evaluatable script assignments/ASSERTs must fail instead of silently writing 0.
+        // 4. Script-order multi-pass, first-PROVIDE, no-op '.', and section-relative ASSERT cases (PR #6728 review).
+        {
+            static const char* const order_scripts[5] = {
+                "SECTIONS { .text 0 : { *(.text .text.*) } x = later; z = x; x = 3; later = 1; }\n",
+                "SECTIONS { .text 0 : { *(.text .text.*) } x = 1; y = later + x; x = 2; later = 5; }\n",
+                "SECTIONS { .text 0 : { *(.text .text.*) } PROVIDE(x = 4); PROVIDE(x = 5); y = x; }\n",
+                "SECTIONS { .text 0 : { . = ALIGN(8); x = .; *(.text .text.*) y = .; } }\n",
+                "SECTIONS { .text 0 : { *(.text .text.*) y = .; } ASSERT(y, \"r\") }\n",
+            };
+            static const char* const order_labels[5] = {
+                "-r -T script-order forward ref preserves later overwrite (x=3, z=1, later=1)",
+                "-r -T script-order forward ref reads earlier assignment in pass (x=2, y=6, later=5)",
+                "-r -T first PROVIDE wins and emits script-referenced symbol (x=4, y=4)",
+                "-r -T accepts no-op '. = ALIGN(8)' at section start (x=0, y=sizeof(.text))",
+                "-r -T ASSERT on non-zero section-relative symbol succeeds (y=sizeof(.text))",
+            };
+            for (uint32_t k = 0; k < 5; k += 1)
+            {
+                ForeignTestPath o_lds;
+                ForeignTestPath o_out;
+                snprintf(o_lds, sizeof(o_lds), "%s/rsym_order_%u.lds", directory, k);
+                snprintf(o_out, sizeof(o_out), "%s/rsym_order_%u.o", directory, k);
+                const bool o_wrote = foreign_test_write(o_lds, order_scripts[k], strlen(order_scripts[k]));
+                char* o_cmd[] = {
+                    (char*)"/proc/self/exe",
+                    (char*)"link-foreign",
+                    (char*)"-r",
+                    (char*)"-T",
+                    o_lds,
+                    (char*)"-o",
+                    o_out,
+                    obj_file,
+                    0,
+                };
+                const bool o_ok = o_wrote && test_run(o_cmd, "/dev/null", errors) == 0;
+                const String8 ob = o_ok ? foreign_test_read(arena, o_out) : (String8){ 0 };
+                uint64_t otext = 0;
+                Elf64_Sym osym;
+                String8 osec;
+                bool ok = o_ok && ob.pointer != 0 && foreign_debug_test_relink_sec_size(ob, ".text", &otext) && otext > 0;
+                if (k == 0)
+                {
+                    ok = ok && foreign_debug_test_relink_find_sym(ob, "x", &osym, &osec) && osym.st_shndx == SHN_ABS && osym.st_value == 3 &&
+                         foreign_debug_test_relink_find_sym(ob, "z", &osym, &osec) && osym.st_shndx == SHN_ABS && osym.st_value == 1 &&
+                         foreign_debug_test_relink_find_sym(ob, "later", &osym, &osec) && osym.st_shndx == SHN_ABS && osym.st_value == 1;
+                }
+                else if (k == 1)
+                {
+                    ok = ok && foreign_debug_test_relink_find_sym(ob, "x", &osym, &osec) && osym.st_shndx == SHN_ABS && osym.st_value == 2 &&
+                         foreign_debug_test_relink_find_sym(ob, "y", &osym, &osec) && osym.st_shndx == SHN_ABS && osym.st_value == 6 &&
+                         foreign_debug_test_relink_find_sym(ob, "later", &osym, &osec) && osym.st_shndx == SHN_ABS && osym.st_value == 5;
+                }
+                else if (k == 2)
+                {
+                    ok = ok && foreign_debug_test_relink_find_sym(ob, "x", &osym, &osec) && osym.st_shndx == SHN_ABS && osym.st_value == 4 &&
+                         foreign_debug_test_relink_find_sym(ob, "y", &osym, &osec) && osym.st_shndx == SHN_ABS && osym.st_value == 4;
+                }
+                else if (k == 3)
+                {
+                    ok = ok && foreign_debug_test_relink_find_sym(ob, "x", &osym, &osec) && osym.st_value == 0 &&
+                         osec.length == 5 && memcmp(osec.pointer, ".text", 5) == 0 &&
+                         foreign_debug_test_relink_find_sym(ob, "y", &osym, &osec) && osym.st_value == otext &&
+                         osec.length == 5 && memcmp(osec.pointer, ".text", 5) == 0;
+                }
+                else
+                {
+                    ok = ok && foreign_debug_test_relink_find_sym(ob, "y", &osym, &osec) && osym.st_value == otext &&
+                         osec.length == 5 && memcmp(osec.pointer, ".text", 5) == 0;
+                }
+                foreign_test_expect(tally, ok, order_labels[k], errors);
+            }
+        }
+
+        // 5. Refusals: un-evaluatable script assignments/ASSERTs must fail instead of silently writing 0.
         static const char* const bad_scripts[] = {
             "SECTIONS { .text 0 : { *(.text) } plain = no_such_sym + 1; }\n",
             "SECTIONS { .text 0 : { *(.text) } PROVIDE(prov_ref = no_such_sym + 1); }\n",
             "SECTIONS { .text 0 : { *(.text) } cyc_a = cyc_b + 1; cyc_b = cyc_a + 1; }\n",
             "SECTIONS { .text 0 : { *(.text) } plain = 1 / 0; }\n",
-            "SECTIONS { .text 0 : { *(.text) } ASSERT(0, \"must fail\"); }\n",
+            "SECTIONS { .text 0 : { *(.text) } ASSERT(0, \"must fail\") }\n",
+            "SECTIONS { .text 0 : { x = .; *(.text) } ASSERT(x, \"zero offset fails\") }\n",
             "SECTIONS { plain = .; .text 0 : { *(.text) } }\n",
             "SECTIONS { .text 0 : { *(.text.a) plain = .; *(.text.b) } }\n",
-            "SECTIONS { .text 0 : { . = ALIGN(16); *(.text) } plain = 0x1000; }\n",
+            "SECTIONS { .text 0 : { *(.text) . = . + 16; } plain = 0x1000; }\n",
             "SECTIONS { .text 0 : { *(.text) } plain = SIZEOF_HEADERS; }\n",
             "SECTIONS { .text 0 : { *(.text) } plain = LOADADDR(.text); }\n",
             "SECTIONS { .text 0 : { *(.text) } plain = foo * 2; }\n",
@@ -1464,9 +1538,10 @@ static void foreign_debug_test_relink_script_symbols(ForeignTestTally* tally, co
             "-r -T refuses circular script assignments",
             "-r -T refuses division by zero in script assignment",
             "-r -T refuses failed ASSERT in script",
+            "-r -T refuses ASSERT on zero section-relative offset",
             "-r -T refuses '.' before any section",
             "-r -T refuses '.' between multiple input patterns",
-            "-r -T refuses location-counter assignment '.' = ...",
+            "-r -T refuses moving location-counter assignment '.' = ...",
             "-r -T refuses SIZEOF_HEADERS in script assignment",
             "-r -T refuses LOADADDR in script assignment",
             "-r -T refuses non-linear arithmetic on section-relative symbol",
