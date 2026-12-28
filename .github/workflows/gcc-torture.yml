@@ -107,7 +107,7 @@ jobs:
             --output "$RUNNER_TEMP/gcc-torture-results.tsv" \
             --work "$RUNNER_TEMP/gcc-torture-work" \
             --summary "$RUNNER_TEMP/gcc-torture-summary.md" \
-            --require-pin --expect-programs 1680 --timeout 8 --jobs "$(nproc)" \
+            --require-pin --expect-programs 1680 --timeout 8 --compile-timeout 30 --jobs "$(nproc)" \
             --clang "$(command -v clang)" --linker "$(command -v clang)" \
             --driver "buster-cc=$RUNNER_TEMP/buster-cc" \
             --driver "buster-opt=$RUNNER_TEMP/buster-opt" \

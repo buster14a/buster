@@ -58,24 +58,37 @@ clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing \
 build/gcc-torture run \
   --suite /tmp/gcc-torture/gcc.c-torture/execute \
   --output /tmp/gcc-torture.tsv --work /tmp/gcc-torture-work \
-  --require-pin --expect-programs 1680 --timeout 8 --jobs 4 \
+  --require-pin --expect-programs 1680 --timeout 8 --compile-timeout 30 --jobs 4 \
   --clang "$(command -v clang)" --linker "$(command -v clang)" \
   --driver "buster-cc=build/buster-cc" \
   --driver "buster-opt=build/buster-opt" --driver-arg "buster-opt=-O2" \
   --reference "clang=$(command -v clang)" --reference-arg "clang=-std=gnu17" \
+  --reference-arg "clang=-O0" \
+  --reference-arg "clang=-Wno-error=implicit-int" \
+  --reference-arg "clang=-Wno-error=implicit-function-declaration" \
+  --reference-arg "clang=-Wno-error=int-conversion" \
+  --reference-arg "clang=-Wno-error=incompatible-pointer-types" \
+  --reference-arg "clang=-Wno-error=return-type" \
   --reference "gcc=$(command -v gcc)" --reference-arg "gcc=-std=gnu17" \
+  --reference-arg "gcc=-O0" --reference-arg "gcc=-Wno-error=implicit-int" \
+  --reference-arg "gcc=-Wno-error=implicit-function-declaration" \
+  --reference-arg "gcc=-Wno-error=int-conversion" \
+  --reference-arg "gcc=-Wno-error=incompatible-pointer-types" \
+  --reference-arg "gcc=-Wno-error=return-type" \
   --summary /tmp/gcc-torture-summary.md
 ```
 
 - **`run`** scans `SUITE/*.c` and `SUITE/ieee/*.c` in sorted program order, and
   requires exactly one row per program and compiler. It compiles every original
-  with the driver's flags and links it with the external linker (`clang -no-pie
-  object -lm` by default), then executes it in its own directory under the
-  timeout and file-size/stack bounds. `--jobs N` runs independent programs in
-  N worker processes; the default is 1. `--driver NAME=PATH` and
-  `--reference NAME=PATH` add compilers in order, with repeated
-  `--driver-arg`/`--reference-arg NAME=FLAG` flags. References carry their own
-  original/patched columns beside the drivers.
+  with the combined driver/reference invocation flags, links it with the
+  external linker (`clang -no-pie object -lm` by default), then executes it in
+  its own directory under the timeout and file-size/stack bounds. `--jobs N`
+  runs independent programs in N worker processes; the default is 1.
+  `--driver NAME=PATH` and `--reference NAME=PATH` add compilers in order,
+  with repeated `--driver-arg`/`--reference-arg NAME=FLAG` flags. References
+  carry their own original/patched columns beside the drivers. `--timeout`
+  bounds program execution and `--compile-timeout` bounds each compiler
+  invocation as a whole, including draining its captured output.
 - **Directives** honoured from the source: `dg-options` and
   `dg-additional-options` (including `{ target ... }` guards), `dg-skip-if`,
   `dg-xfail-if`, `dg-xfail-run-if`, `dg-require-effective-target`,
@@ -83,35 +96,63 @@ build/gcc-torture run \
   `dg-add-options` and `dg-prune-output`; the `ieee/` directory gets
   `-fno-inline` as its upstream expect script does, and `.x` files contribute
   their `additional_flags`. Target selectors evaluate against
-  `x86_64-pc-linux-gnu`. An unsupported effective target excludes the program
-  with that feature named in `feature` and `cause`; it is never counted as a
-  pass or a compiler refusal.
-- **Patching** starts only for a refused original. It writes out implicit
-  `int` from clang's diagnostics, adds the historical libc prototypes and
-  `__builtin_` mappings, applies the floating-builtin expressions (`isinf`,
-  `isfinite`, `alloca`, ...), and drops an option the driver refuses. Each
-  action is listed in `patch` (`implicit-int`, `decl abort`, `map strlen`,
-  `macro isinf`, `opt -O2`, ...). A successful original leaves `patched` equal
-  to it and `patch` as `-`. The original and patched results are always kept
-  in separate columns; neither replaces the other.
+  `x86_64-pc-linux-gnu`. Guards are evaluated for each compiler invocation
+  against its full flags (including `--driver-arg`/`--reference-arg`), both
+  their include and exclude option-pattern groups. An unsupported effective
+  target, unknown directive or unmodelled add-option excludes the program
+  explicitly with that feature named in `feature` and `cause`; it is never
+  counted as a pass or a compiler refusal. A matching xfail is recorded in
+  `expect` as `compile-xfail` or `run-xfail` (`unsupported` for an excluded
+  program, `run` otherwise).
+- **Process outcomes.** A nonzero compiler exit counts as `compile:refused`
+  only when its output contains a diagnostic; a timeout, signal or silent
+  nonzero exit is `compile:timeout`, `compile:signal:N` or `compile:exit:N`
+  and class `abnormal`. A failed launch, failed wait, missing compiler or a
+  descendant holding the captured pipe open is `harness:*` and class
+  `harness-error`; `run` writes the table and then fails on harness errors.
+  A run timeout, exit or signal is the test program's result (`fails`).
+- **Patching** starts only for a diagnosed `compile:refused` original. It
+  writes out implicit `int` from clang's diagnostics, adds the historical
+  libc prototypes and `__builtin_` mappings, applies the floating-builtin
+  expressions (`isinf`, `isfinite`, `alloca`, ...), and drops an option the
+  driver refuses. Each action is listed in `patch` (`implicit-int`,
+  `decl abort`, `map strlen`, `macro isinf`, `opt -O2`, ...). A successful
+  original leaves `patched` equal to it and `patch` as `-`. The original and
+  patched results are always kept in separate columns; a patched success never
+  replaces an original refusal or abnormal result.
 - **Result table.** Tab-separated columns:
-  `program kind driver area options original patched class feature cause patch`.
+  `program kind driver area options expect original patched class feature cause patch`.
+  `options` is the complete invocation flag list (driver arguments plus test
+  directives); `expect` is `run`, `compile-xfail`, `run-xfail` or `unsupported`.
   `kind` is `driver` or `reference`; `original` and `patched` are `pass`,
-  `compile:refused`, `link:failed`, `run:exit:N`, `run:signal:N`,
-  `run:timeout`, `run:failed` or `excluded:FEATURE`. `class` is one of
-  `pass`, `fails`, `refused`, `not-c17-or-gnu-only` or `reference-fails`.
-  `reference-fails` means the driver did not pass and no configured reference
-  passed the original either. Empty fields are `-`.
-- **`verify RESULTS.tsv --suite EXECUTE`** re-reads the table and refuses a
-  missing program or compiler, a duplicate or unknown row, an invalid token or
-  class, a class that contradicts the recorded results, or a count mismatch.
-  Pass `--driver`/`--reference` to pin the exact compiler set, plus
-  `--require-pin`/`--expect-programs` for the pinned suite.
+  `compile:refused`, `compile:timeout`, `compile:exit:N`, `compile:signal:N`,
+  `link:failed`, `link:timeout`, `link:exit:N`, `link:signal:N`, `run:exit:N`,
+  `run:signal:N`, `run:timeout`, `harness:{compile,link,run,read}` or
+  `excluded:FEATURE`. `class` is one of `pass`, `fails`, `refused`,
+  `not-c17-or-gnu-only`, `reference-fails`, `expected-fails`,
+  `unexpected-pass`, `abnormal` or `harness-error`. `reference-fails` means a
+  driver's normal failure had no passing configured reference; `abnormal` and
+  `harness-error` take precedence over references and patched results.
+  Empty fields are `-`.
+- **`verify RESULTS.tsv --suite EXECUTE`** re-reads the pinned source and its
+  directives for every row: it checks the program's area, reprocesses options
+  and directive guards to verify `expect` and exclusions, rejects invented
+  exclusions, false `fails` classes, impossible exit/signal tokens (`0`
+  included), contradictory reference-fails in both directions, misplaced or
+  duplicate rows, and inconsistent patch/patched results. Pass
+  `--driver`/`--reference` to pin the exact compiler set; `--require-pin`
+  requires that exact matrix (never derived from the submitted rows) and the
+  pinned suite digest. `--expect-programs` checks the program count.
 - **`--self-test`** builds a temporary suite with passing, refused-but-patched,
-  failing, reference-failing, excluded and `ieee` programs plus two drivers and
-  a reference. It proves both drivers cover every program, original and patched
-  results stay separate, and `verify` refuses a missing row, an unknown row, a
-  misclassified row and an omitted program file.
+  failing, reference-failing, excluded, `ieee`, non-diagnostic crash, silent
+  nonzero exit, compile timeout, option-dependent skip/xfail and unexpected
+  pass programs plus two drivers and a reference. It proves both drivers cover
+  every program, original and patched results stay separate, and `verify`
+  refuses missing/unknown rows, contradictory classes, invented exclusions,
+  impossible exit tokens, either direction of reference-fails, deleted
+  compilers and an omitted program file. Separate fault fixtures prove a
+  missing compiler and a child holding the captured pipe fail the run while
+  preserving their `harness:*` observations.
 
 ## Hosted opt-in run
 

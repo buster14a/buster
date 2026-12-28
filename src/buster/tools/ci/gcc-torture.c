@@ -49,7 +49,7 @@
 #define BUSTER_GCC_TORTURE_WORK_LIMIT 32u
 #define BUSTER_GCC_TORTURE_DEFAULT_TIMEOUT 8
 #define BUSTER_GCC_TORTURE_COMPILE_TIMEOUT 30
-#define BUSTER_GCC_TORTURE_HEADER "program\tkind\tdriver\tarea\toptions\toriginal\tpatched\tclass\tfeature\tcause\tpatch\n"
+#define BUSTER_GCC_TORTURE_HEADER "program\tkind\tdriver\tarea\toptions\texpect\toriginal\tpatched\tclass\tfeature\tcause\tpatch\n"
 
 static void fatalf(const char* format, ...) __attribute__((noreturn, format(printf, 1, 2)));
 static void fatalf(const char* format, ...)
@@ -392,10 +392,41 @@ struct ProcessResult
 {
     bool launched;
     bool timed_out;
+    bool harness_error;
+    char harness_detail[192];
     int exit_code;
     int signal;
     char* output;
 };
+
+static bool command_available(const char* command)
+{
+    bool found = false;
+    if (strchr(command, '/') != NULL)
+    {
+        found = access(command, X_OK) == 0;
+    }
+    else
+    {
+        const char* path = getenv("PATH");
+        const char* cursor = path != NULL ? path : "";
+        while (!found)
+        {
+            const char* colon = strchr(cursor, ':');
+            const size_t length = colon != NULL ? (size_t)(colon - cursor) : strlen(cursor);
+            char candidate[PATH_MAX];
+            const int written = length != 0 ? snprintf(candidate, sizeof(candidate), "%.*s/%s", (int)length, cursor, command)
+                                            : snprintf(candidate, sizeof(candidate), "%s", command);
+            found = written > 0 && (size_t)written < sizeof(candidate) && access(candidate, X_OK) == 0;
+            if (colon == NULL)
+            {
+                break;
+            }
+            cursor = colon + 1;
+        }
+    }
+    return found;
+}
 
 static void process_close_fd(int* descriptor)
 {
@@ -415,15 +446,56 @@ static void process_append_output(Buffer* buffer, const char* bytes, size_t leng
     }
 }
 
-// Runs ARGV with CWD, a timeout and bounded captured output (stdout and stderr together when CAPTURE is true). In child
-// mode, a stack floor is applied when nonzero.
+static void process_set_harness_error(ProcessResult* result, const char* detail)
+{
+    result->harness_error = true;
+    snprintf(result->harness_detail, sizeof(result->harness_detail), "%s", detail);
+}
+
+static void process_kill_group(pid_t child)
+{
+    (void)kill(-child, SIGKILL);
+    (void)kill(child, SIGKILL);
+}
+
+static void process_reap_blocking(pid_t child, int* status, bool* harness_error)
+{
+    pid_t waited = -1;
+    do
+    {
+        waited = waitpid(child, status, 0);
+    }
+    while (waited < 0 && errno == EINTR);
+    if (waited != child)
+    {
+        *harness_error = true;
+        *status = 0;
+    }
+}
+
+// Runs ARGV with CWD, a single timeout for the complete invocation (including draining captured output), and bounded
+// output capture. A failed launch, failed wait or a descendant holding the capture pipe after the child exits is a
+// harness error, never a successful exit or an ordinary compiler diagnostic.
 static ProcessResult run_process(char* const argv[], const char* cwd, int timeout_ms, bool capture, long long stack_min)
 {
     ProcessResult result = { 0 };
     int descriptors[2] = { -1, -1 };
     bool pipe_ok = !capture || pipe(descriptors) == 0;
-    pid_t child = pipe_ok ? fork() : -1;
-    if (child == 0)
+    bool available = command_available(argv[0]);
+    pid_t child = pipe_ok && available ? fork() : -1;
+    if (!pipe_ok)
+    {
+        process_set_harness_error(&result, "can't create the output pipe");
+    }
+    else if (!available)
+    {
+        char detail[192];
+        snprintf(detail, sizeof(detail), "compiler command is not executable: %s", argv[0]);
+        process_set_harness_error(&result, detail);
+        close(descriptors[0]);
+        close(descriptors[1]);
+    }
+    else if (child == 0)
     {
         (void)setpgid(0, 0);
         int input = open("/dev/null", O_RDONLY);
@@ -475,13 +547,14 @@ static ProcessResult run_process(char* const argv[], const char* cwd, int timeou
         }
         if (cwd != NULL && chdir(cwd) != 0)
         {
-            _exit(127);
+            _exit(126);
         }
         execvp(argv[0], argv);
         _exit(127);
     }
-    if (child < 0)
+    else if (child < 0)
     {
+        process_set_harness_error(&result, "can't start the compiler process");
         if (pipe_ok)
         {
             close(descriptors[0]);
@@ -500,55 +573,76 @@ static ProcessResult run_process(char* const argv[], const char* cwd, int timeou
         const uint64_t deadline = monotonic_ms() + (uint64_t)timeout_ms;
         int status = 0;
         bool reaped = false;
-        while (!reaped || read_fd >= 0)
+        bool wait_failed = false;
+        bool finished = false;
+        while (!finished)
         {
-            if (read_fd >= 0)
+            const uint64_t now = monotonic_ms();
+            if (now >= deadline)
             {
-                struct pollfd polled = { .fd = read_fd, .events = POLLIN | POLLHUP };
-                const int slice = reaped ? 10 : 5;
-                const int ready = poll(&polled, 1, slice);
-                if (ready > 0 && (polled.revents & (POLLIN | POLLHUP | POLLERR)) != 0)
+                if (!reaped)
                 {
-                    char block[4096];
-                    const ssize_t got = read(read_fd, block, sizeof(block));
-                    if (got > 0)
-                    {
-                        process_append_output(&output, block, (size_t)got);
-                    }
-                    else if (got == 0 || (got < 0 && errno != EINTR))
-                    {
-                        process_close_fd(&read_fd);
-                    }
-                }
-            }
-            if (!reaped)
-            {
-                const pid_t waited = waitpid(child, &status, WNOHANG);
-                if (waited == child)
-                {
-                    reaped = true;
-                }
-                else if (waited < 0 && errno != EINTR)
-                {
-                    reaped = true;
-                    status = 0;
-                }
-                else if (monotonic_ms() >= deadline)
-                {
-                    (void)kill(-child, SIGKILL);
-                    (void)kill(child, SIGKILL);
-                    int ignored = 0;
-                    while (waitpid(child, &ignored, 0) < 0 && errno == EINTR)
-                    {
-                    }
-                    status = ignored;
+                    process_kill_group(child);
+                    process_reap_blocking(child, &status, &wait_failed);
                     reaped = true;
                     result.timed_out = true;
                 }
+                else if (read_fd >= 0)
+                {
+                    process_kill_group(child);
+                    process_close_fd(&read_fd);
+                    process_set_harness_error(&result, "captured output pipe was held open after the compiler exited");
+                }
+                finished = true;
+            }
+            else
+            {
+                if (read_fd >= 0)
+                {
+                    struct pollfd polled = { .fd = read_fd, .events = POLLIN | POLLHUP };
+                    uint64_t remaining = deadline - now;
+                    const int slice = remaining > 5 ? 5 : (int)remaining + 1;
+                    const int ready = poll(&polled, 1, slice);
+                    if (ready > 0 && (polled.revents & (POLLIN | POLLHUP | POLLERR)) != 0)
+                    {
+                        char block[4096];
+                        const ssize_t got = read(read_fd, block, sizeof(block));
+                        if (got > 0)
+                        {
+                            process_append_output(&output, block, (size_t)got);
+                        }
+                        else if (got == 0 || (got < 0 && errno != EINTR))
+                        {
+                            process_close_fd(&read_fd);
+                        }
+                    }
+                }
+                if (!reaped)
+                {
+                    const pid_t waited = waitpid(child, &status, WNOHANG);
+                    if (waited == child)
+                    {
+                        reaped = true;
+                    }
+                    else if (waited < 0 && errno != EINTR)
+                    {
+                        process_set_harness_error(&result, "waiting for the compiler failed");
+                        status = 0;
+                        wait_failed = true;
+                        reaped = true;
+                    }
+                }
+                if (reaped && read_fd < 0)
+                {
+                    finished = true;
+                }
+                else if (!reaped || read_fd >= 0)
+                {
+                    struct timespec pause = { .tv_sec = 0, .tv_nsec = read_fd >= 0 ? 100000 : 5000000 };
+                    nanosleep(&pause, NULL);
+                }
             }
         }
-        result.exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
-        result.signal = WIFSIGNALED(status) ? WTERMSIG(status) : 0;
         if (capture)
         {
             if (output.data == NULL)
@@ -556,6 +650,30 @@ static ProcessResult run_process(char* const argv[], const char* cwd, int timeou
                 buffer_reserve(&output, 0);
             }
             result.output = output.data;
+        }
+        if (wait_failed)
+        {
+            result.harness_error = true;
+        }
+        if (!result.timed_out && !result.harness_error)
+        {
+            if (WIFEXITED(status))
+            {
+                result.exit_code = WEXITSTATUS(status);
+            }
+            else if (WIFSIGNALED(status))
+            {
+                result.exit_code = -1;
+                result.signal = WTERMSIG(status);
+            }
+            else
+            {
+                process_set_harness_error(&result, "compiler ended without an exit status");
+            }
+        }
+        if (result.timed_out)
+        {
+            result.exit_code = -1;
         }
     }
     return result;
@@ -731,14 +849,21 @@ static size_t find_program(const ProgramList* programs, const char* id)
     return found;
 }
 
+typedef enum GuardKind
+{
+    GUARD_SKIP,
+    GUARD_XFAIL,
+    GUARD_XFAIL_RUN,
+} GuardKind;
+
 typedef struct Guard Guard;
 struct Guard
 {
     char selector[512];
-    char option_patterns[256];
+    char include_patterns[256];
+    char exclude_patterns[256];
     char message[256];
-    bool xfail;
-    bool xfail_run;
+    GuardKind kind;
 };
 
 typedef struct GuardList GuardList;
@@ -776,6 +901,14 @@ struct Directives
     char feature[128];
     char cause[512];
     long long stack_bytes;
+};
+
+typedef struct DirectiveDecision DirectiveDecision;
+struct DirectiveDecision
+{
+    bool excluded;
+    char feature[128];
+    char cause[512];
     bool xfail;
     bool xfail_run;
     char xfail_reason[256];
@@ -1224,44 +1357,69 @@ static long long parse_stack_size(const char* expression)
     return ok ? total : 0;
 }
 
-static bool option_matches_patterns(const char* patterns, const StringList* options)
+static bool option_patterns_match(const char* patterns, const StringList* flags, bool empty_result)
 {
-    bool match = patterns[0] == 0 || strcmp(patterns, "\"\"") == 0 || strcmp(patterns, "\\\"\\\"") == 0;
-    size_t offset = 0;
-    while (!match && patterns[offset] != 0)
+    StringList tokens = { 0 };
+    split_options(patterns, &tokens);
+    size_t meaningful = 0;
+    bool matched = false;
+    for (size_t i = 0; i < tokens.count; i += 1)
     {
-        while (patterns[offset] != 0 && patterns[offset] != '"')
+        if (tokens.items[i][0] != 0)
         {
-            offset += 1;
-        }
-        if (patterns[offset] == '"')
-        {
-            offset += 1;
-            const size_t start = offset;
-            while (patterns[offset] != 0 && patterns[offset] != '"')
+            meaningful += 1;
+            if (strcmp(tokens.items[i], "*") == 0)
             {
-                offset += 1;
+                matched = true;
             }
-            char* pattern = trim_copy(patterns + start, offset - start);
-            if (pattern[0] == 0 || strcmp(pattern, "*") == 0)
+            for (size_t j = 0; j < flags->count; j += 1)
             {
-                match = true;
-            }
-            else
-            {
-                for (size_t i = 0; i < options->count && !match; i += 1)
-                {
-                    match = strcmp(options->items[i], pattern) == 0 || glob_match(pattern, options->items[i]);
-                }
-            }
-            free(pattern);
-            if (patterns[offset] == '"')
-            {
-                offset += 1;
+                matched = matched || glob_match(tokens.items[i], flags->items[j]);
             }
         }
     }
-    return match;
+    string_list_clear(&tokens);
+    return meaningful == 0 ? empty_result : matched;
+}
+
+static void evaluate_directives(const Directives* directives, const StringList* flags, DirectiveDecision* decision)
+{
+    memset(decision, 0, sizeof(*decision));
+    if (directives->excluded)
+    {
+        decision->excluded = true;
+        snprintf(decision->feature, sizeof(decision->feature), "%s", directives->feature);
+        snprintf(decision->cause, sizeof(decision->cause), "%s", directives->cause);
+    }
+    for (size_t i = 0; !decision->excluded && i < directives->guards.count; i += 1)
+    {
+        const Guard* guard = &directives->guards.items[i];
+        if (!selector_true(guard->selector))
+        {
+            continue;
+        }
+        const bool included = option_patterns_match(guard->include_patterns, flags, true);
+        const bool excluded = option_patterns_match(guard->exclude_patterns, flags, false);
+        if (included && !excluded)
+        {
+            if (guard->kind == GUARD_SKIP)
+            {
+                decision->excluded = true;
+                snprintf(decision->feature, sizeof(decision->feature), "skip:%.120s", guard->message[0] != 0 ? guard->message : "directive");
+                snprintf(decision->cause, sizeof(decision->cause), "%.500s", guard->message);
+            }
+            else if (guard->kind == GUARD_XFAIL)
+            {
+                decision->xfail = true;
+                snprintf(decision->xfail_reason, sizeof(decision->xfail_reason), "%.250s", guard->message);
+            }
+            else
+            {
+                decision->xfail_run = true;
+                snprintf(decision->xfail_reason, sizeof(decision->xfail_reason), "%.250s", guard->message);
+            }
+        }
+    }
 }
 
 // Takes a trailing `{ ... }` group and returns its inside text, or NULL and leaves CURSOR unchanged.
@@ -1341,33 +1499,42 @@ static void parse_options_directive(Directives* directives, const char* rest)
     }
 }
 
-static void parse_guard_directive(Directives* directives, const char* rest, bool xfail, bool xfail_run)
+static char* take_guard_patterns(const char** cursor)
+{
+    const char* at = skip_spaces(*cursor);
+    char* text = NULL;
+    if (*at == '{')
+    {
+        text = take_group(cursor);
+    }
+    else if (*at == '"')
+    {
+        text = take_quoted(cursor);
+    }
+    *cursor = skip_spaces(*cursor);
+    return text;
+}
+
+static void parse_guard_directive(Directives* directives, const char* rest, GuardKind kind)
 {
     const char* at = skip_spaces(rest);
     char* message = take_quoted(&at);
     at = skip_spaces(at);
     char* selector = take_group(&at);
     at = skip_spaces(at);
-    char* patterns = take_group(&at);
-    if (patterns == NULL && *at == '"')
-    {
-        char* raw = take_quoted(&at);
-        if (raw != NULL)
-        {
-            patterns = format_alloc("\"%s\"", raw);
-            free(raw);
-        }
-    }
+    char* include = take_guard_patterns(&at);
+    char* exclude = take_guard_patterns(&at);
     Guard guard = { 0 };
     snprintf(guard.message, sizeof(guard.message), "%.250s", message != NULL ? message : "");
     snprintf(guard.selector, sizeof(guard.selector), "%.500s", selector != NULL ? selector : "");
-    snprintf(guard.option_patterns, sizeof(guard.option_patterns), "%.250s", patterns != NULL ? patterns : "");
-    guard.xfail = xfail;
-    guard.xfail_run = xfail_run;
+    snprintf(guard.include_patterns, sizeof(guard.include_patterns), "%.250s", include != NULL ? include : "*");
+    snprintf(guard.exclude_patterns, sizeof(guard.exclude_patterns), "%.250s", exclude != NULL ? exclude : "");
+    guard.kind = kind;
     guard_list_add(&directives->guards, guard);
     free(message);
     free(selector);
-    free(patterns);
+    free(include);
+    free(exclude);
 }
 
 static void parse_stack_directive(Directives* directives, const char* rest)
@@ -1416,15 +1583,15 @@ static void parse_directive(Directives* directives, const char* content)
     }
     else if (strcmp(name, "skip-if") == 0)
     {
-        parse_guard_directive(directives, rest, false, false);
+        parse_guard_directive(directives, rest, GUARD_SKIP);
     }
     else if (strcmp(name, "xfail-if") == 0)
     {
-        parse_guard_directive(directives, rest, true, false);
+        parse_guard_directive(directives, rest, GUARD_XFAIL);
     }
     else if (strcmp(name, "xfail-run-if") == 0)
     {
-        parse_guard_directive(directives, rest, false, true);
+        parse_guard_directive(directives, rest, GUARD_XFAIL_RUN);
     }
     else if (strcmp(name, "require-stack-size") == 0)
     {
@@ -1434,12 +1601,25 @@ static void parse_directive(Directives* directives, const char* content)
     {
         const char* feature_at = skip_spaces(rest);
         const char* end = feature_at;
-        while (*end != 0 && !isspace((unsigned char)*end) && *end != '}')
+        while (*end != 0 && !isspace((unsigned char)*end) && *end != '{' && *end != '}')
         {
             end += 1;
         }
         char* feature = trim_copy(feature_at, (size_t)(end - feature_at));
-        if (!selector_true(feature))
+        const char* after = skip_spaces(end);
+        char* optional = take_group(&after);
+        bool apply = true;
+        if (optional != NULL)
+        {
+            char* selector = NULL;
+            if (take_target_guard(optional, &selector))
+            {
+                apply = selector_true(selector);
+                free(selector);
+            }
+            free(optional);
+        }
+        if (apply && !selector_true(feature))
         {
             char* cause = format_alloc("requires effective target %s", feature);
             directives_exclude(directives, feature, cause);
@@ -1590,25 +1770,6 @@ static void parse_directives(const Program* program, Directives* directives)
         string_list_add(&directives->options, "-fno-inline");
     }
     apply_x_file_options(program->path, directives);
-    for (size_t i = 0; i < directives->guards.count; i += 1)
-    {
-        const Guard* guard = &directives->guards.items[i];
-        if (!directives->excluded && selector_true(guard->selector) && option_matches_patterns(guard->option_patterns, &directives->options))
-        {
-            if (guard->xfail || guard->xfail_run)
-            {
-                directives->xfail = true;
-                directives->xfail_run = directives->xfail_run || guard->xfail_run;
-                snprintf(directives->xfail_reason, sizeof(directives->xfail_reason), "%.250s", guard->message);
-            }
-            else
-            {
-                char* feature = format_alloc("skip:%s", guard->message[0] != 0 ? guard->message : "directive");
-                directives_exclude(directives, feature, guard->message);
-                free(feature);
-            }
-        }
-    }
 }
 
 typedef struct Driver Driver;
@@ -1626,6 +1787,24 @@ struct DriverList
     Driver* items;
     size_t count;
     size_t capacity;
+};
+
+typedef struct RunConfig RunConfig;
+struct RunConfig
+{
+    const char* suite;
+    const char* output;
+    const char* work;
+    const char* clang;
+    const char* linker;
+    const char* summary;
+    long long expected_programs;
+    int timeout_seconds;
+    int compile_timeout_seconds;
+    int jobs;
+    bool require_pin;
+    bool quiet_summary;
+    DriverList* drivers;
 };
 
 static void driver_list_add(DriverList* list, Driver driver)
@@ -1973,30 +2152,37 @@ static bool apply_diagnostic_patch(const char* diagnostic, StringList* options, 
     return option || builtin || undeclared;
 }
 
+static bool diagnostic_present(const char* output)
+{
+    return output != NULL && (strcasestr(output, "error:") != NULL || strcasestr(output, "fatal error") != NULL);
+}
+
 static void sanitize_diagnostic(const char* output, char* result, size_t capacity)
 {
     result[0] = 0;
     if (output != NULL)
     {
         const char* cursor = output;
-        const char* chosen = NULL;
-        while (*cursor != 0 && chosen == NULL)
+        const char* first = NULL;
+        const char* error = NULL;
+        while (*cursor != 0 && error == NULL)
         {
             const char* end = strchr(cursor, '\n');
             const size_t length = end != NULL ? (size_t)(end - cursor) : strlen(cursor);
             if (length != 0)
             {
-                if (strstr(cursor, "error") != NULL || chosen == NULL)
+                if (first == NULL)
                 {
-                    chosen = cursor;
-                    if (strstr(cursor, "error") != NULL)
-                    {
-                        break;
-                    }
+                    first = cursor;
+                }
+                if (strcasestr(cursor, "error") != NULL)
+                {
+                    error = cursor;
                 }
             }
             cursor = end != NULL ? end + 1 : cursor + length;
         }
+        const char* chosen = error != NULL ? error : first;
         if (chosen != NULL)
         {
             const char* end = strchr(chosen, '\n');
@@ -2019,16 +2205,12 @@ static void sanitize_diagnostic(const char* output, char* result, size_t capacit
 }
 
 static bool compile_source(const Driver* driver, const StringList* options, const char* source, const char* include_dir,
-                           const char* workdir, const char* object, ProcessResult* result)
+                           const char* workdir, const char* object, int timeout_seconds, ProcessResult* result)
 {
     char* arguments[512];
     size_t count = 0;
     arguments[count++] = driver->path;
     arguments[count++] = "-w";
-    for (size_t i = 0; i < driver->args.count && count + 1 < sizeof(arguments) / sizeof(arguments[0]); i += 1)
-    {
-        arguments[count++] = driver->args.items[i];
-    }
     for (size_t i = 0; i < options->count && count + 1 < sizeof(arguments) / sizeof(arguments[0]); i += 1)
     {
         arguments[count++] = options->items[i];
@@ -2040,8 +2222,8 @@ static bool compile_source(const Driver* driver, const StringList* options, cons
     arguments[count++] = "-o";
     arguments[count++] = (char*)object;
     arguments[count] = NULL;
-    *result = run_process(arguments, workdir, BUSTER_GCC_TORTURE_COMPILE_TIMEOUT * 1000, true, 0);
-    const bool ok = result->launched && !result->timed_out && result->exit_code == 0;
+    *result = run_process(arguments, workdir, timeout_seconds * 1000, true, 0);
+    const bool ok = result->launched && !result->harness_error && !result->timed_out && result->signal == 0 && result->exit_code == 0;
     return ok;
 }
 
@@ -2063,6 +2245,17 @@ static void observation_copy(Observation* destination, const Observation* source
     *destination = *source;
 }
 
+static bool result_starts(const char* result, const char* prefix)
+{
+    return strncmp(result, prefix, strlen(prefix)) == 0;
+}
+
+static bool abnormal_result(const char* result)
+{
+    return result_starts(result, "compile:timeout") || result_starts(result, "compile:signal:") || result_starts(result, "compile:exit:") ||
+           result_starts(result, "link:timeout") || result_starts(result, "link:signal:") || result_starts(result, "link:exit:");
+}
+
 static void link_and_run(const char* linker, const char* object, const char* executable, const char* workdir, int timeout_seconds,
                          long long stack_bytes, Observation* observation)
 {
@@ -2070,23 +2263,46 @@ static void link_and_run(const char* linker, const char* object, const char* exe
         (char*)linker, "-no-pie", (char*)object, "-lm", "-o", (char*)executable, NULL
     };
     ProcessResult link = run_process(link_arguments, workdir, BUSTER_GCC_TORTURE_COMPILE_TIMEOUT * 1000, true, 0);
-    if (!link.launched || link.timed_out || link.exit_code != 0)
+    if (!link.launched || link.harness_error)
+    {
+        observation_set(observation, "harness:link", link.harness_detail[0] != 0 ? link.harness_detail : "linker did not run");
+    }
+    else if (link.timed_out)
+    {
+        observation_set(observation, "link:timeout", "link timeout");
+    }
+    else if (link.signal != 0)
+    {
+        char result[32];
+        char cause[64];
+        snprintf(result, sizeof(result), "link:signal:%d", link.signal);
+        snprintf(cause, sizeof(cause), "link signal %d", link.signal);
+        observation_set(observation, result, cause);
+    }
+    else if (link.exit_code != 0)
     {
         char cause[512];
         sanitize_diagnostic(link.output, cause, sizeof(cause));
-        if (link.timed_out)
+        if (diagnostic_present(link.output))
         {
-            snprintf(cause, sizeof(cause), "link timeout");
+            observation_set(observation, "link:failed", cause);
         }
-        observation_set(observation, "link:failed", cause);
+        else
+        {
+            char result[32];
+            char detail[96];
+            snprintf(result, sizeof(result), "link:exit:%d", link.exit_code);
+            snprintf(detail, sizeof(detail), "linker exited %d without a diagnostic", link.exit_code);
+            observation_set(observation, result, cause[0] != 0 ? cause : detail);
+        }
     }
     else
     {
         char* run_arguments[] = { (char*)executable, NULL };
         ProcessResult run = run_process(run_arguments, workdir, timeout_seconds * 1000, false, stack_bytes);
-        if (!run.launched)
+        if (!run.launched || run.harness_error)
         {
-            observation_set(observation, "run:failed", "launch failed");
+            observation_set(observation, "harness:run", run.harness_detail[0] != 0 ? run.harness_detail : "test program did not start");
         }
         else if (run.timed_out)
         {
@@ -2114,6 +2330,7 @@ static void link_and_run(const char* linker, const char* object, const char* exe
         {
             observation_set(observation, "pass", "");
         }
+        process_result_clear(&run);
     }
     process_result_clear(&link);
 }
@@ -2245,22 +2462,22 @@ static char* apply_implicit_int(const char* clang, const char* source, const cha
     return result;
 }
 
-static void run_patched(const Driver* driver, const Program* program, const Directives* directives, const char* clang,
-                        const char* linker, const char* workdir, const char* object, const char* executable,
-                        int timeout_seconds, Observation* observation, char** patch_out)
+static void run_patched(const RunConfig* config, const Driver* driver, const Program* program, const Directives* directives,
+                        const StringList* flags, const char* workdir, const char* object, const char* executable,
+                        Observation* observation, char** patch_out)
 {
     const char* original_source = program->path;
     size_t length = 0;
     char* source_text = read_text(original_source, &length);
     if (source_text == NULL)
     {
-        observation_set(observation, "compile:refused", "can't read source");
+        observation_set(observation, "harness:read", "can't read source");
         *patch_out = xstrdup("-");
     }
     else
     {
         bool implicit_changed = false;
-        char* body = apply_implicit_int(clang, original_source, program->directory, source_text, &implicit_changed);
+        char* body = apply_implicit_int(config->clang, original_source, program->directory, source_text, &implicit_changed);
         free(source_text);
         StringList declarations = { 0 };
         StringList actions = { 0 };
@@ -2269,7 +2486,7 @@ static void run_patched(const Driver* driver, const Program* program, const Dire
             string_list_add(&actions, "implicit-int");
         }
         StringList options = { 0 };
-        string_list_copy(&options, &directives->options);
+        string_list_copy(&options, flags);
         char* patched_source = format_alloc("%s/patched.c", workdir);
         Observation final = { 0 };
         bool compiled = false;
@@ -2280,25 +2497,55 @@ static void run_patched(const Driver* driver, const Program* program, const Dire
             write_text(patched_source, text, strlen(text));
             free(text);
             ProcessResult compile = { 0 };
-            compiled = compile_source(driver, &options, patched_source, program->directory, workdir, object, &compile);
+            compiled = compile_source(driver, &options, patched_source, program->directory, workdir, object,
+                                      config->compile_timeout_seconds, &compile);
             if (compiled)
             {
+                finished = true;
+            }
+            else if (!compile.launched || compile.harness_error)
+            {
+                observation_set(&final, "harness:compile", compile.harness_detail[0] != 0 ? compile.harness_detail : "compiler did not run");
+                finished = true;
+            }
+            else if (compile.timed_out)
+            {
+                char cause[64];
+                snprintf(cause, sizeof(cause), "compile timeout after %d s", config->compile_timeout_seconds);
+                observation_set(&final, "compile:timeout", cause);
+                finished = true;
+            }
+            else if (compile.signal != 0)
+            {
+                char result[32];
+                char cause[64];
+                snprintf(result, sizeof(result), "compile:signal:%d", compile.signal);
+                snprintf(cause, sizeof(cause), "signal %d", compile.signal);
+                observation_set(&final, result, cause);
+                finished = true;
+            }
+            else if (!diagnostic_present(compile.output))
+            {
+                char result[32];
+                char cause[128];
+                snprintf(result, sizeof(result), "compile:exit:%d", compile.exit_code);
+                snprintf(cause, sizeof(cause), "compiler exited %d without a diagnostic", compile.exit_code);
+                observation_set(&final, result, cause);
                 finished = true;
             }
             else
             {
                 char diagnostic[512];
                 sanitize_diagnostic(compile.output, diagnostic, sizeof(diagnostic));
-                const bool progress = compile.launched && !compile.timed_out &&
-                                      apply_diagnostic_patch(compile.output != NULL ? compile.output : "", &options, &declarations, &actions);
-                observation_set(&final, "compile:refused", compile.timed_out ? "compile timeout" : diagnostic);
+                const bool progress = apply_diagnostic_patch(compile.output, &options, &declarations, &actions);
+                observation_set(&final, "compile:refused", diagnostic);
                 finished = !progress;
             }
             process_result_clear(&compile);
         }
         if (compiled)
         {
-            link_and_run(linker, object, executable, workdir, timeout_seconds, directives->stack_bytes, observation);
+            link_and_run(config->linker, object, executable, workdir, config->timeout_seconds, directives->stack_bytes, observation);
         }
         else
         {
@@ -2323,28 +2570,13 @@ struct Row
     size_t driver;
     Observation original;
     Observation patched;
+    char expect[32];
+    char expect_reason[256];
     char class_name[32];
     char feature[128];
     char cause[512];
     char options[BUSTER_GCC_TORTURE_OPTION_TEXT];
     char patch[BUSTER_GCC_TORTURE_PATCH_TEXT];
-};
-
-typedef struct RunConfig RunConfig;
-struct RunConfig
-{
-    const char* suite;
-    const char* output;
-    const char* work;
-    const char* clang;
-    const char* linker;
-    const char* summary;
-    long long expected_programs;
-    int timeout_seconds;
-    int jobs;
-    bool require_pin;
-    bool quiet_summary;
-    DriverList* drivers;
 };
 
 static void safe_component(const char* text, char* out, size_t capacity)
@@ -2359,52 +2591,79 @@ static void safe_component(const char* text, char* out, size_t capacity)
     out[used] = 0;
 }
 
-static void observe_original(const Driver* driver, const Program* program, const Directives* directives, const RunConfig* config,
-                             const char* workdir, Observation* observation)
+static void observe_original(const RunConfig* config, const Driver* driver, const Program* program, const Directives* directives,
+                             const StringList* flags, const char* workdir, Observation* observation)
 {
     char* object = format_alloc("%s/original.o", workdir);
     char* executable = format_alloc("%s/original", workdir);
     ProcessResult compile = { 0 };
-    const bool compiled = compile_source(driver, &directives->options, program->path, program->directory, workdir, object, &compile);
+    const bool compiled = compile_source(driver, flags, program->path, program->directory, workdir, object,
+                                         config->compile_timeout_seconds, &compile);
     if (compiled)
     {
         link_and_run(config->linker, object, executable, workdir, config->timeout_seconds, directives->stack_bytes, observation);
     }
-    else
+    else if (!compile.launched || compile.harness_error)
+    {
+        observation_set(observation, "harness:compile", compile.harness_detail[0] != 0 ? compile.harness_detail : "compiler did not run");
+    }
+    else if (compile.timed_out)
+    {
+        char cause[64];
+        snprintf(cause, sizeof(cause), "compile timeout after %d s", config->compile_timeout_seconds);
+        observation_set(observation, "compile:timeout", cause);
+    }
+    else if (compile.signal != 0)
+    {
+        char result[32];
+        char cause[64];
+        snprintf(result, sizeof(result), "compile:signal:%d", compile.signal);
+        snprintf(cause, sizeof(cause), "signal %d", compile.signal);
+        observation_set(observation, result, cause);
+    }
+    else if (diagnostic_present(compile.output))
     {
         char cause[512];
         sanitize_diagnostic(compile.output, cause, sizeof(cause));
-        if (compile.timed_out)
-        {
-            snprintf(cause, sizeof(cause), "compile timeout");
-        }
-        else if (compile.output == NULL || compile.output[0] == 0)
-        {
-            snprintf(cause, sizeof(cause), "compile exited %d", compile.exit_code);
-        }
         observation_set(observation, "compile:refused", cause);
+    }
+    else
+    {
+        char result[32];
+        char cause[128];
+        snprintf(result, sizeof(result), "compile:exit:%d", compile.exit_code);
+        snprintf(cause, sizeof(cause), "compiler exited %d without a diagnostic", compile.exit_code);
+        observation_set(observation, result, cause);
     }
     process_result_clear(&compile);
     free(object);
     free(executable);
 }
 
+#define BUSTER_GCC_TORTURE_CLASS_COUNT 9u
+static const char* const class_names[] = {
+    "pass", "fails", "refused", "not-c17-or-gnu-only", "reference-fails",
+    "expected-fails", "unexpected-pass", "abnormal", "harness-error"
+};
+
 static int class_index(const char* name)
 {
-    static const char* const names[] = {
-        "pass", "fails", "refused", "not-c17-or-gnu-only", "reference-fails"
-    };
     int index = -1;
-    for (int i = 0; i < 5 && index < 0; i += 1)
+    for (size_t i = 0; i < sizeof(class_names) / sizeof(class_names[0]) && index < 0; i += 1)
     {
-        index = strcmp(name, names[i]) == 0 ? i : -1;
+        index = strcmp(name, class_names[i]) == 0 ? (int)i : -1;
     }
     return index;
 }
 
-static bool verify_results_file(const char* path, const ProgramList* programs, const DriverList* expected, bool print_summary);
+static bool verify_results_file(const char* path, const ProgramList* programs, const DriverList* expected, bool print_summary, bool pinned);
 static bool write_results_file(const char* path, const Row* rows, const ProgramList* programs, const DriverList* drivers);
 static void write_markdown_summary(FILE* file, const RunConfig* config, const Row* rows, const ProgramList* programs, const DriverList* drivers);
+
+static bool harness_result(const char* result)
+{
+    return result_starts(result, "harness:");
+}
 
 static void classify_program(Row* rows, const DriverList* drivers)
 {
@@ -2421,25 +2680,60 @@ static void classify_program(Row* rows, const DriverList* drivers)
     for (size_t di = 0; di < drivers->count; di += 1)
     {
         Row* row = &rows[di];
-        if (strncmp(row->original.result, "excluded:", strlen("excluded:")) == 0)
+        const char* result = row->original.result;
+        const bool expected_compile = strcmp(row->expect, "compile-xfail") == 0;
+        const bool expected_run = strcmp(row->expect, "run-xfail") == 0;
+        const bool excluded = result_starts(result, "excluded:");
+        if (excluded)
         {
-            snprintf(row->class_name, sizeof(row->class_name), "not-c17-or-gnu-only");
+            snprintf(row->class_name, sizeof(row->class_name), "%s", "not-c17-or-gnu-only");
             if (row->feature[0] == 0)
             {
-                snprintf(row->feature, sizeof(row->feature), "%.120s", row->original.result + strlen("excluded:"));
+                snprintf(row->feature, sizeof(row->feature), "%.120s", result + strlen("excluded:"));
             }
             if (row->cause[0] == 0)
             {
                 snprintf(row->cause, sizeof(row->cause), "%.500s", row->feature);
             }
         }
-        else if (strcmp(row->original.result, "pass") == 0)
+        else if (harness_result(result))
         {
-            snprintf(row->class_name, sizeof(row->class_name), "pass");
+            snprintf(row->class_name, sizeof(row->class_name), "%s", "harness-error");
+            snprintf(row->feature, sizeof(row->feature), "%s", "-");
+            snprintf(row->cause, sizeof(row->cause), "%.500s", row->original.cause[0] != 0 ? row->original.cause : "-");
+        }
+        else if (abnormal_result(result))
+        {
+            snprintf(row->class_name, sizeof(row->class_name), "%s", "abnormal");
+            snprintf(row->feature, sizeof(row->feature), "%s", "-");
+            snprintf(row->cause, sizeof(row->cause), "%.500s", row->original.cause[0] != 0 ? row->original.cause : "-");
+        }
+        else if (strcmp(result, "pass") == 0)
+        {
+            snprintf(row->class_name, sizeof(row->class_name), "%s", expected_compile || expected_run ? "unexpected-pass" : "pass");
+            snprintf(row->feature, sizeof(row->feature), "%s", "-");
+            if (expected_compile || expected_run)
+            {
+                snprintf(row->cause, sizeof(row->cause), "unexpected pass: %.200s",
+                         row->expect_reason[0] != 0 ? row->expect_reason : "expected failure");
+            }
+            else
+            {
+                snprintf(row->cause, sizeof(row->cause), "%s", "-");
+            }
+        }
+        else if ((expected_compile && strcmp(result, "compile:refused") == 0) ||
+                 (expected_run && result_starts(result, "run:")))
+        {
+            snprintf(row->class_name, sizeof(row->class_name), "%s", "expected-fails");
+            snprintf(row->feature, sizeof(row->feature), "%s", "-");
+            snprintf(row->cause, sizeof(row->cause), "expected failure: %.200s",
+                     row->expect_reason[0] != 0 ? row->expect_reason : "upstream xfail");
         }
         else if (!drivers->items[di].reference && reference_any && !reference_pass)
         {
-            snprintf(row->class_name, sizeof(row->class_name), "reference-fails");
+            snprintf(row->class_name, sizeof(row->class_name), "%s", "reference-fails");
+            snprintf(row->feature, sizeof(row->feature), "%s", "-");
             Buffer cause = { 0 };
             buffer_append_text(&cause, "references failed:");
             for (size_t ri = 0; ri < drivers->count; ri += 1)
@@ -2452,20 +2746,22 @@ static void classify_program(Row* rows, const DriverList* drivers)
             snprintf(row->cause, sizeof(row->cause), "%.500s", cause.data != NULL ? cause.data : "references failed");
             buffer_clear(&cause);
         }
-        else if (strncmp(row->original.result, "compile:", strlen("compile:")) == 0)
+        else if (result_starts(result, "compile:"))
         {
-            snprintf(row->class_name, sizeof(row->class_name), "refused");
+            snprintf(row->class_name, sizeof(row->class_name), "%s", "refused");
+            snprintf(row->feature, sizeof(row->feature), "%s", "-");
+            snprintf(row->cause, sizeof(row->cause), "%.500s", row->original.cause[0] != 0 ? row->original.cause : "-");
+        }
+        else if (result_starts(result, "link:") || result_starts(result, "run:"))
+        {
+            snprintf(row->class_name, sizeof(row->class_name), "%s", "fails");
+            snprintf(row->feature, sizeof(row->feature), "%s", "-");
+            snprintf(row->cause, sizeof(row->cause), "%.500s", row->original.cause[0] != 0 ? row->original.cause : "-");
         }
         else
         {
-            snprintf(row->class_name, sizeof(row->class_name), "%s", "fails");
-        }
-        if (strcmp(row->class_name, "not-c17-or-gnu-only") != 0)
-        {
+            snprintf(row->class_name, sizeof(row->class_name), "%s", "abnormal");
             snprintf(row->feature, sizeof(row->feature), "%s", "-");
-        }
-        if (row->cause[0] == 0 && (strcmp(row->class_name, "refused") == 0 || strcmp(row->class_name, "fails") == 0))
-        {
             snprintf(row->cause, sizeof(row->cause), "%.500s", row->original.cause[0] != 0 ? row->original.cause : "-");
         }
         if (row->cause[0] == 0)
@@ -2480,16 +2776,41 @@ static bool process_program(const RunConfig* config, const ProgramList* programs
     bool ok = true;
     Directives directives;
     parse_directives(&programs->items[pi], &directives);
-    char* options_text = directives.options.count != 0 ? string_list_join(&directives.options, " ") : xstrdup("-");
     for (size_t di = 0; di < config->drivers->count && ok; di += 1)
     {
         const Driver* driver = &config->drivers->items[di];
         Row* row = &row_base[di];
+        memset(row, 0, sizeof(*row));
         row->program = pi;
         row->driver = di;
+        StringList flags = { 0 };
+        string_list_copy(&flags, &driver->args);
+        for (size_t fi = 0; fi < directives.options.count; fi += 1)
+        {
+            string_list_add(&flags, directives.options.items[fi]);
+        }
+        char* options_text = flags.count != 0 ? string_list_join(&flags, " ") : xstrdup("-");
         snprintf(row->options, sizeof(row->options), "%.*s", (int)(sizeof(row->options) - 1), options_text);
-        row->feature[0] = 0;
-        row->cause[0] = 0;
+        free(options_text);
+        DirectiveDecision decision;
+        evaluate_directives(&directives, &flags, &decision);
+        if (decision.excluded)
+        {
+            snprintf(row->expect, sizeof(row->expect), "%s", "unsupported");
+        }
+        else if (decision.xfail)
+        {
+            snprintf(row->expect, sizeof(row->expect), "%s", "compile-xfail");
+        }
+        else if (decision.xfail_run)
+        {
+            snprintf(row->expect, sizeof(row->expect), "%s", "run-xfail");
+        }
+        else
+        {
+            snprintf(row->expect, sizeof(row->expect), "%s", "run");
+        }
+        snprintf(row->expect_reason, sizeof(row->expect_reason), "%s", decision.xfail_reason);
         snprintf(row->patch, sizeof(row->patch), "%s", "-");
         char safe[128];
         safe_component(programs->items[pi].id, safe, sizeof(safe));
@@ -2499,29 +2820,29 @@ static bool process_program(const RunConfig* config, const ProgramList* programs
         {
             fprintf(stderr, "gcc-torture: can't make %s\n", workdir);
         }
-        if (ok && directives.excluded)
+        if (ok && decision.excluded)
         {
-            char* result = format_alloc("excluded:%s", directives.feature);
-            observation_set(&row->original, result, directives.cause);
+            char* result = format_alloc("excluded:%s", decision.feature);
+            observation_set(&row->original, result, decision.cause);
             observation_copy(&row->patched, &row->original);
-            snprintf(row->feature, sizeof(row->feature), "%.120s", directives.feature);
-            snprintf(row->cause, sizeof(row->cause), "%.500s", directives.cause);
+            snprintf(row->feature, sizeof(row->feature), "%.120s", decision.feature);
+            snprintf(row->cause, sizeof(row->cause), "%.500s", decision.cause);
             free(result);
         }
         else if (ok)
         {
-            observe_original(driver, &programs->items[pi], &directives, config, workdir, &row->original);
+            observe_original(config, driver, &programs->items[pi], &directives, &flags, workdir, &row->original);
             if (strcmp(row->original.result, "pass") == 0)
             {
                 observation_copy(&row->patched, &row->original);
             }
-            else if (strncmp(row->original.result, "compile:", strlen("compile:")) == 0)
+            else if (strcmp(row->original.result, "compile:refused") == 0)
             {
                 char* object = format_alloc("%s/patched.o", workdir);
                 char* executable = format_alloc("%s/patched", workdir);
                 char* patch = NULL;
-                run_patched(driver, &programs->items[pi], &directives, config->clang, config->linker, workdir, object, executable,
-                            config->timeout_seconds, &row->patched, &patch);
+                run_patched(config, driver, &programs->items[pi], &directives, &flags, workdir, object, executable,
+                            &row->patched, &patch);
                 snprintf(row->patch, sizeof(row->patch), "%.*s", (int)(sizeof(row->patch) - 1), patch != NULL ? patch : "-");
                 free(patch);
                 free(object);
@@ -2532,9 +2853,9 @@ static bool process_program(const RunConfig* config, const ProgramList* programs
                 observation_copy(&row->patched, &row->original);
             }
         }
+        string_list_clear(&flags);
         free(workdir);
     }
-    free(options_text);
     directives_clear(&directives);
     return ok;
 }
@@ -2625,6 +2946,10 @@ static bool process_parallel(const RunConfig* config, const ProgramList* program
             }
             fclose(file);
         }
+        if (ok)
+        {
+            unlink(paths[index]);
+        }
     }
     return ok;
 }
@@ -2691,6 +3016,11 @@ static bool run_suite(RunConfig* config)
         fputs("gcc-torture: --jobs must be 1 to 32\n", stderr);
         ok = false;
     }
+    if (ok && (config->compile_timeout_seconds < 1 || config->compile_timeout_seconds > 600))
+    {
+        fputs("gcc-torture: compile timeout must be 1 to 600 seconds\n", stderr);
+        ok = false;
+    }
     Row* rows = NULL;
     size_t row_count = programs.count * config->drivers->count;
     if (ok)
@@ -2722,9 +3052,14 @@ static bool run_suite(RunConfig* config)
             fprintf(stderr, "gcc-torture: can't write %s\n", config->output);
         }
     }
-    if (ok)
+    size_t harness_errors = 0;
+    for (size_t i = 0; ok && i < row_count; i += 1)
     {
-        ok = verify_results_file(config->output, &programs, config->drivers, !config->quiet_summary);
+        harness_errors += strcmp(rows[i].class_name, "harness-error") == 0 ? 1u : 0u;
+    }
+    if (ok && harness_errors != 0)
+    {
+        fprintf(stderr, "gcc-torture: %zu harness error observation(s); see %s\n", harness_errors, config->output);
     }
     if (ok)
     {
@@ -2747,6 +3082,14 @@ static bool run_suite(RunConfig* config)
                 fprintf(stderr, "gcc-torture: can't write summary %s\n", config->summary);
             }
         }
+    }
+    if (ok)
+    {
+        ok = verify_results_file(config->output, &programs, config->drivers, !config->quiet_summary, config->require_pin);
+    }
+    if (harness_errors != 0)
+    {
+        ok = false;
     }
     free(rows);
     program_list_clear(&programs);
@@ -2793,6 +3136,8 @@ static bool write_results_file(const char* path, const Row* rows, const ProgramL
                 fputc('\t', file);
                 tsv_field(file, row->options);
                 fputc('\t', file);
+                tsv_field(file, row->expect);
+                fputc('\t', file);
                 tsv_field(file, row->original.result);
                 fputc('\t', file);
                 tsv_field(file, row->patched.result);
@@ -2818,14 +3163,15 @@ static bool write_results_file(const char* path, const Row* rows, const ProgramL
 
 static void write_markdown_summary(FILE* file, const RunConfig* config, const Row* rows, const ProgramList* programs, const DriverList* drivers)
 {
+    (void)config;
     fprintf(file, "### GCC torture execute slice (opt-in)\n\n");
     fprintf(file, "GCC %s, %zu programs, %zu compilers; original and patched results are kept separately.\n\n",
             BUSTER_GCC_TORTURE_VERSION, programs->count, drivers->count);
-    fprintf(file, "| Compiler | Kind | pass | fails | refused | not-c17-or-gnu-only | reference-fails | Total |\n");
-    fprintf(file, "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |\n");
+    fprintf(file, "| Compiler | Kind | pass | fails | refused | not-c17-or-gnu-only | reference-fails | expected-fails | unexpected-pass | abnormal | harness-error | Total |\n");
+    fprintf(file, "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n");
     for (size_t di = 0; di < drivers->count; di += 1)
     {
-        size_t counts[5] = { 0, 0, 0, 0, 0 };
+        size_t counts[BUSTER_GCC_TORTURE_CLASS_COUNT] = { 0 };
         for (size_t pi = 0; pi < programs->count; pi += 1)
         {
             const int index = class_index(rows[pi * drivers->count + di].class_name);
@@ -2834,18 +3180,30 @@ static void write_markdown_summary(FILE* file, const RunConfig* config, const Ro
                 counts[index] += 1;
             }
         }
-        fprintf(file, "| `%s` | %s | %zu | %zu | %zu | %zu | %zu | %zu |\n", drivers->items[di].name,
-                drivers->items[di].reference ? "reference" : "driver", counts[0], counts[1], counts[2], counts[3], counts[4],
-                counts[0] + counts[1] + counts[2] + counts[3] + counts[4]);
+        size_t total = 0;
+        for (size_t i = 0; i < BUSTER_GCC_TORTURE_CLASS_COUNT; i += 1)
+        {
+            total += counts[i];
+        }
+        fprintf(file, "| `%s` | %s", drivers->items[di].name, drivers->items[di].reference ? "reference" : "driver");
+        for (size_t i = 0; i < BUSTER_GCC_TORTURE_CLASS_COUNT; i += 1)
+        {
+            fprintf(file, " | %zu", counts[i]);
+        }
+        fprintf(file, " | %zu |\n", total);
     }
-    fprintf(file, "\n| Compiler | original pass | patched pass | original refused | patched pass after refusal |\n");
-    fprintf(file, "| --- | ---: | ---: | ---: | ---: |\n");
+    fprintf(file, "\n| Compiler | original pass | patched pass | original refused | patched pass after refusal | expected failures | unexpected passes | abnormal original | harness errors original |\n");
+    fprintf(file, "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n");
     for (size_t di = 0; di < drivers->count; di += 1)
     {
         size_t original_pass = 0;
         size_t patched_pass = 0;
         size_t original_refused = 0;
         size_t patched_after_refusal = 0;
+        size_t expected_failures = 0;
+        size_t unexpected_passes = 0;
+        size_t abnormal = 0;
+        size_t harness = 0;
         for (size_t pi = 0; pi < programs->count; pi += 1)
         {
             const Row* row = &rows[pi * drivers->count + di];
@@ -2854,11 +3212,32 @@ static void write_markdown_summary(FILE* file, const RunConfig* config, const Ro
             const bool refused = strcmp(row->original.result, "compile:refused") == 0;
             original_refused += refused ? 1u : 0u;
             patched_after_refusal += refused && strcmp(row->patched.result, "pass") == 0 ? 1u : 0u;
+            expected_failures += strcmp(row->class_name, "expected-fails") == 0 ? 1u : 0u;
+            unexpected_passes += strcmp(row->class_name, "unexpected-pass") == 0 ? 1u : 0u;
+            abnormal += strcmp(row->class_name, "abnormal") == 0 ? 1u : 0u;
+            harness += strcmp(row->class_name, "harness-error") == 0 ? 1u : 0u;
         }
-        fprintf(file, "| `%s` | %zu | %zu | %zu | %zu |\n", drivers->items[di].name, original_pass, patched_pass, original_refused,
-                patched_after_refusal);
+        fprintf(file, "| `%s` | %zu | %zu | %zu | %zu | %zu | %zu | %zu | %zu |\n", drivers->items[di].name, original_pass,
+                patched_pass, original_refused, patched_after_refusal, expected_failures, unexpected_passes, abnormal, harness);
     }
-    (void)config;
+    fprintf(file, "\n| Compiler | expect run | expect compile-xfail | expect run-xfail | expect unsupported | \n");
+    fprintf(file, "| --- | ---: | ---: | ---: | ---: |\n");
+    for (size_t di = 0; di < drivers->count; di += 1)
+    {
+        size_t run_count = 0;
+        size_t compile_xfail = 0;
+        size_t run_xfail = 0;
+        size_t unsupported = 0;
+        for (size_t pi = 0; pi < programs->count; pi += 1)
+        {
+            const Row* row = &rows[pi * drivers->count + di];
+            run_count += strcmp(row->expect, "run") == 0 ? 1u : 0u;
+            compile_xfail += strcmp(row->expect, "compile-xfail") == 0 ? 1u : 0u;
+            run_xfail += strcmp(row->expect, "run-xfail") == 0 ? 1u : 0u;
+            unsupported += strcmp(row->expect, "unsupported") == 0 ? 1u : 0u;
+        }
+        fprintf(file, "| `%s` | %zu | %zu | %zu | %zu |\n", drivers->items[di].name, run_count, compile_xfail, run_xfail, unsupported);
+    }
 }
 
 typedef struct ParsedRow ParsedRow;
@@ -2866,7 +3245,7 @@ struct ParsedRow
 {
     size_t line;
     char* text;
-    char* fields[11];
+    char* fields[12];
 };
 
 static void parsed_rows_clear(ParsedRow* rows, size_t count)
@@ -2878,15 +3257,15 @@ static void parsed_rows_clear(ParsedRow* rows, size_t count)
     free(rows);
 }
 
-static bool split_tsv_line(char* line, char* fields[11])
+static bool split_tsv_line(char* line, char* fields[12])
 {
     bool ok = true;
     char* at = line;
-    for (size_t i = 0; i < 11 && ok; i += 1)
+    for (size_t i = 0; i < 12 && ok; i += 1)
     {
         fields[i] = at;
-        char* tab = i < 10 ? strchr(at, '\t') : NULL;
-        if (i < 10)
+        char* tab = i < 11 ? strchr(at, '\t') : NULL;
+        if (i < 11)
         {
             ok = tab != NULL;
             if (ok)
@@ -2913,17 +3292,32 @@ static bool valid_digits(const char* text)
     return any;
 }
 
+static bool numeric_token_in_range(const char* token, const char* prefix, unsigned long minimum, unsigned long maximum)
+{
+    bool valid = strncmp(token, prefix, strlen(prefix)) == 0;
+    valid = valid && valid_digits(token + strlen(prefix));
+    unsigned long value = 0;
+    if (valid)
+    {
+        errno = 0;
+        char* end = NULL;
+        value = strtoul(token + strlen(prefix), &end, 10);
+        valid = errno == 0 && end != NULL && *end == 0 && value >= minimum && value <= maximum;
+    }
+    return valid;
+}
+
 static bool valid_result_token(const char* token)
 {
-    bool valid = strcmp(token, "pass") == 0 || strcmp(token, "compile:refused") == 0 || strcmp(token, "link:failed") == 0 ||
-                 strcmp(token, "run:timeout") == 0 || strcmp(token, "run:failed") == 0;
-    if (!valid && strncmp(token, "run:exit:", strlen("run:exit:")) == 0)
+    bool valid = strcmp(token, "pass") == 0 || strcmp(token, "compile:refused") == 0 || strcmp(token, "compile:timeout") == 0 ||
+                 strcmp(token, "link:failed") == 0 || strcmp(token, "link:timeout") == 0 || strcmp(token, "run:timeout") == 0 ||
+                 strcmp(token, "harness:compile") == 0 || strcmp(token, "harness:link") == 0 ||
+                 strcmp(token, "harness:run") == 0 || strcmp(token, "harness:read") == 0;
+    if (!valid)
     {
-        valid = valid_digits(token + strlen("run:exit:"));
-    }
-    if (!valid && strncmp(token, "run:signal:", strlen("run:signal:")) == 0)
-    {
-        valid = valid_digits(token + strlen("run:signal:"));
+        valid = numeric_token_in_range(token, "compile:signal:", 1, 64) || numeric_token_in_range(token, "link:signal:", 1, 64) ||
+                numeric_token_in_range(token, "run:signal:", 1, 64) || numeric_token_in_range(token, "compile:exit:", 1, 255) ||
+                numeric_token_in_range(token, "link:exit:", 1, 255) || numeric_token_in_range(token, "run:exit:", 1, 255);
     }
     if (!valid && strncmp(token, "excluded:", strlen("excluded:")) == 0)
     {
@@ -2932,18 +3326,47 @@ static bool valid_result_token(const char* token)
     return valid;
 }
 
+static bool valid_expect_token(const char* token)
+{
+    return strcmp(token, "run") == 0 || strcmp(token, "compile-xfail") == 0 || strcmp(token, "run-xfail") == 0 ||
+           strcmp(token, "unsupported") == 0;
+}
+
 static bool valid_class_token(const char* token)
 {
-    return strcmp(token, "pass") == 0 || strcmp(token, "fails") == 0 || strcmp(token, "refused") == 0 ||
-           strcmp(token, "not-c17-or-gnu-only") == 0 || strcmp(token, "reference-fails") == 0;
+    return class_index(token) >= 0;
 }
 
-static bool result_starts(const char* result, const char* prefix)
+static bool same_driver(const Driver* left, const Driver* right)
 {
-    return strncmp(result, prefix, strlen(prefix)) == 0;
+    return strcmp(left->name, right->name) == 0 && left->reference == right->reference;
 }
 
-static bool verify_results_stream(const char* path, FILE* file, const ProgramList* programs, const DriverList* expected, bool print_summary)
+static void verify_summary(FILE* file, const ProgramList* programs, const DriverList* drivers, const size_t* counts)
+{
+    printf("gcc-torture verify: %zu programs, %zu compilers, 0 problems\n", programs->count, drivers->count);
+    printf("| Compiler | Kind | pass | fails | refused | not-c17-or-gnu-only | reference-fails | expected-fails | unexpected-pass | abnormal | harness-error | Total |\n");
+    printf("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n");
+    for (size_t di = 0; di < drivers->count; di += 1)
+    {
+        const size_t* c = &counts[di * BUSTER_GCC_TORTURE_CLASS_COUNT];
+        size_t total = 0;
+        for (size_t i = 0; i < BUSTER_GCC_TORTURE_CLASS_COUNT; i += 1)
+        {
+            total += c[i];
+        }
+        printf("| %s | %s", drivers->items[di].name, drivers->items[di].reference ? "reference" : "driver");
+        for (size_t i = 0; i < BUSTER_GCC_TORTURE_CLASS_COUNT; i += 1)
+        {
+            printf(" | %zu", c[i]);
+        }
+        printf(" | %zu |\n", total);
+    }
+    (void)file;
+}
+
+static bool verify_results_stream(const char* path, FILE* file, const ProgramList* programs, const DriverList* expected, bool print_summary,
+                                  bool pinned)
 {
     size_t failures = 0;
     char* header = NULL;
@@ -2981,7 +3404,7 @@ static bool verify_results_stream(const char* path, FILE* file, const ProgramLis
         rows[row_count] = (ParsedRow){ .line = line_number, .text = xstrdup(line) };
         if (!split_tsv_line(rows[row_count].text, rows[row_count].fields))
         {
-            fprintf(stderr, "gcc-torture verify: line %zu: expected 11 tab-separated fields\n", line_number);
+            fprintf(stderr, "gcc-torture verify: line %zu: expected 12 tab-separated fields\n", line_number);
             failures += 1;
         }
         row_count += 1;
@@ -2989,15 +3412,16 @@ static bool verify_results_stream(const char* path, FILE* file, const ProgramLis
     free(line);
     DriverList derived = { 0 };
     const DriverList* drivers = expected;
-    if (expected != NULL && expected->count != 0)
+    if (expected == NULL || expected->count == 0)
     {
-        drivers = expected;
-    }
-    else
-    {
+        if (pinned)
+        {
+            fprintf(stderr, "gcc-torture verify: pinned verification needs the exact --driver/--reference matrix\n");
+            failures += 1;
+        }
         for (size_t i = 0; i < row_count; i += 1)
         {
-            if (rows[i].fields[10] == NULL)
+            if (rows[i].fields[11] == NULL)
             {
                 continue;
             }
@@ -3023,18 +3447,41 @@ static bool verify_results_stream(const char* path, FILE* file, const ProgramLis
         fprintf(stderr, "gcc-torture verify: %s has no compiler rows\n", path);
         failures += 1;
     }
+    for (size_t left = 0; left < drivers->count; left += 1)
+    {
+        for (size_t right = left + 1; right < drivers->count; right += 1)
+        {
+            if (same_driver(&drivers->items[left], &drivers->items[right]))
+            {
+                fprintf(stderr, "gcc-torture verify: duplicate expected compiler %s\n", drivers->items[left].name);
+                failures += 1;
+            }
+        }
+    }
+    Directives* directives = xmalloc((programs->count != 0 ? programs->count : 1) * sizeof(Directives));
+    for (size_t pi = 0; pi < programs->count; pi += 1)
+    {
+        parse_directives(&programs->items[pi], &directives[pi]);
+    }
     const size_t matrix = programs->count * drivers->count;
     bool* seen = xmalloc((matrix != 0 ? matrix : 1) * sizeof(bool));
     memset(seen, 0, (matrix != 0 ? matrix : 1) * sizeof(bool));
-    size_t* counts = xmalloc((drivers->count != 0 ? drivers->count : 1) * 5 * sizeof(size_t));
-    memset(counts, 0, (drivers->count != 0 ? drivers->count : 1) * 5 * sizeof(size_t));
+    size_t* counts = xmalloc((drivers->count != 0 ? drivers->count : 1) * BUSTER_GCC_TORTURE_CLASS_COUNT * sizeof(size_t));
+    memset(counts, 0, (drivers->count != 0 ? drivers->count : 1) * BUSTER_GCC_TORTURE_CLASS_COUNT * sizeof(size_t));
     bool* reference_any = xmalloc((programs->count != 0 ? programs->count : 1) * sizeof(bool));
     bool* reference_pass = xmalloc((programs->count != 0 ? programs->count : 1) * sizeof(bool));
     memset(reference_any, 0, (programs->count != 0 ? programs->count : 1) * sizeof(bool));
     memset(reference_pass, 0, (programs->count != 0 ? programs->count : 1) * sizeof(bool));
+    size_t* row_program = xmalloc((row_count != 0 ? row_count : 1) * sizeof(size_t));
+    size_t* row_driver = xmalloc((row_count != 0 ? row_count : 1) * sizeof(size_t));
     for (size_t i = 0; i < row_count; i += 1)
     {
-        if (rows[i].fields[10] == NULL)
+        row_program[i] = SIZE_MAX;
+        row_driver[i] = SIZE_MAX;
+    }
+    for (size_t i = 0; i < row_count; i += 1)
+    {
+        if (rows[i].fields[11] == NULL)
         {
             continue;
         }
@@ -3055,9 +3502,10 @@ static bool verify_results_stream(const char* path, FILE* file, const ProgramLis
             fprintf(stderr, "gcc-torture verify: line %zu: unknown program or compiler %s/%s\n", rows[i].line, f[1], f[2]);
             failures += 1;
         }
-        if (valid && (strcmp(f[3], "execute") != 0 && strcmp(f[3], "ieee") != 0))
+        if (valid && strcmp(f[3], programs->items[program_index].area) != 0)
         {
-            fprintf(stderr, "gcc-torture verify: line %zu: unknown area %s\n", rows[i].line, f[3]);
+            fprintf(stderr, "gcc-torture verify: line %zu: %s area is %s, not %s\n", rows[i].line, f[0], f[3],
+                    programs->items[program_index].area);
             failures += 1;
             valid = false;
         }
@@ -3067,76 +3515,33 @@ static bool verify_results_stream(const char* path, FILE* file, const ProgramLis
             failures += 1;
             valid = false;
         }
-        if (valid && (!valid_result_token(f[5]) || !valid_result_token(f[6])))
+        if (valid && !valid_expect_token(f[5]))
         {
-            fprintf(stderr, "gcc-torture verify: line %zu: invalid result %s/%s\n", rows[i].line, f[5], f[6]);
+            fprintf(stderr, "gcc-torture verify: line %zu: invalid expectation %s\n", rows[i].line, f[5]);
             failures += 1;
             valid = false;
         }
-        if (valid && !valid_class_token(f[7]))
+        if (valid && (!valid_result_token(f[6]) || !valid_result_token(f[7])))
         {
-            fprintf(stderr, "gcc-torture verify: line %zu: invalid class %s\n", rows[i].line, f[7]);
+            fprintf(stderr, "gcc-torture verify: line %zu: invalid result %s/%s\n", rows[i].line, f[6], f[7]);
             failures += 1;
             valid = false;
         }
-        if (valid)
+        if (valid && !valid_class_token(f[8]))
         {
-            const char* original = f[5];
-            const char* patched = f[6];
-            const char* class_name = f[7];
-            const char* feature = f[8];
-            const char* patch = f[10];
-            bool consistent = true;
-            if (strcmp(class_name, "pass") == 0)
-            {
-                consistent = strcmp(original, "pass") == 0 && strcmp(patched, "pass") == 0 && strcmp(patch, "-") == 0;
-            }
-            else if (strcmp(class_name, "refused") == 0)
-            {
-                consistent = strcmp(original, "compile:refused") == 0;
-            }
-            else if (strcmp(class_name, "fails") == 0)
-            {
-                consistent = result_starts(original, "link:") || result_starts(original, "run:");
-            }
-            else if (strcmp(class_name, "not-c17-or-gnu-only") == 0)
-            {
-                char* excluded = format_alloc("excluded:%s", feature);
-                consistent = strcmp(original, excluded) == 0 && strcmp(patched, excluded) == 0 && strcmp(feature, "-") != 0 &&
-                             strcmp(patch, "-") == 0;
-                free(excluded);
-            }
-            else if (strcmp(class_name, "reference-fails") == 0)
-            {
-                consistent = strcmp(original, "pass") != 0 && strcmp(f[1], "driver") == 0 && strcmp(feature, "-") == 0;
-            }
-            if (consistent && strcmp(original, patched) != 0 && strcmp(class_name, "not-c17-or-gnu-only") != 0 && strcmp(patch, "-") == 0)
-            {
-                consistent = false;
-            }
-            if (consistent && strcmp(original, "pass") == 0 && strcmp(class_name, "pass") != 0)
-            {
-                consistent = false;
-            }
-            if (!consistent)
-            {
-                fprintf(stderr, "gcc-torture verify: line %zu: %s/%s is misclassified as %s\n", rows[i].line, f[0], f[2], class_name);
-                failures += 1;
-                valid = false;
-            }
+            fprintf(stderr, "gcc-torture verify: line %zu: invalid class %s\n", rows[i].line, f[8]);
+            failures += 1;
+            valid = false;
         }
         if (valid)
         {
             seen[program_index * drivers->count + driver_index] = true;
-            const int index = class_index(f[7]);
-            if (index >= 0)
-            {
-                counts[driver_index * 5 + index] += 1;
-            }
+            row_program[i] = program_index;
+            row_driver[i] = driver_index;
             if (drivers->items[driver_index].reference)
             {
                 reference_any[program_index] = true;
-                reference_pass[program_index] = reference_pass[program_index] || strcmp(f[5], "pass") == 0;
+                reference_pass[program_index] = reference_pass[program_index] || strcmp(f[6], "pass") == 0;
             }
         }
     }
@@ -3154,34 +3559,157 @@ static bool verify_results_stream(const char* path, FILE* file, const ProgramLis
     }
     for (size_t i = 0; i < row_count; i += 1)
     {
-        if (rows[i].fields[10] != NULL && strcmp(rows[i].fields[7], "reference-fails") == 0)
+        if (row_program[i] == SIZE_MAX)
         {
-            const size_t program_index = find_program(programs, rows[i].fields[0]);
-            if (program_index != SIZE_MAX && (!reference_any[program_index] || reference_pass[program_index]))
+            continue;
+        }
+        char** f = rows[i].fields;
+        const size_t pi = row_program[i];
+        const size_t di = row_driver[i];
+        const bool is_reference = drivers->items[di].reference;
+        StringList flags = { 0 };
+        if (strcmp(f[4], "-") != 0)
+        {
+            split_options(f[4], &flags);
+        }
+        DirectiveDecision decision;
+        evaluate_directives(&directives[pi], &flags, &decision);
+        char expected_expect[32];
+        if (decision.excluded)
+        {
+            snprintf(expected_expect, sizeof(expected_expect), "%s", "unsupported");
+        }
+        else if (decision.xfail)
+        {
+            snprintf(expected_expect, sizeof(expected_expect), "%s", "compile-xfail");
+        }
+        else if (decision.xfail_run)
+        {
+            snprintf(expected_expect, sizeof(expected_expect), "%s", "run-xfail");
+        }
+        else
+        {
+            snprintf(expected_expect, sizeof(expected_expect), "%s", "run");
+        }
+        bool consistent = strcmp(f[5], expected_expect) == 0;
+        if (!consistent)
+        {
+            fprintf(stderr, "gcc-torture verify: line %zu: %s/%s expectation %s contradicts source directives (%s)\n",
+                    rows[i].line, f[0], f[2], f[5], expected_expect);
+            failures += 1;
+        }
+        const char* original = f[6];
+        const char* patched = f[7];
+        const char* class_name = f[8];
+        const char* feature = f[9];
+        const char* cause = f[10];
+        const char* patch = f[11];
+        const bool orig_pass = strcmp(original, "pass") == 0;
+        const bool orig_harness = harness_result(original);
+        const bool orig_abnormal = abnormal_result(original);
+        const bool orig_excluded = result_starts(original, "excluded:");
+        if (consistent && decision.excluded)
+        {
+            char* excluded = format_alloc("excluded:%s", decision.feature);
+            consistent = strcmp(class_name, "not-c17-or-gnu-only") == 0 && strcmp(feature, decision.feature) == 0 &&
+                         strcmp(original, excluded) == 0 && strcmp(patched, excluded) == 0 && strcmp(patch, "-") == 0;
+            if (!consistent)
             {
-                fprintf(stderr, "gcc-torture verify: line %zu: %s is called reference-fails but a reference passes or none exists\n",
-                        rows[i].line, rows[i].fields[0]);
-                failures += 1;
+                fprintf(stderr, "gcc-torture verify: line %zu: %s/%s exclusion does not match source directive feature %s\n",
+                        rows[i].line, f[0], f[2], decision.feature);
+            }
+            free(excluded);
+        }
+        else if (consistent)
+        {
+            if (strcmp(class_name, "not-c17-or-gnu-only") == 0 || orig_excluded || result_starts(patched, "excluded:"))
+            {
+                fprintf(stderr, "gcc-torture verify: line %zu: %s/%s claims an exclusion the source directives do not give\n",
+                        rows[i].line, f[0], f[2]);
+                consistent = false;
+            }
+            else if (orig_harness)
+            {
+                consistent = strcmp(class_name, "harness-error") == 0 && strcmp(feature, "-") == 0 && strcmp(patch, "-") == 0 &&
+                             strcmp(patched, original) == 0 && strcmp(cause, "-") != 0;
+            }
+            else if (orig_abnormal)
+            {
+                consistent = strcmp(class_name, "abnormal") == 0 && strcmp(feature, "-") == 0 && strcmp(patch, "-") == 0 &&
+                             strcmp(patched, original) == 0 && strcmp(cause, "-") != 0;
+            }
+            else if (orig_pass)
+            {
+                const char* expected_class = decision.xfail || decision.xfail_run ? "unexpected-pass" : "pass";
+                consistent = strcmp(class_name, expected_class) == 0 && strcmp(patched, "pass") == 0 &&
+                             strcmp(feature, "-") == 0 && strcmp(patch, "-") == 0;
+            }
+            else if ((decision.xfail && strcmp(original, "compile:refused") == 0) ||
+                     (decision.xfail_run && result_starts(original, "run:")))
+            {
+                consistent = strcmp(class_name, "expected-fails") == 0 && strcmp(feature, "-") == 0;
+                if (decision.xfail_run && !decision.xfail)
+                {
+                    consistent = consistent && strcmp(patch, "-") == 0 && strcmp(patched, original) == 0;
+                }
+                else if (strcmp(patched, original) != 0)
+                {
+                    consistent = consistent && strcmp(patch, "-") != 0;
+                }
+            }
+            else
+            {
+                const bool normal_refusal = strcmp(original, "compile:refused") == 0;
+                const bool normal_failure = strcmp(original, "link:failed") == 0 || result_starts(original, "run:exit:") ||
+                                            result_starts(original, "run:signal:") || strcmp(original, "run:timeout") == 0;
+                consistent = normal_refusal || normal_failure;
+                const bool reference_failure = !is_reference && reference_any[pi] && !reference_pass[pi];
+                const char* expected_class = reference_failure ? "reference-fails" : (normal_refusal ? "refused" : "fails");
+                consistent = consistent && strcmp(class_name, expected_class) == 0 && strcmp(feature, "-") == 0;
+                if (consistent && !normal_refusal)
+                {
+                    consistent = strcmp(patch, "-") == 0 && strcmp(patched, original) == 0;
+                }
+                else if (consistent && strcmp(patched, original) != 0)
+                {
+                    consistent = strcmp(patch, "-") != 0;
+                }
+            }
+            if (!consistent)
+            {
+                fprintf(stderr, "gcc-torture verify: line %zu: %s/%s is misclassified as %s or has inconsistent results\n",
+                        rows[i].line, f[0], f[2], class_name);
             }
         }
-    }
-    if (print_summary && failures == 0)
-    {
-        printf("gcc-torture verify: %zu programs, %zu compilers, 0 problems\n", programs->count, drivers->count);
-        printf("| Compiler | Kind | pass | fails | refused | not-c17-or-gnu-only | reference-fails | Total |\n");
-        printf("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |\n");
-        for (size_t di = 0; di < drivers->count; di += 1)
+        if (!consistent)
         {
-            const size_t* c = &counts[di * 5];
-            printf("| %s | %s | %zu | %zu | %zu | %zu | %zu | %zu |\n", drivers->items[di].name,
-                   drivers->items[di].reference ? "reference" : "driver", c[0], c[1], c[2], c[3], c[4],
-                   c[0] + c[1] + c[2] + c[3] + c[4]);
+            failures += 1;
         }
+        else
+        {
+            const int index = class_index(class_name);
+            if (index >= 0)
+            {
+                counts[di * BUSTER_GCC_TORTURE_CLASS_COUNT + (size_t)index] += 1;
+            }
+        }
+        string_list_clear(&flags);
     }
-    free(reference_any);
+    if (failures == 0 && print_summary)
+    {
+        verify_summary(stdout, programs, drivers, counts);
+    }
+    free(row_program);
+    free(row_driver);
     free(reference_pass);
+    free(reference_any);
     free(counts);
     free(seen);
+    for (size_t pi = 0; pi < programs->count; pi += 1)
+    {
+        directives_clear(&directives[pi]);
+    }
+    free(directives);
     if (expected == NULL || expected->count == 0)
     {
         driver_list_clear(&derived);
@@ -3190,7 +3718,7 @@ static bool verify_results_stream(const char* path, FILE* file, const ProgramLis
     return failures == 0;
 }
 
-static bool verify_results_file(const char* path, const ProgramList* programs, const DriverList* expected, bool print_summary)
+static bool verify_results_file(const char* path, const ProgramList* programs, const DriverList* expected, bool print_summary, bool pinned)
 {
     FILE* file = fopen(path, "rb");
     bool ok = file != NULL;
@@ -3200,7 +3728,7 @@ static bool verify_results_file(const char* path, const ProgramList* programs, c
     }
     else
     {
-        ok = verify_results_stream(path, file, programs, expected, print_summary);
+        ok = verify_results_stream(path, file, programs, expected, print_summary, pinned);
         fclose(file);
     }
     return ok;
@@ -3237,7 +3765,7 @@ static bool verify_file_with_suite(const char* result_path, const char* suite, c
     }
     if (ok)
     {
-        ok = verify_results_file(result_path, &programs, drivers, print_summary);
+        ok = verify_results_file(result_path, &programs, drivers, print_summary, require_pin);
     }
     program_list_clear(&programs);
     free(scan_error);
@@ -3316,6 +3844,55 @@ static char* selftest_replace_first(const char* text, const char* needle, const 
     return buffer.data;
 }
 
+static char* selftest_replace_in_row(const char* text, const char* prefix, const char* needle, const char* replacement)
+{
+    Buffer buffer = { 0 };
+    const char* cursor = text;
+    while (*cursor != 0)
+    {
+        const char* end = strchr(cursor, '\n');
+        const size_t length = end != NULL ? (size_t)(end - cursor) + 1 : strlen(cursor);
+        if (strncmp(cursor, prefix, strlen(prefix)) == 0)
+        {
+            char* line = xmalloc(length + 1);
+            memcpy(line, cursor, length);
+            line[length] = 0;
+            char* changed = selftest_replace_first(line, needle, replacement);
+            buffer_append_text(&buffer, changed);
+            free(changed);
+            free(line);
+        }
+        else
+        {
+            buffer_append(&buffer, cursor, length);
+        }
+        cursor += length;
+    }
+    if (buffer.data == NULL)
+    {
+        buffer_reserve(&buffer, 0);
+    }
+    return buffer.data;
+}
+
+static bool selftest_row_contains(const char* text, const char* prefix, const char* needle)
+{
+    bool found = false;
+    const char* cursor = text;
+    while (*cursor != 0 && !found)
+    {
+        const char* end = strchr(cursor, '\n');
+        const size_t length = end != NULL ? (size_t)(end - cursor) : strlen(cursor);
+        if (strncmp(cursor, prefix, strlen(prefix)) == 0 &&
+            memmem(cursor, length, needle, strlen(needle)) != NULL)
+        {
+            found = true;
+        }
+        cursor += length + (end != NULL ? 1 : 0);
+    }
+    return found;
+}
+
 static bool selftest_write_path(const char* root, const char* relative, const char* text)
 {
     char* path = format_alloc("%s/%s", root, relative);
@@ -3332,171 +3909,369 @@ static bool self_test(void)
     char* root = mkdtemp(template);
     selftest_check(&checks, &failures, root != NULL, "make a temporary directory");
     bool ok = root != NULL;
+    char* suite = ok ? format_alloc("%s/suite", root) : NULL;
+    char* ieee = ok ? format_alloc("%s/suite/ieee", root) : NULL;
+    char* work = ok ? format_alloc("%s/work", root) : NULL;
+    char* fake = ok ? format_alloc("%s/fake-driver", root) : NULL;
+    char* output = ok ? format_alloc("%s/results.tsv", root) : NULL;
     if (ok)
     {
-        char* suite = format_alloc("%s/suite", root);
-        char* ieee = format_alloc("%s/suite/ieee", root);
-        char* work = format_alloc("%s/work", root);
         ok = make_directory(ieee);
         selftest_check(&checks, &failures, ok, "make the fixture suite");
-        if (ok)
-        {
-            ok = selftest_write_path(root, "suite/pass.c",
-                                     "/* { dg-options \"-DSELFTEST_TARGET_OK=1\" { target x86_64-*-* } } */\n"
-                                     "/* { dg-options \"-DSELFTEST_WRONG_TARGET=1\" { target powerpc*-*-* } } */\n"
-                                     "int main(void) { return SELFTEST_TARGET_OK == 1 ? 0 : 1; }\n") &&
-                 selftest_write_path(root, "suite/refused.c",
-                                     "/* requires_abort_proto */\n"
-                                     "/* { dg-additional-options \"-DREFUSED_EXTRA=1\" } */\n"
-                                     "int main(void) { return 0; }\n"
-                                     "void unused_call(void) { abort(); }\n") &&
-                 selftest_write_path(root, "suite/fail.c",
-                                     "#ifndef SELFTEST_REFERENCE\n"
-                                     "int main(void) { return 7; }\n"
-                                     "#else\n"
-                                     "int main(void) { return 0; }\n"
-                                     "#endif\n") &&
-                 selftest_write_path(root, "suite/reference-fail.c", "int main(void) { return 7; }\n") &&
-                 selftest_write_path(root, "suite/excluded.c",
-                                     "/* { dg-require-effective-target selftest_missing_feature } */\n"
-                                     "int main(void) { return 0; }\n") &&
-                 selftest_write_path(root, "suite/ieee/ieee-pass.c", "int main(void) { return 0; }\n") &&
-                 selftest_write_path(root, "fake-driver",
-                                     "#!/bin/sh\n"
-                                     "src=\"\"\n"
-                                     "for arg in \"$@\"; do\n"
-                                     "    case \"$arg\" in *.c) src=$arg ;; esac\n"
-                                     "done\n"
-                                     "if grep -q requires_abort_proto \"$src\" 2>/dev/null && ! grep -q 'void abort(void);' \"$src\" 2>/dev/null; then\n"
-                                     "    echo \"$src:1:1: error: call of undeclared function 'abort'\" >&2\n"
-                                     "    exit 1\n"
-                                     "fi\n"
-                                     "exec clang -Wno-error=implicit-function-declaration \"$@\"\n");
-            selftest_check(&checks, &failures, ok, "write the fixture programs and fake driver");
-        }
-        char* fake = format_alloc("%s/fake-driver", root);
-        char* output = format_alloc("%s/results.tsv", root);
-        if (ok)
-        {
-            ok = chmod(fake, 0755) == 0;
-            selftest_check(&checks, &failures, ok, "make the fake driver executable");
-        }
-        DriverList drivers = { 0 };
-        if (ok)
-        {
-            Driver first = { .name = xstrdup("driver-a"), .path = xstrdup(fake), .reference = false };
-            Driver second = { .name = xstrdup("driver-b"), .path = xstrdup(fake), .reference = false };
-            Driver reference = { .name = xstrdup("clang"), .path = xstrdup("clang"), .reference = true };
-            string_list_add(&reference.args, "-O0");
-            string_list_add(&reference.args, "-Wno-error=implicit-function-declaration");
-            string_list_add(&reference.args, "-Wno-error=implicit-int");
-            string_list_add(&reference.args, "-DSELFTEST_REFERENCE");
-            driver_list_add(&drivers, first);
-            driver_list_add(&drivers, second);
-            driver_list_add(&drivers, reference);
-        }
-        RunConfig config = {
-            .suite = suite,
-            .output = output,
-            .work = work,
+    }
+    if (ok)
+    {
+        ok = selftest_write_path(root, "suite/pass.c",
+                                 "/* { dg-options \"-DSELFTEST_TARGET_OK=1\" { target x86_64-*-* } } */\n"
+                                 "/* { dg-options \"-DSELFTEST_WRONG_TARGET=1\" { target powerpc*-*-* } } */\n"
+                                 "int main(void) { return SELFTEST_TARGET_OK == 1 ? 0 : 1; }\n") &&
+             selftest_write_path(root, "suite/refused.c",
+                                 "/* requires_abort_proto */\n"
+                                 "/* { dg-additional-options \"-DREFUSED_EXTRA=1\" } */\n"
+                                 "int main(void) { return 0; }\n"
+                                 "void unused_call(void) { abort(); }\n") &&
+             selftest_write_path(root, "suite/fail.c",
+                                 "#ifndef SELFTEST_REFERENCE\n"
+                                 "int main(void) { return 7; }\n"
+                                 "#else\n"
+                                 "int main(void) { return 0; }\n"
+                                 "#endif\n") &&
+             selftest_write_path(root, "suite/reference-fail.c", "int main(void) { return 7; }\n") &&
+             selftest_write_path(root, "suite/excluded.c",
+                                 "/* { dg-require-effective-target selftest_missing_feature } */\n"
+                                 "int main(void) { return 0; }\n") &&
+             selftest_write_path(root, "suite/crash.c", "/* requires_crash */\nint main(void) { return 0; }\n") &&
+             selftest_write_path(root, "suite/crash-ref.c",
+                                 "/* requires_crash */\n"
+                                 "#error selftest reference failure\n"
+                                 "int main(void) { return 0; }\n") &&
+             selftest_write_path(root, "suite/unknown-directive.c",
+                                 "/* { dg-unknown-thing \"x\" } */\n"
+                                 "int main(void) { return 0; }\n") &&
+             selftest_write_path(root, "suite/nodialog.c", "/* requires_nodialog */\nint main(void) { return 0; }\n") &&
+             selftest_write_path(root, "suite/timeout.c", "/* requires_compile_timeout */\nint main(void) { return 0; }\n") &&
+             selftest_write_path(root, "suite/xfail-compile.c",
+                                 "/* requires_xfail */\n"
+                                 "/* { dg-xfail-if \"selftest expected compile failure\" { *-*-* } { \"-DSELFTEST_XFAIL_OPT\" } { \"\" } } */\n"
+                                 "int main(void) { return 0; }\n") &&
+             selftest_write_path(root, "suite/xfail-pass.c",
+                                 "/* { dg-xfail-run-if \"selftest expected run failure\" { *-*-* } { \"-DSELFTEST_XFAIL_RUN\" } { \"\" } } */\n"
+                                 "int main(void) { return 0; }\n") &&
+             selftest_write_path(root, "suite/skip-exclude.c",
+                                 "/* { dg-skip-if \"selftest exclude guard\" { *-*-* } { \"*\" } { \"-DSELFTEST_KEEP\" } } */\n"
+                                 "int main(void) { return 0; }\n") &&
+             selftest_write_path(root, "suite/skip-option.c",
+                                 "/* { dg-skip-if \"selftest option guard\" { *-*-* } \"-DSELFTEST_SKIP\" \"\" } */\n"
+                                 "int main(void) { return 0; }\n") &&
+             selftest_write_path(root, "suite/ieee/ieee-pass.c", "int main(void) { return 0; }\n") &&
+             selftest_write_path(root, "fake-driver",
+                                 "#!/bin/sh\n"
+                                 "src=\"\"\n"
+                                 "for arg in \"$@\"; do\n"
+                                 "    case \"$arg\" in *.c) src=$arg ;; esac\n"
+                                 "done\n"
+                                 "if grep -q requires_compile_timeout \"$src\" 2>/dev/null; then sleep 5; exit 0; fi\n"
+                                 "if grep -q requires_pipe_holder \"$src\" 2>/dev/null; then (sleep 5) & exit 0; fi\n"
+                                 "if grep -q requires_crash \"$src\" 2>/dev/null; then kill -SEGV $$; fi\n"
+                                 "if grep -q requires_nodialog \"$src\" 2>/dev/null; then exit 1; fi\n"
+                                 "if grep -q requires_xfail \"$src\" 2>/dev/null; then echo \"$src:1:1: error: selftest expected failure\" >&2; exit 1; fi\n"
+                                 "if grep -q requires_abort_proto \"$src\" 2>/dev/null && ! grep -q 'void abort(void);' \"$src\" 2>/dev/null; then\n"
+                                 "    echo \"$src:1:1: error: call of undeclared function 'abort'\" >&2\n"
+                                 "    exit 1\n"
+                                 "fi\n"
+                                 "exec clang -Wno-error=implicit-function-declaration \"$@\"\n");
+        selftest_check(&checks, &failures, ok, "write the fixture programs and fake driver");
+    }
+    if (ok)
+    {
+        ok = chmod(fake, 0755) == 0;
+        selftest_check(&checks, &failures, ok, "make the fake driver executable");
+    }
+    const size_t fixture_programs = 15;
+    DriverList drivers = { 0 };
+    if (ok)
+    {
+        Driver first = { .name = xstrdup("driver-a"), .path = xstrdup(fake), .reference = false };
+        Driver second = { .name = xstrdup("driver-b"), .path = xstrdup(fake), .reference = false };
+        Driver reference = { .name = xstrdup("clang"), .path = xstrdup("clang"), .reference = true };
+        string_list_add(&first.args, "-DSELFTEST_XFAIL_OPT");
+        string_list_add(&first.args, "-DSELFTEST_XFAIL_RUN");
+        string_list_add(&first.args, "-DSELFTEST_SKIP");
+        string_list_add(&second.args, "-DSELFTEST_KEEP");
+        string_list_add(&reference.args, "-O0");
+        string_list_add(&reference.args, "-Wno-error=implicit-function-declaration");
+        string_list_add(&reference.args, "-Wno-error=implicit-int");
+        string_list_add(&reference.args, "-DSELFTEST_REFERENCE");
+        string_list_add(&reference.args, "-DSELFTEST_KEEP");
+        driver_list_add(&drivers, first);
+        driver_list_add(&drivers, second);
+        driver_list_add(&drivers, reference);
+    }
+    RunConfig config = {
+        .suite = suite,
+        .output = output,
+        .work = work,
+        .clang = "clang",
+        .linker = "clang",
+        .expected_programs = (long long)fixture_programs,
+        .timeout_seconds = BUSTER_GCC_TORTURE_DEFAULT_TIMEOUT,
+        .compile_timeout_seconds = 1,
+        .jobs = 2,
+        .quiet_summary = true,
+        .drivers = &drivers,
+    };
+    if (ok)
+    {
+        ok = run_suite(&config);
+        selftest_check(&checks, &failures, ok, "run the fixture suite through two drivers and a reference");
+    }
+    char* results = ok ? read_text(output, NULL) : NULL;
+    if (ok)
+    {
+        ok = results != NULL;
+        selftest_check(&checks, &failures, ok, "read the fixture results");
+    }
+    if (ok)
+    {
+        selftest_check(&checks, &failures, strstr(results, "refused\tdriver\tdriver-a\texecute\t") != NULL && strstr(results, "\trun\tcompile:refused\tpass\trefused\t-\t") != NULL &&
+                                              strstr(results, "decl abort") != NULL,
+                       "the refused fixture keeps its refusal and its patched pass apart");
+        selftest_check(&checks, &failures, strstr(results, "refused\treference\tclang\t") != NULL,
+                       "the reference's row is preserved beside the drivers");
+        selftest_check(&checks, &failures, strstr(results, "fail\tdriver\tdriver-a\texecute\t") != NULL && strstr(results, "\trun\trun:exit:7\trun:exit:7\tfails\t-\t") != NULL,
+                       "a failing original is classified fails when the reference passes");
+        selftest_check(&checks, &failures, strstr(results, "reference-fail\tdriver\tdriver-a\t") != NULL &&
+                                              strstr(results, "reference-fails") != NULL,
+                       "a test that fails in every reference is reference-fails");
+        selftest_check(&checks, &failures, strstr(results, "excluded\tdriver\tdriver-a\texecute\t") != NULL && strstr(results, "\tunsupported\texcluded:selftest_missing_feature\texcluded:selftest_missing_feature\tnot-c17-or-gnu-only\tselftest_missing_feature\t") != NULL,
+                       "a failed effective-target directive names the feature and excludes the test");
+        selftest_check(&checks, &failures, strstr(results, "-DSELFTEST_TARGET_OK=1") != NULL &&
+                                              strstr(results, "-DSELFTEST_WRONG_TARGET=1") == NULL,
+                       "directives honour matching target guards and ignore others");
+        selftest_check(&checks, &failures, strstr(results, "ieee/ieee-pass\tdriver\tdriver-a\tieee\t") != NULL && strstr(results, "-fno-inline\trun\tpass\tpass\tpass\t-\t-\t-") != NULL,
+                       "the ieee directory carries its -fno-inline default");
+        selftest_check(&checks, &failures, strstr(results, "crash\tdriver\tdriver-a\texecute\t") != NULL && strstr(results, "\trun\tcompile:signal:11\tcompile:signal:11\tabnormal\t-") != NULL,
+                       "a non-diagnostic crash is an abnormal observation, not a refusal");
+        selftest_check(&checks, &failures,
+                       selftest_row_contains(results, "crash-ref\tdriver\tdriver-a\t", "\trun\tcompile:signal:11\tcompile:signal:11\tabnormal\t-") &&
+                           selftest_row_contains(results, "crash-ref\treference\tclang\t", "\tcompile:refused\tcompile:refused\trefused\t-"),
+                       "a reference failure does not hide an abnormal compiler crash");
+        selftest_check(&checks, &failures, strstr(results, "unknown-directive\tdriver\tdriver-a\texecute\t") != NULL &&
+                                              strstr(results, "excluded:directive:unknown-thing") != NULL &&
+                                              strstr(results, "not-c17-or-gnu-only\tdirective:unknown-thing\t") != NULL,
+                       "an unmodelled directive is classified explicitly, not run as an upstream oracle");
+        selftest_check(&checks, &failures, strstr(results, "nodialog\tdriver\tdriver-a\texecute\t") != NULL && strstr(results, "\trun\tcompile:exit:1\tcompile:exit:1\tabnormal\t-") != NULL,
+                       "a silent nonzero compiler exit is abnormal, not a diagnosed refusal");
+        selftest_check(&checks, &failures, strstr(results, "timeout\tdriver\tdriver-a\texecute\t") != NULL && strstr(results, "\trun\tcompile:timeout\tcompile:timeout\tabnormal\t-") != NULL,
+                       "a compiler timeout is bounded and recorded as abnormal");
+        selftest_check(&checks, &failures, strstr(results, "xfail-compile\tdriver\tdriver-a\t") != NULL &&
+                                              strstr(results, "\tcompile-xfail\tcompile:refused\tcompile:refused\texpected-fails\t-") != NULL,
+                       "an option-dependent compile xfail is retained as expected-fails");
+        selftest_check(&checks, &failures, strstr(results, "xfail-compile\tdriver\tdriver-b\t") != NULL &&
+                                              strstr(results, "xfail-compile\tdriver\tdriver-b\texecute\t-DSELFTEST_KEEP\trun\tcompile:refused\tcompile:refused\trefused\t-") != NULL,
+                       "the same compile refusal without the xfail option is an ordinary refusal");
+        selftest_check(&checks, &failures, strstr(results, "xfail-pass\tdriver\tdriver-a\texecute\t") != NULL &&
+                                              strstr(results, "\trun-xfail\tpass\tpass\tunexpected-pass\t-") != NULL,
+                       "an option-dependent run xfail that passes is unexpected-pass");
+        selftest_check(&checks, &failures, strstr(results, "skip-exclude\tdriver\tdriver-a\t") != NULL &&
+                                              strstr(results, "excluded:skip:selftest exclude guard") != NULL &&
+                                              strstr(results, "skip-exclude\tdriver\tdriver-b\texecute\t-DSELFTEST_KEEP\trun\tpass\tpass\tpass\t-\t") != NULL,
+                       "an option-dependent skip honours its exclusion pattern");
+        selftest_check(&checks, &failures, strstr(results, "skip-option\tdriver\tdriver-a\t") != NULL &&
+                                              strstr(results, "excluded:skip:selftest option guard") != NULL &&
+                                              strstr(results, "skip-option\tdriver\tdriver-b\texecute\t-DSELFTEST_KEEP\trun\tpass\tpass\tpass\t-\t") != NULL,
+                       "a quoted option include pattern skips only the matching driver");
+        selftest_check(&checks, &failures, strstr(results, "driver-b") != NULL &&
+                                              selftest_contains_count(results, "driver-a", fixture_programs) &&
+                                              selftest_contains_count(results, "driver-b", fixture_programs) &&
+                                              selftest_contains_count(results, "reference\tclang", fixture_programs),
+                       "both drivers and the reference cover every program");
+    }
+    if (ok)
+    {
+        char* missing = selftest_filter_lines(results, "\tdriver\tdriver-a\t");
+        char* missing_path = format_alloc("%s/missing.tsv", root);
+        ok = selftest_write(missing_path, missing);
+        selftest_check(&checks, &failures, ok && !verify_file_with_suite(missing_path, suite, &drivers, (long long)fixture_programs, false, false),
+                       "verify refuses a missing driver row");
+        free(missing);
+        free(missing_path);
+    }
+    if (ok)
+    {
+        const char* extra = "not-a-program\tdriver\tdriver-a\texecute\t-\trun\tpass\tpass\tpass\t-\t-\t-\n";
+        char* text = format_alloc("%s%s", results, extra);
+        char* extra_path = format_alloc("%s/extra.tsv", root);
+        ok = selftest_write(extra_path, text);
+        selftest_check(&checks, &failures, ok && !verify_file_with_suite(extra_path, suite, &drivers, (long long)fixture_programs, false, false),
+                       "verify refuses an unknown program row");
+        free(text);
+        free(extra_path);
+    }
+    if (ok)
+    {
+        const char* needle = "\tfails\t-";
+        char* misclassified = selftest_replace_in_row(results, "fail\tdriver\tdriver-a\t", needle, "\tpass\t-");
+        char* mis_path = format_alloc("%s/misclassified.tsv", root);
+        ok = selftest_write(mis_path, misclassified);
+        selftest_check(&checks, &failures, ok && strstr(results, needle) != NULL &&
+                                              !verify_file_with_suite(mis_path, suite, &drivers, (long long)fixture_programs, false, false),
+                       "verify refuses a contradictory class");
+        free(misclassified);
+        free(mis_path);
+    }
+    if (ok)
+    {
+        const char* needle = "\trun\tpass\tpass\tpass\t-\t-\t-";
+        const char* replacement = "\tunsupported\texcluded:invented\texcluded:invented\tnot-c17-or-gnu-only\tinvented\t-\t-";
+        char* invented = selftest_replace_in_row(results, "pass\tdriver\tdriver-a\t", needle, replacement);
+        char* invented_path = format_alloc("%s/invented.tsv", root);
+        ok = selftest_write(invented_path, invented);
+        selftest_check(&checks, &failures, ok && strstr(results, needle) != NULL &&
+                                              !verify_file_with_suite(invented_path, suite, &drivers, (long long)fixture_programs, false, false),
+                       "verify refuses an invented exclusion against the source directives");
+        free(invented);
+        free(invented_path);
+    }
+    if (ok)
+    {
+        const char* needle = "compile:signal:11\tcompile:signal:11\tabnormal\t-";
+        char* hidden = selftest_replace_in_row(results, "crash\tdriver\tdriver-a\t", needle,
+                                               "compile:signal:11\tpass\tabnormal\t-");
+        char* hidden_path = format_alloc("%s/hidden-crash.tsv", root);
+        ok = selftest_write(hidden_path, hidden);
+        selftest_check(&checks, &failures, ok && strstr(results, "\tcompile:signal:11\tcompile:signal:11\tabnormal\t-") != NULL &&
+                                              !verify_file_with_suite(hidden_path, suite, &drivers, (long long)fixture_programs, false, false),
+                       "verify refuses a patched success hiding a compiler crash");
+        free(hidden);
+        free(hidden_path);
+    }
+    if (ok)
+    {
+        const char* needle = "run:exit:7\trun:exit:7\tfails";
+        char* impossible = selftest_replace_in_row(results, "fail\tdriver\tdriver-a\t", needle, "run:exit:0\trun:exit:0\tfails");
+        char* impossible_path = format_alloc("%s/impossible.tsv", root);
+        ok = selftest_write(impossible_path, impossible);
+        selftest_check(&checks, &failures, ok && strstr(results, needle) != NULL &&
+                                              !verify_file_with_suite(impossible_path, suite, &drivers, (long long)fixture_programs, false, false),
+                       "verify rejects impossible run:exit:0 tokens");
+        free(impossible);
+        free(impossible_path);
+    }
+    if (ok)
+    {
+        const char* needle = "run:exit:7\trun:exit:7\tfails\t-";
+        char* wrong_ref = selftest_replace_in_row(results, "fail\tdriver\tdriver-a\t", needle, "run:exit:7\trun:exit:7\treference-fails\t-");
+        char* wrong_ref_path = format_alloc("%s/wrong-ref.tsv", root);
+        ok = selftest_write(wrong_ref_path, wrong_ref);
+        selftest_check(&checks, &failures, ok && !verify_file_with_suite(wrong_ref_path, suite, &drivers, (long long)fixture_programs, false, false),
+                       "verify refuses reference-fails when a reference passes");
+        free(wrong_ref);
+        free(wrong_ref_path);
+    }
+    if (ok)
+    {
+        const char* needle = "run:exit:7\trun:exit:7\treference-fails\t-";
+        char* missing_ref = selftest_replace_in_row(results, "reference-fail\tdriver\tdriver-a\t", needle, "run:exit:7\trun:exit:7\tfails\t-");
+        char* missing_ref_path = format_alloc("%s/missing-ref-class.tsv", root);
+        ok = selftest_write(missing_ref_path, missing_ref);
+        selftest_check(&checks, &failures, ok && strstr(results, needle) != NULL &&
+                                              !verify_file_with_suite(missing_ref_path, suite, &drivers, (long long)fixture_programs, false, false),
+                       "verify refuses fails when every reference fails");
+        free(missing_ref);
+        free(missing_ref_path);
+    }
+    if (ok)
+    {
+        char* missing_compiler = selftest_filter_lines(results, "\tdriver-b\t");
+        char* missing_compiler_path = format_alloc("%s/missing-compiler-matrix.tsv", root);
+        ok = selftest_write(missing_compiler_path, missing_compiler);
+        selftest_check(&checks, &failures, ok && !verify_file_with_suite(missing_compiler_path, suite, &drivers, (long long)fixture_programs, false, false),
+                       "verify refuses a whole deleted compiler from the expected matrix");
+        free(missing_compiler);
+        free(missing_compiler_path);
+    }
+    if (ok)
+    {
+        char* fault_missing = format_alloc("%s/missing-suite", root);
+        char* fault_pipe = format_alloc("%s/pipe-suite", root);
+        char* fault_work = format_alloc("%s/fault-work", root);
+        char* missing_output = format_alloc("%s/missing-driver.tsv", root);
+        char* pipe_output = format_alloc("%s/pipe-holder.tsv", root);
+        ok = make_directory(fault_missing) && make_directory(fault_pipe) && make_directory(fault_work) &&
+             selftest_write_path(root, "missing-suite/only.c", "int main(void) { return 0; }\n") &&
+             selftest_write_path(root, "pipe-suite/pipe.c", "/* requires_pipe_holder */\nint main(void) { return 0; }\n");
+        DriverList missing_drivers = { 0 };
+        DriverList pipe_drivers = { 0 };
+        Driver missing_driver = { .name = xstrdup("missing"), .path = xstrdup("/nonexistent/gcc-torture-driver"), .reference = false };
+        Driver pipe_driver = { .name = xstrdup("pipe-driver"), .path = xstrdup(fake), .reference = false };
+        driver_list_add(&missing_drivers, missing_driver);
+        driver_list_add(&pipe_drivers, pipe_driver);
+        RunConfig missing_config = {
+            .suite = fault_missing,
+            .output = missing_output,
+            .work = fault_work,
             .clang = "clang",
             .linker = "clang",
-            .expected_programs = 6,
+            .expected_programs = 1,
             .timeout_seconds = BUSTER_GCC_TORTURE_DEFAULT_TIMEOUT,
-            .jobs = 2,
+            .compile_timeout_seconds = 1,
+            .jobs = 1,
             .quiet_summary = true,
-            .drivers = &drivers,
+            .drivers = &missing_drivers,
         };
-        if (ok)
-        {
-            ok = run_suite(&config);
-            selftest_check(&checks, &failures, ok, "run the fixture suite through two drivers and a reference");
-        }
-        char* results = ok ? read_text(output, NULL) : NULL;
-        if (ok)
-        {
-            ok = results != NULL;
-            selftest_check(&checks, &failures, ok, "read the fixture results");
-        }
-        if (ok)
-        {
-            selftest_check(&checks, &failures, strstr(results, "refused\tdriver\tdriver-a\t") != NULL &&
-                                                  strstr(results, "compile:refused\tpass\trefused\t-\t") != NULL &&
-                                                  strstr(results, "decl abort") != NULL,
-                           "the refused fixture keeps its refusal and its patched pass apart");
-            selftest_check(&checks, &failures, strstr(results, "refused\treference\tclang\t") != NULL,
-                           "the reference's row is preserved beside the drivers");
-            selftest_check(&checks, &failures, strstr(results, "fail\tdriver\tdriver-a\t") != NULL &&
-                                                  strstr(results, "run:exit:7\trun:exit:7\tfails") != NULL,
-                           "a failing original is classified fails when the reference passes");
-            selftest_check(&checks, &failures, strstr(results, "reference-fail\tdriver\tdriver-a\t") != NULL &&
-                                                  strstr(results, "reference-fails") != NULL,
-                           "a test that fails in every reference is reference-fails");
-            selftest_check(&checks, &failures, strstr(results, "excluded\tdriver\tdriver-a\t") != NULL &&
-                                                  strstr(results, "excluded:selftest_missing_feature") != NULL &&
-                                                  strstr(results, "not-c17-or-gnu-only\tselftest_missing_feature") != NULL,
-                           "a failed effective-target directive names the feature and excludes the test");
-            selftest_check(&checks, &failures, strstr(results, "-DSELFTEST_TARGET_OK=1") != NULL &&
-                                                  strstr(results, "-DSELFTEST_WRONG_TARGET=1") == NULL,
-                           "directives honour matching target guards and ignore others");
-            selftest_check(&checks, &failures, strstr(results, "ieee/ieee-pass\tdriver\tdriver-a\tieee\t-fno-inline") != NULL,
-                           "the ieee directory carries its -fno-inline default");
-            selftest_check(&checks, &failures, strstr(results, "driver-b") != NULL &&
-                                                  selftest_contains_count(results, "driver-a", 6) &&
-                                                  selftest_contains_count(results, "driver-b", 6),
-                           "both drivers cover every program");
-        }
-        if (ok)
-        {
-            char* missing = selftest_filter_lines(results, "\tdriver\tdriver-a\t");
-            char* missing_path = format_alloc("%s/missing.tsv", root);
-            ok = selftest_write(missing_path, missing);
-            selftest_check(&checks, &failures, ok && !verify_file_with_suite(missing_path, suite, &drivers, 6, false, false),
-                           "verify refuses a missing driver row");
-            free(missing);
-            free(missing_path);
-        }
-        if (ok)
-        {
-            const char* extra = "not-a-program\tdriver\tdriver-a\texecute\t-\tpass\tpass\tpass\t-\t-\t-\n";
-            char* text = format_alloc("%s%s", results, extra);
-            char* extra_path = format_alloc("%s/extra.tsv", root);
-            ok = selftest_write(extra_path, text);
-            selftest_check(&checks, &failures, ok && !verify_file_with_suite(extra_path, suite, &drivers, 6, false, false),
-                           "verify refuses an unknown program row");
-            free(text);
-            free(extra_path);
-        }
-        if (ok)
-        {
-            const char* needle = "run:exit:7\trun:exit:7\tfails\t-\t";
-            char* misclassified = selftest_replace_first(results, needle, "run:exit:7\trun:exit:7\tpass\t-\t");
-            char* mis_path = format_alloc("%s/misclassified.tsv", root);
-            ok = selftest_write(mis_path, misclassified);
-            selftest_check(&checks, &failures,
-                           ok && needle != NULL && strstr(results, needle) != NULL &&
-                               !verify_file_with_suite(mis_path, suite, &drivers, 6, false, false),
-                           "verify refuses a misclassified row");
-            free(misclassified);
-            free(mis_path);
-        }
-        if (ok)
-        {
-            char* fail_path = format_alloc("%s/suite/fail.c", root);
-            unlink(fail_path);
-            selftest_check(&checks, &failures, !verify_file_with_suite(output, suite, &drivers, 6, false, false),
-                           "verify refuses a suite with an omitted program file");
-            free(fail_path);
-        }
-        free(results);
-        driver_list_clear(&drivers);
-        free(suite);
-        free(ieee);
-        free(work);
-        free(fake);
-        free(output);
-        remove_path(root);
+        RunConfig pipe_config = {
+            .suite = fault_pipe,
+            .output = pipe_output,
+            .work = fault_work,
+            .clang = "clang",
+            .linker = "clang",
+            .expected_programs = 1,
+            .timeout_seconds = BUSTER_GCC_TORTURE_DEFAULT_TIMEOUT,
+            .compile_timeout_seconds = 1,
+            .jobs = 1,
+            .quiet_summary = true,
+            .drivers = &pipe_drivers,
+        };
+        const bool missing_failed = ok && !run_suite(&missing_config);
+        char* missing_text = missing_failed ? read_text(missing_output, NULL) : NULL;
+        selftest_check(&checks, &failures, missing_failed && missing_text != NULL &&
+                                              strstr(missing_text, "harness:compile") != NULL &&
+                                              strstr(missing_text, "harness-error") != NULL,
+                       "a missing compiler is recorded as a harness error and fails the run");
+        free(missing_text);
+        const bool pipe_failed = ok && !run_suite(&pipe_config);
+        char* pipe_text = pipe_failed ? read_text(pipe_output, NULL) : NULL;
+        selftest_check(&checks, &failures, pipe_failed && pipe_text != NULL &&
+                                              strstr(pipe_text, "harness:compile") != NULL &&
+                                              strstr(pipe_text, "harness-error") != NULL,
+                       "a compiler descendant holding captured output is bounded as a harness error");
+        free(pipe_text);
+        ok = ok && missing_failed && pipe_failed;
+        driver_list_clear(&missing_drivers);
+        driver_list_clear(&pipe_drivers);
+        free(fault_missing);
+        free(fault_pipe);
+        free(fault_work);
+        free(missing_output);
+        free(pipe_output);
     }
+    if (ok)
+    {
+        char* fail_path = format_alloc("%s/suite/fail.c", root);
+        unlink(fail_path);
+        selftest_check(&checks, &failures, !verify_file_with_suite(output, suite, &drivers, (long long)fixture_programs, false, false),
+                       "verify refuses a suite with an omitted program file");
+        free(fail_path);
+    }
+    free(results);
+    driver_list_clear(&drivers);
+    free(suite);
+    free(ieee);
+    free(work);
+    free(fake);
+    free(output);
+    remove_path(root);
     printf("gcc-torture --self-test: %zu checks, %zu failures\n", checks, failures);
     return failures == 0 && checks != 0;
 }
@@ -3509,7 +4284,16 @@ static char* absolute_executable(const char* path)
         resolved = realpath(path, NULL);
         if (resolved == NULL)
         {
-            fatalf("can't resolve executable %s: %s", path, strerror(errno));
+            if (path[0] == '/')
+            {
+                resolved = xstrdup(path);
+            }
+            else
+            {
+                char* current = getcwd(NULL, 0);
+                resolved = current != NULL ? format_alloc("%s/%s", current, path) : xstrdup(path);
+                free(current);
+            }
         }
     }
     else
@@ -3605,6 +4389,7 @@ static int run_cli(int argc, char** argv)
     const char* summary = NULL;
     long long expected = -1;
     long long timeout = BUSTER_GCC_TORTURE_DEFAULT_TIMEOUT;
+    long long compile_timeout = BUSTER_GCC_TORTURE_COMPILE_TIMEOUT;
     long long jobs = 1;
     bool require_pin = false;
     bool valid = true;
@@ -3649,6 +4434,14 @@ static int run_cli(int argc, char** argv)
             if (timeout < 1 || timeout > 600)
             {
                 fatalf("--timeout must be between 1 and 600 seconds");
+            }
+        }
+        else if (i + 1 < argc && strcmp(argument, "--compile-timeout") == 0)
+        {
+            compile_timeout = parse_number_option(argument, argv[++i]);
+            if (compile_timeout < 1 || compile_timeout > 600)
+            {
+                fatalf("--compile-timeout must be between 1 and 600 seconds");
             }
         }
         else if (i + 1 < argc && strcmp(argument, "--jobs") == 0)
@@ -3700,6 +4493,7 @@ static int run_cli(int argc, char** argv)
             .summary = summary,
             .expected_programs = expected,
             .timeout_seconds = (int)timeout,
+            .compile_timeout_seconds = (int)compile_timeout,
             .jobs = (int)jobs,
             .require_pin = require_pin,
             .quiet_summary = false,
