@@ -745,3 +745,56 @@ diagnosed cases respectively. In two further cloud rounds on musl
 the minor fault medians were 142,116 on the pin, 107,298 for
 `pocket4`, 101,221 for the dynamic layout, 102,239 for `shuttle2`
 and 100,908 for `shuttle3`.
+
+## Integrating tile storage and operand masks
+
+In 14 counter rounds with the seven storage variants, the median musl
+kernel cycles were 693.27 M on the pin and 648.45 M for `pocket4`.
+The corresponding user numbers were 746.31 and 730.73 M. Compared with
+the queue overlap alone the additional changes gave 1.035× in paired
+kernel cycles. On c-testsuite the kernel medians were 75.57 and 72.43 M.
+On Lua they were 34.44 and 33.24 M. Reducing the initial hash table
+and losing the medium huge page more than erased the gains. The
+SQLite reference took 47.81 M user cycles in this run and **every**
+storage variant ran faster, including edits that barely affect this
+source. Use independent placements before attributing a gain there.
+
+The first new integration, `harbor1`, combines `crest1` with
+`shuttle3`. The second, `harbor2`, adds operand and operation masks
+from `weft2`. Both matched all 1,593 objects and diagnostics. The
+second also matched with address, undefined behaviour and bounds
+instrumentation, with the compiler's label check enabled. For that
+test build use the driver's ordinary libc entry and the sanitizer's
+memory and string interceptors in place of its custom startup routines.
+Use the normal release binary for all measurements.
+
+| Cloud instruction trace, millions | SQLite | RAD Debugger | radbin | lnk |
+| --- | ---: | ---: | ---: | ---: |
+| Pin | 105.560 | 502.484 | 129.103 | 160.990 |
+| `crest1` | 103.377 | 462.661 | 127.616 | 159.048 |
+| `harbor1` | 103.378 | 462.666 | 127.617 | 159.049 |
+| `harbor2` | 102.796 | 461.232 | 127.297 | 158.562 |
+
+## Charge instructions to the expression that spent them
+
+I instrumented the entry and return of the production reference's
+expression walker, keeping a stack of dynamic invocations. Charge
+each block to the innermost active walk. Attribute the walk's own
+blocks and those in other functions separately. The former reproduce
+the independent block counts exactly, 19,362,032 and 54,511,420.
+The latter include 17.04 M and 100.78 M more instructions respectively.
+This includes work triggered by evaluating arguments, preparing calls,
+resolving deferred declarations and even flushing the encoder. The
+extra instructions already have a stage. Don't charge them again.
+
+In SQLite, 43.8% of the walker's own instructions come from its main
+statement-expression call site, and another 33.3% from the condition
+emitter. Three-token and five-token walks cost 2.46 and 3.29 M. Walks
+of 13 tokens or more cost 5.38 M. A top-level expression can have
+subexpressions charged separately, so a long outer span needn't be
+expensive. In RAD Debugger, a single shape of parenthesized unary
+operator with selectors on both sides of the closing parenthesis
+consumed 8.37 M of the walker's instructions. That is still only 1.7%
+of total instructions. Specializing for one shape wouldn't change
+the budget much. A general design has to handle composition and
+account for *every* new check at unmatched positions.
