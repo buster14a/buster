@@ -630,17 +630,15 @@ static int times_run(const char* directory, const char* self)
     TimesSettings settings = times_settings(wfs_plain(directory));
     wfs_prepare_run(directory);
     const unsigned pause = (unsigned)atoi(wfb_corpora_setting("BUSTER_SWEEP_PAUSE", "30"));
-    const WflLine line = wfs_join_line(directory);
+    WflLine line = wfs_join_line(directory, self);
     int failures = 0;
     double left = times_left(directory, &settings);
     while (failures < 3 && left > 0.0)
     {
-        printf("build times: its turn after %.1f s in line, with about %.0f s to go\n", wfl_wait(&line, left), left);
-        const int status = wfs_take_hold(directory, self, "--build-times");
+        const int status = wfs_turn(&line, "--build-times", left);
         failures = status == 0 ? 0 : failures + 1;
         times_take_tools(&settings, directory);
         left = times_left(directory, &settings);
-        wfl_done(&line, status == 0 ? left : 0.0);
         if (status != 0 && failures < 3 && left > 0.0)
         {
             sleep(pause);
