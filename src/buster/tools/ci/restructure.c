@@ -4250,7 +4250,7 @@ static const Sample names_before[] = {
     { "src/buster/tools/user.c", "#include \"core.c\"\n#include \"../lane.c\" // the lanes\nint user;\n" },
     { "src/tests/user.c", "#include <buster/lane.c>\n#include <buster/tools/core.c>\n#include <stdio.h>\nconst char* text = \"#include <buster/lane.c>\";\n" },
     { "src/samples/sample.c", "#include \"../buster/lane.c\"\n" },
-    { BUSTER_RESTRUCTURE_MAP, "file tools/lane.c src/buster/lane.c\nfile tools/core.c src/buster/tools/core.c\nfile tools/* src/buster/tools/*\n" },
+    { BUSTER_RESTRUCTURE_MAP, "file tools/old/* ?\nfile tools/lane.c src/buster/lane.c\nfile tools/core.c src/buster/tools/core.c\nfile tools/* src/buster/tools/*\n" },
     { BUSTER_RESTRUCTURE_NAMES, test_names },
 };
 
@@ -4670,9 +4670,11 @@ static bool self_test_names(const char* root)
     file_write(formatted("%s/tools/lane.c", root), slice_of(names_before[0].text), 0644);
     file_write(formatted("%s/tools/core.c", root), slice_of(names_before[1].text), 0644);
     file_write(formatted("%s/tools/user.c", root), slice_of("#include \"core.c\"\nint user;\n"), 0644);
+    file_write(formatted("%s/tools/old/known.c", root), slice_of("int known;\n"), 0644);
     test_commit(root, "before the files moved");
     git(root, "branch", "topic");
     ok = test_expect(apply(root, &map, &(Left){ 0 }) == 0u, "the files move with something left") && ok;
+    git(root, "rm", "--quiet", "tools/old/known.c");
     file_write(formatted("%s/%s", root, BUSTER_RESTRUCTURE_MAP), slice_of(names_before[5].text), 0644);
     test_commit(root, "the files move");
     file_write(formatted("%s/%s", root, BUSTER_RESTRUCTURE_NAMES), slice_of(test_names), 0644);
@@ -4684,8 +4686,10 @@ static bool self_test_names(const char* root)
     git(root, "tag", "stage-moved");
     git(root, "checkout", "--quiet", "topic");
     test_edit(root, "tools/lane.c", "arena->used += arena_step(size);", "arena->used += arena_step(size + 1u);");
+    file_write(formatted("%s/tools/old/new.c", root), slice_of("int new;\n"), 0644);
     test_commit(root, "a change");
     ok = test_says(test_merge(root, "stage-staged", &none, &said), 0, &said, "restructure: merged stage-staged", "a merge of the first stage") && ok;
+    ok = test_expect(strstr(said.bytes, "tools/old/new.c can't stay") != NULL && strstr(said.bytes, "known.c") == NULL, "a merge names other files without a place than the branch's own") && ok;
     ok = test_expect(file_read(formatted("%s/%s", root, BUSTER_TEST_LANE), &text) && strstr(text.bytes, "arena_step(size + 1u)") != NULL && access(formatted("%s/src/buster/arena.c", root), F_OK) != 0, "a list that is only staged moves something in a merge") && ok;
     ok = test_says(test_merge(root, "stage-moved", &none, &said), 0, &said, "restructure: merged stage-moved", "a merge of the second stage") && ok;
     const char* const twice = git(root, "rev-parse", "HEAD^{tree}");

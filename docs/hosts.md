@@ -62,8 +62,9 @@ What isn't offered is refused by name, with exit status 1.
 
 ## The system layer
 
-- **`os.h` is the only way to the system.** For the compiler it already is, with 26 calls. Its
-  functions get names of their own (`os_open`, `os_read`), because every module will include it.
+- **`os.h` is the only way to the system,** but for [four named exceptions](#past-osh). For the compiler it already is,
+  with 26 calls. Its functions get names of their own (`os_open`, `os_read`) in Mod 3b, because every module will include
+  it. The base and the linker follow in Mod 3c.
 - **Three implementations:** Linux (today's raw calls, inline), macOS (libSystem) and Windows (Win32). Starting
   `buster-opt` from `buster-cc` is part of it. Windows has no `execve`, so there the driver starts a child, waits, and
   returns its status.
@@ -81,6 +82,38 @@ What isn't offered is refused by name, with exit status 1.
 - **Memory and threads for the linker:** `lane.c` is 4,954 lines, mostly tuning for Linux, behind a small interface
   (`arena_*`, `lane_*`). Mod 3 splits it. Host 12 adds a second, plain implementation, and proves it on Linux x86-64
   first. The daemon stays on Linux. Until Host 13 and 14, LLVM's `lld` links on those hosts.
+
+### Results and errors
+
+`os.h` has two forms. The *kernel's form* is an inline system call. The *C library's form* calls glibc's wrapper. It
+exists because MSan, TSan and the static analyzer can't see what the kernel writes.
+
+| | The rule |
+| --- | --- |
+| **Results** | An `os_*` function returns what the kernel returns: a value, or an error from -4,095 to -1. `os_failed()` is the one test for that. `os_mmap` returns a number too, which becomes a pointer only after the test: a refused mapping can be -22, and `MAP_FAILED` is just -1 |
+| **`errno`** | It stays as it was, in both forms. The kernel's form never touches it, so it also works before glibc has started, and `wf_gates` fails if `buster-cc` asks for it. The C library's form puts the old value back. So a caller that still reads `errno` goes wrong in every build, and not only in the one that ships |
+| **Which form** | The C library's for MSan, TSan and the static analyzer, as today. From Mod 3c on also for ASan. Its checks of buffers are in glibc's wrappers: with the kernel's form it misses a `read` past the end of a buffer |
+| **The engine** | It keeps its raw errors, and its wrappers that return -1, in `os_names.h` in its own directory. The macros that give glibc's names to them, such as `open`, stand there too and stay the engine's own |
+| **A refused arena** | `arena_failure.error` says why, as today. From Mod 3c on `errno` doesn't |
+
+**The tests of `os`** run both forms in ordinary builds. A sanitizer build tests only the form that `os.h` picks for it,
+and checks the choice: under MSan, a byte that the kernel's form has read still counts as uninitialized. **The linker's
+new tests** in Mod 3c use failures of the kernel itself. A timer interrupts writes into a small pipe, a limit on the
+file's size cuts a write short, and a file of `/sys` refuses to be mapped. In front of each, `errno` gets an unrelated
+value.
+
+### Past `os.h`
+
+| Who | Why |
+| --- | --- |
+| The start check: `host_tier_write` and `host_tier_exit` in `cpu.c` | It writes its message and exits by itself, before the program knows that its CPU can run the rest |
+| The helper process: `lane_exit_syscall` and `lane_exit_clone` in `exit_helper.c` | It shares its caller's memory and thread-local data, so a call of the C library there could overwrite the caller's `errno` |
+| The daemon | It stays on Linux |
+| `buster-ldc` | It has calls of its own and no C library |
+
+**From Mod 3c on `modules check` refuses anything else** in the base and in the linker: a call that `os.h` has too, or a
+`syscall` instruction. The first two exceptions are single functions. What `exit_helper.c` does in the caller, such as
+reading `/proc/1/stat`, goes through `os.h`.
 
 ## The vector layer
 
