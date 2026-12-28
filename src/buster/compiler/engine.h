@@ -3008,6 +3008,54 @@ struct WfDeadMark
     uint8_t fn_peak_callee;
 };
 
+// Static-initializer string-literal storage reuse pool (#6591): deduplicates identical decoded string literals
+// (same element width, full byte length including embedded NULs and terminator, and decoded bytes) in .rodata.
+#define BUSTER_WF_RO_STR_INLINE 8u
+#define BUSTER_WF_RO_STR_INIT_HT_CAP 512u
+#define BUSTER_WF_RO_STR_MAX_HT_CAP (UINT32_C(1) << 22)
+#define BUSTER_WF_RO_STR_SRC_SLOTS 16u
+
+typedef struct WfRoStrEntry WfRoStrEntry;
+struct WfRoStrEntry
+{
+    uint64_t hash;
+    uint32_t ro_off;
+    uint32_t total_len;
+    uint32_t ht_pos;
+    uint8_t width;
+    uint8_t pad[3];
+};
+
+typedef struct WfRoStrSrcSlot WfRoStrSrcSlot;
+struct WfRoStrSrcSlot
+{
+    uint32_t gen;
+    uint32_t src_off;
+    uint32_t ro_off;
+    uint32_t len_width;
+};
+
+typedef struct WfRoStrPool WfRoStrPool;
+struct WfRoStrPool
+{
+    uint32_t gen;
+    uint32_t count;
+    uint32_t ent_cap;
+    uint32_t ht_cap;
+    uint32_t ht_used;
+    uint32_t ht_tomb;
+    uint32_t min_off;
+    bool use_ht;
+    uint8_t pad[3];
+    WfRoStrEntry* entries;
+    uint8_t* ht_ctrl;
+    uint32_t* ht_slot;
+    size_t map_bytes;
+    _Alignas(64) uint64_t inline_hash[BUSTER_WF_RO_STR_INLINE];
+    WfRoStrEntry inline_ent[BUSTER_WF_RO_STR_INLINE];
+    WfRoStrSrcSlot src_cache[BUSTER_WF_RO_STR_SRC_SLOTS];
+};
+
 // WfEngine.in_doubt: a name isn't enough to tell an input from an output. It is called like one or is no ordinary path, or it was
 // opened and is a symbolic link, or it didn't open. The names have to be read first.
 #define BUSTER_WF_IN_DOUBT 1u
@@ -3841,6 +3889,8 @@ struct WfEngine
     uint64_t memb_heap_sz;
     uint32_t vfs_base;
     bool static_front;
+    // Static-initializer string-literal storage reuse pool (#6591). At the tail so no hot field moves.
+    WfRoStrPool ro_str;
 #if BUSTER_WF_CXX
     CxxUnit cxx;
 #endif

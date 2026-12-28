@@ -1328,6 +1328,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->predef_snap = (WfPredefSnap*)wf_slab_alloc(is_batch ? &vfs_slab : ((use_dense_huge && !is_large_single && !is_unity) ? ds : s), sizeof(WfPredefSnap), 64u);
         eng->rodata_cap = 8u << 20;
         eng->rodata = (uint8_t*)wf_slab_alloc(s, eng->rodata_cap, 64u);
+        eng->ro_str.gen = 1u;
         const bool direct_elf = (init_flags & BUSTER_WF_INIT_DIRECT_ELF) != 0u;
         const bool elf_huge = !is_small && !is_medium;
         if (is_batch)
@@ -1691,6 +1692,16 @@ static void wf_engine_destroy(WfEngine* eng)
     {
         (void)munmap(eng->data_reloc_index, BUSTER_WF_DATA_RELOC_WORDS * sizeof(uint32_t));
         eng->data_reloc_index = NULL;
+    }
+    if (eng->ro_str.ht_ctrl != NULL)
+    {
+        (void)munmap(eng->ro_str.ht_ctrl, eng->ro_str.map_bytes);
+        eng->ro_str.ht_ctrl = NULL;
+        eng->ro_str.ht_slot = NULL;
+        eng->ro_str.entries = NULL;
+        eng->ro_str.ht_cap = 0u;
+        eng->ro_str.ent_cap = 0u;
+        eng->ro_str.map_bytes = 0u;
     }
     if (eng->ginit != NULL)
     {
@@ -2392,6 +2403,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     }
     eng->text_used = 0u;
     eng->rodata_used = 0u;
+    wf_ro_str_reset(eng);
     eng->data_used = 0u;
     eng->bss_used = 0u;
     eng->tdata_used = 0u;
@@ -7666,6 +7678,7 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     }
     eng->text_used = 0u;
     eng->rodata_used = 0u;
+    wf_ro_str_reset(eng);
     eng->data_used = 0u;
     eng->bss_used = 0u;
     eng->tdata_used = 0u;

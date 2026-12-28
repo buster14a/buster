@@ -1504,6 +1504,8 @@ static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kin
         {
             memset(eng->rodata + eng->rodata_used, 0, st.first_ro - eng->rodata_used);
             eng->rodata_used = st.first_ro;
+            const uint32_t saved_ro_min = eng->ro_str.min_off;
+            eng->ro_str.min_off = st.first_ro;
             const uint32_t fixups = eng->label_data_fixup_count;
             const uint32_t fix_end = eng->label_data_end;
             const uint32_t names = eng->goto_label_count;
@@ -1561,6 +1563,8 @@ static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kin
             memset(eng->rodata + rodata_used, 0, eng->rodata_used - rodata_used);
             eng->data_used = data_used;
             eng->rodata_used = rodata_used;
+            wf_ro_str_rewind_cold(eng, rodata_used);
+            eng->ro_str.min_off = saved_ro_min;
             eng->data_align = data_align;
             eng->rodata_align = rodata_align;
             eng->data_reloc_count = first_reloc;

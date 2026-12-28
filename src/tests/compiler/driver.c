@@ -1127,6 +1127,244 @@ static bool wf_test_dense_front_alloc_failures(void)
     return ok;
 }
 
+static bool wf_test_ro_str_compile(const char* src, size_t len, const char* name, bool reset_only)
+{
+    bool ok = reset_only ? true : wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES);
+    if (ok && reset_only)
+    {
+        wf_engine_reset_warm(&eng);
+    }
+    if (ok)
+    {
+        const uint64_t cap = BUSTER_WF_VFS_ARENA_BASE - 8192u;
+        ok = len + BUSTER_WF_SRC_PAD <= cap;
+        if (ok)
+        {
+            memcpy(eng.src_arena, src, len);
+            memset(eng.src_arena + len, 0, BUSTER_WF_SRC_PAD);
+            eng.src = eng.src_arena;
+            eng.src_len = len;
+            eng.src_mapped_len = 0u;
+            eng.src_arena_used = (uint32_t)(((len + 4095u) & ~UINT64_C(4095)) + 4096u);
+            wf_init_src_frame_0(&eng, name, len);
+            ok = wf_compile_memory(&eng, false);
+        }
+    }
+    return ok;
+}
+
+// #6591: static-initializer string-literal storage reuse covers the 8 MiB macro capacity reproducer (8,193 x 1,024 B),
+// wide literals (u/U/L), flat-struct pointer and 2-field sub-struct bursts, near-full 5 MiB different-spelling reuse,
+// genuine > 8 MiB distinct-literal failure, multi-unit reset isolation, and unselected-expression rollback tombstones.
+static bool wf_test_ro_str_reuse(void)
+{
+    bool ok = true;
+    const size_t buf_cap = 12u << 20;
+    char* const buf = (char*)malloc(buf_cap);
+    if (buf == NULL)
+    {
+        fprintf(stderr, "FAIL: wf_test_ro_str_reuse: malloc failed\n");
+        ok = false;
+    }
+
+    // 1. Exact #6591 reproducer: 8,193 pointers to a 1,023-char macro literal -> 1,024 B .rodata and 8,193 relocs to +0.
+    if (ok)
+    {
+        uint64_t pos = 0u;
+        ok = wf_test_medium_emit(buf, buf_cap, &pos, "#define T0 \"");
+        for (uint32_t i = 0u; ok && i < 1023u; i += 1u)
+        {
+            buf[pos++] = 'x';
+        }
+        ok = ok && wf_test_medium_emit(buf, buf_cap, &pos, "\"\n");
+        for (uint32_t i = 1u; ok && i <= 13u; i += 1u)
+        {
+            ok = wf_test_medium_emit(buf, buf_cap, &pos, "#define T%u T%u,T%u\n", i, i - 1u, i - 1u);
+        }
+        ok = ok && wf_test_medium_emit(buf, buf_cap, &pos, "const char* table[] = { T13, T0 };\n");
+        ok = ok && wf_test_ro_str_compile(buf, (size_t)pos, "<repro_6591>", false);
+        bool relocs_ok = eng.rodata_used == 1024u && eng.data_reloc_count == 8193u;
+        for (uint32_t i = 0u; ok && relocs_ok && i < eng.data_reloc_count; i += 1u)
+        {
+            const WfObjReloc r = eng.data_relocs[i];
+            relocs_ok = r.sym_idx == UINT32_C(0x80000002) && r.addend == 0 && r.offset == i * 8u;
+        }
+        if (!ok || !relocs_ok)
+        {
+            fprintf(stderr, "FAIL: wf_test_ro_str_reuse case 1 (8193x1024B): ok=%d rodata=%u relocs=%u (%s)\n",
+                    ok ? 1 : 0, eng.rodata_used, eng.data_reloc_count, eng.fail_reason != NULL ? eng.fail_reason : "ok");
+            ok = false;
+        }
+        wf_engine_destroy(&eng);
+    }
+
+    // 2. Named-array control: 8,193 pointers to static const char text[] -> 0 B .rodata.
+    if (ok)
+    {
+        uint64_t pos = 0u;
+        ok = wf_test_medium_emit(buf, buf_cap, &pos, "static const char text[] = \"");
+        for (uint32_t i = 0u; ok && i < 1023u; i += 1u)
+        {
+            buf[pos++] = 'x';
+        }
+        ok = ok && wf_test_medium_emit(buf, buf_cap, &pos, "\";\n#define T0 text\n");
+        for (uint32_t i = 1u; ok && i <= 13u; i += 1u)
+        {
+            ok = wf_test_medium_emit(buf, buf_cap, &pos, "#define T%u T%u,T%u\n", i, i - 1u, i - 1u);
+        }
+        ok = ok && wf_test_medium_emit(buf, buf_cap, &pos, "const char* table[] = { T13, T0 };\n");
+        ok = ok && wf_test_ro_str_compile(buf, (size_t)pos, "<repro_shared>", false);
+        if (!ok || eng.rodata_used != 0u || eng.data_reloc_count != 8193u)
+        {
+            fprintf(stderr, "FAIL: wf_test_ro_str_reuse case 2 (named control): ok=%d rodata=%u relocs=%u\n",
+                    ok ? 1 : 0, eng.rodata_used, eng.data_reloc_count);
+            ok = false;
+        }
+        wf_engine_destroy(&eng);
+    }
+
+    // 3. Wide-literal 8,193-entry tables (u/U/L, each 1,024 B): bounded to 1,024 B each with proper alignment.
+    if (ok)
+    {
+        static const char* const wpre[3] = { "u", "U", "L" };
+        static const char* const wty[3] = { "unsigned short", "unsigned int", "int" };
+        static const uint32_t wchars[3] = { 511u, 255u, 255u };
+        static const uint32_t walign[3] = { 2u, 4u, 4u };
+        for (uint32_t w = 0u; w < 3u && ok; w += 1u)
+        {
+            uint64_t pos = 0u;
+            ok = wf_test_medium_emit(buf, buf_cap, &pos, "#define W0 %s\"", wpre[w]);
+            for (uint32_t i = 0u; ok && i < wchars[w]; i += 1u)
+            {
+                buf[pos++] = 'w';
+            }
+            ok = ok && wf_test_medium_emit(buf, buf_cap, &pos, "\"\n");
+            for (uint32_t i = 1u; ok && i <= 13u; i += 1u)
+            {
+                ok = wf_test_medium_emit(buf, buf_cap, &pos, "#define W%u W%u,W%u\n", i, i - 1u, i - 1u);
+            }
+            ok = ok && wf_test_medium_emit(buf, buf_cap, &pos,
+                                           "const char* pad = \"p\";\nconst %s* wtbl[] = { W13, W0 };\n", wty[w]);
+            ok = ok && wf_test_ro_str_compile(buf, (size_t)pos, "<repro_wide>", false);
+            const uint32_t expect_off = (2u + walign[w] - 1u) & ~(walign[w] - 1u);
+            const bool aligned_ok = eng.rodata_used == expect_off + 1024u && eng.data_reloc_count == 8194u &&
+                                    eng.data_relocs[1].addend == (int32_t)expect_off &&
+                                    eng.data_relocs[8193].addend == (int32_t)expect_off;
+            if (!ok || !aligned_ok)
+            {
+                fprintf(stderr, "FAIL: wf_test_ro_str_reuse case 3 (wide %s): ok=%d rodata=%u relocs=%u\n",
+                        wpre[w], ok ? 1 : 0, eng.rodata_used, eng.data_reloc_count);
+                ok = false;
+            }
+            wf_engine_destroy(&eng);
+        }
+    }
+
+    // 4. Flat-struct burst path (pointer field + 2-field { ptr, len } sub-struct, 63 B string x 4,096 rows): 64 B .rodata.
+    if (ok)
+    {
+        uint64_t pos = 0u;
+        ok = wf_test_medium_emit(buf, buf_cap, &pos,
+                                 "#define S63 \"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde\"\n"
+                                 "#define R0 { S63, { S63, 63 }, 1 }\n");
+        for (uint32_t i = 1u; ok && i <= 12u; i += 1u)
+        {
+            ok = wf_test_medium_emit(buf, buf_cap, &pos, "#define R%u R%u,R%u\n", i, i - 1u, i - 1u);
+        }
+        ok = ok && wf_test_medium_emit(buf, buf_cap, &pos,
+                                       "struct Sub { const char* p; int n; };\n"
+                                       "struct Row { const char* a; struct Sub b; int c; };\n"
+                                       "const struct Row rows[] = { R12 };\n");
+        ok = ok && wf_test_ro_str_compile(buf, (size_t)pos, "<repro_burst>", false);
+        if (!ok || eng.rodata_used != 64u || eng.data_reloc_count != 8192u)
+        {
+            fprintf(stderr, "FAIL: wf_test_ro_str_reuse case 4 (flat burst): ok=%d rodata=%u relocs=%u\n",
+                    ok ? 1 : 0, eng.rodata_used, eng.data_reloc_count);
+            ok = false;
+        }
+        wf_engine_destroy(&eng);
+    }
+
+    // 5. Near-full 5 MiB string repeated with different spelling (src_cache miss -> temp-buffer dedup): must succeed!
+    //    Then two distinct 5 MiB strings (> 8 MiB): must fail with rodata buffer capacity exceeded.
+    if (ok)
+    {
+        const uint32_t big_n = 5u << 20;
+        uint64_t pos = 0u;
+        ok = wf_test_medium_emit(buf, buf_cap, &pos, "const char* big1 = \"");
+        if (ok && pos + big_n + 64u < buf_cap)
+        {
+            memset(buf + pos, 'a', big_n);
+            pos += big_n;
+        }
+        ok = ok && wf_test_medium_emit(buf, buf_cap, &pos, "\";\nconst char* big2 = \"\" \"");
+        if (ok && pos + big_n + 64u < buf_cap)
+        {
+            memset(buf + pos, 'a', big_n);
+            pos += big_n;
+        }
+        ok = ok && wf_test_medium_emit(buf, buf_cap, &pos, "\";\n");
+        ok = ok && wf_test_ro_str_compile(buf, (size_t)pos, "<repro_5m_dup>", false);
+        if (!ok || eng.rodata_used != big_n + 1u || eng.data_reloc_count != 2u ||
+            eng.data_relocs[0].addend != 0 || eng.data_relocs[1].addend != 0)
+        {
+            fprintf(stderr, "FAIL: wf_test_ro_str_reuse case 5a (5MiB dup): ok=%d rodata=%u relocs=%u (%s)\n",
+                    ok ? 1 : 0, eng.rodata_used, eng.data_reloc_count, eng.fail_reason != NULL ? eng.fail_reason : "ok");
+            ok = false;
+        }
+        // Flip last byte of second 5 MiB string so it is distinct -> must fail with rodata capacity exceeded.
+        if (ok)
+        {
+            buf[pos - 5u] = 'b';
+            const bool over_ok = wf_test_ro_str_compile(buf, (size_t)pos, "<repro_10m_distinct>", true);
+            const bool right_err = !over_ok && eng.fail_reason != NULL &&
+                                   strstr(eng.fail_reason, "rodata buffer capacity exceeded") != NULL;
+            if (!right_err)
+            {
+                fprintf(stderr, "FAIL: wf_test_ro_str_reuse case 5b (10MiB distinct): ok=%d reason=%s\n",
+                        over_ok ? 1 : 0, eng.fail_reason != NULL ? eng.fail_reason : "none");
+                ok = false;
+            }
+        }
+        // 6. Multi-unit reset isolation + rollback/tombstone rehash on the same reused WfEngine.
+        if (ok)
+        {
+            static const char u1[] =
+                "const char* a[] = { \"u1_0\", \"u1_1\", \"u1_2\", \"u1_3\", \"u1_4\", \"u1_5\", \"u1_6\", \"u1_7\", \"u1_8\", \"u1_9\", \"u1_0\" };\n";
+            static const char u2[] =
+                "const char* live0 = \"keep_me\";\n"
+                "int f0 = \"drop0\"[0], f1 = \"drop1\"[0], f2 = \"drop2\"[0], f3 = \"drop3\"[0];\n"
+                "int f4 = \"drop4\"[0], f5 = \"drop5\"[0], f6 = \"drop6\"[0], f7 = \"drop7\"[0];\n"
+                "int f8 = \"drop8\"[0], f9 = \"drop9\"[0], f10 = \"drop10\"[0], f11 = \"keep_me\"[1];\n"
+                "const char* after0 = \"drop0\";\n"
+                "const char* live1 = \"keep_me\";\n";
+            ok = wf_test_ro_str_compile(u1, sizeof(u1) - 1u, "<u1_reset>", true);
+            ok = ok && eng.rodata_used == 50u && eng.ro_str.use_ht;
+            ok = ok && wf_test_ro_str_compile(u2, sizeof(u2) - 1u, "<u2_reset>", true);
+            const bool u2_ok = eng.rodata_used == 14u &&
+                               memcmp(eng.rodata, "keep_me\0drop0\0", 14u) == 0 &&
+                               eng.data_reloc_count == 3u &&
+                               eng.data_relocs[0].addend == 0 &&
+                               eng.data_relocs[1].addend == 8 &&
+                               eng.data_relocs[2].addend == 0;
+            if (!ok || !u2_ok)
+            {
+                fprintf(stderr, "FAIL: wf_test_ro_str_reuse case 6 (reset/rollback): ok=%d rodata=%u relocs=%u\n",
+                        ok ? 1 : 0, eng.rodata_used, eng.data_reloc_count);
+                ok = false;
+            }
+        }
+        wf_engine_destroy(&eng);
+    }
+
+    free(buf);
+    if (ok)
+    {
+        printf("wf_test_ro_str_reuse: 6/6 PASS (8193x1024B macro, named control, wide u/U/L, flat-struct burst, 5MiB dup/10MiB fail, reset+rollback)\n");
+    }
+    return ok;
+}
+
 // #6114: the notes of an initializer inside another one go when it ends, and the outer one's are all found again: under
 // the same list as the inner ones, when an inner one was about the same object, and at two depths.
 static bool wf_test_init_notes(void)
@@ -2904,7 +3142,7 @@ static int wf_run_oracle_test(void)
 #endif
                                         if (!done)
                                         {
-                                            if (!wf_test_medium_compact_growth() || !wf_test_dense_front_alloc_failures())
+                                            if (!wf_test_medium_compact_growth() || !wf_test_dense_front_alloc_failures() || !wf_test_ro_str_reuse())
                                             {
                                                 result = 1;
                                                 done = true;

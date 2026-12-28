@@ -22,6 +22,7 @@
 BUSTER_WF_COLD static uint32_t wf_whole_stmt_end_cold(WfEngine* eng, uint32_t p, uint32_t end);
 BUSTER_WF_COLD static uint32_t wf_fn_body_end_cold(const WfTile* tile, uint32_t p);
 BUSTER_WF_PRESERVE_COLD_OZ static uint64_t wf_close_single_stmt_ctrl_cold(WfEngine* eng, uint32_t p, uint32_t body_end, uint32_t ctrl_sp);
+BUSTER_WF_PRESERVE_COLD static void wf_ro_str_rewind_cold(WfEngine* eng, uint32_t new_used);
 #if BUSTER_WF_OPT_CODEGEN
 BUSTER_WF_COLD static void wf_opt_note_reference_cold(uint32_t id);
 #endif
@@ -150,6 +151,7 @@ static void wf_obj_rewind(WfEngine* eng, const WfObjMark* m)
     }
     eng->text_used = m->text_used;
     eng->rodata_used = m->rodata_used;
+    wf_ro_str_rewind_cold(eng, m->rodata_used);
     eng->data_used = m->data_used;
     eng->bss_used = m->bss_used;
     eng->tdata_used = m->tdata_used;
