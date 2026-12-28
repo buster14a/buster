@@ -19,6 +19,9 @@ double lb_floats(float x, int n);
 int lb_shadowed(const char* text);
 unsigned long lb_inlined(const char* text);
 unsigned long lb_both(const char* text);
+unsigned long lb_beside_object(const char* text);
+unsigned long lb_by_alias(const char* text);
+int lb_beside_static(const char* text);
 int lb_ends(int x);
 int lb_unless(int x);
 void lb_goodbye(int status);
@@ -45,6 +48,7 @@ int main(void)
     printf("mixed %a %a\n", lb_fabs_int(-9), lb_fabs_deep(-3.5, 2.25, -8));
     printf("floats %a\n", lb_floats(6.25f, 4));
     printf("names %d %lu %lu\n", lb_shadowed("seven77"), lb_inlined("ab"), lb_both("abc"));
+    printf("beside %lu %d %lu\n", lb_beside_object("abxc"), lb_beside_static("ab"), lb_by_alias("cc"));
     printf("ends %d %d\n", lb_ends(4), lb_unless(4));
     lb_goodbye(0);
     return 1;

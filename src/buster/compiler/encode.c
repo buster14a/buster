@@ -3258,6 +3258,20 @@ static const char* wf_sym_name_cold(const WfEngine* eng, uint32_t si, uint32_t* 
     return name;
 }
 
+// Whether S is an object, which no call of a function with its name may lead to. A static one keeps its name to itself, and one with external
+// linkage takes the function's place in the program, so it fails the unit.
+BUSTER_WF_COLD_END
+static bool wf_sym_is_object_cold(WfEngine* eng, const WfObjSym* s)
+{
+    const uint8_t type = wf_sym_type(s);
+    const bool is_object = type == STT_OBJECT || type == STT_TLS;
+    if (is_object && s->bind != STB_LOCAL)
+    {
+        wf_fail_cold(eng, "an object has the name of a library function that the unit calls by its builtin");
+    }
+    return is_object;
+}
+
 // Gives the relocations that name symbol i symbol sym_remap[i] instead.
 BUSTER_WF_COLD_END
 static void wf_move_relocs_cold(const WfEngine* eng, WfObjReloc* relocs, uint32_t count)
@@ -3271,7 +3285,8 @@ static void wf_move_relocs_cold(const WfEngine* eng, WfObjReloc* relocs, uint32_
 
 // A unit can name a library function as itself and as its builtin (#6555), which have a symbol each: the lowering can't tell what the rest of
 // the unit declares, and with a front end on another thread can't look a name up. Here the builtin's gives its uses to the function's own, and
-// wf_find_unnamed_symbols then leaves it out. A unit has few symbols that a label names, and the library table has few names.
+// wf_find_unnamed_symbols then leaves it out. A static function of the name is the one that is called, as in clang's and gcc's assembly. A unit
+// has few symbols that a label names, and the library table has few names.
 BUSTER_WF_COLD_END
 static void wf_join_library_symbols_cold(WfEngine* eng)
 {
@@ -3289,7 +3304,7 @@ static void wf_join_library_symbols_cold(WfEngine* eng)
             {
                 uint32_t own_len = 0u;
                 const char* const own_name = own != si ? wf_sym_name_cold(eng, own, &own_len) : NULL;
-                found = own_name != NULL && own_len == len && memcmp(own_name, name, len) == 0;
+                found = own_name != NULL && own_len == len && memcmp(own_name, name, len) == 0 && !wf_sym_is_object_cold(eng, &eng->syms[own]);
                 own += found ? 0u : 1u;
             }
             if (found)
@@ -3315,10 +3330,6 @@ static void wf_join_library_symbols_cold(WfEngine* eng)
 static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
 {
     wf_flush_and_patch_tile(eng);
-    if (BUSTER_UNLIKELY(eng->has_asm_renames) && !eng->failed)
-    {
-        wf_join_library_symbols_cold(eng);
-    }
     if (BUSTER_UNLIKELY(eng->pragma_weak_count != 0u))
     {
         wf_apply_pragma_weak_cold(eng);
@@ -3395,6 +3406,10 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
                 }
                 wf_set_ident_sym_idx(eng, al.alias_id, asym);
             }
+        }
+        if (BUSTER_UNLIKELY(eng->has_asm_renames))
+        {
+            wf_join_library_symbols_cold(eng); // behind the aliases, one of which may define the function
         }
 
         if (BUSTER_UNLIKELY(eng->attr_weak_count != 0u))

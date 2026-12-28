@@ -128,6 +128,29 @@ unsigned long lb_inlined(const char* text) { return lb_length(text) * 10 + lb_le
 unsigned long strlen(const char*);
 unsigned long lb_both(const char* text) { return strlen(text) * 100 + __builtin_strlen(text); }
 
+// An object with a function's name isn't what the builtin calls, in a block or at file scope.
+unsigned long lb_beside_object(const char* text)
+{
+    static int strcspn = 40;
+    strcspn += 1;
+    return __builtin_strcspn(text, "x") + (unsigned long)strcspn;
+}
+#ifndef __clang__
+static int strcasecmp = 9;
+int lb_beside_static(const char* text) { return __builtin_strcasecmp(text, "AB") + (strcasecmp += 1); }
+#else
+int lb_beside_static(const char* text) // clang's call goes to the object
+{
+    static int calls = 9;
+    return __builtin_strcasecmp(text, "AB") + (calls += 1);
+}
+#endif
+
+// An alias that defines the function is.
+__SIZE_TYPE__ lb_span(const char* text, const char* set) { return (__SIZE_TYPE__)(text[0] - set[0]) + 70; }
+__SIZE_TYPE__ lb_by_alias(const char* text) { return __builtin_strspn(text, "a"); }
+__SIZE_TYPE__ strspn(const char*, const char*) __attribute__((alias("lb_span")));
+
 // Nothing comes behind the call, so the function needs no other value.
 int lb_ends(int x)
 {
