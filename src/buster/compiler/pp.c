@@ -393,7 +393,7 @@ static bool wf_static_front_map_spill_cold(WfEngine* eng)
     bool mapped = false;
     const uint64_t spill_len = UINT64_C(192) << 20;
     uint8_t* const front_base = (uint8_t*)eng - BUSTER_WF_HUGE_PAGE;
-    for (uint32_t hole_mb = 4u; !mapped && hole_mb <= 8u; hole_mb += 2u)
+    for (uint32_t hole_mb = 2u; !mapped && hole_mb <= 8u; hole_mb += 2u)
     {
         uint8_t* const spill_addr = front_base + ((uint64_t)(4u + hole_mb) << 20);
         void* const sp = mmap(spill_addr, spill_len, PROT_READ | PROT_WRITE,

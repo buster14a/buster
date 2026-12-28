@@ -2248,6 +2248,30 @@ struct WfTile
     uint8_t exp_hole;
     bool body_pragmas; // a pragma stands inside braces: set by wf_lower_tile (#6139)
     uint32_t dyn_line_count;
+    uint32_t dyn_line_idx[BUSTER_WF_MAX_DYN_LINE];
+    uint32_t dyn_line_off[BUSTER_WF_MAX_DYN_LINE];
+#ifndef BUSTER_WF_INTERN_BLK
+#define BUSTER_WF_INTERN_BLK 2048u
+#endif
+#define BUSTER_WF_INTERN_ACC (BUSTER_WF_INTERN_BLK * 2u)
+    uint16_t intern_id8_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
+    uint16_t intern_id24_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
+    uint16_t intern_xlong_idxs[BUSTER_WF_INTERN_ACC + 128u] __attribute__((aligned(64)));
+    uint16_t intern_int1_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
+    uint16_t intern_int2_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
+    uint16_t intern_int3_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
+    uint16_t intern_int4p_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
+    __m256i intern_m_key[128] __attribute__((aligned(64)));
+    uint32_t intern_batch_off[128] __attribute__((aligned(64)));
+    uint32_t intern_l2_hash[128] __attribute__((aligned(64)));
+    uint8_t intern_l2_j[128] __attribute__((aligned(64)));
+    uint64_t semi_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
+    uint64_t rbrace_b0_mask[BUSTER_WF_TILE_WORDS + 8u] __attribute__((aligned(64)));
+    uint64_t top_end_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
+    uint64_t amp_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
+    uint64_t comma_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
+    uint64_t rparen_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
+    uint64_t rparen_p0_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
     uint8_t* kind;
     uint8_t* tok_len;
     uint32_t* data;
@@ -2255,59 +2279,6 @@ struct WfTile
     uint32_t* alt_data;
     uint8_t* buf1_kind;
     uint32_t* buf1_data;
-
-    // The interner has drained every queue when the preprocessor receives a tile.
-    // The structure scan writes the whole live range of each mask, plus its sentinel,
-    // before lowering. Give each queue the same first cache lines as one of those
-    // masks. The two uses never overlap, even in a tile assembled from several fills.
-#ifndef BUSTER_WF_INTERN_BLK
-#define BUSTER_WF_INTERN_BLK 2048u
-#endif
-#define BUSTER_WF_INTERN_ACC (BUSTER_WF_INTERN_BLK * 2u)
-    union
-    {
-        uint64_t semi_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
-        uint16_t intern_id8_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
-    };
-    union
-    {
-        uint64_t rbrace_b0_mask[BUSTER_WF_TILE_WORDS + 8u] __attribute__((aligned(64)));
-        uint16_t intern_id24_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
-    };
-    union
-    {
-        uint64_t top_end_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
-        uint16_t intern_int1_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
-    };
-    union
-    {
-        uint64_t amp_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
-        uint16_t intern_xlong_idxs[BUSTER_WF_INTERN_ACC + 128u] __attribute__((aligned(64)));
-    };
-    union
-    {
-        uint64_t comma_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
-        uint16_t intern_int2_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
-    };
-    union
-    {
-        uint64_t rparen_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
-        uint16_t intern_int3_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
-    };
-    union
-    {
-        uint64_t rparen_p0_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
-        uint16_t intern_int4p_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
-        struct
-        {
-            __m256i intern_m_key[128] __attribute__((aligned(64)));
-            uint32_t intern_batch_off[128] __attribute__((aligned(64)));
-            uint32_t intern_l2_hash[128] __attribute__((aligned(64)));
-            uint8_t intern_l2_j[128] __attribute__((aligned(64)));
-        };
-    };
-    uint32_t dyn_line_idx[BUSTER_WF_MAX_DYN_LINE];
-    uint32_t dyn_line_off[BUSTER_WF_MAX_DYN_LINE];
     uint8_t brace_depth[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
     uint8_t paren_depth[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
     uint8_t kind_buf0[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
@@ -3880,11 +3851,11 @@ struct WfStaticFront
 {
     uint8_t src_head[BUSTER_WF_HUGE_PAGE];
     WfEngine eng;
-    uint8_t vfs_tail[2u * BUSTER_WF_HUGE_PAGE + (256u << 10) - sizeof(WfEngine)];
+    uint8_t vfs_tail[BUSTER_WF_HUGE_PAGE - sizeof(WfEngine)];
 };
 _Static_assert(sizeof(WfEngine) < BUSTER_WF_HUGE_PAGE, "WfEngine must fit inside 2 MiB front THP");
 _Static_assert(offsetof(WfStaticFront, eng) == BUSTER_WF_HUGE_PAGE, "WfEngine must be 2 MiB aligned in WfStaticFront");
-_Static_assert(sizeof(WfStaticFront) <= BUSTER_WF_HUGE_PAGE * 4u, "the zero-fill tail ends before the first spill candidate");
+_Static_assert(sizeof(WfStaticFront) == BUSTER_WF_HUGE_PAGE * 2u, "WfStaticFront must be exactly 4 MiB");
 
 // The C17 type of a floating literal in the f64 pool: double, float, or long double.
 static inline uint32_t wf_f64_literal_type(const WfEngine* eng, uint32_t fid)
