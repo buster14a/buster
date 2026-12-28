@@ -28,12 +28,33 @@ BUSTER_WF_PRESERVE_COLD static bool wf_leave_list_cold(WfEngine* eng, uint32_t m
 BUSTER_WF_PRESERVE_COLD static void wf_keep_list_names_cold(WfEngine* eng, uint32_t fn);
 BUSTER_WF_PRESERVE_COLD static void wf_enter_list_names_cold(WfEngine* eng, uint32_t fn, uint32_t brace);
 BUSTER_WF_PRESERVE_COLD static void wf_note_tag_body(WfEngine* eng, uint32_t id, uint32_t p);
+BUSTER_WF_PRESERVE_COLD static bool wf_tag_is_here_cold(WfEngine* eng, uint32_t id, uint32_t p, uint32_t scope);
 BUSTER_WF_PRESERVE_COLD static void wf_check_block_fn_cold(WfEngine* eng, uint32_t id, uint32_t result, bool is_static);
+BUSTER_WF_PRESERVE_COLD static void wf_hide_list_tags_cold(WfEngine* eng, uint32_t fn);
+BUSTER_WF_PRESERVE_COLD static void wf_forget_names_cold(WfEngine* eng, uint32_t mark, uint32_t tag_mark);
 BUSTER_WF_PRESERVE_COLD static void wf_meet_tag_cold(WfEngine* eng, uint32_t id, uint32_t p, uint32_t kind, bool is_known, bool defines);
 
 #if BUSTER_WF_OPT && defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK
 static void wf_b1_declare_enumerator_cold(WfEngine* eng, uint32_t id);
 #endif
+
+// Whether the tag id was last declared in the scope of token p, whose wf_tag_scope_at is SCOPE.
+static inline bool wf_tag_is_here(WfEngine* eng, uint32_t id, uint32_t p, uint32_t scope)
+{
+    return eng->tag_undo_count != 0u && wf_tag_is_here_cold(eng, id, p, scope);
+}
+
+// Whether the token is a keyword in front of a tag.
+static inline bool wf_tok_is_tag_kw(uint8_t kind)
+{
+    return kind == WF_TOK_KW_STRUCT || kind == WF_TOK_KW_UNION || kind == WF_TOK_KW_ENUM;
+}
+
+// Whether the token begins a selection or iteration statement, or its second part.
+static inline bool wf_tok_controls(uint8_t kind)
+{
+    return kind == WF_TOK_KW_IF || kind == WF_TOK_KW_ELSE || kind == WF_TOK_KW_WHILE || kind == WF_TOK_KW_FOR || kind == WF_TOK_KW_DO || kind == WF_TOK_KW_SWITCH;
+}
 
 // Whether a declaration has bound the name id to a file-scope object.
 static inline bool wf_is_known_object(const WfEngine* eng, uint32_t id)

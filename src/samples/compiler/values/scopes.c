@@ -93,6 +93,15 @@ static long sc_begins(void)
         };
         sum = sum * 10 + (long)sizeof *none;
     }
+    {
+        // Parentheses are no scope of a block, but a list in them is one.
+        struct sc_tag *none = 0;
+        struct sc_tag;
+        struct sc_tag *own = 0;
+        const int size = sizeof(struct sc_tag { char a[3]; });
+        int (*unused)(struct sc_tag { char a[5]; } *, int (*)[sizeof(enum { sc_count = 6 })]) = 0;
+        sum = sum * 10 + size + (long)sizeof *own - (long)(sizeof *none == sizeof *own) + (long)sizeof(struct sc_tag) - sc_count - (unused != 0);
+    }
     return sum * 100 + (long)sizeof(struct sc_tag) + sc_count;
 }
 

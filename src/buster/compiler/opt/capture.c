@@ -1668,6 +1668,14 @@ static void wf_opt_mark_names(WfOptUnitStore* s, WfOptLateNames* late, const uin
     }
 }
 
+// The tokens of the parameter list that FN's entry reads again (wf_enter_vm_params_cold), from *AT in the lazy token store on. Returns how many.
+static inline uint32_t wf_opt_entry_list(const WfEngine* eng, const WfOptFnDesc* fn, uint32_t* at)
+{
+    const uint32_t list = fn->wf_fn_flags >> BUSTER_WF_FN_VM_LIST_SHIFT;
+    *at = list - 1u;
+    return BUSTER_UNLIKELY(list != 0u) ? wf_vm_list_length_cold(eng, list - 1u) + 1u : 0u;
+}
+
 // Marks the names of the functions that were stored since the last time.
 BUSTER_WF_COLD
 static void wf_opt_mark_functions_cold(const WfEngine* eng, WfOptUnitStore* s)
@@ -1681,6 +1689,12 @@ static void wf_opt_mark_functions_cold(const WfEngine* eng, WfOptUnitStore* s)
         if ((fn->flags & BUSTER_WF_OPT_FN_PARAMS_LAZY) != 0u)
         {
             wf_opt_mark_names(s, &late, eng->lazy_tok_k + fn->param_off, eng->lazy_tok_d + fn->param_off, fn->nparams);
+        }
+        uint32_t entry_list;
+        const uint32_t entry_tokens = wf_opt_entry_list(eng, fn, &entry_list);
+        if (BUSTER_UNLIKELY(entry_tokens != 0u))
+        {
+            wf_opt_mark_names(s, &late, eng->lazy_tok_k + entry_list, eng->lazy_tok_d + entry_list, entry_tokens);
         }
     }
     wf_opt_mark_late_names(s, &late);
@@ -1957,6 +1971,12 @@ static void wf_opt_set_names_cold(WfEngine* eng, uint32_t fi)
         if ((fn->flags & BUSTER_WF_OPT_FN_PARAMS_LAZY) != 0u)
         {
             wf_opt_own_names(eng, eng->lazy_tok_k + fn->param_off, eng->lazy_tok_d + fn->param_off, fn->nparams);
+        }
+        uint32_t entry_list;
+        const uint32_t entry_tokens = wf_opt_entry_list(eng, fn, &entry_list);
+        if (BUSTER_UNLIKELY(entry_tokens != 0u))
+        {
+            wf_opt_own_names(eng, eng->lazy_tok_k + entry_list, eng->lazy_tok_d + entry_list, entry_tokens);
         }
     }
     else

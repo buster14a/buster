@@ -760,13 +760,13 @@ static void wf_ai_hide_caller(WfEngine* eng, const WfAlwaysInlineFn* f)
             }
             if (!seen)
             {
-                wf_tag_bind_local(eng, tid, eng->tag_undo[t].prev, 0u);
+                wf_tag_bind_local(eng, tid, eng->tag_undo[t].prev, 0u, 0u);
             }
         }
     }
     else if (eng->tag_undo_count != 0u)
     {
-        wf_tag_bind_local(eng, 0u, 0u, 0u); // of no name
+        wf_tag_bind_local(eng, 0u, 0u, 0u, 0u); // of no name
     }
 }
 

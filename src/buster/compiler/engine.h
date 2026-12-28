@@ -1869,10 +1869,9 @@ struct WfTagUndo
 {
     uint32_t ident_id;
     uint32_t prev;
-    uint16_t scope;
-    uint16_t body; // the last bits of the token whose body this scope has read for the tag, plus one; 0 for none
+    uint32_t at;    // the token of the tag where the scope declared it, or of its body once that was read, plus one; 0 for none
+    uint32_t scope; // wf_tag_scope_at's
 };
-_Static_assert(sizeof(WfTagUndo) == 12u, "WfTagUndo must stay 12 bytes");
 
 // A tag or an enumerator that the parameter list of a definition declares, whose scope is the list and the function's body
 // (C17 6.2.1p4).
@@ -1883,6 +1882,7 @@ struct WfListName
     uint32_t id;
     uint32_t fn;  // the function, or 0 while it isn't known, and once it was defined again
     bool is_tag;
+    bool is_new;  // the tag meant nothing outside of the list
 };
 
 #define BUSTER_WF_MAX_LIST_NAMES 65536u
@@ -2029,6 +2029,13 @@ enum WfMacroKind
 #define BUSTER_WF_PP_PARAM_RAW 0x08u
 #define BUSTER_WF_PP_PARAM_STR_EXP 0x10u
 #define BUSTER_WF_PP_APART 0x20u // while a plan is made: a parenthesis that no name before it calls (wf_pp_flat_set_apart_cold)
+// While a plan is made, of a parameter (the bit is a parenthesis' above): it begins or ends an argument of several tokens that `##`
+// takes. If nothing replaces it, `##` takes its neighbour.
+#define BUSTER_WF_PP_PARAM_EDGE 0x20u
+// While a plan is made, of a `##`: with its left operand begins, and with its right one ends, a chain that stands in an argument whose
+// macros are replaced (wf_flat_mark_arg_pastes).
+#define BUSTER_WF_PP_PASTE_OPENS 0x40u
+#define BUSTER_WF_PP_PASTE_CLOSES 0x80u
 
 #define BUSTER_WF_MAX_DYN_LINE BUSTER_WF_TILE_MAX // each token can need its line (#6105)
 #define BUSTER_WF_MAX_INC_DEPTH 64u
@@ -3052,6 +3059,17 @@ struct WfDeadMark
 // opened and is a symbolic link, or it didn't open. The names have to be read first.
 #define BUSTER_WF_IN_DOUBT 1u
 #define BUSTER_WF_IN_NAMES_UNREAD 2u
+// There are inputs that weren't opened yet, so that one may still be a link (#6541).
+#define BUSTER_WF_IN_LINKS_UNKNOWN 4u
+#define BUSTER_WF_IN_LOOKS 32u // how many existing files a run looks into before it asks its inputs
+
+// What a driver is about to write over an existing file.
+typedef struct WfOutput WfOutput;
+struct WfOutput
+{
+    const char* path;
+    uint64_t size;
+};
 
 // Whole-compiler persistent state (all large buffers live in WfSlab; hot ring stays in L1D).
 typedef struct WfEngine WfEngine;
@@ -3435,6 +3453,7 @@ struct WfEngine
     bool dep_track;
     bool hdr_compose;
     bool pp_has_line_macros;
+    bool pp_has_split_parens; // a macro whose own parentheses don't match has been read (wf_pp_parens_split); it stays set, as hdr_pool's plans stay
     bool pp_baked_lazy;
     bool small_unit;
     bool is_unity;
@@ -3781,6 +3800,7 @@ struct WfEngine
     bool vm_types;   // a type of variable size was made: buster-opt leaves its function to -O0
     WfListName* list_names; // mapped by the first list that has one
     uint32_t list_names_kept; // those of definitions
+    uint16_t list_scope; // of the parameter list being read, as wf_tag_scope_at has it, or 0
     uint32_t list_name_count; // and with those of the last list outside of every function
     uint32_t vm_live;
     uint32_t sizeof_vla; // the type of variable size that wf_eval_sizeof_size_cold's operand has, or 0
@@ -3871,7 +3891,12 @@ struct WfEngine
     const char* in_file;
     uint64_t* in_ids; // wf_file_id of each, made when an output first has a reason to ask
     uint32_t in_file_count;
+    uint8_t in_looks; // how often wf_is_elf_file_cold was asked
     uint8_t in_doubt; // BUSTER_WF_IN_* bits: 0 if their names, as far as they have been opened, tell them from any output
+    bool in_text_done;          // the source that is being loaded has no trigraph left (#6535)
+    bool in_stream;             // the source that was read last is a pipe or the like, whose text can't be read again (#6517)
+    int in_stream_fd;           // such an input, opened as a batch read ahead, for its turn
+    const char* in_stream_path; // which one, or NULL
     // Main tile pointer for zero-copy in-tile lazy reads (#6506). Written once at init; stays at tail.
     WfTile* main_tile;
     // Extra per-instruction .eh_frame events (#6568, M5 of #6180). Lazy-allocated at the tail so no hot field moves.
@@ -4789,6 +4814,17 @@ struct WfPlanDep
 #define BUSTER_WF_BC_DYN 5u
 #define BUSTER_WF_BC_PASTE 6u
 #define BUSTER_WF_BC_CALL_OBJ 7u
+// A paste's payload is the number of its operands, which come next, and that of the names behind them (at BUSTER_WF_BC_PASTE_HIDES):
+// the macros written out around the paste, which what it makes can't call again.
+#define BUSTER_WF_BC_PASTE_HIDES 8u
+// Of an operand: with it ends a paste that stands in an argument whose macros are replaced, so what that made may not name a macro.
+// Of the paste: one of its operands has this.
+#define BUSTER_WF_BC_PASTE_IN_ARG (1u << 27)
+// Of an operand behind others: such a paste begins with it, and is made before it joins what is in front of it.
+#define BUSTER_WF_BC_PASTE_OPENS (1u << 26)
+// Of a parameter as an operand, and of its paste: the plan ends if nothing replaces it (BUSTER_WF_PP_PARAM_EDGE).
+#define BUSTER_WF_BC_PASTE_FILLED (1u << 24)
+#define BUSTER_WF_BC_PASTE_OPERAND ((1u << 24) - 1u)
 
 static inline uint32_t wf_bc_make(uint32_t op, uint32_t payload)
 {

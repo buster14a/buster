@@ -164,7 +164,7 @@ static void wf_note_tag_body(WfEngine* eng, uint32_t id, uint32_t p)
     WfTagUndo* const entry = wf_tag_entry(eng, id);
     if (entry != NULL)
     {
-        entry->body = (uint16_t)(p + 1u);
+        entry->at = p + 1u;
     }
 }
 
@@ -180,7 +180,7 @@ static void wf_meet_tag_cold(WfEngine* eng, uint32_t id, uint32_t p, uint32_t ki
     if (defines && is_known)
     {
         const WfTagUndo* const entry = eng->local_scope_depth != 0u ? wf_tag_entry(eng, id) : NULL;
-        const bool first = eng->local_scope_depth != 0u ? entry != NULL && entry->body != (uint16_t)(p + 1u) : wf_defines_first(eng, p);
+        const bool first = eng->local_scope_depth != 0u ? entry != NULL && entry->at != p + 1u : wf_defines_first(eng, p);
         // A struct's body may wait to be read.
         const uint32_t sid = wf_tag_struct_sid_value(val);
         const bool has_body = sid != 0u ? (eng->structs[sid].complete & 1u) != 0u || eng->structs[sid].has_lazy
@@ -237,7 +237,12 @@ static bool wf_leave_list_cold(WfEngine* eng, uint32_t mark, uint32_t tag_mark, 
         }
         if (is_kept && (is_tag || is_enumerator))
         {
-            eng->list_names[eng->list_names_kept + declared] = (WfListName){ .value = value, .id = id, .is_tag = is_tag };
+            eng->list_names[eng->list_names_kept + declared] = (WfListName){
+                .value = value,
+                .id = id,
+                .is_tag = is_tag,
+                .is_new = is_tag && eng->tag_undo[tag_mark + i].prev == 0u,
+            };
         }
         declared += is_tag || is_enumerator ? 1u : 0u;
     }
@@ -263,6 +268,29 @@ static void wf_keep_list_names_cold(WfEngine* eng, uint32_t fn)
     eng->list_names_kept = eng->list_name_count;
 }
 
+// The parameter list of fn is read again at the function's entry, maybe behind later declarations of the file. A tag that it declared where
+// nothing had that name means nothing yet, so its first mention declares it again.
+BUSTER_WF_PRESERVE_COLD
+static void wf_hide_list_tags_cold(WfEngine* eng, uint32_t fn)
+{
+    for (uint32_t i = 0u; i < eng->list_names_kept; i += 1u)
+    {
+        const WfListName name = eng->list_names[i];
+        if (name.fn == fn && name.is_new && eng->tag_struct_id[name.id] != 0u)
+        {
+            wf_tag_bind_local(eng, name.id, 0u, 0u, 0u);
+        }
+    }
+}
+
+// Forgets the tags and enumerators that were declared since the two marks, by text that is read again now.
+BUSTER_WF_PRESERVE_COLD
+static void wf_forget_names_cold(WfEngine* eng, uint32_t mark, uint32_t tag_mark)
+{
+    wf_bind_pop_to(eng, mark);
+    wf_tag_pop_to(eng, tag_mark);
+}
+
 // Binds what the parameter list of fn declared, where its body begins: both are in the scope of the body's outermost block, whose `{`, at
 // token BRACE, stands for them.
 BUSTER_WF_PRESERVE_COLD
@@ -273,7 +301,7 @@ static void wf_enter_list_names_cold(WfEngine* eng, uint32_t fn, uint32_t brace)
         const WfListName name = eng->list_names[i];
         if (name.fn == fn && name.is_tag)
         {
-            wf_tag_bind_local(eng, name.id, (uint32_t)name.value, UINT32_C(1) << 8);
+            wf_tag_bind_local(eng, name.id, (uint32_t)name.value, UINT32_C(1) << 8, brace + 1u);
         }
         else if (name.fn == fn)
         {
@@ -873,31 +901,75 @@ static uint32_t wf_undo_of(const WfEngine* eng, uint32_t id)
     return found;
 }
 
-// Whether two declarations, neither of which has left scope, stand in one block (C17 6.2.1p4), by tokens as in wf_declare_local. At one
-// depth of braces they do, unless a `for` declares one of them.
+// The innermost scope that token at stands in within its block (C17 6.2.1p4): the depth of the block's braces, and in the low half 0 for the
+// block itself, or the keyword of an `if`, `else`, `while`, `switch`, `do` or `for` around it. Such a statement is a block, and so is what it
+// controls without braces (6.8.4p3, 6.8.5p5), which the lowest bit says. The braces of an enum or a struct are no scope. The body's `{`
+// stands for its function's parameters.
 BUSTER_WF_PRESERVE_COLD
+static uint64_t wf_scope_of_token_cold(const WfTile* tile, uint32_t at)
+{
+    const uint8_t* const kinds = tile->kind;
+    uint32_t depth = tile->brace_depth[at];
+    uint32_t statement = 0u;
+    bool done = kinds[at] == WF_TOK_LBRACE;
+    for (uint32_t u = at; !done && u > 0u;)
+    {
+        u -= 1u;
+        const uint8_t kind = kinds[u];
+        const uint8_t before = u != 0u ? kinds[u - 1u] : (uint8_t)WF_TOK_EOF;
+        if (kind == WF_TOK_RPAREN || kind == WF_TOK_RBRACKET || kind == WF_TOK_RBRACE)
+        {
+            u = wf_group_start(kinds, u);
+            // What a compound statement ends, and not an initializer or a type.
+            const uint32_t head = u != 0u && kinds[u - 1u] == WF_TOK_RPAREN ? wf_group_start(kinds, u - 1u) : 0u;
+            const uint8_t front = u != 0u ? kinds[u - 1u] : (uint8_t)WF_TOK_EOF;
+            done = kind == WF_TOK_RBRACE && (front == WF_TOK_SEMI || front == WF_TOK_LBRACE || front == WF_TOK_RBRACE || front == WF_TOK_COLON ||
+                                             wf_tok_controls(front) || (head != 0u && wf_tok_controls(kinds[head - 1u])));
+        }
+        else if (kind == WF_TOK_LBRACE)
+        {
+            const bool is_type = wf_tok_is_tag_kw(before) || (before == WF_TOK_IDENT && u > 1u && wf_tok_is_tag_kw(kinds[u - 2u]));
+            depth -= is_type ? 1u : 0u;
+            done = !is_type;
+        }
+        else if (kind == WF_TOK_LPAREN && wf_tok_controls(before))
+        {
+            statement = 2u * u;
+            done = true;
+        }
+        else if (kind == WF_TOK_SEMI)
+        {
+            const uint32_t loop = wf_for_of_clause_cold(tile, u);
+            statement = loop != 0u ? 2u * (loop + 1u) : 0u;
+            done = true;
+        }
+        else if (wf_tok_controls(kind))
+        {
+            statement = 2u * (u + 1u) + 1u;
+            done = true;
+        }
+    }
+    return (uint64_t)depth << 32 | statement;
+}
+
+// Whether two declarations, neither of which has left scope, stand in one, by tokens as in wf_declare_local.
 static bool wf_same_scope_cold(const WfTile* tile, uint32_t a, uint32_t b)
 {
-    const uint32_t enumerator = BUSTER_WF_UNDO_AT_ENUMERATOR;
-    const uint32_t at[2] = { a & ~enumerator, b & ~enumerator };
-    const uint32_t depth = tile->brace_depth[at[0]] - (a / enumerator);
-    bool same = depth == tile->brace_depth[at[1]] - (b / enumerator);
-    if (same)
+    return wf_scope_of_token_cold(tile, a & ~BUSTER_WF_UNDO_AT_ENUMERATOR) == wf_scope_of_token_cold(tile, b & ~BUSTER_WF_UNDO_AT_ENUMERATOR);
+}
+
+// Whether the last scope that declared the tag id is the one of token p, whose wf_tag_scope_at is SCOPE. In a parameter list that says it
+// all, and in a block the parentheses that a tag stands in are none.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_tag_is_here_cold(WfEngine* eng, uint32_t id, uint32_t p, uint32_t scope)
+{
+    const WfTagUndo* const entry = wf_tag_entry(eng, id);
+    bool here = entry != NULL && entry->scope == scope;
+    if (entry != NULL && entry->at != 0u && ((entry->scope | scope) & BUSTER_WF_TAG_SCOPE_LIST) == 0u)
     {
-        uint32_t loops[2];
-        for (uint32_t i = 0u; i < 2u; i += 1u)
-        {
-            // A parameter has the `{` of the body, and no `;`.
-            uint32_t semi = at[i];
-            while (tile->kind[at[i]] != WF_TOK_LBRACE && semi < tile->count && (tile->kind[semi] != WF_TOK_SEMI || tile->brace_depth[semi] != depth))
-            {
-                semi += 1u;
-            }
-            loops[i] = tile->kind[semi] == WF_TOK_SEMI ? wf_for_of_clause_cold(tile, semi) : 0u;
-        }
-        same = loops[0] == loops[1];
+        here = wf_same_scope_cold(eng->tile, entry->at - 1u, p);
     }
-    return same;
+    return here;
 }
 
 // Whether the binding b that a block gives a name is of something with linkage: a function, or an object without a place of its own, which

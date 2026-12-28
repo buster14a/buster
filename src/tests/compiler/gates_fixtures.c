@@ -1710,6 +1710,13 @@ static const WfFxUnit wf_fx_diagnostics[] = {
     { "again_read_twice_behind_a_body_ok", NULL, "void f(void) { struct L { int a; }; enum { A }; }\nint a[sizeof(struct S { int b; })];\nstruct S s;\nvoid g(void) { struct L { int a; }; }\nint b[sizeof(struct R { int b; }) + sizeof(enum { B })] = { B };\nstruct R r;" },
     { "again_local_enum_and_for_ok", NULL, "int f(int a) { enum { x = 3 }; for (int x = 0; x < 2; x++) { a += x; } for (enum { y = 2 } i = y; i < y + 1; i++) { int y = 4; a += y; } int y = x; enum { z }; { int z = 1; a += z; } return a + y; }" },
     { "again_local_enum_in_for", "'y' is declared twice in one scope", "int f(int a) { for (enum { y = 2 } y = 2; y < 3; y++) { a += 1; } return a; }" },
+    { "again_local_statements_ok", NULL, "int f(int a) { if (sizeof(struct S { int x; }) == 4) a = 1; if (sizeof(struct S { char x; }) == 1) a = sizeof(enum { K = 1 }); else a = sizeof(enum { K = 2 }); while (sizeof(enum { K = 3 }) == a) a++; do a += sizeof(enum E { L }); while (a < sizeof(enum E { L = 2 })); switch (sizeof(union S { int x; })) { case 4: a++; } for (int i = 0; i < sizeof(struct S { int y; }); i++) a += sizeof(struct S { int z; }); if (a) if (sizeof(enum { K = 4 })) a = sizeof(enum { K = 5 }); return a; }" },
+    { "again_local_statement", "'K' is declared twice in one scope", "int f(int a) { if (a) a = sizeof(enum { K = 1 }) + sizeof(enum { K = 2 }); return a; }" },
+    { "again_local_header", "'K' is declared twice in one scope", "int f(int a) { while (sizeof(enum { K = 1 }) + sizeof(enum { K = 2 }) == a) a++; return a; }" },
+    { "again_local_in_parentheses", "'S' is defined twice", "int f(int a) { struct S { int x; }; a = sizeof(struct S { int x; }); return a; }" },
+    { "again_local_behind_parentheses", "'S' is defined twice", "int f(int a) { a = sizeof(struct S { int x; }); struct S { int x; } s = { a }; return s.x; }" },
+    { "again_local_behind_literal", "'K' is declared twice in one scope", "int f(int a) { enum { K = 1 }; struct S { int x; }; a = (struct S) { 2 }.x + sizeof(enum { K = 2 }); return a; }" },
+    { "again_local_behind_block_ok", NULL, "int f(int a) { enum { K = 1 }; if (a) { a = K; } else a = sizeof(enum { K = 2 }); do { a = 0; } while (sizeof(enum { K = 3 }) == a); return a; }" },
     { "again_local_functions_ok", NULL, "int g(int);\nint f(void) { int g(int); { int g(int); } typedef int F(int); F g, h; int h(int); return g(1) + h(2); }" },
     { "again_local_expanded_ok", NULL, "static inline __attribute__((always_inline)) int g(int a) { int b = a; { int a = 2; b += a; } return b; }\nint f(void) { int b = 1, a = 3; return g(a) + b; }" },
     { "again_param_names_ok", NULL, "typedef int T;\nint f(T, T, const T, T const, struct S *, int T, void (*)(int a, int b), int a, int b[sizeof(struct R { int a; })]);" },
@@ -2362,6 +2369,17 @@ static const WfFxBatch wf_fx_batches[] = {
         .flags = { "-DCLI=30000000000" },
         .unit_count = 9u,
         .units = { "u1.c", "u2.c", "u3.c", "u4.c", "u5.c", "u6.c", "u7.c", "u8.c", "u9.c" },
+    },
+    // Plans with a paste in a call's argument (#6207), which later units take from the batch's templates with the paste's marks and
+    // its hidden names. u1.c has no macro like SPLIT, whose parentheses don't match, some units behind it do, and u4.c and u6.c
+    // define the pasted names otherwise. Each unit asserts its values.
+    {
+        .name = "paste",
+        .no_pool = true,
+        .reverse = true,
+        .both_drivers = true,
+        .unit_count = 6u,
+        .units = { "u1.c", "u2.c", "u3.c", "u4.c", "u5.c", "u6.c" },
     },
     // Baked header-segment replay and validation bitmask regression (#5272 Phase 1 + #5273 Ideas 1 & 2): exercises
     // contiguous full-run (>32 macros) and multi-run vector copy, bitmask-AND overlap fallback, has_pdep ident_mac_ver
