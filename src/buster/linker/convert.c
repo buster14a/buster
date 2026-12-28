@@ -1073,6 +1073,17 @@ static uint32_t foreign_link_tls_referrer(const Foreign* foreign, uint32_t name,
     return result;
 }
 
+// --exclude-libs: whether `object` is a member of an archive the caller excluded, whose definitions the output then hides.
+static bool foreign_link_excluded(const Foreign* foreign, const ForeignLink* output, uint32_t object)
+{
+    bool excluded = false;
+    if (output->excluded != NULL)
+    {
+        excluded = output->excluded[foreign->objects[object].input] != 0;
+    }
+    return excluded;
+}
+
 // The first regular object with a strong undefined reference to `name`, or 0: an undefined refusal names the
 // referencing input, as GNU ld's does (#5043). Cold (an error path only), so it scans the objects' globals.
 static uint32_t foreign_link_referrer(const Foreign* foreign, uint32_t name)
@@ -1257,7 +1268,7 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
         // --exclude-libs: an excluded archive member's definition is hidden (its `hide` below), so it is not
         // exported, as GNU ld and lld hide it. A hidden binding, not GNU ld's local one: the link check
         // forbids another unit's reaching a local symbol, and the references stay.
-        if (output->excluded != 0 && output->excluded[foreign->objects[object_id].input] != 0)
+        if (foreign_link_excluded(foreign, output, object_id))
         {
             hide = true;
         }

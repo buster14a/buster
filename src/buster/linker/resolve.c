@@ -3020,6 +3020,15 @@ static void foreign_shadow_named(Foreign* foreign, uint32_t l)
 // symbols, groups and records get columns of their own once its headers have counted them (ForeignRound), and round 0's
 // count decides the partitions (foreign_partitions).
 
+// The name, by its id, of the command line's reference `index` (ForeignCommand.undefined's order), as the resolution matched
+// it: whoever asks for it again needn't know how a name is written or hashed there.
+static BUSTER_MAYBE_UNUSED uint32_t foreign_command_name(const Foreign* foreign, uint32_t index)
+{
+    const uint32_t symbol = foreign->objects[0].global_begin + index;
+    const ForeignRound* round = foreign_symbol_round(foreign, symbol);
+    return round->symbols.name_id[symbol - round->first_symbol];
+}
+
 // Whether --exclude-libs names the archive `path`: by ALL or by its file name, with its .a or without it, as GNU ld compares
 // them. lld takes only the whole name; neither takes a path or a -l name.
 static bool foreign_archive_excluded(const ForeignCommand* command, String8 path)

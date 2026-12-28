@@ -88,6 +88,8 @@ struct ForeignDriver
     String8* required;
     uint32_t required_count;
     uint32_t required_capacity;
+    // The first of them among ForeignCommand.undefined.
+    uint32_t required_first;
     // --defsym's definitions (#5034), in the order given; the command's own list once arguments are read.
     ForeignDefsym* defsyms;
     uint32_t defsym_count;
@@ -1807,15 +1809,16 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         // members as -u's do, and so does a symbol that a --defsym takes its place from, as in lld (#5848). A --defsym's own
         // name is a weak one: it defines its symbol in every output kind without another reference, as GNU ld's does
         // (#5034), and no archive's member is loaded to define it again.
-        uint32_t reference_count = driver->command.undefined_count + driver->required_count;
+        driver->required_first = driver->command.undefined_count;
+        uint32_t reference_count = driver->required_first + driver->required_count;
         String8* references = valid ? BUSTER_ARENA_PUSH_ARRAY(arena, String8, reference_count + 2 * (uint64_t)driver->defsym_count + 1) : 0;
         valid = references != 0;
         if (valid)
         {
-            memcpy(references, driver->command.undefined, (uint64_t)driver->command.undefined_count * sizeof(String8));
+            memcpy(references, driver->command.undefined, (uint64_t)driver->required_first * sizeof(String8));
             for (uint32_t r = 0; r < driver->required_count; r += 1)
             {
-                references[driver->command.undefined_count + r] = driver->required[r];
+                references[driver->required_first + r] = driver->required[r];
             }
             for (uint32_t d = 0; d < driver->defsym_count; d += 1)
             {
@@ -1896,7 +1899,8 @@ static void foreign_driver_required_error(String8 name)
 }
 
 // Whether the converted link defines every --require-defined name (#5034, #6638), naming each that it doesn't, as GNU ld
-// words it. A name is a global one, so that an object's local symbol is no definition of it. A needed library's
+// words it. A name is the one that the resolution matched the reference to, a global one: an object's local symbol is no
+// definition of it. A needed library's
 // definition, a script's or --defsym's, and the linker's own (_end) are some. What only a script's layout can define, a
 // PROVIDE's name or a section's bound, goes to `awaited`, *awaited_count of them, for the write to check.
 static bool foreign_driver_require_defined(const ForeignDriver* driver, const Foreign* foreign, const ForeignLink* converted, SymbolId* awaited, uint32_t* awaited_count)
@@ -1906,10 +1910,7 @@ static bool foreign_driver_require_defined(const ForeignDriver* driver, const Fo
     const bool layout = driver->script != NULL && !driver->relink;
     for (uint32_t i = 0; i < driver->required_count; i += 1)
     {
-        const String8 required = driver->required[i];
-        const uint64_t hash = link_hash((const uint8_t*)required.pointer, required.length);
-        const uint32_t name = foreign_find_name(foreign, (const uint8_t*)required.pointer, (uint32_t)required.length, hash);
-        const SymbolId symbol = name != 0 ? converted->names[name - 1] : 0;
+        const SymbolId symbol = converted->names[foreign_command_name(foreign, driver->required_first + i)];
         const bool defined = symbol != 0 && (symbols->atom[symbol] != 0 || symbols->source[symbol] != BUSTER_LINK_SOURCE_NONE);
         if (!defined && symbol != 0 && layout)
         {
@@ -1918,7 +1919,7 @@ static bool foreign_driver_require_defined(const ForeignDriver* driver, const Fo
         }
         else if (!defined)
         {
-            foreign_driver_required_error(required);
+            foreign_driver_required_error(driver->required[i]);
             result = false;
         }
     }
