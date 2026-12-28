@@ -15646,6 +15646,67 @@ static bool wf_expr_sc_push_io_cold(WfEngine* eng)
     return pushed;
 }
 
+// Whether the type TY of a cast is a union. A struct, union or enum that isn't complete fails the unit.
+BUSTER_WF_PRESERVE_COLD_OZ
+static bool wf_cast_to_union_cold(WfEngine* eng, uint32_t ty)
+{
+    bool result = false;
+    if ((ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT)
+    {
+        const uint32_t sid = (ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+        wf_ensure_struct_parsed(eng, sid);
+        wf_check_object_type(eng, ty, "a cast to an incomplete type");
+        result = sid <= eng->struct_count && (eng->structs[sid].overlap_flags & BUSTER_WF_STRUCT_IS_UNION) != 0u;
+    }
+    return result;
+}
+
+// The member of the union CTY that a cast to it of an operand of type T gives the value (GNU C, #6241): the first of the value's type. 0 if
+// the operand has the union's own type, whose cast changes nothing, or if no member has the value's, which fails the unit. The members
+// of an unnamed member count as the union's. The typer asks, too, for a cast that nothing evaluates.
+BUSTER_WF_PRESERVE_COLD_OZ
+static uint32_t wf_union_cast_member_cold(WfEngine* eng, uint32_t cty, WfType t)
+{
+    const uint32_t sid = (cty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+    const WfType value = wf_type_value(eng, t);
+    const bool own = (value.word & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT &&
+                     (value.word & BUSTER_WF_TY_SID_MASK) == (cty & BUSTER_WF_TY_SID_MASK);
+    uint32_t fi = own ? 0u : eng->structs[sid].first_field;
+    bool found = false;
+    while (fi != 0u && !found)
+    {
+        const WfStructField* const f = &eng->struct_fields[fi];
+        const WfType member = wf_type_make(wf_ty_strip_bitfield(f->field_type), f->bf_meta >> BUSTER_WF_FIELD_CODE_SHIFT);
+        found = f->byte_off == 0u && wf_type_compatible(eng, wf_type_plain(eng, member), value);
+        fi = found ? fi : f->next_field;
+    }
+    if (!own && !found && wf_checks_on(eng))
+    {
+        wf_fail_cold(eng, "a cast to a union that has no member of the operand's type");
+    }
+    return fi;
+}
+
+// The value of a cast of the expression [first, end) to the union CTY, whose member FI takes it: an object of its own, like the compound
+// literal `(union U){ .member = x }`.
+BUSTER_WF_PRESERVE_COLD_OZ
+static WfVal wf_expr_union_cast_cold(WfEngine* eng, uint32_t cty, uint32_t fi, uint32_t first, uint32_t end)
+{
+    const uint32_t size = (wf_type_byte_size(eng, cty) + 15u) & ~15u;
+    eng->fn_next_slot = (eng->fn_next_slot - 15) & ~15;
+    (void)wf_frame_sub(eng, size);
+    wf_local_align_slot(eng, wf_type_align(eng, cty));
+    const int32_t slot = eng->fn_next_slot;
+    const WfVal member = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, eng->struct_fields[fi].field_type, slot);
+    wf_emit_zero_slot_cold(eng, slot, size, 0u);
+    const WfVal value = wf_lower_expr_slice(eng, first, end, WF_REG_RAX);
+    if (!eng->failed)
+    {
+        (void)wf_emit_assign_op(eng, WF_TOK_ASSIGN, member, value, WF_REG_RAX);
+    }
+    return wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, cty, slot);
+}
+
 BUSTER_WF_PRESERVE_COLD_OZ
 static uint32_t wf_expr_lparen_rare_cold(WfEngine* eng, uint32_t p, uint32_t end, uint32_t d_osp, uint32_t vsp)
 {
@@ -15676,8 +15737,15 @@ static uint32_t wf_expr_lparen_rare_cold(WfEngine* eng, uint32_t p, uint32_t end
         {
             const bool literal = cnext < end && kinds[cnext] == WF_TOK_LBRACE;
             const bool varies = BUSTER_UNLIKELY(wf_ty_varies_cold(eng, cty, true));
+            uint32_t union_member = 0u;
+            uint32_t operand_end = 0u;
+            if (!literal && wf_cast_to_union_cold(eng, cty))
+            {
+                operand_end = wf_cast_operand_end_cold(eng, cnext, end);
+                union_member = wf_union_cast_member_cold(eng, cty, wf_infer_expr_type_cold(eng, cnext, operand_end, NULL).type);
+            }
             uint32_t save_mask = outer_live;
-            if (literal || varies)
+            if (literal || varies || union_member != 0u)
             {
                 const WfVal* const vstk = eng->expr_vstk + sb;
                 for (uint32_t i = 0u; i < vsp; i += 1u)
@@ -15706,14 +15774,15 @@ static uint32_t wf_expr_lparen_rare_cold(WfEngine* eng, uint32_t p, uint32_t end
             {
                 wf_fail_cold(eng, "a compound literal of variable length");
             }
-            if (literal)
+            if (literal || union_member != 0u)
             {
                 if (save_mask != 0u)
                 {
                     wf_call_save_regs_cold(eng, save_mask);
                 }
-                uint32_t tp = p;
-                const WfVal v = wf_expr_compound_lit_cold(eng, cty, cnext, end, &tp);
+                uint32_t tp = operand_end;
+                const WfVal v = literal ? wf_expr_compound_lit_cold(eng, cty, cnext, end, &tp)
+                                        : wf_expr_union_cast_cold(eng, cty, union_member, cnext, operand_end);
                 if (save_mask != 0u)
                 {
                     wf_call_restore_regs_cold(eng, save_mask);
@@ -15760,7 +15829,9 @@ static uint32_t wf_expr_lparen_type_io_cold(WfEngine* eng)
             }
             cp += 1u;
         }
-        if (cp < end && kinds[cp] == WF_TOK_RPAREN && !(cp + 1u < end && kinds[cp + 1u] == WF_TOK_LBRACE))
+        // A cast to a union gives a member the operand's value (#6241), so it isn't only another type for that.
+        const bool record = (fty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT;
+        if (cp < end && kinds[cp] == WF_TOK_RPAREN && !record && !(cp + 1u < end && kinds[cp + 1u] == WF_TOK_LBRACE))
         {
             // More than `void *` in front of what can be a constant, or a typedef's name, is read again for its qualifiers.
             if (BUSTER_UNLIKELY(cp > p + 3u || kinds[p + 1u] == WF_TOK_IDENT) && (kinds[cp + 1u] == WF_TOK_INT || kinds[cp + 1u] == WF_TOK_LPAREN) && wf_ty_is_void_pointer(fty))
@@ -17744,6 +17815,10 @@ static WfExprInfo wf_expr_prefix_cold(WfEngine* eng, uint8_t op, WfExprInfo x, W
         if (BUSTER_UNLIKELY(x.type.word == wf_ty_void() && result.category != WF_CAT_VOID))
         {
             wf_fail_void_operand_cold(eng);
+        }
+        else if (wf_cast_to_union_cold(eng, cast.word))
+        {
+            (void)wf_union_cast_member_cold(eng, cast.word, x.type);
         }
         // A null pointer constant is an integer constant 0, or one cast to `void *` (C17 6.3.2.3p3).
         const bool zero = (x.flags & BUSTER_WF_EXPR_NULL_POINTER) != 0u && wf_type_is_int(x.type);
@@ -28577,6 +28652,50 @@ static uint32_t wf_skip_declarator_attrs(WfEngine* eng, uint32_t p, uint32_t end
     return p;
 }
 
+// The `{` of the compound literal that initializes an automatic array of type *DECLARED (GNU C, #6192), with its initializer at P. An array without a
+// size gets the literal's. 0 for a string literal. Any other expression fails the unit: it has no value for an array.
+BUSTER_WF_PRESERVE_COLD_OZ
+static uint32_t wf_array_literal_init_cold(WfEngine* eng, uint32_t p, uint32_t limit, WfType* declared)
+{
+    const WfTile* const tile = eng->tile;
+    const uint8_t* const kinds = tile->kind;
+    uint32_t lbrace = 0u;
+    if (kinds[wf_init_str_pos(eng, p, limit, wf_ty_deref_ext(eng, declared->word), true)] != WF_TOK_STR)
+    {
+        const uint32_t end = wf_init_find_elem_end_cold(kinds, tile->brace_depth, tile->paren_depth, p, limit);
+        while (p < end && kinds[p] == WF_TOK_KW_EXTENSION)
+        {
+            p += 1u;
+        }
+        uint32_t lb = 0u;
+        uint8_t outer = 0u;
+        uint32_t word = 0u;
+        bool ok = p < end && wf_match_compound_lit_cold(eng, p, end, &lb, &outer, &word) && wf_group_end(kinds, lb, end) + outer == end;
+        WfType literal = wf_type_make(word, eng->last_type_code);
+        ok = ok && wf_type_is_array(literal) && !wf_ty_is_vla(eng, word);
+        if (ok)
+        {
+            const WfType element = wf_type_element(eng, literal);
+            if (wf_type_byte_size(eng, word) == 0u && !wf_type_array_has_none(eng, literal))
+            {
+                literal = wf_type_array_of(eng, element, wf_count_unsized_elems_cold(eng, element.word, lb, end));
+            }
+            ok = wf_type_compatible(eng, wf_type_plain(eng, *declared), wf_type_plain(eng, literal));
+        }
+        if (ok)
+        {
+            lbrace = lb;
+            const bool sized = wf_type_byte_size(eng, declared->word) != 0u || wf_type_array_has_none(eng, *declared);
+            *declared = sized ? *declared : wf_type_array_with(eng, wf_type_element(eng, *declared), literal.word);
+        }
+        else if (wf_checks_on(eng))
+        {
+            wf_fail_cold(eng, "an array needs an initializer list, a string literal or a compound literal of its own type as its initializer");
+        }
+    }
+    return lbrace;
+}
+
 BUSTER_WF_PRESERVE_COLD_OZ
 static uint32_t wf_lower_local_decl_loop_cold(
     WfEngine* eng, uint32_t p, uint8_t decl_bd, uint32_t base_ty, WfTypeCode base_ex, bool is_static, bool is_extern, bool is_tls)
@@ -28872,6 +28991,12 @@ static uint32_t wf_lower_local_decl_loop_cold(
                 {
                     declared = wf_type_array_of(eng, element, wf_count_unsized_elems_cold(eng, elem_ty, p + 1u, stmt_semi));
                 }
+                uint32_t array_lit = 0u;
+                if (BUSTER_UNLIKELY(wf_type_is_array(declared)) && !unsized_str && !is_static && !is_tls && p + 1u < stmt_semi && kinds[p] == WF_TOK_ASSIGN &&
+                    kinds[p + 1u] != WF_TOK_LBRACE)
+                {
+                    array_lit = wf_array_literal_init_cold(eng, p + 1u, stmt_semi, &declared);
+                }
                 uint32_t var_ty = declared.word;
                 dex = declared.code;
                 eng->vm_eval = false;
@@ -29142,16 +29267,22 @@ static uint32_t wf_lower_local_decl_loop_cold(
                 {
                     p += 1u;
                     if (p < stmt_semi &&
-                        (kinds[p] == WF_TOK_LBRACE ||
+                        (kinds[p] == WF_TOK_LBRACE || array_lit != 0u ||
                          (is_arr && kinds[wf_init_str_pos(eng, p, stmt_semi, wf_ty_deref_ext(eng, var_ty), true)] == WF_TOK_STR)))
                     {
                         if (!eng->failed)
                         {
+                            // The literal's list makes the array itself: the program has no other name for the literal.
+                            p = array_lit != 0u ? array_lit : p;
                             // Statement boundaries (and wf_eval_stmt_expr_cold's save_mask) guarantee rdi/rcx/rax are dead here.
                             const int32_t made = wf_init_place_cold(eng, slot_off, slot_sz, var_ty, p, stmt_semi);
                             wf_emit_zero_slot_cold(eng, made, slot_sz, 0u);
                             wf_init_local_mem_cold(eng, made, var_ty, &p, stmt_semi);
                             wf_init_made_cold(eng, slot_off, made, var_ty);
+                            while (array_lit != 0u && p < stmt_semi && kinds[p] == WF_TOK_RPAREN)
+                            {
+                                p += 1u;
+                            }
                         }
                         else
                         {
