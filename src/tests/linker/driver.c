@@ -6585,7 +6585,7 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
             // finding -lfdscript in the fixture directory, EXTERN pulling its member for script_ext, numeric
             // assignments (a compound one's base included) and PROVIDE/HIDDEN defining absolutes, a true
             // ASSERT and NOCROSSREFS accepted: the constants sum with script_ext's 7 to exit 42. An INCLUDE
-            // resolves beside the script.
+            // resolves beside the script. And a shift takes its count modulo 64, as GNU ld and lld do.
             ForeignTestPath archive_path;
             ForeignTestPath script;
             ForeignTestPath include_part;
@@ -6624,9 +6624,10 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
             }
             const int script_length = snprintf(script_text, sizeof(script_text),
                                                "OUTPUT_ARCH(i386:x86-64)\nENTRY(_start)\nSEARCH_DIR(\"%s\")\n"
-                                               "script_const = 2;\nscript_const += 8;\n"
+                                               "script_const = 2;\nscript_const += 8;\nscript_const <<= 66;\nscript_const >>= 66;\n"
                                                "PROVIDE(script_prov = 20);\nHIDDEN(script_hidden = 5);\n"
-                                               "EXTERN(script_ext)\nASSERT(1 + 1 == 2, \"math broke\")\nNOCROSSREFS(.text)\n",
+                                               "EXTERN(script_ext)\nASSERT(1 + 1 == 2, \"math broke\")\nNOCROSSREFS(.text)\n"
+                                               "ASSERT((1 << 65) + (8 >> 67) == 3 && 1 << 3333 == 32, \"a shift's count is modulo 64\")\n",
                                                directory);
             const int include_length = snprintf(include_text, sizeof(include_text),
                                                 "SEARCH_DIR(\"%s\")\nINCLUDE fdscript_inc.ld\n"
@@ -9059,13 +9060,14 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
             }
             {
                 // The default script's expressions (#5053): SIZEOF_HEADERS, SEGMENT_START, CONSTANT, DEFINED, and
-                // PROVIDE/HIDDEN at SECTIONS level and inside an output section.
+                // PROVIDE/HIDDEN at SECTIONS level and inside an output section, and a shift by more than 63.
                 ForeignTestPath expr_path;
                 snprintf(expr_path, sizeof(expr_path), "%s/fdriver_expr_script.lds", directory);
                 static const char expr_bytes[] =
                     "ENTRY(_start)\nSECTIONS { . = SEGMENT_START(\"text-segment\", 0x400000) + SIZEOF_HEADERS; .text : AT(0x400000) { _text = .; "
                     "PROVIDE(provided_in = .); *(.text) *(.text.start) } marker = 0x1234; PROVIDE(foo = .); HIDDEN(hidden_v = .); "
-                    "_end_val = DEFINED(marker) ? marker : 0; _missing_val = DEFINED(nosuch_symbol) ? 1 : 7; . = ALIGN(CONSTANT(MAXPAGESIZE)); }\n";
+                    "_end_val = DEFINED(marker) ? marker : 0; _missing_val = DEFINED(nosuch_symbol) ? 1 : 7; . = ALIGN(CONSTANT(MAXPAGESIZE)); "
+                    "_shifted = (1 << 65) + (8 >> 67); }\n";
                 foreign_test_expect(tally, foreign_test_write(expr_path, expr_bytes, sizeof(expr_bytes)), "write expression script fixture", 0);
                 char joined_expr[BUSTER_FOREIGN_TEST_PATH_BYTES + 32];
                 snprintf(joined_expr, sizeof(joined_expr), "--script=%s", expr_path);
@@ -9077,12 +9079,14 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                 const ForeignDriverSymbolsTable table = foreign_driver_symbols_table(bytes);
                 Elf64_Sym end_val;
                 Elf64_Sym missing_val;
+                Elf64_Sym shifted;
                 Elf64_Sym hidden_v;
                 Elf64_Sym text_sym;
                 Elf64_Shdr text_section;
                 const uint32_t text_index = foreign_driver_symbols_section(&table.image, ".text", &text_section);
                 foreign_test_expect(tally, table.valid && foreign_driver_symbols_find(&table, "_end_val", &end_val) == 1 && end_val.st_value == 0x1234 &&
                                                foreign_driver_symbols_find(&table, "_missing_val", &missing_val) == 1 && missing_val.st_value == 7 &&
+                                               foreign_driver_symbols_find(&table, "_shifted", &shifted) == 1 && shifted.st_value == 3 &&
                                                foreign_driver_symbols_find(&table, "hidden_v", &hidden_v) == 1 &&
                                                hidden_v.st_other == STV_HIDDEN &&
                                                foreign_driver_symbols_find(&table, "_text", &text_sym) == 1 && text_index != 0 && text_index != UINT32_MAX &&
