@@ -391,6 +391,21 @@ int ea_register_variables(int v)
     return in_rbx * 100 + (int)in_r12;
 }
 
+// Its locals have the names of ea_register_variables' and none of their registers (#5903).
+int ea_plain_after_register(int v)
+{
+    int in_rbx = v;
+    long in_r12;
+    __asm__("" : "=r"(in_r12) : "0"((long)in_rbx + 2));
+    __asm__("" : "=r"(in_rbx) : "0"(in_rbx));
+    {
+        register int in_rbx __asm__("ebx") = v;
+        in_r12 += in_rbx;
+    }
+    __asm__("" : "=r"(v) : "0"(in_rbx));
+    return v * 100 + (int)in_r12;
+}
+
 int ea_atomic(int v)
 {
     _Atomic int a = v;

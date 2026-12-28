@@ -239,14 +239,15 @@ accommodate module detail.
 
 ## How much to check
 
-- Run the tests for what you changed, once. Before a PR push, run the area's full
-  gate once: `wf_gates` for the wavefront compiler, the module's `test-*`
-  commands for the linker. Don't re-run a check that passed on the same code.
+- [Batch PR updates](docs/commands/agent-sessions.md#pr-updates). Test each
+  change once. Before a PR push run the full gate once (`wf_gates` for Wavefront,
+  the module's `test-*` for the linker). Don't repeat passes on unchanged code.
 - Benchmark a change to a default path, a throughput claim, or what another
   rule here asks to be measured: one complete main-vs-head experiment on the
-  9700X, with its numbers in the PR (`wf_bench --sweep` for the wavefront
-  compiler, `wf_bench --linker` for the linker; don't script them again). Complete means all that the owning guide
-  requires (placements, copies, controls, the 1% gate), not one placement.
+  9700X, [after review](docs/commands/wavefront-timing.md#when), with its numbers
+  in the PR (`wf_bench --sweep` for the compiler, `--linker` for the linker;
+  don't script them again). Complete means all that the owning guide
+  requires (placements, copies, controls, the 1% gate).
   Repeat it when the tested source, its base or a configuration it covers
   changes in a way that can move the result, or noise hides the answer.
 - Check as much as needed for wrong code, a hard-to-reproduce failure, and the
@@ -325,11 +326,11 @@ minipc is up (`tailscale status`). Other subagents still need the owner's ask.
 
 ## Build
 
-Use `./build.sh` (CI's toolchain): Develop (parts at `-O3`) by default;
-`--config Release` for **every timing and benchmark**; `--config Debug` for a
-debugger; incremental in `build/cmake/VARIANT`, published as
-`build/compiler`, under the lock and `cores` rules. `BUSTER_DEBUG_INFO=0`
-omits Release's `-g`. Read [build details](docs/commands/build.md) before
+Use `./build.sh` (CI tools, Develop in parts at `-O3`). It publishes
+`build/compiler` from `build/cmake/VARIANT`. Lock and `cores` rules apply.
+`--target wf-edit` runs a quick Wavefront fixture. Use `--config Release`
+for **all timings and benchmarks** (`BUSTER_DEBUG_INFO=0` omits `-g`),
+`--config Debug` to debug. Read [build details](docs/commands/build.md) before
 changing translation units, flags or code-placement experiments.
 `build/` is disposable; never commit generated binaries or captures.
 
@@ -389,7 +390,7 @@ index](docs/commands/README.md#detailed-sections).
   [guide](docs/commands/ci.md#the-inventory).
 - `modules check` (what each module may use of the others) — `src/buster/tools/ci/modules.c` —
   [guide](docs/modules.md#the-check).
-- `restructure merge COMMIT` (a branch from before the files moved, #6269), `check` —
+- `restructure merge COMMIT` (a branch from before a move), `check`, `account` —
   `src/buster/tools/ci/restructure.c` — [guide](docs/commands/restructure.md).
 - `build/compiler COMMAND`, `buster-ld`'s response files — `main.c` — [guide](docs/commands/driver.md).
 - `test-executable, benchmark-executable` — `linker/write.c` — [guide](docs/commands/executable.md).

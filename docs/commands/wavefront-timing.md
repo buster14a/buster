@@ -28,6 +28,18 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
   to the machine, takes the lock for holds of under two minutes with pauses between them, and prints the table for the pull
   request.
 
+  <a id="when"></a>**When: once, after the review.** Open the pull request with its gates passed and say in the body that the timing
+  comes after the review. When a review has cleared the code, sweep that head once, put the table in the body, and queue
+  the pull request if it is within 1%. A review that finds something changes the code, and a sweep from before it is lost.
+  On December 28, 2026 the 27 sweeps sent by noon were for 13 issues, and the 17 that had been admitted by then had waited
+  a median of 37 minutes for it. The linker's `wf_bench --linker` follows the same rule.
+  - **A reviewer** reads the code and the tests. A sweep that is still to come is no finding, and REVIEW CLEAR doesn't wait for it.
+  - **Over 1%:** fix it, have the fix reviewed, and sweep again.
+  - **To tune, or where speed is the point of the change,** count instructions in your own container and time a cell or
+    two on the 9700X while you work. The sweep still comes once, at the end.
+  - **No more corpora than the change needs:** `sqlite3,shell`, and what **Inputs** below adds for the lexer, the
+    preprocessor and large changes. The first two take 42 s of the machine, all eight take six minutes.
+
   **Waiting for a turn.** Each driver (`buster-cc`, `buster-opt`) has one queue for all eight corpora and one
   for subsets. One controller per queue can request time on the 9700X. Others in that queue wait until the controller
   finishes or exits. Between holds it gives up the machine and pauses for 1 s after success or 30 s after failure.
@@ -111,7 +123,10 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
     both the sample count (`8 * copies * rounds`) and the medians. A retry has its own count. Historical `wall.c`,
     `split.c` and `cold.c` scripts with a fixed 25 belong with their original records. Each hold first pins itself
     to CPU 2 and checks the files there against the manifest in under 0.2 s. A mismatch stops the hold before timing.
-    Its last line in `run.log` says what its time went on. Put the manifest in the record beside `raw/`.
+    Each timed cell also rechecks the selected corpus before taking any samples. SHA-256 of the files and
+    descriptor uses the same implementation as `fetch-suite` on x86-64 with SHA, SSSE3 and SSE4.1, and
+    the portable object-record implementation elsewhere. No digest is cached across cells.
+    The last line of a hold in `run.log` says what its time went on. Put the manifest in the record beside `raw/`.
   - **After a failure.** A hold that is cut short costs one corpus at one pad: the next one goes on from there. Three failed
     holds in a row stop the sweep, and `report` shows the end of its log. Once the cause is gone, `./wf_bench --sweep run .` in
     its directory there goes on.

@@ -407,6 +407,9 @@ struct WfVlUnit
 // double and __float128 lanes. extra/vector_incdec.c, compiled by wavefront and by gcc, checks `++` and `--` on vectors,
 // which clang refuses in C.
 // vector_init.c has lists whose first value is a vector, for a vector object, and vectors among the values of other lists.
+// union_cast.c covers GNU C's casts to a union (#6241): every kind of member, wherever such a cast can stand. array_literal.c
+// covers arrays in functions that a compound literal of their type initializes (#6192), which is GNU C too. What clang refuses
+// of both is refused below.
 // vector_mul.c covers ordinary integer GCC/clang vector multiplication (#5573): signed and unsigned byte, short,
 // int, long and long long lanes at 8, 16, 32 and 64 bytes, vector by vector, vector by scalar on both sides,
 // compound assignment and nested expressions.
@@ -481,6 +484,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "addr_const", false },
     { "agg_copy", true },
     { "anon_member", false },
+    { "array_literal", true },
     { "array_param", true },
     { "array_typedef_ptr", false },
     { "asm_atomics", true },
@@ -687,6 +691,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "transparent_union", true },
     { "two_phase", true },
     { "type_quals", true },
+    { "union_cast", true },
     { "types", true },
     { "ucn", false },
     { "uint_fold", false },
@@ -2407,6 +2412,53 @@ static const WfVlRow wf_vl_asm[] = {
     { "int f(int x) { __asm__(\"\" : : \"r\"(x), \"r\"(x), \"r\"(x), \"r\"(x), \"r\"(x), \"r\"(x), \"r\"(x), \"r\"(x), \"m\"(x), \"m\"(x), \"m\"(x), \"m\"(x), \"m\"(x), \"m\"(x), \"m\"(x), \"m\"(x), \"m\"(x)); return x; }", "''", false },
 };
 
+// A register that the whole unit gives a variable (#5901), and labels of file-scope objects without `register`.
+static const WfVlRow wf_vl_file_register[] = {
+    { "register unsigned long sp __asm__(\"rsp\"); unsigned long f(void) { return sp; }", "'sp'", false },
+    { "int before(register int x) { register int y = x; return y; } register unsigned long sp __asm__(\"rsp\"); unsigned long f(void) { return sp; }", "'sp'", false },
+    { "__extension__ register void *const sp asm(\"\" \"rsp\"); void *f(void) { return sp; }", "'sp'", false },
+    { "typedef struct { long a; } S; register S *sp __asm__(\"rsp\"); S *f(void) { return sp; }", "'sp'", false },
+    { "extern int other; unsigned long register sp __asm__(\"rsp\"); unsigned long f(void) { return sp + other; }", "'sp'", false },
+    { "register unsigned long sp __asm__(\"rsp\"), fp __asm__(\"rbp\"); unsigned long f(void) { return sp + fp; }", "'sp'", false },
+    { "int a; int before(register int x) { register int y = x; return y; } unsigned long v __asm__(\"named\"); unsigned long f(void) { return v; }", NULL, true },
+    { "static unsigned long s __asm__(\"named\") = 3, t[2] __asm__(\"array\") = { 1, 2 }; extern int e __asm__(\"rsp\"); unsigned long f(void) { return s + t[1] + (unsigned long)e; }", NULL, true },
+    { "int before(x) register int x; { return x; } int v __asm__(\"named\") = 1; int f(void) { return v; }", NULL, true },
+};
+
+// A local register variable's assembler name ends with its scope, and what shadows the variable has none (#5903).
+static const WfVlRow wf_vl_register_scope[] = {
+    { "long before(long x) { register long r10 __asm__(\"r10\") = x; return r10; } long f(long n, long x) { long r; long r10 = x; __asm__ volatile(\"syscall\" : \"=a\"(r) : \"a\"(n), \"D\"(1L), \"S\"(2L), \"d\"(3L), \"r\"(r10) : \"rcx\", \"r11\", \"memory\"); return r; }", "syscall", false },
+    { "long f(long n, long x) { long r; { register long r10 __asm__(\"r10\") = x; x = r10; } long r10 = x; __asm__ volatile(\"syscall\" : \"=a\"(r) : \"a\"(n), \"D\"(1L), \"S\"(2L), \"d\"(3L), \"r\"(r10) : \"rcx\", \"r11\", \"memory\"); return r; }", "syscall", false },
+    { "long f(long n, long x) { long r; register long r10 __asm__(\"r10\") = x; { long r10 = x; __asm__ volatile(\"syscall\" : \"=a\"(r) : \"a\"(n), \"D\"(1L), \"S\"(2L), \"d\"(3L), \"r\"(r10) : \"rcx\", \"r11\", \"memory\"); } return r + r10; }", "syscall", false },
+    { "long f(long n, long x) { long r; register long r10 __asm__(\"r10\") = x; { register long r10 __asm__(\"r8\") = x; __asm__ volatile(\"syscall\" : \"=a\"(r) : \"a\"(n), \"D\"(1L), \"S\"(2L), \"d\"(3L), \"r\"(r10) : \"rcx\", \"r11\", \"memory\"); } return r + r10; }", "syscall", false },
+    { "long f(long n, long x) { long r; register long r10 __asm__(\"r10\") = x; for (long r10 = 0; r10 < 1; r10 += 1) { __asm__ volatile(\"syscall\" : \"=a\"(r) : \"a\"(n), \"D\"(1L), \"S\"(2L), \"d\"(3L), \"r\"(r10) : \"rcx\", \"r11\", \"memory\"); } return r + r10; }", "syscall", false },
+    { "long r10 __asm__(\"r10\"); long f(long n) { long r; __asm__ volatile(\"syscall\" : \"=a\"(r) : \"a\"(n), \"D\"(1L), \"S\"(2L), \"d\"(3L), \"r\"(r10) : \"rcx\", \"r11\", \"memory\"); return r; }", "syscall", false },
+    { "int f(int x) { register int v __asm__(\"ebx\") = x; { int v = 1; x += v; } int r; __asm__(\"\" : \"=r\"(r) : \"0\"(v)); return r; }", "''", false },
+    { "long f(long n, long x) { long r; register long r10 __asm__(\"r8\") = x; { register long r10 __asm__(\"r10\") = x; __asm__ volatile(\"syscall\" : \"=a\"(r) : \"a\"(n), \"D\"(1L), \"S\"(2L), \"d\"(3L), \"r\"(r10) : \"rcx\", \"r11\", \"memory\"); } return r + r10; }", NULL, true },
+    { "long f(long n, long x) { long r; register long r10 __asm__(\"r10\") = x; { long r10 = x; x = r10; } __asm__ volatile(\"syscall\" : \"=a\"(r) : \"a\"(n), \"D\"(1L), \"S\"(2L), \"d\"(3L), \"r\"(r10) : \"rcx\", \"r11\", \"memory\"); return r + r10; }", NULL, true },
+    { "int before(int v) { register int x __asm__(\"ebx\"); __asm__(\"\" : \"=r\"(x) : \"0\"(v)); return x; } int f(int v) { int x = v, r; __asm__(\"\" : \"=r\"(r) : \"0\"(x)); return r; }", NULL, true },
+    { "int before(int v) { register int x __asm__(\"ebx\") = v; return x; } int f(int x) { int r; __asm__(\"\" : \"=r\"(r) : \"0\"(x)); return r; }", NULL, true },
+};
+
+// Nor does a local's label name a file-scope object x (#5903), before or after it.
+static const WfVlRow wf_vl_local_label[] = {
+    { "int x = 5; int f(int v) { register int x __asm__(\"ebx\") = v; return x; }", NULL, true },
+    { "int f(int v) { register int x __asm__(\"ebx\") = v; return x; } int x = 5;", NULL, true },
+    { "int x = 5; int f(void) { static int x __asm__(\"local\") = 1; return x++; }", NULL, true },
+};
+
+// The label of a declaration with linkage in a body is its symbol's in the whole unit.
+static const WfVlRow wf_vl_linked_label[] = {
+    { "int f(void) { extern int z __asm__(\"outside\"); return z; } int g(void) { extern int z; return z; }", NULL, true },
+    { "int f(void) { int z(int) __asm__(\"outside\"); return z(1); } int g(void) { int z(int); return z(2); }", NULL, true },
+    { "typedef int F(int); int f(void) { F z __asm__(\"outside\"); return z(1); } int g(void) { return 1; }", NULL, true },
+};
+
+// A static local has its own label, an array's too, and not that of the file-scope object it shadows (#5903).
+static const WfVlRow wf_vl_static_label[] = {
+    { "int y __asm__(\"other\") = 5; int f(void) { static int own = 2; static int y = 3; static int a[2] __asm__(\"array\") = { 1, 2 }; return y++ + own++ + a[1]++; }", NULL, true },
+};
+
 static const WfVlRow wf_vl_complex[] = {
     { "int _Complex x;", "_Complex", false },
     { "_Complex x;", "_Complex", false },
@@ -2565,7 +2617,51 @@ static const WfVlRow wf_vl_old_designator[] = {
     { "int f(void) { struct S s = { .a = 1 }; return s.a; } struct S s = { .a = 1 };", NULL, true },
 };
 
+// Casts to a union without a member of the operand's type (#6241).
+#define BUSTER_WF_VL_UNION "union uc_u { int a; float f; const int* p; long l; };\n"
+static const WfVlRow wf_vl_union_cast[] = {
+    { BUSTER_WF_VL_UNION "union uc_u uc_bad(double x) { return (union uc_u)x; }", NULL, false },
+    { BUSTER_WF_VL_UNION "union uc_u uc_bad(char x) { return (union uc_u)x; }", NULL, false },
+    { BUSTER_WF_VL_UNION "union uc_u uc_bad(unsigned x) { return (union uc_u)x; }", NULL, false },
+    { BUSTER_WF_VL_UNION "union uc_u uc_bad(long long x) { return (union uc_u)x; }", NULL, false },
+    { BUSTER_WF_VL_UNION "union uc_u uc_bad(int* x) { return (union uc_u)x; }", NULL, false },
+    { BUSTER_WF_VL_UNION "int uc_bad(void) { return ((union uc_u)'a' , (union uc_u)0u).a; }", NULL, false },
+    { BUSTER_WF_VL_UNION "enum uc_e { E0, E1 };\nint uc_bad(enum uc_e x) { return ((union uc_u)x).a; }", NULL, false },
+    { BUSTER_WF_VL_UNION "void uc_v(void);\nint uc_bad(void) { return ((union uc_u)uc_v()).a; }", NULL, false },
+    { BUSTER_WF_VL_UNION "union uc_t { int a; };\nint uc_bad(union uc_t x) { return ((union uc_u)x).a; }", NULL, false },
+    { BUSTER_WF_VL_UNION "struct uc_s { int a; };\nvoid uc_bad(struct uc_s x) { union uc_u u = { 0 }; u = (union uc_u)x; (void)u; }", NULL, false },
+    { "union uc_u { int : 4; float g; };\nfloat uc_bad(void) { return ((union uc_u)0).g; }", NULL, false },
+    { "union uc_u;\nvoid uc_bad(int x) { (union uc_u)x; }", "a cast to an incomplete type", false },
+    // Where nothing evaluates the cast (the review of #6632).
+    { BUSTER_WF_VL_UNION "int uc_bad(void) { return sizeof((union uc_u)1.0); }", NULL, false },
+    { BUSTER_WF_VL_UNION "int uc_bad(double x) { return _Generic((union uc_u)x, union uc_u: 1, default: 2); }", NULL, false },
+    { BUSTER_WF_VL_UNION "int uc_bad(void) { __typeof__((union uc_u)1.0) u = { 3 }; return u.a; }", NULL, false },
+    { BUSTER_WF_VL_UNION "int uc_bad(double x) { return sizeof(((union uc_u)x).a); }", NULL, false },
+    { BUSTER_WF_VL_UNION "_Static_assert(sizeof((union uc_u)1.0) == 8, \"\");", NULL, false },
+    { BUSTER_WF_VL_UNION "union uc_t { int a; };\nint uc_bad(union uc_t x) { return sizeof((union uc_u)x); }", NULL, false },
+    { BUSTER_WF_VL_UNION "_Static_assert(sizeof((union uc_u)1) == 8 && _Generic((union uc_u)(union uc_u)1.0f, union uc_u: 1, default: 0), \"\");", NULL, true },
+    { BUSTER_WF_VL_UNION "int uc_ok(int x, float f) { return ((union uc_u)x).a + (((union uc_u)f).f > 1.0f); }", NULL, true },
+};
+
+// Expressions that have no value for an array in a function (#6192). The literal's type must be the array's.
+static const WfVlRow wf_vl_array_literal[] = {
+    { "int al_bad(void) { int x[2] = (int[]){ 1, 2, 3 }; return x[0]; }", NULL, false },
+    { "int al_bad(void) { int x[2] = (long[]){ 1, 2 }; return x[0]; }", NULL, false },
+    { "int al_bad(void) { int x[2] = (unsigned[]){ 1, 2 }; return x[0]; }", NULL, false },
+    { "int al_bad(void) { int x[2] = (int[]){ 1, 2 } + 1; return x[0]; }", NULL, false },
+    { "int al_bad(void) { int x[2] = (int){ 1 }; return x[0]; }", NULL, false },
+    { "int al_bad(void) { int y[2] = { 1, 2 }; int x[2] = y; return x[0]; }", NULL, false },
+    { "int al_bad(void) { int y[2] = { 1, 2 }; int x[] = y; return x[0]; }", NULL, false },
+    { "struct al_s { int a[2]; };\nint al_bad(struct al_s s) { int x[2] = s.a; return x[0]; }", NULL, false },
+    { "int al_bad(void) { int x[2] = 5; return x[0]; }", NULL, false },
+    { "int al_bad(void) { char s[] = __func__; return s[0]; }", NULL, false },
+    { "int al_ok(int n) { int x[] = ((int[]){ n, 2 }); return x[0]; }", NULL, true },
+};
+
 static const WfVlGroup wf_vl_groups[] = {
+    { "union_cast", BUSTER_WF_VL_ROWS(wf_vl_union_cast), .clang = WF_VL_CLANG_AGREES, .pattern = "a cast to a union that has no member of the operand's type|incomplete" },
+    { "array_literal", BUSTER_WF_VL_ROWS(wf_vl_array_literal), .clang = WF_VL_CLANG_AGREES,
+      .pattern = "an array needs an initializer list, a string literal or a compound literal of its own type" },
     // A string literal, in parentheses (#5892) or bare (#5977), that doesn't fit the array's element type: outside braces,
     // and in braces where its address doesn't fit the element.
     { "paren_str", BUSTER_WF_VL_ROWS(wf_vl_paren_str), .pattern = "array initialized from a string literal of another element type" },
@@ -2648,6 +2744,11 @@ static const WfVlGroup wf_vl_groups[] = {
     // held to the same rule (#5856): these forms used to compile to nothing. gcc refuses some of them or gives another
     // value for the rest.
     { "asm", BUSTER_WF_VL_ROWS(wf_vl_asm), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "unsupported inline assembly" },
+    { "file-scope register", BUSTER_WF_VL_ROWS(wf_vl_file_register), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "is a register variable at file scope", .defines = "f:T" },
+    { "register variable scope", BUSTER_WF_VL_ROWS(wf_vl_register_scope), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "unsupported inline assembly", .defines = "f:T" },
+    { "local label", BUSTER_WF_VL_ROWS(wf_vl_local_label), .clang = WF_VL_CLANG_ACCEPTS, .defines = "f:T x:D" },
+    { "linked label", BUSTER_WF_VL_ROWS(wf_vl_linked_label), .clang = WF_VL_CLANG_ACCEPTS, .defines = "f:T g:T outside:U z:-" },
+    { "static label", BUSTER_WF_VL_ROWS(wf_vl_static_label), .clang = WF_VL_CLANG_ACCEPTS, .defines = "f:T other:D y:d array:d" },
     // Integer imaginary constants (also in unevaluated operands), _Complex or GNU __complex__/__complex with an integer type,
     // imaginary constants in #if and __real__/__imag__ of pointers or aggregates (#5562).
     { "complex", BUSTER_WF_VL_ROWS(wf_vl_complex), .clang = WF_VL_CLANG_UNASKED },
@@ -4524,6 +4625,37 @@ static void wf_vl_old_declarators(WfFx* fx)
     }
 }
 
+// `register` far before the label of a file-scope object (#5901). A tile ends behind a whole declaration alone, so at every tile
+// target the specifiers are still there when the label is read; also where an initializer goes over many tiles.
+static void wf_vl_far_register(WfFx* fx)
+{
+    static const char* const heads[2] = { "register struct __attribute__((packed)) T { ", "register unsigned long sp[] __asm__(\"rsp\") = { " };
+    static const char* const tails[2] = { "} *sp __asm__(\"rsp\");\n", "};\n" };
+    static const char* const targets[8] = { "16", "17", "64", "100", "256", "1000", "4096", "49152" };
+    for (uint32_t form = 0u; form < 2u; form += 1u)
+    {
+        FILE* const fp = fopen(wf_dr_at(fx, "far.c"), "wb");
+        if (wf_fx_need(fx, fp != NULL ? 0 : 1, "writing far.c"))
+        {
+            fprintf(fp, "int before(register int x) { return x; }\n%s", heads[form]);
+            for (uint32_t i = 0u; i < (form == 0u ? 400u : 60000u); i += 1u)
+            {
+                fprintf(fp, form == 0u ? "int m%u; " : "%u, ", i);
+            }
+            fputs(tails[form], fp);
+            fclose(fp);
+            for (uint32_t t = 0u; t < BUSTER_WF_FX_COUNT(targets); t += 1u)
+            {
+                const int rc = BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "--tile-target", targets[t], "-c", "-w", wf_dr_at(fx, "far.c"), "-o", wf_dr_at(fx, "far.o"));
+                if (!wf_fx_exited_refusing(rc) || !wf_file_has(fx->log, "'sp' is a register variable at file scope"))
+                {
+                    wf_fx_fail(fx, "a register variable far before its label, form %u: not refused at tile target %s (exit %d)", form, targets[t], rc);
+                }
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 12. Relocations
 // ---------------------------------------------------------------------------
@@ -5248,6 +5380,7 @@ static WfVlCheck* const wf_vl_checks[] = {
     wf_vl_inline_linkage,
     wf_vl_always_linkage,
     wf_vl_old_declarators,
+    wf_vl_far_register,
     wf_vl_narrow_calls,
     wf_vl_variadic_long_double,
     wf_vl_aligned_arguments,
