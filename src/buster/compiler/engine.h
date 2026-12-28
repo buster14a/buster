@@ -1021,8 +1021,9 @@ _Static_assert(sizeof(WfTypeSlot) == 32u, "two slots in a cache line");
 // An entry of link_log: an identifier, and above it what its declarations gave it so far, which ident_link has too.
 #define BUSTER_WF_LINK_LOG_VIS_SHIFT 20u
 #define BUSTER_WF_LINK_LOG_WEAK (UINT32_C(1) << 22)
+#define BUSTER_WF_LINK_LOG_KEEP (UINT32_C(1) << 23) // `used` and the like: a held-back function is emitted though nothing names it
 #define BUSTER_WF_LINK_LOG_ID_MASK 0xfffffu
-#define BUSTER_WF_LINK_LOG_CAP (2u * BUSTER_WF_MAX_IDENTS) // `weak` and a visibility, once each
+#define BUSTER_WF_LINK_LOG_CAP (3u * BUSTER_WF_MAX_IDENTS) // `weak`, `used` and a visibility, once each
 
 #define BUSTER_WF_MAX_REDECLARED 4096u
 
@@ -1997,7 +1998,7 @@ enum WfMacroKind
 #define BUSTER_WF_PP_PARAM_STR_EXP 0x10u
 #define BUSTER_WF_PP_APART 0x20u // while a plan is made: a parenthesis that no name before it calls (wf_pp_flat_set_apart_cold)
 
-#define BUSTER_WF_MAX_DYN_LINE 1024u
+#define BUSTER_WF_MAX_DYN_LINE BUSTER_WF_TILE_MAX // each token can need its line (#6105)
 #define BUSTER_WF_MAX_INC_DEPTH 64u
 #if BUSTER_WF_CXX
 #define BUSTER_WF_MAX_HDR_CACHE 4096u // Boost.Geometry reaches 2,600
@@ -2249,8 +2250,6 @@ struct WfTile
     uint8_t exp_hole;
     bool body_pragmas; // a pragma stands inside braces: set by wf_lower_tile (#6139)
     uint32_t dyn_line_count;
-    uint32_t dyn_line_idx[BUSTER_WF_MAX_DYN_LINE];
-    uint32_t dyn_line_off[BUSTER_WF_MAX_DYN_LINE];
 #ifndef BUSTER_WF_INTERN_BLK
 #define BUSTER_WF_INTERN_BLK 2048u
 #endif
@@ -2285,6 +2284,9 @@ struct WfTile
     uint8_t kind_buf0[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
     uint8_t tok_len_buf0[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
     uint32_t data_buf0[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
+    // The tokens whose line is needed, in order, and where they stand in the source. Last: a page of these that no line needs is never touched.
+    uint32_t dyn_line_idx[BUSTER_WF_MAX_DYN_LINE] __attribute__((aligned(64)));
+    uint32_t dyn_line_off[BUSTER_WF_MAX_DYN_LINE] __attribute__((aligned(64)));
 };
 
 typedef struct WfTimings WfTimings;
@@ -3088,10 +3090,7 @@ struct WfEngine
     bool inl_store_huge;
     uint32_t unit_text_start;
     uint32_t unit_text_len;
-    // Functions a declaration apart from the definition marks `used`: emitted as if something named them. Past
-    // the list's capacity every kept-back function is.
-    uint32_t keep_fn_ids[32];
-    uint32_t keep_fn_count;
+    uint32_t keep_fn_count; // the functions with BUSTER_WF_LINK_LOG_KEEP
     WfSwitchCase* switch_cases;
     uint32_t switch_case_count;
     WfSwitchFrame switch_stack[16];
@@ -3194,6 +3193,7 @@ struct WfEngine
     bool decl_is_tls;
     bool decl_is_packed;
     bool elf_direct_data;  // File consumer permits writev from section slabs.
+    bool bss_has_gaps;     // An object left the place in .bss or .tbss that an earlier declaration gave it (wf_close_bss_gaps_cold).
     uint32_t elf_data_off; // Zero for a contiguous object in elf_out.
     uint8_t* elf_out;
     uint32_t elf_out_cap;
@@ -4554,7 +4554,7 @@ static inline uint8_t wf_ident_vis_get(const WfEngine* eng, uint32_t id)
     return (uint8_t)((wf_ident_link(eng, id) >> BUSTER_WF_LINK_LOG_VIS_SHIFT) & 3u);
 }
 
-// Appends an entry with bits, BUSTER_WF_LINK_LOG_WEAK or a visibility, and those that id has.
+// Appends an entry with bits, BUSTER_WF_LINK_LOG_WEAK, BUSTER_WF_LINK_LOG_KEEP or a visibility, and those that id has.
 BUSTER_WF_PRESERVE_COLD
 static void wf_note_ident_link(WfEngine* eng, uint32_t id, uint32_t bits)
 {
@@ -4568,7 +4568,7 @@ static void wf_note_ident_link(WfEngine* eng, uint32_t id, uint32_t bits)
     }
     else
     {
-        wf_fail_cold(eng, "too many names with a visibility or the weak attribute");
+        wf_fail_cold(eng, "too many names with a visibility or the weak or used attribute");
     }
 }
 
