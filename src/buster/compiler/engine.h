@@ -2247,8 +2247,6 @@ struct WfTile
     // tokens behind a WF_TOK_NUMBER_HEAD, which wf_number_tails_cold marks first (#5913).
     uint8_t exp_hole;
     bool body_pragmas; // a pragma stands inside braces: set by wf_lower_tile (#6139)
-    uint32_t shape_start;
-    uint32_t shape_end;
     uint32_t dyn_line_count;
     uint32_t dyn_line_idx[BUSTER_WF_MAX_DYN_LINE];
     uint32_t dyn_line_off[BUSTER_WF_MAX_DYN_LINE];

@@ -231,3 +231,47 @@ the point of use. This used 105.735 M and 505.118 M instructions. Testing 12,288
 translation units with typedefs, shadowing, pointers, alignment, scope exits and invalid
 declarations yielded 10,419 accepted and 1,869 diagnosed, all matching the reference.
 Paying to check positions the reader never visits consumed the savings in the type reader.
+
+## One place where the matrix can replace whole passes
+
+I counted instructions in every translation unit, including all 33 Lua inputs and all
+220 c-testsuite inputs. The functions that handle directives, scan inactive branches,
+read conditions, look up lazy names and register, parse and compile definitions account
+for 37.6% of traced Lua instructions and 43.6% of traced c-testsuite instructions. On
+SQLite and RAD they account for about 9.4% and 5.7%. These are disjoint function bodies
+in the traced binary, excluding their callees unless the callee is itself in the set.
+
+A preprocessor condition containing a function-like macro can visit four representations.
+It reads the arguments into expanded-expression tokens, substitutes them into a temporary
+array, joins pasted tokens, rescans the result into another array and invokes a precedence
+parser. The surrounding expression often only needs a number.
+
+In `logic3` the replacement list itself is the expression. Check a flat numeric argument
+list, classify the replacement tokens in one vector and form masks of parentheses,
+operands and operators. The positions needing an operand are the start and the positions
+right after an opening parenthesis or operator. They must be exactly the positions of
+operands and opening parentheses. Reject anything left unclassified. The opening and
+closing counts must agree. These tests imply that the number of operands is one more
+than the number of binary operators.
+
+For each operator, count the parentheses of either kind among earlier positions. A run
+of closing parentheses can end only at an operator or the end. Thus checking positive
+depth at the operators also proves the whole expression is a single parenthesized
+operand, as required at this entry to the preprocessor. Use the depth as the high nibble
+of a comparison key and ordinary precedence as the low nibble. A depth outside 1–15
+at an operator or more than seven binary operators goes to the ordinary reader.
+The matrix gives postorder directly. Resolve each leaf against the **current** macro
+definitions. Apply the same `wf_pp_binary` including unsigned conversions and suppression
+of division by zero in unevaluated operands. No definition from a previous invocation
+enters the calculation.
+
+A second form joins raw identifier fragments into a single name, preserving the cumulative
+space limit for intermediate pastes. Both forms decline before changing any compiler
+state if a required proof fails. The general expander still handles rescanning, dynamic
+and recursive definitions, conditionals, recorded dependencies and diagnostics.
+
+The independent parenthesis stack agreed on 11,111,111 operator sequences of lengths
+zero to seven and 2,000,000 more with varied nesting. The production compiler matched
+all seven projects. Two additional differential sets of 6,144 translation units each
+tested conditions and pasted names, with 2,723 and 3,783 accepted respectively.
+The other cases matched the reference's failure status and diagnostic text.

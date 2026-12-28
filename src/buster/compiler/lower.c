@@ -865,68 +865,6 @@ static void wf_reject_stray_tile_cold(WfEngine* eng, WfTile* tile, uint32_t coun
     }
 }
 
-// Validate both leaves and the operator in parallel at every possible start,
-// independently of where statements start. Length bytes are dead after
-// preprocessing. Use them only during this function's statement walk. The windows
-// overlap to include every complete form near a boundary. A shorter nested
-// slice still uses its own end. Never capture bindings or side effects in this pass.
-static inline __attribute__((always_inline)) void wf_expr_shapes(WfTile* tile, uint32_t lo, uint32_t hi)
-{
-    static const uint8_t tags[64] __attribute__((aligned(64))) = {
-        [WF_TOK_IDENT] = 1u, [WF_TOK_INT] = 5u,
-        [WF_TOK_DOT] = 2u, [WF_TOK_ARROW] = 10u,
-        [WF_TOK_ASSIGN ... WF_TOK_SHR_ASSIGN] = 32u,
-        [WF_TOK_BITOR ... WF_TOK_PERCENT] = 32u,
-        [WF_TOK_SEMI] = 16u, [WF_TOK_RPAREN] = 16u, [WF_TOK_RBRACE] = 16u,
-        [WF_TOK_RBRACKET] = 16u, [WF_TOK_COLON] = 16u, [WF_TOK_EOF] = 16u,
-    };
-    const __m512i lanes = _mm512_setr_epi64(
-        0x0706050403020100LL, 0x0f0e0d0c0b0a0908LL, 0x1716151413121110LL, 0x1f1e1d1c1b1a1918LL,
-        0x2726252423222120LL, 0x2f2e2d2c2b2a2928LL, 0x3736353433323130LL, 0x3f3e3d3c3b3a3938LL);
-    tile->shape_start = lo;
-    tile->shape_end = hi;
-    for (uint32_t pos = lo; pos < hi; pos += 56u)
-    {
-        const __m512i k = _mm512_loadu_si512(tile->kind + pos);
-        const __mmask64 valid = _mm512_cmplt_epu8_mask(k, _mm512_set1_epi8(64));
-        const __m512i tag = _mm512_maskz_permutexvar_epi8(valid, k, _mm512_load_si512(tags));
-        const uint64_t id = _mm512_cmpeq_epi8_mask(tag, _mm512_set1_epi8(1));
-        const uint64_t link = _mm512_test_epi8_mask(tag, _mm512_set1_epi8(2));
-        const uint64_t member = id & (link >> 1) & (id >> 2);
-        // A nibble gives the token count, the literal flag and the arrow
-        // flag. Permuting by each leaf's end gives all following operators.
-        const __m512i one = _mm512_set1_epi8(1);
-        const __mmask64 atom = _mm512_test_epi8_mask(tag, one);
-        const __m512i next = _mm512_permutexvar_epi8(_mm512_add_epi8(lanes, one), tag);
-        const __m512i leaf = _mm512_mask_add_epi8(tag, member, tag, next);
-        const __m512i op = _mm512_add_epi8(lanes, _mm512_and_si512(leaf, _mm512_set1_epi8(3)));
-        const __m512i following = _mm512_permutexvar_epi8(op, tag);
-        const __mmask64 end = _mm512_test_epi8_mask(following, _mm512_set1_epi8(16));
-        const __mmask64 bin = _mm512_test_epi8_mask(following, _mm512_set1_epi8(32));
-        const __m512i single = _mm512_maskz_mov_epi8(atom & end, leaf);
-        const __m512i right = _mm512_maskz_permutexvar_epi8(atom & bin, _mm512_add_epi8(op, one), single);
-        const __mmask64 both = _mm512_test_epi8_mask(right, one);
-        const __m512i pair = _mm512_or_si512(leaf, _mm512_slli_epi16(right, 4));
-        const __m512i expr = _mm512_mask_mov_epi8(single, both, pair);
-
-        // A type name or int, one optional star, a name and a terminator.
-        // Leave the role of the first identifier to the current scope.
-        // Even shapes describe declarations. If a * b was multiplication
-        // the expression reader can always take its ordinary path.
-        const uint64_t lead = id | _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_KW_INT));
-        const uint64_t star = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_STAR));
-        const uint64_t semi = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_SEMI));
-        const uint64_t assign = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_ASSIGN));
-        const uint64_t brace = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_LBRACE));
-        const uint64_t named = id & ((semi | (assign & ~(brace >> 1))) >> 1);
-        const uint64_t simple = lead & (named >> 1);
-        const uint64_t pointer = lead & (star >> 1) & (named >> 2);
-        const __m512i direct = _mm512_mask_set1_epi8(expr, simple, 2);
-        const __m512i plan = _mm512_mask_set1_epi8(direct, pointer, 4);
-        _mm512_storeu_si512(tile->tok_len_buf0 + pos, plan);
-    }
-}
-
 // Stage 3A: 64-wide AVX-512 structural depth scan + exact unary_amp_mask.
 BUSTER_WF_HOT_FE
 static void wf_structure_tile(WfEngine* eng)
@@ -2219,17 +2157,10 @@ static bool wf_type_has_own_alignment_cold(WfEngine* eng, WfType t)
     return wf_type_row_is_layered(eng, t.code) && wf_type_alignment(eng, t) != wf_type_align(eng, wf_type_canonical(eng, t).word);
 }
 
-// Bit 6 in a nonlocal typedef binding certifies the fast type reader's
-// checks. Bindings constructed without this certificate still parse normally.
-// Scope undo restores the fact along with the type word.
-#define BUSTER_WF_TYPEDEF_ORDINARY UINT64_C(0x40)
 static inline __attribute__((always_inline)) WfBind wf_bind_typedef(WfEngine* eng, WfType t, uint32_t asked)
 {
     const bool aligned = BUSTER_UNLIKELY((t.code & BUSTER_WF_TYPE_ROW) != 0u) && wf_type_has_own_alignment_cold(eng, t);
-    const bool ordinary = (t.word & BUSTER_WF_TY_ARRAY) == 0u && !wf_ty_is_i128(t.word) &&
-                          !wf_ty_is_ldouble(t.word) && !wf_ty_is_fnptr(t.word);
-    const WfBind flag = aligned ? BUSTER_WF_TYPEDEF_ALIGNED : ordinary ? BUSTER_WF_TYPEDEF_ORDINARY : 0u;
-    return wf_bind_sym(WF_SYM_TYPEDEF, t.word) | ((uint64_t)asked << 32) | flag;
+    return wf_bind_sym(WF_SYM_TYPEDEF, t.word) | ((uint64_t)asked << 32) | (aligned ? BUSTER_WF_TYPEDEF_ALIGNED : 0u);
 }
 
 // The alignment that a typedef's own declarations asked for.
@@ -30989,34 +30920,7 @@ static uint32_t wf_stmt_local_decl_impl_warm(WfEngine* eng, uint32_t p, bool for
     uint32_t q = p;
     WfTypeCode saved_base_ex = 0u;
     uint32_t base_ty = UINT32_MAX;
-    const uint32_t shape = q >= tile->shape_start && q < tile->shape_end ? tile->tok_len_buf0[q] : 0u;
-    const uint32_t name = q + (shape >> 1);
-    bool quick = shape != 0u && (shape & 1u) == 0u && name + 1u < body_end &&
-                 (kinds[name + 1u] == WF_TOK_SEMI || (kinds[name + 1u] == WF_TOK_ASSIGN && name + 2u < body_end));
-    if (quick)
-    {
-        if (kinds[q] == WF_TOK_IDENT)
-        {
-            const uint32_t id = datas[q];
-            const WfBind b = eng->binds[id];
-            const uint32_t ty = wf_val_type(b);
-            quick = (b & (BUSTER_WF_TYPEDEF_ORDINARY | 0x8fu)) == (BUSTER_WF_TYPEDEF_ORDINARY | WF_SYM_TYPEDEF);
-            if (quick)
-            {
-                base_ty = ty;
-                saved_base_ex = wf_ident_code(eng, id);
-            }
-        }
-        else
-        {
-            base_ty = 2u;
-        }
-    }
-    if (quick)
-    {
-        q = name;
-    }
-    else if (kinds[q] == WF_TOK_KW_INT && q + 1u < body_end && kinds[q + 1u] != WF_TOK_KW_CONST && kinds[q + 1u] != WF_TOK_KW_VOLATILE)
+    if (kinds[q] == WF_TOK_KW_INT && q + 1u < body_end && kinds[q + 1u] != WF_TOK_KW_CONST && kinds[q + 1u] != WF_TOK_KW_VOLATILE)
     {
         base_ty = 2u;
         q += 1u;
@@ -31042,41 +30946,27 @@ static uint32_t wf_stmt_local_decl_impl_warm(WfEngine* eng, uint32_t p, bool for
         {
             uint32_t ty = base_ty;
             WfTypeCode dex = saved_base_ex;
-            if (quick)
+            while (q < body_end)
             {
-                if (shape == 4u)
+                const uint8_t pk = kinds[q];
+                if (pk == WF_TOK_STAR || (wf_role_lut[pk] & BUSTER_WF_ROLE_QUAL) != 0u)
                 {
-                    const WfType read = wf_type_pointer_to(eng, wf_type_make(ty, dex));
+                    const WfType read = wf_type_read(eng, wf_type_make(ty, dex), pk);
                     ty = read.word;
                     dex = read.code;
+                    q += 1u;
                 }
-            }
-            else
-            {
-                while (q < body_end)
+                else
                 {
-                    const uint8_t pk = kinds[q];
-                    if (pk == WF_TOK_STAR || (wf_role_lut[pk] & BUSTER_WF_ROLE_QUAL) != 0u)
-                    {
-                        const WfType read = wf_type_read(eng, wf_type_make(ty, dex), pk);
-                        ty = read.word;
-                        dex = read.code;
-                        q += 1u;
-                    }
-                    else
-                    {
-                        break;
-                    }
+                    break;
                 }
             }
             const uint8_t after = (q + 1u < body_end) ? kinds[q + 1u] : WF_TOK_EOF;
             const bool is_st = (ty & BUSTER_WF_TY_STRUCT) != 0u && (ty & BUSTER_WF_TY_PTR_MASK) == 0u;
             const bool is_void0 = (ty & BUSTER_WF_TY_VOID) != 0u && (ty & BUSTER_WF_TY_PTR_MASK) == 0u;
-            const bool checked = quick;
-            quick = false;
-            if (BUSTER_UNLIKELY(is_void0 || (!checked && (q + 1u >= body_end || kinds[q] != WF_TOK_IDENT ||
+            if (BUSTER_UNLIKELY(q + 1u >= body_end || kinds[q] != WF_TOK_IDENT || is_void0 ||
                                  (wf_role_lut[after] & BUSTER_WF_ROLE_DECL_AFTER) == 0u ||
-                                 (after == WF_TOK_ASSIGN && (q + 2u >= body_end || kinds[q + 2u] == WF_TOK_LBRACE))))))
+                                 (after == WF_TOK_ASSIGN && (q + 2u >= body_end || kinds[q + 2u] == WF_TOK_LBRACE))))
             {
                 if (after == WF_TOK_ASSIGN && q + 2u < body_end && kinds[q] == WF_TOK_IDENT && !is_void0 &&
                     kinds[q + 2u] == WF_TOK_LBRACE)
@@ -32109,7 +31999,6 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
     const uint32_t epilogue_label = eng->label_count++;
     eng->mop_count = mc;
     eng->fn_body_end = body_end;
-    wf_expr_shapes(eng->tile, body_start + 1u, body_end);
     eng->expr_end = body_end;
     eng->fn_ret_type = ret_type;
     eng->fn_epilogue_label = epilogue_label;
@@ -32146,7 +32035,6 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
     {
         wf_lower_function_body_fast(eng, tile, body_start + 1u, body_end);
     }
-    eng->tile->shape_end = 0u;
     if (BUSTER_UNLIKELY(eng->cleanup_fn_active))
     {
         wf_cleanup_fn_end_cold(eng);
