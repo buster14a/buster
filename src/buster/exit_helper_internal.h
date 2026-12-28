@@ -50,7 +50,6 @@ struct LaneExitCloneArguments
 #define BUSTER_LANE_EXIT_CLONE_VM UINT64_C(0x100)
 #define BUSTER_LANE_EXIT_CLONE_CLEAR_SIGHAND (UINT64_C(1) << 32)
 #define BUSTER_LANE_EXIT_SYS_CLONE3 435
-#define BUSTER_LANE_EXIT_SYS_CLOSE_RANGE 436
 
 // The helper's stack, which only it touches, and its caller's process ID, which the caller writes before it starts it.
 extern _Alignas(64) uint8_t lane_exit_stack[4096];
