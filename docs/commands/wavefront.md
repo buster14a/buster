@@ -340,14 +340,15 @@ segment protections are left unchanged; keep the stock layout
 
 The [real-project qualification matrix](../wavefront-project-qualification.md) gives the proposed order and
 independent acceptance criteria for [#5630](https://github.com/buster14a/buster/issues/5630). The commands below
-cover only part of that matrix. In particular, the default Lua gate makes four of the twelve link combinations.
+cover only part of that matrix. The default Lua gate makes six of its twelve link combinations, enough to tell the compiler,
+the linker and the order apart.
 
 - **All correctness & sanitizer gates (one command):**
   ```sh
   ./build/wf_gates
   ```
   Optional filters: `--only GATE[,GATE...]` of `build`, `self`, `tile`, `ctest`, `sqlite`, `lua`, `musl`, `rad`,
-  `skip`, `objcheck`, `opt`, `san`, `cxx`, `calls` (or `all`), `--except GATE[,GATE...]`, `--inputs DIR`, `--repo`, `--corpus`, `--ctest`, `--lua`, `--lua-scripts`, `--rad`,
+  `libraries`, `skip`, `objcheck`, `opt`, `san`, `cxx`, `calls` (or `all`), `--except GATE[,GATE...]`, `--inputs DIR`, `--repo`, `--corpus`, `--ctest`, `--lua`, `--lua-scripts`, `--libraries`, `--rad`,
   `--rad-system-headers`, `--clang`, `--arch NAME`, `--host-flags FLAGS`, `--linker`, `--parent-cc PATH` with `--parent-opt PATH`,
   `--require-qemu`, `--tmp`, `--keep-tmp`. An unknown option or gate name fails (#5466).
 
@@ -365,12 +366,21 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   ./build/wf_gates --only msan,equiv --arch vector --inputs /tmp/wf-inputs
   ./build/wf_gates --only tsan,csmith,number,gen --arch vector --inputs /tmp/wf-inputs
   ```
-  The default (`all`) runs the fourteen gates; `--only msan`, `--only tsan` (#5467), `--only csmith`
+  The default (`all`) runs the fifteen gates; `--only msan`, `--only tsan` (#5467), `--only csmith`
   ([the optimizer guide](wavefront-optimizer.md#differential-runs-wf_opt_diff-5524)), `--only equiv`
   ([its guide](wavefront-equiv.md)), `--only number`
   ([the checks guide](wavefront-checks.md#floating-constants-wf_number_test-6274)) and `--only gen`
   ([the checks guide](wavefront-checks.md#generated-expressions-and-initializers-wf_gen-5638)) run only when named and build only their own drivers (plus `buster-cc`
   for `tsan`'s single-threaded object oracle):
+  - `libraries` ([#5641](https://github.com/buster14a/buster/issues/5641), [#5643](https://github.com/buster14a/buster/issues/5643),
+    [#5644](https://github.com/buster14a/buster/issues/5644), `src/tests/compiler/gates_libraries.c`) builds zlib, libpng and
+    8-bit PCRE2 without its JIT as static archives with `buster-cc`, `buster-opt -O2` and clang, and links `buster-cc`'s
+    objects with both linkers. Ten inputs go through zlib between clang's build and each of the engine's, in both directions.
+    Four PngSuite images decode to the frozen pixels, and a wrong one is named with its row, column and channel.
+    `pcre2test` prints what upstream says for its test files 1, 4, 5 and 6. zlib's `example` and libpng's `pngtest` run too.
+    Each run builds in a new directory, `libraries_XXXXXX`. `--linker clang` links everything externally.
+    `src/samples/compiler/libraries/` has the two programs and the frozen results. `--libraries DIR` holds `zlib`, `libpng` and
+    `pcre2`, each from `fetch-pinned NAME DIR/NAME`; without `--inputs` it is `~/buster-fast-bench/wf-m1/corpora`.
   - `skip` runs the C3 skip census (`#5715`) of SQLite, Lua, musl and c-testsuite with the trace `buster-wf` under
     the frozen corpus headers and compares every arm's token count with the reviewed list under
     `src/samples/compiler/skip_census/`. A changed count, missing arm or unreviewed arm fails. RAD is not gated here:
@@ -390,7 +400,8 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     clang's ([guide](cxx.md#checks)).
   - `calls` ([#6284](https://github.com/buster14a/buster/issues/6284)) runs `wf_calls`' self-test and 2,700 generated signatures between
     both drivers, clang and gcc ([the checks guide](wavefront-checks.md#generated-calls-wf_calls-6284)). It needs `gcc`.
-  - `san` enables LeakSanitizer (`detect_leaks=1`). Because the drivers exit via `SYS_exit_group` past `atexit`,
+  - `san` runs `wf_gates --fixture preamble` with its ASan+UBSan driver, as `msan` does with its own
+    ([#5639](https://github.com/buster14a/buster/issues/5639)). It enables LeakSanitizer (`detect_leaks=1`). Because the drivers exit via `SYS_exit_group` past `atexit`,
     `os.h`'s `wf_sys_exit` calls `__lsan_do_leak_check()` under ASan/LSan (respecting `detect_leaks=0`).
   - `msan` builds at `-O1` with `-fsanitize=memory -fsanitize-memory-track-origins=2 -fno-omit-frame-pointer` and
     sweeps `--test`, SQLite, Lua 33u, RAD `raddbg_main.c`, musl 1,336u, c-testsuite 220u, value fixtures and
@@ -406,7 +417,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   CI's explicit target; `native`); `--host-flags FLAGS` gives the flags verbatim; neither builds the Zen 5 version's
   flags, which are `vector`'s too. The `build` gate fails for flags with more features than those, such as
   `--host-flags -march=znver5`, or `--arch native` on a Zen 5 (#5827). `--inputs DIR` reads `fetch-pinned wavefront`'s layout (`src/buster/tools/ci/fetch-pinned.c`): `DIR/corpus` (the frozen
-  SQLite and musl archive), `DIR/c-testsuite`, `DIR/lua` (Lua 5.4.8) and `DIR/raddebugger` (the RAD Debugger at
+  SQLite and musl archive), `DIR/c-testsuite`, `DIR/lua` (Lua 5.4.8), `DIR/zlib`, `DIR/libpng`, `DIR/pcre2` and `DIR/raddebugger` (the RAD Debugger at
   `5b0d5f6`), each
   fetched through its pin. The Lua scripts default to `src/samples/compiler/lua`. The RAD Debugger's tree is `--rad`'s
   `raddebugger/` (the 9700X's, beside its frozen `headers/`) or `--rad` itself (a checkout); without `headers/gui` the

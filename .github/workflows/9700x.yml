@@ -797,7 +797,7 @@ jobs:
       row: fuzz
       hosted-tools: ${{ needs.prepare-hosted-tools.outputs.artifact-name }}
 
-  # The wavefront gates (#5466): src/tests/compiler/gates.c's fourteen gates (build, self, tile, ctest, sqlite, lua, musl,
+  # The wavefront gates (#5466): src/tests/compiler/gates.c's fifteen gates (build, self, tile, ctest, sqlite, lua, musl,
   # rad, skip, objcheck, opt, san, cxx, calls) for the explicit vector target, their executables linked by buster-ld built from this commit, on an
   # AVX-512 runner drawn as the rows' are (drawn.yml's `wavefront` row, whose items w1 and w2 share them, #5966). Its corpora
   # and the RAD Debugger's build packages are the preparation's wavefront bundle, read with no network. It runs wherever
@@ -823,7 +823,7 @@ jobs:
 
   # Other hosts (docs/hosts.md, #6270, #5672): Linux x86-64 AVX2 (v3) wavefront gates on any ubuntu-26.04 runner,
   # without drawing an AVX-512 machine. Runs wherever the hosted rows and wavefront gates run, and qualification
-  # requires it alongside them. Its items v3-1 and v3-2 share the fourteen gates; where the wavefront job has m1 and t1,
+  # requires it alongside them. Its items v3-1 and v3-2 share the fifteen gates; where the wavefront job has m1 and t1,
   # v3-3 and v3-4 run the same gates for AVX2, and v3-5 the fuzz job's Wavefront campaign (fw1).
   hosts:
     name: Other hosts
