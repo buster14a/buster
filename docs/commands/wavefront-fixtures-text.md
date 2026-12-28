@@ -118,6 +118,9 @@ Part of [the wavefront guide](wavefront.md).
 - `pragma_in_body.c` ([#6124](https://github.com/buster14a/buster/issues/6124)): `#pragma STDC` and `#pragma pack` inside
   functions, one of them in a body that the optimizer leaves to `-O0`'s code, and the declarations after such functions
   ([#6139](https://github.com/buster14a/buster/issues/6139)). `unity.c` has them in functions that a unity unit keeps back. See [the language guide](wavefront-language.md#pragmas-in-a-captured-body).
+- `stringize_escape.c` ([#5917](https://github.com/buster14a/buster/issues/5917)): backslashes outside of literals in the operand of
+  `#`. Each stays alone (C17 6.10.3.2p2), so `#` of `\n` is a newline and of `\u00e9` an é; both were spelled with two.
+  clang and gcc drop one that would take the closing quote, and so does `wf_pp_stringize_backslash`'s caller.
 - `ucn.c` ([#5345](https://github.com/buster14a/buster/issues/5345)): string literal escapes and prefixes. A
   `\u`/`\U` escape is its code point's UTF-8 in a narrow or `u8` literal (`wf_unescape_str_cold`); a wide
   literal is decoded from its source straight to code units (`wf_unescape_wide_cold`): a source character or
@@ -126,7 +129,13 @@ Part of [the wavefront guide](wavefront.md).
   `char16_t`, `char32_t` and `wchar_t` arrays (static, thread-local, local, members, rows, sized and unsized),
   `.rodata` pointers (aligned to the unit, `wf_emit_wide_str_cold`), `sizeof` and folded subscripts all take
   the same units. Adjacent pieces with two encoding prefixes and a `\x` too wide for its unit fail with a
-  diagnostic, as clang refuses them; the `values` suite compiles one-line units for both. Character constants are
+  diagnostic, as clang refuses them; the `values` suite compiles one-line units for both. So do a `\x` without
+  digits, a `\u` or `\U` that is cut short or names a character that C17 6.4.3 doesn't allow, and a wide literal's
+  source character that isn't UTF-8 ([#5917](https://github.com/buster14a/buster/issues/5917)): `wf_ucn_error` has the rule for
+  character constants, too. `wf_check_strs_cold` decodes the literals that nothing reads: a `_Generic`'s other associations, a
+  `_Static_assert`'s message and what the typer passes over. One that is only stringized or dropped is never decoded.
+  A `static inline` function's body that nothing needs isn't read, an attribute's text that the engine ignores and an
+  `asm` clobber aren't either. Character constants are
   decoded by the lexer's `wf_scan_char`, not here ([#5419](https://github.com/buster14a/buster/issues/5419)).
 - `char_const.c` ([#5419](https://github.com/buster14a/buster/issues/5419)): character constants in
   expressions, case labels, static initializers, enumerators, macro bodies and `#if`, LF and CRLF. A `\x` or octal

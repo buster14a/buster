@@ -6107,6 +6107,21 @@ static inline bool wf_pp_spelling_fits(uint32_t sl, uint32_t sp_cap, uint32_t w,
     return sl + 16u < sp_cap && w + 2u * sl + 8u <= cap;
 }
 
+// Puts what `#` needs in front of the token at source offset DATA, or all of it for a backslash that stands outside a literal,
+// at W of the string BUF; returns the new W. SP, of SL characters, is the token's spelling. Such a backslash stays alone (C17
+// 6.10.3.2p2), so that `\n` and `\u00e9` are escapes of the string (#5917). OPEN is whether the string ends in one that
+// escapes the next character. Where that would be a literal's quote, which gets a backslash of its own, it stands for itself.
+static inline uint32_t wf_pp_stringize_backslash(const WfEngine* eng, uint8_t kind, uint32_t data, const uint8_t* sp, uint32_t sl, uint8_t* buf, uint32_t w, bool* open)
+{
+    const bool backslash = kind == WF_TOK_STRAY && sl == 1u && sp[0] == '\\';
+    if (BUSTER_UNLIKELY(backslash || (*open && sl != 0u && sp[0] == '"' && wf_pp_str_prefix_cold(eng, data, buf + w) == 0u)))
+    {
+        buf[w++] = '\\';
+    }
+    *open = backslash && !*open;
+    return w;
+}
+
 // What `#` makes of COUNT tokens, quotes included, in BUF of CAP bytes; SP, of SP_CAP bytes, is for one token's spelling.
 // Returns its length, or 0 where the string or a token needs more room.
 static inline __attribute__((always_inline)) uint32_t wf_pp_stringify_text(
@@ -6114,6 +6129,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_stringify_text(
 {
     uint32_t w = 0u;
     bool fits = true;
+    bool open = false;
     buf[w++] = '"';
     for (uint32_t i = 0u; i < count && fits; i += 1u)
     {
@@ -6132,8 +6148,15 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_stringify_text(
             if (i > 0u && (toks[i].flags & BUSTER_WF_PP_SPACE) != 0u && w > 1u && buf[w - 1u] != ' ')
             {
                 buf[w++] = ' ';
+                open = false;
             }
-            if (BUSTER_UNLIKELY(toks[i].kind == WF_TOK_STRAY && sl != 0u && sp[0] == '"'))
+            const uint32_t before = w;
+            w = wf_pp_stringize_backslash(eng, toks[i].kind, toks[i].data, sp, sl, buf, w, &open);
+            if (BUSTER_UNLIKELY(toks[i].kind == WF_TOK_STRAY && w != before && sp[0] == '\\'))
+            {
+                // It is there.
+            }
+            else if (BUSTER_UNLIKELY(toks[i].kind == WF_TOK_STRAY && sl != 0u && sp[0] == '"'))
             {
                 w += wf_pp_str_prefix_cold(eng, toks[i].data, buf + w);
                 w = wf_pp_stringize_open_cold(sp, sl, buf, w, cap);
@@ -6169,6 +6192,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_stringify_text(
             }
         }
     }
+    w -= open ? 1u : 0u; // as clang and gcc do with one that would escape the closing quote
     buf[w++] = '"';
     return fits ? w : 0u;
 }
@@ -17447,6 +17471,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_stringify_soa_text(
 {
     uint32_t w = 0u;
     bool fits = true;
+    bool open = false;
     buf[w++] = '"';
     for (uint32_t ti = as; ti < ae && fits; ti += 1u)
     {
@@ -17473,6 +17498,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_stringify_soa_text(
             if (sp_fl != 0u)
             {
                 buf[w++] = ' ';
+                open = false;
             }
         }
         const uint8_t* direct_src = NULL;
@@ -17491,6 +17517,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_stringify_soa_text(
         }
         if (handled_direct)
         {
+            open = false;
             fits = w + direct_len + 8u <= cap;
             if (direct_len > 0u && fits)
             {
@@ -17524,9 +17551,11 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_stringify_soa_text(
                 lit_raw = k == WF_TOK_INT64 || k == WF_TOK_SPELL || k == WF_TOK_STRAY;
             }
             fits = wf_pp_spelling_fits(sl, sp_cap, w, cap);
-            if (BUSTER_UNLIKELY(!fits))
+            const uint32_t before = w;
+            w = fits ? wf_pp_stringize_backslash(eng, k, datas[ti], sp, sl, buf, w, &open) : w;
+            if (BUSTER_UNLIKELY(!fits || (k == WF_TOK_STRAY && w != before && sp[0] == '\\')))
             {
-                // Again with more room.
+                // Again with more room, or it is there.
             }
             else if (BUSTER_UNLIKELY(k == WF_TOK_STRAY && sl != 0u && sp[0] == '"'))
             {
@@ -17563,6 +17592,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_stringify_soa_text(
             }
         }
     }
+    w -= open ? 1u : 0u; // as clang and gcc do with one that would escape the closing quote
     buf[w++] = '"';
     return fits ? w : 0u;
 }
