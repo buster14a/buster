@@ -2352,6 +2352,30 @@ static void wf_dr_manifest_failures(WfFx* fx)
     wf_dr_need_absent(fx, "a manifest's failed unit", "mf/out/f2.d");
     wf_dr_need_absent(fx, "a manifest's unstarted unit", "mf/out/f3.o");
     wf_dr_need_absent(fx, "a manifest's unstarted unit", "mf/out/f3.d");
+
+    // Both names use the engine's scratch buffer. Only the original goes into the binary report.
+    wf_dr_write(fx, "mf/two.c", "int f(void) { return first; }\nint g(void) { return second; }\n");
+    wf_dr_manifest(fx, "mf/two.bin", "d1/a.c\tout/f1.o\t\t\tf1\ntwo.c\tout/f2.o\tout/f2.d\t\tf2\nd2/a.c\tout/f3.o\t\t\tf3\n");
+    wf_dr_refuse(fx, "first", fx->cc, "mf", "-Iinc @two.bin --manifest-report two.report");
+    wf_dr_need_text(fx, fx->cc, "log.txt", "two.c:1: error: [request f2] use of undeclared identifier 'first'\n"
+                                            "two.c:2: error: [request f2] use of undeclared identifier 'second'\n");
+    const char* const first_report = "f1\tok\t\nf2\tfailed\tuse of undeclared identifier 'first'\nf3\tunstarted\t\n";
+    wf_dr_need_report(fx, fx->cc, "mf/two.report", first_report);
+    wf_dr_need_absent(fx, "manifest recovery", "mf/out/f2.o");
+    wf_dr_need_absent(fx, "manifest recovery", "mf/out/f2.d");
+    wf_dr_need_absent(fx, "manifest recovery", "mf/out/f3.o");
+    wf_dr_need_absent(fx, "manifest recovery", "mf/out/f3.d");
+
+    // A failed manifest stops at f2. A new invocation may run the previously
+    // unstarted request, with its own status and outputs and no message from f2.
+    wf_dr_manifest(fx, "mf/next.bin", "d2/a.c\tout/f3.o\tout/f3.d\t\tf3\n");
+    wf_dr_need(fx, "next manifest", fx->cc, "mf", "-Iinc @next.bin --manifest-report next.report");
+    wf_dr_need_text(fx, fx->cc, "log.txt", "");
+    wf_dr_need_report(fx, fx->cc, "mf/next.report", "f3\tok\t\n");
+    wf_dr_need_filled(fx, fx->cc, "mf/out/f3.o");
+    wf_dr_need_filled(fx, fx->cc, "mf/out/f3.d");
+    wf_dr_need_report(fx, fx->cc, "mf/two.report", first_report);
+
     wf_dr_manifest(fx, "mf/depfail.bin", "d1/a.c\tout/df.o\tmissingdir/df.d\t\tdf\n");
     wf_dr_refuse(fx, "", fx->cc, "mf", "-Iinc -MD @depfail.bin --manifest-report depfail.report");
     wf_dr_need_absent(fx, "a depfile that can't be written", "mf/out/df.o");

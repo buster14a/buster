@@ -89,6 +89,8 @@ Part of [the wavefront guide](wavefront.md).
 - `builtin_types.c` ([#6341](https://github.com/buster14a/buster/issues/6341),
   [#6083](https://github.com/buster14a/buster/issues/6083)): the type of each builtin where nothing evaluates it, in `sizeof`,
   `_Generic`, `__typeof__` and `__auto_type`, and shuffles to 63, 64 and 128 lanes, `_mm512_unpacklo_epi8`'s among them.
+- `library_builtins.c` ([#6555](https://github.com/buster14a/buster/issues/6555)): the library's functions under their builtins' names,
+  their results' types and arguments that convert, without a header; functions that end in `__builtin_abort`, and variables with the functions' names.
 - `builtin_convert.c` ([#5996](https://github.com/buster14a/buster/issues/5996)): each scalar builtin with an operand of each
   arithmetic type, `_Complex` ones and bit-fields too, as a value, from volatile memory and deep in an expression. A builtin
   converts it to its parameter's type, and `__builtin_expect` is a `long`.

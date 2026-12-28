@@ -607,6 +607,15 @@ tools/fetch-suite
   owner    runner
   today    9700x.yml glue fixture: fetch-suite
 
+tools/gcc-torture
+  proves   The pinned GCC torture slice keeps original and patched results for both drivers and refuses omitted or misclassified rows
+  owner    runner
+  today    gcc-torture.yml torture: Check the harness's omitted and misclassified result fixtures
+  today    gcc-torture.yml torture: Build the pinned Wavefront drivers
+  today    gcc-torture.yml torture: Fetch and verify the pinned GCC 13.2.0 execute slice
+  today    gcc-torture.yml torture: Run the pinned GCC torture execute slice with both drivers
+  today    gcc-torture.yml torture: Publish the classification summary
+
 tools/sandbox
   proves   A program in the sandbox reaches no network, no file it wasn't given and no privilege, and ends with its limits
   owner    runner
@@ -872,6 +881,7 @@ ci/hosted-tools
   today    9700x.yml glue fixture: hosted-tools
   today    prepare-hosted-tools.yml prepare: Check acquisition and installation failure fixtures
   today    publish-hosted-inputs.yml publish: Check acquisition, mirror and installation fixtures
+  today    gcc-torture.yml torture: Install official Clang 23.1.4 and test tools
   today    prepare-hosted-tools.yml prepare: Acquire missing inputs once and verify the complete set
   today    publish-hosted-inputs.yml publish: Acquire and verify the original inputs
   today    hosted-tools/action.yml: Verify handoff before any tool is extracted or executed
