@@ -232,6 +232,58 @@ static int cv_scopes(int unknown)
     return sum;
 }
 
+// A `const` object that has another's string literals: they stay the other's, wherever they have a place first, and whatever is taken back
+// after that. The last numbers say that the pointers are the same ones.
+void cv_shared_first(void)
+{
+    const struct Inner one = { { 1, 2 }, "first in its own" };
+    const struct Inner two = { { 3, 4 }, one.text };
+    static const char* before = "padding padding";
+    static const char* own = one.text;
+    static const char* copy = two.text;
+    static const char* tail = two.text + 6;
+    printf("%s %s %s %s %d %d\n", before, own, copy, tail, own == copy, tail - own == 6);
+}
+
+void cv_shared_copy_first(void)
+{
+    const struct Inner one = { { 1, 2 }, "copied before" };
+    const struct Inner two = { { 3, 4 }, one.text };
+    static const char* copy = two.text;
+    static const char* own = one.text;
+    printf("%s %s %d\n", copy, own, own == copy);
+}
+
+void cv_shared_taken_back(void)
+{
+    const struct Inner one = { { 1, 2 }, "never lost" };
+    const char* const names[3] = { "zero", one.text, "two" };
+    if (0)
+    {
+        static const char* dead = names[1];
+        printf("%s", dead);
+    }
+    static int size = sizeof((const char*[]){ names[2], one.text });
+    static const char* other = "something in between";
+    static const char* list[4] = { names[2], names[1], names[0], one.text };
+    static const char* literal = ((struct Inner){ { 5, 6 }, names[0] }).text;
+    static char letter = names[2][1];
+    printf("%d %s %s %s %s %s %s %c %d %d\n", size, other, list[0], list[1], list[2], list[3], literal, letter, list[1] == list[3], list[2] == literal);
+}
+
+// Objects that need each other, the later ones first.
+void cv_order(void)
+{
+    const double a = 1, b = a, c = b + a, d = c + b + a;
+    const int list[3] = { d + c, d, b };
+    const struct
+    {
+        int x, y;
+    } pair = { list[0] + b, a + list[2] };
+    static double values[3] = { pair.x + d, list[1] + pair.y, pair.y + a };
+    printf("%g %g %g\n", values[0], values[1], values[2]);
+}
+
 int const_values_run(void)
 {
     printf("%d %d %d %lu %d %g %Lg %d\n", cv_a, cv_b, cv_c, cv_d, cv_e, cv_f, cv_g, (int)cv_h);
@@ -264,5 +316,9 @@ int const_values_run(void)
     printf("%g %d %d\n", cv_magnitude, cv_typed, cv_typed_too);
     printf("%d %d %d %lu %d %d %d %d\n", cv_vj, cv_ba, cv_bb, cv_bc, cv_bd, cv_be, cv_bf, cv_bg);
     printf("%d %d\n", cv_scopes(3), cv_scopes(4));
+    cv_shared_first();
+    cv_shared_copy_first();
+    cv_shared_taken_back();
+    cv_order();
     return 0;
 }

@@ -1558,9 +1558,8 @@ static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kin
             }
             // The engine's sections end where they did, with zeros past that.
             memset(eng->data_sec + data_used, 0, eng->data_used - data_used);
-            memset(eng->rodata + rodata_used, 0, eng->rodata_used - rodata_used);
+            wf_rodata_rewind(eng, rodata_used);
             eng->data_used = data_used;
-            eng->rodata_used = rodata_used;
             eng->data_align = data_align;
             eng->rodata_align = rodata_align;
             eng->data_reloc_count = first_reloc;

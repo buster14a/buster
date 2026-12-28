@@ -116,7 +116,7 @@ static inline void wf_clear_section(uint8_t* bytes, uint32_t from, uint32_t to)
 BUSTER_WF_PRESERVE_END_COLD_OZ
 static void wf_obj_rewind(WfEngine* eng, const WfObjMark* m)
 {
-    wf_clear_section(eng->rodata, m->rodata_used, eng->rodata_used);
+    wf_rodata_rewind(eng, m->rodata_used);
     wf_clear_section(eng->data_sec, m->data_used, eng->data_used);
     wf_clear_section(eng->tdata, m->tdata_used, eng->tdata_used);
     bool renamed = false; // a symbol with a name of its own: an asm label's
@@ -149,7 +149,6 @@ static void wf_obj_rewind(WfEngine* eng, const WfObjMark* m)
         }
     }
     eng->text_used = m->text_used;
-    eng->rodata_used = m->rodata_used;
     eng->data_used = m->data_used;
     eng->bss_used = m->bss_used;
     eng->tdata_used = m->tdata_used;
