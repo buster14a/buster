@@ -168,6 +168,25 @@ static int oa_block_extern(void)
     }
 }
 
+// A register variable's name stands beside its alignment, and both leave scope with it (#5903): mmap still gets its last arguments.
+static int oa_registers(void)
+{
+    long result;
+    register long r10 __asm__("r10") ALIGNED(16) = 0x22;
+    register long r8 __asm__("r8") ALIGNED(32) = -1;
+    register long r9 __asm__("r9") = 0;
+    int aligned = 0;
+    {
+        long r10 ALIGNED(64) = 1;
+        long r8 = 2;
+        register long r9 __asm__("rdx") = 5;
+        aligned = _Alignof(r10) == 64 && _Alignof(r8) == 8 && _Alignof(r9) == 8 && r10 + r8 + r9 == 8;
+    }
+    aligned = aligned && _Alignof(r10) == 16 && _Alignof(r8) == 32 && _Alignof(r9) == 8;
+    __asm__ __volatile__("syscall" : "=a"(result) : "a"(9L), "D"(0L), "S"(4096L), "d"(3L), "r"(r10), "r"(r8), "r"(r9) : "rcx", "r11", "memory");
+    return aligned && result > 0 ? 1 + *(int*)result : 0;
+}
+
 // buster-opt leaves these to -O0's code.
 static void oa_variable(OaEmit emit, int n)
 {
@@ -229,4 +248,5 @@ void oa_run(OaEmit emit)
     oa_members(emit);
     oa_locals(emit, 3);
     oa_variable(emit, 3);
+    emit("registers", oa_registers());
 }
