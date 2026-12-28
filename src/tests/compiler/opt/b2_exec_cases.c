@@ -644,12 +644,17 @@ static void b2x_gen_memory(B2xGen* g)
             "  %1:ptr = alloca size 8 align 8\n  %2:ptr = alloca size 16 align 8\n  %3:i64 = iconst 16\n  %4:ptr = ptradd %2, %3\n"
             "  %5:i64 = ptrtoint %4\n  %6:i64 = ptrtoint %2\n  %7:i64 = sub %5, %6\n"
             "  store %1, %0 align 8 alias 0\n  %8:i64 = load %1 align 8 alias 0\n  %9:i64 = xor %8, %7\n  ret %9\n", BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_ANY, "frame_end_call", "i64", "i64",
+            "  %1:ptr = alloca size 8 align 8\n  %2:ptr = alloca size 16 align 8\n  %3:i64 = iconst 16\n  %4:ptr = ptradd %2, %3\n  store %1, %0 align 8 alias 0\n"
+            "  %5:i64 = call @h_apart(%4, %2)\n  %6:i64 = load %1 align 8 alias 0\n  %7:i64 = xor %5, %6\n  ret %7\n", BUSTER_B2X_ARGS(""));
     // A vector that starts eight bytes in front of a local, in the one below it, with a mask of the lanes inside.
     g->isa = ", x86-64-v4";
     b2x_def(g, B2X_ANY, "frame_front_masked", "i64", "i64",
-            "  %1:ptr = alloca size 16 align 8\n  %2:ptr = alloca size 8 align 8\n  store %1, %0 align 8 alias 0\n  store %2, %0 align 8 alias 0\n"
-            "  %3:i64 = iconst 0xfffffffffffffff8\n  %4:ptr = ptradd %1, %3\n  %5:k8 = iconst 12\n  %6:v128 = vec.load load.d %4, %5 imm 0\n"
-            "  %7:ptr = symaddr @out\n  store %7, %6 align 1 alias 0\n  %8:i64 = load %2 align 8 alias 0\n  ret %8\n", BUSTER_B2X_ARGS(""));
+            "  %1:ptr = alloca size 16 align 8\n  %2:ptr = alloca size 8 align 8\n  %3:i64 = not %0\n  store %1, %3 align 8 alias 0\n  store %2, %0 align 8 alias 0\n"
+            "  %4:i64 = iconst 8\n  %5:ptr = ptradd %1, %4\n  %6:i64 = add %0, %4\n  store %5, %6 align 8 alias 0\n"
+            "  %7:i64 = iconst 0xfffffffffffffff8\n  %8:ptr = ptradd %1, %7\n  %9:k8 = iconst 12\n  %10:v128 = vec.load load.d %8, %9 imm 0\n"
+            "  %11:ptr = symaddr @out\n  store %11, %10 align 1 alias 0\n  %12:i64 = load %2 align 8 alias 0\n  %13:i64 = load %5 align 8 alias 0\n"
+            "  %14:i64 = mul %12, %13\n  ret %14\n", BUSTER_B2X_ARGS(""));
     g->isa = NULL;
     b2x_def(g, B2X_INDEX, "alloca_index", "ptr, i64, i64", "i64",
             "  %3:ptr = alloca size 128 align 16\n  %4:i64 = iconst 64\n  %5:ptr = ptradd %3, %4\n  %6:i64 = iconst 3\n  %7:i64 = shl %1, %6\n  %8:ptr = ptradd %5, %7\n"
@@ -745,6 +750,7 @@ static void b2x_gen_calls(B2xGen* g)
                "  %%17:i32 = xor %%15, %%16\n  %%18:i64 = sub %%0, %%1\n  %%19:i64 = mul %%18, %%2\n  %%20:i64 = sub %%19, %%3\n  %%21:i64 = xor %%20, %%4\n  %%22:i64 = iconst 5\n"
                "  %%23:i64 = lshr %%21, %%22\n  %%24:i64 = sub %%23, %%5\n  %%25:i32 = trunc %%24\n  %%26:i32 = add %%17, %%25\n  %%27:i16 = trunc %%26\n  ret %%27\n}\n"
                "fn @h_store(ptr, i32) -> void [auto] {\nbb0:\n  %%0:ptr = param 0\n  %%1:i32 = param 1\n  store %%0, %%1 align 1 alias 0\n  ret\n}\n"
+               "fn @h_apart(ptr, ptr) -> i64 [auto] {\nbb0:\n  %%0:ptr = param 0\n  %%1:ptr = param 1\n  %%2:i64 = ptrtoint %%0\n  %%3:i64 = ptrtoint %%1\n  %%4:i64 = sub %%2, %%3\n  ret %%4\n}\n"
                "fn @h_none() -> void [auto] {\nbb0:\n  ret\n}\n"
                "fn @h_swap(agg 16) -> agg 16 [auto] {\nbb0:\n  %%0:agg = param 0 size 16 abi 5\n  %%1:ptr = alloca size 16 align 8\n  agg.store %%1, %%0 size 16 align 8 alias 0\n  %%2:i64 = iconst 8\n"
                "  %%3:ptr = ptradd %%1, %%2\n  %%4:i64 = load %%1 align 8 alias 0\n  %%5:i64 = load %%3 align 8 alias 0\n  store %%1, %%5 align 8 alias 0\n  store %%3, %%4 align 8 alias 0\n"
