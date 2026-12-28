@@ -22,7 +22,9 @@ build/wf_bench --linker report build/linker-6269                 # 0 every row w
   lock for one hold after another, each under two minutes, at its turn in [the line](wavefront-timing.md#line) that it
   shares with the compiler's sweeps.
 - **`report DIR`** fetches the samples and prints the tables, ready for the pull request. It does so with the `wf_bench` that
-  timed them, `DIR/wf_bench`, since the form of the samples and the looks can change with this command.
+  timed them, `DIR/wf_bench`, since the form of the samples, the looks and the interval can change with this command. The
+  manifest has that one's hash. If it isn't there any more, nothing is reported, and `qualify` judges only what its own
+  `wf_bench` has timed.
 - **`qualify equal DIR...`** and **`qualify delayed DIR...`** say what comparisons show whose difference is known, a line for
   each row. They are for a change to this command itself. Two equal builds have to lie within 1% on *both* sides: one that
   reads 4% faster is as wrong as one that reads 4% slower. A file `equal` in the directory lets their rows go on until they
@@ -157,24 +159,26 @@ the last one is the widest, since a row has few holds.
   counts once however many rounds it had, so the holds' middle needn't be the rounds'.
 - **A round's ratio has two runs of each build.** Any of the four could have traded places, so two equal builds read 0 also
   where the times have a long tail.
-- **Each interval is a tenth wider than its 95% for a single look,** since a row that is open gets more of them, and each is
+- **Each interval is a fifth wider than its 95% for a single look,** since a row that is open gets more of them, and each is
   another chance for a slower build to pass. How often a row passes with all its looks is a number of its own, and the only one
   that says how safe a verdict is.
 
-**How often a single row passes:** 2,000 comparisons for each row, [drawn from the samples of seven earlier ones][faster]. With
-20 and 60 s, looks after four and eight holds and no wider interval, which took twice as long, the same samples gave the
-numbers in brackets:
+**What a single row says,** on average over the 35: 4,000 comparisons for each, [drawn from the samples of seven earlier ones][faster].
+In brackets are the same samples' numbers for the earlier rules, which took twice as long: 20 and 60 s a hold, looks after four
+and eight, and no wider interval.
 
-| The head is slower by | The worst row passes in | The rows pass in, on average | They are found in, on average |
+| The head is slower by | Within 1%, so it passes | Undecided | Over 1% |
 | ---: | ---: | ---: | ---: |
-| nothing | 91% (92%) | 98.8% (99.2%) | |
-| 1% | 6.9% (7.1%) | 2.8% (1.9%) | |
-| 1.5% | 0.2% (0%) | | 66% (76%) |
-| 2% | 0.05% (0%) | | 98% (98%) |
+| nothing | 97.2% (99.0%) | 2.8% (1.0%) | 0% (0%) |
+| 1% | 2.2% (2.9%) | 96.1% (95.0%) | 1.7% (2.1%) |
+| 1.5% | 0.02% (0.01%) | 41% (25%) | 58% (75%) |
+| 2% | 0% (0%) | 4% (2%) | 96% (98%) |
 
-- **In all other cases it's undecided,** and doesn't pass. `letter-buster_self` finds a slowdown of 1.5% in 18% only, so don't rely
-  on a single row to find one of that size.
+- **The worst row** passes a head that is 1% slower in 5.0% (9.8%).
+- **An undecided row is no pass,** but it doesn't say that the head is slower either. So don't rely on a single row to find a
+  slowdown of 1.5%: `letter-buster_self` says so in 17% only.
 - **Those samples scatter more than today's.** The harness still slept before their links, and their daemons relinked five times.
+- **No calculation says how wide the interval has to be.** The fifth was chosen with these draws.
 - **An interval in the table is one row's.** All rows seldom have the truth at once, so a single row that reads 0.995
   [0.991, 0.999] is no finding. The gate asks each row one question: whether it is at most 1% slower.
 

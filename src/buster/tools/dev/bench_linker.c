@@ -39,7 +39,7 @@
 //
 // A row is within 1% if the upper end of its 95% interval is, and over it if the lower end isn't. It is looked at after five holds, and
 // as long as it is open again after a few more (linker_looks). One that is open after the last look is undecided, which is no pass. The
-// interval spans three: by rounds and by blocks of rounds, both of a trimmed mean, and by holds, with Student's t. Each is a tenth wider
+// interval spans three: by rounds and by blocks of rounds, both of a trimmed mean, and by holds, with Student's t. Each is a fifth wider
 // than its 95% for one look, since each look is another chance for a slower build to pass. How often a row passes with all of them only
 // drawing whole comparisons answers (docs/commands/linker-comparison.md, "How exact it is").
 //
@@ -82,7 +82,7 @@
 #define BUSTER_LINKER_SAMPLE "sample round=%u run=%u wall_ns=%llu"
 #define BUSTER_LINKER_DAEMON "daemon round=%u run=%u files=%u there=%u back=%u wall_ns="
 #define BUSTER_LINKER_LIMIT 1.01
-#define BUSTER_LINKER_WIDER 1.1 // so much wider than one look needs is an interval, since a row can have six
+#define BUSTER_LINKER_WIDER 1.2 // so much wider than one look needs is an interval, since a row can have six
 #define BUSTER_LINKER_CONTROL 0.005
 #define BUSTER_LINKER_NARROW 0.0025
 #define BUSTER_LINKER_CPU 2
@@ -2747,13 +2747,34 @@ static int linker_print(const char* results, const LinkerSettings* settings)
     return result;
 }
 
-// How a sample is written, when a row is looked at and how wide its interval is changes with this command. So the wf_bench that timed a
-// comparison reports it too, which `build` has put into the directory: this process becomes that one if it is another.
+static char* linker_file_hash(const char* path)
+{
+    return wfb_corpora_ask(wfb_text("sha256sum '%s' 2> /dev/null | cut -c1-64", path));
+}
+
+// Whether this very wf_bench timed the comparison. The manifest names it by its hash, and each cell's receipt names the manifest.
+static bool linker_is_ours(const char* directory, char** timed)
+{
+    *timed = wfb_corpora_ask(wfb_text("sed -n 's/  wf_bench$//p' '%s/manifest'", wfs_plain(directory)));
+    if (strlen(*timed) != 64u)
+    {
+        wfb_corpora_die("%s/manifest doesn't say which wf_bench timed the comparison", directory);
+    }
+    return strcmp(*timed, linker_file_hash(wfb_text("/proc/%ld/exe", (long)getpid()))) == 0;
+}
+
+// How a sample is written, when a row is looked at and how wide its interval is changes with this command. So a comparison is judged by the
+// wf_bench that timed it and by no other one: this process becomes that one, which `build` has put into the directory, or it ends.
 static void linker_become(const char* directory)
 {
-    char* const own = wfb_text("%s%s/wf_bench", directory[0] == '/' ? "" : "./", directory);
-    if (access(own, X_OK) == 0 && wfs_shell("cmp -s /proc/%ld/exe '%s'", (long)getpid(), own) != 0)
+    char* timed = NULL;
+    if (!linker_is_ours(directory, &timed))
     {
+        char* const own = wfb_text("%s%s/wf_bench", directory[0] == '/' ? "" : "./", directory);
+        if (strcmp(timed, linker_file_hash(own)) != 0)
+        {
+            wfb_corpora_die("another wf_bench timed %s, and %s isn't that one: its rules can't be replaced by this one's", directory, own);
+        }
         fprintf(stderr, "linker: reporting with the wf_bench that timed this comparison, %s\n", own);
         fflush(NULL);
         execv(own, (char* const[]){ own, "--linker", "report", (char*)(uintptr_t)directory, NULL });
@@ -2798,6 +2819,11 @@ static int linker_qualify(bool equal, uint32_t count, char** directories)
     uint32_t rows = 0u;
     for (uint32_t i = 0u; i < count; i += 1u)
     {
+        char* timed = NULL;
+        if (!linker_is_ours(directories[i], &timed))
+        {
+            wfb_corpora_die("another wf_bench timed %s: only that one can say what it shows", directories[i]);
+        }
         const LinkerSettings settings = linker_settings(directories[i]);
         for (uint32_t which = 0u; which < BUSTER_LINKER_ROWS; which += 1u)
         {
@@ -3073,10 +3099,10 @@ static bool linker_test_holds(const char* work, const LinkerSettings* settings)
         good = linker_test_samples(work, settings, (LinkerCell){ .attempt = hold }, (LinkerTest){ .rounds = 200u, .head = heads[hold % 3u] });
         LinkerRow* const row = linker_row(work, settings, 0u);
         // The interval of 0, 8 and 4 thousandths of 1.07, whose deviation is 4: 4.303 * 4 / sqrt(3). Of all twenty it is 3.434, and t 2.093.
-        // Both are a tenth wider.
+        // Both are a fifth wider.
         const LinkerInterval head = linker_ask(row, LINKER_HEAD);
         const double reach = 1070.0 * 0.5 * log(head.upper / head.lower);
-        const bool near = fabs(reach / (hold == 2u ? 10.93 : 1.768) - 1.0) < 0.03 && linker_rounds(row, LINKER_HEAD, 0u, row->rounds).upper < BUSTER_LINKER_LIMIT;
+        const bool near = fabs(reach / (hold == 2u ? 11.93 : 1.928) - 1.0) < 0.03 && linker_rounds(row, LINKER_HEAD, 0u, row->rounds).upper < BUSTER_LINKER_LIMIT;
         good = good && ((hold != 2u && hold + 1u != BUSTER_LINKER_TRIES) || (near && linker_verdict(row) == (hold == 2u ? LINKER_OPEN : LINKER_WITHIN)));
         free(row);
     }
@@ -3146,7 +3172,7 @@ static bool linker_test_order(const char* work, const LinkerSettings* settings, 
     good = good && fabs(linker_left(work, settings) - 3.0 * cell_s) < 1e-6;
     // Between two looks nothing looks at a row: these heads are open after five to eight holds and over 1% after nine, and get the next ones
     // all the same, up to the look after eleven.
-    static const uint32_t between[] = { 8u, 10u, 18u, 42u, 8u, 42u, 12u, 40u, 40u };
+    static const uint32_t between[] = { 10u, 4u, 20u, 40u, 16u, 40u, 20u, 40u, 40u };
     for (uint32_t attempt = 0u; good && attempt < sizeof(between) / sizeof(between[0]); attempt += 1u)
     {
         good = linker_test_samples(work, settings, (LinkerCell){ .row = 1u, .attempt = attempt }, (LinkerTest){ .rounds = 200u, .head = between[attempt] });
@@ -3531,27 +3557,47 @@ static bool linker_test_strict(const char* work, const LinkerSettings* settings,
     return wfs_shell("rm -f '%s'/raw/*.raw", work) == 0 && good;
 }
 
-// A comparison is reported by the wf_bench that timed it: another one takes this process over, and this one goes on.
+// A comparison is judged by the wf_bench that timed it: another one takes this process over, and this one goes on. If the directory has
+// none, or neither is the one of the manifest, or the manifest names none, nothing is judged.
 static bool linker_test_becomes(const char* work)
 {
     static const char another[] = "#!/bin/sh\ntest \"$1 $2 ${3##*/}\" = '--linker report own' && exit 7\n";
-    const char* const directory = wfb_text("%s/own", work);
-    bool good = wfs_shell("mkdir -p '%s'", directory) == 0;
-    for (uint32_t i = 0u; good && i < 2u; i += 1u)
+    static const struct
     {
-        good = i == 0u ? linker_write_file(wfb_text("%s/wf_bench", directory), (const uint8_t*)another, sizeof(another) - 1u) : wfs_shell("cp /proc/%ld/exe '%s/wf_bench'", (long)getpid(), directory) == 0;
-        good = good && wfs_shell("chmod +x '%s/wf_bench'", directory) == 0;
+        bool present;     // another wf_bench is in the directory
+        const char* says; // whose hash the manifest has
+        int ends;
+    } cases[] = {
+        { true, "another", 7 },
+        { false, "this", 0 },
+        { true, "this", 0 },
+        { false, "another", 1 },
+        { true, "a third", 1 },
+        { true, "none", 1 },
+    };
+    const char* const directory = wfb_text("%s/own", work);
+    const char* const own = wfb_text("%s/wf_bench", directory);
+    bool good = wfs_shell("mkdir -p '%s'", directory) == 0;
+    for (size_t i = 0u; good && i < sizeof(cases) / sizeof(cases[0]); i += 1u)
+    {
+        good = linker_write_file(own, (const uint8_t*)another, sizeof(another) - 1u) && chmod(own, 0755) == 0;
+        const char* const says = cases[i].says;
+        const char* const hash = strcmp(says, "another") == 0 ? linker_file_hash(own) : linker_file_hash(strcmp(says, "this") == 0 ? wfb_text("/proc/%ld/exe", (long)getpid()) : "/dev/null");
+        good = good && wfs_shell("printf 'all b h\\n%s  %s\\n' > '%s/manifest'", hash, strcmp(says, "none") == 0 ? "sources" : "wf_bench", directory) == 0 && (cases[i].present || unlink(own) == 0);
         fflush(NULL);
         const pid_t child = good ? fork() : -1;
         if (child == 0)
         {
-            const int nowhere = open("/dev/null", O_WRONLY | O_CLOEXEC);
-            dup2(nowhere, 2);
+            (void)wfb_silence_stderr();
             linker_become(directory);
             _exit(0);
         }
         int status = -1;
-        good = child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == (i == 0u ? 7 : 0);
+        good = child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == cases[i].ends;
+        if (!good)
+        {
+            fprintf(stderr, "wf_bench --self-test FAIL: --linker, a comparison that %s wf_bench timed ends with status %d\n", says, status);
+        }
     }
     return good;
 }
