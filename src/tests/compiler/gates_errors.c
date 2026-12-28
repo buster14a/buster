@@ -969,6 +969,51 @@ static void wf_er_recovery(WfFx* fx)
     wf_er_multiple(fx, "lost second declarator", "int f(void) { int a = 1 int b = 2; return a + b; }\n",
                    "multi.c:1: error: unexpected 'int' after '1'\n");
 
+    wf_er_multiple(fx, "inactive punctuation", "#if 0\n(\n#endif\nint f(void) {\n    missing;\n    also_missing;\n}\n",
+                   "multi.c:5: error: use of undeclared identifier 'missing'\n"
+                   "multi.c:6: error: use of undeclared identifier 'also_missing'\n");
+    wf_er_multiple(fx, "case with else", "int f(int c, int y, int good) {\n    switch (c) {\n    case 1: if (y) bad; else good = 2;\n    }\n    return later;\n}\n",
+                   "multi.c:3: error: use of undeclared identifier 'bad'\n"
+                   "multi.c:5: error: use of undeclared identifier 'later'\n");
+    wf_er_multiple(fx, "unterminated string", "int f(void) {\n    \"oops\n    missing;\n    return also_missing;\n}\n",
+                   "multi.c:2: error: missing terminating '\"' character\n"
+                   "multi.c:3: error: use of undeclared identifier 'missing'\n"
+                   "multi.c:4: error: use of undeclared identifier 'also_missing'\n");
+    wf_er_multiple(fx, "unterminated character", "int f(void) {\n    'o\n    missing;\n    return also_missing;\n}\n",
+                   "multi.c:2: error: missing terminating ' character\n"
+                   "multi.c:3: error: use of undeclared identifier 'missing'\n"
+                   "multi.c:4: error: use of undeclared identifier 'also_missing'\n");
+    wf_er_multiple(fx, "argument spelling", "int f(void) {\n    missing(\"hidden\");\n    return hidden;\n}\n",
+                   "multi.c:2: error: call of undeclared function 'missing'\n"
+                   "multi.c:3: error: use of undeclared identifier 'hidden'\n");
+    wf_er_multiple(fx, "assignment operands", "void f(void) {\n  x = y;\n  y = 0;\n  z = 2;\n}\n",
+                   "multi.c:2: error: use of undeclared identifier 'x'\n"
+                   "multi.c:3: error: use of undeclared identifier 'y'\n"
+                   "multi.c:4: error: use of undeclared identifier 'z'\n");
+    wf_er_multiple(fx, "lost declaration after first use", "struct S;\nint f(void) {\n    p = 1;\n    struct S p;\n    return p;\n}\n",
+                   "multi.c:3: error: use of undeclared identifier 'p'\n"
+                   "multi.c:4: error: a variable has an incomplete struct or union type\n");
+    wf_er_multiple(fx, "parameter separator", "int f(int a\nint b) { return 0; }\n",
+                   "multi.c:2: error: unexpected 'int' after 'a'\n");
+    wf_er_multiple(fx, "missing initializer comma", "int a[] = {\n    1\n    2\n};\nint f(void) { return b; }\n",
+                   "multi.c:2: error: unexpected '2' after '1'\n"
+                   "multi.c:5: error: use of undeclared identifier 'b'\n");
+    wf_er_multiple(fx, "digraph braces", "int f(void) <%\n    missing;\n    return also;\n%>\n",
+                   "multi.c:2: error: use of undeclared identifier 'missing'\n"
+                   "multi.c:3: error: use of undeclared identifier 'also'\n");
+    wf_er_multiple(fx, "comment in directive", "#if 1 /*\n  ( */\nint f(void) {\n   missing;\n   return also;\n}\n#endif\n",
+                   "multi.c:4: error: use of undeclared identifier 'missing'\n"
+                   "multi.c:5: error: use of undeclared identifier 'also'\n");
+    wf_er_multiple(fx, "lost typeof declarator", "int f(void) { __typeof__(nowhere) a = 1; return a; }\n",
+                   "multi.c:1: error: use of undeclared identifier 'nowhere'\n");
+    wf_er_multiple(fx, "qualified declaration", "void f(void) {\n const int a = missing;\n int b = a + other;\n int c = b + third;\n}\n",
+                   "multi.c:2: error: use of undeclared identifier 'missing'\n"
+                   "multi.c:3: error: use of undeclared identifier 'other'\n"
+                   "multi.c:4: error: use of undeclared identifier 'third'\n");
+    wf_dr_write(fx, "wrong.h", "int precise;\nint 3;\n");
+    wf_er_multiple(fx, "header token pair", "#include \"wrong.h\"\nint f(void) { return other; }\n",
+                   "multi.c:1: error: unexpected '3' after 'int'\n");
+
     char source[1024] = "void f(void) {\n";
     char expected[2048] = { 0 };
     for (uint32_t i = 0u; i < 25u; i += 1u)

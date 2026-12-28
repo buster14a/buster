@@ -8,6 +8,8 @@
 #define BUSTER_WF_DIAG_RETRIES (2u * BUSTER_WF_DIAG_LIMIT)
 #define BUSTER_WF_DIAG_DEPTH 512u
 #define BUSTER_WF_DIAG_PAREN "a '(' is never closed (expected ')')"
+// Room for a comment end, newline, final semicolon, a statement end and closer
+// per open bracket, and one "#endif\n" per conditional.
 #define BUSTER_WF_DIAG_SUFFIX (4u + 2u * BUSTER_WF_DIAG_DEPTH + 7u * sizeof(((WfEngine*)0)->pp_if_stack))
 #define BUSTER_WF_DIAG_COLD __attribute__((noinline, cold, section(".text.wf_diagnostic")))
 
@@ -212,10 +214,113 @@ struct WfDiagSource
 {
     uint8_t* src;
     uint8_t* removed;
+    uint8_t* view;
     uint32_t* ends;
     uint32_t len;
     uint32_t count;
 };
+
+// Only the scanners use this view. The compiler always sees the original directive text,
+// digraph spelling, comments and physical lines. Skip arms known to be dead without trying
+// to interpret macro expressions here. Unknown conditions still need a matching probe.
+BUSTER_WF_DIAG_COLD
+static void wf_diag_view(WfDiagSource* unit)
+{
+    const uint8_t* const src = unit->src;
+    const uint32_t len = unit->len;
+    uint8_t* const view = unit->view;
+    bool taken[sizeof(((WfEngine*)0)->pp_if_stack)];
+    uint32_t depth = 0u;
+    uint32_t hidden = 0u;
+    memcpy(view, src, len);
+    for (uint32_t p = wf_source_bom_len(src, len); p < len;)
+    {
+        p = (uint32_t)(wf_skip_blank_cold(src + p) - src);
+        if (p >= len)
+        {
+            break;
+        }
+        const uint32_t start = p;
+        const uint8_t c = src[p++];
+        const uint8_t kind = wf_pp_digraph_kind(c, src[p]);
+        if (kind != 0u)
+        {
+            view[start] = kind == WF_TOK_LBRACKET ? '[' : kind == WF_TOK_RBRACKET ? ']' :
+                          kind == WF_TOK_LBRACE ? '{' : kind == WF_TOK_RBRACE ? '}' : '#';
+            view[p++] = ' ';
+        }
+        if (view[start] == '#')
+        {
+            bool open = false;
+            const uint32_t name = (uint32_t)wf_skip_hash_gap_cold(src, p, len, &open);
+            const uint32_t end = wf_name_end_padded(src, name, len);
+            const uint32_t n = end - name;
+            const uint32_t arg = (uint32_t)wf_skip_hash_gap_cold(src, end, len, &open);
+            p = arg;
+            // A comment within a directive can contain unescaped newlines. Hide its
+            // punctuation even when the probe ends on one of those lines.
+            while (p < len && src[p] != '\n')
+            {
+                if (src[p] == '/' && src[p + 1u] == '/')
+                {
+                    p = wf_guard_skip_line(src, p, len);
+                    break;
+                }
+                p = src[p] == '"' || src[p] == '\'' ? (uint32_t)wf_spl_literal(src, p, len).end : p + 1u;
+                p = (uint32_t)wf_skip_hash_gap_cold(src, p, len, &open);
+            }
+            const uint8_t* const word = src + name;
+            const bool elif = n == 4u && memcmp(word, "elif", 4u) == 0;
+            const bool branch = elif || (n == 4u && memcmp(word, "else", 4u) == 0);
+            const bool close = n == 5u && memcmp(word, "endif", 5u) == 0;
+            const bool begin = (n == 2u && memcmp(word, "if", 2u) == 0) || (n == 5u && memcmp(word, "ifdef", 5u) == 0) ||
+                               (n == 6u && memcmp(word, "ifndef", 6u) == 0);
+            if ((branch || close) && depth == hidden)
+            {
+                hidden = 0u;
+            }
+            if (close && depth != 0u)
+            {
+                depth -= 1u;
+            }
+            if (begin)
+            {
+                if (depth == sizeof(taken) / sizeof(taken[0]))
+                {
+                    break;
+                }
+                taken[depth++] = false;
+            }
+            if ((branch || begin) && depth != 0u && hidden == 0u)
+            {
+                const uint32_t next = arg < p ? (uint32_t)wf_skip_hash_gap_cold(src, arg + 1u, p, &open) : p;
+                const bool constant = (n == 2u || elif) && (next == p || (src[next] == '/' && src[next + 1u] == '/'));
+                if (taken[depth - 1u] || (constant && src[arg] == '0'))
+                {
+                    hidden = depth;
+                }
+                taken[depth - 1u] |= constant && src[arg] == '1';
+            }
+            memset(view + start + 1u, ' ', name - start - 1u);
+            memset(view + end, ' ', p - end);
+            if (p != end && src[p - 1u] == '\n')
+            {
+                view[p - 1u] = '\n';
+            }
+        }
+        else
+        {
+            if (c == '"' || c == '\'')
+            {
+                p = (uint32_t)wf_spl_literal(src, start, len).end;
+            }
+            if (hidden != 0u)
+            {
+                memset(view + start, ' ', p - start);
+            }
+        }
+    }
+}
 
 typedef struct WfDiagSite WfDiagSite;
 struct WfDiagSite
@@ -253,17 +358,19 @@ static bool wf_diag_match(WfEngine* eng, const char* path, const uint8_t* src, u
 // Closing a correct function between a goto and its target creates the same message as a missing
 // label in a later function. Count the match only if it survives the real closing brace as well.
 BUSTER_WF_DIAG_COLD
-static bool wf_diag_probe(WfEngine* eng, const char* path, const uint8_t* src, uint32_t len, uint32_t end, const char* reason, bool* same)
+static bool wf_diag_probe(WfEngine* eng, const char* path, const WfDiagSource* unit, uint32_t end, const char* reason, bool* same)
 {
+    const uint8_t* const src = unit->src;
+    const uint32_t len = unit->len;
     uint8_t suffix[BUSTER_WF_DIAG_SUFFIX];
     // Leave an unmatched parenthesis open only after checking the whole source for a mate.
     uint32_t paren = end;
-    const uint32_t n = wf_diag_suffix(src, end, suffix, strcmp(reason, BUSTER_WF_DIAG_PAREN) == 0 ? &paren : NULL, NULL);
+    const uint32_t n = wf_diag_suffix(unit->view, end, suffix, strcmp(reason, BUSTER_WF_DIAG_PAREN) == 0 ? &paren : NULL, NULL);
     bool ready = wf_diag_match(eng, path, src, end, suffix, n, reason, same);
     if (ready && *same && strncmp(reason, "use of undeclared label", 23u) == 0 && memchr(suffix, '}', n) != NULL)
     {
         uint32_t body_end = end;
-        const uint32_t m = wf_diag_suffix(src, len, suffix, NULL, &body_end);
+        const uint32_t m = wf_diag_suffix(unit->view, len, suffix, NULL, &body_end);
         ready = body_end > end && wf_diag_match(eng, path, src, body_end, suffix, m, reason, same);
     }
     return ready;
@@ -283,30 +390,27 @@ static WfDiagSite wf_diag_search(WfEngine* eng, const char* path, const WfDiagSo
     uint32_t lo = 0u;
     uint32_t hi = count;
     bool ok = true;
-#if BUSTER_WF_OPT
-    const bool initialized = eng->opt->initialized;
-#endif
-    if (ok && strcmp(reason, BUSTER_WF_DIAG_PAREN) == 0)
+    if (strcmp(reason, BUSTER_WF_DIAG_PAREN) == 0)
     {
         // Testing shorter inputs for an open parenthesis alone would blame a well-formed multiline
         // call. Start with the first '(' that has no mate in the entire source.
         uint8_t suffix[BUSTER_WF_DIAG_SUFFIX];
         uint32_t paren = len;
-        ok = wf_diag_suffix(src, len, suffix, &paren, NULL) != 0u && paren < len;
+        ok = wf_diag_suffix(unit->view, len, suffix, &paren, NULL) != 0u && paren < len;
         while (lo < count && ends[lo] <= paren)
         {
             lo += 1u;
         }
         if (ok)
         {
-            ok = wf_diag_probe(eng, path, src, len, ends[lo], reason, &same) && same;
+            ok = wf_diag_probe(eng, path, unit, ends[lo], reason, &same) && same;
             hi = lo;
         }
     }
     while (ok && lo < hi)
     {
         const uint32_t mid = lo + (hi - lo) / 2u;
-        ok = wf_diag_probe(eng, path, src, len, ends[mid], reason, &same);
+        ok = wf_diag_probe(eng, path, unit, ends[mid], reason, &same);
         if (same)
         {
             hi = mid;
@@ -330,15 +434,12 @@ static WfDiagSite wf_diag_search(WfEngine* eng, const char* path, const WfDiagSo
     // Every assignment to hi came from an exact match. An error in a forced include or command-line
     // definition may reproduce even without a byte of the input.
     if (ok && hi < count && (hi != 0u || (eng->cli_include_count == 0u && eng->cli_define_count == 0u) ||
-                             (wf_diag_probe(eng, path, src, len, 0u, reason, &same) && !same)))
+                             (wf_diag_probe(eng, path, unit, 0u, reason, &same) && !same)))
     {
         site.start = hi == 0u ? 0u : ends[hi - 1u];
         site.end = ends[hi];
         site.line = 1u + wf_pp_count_newlines_avx512(src, site.end - 1u);
     }
-#if BUSTER_WF_OPT
-    eng->opt->initialized = initialized;
-#endif
     return site;
 }
 
@@ -361,7 +462,14 @@ static WfDiagSite wf_diag_locate(WfEngine* eng, const char* path, const WfDiagSo
                 const uint8_t* const nl = memchr(src + site.start, '\n', unit->len - site.start);
                 site.start = nl != NULL ? (uint32_t)(nl + 1u - src) : unit->len;
             }
-            site.end = wf_guard_skip_line(src, site.start, unit->len);
+            if (site.start < unit->len)
+            {
+                site.end = wf_guard_skip_line(src, site.start, unit->len);
+            }
+            else
+            {
+                site.line = 0u;
+            }
         }
     }
     else if (unit->count != 0u)
@@ -370,11 +478,11 @@ static WfDiagSite wf_diag_locate(WfEngine* eng, const char* path, const WfDiagSo
     }
     if (site.line != 0u)
     {
-        const uint32_t pos = wf_diag_separator(src, site.start, *message);
+        const uint32_t pos = wf_diag_separator(unit->view, site.start, *message);
         if (pos < site.start)
         {
             site.line = 1u + wf_pp_count_newlines_avx512(src, pos);
-            site.separator = pos + 1u;
+            site.separator = pos + (src[pos] == unit->view[pos] ? 1u : 2u);
         }
     }
     return site;
@@ -448,14 +556,17 @@ static bool wf_diag_declaration(const uint8_t* src, uint32_t first, uint32_t equ
 {
     const uint32_t type_end = wf_name_end_padded(src, first, equal);
     const uint8_t* name = wf_skip_blank_cold(src + type_end);
-    while (*name == '*')
+    bool named = false;
+    bool ok = type_end > first && (type_end - first != 11u || memcmp(src + first, "__auto_type", 11u) != 0);
+    while (ok && name < src + equal)
     {
-        name = wf_skip_blank_cold(name + 1u);
+        const uint32_t start = (uint32_t)(name - src);
+        const uint32_t end = wf_name_end_padded(src, start, equal);
+        named = start < end;
+        ok = (named && (end - start != 11u || memcmp(name, "__auto_type", 11u) != 0)) || *name == '*';
+        name = wf_skip_blank_cold(named ? src + end : name + 1u);
     }
-    const uint32_t start = (uint32_t)(name - src);
-    const uint32_t end = wf_name_end_padded(src, start, equal);
-    return type_end > first && (type_end - first != 11u || memcmp(src + first, "__auto_type", 11u) != 0) &&
-           start < end && wf_skip_blank_cold(src + end) == src + equal && src[equal + 1u] != '=';
+    return ok && named && name == src + equal && src[equal + 1u] != '=';
 }
 
 typedef struct WfDiagStatement WfDiagStatement;
@@ -466,6 +577,7 @@ struct WfDiagStatement
     uint32_t equal;
     uint32_t comma;
     uint32_t semis;
+    uint32_t questions;
     uint32_t separators[2];
 };
 
@@ -481,7 +593,10 @@ static bool wf_diag_erase(WfDiagSource* unit, const WfDiagStatement* stmt, uint3
     {
         const uint32_t arg = (uint32_t)(wf_skip_blank_cold(src + stmt->control + 1u) - src);
         const bool loop = memcmp(src + first, "for", 3u) == 0;
-        if (arg < end && (!loop || stmt->semis == 2u))
+        const bool empty = loop && stmt->semis == 2u && arg == stmt->separators[0] &&
+                           wf_skip_blank_cold(src + arg + 1u) == src + stmt->separators[1] && wf_skip_blank_cold(src + stmt->separators[1] + 1u) == src + end;
+        const bool constant = !loop && src[arg] == '1' && wf_skip_blank_cold(src + arg + 1u) == src + end;
+        if (arg < end && (!loop || stmt->semis == 2u) && !empty && !constant)
         {
             wf_diag_blank(unit, arg, end, loop);
             if (loop)
@@ -503,8 +618,22 @@ static bool wf_diag_erase(WfDiagSource* unit, const WfDiagStatement* stmt, uint3
         // A bad pair can straddle two declarations with a missing semicolon. Either
         // declarator might then be lost, just as in a comma-separated declaration.
         const bool init = !ret && stmt->equal < end && wf_diag_declaration(src, first, stmt->equal);
-        const bool names = !ret && (!init || stmt->comma < end || strstr(reason, "unexpected '") != NULL);
-        wf_diag_blank(unit, init ? stmt->equal : first, end, names);
+        const uint8_t* const next = wf_skip_blank_cold(src + name_end);
+        const bool paren = *next == '(' && (stmt->equal < end || *wf_skip_blank_cold(next + 1u) == '*');
+        const bool decl = name_end > first && (wf_is_name_byte(*next) || *next == '*' || paren);
+        // A single name before '=' can also follow an anonymous struct's closing brace.
+        // Never mark an undeclared assignment target or a name used on its right.
+        const bool single = name_end > first && stmt->equal < end && next == src + stmt->equal;
+        if (single && strstr(reason, "undeclared") == NULL)
+        {
+            memcpy(unit->removed + first, src + first, name_end - first);
+        }
+        const bool names = !ret && decl && (!init || stmt->comma < end || strstr(reason, "unexpected '") != NULL);
+        // The leading type name itself was not declared by this statement.
+        const uint32_t start = init ? stmt->equal : first;
+        const uint32_t record = names && !init ? name_end : start;
+        wf_diag_blank(unit, start, record, false);
+        wf_diag_blank(unit, record, end, names);
         changed = true;
     }
     return changed;
@@ -515,22 +644,31 @@ static bool wf_diag_erase(WfDiagSource* unit, const WfDiagStatement* stmt, uint3
 BUSTER_WF_DIAG_COLD
 static bool wf_diag_recover(WfEngine* eng, const char* path, WfDiagSource* unit, WfDiagSite site, const char* reason)
 {
-    uint8_t* const src = unit->src;
+    const uint8_t* const src = unit->view;
     const uint32_t len = unit->len;
     WfDiagStatement stmt = { .first = len };
+    uint8_t stack[BUSTER_WF_DIAG_DEPTH];
     uint32_t depth = 0u;
     uint32_t probes = 0u;
     const bool paren = strcmp(reason, BUSTER_WF_DIAG_PAREN) == 0;
-    bool changed = site.separator != 0u;
-    if (changed)
-    {
-        wf_diag_insert(unit, site.separator, ';');
-    }
+    bool changed = false;
     // A missing 'while' after 'do { ... }' is still missing after masking the next statement.
     const bool structural = strstr(reason, "' after '}'") != NULL;
     for (uint32_t p = wf_source_bom_len(src, len); !changed && !structural && p < len;)
     {
         p = (uint32_t)(wf_skip_blank_cold(src + p) - src);
+        if (site.separator != 0u && p >= site.separator)
+        {
+            // A token pair in a braced initializer can be missing a comma. The
+            // previous token's line is still right, but inserting ';' is wrong.
+            if (depth == 0u)
+            {
+                wf_diag_insert(unit, site.separator, ';');
+                changed = true;
+                break;
+            }
+            site.separator = 0u;
+        }
         if (p >= len || (stmt.first == len && p >= site.end))
         {
             break;
@@ -570,7 +708,20 @@ static bool wf_diag_recover(WfEngine* eng, const char* path, WfDiagSource* unit,
         }
         if (c == '"' || c == '\'')
         {
-            p = (uint32_t)wf_spl_literal(src, p, len).end;
+            const WfSplLiteral lit = wf_spl_literal(src, p, len);
+            if (lit.open)
+            {
+                // A missing quote ends at newline. The next semicolon belongs to
+                // another statement, even when both statements are in the same block.
+                if (depth == 0u && lit.end > site.start && p < site.end && strncmp(reason, "missing terminating ", 20u) == 0)
+                {
+                    wf_diag_blank(unit, stmt.first, (uint32_t)lit.end, stmt.equal < len);
+                    unit->src[stmt.first] = ';';
+                    changed = true;
+                }
+                break;
+            }
+            p = (uint32_t)lit.end;
             continue;
         }
         // Braces inside an expression belong to it (a compound literal, statement
@@ -592,11 +743,30 @@ static bool wf_diag_recover(WfEngine* eng, const char* path, WfDiagSource* unit,
             {
                 stmt.control = p;
             }
-            depth += 1u;
+            if (depth == BUSTER_WF_DIAG_DEPTH)
+            {
+                break;
+            }
+            stack[depth++] = c == '(' ? ')' : c == '[' ? ']' : '}';
         }
         else if (depth != 0u && (c == ')' || c == ']' || c == '}'))
         {
-            depth -= 1u;
+            if (stack[--depth] != c)
+            {
+                break;
+            }
+        }
+        else if (c == '?' && depth == 0u)
+        {
+            stmt.questions += 1u;
+        }
+        else if (c == ':' && depth == 0u && stmt.questions != 0u)
+        {
+            stmt.questions -= 1u;
+        }
+        else if (c == ':' && depth == 0u && memcmp(src + stmt.first, "case", 4u) == 0 && !wf_is_name_byte(src[stmt.first + 4u]))
+        {
+            stmt.first = len;
         }
         else if (c == '{' || c == '}')
         {
@@ -631,7 +801,7 @@ static bool wf_diag_recover(WfEngine* eng, const char* path, WfDiagSource* unit,
                 if (header || (p + 1u < site.end && wf_skip_blank_cold(src + p + 1u) < src + site.end))
                 {
                     probes += 1u;
-                    if (probes > BUSTER_WF_DIAG_LIMIT || !wf_diag_probe(eng, path, src, len, p + 1u, reason, &same))
+                    if (probes > BUSTER_WF_DIAG_LIMIT || !wf_diag_probe(eng, path, unit, p + 1u, reason, &same))
                     {
                         break;
                     }
@@ -660,26 +830,24 @@ struct WfDiagError
 BUSTER_WF_DIAG_COLD
 static bool wf_diag_quiet(const WfDiagSource* unit, const WfDiagError* errors, uint32_t count, uint32_t line, const char* message)
 {
-    bool repeated = false;
     bool duplicate = false;
     for (uint32_t i = 0u; i < count; i += 1u)
     {
         if (strcmp(errors[i].text, message) == 0)
         {
-            repeated = true;
             duplicate = duplicate || errors[i].line == line;
         }
     }
-    // A name diagnosed before we removed anything that mentions it was already missing.
     bool quiet = duplicate;
-    if (!repeated && (strstr(message, "undeclared") != NULL || strncmp(message, "unknown type name", 17u) == 0 ||
-                      strncmp(message, "no member named", 15u) == 0))
+    if (!quiet && (strstr(message, "undeclared") != NULL || strncmp(message, "unknown type name", 17u) == 0 ||
+                   strncmp(message, "no member named", 15u) == 0))
     {
         const char* const quote = strchr(message, '\'');
         if (quote != NULL)
         {
             const char* const name = quote + 1u;
-            const size_t n = strcspn(name, "'");
+            const char* const end = strchr(name, '\'');
+            const size_t n = end != NULL ? (size_t)(end - name) : 0u;
             const uint8_t* const gone = unit->removed;
             for (uint32_t p = 0u; !quiet && n != 0u && p + n <= unit->len; p += 1u)
             {
@@ -722,12 +890,17 @@ static void wf_diag_print(FILE* out, const char* path, const char* request, uint
 BUSTER_WF_DIAG_COLD
 static bool wf_diag_source_error(const char* reason)
 {
-    return strncmp(reason, "--opt-", 6u) != 0 && strstr(reason, "capacity exceeded") == NULL && strstr(reason, " exhausted") == NULL;
+    return strncmp(reason, "--opt-", 6u) != 0 && strstr(reason, "capacity exceeded") == NULL && strstr(reason, " exhausted") == NULL &&
+           strstr(reason, "exceeds tile capacity") == NULL && strstr(reason, "out of memory") == NULL &&
+           strstr(reason, "allocation failed") == NULL && strstr(reason, "text/reloc overflow") == NULL;
 }
 
 BUSTER_WF_DIAG_COLD
 static void wf_diag_report(FILE* out, WfEngine* eng, const char* path, const char* request, WfDiagSource* unit)
 {
+#if BUSTER_WF_OPT
+    const bool initialized = eng->opt->initialized;
+#endif
     WfDiagError errors[BUSTER_WF_DIAG_LIMIT];
     uint32_t count = 0u;
     for (uint32_t attempt = 0u; attempt <= BUSTER_WF_DIAG_RETRIES; attempt += 1u)
@@ -740,10 +913,16 @@ static void wf_diag_report(FILE* out, WfEngine* eng, const char* path, const cha
             memcpy(saved, reason, sizeof(saved));
             reason = saved;
         }
+        if (unit->count != 0u)
+        {
+            wf_diag_view(unit);
+        }
         const char* message = reason;
         const WfDiagSite site = wf_diag_locate(eng, path, unit, &message);
         if (site.line == 0u)
         {
+            // Only the original error is trustworthy without a location. Later
+            // failures can come from the repair itself.
             if (count == 0u)
             {
                 wf_diag_print(out, path, request, 0u, message);
@@ -760,14 +939,22 @@ static void wf_diag_report(FILE* out, WfEngine* eng, const char* path, const cha
         // Only a failure of the complete edited unit may supply a further diagnostic. A
         // successful replay merely ends recovery; the caller still owns a failed compile.
         bool failed = false;
-        if (count == BUSTER_WF_DIAG_LIMIT || attempt == BUSTER_WF_DIAG_RETRIES || unit->count == 0u ||
-            !wf_diag_recover(eng, path, unit, site, reason) ||
-            !wf_diag_compile(eng, path, unit->src, unit->len, NULL, 0u, &failed) || !failed ||
+        const bool changed = count < BUSTER_WF_DIAG_LIMIT && attempt < BUSTER_WF_DIAG_RETRIES && unit->count != 0u &&
+                             wf_diag_recover(eng, path, unit, site, reason);
+#if BUSTER_WF_OPT
+        // Use the reader that matched the prefix for statement probes, then replay
+        // the complete unit with the original optimization settings.
+        eng->opt->initialized = initialized;
+#endif
+        if (!changed || !wf_diag_compile(eng, path, unit->src, unit->len, NULL, 0u, &failed) || !failed ||
             !eng->failed || !wf_diag_source_error(eng->fail_reason))
         {
             break;
         }
     }
+#if BUSTER_WF_OPT
+    eng->opt->initialized = initialized;
+#endif
 }
 
 BUSTER_WF_DIAG_COLD BUSTER_MAYBE_UNUSED
@@ -778,14 +965,15 @@ static void wf_cli_write_error(FILE* out, WfEngine* eng, const char* path, const
         const uint32_t len = (uint32_t)eng->src_len;
         const uint32_t lines = wf_pp_count_newlines_avx512(eng->src, len) + 1u;
         const size_t capacity = (size_t)len + BUSTER_WF_DIAG_RETRIES + BUSTER_WF_SRC_PAD;
-        const size_t size = (size_t)lines * sizeof(uint32_t) + 2u * capacity + BUSTER_WF_DIAG_SUFFIX;
+        const size_t size = (size_t)lines * sizeof(uint32_t) + 3u * capacity + BUSTER_WF_DIAG_SUFFIX;
         uint32_t* const ends = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        WfDiagSource unit = { .src = eng->src, .len = len };
+        WfDiagSource unit = { .src = eng->src, .view = eng->src, .len = len };
         if (ends != MAP_FAILED)
         {
             unit.ends = ends;
             unit.removed = (uint8_t*)(ends + lines);
-            unit.src = unit.removed + capacity;
+            unit.view = unit.removed + capacity;
+            unit.src = unit.view + capacity;
             memcpy(unit.src, eng->src, len);
             uint32_t p = 0u;
             while (p < len && unit.count < lines)

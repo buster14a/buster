@@ -467,8 +467,9 @@ label can create an undeclared-label error. For that message the probe also has 
 closing brace. With no match, the original message stands without a line. A successful compile never enters this search.
 
 The first message stays first. A bad token pair can therefore precede a type error earlier in the file. The drivers
-then try to isolate one bad statement at a time in the copy. They keep line breaks, skip literals and comments,
-and leave the surrounding block intact. They can insert a missing separator, remove an initializer, or replace a
+then try to isolate one bad statement at a time in the copy. The scanners recognize digraphs and skip literals,
+comments and branches excluded by a literal `#if 0` or `#if 1`. The compiler still reads the actual directives.
+Edits preserve line breaks and the surrounding block. They can insert a missing separator, remove an initializer, or replace a
 condition while keeping its body. If several statements share a line, a prefix ending at a statement boundary can
 distinguish them. A probe's own diagnostic never goes to stderr. Only compiling the entire edited unit can supply
 another error, and the driver must locate it before printing it.
@@ -478,7 +479,8 @@ removed. They print at most 20 errors, with at most 40 recovery attempts includi
 on success or when the driver cannot isolate the next error. The original compile still fails. A manifest keeps its
 first diagnostic in the report and includes the request ID on each line of stderr.
 
-Recovery is best effort. One edit can hide other errors in the same expression. The line counts physical lines of
+Recovery is best effort. One edit can hide other errors in the same expression. A conditional that depends on a
+macro can hide a bracket from the compiler but leave it visible to the scanner. The line counts physical lines of
 the main file. For an error in a header this can be the include line. A check deferred until a function is used
 can point at the use.
 
