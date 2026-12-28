@@ -988,12 +988,13 @@ static void wf_cli_write_error(FILE* out, WfEngine* eng, const char* path, const
 #endif
         // The manifest stores one pointer to the original diagnostic, even for a token pair.
         char original[sizeof(eng->fail_text)];
-        if (reason == eng->fail_text)
+        const bool restore = reason == eng->fail_text;
+        if (restore)
         {
             memcpy(original, reason, sizeof(original));
         }
         wf_diag_report(out, eng, path, request, &unit);
-        if (reason == eng->fail_text)
+        if (restore)
         {
             memcpy(eng->fail_text, original, sizeof(original));
         }
