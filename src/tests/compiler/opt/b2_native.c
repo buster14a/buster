@@ -856,12 +856,15 @@ static bool b2n_find_store(B2nNative* n, uint32_t fi, B2nStore* store)
     return found;
 }
 
-// Marks STORE in B2, the same code without certificates, for b2n_plant.
+// Marks STORE in B2, which has to be the same code without certificates, for b2n_plant.
 static bool b2n_mark_store(WfOptB2FuncOut* b2, B2nStore store)
 {
-    WfOptPhysMop* const m = &(store.edge ? b2->edge_mops : b2->pmops)[store.at];
-    const bool same = b2n_is_wide_store(m);
-    m->disp += same ? BUSTER_B2N_MARK : 0;
+    WfOptPhysMop* const list = store.edge ? b2->edge_mops : b2->pmops;
+    const bool same = store.at < (store.edge ? b2->edge_mop_count : b2->pmop_count) && b2n_is_wide_store(&list[store.at]);
+    if (same)
+    {
+        list[store.at].disp += BUSTER_B2N_MARK;
+    }
     return same;
 }
 
