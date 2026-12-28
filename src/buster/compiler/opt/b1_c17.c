@@ -56,8 +56,6 @@ static uint32_t wf_b1d_skip_attrs(const uint8_t* kinds, uint32_t p, uint32_t lim
     return p;
 }
 
-static void wf_b1d_ensure_structured(WfEngine* eng, bool* io_structured);
-
 // The alignment that the aligned attribute whose name is at *POS, or the _Alignas there, asks for goes into fc->decl_align,
 // and *POS to the last token of it.
 BUSTER_WF_COLD
@@ -69,9 +67,7 @@ static void wf_b1d_requested_align(WfB1FnCtx* fc, const uint8_t* kinds, uint32_t
     uint32_t want = 0u;
     if (kinds[*pos] == WF_TOK_KW_ALIGNAS)
     {
-        bool structured = false;
         uint32_t end = *pos;
-        wf_b1d_ensure_structured(eng, &structured);
         wf_skip_attr_cold(eng, &end, wf_b1d_skip_balanced(kinds, *pos + 1u, limit, WF_TOK_LPAREN, WF_TOK_RPAREN), &want);
         *pos = end - 1u;
     }
@@ -226,19 +222,6 @@ static inline bool wf_b1d_is_decl_stmt_start(const WfB1FnCtx* fc, const uint8_t*
     return yes;
 }
 
-// Lazily run wf_structure_tile(eng) only if a function body actually needs tile->paren_depth / rbrace_b0_mask
-// (local struct/union definition or _Generic or _Atomic(...) inside a function body).
-static void wf_b1d_ensure_structured(WfEngine* eng, bool* io_structured)
-{
-    if (!(*io_structured))
-    {
-        eng->carry_brace = 0u;
-        eng->carry_paren = 0u;
-        wf_structure_tile(eng);
-        *io_structured = true;
-    }
-}
-
 // wf_type_qualify's qualifiers of BUSTER_WF_OPT_Q_*.
 static inline uint32_t wf_b1d_quals(uint8_t quals)
 {
@@ -306,7 +289,7 @@ struct WfB1dDeclSpec
 
 BUSTER_WF_OPT_B1_COLD_OZ
 static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas,
-                                            uint32_t* pos_io, uint32_t limit, WfSpecPlace place, bool* io_structured)
+                                            uint32_t* pos_io, uint32_t limit, WfSpecPlace place)
 {
     WfB1dDeclSpec ds;
     memset(&ds, 0, sizeof(ds));
@@ -342,7 +325,6 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
             {
                 uint32_t after = p - 1u;
                 WfType named = { 0 };
-                wf_b1d_ensure_structured(eng, io_structured);
                 if (wf_parse_atomic_type_spec_cold(eng, &after, limit, &named))
                 {
                     ds.wf_ty = named.word;
@@ -370,7 +352,6 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
             }
             else
             {
-                wf_b1d_ensure_structured(eng, io_structured);
                 p += 1u;
                 sid = wf_parse_struct_spec_cold(eng, &p, limit, k == WF_TOK_KW_UNION);
             }
@@ -401,7 +382,6 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
             {
                 wf_b1_error(eng, "an enumeration that is declared later");
             }
-            wf_b1d_ensure_structured(eng, io_structured);
             p += 1u;
             const WfType enumerated = wf_parse_enum_body_cold(eng, &p, limit);
             ds.wf_ty = enumerated.word;
@@ -410,7 +390,6 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
         }
         else if (k == WF_TOK_KW_TYPEOF)
         {
-            wf_b1d_ensure_structured(eng, io_structured);
             wf_expect(eng, kinds[p + 1u] == WF_TOK_LPAREN, p + 1u);
             const WfType named = wf_parse_typeof_cold(eng, &p, limit);
             ds.wf_ty = named.word;
@@ -611,12 +590,11 @@ static uint32_t wf_b1d_add_dim(WfEngine* eng, uint32_t* dims, uint32_t nd, bool 
 
 BUSTER_WF_OPT_B1_COLD_OZ
 static bool wf_b1d_parse_type_name(WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas,
-                                   uint32_t* pos_io, uint32_t limit, uint32_t* out_wty, uint32_t* out_oty,
-                                   bool* io_structured)
+                                   uint32_t* pos_io, uint32_t limit, uint32_t* out_wty, uint32_t* out_oty)
 {
     bool ok = false;
     uint32_t p = *pos_io;
-    const WfB1dDeclSpec ds = wf_b1d_parse_decl_spec(fc, kinds, datas, &p, limit, WF_SPEC_IN_TYPE_NAME, io_structured);
+    const WfB1dDeclSpec ds = wf_b1d_parse_decl_spec(fc, kinds, datas, &p, limit, WF_SPEC_IN_TYPE_NAME);
     if (ds.seen)
     {
         uint32_t wty = ds.wf_ty;
@@ -667,7 +645,6 @@ static bool wf_b1d_parse_type_name(WfB1FnCtx* fc, const uint8_t* kinds, const ui
             // Pointers to functions, with their parameters, and to arrays: the engine's reader.
             WfType type = wf_type_make(wty, 0u);
             const bool returns_void = wty == wf_ty_void();
-            wf_b1d_ensure_structured(fc->eng, io_structured);
             wf_parse_abstract_declarator_cold(fc->eng, &p, limit, &type);
             wty = type.word;
             oty = returns_void && wf_ty_is_fnptr(wty) ? wf_b1d_void_fn_opt_ty(fc->opt) : oty;
@@ -934,14 +911,13 @@ static WfB1dDeclarator wf_b1d_parse_plain_declarator(WfB1FnCtx* fc, const uint8_
 }
 
 static WfB1dDeclarator wf_b1d_parse_declarator(WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas, uint32_t base_wty,
-                                               uint32_t base_oty, WfTypeCode base_code, uint32_t* pos_io, uint32_t limit, bool* io_structured)
+                                               uint32_t base_oty, WfTypeCode base_code, uint32_t* pos_io, uint32_t limit)
 {
     WfB1dDeclarator d;
     memset(&d, 0, sizeof(d));
     if (wf_b1d_declarator_is_grouped(kinds, wf_b1d_skip_attrs(kinds, *pos_io, limit), limit))
     {
         *pos_io = wf_b1d_decl_attrs(fc, kinds, datas, *pos_io, limit);
-        wf_b1d_ensure_structured(fc->eng, io_structured);
         (void)wf_b1d_parse_grouped_declarator(fc, kinds, datas, base_wty, base_oty, base_code, pos_io, limit, &d);
     }
     else
@@ -1404,9 +1380,8 @@ static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kin
             }
             // The engine's sections end where they did, with zeros past that.
             memset(eng->data_sec + data_used, 0, eng->data_used - data_used);
-            memset(eng->rodata + rodata_used, 0, eng->rodata_used - rodata_used);
+            wf_rodata_rewind(eng, rodata_used);
             eng->data_used = data_used;
-            eng->rodata_used = rodata_used;
             eng->data_align = data_align;
             eng->rodata_align = rodata_align;
             eng->data_reloc_count = first_reloc;
@@ -1428,7 +1403,7 @@ static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kin
 
 BUSTER_WF_COLD
 static int64_t wf_b1d_eval_offsetof(WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas,
-                                    uint32_t* pos_io, uint32_t limit, bool* io_structured,
+                                    uint32_t* pos_io, uint32_t limit,
                                     WfOffsetofIndex* indexes, uint32_t* count)
 {
     int64_t total_off = 0;
@@ -1441,7 +1416,7 @@ static int64_t wf_b1d_eval_offsetof(WfB1FnCtx* fc, const uint8_t* kinds, const u
         p += 1u;
         uint32_t cur_ty = 0u;
         uint32_t cur_oty = 0u;
-        (void)wf_b1d_parse_type_name(fc, kinds, datas, &p, end_p, &cur_ty, &cur_oty, io_structured);
+        (void)wf_b1d_parse_type_name(fc, kinds, datas, &p, end_p, &cur_ty, &cur_oty);
         wf_expect(fc->eng, kinds[p] == WF_TOK_COMMA, p);
         p += kinds[p] == WF_TOK_COMMA ? 1u : 0u;
         while (p < end_p)
@@ -1506,15 +1481,13 @@ static int64_t wf_b1d_eval_offsetof(WfB1FnCtx* fc, const uint8_t* kinds, const u
 
 BUSTER_WF_COLD
 static void wf_b1d_select_generic_branch_cold(WfB1FnCtx* fc, const uint8_t* kinds, uint32_t g_pos, uint32_t limit,
-                                              bool* io_structured, uint32_t* out_sel_s, uint32_t* out_sel_e,
-                                              uint32_t* out_end_p)
+                                              uint32_t* out_sel_s, uint32_t* out_sel_e, uint32_t* out_end_p)
 {
     WfEngine* const eng = fc->eng;
     uint32_t sel_s = 0u;
     uint32_t sel_e = 0u;
     uint32_t end_p = g_pos + 1u;
 
-    wf_b1d_ensure_structured(eng, io_structured);
     uint32_t p = g_pos + 1u;
     if (p < limit && kinds[p] == WF_TOK_LPAREN)
     {
@@ -1582,7 +1555,7 @@ static void wf_b1d_check_nesting(WfB1FnCtx* fc, const uint8_t* kinds, uint32_t s
 
 BUSTER_WF_COLD
 static uint32_t wf_b1d_expr_type_sizeof(WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas,
-                                        uint32_t s, uint32_t e, bool is_alignof, bool* io_structured)
+                                        uint32_t s, uint32_t e, bool is_alignof)
 {
     uint32_t sz = 4u;
     if (s < e)
@@ -1597,7 +1570,7 @@ static uint32_t wf_b1d_expr_type_sizeof(WfB1FnCtx* fc, const uint8_t* kinds, con
                 uint32_t tp = p + 1u;
                 uint32_t wty = 0u;
                 uint32_t oty = 0u;
-                if (wf_b1d_parse_type_name(fc, kinds, datas, &tp, rp > 0u ? rp - 1u : rp, &wty, &oty, io_structured))
+                if (wf_b1d_parse_type_name(fc, kinds, datas, &tp, rp > 0u ? rp - 1u : rp, &wty, &oty))
                 {
                     wf_expect(fc->eng, tp + 1u == rp, tp);
                     sz = is_alignof ? wf_type_align(fc->eng, wty) : wf_type_byte_size(fc->eng, wty);
@@ -1686,6 +1659,7 @@ static uint32_t wf_b1d_expr_type_sizeof(WfB1FnCtx* fc, const uint8_t* kinds, con
                     }
                     wty = wf_val_type(b);
                 }
+                (void)wf_unary_invalid_cold(fc->eng, WF_TOK_STAR, wty);
                 const WfType target = wf_type_target(fc->eng, wf_type_make(wty, wf_ident_code(fc->eng, id)));
                 sz = is_alignof ? wf_type_alignment(fc->eng, target) : wf_type_byte_size(fc->eng, target.word);
                 if (BUSTER_UNLIKELY(wf_ty_may_be_incomplete(target.word, sz)))
@@ -1696,7 +1670,6 @@ static uint32_t wf_b1d_expr_type_sizeof(WfB1FnCtx* fc, const uint8_t* kinds, con
             else
             {
                 // Delegate complex sizeof(expr) / _Alignof(expr) to Wavefront's proven evaluator (syncing local bindings)!
-                wf_b1d_ensure_structured(fc->eng, io_structured);
                 const uint32_t saved_u = fc->eng->undo_count;
                 const uint32_t saved_tag_u = fc->eng->tag_undo_count;
                 uint32_t dummy_next = s;

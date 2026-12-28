@@ -884,17 +884,25 @@ static void wf_dr_accepted(WfFx* fx)
         "-isystem A -I B order.c", "-isystemA -IB order.c", "-I A -isystem B order.c", "-iquote A -I B order.c", "-iquote Q -I Q quote.c",
         "-iquote Q quote.c", "-iquoteQ quote.c", "-idirafter d1 after.c", "-idirafterd1 after.c", "-idirafter A -I B order.c",
         "-isystem A -idirafter B order.c", "-include Q/q.h t.c",
+        // A directory that is given twice, in any spelling, is searched once (#6574).
+        "-I A -I B -isystem A order.c", "-I A -I B -isystem A/../A order.c", "-I A/. -I B -idirafter A order.c", "-I B -isystem A -isystem B order.c",
+        "-isystem A -isystem B -isystem A order.c", "-I A -I B -I A order.c", "-I A -I A/. -I B next.c", "-isystem A -isystem ./A -isystem B next.c",
+        "-iquote A -I A -I B next.c", "-iquote A -iquote A/. -I B -isystem B next.c", "-I none -I A -I none -I B next.c",
+        "-I A -I B -I /usr/include -I d1 after.c",
     };
     // Each header defines `which`, so the header chosen shows in the linked program's output.
     static const WfDrFile files[] = {
         { "A/x.h", "int which = 1;\n" },
         { "B/x.h", "int which = 2;\n" },
+        { "A/next.h", "#ifdef AGAIN\nint which = 6;\n#else\n#define AGAIN\n#include_next <next.h>\n#endif\n" },
+        { "B/next.h", "int which = 5;\n" },
         { "Q/time.h", "#define QUOTE_SERVED_ANGLED 1\n" },
         { "Q/q.h", "int which = 3;\n" },
         { "d1/after.h", "int which = 4;\n" },
         { "order.c", "#include <x.h>\nint get(void) { return which; }\n" },
         { "quote.c", "#include <time.h>\n#include \"q.h\"\n#ifdef QUOTE_SERVED_ANGLED\nint get(void) { return -1; }\n#else\n"
                      "int get(void) { return which + (int)sizeof(time_t); }\n#endif\n" },
+        { "next.c", "#include <next.h>\nint get(void) { return which; }\n" },
         { "after.c", "#include <after.h>\nint get(void) { return which; }\n" },
         { "macros.c", "#ifndef _REENTRANT\n#define _REENTRANT 0\n#endif\n#ifndef __STRICT_ANSI__\n#define __STRICT_ANSI__ 0\n#endif\n"
                       "int get(void) { return (int)(__STDC_VERSION__ % 100000) * 1000 + __STDC_HOSTED__ * 100 + _REENTRANT * 10 + __STRICT_ANSI__; }\n" },
@@ -2205,6 +2213,44 @@ static void wf_dr_directory_headers(WfFx* fx)
     }
 }
 
+// "../x.h" starts from an include directory even if nothing is in it (#6707). The engine lists a directory after a few headers
+// that aren't there, and then skips an empty one: that must not hold for a name that leaves it. Alone and in a batch.
+static void wf_dr_empty_directory(WfFx* fx)
+{
+    static const WfDrFile files[] = {
+        { "ed/a/x.h", "#define ED_VAL 1\n" },
+        { "ed/a/only.h", "#define ED_ONLY 1\n" },
+        { "ed/b/x.h", "#define ED_VAL 2\n" },
+        { "ed/b/inc/h1.h", "" },
+        { "ed/b/inc/h2.h", "" },
+        { "ed/b/inc/h3.h", "" },
+        { "ed/b/inc/h4.h", "" },
+        { "ed/b/inc/h5.h", "" },
+        { "ed/b/inc/h6.h", "" },
+        { "ed/b/inc/h7.h", "" },
+        { "ed/b/inc/h8.h", "" },
+        { "ed/many.h", "#include <h1.h>\n#include <h2.h>\n#include <h3.h>\n#include <h4.h>\n#include <h5.h>\n#include <h6.h>\n#include <h7.h>\n"
+                       "#include <h8.h>\n" },
+        { "ed/up.c", "#include \"many.h\"\n#include <../x.h>\nint get(void) { return ED_VAL; }\n" },
+        { "ed/probe.c", "#include \"many.h\"\n#if __has_include(<../only.h>)\nint get(void) { return 5; }\n#else\nint get(void) { return 6; }\n#endif\n" },
+    };
+    const char* const programs[3] = { fx->clang, fx->cc, fx->extra };
+    wf_dr_write_files(fx, files, BUSTER_WF_FX_COUNT(files));
+    wf_dr_mkdir(fx, "ed/a/inc");
+    wf_dr_same_value(fx, "-Ied/a/inc -Ied/b/inc ed/up.c", "1");
+    wf_dr_same_value(fx, "-Ied/a/inc -Ied/b/inc ed/probe.c", "5");
+    wf_dr_fresh(fx, "ed_out/c");
+    wf_dr_need(fx, "an empty include directory", fx->clang, "", "-c -MD -Ied/a/inc -Ied/b/inc ed/up.c -o ed_out/c/up.o");
+    for (uint32_t d = 1u; d < 3u; d += 1u)
+    {
+        wf_dr_fresh(fx, "ed_out/b");
+        wf_dr_need(fx, "an empty include directory in a batch", programs[d], "ed_out/b", "-c -MD -I../../ed/a/inc -I../../ed/b/inc ../../ed/probe.c ../../ed/up.c");
+        wf_dr_same_files(fx, programs[d], "an empty include directory", "ed_out/c/up.d", "ed_out/b", "up.d");
+        wf_dr_need_linked(fx, programs[d], "ed_out/b/up.o", "1");
+        wf_dr_need_linked(fx, programs[d], "ed_out/b/probe.o", "5");
+    }
+}
+
 // A `-include` file that is not found or cannot be opened fails the unit, alone, after a good one and in a batch, and one
 // that is in the working directory or an include directory is read, not one beside the unit (#6303).
 static void wf_dr_forced_includes(WfFx* fx)
@@ -3480,6 +3526,7 @@ static void wf_dr_driver(WfFx* fx)
         wf_dr_line_markers(fx);
         wf_dr_include_next(fx);
         wf_dr_directory_headers(fx);
+        wf_dr_empty_directory(fx);
         wf_dr_forced_includes(fx);
         wf_dr_token_line(fx);
         wf_dr_manifest_forms(fx);

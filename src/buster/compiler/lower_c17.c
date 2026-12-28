@@ -4931,13 +4931,11 @@ static uint32_t wf_ty_fnptr_fn_bind_cold(WfEngine* eng, uint32_t id, WfBind bind
 BUSTER_WF_PRESERVE_COLD
 static bool wf_try_const_expr_cold(WfEngine* eng, uint32_t s, uint32_t e, int64_t* out_value)
 {
-    const bool was_failed = eng->failed;
-    const char* const was_reason = eng->fail_reason;
+    const WfFailure was = wf_failure_now(eng);
     uint32_t next = s;
     const WfConst value = wf_eval_const_expr_named_cold(eng, s, e, &next);
-    const bool result = eng->failed == was_failed && wf_const_is_integer(&value) && next == e;
-    eng->failed = was_failed;
-    eng->fail_reason = was_reason;
+    const bool result = eng->failed == was.failed && wf_const_is_integer(&value) && next == e;
+    wf_failure_take_back(eng, was);
     *out_value = result ? (int64_t)value.integer : 0;
     return result;
 }
@@ -4991,8 +4989,7 @@ static int64_t wf_offsetof_walk_cold(
                 int64_t idx = 0;
                 if (indexes == NULL)
                 {
-                    const WfConst c = wf_eval_const_expr_named_cold(eng, s, end_p, &p);
-                    wf_expect(eng, p == e, p);
+                    const WfConst c = wf_const_expr_cold(eng, s, e);
                     const uint8_t facts = constant->facts;
                     if (wf_const_is_integer(&c))
                     {
@@ -5190,10 +5187,6 @@ static uint32_t wf_generic_pick_cold(WfEngine* eng, uint32_t q, uint32_t end, Wf
     return pick_e > pick_s ? (chosen ? BUSTER_WF_GENERIC_CHOSEN : BUSTER_WF_GENERIC_FIRST) : BUSTER_WF_GENERIC_NONE;
 }
 
-#if BUSTER_WF_OPT && defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK
-static void wf_b1d_ensure_structured(WfEngine* eng, bool* io_structured);
-#endif
-
 // The result expression [*out_s, *out_e) of the generic selection at p in a constant expression, whose type, value and
 // kind the selection has (C17 6.5.1.1p4), and in *out_next the token after its `)`. False when the selection is
 // malformed or no association is chosen. A constant expression can stand in the middle of a declaration, whose
@@ -5211,14 +5204,6 @@ static bool wf_generic_const_pick_cold(WfEngine* eng, uint32_t p, uint32_t limit
         if (kinds[close - 1u] == WF_TOK_RPAREN && ctrl_s < ctrl_e && ctrl_e < close - 1u)
         {
             const WfTypeCode saved_code = eng->last_type_code;
-#if BUSTER_WF_OPT && defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK
-            // B1 gives a body's tile its parenthesis depths only when something needs them, as the associations do.
-            if (!wf_checks_on(eng))
-            {
-                bool structured = false;
-                wf_b1d_ensure_structured(eng, &structured);
-            }
-#endif
             const WfType control = wf_infer_generic_type_cold(eng, ctrl_s, ctrl_e);
             result = wf_generic_pick_cold(eng, ctrl_e + 1u, close - 1u, control, out_s, out_e) == BUSTER_WF_GENERIC_CHOSEN;
             eng->last_type_code = saved_code;
@@ -7039,6 +7024,8 @@ static WfVal wf_cx_equal_cold(WfEngine* eng, bool is_ne, uint32_t kind, int32_t 
 }
 
 // A binary operator with a complex operand (C17 6.5.5, 6.5.6, 6.5.9; Annex G's real-operand forms, as clang).
+#define BUSTER_WF_COMPLEX_OPERATOR_ERROR "invalid operands to a binary operator with a complex operand"
+
 BUSTER_WF_PRESERVE_COLD
 static WfVal wf_emit_cx_binop_cold(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rhs, uint8_t dst_reg)
 {
@@ -7056,7 +7043,7 @@ static WfVal wf_emit_cx_binop_cold(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal
     if (!arith_ok || !(kind == WF_TOK_PLUS || kind == WF_TOK_MINUS || kind == WF_TOK_STAR || kind == WF_TOK_SLASH ||
                        kind == WF_TOK_EQ || kind == WF_TOK_NE))
     {
-        wf_fail_cold(eng, "invalid operands to a binary operator with a complex operand");
+        wf_fail_cold(eng, BUSTER_WF_COMPLEX_OPERATOR_ERROR);
         result = wf_val_pack(dst_reg, 0u, wf_ty_scalar(2u, false), 0);
     }
     else

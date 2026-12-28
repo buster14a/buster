@@ -1711,6 +1711,155 @@ static bool wf_test_reloc_index(void)
     }
     return ok;
 }
+
+// Count the real reader's operations (#6582, #6585). The compiler can reuse its tile and its identifier
+// numbers in every one of these units. A label registers a name even in the unit with no jump.
+typedef enum
+{
+    WF_JUMP_TEST_UNUSED,
+    WF_JUMP_TEST_EXITS,
+    WF_JUMP_TEST_DISTINCT,
+    WF_JUMP_TEST_RANGE,
+    WF_JUMP_TEST_FORWARD,
+    WF_JUMP_TEST_LONG,
+    WF_JUMP_TEST_BACK,
+    WF_JUMP_TEST_COMPUTED,
+    WF_JUMP_TEST_COMMAS,
+} WfJumpTest;
+
+static bool wf_test_jump_text(char* dst, uint64_t cap, uint64_t* pos, WfJumpTest test, uint32_t n)
+{
+    bool ok = wf_test_medium_emit(dst, cap, pos, "int f(int x) {\n");
+    const bool lists = test >= WF_JUMP_TEST_FORWARD;
+    const bool long_list = test >= WF_JUMP_TEST_LONG;
+    const bool distinct = test == WF_JUMP_TEST_DISTINCT || test == WF_JUMP_TEST_RANGE;
+    const bool commas = test == WF_JUMP_TEST_COMMAS;
+    if (test == WF_JUMP_TEST_RANGE)
+    {
+        // An outside origin that goes just past these scopes forces a query on a proper subrange.
+        ok = ok && wf_test_medium_emit(dst, cap, pos, "if (x == 0) goto out; {\n");
+    }
+    const uint32_t labels = long_list ? 1u : test == WF_JUMP_TEST_FORWARD ? n / 4u : 0u;
+    for (uint32_t i = 0u; i < labels && ok; i += 1u)
+    {
+        ok = wf_test_medium_emit(dst, cap, pos, "L%u: ;\n", i);
+    }
+    const uint32_t decls = test == WF_JUMP_TEST_EXITS ? 1u : n;
+    for (uint32_t i = 0u; i < decls && ok; i += 1u)
+    {
+        if (commas)
+        {
+            ok = wf_test_medium_emit(dst, cap, pos, "%sa%u[8] = {%s}%s\n", i == 0u ? "int " : "", i, i + 1u < n ? "1" : "x", i + 1u < n ? "," : ";");
+        }
+        else
+        {
+            ok = wf_test_medium_emit(dst, cap, pos, lists ? "int a%u[8] = {x};\n" : "int a%u[x];\n", i);
+        }
+    }
+    if (long_list)
+    {
+        ok = ok && *pos + 65537u < cap;
+        if (ok)
+        {
+            memset(dst + *pos, ';', 65537u);
+            *pos += 65537u;
+        }
+        if (test != WF_JUMP_TEST_LONG)
+        {
+            ok = ok && wf_test_medium_emit(dst, cap, pos, "if (x == 1) goto %s;\n", test == WF_JUMP_TEST_COMPUTED ? "*&&L0" : "L0");
+        }
+    }
+    else if (test != WF_JUMP_TEST_UNUSED)
+    {
+        for (uint32_t i = 0u; i < n && ok; i += 1u)
+        {
+            ok = wf_test_medium_emit(dst, cap, pos, "if (x == %u) goto L%u;\n", i, distinct ? i : labels);
+        }
+    }
+    const uint32_t after = test == WF_JUMP_TEST_UNUSED || distinct ? n : long_list ? 0u : 1u;
+    for (uint32_t i = 0u; i < after && ok; i += 1u)
+    {
+        ok = wf_test_medium_emit(dst, cap, pos, "L%u: ;\n", i + labels);
+    }
+    return ok && wf_test_medium_emit(dst, cap, pos, "%sreturn x; }\n", test == WF_JUMP_TEST_RANGE ? "} out: " : "");
+}
+
+static bool wf_test_jump_work(void)
+{
+    static const struct
+    {
+        WfJumpTest test;
+        uint32_t n;
+    } cases[] = {
+        { WF_JUMP_TEST_UNUSED, 512u },
+        { WF_JUMP_TEST_EXITS, 1024u },
+        { WF_JUMP_TEST_EXITS, 4096u },
+        { WF_JUMP_TEST_DISTINCT, 128u },
+        { WF_JUMP_TEST_DISTINCT, 512u },
+        { WF_JUMP_TEST_RANGE, 127u },
+        { WF_JUMP_TEST_RANGE, 511u },
+        { WF_JUMP_TEST_FORWARD, 1024u },
+        // Same label and slot in both units. Only the first body has a jump back to it.
+        { WF_JUMP_TEST_BACK, 1u },
+        { WF_JUMP_TEST_LONG, 128u },
+        { WF_JUMP_TEST_COMPUTED, 1u },
+        { WF_JUMP_TEST_COMMAS, 512u },
+        { WF_JUMP_TEST_UNUSED, 64u },
+    };
+    bool ok = wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES);
+    const bool made = ok;
+    for (uint32_t u = 0u; u < sizeof(cases) / sizeof(cases[0]) && ok; u += 1u)
+    {
+        WfCensus census;
+        memset(&census, 0, sizeof(census));
+        if (u != 0u)
+        {
+            wf_engine_reset_warm(&eng);
+        }
+        const WfJumpTest test = cases[u].test;
+        const uint32_t n = cases[u].n;
+        uint64_t pos = 0u;
+        ok = wf_test_jump_text((char*)eng.src_arena, BUSTER_WF_VFS_ARENA_BASE - 8192u, &pos, test, n);
+        memset(eng.src_arena + pos, 0, BUSTER_WF_SRC_PAD);
+        eng.src = eng.src_arena;
+        eng.src_len = pos;
+        eng.src_mapped_len = 0u;
+        eng.src_arena_used = (uint32_t)(((pos + 4095u) & ~UINT64_C(4095)) + 4096u);
+        eng.census = &census;
+        wf_init_src_frame_0(&eng, "<jump_work>", pos);
+        ok = ok && wf_compile_memory(&eng, false);
+        const uint64_t copies = test >= WF_JUMP_TEST_BACK ? 1u : 0u;
+        const bool extra = test == WF_JUMP_TEST_RANGE || test == WF_JUMP_TEST_COMPUTED;
+        const uint64_t origins = test == WF_JUMP_TEST_UNUSED || test == WF_JUMP_TEST_LONG ? 0u : test == WF_JUMP_TEST_COMMAS ? 1u : n + (extra ? 1u : 0u);
+        const bool grammar = test == WF_JUMP_TEST_EXITS || test == WF_JUMP_TEST_DISTINCT || test == WF_JUMP_TEST_RANGE;
+        // One 64-token walk at most, one grammar walk for VM with jumps, and at most logarithmic queries.
+        const uint64_t tokens = eng.stats.total_tokens;
+        ok = ok && census.jump_origins == origins && census.jump_windows <= (tokens + 63u) / 64u &&
+             (census.jump_grammar != 0u) == grammar && census.jump_grammar <= tokens && census.jump_scope_tokens <= tokens &&
+             (census.jump_scope_tokens != 0u) == (test == WF_JUMP_TEST_RANGE) && census.jump_names <= 10u * n &&
+             census.jump_steps <= (test == WF_JUMP_TEST_RANGE ? 48u : test == WF_JUMP_TEST_DISTINCT ? 12u : 4u) * n &&
+             (test != WF_JUMP_TEST_COMMAS || census.jump_steps == n) && census.jump_lists == (test >= WF_JUMP_TEST_FORWARD ? n : 0u) && census.jump_copies == copies;
+        if (!ok)
+        {
+            fprintf(stderr, "FAIL: jump work unit %u (%s), %llu tokens, %llu windows, %llu origins, %llu names, %llu grammar, %llu scopes, %llu steps, %llu lists, %llu copies\n",
+                    u, eng.fail_reason != NULL ? eng.fail_reason : "compiled", (unsigned long long)tokens, (unsigned long long)census.jump_windows,
+                    (unsigned long long)census.jump_origins, (unsigned long long)census.jump_names, (unsigned long long)census.jump_grammar,
+                    (unsigned long long)census.jump_scope_tokens, (unsigned long long)census.jump_steps, (unsigned long long)census.jump_lists,
+                    (unsigned long long)census.jump_copies);
+        }
+        eng.census = NULL;
+        wf_census_release_cold(&census);
+    }
+    if (made)
+    {
+        wf_engine_destroy(&eng);
+    }
+    if (ok)
+    {
+        printf("wf_test_jump_work: PASS (scope, exit and aggregate work bounds across reused tiles)\n");
+    }
+    return ok;
+}
 #endif
 
 // #6008, #6202: compiles count declarations whose types all differ, and one more of the last one's type. The unit has to
@@ -3071,7 +3220,7 @@ static int wf_run_oracle_test(void)
 #if BUSTER_WF_ENABLE_TRACE
                                         if (!done)
                                         {
-                                            if (!wf_test_literal_relocs() || !wf_test_replaced_values() || !wf_test_reloc_index())
+                                            if (!wf_test_literal_relocs() || !wf_test_replaced_values() || !wf_test_reloc_index() || !wf_test_jump_work())
                                             {
                                                 result = 1;
                                                 done = true;

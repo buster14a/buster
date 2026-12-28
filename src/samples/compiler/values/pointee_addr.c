@@ -401,3 +401,36 @@ int pa_overflow_65_plus_q(PaNode* p, PaNode* q, PaNode* alt)
     return p->b + q->a + v64 + PA_SUM8(0) + PA_SUM8(8) + PA_SUM8(16) + PA_SUM8(24) +
            PA_SUM8(32) + PA_SUM8(40) + PA_SUM8(48) + PA_SUM8(56);
 }
+
+// --- `&` in front of a word that passes its operand's object on: `__extension__`, `__real__` and `_Generic` ---
+
+int pa_word_extension(int x)
+{
+    int* p = &__extension__ x;
+    int* q = &__extension__ __extension__(x);
+    pa_add_int(p, 3);
+    pa_add_int(q, 40);
+    pa_add_int(&(__extension__(x)), 500);
+    return x;
+}
+
+int pa_word_generic(int x, int y)
+{
+    pa_add_int(&_Generic(x, long: y, int: x), 3);
+    pa_add_int(&(_Generic(0L, long: (y), default: x)), 40);
+    return x * 1000 + y;
+}
+
+double pa_word_real(double d)
+{
+    double* p = &__real__ d;
+    *p += 2.5;
+    return d;
+}
+
+int pa_word_pointer(int* p, int* alt)
+{
+    const int first = *&__extension__ p[1];
+    pa_rebind_intp(&__extension__ p, alt);
+    return first * 100 + p[1];
+}

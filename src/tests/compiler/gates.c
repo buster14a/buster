@@ -5471,12 +5471,14 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
     {
         // 9b. SQLite0 + SQLite14
         {
-            char sql_inc[PATH_MAX + 32], sql_c[PATH_MAX], out_o[PATH_MAX];
+            // One directory that doesn't exist and one that is given twice (#6574).
+            char sql_inc[PATH_MAX + 32], sql_again[PATH_MAX + 32], sql_c[PATH_MAX], out_o[PATH_MAX];
             snprintf(sql_inc, sizeof(sql_inc), "-I%s/sqlite", cfg->corpus);
+            snprintf(sql_again, sizeof(sql_again), "-I%s/sqlite/.", cfg->corpus);
             snprintf(sql_c, sizeof(sql_c), "%s/sqlite/sqlite3.c", cfg->corpus);
             snprintf(out_o, sizeof(out_o), "%s/san_sql.o", cfg->tmp_dir);
             char* av[] = {
-                (char*)bin, "-w", "-c", sql_inc,
+                (char*)bin, "-w", "-c", sql_inc, "-Inone", sql_again,
                 "-DSQLITE_ENABLE_FTS4", "-DSQLITE_ENABLE_FTS5", "-DSQLITE_ENABLE_RTREE",
                 "-DSQLITE_ENABLE_MATH_FUNCTIONS", "-DSQLITE_THREADSAFE=0",
                 sql_c, "-o", out_o, NULL,
@@ -5695,6 +5697,7 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "complex_fold",
                                 "cond",
                                 "const_arith",
+                                "const_values",
                                 "decl_phrase",
                                 "def_burst",
                                 "dense",

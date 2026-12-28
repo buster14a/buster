@@ -173,7 +173,19 @@ Part of [the wavefront guide](wavefront.md).
     `wf_enter_vm_params_cold` reads them again with the parameters bound.
   - **C17** has every form, so `__STDC_NO_VLA__` (6.10.8.3) is not defined; the fixture fails to compile if it is. A
     `goto` or a `switch` that jumps into the scope of a variably modified declaration (6.8.6.1p1, 6.8.4.2p2) is
-    diagnosed (`wf_check_jumps_into_cold`).
+    diagnosed at the declaration (`wf_check_jumps_into_cold`).
+  - **Jump scopes** ([#6582](https://github.com/buster14a/buster/issues/6582)). Both readers build the facts in
+    `lower_jumps.c` on demand for the complete function body. A single mask scan finds possible origins. When a
+    scope query needs labels, one grammar walk puts them in token order. A range tree combines each target's
+    first and last origins. For the labels after a declaration and before
+    its closing brace (or the end of its entire `for`), either extreme outside the scope proves an illegal entry.
+    A separate suffix records the next case or default, skipping inner switches and excluding generic associations.
+    A jump out keeps the prefix of open scopes containing the destination. A single stack restore releases the
+    arrays being left, in place among cleanup calls. `vs_siblings` checks this among sibling blocks at equal depth.
+    In B1 a label can bypass earlier declarations. Each binding records how many already checked bindings a
+    later label can skip. On leaving a statement expression only the last enclosing initializer can still finish
+    and need checking again (`after_expression` in `opt/exec/verified.c`).
+    `buster-wf --test` counts the work on unused labels, repeated targets, distinct targets and initializer lists.
   - **Refused** are GNU C's and C23's uses: an array of variable length with `cleanup` or an initializer, a computed `goto`
     that may leave its scope and `typeof` of such an expression with a side effect; and more than 512 in scope at once,
     cleanup variables included.
@@ -236,8 +248,16 @@ Part of [the wavefront guide](wavefront.md).
   braces, uses it where a bracket stands between. `_Generic(x, int: (T){ 1, 2 }, default: 0)` once selected `(T){ 1`.
 - `init_again.c` ([#6323](https://github.com/buster14a/buster/issues/6323)): declarations and compound literals that a
   `goto` runs again in their block, whose values read the object's last value. Where a value names something and a `goto`
-  behind the list goes back over it (`wf_list_again_cold`), the list makes its object in another place and copies it.
-  Otherwise the zeros of the parts without a value came first.
+  behind the list goes back over it (`wf_jump_back_cold`), the list makes its object in another place and copies it.
+  The ordinary path can zero the omitted elements first. For [#6585](https://github.com/buster14a/buster/issues/6585),
+  both readers track the last direct jump to a label already placed and the last computed jump. Only a crossing
+  requires looking for a name in the list. Both readers stop at its closing brace. The jump work test puts 512
+  lists in one declaration with a back edge and checks that only the last, which names an object, needs a copy.
+  The fixture checks a label placed after an earlier query and a compound
+  literal read through an alias on computed re-entry. The self gate compares both drivers' objects on either side of
+  the old 65,536-token cutoff, with and without a real back edge. A statement expression keeps its own
+  record of placed labels through its final operand. In `opt/exec/jump_lists.c` the self gate checks that
+  an outer jump needs no second array slot and that jumps within the expression preserve the old value.
 - `value_type.c` ([#5853](https://github.com/buster14a/buster/issues/5853)): who uses the value of an operation gets it in
   the operation's type, already converted. An assignment to a `char` or `short` in memory, in 28 contexts and at seven
   places: the hot store in `wf_eval_expr` leaves the right operand as the value where the assignment ends its expression,
@@ -262,7 +282,8 @@ Part of [the wavefront guide](wavefront.md).
 - `ternary_wide.c` ([#6181](https://github.com/buster14a/buster/issues/6181)): `c ? a : b` with an `__int128` arm and
   another arithmetic arm. Both arms take their common type (C17 6.5.15p5): with a `float` or `double` arm the result
   is a floating value in a register, not an address like other results with a 16-byte arm (`wf_tern_reduce_i128_fp_cold`),
-  and with an `unsigned __int128` arm it is unsigned.
+  and with an `unsigned __int128` arm it is unsigned. One arm of type void leaves no value
+  ([#6499](https://github.com/buster14a/buster/issues/6499)).
 - `static_linkage.c` ([#5394](https://github.com/buster14a/buster/issues/5394)): ISO C17 §6.2.2 ¶4–5 internal-linkage
   inheritance (`STB_LOCAL`) from prior file-scope `static` and `static inline` function prototypes onto subsequent
   non-`static`, `extern`, `inline`, K&R, `ret_fnptr`, and `used` declarations/definitions, plus unreferenced
@@ -469,7 +490,8 @@ Part of [the wavefront guide](wavefront.md).
   precision in `wf_scan_addr_taken_cold` (`&p->f`, `&p->a.b`, `&p[i]`, `&(p->f)`, `&((p)[i])`, `&(*p)` keep
   pointer params/locals register-eligible) alongside mandatory soundness cases (`&p` later in same scope,
   `&(p)`, `&((p))`, outer-subscripted `(&p)[0]` / `(&(p))[0]` / `(&((p)))[0]`, inner `&p` inside `&p[...]`,
-  `(__typeof__(p)*)&p`, struct `&s.f` / `&(s.f)` / `&((s.f))`, inner-block shadowing, local 1D/2D/typedef
+  `(__typeof__(p)*)&p`, `&__extension__ x`, `&__real__ x` and `&_Generic(...)`, struct `&s.f` / `&(s.f)` /
+  `&((s.f))`, inner-block shadowing, local 1D/2D/typedef
   arrays and GCC vectors, pointer-to-array `&pa[i][j]` including the 5th callee-saved slot, inverted `&i[p]`,
   and the 64-entry `addr_taken_ids` overflow boundary at 63/64/65 real marks). The `values` suite verifies values
   against clang, checks `objdump -d` register vs stack homing, and verifies tile invariance from 16 to 80;
