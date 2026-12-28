@@ -18041,7 +18041,7 @@ static void wf_stmt_expr_declare_cold(WfEngine* eng, uint32_t p, uint32_t end)
             const uint32_t name_id = item.ok ? item.name_id : 0u;
             if (name_id != 0u)
             {
-                WfType t = is_typedef ? wf_decl_item_type(eng, &item, end) : item.type;
+                WfType t = wf_decl_item_type(eng, &item, end);
                 if (wf_type_is_array(t) && !wf_type_array_is_counted(eng, t))
                 {
                     const WfType element = wf_type_element(eng, t);

@@ -59,6 +59,7 @@ static long *block_lists(long *out)
     PUT(or_n(8) + or_p(9) + v(10) + or_o(11));
     PUT(({ int or_a(int), k = 3; or_a(k); }));
     PUT(sizeof(({ F or_a; or_a; })) + IS(({ F or_a; or_a; }), F *));
+    PUT(sizeof(({ int or_a(int); or_a; })) + IS(({ int *q, or_a(int); or_a; }), F *) + IS(({ int (*or_never(int))(void); &or_never; }), int (*(*)(int))(void)));
     return out;
 }
 
