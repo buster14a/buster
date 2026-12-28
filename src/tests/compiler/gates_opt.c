@@ -900,6 +900,14 @@ static bool wf_opt_inline_only(const WfGateCfg* cfg)
     return ok;
 }
 
+// Only a jump immediately after leave transfers to a sibling. Local branches do not count as calls.
+static bool wf_opt_sibling_jump(const char* line, bool* leave)
+{
+    const bool jump = *leave && strstr(line, "\tjmp ") != NULL;
+    *leave = strstr(line, "\tleave") != NULL;
+    return jump;
+}
+
 // A sibling jump is still a call for the inlining tests. For TAIL distinguish "CALLER >CALLEE" from
 // "CALLER CALLEE" and record indirect targets as "*". A function's address is "CALLER &CALLEE".
 static WfFxLines wf_opt_inline_calls(const WfGateCfg* cfg, const char* obj, const char* log, bool tail)
@@ -931,8 +939,7 @@ static WfFxLines wf_opt_inline_calls(const WfGateCfg* cfg, const char* obj, cons
         else
         {
             const bool is_lea = strncmp(insn + 1, "lea ", 4u) == 0;
-            jump = leave && strncmp(insn + 1, "jmp ", 4u) == 0;
-            leave = strncmp(insn + 1, "leave", 5u) == 0;
+            jump = wf_opt_sibling_jump(line, &leave);
             is_call = jump || strncmp(insn + 1, "call ", 5u) == 0;
             named = is_call && sscanf(insn + 1, "%*s %*x <%255[^>]>", callee) == 1 && strchr(callee, '+') == NULL;
             if (tail && is_call && strchr(insn, '*') != NULL)
@@ -1469,7 +1476,8 @@ static WfOptAccesses wf_opt_count_atomic(const WfGateCfg* cfg, const char* obj, 
     bool fence = false;
     bool lock = false;
     bool call = false;    // of HELPER, the function that has FN's update
-    bool is_call = false; // the last instruction is a call
+    bool is_call = false; // the last instruction is a call or sibling jump
+    bool leave = false;
     bool of_helper = false; // of HELPER, as far as is read
     snprintf(out, sizeof(out), "%s/opt_atomic.dis", cfg->tmp_dir);
     char* av[] = { "objdump", "-dr", "--no-show-raw-insn", (char*)obj, NULL };
@@ -1505,6 +1513,7 @@ static WfOptAccesses wf_opt_count_atomic(const WfGateCfg* cfg, const char* obj, 
             lock = false;
             call = false;
             is_call = false;
+            leave = false;
             of_helper = false;
         }
         else if (relocation != NULL)
@@ -1520,9 +1529,8 @@ static WfOptAccesses wf_opt_count_atomic(const WfGateCfg* cfg, const char* obj, 
             const bool locked = strstr(line, "lock ") != NULL;
             lock = lock || (locked && strstr(line, "(%rsp)") == NULL);
             fence = fence || locked || strstr(line, "mfence") != NULL || (strstr(line, "xchg") != NULL && strchr(line, '(') != NULL);
-            const char* const insn = strstr(line, "\tcall ");
-            is_call = insn != NULL;
-            of_helper = is_call && sscanf(insn, "\tcall %*x <%255[^>]>", callee) == 1 && strcmp(callee, helper) == 0;
+            is_call = wf_opt_sibling_jump(line, &leave) || strstr(line, "\tcall ") != NULL;
+            of_helper = is_call && sscanf(strchr(line, '\t'), "%*s %*x <%255[^>]>", callee) == 1 && strcmp(callee, helper) == 0;
         }
     }
     found.ok = fp != NULL && ferror(fp) == 0;
@@ -1685,6 +1693,7 @@ static bool wf_opt_thread_pointer(const WfGateCfg* cfg)
         FILE* const listing = ok ? fopen(out, "r") : NULL;
         char line[1024], got[sizeof(fns) / sizeof(fns[0])][16] = { "" };
         bool seen[sizeof(fns) / sizeof(fns[0])] = { false };
+        bool leave = false;
         uint32_t at = count;
         while (listing != NULL && fgets(line, sizeof(line), listing) != NULL)
         {
@@ -1697,7 +1706,8 @@ static bool wf_opt_thread_pointer(const WfGateCfg* cfg)
                     at += 1u;
                 }
             }
-            const char* const what = strstr(line, "%fs:0x0") != NULL ? "F" : strstr(line, "%fs:") != NULL ? "T" : strstr(line, "(%rdi)") != NULL ? "M" : strstr(line, "\tcall ") != NULL ? "C" : "";
+            const bool call = wf_opt_sibling_jump(line, &leave) || strstr(line, "\tcall ") != NULL;
+            const char* const what = strstr(line, "%fs:0x0") != NULL ? "F" : strstr(line, "%fs:") != NULL ? "T" : strstr(line, "(%rdi)") != NULL ? "M" : call ? "C" : "";
             if (at < count)
             {
                 const size_t length = strlen(got[at]);
