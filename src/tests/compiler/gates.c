@@ -4381,6 +4381,21 @@ static bool wf_gate_lua(const WfGateCfg* cfg)
         wf_mkdir_p(d_c0);
         wf_mkdir_p(d_cc_b);
 
+        // A run with a kept --tmp must not pass on an earlier run's files: no object is there before its compile, so
+        // a compiler that reports success and writes none fails the comparison.
+        for (uint32_t i = 0u; i < cnt; i += 1u)
+        {
+            const char* const slash = strrchr(files[i], '/');
+            const char* const base = slash != NULL ? slash + 1 : files[i];
+            const char* const dirs[4] = { d_wf_b, d_wf_s, d_cc_b, d_c0 };
+            for (uint32_t d_i = 0u; d_i < 4u; d_i += 1u)
+            {
+                char object[PATH_MAX + 128];
+                snprintf(object, sizeof(object), "%s/%.*s.o", dirs[d_i], (int)strlen(base) - 2, base);
+                unlink(object);
+            }
+        }
+
         // Batch compile Lua 33u, by buster-wf and by buster-cc
         for (uint32_t b = 0u; b < 2u && !done; b += 1u)
         {
@@ -4467,7 +4482,7 @@ static bool wf_gate_lua(const WfGateCfg* cfg)
                 }
 
                 // Each link is a cell: whose objects (C clang -O0's, W the engine's), which linker (E an external one,
-                // B buster-ld) and which order (A alphabetical, R reverse, S shuffled). Two cells that differ in one of
+                // B buster-ld; --linker makes every cell external) and which order (A alphabetical, R reverse, S shuffled). Two cells that differ in one of
                 // these name the cause of a failure (#5632). The first cell's output is the scripts' reference.
                 static const struct
                 {
@@ -4478,10 +4493,10 @@ static bool wf_gate_lua(const WfGateCfg* cfg)
                 } cells[BUSTER_WF_LUA_CELLS] = {
                     { "C-E-A", true, true, 0u },
                     { "W-E-A", false, true, 0u },
-                    { "W-B-R", false, false, 1u },
-                    { "W-B-S", false, false, 2u },
                     { "C-B-A", true, false, 0u },
                     { "W-B-A", false, false, 0u },
+                    { "W-B-R", false, false, 1u },
+                    { "W-B-S", false, false, 2u },
                 };
                 char exe[BUSTER_WF_LUA_CELLS][PATH_MAX];
                 for (uint32_t c = 0u; c < BUSTER_WF_LUA_CELLS; c += 1u)
@@ -4567,7 +4582,7 @@ static bool wf_gate_lua(const WfGateCfg* cfg)
                     }
                     if (ok)
                     {
-                        printf("  [lua] %u units (buster-wf and buster-cc batch==single) x %u cells (C-E-A, W-E-A, W-B-R, W-B-S, C-B-A, W-B-A) x 5 scripts PASS byte-equal, no stderr\n", cnt, BUSTER_WF_LUA_CELLS);
+                        printf("  [lua] %u units (buster-wf and buster-cc batch==single) x %u cells (C-E-A, W-E-A, C-B-A, W-B-A, W-B-R, W-B-S) x 5 scripts PASS byte-equal, no stderr\n", cnt, BUSTER_WF_LUA_CELLS);
                     }
                     result = ok;
                 }
