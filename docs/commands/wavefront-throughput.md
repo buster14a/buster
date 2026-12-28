@@ -394,6 +394,8 @@ written back for later units with the same block (`wf_compile_unit_pooled` in `c
     - `rows` ([#6202](https://github.com/buster14a/buster/issues/6202)): the same with every kind of type that has a row, with
       an enum that each unit completes in its own way or not at all, and with `weak` and hidden names. Each unit's string says
       in the object which of its types is wrong;
+    - `aligns` ([#6063](https://github.com/buster14a/buster/issues/6063)): units that raise the alignment of the headers'
+      objects, and units behind them that ask for it;
     - `bodies`: an enum that the preamble only declares loses the body that a unit gave it, also for the preamble's prototypes,
       and a unit behind it that needs the enum's size is refused;
     - `neighbours`, `siblings` and `links`, written at run time, whose units couldn't share one table: 9,000 enums each, 8,000
