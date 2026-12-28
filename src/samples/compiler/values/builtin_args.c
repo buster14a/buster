@@ -249,7 +249,8 @@ long ba_lists(int n, ...)
     const long copies = ba_list_copies(ap, &two[0]);
     const long rest = (long)(va_arg(two[0], double) * 2);
     const long param = (long)(ba_list_param(two[i]) * 2);
-    const long held = va_arg((h.ap), int) + (long)va_arg(*(i ? &h.ap : &ap), double);
+    long held = va_arg((h.ap), int);
+    held += (long)va_arg(*(i ? &h.ap : &ap), double);
     va_end(*(i-- ? &h.ap : &ap));
     va_end(two[i++]);
     va_end(two[i]);
