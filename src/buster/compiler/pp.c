@@ -61,6 +61,101 @@ static uint32_t wf_src_arena_copy_str_cold(WfEngine* eng, const uint8_t* data, u
     return off;
 }
 
+#if !BUSTER_WF_CXX
+#if BUSTER_WF_ENABLE_TRACE
+// Test hook: with --no-trigraph-memory a text with trigraphs isn't made writable, so a mapped one stays read-only.
+static bool wf_test_no_trigraph_memory;
+#endif
+
+// Where the 256 bytes begin that hold the first two question marks in a row, or N. Hardly any file has them.
+static inline uint32_t wf_find_question_marks(const uint8_t* s, uint32_t n)
+{
+    const __m512i v_mark = _mm512_set1_epi8('?');
+    uint32_t at = 0u;
+    bool found = false;
+    while (at < n && !found)
+    {
+        const uint64_t m0 = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(s + at), v_mark);
+        const uint64_t m1 = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(s + at + 64u), v_mark);
+        const uint64_t m2 = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(s + at + 128u), v_mark);
+        const uint64_t m3 = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(s + at + 192u), v_mark);
+        // One at the very end counts, whatever follows it.
+        found = ((m0 & (m0 >> 1u | m1 << 63u)) | (m1 & (m1 >> 1u | m2 << 63u)) | (m2 & (m2 >> 1u | m3 << 63u)) | (m3 & (m3 >> 1u | UINT64_C(1) << 63u))) != 0u;
+        at += found ? 0u : 256u;
+    }
+    return at < n ? at : n;
+}
+
+// Replaces the trigraphs (C17 5.2.1.1) in the N bytes at S, which is done to a whole file as it is loaded and only under the
+// strict -std= options, as in clang and gcc (#6535). Returns the new length. The lines stay, and the bytes that are left over at
+// the end become 0, as the padding behind them is. S needs BUSTER_WF_SRC_PAD bytes of that, and may be a file's private mapping.
+//
+// Two trigraphs can't overlap, since the third character is never a '?'. So each 64 bytes are three compares, a table and a
+// compress. And no new one can arise, so text that was done before stays as it is.
+BUSTER_WF_COLD
+static uint32_t wf_replace_trigraphs_cold(WfEngine* eng, uint8_t* s, uint32_t n)
+{
+    // By the low six bits of the third character: the character itself, so that no other one passes, and what it stands for.
+    static const _Alignas(64) uint8_t third[64] = {
+        [0] = 1u, ['='] = '=', ['/'] = '/', ['\''] = '\'', ['('] = '(', [')'] = ')', ['!'] = '!', ['<'] = '<', ['>'] = '>', ['-'] = '-',
+    };
+    static const _Alignas(64) uint8_t meant[64] = {
+        ['='] = '#', ['/'] = '\\', ['\''] = '^', ['('] = '[', [')'] = ']', ['!'] = '|', ['<'] = '{', ['>'] = '}', ['-'] = '~',
+    };
+    const __m512i v_third = _mm512_load_si512(third);
+    const __m512i v_meant = _mm512_load_si512(meant);
+    const __m512i v_mark = _mm512_set1_epi8('?');
+    const uint32_t first = wf_find_question_marks(s, n);
+    uint32_t out = first;
+    uint64_t carry = 0u; // the bytes of this block that belong to a trigraph of the one before
+    bool writable = false;
+    for (uint32_t i = first; i < n; i += 64u)
+    {
+        const __m512i v0 = _mm512_loadu_si512(s + i);
+        const __m512i v2 = _mm512_loadu_si512(s + i + 2u);
+        const uint64_t pairs = _mm512_cmpeq_epi8_mask(v0, v_mark) & _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(s + i + 1u), v_mark);
+        const uint64_t starts = _mm512_mask_cmpeq_epi8_mask(pairs, _mm512_permutexvar_epi8(v2, v_third), v2);
+        if (starts != 0u && !writable)
+        {
+            const uintptr_t from = (uintptr_t)(s + i) & ~(uintptr_t)4095u;
+#if BUSTER_WF_ENABLE_TRACE
+            const bool ask = !wf_test_no_trigraph_memory;
+#else
+            const bool ask = true;
+#endif
+            writable = ask && wf_sys_mprotect((void*)from, (uintptr_t)(s + n) - from, PROT_READ | PROT_WRITE) == 0;
+            if (!writable)
+            {
+                // The text stays as it is, since nothing may be written to a mapping.
+                wf_fail_cold(eng, "no memory to replace the trigraphs in");
+                out = n;
+                break;
+            }
+        }
+        const uint32_t left = n - i;
+        const uint64_t keep = (left < 64u ? (UINT64_C(1) << left) - 1u : UINT64_MAX) & ~(carry | starts << 1u | starts << 2u);
+        if (writable)
+        {
+            const __m512i text = _mm512_mask_permutexvar_epi8(v0, starts, v2, v_meant);
+            const uint32_t count = (uint32_t)__builtin_popcountll(keep);
+            const __mmask64 to = count < 64u ? (UINT64_C(1) << count) - 1u : UINT64_MAX;
+            _mm512_mask_storeu_epi8(s + out, to, _mm512_maskz_compress_epi8(keep, text));
+            out += count;
+        }
+        else
+        {
+            out += left < 64u ? left : 64u;
+        }
+        carry = starts >> 63u | starts >> 62u;
+    }
+    if (out < n)
+    {
+        memset(s + out, 0, n - out);
+    }
+    return out;
+}
+#endif
+
 // A string token points at the opening quote. Lowering reads the preceding
 // bytes for a wide prefix and its identifier boundary. Give copied literals
 // their own boundary, even when reusing an arena with dirty alignment gaps.
@@ -13115,6 +13210,79 @@ static void wf_hdr_fd_done(WfEngine* eng, int fd)
     }
 }
 
+// Reads all that is left of FD, at most CAP bytes. False on an error, or if there is more.
+BUSTER_WF_COLD
+static bool wf_read_fd_until_eof_cold(int fd, uint8_t* dst, uint64_t cap, uint64_t* out_got)
+{
+    uint64_t got = 0u;
+    bool ok = true;
+    while (got < cap)
+    {
+        const long r = wf_sys_read_raw(fd, dst + got, (size_t)(cap - got));
+        if (r == -EINTR)
+        {
+            continue;
+        }
+        if (r < 0)
+        {
+            ok = false;
+            break;
+        }
+        if (r == 0)
+        {
+            break;
+        }
+        got += (uint64_t)r;
+    }
+    if (ok && got == cap)
+    {
+        uint8_t extra = 0u;
+        long r = 0;
+        do
+        {
+            r = wf_sys_read_raw(fd, &extra, 1u);
+        }
+        while (r == -EINTR);
+        if (r != 0)
+        {
+            ok = false;
+        }
+    }
+    *out_got = got;
+    return ok;
+}
+
+// Reads the header FD, a pipe or the like without a size, to its end (#6517). Returns where its text is, and its length in OUT_LEN.
+// It is read beside the arena first, since how much room it takes shows at its end, and a small unit's arena has less than that.
+BUSTER_WF_COLD
+static uint32_t wf_pp_read_stream_cold(WfEngine* eng, int fd, const char* full_path, uint32_t* out_len)
+{
+    const uint64_t cap = (uint64_t)BUSTER_WF_VFS_ARENA_BASE - 8192u;
+    void* const map = mmap(NULL, (size_t)cap, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    uint64_t got = 0u;
+    uint32_t start = 0u;
+    if (map != MAP_FAILED && wf_read_fd_until_eof_cold(fd, (uint8_t*)map, cap, &got))
+    {
+        start = wf_src_arena_alloc_cold(eng, (uint32_t)got + 64u + BUSTER_WF_SRC_PAD);
+        if (!eng->failed)
+        {
+            start = (start + 63u) & ~63u;
+            memcpy(eng->src_arena + start, map, (size_t)got);
+            memset(eng->src_arena + start + got, 0, BUSTER_WF_SRC_PAD);
+        }
+    }
+    else
+    {
+        wf_fail_named_cold(eng, full_path, " could not be read");
+    }
+    if (map != MAP_FAILED)
+    {
+        (void)munmap(map, (size_t)cap);
+    }
+    *out_len = (uint32_t)got;
+    return start;
+}
+
 BUSTER_WF_WARM_FE
 static uint64_t wf_pp_push_fd_cold(
     WfEngine* eng, int fd, const struct stat* st, const char* full_path, uint32_t dir_idx, uint64_t resume_pos, bool allow_replay,
@@ -13208,7 +13376,17 @@ static uint64_t wf_pp_push_fd_cold(
                                 }
                             }
                         }
-                        if (!mapped_inc)
+                        if (BUSTER_UNLIKELY(!S_ISREG(st->st_mode)))
+                        {
+                            start = wf_pp_read_stream_cold(eng, fd, full_path, &got);
+                            wf_hdr_fd_done(eng, fd);
+                            if (eng->failed)
+                            {
+                                result = resume_pos;
+                                done = true;
+                            }
+                        }
+                        else if (!mapped_inc)
                         {
                             start = wf_vfs_arena_alloc_cold(eng, fsz + BUSTER_WF_SRC_PAD, 64u);
                             if (start == 0u)
@@ -13232,6 +13410,12 @@ static uint64_t wf_pp_push_fd_cold(
                                     }
                                     if (r <= 0)
                                     {
+                                        if (r < 0)
+                                        {
+                                            wf_fail_named_cold(eng, full_path, " could not be read");
+                                            result = resume_pos;
+                                            done = true;
+                                        }
                                         break;
                                     }
                                     got += (uint32_t)r;
@@ -13247,6 +13431,11 @@ static uint64_t wf_pp_push_fd_cold(
                             got -= bom;
 #if BUSTER_WF_CXX
                             cxx_normalise(eng, &start, &got);
+#else
+                            if (BUSTER_UNLIKELY(eng->pp_strict_ansi))
+                            {
+                                got = wf_replace_trigraphs_cold(eng, eng->src_arena + start, got);
+                            }
 #endif
                             plen = (uint32_t)strlen(full_path);
                             poff = start >= BUSTER_WF_VFS_BASE(eng)
@@ -26648,12 +26837,37 @@ static void wf_pp_seed_cli_predefs_cold(WfEngine* eng)
         {
             const char* const d = eng->cli_defines[i];
             const char* const eq = strchr(d, '=');
-            char line[1024];
             const char* const value = eq != NULL ? eq + 1 : "1";
-            uint32_t used = wf_str_put(line, (uint32_t)sizeof(line), 0u, d, eq != NULL ? (uint32_t)(eq - d) : (uint32_t)strlen(d));
-            used = wf_str_put(line, (uint32_t)sizeof(line), used, " ", 1u);
-            (void)wf_str_put(line, (uint32_t)sizeof(line), used, value, (uint32_t)strlen(value));
-            wf_pp_define_cstr_line_cold(eng, line);
+            const uint32_t name_len = eq != NULL ? (uint32_t)(eq - d) : (uint32_t)strlen(d);
+            const uint32_t value_len = (uint32_t)strlen(value);
+            // A definition may be as long as an argument, 128 KiB on Linux. A long one is put together in the arena (#6575).
+            uint8_t near_line[1024u + BUSTER_WF_SRC_PAD];
+            uint8_t* line = near_line;
+            const uint64_t length = (uint64_t)name_len + 1u + value_len;
+            if (length >= 1024u)
+            {
+                const uint32_t room = length < BUSTER_WF_VFS_ARENA_BASE ? (uint32_t)length + BUSTER_WF_SRC_PAD : BUSTER_WF_VFS_ARENA_BASE;
+                const uint32_t at = wf_vfs_arena_alloc_cold(eng, room, 64u);
+                line = eng->src_arena + at;
+                if (at == 0u)
+                {
+                    wf_fail_cold(eng, "no memory for a -D definition");
+                }
+            }
+            if (!eng->failed)
+            {
+                memcpy(line, d, name_len);
+                line[name_len] = ' ';
+                memcpy(line + name_len + 1u, value, value_len);
+                memset(line + length, 0, BUSTER_WF_SRC_PAD);
+#if !BUSTER_WF_CXX
+                if (BUSTER_UNLIKELY(eng->pp_strict_ansi))
+                {
+                    (void)wf_replace_trigraphs_cold(eng, line, (uint32_t)length);
+                }
+#endif
+                wf_pp_define_cstr_line_cold(eng, (const char*)line);
+            }
         }
 
         // Apply CLI -U undefines:

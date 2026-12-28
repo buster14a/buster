@@ -58,9 +58,14 @@ static inline ssize_t wf_sys_read(int fd, void* buffer, size_t count)
     return (ssize_t)wf_sys_result(wf_sys_read_raw(fd, buffer, count));
 }
 
+static inline long wf_sys_pread_raw(int fd, void* buffer, size_t count, off_t offset)
+{
+    return wf_sys_call6(SYS_pread64, fd, (long)buffer, (long)count, (long)offset, 0, 0);
+}
+
 static inline ssize_t wf_sys_pread(int fd, void* buffer, size_t count, off_t offset)
 {
-    return (ssize_t)wf_sys_result(wf_sys_call6(SYS_pread64, fd, (long)buffer, (long)count, (long)offset, 0, 0));
+    return (ssize_t)wf_sys_result(wf_sys_pread_raw(fd, buffer, count, offset));
 }
 
 static inline long wf_sys_write_raw(int fd, const void* buffer, size_t count)

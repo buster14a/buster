@@ -2100,6 +2100,8 @@ static bool b1_run_refusals(void)
         "int r_member_of_stored_pointer(struct P *p) { return p->k.a; }\n"
         "void r_member_of_int(int x) { x.a = 1; }\n"
         "int r_member_through_int_pointer(int *p) { return p->a; }\n"
+        "int r_null_by_builtin(int c, int x, int *p) { return *(c ? p : (void *)__builtin_constant_p(x)); }\n"
+        "void *k_null_by_builtin(int c, int x, void *p) { return c ? p : (void *)__builtin_constant_p(x); }\n"
         "int k_struct_cast(struct P p) { return ((struct P)p).k->a; }\n"
         "int r_quad_and(Q a, Q b) { return a && b; }\n"
         "Q r_quad_pass(Q a) { return a; }\n";
@@ -2109,9 +2111,9 @@ static bool b1_run_refusals(void)
                                            "r_vla_extents", "r_vla_rows", "r_vla_block", "r_vla_goto", "r_vla_computed", "r_vla_clause", "r_vla_do", "r_vla_while", "r_vla_else", "r_vla_address", "r_vla_typeof", "r_vla_parameter", "r_vla_entry",
                                            "r_vla_sizeof", "r_vla_pointer",  "r_quad_and",   "r_quad_pass",
                                            "r_vector_not", "r_vector_designated", "r_builtin",
-                                           "r_union_cast", "r_member_of_pointer", "r_member_of_stored_pointer", "r_member_of_int", "r_member_through_int_pointer" };
+                                           "r_union_cast", "r_member_of_pointer", "r_member_of_stored_pointer", "r_member_of_int", "r_member_through_int_pointer", "r_null_by_builtin" };
     static const char* const built[] = { "k_near",      "k_straddles", "k_straddling_store", "k_atomic", "k_atomic_bool", "k_attribute", "k_aligned", "k_alignas",
-                                         "k_aligned_typedef", "k_empty_asm", "k_builtin", "k_vla", "k_vla_goto", "k_vla_block", "k_proto", "k_proto_later", "k_vector", "k_vector_list", "k_vector_asm", "k_vector_builtin", "k_struct_cast" };
+                                         "k_aligned_typedef", "k_empty_asm", "k_builtin", "k_vla", "k_vla_goto", "k_vla_block", "k_proto", "k_proto_later", "k_vector", "k_vector_list", "k_vector_asm", "k_vector_builtin", "k_struct_cast", "k_null_by_builtin" };
     const uint32_t refused_count = (uint32_t)(sizeof(refused) / sizeof(refused[0]));
     const uint32_t built_count = (uint32_t)(sizeof(built) / sizeof(built[0]));
     bool ok = true;
@@ -2191,7 +2193,9 @@ static const char b1_qualifier_objects[] =
     "extern volatile unsigned char vb;\n"
     "extern _Atomic _Bool ab;\n"
     "extern _Atomic float af;\n"
-    "extern _Atomic int aa[4];\n";
+    "extern _Atomic int aa[4];\n"
+    "volatile int* vf(int);\n"
+    "volatile int* vg(int);\n";
 
 static const B1QualifierCase b1_qualifier_cases[] = {
     { "load", "int @(void) { return vi; }", "load i32 volatile", NULL },
@@ -2277,6 +2281,38 @@ static const B1QualifierCase b1_qualifier_cases[] = {
     { "member_of_body_read_twice", "int @(struct T* p) { return p->v + p->w; }", "load i32 volatile, load i32", NULL },
     { "members_again", "int @(struct R* p) { return p->a + p->p + p->a + p->p; }", "load i32 volatile, load i32, load i32 volatile, load i32", NULL },
     { "members_of_object", "int @(void) { return r.a + r.p + r.a + r.p; }", "load i32 volatile, load i32, load i32 volatile, load i32", NULL },
+    // A `?:` with a pointer arm points to a type with the qualifiers of both arms' (C17 6.5.15p6, #6148).
+    { "address_and_back", "int @(void) { return *&vi; }", "load i32 volatile", NULL },
+    { "address_of_member", "int @(volatile struct M* p) { return *&p->m; }", "load i32 volatile", NULL },
+    { "address_stepped", "int @(int i) { return *(&vs[1] + i); }", "load i16 volatile", NULL },
+    { "address_of_field", "int @(struct M* p) { return *&p->v; }", "load i8 volatile", NULL },
+    { "address_plain", "int @(void) { return *&pi; }", "load i32", NULL },
+    { "address_of_function", "int @(int c) { return *(&vf)(c); }", "load i32 volatile", NULL },
+    { "arm_volatile_first", "int @(int c) { return *(c ? &vi : &pi); }", "load i32 volatile", NULL },
+    { "arm_volatile_second", "int @(int c) { return *(c ? &pi : &vi); }", "load i32 volatile", NULL },
+    { "arm_parameters", "int @(int c, int* p, volatile int* q) { return *(c ? p : q); }", "load i32 volatile", NULL },
+    { "arm_null", "int @(int c, volatile int* q) { return *(c ? q : 0); }", "load i32 volatile", NULL },
+    { "arm_null_first", "int @(int c, volatile int* q) { return *(c ? (void*)0 : q); }", "load i32 volatile", NULL },
+    { "arm_condition", "int @(volatile int* p, int* q) { return *(p ?: q); }", "load i32 volatile", NULL },
+    { "arm_condition_plain", "int @(int* p, volatile int* q) { return *(p ?: q); }", "load i32 volatile", NULL },
+    { "arm_known", "int @(int* p, volatile int* q) { return *(1 ? p : q) + *(0 ? q : p); }", "load i32 volatile, load i32 volatile", NULL },
+    { "arm_nested", "int @(int c, int d, int* p, volatile int* q) { return *(c ? p : d ? q : p); }", "load i32 volatile", NULL },
+    { "arm_of_arrays", "int @(int c, short* p) { return (c ? vs : p)[1]; }", "load i16 volatile", NULL },
+    { "arm_member", "int @(int c, struct M* p, volatile struct M* q) { return (c ? p : q)->m; }", "load i32 volatile", NULL },
+    { "arm_through_two", "int @(int c, volatile int** p, volatile int** q) { return **(c ? p : q); }", "load ptr, load i32 volatile", NULL },
+    { "arm_rows", "int @(int c, volatile int (*p)[3], volatile int (*q)[3]) { return (*(c ? p : q))[1]; }", "load i32 volatile", NULL },
+    { "arm_functions", "int @(int c) { return *(c ? vf : vg)(c); }", "load i32 volatile", NULL },
+    { "arm_store", "void @(int c, volatile int* q) { *(c ? q : &pi) = 1; }", "store i32 volatile", NULL },
+    { "arm_plain", "int @(int c, int* p, const int* q) { return *(c ? p : q); }", "load i32", NULL },
+    { "arm_cast_away", "int @(int c, volatile int* p) { return *(int*)(c ? p : &vi); }", "load i32", NULL },
+    { "typeof", "int @(int* p) { __typeof__(vi)* q = p; return *q; }", "load i32 volatile", NULL },
+    { "typeof_pointer", "int @(int* p) { __typeof__(&vi) q = p; return *q; }", "load i32 volatile", NULL },
+    { "typeof_two", "int @(volatile int** p) { __typeof__(*p)* q = p; return **q; }", "load ptr, load i32 volatile", NULL },
+    { "typeof_volatile_pointer", "int @(int** p) { __typeof__(int* volatile)* q = p; return **q; }", "load ptr volatile, load i32", NULL },
+    { "typeof_array", "int @(int i) { __typeof__(vs)* q = &vs; return (*q)[i]; }", "load i16 volatile", NULL },
+    { "typeof_cast", "int @(int* p) { return *(__typeof__(vi)*)p; }", "load i32 volatile", NULL },
+    { "typeof_qualified", "int @(int* p) { const __typeof__(vi)* q = p; return *q; }", "load i32 volatile", NULL },
+    { "typeof_plain", "int @(int* p) { __typeof__(pi)* q = p; return *q; }", "load i32", NULL },
     // #6229: the qualifier is lost with the optimizer's own type of the expression.
     { "anonymous_members", "int @(struct R* p) { return p->u + p->q + p->u; }", "load i32 volatile, load i32, load i32 volatile", "load i32, load i32, load i32" },
     { "anonymous_members_of_object", "int @(void) { return r.u + r.q + r.u; }", "load i32 volatile, load i32, load i32 volatile", "load i32, load i32, load i32" },
@@ -2291,14 +2327,7 @@ static const B1QualifierCase b1_qualifier_cases[] = {
     { "volatile_member_pointer", "int @(struct C* p) { return *p->r; }", "load ptr volatile, load i32", "load ptr, load i32" },
     { "object_member_array", "int @(int i) { return vm.a[i]; }", "load i32 volatile", "load i32" },
     { "element_of_typedef", "int @(int i) { return vr[i]; }", "load i32 volatile", "load i32" },
-    { "address_and_back", "int @(void) { return *&vi; }", "load i32 volatile", "load i32" },
-    { "address_of_member", "int @(volatile struct M* p) { return *&p->m; }", "load i32 volatile", "load i32" },
-    { "arm_volatile_first", "int @(int c) { return *(c ? &vi : &pi); }", "load i32 volatile", "load i32" },
-    { "arm_volatile_second", "int @(int c) { return *(c ? &pi : &vi); }", "load i32 volatile", "load i32" },
-    { "arm_parameters", "int @(int c, int* p, volatile int* q) { return *(c ? p : q); }", "load i32 volatile", "load i32" },
-    { "arm_null", "int @(int c, volatile int* q) { return *(c ? q : 0); }", "load i32 volatile", "load i32" },
     { "local_array", "int @(int i) { volatile int l[2]; l[0] = 1; l[1] = 2; return l[i]; }", "store i32 volatile, store i32 volatile, load i32 volatile", "store i32, store i32, load i32" },
-    { "typeof", "int @(int* p) { __typeof__(vi)* q = p; return *q; }", "load i32 volatile", "load i32" },
     { "compound_literal", "int @(int i) { return (volatile int[]){ 1, 2 }[i]; }", "store i32 volatile, store i32 volatile, load i32 volatile", "store i32, store i32, load i32" },
     { "struct_copy_from", "void @(volatile struct P* p, struct P* q) { *q = *p; }", "memcpy volatile", "memcpy" },
     { "builtin_volatile", "int @(volatile int* p) { return __atomic_load_n(p, __ATOMIC_RELAXED); }", "atomic.load i32 volatile relaxed", "atomic.load i32 relaxed" },
@@ -3455,10 +3484,10 @@ static bool b1_run_label_diff_refusal(void)
     return ok;
 }
 
-// Suite 1i: a compare-exchange ends its block and needs two more (#6259). 300 in a function are more than the 512 that one is given at
-// first, so B1 gives up in the middle and lowers it again with more room. In the first unit the second of an exchange's two blocks is
-// the one that is missing, and in the other, whose `?:` makes three, the first. Each has builders of its own: they keep what they get.
-static bool b1_run_exchange_room(void)
+// Suite 1i: retries with more room. Each compare-exchange needs two more blocks (#6259), so 300 exceed the initial 512.
+// The first unit runs out on the second block of an exchange. In the next, the three blocks of `?:` shift that to the first.
+// Give each unit its own builders since they keep their enlarged buffers.
+static bool b1_run_capacity_retries(void)
 {
 #define BUSTER_B1_EXCHANGES(BEFORE)                                                                          \
     "#define E __atomic_compare_exchange_n(p, p, *p + 1, 0, 5, 5),\n"                                        \
@@ -3467,17 +3496,54 @@ static bool b1_run_exchange_room(void)
     "int many(int* p) { return " BEFORE " E100 E100 E100 *p; }\n"                                            \
     "int main(void) { int x = 5; int was = 4; int n = many(&x) + x; /* 610 */\n"                             \
     "                 n += __atomic_compare_exchange_n(&x, &was, 1, 0, 5, 5) * 1000; return n * 1000 + was; }\n"
-    static const char* const src[2] = { BUSTER_B1_EXCHANGES(""), BUSTER_B1_EXCHANGES("*p ? 1 : 2,") };
+    // Each ++*p takes eight instructions. The address of p in the final *p needs the first slot beyond the initial 8192.
+    static const char load[] =
+        "short g, *p = &g;\n"
+        "#define X ++*p,\n"
+        "#define X4 X X X X\n"
+        "#define X16 X4 X4 X4 X4\n"
+        "#define X64 X16 X16 X16 X16\n"
+        "#define X256 X64 X64 X64 X64\n"
+        "int main(void) { return X256 X256 X256 X256 *p; }\n";
+    // 480 increments of a bit-field, then loads of a field that isn't at its object's start. PAD moves where the draft ends:
+    // with two adds, at the address of g.b (the case of #6606's fix), and with none or one, at another instruction.
+    // The increments add up to 29232 and the loads to 18.
+#define BUSTER_B1_FIELD_LOADS(PAD)                                                                           \
+    "struct S { unsigned f : 7; unsigned b : 7; };\n"                                                        \
+    "struct G { int a; int b; };\n"                                                                          \
+    "static struct G g = { 1, 3 };\n"                                                                        \
+    "#define B r += ++s->b;\n"                                                                               \
+    "#define B10 B B B B B B B B B B\n"                                                                      \
+    "#define B80 B10 B10 B10 B10 B10 B10 B10 B10\n"                                                          \
+    "int many(struct S* s) { int r = 0; B80 B80 B80 B80 B80 B80 " PAD                                        \
+    " r += g.b + g.b + g.b + g.b + g.b + g.b; return r; }\n"                                                 \
+    "int main(void) { struct S s = { 1, 2 }; return many(&s); }\n"
+    static const struct
+    {
+        const char* name;
+        const char* src;
+        uint32_t functions;
+        int result;
+    } cases[] = {
+        { "exchange_second_block", BUSTER_B1_EXCHANGES(""), 2u, 610305 },
+        { "exchange_first_block", BUSTER_B1_EXCHANGES("*p ? 1 : 2,"), 2u, 610305 },
+        { "load_after_full_draft", load, 1u, 1024 },
+        { "field_load_after_full_draft", BUSTER_B1_FIELD_LOADS(""), 2u, 29250 },
+        { "field_load_one_add_later", BUSTER_B1_FIELD_LOADS("r = r + 1;"), 2u, 29251 },
+        { "field_load_two_adds_later", BUSTER_B1_FIELD_LOADS("r = r + 1; r = r + 1;"), 2u, 29252 },
+    };
+#undef BUSTER_B1_FIELD_LOADS
 #undef BUSTER_B1_EXCHANGES
     bool ok = true;
-    for (uint32_t u = 0u; u < 2u && ok; u += 1u)
+    for (uint32_t u = 0u; u < sizeof(cases) / sizeof(cases[0]) && ok; u += 1u)
     {
+        const char* const name = cases[u].name;
         WfOptModule mod;
         WfOptSsaBuilder ssa;
         WfOptIrArena scratch;
         if (!wf_opt_mod_init(&mod, UINT64_C(8) << 20) || !wf_opt_ssa_init(&ssa, UINT64_C(4) << 20) || !wf_opt_ir_arena_init(&scratch, UINT64_C(4) << 20))
         {
-            fprintf(stderr, "FAIL [exchange_room]: allocation failed\n");
+            fprintf(stderr, "FAIL [%s]: allocation failed\n", name);
             ok = false;
         }
         else
@@ -3486,13 +3552,14 @@ static bool b1_run_exchange_room(void)
             WfOptInterpResult r;
             memset(&st, 0, sizeof(st));
             memset(&r, 0, sizeof(r));
-            const bool built = b1_compile_and_build_mem("exchange_room", src[u], &mod, &ssa, &st) && wf_opt_verify_module(&scratch, &mod).ok;
-            ok = built && st.refused_fns == 1u && st.refusal_counts[WF_B1_REFUSE_CAP_EXCEEDED] == 1u && mod.func_count == 2u &&
-                 b1_run_interp_main(&mod, "exchange_room", &r) && r.exit_code == 610305;
+            const bool built = b1_compile_and_build_mem(name, cases[u].src, &mod, &ssa, &st) && wf_opt_verify_module(&scratch, &mod).ok;
+            ok = built && st.refused_fns == 1u && st.refusal_counts[WF_B1_REFUSE_CAP_EXCEEDED] == 1u && mod.func_count == cases[u].functions &&
+                 b1_run_interp_main(&mod, name, &r) && r.exit_code == cases[u].result;
             if (!ok)
             {
-                fprintf(stderr, "FAIL [exchange_room]: unit %u: %u refusals, %u of them for room, %u functions, main returns %d (want 1, 1, 2, 610305)%s\n", u, st.refused_fns,
-                        st.refusal_counts[WF_B1_REFUSE_CAP_EXCEEDED], mod.func_count, r.exit_code, built ? "" : ", and the unit isn't built or verified");
+                fprintf(stderr, "FAIL [%s]: %u refusals, %u of them for room, %u functions, main returns %d (want 1, 1, %u, %d)%s\n", name, st.refused_fns,
+                        st.refusal_counts[WF_B1_REFUSE_CAP_EXCEEDED], mod.func_count, r.exit_code, cases[u].functions, cases[u].result,
+                        built ? "" : ", and the unit isn't built or verified");
             }
             wf_opt_interp_result_destroy(&r);
             wf_opt_ir_arena_destroy(&scratch);
@@ -3502,7 +3569,7 @@ static bool b1_run_exchange_room(void)
     }
     if (ok)
     {
-        printf("[exchange_room] PASS (300 exchanges, refused at the first and at the second of an exchange's blocks, are lowered again and right)\n");
+        printf("[capacity_retries] PASS (both exchange blocks, and loads of a global and of its field with a full instruction buffer)\n");
     }
     return ok;
 }
@@ -4454,7 +4521,7 @@ int main(int argc, char** argv)
         {
             all_ok = false;
         }
-        if (!b1_run_exchange_room())
+        if (!b1_run_capacity_retries())
         {
             all_ok = false;
         }

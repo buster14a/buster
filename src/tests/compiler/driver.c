@@ -5853,6 +5853,19 @@ int main(int argc, char** argv)
                                                             {
                                                                 no_write = true;
                                                             }
+                                                            else if (strcmp(a, "--no-trigraph-memory") == 0)
+                                                            {
+#if BUSTER_WF_ENABLE_TRACE
+                                                                wf_test_no_trigraph_memory = true;
+#endif
+                                                            }
+                                                            else if (strcmp(a, "--short-read") == 0 && i + 1 < argc)
+                                                            {
+                                                                i += 1;
+#if BUSTER_WF_ENABLE_TRACE
+                                                                wf_test_short_read = (uint32_t)strtoul(argv[i], NULL, 10);
+#endif
+                                                            }
                                                             else if (strcmp(a, "--short-write") == 0 && i + 1 < argc)
                                                             {
                                                                 i += 1;
