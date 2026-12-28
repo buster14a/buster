@@ -632,6 +632,9 @@ static EncText enc_print(const WfOptPhysMop* m, uint32_t chunk, bool evex)
         case WF_MOP2_CALL_REL:
             t = enc_fmt("callq %s@PLT", enc_sym_names[(uint32_t)m->imm32 % BUSTER_WF_ENC_TEST_SYMS]);
             break;
+        case WF_MACH_JMP_REL:
+            t = enc_fmt("jmp %s@PLT", enc_sym_names[(uint32_t)m->imm32 % BUSTER_WF_ENC_TEST_SYMS]);
+            break;
         case WF_MOP2_CALL_IND:
             t = enc_fmt("callq *%s", enc_rm(m, m->src0_reg, m->src1_reg, 8u).s);
             break;
@@ -1697,7 +1700,7 @@ static void enc_build_ops(EncStream* s, uint32_t draws)
     {
         WfOptPhysMop call;
         memset(&call, 0, sizeof(call));
-        call.op = WF_MOP2_CALL_REL;
+        call.op = (k & 1u) == 0u ? WF_MOP2_CALL_REL : WF_MACH_JMP_REL;
         call.dst_reg = 0u;
         call.src0_reg = BUSTER_WF_ENC_TEST_NONE;
         call.src1_reg = BUSTER_WF_ENC_TEST_NONE;

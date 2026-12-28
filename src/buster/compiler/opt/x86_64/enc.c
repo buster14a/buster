@@ -224,6 +224,7 @@ enum WfOptEncF
     X(RET, 0, 0xC3, 0, WF_ED_NOMEM, 0) \
     X(UD2, WF_EA_0F, 0x0B, 0, WF_ED_NOMEM, 0) \
     X(CALL, 0, 0xE8, 0, WF_ED_ID | WF_ED_NOMEM, 0) \
+    X(JMP_REL, 0, 0xE9, 0, WF_ED_ID | WF_ED_NOMEM, 0) \
     X(CALL_IND, 0, 0xFF, WF_ES_M_S0, 0, WF_EF_RM | WF_EF_2) \
     X(JMP_IND, 0, 0xFF, WF_ES_M_S0, 0, WF_EF_RM | WF_EF_4) \
     X(JMP, 0, 0xEB, 0, WF_ED_IB | WF_ED_NOMEM, 0) \
@@ -375,6 +376,7 @@ static const uint8_t wf_enc_delta[128] __attribute__((aligned(64))) = {
     X(WF_MOP2_STORE, ST8, WF_ER_MEM) \
     X(WF_MOP2_STORE_MI, STI8, WF_ER_WIDTH) \
     X(WF_MOP2_CALL_REL, CALL, WF_ER_NONE) \
+    X(WF_MACH_JMP_REL, JMP_REL, WF_ER_NONE) \
     X(WF_MOP2_CALL_IND, CALL_IND, WF_ER_NONE) \
     X(WF_MOP2_JMP, JMP, WF_ER_NONE) \
     X(WF_MOP2_JCC, JCC, WF_ER_NONE) \
@@ -810,7 +812,8 @@ static __attribute__((noinline)) bool wf_opt_enc_lanes(const WfOptEncJob* job, W
 
         const uint64_t jcc = _mm512_cmpeq_epi8_mask(op, _mm512_set1_epi8(WF_MOP2_JCC));
         const uint64_t branches = jcc | k_label | _mm512_cmpeq_epi8_mask(op, _mm512_set1_epi8(WF_MOP2_JMP));
-        const uint64_t relocated = (k_sym & ~k_label) | _mm512_cmpeq_epi8_mask(op, _mm512_set1_epi8(WF_MOP2_CALL_REL));
+        const uint64_t relocated = (k_sym & ~k_label) | _mm512_cmpeq_epi8_mask(op, _mm512_set1_epi8(WF_MOP2_CALL_REL)) |
+                                   _mm512_cmpeq_epi8_mask(op, _mm512_set1_epi8((char)WF_MACH_JMP_REL));
         w->batch_br[batch] = nbr;
         w->batch_bm[batch] = branches;
         w->batch_jm[batch] = jcc;
@@ -2106,7 +2109,7 @@ static __attribute__((noinline)) void wf_opt_enc_places(const WfOptEncJob* job, 
             rel->offset = job->text_base + field;
             rel->sym_idx = (uint32_t)m->imm32;
             rel->addend = m->disp - (tpoff ? 0 : 4);
-            rel->type = m->op == WF_MOP2_CALL_REL ? BUSTER_WF_ENC_RELOC_PLT32
+            rel->type = m->op == WF_MOP2_CALL_REL || m->op == WF_MACH_JMP_REL ? BUSTER_WF_ENC_RELOC_PLT32
                         : tpoff                   ? BUSTER_WF_ENC_RELOC_TPOFF32
                                                   : BUSTER_WF_ENC_RELOC_PC32;
             rel += 1;
@@ -2184,7 +2187,7 @@ static __attribute__((noinline)) void wf_opt_enc_places_aligned(const WfOptEncJo
             rel->offset = job->text_base + field;
             rel->sym_idx = (uint32_t)m->imm32;
             rel->addend = m->disp - (tpoff ? 0 : 4);
-            rel->type = m->op == WF_MOP2_CALL_REL ? BUSTER_WF_ENC_RELOC_PLT32
+            rel->type = m->op == WF_MOP2_CALL_REL || m->op == WF_MACH_JMP_REL ? BUSTER_WF_ENC_RELOC_PLT32
                         : tpoff                   ? BUSTER_WF_ENC_RELOC_TPOFF32
                                                   : BUSTER_WF_ENC_RELOC_PC32;
             rel += 1;

@@ -28,6 +28,7 @@
 //   - cc_scale's low nibble: the condition of SETCC, CMOVCC and JCC, or the source width in bytes of ZEXT, SEXT,
 //     SITOFP, FPTOSI, FPEXT and FPTRUNC.
 //   - JMP and JCC: the target label in disp. JCC falls through to the next op.
+//   - CALL_REL and JMP_REL: the symbol in imm32, with a PLT32 relocation. Neither is a relaxable branch.
 //   - Widths below 4 of MOV, ADD, SUB, AND, OR, XOR, MUL, SHL, NEG, NOT and CMOV compute in 32 bits: B2 leaves the
 //     bits above an i8's or i16's width undefined. Loads of 1 and 2 bytes zero-extend.
 //   - The ops from BUSTER_WF_VI_OP on are AVX, AVX-512 and mask instructions, whose fields compiler/opt/x86_64/mop_vec.h
@@ -83,10 +84,11 @@ enum WfOptMachOp
     WF_MACH_PUNPCKLQDQ = 147, // dst = src0.lo : src1.lo
     WF_MACH_PSHUFD = 148,     // dst = shuffle(src0, disp)
     WF_MACH_PCLMULQDQ = 149,  // dst = pclmulqdq(dst, src1 | mem16, imm8); needs BUSTER_WF_ISA_PCLMUL
-    WF_MACH_TZCNT = 150,      // dst = tzcnt(src0 | mem); width 4 or 8; needs BUSTER_WF_ISA_BMI
-    WF_MACH_LZCNT = 151,      // dst = lzcnt(src0 | mem); width 4 or 8; needs BUSTER_WF_ISA_LZCNT
-    WF_MACH_POPCNT = 152,     // dst = popcnt(src0 | mem); width 4 or 8; needs BUSTER_WF_ISA_POPCNT
-    WF_MACH_OP_LIMIT = 153,
+    WF_MACH_JMP_REL = 150,    // sibling call, E9 rel32
+    WF_MACH_TZCNT = 151,      // dst = tzcnt(src0 | mem); width 4 or 8; needs BUSTER_WF_ISA_BMI
+    WF_MACH_LZCNT = 152,      // dst = lzcnt(src0 | mem); width 4 or 8; needs BUSTER_WF_ISA_LZCNT
+    WF_MACH_POPCNT = 153,     // dst = popcnt(src0 | mem); width 4 or 8; needs BUSTER_WF_ISA_POPCNT
+    WF_MACH_OP_LIMIT = 154,
 };
 _Static_assert((uint32_t)WF_MOP2_OP_COUNT <= (uint32_t)WF_MACH_XOR_ZERO && WF_MACH_OP_LIMIT <= 192, "the opcode tables hold 128 + 64 ops");
 

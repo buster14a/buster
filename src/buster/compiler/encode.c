@@ -1549,7 +1549,7 @@ static void wf_eh_note_event_cold(WfEngine* eng, uint32_t text_off, uint8_t kind
             .kind = kind,
             .reg = reg,
             .src_reg = src_reg,
-            .pad = 0u,
+            .exit_size = 0u,
         };
         eng->eh_event_count += 1u;
     }
@@ -2989,12 +2989,17 @@ static inline __attribute__((always_inline)) uint32_t wf_eh_build_special_impl(c
     {
         const WfEhEvent ev = eng->eh_events[i];
         const uint32_t ev_off = ev.text_off - value;
-        if (ev.kind == WF_EH_EV_RET_MID && ev_off >= pc && ev_off + 1u < size)
+        if (ev.kind == WF_EH_EV_RET_MID && ev_off >= pc && ev_off + ev.exit_size < size)
         {
             has_explicit_ret = true;
             n = wf_eh_step_adv(dst, n, ev_off - pc, write);
             n = wf_eh_step_vec16(dst, n, wf_eh_mid_ret_cfi[assigned], 7u + assigned, write);
-            pc = ev_off + 1u;
+            // The one-byte ret and the longer sibling jumps all have the caller's row for the whole instruction.
+            if (write)
+            {
+                dst[n - 2u] = (uint8_t)(0x40u | ev.exit_size);
+            }
+            pc = ev_off + ev.exit_size;
         }
         else if (ev.kind == WF_EH_EV_RET_END && ev_off >= pc && ev_off < size)
         {

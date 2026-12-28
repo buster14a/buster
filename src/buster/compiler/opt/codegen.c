@@ -580,7 +580,7 @@ static void wf_opt_codegen_record_eh(WfEngine* eng, const WfOptEmitOut* emit, co
     uint32_t n = 0u;
     if (emit->no_end_ret)
     {
-        buf[n++] = (WfEhEvent){ .text_off = start, .kind = (uint8_t)WF_EH_EV_NO_END_RET, .reg = 0u, .src_reg = 0u, .pad = 0u };
+        buf[n++] = (WfEhEvent){ .text_off = start, .kind = (uint8_t)WF_EH_EV_NO_END_RET };
     }
     for (uint32_t i = 0u; i < emit->eh_event_count; i += 1u)
     {
@@ -588,8 +588,10 @@ static void wf_opt_codegen_record_eh(WfEngine* eng, const WfOptEmitOut* emit, co
         const uint32_t off = wf_opt_enc_offset(job, enc, ev.op_idx, long_branches, has_align);
         if (ev.kind == WF_EMIT_EH_RET)
         {
-            const uint8_t kind = off + 1u == bytes ? (uint8_t)WF_EH_EV_RET_END : (uint8_t)WF_EH_EV_RET_MID;
-            buf[n++] = (WfEhEvent){ .text_off = start + off, .kind = kind, .reg = 0u, .src_reg = 0u, .pad = 0u };
+            // Neither ret nor a sibling jump can relax. Exclude padding before the next instruction.
+            const uint32_t len = enc->op_off[ev.op_idx + 1u] - enc->op_off[ev.op_idx];
+            const uint8_t kind = off + len == bytes ? (uint8_t)WF_EH_EV_RET_END : (uint8_t)WF_EH_EV_RET_MID;
+            buf[n++] = (WfEhEvent){ .text_off = start + off, .kind = kind, .exit_size = (uint8_t)len };
         }
         else if (off < bytes)
         {
@@ -598,7 +600,7 @@ static void wf_opt_codegen_record_eh(WfEngine* eng, const WfOptEmitOut* emit, co
                                                                     : (uint8_t)WF_EH_EV_REG_RESTORE;
             const uint8_t dreg = gpr_to_dwarf[ev.reg & 15u];
             const uint8_t dsrc = ev.kind == WF_EMIT_EH_REG_IN_REG ? gpr_to_dwarf[ev.src_reg & 15u] : 0u;
-            buf[n++] = (WfEhEvent){ .text_off = start + off, .kind = kind, .reg = dreg, .src_reg = dsrc, .pad = 0u };
+            buf[n++] = (WfEhEvent){ .text_off = start + off, .kind = kind, .reg = dreg, .src_reg = dsrc };
         }
         if (BUSTER_UNLIKELY(n == 16u))
         {

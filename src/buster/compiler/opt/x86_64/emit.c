@@ -47,6 +47,7 @@ struct WfEmit
     const WfOptB2FuncOut* b2;
     WfOptEmitOut* out;
     WfOptPhysMop* ops;
+    const WfOptPhysMop* sibling_args; // first stack argument of the block's final sibling call, or the call itself
     uint32_t* block_label;  // where a block's address leads: the block, or the stub of the computed goto's edge to it
     WfEmitStub* stubs;
     uint32_t op_count;
@@ -1197,6 +1198,20 @@ static void wf_ke_prologue(WfEmit* e)
 static void wf_ke_copy(WfEmit* e, WfOptPhysMop m);
 static void wf_ke_memory_call(WfEmit* e, WfOptPhysMop m);
 
+// Both ret and a sibling jump start with the entry stack pointer and the caller's nonvolatile registers.
+static void wf_ke_leave(WfEmit* e)
+{
+    for (uint32_t k = 0u; k < e->pushes; k += 1u)
+    {
+        if (((e->callee_mask >> wf_b2_saved_gprs[k]) & 1u) != 0u)
+        {
+            wf_ke_load(e, 8u, wf_b2_saved_gprs[k], BUSTER_WF_EMIT_RBP, -8 * (int32_t)(k + 1u));
+        }
+    }
+    wf_ke_rr(e, WF_MACH_LEAVE, 0u, BUSTER_WF_EMIT_NONE, BUSTER_WF_EMIT_NONE, BUSTER_WF_EMIT_NONE);
+    wf_ke_note_eh(e, WF_EMIT_EH_RET, 0u, 0u);
+}
+
 static void wf_ke_return(WfEmit* e, WfOptPhysMop m)
 {
     const uint8_t value = m.src0_reg;
@@ -1276,16 +1291,106 @@ static void wf_ke_return(WfEmit* e, WfOptPhysMop m)
     }
     // A wide result's upper half is the caller's.
     wf_ke_clean_uppers(e, m.width <= 16u && cls != WF_IR_ABI_VEC32 && cls != WF_IR_ABI_VEC64);
-    for (uint32_t k = 0u; k < e->pushes; k += 1u)
+    wf_ke_leave(e);
+    wf_ke_rr(e, WF_MOP2_RET, 0u, BUSTER_WF_EMIT_NONE, BUSTER_WF_EMIT_NONE, BUSTER_WF_EMIT_NONE);
+}
+
+// The IR must return exactly this call, either here or on this input of a ?: join. A register match
+// alone would also accept a conversion, a different value in the same register, or work after the call.
+static bool wf_ke_returned(const WfOptFunc* fn, uint32_t b, uint32_t call)
+{
+    const WfOptInst* const rows = fn->insts;
+    const WfOptInst term = rows[call + 1u];
+    const uint32_t value = fn->ret_ty == WF_IR_TY_VOID ? BUSTER_WF_IR_VAL_NONE : call;
+    bool ok = term.op == WF_IR_OP_RET && term.op0 == value;
+    if (term.op == WF_IR_OP_BR)
     {
-        if (((e->callee_mask >> wf_b2_saved_gprs[k]) & 1u) != 0u)
+        const WfOptBlock* const join = &fn->blocks[fn->succs[fn->blocks[b].succ_off]];
+        const uint32_t i = join->inst_off;
+        ok = join->inst_count == 1u && rows[i].op == WF_IR_OP_RET && rows[i].op0 == value;
+        if (join->inst_count == 2u && rows[i].op == WF_IR_OP_PHI2 && rows[i + 1u].op == WF_IR_OP_RET && rows[i + 1u].op0 == i)
         {
-            wf_ke_load(e, 8u, wf_b2_saved_gprs[k], BUSTER_WF_EMIT_RBP, -8 * (int32_t)(k + 1u));
+            const uint32_t input = fn->preds[join->pred_off] == b ? rows[i].op0 : rows[i].op1;
+            ok = input == call;
         }
     }
-    wf_ke_rr(e, WF_MACH_LEAVE, 0u, BUSTER_WF_EMIT_NONE, BUSTER_WF_EMIT_NONE, BUSTER_WF_EMIT_NONE);
-    wf_ke_note_eh(e, WF_EMIT_EH_RET, 0u, 0u);
-    wf_ke_rr(e, WF_MOP2_RET, 0u, BUSTER_WF_EMIT_NONE, BUSTER_WF_EMIT_NONE, BUSTER_WF_EMIT_NONE);
+    return ok;
+}
+
+// Eligible scalar SysV calls (#6538). K-RA may have copied the result to a register or a spill slot.
+// Drop only that suffix and the return edge. Keep every argument operation, including the parallel copies.
+static BUSTER_B2_OUTLINE uint32_t wf_ke_sibling(WfEmit* e, const WfOptPhysMop* m, uint32_t count)
+{
+    const WfOptFunc* const fn = e->fn;
+    const WfOptBlock* const bb = &fn->blocks[e->cur_bb];
+    const uint32_t row = bb->inst_off + bb->inst_count - 2u;
+    uint32_t end = count - 1u;
+    while (end != 0u && (m[end - 1u].op == WF_MOP2_MOV_RR || m[end - 1u].op == WF_MOP2_SPILL_STORE || m[end - 1u].op == WF_MOP2_RELOAD_LOAD))
+    {
+        end -= 1u;
+    }
+    const uint32_t skip = BUSTER_WF_IR_FN_VARIADIC | BUSTER_WF_IR_FN_RETURNS_AGG | BUSTER_WF_IR_FN_RETURNS_IN_MEMORY |
+                          BUSTER_WF_IR_FN_HAS_ADDR_TAKEN_BB | BUSTER_WF_IR_FN_HAS_INDIRECT_BR;
+    bool ok = end != 0u && m[end - 1u].cc_scale == 0u && bb->inst_count >= 2u && fn->insts[row].ty == fn->ret_ty &&
+              !wf_ir_type_is_narrow(fn->ret_ty) && (fn->flags & skip) == 0u && e->stack_align == 16u &&
+              fn->sym_id < e->mod->sym_count && (e->mod->syms[fn->sym_id].flags & BUSTER_WF_IR_SYM_RETURNS_TWICE) == 0u;
+    if (ok)
+    {
+        const WfOptPhysMop op = m[end - 1u];
+        const uint32_t sym = fn->aux[row].alias_id;
+        const bool direct = op.op == WF_MOP2_CALL_REL && fn->insts[row].op == WF_IR_OP_CALL && sym == (uint32_t)op.imm32 &&
+                            sym != fn->sym_id && sym < e->mod->sym_count && (e->mod->syms[sym].flags & BUSTER_WF_IR_SYM_RETURNS_TWICE) == 0u;
+        const bool indirect = op.op == WF_MOP2_CALL_IND && fn->insts[row].op == WF_IR_OP_CALL_IND;
+        ok = (direct || indirect) && wf_ke_returned(fn, e->cur_bb, row);
+    }
+    // Scalar stack arguments are consecutive eightbytes in increasing order. The previous call in this
+    // block has its own outgoing area. Never borrow alignment padding above the named incoming arguments.
+    uint32_t first = end - 1u;
+    if (ok && e->outgoing != 0u && wf_ir_aux_hi(fn->aux[row].imm_u64) > 6u)
+    {
+        for (uint32_t i = first; i != 0u; i -= 1u)
+        {
+            const WfOptPhysMop arg = m[i - 1u];
+            if (arg.op == WF_MOP2_CALL_REL || arg.op == WF_MOP2_CALL_IND)
+            {
+                break;
+            }
+            if (arg.op == WF_MOP2_STK_ARG)
+            {
+                first = i - 1u;
+                ok = ok && arg.disp <= e->places.end - 16 - 8;
+                if (arg.disp == 0)
+                {
+                    break;
+                }
+            }
+        }
+    }
+    e->sibling_args = ok ? m + first : NULL;
+    return ok ? end : 0u;
+}
+
+static void wf_ke_sibling_jump(WfEmit* e, WfOptPhysMop m)
+{
+    const bool direct = m.op == WF_MOP2_CALL_REL;
+    const uint8_t target = BUSTER_WF_B2_GPR_R11;
+    // wf_ke_args protects a target in an argument register. A spill or nonvolatile register must
+    // also be read before leave and the restores. No scalar argument uses r11.
+    if (!direct && (m.flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u)
+    {
+        wf_ke_load(e, 8u, target, BUSTER_WF_EMIT_RBP, m.disp - e->bias);
+    }
+    else if (!direct)
+    {
+        wf_ke_move(e, target, e->callee != BUSTER_WF_EMIT_NONE ? e->callee : m.src0_reg, 8u);
+    }
+    e->callee = BUSTER_WF_EMIT_NONE;
+    wf_ke_clean_uppers(e, true);
+    wf_ke_leave(e);
+    WfOptPhysMop jump = wf_ke_mop(direct ? WF_MACH_JMP_REL : WF_MOP2_JMP_IND, 0u, BUSTER_WF_EMIT_NONE,
+                                  direct ? BUSTER_WF_EMIT_NONE : target, BUSTER_WF_EMIT_NONE);
+    jump.imm32 = direct ? m.imm32 : 0;
+    wf_ke_push(e, jump);
 }
 
 // ---------------------------------------------------------------------------
@@ -2983,8 +3088,13 @@ static uint32_t wf_ke_one(WfEmit* e, const WfOptPhysMop* ops, uint32_t i, uint32
             next = wf_ke_args(e, ops, i, count);
             break;
         case WF_MOP2_STK_ARG:
-            wf_ke_store(e, m.src0_reg < BUSTER_WF_B2_XMM_BASE ? 8u : m.width, m.src0_reg, BUSTER_WF_EMIT_RSP, m.disp);
+        {
+            // wf_ke_params has already moved every incoming scalar to a register or a private spill.
+            const bool sibling = e->sibling_args != NULL && ops + i >= e->sibling_args;
+            wf_ke_store(e, m.src0_reg < BUSTER_WF_B2_XMM_BASE ? 8u : m.width, m.src0_reg,
+                        sibling ? BUSTER_WF_EMIT_RBP : BUSTER_WF_EMIT_RSP, sibling ? 16 + m.disp : m.disp);
             break;
+        }
         case WF_MOP2_PARAM_IN:
             wf_ke_refuse(e, "a parameter is read after other code");
             break;
@@ -3087,7 +3197,11 @@ static uint32_t wf_ke_one(WfEmit* e, const WfOptPhysMop* ops, uint32_t i, uint32
                 wf_ke_move(e, BUSTER_WF_B2_GPR_R11, m.src0_reg, 8u);
                 e->callee = BUSTER_WF_B2_GPR_R11;
             }
-            if ((m.cc_scale & BUSTER_WF_B2_CALL_KERNEL) != 0u)
+            if (e->sibling_args != NULL && next == count)
+            {
+                wf_ke_sibling_jump(e, m);
+            }
+            else if ((m.cc_scale & BUSTER_WF_B2_CALL_KERNEL) != 0u)
             {
                 // Its operands are in their registers, and K-RA has the result in rax. The kernel keeps the vector registers whole.
                 wf_ke_raw(e, 0x050Fu, 2u);
@@ -3191,12 +3305,16 @@ static void wf_ke_block(WfEmit* e, WfOptIrArena* arena, uint32_t b, uint32_t fir
     // The branch that ends the block, whose edges may have moves. One anywhere else is refused as an unknown operation.
     const WfOptPhysMop last = count > first ? m[count - 1u] : (WfOptPhysMop){ .op = WF_MOP2_NOP };
     const bool branches = last.op == WF_MOP2_JMP || last.op == WF_MOP2_JCC || last.op == WF_MOP2_JMP_TABLE;
-    const uint32_t body = count - first - (branches ? 1u : 0u);
+    const bool candidate = (last.op == WF_MOP2_RET || last.op == WF_MOP2_JMP) && count - first >= 2u &&
+                           e->b2->sibling_frame && fn->call_site_count != 0u;
+    const uint32_t sibling = candidate ? wf_ke_sibling(e, m + first, count - first) : 0u;
+    const uint32_t body = sibling != 0u ? sibling : count - first - (branches ? 1u : 0u);
     if (body != 0u)
     {
         wf_ke_ops(e, m + first, body);
+        e->sibling_args = NULL;
     }
-    if (e->refused == NULL && last.op == WF_MOP2_JMP)
+    if (e->refused == NULL && last.op == WF_MOP2_JMP && sibling == 0u)
     {
         // A block with one successor makes that edge's moves itself.
         wf_ke_edge_moves(e, blk->succ_off);

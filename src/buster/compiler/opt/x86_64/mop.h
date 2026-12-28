@@ -554,6 +554,7 @@ struct WfOptB2FuncOut
     WfOptMop* vmops;
     uint32_t vmop_count;
     bool has_overaligned_local; // a fixed alloca aligned to more than 16 bytes, even if dead
+    bool sibling_frame;         // plain scalar values, no stack objects or returns-twice calls (#6538)
 
     // K-RA outputs (16 B WfOptPhysMop per block + per CFG edge)
     uint32_t* bb_pmop_off;     // block b's allocated physical MOP slice
