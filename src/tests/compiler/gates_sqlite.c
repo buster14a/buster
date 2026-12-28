@@ -5,7 +5,7 @@
 //   commit  a rollback journal: two transactions, then a second process reads the file
 //   wal     a write-ahead log: a second process reads what was committed while the writer waits with its connection open. Then the writer
 //           copies the log into the file, and a third process reads that
-// Each runs in a directory of its own with each shell that it is given, and what is read has to be the text below, whichever compiler made
+// Each runs in a new directory with each shell that it is given, and what is read has to be the text below, whichever compiler made
 // the shell. All the readers have -readonly, so that none of them can make a database that is missing.
 
 // How long a shell may take, in seconds.
@@ -203,9 +203,12 @@ static bool wf_sqlite_on_disk(const WfGateCfg* cfg, const char* const* exes, con
     {
         for (uint32_t s = 0u; s < 2u; s += 1u)
         {
+            // A new directory each time: in a --tmp that an earlier run used, its database and pipes are still there.
             char dir[PATH_MAX];
-            snprintf(dir, sizeof(dir), "%s/sqlite_disk/%s_%s", cfg->tmp_dir, names[e], scenarios[s]);
-            const bool passed = wf_mkdir_p(dir) && (s == 0u ? wf_sq_commit(exes[e], dir) : wf_sq_wal(exes[e], dir));
+            snprintf(dir, sizeof(dir), "%s/sqlite_disk", cfg->tmp_dir);
+            bool passed = wf_mkdir_p(dir);
+            snprintf(dir, sizeof(dir), "%s/sqlite_disk/%s_%s_XXXXXX", cfg->tmp_dir, names[e], scenarios[s]);
+            passed = passed && mkdtemp(dir) != NULL && (s == 0u ? wf_sq_commit(exes[e], dir) : wf_sq_wal(exes[e], dir));
             if (!passed)
             {
                 fprintf(stderr, "[sqlite] FAIL: %s on disk, %s (#5635)\n", scenarios[s], names[e]);
