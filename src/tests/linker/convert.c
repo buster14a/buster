@@ -619,12 +619,12 @@ static bool foreign_link_test_generated(const char* directory, Arena* arena, con
                         .length = strlen(executable),
                     };
                     Foreign foreign;
-                    const uint64_t start = foreign_now();
+                    const uint64_t start = os_now_ns();
                     foreign_run(&foreign, &command, foreign_test_lanes[l], 0);
-                    const uint64_t resolved = foreign_now();
+                    const uint64_t resolved = os_now_ns();
                     ForeignLink converted = { 0 };
                     const ForeignLinkResult built = foreign_link_build(&converted, &foreign, arena, &names);
-                    const uint64_t handed_off = foreign_now();
+                    const uint64_t handed_off = os_now_ns();
                     const SymbolId entry = built.error == FOREIGN_LINK_ERROR_NONE ? foreign_link_test_symbol(&foreign, &converted, "_start") : 0;
                     ExecutableResult written = { 0 };
                     bool emitted = false;
@@ -632,7 +632,7 @@ static bool foreign_link_test_generated(const char* directory, Arena* arena, con
                     {
                         emitted = executable_test_write(&converted.link, entry, destination, foreign_test_lanes[l], &written, 0, 0);
                     }
-                    const uint64_t finished = foreign_now();
+                    const uint64_t finished = os_now_ns();
                     valid = foreign.failure.error == FOREIGN_ERROR_NONE && built.error == FOREIGN_LINK_ERROR_NONE && emitted;
                     char detail[192];
                     snprintf(detail, sizeof(detail), "%u functions, %s, %u lanes, iteration %u: resolve %u convert %u object %u name %u import %u write %u",
