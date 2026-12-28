@@ -13,7 +13,7 @@
 // object through the daemon. `send` starts `--linker run DIR` there, which takes the lock for one `--linker hold DIR` after
 // another. The first holds make the inputs that aren't there yet, and later comparisons use them again.
 //
-// Ten things that earlier comparisons got wrong decide how a link is timed:
+// Eleven things that earlier comparisons got wrong decide how a link is timed:
 // - Each build is linked at four 16-byte places of its code and its constants, and a round's ratio is that of their geometric
 //   means. One place alone read up to 3.8% (#5955).
 // - Both builds run twice in a round. Main twice and the head once read a small link 1.4% slower than it was, since a build
@@ -22,24 +22,26 @@
 // - Every ten rounds of a quick link and each round of a slow one run from fresh copies of the executables. Where a file's pages lie in memory reads up to 1.5% (#5789), and
 //   the copies trade places. A build's second run is its control: its ratio to the first has to be 1.
 // - The harness waits on another core than a link on one lane, whose helper would otherwise run before it (#5897).
-// - What a whole hold does to a build no number of rounds in it shows. So a row has four holds at least, and its interval is one over
+// - What a whole hold does to a build no number of rounds in it shows. So a row has five holds at least, and its interval is one over
 //   holds too: one of two equal builds read 1.3% and 1.6% faster in two holds of `synth_o` on the default lanes (#6269).
-// - The rows that scatter most are timed for 60 s in a hold and not for 20 (linker_long). With 20 s for all rows two equal builds passed
-//   every row in only one of ten comparisons (#6269).
+// - A hold adds little of its own to what its rounds scatter, so many short cells say more in the same time than a few long ones, and a row
+//   ends at the first look that decides it. With cells of 20 s and 60 s and looks after four and eight holds a comparison took 100 minutes.
+// - Before a link the harness doesn't sleep. The 4 ms that it once slept took nine tenths of a quick row's time, and after them a link on
+//   one lane scattered three times as much, since its core was as fast or slow as its sleep had left it.
 // - A daemon keeps its own speed for as long as it lives. So each round of a relink starts four fresh ones, and a daemon is one
 //   sample, however many relinks it does (#6385).
 // - The four sets of files of a round's daemons are dealt anew each round. While a daemon had the same set for a whole hold, the
 //   head of two equal builds read up to 4% faster in `synthcpp_g`, and the interval didn't show it (#6269).
 // - Rounds that share their files, the copies or the sets of a relink's daemons, are a block, since they may depend on each other. A row
 //   needs eight blocks.
-// - Before a relink the harness doesn't sleep but keeps asking the daemon whether it's there. Behind a sleep a relink of 0.3 ms ran
+// - Before a relink it doesn't sleep either but keeps asking the daemon whether it's there. Behind a sleep a relink of 0.3 ms ran
 //   at whatever clock the idle cores had, and two daemons of one build differed by 20%; so they differ by 7%.
 //
-// A row is within 1% if the upper end of its 95% interval is, and over it if the lower end isn't. It is looked at after four holds,
-// and if it is open then, once more after eight, since each look is another chance for a slower build to pass. One that is open after
-// eight is undecided, which is no pass. The interval spans three: by rounds and by blocks of rounds, both of a trimmed mean, and by
-// holds, with Student's t. Each has 95% for one look. How often a row passes with both looks is another question, which only drawing
-// whole comparisons answers (docs/commands/linker-comparison.md, "How exact it is").
+// A row is within 1% if the upper end of its 95% interval is, and over it if the lower end isn't. It is looked at after five holds, and
+// as long as it is open again after a few more (linker_looks). One that is open after the last look is undecided, which is no pass. The
+// interval spans three: by rounds and by blocks of rounds, both of a trimmed mean, and by holds, with Student's t. Each is a tenth wider
+// than its 95% for one look, since each look is another chance for a slower build to pass. How often a row passes with all of them only
+// drawing whole comparisons answers (docs/commands/linker-comparison.md, "How exact it is").
 //
 // A cell of samples counts only if it is whole: its receipt names the comparison, what was linked (raw/inputs) and the rounds,
 // and every one of them has to be there once. Otherwise it is timed again. What was linked is the objects, the link lines and
@@ -63,22 +65,24 @@
 #define BUSTER_LINKER_FILES 4u
 #define BUSTER_LINKER_ROUNDS 2000u
 #define BUSTER_LINKER_FEWEST 40u
-#define BUSTER_LINKER_LEAST 10u
+#define BUSTER_LINKER_LEAST 4u
 #define BUSTER_LINKER_MOST 10u  // rounds of a block
 #define BUSTER_LINKER_BLOCKS 8u // so many independent blocks of rounds a row needs at least
-#define BUSTER_LINKER_RELINKS 5u // that count, of one daemon
-#define BUSTER_LINKER_WAYS 3u // how often it relinks for the edit there, and for the one back, counting one before those
+#define BUSTER_LINKER_WAYS 3u // how often a daemon relinks for the edit there, and for the one back, counting one before those
+#define BUSTER_LINKER_PATCH_WAYS 8u // the same where it patches the output, which takes a hundredth of the time
+#define BUSTER_LINKER_RELINKS (2u * BUSTER_LINKER_PATCH_WAYS - 1u) // that count, of one daemon, at most
 #define BUSTER_LINKER_WARM_NS UINT64_C(2000000)
-#define BUSTER_LINKER_HOLDS 4u // a row is looked at after so many, and again after as many more
-#define BUSTER_LINKER_TRIES 8u
+#define BUSTER_LINKER_HOLDS 5u // a row has so many at least
+#define BUSTER_LINKER_TRIES 20u
 #define BUSTER_LINKER_SAMPLES (BUSTER_LINKER_TRIES * BUSTER_LINKER_ROUNDS)
-#define BUSTER_LINKER_CELL_NS UINT64_C(20000000000)
-#define BUSTER_LINKER_LONG_NS UINT64_C(60000000000) // of a row in linker_long
+#define BUSTER_LINKER_CELL_NS UINT64_C(5000000000)
+#define BUSTER_LINKER_LONG_NS UINT64_C(15000000000) // of a row in linker_long
 #define BUSTER_LINKER_HOLD_NS UINT64_C(100000000000)
 #define BUSTER_LINKER_MAKE_NS UINT64_C(40000000000)
 #define BUSTER_LINKER_SAMPLE "sample round=%u run=%u wall_ns=%llu"
-#define BUSTER_LINKER_DAEMON "daemon round=%u run=%u files=%u there=%u back=%u wall_ns=%llu,%llu,%llu,%llu,%llu"
+#define BUSTER_LINKER_DAEMON "daemon round=%u run=%u files=%u there=%u back=%u wall_ns="
 #define BUSTER_LINKER_LIMIT 1.01
+#define BUSTER_LINKER_WIDER 1.1 // so much wider than one look needs is an interval, since a row can have six
 #define BUSTER_LINKER_CONTROL 0.005
 #define BUSTER_LINKER_NARROW 0.0025
 #define BUSTER_LINKER_CPU 2
@@ -92,7 +96,6 @@ struct LinkerInput
     const char* make;      // run in it by the shell, with the sources in $S
     const char* link;      // the clang command whose -### gives the link line, from the inputs' directory
     const char* run;       // what the linked program is given to show that it runs, or NULL
-    int pause_ms;          // before each link
     uint32_t block;        // the rounds that run from the same copies of the executables
 };
 
@@ -112,20 +115,25 @@ struct LinkerInput
 #define BUSTER_LINKER_SELF "fe606dc70c9dcefaac26b3fd87522a5acd6368c0"
 
 static const LinkerInput linker_inputs[] = {
-    { "hello_pie", "hello, PIE", "hello", "printf '#include <stdio.h>\\nint main(void)\\n{\\n    puts(\"hello\");\\n    return 0;\\n}\\n' > hello.c && clang -O2 -c hello.c", "clang hello/hello.o", "", 4, 10u },
-    { "hello_static", "hello, static", "hello", NULL, "clang -static hello/hello.o", "", 4, 10u },
-    { "sqlite_o", "SQLite `-O2`", "sqlite_o", BUSTER_LINKER_MAKE_SQLITE("-O2"), "clang sqlite_o/shell.o sqlite_o/sqlite3.o -lm", "", 4, 10u },
-    { "sqlite_g", "SQLite `-O2 -g`", "sqlite_g", BUSTER_LINKER_MAKE_SQLITE("-O2 -g"), "clang sqlite_g/shell.o sqlite_g/sqlite3.o -lm", "", 4, 10u },
+    { "hello_pie", "hello, PIE", "hello", "printf '#include <stdio.h>\\nint main(void)\\n{\\n    puts(\"hello\");\\n    return 0;\\n}\\n' > hello.c && clang -O2 -c hello.c", "clang hello/hello.o", "", 10u },
+    { "hello_static", "hello, static", "hello", NULL, "clang -static hello/hello.o", "", 10u },
+    { "sqlite_o", "SQLite `-O2`", "sqlite_o", BUSTER_LINKER_MAKE_SQLITE("-O2"), "clang sqlite_o/shell.o sqlite_o/sqlite3.o -lm", "", 10u },
+    { "sqlite_g", "SQLite `-O2 -g`", "sqlite_g", BUSTER_LINKER_MAKE_SQLITE("-O2 -g"), "clang sqlite_g/shell.o sqlite_g/sqlite3.o -lm", "", 10u },
     { "raddbg", "RAD Debugger `-O0 -g`", "raddbg", BUSTER_LINKER_MAKE_RAD,
-      "clang raddbg/raddbg.o -lfreetype -lX11 -lXext -lXfixes -lXrandr -lGL -lEGL raddbg/blake3.a -latomic -lpthread -lm -lrt -ldl", NULL, 4, 10u },
-    { "synth_o", "512 C objects `-O2`", "synth_o", BUSTER_LINKER_MAKE_C("-O2"), "clang $(ls synth_o/*.o | sort -V)", "", 8, 1u },
-    { "synth_g", "512 C objects `-O2 -g`", "synth_g", BUSTER_LINKER_MAKE_C("-O2 -g"), "clang $(ls synth_g/*.o | sort -V)", "", 8, 1u },
-    { "buster_self", "buster's 45 objects, static `-g`", "self", BUSTER_LINKER_MAKE_SELF, "clang -static -no-pie $(cat self/objects) -lm -ldl", "--version", 8, 1u },
-    { "synthcpp_o", "128 C++ objects `-O2`", "synthcpp_o", BUSTER_LINKER_MAKE_CXX("-O2"), "clang++ $(ls synthcpp_o/*.o | sort -V)", "", 8, 1u },
-    { "synthcpp_g", "128 C++ objects `-O2 -g`", "synthcpp_g", BUSTER_LINKER_MAKE_CXX("-O2 -g"), "clang++ $(ls synthcpp_g/*.o | sort -V)", "", 8, 1u },
+      "clang raddbg/raddbg.o -lfreetype -lX11 -lXext -lXfixes -lXrandr -lGL -lEGL raddbg/blake3.a -latomic -lpthread -lm -lrt -ldl", NULL, 10u },
+    { "synth_o", "512 C objects `-O2`", "synth_o", BUSTER_LINKER_MAKE_C("-O2"), "clang $(ls synth_o/*.o | sort -V)", "", 1u },
+    { "synth_g", "512 C objects `-O2 -g`", "synth_g", BUSTER_LINKER_MAKE_C("-O2 -g"), "clang $(ls synth_g/*.o | sort -V)", "", 1u },
+    { "buster_self", "buster's 45 objects, static `-g`", "self", BUSTER_LINKER_MAKE_SELF, "clang -static -no-pie $(cat self/objects) -lm -ldl", "--version", 1u },
+    { "synthcpp_o", "128 C++ objects `-O2`", "synthcpp_o", BUSTER_LINKER_MAKE_CXX("-O2"), "clang++ $(ls synthcpp_o/*.o | sort -V)", "", 1u },
+    { "synthcpp_g", "128 C++ objects `-O2 -g`", "synthcpp_g", BUSTER_LINKER_MAKE_CXX("-O2 -g"), "clang++ $(ls synthcpp_g/*.o | sort -V)", "", 1u },
 };
 
 #define BUSTER_LINKER_INPUTS (sizeof(linker_inputs) / sizeof(linker_inputs[0]))
+
+// After so many holds a row is looked at, until one look decides it.
+static const uint32_t linker_looks[] = { BUSTER_LINKER_HOLDS, 8u, 11u, 14u, 17u, BUSTER_LINKER_TRIES };
+
+#define BUSTER_LINKER_LOOKS (sizeof(linker_looks) / sizeof(linker_looks[0]))
 
 static const char* const linker_arms[BUSTER_LINKER_ARMS] = { "base", "head", "base", "head" };
 
@@ -209,13 +217,21 @@ static uint32_t linker_block(uint32_t which)
     return linker_is_relink(which) ? BUSTER_LINKER_ARMS : linker_inputs[which / 2u].block;
 }
 
+// How often a daemon of the row relinks for the edit there, and for the one back. Two relinks of one daemon that patches have hardly more in
+// common than two of different daemons (5% to 10% of their variance), and starting a daemon costs most of a round. So it does more of them.
+static uint32_t linker_ways(uint32_t which)
+{
+    return linker_is_relink(which) && linker_row_edit(which)->patched ? BUSTER_LINKER_PATCH_WAYS : BUSTER_LINKER_WAYS;
+}
+
 static const char* linker_row_name(uint32_t row)
 {
     return linker_is_relink(row) ? wfb_text("%s-%s", linker_row_edit(row)->name, linker_row_input(row)) : wfb_text("%s-%s", linker_row_input(row), row % 2u == 0u ? "default" : "one");
 }
 
-// The rows that take BUSTER_LINKER_LONG_NS in a hold. With 20 s two equal builds passed each of the first thirteen in less than 98.5% of the
-// comparisons that were drawn from the fourth qualification's samples, and the last one failed in that qualification itself (#6269).
+// The rows that take BUSTER_LINKER_LONG_NS in a hold, since they scatter most. With as much time as the others two equal builds passed each
+// of the first thirteen in less than 98.5% of the comparisons that were drawn from the fourth qualification's samples, and the last one
+// failed in that qualification itself (#6269).
 static const char* const linker_long[] = {
     "sqlite_g-default",
     "synth_o-default",
@@ -679,6 +695,7 @@ struct LinkerRow
     double times[BUSTER_LINKER_RUNS][BUSTER_LINKER_SAMPLES]; // nanoseconds
     uint32_t places;                                         // of each arm: 4, or 1 for a relink
     uint32_t block;                                          // the rounds that share their files, so that they may depend on each other
+    uint32_t ways;                                           // a relink's, linker_ways
     uint32_t rounds;
     uint32_t ends[BUSTER_LINKER_TRIES];    // the rounds up to and with each hold
     LinkerOutputs outputs;                 // the worst of its holds
@@ -687,18 +704,42 @@ struct LinkerRow
     bool complete;                         // it has the holds that every row needs
 };
 
-// A daemon's time: the middle of its relinks', without the shortest and the longest.
-static double linker_daemon_time(const unsigned long long wall_ns[BUSTER_LINKER_RELINKS])
+// A daemon's time: the middle of its relinks', without the shortest fifth and the longest.
+static double linker_daemon_time(const unsigned long long wall_ns[BUSTER_LINKER_RELINKS], uint32_t relinks)
 {
     double logs[BUSTER_LINKER_RELINKS];
-    for (uint32_t i = 0u; i < BUSTER_LINKER_RELINKS; i += 1u)
+    for (uint32_t i = 0u; i < relinks; i += 1u)
     {
         logs[i] = log((double)wall_ns[i]);
     }
-    return linker_interval(logs, BUSTER_LINKER_RELINKS).middle;
+    return linker_interval(logs, relinks).middle;
 }
 
-_Static_assert(BUSTER_LINKER_RELINKS == 5u && BUSTER_LINKER_RELINKS == 2u * BUSTER_LINKER_WAYS - 1u, "linker_read_line reads five times of a daemon, and one relink more says its path");
+// One daemon's line: a round's relinks, `relinks` of them. The first relink isn't among them, but its path is.
+static void linker_write_daemon(char line[512], const unsigned head[5], const unsigned long long wall_ns[BUSTER_LINKER_RELINKS], uint32_t relinks)
+{
+    int length = snprintf(line, 512u, BUSTER_LINKER_DAEMON, head[0], head[1], head[2], head[3], head[4]);
+    for (uint32_t i = 0u; i < relinks; i += 1u)
+    {
+        length += snprintf(line + length, 512u - (size_t)length, "%s%llu", i != 0u ? "," : "", wall_ns[i]);
+    }
+}
+
+// Reads such a line, and says whether it is one.
+static bool linker_parse_daemon(const char* line, unsigned head[5], unsigned long long wall_ns[BUSTER_LINKER_RELINKS], uint32_t relinks)
+{
+    int start = 0;
+    bool good = sscanf(line, BUSTER_LINKER_DAEMON "%n", &head[0], &head[1], &head[2], &head[3], &head[4], &start) == 5 && start > 0;
+    const char* at = line + start;
+    for (uint32_t i = 0u; good && i < relinks; i += 1u)
+    {
+        char* end = NULL;
+        wall_ns[i] = strtoull(at, &end, 10);
+        good = end != at && *end == (i + 1u < relinks ? ',' : '\0');
+        at = end + 1;
+    }
+    return good;
+}
 
 _Static_assert(BUSTER_LINKER_ARMS == 4u, "linker_read_line's mask has room for four daemons and their sets of files");
 
@@ -711,11 +752,18 @@ static bool linker_read_line(LinkerRow* row, const char* line, uint32_t* seen, u
     bool good = true;
     unsigned round = 0u;
     unsigned run = 0u;
-    unsigned files = 0u;
-    unsigned patched[2] = { 0u, 0u };
+    unsigned head[5] = { 0u };
     unsigned long long wall_ns[BUSTER_LINKER_RELINKS] = { 0 };
+    const uint32_t relinks = 2u * row->ways - 1u;
     const bool link = !relink && sscanf(line, BUSTER_LINKER_SAMPLE, &round, &run, &wall_ns[0]) == 3;
-    const bool daemon = relink && sscanf(line, BUSTER_LINKER_DAEMON, &round, &run, &files, &patched[0], &patched[1], &wall_ns[0], &wall_ns[1], &wall_ns[2], &wall_ns[3], &wall_ns[4]) == 10;
+    const bool daemon = relink && linker_parse_daemon(line, head, wall_ns, relinks);
+    if (daemon)
+    {
+        round = head[0];
+        run = head[1];
+    }
+    const unsigned files = head[2];
+    const unsigned patched[2] = { head[3], head[4] };
     // As the harness writes it, so with nothing behind it and no number in another form.
     char again[512] = "";
     if (link)
@@ -724,19 +772,19 @@ static bool linker_read_line(LinkerRow* row, const char* line, uint32_t* seen, u
     }
     else if (daemon)
     {
-        snprintf(again, sizeof(again), BUSTER_LINKER_DAEMON, round, run, files, patched[0], patched[1], wall_ns[0], wall_ns[1], wall_ns[2], wall_ns[3], wall_ns[4]);
+        linker_write_daemon(again, head, wall_ns, relinks);
     }
     if ((link || daemon) && strcmp(line, again) == 0)
     {
         // The low bits have the round's runs and sets of files. Those above have which daemon had which set in this block of rounds.
         const uint32_t dealt = relink && *seen % (runs * BUSTER_LINKER_ARMS) != 0u ? *mask >> 8 << 8 : 0u;
         *mask = *seen % runs == 0u ? dealt : *mask;
-        good = *outputs == 0u && run < runs && (*mask & (1u << run)) == 0u && patched[0] <= BUSTER_LINKER_WAYS && patched[1] <= BUSTER_LINKER_WAYS && round == *seen / runs && row->rounds + round < BUSTER_LINKER_SAMPLES;
+        good = *outputs == 0u && run < runs && (*mask & (1u << run)) == 0u && patched[0] <= row->ways && patched[1] <= row->ways && round == *seen / runs && row->rounds + round < BUSTER_LINKER_SAMPLES;
         // Each daemon of a round has a set of files of its own, and in a block of four rounds each has each set once. One that kept its
         // set would favour a build, which the interval doesn't show.
         const uint32_t set = relink && files < BUSTER_LINKER_ARMS && run < runs ? 1u << (runs + files) | 1u << (8u + BUSTER_LINKER_ARMS * run + files) : 0u;
         good = good && (!relink || (set != 0u && (*mask & set) == 0u));
-        for (uint32_t i = 0u; good && i < (relink ? BUSTER_LINKER_RELINKS : 1u); i += 1u)
+        for (uint32_t i = 0u; good && i < (relink ? relinks : 1u); i += 1u)
         {
             good = wall_ns[i] != 0u;
         }
@@ -744,7 +792,7 @@ static bool linker_read_line(LinkerRow* row, const char* line, uint32_t* seen, u
         {
             *mask |= 1u << run | set;
             *seen += 1u;
-            row->times[run][row->rounds + round] = relink ? linker_daemon_time(wall_ns) : (double)wall_ns[0];
+            row->times[run][row->rounds + round] = relink ? linker_daemon_time(wall_ns, relinks) : (double)wall_ns[0];
             row->patched[run / row->places][0] += patched[0];
             row->patched[run / row->places][1] += patched[1];
         }
@@ -777,6 +825,7 @@ static bool linker_read(LinkerRow* row, const char* directory, const LinkerSetti
     memcpy(patched_before, row->patched, sizeof(patched_before));
     row->places = linker_is_relink(cell.row) ? 1u : BUSTER_LINKER_PLACES;
     row->block = linker_block(cell.row);
+    row->ways = linker_ways(cell.row);
     const uint32_t runs = BUSTER_LINKER_ARMS * row->places;
     char line[512] = "";
     bool whole = file != NULL;
@@ -906,7 +955,7 @@ static LinkerInterval linker_rounds(const LinkerRow* row, LinkerAsk ask, uint32_
 // The mean of the holds' own answers, each of which counts the same however many rounds it had, and its 95% interval by Student's t.
 static LinkerInterval linker_holds(const double* means, uint32_t holds)
 {
-    static const double student[] = { 12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365 }; // for 2 to 8 holds
+    static const double student[] = { 12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2.201, 2.179, 2.160, 2.145, 2.131, 2.120, 2.110, 2.101, 2.093 }; // for 2 to 20 holds
     _Static_assert(sizeof(student) / sizeof(student[0]) == BUSTER_LINKER_TRIES - 1u, "a t for each number of holds from two on");
     double sum = 0.0;
     for (uint32_t hold = 0u; hold < holds; hold += 1u)
@@ -929,6 +978,14 @@ static LinkerInterval linker_holds(const double* means, uint32_t holds)
     return interval;
 }
 
+// The interval for a row that is looked at more than once.
+static LinkerInterval linker_wider(LinkerInterval interval)
+{
+    interval.lower = interval.middle * pow(interval.lower / interval.middle, BUSTER_LINKER_WIDER);
+    interval.upper = interval.middle * pow(interval.upper / interval.middle, BUSTER_LINKER_WIDER);
+    return interval;
+}
+
 static LinkerInterval linker_ask(const LinkerRow* row, LinkerAsk ask)
 {
     double means[BUSTER_LINKER_TRIES];
@@ -943,8 +1000,7 @@ static LinkerInterval linker_ask(const LinkerRow* row, LinkerAsk ask)
             first = row->ends[hold];
         }
     }
-    const LinkerInterval answer = linker_rounds(row, ask, 0u, row->rounds);
-    return linker_span(answer, linker_holds(means, holds));
+    return linker_wider(linker_span(linker_rounds(row, ask, 0u, row->rounds), linker_holds(means, holds)));
 }
 
 static LinkerRow* linker_row_until(const char* directory, const LinkerSettings* settings, uint32_t which, uint32_t holds)
@@ -993,7 +1049,7 @@ typedef enum LinkerPath
 static LinkerPath linker_path(const LinkerRow* row, uint32_t arm, uint32_t direction)
 {
     const uint32_t patched = row->patched[arm][direction];
-    return patched == 0u ? LINKER_FULL : patched == BUSTER_LINKER_WAYS * row->rounds ? LINKER_PATCHED : LINKER_MIXED;
+    return patched == 0u ? LINKER_FULL : patched == row->ways * row->rounds ? LINKER_PATCHED : LINKER_MIXED;
 }
 
 // Whether all daemons of both builds did the same for the edit there, and all did the same for the one back.
@@ -1032,7 +1088,7 @@ static LinkerVerdict linker_verdict(const LinkerRow* row)
 typedef enum LinkerShows
 {
     LINKER_RIGHT,     // equal builds within 1% on both sides, or a delay that was found
-    LINKER_UNDECIDED, // more holds may tell, up to eight
+    LINKER_UNDECIDED, // more holds may tell
     LINKER_FAILED,    // equal builds wholly outside 1%, a delay that was missed, or a fault
 } LinkerShows;
 
@@ -1306,7 +1362,6 @@ static int linker_time(const char* here, const char* inputs, const LinkerSetting
         {
             const uint32_t run = order[slot];
             commands[run].items[outputs[run]] = files[slot % BUSTER_LINKER_FILES];
-            linker_pause(input->pause_ms);
             const uint64_t wall_ns = linker_link(commands[run].items, environment, &all, one_lane, NULL);
             good = wall_ns != 0u;
             if (!good)
@@ -1768,6 +1823,7 @@ struct LinkerRelink
     const char* room;
     const WfbWords* line;
     size_t where;
+    uint32_t ways;   // linker_ways
     bool grown;      // with --incremental, which leaves room for more
     uint64_t string; // where the string that grows starts in the object's .rodata.str1.1, in both versions
     LinkerObject versions[2];
@@ -1964,7 +2020,7 @@ typedef struct LinkerRound LinkerRound;
 struct LinkerRound
 {
     unsigned long long wall_ns[BUSTER_LINKER_ARMS][BUSTER_LINKER_RELINKS];
-    uint32_t patched[BUSTER_LINKER_ARMS][2]; // of BUSTER_LINKER_WAYS, for the edit there and for the one back
+    uint32_t patched[BUSTER_LINKER_ARMS][2]; // of the row's ways, for the edit there and for the one back
 };
 
 // Deals the four sets of files to a round's daemons. In four rounds each arm has each set once.
@@ -1997,7 +2053,7 @@ static bool linker_relink_round(const LinkerRelink* relink, uint32_t place, cons
         good = linker_daemon_start(&daemons[arm], relink, arm, place, sets[arm]) && linker_daemon_edit(&daemons[arm], &relink->versions[0]) &&
                linker_link(daemons[arm].command.items, daemons[arm].environment, &all, false, NULL) != 0u;
     }
-    for (uint32_t k = 0u; good && k < 2u * BUSTER_LINKER_WAYS; k += 1u)
+    for (uint32_t k = 0u; good && k < 2u * relink->ways; k += 1u)
     {
         linker_shuffle(order, BUSTER_LINKER_ARMS, random);
         for (uint32_t slot = 0u; good && slot < BUSTER_LINKER_ARMS; slot += 1u)
@@ -2011,7 +2067,7 @@ static bool linker_relink_round(const LinkerRelink* relink, uint32_t place, cons
             {
                 result->wall_ns[arm][k - 1u] = wall_ns;
             }
-            good = good && (check == NULL || k < 2u * BUSTER_LINKER_WAYS - 2u ||
+            good = good && (check == NULL || k < 2u * relink->ways - 2u ||
                             linker_daemon_check(&daemons[arm], relink, &relink->versions[1u - back], result->patched[arm][back] != before, &all, check));
         }
     }
@@ -2025,7 +2081,7 @@ static int linker_relinks(const char* here, const char* inputs, const LinkerSett
 {
     const LinkerEdit* edit = linker_row_edit(cell.row);
     const WfbWords line = linker_line(inputs, linker_row_input(cell.row));
-    LinkerRelink relink = { .here = here, .room = linker_room(settings), .line = &line, .grown = strcmp(edit->name, "grown") == 0 };
+    LinkerRelink relink = { .here = here, .room = linker_room(settings), .line = &line, .ways = linker_ways(cell.row), .grown = strcmp(edit->name, "grown") == 0 };
     LinkerRow* row = calloc(1u, sizeof(LinkerRow));
     bool good = chdir(inputs) == 0 && row != NULL;
     LinkerStrings strings = linker_all_strings(inputs, &line);
@@ -2044,7 +2100,7 @@ static int linker_relinks(const char* here, const char* inputs, const LinkerSett
         good = linker_object(wfb_text("%s/versions/a.o", relink.room), &relink.versions[0]) && linker_object(wfb_text("%s/versions/b.o", relink.room), &relink.versions[1]) &&
                linker_relink_round(&relink, 0u, sets, &random, &result, &check);
         // An object whose code names the string that grows in no way that can be followed doesn't stand for the edit either.
-        settled = good && (!relink.grown || !check.right || check.strings != 0u) && (!edit->patched || (result.patched[0][0] == BUSTER_LINKER_WAYS && result.patched[0][1] == BUSTER_LINKER_WAYS));
+        settled = good && (!relink.grown || !check.right || check.strings != 0u) && (!edit->patched || (result.patched[0][0] == relink.ways && result.patched[0][1] == relink.ways));
     }
     const uint64_t start = wfb_now_ns();
     const uint64_t limit_ns = linker_cell_ns(cell.row);
@@ -2061,9 +2117,10 @@ static int linker_relinks(const char* here, const char* inputs, const LinkerSett
         for (uint32_t arm = 0u; good && arm < BUSTER_LINKER_ARMS; arm += 1u)
         {
             const unsigned long long* const wall_ns = result.wall_ns[arm];
-            fprintf(samples, BUSTER_LINKER_DAEMON "\n", round, arm, sets[arm], result.patched[arm][0], result.patched[arm][1], wall_ns[0], wall_ns[1],
-                    wall_ns[2], wall_ns[3], wall_ns[4]);
-            row->times[arm][round] = linker_daemon_time(wall_ns);
+            char said[512];
+            linker_write_daemon(said, (const unsigned[5]){ round, arm, sets[arm], result.patched[arm][0], result.patched[arm][1] }, wall_ns, 2u * relink.ways - 1u);
+            fprintf(samples, "%s\n", said);
+            row->times[arm][round] = linker_daemon_time(wall_ns, 2u * relink.ways - 1u);
         }
         row->rounds = round + 1u;
     }
@@ -2103,27 +2160,73 @@ static bool linker_complete(const char* directory, const LinkerSettings* setting
     return complete;
 }
 
-// The next cell: every row once, then again, and then those that are open, until they have eight holds.
-static LinkerCell linker_next(const char* directory, const LinkerSettings* settings)
+// Whether a row is looked at after so many holds.
+static bool linker_is_look(uint32_t holds)
 {
-    LinkerCell next = { 0 };
-    for (uint32_t attempt = 0u; !next.left && attempt < BUSTER_LINKER_TRIES; attempt += 1u)
+    bool look = false;
+    for (size_t i = 0u; i < BUSTER_LINKER_LOOKS; i += 1u)
     {
-        for (uint32_t which = 0u; !next.left && which < BUSTER_LINKER_ROWS; which += 1u)
+        look = look || linker_looks[i] == holds;
+    }
+    return look;
+}
+
+// The first hold that a row still needs, or BUSTER_LINKER_TRIES if it needs none: up to the first look that decides it. One hold more or
+// less is no look, so a row that goes on after one gets all the holds up to the next.
+static uint32_t linker_needs(const char* directory, const LinkerSettings* settings, uint32_t which)
+{
+    LinkerRow* row = calloc(1u, sizeof(LinkerRow));
+    if (row == NULL)
+    {
+        wfb_corpora_die("out of memory");
+    }
+    uint32_t holds = 0u;
+    bool more = linker_row_wanted(settings, which);
+    while (more && holds < BUSTER_LINKER_TRIES && linker_read(row, directory, settings, (LinkerCell){ .row = which, .attempt = holds }))
+    {
+        for (uint32_t i = holds; i < BUSTER_LINKER_TRIES; i += 1u)
         {
-            const LinkerCell cell = { .row = which, .attempt = attempt, .left = true };
-            bool wanted = linker_row_wanted(settings, which) && !linker_complete(directory, settings, cell);
-            if (wanted && attempt >= BUSTER_LINKER_HOLDS)
-            {
-                // What the last look said. One hold more or less is no look: a row that goes on gets as many holds again.
-                LinkerRow* row = linker_row_until(directory, settings, which, attempt / BUSTER_LINKER_HOLDS * BUSTER_LINKER_HOLDS);
-                wanted = linker_goes_on(settings, row);
-                free(row);
-            }
-            next = wanted ? cell : next;
+            row->ends[i] = row->rounds;
         }
+        holds += 1u;
+        more = !linker_is_look(holds) || linker_goes_on(settings, row);
+    }
+    free(row);
+    return more ? holds : BUSTER_LINKER_TRIES;
+}
+
+// What each row needs. A hold asks for all of them once, and then only for the one that it has timed.
+typedef struct LinkerNeeds LinkerNeeds;
+struct LinkerNeeds
+{
+    uint32_t holds[BUSTER_LINKER_ROWS];
+};
+
+static LinkerNeeds linker_all_needs(const char* directory, const LinkerSettings* settings)
+{
+    LinkerNeeds needs;
+    for (uint32_t which = 0u; which < BUSTER_LINKER_ROWS; which += 1u)
+    {
+        needs.holds[which] = linker_needs(directory, settings, which);
+    }
+    return needs;
+}
+
+// The next cell: every row once, then again, and so on, as long as they need holds.
+static LinkerCell linker_first(const LinkerNeeds* needs)
+{
+    LinkerCell next = { .attempt = BUSTER_LINKER_TRIES };
+    for (uint32_t which = 0u; which < BUSTER_LINKER_ROWS; which += 1u)
+    {
+        next = needs->holds[which] < next.attempt ? (LinkerCell){ .row = which, .attempt = needs->holds[which], .left = true } : next;
     }
     return next;
+}
+
+static LinkerCell linker_next(const char* directory, const LinkerSettings* settings)
+{
+    const LinkerNeeds needs = linker_all_needs(directory, settings);
+    return linker_first(&needs);
 }
 
 static const char linker_hashes[] = "export LC_ALL=C && sha256sum wf_bench base/p?/buster-ld head/p?/buster-ld sources.sha256";
@@ -2164,7 +2267,8 @@ static int linker_hold(const char* directory)
         {
             wfb_corpora_die("what is linked has changed since the first hold (%s, now %s): start this comparison over", settings.linked, linked);
         }
-        LinkerCell cell = linker_next(here, &settings);
+        LinkerNeeds needs = linker_all_needs(here, &settings);
+        LinkerCell cell = linker_first(&needs);
         // A row's cells come from different holds, since the machine's state lasts for one.
         uint64_t rows = 0u;
         while (status == 0 && cell.left && linker_fits(rows, cell.row, wfb_now_ns() - start))
@@ -2178,7 +2282,8 @@ static int linker_hold(const char* directory)
             linker_close(samples, part);
             status = status == 0 && rename(part, wfb_text("%s/raw/%s.raw", here, name)) == 0 && linker_complete(here, &settings, cell) ? 0 : 1;
             printf("linker: %s %s in %.1f s\n", name, status == 0 ? "timed" : "failed", 1e-9 * (double)(wfb_now_ns() - before));
-            cell = linker_next(here, &settings);
+            needs.holds[cell.row] = linker_needs(here, &settings, cell.row);
+            cell = linker_first(&needs);
         }
         (void)wfs_shell("rm -rf '/dev/shm/linker-%s'", settings.identity);
     }
@@ -2313,26 +2418,19 @@ static int linker_compare_outputs(const char* built, const char* comparison)
     return told && different == 0u && stranger == NULL ? 0 : 1;
 }
 
-// About how many seconds of the machine the comparison still takes, and 0 if nothing is left: the holds that every row has, and for one
-// that needs more the rest of the second look.
+// About how many seconds of the machine the comparison still takes, and 0 if nothing is left: each row's holds up to its next look.
 static double linker_left(const char* directory, const LinkerSettings* settings)
 {
+    const LinkerNeeds needs = linker_all_needs(directory, settings);
     double left = 0.0;
     for (uint32_t which = 0u; which < BUSTER_LINKER_ROWS; which += 1u)
     {
-        uint32_t timed = 0u;
-        while (linker_row_wanted(settings, which) && timed < BUSTER_LINKER_TRIES && linker_complete(directory, settings, (LinkerCell){ .row = which, .attempt = timed }))
+        uint32_t look = needs.holds[which] + 1u;
+        while (look < BUSTER_LINKER_TRIES && !linker_is_look(look))
         {
-            timed += 1u;
+            look += 1u;
         }
-        uint32_t wanted = linker_row_wanted(settings, which) ? BUSTER_LINKER_HOLDS : 0u;
-        if (wanted != 0u && timed >= BUSTER_LINKER_HOLDS && timed < BUSTER_LINKER_TRIES)
-        {
-            LinkerRow* row = linker_row_until(directory, settings, which, BUSTER_LINKER_HOLDS);
-            wanted = linker_goes_on(settings, row) ? BUSTER_LINKER_TRIES : wanted;
-            free(row);
-        }
-        left += wanted > timed ? 1e-9 * (double)linker_cell_ns(which) * (wanted - timed) : 0.0;
+        left += needs.holds[which] < BUSTER_LINKER_TRIES ? 1e-9 * (double)linker_cell_ns(which) * (look - needs.holds[which]) : 0.0;
     }
     return left;
 }
@@ -2649,9 +2747,24 @@ static int linker_print(const char* results, const LinkerSettings* settings)
     return result;
 }
 
+// How a sample is written, when a row is looked at and how wide its interval is changes with this command. So the wf_bench that timed a
+// comparison reports it too, which `build` has put into the directory: this process becomes that one if it is another.
+static void linker_become(const char* directory)
+{
+    char* const own = wfb_text("%s%s/wf_bench", directory[0] == '/' ? "" : "./", directory);
+    if (access(own, X_OK) == 0 && wfs_shell("cmp -s /proc/%ld/exe '%s'", (long)getpid(), own) != 0)
+    {
+        fprintf(stderr, "linker: reporting with the wf_bench that timed this comparison, %s\n", own);
+        fflush(NULL);
+        execv(own, (char* const[]){ own, "--linker", "report", (char*)(uintptr_t)directory, NULL });
+        wfb_corpora_die("%s doesn't start: %s", own, strerror(errno));
+    }
+}
+
 static int linker_report(const char* directory)
 {
-    LinkerSettings settings = linker_settings(wfs_plain(directory));
+    linker_become(wfs_plain(directory));
+    LinkerSettings settings = linker_settings(directory);
     const char* results = wfs_fetch(directory, wfs_remote(directory, "linker", settings.identity));
     linker_take_inputs(&settings, results);
     const int result = linker_print(results, &settings);
@@ -2670,11 +2783,11 @@ static int linker_report(const char* directory)
 // Whether a row that has so many holds isn't finished: it lacks some, stands between two looks, or can still be decided.
 static bool linker_wants_more(const LinkerRow* row, uint32_t holds, LinkerShows shows)
 {
-    return !row->complete || holds % BUSTER_LINKER_HOLDS != 0u || (shows == LINKER_UNDECIDED && holds < BUSTER_LINKER_TRIES);
+    return !row->complete || !linker_is_look(holds) || (shows == LINKER_UNDECIDED && holds < BUSTER_LINKER_TRIES);
 }
 
 // Prints what each row of comparisons whose difference is known shows, a line each that a script can read, and ends well only if none
-// failed, none is missing and none needs more holds. An equal row that is undecided after eight holds fails too, unless it's a
+// failed, none is missing and none needs more holds. An equal row that is undecided after its last look fails too, unless it's a
 // relink that the daemon patches: 0.3 ms scatter too much for some. A delay that stays undecided would never pass, so it doesn't
 // fail, but it wasn't found either.
 static int linker_qualify(bool equal, uint32_t count, char** directories)
@@ -2769,7 +2882,7 @@ static void linker_test_link_round(FILE* file, LinkerTest test, uint32_t round, 
     }
 }
 
-static void linker_test_relink_round(FILE* file, LinkerTest test, uint32_t round, uint32_t deal[BUSTER_LINKER_ARMS], uint64_t* random)
+static void linker_test_relink_round(FILE* file, LinkerTest test, uint32_t ways, uint32_t round, uint32_t deal[BUSTER_LINKER_ARMS], uint64_t* random)
 {
     static const uint32_t slower[BUSTER_LINKER_ARMS] = { 0u, 3u, 10u, 5u };
     uint32_t sets[BUSTER_LINKER_ARMS];
@@ -2779,17 +2892,17 @@ static void linker_test_relink_round(FILE* file, LinkerTest test, uint32_t round
         const uint32_t arm = test.fault == 'r' && round == 7u && slot == 3u ? 2u : slot;
         const uint32_t own = 1000u - test.spread + linker_below(random, 2u * test.spread + 1u);
         // How often the arm's daemon patched the output for the edit there, and for the one back.
-        uint32_t patched[2] = { BUSTER_LINKER_WAYS, test.fault == 'f' || (test.fault == 'b' && arm % 2u == 1u) ? 0u : BUSTER_LINKER_WAYS };
+        uint32_t patched[2] = { ways, test.fault == 'f' || (test.fault == 'b' && arm % 2u == 1u) ? 0u : ways };
         patched[0] -= test.fault == 'p' && round == 7u && arm == 1u ? 1u : 0u;
         // Both builds patch as often as each other, main for the edit there and the head for the one back.
-        patched[0] = test.fault == 'd' ? (arm % 2u == 0u ? BUSTER_LINKER_WAYS : 0u) : patched[0];
-        patched[1] = test.fault == 'd' ? (arm % 2u == 0u ? 0u : BUSTER_LINKER_WAYS) : patched[1];
+        patched[0] = test.fault == 'd' ? (arm % 2u == 0u ? ways : 0u) : patched[0];
+        patched[1] = test.fault == 'd' ? (arm % 2u == 0u ? 0u : ways) : patched[1];
         // And here every daemon of both does once the one and once the other.
-        patched[1] = test.fault == 'h' ? BUSTER_LINKER_WAYS - 1u : patched[1];
-        patched[0] = test.fault == '3' && round == 7u ? BUSTER_LINKER_WAYS + 1u : patched[0];
+        patched[1] = test.fault == 'h' ? ways - 1u : patched[1];
+        patched[0] = test.fault == '3' && round == 7u ? ways + 1u : patched[0];
         const uint32_t set = test.fault == 's' && round == 7u ? sets[0] : test.fault == 'S' && round == 7u ? BUSTER_LINKER_ARMS : test.fault == 'D' ? deal[arm] : sets[arm];
         fprintf(file, "daemon round=%u run=%u files=%u there=%u back=%u wall_ns=", round, arm, set, patched[0], patched[1]);
-        for (uint32_t i = 0u; i < BUSTER_LINKER_RELINKS - (test.fault == '4' && round == 7u ? 1u : 0u); i += 1u)
+        for (uint32_t i = 0u; i < 2u * ways - 1u - (test.fault == '4' && round == 7u ? 1u : 0u); i += 1u)
         {
             const uint32_t time = own * (300u + (arm % 2u == 1u ? 3u * test.head / 10u : 0u) + 3u * test.files * slower[sets[arm]] / 10u) + linker_below(random, 3000u);
             fprintf(file, "%s%u", i != 0u ? "," : "", time);
@@ -2808,7 +2921,7 @@ static bool linker_test_samples(const char* work, const LinkerSettings* settings
     {
         if (linker_is_relink(cell.row))
         {
-            linker_test_relink_round(file, test, round, deal, &random);
+            linker_test_relink_round(file, test, linker_ways(cell.row), round, deal, &random);
         }
         else
         {
@@ -2950,27 +3063,28 @@ static bool linker_test_sets(const char* work, const LinkerSettings* settings, u
 }
 
 // Equal builds whose holds read 0.8% apart, each of them all alike. By their rounds they are level at once, but the holds are what
-// counts: three don't decide it, and eight show how little that is.
+// counts: three don't decide it, and twenty show how little that is.
 static bool linker_test_holds(const char* work, const LinkerSettings* settings)
 {
-    static const uint32_t heads[BUSTER_LINKER_TRIES] = { 0u, 8u, 4u, 0u, 8u, 4u, 0u, 8u };
+    static const uint32_t heads[3] = { 0u, 8u, 4u };
     bool good = true;
     for (uint32_t hold = 0u; good && hold < BUSTER_LINKER_TRIES; hold += 1u)
     {
-        good = linker_test_samples(work, settings, (LinkerCell){ .attempt = hold }, (LinkerTest){ .rounds = 200u, .head = heads[hold] });
+        good = linker_test_samples(work, settings, (LinkerCell){ .attempt = hold }, (LinkerTest){ .rounds = 200u, .head = heads[hold % 3u] });
         LinkerRow* const row = linker_row(work, settings, 0u);
-        // The interval of 0, 8 and 4 thousandths of 1.07, whose deviation is 4: 4.303 * 4 / sqrt(3). Of all eight it is 3.703, and t 2.365.
+        // The interval of 0, 8 and 4 thousandths of 1.07, whose deviation is 4: 4.303 * 4 / sqrt(3). Of all twenty it is 3.434, and t 2.093.
+        // Both are a tenth wider.
         const LinkerInterval head = linker_ask(row, LINKER_HEAD);
         const double reach = 1070.0 * 0.5 * log(head.upper / head.lower);
-        const bool near = fabs(reach / (hold == 2u ? 9.94 : 3.10) - 1.0) < 0.05 && linker_rounds(row, LINKER_HEAD, 0u, row->rounds).upper < BUSTER_LINKER_LIMIT;
-        good = good && ((hold != 2u && hold != 7u) || (near && linker_verdict(row) == (hold == 2u ? LINKER_OPEN : LINKER_WITHIN)));
+        const bool near = fabs(reach / (hold == 2u ? 10.93 : 1.768) - 1.0) < 0.03 && linker_rounds(row, LINKER_HEAD, 0u, row->rounds).upper < BUSTER_LINKER_LIMIT;
+        good = good && ((hold != 2u && hold + 1u != BUSTER_LINKER_TRIES) || (near && linker_verdict(row) == (hold == 2u ? LINKER_OPEN : LINKER_WITHIN)));
         free(row);
     }
     if (!good)
     {
         fputs("wf_bench --self-test FAIL: --linker, holds that differ by more than their rounds explain\n", stderr);
     }
-    // A long hold and three short ones that disagree with it. Most rounds are the long one's, so their middle is too, and the holds'
+    // A long hold and four short ones that disagree with it. Most rounds are the long one's, so their middle is too, and the holds'
     // interval around it would be on one side of the limit. Around the holds' own middle it's on both.
     static const struct
     {
@@ -2995,12 +3109,13 @@ static bool linker_test_holds(const char* work, const LinkerSettings* settings)
         const LinkerInterval rounds = linker_rounds(row, LINKER_HEAD, 0u, row->rounds);
         const LinkerInterval holds = linker_holds(means, BUSTER_LINKER_HOLDS);
         const double reach = sqrt(holds.upper / holds.lower);
-        const LinkerInterval moved = linker_span(rounds, (LinkerInterval){ .lower = rounds.middle / reach, .upper = rounds.middle * reach });
+        const LinkerInterval moved = linker_wider(linker_span(rounds, (LinkerInterval){ .lower = rounds.middle / reach, .upper = rounds.middle * reach }));
+        const LinkerInterval all = linker_wider(linker_span(rounds, holds));
         good = good && linker_judge(false, true, moved) == uneven[i].moved && linker_verdict(row) == LINKER_OPEN && fabs(head.middle - rounds.middle) < 1e-12;
-        good = good && fabs(head.lower - fmin(rounds.lower, holds.lower)) < 0.0005 && fabs(head.upper - fmax(rounds.upper, holds.upper)) < 0.0005;
+        good = good && fabs(head.lower - all.lower) < 0.0005 && fabs(head.upper - all.upper) < 0.0005;
         if (!good)
         {
-            fprintf(stderr, "wf_bench --self-test FAIL: --linker, a long hold and three short ones: %.4f [%.4f, %.4f], the holds' [%.4f, %.4f], moved [%.4f, %.4f], verdict %d\n", head.middle, head.lower,
+            fprintf(stderr, "wf_bench --self-test FAIL: --linker, a long hold and four short ones: %.4f [%.4f, %.4f], the holds' [%.4f, %.4f], moved [%.4f, %.4f], verdict %d\n", head.middle, head.lower,
                     head.upper, holds.lower, holds.upper, moved.lower, moved.upper, (int)linker_verdict(row));
         }
         free(row);
@@ -3008,13 +3123,17 @@ static bool linker_test_holds(const char* work, const LinkerSettings* settings)
     return good && wfs_shell("rm '%s'/raw/*.raw", work) == 0;
 }
 
-// The order of work: every row once, every row again, and then a row that is open until it's decided or has had eight holds.
+// The order of work: every row once, every row again, and then a row that is open until it's decided or has had twenty holds.
 static bool linker_test_order(const char* work, const LinkerSettings* settings, uint32_t relink)
 {
     const LinkerTest level = { .rounds = 200u };
     const LinkerTest divided = { .rounds = 200u, .head = 11u, .swing = 11u };
     const LinkerCell cells[3] = { { .row = 0u }, { .row = 1u }, { .row = relink } };
-    bool good = true;
+    // The estimate has each row's five holds, and later the three to the next look of the one that is open.
+    const double cell_s = 1e-9 * (double)BUSTER_LINKER_CELL_NS;
+    bool good = fabs(linker_left(work, settings) - BUSTER_LINKER_HOLDS * (2.0 * cell_s + 1e-9 * (double)linker_cell_ns(relink))) < 1e-6;
+    // Only a daemon that patches relinks more often.
+    good = good && linker_ways(relink) == BUSTER_LINKER_PATCH_WAYS && linker_ways(linker_test_row("constant-buster_self")) == BUSTER_LINKER_WAYS;
     for (uint32_t attempt = 0u; good && attempt < BUSTER_LINKER_HOLDS; attempt += 1u)
     {
         for (uint32_t i = 0u; good && i < 3u; i += 1u)
@@ -3024,17 +3143,23 @@ static bool linker_test_order(const char* work, const LinkerSettings* settings, 
             good = linker_test_next(work, settings, linker_cell_name(cell)) && linker_test_samples(work, settings, cell, i == 1u ? divided : level);
         }
     }
-    // A row that nothing decides ends after the last hold, and that is no pass. In between nothing looks at it: these heads are over
-    // 1% after five holds, and get the other three all the same.
-    static const uint32_t heads[BUSTER_LINKER_TRIES] = { 32u, 32u, 32u, 6u, 32u, 0u, 0u, 0u };
-    for (uint32_t attempt = 0u; good && attempt < BUSTER_LINKER_TRIES; attempt += 1u)
+    good = good && fabs(linker_left(work, settings) - 3.0 * cell_s) < 1e-6;
+    // Between two looks nothing looks at a row: these heads are open after five to eight holds and over 1% after nine, and get the next ones
+    // all the same, up to the look after eleven.
+    static const uint32_t between[] = { 8u, 10u, 18u, 42u, 8u, 42u, 12u, 40u, 40u };
+    for (uint32_t attempt = 0u; good && attempt < sizeof(between) / sizeof(between[0]); attempt += 1u)
     {
-        good = linker_test_samples(work, settings, (LinkerCell){ .row = 1u, .attempt = attempt }, (LinkerTest){ .rounds = 200u, .head = heads[attempt] });
-        LinkerRow* const row = linker_row(work, settings, 1u);
-        good = good && (attempt < 3u || attempt > 4u || linker_verdict(row) == (attempt == 3u ? LINKER_OPEN : LINKER_OVER));
-        good = good && (attempt < 3u || linker_test_next(work, settings, attempt + 1u < BUSTER_LINKER_TRIES ? wfb_text("hello_pie-one-%u", attempt + 1u) : ""));
+        good = linker_test_samples(work, settings, (LinkerCell){ .row = 1u, .attempt = attempt }, (LinkerTest){ .rounds = 200u, .head = between[attempt] });
+        LinkerRow* const row = linker_row_until(work, settings, 1u, attempt + 1u);
+        good = good && (attempt + 1u < BUSTER_LINKER_HOLDS || (linker_verdict(row) == (attempt == 8u ? LINKER_OVER : LINKER_OPEN) && linker_test_next(work, settings, wfb_text("hello_pie-one-%u", attempt + 1u))));
         free(row);
     }
+    // A row that nothing decides ends after the last hold, and that is no pass.
+    for (uint32_t attempt = 0u; good && attempt < BUSTER_LINKER_TRIES; attempt += 1u)
+    {
+        good = linker_test_samples(work, settings, (LinkerCell){ .row = 1u, .attempt = attempt }, (LinkerTest){ .rounds = 200u, .head = attempt % 2u == 0u ? 0u : 28u });
+    }
+    good = good && linker_test_next(work, settings, "");
     fflush(stdout);
     const int out = dup(1);
     const int nowhere = open("/dev/null", O_WRONLY | O_CLOEXEC);
@@ -3044,7 +3169,7 @@ static bool linker_test_order(const char* work, const LinkerSettings* settings, 
     {
         good = linker_test_samples(work, settings, (LinkerCell){ .row = 1u, .attempt = attempt }, level);
     }
-    good = good && wfs_shell("cd '%s/raw' && rm hello_pie-one-[4-7].raw", work) == 0;
+    good = good && wfs_shell("cd '%s/raw' && rm hello_pie-one-[5-9].raw hello_pie-one-1[0-9].raw", work) == 0;
     const int within = linker_print(work, settings);
     fflush(stdout);
     dup2(out, 1);
@@ -3192,7 +3317,11 @@ static bool linker_test_shows(void)
     good = good && row != NULL;
     if (good)
     {
-        *row = (LinkerRow){ .places = 1u, .block = 1u, .rounds = 8u, .ends = { 2u, 4u, 6u, 8u, 8u, 8u, 8u, 8u } };
+        *row = (LinkerRow){ .places = 1u, .block = 1u, .rounds = 8u };
+        for (uint32_t i = 0u; i < BUSTER_LINKER_TRIES; i += 1u)
+        {
+            row->ends[i] = i < 4u ? 2u * (i + 1u) : 8u;
+        }
         for (uint32_t i = 0u; i < 4u * 8u; i += 1u)
         {
             row->times[i % 4u][i / 4u] = 1e6 * (i % 2u == 1u ? ratios[i / 4u] : 1.0);
@@ -3200,9 +3329,10 @@ static bool linker_test_shows(void)
         const LinkerSettings plain = { .equal = false };
         const LinkerSettings equal = { .equal = true };
         good = linker_verdict(row) == LINKER_WITHIN && !linker_goes_on(&plain, row) && linker_goes_on(&equal, row);
-        good = good && linker_wants_more(row, 4u, LINKER_RIGHT);
+        good = good && linker_wants_more(row, 5u, LINKER_RIGHT);
         row->complete = true;
-        good = good && !linker_wants_more(row, 4u, LINKER_RIGHT) && linker_wants_more(row, 5u, LINKER_RIGHT) && linker_wants_more(row, 4u, LINKER_UNDECIDED) && !linker_wants_more(row, 8u, LINKER_UNDECIDED);
+        good = good && !linker_wants_more(row, 5u, LINKER_RIGHT) && linker_wants_more(row, 9u, LINKER_RIGHT) && linker_wants_more(row, 5u, LINKER_UNDECIDED) &&
+               !linker_wants_more(row, BUSTER_LINKER_TRIES, LINKER_UNDECIDED);
         // A cell whose rounds are all alike ends once it has enough of them.
         for (uint32_t i = 0u; i < BUSTER_LINKER_ARMS * BUSTER_LINKER_FEWEST; i += 1u)
         {
@@ -3401,6 +3531,31 @@ static bool linker_test_strict(const char* work, const LinkerSettings* settings,
     return wfs_shell("rm -f '%s'/raw/*.raw", work) == 0 && good;
 }
 
+// A comparison is reported by the wf_bench that timed it: another one takes this process over, and this one goes on.
+static bool linker_test_becomes(const char* work)
+{
+    static const char another[] = "#!/bin/sh\ntest \"$1 $2 ${3##*/}\" = '--linker report own' && exit 7\n";
+    const char* const directory = wfb_text("%s/own", work);
+    bool good = wfs_shell("mkdir -p '%s'", directory) == 0;
+    for (uint32_t i = 0u; good && i < 2u; i += 1u)
+    {
+        good = i == 0u ? linker_write_file(wfb_text("%s/wf_bench", directory), (const uint8_t*)another, sizeof(another) - 1u) : wfs_shell("cp /proc/%ld/exe '%s/wf_bench'", (long)getpid(), directory) == 0;
+        good = good && wfs_shell("chmod +x '%s/wf_bench'", directory) == 0;
+        fflush(NULL);
+        const pid_t child = good ? fork() : -1;
+        if (child == 0)
+        {
+            const int nowhere = open("/dev/null", O_WRONLY | O_CLOEXEC);
+            dup2(nowhere, 2);
+            linker_become(directory);
+            _exit(0);
+        }
+        int status = -1;
+        good = child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == (i == 0u ? 7 : 0);
+    }
+    return good;
+}
+
 static int wfb_self_test_linker(void)
 {
     char* work = wfb_corpora_ask("mktemp -d");
@@ -3450,28 +3605,30 @@ static int wfb_self_test_linker(void)
     wfb_restore_stderr(saved);
     const bool exact = linker_test_estimate() && linker_test_blocks() && linker_test_shows();
     const bool followed = linker_test_string(work);
+    const bool becomes = linker_test_becomes(work);
     // A hold takes its first row in any case, another one while there is time, and none twice.
     // A hold takes any one row, a short one behind a long one or the other way around, and not two long ones. Each long row is there once.
     const uint32_t noisy = linker_test_row("synth_g-default");
     const uint32_t quick = linker_test_row("hello_pie-one");
     bool fits = linker_fits(0u, noisy, BUSTER_LINKER_HOLD_NS) && linker_fits(1u, quick, 0u) && !linker_fits(1u, quick, BUSTER_LINKER_HOLD_NS) && !linker_fits(UINT64_C(1) << quick, quick, 0u);
-    fits = fits && linker_fits(UINT64_C(1) << noisy, quick, BUSTER_LINKER_LONG_NS) && linker_fits(UINT64_C(1) << quick, noisy, BUSTER_LINKER_CELL_NS) && !linker_fits(1u, noisy, BUSTER_LINKER_LONG_NS);
+    fits = fits && linker_fits(UINT64_C(1) << noisy, quick, BUSTER_LINKER_LONG_NS) && linker_fits(UINT64_C(1) << quick, noisy, BUSTER_LINKER_CELL_NS) && !linker_fits(1u, noisy, BUSTER_LINKER_HOLD_NS - BUSTER_LINKER_LONG_NS);
     uint32_t longs = 0u;
     for (uint32_t row = 0u; row < BUSTER_LINKER_ROWS; row += 1u)
     {
         longs += linker_cell_ns(row) == BUSTER_LINKER_LONG_NS ? 1u : 0u;
     }
     fits = fits && longs == BUSTER_LINKER_LONGS && linker_cell_ns(quick) == BUSTER_LINKER_CELL_NS;
-    if (!bound || !pinned || !exact || !fits || !followed)
+    if (!bound || !pinned || !exact || !fits || !followed || !becomes)
     {
-        fprintf(stderr, "wf_bench --self-test FAIL: --linker: what is linked %d, the CPUs %d, the estimate %d, a hold's rows %d, a string that grows %d\n", (int)bound, (int)pinned, (int)exact, (int)fits, (int)followed);
+        fprintf(stderr, "wf_bench --self-test FAIL: --linker: what is linked %d, the CPUs %d, the estimate %d, a hold's rows %d, a string that grows %d, the wf_bench that reports %d\n", (int)bound, (int)pinned, (int)exact, (int)fits, (int)followed,
+                (int)becomes);
     }
-    ok = ok && ordered && bound && pinned && exact && fits && followed;
+    ok = ok && ordered && bound && pinned && exact && fits && followed && becomes;
     (void)wfs_shell("rm -rf '%s'", work);
     printf("wf_bench --self-test: --linker %s (%zu sets of samples: the places' own times and a twin's cancel, a build that isn't level with itself decides nothing, a daemon is one sample, and samples that "
            "aren't whole, have another receipt or a line that isn't the harness's don't count; a selection that names nothing or something twice; a wrong program stays one; the order of work, and an undecided row that ends it; other inputs, and a part of them that is missing; a missing "
            "CPU, and one CPU alone; the interval of 100 values, of equal builds with a long tail, and of rounds that repeat each other; what rows of builds show whose difference is known; a "
-           "string that grows, which is stale or which the code leads past)\n",
+           "string that grows, which is stale or which the code leads past; another wf_bench that has timed a comparison and reports it)\n",
            ok ? "PASS" : "FAIL", sets);
     return ok ? 0 : 1;
 }
