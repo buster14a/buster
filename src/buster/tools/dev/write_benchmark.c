@@ -352,13 +352,13 @@ static bool executable_benchmark_kernel_case(uint64_t size, uint64_t count, uint
         uint64_t times[BUSTER_EXECUTABLE_BENCHMARK_RUNS];
         for (uint32_t run = 0; run < BUSTER_EXECUTABLE_BENCHMARK_RUNS; run += 1)
         {
-            const uint64_t begin = executable_now();
+            const uint64_t begin = os_now_ns();
             for (uint32_t repeat = 0; repeat < repeats; repeat += 1)
             {
                 executable_benchmark_variant(variant, &fixups, bytes, address);
                 __asm__ volatile("" ::: "memory");
             }
-            times[run] = executable_now() - begin;
+            times[run] = os_now_ns() - begin;
         }
         const double nanoseconds = executable_benchmark_median(times, BUSTER_EXECUTABLE_BENCHMARK_RUNS) / repeats / (double)count;
         printf("    %-26s %6.3f ns per fixup%s\n", executable_benchmark_variant_names[variant], nanoseconds, same ? "" : "  DIFFERENT BYTES");
@@ -451,13 +451,13 @@ static void executable_benchmark_program_kernel(Link* link, uint64_t got)
             {
                 executable_benchmark_unrelax(link, relaxable);
             }
-            const uint64_t begin = executable_now();
+            const uint64_t begin = os_now_ns();
             for (AtomId atom = 1; atom < link->atoms.count; atom += 1)
             {
                 const FixupId first = link->atoms.fixup_begin[atom];
                 executable_patch_range(&patch, link->atoms.bytes[atom], (uint32_t)link->atoms.address[atom], first, first + link->atoms.fixup_count[atom]);
             }
-            times[run] = executable_now() - begin;
+            times[run] = os_now_ns() - begin;
         }
         nanoseconds[way] = executable_benchmark_median(times, BUSTER_EXECUTABLE_BENCHMARK_RUNS) / (double)(link->fixups.count - 1);
     }
@@ -518,7 +518,7 @@ static void executable_benchmark_unwind(Link* link, Arena* arena)
         const uint64_t repeats = fdes != 0 && fdes < 4096 ? 4096 / fdes : 1;
         for (uint32_t run = 0; run < BUSTER_EXECUTABLE_BENCHMARK_RUNS; run += 1)
         {
-            const uint64_t begin = executable_now();
+            const uint64_t begin = os_now_ns();
             for (uint64_t repeat = 0; repeat < repeats; repeat += 1)
             {
                 found = 0;
@@ -552,7 +552,7 @@ static void executable_benchmark_unwind(Link* link, Arena* arena)
                     }
                 }
             }
-            times[run] = executable_now() - begin;
+            times[run] = os_now_ns() - begin;
         }
         printf("  unwind tables, %-16s %8.3f ns per FDE (%llu FDEs in %llu atoms)%s\n", names[way], executable_benchmark_median(times, BUSTER_EXECUTABLE_BENCHMARK_RUNS) / (double)(fdes * repeats),
                (unsigned long long)fdes, (unsigned long long)frame_atoms, found == fdes ? "" : "  A DIFFERENT COUNT");
@@ -564,9 +564,9 @@ static void executable_benchmark_unwind(Link* link, Arena* arena)
         for (uint32_t run = 0; run < BUSTER_EXECUTABLE_BENCHMARK_RUNS; run += 1)
         {
             const uint64_t length = arena->length;
-            const uint64_t begin = executable_now();
+            const uint64_t begin = os_now_ns();
             executable_eh_frame_sort(bytes, fdes, arena, &in_order);
-            times[run] = executable_now() - begin;
+            times[run] = os_now_ns() - begin;
             arena_pop_to(arena, length);
         }
         printf("  unwind tables, %-16s %8.3f ns per FDE (%s)\n", "sorted check", executable_benchmark_median(times, BUSTER_EXECUTABLE_BENCHMARK_RUNS) / (double)fdes,
@@ -715,7 +715,7 @@ static bool executable_benchmark_frames(ExecutableBenchmarkFrameShape shape, uin
         bool fit = true;
         for (uint32_t run = 0; run < BUSTER_EXECUTABLE_BENCHMARK_RUNS; run += 1)
         {
-            const uint64_t begin = executable_now();
+            const uint64_t begin = os_now_ns();
             found = 0;
             // The CIEs found indexable, which a lane keeps over its share of the atoms: each pass starts without any.
             ExecutableCieCache cache = { 0 };
@@ -737,7 +737,7 @@ static bool executable_benchmark_frames(ExecutableBenchmarkFrameShape shape, uin
                       fit;
                 written += count;
             }
-            times[run] = executable_now() - begin;
+            times[run] = os_now_ns() - begin;
         }
         built = found == total && fit;
         // The entries' pass counts every atom first: its time less the count's is the entries'.
@@ -904,13 +904,13 @@ static bool executable_benchmark_references(ExecutableBenchmarkReferenceKind kin
         uint64_t sum = 0;
         for (uint32_t run = 0; run < BUSTER_EXECUTABLE_BENCHMARK_RUNS; run += 1)
         {
-            const uint64_t begin = executable_now();
+            const uint64_t begin = os_now_ns();
             for (uint32_t pass = 0; pass < BUSTER_EXECUTABLE_BENCHMARK_REFERENCE_PASSES; pass += 1)
             {
                 int64_t bounds[2] = { INT64_MAX, INT64_MIN };
                 executable_resolve_symbols(&link, shared, layout, 1, link.symbols.count, bounds, &error);
             }
-            times[run] = executable_now() - begin;
+            times[run] = os_now_ns() - begin;
         }
         // What the pass wrote, for two builds' rows to agree on: the references' and the slots' sum.
         for (SymbolId symbol = 1; symbol < link.symbols.count; symbol += 1)
@@ -961,7 +961,7 @@ static void executable_benchmark_hash(uint64_t* state)
         uint64_t times[BUSTER_EXECUTABLE_BENCHMARK_RUNS];
         for (uint32_t run = 0; run < BUSTER_EXECUTABLE_BENCHMARK_RUNS; run += 1)
         {
-            const uint64_t begin = executable_now();
+            const uint64_t begin = os_now_ns();
             for (uint32_t repeat = 0; repeat < cases[c].repeats; repeat += 1)
             {
                 ExecutableHash hash;
@@ -974,7 +974,7 @@ static void executable_benchmark_hash(uint64_t* state)
                 executable_hash_end(&hash, output);
                 sink ^= output[0];
             }
-            times[run] = executable_now() - begin;
+            times[run] = os_now_ns() - begin;
         }
         const double nanoseconds = executable_benchmark_median(times, BUSTER_EXECUTABLE_BENCHMARK_RUNS) / cases[c].repeats;
         printf("  %-30s %10.1f ns, %6.1f GB/s\n", cases[c].name, nanoseconds, (double)cases[c].size / nanoseconds);
@@ -1014,8 +1014,8 @@ __attribute__((noinline)) static void executable_benchmark_after_scalar(const Li
     const uint64_t count = link->fixups.count - 1;
     const FixupId begin = 1 + (FixupId)(count * lane_index() / lane_count());
     const FixupId end = 1 + (FixupId)(count * (lane_index() + 1) / lane_count());
-    const uint64_t until = executable_now() + nanoseconds;
-    while (executable_now() < until)
+    const uint64_t until = os_now_ns() + nanoseconds;
+    while (os_now_ns() < until)
     {
         uint64_t found = 0;
         #pragma clang loop vectorize(disable) interleave(disable)
@@ -1046,9 +1046,9 @@ static void executable_benchmark_lane_main(void* argument)
             executable_benchmark_after_scalar(write->link, write->after_scalar);
         }
         lane_sync();
-        const uint64_t begin = executable_now();
+        const uint64_t begin = os_now_ns();
         succeeded = executable_write(write->link, &write->options, &write->result);
-        const uint64_t end = executable_now();
+        const uint64_t end = os_now_ns();
         // Run 0 is the warm-up.
         if (first && run > 0)
         {
@@ -1084,7 +1084,7 @@ static uint64_t executable_benchmark_floor(const char* path, const uint8_t* byte
     {
         unlink(path);
     }
-    const uint64_t begin = executable_now();
+    const uint64_t begin = os_now_ns();
     const int file = in_place ? open(path, O_RDWR | O_CLOEXEC) : open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0777);
     const struct iovec piece = {
         .iov_base = (void*)bytes,
@@ -1095,7 +1095,7 @@ static uint64_t executable_benchmark_floor(const char* path, const uint8_t* byte
     {
         close(file);
     }
-    const uint64_t result = executable_now() - begin;
+    const uint64_t result = os_now_ns() - begin;
     if (error != 0)
     {
         fprintf(stderr, "the floor's write failed: %s\n", strerror(error));
@@ -1233,7 +1233,7 @@ static uint64_t executable_benchmark_ramp_slice(uint64_t x)
 // do, and says how long a slice took at first and at the end: their ratio is the clock's step.
 static void executable_benchmark_ramp(void)
 {
-    const uint64_t begin = executable_now();
+    const uint64_t begin = os_now_ns();
     uint64_t now = begin;
     uint64_t first = 0;
     uint64_t last = 0;
@@ -1242,7 +1242,7 @@ static void executable_benchmark_ramp(void)
     {
         const uint64_t start = now;
         x = executable_benchmark_ramp_slice(x);
-        now = executable_now();
+        now = os_now_ns();
         last = now - start;
         first = first == 0 ? last : first;
     }

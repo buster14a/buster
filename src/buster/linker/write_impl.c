@@ -617,10 +617,10 @@ static int executable_write_all_many(int file, const struct iovec* pieces, uint6
             window[count].iov_len = pieces[i].iov_len - from;
             count += 1;
         }
-        const ssize_t written = sequential ? writev(file, window, (int)count) : pwritev(file, window, (int)count, (off_t)offset);
-        if (written < 0 && errno != EINTR)
+        const long written = sequential ? os_writev(file, window, (int)count) : os_pwritev(file, window, (int)count, (off_t)offset);
+        if (written < 0 && written != -EINTR)
         {
-            result = errno;
+            result = (int)-written;
         }
         else if (written == 0)
         {
@@ -643,7 +643,7 @@ static int executable_write_all_many(int file, const struct iovec* pieces, uint6
 }
 
 // A write of the output: pieces from file offset `offset`, or with `sequential` at the file's position, all of them,
-// resumed after short writes and signals. Returns 0, or the errno of the call that failed.
+// resumed after short writes and signals. Returns 0, or the error of the call that failed.
 static int executable_write_all(int file, const struct iovec* pieces, uint64_t piece_count, uint64_t offset, bool sequential)
 {
     int result = 0;
@@ -654,10 +654,10 @@ static int executable_write_all(int file, const struct iovec* pieces, uint64_t p
         uint64_t done = 0;
         while (result == 0 && done < total)
         {
-            const ssize_t written = pwrite(file, bytes + done, total - done, (off_t)(offset + done));
-            if (written < 0 && errno != EINTR)
+            const long written = os_pwrite(file, bytes + done, total - done, (off_t)(offset + done));
+            if (written < 0 && written != -EINTR)
             {
-                result = errno;
+                result = (int)-written;
             }
             else if (written == 0)
             {
@@ -745,23 +745,23 @@ static bool executable_open(ExecutableFile* file, String8 path, bool replace, Ex
         file->path[path.length] = 0;
         memcpy(file->written_path, file->path, path.length + 1);
         struct stat found;
-        const int found_error = lstat(file->path, &found) == 0 ? 0 : errno;
+        const int found_error = -os_lstat(file->path, &found);
         const mode_t type = found_error == 0 ? found.st_mode & S_IFMT : 0;
         const bool special = type != 0 && type != S_IFREG && type != S_IFLNK && type != S_IFDIR;
-        if (!replace && type == S_IFREG && found.st_nlink == 1 && found.st_uid == geteuid())
+        if (!replace && type == S_IFREG && found.st_nlink == 1 && found.st_uid == os_geteuid())
         {
-            file->descriptor = open(file->path, O_RDWR | O_CLOEXEC | O_NOFOLLOW);
+            file->descriptor = os_open(file->path, O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0);
         }
         else if (special)
         {
             // A FIFO's open waits for a reader.
-            file->descriptor = open(file->path, O_WRONLY | O_CLOEXEC | O_NOFOLLOW | O_NOCTTY);
+            file->descriptor = os_open(file->path, O_WRONLY | O_CLOEXEC | O_NOFOLLOW | O_NOCTTY, 0);
         }
-        const int open_error = file->descriptor < 0 ? errno : 0;
+        const int open_error = file->descriptor < 0 ? -file->descriptor : 0;
         struct stat status;
-        const bool known = file->descriptor >= 0 && fstat(file->descriptor, &status) == 0;
+        const bool known = file->descriptor >= 0 && os_fstat(file->descriptor, &status) == 0;
         const bool regular = known && S_ISREG(status.st_mode);
-        if (!special && regular && status.st_nlink == 1 && status.st_uid == geteuid())
+        if (!special && regular && status.st_nlink == 1 && status.st_uid == os_geteuid())
         {
             file->write = EXECUTABLE_WRITE_IN_PLACE;
             file->old_size = (uint64_t)status.st_size;
@@ -790,7 +790,7 @@ static bool executable_open(ExecutableFile* file, String8 path, bool replace, Ex
         {
             if (file->descriptor >= 0)
             {
-                close(file->descriptor);
+                os_close(file->descriptor);
             }
             // The path itself when nothing is there and replacement isn't required, once; otherwise random names in
             // its directory, so that a file a killed link left doesn't block the next ones.
@@ -806,15 +806,15 @@ static bool executable_open(ExecutableFile* file, String8 path, bool replace, Ex
                 if (file->temporary)
                 {
                     uint64_t random = 0;
-                    if (getrandom(&random, sizeof(random), GRND_NONBLOCK) != (ssize_t)sizeof(random))
+                    if (os_getrandom(&random, sizeof(random), GRND_NONBLOCK) != (long)sizeof(random))
                     {
                         random = __rdtsc();
                     }
-                    snprintf(file->written_path + directory_bytes, BUSTER_EXECUTABLE_TEMPORARY_NAME_BYTES, BUSTER_EXECUTABLE_TEMPORARY_PREFIX "%d-%016llx", (int)getpid(),
+                    snprintf(file->written_path + directory_bytes, BUSTER_EXECUTABLE_TEMPORARY_NAME_BYTES, BUSTER_EXECUTABLE_TEMPORARY_PREFIX "%d-%016llx", (int)os_getpid(),
                              (unsigned long long)random);
                 }
-                file->descriptor = open(file->written_path, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0777);
-                create_error = file->descriptor < 0 ? errno : 0;
+                file->descriptor = os_open(file->written_path, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0777);
+                create_error = file->descriptor < 0 ? -file->descriptor : 0;
             }
             file->write = absent ? EXECUTABLE_WRITE_CREATED : EXECUTABLE_WRITE_RENAMED;
             opened = file->descriptor >= 0;
@@ -844,42 +844,46 @@ static bool executable_close(ExecutableFile* file, uint64_t size, bool keep, Exe
     bool kept = keep;
     if (file->mapped != 0)
     {
-        munmap(file->mapped, file->mapped_size);
+        os_munmap(file->mapped, file->mapped_size);
         file->mapped = 0;
         file->mapped_size = 0;
     }
     if (kept && file->write == EXECUTABLE_WRITE_IN_PLACE)
     {
         // umask can only be read by setting it, and no other thread creates files meanwhile.
-        const mode_t mask = umask(0);
-        umask(mask);
+        const mode_t mask = os_umask(0);
+        os_umask(mask);
         const uint32_t mode = 0777 & ~(uint32_t)mask;
-        if (file->old_size != size && ftruncate(file->descriptor, (off_t)size) != 0)
+        const int sized = file->old_size != size ? os_ftruncate(file->descriptor, (off_t)size) : 0;
+        if (sized != 0)
         {
-            executable_fail_file(result, "ftruncate", errno);
+            executable_fail_file(result, "ftruncate", -sized);
             kept = false;
         }
-        if (kept && file->old_mode != mode && fchmod(file->descriptor, mode) != 0)
+        const int allowed = kept && file->old_mode != mode ? os_fchmod(file->descriptor, mode) : 0;
+        if (allowed != 0)
         {
-            executable_fail_file(result, "fchmod", errno);
+            executable_fail_file(result, "fchmod", -allowed);
             kept = false;
         }
     }
-    if (close(file->descriptor) != 0 && kept)
+    const int closed = os_close(file->descriptor);
+    if (closed != 0 && kept)
     {
-        executable_fail_file(result, "close", errno);
+        executable_fail_file(result, "close", -closed);
         kept = false;
     }
-    if (kept && file->temporary && rename(file->written_path, file->path) != 0)
+    const int renamed = kept && file->temporary ? os_rename(file->written_path, file->path) : 0;
+    if (renamed != 0)
     {
-        executable_fail_file(result, "rename", errno);
+        executable_fail_file(result, "rename", -renamed);
         kept = false;
     }
     if (!kept && file->write != EXECUTABLE_WRITE_SEQUENTIAL)
     {
         // A first shared publication is CREATED too: on failure remove only its temporary, never the destination.
         const char* removed = file->temporary ? file->written_path : file->path;
-        unlink(removed);
+        os_unlink(removed);
     }
     file->descriptor = -1;
     return kept;
@@ -3740,7 +3744,7 @@ struct ExecutableLaneError
     ExecutableCause cause;
     uint64_t value;
     uint64_t limit;
-    // For EXECUTABLE_ERROR_FILE: the write's errno.
+    // For EXECUTABLE_ERROR_FILE: the write's error.
     int system_error;
 };
 
@@ -11276,7 +11280,7 @@ static void executable_chunk(Link* link, ExecutableShared* shared, const Executa
     }
 }
 
-// Writes the whole file in order, a chunk at a time, for an output that is written in order. Returns 0, or the errno of
+// Writes the whole file in order, a chunk at a time, for an output that is written in order. Returns 0, or the error of
 // the write that failed.
 static int executable_write_in_order(int file, const ExecutableLayout* layout, const ExecutableShared* shared)
 {
@@ -11497,9 +11501,10 @@ static void executable_chunks(Link* link, ExecutableShared* shared, const Execut
             uint32_t cached_part = 0;
             uint64_t cached_reloc = UINT64_MAX;
             bool populated = true;
-            if (page_end > page_begin && madvise(mapped + page_begin, page_end - page_begin, MADV_POPULATE_WRITE) != 0 && errno != EINVAL)
+            const int refused = page_end > page_begin ? os_madvise(mapped + page_begin, page_end - page_begin, MADV_POPULATE_WRITE) : 0;
+            if (refused != 0 && refused != -EINVAL)
             {
-                executable_lane_fail_write(error, errno == ENOMEM ? ENOSPC : errno);
+                executable_lane_fail_write(error, refused == -ENOMEM ? ENOSPC : -refused);
                 populated = false;
             }
             for (uint64_t chunk = first_chunk; populated && chunk < last_chunk; chunk += 1)
@@ -12132,7 +12137,7 @@ static void executable_build_id_digest_file(int file, uint64_t file_size, uint64
     while (at < file_size)
     {
         const uint64_t wanted = file_size - at < sizeof(buffer) ? file_size - at : sizeof(buffer);
-        const ssize_t took = pread(file, buffer, wanted, (off_t)at);
+        const long took = os_pread(file, buffer, wanted, (off_t)at);
         if (took <= 0)
         {
             break;
@@ -12183,7 +12188,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
     if (lane == 0)
     {
         *result = (ExecutableResult){ 0 };
-        result->start_time = executable_now();
+        result->start_time = os_now_ns();
         // A position-dependent image is an executable's alone, and the static runtime's image is a static PIE.
         const bool valid = executable_dynamic_valid(link, dynamic_options) && (dynamic_options == 0 || !dynamic_options->position_dependent || options->runtime == 0);
         if (valid && workspace != NULL)
@@ -12332,7 +12337,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
     ok = ok && !(pools && shared->frame_pool->failed);
     if (lane == 0)
     {
-        result->phase_times[EXECUTABLE_PHASE_COUNT] = executable_now();
+        result->phase_times[EXECUTABLE_PHASE_COUNT] = os_now_ns();
     }
 
     // Lay out (every lane alike), place each lane's atoms, slots and stubs, and have lane 0 allocate what the layout
@@ -12641,7 +12646,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
     ok = ok && !executable_any_failed(shared, EXECUTABLE_PHASE_LAYOUT, lanes);
     if (lane == 0)
     {
-        result->phase_times[EXECUTABLE_PHASE_LAYOUT] = executable_now();
+        result->phase_times[EXECUTABLE_PHASE_LAYOUT] = os_now_ns();
     }
 
     // The symbols' references, the GOT, the stubs and the undefined dynamic symbols, the chunks' boundaries, and lane 0
@@ -12659,7 +12664,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
     ok = ok && !executable_any_failed(shared, EXECUTABLE_PHASE_SYMBOLS, lanes);
     if (lane == 0)
     {
-        result->phase_times[EXECUTABLE_PHASE_SYMBOLS] = executable_now();
+        result->phase_times[EXECUTABLE_PHASE_SYMBOLS] = os_now_ns();
     }
 
     // .eh_frame_hdr's table, each lane its atoms' entries; a dynamic PIE's relocations and exports, and lane 0 its other
@@ -12712,7 +12717,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
     ok = ok && !executable_any_failed(shared, EXECUTABLE_PHASE_DYNAMIC, lanes);
     if (lane == 0)
     {
-        result->phase_times[EXECUTABLE_PHASE_DYNAMIC] = executable_now();
+        result->phase_times[EXECUTABLE_PHASE_DYNAMIC] = os_now_ns();
     }
 
     // Lane 0 sorts .eh_frame_hdr's table if it must, then opens the output, once nothing can fail but a fixup's value or
@@ -12744,24 +12749,24 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
         }
         if (opened && copied && !shared->sequential && lanes > 1 && layout->file_size >= BUSTER_EXECUTABLE_MAP_MIN_BYTES)
         {
-            struct statvfs vfs;
+            struct statfs system;
             const uint64_t existing = file->write == EXECUTABLE_WRITE_IN_PLACE ? file->old_size : 0;
             const uint64_t growth = layout->file_size > existing ? layout->file_size - existing : 0;
             const uint64_t headroom = 64ull * 1024 * 1024;
-            const bool space_ok = growth == 0 || (growth <= UINT64_MAX - headroom && fstatvfs(file->descriptor, &vfs) == 0 && vfs.f_frsize != 0 &&
-                                  (uint64_t)vfs.f_bavail >= (growth + headroom) / (uint64_t)vfs.f_frsize + 1);
+            const bool space_ok = growth == 0 || (growth <= UINT64_MAX - headroom && os_fstatfs(file->descriptor, &system) == 0 && system.f_frsize != 0 &&
+                                  (uint64_t)system.f_bavail >= (growth + headroom) / (uint64_t)system.f_frsize + 1);
             if (space_ok)
             {
                 const bool sized = (file->write == EXECUTABLE_WRITE_IN_PLACE && file->old_size == layout->file_size) ||
-                                   ftruncate(file->descriptor, (off_t)layout->file_size) == 0;
+                                   os_ftruncate(file->descriptor, (off_t)layout->file_size) == 0;
                 if (sized)
                 {
                     if (file->write == EXECUTABLE_WRITE_IN_PLACE)
                     {
                         file->old_size = layout->file_size;
                     }
-                    void* mapped = mmap(0, layout->file_size, PROT_READ | PROT_WRITE, MAP_SHARED, file->descriptor, 0);
-                    if (mapped != MAP_FAILED)
+                    const long mapped = os_mmap(0, layout->file_size, PROT_READ | PROT_WRITE, MAP_SHARED, file->descriptor, 0);
+                    if (!os_failed(mapped))
                     {
                         file->mapped = (uint8_t*)mapped;
                         file->mapped_size = layout->file_size;
@@ -12779,7 +12784,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
     const bool sequential = ok && shared->sequential;
     if (lane == 0)
     {
-        result->phase_times[EXECUTABLE_PHASE_OPEN] = executable_now();
+        result->phase_times[EXECUTABLE_PHASE_OPEN] = os_now_ns();
     }
 
     // Patch, hash and write the chunks. Every S + A - P of CALL and PC32 fits in int32 when the image's span from the
@@ -12835,7 +12840,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
             const uint64_t hi = drop.end == mb2_blocks ? (layout->file_size & ~UINT64_C(4095)) : (drop.end << 21);
             if (hi > lo)
             {
-                madvise(shared->mapped_output + lo, hi - lo, MADV_DONTNEED);
+                os_madvise(shared->mapped_output + lo, hi - lo, MADV_DONTNEED);
             }
         }
         lane_sync();
@@ -12843,7 +12848,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
     const bool patched = ok && !executable_any_failed(shared, EXECUTABLE_PHASE_CHUNKS, lanes);
     if (lane == 0)
     {
-        result->phase_times[EXECUTABLE_PHASE_CHUNKS] = executable_now();
+        result->phase_times[EXECUTABLE_PHASE_CHUNKS] = os_now_ns();
     }
 
     // Lane 0: the lanes' first failure, which is from the one phase that failed (the lowest lane's, since lanes take
@@ -12923,16 +12928,16 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
             else if (options->build_id_style == 3)
             {
                 // uuid: random bytes, as GNU ld's; an unreadable /dev/urandom falls back to the own hash below.
-                const int random = open("/dev/urandom", O_RDONLY);
+                const int random = os_open("/dev/urandom", O_RDONLY, 0);
                 uint64_t got = 0;
                 while (random >= 0 && got < descriptor_bytes)
                 {
-                    const ssize_t took = read(random, build_id + got, descriptor_bytes - got);
+                    const long took = os_read(random, build_id + got, descriptor_bytes - got);
                     got = took > 0 ? got + (uint64_t)took : descriptor_bytes;
                 }
                 if (random >= 0)
                 {
-                    close(random);
+                    os_close(random);
                 }
                 if (got < descriptor_bytes)
                 {
@@ -13011,7 +13016,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
             result->fdes = indexed ? fdes : 0;
             result->fdes_in_order = in_order;
         }
-        result->phase_times[EXECUTABLE_PHASE_FINISH] = executable_now();
+        result->phase_times[EXECUTABLE_PHASE_FINISH] = os_now_ns();
     }
     succeeded = lane_broadcast(succeeded, 0) != 0;
     if (workspace != NULL)
@@ -17691,7 +17696,7 @@ static bool executable_write_scripted(Link* link, const ExecutableOptions* optio
     if (lane_index() == 0)
     {
         *result = (ExecutableResult){ 0 };
-        result->start_time = executable_now();
+        result->start_time = os_now_ns();
         Scratch scratch = scratch_begin(0);
         ExecutableScriptLayout layout = {
             .link = link,
