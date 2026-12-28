@@ -1529,13 +1529,9 @@ static WfOptTypeId wf_opt_type_from_wftype(const WfEngine* eng, WfOptCtx* opt, u
     uint32_t depth = (wf_ty & BUSTER_WF_TY_PTR_MASK) >> BUSTER_WF_TY_PTR_SHIFT;
     WfOptTypeId base = 0u;
     const uint32_t record = (wf_ty & BUSTER_WF_TY_STRUCT) != 0u ? (wf_ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT : 0u;
-    if (record != 0u && record <= eng->struct_count && eng->structs[record].is_vector)
-    {
-        // Its lanes are no vectors.
-        const WfOptTypeId lane = wf_opt_type_from_wftype(eng, opt, eng->structs[record].vec_elem_ty);
-        base = wf_opt_make_vector_cold(opt, lane, 0u, 0u, eng->structs[record].size, 0u);
-    }
-    else if ((wf_ty & BUSTER_WF_TY_STRUCT) != 0u)
+    const bool vector = record != 0u && record <= eng->struct_count && eng->structs[record].is_vector;
+    const uint32_t of = vector ? eng->structs[record].vec_elem_ty : wf_ty; // the lanes, which are no vectors themselves
+    if ((wf_ty & BUSTER_WF_TY_STRUCT) != 0u && !vector)
     {
         const uint32_t sid = (wf_ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
         const bool is_u = (sid < opt->struct_meta_cap) && (opt->struct_meta[sid].is_union != 0u);
@@ -1552,36 +1548,36 @@ static WfOptTypeId wf_opt_type_from_wftype(const WfEngine* eng, WfOptCtx* opt, u
         };
         base = wf_opt_intern_type(opt, st);
     }
-    else if (wf_ty == BUSTER_WF_TY_VOID)
+    else if (of == BUSTER_WF_TY_VOID)
     {
         base = wf_opt_make_prim(opt, WF_OPT_TY_VOID, 0u, 0u, 0u);
     }
-    else if (wf_ty_is_bool(wf_ty))
+    else if (wf_ty_is_bool(of))
     {
         base = wf_opt_make_prim(opt, WF_OPT_TY_BOOL, 0u, 0u, 0u);
     }
-    else if (wf_ty_is_ldouble(wf_ty))
+    else if (wf_ty_is_ldouble(of))
     {
         base = wf_opt_make_prim(opt, WF_OPT_TY_LDOUBLE, 0u, 0u, 0u);
     }
-    else if (wf_ty_is_float(wf_ty))
+    else if (wf_ty_is_float(of))
     {
-        base = wf_opt_make_prim(opt, wf_ty_is_f64(wf_ty) ? WF_OPT_TY_DOUBLE : WF_OPT_TY_FLOAT, 0u, 0u, 0u);
+        base = wf_opt_make_prim(opt, wf_ty_is_f64(of) ? WF_OPT_TY_DOUBLE : WF_OPT_TY_FLOAT, 0u, 0u, 0u);
     }
-    else if (wf_ty_is_i128(wf_ty))
+    else if (wf_ty_is_i128(of))
     {
-        base = wf_opt_make_prim(opt, (wf_ty & BUSTER_WF_TY_UNSIGNED) != 0u ? WF_OPT_TY_UINT128 : WF_OPT_TY_INT128, 0u, 0u, 0u);
+        base = wf_opt_make_prim(opt, (of & BUSTER_WF_TY_UNSIGNED) != 0u ? WF_OPT_TY_UINT128 : WF_OPT_TY_INT128, 0u, 0u, 0u);
     }
-    else if (depth > 0u)
+    else if ((of & BUSTER_WF_TY_PTR_MASK) != 0u)
     {
-        const uint32_t plog = (wf_ty >> BUSTER_WF_TY_PELEM_SHIFT) & 3u;
-        const bool puns = (wf_ty & BUSTER_WF_TY_PUNSIGNED) != 0u;
+        const uint32_t plog = (of >> BUSTER_WF_TY_PELEM_SHIFT) & 3u;
+        const bool puns = (of & BUSTER_WF_TY_PUNSIGNED) != 0u;
         uint8_t k = WF_OPT_TY_INT;
-        if (wf_ty_is_bool_pointee(wf_ty))
+        if (wf_ty_is_bool_pointee(of))
         {
             k = WF_OPT_TY_BOOL;
         }
-        else if ((wf_ty & BUSTER_WF_TY_FLOAT) != 0u)
+        else if ((of & BUSTER_WF_TY_FLOAT) != 0u)
         {
             k = plog == 3u ? WF_OPT_TY_DOUBLE : (plog == 2u ? WF_OPT_TY_FLOAT : (plog == 1u ? WF_OPT_TY_LDOUBLE : (puns ? WF_OPT_TY_UINT128 : WF_OPT_TY_INT128)));
         }
@@ -1605,8 +1601,8 @@ static WfOptTypeId wf_opt_type_from_wftype(const WfEngine* eng, WfOptCtx* opt, u
     }
     else
     {
-        const uint32_t slog = wf_ty & 3u;
-        const bool uns = (wf_ty & BUSTER_WF_TY_UNSIGNED) != 0u;
+        const uint32_t slog = of & 3u;
+        const bool uns = (of & BUSTER_WF_TY_UNSIGNED) != 0u;
         uint8_t k = WF_OPT_TY_INT;
         if (slog == 0u)
         {
@@ -1626,7 +1622,10 @@ static WfOptTypeId wf_opt_type_from_wftype(const WfEngine* eng, WfOptCtx* opt, u
         }
         base = wf_opt_make_prim(opt, k, 0u, 0u, 0u);
     }
-    BUSTER_UNUSED(eng);
+    if (vector)
+    {
+        base = wf_opt_make_vector_cold(opt, base, 0u, 0u, eng->structs[record].size, 0u);
+    }
     WfOptTypeId out = base;
     for (uint32_t d = 0u; d < depth; d += 1u)
     {
