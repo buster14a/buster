@@ -2349,6 +2349,7 @@ static const WfVlRow wf_vl_header_operand[] = {
     { "#if __has_include(SPELL(none.h))\n#error found\n#endif\nint a;", NULL, true },
     { "#if 0\n#elif __has_include(NUMBER)\n#endif", NULL, false },
     { "#if 0\n#if __has_include(NUMBER)\n#endif\n#endif\nint a;", NULL, true },
+    { "#if __has_c_attribute(NAME) || __has_c_attribute(nothing)\n#error found\n#endif\nint a;", NULL, true },
 };
 
 static const WfVlRow wf_vl_line_open[] = {

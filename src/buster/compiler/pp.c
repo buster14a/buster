@@ -15126,6 +15126,8 @@ static inline __attribute__((always_inline)) const WfPpTok* wf_pp_eval_if_lex(Wf
                 d == eng->has_include_id || d == eng->has_include_next_id
 #if BUSTER_WF_CXX
                 || cxx_is_query(eng, d)
+#else
+                || (k == WF_TOK_IDENT && i + 1u < nr && raw[i + 1u].kind == WF_TOK_LPAREN && wf_pp_if_unknown_query(eng, d))
 #endif
                 )
             {
