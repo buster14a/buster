@@ -975,6 +975,7 @@ static inline void wf_opt_touch_field(WfOptCtx* opt, uint32_t fi)
 
 static void wf_opt_reset_unit_cold(WfEngine* eng)
 {
+    eng->jumps.stored = NULL;
     WfOptCtx* const opt = eng->opt;
     if (opt != NULL && opt->initialized)
     {
@@ -1766,6 +1767,18 @@ static void wf_opt_bind_changes_cold(WfEngine* eng, uint32_t id, WfBind val)
     {
         wf_opt_log_name_cold(eng, id);
     }
+}
+
+// How many functions have been stored: a place in the file, for what a later declaration adds without changing a name.
+static inline uint32_t wf_opt_stored_functions(const WfEngine* eng)
+{
+    return eng->opt != NULL ? eng->opt->store.fn_count : 0u;
+}
+
+// The function that the names are for, which sees what the first so many functions had before them; the end of the file sees everything.
+static inline uint32_t wf_opt_reading_function(const WfEngine* eng)
+{
+    return eng->opt != NULL ? eng->opt->store.name_fn : BUSTER_WF_OPT_NAMES_END;
 }
 
 // Whether a declaration behind the place where the names are now changes identifier ID.
@@ -5205,7 +5218,7 @@ static void wf_opt_lower_base_cold(WfEngine* eng, const WfOptFnDesc* fn, uint8_t
     eng->decl_is_weak = (fn->flags & BUSTER_WF_OPT_FN_WEAK) != 0u;
     opt->emitting_fallback = true;
     eng->cur_param_kr_promoted_mask = fn->kr_promoted_mask;
-    wf_lower_function(eng, fn->name_id, fn->wf_ret_ty, fn_flags, 0u, fn->tok_count - 1u);
+    wf_lower_function(eng, fn->name_id, fn->wf_ret_ty, fn_flags, 0u, fn->tok_count - 1u, true);
     eng->cur_param_kr_promoted_mask = 0u;
     opt->emitting_fallback = false;
     if (eng->mop_count != 0u || eng->fn_fixup_count != 0u || eng->patch_count != 0u)

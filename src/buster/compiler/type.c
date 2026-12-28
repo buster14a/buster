@@ -19,6 +19,7 @@
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_array_word_cold(WfEngine* eng, uint32_t elem_ty, uint32_t elem_sz, uint32_t elem_count, bool is_none);
 static inline bool wf_ty_is_vla(const WfEngine* eng, uint32_t t);
 BUSTER_WF_WARM_OZ static uint32_t wf_ty_deref_ext(const WfEngine* eng, uint32_t t);
+static inline __attribute__((always_inline)) uint32_t wf_ty_pointee_word(const WfEngine* eng, uint32_t t);
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_atomic_adjust_type_cold(WfEngine* eng, uint32_t ty);
 BUSTER_WF_PRESERVE_COLD static void wf_materialize_struct_cold(WfEngine* eng, uint32_t sid);
 BUSTER_WF_WARM_OZ static uint32_t wf_type_byte_size(WfEngine* eng, uint32_t t);
@@ -125,16 +126,41 @@ static uint32_t wf_enum_word_cold(const WfEngine* eng, uint32_t number)
 }
 
 // The word that a type has now: that of an enum which was declared before its body is its integer type's once the body
-// has been read (#6225), and what a pointer of more than seven levels points to is a pointer (#6077). The struct number
-// that stands for it says so.
+// has been read (#6225), what a pointer of more than seven levels points to is a pointer (#6077), and what an `_Atomic`
+// pointer points to is what it does without `_Atomic` (#5754). The struct number that stands for it says so.
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_ty_fresh_cold(const WfEngine* eng, uint32_t t)
 {
-    const WfStructInfo* const si = &eng->structs[(t & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT];
-    const uint32_t word = (si->overlap_flags & BUSTER_WF_STRUCT_IS_ENUM) != 0u      ? wf_enum_word_cold(eng, si->vec_elem_ty >> BUSTER_WF_TY_ID_SHIFT)
-                          : (si->overlap_flags & BUSTER_WF_STRUCT_IS_POINTER) != 0u ? si->vec_elem_ty
-                                                                                    : 0u;
-    return word != 0u ? (t & ~(BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_SID_MASK)) | word : t;
+    uint32_t fresh = t;
+    uint32_t number = (t & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+    while (number != 0u && number <= eng->struct_count)
+    {
+        const WfStructInfo* const si = &eng->structs[number];
+        const uint32_t stands_in = si->overlap_flags & BUSTER_WF_STRUCT_STANDS_IN;
+        const uint32_t rest = fresh & ~(BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_SID_MASK);
+        uint32_t next = 0u;
+        if (stands_in == BUSTER_WF_STRUCT_STANDS_IN)
+        {
+            const uint32_t pointer = si->vec_elem_ty;
+            const uint32_t function = wf_ty_fn_type_of_fnptr(pointer);
+            fresh = rest | (wf_ty_is_void_pointer(pointer) ? wf_ty_void() : function != pointer ? function : wf_ty_pointee_word(eng, pointer));
+            // That can be such a number again: an enum's without its body yet, or a pointer's of more than seven levels.
+            const bool numbered = function == pointer && (fresh & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT;
+            next = numbered ? (fresh & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT : 0u;
+        }
+        else if (stands_in == BUSTER_WF_STRUCT_IS_POINTER)
+        {
+            fresh = rest | si->vec_elem_ty;
+        }
+        else if (stands_in == BUSTER_WF_STRUCT_IS_ENUM)
+        {
+            const uint32_t word = wf_enum_word_cold(eng, si->vec_elem_ty >> BUSTER_WF_TY_ID_SHIFT);
+            fresh = word != 0u ? rest | word : fresh;
+        }
+        // A number's word is written once, when it is made, so it names only smaller ones, and this ends at the latest after 8,191 turns.
+        number = next < number ? next : 0u;
+    }
+    return fresh;
 }
 
 static inline __attribute__((always_inline)) uint32_t wf_ty_fresh(const WfEngine* eng, uint32_t t)
@@ -151,21 +177,24 @@ BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_ty_deep_pointer_cold(WfEngine* eng, uint32_t to)
 {
     uint32_t sid = eng->stand_in_count != 0u ? eng->struct_count : 0u;
-    while (sid != 0u && ((eng->structs[sid].overlap_flags & BUSTER_WF_STRUCT_IS_POINTER) == 0u || eng->structs[sid].vec_elem_ty != to))
+    while (sid != 0u && ((eng->structs[sid].overlap_flags & BUSTER_WF_STRUCT_STANDS_IN) != BUSTER_WF_STRUCT_IS_POINTER || eng->structs[sid].vec_elem_ty != to))
     {
         sid -= 1u;
     }
     if (sid == 0u)
     {
         sid = wf_new_struct_sid(eng);
-        eng->structs[sid] = (WfStructInfo){
-            .size = 8u,
-            .align = 8u,
-            .vec_elem_ty = to,
-            .overlap_flags = BUSTER_WF_STRUCT_IS_POINTER,
-            .complete = true,
-        };
-        eng->stand_in_count += 1u;
+        if (sid != 0u)
+        {
+            eng->structs[sid] = (WfStructInfo){
+                .size = 8u,
+                .align = 8u,
+                .vec_elem_ty = to,
+                .overlap_flags = BUSTER_WF_STRUCT_IS_POINTER,
+                .complete = true,
+            };
+            eng->stand_in_count += 1u;
+        }
     }
     return BUSTER_WF_TY_DEEP_POINTER | (sid << BUSTER_WF_TY_ID_SHIFT);
 }
@@ -175,6 +204,70 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_pointer_to(WfEngine*
 {
     const uint32_t word = wf_ty_ptr(to, 0u);
     return BUSTER_UNLIKELY(word == BUSTER_WF_TY_DEEP_POINTER) ? wf_ty_deep_pointer_cold(eng, to) : word;
+}
+
+// ---------------------------------------------------------------------------
+// Atomic types that need more than a mark (#5754)
+// ---------------------------------------------------------------------------
+
+// Whether the unit has an `_Atomic` type but for the integers of up to 8 bytes, float and double. Only then can an operand be
+// an object that wf_emit_atomic_read_cold reads, and only then does anything ask.
+static inline __attribute__((always_inline)) bool wf_has_atomic_objects(const WfEngine* eng)
+{
+    return (eng->ptr_assign_cold & BUSTER_WF_TY_STRUCT) != 0u;
+}
+
+// Whether the struct number is an atomic type's: vec_elem_ty is then the word of the type without `_Atomic`.
+static inline bool wf_si_is_atomic(const WfStructInfo* si)
+{
+    const uint32_t kind = BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY;
+    return (si->vec_elem_ty & kind) == BUSTER_WF_TY_STRUCT && !si->is_vector && (si->overlap_flags & BUSTER_WF_STRUCT_STANDS_IN) == 0u;
+}
+
+// An `_Atomic` struct, union, complex or vector type. It has the members of the type that it is made of, and more bytes
+// where that one's aren't a power of two up to 16.
+static inline bool wf_ty_is_atomic_record(const WfEngine* eng, uint32_t t)
+{
+    const uint32_t sid = (t & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+    return (t & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT && sid <= eng->struct_count &&
+           wf_si_is_atomic(&eng->structs[sid]);
+}
+
+// The word of the value of an object with word t (C17 6.3.2.1p2): without `_Atomic`. A bit-field, whose word has its width where
+// the mark is, stays as it is.
+static inline uint32_t wf_ty_unatomic(const WfEngine* eng, uint32_t t)
+{
+    const bool numbered = wf_has_atomic_objects(eng) && (wf_ty_is_atomic_pointer(t) || wf_ty_is_atomic_record(eng, t));
+    return BUSTER_UNLIKELY(numbered)  ? eng->structs[(t & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT].vec_elem_ty
+           : wf_ty_is_bitfield(t) ? t
+                                  : wf_ty_strip_atomic(t);
+}
+
+// The word of the `_Atomic` pointer that is one with word pointer otherwise, with one struct number for each.
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_ty_atomic_pointer_cold(WfEngine* eng, uint32_t pointer)
+{
+    uint32_t sid = eng->stand_in_count != 0u ? eng->struct_count : 0u;
+    while (sid != 0u && ((eng->structs[sid].overlap_flags & BUSTER_WF_STRUCT_STANDS_IN) != BUSTER_WF_STRUCT_STANDS_IN || eng->structs[sid].vec_elem_ty != pointer))
+    {
+        sid -= 1u;
+    }
+    if (sid == 0u)
+    {
+        sid = wf_new_struct_sid(eng);
+        if (sid != 0u)
+        {
+            eng->structs[sid] = (WfStructInfo){
+                .size = 8u,
+                .align = 8u,
+                .vec_elem_ty = pointer,
+                .overlap_flags = BUSTER_WF_STRUCT_STANDS_IN,
+                .complete = true,
+            };
+            eng->stand_in_count += 1u;
+        }
+    }
+    return BUSTER_WF_TY_DEEP_POINTER | BUSTER_WF_TY_PUNSIGNED | (sid << BUSTER_WF_TY_ID_SHIFT);
 }
 
 // What a row is made of.
@@ -209,10 +302,13 @@ static WfType wf_enum_type(WfEngine* eng, uint32_t number)
     if (BUSTER_UNLIKELY(info->word == 0u && info->struct_id == 0u && number != 0u))
     {
         const uint32_t sid = wf_new_struct_sid(eng);
-        eng->structs[sid].overlap_flags = BUSTER_WF_STRUCT_IS_ENUM;
-        eng->structs[sid].vec_elem_ty = number << BUSTER_WF_TY_ID_SHIFT;
-        info->struct_id = sid;
-        eng->stand_in_count += 1u;
+        if (sid != 0u)
+        {
+            eng->structs[sid].overlap_flags = BUSTER_WF_STRUCT_IS_ENUM;
+            eng->structs[sid].vec_elem_ty = number << BUSTER_WF_TY_ID_SHIFT;
+            info->struct_id = sid;
+            eng->stand_in_count += 1u;
+        }
     }
     const uint32_t incomplete = BUSTER_WF_TY_STRUCT | (info->struct_id << BUSTER_WF_TY_ID_SHIFT);
     const uint32_t word = info->struct_id != 0u ? wf_enum_word_cold(eng, number) : info->word;
@@ -527,7 +623,8 @@ static WfType wf_type_array_rebuild(WfEngine* eng, WfType t, uint32_t arrays, Wf
     return result;
 }
 
-// An atomic t (C17 6.7.2.4, 6.7.3). A scalar's word says so; a pointer, a struct, a union and an enum have a row.
+// An atomic t (C17 6.7.2.4, 6.7.3). Its word says so, and that is all an arithmetic type needs that isn't complex. A pointer,
+// a struct, a union, an enum and a complex type have a row, too.
 BUSTER_WF_PRESERVE_COLD
 static WfType wf_type_atomic_of(WfEngine* eng, WfType t)
 {
@@ -642,7 +739,7 @@ static uint32_t wf_dim_add(WfEngine* eng, uint32_t* dims, uint32_t nd, uint32_t 
 static inline bool wf_type_is_open_enum(const WfEngine* eng, WfType t)
 {
     const bool in_struct_word = (t.word & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_VOID)) == BUSTER_WF_TY_STRUCT;
-    return in_struct_word && (eng->structs[(t.word & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT].overlap_flags & BUSTER_WF_STRUCT_IS_ENUM) != 0u;
+    return in_struct_word && (eng->structs[(t.word & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT].overlap_flags & BUSTER_WF_STRUCT_STANDS_IN) == BUSTER_WF_STRUCT_IS_ENUM;
 }
 
 // An element of an incomplete enum, or one whose alignment its size is no multiple of, which only a typedef's `aligned` can
@@ -746,7 +843,7 @@ static WfType wf_type_value(WfEngine* eng, WfType t)
     const bool row = (t.code & BUSTER_WF_TYPE_ROW) != 0u;
     if (BUSTER_LIKELY(!row && !wf_type_is_array(t) && !wf_ty_is_fn_type(t.word) && !wf_ty_is_atomic(t.word)))
     {
-        result = wf_type_make(t.word, t.code & ~BUSTER_WF_TYPE_OWN);
+        result = wf_type_make(wf_ty_unatomic(eng, t.word), t.code & ~BUSTER_WF_TYPE_OWN);
     }
     else if (wf_type_is_array(t))
     {
@@ -851,7 +948,7 @@ static uint32_t wf_type_with_lanes_cold(WfEngine* eng, WfStructInfo want)
         const uint32_t at = i < cached ? eng->vec_type_cache[i] : behind + (i - cached);
         const WfStructInfo* const si = &eng->structs[at];
         const bool one = si->is_vector == want.is_vector && si->vec_elem_ty == want.vec_elem_ty && si->size == want.size &&
-                         si->align == want.align && si->first_field == 0u && (si->overlap_flags & (BUSTER_WF_STRUCT_IS_ENUM | BUSTER_WF_STRUCT_IS_POINTER)) == 0u;
+                         si->align == want.align && si->first_field == 0u && (si->overlap_flags & BUSTER_WF_STRUCT_STANDS_IN) == 0u;
         sid = one ? at : 0u;
     }
     if (sid == 0u && !wf_ensure_struct_cap(eng))
@@ -1154,6 +1251,14 @@ static bool wf_type_params_match(WfEngine* eng, WfType a, WfType b, bool compati
     return match;
 }
 
+// Whether two vectors have the same lanes. Only the code tells `long long` ones from `long` ones.
+static bool wf_type_lanes_match(WfEngine* eng, WfType a, WfType b)
+{
+    const WfStructInfo* const va = &eng->structs[(a.word & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT];
+    const WfStructInfo* const vb = &eng->structs[(b.word & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT];
+    return va->size == vb->size && va->vec_elem_ty == vb->vec_elem_ty && wf_type_lane_code(eng, a) == wf_type_lane_code(eng, b);
+}
+
 // Whether a and b are the same type (C17 6.7p3), or compatible ones (6.2.7).
 BUSTER_WF_PRESERVE_TAIL_COLD
 static bool wf_type_matches(WfEngine* eng, WfType a, WfType b, bool compatible, uint32_t depth)
@@ -1211,7 +1316,8 @@ static bool wf_type_matches(WfEngine* eng, WfType a, WfType b, bool compatible, 
         }
         else
         {
-            match = false;
+            // `__m128i` and `__m128i_u` are one vector type with two alignments, and so two records.
+            match = wf_ty_is_vector(eng, a.word) && wf_ty_is_vector(eng, b.word) && wf_type_lanes_match(eng, a, b);
             more = false;
         }
     }
@@ -1334,8 +1440,10 @@ static bool wf_type_conditional(WfEngine* eng, const WfExprInfo* a, const WfExpr
     }
     else if (record_a || record_b)
     {
-        // Vectors that differ in their alignment alone are one type.
-        ok = record_a && record_b && wf_type_same(eng, ta, tb);
+        // Vectors that differ in their alignment alone are one type, and any other of its size goes with a vector, as without a cast
+        // elsewhere (#5573). clang takes a number, too, for every lane; gcc refuses it, and so do we.
+        const bool lanes = record_a && record_b && wf_ty_is_vector(eng, ta.word) && wf_ty_is_vector(eng, tb.word);
+        ok = lanes ? wf_type_byte_size(eng, ta.word) == wf_type_byte_size(eng, tb.word) : record_a && record_b && wf_type_same(eng, ta, tb);
         *out = record_a ? ta : tb;
     }
     else if (!pa && !pb)
@@ -1344,6 +1452,8 @@ static bool wf_type_conditional(WfEngine* eng, const WfExprInfo* a, const WfExpr
     }
     else if (!pa || !pb || null_a != null_b)
     {
+        // GNU C takes any integer beside a pointer, and C the constant 0 alone.
+        ok = (pa || wf_type_is_int(ta)) && (pb || wf_type_is_int(tb));
         *out = pa && (!pb || null_b) ? ta : tb;
     }
     else

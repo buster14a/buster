@@ -567,6 +567,49 @@ int vs_cleanup(int n)
 
 int vs_call_count(void) { return vs_calls; }
 
+static int vs_order;
+
+static void vs_record(int* p)
+{
+    vs_order = vs_order * 10 + *p;
+}
+
+// A jump to a sibling at the same depth ends only the inner scopes. Another jump leaves
+// all of them. The releases between calls must keep a and b live until the second jump.
+int vs_siblings(int n)
+{
+    vs_order = 0;
+    int sum = 0;
+    {
+        __attribute__((cleanup(vs_record))) int first = 1;
+        int a[n], b[n];
+        a[0] = 4;
+        b[n - 1] = 5;
+        __attribute__((cleanup(vs_record))) int second = 2;
+        {
+            int c[n], d[n];
+            __attribute__((cleanup(vs_record))) int third = 3;
+            int e[n], f[n];
+            c[0] = d[0] = e[0] = f[0] = n;
+            sum = c[0] + d[0] + e[0] + f[0];
+            if (n > 1)
+            {
+                goto sibling;
+            }
+            goto out;
+        }
+        {
+        sibling:;
+            int g[n];
+            g[n - 1] = 9;
+            sum += a[0] + b[n - 1] + g[n - 1] + vs_order;
+            goto out;
+        }
+    }
+out:
+    return vs_order * 100 + sum;
+}
+
 // Twenty in one scope and eleven more inside it.
 int vs_many(int n)
 {

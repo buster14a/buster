@@ -21,6 +21,7 @@ typedef enum WfConstKind
     WF_CONST_FLOAT,            // of a real floating or complex type
     WF_CONST_ADDRESS,          // of a pointer type, or an integer type that holds an address
     WF_CONST_LABEL_DIFFERENCE, // `&&a - &&b`, of an integer type (#5857)
+    WF_CONST_BYTES,            // of a struct, a union or a vector: `address` says where its bytes are
 } WfConstKind;
 
 // What an address is an address in.
@@ -32,6 +33,8 @@ typedef enum WfBaseStorage
     WF_BASE_FUNCTION,
     WF_BASE_STRING,   // a string literal: the offset counts in its section, and its elements can be read
     WF_BASE_LABEL,
+    WF_BASE_AUTOMATIC, // an object of a function, which has an address there but no constant one
+    WF_BASE_LANES,     // no object: a vector that was computed
 } WfBaseStorage;
 
 typedef struct WfAddress WfAddress;
@@ -41,6 +44,7 @@ struct WfAddress
     uint8_t storage;   // WF_BASE_*
     bool designates;   // whether `object`, `elements` and `index` mean anything
     bool null;         // a null pointer constant, `(void*)0`, whose type a `?:` leaves to its other operand (C17 6.3.2.3p3)
+    bool hidden;       // the way here leads through a volatile member, or one that its union doesn't hold: nothing can be read
     int64_t offset;
     WfType object;     // the subobject that it designates
     uint32_t elements; // of the array it moves in, 1 for a lone object
@@ -56,7 +60,6 @@ typedef enum WfConstReason
     WF_REASON_VARIABLE_SIZE,
     WF_REASON_EMPTY_STEP,
     WF_REASON_OBJECT,
-    WF_REASON_FLOATING_OBJECT,
     WF_REASON_THREAD_LOCAL,
     WF_REASON_AUTOMATIC,
     WF_REASON_STRING_END,
@@ -88,8 +91,9 @@ typedef enum WfConstReason
     WF_REASON_TOO_DEEP,
     WF_REASON_NO_OBJECT,
     WF_REASON_LABEL_PLACE,
-    WF_REASON_FLOATING_OPERAND,
-    WF_REASON_FLOATING_ADDRESS,
+    WF_REASON_CALL,
+    WF_REASON_CHANGES,
+    WF_REASON_CHOICE,
     WF_REASON_COUNT,
 } WfConstReason;
 
@@ -136,6 +140,7 @@ struct WfConst
     };
 };
 
+_Static_assert(sizeof(WfAddress) == 32u, "no larger than two floating values");
 _Static_assert(sizeof(WfConst) == BUSTER_WF_CONST_BYTES && _Alignof(WfConst) == 16u, "WfEngine's const_stack holds them");
 
 static const char* wf_const_reason_text(uint32_t reason)
@@ -148,7 +153,6 @@ static const char* wf_const_reason_text(uint32_t reason)
         [WF_REASON_VARIABLE_SIZE] = "the size of a variably modified type is not a constant expression",
         [WF_REASON_EMPTY_STEP] = BUSTER_WF_REASON_TEXT("a difference of pointers to an empty type"),
         [WF_REASON_OBJECT] = BUSTER_WF_REASON_TEXT("it reads an object"),
-        [WF_REASON_FLOATING_OBJECT] = BUSTER_WF_REASON_TEXT("a floating expression reads an object"),
         [WF_REASON_THREAD_LOCAL] = BUSTER_WF_REASON_TEXT("it names a thread-local object"),
         [WF_REASON_AUTOMATIC] = BUSTER_WF_REASON_TEXT("it names an automatic object"),
         [WF_REASON_STRING_END] = BUSTER_WF_REASON_TEXT("it reads outside a string literal"),
@@ -179,8 +183,9 @@ static const char* wf_const_reason_text(uint32_t reason)
         [WF_REASON_TOO_DEEP] = "initializer element nested too deeply",
         [WF_REASON_NO_OBJECT] = BUSTER_WF_REASON_TEXT("it names no object"),
         [WF_REASON_LABEL_PLACE] = "use of address-of-label extension outside of a function body",
-        [WF_REASON_FLOATING_OPERAND] = BUSTER_WF_REASON_TEXT("unsupported operand of a floating expression"),
-        [WF_REASON_FLOATING_ADDRESS] = BUSTER_WF_REASON_TEXT("an address in a floating expression"),
+        [WF_REASON_CALL] = BUSTER_WF_REASON_TEXT("it calls a function"),
+        [WF_REASON_CHANGES] = BUSTER_WF_REASON_TEXT("it changes an object"),
+        [WF_REASON_CHOICE] = "the first operand of __builtin_choose_expr is not an integer constant expression",
     };
 #undef BUSTER_WF_REASON_TEXT
     return texts[reason < WF_REASON_COUNT ? reason : WF_REASON_NONE];
@@ -459,6 +464,10 @@ static bool wf_const_truth(const WfEngine* eng, const WfConst* c, WfConstReason*
     {
         *reason = WF_REASON_LABEL_TRUTH;
     }
+    else if (c->kind == WF_CONST_BYTES)
+    {
+        *reason = WF_REASON_OPERANDS;
+    }
     else if (c->address.storage == WF_BASE_WEAK)
     {
         *reason = WF_REASON_WEAK;
@@ -500,9 +509,13 @@ static WfConst wf_const_cast(WfEngine* eng, WfConst a, WfType to)
     {
         r = wf_const_lose(r, to, WF_REASON_NONE);
     }
-    else if (wf_const_has_type(&a, to))
+    else if (wf_const_has_type(&a, to) || (a.kind == WF_CONST_BYTES && wf_const_same_target(eng, a.type, to)))
     {
         r.type = to;
+    }
+    else if (a.kind == WF_CONST_BYTES)
+    {
+        r = wf_const_lose(r, to, WF_REASON_CAST);
     }
     else if (to_bool)
     {
@@ -653,6 +666,10 @@ static WfConst wf_const_unary(WfEngine* eng, uint8_t op, WfConst a)
     else if (!wf_const_known(&a))
     {
         r.type = wf_type_promote(eng, a.type, 0u);
+    }
+    else if (a.kind == WF_CONST_BYTES)
+    {
+        r = wf_const_fail(&a, &a, a.type, 0u, WF_REASON_OPERANDS);
     }
     else if (a.kind == WF_CONST_ADDRESS || (a.kind == WF_CONST_LABEL_DIFFERENCE && op != WF_TOK_PLUS))
     {
@@ -953,6 +970,10 @@ static WfConst wf_const_binary(WfEngine* eng, uint8_t op, WfConst a, WfConst b)
         const uint8_t facts = integers ? wf_facts_both(a.facts, b.facts) : 0u;
         r = wf_const_fail(&a, &b, wf_const_binary_type(eng, op, &a, &b), facts, WF_REASON_NONE);
     }
+    else if (a.kind == WF_CONST_BYTES || b.kind == WF_CONST_BYTES)
+    {
+        r = wf_const_fail(&a, &b, a.type, 0u, WF_REASON_OPERANDS); // vectors compute by lanes (compiler/lower_constant.c)
+    }
     else if (!wf_const_is_number(&a) || !wf_const_is_number(&b))
     {
         r = wf_const_address_binary(eng, op, &a, &b);
@@ -1026,6 +1047,10 @@ static WfType wf_const_select_type(WfEngine* eng, const WfConst* t, const WfCons
         const WfExprInfo first = wf_const_info(t);
         const WfExprInfo second = wf_const_info(f);
         (void)wf_type_conditional(eng, &first, &second, &type);
+    }
+    else if ((t->type.word & BUSTER_WF_TY_STRUCT) != 0u && wf_const_same_target(eng, t->type, f->type))
+    {
+        type = t->type; // one structure or vector type
     }
     return type;
 }

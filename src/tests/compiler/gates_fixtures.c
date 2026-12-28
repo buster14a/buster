@@ -1633,6 +1633,19 @@ static const WfFxUnit wf_fx_diagnostics[] = {
     { "line_expr", ":2: error: expected ';' after an expression", "int f(void) {\n  return 0\n}" },
     { "line_paren", ":4: error: a '(' is never closed", "int f(void) {\n  int x = (1 +\n           2);\n  return (x + 2;\n}" },
     { "line_label", ":2: error: use of undeclared label 'target'", "void bad(void) {\n  goto target;\n}" },
+    // Both ends of the origin range, a for-header and a case behind a nested switch (#6582).
+    { "line_jump_first", ":4: error: a jump into the scope of a variably modified declaration", "void f(int n) {\n  if (n) goto again;\n  int (*p)[n];\nagain: ;\n  if (!n) goto again;\n}" },
+    { "line_jump_last", ":7: error: a jump into the scope of a variably modified declaration", "void f(int n) {\n  {\n    int a[n];\n    if (n) goto again;\n  again: ;\n  }\n  goto again;\n}" },
+    { "line_jump_for", ":4: error: a jump into the scope of a variably modified declaration", "void f(int n) {\n  for (int a[n], b[n], i=0; i<n; ++i)\n    if (i) a[0]=i; else L: ;\n  goto L;\n}" },
+    { "line_jump_switch", ":6: error: a jump into the scope of a variably modified declaration", "void f(int n) {\n  switch (n) {\n  case 1: ;\n    typedef int A[n];\n    switch (n) { case 2: ; }\n  default: ;\n  }\n}" },
+    // The later switch has 513 nested conditions. Caching its extent must not diagnose that before the illegal goto.
+    { "line_jump_order", ":7: error: a jump into the scope of a variably modified declaration",
+      "#define I if(n)\n#define E I I I I I I I I\n#define S E E E E E E E E\n"
+      "void f(int n) {\n  if (n) goto L;\n  int a[n];\nL: ;\n  switch (n) case 1: S S S S S S S S I ;\n}" },
+    { "line_jump_duplicate", ":4: error: redefinition of label 'target'", "void f(int n) {\n  if (n) goto target;\ntarget: ;\ntarget: ;\n}" },
+    { "line_jump_indirect", ":5: error: redefinition of label 'L'",
+      "int f(int k, int n) {\n void *p = &&L;\n { int a[n]; if(k) goto *p;\n   L: k++; }\n L: return k;\n}" },
+    { "line_jump_missing", ":3: error: use of undeclared label 'missing'", "void good(void) { goto target; target: ; }\nvoid bad(void) {\n  goto missing;\n  goto absent;\n}" },
     // The first probe cuts good before its label, so it too reports an undeclared target.
     { "line_forward_label", ":11: error: use of undeclared label 'target'", "void good(void) {\n  goto target;\n\n\n\n\n\n target: return;\n}\nvoid bad(void) {\n  goto target;\n}" },
     { "missing_semi_stmt", "expected ';' after an expression", "int g(int);\nint main(void) { int x = 0; x = g(1) g(2); return x; }" },
@@ -2301,6 +2314,17 @@ static const WfFxBatch wf_fx_batches[] = {
         .flags = { "-DCLI=30000000000" },
         .unit_count = 9u,
         .units = { "u1.c", "u2.c", "u3.c", "u4.c", "u5.c", "u6.c", "u7.c", "u8.c", "u9.c" },
+    },
+    // Plans with a paste in a call's argument (#6207), which later units take from the batch's templates with the paste's marks and
+    // its hidden names. u1.c has no macro like SPLIT, whose parentheses don't match, some units behind it do, and u4.c and u6.c
+    // define the pasted names otherwise. Each unit asserts its values.
+    {
+        .name = "paste",
+        .no_pool = true,
+        .reverse = true,
+        .both_drivers = true,
+        .unit_count = 6u,
+        .units = { "u1.c", "u2.c", "u3.c", "u4.c", "u5.c", "u6.c" },
     },
     // Baked header-segment replay and validation bitmask regression (#5272 Phase 1 + #5273 Ideas 1 & 2): exercises
     // contiguous full-run (>32 macros) and multi-run vector copy, bitmask-AND overlap fallback, has_pdep ident_mac_ver

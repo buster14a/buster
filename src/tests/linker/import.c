@@ -2362,7 +2362,7 @@ static void import_test_archive_indices(ImportTestTally* tally, Arena* arena)
             }
             const uint64_t index_offset = sizeof(BUSTER_IMPORT_ARCHIVE_MAGIC) - 1;
             const uint64_t entries = index_offset + BUSTER_IMPORT_ARCHIVE_HEADER_BYTES;
-            for (uint32_t damage = 0; damage < 7; damage += 1)
+            for (uint32_t damage = 0; damage < 8; damage += 1)
             {
                 const uint64_t before = arena->length;
                 String8 bytes = import_test_index_archive(arena, offsets, damage == 0 ? 0 : 11, width, damage == 1 ? 1 : damage == 2 ? 5 : 0);
@@ -2400,6 +2400,12 @@ static void import_test_archive_indices(ImportTestTally* tally, Arena* arena)
                     bytes.length = index_offset;
                     indexed = false;
                     members = false;
+                }
+                else if (bytes.pointer != 0 && damage == 7)
+                {
+                    // So many symbols that their offsets' end is past the address space, with 64-bit offsets.
+                    bytes.pointer[entries] = (char)0xff;
+                    expected = import_test_result(IMPORT_ERROR_BOUNDS, index_offset, 0, 0, 0, 0);
                 }
                 ImportArchiveIndex index = { 0 };
                 const ImportResult read = bytes.pointer != 0 ? import_archive_lazy(&index, bytes, arena) : import_test_result(IMPORT_ERROR_MEMORY, 0, 0, 0, 0, 0);
