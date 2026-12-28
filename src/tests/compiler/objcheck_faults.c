@@ -695,11 +695,259 @@ static uint32_t oc_faults_of(const Oc* good, const char* path, const char* objdu
     return missed + oc_faults_judge(cs, which, at, n, path, objdump);
 }
 
+// Copies GOOD's ELF bytes with a relocated .eh_frame at EOF where [EH_OFF, EH_OFF + DEL_LEN) inside its owning FDE
+// is replaced by INS[0..INS_LEN), padding the FDE to a 4-byte boundary and adjusting later FDE cie_ptrs and .rela.eh_frame
+// r_offsets. Returns a malloc'd ELF image (with *OUT_BYTES set) or NULL if EH_OFF is not inside an FDE.
+static uint8_t* oc_eh_splice(const Oc* good, uint32_t eh_off, uint32_t del_len, const uint8_t* ins, uint32_t ins_len, uint64_t* out_bytes)
+{
+    uint8_t* result = NULL;
+    const Elf64_Shdr* const eh_sh = good->eh_section != 0u ? &good->o.sections[good->eh_section] : NULL;
+    const uint32_t eh_size = eh_sh != NULL ? (uint32_t)eh_sh->sh_size : 0u;
+    const uint8_t* const eh_src = eh_sh != NULL ? good->o.file + eh_sh->sh_offset : NULL;
+    uint32_t fde_start = UINT32_MAX;
+    uint32_t fde_end = 0u;
+    for (uint32_t pos = 0u; eh_src != NULL && pos + 8u <= eh_size && fde_start == UINT32_MAX;)
+    {
+        uint32_t len = 0u;
+        uint32_t cie = 0u;
+        memcpy(&len, eh_src + pos, 4u);
+        memcpy(&cie, eh_src + pos + 4u, 4u);
+        const uint32_t end = len != 0u && len <= eh_size - pos - 4u ? pos + 4u + len : eh_size;
+        if (len != 0u && cie != 0u && eh_off >= pos + 8u && eh_off + del_len <= end)
+        {
+            fde_start = pos;
+            fde_end = end;
+        }
+        pos = len != 0u ? end : eh_size;
+    }
+    if (fde_start != UINT32_MAX)
+    {
+        const uint32_t old_body = fde_end - fde_start - 4u;
+        const uint32_t raw_body = old_body - del_len + ins_len;
+        const uint32_t new_body = (raw_body + 3u) & ~3u;
+        const int64_t delta = (int64_t)new_body - (int64_t)old_body;
+        const uint32_t new_eh_size = (uint32_t)((int64_t)eh_size + delta);
+        const uint64_t new_eh_off = (good->o.file_bytes + 7u) & ~UINT64_C(7);
+        const uint64_t total = new_eh_off + new_eh_size;
+        uint8_t* const img = (uint8_t*)calloc(1u, total + 1u);
+        if (img != NULL)
+        {
+            memcpy(img, good->o.file, good->o.file_bytes);
+            uint8_t* const dst = img + new_eh_off;
+            memcpy(dst, eh_src, eh_off);
+            if (ins_len != 0u)
+            {
+                memcpy(dst + eh_off, ins, ins_len);
+            }
+            const uint32_t tail_in_fde = fde_end - (eh_off + del_len);
+            memcpy(dst + eh_off + ins_len, eh_src + eh_off + del_len, tail_in_fde);
+            memcpy(dst + fde_start, &new_body, 4u);
+            const uint32_t new_fde_end = fde_start + 4u + new_body;
+            memcpy(dst + new_fde_end, eh_src + fde_end, eh_size - fde_end);
+            for (uint32_t pos = new_fde_end; pos + 8u <= new_eh_size;)
+            {
+                uint32_t len = 0u;
+                uint32_t cie = 0u;
+                memcpy(&len, dst + pos, 4u);
+                memcpy(&cie, dst + pos + 4u, 4u);
+                if (len != 0u && cie != 0u)
+                {
+                    cie = (uint32_t)((int64_t)cie + delta);
+                    memcpy(dst + pos + 4u, &cie, 4u);
+                }
+                pos = len != 0u && len <= new_eh_size - pos - 4u ? pos + 4u + len : new_eh_size;
+            }
+            const Elf64_Ehdr* const ehdr = (const Elf64_Ehdr*)(const void*)img;
+            Elf64_Shdr* const shdrs = (Elf64_Shdr*)(void*)(img + ehdr->e_shoff);
+            shdrs[good->eh_section].sh_offset = new_eh_off;
+            shdrs[good->eh_section].sh_size = new_eh_size;
+            for (uint32_t s = 1u; s < good->o.section_count; s += 1u)
+            {
+                if (shdrs[s].sh_type == SHT_RELA && shdrs[s].sh_info == good->eh_section)
+                {
+                    for (uint64_t k = 0u; k + sizeof(Elf64_Rela) <= shdrs[s].sh_size; k += sizeof(Elf64_Rela))
+                    {
+                        Elf64_Rela rela;
+                        memcpy(&rela, img + shdrs[s].sh_offset + k, sizeof(rela));
+                        if (rela.r_offset >= fde_end)
+                        {
+                            rela.r_offset = (uint64_t)((int64_t)rela.r_offset + delta);
+                            memcpy(img + shdrs[s].sh_offset + k, &rela, sizeof(rela));
+                        }
+                    }
+                }
+            }
+            *out_bytes = total;
+            result = img;
+        }
+    }
+    return result;
+}
+
+typedef struct OcExprCase OcExprCase;
+struct OcExprCase
+{
+    const char* what;
+    uint32_t rel_off;
+    uint32_t del_len;
+    uint32_t ins_len;
+    uint8_t ins[12];
+    enum OcRule want_rule;
+    bool allow_epilogue_below;
+};
+
+// Verifies DWARF expression stack-slot lifetime enforcement (DW_CFA_val_expression, DW_CFA_expression intermediate
+// DW_OP_deref and final address, DW_CFA_def_cfa_expression, with and without the clang-O0 epilogue waiver) plus positive
+// controls for a valid live-slot expression and a valid realigned-CFA DW_OP_deref. Returns missed/failed count.
+static uint32_t oc_expr_lifetime_checks(const Oc* good, const char* path, const char* objdump, uint32_t* controls, uint32_t* realign_controls, uint32_t* faults_checked)
+{
+    static const uint8_t realign_pat[7] = { 0x0Fu, 0x05u, 0x76u, 0x00u, 0x06u, 0x23u, 0x10u };
+    static const uint8_t ret_pat[4] = { 0x0Cu, 0x07u, 0x08u, 0xC6u };
+    static const OcExprCase cases[] = {
+        {
+            .what = "live-slot DW_CFA_val_expression control ([rsp+0] for rip at ret)",
+            .rel_off = 4u,
+            .del_len = 0u,
+            .ins_len = 6u,
+            .ins = { 0x16u, 0x10u, 0x03u, 0x77u, 0x00u, 0x06u },
+            .want_rule = OC_RULE_NONE,
+            .allow_epilogue_below = false,
+        },
+        {
+            .what = "DW_CFA_val_expression reading dead saved slot below rsp ([rsp-8])",
+            .rel_off = 3u,
+            .del_len = 1u,
+            .ins_len = 6u,
+            .ins = { 0x16u, 0x06u, 0x03u, 0x77u, 0x78u, 0x06u },
+            .want_rule = OC_RULE_UNWIND_ROW,
+            .allow_epilogue_below = false,
+        },
+        {
+            .what = "DW_CFA_val_expression below rsp still rejected under clang-O0 waiver",
+            .rel_off = 3u,
+            .del_len = 1u,
+            .ins_len = 6u,
+            .ins = { 0x16u, 0x06u, 0x03u, 0x77u, 0x78u, 0x06u },
+            .want_rule = OC_RULE_UNWIND_ROW,
+            .allow_epilogue_below = true,
+        },
+        {
+            .what = "DW_CFA_expression with intermediate DW_OP_deref below rsp and live final address",
+            .rel_off = 4u,
+            .del_len = 0u,
+            .ins_len = 9u,
+            .ins = { 0x10u, 0x10u, 0x06u, 0x77u, 0x78u, 0x06u, 0x13u, 0x77u, 0x00u },
+            .want_rule = OC_RULE_UNWIND_ROW,
+            .allow_epilogue_below = false,
+        },
+        {
+            .what = "DW_CFA_expression intermediate DW_OP_deref below rsp rejected under clang-O0 waiver",
+            .rel_off = 4u,
+            .del_len = 0u,
+            .ins_len = 9u,
+            .ins = { 0x10u, 0x10u, 0x06u, 0x77u, 0x78u, 0x06u, 0x13u, 0x77u, 0x00u },
+            .want_rule = OC_RULE_UNWIND_ROW,
+            .allow_epilogue_below = true,
+        },
+        {
+            .what = "DW_CFA_expression final address below rsp rejected under clang-O0 waiver",
+            .rel_off = 3u,
+            .del_len = 1u,
+            .ins_len = 5u,
+            .ins = { 0x10u, 0x06u, 0x02u, 0x77u, 0x78u },
+            .want_rule = OC_RULE_UNWIND_ROW,
+            .allow_epilogue_below = true,
+        },
+        {
+            .what = "DW_CFA_def_cfa_expression with DW_OP_deref below rsp",
+            .rel_off = 0u,
+            .del_len = 3u,
+            .ins_len = 8u,
+            .ins = { 0x0Fu, 0x06u, 0x77u, 0x78u, 0x06u, 0x13u, 0x77u, 0x08u },
+            .want_rule = OC_RULE_UNWIND_ROW,
+            .allow_epilogue_below = false,
+        },
+        {
+            .what = "DW_CFA_def_cfa_expression below rsp still rejected under clang-O0 waiver",
+            .rel_off = 0u,
+            .del_len = 3u,
+            .ins_len = 8u,
+            .ins = { 0x0Fu, 0x06u, 0x77u, 0x78u, 0x06u, 0x13u, 0x77u, 0x08u },
+            .want_rule = OC_RULE_UNWIND_ROW,
+            .allow_epilogue_below = true,
+        },
+    };
+    const uint32_t eh_size = good->eh_section != 0u ? (uint32_t)good->o.sections[good->eh_section].sh_size : 0u;
+    uint32_t ret_off = UINT32_MAX;
+    bool has_realign = false;
+    for (uint32_t i = 0u; i < eh_size; i += 1u)
+    {
+        has_realign = has_realign || oc_eh_match(good, i, realign_pat, sizeof(realign_pat));
+        ret_off = ret_off == UINT32_MAX && oc_eh_match(good, i, ret_pat, sizeof(ret_pat)) ? i : ret_off;
+    }
+    *realign_controls += has_realign ? 1u : 0u;
+    uint32_t missed = 0u;
+    if (ret_off != UINT32_MAX)
+    {
+        static Oc items[8];
+        Oc* cs[8];
+        const uint32_t n = (uint32_t)(sizeof(cases) / sizeof(cases[0]));
+        uint32_t built = 0u;
+        for (uint32_t k = 0u; k < n; k += 1u)
+        {
+            uint64_t bytes = 0u;
+            uint8_t* const img = oc_eh_splice(good, ret_off + cases[k].rel_off, cases[k].del_len, cases[k].ins, cases[k].ins_len, &bytes);
+            if (img != NULL)
+            {
+                cs[built] = &items[built];
+                oc_begin(cs[built], img, bytes);
+                cs[built]->allow_epilogue_below_rsp = cases[k].allow_epilogue_below;
+                built += 1u;
+            }
+            else
+            {
+                printf("%s: FAILED to splice %s\n", path, cases[k].what);
+                missed += 1u;
+            }
+        }
+        if (built == n)
+        {
+            oc_decode(cs, built, objdump);
+            for (uint32_t k = 0u; k < built; k += 1u)
+            {
+                oc_end(cs[k]);
+                const bool detail_ok = cases[k].want_rule == OC_RULE_NONE || strstr(cs[k]->record.detail, "below the stack pointer") != NULL;
+                const bool pass = cs[k]->rule == cases[k].want_rule && detail_ok && (cases[k].want_rule != OC_RULE_NONE || cs[k]->record.reason_count == 0u);
+                if (!pass)
+                {
+                    printf("%s: MISSED expression-lifetime check (%s): got %s %s\n", path, cases[k].what,
+                           cs[k]->rule == OC_RULE_NONE ? "accepted" : oc_rule_names[cs[k]->rule], cs[k]->record.detail);
+                    missed += 1u;
+                }
+                *controls += cases[k].want_rule == OC_RULE_NONE ? 1u : 0u;
+                *faults_checked += cases[k].want_rule != OC_RULE_NONE ? 1u : 0u;
+                oc_free(cs[k]);
+            }
+        }
+        else
+        {
+            for (uint32_t k = 0u; k < built; k += 1u)
+            {
+                oc_free(cs[k]);
+            }
+        }
+    }
+    return missed;
+}
+
 static int oc_faults(char** paths, uint32_t count, const char* objdump)
 {
     uint32_t sites[BUSTER_OC_FAULTS] = { 0 };
     uint32_t missed = 0u;
     uint32_t total = 0u;
+    uint32_t expr_controls = 0u;
+    uint32_t realign_controls = 0u;
+    uint32_t expr_faults = 0u;
     bool ok = true;
     for (uint32_t i = 0u; i < count; i += 1u)
     {
@@ -713,6 +961,7 @@ static int oc_faults(char** paths, uint32_t count, const char* objdump)
         if (oc_ok(&good) && good.record.reason_count == 0u)
         {
             missed += oc_faults_of(&good, paths[i], objdump, sites);
+            missed += oc_expr_lifetime_checks(&good, paths[i], objdump, &expr_controls, &realign_controls, &expr_faults);
         }
         else
         {
@@ -740,8 +989,13 @@ static int oc_faults(char** paths, uint32_t count, const char* objdump)
             ok = false;
         }
     }
+    if (expr_controls == 0u || realign_controls == 0u || expr_faults == 0u)
+    {
+        printf("MISSED expression-lifetime regressions/controls: expr_controls=%u realign_controls=%u expr_faults=%u\n", expr_controls, realign_controls, expr_faults);
+        ok = false;
+    }
     ok = ok && missed == 0u;
-    printf("wf_objcheck --faults: %u faults of %u rules, seeded at %u places, %u missed: %s\n", (uint32_t)BUSTER_OC_FAULTS, (uint32_t)OC_RULE_COUNT - 1u, total, missed,
-           ok ? "PASS" : "FAIL");
+    printf("wf_objcheck --faults: %u faults of %u rules, seeded at %u places (+%u expr-lifetime faults, %u live/realigned controls), %u missed: %s\n",
+           (uint32_t)BUSTER_OC_FAULTS, (uint32_t)OC_RULE_COUNT - 1u, total, expr_faults, expr_controls + realign_controls, missed, ok ? "PASS" : "FAIL");
     return ok ? 0 : 1;
 }

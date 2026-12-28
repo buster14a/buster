@@ -1183,8 +1183,17 @@ static void oc_unwind_read(Oc* c, OcUnwind* u)
     }
 }
 
+static bool oc_below_rsp(OcVal addr, OcVal sp)
+{
+    const bool same_below = oc_is_stack(addr) && oc_same_base(addr, sp) && addr.off < sp.off;
+    const bool align_below = addr.kind == OC_VAL_ALIGN && sp.kind == OC_VAL_ENTRY && sp.id == BUSTER_OC_RSP &&
+                             ((sp.off >= 0 && addr.off <= 0) || (sp.off >= -8 && addr.off < 0));
+    return same_below || align_below;
+}
+
 // Evaluates a DWARF expression at [EXPR_OFF, EXPR_OFF + EXPR_BYTES) in .eh_frame on a 16-entry value stack.
 // For DW_CFA_expression / DW_CFA_val_expression, PUSH_INIT is true and INIT_VAL is the current CFA.
+// Rejects any DW_OP_deref of a stack slot strictly below the current stack pointer.
 // Returns true with the top-of-stack value in *OUT_VAL, or false with a diagnostic in *ERR_OUT.
 static bool oc_eval_expr(const Oc* c, const OcState* s, uint32_t expr_off, uint32_t expr_bytes, bool push_init, OcVal init_val, OcVal* out_val, const char** err_out)
 {
@@ -1233,8 +1242,15 @@ static bool oc_eval_expr(const Oc* c, const OcState* s, uint32_t expr_off, uint3
             if (sp != 0u)
             {
                 const OcVal addr = stk[sp - 1u];
-                const OcVal* const slot = oc_is_stack(addr) ? oc_find_slot(s, addr) : NULL;
-                stk[sp - 1u] = slot != NULL ? *slot : oc_any(BUSTER_OC_NO_MOD);
+                if (oc_below_rsp(addr, s->reg[BUSTER_OC_RSP]))
+                {
+                    err = "its unwinding expression reads from below the stack pointer";
+                }
+                else
+                {
+                    const OcVal* const slot = oc_is_stack(addr) ? oc_find_slot(s, addr) : NULL;
+                    stk[sp - 1u] = slot != NULL ? *slot : oc_any(BUSTER_OC_NO_MOD);
+                }
             }
             else
             {
@@ -1411,8 +1427,8 @@ static void oc_unwind_at(Oc* c, const OcUnwind* u, const OcFlow* w, const OcStat
             {
                 const char* const what = r == 16u ? "return address" : "callee-saved registers";
                 const OcVal want = r == 16u ? oc_val(OC_VAL_RET, 0u, 0) : oc_val(OC_VAL_ENTRY, r, 0);
-                const bool allow_below = c->allow_epilogue_below_rsp && r < 16u && oc_same(s->reg[r], want);
                 const enum OcRegRule rk = (enum OcRegRule)row->rule[r];
+                const bool allow_below = rk == OC_REG_OFFSET && c->allow_epilogue_below_rsp && r < 16u && oc_same(s->reg[r], want);
                 if (rk == OC_REG_UNDEFINED)
                 {
                     oc_fail(c, OC_RULE_UNWIND_ROW, w->f->name, in->addr, "at %s .eh_frame marks the caller's %s undefined", in->mnemonic, what);
@@ -1439,7 +1455,7 @@ static void oc_unwind_at(Oc* c, const OcUnwind* u, const OcFlow* w, const OcStat
                     {
                         oc_fail(c, OC_RULE_UNWIND_ROW, w->f->name, in->addr, "at %s %s", in->mnemonic, reg_err);
                     }
-                    else if (!allow_below && oc_is_stack(addr) && oc_same_base(addr, sp) && addr.off < sp.off)
+                    else if (!allow_below && oc_below_rsp(addr, sp))
                     {
                         oc_fail(c, OC_RULE_UNWIND_ROW, w->f->name, in->addr, "at %s .eh_frame reads the caller's %s from below the stack pointer", in->mnemonic, what);
                     }
