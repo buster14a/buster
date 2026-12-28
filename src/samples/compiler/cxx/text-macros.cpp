@@ -42,6 +42,12 @@ FIELD(int) USE(int) HAS_COMMA(int) HAS_COMMA(char);
 template <ENUM_PARAMS(typename T)> struct variant;
 variant<ENUM_PARAMS(T)>;
 
+// A paste that makes no token is only an error in a call that is made: DROP leaves one out, and CAT isn't called again in its own result.
+#define NO_TOKEN (CAT((), ()))
+#define NO_TOKEN_EITHER DROP(CAT(name, ()), kept)
+#define DROP(a, b) b
+CAT(call, CAT(NO_TOKEN)) NO_TOKEN_EITHER DROP(NO_TOKEN, too);
+
 // A string that # makes takes a prefix and a suffix.
 #define S(op) #op##_sr, #op ## _sr, L ## #op, u8 ## #op ## _sr, #op ## sv
 #define Q(op) op ## _sr
