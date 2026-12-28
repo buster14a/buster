@@ -393,7 +393,7 @@ full section say, has its constants, data, relocations and symbols taken back (`
 
 **What falls back:** complex and binary128 values, aggregates passed at an alignment above 64 bytes or returned at one above
 16 (vectors are not), [two rare shapes of arguments](https://github.com/buster14a/buster/issues/6352), inline assembly but for the forms below, atomic updates that need a
-compare-exchange loop, variably modified types but for the arrays that `wf_b1_lowers_vla` names, tables of label differences
+compare-exchange loop, `_Atomic` structs and types over 8 bytes, variably modified types but for the arrays that `wf_b1_lowers_vla` names, tables of label differences
 and thread-local ones of labels, `__builtin_signbit`, and calls of an `always_inline` function that nothing defines but inline
 and that [can't be inlined](wavefront-inlining.md). The report names the assembly's template and
 the called function. c-testsuite, `sqlite3.c`, `shell.c`, Lua and RAD have none of these (#5994).
@@ -574,8 +574,8 @@ division by zero, one that overflows, and a shift past the width stay as they ar
   the object.
 - A `double` without an initializer in one case of a loop's `switch`: only that case moves it to and from the frame, and a
   `volatile` one has just the program's accesses, read back from the object (`wf_opt_dead_locals`, #6074).
-- The locks and fences of `_Atomic` scalars, which threads miss only by luck, read back from `values/atomic_paths.c`'s object at
-  three settings and from `buster-cc` (`wf_opt_atomic`, #6229). Atomic pointers and wider types are still plain (#5754).
+- The locks and fences of `_Atomic` objects, which threads miss only by luck, read back from three value fixtures' objects at
+  three settings and from `buster-cc` (`wf_opt_atomic`, #6229, #5754).
 - Every error that `buster-cc` finds in the invalid units of the other suites and of `samples/compiler/diag/errors.txt`,
   with
   its message, and what else is held to both drivers
@@ -619,9 +619,9 @@ build/wf_opt_diff self-test --wf-opt build/buster-opt
   whose optimized code is wrong, or, when the program is right only with everything optimized, whose code from `-O0` is. The
   report says whether that function alone makes the difference.
 - **`--known FILE`** lists failures that have an issue: `CASE TAB COMPILER TAB RESULT TAB #ISSUE`, the result being how the
-  report's text begins (`wrong: it prints something else`, `malformed: callee-saved: func_1`). A failure that isn't listed
-  fails the run. So does a listed one that is right, that fails in another way, or whose program is left out or isn't in the
-  run. A fix removes its lines.
+  report's text begins (`wrong: it prints something else`, `malformed: callee-saved: func_1`). A refusal is
+  `refused:` and its reason, without the source location. Unlisted failures fail the run, as do listed cases
+  that pass, fail differently or don't run. A fix removes its lines.
 - **Csmith's options** go by the seed (`diff_csmith_sets`), so that a range of seeds covers floats, deep expressions, many
   inline functions, builtins and programs without volatile objects.
 - **YARPGen** (#6036) is pinned at `1adb290f453505838f3aa33dc571f292b0c1810f` of `intel/yarpgen`, the revision of the

@@ -336,14 +336,14 @@ static int wf_cc_main(int argc, char** argv)
             }
             else
             {
-                // #5247 Part 1: read up to 8 KiB without fstat; small single-TU compiles finish in 1 read().
-                long pr = 0;
-                do
+                // #5247 Part 1: read up to 8 KiB without fstat; small single-TU compiles finish in one call.
+                const long pr = wf_read_input_at(single_fd, wf_cc_prebuf, 8192u, 0u);
+                if (pr == -ESPIPE)
                 {
-                    pr = wf_sys_read_raw(single_fd, wf_cc_prebuf, 8192u);
+                    // A pipe or the like, which a short read doesn't end (#6517): the engine reads it to its end.
+                    single_sz = UINT64_MAX;
                 }
-                while (pr == -EINTR);
-                if (pr < 0)
+                else if (pr < 0)
                 {
                     (void)close(single_fd);
                     single_fd = -1;
@@ -374,38 +374,24 @@ static int wf_cc_main(int argc, char** argv)
                     }
                     else if (!S_ISREG(st.st_mode))
                     {
-                        // Non-regular input (e.g. FIFO): keep single_fd and pass the already-read 8 KiB into slab drain.
+                        // Not regular, but with offsets (a block device): read from its start.
                         single_sz = UINT64_MAX;
-                        single_pre_got = 8192u;
                     }
                     else
                     {
-                        single_sz = (uint64_t)st.st_size;
+                        single_sz = (uint64_t)st.st_size > 8192u ? (uint64_t)st.st_size : 8192u; // cut short since the read
                         if (single_sz < 65536u)
                         {
-                            uint64_t got = 8192u;
                             if (single_sz > 8192u)
                             {
                                 (void)madvise(wf_cc_prebuf + 8192u,
                                               (size_t)(((single_sz - 8192u) + BUSTER_WF_SRC_PAD + 4095u) & ~UINT64_C(4095)),
                                               BUSTER_WF_MADV_POPULATE_WRITE);
                             }
-                            while (got < single_sz)
-                            {
-                                const long r = wf_sys_read_raw(single_fd, wf_cc_prebuf + got, (size_t)(single_sz - got));
-                                if (r == -EINTR)
-                                {
-                                    continue;
-                                }
-                                if (r <= 0)
-                                {
-                                    break;
-                                }
-                                got += (uint64_t)r;
-                            }
+                            const long rest = wf_read_input_at(single_fd, wf_cc_prebuf + 8192u, single_sz - 8192u, 8192u);
                             (void)close(single_fd);
                             single_fd = -1;
-                            if (got < single_sz)
+                            if (rest != (long)(single_sz - 8192u))
                             {
                                 wf_cli_remove_failed_input(cli, in_files[0], out_path);
                                 fprintf(stderr, "fatal error: wavefront compile failed (%s): short read\n", in_files[0]);
@@ -414,17 +400,13 @@ static int wf_cc_main(int argc, char** argv)
                             }
                             else
                             {
-                                if (got > single_sz)
-                                {
-                                    single_sz = got;
-                                }
                                 memset(wf_cc_prebuf + single_sz, 0, BUSTER_WF_SRC_PAD);
                                 have_prebuf = true;
                             }
                         }
                         else
                         {
-                            // First 8 KiB is already in wf_cc_prebuf: skip pread() and classify density/unity.
+                            // First 8 KiB is already in wf_cc_prebuf: classify density/unity.
                             single_pre_got = 8192u;
                             memset(wf_cc_prebuf + 8192u, 0, BUSTER_WF_SRC_PAD);
                             if (single_sz < 1048576u && wf_cc_scan_unit_hint(wf_cc_prebuf, 8192u) == 2u)

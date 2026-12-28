@@ -27,6 +27,7 @@ int vs_unbraced(int n);
 int vs_inlined(int n);
 int vs_cleanup(int n);
 int vs_call_count(void);
+int vs_siblings(int n);
 int vs_many(int n);
 int vs_live(int n, void* v);
 
@@ -49,6 +50,7 @@ int main(void)
     printf("inlined %d\n", vs_inlined(6));
     const int left = vs_cleanup(6);
     printf("cleanup %d %d\n", left, vs_call_count());
+    printf("siblings %d %d\n", vs_siblings(1), vs_siblings(6));
     printf("many %d\n", vs_many(40));
     printf("live %d\n", vs_live(4, z));
     printf("released %d\n", vs_far < 100000);

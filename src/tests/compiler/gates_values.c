@@ -72,7 +72,7 @@ struct WfVlUnit
 // directive_name.c has null directives, blanks and splices around macro names, the forms of a parameter list and names that
 // are no identifiers in skipped groups, beside the directive name refusal rows (#6340).
 // directive_text.c puts strings in #line, in #include through a macro and in spliced #if and #elif lines, whose text
-// is copied to a buffer before it is lexed (#6240).
+// is copied to a buffer before it is lexed (#6240), and macros in __has_include (#6208).
 // numeric_literals.c holds valid C17 constants beside #5719's malformed shapes and malformed pp-numbers kept only in
 // stringizing, skipped groups and unused macro bodies; its values match clang's, and the suite refuses the malformed
 // shapes with clang's ordinary numeric-literal diagnostic.
@@ -254,6 +254,9 @@ struct WfVlUnit
 // lies outside them, also in initializers longer than a tile, whose objects are the same at every tile target.
 // open_array_types.c declares types inside an initializer that is read twice; its object must be that of the same arrays
 // with sizes, which are read once, and both units' objects must be the same from a batch.
+// str_address.c takes the address of string literals, which is a pointer to their array (#6167).
+// block_extern.c declares objects in a block first and in the file after it (#6154).
+// stringize_escape.c has backslashes outside of literals in the operand of # (#5917).
 // for_extension_gnu.c, against gcc, has `__extension__` in front of the declaration that starts a `for`, which clang refuses.
 // open_array_gnu.c, compiled by wavefront and by gcc, has compound literals with a flexible array member, which gcc
 // accepts and clang refuses. Its block-scope static objects are wavefront's own extension, which neither accepts: their
@@ -393,7 +396,11 @@ struct WfVlUnit
 // forms, members, array elements, pointer dereferences and shared globals across four pthreads, floating operands on
 // integer objects, seq_cst stores, and a store-buffering litmus test that plain stores fail. atomic_paths.c reaches an
 // `_Atomic` scalar of each kind by eleven kinds of expression and in inlined functions; wf_opt_atomic reads the locks from its
-// object (#6229). compare_exchange.c has __atomic_compare_exchange_n at every width, which writes `*expected` only when it
+// object (#6229). atomic_objects.c has pointers, __int128, long double, __float128, complex numbers, structs of 1 to 40 bytes and
+// unions behind _Atomic (#5754), reached the same ways, with every byte of each object printed, padding included, updates in four
+// threads and objects at the end of a page; the instructions and libatomic's functions are read from its object as well.
+// atomic_members.c reads members behind atomic pointers of 320 structs before and after the tables of structs and members grow.
+// extra/atomic_exact_main.c has C17's results for atomic_exact.c, where clang 23's aren't. compare_exchange.c has __atomic_compare_exchange_n at every width, which writes `*expected` only when it
 // fails (#6259), with operands, arguments and stepped variables that wait for its value.
 // volatile_unused.c has volatile objects whose value nobody uses, in 133 functions (#6230): its main closes the objects' pages and prints every
 // access of each function in order.
@@ -406,6 +413,10 @@ struct WfVlUnit
 // kind of operand, static objects included, and `+`, `-`, unary `-`, scalar broadcasts and subscripts of __int128, long
 // double and __float128 lanes. extra/vector_incdec.c, compiled by wavefront and by gcc, checks `++` and `--` on vectors,
 // which clang refuses in C.
+// vector_init.c has lists whose first value is a vector, for a vector object, and vectors among the values of other lists.
+// union_cast.c covers GNU C's casts to a union (#6241): every kind of member, wherever such a cast can stand. array_literal.c
+// covers arrays in functions that a compound literal of their type initializes (#6192), which is GNU C too. What clang refuses
+// of both is refused below.
 // vector_mul.c covers ordinary integer GCC/clang vector multiplication (#5573): signed and unsigned byte, short,
 // int, long and long long lanes at 8, 16, 32 and 64 bytes, vector by vector, vector by scalar on both sides,
 // compound assignment and nested expressions.
@@ -466,6 +477,8 @@ struct WfVlUnit
 // break, continue, goto both ways, switch, do-while) and attr_init.c checks constructor/destructor priorities,
 // section(...) objects walked through __start_/__stop_, integer mode(...) typedefs and an ifunc; both at every tile
 // target too.
+// attr_place.c (#6176) has attributes behind a declarator's `*`, in its parentheses and in front of later declarators, own_align.c
+// (#6063) `_Alignof` of objects and members with an alignment of their own.
 // auto_type.c covers GNU __auto_type (#5576): objects at file scope, in blocks and in for-init clauses take their
 // initializer's type after lvalue, array and function conversions, statement-expression initializers and the
 // temporaries of a type-generic MAX macro and block-local arrays in a statement expression's last expression
@@ -480,6 +493,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "addr_const", false },
     { "agg_copy", true },
     { "anon_member", false },
+    { "array_literal", true },
     { "array_param", true },
     { "array_typedef_ptr", false },
     { "asm_atomics", true },
@@ -487,13 +501,17 @@ static const WfVlUnit wf_vl_units[] = {
     { "attr_cleanup", true },
     { "attr_front", true },
     { "attr_init", true },
+    { "attr_place", true },
     { "atomic_layout", true },
+    { "atomic_members", true },
+    { "atomic_objects", true },
     { "atomic_paths", false },
     { "atomic_rmw", false },
     { "compare_exchange", false },
     { "auto_type", true },
     { "baseline_isa", true },
     { "bitfield_bounds", true },
+    { "block_extern", true },
     { "bitfield_neighbours", true },
     { "bitfield_cond", true },
     { "bitfield_promote", true },
@@ -501,7 +519,9 @@ static const WfVlUnit wf_vl_units[] = {
     { "builtins", false },
     { "builtin_convert", true },
     { "overflow", true },
+    { "own_align", true },
     { "builtin_types", true },
+    { "library_builtins", true },
     { "brace_depth", true },
     { "enum_scope", true },
     { "enum_type", true },
@@ -517,6 +537,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "const_fold", true },
     { "const_ptr", true },
     { "const_ptr_addr", true },
+    { "const_values", true },
     { "char_const", true },
     { "char_const_crlf", true },
     { "char_residual", true },
@@ -667,6 +688,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "stmt_expr_live", true },
     { "stmt_expr_return", true },
     { "stmt_expr_value", true },
+    { "str_address", true },
     { "str_char", false },
     { "str_int", false },
     { "str_lit", false },
@@ -676,6 +698,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "stream_depth", true },
     { "stream_self", true },
     { "string_value", true },
+    { "stringize_escape", true },
     { "switch_table", true },
     { "syscalls", true },
     { "t1l_pp", true },
@@ -687,6 +710,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "transparent_union", true },
     { "two_phase", true },
     { "type_quals", true },
+    { "union_cast", true },
     { "types", true },
     { "ucn", false },
     { "uint_fold", false },
@@ -696,6 +720,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "value_type", true },
     { "vector_arith", true },
     { "vector_cast", true },
+    { "vector_init", true },
     { "vector_div", true },
     { "vector_divmod", true },
     { "vector_mul", true },
@@ -1021,6 +1046,8 @@ struct WfVlGroup
     const char* defines;
     // In seconds, or 0 for BUSTER_WF_FX_TIMEOUT.
     uint32_t limit;
+    // The optimizer refuses each function before it comes to the error, so --opt-strict isn't asked.
+    bool unoptimized;
 };
 
 // Where C asks for an integer constant expression. A name in an operand that is not evaluated doesn't count.
@@ -1040,6 +1067,10 @@ static const WfVlRow wf_vl_not_constant[] = {
     { "typedef int T[n];", "'n'", false },
     { "int (*p)[n];", "'n'", false },
     { "int v = sizeof(int[n]);", "'n'", false },
+    // An error in a body that is read for the initializer, whose first reading is taken back.
+    { "struct B { _Alignas(n) char c; }; int v = sizeof(struct B) + 1;", "'n'", false },
+    { "int v = 2 + sizeof(enum { A = 4 / n });", "'n'", false },
+    { "int f(int ()(int)); int v = 1 + _Generic(&f, int (*)(int): 1, default: 2);", NULL, false },
     { "int a[1 || n];", NULL, true },
     { "struct S { int a[n]; } s;", "'n'", false },
     { "struct S { int x : n + 1; } s;", "'n'", false },
@@ -1099,11 +1130,10 @@ static const WfVlRow wf_vl_deep_constant[] = {
 };
 
 static const WfVlRow wf_vl_deep_initializer[] = {
-    { "int* p = OR_64(OR_16(OR_16(OR_16(OR_4(OR_4(OR_4(0 ?: 0 ?: 0 ?: a)))))));", NULL, true },
-    { "int* p = OR_64(OR_64(a));", NULL, false },
-    { "int* p = OR_64(OR_64(OR_64(OR_64(a))));", NULL, false },
-    { "long v = OR_64(OR_64((long)a));", NULL, false },
-    { "int* p = 1 ? OR_64(OR_64(a)) : 0;", NULL, false },
+    { "int* p = OR_256(OR_64(OR_64(OR_64(OR_16(OR_16(OR_16(OR_4(OR_4(OR_4(0 ?: 0 ?: 0 ?: a))))))))));", NULL, true },
+    { "int* p = OR_256(OR_256(a));", NULL, false },
+    { "long v = OR_256(OR_256((long)a));", NULL, false },
+    { "int* p = 1 ? OR_256(OR_256(a)) : 0;", NULL, false },
     { "double p = 1.0 + (OR_256(OR_64(OR_64(OR_64(OR_16(OR_16(OR_16(OR_4(OR_4(OR_4(0 ?: 0 ?: 0 ?: 2.5)))))))))));", NULL, true },
     { "double p = OR_256(OR_256(2.5));", NULL, false },
     { "double p = 1.0 + (1.0 + (OR_256(OR_64(OR_64(OR_64(OR_16(OR_16(OR_16(OR_4(OR_4(OR_4(0 ?: 0 ?: 0 ?: 2.5))))))))))));", NULL, false },
@@ -1137,6 +1167,10 @@ static const WfVlRow wf_vl_variable_array[] = {
     { "int f(int n) { int a[n]; a[0] = 1; return _Generic(a[0], default: 3, long: 4) + _Generic(a, long: 1, default: 2); }", NULL, true },
     { "void f(int n) { for (int a[n], i = 0; i < 2; i++) if (n) a[0] = i; else goto l; l:; }", NULL, true },
     { "void f(int n) { l:; int a[n]; a[0] = 0; if (n--) goto l; }", NULL, true },
+    // These are not labels in the VM scope. Only the statement after that scope defines L (#6582).
+    { "void f(int n) { if (n) goto L; { int a[n]; struct S { int L:3; }; } L: ; }", NULL, true },
+    { "void f(int n) { if (n) goto L; { int a[n]; typedef int L; n += _Generic(n,L:1,default:0); } L: ; }", NULL, true },
+    { "void f(int n) { if (n) goto L; { int a[n]; enum {L=2}; switch (n) { case 1 ? L : 3: ; } } L: ; }", NULL, true },
     { "int a[n];", "not a constant", false },
     { "typedef int T[n];", "not a constant", false },
     { "void f(int n) { struct { int a[n]; } s; }", "not a constant", false },
@@ -1245,18 +1279,14 @@ static const WfVlRow wf_vl_paren_str[] = {
 
 static const WfVlRow wf_vl_builtins[] = {
     { "int f(int x) { return __builtin_constant_p(x); }", "'__builtin_constant_p'", false },
-    { "int gi = __builtin_constant_p(1);", "'__builtin_constant_p'", false },
     { "int f(void) { return sizeof(__builtin_constant_p(1)); }", "'__builtin_constant_p'", false },
-    { "double gd = __builtin_constant_p(1);", "'__builtin_constant_p'", false },
     { "int f(int x) { char *p = __builtin_alloca(x); return p != 0; }", "'__builtin_alloca'", false },
     { "int f(void) { return __builtin_types_compatible_p(int, long); }", "'__builtin_types_compatible_p'", false },
     { "int f(int x) { return __builtin_choose_expr(1, x, 0); }", "'__builtin_choose_expr'", false },
     { "int f(int x) { int r; return __builtin_sadd_overflow(x, 1, &r); }", "'__builtin_sadd_overflow'", false },
     { "int f(long x) { return __builtin_clrsbl(x); }", "'__builtin_clrsbl'", false },
-    { "void f(char *d, const char *s) { __builtin_memcpy(d, s, 4); }", "'__builtin_memcpy'", false },
     { "int f(double x) { return __builtin_isfinite(x); }", "'__builtin_isfinite'", false },
-    { "int f(int x) { return __builtin_abs(x); }", "'__builtin_abs'", false },
-    { "int f(void) { return __builtin_printf(\"x\"); }", "'__builtin_printf'", false },
+    { "int f(const char* s) { return __builtin_strlenx(s); }", "'__builtin_strlenx'", false },
     { "int f(int x) { return __builtin_expect_with_probability(x, 1, 0.5); }", "'__builtin_expect_with_probability'", false },
     { "void f(void) { __builtin_ia32_pause(); }", "'__builtin_ia32_pause'", false },
     { "int f(int x) { return __builtin_not_a_real_builtin(x); }", "'__builtin_not_a_real_builtin'", false },
@@ -1287,6 +1317,16 @@ static const WfVlRow wf_vl_atomic_builtins[] = {
     { "#if 0\nint g = __sync_nonsense(1);\n#endif\n#define S(x) #x\nconst char *s = S(__sync_nonsense(1));", NULL, true },
     { "int __sync_nonsense(int); int f(int x) { return __sync_nonsense(x); }", NULL, true },
     { "int f(int *p) { __sync_synchronize(); return __atomic_fetch_add(p, 1, 5); }", NULL, true },
+};
+
+// The engine's own calls of libatomic's functions (#5754) declare nothing, in front of the program's or behind it.
+static const WfVlRow wf_vl_atomic_functions[] = {
+    { "__int128 g(_Atomic __int128 *p) { return *p; }\nint f(int *p) { int y; __atomic_load(p, &y, 5); return y; }", "'__atomic_load'", false },
+    { "int f(int *p) { int y; __atomic_load(p, &y, 5); return y; }\n__int128 g(_Atomic __int128 *p) { return *p; }", "'__atomic_load'", false },
+    { "void f(_Atomic __int128 *p, int *q, int *r) { *p = 1; __atomic_store(q, r, 5); }", "'__atomic_store'", false },
+    { "void g(_Atomic __int128 *p) { *p += 1; }\n__int128 f(__int128 *p) { return __atomic_fetch_add_16(p, 1, 5); }", "'__atomic_fetch_add_16'", false },
+    { "__int128 g(_Atomic __int128 *p) { return *p; }\nvoid __atomic_load(unsigned long, const void *, void *, int);\nvoid f(int *p, int *q) { __atomic_load(4, p, q, 5); }", NULL, true },
+    { "void __atomic_load(unsigned long, const void *, void *, int);\nvoid f(int *p, int *q) { __atomic_load(4, p, q, 5); }\n__int128 g(_Atomic __int128 *p) { return *p; }", NULL, true },
 };
 
 static const WfVlRow wf_vl_vector[] = {
@@ -1326,6 +1366,16 @@ static const WfVlRow wf_vl_vector_cast[] = {
     { BUSTER_WF_VL_V2I "_Bool vc_bad(V2i v) { return (_Bool)v; }", BUSTER_WF_VL_VECTOR_CAST, false },
     { BUSTER_WF_VL_V2I "struct vc_s { long long a; };\nV2i vc_bad(struct vc_s s) { return (V2i)s; }", BUSTER_WF_VL_VECTOR_CAST, false },
     { BUSTER_WF_VL_V2I "typedef int V4i __attribute__((vector_size(16)));\nV2i vc_bad(V4i v) { return (V2i)v; }", BUSTER_WF_VL_VECTOR_CAST, false },
+    // In lists: a vector for a scalar, one of another size for a vector, and a struct for a scalar.
+    { BUSTER_WF_VL_V2I "int vc_bad(V2i v) { int a[2] = { v, 1 }; return a[0]; }", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V2I "int vc_bad(V2i v) { struct { int a, b; } s = { 1, { v } }; return s.b; }", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V2I "int vc_bad(V2i v) { int a = { v }; return a; }", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V2I "V2i vc_bad(V2i v) { return (V2i){ 1, v }; }", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V2I "V2i vc_bad(V2i v) { V2i a = { { v } }; return a; }", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V2I "typedef int V4i __attribute__((vector_size(16)));\nV2i vc_bad(V4i v) { return (V2i){ v }; }", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V2I "typedef int V4i __attribute__((vector_size(16)));\nint vc_bad(V4i v) { struct { V2i a; int b; } s = { v, 1 }; return s.b; }", BUSTER_WF_VL_VECTOR_CAST, false },
+    { "struct vc_s { int a, b; };\nint vc_bad(struct vc_s s) { int a[2] = { s, 1 }; return a[0]; }", "a struct or union value cannot be converted to a scalar type", false },
+    { "struct vc_s { int a, b; };\nint vc_bad(struct vc_s s) { struct { int x : 3; struct vc_s s; } t = { s, s }; return t.x; }", "a struct or union value cannot be converted to a scalar type", false },
     // Static objects: at file scope, in a function, an element, a member, one nested in others, a range and a literal.
     { BUSTER_WF_VL_V2I "V2i vc_bad = (V2i)5;", BUSTER_WF_VL_VECTOR_CAST, false },
     { BUSTER_WF_VL_V2I "V2i vc_bad = (V2i)1.5;", BUSTER_WF_VL_VECTOR_CAST, false },
@@ -1345,13 +1395,12 @@ static const WfVlRow wf_vl_vector_cast[] = {
     { "typedef int V8i __attribute__((vector_size(32)));\nV8i vc_bad = (V8i)(__int128)5;", BUSTER_WF_VL_VECTOR_CAST, false },
 };
 
-// Arithmetic on vectors in a static initializer, which the constant evaluator can't do lane by lane (#6038).
-#define BUSTER_WF_VL_VECTOR_STATIC "initializer element is not a compile-time constant: unsupported vector expression"
+// Arithmetic on vectors in a static initializer, lane by lane (#6084). const_values.c has the values.
 static const WfVlRow wf_vl_vector_static[] = {
-    { BUSTER_WF_VL_V2I "V2i vc_limit = -(V2i)5LL;", BUSTER_WF_VL_VECTOR_STATIC, false },
-    { BUSTER_WF_VL_V2I "V2i vc_limit = (V2i)5LL + 3;", BUSTER_WF_VL_VECTOR_STATIC, false },
-    { BUSTER_WF_VL_V2I "V2i vc_limit[1] = { (V2i)5LL - (V2i)6LL };", BUSTER_WF_VL_VECTOR_STATIC, false },
-    { BUSTER_WF_VL_V2I "V2i vc_f(void) { static V2i vc_limit = -((V2i)5LL); return vc_limit; }", BUSTER_WF_VL_VECTOR_STATIC, false },
+    { BUSTER_WF_VL_V2I "V2i vc_value = -(V2i)5LL;", NULL, true },
+    { BUSTER_WF_VL_V2I "V2i vc_value = (V2i)5LL + 3;", NULL, true },
+    { BUSTER_WF_VL_V2I "V2i vc_value[1] = { (V2i)5LL - (V2i)6LL };", NULL, true },
+    { BUSTER_WF_VL_V2I "V2i vc_value = { 1 }; V2i vc_f(void) { static V2i vc_limit = -((V2i)5LL); return vc_limit; }", NULL, true },
 };
 
 static const WfVlRow wf_vl_atomic[] = {
@@ -1360,6 +1409,34 @@ static const WfVlRow wf_vl_atomic[] = {
     { "_Atomic double atm_a; void atm_f(void) { atm_a += (long double)2; }", NULL, false },
     { "_Atomic float atm_a; void atm_f(void) { atm_a *= (__int128)2; }", NULL, false },
     { "_Atomic double atm_a; void atm_f(void) { atm_a %= 2; }", "'%', a shift or a bitwise operator on a floating value", false },
+};
+
+// Updates of _Atomic pointers, structs and types of 16 bytes that C refuses, and _Atomic itself in front of a type that has no size (#5754).
+static const WfVlRow wf_vl_atomic_objects[] = {
+    { "extern _Atomic struct Open ao_o;", "an _Atomic type of an incomplete type", false },
+    { "_Atomic(struct Open)* ao_o;", "an _Atomic type of an incomplete type", false },
+    { "void ao_f(int* _Atomic* p) { *p &= 1; }", "invalid operands to a binary operator: a pointer", false },
+    { "void ao_f(void (*_Atomic* p)(void)) { *p *= 2; }", "invalid operands to a binary operator: a pointer", false },
+    { "void ao_f(int* _Atomic* p) { *p += 1.5; }", "a floating value and a pointer cannot be converted to each other", false },
+    { "void ao_f(int* _Atomic* p, int* q) { *p += q; }", "invalid operands to a binary operator: a pointer", false },
+    { "void ao_f(struct Open* _Atomic* p) { ++*p; }", "arithmetic on a pointer to an incomplete struct or union", false },
+    { "void ao_f(struct Open* _Atomic* p) { *p += 1; }", "arithmetic on a pointer to an incomplete struct or union", false },
+    { "void ao_f(_Atomic Pair* p) { ++*p; }", "invalid operands to a binary operator: a struct or union value", false },
+    { "void ao_f(_Atomic Pair* p) { (*p)--; }", "invalid operands to a binary operator: a struct or union value", false },
+    { "void ao_f(_Atomic Pair* p, Pair q) { *p += q; }", "invalid operands to a binary operator: a struct or union value", false },
+    { "long ao_f(_Atomic Pair* p) { return *p; }", "a struct or union value cannot be converted to a scalar type", false },
+    { "void ao_f(_Atomic __int128* p, Pair q) { *p = q; }", "a struct or union value cannot be converted to a scalar type", false },
+    { "void ao_f(_Atomic __int128* p) { *p %= 1.0; }", "'%', a shift or a bitwise operator on a floating value", false },
+    { "void ao_f(_Atomic long double* p) { *p <<= 2; }", "'%', a shift or a bitwise operator on a floating value", false },
+    { "void ao_f(_Atomic(double _Complex)* p) { *p |= 2; }", "invalid operands to a binary operator with a complex operand", false },
+    { "Pair ao_p; _Atomic Pair ao_a = ao_p;", "initializer element is not a compile-time constant", false },
+};
+
+// An atomic pointer whose steps have a size that only the running program knows. gcc takes both rows, and clang the first.
+static const WfVlRow wf_vl_atomic_steps[] = {
+    { "void ao_f(int n, void* v) { int (*_Atomic* p)[n] = v; ++*p; }", NULL, false },
+    { "void ao_f(int n, void* v) { int (*_Atomic* p)[n] = v; *p += 2; }", NULL, false },
+    { "void* ao_f(int n, void* v) { int (*_Atomic* p)[n] = v; *p = v; return *p; }", NULL, true },
 };
 
 static const char* const wf_vl_splices[] = {
@@ -1563,6 +1640,42 @@ static const WfVlRow wf_vl_string[] = {
     { "const char* f(void) { return \"\\x1ff\"; }", NULL, false },
 };
 
+static const WfVlRow wf_vl_string_escape[] = {
+    { "const char x[] = \"\\x\";", NULL, false },
+    { "const int x[] = L\"\\x\";", NULL, false },
+    { "const char* f(void) { return \"\\x\"; }", NULL, false },
+    { "const void* f(void) { return L\"a\\xg\"; }", NULL, false },
+    { "const char* f(void) { return \"a\" \"\\u12\"; }", NULL, false },
+    { "const char x[] = \"\\u12\";", NULL, false },
+    { "const char x[] = u8\"\\U0010fff\";", NULL, false },
+    { "const char x[] = \"\\ud800\";", NULL, false },
+    { "const void* f(void) { return U\"\\udfff\"; }", NULL, false },
+    { "const char x[] = \"\\U00110000\";", NULL, false },
+    { "const char* f(void) { return \"\\u0041\"; }", NULL, false },
+    { "const char x[] = \"\\u009f\";", NULL, false },
+    { "char x[2] = \"ab\\u12\";", NULL, false },
+    { "int f(void) { return sizeof(\"\\x\"); }", NULL, false },
+    { "int f(void) { return sizeof(sizeof(\"\\x\")); }", NULL, false },
+    { "int g(const char*); int x = sizeof(g(\"\\u12\"));", NULL, false },
+    { "int f(void) { return _Generic(0, int: 1, default: \"\\x\"); }", NULL, false },
+    { "_Static_assert(1, \"\\u12\");", NULL, false },
+    { "struct s { int a; _Static_assert(1, \"\\x\"); };", NULL, false },
+    { "int f(void) { return 1 ? 2 : \"\\x\"[0]; }", NULL, false },
+    { "#define S(x) #x\nconst char x[] = S(\\u12);", NULL, false },
+    { "#define S(x) #x\nconst char* f(void) { return S(\\x); }", NULL, false },
+    { "#define A(x) x\nconst char x[] = A(\"\\x\");", NULL, false },
+    { "#line 3 \"\\x\"\nint x;", NULL, false },
+    { "const int x[] = L\"\xe9\";", "illegal character encoding", false },
+    // One that is only spelled or dropped is never decoded.
+    { "#define S(x) #x\nconst char x[] = S(\"\\x\");", NULL, true },
+    { "#define D(x) 1\nint x = D(\"\\u12\");", NULL, true },
+    { "#define B \"\\x\"\nint x;", NULL, true },
+    { "#if 0\nconst char* x = \"\\ud800\";\n#endif\nint x;", NULL, true },
+    { "#pragma foo \"\\x\"\nint x;", NULL, true },
+    { "const char x[] = \"\\u0024\\u0040\\u0060\\u00a0\\ud7ff\\ue000\\U0010ffff\";", NULL, true },
+    { "const char x[] = \"\\x\\\n41\\u00\\\ne9\";", NULL, true },
+};
+
 static const WfVlRow wf_vl_pragma[] = {
     { "_Pragma(\"once\") int x;", NULL, false },
     { "_Pragma(\"push_macro(\\\"X\\\")\") int x;", NULL, false },
@@ -1609,10 +1722,65 @@ static const WfVlRow wf_vl_address[] = {
     { "void f(void) { static double x = arr[1]; }", NULL, false },
     { "_Complex double x = arr[1];", NULL, false },
     { "int x = *(unsigned char*)\"ab\";", NULL, false },
-    { "double x = ({ 3; });", NULL, false },
-    { "int x = ({ 3; });", NULL, false },
+    { "double x = ({ 3; });", "statement expression not allowed at file scope", false },
+    { "int x = ({ 3; });", "statement expression not allowed at file scope", false },
     { "int g(int); int x = g(3);", NULL, false },
-    { "double g(void); double x = 1 ? 1 : g();", NULL, false },
+    { "double g(void); double x = 1 ? g() : 1;", NULL, false },
+    // A compound literal of a function has automatic storage (C17 6.5.2.5p5).
+    { "int* f(void) { static int* p = &(int){ 5 }; return p; }", "it names an automatic object", false },
+    { "int* f(void) { static int* p[] = { 0, (int[]){ 7, 8 } }; return p[1]; }", "it names an automatic object", false },
+    { "struct S { int* p; }; int* f(void) { static struct S s = { &(int){ 5 } }; return s.p; }", "it names an automatic object", false },
+    { "int* f(void) { static _Thread_local int* p = &(int){ 5 }; return p; }", "it names an automatic object", false },
+    { "int f(void) { int n = 1; static int* p = &n; return *p; }", "it names an automatic object", false },
+    // Objects without a value: not `const`, volatile, weak, another member of a union, outside the array, of another type.
+    { "int n = 1; int x = n;", "it reads an object 'n'", false },
+    { "const volatile int n = 1; int x = n;", "it reads an object 'n'", false },
+    { "const int n __attribute__((weak)) = 1; int x = n;", "it reads an object 'n'", false },
+    { "extern const int n; int x = n;", "it reads an object 'n'", false },
+    { "const union { int i; float f; } u = { 1 }; float x = u.f;", "it reads an object 'u'", false },
+    { "const union { int i; float f; } u = { .f = 1 }; int x = u.i;", "it reads an object 'u'", false },
+    { "const int a[2] = { 1, 2 }; int x = a[2];", "it reads an object 'a'", false },
+    { "const int a[2][2] = { 1, 2, 3 }; int x = a[0][2];", "it reads an object 'a'", false },
+    { "const int n = 1; unsigned x = *(const unsigned*)&n;", "it reads an object 'n'", false },
+    { "const struct { volatile int v; } s = { 1 }; int x = s.v;", "it reads an object 's'", false },
+    { "const int a[2] = { 1, 2 }; const int* const end = a + 2; int x = *end;", "it reads an object 'end'", false },
+    { "int f(void) { const int n = n; static int x = n; return x; }", "it reads an object 'n'", false },
+    { "int f(int k) { const int n = k; static int x = n; return x; }", "it reads an object 'n'", false },
+    { "int f(void) { const int a = 1; { int a = 2; static int x = a; return x; } }", "it reads an object 'a'", false },
+    { "int f(void) { { const int a = 1; } { const int a; static int x = a; return x; } }", "it reads an object 'a'", false },
+    { "int x = ((int[]){ 1, 2 })[1];", NULL, false },
+    // What an operator doesn't take is an error in an operand that isn't evaluated, too.
+    { "double d; int x = 1 ? 3 : (int)(d & 255);", "invalid operands to a binary operator", false },
+    { "int x = 1 ? 3 : (1 << 2.5);", "invalid operands to a binary operator", false },
+    { "int x = 1 ? 3 : (brr + arr != 0);", "invalid operands to a binary operator", false },
+    { "int x = 1 ? 3 : (int)~2.5;", "invalid operand to a unary operator", false },
+    { "int x = 1 ? 3 : -arr;", "invalid operand to a unary operator", false },
+    { "int x = 1 ? 3 : --1;", "is not an lvalue", false },
+    { "int n; int x = 1 ? 3 : ++(n + 1);", "is not an lvalue", false },
+    { "int f(void); int x = 1 ? 3 : (f() = 2);", "is not an lvalue", false },
+    { "int x = 1 ? 3 : (arr = 0, 1);", "is not an lvalue", false },
+    { "int n; int x = 1 ? 3 : &(n + 1) != 0;", "is not an lvalue", false },
+    { "const int k = 3; int x = 1 ? 3 : (k = 2);", "a const object cannot be changed", false },
+    { "struct S { int n; } s; int x = 0 && s;", "a struct or union value cannot be converted", false },
+    { "struct S { int n; } s; int x = 1 || s;", "a struct or union value cannot be converted", false },
+    { "struct S { int n; } s; int x = 1 ? 3 : !s;", "a struct or union value cannot be converted", false },
+    { "struct S { int n; } s; int x = 1 ? 3 : (s ? 1 : 2);", "a struct or union value cannot be converted", false },
+    { "struct S { int n; } s; int x = 1 ? 3 : (int)s;", "a struct or union value cannot be converted", false },
+    { "void f(void); int x = 0 && f();", "a void expression cannot be used as a value", false },
+    { "typedef int V __attribute__((vector_size(16))); V v; int x = 0 && v;", "a struct or union value cannot be converted", false },
+    { "double d; int x = 1 ? 3 : (int)(long)(int*)d;", "a floating value and a pointer cannot be converted", false },
+    { "_Complex double x = __builtin_complex(1.0, 2.0f);", "complex", false },
+    // A constant that needs an address not to be null, and a declaration that lets it be (#6163).
+    { "extern int w; int x = &w != 0; extern int w __attribute__((weak));", "a weak declaration behind a constant", false },
+    { "void w(void); int x = w ? 1 : 2; void w(void) __attribute__((weak));", "a weak declaration behind a constant", false },
+    { "extern int w __attribute__((weak)); int x = &w ? 1 : 2;", "the address of a weak symbol can be null", false },
+    // The same with other attributes on the name, and from a function that is held back until something calls it.
+    { "__attribute__((used, visibility(\"hidden\"))) extern int w; int x = &w != 0; extern int w __attribute__((aligned(16), weak));", "a weak declaration behind a constant", false },
+    { "_Pragma(\"weak w\") extern int w; int x = &w != 0;", "the address of a weak symbol can be null", false },
+    { "_Pragma(\"weak w\") int w(void); int x = w ? 1 : 2;", "the address of a weak symbol can be null", false },
+    { "_Pragma(\"weak w\") extern int w; int* const p = &w; int x = p != 0;", "the address of a weak symbol can be null", false },
+    { "_Pragma(\"weak w\") const int w = 3; int x = w;", "it reads an object 'w'", false },
+    { "extern int w; static inline int f(void) { static int s = &w != 0; return s; } extern int w __attribute__((weak)); int g(void) { return f(); }", "the address of a weak symbol can be null", false },
     { "_Thread_local int t; _Thread_local int* p = &t;", NULL, false },
     { "_Thread_local int t[2]; _Thread_local int* p = t;", NULL, false },
     { "_Thread_local int t[2]; int* p = t + 1;", NULL, false },
@@ -1648,8 +1816,8 @@ static const WfVlRow wf_vl_label_diff[] = {
     { "static const short t[] = { &&a + 1 }", "narrower than a pointer", false },
     { "static const void *const t[] = { &&a 5 }", "unexpected '5' after 'a'", false },
     { "static const int t[] = { &&a - &&b 5 }", "unexpected '5' after 'b'", false },
-    { "static const long t[] = { &&a + &&b }", "unsupported operation", false },
-    { "static const long t[] = { &&a - &&b - &&c }", "unsupported operation", false },
+    { "static const long t[] = { &&a + &&b }", "invalid operands to a binary operator: a pointer", false },
+    { "static const long t[] = { &&a - &&b - &&c }", "invalid operands to a binary operator: a pointer", false },
     { "static const long t[] = { 1 - (&&a - &&b) }", "unsupported operation", false },
     { "static const int t[] = { (&&a - &&b) / 4 }", "unsupported operation", false },
     { "static const int t[] = { (&&a - &&b) * 2 }", "unsupported operation", false },
@@ -2323,6 +2491,128 @@ static const WfVlRow wf_vl_directive_end[] = {
     { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", NULL, false },
 };
 
+// '#' and '##' in a replacement list (#5921, C17 6.10.3.2p1, 6.10.3.3p1), in macros that nothing uses. wf_pp_hashes_check settles
+// what the text beside each shows, and wf_pp_hashes_check_cold the rest.
+static const WfVlRow wf_vl_replacement[] = {
+    { "#define B ## x", NULL, false },
+    { "#define B x ##", NULL, false },
+    { "#define B ##", NULL, false },
+    { "#define B ##\\\n", NULL, false },
+    { "#define B /* c */ ## x", NULL, false },
+    { "#define B x ## /* c */", NULL, false },
+    { "#define B x ## // c", NULL, false },
+    { "#define B ###", NULL, false },
+    { "#define B x #\\\n#", NULL, false },
+    { "#define B %:%: x", NULL, false },
+    { "#define B x %:%:", NULL, false },
+    { "#define B \"##\" ##", NULL, false },
+    { "#define B x \"\\\"\" ##", NULL, false },
+    { "#define F(x) x ##", NULL, false },
+    { "#define F(x) ## x", NULL, false },
+    { "#define F(x) x #", NULL, false },
+    { "#define F(x) #", NULL, false },
+    { "#define F(x) # y", NULL, false },
+    { "#define F(x) #1", NULL, false },
+    { "#define F(x) #\"x\"", NULL, false },
+    { "#define F(x) # /* x */ y", NULL, false },
+    { "#define F(x) %:y", NULL, false },
+    { "#define F(x) x %:", NULL, false },
+    { "#define F(x) #x #", NULL, false },
+    { "#define F(x) ##x", NULL, false },
+    { "#define F(xx) #x", NULL, false },
+    { "#define F(x) #xx", NULL, false },
+    { "#define F(ab, b) #a", NULL, false },
+    { "#define F(a, bcd) #bc", NULL, false },
+    { "#define F(a /* ) b */, c) #b", NULL, false },
+    { "#define F() #a", NULL, false },
+    { "#define F(...) #x", NULL, false },
+    { "#define F(a...) #__VA_ARGS__", NULL, false },
+    { "#define F(x) #__VA_ARGS__", NULL, false },
+    { "#define F(x) __LINE__ #y", NULL, false },
+    { "#define F(x) x // #y\n#define G(x) #y", NULL, false },
+    { "#define F(x) 1 % 2 #y", NULL, false },
+    { "#define F(x) aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa #y", NULL, false },
+    { "#define F(x) aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ##", NULL, false },
+    { "#define B aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ##", NULL, false },
+    { "#define B aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \"'\" \\\n ##", NULL, false },
+    { "#define F(x) x \\\n #\\\n y", NULL, false },
+    { "#define B # x\nint a;", NULL, true },
+    { "#define B x #\nint a;", NULL, true },
+    { "#define B #\nint a;", NULL, true },
+    { "#define B # ## #\nint a;", NULL, true },
+    { "#define B x ## y\nint a;", NULL, true },
+    { "#define B \"##\"\nint a;", NULL, true },
+    { "#define B '#'\nint a;", NULL, true },
+    { "#define B x // ##\nint a;", NULL, true },
+    { "#define B /* ## */ x\nint a;", NULL, true },
+    { "#define B x /* # */\nint a;", NULL, true },
+    { "#define F(x) #x\nint a;", NULL, true },
+    { "#define F(x) # x\nint a;", NULL, true },
+    { "#define F(x) # /* c */ x\nint a;", NULL, true },
+    { "#define F(x) #x \"#y\"\nint a;", NULL, true },
+    { "#define F(x) '#' #x\nint a;", NULL, true },
+    { "#define F(x) x ## x\nint a;", NULL, true },
+    { "#define F(x) x###x\nint a;", NULL, true },
+    { "#define F(x) %:x\nint a;", NULL, true },
+    { "#define F(x) %: x\nint a;", NULL, true },
+    { "#define F(x) x %:%: x\nint a;", NULL, true },
+    { "#define F(x) x % #x\nint a;", NULL, true },
+    { "#define F(x) 1#x\nint a;", NULL, true },
+    { "#define F(x) 0x1e+#x\nint a;", NULL, true },
+    { "#define F(x) .5e+#x\nint a;", NULL, true },
+    { "#define F(x) .#x\nint a;", NULL, true },
+    { "#define F(x) #x#x\nint a;", NULL, true },
+    { "#define F(ab, b) #b #ab\nint a;", NULL, true },
+    { "#define F(a /* ) */, b) #b\nint a;", NULL, true },
+    { "#define F(...) #__VA_ARGS__\nint a;", NULL, true },
+    { "#define F(x, ...) x, ## __VA_ARGS__\nint a;", NULL, true },
+    { "#define F(a...) #a\nint a;", NULL, true },
+    { "#define F(...) #__VA_OPT__(a)\nint a;", NULL, true },
+    { "#define F($x) #$x\nint a;", NULL, true },
+    { "#define F(\303\251) #\303\251\nint a;", NULL, true },
+    { "#define F(x) #\\\nx\nint a;", NULL, true },
+    { "#define F(x\\\ny) #xy\nint a;", NULL, true },
+    { "#define F(x) aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa #x\nint a;", NULL, true },
+    { "#define F(x) __LINE__ #x\nint a;", NULL, true },
+    { "#define F(x) it's #y\nint a;", NULL, true },
+    { "#define B it's ##\nint a;", NULL, true },
+};
+
+// The operand of __has_include or __has_include_next once its macros are replaced (#6208). directive_text.c has the answers.
+static const WfVlRow wf_vl_header_operand[] = {
+    { "#if __has_include(NUMBER)\n#endif", NULL, false },
+    { "#if __has_include(EMPTY)\n#endif", NULL, false },
+    { "#if __has_include(NAME)\n#endif", NULL, false },
+    { "#if __has_include(TWO)\n#endif", NULL, false },
+    { "#if __has_include(OPEN)\n#endif", NULL, false },
+    { "#if __has_include(MORE)\n#endif", NULL, false },
+    { "#if __has_include(ID(NUMBER))\n#endif", NULL, false },
+    { "#if __has_include(ID())\n#endif", NULL, false },
+    { "#if __has_include(GONE)\n#endif", NULL, false },
+    // A name that is still a macro's: a function-like one without its arguments, and ones that are their own replacement.
+    { "#if __has_include(ID)\n#endif", NULL, false },
+    { "#if __has_include(SELF)\n#endif", NULL, false },
+    { "#if __has_include(ID(SELF))\n#endif", NULL, false },
+    { "#if __has_include(LOOP)\n#endif", NULL, false },
+    { "#if __has_include_next(NUMBER)\n#endif", NULL, false },
+    { "#if __has_include_next(EMPTY)\n#endif", NULL, false },
+    { "#if __has_include_next(NAME)\n#endif", NULL, false },
+    { "#if __has_include_next(TWO)\n#endif", NULL, false },
+    { "#if __has_include_next(OPEN)\n#endif", NULL, false },
+    { "#if __has_include_next(MORE)\n#endif", NULL, false },
+    { "#if __has_include_next(ID(NUMBER))\n#endif", NULL, false },
+    { "#if __has_include_next(ID())\n#endif", NULL, false },
+    { "#if __has_include_next(GONE)\n#endif", NULL, false },
+    { "#if __has_include(PLAIN)\n#error found\n#endif\nint a;", NULL, true },
+    { "#if __has_include(ANGLED)\n#error found\n#endif\nint a;", NULL, true },
+    { "#if __has_include(ID(PLAIN))\n#error found\n#endif\nint a;", NULL, true },
+    { "#if __has_include(ID(<none.h>))\n#error found\n#endif\nint a;", NULL, true },
+    { "#if __has_include(SPELL(none.h))\n#error found\n#endif\nint a;", NULL, true },
+    { "#if 0\n#elif __has_include(NUMBER)\n#endif", NULL, false },
+    { "#if 0\n#if __has_include(NUMBER)\n#endif\n#endif\nint a;", NULL, true },
+    { "#if __has_c_attribute(NAME) || __has_c_attribute(nothing)\n#error found\n#endif\nint a;", NULL, true },
+};
+
 static const WfVlRow wf_vl_line_open[] = {
     { "#line 7 \"\\\\", NULL, false },
     { "#line 7 \"ab\nint x;\n", NULL, false },
@@ -2523,6 +2813,49 @@ static const WfVlRow wf_vl_prototype[] = {
     { "int f(int k) + { return k; }", "unexpected '{' after '+'", false },
 };
 
+// A parameter list of names alone is an old-style definition's (C17 6.7.6.3p3). Anywhere else each is a type that nothing declares, which
+// was an `int` (#5976).
+#define BUSTER_WF_VL_NAMES "a parameter list without types is only allowed in a function definition"
+static const WfVlRow wf_vl_names_alone[] = {
+    { "double f(double (*g)(real, other), double a, double b) { return g(b, a); }", BUSTER_WF_VL_NAMES, false },
+    { "int (*g)(unknown);", BUSTER_WF_VL_NAMES, false },
+    { "typedef int (*G)(unknown);", BUSTER_WF_VL_NAMES, false },
+    { "typedef int G(a, b);", BUSTER_WF_VL_NAMES, false },
+    { "struct S { int (*m)(unknown); } s;", BUSTER_WF_VL_NAMES, false },
+    { "int g(a, b); int f(void) { return g(1, 2); }", BUSTER_WF_VL_NAMES, false },
+    { "double g(a); double f(void) { return g(1); }", BUSTER_WF_VL_NAMES, false },
+    { "int x, g(a);", BUSTER_WF_VL_NAMES, false },
+    { "int g(a) __attribute__((unused)); int f(void) { return g(1); }", BUSTER_WF_VL_NAMES, false },
+    { "int g(a) __asm__(\"other\"); int f(void) { return g(1); }", BUSTER_WF_VL_NAMES, false },
+    { "int f(int g(unknown), int k) { return k; }", BUSTER_WF_VL_NAMES, false },
+    { "int f(a) int (*a)(b); { return 0; }", BUSTER_WF_VL_NAMES, false },
+    { "int (*f(int a))(unknown) { return 0; }", BUSTER_WF_VL_NAMES, false },
+    { "int f(int k) { int (*h)(unknown) = 0; return k; }", BUSTER_WF_VL_NAMES, false },
+    { "int f(int k) { int h(unknown); return h(k); }", BUSTER_WF_VL_NAMES, false },
+    { "int f(int k) { typedef int H(unknown); return k; }", BUSTER_WF_VL_NAMES, false },
+    { "int f(void *p) { return ((int (*)(unknown))p)(1); }", BUSTER_WF_VL_NAMES, false },
+    { "int x = sizeof(int (*)(unknown));", BUSTER_WF_VL_NAMES, false },
+    { "__typeof__(int (*)(a)) p;", BUSTER_WF_VL_NAMES, false },
+    { "int f(int (*g)(), int k) { return g(k); }", NULL, true },
+    { "int f(a) int a; { return a; }", NULL, true },
+    { "int f(a, b) long b; int a; { return a + b; }", NULL, true },
+    { "int f(a) __attribute__((unused)) int a; { return a; }", NULL, true },
+    { "int (*f(a, b))(int) int a, b; { return 0; }", NULL, true },
+    { "static inline int f(a) int a; { return a; } int h(void) { return f(1); }", NULL, true },
+    { "typedef int T; int f(T, T); int g(void) { return f(1, 2); }", NULL, true },
+};
+
+// An attribute behind a declarator's `*` or in front of a later declarator (#6176) names nothing.
+static const WfVlRow wf_vl_attribute_alone[] = {
+    { "int * __attribute__((unused));", NULL, false },
+    { "int f(void) { int * __attribute__((unused)); return 0; }", NULL, false },
+    { "int f(void) { int x, __attribute__((unused)); return 0; }", NULL, false },
+    { "int f(void) { typedef int * __attribute__((unused)); return 0; }", NULL, false },
+    { "int f(void) { typedef int x, __attribute__((unused)); return 0; }", NULL, false },
+    { "struct S { int a; } __attribute__((unused));", NULL, true },
+    { "int f(void) { struct S { int a; } __attribute__((unused)); return 0; }", NULL, true },
+};
+
 static const WfVlRow wf_vl_align[] = {
     { "int g __attribute__((aligned(8192))) = 1;", "requested alignment above 4096 is not supported", false },
     { "static _Alignas(8192) char b[4]; char *f(void) { return b; }", "requested alignment above 4096 is not supported", false },
@@ -2537,8 +2870,8 @@ static const WfVlRow wf_vl_align_invalid[] = {
     { "int g __attribute__((aligned(24))) = 1;", "requested alignment is not a power of 2", false },
 };
 
-// A declarator that wf_parse_decl_item_cold reads whole has eight levels of up to eight array dimensions each (#6041). A
-// dimension past them was dropped, and the type's size with it.
+// A declarator has eight array dimensions in a row, and one that wf_parse_decl_item_cold reads whole up to eight levels of them (#6041).
+// A ninth was dropped, and the type's size with it, by each reader that a declaration has a shorter way through (#6078).
 static const WfVlRow wf_vl_declarator[] = {
     { "int (*(*p)(void))[2][1][1][1][1][1][1][3]; _Static_assert(sizeof *p() == 24, \"\");", NULL, true },
     { "int (*(*p)(void))[2][1][1][1][1][1][1][1][3];", "more than eight array dimensions", false },
@@ -2549,6 +2882,40 @@ static const WfVlRow wf_vl_declarator[] = {
     { "struct S { int (*(*m)(void))[2][1][1][1][1][1][1][1][3]; }; struct S s; int f(void) { return s.m != 0; }", "more than eight array dimensions", false },
     { "int f(int (*p)[2][1][1][1][1][1][1][3]) { return sizeof *p; }", NULL, true },
     { "int f(void) { int (*(*p)(void))[2][1][1][1][1][1][1][1][3] = 0; return p != 0; }", "more than eight array dimensions", false },
+    { "int a[2][1][1][1][1][1][1][3]; _Static_assert(sizeof a == 24, \"\");", NULL, true },
+    { "int a[2][1][1][1][1][1][1][1][3]; _Static_assert(sizeof a == 24, \"\");", "more than eight array dimensions", false },
+    { "int b, a[2][1][1][1][1][1][1][3]; int s = sizeof a;", NULL, true },
+    { "int b, a[2][1][1][1][1][1][1][1][3]; int s = sizeof a;", "more than eight array dimensions", false },
+    { "int a[][1][1][1][1][1][1][3] = { 0 };", NULL, true },
+    { "int a[][1][1][1][1][1][1][1][3] = { 0 };", "more than eight array dimensions", false },
+    { "int (*a)[2][1][1][1][1][1][1][3]; int s = sizeof *a;", NULL, true },
+    { "int (*a)[2][1][1][1][1][1][1][1][3]; int s = sizeof *a;", "more than eight array dimensions", false },
+    { "struct S { int a[2][1][1][1][1][1][1][3]; } s; _Static_assert(sizeof s == 24, \"\");", NULL, true },
+    { "struct S { int a[2][1][1][1][1][1][1][1][3]; } s; _Static_assert(sizeof s == 24, \"\");", "more than eight array dimensions", false },
+    { "struct S { int (*a)[2][1][1][1][1][1][1][3]; } s; int n = sizeof *s.a;", NULL, true },
+    { "struct S { int (*a)[2][1][1][1][1][1][1][1][3]; } s; int n = sizeof *s.a;", "more than eight array dimensions", false },
+    { "struct S { struct { int i; } a[2][1][1][1][1][1][1][3]; } s; int n = sizeof s;", NULL, true },
+    { "struct S { struct { int i; } a[2][1][1][1][1][1][1][1][3]; } s; int n = sizeof s;", "more than eight array dimensions", false },
+    { "typedef int A[2][1][1][1][1][1][1][3]; int s = sizeof(A);", NULL, true },
+    { "typedef int A[2][1][1][1][1][1][1][1][3]; int s = sizeof(A);", "more than eight array dimensions", false },
+    { "typedef int (*A)[2][1][1][1][1][1][1][3]; A a; int s = sizeof *a;", NULL, true },
+    { "typedef int (*A)[2][1][1][1][1][1][1][1][3]; A a; int s = sizeof *a;", "more than eight array dimensions", false },
+    { "int f(void) { int a[2][1][1][1][1][1][1][3]; return sizeof a; }", NULL, true },
+    { "int f(void) { int a[2][1][1][1][1][1][1][1][3]; return sizeof a; }", "more than eight array dimensions", false },
+    { "int f(void) { static int a[2][1][1][1][1][1][1][3]; return sizeof a; }", NULL, true },
+    { "int f(void) { static int a[2][1][1][1][1][1][1][1][3]; return sizeof a; }", "more than eight array dimensions", false },
+    { "int f(void) { extern int a[2][1][1][1][1][1][1][3]; return sizeof a; }", NULL, true },
+    { "int f(void) { extern int a[2][1][1][1][1][1][1][1][3]; return sizeof a; }", "more than eight array dimensions", false },
+    { "int f(void) { int (*a)[2][1][1][1][1][1][1][3] = 0; return sizeof *a; }", NULL, true },
+    { "int f(void) { int (*a)[2][1][1][1][1][1][1][1][3] = 0; return sizeof *a; }", "more than eight array dimensions", false },
+    { "int f(void) { typedef int A[2][1][1][1][1][1][1][3]; return sizeof(A); }", NULL, true },
+    { "int f(void) { typedef int A[2][1][1][1][1][1][1][1][3]; return sizeof(A); }", "more than eight array dimensions", false },
+    { "int f(void) { return sizeof(({ int a[2][1][1][1][1][1][1][3]; a; })[0]); }", NULL, true },
+    { "int f(void) { return sizeof(({ int a[2][1][1][1][1][1][1][1][3]; a; })[0]); }", "more than eight array dimensions", false },
+    { "int f(int a[2][1][1][1][1][1][1][3]) { return sizeof *a; }", NULL, true },
+    { "int f(int a[2][1][1][1][1][1][1][1][3]) { return sizeof *a; }", "more than eight array dimensions", false },
+    { "int f(int a[2][1][1][1][1][1][1][3]); int g(void) { return f(0); }", NULL, true },
+    { "int f(int a[2][1][1][1][1][1][1][1][3]); int g(void) { return f(0); }", "more than eight array dimensions", false },
     { "int (*(*(*(*(*(*(*p)(void))(void))(void))(void))(void))(void))(void);", NULL, true },
     { "int (*(*(*(*(*(*(*(*p)(void))(void))(void))(void))(void))(void))(void))(void);", "unexpected '('", false },
     // Up to sixteen stars in a row have qualifiers (#6077).
@@ -2601,7 +2968,51 @@ static const WfVlRow wf_vl_old_designator[] = {
     { "int f(void) { struct S s = { .a = 1 }; return s.a; } struct S s = { .a = 1 };", NULL, true },
 };
 
+// Casts to a union without a member of the operand's type (#6241).
+#define BUSTER_WF_VL_UNION "union uc_u { int a; float f; const int* p; long l; };\n"
+static const WfVlRow wf_vl_union_cast[] = {
+    { BUSTER_WF_VL_UNION "union uc_u uc_bad(double x) { return (union uc_u)x; }", NULL, false },
+    { BUSTER_WF_VL_UNION "union uc_u uc_bad(char x) { return (union uc_u)x; }", NULL, false },
+    { BUSTER_WF_VL_UNION "union uc_u uc_bad(unsigned x) { return (union uc_u)x; }", NULL, false },
+    { BUSTER_WF_VL_UNION "union uc_u uc_bad(long long x) { return (union uc_u)x; }", NULL, false },
+    { BUSTER_WF_VL_UNION "union uc_u uc_bad(int* x) { return (union uc_u)x; }", NULL, false },
+    { BUSTER_WF_VL_UNION "int uc_bad(void) { return ((union uc_u)'a' , (union uc_u)0u).a; }", NULL, false },
+    { BUSTER_WF_VL_UNION "enum uc_e { E0, E1 };\nint uc_bad(enum uc_e x) { return ((union uc_u)x).a; }", NULL, false },
+    { BUSTER_WF_VL_UNION "void uc_v(void);\nint uc_bad(void) { return ((union uc_u)uc_v()).a; }", NULL, false },
+    { BUSTER_WF_VL_UNION "union uc_t { int a; };\nint uc_bad(union uc_t x) { return ((union uc_u)x).a; }", NULL, false },
+    { BUSTER_WF_VL_UNION "struct uc_s { int a; };\nvoid uc_bad(struct uc_s x) { union uc_u u = { 0 }; u = (union uc_u)x; (void)u; }", NULL, false },
+    { "union uc_u { int : 4; float g; };\nfloat uc_bad(void) { return ((union uc_u)0).g; }", NULL, false },
+    { "union uc_u;\nvoid uc_bad(int x) { (union uc_u)x; }", "a cast to an incomplete type", false },
+    // Where nothing evaluates the cast (the review of #6632).
+    { BUSTER_WF_VL_UNION "int uc_bad(void) { return sizeof((union uc_u)1.0); }", NULL, false },
+    { BUSTER_WF_VL_UNION "int uc_bad(double x) { return _Generic((union uc_u)x, union uc_u: 1, default: 2); }", NULL, false },
+    { BUSTER_WF_VL_UNION "int uc_bad(void) { __typeof__((union uc_u)1.0) u = { 3 }; return u.a; }", NULL, false },
+    { BUSTER_WF_VL_UNION "int uc_bad(double x) { return sizeof(((union uc_u)x).a); }", NULL, false },
+    { BUSTER_WF_VL_UNION "_Static_assert(sizeof((union uc_u)1.0) == 8, \"\");", NULL, false },
+    { BUSTER_WF_VL_UNION "union uc_t { int a; };\nint uc_bad(union uc_t x) { return sizeof((union uc_u)x); }", NULL, false },
+    { BUSTER_WF_VL_UNION "_Static_assert(sizeof((union uc_u)1) == 8 && _Generic((union uc_u)(union uc_u)1.0f, union uc_u: 1, default: 0), \"\");", NULL, true },
+    { BUSTER_WF_VL_UNION "int uc_ok(int x, float f) { return ((union uc_u)x).a + (((union uc_u)f).f > 1.0f); }", NULL, true },
+};
+
+// Expressions that have no value for an array in a function (#6192). The literal's type must be the array's.
+static const WfVlRow wf_vl_array_literal[] = {
+    { "int al_bad(void) { int x[2] = (int[]){ 1, 2, 3 }; return x[0]; }", NULL, false },
+    { "int al_bad(void) { int x[2] = (long[]){ 1, 2 }; return x[0]; }", NULL, false },
+    { "int al_bad(void) { int x[2] = (unsigned[]){ 1, 2 }; return x[0]; }", NULL, false },
+    { "int al_bad(void) { int x[2] = (int[]){ 1, 2 } + 1; return x[0]; }", NULL, false },
+    { "int al_bad(void) { int x[2] = (int){ 1 }; return x[0]; }", NULL, false },
+    { "int al_bad(void) { int y[2] = { 1, 2 }; int x[2] = y; return x[0]; }", NULL, false },
+    { "int al_bad(void) { int y[2] = { 1, 2 }; int x[] = y; return x[0]; }", NULL, false },
+    { "struct al_s { int a[2]; };\nint al_bad(struct al_s s) { int x[2] = s.a; return x[0]; }", NULL, false },
+    { "int al_bad(void) { int x[2] = 5; return x[0]; }", NULL, false },
+    { "int al_bad(void) { char s[] = __func__; return s[0]; }", NULL, false },
+    { "int al_ok(int n) { int x[] = ((int[]){ n, 2 }); return x[0]; }", NULL, true },
+};
+
 static const WfVlGroup wf_vl_groups[] = {
+    { "union_cast", BUSTER_WF_VL_ROWS(wf_vl_union_cast), .clang = WF_VL_CLANG_AGREES, .pattern = "a cast to a union that has no member of the operand's type|incomplete" },
+    { "array_literal", BUSTER_WF_VL_ROWS(wf_vl_array_literal), .clang = WF_VL_CLANG_AGREES,
+      .pattern = "an array needs an initializer list, a string literal or a compound literal of its own type" },
     // A string literal, in parentheses (#5892) or bare (#5977), that doesn't fit the array's element type: outside braces,
     // and in braces where its address doesn't fit the element.
     { "paren_str", BUSTER_WF_VL_ROWS(wf_vl_paren_str), .pattern = "array initialized from a string literal of another element type" },
@@ -2610,12 +3021,13 @@ static const WfVlGroup wf_vl_groups[] = {
     { "unknown_builtin", BUSTER_WF_VL_ROWS(wf_vl_builtins), .clang = WF_VL_CLANG_UNASKED, .pattern = "unknown builtin" },
     // So with the names of the atomic families; a program that declares such a function itself may call it.
     { "unknown_atomic", BUSTER_WF_VL_ROWS(wf_vl_atomic_builtins), .clang = WF_VL_CLANG_UNASKED, .pattern = "unknown builtin" },
+    { "unknown_atomic, beside the engine's", BUSTER_WF_VL_ROWS(wf_vl_atomic_functions), .clang = WF_VL_CLANG_UNASKED, .pattern = "unknown builtin", .unoptimized = true },
     // Unsupported vector element types for `/`, `%`, `/=` and `%=`, and wider-lane (`__int128`, long double, `__float128`)
     // shifts and comparisons (including comparison result type inference in `sizeof`). clang accepts the __int128 cases, long
     // double divisions and long double/__float128 comparisons; it rejects floating-point `%` and long double/__float128
     // shifts as C does.
     { "vector_cast, invalid", BUSTER_WF_VL_ROWS(wf_vl_vector_cast), .clang = WF_VL_CLANG_AGREES },
-    { "vector_cast, static arithmetic", BUSTER_WF_VL_ROWS(wf_vl_vector_static), .clang = WF_VL_CLANG_ACCEPTS },
+    { "vector_cast, static arithmetic", BUSTER_WF_VL_ROWS(wf_vl_vector_static), .clang = WF_VL_CLANG_ACCEPTS, .defines = "vc_value:D" },
     { "vector_div", BUSTER_WF_VL_ROWS(wf_vl_vector), .clang = WF_VL_CLANG_ACCEPTS },
     { "vector_div, invalid", BUSTER_WF_VL_ROWS(wf_vl_vector_invalid), .clang = WF_VL_CLANG_UNASKED },
     // Atomic compound assignment computes in an integer of at most 64 bits, float or double: a long double or
@@ -2623,6 +3035,8 @@ static const WfVlGroup wf_vl_groups[] = {
     // floating operand.
     { "atomic_rmw", BUSTER_WF_VL_ROWS(wf_vl_atomic), .clang = WF_VL_CLANG_UNASKED,
       .pattern = "atomic compound assignment with a long double, wider-than-64-bit or invalid operand is not supported|on a floating value" },
+    { "atomic_objects", BUSTER_WF_VL_ROWS(wf_vl_atomic_objects), .prefix = "typedef struct { long a, b; } Pair;\n", .defines = "ao_f:T" },
+    { "atomic_objects, steps", BUSTER_WF_VL_ROWS(wf_vl_atomic_steps), .clang = WF_VL_CLANG_UNASKED, .pattern = "an atomic pointer to an array of variable length is not supported" },
     // A bit-field wider than its type (C17 6.7.2.1p4): the packed split load and store paths of #5558 shifted past 31 bits on
     // such a field (#5790, a libFuzzer finding).
     { "bf_wide", BUSTER_WF_VL_ROWS(wf_vl_bit_field), .pattern = "width of bit-field exceeds the width of its type" },
@@ -2633,10 +3047,13 @@ static const WfVlGroup wf_vl_groups[] = {
     { "generic_const, too deep", BUSTER_WF_VL_ROWS(wf_vl_generic_deep), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "generic selections in a constant expression nested too deeply",
       .prefix = "int x;\n#define G(v) _Generic(x, int: v, default: 0)\n#define G4(v) G(G(G(G(v))))\n#define G17(v) G(G4(G4(G4(G4(v)))))\n" },
     { "string literal", BUSTER_WF_VL_ROWS(wf_vl_string), .clang = WF_VL_CLANG_UNASKED, .pattern = "string literal" },
+    // Malformed escapes in string literals that survive macro expansion (#5917), read or not, beside ones that don't survive.
+    { "string escape", BUSTER_WF_VL_ROWS(wf_vl_string_escape), .pattern = "hex digits|universal character name|invalid universal character|character encoding" },
     // _Pragma operands the engine refuses (#5303).
     { "_Pragma", BUSTER_WF_VL_ROWS(wf_vl_pragma), .clang = WF_VL_CLANG_UNASKED, .pattern = "_Pragma" },
     // Address expressions no relocation can hold (#5577).
-    { "address", BUSTER_WF_VL_ROWS(wf_vl_address), .clang = WF_VL_CLANG_UNASKED, .pattern = "not a compile-time constant",
+    { "address", BUSTER_WF_VL_ROWS(wf_vl_address), .clang = WF_VL_CLANG_UNASKED,
+      .pattern = "not a compile-time constant|statement expression not allowed at file scope|a weak declaration behind a constant|invalid operand|is not an lvalue|a const object cannot be changed|cannot be converted|cannot be used as a value|complex",
       .prefix = "static int arr[4];\nstatic int brr[4];\n" },
     // GNU __auto_type (#5576): forms it cannot deduce from.
     { "__auto_type", BUSTER_WF_VL_ROWS(wf_vl_auto_type), .clang = WF_VL_CLANG_UNASKED, .pattern = "__auto_type" },
@@ -2662,12 +3079,16 @@ static const WfVlGroup wf_vl_groups[] = {
       .pattern = "invalid preprocessing directive|macro name (missing|must be an identifier)|macro parameter list|#line directive requires" },
     { "directive name at the file's end", BUSTER_WF_VL_ROWS(wf_vl_directive_end),
       .pattern = "invalid preprocessing directive|macro name (missing|must be an identifier)|macro parameter list", .suffix = "" },
+    { "replacement list", BUSTER_WF_VL_ROWS(wf_vl_replacement),
+      .pattern = "'##' cannot appear at (start|end) of macro expansion|not followed by a macro parameter" },
+    { "header operand", BUSTER_WF_VL_ROWS(wf_vl_header_operand), .pattern = "expected \"FILENAME\" or <FILENAME>",
+      .prefix = "#define NUMBER 3\n#define EMPTY\n#define NAME x\n#define TWO \"a\" \"b\"\n#define OPEN <a.h\n#define MORE <a.h> x\n#define PLAIN \"none.h\"\n#define ANGLED <none.h>\n#define ID(x) x\n#define SPELL(x) #x\n#define GONE \"a\"\n#undef GONE\n#define SELF SELF\n#define LOOP BACK\n#define BACK LOOP\n" },
     // A #line filename that does not close on its line (at the end of the file, before a newline, after an escaped backslash):
     // it was scanned to the source arena's capacity, and a batch or the fuzzer's reused engine then decoded it over its own
     // source (#5761's merge-queue fuzz campaign).
     { "line_open", BUSTER_WF_VL_ROWS(wf_vl_line_open), .pattern = "invalid filename for #line directive", .suffix = "", .limit = 10u },
     { "condition", BUSTER_WF_VL_ROWS(wf_vl_condition),
-      .pattern = "in (a )?preprocessor (sub)?expression|expected value in expression|function-like macro|missing '\\)' after 'defined'",
+      .pattern = "in (a )?preprocessor (sub)?expression|expected value in expression|function-like macro|missing '\\)' after 'defined'|expected \"FILENAME\"",
       .prefix = "#define STR \"a\"\n#define FLT 1.0\n#define EMPTY\n#define TWO 1 2\n#define PLUS +\n#define OPEN (\n#define f(x) x\n#define X 1\n#define CAT(a, b) a##b\n" },
     { "macro arguments", BUSTER_WF_VL_ROWS(wf_vl_macro_arguments), .pattern = "arguments provided to function-like macro invocation",
       .prefix = "#define ZERO() 1\n#define ONE(x) x\n#define TWO(x, y) x y\n#define ANY(x, ...) x\n#define LAST(x, y, ...) x\n#define FEW(...) 1\n#define UNUSED(x) 1\n#define UNUSED_TWO(x, y) 1\n#define EMPTY(x)\n#define EMPTY_ZERO()\n#define EMPTY_TWO(x, y)\n#define EMPTY_LAST(x, y, ...)\n#define PASTE(x, y) x##y\n#define SPELL(x) #x\n#define APPLY(m) m\n#define NOTHING\n#define PAIR 1, 2\n" },
@@ -2698,8 +3119,8 @@ static const WfVlGroup wf_vl_groups[] = {
     { "offsetof indexes", BUSTER_WF_VL_ROWS(wf_vl_offsetof_indexes), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "more than eight subscripts", .prefix = "typedef struct { struct { char c; int m[3][3]; } s[2][2][2][2][2][2][2]; } T;\n", .defines = "f:T" },
     // An integer constant with more waiting operands or operators than the evaluator keeps (#6079): the last that fits, and one more.
     { "deep constant", BUSTER_WF_VL_ROWS(wf_vl_deep_constant), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "constant expression nested too deeply", .prefix = "#define OR_4(x) 0 ?: 0 ?: 0 ?: 0 ?: x\n#define OR_16(x) OR_4(OR_4(OR_4(OR_4(x))))\n#define OR_64(x) OR_16(OR_16(OR_16(OR_16(x))))\n#define NOT_4(x) !!!!x\n#define NOT_16(x) NOT_4(NOT_4(NOT_4(NOT_4(x))))\n#define NOT_64(x) NOT_16(NOT_16(NOT_16(NOT_16(x))))\nint f(int);\n" },
-    // An address or a floating initializer with more waiting operands than its evaluator keeps (#6101): the last that fits, and
-    // more. The address was a null pointer.
+    // An initializer with more waiting operands than the reader keeps (#6101): the last that fits, and more. The address was a null
+    // pointer.
     { "deep initializer", BUSTER_WF_VL_ROWS(wf_vl_deep_initializer), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "initializer element nested too deeply", .prefix = "#define OR_4(x) 0 ?: 0 ?: 0 ?: 0 ?: x\n#define OR_16(x) OR_4(OR_4(OR_4(OR_4(x))))\n#define OR_64(x) OR_16(OR_16(OR_16(OR_16(x))))\n#define OR_256(x) OR_64(OR_64(OR_64(OR_64(x))))\nint a[2] = {1, 2};\n", .defines = "a:D p:D" },
     // A computed goto pops what is pushed around its statement expression (#6051), so all the labels that it can reach must be
     // under the same bytes; the rows that compile have one depth for them, or nothing pushed.
@@ -2714,6 +3135,8 @@ static const WfVlGroup wf_vl_groups[] = {
     // function or in one with over 96 bytes of stack arguments, compile under clang; a request that is not a power of two
     // fails under both. wf_vl_align_edge runs the largest supported cases.
     { "align", BUSTER_WF_VL_ROWS(wf_vl_align), .clang = WF_VL_CLANG_ACCEPTS },
+    { "names alone", BUSTER_WF_VL_ROWS(wf_vl_names_alone), .standard = "-std=gnu17" },
+    { "attribute alone", BUSTER_WF_VL_ROWS(wf_vl_attribute_alone) },
     { "declarator", BUSTER_WF_VL_ROWS(wf_vl_declarator), .clang = WF_VL_CLANG_ACCEPTS },
     { "align, invalid", BUSTER_WF_VL_ROWS(wf_vl_align_invalid) },
     { "in a function", BUSTER_WF_VL_ROWS(wf_vl_in_function), .clang = WF_VL_CLANG_ACCEPTS },
@@ -2809,9 +3232,9 @@ static void wf_vl_unit(WfFx* fx, uint32_t index)
     const char* const contract = strcmp(name, "float_init") == 0 ? "-ffp-contract=off" : NULL;
     if (wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-O0", "-w", "-c", src, "-o", clang_o, contract), name) &&
         wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-w", "-c", main_c, "-o", main_o), name) &&
-        wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-pthread", main_o, clang_o, "-lm", "-o", clang_exe), name) &&
+        wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-pthread", main_o, clang_o, "-lm", BUSTER_WF_LIBATOMIC, "-o", clang_exe), name) &&
         wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-c", "-w", src, "-o", wf_o), name) &&
-        wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-pthread", main_o, wf_o, "-lm", "-o", wf_exe), name))
+        wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-pthread", main_o, wf_o, "-lm", BUSTER_WF_LIBATOMIC, "-o", wf_exe), name))
     {
         wf_vl_same_programs(fx, name, clang_exe, wf_exe, NULL, BUSTER_WF_VL_SHARED("%s-clang.txt", name));
     }
@@ -2831,14 +3254,38 @@ static void wf_vl_tile(WfFx* fx, const char* name, const char* src, const char* 
     }
 }
 
+// The units' objects at the tile target are those of the default one. One process compiles them all: each target in a process of its
+// own for each unit was 12,000 processes. A batch ends at the first unit that it refuses, whose name is in its message.
 static void wf_vl_unit_tiles(WfFx* fx, uint32_t target)
 {
-    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(wf_vl_units); i += 1u)
+    char number[16], what[256], manifest[BUSTER_WF_FX_PATH];
+    wf_fx_out(fx, manifest, "tiles.txt");
+    snprintf(number, sizeof(number), "%u", target);
+    snprintf(what, sizeof(what), "the units at tile target %u, in one batch", target);
+    FILE* const file = fopen(manifest, "wb");
+    bool written = file != NULL && fputs("#buster-wf-manifest-v1\n", file) >= 0;
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(wf_vl_units) && written; i += 1u)
     {
         const char* const name = wf_vl_units[i].name;
         if (wf_vl_units[i].tiled)
         {
-            wf_vl_tile(fx, name, wf_vl_unit_source(fx, name), NULL, target, BUSTER_WF_VL_SHARED("%s-wf.o", name));
+            written = fprintf(file, "job %s\nsrc %s\nobj %s\ndep \ntarget \n", name, wf_vl_unit_source(fx, name), wf_dr_at(fx, "tile-%s.o", name)) > 0;
+        }
+    }
+    written = file != NULL && fclose(file) == 0 && written;
+    if (wf_fx_need(fx, written ? 0 : 1, manifest) &&
+        wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "--tile-target", number, "-c", "-w", "--manifest", manifest), what))
+    {
+        for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(wf_vl_units); i += 1u)
+        {
+            const char* const name = wf_vl_units[i].name;
+            if (wf_vl_units[i].tiled)
+            {
+                const char* const object = wf_dr_at(fx, "tile-%s.o", name);
+                snprintf(what, sizeof(what), "%s: tile target %u", name, target);
+                wf_vl_same_object(fx, what, BUSTER_WF_VL_SHARED("%s-wf.o", name), object);
+                (void)unlink(object);
+            }
         }
     }
 }
@@ -4969,9 +5416,44 @@ static uint32_t wf_vl_load_size(const char* instruction, const char* reg)
     return size != 0u ? size : (half ? 4u : 8u);
 }
 
+// The operand of an instruction that starts at the last tab of LINE, "mov 0x8(%rdi),%rax" as an example, up to its first '('.
+static const char* wf_vl_code(const char* line)
+{
+    const char* const tab = strrchr(line, '\t');
+    return tab != NULL ? tab + 1 : line;
+}
+
+// FUNCTION must copy an _Atomic object of SIZE bytes to the frame with one load of all of them into rax or rcx, at AT, and read it
+// nowhere else: from there on it has the copy (#5754). Nothing else in these functions loads one of the two registers and stores its
+// 8 bytes at once. AT is negative for an object in the frame, whose value comes from the argument's memory.
+static void wf_vl_need_one_load(WfFx* fx, const WfFxLines* dis, const char* function, int32_t at, uint32_t size)
+{
+    uint32_t from;
+    uint32_t to;
+    if (wf_vl_function(fx, dis, function, &from, &to))
+    {
+        uint32_t copies = 0u;
+        uint32_t others = 0u;
+        for (uint32_t i = from; i + 1u < to; i += 1u)
+        {
+            const char* const code = wf_vl_code(dis->line[i]);
+            const char* const open = strchr(code, '(');
+            const char* const close = open != NULL && strncmp(code, "lea", 3u) != 0 ? strstr(open, "),%") : NULL;
+            const bool copy = close != NULL && wf_vl_matches(close, "^\\),%[re][ac]x$") && wf_vl_matches(wf_vl_code(dis->line[i + 1u]), "^mov +%r[ac]x,-0x[0-9a-f]+\\(%rbp\\)$");
+            const long disp = copy ? strtol(code + strcspn(code, " ") + strspn(code + strcspn(code, " "), " "), NULL, 16) : 0;
+            copies += copy && wf_vl_load_size(code, close + 2) == size && (at < 0 || disp == at) ? 1u : 0u;
+            others += at >= 0 && !copy && close != NULL && strncmp(open, "(%rbp)", 6u) != 0 ? 1u : 0u;
+        }
+        if (copies != 1u || others != 0u)
+        {
+            wf_fx_fail(fx, "%s copies its _Atomic object of %u bytes with one load %u times, not once, and loads %u times from an address besides", function, size, copies, others);
+        }
+    }
+}
+
 // What FUNCTION loads after its last store, but for the registers that it gives back, must be SIZE bytes in a row, each once and
-// the first at AT unless that is negative, in one load where the object is ATOMIC (#6257).
-static void wf_vl_need_bytes(WfFx* fx, const WfFxLines* dis, const char* function, int32_t at, uint32_t size, bool atomic)
+// the first at AT unless that is negative (#6257).
+static void wf_vl_need_bytes(WfFx* fx, const WfFxLines* dis, const char* function, int32_t at, uint32_t size)
 {
     uint32_t from;
     uint32_t to;
@@ -4985,8 +5467,7 @@ static void wf_vl_need_bytes(WfFx* fx, const WfFxLines* dis, const char* functio
         bool same = true;
         for (uint32_t i = from; i < to; i += 1u)
         {
-            const char* const tab = strrchr(dis->line[i], '\t');
-            const char* const code = tab != NULL ? tab + 1 : dis->line[i];
+            const char* const code = wf_vl_code(dis->line[i]);
             const char* const open = strchr(code, '(');
             const char* const close = open != NULL ? strstr(open, "),%") : NULL;
             if (open != NULL && (close == NULL || code[strlen(code) - 1u] == ')'))
@@ -5009,9 +5490,9 @@ static void wf_vl_need_bytes(WfFx* fx, const WfFxLines* dis, const char* functio
             }
         }
         // As many bytes as from the first to the last: none twice, if none is missing. A missing one would show in the value.
-        if (!same || bytes != size || high - low != (long)size || (at >= 0 && low != at) || (atomic && loads != 1u))
+        if (!same || bytes != size || high - low != (long)size || (at >= 0 && low != at))
         {
-            wf_fx_fail(fx, "%s loads %u bytes from %ld to %ld of an object in %u loads, not each of its %u once%s", function, bytes, low, high, loads, size, atomic ? " and at once" : "");
+            wf_fx_fail(fx, "%s loads %u bytes from %ld to %ld of an object in %u loads, not each of its %u once", function, bytes, low, high, loads, size);
         }
     }
 }
@@ -5043,17 +5524,17 @@ static void wf_vl_returned_bytes(WfFx* fx)
         {
             snprintf(type, sizeof(type), "%s%u", i < 16u ? "Chars" : (i < 23u ? "Double" : "Hole"), n);
         }
-        wf_vl_need_bytes(fx, &dis, wf_vl_path("rb_pointer_Rb%s", type), (int32_t)hole, size, false);
-        wf_vl_need_bytes(fx, &dis, wf_vl_path("rb_volatile_Rb%s", type), (int32_t)hole, size, false);
+        wf_vl_need_bytes(fx, &dis, wf_vl_path("rb_pointer_Rb%s", type), (int32_t)hole, size);
+        wf_vl_need_bytes(fx, &dis, wf_vl_path("rb_volatile_Rb%s", type), (int32_t)hole, size);
         for (uint32_t k = 0u; k < 4u; k += 1u)
         {
-            wf_vl_need_bytes(fx, &dis, wf_vl_path("rb_%s_Rb%s", locals[k], type), -1, size, false);
+            wf_vl_need_bytes(fx, &dis, wf_vl_path("rb_%s_Rb%s", locals[k], type), -1, size);
         }
         if (i < 8u || (other && others[i - 30u].atomic))
         {
             const uint32_t whole = size > 4u ? 8u : (size > 2u ? 4u : size);
-            wf_vl_need_bytes(fx, &dis, wf_vl_path("rb_atomic_Rb%s", type), 0, whole, true);
-            wf_vl_need_bytes(fx, &dis, wf_vl_path("rb_atomic_local_Rb%s", type), -1, whole, true);
+            wf_vl_need_one_load(fx, &dis, wf_vl_path("rb_atomic_Rb%s", type), 0, whole);
+            wf_vl_need_one_load(fx, &dis, wf_vl_path("rb_atomic_local_Rb%s", type), -1, whole);
         }
     }
     wf_fx_free(&dis);

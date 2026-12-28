@@ -29,6 +29,12 @@ words to tell whether two types match.
 - **Deeper pointers** (#6077): a word counts seven pointer levels, or four to a function. For one more it points to a struct
   number marked `BUSTER_WF_STRUCT_IS_POINTER`, which stands for the pointer behind it, and `wf_ty_fresh` gives that one's word. So
   take a pointer's word from `wf_ty_pointer_to` wherever the target can be a pointer: `wf_ty_ptr` has no number to give.
+- **`_Atomic` types** (#5754): the word keeps the qualifier where an access depends on it. A scalar has `BUSTER_WF_TY_ATOMIC`. A
+  pointer, struct, union, complex number or vector gets a struct number of its own, whose `vec_elem_ty` is the plain type's word:
+  the pointer's is marked `BUSTER_WF_STRUCT_STANDS_IN`, and `wf_ty_fresh` reads through it; the others have the same members, and the size and
+  alignment of `_Atomic` (3 bytes become 4). `wf_ty_unatomic` gives the plain word, which every value has. `eng->ptr_assign_cold`
+  says that the unit has such a type, so that others don't look. What the accesses compile to is in
+  [the code guide](wavefront-codegen.md#_atomic-objects-5754).
 - **A row belongs to its unit** or to the preamble that the unit shares, and 16,383 are the most. `buster-wf --test`
   (`wf_test_deep_rows`) fills the table and goes one past, which has to fail the compile. So does the function types' table
   (`wf_test_qualified_type_tables`).
@@ -79,15 +85,15 @@ real operand's conversion or a library call uses, which save and restore them). 
   `BUSTER_WF_ROLE_UNARY` so expressions parse them like unary `-`. On a complex value they yield the addressed part
   as an lvalue of the element type (`__real__ z = x`, `&__imag__ z`, `__imag__ p->d`, `__real__ arr[i]`); on an
   arithmetic value `__imag__` yields a +0 of its type and `__real__` the value itself. `wf_emit_cx_part_cold` emits
-  those, constant initializers fold them in `wf_float_init_cast_term_cold` and `wf_float_init_group_cold`, integer
-  constant expressions in `wf_eval_const_expr_typed_cold`, and their addresses in `wf_eval_global_addr_cold`;
+  those, constant initializers fold them and their addresses in `compiler/lower_constant.c`, integer
+  constant expressions in `wf_eval_const_expr_typed_cold`;
   pointers and other aggregates fail with a diagnostic.
 - **Conversions:** to a complex type takes a real value and +0, or the parts converted through one correctly rounded
   x87 store. A complex value converted to a real type gives its real part, to `_Bool` whether either part is nonzero.
   Assignments, initializers, arguments, returns and conditional-operator arms convert this way.
 - **Constants:** an imaginary constant (`1.0i`, `2.5iF`, `1.0fi`, `0x1p-3j`, `1e3iL`) is a complex value with a +0
   real part, float with an `f` suffix and long double with `l`. Static initializers fold complex constant
-  expressions in `wf_float_init_group_cold` (`WfConst`'s imaginary part); braces around a complex initializer give
+  expressions (`WfConst`'s imaginary part); braces around a complex initializer give
   its real and imaginary parts, as clang's extension does. `__builtin_complex(re, im)` (glibc's and musl's `CMPLX`)
   makes a value from two real floating operands of one type.
 
@@ -117,13 +123,24 @@ where it is called, and one count of arguments.
   `__int128` in `-O0`, and compare it with what the third argument's type keeps. The store has the object's qualifiers, so one to a `volatile` object
   stays. A `const` or `_Atomic` object is refused, as by clang and gcc, and a `_Bool`, as by gcc alone. The three types may differ and have up to 64 bits: a 128-bit
   one is refused by name ([#6475](https://github.com/buster14a/buster/issues/6475)).
-- **`memcpy`, `memmove` and `memset`** are the library's functions, called with the row's types (`buster-opt` alone).
+- **The library's functions** (`__builtin_strlen`, `__builtin_printf`, `__builtin_abort`, `__builtin_memcpy`, `__builtin_sqrt` and 200 more,
+  [#6555](https://github.com/buster14a/buster/issues/6555)) have a table of their own, `wf_library_builtins`, with a prototype for each.
+  The first use of one declares it (`wf_library_builtin_bind_cold`), at file scope and with the function's name as its asm label. From there
+  on both drivers have an ordinary declared function: its arguments convert, `printf` is variadic and nothing comes behind `abort`. To add one,
+  write its row. `puts`, `putchar`, `fprintf`, `vfprintf` and `exit` are gcc's alone; clang doesn't know them. As in gcc, the address of one can be
+  taken, which clang refuses. A call is no constant expression ([#6162](https://github.com/buster14a/buster/issues/6162)).
+- **`__builtin_fabs` and `__builtin_fabsf`** clear the sign without a call, so they need no `-lm`, as in clang and gcc. `__builtin_fabsl` calls `fabsl`.
 - **`__builtin_shufflevector`** has as many lanes as it is given, which aren't counted as a call's arguments. B1 takes 64, and a
   function with more gets `-O0`'s code.
 - **`__builtin_constant_p`** has no type for the typer: its value decides whether a cast of it is a null pointer constant
   ([#6123](https://github.com/buster14a/buster/issues/6123)).
+- **`va_start`, `va_arg`, `va_end` and `va_copy`** take a `va_list`, or the pointer that a parameter of that type is. Any other operand is an
+  error, and so is a second operand of `va_arg` that isn't a type name alone (`wf_check_va_list_cold`, [#5637](https://github.com/buster14a/buster/issues/5637)).
 - **Refused:** too many or too few arguments, an operand that can't convert, a vector of another size, two different vectors in a
   shuffle, and a lane that neither has. A pointer for an integer parameter is accepted, as in any call.
+
+**`typeof`** is `__typeof__` in the GNU modes, which are the default, and an ordinary identifier with `-std=c17`, as `asm` is
+(`wf_kw_kind_for_eng`).
 
 ## GNU `__auto_type` (#5576)
 
@@ -383,6 +400,11 @@ the compile stops with exit 1, a `fatal error: wavefront compile failed` message
 | An array dimension | below 2^31 | `array dimension reaches 2^31` |
 | A function's frame below `%rbp` | below 2^31 - 16 bytes | `local frame reaches 2^31 bytes` |
 | `.bss`, `.tbss` | at most 2^32 - 16 bytes each | `.bss or .tbss passes 2^32 - 16 bytes` |
+| Array dimensions in a row, in one declarator | 8 | `a declarator with more than eight array dimensions in a row is not supported` |
+
+Every reader of a declarator adds a dimension with `wf_dim_add`, which refuses the ninth
+([#6078](https://github.com/buster14a/buster/issues/6078)). buster-opt's capture of signatures drops it: `-O0`'s reader refuses the
+prototype when something names it.
 
 C17 requires 65,535 bytes in an object. Before the checks, structs from 512 MiB and arrays from 2 GiB compiled with
 exit 0 to wrong sizes and offsets. The checks are `wf_checked_size`, `wf_array_dim`, `wf_frame_sub` and
