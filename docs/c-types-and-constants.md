@@ -579,7 +579,8 @@ The mode is a parameter, `WfWalk`, with the registers that the code has to keep.
   reaches them.
 - **A parameter list is `TYPE`** (6.7.6.2p5) in prototypes, function pointers, typedefs and casts. Only a definition's
   own list is computed, on entry, its outermost sizes included. A return type isn't part of the list:
-  `int (*(*h)(void))[f()];` calls `f`.
+  `int (*(*h)(void))[f()];` calls `f`. `WfWalk` says that a list is read (`in_list`): any size in it may vary then, also one in
+  a type name of the specifiers, `__typeof__(int (*)[f()]) a`.
 - **`_Alignof`, `_Generic`'s control, `__builtin_types_compatible_p`, `__builtin_constant_p`** and an arm that isn't
   chosen are `TYPE`.
 - **A size that has its frame slot** is never computed again: not by a second `sizeof(T)` of a typedef, nor by

@@ -2610,7 +2610,8 @@ static inline int32_t wf_count_slot(uint32_t count)
 
 // How a type name, a declarator or its specifiers are read ("Evaluated, or only read" in docs/c-types-and-constants.md):
 // for their type alone, with a variable size left at BUSTER_WF_VLA_UNKNOWN, or where the program reaches them, with the code
-// that computes their sizes. It keeps the registers in live. C4 adds evaluated code.
+// that computes their sizes. It keeps the registers in live. In a parameter list any size may be variable, and may have a name that
+// isn't declared, as the parameters before it are not bound until the function's entry. C4 adds evaluated code.
 typedef enum WfWalkMode
 {
     WF_WALK_TYPE,
@@ -2621,7 +2622,8 @@ typedef enum WfWalkMode
 typedef struct WfWalk WfWalk;
 struct WfWalk
 {
-    WfWalkMode mode;
+    WfWalkMode mode : 8;
+    bool in_list;
     uint32_t live;
 };
 

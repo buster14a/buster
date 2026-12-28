@@ -3597,10 +3597,9 @@ static int64_t wf_eval_const_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit
 
 // The number of elements in an array declarator's brackets, from p on: 0 for a constant that isn't positive. MAY_VARY where
 // C17 6.7.6.2p2 has arrays of variable length, in a function's block and in a parameter: a size there that isn't a constant
-// expression gives a variable count (#5560), and *out_next is the `]`. In a parameter list (IN_LIST) a size may have a name
-// that isn't declared, as the parameters before it are not bound until the function's entry.
+// expression gives a variable count (#5560), and *out_next is the `]`.
 BUSTER_WF_COLD
-static uint32_t wf_eval_array_bound_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next, bool may_vary, bool in_list, WfWalk walk)
+static uint32_t wf_eval_array_bound_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next, bool may_vary, WfWalk walk)
 {
     const uint8_t* const kinds = eng->tile->kind;
     const bool was_failed = eng->failed;
@@ -3609,7 +3608,7 @@ static uint32_t wf_eval_array_bound_cold(WfEngine* eng, uint32_t p, uint32_t lim
     uint32_t result;
     const WfConst c = wf_eval_const_expr_named_cold(eng, p, limit, &next);
     const bool constant = wf_const_is_integer(&c) || wf_const_is_missing(&c);
-    const bool undeclared = !constant && !wf_const_known(&c) && c.name != 0u && eng->binds[c.name] == 0u && (!in_list || walk.mode == WF_WALK_SIZES);
+    const bool undeclared = !constant && !wf_const_known(&c) && c.name != 0u && eng->binds[c.name] == 0u && (!walk.in_list || walk.mode == WF_WALK_SIZES);
     if (!constant && (!may_vary || undeclared || wf_const_known(&c)))
     {
         wf_const_refuse_cold(eng, &c);
@@ -32058,7 +32057,7 @@ static uint32_t wf_parse_decl_item_cold(WfEngine* eng, uint32_t p, uint32_t limi
     const uint32_t* const datas = tile->data;
     const bool may_be_abstract = mode == WF_DECL_MODE_PROTOTYPE_PARAM || mode == WF_DECL_MODE_TYPE_NAME;
     const bool param_extents = mode == WF_DECL_MODE_PROTOTYPE_PARAM || mode == WF_DECL_MODE_OLD_STYLE_PARAM;
-    const bool may_vary = mode == WF_DECL_MODE_BLOCK || (mode == WF_DECL_MODE_TYPE_NAME && eng->local_scope_depth != 0u);
+    const bool may_vary = mode == WF_DECL_MODE_BLOCK || (mode == WF_DECL_MODE_TYPE_NAME && (eng->local_scope_depth != 0u || walk.in_list));
     WfDeclLevel lv[BUSTER_WF_DECL_LEVELS];
     uint32_t dims[BUSTER_WF_DECL_DIMS];
     uint32_t dim_count = 0u;
@@ -32147,7 +32146,7 @@ static uint32_t wf_parse_decl_item_cold(WfEngine* eng, uint32_t p, uint32_t limi
                         ok = ok && !(p + 1u < limit && kinds[p] == WF_TOK_STAR && kinds[p + 1u] == WF_TOK_RBRACKET);
                         if (p < limit && kinds[p] != WF_TOK_RBRACKET)
                         {
-                            d = wf_count_of_dim(wf_eval_array_bound_cold(eng, p, limit, &p, may_vary, false, walk));
+                            d = wf_count_of_dim(wf_eval_array_bound_cold(eng, p, limit, &p, may_vary, walk));
                         }
                         const bool closed = p < limit && kinds[p] == WF_TOK_RBRACKET;
                         ok = ok && closed;
@@ -34517,7 +34516,7 @@ static uint32_t wf_parse_param_array_extent_cold(WfEngine* eng, uint32_t* pos_io
     else if (p < count && kinds[p] != WF_TOK_RBRACKET && kinds[p] != WF_TOK_RPAREN && kinds[p] != WF_TOK_COMMA)
     {
         const uint32_t s = p;
-        dim = wf_count_of_dim(wf_eval_array_bound_cold(eng, s, count, &p, true, true, walk));
+        dim = wf_count_of_dim(wf_eval_array_bound_cold(eng, s, count, &p, true, walk));
         *effect_io = *effect_io || (dim == BUSTER_WF_VLA_UNKNOWN && wf_tokens_have_effect_cold(kinds, s, p));
     }
     bool closed = (p < count && kinds[p] == WF_TOK_RBRACKET);
@@ -34601,10 +34600,13 @@ static uint32_t wf_parse_fn_param_slow_cold(
     WfTypeCode pex = 0u;
     bool has_effect = false;
     WfType spec;
-    if (wf_parse_type_spec(eng, &tp, count, &spec, NULL, NULL, NULL, list->walk))
+    WfWalk walk = list->walk;
+    walk.in_list = true;
+    if (wf_parse_type_spec(eng, &tp, count, &spec, NULL, NULL, NULL, walk))
     {
+        const bool spec_runs = wf_type_runs_cold(eng, p, tp, spec.word);
         WfDeclItem item;
-        p = wf_parse_decl_item_cold(eng, tp, count, spec, WF_DECL_MODE_PROTOTYPE_PARAM, list->walk, &item);
+        p = wf_parse_decl_item_cold(eng, tp, count, spec, WF_DECL_MODE_PROTOTYPE_PARAM, walk, &item);
         if (!item.ok || p >= count || (kinds[p] != WF_TOK_COMMA && kinds[p] != WF_TOK_RPAREN))
         {
             fail = "malformed parameter declaration in a function's parameter list";
@@ -34613,7 +34615,7 @@ static uint32_t wf_parse_fn_param_slow_cold(
         pid = item.name_id;
         pty = declared.word;
         pex = declared.code;
-        has_effect = item.has_effect;
+        has_effect = item.has_effect || spec_runs;
         if ((pty & BUSTER_WF_TY_ARRAY) != 0u || wf_ty_is_fn_type(pty))
         {
             const WfType adjusted = wf_type_parameter(eng, wf_type_make(pty, pex));
@@ -35904,12 +35906,14 @@ static uint32_t wf_parse_kr_params_cold(
 {
     const WfTile* const tile = eng->tile;
     const uint8_t* const kinds = tile->kind;
+    walk.in_list = true;
     while (p < count && kinds[p] != WF_TOK_LBRACE && kinds[p] != WF_TOK_SEMI)
     {
         const uint32_t old_kp = p;
         WfType spec;
         if (wf_parse_type_spec(eng, &p, count, &spec, NULL, NULL, NULL, walk))
         {
+            const bool spec_runs = wf_type_runs_cold(eng, old_kp, p, spec.word);
             const uint32_t ksemi = wf_next_bit(tile->semi_mask, p, count);
             bool more = p < ksemi;
             while (more)
@@ -35933,7 +35937,7 @@ static uint32_t wf_parse_kr_params_cold(
                     const WfType param = adjusts ? wf_type_parameter(eng, declared) : declared;
                     const uint32_t dty = param.word;
                     const WfTypeCode dex = param.code;
-                    if (BUSTER_UNLIKELY(item.has_effect || wf_ty_varies_cold(eng, dty, true)))
+                    if (BUSTER_UNLIKELY(item.has_effect || spec_runs || wf_ty_varies_cold(eng, dty, true)))
                     {
                         *computes_io = true;
                     }

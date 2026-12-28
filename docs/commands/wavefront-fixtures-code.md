@@ -416,6 +416,8 @@ Part of [the wavefront guide](wavefront.md).
   - **Sizes in type names,** counted: `__auto_type`, `va_arg` and casts compute them once
     ([#6223](https://github.com/buster14a/buster/issues/6223)), and `__typeof__` evaluates its operand as `sizeof` does
     ([#6227](https://github.com/buster14a/buster/issues/6227)).
+  - **Sizes in parameters:** those of a definition's own list are computed at each entry, whether it is plain, inline, old-style,
+    declared before or called through a pointer. Those in other lists never are.
   - **Shapes:** 63 parentheses around names, and attributes with qualifiers behind them.
 - `fold_reloc.c` ([#5292](https://github.com/buster14a/buster/issues/5292)): direct PC-relative `.text` -> `.text`
   relocations (`R_X86_64_PLT32` / `R_X86_64_PC32`) targeting `STB_LOCAL` symbols defined in `.text` are resolved

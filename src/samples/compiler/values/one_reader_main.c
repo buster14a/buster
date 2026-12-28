@@ -25,7 +25,7 @@ int or_results(long *results);
 
 int main(void)
 {
-    long results[128];
+    long results[192];
     const int n = or_results(results);
     for (int i = 0; i < n; i += 1)
     {

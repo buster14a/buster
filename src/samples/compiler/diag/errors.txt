@@ -620,3 +620,7 @@ function_typedefs_in_lists|ok||typedef int F(int); F *p, a; int g(F *); int f(vo
 function_typedef_with_a_value|*||typedef int F(int); int f(void) { F *p, g = 0; return 0; }
 array_of_function_typedefs|*||typedef int F(int); int f(void) { F *p, g[2]; return 0; }
 enum_attribute_before_the_tag|ok||enum E { A, B }; struct S { enum __attribute__((unused)) E m[3]; }; int f(enum __attribute__((unused)) E x) { enum __attribute__((unused)) F { C = 4 } y = C; for (enum __attribute__((unused)) E *p = &x; !p;) { } return (int)sizeof(enum __attribute__((unused)) E (*)[1]) + (int)sizeof(struct S) + y; }
+sizes_in_parameter_specifiers|ok||int k; int (*g)(__typeof__(int (*)[k]) a); typedef int G(__typeof__(int[k]) a); int f(__typeof__(int (*)[k]) a) { return (int)sizeof *a; } int h(a) __typeof__(int[2][k]) a; { return a[1][0]; }
+undeclared_size_in_parameter_specifiers|use of undeclared identifier 'nope'||int f(__typeof__(int (*)[nope]) a) { return 0; }
+undeclared_size_in_old_style_specifiers|use of undeclared identifier 'nope'||int f(a) __typeof__(int (*)[nope]) a; { return 0; }
+variable_size_in_file_scope_specifiers|not a constant in an integer constant expression: 'k'||int k; __typeof__(int (*)[k]) a; int f(void) { return 0; }
