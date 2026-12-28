@@ -34,6 +34,8 @@
 #5564	T2	decl	_Atomic int @	accepted	va-arg
 #5564	T2	decl	int *_Atomic @	accepted	va-arg
 #5564	T2	decl	int @[1][1][1][1][1][1][1][2]	accepted	cast
+#5564	T2	decl	int @[1][1][1][1][1][1][1][1][2]	accepted	cast
+#5564	T2	decl	int @[1][1][1][1][1][1][1][1][1][1][1][2]	accepted	cast
 #5564	T2	decl	int *(*(*(*(*(*@[2])(void))[2])(void))[2])(void)	accepted	cast
 #6223	T2	evaluates	__auto_type q = (int (*)[f()])p; v = sizeof(*q);	3 6 12	calls
 #6223	T2	evaluates	v = (int (*(*)(void))[f()])0 == 0;	0 0 1	calls
