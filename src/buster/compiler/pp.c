@@ -5743,12 +5743,25 @@ static uint32_t wf_pp_spell_stray_cold(const WfEngine* eng, uint32_t off, uint8_
     return n;
 }
 
+// Whether an odd number of backslashes ends buf[1, w). Text of a stringized operand that isn't a literal keeps its backslashes as
+// they are (#5973), so the last of an odd number would escape what is written next.
+static inline bool wf_pp_backslash_left(const uint8_t* buf, uint32_t w)
+{
+    uint32_t n = 0u;
+    while (w - n > 1u && buf[w - n - 1u] == '\\')
+    {
+        n += 1u;
+    }
+    return (n & 1u) != 0u;
+}
+
 // '#' of an open string (#5894), spelled sp[0, sl): clang and gcc keep its backslashes as they are, so its escapes are
-// decoded; a quote gets one unless it has its own. Appends to buf at w, below cap - 4, and returns the new w.
+// decoded; a quote gets one unless it has its own, from in front of the string too. Appends to buf at w, below cap - 4,
+// and returns the new w.
 BUSTER_WF_COLD
 static uint32_t wf_pp_stringize_open_cold(const uint8_t* sp, uint32_t sl, uint8_t* buf, uint32_t w, uint32_t cap)
 {
-    bool escaped = false;
+    bool escaped = wf_pp_backslash_left(buf, w);
     for (uint32_t j = 0u; j < sl && w + 4u < cap; j += 1u)
     {
         if (sp[j] == '"' && !escaped)
@@ -5758,8 +5771,6 @@ static uint32_t wf_pp_stringize_open_cold(const uint8_t* sp, uint32_t sl, uint8_
         buf[w++] = sp[j];
         escaped = sp[j] == '\\' && !escaped;
     }
-    // A backslash left last would take the character after the text; clang and gcc drop it.
-    w -= escaped ? 1u : 0u;
     return w;
 }
 
@@ -6384,7 +6395,7 @@ static uint32_t wf_pp_spell_tok_cold(const WfEngine* eng, const WfPpTok* t, uint
                             // one has its length, and a token of the tile its source bytes.
                             const bool bracket = k == WF_TOK_LBRACKET || k == WF_TOK_RBRACKET || k == WF_TOK_LBRACE || k == WF_TOK_RBRACE;
                             if ((bracket || k == WF_TOK_PP_STR) &&
-                                (t->len == 2u || (t->len == 0u && bracket && eng->src[t->data] != (uint8_t)s[0])))
+                                (t->len == 2u || (t->len == 0u && (bracket ? eng->src[t->data] != (uint8_t)s[0] : eng->src[t->data] == '%'))))
                             {
                                 s = k == WF_TOK_LBRACKET ? "<:" : (k == WF_TOK_RBRACKET ? ":>" : (k == WF_TOK_LBRACE ? "<%" : (k == WF_TOK_RBRACE ? "%>" : "%:")));
                             }
@@ -6439,26 +6450,23 @@ static uint32_t wf_pp_str_prefix_cold(const WfEngine* eng, uint32_t soff, uint8_
     return result;
 }
 
+// Writes the encoding prefix of the string whose quote is at eng->src[soff] to buf at w, and returns the new w. One without a
+// prefix behind a lone backslash gets a second one: `\"a"` is `\\` and `\"a\"`, whose value is the operand's text.
+static inline uint32_t wf_pp_stringize_prefix(const WfEngine* eng, uint32_t soff, uint8_t* buf, uint32_t w)
+{
+    const uint32_t prefix = wf_pp_str_prefix_cold(eng, soff, buf + w);
+    if (prefix == 0u && BUSTER_UNLIKELY(wf_pp_backslash_left(buf, w)))
+    {
+        buf[w++] = '\\';
+    }
+    return w + prefix;
+}
+
 // Whether a token's spelling of SL characters, which fill SP_CAP bytes if it was cut, fits in the string at W of CAP bytes: in
 // front of it come a space and a prefix, behind the last one the quote, and each character may need a backslash.
 static inline bool wf_pp_spelling_fits(uint32_t sl, uint32_t sp_cap, uint32_t w, uint32_t cap)
 {
     return sl + 16u < sp_cap && w + 2u * sl + 8u <= cap;
-}
-
-// Puts what `#` needs in front of the token at source offset DATA, or all of it for a backslash that stands outside a literal,
-// at W of the string BUF; returns the new W. SP, of SL characters, is the token's spelling. Such a backslash stays alone (C17
-// 6.10.3.2p2), so that `\n` and `\u00e9` are escapes of the string (#5917). OPEN is whether the string ends in one that
-// escapes the next character. Where that would be a literal's quote, which gets a backslash of its own, it stands for itself.
-static inline uint32_t wf_pp_stringize_backslash(const WfEngine* eng, uint8_t kind, uint32_t data, const uint8_t* sp, uint32_t sl, uint8_t* buf, uint32_t w, bool* open)
-{
-    const bool backslash = kind == WF_TOK_STRAY && sl == 1u && sp[0] == '\\';
-    if (BUSTER_UNLIKELY(backslash || (*open && sl != 0u && sp[0] == '"' && wf_pp_str_prefix_cold(eng, data, buf + w) == 0u)))
-    {
-        buf[w++] = '\\';
-    }
-    *open = backslash && !*open;
-    return w;
 }
 
 // What `#` makes of COUNT tokens, quotes included, in BUF of CAP bytes; SP, of SP_CAP bytes, is for one token's spelling.
@@ -6468,7 +6476,6 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_stringify_text(
 {
     uint32_t w = 0u;
     bool fits = true;
-    bool open = false;
     buf[w++] = '"';
     for (uint32_t i = 0u; i < count && fits; i += 1u)
     {
@@ -6487,25 +6494,17 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_stringify_text(
             if (i > 0u && (toks[i].flags & BUSTER_WF_PP_SPACE) != 0u && w > 1u && buf[w - 1u] != ' ')
             {
                 buf[w++] = ' ';
-                open = false;
             }
-            const uint32_t before = w;
-            w = wf_pp_stringize_backslash(eng, toks[i].kind, toks[i].data, sp, sl, buf, w, &open);
-            if (BUSTER_UNLIKELY(toks[i].kind == WF_TOK_STRAY && w != before && sp[0] == '\\'))
-            {
-                // It is there.
-            }
-            else if (BUSTER_UNLIKELY(toks[i].kind == WF_TOK_STRAY && sl != 0u && sp[0] == '"'))
+            if (BUSTER_UNLIKELY(toks[i].kind == WF_TOK_STRAY && sl != 0u && sp[0] == '"'))
             {
                 w += wf_pp_str_prefix_cold(eng, toks[i].data, buf + w);
                 w = wf_pp_stringize_open_cold(sp, sl, buf, w, cap);
             }
-            else if (toks[i].kind == WF_TOK_STR || toks[i].kind == WF_TOK_INT64 || toks[i].kind == WF_TOK_SPELL ||
-                toks[i].kind == WF_TOK_STRAY)
+            else if (toks[i].kind == WF_TOK_STR || toks[i].kind == WF_TOK_INT64 || toks[i].kind == WF_TOK_SPELL)
             {
                 if (toks[i].kind == WF_TOK_STR)
                 {
-                    w += wf_pp_str_prefix_cold(eng, toks[i].data, buf + w);
+                    w = wf_pp_stringize_prefix(eng, toks[i].data, buf, w);
                 }
                 for (uint32_t j = 0u; j < sl; j += 1u)
                 {
@@ -6531,7 +6530,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_stringify_text(
             }
         }
     }
-    w -= open ? 1u : 0u; // as clang and gcc do with one that would escape the closing quote
+    w -= BUSTER_UNLIKELY(wf_pp_backslash_left(buf, w)) ? 1u : 0u; // clang and gcc drop a lone one at the end
     buf[w++] = '"';
     return fits ? w : 0u;
 }
@@ -10220,6 +10219,103 @@ static void wf_pp_params_check(WfEngine* eng, uint64_t p, uint64_t next)
     }
 }
 
+// Whether the '#' or '##' at src[q] in the replacement list src[body, next) is right by the text beside it alone (#5921): so it is
+// then in code, and it doesn't matter if it stands in a literal or a comment. head is the 64 bytes from src[list - 1], the '(' of a
+// function-like macro, whose parameters start at the bits of `starts`; that is 0 for an object-like one.
+static inline bool wf_pp_hash_plain(const uint8_t* src, uint64_t body, uint64_t q, uint64_t next, __m512i head, uint64_t starts, bool function)
+{
+    const bool paste = src[q + 1u] == '#';
+    uint64_t before = q;
+    while (before > body && (src[before - 1u] == ' ' || src[before - 1u] == '\t'))
+    {
+        before -= 1u;
+    }
+    uint64_t behind = q + (paste ? 2u : 1u);
+    while (behind < next && (src[behind] == ' ' || src[behind] == '\t'))
+    {
+        behind += 1u;
+    }
+    const uint8_t last = before > body ? src[before - 1u] : 0u;
+    const uint8_t first = behind < next ? src[behind] : 0u;
+    bool plain;
+    if (paste)
+    {
+        // Text on both sides that is no end of a comment or a splice, and no start of one.
+        plain = last > ' ' && last != '/' && last != '\\' && first > ' ' && first != '/' && first != '\\' && first != '#';
+    }
+    else if (!function)
+    {
+        plain = first != '\\'; // `#\` and `#` on the next line are one `##`
+    }
+    else
+    {
+        // The parameters that start with the name's bytes, and of them the ones that end where it does.
+        uint64_t same = starts;
+        uint32_t len = 0u;
+        while (same != 0u && wf_ident_char_lut[src[behind + len]] != 0u)
+        {
+            same &= (uint64_t)_mm512_cmpeq_epi8_mask(head, _mm512_set1_epi8((char)src[behind + len])) >> len;
+            len += 1u;
+        }
+        const uint8_t end = src[behind + len];
+        plain = len != 0u && end < 0x80u && end != '\\' && (same & ~(wf_name_mask(head) >> (len & 63u))) != 0u;
+    }
+    return plain;
+}
+
+// Checks the '#' and '##' of a #define whose text behind the name, src[p, next), has a '#' or a '%' (#5921): no '##' at either end of the
+// body, and a parameter behind each '#' of a function-like macro. A digraph, a parameter list with a comment, a splice or no end in
+// 64 bytes, and what wf_pp_hash_plain leaves open go to wf_pp_hashes_check_cold, which reads the body's tokens.
+BUSTER_WF_PRESERVE_END_COLD
+static void wf_pp_hashes_check(WfEngine* eng, uint64_t p, uint64_t next)
+{
+    const uint8_t* const src = eng->src;
+    const bool function = src[p] == '(';
+    __m512i head = _mm512_setzero_si512();
+    uint64_t starts = 0u;
+    uint64_t body = 0u;
+    bool plain = true;
+    for (uint64_t at = p; plain && at < next; at += 64u)
+    {
+        const __m512i v = _mm512_loadu_si512((const void*)(src + at));
+        const uint64_t percent = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('%'));
+        const uint64_t hash = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('#'));
+        uint64_t left = _bzhi_u64(hash | percent, (uint32_t)(next - at < 64u ? next - at : 64u));
+        if (left != 0u && body == 0u)
+        {
+            body = p;
+            if (function)
+            {
+                head = _mm512_loadu_si512((const void*)(src + p));
+                const uint64_t close = (uint64_t)_mm512_cmpeq_epi8_mask(head, _mm512_set1_epi8(')'));
+                const uint64_t list = _blsmsk_u64(close);
+                const uint64_t word = wf_name_mask(head);
+                const uint64_t other = (uint64_t)(_mm512_cmpeq_epi8_mask(head, _mm512_set1_epi8('/')) | _mm512_cmpeq_epi8_mask(head, _mm512_set1_epi8('\\')) |
+                                                  _mm512_movepi8_mask(head));
+                starts = word & ~(word << 1) & list;
+                body = p + _tzcnt_u64(close) + 1u;
+                plain = close != 0u && (other & list) == 0u && body <= next;
+            }
+        }
+        for (; left != 0u && plain; left = _blsr_u64(left))
+        {
+            const uint64_t q = at + _tzcnt_u64(left);
+            if (src[q] == '%')
+            {
+                plain = src[q + 1u] != ':' && src[q + 1u] != '\\';
+            }
+            else if (q == body || src[q - 1u] != '#') // not the second of a '##'
+            {
+                plain = wf_pp_hash_plain(src, body, q, next, head, starts, function);
+            }
+        }
+    }
+    if (!plain)
+    {
+        wf_pp_hashes_check_cold(eng, p, next);
+    }
+}
+
 BUSTER_WF_WARM_FE
 static void wf_pp_define_full_cold(WfEngine* eng, uint64_t name_start, uint32_t name_len, uint64_t after_name, uint64_t line_end)
 {
@@ -10298,6 +10394,22 @@ static void wf_pp_define_full_cold(WfEngine* eng, uint64_t name_start, uint32_t 
                 if (src[after_name] == '(')
                 {
                     wf_pp_params_check(eng, after_name + 1u, line_end);
+                }
+                // A '#', or a '%' that may start a digraph (#5921).
+                uint64_t rest = raw_len;
+                uint64_t marks = 0u;
+                bool more = true;
+                while (more)
+                {
+                    const __m512i text = _mm512_loadu_si512((const void*)(src + line_end - rest));
+                    marks = (uint64_t)(_mm512_cmpeq_epi8_mask(text, _mm512_set1_epi8('#')) | _mm512_cmpeq_epi8_mask(text, _mm512_set1_epi8('%')));
+                    more = BUSTER_UNLIKELY(rest > 64u) && marks == 0u;
+                    rest -= more ? 64u : 0u;
+                }
+                marks = rest < 64u ? _bzhi_u64(marks, (uint32_t)rest) : marks;
+                if (BUSTER_UNLIKELY(marks != 0u) && !eng->failed)
+                {
+                    wf_pp_hashes_check(eng, after_name, line_end);
                 }
                 m.mac_kind = WF_MAC_LAZY;
                 m.tok_start = (uint32_t)after_name;
@@ -14981,6 +15093,68 @@ static void wf_pp_handle_line_cold(WfEngine* eng, uint64_t q, uint64_t next)
 // 8. Full C17 #if / #elif 64-bit Signed/Unsigned Constant Expression Evaluator
 // ---------------------------------------------------------------------------
 
+// Whether token kind k is a name.
+static inline bool wf_pp_if_name(uint8_t k)
+{
+    return k == WF_TOK_IDENT || k == WF_TOK_MACRO_IDENT || (k >= WF_TOK_KW_FIRST && k <= WF_TOK_KW_LAST);
+}
+
+#if !BUSTER_WF_CXX
+// Whether toks[start, end) are an operand of the query qid: a header's name for __has_include and __has_include_next, or a macro
+// that may give one (#6208), and for the others a name, or two of them with `::` between.
+BUSTER_WF_COLD_END
+static bool wf_pp_if_query_operand(const WfEngine* eng, uint32_t qid, const WfPpTok* toks, uint32_t start, uint32_t end)
+{
+    const uint32_t n = end - start;
+    const uint8_t k = n != 0u ? toks[start].kind : (uint8_t)WF_TOK_EOF;
+    bool ok = false;
+    if (qid != eng->has_include_id && qid != eng->has_include_next_id)
+    {
+        ok = wf_pp_if_name(k) && (n == 1u || (n == 4u && toks[start + 1u].kind == WF_TOK_COLON && toks[start + 2u].kind == WF_TOK_COLON && wf_pp_if_name(toks[start + 3u].kind)));
+    }
+    else if (k == WF_TOK_LT)
+    {
+        uint32_t close = start + 1u;
+        while (close < end && toks[close].kind != WF_TOK_GT)
+        {
+            close += 1u;
+        }
+        ok = close + 1u == end;
+    }
+    else
+    {
+        ok = k == WF_TOK_MACRO_IDENT || (k == WF_TOK_STR && n == 1u);
+    }
+    return ok;
+}
+#endif
+
+// Replaces the macros in toks[start, end), the operand of __has_include or __has_include_next that isn't a header's name, as an
+// #include's are (#6208). Writes at most 128 tokens to out, of which the first can always be read, and returns their number.
+BUSTER_WF_PRESERVE_END_COLD
+static uint32_t wf_pp_replace_header_operand_cold(WfEngine* eng, uint32_t qid, const WfPpTok* toks, uint32_t start, uint32_t end, WfPpTok* out)
+{
+    for (uint32_t i = start; i < end && eng->hdr_rec_active; i += 1u)
+    {
+        const uint32_t mid = toks[i].kind == WF_TOK_MACRO_IDENT ? eng->macro_of_ident[toks[i].data] : 0u;
+        if (mid != 0u)
+        {
+            wf_hdr_rec_use_macro_cold(eng, mid);
+        }
+    }
+    const uint32_t n = wf_pp_expand_stream_cold(eng, toks + start, end - start, out, 128u, false, NULL, NULL);
+    out[0].kind = n != 0u ? out[0].kind : (uint8_t)WF_TOK_OTHER;
+#if BUSTER_WF_CXX
+    BUSTER_UNUSED(qid);
+#else
+    if (!wf_pp_if_query_operand(eng, qid, out, 0u, n))
+    {
+        wf_fail_cold(eng, "expected \"FILENAME\" or <FILENAME>");
+    }
+#endif
+    return n;
+}
+
 BUSTER_WF_WARM_FE
 static int64_t wf_pp_eval_has_query_cold(WfEngine* eng, uint32_t qid, const WfPpTok* toks, uint32_t start, uint32_t end)
 {
@@ -15001,25 +15175,13 @@ static int64_t wf_pp_eval_has_query_cold(WfEngine* eng, uint32_t qid, const WfPp
             }
             char name[512];
             bool is_angled = false;
-#if BUSTER_WF_CXX
-            // Anything but a header's name is replaced first, as an #include's operand is.
             WfPpTok replaced[128];
             if (toks[start].kind != WF_TOK_STR && toks[start].kind != WF_TOK_LT && toks[start].kind != WF_TOK_STRAY)
             {
-                for (uint32_t i = start; i < end && eng->hdr_rec_active; i += 1u)
-                {
-                    const uint32_t mid = toks[i].kind == WF_TOK_MACRO_IDENT ? eng->macro_of_ident[toks[i].data] : 0u;
-                    if (mid != 0u)
-                    {
-                        wf_hdr_rec_use_macro_cold(eng, mid);
-                    }
-                }
-                end = wf_pp_expand_stream_cold(eng, toks + start, end - start, replaced, 128u, false, NULL, NULL);
-                replaced[0].kind = end != 0u ? replaced[0].kind : (uint8_t)WF_TOK_OTHER;
+                end = wf_pp_replace_header_operand_cold(eng, qid, toks, start, end, replaced);
                 toks = replaced;
                 start = 0u;
             }
-#endif
             if (toks[start].kind == WF_TOK_STR)
             {
                 const uint32_t soff = toks[start].data;
@@ -15150,41 +15312,7 @@ static bool wf_pp_if_query_fail_cold(WfEngine* eng)
     return true;
 }
 
-// Whether token kind k is a name.
-static inline bool wf_pp_if_name(uint8_t k)
-{
-    return k == WF_TOK_IDENT || k == WF_TOK_MACRO_IDENT || (k >= WF_TOK_KW_FIRST && k <= WF_TOK_KW_LAST);
-}
-
 #if !BUSTER_WF_CXX
-// Whether toks[start, end) are an operand of the query qid: a header's name for __has_include and __has_include_next, or a macro
-// that may give one (#6208), and for the others a name, or two of them with `::` between.
-BUSTER_WF_COLD_END
-static bool wf_pp_if_query_operand(const WfEngine* eng, uint32_t qid, const WfPpTok* toks, uint32_t start, uint32_t end)
-{
-    const uint32_t n = end - start;
-    const uint8_t k = n != 0u ? toks[start].kind : (uint8_t)WF_TOK_EOF;
-    bool ok = false;
-    if (qid != eng->has_include_id && qid != eng->has_include_next_id)
-    {
-        ok = wf_pp_if_name(k) && (n == 1u || (n == 4u && toks[start + 1u].kind == WF_TOK_COLON && toks[start + 2u].kind == WF_TOK_COLON && wf_pp_if_name(toks[start + 3u].kind)));
-    }
-    else if (k == WF_TOK_LT)
-    {
-        uint32_t close = start + 1u;
-        while (close < end && toks[close].kind != WF_TOK_GT)
-        {
-            close += 1u;
-        }
-        ok = close + 1u == end;
-    }
-    else
-    {
-        ok = k == WF_TOK_MACRO_IDENT || (k == WF_TOK_STR && n == 1u);
-    }
-    return ok;
-}
-
 // Whether the name id is a query that this engine doesn't have (wf_if_query_names).
 BUSTER_WF_COLD_END
 static bool wf_pp_if_unknown_query(const WfEngine* eng, uint32_t id)
@@ -15488,6 +15616,8 @@ static inline __attribute__((always_inline)) const WfPpTok* wf_pp_eval_if_lex(Wf
                 d == eng->has_include_id || d == eng->has_include_next_id
 #if BUSTER_WF_CXX
                 || cxx_is_query(eng, d)
+#else
+                || (!has_q && k == WF_TOK_IDENT && i + 1u < nr && raw[i + 1u].kind == WF_TOK_LPAREN && wf_pp_if_unknown_query(eng, d))
 #endif
                 )
             {
@@ -17815,7 +17945,6 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_stringify_soa_text(
 {
     uint32_t w = 0u;
     bool fits = true;
-    bool open = false;
     buf[w++] = '"';
     for (uint32_t ti = as; ti < ae && fits; ti += 1u)
     {
@@ -17842,7 +17971,6 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_stringify_soa_text(
             if (sp_fl != 0u)
             {
                 buf[w++] = ' ';
-                open = false;
             }
         }
         const uint8_t* direct_src = NULL;
@@ -17861,7 +17989,6 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_stringify_soa_text(
         }
         if (handled_direct)
         {
-            open = false;
             fits = w + direct_len + 8u <= cap;
             if (direct_len > 0u && fits)
             {
@@ -17892,14 +18019,12 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_stringify_soa_text(
 #else
                 sl = wf_pp_spell_tok_cold(eng, &tmp, sp, sp_cap - 1u);
 #endif
-                lit_raw = k == WF_TOK_INT64 || k == WF_TOK_SPELL || k == WF_TOK_STRAY;
+                lit_raw = k == WF_TOK_INT64 || k == WF_TOK_SPELL;
             }
             fits = wf_pp_spelling_fits(sl, sp_cap, w, cap);
-            const uint32_t before = w;
-            w = fits ? wf_pp_stringize_backslash(eng, k, datas[ti], sp, sl, buf, w, &open) : w;
-            if (BUSTER_UNLIKELY(!fits || (k == WF_TOK_STRAY && w != before && sp[0] == '\\')))
+            if (BUSTER_UNLIKELY(!fits))
             {
-                // Again with more room, or it is there.
+                // Again with more room.
             }
             else if (BUSTER_UNLIKELY(k == WF_TOK_STRAY && sl != 0u && sp[0] == '"'))
             {
@@ -17910,7 +18035,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_stringify_soa_text(
             {
                 if (k == WF_TOK_STR)
                 {
-                    w += wf_pp_str_prefix_cold(eng, datas[ti], buf + w);
+                    w = wf_pp_stringize_prefix(eng, datas[ti], buf, w);
                 }
                 for (uint32_t j = 0u; j < sl; j += 1u)
                 {
@@ -17936,7 +18061,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_stringify_soa_text(
             }
         }
     }
-    w -= open ? 1u : 0u; // as clang and gcc do with one that would escape the closing quote
+    w -= BUSTER_UNLIKELY(wf_pp_backslash_left(buf, w)) ? 1u : 0u; // clang and gcc drop a lone one at the end
     buf[w++] = '"';
     return fits ? w : 0u;
 }

@@ -1264,3 +1264,4 @@ speed/generated-programs
 - hosted-tools/action.yml: Acquire missing offline inputs once for this single-job workflow
 - hosted-tools/action.yml: Name the offline inputs' cache for this single-job workflow
 - hosted-tools/action.yml: Set up every later wavefront input's offline read from the bundle
+- release-inputs/action.yml: Say that the reduced inputs are missing

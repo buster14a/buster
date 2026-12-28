@@ -127,7 +127,7 @@ static const WfErOrder wf_er_orders[] = {
     { "a refused caller and its callee", "'in_f'", "'in_g'", NULL, "AI int g(int k) { return in_g + k; }\nint f(int x) { REFUSED return g(x) + in_f; }" },
     { "a callee with an unread error", "'in_g'", NULL, NULL, "AI int g(int k) { return UNREAD(in_g) + k; }\nint f(int x) { return g(x); }" },
     { "a caller and its callee with an unread error", "'in_f'", "'in_g'", NULL, "AI int g(int k) { return UNREAD(in_g) + k; }\nint f(int x) { return g(x) + in_f; }" },
-    { "a caller and an error that only B1 finds", "'in_f'", NULL, NULL, "AI int g(int k) { return k * __builtin_va_end; }\nint f(int x) { return g(x) + in_f; }" },
+    { "a caller and an error that only B1 finds", "'in_f'", NULL, NULL, "AI int g(int k) { return k * __atomic_fetch_add; }\nint f(int x) { return g(x) + in_f; }" },
     { "a callee and a later function", "'in_g'", NULL, NULL, "AI int g(int k) { return in_g + k; }\nint f(int x) { return g(x); }\nint e(int x) { return in_e + x; }" },
     { "a callee behind a later function", "'in_g'", "'in_e'", NULL, "AI int g(int k);\nint f(int x) { return g(x); }\nint e(int x) { return in_e + x; }\nAI int g(int k) { return in_g + k; }" },
     { "a callee and an earlier function", "'in_e'", NULL, NULL, "AI int g(int k) { return in_g + k; }\nint e(int x) { return in_e + x; }\nint f(int x) { return g(x); }" },

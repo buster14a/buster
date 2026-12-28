@@ -120,7 +120,7 @@ Part of [the wavefront guide](wavefront.md).
   ([#6139](https://github.com/buster14a/buster/issues/6139)). `unity.c` has them in functions that a unity unit keeps back. See [the language guide](wavefront-language.md#pragmas-in-a-captured-body).
 - `stringize_escape.c` ([#5917](https://github.com/buster14a/buster/issues/5917)): backslashes outside of literals in the operand of
   `#`. Each stays alone (C17 6.10.3.2p2), so `#` of `\n` is a newline and of `\u00e9` an é; both were spelled with two.
-  clang and gcc drop one that would take the closing quote, and so does `wf_pp_stringize_backslash`'s caller.
+  clang and gcc drop one that would take the closing quote.
 - `ucn.c` ([#5345](https://github.com/buster14a/buster/issues/5345)): string literal escapes and prefixes. A
   `\u`/`\U` escape is its code point's UTF-8 in a narrow or `u8` literal (`wf_unescape_str_cold`); a wide
   literal is decoded from its source straight to code units (`wf_unescape_wide_cold`): a source character or
@@ -295,7 +295,8 @@ Part of [the wavefront guide](wavefront.md).
 - `directive_text.c` ([#6240](https://github.com/buster14a/buster/issues/6240)): strings in `#line N "file"`, in
   `#include` through a macro, and in `#if` and `#elif` lines with a splice. Their text is copied to a buffer before it
   is lexed, and a string's scan loads 64 bytes at a time, so 64 zero bytes follow the copy. The `msan` gate compiles
-  the unit, and `line_marker.c`, and stops on a copy without them.
+  the unit, and `line_marker.c`, and stops on a copy without them. `dt_has_macro` asks for headers behind macros with
+  `__has_include` ([#6208](https://github.com/buster14a/buster/issues/6208)).
 - `str_prefix.c` ([#5448](https://github.com/buster14a/buster/issues/5448)): `#` on a string literal keeps its
   `L`, `u`, `U` or `u8` prefix and the operand's spacing, at every macro level, from an argument or a replacement
   list (`#define U8STR u8"y"` then `XSTR(U8STR)`). The lexer drops the prefix token, so `wf_pp_str_prefix_cold`

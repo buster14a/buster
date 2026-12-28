@@ -318,6 +318,11 @@ a line number is missing or is none; before, each was skipped or read as somethi
   function-like `#define`. One load accepts a plain list by its masks, with the `)` looked for only before the
   logical line's end. Comments, splices, `...`, long lists and errors go to `wf_pp_params_check_cold`.
   It doesn't look for a name used twice.
+- **`#` and `##`** (#5921): `wf_pp_define_full_cold` looks for a `#` or a `%`, 64 bytes at a time. Only a body
+  with one goes to `wf_pp_hashes_check`: no `##` at either end, and a parameter behind each `#` of a function-like
+  macro. The text beside each settles that, also where it may stand in a literal or a comment: a `##` with text on both sides
+  that is no comment or splice is right, and so is a `#` in front of a parameter's name. The parameters are found by masks;
+  the others, and what is wrong, go to `wf_pp_hashes_check_cold`. The `values` suite's `replacement list` rows test both.
 - **Line numbers:** `#line` or a line marker without a decimal number (`#1x`, `#line X`) is refused.
 - **Tests:** the `values` suite's `directive name` refusal rows and `directive_name.c`.
 
@@ -393,6 +398,8 @@ A `#if` or `#elif` that is evaluated has to be an integer constant expression (C
 - **`wf_pp_eval_if_cold`** takes the lines that the other refuses. `wf_pp_if_form_cold` checks the expanded tokens before the
   arithmetic: operands and operators in turn, closed parentheses, and a `:` for each `?` within the same ones. The comma operator is
   accepted, as gcc does.
+- **`__has_include` and `__has_include_next`** replace the macros of an operand that is neither a string nor starts with `<`, as an
+  `#include` does (#6208). What comes out has to be a header's name (the `values` suite's `header operand` rows).
 - **`defined`** needs a name, and a query its operand. Clang's and gcc's queries that this engine doesn't have
   (`wf_if_query_names`) are 0, since headers ask `defined(__has_c_attribute) && __has_c_attribute(x)` on one line. The name of any
   other macro that isn't defined can't be called, as under clang and gcc.
@@ -415,6 +422,9 @@ after expansion refuses it.
 - **Stray bytes** (#5450, and the control bytes but NUL, tab, LF, VT, FF and CR, #5914): always a `WF_TOK_STRAY`, which `wf_reject_stray_tile_cold` refuses after expansion and
   `wf_pp_reject_stray_tokens_cold` in a `#if`. The lexer doesn't ask whether it is inside a macro call: in `C(D)(@)`,
   with `C(x)` giving `x`, the call only exists after an expansion.
+  Its `#` is the byte itself: only a literal's `\` and `"` get a backslash (#5973), so `#` of `\n` is a newline. A lone `\` left at
+  the string's end is dropped, as in clang and gcc, and one in front of a string without a prefix is doubled, so that the
+  string's quote keeps its own.
 - **Numbers:** a malformed one is a `WF_TOK_PP_NUMBER` or a `WF_TOK_SPELL`, refused by the same readers (#5719).
 - **Numbers behind an exponent's sign** (#5913): `0x1e+1` is one pp-number, whatever its radix (C17 6.4.8). The lexer makes a
   token of each word, dot and sign, and the interner joins them. A number that ends in an e or a p with a sign behind it, and
@@ -424,11 +434,11 @@ after expansion refuses it.
   `values/pp_number.c` cuts these numbers at every tile target from 16 to 80 (`wf_lex_piece_joins` keeps them whole). A letter
   in front of a quote is no prefix where it belongs to a number, as in `1.L"a"` (`wf_num_covers_cold`).
 
-`wf_pptok` checks the rule as a matrix, 223 spellings in 45 places, so that a class of tokens or a kind of place is
+`wf_pptok` checks the rule as a matrix, 226 spellings in 45 places, so that a class of tokens or a kind of place is
 tested whole. Each cell is a unit of its own, and its answer is the refusal or the value of its `s`.
 
 - **Run:** `wf_gates --fixture pptok BUSTER_WF_CC [CLANG]`, by `wf_gates`' `self` gate. It takes about three
-  seconds on four CPUs: 10,035 compiles by `buster-cc` and none by clang or gcc, whose answers are in `expected.tsv`.
+  seconds on four CPUs: 10,170 compiles by `buster-cc` and none by clang or gcc, whose answers are in `expected.tsv`.
 - **`known.tsv`** lists the cells that are known to be wrong, by issue, with the driver's wrong answer. An unlisted
   wrong cell fails. So does a listed one that is right, since a fix removes its lines, and one that is wrong in another
   way. A crash, a hang, a refusal without a message or an object left behind fails even when listed.
