@@ -541,7 +541,7 @@ compiler; three items, `r1` to `r3`, each running its shard of
 compiler tree, and `fw1`, the Wavefront C17 fuzzer built and run with clang for
 the explicit vector target; both have planted crash-replay proofs; see
 "In-process coverage-guided fuzzing"), and `wavefront` (`9700x.yml`'s Wavefront
-gate items, #5466, #5467: `w1` and `w2`, which share `wf_gates`' fourteen gates
+gate items, #5466, #5467: `w1` and `w2`, which share `wf_gates`' fifteen gates
 (#5966), and `m1` and
 `t1`, its MemorySanitizer and ThreadSanitizer gates where the caller's
 `configurations` adds them; see "Wavefront gates on hosted runners").
@@ -2272,13 +2272,13 @@ qualification can start.
 
 ## Wavefront gates on hosted runners
 
-The wavefront compiler's fourteen default gates (`src/tests/compiler/gates.c`, [guide](commands/wavefront.md#wf_gates)) run on
+The wavefront compiler's fifteen default gates (`src/tests/compiler/gates.c`, [guide](commands/wavefront.md#wf_gates)) run on
 every pull request and merge-queue candidate that changes code, and on every other run whose hosted rows run (#5466):
 9700x.yml's `wavefront` job, `Wavefront gates`, beside the rows, is drawn.yml's `wavefront` row, whose items `w1`
 and `w2` draw an AVX-512 runner each as the rows' items do ([the vector row](#the-vector-row)); a pull request therefore draws three
 items, `n1`, `w1` and `w2`, 3 candidates each. Where the test job runs the sanitizer configurations (merge-queue candidates
 and the full scope), `drawn.yml`'s `configurations` input switches the `wavefront` row to `wavefront memory thread`
-(#5467): `w1` and `w2` (the fourteen gates, now with LeakSanitizer enabled in `san`), `m1` (`wf_gates --only msan,equiv`:
+(#5467): `w1` and `w2` (the fifteen gates, now with LeakSanitizer enabled in `san`), `m1` (`wf_gates --only msan,equiv`:
 MemorySanitizer with origins over `--test`, every corpus and the preamble pool's fixtures; and the plain drivers'
 [machine code against clang's](commands/wavefront-equiv.md), here because `m1`
 ended first of its row, at 150 s, about 120 s before the last one, on 24 December 2026) and `t1` (`wf_gates --only tsan,csmith,number,gen`:
@@ -2330,7 +2330,7 @@ main one, when its caller passes `wavefront: true`; `src/buster/tools/ci/hosted-
 the apt closure of setup-hosted.c's packages and the RAD Debugger's build packages (pkg-config, FreeType, X11, Xext,
 Xfixes, Xrandr, GL, EGL), `qemu-user`'s `qemu-x86_64` for the start check on CPUs without AVX-512, Csmith for the `csmith` gate, and in its `ci`
 directory the corpora `fetch-pinned wavefront` reads through their pins (the
-frozen SQLite and musl archive, c-testsuite's commit, Lua 5.4.8's archive and the RAD Debugger's commit), about 22 MB.
+frozen SQLite and musl archive, c-testsuite's commit, Lua 5.4.8's archive and the commits of the RAD Debugger, zlib, libpng and PCRE2), about 32 MB.
 It is an artifact of its own, `wavefront-inputs-RUN-ATTEMPT`, so that no other job downloads or installs it; main's
 daily run of the preparation seeds its two caches. The item reads it with `BUSTER_CI_OFFLINE=1`: a missing or altered
 input fails, and nothing is fetched. `hosted-inputs-drill.yml` sets the item up and reads its corpora with Ubuntu's
@@ -2455,6 +2455,17 @@ claim binds one worker to the receipt. The native jobs have read-only repository
 permissions; only hosted jobs can post comments or cancel superseded optional
 workers. `bench-report.yml` is a distinct completion workflow, avoiding a
 workflow-trigger loop and reporting cancellations as well as successes.
+
+**A comment that asks for nothing starts no reader** (#6529). Its command run
+is skipped, so its worker is too, and the worker's definition on `main` then
+ends the run's title with `no-request-v1`. `bench-report.yml` leaves its job out
+only for a first attempt of a worker that was skipped and has that marker. The
+marker needs the *first* attempt of the command to have been skipped, and the
+reader accepts a request only from a first attempt that succeeded, so there was
+nothing for it to find. A skipped worker alone doesn't prove that: running an
+accepted command again starts a worker that skips, and its reader can still end
+the request that the first attempt accepted. Every other title, one from
+before the marker too, and every other result keeps the reader.
 
 The worker extracts the existing scripts from the **pinned trusted**
 `.github/workflows/9700x.yml`, using a deliberately limited parser that rejects

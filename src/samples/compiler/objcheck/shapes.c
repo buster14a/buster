@@ -126,4 +126,68 @@ int oc_variadic(int n, ...)
     return r;
 }
 
+extern void abort(void) __attribute__((noreturn));
+
+static unsigned oc_cpuid_out[4];
+static __int128 oc_cx16_cell;
+static __int128 oc_cx16_exp;
+
+// Zero prologue callee-saved pushes: -O0 borrows rbx on the stack (DW_CFA_expression) and -O2 in r9 (DW_CFA_register).
+void oc_cpuid_nosave(void)
+{
+    __asm__ __volatile__("cpuid"
+                         : "=a"(oc_cpuid_out[0]), "=b"(oc_cpuid_out[1]), "=c"(oc_cpuid_out[2]), "=d"(oc_cpuid_out[3])
+                         : "a"(0u), "c"(0u));
+}
+
+// Live locals across cpuid so prologue pushes rbx and keeps its CFA-24 slot.
+unsigned oc_cpuid_saved(unsigned leaf, unsigned a, unsigned b, unsigned c)
+{
+    unsigned r0, r1, r2, r3;
+    unsigned kept = a * 3u + b * 5u + c * 7u;
+    __asm__ __volatile__("cpuid" : "=a"(r0), "=b"(r1), "=c"(r2), "=d"(r3) : "a"(leaf), "c"(0u));
+    return r0 + r1 + r2 + r3 + kept;
+}
+
+// Zero prologue pushes with lock cmpxchg16b borrowing rbx.
+int oc_cmpxchg16b_nosave(void)
+{
+    return __atomic_compare_exchange_n(&oc_cx16_cell, &oc_cx16_exp, (__int128)7, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+}
+
+// Realigned frame with a 7th stack argument copied by the realignment stub and modified in the body.
+long oc_aligned_arg7(long a, long b, long c, long d, long e, long f, long g)
+{
+    _Alignas(64) long buf[8];
+    g += a + f;
+    buf[0] = b + c;
+    buf[1] = d + e + g;
+    external((int)g, buf);
+    return buf[0] + buf[1] + g;
+}
+
+// Multiple return sites (mid-function and trailing ret in -O2).
+long oc_multi_ret(long x, long y)
+{
+    if (x > 0)
+    {
+        return x * 3 + y;
+    }
+    if (x < -10)
+    {
+        return y - x;
+    }
+    return x + y + 1;
+}
+
+// Function with no reachable ret in -O2.
+void oc_noreturn(int x)
+{
+    if (x)
+    {
+        abort();
+    }
+    abort();
+}
+
 int (*const oc_pointers[3])(int, int) = { oc_leaf, oc_table, oc_leaf };
