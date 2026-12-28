@@ -718,6 +718,22 @@ static WfType wf_type_aligned_to(WfEngine* eng, WfType t, uint32_t align, uint32
     return wf_type_qualify(eng, result, quals);
 }
 
+// The type that a value of the type word T has. An `_Atomic` record whose layout differs from its value's is a record of its own, and
+// vec_elem_ty is the value's type (wf_atomic_adjust_type_cold).
+static uint32_t wf_ty_unatomic(const WfEngine* eng, uint32_t t)
+{
+    const uint32_t sid = (t & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+    const uint32_t record = BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID;
+    uint32_t result = t;
+    if ((t & record) == BUSTER_WF_TY_STRUCT && sid <= eng->struct_count)
+    {
+        const WfStructInfo* const info = &eng->structs[sid];
+        const bool other = info->is_vector || info->has_lazy || (info->overlap_flags & (BUSTER_WF_STRUCT_IS_ENUM | BUSTER_WF_STRUCT_IS_POINTER)) != 0u;
+        result = !other && (info->vec_elem_ty & record) == BUSTER_WF_TY_STRUCT ? info->vec_elem_ty : t;
+    }
+    return result;
+}
+
 // The type of the value that an lvalue of type t has (C17 6.3.2.1p2-4): without qualifiers and `_Atomic`. An array becomes
 // a pointer to its first element, and a function a pointer to it.
 BUSTER_WF_PRESERVE_TAIL_COLD
@@ -727,7 +743,7 @@ static WfType wf_type_value(WfEngine* eng, WfType t)
     const bool row = (t.code & BUSTER_WF_TYPE_ROW) != 0u;
     if (BUSTER_LIKELY(!row && !wf_type_is_array(t) && !wf_ty_is_fn_type(t.word) && !wf_ty_is_atomic(t.word)))
     {
-        result = wf_type_make(t.word, t.code & ~BUSTER_WF_TYPE_OWN);
+        result = wf_type_make(wf_ty_unatomic(eng, t.word), t.code & ~BUSTER_WF_TYPE_OWN);
     }
     else if (wf_type_is_array(t))
     {
@@ -1135,6 +1151,14 @@ static bool wf_type_params_match(WfEngine* eng, WfType a, WfType b, bool compati
     return match;
 }
 
+// Whether two vectors have the same lanes. Only the code tells `long long` ones from `long` ones.
+static bool wf_type_lanes_match(WfEngine* eng, WfType a, WfType b)
+{
+    const WfStructInfo* const va = &eng->structs[(a.word & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT];
+    const WfStructInfo* const vb = &eng->structs[(b.word & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT];
+    return va->size == vb->size && va->vec_elem_ty == vb->vec_elem_ty && wf_type_lane_code(eng, a) == wf_type_lane_code(eng, b);
+}
+
 // Whether a and b are the same type (C17 6.7p3), or compatible ones (6.2.7).
 BUSTER_WF_PRESERVE_TAIL_COLD
 static bool wf_type_matches(WfEngine* eng, WfType a, WfType b, bool compatible, uint32_t depth)
@@ -1192,7 +1216,8 @@ static bool wf_type_matches(WfEngine* eng, WfType a, WfType b, bool compatible, 
         }
         else
         {
-            match = false;
+            // `__m128i` and `__m128i_u` are one vector type with two alignments, and so two records.
+            match = wf_ty_is_vector(eng, a.word) && wf_ty_is_vector(eng, b.word) && wf_type_lanes_match(eng, a, b);
             more = false;
         }
     }
@@ -1315,8 +1340,12 @@ static bool wf_type_conditional(WfEngine* eng, const WfExprInfo* a, const WfExpr
     }
     else if (record_a || record_b)
     {
-        // Vectors that differ in their alignment alone are one type.
-        ok = record_a && record_b && wf_type_same(eng, ta, tb);
+        // Vectors that differ in their alignment alone are one type. What else goes with a vector is #5573's: here a number does, as in
+        // clang, and another vector.
+        const bool lanes_a = record_a && wf_ty_is_vector(eng, ta.word);
+        const bool lanes_b = record_b && wf_ty_is_vector(eng, tb.word);
+        const bool lanes = (lanes_a || lanes_b) && lanes_a == record_a && lanes_b == record_b && !pa && !pb;
+        ok = lanes || (record_a && record_b && wf_type_same(eng, ta, tb));
         *out = record_a ? ta : tb;
     }
     else if (!pa && !pb)
@@ -1325,6 +1354,8 @@ static bool wf_type_conditional(WfEngine* eng, const WfExprInfo* a, const WfExpr
     }
     else if (!pa || !pb || null_a != null_b)
     {
+        // GNU C takes any integer beside a pointer, and C the constant 0 alone.
+        ok = (pa || wf_type_is_int(ta)) && (pb || wf_type_is_int(tb));
         *out = pa && (!pb || null_b) ? ta : tb;
     }
     else

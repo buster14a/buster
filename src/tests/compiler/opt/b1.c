@@ -2068,7 +2068,6 @@ static bool b1_run_refusals(void)
         "void k_vector_asm(V* v) { V x = *v; __asm__(\"\" : \"+x\"(x)); *v = x; }\n"
         "int k_vector(V* v, V32* w, int i) { V x = *v + i; x[i & 3] = 2; w[1] = w[0] / 3 < w[1]; return (x > *v)[1] + w[1][i]; }\n"
         "V k_vector_list(int i) { return (V){ i, 2, i } << i; }\n"
-        "V r_vector_not(V* v) { return !*v; }\n"
         "V r_vector_designated(int i) { return (V){ i, [3] = 2 }; }\n"
         "V k_vector_builtin(V v) { return __builtin_shufflevector(v, v, 3, 2, 1, 0); }\n"
         "int r_builtin(double v) { return __builtin_signbit(v); }\n"
@@ -2096,10 +2095,6 @@ static bool b1_run_refusals(void)
         "int k_proto(void) { int k_near(struct K *); struct K k = { 1 }; return k_near(&k); }\n"
         "int k_proto_later(void) { double later(float); return later(2); }\n"
         "int r_union_cast(int x) { return ((union U)x).i; }\n"
-        "int r_member_of_pointer(struct K *k) { return k.a; }\n"
-        "int r_member_of_stored_pointer(struct P *p) { return p->k.a; }\n"
-        "void r_member_of_int(int x) { x.a = 1; }\n"
-        "int r_member_through_int_pointer(int *p) { return p->a; }\n"
         "int k_struct_cast(struct P p) { return ((struct P)p).k->a; }\n"
         "int r_quad_and(Q a, Q b) { return a && b; }\n"
         "Q r_quad_pass(Q a) { return a; }\n";
@@ -2107,9 +2102,8 @@ static bool b1_run_refusals(void)
                                            "r_atomic_bool_add", "r_atomic_bool_and", "r_atomic_bool_decrement",
                                            "r_auto_type",  "r_asm",          "r_register",   "r_vla_inner",
                                            "r_vla_extents", "r_vla_rows", "r_vla_block", "r_vla_goto", "r_vla_computed", "r_vla_clause", "r_vla_do", "r_vla_while", "r_vla_else", "r_vla_address", "r_vla_typeof", "r_vla_parameter", "r_vla_entry",
-                                           "r_vla_sizeof", "r_vla_pointer",  "r_quad_and",   "r_quad_pass",
-                                           "r_vector_not", "r_vector_designated", "r_builtin",
-                                           "r_union_cast", "r_member_of_pointer", "r_member_of_stored_pointer", "r_member_of_int", "r_member_through_int_pointer" };
+                                           "r_vla_sizeof", "r_vla_pointer",  "r_quad_and",   "r_quad_pass", "r_vector_designated", "r_builtin",
+                                           "r_union_cast" };
     static const char* const built[] = { "k_near",      "k_straddles", "k_straddling_store", "k_atomic", "k_atomic_bool", "k_attribute", "k_aligned", "k_alignas",
                                          "k_aligned_typedef", "k_empty_asm", "k_builtin", "k_vla", "k_vla_goto", "k_vla_block", "k_proto", "k_proto_later", "k_vector", "k_vector_list", "k_vector_asm", "k_vector_builtin", "k_struct_cast" };
     const uint32_t refused_count = (uint32_t)(sizeof(refused) / sizeof(refused[0]));

@@ -46,5 +46,3 @@
 #6172	-	when	a new typedef	right	after	after-a-held-back-one
 #6172	-	when	a new struct	right	after	after-a-held-back-one
 #6172	-	when	sizeof(*e), enum E completed	right	after-a-held-back-one
-#5564	-	run	fp	accepted	row-element
-#5564	-	run	one ? fp : (void *)0	accepted	row-element
