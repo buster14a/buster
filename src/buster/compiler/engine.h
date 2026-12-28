@@ -2615,6 +2615,7 @@ typedef enum WfWalkMode
 {
     WF_WALK_TYPE,
     WF_WALK_SIZES,
+    WF_WALK_AGAIN, // for the type, with the code for what `__typeof__` evaluates once more for each further declarator of a list
 } WfWalkMode;
 
 typedef struct WfWalk WfWalk;

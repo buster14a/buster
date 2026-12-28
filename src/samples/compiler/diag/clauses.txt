@@ -137,7 +137,7 @@
 6.7.6p1|parameter_comma|unexpected ')' after ','|int f(int a, );|int f(int a, int b);
 6.7.6p1|ellipsis_not_last|unexpected ',' after '.'|int f(int a, ..., int b);|int f(int a, int b, ...);
 6.7.6.2p1|array_double|not an integer constant expression|int a[2.0];|int a[2];
-6.7.6.2p1|array_of_functions|unexpected '(' after ']'|int a[2](void);|int (*a[2])(void);
+6.7.6.2p1|array_of_functions|an array of functions|int a[2](void);|int (*a[2])(void);
 6.7.6.2p1|array_of_incomplete|an array of elements of incomplete type|struct s; struct s a[2];|struct s; struct s *a[2];
 6.7.6.2p1|array_of_void|an array of elements of incomplete type|void a[2];|void *a[2];
 6.7.6.2p1|array_static_outside|unexpected 'static' after '['|int a[static 2];|int f(int a[static 2]);

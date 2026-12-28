@@ -8921,7 +8921,7 @@ static WfVal wf_emit_call_full_cold(
 }
 
 // The type that the `__typeof__` at *pos_io names, with its qualifiers. GNU C evaluates an expression whose type has a variable
-// size, as sizeof does (#6227).
+// size, as sizeof does (#6227): in clang and gcc once for each declarator that follows, but a size in a type name only once.
 BUSTER_WF_PRESERVE_COLD
 static WfType wf_parse_typeof_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, WfWalk walk)
 {
@@ -8948,7 +8948,8 @@ static WfType wf_parse_typeof_cold(WfEngine* eng, uint32_t* pos_io, uint32_t lim
             {
                 uint32_t str_bytes = 0u;
                 result = wf_infer_expr_type_cold(eng, inner_s, end_p, &str_bytes).type;
-                if (BUSTER_UNLIKELY(walk.mode == WF_WALK_SIZES && wf_type_runs_cold(eng, inner_s, end_p, result.word)))
+                const bool runs = walk.mode != WF_WALK_TYPE && wf_type_runs_cold(eng, inner_s, end_p, result.word);
+                if (BUSTER_UNLIKELY(runs && (walk.mode == WF_WALK_SIZES || !wf_ty_varies_cold(eng, result.word, true))))
                 {
                     result.word = wf_val_type(wf_lower_expr_slice_ex(eng, inner_s, end_p, WF_REG_RAX, walk.live));
                 }

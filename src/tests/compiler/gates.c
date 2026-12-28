@@ -2903,6 +2903,7 @@ static bool wf_gate_self_opt_values(const WfGateCfg* cfg)
         { "value_type_main", { "value_type", NULL }, 1u },
         { "complex_fold_main", { "complex_fold", NULL }, 1u },
         { "float_once_main", { "float_once", NULL }, 1u },
+        { "one_reader_main", { "one_reader", NULL }, 1u },
         { "own_align_main", { "own_align", NULL }, 1u },
         { "attr_place_main", { "attr_place", NULL }, 1u },
     };
@@ -5720,6 +5721,7 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "open_array_gnu",
                                 "open_array_types",
                                 "overflow",
+                                "one_reader",
                                 "own_align",
                                 "paren_depth",
                                 "pointee_addr",
