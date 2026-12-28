@@ -3812,16 +3812,6 @@ _Static_assert(sizeof(WfEngine) < BUSTER_WF_HUGE_PAGE, "WfEngine must fit inside
 _Static_assert(offsetof(WfStaticFront, eng) == BUSTER_WF_HUGE_PAGE, "WfEngine must be 2 MiB aligned in WfStaticFront");
 _Static_assert(sizeof(WfStaticFront) == BUSTER_WF_HUGE_PAGE * 2u, "WfStaticFront must be exactly 4 MiB");
 
-BUSTER_WF_COLD
-static WfDepBuf* wf_dep_ensure_cold(WfEngine* eng)
-{
-    if (eng->dep == NULL)
-    {
-        eng->dep = (WfDepBuf*)wf_slab_alloc(&eng->slab, sizeof(WfDepBuf), 64u);
-    }
-    return eng->dep;
-}
-
 // The C17 type of a floating literal in the f64 pool: double, float, or long double.
 static inline uint32_t wf_f64_literal_type(const WfEngine* eng, uint32_t fid)
 {
@@ -5942,6 +5932,20 @@ static void wf_fail_cold(WfEngine* eng, const char* reason)
         }
 #endif
     }
+}
+
+BUSTER_WF_COLD
+static WfDepBuf* wf_dep_ensure_cold(WfEngine* eng)
+{
+    if (eng->dep == NULL)
+    {
+        eng->dep = (WfDepBuf*)wf_slab_alloc(&eng->slab, sizeof(WfDepBuf), 64u);
+        if (eng->dep == NULL)
+        {
+            wf_fail_cold(eng, "dependency buffer allocation failed");
+        }
+    }
+    return eng->dep;
 }
 
 // IEEE binary128 (__float128/_Float128) has no supported representation or operation lowering in the

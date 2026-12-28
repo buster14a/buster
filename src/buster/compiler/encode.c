@@ -583,17 +583,14 @@ static uint32_t wf_encode_flush_sib_cold(
         {
             if ((fl & BUSTER_WF_MOP_FLAG_LABEL) != 0u)
             {
-                if (BUSTER_UNLIKELY(imm >= eng->label_off_cap && imm < BUSTER_WF_LABEL_OFF_CAP))
+                if (BUSTER_UNLIKELY(imm >= eng->label_off_cap &&
+                                    (imm >= BUSTER_WF_LABEL_OFF_CAP || !wf_grow_label_off_cold(eng))))
                 {
-                    (void)wf_grow_label_off_cold(eng);
-                }
-                if (BUSTER_LIKELY(imm < eng->label_off_cap))
-                {
-                    eng->label_off[imm] = insn_off;
+                    wf_fail_cold(eng, "label capacity exceeded");
                 }
                 else
                 {
-                    wf_fail_cold(eng, "label capacity exceeded");
+                    eng->label_off[imm] = insn_off;
                 }
             }
             else if ((fl & BUSTER_WF_MOP_FLAG_BRANCH) != 0u)
@@ -639,7 +636,8 @@ static void wf_drain_raw_relocs_cold(WfEngine* eng)
 {
     const uint32_t raw_cnt = eng->raw_reloc_count;
     eng->raw_reloc_count = 0u;
-    if (BUSTER_UNLIKELY(eng->label_count > BUSTER_WF_MAX_LABELS))
+    if (BUSTER_UNLIKELY(eng->label_count > BUSTER_WF_MAX_LABELS || eng->label_count > eng->label_off_cap ||
+                        (raw_cnt != 0u && eng->label_off_cap < BUSTER_WF_LABEL_OFF_CAP)))
     {
         wf_fail_cold(eng, "label capacity exceeded");
     }
@@ -843,14 +841,16 @@ static void wf_encode_flush(WfEngine* eng)
         uint32_t reloc_cap = eng->reloc_cap;
         uint32_t pc = eng->patch_count;
         uint32_t rc = eng->reloc_count;
-        if (BUSTER_UNLIKELY(eng->label_count > eng->label_off_cap && eng->label_off_cap < BUSTER_WF_LABEL_OFF_CAP))
+        if (BUSTER_UNLIKELY(eng->label_count > eng->label_off_cap &&
+                            (eng->label_off_cap >= BUSTER_WF_LABEL_OFF_CAP || !wf_grow_label_off_cold(eng))))
         {
-            (void)wf_grow_label_off_cold(eng);
+            wf_fail_cold(eng, "label capacity exceeded");
+            eng->mop_count = 0u;
+            wf_perf_pop(eng, prev_stg);
+            done = true;
         }
-        uint32_t* const restrict label_off = eng->label_off;
-        const __m512i v_dummy_lbl = _mm512_set1_epi32((int)eng->label_off_cap);
 
-        if (BUSTER_UNLIKELY((uint64_t)text_pos + (uint64_t)padded * 9u + 64u > (uint64_t)eng->text_cap))
+        if (!done && BUSTER_UNLIKELY((uint64_t)text_pos + (uint64_t)padded * 9u + 64u > (uint64_t)eng->text_cap))
         {
             if (!wf_elf_map_grow_text_cold(eng, (uint64_t)text_pos + (uint64_t)padded * 9u + 64u))
             {
@@ -862,6 +862,8 @@ static void wf_encode_flush(WfEngine* eng)
         }
         if (!done)
         {
+            uint32_t* const restrict label_off = eng->label_off;
+            const __m512i v_dummy_lbl = _mm512_set1_epi32((int)eng->label_off_cap);
             for (uint32_t b = 0u; b < padded; b += 16u)
             {
                 const __m512i m0 = _mm512_load_si512((const void*)(eng->mops + b));
@@ -1367,44 +1369,47 @@ static void wf_emit_raw_reloc_cold(WfEngine* eng, const uint8_t* bytes, uint32_t
         {
             wf_encode_flush(eng);
         }
-        const uint32_t slot = eng->raw_reloc_count++;
-        if (BUSTER_UNLIKELY(eng->label_off_cap < BUSTER_WF_LABEL_OFF_CAP))
+        if (BUSTER_UNLIKELY(eng->label_off_cap < BUSTER_WF_LABEL_OFF_CAP && !wf_grow_label_off_cold(eng)))
         {
-            (void)wf_grow_label_off_cold(eng);
+            wf_fail_cold(eng, "label capacity exceeded");
         }
-        const uint32_t lid = BUSTER_WF_RAW_RELOC_LBL_BASE + slot;
-        eng->raw_relocs[slot] = (WfRawReloc){
-            .disp_off = disp_off,
-            .sym_idx = sym_idx,
-            .addend = addend,
-            .type = rtype,
-        };
-        uint32_t mc = eng->mop_count;
-        wf_mop_put(eng, mc++, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)lid));
-        uint32_t i = 0u;
-        while (i + 4u <= n)
+        else
         {
-            uint32_t w;
-            memcpy(&w, bytes + i, 4u);
-            wf_store_mop32(eng, mc++, (4u << 16) | (BUSTER_WF_MOP_FLAG_RAW << 20), w);
-            i += 4u;
-        }
-        const uint32_t rem = n - i;
-        if (rem != 0u)
-        {
-            uint32_t w = (uint32_t)bytes[i];
-            if (rem >= 2u)
+            const uint32_t slot = eng->raw_reloc_count++;
+            const uint32_t lid = BUSTER_WF_RAW_RELOC_LBL_BASE + slot;
+            eng->raw_relocs[slot] = (WfRawReloc){
+                .disp_off = disp_off,
+                .sym_idx = sym_idx,
+                .addend = addend,
+                .type = rtype,
+            };
+            uint32_t mc = eng->mop_count;
+            wf_mop_put(eng, mc++, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)lid));
+            uint32_t i = 0u;
+            while (i + 4u <= n)
             {
-                w |= (uint32_t)bytes[i + 1u] << 8;
+                uint32_t w;
+                memcpy(&w, bytes + i, 4u);
+                wf_store_mop32(eng, mc++, (4u << 16) | (BUSTER_WF_MOP_FLAG_RAW << 20), w);
+                i += 4u;
             }
-            if (rem == 3u)
+            const uint32_t rem = n - i;
+            if (rem != 0u)
             {
-                w |= (uint32_t)bytes[i + 2u] << 16;
+                uint32_t w = (uint32_t)bytes[i];
+                if (rem >= 2u)
+                {
+                    w |= (uint32_t)bytes[i + 1u] << 8;
+                }
+                if (rem == 3u)
+                {
+                    w |= (uint32_t)bytes[i + 2u] << 16;
+                }
+                wf_store_mop32(eng, mc++, (rem << 16) | (BUSTER_WF_MOP_FLAG_RAW << 20), w);
             }
-            wf_store_mop32(eng, mc++, (rem << 16) | (BUSTER_WF_MOP_FLAG_RAW << 20), w);
+            eng->mop_count = mc;
+            wf_maybe_flush_mops(eng);
         }
-        eng->mop_count = mc;
-        wf_maybe_flush_mops(eng);
     }
     else
     {
@@ -1518,57 +1523,61 @@ static void wf_flush_and_patch_tile(WfEngine* eng)
 {
     const uint32_t prev_stg = wf_perf_push(eng, WF_STG_ENCODE);
     wf_encode_flush(eng);
-    if (BUSTER_UNLIKELY(eng->label_count > BUSTER_WF_MAX_LABELS))
+    if (BUSTER_UNLIKELY(eng->label_count > BUSTER_WF_MAX_LABELS ||
+                        (eng->label_count > eng->label_off_cap &&
+                         (eng->label_off_cap >= BUSTER_WF_LABEL_OFF_CAP || !wf_grow_label_off_cold(eng)))))
     {
         wf_fail_cold(eng, "label capacity exceeded");
     }
-    else if (BUSTER_UNLIKELY(eng->label_count > eng->label_off_cap && eng->label_off_cap < BUSTER_WF_LABEL_OFF_CAP))
+    if (BUSTER_LIKELY(!eng->failed))
     {
-        (void)wf_grow_label_off_cold(eng);
-    }
-    if (BUSTER_UNLIKELY(eng->raw_reloc_count != 0u))
-    {
-        wf_drain_raw_relocs_cold(eng);
-    }
-    uint8_t* const text = eng->text;
-    const uint32_t* const labels = eng->label_off;
-    const uint32_t n = eng->patch_count;
+        if (BUSTER_UNLIKELY(eng->raw_reloc_count != 0u))
+        {
+            wf_drain_raw_relocs_cold(eng);
+        }
+        uint8_t* const text = eng->text;
+        const uint32_t* const labels = eng->label_off;
+        const uint32_t n = eng->patch_count;
 #if BUSTER_WF_CHECK_LABELS
-    for (uint32_t i = 0u; i < n && !eng->failed; i += 1u)
-    {
-        if (labels[eng->patches[i].label_id] == UINT32_MAX)
+        for (uint32_t i = 0u; i < n && !eng->failed; i += 1u)
         {
-            wf_check_label_fail_cold(eng, eng->patches[i].text_off);
+            if (labels[eng->patches[i].label_id] == UINT32_MAX)
+            {
+                wf_check_label_fail_cold(eng, eng->patches[i].text_off);
+            }
         }
-    }
-    for (uint32_t i = 0u; i < eng->label_data_fixup_count && !eng->failed; i += 1u)
-    {
-        const WfLabelDataFixup* const lf = &eng->label_data_fixups[i];
-        if (labels[lf->label_a] == UINT32_MAX || labels[lf->label_b] == UINT32_MAX)
+        for (uint32_t i = 0u; i < eng->label_data_fixup_count && !eng->failed; i += 1u)
         {
-            wf_check_label_fail_cold(eng, UINT32_MAX);
+            const WfLabelDataFixup* const lf = &eng->label_data_fixups[i];
+            if (labels[lf->label_a] == UINT32_MAX || labels[lf->label_b] == UINT32_MAX)
+            {
+                wf_check_label_fail_cold(eng, UINT32_MAX);
+            }
         }
-    }
 #endif
-    for (uint32_t i = 0u; i < n; i += 1u)
-    {
-        const uint32_t off = eng->patches[i].text_off;
-        const uint32_t target = labels[eng->patches[i].label_id];
-        const int32_t rel = (int32_t)target - (int32_t)(off + 4u);
-        memcpy(text + off, &rel, 4u);
-    }
-    const uint32_t nf = eng->fn_fixup_count;
-    for (uint32_t i = 0u; i < nf; i += 1u)
-    {
-        const WfFnSymFixup f = eng->fn_fixups[i];
-        const uint32_t st = labels[f.start_lbl];
-        const uint32_t en = labels[f.end_lbl];
-        eng->syms[f.sym_idx].value = st;
-        eng->syms[f.sym_idx].size = en - st;
-    }
-    if (BUSTER_UNLIKELY(eng->label_data_fixup_count != 0u))
-    {
-        wf_label_data_resolve_cold(eng);
+        if (BUSTER_LIKELY(!eng->failed))
+        {
+            for (uint32_t i = 0u; i < n; i += 1u)
+            {
+                const uint32_t off = eng->patches[i].text_off;
+                const uint32_t target = labels[eng->patches[i].label_id];
+                const int32_t rel = (int32_t)target - (int32_t)(off + 4u);
+                memcpy(text + off, &rel, 4u);
+            }
+            const uint32_t nf = eng->fn_fixup_count;
+            for (uint32_t i = 0u; i < nf; i += 1u)
+            {
+                const WfFnSymFixup f = eng->fn_fixups[i];
+                const uint32_t st = labels[f.start_lbl];
+                const uint32_t en = labels[f.end_lbl];
+                eng->syms[f.sym_idx].value = st;
+                eng->syms[f.sym_idx].size = en - st;
+            }
+            if (BUSTER_UNLIKELY(eng->label_data_fixup_count != 0u))
+            {
+                wf_label_data_resolve_cold(eng);
+            }
+        }
     }
 #if BUSTER_WF_ENABLE_TRACE
     if (BUSTER_UNLIKELY(eng->census != NULL && eng->census->mop_sink != NULL))
@@ -1579,6 +1588,8 @@ static void wf_flush_and_patch_tile(WfEngine* eng)
 #if BUSTER_WF_CHECK_LABELS
     memset(eng->label_off, 0xff, (size_t)(eng->label_off_cap + 1u) * sizeof(uint32_t));
 #endif
+    eng->raw_reloc_count = 0u;
+    eng->label_data_fixup_count = 0u;
     eng->patch_count = 0u;
     eng->label_count = 0u;
     eng->fn_fixup_count = 0u;

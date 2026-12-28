@@ -32041,7 +32041,7 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
     else
     {
         const int32_t needed = total_below_rbp - (int32_t)(ep_used_callee * 8u);
-        if (needed > initial_stack)
+        if (!eng->failed && needed > initial_stack && fn_start_lbl < eng->label_off_cap)
         {
             const uint32_t patch_off = eng->label_off[fn_start_lbl] + 8u + 2u * ep_used_callee;
             if (patch_off + 4u <= eng->text_used)

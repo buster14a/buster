@@ -642,6 +642,172 @@ static bool wf_test_medium_compact_growth(void)
     return ok;
 }
 
+static bool wf_test_dense_front_alloc_failures(void)
+{
+    bool ok = true;
+
+    // 1. Exhaust slab before label_off growth: wf_encode_flush and wf_flush_and_patch_tile must fail cleanly
+    //    without indexing past compact label_off[label_off_cap] for branches, fn_fixups, or label_data_fixups.
+    if (ok && wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_MEDIUM_UNIT))
+    {
+        bool step_ok = eng.label_off_cap == 4096u;
+        eng.use_dense_huge = false;
+        eng.slab.used = eng.slab.size;
+        const uint32_t hi_lbl = eng.label_off_cap;
+        eng.label_count = hi_lbl + 1u;
+        wf_mop_put(&eng, 0u, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)hi_lbl));
+        eng.mop_count = 1u;
+        eng.patches[0] = (WfBranchPatch){ .text_off = 0u, .label_id = hi_lbl };
+        eng.patch_count = 1u;
+        eng.fn_fixups[0] = (WfFnSymFixup){ .sym_idx = 0u, .start_lbl = 0u, .end_lbl = hi_lbl };
+        eng.fn_fixup_count = 1u;
+        wf_flush_and_patch_tile(&eng);
+        step_ok = step_ok && eng.failed && eng.label_off_cap == 4096u && eng.patch_count == 0u &&
+                  eng.fn_fixup_count == 0u && eng.label_count == 0u && eng.raw_reloc_count == 0u;
+        if (!step_ok)
+        {
+            fprintf(stderr, "FAIL: dense front label_off flush failure path (failed=%d cap=%u pc=%u fc=%u lc=%u)\n",
+                    (int)eng.failed, eng.label_off_cap, eng.patch_count, eng.fn_fixup_count, eng.label_count);
+            ok = false;
+        }
+        wf_engine_destroy(&eng);
+    }
+    else
+    {
+        ok = false;
+    }
+
+    // 2. Exhaust slab before wf_emit_raw_reloc_cold: must fail without claiming a raw_reloc slot or touching high label_off.
+    if (ok && wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_MEDIUM_UNIT))
+    {
+        bool step_ok = eng.label_off_cap == 4096u;
+        eng.use_dense_huge = false;
+        eng.slab.used = eng.slab.size;
+        static const uint8_t raw4[4] = { 0x90u, 0x90u, 0x90u, 0x90u };
+        wf_emit_raw_reloc_cold(&eng, raw4, 4u, 0u, 1u, 0, R_X86_64_PC32);
+        step_ok = step_ok && eng.failed && eng.raw_reloc_count == 0u && eng.label_off_cap == 4096u;
+        wf_flush_and_patch_tile(&eng);
+        step_ok = step_ok && eng.failed && eng.raw_reloc_count == 0u;
+        if (!step_ok)
+        {
+            fprintf(stderr, "FAIL: dense front raw_reloc label_off growth failure path (failed=%d rc=%u cap=%u)\n",
+                    (int)eng.failed, eng.raw_reloc_count, eng.label_off_cap);
+            ok = false;
+        }
+        wf_engine_destroy(&eng);
+    }
+    else
+    {
+        ok = false;
+    }
+
+    // 3. Exhaust slab under dep_track: lazy WfDepBuf failure must fail compilation, fail direct dep notes,
+    //    and prevent wf_cli_write_depfile_ex from creating an incomplete .d file.
+    if (ok && wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_MEDIUM_UNIT))
+    {
+        bool step_ok = eng.dep == NULL;
+        eng.dep_track = true;
+        eng.use_dense_huge = false;
+        eng.slab.used = eng.slab.size;
+        static const char tiny_src[] = "int dep_fail_fn(void) { return 7; }\n";
+        const uint64_t slen = sizeof(tiny_src) - 1u;
+        memcpy(eng.src_arena, tiny_src, slen);
+        memset(eng.src_arena + slen, 0, BUSTER_WF_SRC_PAD);
+        eng.src = eng.src_arena;
+        eng.src_len = slen;
+        eng.src_mapped_len = 0u;
+        eng.src_arena_used = 4096u;
+        wf_init_src_frame_0(&eng, "<dep_fail>", slen);
+        const bool compiled = wf_compile_memory(&eng, false);
+        char dep_path[128];
+        (void)snprintf(dep_path, sizeof(dep_path), "/tmp/wf_dep_fail_%ld.d", (long)getpid());
+        (void)unlink(dep_path);
+        WfCli cli;
+        memset(&cli, 0, sizeof(cli));
+        cli.tool = "buster-wf";
+        cli.dep_write = true;
+        const bool wrote = wf_cli_write_depfile_ex(&cli, &eng, "<dep_fail>", "dep_fail.o", dep_path, NULL);
+        struct stat st;
+        const bool exists = stat(dep_path, &st) == 0;
+        (void)unlink(dep_path);
+        step_ok = step_ok && !compiled && eng.failed && eng.dep == NULL && !wrote && !exists;
+        if (!step_ok)
+        {
+            fprintf(stderr, "FAIL: dense front dep_track OOM path (compiled=%d failed=%d dep=%p wrote=%d exists=%d)\n",
+                    (int)compiled, (int)eng.failed, (void*)eng.dep, (int)wrote, (int)exists);
+            ok = false;
+        }
+        wf_engine_destroy(&eng);
+    }
+    else
+    {
+        ok = false;
+    }
+
+    // 4. Direct wf_dep_mark_sys_local_cold and wf_dep_note_cold OOM must mark eng.failed instead of dropping metadata.
+    if (ok && wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_MEDIUM_UNIT))
+    {
+        eng.dep_track = true;
+        eng.use_dense_huge = false;
+        eng.slab.used = eng.slab.size;
+        wf_dep_note_cold(&eng, "missing_dep.h", 13u, false, -1);
+        const bool note_failed = eng.failed && eng.dep == NULL && eng.dep_extra_count == 0u;
+        eng.failed = false;
+        eng.fail_reason = NULL;
+        wf_dep_mark_sys_local_cold(&eng, 0u, false);
+        const bool mark_failed = eng.failed && eng.dep == NULL;
+        if (!note_failed || !mark_failed)
+        {
+            fprintf(stderr, "FAIL: dense front direct dep helper OOM (note=%d mark=%d)\n",
+                    (int)note_failed, (int)mark_failed);
+            ok = false;
+        }
+        wf_engine_destroy(&eng);
+    }
+    else
+    {
+        ok = false;
+    }
+
+    // 5. Transactional wf_hr_ensure_dep_files_cold: when arena fits var_dep_file_start but not var_dep_file_count,
+    //    neither pointer may be published and arena_used must roll back; once room exists, both succeed.
+    if (ok && wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_BATCH))
+    {
+        WfHdrReplayPool* const pool = wf_hdr_pool_ensure_cold(&eng);
+        bool step_ok = pool != NULL && pool->var_dep_file_start == NULL && pool->var_dep_file_count == NULL;
+        if (step_ok)
+        {
+            const uint64_t orig_used = pool->arena_used;
+            const uint64_t one_arr = (uint64_t)BUSTER_WF_HR_MAX_VARS * sizeof(uint32_t);
+            const uint64_t tight_used = (pool->arena_cap - one_arr - 128u) & ~UINT64_C(63);
+            pool->arena_used = tight_used;
+            const bool partial = wf_hr_ensure_dep_files_cold(pool, 1u);
+            step_ok = !partial && pool->var_dep_file_start == NULL && pool->var_dep_file_count == NULL &&
+                      pool->arena_used == tight_used;
+            pool->arena_used = orig_used;
+            const bool full = wf_hr_ensure_dep_files_cold(pool, 1u);
+            step_ok = step_ok && full && pool->var_dep_file_start != NULL && pool->var_dep_file_count != NULL &&
+                      pool->dep_files != NULL && pool->dep_file_cap >= 1u;
+        }
+        if (!step_ok)
+        {
+            fprintf(stderr, "FAIL: dense front transactional wf_hr_ensure_dep_files_cold\n");
+            ok = false;
+        }
+        wf_engine_destroy(&eng);
+    }
+    else
+    {
+        ok = false;
+    }
+
+    if (ok)
+    {
+        printf("wf_test_dense_front_alloc_failures: 5/5 PASS (label_off flush/raw_reloc, dep_track compile/helpers, transactional hdr dep_files)\n");
+    }
+    return ok;
+}
+
 // #6114: the notes of an initializer inside another one go when it ends, and the outer one's are all found again: under
 // the same list as the inner ones, when an inner one was about the same object, and at two depths.
 static bool wf_test_init_notes(void)
@@ -2419,7 +2585,7 @@ static int wf_run_oracle_test(void)
 #endif
                                         if (!done)
                                         {
-                                            if (!wf_test_medium_compact_growth())
+                                            if (!wf_test_medium_compact_growth() || !wf_test_dense_front_alloc_failures())
                                             {
                                                 result = 1;
                                                 done = true;

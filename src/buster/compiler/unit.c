@@ -3766,6 +3766,10 @@ static void wf_push_cli_include_cold(WfEngine* eng, const char* name)
 BUSTER_WF_COLD
 static void wf_prepare_unit_cold(WfEngine* eng)
 {
+    if (BUSTER_UNLIKELY(eng->dep_track))
+    {
+        (void)wf_dep_ensure_cold(eng);
+    }
 #ifndef BUSTER_WF_NO_BAKED_PREDEFS
     if (eng->is_unity && eng->warm_reset_count == 0u)
     {
@@ -6487,16 +6491,14 @@ static const char* wf_pre_capture_cold(WfEngine* eng, WfPrePool* pool, WfPreEntr
         ok = ok && wf_pre_put(pool, WF_PRE_K_TABLE, WF_PT_HDR_CACHE, 0u, eng->hdr_cache, eng->hdr_cache_count * (uint32_t)sizeof(WfHdrCacheEntry));
         if (eng->dep_track)
         {
-            if (eng->dep != NULL)
+            WfDepBuf* const dep = wf_dep_ensure_cold(eng);
+            ok = ok && dep != NULL;
+            if (ok)
             {
-                ok = ok && wf_pre_put(pool, WF_PRE_K_TABLE, WF_PT_DEP_EXTRA, 0u, eng->dep->extra, eng->dep_extra_count * (uint32_t)sizeof(WfDepExtra));
+                ok = ok && wf_pre_put(pool, WF_PRE_K_TABLE, WF_PT_DEP_EXTRA, 0u, dep->extra, eng->dep_extra_count * (uint32_t)sizeof(WfDepExtra));
                 ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, dep_extra_count);
-                ok = ok && wf_pre_put(pool, WF_PRE_K_TABLE, WF_PT_DEP_LOCAL, 0u, eng->dep->local, eng->hdr_cache_count * (uint32_t)sizeof(bool));
-                ok = ok && wf_pre_put(pool, WF_PRE_K_TABLE, WF_PT_DEP_PARENT, 0u, eng->dep->parent, eng->hdr_cache_count * (uint32_t)sizeof(int16_t));
-            }
-            else
-            {
-                ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, dep_extra_count);
+                ok = ok && wf_pre_put(pool, WF_PRE_K_TABLE, WF_PT_DEP_LOCAL, 0u, dep->local, eng->hdr_cache_count * (uint32_t)sizeof(bool));
+                ok = ok && wf_pre_put(pool, WF_PRE_K_TABLE, WF_PT_DEP_PARENT, 0u, dep->parent, eng->hdr_cache_count * (uint32_t)sizeof(int16_t));
             }
         }
         ok = ok && wf_pre_put(pool, WF_PRE_K_TABLE, WF_PT_SYM_DIRTY, 0u, eng->sym_dirty_ids, eng->sym_dirty_count * 4u);
@@ -6954,20 +6956,24 @@ static void wf_pre_restore_cold(WfEngine* eng, const WfPrePool* pool, const WfPr
                 }
                 else
                 {
-                    memcpy(wf_pre_table_base(eng, tab) + r->arg, pay, r->len);
-                    if (BUSTER_UNLIKELY(tab == WF_PT_MAC_FAST && pm != 0u))
+                    uint8_t* const dst_base = wf_pre_table_base(eng, tab);
+                    if (dst_base != NULL)
                     {
-                        const uint32_t m0 = r->arg / (uint32_t)sizeof(WfMacFast);
-                        const uint32_t m1 = (r->arg + r->len) / (uint32_t)sizeof(WfMacFast);
-                        if (m0 < pm)
+                        memcpy(dst_base + r->arg, pay, r->len);
+                        if (BUSTER_UNLIKELY(tab == WF_PT_MAC_FAST && pm != 0u))
                         {
-                            const uint32_t lim = m1 < pm ? m1 : pm;
-                            for (uint32_t m = (m0 > 0u ? m0 : 1u); m < lim; m += 1u)
+                            const uint32_t m0 = r->arg / (uint32_t)sizeof(WfMacFast);
+                            const uint32_t m1 = (r->arg + r->len) / (uint32_t)sizeof(WfMacFast);
+                            if (m0 < pm)
                             {
-                                const uint32_t mid_id = eng->macro_ident_id[m];
-                                if (mid_id != 0u && mid_id < BUSTER_WF_MAX_IDENTS && eng->macro_of_ident[mid_id] == (uint16_t)m)
+                                const uint32_t lim = m1 < pm ? m1 : pm;
+                                for (uint32_t m = (m0 > 0u ? m0 : 1u); m < lim; m += 1u)
                                 {
-                                    eng->mac_fast_id[mid_id] = eng->mac_fast[m];
+                                    const uint32_t mid_id = eng->macro_ident_id[m];
+                                    if (mid_id != 0u && mid_id < BUSTER_WF_MAX_IDENTS && eng->macro_of_ident[mid_id] == (uint16_t)m)
+                                    {
+                                        eng->mac_fast_id[mid_id] = eng->mac_fast[m];
+                                    }
                                 }
                             }
                         }
@@ -7029,7 +7035,7 @@ static void wf_pre_restore_cold(WfEngine* eng, const WfPrePool* pool, const WfPr
         else if (r->kind == WF_PRE_K_SPARSE)
         {
             uint8_t* const restrict base = wf_pre_table_base(eng, r->tab);
-            const uint32_t n = r->arg;
+            const uint32_t n = base != NULL ? r->arg : 0u;
             const uint32_t* const restrict ids = (const uint32_t*)pay;
             const uint8_t* const restrict vals = pay + (((n * 4u) + 7u) & ~7u);
             if (r->elem == 1u)

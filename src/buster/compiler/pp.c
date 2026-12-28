@@ -542,7 +542,11 @@ static void wf_dep_note_cold(WfEngine* eng, const char* path, uint32_t len, bool
         {
             off = wf_src_arena_copy_str_cold(eng, (const uint8_t*)path, len);
         }
-        if (off != 0u)
+        if (off == 0u)
+        {
+            wf_fail_cold(eng, "depfile dependency path arena exhausted");
+        }
+        else
         {
             WfDepBuf* const dep = wf_dep_ensure_cold(eng);
             if (dep != NULL)
@@ -1588,9 +1592,10 @@ static bool wf_hr_grow_toks_cold(WfHdrReplayPool* pool, uint32_t need)
             {
                 ncap = BUSTER_WF_HR_MAX_TOKS;
             }
+            const uint64_t saved_used = pool->arena_used;
             uint8_t* const nk = (uint8_t*)wf_hr_alloc_cold(pool, (uint64_t)ncap * sizeof(uint8_t), 64u);
-            uint32_t* const nd = (uint32_t*)wf_hr_alloc_cold(pool, (uint64_t)ncap * sizeof(uint32_t), 64u);
-            uint32_t* const nb = (uint32_t*)wf_hr_alloc_cold(pool, (uint64_t)ncap * sizeof(uint32_t), 64u);
+            uint32_t* const nd = nk != NULL ? (uint32_t*)wf_hr_alloc_cold(pool, (uint64_t)ncap * sizeof(uint32_t), 64u) : NULL;
+            uint32_t* const nb = nd != NULL ? (uint32_t*)wf_hr_alloc_cold(pool, (uint64_t)ncap * sizeof(uint32_t), 64u) : NULL;
             if (nk != NULL && nd != NULL && nb != NULL)
             {
                 if (pool->tok_used > 0u)
@@ -1604,6 +1609,10 @@ static bool wf_hr_grow_toks_cold(WfHdrReplayPool* pool, uint32_t need)
                 pool->tok_data_batch = nb;
                 pool->tok_cap = ncap;
                 ok = true;
+            }
+            else
+            {
+                pool->arena_used = saved_used;
             }
         }
     }
@@ -1631,10 +1640,11 @@ static bool wf_hr_grow_baked_macs_cold(WfHdrReplayPool* pool, uint32_t need)
             {
                 ncap = BUSTER_WF_HR_MAX_BAKED_MACS;
             }
+            const uint64_t saved_used = pool->arena_used;
             WfMacro* const nm = (WfMacro*)wf_hr_alloc_cold(pool, (uint64_t)ncap * sizeof(WfMacro), 64u);
-            WfMacFast* const nf = (WfMacFast*)wf_hr_alloc_cold(pool, (uint64_t)ncap * sizeof(WfMacFast), 64u);
-            uint64_t* const ndh = (uint64_t*)wf_hr_alloc_cold(pool, (uint64_t)ncap * sizeof(uint64_t), 64u);
-            uint32_t* const nid = (uint32_t*)wf_hr_alloc_cold(pool, (uint64_t)ncap * sizeof(uint32_t), 64u);
+            WfMacFast* const nf = nm != NULL ? (WfMacFast*)wf_hr_alloc_cold(pool, (uint64_t)ncap * sizeof(WfMacFast), 64u) : NULL;
+            uint64_t* const ndh = nf != NULL ? (uint64_t*)wf_hr_alloc_cold(pool, (uint64_t)ncap * sizeof(uint64_t), 64u) : NULL;
+            uint32_t* const nid = ndh != NULL ? (uint32_t*)wf_hr_alloc_cold(pool, (uint64_t)ncap * sizeof(uint32_t), 64u) : NULL;
             if (nm != NULL && nf != NULL && ndh != NULL && nid != NULL)
             {
                 if (pool->baked_mac_used > 0u)
@@ -1651,6 +1661,10 @@ static bool wf_hr_grow_baked_macs_cold(WfHdrReplayPool* pool, uint32_t need)
                 pool->baked_mac_cap = ncap;
                 ok = true;
             }
+            else
+            {
+                pool->arena_used = saved_used;
+            }
         }
     }
     return ok;
@@ -1662,9 +1676,19 @@ static bool wf_hr_ensure_dep_files_cold(WfHdrReplayPool* pool, uint32_t need)
     bool ok = true;
     if (pool->var_dep_file_start == NULL)
     {
-        pool->var_dep_file_start = (uint32_t*)wf_hr_alloc_cold(pool, (uint64_t)BUSTER_WF_HR_MAX_VARS * sizeof(uint32_t), 64u);
-        pool->var_dep_file_count = (uint32_t*)wf_hr_alloc_cold(pool, (uint64_t)BUSTER_WF_HR_MAX_VARS * sizeof(uint32_t), 64u);
-        ok = pool->var_dep_file_start != NULL && pool->var_dep_file_count != NULL;
+        const uint64_t saved_used = pool->arena_used;
+        uint32_t* const ns = (uint32_t*)wf_hr_alloc_cold(pool, (uint64_t)BUSTER_WF_HR_MAX_VARS * sizeof(uint32_t), 64u);
+        uint32_t* const nc = ns != NULL ? (uint32_t*)wf_hr_alloc_cold(pool, (uint64_t)BUSTER_WF_HR_MAX_VARS * sizeof(uint32_t), 64u) : NULL;
+        if (ns != NULL && nc != NULL)
+        {
+            pool->var_dep_file_start = ns;
+            pool->var_dep_file_count = nc;
+        }
+        else
+        {
+            pool->arena_used = saved_used;
+            ok = false;
+        }
     }
     if (ok && need > pool->dep_file_cap)
     {
@@ -2278,7 +2302,7 @@ static void wf_hdr_rec_dep_files_cold(WfEngine* eng, WfHdrReplayPool* pool, WfHd
     for (uint32_t seg = 0u; seg <= rec->ip_count; seg += 1u)
     {
         const uint32_t b = wf_hdr_rec_dx_seg_end(eng, rec, seg);
-        for (uint32_t di = wf_hdr_rec_dx_seg_start(rec, seg); di < b; di += 1u)
+        for (uint32_t di = wf_hdr_rec_dx_seg_start(rec, seg); eng->dep != NULL && di < b; di += 1u)
         {
             const WfDepExtra de = eng->dep->extra[di];
             wf_hdr_rec_put_dep_file_cold(eng, pool, vidx, (WfDepExtra){
@@ -2301,7 +2325,7 @@ static void wf_hdr_rec_dep_files_cold(WfEngine* eng, WfHdrReplayPool* pool, WfHd
 BUSTER_WF_COLD
 static void wf_dep_note_variant_cold(WfEngine* eng, const WfHdrReplayPool* pool, uint32_t vidx, uint32_t seg)
 {
-    const bool have_df = pool->var_dep_file_start != NULL && pool->dep_files != NULL;
+    const bool have_df = pool->var_dep_file_start != NULL && pool->var_dep_file_count != NULL && pool->dep_files != NULL;
     if (have_df)
     {
     const int32_t top = wf_dep_frame_hdr(eng, eng->inc_depth);
