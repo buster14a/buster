@@ -305,7 +305,7 @@ owner pp           WfEngine.pp_if_* WfEngine.pp_elif_resume WfEngine.pp_deferred
 owner pp           WfEngine.inc_depth WfEngine.inc_stack WfEngine.inc_cont WfEngine.inc_dir_fds WfEngine.inc_dir_misses WfEngine.inc_dir_has_bloom \
                    WfEngine.inc_dir_empty WfEngine.inc_dir_bloom WfEngine.inc_sys_start WfEngine.sys_inc_buf WfEngine.hdr_cache* WfEngine.hdr_rec* \
                    WfEngine.hdr_replay_var WfEngine.hdr_pool WfEngine.hdr_fd_* WfEngine.hdr_ino_* WfEngine.hdr_ang_* WfEngine.hdr_vfs_* WfEngine.vfs_* \
-                   WfEngine.dep_extra* WfEngine.dep_enter_* WfEngine.dep_seen_* WfEngine.dep_local WfEngine.dep_parent WfEngine.cond_* \
+                   WfEngine.dep_extra* WfEngine.dep_enter_* WfEngine.dep_seen_* WfDepBuf.* WfEngine.cond_* \
                    WfEngine.cur_dir_* WfEngine.lex_start_count WfEngine.lex_stopped_at_dir WfEngine.saw_stray
 # The structures that WfEngine, or the preamble pool's notes, hold by value.
 owner type         WfStructInfo.* WfArrayInfo.* WfFnSig.*
@@ -343,7 +343,7 @@ owner codegen      WfOptCtx.checking
 owner opt_state    WfOptCtx.cfg
 
 # C++'s state. `cxx_state` itself has the options.
-owner cxx_text     CxxUnit.dialect CxxUnit.first_query CxxUnit.kind_of_word CxxUnit.long_name_* CxxUnit.run* CxxRun.*
+owner cxx_text     CxxUnit.dialect CxxUnit.first_query CxxUnit.kind_of_word CxxUnit.run* CxxRun.*
 owner cxx_names    CxxUnit.spans CxxSpan.* CxxUnit.decl* CxxUnit.bucket*
 owner cxx_tape     CxxUnit.tape CxxUnit.open* CxxTape.*
 owner cxx_index    CxxUnit.index_refused* CxxUnit.scope* CxxUnit.use*
