@@ -3763,8 +3763,8 @@ static inline __attribute__((always_inline)) void wf_intern_number(WfEngine* eng
     {
         const __m128i raw = _mm_loadu_si128((const __m128i*)(p + 2u));
         const __m128i fold = _mm_or_si128(raw, _mm_set1_epi8(0x20));
-        const __mmask16 decimal = _mm_cmple_epu8_mask(_mm_sub_epi8(raw, _mm_set1_epi8('0')), _mm_set1_epi8(9));
-        const __mmask16 letter = _mm_cmple_epu8_mask(_mm_sub_epi8(fold, _mm_set1_epi8('a')), _mm_set1_epi8(5));
+        const __mmask16 decimal = _mm_cmplt_epu8_mask(_mm_sub_epi8(raw, _mm_set1_epi8('0')), _mm_set1_epi8(10));
+        const __mmask16 letter = _mm_cmplt_epu8_mask(_mm_sub_epi8(fold, _mm_set1_epi8('a')), _mm_set1_epi8(6));
         const uint32_t used = _bzhi_u32(~0u, len - 2u);
         spell = ((decimal | letter) & used) == used &&
                 (len < 10u || p[2] <= '7') && !wf_num_is_sign(p[len]) && tile->kind[idx] == WF_TOK_INT;
@@ -3792,7 +3792,7 @@ static inline __attribute__((always_inline)) bool wf_hex_word(const uint8_t* src
     const __m256i lengths = three ? _mm256_set1_epi32(3) : _mm256_and_si256(_mm256_i32gather_epi32((const int*)lens, ix, 1), low);
     const __m256i tags = _mm256_and_si256(_mm256_i32gather_epi32((const int*)kinds, ix, 1), low);
     const __m256i bits = _mm256_sllv_epi32(_mm256_set1_epi32(1), lengths);
-    const uint64_t end = (uint64_t)_mm_cvtsi128_si64(_mm256_cvtepi32_epi8(bits));
+    const uint64_t end = (uint64_t)_mm_cvtsi128_si64(_mm512_cvtepi32_epi8(_mm512_castsi256_si512(bits)));
     const uint64_t digits = end - UINT64_C(0x0404040404040404);
     const __m512i fold = _mm512_or_si512(bytes, _mm512_set1_epi8(0x20));
     const __mmask64 decimal = _mm512_cmple_epu8_mask(_mm512_sub_epi8(bytes, _mm512_set1_epi8('0')), _mm512_set1_epi8(9));
@@ -3800,7 +3800,8 @@ static inline __attribute__((always_inline)) bool wf_hex_word(const uint8_t* src
     const __mmask64 sign = _mm512_cmpeq_epi8_mask(bytes, _mm512_set1_epi8('+')) | _mm512_cmpeq_epi8_mask(bytes, _mm512_set1_epi8('-'));
     const __mmask8 prefix = _mm512_cmpeq_epi64_mask(_mm512_and_si512(fold, _mm512_set1_epi64(65535)), _mm512_set1_epi64(0x7830));
     const __mmask8 ints = _mm256_cmpeq_epi32_mask(tags, _mm256_set1_epi32(WF_TOK_INT));
-    const __mmask8 fit = _mm256_cmple_epu32_mask(_mm256_sub_epi32(lengths, _mm256_set1_epi32(3)), _mm256_set1_epi32(4));
+    const __m512i beyond = _mm512_castsi256_si512(_mm256_sub_epi32(lengths, _mm256_set1_epi32(3)));
+    const __mmask8 fit = (__mmask8)_mm512_cmplt_epu32_mask(beyond, _mm512_set1_epi32(5));
     const bool match = (prefix & ints & fit) == 255u && ((digits & ~(decimal | letter)) | (sign & end)) == 0u;
     if (match)
     {

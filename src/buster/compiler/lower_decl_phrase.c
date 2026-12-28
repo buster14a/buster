@@ -596,7 +596,7 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_param_tokens(const W
     const __m256i params = _mm256_loadu_si256((const __m256i*)(const void*)(kinds + ps));
     const __m256i depths = _mm256_loadu_si256((const __m256i*)(const void*)(tile->paren_depth + ps));
     const __mmask32 close = _mm256_cmpeq_epi8_mask(params, _mm256_set1_epi8(WF_TOK_RPAREN));
-    const uint32_t np = (uint32_t)_tzcnt_u32((uint32_t)_mm256_mask_testn_epi8_mask(close, depths, depths));
+    const uint32_t np = (uint32_t)_tzcnt_u32((uint32_t)_mm256_mask_cmpeq_epi8_mask(close, depths, _mm256_setzero_si256()));
     const uint32_t odd = (uint32_t)_mm256_cmpeq_epi8_mask(params, _mm256_set1_epi8((char)WF_TOK_LBRACE)) |
                          (uint32_t)_mm256_cmpeq_epi8_mask(params, _mm256_set1_epi8((char)WF_TOK_STR));
     return _bzhi_u32(odd, np) == 0u ? np : 64u;

@@ -15965,7 +15965,7 @@ static inline __attribute__((always_inline)) bool wf_ifx_order(
     const __m512i rp = _mm512_and_si512(prefix, _mm512_set1_epi64((long long)closes));
     const __m512i depth = _mm512_sub_epi64(_mm512_popcnt_epi64(lp), _mm512_popcnt_epi64(rp));
     const __mmask8 live = (__mmask8)((1u << count) - 1u);
-    const bool ok = _mm512_mask_cmpgt_epu64_mask(live, _mm512_sub_epi64(depth, ones), _mm512_set1_epi64(14)) == 0u;
+    const bool ok = _mm512_mask_cmplt_epu64_mask(live, _mm512_set1_epi64(14), _mm512_sub_epi64(depth, ones)) == 0u;
     if (ok)
     {
         const __m512i tokens = _mm512_maskz_compress_epi8(ops, k);
@@ -15977,7 +15977,7 @@ static inline __attribute__((always_inline)) bool wf_ifx_order(
         // at the first later key at or below its own. A zero key closes.
         const __m512i selectors = _mm512_srli_epi16(_mm512_and_si512(index, _mm512_set1_epi8(56)), 3);
         const __m512i rows = _mm512_permutexvar_epi8(selectors, _mm512_zextsi128_si512(key));
-        const __m512i cols = _mm512_broadcastq_epi64(key);
+        const __m512i cols = _mm512_set1_epi64(_mm_cvtsi128_si64(key));
         const uint64_t upper = _bzhi_u64(UINT64_C(0x0080c0e0f0f8fcfe), count * 8u);
         const __m128i cmp = _mm_cvtsi64_si128((long long)(upper & _mm512_cmpge_epu8_mask(rows, cols)));
         const __m128i first = _mm_and_si128(cmp, _mm_sub_epi8(_mm_setzero_si128(), cmp));
@@ -24979,7 +24979,7 @@ static uint64_t wf_pp_tag8_patch_fast(
                 const __mmask16 take = (__mmask16)(_bzhi_u32(0xffffu, n) << at);
                 const __mmask16 tail = (__mmask16)(0xffffu << (at + n));
                 picks = _mm512_mask_add_epi32(picks, take, lanes, _mm512_set1_epi32((int)(16u + src - at)));
-                picks = _mm512_mask_sub_epi32(picks, tail, picks, _mm512_set1_epi32((int)(n - 1u)));
+                picks = _mm512_mask_add_epi32(picks, tail, picks, _mm512_set1_epi32((int)(1u - n)));
             }
             while (pi != 0u);
             if (total <= 16u)

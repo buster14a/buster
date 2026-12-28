@@ -25309,7 +25309,7 @@ static inline __attribute__((always_inline)) bool wf_init_pack_words(
         const __mmask8 i64 = (__mmask8)(wide >> j);
         const __m512i bind = _mm512_mask_i32gather_epi64(imm, id, ix, eng->binds, 8);
         tags = _mm512_and_si512(tags, bind);
-        const __m512i value = _mm512_srai_epi64(_mm512_mask_slli_epi64(bind, (__mmask8)~id, raw, 32), 32);
+        const __m512i value = _mm512_srai_epi64(_mm512_mask_blend_epi64(id, _mm512_slli_epi64(raw, 32), bind), 32);
         const __m512i v = _mm512_mask_i32gather_epi64(value, i64, ix, eng->i64_pool, 8);
         const __m512i spec = _mm512_cvtepu16_epi64(_mm512_castsi512_si128(layout));
         const __m512i pos = _mm512_and_si512(spec, _mm512_set1_epi64(255));
@@ -25332,11 +25332,10 @@ static inline __m512i wf_init_expand_words(__m512i layout, uint32_t commas)
 {
     const __m256i before = _mm256_setr_epi16(0, 1, 3, 7, 15, 31, 63, 127,
                                              255, 511, 1023, 2047, 4095, 8191, 16383, 32767);
-    const __m512i bits = _mm512_mask_blend_epi16(0xffff0000u, _mm512_set1_epi16((short)commas),
-                                                 _mm512_set1_epi16((short)(commas >> 16)));
+    const __m512i bits = _mm512_inserti64x4(_mm512_set1_epi16((short)commas), _mm256_set1_epi16((short)(commas >> 16)), 1);
     const __m512i count = _mm512_popcnt_epi16(_mm512_and_si512(bits, _mm512_broadcast_i64x4(before)));
-    const __m512i prev = _mm512_set1_epi16((short)__builtin_popcount(commas & 0xffffu));
-    return _mm512_permutexvar_epi16(_mm512_mask_add_epi16(count, 0xffff0000u, count, prev), layout);
+    const __m256i prev = _mm256_set1_epi16((short)__builtin_popcount(commas & 0xffffu));
+    return _mm512_permutexvar_epi16(_mm512_add_epi16(count, _mm512_inserti64x4(_mm512_setzero_si512(), prev, 1)), layout);
 }
 
 BUSTER_WF_PRESERVE_UNLIKELY
@@ -25352,7 +25351,7 @@ static uint32_t wf_init_flat_struct_u128_rows_cold(
     const __m512i v_int8 = _mm512_set1_epi8((char)WF_TOK_INT);
     const __m512i v_i648 = _mm512_set1_epi8((char)WF_TOK_INT64);
     const uint32_t st_sh = (stride & 7u) * 8u;
-    const __m512i layout = _mm512_maskz_loadu_epi16((__mmask32)_bzhi_u32(UINT32_MAX, nf), f_sb);
+    const __m512i layout = _mm512_maskz_loadu_epi8(_bzhi_u64(UINT64_MAX, 2u * nf), f_sb);
 
     while (p + row_toks <= stop_at && idx < max_lim)
     {
@@ -25581,7 +25580,7 @@ static uint32_t wf_init_flat_struct_bitor_rows_cold(
 {
     uint32_t idx = *idx_io;
     const uint32_t st_sh = (stride & 7u) * 8u;
-    const __m512i layout = _mm512_maskz_loadu_epi16((__mmask32)_bzhi_u32(UINT32_MAX, nf), f_sb);
+    const __m512i layout = _mm512_maskz_loadu_epi8(_bzhi_u64(UINT64_MAX, 2u * nf), f_sb);
     const __m512i v_rbrace8 = _mm512_set1_epi8((char)WF_TOK_RBRACE);
     const __m512i v_ident8 = _mm512_set1_epi8((char)WF_TOK_IDENT);
     const __m512i v_int8 = _mm512_set1_epi8((char)WF_TOK_INT);
@@ -27705,7 +27704,7 @@ static bool wf_row_apply(WfEngine* eng, const WfRow* row, uint32_t p, uint32_t b
         v = _mm512_or_si512(v, upper);
     }
     const __m512i zero = _mm512_setzero_si512();
-    const __m512i boolean = _mm512_maskz_set1_epi32(_mm512_cmpneq_epi32_mask(v, zero), 1);
+    const __m512i boolean = _mm512_maskz_mov_epi32(_mm512_cmpneq_epi32_mask(v, zero), _mm512_set1_epi32(1));
     v = _mm512_mask_mov_epi32(v, truth, boolean);
     const __m512i parts = _mm512_sllv_epi32(_mm512_and_si512(v, _mm512_loadu_si512(row->mask)),
                                             _mm512_loadu_si512(row->shift));
