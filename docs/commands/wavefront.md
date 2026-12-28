@@ -129,9 +129,9 @@ second name. In a run over several files that hasn't read them all ahead, as `bu
 can also be a symbolic link to the output of a unit before it (#6541). To ask all inputs always takes 0.27 µs each on the
 9700X, 2.4% of c-testsuite's 220 files and nothing measurable on Lua's 33
 ([measured](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/jolt-comparison-2026-12-26/outputs-6532)).
-So such a run asks them once, when a file is there that isn't as long as what will be written over it and doesn't begin with the
-same eight bytes, as an older output does. It looks into at most 32 files before it asks all the same. A rebuild of the same
-sources does neither.
+So such a run asks them once, when a file is there that isn't as long as what will be written over it and is no ELF file, which no
+source is. It looks into at most 32 files before it asks all the same. A rebuild of the same sources does neither. A depfile of
+another length always asks.
 **One case is left,** and #6541 open for it: a source that is exactly as long as the output that replaces it
 is lost. The `options` suite runs it as a known failure.
 None is opened before its turn to find out, since it may be a pipe whose writer waits for an earlier object. Several files also

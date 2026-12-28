@@ -3095,20 +3095,23 @@ static void wf_read_input_names_cold(WfEngine* eng)
     }
 }
 
-// Whether the file at PATH begins with the same eight bytes as what is about to be written there: ELF's identification, or a
-// rule's target. It is an older output then. No C source begins so, and a link to it has none to lose.
+// Whether the file ST, which is at PATH, is an ELF file: an object of an earlier run then, and no source, which can't begin with
+// those bytes. It is opened again, since outputs are opened to write. A depfile's bytes are text and prove nothing.
 BUSTER_WF_COLD_END
-static bool wf_is_older_output_cold(const WfOutput* output)
+static bool wf_is_elf_file_cold(const char* path, const struct stat* st)
 {
+    static const uint8_t elf[8] = { 0x7f, 'E', 'L', 'F', 2u, 1u, 1u, 0u };
     uint8_t old[8];
-    const long fd = output->size >= sizeof(old) ? wf_sys_openat_raw(AT_FDCWD, output->path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK, 0) : -1;
-    bool same = false;
+    const long fd = wf_sys_openat_raw(AT_FDCWD, path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK, 0);
+    bool result = false;
     if (fd >= 0)
     {
-        same = wf_read_input_at((int)fd, old, sizeof(old), 0u) == (long)sizeof(old) && memcmp(old, output->bytes, sizeof(old)) == 0;
+        struct stat other;
+        const bool same = fstat((int)fd, &other) == 0 && other.st_dev == st->st_dev && other.st_ino == st->st_ino;
+        result = same && wf_read_input_at((int)fd, old, sizeof(old), 0u) == (long)sizeof(old) && memcmp(old, elf, sizeof(old)) == 0;
         (void)close((int)fd);
     }
-    return same;
+    return result;
 }
 
 // wf_may_write_over's answer when it isn't plain. ST is NULL if fstat failed.
@@ -3131,7 +3134,7 @@ static bool wf_ask_inputs_cold(WfEngine* eng, const struct stat* st, bool link, 
             {
                 // To look at one file is cheaper than to ask all inputs, unless many files have another length now.
                 eng->in_looks += 1u;
-                later = !wf_is_older_output_cold(output);
+                later = !wf_is_elf_file_cold(output->path, st);
             }
             const bool others = eng->in_file_count > 1u && (doubt || later || link || st->st_nlink > 1u);
             const bool own = eng->in_file != NULL && (doubt || (uint64_t)st->st_size == eng->src_len);
@@ -3160,8 +3163,8 @@ static bool wf_ask_inputs_cold(WfEngine* eng, const struct stat* st, bool link, 
 // file's one name only if it is called like an output, or its name or the output's is a link; in_doubt has the first two, for
 // the inputs opened so far. Those are all if the batch has read them ahead (wf_batch_preread_cold). Else a later input can be a
 // link to this output (#6541), and a pipe must not be opened early to find out. To ask them all takes 0.27 us each on the 9700X,
-// 2.4% of c-testsuite's 220 files. So that waits for a file that isn't as long as OUTPUT, what will be written, and doesn't begin
-// like it either. The output of the same source and options is as long. A source that is exactly as long as the output that
+// 2.4% of c-testsuite's 220 files. So that waits for a file that isn't as long as OUTPUT, what will be written, and is no
+// ELF file. The output of the same source and options is as long. A source that is exactly as long as the output that
 // replaces it is still lost.
 static inline __attribute__((always_inline)) bool wf_may_write_over(
     WfEngine* eng, int fd, bool link, struct stat* st, const WfOutput* output, const char* is_input, const char* may_be_input)
@@ -3359,7 +3362,7 @@ static bool wf_write_elf_file(WfEngine* eng, const char* out_path)
             if (!is_stdout && !is_fresh)
             {
                 struct stat before;
-                const WfOutput output = { .path = out_path, .bytes = eng->elf_out, .size = eng->elf_out_size };
+                const WfOutput output = { .path = out_path, .size = eng->elf_out_size };
                 ok = wf_may_write_over(eng, fd, is_link != 0u, &before, &output, "the output file is an input file", "cannot tell whether the output file is an input file");
                 cut = ok && S_ISREG(before.st_mode) && (uint64_t)before.st_size > eng->elf_out_size;
             }

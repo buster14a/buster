@@ -647,13 +647,15 @@ static void wf_dr_own_source_batches(WfFx* fx)
 // drivers ask who their inputs are once a file is there that isn't as long as what they are about to write over it.
 static void wf_dr_own_source_later(WfFx* fx)
 {
-    static const char source[] = "int get(void) { return 5; }\n";
     char opt_driver[BUSTER_WF_FX_PATH];
     snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
     const char* const drivers[3] = { fx->cc, fx->extra, opt_driver };
-    for (uint32_t i = 0u; i < 12u; i += 1u)
+    // The second text begins like the depfile that replaces it, which is no reason to give it up.
+    static const char* const sources[2] = { "int get(void) { return 5; }\n", "other.o: other.c \\\n a.h b.h\n" };
+    for (uint32_t i = 0u; i < 24u; i += 1u)
     {
-        const char* const driver = drivers[i / 4u];
+        const char* const source = sources[i / 12u];
+        const char* const driver = drivers[i / 4u % 3u];
         const bool dep = i % 2u != 0u;
         // The first unit's outputs are there from an earlier run and are as long as the new ones, so that the second unit's ask.
         const bool second = i / 2u % 2u != 0u;

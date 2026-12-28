@@ -909,7 +909,7 @@ BUSTER_WF_COLD_END static void wf_cli_dep_open_if_needed(WfCliDepWriter* w)
         else if (!w->is_fresh)
         {
             struct stat before;
-            const WfOutput output = { .path = w->path, .bytes = (const uint8_t*)w->buf, .size = w->used };
+            const WfOutput output = { .path = w->path, .size = w->used };
             w->ok = wf_may_write_over(w->eng, w->fd, is_link != 0u, &before, &output, "the depfile is an input file", "cannot tell whether the depfile is an input file");
             w->before_size = w->ok && S_ISREG(before.st_mode) ? (uint64_t)before.st_size : 0u;
         }
