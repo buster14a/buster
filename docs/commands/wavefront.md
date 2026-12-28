@@ -139,10 +139,7 @@ hide a source that is bind-mounted, as a single file, over a name of its own.
 
 **An input or header may be a pipe,** whose text ends when its writers close it, not at the first short read (#6517). An input is
 read with `pread`, which a pipe refuses, until a call gives nothing: a short one doesn't end a file either, in a file system that
-answers in pieces. That is one call more for a small file. A run over several saves it where less than a page is sure to be the
-whole file, since it comes from the page cache: on ext4, btrfs and XFS, which one `fstatfs` a directory tells. The source has to
-be in the directory's own mount and no link, which `openat2` sees to with `RESOLVE_NO_XDEV`, and no device, which `preadv2` refuses
-with `RWF_NOWAIT`. A batch that reads its inputs ahead leaves a pipe open for its
+answers in pieces. That is one call more for a small file, about 0.7% of the time of musl's 1,336 files on the 9700X. A batch that reads its inputs ahead leaves a pipe open for its
 turn, since its writer may wait for an earlier object.
 
 **Trigraphs** (#6535) are replaced under `-std=c99`, `c11` and `c17`, and not in the GNU modes, as in clang and gcc.

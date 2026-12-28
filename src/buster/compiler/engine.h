@@ -22,7 +22,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
-#include <linux/openat2.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -3834,8 +3833,6 @@ struct WfEngine
     uint32_t in_file_count;
     uint8_t in_looks; // how often wf_is_elf_file_cold was asked
     uint8_t in_doubt; // BUSTER_WF_IN_* bits: 0 if their names, as far as they have been opened, tell them from any output
-    uint8_t src_dir_whole[8];   // whether src_dir_fd's directory is in a file system whose reads wf_reads_whole_cold trusts
-    bool in_whole;              // the same for the source that was opened last
     bool in_text_done;          // the source that is being loaded has no trigraph left (#6535)
     bool in_stream;             // the source that was read last is a pipe or the like, whose text can't be read again (#6517)
     int in_stream_fd;           // such an input, opened as a batch read ahead, for its turn

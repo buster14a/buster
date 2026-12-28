@@ -3012,59 +3012,6 @@ static bool wf_batch_load_source_cold(WfEngine* eng, const char* path, const uin
     return ok;
 }
 
-// Whether a read of less than a page from a file in the file system of the directory FD has all of it. POSIX has a read of a
-// regular file stop early at its end or for a signal, and these file systems keep to that: they read through the page cache, which
-// gives what a page holds up to the file's end (filemap_read) and waits for the page uninterrupted. Any other can answer in
-// pieces, and is asked again until it gives nothing (#6517).
-BUSTER_WF_COLD
-static bool wf_reads_whole_cold(int fd)
-{
-    struct statfs fs;
-    bool result = false;
-    if (fstatfs(fd, &fs) == 0)
-    {
-        const uint64_t type = (uint64_t)fs.f_type & UINT32_MAX;
-        result = type == UINT64_C(0xef53) || type == UINT64_C(0x9123683e) || type == UINT64_C(0x58465342); // ext4, btrfs, XFS
-    }
-    return result;
-}
-
-// Opens NAME in the directory DIR_FD if it is no link and in the directory's own mount, so that both are in one file system. A
-// file can be mounted over a name on its own. An error says only that wf_open_noting_link has to try.
-static inline long wf_open_in_mount(int dir_fd, const char* name)
-{
-    const struct open_how how = { .flags = O_RDONLY | O_NOFOLLOW, .resolve = RESOLVE_NO_XDEV };
-    return wf_sys_call6(SYS_openat2, dir_fd, (long)name, (long)&how, (long)sizeof(how), 0, 0);
-}
-
-#define BUSTER_WF_RWF_NOWAIT 8 // RWF_NOWAIT, which glibc has under _GNU_SOURCE alone
-
-// The start of the source FD, which wf_open_source_cold has opened, up to CAP bytes, as wf_read_input_at reads it.
-//
-// A trusted file system can also hold a device's node, whose driver reads as it likes. RWF_NOWAIT keeps those out: the kernel
-// refuses it unless the driver says that it supports it, which those of null, zero and random do, who give all that was asked for
-// or nothing. A page that isn't in memory yet is refused as well. After a refusal the file is read as any other.
-static inline long wf_read_source_at_start(const WfEngine* eng, int fd, uint8_t* dst, uint64_t cap)
-{
-    long r = -EINTR;
-    if (eng->in_whole)
-    {
-        uint64_t want = cap;
-#if BUSTER_WF_ENABLE_TRACE
-        want = wf_test_short_read != 0u && want > wf_test_short_read ? wf_test_short_read : want; // so that a wrong trust shows
-#endif
-        const struct iovec vec = { .iov_base = dst, .iov_len = (size_t)want };
-        r = wf_sys_call6(SYS_preadv2, fd, (long)&vec, 1, 0, 0, BUSTER_WF_RWF_NOWAIT);
-    }
-    if (r <= 0 || r >= 4096)
-    {
-        const uint64_t got = r > 0 ? (uint64_t)r : 0u;
-        const long rest = got < cap ? wf_read_input_at(fd, dst + got, cap - got, got) : 0;
-        r = rest < 0 ? rest : (long)got + rest;
-    }
-    return r;
-}
-
 // NAME is a symbolic link: opens what it leads to.
 BUSTER_WF_COLD_END
 static long wf_open_link_cold(int dir_fd, const char* name, int flags, int mode, uint8_t* link)
@@ -3092,7 +3039,6 @@ static inline __attribute__((always_inline)) int wf_source_dir(WfEngine* eng, co
 {
     int dfd = -1;
     const char* const slash = strrchr(path, '/');
-    eng->in_whole = false;
     if (eng->batch_mode && slash != NULL && slash != path && slash[1] != '\0' && (size_t)(slash - path) < sizeof(eng->src_dir_path[0]))
     {
         const uint32_t dlen = (uint32_t)(slash - path);
@@ -3101,7 +3047,6 @@ static inline __attribute__((always_inline)) int wf_source_dir(WfEngine* eng, co
             if (eng->src_dir_fd[i] > 0 && eng->src_dir_len[i] == dlen && memcmp(eng->src_dir_path[i], path, dlen) == 0)
             {
                 dfd = eng->src_dir_fd[i];
-                eng->in_whole = eng->src_dir_whole[i] != 0u;
             }
         }
         if (dfd < 0)
@@ -3127,8 +3072,6 @@ static inline __attribute__((always_inline)) int wf_source_dir(WfEngine* eng, co
                 eng->src_dir_fd[slot] = dfd;
                 eng->src_dir_len[slot] = (uint16_t)dlen;
                 memcpy(eng->src_dir_path[slot], path, dlen);
-                eng->src_dir_whole[slot] = wf_reads_whole_cold(dfd) ? 1u : 0u;
-                eng->in_whole = eng->src_dir_whole[slot] != 0u;
             }
         }
         *name = dfd > 0 ? slash + 1 : *name;
@@ -3151,20 +3094,7 @@ static int wf_open_source_cold(WfEngine* eng, const char* path)
     {
         const char* name = path;
         const int dfd = wf_source_dir(eng, path, &name);
-        if (eng->in_whole)
-        {
-            const long raw = wf_open_in_mount(dfd, name);
-            fd = raw >= 0 ? (int)raw : -1;
-            eng->in_whole = raw >= 0;
-            if (BUSTER_UNLIKELY(raw == -ENOSYS || raw == -EPERM))
-            {
-                memset(eng->src_dir_whole, 0, sizeof(eng->src_dir_whole)); // a kernel before 5.6, or a filter that refuses it
-            }
-        }
-        if (fd < 0)
-        {
-            fd = wf_open_noting_link(dfd, name, O_RDONLY, 0, &eng->in_doubt);
-        }
+        fd = wf_open_noting_link(dfd, name, O_RDONLY, 0, &eng->in_doubt);
         if (fd < 0 && dfd != AT_FDCWD)
         {
             fd = wf_open_noting_link(AT_FDCWD, path, O_RDONLY, 0, &eng->in_doubt);
@@ -3190,7 +3120,7 @@ static bool wf_read_source_into_slab(WfEngine* eng, const char* path)
                 const uint32_t prev_stg = wf_perf_push(eng, WF_STG_READ);
                 wf_unmap_source(eng);
                 // #5247 Part 1: read up to 64 KiB directly without fstat; >99% of musl/Lua TUs finish in one call.
-                const long raw = wf_read_source_at_start(eng, fd, eng->src_arena, 65536u);
+                const long raw = wf_read_input_at(fd, eng->src_arena, 65536u, 0u);
                 if (raw >= 0 && raw < 65536)
                 {
                     const uint64_t sz = (uint64_t)raw;
@@ -8679,7 +8609,7 @@ static bool wf_batch_read_one_cold(WfEngine* eng, const char* path, uint8_t* dst
         if (fd >= 0)
         {
             const uint32_t first_cap = max_read < 65536u ? max_read : 65536u;
-            const long raw = wf_read_source_at_start(eng, fd, dst, first_cap);
+            const long raw = wf_read_input_at(fd, dst, first_cap, 0u);
             if (raw >= 0 && (uint32_t)raw < first_cap)
             {
                 sz = (uint32_t)raw;

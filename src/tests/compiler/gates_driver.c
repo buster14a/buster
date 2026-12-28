@@ -2879,9 +2879,8 @@ static void wf_dr_descriptors(WfFx* fx)
     }
 }
 
-// Whether a short read ends a source (#6517). buster-wf's --short-read cuts every one, as a file system that answers in pieces does,
-// so a source of three pieces only compiles if the driver doesn't trust the directory it is in: when it is a link, and when it is
-// a file that is mounted there on its own. In the directory itself it does, and the first piece alone makes the object.
+// A short read ends no source, whatever it is (#6517). buster-wf's --short-read cuts every one, as a file system that answers in
+// pieces does: of a file, a link, and a file that is mounted over a name on its own.
 static void wf_dr_short_reads(WfFx* fx)
 {
     static const char start[] = "int first(void) { return 3; }\n";
@@ -2889,10 +2888,7 @@ static void wf_dr_short_reads(WfFx* fx)
     const char* const directory = "/var/tmp";
     char made[64], source[96], target[96];
     snprintf(made, sizeof(made), "%s/wf_short_XXXXXX", directory);
-    struct statfs fs;
-    const bool ready = statfs(directory, &fs) == 0 && mkdtemp(made) != NULL;
-    const uint32_t type = ready ? (uint32_t)fs.f_type : 0u;
-    const bool trusted = type == 0xef53u || type == 0x9123683eu || type == 0x58465342u; // ext4, btrfs, XFS
+    const bool ready = mkdtemp(made) != NULL;
     wf_dr_fresh(fx, "short");
     wf_dr_write_filled(fx, "short/whole.c", start, ' ', 2000u, "\nint get(void) { return 73; }\n");
     snprintf(source, sizeof(source), "%s/b.c", made);
@@ -2903,10 +2899,6 @@ static void wf_dr_short_reads(WfFx* fx)
     }
     else
     {
-        if (!trusted)
-        {
-            printf("note: %s is in no file system whose short reads the drivers trust\n", directory);
-        }
         wf_fx_need(fx, wf_write_text(target, "int a(void) { return 1; }\n") ? 0 : 1, target);
         for (uint32_t kind = 0u; kind < 3u; kind += 1u)
         {
@@ -2939,7 +2931,7 @@ static void wf_dr_short_reads(WfFx* fx)
             int status = 0;
             const int rc = child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) ? WEXITSTATUS(status) : -1;
             const char* const value = rc == 0 ? wf_dr_linked(fx, "short/b.o") : "-";
-            const bool right = kind == 0u && trusted ? rc == 0 && strcmp(value, "no link") == 0 : rc == 0 && strcmp(value, "73") == 0;
+            const bool right = rc == 0 && strcmp(value, "73") == 0;
             if (kind == 2u && rc == 125)
             {
                 printf("note: this host allows no mount, so a mounted source isn't tried\n");
