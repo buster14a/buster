@@ -836,6 +836,27 @@ static size_t wf_vl_stem(const char* name)
     return n - (crlf ? 5u : (blank ? 6u : 0u));
 }
 
+// For the batch suite: all value units that are files, in one process, where each is a neighbour of the others: in this order, backwards
+// and shuffled, with the headers on demand and in full (buster-wf --check-batch).
+static void wf_vl_one_batch(WfFx* fx)
+{
+    static char sources[BUSTER_WF_FX_COUNT(wf_vl_units)][BUSTER_WF_FX_PATH];
+    const char* argv[BUSTER_WF_FX_COUNT(wf_vl_units) + 5u] = { fx->extra, "--check-batch", "-w", "-c" };
+    uint32_t count = 0u;
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(wf_vl_units); i += 1u)
+    {
+        const char* const name = wf_vl_units[i].name;
+        if (wf_vl_stem(name) == strlen(name))
+        {
+            snprintf(sources[count], sizeof(sources[count]), "%s/src/samples/compiler/values/%s.c", fx->repo, name);
+            argv[4u + count] = sources[count];
+            count += 1u;
+        }
+    }
+    const bool ran = wf_fx_need(fx, wf_run_proc((char* const*)argv, NULL, NULL, fx->log, fx->log, NULL, 0u, BUSTER_WF_FX_TIMEOUT), "the value units as one batch");
+    printf("batch of all value units: %u failures over %u units\n", ran ? 0u : 1u, count);
+}
+
 // Where the unit's source is: with CR LF line ends, or blanks behind its splices' backslashes, it was written to the shared directory.
 static const char* wf_vl_unit_source(const WfFx* fx, const char* name)
 {

@@ -3333,6 +3333,8 @@ static void wf_fx_batch_dense(WfFx* fx)
     }
 }
 
+static void wf_vl_one_batch(WfFx* fx);
+
 static void wf_fx_batches_run(WfFx* fx)
 {
     char wf[PATH_MAX];
@@ -3360,6 +3362,7 @@ static void wf_fx_batches_run(WfFx* fx)
         wf_fx_batch_stray(fx);
         wf_fx_batch_large(fx);
         wf_fx_batch_dense(fx);
+        wf_vl_one_batch(fx);
     }
     printf("batch fixtures: %u failures\n", fx->bad);
 }
