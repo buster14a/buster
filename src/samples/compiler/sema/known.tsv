@@ -122,7 +122,7 @@
 #5564	T4	redecl	int x();	block	accepted	int x;	extern int x;	static int x;	int x = 1;	static int x = 1;	long x;	extern long x;	const int x;	extern _Thread_local int x;	static _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	static int x(void);	int x(float);	long x(void);	typedef int x;	typedef long x;	enum { x };
 #5564	T4	redecl	int x();	inner-block	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	static int x(void);	int x(float);	long x(void);
 #5564	T4	redecl	int x();	file-then-block	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	static int x(void);	int x(float);	long x(void);
-#5564	T4	redecl	int x();	block-then-file	accepted	*
+#5564	T4	redecl	int x();	block-then-file	accepted	static int x(void);	static int x(void) { return 1; }	int x(float);	long x(void);
 #5564	T4	redecl	int x();	two-functions	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	static int x(void);	int x(float);	long x(void);
 #5564	T4	redecl	int x(int);	block	accepted	int x;	extern int x;	static int x;	int x = 1;	static int x = 1;	long x;	extern long x;	const int x;	extern _Thread_local int x;	static _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	static int x(void);	int x(float);	long x(void);	const int x(void);	typedef int x;	typedef long x;	enum { x };
 #5564	T4	redecl	int x(int);	inner-block	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	static int x(void);	int x(float);	long x(void);	const int x(void);

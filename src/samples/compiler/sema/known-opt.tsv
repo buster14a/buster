@@ -54,3 +54,4 @@
 #6202	T4	redecl	const int x(void);	block-then-file	accepted	*
 #5564	-	run	fp	accepted	row-element
 #5564	-	run	one ? fp : (void *)0	accepted	row-element
+#6202	T4	redecl	int x();	block-then-file	accepted	*
