@@ -1610,12 +1610,12 @@ static const char* const wf_build_logs[BUSTER_WF_BUILD_COUNT] = {
 #define BUSTER_WF_PROGRAM_GATES "self,tile,ctest,sqlite,lua,musl,rad,skip"
 static const char* const wf_build_users[BUSTER_WF_BUILD_COUNT] = {
     BUSTER_WF_PROGRAM_GATES,
-    BUSTER_WF_PROGRAM_GATES ",libraries,objcheck,calls,tsan,csmith,equiv,number,gen",
+    BUSTER_WF_PROGRAM_GATES ",libraries,objcheck,tokfuzz,calls,tsan,csmith,equiv,number,gen",
     "san",
     "self,ctest,sqlite,lua,musl,rad,libraries",
     "msan",
     "tsan",
-    "self,ctest,sqlite,lua,musl,rad,libraries,objcheck,calls,csmith,equiv,number,gen",
+    "self,ctest,sqlite,lua,musl,rad,libraries,objcheck,tokfuzz,calls,csmith,equiv,number,gen",
     "opt",
     "san",
     "opt",
@@ -1638,7 +1638,7 @@ static const char* const wf_build_users[BUSTER_WF_BUILD_COUNT] = {
     "number",
 };
 static const char* const wf_gate_names[] = {
-    "all", "build", "self", "tile", "ctest", "sqlite", "lua", "musl", "rad", "libraries", "skip", "objcheck", "opt", "san", "cxx", "calls", "msan", "tsan", "csmith", "equiv", "number", "gen",
+    "all", "build", "self", "tile", "ctest", "sqlite", "lua", "musl", "rad", "libraries", "skip", "tokfuzz", "objcheck", "opt", "san", "cxx", "calls", "msan", "tsan", "csmith", "equiv", "number", "gen",
 };
 #define BUSTER_WF_GATE_NAMES (sizeof(wf_gate_names) / sizeof(wf_gate_names[0]))
 
@@ -6200,6 +6200,7 @@ static bool wf_gate_opt_corpora(const WfGateCfg* cfg, pid_t* exec, const char* e
 #include "gates_equiv.c"
 #include "gates_number.c"
 #include "gates_cxx.c"
+#include "gates_tokfuzz.c"
 
 // ---------------------------------------------------------------------------
 // Gate 11: the optimizing compiler's wf_opt_* suites (#5966), which need none of the programs the gates before it run
@@ -6768,7 +6769,7 @@ static bool wf_inputs_present(WfGateCfg* cfg, bool rad_system)
     const bool tsan = wf_gate_selected(cfg, "tsan");
     const bool skip = wf_gate_selected(cfg, "skip");
     const bool opt = wf_gate_selected(cfg, "opt");
-    const bool objects = wf_gate_selected(cfg, "objcheck") || wf_gate_selected(cfg, "equiv") || wf_gate_selected(cfg, "number");
+    const bool objects = wf_gate_selected(cfg, "objcheck") || wf_gate_selected(cfg, "equiv") || wf_gate_selected(cfg, "number") || wf_gate_selected(cfg, "tokfuzz");
     const bool rad = wf_gate_selected(cfg, "rad") || tile || opt || san || tsan || objects;
     char path[PATH_MAX + 64];
     static const char* const scripts[5] = { "arithmetic", "calls", "closures", "strings", "tables" };
@@ -7225,6 +7226,7 @@ static int wf_gates_main(int argc, char** argv)
             { "rad", wf_gate_rad, true },
             { "libraries", wf_gate_libraries, true },
             { "skip", wf_gate_skip, true },
+            { "tokfuzz", wf_gate_tokfuzz, true },
             { "objcheck", wf_gate_objcheck, false },
             { "opt", wf_gate_opt, false },
             { "san", wf_gate_san, false },
