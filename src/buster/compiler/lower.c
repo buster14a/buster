@@ -13279,9 +13279,11 @@ static WfVal wf_eval_builtin_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit
                                                 {
                                                     const WfVal ap = wf_lower_expr_slice_ex(eng, arg_s, comma, dst_reg, outer_live);
                                                     uint32_t arg_ty = wf_ty_scalar(2u, false);
-                                                    if (comma < end_p)
+                                                    // Without this, a subscript of a bad call is what gets reported (#6062).
+                                                    if (comma < end_p && wf_parse_type_name_cold(eng, comma + 1u, end_p + 1u, &arg_ty) != end_p + 1u &&
+                                                        wf_checks_on(eng))
                                                     {
-                                                        (void)wf_parse_type_name_cold(eng, comma + 1u, end_p + 1u, &arg_ty);
+                                                        wf_fail_cold(eng, "expected a type name in va_arg");
                                                     }
                                                     wf_check_object_type(eng, arg_ty, BUSTER_WF_INCOMPLETE_ARGUMENT);
                                                     result = wf_emit_va_arg_cold(eng, ap, arg_ty, dst_reg);
@@ -13306,6 +13308,20 @@ static WfVal wf_eval_builtin_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit
         }
     }
     return result;
+}
+
+// C17 6.5.2.1p1: one operand of a subscript is a pointer, and GNU C's `v[i]` takes a vector in front of the brackets alone
+// (#6062). t cannot be what stands between them when the operand before them is neither. Only a vector or a plain number
+// is refused: the type of an element of an array of function pointers need not say that it is a pointer.
+BUSTER_WF_PRESERVE_TAIL_COLD
+static void wf_check_subscript_index_cold(WfEngine* eng, uint32_t t)
+{
+    const bool plain = (t & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID | BUSTER_WF_TY_COMPLEX_ARR)) == 0u &&
+                       !wf_ty_is_fnptr(t);
+    if ((plain || wf_ty_is_vector(eng, t)) && wf_checks_on(eng))
+    {
+        wf_fail_cold(eng, "subscripted value is not an array, pointer or vector");
+    }
 }
 
 // Compact out-of-line complex `[expr]` array indexing helper (preserve_all -> zero caller spills!).
@@ -13363,6 +13379,10 @@ static WfVal wf_emit_index_complex(WfEngine* eng, WfVal base_v, uint32_t idx_s, 
         base_v = idx_v;
         idx_v = tmp;
         bty = wf_val_type(base_v);
+    }
+    if ((bty & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == 0u && !index_first && !wf_ty_is_vector(eng, bty))
+    {
+        wf_check_subscript_index_cold(eng, wf_val_type(idx_v));
     }
     // A constant pointer has no register until it is loaded (#5590).
     if ((base_v & (BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_IMM)) == BUSTER_WF_VAL_IMM && (bty & BUSTER_WF_TY_PTR_MASK) != 0u)
@@ -18518,6 +18538,7 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
                 else if (k == WF_TOK_RBRACKET && q == fstk[top].post_s)
                 {
                     str_bytes = 0u;
+                    wf_check_subscript_index_cold(eng, x.type.word);
                     wf_expr_steps_cold(eng, x.type);
                     x = wf_expr_deref(eng, x);
                     q += 1u;
