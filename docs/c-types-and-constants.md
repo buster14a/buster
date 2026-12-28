@@ -846,7 +846,9 @@ only then:
   (`wf_check_defined_once_cold`) at the end of a unit that has a definition behind another declaration.
 - **An old-style definition** has no prototype, but one behind it has to agree with its parameters (C17 6.7.6.3p15). So the
   function's signature keeps the words of all of them, and a binding with the number `BUSTER_WF_FUNC_NO_PARAMS_SIG` says that a
-  definition's list was empty, up to the next `f()`.
+  definition's list was empty.
+- **Looser than C17 in one place:** `int f() { ... } int f(); int f(int);` breaks 6.7p4, but clang and gcc both forget the
+  definition's list at the `f()`. So we do, too, by the next rule.
 - **What counts as an error is what both clang and gcc refuse.** Where they differ, C17 decides, and otherwise the unit is
   accepted: `static` behind a declaration that is only `inline`, and a `gnu_inline` body beside another.
 

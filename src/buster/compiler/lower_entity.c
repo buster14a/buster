@@ -163,8 +163,7 @@ struct WfFnParams
     uint32_t count;
     bool variadic;
     bool open;       // no prototype
-    bool listed;     // then: a definition gave the names of its count parameters
-    uint32_t passed; // then: how many of them have words, which are those of the arguments. All, or none without room for them
+    bool listed;     // then: a definition gave the names of its count parameters, whose words are those of the arguments
 };
 
 // The parameters that the binding b of a function has, whose prototype doesn't wait to be read.
@@ -174,7 +173,6 @@ static void wf_fn_params_of_bind_cold(const WfEngine* eng, WfBind b, WfFnParams*
     const uint32_t number = wf_bind_fn_call_sig(b);
     const WfFnSig* const sig = number != 0u && number <= eng->fn_sig_count ? &eng->fn_sigs[number] : NULL;
     out->count = 0u;
-    out->passed = 0u;
     out->listed = false;
     out->variadic = false;
     out->open = wf_bind_fn_is_open(eng, b);
@@ -184,14 +182,11 @@ static void wf_fn_params_of_bind_cold(const WfEngine* eng, WfBind b, WfFnParams*
         if (sig != NULL && (sig->abi_meta & BUSTER_WF_SIG_META_OLD_STYLE) != 0u)
         {
             const uint32_t count = sig->param_words[0];
-            const uint32_t at = sig->param_words[1];
-            const bool apart = count >= BUSTER_WF_SIG_INLINE_PARAMS;
             out->listed = true;
             out->count = count;
-            out->passed = apart && at == 0u ? 0u : count;
-            for (uint32_t i = 0u; i < out->passed; i += 1u)
+            for (uint32_t i = 0u; i < count; i += 1u)
             {
-                out->words[i] = apart ? eng->fn_sig_ext_words[at + i] : sig->param_words[i + 1u];
+                out->words[i] = count >= BUSTER_WF_SIG_INLINE_PARAMS ? eng->fn_sig_ext_words[sig->param_words[1] + i] : sig->param_words[i + 1u];
             }
         }
     }
@@ -220,29 +215,29 @@ static WfType wf_type_of_promoted_argument(WfEngine* eng, WfType t)
 
 // Keeps what the old-style definition of the function id, whose binding has a signature without a prototype, says of its parameters.
 // Its callers don't know it, but a prototype behind it has to agree (C17 6.7.6.3p15). The signature has their number, and their words
-// too if they fit; else those stand behind the longer signatures' at an index that it has, which is never 0.
+// too if they fit; else those stand behind the longer signatures' at an index that it has. Without room for them the unit fails, as it does
+// for a long prototype.
 BUSTER_WF_PRESERVE_COLD
 static void wf_keep_old_style_cold(WfEngine* eng, uint32_t id, const uint32_t* types, const uint32_t* idents, uint32_t count)
 {
     const uint32_t number = wf_bind_fn_call_sig(eng->binds[id]);
-    if (number != 0u && number <= eng->fn_sig_count)
+    const bool apart = count >= BUSTER_WF_SIG_INLINE_PARAMS;
+    if (apart && !(wf_fn_sig_ext_ensure_cold(eng) && eng->fn_sig_ext_used + count <= eng->fn_sig_ext_cap))
+    {
+        wf_fail_cold(eng, BUSTER_WF_NO_SIG_ROOM);
+    }
+    else if (number != 0u && number <= eng->fn_sig_count)
     {
         WfFnSig* const sig = &eng->fn_sigs[number];
-        uint32_t* kept = sig->param_words + 1u;
+        uint32_t* const kept = apart ? eng->fn_sig_ext_words + eng->fn_sig_ext_used : sig->param_words + 1u;
         sig->abi_meta |= BUSTER_WF_SIG_META_OLD_STYLE;
         sig->param_words[0] = count;
-        if (count >= BUSTER_WF_SIG_INLINE_PARAMS)
+        if (apart)
         {
-            kept = NULL;
-            if (wf_fn_sig_ext_ensure_cold(eng) && eng->fn_sig_ext_used + 1u + count <= eng->fn_sig_ext_cap)
-            {
-                const uint32_t at = eng->fn_sig_ext_used != 0u ? eng->fn_sig_ext_used : 1u;
-                kept = eng->fn_sig_ext_words + at;
-                eng->fn_sig_ext_used = at + count;
-            }
-            sig->param_words[1] = kept != NULL ? (uint32_t)(kept - eng->fn_sig_ext_words) : 0u;
+            sig->param_words[1] = eng->fn_sig_ext_used;
+            eng->fn_sig_ext_used += count;
         }
-        for (uint32_t i = 0u; kept != NULL && i < count; i += 1u)
+        for (uint32_t i = 0u; i < count; i += 1u)
         {
             const WfType t = wf_type_plain(eng, wf_type_make(types[i], (WfTypeCode)(idents[i] >> BUSTER_WF_PARAM_CODE_SHIFT)));
             kept[i] = wf_param_word(eng, wf_type_of_promoted_argument(eng, t));
@@ -265,7 +260,8 @@ static void wf_keep_no_params_cold(WfEngine* eng, uint32_t id)
     }
 }
 
-// `int f();` behind that definition. clang and gcc take any prototype behind the two, and so does the binding from here on.
+// `int f();` behind that definition. For C17 a prototype behind the two still has to take no parameters. clang and gcc forget it there, and
+// so does the binding from here on, since a unit that both compile isn't refused.
 BUSTER_WF_PRESERVE_COLD
 static void wf_forget_no_params_cold(WfEngine* eng, uint32_t id)
 {
@@ -291,7 +287,7 @@ static bool wf_fn_params_match_cold(WfEngine* eng, const WfFnParams* a, const Wf
     if (a->open && !b->open && !old_style && a->listed)
     {
         match = a->count == b->count && !b->variadic;
-        for (uint32_t i = 0u; match && i < a->passed; i += 1u)
+        for (uint32_t i = 0u; match && i < a->count; i += 1u)
         {
             match = wf_type_compatible(eng, wf_param_word_full(eng, a->words[i]), wf_param_word_full(eng, b->words[i]));
         }

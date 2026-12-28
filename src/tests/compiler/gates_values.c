@@ -3460,6 +3460,53 @@ static void wf_vl_too_deep(WfFx* fx, FILE* fp, const char* label, const char* me
     }
 }
 
+// Old-style definitions with 64 parameters each. 1,000 of them leave room in the table of the longer lists, and 1,024 fill it: one whose types
+// can't be kept fails the unit, since a prototype behind it couldn't be compared.
+static void wf_vl_old_style_room(WfFx* fx)
+{
+    static const struct
+    {
+        const char* last;
+        const char* message;
+        uint32_t count;
+    } cases[3] = { { "int", NULL, 1000u }, { "double", "'f' is declared again with another type", 1000u }, { "double", "function signature overflow allocation failed", 1024u } };
+    for (uint32_t i = 0u; i < 3u; i += 1u)
+    {
+        char label[128];
+        FILE* const fp = wf_vl_open_deep(fx);
+        snprintf(label, sizeof(label), "%u old-style definitions, then one with 8 parameters and a prototype with a last %s", cases[i].count, cases[i].last);
+        for (uint32_t k = 0u; fp != NULL && k < cases[i].count; k += 1u)
+        {
+            fprintf(fp, "int k%u(", k);
+            for (uint32_t a = 0u; a < 64u; a += 1u)
+            {
+                fprintf(fp, "%sa%u", a != 0u ? ", " : "", a);
+            }
+            fputs(") int a0", fp);
+            for (uint32_t a = 1u; a < 64u; a += 1u)
+            {
+                fprintf(fp, ", a%u", a);
+            }
+            fputs("; { return a0; }\n", fp);
+        }
+        if (fp != NULL)
+        {
+            fprintf(fp, "int f(a, b, c, d, e, g, h, i) int a, b, c, d, e, g, h, i; { return i; }\nint f(int, int, int, int, int, int, int, %s);\n", cases[i].last);
+            fclose(fp);
+            wf_vl_clang(fx, label, wf_dr_at(fx, "deep.c"), NULL, cases[i].message == NULL);
+            if (cases[i].message != NULL)
+            {
+                wf_vl_refuse(fx, label, wf_dr_at(fx, "deep.c"), NULL, NULL, cases[i].message, NULL, 0u);
+            }
+            else if (BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-w", "-c", wf_dr_at(fx, "deep.c"), "-o", wf_dr_at(fx, "deep.o")) != 0)
+            {
+                wf_fx_fail(fx, "%s: refused:", label);
+                wf_fx_print_file(fx->log);
+            }
+        }
+    }
+}
+
 static void wf_vl_depths(WfFx* fx)
 {
     static const uint32_t parens[7] = { 256u, 257u, 300u, 511u, 512u, 513u, 1000u };
@@ -5360,6 +5407,7 @@ static WfVlCheck* const wf_vl_checks[] = {
     wf_vl_call_edge_48,
     wf_vl_call_edge_64,
     wf_vl_depths,
+    wf_vl_old_style_room,
     wf_vl_braces,
     wf_vl_number_errors,
     wf_vl_modes,

@@ -2627,6 +2627,7 @@ _Static_assert(BUSTER_WF_MAX_PARAMS >= 1u && BUSTER_WF_MAX_PARAMS <= 64u,
 // Of a function without a prototype whose old-style definition was read: param_words has how many parameters that has, and
 // then their words as an argument passes them, or, for BUSTER_WF_SIG_INLINE_PARAMS and more, where those stand in fn_sig_ext_words.
 #define BUSTER_WF_SIG_META_OLD_STYLE UINT8_C(0x80)
+#define BUSTER_WF_NO_SIG_ROOM "function signature overflow allocation failed"
 
 typedef struct WfFnSig WfFnSig;
 struct WfFnSig
@@ -6193,7 +6194,7 @@ static void wf_fn_sig_set_params_cold(WfEngine* eng, WfFnSig* sig, const uint32_
         const uint32_t extra = nparams - BUSTER_WF_SIG_INLINE_PARAMS;
         if (!wf_fn_sig_ext_ensure_cold(eng) || eng->fn_sig_ext_used + extra > eng->fn_sig_ext_cap)
         {
-            wf_fail_cold(eng, "function signature overflow allocation failed");
+            wf_fail_cold(eng, BUSTER_WF_NO_SIG_ROOM);
             done = true;
         }
         if (!done)
