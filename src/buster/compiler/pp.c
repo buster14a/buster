@@ -26146,12 +26146,31 @@ static void wf_pp_seed_cli_predefs_cold(WfEngine* eng)
         {
             const char* const d = eng->cli_defines[i];
             const char* const eq = strchr(d, '=');
-            char line[1024];
             const char* const value = eq != NULL ? eq + 1 : "1";
-            uint32_t used = wf_str_put(line, (uint32_t)sizeof(line), 0u, d, eq != NULL ? (uint32_t)(eq - d) : (uint32_t)strlen(d));
-            used = wf_str_put(line, (uint32_t)sizeof(line), used, " ", 1u);
-            (void)wf_str_put(line, (uint32_t)sizeof(line), used, value, (uint32_t)strlen(value));
-            wf_pp_define_cstr_line_cold(eng, line);
+            const uint32_t name_len = eq != NULL ? (uint32_t)(eq - d) : (uint32_t)strlen(d);
+            const uint32_t value_len = (uint32_t)strlen(value);
+            // A definition may be as long as an argument, 128 KiB on Linux. A long one is put together in the arena (#6575).
+            uint8_t near_line[1024u + BUSTER_WF_SRC_PAD];
+            uint8_t* line = near_line;
+            const uint64_t length = (uint64_t)name_len + 1u + value_len;
+            if (length >= 1024u)
+            {
+                const uint32_t room = length < BUSTER_WF_VFS_ARENA_BASE ? (uint32_t)length + BUSTER_WF_SRC_PAD : BUSTER_WF_VFS_ARENA_BASE;
+                const uint32_t at = wf_vfs_arena_alloc_cold(eng, room, 64u);
+                line = eng->src_arena + at;
+                if (at == 0u)
+                {
+                    wf_fail_cold(eng, "no memory for a -D definition");
+                }
+            }
+            if (!eng->failed)
+            {
+                memcpy(line, d, name_len);
+                line[name_len] = ' ';
+                memcpy(line + name_len + 1u, value, value_len);
+                memset(line + length, 0, BUSTER_WF_SRC_PAD);
+                wf_pp_define_cstr_line_cold(eng, (const char*)line);
+            }
         }
 
         // Apply CLI -U undefines:

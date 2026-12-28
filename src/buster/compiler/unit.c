@@ -3600,7 +3600,7 @@ static void wf_promote_heavy_unity_cold(WfEngine* eng)
 BUSTER_WF_COLD
 static void wf_push_cli_include_cold(WfEngine* eng, const char* name)
 {
-    char resolved[1024];
+    char resolved[4096]; // the longest path that opens: a cut one could name another file
     uint32_t dir_idx = UINT32_MAX;
     const char* path = name;
     bool found = access(name, R_OK) == 0 && !wf_pp_is_directory_cold(name);

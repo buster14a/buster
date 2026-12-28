@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // The fixture suites of the drivers' command line (#5301, #5324, #5992), against clang where it decides, which
-// tests/compiler/gates_fixtures.c includes: `options` (sections 2 to 5) and `driver` (6 to 11). Both take EXTRA, a
+// tests/compiler/gates_fixtures.c includes: `options` (sections 2 to 5) and `driver` (6 to 12). Both take EXTRA, a
 // buster-wf, and find buster-opt beside BUSTER_WF_CC. They write their units in the temporary directory, where every
 // command runs:
 // a path here is relative to it.
@@ -955,6 +955,83 @@ static void wf_dr_bench_front(WfFx* fx)
     }
 }
 
+// A -D definition of any length (#6575), around the 1,024 bytes that the drivers cut it at once and up to the longest argument
+// that Linux takes. Its last operation has to arrive, as a macro and as one with a parameter, and -U removes a long name.
+static void wf_dr_long_definitions(WfFx* fx)
+{
+    static const uint32_t lengths[] = { 1021u, 1022u, 1023u, 1024u, 1025u, 1026u, 4097u, 65535u, 65537u, 131069u };
+    const uint32_t most = 131072u;
+    char* const text = (char*)malloc(2u * most);
+    char opt_driver[BUSTER_WF_FX_PATH];
+    snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
+    const char* const drivers[3] = { fx->cc, fx->extra, opt_driver };
+    wf_dr_write(fx, "long.c", "int get(void) { return VALUE; }\n");
+    wf_dr_write(fx, "long_call.c", "int get(void) { return VALUE(5); }\n");
+    wf_fx_need(fx, text != NULL ? 0 : 1, "memory");
+    for (uint32_t i = 0u; i < 6u * BUSTER_WF_FX_COUNT(lengths) && text != NULL; i += 1u)
+    {
+        const char* const driver = drivers[i / 2u % 3u];
+        const bool call = i % 2u != 0u;
+        const uint32_t length = lengths[i / 6u]; // of "NAME replacement", without the -D
+        uint32_t n = (uint32_t)sprintf(text, "%s", call ? "-DVALUE(x)=x" : "-DVALUE=1");
+        while (n + 4u <= length + 2u)
+        {
+            memcpy(text + n, "+0", 2u);
+            n += 2u;
+        }
+        memset(text + n, ' ', length + 2u - n);
+        memcpy(text + length, "+6", 3u);
+        const char* const argv[] = { driver, "-std=c17", text, "-c", call ? "long_call.c" : "long.c", "-o", "run/long.o", NULL };
+        (void)unlink(wf_dr_at(fx, "run/long.o"));
+        const int rc = wf_run_proc((char* const*)argv, fx->out, NULL, fx->log, fx->log, NULL, 0u, BUSTER_WF_FX_TIMEOUT);
+        const char* const value = rc == 0 ? wf_dr_linked(fx, "run/long.o") : "-";
+        if (strcmp(value, call ? "11" : "7") != 0)
+        {
+            wf_fx_fail(fx, "%s: a -D definition of %u bytes%s gives %s (exit %d)", wf_dr_name(driver), length, call ? " with a parameter" : "", value, rc);
+        }
+    }
+    for (uint32_t i = 0u; i < 3u && text != NULL; i += 1u)
+    {
+        char* const removal = text + most;
+        uint32_t n = (uint32_t)sprintf(text, "-D");
+        memset(text + n, 'a', 3000u);
+        memcpy(text + n + 3000u, "=7", 3u);
+        sprintf(removal, "-U%.*s", 3000, text + n);
+        FILE* const fp = fopen(wf_dr_at(fx, "long_name.c"), "w");
+        const int written = fp != NULL ? fprintf(fp, "#ifdef %s\nint get(void) { return %s; }\n#else\nint get(void) { return 3; }\n#endif\n", removal + 2, removal + 2) : -1;
+        wf_fx_need(fx, written > 0 && fclose(fp) == 0 ? 0 : 1, "long_name.c");
+        for (uint32_t k = 0u; k < 2u; k += 1u)
+        {
+            const char* const argv[] = { drivers[i], text, k != 0u ? removal : "-w", "-c", "long_name.c", "-o", "run/long.o", NULL };
+            const int rc = wf_run_proc((char* const*)argv, fx->out, NULL, fx->log, fx->log, NULL, 0u, BUSTER_WF_FX_TIMEOUT);
+            const char* const value = rc == 0 ? wf_dr_linked(fx, "run/long.o") : "-";
+            if (strcmp(value, k != 0u ? "3" : "7") != 0)
+            {
+                wf_fx_fail(fx, "%s: a name of 3,000 bytes with -D%s gives %s (exit %d)", wf_dr_name(drivers[i]), k != 0u ? " and -U" : "", value, rc);
+            }
+        }
+    }
+    // -include finds a file whose whole path is longer than 1,024 bytes.
+    char deep[1400];
+    uint32_t used = (uint32_t)sprintf(deep, "deep");
+    for (uint32_t i = 0u; i < 6u; i += 1u)
+    {
+        memset(deep + used, 'd', 200u);
+        deep[used] = '/';
+        used += 200u;
+    }
+    deep[used] = '\0';
+    wf_dr_mkdir(fx, deep);
+    char header[1500];
+    snprintf(header, sizeof(header), "%s/far.h", deep);
+    wf_dr_write(fx, header, "#define FAR 8\n");
+    wf_dr_write(fx, "far.c", "int get(void) { return FAR; }\n");
+    char arguments[1600];
+    snprintf(arguments, sizeof(arguments), "-I%s -include far.h far.c", deep);
+    wf_dr_same_value(fx, arguments, "8");
+    free(text);
+}
+
 static void wf_dr_options(WfFx* fx)
 {
     if (wf_dr_start(fx))
@@ -967,6 +1044,7 @@ static void wf_dr_options(WfFx* fx)
         wf_dr_own_source_pipe(fx);
         wf_dr_own_source_unknown(fx);
         wf_dr_accepted(fx);
+        wf_dr_long_definitions(fx);
         wf_dr_literal_operands(fx);
         wf_dr_host_tier(fx);
         wf_dr_bench_front(fx);
@@ -2399,7 +2477,7 @@ static void wf_dr_manifest_failures(WfFx* fx)
 }
 
 // ---------------------------------------------------------------------------
-// 11. driver: GNU Make, and the suite
+// 11. driver: GNU Make
 // ---------------------------------------------------------------------------
 
 // GNU Make $(file >>manifest) replay: a clean build, a header edit that rebuilds only its dependents, and a no-op that writes no
@@ -2474,6 +2552,10 @@ static void wf_dr_make(WfFx* fx)
         wf_dr_need_absent(fx, "make with nothing to do", "mk/report.bin");
     }
 }
+
+// ---------------------------------------------------------------------------
+// 12. driver: the suite
+// ---------------------------------------------------------------------------
 
 static void wf_dr_driver(WfFx* fx)
 {
