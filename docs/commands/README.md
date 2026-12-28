@@ -52,6 +52,7 @@ table are entry points, not an exhaustive list of every subtest or flag.
 | `benchmark-link` | `link_benchmark.c` | [link-benchmark](link-benchmark.md) |
 | `wf_bench --linker` (a linker change against its base) | `src/buster/tools/dev/bench_linker.c` | [linker-comparison](linker-comparison.md) |
 | `fetch-suite` (the inputs of mold's benchmark suite) | `src/buster/tools/ci/fetch-suite.c` | [fetch-suite](fetch-suite.md) |
+| `gcc-torture` (pinned GCC torture execute slice, original versus patched, both drivers) | `src/buster/tools/ci/gcc-torture.c`, `src/buster/tools/ci/gcc_torture_pin.h` | [gcc-torture](gcc-torture.md) |
 | `check-linked` (whether an output of that suite is right) | `src/buster/tools/ci/check-linked.c`, `src/buster/tools/ci/sandbox.c` | [check-linked](check-linked.md) |
 | mold's benchmark suite (a design) | `src/buster/tools/ci/fetch-suite.c` | [linker-suite](../linker-suite.md) |
 | `dev.c build, asm` | `src/buster/tools/dev/performance/dev.c` | [hand-edit measurements](profiling.md#measuring-a-hand-edit) |
