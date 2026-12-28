@@ -467,6 +467,7 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
             {
                 // Most of them name a type that is known. `struct T;` declares another one in its own scope (C17 6.7.2.3p7, #6299).
                 sid = wf_tag_struct_sid(eng, datas[p + 1u]);
+                wf_check_tag(eng, datas[p + 1u], eng->tag_struct_id[datas[p + 1u]], k == WF_TOK_KW_UNION ? BUSTER_WF_TAG_UNION_BIT : 0u);
                 p += 2u;
             }
             else

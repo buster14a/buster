@@ -283,6 +283,7 @@ struct WfOptLineSpan
 #define BUSTER_WF_OPT_FN_C99_INLINE UINT16_C(0x0800)
 #define BUSTER_WF_OPT_FN_OLD_STYLE UINT16_C(0x1000) // no prototype: arguments arrive after the default promotions (#5926)
 #define BUSTER_WF_OPT_FN_NO_EXTDEF UINT16_C(0x4000) // only an inline definition (C17 6.7.4p7), known behind the file's end
+#define BUSTER_WF_OPT_FN_GNU_INLINE UINT16_C(0x8000) // `gnu_inline`: not a definition that another one may not stand beside
 #define BUSTER_WF_OPT_FN_VERIFIED UINT16_C(0x2000)  // --opt-verify's checkers accepted its IR, selection and allocation
 
 typedef struct WfOptFnDesc WfOptFnDesc;

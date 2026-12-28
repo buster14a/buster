@@ -6051,7 +6051,7 @@ static uint32_t wf_sink_local_decl(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
             if (dp + 2u < body_end && kinds[dp + 1u] == WF_TOK_IDENT && kinds[dp + 2u] != WF_TOK_LBRACE && kinds[dp + 2u] != WF_TOK_SEMI &&
                 datas[dp + 1u] <= eng->ident_count)
             {
-                const uint32_t sid = wf_tag_struct_sid(eng, datas[dp + 1u]);
+                const uint32_t sid = wf_tag_record_sid(eng->tag_struct_id[datas[dp + 1u]], k0 == WF_TOK_KW_UNION);
                 if (sid != 0u)
                 {
                     base_wty = BUSTER_WF_TY_STRUCT | ((sid & 0x1fffu) << BUSTER_WF_TY_ID_SHIFT);

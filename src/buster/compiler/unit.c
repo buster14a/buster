@@ -2227,6 +2227,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->multi_tile = false;
     eng->inl_has_nonstatic = false;
     eng->inl_has_c99 = false;
+    eng->fn_defined_again = false;
     eng->vec_type_count = 0u;
     eng->pragma_pack = 0u;
     eng->pragma_pack_sp = 0u;
@@ -6060,6 +6061,7 @@ static void wf_pre_pack_scalars_cold(const WfEngine* eng, WfPreScalars* out)
     out->decl_is_packed = eng->decl_is_packed;
     out->inl_has_nonstatic = eng->inl_has_nonstatic;
     out->inl_has_c99 = eng->inl_has_c99;
+    out->fn_defined_again = eng->fn_defined_again;
     const uint32_t hcc = eng->hdr_cache_count;
     const WfHdrCacheEntry* const hc = eng->hdr_cache;
     for (uint32_t ci = 0u; ci < hcc; ci += 1u)
@@ -6151,6 +6153,7 @@ static void wf_pre_apply_scalars_cold(WfEngine* eng, const WfPreScalars* sc)
     eng->decl_is_packed = sc->decl_is_packed;
     eng->inl_has_nonstatic = sc->inl_has_nonstatic;
     eng->inl_has_c99 = sc->inl_has_c99;
+    eng->fn_defined_again = sc->fn_defined_again;
     eng->in_tile_lazy = false;
     eng->has_in_tile_lazy = false;
     eng->multi_tile = false;
@@ -7588,6 +7591,7 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->decl_is_packed = hwm->decl_is_packed;
     eng->inl_has_nonstatic = hwm->inl_has_nonstatic;
     eng->inl_has_c99 = hwm->inl_has_c99;
+    eng->fn_defined_again = hwm->fn_defined_again;
     eng->in_tile_lazy = false;
     eng->has_in_tile_lazy = false;
     eng->multi_tile = false;

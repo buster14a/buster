@@ -275,6 +275,12 @@ Part of [the wavefront guide](wavefront.md).
   of real parts and of unsigned bit-fields.
 - `deep_pointers.c` ([#6077](https://github.com/buster14a/buster/issues/6077)): pointers of eight to twelve levels, and of five and
   six to a function, which a type's word can't count: read, written, stepped, passed and compared, and the qualifiers of each level.
+- `redeclare.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 40 values of names that are declared more than
+  once at file scope. An array behind a declaration with a size has that size, whatever its initializer holds, and
+  `redeclare_main.c`, which clang builds, reads such arrays to their end. A function can be declared through a typedef behind
+  another declarator, `F *p, f;`. A pointer to an array that one declaration counts, `gnu_inline` bodies, old-style
+  definitions on both sides of a prototype, and types that a constant defines, are the others. The units that have to be
+  refused are in `diag/clauses.txt` under 6.7 and 6.9, and in `wf_fx_diagnostics` as `again_*`.
 - `prototypes.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): functions that are declared more than once, with a
   prototype, without one, by a typedef, in a list, in a block and by an old-style definition, in 52 orders: whether a call converts its
   argument, and what `_Generic` says; then every kind of parameter. All of it is C17 but for `gnu_inline`, and gcc agrees.

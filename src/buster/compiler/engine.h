@@ -1877,16 +1877,19 @@ struct WfObjSym
     uint8_t type; // STT_* (bits 0-3) and STV_* visibility (bits 4-5, #5303)
 };
 
-// The ELF symbol type and visibility share WfObjSym.type: STT_* fits in four bits, STV_* in two (#5303).
+// The ELF symbol type and visibility share WfObjSym.type: STT_* fits in four bits, STV_* in two (#5303). The next bit says that a
+// thread-local object had an initializer: one that is all zeros stands in .tbss, as an object without one does.
 #define BUSTER_WF_SYM_TYPE_MASK 0x0fu
 #define BUSTER_WF_SYM_VIS_SHIFT 4u
+#define BUSTER_WF_SYM_VIS_MASK 0x30u
+#define BUSTER_WF_SYM_HAS_VALUE 0x40u
 static inline uint8_t wf_sym_type(const WfObjSym* s)
 {
     return (uint8_t)(s->type & BUSTER_WF_SYM_TYPE_MASK);
 }
 static inline uint8_t wf_sym_vis(const WfObjSym* s)
 {
-    return (uint8_t)(s->type >> BUSTER_WF_SYM_VIS_SHIFT);
+    return (uint8_t)((s->type & BUSTER_WF_SYM_VIS_MASK) >> BUSTER_WF_SYM_VIS_SHIFT);
 }
 static inline uint8_t wf_sym_type_vis(uint8_t type, uint8_t vis)
 {
@@ -1898,7 +1901,7 @@ static inline void wf_sym_set_type(WfObjSym* s, uint8_t type)
 }
 static inline void wf_sym_set_vis(WfObjSym* s, uint8_t vis)
 {
-    s->type = (uint8_t)((s->type & BUSTER_WF_SYM_TYPE_MASK) | ((vis & 3u) << BUSTER_WF_SYM_VIS_SHIFT));
+    s->type = (uint8_t)((s->type & ~BUSTER_WF_SYM_VIS_MASK) | ((vis & 3u) << BUSTER_WF_SYM_VIS_SHIFT));
 }
 
 typedef struct WfObjReloc WfObjReloc;
@@ -2601,6 +2604,9 @@ _Static_assert(BUSTER_WF_MAX_PARAMS >= 1u && BUSTER_WF_MAX_PARAMS <= 64u,
 #define BUSTER_WF_SIG_META_PLAN_OK UINT8_C(0x02)
 #define BUSTER_WF_SIG_META_PLAN_BAD UINT8_C(0x04)
 #define BUSTER_WF_SIG_META_NFP_SHIFT 3u
+// Of a function without a prototype whose old-style definition was read: param_words has how many parameters that has, and then
+// the words of the first ones as an argument passes them.
+#define BUSTER_WF_SIG_META_OLD_STYLE UINT8_C(0x80)
 
 typedef struct WfFnSig WfFnSig;
 struct WfFnSig
@@ -3403,6 +3409,7 @@ struct WfEngine
     bool multi_tile;
     bool inl_has_nonstatic;
     bool inl_has_c99;
+    bool fn_defined_again; // a function's definition stood behind another declaration of it
     struct WfLazyStruct* lazy_structs;
     struct WfLazyProto* lazy_protos;
     uint16_t* fn_proto_idx;
@@ -3764,6 +3771,7 @@ struct WfEngine
     uint32_t link_log_count;
     uint32_t redeclared_count;
     WfTypeCode code_before; // the code that wf_declare_ty_extra replaced
+    uint32_t defs_end;      // behind the last of this tile's tokens that defined a tag or an enumerator (wf_defines_first)
     WfPhraseMemo phrase_memos[BUSTER_WF_PHRASE_MEMOS]; // what the tokens before a declared name mean, in any unit
     // The last '#' that wf_hash_starts_line_cold lexed up to: a place outside comments and literals, from which its next
     // look goes on (#5912). A source arena offset, 0 for none; reset with each unit. At the tail so no hot field moves.
@@ -4230,14 +4238,23 @@ static inline void wf_set_ident_sym_idx(WfEngine* eng, uint32_t id, uint32_t sym
     syms[id] = sym_idx;
 }
 
-// struct/union/enum tags share tag_struct_id[]: a struct/union tag is its struct id; an enumeration's sets bit 31 and has
-// the enum's number below. Local lexical scopes live on tag_undo.
+// struct/union/enum tags share tag_struct_id[]: a struct's tag is its struct id, a union's sets bit 30 as well, and an
+// enumeration's sets bit 31 and has the enum's number below. Local lexical scopes live on tag_undo.
 #define BUSTER_WF_TAG_ENUM_BIT UINT32_C(0x80000000)
+#define BUSTER_WF_TAG_UNION_BIT UINT32_C(0x40000000)
+#define BUSTER_WF_TAG_KIND_MASK (BUSTER_WF_TAG_ENUM_BIT | BUSTER_WF_TAG_UNION_BIT)
 #define BUSTER_WF_TAG_SID_MASK UINT32_C(0x1fff)
 
-static inline uint32_t wf_tag_pack_struct(uint32_t sid)
+static inline uint32_t wf_tag_pack_record(uint32_t sid, bool is_union)
 {
-    return sid & BUSTER_WF_TAG_SID_MASK;
+    return (sid & BUSTER_WF_TAG_SID_MASK) | (is_union ? BUSTER_WF_TAG_UNION_BIT : 0u);
+}
+
+// The struct id of the tag whose value is val, or 0 unless that is a union's, if IS_UNION, or a struct's.
+static inline __attribute__((always_inline)) uint32_t wf_tag_record_sid(uint32_t val, bool is_union)
+{
+    const uint32_t sid = val ^ ((uint32_t)is_union << 30);
+    return sid <= BUSTER_WF_TAG_SID_MASK ? sid : 0u;
 }
 
 static inline uint32_t wf_tag_pack_enum(uint32_t number)
@@ -5491,6 +5508,7 @@ struct WfPreScalars
     bool decl_is_packed;
     bool inl_has_nonstatic;
     bool inl_has_c99;
+    bool fn_defined_again; // a function's definition stood behind another declaration of it
     uint64_t hdr_vfs_seen[16];
     uint64_t hdr_vfs_po[16];
 };
@@ -5876,6 +5894,7 @@ static void wf_pre_undo_memb_cold(WfEngine* eng, uint32_t idx, uint32_t ins_w, b
 #define BUSTER_WF_INL_C99_ONLY 0x08u
 #define BUSTER_WF_INL_KR_PROMOTED 0x10u // an old-style definition with a float or _Bool parameter that arrives promoted (#5882)
 #define BUSTER_WF_INL_ALWAYS 0x20u   // `always_inline` (#5830)
+#define BUSTER_WF_INL_GNU 0x80u      // `gnu_inline`: not a definition that another one may not stand beside
 #define BUSTER_WF_INL_IN_TILE 0x40u  // body and parameter tokens stay zero-copy in eng->main_tile->kind_buf0/data_buf0 (#6506)
 #define BUSTER_WF_LAZY_IN_TILE_BIT UINT32_C(0x80000000)
 #define BUSTER_WF_LAZY_OFF_MASK UINT32_C(0x7fffffff)

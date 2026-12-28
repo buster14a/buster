@@ -302,6 +302,8 @@ struct WfVlUnit
 // array returns, pointer-to-array objects and function-returning-function-pointer controls (#5594).
 // types.c computes with types that have a row in the unit's table, and by the rules that are written once (#6202): enums that
 // a pointer names before their bodies, typedefs' alignments, vectors, `_Atomic` pointers, `?:` and pointer steps.
+// redeclare.c has names that are declared more than once at file scope (#6202, T4): what their composite type is, seen from another
+// unit too, functions declared through a typedef anywhere in a list, and which of two bodies counts.
 // init_string.c and init_arith.c cover the short string initializer and constant arithmetic slices of #5578:
 // brace-enclosed strings for declared and unsized arrays (file-scope, static locals, automatic, nested members and rows
 // with trailing commas, and compound literals), the address of a string literal, and mixed floating/integer constant
@@ -621,6 +623,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "builtin_args", false },
     { "paren_declarators", false },
     { "record_layout", true },
+    { "redeclare", true },
     { "request_align", false },
     { "returns_twice", true },
     { "return_bounds", false },

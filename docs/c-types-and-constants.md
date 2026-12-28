@@ -13,6 +13,7 @@ Status, on December 24, 2026:
 - **Built:** **C1**, constant values, their facts and the arithmetic, in `compiler/constant.c` and
   `compiler/integer.c`. Today's evaluators compute there. What reads the facts, apart from the unit test, comes with C2
   and C3.
+- **Built:** the file-scope half of **T4**, one rule for a name that is declared again, in `compiler/lower_entity.c`.
 - **Proposed:** the other C interfaces here.
 - **Checked:** what this document says about clang 23.1.8 and gcc 13.3, what it says the engine does today (at
   `1889e56db`), and the counts in [Evidence](#evidence).
@@ -822,8 +823,29 @@ Two records, because C has two:
   here. So a block's `extern int a[3]` completes an outer `a[]` inside the block only, and an outer `a[]` after such a
   block stays incomplete.
 
-A name's first file-scope binding is its entity. A separate one is made only at a second declaration or a block-scope
-`extern`, so `wf_fs_phrase_run` stays as it is.
+A name's first file-scope binding is its entity. A separate one is made only at a block-scope `extern`, so
+`wf_fs_phrase_run` stays as it is.
+
+**At file scope** (built) the binding and the symbol say everything that a second declaration has to agree with, so there
+is no other record. Each reader of a declaration asks `compiler/lower_entity.c` when the name has a binding already, and
+only then:
+
+| Function | For |
+| --- | --- |
+| `wf_declare_object_again_cold` | an object. Returns the composite type, which the name has from there on |
+| `wf_take_count_before_cold` | an array that leaves its size open behind one with a size: its initializer fills that one |
+| `wf_declare_fn_again_cold` | a function, from its parameters' tokens, or as read for an old-style definition and a typedef |
+| `wf_declare_typedef_again_cold`, `wf_declare_enumerator_again_cold` | a typedef, which has to be the same type, and an enumerator, which can't be repeated |
+| `wf_meet_tag_cold`, `wf_defines_first` | a tag's kind and its one body, and whether that is read for the first time: some constants are read twice |
+
+- **Functions are compared by their tokens first.** Most of a unit's second declarations are definitions behind their
+  prototypes, 1,372 in `sqlite3.c`, whose parameter list isn't read before something needs it. `wf_params_read_alike` drops
+  the parameters' names from both lists and compares the rest, 64 tokens at a time. Only a list that is spelled in another
+  way is read and compared by its types.
+- **Two bodies** show at the symbol, or, where a function waits until something names it, in one pass over those
+  (`wf_check_defined_once_cold`) at the end of a unit that has a definition behind another declaration.
+- **What counts as an error is what both clang and gcc refuse.** Where they differ, C17 decides, and otherwise the unit is
+  accepted: `static` behind a declaration that is only `inline`, and a `gnu_inline` body beside another.
 
 | Checked | Accepted | Refused |
 | --- | --- | --- |

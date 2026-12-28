@@ -4951,6 +4951,10 @@ static bool wf_opt_capture_fn_cold(
             {
                 flags |= BUSTER_WF_OPT_FN_OLD_STYLE;
             }
+            if (eng->decl_is_gnu_inline)
+            {
+                flags |= BUSTER_WF_OPT_FN_GNU_INLINE;
+            }
             if (wf_opt_fn_in_bisect(&opt->cfg, fn_idx))
             {
                 flags |= BUSTER_WF_OPT_FN_OPT_ELIGIBLE;
@@ -5259,6 +5263,25 @@ static void wf_opt_lower_captured_fallback_fn(WfEngine* eng, WfOptFnDesc* fn, ui
     }
 }
 
+// wf_check_defined_once_cold's rule for the functions of the store, none of which has been compiled yet.
+BUSTER_WF_COLD
+static void wf_opt_check_defined_once_cold(WfEngine* eng)
+{
+    uint64_t seen[BUSTER_WF_MAX_IDENTS / 64u];
+    memset(seen, 0, ((size_t)eng->ident_count / 64u + 1u) * sizeof(uint64_t));
+    const WfOptUnitStore* const s = &eng->opt->store;
+    for (uint32_t fi = 0u; fi < s->fn_count; fi += 1u)
+    {
+        const uint32_t id = s->fns[fi].name_id;
+        const bool counts = (s->fns[fi].flags & BUSTER_WF_OPT_FN_GNU_INLINE) == 0u;
+        if (counts && ((seen[id / 64u] >> (id % 64u)) & 1u) != 0u)
+        {
+            wf_refuse_again_cold(eng, id, BUSTER_WF_AGAIN_TWICE);
+        }
+        seen[id / 64u] |= (uint64_t)counts << (id % 64u);
+    }
+}
+
 BUSTER_WF_COLD
 static void wf_opt_finish_unit_cold(WfEngine* eng)
 {
@@ -5267,6 +5290,10 @@ static void wf_opt_finish_unit_cold(WfEngine* eng)
     {
         opt->unit_finished = true;
         WfOptUnitStore* const s = &opt->store;
+        if (eng->fn_defined_again)
+        {
+            wf_opt_check_defined_once_cold(eng);
+        }
         s->name_max = 0u; // nothing is declared any more
 #if BUSTER_WF_CHECK_LABELS
         wf_eh_optimized_count = 0u;
