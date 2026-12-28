@@ -2205,6 +2205,44 @@ static void wf_dr_directory_headers(WfFx* fx)
     }
 }
 
+// "../x.h" starts from an include directory even if nothing is in it (#6707). The engine lists a directory after a few headers
+// that aren't there, and then skips an empty one: that must not hold for a name that leaves it. Alone and in a batch.
+static void wf_dr_empty_directory(WfFx* fx)
+{
+    static const WfDrFile files[] = {
+        { "ed/a/x.h", "#define ED_VAL 1\n" },
+        { "ed/a/only.h", "#define ED_ONLY 1\n" },
+        { "ed/b/x.h", "#define ED_VAL 2\n" },
+        { "ed/b/inc/h1.h", "" },
+        { "ed/b/inc/h2.h", "" },
+        { "ed/b/inc/h3.h", "" },
+        { "ed/b/inc/h4.h", "" },
+        { "ed/b/inc/h5.h", "" },
+        { "ed/b/inc/h6.h", "" },
+        { "ed/b/inc/h7.h", "" },
+        { "ed/b/inc/h8.h", "" },
+        { "ed/many.h", "#include <h1.h>\n#include <h2.h>\n#include <h3.h>\n#include <h4.h>\n#include <h5.h>\n#include <h6.h>\n#include <h7.h>\n"
+                       "#include <h8.h>\n" },
+        { "ed/up.c", "#include \"many.h\"\n#include <../x.h>\nint get(void) { return ED_VAL; }\n" },
+        { "ed/probe.c", "#include \"many.h\"\n#if __has_include(<../only.h>)\nint get(void) { return 5; }\n#else\nint get(void) { return 6; }\n#endif\n" },
+    };
+    const char* const programs[3] = { fx->clang, fx->cc, fx->extra };
+    wf_dr_write_files(fx, files, BUSTER_WF_FX_COUNT(files));
+    wf_dr_mkdir(fx, "ed/a/inc");
+    wf_dr_same_value(fx, "-Ied/a/inc -Ied/b/inc ed/up.c", "1");
+    wf_dr_same_value(fx, "-Ied/a/inc -Ied/b/inc ed/probe.c", "5");
+    wf_dr_fresh(fx, "ed_out/c");
+    wf_dr_need(fx, "an empty include directory", fx->clang, "", "-c -MD -Ied/a/inc -Ied/b/inc ed/up.c -o ed_out/c/up.o");
+    for (uint32_t d = 1u; d < 3u; d += 1u)
+    {
+        wf_dr_fresh(fx, "ed_out/b");
+        wf_dr_need(fx, "an empty include directory in a batch", programs[d], "ed_out/b", "-c -MD -I../../ed/a/inc -I../../ed/b/inc ../../ed/probe.c ../../ed/up.c");
+        wf_dr_same_files(fx, programs[d], "an empty include directory", "ed_out/c/up.d", "ed_out/b", "up.d");
+        wf_dr_need_linked(fx, programs[d], "ed_out/b/up.o", "1");
+        wf_dr_need_linked(fx, programs[d], "ed_out/b/probe.o", "5");
+    }
+}
+
 // A `-include` file that is not found or cannot be opened fails the unit, alone, after a good one and in a batch, and one
 // that is in the working directory or an include directory is read, not one beside the unit (#6303).
 static void wf_dr_forced_includes(WfFx* fx)
@@ -3480,6 +3518,7 @@ static void wf_dr_driver(WfFx* fx)
         wf_dr_line_markers(fx);
         wf_dr_include_next(fx);
         wf_dr_directory_headers(fx);
+        wf_dr_empty_directory(fx);
         wf_dr_forced_includes(fx);
         wf_dr_token_line(fx);
         wf_dr_manifest_forms(fx);

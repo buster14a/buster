@@ -478,11 +478,12 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                         if (tok == WF_TOK_ASSIGN)
                         {
                             const uint32_t lsz = (uint32_t)(lf >> 12) & 3u;
+                            const uint32_t atomic = lv_lo & (eng->ptr_assign_cold << 8); // an `_Atomic` pointer, once the unit has one
                             const bool l_is_reg = (lv_lo & BUSTER_WF_VAL_LVAL) == 0u;
                             // An assignment's value is the converted one (#5741). A statement's has no user and needs no conversion.
                             const uint32_t used = push_op | otop | ((d_osp ^ BUSTER_WF_EXPR_UNUSED) & BUSTER_WF_EXPR_USES);
                             const uint32_t checks = used == 0u ? 0x42u : 0xc2u;
-                            if (BUSTER_LIKELY((bad | (cross & checks)) == 0u))
+                            if (BUSTER_LIKELY((bad | atomic | (cross & checks)) == 0u))
                             {
                                 const uint32_t slot = ((d_osp >> 16) & 7u) + vsp;
                                 uint8_t sreg_v;

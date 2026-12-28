@@ -1643,6 +1643,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
             eng->sym_count = 1u;
             eng->pp_macro_gen = 1u;
             eng->cond_active_cidx = 255u;
+            eng->ptr_assign_cold = BUSTER_WF_TY_ARRAY;
             if (!is_batch)
             {
                 // Non-batch single-TU compiles skip dirty-ID tracking; any later wf_engine_reset_warm sees the overflow sentinel, falls back to memset, and resets to 0.
@@ -2339,6 +2340,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
 
     wf_type_rows_drop(eng, 0u);
     eng->stand_in_count = 0u;
+    eng->ptr_assign_cold = BUSTER_WF_TY_ARRAY;
     eng->late_clock = 0u;
     eng->link_log_count = 0u;
     eng->redeclared_count = 0u;
@@ -5881,7 +5883,7 @@ static void wf_rec_unit_finalize_cold(WfEngine* eng)
                     .ident_id = sf->field_id,
                     .byte_off = sf->byte_off,
                     .ty = sf->field_type,
-                    .bf_pos = (uint8_t)(sf->bf_meta & 0xffu),
+                    .bf_pos = wf_ty_is_bitfield(sf->field_type) ? (uint8_t)sf->bf_meta : 0u,
                     .bf_width = (uint8_t)((sf->bf_meta >> 8) & 0xffu),
                     .code = (uint16_t)(sf->bf_meta >> BUSTER_WF_FIELD_CODE_SHIFT),
                 };
