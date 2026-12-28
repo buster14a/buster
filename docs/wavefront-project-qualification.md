@@ -185,6 +185,10 @@ blocks full M0 independently of SQLite persistence.
 
 ### Q05 · SQLite persistence
 
+`commit` and `wal` on `sys0` are in the `sqlite` gate (`src/tests/compiler/gates_sqlite.c`,
+[guide](commands/wavefront.md#wf_gates)). The rest below is the first proposal, left out until something finds a defect
+there.
+
 The [existing shell gate][sqlite] compares `:memory:` stdout while changing both producer and linker.
 Use SQLite 3.53.2's `sqlite3.c`, `shell.c`, headers and the gate's exact `sys0` and `cli14` macro lists.
 Verify the effective options. Both disable threading and extension loading. Link both producers through E with

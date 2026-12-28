@@ -439,7 +439,15 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   of that shape (c-testsuite's 220, Lua's orders) substitute their inputs and output, so clang's driver runs once
   for them. The clang -O0 reference executables (SQLite, Lua, musl's run set, RAD) and Lua's first link order still
   link with `clang -no-pie`, so the oracle doesn't depend on `buster-ld` and an external linker keeps taking the
-  engine's objects. With `--only GATE` after a `build`, the gate reuses the tree's `buster-ld` from `--tmp`.
+  engine's objects. SQLite's `sys0` objects link both ways. With `--only GATE` after a `build`, the gate reuses the tree's `buster-ld` from `--tmp`.
+
+  **SQLite on disk** ([#5635](https://github.com/buster14a/buster/issues/5635), `src/tests/compiler/gates_sqlite.c`): the
+  `sqlite` gate's other scripts run in `:memory:`, which never runs the pager's journal or the write-ahead log. Two
+  scenarios run on a database in a file, with `sys0`'s shell from the engine through the external linker and through
+  `buster-ld`, and from clang. All have to read the same frozen rows. `commit` writes with a rollback journal, and a
+  second process reads. In `wal`, a second process reads while the writer waits after its commit; then the writer
+  copies the log into the file, which has to report at least one frame and all of them copied, and a third process
+  reads. The readers have `-readonly`, so that a missing database fails.
 
 - **Self-tests (differential oracle + `> 32,768` FP-literal explicit failure + tile-straddling and cache-order `__LINE__` invariance across `4,096 / 24,576 / 49,152` + signed-exponent literals and long double operands, bit-equal to clang -O0):**
   ```sh
