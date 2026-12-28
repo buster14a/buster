@@ -3024,7 +3024,7 @@ static bool wf_reads_whole_cold(int fd)
     if (fstatfs(fd, &fs) == 0)
     {
         const uint64_t type = (uint64_t)fs.f_type & UINT32_MAX;
-        result = type == UINT64_C(0xef53) || type == UINT64_C(0x9123683e) || type == UINT64_C(0x58465342) || type == BUSTER_WF_TMPFS_MAGIC; // ext4, btrfs, XFS
+        result = type == UINT64_C(0xef53) || type == UINT64_C(0x9123683e) || type == UINT64_C(0x58465342); // ext4, btrfs, XFS
     }
     return result;
 }
@@ -3037,7 +3037,13 @@ static inline long wf_open_in_mount(int dir_fd, const char* name)
     return wf_sys_call6(SYS_openat2, dir_fd, (long)name, (long)&how, (long)sizeof(how), 0, 0);
 }
 
+#define BUSTER_WF_RWF_NOWAIT 8 // RWF_NOWAIT, which glibc has under _GNU_SOURCE alone
+
 // The start of the source FD, which wf_open_source_cold has opened, up to CAP bytes, as wf_read_input_at reads it.
+//
+// A trusted file system can also hold a device's node, whose driver reads as it likes. RWF_NOWAIT keeps those out: the kernel
+// refuses it unless the driver says that it supports it, which those of null, zero and random do, who give all that was asked for
+// or nothing. A page that isn't in memory yet is refused as well. After a refusal the file is read as any other.
 static inline long wf_read_source_at_start(const WfEngine* eng, int fd, uint8_t* dst, uint64_t cap)
 {
     long r = -EINTR;
@@ -3047,7 +3053,8 @@ static inline long wf_read_source_at_start(const WfEngine* eng, int fd, uint8_t*
 #if BUSTER_WF_ENABLE_TRACE
         want = wf_test_short_read != 0u && want > wf_test_short_read ? wf_test_short_read : want; // so that a wrong trust shows
 #endif
-        r = wf_sys_pread_raw(fd, dst, (size_t)want, 0);
+        const struct iovec vec = { .iov_base = dst, .iov_len = (size_t)want };
+        r = wf_sys_call6(SYS_preadv2, fd, (long)&vec, 1, 0, 0, BUSTER_WF_RWF_NOWAIT);
     }
     if (r <= 0 || r >= 4096)
     {
