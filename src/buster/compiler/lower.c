@@ -34083,6 +34083,7 @@ static bool wf_defer_static_inline_store_cold(
                     .emitted = false,
                     .pad = 0u,
                     .pack = body_pack,
+                    .tags_known = wf_tags_known(eng),
                 };
                 if (BUSTER_UNLIKELY(eng->decl_keep_fn))
                 {
@@ -34344,6 +34345,7 @@ static uint32_t wf_try_defer_inline_lazy_cold(
                         .emitted = false,
                         .pad = 0u,
                         .pack = body_pack,
+                        .tags_known = wf_tags_known(eng),
                     };
                     eng->inl_def_count = di + 1u;
                     if (!already_final)
@@ -35644,6 +35646,8 @@ static void wf_materialize_fn_proto_cold(WfEngine* eng, uint32_t name_id)
     {
         wf_set_fn_proto_idx(eng, name_id, 0u);
         const WfLazyProto lp = eng->lazy_protos[pidx];
+        const uint32_t prev_proto = eng->late_proto;
+        eng->late_proto = pidx;
 
         const uint32_t saved_undo = eng->undo_count;
         const uint32_t saved_tag_undo = eng->tag_undo_count;
@@ -35700,6 +35704,7 @@ static void wf_materialize_fn_proto_cold(WfEngine* eng, uint32_t name_id)
         }
 
         wf_bind_fn_proto_params_cold(eng, name_id, lp.ret_type, &pr);
+        eng->late_proto = prev_proto;
     }
 }
 
@@ -37956,7 +37961,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                             .is_variadic = is_variadic ? 1u : 0u,
                             .is_weak = eng->decl_is_weak ? 1u : 0u,
                             .keep = eng->decl_keep_fn,
-                            .tags_known = eng->struct_count | eng->type_row_count << 16,
+                            .tags_known = wf_tags_known(eng),
                             .kr_promoted_mask = kr_promoted_mask,
                         };
                         if (BUSTER_UNLIKELY(pragmas))
@@ -38197,6 +38202,7 @@ static void wf_emit_one_deferred_inline_cold(
     const uint32_t plen = params_lazy ? d->nparams : 0u;
     uint32_t bpos = in_tile ? d->tok_off : (params_lazy ? 2u + plen : 0u);
     eng->late_clock = di + 1u;
+    eng->tags_known = d->tags_known;
     if (BUSTER_UNLIKELY(names_change))
     {
         wf_names_at_cold(eng, di + 1u);
@@ -38719,6 +38725,7 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
         tile->data = saved_data;
         eng->emitting_deferred = false;
         eng->late_clock = 0u;
+        eng->tags_known = 0u;
     }
 }
 

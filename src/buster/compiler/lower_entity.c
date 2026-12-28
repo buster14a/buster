@@ -124,15 +124,26 @@ static void wf_declare_typedef_again_cold(WfEngine* eng, uint32_t id, WfType now
     }
 }
 
-// Whether the file may have declared the tag id, whose value is VAL, behind the body or parameter list that is being read, which doesn't
-// mean it then (#6172). A queued function's body is read with what stands behind it. For a prototype or a function that was kept nobody
-// knows, so none is refused. At file scope a mention declares the tag, so that another kind behind it is an error all the same.
-static bool wf_tag_may_be_later(const WfEngine* eng, uint32_t id, uint32_t val)
+// Whether the file declared the tag id, whose value is VAL, behind the body or parameter list that is being read, which doesn't mean it then
+// (#6172). A body that was queued or held back knows the numbers from before it, and a stored prototype has its own, which the tag knows. At
+// file scope a mention declares the tag, so that another kind behind it is an error all the same.
+static bool wf_tag_is_later(const WfEngine* eng, uint32_t id, uint32_t val)
 {
-    const uint32_t sid = wf_tag_struct_sid_value(val);
-    const bool is_kept = eng->tile == eng->lazy_tile || eng->late_clock != 0u;
-    const bool is_later = sid != 0u ? sid > (eng->tags_known & UINT32_C(0xffff)) : wf_tag_enum_number(val) > eng->tags_known >> 16;
-    return eng->local_scope_depth != 0u && (is_kept || (eng->tags_known != 0u && is_later)) && wf_tag_current_scope(eng, id) == 0u;
+    bool later = false;
+    if (eng->local_scope_depth != 0u && wf_tag_current_scope(eng, id) == 0u)
+    {
+        const uint32_t sid = wf_tag_struct_sid_value(val);
+        const uint32_t known = eng->tags_known;
+        if (eng->late_proto != 0u)
+        {
+            later = (val & BUSTER_WF_TAG_PROTOS_MASK) >> BUSTER_WF_TAG_PROTOS_SHIFT >= eng->late_proto;
+        }
+        else if (known != 0u)
+        {
+            later = sid != 0u ? sid > (known & UINT32_C(0xffff)) : wf_tag_enum_number(val) > known >> 16;
+        }
+    }
+    return later;
 }
 
 // wf_meet_tag's rest.
@@ -141,7 +152,7 @@ static void wf_meet_tag_cold(WfEngine* eng, uint32_t id, uint32_t p, uint32_t ki
 {
     const uint32_t val = eng->tag_struct_id[id];
     const bool first = defines && wf_defines_first(eng, p);
-    if (is_known && !wf_tag_may_be_later(eng, id, val))
+    if (is_known && !wf_tag_is_later(eng, id, val))
     {
         wf_check_tag(eng, id, val, kind);
     }

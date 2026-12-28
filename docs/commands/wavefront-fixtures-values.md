@@ -288,7 +288,7 @@ Part of [the wavefront guide](wavefront.md).
   another declarator, `F *p, f;`. A pointer to an array that one declaration counts, `gnu_inline` bodies, old-style
   definitions on both sides of a prototype, and types that a constant defines, are the others. The units that have to be
   refused are in `diag/clauses.txt` under 6.7 and 6.9, and in `wf_fx_diagnostics` as `again_*`.
-- `list_names.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 15 values of tags and enumerators that a parameter list
+- `list_names.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 17 values of tags and enumerators that a parameter list
   declares under names that the file has too, for functions that are read at once, held back or expanded, and for lists without
   a body. Behind each the file's names mean what they did.
 - `prototypes.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): functions that are declared more than once, with a

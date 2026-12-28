@@ -33,6 +33,11 @@ static int ln_caller(void)
     return called + LN_A + sizeof(struct ln_s) + sizeof s;
 }
 
+// The enumerators have their types, too, which reach past int.
+#define LN_TYPE(x) _Generic((x), int: 1, unsigned: 2, long: 3, unsigned long: 4, default: 5)
+static int ln_types(enum { LN_L = 1l << 40, LN_N = -3 } x) { return LN_TYPE(LN_L) * 100 + LN_TYPE(LN_N) * 10 + LN_TYPE(x) + (int)(LN_L >> 40) + (LN_N < 0); }
+static inline int ln_types_inline(enum { LN_U = 0xffffffffffffffffu } x) { return LN_TYPE(LN_U) * 10 + LN_TYPE(x) + (LN_U > 0); }
+
 // Lists without a body: a prototype, a pointer to a function, a typedef, and one inside another list.
 void ln_prototype(struct ln_s { long b[7]; } *p, char (*q)[sizeof(struct ln_s)], enum { LN_A = 11 } x);
 static int (*ln_pointer)(struct ln_s { long b[8]; } *, enum { LN_A = 12 });
@@ -73,6 +78,8 @@ int list_names_values(long *out)
     PUT(ln_body(0));
     PUT(ln_constant(7));
     PUT(ln_blocks(0));
+    PUT(ln_types(0));
+    PUT(ln_types_inline(0));
     PUT(ln_caller());
     PUT(ln_nested(0, 0));
     PUT((ln_pointer == 0) + (typed == 0));

@@ -3797,9 +3797,10 @@ struct WfEngine
     uint32_t type_row_count;
     uint32_t stand_in_count; // the struct numbers that stand for another type: BUSTER_WF_STRUCT_IS_ENUM, BUSTER_WF_STRUCT_IS_POINTER
     uint32_t late_clock; // while the body of held-back function n is read, n + 1; else 0
-    // While the body of a queued function is read, what the file had declared before it: struct_count, and type_row_count in the high
-    // half. Else 0, which struct_count never is.
+    // While a function that was queued or held back is read, what the file had declared before it (wf_tags_known), else 0. While a stored
+    // prototype is, its number in lazy_protos, else 0.
     uint32_t tags_known;
+    uint32_t late_proto;
     uint32_t link_log_count;
     uint32_t redeclared_count;
     WfTypeCode code_before; // the code that wf_declare_ty_extra replaced
@@ -4293,11 +4294,21 @@ static inline void wf_set_ident_sym_idx(WfEngine* eng, uint32_t id, uint32_t sym
 }
 
 // struct/union/enum tags share tag_struct_id[]: a struct's tag is its struct id, a union's sets bit 30 as well, and an
-// enumeration's sets bit 31 and has the enum's number below. Local lexical scopes live on tag_undo.
+// enumeration's sets bit 31 and has the enum's number below. In the bits between, a tag of the file has how many prototypes had been stored
+// when it was declared. Local lexical scopes live on tag_undo.
 #define BUSTER_WF_TAG_ENUM_BIT UINT32_C(0x80000000)
 #define BUSTER_WF_TAG_UNION_BIT UINT32_C(0x40000000)
 #define BUSTER_WF_TAG_KIND_MASK (BUSTER_WF_TAG_ENUM_BIT | BUSTER_WF_TAG_UNION_BIT)
 #define BUSTER_WF_TAG_SID_MASK UINT32_C(0x1fff)
+#define BUSTER_WF_TAG_PROTOS_SHIFT 14u
+#define BUSTER_WF_TAG_PROTOS_MASK UINT32_C(0x3fffc000)
+_Static_assert(BUSTER_WF_TYPE_NUMBER_MASK < 1u << BUSTER_WF_TAG_PROTOS_SHIFT, "an enum's number stays below the prototypes");
+
+// How many structs and rows of types there are, the rows in the high half: a tag with a higher number is declared behind this. Never 0.
+static inline uint32_t wf_tags_known(const WfEngine* eng)
+{
+    return eng->struct_count | eng->type_row_count << 16;
+}
 
 static inline uint32_t wf_tag_pack_record(uint32_t sid, bool is_union)
 {
@@ -4307,7 +4318,7 @@ static inline uint32_t wf_tag_pack_record(uint32_t sid, bool is_union)
 // The struct id of the tag whose value is val, or 0 unless that is a union's, if IS_UNION, or a struct's.
 static inline __attribute__((always_inline)) uint32_t wf_tag_record_sid(uint32_t val, bool is_union)
 {
-    const uint32_t sid = val ^ ((uint32_t)is_union << 30);
+    const uint32_t sid = (val & ~BUSTER_WF_TAG_PROTOS_MASK) ^ ((uint32_t)is_union << 30);
     return sid <= BUSTER_WF_TAG_SID_MASK ? sid : 0u;
 }
 
@@ -4332,9 +4343,11 @@ static inline uint32_t wf_tag_enum_number(uint32_t val)
     return (val & BUSTER_WF_TAG_ENUM_BIT) != 0u ? val & BUSTER_WF_TYPE_NUMBER_MASK : 0u;
 }
 
-static inline void wf_set_tag_struct_id(WfEngine* eng, uint32_t tid, uint32_t val)
+// The file declares the tag tid.
+static inline void wf_set_tag_struct_id(WfEngine* eng, uint32_t tid, uint32_t tag)
 {
     uint32_t* const tags = eng->tag_struct_id;
+    const uint32_t val = tag | (eng->lazy_proto_count < 0xffffu ? eng->lazy_proto_count : 0xffffu) << BUSTER_WF_TAG_PROTOS_SHIFT;
     if (BUSTER_UNLIKELY(eng->tag_dirty_count <= 1024u))
     {
         if (BUSTER_LIKELY(tags[tid] == 0u))
@@ -5991,6 +6004,7 @@ struct WfDeferredInline
     bool emitted;
     uint8_t pad;
     uint8_t pack; // `#pragma pack` at the definition: the body's own records are laid out under it
+    uint32_t tags_known; // WfEngine's
 };
 
 #if BUSTER_WF_OPT

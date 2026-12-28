@@ -2316,6 +2316,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->stand_in_count = 0u;
     eng->late_clock = 0u;
     eng->tags_known = 0u;
+    eng->late_proto = 0u;
     eng->link_log_count = 0u;
     eng->redeclared_count = 0u;
     eng->struct_field_count = 0u;

@@ -855,8 +855,10 @@ only then:
   at the `)`. Those of a definition stay in `eng->list_names` under the function, and `wf_enter_list_names_cold` binds them
   where its body begins, whether that is read at once, later or in a caller. An old-style definition's declarations are
   handled alike, as in gcc.
-- **A body or list that is read late** can meet a tag that the file gives another kind behind it. That is no error. A queued
-  body knows how many tags the file had before it (`eng->tags_known`), and for what is held back none is refused.
+- **A body or list that is read late** can meet a tag that the file gives another kind behind it. That is no error, and one
+  in front of it is, as for text that is read in place. `wf_tag_is_later` tells them apart. A function that is queued or held
+  back has the number of tags from before it (`tags_known`). For a stored prototype, the tag's value says how many prototypes
+  stood in front of the tag. For the optimizer the names have the meanings from each function's place.
 - **What counts as an error is what both clang and gcc refuse.** Where they differ, C17 decides, and otherwise the unit is
   accepted: `static` behind a declaration that is only `inline`, and a `gnu_inline` body beside another.
 

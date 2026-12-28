@@ -464,7 +464,10 @@ static uint32_t wf_ai_read_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t def_id
                 .dst_pids = st->param_ids + st->param_used,
                 .dst_ptys = st->param_types + st->param_used,
             };
+            const uint32_t saved_known = eng->tags_known;
+            eng->tags_known = d->tags_known;
             wf_read_kept_list_cold(eng, d->name_id, base, rp + 2u, ret, &pr);
+            eng->tags_known = saved_known;
             eng->tile = saved_tile;
             eng->last_type_code = saved_code;
             f->nparams = (uint16_t)pr.nparams;
@@ -965,6 +968,8 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     const bool kept_back = true;
 #endif
     eng->late_clock = kept_back ? f->def + 1u : 0u;
+    const uint32_t saved_known = eng->tags_known;
+    eng->tags_known = d->tags_known;
     wf_ai_hide_caller(eng, f);
     if (BUSTER_UNLIKELY(eng->redeclared_count != 0u) && kept_back)
     {
@@ -1052,6 +1057,7 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     }
 #endif
     eng->late_clock = saved_clock;
+    eng->tags_known = saved_known;
     eng->fn_at_bloom = saved_bloom;
     eng->fn_nat = saved_nat;
     eng->lazy_tile_used = saved_used;

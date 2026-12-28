@@ -731,7 +731,7 @@ static bool test_opt1_attrs_and_struct_fields(void)
         }
         // Check struct SField metadata & field metadata.
         const uint32_t stag = wf_opt_test_find_ident(&t_eng, "SField");
-        const uint32_t sid = t_eng.tag_struct_id[stag];
+        const uint32_t sid = wf_tag_struct_sid(&t_eng, stag);
         if (sid == 0u || t_opt.struct_meta[sid].is_packed == 0u || t_opt.struct_meta[sid].fields_captured == 0u)
         {
             fprintf(stderr, "FAIL [attrs_fields]: SField struct_meta packed/captured missing\n");
