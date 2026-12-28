@@ -3188,6 +3188,10 @@ static WfVal wf_emit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_
         }
         else if ((src_ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT && wf_ty_is_complex(eng, src_ty))
         {
+            if ((dst_ty & BUSTER_WF_TY_PTR_MASK) != 0u)
+            {
+                (void)wf_cast_invalid_cold(eng, wf_ty_float(true), dst_ty); // no more a pointer's value than its real part is
+            }
             result = wf_cx_to_real_cold(eng, src, dst_ty, dst_reg);
         }
         else if (wf_ty_is_vector(eng, src_ty))

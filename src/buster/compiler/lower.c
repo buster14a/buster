@@ -11832,16 +11832,22 @@ static void wf_goto_pop_cold(WfEngine* eng, uint32_t label_id)
 }
 
 // The argument AV of a direct call in AREG, where its type isn't a plain integer or pointer. SIG_IDX is the function's binding's: a plain
-// signature has the bit of BUSTER_WF_FUNC_PLAIN_SIG_BIT, and only integers and pointers as parameters. Without a prototype any type is right.
+// signature's words are at the place that wf_bind_fn_plain_off gives. Without a prototype any type is right. An argument too many may read
+// another function's word here, before wf_call_count_check_cold refuses the call.
 BUSTER_WF_PRESERVE_COLD_OZ
 static void wf_emit_call_arg_coerce_cold(WfEngine* eng, WfVal av, uint32_t arg_idx, uint32_t sig_idx, uint32_t p64_mask, uint8_t areg)
 {
     const uint32_t aty = wf_ty_strip_bitfield(wf_val_type(av));
-    const bool has_sig_p = (sig_idx != 0u && sig_idx <= eng->fn_sig_count && arg_idx < eng->fn_sigs[sig_idx].nparams);
-    const uint32_t pty_sig = has_sig_p ? wf_fn_sig_param_type(eng, &eng->fn_sigs[sig_idx], arg_idx) : 0u;
-    const bool p_is_64 = (arg_idx < 6u) ? (((p64_mask >> arg_idx) & 1u) != 0u) : (has_sig_p && wf_ty_size_log2(pty_sig) == 3u);
+    const uint32_t plain_bit = (uint32_t)(BUSTER_WF_FUNC_PLAIN_SIG_BIT >> 33);
+    const uint32_t word = (sig_idx & (plain_bit - 1u)) + arg_idx;
+    const bool in_plain = (sig_idx & plain_bit) != 0u && word < eng->fn_sig_ext_used;
+    const bool in_full = sig_idx != 0u && sig_idx <= eng->fn_sig_count && arg_idx < eng->fn_sigs[sig_idx].nparams;
+    const bool known = in_plain || in_full;
+    const uint32_t declared = in_plain  ? wf_param_word_type(eng, eng->fn_sig_ext_words[word])
+                              : in_full ? wf_fn_sig_param_type(eng, &eng->fn_sigs[sig_idx], arg_idx)
+                                        : 0u;
+    const bool p_is_64 = (arg_idx < 6u) ? (((p64_mask >> arg_idx) & 1u) != 0u) : (known && wf_ty_size_log2(declared) == 3u);
     const bool need_widen = p_is_64 && wf_ty_size_log2(aty) < 3u;
-    const bool known = has_sig_p || (sig_idx & (uint32_t)(BUSTER_WF_FUNC_PLAIN_SIG_BIT >> 33)) != 0u;
     const bool is_complex = known && wf_ty_is_complex(eng, aty);
     if (known && wf_ty_is_uncastable_record(eng, aty) && wf_checks_on(eng))
     {
@@ -11849,8 +11855,7 @@ static void wf_emit_call_arg_coerce_cold(WfEngine* eng, WfVal av, uint32_t arg_i
     }
     if (BUSTER_UNLIKELY(need_widen || is_complex || wf_ty_is_float(aty) || wf_ty_is_ldouble(aty) || wf_ty_is_i128(aty)))
     {
-        const uint32_t pty = has_sig_p ? pty_sig : wf_ty_scalar(need_widen || (is_complex && p_is_64) ? 3u : 2u, false);
-        av = wf_emit_cast_cold(eng, av, pty, areg);
+        av = wf_emit_cast_cold(eng, av, known ? declared : wf_ty_scalar(need_widen ? 3u : 2u, false), areg);
     }
     wf_emit_load_lval(eng, av, areg);
 }
