@@ -3971,11 +3971,13 @@ static void init_configuration(void)
                 fprintf(stderr, "vector-draw: the wavefront row has no configurations %s\n", draw_configurations);
                 exit(1);
             }
+            // The first ones get the faster runners. On a merge-queue candidate w1 takes longest and then w3.
             every_items[0] = format_alloc("%s", "w1");
-            every_items[1] = format_alloc("%s", "w2");
-            every_items[2] = format_alloc("%s", "m1");
-            every_items[3] = format_alloc("%s", "t1");
-            every_count = 4;
+            every_items[1] = format_alloc("%s", "w3");
+            every_items[2] = format_alloc("%s", "w2");
+            every_items[3] = format_alloc("%s", "m1");
+            every_items[4] = format_alloc("%s", "t1");
+            every_count = 5;
         }
         else
         {
