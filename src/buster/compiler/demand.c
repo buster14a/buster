@@ -40,6 +40,8 @@
 #define BUSTER_WF_DM_MAX_SEGS 16384u
 #define BUSTER_WF_DM_MAX_ITEMS 131072u
 #define BUSTER_WF_DM_MAX_REFS 524288u
+#define BUSTER_WF_DM_MAX_MENTIONS 524288u
+#define BUSTER_WF_DM_SCAN 1024u // tokens that a scan takes at a time
 #define BUSTER_WF_DM_MAX_ACTS 4096u
 #define BUSTER_WF_DM_UNIT_ITEMS 65536u
 #define BUSTER_WF_DM_MAX_WORDS 262144u
@@ -140,6 +142,15 @@ struct WfDmHdr
     bool ready;
 };
 
+// The declared names that an item's tokens mention, in mentions: found at its first use, good while gen is mention_gen.
+typedef struct WfDmMention WfDmMention;
+struct WfDmMention
+{
+    uint32_t first;
+    uint32_t n;
+    uint32_t gen;
+};
+
 // One own #include from one state.
 typedef struct WfDmEdge WfDmEdge;
 struct WfDmEdge
@@ -238,6 +249,11 @@ struct WfDemand
     uint64_t cond_names[BUSTER_WF_MAX_IDENTS / 64u];
     WfDmCondFx condfx[BUSTER_WF_DM_MAX_CONDFX];
     WfDmHdr hdrs[BUSTER_WF_MAX_VFS_HDRS];
+    uint32_t mention_gen;   // from 1
+    uint32_t mention_count;
+    uint64_t watch[BUSTER_WF_MAX_IDENTS / 64u]; // names of which another declaration changes what some item mentions
+    WfDmMention mentions_of[BUSTER_WF_DM_MAX_ITEMS];
+    uint32_t mentions[BUSTER_WF_DM_MAX_MENTIONS + 16u];
     uint64_t need[BUSTER_WF_DM_UNIT_ITEMS / 64u]; // by the unit's order; zero between units
     uint32_t taken[BUSTER_WF_DM_UNIT_ITEMS]; // by the unit's order: the item, where need is set
     uint32_t names[BUSTER_WF_MAX_IDENTS + 64u]; // declared names that the unit mentions, each once
@@ -273,6 +289,7 @@ static void wf_dm_reset_cold(WfDemand* dm, WfHdrReplayPool* pool, uint32_t epoch
         memset(dm->mac_seg, 0, sizeof(dm->mac_seg));
         memset(dm->hdrs, 0, sizeof(dm->hdrs));
         memset(dm->edge_ht, 0, sizeof(dm->edge_ht));
+        memset(dm->watch, 0, sizeof(dm->watch));
         memset(dm->attr, 0, sizeof(dm->attr));
         memset(dm->marked, 0, sizeof(dm->marked));
         memset(dm->cond_names, 0, sizeof(dm->cond_names));
@@ -290,6 +307,8 @@ static void wf_dm_reset_cold(WfDemand* dm, WfHdrReplayPool* pool, uint32_t epoch
     dm->named = 0u;
     dm->edge_count = 0u;
     dm->path_count = 0u;
+    dm->mention_gen += 1u;
+    dm->mention_count = 0u;
     dm->word_count = 0u;
     dm->share_count = 1u;
     dm->seg_count = 0u;
@@ -934,6 +953,18 @@ static inline uint32_t wf_dm_group_end(const uint8_t* k, const uint64_t* brk, ui
     return j < e ? j + 1u : e;
 }
 
+// id gets another declaration: what the items mention is found again if one of them has the name.
+BUSTER_WF_COLD
+static void wf_dm_changed_cold(WfDemand* dm, uint32_t id)
+{
+    if (((dm->watch[id >> 6] >> (id & 63u)) & 1u) != 0u)
+    {
+        memset(dm->watch, 0, sizeof(dm->watch));
+        dm->mention_gen += 1u;
+        dm->mention_count = 0u;
+    }
+}
+
 BUSTER_WF_COLD
 static void wf_dm_declare_cold(WfDmScan* s, uint32_t id, bool weak)
 {
@@ -950,6 +981,7 @@ static void wf_dm_declare_cold(WfDmScan* s, uint32_t id, bool weak)
         {
             dm->head[id] = s->item | BUSTER_WF_DM_ONE;
             dm->has[id >> 6] |= UINT64_C(1) << (id & 63u);
+            wf_dm_changed_cold(dm, id);
         }
         else if (head != (s->item | BUSTER_WF_DM_ONE))
         {
@@ -968,6 +1000,7 @@ static void wf_dm_declare_cold(WfDmScan* s, uint32_t id, bool weak)
             }
             dm->head[id] = head;
             dm->has[id >> 6] |= UINT64_C(1) << (id & 63u);
+            wf_dm_changed_cold(dm, id);
         }
     }
 }
@@ -1795,47 +1828,115 @@ static inline uint32_t wf_dm_take(WfDemand* dm, uint32_t item, uint32_t order)
     return result;
 }
 
-// Appends to names, from n on, the identifiers among cnt tokens that some item declares and that the unit did not mention
-// before. Returns their new number. No branch depends on a token: most names are the unit's own, and which are not is
-// as good as random.
-static inline uint32_t wf_dm_scan(WfDemand* dm, const uint8_t* restrict kind, const uint32_t* restrict data, uint32_t cnt, uint32_t n)
+// Appends to names, from n on, those of the c identifiers at ids that the unit did not mention before.
+static inline uint32_t wf_dm_note(WfDemand* dm, const uint32_t* restrict ids, uint32_t c, uint32_t n)
 {
-    const __m512i v_id = _mm512_set1_epi8((char)WF_TOK_IDENT);
-    const __m512i v_mac = _mm512_set1_epi8((char)WF_TOK_MACRO_IDENT);
-    const uint64_t* const restrict has = dm->has;
     uint32_t* const restrict seen = dm->seen;
     uint32_t* const restrict names = dm->names;
     const uint32_t unit = dm->unit;
-    for (uint32_t i = 0u; i < cnt; i += 64u)
+    for (uint32_t j = 0u; j < c; j += 1u)
+    {
+        const uint32_t id = ids[j];
+        const uint32_t was = seen[id];
+        seen[id] = unit;
+        names[n] = id;
+        n += was != unit ? 1u : 0u;
+    }
+    return n;
+}
+
+// The identifiers among cnt tokens, at most BUSTER_WF_DM_SCAN, at out, which has room for 16 more. Returns their number.
+static inline uint32_t wf_dm_idents(const uint8_t* restrict kind, const uint32_t* restrict data, uint32_t cnt, uint32_t* restrict out)
+{
+    const __m128i v_id = _mm_set1_epi8((char)WF_TOK_IDENT);
+    const __m128i v_mac = _mm_set1_epi8((char)WF_TOK_MACRO_IDENT);
+    uint32_t c = 0u;
+    for (uint32_t i = 0u; i < cnt; i += 16u)
     {
         const uint32_t r = cnt - i;
-        const __mmask64 in = r >= 64u ? ~(__mmask64)0 : (__mmask64)((UINT64_C(1) << r) - 1u);
-        const __m512i v = _mm512_maskz_loadu_epi8(in, (const void*)(kind + i));
-        uint64_t m = (uint64_t)(_mm512_cmpeq_epi8_mask(v, v_id) | _mm512_cmpeq_epi8_mask(v, v_mac));
-        uint32_t ids[64 + 16];
-        uint32_t k = 0u;
-        for (uint32_t q = 0u; q < 64u && m != 0u; q += 16u)
-        {
-            const __mmask16 mq = (__mmask16)m;
-            _mm512_storeu_si512((void*)(ids + k), _mm512_maskz_compress_epi32(mq, _mm512_maskz_loadu_epi32(mq, (const void*)(data + i + q))));
-            k += (uint32_t)__builtin_popcount(mq);
-            m >>= 16u;
-        }
+        const __mmask16 in = r >= 16u ? (__mmask16)0xffffu : (__mmask16)((1u << r) - 1u);
+        const __m128i k = _mm_maskz_loadu_epi8(in, (const void*)(kind + i));
+        const __mmask16 m = (__mmask16)(_mm_cmpeq_epi8_mask(k, v_id) | _mm_cmpeq_epi8_mask(k, v_mac));
+        _mm512_storeu_si512((void*)(out + c), _mm512_maskz_compress_epi32(m, _mm512_maskz_loadu_epi32(m, (const void*)(data + i))));
+        c += (uint32_t)__builtin_popcount(m);
+    }
+    return c;
+}
+
+// Appends to names, from n on, the identifiers among the tile's first cnt tokens that some item declares and that the unit
+// did not mention before. No branch depends on a token: most names are the unit's own, and which are not is as good as
+// random. So all identifiers are gathered first, then the declared ones among them, then the new ones.
+static inline uint32_t wf_dm_scan(WfDemand* dm, const uint8_t* restrict kind, const uint32_t* restrict data, uint32_t cnt, uint32_t n)
+{
+    const uint64_t* const restrict has = dm->has;
+    uint32_t ids[BUSTER_WF_DM_SCAN + 16u];
+    for (uint32_t i = 0u; i < cnt; i += BUSTER_WF_DM_SCAN)
+    {
+        const uint32_t c = wf_dm_idents(kind + i, data + i, cnt - i < BUSTER_WF_DM_SCAN ? cnt - i : BUSTER_WF_DM_SCAN, ids);
         uint32_t d = 0u;
-        for (uint32_t j = 0u; j < k; j += 1u)
+        for (uint32_t j = 0u; j < c; j += 1u)
         {
             const uint32_t id = ids[j];
             ids[d] = id;
             d += (uint32_t)((has[id >> 6] >> (id & 63u)) & 1u);
         }
-        for (uint32_t j = 0u; j < d; j += 1u)
+        n = wf_dm_note(dm, ids, d, n);
+    }
+    return n;
+}
+
+// Finds the declared names that an item mentions. A name that is not declared yet, and one that nothing but the item
+// declares, is watched instead.
+BUSTER_WF_WARM_FE
+static void wf_dm_mentions_cold(WfDemand* dm, const WfHdrReplayPool* pool, uint32_t item)
+{
+    const WfDmItem* const it = &dm->items[item];
+    WfDmMention* const me = &dm->mentions_of[item];
+    uint32_t ids[BUSTER_WF_DM_SCAN + 16u];
+    dm->mark += 1u;
+    *me = (WfDmMention){ .first = dm->mention_count, .gen = dm->mention_gen };
+    for (uint32_t i = 0u; i < it->tok_n; i += BUSTER_WF_DM_SCAN)
+    {
+        const uint32_t left = it->tok_n - i;
+        const uint32_t c = wf_dm_idents(pool->tok_kind + it->tok + i, pool->tok_data_batch + it->tok + i, left < BUSTER_WF_DM_SCAN ? left : BUSTER_WF_DM_SCAN, ids);
+        for (uint32_t j = 0u; j < c; j += 1u)
         {
             const uint32_t id = ids[j];
-            const uint32_t was = seen[id];
-            seen[id] = unit;
-            names[n] = id;
-            n += was != unit ? 1u : 0u;
+            const uint64_t bit = UINT64_C(1) << (id & 63u);
+            if (dm->in_item[id] != dm->mark)
+            {
+                dm->in_item[id] = dm->mark;
+                const bool own = dm->head[id] == (item | BUSTER_WF_DM_ONE) && (dm->marked[id >> 6] & bit) == 0u;
+                if ((dm->has[id >> 6] & bit) == 0u || own)
+                {
+                    dm->watch[id >> 6] |= bit;
+                }
+                else
+                {
+                    dm->mentions[me->first + me->n] = id;
+                    me->n += 1u;
+                }
+            }
         }
+    }
+    dm->mention_count += me->n;
+}
+
+// Appends to names what a taken item mentions.
+static inline uint32_t wf_dm_scan_item(WfDemand* dm, const WfHdrReplayPool* pool, uint32_t item, uint32_t n)
+{
+    if (BUSTER_LIKELY(dm->mentions_of[item].gen == dm->mention_gen))
+    {
+        n = wf_dm_note(dm, dm->mentions + dm->mentions_of[item].first, dm->mentions_of[item].n, n);
+    }
+    else if (dm->mention_count + dm->items[item].tok_n <= BUSTER_WF_DM_MAX_MENTIONS)
+    {
+        wf_dm_mentions_cold(dm, pool, item);
+        n = wf_dm_note(dm, dm->mentions + dm->mentions_of[item].first, dm->mentions_of[item].n, n);
+    }
+    else
+    {
+        n = wf_dm_scan(dm, pool->tok_kind + dm->items[item].tok, pool->tok_data_batch + dm->items[item].tok, dm->items[item].tok_n, n);
     }
     return n;
 }
@@ -1988,27 +2089,25 @@ static bool wf_dm_implicit_cold(const WfEngine* eng)
     return result;
 }
 
-// Copies n tokens to the end of a run that ends at dst; what stands from dst on stays.
+// Copies n tokens; what stands after them stays. Most items have fewer than 64: no branch depends on how many.
 static inline void wf_dm_copy_toks(uint8_t* restrict dk, uint32_t* restrict dd, const uint8_t* restrict sk, const uint32_t* restrict sd, uint32_t n)
 {
     uint32_t i = 0u;
-    for (; i + 64u <= n; i += 64u)
+    while (BUSTER_UNLIKELY(n - i > 64u))
     {
         _mm512_storeu_si512((void*)(dk + i), _mm512_loadu_si512((const void*)(sk + i)));
         for (uint32_t q = 0u; q < 64u; q += 16u)
         {
             _mm512_storeu_si512((void*)(dd + i + q), _mm512_loadu_si512((const void*)(sd + i + q)));
         }
+        i += 64u;
     }
-    if (i < n)
+    const __mmask64 m = (__mmask64)(~UINT64_C(0) >> (64u - (n - i)));
+    _mm512_mask_storeu_epi8((void*)(dk + i), m, _mm512_maskz_loadu_epi8(m, (const void*)(sk + i)));
+    for (uint32_t q = 0u; q < 64u; q += 16u)
     {
-        const __mmask64 m = (__mmask64)((UINT64_C(1) << (n - i)) - 1u);
-        _mm512_mask_storeu_epi8((void*)(dk + i), m, _mm512_maskz_loadu_epi8(m, (const void*)(sk + i)));
-        for (uint32_t q = i; q < n; q += 16u)
-        {
-            const __mmask16 mq = n - q >= 16u ? (__mmask16)0xffffu : (__mmask16)((1u << (n - q)) - 1u);
-            _mm512_mask_storeu_epi32((void*)(dd + q), mq, _mm512_maskz_loadu_epi32(mq, (const void*)(sd + q)));
-        }
+        const __mmask16 mq = (__mmask16)((uint64_t)m >> q);
+        _mm512_mask_storeu_epi32((void*)(dd + i + q), mq, _mm512_maskz_loadu_epi32(mq, (const void*)(sd + i + q)));
     }
 }
 
@@ -2038,7 +2137,7 @@ static uint32_t wf_dm_fill_cold(WfEngine* eng, uint32_t end)
             if (n != 0u)
             {
                 added += n;
-                names = wf_dm_scan(dm, pool->tok_kind + dm->items[item].tok, pool->tok_data_batch + dm->items[item].tok, n, names);
+                names = wf_dm_scan_item(dm, pool, item, names);
             }
         }
         else if (head == 0u)
@@ -2061,7 +2160,7 @@ static uint32_t wf_dm_fill_cold(WfEngine* eng, uint32_t end)
                 const uint32_t order = wf_dm_order(dm, item);
                 if (order != UINT32_MAX && ((dm->need[order >> 6] >> (order & 63u)) & 1u) != 0u)
                 {
-                    names = wf_dm_scan(dm, pool->tok_kind + dm->items[item].tok, pool->tok_data_batch + dm->items[item].tok, dm->items[item].tok_n, names);
+                    names = wf_dm_scan_item(dm, pool, item, names);
                 }
             }
         }
