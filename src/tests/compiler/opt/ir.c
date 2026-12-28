@@ -7859,6 +7859,39 @@ static bool test_promote_pass(void)
           "  %8:i64 = load %6 align 8 alias 0\n"
           "  ret %8\n}\n",
           UINT64_C(0x0102030405060708), 2u },
+        { "pun_ptr_f64_via_i64",
+          "fn @entry() -> i64 [auto] {\nbb0:\n"
+          "  %0:ptr = alloca size 8 align 8\n"
+          "  %1:i64 = iconst 0x0000123456789abc\n"
+          "  %2:ptr = inttoptr %1\n"
+          "  store %0, %2 align 8 alias 0\n"
+          "  %4:f64 = load %0 align 8 alias 0\n"
+          "  %5:ptr = alloca size 8 align 8\n"
+          "  store %5, %4 align 8 alias 0\n"
+          "  %7:ptr = load %5 align 8 alias 0\n"
+          "  %8:i64 = ptrtoint %7\n"
+          "  ret %8\n}\n",
+          UINT64_C(0x0000123456789abc), 0u },
+        { "dom_def_cross_bb_diamond",
+          "fn @entry() -> i64 [auto] {\nbb0:\n"
+          "  %0:ptr = alloca size 8 align 8\n"
+          "  %1:i64 = iconst 1\n"
+          "  %2:i64 = iconst 0\n"
+          "  %3:i1 = icmp ne %1, %2\n"
+          "  br bb1\n"
+          "bb1:\n"
+          "  %5:i64 = iconst 42\n"
+          "  store %0, %5 align 8 alias 0\n"
+          "  cond_br %3, bb2, bb3\n"
+          "bb2:\n"
+          "  %8:i64 = load %0 align 8 alias 0\n"
+          "  %9:i64 = iconst 10\n"
+          "  %10:i64 = add.wrap %8, %9\n"
+          "  ret %10\n"
+          "bb3:\n"
+          "  %12:i64 = load %0 align 8 alias 0\n"
+          "  ret %12\n}\n",
+          UINT64_C(52), 0u },
     };
     for (uint32_t c = 0u; c < sizeof(cases) / sizeof(cases[0]); c += 1u)
     {

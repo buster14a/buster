@@ -7520,7 +7520,7 @@ static BUSTER_B2_PROMO_COLD_PMOST void wf_b2_soa_ra_scan_params_abi(const WfOptS
     const WfOptFunc* const fn = sf->base_fn;
     uint8_t preg[64][2];
     const uint32_t np = fn->param_count <= 64u ? fn->param_count : 64u;
-    uint32_t gprs = fn->ret_ty == WF_IR_TY_AGG && fn->ret_agg_size > 16u ? 1u : 0u;
+    uint32_t gprs = (fn->flags & BUSTER_WF_IR_FN_RETURNS_IN_MEMORY) != 0u ? 1u : 0u;
     uint32_t xmms = 0u;
     for (uint32_t k = 0u; k < np; k += 1u)
     {

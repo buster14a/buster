@@ -305,7 +305,9 @@ static BUSTER_WF_PROMO_SCAL_WARM uint8_t wf_promo_canon_ty(uint32_t ty_mask, uin
         }
         else if (width == 8u)
         {
-            ty = (ty_mask & (UINT32_C(1) << WF_IR_TY_I64)) != 0u   ? (uint8_t)WF_IR_TY_I64
+            const uint32_t ptr_and_f64 = (UINT32_C(1) << WF_IR_TY_PTR) | (UINT32_C(1) << WF_IR_TY_F64);
+            ty = ((ty_mask & (UINT32_C(1) << WF_IR_TY_I64)) != 0u || (ty_mask & ptr_and_f64) == ptr_and_f64)
+                     ? (uint8_t)WF_IR_TY_I64
                  : (ty_mask & (UINT32_C(1) << WF_IR_TY_PTR)) != 0u ? (uint8_t)WF_IR_TY_PTR
                                                                    : (uint8_t)WF_IR_TY_F64;
         }
@@ -618,7 +620,6 @@ struct WfPromoScalScanCtx
     uint32_t alive_count;
     uint32_t hit_cnt;
     uint32_t hit_cap;
-    bool is_union;
     bool hits_on_stack;
     bool fallback;
 };
@@ -736,21 +737,11 @@ static BUSTER_WF_PROMO_SCAL_OZ void wf_promo_scal_handle_mask(WfPromoScalScanCtx
                     }
                 }
             }
-            else if (sc->is_union)
-            {
-                sc->fallback = true;
-            }
             else
             {
                 sc->obj_alive[obj] = 0u;
                 sc->alive_count -= 1u;
             }
-        }
-        else if (sc->is_union && (in.op == WF_IR_OP_LOAD || in.op == WF_IR_OP_STORE || in.op == WF_IR_OP_MEMSET ||
-                                  in.op == WF_IR_OP_MEMCPY || in.op == WF_IR_OP_AGG_LOAD ||
-                                  in.op == WF_IR_OP_AGG_STORE))
-        {
-            sc->fallback = true;
         }
         else
         {
@@ -949,6 +940,142 @@ static BUSTER_WF_PROMO_SCAL_WARM void wf_promo_scal_scan_ptrs_avx512(WfPromoScal
     }
 }
 
+typedef struct WfPromoLatePtrCtx WfPromoLatePtrCtx;
+struct WfPromoLatePtrCtx
+{
+    const WfOptFunc* fn;
+    const WfOptSsaBuilder* ssa_hint;
+    const int16_t* sub_to_obj;
+    const uint8_t* sub_may_addr;
+    uint8_t* sub_saw_ptr;
+    uint8_t* obj_alive;
+    uint32_t* lp_iids;
+    uint8_t* lp_objs;
+    WfOptIrArena* scratch;
+    uint32_t lcnt;
+    uint32_t first_late_obj;
+    uint32_t oi;
+    uint32_t alive_count;
+    uint32_t lp_cnt;
+    uint32_t lp_cap;
+    bool lp_on_stack;
+    bool fallback;
+};
+
+static BUSTER_WF_PROMO_SCAL_OZ void wf_promo_scal_kill_all_late(uint8_t* obj_alive, uint32_t* alive_count,
+                                                                uint32_t first_late_obj, uint32_t oi)
+{
+    for (uint32_t lk = first_late_obj; lk < oi; lk += 1u)
+    {
+        if (obj_alive[lk] != 0u)
+        {
+            obj_alive[lk] = 0u;
+            *alive_count -= 1u;
+        }
+    }
+}
+
+static BUSTER_WF_PROMO_SCAL_OZ void wf_promo_scal_propagate_late_end(const int16_t* sub_to_obj,
+                                                                     const uint8_t* sub_saw_ptr, uint32_t lcnt,
+                                                                     uint8_t* obj_alive, uint32_t* alive_count)
+{
+    for (uint32_t s = lcnt; s > 1u; s -= 1u)
+    {
+        const uint32_t cur = s - 1u;
+        const int32_t prev_obj = (int32_t)sub_to_obj[cur - 1u];
+        if (sub_saw_ptr[cur] != 0u && prev_obj >= 0 && obj_alive[prev_obj] != 0u &&
+            (sub_to_obj[cur] < 0 || obj_alive[sub_to_obj[cur]] == 0u))
+        {
+            obj_alive[prev_obj] = 0u;
+            *alive_count -= 1u;
+        }
+    }
+}
+
+static BUSTER_WF_PROMO_SCAL_OZ void wf_promo_scal_handle_late_ptradd(WfPromoLatePtrCtx* lc, uint32_t id, WfOptInst in)
+{
+    const WfOptFunc* const fn = lc->fn;
+    const WfOptSsaBuilder* const ssa_hint = lc->ssa_hint;
+    if (in.op1 < fn->inst_count && fn->insts[in.op1].op == WF_IR_OP_ICONST)
+    {
+        const uint64_t off64 = fn->aux[in.op1].imm_u64;
+        const int32_t s = wf_promo_bsearch_late_sub(ssa_hint->late_sub, lc->lcnt, off64);
+        if (s >= 0 && off64 <= (uint64_t)ssa_hint->late_sub[s] + (uint64_t)ssa_hint->late_sub[64u + (uint32_t)s])
+        {
+            const int32_t aid = (int32_t)lc->sub_to_obj[s];
+            if (off64 != (uint64_t)ssa_hint->late_sub[s])
+            {
+                if (aid >= 0 && lc->obj_alive[aid] != 0u)
+                {
+                    lc->obj_alive[aid] = 0u;
+                    lc->alive_count -= 1u;
+                }
+            }
+            else
+            {
+                if (s > 0)
+                {
+                    const uint32_t ps = (uint32_t)(s - 1);
+                    const uint64_t pend = (uint64_t)ssa_hint->late_sub[ps] + (uint64_t)ssa_hint->late_sub[64u + ps];
+                    if (pend == off64 && lc->sub_to_obj[ps] >= 0 && lc->sub_may_addr[ps] != 0u)
+                    {
+                        lc->sub_saw_ptr[s] = 1u;
+                        if (aid < 0 && lc->obj_alive[lc->sub_to_obj[ps]] != 0u)
+                        {
+                            lc->obj_alive[lc->sub_to_obj[ps]] = 0u;
+                            lc->alive_count -= 1u;
+                        }
+                    }
+                }
+                if (aid >= 0 && lc->obj_alive[aid] != 0u)
+                {
+                    if (lc->lp_cnt >= lc->lp_cap)
+                    {
+                        if (lc->lp_on_stack)
+                        {
+                            const uint32_t ncap = 4096u;
+                            uint32_t* const ni = (uint32_t*)wf_opt_ir_arena_alloc(
+                                lc->scratch, (size_t)ncap * sizeof(uint32_t), 64u);
+                            uint8_t* const no = (uint8_t*)wf_opt_ir_arena_alloc(lc->scratch, (size_t)ncap, 64u);
+                            if (ni != NULL && no != NULL)
+                            {
+                                memcpy(ni, lc->lp_iids, (size_t)lc->lp_cnt * sizeof(uint32_t));
+                                memcpy(no, lc->lp_objs, (size_t)lc->lp_cnt);
+                                lc->lp_iids = ni;
+                                lc->lp_objs = no;
+                                lc->lp_cap = ncap;
+                                lc->lp_on_stack = false;
+                            }
+                            else
+                            {
+                                lc->fallback = true;
+                            }
+                        }
+                        else
+                        {
+                            lc->fallback = true;
+                        }
+                    }
+                    if (!lc->fallback)
+                    {
+                        lc->lp_iids[lc->lp_cnt] = id;
+                        lc->lp_objs[lc->lp_cnt] = (uint8_t)aid;
+                        lc->lp_cnt += 1u;
+                    }
+                }
+            }
+        }
+        else
+        {
+            wf_promo_scal_kill_all_late(lc->obj_alive, &lc->alive_count, lc->first_late_obj, lc->oi);
+        }
+    }
+    else
+    {
+        wf_promo_scal_kill_all_late(lc->obj_alive, &lc->alive_count, lc->first_late_obj, lc->oi);
+    }
+}
+
 // Fast single-scan, zero-copy, in-place AVX-512 scalar promoter for #5759 scalar_only mode.
 // Uses compact stack state (up to 254 objects, growable scratch ptr/hit buffers up to 4096/16384) and zero
 // instruction-array copies; rewrites promoted LOADs in-place via canonical same-type WF_IR_OP_BITCAST (or
@@ -958,7 +1085,7 @@ static BUSTER_WF_PROMO_SCAL_COLD bool wf_opt_promote_scalars_fast(WfOptModule* m
                                                            uint32_t late_small_count, uint64_t late_mask,
                                                            uint32_t cand_count, const uint32_t* stack_iid,
                                                            const uint8_t* stack_sz, uint64_t alive_mask,
-                                                           bool allow_union, bool* out_rewrote)
+                                                           bool* out_rewrote)
 {
     bool ok = true;
     *out_rewrote = false;
@@ -1092,12 +1219,12 @@ static BUSTER_WF_PROMO_SCAL_COLD bool wf_opt_promote_scalars_fast(WfOptModule* m
             }
 
             int16_t sub_to_obj[64];
+            uint8_t sub_may_addr[64];
+            uint8_t sub_saw_ptr[64];
             uint32_t stack_lp_iids[256];
             uint8_t stack_lp_objs[256];
             uint32_t* lp_iids = stack_lp_iids;
             uint8_t* lp_objs = stack_lp_objs;
-            uint32_t lp_cap = 256u;
-            bool lp_on_stack = true;
             uint32_t lp_cnt = 0u;
             bool fallback = false;
             if (has_late_subs)
@@ -1106,6 +1233,13 @@ static BUSTER_WF_PROMO_SCAL_COLD bool wf_opt_promote_scalars_fast(WfOptModule* m
                 for (uint32_t k = 0u; k < lcnt; k += 1u)
                 {
                     const uint32_t lsz = ssa_hint->late_sub[64u + k];
+                    const uint32_t v = ssa_hint->late_sub[128u + k];
+                    sub_may_addr[k] = (v >= ssa_hint->var_count ||
+                                       (ssa_hint->vars[v].read_flags & BUSTER_WF_SSA_VAR_UNADDRESSED_SMALL) == 0u ||
+                                       (ssa_hint->vars[v].read_flags & BUSTER_WF_SSA_VAR_REARMED_SMALL) != 0u)
+                                          ? 1u
+                                          : 0u;
+                    sub_saw_ptr[k] = 0u;
                     if (((late_mask >> k) & UINT64_C(1)) != 0u && wf_promo_size_ok(lsz) && oi < nobj)
                     {
                         sub_to_obj[k] = (int16_t)oi;
@@ -1126,9 +1260,28 @@ static BUSTER_WF_PROMO_SCAL_COLD bool wf_opt_promote_scalars_fast(WfOptModule* m
                     lp_objs[lp_cnt] = (uint8_t)sub_to_obj[0];
                     lp_cnt += 1u;
                 }
+                WfPromoLatePtrCtx lc = {
+                    .fn = fn,
+                    .ssa_hint = ssa_hint,
+                    .sub_to_obj = sub_to_obj,
+                    .sub_may_addr = sub_may_addr,
+                    .sub_saw_ptr = sub_saw_ptr,
+                    .obj_alive = obj_alive,
+                    .lp_iids = lp_iids,
+                    .lp_objs = lp_objs,
+                    .scratch = scratch,
+                    .lcnt = lcnt,
+                    .first_late_obj = first_late_obj,
+                    .oi = oi,
+                    .alive_count = alive_count,
+                    .lp_cnt = lp_cnt,
+                    .lp_cap = 256u,
+                    .lp_on_stack = true,
+                    .fallback = false,
+                };
                 const __m512i v_late = _mm512_set1_epi32((int)late_id);
                 uint32_t i = 0u;
-                for (; i + 16u <= old_ni && !fallback && alive_count != 0u; i += 16u)
+                for (; i + 16u <= old_ni && !lc.fallback && lc.alive_count != 0u; i += 16u)
                 {
                     const __m512i v0 = _mm512_loadu_si512((const void*)(insts + i));
                     const __m512i v1 = _mm512_loadu_si512((const void*)(insts + i + 4u));
@@ -1141,10 +1294,10 @@ static BUSTER_WF_PROMO_SCAL_COLD bool wf_opt_promote_scalars_fast(WfOptModule* m
                     if (BUSTER_UNLIKELY((m0 | m1 | m2 | m3) != 0u))
                     {
                         const uint32_t ms[4] = { m0, m1, m2, m3 };
-                        for (uint32_t c = 0u; c < 4u && !fallback; c += 1u)
+                        for (uint32_t c = 0u; c < 4u && !lc.fallback; c += 1u)
                         {
                             uint32_t mh = ms[c];
-                            while (mh != 0u && !fallback)
+                            while (mh != 0u && !lc.fallback)
                             {
                                 const uint32_t bit = (uint32_t)_tzcnt_u32(mh);
                                 mh = _blsr_u32(mh);
@@ -1152,166 +1305,27 @@ static BUSTER_WF_PROMO_SCAL_COLD bool wf_opt_promote_scalars_fast(WfOptModule* m
                                 const uint32_t fld = bit & 3u;
                                 const WfOptInst in = insts[id];
                                 const uint8_t nib = wf_promo_op_rm_nibble[in.op < WF_IR_OP_COUNT ? in.op : 0u];
-                                if ((nib & (1u << fld)) == 0u)
+                                if ((nib & (1u << fld)) != 0u && in.op == WF_IR_OP_PTRADD && fld == 1u)
                                 {
-                                    continue;
-                                }
-                                if (in.op == WF_IR_OP_PTRADD && fld == 1u)
-                                {
-                                    if (in.op1 < old_ni && insts[in.op1].op == WF_IR_OP_ICONST)
-                                    {
-                                        const uint64_t off64 = aux[in.op1].imm_u64;
-                                        const int32_t s = wf_promo_bsearch_late_sub(ssa_hint->late_sub, lcnt, off64);
-                                        if (s >= 0 && off64 <= (uint64_t)ssa_hint->late_sub[s] +
-                                                                   (uint64_t)ssa_hint->late_sub[64u + (uint32_t)s])
-                                        {
-                                            const int32_t aid = (int32_t)sub_to_obj[s];
-                                            if (aid >= 0 && obj_alive[aid] != 0u)
-                                            {
-                                                if (off64 != (uint64_t)ssa_hint->late_sub[s])
-                                                {
-                                                    obj_alive[aid] = 0u;
-                                                    alive_count -= 1u;
-                                                }
-                                                else
-                                                {
-                                                    if (lp_cnt >= lp_cap)
-                                                    {
-                                                        if (lp_on_stack)
-                                                        {
-                                                            const uint32_t ncap = 4096u;
-                                                            uint32_t* const ni = (uint32_t*)wf_opt_ir_arena_alloc(
-                                                                scratch, (size_t)ncap * sizeof(uint32_t), 64u);
-                                                            uint8_t* const no = (uint8_t*)wf_opt_ir_arena_alloc(
-                                                                scratch, (size_t)ncap, 64u);
-                                                            if (ni != NULL && no != NULL)
-                                                            {
-                                                                memcpy(ni, lp_iids, (size_t)lp_cnt * sizeof(uint32_t));
-                                                                memcpy(no, lp_objs, (size_t)lp_cnt);
-                                                                lp_iids = ni;
-                                                                lp_objs = no;
-                                                                lp_cap = ncap;
-                                                                lp_on_stack = false;
-                                                            }
-                                                            else
-                                                            {
-                                                                fallback = true;
-                                                            }
-                                                        }
-                                                        else
-                                                        {
-                                                            fallback = true;
-                                                        }
-                                                    }
-                                                    if (!fallback)
-                                                    {
-                                                        lp_iids[lp_cnt] = id;
-                                                        lp_objs[lp_cnt] = (uint8_t)aid;
-                                                        lp_cnt += 1u;
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        else
-                                        {
-                                            for (uint32_t lk = first_late_obj; lk < oi; lk += 1u)
-                                            {
-                                                if (obj_alive[lk] != 0u)
-                                                {
-                                                    obj_alive[lk] = 0u;
-                                                    alive_count -= 1u;
-                                                }
-                                            }
-                                        }
-                                    }
-                                    else if (sub_to_obj[0] >= 0 && obj_alive[sub_to_obj[0]] != 0u)
-                                    {
-                                        obj_alive[sub_to_obj[0]] = 0u;
-                                        alive_count -= 1u;
-                                    }
+                                    wf_promo_scal_handle_late_ptradd(&lc, id, in);
                                 }
                             }
                         }
                     }
                 }
-                for (; i < old_ni && !fallback && alive_count != 0u; i += 1u)
+                for (; i < old_ni && !lc.fallback && lc.alive_count != 0u; i += 1u)
                 {
                     const WfOptInst in = insts[i];
                     if (in.op == WF_IR_OP_PTRADD && in.op0 == late_id)
                     {
-                        if (in.op1 < old_ni && insts[in.op1].op == WF_IR_OP_ICONST)
-                        {
-                            const uint64_t off64 = aux[in.op1].imm_u64;
-                            const int32_t s = wf_promo_bsearch_late_sub(ssa_hint->late_sub, lcnt, off64);
-                            if (s >= 0 && off64 <= (uint64_t)ssa_hint->late_sub[s] +
-                                                       (uint64_t)ssa_hint->late_sub[64u + (uint32_t)s])
-                            {
-                                const int32_t aid = (int32_t)sub_to_obj[s];
-                                if (aid >= 0 && obj_alive[aid] != 0u)
-                                {
-                                    if (off64 != (uint64_t)ssa_hint->late_sub[s])
-                                    {
-                                        obj_alive[aid] = 0u;
-                                        alive_count -= 1u;
-                                    }
-                                    else
-                                    {
-                                        if (lp_cnt >= lp_cap)
-                                        {
-                                            if (lp_on_stack)
-                                            {
-                                                const uint32_t ncap = 4096u;
-                                                uint32_t* const ni = (uint32_t*)wf_opt_ir_arena_alloc(
-                                                    scratch, (size_t)ncap * sizeof(uint32_t), 64u);
-                                                uint8_t* const no =
-                                                    (uint8_t*)wf_opt_ir_arena_alloc(scratch, (size_t)ncap, 64u);
-                                                if (ni != NULL && no != NULL)
-                                                {
-                                                    memcpy(ni, lp_iids, (size_t)lp_cnt * sizeof(uint32_t));
-                                                    memcpy(no, lp_objs, (size_t)lp_cnt);
-                                                    lp_iids = ni;
-                                                    lp_objs = no;
-                                                    lp_cap = ncap;
-                                                    lp_on_stack = false;
-                                                }
-                                                else
-                                                {
-                                                    fallback = true;
-                                                }
-                                            }
-                                            else
-                                            {
-                                                fallback = true;
-                                            }
-                                        }
-                                        if (!fallback)
-                                        {
-                                            lp_iids[lp_cnt] = i;
-                                            lp_objs[lp_cnt] = (uint8_t)aid;
-                                            lp_cnt += 1u;
-                                        }
-                                    }
-                                }
-                            }
-                            else
-                            {
-                                for (uint32_t lk = first_late_obj; lk < oi; lk += 1u)
-                                {
-                                    if (obj_alive[lk] != 0u)
-                                    {
-                                        obj_alive[lk] = 0u;
-                                        alive_count -= 1u;
-                                    }
-                                }
-                            }
-                        }
-                        else if (sub_to_obj[0] >= 0 && obj_alive[sub_to_obj[0]] != 0u)
-                        {
-                            obj_alive[sub_to_obj[0]] = 0u;
-                            alive_count -= 1u;
-                        }
+                        wf_promo_scal_handle_late_ptradd(&lc, i, in);
                     }
                 }
+                lp_iids = lc.lp_iids;
+                lp_objs = lc.lp_objs;
+                lp_cnt = lc.lp_cnt;
+                alive_count = lc.alive_count;
+                fallback = lc.fallback;
                 if (!fallback && lp_cnt > 0u && alive_count != 0u)
                 {
                     const uint32_t lp_min = lp_iids[0];
@@ -1356,6 +1370,7 @@ static BUSTER_WF_PROMO_SCAL_COLD bool wf_opt_promote_scalars_fast(WfOptModule* m
                         wf_promo_scal_kill_ptrs_hw(fn->home_writes, fn->home_write_count, lp_iids, lp_objs, lp_cnt,
                                                    lp_lut, lp_min, lp_span, obj_alive, &alive_count);
                     }
+                    wf_promo_scal_propagate_late_end(sub_to_obj, sub_saw_ptr, lcnt, obj_alive, &alive_count);
                     if (nptrs + lp_cnt > ptr_cap)
                     {
                         const uint32_t ncap = nptrs + lp_cnt;
@@ -1454,13 +1469,17 @@ static BUSTER_WF_PROMO_SCAL_COLD bool wf_opt_promote_scalars_fast(WfOptModule* m
                     .alive_count = alive_count,
                     .hit_cnt = 0u,
                     .hit_cap = 256u,
-                    .is_union = allow_union,
                     .hits_on_stack = true,
                     .fallback = false,
                 };
                 wf_promo_scal_scan_ptrs_avx512(&sc);
                 fallback = sc.fallback;
                 alive_count = sc.alive_count;
+                if (has_late_subs && !fallback && alive_count != 0u)
+                {
+                    wf_promo_scal_propagate_late_end(sub_to_obj, sub_saw_ptr, ssa_hint->late_sub_count, obj_alive,
+                                                     &alive_count);
+                }
 
                 if (!fallback && alive_count != 0u)
                 {
@@ -1588,15 +1607,8 @@ static BUSTER_WF_PROMO_SCAL_COLD bool wf_opt_promote_scalars_fast(WfOptModule* m
                         }
                         if (!wf_promo_types_compat(ty_mask[a], obj_sz[a]))
                         {
-                            if (sc.is_union)
-                            {
-                                fallback = true;
-                            }
-                            else
-                            {
-                                obj_alive[a] = 0u;
-                                alive_count -= 1u;
-                            }
+                            obj_alive[a] = 0u;
+                            alive_count -= 1u;
                             continue;
                         }
                         pty[a] = wf_promo_canon_ty(ty_mask[a], obj_sz[a]);
@@ -1605,7 +1617,8 @@ static BUSTER_WF_PROMO_SCAL_COLD bool wf_opt_promote_scalars_fast(WfOptModule* m
                         {
                             if (pty[a] == WF_IR_TY_PTR || pty[a] == WF_IR_TY_F64)
                             {
-                                fallback = true;
+                                obj_alive[a] = 0u;
+                                alive_count -= 1u;
                                 continue;
                             }
                         }
@@ -2163,7 +2176,7 @@ static BUSTER_WF_PROMO_SCAL_WARM bool wf_opt_promote_func(WfOptModule* mod, WfOp
             if (proceed)
             {
                 (void)wf_opt_promote_scalars_fast(mod, fn, scratch, ssa_hint, late_id, late_small_count, lmask,
-                                                  cand_count, stack_ptr, sz_ptr, alive_mask, allow_union, &rewrote);
+                                                  cand_count, stack_ptr, sz_ptr, alive_mask, &rewrote);
             }
         }
     }

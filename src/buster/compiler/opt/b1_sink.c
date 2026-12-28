@@ -2580,9 +2580,10 @@ static uint32_t wf_sink_ternary_opt_type(WfB1FnCtx* fc, uint32_t t_oty, uint32_t
     const uint32_t t_to = wf_b1_opt_deref_ty(opt, t_oty);
     const uint32_t f_to = wf_b1_opt_deref_ty(opt, f_oty);
     uint32_t type = 0u;
-    if (opt != NULL && t_to < opt->type_count && f_to < opt->type_count && ((opt->types[t_to].meta_flags | opt->types[f_to].meta_flags) != 0u))
+    if (opt != NULL && t_to < opt->type_count && f_to < opt->type_count &&
+        (((opt->types[t_to].meta_flags | opt->types[f_to].meta_flags) & 1u) != 0u))
     {
-        const uint32_t to = opt->types[t_to].meta_flags != 0u ? t_to : f_to;
+        const uint32_t to = (opt->types[t_to].meta_flags & 1u) != 0u ? t_to : f_to;
         if (opt->types[to].kind == WF_OPT_TY_FUNC)
         {
             type = wf_b1_fn_ptr_opt_type(opt, to);

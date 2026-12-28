@@ -3519,15 +3519,34 @@ static bool b1_run_scope_addr_scan(void)
             tile->brace_depth[80] = 1u;
             const bool c6c = !wf_b1_is_addr_taken_in_scope_cold(&fc, target_id, 5u, 400u);
 
-            ok = c1 && c2 && c3 && c4 && c5 && c6a && c6b && c6c;
+            // 7. &__extension__ x and &_Generic(0, int: x) inside nested scope -> true.
+            fd.tok_count = 64u;
+            memset(tile->brace_depth, 1, 64u);
+            memset(tile->brace_depth + 4u, 2, 26u);
+            memset(tile->kind, WF_TOK_SEMI, 64u);
+            memset(tile->data, 0, 64u * sizeof(uint32_t));
+            memset(tile->amp_mask, 0, 4u * sizeof(uint64_t));
+            tile->kind[10] = WF_TOK_AMP;
+            tile->kind[11] = WF_TOK_KW_EXTENSION;
+            tile->kind[12] = WF_TOK_IDENT;
+            tile->data[12] = target_id;
+            tile->amp_mask[0] = UINT64_C(1) << 10;
+            const bool c7 = wf_b1_is_addr_taken_in_scope_cold(&fc, target_id, 5u, 64u);
+
+            tile->kind[11] = WF_TOK_KW_GENERIC;
+            tile->kind[12] = WF_TOK_LPAREN;
+            tile->data[12] = 0u;
+            const bool c8 = wf_b1_is_addr_taken_in_scope_cold(&fc, target_id, 5u, 64u);
+
+            ok = c1 && c2 && c3 && c4 && c5 && c6a && c6b && c6c && c7 && c8;
             if (ok)
             {
-                printf("[scope_addr_scan] PASS (8/8 nested, bounded-scan, wraparound and big-fn controls)\n");
+                printf("[scope_addr_scan] PASS (10/10 nested, bounded-scan, wraparound, big-fn, __extension__ and _Generic controls)\n");
             }
             else
             {
-                fprintf(stderr, "FAIL [scope_addr_scan]: c1=%d c2=%d c3=%d c4=%d c5=%d c6a=%d c6b=%d c6c=%d\n",
-                        c1, c2, c3, c4, c5, c6a, c6b, c6c);
+                fprintf(stderr, "FAIL [scope_addr_scan]: c1=%d c2=%d c3=%d c4=%d c5=%d c6a=%d c6b=%d c6c=%d c7=%d c8=%d\n",
+                        c1, c2, c3, c4, c5, c6a, c6b, c6c, c7, c8);
             }
             free(eng);
         }

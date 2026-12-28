@@ -7,6 +7,7 @@
 // partial overlaps (via well-defined memcpy), and volatile barriers. Every sub-test is checked independently against
 // exact expected values/bits in addition to matching clang -fno-strict-aliasing -O1 output line-for-line.
 #define _GNU_SOURCE
+#include <setjmp.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -708,6 +709,265 @@ NOINLINE static uint64_t test_scope_scan_bounded(int a)
     return acc;
 }
 
+typedef struct Pair64
+{
+    int64_t a;
+    int64_t b;
+} Pair64;
+
+typedef struct Pair32
+{
+    int32_t x;
+    int32_t y;
+} Pair32;
+
+typedef union __attribute__((transparent_union)) TuPair32
+{
+    uint64_t u;
+    Pair32 p;
+} TuPair32;
+
+typedef struct __attribute__((packed)) Cross8
+{
+    int32_t a;
+    int64_t b;
+} Cross8;
+
+typedef struct VolPair
+{
+    volatile int32_t a;
+    int32_t b;
+} VolPair;
+
+typedef struct IntDbl
+{
+    int64_t i;
+    double d;
+} IntDbl;
+
+typedef struct DblInt
+{
+    double d;
+    int64_t i;
+} DblInt;
+
+NOINLINE static void write_prev_int(int* end)
+{
+    *(end - 1) = 77;
+}
+
+// Regression: late_alloca past-the-end pointer &x + 1 colliding with adjacent candidate sub-object y.
+NOINLINE static uint64_t test_late_alloca_past_end_cand(int c)
+{
+    int out = 0;
+    if (c > 0)
+    {
+        int x = 10;
+        int y = 20;
+        write_prev_int(&x + 1);
+        int px = *(int*)&x;
+        int py = *(int*)&y;
+        out = x + y + px + py;
+    }
+    return (uint64_t)(uint32_t)out;
+}
+
+// Regression: late_alloca past-the-end pointer &x + 1 colliding with adjacent escaped sub-object y.
+NOINLINE static uint64_t test_late_alloca_past_end_escaped(int c)
+{
+    int out = 0;
+    if (c > 0)
+    {
+        int x = 10;
+        int y = 20;
+        take_int(&y);
+        write_prev_int(&x + 1);
+        int px = *(int*)&x;
+        out = x + y + px;
+    }
+    return (uint64_t)(uint32_t)out;
+}
+
+NOINLINE static Pair64 make_pair64(int64_t v)
+{
+    Pair64 p = { v, v * 10 };
+    return p;
+}
+
+NOINLINE static int64_t mutate_pair64(Pair64* p)
+{
+    p->a = 999;
+    p->b = 888;
+    return 2;
+}
+
+NOINLINE static int64_t consume_pair64(Pair64 p, int64_t k)
+{
+    return p.a + p.b + k;
+}
+
+// Regression: chained call-return and split-struct assignment snapshot must not reload mutated *p.
+NOINLINE static uint64_t test_chained_call_assign(int64_t v)
+{
+    Pair64 dst = { 1, 2 };
+    Pair64* const p = &dst;
+    const int64_t r1 = consume_pair64((*p = make_pair64(v)), mutate_pair64(p));
+    Pair64 s = make_pair64(v + 1);
+    const int64_t r2 = consume_pair64((*p = s), mutate_pair64(p));
+    return (uint64_t)(r1 * 1000 + r2);
+}
+
+// Regression: &__extension__ s and &_Generic(0, int: s) inside nested scope with same-name &s elsewhere.
+NOINLINE static uint64_t test_ext_generic_scope(int64_t a)
+{
+    int64_t acc = 0;
+    if (a < 0)
+    {
+        Pair64 s = { 1, 2 };
+        (void)mutate_pair64(&s);
+        acc += s.a;
+    }
+    if (a > 0)
+    {
+        Pair64 s = { a, a + 1 };
+        (void)mutate_pair64(&__extension__ s);
+        acc += s.a + s.b;
+    }
+    if (a > 0)
+    {
+        Pair64 s = { a, a + 2 };
+        (void)mutate_pair64(&_Generic(0, int: s));
+        acc += s.a + s.b;
+    }
+    return (uint64_t)acc;
+}
+
+NOINLINE static Cross8 make_cross8(int32_t a, int64_t b)
+{
+    Cross8 c = { a, b };
+    return c;
+}
+
+NOINLINE static Cross8 step_cross8(Cross8 c)
+{
+    c.a += 3;
+    c.b ^= INT64_C(0x1122334455667788);
+    return c;
+}
+
+// Regression: packed struct with a field straddling the 8-byte boundary must not drop upper bytes.
+NOINLINE static uint64_t test_packed_cross8(int32_t a)
+{
+    Cross8 c = make_cross8(a, INT64_C(0x0102030405060708));
+    c = step_cross8(c);
+    return (uint64_t)c.b + (uint64_t)(uint32_t)c.a;
+}
+
+// Regression: struct with volatile field must preserve volatile reads/writes.
+NOINLINE static uint64_t test_volatile_struct_member(int32_t a)
+{
+    VolPair vp = { a, a + 3 };
+    vp.a = vp.a + 5;
+    VolPair vp2 = vp;
+    return (uint64_t)(uint32_t)(vp2.a * 10 + vp2.b);
+}
+
+// Regression: split struct overwritten twice in the same loop block across iterations.
+NOINLINE static uint64_t test_split_loop_overwrite(int n)
+{
+    Pair64 a = { 1, 2 };
+    Pair64 b = { 3, 5 };
+    for (int i = 0; i < n; i += 1)
+    {
+        Pair64 t = a;
+        a = b;
+        b = make_pair64(t.a + b.b);
+        a = b;
+        a.b += i;
+    }
+    return (uint64_t)(a.a + a.b + b.a + b.b);
+}
+
+NOINLINE static uint64_t accept_tu_pair32(TuPair32 arg)
+{
+    return (uint64_t)(uint32_t)arg.p.x * 100u + (uint64_t)(uint32_t)arg.p.y;
+}
+
+// Regression: split small struct passed to a transparent_union parameter.
+NOINLINE static uint64_t test_split_transparent_union(int32_t x, int32_t y)
+{
+    Pair32 s = { x, y };
+    return accept_tu_pair32(s);
+}
+
+// Regression: setjmp/longjmp preserving unmodified split struct + scalar and volatile locals.
+NOINLINE static uint64_t test_setjmp_promotion(int64_t a)
+{
+    jmp_buf jb;
+    volatile int jumped = 0;
+    Pair64 unmod = make_pair64(a);
+    int64_t unmod_s = a + 7;
+    volatile int64_t mod_v = a;
+    if (setjmp(jb) == 0)
+    {
+        mod_v = mod_v + 100;
+        jumped = 1;
+        longjmp(jb, 1);
+    }
+    return (uint64_t)(unmod.a + unmod.b + unmod_s + mod_v + jumped);
+}
+
+// Regression: 8-byte union punning between pointer and double promotes cleanly via I64.
+NOINLINE static uint64_t test_union_ptr_f64_pun(uint64_t off)
+{
+    union
+    {
+        const uint8_t* p;
+        double d;
+    } u1;
+    u1.p = g_buf + (off & 15u);
+    const double bits = u1.d;
+    union
+    {
+        double d;
+        const uint8_t* p;
+    } u2;
+    u2.d = bits;
+    return (uint64_t)(u2.p - g_buf);
+}
+
+NOINLINE static IntDbl step_int_dbl(IntDbl v, int64_t k)
+{
+    v.i += k;
+    v.d += 1.5;
+    return v;
+}
+
+NOINLINE static DblInt step_dbl_int(DblInt v, int64_t k)
+{
+    v.d -= 0.25;
+    v.i ^= k;
+    return v;
+}
+
+NOINLINE static uint64_t spilled_agg_args(int64_t g0, int64_t g1, int64_t g2, int64_t g3, int64_t g4,
+                                          Pair64 spilled_p, double x0, double x1, double x2, double x3, double x4,
+                                          double x5, double x6, double x7, DblInt spilled_di)
+{
+    const int64_t gs = g0 + g1 + g2 + g3 + g4 + spilled_p.a + spilled_p.b + spilled_di.i;
+    const int64_t xs = (int64_t)((x0 + x1 + x2 + x3 + x4 + x5 + x6 + x7 + spilled_di.d) * 4.0);
+    return (uint64_t)(gs * 100 + xs);
+}
+
+// Regression: mixed INT_SSE / SSE_INT returns and stack-spilled 2-register aggregate arguments.
+NOINLINE static uint64_t test_mixed_abi_and_spilled(int64_t k)
+{
+    IntDbl id = step_int_dbl((IntDbl){ k, 2.25 }, 5);
+    DblInt di = step_dbl_int((DblInt){ id.d, id.i }, 3);
+    Pair64 sp = make_pair64(k + 2);
+    return spilled_agg_args(1, 2, 3, 4, 5, sp, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, di);
+}
+
 static int check_u64(const char* name, uint64_t got, uint64_t want)
 {
     printf("%s=%016llx\n", name, (unsigned long long)got);
@@ -804,6 +1064,28 @@ int main(void)
         ok &= check_u64("scope_addr_scan", test_scope_addr_scan(10), 300u);
         // scope_scan_bounded(10): 280 bumps + (10 + 3 + 17) = 310.
         ok &= check_u64("scope_scan_bounded", test_scope_scan_bounded(10), 310u);
+        // late_alloca_past_end_cand(1): 77 + 20 + 77 + 20 = 194.
+        ok &= check_u64("late_alloca_past_end_cand", test_late_alloca_past_end_cand(1), 194u);
+        // late_alloca_past_end_escaped(1): 77 + 37 + 77 = 191.
+        ok &= check_u64("late_alloca_past_end_escaped", test_late_alloca_past_end_escaped(1), 191u);
+        // chained_call_assign(7): 79 * 1000 + 90 = 79090.
+        ok &= check_u64("chained_call_assign", test_chained_call_assign(7), 79090u);
+        // ext_generic_scope(10): (999 + 888) * 2 = 3774.
+        ok &= check_u64("ext_generic_scope", test_ext_generic_scope(10), 3774u);
+        // packed_cross8(5): (0x0102030405060708 ^ 0x1122334455667788) + 8 = 0x1020304050607088.
+        ok &= check_u64("packed_cross8", test_packed_cross8(5), UINT64_C(0x1020304050607088));
+        // volatile_struct_member(12): 17 * 10 + 15 = 185.
+        ok &= check_u64("volatile_struct_member", test_volatile_struct_member(12), 185u);
+        // split_loop_overwrite(4): 7986 + 79863 + 7986 + 79860 = 175695.
+        ok &= check_u64("split_loop_overwrite", test_split_loop_overwrite(4), 175695u);
+        // split_transparent_union(11, 22): 11 * 100 + 22 = 1122.
+        ok &= check_u64("split_transparent_union", test_split_transparent_union(11, 22), 1122u);
+        // setjmp_promotion(10): 10 + 100 + 17 + 110 + 1 = 238.
+        ok &= check_u64("setjmp_promotion", test_setjmp_promotion(10), 238u);
+        // union_ptr_f64_pun(7): 7.
+        ok &= check_u64("union_ptr_f64_pun", test_union_ptr_f64_pun(7u), 7u);
+        // mixed_abi_and_spilled(10): id={15, 3.75}, di={3.5, 12}, sp={12, 120}, gs=159, xs=(36+3.5)*4=158 -> 16058.
+        ok &= check_u64("mixed_abi_and_spilled", test_mixed_abi_and_spilled(10), 16058u);
         rc = ok ? 0 : 1;
     }
     return rc;

@@ -1425,6 +1425,7 @@ struct WfOptSsaBuilder
 #define BUSTER_WF_SSA_PF_HAS_COST_ADJ      128u
 #define BUSTER_WF_SSA_VAR_UNADDRESSED_SMALL 8u
 #define BUSTER_WF_SSA_VAR_ADDR_TAKEN_SMALL  16u
+#define BUSTER_WF_SSA_VAR_REARMED_SMALL     32u
 
 // ---------------------------------------------------------------------------
 // 6. Verifier & Interpreter Result Structures (#5524 Opt-3.1 & Opt-3.2)

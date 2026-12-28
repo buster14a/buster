@@ -3699,13 +3699,19 @@ static bool wf_b1_is_addr_taken_in_scope_cold(const WfB1FnCtx* fc, uint32_t id, 
                     if (!is_bin_amp)
                     {
                         uint32_t q = ai + 1u;
-                        while (q < lim && kinds[q] == WF_TOK_LPAREN)
+                        uint32_t lp = 0u;
+                        while (q < lim && (kinds[q] == WF_TOK_LPAREN || kinds[q] == WF_TOK_KW_EXTENSION))
                         {
+                            lp += kinds[q] == WF_TOK_LPAREN ? 1u : 0u;
                             q += 1u;
+                        }
+                        if (q < lim && kinds[q] == WF_TOK_KW_GENERIC)
+                        {
+                            result = true;
+                            break;
                         }
                         if (q < lim && kinds[q] == WF_TOK_IDENT && datas[q] == id)
                         {
-                            const uint32_t lp = q - (ai + 1u);
                             uint32_t r = q + 1u;
                             uint32_t closed = 0u;
                             while (closed < lp && r < lim && kinds[r] == WF_TOK_RPAREN)
@@ -3780,6 +3786,7 @@ static const WfB1StructSplit* wf_b1_get_struct_split(WfB1FnCtx* fc, uint32_t wty
         const WfStructInfo* const root_st = sid != 0u && sid <= eng->struct_count ? &eng->structs[sid] : NULL;
         const bool fast_ok =
             root_st != NULL && (root_st->complete & 1u) != 0u && !root_st->is_vector &&
+            (sid >= mc->struct_meta_cap || (mc->struct_has_opt_meta[sid] & WF_B1_STRUCT_LATE) == 0u) &&
             (root_st->overlap_flags &
              (BUSTER_WF_STRUCT_HAS_OVERLAP | BUSTER_WF_STRUCT_HAS_UNION | BUSTER_WF_STRUCT_HAS_ANON)) == 0u &&
             root_st->first_field != 0u && root_st->first_field <= eng->struct_field_count &&
@@ -3927,6 +3934,8 @@ static const WfB1StructSplit* wf_b1_get_struct_split(WfB1FnCtx* fc, uint32_t wty
                             const uint32_t sub_sid = (fty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
                             const uint32_t sub_sz = wf_type_byte_size(eng, fty);
                             if (sp_top >= 8u || sub_sid == 0u || sub_sid > eng->struct_count || sub_sz == 0u ||
+                                (sub_sid < mc->struct_meta_cap &&
+                                 (mc->struct_has_opt_meta[sub_sid] & WF_B1_STRUCT_LATE) != 0u) ||
                                 (eng->structs[sub_sid].complete & 1u) == 0u || eng->structs[sub_sid].is_vector ||
                                 (eng->structs[sub_sid].overlap_flags &
                                  (BUSTER_WF_STRUCT_HAS_OVERLAP | BUSTER_WF_STRUCT_HAS_UNION |
@@ -3949,7 +3958,7 @@ static const WfB1StructSplit* wf_b1_get_struct_split(WfB1FnCtx* fc, uint32_t wty
                                                ir_ty == WF_IR_TY_PTR || ir_ty == WF_IR_TY_F32 || ir_ty == WF_IR_TY_F64;
                             const uint32_t fsz = ok_ty ? wf_ir_type_bytes(ir_ty) : 0u;
                             if (!ok_ty || nf >= BUSTER_WF_B1_SPLIT_MAX_FIELDS || foff < prev_end ||
-                                foff + fsz > total_sz)
+                                foff + fsz > total_sz || (foff >> 3) != ((foff + fsz - 1u) >> 3))
                             {
                                 valid = false;
                             }
@@ -4248,10 +4257,7 @@ static void wf_b1_unpack_part_to_split_cold(WfB1FnCtx* fc, const WfB1StructSplit
             }
             if (wf_b1_ok(fc))
             {
-                if (ssa->vars[base_vid + k].def_count == 0u)
-                {
-                    v = wf_opt_ssa_freeze_read(ssa, v);
-                }
+                v = wf_opt_ssa_freeze_read(ssa, v);
                 if (!wf_opt_ssa_write_var(ssa, base_vid + k, v, 0u, 0u))
                 {
                     wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "SSA var write capacity exceeded");
@@ -4596,10 +4602,7 @@ static WfB1Val wf_b1_store_agg_split_cold(WfB1FnCtx* fc, WfB1Val lhs, WfB1Val rh
                 uint32_t v = wf_b1_cast_bits_cold(fc, vals[widx++], lsp->ir_ty[lk]);
                 if (wf_b1_ok(fc))
                 {
-                    if (ssa->vars[lsv.alloca_inst + lk].def_count == 0u)
-                    {
-                        v = wf_opt_ssa_freeze_read(ssa, v);
-                    }
+                    v = wf_opt_ssa_freeze_read(ssa, v);
                     if (!wf_opt_ssa_write_var(ssa, lsv.alloca_inst + lk, v, 0u, 0u))
                     {
                         wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "SSA var write capacity exceeded");
@@ -4612,6 +4615,7 @@ static WfB1Val wf_b1_store_agg_split_cold(WfB1FnCtx* fc, WfB1Val lhs, WfB1Val rh
              wf_opt_ssa_val_ty(ssa, wf_b1_v_id(rhs)) == WF_IR_TY_AGG)
     {
         wf_b1_unpack_agg_to_split_cold(fc, wf_b1_v_id(lhs), (uint32_t)wf_b1_v_disp(lhs), lty, wf_b1_v_id(rhs));
+        res = rhs;
     }
     else if (lhs_split)
     {
@@ -4671,6 +4675,7 @@ static WfB1Val wf_b1_store_agg_split_cold(WfB1FnCtx* fc, WfB1Val lhs, WfB1Val rh
                 (void)wf_b1_emit_checked(fc, WF_IR_OP_AGG_STORE, WF_IR_TY_VOID,
                                          (uint16_t)(vfl & BUSTER_WF_IR_F_VOLATILE), dptr, rv, BUSTER_WF_IR_VAL_NONE,
                                          wf_b1_copy_size(fc, lty), lalias, wf_ir_meta_pack(dal, 0u));
+                res = (WfB1Val){ (uint64_t)rv, lty, (uint32_t)WF_B1_V_SSA };
             }
         }
         else
@@ -4702,6 +4707,7 @@ static WfB1Val wf_b1_store_agg_split_cold(WfB1FnCtx* fc, WfB1Val lhs, WfB1Val rh
                     }
                 }
             }
+            res = rhs;
         }
     }
     return res;
@@ -5342,8 +5348,18 @@ static WfB1Val wf_b1_store_agg_ssa_cold(WfB1FnCtx* fc, WfB1Val lhs, WfB1Val rhs,
                         const uint32_t p1 = wf_b1_emit_ptradd_const(fc, dptr, 8);
                         (void)wf_b1_emit_store(fc, 0u, p1, r1, lalias, wf_ir_meta_pack(al1, 0u));
                     }
-                    res = wf_b1_v_make_addr(WF_B1_V_ADDR, dptr, 0, lty, wf_b1_v_opt_ty(lhs), lmfl);
-                    direct_done = true;
+                    if (wf_b1_ok(fc))
+                    {
+                        fc->ssa->promo_flags |= BUSTER_WF_SSA_PF_HAS_AGG_OPS;
+                        const uint32_t mk =
+                            has1 ? wf_b1_emit_checked(fc, WF_IR_OP_AGG_MAKE2, WF_IR_TY_AGG, 0u, r0, r1,
+                                                      BUSTER_WF_IR_VAL_NONE, wf_ir_aux_pack(sz, 0u), 0u, 0u)
+                                 : wf_b1_emit_checked(fc, WF_IR_OP_AGG_MAKE, WF_IR_TY_AGG, 0u, r0,
+                                                      BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
+                                                      wf_ir_aux_pack(sz, 0u), 0u, 0u);
+                        res = wf_b1_make_rval(mk, lty, 0u);
+                        direct_done = true;
+                    }
                 }
             }
         }
@@ -6057,7 +6073,8 @@ static void wf_b1_note_alloca_deref_cold(WfB1FnCtx* fc, uint32_t ptr, uint32_t s
                                 {
                                     sv->read_flags =
                                         (uint8_t)((sv->read_flags & ~BUSTER_WF_SSA_VAR_ADDR_TAKEN_SMALL) |
-                                                  BUSTER_WF_SSA_VAR_UNADDRESSED_SMALL);
+                                                  BUSTER_WF_SSA_VAR_UNADDRESSED_SMALL |
+                                                  BUSTER_WF_SSA_VAR_REARMED_SMALL);
                                     ssa->unaddressed_small_scalars += 1u;
                                     ssa->addr_taken_small_scalars -= 1u;
                                 }
@@ -6080,7 +6097,8 @@ static void wf_b1_note_alloca_deref_cold(WfB1FnCtx* fc, uint32_t ptr, uint32_t s
                                         {
                                             sv->read_flags =
                                                 (uint8_t)((sv->read_flags & ~BUSTER_WF_SSA_VAR_ADDR_TAKEN_SMALL) |
-                                                          BUSTER_WF_SSA_VAR_UNADDRESSED_SMALL);
+                                                          BUSTER_WF_SSA_VAR_UNADDRESSED_SMALL |
+                                                          BUSTER_WF_SSA_VAR_REARMED_SMALL);
                                             ssa->unaddressed_small_scalars += 1u;
                                             ssa->addr_taken_small_scalars -= 1u;
                                             if (use_list)
@@ -6223,7 +6241,7 @@ static uint32_t wf_b1_fn_ptr_opt_type(WfOptCtx* opt, uint32_t function)
     {
         const uint32_t sig = opt->types[function].target;
         const uint32_t result = sig != 0u && sig < opt->fn_sig_count ? opt->fn_sigs[sig].ret_ty : 0u;
-        type = result < opt->type_count && opt->types[result].meta_flags != 0u ? wf_opt_make_ptr(opt, function, 0u, 0u, 0u) : 0u;
+        type = result < opt->type_count && (opt->types[result].meta_flags & 1u) != 0u ? wf_opt_make_ptr(opt, function, 0u, 0u, 0u) : 0u;
     }
     return type;
 }
@@ -6246,7 +6264,7 @@ static uint32_t wf_b1_address_opt_type(WfB1FnCtx* fc, WfB1Val v)
     {
         type = name < opt->ident_meta_cap ? wf_b1_fn_ptr_opt_type(opt, opt->ident_meta[name].opt_ty) : 0u;
     }
-    else if (own < opt->type_count && (is_volatile || opt->types[own].meta_flags != 0u))
+    else if (own < opt->type_count && (is_volatile || (opt->types[own].meta_flags & 1u) != 0u))
     {
         const uint32_t target = own != 0u ? own : wf_opt_type_from_wftype(fc->eng, opt, wf_ty_strip_bitfield(v.wf_ty));
         type = wf_opt_make_ptr(opt, wf_opt_add_quals(opt, target, is_volatile ? BUSTER_WF_OPT_Q_VOLATILE : 0u, BUSTER_WF_OPT_TF_MAY_ALIAS, 0u), 0u, 0u, 0u);
@@ -6409,7 +6427,7 @@ static WfB1Val wf_b1_emit_cast(WfB1FnCtx* fc, WfB1Val src, uint32_t dst_wty, uin
         {
             const uint32_t soty = wf_b1_v_opt_ty(src);
             const bool keep_split = soty != 0u && soty == fc->mc->split_opt_ty &&
-                                    (dst_opt_ty == 0u || fc->opt == NULL || fc->opt->types[dst_opt_ty].meta_flags == 0u);
+                                    (dst_opt_ty == 0u || fc->opt == NULL || (fc->opt->types[dst_opt_ty].meta_flags & 1u) == 0u);
             res = src;
             res.wf_ty = dst_wty;
             res.meta = (res.meta & 0xFFu) | ((keep_split ? soty : dst_opt_ty) << 8);
@@ -7185,7 +7203,31 @@ static WfB1Val wf_b1_transparent_union_cold(WfB1FnCtx* fc, WfB1Val av, uint32_t 
         }
         else if (wf_b1_wfty_is_agg_val(eng, member))
         {
-            result.wf_ty = pty; // where the member is
+            if (wf_b1_v_kind(av) == WF_B1_V_VAR && fc->ssa->vars[wf_b1_v_id(av)].is_stack_homed == 2u)
+            {
+                const uint32_t rv =
+                    wf_b1_pack_split_to_agg_cold(fc, wf_b1_v_id(av), (uint32_t)wf_b1_v_disp(av), member);
+                const uint16_t align = (uint16_t)wf_b1_pow2_align(wf_type_align(eng, pty));
+                const uint32_t psz = wf_type_byte_size(eng, pty);
+                const uint32_t msz = wf_type_byte_size(eng, member);
+                const uint32_t vid = wf_opt_ssa_decl_local(fc->ssa, wf_b1_ir_ty_from_wfty(eng, pty), true, true,
+                                                           psz > msz ? psz : msz, align);
+                if (vid == UINT32_MAX)
+                {
+                    wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "transparent union alloca cap");
+                }
+                else if (wf_b1_ok(fc))
+                {
+                    (void)wf_b1_emit_checked(fc, WF_IR_OP_AGG_STORE, WF_IR_TY_VOID, 0u,
+                                             wf_opt_ssa_var_addr(fc->ssa, vid), rv, BUSTER_WF_IR_VAL_NONE,
+                                             wf_b1_copy_size(fc, member), 0u, wf_ir_meta_pack(align, 0u));
+                    result = wf_b1_v_make_addr(WF_B1_V_VAR, vid, 0, pty, 0u, 0u);
+                }
+            }
+            else
+            {
+                result.wf_ty = pty; // where the member is
+            }
         }
         else
         {

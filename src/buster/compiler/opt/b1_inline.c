@@ -4167,7 +4167,8 @@ static void wf_inl_note_small_alloca_arg_cold(WfOptSsaBuilder* ssa, const uint32
                     if ((sv->read_flags & BUSTER_WF_SSA_VAR_ADDR_TAKEN_SMALL) != 0u)
                     {
                         sv->read_flags = (uint8_t)((sv->read_flags & ~BUSTER_WF_SSA_VAR_ADDR_TAKEN_SMALL) |
-                                                   BUSTER_WF_SSA_VAR_UNADDRESSED_SMALL);
+                                                   BUSTER_WF_SSA_VAR_UNADDRESSED_SMALL |
+                                                   BUSTER_WF_SSA_VAR_REARMED_SMALL);
                         ssa->unaddressed_small_scalars += 1u;
                         ssa->addr_taken_small_scalars -= 1u;
                     }
@@ -4187,7 +4188,8 @@ static void wf_inl_note_small_alloca_arg_cold(WfOptSsaBuilder* ssa, const uint32
                         if (sv->alloca_inst == aid && sv->alloca_off == disp)
                         {
                             sv->read_flags = (uint8_t)((sv->read_flags & ~BUSTER_WF_SSA_VAR_ADDR_TAKEN_SMALL) |
-                                                       BUSTER_WF_SSA_VAR_UNADDRESSED_SMALL);
+                                                       BUSTER_WF_SSA_VAR_UNADDRESSED_SMALL |
+                                                       BUSTER_WF_SSA_VAR_REARMED_SMALL);
                             ssa->unaddressed_small_scalars += 1u;
                             ssa->addr_taken_small_scalars -= 1u;
                             if (use_list)
