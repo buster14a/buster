@@ -767,7 +767,7 @@ static bool wf_sc_reduce_known_cold(WfEngine* eng, uint64_t saved, uint32_t sc, 
     {
         if (decided)
         {
-            if ((wf_val_type(v) & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT)
+            if ((wf_val_type(v) & BUSTER_WF_TY_PTR_MASK) == 0u && (wf_val_type(v) & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_VOID)) != 0u)
             {
                 // It can't run, but like any operand it has to convert to a truth value (C17 6.5.13p2, 6.5.14p2).
                 (void)wf_emit_cast_cold(eng, v, wf_ty_bool(), WF_REG_RAX);
@@ -804,6 +804,10 @@ static WfVal wf_cond_chosen_cold(WfEngine* eng, WfVal v, uint32_t other, bool se
     if (wf_ty_is_plain_void(vty) || wf_ty_is_plain_void(other))
     {
         result = wf_val_pack(0u, BUSTER_WF_VAL_IMM, BUSTER_WF_TY_VOID, 0);
+    }
+    else if (BUSTER_UNLIKELY(wf_arms_are_odd(tty, fty)) && wf_arms_invalid_cold(eng, wf_ty_promote_bitfield(tty), wf_ty_promote_bitfield(fty)))
+    {
+        result = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), 0);
     }
     else if (wf_ty_tern_in_memory(tty) || wf_ty_tern_in_memory(fty))
     {
