@@ -5189,9 +5189,9 @@ static __attribute__((noinline)) bool import_archive_index_ordered(ImportArchive
     }
     result = result && failed == 0;
     archive_index->member_count = result ? indexed : 0;
-    // The names after the offsets, split at their NULs, 64 bytes at a time.
+    // The names after the offsets, split at their NULs, 64 bytes at a time. A damaged index has none: its count may be any number.
     const String8 names = {
-        .pointer = index.pointer + width + count * width,
+        .pointer = index.pointer + (result ? width + count * width : 0),
         .length = result ? index.length - width - count * width : 0,
     };
     uint64_t name_start = 0;
