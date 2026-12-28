@@ -34083,7 +34083,7 @@ static bool wf_defer_static_inline_store_cold(
                     .emitted = false,
                     .pad = 0u,
                     .pack = body_pack,
-                    .tags_known = wf_tags_known(eng),
+                    .tags_known = eng->tags_known != 0u ? eng->tags_known : wf_tags_known(eng), // of a queued function, those of its place
                 };
                 if (BUSTER_UNLIKELY(eng->decl_keep_fn))
                 {
@@ -35895,6 +35895,7 @@ static void wf_flush_queued_fns(WfEngine* eng)
         for (uint32_t i = 0u; i < n; i += 1u)
         {
             const WfFnJob job = qfn[i];
+            eng->tags_known = job.tags_known; // a function that is held back here keeps it, too
             if (BUSTER_UNLIKELY(lazy))
             {
                 eng->decl_keep_fn = false;
@@ -35910,7 +35911,6 @@ static void wf_flush_queued_fns(WfEngine* eng)
             eng->cur_param_ids = qpids + job.p_off;
             eng->cur_param_types = qptys + job.p_off;
             eng->cur_param_kr_promoted_mask = job.kr_promoted_mask;
-            eng->tags_known = job.tags_known;
             eng->fn_is_variadic = (job.is_variadic != 0u);
             eng->decl_is_weak = (job.is_weak != 0u);
             if (BUSTER_UNLIKELY(eng->fn_align_count != 0u))
