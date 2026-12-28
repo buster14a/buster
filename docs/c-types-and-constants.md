@@ -867,7 +867,8 @@ only then:
 - **A body or list that is read late** can meet a tag that the file gives another kind behind it. That is no error, and one
   in front of it is, as for text that is read in place. `wf_tag_is_later` tells them apart. A function that is queued or held
   back has the number of tags from before it (`tags_known`). For a stored prototype, the tag's value says how many prototypes
-  stood in front of the tag. For the optimizer the names have the meanings from each function's place.
+  stood in front of the tag. For the optimizer the names have the meanings from each function's place. A mention
+  of such a tag declares the function's own.
 - **What counts as an error is what both clang and gcc refuse.** Where they differ, C17 decides, and otherwise the unit is
   accepted: `static` behind a declaration that is only `inline`, and a `gnu_inline` body beside another.
 

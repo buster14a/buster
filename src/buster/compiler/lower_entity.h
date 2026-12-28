@@ -28,6 +28,7 @@ BUSTER_WF_PRESERVE_COLD static bool wf_leave_list_cold(WfEngine* eng, uint32_t m
 BUSTER_WF_PRESERVE_COLD static void wf_keep_list_names_cold(WfEngine* eng, uint32_t fn);
 BUSTER_WF_PRESERVE_COLD static void wf_enter_list_names_cold(WfEngine* eng, uint32_t fn, uint32_t brace);
 BUSTER_WF_PRESERVE_COLD static void wf_note_tag_body(WfEngine* eng, uint32_t id, uint32_t p);
+BUSTER_WF_PRESERVE_COLD static bool wf_tag_is_later(const WfEngine* eng, uint32_t id, uint32_t val);
 BUSTER_WF_PRESERVE_COLD static bool wf_tag_is_here_cold(WfEngine* eng, uint32_t id, uint32_t p, uint32_t scope);
 BUSTER_WF_PRESERVE_COLD static void wf_check_block_fn_cold(WfEngine* eng, uint32_t id, uint32_t result, bool is_static);
 BUSTER_WF_PRESERVE_COLD static void wf_hide_list_tags_cold(WfEngine* eng, uint32_t fn);

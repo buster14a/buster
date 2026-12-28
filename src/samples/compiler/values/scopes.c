@@ -227,6 +227,40 @@ union sc_later
     char b[3];
 };
 
+// A tag that the file gives another kind behind the function is the function's own, wherever the body is read.
+static long sc_other_kind(struct sc_other *p)
+{
+    struct sc_other
+    {
+        char a[4];
+    };
+    return (long)sizeof *p;
+}
+
+static inline __attribute__((always_inline)) long sc_other_kind_expanded(struct sc_other *p)
+{
+    struct sc_other_too *q;
+    struct sc_other
+    {
+        char a[5];
+    };
+    struct sc_other_too
+    {
+        char a[6];
+    };
+    return (long)(sizeof *p * 10 + sizeof *q);
+}
+
+union sc_other
+{
+    char b[12];
+};
+
+union sc_other_too
+{
+    char b[13];
+};
+
 // A parameter is in scope for the rest of its list, and hides what the file has by its name.
 static long sc_same_type(char sc_name, __typeof__(sc_name) next, char (*rows)[sizeof sc_name + 1])
 {
@@ -364,6 +398,8 @@ int scopes_values(long *out)
     PUT(sc_lists(9, sc_difference, 4));
     PUT(sc_name);
     PUT(sc_completes(0, 0, 2) + (long)sizeof(union sc_later));
+    PUT(sc_other_kind(0) * 100 + sc_other_kind_expanded(0));
+    PUT(sizeof(union sc_other) + sizeof(union sc_other_too));
     return n;
 }
 

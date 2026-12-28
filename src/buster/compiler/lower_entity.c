@@ -100,6 +100,7 @@ static void wf_declare_typedef_again_cold(WfEngine* eng, uint32_t id, WfType now
 // Whether the file declared the tag id, whose value is VAL, behind the body or parameter list that is being read, which doesn't mean it then
 // (#6172). A body that was queued or held back knows the numbers from before it, and a stored prototype has its own, which the tag knows. At
 // file scope a mention declares the tag, so that another kind behind it is an error all the same.
+BUSTER_WF_PRESERVE_COLD
 static bool wf_tag_is_later(const WfEngine* eng, uint32_t id, uint32_t val)
 {
     bool later = false;
