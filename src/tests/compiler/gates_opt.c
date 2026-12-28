@@ -301,6 +301,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "init_walk", 61u, "", 0u },
     { "kr_call", 2u, "", 0u },
     { "label_diff", 11u, "", 0u },
+    { "literal_init", 1u, "", 0u }, // li_unoptimized
     { "own_align", 3u, "", 0u },
     { "paren_str", 1u, "", 0u },
     { "pointee_addr", 1u, "", 0u }, // `__real__` of a double

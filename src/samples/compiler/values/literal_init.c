@@ -131,10 +131,6 @@ void li_locals(void)
     static Open open = (Open){ 6, 7 };
     static char texts[][3] = (char[][3]){ "ab", "c" };
     static I4 bits = (F4){ 1, 2 };
-    static Z complex = (int){ 4.5 };
-    const int automatic[] = (const int[]){ 1, 2, 3 };
-    DUMP(automatic);
-    DUMP(complex);
     DUMP(counted);
     DUMP(longer);
     DUMP(behind);
@@ -143,6 +139,16 @@ void li_locals(void)
     DUMP(open);
     DUMP(texts);
     DUMP(bits);
+}
+
+// buster-opt leaves a complex value and an automatic array from a literal to -O0's code. They have a function of their own, so that the static
+// objects above take B1's.
+void li_unoptimized(void)
+{
+    static Z complex = (int){ 4.5 };
+    const int open[] = (const int[]){ 1, 2, 3 };
+    DUMP(complex);
+    DUMP(open);
 }
 
 // The same rule for the members of an automatic object, whose literals are automatic, too.
@@ -218,4 +224,5 @@ void li_run(void)
     printf("%d %d\n", (int)((size_t)li_aligned % 64), li_inline(1));
     printf("%d %d\n", li_inline(2), li_automatic(4));
     li_locals();
+    li_unoptimized();
 }
