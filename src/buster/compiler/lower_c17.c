@@ -8891,9 +8891,7 @@ static WfType wf_parse_typeof_cold(WfEngine* eng, uint32_t* pos_io, uint32_t lim
                 }
                 if (str_bytes != 0u && wf_type_is_pointer(result))
                 {
-                    const WfType element = wf_type_target(eng, result);
-                    const uint32_t width = wf_type_byte_size(eng, element.word);
-                    result = width != 0u ? wf_type_array_of(eng, element, str_bytes / width) : result;
+                    result = wf_str_array_type_cold(eng, result, str_bytes);
                 }
             }
         }

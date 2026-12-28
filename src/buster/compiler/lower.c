@@ -2276,6 +2276,7 @@ BUSTER_WF_COLD static uint32_t wf_vec_int_ty_cold(WfEngine* eng, uint32_t ty);
 BUSTER_WF_PRESERVE_COLD static WfVal wf_lower_offsetof_cold(WfEngine* eng, uint32_t p, uint32_t end, uint8_t dst, uint32_t outer_live, uint32_t* out_next);
 BUSTER_WF_PRESERVE_COLD static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, uint32_t* out_str_bytes);
 BUSTER_WF_PRESERVE_TAIL_COLD static uint32_t wf_infer_expr_word_cold(WfEngine* eng, uint32_t s, uint32_t e);
+BUSTER_WF_PRESERVE_TAIL_COLD static WfType wf_str_array_type_cold(WfEngine* eng, WfType pointer, uint32_t bytes);
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_discard_access_cold(WfEngine* eng, uint32_t s, uint32_t e);
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_comma_left_cold(const uint8_t* kinds, uint32_t e);
 BUSTER_WF_PRESERVE_COLD static void wf_discard_cold(WfEngine* eng, WfVal v, uint32_t s, uint32_t e, uint8_t dst);
@@ -2292,6 +2293,7 @@ BUSTER_WF_COLD static void wf_init_note(WfEngine* eng, int32_t base, uint32_t si
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_unescape_adj_str_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint8_t* dst, uint32_t dst_cap);
 BUSTER_WF_PRESERVE_COLD static void wf_emit_packed_str_bytes_cold(WfEngine* eng, int32_t dst_off, const uint8_t* src, uint32_t ncpy, bool slot_known_zero);
 BUSTER_WF_PRESERVE_COLD static WfVal wf_emit_wide_str_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint8_t dst);
+static bool wf_str_adj_is_char32(const WfEngine* eng, uint32_t p, uint32_t end);
 static int64_t wf_eval_const_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next);
 static WfConst wf_eval_const_expr_typed_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next);
 BUSTER_WF_PRESERVE_END_COLD static WfBind wf_func_name_bind_cold(WfEngine* eng, uint32_t id);
@@ -9331,6 +9333,24 @@ static WfVal wf_eval_sizeof_cold(WfEngine* eng, uint32_t p, uint32_t end, uint8_
     return result;
 }
 
+// The type of the operand of `&` that is a value of type TY in register REG: the array of a string literal, whose address
+// is a pointer value (C17 6.4.5p6, 6.5.3.2p3). The literal is the last thing that was emitted: its `lea` is the last mop,
+// and its elements and their terminator are the end of .rodata. Another operand, an array or a function, keeps its type.
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_str_operand_type_cold(WfEngine* eng, uint32_t ty, uint8_t reg)
+{
+    const uint64_t load = wf_mop_pack(WF_MOP_LEA_RIP, 3u, reg, 0u, 1u, BUSTER_WF_MOP_FLAG_RELOC, 0);
+    const uint64_t last = eng->mop_count != 0u ? eng->mops[eng->mop_count - 1u] : 0u;
+    uint32_t result = ty;
+    if ((uint32_t)last == (uint32_t)load && (ty & BUSTER_WF_TY_ARRAY) == 0u && !wf_ty_is_fnptr(ty))
+    {
+        const uint32_t element = wf_ty_deref_ext(eng, ty);
+        const uint32_t bytes = eng->rodata_used - (uint32_t)(last >> 32);
+        result = wf_make_array_type_cold(eng, element, bytes / wf_type_byte_size(eng, element));
+    }
+    return result;
+}
+
 BUSTER_WF_PRESERVE_COLD_OZ
 static WfVal wf_emit_unary_op(WfEngine* eng, uint8_t kind, WfVal rhs, uint8_t dst_reg)
 {
@@ -9367,11 +9387,12 @@ static WfVal wf_emit_unary_op(WfEngine* eng, uint8_t kind, WfVal rhs, uint8_t ds
         else
         {
             const uint8_t r = wf_val_reg(rhs);
+            const uint32_t object = wf_str_operand_type_cold(eng, rty, r);
+            result = wf_val_pack(dst_reg, 0u, (object & BUSTER_WF_TY_ARRAY) != 0u ? ((object & ~BUSTER_WF_TY_ARRAY) | BUSTER_WF_TY_COMPLEX_ARR) : object, 0);
             if (r != dst_reg)
             {
                 wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RR, 3u, dst_reg, r, 0u, 0u, 0));
             }
-            result = wf_val_pack(dst_reg, 0u, (rty & BUSTER_WF_TY_ARRAY) != 0u ? ((rty & ~BUSTER_WF_TY_ARRAY) | BUSTER_WF_TY_COMPLEX_ARR) : rty, 0);
             done = true;
         }
         if (!done)
@@ -16802,7 +16823,8 @@ static bool wf_braced_str_elems_cold(WfEngine* eng, uint32_t elem_ty, uint32_t l
 BUSTER_WF_PRESERVE_COLD
 static WfVal wf_emit_wide_str_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint8_t dst)
 {
-    const uint32_t width = wf_str_adj_width(eng, *pos_io, limit);
+    const uint32_t start = *pos_io;
+    const uint32_t width = wf_str_adj_width(eng, start, limit);
     const uint32_t roff = (eng->rodata_used + width - 1u) & ~(width - 1u);
     const uint32_t avail = eng->rodata_cap > roff + width ? eng->rodata_cap - roff - width : 0u;
     const uint32_t ulen = wf_unescape_adj_str_cold(eng, pos_io, limit, eng->rodata + roff, avail);
@@ -16816,7 +16838,7 @@ static WfVal wf_emit_wide_str_cold(WfEngine* eng, uint32_t* pos_io, uint32_t lim
         wf_fail_cold(eng, "rodata buffer capacity exceeded");
     }
     wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LEA_RIP, 3u, dst, 0u, 1u, BUSTER_WF_MOP_FLAG_RELOC, (int32_t)roff));
-    const uint32_t c_ty = width == 4u ? wf_ty_scalar(2u, false) : wf_ty_scalar(1u, true);
+    const uint32_t c_ty = width == 4u ? wf_ty_scalar(2u, wf_str_adj_is_char32(eng, start, *pos_io)) : wf_ty_scalar(1u, true);
     return wf_val_pack(dst, 0u, wf_ty_ptr(c_ty, 0u), 0);
 }
 
@@ -17132,6 +17154,14 @@ static bool wf_str_adj_is_char32(const WfEngine* eng, uint32_t p, uint32_t end)
         result = result || (d > 0u && eng->src[d - 1u] == 'U');
     }
     return result;
+}
+
+// The array of a string literal (C17 6.4.5p6) that has converted to POINTER, of BYTES bytes with its terminator.
+BUSTER_WF_PRESERVE_TAIL_COLD
+static WfType wf_str_array_type_cold(WfEngine* eng, WfType pointer, uint32_t bytes)
+{
+    const WfType element = wf_type_target(eng, pointer);
+    return wf_type_array_of(eng, element, bytes / wf_type_byte_size(eng, element.word));
 }
 
 // Whether K is an atomic builtin whose value has the type its first argument points to.
@@ -18567,6 +18597,10 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
             for (int pi = (int)fstk[top].pfx.count - 1; pi >= 0; pi -= 1)
             {
                 const uint8_t op = fstk[top].pfx.ops[pi];
+                if (op == BUSTER_WF_TYPE_ADDR && str_bytes != 0u)
+                {
+                    x = wf_expr_designated(wf_str_array_type_cold(eng, x.type, str_bytes));
+                }
                 str_bytes = 0u;
                 x = wf_expr_prefix_cold(eng, op, x, fstk[top].pfx.type[pi]);
             }
