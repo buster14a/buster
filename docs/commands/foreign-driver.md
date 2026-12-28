@@ -46,8 +46,7 @@ requirements. [Command index](README.md).
   `DT_BIND_NOW` with `DF_BIND_NOW` and, in a PIE, `DF_1_NOW` (#4908), whose `-z origin` it emits as
   `DF_ORIGIN` with `DF_1_ORIGIN` (#5034), whose `-O<level>` and
   `--sort-common` it takes as the hints they are, whose long options also take
-  one dash, as GNU ld's getopt_long_only takes them (`-export-dynamic`,
-  `-Wl,-gc-sections`), and whose bare `-z KEYWORD` and `-zKEYWORD` forward as
+  one dash ([which words](../linker-options.md#one-dash-or-two-5023-6641)), and whose bare `-z KEYWORD` and `-zKEYWORD` forward as
   `-Wl,-z,KEYWORD` does (#5034), whose `-z pack-relative-relocs` packs RELATIVE
   relocations into `DT_RELR` with its `GLIBC_ABI_DT_RELR` version need where a needed library
   defines it, whose `-Bsymbolic-functions`/`-Bsymbolic-non-weak-functions`/`-Bsymbolic` protect a
@@ -61,9 +60,9 @@ requirements. [Command index](README.md).
   `-z common-page-size=N` (a power of two) aligns its segment transitions to
   it, `-x`/`--discard-all` leaves no local in the symbol table while
   `-X`/`--discard-locals` is the default (only `.L` temporaries dropped) and
-  `--discard-none` keeps even those, `--exclude-libs=LIBS` (`ALL`
-  included) hides a matching archive member's definitions in a shared
-  library (#5034), and `-b binary` embeds each following input as a
+  `--discard-none` keeps even those, `--exclude-libs=LIBS`
+  keeps the definitions of the archives it names out of the dynamic symbols
+  ([its names](../linker-options.md#supported-options)), and `-b binary` embeds each following input as a
   synthetic object with `_binary_<mangled name>_start`/`_end`/`_size` symbols
   (#5034). It writes every kind (#394): static executables (with `libc.a` or
   without libc, `-static`), static PIEs (`-static -pie`), dynamic PIEs (`-pie`),
@@ -120,11 +119,11 @@ requirements. [Command index](README.md).
   unaligned address refuse it by name). `-Tdata`/`-Tbss`/`-Ttext-segment`
   and `--section-start` for another section refuse by name — the fixed
   layout packs its segments, so a section address is a linker script's to
-  give (#5034). `--require-defined=SYM` forces SYM's
-  reference like `-u` and refuses the link after the resolution when SYM
-  stands undefined (`required symbol 'SYM' not defined`, as GNU ld words
-  it); `--undefined-version` is taken without effect and
-  `--no-undefined-version` turns the needed libraries' check on (#5034).
+  give (#5034). `--require-defined=SYM` refers to SYM as `-u` does, so that an
+  archive's member that defines it is loaded and section GC keeps it, and refuses the
+  link when nothing defines it
+  ([the rules](../linker-options.md#required-names-6638)); `--undefined-version` and
+  `--no-undefined-version` are taken without effect (#5034).
   `--trace` (`-t`) prints the objects and archive members that the link loads and the libraries that it needs,
   `-Map FILE`, `--print-map` and `--cref`
   write GNU ld's map after a successful link (#5034): memory configuration,
@@ -203,7 +202,7 @@ requirements. [Command index](README.md).
   objects' bytes and the resolution's, the conversion's and the writer's
   phases.
   [The command contract](../../docs/foreign-driver.md) has the details. Its tests
-  (`tests/linker/driver*.c`, `tests/linker/copy.c`, `tests/linker/bounds.c`)
+  (`tests/linker/driver*.c`, `tests/linker/options.c`, `tests/linker/copy.c`, `tests/linker/bounds.c`)
   run through `test-foreign --cross-check`, and `test-foreign-corpus`
   (`tests/linker/corpus.c`) compares it with lld and mold on a corpus
   ([Foreign corpus test](foreign-corpus.md#foreign-corpus-test)).

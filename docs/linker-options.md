@@ -6,6 +6,26 @@ which also forwarded them from `-Wl,a,b,...` and `-Xlinker ARG` and from the
 driver's own `-rpath DIRECTORY` (#1854), was deleted with the C compile path
 (#5156); its forwarding rules and their tests went with it.
 
+### One dash or two (#5023, #6641)
+
+`BUSTER_LINKER_LONG_OPTIONS` in that file has every long option, with whether it
+takes a value. The driver's handlers compare the names it defines, so none can
+take an option that the table lacks. One dash spells an option as two do. A value
+stands after `=` or in the next argument, but only after `=` where the option can
+go without one (`--build-id`), as in GNU ld and lld.
+
+A word that is a long option's name is that option, even where a short one could
+take the rest of it: `-emit-relocs` isn't `-e` with the name `mit-relocs`. Any
+other word is the short option's, so `-emit_relocs` starts the program at
+`mit_relocs`. Two words need two dashes, as in both of the other linkers:
+one that starts with `-o` names the output (`-output=x` writes `utput=x`), and
+`-ld-generated-unwind-info` is a library.
+
+`BUSTER_LINKER_REFUSED_OPTIONS` has options of the other linkers that this one
+doesn't take and whose first letter is a short option's. They are refused by name.
+Before, `-unresolved-symbols=ignore-all` left an undefined symbol
+`nresolved-symbols=ignore-all` in a shared library.
+
 ## Supported options
 
 | Linker arguments | Effect |
@@ -16,6 +36,9 @@ driver's own `-rpath DIRECTORY` (#1854), was deleted with the C compile path
 | `-e NAME`, `--entry NAME`, `--entry=NAME` | Select a defined, non-local code symbol as the entry point. The last selection wins. An undefined entry is an error, not a fallback to `_start`. |
 | `--as-needed`, `--no-as-needed` | Select whether subsequent named libraries need a reference to be retained. A repeated library explicitly retained by any no-as-needed occurrence is kept once. |
 | `-l LIB`, `-lLIB`, `-L DIR`, `-LDIR` | Library and search-directory requests, in command-line order. |
+| `-u NAME`, `-uNAME`, `--undefined=NAME` | A reference to `NAME`: an archive's member that defines it is loaded, and section GC keeps it. If nothing defines it, that is no error and leaves no symbol, as in lld; `-r` keeps the reference for the last link, as GNU ld does. |
+| `--require-defined=NAME` | The reference that `-u` makes, and an error if nothing defines `NAME` ([below](#required-names-6638)). |
+| `--exclude-libs=LIBS` | The definitions of these archives' members aren't exported, from a shared library or an executable (#5034, #6640). `LIBS` are archives' file names, separated by `,` or `:`, or `ALL`; one may leave out its `.a`, as in GNU ld. A path or a `-l` name matches nothing, as in GNU ld and lld. An executable is refused if a needed library refers to a name that this keeps in, as both refuse it. |
 | `-z now` (also joined, for example `-znow`) | Emit `DT_BIND_NOW` with `DF_BIND_NOW` and, in a PIE, `DF_1_NOW`, as GNU ld does. The writer binds eagerly in any case (no lazy PLT). |
 | `-z relro`, `-z noexecstack`, `-z text` (also joined) | Request existing writer policies: RELRO, a non-executable stack, and no relocations into read-only memory. |
 | `-z max-page-size=SIZE` | Set the maximum page size (plain, `0x` or K/M/G-scaled). A scripted layout uses it as its PT_LOAD alignment; the fixed layout's own alignment stands. |
@@ -27,7 +50,7 @@ driver's own `-rpath DIRECTORY` (#1854), was deleted with the C compile path
 | `-mllvm ARG`, `-mllvm=ARG` | Options of lld's code generator for LTO, without effect: an input that needs LTO is refused (#6365). |
 | `--start-lib`, `--end-lib` | An object file between them is loaded only when something needs a name it defines, as an archive's member is, at its own place in the link order (#5848). `--whole-archive` doesn't load it, `--push-state` doesn't save the pair, and archives and libraries between them are as elsewhere. As in lld, one can't be inside another; as in gold, an unclosed one is refused (lld takes it, and leaves the driver's `crtn.o` out of the program). |
 | `--threads=N`, `--threads N` | At most N lanes (#5848). As in lld it is a limit: the link still takes only the lanes its objects pay for, where `--lanes N` runs N. The last of the two counts, and N above the lanes there can be means all of them. |
-| `--defsym=NAME=NUMBER` | `NAME` is absolute at a decimal or `0x` number, over an object's own definition (#5034). The last `--defsym` of a name counts, here and in the next row. |
+| `--defsym=NAME=NUMBER` | `NAME` is absolute at a decimal or `0x` number, over an object's own definition (#5034). The last `--defsym` of a name counts, here and in the next row. No archive's member is loaded for `NAME`, unless an object refers to it, as in lld (GNU ld loads none then either); `-E` exports it. |
 | `--defsym=NAME=SYMBOL`, `SYMBOL+N`, `SYMBOL-N` | `NAME` takes `SYMBOL`'s place in its section, so that it moves with it in a PIE, with size 0 and, without an offset, its type (#5848). `SYMBOL` may be another `--defsym`'s name, in any order, and an archive's member is loaded to define it, as in lld. Refused, naming the symbol: one that nothing, or only a shared library, defines (GNU ld and lld refuse both), a cycle (they define it at 0), a name the linker defines, such as `_end`, a place outside `SYMBOL`'s input section, and any other expression (they take these three). |
 | `-T FILE`, `--script=FILE` with `INSERT` | A script of `SECTIONS { ... } INSERT BEFORE` or `AFTER` commands alone adds its output sections to the fixed layout ([below](#insert-scripts-and-symbol-order-5848)). Any other script is a layout of its own ([foreign-driver](foreign-driver.md)). |
 | `--symbol-ordering-file=FILE`, `--symbol-ordering-file FILE` | lld's: the sections of the symbols `FILE` lists, a name a line, go first in their output sections, in its order ([below](#insert-scripts-and-symbol-order-5848)). `--warn-symbol-ordering` (the default) warns of a name the link can't order, `--no-warn-symbol-ordering` doesn't. |
@@ -98,6 +121,27 @@ counts. GNU ld has no such option.
 
 Neither is taken with a layout script, `-r` or `--emit-relocs`.
 
+### Required names (#6638)
+
+`--require-defined=NAME` is checked once the link is resolved, with GNU ld's
+message: ``required symbol `NAME' not defined``. lld has no such option.
+
+- A global or weak definition counts, and so do a common symbol and a needed
+  library's definition. An object's local symbol of that name doesn't.
+- `--defsym`, a script's assignment or `PROVIDE`, and the names that the linker
+  defines (`_end`, `__start_NAME`) count. With a `-T` script the writer checks
+  what only the layout decides, before it opens the output: `__start_NAME` is
+  undefined if the script discards or renames that section.
+- `--wrap=NAME` doesn't rename it.
+
+GNU ld differs in three cases, and refuses each link:
+
+- `-r` allocates common symbols here, so one counts there too.
+- A library after `--as-needed` that only `-u` or `--require-defined` refers to is
+  needed here, so its definition counts. GNU ld drops the library.
+- `__ehdr_start` and `_GLOBAL_OFFSET_TABLE_` are always defined here, and in GNU ld
+  only for a link that uses them.
+
 ### Empty runtime paths (#1534)
 
 An explicitly empty path is intentional compatibility behavior, distinct from
@@ -133,4 +177,7 @@ publication. `old_dtags` selects the tag without changing the path bytes.
 The raw foreign-driver suite inspects both `DT_RUNPATH` and
 `DT_RPATH`. `tests/linker/place.c`, in `test-foreign`, links a program with an
 `INSERT` script and an ordering file, whose start checks the script's labels;
-with `--cross-check` lld must give the same orders.
+with `--cross-check` lld must give the same orders. `tests/linker/options.c`,
+also in it, is a table of lines for required names, `-u`, the entry,
+`--exclude-libs` and the options' spellings, with what each linker makes of a
+line. With `--cross-check` GNU ld and lld link them as well.

@@ -176,6 +176,10 @@ as-needed, library-search and whole-archive settings; `--pop-state` restores
 them, and pairs can nest. A pop with no saved state is refused. Static output
 that selects a needed DSO reports the incompatible input.
 
+An executable refers to its entry, `_start` without `-e`, so that an archive
+can define it. A shared library and `-r`'s output refer only to one that `-e`
+names.
+
 Every kind accepts explicit C runtime startup objects, the program objects,
 libraries and closing CRT objects in the caller's chosen order: `crt1.o`,
 `crti.o`, `crtbeginT.o` and the archive group `-lgcc -lgcc_eh -lc` with

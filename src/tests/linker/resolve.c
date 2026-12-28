@@ -3624,6 +3624,7 @@ static bool foreign_test_extended(const char* directory, Arena* arena)
 #include <tests/linker/literals.c>
 #include <tests/linker/driver_pipeline.c>
 #include <tests/linker/place.c>
+#include <tests/linker/options.c>
 #include <tests/linker/debug.c>
 #include <tests/linker/corpus.c>
 
@@ -3842,6 +3843,7 @@ static int run_foreign_tests(int argc, char** argv)
         passed = foreign_literals_test(directory, &arena) && passed;
         passed = foreign_driver_pipeline_test(directory, &arena) && passed;
         passed = foreign_place_test(directory, &arena, cross_check) && passed;
+        passed = foreign_options_test(directory, &arena, cross_check) && passed;
         passed = foreign_debug_test(directory, &arena, cross_check, &system) && passed;
         if (!keep)
         {
