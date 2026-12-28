@@ -5281,7 +5281,7 @@ static const WfLibraryBuiltin* wf_library_function_find_cold(const char* name, u
         for (uint32_t i = 0u; i < sizeof(wf_library_builtins) / sizeof(wf_library_builtins[0]) && result == NULL; i += 1u)
         {
             const __m128i row = _mm_load_si128((const __m128i*)(const void*)wf_library_builtins[i].name);
-            result = _mm_cmpneq_epi8_mask(row, want) == 0u ? &wf_library_builtins[i] : NULL;
+            result = _mm_movemask_epi8(_mm_cmpeq_epi8(row, want)) == 0xffff ? &wf_library_builtins[i] : NULL;
         }
     }
     return result;
