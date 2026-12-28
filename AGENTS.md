@@ -154,8 +154,8 @@ the mechanism and its consequences. Use concrete evidence, not stock praise,
 generic summaries or repeated checklists. Distinguish measured, reproduced,
 reported and proposed results. Reviews lead with an explicit **REVIEW CLEAR**,
 **REVIEW BLOCKED** or **REVIEW INCOMPLETE** verdict and exact head SHA; source
-clearance is not CI or merge clearance. See [writing for maintainers](docs/commands/agent-sessions.md#writing-for-maintainers)
-for the issue, PR, review and commit conventions.
+clearance is not CI or merge clearance. Conventions:
+[writing for maintainers](docs/commands/agent-sessions.md#writing-for-maintainers).
 
 ## Issue ownership
 
@@ -266,7 +266,7 @@ Related fixes join your PR as separate commits; unrelated fixes share one
 second PR from `<session branch>-fixes` (pushed without asking). Run each fix's
 test as you write it, then run the full gate, sanitizers and any 9700X
 comparison once over the batch. Full rules:
-[Fix what you notice](docs/commands/agent-sessions.md#fix-what-you-notice).
+[guide](docs/commands/agent-sessions.md#fix-what-you-notice).
 
 ## Sharing the 9700X
 
@@ -335,8 +335,8 @@ changing translation units, flags or code-placement experiments.
 
 ## Current repository and exact smoke commands
 
-From the repository root, on the approved Linux Ryzen 7 9700X host. This is a
-list to pick from, not a checklist: build, then run the commands of the module
+From the repository root, on the approved Linux Ryzen 7 9700X host. Pick from
+this list: build, then run the commands of the module
 you changed, and its benchmark only where "How much to check" asks for one. The
 wavefront compiler's gate is `wf_gates` ([guide](docs/commands/wavefront.md#wf_gates)).
 
