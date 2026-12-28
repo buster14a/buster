@@ -92,6 +92,8 @@ values/atomic_objects	both	large_store_*32	order	the assignment's value is read 
 values/atomic_paths	both	calls_post_b_copied	differs	clang writes an exchange for ++ of a _Bool, and ours a compare and exchange that is tried until it works
 values/atomic_paths	both	update_post_b_*11	differs	clang writes an exchange for ++ of a _Bool, and ours a compare and exchange that is tried until it works
 values/attr_cleanup	both	ac_freep	differs	the order of a store and a read in one expression
+values/library_builtins	both	lb_shadowed	differs	clang has code of its own for abs, which is a call here (#6555)
+values/library_builtins	both	symbol table	differs	abs, for the same reason
 values/builtins	opt	bi_trap_unreachable	differs	the checker can't tell clang's ud2 for __builtin_unreachable from the one for __builtin_trap
 values/const_arith	both	data arith_empties	differs	an object without a size takes a byte here, so that its address is its own
 values/const_arith	both	data arith_empty_rows	differs	an object without a size takes a byte here, so that its address is its own

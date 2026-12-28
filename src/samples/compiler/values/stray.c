@@ -23,6 +23,21 @@ const char st_str_pair[] = ST_STR(@@);
 const char st_str_raw_drop[] = ST_STR(ST_DROP(@));
 const char st_str_x[] = ST_XSTR(ST_ID(a @ b));
 const char st_str_x_drop[] = ST_XSTR(ST_DROP(@ `));
+// `#` puts a '\' before the '"' and '\' of a literal only (#5973), so any other '\' starts an escape of the string it makes.
+// One in front of a string is wf_pptok's: clang's preprocessed text for it can't be read again.
+#define ST_RAW \n"\n" \t
+#define ST_DIGRAPH %: <: x
+const char st_raw_escape[] = ST_STR(\b);
+const char st_raw_newline[] = ST_STR(@ \n);
+const char st_raw_number[] = ST_STR(\101 \x41);
+const char st_raw_name[] = ST_STR(a\ b);
+const char st_raw_pair[] = ST_STR(\\);
+const char st_raw_wide[] = ST_STR(\L"a");
+const char st_raw_blank[] = ST_STR(\t "\t");
+const char st_raw_char[] = ST_STR(\'\'');
+const char st_raw_nested[] = ST_XSTR(\n"\n"\n);
+const char st_raw_body[] = ST_XSTR(ST_RAW);
+const char st_raw_digraph[] = ST_XSTR(ST_DIGRAPH);
 int st_str_size = sizeof("@`\\é");
 int st_char_at = '@';
 int st_char_tick = '`';

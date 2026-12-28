@@ -649,17 +649,15 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
             break;
             case WF_BUILTIN_ASSUME: break;
             case WF_BUILTIN_CONSTANT_P: *out = wf_b1_make_imm_i(0, wf_ty_scalar(2u, false)); break;
-            case WF_BUILTIN_MEMCPY:
-            case WF_BUILTIN_MEMMOVE:
-            case WF_BUILTIN_MEMSET:
+            case WF_BUILTIN_FABS:
+            case WF_BUILTIN_FABSF:
             {
-                // The library's function, with the arguments as its parameters' types.
-                for (uint32_t k = 0u; k < 3u; k += 1u)
-                {
-                    args[k] = wf_b1_make_rval(words[k], wf_builtin_type_cold(eng, params[k]).word, 0u);
-                }
-                const uint32_t sym = wf_b1_library_sym(fc->mc, row->name, WF_IR_TY_PTR);
-                *out = wf_b1_emit_call(fc, wf_b1_v_make_fn_sym(sym, 0u, rty, 0u), args, 3u);
+                // Its bits without the sign's.
+                const bool wide = which == WF_BUILTIN_FABS;
+                const uint8_t bits = wide ? WF_IR_TY_I64 : WF_IR_TY_I32;
+                const uint32_t mask = wf_b1_emit_iconst(fc, bits, wide ? INT64_MAX : INT32_MAX);
+                const uint32_t v = wf_b1_emit_op2(fc, WF_IR_OP_AND, bits, wf_b1_emit_op1(fc, WF_IR_OP_BITCAST, bits, words[0]), mask);
+                *out = wf_b1_make_rval(wf_b1_emit_op1(fc, WF_IR_OP_BITCAST, wide ? WF_IR_TY_F64 : WF_IR_TY_F32, v), rty, 0u);
             }
             break;
             case WF_BUILTIN_ALLOCA:
@@ -764,7 +762,12 @@ static WfB1Val wf_sink_eval_undeclared_ident_cold(WfB1SinkCtx* sink, uint32_t id
     const uint32_t nl = (uint32_t)eng->ident_str_len[id];
     uint32_t p = p_io != NULL ? *p_io : 0u;
 
-    if (is_call_site &&
+    if (eng->binds[id] == 0u && wf_library_builtin_bind_cold(eng, id) != 0u)
+    {
+        fc->mc->ident_fn_cache[id < fc->mc->ident_cap ? id : 0u] = 0u; // from when the name had no meaning
+        iv = wf_b1d_eval_ident_fast(fc, id);
+    }
+    else if (is_call_site &&
         ((nl == 21u && memcmp(nm, "__atomic_thread_fence", 21u) == 0) ||
          (nl == 21u && memcmp(nm, "__atomic_signal_fence", 21u) == 0)))
     {
@@ -1679,11 +1682,16 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
             }
             uint32_t vw = wf_ty_scalar(2u, false);
             uint32_t vo = 0u;
-            (void)wf_b1d_parse_type_name(fc, kinds, datas, &p, limit, &vw, &vo, &sink->structured);
+            const bool named = wf_b1d_parse_type_name(fc, kinds, datas, &p, limit, &vw, &vo, &sink->structured);
+            if (!named || p >= limit || kinds[p] != WF_TOK_RPAREN)
+            {
+                wf_b1_error(eng, BUSTER_WF_VA_ARG_TYPE_ERROR);
+            }
             if (p < limit && kinds[p] == WF_TOK_RPAREN)
             {
                 p += 1u;
             }
+            wf_check_va_list_cold(eng, apv.wf_ty);
             wf_check_object_type(eng, vw, BUSTER_WF_INCOMPLETE_ARGUMENT);
             const uint32_t ap_ptr = wf_b1_materialize_rval(fc, apv);
             const uint8_t ir_ty = wf_b1_ir_ty_from_wfty(eng, vw);
@@ -1758,6 +1766,12 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
                 if (k == WF_TOK_KW_BUILTIN_VA_COPY && nargs < 2u)
                 {
                     wf_b1_invalid(eng, "va_copy without its second argument");
+                }
+                // `va_start` names the last parameter behind it, which can have any type.
+                const uint32_t lists = k == WF_TOK_KW_BUILTIN_VA_COPY ? 2u : 1u;
+                for (uint32_t i = 0u; i < nargs && i < lists; i += 1u)
+                {
+                    wf_check_va_list_cold(eng, args[i].wf_ty);
                 }
                 const uint32_t a0 = nargs > 0u ? wf_b1_materialize_rval(fc, args[0]) : BUSTER_WF_IR_VAL_NONE;
                 const uint32_t a1 = (k == WF_TOK_KW_BUILTIN_VA_COPY && nargs > 1u)
@@ -5117,7 +5131,11 @@ static void wf_sink_init_object(WfB1FnCtx* fc, uint8_t kind, uint32_t id, uint32
 static void wf_sink_init_store(WfB1FnCtx* fc, uint32_t ptr, uint32_t wty, uint32_t oty, WfB1Val v)
 {
     const uint8_t lk = wf_ty_is_bitfield(wty) ? WF_B1_V_BF_ADDR : WF_B1_V_ADDR;
-    wf_sink_init_object(fc, lk, ptr, wty, oty, wf_b1_opt_mfl_fast(fc->opt, oty), v);
+    // Neither a struct nor a vector is a scalar's value: an error.
+    if (wf_sink_ty_is_aggregate(wty) || !wf_b1_cast_invalid(fc, v, wf_ty_strip_bitfield(wty)))
+    {
+        wf_sink_init_object(fc, lk, ptr, wty, oty, wf_b1_opt_mfl_fast(fc->opt, oty), v);
+    }
 }
 
 // The vector of type WTY with the lanes that the initializer list at *P_IO, a `{`, gives it.
