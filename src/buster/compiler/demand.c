@@ -92,7 +92,7 @@ struct WfDmSeg
     uint16_t undef_n;
     uint32_t mac_n;
     uint32_t tok_n;
-    uint32_t shared; // its macros that another segment defines too, a list in shares
+    uint32_t shared; // its macros that have another text in another segment, a list in shares
     uint32_t condfx; // what it does to the conditional header's names, in condfx; 0 for nothing
     uint32_t top;    // the words of a set of identifiers before it hold its macros
     uint32_t base;   // words of the typedef names that it needs from others, in words, then of those that it declares
@@ -100,7 +100,7 @@ struct WfDmSeg
     uint16_t tdef_n;
 };
 
-// A name that several segments define: which definition is the segment's.
+// A name to which segments give different texts: which definition is the segment's.
 typedef struct WfDmShare WfDmShare;
 struct WfDmShare
 {
@@ -194,7 +194,7 @@ struct WfDemand
     uint32_t rec_mark[BUSTER_WF_MAX_IDENTS];  // the last part that noted the name as a dependency, times 4, and how strongly
     uint64_t mac_wait[BUSTER_WF_MAX_IDENTS / 64u]; // the unit's macros whose definitions are still to be filled in
     uint32_t mac_eff[BUSTER_WF_MAX_IDENTS];   // ... each one's definition in the replay pool's macs
-    uint32_t mac_seg[BUSTER_WF_MAX_IDENTS];   // the segment that defined it first, + 1; the top bit: others do too
+    uint32_t mac_seg[BUSTER_WF_MAX_IDENTS];   // the segment that defined it first, + 1; the top bit: another gives it another text
     WfBakedBit words[BUSTER_WF_DM_MAX_WORDS];
     WfDmShare shares[BUSTER_WF_DM_MAX_SHARES];
     WfDmSeg segs[BUSTER_WF_DM_MAX_SEGS];
@@ -674,6 +674,35 @@ static void wf_dm_cond_read_cold(WfEngine* eng)
     dm->cond_known = true;
 }
 
+// Whether two recorded definitions of a name are one text, as two recordings of a header give them: either serves for both.
+static inline bool wf_dm_same_def(const WfHdrMacEff* a, const WfHdrMacEff* b)
+{
+    return a->def_hash == b->def_hash && a->eff_kind == b->eff_kind && (a->eff_kind != 2u || (a->val_a == b->val_a && a->val_b == b->val_b));
+}
+
+// id gets a second text in segment seg: each segment before it says from now on that it means the first one. There is
+// room for that in shares.
+BUSTER_WF_COLD
+static void wf_dm_split_cold(WfDemand* dm, uint32_t seg, uint32_t id)
+{
+    for (uint32_t s = 0u; s < seg; s += 1u)
+    {
+        const WfBakedBit* const w = dm->words + dm->segs[s].word;
+        const uint32_t n = dm->segs[s].var != UINT32_MAX ? dm->segs[s].word_n : 0u;
+        bool defines = false;
+        for (uint32_t i = 0u; i < n; i += 1u)
+        {
+            defines = defines || (w[i].w == id >> 6 && ((w[i].m >> (id & 63u)) & 1u) != 0u);
+        }
+        if (defines)
+        {
+            wf_dm_share_cold(dm, s, id, dm->mac_eff[id]);
+        }
+    }
+    dm->mac_seg[id] |= 0x80000000u;
+    dm->share_gen += 1u;
+}
+
 // Enters what a segment does to macros, macs [a, b) of the replay pool: for each name, its last definition or #undef.
 BUSTER_WF_COLD
 static void wf_dm_index_macs_cold(const WfHdrReplayPool* pool, WfDemand* dm, uint32_t seg, uint32_t a, uint32_t b)
@@ -714,16 +743,17 @@ static void wf_dm_index_macs_cold(const WfHdrReplayPool* pool, WfDemand* dm, uin
                             dm->mac_seg[id] = seg + 1u;
                             dm->mac_eff[id] = e;
                         }
-                        else
+                        else if ((first & 0x80000000u) != 0u || !wf_dm_same_def(&pool->macs[e], &pool->macs[dm->mac_eff[id]]))
                         {
-                            if ((first & 0x80000000u) == 0u)
+                            ok = ok && dm->share_count + seg + 2u * (b - a) <= BUSTER_WF_DM_MAX_SHARES;
+                            if ((first & 0x80000000u) == 0u && ok)
                             {
-                                // Its only definition so far was the first one's: from now on that segment says so, too.
-                                dm->mac_seg[id] = first | 0x80000000u;
-                                dm->share_gen += 1u;
-                                wf_dm_share_cold(dm, first - 1u, id, dm->mac_eff[id]);
+                                wf_dm_split_cold(dm, seg, id);
                             }
-                            wf_dm_share_cold(dm, seg, id, e);
+                            if (ok)
+                            {
+                                wf_dm_share_cold(dm, seg, id, e);
+                            }
                         }
                     }
                 }
