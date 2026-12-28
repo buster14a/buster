@@ -5,6 +5,7 @@
 #include <buster/compiler/unit.c>
 #include <buster/compiler/cli.c>
 #include "mops.c"
+#include "specs.c"
 #include <stdarg.h>
 #include <buster/cpu.h>
 #include <limits.h>
@@ -5332,11 +5333,19 @@ static int wf_bench_restore_cmd(int argc, char** argv)
     return result;
 }
 
+static WfEngine* wf_specs_start(void)
+{
+    return wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES) ? &eng : NULL;
+}
+
 int main(int argc, char** argv)
 {
-    int result;
+    int result = wf_specs_main(argc, argv, wf_specs_start);
     bool done = false;
-    if (argc >= 2 && strcmp(argv[1], "--perf-stages") == 0)
+    if (result >= 0)
+    {
+    }
+    else if (argc >= 2 && strcmp(argv[1], "--perf-stages") == 0)
     {
         result = wf_run_perf_stages_cmd(argc, argv);
     }

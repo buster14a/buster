@@ -607,9 +607,22 @@ static inline __attribute__((always_inline)) uint32_t wf_type_qual_of(uint8_t ki
     return wf_type_qual_lut[kind];
 }
 
+// Whether `restrict` may qualify a type (C17 6.7.3p2): a pointer to an object, or an array of them.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_type_takes_restrict(WfEngine* eng, WfType t)
+{
+    uint32_t arrays = 0u;
+    const WfType inner = wf_type_innermost(eng, t, UINT32_MAX, &arrays);
+    return (inner.word & BUSTER_WF_TY_PTR_MASK) != 0u && !wf_ty_is_fn_type(inner.word) && !wf_ty_is_fn_type(wf_type_target(eng, inner).word);
+}
+
 // What the token of kind k, a `*` or a qualifier behind the type t, makes of it.
 static inline __attribute__((always_inline)) WfType wf_type_read(WfEngine* eng, WfType t, uint8_t k)
 {
+    if (BUSTER_UNLIKELY(k == WF_TOK_KW_RESTRICT) && !wf_type_takes_restrict(eng, t))
+    {
+        wf_fail_cold(eng, "restrict on a type that isn't a pointer to an object"); // C17 6.7.3p2
+    }
     return k == WF_TOK_STAR ? wf_type_pointer_to(eng, t) : wf_type_qualify(eng, t, wf_type_qual_of(k));
 }
 

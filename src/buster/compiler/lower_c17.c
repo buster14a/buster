@@ -15,7 +15,6 @@ BUSTER_WF_PRESERVE_COLD static void wf_eval_builtin_arg_cold(WfEngine* eng, uint
 BUSTER_WF_PRESERVE_TAIL_COLD static uint32_t wf_shuffle_type_cold(WfEngine* eng, uint32_t vty, uint32_t lanes);
 static inline __attribute__((always_inline)) WfVal wf_lower_expr_slice(WfEngine* eng, uint32_t start, uint32_t end, uint8_t dst_reg);
 static inline __attribute__((always_inline)) WfVal wf_lower_expr_complex(WfEngine* eng, uint32_t start, uint32_t end, uint8_t dst_reg, uint32_t outer_live);
-static bool wf_parse_type_flat(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint32_t* out_type);
 static int64_t wf_eval_const_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next);
 BUSTER_WF_PRESERVE_COLD static bool wf_arg_needs_eval_cold(const WfEngine* eng, uint32_t start, uint32_t end);
 BUSTER_WF_PRESERVE_COLD_OZ static WfVal wf_emit_assign_op(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rhs, uint8_t dst_reg);
@@ -3855,12 +3854,8 @@ static void wf_skip_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, u
     while (p < limit)
     {
         const uint8_t k = kinds[p];
-        if (k == WF_TOK_KW_EXTENSION || k == WF_TOK_KW_NORETURN || k == WF_TOK_KW_THREAD_LOCAL)
+        if (k == WF_TOK_KW_EXTENSION)
         {
-            if (k == WF_TOK_KW_NORETURN)
-            {
-                wf_note_noreturn(eng, p, 0u);
-            }
             p += 1u;
             continue;
         }
@@ -3914,7 +3909,7 @@ static void wf_skip_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, u
                     uint32_t aty = 0u;
                     uint32_t want = 0u;
                     const WfTypeCode saved_code = eng->last_type_code;
-                    if (wf_parse_type_flat(eng, &ap, p, &aty))
+                    if (wf_read_specs(eng, &ap, p, &aty, WF_SPEC_IN_TYPE_NAME, true) != 0u)
                     {
                         want = wf_type_alignment(eng, wf_type_make(aty, eng->last_type_code));
                     }
@@ -4946,7 +4941,7 @@ static int64_t wf_offsetof_walk_cold(
         const uint32_t end_p = wf_find_rparen_depth(tile->rparen_mask, pdepths, p + 1u, limit, pd);
         p += 1u;
         uint32_t cur_ty = 0u;
-        (void)wf_parse_type_flat(eng, &p, end_p, &cur_ty);
+        (void)wf_read_specs(eng, &p, end_p, &cur_ty, WF_SPEC_IN_TYPE_NAME, true);
         if (p < end_p && kinds[p] == WF_TOK_COMMA)
         {
             p += 1u;
@@ -5133,7 +5128,7 @@ static uint32_t wf_generic_pick_cold(WfEngine* eng, uint32_t q, uint32_t end, Wf
             uint32_t aty = 0u;
             uint32_t tp = ts;
             eng->last_type_code = 0u;
-            if (wf_parse_type(eng, &tp, te, &aty, NULL, NULL, NULL))
+            if (wf_read_specs(eng, &tp, te, &aty, WF_SPEC_IN_TYPE_NAME, true) != 0u)
             {
                 WfType association = wf_type_make(aty, eng->last_type_code);
                 wf_parse_abstract_declarator_cold(eng, &tp, te, &association);
