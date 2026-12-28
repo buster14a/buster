@@ -11,11 +11,19 @@ permissions:
 
 jobs:
   report:
+    # A worker that skipped after a command that never ran has nothing to report (#6529). Only the marker in the
+    # title that its default-branch definition gives it says so. Without it, the reader decides, as for every other run.
     if: >-
       github.repository_id == '1421805693' &&
       github.event_name == 'workflow_run' &&
       github.event.workflow_run.event == 'workflow_run' &&
-      github.event.workflow_run.head_repository.id == 1421805693
+      github.event.workflow_run.head_repository.id == 1421805693 &&
+      !(github.event.workflow_run.path == '.github/workflows/bench-run.yml' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.conclusion == 'skipped' &&
+      github.event.workflow_run.run_attempt == 1 &&
+      startsWith(github.event.workflow_run.display_title, 'Bench request ') &&
+      endsWith(github.event.workflow_run.display_title, ' no-request-v1'))
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     concurrency:

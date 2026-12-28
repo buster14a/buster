@@ -5010,8 +5010,8 @@ static void wf_vl_narrow_calls(WfFx* fx)
 // 14. Unwinding, and the suite
 // ---------------------------------------------------------------------------
 
-// Ordinary C/C++ unwind interoperability (#5615): the production driver must emit a CIE and one FDE per ordinary function, so a C++
-// exception thrown from a callback unwinds through the C frames and backtrace() walks them.
+// Ordinary and every-instruction C/C++ unwind interoperability (#5615, #6568): both -O0 and -O2 emit CIE/FDE rows
+// accurate at every instruction, verified by C++ throws, backtrace(), readelf, and SIGTRAP single-stepping with libgcc.
 static void wf_vl_unwinding(WfFx* fx)
 {
     char cxx[PATH_MAX + 8];
@@ -5021,7 +5021,7 @@ static void wf_vl_unwinding(WfFx* fx)
         snprintf(cxx, sizeof(cxx), "clang++");
     }
     const char* const src = BUSTER_WF_VL_SOURCE(fx, "unwind.c");
-    if (wf_dr_need(fx, "unwind.c", fx->clang, "", "-w -c '%s' -o clang.o", src) && wf_dr_need(fx, "unwind.c", fx->cc, "", "-c -w '%s' -o wf.o", src) &&
+    if (wf_dr_need(fx, "unwind.c", fx->clang, "", "-mcx16 -w -c '%s' -o clang.o", src) && wf_dr_need(fx, "unwind.c", fx->cc, "", "-c -w '%s' -o wf.o", src) &&
         wf_dr_need(fx, "unwind_main.cpp", cxx, "", "-O1 -w -c '%s' -o main.o", BUSTER_WF_VL_SOURCE(fx, "unwind_main.cpp")) &&
         wf_dr_need(fx, "linking clang's unwind.c", cxx, "", "-no-pie main.o clang.o -o want") && wf_dr_need(fx, "linking unwind.c", cxx, "", "-no-pie main.o wf.o -o got"))
     {
@@ -5029,6 +5029,28 @@ static void wf_vl_unwinding(WfFx* fx)
         if (!wf_dr_has_line(fx, "got.txt", "unwind ok"))
         {
             wf_fx_fail(fx, "unwind: the program doesn't print \"unwind ok\"");
+        }
+        const char* const step_out = wf_dr_at(fx, "step_o0.txt");
+        const char* const step_argv[] = { wf_dr_at(fx, "got"), "--step", NULL };
+        const int step_rc = wf_run_proc((char* const*)step_argv, NULL, NULL, step_out, step_out, NULL, 0u, BUSTER_WF_FX_TIMEOUT);
+        if (step_rc != 0 || !wf_dr_has_line(fx, "step_o0.txt", "unwind step ok"))
+        {
+            wf_fx_fail(fx, "unwind: -O0 every-instruction SIGTRAP step failed (exit %d):", step_rc);
+            wf_fx_print_file(step_out);
+        }
+        char opt_driver[BUSTER_WF_FX_PATH];
+        snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
+        if (access(opt_driver, X_OK) == 0 && wf_dr_need(fx, "unwind.c (-O2)", fx->cc, "", "--wf-opt -O2 -c -w '%s' -o wf_opt.o", src) &&
+            wf_dr_need(fx, "linking -O2 unwind.c", cxx, "", "-no-pie main.o wf_opt.o -o got_opt"))
+        {
+            const char* const opt_out = wf_dr_at(fx, "step_o2.txt");
+            const char* const opt_argv[] = { wf_dr_at(fx, "got_opt"), "--step", NULL };
+            const int opt_rc = wf_run_proc((char* const*)opt_argv, NULL, NULL, opt_out, opt_out, NULL, 0u, BUSTER_WF_FX_TIMEOUT);
+            if (opt_rc != 0 || !wf_dr_has_line(fx, "step_o2.txt", "unwind step ok"))
+            {
+                wf_fx_fail(fx, "unwind: -O2 every-instruction SIGTRAP step failed (exit %d):", opt_rc);
+                wf_fx_print_file(opt_out);
+            }
         }
         const char* const frames = wf_dr_at(fx, "frames.txt");
         const char* const errors = wf_dr_at(fx, "frames.err");
@@ -5050,9 +5072,9 @@ static void wf_vl_unwinding(WfFx* fx)
         {
             fclose(fp);
         }
-        if (records < 7u)
+        if (records < 16u)
         {
-            wf_fx_fail(fx, "unwind: %u frame records, not one for each of the 7 ordinary functions", records);
+            wf_fx_fail(fx, "unwind: %u frame records, not one for each of the 16 functions", records);
         }
         WfFxLines relocations = wf_fx_view(wf_dr_at(fx, "wf.o"), WF_FX_RELOCATIONS);
         if (!wf_vl_holds_line(&relocations, ".rela.eh_frame"))

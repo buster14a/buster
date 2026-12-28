@@ -3390,6 +3390,83 @@ static bool wf_opt_rad(const WfGateCfg* cfg, const char* const* units, const cha
 // them: how many functions that is over the COUNT units of FILES. A change either way is a change of this number.
 #define BUSTER_WF_OPT_MUSL_FALLBACKS 95u
 
+// The musl functions that the musl gate's program calls (#5642). The host's libc has some of them too and gives the same answers,
+// so each executable must define them and not import them.
+static const char* const wf_musl_calls[] = {
+    "strverscmp",
+    "__crypt_sha256",
+    "bsearch",
+    "__pthread_mutex_lock",
+    "__pthread_mutex_trylock",
+    "__pthread_mutex_unlock",
+    "pthread_spin_lock",
+    "pthread_spin_trylock",
+    "pthread_spin_unlock",
+};
+
+// Whether the program's object DRIVER needs those functions, and beside them only the host's.
+static bool wf_musl_driver_calls(const char* driver)
+{
+    static const char* const host[] = { "printf", "abort", "memset", "memcpy" };
+    WfFxLines names = wf_fx_view(driver, WF_FX_NAMES);
+    bool ok = names.ok;
+    uint32_t calls = 0u;
+    for (uint32_t i = 0u; i < names.count; i += 1u)
+    {
+        const char* const name = names.line[i] + 4; // behind "UND " or "DEF "
+        bool known = strncmp(names.line[i], "UND ", 4u) != 0;
+        for (uint32_t h = 0u; h < BUSTER_WF_FX_COUNT(host); h += 1u)
+        {
+            known = known || strcmp(name, host[h]) == 0;
+        }
+        for (uint32_t c = 0u; c < BUSTER_WF_FX_COUNT(wf_musl_calls) && !known; c += 1u)
+        {
+            known = strcmp(name, wf_musl_calls[c]) == 0;
+            calls += known ? 1u : 0u;
+        }
+        if (!known)
+        {
+            fprintf(stderr, "[musl] FAIL: the run set's program calls %s, which wf_musl_calls doesn't have\n", name);
+            ok = false;
+        }
+    }
+    if (calls != BUSTER_WF_FX_COUNT(wf_musl_calls))
+    {
+        fprintf(stderr, "[musl] FAIL: the run set's program calls %u of the %u functions of wf_musl_calls\n", calls, BUSTER_WF_FX_COUNT(wf_musl_calls));
+        ok = false;
+    }
+    wf_fx_free(&names);
+    return ok;
+}
+
+// Whether the executable EXE defines each of them as a function, and imports none. It imports printf, or its imports weren't read.
+static bool wf_musl_defines(const char* exe)
+{
+    WfFxLines defined = wf_fx_view(exe, WF_FX_DEFINED);
+    WfFxLines imports = wf_fx_view(exe, WF_FX_IMPORTS);
+    bool ok = defined.ok && imports.ok && wf_fx_has_line(&imports, "printf");
+    if (!ok)
+    {
+        fprintf(stderr, "[musl] FAIL: the symbols of %s can't be read, or it doesn't import printf\n", exe);
+    }
+    for (uint32_t c = 0u; c < BUSTER_WF_FX_COUNT(wf_musl_calls); c += 1u)
+    {
+        if (!wf_fx_has_line(&defined, wf_musl_calls[c]))
+        {
+            fprintf(stderr, "[musl] FAIL: %s doesn't define the function %s\n", exe, wf_musl_calls[c]);
+            ok = false;
+        }
+        if (wf_fx_has_line(&imports, wf_musl_calls[c]))
+        {
+            fprintf(stderr, "[musl] FAIL: %s imports %s, so the host's libc answers for musl's\n", exe, wf_musl_calls[c]);
+            ok = false;
+        }
+    }
+    wf_fx_free(&imports);
+    wf_fx_free(&defined);
+    return ok;
+}
+
 // musl's units, checked by --opt-verify, and its run set: RUN_UNITS' objects with the gate's program DRIVER, whose clang build
 // printed REFERENCE. OPTIONS are the gate's compile options.
 static bool wf_opt_musl(const WfGateCfg* cfg, char* const* files, uint32_t count, char* const* options, uint32_t option_count, const char* const* run_units,
@@ -3423,7 +3500,7 @@ static bool wf_opt_musl(const WfGateCfg* cfg, char* const* files, uint32_t count
     }
     ld[1u + run_count] = "-o";
     ld[2u + run_count] = exe;
-    ok = ok && wf_link(cfg, ld, false, cfg->tmp_dir, log, 60u) && wf_opt_run_to(exe, cfg->tmp_dir, out) == 0 && wf_files_equal(out, reference);
+    ok = ok && wf_link(cfg, ld, false, cfg->tmp_dir, log, 60u) && wf_musl_defines(exe) && wf_opt_run_to(exe, cfg->tmp_dir, out) == 0 && wf_files_equal(out, reference);
     if (!ok)
     {
         fprintf(stderr, "[musl] FAIL: buster-opt -O2 --opt-verify on musl's units, or its run set:\n");

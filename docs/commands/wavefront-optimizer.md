@@ -9,12 +9,15 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
   ```sh
   clang -O2 -Wall -Wextra -Werror src/buster/tools/dev/opt_bench.c -o build/wf_opt_bench -lm
   ./build/wf_opt_bench --self-test
-  ./build/wf_opt_bench --check-m0 --repo . --clang clang --wf-cc build/buster-cc --host-arch znver5 \
+  ./build/wf_opt_bench --check-m0 --profile full --repo . --clang clang --wf-cc build/buster-cc --host-arch znver5 \
       --sqlite /var/lib/buster-9700x/corpora/preprocessor-391e729af658/sqlite \
       --speedtest /path/to/speedtest1.c --lua /path/to/lua-5.4.8/src
   ```
-  Covers the restored 28-kernel array/numeric loop suite (`samples/compiler/opt/bench/array_loops.c`, `samples/compiler/opt/bench/array_loops_harness.c`), Track-2 plain + legality + guard-page + C17 `[static N]` + AVX-512 hand ceilings (`samples/compiler/opt/bench/track2_plain.c`, `samples/compiler/opt/bench/track2_legality.c`, `samples/compiler/opt/bench/track2_c17_static.c`, `samples/compiler/opt/bench/track2_hand.c`, `samples/compiler/opt/bench/track2_harness.c`), Lua 5.4.8 (33 units x 3 link orders x 5
+  Covers the 28-kernel array/numeric loop suite (`array_loops.c`, `array_loops_harness.c`), Track-2 plain + legality + guard-page + C17 `[static N]` + AVX-512 hand ceilings (`track2_plain.c`, `track2_legality.c`, `track2_c17_static.c`, `track2_hand.c`, `track2_harness.c`), Lua 5.4.8 (33 units x 3 link orders x 5
   scripts), and `speedtest1` (`--verify`).
+  - Half of a suite's inputs, an unknown option and one without its operand fail (#5633). `--tmp` is a new directory.
+  - The last line names what passed, failed and didn't run. `--profile full` needs all four. No workflow has
+    `speedtest1.c`, which is SQLite 3.53.2's.
 
 - **The run time of one build says little on Zen 5.** With one store more or less in it, a small loop can take 8% longer. So compare two
   versions of generated code over many builds, as [the register design](../wavefront-registers.md#timing-generated-code-on-zen-5) does.

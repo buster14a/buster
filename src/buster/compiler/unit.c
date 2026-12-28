@@ -1725,6 +1725,14 @@ static void wf_engine_destroy(WfEngine* eng)
         eng->fn_sig_ext_used = 0u;
         eng->fn_sig_ext_cap = 0u;
     }
+    free(eng->eh_events);
+    eng->eh_events = NULL;
+    eng->eh_event_count = 0u;
+    eng->eh_event_cap = 0u;
+    free(eng->eh_pending);
+    eng->eh_pending = NULL;
+    eng->eh_pending_count = 0u;
+    eng->eh_pending_cap = 0u;
 #if BUSTER_WF_HAS_ASAN
     if (eng->t1_long != NULL)
     {
@@ -2395,6 +2403,8 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->tdata_align = 0u;
     eng->tbss_align = 0u;
     eng->realign_fn_count = 0u;
+    eng->eh_event_count = 0u;
+    eng->eh_pending_count = 0u;
     eng->fn_local_align = 0u;
     eng->decl_is_tls = false;
     eng->stream_init.active = false;
@@ -7667,6 +7677,8 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->tdata_align = 0u;
     eng->tbss_align = 0u;
     eng->realign_fn_count = 0u;
+    eng->eh_event_count = 0u;
+    eng->eh_pending_count = 0u;
     eng->fn_local_align = 0u;
     eng->stream_init.active = false;
     eng->reloc_count = 0u;
