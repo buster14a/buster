@@ -1718,6 +1718,7 @@ static void wf_opt_log_name_cold(WfEngine* eng, uint32_t id)
         wf_opt_touch_ident(opt, id);
         s->name_log[s->name_count] = (WfOptNameLog){
             .id = id,
+            .align = wf_object_align_code(eng, id),
             .opt_ty = m->opt_ty,
             .bind = eng->binds[id],
             .tag = eng->tag_struct_id[id],
@@ -1852,6 +1853,7 @@ static void wf_opt_swap_name_cold(WfEngine* eng, WfOptNameLog* e)
     WfOptIdentMeta* const m = &eng->opt->ident_meta[e->id];
     const WfOptNameLog now = {
         .id = e->id,
+        .align = wf_object_align_code(eng, e->id),
         .opt_ty = m->opt_ty,
         .bind = eng->binds[e->id],
         .tag = eng->tag_struct_id[e->id],
@@ -1868,6 +1870,7 @@ static void wf_opt_swap_name_cold(WfEngine* eng, WfOptNameLog* e)
     eng->tag_struct_id[e->id] = e->tag;
     eng->ident_ty_extra[e->id] = (uint16_t)((eng->ident_ty_extra[e->id] & ~BUSTER_WF_TYPE_CODE_MASK) | e->ex);
     eng->fn_proto_idx[e->id] = e->proto;
+    wf_set_object_align_code(eng, e->id, e->align);
     wf_opt_forget_function_cold(e->id);
     *e = now;
     eng->opt->stats.name_swaps += 1u;
@@ -3354,7 +3357,7 @@ static WfOptTypeId wf_opt_param_declarator(WfEngine* eng, uint32_t lo, uint32_t 
         }
         if (array)
         {
-            uint32_t dims[8];
+            uint32_t dims[BUSTER_WF_MAX_DIMS];
             uint32_t dim_count = 0u;
             while (q < layer->end && kinds[q] == WF_TOK_LBRACKET)
             {
@@ -3364,7 +3367,7 @@ static WfOptTypeId wf_opt_param_declarator(WfEngine* eng, uint32_t lo, uint32_t 
                 wf_opt_parse_bracket(eng, &q, layer->end, &dim, &is_static, &quals);
                 first_static = dim_count == 0u ? is_static : first_static;
                 first_quals = dim_count == 0u ? quals : first_quals;
-                if (dim_count < 8u)
+                if (dim_count < BUSTER_WF_MAX_DIMS) // -O0's reader refuses one more where something names the function (#6078)
                 {
                     dims[dim_count] = dim;
                     dim_count += 1u;
@@ -3708,7 +3711,7 @@ static void wf_opt_parse_declarator_slow_cold(
         const uint32_t se = ly->suffix_end;
         if (sq < se && kinds[sq] == WF_TOK_LBRACKET)
         {
-            uint32_t dims[8];
+            uint32_t dims[BUSTER_WF_MAX_DIMS];
             uint32_t nd = 0u;
             while (sq < se && kinds[sq] == WF_TOK_LBRACKET)
             {
@@ -3716,7 +3719,7 @@ static void wf_opt_parse_declarator_slow_cold(
                 bool st = false;
                 uint8_t bq = 0u;
                 wf_opt_parse_bracket(eng, &sq, se, &d, &st, &bq);
-                if (nd < 8u)
+                if (nd < BUSTER_WF_MAX_DIMS) // as in wf_opt_param_declarator
                 {
                     dims[nd++] = d;
                 }
@@ -4666,6 +4669,7 @@ static void wf_opt_lower_base_cold(WfEngine* eng, const WfOptFnDesc* fn, uint8_t
         WfFnParamRes pr = {
             .dst_pids = eng->param_ids_ext,
             .dst_ptys = eng->param_types_ext,
+            .may_be_names = true,
         };
         eng->vm_params = false;
         (void)wf_parse_fn_params_cold(eng, 1u, bpos, fn->wf_ret_ty, &pr);
