@@ -2456,6 +2456,17 @@ permissions; only hosted jobs can post comments or cancel superseded optional
 workers. `bench-report.yml` is a distinct completion workflow, avoiding a
 workflow-trigger loop and reporting cancellations as well as successes.
 
+**A comment that asks for nothing starts no reader** (#6529). Its command run
+is skipped, so its worker is too, and the worker's definition on `main` then
+ends the run's title with `no-request-v1`. `bench-report.yml` leaves its job out
+only for a first attempt of a worker that was skipped and has that marker. The
+marker needs the *first* attempt of the command to have been skipped, and the
+reader accepts a request only from a first attempt that succeeded, so there was
+nothing for it to find. A skipped worker alone doesn't prove that: running an
+accepted command again starts a worker that skips, and its reader can still end
+the request that the first attempt accepted. Every other title, one from
+before the marker too, and every other result keeps the reader.
+
 The worker extracts the existing scripts from the **pinned trusted**
 `.github/workflows/9700x.yml`, using a deliberately limited parser that rejects
 unknown conditions, environment substitutions and execution forms. It never
