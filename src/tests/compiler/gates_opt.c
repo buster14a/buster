@@ -306,7 +306,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "pragma_in_body", 1u, "", 0u },
     { "prototypes", 4u, "", 0u },
     { "return_bounds", 58u, "", 0u },
-    { "scopes", 4u, "", 0u }, // an enumerator that hides a variable, a function that no earlier declaration has, a size of variable length
+    { "scopes", 5u, "", 0u }, // an enumerator that hides a variable, a function that no earlier declaration has, a size of variable length
     { "stmt_expr_goto", 3u, "", 0u },
     { "stmt_expr_return", 1u, "", 0u },
     { "stmt_expr_value", 1u, "", 0u },

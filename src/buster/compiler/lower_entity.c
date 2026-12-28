@@ -138,6 +138,7 @@ static void wf_note_tag_body(WfEngine* eng, uint32_t id, uint32_t p)
     if (entry != NULL)
     {
         entry->at = p + 1u;
+        entry->defined = 1u;
     }
 }
 
@@ -153,12 +154,21 @@ static void wf_meet_tag_cold(WfEngine* eng, uint32_t id, uint32_t p, uint32_t ki
     if (defines && is_known)
     {
         const WfTagUndo* const entry = eng->local_scope_depth != 0u ? wf_tag_entry(eng, id) : NULL;
-        const bool first = eng->local_scope_depth != 0u ? entry != NULL && entry->at != p + 1u : wf_defines_first(eng, p);
-        // A struct's body may wait to be read.
-        const uint32_t sid = wf_tag_struct_sid_value(val);
-        const bool has_body = sid != 0u ? (eng->structs[sid].complete & 1u) != 0u || eng->structs[sid].has_lazy
-                                        : val != 0u && eng->types->slots[wf_tag_enum_number(val)].info.word != 0u;
-        if (first && has_body)
+        bool twice;
+        if (eng->local_scope_depth != 0u)
+        {
+            twice = entry != NULL && entry->defined != 0u && entry->at != p + 1u;
+        }
+        else
+        {
+            // A struct's body may wait to be read.
+            const uint32_t sid = wf_tag_struct_sid_value(val);
+            const bool has_body = sid != 0u ? (eng->structs[sid].complete & 1u) != 0u || eng->structs[sid].has_lazy
+                                            : val != 0u && eng->types->slots[wf_tag_enum_number(val)].info.word != 0u;
+            const bool first = wf_defines_first(eng, p);
+            twice = first && has_body;
+        }
+        if (twice)
         {
             wf_refuse_again_cold(eng, id, BUSTER_WF_AGAIN_TWICE);
         }
@@ -215,6 +225,7 @@ static bool wf_leave_list_cold(WfEngine* eng, uint32_t mark, uint32_t tag_mark, 
                 .id = id,
                 .is_tag = is_tag,
                 .is_new = is_tag && eng->tag_undo[tag_mark + i].prev == 0u,
+                .is_defined = is_tag && eng->tag_undo[tag_mark + i].defined != 0u,
             };
         }
         declared += is_tag || is_enumerator ? 1u : 0u;
@@ -275,6 +286,7 @@ static void wf_enter_list_names_cold(WfEngine* eng, uint32_t fn, uint32_t brace)
         if (name.fn == fn && name.is_tag)
         {
             wf_tag_bind_local(eng, name.id, (uint32_t)name.value, UINT32_C(1) << 8, brace + 1u);
+            eng->tag_undo[eng->tag_undo_count - 1u].defined = name.is_defined ? 1u : 0u;
         }
         else if (name.fn == fn)
         {

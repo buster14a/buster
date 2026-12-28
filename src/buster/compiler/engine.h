@@ -1889,8 +1889,9 @@ struct WfTagUndo
 {
     uint32_t ident_id;
     uint32_t prev;
-    uint32_t at;    // the token of the tag where the scope declared it, or of its body once that was read, plus one; 0 for none
-    uint32_t scope; // wf_tag_scope_at's
+    uint32_t at;      // the token of the tag where the scope declared it, or of its body once that was read, plus one; 0 for none
+    uint16_t scope;   // wf_tag_scope_at's
+    uint16_t defined; // whether this scope has read a body for the tag: a function that is read twice completes its list's tags twice
 };
 
 // A tag or an enumerator that the parameter list of a definition declares, whose scope is the list and the function's body
@@ -1903,6 +1904,7 @@ struct WfListName
     uint32_t fn;  // the function, or 0 while it isn't known, and once it was defined again
     bool is_tag;
     bool is_new;  // the tag meant nothing outside of the list
+    bool is_defined; // the list has the tag's body, too
 };
 
 #define BUSTER_WF_MAX_LIST_NAMES 65536u

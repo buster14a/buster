@@ -208,6 +208,25 @@ static long sc_calls_expanded(void)
     return a * 100L + b;
 }
 
+// A body completes the tag that its list mentions, also where buster-opt reads the body twice, as it leaves this one to -O0's code.
+static long sc_completes(union sc_later *p, enum sc_later_too *q, int n)
+{
+    union sc_later
+    {
+        long a;
+    } own = { n };
+    enum sc_later_too { SC_LATER = 7 } other = SC_LATER;
+    int (*unused)(char (*rows)[n]) = 0;
+    p = &own;
+    q = &other;
+    return p->a * 100 + (long)sizeof *p * 10 + *q + (unused != 0);
+}
+
+union sc_later
+{
+    char b[3];
+};
+
 // A parameter is in scope for the rest of its list, and hides what the file has by its name.
 static long sc_same_type(char sc_name, __typeof__(sc_name) next, char (*rows)[sizeof sc_name + 1])
 {
@@ -344,6 +363,7 @@ int scopes_values(long *out)
     PUT(sc_waits_behind(4));
     PUT(sc_lists(9, sc_difference, 4));
     PUT(sc_name);
+    PUT(sc_completes(0, 0, 2) + (long)sizeof(union sc_later));
     return n;
 }
 

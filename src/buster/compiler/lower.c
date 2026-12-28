@@ -68,7 +68,8 @@ static inline void wf_tag_bind_local(WfEngine* eng, uint32_t tid, uint32_t val, 
         const uint32_t old = eng->tag_struct_id[tid];
         eng->tag_undo[tc].ident_id = tid;
         eng->tag_undo[tc].prev = old;
-        eng->tag_undo[tc].scope = scope;
+        eng->tag_undo[tc].scope = (uint16_t)scope;
+        eng->tag_undo[tc].defined = 0u;
         eng->tag_undo[tc].at = at;
         eng->tag_undo_count = (uint16_t)(tc + 1u);
         if (old == 0u && val != 0u && eng->tag_dirty_count <= 1024u)
@@ -4365,13 +4366,13 @@ static WfType wf_parse_enum_body_cold(WfEngine* eng, uint32_t* pos_io, uint32_t 
             {
                 wf_tag_bind_local(eng, tag_id, wf_tag_pack_enum(number), scope, tag_tok + 1u);
             }
-            else if (local)
-            {
-                wf_note_tag_body(eng, tag_id, tag_tok);
-            }
             else if (!same)
             {
                 wf_set_tag_struct_id(eng, tag_id, wf_tag_pack_enum(number));
+            }
+            if (local)
+            {
+                wf_note_tag_body(eng, tag_id, tag_tok);
             }
         }
         else
@@ -5769,10 +5770,7 @@ static uint32_t wf_open_nested_cold(
                     nsid = wf_new_struct_sid(eng);
                     wf_tag_bind_local(eng, tag_tok, wf_tag_pack_record(nsid, nested_union), scope, after_kw);
                 }
-                else
-                {
-                    wf_note_tag_body(eng, tag_tok, after_kw - 1u);
-                }
+                wf_note_tag_body(eng, tag_tok, after_kw - 1u);
             }
             else if (nsid == 0u)
             {
@@ -6252,7 +6250,7 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
                     sid = wf_new_struct_sid(eng);
                     wf_tag_bind_local(eng, tid, wf_tag_pack_record(sid, top_is_union), scope, tag_tok_i + 1u);
                 }
-                if (same && has_body)
+                if (has_body)
                 {
                     wf_note_tag_body(eng, tid, tag_tok_i);
                 }

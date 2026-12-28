@@ -2223,8 +2223,6 @@ static inline __attribute__((always_inline)) bool wf_b1_refuse_type(WfB1FnCtx* f
     return binary128 || complex || atomic;
 }
 
-static void wf_b1d_ensure_structured(WfEngine* eng, bool* io_structured);
-
 // The name id has a meaning already where fc->decl_at declares it. The words of an error are those of -O0's copy, which reads the function
 // again.
 BUSTER_WF_OPT_B1_COLD_OZ
@@ -2232,8 +2230,6 @@ static void wf_b1_declare_again_cold(WfB1FnCtx* fc, uint32_t id, WfBind bind, Wf
 {
     if (wf_undo_of(fc->eng, id) != UINT32_MAX)
     {
-        bool structured = false;
-        wf_b1d_ensure_structured(fc->eng, &structured);
         wf_declare_local_again_cold(fc->eng, id, bind, code, fc->decl_at);
     }
 }
