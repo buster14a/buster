@@ -11417,7 +11417,7 @@ static bool wf_pp_resolve_include_cold(WfEngine* eng, const char* name, bool is_
             const uint32_t start_d = is_angled && next_d < eng->inc_quote_count ? eng->inc_quote_count : next_d;
             for (uint32_t d = start_d; d < eng->inc_dir_count; d += 1u)
             {
-                if (eng->inc_dir_empty[d])
+                if (eng->inc_dir_empty[d] && name[0] != '.')
                 {
                     continue;
                 }
@@ -11472,7 +11472,8 @@ static int wf_pp_open_in_inc_dirs_cold(WfEngine* eng, const char* name, uint32_t
     wf_pp_init_sys_dirs_cold(eng);
     for (uint32_t d = start_d; d < eng->inc_dir_count; d += 1u)
     {
-        if (eng->inc_dir_empty[d])
+        // What is in a directory says nothing about "../x.h", which leaves it (#6707). wf_pp_dir_bloom_has knows that too.
+        if (eng->inc_dir_empty[d] && name[0] != '.')
         {
             continue;
         }
