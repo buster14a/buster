@@ -431,12 +431,7 @@ otherwise unchanged on SQLite, Lua, musl, the RAD Debugger and c-testsuite (1,78
 0.22% of `sqlite3.c`'s user instructions and 0.18% to 0.35% of five Lua units'; wall time at four `.text`
 placements read 0.999 to 1.003 on SQLite and 0.999 to 1.005 on `lvm.c`.
 
-- **Operands and conversions** (step 4): a struct or union value as a binary operator's operand, and a floating
-  operand of `%`, a shift or a bitwise operator (`wf_binop_operands_invalid_cold`, on the path that already takes
-  float and struct operands); unary `*` of a local variable whose type is no pointer, and a call through a name bound
-  to a non-pointer (both trust only a variable's own type: an element of an array of function pointers is not typed
-  as a pointer); unary `&` of a bit-field; a conversion to a scalar type from a struct or union value, from a void
-  expression, or between a floating value and a pointer (`wf_cast_invalid_cold` in `wf_emit_cast_cold`).
+- **Operands and conversions**: [C's constraints](wavefront-constraints.md) says which function has which rule.
 - **Argument counts** (`wf_call_count_check_cold`): a direct call whose argument count its prototype refuses. A
   compact signature (GP-register parameters, never variadic) carries its count in the binding and is checked on the
   inlined direct-call path and the multi-argument path; a full signature (floating, struct or variadic parameters)
@@ -463,8 +458,9 @@ registers `wf_answer()` and calls it, comparing the output with clang's build. `
 declarators level by level, without recursion (#6041).
 
 Not yet diagnosed: duplicate locals and conflicting file-scope redeclarations, negative array sizes, assignment to a
-`const` object or to an rvalue, `sizeof(void)` and `sizeof` of a bit-field, arithmetic and assignment on void values
-outside initializers, and argument counts of `f()`/`f(void)` declarations.
+`const` object or to an rvalue, `sizeof(void)` and `sizeof` of a bit-field, assignment of void values, and argument counts of
+`f()`/`f(void)` declarations. What clang and gcc only warn about, such as `p == 1`, has no message
+([#6493](https://github.com/buster14a/buster/issues/6493)).
 
 - **Fixtures**: `wf_gates --fixture required BUSTER_WF_CC [CLANG]`, which the diagnostic pairs' suite runs
   after the pairs (`wf_gates`' `self` gate; `--fixture errors` has `buster-opt` say the same): each unit with a message
@@ -664,11 +660,11 @@ control: exit 0 with a fresh object and depfile.
   token that appears only in a file or directory name or before the label, a stale object and a leftover depfile
   after a refusal, a warning without a refusal and a crash, and each must fail. It also checks pairs that reject both halves. Then `true` runs as the
   candidate, and it must miss all six diagnostics and fail all six controls.
-- **Pairs by clause:** `diag/clauses.txt` has 236 more, a line each: `CLAUSE|NAME|MESSAGE|INVALID|VALID`, from 6.4 to 6.10. It is where a new
+- **Pairs by clause:** `diag/clauses.txt` has 262 more, a line each: `CLAUSE|NAME|MESSAGE|INVALID|VALID`, from 6.4 to 6.10. It is where a new
   pair goes. The `diag` suite has Clang (`-std=c17 -pedantic-errors`) and `buster-cc -std=c17` refuse the invalid unit and compile the valid
   one. `buster-cc` must say MESSAGE and leave no object. The `errors` suite asks the same of `buster-opt -O2`. A violation that `main` accepts
   has no pair: the issues under [#5564](https://github.com/buster14a/buster/issues/5564) add theirs.
-- **Count:** the suite prints `diagnostics: 242 C17 pairs`, the six and those by clause, and fails below issue #5636's target of 200. The
+- **Count:** the suite prints `diagnostics: 268 C17 pairs`, the six and those by clause, and fails below issue #5636's target of 200. The
   units of `wf_fx_diagnostics` (`gates_fixtures.c`) and `tokens-bad.txt` are required too, but don't count: some need GNU extensions, such as
   case ranges, and several test one rule.
   GNU-profile checks, optional warnings and invalid programs without a diagnostic obligation stay outside that count.
