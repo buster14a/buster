@@ -1677,6 +1677,8 @@ static const WfFxUnit wf_fx_diagnostics[] = {
     { "again_list_type", "'g' is declared again with another type", "typedef int F(int);\nF *p, g;\nlong g(int a) { return a; }" },
     { "again_block_fn_ok", NULL, "int f(void) { { int x(int); } return 1; }\ntypedef int x;\nx y;" },
     { "again_read_twice_ok", NULL, "int a[sizeof(enum { P = 3, Q })];\nint b = sizeof(struct S { int a; long c; }) + P + Q;\nstruct S s;\n__typeof__(struct T { int d; }) t;\nstruct T *u = &t;" },
+    { "again_attributes_ok", NULL, "_Thread_local int t0 = 0;\nextern _Thread_local int t0;\n_Thread_local long t1;\n_Thread_local long t1 = 3;\n_Thread_local long t1;\nint z = 0;\nint z;\nint y;\nint y = 0;\nextern int a[3] __attribute__((aligned(64)));\nint a[] = { 1 };\nstatic char big[70000];\nstatic char big[70000];\nextern int w __attribute__((weak));\nint w = 5;\nextern int w;\nstatic int k __attribute__((used));\nstatic int k = 4;\nextern int h(void) __attribute__((weak, visibility(\"hidden\")));\nint h(void) { return 2; }\nint h(void);\nstatic int u(void) __attribute__((used));\nstatic int u(void) { return 1; }" },
+    { "again_completed_ok", NULL, "enum E;\nenum E *p;\nenum E { A = 1, B };\nenum E e = B;\nenum E f(void);\nenum E f(void) { return e; }\nstruct S;\nextern struct S s;\nstruct S *g(void);\nstruct S { int a[4]; };\nstruct S s = { { A } };\nstruct S *g(void) { return &s; }\nstatic inline int q(int (*r)[]);\nstatic inline int q(int (*r)[3]) { return sizeof *r; }\nint c(void) { return q(0) + sizeof *p + sizeof *g(); }\nint v[1][2][B];\nextern int v[][2][2];\nint n[sizeof(enum { N = 3 }) + N];\nint n[4 + N];" },
 };
 
 // The errors suite has buster-opt say the same as buster-cc.
