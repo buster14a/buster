@@ -1563,7 +1563,14 @@ static bool wf_b2v_absorbs_aggregate(const WfB2vCtx* c, uint32_t b, uint32_t i, 
 // paired with either another in-bounds distinct fixed ALLOCA or a bare (0-hop) external root (PARAM predating the callee's
 // local frame or static SYMADDR whose single-object access cannot cross into a local ALLOCA). Any dynamic or out-of-bounds
 // PTRADD is rejected so the two-copy snapshot is preserved.
-static bool wf_b2v_copy_peel_safe(const WfB2vCtx* c, uint32_t dst_ptr, uint32_t src_ptr, uint32_t count, uint32_t piece)
+#if defined(__clang__) && defined(__x86_64__) && defined(__ELF__)
+#define BUSTER_WF_B2V_PROMO_COLD __attribute__((noinline, cold, preserve_most, minsize, section(".wf_opt_promo")))
+#else
+#define BUSTER_WF_B2V_PROMO_COLD __attribute__((noinline, cold))
+#endif
+
+static BUSTER_WF_B2V_PROMO_COLD bool wf_b2v_copy_peel_safe(const WfB2vCtx* c, uint32_t dst_ptr, uint32_t src_ptr, uint32_t count,
+                                                           uint32_t piece)
 {
     bool ok = count == 0u || count == 1u || count == 2u || count == 4u || count == 8u ||
               (count == 16u && wf_b2_copy_piece(count, piece) == 16u);
@@ -1668,12 +1675,6 @@ static uint32_t wf_b2v_landing(const WfB2vCtx* c, uint32_t b, uint32_t v, uint8_
     }
     return ok ? (uint32_t)-disp : 0u;
 }
-
-#if defined(__clang__) && defined(__x86_64__) && defined(__ELF__)
-#define BUSTER_WF_B2V_PROMO_COLD __attribute__((noinline, cold, preserve_most, minsize, section(".wf_opt_promo")))
-#else
-#define BUSTER_WF_B2V_PROMO_COLD __attribute__((noinline, cold))
-#endif
 
 // Independent System V return register for part PART of aggregate ABI class CLS, or REG_NONE.
 static BUSTER_WF_B2V_PROMO_COLD uint8_t wf_b2v_abi_result_reg(uint8_t cls, uint32_t part)

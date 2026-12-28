@@ -3464,6 +3464,7 @@ static bool wf_b1_is_addr_taken_in_scope_cold(const WfB1FnCtx* fc, uint32_t id, 
         const uint32_t last_w = (scan_lim - 1u) >> 6;
         bool found_end = (scan_lim == body_end);
         const __m512i v_d = _mm512_set1_epi8((char)d);
+        const __m512i v_wrap = _mm512_set1_epi8((char)250u);
         for (uint32_t w = first_w; w <= last_w; w += 1u)
         {
             const uint32_t base = w << 6;
@@ -3472,6 +3473,11 @@ static bool wf_b1_is_addr_taken_in_scope_cold(const WfB1FnCtx* fc, uint32_t id, 
             const uint64_t hi_mask = valid_hi == 64u ? ~UINT64_C(0) : ((UINT64_C(1) << valid_hi) - UINT64_C(1));
             const uint64_t km = hi_mask & (~UINT64_C(0) << valid_lo);
             const __m512i bd = _mm512_maskz_loadu_epi8((__mmask64)km, tile->brace_depth + base);
+            if (BUSTER_UNLIKELY((uint64_t)_mm512_mask_cmpge_epu8_mask((__mmask64)km, bd, v_wrap) != 0u))
+            {
+                result = true;
+                break;
+            }
             const uint64_t lt = (uint64_t)_mm512_mask_cmplt_epu8_mask((__mmask64)km, bd, v_d);
             uint64_t amp_km = km;
             uint32_t lim = scan_lim;
@@ -3483,11 +3489,6 @@ static bool wf_b1_is_addr_taken_in_scope_cold(const WfB1FnCtx* fc, uint32_t id, 
                 amp_km = km & ((UINT64_C(1) << end_bit) - UINT64_C(1));
                 hit_end = true;
                 found_end = true;
-            }
-            if (big_fn && (uint64_t)_mm512_mask_cmpgt_epu8_mask((__mmask64)amp_km, bd, v_d) != 0u)
-            {
-                result = true;
-                break;
             }
             uint64_t bits = tile->amp_mask[w] & amp_km;
             while (bits != 0u)
@@ -5977,12 +5978,12 @@ static WfB1Val wf_b1_emit_unary(WfB1FnCtx* fc, uint8_t tok_op, WfB1Val rhs)
         const uint8_t rk = wf_b1_v_kind(rhs);
         if (tok_op == WF_TOK_AMP)
         {
-            if (BUSTER_UNLIKELY(fc->ssa->unaddressed_small_scalars != 0u))
+            if (BUSTER_UNLIKELY(fc->ssa->unaddressed_small_scalars != 0u &&
+                                ((rk == WF_B1_V_VAR && wf_b1_v_id(rhs) < fc->ssa->var_count &&
+                                  (fc->ssa->vars[wf_b1_v_id(rhs)].read_flags & BUSTER_WF_SSA_VAR_UNADDRESSED_SMALL) != 0u) ||
+                                 rk == WF_B1_V_ADDR)))
             {
-                if (rk == WF_B1_V_VAR || rk == WF_B1_V_ADDR)
-                {
-                    wf_b1_clear_unaddressed_scalar_cold(fc, rhs);
-                }
+                wf_b1_clear_unaddressed_scalar_cold(fc, rhs);
             }
             const uint32_t ptr = wf_b1_addr_of(fc, rhs);
             uint32_t pty = 0u;
@@ -6111,12 +6112,15 @@ static WfB1Val wf_b1_emit_cast(WfB1FnCtx* fc, WfB1Val src, uint32_t dst_wty, uin
         {
             const uint32_t sv = wf_b1_materialize_rval(fc, src);
             const uint32_t cv = wf_b1_convert_id(fc, sv, src.wf_ty, dst_wty);
-            if (BUSTER_UNLIKELY(fc->ssa->addr_taken_small_scalars != 0u))
+            if (BUSTER_UNLIKELY(fc->ssa->addr_taken_small_scalars != 0u && ((dst_wty & BUSTER_WF_TY_PTR_MASK) != 0u) &&
+                                ((src.wf_ty & BUSTER_WF_TY_PTR_MASK) != 0u) && !wf_ty_is_void_pointer(dst_wty) &&
+                                (cv < fc->ssa->draft_count
+                                     ? (fc->ssa->draft_inst[cv].op == WF_IR_OP_ALLOCA ||
+                                        (fc->ssa->draft_inst[cv].op == WF_IR_OP_PTRADD &&
+                                         fc->ssa->draft_inst[cv].op0 == fc->ssa->late_alloca_id))
+                                     : ((cv & UINT32_C(0xC0000000)) == BUSTER_WF_IR_SSA_READ_TAG))))
             {
-                if (((dst_wty & BUSTER_WF_TY_PTR_MASK) != 0u) && ((src.wf_ty & BUSTER_WF_TY_PTR_MASK) != 0u))
-                {
-                    wf_b1_note_alloca_deref_cold(fc, cv, src.wf_ty, dst_wty);
-                }
+                wf_b1_note_alloca_deref_cold(fc, cv, src.wf_ty, dst_wty);
             }
             res = wf_b1_make_rval(cv, dst_wty, dst_opt_ty);
         }
@@ -7665,7 +7669,7 @@ static void wf_b1_finalize_promote_cold(WfB1FnCtx* fc, uint32_t fn_idx)
     }
     pfn->promo_cost_adj = fc->ssa->promo_cost_adj;
     const bool allow_small_union = (pf & BUSTER_WF_SSA_PF_SMALL_UNION) != 0u && fc->fn_desc->tok_count <= 512u;
-    const bool giant_fn = pfn->block_count > 512u && pfn->home_count >= 96u;
+    const bool giant_fn = pfn->inst_count > 8192u || (pfn->block_count > 512u && pfn->home_count >= 96u);
     const bool want_scalar =
         !giant_fn && (pf & BUSTER_WF_SSA_PF_SMALL_ALLOCA) != 0u &&
         (fc->ssa->unaddressed_small_scalars != 0u || allow_small_union);

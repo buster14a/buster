@@ -2717,13 +2717,17 @@ static BUSTER_B2_PROMO_COLD_PMOST WfOptMop* wf_b2_soa_match_ret_agg_cold(const W
 
 static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_rare(const WfOptSoAFunc* sf, WfB2SoaCtx* ctx,
                                                      const uint64_t* restrict live_bar_bits, uint8_t* folded,
-                                                     uint64_t* match_bits, WfOptMop* cur_m, uint32_t b, uint32_t i,
-                                                     uint8_t op, uint8_t w, uint32_t vd)
+                                                     uint64_t* match_bits, WfOptMop* cur_m, uint32_t* frame_off,
+                                                     uint32_t b, uint32_t i, uint8_t op, uint8_t w, uint32_t vd)
 {
     const uint32_t ni = sf->val_count;
     uint32_t* const use_cnt = ctx->use_cnt;
     const uint8_t se_fl = wf_b2_bit_get(ctx->root_bits, i) ? BUSTER_WF_VMOP_F_SIDE_EFFECT : 0u;
-    if (op == WF_IR_OP_ICMP || op == WF_IR_OP_FCMP)
+    if (op >= WF_IR_OP_AGG_GET && op <= WF_IR_OP_AGG_MAKE2)
+    {
+        cur_m = wf_b2_soa_match_agg_op_cold(sf, ctx, cur_m, frame_off, b, i);
+    }
+    else if (op == WF_IR_OP_ICMP || op == WF_IR_OP_FCMP)
     {
         const uint32_t pred = wf_ir_aux_lo(sf->imm_u64[i]);
         bool swap = false;
@@ -5124,22 +5128,8 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_match(WfOptB2Work* work, const WfOptSoA
                                 const uint32_t nth = wf_ir_aux_lo(sf->imm_u64[i]);
                                 if (__builtin_expect(ty == WF_IR_TY_AGG && wf_ir_abi_part(cls, 0u) + wf_ir_abi_part(cls, 1u) != 0u, 0))
                                 {
-                                    if (__builtin_expect(sf->has_agg_ops, 0))
-                                    {
-                                        cur_m = wf_b2_soa_match_param_agg_cold(sf, ctx, folded, match_bits, cur_m, &frame_off, b, i, w, vd);
-                                        mw = match_bits[w_idx];
-                                    }
-                                    else
-                                    {
-                                        const bool lands = ctx->has_any_alloca && alloca_off[i] != 0u;
-                                        const int32_t at = lands ? -(int32_t)alloca_off[i] : wf_b2_soa_frame_object(&frame_off, wf_ir_abi_copy_bytes(cls));
-                                        cur_m = lands ? cur_m
-                                                      : wf_b2_soa_push_m(cur_m, WF_MOP2_LEA_FRAME, 8u, 0u,
-                                                                         BUSTER_WF_VMOP_F_HAS_MEM | BUSTER_WF_VMOP_F_MEM_FRAME, i, vd, nval, nval,
-                                                                         nval, at, 0u);
-                                        cur_m = wf_b2_soa_push_m(cur_m, WF_MOP2_PARAM_IN, w, 0u, BUSTER_WF_VMOP_F_MEM_FRAME, i, nval, nval,
-                                                                 nval, nval, at, nth);
-                                    }
+                                    cur_m = wf_b2_soa_match_param_agg_cold(sf, ctx, folded, match_bits, cur_m, &frame_off, b, i, w, vd);
+                                    mw = match_bits[w_idx];
                                 }
                                 else
                                 {
@@ -5154,27 +5144,8 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_match(WfOptB2Work* work, const WfOptSoA
                                 const uint8_t rw = rv < nval ? wf_b2_type_width(sf->ty[rv]) : 0u;
                                 if (__builtin_expect(rv < nval && (rw == 16u || sf->ty[rv] == WF_IR_TY_AGG), 0))
                                 {
-                                    if (__builtin_expect(sf->has_agg_ops, 0))
-                                    {
-                                        cur_m = wf_b2_soa_match_ret_agg_cold(sf, ctx, live_bar_bits, folded, match_bits, cur_m, b, i);
-                                        mw = match_bits[w_idx];
-                                        break;
-                                    }
-                                    const bool agg = sf->ty[rv] == WF_IR_TY_AGG;
-                                    const bool none = sf_op[rv] == WF_IR_OP_UNDEF;
-                                    const uint8_t rcls = agg ? (uint8_t)(sf->meta[i] >> BUSTER_WF_IR_ABI_SHIFT) : 0u;
-                                    const bool direct = agg && (wf_ir_abi_in_memory(rcls) || wf_b2_soa_regs_fit(rcls, fn->ret_agg_size)) &&
-                                                        wf_b2_soa_reads_source(sf, ctx, live_bar_bits, b, i, rv);
-                                    const uint8_t how = agg ? 0u : sf->ty[rv] == WF_IR_TY_F80 ? BUSTER_WF_B2_RESULT_X87 : sf->ty[rv] == WF_IR_TY_I128 ? BUSTER_WF_B2_RESULT_PAIR : 0u;
-                                    if (direct)
-                                    {
-                                        wf_b2_soa_fold_mw(folded, match_bits, w_idx, &mw, rv);
-                                        use_cnt[rv] = 0u;
-                                    }
-                                    cur_m = wf_b2_soa_push_m(cur_m, WF_MOP2_RET, rw, how, BUSTER_WF_VMOP_F_SIDE_EFFECT, i, nval,
-                                                             none ? nval : direct ? sf->op0[rv] : rv, nval, nval,
-                                                             agg ? (int32_t)(sf->meta[i] >> BUSTER_WF_IR_ABI_SHIFT) : 0,
-                                                             agg ? fn->ret_agg_size : 0u);
+                                    cur_m = wf_b2_soa_match_ret_agg_cold(sf, ctx, live_bar_bits, folded, match_bits, cur_m, b, i);
+                                    mw = match_bits[w_idx];
                                     break;
                                 }
                                 cur_m = wf_b2_soa_push_m(cur_m, WF_MOP2_RET, rw,
@@ -5222,14 +5193,9 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_match(WfOptB2Work* work, const WfOptSoA
                                                          i, vd, sf->op0[i], nval, nval, at, wf_ir_aux_lo(sf->imm_u64[i]));
                                 break;
                             }
-                            case WF_IR_OP_AGG_GET:
-                            case WF_IR_OP_AGG_MAKE:
-                            case WF_IR_OP_AGG_MAKE2:
-                                cur_m = wf_b2_soa_match_agg_op_cold(sf, ctx, cur_m, &frame_off, b, i);
-                                break;
                             default:
-                                cur_m = wf_b2_soa_match_rare(sf, ctx, live_bar_bits, folded, match_bits, cur_m, b, i,
-                                                             op, w, vd);
+                                cur_m = wf_b2_soa_match_rare(sf, ctx, live_bar_bits, folded, match_bits, cur_m, &frame_off, b,
+                                                             i, op, w, vd);
                                 mw = match_bits[w_idx];
                                 break;
                         }
