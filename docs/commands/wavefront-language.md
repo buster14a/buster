@@ -144,7 +144,13 @@ where it is called, and one count of arguments.
   `__int128` in `-O0`, and compare it with what the third argument's type keeps. The store has the object's qualifiers, so one to a `volatile` object
   stays. A `const` or `_Atomic` object is refused, as by clang and gcc, and a `_Bool`, as by gcc alone. The three types may differ and have up to 64 bits: a 128-bit
   one is refused by name ([#6475](https://github.com/buster14a/buster/issues/6475)).
-- **`memcpy`, `memmove` and `memset`** are the library's functions, called with the row's types (`buster-opt` alone).
+- **The library's functions** (`__builtin_strlen`, `__builtin_printf`, `__builtin_abort`, `__builtin_memcpy`, `__builtin_sqrt` and 200 more,
+  [#6555](https://github.com/buster14a/buster/issues/6555)) have a table of their own, `wf_library_builtins`, with a prototype for each.
+  The first use of one declares it (`wf_library_builtin_bind_cold`), at file scope and with the function's name as its asm label. From there
+  on both drivers have an ordinary declared function: its arguments convert, `printf` is variadic and nothing comes behind `abort`. To add one,
+  write its row. `puts`, `putchar`, `fprintf`, `vfprintf` and `exit` are gcc's alone; clang doesn't know them. As in gcc, the address of one can be
+  taken, which clang refuses. A call is no constant expression ([#6162](https://github.com/buster14a/buster/issues/6162)).
+- **`__builtin_fabs` and `__builtin_fabsf`** clear the sign without a call, so they need no `-lm`, as in clang and gcc. `__builtin_fabsl` calls `fabsl`.
 - **`__builtin_shufflevector`** has as many lanes as it is given, which aren't counted as a call's arguments. B1 takes 64, and a
   function with more gets `-O0`'s code.
 - **`__builtin_constant_p`** has no type for the typer: its value decides whether a cast of it is a null pointer constant

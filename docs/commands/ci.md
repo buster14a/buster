@@ -86,7 +86,9 @@ actions and result columns.
 `9700x.yml` runs on `merge_group` (`checks_requested`, main, no path filter),
 the merge queue's candidates (#1430). Main's ruleset requires the queue with no
 bypass, and the checking workflows have no `push` trigger: a push to main runs
-nothing, since the queue tested it before it landed.
+no checks, since the queue tested it before it landed. One that changes a file
+which decides a hosted cache's key seeds the new entry
+(`prepare-hosted-tools.yml`; [CI guide](../ci.md#the-merge-queue)).
 
 - **What a candidate runs.** The full hosted contract on its exact commit,
   documentation alone included:
@@ -644,7 +646,7 @@ Ubuntu mirror, DNS or release-host outage can't fail a shard (#2275).
   `src/buster/tools/ci/fetch-pinned.c`'s corpora (the frozen corpus, c-testsuite, Lua
   5.4.8, the RAD Debugger, zlib, libpng and PCRE2, each through its pin) as `BUSTER_CI_CACHE` lays
   them out. Two caches keep it (`apt-key`, and `ci-key` from the pinning
-  scripts), seeded by main's daily run. Only the wavefront item reads it: the
+  scripts), seeded by main's own runs. Only the wavefront item reads it: the
   hosted-tools action's `wavefront-inputs` input installs and verifies it in
   place of the companion artifact, and sets `BUSTER_CI_CACHE` and
   `BUSTER_CI_OFFLINE=1`, under which the fetch scripts and

@@ -4432,17 +4432,27 @@ static bool wf_opt_capture_fn_cold(
             uint32_t ls_cnt = 0u;
             if (BUSTER_UNLIKELY(tile->dyn_line_count > 0u))
             {
-                for (uint32_t di = 0u; di < tile->dyn_line_count; di += 1u)
+                // They are in the order of their tokens, and the tile may have one for each token: find the body's first.
+                uint32_t di = 0u;
+                uint32_t di_end = tile->dyn_line_count;
+                while (di < di_end)
                 {
-                    const uint32_t lidx = tile->dyn_line_idx[di];
-                    if (lidx >= body_start && lidx <= body_end && s->line_span_used < s->line_span_cap)
-                    {
-                        s->line_spans[s->line_span_used++] = (WfOptLineSpan){
-                            .rel_tok = lidx - body_start,
-                            .src_off = tile->dyn_line_off[di],
-                        };
-                        ls_cnt += 1u;
-                    }
+                    const uint32_t mid = di + (di_end - di) / 2u;
+                    const bool before = tile->dyn_line_idx[mid] < body_start;
+                    di = before ? mid + 1u : di;
+                    di_end = before ? di_end : mid;
+                }
+                for (; di < tile->dyn_line_count && tile->dyn_line_idx[di] <= body_end && s->line_span_used < s->line_span_cap; di += 1u)
+                {
+                    s->line_spans[s->line_span_used++] = (WfOptLineSpan){
+                        .rel_tok = tile->dyn_line_idx[di] - body_start,
+                        .src_off = tile->dyn_line_off[di],
+                    };
+                    ls_cnt += 1u;
+                }
+                if (di < tile->dyn_line_count && tile->dyn_line_idx[di] <= body_end)
+                {
+                    wf_fail_cold(eng, "too many places in one unit whose line is needed");
                 }
             }
 
@@ -4706,7 +4716,7 @@ static void wf_opt_lower_base_cold(WfEngine* eng, const WfOptFnDesc* fn, uint8_t
     tile->data = s->tok_data + fn->data_off;
     tile->count = fn->tok_count;
     tile->dyn_line_count = 0u;
-    for (uint32_t li = 0u; li < fn->line_span_count && li < BUSTER_WF_MAX_DYN_LINE; li += 1u)
+    for (uint32_t li = 0u; li < fn->line_span_count; li += 1u)
     {
         const WfOptLineSpan sp = s->line_spans[fn->line_span_off + li];
         tile->dyn_line_idx[li] = sp.rel_tok;
@@ -4879,26 +4889,13 @@ static void wf_opt_finish_unit_cold(WfEngine* eng)
                     }
                 }
             }
-            if (eng->keep_fn_count != 0u && !eng->failed)
+            for (uint32_t fi = 0u; eng->keep_fn_count != 0u && fi < s->fn_count && !eng->failed; fi += 1u)
             {
-                const bool keep_all = eng->keep_fn_count > 32u;
-                const uint32_t nkeep = keep_all ? s->fn_count : eng->keep_fn_count;
-                for (uint32_t ki = 0u; ki < nkeep; ki += 1u)
+                const WfOptFnDesc* const fn = &s->fns[fi];
+                if ((wf_ident_link(eng, fn->name_id) & BUSTER_WF_LINK_LOG_KEEP) != 0u && (fn->flags & BUSTER_WF_OPT_FN_DEFERRED_INLINE) != 0u &&
+                    ((fn->flags & BUSTER_WF_OPT_FN_C99_INLINE) == 0u || wf_bind_fn_needs_extdef(eng->binds[fn->name_id])))
                 {
-                    const uint32_t tid = keep_all ? s->fns[ki].name_id : eng->keep_fn_ids[ki];
-                    if (tid != 0u && eng->ident_sym_idx[tid] == 0u)
-                    {
-                        for (uint32_t fi = 0u; fi < s->fn_count; fi += 1u)
-                        {
-                            if (s->fns[fi].name_id == tid && (s->fns[fi].flags & BUSTER_WF_OPT_FN_DEFERRED_INLINE) != 0u &&
-                                (((s->fns[fi].flags & BUSTER_WF_OPT_FN_C99_INLINE) == 0u) ||
-                                 wf_bind_fn_needs_extdef(eng->binds[tid])))
-                            {
-                                wf_name_deferred_fn_cold(eng, tid);
-                                break;
-                            }
-                        }
-                    }
+                    wf_name_deferred_fn_cold(eng, fn->name_id);
                 }
             }
             for (uint32_t fi = 0u; fi < s->fn_count && !eng->failed; fi += 1u)

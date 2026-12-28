@@ -216,7 +216,7 @@ compiler/outside-addresses
   today    wf_gates --fixture outside
 
 compiler/optimizer-tables
-  proves   Units that fill the optimizer's tables are optimized and print what clang's do, and preprocessed ones have the file's code
+  proves   Units that fill the optimizer's tables, or lists of both drivers, print what clang's do, and preprocessed ones have the file's code
   owner    runner
   needs    x86-64
   today    wf_gates --fixture tables
