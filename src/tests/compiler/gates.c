@@ -4135,6 +4135,8 @@ static bool wf_gate_ctest(const WfGateCfg* cfg)
 // ---------------------------------------------------------------------------
 // Gate 5: SQLite 3.53.2 (default 0-D + 14-D CLI + bench.sql byte-equal clang -O0)
 // ---------------------------------------------------------------------------
+#include "gates_sqlite.c"
+
 static bool wf_gate_sqlite(const WfGateCfg* cfg)
 {
     bool result;
@@ -4305,6 +4307,23 @@ static bool wf_gate_sqlite(const WfGateCfg* cfg)
                 result = false;
                 done = true;
                 break;
+            }
+            if (mode == 0u)
+            {
+                // The engine's objects through the external linker too, so that one it would reject can't pass.
+                char exe_ext[PATH_MAX];
+                snprintf(exe_ext, sizeof(exe_ext), "%s/sqlite_%s_wf_ext", cfg->tmp_dir, tag);
+                char* lk_ext[] = { o_wf, o_sh_wf, "-lm", "-ldl", "-lpthread", "-o", exe_ext, NULL };
+                const char* const shells[3] = { exe_c0, exe_ext, exe_wf };
+                static const char* const names[3] = { "clang", "wavefront_external", "wavefront_buster-ld" };
+                if (!wf_link(cfg, lk_ext, true, cfg->tmp_dir, log, 60u) || !wf_sqlite_on_disk(cfg, shells, names, 3u))
+                {
+                    fprintf(stderr, "[sqlite] FAIL: databases on disk (%s)\n", tag);
+                    wf_print_file_tail(log, 2048u);
+                    result = false;
+                    done = true;
+                    break;
+                }
             }
             char* opt_flags[24] = { sql_inc };
             for (uint32_t e = 0u; e < ne; e += 1u)
