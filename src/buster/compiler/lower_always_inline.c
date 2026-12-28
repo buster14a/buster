@@ -187,6 +187,18 @@ static bool wf_ai_list_defs_cold(WfEngine* eng, WfAlwaysInline* st)
     return fits;
 }
 
+BUSTER_WF_COLD
+static void wf_ai_register_def_cold(WfEngine* eng, uint32_t name_id, uint32_t di)
+{
+    WfAlwaysInline* const st = eng->always_inline;
+    if (st != NULL && st->unit == eng->always_inline_unit && st->listed > di && st->def_count < BUSTER_WF_AI_MAX_DEFS)
+    {
+        const uint32_t an = st->def_count++;
+        st->def_names[an] = name_id;
+        st->defs[an] = (uint16_t)di;
+    }
+}
+
 // Copies definition d's body into the lazy tile with its depths and masks. Returns the position of its `{`. The caller
 // has checked that it fits and gives lazy_tile_used back.
 BUSTER_WF_AI_TEXT

@@ -26985,25 +26985,65 @@ static uint32_t wf_materialize_raw_slice_cold(
             eng->lex_pos = (uint64_t)slice_start;
             tile->body_pragmas = false;
 
-            while (eng->lex_pos < (uint64_t)eng->cur_src_end && !eng->failed)
+            const uint32_t slice_len = slice_end + 1u - slice_start;
+            uint8_t sbuf[4096];
+            uint8_t* mat_src = sbuf;
+            size_t mat_map_sz = 0u;
+            if (BUSTER_UNLIKELY(slice_len > sizeof(sbuf) - BUSTER_WF_SRC_PAD))
             {
-                tile->kind = eng->raw_mat_kind;
-                tile->tok_len = eng->raw_mat_len;
-                tile->data = eng->raw_mat_data;
-                tile->count = 0u;
-                tile->dyn_line_count = 0u;
-                tile->saw_char = false;
-                bool saw_char = false;
-                const uint32_t raw_cap = BUSTER_WF_TILE_MAX - 2048u;
-                const uint32_t lex_n = wf_lex_tile_core(eng, 0u, raw_cap, &saw_char);
-                tile->count = lex_n;
-                tile->saw_char = saw_char;
-                memset(eng->raw_mat_kind + lex_n, 0, BUSTER_WF_TILE_PAD);
-                if (lex_n == 0u)
+                mat_map_sz = ((size_t)slice_len + BUSTER_WF_SRC_PAD + 4095u) & ~(size_t)4095u;
+                void* const mp = mmap(NULL, mat_map_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                mat_src = (mp != MAP_FAILED) ? (uint8_t*)mp : NULL;
+            }
+            if (BUSTER_UNLIKELY(mat_src == NULL))
+            {
+                wf_fail_cold(eng, "out of memory materializing raw slice");
+            }
+            else
+            {
+                uint8_t* const orig_src = eng->src;
+                memcpy(mat_src, orig_src + slice_start, slice_len);
+                memset(mat_src + slice_len, 0, BUSTER_WF_SRC_PAD);
+                uint64_t rel_pos = 0u;
+                while (rel_pos < (uint64_t)slice_len && !eng->failed)
                 {
-                    break;
-                }
-                wf_intern_tile(eng, 0u);
+                    tile->kind = eng->raw_mat_kind;
+                    tile->tok_len = eng->raw_mat_len;
+                    tile->data = eng->raw_mat_data;
+                    tile->count = 0u;
+                    tile->dyn_line_count = 0u;
+                    tile->saw_char = false;
+                    bool saw_char = false;
+                    const uint32_t raw_cap = BUSTER_WF_TILE_MAX - 2048u;
+                    eng->src = mat_src;
+                    eng->cur_src_start = 0u;
+                    eng->cur_src_end = slice_len;
+                    eng->lex_pos = rel_pos;
+                    const uint32_t lex_n = wf_lex_tile_core(eng, 0u, raw_cap, &saw_char);
+                    rel_pos = eng->lex_pos;
+                    eng->src = orig_src;
+                    eng->cur_src_start = rb.inc_src_start;
+                    eng->cur_src_end = slice_end + 1u;
+                    tile->count = lex_n;
+                    tile->saw_char = saw_char;
+                    memset(eng->raw_mat_kind + lex_n, 0, BUSTER_WF_TILE_PAD);
+                    if (lex_n == 0u)
+                    {
+                        break;
+                    }
+                    {
+                        uint8_t* const rk = eng->raw_mat_kind;
+                        uint32_t* const rd = eng->raw_mat_data;
+                        const __m512i v_off = _mm512_set1_epi32((int)slice_start);
+                        const __m128i v_ch = _mm_set1_epi8((char)WF_TOK_CHAR);
+                        for (uint32_t ti = 0u; ti < lex_n; ti += 16u)
+                        {
+                            const __mmask16 m_not_ch = _mm_cmpneq_epi8_mask(_mm_loadu_si128((const __m128i*)(const void*)(rk + ti)), v_ch);
+                            const __m512i vd = _mm512_loadu_si512((const void*)(rd + ti));
+                            _mm512_storeu_si512((void*)(rd + ti), _mm512_mask_add_epi32(vd, m_not_ch, vd, v_off));
+                        }
+                    }
+                    wf_intern_tile(eng, 0u);
                 const uint32_t rn = tile->count;
                 bool any_mac = false;
                 if (eng->has_macros)
@@ -27060,7 +27100,7 @@ static uint32_t wf_materialize_raw_slice_cold(
                 {
                     tile->kind = dst_kind;
                     tile->data = dst_data;
-                    const bool is_end = (eng->lex_pos >= (uint64_t)eng->cur_src_end);
+                    const bool is_end = (rel_pos >= (uint64_t)slice_len);
                     out_n = wf_pp_expand_raw_to_tile(eng, eng->raw_mat_kind, eng->raw_mat_data, rn, 0u, out_n, out_n, is_end);
                     if (BUSTER_UNLIKELY(eng->pp_pragma_pending))
                     {
@@ -27071,6 +27111,11 @@ static uint32_t wf_materialize_raw_slice_cold(
                         wf_fail_cold(eng, "materialized raw body exceeds tile capacity");
                         break;
                     }
+                }
+                }
+                if (BUSTER_UNLIKELY(mat_map_sz != 0u))
+                {
+                    (void)munmap(mat_src, mat_map_sz);
                 }
             }
 

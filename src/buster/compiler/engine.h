@@ -3860,6 +3860,8 @@ struct WfEngine
     uint8_t* raw_mat_len;
     uint32_t* raw_mat_data;
     int32_t lex_raw_bdepth;
+    uint32_t lex_raw_bdepth_pos;
+    uint32_t lex_raw_limit;
     bool raw_body_materializing;
     bool pp_has_unbalanced_brace_macro;
     uint32_t raw_static_mac_count;
@@ -5990,6 +5992,7 @@ BUSTER_WF_WARM_FE static uint32_t wf_raw_ident_macro_mid(WfEngine* eng, const ui
 BUSTER_WF_WARM_FE static uint8_t wf_raw_mac_hdr_safe_cold(WfEngine* eng, uint32_t mid, uint32_t depth);
 BUSTER_WF_WARM_FE static uint32_t wf_materialize_raw_slice_cold(WfEngine* eng, uint32_t rb_idx, uint32_t slice_start, uint32_t slice_end, uint8_t* dst_kind, uint32_t* dst_data, uint32_t dst_cap);
 BUSTER_WF_WARM_FE static uint32_t wf_materialize_raw_body_cold(WfEngine* eng, uint32_t rb_idx, uint8_t* dst_kind, uint32_t* dst_data, uint32_t dst_cap);
+BUSTER_WF_COLD static void wf_ai_register_def_cold(WfEngine* eng, uint32_t name_id, uint32_t di);
 
 static inline void wf_raw_mac_note_def(WfEngine* eng, uint32_t id, const uint8_t* name, uint32_t name_len, uint8_t kind)
 {

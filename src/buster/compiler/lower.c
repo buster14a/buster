@@ -35689,6 +35689,10 @@ static void wf_materialize_fn_proto_cold(WfEngine* eng, uint32_t name_id)
                         cur_defs[di] = cur_defs[old_inl_cnt];
                         cur_defs[di].emitted = was_emitted;
                         eng->inl_def_count = old_inl_cnt;
+                        if (eng->always_inline != NULL && (cur_defs[di].inl_flags & BUSTER_WF_INL_ALWAYS) != 0u)
+                        {
+                            wf_ai_register_def_cold(eng, name_id, di);
+                        }
                     }
                     lt->kind = sv_k;
                     lt->data = sv_d;
