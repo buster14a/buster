@@ -6,6 +6,9 @@
 #                                 before: it has another name now, or is a variant
 #   area NAME [apart AREA...]     the areas in their order. An area may use those before it, but for the ones it is apart from
 #   module NAME FILE...           the modules of the area above, in their order. A module may use those before it
+#   alone NAME FLAG...            the flags of an area's programs. Each module that has a test compiles alone with each of these sets
+#   test MODULE FILE [FLAG...]    its test, which is linked with nothing but what the module may use. A further line is the same test of the module as
+#                                 those flags make it. If one module of an area has a test, all with code need one
 #   outside FILE...               files that these rules leave out: tests, and what stands in for the C library
 #   switch NAME...                macros that the build defines for a program. Today its entry file does
 #   moves MODULE FILE NAME...     definitions in FILE that shall stand in one of MODULE's files; a * stands for any characters
@@ -36,6 +39,9 @@ switch BUSTER_WF_ENABLE_TRACE BUSTER_WF_OPT BUSTER_WF_IR_SINK BUSTER_WF_OPT_CODE
 switch BUSTER_LINKER_ENTRY BUSTER_LD_DAEMON BUSTER_FOREIGN_ARENA_BYTES
 switch _GNU_SOURCE
 
+alone linker -fwrapv -funsigned-char -fno-strict-aliasing
+alone engine -fno-strict-aliasing -fsigned-char -ffp-contract=off
+
 outside src/buster/app/cc_start.c src/buster/base_unity.c
 outside src/buster/tools/ci/dco.c src/tests/compiler/driver.c src/tests/compiler/mops.c src/tests/compiler/opt/corpus.h src/tests/compiler/opt/b1.c \
         src/tests/compiler/opt/b2.c src/tests/compiler/opt/b2_exec.c src/tests/compiler/opt/b2_exec_cases.c \
@@ -60,6 +66,17 @@ module arena       src/buster/arena.h src/buster/arena_internal.h src/buster/are
 module lane        src/buster/lane.h src/buster/lane_internal.h src/buster/lane_state.c src/buster/lane.c
 module exit_helper src/buster/exit_helper.h src/buster/exit_helper_internal.h src/buster/exit_helper.c
 
+# isa.h refuses a CPU without AVX-512, and has a test of its own, wf_host_isa_test (src/tests/isa.c).
+test string      src/tests/string.c
+test sha256      src/tests/sha256.c
+test json        src/tests/json.c
+test cpu         src/tests/cpu.c
+test os          src/tests/os.c
+test os          src/tests/os.c -DBUSTER_WF_LIBC_SYSCALLS=1
+test file        src/tests/file.c
+test arena       src/tests/arena.c
+test lane        src/tests/lane.c
+test exit_helper src/tests/exit_helper.c
 
 # ---------------------------------------------------------------------------------------------------------------------
 area linker

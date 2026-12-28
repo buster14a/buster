@@ -16,3 +16,5 @@
 #define BUSTER_MAYBE_UNUSED __attribute__((unused))
 // Evaluates `value` and discards its result, for an otherwise unused value.
 #define BUSTER_UNUSED(value) ((void)(value))
+// How many elements an array has. Not for a pointer.
+#define BUSTER_ARRAY_LENGTH(x) (sizeof(x) / sizeof((x)[0]))

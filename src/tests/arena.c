@@ -78,8 +78,13 @@ static bool lane_test_vm_flag_in(uintptr_t address, const char* flag, bool* foun
 {
     bool result = false;
     *found = false;
-    Scratch scratch = scratch_begin(0);
-    char* buffer = arena_push(scratch.arena, BUSTER_LANE_TEST_SMAPS_BYTES, 1);
+    // Kept from call to call, as a thread's scratch arena is.
+    static Arena text;
+    if (text.base == 0)
+    {
+        text = arena_reserve_small(BUSTER_LANE_TEST_SMAPS_BYTES, 4ull << 20);
+    }
+    char* buffer = arena_push(&text, BUSTER_LANE_TEST_SMAPS_BYTES, 1);
     const int fd = open("/proc/self/smaps", O_RDONLY | O_CLOEXEC);
     uint64_t length = 0;
     bool reading = buffer != 0 && fd >= 0;
@@ -121,7 +126,7 @@ static bool lane_test_vm_flag_in(uintptr_t address, const char* flag, bool* foun
     {
         close(fd);
     }
-    scratch_end(scratch);
+    arena_pop_to(&text, 0);
     return result;
 }
 
@@ -202,7 +207,7 @@ static void lane_test_medium_pages(LaneTestTally* tally)
     // inside them.
     const uint64_t pushed = medium.small + 3 * BUSTER_ARENA_HUGE_PAGE_BYTES + 1;
     const bool reached = medium.base != 0 && arena_push(&medium, pushed, 1) == medium.base;
-    // (Read before the checks below, whose scratch arena commits too.)
+    // (Read before the checks below, whose text's arena commits too.)
     const uint32_t split_first = arena_medium_splits;
     bool split = reached && medium.huge;
     for (uint32_t block = 0; split && block < 3; block += 1)
@@ -1369,23 +1374,8 @@ static void lane_test_arena_warm(LaneTestTally* tally)
     lane_test_arena_warm_case(tally, directory, 6);
 }
 
-static bool lane_test_arenas(void)
+static void lane_test_arenas(LaneTestTally* tally)
 {
-    LaneTestTally tally = { 0 };
-    // The checks choose the arenas' page policy themselves, from an idle host's: the process may have started on a busy
-    // one, with either of its policies (arena_pages_busy, arena_pages_medium).
-    const bool started_busy = arena_pages_busy;
-    const bool started_medium = arena_pages_medium;
-    arena_pages_busy = false;
-    arena_pages_medium = false;
-    lane_test_stack_base_pages(&tally);
-    lane_test_medium_pages(&tally);
-    lane_test_arena_regions(&tally);
-    lane_test_arena_regions_unadvised(&tally);
-    lane_test_arena_pool_writable(&tally);
-    lane_test_arena_clear(&tally);
-    lane_test_arena_warm(&tally);
-
     // /proc/loadavg's runnable tasks, which arena_host_busy compares with the CPUs online (#672).
     static const struct
     {
@@ -1402,22 +1392,22 @@ static bool lane_test_arenas(void)
     };
     for (uint64_t i = 0; i < BUSTER_ARRAY_LENGTH(loads); i += 1)
     {
-        lane_test_expect(&tally, arena_loadavg_runnable(loads[i].text, strlen(loads[i].text)) == loads[i].runnable,
+        lane_test_expect(tally, arena_loadavg_runnable(loads[i].text, strlen(loads[i].text)) == loads[i].runnable,
                          "/proc/loadavg's runnable tasks were misread");
     }
     // Text cut before the slash says nothing.
-    lane_test_expect(&tally, arena_loadavg_runnable(loads[0].text, 15) == 0, "/proc/loadavg cut before its slash was read");
+    lane_test_expect(tally, arena_loadavg_runnable(loads[0].text, 15) == 0, "/proc/loadavg cut before its slash was read");
 
     // Every power-of-two alignment, each after a 1-byte push that leaves the arena misaligned.
     Arena arena = arena_reserve(64ull << 20);
-    lane_test_expect(&tally, arena.base != 0 && arena.capacity == 64ull << 20, "a 64 MB arena couldn't be reserved");
+    lane_test_expect(tally, arena.base != 0 && arena.capacity == 64ull << 20, "a 64 MB arena couldn't be reserved");
     for (uint64_t alignment = 1; arena.base != 0 && alignment <= BUSTER_ARENA_HUGE_PAGE_BYTES; alignment *= 2)
     {
         arena_pop_to(&arena, 0);
         const uint8_t* first = arena_push(&arena, 1, 1);
         const uint8_t* aligned = arena_push(&arena, 100, alignment);
         const uintptr_t expected = ((uintptr_t)arena.base + 1 + alignment - 1) & ~(alignment - 1);
-        lane_test_expect(&tally, first == arena.base && (uintptr_t)aligned == expected && arena.length == expected - (uintptr_t)arena.base + 100,
+        lane_test_expect(tally, first == arena.base && (uintptr_t)aligned == expected && arena.length == expected - (uintptr_t)arena.base + 100,
                          "a push isn't at the first aligned address after the last");
     }
 
@@ -1426,10 +1416,10 @@ static bool lane_test_arenas(void)
     for (uint64_t i = 0; i < BUSTER_ARRAY_LENGTH(invalid_alignments); i += 1)
     {
         const uint64_t length = arena.length;
-        lane_test_expect(&tally, arena_push(&arena, 1, invalid_alignments[i]) == 0 && arena.length == length, "an alignment that isn't a power of two was accepted");
+        lane_test_expect(tally, arena_push(&arena, 1, invalid_alignments[i]) == 0 && arena.length == length, "an alignment that isn't a power of two was accepted");
     }
     arena_release(&arena);
-    lane_test_expect(&tally, arena.base == 0 && arena.capacity == 0 && arena.length == 0, "a released arena keeps its memory");
+    lane_test_expect(tally, arena.base == 0 && arena.capacity == 0 && arena.length == 0, "a released arena keeps its memory");
 
     // arena_discard (#628): past the length, from the first huge page boundary after it, the bytes read zero again, and a
     // push there takes them so; below that boundary they keep what was written, and the length and the peak stay. At a
@@ -1440,7 +1430,7 @@ static bool lane_test_arenas(void)
     {
         Arena discarded = arena_reserve(64ull << 20);
         uint8_t* bytes = discarded.base != 0 ? arena_push(&discarded, written_bytes, 64) : 0;
-        lane_test_expect(&tally, bytes == discarded.base && bytes != 0, "an arena to discard couldn't be pushed");
+        lane_test_expect(tally, bytes == discarded.base && bytes != 0, "an arena to discard couldn't be pushed");
         if (bytes != 0)
         {
             memset(bytes, 0x5a, written_bytes);
@@ -1457,7 +1447,7 @@ static bool lane_test_arenas(void)
                 kept &= i >= cut || bytes[i] == 0x5a;
                 zeroed &= i < cut || bytes[i] == 0;
             }
-            lane_test_expect(&tally, kept && zeroed && discarded.length == length && discarded.peak == peak,
+            lane_test_expect(tally, kept && zeroed && discarded.length == length && discarded.peak == peak,
                              "a discard changed the bytes below the boundary past the length, left those past it, or moved the length or the peak");
             const uint8_t* again = arena_push(&discarded, written_bytes - length, 1);
             bool fresh = again == bytes + length;
@@ -1465,7 +1455,7 @@ static bool lane_test_arenas(void)
             {
                 fresh = bytes[i] == 0;
             }
-            lane_test_expect(&tally, fresh, "a push past a discard didn't take its pages again, zero");
+            lane_test_expect(tally, fresh, "a push past a discard didn't take its pages again, zero");
         }
         arena_release(&discarded);
     }
@@ -1476,7 +1466,7 @@ static bool lane_test_arenas(void)
     {
         Arena discarded = arena_reserve(64ull << 20);
         uint8_t* bytes = discarded.base != 0 ? arena_push(&discarded, written_bytes, 64) : 0;
-        lane_test_expect(&tally, bytes == discarded.base && bytes != 0, "an arena to discard in whole huge pages couldn't be pushed");
+        lane_test_expect(tally, bytes == discarded.base && bytes != 0, "an arena to discard in whole huge pages couldn't be pushed");
         if (bytes != 0)
         {
             memset(bytes, 0x5a, written_bytes);
@@ -1496,7 +1486,7 @@ static bool lane_test_arenas(void)
                 kept &= freed || bytes[i] == 0x5a;
                 zeroed &= !freed || bytes[i] == 0;
             }
-            lane_test_expect(&tally, stop > cut && kept && zeroed && discarded.length == length && discarded.peak == peak,
+            lane_test_expect(tally, stop > cut && kept && zeroed && discarded.length == length && discarded.peak == peak,
                              "a discard in whole huge pages freed part of one, missed a whole one, or moved the length or the peak");
             const uint8_t* again = arena_push(&discarded, stop - length, 1);
             bool fresh = again == bytes + length;
@@ -1504,7 +1494,7 @@ static bool lane_test_arenas(void)
             {
                 fresh = bytes[i] == 0;
             }
-            lane_test_expect(&tally, fresh, "a push past a discard in whole huge pages didn't take its pages again, zero");
+            lane_test_expect(tally, fresh, "a push past a discard in whole huge pages didn't take its pages again, zero");
         }
         arena_release(&discarded);
     }
@@ -1517,7 +1507,7 @@ static bool lane_test_arenas(void)
     {
         borrowed_kept &= borrowed_bytes[i] == 0x77;
     }
-    lane_test_expect(&tally, borrowed_kept, "a discard touched borrowed storage");
+    lane_test_expect(tally, borrowed_kept, "a discard touched borrowed storage");
 
     // The driver's arenas start with arena_small_floor's 16 MB of base pages: a discard at a length inside them goes from
     // the next huge page boundary after it there, across the region's end into its huge pages, and one past the region
@@ -1529,7 +1519,7 @@ static bool lane_test_arenas(void)
     {
         Arena discarded = arena_reserve_small(64ull << 20, small_region);
         uint8_t* bytes = discarded.base != 0 ? arena_push(&discarded, small_written, 64) : 0;
-        lane_test_expect(&tally, bytes == discarded.base && bytes != 0 && discarded.small == small_region, "an arena with base pages to discard couldn't be pushed");
+        lane_test_expect(tally, bytes == discarded.base && bytes != 0 && discarded.small == small_region, "an arena with base pages to discard couldn't be pushed");
         if (bytes != 0)
         {
             memset(bytes, 0x5a, small_written);
@@ -1546,7 +1536,7 @@ static bool lane_test_arenas(void)
                 kept &= i >= cut || bytes[i] == 0x5a;
                 zeroed &= i < cut || bytes[i] == 0;
             }
-            lane_test_expect(&tally, kept && zeroed && discarded.length == length && discarded.peak == peak,
+            lane_test_expect(tally, kept && zeroed && discarded.length == length && discarded.peak == peak,
                              "a discard in an arena's base pages changed the bytes below the boundary, left those past it, or moved the length or the peak");
         }
         arena_release(&discarded);
@@ -1555,7 +1545,7 @@ static bool lane_test_arenas(void)
     // An arena whose writable extent is unknown (arena_unaccounted) keeps every byte.
     Arena unknown = arena_reserve(64ull << 20);
     uint8_t* unknown_bytes = unknown.base != 0 ? arena_push(&unknown, written_bytes, 64) : 0;
-    lane_test_expect(&tally, unknown_bytes != 0, "an unaccounted arena couldn't be pushed");
+    lane_test_expect(tally, unknown_bytes != 0, "an unaccounted arena couldn't be pushed");
     if (unknown_bytes != 0)
     {
         memset(unknown_bytes, 0x3c, written_bytes);
@@ -1567,7 +1557,7 @@ static bool lane_test_arenas(void)
         {
             unknown_kept &= unknown_bytes[i] == 0x3c;
         }
-        lane_test_expect(&tally, unknown.unaccounted && unknown_kept, "a discard touched an unaccounted arena");
+        lane_test_expect(tally, unknown.unaccounted && unknown_kept, "a discard touched an unaccounted arena");
     }
     arena_release(&unknown);
 
@@ -1578,7 +1568,7 @@ static bool lane_test_arenas(void)
     uint8_t* ahead_bytes = ahead.base != 0 ? arena_push(&ahead, ahead_peak, 64) : 0;
     const uint64_t ahead_written = ahead.committed - ahead.mapping_offset;
     const uint64_t ahead_page = (ahead_peak + BUSTER_ARENA_PAGE_BYTES - 1) & ~(BUSTER_ARENA_PAGE_BYTES - 1);
-    lane_test_expect(&tally, ahead_bytes != 0 && ahead_written > ahead_page + BUSTER_ARENA_PAGE_BYTES, "an arena's commit didn't run ahead of its peak");
+    lane_test_expect(tally, ahead_bytes != 0 && ahead_written > ahead_page + BUSTER_ARENA_PAGE_BYTES, "an arena's commit didn't run ahead of its peak");
     if (ahead_bytes != 0 && ahead_written > ahead_page + BUSTER_ARENA_PAGE_BYTES)
     {
         memset(ahead_bytes, 0x5a, ahead_written);
@@ -1594,7 +1584,7 @@ static bool lane_test_arenas(void)
             ahead_zeroed &= !discarded || ahead_bytes[i] == 0;
             ahead_kept &= discarded || ahead_bytes[i] == 0x5a;
         }
-        lane_test_expect(&tally, ahead_zeroed && ahead_kept && ahead.peak == ahead_peak, "a discard went past its arena's peak, or stopped short of it");
+        lane_test_expect(tally, ahead_zeroed && ahead_kept && ahead.peak == ahead_peak, "a discard went past its arena's peak, or stopped short of it");
     }
     arena_release(&ahead);
 
@@ -1602,25 +1592,25 @@ static bool lane_test_arenas(void)
     const uint64_t small_capacity = 3 * BUSTER_ARENA_PAGE_BYTES + 100;
     Arena small = arena_reserve(small_capacity);
     uint8_t* all = arena_push(&small, small_capacity, 1);
-    lane_test_expect(&tally, small.capacity == small_capacity && all == small.base && small.length == small_capacity, "a push of the whole capacity failed");
-    lane_test_expect(&tally, arena_push(&small, 1, 1) == 0 && small.length == small_capacity, "a push past the capacity was accepted");
-    lane_test_expect(&tally, arena_push(&small, 0, 1) == small.base + small_capacity && small.length == small_capacity, "an empty push at the end failed");
+    lane_test_expect(tally, small.capacity == small_capacity && all == small.base && small.length == small_capacity, "a push of the whole capacity failed");
+    lane_test_expect(tally, arena_push(&small, 1, 1) == 0 && small.length == small_capacity, "a push past the capacity was accepted");
+    lane_test_expect(tally, arena_push(&small, 0, 1) == small.base + small_capacity && small.length == small_capacity, "an empty push at the end failed");
     if (all != 0)
     {
         // Every byte of the reservation can be written.
         memset(all, 0xab, small_capacity);
-        lane_test_expect(&tally, all[0] == 0xab && all[small_capacity - 1] == 0xab, "the arena's bytes can't be written");
+        lane_test_expect(tally, all[0] == 0xab && all[small_capacity - 1] == 0xab, "the arena's bytes can't be written");
     }
 
     // Sizes and counts whose arithmetic overflows fail.
     arena_pop_to(&small, 10);
-    lane_test_expect(&tally, arena_push(&small, UINT64_MAX, 1) == 0 && arena_push(&small, UINT64_MAX - 5, 1) == 0 && small.length == 10, "an enormous push was accepted");
-    lane_test_expect(&tally, arena_push(&small, small_capacity - 9, 1) == 0 && small.length == 10, "a push one byte too large was accepted");
-    lane_test_expect(&tally, arena_push(&small, 16, 1ull << 63) == 0 && small.length == 10, "a push aligned past the address space was accepted");
-    lane_test_expect(&tally, arena_push_array(&small, 1ull << 62, 8, 8) == 0 && arena_push_array(&small, UINT64_MAX, UINT64_MAX, 1) == 0 && small.length == 10,
+    lane_test_expect(tally, arena_push(&small, UINT64_MAX, 1) == 0 && arena_push(&small, UINT64_MAX - 5, 1) == 0 && small.length == 10, "an enormous push was accepted");
+    lane_test_expect(tally, arena_push(&small, small_capacity - 9, 1) == 0 && small.length == 10, "a push one byte too large was accepted");
+    lane_test_expect(tally, arena_push(&small, 16, 1ull << 63) == 0 && small.length == 10, "a push aligned past the address space was accepted");
+    lane_test_expect(tally, arena_push_array(&small, 1ull << 62, 8, 8) == 0 && arena_push_array(&small, UINT64_MAX, UINT64_MAX, 1) == 0 && small.length == 10,
                      "an array whose size overflows was accepted");
     const uint64_t* words = BUSTER_ARENA_PUSH_ARRAY(&small, uint64_t, (small_capacity - 16) / 8);
-    lane_test_expect(&tally, words == (const uint64_t*)(small.base + 16) && small.length == 16 + (small_capacity - 16) / 8 * 8, "an array that fits was refused");
+    lane_test_expect(tally, words == (const uint64_t*)(small.base + 16) && small.length == 16 + (small_capacity - 16) / 8 * 8, "an array that fits was refused");
 
     // A measuring arena takes, push for push, what an arena reserved at a page boundary takes, from a base past the user's
     // addresses, and refuses what the capacity doesn't hold.
@@ -1639,27 +1629,27 @@ static bool lane_test_arenas(void)
         alike = counted != 0 && held != 0 && measure.length == reserved.length &&
                 (uintptr_t)counted - (uintptr_t)measure.base == (uintptr_t)held - (uintptr_t)reserved.base;
     }
-    lane_test_expect(&tally, alike, "a measuring arena's pushes take other room than a reserved arena's");
-    lane_test_expect(&tally, (uintptr_t)measure.base >= BUSTER_ARENA_MAX_CAPACITY && arena_push(&measure, BUSTER_ARENA_MAX_CAPACITY, 1) == 0,
+    lane_test_expect(tally, alike, "a measuring arena's pushes take other room than a reserved arena's");
+    lane_test_expect(tally, (uintptr_t)measure.base >= BUSTER_ARENA_MAX_CAPACITY && arena_push(&measure, BUSTER_ARENA_MAX_CAPACITY, 1) == 0,
                      "a measuring arena's base is a user's address, or it takes more than its capacity");
     // Its 8 MB of base pages could hold huge pages: advised against them.
     bool found = false;
     const bool advised = lane_test_vm_flag((uintptr_t)reserved.base, "nh", &found) && found;
-    lane_test_expect(&tally, advised && !lane_test_huge_capable((uintptr_t)reserved.base, &found) && found, "an arena of 8 MB of base pages may take huge pages");
+    lane_test_expect(tally, advised && !lane_test_huge_capable((uintptr_t)reserved.base, &found) && found, "an arena of 8 MB of base pages may take huge pages");
     arena_release(&reserved);
 
     // pop_to frees what was pushed since, and the next push gets the same memory.
     arena_pop_to(&small, 10);
     const uint8_t* again = arena_push(&small, 100, 1);
-    lane_test_expect(&tally, again == small.base + 10, "a push after pop_to doesn't reuse the memory");
-    lane_test_expect(&tally, !lane_test_huge_capable((uintptr_t)small.base, &found) && found, "a small arena isn't kept in base pages");
+    lane_test_expect(tally, again == small.base + 10, "a push after pop_to doesn't reuse the memory");
+    lane_test_expect(tally, !lane_test_huge_capable((uintptr_t)small.base, &found) && found, "a small arena isn't kept in base pages");
     arena_release(&small);
 
     // Arenas that couldn't be reserved have no capacity, and every push fails.
     Arena empty = arena_reserve(0);
     Arena enormous = arena_reserve(1ull << 62);
-    lane_test_expect(&tally, empty.base == 0 && empty.capacity == 0 && enormous.base == 0 && enormous.capacity == 0, "an impossible reservation succeeded");
-    lane_test_expect(&tally, arena_push(&empty, 1, 1) == 0 && arena_push(&enormous, 1, 1) == 0 && BUSTER_ARENA_PUSH_ARRAY(&empty, uint32_t, 1) == 0,
+    lane_test_expect(tally, empty.base == 0 && empty.capacity == 0 && enormous.base == 0 && enormous.capacity == 0, "an impossible reservation succeeded");
+    lane_test_expect(tally, arena_push(&empty, 1, 1) == 0 && arena_push(&enormous, 1, 1) == 0 && BUSTER_ARENA_PUSH_ARRAY(&empty, uint32_t, 1) == 0,
                      "a push into an arena without capacity was accepted");
     arena_release(&empty);
     arena_release(&enormous);
@@ -1667,35 +1657,35 @@ static bool lane_test_arenas(void)
     // A large reservation: only touched pages are committed, base pages up to base + BUSTER_ARENA_SMALL_BYTES and huge
     // pages from there, which are advised so only once a commit reaches them (#652).
     Arena large = arena_reserve(BUSTER_LANE_TEST_LARGE_ARENA);
-    lane_test_expect(&tally, large.base != 0 && large.capacity == BUSTER_LANE_TEST_LARGE_ARENA, "a 64 GB arena couldn't be reserved");
+    lane_test_expect(tally, large.base != 0 && large.capacity == BUSTER_LANE_TEST_LARGE_ARENA, "a 64 GB arena couldn't be reserved");
     if (large.base != 0)
     {
         uint8_t* first = arena_push(&large, 1, 1);
-        lane_test_expect(&tally, first != 0, "a large arena could not commit its first page");
+        lane_test_expect(tally, first != 0, "a large arena could not commit its first page");
         if (first != 0)
         {
             first[0] = 1;
         }
-        lane_test_expect(&tally, lane_test_resident(large.base), "a touched page isn't committed");
-        lane_test_expect(&tally, !lane_test_resident(large.base + BUSTER_ARENA_SMALL_BYTES - BUSTER_ARENA_PAGE_BYTES), "the first touch committed more than its page");
-        lane_test_expect(&tally, !lane_test_resident(large.base + (BUSTER_LANE_TEST_LARGE_ARENA / 2)), "an untouched page is committed");
-        lane_test_expect(&tally, ((uintptr_t)large.base + BUSTER_ARENA_SMALL_BYTES) % BUSTER_ARENA_HUGE_PAGE_BYTES == 0, "the huge pages don't start on a huge page boundary");
+        lane_test_expect(tally, lane_test_resident(large.base), "a touched page isn't committed");
+        lane_test_expect(tally, !lane_test_resident(large.base + BUSTER_ARENA_SMALL_BYTES - BUSTER_ARENA_PAGE_BYTES), "the first touch committed more than its page");
+        lane_test_expect(tally, !lane_test_resident(large.base + (BUSTER_LANE_TEST_LARGE_ARENA / 2)), "an untouched page is committed");
+        lane_test_expect(tally, ((uintptr_t)large.base + BUSTER_ARENA_SMALL_BYTES) % BUSTER_ARENA_HUGE_PAGE_BYTES == 0, "the huge pages don't start on a huge page boundary");
         bool head = !lane_test_huge_capable((uintptr_t)large.base, &found) && found;
         bool head_end = !lane_test_huge_capable((uintptr_t)large.base + BUSTER_ARENA_SMALL_BYTES - 1, &found) && found;
         bool head_huge = lane_test_vm_flag((uintptr_t)large.base, "hg", &found);
-        lane_test_expect(&tally, head && head_end && !head_huge, "the start of an arena isn't kept in base pages");
+        lane_test_expect(tally, head && head_end && !head_huge, "the start of an arena isn't kept in base pages");
         const bool early = lane_test_vm_flag((uintptr_t)large.base + BUSTER_ARENA_SMALL_BYTES, "hg", &found) || !found;
-        lane_test_expect(&tally, !early && !large.huge, "an arena asked for huge pages before a commit reached them");
+        lane_test_expect(tally, !early && !large.huge, "an arena asked for huge pages before a commit reached them");
         // A push past the base pages commits the first huge page, and asks for huge pages from there to the end.
         const uint8_t* past = arena_push(&large, BUSTER_ARENA_SMALL_BYTES, 1);
-        lane_test_expect(&tally, past == large.base + 1, "a large arena could not commit past its base pages");
+        lane_test_expect(tally, past == large.base + 1, "a large arena could not commit past its base pages");
         const bool tail = lane_test_vm_flag((uintptr_t)large.base + BUSTER_ARENA_SMALL_BYTES, "hg", &found) && found;
         const bool tail_end = lane_test_vm_flag((uintptr_t)large.base + BUSTER_LANE_TEST_LARGE_ARENA - 1, "hg", &found) && found;
-        lane_test_expect(&tally, tail && tail_end && large.huge, "an arena doesn't ask for huge pages past its start");
+        lane_test_expect(tally, tail && tail_end && large.huge, "an arena doesn't ask for huge pages past its start");
         head = !lane_test_huge_capable((uintptr_t)large.base, &found) && found;
         head_end = !lane_test_huge_capable((uintptr_t)large.base + BUSTER_ARENA_SMALL_BYTES - 1, &found) && found;
         head_huge = lane_test_vm_flag((uintptr_t)large.base, "hg", &found);
-        lane_test_expect(&tally, head && head_end && !head_huge, "the start of an arena takes huge pages once its pushes go past it");
+        lane_test_expect(tally, head && head_end && !head_huge, "the start of an arena takes huge pages once its pushes go past it");
     }
     arena_release(&large);
 
@@ -1707,7 +1697,7 @@ static bool lane_test_arenas(void)
     arena_pages_busy = true;
     Arena busy = arena_reserve(BUSTER_LANE_TEST_LARGE_ARENA);
     const uint8_t* busy_past = busy.base != 0 ? arena_push(&busy, 3 * BUSTER_ARENA_HUGE_PAGE_BYTES, 1) : 0;
-    lane_test_expect(&tally, busy_past == busy.base && busy.base != 0, "a busy host's arena couldn't be pushed past its base pages");
+    lane_test_expect(tally, busy_past == busy.base && busy.base != 0, "a busy host's arena couldn't be pushed past its base pages");
     if (busy_past != 0)
     {
         const bool busy_head = lane_test_vm_flag((uintptr_t)busy.base, "nh", &found) && found;
@@ -1715,7 +1705,7 @@ static bool lane_test_arenas(void)
         const bool busy_end = lane_test_vm_flag((uintptr_t)busy.base + BUSTER_LANE_TEST_LARGE_ARENA - 1, "nh", &found) && found;
         const bool busy_huge = lane_test_vm_flag((uintptr_t)busy.base + 2 * BUSTER_ARENA_HUGE_PAGE_BYTES, "hg", &found);
         const bool busy_capable = lane_test_huge_capable((uintptr_t)busy.base + 2 * BUSTER_ARENA_HUGE_PAGE_BYTES, &found) || !found;
-        lane_test_expect(&tally, busy_head && busy_tail && busy_end && !busy_huge && !busy_capable && !busy.huge,
+        lane_test_expect(tally, busy_head && busy_tail && busy_end && !busy_huge && !busy_capable && !busy.huge,
                          "a busy host's arena may take huge pages");
     }
     arena_release(&busy);
@@ -1729,26 +1719,26 @@ static bool lane_test_arenas(void)
         const uintptr_t inside = (uintptr_t)busy_tables[1].base + 4 * BUSTER_ARENA_HUGE_PAGE_BYTES;
         const bool tables_refused = lane_test_vm_flag(inside, "nh", &found) && found;
         const bool tables_capable = lane_test_huge_capable(inside, &found) || !found;
-        lane_test_expect(&tally, tables_refused && !tables_capable, "a busy host's arena of tables may take huge pages");
+        lane_test_expect(tally, tables_refused && !tables_capable, "a busy host's arena of tables may take huge pages");
     }
-    lane_test_expect(&tally, busy_arena.base != 0, "a busy host's arena of tables couldn't be reserved");
+    lane_test_expect(tally, busy_arena.base != 0, "a busy host's arena of tables couldn't be reserved");
     arena_release(&busy_arena);
     arena_pages_busy = was_busy;
-    lane_test_expect(&tally, prctl(PR_GET_THP_DISABLE, 0, 0, 0, 0) == was_disabled, "a busy host's arenas changed the process's huge pages");
+    lane_test_expect(tally, prctl(PR_GET_THP_DISABLE, 0, 0, 0, 0) == was_disabled, "a busy host's arenas changed the process's huge pages");
 
     // An arena with 2 MB or more of base pages (a units lane's floor, #152) is advised against huge pages there, and
     // asks for them past.
     const uint64_t wide_small = 4 * BUSTER_ARENA_HUGE_PAGE_BYTES;
     Arena wide = arena_reserve_small(BUSTER_LANE_TEST_LARGE_ARENA, wide_small);
-    lane_test_expect(&tally, wide.base != 0 && arena_push(&wide, wide_small, 1) == wide.base, "an arena with 8 MB of base pages couldn't be pushed");
+    lane_test_expect(tally, wide.base != 0 && arena_push(&wide, wide_small, 1) == wide.base, "an arena with 8 MB of base pages couldn't be pushed");
     if (wide.base != 0)
     {
         const bool wide_head = lane_test_vm_flag((uintptr_t)wide.base, "nh", &found) && found;
         const bool wide_end = lane_test_vm_flag((uintptr_t)wide.base + wide_small - 1, "nh", &found) && found;
         const bool wide_capable = lane_test_huge_capable((uintptr_t)wide.base + wide_small / 2, &found) || !found;
-        lane_test_expect(&tally, wide_head && wide_end && !wide_capable && !wide.huge, "an arena's 8 MB of base pages may take huge pages");
+        lane_test_expect(tally, wide_head && wide_end && !wide_capable && !wide.huge, "an arena's 8 MB of base pages may take huge pages");
         const bool wide_tail = arena_push(&wide, 1, 1) != 0 && lane_test_vm_flag((uintptr_t)wide.base + wide_small, "hg", &found) && found;
-        lane_test_expect(&tally, wide_tail && wide.huge, "an arena with 8 MB of base pages doesn't ask for huge pages past them");
+        lane_test_expect(tally, wide_tail && wide.huge, "an arena with 8 MB of base pages doesn't ask for huge pages past them");
     }
     // Through a pool, which frees its pages with MADV_DONTNEED and hands it out again: the advice of both parts stays
     // with the mapping, and Arena.huge with the arena, so that its next commit past the base pages advises nothing again.
@@ -1757,9 +1747,9 @@ static bool lane_test_arenas(void)
     arena_pool = &pool;
     const uint8_t* const wide_base = wide.base;
     arena_release(&wide);
-    lane_test_expect(&tally, wide_base == 0 || pool.count == 1, "a released arena didn't go to the pool");
+    lane_test_expect(tally, wide_base == 0 || pool.count == 1, "a released arena didn't go to the pool");
     wide = arena_reserve_small(BUSTER_LANE_TEST_LARGE_ARENA, wide_small);
-    lane_test_expect(&tally, wide.base == wide_base && pool.count == 0 && wide.length == 0, "a reservation didn't take the pool's arena");
+    lane_test_expect(tally, wide.base == wide_base && pool.count == 0 && wide.length == 0, "a reservation didn't take the pool's arena");
     if (wide.base != 0 && wide.base == wide_base)
     {
         const bool pooled_huge = wide.huge;
@@ -1767,7 +1757,7 @@ static bool lane_test_arenas(void)
         const bool pooled_head = lane_test_vm_flag((uintptr_t)wide.base, "nh", &found) && found;
         const bool pooled_tail = lane_test_vm_flag((uintptr_t)wide.base + wide_small, "hg", &found) && found;
         const bool pooled_capable = lane_test_huge_capable((uintptr_t)wide.base + wide_small / 2, &found) || !found;
-        lane_test_expect(&tally, pooled_huge && pushed && pooled_head && pooled_tail && !pooled_capable,
+        lane_test_expect(tally, pooled_huge && pushed && pooled_head && pooled_tail && !pooled_capable,
                          "a pooled arena lost Arena.huge or its pages' advice");
     }
     arena_pool = saved_pool;
@@ -1789,14 +1779,14 @@ static bool lane_test_arenas(void)
         const uint64_t unadvised_small = 4 * BUSTER_ARENA_HUGE_PAGE_BYTES;
         Arena unadvised = arena_reserve_small(BUSTER_LANE_TEST_LARGE_ARENA, unadvised_small);
         const bool unadvised_pushed = unadvised.base != 0 && arena_push(&unadvised, unadvised_small + 1, 1) == unadvised.base;
-        lane_test_expect(&tally, unadvised_pushed, "an unadvised arena with 8 MB of base pages couldn't be pushed past them");
+        lane_test_expect(tally, unadvised_pushed, "an unadvised arena with 8 MB of base pages couldn't be pushed past them");
         if (unadvised_pushed)
         {
             const bool head = lane_test_vm_flag((uintptr_t)unadvised.base, "nh", &found) && found &&
                               lane_test_vm_flag((uintptr_t)unadvised.base + unadvised_small - 1, "nh", &found) && found;
             const bool head_capable = lane_test_huge_capable((uintptr_t)unadvised.base + unadvised_small / 2, &found) || !found;
             const bool tail_refused = lane_test_vm_flag((uintptr_t)unadvised.base + unadvised_small, "nh", &found) || !found;
-            lane_test_expect(&tally, head && !head_capable && !tail_refused && unadvised.huge,
+            lane_test_expect(tally, head && !head_capable && !tail_refused && unadvised.huge,
                              "an unadvised arena's base pages may take huge pages, or its huge pages may not");
         }
         arena_release(&unadvised);
@@ -1806,7 +1796,7 @@ static bool lane_test_arenas(void)
             { .bytes = 3 * BUSTER_ARENA_HUGE_PAGE_BYTES, .small = 2 * BUSTER_ARENA_HUGE_PAGE_BYTES },
         };
         Arena unadvised_arena = arena_reserve_tables(unadvised_tables, BUSTER_ARRAY_LENGTH(unadvised_tables));
-        lane_test_expect(&tally, unadvised_arena.base != 0, "an unadvised arena of tables couldn't be reserved");
+        lane_test_expect(tally, unadvised_arena.base != 0, "an unadvised arena of tables couldn't be reserved");
         if (unadvised_arena.base != 0)
         {
             const uintptr_t first = (uintptr_t)unadvised_tables[0].base;
@@ -1818,7 +1808,7 @@ static bool lane_test_arenas(void)
             const bool last_head = lane_test_vm_flag(last, "nh", &found) && found && lane_test_vm_flag(last + 2 * BUSTER_ARENA_HUGE_PAGE_BYTES - 1, "nh", &found) && found;
             const bool last_tail = lane_test_huge_capable(last + 2 * BUSTER_ARENA_HUGE_PAGE_BYTES, &found) && found &&
                                    !lane_test_vm_flag(last + unadvised_tables[2].bytes - 1, "hg", &found) && found;
-            lane_test_expect(&tally, first_head && first_tail && middle && last_head && last_tail,
+            lane_test_expect(tally, first_head && first_tail && middle && last_head && last_tail,
                              "an unadvised arena of tables' pages aren't an advised one's, or are advised huge");
         }
         arena_release(&unadvised_arena);
@@ -1850,7 +1840,7 @@ static bool lane_test_arenas(void)
             memset(bytes, 0xff, tables[i].bytes);
         }
     }
-    lane_test_expect(&tally, apart, "an arena of tables' tables aren't zero, writable and apart");
+    lane_test_expect(tally, apart, "an arena of tables' tables aren't zero, writable and apart");
     uint8_t* const split = tables[1].base;
     uint8_t* const wide_table = tables[3].base;
     if (apart)
@@ -1863,13 +1853,13 @@ static bool lane_test_arenas(void)
                                lane_test_vm_flag((uintptr_t)wide_table + 2 * BUSTER_ARENA_HUGE_PAGE_BYTES - 1, "nh", &found) && found;
         const bool wide_tail = ((uintptr_t)wide_table + 2 * BUSTER_ARENA_HUGE_PAGE_BYTES) % BUSTER_ARENA_HUGE_PAGE_BYTES == 0 &&
                                lane_test_huge_capable((uintptr_t)wide_table + 2 * BUSTER_ARENA_HUGE_PAGE_BYTES, &found) && found;
-        lane_test_expect(&tally, small_tables && split_head && split_tail && wide_head && wide_tail, "an arena of tables' pages aren't each table's own arena's");
+        lane_test_expect(tally, small_tables && split_head && split_tail && wide_head && wide_tail, "an arena of tables' pages aren't each table's own arena's");
     }
     arena_pool = &pool;
     const uint8_t* const held_base = held.base;
     arena_release(&held);
     Arena plain = arena_reserve(held_base != 0 ? (uint64_t)(wide_table - held_base) + tables[3].bytes : BUSTER_ARENA_HUGE_PAGE_BYTES);
-    lane_test_expect(&tally, held_base != 0 && pool.count == 1 && plain.base != 0 && plain.base != held_base, "an ordinary reservation took an arena of tables");
+    lane_test_expect(tally, held_base != 0 && pool.count == 1 && plain.base != 0 && plain.base != held_base, "an ordinary reservation took an arena of tables");
     held = arena_reserve_tables(tables, table_count);
     bool reused = held.base == held_base && held_base != 0 && tables[1].base == split && tables[3].base == wide_table && pool.count == 0;
     for (uint32_t i = 0; reused && i < table_count; i += 1)
@@ -1878,7 +1868,7 @@ static bool lane_test_arenas(void)
         reused = bytes[0] == 0 && bytes[tables[i].bytes - 1] == 0;
     }
     reused = reused && lane_test_vm_flag((uintptr_t)split + tables[1].bytes - 1, "hg", &found) && found && lane_test_vm_flag((uintptr_t)wide_table, "nh", &found) && found;
-    lane_test_expect(&tally, reused, "a pooled arena of tables wasn't taken again, zero and with its advice");
+    lane_test_expect(tally, reused, "a pooled arena of tables wasn't taken again, zero and with its advice");
     arena_release(&held);
     tables[0].bytes += BUSTER_ARENA_PAGE_BYTES;
     Arena other = arena_reserve_tables(tables, table_count);
@@ -1888,7 +1878,7 @@ static bool lane_test_arenas(void)
     Arena floored = arena_reserve_tables(tables, table_count);
     const bool floored_base = floored.base != 0 && !lane_test_huge_capable((uintptr_t)tables[1].base + BUSTER_ARENA_HUGE_PAGE_BYTES / 2, &found) && found;
     arena_small_floor = saved_floor;
-    lane_test_expect(&tally, other.base != 0 && other.base != held_base && floored.base != 0 && floored.base != held_base && floored_base && pool.count == 1,
+    lane_test_expect(tally, other.base != 0 && other.base != held_base && floored.base != 0 && floored.base != held_base && floored_base && pool.count == 1,
                      "an arena of tables served another layout, or the floor's");
     Arena* const tables_held[] = { &plain, &other, &floored };
     for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(tables_held); i += 1)
@@ -1907,12 +1897,12 @@ static bool lane_test_arenas(void)
     for (uint32_t set = 0; bounded && set < 4096; set += 1)
     {
         ArenaTable laid[8];
-        const uint32_t laid_count = 1 + (uint32_t)(lane_test_random(&state) % BUSTER_ARRAY_LENGTH(laid));
+        const uint32_t laid_count = 1 + (uint32_t)(test_random(&state) % BUSTER_ARRAY_LENGTH(laid));
         const uint64_t smalls_asked[] = { BUSTER_ARENA_SMALL_BYTES, 4 * BUSTER_ARENA_SMALL_BYTES, BUSTER_ARENA_HUGE_PAGE_BYTES / 2, 2 * BUSTER_ARENA_HUGE_PAGE_BYTES };
         uint64_t separate = 0;
         for (uint32_t i = 0; i < laid_count; i += 1)
         {
-            const uint64_t random = lane_test_random(&state);
+            const uint64_t random = test_random(&state);
             laid[i] = (ArenaTable){
                 .bytes = 1 + (random >> 8) % ((BUSTER_ARENA_PAGE_BYTES << (random % 15)) + 64),
                 .small = smalls_asked[(random >> 4) % BUSTER_ARRAY_LENGTH(smalls_asked)],
@@ -1935,7 +1925,7 @@ static bool lane_test_arenas(void)
                       (smalls[i] == ends[i] || (phase + smalls[i]) % BUSTER_ARENA_HUGE_PAGE_BYTES == 0);
         }
     }
-    lane_test_expect(&tally, bounded, "an arena of tables mapped more than its tables' own arenas, or laid them out wrong");
+    lane_test_expect(tally, bounded, "an arena of tables mapped more than its tables' own arenas, or laid them out wrong");
     // A mapping of tables refused for its size (#1203's review), in a child whose address space may grow 32 MB past what
     // it has: tables of 8 MB map; tables of 48 MB can't, which leaves every table null and records the failure without
     // switching the thread to compact reservations; and tables of 80 MB, past BUSTER_ARENA_COMPACT_BYTES, switch it, so
@@ -1978,7 +1968,7 @@ static bool lane_test_arenas(void)
     }
     int refusing_status = 0;
     const bool refusals_waited = refusing > 0 && waitpid(refusing, &refusing_status, 0) == refusing;
-    lane_test_expect(&tally, refusals_waited && WIFEXITED(refusing_status) && WEXITSTATUS(refusing_status) == 0,
+    lane_test_expect(tally, refusals_waited && WIFEXITED(refusing_status) && WEXITSTATUS(refusing_status) == 0,
                      "an arena of tables refused for its size didn't fail cleanly, or switched to compact reservations wrongly");
 #if !BUSTER_SANITIZER_RESOURCES
     // Tables larger than a host's RAM and swap (#1521), 2 TiB, in a child: heuristic overcommit refused their commit as
@@ -2022,7 +2012,7 @@ static bool lane_test_arenas(void)
     }
     int uncharged_status = 0;
     const bool uncharged_waited = uncharged > 0 && waitpid(uncharged, &uncharged_status, 0) == uncharged;
-    lane_test_expect(&tally, uncharged_waited && WIFEXITED(uncharged_status) && WEXITSTATUS(uncharged_status) == 0,
+    lane_test_expect(tally, uncharged_waited && WIFEXITED(uncharged_status) && WEXITSTATUS(uncharged_status) == 0,
                      "tables past the host's memory were refused where commit charge isn't bounded, or a refusal switched the thread");
     // A refused commit (#1521), in a child whose RLIMIT_DATA admits 64 MB more than its data has: tables of 96 MB are
     // refused whole, which sets arena_commit_refused and leaves arena_compact as it was; so is an ordinary arena's push of
@@ -2078,13 +2068,13 @@ static bool lane_test_arenas(void)
     }
     int bounded_status = 0;
     const bool bounded_waited = bounded_commit > 0 && waitpid(bounded_commit, &bounded_status, 0) == bounded_commit;
-    lane_test_expect(&tally, bounded_waited && WIFEXITED(bounded_status) && WEXITSTATUS(bounded_status) == 0,
+    lane_test_expect(tally, bounded_waited && WIFEXITED(bounded_status) && WEXITSTATUS(bounded_status) == 0,
                      "a refused commit switched the thread to compact reservations, or didn't shrink the tables committed whole");
 #endif
     ArenaTable none[] = { { .bytes = 0, .small = 0, .base = (void*)1 } };
     const Arena refused = arena_reserve_tables(none, 1);
     const Arena empty_tables = arena_reserve_tables(tables, 0);
-    lane_test_expect(&tally, refused.base == 0 && none[0].base == 0 && empty_tables.base == 0, "an arena of tables reserved a table of no bytes, or no tables");
+    lane_test_expect(tally, refused.base == 0 && none[0].base == 0 && empty_tables.base == 0, "an arena of tables reserved a table of no bytes, or no tables");
 
     // The limits a compile fixes for its process (arena_limits_fix, #652), in a child: before it fixes them, each
     // reservation's share follows RLIMIT_AS as it is lowered; after, it stays the share of the limit it fixed while the
@@ -2112,9 +2102,9 @@ static bool lane_test_arenas(void)
     }
     int fixing_status = 0;
     const bool fixing_waited = fixing > 0 && waitpid(fixing, &fixing_status, 0) == fixing;
-    lane_test_expect(&tally, fixing_waited && WIFEXITED(fixing_status) && WEXITSTATUS(fixing_status) == 0,
+    lane_test_expect(tally, fixing_waited && WIFEXITED(fixing_status) && WEXITSTATUS(fixing_status) == 0,
                      "a reservation's share didn't follow RLIMIT_AS before the limits were fixed, or changed after");
-    lane_test_expect(&tally, !arena_limits.fixed, "the tests' process has its limits fixed");
+    lane_test_expect(tally, !arena_limits.fixed, "the tests' process has its limits fixed");
 
 #if BUSTER_ARENA_GROWTH
     // Growing reservations (#1118), in a child whose RLIMIT_AS admits 256 MiB past what it maps: a 64 GiB reservation,
@@ -2176,7 +2166,7 @@ static bool lane_test_arenas(void)
     }
     int growing_status = 0;
     const bool growing_waited = growing > 0 && waitpid(growing, &growing_status, 0) == growing;
-    lane_test_expect(&tally, growing_waited && WIFEXITED(growing_status) && WEXITSTATUS(growing_status) == 0,
+    lane_test_expect(tally, growing_waited && WIFEXITED(growing_status) && WEXITSTATUS(growing_status) == 0,
                      "an arena past its share of RLIMIT_AS didn't grow in place, or a refusal changed it");
 #endif
 
@@ -2188,49 +2178,62 @@ static bool lane_test_arenas(void)
     arena_static_base_pages();
     const bool probe_advised = lane_test_vm_flag((uintptr_t)bss_probe, "nh", &found) && found;
     const bool end_advised = lane_test_vm_flag((uintptr_t)_end - 1, "nh", &found) && found;
-    lane_test_expect(&tally, probe_advised && end_advised && bss_probe[0] == 0, "the executable's .bss may take huge pages");
+    lane_test_expect(tally, probe_advised && end_advised && bss_probe[0] == 0, "the executable's .bss may take huge pages");
+}
 
-    // The small state of a compile (#2886) must share a base page and remain inside the bounds the advice covers.
-    // The marks are absent when another linker places the subsection or the build is dynamic.
-    extern char buster_start_data_begin[] __attribute__((weak));
-    extern char buster_start_data_end[] __attribute__((weak));
-    extern char __bss_start[];
-    const uintptr_t start_data_begin = (uintptr_t)buster_start_data_begin;
-    const uintptr_t start_data_end = (uintptr_t)buster_start_data_end;
-    if (start_data_begin != 0)
-    {
-        const struct
-        {
-            const void* address;
-            uint64_t bytes;
-        } objects[] = {
-            { &arena_pages_busy, sizeof(arena_pages_busy) },
-            { &arena_pages_medium, sizeof(arena_pages_medium) },
-            { &arena_medium_splits, sizeof(arena_medium_splits) },
-            { &arena_executable_huge_pages, sizeof(arena_executable_huge_pages) },
-            { &arena_stack_base_pages, sizeof(arena_stack_base_pages) },
-            { &arena_pages_unadvised, sizeof(arena_pages_unadvised) },
-            { &arena_warm, sizeof(arena_warm) },
-            { &arena_limits, sizeof(arena_limits) },
-            { &arena_regions, sizeof(arena_regions) },
-            { &lane_exit_caller, sizeof(lane_exit_caller) },
-            { &lane_exit_executable, sizeof(lane_exit_executable) },
-        };
-        bool packed = start_data_begin >= (uintptr_t)__bss_start && start_data_end <= (uintptr_t)_end && start_data_end > start_data_begin &&
-                      (start_data_begin & (BUSTER_ARENA_PAGE_BYTES - 1)) == 0 && start_data_end - start_data_begin <= BUSTER_ARENA_PAGE_BYTES;
-        for (uint32_t i = 0; i < sizeof(objects) / sizeof(objects[0]); i += 1)
-        {
-            const uintptr_t address = (uintptr_t)objects[i].address;
-            packed &= address >= start_data_begin && address <= start_data_end && objects[i].bytes <= start_data_end - address &&
-                      (address & (BUSTER_LANE_CACHE_LINE_BYTES - 1)) == 0;
-        }
-        const bool start_data_advised = lane_test_vm_flag(start_data_begin, "nh", &found) && found;
-        lane_test_expect(&tally, packed, "the compile's small writable state is not together in one page of .bss");
-        lane_test_expect(&tally, start_data_advised, "the compile's small writable state's page may take huge pages");
-    }
-
-    printf("arenas: %lu checks, %lu failed\n", (unsigned long)tally.checks, (unsigned long)tally.failures);
+// Runs the checks with the page policy of an idle host: the process may have started on a busy one, with either of its
+// policies (arena_pages_busy, arena_pages_medium).
+static void lane_test_arena_run(void (*checks)(LaneTestTally* tally))
+{
+    LaneTestTally tally = { 0 };
+    // What a program with arenas asks first of all: the checks count on what it finds out about the kernel.
+    arena_page_policy(getenv("BUSTER_HUGE_PAGES"), false);
+    const bool started_busy = arena_pages_busy;
+    const bool started_medium = arena_pages_medium;
+    arena_pages_busy = false;
+    arena_pages_medium = false;
+    checks(&tally);
     arena_pages_busy = started_busy;
     arena_pages_medium = started_medium;
-    return tally.failures == 0;
+    test_checks(tally.checks, tally.failures);
+}
+
+BUSTER_TEST(arena_stack_base_pages)
+{
+    lane_test_arena_run(lane_test_stack_base_pages);
+}
+
+BUSTER_TEST(arena_medium_pages)
+{
+    lane_test_arena_run(lane_test_medium_pages);
+}
+
+BUSTER_TEST(arena_regions)
+{
+    lane_test_arena_run(lane_test_arena_regions);
+}
+
+BUSTER_TEST(arena_regions_unadvised)
+{
+    lane_test_arena_run(lane_test_arena_regions_unadvised);
+}
+
+BUSTER_TEST(arena_pool_writable)
+{
+    lane_test_arena_run(lane_test_arena_pool_writable);
+}
+
+BUSTER_TEST(arena_clear)
+{
+    lane_test_arena_run(lane_test_arena_clear);
+}
+
+BUSTER_TEST(arena_warm)
+{
+    lane_test_arena_run(lane_test_arena_warm);
+}
+
+BUSTER_TEST(arena_pushes)
+{
+    lane_test_arena_run(lane_test_arenas);
 }

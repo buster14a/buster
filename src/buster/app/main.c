@@ -24,7 +24,7 @@
 // definitions inline ones that are never inlined, which clang doesn't emit: their calls go to the home's, and the static
 // functions that only the entry points reach aren't emitted there either. A unit without main.c, a benchmark's, has them
 // static. A command whose code calls a home's entry point runs in two units' copies of the code, so a home's code must
-// share no static variable with its callers' units: main.c's units have one lane context (lane.c), and ./build.sh
+// share no static variable with its callers' units: main.c's units share the base's state (base_unity.c), and ./build.sh
 // check-call-graph checks the rest (call_graph.c).
 #define BUSTER_UNIT_DRIVER 0
 #define BUSTER_UNIT_LINK 3
@@ -59,7 +59,6 @@
 #include <assert.h>
 #include <errno.h>
 
-#define BUSTER_ARRAY_LENGTH(x) (sizeof(x) / sizeof((x)[0]))
 #define BUSTER_COMPILE_TIME_STRING_LENGTH(strlit) (BUSTER_ARRAY_LENGTH(strlit) - 1)
 #define BUSTER_S8_INIT(strlit) {.pointer = (char*)(strlit), .length = BUSTER_COMPILE_TIME_STRING_LENGTH(strlit)}
 #define BUSTER_S8(strlit) ((String8)BUSTER_S8_INIT(strlit))
@@ -114,11 +113,11 @@ static __attribute__((destructor)) void lane_threads_report(void)
 #include <tests/test.c>
 #include <tests/arena.c>
 #include <tests/exit_helper.c>
-#include <tests/app/main.c>
 #include <tests/lane.c>
 #elif BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
 #include <tests/cores.h>
 #endif
+#include <tests/app/main.c>
 int run_lane_benchmark(int argc, char** argv);
 
 // The link representation (atoms, symbols, fixups and names, which the import and the linker share), with the
@@ -229,7 +228,7 @@ static __attribute__((noinline)) int main_command(int argc, char** argv, bool* f
 #if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER)
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "test-lanes") == 0)
     {
-        result = run_lane_tests(argc - 2, argv + 2);
+        result = test_main("test-lanes", argc - 2, argv + 2);
     }
 #endif
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "benchmark-lanes") == 0)

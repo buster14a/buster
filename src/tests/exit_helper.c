@@ -450,3 +450,15 @@ static uint64_t lane_test_exit_refusals(void)
     unlink(link);
     return failures;
 }
+
+BUSTER_TEST(exit_helper_pages)
+{
+    // As a program with arenas starts: it decides whether the helper looks at all (arena_executable_huge_pages).
+    arena_page_policy(getenv("BUSTER_HUGE_PAGES"), false);
+    BUSTER_CHECK(lane_test_exit_executable() == 0);
+}
+
+BUSTER_TEST(exit_helper_refusals)
+{
+    BUSTER_CHECK(lane_test_exit_refusals() == 0);
+}

@@ -58,10 +58,6 @@ struct String8
     uint64_t length;
 };
 
-#ifndef BUSTER_ARRAY_LENGTH
-#define BUSTER_ARRAY_LENGTH(x) (sizeof(x) / sizeof((x)[0]))
-#endif
-
 #include <buster/base_unity.c>
 
 #define BUSTER_FLOORS_BENCHMARK_PATH_BYTES 4096

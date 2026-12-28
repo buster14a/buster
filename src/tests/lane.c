@@ -290,17 +290,17 @@ static uint64_t lane_test_cost(uint64_t* state, uint32_t pattern, uint64_t i)
     switch (pattern)
     {
         // Small and uniform, zero included.
-        case 0: result = lane_test_random(state) % 10; break;
+        case 0: result = test_random(state) % 10; break;
         // Heavy-tailed: powers of two up to 2^23.
-        case 1: result = 1ull << (lane_test_random(state) % 24); break;
+        case 1: result = 1ull << (test_random(state) % 24); break;
         // One item outweighs all the others together.
         case 2: result = i == BUSTER_LANE_TEST_MAX_RANGE / 2 ? 1000000000 : 1; break;
         // Mostly free, with a costly item now and then.
-        case 3: result = lane_test_random(state) % 50 == 0 ? 1000 : 0; break;
+        case 3: result = test_random(state) % 50 == 0 ? 1000 : 0; break;
         // Growing: the last items cost the most.
         case 4: result = i * i; break;
         // So large that the boundary's arithmetic needs more than 64 bits: the total approaches 2^63.
-        case 5: result = (1ull << 52) + lane_test_random(state) % (1ull << 52); break;
+        case 5: result = (1ull << 52) + test_random(state) % (1ull << 52); break;
         // One bucket, growing: the costliest part is the last of its bucket, and goes first.
         case 7: result = (1ull << 20) + i; break;
         // No cost at all, which lane_range_by_cost splits as lane_range does.
@@ -315,11 +315,11 @@ static void lane_test_make_records(uint64_t* state, LaneTestRecord* records, uin
     const uint64_t keys = count / 4 + 1;
     for (uint64_t i = 0; i < count; i += 1)
     {
-        const uint64_t key = lane_test_random(state) % keys;
+        const uint64_t key = test_random(state) % keys;
         records[i] = (LaneTestRecord){
-            .hash = lane_test_mix(key + 1),
+            .hash = test_mix(key + 1),
             .input = (uint32_t)i,
-            .precedence = (uint32_t)(lane_test_random(state) % 5),
+            .precedence = (uint32_t)(test_random(state) % 5),
         };
     }
 }
@@ -327,12 +327,12 @@ static void lane_test_make_records(uint64_t* state, LaneTestRecord* records, uin
 // How many bytes of output item `item` of the parts check makes (0 to 4), and the value of its byte `byte`.
 static uint64_t lane_test_output_bytes(uint64_t item)
 {
-    return lane_test_mix(item * 3 + 1) % 5;
+    return test_mix(item * 3 + 1) % 5;
 }
 
 static uint8_t lane_test_output_byte(uint64_t item, uint64_t byte)
 {
-    return (uint8_t)lane_test_mix(item * 5 + byte + 7);
+    return (uint8_t)test_mix(item * 5 + byte + 7);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -361,7 +361,7 @@ static void lane_test_ranges(LaneTest* test)
 // The value lane `lane` writes in round `round`: different for every round and lane.
 static uint64_t lane_test_value(uint64_t round, uint64_t lane)
 {
-    return lane_test_mix(round * BUSTER_LANE_TEST_MAX_LANES + lane + 1);
+    return test_mix(round * BUSTER_LANE_TEST_MAX_LANES + lane + 1);
 }
 
 static void lane_test_stall(uint64_t nanoseconds)
@@ -976,7 +976,7 @@ static uint64_t lane_test_run(LaneTest* test, LaneTestCheck check, uint32_t lane
 
 // Exercise the alarm paths without waiting for the real deadline. A child with a completed round must return from its
 // first alarm, but if nothing else completes, its next alarm must terminate it. The pipe proves the first alarm returned.
-static bool lane_test_watchdog(void)
+static uint64_t lane_test_watchdog(void)
 {
     bool passed = true;
     lane_test_watch(LANE_TEST_SYNCS, 2, false);
@@ -1045,7 +1045,7 @@ static bool lane_test_watchdog(void)
     }
     passed = lane_test_unwatch() && passed;
     printf("watchdog: progress and stalled rounds %s\n", passed ? "passed" : "failed");
-    return passed;
+    return passed ? 0 : 1;
 }
 
 // The lane that lane_range_by_cost must give item i, with total cost `total` (not 0): the first k whose share's end,
@@ -1198,15 +1198,6 @@ static bool lane_test_reference(const LaneTestRecord* records, uint64_t count, L
         next[partition] += 1;
     }
     return lane_test_resolve(records, count, winners, count);
-}
-
-static bool lane_test_parse_u64(const char* text, uint64_t* value)
-{
-    char* end = 0;
-    const unsigned long long parsed = strtoull(text, &end, 10);
-    const bool result = text[0] >= '0' && text[0] <= '9' && end != text && *end == 0;
-    *value = result ? (uint64_t)parsed : 0;
-    return result;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1643,7 +1634,7 @@ static uint64_t lane_test_teams(void)
     uint64_t failures = retained_value == 0 || threads_before == UINT32_MAX ? 1 : 0;
     if (retained_value != 0)
     {
-        *retained_value = BUSTER_LANE_TEST_GOLDEN_RATIO;
+        *retained_value = BUSTER_TEST_GOLDEN_RATIO;
     }
     LaneTeam team = { 0 };
     LaneTeamTest test = {
@@ -1684,7 +1675,7 @@ static uint64_t lane_test_teams(void)
         {
             const uint32_t lanes = round < BUSTER_ARRAY_LENGTH(first_counts) ? first_counts[round] : lane_test_counts[(round * 7) % BUSTER_ARRAY_LENGTH(lane_test_counts)];
             failures += lane_test_team_operation(&test, lanes, round, 0);
-            failures += retained_value == 0 || *retained_value != BUSTER_LANE_TEST_GOLDEN_RATIO ? 1 : 0;
+            failures += retained_value == 0 || *retained_value != BUSTER_TEST_GOLDEN_RATIO ? 1 : 0;
             if (round % 64 == 31)
             {
                 lane_test_stall(BUSTER_LANE_TEST_STALL_NANOSECONDS);
@@ -1712,7 +1703,7 @@ static uint64_t lane_test_teams(void)
     failures += lane_test_team_affinity(&team, threads_before);
     failures += lane_test_team_keep(threads_before);
     failures += thread_context.lane.index != previous.index || thread_context.lane.count != previous.count || thread_context.lane.group != previous.group ? 1 : 0;
-    failures += retained_value == 0 || *retained_value != BUSTER_LANE_TEST_GOLDEN_RATIO ? 1 : 0;
+    failures += retained_value == 0 || *retained_value != BUSTER_TEST_GOLDEN_RATIO ? 1 : 0;
     failures += test.forbidden_calls != 0 || test.invalid_indices != 0 ? 1 : 0;
     scratch_end(retained);
     failures += lane_test_unwatch() ? 0 : 1;
@@ -2689,28 +2680,9 @@ static uint64_t lane_test_sessions(void)
     return failures;
 }
 
-static int run_lane_tests(int argc, char** argv)
+static uint64_t lane_test_groups(void)
 {
-    uint64_t rounds = BUSTER_LANE_TEST_DEFAULT_ROUNDS;
-    uint64_t seed = 1;
-    bool valid = true;
-    for (int i = 0; i < argc; i += 1)
-    {
-        if (strcmp(argv[i], "--rounds") == 0 && i + 1 < argc)
-        {
-            valid = valid && lane_test_parse_u64(argv[i + 1], &rounds);
-            i += 1;
-        }
-        else if (strcmp(argv[i], "--seed") == 0 && i + 1 < argc)
-        {
-            valid = valid && lane_test_parse_u64(argv[i + 1], &seed);
-            i += 1;
-        }
-        else
-        {
-            valid = false;
-        }
-    }
+    const uint64_t rounds = test_rounds != 0 ? test_rounds : BUSTER_LANE_TEST_DEFAULT_ROUNDS;
 
     // Everything the checks use, from one arena: the parts of every count for the largest group, the cost prefixes, the
     // records with their references, for every record count one after another, and the parts check's inputs, references
@@ -2743,37 +2715,16 @@ static int run_lane_tests(int argc, char** argv)
     uint64_t* part_boundaries = BUSTER_ARENA_PUSH_ARRAY(&memory, uint64_t, BUSTER_LANE_MAX_PARTS + 1);
     uint64_t* part_bytes = BUSTER_ARENA_PUSH_ARRAY(&memory, uint64_t, BUSTER_LANE_MAX_PARTS);
     uint32_t* part_takers = BUSTER_ARENA_PUSH_ARRAY(&memory, uint32_t, BUSTER_LANE_MAX_PARTS);
-    struct sigaction action = { .sa_handler = lane_test_report_hang };
-    int result = 1;
-    if (!valid)
-    {
-        fprintf(stderr, "usage: test-lanes [--rounds N] [--seed N]\n");
-    }
-    else if (test == 0 || parts == 0 || cost_prefixes == 0 || records == 0 || reference_exchanged == 0 || reference_winners == 0 || exchanged == 0 || winners == 0 ||
-             part_prefixes == 0 || part_references == 0 || part_output == 0 || part_boundaries == 0 || part_bytes == 0 || part_takers == 0)
+    uint64_t result = 1;
+    if (test == 0 || parts == 0 || cost_prefixes == 0 || records == 0 || reference_exchanged == 0 || reference_winners == 0 || exchanged == 0 || winners == 0 ||
+        part_prefixes == 0 || part_references == 0 || part_output == 0 || part_boundaries == 0 || part_bytes == 0 || part_takers == 0)
     {
         fprintf(stderr, "out of memory\n");
     }
-    else if (sigaction(SIGALRM, &action, 0) != 0)
-    {
-        fprintf(stderr, "the watchdog's signal handler couldn't be installed\n");
-    }
     else
     {
-        bool passed = lane_test_watchdog();
-        passed = lane_test_arenas() && passed;
-        passed = lane_test_exit_executable() == 0 && passed;
-        passed = lane_test_exit_refusals() == 0 && passed;
-        passed = lane_test_thread_counts() == 0 && passed;
-        passed = lane_test_teams() == 0 && passed;
-        passed = lane_test_cpuinfo_controls() == 0 && passed;
-        passed = lane_test_cores() == 0 && passed;
-        passed = lane_test_shared_cpus() == 0 && passed;
-        passed = lane_test_sessions() == 0 && passed;
-        passed = lane_test_unwinds() && passed;
-        fflush(stdout);
-
-        uint64_t state = seed * BUSTER_LANE_TEST_GOLDEN_RATIO + 1;
+        bool passed = true;
+        uint64_t state = test_seed * BUSTER_TEST_GOLDEN_RATIO + 1;
         memset(test, 0, sizeof(*test));
         test->parts = parts;
         test->rounds = rounds;
@@ -2900,4 +2851,57 @@ static int run_lane_tests(int argc, char** argv)
     }
     arena_release(&memory);
     return result;
+}
+
+// Runs `checks`, which returns its failures, with the watchdog's signal handler.
+static void lane_test_watched(uint64_t (*checks)(void))
+{
+    const struct sigaction action = { .sa_handler = lane_test_report_hang };
+    struct sigaction before;
+    arena_page_policy(getenv("BUSTER_HUGE_PAGES"), false);
+    if (BUSTER_CHECK(sigaction(SIGALRM, &action, &before) == 0))
+    {
+        BUSTER_CHECK(checks() == 0);
+        BUSTER_CHECK(sigaction(SIGALRM, &before, 0) == 0);
+    }
+}
+
+BUSTER_TEST(lane_watchdog)
+{
+    lane_test_watched(lane_test_watchdog);
+}
+
+BUSTER_TEST(lane_thread_counts)
+{
+    lane_test_watched(lane_test_thread_counts);
+}
+
+BUSTER_TEST(lane_teams)
+{
+    lane_test_watched(lane_test_teams);
+}
+
+BUSTER_TEST(lane_cpuinfo)
+{
+    lane_test_watched(lane_test_cpuinfo_controls);
+}
+
+BUSTER_TEST(lane_cores)
+{
+    lane_test_watched(lane_test_cores);
+}
+
+BUSTER_TEST(lane_shared_cpus)
+{
+    lane_test_watched(lane_test_shared_cpus);
+}
+
+BUSTER_TEST(lane_sessions)
+{
+    lane_test_watched(lane_test_sessions);
+}
+
+BUSTER_TEST(lane_groups)
+{
+    lane_test_watched(lane_test_groups);
 }

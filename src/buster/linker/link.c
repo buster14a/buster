@@ -68,7 +68,7 @@
 // linker.md, "Lanes", rule 3). The adds below are the one-lane path, which the first implementation and the test
 // programs use.
 //
-// main.c includes this file after lane.c, whose Arena it uses; it includes linker/link_x86.h, whose X86Instruction
+// main.c includes this file after the base, whose Arena it uses; it includes linker/link_x86.h, whose X86Instruction
 // and form descriptions link_add_code_fixups reads. Layout, in this order:
 //   - API: the ids, the classes (BUSTER_LINK_CLASS_*), the symbol flags (BUSTER_LINK_SYMBOL_*) and sources
 //     (BUSTER_LINK_SOURCE_*), the fixup kinds (BUSTER_LINK_FIXUP_*), the instruction fields they patch (LinkField) and
@@ -93,9 +93,6 @@
 #include <buster/linker/link_x86.h>
 
 // The helpers the linker's files share (the encoder defined them until #5396 deleted it).
-#ifndef BUSTER_ARRAY_LENGTH
-#define BUSTER_ARRAY_LENGTH(x) (sizeof(x) / sizeof((x)[0]))
-#endif
 #define BUSTER_INLINE static inline __attribute__((always_inline))
 
 // The linkage of the linker's entry points that main.c's units compile in one of them, their home, and call there
