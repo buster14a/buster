@@ -4062,6 +4062,20 @@ static WfType wf_parse_enum_body_cold(WfEngine* eng, uint32_t* pos_io, uint32_t 
     uint32_t p = *pos_io;
     uint32_t tag_id = 0u;
     uint32_t tag_tok = UINT32_MAX;
+    if (BUSTER_UNLIKELY(p < limit && wf_is_attr_tok(kinds[p])))
+    {
+        // They are the type's, not the declaration's.
+        const uint32_t saved_req = eng->decl_req_align;
+        const bool saved_packed = eng->decl_is_packed;
+        eng->decl_is_packed = false;
+        wf_skip_attr_cold(eng, &p, limit, NULL);
+        if (eng->decl_is_packed)
+        {
+            wf_fail_cold(eng, "the packed attribute of an enum is not supported");
+        }
+        eng->decl_req_align = saved_req;
+        eng->decl_is_packed = saved_packed;
+    }
     if (p < limit && kinds[p] == WF_TOK_IDENT)
     {
         tag_tok = p;

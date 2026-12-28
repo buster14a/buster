@@ -619,3 +619,4 @@ array_of_open_arrays|an array of arrays of unknown size||int f(void) { int a[2][
 function_typedefs_in_lists|ok||typedef int F(int); F *p, a; int g(F *); int f(void) { F *q = a, b, *c[2] = { b }; return g(a) + g(&b) + a(1) + b(2) + q(3) + c[0](4); }
 function_typedef_with_a_value|*||typedef int F(int); int f(void) { F *p, g = 0; return 0; }
 array_of_function_typedefs|*||typedef int F(int); int f(void) { F *p, g[2]; return 0; }
+enum_attribute_before_the_tag|ok||enum E { A, B }; struct S { enum __attribute__((unused)) E m[3]; }; int f(enum __attribute__((unused)) E x) { enum __attribute__((unused)) F { C = 4 } y = C; for (enum __attribute__((unused)) E *p = &x; !p;) { } return (int)sizeof(enum __attribute__((unused)) E (*)[1]) + (int)sizeof(struct S) + y; }
