@@ -2573,6 +2573,38 @@ static uint32_t wf_sink_ternary_type(WfB1SinkCtx* sink, const WfB1SinkScEntry* e
     return type;
 }
 
+// The optimizer's type of the operand V of a `?:`, a function's name as a pointer to it.
+static uint32_t wf_sink_arm_opt_type(WfB1FnCtx* fc, WfB1Val v)
+{
+    return BUSTER_UNLIKELY(wf_b1_v_kind(v) == WF_B1_V_FN_SYM) ? wf_b1_address_opt_type(fc, v) : wf_b1_v_opt_ty(v);
+}
+
+// The optimizer's type of the pointer that a `?:` gives, whose arms have T_OTY and F_OTY: a pointer to what both point to, with the
+// qualifiers of both (C17 6.5.15p6). It matters only for what is volatile or atomic there, and is 0 otherwise.
+BUSTER_WF_OPT_B1_COLD_OZ
+static uint32_t wf_sink_ternary_opt_type(WfB1FnCtx* fc, uint32_t t_oty, uint32_t f_oty)
+{
+    WfOptCtx* const opt = fc->opt;
+    const uint32_t t_to = wf_b1_opt_deref_ty(opt, t_oty);
+    const uint32_t f_to = wf_b1_opt_deref_ty(opt, f_oty);
+    uint32_t type = 0u;
+    if (opt != NULL && t_to < opt->type_count && f_to < opt->type_count && ((opt->types[t_to].meta_flags | opt->types[f_to].meta_flags) != 0u))
+    {
+        const uint32_t to = opt->types[t_to].meta_flags != 0u ? t_to : f_to;
+        if (opt->types[to].kind == WF_OPT_TY_FUNC)
+        {
+            type = wf_b1_fn_ptr_opt_type(opt, to);
+        }
+        else
+        {
+            // One of the arms may point to a variant that is allowed to alias anything.
+            const uint8_t quals = (uint8_t)((opt->types[t_to].quals | opt->types[f_to].quals) & (BUSTER_WF_OPT_Q_CONST | BUSTER_WF_OPT_Q_VOLATILE));
+            type = wf_opt_make_ptr(opt, t_to == f_to ? to : wf_opt_add_quals(opt, to, quals, BUSTER_WF_OPT_TF_MAY_ALIAS, 0u), 0u, 0u, 0u);
+        }
+    }
+    return type;
+}
+
 BUSTER_WF_OPT_B1_COLD_OZ
 static WfB1Val wf_sink_sc_reduce_ternary_cold(WfB1SinkCtx* sink, WfB1SinkScEntry e, WfB1Val vtop)
 {
@@ -2728,6 +2760,7 @@ static WfB1Val wf_sink_sc_reduce_ternary_cold(WfB1SinkCtx* sink, WfB1SinkScEntry
             }
             wf_opt_ssa_set_block(ssa, e.bb_end);
             fc->cur_terminated = t_term && f_term;
+            const uint32_t res_oty = (res_wty & BUSTER_WF_TY_PTR_MASK) != 0u ? wf_sink_ternary_opt_type(fc, e.true_oty, wf_sink_arm_opt_type(fc, side)) : 0u;
             if (t_term && f_term)
             {
                 out = wf_b1_make_imm_i(0, res_wty);
@@ -2735,7 +2768,7 @@ static WfB1Val wf_sink_sc_reduce_ternary_cold(WfB1SinkCtx* sink, WfB1SinkScEntry
             else if (!t_term && !f_term && t_exit_bb != false_exit)
             {
                 const uint32_t phi = wf_opt_ssa_emit_direct_phi2(ssa, res_ir, t_exit_bb, t_id, false_exit, f_id);
-                out = wf_b1_make_rval(phi, res_wty, 0u);
+                out = wf_b1_make_rval(phi, res_wty, res_oty);
                 const uint8_t kind = wf_b1_v_kind(side);
                 const uint8_t made = ssa->draft_inst[f_row - 1u].op;
                 wf_sink_note_ternary(sink, &e, phi, false_exit, f_row, wf_sink_side(fc, side, f_id),
@@ -2744,11 +2777,11 @@ static WfB1Val wf_sink_sc_reduce_ternary_cold(WfB1SinkCtx* sink, WfB1SinkScEntry
             }
             else if (!f_term)
             {
-                out = wf_b1_make_rval(f_id, res_wty, 0u);
+                out = wf_b1_make_rval(f_id, res_wty, res_oty);
             }
             else
             {
-                out = wf_b1_make_rval(t_id, res_wty, 0u);
+                out = wf_b1_make_rval(t_id, res_wty, res_oty);
             }
         }
     }
@@ -3115,7 +3148,7 @@ static bool wf_sink_sc_push(WfB1SinkCtx* sink, uint32_t* p_io, uint32_t* vsp_io,
                 e->bb_end = bb_end;
                 e->true_val_id = cv_id;
                 e->true_wty = ev_top.wf_ty;
-                e->true_oty = wf_b1_v_opt_ty(ev_top);
+                e->true_oty = wf_sink_arm_opt_type(fc, ev_top);
                 e->true_exit_bb = cond_exit;
                 e->true_term = known == WF_B1_NEVER ? 1u : 0u;
                 e->true_null = wf_ty_is_void_pointer(ev_top.wf_ty) &&
@@ -3207,7 +3240,7 @@ static bool wf_sink_sc_push(WfB1SinkCtx* sink, uint32_t* p_io, uint32_t* vsp_io,
             tv = fc->cur_terminated ? tv : wf_b1_promote_field(fc, tv);
             e->kind = 4u;
             e->true_wty = tv.wf_ty;
-            e->true_oty = wf_b1_v_opt_ty(tv);
+            e->true_oty = wf_sink_arm_opt_type(fc, tv);
             e->true_null = wf_sink_is_null_constant(sink, tv, e->arm, *p_io - 1u);
             e->arm = *p_io;
             wf_b1_end_no_return(fc);
