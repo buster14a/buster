@@ -171,8 +171,9 @@ verdict for each section below. Keep the existing gates intact while collecting 
 
 ### Q03 · M0 selection
 
-[`wf_opt_bench --check-m0`][selection] can return success with optional suites absent. Declare the selection
-independently of command construction. Reconcile starts and verified completions on a compatible vector host
+`wf_opt_bench --check-m0` names the suites that didn't run on its last line, and `--profile full` fails unless all four
+ran ([#5633](https://github.com/buster14a/buster/issues/5633)); [until then][selection] it could return success without them.
+Declare the selection independently of command construction. Reconcile starts and verified completions on a compatible vector host
 before scratch cleanup. Preserve failed, blocked and unstarted selections.
 
 | Profile | Required evidence, in execution order | Reject |
