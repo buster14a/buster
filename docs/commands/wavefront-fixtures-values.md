@@ -231,6 +231,7 @@ Part of [the wavefront guide](wavefront.md).
   type says how its list is read (`wf_init_literal_ty_cold`), in both walks and for members, too. An open array has the
   literal's size, and a vector the bits of a literal of another vector type. An array literal of another type is the address of its
   first element, as `int* p[2] = { (int[2]){ 1, 2 } }` needs. For a whole object it is an error, as is another structure's.
+  A complex object converts the value of any arithmetic literal, which the constant evaluator reads.
 - `init_walk.c` ([#6113](https://github.com/buster14a/buster/issues/6113),
   [#6114](https://github.com/buster14a/buster/issues/6114), [#6115](https://github.com/buster14a/buster/issues/6115),
   [#6120](https://github.com/buster14a/buster/issues/6120), [#6205](https://github.com/buster14a/buster/issues/6205)):

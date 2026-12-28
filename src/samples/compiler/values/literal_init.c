@@ -2,6 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Compound literals that initialize whole static objects (#6664): the literal's type says how its list is read. An open array has the
 // literal's size, a vector has the bits of a literal of another vector type, and an array literal is an address where the member is a pointer.
+// A complex object converts the value of a literal of another arithmetic type, and a constant can be read back from what a literal made.
 // Behind each open array stands an object that a wrong size would move into it.
 #include <stddef.h>
 int printf(const char*, ...);
@@ -21,6 +22,8 @@ typedef int Open[];
 typedef int I4 __attribute__((vector_size(16)));
 typedef float F4 __attribute__((vector_size(16)));
 typedef short S8 __attribute__((vector_size(16)));
+typedef _Complex double Z;
+typedef _Complex float ZF;
 typedef void (*Function)(void);
 enum E
 {
@@ -77,6 +80,27 @@ int* li_address_list[] = (int*[]){ &li_behind_open, li_rows[1], (int[]){ 4, 5 } 
 Pointers li_pointers = { (int[2]){ 1, 2 }, (int[1]){ 3 }, (A[2]){ { 5, 6 } }, (A[1]){ { 7, 8 } }, 9 };
 size_t li_sizes[] = (size_t[]){ sizeof(li_open), sizeof(li_typedef), sizeof(li_long_text) };
 
+Z li_complex = (Z){ 1, 2 };
+Z li_from_int = (int){ 1 };
+Z li_from_cut = (int){ 1.5 };
+static Z li_from_float = (float){ 0.1 };
+Z li_from_narrow = (ZF){ 0.1 };
+ZF li_from_wide = ((Z){ 0.1 });
+_Thread_local Z li_thread_complex = (long){ 3 };
+
+static const A li_source = (A){ 21, 22 };
+static const Z li_complex_source = (int){ 2.5 };
+int li_read_back = li_source.b + 1;
+Z li_complex_back = li_complex_source;
+
+// Arrays without a size whose elements name more literals, which lie behind the array.
+int* li_nested[] = (int*[]){ (int[]){ 1, 2 }, (int[3]){ 3 }, 0, (int[]){ 4, 5, 6 } };
+int li_behind_nested = 12;
+int** li_nested_twice[] = (int**[]){ (int*[]){ (int[]){ 21 }, (int[]){ 22, 23 } }, (int*[2]){ &li_behind_nested } };
+int li_behind_nested_twice = 13;
+const char* li_strings[] = (const char*[]){ "abc", "abc", "de" "f", (char[]){ "local" } };
+int li_behind_strings = 14;
+
 static void dump(const char* name, const volatile void* object, size_t size)
 {
     const volatile unsigned char* const bytes = object;
@@ -107,6 +131,10 @@ void li_locals(void)
     static Open open = (Open){ 6, 7 };
     static char texts[][3] = (char[][3]){ "ab", "c" };
     static I4 bits = (F4){ 1, 2 };
+    static Z complex = (int){ 4.5 };
+    const int automatic[] = (const int[]){ 1, 2, 3 };
+    DUMP(automatic);
+    DUMP(complex);
     DUMP(counted);
     DUMP(longer);
     DUMP(behind);
@@ -166,6 +194,21 @@ void li_run(void)
     DUMP(li_from_const);
     DUMP(li_ranges);
     DUMP(li_sizes);
+    DUMP(li_complex);
+    DUMP(li_from_int);
+    DUMP(li_from_cut);
+    DUMP(li_from_float);
+    DUMP(li_from_narrow);
+    DUMP(li_from_wide);
+    DUMP(li_thread_complex);
+    DUMP(li_read_back);
+    DUMP(li_complex_back);
+    DUMP(li_behind_nested);
+    DUMP(li_behind_nested_twice);
+    DUMP(li_behind_strings);
+    printf("%zu %d %d %d %d\n", sizeof(li_nested), li_nested[0][1], li_nested[1][2], li_nested[2] == 0, li_nested[3][2]);
+    printf("%zu %d %d %d\n", sizeof(li_nested_twice), *li_nested_twice[0][0], li_nested_twice[0][1][1], *li_nested_twice[1][0]);
+    printf("%zu %s %s %s %s\n", sizeof(li_strings), li_strings[0], li_strings[1], li_strings[2], li_strings[3]);
     printf("%zu %s %s\n", sizeof(li_names), li_names[0], li_names[1]);
     li_functions[0]();
     li_functions[1]();

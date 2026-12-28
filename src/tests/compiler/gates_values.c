@@ -3025,6 +3025,7 @@ static const WfVlRow wf_vl_literal_init[] = {
     { BUSTER_WF_VL_RECORDS "static inline int f(void) { static struct A li_bad = (struct B){ 1 }; return li_bad.a; }\nint g(void) { return f(); }", BUSTER_WF_VL_OWN_TYPE, false },
     { "typedef int I4 __attribute__((vector_size(16)));\ntypedef int I8 __attribute__((vector_size(32)));\nI4 li_bad = (I8){ 1 };", BUSTER_WF_VL_OWN_TYPE, false },
     { BUSTER_WF_VL_RECORDS "typedef int I4 __attribute__((vector_size(16)));\nI4 li_bad = (struct A){ 1 };", BUSTER_WF_VL_OWN_TYPE, false },
+    { BUSTER_WF_VL_RECORDS "_Complex double li_bad = (struct A){ 1, 2 };", "an incompatible structure type", false },
     { "int li_bad[2] = (int[3]){ 1 };", BUSTER_WF_VL_OWN_ARRAY, false },
     { "int li_bad[3] = (int[]){ 1, 2 };", BUSTER_WF_VL_OWN_ARRAY, false },
     { "int li_bad[2] = (long[2]){ 1 };", BUSTER_WF_VL_OWN_ARRAY, false },
@@ -3037,11 +3038,12 @@ static const WfVlRow wf_vl_literal_init[] = {
     { "_Thread_local int li_bad[] = (long[]){ 1 };", BUSTER_WF_VL_OWN_ARRAY, false },
     { BUSTER_WF_VL_RECORDS "typedef struct A T;\nT li_ok = (struct A){ 1, 2 };\nconst struct A li_ok2 = (volatile T){ 3 };\nunion U li_ok3 = (union U){ .b = 4 };", NULL, true },
     { BUSTER_WF_VL_RECORDS "struct { struct A m; int k; } li_ok = { (struct A){ 1, 2 }, 3 };\nstruct { struct { struct A m; } n; int k; } li_ok2 = { (struct A){ 1, 2 }, 3 };", NULL, true },
+    { "_Complex double li_ok = (int){ 1 }, li_ok2 = ((float){ 2 }), li_ok3 = (_Complex float){ 3 };", NULL, true },
     { "int li_ok[2] = (int[]){ 1, 2 }, li_ok2[] = ((int[2]){ 1 }), li_ok3 = 4;\n_Static_assert(sizeof(li_ok2) == 8, \"\");", NULL, true },
 };
 
 static const WfVlGroup wf_vl_groups[] = {
-    { "literal_init", BUSTER_WF_VL_ROWS(wf_vl_literal_init), .clang = WF_VL_CLANG_AGREES, .pattern = "of its own type" },
+    { "literal_init", BUSTER_WF_VL_ROWS(wf_vl_literal_init), .clang = WF_VL_CLANG_AGREES, .pattern = "of its own type|incompatible structure type" },
     { "union_cast", BUSTER_WF_VL_ROWS(wf_vl_union_cast), .clang = WF_VL_CLANG_AGREES, .pattern = "a cast to a union that has no member of the operand's type|incomplete" },
     { "array_literal", BUSTER_WF_VL_ROWS(wf_vl_array_literal), .clang = WF_VL_CLANG_AGREES,
       .pattern = "an array needs an initializer list, a string literal or a compound literal of its own type" },
