@@ -290,7 +290,8 @@ Part of [the wavefront guide](wavefront.md).
 - `directive_text.c` ([#6240](https://github.com/buster14a/buster/issues/6240)): strings in `#line N "file"`, in
   `#include` through a macro, and in `#if` and `#elif` lines with a splice. Their text is copied to a buffer before it
   is lexed, and a string's scan loads 64 bytes at a time, so 64 zero bytes follow the copy. The `msan` gate compiles
-  the unit, and `line_marker.c`, and stops on a copy without them.
+  the unit, and `line_marker.c`, and stops on a copy without them. `dt_has_macro` asks for headers behind macros with
+  `__has_include` ([#6208](https://github.com/buster14a/buster/issues/6208)).
 - `str_prefix.c` ([#5448](https://github.com/buster14a/buster/issues/5448)): `#` on a string literal keeps its
   `L`, `u`, `U` or `u8` prefix and the operand's spacing, at every macro level, from an argument or a replacement
   list (`#define U8STR u8"y"` then `XSTR(U8STR)`). The lexer drops the prefix token, so `wf_pp_str_prefix_cold`
