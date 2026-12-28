@@ -2602,6 +2602,32 @@ static inline int32_t wf_count_slot(uint32_t count)
     return count == BUSTER_WF_VLA_UNKNOWN ? 0 : (int32_t)(0u - (count & ~BUSTER_WF_FN_TYPE_MARK));
 }
 
+// How a type name, a declarator or its specifiers are read ("Evaluated, or only read" in docs/c-types-and-constants.md):
+// for their type alone, with a variable size left at BUSTER_WF_VLA_UNKNOWN, or where the program reaches them, with the code
+// that computes their sizes. It keeps the registers in live. C4 adds evaluated code.
+typedef enum WfWalkMode
+{
+    WF_WALK_TYPE,
+    WF_WALK_SIZES,
+} WfWalkMode;
+
+typedef struct WfWalk WfWalk;
+struct WfWalk
+{
+    WfWalkMode mode;
+    uint32_t live;
+};
+
+static inline WfWalk wf_walk_type(void)
+{
+    return (WfWalk){ .mode = WF_WALK_TYPE };
+}
+
+static inline WfWalk wf_walk_sizes(uint32_t live)
+{
+    return (WfWalk){ .mode = WF_WALK_SIZES, .live = live };
+}
+
 // Bits [12:31] of a function's flags are one more than the offset in the lazy token store of its parameter list and the
 // `)` behind it, if the function's entry has sizes in it to compute (C17 6.9.1p10).
 #define BUSTER_WF_FN_VM_LIST_SHIFT 12u
@@ -3743,13 +3769,6 @@ struct WfEngine
     const struct WfStmtExprScope* stmt_expr; // the innermost statement expression being lowered
     int32_t cleanup_save_slot;
     bool cleanup_fn_active;
-    // Arrays of variable length (#5560). While vm_eval is set, reading a declarator emits the code that computes its
-    // variable sizes, which keeps the registers of vm_live.
-    bool vm_eval;
-    bool vm_effects; // a parameter's size that is not constant has a side effect
-    bool vm_params;  // a parameter list has a size that its function's entry computes
-    bool vm_types;   // a type of variable size was made: buster-opt leaves its function to -O0
-    uint32_t vm_live;
     uint32_t sizeof_vla; // the type of variable size that wf_eval_sizeof_size_cold's operand has, or 0
     WfCleanup cleanups[BUSTER_WF_MAX_CLEANUPS];
     // Per unit (#5861): one entry for each declaration that gave a function `aligned` or raised its value, so that the

@@ -465,14 +465,12 @@ static uint32_t wf_ai_read_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t def_id
                 .dst_ptys = st->param_types + st->param_used,
                 .may_be_names = true,
             };
-            eng->vm_params = false;
             (void)wf_parse_fn_params_cold(eng, base, rp + 2u, ret, &pr);
             eng->tile = saved_tile;
             eng->last_type_code = saved_code;
             f->nparams = (uint16_t)pr.nparams;
             // The sizes in its parameter list are computed at a call's entry (#5560).
-            flags |= pr.is_variadic || eng->failed || eng->vm_params ? WF_AI_REFUSE : 0u;
-            eng->vm_params = false;
+            flags |= pr.is_variadic || eng->failed || pr.computes ? WF_AI_REFUSE : 0u;
         }
         else if ((flags & WF_AI_REFUSE) == 0u)
         {

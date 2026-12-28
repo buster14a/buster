@@ -263,6 +263,16 @@ struct WfB1dDeclSpec
     bool typed; // a type is among them, or __auto_type
 };
 
+// Refuses the type WTY, which the engine's readers found, if it has a variable size: only -O0 makes the code for one (#5560).
+BUSTER_WF_COLD
+static void wf_b1_refuse_varying(WfB1FnCtx* fc, uint32_t wty)
+{
+    if (wf_ty_varies_cold(fc->eng, wty, false) && wf_b1_ok(fc))
+    {
+        wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_STMT, "a variably modified type");
+    }
+}
+
 BUSTER_WF_OPT_B1_COLD_OZ
 static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas,
                                             uint32_t* pos_io, uint32_t limit, bool* io_structured)
@@ -354,7 +364,7 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
                 uint32_t after = p - 1u;
                 WfType named = { 0 };
                 wf_b1d_ensure_structured(eng, io_structured);
-                if (wf_parse_atomic_type_spec_cold(eng, &after, limit, &named))
+                if (wf_parse_atomic_type_spec_cold(eng, &after, limit, wf_walk_type(), &named))
                 {
                     ds.wf_ty = named.word;
                     ds.code = named.code;
@@ -517,7 +527,8 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
         {
             wf_b1d_ensure_structured(eng, io_structured);
             wf_expect(eng, kinds[p + 1u] == WF_TOK_LPAREN, p + 1u);
-            const WfType named = wf_parse_typeof_cold(eng, &p, limit);
+            const WfType named = wf_parse_typeof_cold(eng, &p, limit, wf_walk_type());
+            wf_b1_refuse_varying(fc, named.word);
             ds.wf_ty = named.word;
             ds.code = named.code;
             has_explicit_ty = true;
@@ -829,7 +840,7 @@ static bool wf_b1d_parse_type_name(WfB1FnCtx* fc, const uint8_t* kinds, const ui
             WfType type = wf_type_make(wty, 0u);
             const bool returns_void = wty == wf_ty_void();
             wf_b1d_ensure_structured(fc->eng, io_structured);
-            wf_parse_abstract_declarator_cold(fc->eng, &p, limit, &type);
+            wf_parse_abstract_declarator_cold(fc->eng, &p, limit, wf_walk_type(), &type);
             wty = type.word;
             oty = returns_void && wf_ty_is_fnptr(wty) ? wf_b1d_void_fn_opt_ty(fc->opt) : oty;
         }
@@ -912,7 +923,7 @@ static bool wf_b1d_parse_grouped_declarator(WfB1FnCtx* fc, const uint8_t* kinds,
         before = qualifier || k == WF_TOK_KW_ATTRIBUTE ? before : k;
         at = k == WF_TOK_KW_ATTRIBUTE ? wf_b1d_skip_attrs(kinds, at, limit) : at + 1u;
     }
-    const uint32_t end = wf_parse_decl_item_cold(fc->eng, *pos_io, limit, base_wty, base_code, WF_DECL_MODE_FILE, &item);
+    const uint32_t end = wf_parse_decl_item_cold(fc->eng, *pos_io, limit, base_wty, base_code, WF_DECL_MODE_FILE, wf_walk_type(), &item);
     wf_b1d_refuse_runtime_extents(fc, kinds, datas, *pos_io, end);
     if (item.ok)
     {
@@ -1485,7 +1496,7 @@ static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kin
         {
             const uint32_t aid = wf_ty_arr_id(wty);
             const uint32_t ety = (aid != 0u && aid <= eng->arr_count) ? eng->arr_info[aid].elem_type : wf_ty_scalar(2u, false);
-            wty = wf_make_array_type_cold(eng, ety, wf_b1d_unsized_count(fc, kinds, ety, init_s, init_e));
+            wty = wf_make_array_type_cold(eng, ety, wf_b1d_unsized_count(fc, kinds, ety, init_s, init_e), wf_walk_type());
             *io_wty = wty;
             sz = wf_type_byte_size(eng, wty);
         }
@@ -1862,6 +1873,7 @@ static uint32_t wf_b1d_expr_type_sizeof(WfB1FnCtx* fc, const uint8_t* kinds, con
                 const uint32_t saved_tag_u = fc->eng->tag_undo_count;
                 uint32_t dummy_next = s;
                 sz = wf_eval_sizeof_size_cold(fc->eng, s > 0u ? (s - 1u) : s, fc->eng->tile->count, is_alignof, &dummy_next);
+                wf_b1_refuse_varying(fc, fc->eng->sizeof_vla);
                 wf_bind_pop_to(fc->eng, saved_u);
                 if (BUSTER_UNLIKELY(saved_tag_u < fc->eng->tag_undo_count))
                 {
