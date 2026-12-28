@@ -174,6 +174,9 @@ static const char* sr_many[] = {
     "k00", "k07", "k08", "k15", "k19",
 };
 
+static char sr_exp_distinct[] = "distinct_payload";
+static char sr_exp_loc1[] = "local_only_1";
+
 int sr_check_named_identity(void)
 {
     const void* volatile pa = sr_named_a;
@@ -189,12 +192,12 @@ int sr_check_named_identity(void)
     ok = ok && (phb != php);
     ok = ok && (phb != pa);
     ok = ok && (pcl != pa);
-    ok = ok && (memcmp(sr_named_a, "distinct_payload", 17) == 0);
-    ok = ok && (memcmp(sr_named_b, "distinct_payload", 17) == 0);
-    ok = ok && (memcmp(sr_lit_same, "distinct_payload", 17) == 0);
-    ok = ok && (memcmp(sr_holder.buf, "distinct_payload", 16) == 0);
-    ok = ok && (memcmp(sr_holder.ptr, "distinct_payload", 17) == 0);
-    ok = ok && (memcmp(sr_comp_lit, "distinct_payload", 17) == 0);
+    ok = ok && (memcmp(sr_named_a, sr_exp_distinct, 17) == 0);
+    ok = ok && (memcmp(sr_named_b, sr_exp_distinct, 17) == 0);
+    ok = ok && (memcmp(sr_lit_same, sr_exp_distinct, 17) == 0);
+    ok = ok && (memcmp(sr_holder.buf, sr_exp_distinct, 16) == 0);
+    ok = ok && (memcmp(sr_holder.ptr, sr_exp_distinct, 17) == 0);
+    ok = ok && (memcmp(sr_comp_lit, sr_exp_distinct, 17) == 0);
     return ok;
 }
 
@@ -324,7 +327,7 @@ int sr_check_relocs_rollback_and_locals(void)
     static const char loc_arr2[] = "local_only_1";
 
     ok = ok && (strcmp(loc_tbl[0], "hello_world") == 0 && strcmp(loc_tbl[1], "hello_world") == 0);
-    ok = ok && (strcmp(loc_tbl[2], "local_only_1") == 0 && strcmp(loc_tbl[3], "local_only_1") == 0);
+    ok = ok && (strcmp(loc_tbl[2], sr_exp_loc1) == 0 && strcmp(loc_tbl[3], sr_exp_loc1) == 0);
     ok = ok && (memcmp(loc_tbl[4], "a\0b", 4) == 0 && memcmp(loc_tbl[5], "a\0c", 4) == 0);
     ok = ok && (strlen(loc_tbl[6]) == 63 && strcmp(loc_tbl[6], loc_tbl[7]) == 0);
     ok = ok && (loc_w16[0][9] == 0x00e9u && loc_w16[1][9] == 0x00e9u && loc_w16[2][0] == 'l' && loc_w16[3][8] == '6');
