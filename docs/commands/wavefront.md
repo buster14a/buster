@@ -41,6 +41,10 @@ the build that the linker has, on AVX2, Arm, macOS and Windows, and writing code
 ([#6265](https://github.com/buster14a/buster/issues/6265)). They are designs; the engine runs on Linux x86-64 with AVX-512
 and writes code for x86-64 Linux only.
 
+[Whole builds in one process](../one-process-builds.md): Buster in Ninja's place under CMake, with an engine on each of its
+threads, and what an engine may keep between units ([#6702](https://github.com/buster14a/buster/issues/6702)). It is a
+design; today `buster-cc` compiles a batch on one thread and doesn't link.
+
 ## Guides
 
 Read the one for what you change; this file has what every change needs: the tools, the options, the build and the gates.
@@ -51,6 +55,7 @@ Read the one for what you change; this file has what every change needs: the too
 | [Compile speed](wavefront-throughput.md) | start-up, tiles, unity units, header records, the batch pool |
 | [Preprocessor](wavefront-preprocessor.md) | splices, directives, digraphs, predefined macros, headers, tokens in macros |
 | [Language](wavefront-language.md) | qualifiers, complex, binary128, attributes, pragmas, size limits |
+| [Constraints](wavefront-constraints.md) | what C forbids in an expression, and which function refuses it |
 | [Generated code](wavefront-codegen.md) | `-O0`: unwinding, alignment, `always_inline`, switches, inline assembly, vectors |
 | [Optimizer](wavefront-optimizer.md) | `buster-opt`: its code and encoder, the checks on B1 and B2, whole-program differentials |
 | [Per-function optimization experiment](wavefront-adaptive.md) | Compile time and generated program speed when selecting bodies for optimization and inlining |
@@ -108,7 +113,7 @@ Both drivers read their gcc/clang options through `src/buster/compiler/cli.c` (`
 An option that takes an operand (`-imacros`, `-isysroot`, `--sysroot`, `-iprefix`, `-iwithprefix`, `-Xclang`,
 `-Xpreprocessor`, `-MJ`, `-target`, `--param`, `-L`, `-l`, ...) consumes it whether it is supported or rejected, so
 the operand is never compiled as an input. Limits (64 include directories, 253 `-D`, 64 `-U`, 16 `-include`, 2,048
-inputs) are errors, not truncation. `-fpie`/`-fPIE`/`-fno-pic` are ignored because the engine's relocations (`PC32`,
+inputs) are errors, not truncation. A definition's text has no limit of its own (#6575): Linux takes arguments up to 128 KiB. `-fpie`/`-fPIE`/`-fno-pic` are ignored because the engine's relocations (`PC32`,
 `PLT32`, `64`, `TPOFF32`, `GOTTPOFF`, `REX_GOTPCRELX`) link into non-PIC and PIE executables, whose linker may be GNU `ld`,
 `lld` or `buster-ld` ([addresses from outside](wavefront-codegen.md#addresses-from-outside-the-unit-6106)); `-fpic`/`-fPIC`
 are rejected, since `PC32` data references and local-exec TLS cannot go into a shared object.
@@ -125,12 +130,27 @@ gcc and clang.
 It costs 40 instructions a file and no system call (`wf_may_write_over`). The writers know the old file's size and link count
 anyway, and every file is opened with `O_NOFOLLOW` first, which says whether its name is a link. Every input is asked who it is
 only where that leaves it open: an input is a link, is called `*.o` or `*.d` or didn't open, or an output is a link or has a
-second name. One case is missed, in a run over several files that hasn't read them all ahead, as `buster-cc` does with 256 or
-more: an input that is a symbolic link to the output of a unit before it, if no input before it is a link (#6541). To ask all
-inputs always closes that and takes 0.27 µs each on the 9700X, 2.4% of c-testsuite's 220 files and nothing measurable on Lua's 33
+second name. In a run over several files that hasn't read them all ahead, as `buster-cc` does with 256 or more, a later input
+can also be a symbolic link to the output of a unit before it (#6541). To ask all inputs always takes 0.27 µs each on the
+9700X, 2.4% of c-testsuite's 220 files and nothing measurable on Lua's 33
 ([measured](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/jolt-comparison-2026-12-26/outputs-6532)).
+So such a run asks them once, when a file is there that isn't as long as what will be written over it and is no ELF file, which no
+source is. It looks into at most 32 files before it asks all the same. A rebuild of the same sources does neither. A depfile of
+another length always asks.
+**One case is left,** and #6541 open for it: a source that is exactly as long as the output that replaces it
+is lost. The `options` suite runs it as a known failure.
 None is opened before its turn to find out, since it may be a pipe whose writer waits for an earlier object. Several files also
 hide a source that is bind-mounted, as a single file, over a name of its own.
+
+**An input or header may be a pipe,** whose text ends when its writers close it, not at the first short read (#6517). An input is
+read with `pread`, which a pipe refuses, until a call gives nothing: a short one doesn't end a file either, in a file system that
+answers in pieces. That is one call more for a small file, about 0.7% of the time of musl's 1,336 files on the 9700X. A batch that reads its inputs ahead leaves a pipe open for its
+turn, since its writer may wait for an earlier object.
+
+**Trigraphs** (#6535) are replaced under `-std=c99`, `c11` and `c17`, and not in the GNU modes, as in clang and gcc.
+`wf_replace_trigraphs_cold` does it once for each file as it is loaded, before anything looks at the text, so the caches of headers
+and preambles hold replaced text. All units of a process have one mode. A `-D` definition gets the same. The C++ driver doesn't
+replace any yet, not even where C++14 and older do.
 
 **Include search** is gcc's: `#include "..."` searches the including file's directory, then the `-iquote`
 directories; both forms then search every `-I` directory, every `-isystem` directory, the system directories and
@@ -138,6 +158,8 @@ the `-idirafter` directories, each kind in command-line order. The driver passes
 with `inc_quote_count`, `inc_isystem_count` and `inc_after_count`; `wf_pp_init_sys_dirs_cold` puts the system
 directories between `-isystem` and `-idirafter` and sets `inc_sys_start` at the first `-isystem` directory, so
 `-isystem` headers are system headers for `-MMD`. The VFS and preamble-pool keys include the three counts.
+A directory that is given twice is searched once, by device and inode and not by its spelling (#6574): where it comes
+first, or in its place among the `-isystem`, system and `-idirafter` directories if it is one of those.
 
 **Depfiles** (`wf_cli_write_depfile`): before a unit's object is published, `-MD`/`-MMD` write one make rule to `-MF`'s file or
 to the object's path with `.d` for its suffix. Its targets are the `-MT`/`-MQ` ones or the object (quoted as `-MQ`
@@ -257,6 +279,9 @@ failure statuses, depfiles through the manifest and the GNU Make `$(file >>manif
 
 ## Build commands (Zen 5 / `benchpress`)
 
+For [local fixture work](build.md#a-quick-wavefront-edit), `./build.sh --target wf-edit`
+builds the driver and runner incrementally at `-O0`. Use the optimized commands below for qualification.
+
 ```sh
 mapfile -d '' -t zen5 < <(BUSTER_HOST_ARCH=znver5 ./build.sh print-host-flags)
 clang -g "${zen5[@]}" -O3 -fno-strict-aliasing -fsigned-char -ffp-contract=off -Wall -Wextra -Werror -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie -Isrc src/tests/compiler/driver.c -o build/buster-wf -no-pie -lm
@@ -361,10 +386,17 @@ the linker and the order apart.
   ```sh
   clang -O2 src/buster/tools/ci/fetch-pinned.c -o build/fetch-pinned && build/fetch-pinned wavefront /tmp/wf-inputs
   ./build/wf_gates --arch vector --inputs /tmp/wf-inputs
-  ./build/wf_gates --except opt,san --arch vector --inputs /tmp/wf-inputs     # CI's w1
-  ./build/wf_gates --only build,opt,san --arch vector --inputs /tmp/wf-inputs # CI's w2
+  ./build/wf_gates --except opt,san,calls --arch vector --inputs /tmp/wf-inputs     # CI's w1
+  ./build/wf_gates --only build,opt,san,calls --arch vector --inputs /tmp/wf-inputs # CI's w2, without calls on a pull request
   ./build/wf_gates --only msan,equiv --arch vector --inputs /tmp/wf-inputs
   ./build/wf_gates --only tsan,csmith,number,gen --arch vector --inputs /tmp/wf-inputs
+  ```
+  CI splits the same default gates differently on AVX2, and runs them [only in the merge queue](../ci.md#queue-only-checks).
+  Run them yourself before you queue a change to `isa.h` or to code that is chosen by the host's CPU. Both items use the
+  same inputs.
+  ```sh
+  ./build/wf_gates --except opt,san,cxx --arch v3 --linker clang --inputs /tmp/wf-inputs     # CI's v3-1
+  ./build/wf_gates --only build,opt,san,cxx --arch v3 --linker clang --inputs /tmp/wf-inputs # CI's v3-2
   ```
   The default (`all`) runs the fifteen gates; `--only msan`, `--only tsan` (#5467), `--only csmith`
   ([the optimizer guide](wavefront-optimizer.md#differential-runs-wf_opt_diff-5524)), `--only equiv`
@@ -439,7 +471,9 @@ the linker and the order apart.
   and a guard process ends those that still run when `wf_gates` itself is ended (#6245).
   That needs Linux 6.9 or later, and `wf_gates` stops at once on an older kernel. The `self` gate runs `--test` and its fixture suites at once, `values` its jobs in
   a process per CPU; the `rad` gate runs the
-  five clang -O0 reference compiles at once. The nine gates before `skip` took 46 to 50 s in a 4-CPU container (59.0 s
+  five clang -O0 reference compiles at once. `tile`, `ctest`, `sqlite`, `lua`, `musl`, `rad`, `libraries` and `skip` run beside each other,
+  each in a process of its own, and are printed in that order; when one fails, the others still say what they found. `san` runs the
+  optimizer's sanitized tests beside its sweep. A new gate that uses few CPUs and no file of another gate gets `true` in `wf_gates_main`'s table. The nine gates before `skip` took 46 to 50 s in a 4-CPU container (59.0 s
   before, 108.8 s before that); the `skip` gate adds four trace-census runs of about 0.2 s together.
   **Linking** ([#5398](https://github.com/buster14a/buster/issues/5398)): the wavefront executables link with
   `buster-ld`, which the `build` gate compiles from the same tree beside `buster-wf` (`--linker built`, the default;

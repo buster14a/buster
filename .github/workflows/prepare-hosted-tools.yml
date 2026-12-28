@@ -1,8 +1,22 @@
 name: Prepare pinned hosted tools
-# Its own daily run on main seeds the caches every branch's preparation restores (the release inputs, this image's apt
-# closures, whose keys change with each runner image, and the wavefront corpora): main's pushes run nothing (#1430), and
-# a merge-queue candidate's caches would be its branch's alone.
+# Its own runs on main seed the caches every branch's preparation restores (the release inputs, this image's apt
+# closures, whose keys change with each runner image, and the wavefront corpora): a merge-queue candidate's caches would
+# be its branch's alone. It runs daily, and when a push to main changes a file that decides a key, since every job of
+# every branch would otherwise miss the renamed entry until the next daily run. Main's pushes still run no checks
+# (#1430): this one tests nothing and gates nothing, and the owner approved it on December 28, 2026.
+# src/tests/tools/ci/hosted-offline.c compares its paths with the files that decide the keys.
 on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/prepare-hosted-tools.yml
+      - src/buster/tools/ci/hosted-tools.lock
+      - src/buster/tools/ci/hosted-release.c
+      - src/buster/tools/ci/hosted-offline.c
+      - src/buster/tools/ci/fetch-pinned.c
+      - src/buster/tools/ci/cached-download.c
+      - src/buster/tools/ci/gcc_torture_pin.h
+      - src/buster/tools/ci/suite_hash.h
   schedule:
     - cron: '41 5 * * *'
   workflow_dispatch:
@@ -140,10 +154,10 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           retention-days: 1
-      # Main's own runs alone save the caches every branch reads: a push, a dispatch or a scheduled run on main. Once
-      # main's pushes run nothing (#1430), this workflow's own daily schedule keeps them fresh; the apt closure's key
-      # changes with each runner image. A merge-queue candidate's caches would be its branch's alone, and a nightly
-      # dispatch runs on a nightly/ branch.
+      # Main's own runs alone save the caches every branch reads: a push that changes a key's files, a dispatch or a
+      # scheduled run on main. The daily schedule keeps them fresh, since the apt closure's key changes with each runner
+      # image. A merge-queue candidate's caches would be its branch's alone, and a nightly dispatch runs on a nightly/
+      # branch.
       - name: Seed reusable caches from the trusted default branch only
         if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -191,9 +205,9 @@ jobs:
   # apt closure of setup-hosted.c's packages and the RAD Debugger's build packages, and
   # src/buster/tools/ci/fetch-pinned.c's corpora (the frozen corpus, c-testsuite, Lua and the RAD Debugger), each
   # through its pin. A bundle of its own, beside the main job's,
-  # so that no other job downloads or installs it; about 25 MB of corpora. Main's daily run seeds its caches too.
+  # so that no other job downloads or installs it; about 25 MB of corpora. Main's own runs seed its caches too.
   prepare-wavefront:
-    if: inputs.wavefront || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.workflow == 'Prepare pinned hosted tools')
+    if: inputs.wavefront || github.event_name == 'schedule' || ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.workflow == 'Prepare pinned hosted tools')
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     outputs:

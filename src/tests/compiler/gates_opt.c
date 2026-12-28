@@ -264,12 +264,15 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "always_inline_c99", 1u, "", 0u },
     { "always_inline_needed", 1u, "", 0u },
     { "always_inline_scope", 3u, "", 0u },
+    { "array_literal", 2u, "", 0u },
     { "asm_atomics", 1u, "", 0u },
+    { "atomic_objects", 590u, "", 0u },
     { "atomic_paths", 72u, "", 0u },
     { "atomic_rmw", 4u, "", 0u },
     { "attr_cleanup", 17u, "", 0u },
     { "attr_front", 1u, "", 0u },
     { "attr_init", 2u, "", 0u },
+    { "attr_place", 1u, "", 0u },
     { "auto_type", 3u, "", 0u },
     { "bitfield_promote", 1u, "", 0u },
     { "builtin_args", 1u, "", 0u },
@@ -281,6 +284,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "comma_inside", 2u, "", 0u },
     { "compare_exchange", 0u, "cmpxchg16b 18", 18u },
     { "complex", 93u, "", 0u },
+    { "const_values", 7u, "", 0u },
     { "dead_code", 3u, "", 0u },
     { "deep_operand", 2u, "", 0u },
     { "dense", 1u, "", 0u },
@@ -295,22 +299,29 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "index_first", 1u, "", 0u },
     { "init_outer", 2u, "", 0u },
     { "init_walk", 61u, "", 0u },
+    { "kr_call", 2u, "", 0u },
     { "label_diff", 11u, "", 0u },
+    { "own_align", 3u, "", 0u },
     { "paren_str", 1u, "", 0u },
+    { "pointee_addr", 1u, "", 0u }, // `__real__` of a double
     { "pragma_in_body", 1u, "", 0u },
     { "prototypes", 4u, "", 0u },
-    { "return_bounds", 38u, "", 0u },
+    { "return_bounds", 58u, "", 0u },
+    { "sizeof_operand", 1u, "", 0u },
     { "stmt_expr_goto", 3u, "", 0u },
     { "stmt_expr_return", 1u, "", 0u },
     { "stmt_expr_value", 1u, "", 0u },
+    { "str_address", 1u, "", 0u }, // __auto_type
     { "tls_addr", 1u, "", 0u },
     { "tls_label", 3u, "", 0u },
     { "type_quals", 1u, "", 0u },
-    { "types", 2u, "", 0u }, // `[0]` beside `[]` in `?:` until the optimizer has the shared types (#6202, O1)
+    { "types", 1u, "", 0u },
+    { "union_cast", 8u, "", 0u },
     { "value_type", 28u, "", 0u },
     { "vector_cast", 3u, "", 0u },
+    { "vector_init", 20u, "", 0u },
     { "vla_align", 1u, "", 0u },
-    { "vla_scope", 16u, "", 0u },
+    { "vla_scope", 17u, "", 0u },
     { "vla_types", 39u, "", 0u },
     { "volatile_unused", 2u, "", 0u },
     { "x86_builtins", 0u, "bzhi 30 xgetbv 2 cmpxchg16b 2", 34u },
@@ -385,8 +396,8 @@ static bool wf_opt_value_item(const WfOptPool* pool, uint32_t item)
     char* cc_main[] = { (char*)cfg->clang_bin, std, "-w", "-c", harness, "-o", path[HARNESS], NULL };
     char* cc_opt[] = { (char*)cfg->wf_opt_cc_bin, std, "-w", "-O2", "--opt-verify", "--opt-report", "-c", unit, "-o", path[OPT], NULL };
     char* cc_plain[] = { (char*)cfg->wf_cc_bin, std, "-w", "-c", unit, "-o", path[PLAIN], NULL };
-    char* ld_ref[] = { path[REF], path[HARNESS], "-lm", "-lpthread", "-o", path[REF_EXE], NULL };
-    char* ld_opt[] = { path[OPT], path[HARNESS], "-lm", "-lpthread", "-o", path[OPT_EXE], NULL };
+    char* ld_ref[] = { path[REF], path[HARNESS], "-lm", "-lpthread", BUSTER_WF_LIBATOMIC, "-o", path[REF_EXE], NULL };
+    char* ld_opt[] = { path[OPT], path[HARNESS], "-lm", "-lpthread", BUSTER_WF_LIBATOMIC, "-o", path[OPT_EXE], NULL };
     char outcome[128];
     const char* failed = NULL;
     if (wf_run_proc(cc_ref, values, NULL, log, log, NULL, 0u, 60u) != 0 || wf_run_proc(cc_main, values, NULL, log, log, NULL, 0u, 60u) != 0 ||
@@ -1094,13 +1105,78 @@ static bool wf_opt_frame_use(const WfGateCfg* cfg, const char* obj, const char* 
         *stores += !vector && to != NULL && strstr(to, "(%rbp)") != NULL ? 1u : 0u;
         *wide += vector ? 1u : 0u;
         unsigned size = 0u;
-        *bytes += insn != NULL && sscanf(insn + 1, "sub $0x%x,%%rsp", &size) == 1 ? size : 0u;
+        // Reading the immediate alone also succeeds for the loop counter in jump_lists.c.
+        int end = 0;
+        *bytes += insn != NULL && sscanf(insn + 1, "sub $0x%x,%%rsp%n", &size, &end) == 1 && end > 0 ? size : 0u;
     }
     if (fp != NULL)
     {
         fclose(fp);
     }
     return count != 0u;
+}
+
+static bool wf_opt_jump_compile(const WfGateCfg* cfg, uint32_t driver, char* src, char* obj, char* log)
+{
+    char* cc[] = { (char*)cfg->wf_cc_bin, "-w", "-c", src, "-o", obj, NULL };
+    char* opt[] = { (char*)cfg->wf_opt_cc_bin, "-w", "-O2", "--opt-strict", "--opt-verify", "-c", src, "-o", obj, NULL };
+    return wf_run_proc(driver == 0u ? cc : opt, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0;
+}
+
+// Only empty statements differ in the generated pair. Crossing the old 64K cutoff used to double f's
+// frame and add a full array copy in both readers (#6585). Keep a real back edge in g as a control.
+// Then check that only a jump inside a statement expression can see its array again.
+static bool wf_opt_jump_lists(const WfGateCfg* cfg)
+{
+    char src[PATH_MAX], obj[2][PATH_MAX], log[PATH_MAX], expr[PATH_MAX], exe[PATH_MAX];
+    snprintf(src, sizeof(src), "%s/jump_lists.c", cfg->tmp_dir);
+    snprintf(log, sizeof(log), "%s/jump_lists.log", cfg->tmp_dir);
+    snprintf(expr, sizeof(expr), "%s/src/samples/compiler/opt/exec/jump_lists.c", cfg->repo);
+    snprintf(exe, sizeof(exe), "%s/jump_lists", cfg->tmp_dir);
+    for (uint32_t i = 0u; i < 2u; i += 1u)
+    {
+        snprintf(obj[i], sizeof(obj[i]), "%s/jump_lists_%u.o", cfg->tmp_dir, i);
+    }
+    bool ok = true;
+    for (uint32_t driver = 0u; driver < 2u && ok; driver += 1u)
+    {
+        for (uint32_t i = 0u; i < 2u && ok; i += 1u)
+        {
+            static char pad[65538];
+            const uint32_t n = i == 0u ? 65408u : 65537u;
+            memset(pad, ';', n);
+            pad[n] = '\0';
+            FILE* const file = fopen(src, "w");
+            ok = file != NULL;
+            if (ok)
+            {
+                const int written = fprintf(file, "int f(int x) { L: ; int a[1024] = {x};\n%s\nreturn a[0]; }\n"
+                                                  "int g(int x) { L: ; int a[1024] = {x};\n%s\nif (x<0) { x=3; goto L; } return a[0]; }\n", pad, pad);
+                ok = fclose(file) == 0 && written > 0;
+            }
+            ok = ok && wf_opt_jump_compile(cfg, driver, src, obj[i], log);
+        }
+        ok = ok && wf_files_equal(obj[0], obj[1]);
+        if (!ok)
+        {
+            fprintf(stderr, "[self] FAIL: %s initializer lists across 64K tokens (#6585)\n", driver == 0u ? "buster-cc" : "buster-opt");
+            wf_print_file_tail(log, 2048u);
+        }
+        else
+        {
+            char* ld[] = { obj[1], "-o", exe, NULL };
+            uint32_t stores = 0u, wide = 0u, bytes = 0u;
+            ok = wf_opt_jump_compile(cfg, driver, expr, obj[1], log) &&
+                 wf_opt_frame_use(cfg, obj[1], "fresh", &stores, &wide, &bytes) && bytes != 0u && bytes < 8192u &&
+                 wf_link(cfg, ld, false, cfg->tmp_dir, log, 60u) && wf_opt_run_to(exe, cfg->tmp_dir, log) == 0;
+            if (!ok)
+            {
+                fprintf(stderr, "[self] FAIL: %s opt/exec/jump_lists.c (#6585), fresh frame %u bytes\n", driver == 0u ? "buster-cc" : "buster-opt", bytes);
+                wf_print_file_tail(log, 2048u);
+            }
+        }
+    }
+    return ok;
 }
 
 // Structures that go straight to where they are needed (#6086) and promote into registers (#6315). opt/exec/struct_copies.c has 35
@@ -1461,36 +1537,61 @@ static bool wf_opt_dead_locals(const WfGateCfg* cfg)
     return ok;
 }
 
-// What a function of values/atomic_paths.c and values/asm_atomics.c has to have, by the start of its name.
+// The functions of libatomic that a function calls, as bits (#5754).
+enum
+{
+    WF_OPT_CALLS_LOAD = 1u,
+    WF_OPT_CALLS_STORE = 2u,
+    WF_OPT_CALLS_FETCH = 4u, // __atomic_fetch_add_16 and the others of 16 bytes
+    WF_OPT_CALLS_EXCHANGE = 8u,
+    WF_OPT_CALLS_OTHER = 16u,
+};
+
+// What a function of the files in wf_opt_access_fixtures has to have, by the start of its name.
 typedef struct WfOptAccess WfOptAccess;
 struct WfOptAccess
 {
     const char* prefix;
     const char* what;
-    bool fence; // an xchg with memory or an mfence
-    bool lock;  // an instruction with a lock, not on the stack's top, where it would be a fence
-    bool call;  // or a call: calls_X_copied calls copied_update_X
+    bool fence;         // an xchg with memory or an mfence
+    bool lock;          // an instruction with a lock, not on the stack's top, where it would be a fence
+    bool call;          // or a call: calls_X_copied calls copied_update_X
+    uint32_t libatomic; // calls of these functions, and of no others; with any of them, nothing else is asked
 };
 
 static const WfOptAccess wf_opt_accesses[] = {
-    { "update_", "an update has a lock", false, true, false },
-    { "store_", "a store has an xchg or an mfence", true, false, false },
-    { "plain_", "a load, an initializer or a release store has neither", false, false, false },
-    { "calls_", "an update in an inline function has a lock, or calls the function that has it", false, true, true },
-    { "copied_update_", "an inline function that is called has a lock", false, true, false },
+    { "update_", "an update has a lock", false, true, false, 0u },
+    { "store_", "a store has an xchg or an mfence", true, false, false, 0u },
+    { "plain_", "a load, an initializer or a release store has neither", false, false, false, 0u },
+    { "calls_", "an update in an inline function has a lock, or calls the function that has it", false, true, true, 0u },
+    { "copied_update_", "an inline function that is called has a lock", false, true, false, 0u },
+    { "large_load_", "a large object's load calls __atomic_load alone", false, false, false, WF_OPT_CALLS_LOAD },
+    { "large_store_", "a large object's store calls __atomic_store alone", false, false, false, WF_OPT_CALLS_STORE },
+    { "large_both_", "a copy between large objects calls __atomic_load and __atomic_store", false, false, false, WF_OPT_CALLS_LOAD | WF_OPT_CALLS_STORE },
+    { "large_fetch_", "an update of an __int128 calls an __atomic_fetch function alone", false, false, false, WF_OPT_CALLS_FETCH },
+    { "large_loop_", "a large object's other updates call __atomic_load and __atomic_compare_exchange", false, false, false, WF_OPT_CALLS_LOAD | WF_OPT_CALLS_EXCHANGE },
 };
 #define BUSTER_WF_OPT_ACCESSES (sizeof(wf_opt_accesses) / sizeof(wf_opt_accesses[0]))
 
 // How many of each kind a fixture has, from buster-opt and, where it is BOTH, from buster-cc. That one calls the static functions of
-// asm_atomics.c, which have the instructions, so the names there say nothing about its code.
+// asm_atomics.c, which have the instructions, so the names there say nothing about its code. ROUNDED is what plain_modes has at -O2.
+// A fixture whose results clang doesn't give has them here, with the harness that prints them.
 static const struct
 {
     const char* name;
     bool both;
     uint32_t count[2][BUSTER_WF_OPT_ACCESSES];
+    uint32_t rounded;
+    const char* harness;
+    const char* prints;
 } wf_opt_access_fixtures[] = {
-    { "atomic_paths", true, { { 222u, 94u, 108u, 6u, 6u }, { 222u, 94u, 108u, 6u, 0u } } },
-    { "asm_atomics", false, { { 27u, 16u, 14u, 0u, 0u }, { 0u } } },
+    { "atomic_paths", true, { { 222u, 94u, 108u, 6u, 6u }, { 222u, 94u, 108u, 6u, 0u } }, 0u, NULL, NULL },
+    // Its four calls of round_all are written out at -O2, with four instructions each, and none of them is another one's twin.
+    { "asm_atomics", false, { { 27u, 16u, 14u, 0u, 0u }, { 0u } }, 16u, NULL, NULL },
+    { "atomic_objects", true, { { 87u, 138u, 131u, 0u, 0u, 157u, 126u, 14u, 57u, 49u }, { 87u, 138u, 131u, 0u, 0u, 157u, 126u, 14u, 57u, 49u } }, 0u, NULL, NULL },
+    { "atomic_exact", true, { { 31u, 1u, 0u, 0u, 0u, 5u, 0u, 0u, 0u, 5u }, { 31u, 1u, 0u, 0u, 0u, 5u, 0u, 0u, 0u, 5u } }, 0u, "extra/atomic_exact_main.c",
+      "text 143 163 161 10 150 155 160 185 0 7\nnext 2288 163 161 10 150 155 160 185 0 7\nany 143 163 161 10 150 155 160 185 0 7\n"
+      "deep 1144 163 161 10 150 155 160 185 0 7\n1 2 7-6i 1.5-1.5i 3.5+0i -4 25 11.5 0 598238738\n9 8 7\n240000 160000 80000 10000\n" },
 };
 
 // What the functions of an object have, by the kinds of wf_opt_accesses.
@@ -1504,6 +1605,28 @@ struct WfOptAccesses
     bool ok;                                 // the object could be read to its end
 };
 
+// The bit of the libatomic function that CALLEE, a relocation's symbol, names, or 0.
+static uint32_t wf_opt_libatomic(const char* callee)
+{
+    static const struct
+    {
+        const char* start;
+        uint32_t bit;
+    } fns[] = {
+        { "__atomic_load-", WF_OPT_CALLS_LOAD },
+        { "__atomic_store-", WF_OPT_CALLS_STORE },
+        { "__atomic_compare_exchange-", WF_OPT_CALLS_EXCHANGE },
+        { "__atomic_fetch_", WF_OPT_CALLS_FETCH },
+        { "__atomic_", WF_OPT_CALLS_OTHER },
+    };
+    uint32_t bit = 0u;
+    for (uint32_t i = 0u; i < sizeof(fns) / sizeof(fns[0]) && bit == 0u; i += 1u)
+    {
+        bit = strncmp(callee, fns[i].start, strlen(fns[i].start)) == 0 ? fns[i].bit : 0u;
+    }
+    return bit;
+}
+
 // Reads OBJ's functions with objdump, as wf_opt_inline_calls does. Where a call has a relocation, that alone says what it calls:
 // the start of a function is 4 less than its symbol, since the CPU counts from the end of the field.
 static WfOptAccesses wf_opt_count_atomic(const WfGateCfg* cfg, const char* obj, const char* log)
@@ -1515,6 +1638,7 @@ static WfOptAccesses wf_opt_count_atomic(const WfGateCfg* cfg, const char* obj, 
     bool call = false;    // of HELPER, the function that has FN's update
     bool is_call = false; // the last instruction is a call
     bool of_helper = false; // of HELPER, as far as is read
+    uint32_t libatomic = 0u;
     snprintf(out, sizeof(out), "%s/opt_atomic.dis", cfg->tmp_dir);
     char* av[] = { "objdump", "-dr", "--no-show-raw-insn", (char*)obj, NULL };
     FILE* const fp = wf_run_proc(av, cfg->tmp_dir, NULL, out, log, NULL, 0u, 30u) == 0 ? fopen(out, "r") : NULL;
@@ -1532,7 +1656,8 @@ static WfOptAccesses wf_opt_count_atomic(const WfGateCfg* cfg, const char* obj, 
             {
                 const WfOptAccess* const a = &wf_opt_accesses[i];
                 const bool ours = strncmp(fn, a->prefix, strlen(a->prefix)) == 0;
-                const bool right = a->lock ? lock || (a->call && call) : a->fence ? fence : !lock && !fence;
+                const bool own = a->lock ? lock || (a->call && call) : a->fence ? fence : !lock && !fence;
+                const bool right = libatomic == a->libatomic && (own || a->libatomic != 0u);
                 found.seen[i] += ours ? 1u : 0u;
                 found.right[i] += ours && right ? 1u : 0u;
                 if (ours && !right && found.wrong[i][0] == '\0')
@@ -1550,12 +1675,14 @@ static WfOptAccesses wf_opt_count_atomic(const WfGateCfg* cfg, const char* obj, 
             call = false;
             is_call = false;
             of_helper = false;
+            libatomic = 0u;
         }
         else if (relocation != NULL)
         {
             const size_t length = strlen(helper);
             const bool named = is_call && sscanf(relocation, "%*s %255s", callee) == 1;
             of_helper = named && strncmp(callee, helper, length) == 0 && strcmp(callee + length, "-0x4") == 0;
+            libatomic |= named ? wf_opt_libatomic(callee) : 0u;
         }
         else
         {
@@ -1579,7 +1706,7 @@ static WfOptAccesses wf_opt_count_atomic(const WfGateCfg* cfg, const char* obj, 
 
 // The rules have to tell apart what looks alike: a load and a fenced store aren't an update, a plain store isn't a store of an
 // _Atomic object, and a call of another function's helper doesn't stand for a lock. None of these functions has what its name asks
-// for.
+// for. LARGE is the first row that asks for calls of libatomic, which assembly has more simply.
 static bool wf_opt_atomic_control(const WfGateCfg* cfg)
 {
     char src[PATH_MAX], obj[PATH_MAX], log[PATH_MAX];
@@ -1588,7 +1715,17 @@ static bool wf_opt_atomic_control(const WfGateCfg* cfg)
     snprintf(obj, sizeof(obj), "%s/opt_atomic_control.o", cfg->tmp_dir);
     snprintf(log, sizeof(log), "%s/opt_atomic.log", cfg->tmp_dir);
     char* av[] = { (char*)cfg->wf_opt_cc_bin, "-O2", "--opt-strict", "-c", src, "-o", obj, NULL };
-    static const char* const names[BUSTER_WF_OPT_ACCESSES] = { "update_split", "store_plain", "plain_store", "calls_other_copied", "copied_update_split" };
+    enum
+    {
+        UPDATE = 0,
+        CALLS = 3,
+        COPIED = 4,
+        LARGE = 5,
+    };
+    static const char* const names[BUSTER_WF_OPT_ACCESSES] = {
+        "update_split", "store_plain", "plain_store", "calls_other_copied", "copied_update_split",
+        "large_load_copy", "large_store_load", "large_both_store", "large_fetch_copy", "large_loop_copy",
+    };
     if (wf_write_text(src, "int update_split(_Atomic int* p) { return *p = *p + 1; }\n"
                            "int store_plain(int* p) { return *p = 1; }\n"
                            "int plain_store(_Atomic int* p) { return *p = 1; }\n"
@@ -1599,67 +1736,75 @@ static bool wf_opt_atomic_control(const WfGateCfg* cfg)
         found = wf_opt_count_atomic(cfg, obj, log);
     }
     bool ok = found.ok;
-    for (uint32_t k = 0u; k < BUSTER_WF_OPT_ACCESSES; k += 1u)
+    for (uint32_t k = 0u; k < LARGE; k += 1u)
     {
         ok = ok && found.seen[k] == 1u && found.right[k] == 0u && strcmp(found.wrong[k], names[k]) == 0;
     }
     // Calls with relocations, which only a callee in another section has: of the right function, of another one, and into the
-    // middle of the right one. objdump shows the place behind each call instead of what it calls.
-    enum
-    {
-        CALLS = 3,
-        COPIED = 4,
-    };
+    // middle of the right one. objdump shows the place behind each call instead of what it calls. The others call functions of
+    // libatomic, but not the ones that their names ask for.
     snprintf(src, sizeof(src), "%s/opt_atomic_control.s", cfg->tmp_dir);
     char* as[] = { (char*)cfg->clang_bin, "-c", src, "-o", obj, NULL };
     ok = ok &&
          wf_write_text(src, ".globl copied_update_into\n.text\ncalls_near_copied: call copied_update_near@PLT\nret\ncalls_far_copied: call copied_update_near@PLT\nret\n"
                             "calls_into_copied: call copied_update_into+4\nret\n.section .text.other,\"ax\",@progbits\n"
-                            "copied_update_near: lock incl (%rdi)\nret\ncopied_update_into: nopl (%rax)\nnop\nlock incl (%rdi)\nret\n") &&
+                            "copied_update_near: lock incl (%rdi)\nret\ncopied_update_into: nopl (%rax)\nnop\nlock incl (%rdi)\nret\n"
+                            "update_called: lock incl (%rdi)\ncall __atomic_store@PLT\nret\nlarge_load_copy: call __atomic_load@PLT\ncall __atomic_store@PLT\nret\n"
+                            "large_store_load: call __atomic_load@PLT\nret\nlarge_both_store: call __atomic_store@PLT\nret\n"
+                            "large_fetch_copy: call __atomic_load@PLT\ncall __atomic_store@PLT\nret\nlarge_loop_copy: call __atomic_load@PLT\ncall __atomic_store@PLT\nret\n") &&
          wf_run_proc(as, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0;
     found = ok ? wf_opt_count_atomic(cfg, obj, log) : found;
     ok = ok && found.ok && found.seen[CALLS] == 3u && found.right[CALLS] == 1u && strcmp(found.wrong[CALLS], "calls_far_copied") == 0 &&
-         found.seen[COPIED] == 2u && found.right[COPIED] == 2u;
+         found.seen[COPIED] == 2u && found.right[COPIED] == 2u && found.seen[UPDATE] == 1u && found.right[UPDATE] == 0u;
+    for (uint32_t k = LARGE; k < BUSTER_WF_OPT_ACCESSES; k += 1u)
+    {
+        ok = ok && found.seen[k] == 1u && found.right[k] == 0u && strcmp(found.wrong[k], names[k]) == 0;
+    }
     if (!ok)
     {
-        fprintf(stderr, "[self] FAIL: the check of _Atomic accesses takes a load and a store for an update, a plain store for an atomic one, or any call for a lock\n");
+        fprintf(stderr, "[self] FAIL: the check of _Atomic accesses takes a load and a store for an update, a plain store for an atomic one, or any call for a lock or for the one that is asked for\n");
         wf_print_file_tail(log, 2048u);
     }
     return ok;
 }
 
-// An _Atomic scalar's accesses are atomic whatever expression leads to it (#6229). Threads miss a lock only by luck, so the
-// functions of values/atomic_paths.c say by their names what they have to have. So do those of values/asm_atomics.c, whose accesses are
-// musl's inline assembly (#6094). At -O1 and without strict aliasing the
+// An _Atomic object's accesses are atomic whatever expression leads to it (#6229) and whatever its type is (#5754). Threads miss a
+// lock only by luck, so the functions of values/atomic_paths.c, atomic_objects.c and atomic_exact.c say by their names what they have to
+// have. So do those of values/asm_atomics.c, whose accesses are musl's inline assembly (#6094). At -O1 and without strict aliasing the
 // optimizer knows less of a struct's members than at -O2.
 static bool wf_opt_atomic(const WfGateCfg* cfg)
 {
     static const char* const options[][2] = { { "-O1", NULL }, { "-O2", NULL }, { "-O2", "-fno-strict-aliasing" }, { NULL, NULL } };
     const uint32_t runs = sizeof(options) / sizeof(options[0]);
-    // buster-cc's run is the last one of each fixture.
-    const uint32_t all = runs + (wf_opt_access_fixtures[1].both ? runs : runs - 1u);
-    char src[PATH_MAX + 64], obj[PATH_MAX], log[PATH_MAX];
+    const uint32_t all = runs * (uint32_t)(sizeof(wf_opt_access_fixtures) / sizeof(wf_opt_access_fixtures[0]));
+    char src[PATH_MAX + 64], obj[PATH_MAX], log[PATH_MAX], main_o[PATH_MAX], exe[PATH_MAX], out[PATH_MAX], want[PATH_MAX];
     snprintf(obj, sizeof(obj), "%s/opt_atomic.o", cfg->tmp_dir);
     snprintf(log, sizeof(log), "%s/opt_atomic.log", cfg->tmp_dir);
+    snprintf(main_o, sizeof(main_o), "%s/opt_atomic_main.o", cfg->tmp_dir);
+    snprintf(exe, sizeof(exe), "%s/opt_atomic", cfg->tmp_dir);
+    snprintf(out, sizeof(out), "%s/opt_atomic.txt", cfg->tmp_dir);
+    snprintf(want, sizeof(want), "%s/opt_atomic_want.txt", cfg->tmp_dir);
     bool ok = wf_opt_atomic_control(cfg);
     for (uint32_t i = 0u; i < all; i += 1u)
     {
         const char* const* const o = options[i % runs];
-        const char* const name = wf_opt_access_fixtures[i / runs].name;
+        const uint32_t f = i / runs;
+        const char* const name = wf_opt_access_fixtures[f].name;
         const char* const driver = o[0] != NULL ? cfg->wf_opt_cc_bin : cfg->wf_cc_bin;
+        const bool asked = o[0] != NULL || wf_opt_access_fixtures[f].both;
         snprintf(src, sizeof(src), "%s/src/samples/compiler/values/%s.c", cfg->repo, name);
         char* av[] = { (char*)driver, "-w", "-std=gnu17", "-c", src, "-o", obj, (char*)o[0], (char*)o[1], NULL };
-        const WfOptAccesses found = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 ? wf_opt_count_atomic(cfg, obj, log) : (WfOptAccesses){ 0 };
-        // Its four calls of round_all are written out at -O2, with four instructions each, and none of them is another one's twin.
-        if (i >= runs && strcmp(o[0], "-O2") == 0 && found.rounded != 16u)
+        const WfOptAccesses found = asked && wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 ? wf_opt_count_atomic(cfg, obj, log) : (WfOptAccesses){ 0 };
+        if (asked && o[0] != NULL && strcmp(o[0], "-O2") == 0 && found.rounded != wf_opt_access_fixtures[f].rounded)
         {
-            fprintf(stderr, "[self] FAIL: %s -O2 on values/%s.c: plain_modes has %u instructions that round, and 16 are expected\n", driver, name, found.rounded);
+            fprintf(stderr, "[self] FAIL: %s -O2 on values/%s.c: plain_modes has %u instructions that round, and %u are expected\n", driver, name, found.rounded,
+                    wf_opt_access_fixtures[f].rounded);
             ok = false;
         }
-        for (uint32_t k = 0u; k < BUSTER_WF_OPT_ACCESSES; k += 1u)
+        for (uint32_t k = 0u; asked && k < BUSTER_WF_OPT_ACCESSES; k += 1u)
         {
             const WfOptAccess* const a = &wf_opt_accesses[k];
-            const uint32_t count = wf_opt_access_fixtures[i / runs].count[o[0] == NULL ? 1u : 0u][k];
+            const uint32_t count = wf_opt_access_fixtures[f].count[o[0] == NULL ? 1u : 0u][k];
             if (!found.ok || found.seen[k] != count || found.right[k] != count)
             {
                 fprintf(stderr, "[self] FAIL: %s %s %s on values/%s.c: %s in %u of %u functions, and %u are expected%s; the first that is wrong is %s\n",
@@ -1669,15 +1814,37 @@ static bool wf_opt_atomic(const WfGateCfg* cfg)
                 ok = false;
             }
         }
+        const char* const harness = wf_opt_access_fixtures[f].harness;
+        if (asked && harness != NULL)
+        {
+            snprintf(src, sizeof(src), "%s/src/samples/compiler/values/%s", cfg->repo, harness);
+            char* cc[] = { (char*)cfg->clang_bin, "-w", "-c", src, "-o", main_o, NULL };
+            char* ld[] = { main_o, obj, "-lpthread", "-latomic", "-o", exe, NULL };
+            char* run[] = { exe, NULL };
+            const bool same = wf_write_text(want, wf_opt_access_fixtures[f].prints) && wf_run_proc(cc, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 && wf_link(cfg, ld, true, cfg->tmp_dir, log, 60u) &&
+                              wf_run_proc(run, cfg->tmp_dir, NULL, out, log, NULL, 0u, 60u) == 0 && wf_files_equal(want, out);
+            if (!same)
+            {
+                fprintf(stderr, "[self] FAIL: %s %s %s on values/%s.c: values/%s doesn't print\n%s", driver, o[0] != NULL ? o[0] : "", o[1] != NULL ? o[1] : "", name, harness,
+                        wf_opt_access_fixtures[f].prints);
+                wf_print_file_tail(out, 2048u);
+                wf_print_file_tail(log, 2048u);
+                ok = false;
+            }
+        }
     }
     if (ok)
     {
         const uint32_t* const scalars = wf_opt_access_fixtures[0].count[0];
         const uint32_t* const templates = wf_opt_access_fixtures[1].count[0];
+        const uint32_t* const objects = wf_opt_access_fixtures[2].count[0];
         printf("  [self] _Atomic scalars (#6229): reached by 11 kinds of expression and in inlined functions, %u updates have a lock or call the function that "
                "has it, %u stores an xchg or an mfence, and %u loads, initializers and release stores neither, from buster-opt -O1, -O2 and -O2 -fno-strict-aliasing and from "
                "buster-cc; so do %u updates, %u stores and %u others by musl's inline assembly (#6094) PASS\n",
                scalars[0] + scalars[3], scalars[1], scalars[2], templates[0], templates[1], templates[2]);
+        printf("  [self] _Atomic pointers, structs, complex numbers and types of 16 bytes (#5754): %u updates have a lock, %u stores an xchg, %u others neither, and %u functions call "
+               "libatomic's for their large objects; what clang refuses or splits has C17's results too PASS\n",
+               objects[0], objects[1], objects[2], objects[5] + objects[6] + objects[7] + objects[8] + objects[9]);
     }
     return ok;
 }
@@ -3096,7 +3263,7 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool inline_only = wf_opt_inline_only(cfg);
     const bool inline_sizes = wf_opt_inline_sizes(cfg);
     const bool inline_small = wf_opt_inline_small(cfg);
-    const bool struct_copies = wf_opt_struct_copies(cfg);
+    const bool struct_copies = wf_opt_struct_copies(cfg) && wf_opt_jump_lists(cfg);
     const bool periodic = wf_opt_periodic(cfg);
     const bool tail = wf_opt_tail(cfg);
     const bool arena_reuse = wf_opt_arena_reuse(cfg, cfg->wf_opt_cc_bin, "self", NULL, 0u, true);

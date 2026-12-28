@@ -11,7 +11,8 @@
 // fixtures on a candidate and on a pull request whose change selects them;
 // the performance readers' job must pass wherever it is selected (#5464). The
 // wavefront gates' item runs wherever the hosted rows run, and counts as
-// one of them (#5466).
+// one of them (#5466). So do the other hosts' items (#6270), except that a
+// pull request must skip them: the merge queue's candidate runs them.
 // They run beside the hosted rows. A pull request, draft or ready, skips the
 // 9700X (#2055), and the context says that
 // native correctness and measurements run on its merged state in the nightly
@@ -142,11 +143,13 @@ static Result qualification_evidence(Result evidence, Result glue, bool glue_sel
     return jobs ? evidence : RESULT_FAILURE;
 }
 
-// The hosted rows' result with the wavefront gates' (#5466) and other hosts' (#6270), which run wherever the rows run
-// and are skipped wherever they are: all three agree, and their shared result stands, or they are a failure.
-static Result qualification_tests(Result tests, Result wavefront, Result hosts)
+// The hosted rows' result with the wavefront gates' (#5466) and other hosts' (#6270). The gates run wherever the rows run
+// and are skipped wherever they are, and so are other hosts, but on a pull request, which always skips them. Where all of
+// them did as they must, the rows' result stands, or they are a failure.
+static Result qualification_tests(Result tests, Result wavefront, Result hosts, Event event)
 {
-    return tests == wavefront && tests == hosts ? tests : RESULT_FAILURE;
+    const Result hosts_expected = event == EVENT_PR ? RESULT_SKIPPED : tests;
+    return tests == wavefront && hosts == hosts_expected ? tests : RESULT_FAILURE;
 }
 
 // A selector output selects its job unless it is `false`.
@@ -332,19 +335,37 @@ static int qualification_test(void)
         checks += 1;
         failures += qualification_evidence(evidence, glue, glue_selected, analyzer, performance, performance_selected, event) != want;
     }
-    // The wavefront and other-hosts items stand with the rows only when all three have the same result.
-    for (uint32_t combination = 0; combination < RESULT_COUNT * RESULT_COUNT * RESULT_COUNT; combination += 1)
+    // The wavefront and other-hosts items stand with the rows only when all three have the same result, and on a pull
+    // request when the first two have and other hosts were skipped.
+    for (uint32_t combination = 0; combination < RESULT_COUNT * RESULT_COUNT * RESULT_COUNT * EVENT_COUNT; combination += 1)
     {
         const Result tests = (Result)(combination % RESULT_COUNT);
         const Result wavefront = (Result)((combination / RESULT_COUNT) % RESULT_COUNT);
-        const Result hosts = (Result)(combination / (RESULT_COUNT * RESULT_COUNT));
-        const Result want = tests == wavefront && tests == hosts ? tests : RESULT_FAILURE;
+        const Result hosts = (Result)((combination / (RESULT_COUNT * RESULT_COUNT)) % RESULT_COUNT);
+        const Event event = (Event)(combination / (RESULT_COUNT * RESULT_COUNT * RESULT_COUNT));
+        bool stands = tests == wavefront;
+        switch (event)
+        {
+            case EVENT_PR:
+                stands = stands && hosts == RESULT_SKIPPED;
+                break;
+            default:
+                stands = stands && hosts == tests;
+                break;
+        }
+        const Result want = stands ? tests : RESULT_FAILURE;
         checks += 1;
-        failures += qualification_tests(tests, wavefront, hosts) != want;
+        failures += qualification_tests(tests, wavefront, hosts, event) != want;
     }
-    failures += qualification_tests(RESULT_SUCCESS, RESULT_SKIPPED, RESULT_SUCCESS) != RESULT_FAILURE;
-    failures += qualification_tests(RESULT_SUCCESS, RESULT_SUCCESS, RESULT_SKIPPED) != RESULT_FAILURE;
-    failures += qualification_tests(RESULT_SKIPPED, RESULT_SKIPPED, RESULT_SKIPPED) != RESULT_SKIPPED;
+    // A candidate needs every one of them, and so does a run of the 9700X. A pull request's other hosts didn't run.
+    failures += qualification_tests(RESULT_SUCCESS, RESULT_SKIPPED, RESULT_SUCCESS, EVENT_MERGE_GROUP) != RESULT_FAILURE;
+    failures += qualification_tests(RESULT_SUCCESS, RESULT_SUCCESS, RESULT_SKIPPED, EVENT_MERGE_GROUP) != RESULT_FAILURE;
+    failures += qualification_tests(RESULT_SUCCESS, RESULT_SUCCESS, RESULT_SKIPPED, EVENT_SCHEDULE) != RESULT_FAILURE;
+    failures += qualification_tests(RESULT_SUCCESS, RESULT_SUCCESS, RESULT_SUCCESS, EVENT_MERGE_GROUP) != RESULT_SUCCESS;
+    failures += qualification_tests(RESULT_SUCCESS, RESULT_SUCCESS, RESULT_SKIPPED, EVENT_PR) != RESULT_SUCCESS;
+    failures += qualification_tests(RESULT_SUCCESS, RESULT_SKIPPED, RESULT_SKIPPED, EVENT_PR) != RESULT_FAILURE;
+    failures += qualification_tests(RESULT_SUCCESS, RESULT_SUCCESS, RESULT_FAILURE, EVENT_PR) != RESULT_FAILURE;
+    failures += qualification_tests(RESULT_SKIPPED, RESULT_SKIPPED, RESULT_SKIPPED, EVENT_PR) != RESULT_SKIPPED;
     printf("qualification --self-test: %u checks, %u failures\n", checks, failures);
     return failures != 0;
 }
@@ -379,7 +400,7 @@ int main(int argc, char** argv)
             .size = qualification_result("SIZE_RESULT"),
             .hooks = qualification_result("DCO_RESULT"),
             .evidence = qualification_evidence(qualification_result("EVIDENCE_RESULT"), qualification_result("GLUE_RESULT"), qualification_selected("GLUE_SELECTED"), qualification_result("ANALYZER_RESULT"), qualification_result("PERFORMANCE_RESULT"), qualification_selected("PERFORMANCE_SELECTED"), event),
-            .tests = qualification_tests(qualification_result("TEST_RESULT"), qualification_result("WAVEFRONT_RESULT"), qualification_result("HOSTS_RESULT")),
+            .tests = qualification_tests(qualification_result("TEST_RESULT"), qualification_result("WAVEFRONT_RESULT"), qualification_result("HOSTS_RESULT"), event),
             .fuzz = qualification_result("FUZZ_RESULT"),
             .native = qualification_result("BENCHMARK_RESULT"),
             .coverage = qualification_result("COVERAGE_RESULT"),
@@ -396,7 +417,7 @@ int main(int argc, char** argv)
         }
         else if (passed && input.event == EVENT_PR)
         {
-            puts("Hosted correctness, the wavefront gates and Clang Static Analyzer passed. Pull requests don't use the 9700X (#2055): native correctness and measurements were NOT run here; they run on the merged first-parent state in the nightly window.");
+            puts("Hosted correctness, the wavefront gates and Clang Static Analyzer passed. Pull requests don't use the 9700X (#2055): native correctness and measurements were NOT run here; they run on the merged first-parent state in the nightly window. Nor did the AVX2 version's gates or the generated calls run: the merge queue's candidate runs them.");
         }
         else if (passed)
         {

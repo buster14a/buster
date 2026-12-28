@@ -19,6 +19,7 @@ int ba_va_end_index(int, ...);
 int ba_va_end_call(int, ...);
 int ba_va_end_comma(int, ...);
 int ba_va_end_plain(int, ...);
+long ba_lists(int n, ...);
 int ba_expect_postinc(int);
 int ba_expect_condition(int);
 int ba_expect_call(int, int);
@@ -117,6 +118,7 @@ int main(void)
     signed char c[4] = { 1, 2, -3, 4 };
     printf("va_end %d %d %d %d %d\n", ba_va_end_postinc(1, 4), ba_va_end_index(1, 5), ba_va_end_call(1, 6),
            ba_va_end_comma(1, 7), ba_va_end_plain(1, 8));
+    printf("lists %ld\n", ba_lists(2, 3, 4.5));
     printf("expect %d %d %d %d %d\n", ba_expect_postinc(10), ba_expect_postinc(1), ba_expect_condition(5),
            ba_expect_call(6, 7), ba_expect_deep(9, 2));
     printf("expect %d %d %ld %d %d %d\n", ba_expect_nested(8, 3), ba_expect_lvalues(p, &s, c),

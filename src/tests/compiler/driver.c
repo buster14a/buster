@@ -187,6 +187,62 @@ static int wf_generate_corpus(const char* out_path, uint64_t target_bytes)
     return result;
 }
 
+// A label in the pool that grows down has a zero before it, and both are above the pool that grows up, also where that is the last room there is
+// (#6555). What an earlier unit left below a label must not make it a library builtin's.
+static bool wf_test_pool_label(void)
+{
+    static const uint8_t label[] = "strlen";
+    static const uint8_t builtin[] = "__builtin_strlen";
+    static uint8_t pool[256];
+    const uint32_t cap = 64u;
+    const uint32_t len = (uint32_t)sizeof(label) - 1u;
+    WfEngine* const e = calloc(1u, sizeof(WfEngine));
+    bool ok = e != NULL;
+    if (ok)
+    {
+        e->str_pool = pool;
+        e->str_pool_cap = cap;
+        e->pipe_active = true;
+
+        // One byte too few: nothing is written and the unit fails.
+        memset(pool, 'x', sizeof(pool));
+        e->asm_str_top = cap + len + 1u;
+        ok = wf_pool_label_cold(e, label, len) == 0u && e->failed && e->asm_str_top == cap + len + 1u;
+        for (uint32_t i = 0u; i < sizeof(pool); i += 1u)
+        {
+            ok = ok && pool[i] == 'x';
+        }
+
+        // Exactly enough: the zero is the first byte above the other pool.
+        e->failed = false;
+        e->asm_str_top = cap + len + 2u;
+        ok = ok && wf_pool_label_cold(e, label, len) == cap + 1u && !e->failed && pool[cap - 1u] == 'x' && pool[cap] == 0u &&
+             memcmp(pool + cap + 1u, label, len + 1u) == 0 && pool[cap + len + 2u] == 'x';
+
+        // A builtin's name, the pool given back for the next unit, and a label whose place is the end of that name.
+        const uint32_t top = 200u;
+        e->asm_str_top = top;
+        const uint32_t first = wf_pool_label_cold(e, builtin, (uint32_t)sizeof(builtin) - 1u);
+        const WfObjSym from_builtin = { .name_off = first + 10u, .shndx = SHN_UNDEF };
+        ok = ok && first != 0u && wf_sym_is_builtin_use_cold(e, &from_builtin);
+        e->asm_str_top = top;
+        const uint32_t second = wf_pool_label_cold(e, label, len);
+        const WfObjSym from_label = { .name_off = second, .shndx = SHN_UNDEF };
+        ok = ok && second == first + 10u && !wf_sym_is_builtin_use_cold(e, &from_label);
+
+        // The next one ends where the zero is.
+        const uint32_t third = wf_pool_label_cold(e, builtin, (uint32_t)sizeof(builtin) - 1u);
+        const WfObjSym beside = { .name_off = third + 10u, .shndx = SHN_UNDEF };
+        ok = ok && third + (uint32_t)sizeof(builtin) == second && wf_sym_is_builtin_use_cold(e, &beside) && !wf_sym_is_builtin_use_cold(e, &from_label);
+        free(e);
+    }
+    if (!ok)
+    {
+        fprintf(stderr, "FAIL: a label in the pool that grows down\n");
+    }
+    return ok;
+}
+
 // The index folds four bytes together. Check the two masks against the scalar grammar for every byte in every lane.
 static bool wf_test_name_masks(void)
 {
@@ -1127,6 +1183,116 @@ static bool wf_test_dense_front_alloc_failures(void)
     return ok;
 }
 
+// Members behind _Atomic pointers (#5754), whose struct numbers stand for the pointers, while the compact tables of structs and members
+// grow (#5349) and where they can't. A number that no struct has is never followed.
+static bool wf_test_atomic_members(void)
+{
+    enum
+    {
+        STRUCTS = 320,
+        MEMBERS = 16,
+    };
+    bool ok = wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_MEDIUM_UNIT);
+    if (ok)
+    {
+        const uint32_t struct_cap = eng.struct_cap;
+        const uint32_t memb_mask = eng.memb_mask;
+        char* const dst = (char*)eng.src_arena;
+        const uint64_t cap = UINT64_C(1) << 20;
+        uint64_t pos = 0u;
+        bool fits = true;
+        // The first struct is used in front of all others, and again behind them.
+        for (uint32_t i = 0u; fits && i < STRUCTS; i += 1u)
+        {
+            fits = wf_test_medium_emit(dst, cap, &pos, "struct S%u { char pad[%u];", i, i + 1u);
+            for (uint32_t m = 0u; fits && m < MEMBERS; m += 1u)
+            {
+                fits = wf_test_medium_emit(dst, cap, &pos, " int m%u;", m);
+            }
+            fits = fits && wf_test_medium_emit(dst, cap, &pos, " }; struct S%u* _Atomic p%u; int first%u(void) { return p%u->m0 + (*p%u).m15; }\n", i, i, i, i, i);
+        }
+        fits = fits && wf_test_medium_emit(dst, cap, &pos, "int again(void) { return p0->m3 + (++p0)->m15 + p%u->m9; }\n", STRUCTS - 1u);
+        memset(eng.src_arena + pos, 0, BUSTER_WF_SRC_PAD);
+        eng.src = eng.src_arena;
+        eng.src_len = pos;
+        eng.src_mapped_len = 0u;
+        eng.src_arena_used = (uint32_t)(((pos + 4095u) & ~UINT64_C(4095)) + 4096u);
+        wf_init_src_frame_0(&eng, "<atomic_members>", pos);
+        const bool compiled = fits && wf_compile_memory(&eng, false);
+        const bool grew = eng.struct_cap > struct_cap && eng.memb_mask > memb_mask;
+        // Each pointer's number gives what its struct's does, as m9's offset says which one that is.
+        const uint32_t m9 = wf_intern_one(&eng, (const uint8_t*)"m9", 2u, NULL);
+        uint32_t right = 0u;
+        for (uint32_t sid = 1u; compiled && sid <= eng.struct_count; sid += 1u)
+        {
+            const uint32_t to = wf_atomic_pointee_sid(&eng, sid);
+            uint32_t fi = 0u;
+            uint32_t direct_fi = 0u;
+            const WfVal by_pointer = wf_member_lookup_l2_fi(&eng, (sid << 19) | m9, &fi);
+            right += to != 0u && by_pointer == wf_member_lookup_l2_fi(&eng, (to << 19) | m9, &direct_fi) && fi == direct_fi && fi != 0u &&
+                             by_pointer == wf_member_lookup_l2(&eng, (sid << 19) | m9)
+                         ? 1u
+                         : 0u;
+        }
+        // The entry behind the last one, which the table has room for, says that it stands for an atomic pointer to the first struct.
+        const uint32_t past = eng.struct_count + 1u;
+        bool held = past < eng.struct_cap;
+        if (held)
+        {
+            const WfStructInfo was = eng.structs[past];
+            eng.structs[past] = (WfStructInfo){ .vec_elem_ty = BUSTER_WF_TY_DEEP_POINTER | (1u << BUSTER_WF_TY_ID_SHIFT), .overlap_flags = BUSTER_WF_STRUCT_STANDS_IN, .complete = true };
+            const uint32_t behind = BUSTER_WF_TY_STRUCT | (past << BUSTER_WF_TY_ID_SHIFT);
+            held = wf_atomic_pointee_sid(&eng, past) == 0u && wf_atomic_pointee_sid(&eng, 0u) == 0u && wf_ty_fresh(&eng, behind) == behind;
+            eng.structs[past] = was;
+        }
+        ok = compiled && grew && right == STRUCTS && held;
+        if (!ok)
+        {
+            fprintf(stderr, "FAIL: wf_test_atomic_members: compiled=%d grew=%d right=%u held=%d past=%u of %u reason=%s\n", (int)compiled, (int)grew, right, (int)held, past,
+                    eng.struct_cap, eng.fail_reason != NULL ? eng.fail_reason : "none");
+        }
+        wf_engine_destroy(&eng);
+    }
+    else
+    {
+        fprintf(stderr, "FAIL: wf_test_atomic_members: no engine for the tables that grow\n");
+    }
+    const bool again = wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_MEDIUM_UNIT);
+    if (again)
+    {
+        // No room for a larger table: the last numbers are taken, and then the compile fails and 0 stands for nothing.
+        eng.use_dense_huge = false;
+        eng.slab.used = eng.slab.size;
+        const uint32_t room = eng.struct_cap - 1u - eng.struct_count;
+        uint32_t made = 0u;
+        uint32_t word = 0u;
+        for (uint32_t to = 1u; !eng.failed && to <= room + 1u; to += 1u)
+        {
+            word = wf_ty_atomic_pointer_cold(&eng, BUSTER_WF_TY_DEEP_POINTER | (to << BUSTER_WF_TY_ID_SHIFT)); // to the struct with this number
+            made += eng.failed ? 0u : 1u;
+        }
+        const uint32_t sid = (word & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+        const bool full = eng.failed && made == room && sid == 0u && eng.structs[0].overlap_flags == 0u && wf_atomic_pointee_sid(&eng, sid) == 0u;
+        ok = ok && full;
+        if (!full)
+        {
+            fprintf(stderr, "FAIL: wf_test_atomic_members, a full table: failed=%d made=%u of %u sid=%u reason=%s\n", (int)eng.failed, made, room, sid,
+                    eng.fail_reason != NULL ? eng.fail_reason : "none");
+        }
+        wf_engine_destroy(&eng);
+    }
+    else
+    {
+        fprintf(stderr, "FAIL: wf_test_atomic_members: no engine for the full table\n");
+        ok = false;
+    }
+    if (ok)
+    {
+        printf("wf_test_atomic_members: PASS (%u structs behind atomic pointers in tables that grow, a full table, and a number past the end)\n", (uint32_t)STRUCTS);
+    }
+    return ok;
+}
+
 // #6114: the notes of an initializer inside another one go when it ends, and the outer one's are all found again: under
 // the same list as the inner ones, when an inner one was about the same object, and at two depths.
 static bool wf_test_init_notes(void)
@@ -1544,6 +1710,155 @@ static bool wf_test_reloc_index(void)
     }
     return ok;
 }
+
+// Count the real reader's operations (#6582, #6585). The compiler can reuse its tile and its identifier
+// numbers in every one of these units. A label registers a name even in the unit with no jump.
+typedef enum
+{
+    WF_JUMP_TEST_UNUSED,
+    WF_JUMP_TEST_EXITS,
+    WF_JUMP_TEST_DISTINCT,
+    WF_JUMP_TEST_RANGE,
+    WF_JUMP_TEST_FORWARD,
+    WF_JUMP_TEST_LONG,
+    WF_JUMP_TEST_BACK,
+    WF_JUMP_TEST_COMPUTED,
+    WF_JUMP_TEST_COMMAS,
+} WfJumpTest;
+
+static bool wf_test_jump_text(char* dst, uint64_t cap, uint64_t* pos, WfJumpTest test, uint32_t n)
+{
+    bool ok = wf_test_medium_emit(dst, cap, pos, "int f(int x) {\n");
+    const bool lists = test >= WF_JUMP_TEST_FORWARD;
+    const bool long_list = test >= WF_JUMP_TEST_LONG;
+    const bool distinct = test == WF_JUMP_TEST_DISTINCT || test == WF_JUMP_TEST_RANGE;
+    const bool commas = test == WF_JUMP_TEST_COMMAS;
+    if (test == WF_JUMP_TEST_RANGE)
+    {
+        // An outside origin that goes just past these scopes forces a query on a proper subrange.
+        ok = ok && wf_test_medium_emit(dst, cap, pos, "if (x == 0) goto out; {\n");
+    }
+    const uint32_t labels = long_list ? 1u : test == WF_JUMP_TEST_FORWARD ? n / 4u : 0u;
+    for (uint32_t i = 0u; i < labels && ok; i += 1u)
+    {
+        ok = wf_test_medium_emit(dst, cap, pos, "L%u: ;\n", i);
+    }
+    const uint32_t decls = test == WF_JUMP_TEST_EXITS ? 1u : n;
+    for (uint32_t i = 0u; i < decls && ok; i += 1u)
+    {
+        if (commas)
+        {
+            ok = wf_test_medium_emit(dst, cap, pos, "%sa%u[8] = {%s}%s\n", i == 0u ? "int " : "", i, i + 1u < n ? "1" : "x", i + 1u < n ? "," : ";");
+        }
+        else
+        {
+            ok = wf_test_medium_emit(dst, cap, pos, lists ? "int a%u[8] = {x};\n" : "int a%u[x];\n", i);
+        }
+    }
+    if (long_list)
+    {
+        ok = ok && *pos + 65537u < cap;
+        if (ok)
+        {
+            memset(dst + *pos, ';', 65537u);
+            *pos += 65537u;
+        }
+        if (test != WF_JUMP_TEST_LONG)
+        {
+            ok = ok && wf_test_medium_emit(dst, cap, pos, "if (x == 1) goto %s;\n", test == WF_JUMP_TEST_COMPUTED ? "*&&L0" : "L0");
+        }
+    }
+    else if (test != WF_JUMP_TEST_UNUSED)
+    {
+        for (uint32_t i = 0u; i < n && ok; i += 1u)
+        {
+            ok = wf_test_medium_emit(dst, cap, pos, "if (x == %u) goto L%u;\n", i, distinct ? i : labels);
+        }
+    }
+    const uint32_t after = test == WF_JUMP_TEST_UNUSED || distinct ? n : long_list ? 0u : 1u;
+    for (uint32_t i = 0u; i < after && ok; i += 1u)
+    {
+        ok = wf_test_medium_emit(dst, cap, pos, "L%u: ;\n", i + labels);
+    }
+    return ok && wf_test_medium_emit(dst, cap, pos, "%sreturn x; }\n", test == WF_JUMP_TEST_RANGE ? "} out: " : "");
+}
+
+static bool wf_test_jump_work(void)
+{
+    static const struct
+    {
+        WfJumpTest test;
+        uint32_t n;
+    } cases[] = {
+        { WF_JUMP_TEST_UNUSED, 512u },
+        { WF_JUMP_TEST_EXITS, 1024u },
+        { WF_JUMP_TEST_EXITS, 4096u },
+        { WF_JUMP_TEST_DISTINCT, 128u },
+        { WF_JUMP_TEST_DISTINCT, 512u },
+        { WF_JUMP_TEST_RANGE, 127u },
+        { WF_JUMP_TEST_RANGE, 511u },
+        { WF_JUMP_TEST_FORWARD, 1024u },
+        // Same label and slot in both units. Only the first body has a jump back to it.
+        { WF_JUMP_TEST_BACK, 1u },
+        { WF_JUMP_TEST_LONG, 128u },
+        { WF_JUMP_TEST_COMPUTED, 1u },
+        { WF_JUMP_TEST_COMMAS, 512u },
+        { WF_JUMP_TEST_UNUSED, 64u },
+    };
+    bool ok = wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES);
+    const bool made = ok;
+    for (uint32_t u = 0u; u < sizeof(cases) / sizeof(cases[0]) && ok; u += 1u)
+    {
+        WfCensus census;
+        memset(&census, 0, sizeof(census));
+        if (u != 0u)
+        {
+            wf_engine_reset_warm(&eng);
+        }
+        const WfJumpTest test = cases[u].test;
+        const uint32_t n = cases[u].n;
+        uint64_t pos = 0u;
+        ok = wf_test_jump_text((char*)eng.src_arena, BUSTER_WF_VFS_ARENA_BASE - 8192u, &pos, test, n);
+        memset(eng.src_arena + pos, 0, BUSTER_WF_SRC_PAD);
+        eng.src = eng.src_arena;
+        eng.src_len = pos;
+        eng.src_mapped_len = 0u;
+        eng.src_arena_used = (uint32_t)(((pos + 4095u) & ~UINT64_C(4095)) + 4096u);
+        eng.census = &census;
+        wf_init_src_frame_0(&eng, "<jump_work>", pos);
+        ok = ok && wf_compile_memory(&eng, false);
+        const uint64_t copies = test >= WF_JUMP_TEST_BACK ? 1u : 0u;
+        const bool extra = test == WF_JUMP_TEST_RANGE || test == WF_JUMP_TEST_COMPUTED;
+        const uint64_t origins = test == WF_JUMP_TEST_UNUSED || test == WF_JUMP_TEST_LONG ? 0u : test == WF_JUMP_TEST_COMMAS ? 1u : n + (extra ? 1u : 0u);
+        const bool grammar = test == WF_JUMP_TEST_EXITS || test == WF_JUMP_TEST_DISTINCT || test == WF_JUMP_TEST_RANGE;
+        // One 64-token walk at most, one grammar walk for VM with jumps, and at most logarithmic queries.
+        const uint64_t tokens = eng.stats.total_tokens;
+        ok = ok && census.jump_origins == origins && census.jump_windows <= (tokens + 63u) / 64u &&
+             (census.jump_grammar != 0u) == grammar && census.jump_grammar <= tokens && census.jump_scope_tokens <= tokens &&
+             (census.jump_scope_tokens != 0u) == (test == WF_JUMP_TEST_RANGE) && census.jump_names <= 10u * n &&
+             census.jump_steps <= (test == WF_JUMP_TEST_RANGE ? 48u : test == WF_JUMP_TEST_DISTINCT ? 12u : 4u) * n &&
+             (test != WF_JUMP_TEST_COMMAS || census.jump_steps == n) && census.jump_lists == (test >= WF_JUMP_TEST_FORWARD ? n : 0u) && census.jump_copies == copies;
+        if (!ok)
+        {
+            fprintf(stderr, "FAIL: jump work unit %u (%s), %llu tokens, %llu windows, %llu origins, %llu names, %llu grammar, %llu scopes, %llu steps, %llu lists, %llu copies\n",
+                    u, eng.fail_reason != NULL ? eng.fail_reason : "compiled", (unsigned long long)tokens, (unsigned long long)census.jump_windows,
+                    (unsigned long long)census.jump_origins, (unsigned long long)census.jump_names, (unsigned long long)census.jump_grammar,
+                    (unsigned long long)census.jump_scope_tokens, (unsigned long long)census.jump_steps, (unsigned long long)census.jump_lists,
+                    (unsigned long long)census.jump_copies);
+        }
+        eng.census = NULL;
+        wf_census_release_cold(&census);
+    }
+    if (made)
+    {
+        wf_engine_destroy(&eng);
+    }
+    if (ok)
+    {
+        printf("wf_test_jump_work: PASS (scope, exit and aggregate work bounds across reused tiles)\n");
+    }
+    return ok;
+}
 #endif
 
 // #6008, #6202: compiles count declarations whose types all differ, and one more of the last one's type. The unit has to
@@ -1554,6 +1869,7 @@ typedef enum
     WF_TEST_DEEP_PARAMS,    // pointers to functions with a six-pointer parameter
     WF_TEST_FUNCTION_TYPES, // pointers to functions with two three-pointer parameters
     WF_TEST_ENUMS,          // each with a row, its number
+    WF_TEST_ATOMIC_POINTERS, // to structs, two struct numbers each: the struct's and the one that stands for it (#5754)
 } WfTestTypes;
 
 // The rows of the types that are read in front of and behind six stars, for the count combinations of qualifiers from first
@@ -1582,7 +1898,7 @@ static uint32_t wf_test_deep_rows(uint32_t first, uint32_t count)
 
 static bool wf_test_qualified_types(WfTestTypes kind, uint32_t count, const char* reason)
 {
-    static const char* const names[4] = { "deep types", "deep parameters", "function types", "enums" };
+    static const char* const names[] = { "deep types", "deep parameters", "function types", "enums", "atomic pointers" };
     static const char* const quals[4] = { "", "const ", "volatile ", "const volatile " };
     bool ok = false;
     if (wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES))
@@ -1591,7 +1907,8 @@ static bool wf_test_qualified_types(WfTestTypes kind, uint32_t count, const char
         const uint32_t first = kind == WF_TEST_DEEP_TYPES ? 64u : (kind == WF_TEST_DEEP_PARAMS ? 1u : 0u);
         char* const dst = (char*)eng.src_arena;
         uint64_t pos = 0u;
-        bool fits = true;
+        // One struct more moves the end of the table from a pair's last pointer to in front of it.
+        bool fits = kind != WF_TEST_ATOMIC_POINTERS || reason == NULL || wf_test_medium_emit(dst, cap, &pos, "struct odd;\n");
         for (uint32_t i = 0u; fits && i <= count; i += 1u)
         {
             // Two bits a level, from the first one behind the type on, not all 0 from the fourth on for a deep type.
@@ -1605,6 +1922,10 @@ static bool wf_test_qualified_types(WfTestTypes kind, uint32_t count, const char
             if (kind == WF_TEST_ENUMS)
             {
                 fits = i < count ? wf_test_medium_emit(dst, cap, &pos, "enum e%u { c%u };\n", i, i) : wf_test_medium_emit(dst, cap, &pos, "extern enum e%u t;\n", type);
+            }
+            else if (kind == WF_TEST_ATOMIC_POINTERS)
+            {
+                fits = wf_test_medium_emit(dst, cap, &pos, "struct s%u; extern struct s%u* _Atomic t%u;\n", type, type, i);
             }
             else if (kind == WF_TEST_DEEP_PARAMS)
             {
@@ -1628,10 +1949,11 @@ static bool wf_test_qualified_types(WfTestTypes kind, uint32_t count, const char
         wf_init_src_frame_0(&eng, "<qualified_types>", pos);
         const bool compiled = wf_compile_memory(&eng, false);
         // The function types' table starts with va_list's.
-        const uint32_t entries = kind == WF_TEST_FUNCTION_TYPES ? eng.arr_count - 1u : eng.type_row_count;
+        const uint32_t entries = kind == WF_TEST_FUNCTION_TYPES ? eng.arr_count - 1u : kind == WF_TEST_ATOMIC_POINTERS ? eng.stand_in_count : eng.type_row_count;
         const uint32_t expected = kind == WF_TEST_DEEP_TYPES || kind == WF_TEST_DEEP_PARAMS ? wf_test_deep_rows(first, count) : count;
         const char* const why = eng.fail_reason != NULL ? eng.fail_reason : "none";
         ok = fits && (reason == NULL ? compiled && entries == expected : !compiled && strstr(why, reason) != NULL);
+        ok = ok && eng.structs[0].overlap_flags == 0u; // number 0 stands for no struct, in a full table too
         if (ok)
         {
             printf("wf_test_qualified_types: %u %s, %u entries, %s\n", count, names[kind], entries, compiled ? "compiled" : why);
@@ -1653,6 +1975,8 @@ static bool wf_test_qualified_type_tables(void)
            wf_test_qualified_types(WF_TEST_DEEP_PARAMS, 2045u, NULL) &&
            wf_test_qualified_types(WF_TEST_ENUMS, BUSTER_WF_MAX_TYPE_ROWS - 1u, NULL) &&
            wf_test_qualified_types(WF_TEST_ENUMS, BUSTER_WF_MAX_TYPE_ROWS, "more than 16383 enumerated") &&
+           wf_test_qualified_types(WF_TEST_ATOMIC_POINTERS, (BUSTER_WF_MAX_STRUCTS - 2u) / 2u, NULL) &&
+           wf_test_qualified_types(WF_TEST_ATOMIC_POINTERS, (BUSTER_WF_MAX_STRUCTS - 2u) / 2u, "struct table capacity exceeded") &&
            wf_test_qualified_types(WF_TEST_FUNCTION_TYPES, 2045u, NULL) &&
            wf_test_qualified_types(WF_TEST_FUNCTION_TYPES, 2046u, "function type table capacity exceeded");
 }
@@ -2210,7 +2534,7 @@ static bool wf_test_census_skip(void)
             "int f(void)\n"
             "{\n"
             "    ;\n"
-            "    __extension__ ;\n"
+            "    __extension__ f(); ;\n"
             "    _Static_assert(1, \"ok\");\n"
             "    ((void)(0));\n"
             "    return 0;\n"
@@ -2844,7 +3168,7 @@ static int wf_run_oracle_test(void)
                                         }
                                         if (!done)
                                         {
-                                            if (!wf_test_name_masks() || !wf_test_line_cache_order())
+                                            if (!wf_test_name_masks() || !wf_test_pool_label() || !wf_test_line_cache_order())
                                             {
                                                 result = 1;
                                                 done = true;
@@ -2895,7 +3219,7 @@ static int wf_run_oracle_test(void)
 #if BUSTER_WF_ENABLE_TRACE
                                         if (!done)
                                         {
-                                            if (!wf_test_literal_relocs() || !wf_test_replaced_values() || !wf_test_reloc_index())
+                                            if (!wf_test_literal_relocs() || !wf_test_replaced_values() || !wf_test_reloc_index() || !wf_test_jump_work())
                                             {
                                                 result = 1;
                                                 done = true;
@@ -2904,7 +3228,7 @@ static int wf_run_oracle_test(void)
 #endif
                                         if (!done)
                                         {
-                                            if (!wf_test_medium_compact_growth() || !wf_test_dense_front_alloc_failures())
+                                            if (!wf_test_medium_compact_growth() || !wf_test_dense_front_alloc_failures() || !wf_test_atomic_members())
                                             {
                                                 result = 1;
                                                 done = true;
@@ -5940,6 +6264,19 @@ int main(int argc, char** argv)
                                                             else if (strcmp(a, "--no-write") == 0)
                                                             {
                                                                 no_write = true;
+                                                            }
+                                                            else if (strcmp(a, "--no-trigraph-memory") == 0)
+                                                            {
+#if BUSTER_WF_ENABLE_TRACE
+                                                                wf_test_no_trigraph_memory = true;
+#endif
+                                                            }
+                                                            else if (strcmp(a, "--short-read") == 0 && i + 1 < argc)
+                                                            {
+                                                                i += 1;
+#if BUSTER_WF_ENABLE_TRACE
+                                                                wf_test_short_read = (uint32_t)strtoul(argv[i], NULL, 10);
+#endif
                                                             }
                                                             else if (strcmp(a, "--short-write") == 0 && i + 1 < argc)
                                                             {

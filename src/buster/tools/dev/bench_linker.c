@@ -2313,23 +2313,50 @@ static int linker_compare_outputs(const char* built, const char* comparison)
     return told && different == 0u && stranger == NULL ? 0 : 1;
 }
 
+// About how many seconds of the machine the comparison still takes, and 0 if nothing is left: the holds that every row has, and for one
+// that needs more the rest of the second look.
+static double linker_left(const char* directory, const LinkerSettings* settings)
+{
+    double left = 0.0;
+    for (uint32_t which = 0u; which < BUSTER_LINKER_ROWS; which += 1u)
+    {
+        uint32_t timed = 0u;
+        while (linker_row_wanted(settings, which) && timed < BUSTER_LINKER_TRIES && linker_complete(directory, settings, (LinkerCell){ .row = which, .attempt = timed }))
+        {
+            timed += 1u;
+        }
+        uint32_t wanted = linker_row_wanted(settings, which) ? BUSTER_LINKER_HOLDS : 0u;
+        if (wanted != 0u && timed >= BUSTER_LINKER_HOLDS && timed < BUSTER_LINKER_TRIES)
+        {
+            LinkerRow* row = linker_row_until(directory, settings, which, BUSTER_LINKER_HOLDS);
+            wanted = linker_goes_on(settings, row) ? BUSTER_LINKER_TRIES : wanted;
+            free(row);
+        }
+        left += wanted > timed ? 1e-9 * (double)linker_cell_ns(which) * (wanted - timed) : 0.0;
+    }
+    return left;
+}
+
 static int linker_run(const char* directory, const char* self)
 {
     LinkerSettings settings = linker_settings(wfs_plain(directory));
     wfs_prepare_run(directory);
     const unsigned pause = (unsigned)atoi(wfb_corpora_setting("BUSTER_SWEEP_PAUSE", "30"));
+    WflLine line = wfs_join_line(directory, self);
     int failures = 0;
-    while (failures < 3 && linker_next(directory, &settings).left)
+    double left = linker_left(directory, &settings);
+    while (failures < 3 && left > 0.0)
     {
-        const int status = wfs_take_hold(directory, self, "--linker");
+        const int status = wfs_turn(&line, "--linker", left);
         failures = status == 0 ? 0 : failures + 1;
         linker_take_inputs(&settings, directory);
-        if (linker_next(directory, &settings).left)
+        left = linker_left(directory, &settings);
+        if (status != 0 && failures < 3 && left > 0.0)
         {
-            // Others wait for the lock too.
             sleep(pause);
         }
     }
+    wfl_leave(&line);
     printf("linker: %s\n", failures < 3 ? "finished" : "stopped after three holds that failed");
     return failures < 3 ? 0 : 1;
 }
@@ -2805,7 +2832,7 @@ static bool linker_test_samples(const char* work, const LinkerSettings* settings
 static bool linker_test_next(const char* work, const LinkerSettings* settings, const char* name)
 {
     const LinkerCell next = linker_next(work, settings);
-    const bool right = next.left ? strcmp(linker_cell_name(next), name) == 0 : name[0] == '\0';
+    const bool right = (next.left ? strcmp(linker_cell_name(next), name) == 0 : name[0] == '\0') && (linker_left(work, settings) > 0.0) == next.left;
     if (!right)
     {
         fprintf(stderr, "wf_bench --self-test FAIL: --linker times %s next, not '%s'\n", next.left ? linker_cell_name(next) : "nothing", name);

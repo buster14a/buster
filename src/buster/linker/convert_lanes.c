@@ -1113,6 +1113,7 @@ static void foreign_link_relocations_lanes(ForeignLinkLanes* state)
                 any_gap = any_gap || task->fixup_actual != task->fixup_count;
                 any_wide = any_wide || task->wide_actual != 0;
             }
+            output->has_none = any_gap;
             uint64_t* new_begins = 0;
             if (any_gap && foreign_link_find_orphans(build))
             {

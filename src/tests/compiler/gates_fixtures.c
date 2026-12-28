@@ -212,6 +212,7 @@ enum WfFxView
     WF_FX_OBJECTS,    // the same without functions: size, type, binding, visibility, defined or not, name
     WF_FX_SECTIONS,   // sections.c's own: name, type, flags
     WF_FX_TEXT_ALIGN, // .text's alignment
+    WF_FX_ZERO_SIZES, // the sizes of .bss and .tbss, where the object has them
     WF_FX_FUNCTIONS,  // fn_align.c's functions in an executable: start and end address
     WF_FX_KINDS,      // every symbol but sections' and files': name, and nm's letter for its section and binding
     WF_FX_SIZES,      // every defined symbol but sections', files' and .L ones: name, size
@@ -444,7 +445,7 @@ static void wf_fx_view_file(WfFxLines* lines, WfFxView view, const uint8_t* file
     for (uint32_t s = 0u; s < header.e_shnum && lines->ok; s += 1u)
     {
         const Elf64_Shdr* const section = &sections[s];
-        if (view == WF_FX_SECTIONS || view == WF_FX_TEXT_ALIGN)
+        if (view == WF_FX_SECTIONS || view == WF_FX_TEXT_ALIGN || view == WF_FX_ZERO_SIZES)
         {
             const char* const name = wf_fx_string(file, size, &sections[header.e_shstrndx], section->sh_name);
             if (name == NULL)
@@ -458,6 +459,10 @@ static void wf_fx_view_file(WfFxLines* lines, WfFxView view, const uint8_t* file
             else if (view == WF_FX_TEXT_ALIGN && strcmp(name, ".text") == 0)
             {
                 wf_fx_add(lines, "%" PRIu64, (uint64_t)section->sh_addralign);
+            }
+            else if (view == WF_FX_ZERO_SIZES && (strcmp(name, ".bss") == 0 || strcmp(name, ".tbss") == 0))
+            {
+                wf_fx_add(lines, "%s %" PRIu64, name, (uint64_t)section->sh_size);
             }
         }
         else if (view == WF_FX_RELOCATIONS || view == WF_FX_TABLE)
@@ -1591,6 +1596,16 @@ static const WfFxUnit wf_fx_diagnostics[] = {
     { "arith_ok", NULL, "double f(double a, int b) { return a * b + a / b - (a < b); }" },
     { "deref_int", "indirection requires a pointer operand", "int main(void) { int a = 1; return *a; }" },
     { "deref_ok", NULL, "int g(int);\nint f(int *p, int a[3]) { int (*fp)(int) = g; return *p + *a + (*fp)(1) + (*g)(2); }" },
+    // One operand of a subscript is a pointer, and a vector stands in front of the brackets alone (#6062).
+    { "sub_vec_read", "subscripted value is not an array, pointer or vector", "typedef int I4 __attribute__((vector_size(16)));\nint f(int i) { I4 v = { 1 }; return i[v]; }" },
+    { "sub_vec_write", "subscripted value is not an array, pointer or vector", "typedef int I4 __attribute__((vector_size(16)));\nint f(int i) { I4 v = { 1 }; i[v] = 1; return v[0]; }" },
+    { "sub_vec_addr", "subscripted value is not an array, pointer or vector", "typedef int I4 __attribute__((vector_size(16)));\nint f(int i) { I4 v = { 1 }; return *&i[v]; }" },
+    { "sub_vec_sizeof", "subscripted value is not an array, pointer or vector", "typedef int I4 __attribute__((vector_size(16)));\nint x = sizeof(2[(I4){ 1 }]);" },
+    { "sub_vec_typeof", "subscripted value is not an array, pointer or vector", "typedef int I4 __attribute__((vector_size(16)));\nint f(int i, I4 v) { __typeof__(i[v]) r = 0; return r; }" },
+    { "sub_int", "subscripted value is not an array, pointer or vector", "typedef int I4 __attribute__((vector_size(16)));\nint f(int i, int j) { return i[j]; }" },
+    { "sub_float", "subscripted value is not an array, pointer or vector", "typedef int I4 __attribute__((vector_size(16)));\nint f(double i, I4 v) { return i[v]; }" },
+    { "sub_ok", NULL, "typedef int I4 __attribute__((vector_size(16)));\nint g[2][3];\nint f(int i, int *p, I4 v) { __typeof__(i[p]) r = i[p]; r += v[i] + i[g][2] + 2[i[g]] + i[\"abc\"] + (int)sizeof(i[g]); i[p] = v[2]; return r + *&i[p]; }" },
+    { "sub_atomic_ok", NULL, "int g[4];\n_Atomic(int *) a = g;\nint f(int i) { i[a] += 1; return a[i] + i[a] + (int)sizeof(i[a]); }" },
     { "call_int", "called object is not a function or function pointer", "int main(void) { int a = 1; return a(2); }" },
     { "call_ok", NULL, "int f(int (*t[2])(int), int (*fp)(int)) { return t[1](3) + fp(4); }" },
     { "struct_to_int", "a struct or union value cannot be converted to a scalar type", "struct s { int a; };\nint main(void) { struct s v = { 1 }; int x = v; return x; }" },
@@ -1618,6 +1633,19 @@ static const WfFxUnit wf_fx_diagnostics[] = {
     { "line_expr", ":2: error: expected ';' after an expression", "int f(void) {\n  return 0\n}" },
     { "line_paren", ":4: error: a '(' is never closed", "int f(void) {\n  int x = (1 +\n           2);\n  return (x + 2;\n}" },
     { "line_label", ":2: error: use of undeclared label 'target'", "void bad(void) {\n  goto target;\n}" },
+    // Both ends of the origin range, a for-header and a case behind a nested switch (#6582).
+    { "line_jump_first", ":4: error: a jump into the scope of a variably modified declaration", "void f(int n) {\n  if (n) goto again;\n  int (*p)[n];\nagain: ;\n  if (!n) goto again;\n}" },
+    { "line_jump_last", ":7: error: a jump into the scope of a variably modified declaration", "void f(int n) {\n  {\n    int a[n];\n    if (n) goto again;\n  again: ;\n  }\n  goto again;\n}" },
+    { "line_jump_for", ":4: error: a jump into the scope of a variably modified declaration", "void f(int n) {\n  for (int a[n], b[n], i=0; i<n; ++i)\n    if (i) a[0]=i; else L: ;\n  goto L;\n}" },
+    { "line_jump_switch", ":6: error: a jump into the scope of a variably modified declaration", "void f(int n) {\n  switch (n) {\n  case 1: ;\n    typedef int A[n];\n    switch (n) { case 2: ; }\n  default: ;\n  }\n}" },
+    // The later switch has 513 nested conditions. Caching its extent must not diagnose that before the illegal goto.
+    { "line_jump_order", ":7: error: a jump into the scope of a variably modified declaration",
+      "#define I if(n)\n#define E I I I I I I I I\n#define S E E E E E E E E\n"
+      "void f(int n) {\n  if (n) goto L;\n  int a[n];\nL: ;\n  switch (n) case 1: S S S S S S S S I ;\n}" },
+    { "line_jump_duplicate", ":4: error: redefinition of label 'target'", "void f(int n) {\n  if (n) goto target;\ntarget: ;\ntarget: ;\n}" },
+    { "line_jump_indirect", ":5: error: redefinition of label 'L'",
+      "int f(int k, int n) {\n void *p = &&L;\n { int a[n]; if(k) goto *p;\n   L: k++; }\n L: return k;\n}" },
+    { "line_jump_missing", ":3: error: use of undeclared label 'missing'", "void good(void) { goto target; target: ; }\nvoid bad(void) {\n  goto missing;\n  goto absent;\n}" },
     // The first probe cuts good before its label, so it too reports an undeclared target.
     { "line_forward_label", ":11: error: use of undeclared label 'target'", "void good(void) {\n  goto target;\n\n\n\n\n\n target: return;\n}\nvoid bad(void) {\n  goto target;\n}" },
     { "missing_semi_stmt", "expected ';' after an expression", "int g(int);\nint main(void) { int x = 0; x = g(1) g(2); return x; }" },
@@ -2287,6 +2315,17 @@ static const WfFxBatch wf_fx_batches[] = {
         .unit_count = 9u,
         .units = { "u1.c", "u2.c", "u3.c", "u4.c", "u5.c", "u6.c", "u7.c", "u8.c", "u9.c" },
     },
+    // Plans with a paste in a call's argument (#6207), which later units take from the batch's templates with the paste's marks and
+    // its hidden names. u1.c has no macro like SPLIT, whose parentheses don't match, some units behind it do, and u4.c and u6.c
+    // define the pasted names otherwise. Each unit asserts its values.
+    {
+        .name = "paste",
+        .no_pool = true,
+        .reverse = true,
+        .both_drivers = true,
+        .unit_count = 6u,
+        .units = { "u1.c", "u2.c", "u3.c", "u4.c", "u5.c", "u6.c" },
+    },
     // Baked header-segment replay and validation bitmask regression (#5272 Phase 1 + #5273 Ideas 1 & 2): exercises
     // contiguous full-run (>32 macros) and multi-run vector copy, bitmask-AND overlap fallback, has_pdep ident_mac_ver
     // bumping, k0/k1/k2 and multi-word must_not_be_macro pass/fail on both seg 0 (wf_hdr_try_match_cold) and seg >= 1
@@ -2335,6 +2374,16 @@ static const WfFxBatch wf_fx_batches[] = {
         .object_text = "rows right",
         .unit_count = 10u,
         .units = { "u1.c", "u2.c", "u3.c", "u4.c", "u5.c", "u6.c", "u7.c", "u8.c", "u9.c", "u10.c" },
+    },
+    // What objects ask for with `aligned` (#6063) stands beside their visibility: a unit that raises the headers' leaves them as they were.
+    {
+        .name = "aligns",
+        .no_pool = true,
+        .reverse = true,
+        .restores = true,
+        .object_text = "aligns right",
+        .unit_count = 4u,
+        .units = { "u1.c", "u2.c", "u3.c", "u4.c" },
     },
     // Code that can't run (#6319): a symbol that it alone names is taken back, and that alone mustn't keep the next unit from
     // taking over the headers' state.
@@ -2531,6 +2580,78 @@ static void wf_fx_preamble_links(WfFx* fx)
     if (wf_fx_need(fx, ok ? 0 : 1, "writing links/"))
     {
         wf_fx_batch(fx, &group);
+    }
+}
+
+// The marks of `used` in a header stay with the units that include it (#6580). Between those, units give the same names no mark, and
+// each has marks of its own.
+static void wf_fx_preamble_used(WfFx* fx)
+{
+    static const WfFxBatch group = {
+        .name = "used",
+        .written = true,
+        .no_pool = true,
+        .reverse = true,
+        .restores = true,
+        .unit_count = 6u,
+        .units = { "m0.c", "p1.c", "m2.c", "m3.c", "p4.c", "m5.c" },
+    };
+    char path[BUSTER_WF_FX_PATH], object[BUSTER_WF_FX_PATH];
+    wf_fx_out(fx, path, "used");
+    bool ok = wf_mkdir_p(path);
+    for (uint32_t marked = 0u; marked < 2u && ok; marked += 1u)
+    {
+        wf_fx_out(fx, path, "used/%s", marked != 0u ? "m.h" : "p.h");
+        FILE* const fp = fopen(path, "wb");
+        ok = fp != NULL;
+        for (uint32_t i = 0u; i < 200u && ok; i += 1u)
+        {
+            fprintf(fp, "typedef struct us_%u { int a, b[%u]; } us_%u;\n", i, i + 1u, i);
+        }
+        for (uint32_t i = 0u; i < 80u && ok; i += 1u)
+        {
+            // Of the marked ones, half have the mark apart from the definition.
+            const char* const mark = marked != 0u ? "__attribute__((used)) " : "";
+            fprintf(fp, "static inline %sint header_%u(void);\nstatic inline %sint header_%u(void) { return %u; }\n", (i & 1u) != 0u ? mark : "", i, (i & 1u) != 0u ? "" : mark, i, i);
+        }
+        ok = ok && fclose(fp) == 0;
+    }
+    for (uint32_t u = 0u; u < group.unit_count && ok; u += 1u)
+    {
+        wf_fx_out(fx, path, "used/%s", group.units[u]);
+        FILE* const fp = fopen(path, "wb");
+        ok = fp != NULL;
+        if (ok)
+        {
+            fprintf(fp, "#include \"%c.h\"\n", group.units[u][0]);
+        }
+        for (uint32_t i = 0u; i < 40u && ok; i += 1u)
+        {
+            fprintf(fp, "static inline %sint own_%u(void) { return %u; }\n", (i + u) % 3u == 0u ? "__attribute__((used)) " : "", i, i);
+        }
+        ok = ok && fprintf(fp, "int unit_%u(void) { return header_%u(); }\n", u, u) > 0;
+        ok = fp != NULL && fclose(fp) == 0 && ok;
+    }
+    if (wf_fx_need(fx, ok ? 0 : 1, "writing used/"))
+    {
+        wf_fx_batch(fx, &group);
+        for (uint32_t u = 0u; u < 2u; u += 1u)
+        {
+            wf_fx_out(fx, object, "used/batch/%c%u.o", u == 0u ? 'm' : 'p', u);
+            WfFxLines names = wf_fx_view(object, WF_FX_NAMES);
+            uint32_t header = 0u;
+            uint32_t own = 0u;
+            for (uint32_t i = 0u; i < names.count; i += 1u)
+            {
+                header += strstr(names.line[i], " header_") != NULL ? 1u : 0u;
+                own += strstr(names.line[i], " own_") != NULL ? 1u : 0u;
+            }
+            wf_fx_free(&names);
+            if (header != (u == 0u ? 80u : 1u) || own != (u == 0u ? 14u : 13u))
+            {
+                wf_fx_fail(fx, "preamble used: %s has %u functions of the header and %u of its own", object, header, own);
+            }
+        }
     }
 }
 
@@ -3491,6 +3612,7 @@ static void wf_fx_preamble(WfFx* fx)
     wf_fx_preamble_neighbours(fx);
     wf_fx_preamble_bodies(fx);
     wf_fx_preamble_links(fx);
+        wf_fx_preamble_used(fx);
         wf_fx_preamble_breaker(fx);
         wf_fx_preamble_stray(fx);
         wf_fx_preamble_bucket(fx);

@@ -523,19 +523,32 @@ static bool diff_inline_all(const DiffCfg* cfg, const char* path, bool needed)
     return ok;
 }
 
-// The last line of LOG that says something, for a report.
-static void diff_last_line(const char* log, char* out, size_t cap)
+// The last nonempty line of LOG. For --known, remove the driver's "(UNIT): " or "UNIT:LINE: error: " prefix.
+// The source path changes between runs. Only look for a location on a compiler refusal for that exact file.
+static void diff_last_line(const char* log, const char* unit, char* out, size_t cap)
 {
-    char line[512];
+    char line[PATH_MAX + 512];
+    const size_t path = unit != NULL ? strlen(unit) : 0u;
     FILE* const file = fopen(log, "r");
     out[0] = '\0';
     while (file != NULL && fgets(line, sizeof(line), file) != NULL)
     {
         line[strcspn(line, "\n")] = '\0';
-        const char* const message = strstr(line, "): ");
         if (line[0] != '\0')
         {
-            snprintf(out, cap, "%.150s", message != NULL ? message + 3 : line);
+            const char* const end = strstr(line, "): ");
+            const char* reason = end != NULL ? end + 3 : line;
+            if (path != 0u && strncmp(line, unit, path) == 0 && line[path] == ':')
+            {
+                static const char marker[] = ": error: ";
+                const char* const number = line + path + 1u;
+                const size_t digits = strspn(number, "0123456789");
+                if (digits != 0u && strncmp(number + digits, marker, sizeof(marker) - 1u) == 0)
+                {
+                    reason = number + digits + sizeof(marker) - 1u;
+                }
+            }
+            snprintf(out, cap, "%.150s", reason);
         }
     }
     if (file != NULL)
@@ -623,7 +636,7 @@ static DiffVerdict diff_answers(const DiffCfg* cfg, const char* object, const ch
     DiffVerdict verdict = DIFF_REFUSED;
     if (!diff_link(cfg, object, exe, log))
     {
-        diff_last_line(log, reason, cap);
+        diff_last_line(log, NULL, reason, cap);
     }
     else
     {
@@ -671,7 +684,7 @@ static void diff_judge(const DiffCfg* cfg, const char* unit, const char* dir, Di
         if (diff_exec(argv, NULL, log, NULL, BUSTER_DIFF_COMPILE_SECONDS) != 0)
         {
             result->verdict[DIFF_O0] = DIFF_REFUSED;
-            diff_last_line(log, result->reason[DIFF_O0], sizeof(result->reason[DIFF_O0]));
+            diff_last_line(log, unit, result->reason[DIFF_O0], sizeof(result->reason[DIFF_O0]));
         }
         else
         {
@@ -692,7 +705,7 @@ static void diff_judge(const DiffCfg* cfg, const char* unit, const char* dir, Di
         if (compiled != 0)
         {
             result->verdict[c] = DIFF_REFUSED;
-            diff_last_line(log, result->reason[c], sizeof(result->reason[c]));
+            diff_last_line(log, unit, result->reason[c], sizeof(result->reason[c]));
         }
         else if (same < c)
         {
@@ -1191,6 +1204,8 @@ struct DiffCheck
 #define BUSTER_DIFF_ENDLESS "int main(void)\n{\n    volatile int x = 1;\n    while (x)\n    {\n    }\n    return 0;\n}\n"
 // B1 lowers no inline assembly, so `g` takes -O0's code.
 #define BUSTER_DIFF_REFUSED "int g(int x) { __asm__(\"mfence\"); return x; }\nint main(void) { return g(0); }\n"
+// The same 2 GiB limit as in yarpgen_known.tsv. The declaration leaves clang's executable small.
+#define BUSTER_DIFF_BIG "extern int a[536870912];\nint main(void) { return 0; }\n"
 #define BUSTER_DIFF_FUNC "#include \"init.h\"\nvoid f0(int x) { total = x * 3 + 0x5a5a0000; }\n"
 #define BUSTER_DIFF_KEPT "#include \"init.h\"\n__attribute__((noinline)) void f0(int x) { total = x * 3 + 0x5a5a0000; }\n"
 #define BUSTER_DIFF_LISTED(result) "unit.c\tO1\t" result "\t#1\nunit.c\tO2\t" result "\t#1\nunit.c\tO3\t" result "\t#1\n"
@@ -1224,6 +1239,10 @@ static const DiffCheck diff_checks[] = {
     { "a known failure of a program that the run doesn't have", NULL, NULL, 0u, BUSTER_DIFF_PLAIN, "gone.c\tO2\twrong: it prints\t#1\n", 1, "FAIL gone.c: O2 is not in this run, and " },
     { "a list with a line that names no issue", NULL, NULL, 0u, BUSTER_DIFF_PLAIN, "unit.c\tO2\twrong\n", 1, "no `CASE TAB COMPILER TAB RESULT TAB ISSUE`" },
     { "a function that takes -O0's code", NULL, NULL, 0u, BUSTER_DIFF_REFUSED, NULL, 1, "O2 is refused: --opt-strict: 'g' can't be optimized: inline assembly" },
+    { "a known refusal with a source location", NULL, NULL, 0u, BUSTER_DIFF_BIG, BUSTER_DIFF_LISTED("refused: type or object size reaches 2^31 bytes"), 1,
+      "3 known failures, 0 new, 0 listed that didn't happen" },
+    { "a different refusal at the same location", NULL, NULL, 0u, BUSTER_DIFF_BIG, BUSTER_DIFF_LISTED("refused: array dimension reaches 2^31"), 1,
+      "O2 is refused: type or object size reaches 2^31 bytes, and " },
     { "a program that doesn't end", NULL, NULL, 0u, BUSTER_DIFF_ENDLESS, NULL, 1,
       "1 programs, 0 compared with clang's answers, 1 left out: no end in time" },
     { "a program that is slow without optimization, but not too slow", NULL, NULL, 0u, BUSTER_DIFF_WAITS(BUSTER_DIFF_CLANG_O0, "4"), NULL, 0, "O2: 1 right, 0 wrong, 0 refused" },
