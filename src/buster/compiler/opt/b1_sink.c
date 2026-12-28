@@ -1678,11 +1678,16 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
             }
             uint32_t vw = wf_ty_scalar(2u, false);
             uint32_t vo = 0u;
-            (void)wf_b1d_parse_type_name(fc, kinds, datas, &p, limit, &vw, &vo, &sink->structured);
+            const bool named = wf_b1d_parse_type_name(fc, kinds, datas, &p, limit, &vw, &vo, &sink->structured);
+            if (!named || kinds[p] != WF_TOK_RPAREN)
+            {
+                wf_b1_error(eng, BUSTER_WF_VA_ARG_TYPE_ERROR);
+            }
             if (p < limit && kinds[p] == WF_TOK_RPAREN)
             {
                 p += 1u;
             }
+            wf_check_va_list_cold(eng, apv.wf_ty);
             wf_check_object_type(eng, vw, BUSTER_WF_INCOMPLETE_ARGUMENT);
             const uint32_t ap_ptr = wf_b1_materialize_rval(fc, apv);
             const uint8_t ir_ty = wf_b1_ir_ty_from_wfty(eng, vw);
@@ -1757,6 +1762,12 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
                 if (k == WF_TOK_KW_BUILTIN_VA_COPY && nargs < 2u)
                 {
                     wf_b1_invalid(eng, "va_copy without its second argument");
+                }
+                // `va_start` names the last parameter behind it, which can have any type.
+                const uint32_t lists = k == WF_TOK_KW_BUILTIN_VA_COPY ? 2u : 1u;
+                for (uint32_t i = 0u; i < nargs && i < lists; i += 1u)
+                {
+                    wf_check_va_list_cold(eng, args[i].wf_ty);
                 }
                 const uint32_t a0 = nargs > 0u ? wf_b1_materialize_rval(fc, args[0]) : BUSTER_WF_IR_VAL_NONE;
                 const uint32_t a1 = (k == WF_TOK_KW_BUILTIN_VA_COPY && nargs > 1u)
