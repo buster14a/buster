@@ -106,7 +106,18 @@ struct RelinkState
     uint32_t build_id_merged;
     uint32_t build_id_bytes;
     uint64_t build_id_offset;
+    // Evaluated -T linker-script symbol overrides (#6399): kind 0 none, 1 SHN_ABS, 2 section-relative (merged).
+    uint8_t* script_sym_kind;
+    uint32_t* script_sym_merged;
+    uint64_t* script_sym_value;
+    String8 script_error_name;
+    String8 script_error_reason;
 };
+
+static bool relink_script_defined(const RelinkState* state, SymbolId symbol)
+{
+    return state->script_sym_kind != 0 && state->script_sym_kind[symbol] != 0;
+}
 
 static uint32_t relink_find_merged(RelinkState* state, String8 name, uint32_t type, uint64_t flags, uint64_t entsize)
 {
@@ -808,6 +819,1107 @@ static SymbolId relink_local_walk(const RelinkState* state, uint32_t id, uint32_
     return result;
 }
 
+// Linker-script assignment and ASSERT evaluation for -r -T (#6399): evaluates constant expressions,
+// symbol/forward references, SIZEOF, ADDR, and section-relative '.' where the merged section layout
+// uniquely determines them, and refuses anything that cannot be evaluated instead of writing 0.
+#define BUSTER_RELINK_SCRIPT_OK 0
+#define BUSTER_RELINK_SCRIPT_PENDING 1
+#define BUSTER_RELINK_SCRIPT_ERROR 2
+#define BUSTER_RELINK_SCRIPT_EVAL_STACK 2048
+
+typedef struct RelinkScriptValue RelinkScriptValue;
+struct RelinkScriptValue
+{
+    uint64_t value;
+    // Merged section index (0 .. state->merged_count - 1), or UINT32_MAX for absolute (SHN_ABS).
+    uint32_t section;
+};
+
+typedef struct RelinkScriptVar RelinkScriptVar;
+struct RelinkScriptVar
+{
+    String8 name;
+    RelinkScriptValue value;
+};
+
+typedef struct RelinkScriptOp RelinkScriptOp;
+struct RelinkScriptOp
+{
+    // 0 assignment/provide, 1 ASSERT statement.
+    uint8_t kind;
+    String8 name;
+    bool plus;
+    bool conditional;
+    bool active;
+    bool done;
+    SymbolId emit_sym;
+    const LinkerScriptExpr* expr;
+    RelinkScriptValue dot;
+    bool dot_valid;
+};
+
+typedef struct RelinkScriptEvalFrame RelinkScriptEvalFrame;
+struct RelinkScriptEvalFrame
+{
+    const LinkerScriptExpr* expr;
+    uint8_t stage;
+    RelinkScriptValue first;
+};
+
+typedef struct RelinkScriptCtx RelinkScriptCtx;
+struct RelinkScriptCtx
+{
+    RelinkState* state;
+    const LinkerScript* script;
+    RelinkScriptOp* ops;
+    uint32_t op_count;
+    uint32_t op_capacity;
+    RelinkScriptVar* vars;
+    uint32_t var_count;
+    uint32_t var_capacity;
+    RelinkScriptEvalFrame* stack;
+    bool activated;
+};
+
+static bool relink_script_same_name(String8 a, String8 b)
+{
+    return a.length == b.length && (a.length == 0 || memcmp(a.pointer, b.pointer, a.length) == 0);
+}
+
+static String8 relink_script_lit(const char* text)
+{
+    return (String8){
+        .pointer = (char*)text,
+        .length = strlen(text),
+    };
+}
+
+static void relink_script_fail(RelinkState* state, String8 name, const char* reason)
+{
+    if (!state->failed)
+    {
+        state->failed = true;
+        state->script_error_name = name;
+        state->script_error_reason = relink_script_lit(reason);
+    }
+}
+
+static bool relink_script_is_override_locked(const RelinkState* state, String8 name)
+{
+    bool locked = false;
+    for (uint32_t d = 0; !locked && d < state->converted->defsym_count; d += 1)
+    {
+        locked = relink_script_same_name(state->converted->defsyms[d].name, name);
+    }
+    for (uint32_t a = 0; !locked && a < state->foreign->script_assignment_count; a += 1)
+    {
+        const ImportScriptAssignment* candidate = &state->foreign->script_assignments[a];
+        if (relink_script_same_name(candidate->name, name))
+        {
+            const uint32_t id = foreign_link_name_id(state->foreign, name);
+            const uint8_t res = id != 0 ? state->foreign->names.resolution[id - 1] : FOREIGN_RESOLUTION_UNDEFINED;
+            const bool obj_defined = res == FOREIGN_RESOLUTION_STRONG || res == FOREIGN_RESOLUTION_WEAK || res == FOREIGN_RESOLUTION_COMMON;
+            locked = res != FOREIGN_RESOLUTION_SHARED && (!candidate->provide || !obj_defined);
+        }
+    }
+    return locked;
+}
+
+static SymbolId relink_script_find_symbol(const RelinkState* state, String8 name)
+{
+    const Link* link = state->link;
+    SymbolId found = 0;
+    for (SymbolId s = 1; found == 0 && s < link->symbols.count; s += 1)
+    {
+        const bool obj_local = link->symbols.atom[s] != 0 && (link->symbols.flags[s] & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_LOCAL;
+        const NameId nid = link->symbols.name[s];
+        if (!obj_local && nid != 0 && nid < link->names.count && link->names.length[nid] == name.length &&
+            (name.length == 0 || memcmp(link->names.bytes[nid], name.pointer, name.length) == 0))
+        {
+            found = s;
+        }
+    }
+    return found;
+}
+
+// Returns merged section index if unique, UINT32_MAX if absent, or UINT32_MAX - 1 if multiple merged sections share `name`.
+static uint32_t relink_script_find_merged(const RelinkState* state, String8 name)
+{
+    uint32_t found = UINT32_MAX;
+    uint32_t matches = 0;
+    for (uint32_t m = 0; m < state->merged_count; m += 1)
+    {
+        if (state->merged[m].group == 0 && relink_script_same_name(state->merged[m].name, name))
+        {
+            found = m;
+            matches += 1;
+        }
+    }
+    return matches == 1 ? found : matches == 0 ? UINT32_MAX : UINT32_MAX - 1;
+}
+
+static bool relink_script_declares_section(const LinkerScript* script, String8 name)
+{
+    bool found = false;
+    for (uint32_t i = 0; !found && i < script->item_count; i += 1)
+    {
+        const LinkerScriptItem* item = &script->items[i];
+        if (item->kind != BUSTER_LINKER_SCRIPT_ITEM_SECTIONS)
+        {
+            continue;
+        }
+        for (uint32_t t = 0; !found && t < item->stmt_count; t += 1)
+        {
+            const LinkerScriptStmt* stmt = &item->stmts[t];
+            found = stmt->kind == BUSTER_LINKER_SCRIPT_STMT_SECTION && relink_script_same_name(stmt->section.name, name);
+        }
+    }
+    return found;
+}
+
+static bool relink_script_add_op(RelinkScriptCtx* ctx, RelinkScriptOp op)
+{
+    bool ok = true;
+    if (ctx->op_count == ctx->op_capacity)
+    {
+        const uint32_t capacity = ctx->op_capacity != 0 ? ctx->op_capacity * 2 : 32;
+        RelinkScriptOp* grown = BUSTER_ARENA_PUSH_ARRAY(ctx->state->arena, RelinkScriptOp, capacity);
+        ok = grown != 0;
+        if (ok)
+        {
+            if (ctx->op_count != 0)
+            {
+                memcpy(grown, ctx->ops, sizeof(RelinkScriptOp) * ctx->op_count);
+            }
+            ctx->ops = grown;
+            ctx->op_capacity = capacity;
+        }
+    }
+    if (ok)
+    {
+        ctx->ops[ctx->op_count++] = op;
+    }
+    else
+    {
+        relink_script_fail(ctx->state, op.name, "out of memory");
+    }
+    return ok;
+}
+
+static bool relink_script_var_get(const RelinkScriptCtx* ctx, String8 name, RelinkScriptValue* out)
+{
+    bool found = false;
+    for (uint32_t i = 0; !found && i < ctx->var_count; i += 1)
+    {
+        if (relink_script_same_name(ctx->vars[i].name, name))
+        {
+            *out = ctx->vars[i].value;
+            found = true;
+        }
+    }
+    return found;
+}
+
+static bool relink_script_var_set(RelinkScriptCtx* ctx, String8 name, RelinkScriptValue value)
+{
+    bool ok = true;
+    bool updated = false;
+    for (uint32_t i = 0; !updated && i < ctx->var_count; i += 1)
+    {
+        if (relink_script_same_name(ctx->vars[i].name, name))
+        {
+            ctx->vars[i].value = value;
+            updated = true;
+        }
+    }
+    if (!updated)
+    {
+        if (ctx->var_count == ctx->var_capacity)
+        {
+            const uint32_t capacity = ctx->var_capacity != 0 ? ctx->var_capacity * 2 : 32;
+            RelinkScriptVar* grown = BUSTER_ARENA_PUSH_ARRAY(ctx->state->arena, RelinkScriptVar, capacity);
+            ok = grown != 0;
+            if (ok)
+            {
+                if (ctx->var_count != 0)
+                {
+                    memcpy(grown, ctx->vars, sizeof(RelinkScriptVar) * ctx->var_count);
+                }
+                ctx->vars = grown;
+                ctx->var_capacity = capacity;
+            }
+        }
+        if (ok)
+        {
+            ctx->vars[ctx->var_count++] = (RelinkScriptVar){
+                .name = name,
+                .value = value,
+            };
+        }
+    }
+    return ok;
+}
+
+// Pre-existing (non-placeholder) definition of `name` in the link's symbols: an object's placed atom,
+// an object's SHN_ABS, a --defsym, or an implicit-script assignment.
+static bool relink_script_predefined(const RelinkScriptCtx* ctx, String8 name, RelinkScriptValue* out)
+{
+    const RelinkState* state = ctx->state;
+    const Link* link = state->link;
+    const SymbolId sym = relink_script_find_symbol(state, name);
+    bool found = false;
+    if (sym != 0)
+    {
+        const AtomId atom = link->symbols.atom[sym];
+        if (atom != 0 && state->atom_merged[atom] != UINT32_MAX)
+        {
+            *out = (RelinkScriptValue){
+                .value = state->atom_offset[atom] + link->symbols.value[sym],
+                .section = state->atom_merged[atom],
+            };
+            found = true;
+        }
+        else if (atom == 0 && link->symbols.source[sym] == BUSTER_LINK_SOURCE_ABSOLUTE)
+        {
+            const bool placeholder = !relink_script_is_override_locked(state, name) && linker_script_defines(ctx->script, name);
+            if (!placeholder)
+            {
+                *out = (RelinkScriptValue){
+                    .value = link->symbols.value[sym],
+                    .section = UINT32_MAX,
+                };
+                found = true;
+            }
+        }
+    }
+    return found;
+}
+
+static uint8_t relink_script_lookup(RelinkScriptCtx* ctx, String8 name, RelinkScriptValue* out, const char** reason)
+{
+    uint8_t status = BUSTER_RELINK_SCRIPT_ERROR;
+    if (relink_script_var_get(ctx, name, out) || relink_script_predefined(ctx, name, out))
+    {
+        status = BUSTER_RELINK_SCRIPT_OK;
+    }
+    else
+    {
+        bool pending = false;
+        for (uint32_t i = 0; !pending && i < ctx->op_count; i += 1)
+        {
+            RelinkScriptOp* op = &ctx->ops[i];
+            if (op->kind == 0 && !op->done && relink_script_same_name(op->name, name))
+            {
+                if (op->active)
+                {
+                    pending = true;
+                }
+                else if (op->conditional)
+                {
+                    // Unreferenced PROVIDE needed by another active script expression: evaluate into vars only.
+                    op->active = true;
+                    ctx->activated = true;
+                    pending = true;
+                }
+            }
+        }
+        if (pending)
+        {
+            status = BUSTER_RELINK_SCRIPT_PENDING;
+        }
+        else
+        {
+            *reason = "undefined symbol in expression";
+        }
+    }
+    return status;
+}
+
+static bool relink_script_apply_binary(uint32_t op, RelinkScriptValue left, RelinkScriptValue right, RelinkScriptValue* out, const char** reason)
+{
+    bool ok = false;
+    *out = (RelinkScriptValue){
+        .value = 0,
+        .section = UINT32_MAX,
+    };
+    const bool left_abs = left.section == UINT32_MAX;
+    const bool right_abs = right.section == UINT32_MAX;
+    if (op == BUSTER_LINKER_SCRIPT_TOKEN_LAND || op == BUSTER_LINKER_SCRIPT_TOKEN_LOR)
+    {
+        if (left_abs && right_abs)
+        {
+            out->value = right.value != 0 ? 1 : 0;
+            ok = true;
+        }
+        else
+        {
+            *reason = "logical operator on section-relative value in -r";
+        }
+    }
+    else if (left_abs && right_abs)
+    {
+        ok = linker_script_apply(op, left.value, right.value, &out->value);
+        if (!ok)
+        {
+            *reason = (op == '/' || op == '%') ? "division by zero" : "unsupported binary operator";
+        }
+    }
+    else if (op == '+')
+    {
+        if (!left_abs && right_abs)
+        {
+            *out = (RelinkScriptValue){
+                .value = left.value + right.value,
+                .section = left.section,
+            };
+            ok = true;
+        }
+        else if (left_abs && !right_abs)
+        {
+            *out = (RelinkScriptValue){
+                .value = left.value + right.value,
+                .section = right.section,
+            };
+            ok = true;
+        }
+        else
+        {
+            *reason = "cannot add two section-relative values in -r";
+        }
+    }
+    else if (op == '-')
+    {
+        if (!left_abs && right_abs)
+        {
+            *out = (RelinkScriptValue){
+                .value = left.value - right.value,
+                .section = left.section,
+            };
+            ok = true;
+        }
+        else if (!left_abs && !right_abs && left.section == right.section)
+        {
+            *out = (RelinkScriptValue){
+                .value = left.value - right.value,
+                .section = UINT32_MAX,
+            };
+            ok = true;
+        }
+        else
+        {
+            *reason = "cannot subtract values from different sections in -r";
+        }
+    }
+    else if (!left_abs && !right_abs && left.section == right.section &&
+             (op == BUSTER_LINKER_SCRIPT_TOKEN_EQ || op == BUSTER_LINKER_SCRIPT_TOKEN_NE || op == '<' || op == '>' ||
+              op == BUSTER_LINKER_SCRIPT_TOKEN_LE || op == BUSTER_LINKER_SCRIPT_TOKEN_GE))
+    {
+        ok = linker_script_apply(op, left.value, right.value, &out->value);
+    }
+    else
+    {
+        *reason = "unsupported arithmetic on section-relative value in -r";
+    }
+    return ok;
+}
+
+static bool relink_script_align_value(const RelinkState* state, RelinkScriptValue target, RelinkScriptValue align_val, RelinkScriptValue* out, const char** reason)
+{
+    bool ok = false;
+    if (align_val.section != UINT32_MAX || align_val.value == 0)
+    {
+        *reason = "invalid ALIGN argument";
+    }
+    else if (target.section != UINT32_MAX && align_val.value > 1 &&
+             (state->merged[target.section].align == 0 || state->merged[target.section].align % align_val.value != 0))
+    {
+        *reason = "cannot ALIGN section-relative value past section alignment in -r";
+    }
+    else
+    {
+        *out = (RelinkScriptValue){
+            .value = relink_align_up(target.value, align_val.value),
+            .section = target.section,
+        };
+        ok = true;
+    }
+    return ok;
+}
+
+// Iterative expression evaluator (explicit stack, no recursion).
+static uint8_t relink_script_eval(RelinkScriptCtx* ctx, const LinkerScriptExpr* root, RelinkScriptValue dot, bool dot_valid,
+                                  RelinkScriptValue* out, const char** reason)
+{
+    uint8_t status = BUSTER_RELINK_SCRIPT_OK;
+    *out = (RelinkScriptValue){
+        .value = 0,
+        .section = UINT32_MAX,
+    };
+    *reason = "unsupported expression in -r";
+    if (root == NULL)
+    {
+        status = BUSTER_RELINK_SCRIPT_ERROR;
+    }
+    uint32_t sp = 0;
+    RelinkScriptValue last = {
+        .value = 0,
+        .section = UINT32_MAX,
+    };
+    if (status == BUSTER_RELINK_SCRIPT_OK)
+    {
+        ctx->stack[sp++] = (RelinkScriptEvalFrame){
+            .expr = root,
+            .stage = 0,
+        };
+    }
+    while (status == BUSTER_RELINK_SCRIPT_OK && sp != 0)
+    {
+        RelinkScriptEvalFrame* frame = &ctx->stack[sp - 1];
+        const LinkerScriptExpr* expr = frame->expr;
+        if (frame->stage == 0)
+        {
+            if (expr->kind == BUSTER_LINKER_SCRIPT_EXPR_NUMBER)
+            {
+                last = (RelinkScriptValue){
+                    .value = expr->number,
+                    .section = UINT32_MAX,
+                };
+                sp -= 1;
+            }
+            else if (expr->kind == BUSTER_LINKER_SCRIPT_EXPR_DOT)
+            {
+                if (!dot_valid)
+                {
+                    *reason = "location counter '.' is not known here in -r";
+                    status = BUSTER_RELINK_SCRIPT_ERROR;
+                }
+                else
+                {
+                    last = dot;
+                    sp -= 1;
+                }
+            }
+            else if (expr->kind == BUSTER_LINKER_SCRIPT_EXPR_HEADERS)
+            {
+                *reason = "SIZEOF_HEADERS is not supported in -r";
+                status = BUSTER_RELINK_SCRIPT_ERROR;
+            }
+            else if (expr->kind == BUSTER_LINKER_SCRIPT_EXPR_SYMBOL)
+            {
+                status = relink_script_lookup(ctx, expr->name, &last, reason);
+                sp -= status == BUSTER_RELINK_SCRIPT_OK ? 1 : 0;
+            }
+            else if (expr->kind == BUSTER_LINKER_SCRIPT_EXPR_UNARY || expr->kind == BUSTER_LINKER_SCRIPT_EXPR_BINARY ||
+                     expr->kind == BUSTER_LINKER_SCRIPT_EXPR_TERNARY)
+            {
+                if (expr->a == NULL || sp >= BUSTER_RELINK_SCRIPT_EVAL_STACK)
+                {
+                    *reason = expr->a == NULL ? "malformed expression" : "expression too deep";
+                    status = BUSTER_RELINK_SCRIPT_ERROR;
+                }
+                else
+                {
+                    frame->stage = 1;
+                    ctx->stack[sp++] = (RelinkScriptEvalFrame){
+                        .expr = expr->a,
+                        .stage = 0,
+                    };
+                }
+            }
+            else if (expr->kind == BUSTER_LINKER_SCRIPT_EXPR_CALL)
+            {
+                if (linker_script_name_is(expr->name, "SIZEOF"))
+                {
+                    const uint32_t m = relink_script_find_merged(ctx->state, expr->text);
+                    if (m < ctx->state->merged_count)
+                    {
+                        last = (RelinkScriptValue){
+                            .value = ctx->state->merged[m].size,
+                            .section = UINT32_MAX,
+                        };
+                        sp -= 1;
+                    }
+                    else if (m == UINT32_MAX && relink_script_declares_section(ctx->script, expr->text))
+                    {
+                        last = (RelinkScriptValue){
+                            .value = 0,
+                            .section = UINT32_MAX,
+                        };
+                        sp -= 1;
+                    }
+                    else
+                    {
+                        *reason = m == UINT32_MAX ? "unknown section in SIZEOF" : "ambiguous split section in SIZEOF";
+                        status = BUSTER_RELINK_SCRIPT_ERROR;
+                    }
+                }
+                else if (linker_script_name_is(expr->name, "ADDR"))
+                {
+                    const uint32_t m = relink_script_find_merged(ctx->state, expr->text);
+                    if (m < ctx->state->merged_count)
+                    {
+                        last = (RelinkScriptValue){
+                            .value = 0,
+                            .section = m,
+                        };
+                        sp -= 1;
+                    }
+                    else
+                    {
+                        *reason = "section has no unique output for ADDR in -r";
+                        status = BUSTER_RELINK_SCRIPT_ERROR;
+                    }
+                }
+                else if (linker_script_name_is(expr->name, "LOADADDR"))
+                {
+                    *reason = "LOADADDR is not supported in -r";
+                    status = BUSTER_RELINK_SCRIPT_ERROR;
+                }
+                else if (linker_script_name_is(expr->name, "CONSTANT"))
+                {
+                    last = (RelinkScriptValue){
+                        .value = 0x1000,
+                        .section = UINT32_MAX,
+                    };
+                    sp -= 1;
+                }
+                else if (linker_script_name_is(expr->name, "DEFINED"))
+                {
+                    RelinkScriptValue ignored = { 0 };
+                    const bool is_def = relink_script_var_get(ctx, expr->text, &ignored) || relink_script_predefined(ctx, expr->text, &ignored);
+                    last = (RelinkScriptValue){
+                        .value = is_def ? 1 : 0,
+                        .section = UINT32_MAX,
+                    };
+                    sp -= 1;
+                }
+                else if (expr->a != NULL && sp < BUSTER_RELINK_SCRIPT_EVAL_STACK)
+                {
+                    frame->stage = 1;
+                    ctx->stack[sp++] = (RelinkScriptEvalFrame){
+                        .expr = expr->a,
+                        .stage = 0,
+                    };
+                }
+                else
+                {
+                    *reason = expr->a == NULL ? "unsupported call in -r" : "expression too deep";
+                    status = BUSTER_RELINK_SCRIPT_ERROR;
+                }
+            }
+            else
+            {
+                status = BUSTER_RELINK_SCRIPT_ERROR;
+            }
+        }
+        else if (frame->stage == 1)
+        {
+            if (expr->kind == BUSTER_LINKER_SCRIPT_EXPR_UNARY)
+            {
+                if (last.section != UINT32_MAX)
+                {
+                    *reason = "unary operator on section-relative value in -r";
+                    status = BUSTER_RELINK_SCRIPT_ERROR;
+                }
+                else
+                {
+                    last.value = expr->op == '-' ? 0 - last.value : expr->op == '~' ? ~last.value : (last.value == 0 ? 1 : 0);
+                    sp -= 1;
+                }
+            }
+            else if (expr->kind == BUSTER_LINKER_SCRIPT_EXPR_BINARY)
+            {
+                if ((expr->op == BUSTER_LINKER_SCRIPT_TOKEN_LAND || expr->op == BUSTER_LINKER_SCRIPT_TOKEN_LOR) && last.section != UINT32_MAX)
+                {
+                    *reason = "logical operator on section-relative value in -r";
+                    status = BUSTER_RELINK_SCRIPT_ERROR;
+                }
+                else if (expr->op == BUSTER_LINKER_SCRIPT_TOKEN_LAND && last.value == 0)
+                {
+                    last = (RelinkScriptValue){
+                        .value = 0,
+                        .section = UINT32_MAX,
+                    };
+                    sp -= 1;
+                }
+                else if (expr->op == BUSTER_LINKER_SCRIPT_TOKEN_LOR && last.value != 0)
+                {
+                    last = (RelinkScriptValue){
+                        .value = 1,
+                        .section = UINT32_MAX,
+                    };
+                    sp -= 1;
+                }
+                else if (expr->b == NULL || sp >= BUSTER_RELINK_SCRIPT_EVAL_STACK)
+                {
+                    *reason = expr->b == NULL ? "malformed binary expression" : "expression too deep";
+                    status = BUSTER_RELINK_SCRIPT_ERROR;
+                }
+                else
+                {
+                    frame->first = last;
+                    frame->stage = 2;
+                    ctx->stack[sp++] = (RelinkScriptEvalFrame){
+                        .expr = expr->b,
+                        .stage = 0,
+                    };
+                }
+            }
+            else if (expr->kind == BUSTER_LINKER_SCRIPT_EXPR_TERNARY)
+            {
+                const LinkerScriptExpr* branch = last.value != 0 ? expr->b : expr->c;
+                if (last.section != UINT32_MAX)
+                {
+                    *reason = "ternary condition is section-relative in -r";
+                    status = BUSTER_RELINK_SCRIPT_ERROR;
+                }
+                else if (branch == NULL || sp >= BUSTER_RELINK_SCRIPT_EVAL_STACK)
+                {
+                    *reason = branch == NULL ? "malformed ternary expression" : "expression too deep";
+                    status = BUSTER_RELINK_SCRIPT_ERROR;
+                }
+                else
+                {
+                    frame->stage = 2;
+                    ctx->stack[sp++] = (RelinkScriptEvalFrame){
+                        .expr = branch,
+                        .stage = 0,
+                    };
+                }
+            }
+            else if (expr->kind == BUSTER_LINKER_SCRIPT_EXPR_CALL)
+            {
+                if (linker_script_name_is(expr->name, "SEGMENT_START"))
+                {
+                    sp -= 1;
+                }
+                else if (linker_script_name_is(expr->name, "ABSOLUTE"))
+                {
+                    last.section = UINT32_MAX;
+                    sp -= 1;
+                }
+                else if (linker_script_name_is(expr->name, "ASSERT"))
+                {
+                    if (last.section != UINT32_MAX || last.value == 0)
+                    {
+                        *reason = "assertion failed";
+                        status = BUSTER_RELINK_SCRIPT_ERROR;
+                    }
+                    else if (!dot_valid)
+                    {
+                        *reason = "ASSERT expression requires known '.' in -r";
+                        status = BUSTER_RELINK_SCRIPT_ERROR;
+                    }
+                    else
+                    {
+                        last = dot;
+                        sp -= 1;
+                    }
+                }
+                else if (linker_script_name_is(expr->name, "ALIGN") && expr->b == NULL)
+                {
+                    if (!dot_valid)
+                    {
+                        *reason = "one-argument ALIGN requires known '.' in -r";
+                        status = BUSTER_RELINK_SCRIPT_ERROR;
+                    }
+                    else if (!relink_script_align_value(ctx->state, dot, last, &last, reason))
+                    {
+                        status = BUSTER_RELINK_SCRIPT_ERROR;
+                    }
+                    else
+                    {
+                        sp -= 1;
+                    }
+                }
+                else if (expr->b != NULL && sp < BUSTER_RELINK_SCRIPT_EVAL_STACK)
+                {
+                    frame->first = last;
+                    frame->stage = 2;
+                    ctx->stack[sp++] = (RelinkScriptEvalFrame){
+                        .expr = expr->b,
+                        .stage = 0,
+                    };
+                }
+                else
+                {
+                    *reason = expr->b == NULL ? "unsupported call in -r" : "expression too deep";
+                    status = BUSTER_RELINK_SCRIPT_ERROR;
+                }
+            }
+        }
+        else
+        {
+            if (expr->kind == BUSTER_LINKER_SCRIPT_EXPR_TERNARY)
+            {
+                sp -= 1;
+            }
+            else if (expr->kind == BUSTER_LINKER_SCRIPT_EXPR_BINARY)
+            {
+                if (!relink_script_apply_binary(expr->op, frame->first, last, &last, reason))
+                {
+                    status = BUSTER_RELINK_SCRIPT_ERROR;
+                }
+                else
+                {
+                    sp -= 1;
+                }
+            }
+            else if (expr->kind == BUSTER_LINKER_SCRIPT_EXPR_CALL)
+            {
+                if (linker_script_name_is(expr->name, "ALIGN"))
+                {
+                    if (!relink_script_align_value(ctx->state, frame->first, last, &last, reason))
+                    {
+                        status = BUSTER_RELINK_SCRIPT_ERROR;
+                    }
+                    else
+                    {
+                        sp -= 1;
+                    }
+                }
+                else if (linker_script_name_is(expr->name, "MAX") || linker_script_name_is(expr->name, "MIN"))
+                {
+                    if (frame->first.section != last.section)
+                    {
+                        *reason = "MAX/MIN across different sections in -r";
+                        status = BUSTER_RELINK_SCRIPT_ERROR;
+                    }
+                    else
+                    {
+                        const bool is_max = linker_script_name_is(expr->name, "MAX");
+                        last.value = is_max ? (frame->first.value > last.value ? frame->first.value : last.value)
+                                            : (frame->first.value < last.value ? frame->first.value : last.value);
+                        sp -= 1;
+                    }
+                }
+                else
+                {
+                    status = BUSTER_RELINK_SCRIPT_ERROR;
+                }
+            }
+        }
+    }
+    if (status == BUSTER_RELINK_SCRIPT_OK)
+    {
+        *out = last;
+    }
+    return status;
+}
+
+static void relink_script_add_assign_op(RelinkScriptCtx* ctx, String8 name, bool plus, bool conditional, const LinkerScriptExpr* expr,
+                                        RelinkScriptValue dot, bool dot_valid)
+{
+    if (linker_script_name_is(name, "."))
+    {
+        relink_script_fail(ctx->state, name, "cannot assign location counter in -r");
+    }
+    else
+    {
+        const RelinkState* state = ctx->state;
+        const Link* link = state->link;
+        const SymbolId sym = relink_script_find_symbol(state, name);
+        const bool locked = relink_script_is_override_locked(state, name);
+        bool active = false;
+        bool done = false;
+        SymbolId emit_sym = 0;
+        if (!conditional)
+        {
+            active = true;
+            emit_sym = !locked ? sym : 0;
+        }
+        else
+        {
+            const bool already_defined = locked || linker_script_defines(ctx->script, name) ||
+                                         (sym != 0 && (link->symbols.atom[sym] != 0 || link->symbols.source[sym] == BUSTER_LINK_SOURCE_ABSOLUTE));
+            if (already_defined)
+            {
+                done = true;
+            }
+            else if (sym != 0)
+            {
+                active = true;
+                emit_sym = sym;
+            }
+        }
+        (void)relink_script_add_op(ctx, (RelinkScriptOp){
+            .kind = 0,
+            .name = name,
+            .plus = plus,
+            .conditional = conditional,
+            .active = active,
+            .done = done,
+            .emit_sym = emit_sym,
+            .expr = expr,
+            .dot = dot,
+            .dot_valid = dot_valid,
+        });
+    }
+}
+
+static void relink_script_evaluate(RelinkState* state)
+{
+    const LinkerScript* script = state->converted->script;
+    const uint32_t sym_count = state->link->symbols.count != 0 ? state->link->symbols.count : 1;
+    state->script_sym_kind = BUSTER_ARENA_PUSH_ARRAY(state->arena, uint8_t, sym_count);
+    state->script_sym_merged = BUSTER_ARENA_PUSH_ARRAY(state->arena, uint32_t, sym_count);
+    state->script_sym_value = BUSTER_ARENA_PUSH_ARRAY(state->arena, uint64_t, sym_count);
+    RelinkScriptEvalFrame* stack = BUSTER_ARENA_PUSH_ARRAY(state->arena, RelinkScriptEvalFrame, BUSTER_RELINK_SCRIPT_EVAL_STACK);
+    if (state->script_sym_kind == 0 || state->script_sym_merged == 0 || state->script_sym_value == 0 || stack == 0)
+    {
+        relink_script_fail(state, relink_script_lit("script"), "out of memory");
+    }
+    else
+    {
+        memset(state->script_sym_kind, 0, sizeof(uint8_t) * sym_count);
+        memset(state->script_sym_merged, 0xff, sizeof(uint32_t) * sym_count);
+        memset(state->script_sym_value, 0, sizeof(uint64_t) * sym_count);
+    }
+    RelinkScriptCtx ctx = {
+        .state = state,
+        .script = script,
+        .stack = stack,
+    };
+    const RelinkScriptValue no_dot = {
+        .value = 0,
+        .section = UINT32_MAX,
+    };
+    for (uint32_t i = 0; !state->failed && i < script->item_count; i += 1)
+    {
+        const LinkerScriptItem* item = &script->items[i];
+        if (item->kind == BUSTER_LINKER_SCRIPT_ITEM_INSERTED)
+        {
+            relink_script_fail(state, item->name, "INSERT script is not supported with -r");
+        }
+        else if (item->kind == BUSTER_LINKER_SCRIPT_ITEM_ASSIGN)
+        {
+            relink_script_add_assign_op(&ctx, item->name, item->plus, false, item->expr, no_dot, false);
+        }
+        else if (item->kind == BUSTER_LINKER_SCRIPT_ITEM_PROVIDE)
+        {
+            relink_script_add_assign_op(&ctx, item->name, false, item->conditional, item->expr, no_dot, false);
+        }
+        else if (item->kind == BUSTER_LINKER_SCRIPT_ITEM_ASSERT)
+        {
+            (void)relink_script_add_op(&ctx, (RelinkScriptOp){
+                .kind = 1,
+                .name = relink_script_lit("ASSERT"),
+                .active = true,
+                .expr = item->expr,
+                .dot = no_dot,
+                .dot_valid = false,
+            });
+        }
+        else if (item->kind == BUSTER_LINKER_SCRIPT_ITEM_SECTIONS)
+        {
+            RelinkScriptValue dot = no_dot;
+            bool dot_valid = false;
+            for (uint32_t t = 0; !state->failed && t < item->stmt_count; t += 1)
+            {
+                const LinkerScriptStmt* stmt = &item->stmts[t];
+                if (stmt->kind == BUSTER_LINKER_SCRIPT_STMT_ASSIGN)
+                {
+                    relink_script_add_assign_op(&ctx, stmt->name, stmt->plus, false, stmt->expr, dot, dot_valid);
+                }
+                else if (stmt->kind == BUSTER_LINKER_SCRIPT_STMT_PROVIDE)
+                {
+                    relink_script_add_assign_op(&ctx, stmt->name, false, stmt->conditional, stmt->expr, dot, dot_valid);
+                }
+                else if (stmt->kind == BUSTER_LINKER_SCRIPT_STMT_ASSERT)
+                {
+                    (void)relink_script_add_op(&ctx, (RelinkScriptOp){
+                        .kind = 1,
+                        .name = relink_script_lit("ASSERT"),
+                        .active = true,
+                        .expr = stmt->expr,
+                        .dot = dot,
+                        .dot_valid = dot_valid,
+                    });
+                }
+                else if (stmt->kind == BUSTER_LINKER_SCRIPT_STMT_SECTION)
+                {
+                    const LinkerScriptSection* section = &stmt->section;
+                    const uint32_t sec_idx = relink_script_find_merged(state, section->name);
+                    uint32_t first_input = UINT32_MAX;
+                    uint32_t last_input = 0;
+                    bool layout_changed = false;
+                    for (uint32_t c = 0; !state->failed && c < section->content_count; c += 1)
+                    {
+                        const LinkerScriptContent* content = &section->contents[c];
+                        if (content->kind == BUSTER_LINKER_SCRIPT_CONTENT_INPUT)
+                        {
+                            first_input = first_input == UINT32_MAX ? c : first_input;
+                            last_input = c;
+                        }
+                        else if (content->kind == BUSTER_LINKER_SCRIPT_CONTENT_DATA || content->kind == BUSTER_LINKER_SCRIPT_CONTENT_FILL ||
+                                 content->kind == BUSTER_LINKER_SCRIPT_CONTENT_CONSTRUCTORS)
+                        {
+                            layout_changed = true;
+                        }
+                        else if (content->kind == BUSTER_LINKER_SCRIPT_CONTENT_ASSIGN && linker_script_name_is(content->name, "."))
+                        {
+                            relink_script_fail(state, content->name, "cannot assign location counter in -r");
+                        }
+                    }
+                    const bool unique_sec = sec_idx < state->merged_count && !layout_changed;
+                    for (uint32_t c = 0; !state->failed && c < section->content_count; c += 1)
+                    {
+                        const LinkerScriptContent* content = &section->contents[c];
+                        const bool at_start = first_input == UINT32_MAX || c < first_input;
+                        const bool at_end = first_input != UINT32_MAX && c > last_input;
+                        const bool c_dot_valid = unique_sec && (at_start || at_end);
+                        const RelinkScriptValue c_dot = c_dot_valid
+                                                            ? (RelinkScriptValue){
+                                                                  .value = at_end ? state->merged[sec_idx].size : 0,
+                                                                  .section = sec_idx,
+                                                              }
+                                                            : no_dot;
+                        if (content->kind == BUSTER_LINKER_SCRIPT_CONTENT_ASSIGN)
+                        {
+                            relink_script_add_assign_op(&ctx, content->name, content->plus, false, content->expr, c_dot, c_dot_valid);
+                        }
+                        else if (content->kind == BUSTER_LINKER_SCRIPT_CONTENT_PROVIDE)
+                        {
+                            relink_script_add_assign_op(&ctx, content->name, false, content->conditional, content->expr, c_dot, c_dot_valid);
+                        }
+                        else if (content->kind == BUSTER_LINKER_SCRIPT_CONTENT_ASSERT)
+                        {
+                            (void)relink_script_add_op(&ctx, (RelinkScriptOp){
+                                .kind = 1,
+                                .name = relink_script_lit("ASSERT"),
+                                .active = true,
+                                .expr = content->expr,
+                                .dot = c_dot,
+                                .dot_valid = c_dot_valid,
+                            });
+                        }
+                    }
+                    if (unique_sec)
+                    {
+                        dot = (RelinkScriptValue){
+                            .value = state->merged[sec_idx].size,
+                            .section = sec_idx,
+                        };
+                        dot_valid = true;
+                    }
+                    else
+                    {
+                        dot = no_dot;
+                        dot_valid = false;
+                    }
+                }
+            }
+        }
+    }
+    bool more = !state->failed;
+    while (more && !state->failed)
+    {
+        bool progressed = false;
+        bool remaining = false;
+        uint32_t first_stuck = UINT32_MAX;
+        ctx.activated = false;
+        for (uint32_t i = 0; !state->failed && i < ctx.op_count; i += 1)
+        {
+            RelinkScriptOp* op = &ctx.ops[i];
+            if (op->done || !op->active)
+            {
+                continue;
+            }
+            const char* reason = "unsupported expression in -r";
+            RelinkScriptValue val = no_dot;
+            if (op->kind == 1)
+            {
+                const uint8_t st = relink_script_eval(&ctx, op->expr, op->dot, op->dot_valid, &val, &reason);
+                if (st == BUSTER_RELINK_SCRIPT_OK)
+                {
+                    if (val.section != UINT32_MAX || val.value == 0)
+                    {
+                        relink_script_fail(state, op->name, "assertion failed");
+                    }
+                    else
+                    {
+                        op->done = true;
+                        progressed = true;
+                    }
+                }
+                else if (st == BUSTER_RELINK_SCRIPT_ERROR)
+                {
+                    relink_script_fail(state, op->name, reason);
+                }
+                else
+                {
+                    remaining = true;
+                    first_stuck = first_stuck == UINT32_MAX ? i : first_stuck;
+                }
+            }
+            else
+            {
+                RelinkScriptValue base_val = no_dot;
+                uint8_t base_st = BUSTER_RELINK_SCRIPT_OK;
+                if (op->plus)
+                {
+                    base_st = relink_script_lookup(&ctx, op->name, &base_val, &reason);
+                }
+                if (base_st == BUSTER_RELINK_SCRIPT_ERROR)
+                {
+                    relink_script_fail(state, op->name, reason);
+                }
+                else if (base_st == BUSTER_RELINK_SCRIPT_PENDING)
+                {
+                    remaining = true;
+                    first_stuck = first_stuck == UINT32_MAX ? i : first_stuck;
+                }
+                else
+                {
+                    const uint8_t st = relink_script_eval(&ctx, op->expr, op->dot, op->dot_valid, &val, &reason);
+                    if (st == BUSTER_RELINK_SCRIPT_OK)
+                    {
+                        bool combined = true;
+                        if (op->plus)
+                        {
+                            combined = relink_script_apply_binary('+', base_val, val, &val, &reason);
+                        }
+                        if (!combined)
+                        {
+                            relink_script_fail(state, op->name, reason);
+                        }
+                        else if (!relink_script_var_set(&ctx, op->name, val))
+                        {
+                            relink_script_fail(state, op->name, "out of memory");
+                        }
+                        else
+                        {
+                            if (op->emit_sym != 0)
+                            {
+                                state->script_sym_kind[op->emit_sym] = val.section == UINT32_MAX ? 1 : 2;
+                                state->script_sym_merged[op->emit_sym] = val.section;
+                                state->script_sym_value[op->emit_sym] = val.value;
+                            }
+                            op->done = true;
+                            progressed = true;
+                        }
+                    }
+                    else if (st == BUSTER_RELINK_SCRIPT_ERROR)
+                    {
+                        relink_script_fail(state, op->name, reason);
+                    }
+                    else
+                    {
+                        remaining = true;
+                        first_stuck = first_stuck == UINT32_MAX ? i : first_stuck;
+                    }
+                }
+            }
+        }
+        progressed = progressed || ctx.activated;
+        if (!state->failed && remaining && !progressed)
+        {
+            relink_script_fail(state, ctx.ops[first_stuck].name, "unresolved or circular symbol reference");
+        }
+        more = remaining && progressed;
+    }
+}
+
 static void relink_symtab_layout(RelinkState* state, RelinkSymtab* layout)
 {
     const Link* link = state->link;
@@ -837,7 +1949,7 @@ static void relink_symtab_layout(RelinkState* state, RelinkSymtab* layout)
     for (SymbolId symbol = 1; symbol < link->symbols.count; symbol += 1)
     {
         if (relink_symbol_is_local(link->symbols.flags[symbol]) && link->symbols.atom[symbol] == 0 &&
-            link->symbols.source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE)
+            (link->symbols.source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE || relink_script_defined(state, symbol)))
         {
             layout->sym_index[symbol] = next++;
             names += link->names.length[link->symbols.name[symbol]] + 1;
@@ -903,7 +2015,12 @@ static void relink_symbol_place(const RelinkState* state, const uint32_t* header
 {
     const Link* link = state->link;
     const AtomId atom = link->symbols.atom[symbol];
-    if (atom != 0 && state->atom_merged[atom] != UINT32_MAX)
+    if (relink_script_defined(state, symbol))
+    {
+        *shndx = state->script_sym_kind[symbol] == 2 ? header_index[state->script_sym_merged[symbol]] : SHN_ABS;
+        *value = state->script_sym_value[symbol];
+    }
+    else if (atom != 0 && state->atom_merged[atom] != UINT32_MAX)
     {
         *shndx = header_index[state->atom_merged[atom]];
         *value = state->atom_offset[atom] + link->symbols.value[symbol];
@@ -1199,18 +2316,22 @@ static void relink_build_symtab(RelinkState* state, const RelinkSymtab* layout, 
         const uint32_t* const sym_index = layout->sym_index;
         for (SymbolId symbol = 1; symbol < link->symbols.count; symbol += 1)
         {
-            if (sym_index[symbol] == 0 || link->symbols.atom[symbol] != 0 || link->symbols.source[symbol] != BUSTER_LINK_SOURCE_ABSOLUTE)
+            if (sym_index[symbol] == 0 || link->symbols.atom[symbol] != 0 ||
+                (link->symbols.source[symbol] != BUSTER_LINK_SOURCE_ABSOLUTE && !relink_script_defined(state, symbol)))
             {
                 continue;
             }
             const String8 name = relink_symbol_name(state, symbol);
+            uint32_t shndx = SHN_ABS;
+            uint64_t value = link->symbols.value[symbol];
+            relink_symbol_place(state, header_index, symbol, &shndx, &value);
             memcpy(strings + name_at, name.pointer, name.length);
             symbols[sym_index[symbol]] = (Elf64_Sym){
                 .st_name = (uint32_t)name_at,
                 .st_info = (uint8_t)(link->symbols.flags[symbol] & BUSTER_LINK_SYMBOL_INFO),
                 .st_other = (uint8_t)(link->symbols.flags[symbol] >> BUSTER_LINK_SYMBOL_VISIBILITY_SHIFT),
-                .st_shndx = SHN_ABS,
-                .st_value = link->symbols.value[symbol],
+                .st_shndx = (uint16_t)shndx,
+                .st_value = value,
                 .st_size = link->symbols.size[symbol],
             };
             name_at += name.length + 1;
@@ -1253,9 +2374,10 @@ static void relink_build_symtab(RelinkState* state, const RelinkSymtab* layout, 
         {
             const String8 name = relink_symbol_name(state, symbol_id);
             const bool got_symbol = name.length == 21 && memcmp(name.pointer, "_GLOBAL_OFFSET_TABLE_", 21) == 0;
-            // An absolute symbol was already written above (its names counted once, in the layout's global
-            // pass): writing it again here would overrun the string table by its name.
-            const bool absolute = link->symbols.atom[symbol_id] == 0 && link->symbols.source[symbol_id] == BUSTER_LINK_SOURCE_ABSOLUTE;
+            // An absolute or script-evaluated symbol was already written above (its name counted once, in the
+            // layout's pass): writing it again here would overrun the string table by its name.
+            const bool absolute = link->symbols.atom[symbol_id] == 0 &&
+                                  (link->symbols.source[symbol_id] == BUSTER_LINK_SOURCE_ABSOLUTE || relink_script_defined(state, symbol_id));
             if (sym_index[symbol_id] == 0 || absolute || sym_index[symbol_id] < layout->first_global)
             {
                 continue;
@@ -1336,6 +2458,10 @@ static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_relink_write(const ForeignL
     if (!state.failed && build_id != NULL)
     {
         relink_place_build_id(&state, build_id);
+    }
+    if (!state.failed && state.converted->script != NULL)
+    {
+        relink_script_evaluate(&state);
     }
     RelinkSymtab symtab_layout = { 0 };
     symtab_layout.sym_index = !state.failed ? BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, link->symbols.count != 0 ? link->symbols.count : 1) : 0;
@@ -1654,7 +2780,8 @@ static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_relink_write(const ForeignL
     {
         result.error = state.excluded_object != 0 ? FOREIGN_LINK_ERROR_EXCLUDED : FOREIGN_LINK_ERROR_UNSUPPORTED;
         result.object = state.excluded_object;
-        result.place_section = state.excluded_section;
+        result.symbol_name = state.script_error_name;
+        result.place_section = state.excluded_object != 0 ? state.excluded_section : state.script_error_reason;
     }
     return result;
 }
