@@ -14,10 +14,10 @@
 // without one takes every address as significant. So is its .llvm.call-graph-profile with its relocations (#6305), which
 // the import doesn't read: it only orders code. Refused by name: any other SHF_EXCLUDE section (the import gives
 // none an atom) but one discarded with its COMDAT group. Refused without a name: a merged section offered both atom and input
-// contributions, and an atom no walk places. A linker script places sections by the same first-match rule
-// as a final link (/DISCARD/ honored; SORT ordering is not). The driver's -r refuses --gc-sections,
-// --dedup-unwind, --merge-strings, stripping and an incremental link with it (linker/driver.c). Global
-// symbol order is the link's id order, not GNU ld's hash order; the output relinks either way.
+// contributions, an atom no walk places, and an output of SHN_LORESERVE sections or more. A linker script places
+// sections by the same first-match rule as a final link (/DISCARD/ honored; SORT ordering is not). The driver's -r
+// refuses --gc-sections, --dedup-unwind, --merge-strings, stripping and an incremental link with it
+// (linker/driver.c). Global symbol order is the link's id order, not GNU ld's hash order; the output relinks either way.
 //
 // Layout map: RelinkMerged (a merged section), RelinkPart (one contribution: an atom's or an input section's
 // bytes at an offset in it), then foreign_relink_write, which places, resolves symbols and relocations, and
@@ -1370,6 +1370,8 @@ static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_relink_write(const ForeignL
             }
         }
         header_count += 3;
+        // More sections need extended numbers, in section 0 and .symtab_shndx, which this doesn't write.
+        state.failed = state.failed || header_count >= SHN_LORESERVE;
     }
     if (!state.failed)
     {

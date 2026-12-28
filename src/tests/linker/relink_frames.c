@@ -541,6 +541,29 @@ static void foreign_relink_frames_test_links(ForeignTestTally* tally, const char
     arena_pop_to(arena, saved);
 }
 
+// More sections than a header's 16 bits can number, each a group's member, are refused before the output is opened.
+static void foreign_relink_frames_test_many(ForeignTestTally* tally, const char* directory, Arena* arena)
+{
+    static const char text[] =
+        ".altmacro\n.macro one n\n.section .text.many_\\n,\"axG\",@progbits,many_\\n,comdat\n.weak many_\\n\nmany_\\n:\nret\n.endm\n"
+        ".set at,0\n.rept 33000\none %at\n.set at,at+1\n.endr\n";
+    char* object = foreign_driver_dedup_compile(tally, directory, "relink_many", "", text, "s", BUSTER_TEST_CC, arena);
+    char* output = foreign_test_path(directory, "relink_many-r.o", arena);
+    ForeignTestPath errors;
+    snprintf(errors, sizeof(errors), "%s/relink_many.err", directory);
+    char* arguments[] = {
+        (char*)"/proc/self/exe",
+        (char*)"link-foreign",
+        (char*)"-r",
+        (char*)"-o",
+        output,
+        object,
+        0,
+    };
+    const int status = object != 0 && output != 0 ? test_run(arguments, "/dev/null", errors) : -1;
+    foreign_test_expect(tally, status > 0 && access(output, F_OK) != 0, "-r refuses 66,000 sections and writes nothing", errors);
+}
+
 static bool foreign_relink_frames_test(const char* directory, Arena* arena, bool cross_check, ForeignTestSystem* system)
 {
     const uint64_t saved = arena->length;
@@ -592,6 +615,7 @@ static bool foreign_relink_frames_test(const char* directory, Arena* arena, bool
         foreign_relink_frames_test_links(&tally, directory, objects, BUSTER_ARRAY_LENGTH(objects), alone, 0, "cpp", cross_check, 198, system, arena);
         foreign_relink_frames_test_links(&tally, directory, objects, BUSTER_ARRAY_LENGTH(objects), around, 0, "cpp_loser", cross_check, 199, system, arena);
     }
+    foreign_relink_frames_test_many(&tally, directory, arena);
     arena_pop_to(arena, saved);
     return foreign_test_report(&tally);
 }
