@@ -2318,6 +2318,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->const_not_null_count = 0u;
     eng->const_leaf_count = 0u;
     eng->init_keeps_notes = false;
+    eng->const_image_open = false;
     eng->const_resolving = false;
     wf_const_locals_drop(eng);
     eng->struct_field_count = 0u;
@@ -7726,6 +7727,7 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->const_not_null_count = 0u;
     eng->const_leaf_count = 0u;
     eng->init_keeps_notes = false;
+    eng->const_image_open = false;
     eng->const_resolving = false;
     wf_const_locals_drop(eng);
     if (BUSTER_UNLIKELY(eng->link_log_count != hwm->link_log_count))

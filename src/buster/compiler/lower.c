@@ -2409,6 +2409,7 @@ static int64_t wf_eval_const_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit
 static WfConst wf_eval_const_expr_typed_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next);
 BUSTER_WF_COLD static WfConst wf_const_expr_cold(WfEngine* eng, uint32_t s, uint32_t e);
 BUSTER_WF_COLD static bool wf_const_is_not_null_cold(const WfEngine* eng, uint32_t id);
+static void wf_rodata_rewind(WfEngine* eng, uint32_t to);
 BUSTER_WF_COLD static void wf_ce_resolve_all_cold(WfEngine* eng);
 BUSTER_WF_COLD static uint32_t wf_init_expr_end_cold(WfEngine* eng, uint32_t p, uint32_t limit);
 BUSTER_WF_PRESERVE_COLD_OZ static WfGInitLevel* wf_ginit_push_cold(WfEngine* eng);
@@ -22321,9 +22322,8 @@ static bool wf_ginit_restart_cold(WfEngine* eng, WfGInitLevel* lv)
         const uint32_t dirty = eng->data_used > (uint32_t)end ? eng->data_used : (uint32_t)end;
         memset(eng->data_sec + lv->data_off, 0, dirty - lv->data_off);
         wf_init_note_forget_cold(eng, NULL, 0u, (int32_t)lv->data_off, dirty - lv->data_off);
-        memset(eng->rodata + lv->start_rodata, 0, eng->rodata_used - lv->start_rodata);
+        wf_rodata_rewind(eng, lv->start_rodata);
         eng->data_used = (uint32_t)end;
-        eng->rodata_used = lv->start_rodata;
         eng->data_reloc_count = lv->start_relocs;
         wf_data_reloc_index_cut(eng);
         eng->data_reloc_max_off = lv->start_reloc_max;
