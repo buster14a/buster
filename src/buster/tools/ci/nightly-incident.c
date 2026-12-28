@@ -151,6 +151,12 @@ static bool incident_same_pair(const NightlyRow* left, const NightlyRow* right)
     return strcmp(left->commit, right->commit) == 0 && strcmp(left->base, right->base) == 0;
 }
 
+// One pair on one machine and toolchain, as the ledger's host identity names them: what a cooldown holds for.
+static bool incident_same_work(const NightlyRow* left, const NightlyRow* right)
+{
+    return incident_same_pair(left, right) && left->host[0] != 0 && strcmp(left->host, right->host) == 0;
+}
+
 // --- The replay ---
 
 typedef struct IncidentInput IncidentInput;
@@ -172,6 +178,8 @@ struct IncidentNext
 {
     bool admits;
     bool snapshot;
+    // The shadow can't say: a state that is cooling against one base is also wanted against another one.
+    bool unknown;
     char sha[41];
     char base[41];
 };
@@ -200,13 +208,47 @@ struct IncidentResult
     // Of that work: states with the same proven failure, for which the freed time would have gone as well.
     uint32_t other_same;
     uint32_t no_work;
+    uint32_t unknown_work;
     uint64_t wall;
     uint64_t native;
     uint64_t hosted;
 };
 
-// The planner's next admission at `now`, on what the ledger held then. `skipped` rows didn't happen, and the states of
-// `cooled` rows can't be admitted, except the cycle's snapshot, whose priority a cooldown never touches.
+// Whether a refused state is also wanted against a base that it isn't cooling against: by another unresolved span, or as
+// a ready state of the backlog. `folded` are the states after a plan.
+static bool incident_wanted_elsewhere(const NightlyPlanInput* plan, const NightlyStates* pristine, const NightlyStates* folded, const NightlyRow* const* refused, uint32_t refused_count)
+{
+    NightlyStates states = {
+        .items = nightly_allocate(pristine->count, sizeof(NightlyState)),
+        .count = pristine->count,
+    };
+    memcpy(states.items, pristine->items, pristine->count * sizeof(NightlyState));
+    NightlyPlanInput input = *plan;
+    input.states = &states;
+    NightlyCycleState cycle = {
+        .snapshot = -1,
+        .spans = nightly_allocate(BUSTER_NIGHTLY_SPANS, sizeof(NightlySpan)),
+    };
+    nightly_fold(&input, &cycle);
+    bool wanted = false;
+    for (uint32_t i = 0; i < refused_count; i += 1)
+    {
+        const int64_t at = nightly_state_index(&states, refused[i]->commit);
+        wanted = wanted || (refused[i]->base[0] != 0 && folded->items[at].status == NIGHTLY_STATUS_READY);
+        for (uint32_t k = 0; k < cycle.span_count; k += 1)
+        {
+            const NightlySpan* span = &cycle.spans[k];
+            wanted = wanted || (!span->resolved && at > span->low && at <= span->high && strcmp(states.items[span->low].sha, refused[i]->base) != 0);
+        }
+    }
+    free(cycle.spans);
+    free(states.items);
+    return wanted;
+}
+
+// The planner's next admission at `now`, on what the ledger held then. `skipped` rows didn't happen. Where it picks the
+// pair of a `cooled` row, that state is refused and it is asked again, so a state that cools against one base stays
+// open against any other until then. The snapshot is never refused.
 static IncidentNext incident_plan(const IncidentInput* input, int64_t now, const bool* skipped, const NightlyRow* const* cooled, uint32_t cooled_count)
 {
     NightlyLedger ledger = nightly_ledger_new();
@@ -239,7 +281,6 @@ static IncidentNext incident_plan(const IncidentInput* input, int64_t now, const
             facts.run_count += 1;
         }
     }
-    const char* snapshot = NULL;
     for (uint32_t i = 0; i < input->ledger->cycle_count; i += 1)
     {
         const NightlyCycle* cycle = &input->ledger->cycles[i];
@@ -247,34 +288,23 @@ static IncidentNext incident_plan(const IncidentInput* input, int64_t now, const
         {
             ledger.cycles[ledger.cycle_count] = *cycle;
             ledger.cycle_count += 1;
-            snapshot = strcmp(cycle->date, nightly_window(now, 0).cycle) == 0 ? ledger.cycles[ledger.cycle_count - 1].snapshot : snapshot;
         }
     }
-    // The plan folds into the states: a fresh copy for each.
     NightlyStates states = {
         .items = nightly_allocate(input->states->count, sizeof(NightlyState)),
         .count = input->states->count,
     };
-    memcpy(states.items, input->states->items, input->states->count * sizeof(NightlyState));
     char (*refused)[41] = nightly_allocate((size_t)cooled_count + 1, sizeof(*refused));
+    const NightlyRow** refused_rows = nightly_allocate((size_t)cooled_count + 1, sizeof(*refused_rows));
     uint32_t refused_count = 0;
-    for (uint32_t i = 0; i < cooled_count; i += 1)
-    {
-        if (snapshot == NULL || strcmp(snapshot, cooled[i]->commit) != 0)
-        {
-            nightly_copy(refused[refused_count], 41, cooled[i]->commit);
-            refused_count += 1;
-        }
-    }
-    const NightlyPlanInput plan = {
+    NightlyPlanInput plan = {
         .states = &states,
         .ledger = &ledger,
         .facts = &facts,
         .refused = refused,
-        .refused_count = refused_count,
         .now = now,
         // The plan's `main`, as the include renamed it.
-        .nightly_main = states.items[states.count - 1].sha,
+        .nightly_main = input->states->items[input->states->count - 1].sha,
         .retired_before = input->retired_before,
         .coordinator = 1,
         .sequence = 1,
@@ -286,40 +316,60 @@ static IncidentNext incident_plan(const IncidentInput* input, int64_t now, const
         .snapshot_bound = 1920,
         .override = "",
     };
-    char* actions = NULL;
-    size_t actions_length = 0;
-    char* text = NULL;
-    size_t text_length = 0;
-    FILE* output = open_memstream(&actions, &actions_length);
-    FILE* report = open_memstream(&text, &text_length);
-    if (output == NULL || report == NULL)
-    {
-        nightly_fatal("cannot open the plan's output", NULL);
-    }
-    nightly_plan(&plan, output, report);
-    fclose(output);
-    fclose(report);
     IncidentNext next = { 0 };
-    for (char* line = actions; line != NULL && *line != 0;)
+    for (bool again = true; again;)
     {
-        char* end = strchr(line, '\n');
-        if (end != NULL)
+        // The plan folds into the states: a fresh copy for each.
+        memcpy(states.items, input->states->items, input->states->count * sizeof(NightlyState));
+        plan.refused_count = refused_count;
+        char* actions = NULL;
+        size_t actions_length = 0;
+        char* text = NULL;
+        size_t text_length = 0;
+        FILE* output = open_memstream(&actions, &actions_length);
+        FILE* report = open_memstream(&text, &text_length);
+        if (output == NULL || report == NULL)
         {
-            *end = 0;
+            nightly_fatal("cannot open the plan's output", NULL);
         }
-        char* fields[8];
-        if (nightly_split(line, fields, 8) == 7 && strcmp(fields[0], "would-dispatch") == 0 && strcmp(fields[2], "admit") == 0)
+        nightly_plan(&plan, output, report);
+        fclose(output);
+        fclose(report);
+        next = (IncidentNext){ 0 };
+        for (char* line = actions; line != NULL && *line != 0;)
         {
-            next.admits = true;
-            next.snapshot = strcmp(fields[1], "snapshot") == 0;
-            nightly_copy(next.sha, sizeof(next.sha), fields[3]);
-            nightly_copy(next.base, sizeof(next.base), strcmp(fields[6], "-") == 0 ? "" : fields[6]);
+            char* end = strchr(line, '\n');
+            if (end != NULL)
+            {
+                *end = 0;
+            }
+            char* fields[8];
+            if (nightly_split(line, fields, 8) == 7 && strcmp(fields[0], "would-dispatch") == 0 && strcmp(fields[2], "admit") == 0)
+            {
+                next.admits = true;
+                next.snapshot = strcmp(fields[1], "snapshot") == 0;
+                nightly_copy(next.sha, sizeof(next.sha), fields[3]);
+                nightly_copy(next.base, sizeof(next.base), strcmp(fields[6], "-") == 0 ? "" : fields[6]);
+            }
+            line = end != NULL ? end + 1 : NULL;
         }
-        line = end != NULL ? end + 1 : NULL;
+        free(actions);
+        free(text);
+        again = false;
+        for (uint32_t i = 0; i < cooled_count && !again && next.admits && !next.snapshot; i += 1)
+        {
+            if (strcmp(cooled[i]->commit, next.sha) == 0 && strcmp(cooled[i]->base, next.base) == 0)
+            {
+                nightly_copy(refused[refused_count], 41, next.sha);
+                refused_rows[refused_count] = cooled[i];
+                refused_count += 1;
+                again = true;
+            }
+        }
     }
-    free(actions);
-    free(text);
+    next.unknown = refused_count != 0 && !next.snapshot && incident_wanted_elsewhere(&plan, input->states, &states, refused_rows, refused_count);
     free(refused);
+    free(refused_rows);
     free(states.items);
     nightly_facts_free(&facts);
     nightly_ledger_free(&ledger);
@@ -335,18 +385,22 @@ static int incident_order(const void* left, const void* right)
     return by_time != 0 ? by_time : by_run != 0 ? by_run : (a->attempt > b->attempt) - (a->attempt < b->attempt);
 }
 
-// How the state that the freed time would go to did: the same proven failure at any time, as its files don't change, or
-// its next run's end.
-static const char* incident_other(const IncidentInput* input, const IncidentNext* next, int64_t now, bool* same_failure)
+// How the pair that the freed time would go to did: the same proven failure at any time on `row`'s machine, as its files
+// don't change, or its next run's end.
+static const char* incident_other(const IncidentInput* input, const IncidentNext* next, const NightlyRow* row, bool* same_failure)
 {
+    NightlyRow work = { 0 };
+    nightly_copy(work.commit, sizeof(work.commit), next->sha);
+    nightly_copy(work.base, sizeof(work.base), next->base);
+    nightly_copy(work.host, sizeof(work.host), row->host);
     const NightlyRow* first = NULL;
     *same_failure = false;
     for (uint32_t i = 0; i < input->ledger->row_count; i += 1)
     {
-        const NightlyRow* row = &input->ledger->rows[i];
-        const bool same = incident_admitted(row) && strcmp(row->commit, next->sha) == 0;
-        *same_failure = *same_failure || (same && incident_failed(row) && incident_proven(incident_find(input->evidence, row)) != NULL);
-        first = same && row->created > now && (first == NULL || row->created < first->created) ? row : first;
+        const NightlyRow* other = &input->ledger->rows[i];
+        const bool same = incident_admitted(other) && incident_same_pair(other, &work);
+        *same_failure = *same_failure || (same && incident_same_work(other, &work) && incident_failed(other) && incident_proven(incident_find(input->evidence, other)) != NULL);
+        first = same && other->created > row->created && (first == NULL || other->created < first->created) ? other : first;
     }
     return *same_failure ? "has the same failure" : first == NULL ? "never ran later" : nightly_outcome_names[first->outcome];
 }
@@ -385,7 +439,7 @@ static IncidentResult incident_replay(const IncidentInput* input, FILE* report)
         const bool proven = incident_proven(evidence) != NULL && failure->purpose == NIGHTLY_PURPOSE_BACKLOG;
         const bool owner = !incident_admitted(row) || row->request[0] == 0;
         // Its machine and toolchain, which the ledger's host identity names: another one could have the header.
-        const bool changed = retry && (failure->host[0] == 0 || strcmp(failure->host, row->host) != 0);
+        const bool changed = retry && !incident_same_work(failure, row);
         const bool cooling = retry && row->created < failure->completed + input->cooldown;
         result.retries += retry;
         result.without_evidence += retry && evidence == NULL;
@@ -398,13 +452,18 @@ static IncidentResult incident_replay(const IncidentInput* input, FILE* report)
             const int64_t now = row->created;
             const IncidentNext usual = incident_plan(input, now, NULL, NULL, 0);
             skipped[row - ledger->rows] = true;
-            // Every pair that is cooling now, this one among them.
+            // Every pair that is cooling now on this machine, this one among them: its latest attempt failed, proven.
             uint32_t cooled_count = 0;
             for (uint32_t k = 0; k < i; k += 1)
             {
                 const NightlyRow* other = rows[k];
                 const bool holds = !skipped[other - ledger->rows] && incident_failed(other) && other->purpose == NIGHTLY_PURPOSE_BACKLOG && other->completed <= now && now < other->completed + input->cooldown;
-                if (holds && incident_proven(incident_find(input->evidence, other)) != NULL)
+                bool latest = true;
+                for (uint32_t later = k + 1; later < i; later += 1)
+                {
+                    latest = latest && (skipped[rows[later] - ledger->rows] || !incident_same_pair(rows[later], other) || rows[later]->completed > now);
+                }
+                if (holds && latest && strcmp(other->host, row->host) == 0 && incident_proven(incident_find(input->evidence, other)) != NULL)
                 {
                     cooled[cooled_count] = other;
                     cooled_count += 1;
@@ -428,8 +487,9 @@ static IncidentResult incident_replay(const IncidentInput* input, FILE* report)
             result.missed += !incident_failed(row);
             result.reproduced += reproduced;
             result.snapshots_changed += !snapshot_same;
-            result.other_work += with.admits;
-            result.no_work += !with.admits;
+            result.unknown_work += with.unknown;
+            result.other_work += with.admits && !with.unknown;
+            result.no_work += !with.admits && !with.unknown;
             result.wall += (uint64_t)((spent != NULL && spent->finished > row->created ? spent->finished : row->completed) - row->created);
             result.native += spent != NULL ? spent->native : 0;
             result.hosted += spent != NULL ? spent->hosted : 0;
@@ -438,10 +498,14 @@ static IncidentResult incident_replay(const IncidentInput* input, FILE* report)
             struct tm parts;
             strftime(when, sizeof(when), "%d %b %H:%M", gmtime_r(&created, &parts));
             fprintf(report, "| [%s](https://github.com/buster14a/buster/actions/runs/%llu/attempts/%u) | `%.12s` | `%.12s` | %s | ", when, (unsigned long long)row->run, row->attempt, row->commit, row->base[0] != 0 ? row->base : "first parent", reproduced ? "yes" : "no");
-            if (with.admits)
+            if (with.unknown)
+            {
+                fprintf(report, "unknown: a cooling state is also wanted against another base | |\n");
+            }
+            else if (with.admits)
             {
                 bool same_failure = false;
-                fprintf(report, "%s `%.12s` against `%.12s` | %s |\n", with.snapshot ? "snapshot" : with.base[0] != 0 ? "probe" : "backlog", with.sha, with.base[0] != 0 ? with.base : "first parent", incident_other(input, &with, now, &same_failure));
+                fprintf(report, "%s `%.12s` against `%.12s` | %s |\n", with.snapshot ? "snapshot" : with.base[0] != 0 ? "probe" : "backlog", with.sha, with.base[0] != 0 ? with.base : "first parent", incident_other(input, &with, row, &same_failure));
                 result.other_same += same_failure;
             }
             else
@@ -482,6 +546,12 @@ static const NightlyRow* incident_row(const NightlyLedger* ledger, const Inciden
     return found;
 }
 
+// The attempts that the report is about. Evidence from before them is the replay's history alone.
+static bool incident_reported(const IncidentInput* input, const NightlyRow* row)
+{
+    return row != NULL && row->created >= input->since && row->created < input->until;
+}
+
 // One incident: the failures with `first`'s step and message, whose totals and states it prints.
 static void incident_group(const IncidentInput* input, const IncidentFailure* first, FILE* report)
 {
@@ -496,8 +566,10 @@ static void incident_group(const IncidentInput* input, const IncidentFailure* fi
     for (const IncidentFailure* item = first; item < evidence->items + evidence->count; item += 1)
     {
         const NightlyRow* row = incident_same_group(first, item) ? incident_row(input->ledger, item) : NULL;
-        if (row != NULL)
+        if (incident_reported(input, row))
         {
+            // The first may be from before the time asked for.
+            first = count == 0 ? item : first;
             members[count] = row;
             count += 1;
             proven += incident_proven(item) != NULL;
@@ -604,7 +676,7 @@ static void incident_spans(const IncidentInput* input, FILE* report)
         for (uint32_t k = 0; k < input->evidence->count; k += 1)
         {
             const NightlyRow* row = incident_row(&ledger, &input->evidence->items[k]);
-            const int64_t at = row != NULL && row->purpose == NIGHTLY_PURPOSE_BACKLOG && row->base[0] != 0 ? nightly_state_index(&states, row->commit) : -1;
+            const int64_t at = incident_reported(input, row) && row->purpose == NIGHTLY_PURPOSE_BACKLOG && row->base[0] != 0 ? nightly_state_index(&states, row->commit) : -1;
             const int64_t base = at >= 0 ? nightly_state_index(&states, row->base) : -1;
             probes += base >= span->base && at > base && at <= span->top;
         }
@@ -657,11 +729,12 @@ static IncidentResult incident_report(const IncidentInput* input, FILE* report)
     fprintf(report, "| Snapshot admissions changed (must be 0) | %u |\n", result.snapshots_changed);
     fprintf(report, "| Deferred retries that today's planner picks again on that moment's ledger | %u |\n", result.reproduced);
     fprintf(report, "| Other work was ready in their place | %u |\n", result.other_work);
-    fprintf(report, "| Of that work, on a state with the same failure | %u |\n", result.other_same);
+    fprintf(report, "| What would take their place is unknown | %u |\n", result.unknown_work);
+    fprintf(report, "| Of that work, a pair with the same failure | %u |\n", result.other_same);
     fprintf(report, "| Minutes from their dispatch to their last job's end | %.1f |\n", (double)result.wall / 60);
     fprintf(report, "| Minutes of their 9700X jobs | %.1f |\n", (double)result.native / 60);
     fprintf(report, "| Minutes of their hosted jobs | %.1f |\n", (double)result.hosted / 60);
-    fprintf(report, "\nA pair keeps one retry once its cooldown ends, so one deferred retry of each pair may only be late. The replay can't tell how the work in the freed time would have ended: the last column of the table says how that state itself did.\n");
+    fprintf(report, "\nA pair keeps one retry once its cooldown ends, so one deferred retry of each pair may only be late. The replay can't tell how the work in the freed time would have ended: the last column of the table says how that pair itself did.\n");
     return result;
 }
 
@@ -929,6 +1002,8 @@ struct IncidentFixture
     int64_t cooldown;
     // 02:00 of the fixture's night.
     int64_t night;
+    // When the report begins, after that.
+    int64_t since;
 };
 
 // Tonight's pair of states 2 and 10 moved, so the planner probes state 6 against 2.
@@ -991,7 +1066,7 @@ static IncidentResult incident_run(const IncidentFixture* fixture, char** text)
         .ledger = &fixture->scenario->ledger,
         .states = &fixture->scenario->states,
         .evidence = &fixture->evidence,
-        .since = fixture->night,
+        .since = fixture->night + fixture->since,
         .until = fixture->night + 6 * 3600,
         .cooldown = fixture->cooldown,
     };
@@ -1018,6 +1093,12 @@ enum IncidentCase
     INCIDENT_CASE_OWNER,
     INCIDENT_CASE_OTHER_BASE,
     INCIDENT_CASE_DUE_SNAPSHOT,
+    INCIDENT_CASE_OTHER_STATE_BASE,
+    INCIDENT_CASE_OTHER_STATE_MACHINE,
+    INCIDENT_CASE_OTHER_STATE_COOLING,
+    INCIDENT_CASE_OTHER_STATE_RECOVERED,
+    INCIDENT_CASE_WANTED_TWICE,
+    INCIDENT_CASE_WIDE_EVIDENCE,
     INCIDENT_CASE_COUNT
 };
 
@@ -1031,24 +1112,32 @@ struct IncidentExpected
     uint32_t missed;
     uint32_t reproduced;
     uint32_t other_work;
+    // What the replay's text has: the state and base that take the freed time.
+    const char* next;
 };
 
 static int incident_self_test(void)
 {
     static const IncidentExpected expected[INCIDENT_CASE_COUNT] = {
-        [INCIDENT_CASE_PROVEN] = { "both retries of a proven failure are deferred, for other work", 2, 2, 0, 2, 2 },
-        [INCIDENT_CASE_SHORT_COOLDOWN] = { "a retry after the cooldown runs", 2, 1, 0, 1, 1 },
-        [INCIDENT_CASE_FALSE_MATCH] = { "the same log line from another recipe defers nothing", 2, 0, 0, 0, 0 },
-        [INCIDENT_CASE_TRANSIENT] = { "another step's failure defers nothing", 2, 0, 0, 0, 0 },
-        [INCIDENT_CASE_CHANGED_MACHINE] = { "a retry on a changed machine runs", 1, 0, 0, 0, 0 },
-        [INCIDENT_CASE_NATIVE_FAILURE] = { "failed native correctness is a verdict and starts no cooldown", 0, 0, 0, 0, 0 },
-        [INCIDENT_CASE_LATER_RECOVERY] = { "a recovery after the cooldown isn't missed", 2, 1, 0, 1, 1 },
-        [INCIDENT_CASE_WRONG_PROOF] = { "a deferred retry that gave a result is counted against the cooldown", 1, 1, 1, 1, 1 },
-        [INCIDENT_CASE_IN_FLIGHT] = { "nothing is admitted beside a run in flight", 1, 1, 0, 0, 0 },
-        [INCIDENT_CASE_STALE_LISTING] = { "a failure without evidence defers nothing", 2, 0, 0, 0, 0 },
-        [INCIDENT_CASE_OWNER] = { "an owner's retry runs", 1, 0, 0, 0, 0 },
-        [INCIDENT_CASE_OTHER_BASE] = { "the same state against another base is no retry", 0, 0, 0, 0, 0 },
-        [INCIDENT_CASE_DUE_SNAPSHOT] = { "a due snapshot goes first, even where its own state is cooling", 1, 1, 0, 0, 1 },
+        [INCIDENT_CASE_PROVEN] = { "both retries of a proven failure are deferred, for other work", 2, 2, 0, 2, 2, NULL },
+        [INCIDENT_CASE_SHORT_COOLDOWN] = { "a retry after the cooldown runs", 2, 1, 0, 1, 1, NULL },
+        [INCIDENT_CASE_FALSE_MATCH] = { "the same log line from another recipe defers nothing", 2, 0, 0, 0, 0, NULL },
+        [INCIDENT_CASE_TRANSIENT] = { "another step's failure defers nothing", 2, 0, 0, 0, 0, NULL },
+        [INCIDENT_CASE_CHANGED_MACHINE] = { "a retry on a changed machine runs", 1, 0, 0, 0, 0, NULL },
+        [INCIDENT_CASE_NATIVE_FAILURE] = { "failed native correctness is a verdict and starts no cooldown", 0, 0, 0, 0, 0, NULL },
+        [INCIDENT_CASE_LATER_RECOVERY] = { "a recovery after the cooldown isn't missed", 2, 1, 0, 1, 1, NULL },
+        [INCIDENT_CASE_WRONG_PROOF] = { "a deferred retry that gave a result is counted against the cooldown", 1, 1, 1, 1, 1, NULL },
+        [INCIDENT_CASE_IN_FLIGHT] = { "nothing is admitted beside a run in flight", 1, 1, 0, 0, 0, NULL },
+        [INCIDENT_CASE_STALE_LISTING] = { "a failure without evidence defers nothing", 2, 0, 0, 0, 0, NULL },
+        [INCIDENT_CASE_OWNER] = { "an owner's retry runs", 1, 0, 0, 0, 0, NULL },
+        [INCIDENT_CASE_OTHER_BASE] = { "the same state against another base is no retry", 0, 0, 0, 0, 0, NULL },
+        [INCIDENT_CASE_DUE_SNAPSHOT] = { "a due snapshot goes first, even where its own state is cooling", 1, 1, 0, 0, 1, NULL },
+        [INCIDENT_CASE_OTHER_STATE_BASE] = { "a state cooling against another base is still the next work", 1, 1, 0, 1, 1, "probe `000003ed" },
+        [INCIDENT_CASE_OTHER_STATE_MACHINE] = { "a state that failed on another machine is still the next work", 1, 1, 0, 1, 1, "probe `000003ed" },
+        [INCIDENT_CASE_OTHER_STATE_COOLING] = { "a second state cooling against the same base isn't", 1, 1, 0, 1, 1, "probe `000003ef" },
+        [INCIDENT_CASE_OTHER_STATE_RECOVERED] = { "a state that later gave a result is cooling no more", 1, 1, 0, 0, 1, "` against `000003ed" },
+        [INCIDENT_CASE_WANTED_TWICE] = { "a cooling state wanted against two bases makes the next work unknown", 1, 1, 0, 1, 0, "unknown: a cooling state" },
+        [INCIDENT_CASE_WIDE_EVIDENCE] = { "evidence from before the report is history alone", 2, 2, 0, 2, 2, "2 attempts on 1 state," },
     };
     NightlyTest test = { 0 };
     nightly_quiet = true;
@@ -1057,7 +1146,8 @@ static int incident_self_test(void)
         IncidentFixture fixture = incident_fixture();
         NightlyLedger* ledger = &fixture.scenario->ledger;
         incident_attempt(&fixture, 401, 5, i == INCIDENT_CASE_NATIVE_FAILURE ? NIGHTLY_OUTCOME_BLOCKED_NATIVE : NIGHTLY_OUTCOME_FAILED);
-        const bool one = i == INCIDENT_CASE_NATIVE_FAILURE || i == INCIDENT_CASE_CHANGED_MACHINE || i == INCIDENT_CASE_WRONG_PROOF || i == INCIDENT_CASE_IN_FLIGHT || i == INCIDENT_CASE_OWNER || i == INCIDENT_CASE_OTHER_BASE || i == INCIDENT_CASE_DUE_SNAPSHOT;
+        const bool one = i == INCIDENT_CASE_NATIVE_FAILURE || i == INCIDENT_CASE_CHANGED_MACHINE || i == INCIDENT_CASE_WRONG_PROOF || i == INCIDENT_CASE_IN_FLIGHT || i == INCIDENT_CASE_OWNER || i == INCIDENT_CASE_OTHER_BASE || i == INCIDENT_CASE_DUE_SNAPSHOT || (i >= INCIDENT_CASE_OTHER_STATE_BASE && i <= INCIDENT_CASE_WANTED_TWICE);
+        fixture.since = i == INCIDENT_CASE_WIDE_EVIDENCE ? 600 : 0;
         NightlyRow* second = incident_attempt(&fixture, 402, 15, i == INCIDENT_CASE_WRONG_PROOF ? NIGHTLY_OUTCOME_COMPLETE : NIGHTLY_OUTCOME_FAILED);
         if (!one)
         {
@@ -1092,6 +1182,28 @@ static int incident_self_test(void)
         {
             nightly_copy(second->base, sizeof(second->base), fixture.scenario->states.items[4].sha);
         }
+        else if (i >= INCIDENT_CASE_OTHER_STATE_BASE && i <= INCIDENT_CASE_OTHER_STATE_RECOVERED)
+        {
+            // State 5, which the planner takes once 6 is cooling, failed the same way before.
+            const bool recovered = i == INCIDENT_CASE_OTHER_STATE_RECOVERED;
+            for (uint32_t k = 0; k < 1 + (uint32_t)recovered; k += 1)
+            {
+                NightlyRow* other = incident_attempt(&fixture, 390 + k, 0, k == 0 ? NIGHTLY_OUTCOME_FAILED : NIGHTLY_OUTCOME_COMPLETE);
+                other->created -= 1200 - (int64_t)k * 600;
+                other->completed = other->created + 300;
+                nightly_copy(other->commit, sizeof(other->commit), fixture.scenario->states.items[5].sha);
+                nightly_copy(other->base, sizeof(other->base), fixture.scenario->states.items[i == INCIDENT_CASE_OTHER_STATE_BASE ? 4 : 2].sha);
+                nightly_copy(other->host, sizeof(other->host), i == INCIDENT_CASE_OTHER_STATE_MACHINE ? "9700X/gcc-15" : "9700X/gcc-16");
+            }
+        }
+        else if (i == INCIDENT_CASE_WANTED_TWICE)
+        {
+            // An earlier pair of 4 and 9 moved too: its next probe is 6 as well, against 4.
+            nightly_scenario_row(fixture.scenario, 290, 9, NIGHTLY_PURPOSE_SNAPSHOT, "20261103.800.1.admit", NIGHTLY_PLAIN_OK, NIGHTLY_HARDWARE_ADMIT, NIGHTLY_COVERAGE_FULL, NIGHTLY_OUTCOME_COMPLETE);
+            NightlyRow* pair = &ledger->rows[ledger->row_count - 1];
+            nightly_copy(pair->base, sizeof(pair->base), fixture.scenario->states.items[4].sha);
+            nightly_copy(pair->moves, sizeof(pair->moves), "case:time");
+        }
         else if (i == INCIDENT_CASE_IN_FLIGHT)
         {
             NightlyRow* flying = nightly_scenario_probe(fixture.scenario, 410, 8, 2, "20261104.900.410.admit", "");
@@ -1115,7 +1227,7 @@ static int incident_self_test(void)
         char* text = NULL;
         const IncidentResult result = incident_run(&fixture, &text);
         const IncidentExpected* want = &expected[i];
-        const bool right = result.retries == want->retries && result.deferred == want->deferred && result.missed == want->missed && result.reproduced == want->reproduced && result.other_work == want->other_work && result.snapshots_changed == 0;
+        const bool right = result.retries == want->retries && result.deferred == want->deferred && result.missed == want->missed && result.reproduced == want->reproduced && result.other_work == want->other_work && result.snapshots_changed == 0 && (want->next == NULL || strstr(text, want->next) != NULL) && result.unknown_work == (i == INCIDENT_CASE_WANTED_TWICE);
         nightly_expect(&test, right, want->name);
         if (!right)
         {

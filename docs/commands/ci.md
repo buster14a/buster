@@ -1009,8 +1009,14 @@ dry-run` leaves in its directory.
   today's schedule. So does the snapshot, even where its own state is cooling.
 - **It exits with 1** if a deferred retry in fact gave a result, or a snapshot's
   admission would have changed.
+- **A cooldown holds for one pair on one machine:** a state that cools against
+  one base stays open against another. The planner can only leave out a whole
+  state, so where a cooling state is wanted against two bases, the replay says
+  that the next work is unknown.
 - **It can't show** how the work in the freed time would have ended. For each
-  deferral it says what the planner would admit and how that state itself did.
+  deferral it says what the planner would admit and how that pair itself did.
+- **The report's incidents are those of `--since` to `--until`.** Older evidence
+  in the file is the replay's history alone.
 
 ## Observe closed nightly calendar cycles
 

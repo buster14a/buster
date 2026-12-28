@@ -657,8 +657,9 @@ static QcStatus qc_now(const char* number, bool quiet)
             status = qc_compare(&queue, report.file, key, sizeof(key));
             fclose(report.file);
             settled = qc_list(remote, pull, &after) && qc_same_listing(&listing, &after);
-            // A clean answer clears the note, so that the same conflict coming back is shown again.
-            const bool silent = settled && quiet && (qc_shown(number, status == QC_CONFLICT ? key : "") || status == QC_CLEAR);
+            // A clean answer clears the note, so that the same conflict coming back is shown again. An unknown one is
+            // always shown, and leaves the note alone.
+            const bool silent = settled && quiet && status != QC_UNKNOWN && (qc_shown(number, status == QC_CONFLICT ? key : "") || status == QC_CLEAR);
             if (settled && !silent)
             {
                 printf("#%s (%.12s) %s%s", number, listing.head, status == QC_CLEAR ? "merges cleanly with main and the queue\n" : "", report.text);
@@ -860,7 +861,11 @@ static int qc_self_test(void)
     qc_expect("an old queue's branch is ignored", "12", QC_CLEAR, "with old queue branches ignored", "conflicts");
     qc_expect("a pull request that isn't open", "99", QC_UNKNOWN, "isn't an open pull request", NULL);
     qc_expect("a head that is gone", "98", QC_UNKNOWN, "unknown", "merges cleanly");
+    qc_pull(22, "main", "echo 22 > docs/new.md");
+    qc_expect("a quiet clean answer", "--quiet 22", QC_CLEAR, "", NULL);
     qc_shell("git checkout -q --orphan other && git commit -qm unrelated && git push -qf origin HEAD:refs/pull/22/head && git checkout -q main");
+    qc_expect("an unknown answer is never quiet", "--quiet 22", QC_UNKNOWN, "no common history", NULL);
+    qc_expect("not even after a quiet clean one", "--quiet 22", QC_UNKNOWN, "no common history", NULL);
     qc_expect("unrelated histories are unknown", "22", QC_UNKNOWN, "no common history", "merges cleanly");
     qc_shell("git checkout -q main && sed -i '5s/.*/main/' src/buster/compiler/a.c && git commit -qam 'main moves' && git push -q origin main");
     qc_queue("10");
