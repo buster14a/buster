@@ -67,6 +67,7 @@ struct WfOptCfg
     bool capture_stats;
     bool force_capture;
     bool capture_only;
+    bool no_sibling_calls; // -fno-optimize-sibling-calls also disables the self-recursion pass
     uint32_t bisect_lo;
     uint32_t bisect_hi;
     uint64_t isa_on;

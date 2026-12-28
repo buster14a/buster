@@ -4184,7 +4184,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_match(WfOptB2Work* work, const WfOptSoA
         const uint8_t widest = wf_b2_soa_widest(sf, &ctx->has_masks, &plain);
         // Even a fixed object can escape through a previous call. An aggregate temporary can own storage
         // without an explicit alloca. Reuse the two whole-function classifications we already have.
-        out->sibling_frame = plain && !ctx->has_any_alloca && !work->unshared_slots;
+        out->sibling_frame = plain && !ctx->has_any_alloca && !work->unshared_slots && !work->no_sibling_calls;
         ctx->has_wide = widest != 0u;
         ctx->wide_bytes = widest > 16u ? widest : 0u;
         uint32_t frame_off = 0u;

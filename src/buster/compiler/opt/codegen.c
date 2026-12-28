@@ -905,6 +905,7 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
     {
         const WfOptFunc* const ir = &cg->mod.funcs[built];
         cg->b2.unshared_slots = wf_inl_returns_twice(&cg->mc, ir);
+        cg->b2.no_sibling_calls = eng->opt->cfg.no_sibling_calls;
         cg->b2.syms = cg->mod.syms;
         wf_opt_codegen_advise_b2_huge(cg, (size_t)ir->inst_count * 256u); // B2 takes 250 to 400 bytes for each row of a large function
         if (!wf_b2_soa_build_func(&cg->mod.arena, ir, &soa) ||
