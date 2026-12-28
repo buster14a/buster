@@ -12,6 +12,8 @@
 #include <buster/compiler/opt/b1.h>
 #endif
 
+#define BUSTER_WF_TAG_SCOPE_LIST 0x80u // a parameter list's, which no parentheses in a block share
+
 // A tag token's lexical scope for local tag declarations: the block and parenthesis nesting at that token inside a
 // function body or a parameter list, zero at file scope. (The definition's own `{` is after the tag token, so it does not perturb it.)
 // The declarations of an old-style definition's parameters, which are in neither, have one that no list inside them has.
@@ -30,15 +32,16 @@ static inline uint32_t wf_tag_scope_at(const WfEngine* eng, uint32_t tok)
     return result & UINT32_C(0xffff);
 }
 
-// Scope of the innermost active local binding for a tag (zero for a file-scope tag).
 // The parameter at token tok, or the old-style declaration, is read as part of its list now. Returns what goes back to eng->list_scope behind it.
 static inline uint16_t wf_enter_list_scope(WfEngine* eng, uint32_t tok)
 {
     const uint16_t outer = eng->list_scope;
     eng->list_scope = 0u;
-    eng->list_scope = (uint16_t)wf_tag_scope_at(eng, tok);
+    eng->list_scope = (uint16_t)(wf_tag_scope_at(eng, tok) | BUSTER_WF_TAG_SCOPE_LIST);
     return outer;
 }
+
+// Scope of the innermost active local binding for a tag (zero for a file-scope tag).
 static inline uint32_t wf_tag_current_scope(const WfEngine* eng, uint32_t tid)
 {
     uint32_t result = 0u;

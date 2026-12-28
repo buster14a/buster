@@ -110,7 +110,9 @@ static int ln_block_sizes(void)
     int ln_sized(char p[sizeof(enum { LN_A = 71 })], char (*q)[ln_count(1) + sizeof(struct ln_s { char b[66]; })]);
     int (*p)(char (*q)[sizeof(struct ln_s { char b[67]; })], char (*r)[ln_count(1) + sizeof(enum { LN_A = 72 })]) = 0;
     int ln_sized_too(char (*p)[ln_count(1) + ({ enum { LN_A = 73 }; ln_count(LN_A); })], char (*q)[sizeof(char[LN_A]) + sizeof(enum { LN_A = 74 })]);
-    return (p == 0) * 100 + sizeof(struct ln_s) * 10 + LN_A;
+    const int size = sizeof(struct ln_block { int a; });
+    int (*r)(struct ln_block { char c; } *) = 0;
+    return (p == 0) * 100 + sizeof(struct ln_s) * 10 + LN_A + (size + sizeof(struct ln_block) + (r == 0)) * 1000;
 }
 
 // A block's own names, in front of a file's and of a list that reads the file's at its entry.
