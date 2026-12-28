@@ -2308,10 +2308,15 @@ struct WfTile
     };
     uint32_t dyn_line_idx[BUSTER_WF_MAX_DYN_LINE];
     uint32_t dyn_line_off[BUSTER_WF_MAX_DYN_LINE];
-    uint8_t brace_depth[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
+    // Lexing and interning need token lengths. The structure scan replaces
+    // them with brace depths for lowering, after the last preprocessor fill.
+    union
+    {
+        uint8_t tok_len_buf0[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
+        uint8_t brace_depth[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
+    };
     uint8_t paren_depth[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
     uint8_t kind_buf0[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
-    uint8_t tok_len_buf0[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
     uint32_t data_buf0[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
 };
 

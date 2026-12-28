@@ -659,8 +659,14 @@ The first 36-round hardware test of `weft2` gave user cycle ratios
 1.0274×, 1.0175×, 1.0172× and 1.0221× across the four single-source
 projects. But the unchanged SQLite reference took 47.54 M user cycles
 here, about a million more than in the other tests. It ran at 46.38 M
-in the original budget. Hold judgement pending a control with multiple
-separate copies of identical binaries.
+in the original budget. I repeated with four separate copies of each
+binary, in the order ABBA BAAB before rotation and reversal. Take
+the geometric mean of the four copies of each binary per round, then
+the usual paired median over 32 rounds. The reference now took
+46.58 M cycles on SQLite and the ratios were **1.0054×, 1.0030×,
+1.0006× and 1.0025×**. Retain the instruction count result. Discard
+the earlier cycle estimate. Recreating the executable can matter
+about as much as the code change in a small comparison.
 
 ## How many pages does a literal need?
 
@@ -704,3 +710,38 @@ raised that to 521,357. Even with smaller growable name tables
 (`pocket6`) it was 422,376. The cloud has highly variable scheduling
 and page allocation times. The effect on faults is measurable there,
 but determine elapsed time separately.
+
+## Can an entire tile fit on one huge page?
+
+The maximum tile contains 262,144 tokens plus vector padding. With the
+seven overlaid queues in `mat3`, the masks and the four byte columns
+still leave too little room for the four-byte data column on a single
+2 MiB page. I tried putting a second set of short columns in the hot
+header slab and switching to the full columns when the structure scan
+needs more than 8,192 entries. The addresses became runtime values.
+That added 0.20 M instructions on SQLite and 0.99 M on RAD even
+though those inputs started with the full columns.
+
+In `shuttle2` the final preprocessor fill ends the lifetime of the
+spelling lengths. The structure scan writes brace depths in the same
+bytes, including the last partial block. In `shuttle3` the raw
+preprocessor window's kinds also become the parenthesis depths.
+Only the expanded kind and payload arrays remain live across that
+transition. The raw payload **cannot** share the seven masks. The
+interner has work queues there while the raw payload is still live.
+The pipe's producer has separate storage. Deferred bodies and lazy
+prototypes still have their ordinary separate token storage.
+
+The two changes save 262,208 bytes each, the first within the tile
+and the second outside it. Both scans keep their compile-time offsets.
+The complete default tile now fits in 2 MiB. Whether all of it lies
+on a single huge page depends on the other users of the slab. The
+three variants all passed the seven-project object and diagnostic
+comparison. I tested the fixed variants with 8,192 generated reads
+around input-size boundaries on `shuttle2`, then 2,048 sources with
+macro expansions and partial final blocks across 14 sizes up to
+524,288 tokens on `shuttle3`. All matched, including 1,635 and 872
+diagnosed cases respectively. In two further cloud rounds on musl
+the minor fault medians were 142,116 on the pin, 107,298 for
+`pocket4`, 101,221 for the dynamic layout, 102,239 for `shuttle2`
+and 100,908 for `shuttle3`.

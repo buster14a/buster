@@ -1374,10 +1374,10 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         {
             const uint64_t tsz = (uint64_t)(BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD);
             uint8_t* const b1d = (uint8_t*)wf_slab_alloc(s, tsz * 4u + 704u, 64u);
-            WfSlab* const b1k_s = (use_dense_huge && !is_batch_tier && !is_unity) ? ds : s;
-            uint8_t* const b1k = (uint8_t*)wf_slab_alloc(b1k_s, tsz + 704u, 64u);
             eng->tile->buf1_data = b1d != NULL ? (uint32_t*)(b1d + 192u) : NULL;
-            eng->tile->buf1_kind = b1k != NULL ? (b1k + 704u) : NULL;
+            // Each raw macro window has drained before wf_structure_tile writes
+            // parenthesis depths. The pipe has its own producer and slot buffers.
+            eng->tile->buf1_kind = eng->tile->paren_depth;
             eng->tile->kind = eng->tile->kind_buf0;
             eng->tile->tok_len = eng->tile->tok_len_buf0;
             eng->tile->data = eng->tile->data_buf0;
@@ -1598,12 +1598,10 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
                     BUSTER_WF_FIRST(t->comma_mask, 4096u),
                     BUSTER_WF_FIRST(t->rparen_mask, 4096u),
                     BUSTER_WF_FIRST(t->rparen_p0_mask, 4096u),
-                    BUSTER_WF_FIRST(t->brace_depth, 4096u),
                     BUSTER_WF_FIRST(t->paren_depth, 4096u),
                     BUSTER_WF_FIRST(t->kind, 4096u),
                     BUSTER_WF_FIRST(t->tok_len, 4096u),
                     BUSTER_WF_FIRST(t->data, 4096u),
-                    BUSTER_WF_FIRST(t->alt_kind, 4096u),
                     BUSTER_WF_FIRST(t->alt_data, 4096u),
                     BUSTER_WF_FIRST(eng->pp_param_ids, 4096u),
                     BUSTER_WF_FIRST(eng->pp_hs_pool, 4096u),
@@ -1622,9 +1620,9 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
             }
             else if (is_unity)
             {
-                // All dense unity tables live in dense_slab's THPs; populate the sparse rodata and tile detach buffers in one call.
+                // All dense unity tables live in dense_slab's THPs; populate the sparse rodata and tile detach buffer in one call.
                 const uintptr_t pgm = ~(uintptr_t)4095u;
-                const struct iovec uf[3] = {
+                const struct iovec uf[2] = {
                     {
                         .iov_base = (void*)((uintptr_t)eng->rodata & pgm),
                         .iov_len = 53248u,
@@ -1633,12 +1631,8 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
                         .iov_base = (void*)((uintptr_t)eng->tile->buf1_data & pgm),
                         .iov_len = 212992u,
                     },
-                    {
-                        .iov_base = (void*)((uintptr_t)eng->tile->buf1_kind & pgm),
-                        .iov_len = 53248u,
-                    },
                 };
-                wf_map_ranges_cold(uf, 3u);
+                wf_map_ranges_cold(uf, 2u);
                 eng->unity_pop_stage = 3u;
             }
 #endif
