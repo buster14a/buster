@@ -23408,6 +23408,28 @@ static inline void wf_init_end_global_frame(WfEngine* eng, const WfInitFrame* fr
     }
 }
 
+// The type of the first scalar in an array or structure of type TY, or TY if it has none.
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_init_first_scalar_cold(WfEngine* eng, uint32_t ty)
+{
+    uint32_t inner = ty;
+    bool more = true;
+    while (more)
+    {
+        const uint32_t sid = (inner & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+        const bool array = (inner & BUSTER_WF_TY_ARRAY) != 0u;
+        const bool record = !array && (inner & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT && !wf_ty_is_vector(eng, inner);
+        if (record)
+        {
+            wf_ensure_struct_parsed(eng, sid);
+        }
+        const uint32_t next = array ? eng->arr_info[wf_ty_arr_id(inner)].elem_type : record ? eng->struct_fields[eng->structs[sid].first_field].field_type : 0u;
+        more = (array || (record && eng->structs[sid].first_field != 0u)) && next != 0u;
+        inner = more ? next : inner;
+    }
+    return inner;
+}
+
 // A scalar, one or the last of a GNU range, whose value is copied to the others: until the value names a
 // compound literal, which it leaves pending in `lit_out` (returning true) with `*p_io` at the literal's `{`. After
 // wf_init_global_run_cold has initialized the literal it calls this again, and the value is read again from its start.
@@ -27493,7 +27515,7 @@ static uint32_t wf_init_global_step_cold(
         *rs = (WfGInitScalar){
             .op = op,
             .target_off = target_off,
-            .target_ty = target_ty,
+            .target_ty = BUSTER_UNLIKELY(t_is_arr || t_is_st) ? wf_init_first_scalar_cold(eng, target_ty) : target_ty, // no frame is left for it
             .val_p = p,
             .rep = wf_init_rep_keep(eng, &rep, stale ? fr->relocs : eng->data_reloc_count, eng->init_note_count),
             .scalar_braced = scalar_braced,
