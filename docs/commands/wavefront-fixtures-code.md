@@ -490,7 +490,8 @@ Part of [the wavefront guide](wavefront.md).
   precision in `wf_scan_addr_taken_cold` (`&p->f`, `&p->a.b`, `&p[i]`, `&(p->f)`, `&((p)[i])`, `&(*p)` keep
   pointer params/locals register-eligible) alongside mandatory soundness cases (`&p` later in same scope,
   `&(p)`, `&((p))`, outer-subscripted `(&p)[0]` / `(&(p))[0]` / `(&((p)))[0]`, inner `&p` inside `&p[...]`,
-  `(__typeof__(p)*)&p`, struct `&s.f` / `&(s.f)` / `&((s.f))`, inner-block shadowing, local 1D/2D/typedef
+  `(__typeof__(p)*)&p`, `&__extension__ x`, `&__real__ x` and `&_Generic(...)`, struct `&s.f` / `&(s.f)` /
+  `&((s.f))`, inner-block shadowing, local 1D/2D/typedef
   arrays and GCC vectors, pointer-to-array `&pa[i][j]` including the 5th callee-saved slot, inverted `&i[p]`,
   and the 64-entry `addr_taken_ids` overflow boundary at 63/64/65 real marks). The `values` suite verifies values
   against clang, checks `objdump -d` register vs stack homing, and verifies tile invariance from 16 to 80;
