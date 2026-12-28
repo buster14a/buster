@@ -134,6 +134,18 @@ struct
     _Complex double z;
 } cv_cc = { 1, { 5.0i, } };
 _Complex float cv_cd[3] = { { 1, 2 }, 5.0f, { 3, 4 } }; // their parts were lost
+// Arrays without a size, which have no room of their own while a literal that is only read is evaluated: the elements before it stay.
+int cv_open[] = { 1, ((struct Inner){ { 2, 3 }, "a" }).x[1], 4, [6] = 7, [5] = ((const int[]){ 8, 9 })[1] };
+struct Inner cv_open_records[] = { { { 5, ((struct Inner){ { 6, 7 }, "b" }).x[0] }, "first" }, { { ((const short[]){ 8, 9 })[1] }, "second" } };
+// An element that starts as a structure's literal and is a number, so the braces around it were left out.
+struct
+{
+    struct Pair
+    {
+        int a, b;
+    } pair;
+    int c;
+} cv_elided[] = { (struct Pair){ 11, 12 }.b, 13, 14, (struct Pair){ 15, 16 }, 17, 1 ? (struct Pair){ 18, 19 }.a : 0, 20 };
 _Complex double cv_cmplx[2] = { __builtin_complex(2.0, -0.0), 1 + __builtin_complex(-1.0, 3.0) * 2 };
 struct
 {
@@ -306,6 +318,10 @@ int const_values_run(void)
     cv_bytes("cc", &cv_cc.z, sizeof cv_cc.z);
     cv_bytes("cd", &cv_cd, sizeof cv_cd);
     cv_bytes("declared", &cv_declared, sizeof cv_declared);
+    cv_bytes("open", cv_open, sizeof cv_open);
+    printf("%d %d %d %s %d %s\n", (int)(sizeof cv_open_records / sizeof cv_open_records[0]), cv_open_records[0].x[0], cv_open_records[0].x[1], cv_open_records[0].text,
+           cv_open_records[1].x[0], cv_open_records[1].text);
+    cv_bytes("elided", cv_elided, sizeof cv_elided);
     cv_bytes("cmplx", &cv_cmplx, sizeof cv_cmplx);
     cv_bytes("cmplxf", &cv_cmplxf.z, sizeof cv_cmplxf.z);
     printf("%Lg %Lg %d\n", __real__ cv_ce.z, __imag__ cv_ce.z, cv_ce.after);
