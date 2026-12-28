@@ -133,7 +133,7 @@ static uint32_t wf_ty_fresh_cold(const WfEngine* eng, uint32_t t)
 {
     uint32_t fresh = t;
     uint32_t number = (t & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
-    while (number != 0u)
+    while (number != 0u && number <= eng->struct_count)
     {
         const WfStructInfo* const si = &eng->structs[number];
         const uint32_t stands_in = si->overlap_flags & BUSTER_WF_STRUCT_STANDS_IN;

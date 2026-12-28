@@ -31,10 +31,10 @@ rad	cc	-	at least	1571
 rad	cc	-	at least to 3 turns	1881
 rad	opt	-	at least	1589
 rad	opt	-	at least to 3 turns	1877
-values	cc	-	at least	8168
-values	cc	-	at least to 3 turns	8367
-values	opt	-	at least	8131
-values	opt	-	at least to 3 turns	8346
+values	cc	-	at least	8489
+values	cc	-	at least to 3 turns	8688
+values	opt	-	at least	8452
+values	opt	-	at least to 3 turns	8667
 values_c17	cc	-	at least	5
 values_c17	cc	-	at least to 3 turns	5
 values_c17	opt	-	at least	5
@@ -78,6 +78,7 @@ values/asm_atomics	opt	plain_ctz_int	differs	what bsf and bsr leave of a zero, w
 values/asm_atomics	opt	plain_clz	differs	what bsf and bsr leave of a zero, which is open
 values/asm_atomics	opt	plain_log2	differs	what bsf and bsr leave of a zero, which is open
 values/atomic_exact	both	-	refused	clang refuses the += of an atomic pointer that ours take
+values/atomic_members	both	again_*320	differs	clang writes an atomic pointer's step as a compare and exchange that is tried until it works, and ours as one locked addition
 values/atomic_objects	both	update_*87	differs	clang writes an atomic pointer's step as a compare and exchange that is tried until it works, and ours as one locked addition
 values/atomic_objects	both	race_updates	differs	clang writes an atomic pointer's step as a compare and exchange that is tried until it works, and ours as one locked addition
 values/atomic_objects	both	stand_ins	differs	clang writes an atomic pointer's step as a compare and exchange that is tried until it works, and ours as one locked addition

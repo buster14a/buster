@@ -438,6 +438,9 @@ Part of [the wavefront guide](wavefront.md).
   wait over the library's calls (`waiting_*`), and `durations` has objects of each storage duration. Each function's name says which
   instruction or which of libatomic's functions it has to have (`large_loop_*` calls `__atomic_load` and `__atomic_compare_exchange`), and `wf_opt_atomic` reads those from both
   drivers' objects, since a missing lock shows only by luck.
+- `atomic_members.c` reads the members of 320 structs through atomic pointers, each when it is new and again when the tables of
+  structs and members have grown (#5349). `buster-wf --test` (`wf_test_atomic_members`) checks that they do grow for such a unit, and what a full
+  table and a number that no struct has give.
 - `atomic_exact.c` has what clang 23 refuses or gets wrong there
   ([the list](wavefront-codegen.md#_atomic-objects-5754)). `extra/atomic_exact_main.c` prints C17's results, which `wf_opt_atomic` has as text.
 - `returns_twice.c` ([#6090](https://github.com/buster14a/buster/issues/6090)): values that only the second return of `_setjmp` needs keep

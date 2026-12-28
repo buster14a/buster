@@ -1127,6 +1127,101 @@ static bool wf_test_dense_front_alloc_failures(void)
     return ok;
 }
 
+// Members behind _Atomic pointers (#5754), whose struct numbers stand for the pointers, while the compact tables of structs and members
+// grow (#5349) and where they can't. A number that no struct has is never followed.
+static bool wf_test_atomic_members(void)
+{
+    enum
+    {
+        STRUCTS = 320,
+        MEMBERS = 16,
+    };
+    bool ok = false;
+    if (wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_MEDIUM_UNIT))
+    {
+        const uint32_t struct_cap = eng.struct_cap;
+        const uint32_t memb_mask = eng.memb_mask;
+        char* const dst = (char*)eng.src_arena;
+        const uint64_t cap = UINT64_C(1) << 20;
+        uint64_t pos = 0u;
+        bool fits = true;
+        // The first struct is used in front of all others, and again behind them.
+        for (uint32_t i = 0u; fits && i < STRUCTS; i += 1u)
+        {
+            fits = wf_test_medium_emit(dst, cap, &pos, "struct S%u { char pad[%u];", i, i + 1u);
+            for (uint32_t m = 0u; fits && m < MEMBERS; m += 1u)
+            {
+                fits = wf_test_medium_emit(dst, cap, &pos, " int m%u;", m);
+            }
+            fits = fits && wf_test_medium_emit(dst, cap, &pos, " }; struct S%u* _Atomic p%u; int first%u(void) { return p%u->m0 + (*p%u).m15; }\n", i, i, i, i, i);
+        }
+        fits = fits && wf_test_medium_emit(dst, cap, &pos, "int again(void) { return p0->m3 + (++p0)->m15 + p%u->m9; }\n", STRUCTS - 1u);
+        memset(eng.src_arena + pos, 0, BUSTER_WF_SRC_PAD);
+        eng.src = eng.src_arena;
+        eng.src_len = pos;
+        eng.src_mapped_len = 0u;
+        eng.src_arena_used = (uint32_t)(((pos + 4095u) & ~UINT64_C(4095)) + 4096u);
+        wf_init_src_frame_0(&eng, "<atomic_members>", pos);
+        const bool compiled = fits && wf_compile_memory(&eng, false);
+        const bool grew = eng.struct_cap > struct_cap && eng.memb_mask > memb_mask;
+        // Each pointer's number gives what its struct's does, as m9's offset says which one that is.
+        const uint32_t m9 = wf_intern_one(&eng, (const uint8_t*)"m9", 2u, NULL);
+        uint32_t right = 0u;
+        for (uint32_t sid = 1u; compiled && sid <= eng.struct_count; sid += 1u)
+        {
+            const uint32_t to = wf_atomic_pointee_sid(&eng, sid);
+            uint32_t fi = 0u;
+            uint32_t direct_fi = 0u;
+            const WfVal by_pointer = wf_member_lookup_l2_fi(&eng, (sid << 19) | m9, &fi);
+            right += to != 0u && by_pointer == wf_member_lookup_l2_fi(&eng, (to << 19) | m9, &direct_fi) && fi == direct_fi && fi != 0u &&
+                             by_pointer == wf_member_lookup_l2(&eng, (sid << 19) | m9)
+                         ? 1u
+                         : 0u;
+        }
+        // The entry behind the last one, which the table has room for, says that it stands for an atomic pointer to the first struct.
+        const uint32_t past = eng.struct_count + 1u;
+        const WfStructInfo was = eng.structs[past];
+        eng.structs[past] = (WfStructInfo){ .vec_elem_ty = BUSTER_WF_TY_DEEP_POINTER | (1u << BUSTER_WF_TY_ID_SHIFT), .overlap_flags = BUSTER_WF_STRUCT_STANDS_IN, .complete = true };
+        const uint32_t behind = BUSTER_WF_TY_STRUCT | (past << BUSTER_WF_TY_ID_SHIFT);
+        const bool held = wf_atomic_pointee_sid(&eng, past) == 0u && wf_atomic_pointee_sid(&eng, 0u) == 0u && wf_ty_fresh(&eng, behind) == behind;
+        eng.structs[past] = was;
+        ok = compiled && grew && right == STRUCTS && held;
+        if (!ok)
+        {
+            fprintf(stderr, "FAIL: wf_test_atomic_members: compiled=%d grew=%d right=%u held=%d reason=%s\n", (int)compiled, (int)grew, right, (int)held,
+                    eng.fail_reason != NULL ? eng.fail_reason : "none");
+        }
+        wf_engine_destroy(&eng);
+    }
+    if (ok && wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_MEDIUM_UNIT))
+    {
+        // No room for a larger table: the last numbers are taken, and then the compile fails and 0 stands for nothing.
+        eng.use_dense_huge = false;
+        eng.slab.used = eng.slab.size;
+        const uint32_t room = eng.struct_cap - 1u - eng.struct_count;
+        uint32_t made = 0u;
+        uint32_t word = 0u;
+        for (uint32_t to = 1u; !eng.failed && to <= room + 1u; to += 1u)
+        {
+            word = wf_ty_atomic_pointer_cold(&eng, BUSTER_WF_TY_DEEP_POINTER | (to << BUSTER_WF_TY_ID_SHIFT)); // to the struct with this number
+            made += eng.failed ? 0u : 1u;
+        }
+        const uint32_t sid = (word & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+        ok = eng.failed && made == room && sid == 0u && eng.structs[0].overlap_flags == 0u && wf_atomic_pointee_sid(&eng, sid) == 0u;
+        if (!ok)
+        {
+            fprintf(stderr, "FAIL: wf_test_atomic_members, a full table: failed=%d made=%u of %u sid=%u reason=%s\n", (int)eng.failed, made, room, sid,
+                    eng.fail_reason != NULL ? eng.fail_reason : "none");
+        }
+        wf_engine_destroy(&eng);
+    }
+    if (ok)
+    {
+        printf("wf_test_atomic_members: PASS (%u structs behind atomic pointers in tables that grow, a full table, and a number past the end)\n", (uint32_t)STRUCTS);
+    }
+    return ok;
+}
+
 // #6114: the notes of an initializer inside another one go when it ends, and the outer one's are all found again: under
 // the same list as the inner ones, when an inner one was about the same object, and at two depths.
 static bool wf_test_init_notes(void)
@@ -2913,7 +3008,7 @@ static int wf_run_oracle_test(void)
 #endif
                                         if (!done)
                                         {
-                                            if (!wf_test_medium_compact_growth() || !wf_test_dense_front_alloc_failures())
+                                            if (!wf_test_medium_compact_growth() || !wf_test_dense_front_alloc_failures() || !wf_test_atomic_members())
                                             {
                                                 result = 1;
                                                 done = true;

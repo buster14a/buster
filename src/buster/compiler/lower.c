@@ -1710,11 +1710,12 @@ static inline __attribute__((always_inline)) bool wf_is_attr_tok(uint8_t k)
 static inline __attribute__((always_inline)) WfVal wf_member_lookup(WfEngine* eng, uint32_t struct_id, uint32_t field_id);
 static inline __attribute__((always_inline)) WfVal wf_member_lookup_fi(WfEngine* eng, uint32_t struct_id, uint32_t field_id, uint32_t* out_fi);
 
-// The struct number of what an `_Atomic` pointer points to, for the one that stands for it (#5754), else 0.
+// The struct number of what an `_Atomic` pointer points to, for the one that stands for it (#5754), else 0: also for a number that no
+// struct has.
 static inline uint32_t wf_atomic_pointee_sid(const WfEngine* eng, uint32_t sid)
 {
     uint32_t to = 0u;
-    if (BUSTER_UNLIKELY((eng->structs[sid].overlap_flags & BUSTER_WF_STRUCT_STANDS_IN) == BUSTER_WF_STRUCT_STANDS_IN))
+    if (BUSTER_UNLIKELY(sid != 0u && sid <= eng->struct_count && (eng->structs[sid].overlap_flags & BUSTER_WF_STRUCT_STANDS_IN) == BUSTER_WF_STRUCT_STANDS_IN))
     {
         const uint32_t word = wf_ty_fresh(eng, BUSTER_WF_TY_STRUCT | (sid << BUSTER_WF_TY_ID_SHIFT));
         to = (word & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_VOID)) == BUSTER_WF_TY_STRUCT ? (word & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT : 0u;

@@ -396,6 +396,7 @@ struct WfVlUnit
 // object (#6229). atomic_objects.c has pointers, __int128, long double, __float128, complex numbers, structs of 1 to 40 bytes and
 // unions behind _Atomic (#5754), reached the same ways, with every byte of each object printed, padding included, updates in four
 // threads and objects at the end of a page; the instructions and libatomic's functions are read from its object as well.
+// atomic_members.c reads members behind atomic pointers of 320 structs before and after the tables of structs and members grow.
 // extra/atomic_exact_main.c has C17's results for atomic_exact.c, where clang 23's aren't. compare_exchange.c has __atomic_compare_exchange_n at every width, which writes `*expected` only when it
 // fails (#6259), with operands, arguments and stepped variables that wait for its value.
 // volatile_unused.c has volatile objects whose value nobody uses, in 133 functions (#6230): its main closes the objects' pages and prints every
@@ -491,6 +492,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "attr_front", true },
     { "attr_init", true },
     { "atomic_layout", true },
+    { "atomic_members", true },
     { "atomic_objects", true },
     { "atomic_paths", false },
     { "atomic_rmw", false },
