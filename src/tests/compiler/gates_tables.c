@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// Units that fill the optimizer's tables (#6396), which tests/compiler/gates_fixtures.c includes:
+// Units that fill the optimizer's tables (#6396) and lists of both drivers (#6105), which tests/compiler/gates_fixtures.c
+// includes:
 //   wf_gates --fixture tables BUSTER_WF_CC CLANG BUSTER_WF_OPT
 // The module's tables for symbols, names, data and relocations start with an estimate for the unit. One that is full has to grow, where a
 // function took -O0's code before, and only --opt-report said so. So each unit has --opt-strict, and its program prints what clang's does.
@@ -24,6 +25,7 @@ enum WfTbUnit
     WF_TB_STRINGS,    // one that makes this table itself, with a symbol for each of the N strings and two tokens
     WF_TB_SMALL,      // N functions
     WF_TB_UNUSED,     // N static functions that nothing calls
+    WF_TB_LINES,      // N places in one function, and N functions, for each way to ask for the line (#6105)
     WF_TB_HEADER,     // a header of 6,000 functions with long names
     WF_TB_INCLUDES,   // and the unit that includes it
 };
@@ -93,6 +95,33 @@ static bool wf_tb_write(const char* path, WfTbUnit unit, uint32_t n)
         }
         fprintf(file, "%s", unit == WF_TB_UNUSED ? "int main(void) { return f7(); }\n" : "");
     }
+    else if (ok && unit == WF_TB_LINES)
+    {
+        static const char* const asks[4] = { "h = h * 31u + __LINE__;", "h = h * 31u + LINE;", "text(STRING(__LINE__));", "CHECK(h == 1u);" };
+        fprintf(file, "int printf(const char* format, ...);\n#define LINE __LINE__\n#define SPELL(x) #x\n#define STRING(x) SPELL(x)\n"
+                      "#define CHECK(c) ((c) ? (void)0 : failed(#c, __LINE__))\nstatic unsigned h;\n"
+                      "static void failed(const char* s, int line)\n{\n    h = h * 31u + (unsigned)line + (unsigned char)s[0];\n}\n"
+                      "static void text(const char* s)\n{\n    for (; *s != 0; s += 1)\n    {\n        h = h * 33u + (unsigned char)*s;\n    }\n}\n");
+        for (uint32_t a = 0u; a < 4u; a += 1u)
+        {
+            fprintf(file, "static void ask_%u(void)\n{\n", a);
+            for (uint32_t i = 0u; i < n; i += 1u)
+            {
+                fprintf(file, "%s\n", asks[a]);
+            }
+            fprintf(file, "    printf(\"%%u\\n\", h);\n}\n");
+        }
+        for (uint32_t i = 0u; i < n; i += 1u)
+        {
+            fprintf(file, "int line_%u(void) { return __LINE__; }\n", i);
+        }
+        fprintf(file, "int main(void)\n{\n    ask_0();\n    ask_1();\n    ask_2();\n    ask_3();\n");
+        for (uint32_t i = 0u; i < n; i += 1u)
+        {
+            fprintf(file, "h = h * 31u + (unsigned)line_%u();\n", i);
+        }
+        fprintf(file, "    printf(\"%%u\\n\", h);\n    return 0;\n}\n");
+    }
     else if (ok && unit == WF_TB_HEADER)
     {
         for (uint32_t i = 0u; i < n; i += 1u)
@@ -120,8 +149,8 @@ static int wf_tb_compile(const WfFx* fx, const char* cc, const char* level, cons
     return wf_run_proc((char* const*)argv, fx->out, NULL, fx->log, fx->log, NULL, 0u, BUSTER_WF_TB_SECONDS);
 }
 
-// SRC, whose functions are all optimized, prints what clang's program of it does.
-static void wf_tb_program(WfFx* fx, const char* name, const char* src)
+// SRC, whose functions are all optimized, prints what clang's program of it does, and from buster-cc too where BOTH.
+static void wf_tb_program(WfFx* fx, const char* name, const char* src, bool both)
 {
     char obj[BUSTER_WF_FX_PATH], exe[2][BUSTER_WF_FX_PATH], out[2][BUSTER_WF_FX_PATH];
     wf_fx_out(fx, obj, "%s.o", name);
@@ -130,13 +159,17 @@ static void wf_tb_program(WfFx* fx, const char* name, const char* src)
         wf_fx_out(fx, exe[i], "%s.%u", name, i);
         wf_fx_out(fx, out[i], "%s.%u.out", name, i);
     }
-    if (wf_fx_need(fx, wf_tb_compile(fx, fx->extra, "-O2", "--opt-strict", src, obj), name) &&
-        wf_fx_need(fx, BUSTER_WF_FX_RUN(fx->out, fx->log, fx->clang, "-no-pie", obj, "-o", exe[0]), "linking it") &&
-        wf_fx_need(fx, BUSTER_WF_FX_RUN(fx->out, fx->log, fx->clang, "-w", "-O0", src, "-o", exe[1]), "clang") &&
-        wf_fx_need(fx, BUSTER_WF_FX_RUN(fx->out, out[0], exe[0]), "running it") && wf_fx_need(fx, BUSTER_WF_FX_RUN(fx->out, out[1], exe[1]), "running clang's") &&
-        !wf_files_equal(out[0], out[1]))
+    const bool clang = wf_fx_need(fx, BUSTER_WF_FX_RUN(fx->out, fx->log, fx->clang, "-w", "-O0", src, "-o", exe[1]), "clang") &&
+                       wf_fx_need(fx, BUSTER_WF_FX_RUN(fx->out, out[1], exe[1]), "running clang's");
+    for (uint32_t i = 0u; i < (both ? 2u : 1u) && clang; i += 1u)
     {
-        wf_fx_fail(fx, "%s prints something else than clang's program", name);
+        const bool opt = i == 0u;
+        if (wf_fx_need(fx, wf_tb_compile(fx, opt ? fx->extra : fx->cc, opt ? "-O2" : "-O0", opt ? "--opt-strict" : NULL, src, obj), name) &&
+            wf_fx_need(fx, BUSTER_WF_FX_RUN(fx->out, fx->log, fx->clang, "-no-pie", obj, "-o", exe[0]), "linking it") &&
+            wf_fx_need(fx, BUSTER_WF_FX_RUN(fx->out, out[0], exe[0]), "running it") && !wf_files_equal(out[0], out[1]))
+        {
+            wf_fx_fail(fx, "%s from %s prints something else than clang's program", name, opt ? "buster-opt" : "buster-cc");
+        }
     }
 }
 
@@ -236,6 +269,8 @@ static void wf_tb_item(WfFx* fx, uint32_t item)
         { "unused", WF_TB_UNUSED, BUSTER_WF_TB_FUNCTIONS + 5000u },
         { "preprocessed", WF_TB_INCLUDES, 6000u },
         { "no_memory", WF_TB_SMALL, BUSTER_WF_TB_FUNCTIONS },
+        { "lines", WF_TB_LINES, 1100u },
+        { "many_lines", WF_TB_LINES, 12000u },
         { "strings", WF_TB_STRINGS, 8000u },
         { "addresses", WF_TB_ADDRESSES, 5000u },
     };
@@ -260,7 +295,13 @@ static void wf_tb_item(WfFx* fx, uint32_t item)
     }
     else if (units[i].unit == WF_TB_GROW || units[i].unit == WF_TB_LITERALS || units[i].unit == WF_TB_ADDRESSES || units[i].unit == WF_TB_STRINGS)
     {
-        wf_tb_program(fx, units[i].name, src);
+        wf_tb_program(fx, units[i].name, src, false);
+    }
+    else if (units[i].unit == WF_TB_LINES)
+    {
+        char name[64];
+        snprintf(name, sizeof(name), "%s_%u", units[i].name, n);
+        wf_tb_program(fx, name, src, true);
     }
     else if (strcmp(units[i].name, "too_many") == 0)
     {
@@ -280,7 +321,7 @@ static void wf_tb_item(WfFx* fx, uint32_t item)
     }
 }
 
-#define BUSTER_WF_TB_ITEMS (9u + 2u * BUSTER_WF_TB_AROUND)
+#define BUSTER_WF_TB_ITEMS (11u + 2u * BUSTER_WF_TB_AROUND)
 
 static void wf_tb_work(WfFx* fx, const void* data, uint32_t worker, uint32_t workers)
 {

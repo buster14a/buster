@@ -4877,17 +4877,27 @@ static bool wf_opt_capture_fn_cold(
             uint32_t ls_cnt = 0u;
             if (BUSTER_UNLIKELY(tile->dyn_line_count > 0u))
             {
-                for (uint32_t di = 0u; di < tile->dyn_line_count; di += 1u)
+                // They are in the order of their tokens, and the tile may have one for each token: find the body's first.
+                uint32_t di = 0u;
+                uint32_t di_end = tile->dyn_line_count;
+                while (di < di_end)
                 {
-                    const uint32_t lidx = tile->dyn_line_idx[di];
-                    if (lidx >= body_start && lidx <= body_end && s->line_span_used < s->line_span_cap)
-                    {
-                        s->line_spans[s->line_span_used++] = (WfOptLineSpan){
-                            .rel_tok = lidx - body_start,
-                            .src_off = tile->dyn_line_off[di],
-                        };
-                        ls_cnt += 1u;
-                    }
+                    const uint32_t mid = di + (di_end - di) / 2u;
+                    const bool before = tile->dyn_line_idx[mid] < body_start;
+                    di = before ? mid + 1u : di;
+                    di_end = before ? di_end : mid;
+                }
+                for (; di < tile->dyn_line_count && tile->dyn_line_idx[di] <= body_end && s->line_span_used < s->line_span_cap; di += 1u)
+                {
+                    s->line_spans[s->line_span_used++] = (WfOptLineSpan){
+                        .rel_tok = tile->dyn_line_idx[di] - body_start,
+                        .src_off = tile->dyn_line_off[di],
+                    };
+                    ls_cnt += 1u;
+                }
+                if (di < tile->dyn_line_count && tile->dyn_line_idx[di] <= body_end)
+                {
+                    wf_fail_cold(eng, "too many places in one unit whose line is needed");
                 }
             }
 
@@ -5151,7 +5161,7 @@ static void wf_opt_lower_base_cold(WfEngine* eng, const WfOptFnDesc* fn, uint8_t
     tile->data = s->tok_data + fn->data_off;
     tile->count = fn->tok_count;
     tile->dyn_line_count = 0u;
-    for (uint32_t li = 0u; li < fn->line_span_count && li < BUSTER_WF_MAX_DYN_LINE; li += 1u)
+    for (uint32_t li = 0u; li < fn->line_span_count; li += 1u)
     {
         const WfOptLineSpan sp = s->line_spans[fn->line_span_off + li];
         tile->dyn_line_idx[li] = sp.rel_tok;

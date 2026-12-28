@@ -977,7 +977,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
     bool ok = eng->src_arena != NULL &&
               (is_medium || wf_slab_init_ex(&eng->hot_slab, hot_slab_bytes, !is_small)) &&
               wf_slab_init_ex(&eng->slab, slab_bytes, false) &&
-              (!use_work_huge || wf_slab_init_ex(&eng->work_slab, BUSTER_WF_HUGE_PAGE * 3u, false)) &&
+              (!use_work_huge || wf_slab_init_ex(&eng->work_slab, BUSTER_WF_HUGE_PAGE * 4u, false)) &&
               (!use_dense_huge || wf_slab_init_ex(&eng->dense_slab, dense_slab_bytes, true));
     if (ok)
     {

@@ -283,6 +283,11 @@ after a failed step, so that one run reports every failure. A one-line unit is a
 `src/samples/compiler/values` and a line of
 `wf_vl_units`, which `wf_objcheck`'s inventory reads too, and a refusal is a row of its table.
 
+`tables` also has the lists that both drivers share, each program against clang's:
+
+- **Lines** ([#6105](https://github.com/buster14a/buster/issues/6105)): 1,100 and 12,000 places whose line is needed, in four spellings and in as
+  many functions. A tile has room for one at each of its tokens.
+
 ### Errors, names and references from both drivers (#6089)
 
 `buster-cc` and `buster-opt` read a function's body with readers of their own, which share their walks and some checks
