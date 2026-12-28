@@ -1574,7 +1574,7 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
             before -= 1u;
         }
         const bool address = before > 0u && kinds[before - 1u] == WF_TOK_AMP;
-        const uint32_t str_wty = BUSTER_UNLIKELY(address) ? wf_make_array_type_cold(eng, elem_wty, slen / width) : wf_ty_ptr(elem_wty, 0u) | BUSTER_WF_TY_ARRAY;
+        const uint32_t str_wty = BUSTER_UNLIKELY(address) ? wf_make_array_type_cold(eng, elem_wty, slen / width, wf_walk_type()) : wf_ty_ptr(elem_wty, 0u) | BUSTER_WF_TY_ARRAY;
         out = wf_b1_v_make_addr(WF_B1_V_SYM, sym, 0, str_wty, 0u, 0u);
     }
     else if (k == WF_TOK_KW_SIZEOF || k == WF_TOK_KW_ALIGNOF)
