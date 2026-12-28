@@ -2,8 +2,13 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // The wavefront gates' corpora (src/tests/compiler/gates.c, #5466) and the pins they come by:
 //
-//   fetch-pinned c-testsuite|raddebugger|zlib|libpng|pcre2|corpus|wavefront DESTINATION
-//   fetch-pinned corpus --verify DESTINATION
+//   fetch-pinned c-testsuite|raddebugger|zlib|libpng|pcre2|corpus|wavefront|gcc-torture DESTINATION
+//   fetch-pinned corpus|gcc-torture --verify DESTINATION
+//
+// `gcc-torture` extracts GCC 13.2.0's `gcc.c-torture/execute` slice and the three `gcc.dg` sources its tests include,
+// with GCC's `COPYING3` and `COPYING.RUNTIME`, from the release archive pinned by both revision and SHA-256 in
+// gcc_torture_pin.h. Nothing from the suite is committed; the destination holds the tests and licences, and the tree
+// digest is verified before `PIN` is written.
 //
 // `c-testsuite`, `raddebugger`, `zlib`, `libpng` and `pcre2` are pinned Git checkouts, fetched through a verified shallow mirror when
 // BUSTER_CI_CACHE names a persistent directory. The mirror holds refs/pinned/COMMIT under a per-tool lock and is
@@ -38,6 +43,7 @@
 
 #define BUSTER_CACHED_DOWNLOAD_NO_MAIN
 #include "cached-download.c"
+#include "gcc_torture_pin.h"
 
 #define BUSTER_FETCH_STREAM_INHERIT (-1)
 #define BUSTER_FETCH_STREAM_NULL (-2)
@@ -642,6 +648,98 @@ static bool fetch_archive(const char* url, const char* digest, const char* strip
     return ok;
 }
 
+static bool fetch_gcc_torture(const char* destination)
+{
+    struct stat info;
+    const bool absent = lstat(destination, &info) != 0 && errno == ENOENT;
+    char archive[] = "/tmp/fetch-pinned.XXXXXX";
+    int descriptor = absent ? mkstemp(archive) : -1;
+    bool ok = absent && descriptor >= 0;
+    if (!ok && !absent)
+    {
+        fprintf(stderr, "fetch-pinned gcc-torture: %s already exists\n", destination);
+    }
+    if (descriptor >= 0)
+    {
+        close(descriptor);
+        fflush(NULL);
+        pid_t child = fork();
+        if (child == 0)
+        {
+            exit(cached_download(BUSTER_GCC_TORTURE_URL, BUSTER_GCC_TORTURE_ARCHIVE_SHA256, archive));
+        }
+        int raw = 0;
+        pid_t waited = -1;
+        do
+        {
+            waited = child > 0 ? waitpid(child, &raw, 0) : -1;
+        }
+        while (waited < 0 && child > 0 && errno == EINTR);
+        ok = child > 0 && waited == child && status_code(raw) == 0;
+    }
+    if (ok)
+    {
+        ok = make_directories(destination);
+    }
+    if (ok)
+    {
+        char* extract_sources[] = {
+            "tar", "--extract", "--xz", "--file", archive, "--directory", (char*)destination, "--strip-components=3",
+            "--exclude=*/builtins", "--exclude=*/builtins/*", "--no-same-owner",
+            "gcc-13.2.0/gcc/testsuite/gcc.c-torture/execute",
+            "gcc-13.2.0/gcc/testsuite/gcc.dg/pr98304-1.c",
+            "gcc-13.2.0/gcc/testsuite/gcc.dg/tree-ssa/pr30314.c",
+            "gcc-13.2.0/gcc/testsuite/gcc.dg/tree-ssa/pr105777.c",
+            NULL
+        };
+        ok = run_argv(extract_sources, BUSTER_FETCH_STREAM_INHERIT, BUSTER_FETCH_STREAM_INHERIT) == 0;
+    }
+    if (ok)
+    {
+        char licenses[PATH_MAX];
+        format_text(licenses, sizeof(licenses), "%s/licenses", destination);
+        ok = make_directories(licenses);
+        if (ok)
+        {
+            char* extract_licenses[] = {
+                "tar", "--extract", "--xz", "--file", archive, "--directory", licenses, "--strip-components=1",
+                "--no-same-owner", "gcc-13.2.0/COPYING3", "gcc-13.2.0/COPYING.RUNTIME", NULL
+            };
+            ok = run_argv(extract_licenses, BUSTER_FETCH_STREAM_INHERIT, BUSTER_FETCH_STREAM_INHERIT) == 0;
+        }
+    }
+    if (ok)
+    {
+        ok = gcc_torture_verify_tree(destination, false);
+    }
+    if (ok)
+    {
+        char pin[PATH_MAX];
+        format_text(pin, sizeof(pin), "%s/PIN", destination);
+        FILE* file = fopen(pin, "wb");
+        if (file == NULL)
+        {
+            fprintf(stderr, "fetch-pinned gcc-torture: can't write %s\n", pin);
+            ok = false;
+        }
+        else
+        {
+            const int written = fprintf(file,
+                                        "source=%s\nversion=%s\nrevision=%s\narchive-sha256=%s\nexecute-sha256=%s\n"
+                                        "programs=%u\nlicense=GPL-3.0-or-later (COPYING3, COPYING.RUNTIME)\n",
+                                        BUSTER_GCC_TORTURE_URL, BUSTER_GCC_TORTURE_VERSION, BUSTER_GCC_TORTURE_REVISION,
+                                        BUSTER_GCC_TORTURE_ARCHIVE_SHA256, BUSTER_GCC_TORTURE_EXECUTE_SHA256,
+                                        BUSTER_GCC_TORTURE_PROGRAMS);
+            ok = written > 0 && fclose(file) == 0;
+        }
+    }
+    if (descriptor >= 0)
+    {
+        unlink(archive);
+    }
+    return ok;
+}
+
 typedef struct PinnedFile PinnedFile;
 struct PinnedFile
 {
@@ -848,19 +946,20 @@ static bool fetch_wavefront(const char* destination)
 
 int main(int argc, char** argv)
 {
-    const bool verify = argc == 4 && strcmp(argv[1], "corpus") == 0 && strcmp(argv[2], "--verify") == 0;
+    const bool verify = argc == 4 && (strcmp(argv[1], "corpus") == 0 || strcmp(argv[1], "gcc-torture") == 0) &&
+                         strcmp(argv[2], "--verify") == 0;
     const char* name = argc > 1 ? argv[1] : "";
     const char* destination = argc > 2 ? argv[argc - 1] : "";
     const PinnedProfile* profile = find_profile(name);
     bool ok = false;
     if ((argc != 3 && !verify) || destination[0] == 0)
     {
-        fputs("usage: fetch-pinned c-testsuite|raddebugger|zlib|libpng|pcre2|corpus|wavefront DESTINATION\n"
-              "       fetch-pinned corpus --verify DESTINATION\n", stderr);
+        fputs("usage: fetch-pinned c-testsuite|raddebugger|zlib|libpng|pcre2|corpus|wavefront|gcc-torture DESTINATION\n"
+              "       fetch-pinned corpus|gcc-torture --verify DESTINATION\n", stderr);
     }
     else if (verify)
     {
-        ok = verify_corpus(destination);
+        ok = strcmp(name, "gcc-torture") == 0 ? gcc_torture_verify_tree(destination, false) : verify_corpus(destination);
     }
     else if (profile != NULL)
     {
@@ -873,6 +972,10 @@ int main(int argc, char** argv)
     else if (strcmp(name, "wavefront") == 0)
     {
         ok = fetch_wavefront(destination);
+    }
+    else if (strcmp(name, "gcc-torture") == 0)
+    {
+        ok = fetch_gcc_torture(destination);
     }
     else
     {
