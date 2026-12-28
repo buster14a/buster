@@ -3623,12 +3623,17 @@ static int wf_dump_baked_predefs_cold(const char* out_path)
                         const uint8_t* const p = eng.str_pool + eng.ident_str_off[id];
                         const uint32_t len = (uint32_t)eng.ident_str_len[id];
                         const uint32_t hlo = len <= 24u ? wf_hash_24_u32(p, len) : wf_hash_long(p, len);
-                        uint32_t slot = hlo & 1023u;
+const uint32_t home = hlo & 1023u;
+                        uint32_t slot = home;
                         while (id_ht[slot] != 0u)
                         {
                             slot = (slot + 1u) & 1023u;
                         }
                         id_ht[slot] = (uint16_t)id;
+                        // Each home carries the fingerprint of its first occupant.
+                        // A collision sets all tag bits so the full probe stays live.
+                        const uint32_t tag = slot == home ? ((hlo >> 10) & 127u) : 127u;
+                        id_ht[home] |= (uint16_t)(tag << 9);
                     }
                     fprintf(fp, "static const uint16_t wf_baked_id_ht[1024] = {");
                     for (uint32_t i = 0u; i < 1024u; i += 1u)

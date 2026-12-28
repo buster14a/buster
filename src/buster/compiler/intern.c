@@ -599,12 +599,15 @@ static uint32_t wf_lazy_id_lookup_cold(const WfEngine* eng, const uint8_t* p, ui
     {
         result = 0u;
         const uint16_t* ht = NULL;
+        uint32_t id_mask = UINT16_MAX;
         uint32_t mask = 0u;
         bool searching = true;
 #ifndef BUSTER_WF_NO_BAKED_PREDEFS
         if (eng->id_lazy_mode == 1u)
         {
+            _Static_assert(BUSTER_WF_BAKED_IDENT_COUNT < 512u, "nine-bit predefined identifier");
             ht = wf_baked_id_ht;
+            id_mask = 511u;
             mask = 1023u;
         }
         else
@@ -622,7 +625,7 @@ static uint32_t wf_lazy_id_lookup_cold(const WfEngine* eng, const uint8_t* p, ui
         uint32_t s = hash_lo & mask;
         while (searching)
         {
-            const uint32_t bid = (uint32_t)ht[s];
+            const uint32_t bid = (uint32_t)ht[s] & id_mask;
             if (bid == 0u)
             {
                 searching = false;
@@ -2302,6 +2305,23 @@ static void wf_def_bump_mac_ver_cold(WfEngine* eng, uint32_t id)
     wf_pp_bump_macro_ver(eng, id);
 }
 
+// Only a row reached from the home slot can contain a match. Its upper
+// seven bits name the original key, or they are all ones on any collision.
+// The two exceptional spellings in wf_lazy_id_lookup_cold are shorter
+// than every name on this path. Snapshot mode still needs a full lookup.
+static inline bool wf_define_absent_medium(const WfEngine* eng, uint32_t hash)
+{
+    bool absent = eng->id_lazy_mode == 0u;
+#ifndef BUSTER_WF_NO_BAKED_PREDEFS
+    const uint32_t word = wf_baked_id_ht[hash & 1023u];
+    const uint32_t tag = word >> 9;
+    absent |= (eng->id_lazy_mode == 1u) & (tag != 127u) & (tag != ((hash >> 10) & 127u));
+#else
+    (void)hash;
+#endif
+    return absent;
+}
+
 // Fast inline #define name interning (#5271, #5490 M3b): prioritizes 9..24B T1M (71-74% of #define names) with
 // 2-way AVX-512 probe + inline zero-copy/str_pool insert, plus 4-way AVX2 T1S hit. Reuses precomputed hash
 // `pre_h64` for 1..24B names (zero AES re-hash from batched streaks) and preserves #5233 Part C's
@@ -2345,10 +2365,10 @@ static inline __attribute__((always_inline)) uint32_t wf_define_intern_impl(
         else
         {
             const uintptr_t src_off = (uintptr_t)name - (uintptr_t)eng->src;
-            const bool can_zc = !eng->batch_mode && !eng->batch_ident_persist &&
+            const bool can_zc = eng->id_lazy_mode == 0u && !eng->batch_mode && !eng->batch_ident_persist &&
                                 src_off < (uintptr_t)eng->cur_src_end && src_off < (uintptr_t)BUSTER_WF_IDENT_SRC_BIT;
             if (BUSTER_LIKELY(((m0 & 8u) | (m1 & 8u)) != 0u) &&
-                BUSTER_LIKELY(eng->id_lazy_mode == 0u &&
+                BUSTER_LIKELY(wf_define_absent_medium(eng, hash) &&
                               eng->ident_count + 1u < eng->ident_cap &&
                               eng->ident_count >= BUSTER_WF_ASM_KW_ID &&
                               eng->t1_used + 1u < eng->t1_grow_limit &&
