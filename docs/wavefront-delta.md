@@ -5,7 +5,7 @@ The reference tree is `1c4e6c05de1031a2c9f0b822fff075fa416a6d90`. Keep that tree
 comparisons. Use identical Clang 23.1.4 release flags from `src/buster/app/drivers.flags` and
 `BUSTER_HOST_ARCH=vector ./build.sh print-host-flags`.
 
-The [experiment archive](https://github.com/buster14a/buster-performance/tree/f06891113177710b2cbd386cc14e1af30b931e95/docs/measurements/wf4961-delta-cad166)
+The [experiment archive](https://github.com/buster14a/buster-performance/tree/4c224d00b53f52b06ae29eb23ccb278c00a86042/docs/measurements/wf4961-delta-cad166)
 contains independent source patches for 235 trials through `post3`,
 the build script, launch and counter samples, input identities, replay
 commands, analysis and differential tests. Later measurements follow on
@@ -55,15 +55,15 @@ All four archived counter comparisons with this compiler give the
 same aggregate instruction ratio to four decimals, 1.1583×.
 This is much more work saved than time saved.
 
-Reproduce with [the build and input guide](https://github.com/buster14a/buster-performance/tree/f06891113177710b2cbd386cc14e1af30b931e95/docs/measurements/wf4961-delta-cad166) and
-[the compiler identities](https://github.com/buster14a/buster-performance/blob/f06891113177710b2cbd386cc14e1af30b931e95/docs/measurements/wf4961-delta-cad166/arms.tsv).
-Use sides 0 and 3 of [port-time](https://github.com/buster14a/buster-performance/blob/f06891113177710b2cbd386cc14e1af30b931e95/docs/measurements/wf4961-delta-cad166/runs/port-time.tsv)
-and [shapes-count](https://github.com/buster14a/buster-performance/blob/f06891113177710b2cbd386cc14e1af30b931e95/docs/measurements/wf4961-delta-cad166/runs/shapes-count.tsv)
+Reproduce with [the build and input guide](https://github.com/buster14a/buster-performance/tree/4c224d00b53f52b06ae29eb23ccb278c00a86042/docs/measurements/wf4961-delta-cad166) and
+[the compiler identities](https://github.com/buster14a/buster-performance/blob/4c224d00b53f52b06ae29eb23ccb278c00a86042/docs/measurements/wf4961-delta-cad166/arms.tsv).
+Use sides 0 and 3 of [port-time](https://github.com/buster14a/buster-performance/blob/4c224d00b53f52b06ae29eb23ccb278c00a86042/docs/measurements/wf4961-delta-cad166/runs/port-time.tsv)
+and [shapes-count](https://github.com/buster14a/buster-performance/blob/4c224d00b53f52b06ae29eb23ccb278c00a86042/docs/measurements/wf4961-delta-cad166/runs/shapes-count.tsv)
 for the first estimates. The repeat is sides 0 and 1 of
-[hull-time](https://github.com/buster14a/buster-performance/blob/f06891113177710b2cbd386cc14e1af30b931e95/docs/measurements/wf4961-delta-cad166/runs/hull-time.tsv). Sides 0 and 1 in
-[beam-count](https://github.com/buster14a/buster-performance/blob/f06891113177710b2cbd386cc14e1af30b931e95/docs/measurements/wf4961-delta-cad166/runs/beam-count.tsv),
-[quiver-count](https://github.com/buster14a/buster-performance/blob/f06891113177710b2cbd386cc14e1af30b931e95/docs/measurements/wf4961-delta-cad166/runs/quiver-count.tsv) and
-[hulls-count](https://github.com/buster14a/buster-performance/blob/f06891113177710b2cbd386cc14e1af30b931e95/docs/measurements/wf4961-delta-cad166/runs/hulls-count.tsv) repeat the counters.
+[hull-time](https://github.com/buster14a/buster-performance/blob/4c224d00b53f52b06ae29eb23ccb278c00a86042/docs/measurements/wf4961-delta-cad166/runs/hull-time.tsv). Sides 0 and 1 in
+[beam-count](https://github.com/buster14a/buster-performance/blob/4c224d00b53f52b06ae29eb23ccb278c00a86042/docs/measurements/wf4961-delta-cad166/runs/beam-count.tsv),
+[quiver-count](https://github.com/buster14a/buster-performance/blob/4c224d00b53f52b06ae29eb23ccb278c00a86042/docs/measurements/wf4961-delta-cad166/runs/quiver-count.tsv) and
+[hulls-count](https://github.com/buster14a/buster-performance/blob/4c224d00b53f52b06ae29eb23ccb278c00a86042/docs/measurements/wf4961-delta-cad166/runs/hulls-count.tsv) repeat the counters.
 Discard round zero, take the geometric mean of the two ratios in
 each adjacent reversed pair, then the median across pairs. The
 [wall detail](#save-space-by-scheduling-storage) gives uncertainty
@@ -88,6 +88,38 @@ proposal must price the remaining work, including diagnostics,
 first touch and header resolution, simultaneously with the new parser
 and emitter. I would take the working-set design to comparison and
 decline a rewrite based on parser or encoder kernels in isolation.
+
+### How much more would have to disappear?
+
+I reconstructed each child interval from the
+[54,162 phase records](https://github.com/buster14a/buster-performance/blob/4c224d00b53f52b06ae29eb23ccb278c00a86042/docs/measurements/wf4961-delta-cad166/queries/profile-chrono.txt)
+and matched all 364 reported medians to six decimal places. For the
+following calculations keep all 16 nonzero rounds separate. The pool
+is lexing, interning, macro processing and body lowering. The include
+handler, file scope, structural scan, encoding, startup and output
+remain charged. The
+[totals and formulas](https://github.com/buster14a/buster-performance/tree/4c224d00b53f52b06ae29eb23ccb278c00a86042/docs/measurements/wf4961-delta-cad166/analysis/whole)
+give both the project budgets and the cost of one traversal.
+
+| Project | Pool share | Halve its cost | Make it free | Sensitivity | Needed for 2× | Needed for 10× |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| SQLite | 80.6% | 1.675× | 5.160× | 5.786× | 62.0% | 111.6% |
+| Lua | 59.4% | 1.423× | 2.465× | 2.616× | 84.1% | 151.4% |
+| musl | 36.6% | 1.224× | 1.578× | 1.616× | 136.5% | 245.7% |
+| c-testsuite | 34.5% | 1.208× | 1.527× | 1.554× | 145.0% | 260.9% |
+| RAD Debugger | 68.4% | 1.520× | 3.167× | 3.253× | 73.1% | 131.5% |
+| radbin | 71.2% | 1.553× | 3.472× | 3.736× | 70.2% | 126.4% |
+| lnk | 73.0% | 1.575× | 3.700× | 3.952× | 68.5% | 123.3% |
+| All source files | 43.2% | 1.275× | 1.760× | 1.812× | 115.8% | 208.4% |
+
+The sensitivity column credits the entire measured pool against
+the ordinary compile time in the same round. Even with this allowance,
+the traversal would need another 22.34 ms of savings to reach 2×.
+The last two columns use the probe's own total. Values above 100%
+require changes outside the pool. Reaching 2× on the equal-project
+metric is a different target from reaching it on each of seven
+projects. These estimates concern the reference compiler. Changing
+one phase may change what later phases have to do too.
 
 ## Price the target first
 
@@ -1887,7 +1919,7 @@ the equal-project geometric means of paired user-cycle ratios against
 
 ## Encode the lexical transition as a token change
 
-[Four supplemental builds](https://github.com/buster14a/buster-performance/tree/f06891113177710b2cbd386cc14e1af30b931e95/docs/measurements/wf4961-delta-cad166/edges)
+[Four supplemental builds](https://github.com/buster14a/buster-performance/tree/4c224d00b53f52b06ae29eb23ccb278c00a86042/docs/measurements/wf4961-delta-cad166/edges)
 test a direct table and an additive index into a sparse table. The
 second uses eight offsets, one per possible second operator byte.
 Each of 19 accepting positions contains the XOR difference between
