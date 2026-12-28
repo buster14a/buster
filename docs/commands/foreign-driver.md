@@ -123,7 +123,8 @@ requirements. [Command index](README.md).
   archive's member that defines it is loaded and section GC keeps it, and refuses the
   link when nothing defines it
   ([the rules](../linker-options.md#required-names-6638)); `--undefined-version` and
-  `--no-undefined-version` are taken without effect (#5034).
+  `--no-undefined-version` are taken without effect
+  ([what the others do](../linker-options.md#supported-options)).
   `--trace` (`-t`) prints the objects and archive members that the link loads and the libraries that it needs,
   `-Map FILE`, `--print-map` and `--cref`
   write GNU ld's map after a successful link (#5034): memory configuration,

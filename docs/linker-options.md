@@ -58,6 +58,7 @@ Before, `-unresolved-symbols=ignore-all` left an undefined symbol
 | `--fatal-warnings`, `--no-warn-rwx-segments`, `--discard-none` | Taken with no effect: the writer prints none of the warnings they govern and discards no section `--discard-none` would keep. |
 | `--orphan-handling=warn`, `--orphan-handling=place`, `--orphan-handling=error` | Recorded for a scripted layout's orphan sections: placed (at `warn`/`place`, without the warning), or refused at `error`. The fixed layout places every section by class. |
 | `--build-id`, `--eh-frame-hdr`, `--hash-style=gnu` | Request metadata already emitted by the writer (bare `--build-id` uses the writer's own hash). Other hash-style modes are not implied. |
+| `--undefined-version`, `--no-undefined-version` | Taken without effect: this linker doesn't report a version script's name that nothing defines. In GNU ld `--no-undefined-version` makes it an error, and in lld it is one unless `--undefined-version` is given. Neither has to do with the needed libraries' references, which `--no-allow-shlib-undefined` checks. |
 | `--version` | Print the version line and exit with 0, whatever else the line holds (#5033). |
 | `-m elf_x86_64`, `-m elf_i386` | The output's emulation, also joined (`-melf_i386`); the last counts. `elf_i386` is taken only with a `-T` script that lays out the output, which is written as ELF32: without one, or with `INSERT` scripts alone, the link is refused, since the fixed layout is written as ELF64 (#6016). |
 | `-v`, `-V` | Print the version line, `-V` with the supported emulations after it, then link; a line that names no input exits with 0 (#5844). |
@@ -133,6 +134,8 @@ message: ``required symbol `NAME' not defined``. lld has no such option.
   what only the layout decides, before it opens the output: `__start_NAME` is
   undefined if the script discards or renames that section.
 - `--wrap=NAME` doesn't rename it.
+- A name with a version (`NAME@VERSION`) isn't found and is refused, though GNU
+  ld finds it: the resolution has names without their versions (#6408).
 
 GNU ld differs in three cases, and refuses each link:
 

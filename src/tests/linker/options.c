@@ -67,7 +67,7 @@ struct ForeignOptionsTest
     uint32_t linkers;
 };
 
-// One word's text at `text`: '@' stands for the inputs' directory and '%' for the loader. A word that starts with '?' is a
+// One word's text at `text`: '@' stands for the inputs' directory, '%' for the loader and '~' for an '@'. A word that starts with '?' is a
 // name that has to be defined, --require-defined=NAME, or in lld, which has no such option, the reference it makes,
 // --undefined=NAME.
 static void foreign_options_test_word(const ForeignOptionsTest* test, ForeignOptionsTestLinker linker, const char* word, uint64_t length, char* text, uint64_t capacity)
@@ -75,7 +75,7 @@ static void foreign_options_test_word(const ForeignOptionsTest* test, ForeignOpt
     uint64_t used = 0;
     for (uint64_t i = 0; i < length && used < capacity; i += 1)
     {
-        const char letter[2] = { word[i], 0 };
+        const char letter[2] = { word[i] == '~' ? '@' : word[i], 0 };
         const char* const required = linker == FOREIGN_OPTIONS_TEST_LLD ? "--undefined=" : "--require-defined=";
         const char* const piece = word[i] == '@' ? test->directory : word[i] == '%' ? test->interpreter.pointer : word[i] == '?' && i == 0 ? required : letter;
         used += (uint64_t)snprintf(text + used, capacity - used, "%s%s", piece, word[i] == '@' ? "/" : "");
@@ -198,6 +198,9 @@ static const ForeignOptionsTestCase foreign_options_test_cases[] = {
     { "-static ?extra ?missing @start.o @extra.a", "missing", { "refused", 0, "/" }, 0 },
     { "-static ?extra ?extra -u extra @start.o @extra.a", "extra", { "G/" }, 0 },
     { "-static --require-defined extra @start.o @extra.a", "extra", { "G/", 0, "unrun" }, 0 },
+    // A version is a part of the name, and _end~V1 isn't the linker's _end.
+    { "-static ?extra~V1 @start.o @extra.a", "extra@V1", { "refused", 0, "/" }, 0 },
+    { "-static ?_end~V1 @start.o", "_end@V1", { "refused", 0, "/" }, 0 },
     { "-static ?extra @start.o @weak.a", "extra", { "W/" }, 0 },
     { "-static ?extra @start.o @hidden.a", "extra", { "L/", "unrun" }, 0 },
     { "-static ?extra @start.o @common.a", "extra", { "G/" }, 0 },
@@ -253,6 +256,10 @@ static const ForeignOptionsTestCase foreign_options_test_cases[] = {
     { "-r -e _start @extra.o @start.a", "_start", { "G/" }, 0 },
     { "-r @caller.o", "_start", { "U/" }, 0 },
     { "-static @extra.o @start.a", "_start", { "G/" }, 0 },
+
+    // The needed libraries' references are checked, and --no-undefined-version doesn't turn that on again.
+    { "-pie --dynamic-linker=% @start.o @libuse.so", "hidden", { "refused" }, "hidden" },
+    { "-pie --dynamic-linker=% --allow-shlib-undefined --no-undefined-version @start.o @libuse.so", "hidden", { "/" }, 0 },
 
     // #6640: a needed library can't refer to a definition that isn't exported.
     { "-pie --dynamic-linker=% -u hidden @start.o @libhide.a @libuse.so", "hidden", { "G/G" }, 0 },
