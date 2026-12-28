@@ -3726,28 +3726,28 @@ static void wf_dr_static_str_reuse(WfFx* fx)
         n = 0u;
         n += (size_t)snprintf(big + n, cap - n,
                               "#include <string.h>\n"
-                              "#define SR_T \"tile_macro_payload\"\n"
+                              "#define SR_T \"%s\"\n"
                               "#define SR_MK(x) #x\n"
-                              "const char* mt_before[] = { SR_T, SR_MK(str_a), \"spliced_\\\n"
-                              "lit\", SR_T };\n");
+                              "const char* mt_before[] = { SR_T, SR_T, SR_MK(str_a), \"spliced_\\\n"
+                              "lit\", SR_T };\n", payload);
         for (uint32_t i = 0u; i < 2500u; i += 1u)
         {
             n += (size_t)snprintf(big + n, cap - n, "static const int mt_pad_%u = %u;\n", i, i);
         }
         n += (size_t)snprintf(big + n, cap - n,
                               "const char* mt_after[] = { SR_T, SR_MK(str_a), SR_MK(str_b), \"spliced_lit\", SR_T };\n"
-                              "static char exp_t[] = \"tile_macro_payload\";\n"
+                              "static char exp_t[] = \"%s\";\n"
                               "static char exp_a[] = \"str_a\";\n"
                               "static char exp_b[] = \"str_b\";\n"
                               "static char exp_s[] = \"spliced_lit\";\n"
                               "int main(void)\n{\n"
-                              "    if (strcmp(mt_before[0], exp_t) != 0 || strcmp(mt_before[3], exp_t) != 0) return 1;\n"
-                              "    if (strcmp(mt_before[1], exp_a) != 0 || strcmp(mt_before[2], exp_s) != 0) return 2;\n"
+                              "    if (strcmp(mt_before[0], exp_t) != 0 || strcmp(mt_before[1], exp_t) != 0 || strcmp(mt_before[4], exp_t) != 0) return 1;\n"
+                              "    if (strcmp(mt_before[2], exp_a) != 0 || strcmp(mt_before[3], exp_s) != 0) return 2;\n"
                               "    if (strcmp(mt_after[0], exp_t) != 0 || strcmp(mt_after[1], exp_a) != 0) return 3;\n"
                               "    if (strcmp(mt_after[2], exp_b) != 0 || strcmp(mt_after[3], exp_s) != 0) return 4;\n"
                               "    if (strcmp(mt_after[4], exp_t) != 0 || mt_before[0] == exp_t) return 5;\n"
                               "    return mt_pad_0 + mt_pad_2499 == 2499 ? 0 : 6;\n"
-                              "}\n");
+                              "}\n", payload);
         wf_dr_write(fx, "sr6591/multitile.c", big);
         for (uint32_t m = 0u; m < 2u; m += 1u)
         {
@@ -3758,9 +3758,9 @@ static void wf_dr_static_str_reuse(WfFx* fx)
             if (wf_dr_need(fx, "sr6591 multitile", fx->cc, "", "%s -c sr6591/multitile.c -o %s", mode_flags[m], obj))
             {
                 const uint64_t ro_sz = wf_dr_elf_sec_size(wf_dr_at(fx, "%s", obj), ".rodata");
-                if (ro_sz > 64u)
+                if (ro_sz > 1100u)
                 {
-                    wf_fx_fail(fx, "sr6591/multitile (%s): .rodata size %llu exceeds 64 B",
+                    wf_fx_fail(fx, "sr6591/multitile (%s): .rodata size %llu exceeds 1100 B",
                                mode_tag[m], (unsigned long long)ro_sz);
                 }
                 if (wf_dr_need(fx, "sr6591 multitile link", fx->clang, "", "-no-pie %s -o %s", obj, bin))

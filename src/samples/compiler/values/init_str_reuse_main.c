@@ -9,14 +9,16 @@ int sr_check_bounds(void);
 int sr_check_nuls_and_rows(void);
 int sr_check_wide(void);
 int sr_check_relocs_rollback_and_locals(void);
+int sr_check_c2_images_and_rollbacks(void);
 
 int main(void)
 {
-    printf("named=%d bounds=%d nuls_rows=%d wide=%d relocs_rb_loc=%d\n",
+    printf("named=%d bounds=%d nuls_rows=%d wide=%d relocs_rb_loc=%d c2=%d\n",
            sr_check_named_identity(),
            sr_check_bounds(),
            sr_check_nuls_and_rows(),
            sr_check_wide(),
-           sr_check_relocs_rollback_and_locals());
+           sr_check_relocs_rollback_and_locals(),
+           sr_check_c2_images_and_rollbacks());
     return 0;
 }

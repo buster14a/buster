@@ -335,3 +335,71 @@ int sr_check_relocs_rollback_and_locals(void)
     ok = ok && (la1 != la2 && la1 != lt2 && la2 != lt2);
     return ok;
 }
+
+// 9. #6657 (C2) integration: temporary constant-local image minimum offset, materialization of an image
+// containing an identical earlier pooled literal, and C2 .rodata rollbacks while the pool is active.
+static const char* sr_c2_early_lit = "c2_shared_early_literal";
+static const char* sr_c2_early_big = SR_1023;
+static const int sr_c2_drop_str_ch = "c2_drop_str_only"[3];
+static const char* sr_c2_over_str = "c2_overwrite_str_slot";
+static const char* sr_c2_live_after_str = "c2_drop_str_only";
+static const int sr_c2_drop_clit_ch = ((const char* const[]){ "c2_drop_clit_only" })[0][3];
+static const char* sr_c2_over_clit = "c2_overwrite_clit_slot";
+static const char* sr_c2_live_after_clit = "c2_drop_clit_only";
+
+int sr_check_c2_images_and_rollbacks(void)
+{
+    int ok = 1;
+    // File-scope literal already in active pool, followed by the same literal inside a const-local image,
+    // repeated inside that image, and materialized into static storage.
+    const char* const img_p = "c2_shared_early_literal";
+    const char* const img_big = SR_1023;
+    const struct
+    {
+        const char* a;
+        const char* b;
+        const char* c;
+    } img_st = { "c2_shared_early_literal", "c2_shared_early_literal", SR_1023 };
+    static const int img_ch0 = img_p[3];
+    static const int img_ch1 = img_big[1022];
+    static const int img_ch2 = img_st.b[10];
+    static const char* mat_p = img_p;
+    static const char* mat_big = img_big;
+    static const char* mat_a = img_st.a;
+    static const char* mat_b = img_st.b;
+    static const char* mat_c = img_st.c;
+
+    // Temporary image whose string is only folded to an integer (rewound by wf_ce_evaluate_local_cold),
+    // followed by an overwrite literal and then a live use of the rolled-back literal.
+    const char* const img_rb = "c2_img_rb_only";
+    static const int img_rb_ch = img_rb[3];
+    static const char* img_rb_over = "c2_overwrite_img_slot";
+    static const char* img_rb_live = "c2_img_rb_only";
+
+    // Dead-code rollback of a static local holding a literal while the pool is active, followed by overwrite + live use.
+    if (0)
+    {
+        static const char* dead_c2 = "c2_dead_rb_only";
+        ok = ok && (dead_c2[0] == 'c');
+    }
+    static const char* dead_c2_over = "c2_overwrite_dead_slot";
+    static const char* dead_c2_live = "c2_dead_rb_only";
+
+    ok = ok && (strcmp(sr_c2_early_lit, "c2_shared_early_literal") == 0);
+    ok = ok && (strlen(sr_c2_early_big) == 1023 && sr_c2_early_big[1022] == 'e');
+    ok = ok && (sr_c2_drop_str_ch == 'd' && strcmp(sr_c2_over_str, "c2_overwrite_str_slot") == 0);
+    ok = ok && (strcmp(sr_c2_live_after_str, "c2_drop_str_only") == 0);
+    ok = ok && (sr_c2_drop_clit_ch == 'd' && strcmp(sr_c2_over_clit, "c2_overwrite_clit_slot") == 0);
+    ok = ok && (strcmp(sr_c2_live_after_clit, "c2_drop_clit_only") == 0);
+
+    ok = ok && (img_ch0 == 's' && img_ch1 == 'e' && img_ch2 == 'e');
+    ok = ok && (strcmp(mat_p, "c2_shared_early_literal") == 0);
+    ok = ok && (strlen(mat_big) == 1023 && memcmp(mat_big, sr_c2_early_big, 1024) == 0);
+    ok = ok && (strcmp(mat_a, "c2_shared_early_literal") == 0 && strcmp(mat_b, "c2_shared_early_literal") == 0);
+    ok = ok && (strlen(mat_c) == 1023 && memcmp(mat_c, sr_c2_early_big, 1024) == 0);
+
+    ok = ok && (img_rb_ch == 'i' && strcmp(img_rb_over, "c2_overwrite_img_slot") == 0);
+    ok = ok && (strcmp(img_rb_live, "c2_img_rb_only") == 0);
+    ok = ok && (strcmp(dead_c2_over, "c2_overwrite_dead_slot") == 0 && strcmp(dead_c2_live, "c2_dead_rb_only") == 0);
+    return ok;
+}

@@ -3237,7 +3237,10 @@ struct WfDeadMark
 
 // Static-initializer string-literal storage reuse pool (#6591): deduplicates identical decoded string literals
 // (same element width, full byte length including embedded NULs and terminator, and decoded bytes) in .rodata.
-#define BUSTER_WF_RO_STR_INLINE 8u
+// Small units (< 64 literals and < 2 KiB .rodata) stay in deferred mode (append-only raw_off/raw_lw log, zero
+// hashing/probing/slab faults) and lazily backfill into the slab Swiss table upon reaching the threshold.
+#define BUSTER_WF_RO_STR_DEFER 64u
+#define BUSTER_WF_RO_STR_ACTIVATE_BYTES 2048u
 #define BUSTER_WF_RO_STR_SLAB_CAP 4096u
 #define BUSTER_WF_RO_STR_SLAB_ENTS 3072u
 #define BUSTER_WF_RO_STR_SLAB_BYTES (BUSTER_WF_RO_STR_SLAB_CAP + BUSTER_WF_RO_STR_SLAB_CAP * sizeof(uint16_t) + BUSTER_WF_RO_STR_SLAB_ENTS * sizeof(WfRoStrEntry))
@@ -3275,15 +3278,13 @@ struct WfRoStrPool
     bool ht_mapped;
     uint8_t pad[2];
     uint8_t* slab_ctrl;
-    uint16_t* slab_slot16;
-    WfRoStrEntry* slab_ent;
     WfRoStrEntry* entries;
     uint8_t* ht_ctrl;
     uint16_t* ht_slot16;
     uint32_t* ht_slot32;
     size_t map_bytes;
-    _Alignas(64) uint64_t inline_hash[BUSTER_WF_RO_STR_INLINE];
-    WfRoStrEntry inline_ent[BUSTER_WF_RO_STR_INLINE];
+    uint32_t raw_off[BUSTER_WF_RO_STR_DEFER];
+    uint32_t raw_lw[BUSTER_WF_RO_STR_DEFER];
     WfRoStrSrcSlot src_cache[BUSTER_WF_RO_STR_SRC_SLOTS];
 };
 

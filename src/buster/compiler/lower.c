@@ -17616,34 +17616,36 @@ static uint32_t wf_adj_str_len_cold(WfEngine* eng, uint32_t p, uint32_t limit)
 // ---------------------------------------------------------------------------
 // Deduplicates identical decoded string literals (same element width, full byte length including embedded NULs and
 // terminator, and decoded bytes) emitted into .rodata by static initializers. Named arrays, __func__ and compound
-// literals never enter this pool. Small units (<= 8 distinct literals) stay inline with one AVX-512 8-way hash check;
-// larger units lazily promote to a 4,096-slot 64-way ZMM Swiss-table index pre-reserved inside eng->slab (0 syscalls
-// up to 3,072 distinct literals), spilling to a single anonymous mmap only above 3,072 distinct literals. Single-token
-// macro repeats additionally hit a 16-slot generation-stamped src_off cache without re-decoding.
+// literals never enter this pool. Small units (< 64 literals and < 2 KiB .rodata) stay in deferred mode (recording
+// only raw_off/raw_lw with zero hashing, probing, or slab page faults); larger units lazily backfill into a 4,096-slot
+// 64-way ZMM Swiss-table index pre-reserved at the tail of eng->slab (0 syscalls up to 3,072 distinct literals),
+// spilling to a single anonymous mmap only above 3,072 distinct literals. Single-token macro repeats additionally hit
+// a 16-slot generation-stamped src_off cache without re-decoding.
 //
 // src_off lifetime contract: within one translation unit, every emitted WF_TOK_STR offset points into eng->src
 // (main file, monotonic bump-allocated wf_src_arena_alloc_cold, or monotonic wf_vfs_arena_alloc_cold). Tile fills
 // overwrite only WfTile arrays; wf_splice_rewrite_cold normalizes a logical line before any token on it is emitted;
 // macro stringification, pasting, and #include reads only append new non-overlapping offsets; wf_pipe_pad_arenas only
 // advances src_arena_used upward; and opt/capture.c reads eng->src read-only. Every unit reset, preamble restore/reuse
-// (wf_engine_reset_warm, wf_engine_reset_sticky_cold, wf_pre_restore_cold, cap_live), and .rodata rewind bumps gen.
+// (wf_engine_reset_warm, wf_engine_reset_sticky_cold, wf_pre_restore_cold, cap_live), and .rodata rewind bumps gen
+// whenever the active pool (and therefore src_cache) was used.
 
-static inline uint32_t wf_ro_str_encode_lw(uint32_t total_len, uint32_t width)
+static inline __attribute__((always_inline)) uint32_t wf_ro_str_encode_lw(uint32_t total_len, uint32_t width)
 {
     return (total_len << 2) | (width >> 1);
 }
 
-static inline uint32_t wf_ro_str_lw_len(uint32_t lw)
+static inline __attribute__((always_inline)) uint32_t wf_ro_str_lw_len(uint32_t lw)
 {
     return lw >> 2;
 }
 
-static inline uint32_t wf_ro_str_lw_width(uint32_t lw)
+static inline __attribute__((always_inline)) uint32_t wf_ro_str_lw_width(uint32_t lw)
 {
     return 1u << (lw & 3u);
 }
 
-static inline void wf_ro_str_bump_gen(WfRoStrPool* p)
+static inline __attribute__((always_inline)) void wf_ro_str_bump_gen(WfRoStrPool* p)
 {
     p->gen += 1u;
     if (BUSTER_UNLIKELY(p->gen == 0u))
@@ -17691,10 +17693,11 @@ static void wf_ro_str_reset_cold(WfEngine* eng)
 static inline void wf_ro_str_reset(WfEngine* eng)
 {
     WfRoStrPool* const p = &eng->ro_str;
-    if (BUSTER_UNLIKELY(p->count != 0u || p->use_ht))
+    if (BUSTER_UNLIKELY(p->use_ht))
     {
         wf_ro_str_reset_cold(eng);
     }
+    p->count = 0u;
     p->min_off = 0u;
 }
 
@@ -17704,18 +17707,22 @@ static void wf_ro_str_rewind_cold(WfEngine* eng, uint32_t new_used)
     WfRoStrPool* const p = &eng->ro_str;
     if (p->count != 0u)
     {
-        if (new_used == 0u)
+        if (!p->use_ht)
         {
-            if (p->use_ht)
+            while (p->count != 0u && p->raw_off[p->count - 1u] + wf_ro_str_lw_len(p->raw_lw[p->count - 1u]) > new_used)
             {
-                wf_ro_str_clear_ht(p);
+                p->count -= 1u;
             }
+        }
+        else if (new_used == 0u)
+        {
+            wf_ro_str_clear_ht(p);
             p->count = 0u;
             wf_ro_str_bump_gen(p);
         }
         else
         {
-            WfRoStrEntry* const ents = p->use_ht ? p->entries : p->inline_ent;
+            WfRoStrEntry* const ents = p->entries;
             bool popped = false;
             while (p->count != 0u)
             {
@@ -17724,7 +17731,7 @@ static void wf_ro_str_rewind_cold(WfEngine* eng, uint32_t new_used)
                 {
                     break;
                 }
-                if (p->use_ht && e->ht_pos < p->ht_cap)
+                if (e->ht_pos < p->ht_cap)
                 {
                     p->ht_ctrl[e->ht_pos] = 0x01u;
                     p->ht_used -= 1u;
@@ -17735,7 +17742,7 @@ static void wf_ro_str_rewind_cold(WfEngine* eng, uint32_t new_used)
             }
             if (popped)
             {
-                if (p->use_ht && p->count == 0u)
+                if (p->count == 0u)
                 {
                     wf_ro_str_clear_ht(p);
                 }
@@ -17745,12 +17752,13 @@ static void wf_ro_str_rewind_cold(WfEngine* eng, uint32_t new_used)
     }
 }
 
-static inline uint64_t wf_ro_str_hash(const uint8_t* bytes, uint32_t total_len, uint32_t width)
+// Hashes the payload bytes (excluding the trailing width-byte NUL terminator, which is fixed by width) plus (payload_len, width).
+static inline __attribute__((always_inline)) uint64_t wf_ro_str_hash(const uint8_t* bytes, uint32_t payload_len, uint32_t width)
 {
-    uint64_t h0 = (uint64_t)total_len ^ ((uint64_t)width << 28);
-    uint64_t h1 = (uint64_t)total_len * UINT64_C(0x9e3779b185ebca87) ^ (uint64_t)width;
+    uint64_t h0 = (uint64_t)payload_len ^ ((uint64_t)width << 28);
+    uint64_t h1 = (uint64_t)payload_len * UINT64_C(0x9e3779b185ebca87) ^ (uint64_t)width;
     uint32_t i = 0u;
-    while (i + 16u <= total_len)
+    while (i + 16u <= payload_len)
     {
         uint64_t w0 = 0u;
         uint64_t w1 = 0u;
@@ -17760,17 +17768,30 @@ static inline uint64_t wf_ro_str_hash(const uint8_t* bytes, uint32_t total_len, 
         h1 = _mm_crc32_u64(h1, w1);
         i += 16u;
     }
-    if (i + 8u <= total_len)
+    if (i + 8u <= payload_len)
     {
         uint64_t w0 = 0u;
         memcpy(&w0, bytes + i, 8u);
         h0 = _mm_crc32_u64(h0, w0);
         i += 8u;
     }
-    while (i < total_len)
+    if (i + 4u <= payload_len)
+    {
+        uint32_t w = 0u;
+        memcpy(&w, bytes + i, 4u);
+        h1 = _mm_crc32_u32((uint32_t)h1, w);
+        i += 4u;
+    }
+    if (i + 2u <= payload_len)
+    {
+        uint16_t w = 0u;
+        memcpy(&w, bytes + i, 2u);
+        h1 = _mm_crc32_u16((uint32_t)h1, w);
+        i += 2u;
+    }
+    if (i < payload_len)
     {
         h1 = _mm_crc32_u8((uint32_t)h1, bytes[i]);
-        i += 1u;
     }
     uint64_t h = (h0 << 32) ^ (h1 * UINT64_C(0x9e3779b97f4a7c15));
     h ^= h >> 30;
@@ -17781,7 +17802,8 @@ static inline uint64_t wf_ro_str_hash(const uint8_t* bytes, uint32_t total_len, 
     return h;
 }
 
-static inline void wf_ro_str_src_put(WfRoStrPool* p, uint32_t src_off, uint32_t ro_off, uint32_t total_len, uint32_t width)
+static inline __attribute__((always_inline)) void wf_ro_str_src_put(
+    WfRoStrPool* p, uint32_t src_off, uint32_t ro_off, uint32_t total_len, uint32_t width)
 {
     if (BUSTER_UNLIKELY(p->gen == 0u))
     {
@@ -17796,7 +17818,7 @@ static inline void wf_ro_str_src_put(WfRoStrPool* p, uint32_t src_off, uint32_t 
     };
 }
 
-static inline uint32_t wf_ro_str_ht_insert_slot(WfRoStrPool* p, uint32_t idx_1based, uint64_t hash)
+static inline __attribute__((always_inline)) uint32_t wf_ro_str_ht_insert_slot(WfRoStrPool* p, uint32_t idx_1based, uint64_t hash)
 {
     uint32_t result = UINT32_MAX;
     const uint32_t group_mask = (p->ht_cap >> 6) - 1u;
@@ -17833,7 +17855,7 @@ static inline uint32_t wf_ro_str_ht_insert_slot(WfRoStrPool* p, uint32_t idx_1ba
     return result;
 }
 
-BUSTER_WF_PRESERVE_COLD
+BUSTER_WF_COLD
 static bool wf_ro_str_grow_cold(WfEngine* eng)
 {
     WfRoStrPool* const p = &eng->ro_str;
@@ -17841,21 +17863,26 @@ static bool wf_ro_str_grow_cold(WfEngine* eng)
     if (!p->use_ht && p->slab_ctrl != NULL)
     {
         p->ht_ctrl = p->slab_ctrl;
-        p->ht_slot16 = p->slab_slot16;
+        p->ht_slot16 = (uint16_t*)(p->slab_ctrl + BUSTER_WF_RO_STR_SLAB_CAP);
         p->ht_slot32 = NULL;
-        p->entries = p->slab_ent;
+        p->entries = (WfRoStrEntry*)(p->slab_ctrl + BUSTER_WF_RO_STR_SLAB_CAP + BUSTER_WF_RO_STR_SLAB_CAP * sizeof(uint16_t));
         p->ht_cap = BUSTER_WF_RO_STR_SLAB_CAP;
         p->ent_cap = BUSTER_WF_RO_STR_SLAB_ENTS;
         p->ht_used = 0u;
         p->ht_tomb = 0u;
         p->ht_mapped = false;
-        if (p->count != 0u)
+        for (uint32_t i = 0u; i < p->count; i += 1u)
         {
-            memcpy(p->entries, p->inline_ent, (size_t)p->count * sizeof(WfRoStrEntry));
-            for (uint32_t i = 0u; i < p->count; i += 1u)
-            {
-                p->entries[i].ht_pos = wf_ro_str_ht_insert_slot(p, i + 1u, p->inline_hash[i]);
-            }
+            const uint32_t ro = p->raw_off[i];
+            const uint32_t lw = p->raw_lw[i];
+            const uint32_t w = wf_ro_str_lw_width(lw);
+            const uint32_t plen = wf_ro_str_lw_len(lw) - w;
+            const uint64_t h = wf_ro_str_hash(eng->rodata + ro, plen, w);
+            p->entries[i] = (WfRoStrEntry){
+                .ro_off = ro,
+                .len_width = lw,
+                .ht_pos = wf_ro_str_ht_insert_slot(p, i + 1u, h),
+            };
         }
         p->use_ht = true;
         ok = true;
@@ -17868,7 +17895,9 @@ static bool wf_ro_str_grow_cold(WfEngine* eng)
         for (uint32_t i = 0u; i < p->count; i += 1u)
         {
             const WfRoStrEntry* const e = &p->entries[i];
-            const uint64_t h = wf_ro_str_hash(eng->rodata + e->ro_off, wf_ro_str_lw_len(e->len_width), wf_ro_str_lw_width(e->len_width));
+            const uint32_t w = wf_ro_str_lw_width(e->len_width);
+            const uint32_t plen = wf_ro_str_lw_len(e->len_width) - w;
+            const uint64_t h = wf_ro_str_hash(eng->rodata + e->ro_off, plen, w);
             p->entries[i].ht_pos = wf_ro_str_ht_insert_slot(p, i + 1u, h);
         }
         ok = true;
@@ -17891,7 +17920,7 @@ static bool wf_ro_str_grow_cold(WfEngine* eng)
                 const bool old_mapped = p->ht_mapped;
                 uint8_t* const old_raw = p->ht_ctrl;
                 const size_t old_bytes = p->map_bytes;
-                const WfRoStrEntry* const old_ent = was_use_ht ? p->entries : p->inline_ent;
+                const WfRoStrEntry* const old_ent = p->entries;
                 uint8_t* const base = (uint8_t*)raw;
                 p->ht_ctrl = base;
                 p->ht_slot16 = NULL;
@@ -17903,16 +17932,35 @@ static bool wf_ro_str_grow_cold(WfEngine* eng)
                 p->ht_used = 0u;
                 p->ht_tomb = 0u;
                 p->ht_mapped = true;
-                if (p->count != 0u)
+                if (was_use_ht)
                 {
-                    memcpy(p->entries, old_ent, (size_t)p->count * sizeof(WfRoStrEntry));
+                    if (p->count != 0u)
+                    {
+                        memcpy(p->entries, old_ent, (size_t)p->count * sizeof(WfRoStrEntry));
+                        for (uint32_t i = 0u; i < p->count; i += 1u)
+                        {
+                            const WfRoStrEntry* const e = &p->entries[i];
+                            const uint32_t w = wf_ro_str_lw_width(e->len_width);
+                            const uint32_t plen = wf_ro_str_lw_len(e->len_width) - w;
+                            const uint64_t h = wf_ro_str_hash(eng->rodata + e->ro_off, plen, w);
+                            p->entries[i].ht_pos = wf_ro_str_ht_insert_slot(p, i + 1u, h);
+                        }
+                    }
+                }
+                else
+                {
                     for (uint32_t i = 0u; i < p->count; i += 1u)
                     {
-                        const WfRoStrEntry* const e = &p->entries[i];
-                        const uint64_t h = was_use_ht
-                            ? wf_ro_str_hash(eng->rodata + e->ro_off, wf_ro_str_lw_len(e->len_width), wf_ro_str_lw_width(e->len_width))
-                            : p->inline_hash[i];
-                        p->entries[i].ht_pos = wf_ro_str_ht_insert_slot(p, i + 1u, h);
+                        const uint32_t ro = p->raw_off[i];
+                        const uint32_t lw = p->raw_lw[i];
+                        const uint32_t w = wf_ro_str_lw_width(lw);
+                        const uint32_t plen = wf_ro_str_lw_len(lw) - w;
+                        const uint64_t h = wf_ro_str_hash(eng->rodata + ro, plen, w);
+                        p->entries[i] = (WfRoStrEntry){
+                            .ro_off = ro,
+                            .len_width = lw,
+                            .ht_pos = wf_ro_str_ht_insert_slot(p, i + 1u, h),
+                        };
                     }
                 }
                 p->use_ht = true;
@@ -17931,36 +17979,14 @@ static bool wf_ro_str_grow_cold(WfEngine* eng)
     return ok;
 }
 
-static inline bool wf_ro_str_find(
-    const WfEngine* eng, const uint8_t* bytes, uint32_t total_len, uint32_t width, uint64_t hash, uint32_t* out_off)
+static inline __attribute__((always_inline)) bool wf_ro_str_find(
+    const WfEngine* eng, const uint8_t* bytes, uint32_t payload_len, uint32_t width, uint64_t hash, uint32_t* out_off)
 {
     const WfRoStrPool* const p = &eng->ro_str;
-    const uint32_t target_lw = wf_ro_str_encode_lw(total_len, width);
     bool found = false;
-    if (!p->use_ht)
+    if (BUSTER_LIKELY(p->use_ht))
     {
-        if (p->count != 0u)
-        {
-            const __m512i vh = _mm512_loadu_si512((const void*)p->inline_hash);
-            const uint32_t live = _bzhi_u32(0xFFu, p->count);
-            uint32_t m = (uint32_t)_mm512_cmpeq_epi64_mask(vh, _mm512_set1_epi64((long long)hash)) & live;
-            while (m != 0u)
-            {
-                const uint32_t i = (uint32_t)__builtin_ctz(m);
-                m &= m - 1u;
-                const WfRoStrEntry* const e = &p->inline_ent[i];
-                if (e->len_width == target_lw && e->ro_off >= p->min_off &&
-                    memcmp(eng->rodata + e->ro_off, bytes, total_len) == 0)
-                {
-                    *out_off = e->ro_off;
-                    found = true;
-                    break;
-                }
-            }
-        }
-    }
-    else
-    {
+        const uint32_t target_lw = wf_ro_str_encode_lw(payload_len + width, width);
         const uint32_t group_mask = (p->ht_cap >> 6) - 1u;
         uint32_t g = (uint32_t)(hash >> 7) & group_mask;
         const __m512i v_tag = _mm512_set1_epi8((char)(0x80u | (hash & 0x7Fu)));
@@ -17979,7 +18005,7 @@ static inline bool wf_ro_str_find(
                 {
                     const WfRoStrEntry* const e = &p->entries[idx - 1u];
                     if (e->len_width == target_lw && e->ro_off >= p->min_off &&
-                        memcmp(eng->rodata + e->ro_off, bytes, total_len) == 0)
+                        (payload_len == 0u || memcmp(eng->rodata + e->ro_off, bytes, payload_len) == 0))
                     {
                         *out_off = e->ro_off;
                         found = true;
@@ -17997,56 +18023,38 @@ static inline bool wf_ro_str_find(
     return found;
 }
 
-static inline void wf_ro_str_insert(
+static inline __attribute__((always_inline)) void wf_ro_str_insert(
     WfEngine* eng, uint32_t ro_off, uint32_t total_len, uint32_t width, uint64_t hash, uint32_t src_off)
 {
     WfRoStrPool* const p = &eng->ro_str;
-    const uint32_t lw = wf_ro_str_encode_lw(total_len, width);
-    bool inserted = false;
-    if (!p->use_ht && p->count < BUSTER_WF_RO_STR_INLINE)
+    bool ok = p->use_ht && p->count < p->ent_cap && (p->ht_used + p->ht_tomb) < (p->ht_cap * 3u) / 4u;
+    if (BUSTER_UNLIKELY(!ok))
     {
-        const uint32_t i = p->count;
-        p->inline_hash[i] = hash;
-        p->inline_ent[i] = (WfRoStrEntry){
-            .ro_off = ro_off,
-            .len_width = lw,
-            .ht_pos = UINT32_MAX,
-        };
-        p->count = i + 1u;
-        inserted = true;
+        ok = wf_ro_str_grow_cold(eng);
     }
-    else
+    if (BUSTER_LIKELY(ok && p->use_ht && p->count < p->ent_cap))
     {
-        bool ok = p->use_ht && p->count < p->ent_cap && (p->ht_used + p->ht_tomb) < (p->ht_cap * 3u) / 4u;
-        if (!ok)
+        const uint32_t idx = p->count;
+        const uint32_t pos = wf_ro_str_ht_insert_slot(p, idx + 1u, hash);
+        if (pos != UINT32_MAX)
         {
-            ok = wf_ro_str_grow_cold(eng);
-        }
-        if (ok && p->use_ht && p->count < p->ent_cap)
-        {
-            const uint32_t idx = p->count;
-            const uint32_t pos = wf_ro_str_ht_insert_slot(p, idx + 1u, hash);
-            if (pos != UINT32_MAX)
+            p->entries[idx] = (WfRoStrEntry){
+                .ro_off = ro_off,
+                .len_width = wf_ro_str_encode_lw(total_len, width),
+                .ht_pos = pos,
+            };
+            p->count = idx + 1u;
+            if (src_off != UINT32_MAX)
             {
-                p->entries[idx] = (WfRoStrEntry){
-                    .ro_off = ro_off,
-                    .len_width = lw,
-                    .ht_pos = pos,
-                };
-                p->count = idx + 1u;
-                inserted = true;
+                wf_ro_str_src_put(p, src_off, ro_off, total_len, width);
             }
         }
-    }
-    if (inserted && src_off != UINT32_MAX)
-    {
-        wf_ro_str_src_put(p, src_off, ro_off, total_len, width);
     }
 }
 
 // Emits or reuses a static-initializer string literal (adjacent narrow/u8/u/U/L pieces starting at *pos_io) in .rodata.
-// Handles exact capacity boundaries and reuse even when remaining .rodata is smaller than the literal.
-BUSTER_WF_PRESERVE_UNLIKELY
+// Handles deferred small-unit logging, exact capacity boundaries, and reuse near the 8 MiB ceiling.
+BUSTER_WF_COLD
 static uint32_t wf_ro_str_emit_cold(
     WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint32_t* out_ulen, uint32_t* out_width, bool* out_fresh)
 {
@@ -18055,15 +18063,15 @@ static uint32_t wf_ro_str_emit_cold(
     const uint32_t start_p = *pos_io;
     const bool single_tok = start_p + 1u >= limit || kinds[start_p + 1u] != WF_TOK_STR;
     const uint32_t src_off = single_tok ? datas[start_p] : UINT32_MAX;
+    WfRoStrPool* const pool = &eng->ro_str;
     uint32_t result_off = 0u;
     uint32_t ulen = 0u;
     uint32_t width = 1u;
     bool fresh = false;
     bool hit = false;
 
-    if (single_tok)
+    if (pool->use_ht && single_tok)
     {
-        const WfRoStrPool* const pool = &eng->ro_str;
         const uint32_t si = (src_off ^ (src_off >> 7)) & (BUSTER_WF_RO_STR_SRC_SLOTS - 1u);
         const WfRoStrSrcSlot slot = pool->src_cache[si];
         if (slot.gen != 0u && slot.gen == pool->gen && slot.src_off == src_off && slot.ro_off >= pool->min_off)
@@ -18106,26 +18114,44 @@ static uint32_t wf_ro_str_emit_cold(
             {
                 memset(eng->rodata + roff + ulen, 0, width);
                 const uint32_t total_len = ulen + width;
-                const uint64_t hash = wf_ro_str_hash(eng->rodata + roff, total_len, width);
-                uint32_t found_off = 0u;
-                if (wf_ro_str_find(eng, eng->rodata + roff, total_len, width, hash, &found_off))
+                if (!pool->use_ht && pool->count < BUSTER_WF_RO_STR_DEFER &&
+                    roff + total_len < BUSTER_WF_RO_STR_ACTIVATE_BYTES)
                 {
-                    if (ulen != 0u)
-                    {
-                        memset(eng->rodata + roff, 0, ulen);
-                    }
-                    result_off = found_off;
-                    if (single_tok)
-                    {
-                        wf_ro_str_src_put(&eng->ro_str, src_off, found_off, total_len, width);
-                    }
+                    eng->rodata_used = roff + total_len;
+                    const uint32_t idx = pool->count;
+                    pool->raw_off[idx] = roff;
+                    pool->raw_lw[idx] = wf_ro_str_encode_lw(total_len, width);
+                    pool->count = idx + 1u;
+                    result_off = roff;
+                    fresh = true;
                 }
                 else
                 {
-                    eng->rodata_used = roff + total_len;
-                    wf_ro_str_insert(eng, roff, total_len, width, hash, src_off);
-                    result_off = roff;
-                    fresh = true;
+                    if (!pool->use_ht)
+                    {
+                        (void)wf_ro_str_grow_cold(eng);
+                    }
+                    const uint64_t hash = wf_ro_str_hash(eng->rodata + roff, ulen, width);
+                    uint32_t found_off = 0u;
+                    if (wf_ro_str_find(eng, eng->rodata + roff, ulen, width, hash, &found_off))
+                    {
+                        if (ulen != 0u)
+                        {
+                            memset(eng->rodata + roff, 0, ulen);
+                        }
+                        result_off = found_off;
+                        if (single_tok)
+                        {
+                            wf_ro_str_src_put(pool, src_off, found_off, total_len, width);
+                        }
+                    }
+                    else
+                    {
+                        eng->rodata_used = roff + total_len;
+                        wf_ro_str_insert(eng, roff, total_len, width, hash, src_off);
+                        result_off = roff;
+                        fresh = true;
+                    }
                 }
             }
             else if (ulen != 0u)
@@ -18148,9 +18174,13 @@ static uint32_t wf_ro_str_emit_cold(
                 {
                     memset(eng->rodata + roff + ulen, 0, width);
                     const uint32_t total_len = ulen + width;
-                    const uint64_t hash = wf_ro_str_hash(eng->rodata + roff, total_len, width);
+                    if (!pool->use_ht)
+                    {
+                        (void)wf_ro_str_grow_cold(eng);
+                    }
+                    const uint64_t hash = wf_ro_str_hash(eng->rodata + roff, ulen, width);
                     uint32_t found_off = 0u;
-                    if (wf_ro_str_find(eng, eng->rodata + roff, total_len, width, hash, &found_off))
+                    if (wf_ro_str_find(eng, eng->rodata + roff, ulen, width, hash, &found_off))
                     {
                         if (ulen != 0u)
                         {
@@ -18159,7 +18189,7 @@ static uint32_t wf_ro_str_emit_cold(
                         result_off = found_off;
                         if (single_tok)
                         {
-                            wf_ro_str_src_put(&eng->ro_str, src_off, found_off, total_len, width);
+                            wf_ro_str_src_put(pool, src_off, found_off, total_len, width);
                         }
                     }
                     else
@@ -18175,7 +18205,7 @@ static uint32_t wf_ro_str_emit_cold(
                     memset(eng->rodata + roff, 0, ulen);
                 }
             }
-            else if (need_total <= (uint64_t)eng->rodata_used && eng->ro_str.count != 0u)
+            else if (need_total <= (uint64_t)eng->rodata_used && pool->count != 0u)
             {
                 uint8_t* const tmp = (uint8_t*)malloc((size_t)need_total);
                 if (tmp != NULL)
@@ -18187,14 +18217,18 @@ static uint32_t wf_ro_str_emit_cold(
                     {
                         memset(tmp + ulen, 0, width);
                         const uint32_t total_len = ulen + width;
-                        const uint64_t hash = wf_ro_str_hash(tmp, total_len, width);
+                        if (!pool->use_ht)
+                        {
+                            (void)wf_ro_str_grow_cold(eng);
+                        }
+                        const uint64_t hash = wf_ro_str_hash(tmp, ulen, width);
                         uint32_t found_off = 0u;
-                        if (wf_ro_str_find(eng, tmp, total_len, width, hash, &found_off))
+                        if (wf_ro_str_find(eng, tmp, ulen, width, hash, &found_off))
                         {
                             result_off = found_off;
                             if (single_tok)
                             {
-                                wf_ro_str_src_put(&eng->ro_str, src_off, found_off, total_len, width);
+                                wf_ro_str_src_put(pool, src_off, found_off, total_len, width);
                             }
                         }
                         else
@@ -18237,13 +18271,17 @@ static uint32_t wf_ro_str_emit_cold(
     return result_off;
 }
 
-// Fast emitter for flat-struct narrow unescaped <= 63 B string literals (caller guarantees rodata_used + 64 <= rodata_cap).
-BUSTER_WF_PRESERVE_UNLIKELY
-static uint32_t wf_ro_str_emit_narrow_cold(WfEngine* eng, uint32_t src_off, uint32_t slen)
+// Active-pool emitter for flat-struct narrow unescaped <= 63 B string literals (caller guarantees rodata_used + 64 <= rodata_cap).
+BUSTER_WF_COLD
+static uint32_t wf_ro_str_emit_narrow_cold(WfEngine* eng, uint32_t src_off, __m512i sv, uint32_t slen)
 {
     uint32_t result_off = 0u;
     bool hit = false;
     WfRoStrPool* const pool = &eng->ro_str;
+    if (BUSTER_UNLIKELY(!pool->use_ht))
+    {
+        (void)wf_ro_str_grow_cold(eng);
+    }
     const uint32_t si = (src_off ^ (src_off >> 7)) & (BUSTER_WF_RO_STR_SRC_SLOTS - 1u);
     const WfRoStrSrcSlot slot = pool->src_cache[si];
     if (slot.gen != 0u && slot.gen == pool->gen && slot.src_off == src_off && slot.ro_off >= pool->min_off)
@@ -18253,14 +18291,11 @@ static uint32_t wf_ro_str_emit_narrow_cold(WfEngine* eng, uint32_t src_off, uint
     }
     if (!hit)
     {
-        const __m512i sv = _mm512_loadu_si512((const void*)(eng->src + src_off + 1u));
-        _Alignas(64) uint8_t tmp[64];
-        _mm512_store_si512((void*)tmp, sv);
-        tmp[slen] = 0u;
+        const uint8_t* const sp = eng->src + src_off + 1u;
         const uint32_t total_len = slen + 1u;
-        const uint64_t hash = wf_ro_str_hash(tmp, total_len, 1u);
+        const uint64_t hash = wf_ro_str_hash(sp, slen, 1u);
         uint32_t found_off = 0u;
-        if (wf_ro_str_find(eng, tmp, total_len, 1u, hash, &found_off))
+        if (wf_ro_str_find(eng, sp, slen, 1u, hash, &found_off))
         {
             result_off = found_off;
             wf_ro_str_src_put(pool, src_off, found_off, total_len, 1u);
@@ -18280,6 +18315,33 @@ static uint32_t wf_ro_str_emit_narrow_cold(WfEngine* eng, uint32_t src_off, uint
         }
     }
     return result_off;
+}
+
+static inline uint32_t wf_ro_str_emit_narrow_fast(WfEngine* eng, uint32_t src_off, __m512i sv, uint32_t slen)
+{
+    WfRoStrPool* const p = &eng->ro_str;
+    uint32_t roff = 0u;
+    if (BUSTER_LIKELY(!p->use_ht && p->count < BUSTER_WF_RO_STR_DEFER &&
+                      eng->rodata_used + 64u < BUSTER_WF_RO_STR_ACTIVATE_BYTES))
+    {
+        roff = eng->rodata_used;
+        if (slen != 0u)
+        {
+            const __mmask64 km = (__mmask64)((UINT64_C(1) << slen) - 1u);
+            _mm512_mask_storeu_epi8(eng->rodata + roff, km, sv);
+        }
+        eng->rodata[roff + slen] = 0u;
+        eng->rodata_used = roff + slen + 1u;
+        const uint32_t idx = p->count;
+        p->raw_off[idx] = roff;
+        p->raw_lw[idx] = wf_ro_str_encode_lw(slen + 1u, 1u);
+        p->count = idx + 1u;
+    }
+    else
+    {
+        roff = wf_ro_str_emit_narrow_cold(eng, src_off, sv, slen);
+    }
+    return roff;
 }
 
 // Decodes the string literals among the tokens [p, end) where nothing reads their values, for what clang refuses in them
@@ -26465,7 +26527,7 @@ static inline bool wf_try_parse_init_sizeof_str(
 // Pure matcher (no side effects on eng) so multi-field sub-structs validate atomically before emitting to .rodata.
 static inline bool wf_try_match_narrow_str_ptr(
     const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t p, uint32_t limit,
-    uint32_t* out_src_off, uint32_t* out_slen, uint32_t* out_next)
+    uint32_t* out_src_off, __m512i* out_vec, uint32_t* out_slen, uint32_t* out_next)
 {
     bool matched = false;
     uint32_t sp_tok = 0u;
@@ -26516,6 +26578,7 @@ static inline bool wf_try_match_narrow_str_ptr(
             if (BUSTER_LIKELY(qm != 0u && (bm == 0u || (qm & (0u - qm)) < (bm & (0u - bm)))))
             {
                 *out_src_off = sd;
+                *out_vec = v;
                 *out_slen = (uint32_t)__builtin_ctzll(qm);
                 *out_next = np;
                 matched = true;
@@ -26792,10 +26855,11 @@ static uint32_t wf_init_global_struct_burst_cold(
                 if ((fty & BUSTER_WF_TY_PTR_MASK) != 0u && (fty & BUSTER_WF_TY_ARRAY) == 0u)
                 {
                     uint32_t src_off = 0u;
+                    __m512i sv;
                     uint32_t slen = 0u;
                     uint32_t np = 0u;
                     if (st_base + f.byte_off + 8u <= eng->data_cap && eng->rodata_used + 64u <= eng->rodata_cap &&
-                        wf_try_match_narrow_str_ptr(eng, kinds, datas, p, limit, &src_off, &slen, &np))
+                        wf_try_match_narrow_str_ptr(eng, kinds, datas, p, limit, &src_off, &sv, &slen, &np))
                     {
                         if (bf_off != UINT32_MAX)
                         {
@@ -26804,7 +26868,7 @@ static uint32_t wf_init_global_struct_burst_cold(
                                                         : (uint8_t)((eng->data_sec[bf_off] & (uint8_t)~bf_msk) | bf_acc);
                             bf_off = UINT32_MAX;
                         }
-                        const uint32_t roff = wf_ro_str_emit_narrow_cold(eng, src_off, slen);
+                        const uint32_t roff = wf_ro_str_emit_narrow_fast(eng, src_off, sv, slen);
                         wf_add_data_reloc_cold(eng, st_base + f.byte_off, UINT32_C(0x80000002), (int32_t)roff, R_X86_64_64);
                         const uint32_t eoff = (st_base + f.byte_off - data_off) + 8u;
                         if (eoff > max_end)
@@ -26977,10 +27041,11 @@ static uint32_t wf_init_global_struct_burst_cold(
                                         !wf_ty_is_ldouble(sf1_ty))
                                     {
                                         uint32_t src_off = 0u;
+                                        __m512i sv;
                                         uint32_t slen = 0u;
                                         uint32_t np1 = 0u;
                                         if (eng->rodata_used + 64u <= eng->rodata_cap &&
-                                            wf_try_match_narrow_str_ptr(eng, kinds, datas, p + 1u, limit, &src_off, &slen, &np1) &&
+                                            wf_try_match_narrow_str_ptr(eng, kinds, datas, p + 1u, limit, &src_off, &sv, &slen, &np1) &&
                                             np1 + 1u < limit && kinds[np1] == WF_TOK_COMMA)
                                         {
                                             int64_t iv1 = 0;
@@ -27007,7 +27072,7 @@ static uint32_t wf_init_global_struct_burst_cold(
                                                     {
                                                         memset(eng->data_sec + sbase, 0, sub_sz);
                                                     }
-                                                    const uint32_t roff = wf_ro_str_emit_narrow_cold(eng, src_off, slen);
+                                                    const uint32_t roff = wf_ro_str_emit_narrow_fast(eng, src_off, sv, slen);
                                                     wf_add_data_reloc_cold(eng, sbase + sf0.byte_off, UINT32_C(0x80000002), (int32_t)roff, R_X86_64_64);
                                                     wf_store_global_int_inline(eng, sbase + sf1.byte_off, sf1_ty, iv1);
                                                     const uint32_t eoff = (sbase - data_off) + sub_sz;

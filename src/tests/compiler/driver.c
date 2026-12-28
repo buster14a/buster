@@ -1332,10 +1332,11 @@ static bool wf_test_ro_str_reuse(void)
                                        "struct Row { const char* a; struct Sub b; int c; };\n"
                                        "const struct Row rows[] = { R12 };\n");
         ok = ok && wf_test_ro_str_compile(buf, (size_t)pos, "<repro_burst>", false);
-        if (!ok || eng.rodata_used != 64u || eng.data_reloc_count != 8192u)
+        if (!ok || eng.rodata_used > BUSTER_WF_RO_STR_ACTIVATE_BYTES || !eng.ro_str.use_ht ||
+            eng.data_reloc_count != 8192u || eng.data_relocs[8191].addend != 0)
         {
-            fprintf(stderr, "FAIL: wf_test_ro_str_reuse case 4 (flat burst): ok=%d rodata=%u relocs=%u\n",
-                    ok ? 1 : 0, eng.rodata_used, eng.data_reloc_count);
+            fprintf(stderr, "FAIL: wf_test_ro_str_reuse case 4 (flat burst): ok=%d rodata=%u relocs=%u use_ht=%d\n",
+                    ok ? 1 : 0, eng.rodata_used, eng.data_reloc_count, eng.ro_str.use_ht ? 1 : 0);
             ok = false;
         }
         wf_engine_destroy(&eng);
@@ -1382,31 +1383,52 @@ static bool wf_test_ro_str_reuse(void)
                 ok = false;
             }
         }
-        // 6. Multi-unit reset isolation + rollback/tombstone rehash on the same reused WfEngine.
+        // 6. Multi-unit reset isolation + active-pool rollback tombstones on the same reused WfEngine.
         if (ok)
         {
-            static const char u1[] =
-                "const char* a[] = { \"u1_0\", \"u1_1\", \"u1_2\", \"u1_3\", \"u1_4\", \"u1_5\", \"u1_6\", \"u1_7\", \"u1_8\", \"u1_9\", \"u1_0\" };\n";
-            static const char u2[] =
-                "const char* live0 = \"keep_me\";\n"
-                "int f0 = \"drop0\"[0], f1 = \"drop1\"[0], f2 = \"drop2\"[0], f3 = \"drop3\"[0];\n"
-                "int f4 = \"drop4\"[0], f5 = \"drop5\"[0], f6 = \"drop6\"[0], f7 = \"drop7\"[0];\n"
-                "int f8 = \"drop8\"[0], f9 = \"drop9\"[0], f10 = \"drop10\"[0], f11 = \"keep_me\"[1];\n"
-                "const char* after0 = \"drop0\";\n"
-                "const char* live1 = \"keep_me\";\n";
-            ok = wf_test_ro_str_compile(u1, sizeof(u1) - 1u, "<u1_reset>", true);
-            ok = ok && eng.rodata_used == 50u && eng.ro_str.use_ht && !eng.ro_str.ht_mapped;
-            ok = ok && wf_test_ro_str_compile(u2, sizeof(u2) - 1u, "<u2_reset>", true);
-            const bool u2_ok = eng.rodata_used == 14u &&
-                               memcmp(eng.rodata, "keep_me\0drop0\0", 14u) == 0 &&
-                               eng.data_reloc_count == 3u &&
-                               eng.data_relocs[0].addend == 0 &&
-                               eng.data_relocs[1].addend == 8 &&
-                               eng.data_relocs[2].addend == 0;
+            size_t n1 = (size_t)snprintf(buf, buf_cap, "const char* a[] = { ");
+            for (uint32_t i = 0u; i < 70u; i += 1u)
+            {
+                n1 += (size_t)snprintf(buf + n1, buf_cap - n1, "\"u1_%02u\",", i);
+            }
+            n1 += (size_t)snprintf(buf + n1, buf_cap - n1, "\"u1_00\" };\n");
+            ok = wf_test_ro_str_compile(buf, n1, "<u1_reset>", true);
+            ok = ok && eng.rodata_used == 70u * 6u && eng.ro_str.use_ht && !eng.ro_str.ht_mapped &&
+                 eng.data_relocs[70].addend == 0;
+
+            size_t n2 = (size_t)snprintf(buf, buf_cap, "const char* anchor[] = { ");
+            for (uint32_t i = 0u; i < 66u; i += 1u)
+            {
+                n2 += (size_t)snprintf(buf + n2, buf_cap - n2, "\"k%02u\",", i);
+            }
+            n2 += (size_t)snprintf(buf + n2, buf_cap - n2,
+                                   "\"keep_me\" };\n"
+                                   "int f0 = \"drop0\"[0], f1 = \"drop1\"[0], f2 = \"drop2\"[0], f3 = \"drop3\"[0];\n"
+                                   "int f4 = ((const char* const[]){ \"clit_drop\" })[0][0];\n"
+                                   "int f5 = \"keep_me\"[1];\n"
+                                   "const char* over0 = \"over0\";\n"
+                                   "const char* after0 = \"drop0\";\n"
+                                   "const char* after1 = \"clit_drop\";\n"
+                                   "const char* live1 = \"keep_me\";\n");
+            ok = ok && wf_test_ro_str_compile(buf, n2, "<u2_reset>", true);
+            const uint32_t keep_off = 66u * 4u;
+            const uint32_t over_off = keep_off + 8u;
+            const uint32_t drop0_off = over_off + 6u;
+            const uint32_t clit_off = drop0_off + 6u;
+            const uint32_t expect_ro = clit_off + 10u;
+            const bool u2_ok = eng.ro_str.use_ht && !eng.ro_str.ht_mapped &&
+                               eng.rodata_used == expect_ro &&
+                               memcmp(eng.rodata + keep_off, "keep_me\0over0\0drop0\0clit_drop\0", 30u) == 0 &&
+                               eng.data_reloc_count == 71u &&
+                               eng.data_relocs[66].addend == (int32_t)keep_off &&
+                               eng.data_relocs[67].addend == (int32_t)over_off &&
+                               eng.data_relocs[68].addend == (int32_t)drop0_off &&
+                               eng.data_relocs[69].addend == (int32_t)clit_off &&
+                               eng.data_relocs[70].addend == (int32_t)keep_off;
             if (!ok || !u2_ok)
             {
-                fprintf(stderr, "FAIL: wf_test_ro_str_reuse case 6 (reset/rollback): ok=%d rodata=%u relocs=%u\n",
-                        ok ? 1 : 0, eng.rodata_used, eng.data_reloc_count);
+                fprintf(stderr, "FAIL: wf_test_ro_str_reuse case 6 (reset/rollback): ok=%d rodata=%u/%u relocs=%u\n",
+                        ok ? 1 : 0, eng.rodata_used, expect_ro, eng.data_reloc_count);
                 ok = false;
             }
         }
@@ -1431,19 +1453,61 @@ static bool wf_test_ro_str_reuse(void)
                 spill_ok = eng.data_relocs[i].addend == (int64_t)(i * 6u) &&
                            eng.data_relocs[i + 3200u].addend == eng.data_relocs[i].addend;
             }
-            static const char u_after[] =
-                "const char* b[] = { \"a0\", \"a1\", \"a2\", \"a3\", \"a4\", \"a5\", \"a6\", \"a7\", \"a8\", \"a0\" };\n";
             if (spill_ok)
             {
-                spill_ok = wf_test_ro_str_compile(u_after, sizeof(u_after) - 1u, "<after_spill>", true) &&
-                           eng.rodata_used == 27u && eng.data_reloc_count == 10u &&
+                size_t na = (size_t)snprintf(buf, buf_cap, "const char* b[] = { ");
+                for (uint32_t i = 0u; i < 70u; i += 1u)
+                {
+                    na += (size_t)snprintf(buf + na, buf_cap - na, "\"a%02u\",", i);
+                }
+                na += (size_t)snprintf(buf + na, buf_cap - na, "\"a00\" };\n");
+                spill_ok = wf_test_ro_str_compile(buf, na, "<after_spill>", true) &&
+                           eng.rodata_used == 70u * 4u && eng.data_reloc_count == 71u &&
                            eng.ro_str.use_ht && !eng.ro_str.ht_mapped &&
-                           eng.data_relocs[9].addend == eng.data_relocs[0].addend;
+                           eng.data_relocs[70].addend == eng.data_relocs[0].addend;
             }
             if (!spill_ok)
             {
                 fprintf(stderr, "FAIL: wf_test_ro_str_reuse case 7 (spill/reset): ok=%d rodata=%u relocs=%u mapped=%d\n",
                         ok ? 1 : 0, eng.rodata_used, eng.data_reloc_count, eng.ro_str.ht_mapped ? 1 : 0);
+                ok = false;
+            }
+        }
+        // Case 8: deferred small-unit mode (zero hash-table activation) + C2 temporary-image min_off & materialization.
+        if (ok)
+        {
+            static const char small_u[] =
+                "const char* small_t[] = { \"s0\", \"s1\", \"s2\", \"s3\", \"s4\", \"s5\", \"s6\", \"s7\" };\n";
+            ok = wf_test_ro_str_compile(small_u, sizeof(small_u) - 1u, "<small_defer>", true);
+            bool c8_ok = ok && !eng.ro_str.use_ht && eng.ro_str.count == 8u && eng.rodata_used == 24u;
+            if (c8_ok)
+            {
+                size_t nc = (size_t)snprintf(buf, buf_cap, "const char* g[] = { \"shared_c2\", ");
+                for (uint32_t i = 0u; i < 66u; i += 1u)
+                {
+                    nc += (size_t)snprintf(buf + nc, buf_cap - nc, "\"p%02u\",", i);
+                }
+                nc += (size_t)snprintf(buf + nc, buf_cap - nc,
+                                       "};\n"
+                                       "int f(void)\n{\n"
+                                       "    const char* const loc = \"shared_c2\";\n"
+                                       "    static const char* mat = loc;\n"
+                                       "    return mat[0];\n"
+                                       "}\n");
+                c8_ok = wf_test_ro_str_compile(buf, nc, "<c2_img_mat>", true) &&
+                        eng.ro_str.use_ht && eng.data_reloc_count == 68u;
+                if (c8_ok)
+                {
+                    const int32_t mat_off = (int32_t)eng.data_relocs[67].addend;
+                    c8_ok = mat_off > 0 && (uint32_t)mat_off + 10u <= eng.rodata_used &&
+                            memcmp(eng.rodata + mat_off, "shared_c2", 10u) == 0 &&
+                            memcmp(eng.rodata, "shared_c2", 10u) == 0;
+                }
+            }
+            if (!c8_ok)
+            {
+                fprintf(stderr, "FAIL: wf_test_ro_str_reuse case 8 (defer + C2 image): ok=%d use_ht=%d rodata=%u relocs=%u\n",
+                        ok ? 1 : 0, eng.ro_str.use_ht ? 1 : 0, eng.rodata_used, eng.data_reloc_count);
                 ok = false;
             }
         }
@@ -1453,7 +1517,7 @@ static bool wf_test_ro_str_reuse(void)
     free(buf);
     if (ok)
     {
-        printf("wf_test_ro_str_reuse: 7/7 PASS (8193x1024B macro, named control, wide u/U/L, flat-struct burst, 5MiB dup/10MiB fail, reset+rollback, 3200-spill)\n");
+        printf("wf_test_ro_str_reuse: 8/8 PASS (8193x1024B macro, named control, wide u/U/L, flat-struct burst, 5MiB dup/10MiB fail, reset+rollback, 3200-spill, defer+C2)\n");
     }
     return ok;
 }

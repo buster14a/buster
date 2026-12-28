@@ -1448,19 +1448,73 @@ static WfCeVal wf_ce_label_cold(WfEngine* eng, WfCe* c, uint32_t id)
 BUSTER_WF_COLD
 static uint32_t wf_ce_put_string_cold(WfEngine* eng, WfCe* c, uint32_t* bytes, uint32_t* out_width)
 {
-    const uint32_t before_ro = eng->rodata_used;
-    uint32_t width = 1u;
-    bool fresh = false;
-    const uint32_t off = wf_ro_str_emit_cold(eng, &c->p, c->limit, bytes, &width, &fresh);
-    if (fresh)
+    WfRoStrPool* const pool = &eng->ro_str;
+    uint32_t off = 0u;
+    bool handled = false;
+    if (BUSTER_LIKELY(!pool->use_ht && pool->count < BUSTER_WF_RO_STR_DEFER && eng->rodata_used < 1024u))
     {
-        c->str_keep = c->str_keep || (c->str_e != 0u && c->str_e != before_ro);
-        c->str_s = c->str_e != 0u ? c->str_s : before_ro;
-        c->str_e = eng->rodata_used;
+        const uint32_t saved_p = c->p;
+        const uint32_t before_ro = eng->rodata_used;
+        const uint32_t width = wf_str_adj_width(eng, saved_p, c->limit);
+        const uint32_t roff = (before_ro + width - 1u) & ~(width - 1u);
+        const uint32_t raw_room = eng->rodata_cap > roff + width ? eng->rodata_cap - roff - width : 0u;
+        const uint32_t room = raw_room & ~(width - 1u);
+        if (room != 0u)
+        {
+            const uint32_t ulen = wf_unescape_adj_str_cold(eng, &c->p, c->limit, eng->rodata + roff, room);
+            if (BUSTER_LIKELY(ulen < room))
+            {
+                const uint32_t total_len = ulen + width;
+                if (!eng->failed)
+                {
+                    memset(eng->rodata + roff + ulen, 0, width);
+                    eng->rodata_used = roff + total_len;
+                    const uint32_t idx = pool->count;
+                    pool->raw_off[idx] = roff;
+                    pool->raw_lw[idx] = wf_ro_str_encode_lw(total_len, width);
+                    pool->count = idx + 1u;
+                    c->str_keep = c->str_keep || (c->str_e != 0u && c->str_e != before_ro);
+                    c->str_s = c->str_e != 0u ? c->str_s : before_ro;
+                    c->str_e = eng->rodata_used;
+                }
+                else if (ulen != 0u)
+                {
+                    memset(eng->rodata + roff, 0, ulen);
+                }
+                off = roff;
+                *bytes = ulen;
+                if (out_width != NULL)
+                {
+                    *out_width = width;
+                }
+                handled = true;
+            }
+            else
+            {
+                if (ulen != 0u)
+                {
+                    memset(eng->rodata + roff, 0, ulen);
+                }
+                c->p = saved_p;
+            }
+        }
     }
-    if (out_width != NULL)
+    if (!handled)
     {
-        *out_width = width;
+        const uint32_t before_ro = eng->rodata_used;
+        uint32_t width = 1u;
+        bool fresh = false;
+        off = wf_ro_str_emit_cold(eng, &c->p, c->limit, bytes, &width, &fresh);
+        if (fresh)
+        {
+            c->str_keep = c->str_keep || (c->str_e != 0u && c->str_e != before_ro);
+            c->str_s = c->str_e != 0u ? c->str_s : before_ro;
+            c->str_e = eng->rodata_used;
+        }
+        if (out_width != NULL)
+        {
+            *out_width = width;
+        }
     }
     return off;
 }
