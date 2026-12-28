@@ -63,11 +63,65 @@ BUSTER_WF_COLD static void wf_cc_start_glibc(void)
     wf_libc_late = false;
 }
 
+#ifdef BUSTER_WF_USE_STATIC_FRONT
+// Mark the .bss PT_LOAD segment holding wf_cc_front MADV_NOHUGEPAGE from the kernel's auxv before touching any .bss
+// byte, so THP=always hosts do not auto-promote unused 2 MiB slots on small units (#5349).
+static void wf_cc_nohuge_bss(const uintptr_t* entry_sp, uintptr_t target)
+{
+    const uintptr_t* sp = entry_sp + 2u + entry_sp[0];
+    while (*sp != 0u)
+    {
+        sp += 1u;
+    }
+    sp += 1u;
+    uintptr_t phdr_addr = 0u;
+    uintptr_t phnum = 0u;
+    while (sp[0] != 0u)
+    {
+        if (sp[0] == 3u)
+        {
+            phdr_addr = sp[1];
+        }
+        else if (sp[0] == 5u)
+        {
+            phnum = sp[1];
+        }
+        sp += 2u;
+    }
+    const Elf64_Phdr* const phdrs = (const Elf64_Phdr*)phdr_addr;
+    uintptr_t bias = 0u;
+    for (uintptr_t i = 0u; phdrs != NULL && i < phnum; i += 1u)
+    {
+        if (phdrs[i].p_type == PT_PHDR)
+        {
+            bias = phdr_addr - (uintptr_t)phdrs[i].p_vaddr;
+        }
+    }
+    for (uintptr_t i = 0u; phdrs != NULL && i < phnum; i += 1u)
+    {
+        const uintptr_t seg_lo = bias + (uintptr_t)phdrs[i].p_vaddr;
+        const uintptr_t seg_hi = seg_lo + (uintptr_t)phdrs[i].p_memsz;
+        if (phdrs[i].p_type == PT_LOAD && seg_lo <= target && target < seg_hi)
+        {
+            const uintptr_t bss_lo = (seg_lo + (uintptr_t)phdrs[i].p_filesz) & ~(uintptr_t)4095u;
+            const uintptr_t bss_hi = (seg_hi + 4095u) & ~(uintptr_t)4095u;
+            if (bss_hi > bss_lo)
+            {
+                (void)wf_sys_call3(SYS_madvise, (long)bss_lo, (long)(bss_hi - bss_lo), MADV_NOHUGEPAGE);
+            }
+        }
+    }
+}
+#endif
+
 // The driver on this build's version of the engine, once wf_cc_start_c has found that the CPU runs it. wf_cc_start
 // calls it on the stack it aligned, not under wf_cc_start_c's frame: the driver's locals keep their place in their
 // 64-byte lines whatever the check's code is.
 __attribute__((noreturn, noinline, used)) static void wf_cc_start_engine(uintptr_t* entry_sp)
 {
+#ifdef BUSTER_WF_USE_STATIC_FRONT
+    wf_cc_nohuge_bss(entry_sp, (uintptr_t)&wf_cc_front);
+#endif
     wf_cc_entry_sp = entry_sp;
     wf_libc_late = true;
     wf_libc_late_init = wf_cc_start_glibc;

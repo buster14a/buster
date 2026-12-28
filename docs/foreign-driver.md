@@ -209,6 +209,28 @@ lld make of them, where the corpus test below compares it:
   imported function reached by address takes a canonical PLT stub, exported
   as an undefined symbol with the stub's value and size 0 and a `JUMP_SLOT`
   slot (#5553, #5555).
+- **Names with versions in the objects** (`.symver`, #6408): `f@V1`, a hidden
+  version, is a name of its own, in the resolution, in the archives and in
+  the output. Only a reference to `f@V1` binds to it or loads its member.
+  `f@@V2`, the default version, is the definition of `f` and of `f@V2`. A
+  strong reference to a version that no object or library on the line has is
+  refused, in a shared library too, as the loader couldn't be asked for it
+  without the library's name. So is a weak one in a dynamic output, and in a
+  static program it is 0, as with GNU ld. A library's export at a version is
+  imported once, whether objects refer to it as `f`, `f@V2` or both.
+  Where objects define both `f@V1` and `f@@V1`, a shared library has one name, as
+  with GNU ld and lld: the strong definition wins, and the default one of two weak
+  ones. Two strong ones are refused, a plain `f` included. A program keeps the two
+  apart, as with lld and mold.
+- **Exports of `.symver` definitions:** each at its version, once. A version
+  script's patterns decide about them by the definition's own node, as with
+  GNU ld: `local: *` in another node doesn't hide them. The plain `f` that
+  `.symver f,f@V1` leaves beside the hidden version isn't exported besides it,
+  and a script can't give `V1` to another plain `f`. A weak default version
+  gives way to a strong one at another version, and stands at the place of a
+  strong plain `f`, which the library's own calls reach. A script may name a
+  symbol in two versions, global in one and local in the other: the first one
+  counts, as with lld and mold. GNU ld refuses such a script.
 - **Thread-locals' general- and local-dynamic accesses** (`-fPIC`'s objects',
   #2101) relax as GNU ld and lld relax them in an executable: the conversion
   names the link's `__tls_get_addr` (`ExecutableDynamic.tls_get_addr`), as
@@ -236,6 +258,7 @@ lld make of them, where the corpus test below compares it:
   for in `-rpath`'s directories, `LD_RUN_PATH`'s without them,
   `LD_LIBRARY_PATH`'s, the naming library's `DT_RUNPATH` or `DT_RPATH` (with
   `$ORIGIN`), `/etc/ld.so.conf`'s and GNU ld's own directories, never `-L`'s,
+  all but the environment's below `--sysroot` where they are absolute (#6365),
   and the libraries found are checked alike (#4325); a library the search
   loads names files too, and an on-line library only it names is loaded
   beside the program, so its exports answer the searched libraries'
@@ -501,7 +524,9 @@ compiler's own fixups) are not written back, and a linker script refuses
 the option for now. With `-r` (partial linking) the inputs merge into one
 relocatable object instead: sections merged by name in first-appearance
 order (commons allocated into `.bss`, compressed debug sections
-decompressed), defined globals and undefined symbols kept by name,
+decompressed), defined globals and undefined symbols kept by name, a version
+in it (`name@VERSION`, `name@@VERSION`) included, `__start_` and `__stop_`
+names left undefined, since the final link may have more of the section,
 locals kept in their inputs' symbol order under every FILE symbol an input
 carries (an `-r` output's input has one per file it merged, as GNU ld keeps
 them, #5200), locals folded to merged section symbols in the relocations

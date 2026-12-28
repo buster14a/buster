@@ -1,0 +1,10 @@
+empty: 0 bytes, 811c9dc5
+one byte: 1 bytes, 430b2bb9
+short binary: 97 bytes, 672bd9a1
+zeros: 300000 bytes, c2fda745
+text, fast: 200000 bytes, 2a298327
+text, best: 400000 bytes, fc44c55e
+random, stored: 150000 bytes, 48852abc
+random: 150000 bytes, 48852abc
+runs: 250000 bytes, 450c1b02
+text, fixed codes: 70000 bytes, 1f39c7e4

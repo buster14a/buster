@@ -28,7 +28,8 @@ acquired inputs as a run-scoped artifact; on a verified hit every consumer
 restores the same immutable key, and the artifact would go unread. Every run
 used to publish it: 1.27 GB, uncompressed, kept 7 days, about 400 GB in the
 five hours of 2026-11-11's busiest wave (#2372). It then optionally saves the
-reusable cache. Only a push or manual dispatch on main seeds that cache. An
+reusable cache. Only the workflow's own runs on main (daily, by dispatch, or for
+a push that changes a key's files) seed that cache. An
 artifact publication failure fails preparation. Consumers try the cache,
 verify it, and fall back to that run's artifact. On a cache-hit run there is
 none, so a consumer whose cache read fails fails its setup step, which the
@@ -82,10 +83,10 @@ other branches read.
 
 The key hashes the lock and `hosted-release.c`, which holds the member list and
 the recipe. Only `prepare-hosted-tools.yml`'s own runs on main (its daily
-schedule, or a dispatch) make and save the entry, so no run's preparation
-waits for it. After a change to either file, until main's next such run, those
-items miss and read the full inputs exactly as before; dispatch the workflow to
-seed the entry at once. An entry that doesn't verify is dropped and the item
+schedule, a dispatch, or a push that changes one of the keys' files) make and
+save the entry, so no run's preparation waits for it. Without it those
+items read the full inputs, 1.27 GB instead of 235 MB, and say so in a notice.
+Dispatch the workflow then. An entry that doesn't verify is dropped and the item
 falls back the same way: `.github/actions/release-inputs` verifies it before it
 decides whether to restore the full cache, for the `hosted-tools` action and the
 two jobs that read the caches alone. Delete a corrupt entry as below.
@@ -308,7 +309,11 @@ says the resolution carried them. The job then publishes
 the bundle as the attempt's companion artifact, `ARTIFACT-NAME-offline`, on
 every run (kept 1 day). As for the release inputs, only a push, dispatch or
 scheduled run on `main` saves the cache: `prepare-hosted-tools.yml`'s own daily
-schedule (05:41 UTC) keeps it fresh.
+schedule (05:41 UTC) keeps it fresh, and a push that changes one of the files
+that decide the keys starts it too. `hosted-offline key-files` prints those
+files for the two sets' keys. The fixtures compare them, the workflow itself and
+the files its keys hash with the trigger's paths, so a file added to a key also
+has to be added there.
 
 **Consumers.** The `hosted-tools` action downloads the companion artifact. It
 reads no cache: the artifact is this run's resolution, so every job of the run

@@ -1039,7 +1039,7 @@ static const char wavefront_setup_script[] =
     "set -euo pipefail\n"
     "work=$1\n"
     "mkdir -p \"$work/src/buster/tools/ci\" \"$work/src/buster/tools/dev/performance\" \"$work/upstream\" \"$work/sources\" \"$work/corpus-tree\" \"$work/lua-tree/lua-5.4.8/src\"\n"
-    "cp src/buster/tools/ci/cached-download.c src/buster/tools/ci/fetch-pinned.c \"$work/src/buster/tools/ci/\"\n"
+    "cp $(\"$work/src/buster/tools/ci/hosted-offline\" key-files) \"$work/src/buster/tools/ci/\"\n"
     "cp src/buster/tools/dev/performance/core.c \"$work/src/buster/tools/dev/performance/core.c\"\n"
     // The corpus's layout with a file or two a directory, and its pins in the copied fetcher moved to this tree's.
     "fetcher=\"$work/src/buster/tools/ci/fetch-pinned.c\"\n"
@@ -1093,7 +1093,216 @@ static const char wavefront_setup_script[] =
     "git_upstream \"$work/sources/raddebugger\" src/raddbg/raddbg_main.c src/radbin/radbin_main.c src/raddbg_server/raddbg_server_main.c src/linker/lnk.c src/metagen/metagen_main.c src/third_party/blake3/blake3_avx512_x86-64_unix.S\n"
     "git -C \"$work/sources/c-testsuite\" rev-parse HEAD > \"$work/ct-commit\"\n"
     "git -C \"$work/sources/raddebugger\" rev-parse HEAD > \"$work/rad-commit\"\n"
+    "for library in zlib libpng pcre2; do\n"
+    "    git_upstream \"$work/sources/$library\" \"$library.c\"\n"
+    "    git -C \"$work/sources/$library\" rev-parse HEAD > \"$work/$library-commit\"\n"
+    "done\n"
     ;
+
+#define SEED_WORKFLOW ".github/workflows/prepare-hosted-tools.yml"
+
+typedef struct PathList PathList;
+struct PathList
+{
+    char items[32][256];
+    size_t count;
+};
+
+static bool path_list_has(const PathList* list, const char* path)
+{
+    bool found = false;
+    for (size_t i = 0; i < list->count && !found; i += 1)
+    {
+        found = strcmp(list->items[i], path) == 0;
+    }
+    return found;
+}
+
+static void path_list_add(PathList* list, const char* text, size_t length)
+{
+    char path[sizeof(list->items[0])];
+    if (length == 0 || length >= sizeof(path))
+    {
+        fail("a cache key's path has %zu bytes", length);
+    }
+    memcpy(path, text, length);
+    path[length] = 0;
+    if (!path_list_has(list, path))
+    {
+        if (list->count == sizeof(list->items) / sizeof(list->items[0]))
+        {
+            fail("more than %zu files decide the cache keys", list->count);
+        }
+        memcpy(list->items[list->count], path, length + 1);
+        list->count += 1;
+    }
+}
+
+// The path that `line`, an entry of the push trigger's list, names; NULL for another line.
+static const char* seed_trigger_entry(const char* line)
+{
+    static const char start[] = "      - ";
+    return strncmp(line, start, sizeof(start) - 1) == 0 ? line + sizeof(start) - 1 : NULL;
+}
+
+// What is wrong with the seeding workflow's push trigger, or NULL. It is for main alone and its paths are the files that
+// decide a cache's key, each of them and no other: the workflow, which spells the keys, every file its keys' hashFiles
+// names, and hosted-offline.c's `key-files`. Every condition that lets the daily run through lets the push through, so
+// that both fill the same caches. It reads the workflow's own spelling and is no YAML parser.
+static char* seed_trigger_problem(const char* workflow, const char* key_files)
+{
+    PathList decide = { 0 };
+    PathList listed = { 0 };
+    path_list_add(&decide, SEED_WORKFLOW, strlen(SEED_WORKFLOW));
+    for (const char* line = key_files; *line != 0; line += strspn(line, "\n"))
+    {
+        const size_t length = strcspn(line, "\n");
+        path_list_add(&decide, line, length);
+        line += length;
+    }
+    char* problem = NULL;
+    bool in_triggers = false;
+    bool in_push = false;
+    bool in_paths = false;
+    size_t pushes = 0;
+    size_t branches = 0;
+    char* copy = format_alloc("%s", workflow);
+    char* rest = copy;
+    for (char* line = strsep(&rest, "\n"); line != NULL; line = strsep(&rest, "\n"))
+    {
+        const size_t indent = strspn(line, " ");
+        if (line[indent] != 0 && line[indent] != '#')
+        {
+            in_triggers = indent == 0 ? strcmp(line, "on:") == 0 : in_triggers;
+            in_push = indent == 0 ? false : indent == 2 ? in_triggers && strcmp(line, "  push:") == 0 : in_push;
+            if (in_push && indent == 2)
+            {
+                pushes += 1;
+            }
+            else if (in_push && strcmp(line, "    branches: [main]") == 0)
+            {
+                branches += 1;
+                in_paths = false;
+            }
+            else if (in_push && strcmp(line, "    paths:") == 0)
+            {
+                in_paths = true;
+            }
+            else if (in_push && in_paths && seed_trigger_entry(line) != NULL)
+            {
+                path_list_add(&listed, seed_trigger_entry(line), strlen(seed_trigger_entry(line)));
+            }
+            else if (in_push && problem == NULL)
+            {
+                problem = format_alloc("its push trigger has '%s'", line + indent);
+            }
+            for (char* hash = strstr(line, "hashFiles("); hash != NULL; hash = strstr(hash, "hashFiles("))
+            {
+                char* end = hash + strcspn(hash, ")");
+                for (char* quote = strchr(hash, '\''); quote != NULL && quote < end; quote = strchr(quote, '\''))
+                {
+                    const size_t length = strcspn(quote + 1, "'");
+                    path_list_add(&decide, quote + 1, length);
+                    quote += length + 1 + (quote[length + 1] != 0);
+                }
+                hash = end;
+            }
+            if (problem == NULL && strstr(line, "github.event_name == 'schedule'") != NULL && strstr(line, "github.event_name == 'push'") == NULL)
+            {
+                problem = format_alloc("a condition lets the daily run through and not the push: %s", line + indent);
+            }
+        }
+    }
+    free(copy);
+    if (problem == NULL && (pushes != 1 || branches != 1))
+    {
+        problem = format_alloc("it has %zu push triggers, for main alone %zu times", pushes, branches);
+    }
+    for (size_t i = 0; i < decide.count && problem == NULL; i += 1)
+    {
+        problem = path_list_has(&listed, decide.items[i]) ? NULL : format_alloc("its push trigger doesn't list %s, which decides a cache key", decide.items[i]);
+    }
+    for (size_t i = 0; i < listed.count && problem == NULL; i += 1)
+    {
+        problem = path_list_has(&decide, listed.items[i]) ? NULL : format_alloc("its push trigger lists %s, which decides no cache key", listed.items[i]);
+    }
+    return problem;
+}
+
+static void expect_seed_trigger_problem(const char* workflow, const char* key_files, const char* reason)
+{
+    char* problem = seed_trigger_problem(workflow, key_files);
+    if (problem == NULL || strstr(problem, reason) == NULL)
+    {
+        fail("a planted fault in %s was reported as '%s', not '%s'", SEED_WORKFLOW, problem != NULL ? problem : "nothing", reason);
+    }
+    free(problem);
+}
+
+// `text` with its first `before` replaced.
+static char* replaced(const char* text, const char* before, const char* after)
+{
+    const char* at = strstr(text, before);
+    if (at == NULL)
+    {
+        fail("%s has no '%s' to change", SEED_WORKFLOW, before);
+    }
+    return format_alloc("%.*s%s%s", (int)(at - text), text, after, at + strlen(before));
+}
+
+static void check_seed_trigger(void)
+{
+    char* workflow = slurp(SEED_WORKFLOW);
+    char* key_files = capture("'%s' key-files", offline_tool);
+    if (workflow == NULL || key_files == NULL || key_files[0] == 0)
+    {
+        fail("cannot read %s or the files that decide the offline inputs' keys", SEED_WORKFLOW);
+    }
+    char* problem = seed_trigger_problem(workflow, key_files);
+    if (problem != NULL)
+    {
+        fail("%s: %s", SEED_WORKFLOW, problem);
+    }
+    // Every listed path, left out: its own name has to be the reason.
+    size_t entries = 0;
+    for (const char* entry = strstr(workflow, "    paths:\n") + strlen("    paths:\n"); seed_trigger_entry(entry) != NULL; entry += strcspn(entry, "\n") + 1)
+    {
+        const int length = (int)strcspn(entry, "\n");
+        char* before = format_alloc("%.*s\n", length, entry);
+        char* changed = replaced(workflow, before, "");
+        char* reason = format_alloc("doesn't list %.*s,", length - 8, entry + 8);
+        expect_seed_trigger_problem(changed, key_files, reason);
+        free(reason);
+        free(changed);
+        free(before);
+        entries += 1;
+    }
+    if (entries < 5)
+    {
+        fail("the planted faults found %zu of the push trigger's paths", entries);
+    }
+    static const char* const faults[][3] = {
+        { "'src/buster/tools/ci/hosted-release.c') }}", "'src/buster/tools/ci/hosted-release.c', 'src/new-list.h') }}", "doesn't list src/new-list.h," },
+        { "    paths:\n", "    paths:\n      - docs/ci.md\n", "lists docs/ci.md, which decides no cache key" },
+        { "    paths:\n", "    paths-ignore:\n", "has 'paths-ignore:'" },
+        { "    branches: [main]\n", "", "for main alone 0 times" },
+        { "    branches: [main]\n", "    branches: [main, 'nightly/**']\n", "has 'branches: [main, 'nightly/**']'" },
+        { "  push:\n    branches: [main]\n", "  release:\n    branches: [main]\n", "it has 0 push triggers" },
+        { "(github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&", "github.event_name == 'workflow_dispatch' &&", "not the push: if: inputs.wavefront" },
+        { "(github.event_name == 'push' || github.event_name == 'workflow_dispatch' || ", "(github.event_name == 'workflow_dispatch' || ", "not the push: if: github.ref" },
+    };
+    for (size_t i = 0; i < sizeof(faults) / sizeof(faults[0]); i += 1)
+    {
+        char* changed = replaced(workflow, faults[i][0], faults[i][1]);
+        expect_seed_trigger_problem(changed, key_files, faults[i][2]);
+        free(changed);
+    }
+    char* more_files = format_alloc("%s\nsrc/buster/tools/ci/new-pin.h\n", key_files);
+    expect_seed_trigger_problem(workflow, more_files, "doesn't list src/buster/tools/ci/new-pin.h,");
+    free(more_files);
+    free(key_files);
+    free(workflow);
+}
 
 int main(void)
 {
@@ -1117,6 +1326,7 @@ int main(void)
     {
         fail("cannot compile hosted-offline.c");
     }
+    check_seed_trigger();
     const char* packages = "gcc g++ binutils libc6-dev gdb zstd linux-perf libzstd-dev libxml2-dev zlib1g-dev";
     char* architecture = capture("dpkg --print-architecture");
     if (architecture == NULL)
@@ -1853,6 +2063,23 @@ int main(void)
     setenv("BUSTER_C_TESTSUITE_COMMIT", ct_commit, 1);
     setenv("BUSTER_RADDEBUGGER_URL", format_alloc("file://%s/sources/raddebugger", work), 1);
     setenv("BUSTER_RADDEBUGGER_COMMIT", rad_commit, 1);
+    // The libraries gate's three checkouts: name, URL's variable, commit's variable.
+    static const char* const libraries[3][3] = {
+        { "zlib", "BUSTER_ZLIB_URL", "BUSTER_ZLIB_COMMIT" },
+        { "libpng", "BUSTER_LIBPNG_URL", "BUSTER_LIBPNG_COMMIT" },
+        { "pcre2", "BUSTER_PCRE2_URL", "BUSTER_PCRE2_COMMIT" },
+    };
+    for (size_t i = 0; i < 3; i += 1)
+    {
+        char* library_commit = trimmed(slurp(format_alloc("%s/%s-commit", work, libraries[i][0])));
+        if (library_commit == NULL)
+        {
+            fail("the wavefront fixture wrote no pin of a library");
+        }
+        setenv(libraries[i][1], format_alloc("file://%s/sources/%s", work, libraries[i][0]), 1);
+        setenv(libraries[i][2], library_commit, 1);
+        free(library_commit);
+    }
     write_image_status(status_path);
     setenv("BUSTER_HOSTED_SET", "wavefront", 1);
     char wkeys_path[PATH_MAX];
@@ -1939,6 +2166,13 @@ int main(void)
     {
         fail("a wavefront mirror lacks its commit");
     }
+    for (size_t i = 0; i < 3; i += 1)
+    {
+        if (run("git -C '%s/ci/%s.git' cat-file -e 'refs/pinned/%s^{commit}'", wbundle, libraries[i][0], getenv(libraries[i][2])) != 0)
+        {
+            fail("a library's mirror lacks its commit");
+        }
+    }
     if (run("test -z \"$(find '%s/ci' -name '*.lock' -print -quit)\"", wbundle) != 0)
     {
         fail("lock files were published in the wavefront bundle");
@@ -2001,6 +2235,13 @@ int main(void)
             work, work, work, work) != 0)
     {
         fail("a corpus was not read");
+    }
+    for (size_t i = 0; i < 3; i += 1)
+    {
+        if (run("test -f '%s/read/%s/%s.c'", work, libraries[i][0], libraries[i][0]) != 0)
+        {
+            fail("a library was not read");
+        }
     }
     if (requests("curl-requests") != 0)
     {
@@ -2086,11 +2327,16 @@ int main(void)
     unsetenv("BUSTER_C_TESTSUITE_COMMIT");
     unsetenv("BUSTER_RADDEBUGGER_URL");
     unsetenv("BUSTER_RADDEBUGGER_COMMIT");
+    for (size_t i = 0; i < 3; i += 1)
+    {
+        unsetenv(libraries[i][1]);
+        unsetenv(libraries[i][2]);
+    }
     free(ct_commit);
     free(rad_commit);
     free(corpus_digest);
     free(lua_digest);
-    printf("hosted-offline: cold (retried) and warm preparation, the consumer's offline install, missing files, bad hashes, image and package-list changes, carried exact pins and floors on images that moved them, repairs, DNS-over-HTTPS pins and the wavefront set's corpora checked\n");
+    printf("hosted-offline: cold (retried) and warm preparation, the consumer's offline install, missing files, bad hashes, image and package-list changes, carried exact pins and floors on images that moved them, repairs, DNS-over-HTTPS pins, the wavefront set's corpora and the files whose push to main seeds the caches checked\n");
     (void)run("rm -rf -- '%s'", work);
     free(keys_value);
     return 0;

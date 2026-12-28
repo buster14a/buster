@@ -2,20 +2,25 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // The wavefront gates' corpora (src/tests/compiler/gates.c, #5466) and the pins they come by:
 //
-//   fetch-pinned c-testsuite|raddebugger|corpus|wavefront DESTINATION
-//   fetch-pinned corpus --verify DESTINATION
+//   fetch-pinned c-testsuite|raddebugger|zlib|libpng|pcre2|corpus|wavefront|gcc-torture DESTINATION
+//   fetch-pinned corpus|gcc-torture --verify DESTINATION
 //
-// `c-testsuite` and `raddebugger` are pinned Git checkouts, fetched through a verified shallow mirror when
+// `gcc-torture` extracts GCC 13.2.0's `gcc.c-torture/execute` slice and the three `gcc.dg` sources its tests include,
+// with GCC's `COPYING3` and `COPYING.RUNTIME`, from the release archive pinned by both revision and SHA-256 in
+// gcc_torture_pin.h. Nothing from the suite is committed; the destination holds the tests and licences, and the tree
+// digest is verified before `PIN` is written.
+//
+// `c-testsuite`, `raddebugger`, `zlib`, `libpng` and `pcre2` are pinned Git checkouts, fetched through a verified shallow mirror when
 // BUSTER_CI_CACHE names a persistent directory. The mirror holds refs/pinned/COMMIT under a per-tool lock and is
 // repaired from the pinned URL when missing or corrupt. Git runs as argv with maintenance disabled; checkouts use no
-// Git template, so no hooks are installed. BUSTER_C_TESTSUITE_URL/COMMIT and BUSTER_RADDEBUGGER_URL/COMMIT exist for
+// Git template, so no hooks are installed. BUSTER_C_TESTSUITE_URL/COMMIT and the others' like it exist for
 // src/tests/tools/ci/caches-fixtures.c and src/tests/tools/ci/hosted-offline.c alone.
 //
 // `corpus` is the frozen archive of SQLite 3.53, musl 1.2.5, its generated headers and the system headers, downloaded
 // by cached-download.c and verified file by file after it is extracted. --verify only checks an extracted one.
 //
 // `wavefront` is the layout `wf_gates --inputs` reads: corpus/ (or a link to BUSTER_WAVEFRONT_CORPUS_SOURCE, which the
-// 9700X already has), c-testsuite/, raddebugger/ and lua/ (Lua 5.4.8's release archive). Each comes through its own
+// 9700X already has), c-testsuite/, raddebugger/, zlib/, libpng/, pcre2/ and lua/ (Lua 5.4.8's release archive). Each comes through its own
 // pin: with BUSTER_CI_OFFLINE=1, from the prepared bundle in BUSTER_CI_CACHE alone
 // (src/buster/tools/ci/hosted-offline.c), so that a hosted job never reaches the network.
 #ifndef _GNU_SOURCE
@@ -38,6 +43,7 @@
 
 #define BUSTER_CACHED_DOWNLOAD_NO_MAIN
 #include "cached-download.c"
+#include "gcc_torture_pin.h"
 
 #define BUSTER_FETCH_STREAM_INHERIT (-1)
 #define BUSTER_FETCH_STREAM_NULL (-2)
@@ -85,6 +91,41 @@ static const PinnedProfile raddebugger_profile = {
     .mirror_name = "raddebugger.git",
     .lock_name = "raddebugger.lock",
     .required_files = raddebugger_required_files
+};
+
+// The libraries gate's three (#5641, #5643, #5644): zlib 1.3.1, libpng 1.6.59, whose tree has PngSuite's basic images, and PCRE2 10.50 without the
+// submodules that its JIT needs.
+static const PinnedProfile zlib_profile = {
+    .script_name = "fetch-pinned zlib",
+    .url_env = "BUSTER_ZLIB_URL",
+    .default_url = "https://github.com/madler/zlib",
+    .commit_env = "BUSTER_ZLIB_COMMIT",
+    .default_commit = "51b7f2abdade71cd9bb0e7a373ef2610ec6f9daf",
+    .mirror_name = "zlib.git",
+    .lock_name = "zlib.lock",
+    .required_files = NULL
+};
+
+static const PinnedProfile libpng_profile = {
+    .script_name = "fetch-pinned libpng",
+    .url_env = "BUSTER_LIBPNG_URL",
+    .default_url = "https://github.com/pnggroup/libpng",
+    .commit_env = "BUSTER_LIBPNG_COMMIT",
+    .default_commit = "cd952f49f95bb27154ae77dbb103032d95f6e580",
+    .mirror_name = "libpng.git",
+    .lock_name = "libpng.lock",
+    .required_files = NULL
+};
+
+static const PinnedProfile pcre2_profile = {
+    .script_name = "fetch-pinned pcre2",
+    .url_env = "BUSTER_PCRE2_URL",
+    .default_url = "https://github.com/PCRE2Project/pcre2",
+    .commit_env = "BUSTER_PCRE2_COMMIT",
+    .default_commit = "0553d50c83f3862d5100518110f83ff7f7fe3e49",
+    .mirror_name = "pcre2.git",
+    .lock_name = "pcre2.lock",
+    .required_files = NULL
 };
 
 static int remove_entry(const char* path, const struct stat* info, int kind, struct FTW* walk)
@@ -304,14 +345,14 @@ static const char* env_or_default(const char* name, const char* fallback)
 
 static const PinnedProfile* find_profile(const char* name)
 {
+    static const PinnedProfile* const profiles[] = {
+        &c_testsuite_profile, &raddebugger_profile, &zlib_profile, &libpng_profile, &pcre2_profile
+    };
     const PinnedProfile* result = NULL;
-    if (strcmp(name, "c-testsuite") == 0)
+    for (size_t i = 0; i < sizeof(profiles) / sizeof(profiles[0]) && result == NULL; i += 1)
     {
-        result = &c_testsuite_profile;
-    }
-    else if (strcmp(name, "raddebugger") == 0)
-    {
-        result = &raddebugger_profile;
+        // The name is what follows "fetch-pinned ".
+        result = strcmp(name, strchr(profiles[i]->script_name, ' ') + 1) == 0 ? profiles[i] : NULL;
     }
     return result;
 }
@@ -607,6 +648,98 @@ static bool fetch_archive(const char* url, const char* digest, const char* strip
     return ok;
 }
 
+static bool fetch_gcc_torture(const char* destination)
+{
+    struct stat info;
+    const bool absent = lstat(destination, &info) != 0 && errno == ENOENT;
+    char archive[] = "/tmp/fetch-pinned.XXXXXX";
+    int descriptor = absent ? mkstemp(archive) : -1;
+    bool ok = absent && descriptor >= 0;
+    if (!ok && !absent)
+    {
+        fprintf(stderr, "fetch-pinned gcc-torture: %s already exists\n", destination);
+    }
+    if (descriptor >= 0)
+    {
+        close(descriptor);
+        fflush(NULL);
+        pid_t child = fork();
+        if (child == 0)
+        {
+            exit(cached_download(BUSTER_GCC_TORTURE_URL, BUSTER_GCC_TORTURE_ARCHIVE_SHA256, archive));
+        }
+        int raw = 0;
+        pid_t waited = -1;
+        do
+        {
+            waited = child > 0 ? waitpid(child, &raw, 0) : -1;
+        }
+        while (waited < 0 && child > 0 && errno == EINTR);
+        ok = child > 0 && waited == child && status_code(raw) == 0;
+    }
+    if (ok)
+    {
+        ok = make_directories(destination);
+    }
+    if (ok)
+    {
+        char* extract_sources[] = {
+            "tar", "--extract", "--xz", "--file", archive, "--directory", (char*)destination, "--strip-components=3",
+            "--exclude=*/builtins", "--exclude=*/builtins/*", "--no-same-owner",
+            "gcc-13.2.0/gcc/testsuite/gcc.c-torture/execute",
+            "gcc-13.2.0/gcc/testsuite/gcc.dg/pr98304-1.c",
+            "gcc-13.2.0/gcc/testsuite/gcc.dg/tree-ssa/pr30314.c",
+            "gcc-13.2.0/gcc/testsuite/gcc.dg/tree-ssa/pr105777.c",
+            NULL
+        };
+        ok = run_argv(extract_sources, BUSTER_FETCH_STREAM_INHERIT, BUSTER_FETCH_STREAM_INHERIT) == 0;
+    }
+    if (ok)
+    {
+        char licenses[PATH_MAX];
+        format_text(licenses, sizeof(licenses), "%s/licenses", destination);
+        ok = make_directories(licenses);
+        if (ok)
+        {
+            char* extract_licenses[] = {
+                "tar", "--extract", "--xz", "--file", archive, "--directory", licenses, "--strip-components=1",
+                "--no-same-owner", "gcc-13.2.0/COPYING3", "gcc-13.2.0/COPYING.RUNTIME", NULL
+            };
+            ok = run_argv(extract_licenses, BUSTER_FETCH_STREAM_INHERIT, BUSTER_FETCH_STREAM_INHERIT) == 0;
+        }
+    }
+    if (ok)
+    {
+        ok = gcc_torture_verify_tree(destination, false);
+    }
+    if (ok)
+    {
+        char pin[PATH_MAX];
+        format_text(pin, sizeof(pin), "%s/PIN", destination);
+        FILE* file = fopen(pin, "wb");
+        if (file == NULL)
+        {
+            fprintf(stderr, "fetch-pinned gcc-torture: can't write %s\n", pin);
+            ok = false;
+        }
+        else
+        {
+            const int written = fprintf(file,
+                                        "source=%s\nversion=%s\nrevision=%s\narchive-sha256=%s\nexecute-sha256=%s\n"
+                                        "programs=%u\nlicense=GPL-3.0-or-later (COPYING3, COPYING.RUNTIME)\n",
+                                        BUSTER_GCC_TORTURE_URL, BUSTER_GCC_TORTURE_VERSION, BUSTER_GCC_TORTURE_REVISION,
+                                        BUSTER_GCC_TORTURE_ARCHIVE_SHA256, BUSTER_GCC_TORTURE_EXECUTE_SHA256,
+                                        BUSTER_GCC_TORTURE_PROGRAMS);
+            ok = written > 0 && fclose(file) == 0;
+        }
+    }
+    if (descriptor >= 0)
+    {
+        unlink(archive);
+    }
+    return ok;
+}
+
 typedef struct PinnedFile PinnedFile;
 struct PinnedFile
 {
@@ -750,10 +883,10 @@ static int count_program(const char* path, const struct stat* info, int kind, st
 
 static bool fetch_wavefront(const char* destination)
 {
-    static const char* const names[] = { "corpus", "c-testsuite", "raddebugger", "lua" };
-    char paths[4][PATH_MAX];
+    static const char* const names[] = { "corpus", "c-testsuite", "raddebugger", "lua", "zlib", "libpng", "pcre2" };
+    char paths[7][PATH_MAX];
     bool ok = make_directories(destination);
-    for (size_t i = 0; ok && i < 4; i += 1)
+    for (size_t i = 0; ok && i < sizeof(names) / sizeof(names[0]); i += 1)
     {
         struct stat info;
         format_text(paths[i], sizeof(paths[i]), "%s/%s", destination, names[i]);
@@ -780,6 +913,9 @@ static bool fetch_wavefront(const char* destination)
     }
     ok = ok && fetch_profile(&c_testsuite_profile, paths[1]);
     ok = ok && fetch_profile(&raddebugger_profile, paths[2]);
+    ok = ok && fetch_profile(&zlib_profile, paths[4]);
+    ok = ok && fetch_profile(&libpng_profile, paths[5]);
+    ok = ok && fetch_profile(&pcre2_profile, paths[6]);
     // Lua 5.4.8, the version wf_gates' lua, tile and san gates were checked against (#4961).
     ok = ok && fetch_archive("https://www.lua.org/ftp/lua-5.4.8.tar.gz", "4f18ddae154e793e46eeab727c59ef1c0c0c2b744e7b94219710d76f530629ae",
                              "1", paths[3]);
@@ -810,19 +946,20 @@ static bool fetch_wavefront(const char* destination)
 
 int main(int argc, char** argv)
 {
-    const bool verify = argc == 4 && strcmp(argv[1], "corpus") == 0 && strcmp(argv[2], "--verify") == 0;
+    const bool verify = argc == 4 && (strcmp(argv[1], "corpus") == 0 || strcmp(argv[1], "gcc-torture") == 0) &&
+                         strcmp(argv[2], "--verify") == 0;
     const char* name = argc > 1 ? argv[1] : "";
     const char* destination = argc > 2 ? argv[argc - 1] : "";
     const PinnedProfile* profile = find_profile(name);
     bool ok = false;
     if ((argc != 3 && !verify) || destination[0] == 0)
     {
-        fputs("usage: fetch-pinned c-testsuite|raddebugger|corpus|wavefront DESTINATION\n"
-              "       fetch-pinned corpus --verify DESTINATION\n", stderr);
+        fputs("usage: fetch-pinned c-testsuite|raddebugger|zlib|libpng|pcre2|corpus|wavefront|gcc-torture DESTINATION\n"
+              "       fetch-pinned corpus|gcc-torture --verify DESTINATION\n", stderr);
     }
     else if (verify)
     {
-        ok = verify_corpus(destination);
+        ok = strcmp(name, "gcc-torture") == 0 ? gcc_torture_verify_tree(destination, false) : verify_corpus(destination);
     }
     else if (profile != NULL)
     {
@@ -835,6 +972,10 @@ int main(int argc, char** argv)
     else if (strcmp(name, "wavefront") == 0)
     {
         ok = fetch_wavefront(destination);
+    }
+    else if (strcmp(name, "gcc-torture") == 0)
+    {
+        ok = fetch_gcc_torture(destination);
     }
     else
     {

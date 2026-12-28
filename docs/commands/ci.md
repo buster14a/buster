@@ -67,12 +67,28 @@ the same records:
 clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/feedback.c -o /tmp/feedback && BUSTER_COMPILER=build/compiler /tmp/feedback run build/feedback full --jobs 4
 ```
 
+## Opt-in GCC torture classification
+
+`.github/workflows/gcc-torture.yml` is an optional GitHub-hosted Ubuntu 26.04
+job for the pinned GCC 13.2.0 `execute` slice ([#5637](https://github.com/buster14a/buster/issues/5637)).
+It runs only on `workflow_dispatch` or when the `gcc-torture` label is added to
+a pull request; it has no push, schedule or merge-queue trigger and is not in
+the required aggregate or `correctness.tests`. It restores the pinned hosted
+tools, builds `buster-cc` and `buster-opt` for the AVX2 (`v3`) host, fetches
+the archive by its pinned SHA-256, runs `src/buster/tools/ci/gcc-torture.c`'s
+self-test, classifies all 1,680 programs with both drivers and the Clang/GCC
+references, verifies the result table, and uploads the summary and TSV. The
+[gcc-torture guide](gcc-torture.md) has the pin, commands, directives, patch
+actions and result columns.
+
 ## The merge queue
 
 `9700x.yml` runs on `merge_group` (`checks_requested`, main, no path filter),
 the merge queue's candidates (#1430). Main's ruleset requires the queue with no
 bypass, and the checking workflows have no `push` trigger: a push to main runs
-nothing, since the queue tested it before it landed.
+no checks, since the queue tested it before it landed. One that changes a file
+which decides a hosted cache's key seeds the new entry
+(`prepare-hosted-tools.yml`; [CI guide](../ci.md#the-merge-queue)).
 
 - **What a candidate runs.** The full hosted contract on its exact commit,
   documentation alone included:
@@ -80,9 +96,11 @@ nothing, since the queue tested it before it landed.
     `native` plain row, and the `x86-64` rows are gone with the scalar host,
     #2924);
   - the Wavefront gates' items `w1`, `w2`, `m1` and `t1` in the drawn `wavefront`
-    row (#5466, #5467, #5966; a pull request runs `w1` and `w2` alone);
+    row (#5466, #5467, #5966; a pull request runs `w1` and `w2` alone, without
+    the `calls` gate and without `w1`'s comparison with the AVX2 version);
   - the same gates for the AVX2 version, `v3-1` to `v3-4` in `hosts.yml`, and
-    `fw1`'s campaign, `v3-5` (#6270; a pull request runs `v3-1` and `v3-2` alone);
+    `fw1`'s campaign, `v3-5` (#6270; [not on a pull
+    request](../ci.md#queue-only-checks));
   - the performance readers' one job and the CI glue fixtures (#5464);
   - two fuzz items in one drawn job, `fl1` (the expanded linker libFuzzer entry,
     override and crash/replay proof) and `fw1` (the Wavefront C17 libFuzzer
@@ -231,6 +249,62 @@ nothing, since the queue tested it before it landed.
 
 [The merge queue](../ci.md#the-merge-queue) has the details and the ruleset's
 settings.
+
+### Will a queued change conflict with mine?
+
+`queue-conflicts` says so before the change lands (#6513). Run it when you
+follow up on a claim, before a long 9700X sweep, and before you queue:
+
+```sh
+clang -std=c17 -O2 -Wall -Wextra -Werror -o build/queue-conflicts src/buster/tools/ci/queue-conflicts.c
+build/queue-conflicts --local       # committed HEAD against origin's main and the visible queue before opening a PR
+build/queue-conflicts PR            # --quiet PR prints only a conflict, once for each head and queued change
+build/queue-conflicts --at MAIN HEAD PEER...   # offline: commits that this checkout has, the queued heads in order
+```
+
+- **Before publication**, `--local` checks the committed tip of a full checkout.
+  It reads the remote refs and fetches into the temporary repository. It needs
+  no PR number, pushes nothing and ignores uncommitted changes. A shallow or
+  partial checkout can give an unknown result. Once queued, use the PR number
+  so the check can stop at your own candidate.
+- **Its answer** names each queued change ahead of yours that conflicts, its
+  place, the paths, and which comparisons of your head the resolved source may
+  need again. A conflict with `main` hides the others. Exit status: 0 none, 1 a
+  conflict, 2 a wrong command, 3 unknown.
+- **Git's merge engine decides,** in a temporary bare repository without a work
+  tree, hooks or your configuration. A file in both changes is no conflict, and
+  nothing of a pull request is checked out or run.
+- **It holds for one head, `main` and queue,** which it prints. If one of them
+  moves while it works, it starts again, and after three tries says unknown.
+- **It sees the queue by its candidates' branches,** so a change that waits
+  without a candidate is missing. A stacked pull request counts with what it is
+  stacked on.
+- **It is advice.** It takes nothing out of the queue and changes no branch. A
+  clean answer doesn't replace the queue's candidate, and a conflict can go away
+  when the change ahead fails.
+
+### Would a refresh change what lands?
+
+For an open PR against `main`, compare its published head and your proposed
+commit against the same fetched base. Use the actual PR number in place of
+`123`. The two commits must be available locally.
+
+```sh
+git fetch origin main
+git fetch origin refs/pull/123/head
+build/queue-conflicts --compare origin/main FETCH_HEAD HEAD
+```
+
+The tool resolves the three commits, prints their IDs and merges each head
+into the base in its temporary repository. Exit 0 means the two clean merges
+give the same Git tree, including file names, modes and contents. Exit 4 means
+the trees differ, 1 means a conflict, 2 means bad arguments and 3 means the
+answer is unknown. A shallow checkout can lack the required history.
+
+This compares committed content only. It cannot see uncommitted changes,
+queued peers, required history or reviews. Recheck if the refs move. A matching
+tree helps avoid a [refresh-only push](agent-sessions.md#pr-updates).
+It gives no credit for another revision's CI or measurements.
 
 ## The inventory
 
@@ -570,9 +644,9 @@ Ubuntu mirror, DNS or release-host outage can't fail a shard (#2275).
   packages, `qemu-user` (`qemu-x86_64` for the start check on CPUs without
   AVX-512) and Csmith to `setup-hosted.c`'s, and its `ci` directory holds
   `src/buster/tools/ci/fetch-pinned.c`'s corpora (the frozen corpus, c-testsuite, Lua
-  5.4.8 and the RAD Debugger, each through its pin) as `BUSTER_CI_CACHE` lays
+  5.4.8, the RAD Debugger, zlib, libpng and PCRE2, each through its pin) as `BUSTER_CI_CACHE` lays
   them out. Two caches keep it (`apt-key`, and `ci-key` from the pinning
-  scripts), seeded by main's daily run. Only the wavefront item reads it: the
+  scripts), seeded by main's own runs. Only the wavefront item reads it: the
   hosted-tools action's `wavefront-inputs` input installs and verifies it in
   place of the companion artifact, and sets `BUSTER_CI_CACHE` and
   `BUSTER_CI_OFFLINE=1`, under which the fetch scripts and
@@ -954,6 +1028,42 @@ the policy. In short:
   `nightly --self-test`, which also fails if the build or the inventory ever
   calls `git`. Where the suite's time goes, and how its glue calls share one
   build of the tool: [fixture latency](../ci-evidence-fixtures.md#nightly-fixture-time).
+
+### Failed nightly attempts, and what a cooldown would defer
+
+`nightly-incident` groups a time's failed attempts by their first failing step,
+with their inputs, machine, spans and links, and replays a cooldown on them
+(#6510). **It is a shadow:** no workflow runs it, and the coordinator knows of no
+cooldown. Whether it gets one is the owner's decision.
+
+```sh
+clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing -o build/nightly-incident src/buster/tools/ci/nightly-incident.c
+build/nightly-incident collect --ledger L --since EPOCH --until EPOCH --evidence E          # reads GitHub and Git
+build/nightly-incident report --ledger L --states S --evidence E --since EPOCH --until EPOCH > report.md   # offline
+```
+
+`L` is `ledger.tsv` from a `nightly-ledger-window` artifact. `S` is the
+`states.tsv` that `nightly-worker coordinate DIRECTORY --phase prepare --mode
+dry-run` leaves in its directory.
+
+- **It includes `nightly.c`,** so the replay asks the planner that dispatches,
+  on the ledger as it was at each retry. The report says how many of the real
+  dispatches that reproduces.
+- **Only a proven failure starts a cooldown:** the exact recipe, source and step
+  in `incident_proofs`, which a person proved from the files. The log's line is
+  shown as advice. An unknown failure, one without evidence, a verdict on native
+  correctness, another base, machine or toolchain, and an owner's request keep
+  today's schedule. So does the snapshot, even where its own state is cooling.
+- **It exits with 1** if a deferred retry in fact gave a result, or a snapshot's
+  admission would have changed.
+- **A cooldown holds for one pair on one machine:** a state that cools against
+  one base stays open against another. The planner can only leave out a whole
+  state, so where a cooling state is wanted against two bases, the replay says
+  that the next work is unknown.
+- **It can't show** how the work in the freed time would have ended. For each
+  deferral it says what the planner would admit and how that pair itself did.
+- **The report's incidents are those of `--since` to `--until`.** Older evidence
+  in the file is the replay's history alone.
 
 ## Observe closed nightly calendar cycles
 

@@ -212,11 +212,15 @@ enum WfFxView
     WF_FX_OBJECTS,    // the same without functions: size, type, binding, visibility, defined or not, name
     WF_FX_SECTIONS,   // sections.c's own: name, type, flags
     WF_FX_TEXT_ALIGN, // .text's alignment
+    WF_FX_ZERO_SIZES, // the sizes of .bss and .tbss, where the object has them
     WF_FX_FUNCTIONS,  // fn_align.c's functions in an executable: start and end address
     WF_FX_KINDS,      // every symbol but sections' and files': name, and nm's letter for its section and binding
     WF_FX_SIZES,      // every defined symbol but sections', files' and .L ones: name, size
     WF_FX_RELOCATIONS, // each relocation section: its name; each relocation: the section's name, type, symbol or its section
     WF_FX_TABLE,      // each symbol whose address code reads from the global offset table, once
+    WF_FX_DEFINED,    // every defined STT_FUNC symbol: name
+    WF_FX_IMPORTS,    // every undefined symbol of the dynamic symbol table: name, without its version
+    WF_FX_TEXT_ADDR,  // every defined STT_FUNC symbol: zero-padded hex st_value and name, sorted by offset
 };
 
 typedef struct WfFxLines WfFxLines;
@@ -361,6 +365,18 @@ static void wf_fx_view_symbol(WfFxLines* lines, WfFxView view, const Elf64_Sym* 
     {
         wf_fx_add(lines, "%" PRIx64 " %" PRIx64, (uint64_t)sym->st_value, (uint64_t)(sym->st_value + sym->st_size));
     }
+    else if (view == WF_FX_DEFINED && type == STT_FUNC && sym->st_shndx != SHN_UNDEF)
+    {
+        wf_fx_add(lines, "%s", name);
+    }
+    else if (view == WF_FX_IMPORTS && sym->st_shndx == SHN_UNDEF)
+    {
+        wf_fx_add(lines, "%s", name);
+    }
+    else if (view == WF_FX_TEXT_ADDR && type == STT_FUNC && sym->st_shndx != SHN_UNDEF)
+    {
+        wf_fx_add(lines, "%016" PRIx64 " %s", (uint64_t)sym->st_value, name);
+    }
 }
 
 static bool wf_fx_has_line(const WfFxLines* lines, const char* text)
@@ -429,7 +445,7 @@ static void wf_fx_view_file(WfFxLines* lines, WfFxView view, const uint8_t* file
     for (uint32_t s = 0u; s < header.e_shnum && lines->ok; s += 1u)
     {
         const Elf64_Shdr* const section = &sections[s];
-        if (view == WF_FX_SECTIONS || view == WF_FX_TEXT_ALIGN)
+        if (view == WF_FX_SECTIONS || view == WF_FX_TEXT_ALIGN || view == WF_FX_ZERO_SIZES)
         {
             const char* const name = wf_fx_string(file, size, &sections[header.e_shstrndx], section->sh_name);
             if (name == NULL)
@@ -444,6 +460,10 @@ static void wf_fx_view_file(WfFxLines* lines, WfFxView view, const uint8_t* file
             {
                 wf_fx_add(lines, "%" PRIu64, (uint64_t)section->sh_addralign);
             }
+            else if (view == WF_FX_ZERO_SIZES && (strcmp(name, ".bss") == 0 || strcmp(name, ".tbss") == 0))
+            {
+                wf_fx_add(lines, "%s %" PRIu64, name, (uint64_t)section->sh_size);
+            }
         }
         else if (view == WF_FX_RELOCATIONS || view == WF_FX_TABLE)
         {
@@ -452,7 +472,7 @@ static void wf_fx_view_file(WfFxLines* lines, WfFxView view, const uint8_t* file
                 wf_fx_view_relocations(lines, view, file, size, &header, sections, section);
             }
         }
-        else if (section->sh_type == SHT_SYMTAB)
+        else if (section->sh_type == (view == WF_FX_IMPORTS ? SHT_DYNSYM : SHT_SYMTAB))
         {
             lines->ok = section->sh_link < header.e_shnum && section->sh_offset <= size && section->sh_size <= size - section->sh_offset;
             for (uint64_t i = 0u; lines->ok && i < section->sh_size / sizeof(Elf64_Sym); i += 1u)
@@ -1576,6 +1596,16 @@ static const WfFxUnit wf_fx_diagnostics[] = {
     { "arith_ok", NULL, "double f(double a, int b) { return a * b + a / b - (a < b); }" },
     { "deref_int", "indirection requires a pointer operand", "int main(void) { int a = 1; return *a; }" },
     { "deref_ok", NULL, "int g(int);\nint f(int *p, int a[3]) { int (*fp)(int) = g; return *p + *a + (*fp)(1) + (*g)(2); }" },
+    // One operand of a subscript is a pointer, and a vector stands in front of the brackets alone (#6062).
+    { "sub_vec_read", "subscripted value is not an array, pointer or vector", "typedef int I4 __attribute__((vector_size(16)));\nint f(int i) { I4 v = { 1 }; return i[v]; }" },
+    { "sub_vec_write", "subscripted value is not an array, pointer or vector", "typedef int I4 __attribute__((vector_size(16)));\nint f(int i) { I4 v = { 1 }; i[v] = 1; return v[0]; }" },
+    { "sub_vec_addr", "subscripted value is not an array, pointer or vector", "typedef int I4 __attribute__((vector_size(16)));\nint f(int i) { I4 v = { 1 }; return *&i[v]; }" },
+    { "sub_vec_sizeof", "subscripted value is not an array, pointer or vector", "typedef int I4 __attribute__((vector_size(16)));\nint x = sizeof(2[(I4){ 1 }]);" },
+    { "sub_vec_typeof", "subscripted value is not an array, pointer or vector", "typedef int I4 __attribute__((vector_size(16)));\nint f(int i, I4 v) { __typeof__(i[v]) r = 0; return r; }" },
+    { "sub_int", "subscripted value is not an array, pointer or vector", "typedef int I4 __attribute__((vector_size(16)));\nint f(int i, int j) { return i[j]; }" },
+    { "sub_float", "subscripted value is not an array, pointer or vector", "typedef int I4 __attribute__((vector_size(16)));\nint f(double i, I4 v) { return i[v]; }" },
+    { "sub_ok", NULL, "typedef int I4 __attribute__((vector_size(16)));\nint g[2][3];\nint f(int i, int *p, I4 v) { __typeof__(i[p]) r = i[p]; r += v[i] + i[g][2] + 2[i[g]] + i[\"abc\"] + (int)sizeof(i[g]); i[p] = v[2]; return r + *&i[p]; }" },
+    { "sub_atomic_ok", NULL, "int g[4];\n_Atomic(int *) a = g;\nint f(int i) { i[a] += 1; return a[i] + i[a] + (int)sizeof(i[a]); }" },
     { "call_int", "called object is not a function or function pointer", "int main(void) { int a = 1; return a(2); }" },
     { "call_ok", NULL, "int f(int (*t[2])(int), int (*fp)(int)) { return t[1](3) + fp(4); }" },
     { "struct_to_int", "a struct or union value cannot be converted to a scalar type", "struct s { int a; };\nint main(void) { struct s v = { 1 }; int x = v; return x; }" },
@@ -1588,14 +1618,23 @@ static const WfFxUnit wf_fx_diagnostics[] = {
     { "too_few_stack", "too few arguments to function call", "int f(int, int, int, int, int, int, int, int);\nint main(void) { return f(1, 2, 3, 4, 5, 6, 7); }" },
     { "call_count_ok", NULL, "int printf(const char *, ...);\nint f(int, int);\nint g();\nint main(void) { return printf(\"%d\", 1) + f(1, 2) + g(1, 2); }" },
     { "missing_semi", "unexpected 'return' after '1'", "int main(void) { int x = 1 return x; }" },
-    { "line_next", "line 2: unexpected '3' after 'int'", "int a;\nint 3;" },
-    { "line_no_punct", "line 4: unexpected '3' after 'int'", "\n\n\nint 3;" },
-    { "line_comments", "line 5: unexpected '0x1fUL' after 'int'", "int a;\n/* c\n */ // d\nint\n0x1fUL;" },
-    { "line_body", "line 6: unexpected '1' after '0'", "int f(void)\n{\n  int x = 0;\n  x++;\n\n  return 0 1;\n}" },
-    { "line_spliced_comment", "line 4: unexpected '3' after 'int'", "int a;\n// x \\\nint 3;\nint 3;" },
-    { "line_spliced_crlf", "line 4: unexpected '3' after 'int'", "int a;\r\n// x \\\r\nint 3;\r\nint 3;" },
-    { "line_spliced_blank", "line 4: unexpected '3' after 'int'", "int a;\n// x \\ \nint 3;\nint 3;" },
-    { "line_spliced_end", "line 4: unexpected '3' after 'int'", "int a;\n/* x *\\\n/ int\n3; /* */" },
+    { "line_next", ":2: error: unexpected '3' after 'int'", "int a;\nint 3;" },
+    { "line_no_punct", ":4: error: unexpected '3' after 'int'", "\n\n\nint 3;" },
+    { "line_comments", ":5: error: unexpected '0x1fUL' after 'int'", "int a;\n/* c\n */ // d\nint\n0x1fUL;" },
+    { "line_body", ":6: error: unexpected '1' after '0'", "int f(void)\n{\n  int x = 0;\n  x++;\n\n  return 0 1;\n}" },
+    { "line_spliced_comment", ":4: error: unexpected '3' after 'int'", "int a;\n// x \\\nint 3;\nint 3;" },
+    { "line_spliced_crlf", ":4: error: unexpected '3' after 'int'", "int a;\r\n// x \\\r\nint 3;\r\nint 3;" },
+    { "line_spliced_blank", ":4: error: unexpected '3' after 'int'", "int a;\n// x \\ \nint 3;\nint 3;" },
+    { "line_spliced_end", ":4: error: unexpected '3' after 'int'", "int a;\n/* x *\\\n/ int\n3; /* */" },
+    { "line_first", ":5: error: no member named 'z'", "struct point { int x, y; };\n\nint sum(struct point p)\n{\n    return p.x + p.z;\n}\n\nint twice(int n)\n{\n    return 2 * m;\n}" },
+    { "line_name", ":4: error: use of undeclared identifier 'missing'", "#define X missing\r\n#if 1\r\nint f(int *a) {\r\n  return a[(X\r\n  )];\r\n}\r\n#endif" },
+    { "line_nested", ":5: error: indirection requires a pointer operand", "int f(int x) {\n  char *s = \"[(\";\n  if (*s == '{') {\n    /* } */\n    return (*x);\n  }\n  return x;\n}" },
+    { "line_semi", ":2: error: unexpected 'return' after '1'", "int f(void) {\n  int x = 1 // comment\n\n  return x;\n}" },
+    { "line_expr", ":2: error: expected ';' after an expression", "int f(void) {\n  return 0\n}" },
+    { "line_paren", ":4: error: a '(' is never closed", "int f(void) {\n  int x = (1 +\n           2);\n  return (x + 2;\n}" },
+    { "line_label", ":2: error: use of undeclared label 'target'", "void bad(void) {\n  goto target;\n}" },
+    // The first probe cuts good before its label, so it too reports an undeclared target.
+    { "line_forward_label", ":11: error: use of undeclared label 'target'", "void good(void) {\n  goto target;\n\n\n\n\n\n target: return;\n}\nvoid bad(void) {\n  goto target;\n}" },
     { "missing_semi_stmt", "expected ';' after an expression", "int g(int);\nint main(void) { int x = 0; x = g(1) g(2); return x; }" },
     { "nested_cast_ok", NULL, "void *s(void *h, const char *z) { return h ? (void *)z : 0; }\nvoid (*get(void *p, const char *z))(void) { void (*(*x)(void *, const char *))(void); x = (void (*(*)(void *, const char *))(void))s; return (*x)(p, z); }" },
     { "addr_bitfield", "the address of a bit-field cannot be taken", "struct s { int a : 3; };\nint main(void) { struct s v = { 1 }; int *p = &v.a; return p != 0; }" },
@@ -1699,7 +1738,7 @@ static void wf_fx_tokens_worker(WfFx* fx, const void* data, uint32_t worker, uin
             (void)unlink(obj);
             wf_fx_need(fx, wf_write_text(src, unit) ? 0 : 1, "writing a unit");
             const int rc = BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-c", src, "-o", obj);
-            if (valid ? rc != 0 : (rc != 1 || wf_path_exists(obj) || !wf_fx_log_line(fx, "failed (", "): ")))
+            if (valid ? rc != 0 : (rc != 1 || wf_path_exists(obj) || (!wf_fx_log_line(fx, src, ": error: ") && !wf_fx_log_line(fx, "failed (", "): "))))
             {
                 wf_fx_fail(fx, "tokens: %s (exit %d): %s", valid ? "a valid unit does not compile" : "not refused with a message and no object", rc, unit);
                 wf_fx_print_file(fx->log);
@@ -1755,6 +1794,120 @@ static void wf_fx_tokens(WfFx* fx)
     printf("tokens: %u failures over %u invalid units, refused with a message, and %u valid ones, compiled\n", fx->bad - before, refused, compiled);
 }
 
+// The pairs of C17 constraints of src/samples/compiler/diag/clauses.txt (#5636), a line each. It lives as long as the process.
+typedef struct WfFxClause WfFxClause;
+struct WfFxClause
+{
+    const char* clause;
+    const char* name;
+    const char* message;
+    const char* unit[2]; // the invalid one and its valid neighbour
+};
+
+#define BUSTER_WF_FX_CLAUSES 1024u
+#define BUSTER_WF_FX_SHARD_PAIRS 6u  // c17-diag-01's, which check_pairs.c counts
+#define BUSTER_WF_FX_PAIRS_MIN 200u // #5636's target
+static WfFxClause wf_fx_clauses[BUSTER_WF_FX_CLAUSES];
+
+// Reads the pairs, and returns how many there are. A line that isn't one, or repeats another's name or invalid unit, fails.
+static uint32_t wf_fx_read_clauses(WfFx* fx)
+{
+    static char text[1u << 20];
+    char path[BUSTER_WF_FX_PATH];
+    uint32_t count = 0u;
+    wf_fx_in(fx, path, "diag/clauses.txt");
+    FILE* const fp = fopen(path, "rb");
+    const size_t n = fp != NULL ? fread(text, 1u, sizeof(text) - 1u, fp) : 0u;
+    if (fp != NULL)
+    {
+        fclose(fp);
+    }
+    text[n] = '\0';
+    char* rest = NULL;
+    for (char* line = strtok_r(text, "\n", &rest); line != NULL; line = strtok_r(NULL, "\n", &rest))
+    {
+        char* columns[5] = { line };
+        uint32_t found = 1u;
+        char* to = line;
+        for (const char* from = line; *from != '\0'; from += 1)
+        {
+            const bool newline = from[0] == '\\' && from[1] == 'n';
+            const bool bar = *from == '|' && found < 5u;
+            *to++ = newline ? '\n' : bar ? '\0' : *from;
+            if (bar)
+            {
+                columns[found++] = to;
+            }
+            from += newline ? 1 : 0;
+        }
+        *to = '\0';
+        if (line[0] == '#')
+        {
+            // A comment.
+        }
+        else if (found != 5u || columns[2][0] == '\0' || count == BUSTER_WF_FX_CLAUSES)
+        {
+            wf_fx_fail(fx, "diag/clauses.txt: a line without 5 columns and a message, or no room for it: %s", line);
+        }
+        else
+        {
+            for (uint32_t i = 0u; i < count; i += 1u)
+            {
+                if (strcmp(wf_fx_clauses[i].name, columns[1]) == 0 || strcmp(wf_fx_clauses[i].unit[0], columns[3]) == 0)
+                {
+                    wf_fx_fail(fx, "diag/clauses.txt: %s repeats %s", columns[1], wf_fx_clauses[i].name);
+                }
+            }
+            wf_fx_clauses[count++] = (WfFxClause){ columns[0], columns[1], columns[2], { columns[3], columns[4] } };
+        }
+    }
+    if (n == 0u || n == sizeof(text) - 1u || count == 0u)
+    {
+        wf_fx_fail(fx, "%s: no pairs, or too long", path);
+    }
+    return count;
+}
+
+static void wf_fx_clauses_worker(WfFx* fx, const void* data, uint32_t worker, uint32_t workers)
+{
+    const uint32_t count = *(const uint32_t*)data;
+    char src[BUSTER_WF_FX_PATH], obj[BUSTER_WF_FX_PATH], text[4096];
+    wf_fx_out(fx, src, "clause-%u.c", worker);
+    wf_fx_out(fx, obj, "clause-%u.o", worker);
+    for (uint32_t i = worker; i < 2u * count; i += workers)
+    {
+        const WfFxClause* const pair = &wf_fx_clauses[i / 2u];
+        const bool valid = i % 2u != 0u;
+        const char* const half = valid ? "valid" : "invalid";
+        const int n = snprintf(text, sizeof(text), "%s\n", pair->unit[i % 2u]);
+        wf_fx_need(fx, n < (int)sizeof(text) && wf_write_text(src, text) ? 0 : 1, "writing a unit");
+        (void)unlink(obj);
+        const int rc = BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-std=c17", "-c", src, "-o", obj);
+        const bool right = valid ? rc == 0 && wf_path_exists(obj) : rc == 1 && !wf_path_exists(obj) && wf_file_has(fx->log, pair->message);
+        if (!right)
+        {
+            wf_fx_fail(fx, "%s %s: the %s unit %s (exit %d): %s", pair->clause, pair->name, half, valid ? "does not compile" : "is not refused with its message and no object", rc, text);
+            wf_fx_print_file(fx->log);
+        }
+        const int clang_rc = BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-std=c17", "-pedantic-errors", "-fsyntax-only", src);
+        if (valid ? clang_rc != 0 : !wf_fx_exited_refusing(clang_rc))
+        {
+            wf_fx_fail(fx, "%s %s: clang %s the %s unit (exit %d): %s", pair->clause, pair->name, valid ? "refuses" : "doesn't refuse", half, clang_rc, text);
+            wf_fx_print_file(fx->log);
+        }
+    }
+}
+
+// The errors suite has buster-opt say the same as buster-cc.
+static uint32_t wf_fx_check_clauses(WfFx* fx)
+{
+    const uint32_t before = fx->bad;
+    const uint32_t count = wf_fx_read_clauses(fx);
+    wf_fx_split(fx, "clauses", wf_fx_clauses_worker, &count);
+    printf("clauses: %u failures over %u pairs of C17 constraints, the invalid unit refused with its message and the valid one compiled\n", fx->bad - before, count);
+    return count;
+}
+
 // Builds a checker of its own from the repository's SRC, as the file EXE.
 static bool wf_fx_build_checker(WfFx* fx, const char* source, const char* exe)
 {
@@ -1778,8 +1931,8 @@ static void wf_fx_checker(WfFx* fx, const char* what, const char* const* argv)
 // violation and one minimally changed -ok control per id; check_pairs.c compiles each unit alone, compile-only, with
 // clang -std=c17 -pedantic-errors and with buster-cc -std=c17, and judges the diagnostic, the driver's refusal or compile
 // and the location separately. The shard's digests, clang passing every pair at the manifest's lines and the checker's
-// self-test are required; buster-cc's results are advisory (printed, and in EXTRA, a TSV of every run) until every pair
-// passes. The required diagnostics and the tokens that no reader may step over follow.
+// self-test are required, and buster-cc passing every pair at those lines (EXTRA is a TSV of every run). The required
+// diagnostics, the pairs by clause and the tokens that no reader may step over follow.
 static void wf_fx_diag(WfFx* fx)
 {
     char exe[BUSTER_WF_FX_PATH], shard[BUSTER_WF_FX_PATH], work[BUSTER_WF_FX_PATH];
@@ -1794,6 +1947,14 @@ static void wf_fx_diag(WfFx* fx)
         wf_fx_checker(fx, "check_pairs", (const char* const[]){ exe, shard, work, fx->clang, fx->cc, fx->extra[0] != '\0' ? fx->extra : NULL, NULL });
     }
     wf_fx_required(fx);
+    // Each pair is C17's, by its clause, and clang takes the valid unit with -pedantic-errors. The other two lists have GNU
+    // units and several units for one rule, so they don't count.
+    const uint32_t pairs = BUSTER_WF_FX_SHARD_PAIRS + wf_fx_check_clauses(fx);
+    printf("diagnostics: %u C17 pairs, each a required diagnostic and its control (#5636)\n", pairs);
+    if (pairs < BUSTER_WF_FX_PAIRS_MIN)
+    {
+        wf_fx_fail(fx, "diagnostics: %u C17 pairs, and there must be %u", pairs, BUSTER_WF_FX_PAIRS_MIN);
+    }
     wf_fx_tokens(fx);
 }
 
@@ -2341,7 +2502,10 @@ static void wf_fx_preamble_bodies(WfFx* fx)
     {
         snprintf(unit[i], sizeof(unit[i]), "%s/src/samples/compiler/preamble/bodies/%s", fx->repo, names[i]);
     }
-    if (BUSTER_WF_FX_RUN(dir, fx->log, fx->cc, "-c", "-w", unit[0], unit[1], unit[2], unit[3]) != 1 || !wf_file_has(fx->log, "refused.c): sizeof or _Alignof of an incomplete"))
+    // The MSan gate passes buster-wf in both slots. Only the production driver reports the source line.
+    const char* const expected = strcmp(fx->cc, fx->extra) == 0 ? "refused.c): sizeof or _Alignof of an incomplete" :
+                                                               "refused.c:2: error: sizeof or _Alignof of an incomplete";
+    if (BUSTER_WF_FX_RUN(dir, fx->log, fx->cc, "-c", "-w", unit[0], unit[1], unit[2], unit[3]) != 1 || !wf_file_has(fx->log, expected))
     {
         wf_fx_fail(fx, "preamble bodies: refused.c isn't refused behind b3.c, which completes the enum");
         wf_fx_print_file(fx->log);
@@ -2382,6 +2546,78 @@ static void wf_fx_preamble_links(WfFx* fx)
     if (wf_fx_need(fx, ok ? 0 : 1, "writing links/"))
     {
         wf_fx_batch(fx, &group);
+    }
+}
+
+// The marks of `used` in a header stay with the units that include it (#6580). Between those, units give the same names no mark, and
+// each has marks of its own.
+static void wf_fx_preamble_used(WfFx* fx)
+{
+    static const WfFxBatch group = {
+        .name = "used",
+        .written = true,
+        .no_pool = true,
+        .reverse = true,
+        .restores = true,
+        .unit_count = 6u,
+        .units = { "m0.c", "p1.c", "m2.c", "m3.c", "p4.c", "m5.c" },
+    };
+    char path[BUSTER_WF_FX_PATH], object[BUSTER_WF_FX_PATH];
+    wf_fx_out(fx, path, "used");
+    bool ok = wf_mkdir_p(path);
+    for (uint32_t marked = 0u; marked < 2u && ok; marked += 1u)
+    {
+        wf_fx_out(fx, path, "used/%s", marked != 0u ? "m.h" : "p.h");
+        FILE* const fp = fopen(path, "wb");
+        ok = fp != NULL;
+        for (uint32_t i = 0u; i < 200u && ok; i += 1u)
+        {
+            fprintf(fp, "typedef struct us_%u { int a, b[%u]; } us_%u;\n", i, i + 1u, i);
+        }
+        for (uint32_t i = 0u; i < 80u && ok; i += 1u)
+        {
+            // Of the marked ones, half have the mark apart from the definition.
+            const char* const mark = marked != 0u ? "__attribute__((used)) " : "";
+            fprintf(fp, "static inline %sint header_%u(void);\nstatic inline %sint header_%u(void) { return %u; }\n", (i & 1u) != 0u ? mark : "", i, (i & 1u) != 0u ? "" : mark, i, i);
+        }
+        ok = ok && fclose(fp) == 0;
+    }
+    for (uint32_t u = 0u; u < group.unit_count && ok; u += 1u)
+    {
+        wf_fx_out(fx, path, "used/%s", group.units[u]);
+        FILE* const fp = fopen(path, "wb");
+        ok = fp != NULL;
+        if (ok)
+        {
+            fprintf(fp, "#include \"%c.h\"\n", group.units[u][0]);
+        }
+        for (uint32_t i = 0u; i < 40u && ok; i += 1u)
+        {
+            fprintf(fp, "static inline %sint own_%u(void) { return %u; }\n", (i + u) % 3u == 0u ? "__attribute__((used)) " : "", i, i);
+        }
+        ok = ok && fprintf(fp, "int unit_%u(void) { return header_%u(); }\n", u, u) > 0;
+        ok = fp != NULL && fclose(fp) == 0 && ok;
+    }
+    if (wf_fx_need(fx, ok ? 0 : 1, "writing used/"))
+    {
+        wf_fx_batch(fx, &group);
+        for (uint32_t u = 0u; u < 2u; u += 1u)
+        {
+            wf_fx_out(fx, object, "used/batch/%c%u.o", u == 0u ? 'm' : 'p', u);
+            WfFxLines names = wf_fx_view(object, WF_FX_NAMES);
+            uint32_t header = 0u;
+            uint32_t own = 0u;
+            for (uint32_t i = 0u; i < names.count; i += 1u)
+            {
+                header += strstr(names.line[i], " header_") != NULL ? 1u : 0u;
+                own += strstr(names.line[i], " own_") != NULL ? 1u : 0u;
+            }
+            wf_fx_free(&names);
+            if (header != (u == 0u ? 80u : 1u) || own != (u == 0u ? 14u : 13u))
+            {
+                wf_fx_fail(fx, "preamble used: %s has %u functions of the header and %u of its own", object, header, own);
+            }
+        }
     }
 }
 
@@ -2898,6 +3134,411 @@ static void wf_fx_preamble_bucket(WfFx* fx)
     }
 }
 
+#define BUSTER_WF_FX_DENSE_HEADERS 44u
+#define BUSTER_WF_FX_DENSE_COND_HEADERS 10u
+#define BUSTER_WF_FX_DENSE_REGULAR (BUSTER_WF_FX_DENSE_HEADERS - BUSTER_WF_FX_DENSE_COND_HEADERS)
+#define BUSTER_WF_FX_DENSE_UNITS 12u
+#define BUSTER_WF_FX_DENSE_FUNCS 32u
+#define BUSTER_WF_FX_DENSE_FEATURES 10u
+#define BUSTER_WF_FX_DENSE_OBJS 9u
+
+// Writes dense_pool/dp_hNN.h: regular headers carry guards or #pragma once, macros, function-like macros, types and
+// prototypes; the last ten are conditional-dispatch headers with four top-level guards and no includes or pragmas.
+static bool wf_fx_dense_pool_header(WfFx* fx, uint32_t idx)
+{
+    static char text[1u << 16];
+    char path[BUSTER_WF_FX_PATH];
+    size_t at = 0u;
+    bool ok = idx < BUSTER_WF_FX_DENSE_HEADERS;
+    if (ok)
+    {
+        wf_fx_out(fx, path, "dense_pool/dp_h%02u.h", (unsigned)idx);
+        if (idx < BUSTER_WF_FX_DENSE_REGULAR)
+        {
+            if ((idx & 1u) == 0u)
+            {
+                at += (size_t)snprintf(text + at, sizeof(text) - at, "#pragma once\n");
+            }
+            else
+            {
+                at += (size_t)snprintf(text + at, sizeof(text) - at, "#ifndef DP_H%02u_H\n#define DP_H%02u_H\n", (unsigned)idx, (unsigned)idx);
+            }
+            at += (size_t)snprintf(text + at, sizeof(text) - at,
+                                   "#if DP_MODE >= 2\n#define DP_H%02u_HI 1\n#else\n#define DP_H%02u_HI 0\n#endif\n"
+                                   "#ifdef DP_EXTRA\n#define DP_H%02u_EXTRA 1\n#else\n#define DP_H%02u_EXTRA 0\n#endif\n",
+                                   (unsigned)idx, (unsigned)idx, (unsigned)idx, (unsigned)idx);
+            for (uint32_t back = 1u; back <= 3u; back += 1u)
+            {
+                if (idx >= back)
+                {
+                    at += (size_t)snprintf(text + at, sizeof(text) - at, "#include \"dp_h%02u.h\"\n", (unsigned)(idx - back));
+                }
+            }
+            for (uint32_t k = 0u; k < BUSTER_WF_FX_DENSE_FEATURES; k += 1u)
+            {
+                at += (size_t)snprintf(text + at, sizeof(text) - at,
+                                       "#ifdef DP_H%02u_FEAT_%u\n#define DP_H%02u_F%u 1\n#else\n#define DP_H%02u_F%u 0\n#endif\n",
+                                       (unsigned)idx, (unsigned)k, (unsigned)idx, (unsigned)k, (unsigned)idx, (unsigned)k);
+            }
+            at += (size_t)snprintf(text + at, sizeof(text) - at, "#if __has_include(\"dp_h%02u.h\")", (unsigned)((idx + 1u) % BUSTER_WF_FX_DENSE_HEADERS));
+            for (uint32_t p = 1u; p < 5u; p += 1u)
+            {
+                const uint32_t target = (idx + 1u + p * 7u) % BUSTER_WF_FX_DENSE_HEADERS;
+                at += (size_t)snprintf(text + at, sizeof(text) - at, " && __has_include(\"dp_h%02u.h\")", (unsigned)target);
+            }
+            at += (size_t)snprintf(text + at, sizeof(text) - at, "\n#define DP_H%02u_PROBES 1\n#else\n#define DP_H%02u_PROBES 0\n#endif\n",
+                                   (unsigned)idx, (unsigned)idx);
+            for (uint32_t k = 0u; k < BUSTER_WF_FX_DENSE_OBJS; k += 1u)
+            {
+                at += (size_t)snprintf(text + at, sizeof(text) - at, "#define DP_H%02u_M%u %u\n", (unsigned)idx, (unsigned)k,
+                                       (unsigned)(100u + idx * 10u + k));
+            }
+            for (uint32_t j = 0u; j < BUSTER_WF_FX_DENSE_FUNCS; j += 1u)
+            {
+                if ((j & 1u) == 0u)
+                {
+                    at += (size_t)snprintf(text + at, sizeof(text) - at, "#define DP_H%02u_FN%02u(a, b) (((a) + (b) * 3 + %u) & 65535)\n",
+                                           (unsigned)idx, (unsigned)j, (unsigned)(100u + idx * 17u + j * 3u));
+                }
+                else
+                {
+                    at += (size_t)snprintf(text + at, sizeof(text) - at, "#define DP_H%02u_FN%02u(x) (((x) * 5 + %u) & 65535)\n",
+                                           (unsigned)idx, (unsigned)j, (unsigned)(200u + idx * 17u + j * 3u));
+                }
+            }
+            at += (size_t)snprintf(text + at, sizeof(text) - at,
+                                   "typedef struct dp_h%02u_pair {\n    int dp_h%02u_a;\n    long dp_h%02u_b;\n} dp_h%02u_pair_t;\n"
+                                   "typedef struct dp_h%02u_pair dp_h%02u_alias_t;\n",
+                                   (unsigned)idx, (unsigned)idx, (unsigned)idx, (unsigned)idx, (unsigned)idx, (unsigned)idx);
+            at += (size_t)snprintf(text + at, sizeof(text) - at, "enum dp_h%02u_e {\n", (unsigned)idx);
+            for (uint32_t j = 0u; j < BUSTER_WF_FX_DENSE_FUNCS; j += 1u)
+            {
+                if ((j & 1u) == 0u)
+                {
+                    at += (size_t)snprintf(text + at, sizeof(text) - at, "    dp_h%02u_e%02u = DP_H%02u_FN%02u(%u, %u),\n",
+                                           (unsigned)idx, (unsigned)j, (unsigned)idx, (unsigned)j, (unsigned)(j + 1u), (unsigned)(j + 2u));
+                }
+                else
+                {
+                    at += (size_t)snprintf(text + at, sizeof(text) - at, "    dp_h%02u_e%02u = DP_H%02u_FN%02u(%u),\n",
+                                           (unsigned)idx, (unsigned)j, (unsigned)idx, (unsigned)j, (unsigned)(j + 1u));
+                }
+            }
+            at += (size_t)snprintf(text + at, sizeof(text) - at, "    dp_h%02u_sum = ", (unsigned)idx);
+            for (uint32_t k = 0u; k < BUSTER_WF_FX_DENSE_OBJS; k += 1u)
+            {
+                at += (size_t)snprintf(text + at, sizeof(text) - at, "%sDP_H%02u_M%u", k == 0u ? "" : " + ", (unsigned)idx, (unsigned)k);
+            }
+            at += (size_t)snprintf(text + at, sizeof(text) - at, "\n};\n");
+            at += (size_t)snprintf(text + at, sizeof(text) - at, "int dp_h%02u_proto(int dp_h%02u_p0, int dp_h%02u_p1);\n",
+                                   (unsigned)idx, (unsigned)idx, (unsigned)idx);
+            at += (size_t)snprintf(text + at, sizeof(text) - at, "int dp_h%02u_proto2(long dp_h%02u_q0, long dp_h%02u_q1);\n",
+                                   (unsigned)idx, (unsigned)idx, (unsigned)idx);
+            at += (size_t)snprintf(text + at, sizeof(text) - at,
+                                   "enum { dp_h%02u_const = DP_H%02u_FN00(3, 4) + DP_H%02u_FN31(5) };\n",
+                                   (unsigned)idx, (unsigned)idx, (unsigned)idx);
+            if ((idx & 1u) != 0u)
+            {
+                at += (size_t)snprintf(text + at, sizeof(text) - at, "#endif\n");
+            }
+        }
+        else
+        {
+            for (uint32_t state = 0u; state < 4u; state += 1u)
+            {
+                if ((state & 1u) == 0u)
+                {
+                    at += (size_t)snprintf(text + at, sizeof(text) - at, "#ifdef DP_STATE_%u\n", (unsigned)state);
+                }
+                else
+                {
+                    at += (size_t)snprintf(text + at, sizeof(text) - at, "#if defined(DP_STATE_%u)\n", (unsigned)state);
+                }
+                at += (size_t)snprintf(text + at, sizeof(text) - at, "#define DP_H%02u_SEL %u\n", (unsigned)idx, (unsigned)state);
+                at += (size_t)snprintf(text + at, sizeof(text) - at, "#define DP_H%02u_B %u\n", (unsigned)idx,
+                                       (unsigned)(100u + idx * 10u + state));
+                at += (size_t)snprintf(text + at, sizeof(text) - at,
+                                       "typedef struct dp_h%02u_s { int dp_h%02u_a; int dp_h%02u_b; } dp_h%02u_t;\n",
+                                       (unsigned)idx, (unsigned)idx, (unsigned)idx, (unsigned)idx);
+                at += (size_t)snprintf(text + at, sizeof(text) - at,
+                                       "enum dp_h%02u_e { dp_h%02u_k0 = %u, dp_h%02u_k1 = %u };\n",
+                                       (unsigned)idx, (unsigned)idx, (unsigned)(100u + idx + state), (unsigned)idx,
+                                       (unsigned)(200u + idx + state));
+                at += (size_t)snprintf(text + at, sizeof(text) - at, "int dp_h%02u_proto(int dp_h%02u_p0, int dp_h%02u_p1);\n",
+                                       (unsigned)idx, (unsigned)idx, (unsigned)idx);
+                at += (size_t)snprintf(text + at, sizeof(text) - at,
+                                       "enum { dp_h%02u_val = DP_H%02u_B * 10 + DP_H%02u_SEL };\n#endif\n",
+                                       (unsigned)idx, (unsigned)idx, (unsigned)idx);
+            }
+        }
+        ok = at < sizeof(text) && wf_write_text(path, text);
+    }
+    return ok;
+}
+
+// Writes dense_pool/dp_all.h, the umbrella over all 44 headers.
+static bool wf_fx_dense_pool_umbrella(WfFx* fx)
+{
+    static char text[1u << 14];
+    char path[BUSTER_WF_FX_PATH];
+    size_t at = 0u;
+    wf_fx_out(fx, path, "dense_pool/dp_all.h");
+    at += (size_t)snprintf(text + at, sizeof(text) - at,
+                           "#ifndef DP_ALL_H\n#define DP_ALL_H\n#if DP_MODE >= 2\n#define DP_ALL_HI 1\n#else\n#define DP_ALL_HI 0\n#endif\n"
+                           "#ifdef DP_EXTRA\n#define DP_ALL_EXTRA 1\n#else\n#define DP_ALL_EXTRA 0\n#endif\n");
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_DENSE_HEADERS; i += 1u)
+    {
+        at += (size_t)snprintf(text + at, sizeof(text) - at, "#include \"dp_h%02u.h\"\n", (unsigned)i);
+    }
+    at += (size_t)snprintf(text + at, sizeof(text) - at, "#endif\n");
+    return at < sizeof(text) && wf_write_text(path, text);
+}
+
+// Writes dense_pool/uNN.c: four preamble groups of three units, with u00's main calling every unit.
+static bool wf_fx_dense_pool_unit(WfFx* fx, uint32_t idx)
+{
+    static char text[1u << 14];
+    char path[BUSTER_WF_FX_PATH];
+    const uint32_t mode = idx / 3u;
+    size_t at = 0u;
+    wf_fx_out(fx, path, "dense_pool/u%02u.c", (unsigned)idx);
+    at += (size_t)snprintf(text + at, sizeof(text) - at, "#define DP_MODE %u\n#define DP_STATE_%u 1\n", (unsigned)mode, (unsigned)mode);
+    if (mode == 3u)
+    {
+        at += (size_t)snprintf(text + at, sizeof(text) - at, "#define DP_EXTRA 1\n");
+    }
+    at += (size_t)snprintf(text + at, sizeof(text) - at, "#include \"dp_all.h\"\n");
+    if (idx == 0u)
+    {
+        at += (size_t)snprintf(text + at, sizeof(text) - at, "extern int printf(const char *, ...);\n");
+        for (uint32_t u = 0u; u < BUSTER_WF_FX_DENSE_UNITS; u += 1u)
+        {
+            at += (size_t)snprintf(text + at, sizeof(text) - at, "unsigned long long dp_unit_%02u(unsigned long long seed);\n", (unsigned)u);
+        }
+    }
+    at += (size_t)snprintf(text + at, sizeof(text) - at, "unsigned long long dp_unit_%02u(unsigned long long seed)\n{\n", (unsigned)idx);
+    at += (size_t)snprintf(text + at, sizeof(text) - at,
+                           "    struct dp_h%02u_pair value = { (int)(seed & 7u), (long)(seed & 3u) };\n", (unsigned)idx);
+    at += (size_t)snprintf(text + at, sizeof(text) - at,
+                           "    unsigned long long result = seed + (unsigned long long)DP_H%02u_M0 + (unsigned long long)DP_H%02u_M8;\n",
+                           (unsigned)idx, (unsigned)idx);
+    at += (size_t)snprintf(text + at, sizeof(text) - at,
+                           "    result ^= (unsigned long long)DP_H%02u_FN00((int)value.dp_h%02u_a + 1, (int)value.dp_h%02u_b + 2);\n",
+                           (unsigned)idx, (unsigned)idx, (unsigned)idx);
+    at += (size_t)snprintf(text + at, sizeof(text) - at, "    result += (unsigned long long)DP_H%02u_FN31(3);\n", (unsigned)idx);
+    at += (size_t)snprintf(text + at, sizeof(text) - at, "    result += (unsigned long long)dp_h%02u_e25;\n", (unsigned)idx);
+    at += (size_t)snprintf(text + at, sizeof(text) - at, "    result += (unsigned long long)dp_h%02u_sum;\n", (unsigned)idx);
+    at += (size_t)snprintf(text + at, sizeof(text) - at, "    result += (unsigned long long)sizeof(dp_h%02u_pair_t);\n", (unsigned)idx);
+    at += (size_t)snprintf(text + at, sizeof(text) - at,
+                           "    result += (unsigned long long)DP_ALL_HI + (unsigned long long)DP_ALL_EXTRA;\n"
+                           "    result += (unsigned long long)(DP_H34_SEL + DP_H43_SEL);\n"
+                           "    result += (unsigned long long)(dp_h34_val + dp_h43_val);\n"
+                           "    return (result * 1099511628211ULL) ^ 0x9e3779b97f4a7c15ULL;\n}\n");
+    if (idx == 0u)
+    {
+        at += (size_t)snprintf(text + at, sizeof(text) - at,
+                               "\nint main(void)\n{\n    unsigned long long sum = 1469598103934665603ULL;\n");
+        for (uint32_t u = 0u; u < BUSTER_WF_FX_DENSE_UNITS; u += 1u)
+        {
+            at += (size_t)snprintf(text + at, sizeof(text) - at,
+                                   "    sum = (sum ^ dp_unit_%02u(%uULL)) * 1099511628211ULL;\n", (unsigned)u, (unsigned)(u + 1u));
+        }
+        at += (size_t)snprintf(text + at, sizeof(text) - at, "    printf(\"%%llu\\n\", sum);\n    return 0;\n}\n");
+    }
+    return at < sizeof(text) && wf_write_text(path, text);
+}
+
+// Bounded dense batch (#5349): 44 headers plus an umbrella and 12 units whose growing macro/type/header tree is checked
+// byte for byte across the pooled batch, the batch without the preamble pool and standalone compiles, with and without
+// -MD, and whose linked program must print what clang's build prints.
+static void wf_fx_preamble_dense_pool(WfFx* fx)
+{
+    static char src[BUSTER_WF_FX_DENSE_UNITS][BUSTER_WF_FX_PATH];
+    static char obj_batch[BUSTER_WF_FX_DENSE_UNITS][BUSTER_WF_FX_PATH];
+    static char obj_nopool[BUSTER_WF_FX_DENSE_UNITS][BUSTER_WF_FX_PATH];
+    static char obj_alone[BUSTER_WF_FX_DENSE_UNITS][BUSTER_WF_FX_PATH];
+    const uint32_t before = fx->bad;
+    char dir[BUSTER_WF_FX_PATH];
+    bool ok = true;
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_DENSE_UNITS; i += 1u)
+    {
+        wf_fx_out(fx, src[i], "dense_pool/u%02u.c", (unsigned)i);
+        wf_fx_out(fx, obj_batch[i], "dense_pool/batch/u%02u.o", (unsigned)i);
+        wf_fx_out(fx, obj_nopool[i], "dense_pool/nopool/u%02u.o", (unsigned)i);
+        wf_fx_out(fx, obj_alone[i], "dense_pool/alone/u%02u.o", (unsigned)i);
+    }
+    wf_fx_out(fx, dir, "dense_pool");
+    ok = wf_mkdir_p(dir);
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_DENSE_HEADERS && ok; i += 1u)
+    {
+        ok = wf_fx_dense_pool_header(fx, i);
+    }
+    ok = ok && wf_fx_dense_pool_umbrella(fx);
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_DENSE_UNITS && ok; i += 1u)
+    {
+        ok = wf_fx_dense_pool_unit(fx, i);
+    }
+    if (wf_fx_need(fx, ok ? 0 : 1, "writing dense_pool/"))
+    {
+        char batch[BUSTER_WF_FX_PATH], nopool[BUSTER_WF_FX_PATH], alone[BUSTER_WF_FX_PATH];
+        const char* argv[BUSTER_WF_FX_DENSE_UNITS + 8u];
+        wf_fx_out(fx, batch, "dense_pool/batch");
+        wf_fx_out(fx, nopool, "dense_pool/nopool");
+        wf_fx_out(fx, alone, "dense_pool/alone");
+        const bool dirs_ok = wf_mkdir_p(batch) && wf_mkdir_p(nopool) && wf_mkdir_p(alone);
+        uint32_t n = 0u;
+        argv[n++] = fx->cc;
+        argv[n++] = "-c";
+        argv[n++] = "-w";
+        argv[n++] = "--preamble-stats";
+        for (uint32_t i = 0u; i < BUSTER_WF_FX_DENSE_UNITS; i += 1u)
+        {
+            argv[n++] = src[i];
+        }
+        argv[n] = NULL;
+        bool batch_ok = dirs_ok && wf_fx_need(fx, wf_run_proc((char* const*)argv, batch, NULL, fx->log, fx->log, NULL, 0u, BUSTER_WF_FX_TIMEOUT), "dense_pool pooled batch");
+        if (batch_ok)
+        {
+            const uint32_t restored = wf_fx_parse_stat(fx->log, "restored=");
+            if (restored == UINT32_MAX || restored == 0u)
+            {
+                wf_fx_fail(fx, "dense_pool: pooled batch restored no preamble (restored=%u)", restored);
+                wf_fx_print_file(fx->log);
+            }
+        }
+        n = 0u;
+        argv[n++] = fx->cc;
+        argv[n++] = "-c";
+        argv[n++] = "-w";
+        argv[n++] = "--no-preamble-pool";
+        for (uint32_t i = 0u; i < BUSTER_WF_FX_DENSE_UNITS; i += 1u)
+        {
+            argv[n++] = src[i];
+        }
+        argv[n] = NULL;
+        const bool nopool_ok = dirs_ok && wf_fx_need(fx, wf_run_proc((char* const*)argv, nopool, NULL, fx->log, fx->log, NULL, 0u, BUSTER_WF_FX_TIMEOUT), "dense_pool nopool batch");
+        bool alone_ok = dirs_ok;
+        for (uint32_t i = 0u; i < BUSTER_WF_FX_DENSE_UNITS && alone_ok; i += 1u)
+        {
+            const char* one[8];
+            uint32_t k = 0u;
+            one[k++] = fx->cc;
+            one[k++] = "-c";
+            one[k++] = "-w";
+            one[k++] = src[i];
+            one[k] = NULL;
+            alone_ok = wf_fx_need(fx, wf_run_proc((char* const*)one, alone, NULL, fx->log, fx->log, NULL, 0u, BUSTER_WF_FX_TIMEOUT), "dense_pool unit alone");
+        }
+        bool objs_ok = batch_ok && nopool_ok && alone_ok;
+        if (objs_ok)
+        {
+            for (uint32_t i = 0u; i < BUSTER_WF_FX_DENSE_UNITS; i += 1u)
+            {
+                if (!wf_files_equal(obj_batch[i], obj_nopool[i]) || !wf_files_equal(obj_batch[i], obj_alone[i]))
+                {
+                    wf_fx_fail(fx, "dense_pool: u%02u.o differs across pooled, nopool and standalone compiles", (unsigned)i);
+                }
+            }
+        }
+        if (objs_ok)
+        {
+            char exe[BUSTER_WF_FX_PATH], ref_exe[BUSTER_WF_FX_PATH], want[BUSTER_WF_FX_PATH], got[BUSTER_WF_FX_PATH];
+            const char* link_args[BUSTER_WF_FX_DENSE_UNITS + 8u];
+            const char* ref_args[BUSTER_WF_FX_DENSE_UNITS + 12u];
+            wf_fx_out(fx, exe, "dense_pool/wf_exe");
+            wf_fx_out(fx, ref_exe, "dense_pool/ref_exe");
+            uint32_t k = 0u;
+            link_args[k++] = fx->clang;
+            link_args[k++] = "-no-pie";
+            link_args[k++] = "-o";
+            link_args[k++] = exe;
+            for (uint32_t i = 0u; i < BUSTER_WF_FX_DENSE_UNITS; i += 1u)
+            {
+                link_args[k++] = obj_batch[i];
+            }
+            link_args[k] = NULL;
+            k = 0u;
+            ref_args[k++] = fx->clang;
+            ref_args[k++] = "-O0";
+            ref_args[k++] = "-w";
+            ref_args[k++] = "-no-pie";
+            ref_args[k++] = "-o";
+            ref_args[k++] = ref_exe;
+            for (uint32_t i = 0u; i < BUSTER_WF_FX_DENSE_UNITS; i += 1u)
+            {
+                ref_args[k++] = src[i];
+            }
+            ref_args[k] = NULL;
+            const bool ref_ok = wf_fx_need(fx, wf_run_proc((char* const*)ref_args, dir, NULL, fx->log, fx->log, NULL, 0u, BUSTER_WF_FX_TIMEOUT), "dense_pool clang reference build");
+            const bool link_ok = wf_fx_need(fx, wf_run_proc((char* const*)link_args, dir, NULL, fx->log, fx->log, NULL, 0u, BUSTER_WF_FX_TIMEOUT), "dense_pool clang link");
+            if (ref_ok && link_ok)
+            {
+                int want_rc = 0;
+                int got_rc = 0;
+                wf_fx_out(fx, want, "dense_pool/ref_stdout.txt");
+                wf_fx_out(fx, got, "dense_pool/wf_stdout.txt");
+                if (!wf_fx_programs_agree(ref_exe, want, &want_rc, exe, got, &got_rc))
+                {
+                    wf_fx_fail(fx, "dense_pool: linked program exits %d and clang's %d, or its stdout differs", got_rc, want_rc);
+                    wf_fx_print_file(want);
+                    printf("---\n");
+                    wf_fx_print_file(got);
+                }
+            }
+        }
+        char batch_md[BUSTER_WF_FX_PATH], nopool_md[BUSTER_WF_FX_PATH];
+        wf_fx_out(fx, batch_md, "dense_pool/batch_md");
+        wf_fx_out(fx, nopool_md, "dense_pool/nopool_md");
+        const bool md_dirs = wf_mkdir_p(batch_md) && wf_mkdir_p(nopool_md);
+        n = 0u;
+        argv[n++] = fx->cc;
+        argv[n++] = "-c";
+        argv[n++] = "-w";
+        argv[n++] = "-MD";
+        for (uint32_t i = 0u; i < BUSTER_WF_FX_DENSE_UNITS; i += 1u)
+        {
+            argv[n++] = src[i];
+        }
+        argv[n] = NULL;
+        const bool md_ok = md_dirs && wf_fx_need(fx, wf_run_proc((char* const*)argv, batch_md, NULL, fx->log, fx->log, NULL, 0u, BUSTER_WF_FX_TIMEOUT), "dense_pool pooled -MD batch");
+        n = 0u;
+        argv[n++] = fx->cc;
+        argv[n++] = "-c";
+        argv[n++] = "-w";
+        argv[n++] = "-MD";
+        argv[n++] = "--no-preamble-pool";
+        for (uint32_t i = 0u; i < BUSTER_WF_FX_DENSE_UNITS; i += 1u)
+        {
+            argv[n++] = src[i];
+        }
+        argv[n] = NULL;
+        const bool md_nopool_ok = md_dirs && wf_fx_need(fx, wf_run_proc((char* const*)argv, nopool_md, NULL, fx->log, fx->log, NULL, 0u, BUSTER_WF_FX_TIMEOUT), "dense_pool nopool -MD batch");
+        if (md_ok && md_nopool_ok)
+        {
+            for (uint32_t i = 0u; i < BUSTER_WF_FX_DENSE_UNITS; i += 1u)
+            {
+                char a[BUSTER_WF_FX_PATH], b[BUSTER_WF_FX_PATH];
+                wf_fx_out(fx, a, "dense_pool/batch_md/u%02u.o", (unsigned)i);
+                wf_fx_out(fx, b, "dense_pool/nopool_md/u%02u.o", (unsigned)i);
+                if (!wf_files_equal(a, b))
+                {
+                    wf_fx_fail(fx, "dense_pool: u%02u.o differs with -MD", (unsigned)i);
+                }
+                wf_fx_out(fx, a, "dense_pool/batch_md/u%02u.d", (unsigned)i);
+                wf_fx_out(fx, b, "dense_pool/nopool_md/u%02u.d", (unsigned)i);
+                if (!wf_files_equal(a, b))
+                {
+                    wf_fx_fail(fx, "dense_pool: u%02u.d differs with -MD", (unsigned)i);
+                }
+            }
+        }
+    }
+    if (!fx->quiet)
+    {
+        printf("preamble dense_pool: %u failures over %u units\n", fx->bad - before, (unsigned)BUSTER_WF_FX_DENSE_UNITS);
+    }
+}
+
 // Pooled batches in three orders against plain ones, with the pool's counts asserted after the first, by buster-wf; then
 // each unit compiled alone against the production driver's batches.
 static void wf_fx_preamble(WfFx* fx)
@@ -2937,9 +3578,11 @@ static void wf_fx_preamble(WfFx* fx)
     wf_fx_preamble_neighbours(fx);
     wf_fx_preamble_bodies(fx);
     wf_fx_preamble_links(fx);
+        wf_fx_preamble_used(fx);
         wf_fx_preamble_breaker(fx);
         wf_fx_preamble_stray(fx);
         wf_fx_preamble_bucket(fx);
+        wf_fx_preamble_dense_pool(fx);
     }
     printf("preamble fixtures: %u failures\n", fx->bad);
 }

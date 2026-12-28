@@ -41,7 +41,8 @@
 //
 // The corpus: two original programs always (C, of three translation units, an archive of two members it needs and one
 // it doesn't, threads, thread-locals, libc's and libm's data and functions; and C++, of two translation units, with
-// iostream, exceptions across them, RTTI, templates in COMDAT groups, inline variables and threads), and with
+// iostream, exceptions across them, RTTI, templates in COMDAT groups, inline variables and threads), both again with
+// their debug sections compressed (-gz=zlib and -gz=zstd), and with
 // --sqlite DIR the SQLite amalgamation's shell (sqlite3.c and shell.c), with --lua DIR Lua's interpreter (its library
 // as an archive), with --self DIR this repository's compiler at DIR, compiled by clang alone, and with --llvm DIR an
 // LLVM installation prefix at DIR (include/ and lib/ beside bin/), each with runs of its own. --compilers and
@@ -1156,13 +1157,18 @@ static void foreign_corpus_kind(ForeignCorpus* corpus, const ForeignCorpusProgra
             if (l == 0)
             {
                 const bool debug = program->flags[0] != 0 && strncmp(program->flags[0], "-gdwarf", 7) == 0;
+                const bool packed = debug && program->flags[1] != 0 && strncmp(program->flags[1], "-gz=", 4) == 0;
                 const uint32_t debug_kinds = 1u << FOREIGN_CORPUS_FIELD_DEBUG_ADDRESS | 1u << FOREIGN_CORPUS_FIELD_DEBUG_PLACE | 1u << FOREIGN_CORPUS_FIELD_DEBUG_STRING;
-                foreign_corpus_planted_contents(corpus, files[0], inputs_loaded, &coverage, 1u << FOREIGN_CORPUS_FIELD_DIRECT | (debug ? debug_kinds : 0), what);
+                foreign_corpus_planted_contents(corpus, files[0], inputs_loaded, &coverage, 1u << FOREIGN_CORPUS_FIELD_DIRECT | (debug ? debug_kinds : 0), packed ? debug_kinds : 0, what);
                 foreign_corpus_planted_names(corpus, files[0], inputs_loaded, what);
                 if (debug && kind == FOREIGN_CORPUS_PIE)
                 {
                     foreign_corpus_planted_debug(corpus, files[0], inputs_loaded, what);
                     foreign_corpus_planted_sets(corpus, files[0], inputs_loaded, what);
+                }
+                if (packed)
+                {
+                    foreign_corpus_planted_packed(corpus, files[0], inputs_loaded, base, what);
                 }
                 if (runnable && kind == FOREIGN_CORPUS_PIE)
                 {
@@ -1912,7 +1918,7 @@ static int run_foreign_corpus_tests(int argc, char** argv)
     }
     else if (passed)
     {
-        ForeignCorpusProgram* programs = calloc(12, sizeof(ForeignCorpusProgram));
+        ForeignCorpusProgram* programs = calloc(14, sizeof(ForeignCorpusProgram));
         uint32_t count = 0;
         programs[count++] = (ForeignCorpusProgram){
             .name = "c-fixture",
@@ -1938,6 +1944,17 @@ static int run_foreign_corpus_tests(int argc, char** argv)
             },
             .library = { "corpus_throw.cpp" },
         };
+        // The same with compressed debug sections, whatever the host's assembler does without being asked, as one kind of output.
+        programs[count] = programs[0];
+        programs[count].name = "c-fixture-zlib";
+        programs[count].flags[1] = "-gz=zlib";
+        programs[count].skipped = ~(1u << FOREIGN_CORPUS_PIE);
+        count += 1;
+        programs[count] = programs[1];
+        programs[count].name = "cxx-fixture-zstd";
+        programs[count].flags[1] = "-gz=zstd";
+        programs[count].skipped = ~(1u << FOREIGN_CORPUS_PIE);
+        count += 1;
         if (sqlite != 0)
         {
             programs[count++] = (ForeignCorpusProgram){

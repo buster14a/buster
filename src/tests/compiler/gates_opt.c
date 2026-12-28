@@ -264,6 +264,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "always_inline_c99", 1u, "", 0u },
     { "always_inline_needed", 1u, "", 0u },
     { "always_inline_scope", 3u, "", 0u },
+    { "array_literal", 2u, "", 0u },
     { "asm_atomics", 1u, "", 0u },
     { "atomic_paths", 72u, "", 0u },
     { "atomic_rmw", 4u, "", 0u },
@@ -286,7 +287,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "dense", 1u, "", 0u },
     { "elide", 1u, "", 0u },
     { "elvis_wide", 180u, "", 0u },
-    { "empty_asm", 2u, "", 0u },
+    { "empty_asm", 3u, "", 0u },
     { "expr_types", 1u, "", 0u },
     { "float128", 63u, "", 0u },
     { "fn_declarators", 1u, "", 0u },
@@ -295,6 +296,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "index_first", 1u, "", 0u },
     { "init_outer", 2u, "", 0u },
     { "init_walk", 61u, "", 0u },
+    { "kr_call", 2u, "", 0u },
     { "label_diff", 11u, "", 0u },
     { "paren_str", 1u, "", 0u },
     { "pragma_in_body", 1u, "", 0u },
@@ -306,9 +308,11 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "tls_addr", 1u, "", 0u },
     { "tls_label", 3u, "", 0u },
     { "type_quals", 1u, "", 0u },
-    { "types", 2u, "", 0u }, // `[0]` beside `[]` in `?:` until the optimizer has the shared types (#6202, O1)
+    { "types", 1u, "", 0u },
+    { "union_cast", 8u, "", 0u },
     { "value_type", 28u, "", 0u },
     { "vector_cast", 3u, "", 0u },
+    { "vector_init", 20u, "", 0u },
     { "vla_align", 1u, "", 0u },
     { "vla_scope", 16u, "", 0u },
     { "vla_types", 39u, "", 0u },
@@ -2966,6 +2970,72 @@ static bool wf_opt_periodic(const WfGateCfg* cfg)
     return ok;
 }
 
+// A small input alone wouldn't tell whether fib kept both calls, or whether the compiler reused a frame
+// whose address can escape. Count the calls as well as running the deep inputs (#6538).
+static bool wf_opt_tail(const WfGateCfg* cfg)
+{
+    // Indexed by the number of calls from the first function to the second.
+    static const char* const pairs[][16] = {
+        { "count count", "total total", "turn turn", "stack stack", "fill fill", "cancel cancel",
+          "product product", "bits bits", "both both", "route route", "drain drain", NULL },
+        { "fib fib", "local local", "parameter parameter", "dynamic dynamic", "vla vla", "aligned aligned", "twice twice",
+          "replaceable replaceable", "variadic variadic", "duplicate duplicate", "after after",
+          "rounded rounded", "odd even", "even odd", NULL },
+        { "mixed mixed", NULL },
+    };
+    char src[PATH_MAX], obj[PATH_MAX], exe[PATH_MAX], want[PATH_MAX], out[PATH_MAX], log[PATH_MAX];
+    snprintf(src, sizeof(src), "%s/src/samples/compiler/opt/exec/tail.c", cfg->repo);
+    snprintf(obj, sizeof(obj), "%s/opt_tail.o", cfg->tmp_dir);
+    snprintf(exe, sizeof(exe), "%s/opt_tail", cfg->tmp_dir);
+    snprintf(want, sizeof(want), "%s/opt_tail.want", cfg->tmp_dir);
+    snprintf(out, sizeof(out), "%s/opt_tail.out", cfg->tmp_dir);
+    snprintf(log, sizeof(log), "%s/opt_tail.log", cfg->tmp_dir);
+    char* cc[] = { (char*)cfg->clang_bin, "-std=gnu17", "-O2", "-c", src, "-o", obj, NULL };
+    char* ld[] = { obj, "-o", exe, NULL };
+    bool ok = wf_run_proc(cc, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 &&
+              wf_link(cfg, ld, true, cfg->tmp_dir, log, 60u) && wf_opt_run_to(exe, cfg->tmp_dir, want) == 0;
+    for (uint32_t k = 0u; k < 2u && ok; k += 1u)
+    {
+        char* av[] = { (char*)cfg->wf_opt_cc_bin, "-std=gnu17", "-O2", "--opt-strict", "--opt-verify",
+                       k == 0u ? "-finline" : "-fno-inline", "-c", src, "-o", obj, NULL };
+        if (wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) != 0)
+        {
+            ok = false;
+            break;
+        }
+        WfFxLines calls = wf_opt_inline_calls(cfg, obj, log);
+        ok = calls.ok;
+        for (uint32_t expected = 0u; expected < sizeof(pairs) / sizeof(pairs[0]) && ok; expected += 1u)
+        {
+            for (uint32_t i = 0u; pairs[expected][i] != NULL; i += 1u)
+            {
+                uint32_t found = 0u;
+                for (uint32_t c = 0u; c < calls.count; c += 1u)
+                {
+                    found += strcmp(calls.line[c], pairs[expected][i]) == 0;
+                }
+                if (found != expected)
+                {
+                    fprintf(stderr, "[self] FAIL: tail.c %s %s has %u calls, expected %u\n", av[5], pairs[expected][i], found, expected);
+                    ok = false;
+                }
+            }
+        }
+        wf_fx_free(&calls);
+        ok = ok && wf_link(cfg, ld, false, cfg->tmp_dir, log, 60u) && wf_opt_run_to(exe, cfg->tmp_dir, out) == 0 && wf_files_equal(want, out);
+    }
+    if (ok)
+    {
+        printf("  [self] self tail calls (#6538) match clang at depth 40000000 and keep the expected calls PASS\n");
+    }
+    else
+    {
+        fprintf(stderr, "[self] FAIL: opt/exec/tail.c calls, exit status or output\n");
+        wf_print_file_tail(log, 2048u);
+    }
+    return ok;
+}
+
 static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
 {
     const bool verifies = wf_opt_verifies(cfg);
@@ -2979,6 +3049,7 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool inline_small = wf_opt_inline_small(cfg);
     const bool struct_copies = wf_opt_struct_copies(cfg);
     const bool periodic = wf_opt_periodic(cfg);
+    const bool tail = wf_opt_tail(cfg);
     const bool arena_reuse = wf_opt_arena_reuse(cfg, cfg->wf_opt_cc_bin, "self", NULL, 0u, true);
     const bool isa = wf_opt_isa_control(cfg);
     const bool unseen = wf_opt_unseen(cfg);
@@ -2996,7 +3067,7 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool linkage = wf_opt_suite(cfg, "attributes", "weak and hidden names (#5572, #6423: with a label and in a body, too) from buster-opt -O2 against clang's symbols") && outside;
     const bool pragmas = wf_opt_suite(cfg, "pragma", "pragma fixtures (#5303, #6124: weak and visibility, inside functions too) from buster-opt -O2 against clang's symbols") && linkage;
     const bool values = wf_opt_values(cfg);
-    return verifies && records && room && diff && refusals && late && inline_only && inline_sizes && inline_small && struct_copies && periodic && arena_reuse && isa && unseen && dead_locals && atomic && thread_pointer && abi && wide_abi && old_style && wide_local && thread_local_objects && sema && pragmas && values;
+    return verifies && records && room && diff && refusals && late && inline_only && inline_sizes && inline_small && struct_copies && periodic && tail && arena_reuse && isa && unseen && dead_locals && atomic && thread_pointer && abi && wide_abi && old_style && wide_local && thread_local_objects && sema && pragmas && values;
 }
 
 // ---------------------------------------------------------------------------
@@ -3323,6 +3394,83 @@ static bool wf_opt_rad(const WfGateCfg* cfg, const char* const* units, const cha
 // them: how many functions that is over the COUNT units of FILES. A change either way is a change of this number.
 #define BUSTER_WF_OPT_MUSL_FALLBACKS 95u
 
+// The musl functions that the musl gate's program calls (#5642). The host's libc has some of them too and gives the same answers,
+// so each executable must define them and not import them.
+static const char* const wf_musl_calls[] = {
+    "strverscmp",
+    "__crypt_sha256",
+    "bsearch",
+    "__pthread_mutex_lock",
+    "__pthread_mutex_trylock",
+    "__pthread_mutex_unlock",
+    "pthread_spin_lock",
+    "pthread_spin_trylock",
+    "pthread_spin_unlock",
+};
+
+// Whether the program's object DRIVER needs those functions, and beside them only the host's.
+static bool wf_musl_driver_calls(const char* driver)
+{
+    static const char* const host[] = { "printf", "abort", "memset", "memcpy" };
+    WfFxLines names = wf_fx_view(driver, WF_FX_NAMES);
+    bool ok = names.ok;
+    uint32_t calls = 0u;
+    for (uint32_t i = 0u; i < names.count; i += 1u)
+    {
+        const char* const name = names.line[i] + 4; // behind "UND " or "DEF "
+        bool known = strncmp(names.line[i], "UND ", 4u) != 0;
+        for (uint32_t h = 0u; h < BUSTER_WF_FX_COUNT(host); h += 1u)
+        {
+            known = known || strcmp(name, host[h]) == 0;
+        }
+        for (uint32_t c = 0u; c < BUSTER_WF_FX_COUNT(wf_musl_calls) && !known; c += 1u)
+        {
+            known = strcmp(name, wf_musl_calls[c]) == 0;
+            calls += known ? 1u : 0u;
+        }
+        if (!known)
+        {
+            fprintf(stderr, "[musl] FAIL: the run set's program calls %s, which wf_musl_calls doesn't have\n", name);
+            ok = false;
+        }
+    }
+    if (calls != BUSTER_WF_FX_COUNT(wf_musl_calls))
+    {
+        fprintf(stderr, "[musl] FAIL: the run set's program calls %u of the %u functions of wf_musl_calls\n", calls, BUSTER_WF_FX_COUNT(wf_musl_calls));
+        ok = false;
+    }
+    wf_fx_free(&names);
+    return ok;
+}
+
+// Whether the executable EXE defines each of them as a function, and imports none. It imports printf, or its imports weren't read.
+static bool wf_musl_defines(const char* exe)
+{
+    WfFxLines defined = wf_fx_view(exe, WF_FX_DEFINED);
+    WfFxLines imports = wf_fx_view(exe, WF_FX_IMPORTS);
+    bool ok = defined.ok && imports.ok && wf_fx_has_line(&imports, "printf");
+    if (!ok)
+    {
+        fprintf(stderr, "[musl] FAIL: the symbols of %s can't be read, or it doesn't import printf\n", exe);
+    }
+    for (uint32_t c = 0u; c < BUSTER_WF_FX_COUNT(wf_musl_calls); c += 1u)
+    {
+        if (!wf_fx_has_line(&defined, wf_musl_calls[c]))
+        {
+            fprintf(stderr, "[musl] FAIL: %s doesn't define the function %s\n", exe, wf_musl_calls[c]);
+            ok = false;
+        }
+        if (wf_fx_has_line(&imports, wf_musl_calls[c]))
+        {
+            fprintf(stderr, "[musl] FAIL: %s imports %s, so the host's libc answers for musl's\n", exe, wf_musl_calls[c]);
+            ok = false;
+        }
+    }
+    wf_fx_free(&imports);
+    wf_fx_free(&defined);
+    return ok;
+}
+
 // musl's units, checked by --opt-verify, and its run set: RUN_UNITS' objects with the gate's program DRIVER, whose clang build
 // printed REFERENCE. OPTIONS are the gate's compile options.
 static bool wf_opt_musl(const WfGateCfg* cfg, char* const* files, uint32_t count, char* const* options, uint32_t option_count, const char* const* run_units,
@@ -3356,7 +3504,7 @@ static bool wf_opt_musl(const WfGateCfg* cfg, char* const* files, uint32_t count
     }
     ld[1u + run_count] = "-o";
     ld[2u + run_count] = exe;
-    ok = ok && wf_link(cfg, ld, false, cfg->tmp_dir, log, 60u) && wf_opt_run_to(exe, cfg->tmp_dir, out) == 0 && wf_files_equal(out, reference);
+    ok = ok && wf_link(cfg, ld, false, cfg->tmp_dir, log, 60u) && wf_musl_defines(exe) && wf_opt_run_to(exe, cfg->tmp_dir, out) == 0 && wf_files_equal(out, reference);
     if (!ok)
     {
         fprintf(stderr, "[musl] FAIL: buster-opt -O2 --opt-verify on musl's units, or its run set:\n");

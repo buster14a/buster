@@ -13,7 +13,7 @@ name: Drawn AVX-512 job
 # The job is its caller's `row` input, a row of src/buster/tools/ci/vector-draw.c's table, whose name is its records'
 # and its jobs': `regressions` (build.yml's, three items, each a shard of build_regression.c's checks; #4618), `fuzz`
 # (9700x.yml's two items, fl1 running the expanded linker campaigns and fw1 the Wavefront C17 fuzzer) and `wavefront`
-# (9700x.yml's wavefront gates: w1 and w2, which share src/tests/compiler/gates.c's fourteen gates between them, #5466,
+# (9700x.yml's wavefront gates: w1 and w2, which share src/tests/compiler/gates.c's fifteen gates between them, #5466,
 # #5966; and, where the caller's `configurations` adds them, m1 and
 # t1, its MemorySanitizer and ThreadSanitizer gates, #5467). Each job's steps below run on its own row alone,
 # as they ran in its own workflow before; its settings are set once the item is taken. A caller grants
@@ -451,8 +451,9 @@ jobs:
       # ctest (220/220), sqlite (sys0 and cli14), lua (33 units, 3 link orders, 5 scripts), musl (1,336 units), rad (5
       # unity builds, 8 tests), skip (the reviewed skip censuses), opt (the optimizing compiler's wf_opt_* suites) and san
       # (ASan+UBSan, leaks and the label check over every corpus). Two items share them (#5966): w2 runs opt and san, whose
-      # builds no other gate needs but wf_opt_corpus_test, and w1 every other gate, a new one included. The corpora come from
-      # the row's offline bundle alone (BUSTER_CI_OFFLINE, set by the hosted-tools step); a missing one fails.
+      # builds no other gate needs but wf_opt_corpus_test, and calls except on a pull request, where the merge queue's
+      # candidate is the first to run it; and w1 every other gate, a new one included. The corpora come from the row's
+      # offline bundle alone (BUSTER_CI_OFFLINE, set by the hosted-tools step); a missing one fails.
       - name: Read the wavefront corpora from the offline bundle
         if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront'
         run: |
@@ -473,18 +474,8 @@ jobs:
           test "$(realpath /usr/lib/clang/23/include)" = "$(realpath "$BUSTER_CLANG_RESOURCE_DIR/include")"
           clang -std=c17 -O2 -Wall -Wextra -Werror src/tests/compiler/gates.c -o "$RUNNER_TEMP/wf_gates"
 
-      - name: Run the wavefront gates
-        if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION == 'wavefront'
-        run: |
-          set -euo pipefail
-          case $BUSTER_VECTOR_ITEM in
-              w1) gates=(--except opt,san --keep-tmp) ;;
-              w2) gates=(--only build,opt,san) ;;
-              *) echo "::error::No wavefront gates for item $BUSTER_VECTOR_ITEM"; exit 1 ;;
-          esac
-          "$RUNNER_TEMP/wf_gates" "${gates[@]}" --arch vector --inputs "$RUNNER_TEMP/wavefront-inputs" --clang "$(command -v clang)" \
-            --tmp /dev/shm/wf_gates --require-qemu 2>&1 | tee "$RUNNER_TEMP/wf_gates.log"
-
+      # Before the gates: an intrinsic without an AVX2 form fails here in seconds, on a pull request too, whose run has no
+      # other AVX2 build.
       - name: Check the AVX2 vector layer against AVX-512 instructions
         if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION == 'wavefront' && env.BUSTER_VECTOR_ITEM == 'w1'
         run: |
@@ -497,8 +488,24 @@ jobs:
           clang "$RUNNER_TEMP/isa_ref.o" "$RUNNER_TEMP/isa_emu.o" "$RUNNER_TEMP/isa_main.o" -o "$RUNNER_TEMP/wf_host_isa_test"
           "$RUNNER_TEMP/wf_host_isa_test" --repo . --require-avx512
 
+      - name: Run the wavefront gates
+        if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION == 'wavefront'
+        run: |
+          set -euo pipefail
+          case $BUSTER_VECTOR_ITEM in
+              w1) gates=(--except opt,san,calls --keep-tmp) ;;
+              w2)
+                  gates=(--only build,opt,san,calls)
+                  if [ "$GITHUB_EVENT_NAME" = pull_request ]; then gates=(--only build,opt,san); fi
+                  ;;
+              *) echo "::error::No wavefront gates for item $BUSTER_VECTOR_ITEM"; exit 1 ;;
+          esac
+          "$RUNNER_TEMP/wf_gates" "${gates[@]}" --arch vector --inputs "$RUNNER_TEMP/wavefront-inputs" --clang "$(command -v clang)" \
+            --tmp /dev/shm/wf_gates --require-qemu 2>&1 | tee "$RUNNER_TEMP/wf_gates.log"
+
+      # Not on a pull request: it builds the 24 AVX2 programs again, about two minutes of the item that ended last.
       - name: Compare Zen 5 and AVX2 objects, messages and C++ output
-        if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION == 'wavefront' && env.BUSTER_VECTOR_ITEM == 'w1'
+        if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION == 'wavefront' && env.BUSTER_VECTOR_ITEM == 'w1' && github.event_name != 'pull_request'
         run: |
           set -euo pipefail
           "$RUNNER_TEMP/wf_gates" --only build --arch v3 --linker clang --inputs "$RUNNER_TEMP/wavefront-inputs" --clang "$(command -v clang)" \

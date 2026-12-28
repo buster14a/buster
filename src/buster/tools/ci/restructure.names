@@ -1,0 +1,523 @@
+staged
+# Which file each definition goes to when Mod 3 takes the base's files apart (#6269, docs/modules.md, "Mod 3: the base"). restructure.c reads it, and
+# says there what each line means. The line `staged` above keeps it out of force: `apply --staged` takes the line away.
+
+file src/buster/string.h
+to src/buster/string.h *
+
+file src/buster/tools/dev/performance/core.c
+to src/buster/sha256.c PerfSha256 perf_sha256 perf_sha256_* perf_rotate_right
+in src/buster/sha256.h PerfSha256 perf_sha256 perf_sha256_start perf_sha256_add perf_sha256_finish
+to src/buster/file.c perf_read_file
+in src/buster/file.h perf_read_file
+to src/buster/json.c BUSTER_PERF_NODE_LIMIT BUSTER_PERF_DEPTH_LIMIT
+in src/buster/json.h BUSTER_PERF_NODE_LIMIT BUSTER_PERF_DEPTH_LIMIT
+to src/buster/string.c BUSTER_PERF_BYTE_LIMIT PerfBytes PerfBuffer perf_literal perf_buffer_bytes perf_bytes_equal perf_buffer_append perf_buffer_byte perf_utf8 perf_json_quote
+in src/buster/string.h BUSTER_PERF_BYTE_LIMIT PerfBytes PerfBuffer perf_literal perf_buffer_bytes perf_bytes_equal perf_buffer_append perf_buffer_byte perf_utf8 perf_json_quote
+include src/buster/string.c src/buster/sha256.c src/buster/file.c
+
+file src/buster/json.c
+to src/buster/json.c *
+in src/buster/json.h PerfJson PerfJsonKind PerfJsonNode perf_json_text perf_json_is perf_json_find perf_json_find_bytes perf_json_key_compare perf_json_parse perf_json_free
+
+file src/buster/cpu.h
+to src/buster/cpu.c *
+in src/buster/cpu.h BUSTER_HOST_BASELINE BUSTER_HOST_BASELINE_CODE HostTier HostCpu host_cpu_read host_tier_select host_tier_start host_tier_exit host_tier_unbuilt host_tier_unbuilt_zen5
+declare BUSTER_HOST_BASELINE BUSTER_HOST_BASELINE_DECLARED
+include src/buster/cpu.c
+
+file src/buster/os.h
+to src/buster/os.c wf_libc_late wf_libc_late_init
+in src/buster/os.h wf_libc_late wf_libc_late_init
+to src/buster/os.h BUSTER_WF_LIBC_SYSCALLS BUSTER_WF_LEAK_CHECK wf_libc_need wf_sys_call3 wf_sys_call6 wf_sys_result wf_sys_exit
+to src/buster/compiler/os_names.h *
+include src/buster/os.h src/buster/compiler/os_names.h
+unseen BUSTER_WF_LEAK_CHECK GCC says __SANITIZE_ADDRESS__ where clang has a feature
+
+# The names that `in` doesn't have are their module's own. What only tests use stands in the internal headers.
+file src/buster/lane.c
+decide BUSTER_UNIT=0 BUSTER_UNIT_DRIVER=0 BUSTER_UNIT_LINK=3 BUSTER_UNIT_EXECUTABLE=4 BUSTER_UNIT_DYNAMIC=5
+gone BUSTER_START_DATA lane_threads_report
+declare BUSTER_START_DATA
+include src/buster/base_unity.c
+outside buster_start_* the link script defines them, or nothing does (cmake/BusterStartOrder.cmake)
+# One switch for tests becomes two, because arena may not use lane.
+hand LaneTestResources has lost its two fields about arenas
+hand ArenaTestResources has them now
+hand arena_test_resources is the object of these
+hand arena_test_reservation_allowed reads them there
+
+to src/buster/exit_helper.c lane_exit_* LaneExit* BUSTER_LANE_EXIT_* buster_start_*
+in src/buster/exit_helper.h lane_exit_helper_start lane_exit_reaped
+in src/buster/exit_helper_internal.h lane_exit_* LaneExit* BUSTER_LANE_EXIT_*
+
+to src/buster/arena.c arena_* Arena* BUSTER_ARENA_* ProcmapQuery BUSTER_PROCMAP_* BUSTER_SANITIZER_* BUSTER_NO_SANITIZER_*
+in src/buster/arena.h BUSTER_SANITIZER_RESOURCES BUSTER_ARENA_PAGE_BYTES BUSTER_ARENA_HUGE_PAGE_BYTES BUSTER_ARENA_SMALL_BYTES Arena arena_reserve
+in src/buster/arena.h arena_reserve_small ArenaTable arena_reserve_tables BUSTER_ARENA_POOL_SLOTS BUSTER_ARENA_DISCARD_RANGES ArenaPool
+in src/buster/arena.h arena_pool_release arena_page_policy arena_executable_huge_pages arena_measure arena_release arena_push arena_push_array
+in src/buster/arena.h BUSTER_ARENA_PUSH_ARRAY arena_pop_to arena_clear arena_rewind arena_untouched arena_discard arena_discard_huge arena_warm_begin
+in src/buster/arena.h arena_warm_end arena_reserve_warm arena_warm_unlock arena_static_base_pages arena_limits_fix ArenaFailure arena_failure
+in src/buster/arena.h arena_report_failure arena_loadavg_runnable
+in src/buster/arena_internal.h arena_test_reservation_allowed BUSTER_NO_SANITIZER_INSTRUMENTATION BUSTER_ARENA_MAX_CAPACITY BUSTER_ARENA_TABLES
+in src/buster/arena_internal.h arena_small_floor BUSTER_ARENA_DISCARD_BYTES BUSTER_ARENA_ZERO_SMALL_MAX BUSTER_ARENA_ZERO_SMALL_BUDGET arena_pool
+in src/buster/arena_internal.h arena_pages_busy arena_pages_medium BUSTER_ARENA_MEDIUM_SPLITS arena_medium_splits arena_stack_base_pages
+in src/buster/arena_internal.h arena_pages_unadvised BUSTER_ARENA_CLEAR_BYTES BUSTER_ARENA_WARM_* ArenaWarmSlot ArenaWarm arena_warm arena_mapping_bytes
+in src/buster/arena_internal.h BUSTER_ARENA_COMPACT_BYTES BUSTER_ARENA_LIMIT_SHARE arena_compact arena_commit_refused ArenaLimits arena_limits
+in src/buster/arena_internal.h BUSTER_ARENA_GROWTH BUSTER_ARENA_SLOT_* BUSTER_ARENA_GROWTH_CAPACITY ArenaSlots arena_slots BUSTER_ARENA_REGIONS
+in src/buster/arena_internal.h BUSTER_ARENA_REGION_* ArenaRegions BUSTER_ARENA_KEPT_* arena_regions arena_address_share arena_commit_unbounded
+in src/buster/arena_internal.h arena_pool_* arena_reservation_* arena_limit_text BUSTER_PROCMAP_* ProcmapQuery arena_slot_claim arena_slot_of
+in src/buster/arena_internal.h arena_reserve_growing arena_medium_split arena_extend arena_grow arena_reserve_policy arena_tables_layout
+in src/buster/arena_internal.h arena_tables_mapping_bytes arena_capacity_shift BUSTER_ARENA_BUSY_SHARE arena_host_busy BUSTER_ARENA_MEDIUM_PAGE_KB
+in src/buster/arena_internal.h arena_knob_selects arena_medium_offered arena_unadvised_offered arena_pages_choose arena_kernel_maps_stack_base_pages
+in src/buster/arena_internal.h arena_release_keeps arena_reprotect arena_unaccounted arena_warm_holds arena_warm_commit BUSTER_ARENA_COMMIT_BYTES
+in src/buster/arena_internal.h BUSTER_ARENA_COMMIT_GROWTH arena_commit arena_discard_to
+state src/buster/arena_state.c arena_*
+
+to src/buster/lane.c *
+in src/buster/lane.h BUSTER_SCRATCH_ARENA_COUNT BUSTER_SCRATCH_ARENA_CAPACITY LaneGroup LaneTeam LaneSession BUSTER_LANE_NARROW_DEPTH Lane LaneNarrowing
+in src/buster/lane.h ThreadContext thread_context LaneTestResources lane_test_resources LaneProcess lane_process Scratch scratch_begin scratch_end
+in src/buster/lane.h scratch_release BUSTER_LANE_CACHE_LINE_BYTES BUSTER_LANE_LINE_PAIR_BYTES BUSTER_LANE_MAX_COUNT BUSTER_LANE_PARTS_PER_LANE
+in src/buster/lane.h BUSTER_LANE_MAX_PARTS Range64 LaneSessionStart lane_index lane_count lane_sync lane_broadcast lane_from_task_index lane_range
+in src/buster/lane.h lane_range_by_cost range_part range_part_by_cost lane_part_count lane_parts_by_cost parts_by_cost parts_cut_by_cost lane_take
+in src/buster/lane.h lane_alone lane_restore lane_park lane_park_broadcast lane_narrow lane_widen lane_cpu_count BUSTER_LANE_CPU_MASK_WORDS lane_run
+in src/buster/lane.h BUSTER_LANE_SESSION_PARK_AT_END BUSTER_LANE_SESSION_LAZY BUSTER_LANE_SESSION_PER_CORE lane_session_run lane_session_start
+in src/buster/lane.h lane_session_settle lane_session_asked lane_cores lane_core_count lane_session_current LaneFlow lane_flow_begin lane_flow_lanes
+in src/buster/lane.h lane_flow_round_begin lane_flow_round_end lane_flow_next lane_flow_end LaneTeamWorker lane_team_start lane_team_stop
+in src/buster/lane.h lane_team_keep_scratch lane_pin
+in src/buster/lane_internal.h BUSTER_SCRATCH_ARENA_SMALL_BYTES scratch_empty BUSTER_LANE_SPINS BUSTER_LANE_WAIT_* BUSTER_LANE_STARVED_WAITS
+in src/buster/lane_internal.h BUSTER_LANE_STARVED_WAITS_MOST BUSTER_LANE_MWAITX_* BUSTER_LANE_COST_BUCKETS lane_wait_ticks lane_sleep lane_cpus_short
+in src/buster/lane_internal.h lane_wait lane_publish lane_advance lane_arrive lane_cost_boundary lane_part_count_for lane_part_boundary lane_parts_order
+in src/buster/lane_internal.h lane_arrive_parked lane_arrive_only BUSTER_LANE_GATE_* BUSTER_LANE_TEAM_READY lane_group_shares_cpus
+in src/buster/lane_internal.h BUSTER_LANE_SESSION_REQUIRE_START BUSTER_LANE_SESSION_ON_DEMAND LaneStart lane_team_wait lane_team_thread_main
+in src/buster/lane_internal.h lane_team_join lane_team_run lane_thread_main lane_run_cold lane_session_alone BUSTER_LANE_STACK_BYTES
+in src/buster/lane_internal.h BUSTER_LANE_CORES_SATURATED lane_cores_number lane_session_thread_main lane_session_create lane_session_spawn
+in src/buster/lane_internal.h lane_session_forgo lane_flow_group
+state src/buster/lane_state.c thread_context lane_test_resources lane_process
+
+new src/buster/string.h
+| // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+| // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+| //
+| // Text and bytes as bounded slices: String8, which the compiler's modules share for names and source text, and for tools PerfBytes and PerfBuffer, a
+| // slice that grows.
+| #pragma once
+|
+| #include <stdbool.h>
+| #include <stddef.h>
+| #include <stdint.h>
+
+new src/buster/string.c
+| // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+| // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+| //
+| // Bounded slices of bytes, and buffers of them.
+|
+| #include "string.h"
+| #include <stdlib.h>
+| #include <string.h>
+
+new src/buster/sha256.h
+| // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+| // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+| //
+| // SHA-256, for the integrity of files.
+| #pragma once
+|
+| #include "string.h"
+
+new src/buster/sha256.c
+| // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+| // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+|
+| #include "sha256.h"
+| #include <stdio.h>
+| #include <string.h>
+
+new src/buster/file.h
+| // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+| // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+| //
+| // Reads files, for tools: only regular ones, and no more than BUSTER_PERF_BYTE_LIMIT of one.
+| #pragma once
+|
+| #include "string.h"
+
+new src/buster/file.c
+| // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+| // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+|
+| #ifndef _GNU_SOURCE
+| #define _GNU_SOURCE
+| #endif
+| #include "file.h"
+| #include <errno.h>
+| #include <fcntl.h>
+| #include <sys/stat.h>
+| #include <unistd.h>
+
+new src/buster/json.h
+| // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+| // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+| //
+| // Reads JSON (RFC 8259) into flat arrays: a node for each value, with the source slice of a number and the decoded UTF-8 of a string. Duplicate keys
+| // and malformed Unicode fail.
+| #pragma once
+|
+| #include "string.h"
+
+new src/buster/json.c
+| // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+| // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+| //
+| // The parser keeps its own stack, so nesting that the input chooses never uses the C stack.
+|
+| #include "json.h"
+| #include <stdlib.h>
+| #include <string.h>
+
+new src/buster/cpu.h
+| // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+| // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+| // Host execution only: which version of the engine this CPU and its OS run (#5672), decided once when a shipped
+| // executable starts and before any of its code that needs more than baseline x86-64. Not what a generated program
+| // may use.
+| //
+| //   host_cpu_read       CPUID leaves 1, 7 and 0x80000001 and XCR0, as this CPU and its OS give them
+| //   host_tier_select    the version those values run: the Zen 5 version, the x86-64-v3 version, or neither
+| //   host_tier_start     both, with a first argument --host-tier=NAME forcing a version; writes why it refuses
+| //   host_tier_unbuilt        the refusal of a build that holds no x86-64-v3 version
+| //   host_tier_unbuilt_zen5   the refusal of a build that holds no Zen 5 version
+| //   host_tier_exit           exit_group, for a refusal before glibc has started
+| //
+| // The Zen 5 version is selected on features, not on the CPU's model: x86-64-v4, isa.h's predicate and the OS's
+| // AVX-512 state, which Zen 4 and Intel's AVX-512 CPUs from Ice Lake on have too. That version is built with those
+| // features and tuned for Zen 5, never with -march=znver5, whose SSE4A, AVX-VNNI and MWAITX nothing here asks for (#5827);
+| // wf_gates' build gate refuses an executable with an instruction outside them. The x86-64-v3 version needs that
+| // level, AES-NI (interning and stamps hash with AES rounds) and the OS's AVX state. A hypervisor that hides AVX-512's
+| // state in XCR0 while CPUID still lists the features gets the x86-64-v3 version, as its guests' AVX-512 code traps.
+| //
+| // Every function here is BUSTER_HOST_BASELINE: baseline x86-64 on general registers alone whatever the unit's
+| // -march, with no loop turned into a library call, in a section of its own that wf_gates disassembles to check it.
+| // They call each other and nothing else: in buster-cc glibc has not started, and the unit's own memcpy and strlen
+| // are AVX-512.
+| #pragma once
+|
+| #include "base.h"
+| #include <stdbool.h>
+| #include <stdint.h>
+|
+| // The same for a declaration, on which clang refuses no_builtin.
+| #define BUSTER_HOST_BASELINE_DECLARED __attribute__((target("arch=x86-64,general-regs-only"), section(".text.buster_host_start")))
+
+new src/buster/cpu.c
+| // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+| // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+|
+| #include "cpu.h"
+| #include <cpuid.h>
+| #include <stddef.h>
+
+new src/buster/os.h
+| // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+| // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+| // The only way to the system (docs/hosts.md, "The system layer"): Linux/x86-64's system calls, and the gate in front of the glibc
+| // functions that need glibc's start-up to have run (#4961).
+| //
+| // buster-cc is entered at its own start symbol and compiles before glibc has initialised
+| // (src/buster/app/cc_start.c): on the 9700X a static glibc program that only returns costs 0.168 M cycles and
+| // 26 page faults a process, one that enters at its own symbol and exits 0.029 M and 1. Until glibc has started
+| // there is no thread pointer, no errno, no allocator, no stdio, and glibc's string functions are unrelocated
+| // IFUNCs. So the engine reaches the kernel through the inline calls below, which leave errno alone, and a glibc
+| // function that needs the start-up is called behind wf_libc_need(), which runs that start-up first, once, in place.
+| // In every other program wf_libc_late stays false and the gate is one predicted branch.
+| //
+| // Clang's static analyzer, MemorySanitizer and ThreadSanitizer can't see through an inline `syscall`: the analyzer
+| // reads a struct stat that fstat filled as garbage, and MSan reports a read() buffer as uninitialised, since neither
+| // knows what the kernel wrote. Under those three, BUSTER_WF_LIBC_SYSCALLS is 1 and the two calls below take glibc's
+| // wrappers, which the analyzer models and the sanitizers intercept, and return what the kernel does (#5465). Every
+| // other build, buster-cc's among them, keeps the inline calls.
+| #pragma once
+|
+| #include "base.h"
+| #include <errno.h>
+| #include <fcntl.h>
+| #include <stdbool.h>
+| #include <stddef.h>
+| #include <stdint.h>
+| #include <stdio.h>
+| #include <string.h>
+| #include <sys/mman.h>
+| #include <sys/stat.h>
+| #include <sys/statfs.h>
+| #include <sys/syscall.h>
+| #include <sys/uio.h>
+| #include <unistd.h>
+| #if defined(__has_feature)
+| #if __has_feature(address_sanitizer) || __has_feature(leak_sanitizer)
+| #include <sanitizer/lsan_interface.h>
+| #endif
+| #if __has_feature(memory_sanitizer) || __has_feature(thread_sanitizer)
+| #include <sanitizer/linux_syscall_hooks.h>
+| #endif
+| #elif defined(__SANITIZE_ADDRESS__)
+| #include <sanitizer/lsan_interface.h>
+| #endif
+
+new src/buster/os.c
+| // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+| // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+|
+| #include "os.h"
+
+new src/buster/compiler/os_names.h
+| // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+| // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+| // The engine's own names for os.h, and two functions that build text before glibc has started.
+| //
+| // The names below are glibc's on purpose: the function-like macros send every call in the engine and its drivers
+| // through os.h, including calls written later. They return what glibc's wrappers do (-1 for an error) and leave errno
+| // alone. `struct stat` and `struct statfs` are the kernel's own on x86-64. A new glibc function needs a line here;
+| // wf_gates' build gate lists what the driver's object still asks glibc for.
+| #pragma once
+|
+| #include <buster/os.h>
+| #include <pthread.h>
+| #include <stdlib.h>
+| #include <time.h>
+
+new src/buster/arena.h
+| // SPDX-License-Identifier: MIT
+| // Copyright (c) Epic Games Tools. Local modifications Copyright (c) 2026 David Gonzalez Martin.
+| // Adapted interface/base-layer patterns from RAD Debugger; locally implemented allocation.
+| // This file, including local changes, uses MIT. Retain LICENSES/RAD-Debugger.txt; see THIRD_PARTY_NOTICES.md.
+| //
+| // Arenas: Arena, arena_reserve, arena_release, arena_push, arena_push_array (BUSTER_ARENA_PUSH_ARRAY) and arena_pop_to. An arena
+| // reserves inaccessible address space up front, committing its prefix as pushes need it. A push that doesn't fit returns 0 and
+| // leaves the arena as it was: nothing is ever truncated. A thread's ArenaPool (arena_pool) keeps the arenas it releases for its next
+| // reservations, which take them zero-filled, their committed prefixes still writable unless commit charge is bounded, and their
+| // mappings perhaps larger than the capacity asked for. arena_reserve_tables lays out tables of fixed sizes that are reserved and
+| // released together in one arena, each in the pages an arena of its own would have. arena_reserve_warm gives an arena whose pages
+| // are a file's, which the next process finds as this one left them (warm arenas, #2850).
+| #pragma once
+|
+| #include "base.h"
+| #include <stdbool.h>
+| #include <stddef.h>
+| #include <stdint.h>
+| #include <stdio.h>
+| #include <sys/uio.h>
+|
+| // Where the driver's unit of build/compiler puts its small state, which it defines in front of this file (app/main.c).
+| #ifndef BUSTER_START_DATA
+| #define BUSTER_START_DATA
+| #endif
+
+new src/buster/arena_internal.h
+| // SPDX-License-Identifier: MIT
+| // Copyright (c) Epic Games Tools. Local modifications Copyright (c) 2026 David Gonzalez Martin.
+| // This file, including local changes, uses MIT. Retain LICENSES/RAD-Debugger.txt; see THIRD_PARTY_NOTICES.md.
+| //
+| // What the files of `arena` share, and what its tests look at.
+| #pragma once
+|
+| #include "arena.h"
+| #include <sys/types.h>
+
+new src/buster/arena_state.c
+| // SPDX-License-Identifier: MIT
+| // Copyright (c) Epic Games Tools. Local modifications Copyright (c) 2026 David Gonzalez Martin.
+| // This file, including local changes, uses MIT. Retain LICENSES/RAD-Debugger.txt; see THIRD_PARTY_NOTICES.md.
+| //
+| // The state of `arena`. It stands apart until Mod 4 (docs/modules.md): of build/compiler's units only the driver's has it (base_unity.c).
+|
+| #include "arena_internal.h"
+
+new src/buster/arena.c
+| // SPDX-License-Identifier: MIT
+| // Copyright (c) Epic Games Tools. Local modifications Copyright (c) 2026 David Gonzalez Martin.
+| // Adapted interface/base-layer patterns from RAD Debugger; locally implemented allocation.
+| // This file, including local changes, uses MIT. Retain LICENSES/RAD-Debugger.txt; see THIRD_PARTY_NOTICES.md.
+|
+| #ifndef _GNU_SOURCE
+| #define _GNU_SOURCE
+| #endif
+| #include "arena_internal.h"
+| #include <assert.h>
+| #include <cpuid.h>
+| #include <elf.h>
+| #include <errno.h>
+| #include <fcntl.h>
+| #include <limits.h>
+| #include <stdio.h>
+| #include <stdlib.h>
+| #include <string.h>
+| #include <sys/auxv.h>
+| #include <sys/file.h>
+| #include <sys/ioctl.h>
+| #include <sys/mman.h>
+| #include <sys/prctl.h>
+| #include <sys/resource.h>
+| #include <sys/stat.h>
+| #include <sys/syscall.h>
+| #include <sys/uio.h>
+| #include <sys/utsname.h>
+| #include <sys/vfs.h>
+| #include <time.h>
+| #include <unistd.h>
+
+new src/buster/lane.h
+| // SPDX-License-Identifier: MIT
+| // Copyright (c) Epic Games Tools. Local modifications Copyright (c) 2026 David Gonzalez Martin.
+| // Adapted interface/base-layer patterns from RAD Debugger; locally implemented barrier, allocation and scheduling.
+| // This file, including local changes, uses MIT. Retain LICENSES/RAD-Debugger.txt; see THIRD_PARTY_NOTICES.md.
+| //
+| // Lanes: groups of threads that all run the same code.
+| //
+| // Every phase of the linker is one function that every lane of a group runs (Ryan Fleury's
+| // "multi-core by default"; docs/object-writer-and-linker.md, "Lanes"): the lanes cut each loop into parts by cost with
+| // lane_parts_by_cost and take the parts with lane_take, costliest first, or split it once with lane_range or
+| // lane_range_by_cost; they meet at lane_sync, and each writes only what it owns. With one lane, which is how the
+| // compiler runs, lane_sync and lane_broadcast return at once, lane_range returns everything and a loop is one part.
+| //
+| // The interface is the RAD Debugger's, as its base layer has it today (base_thread_context.h, and radbin, which starts
+| // its lanes once and runs the whole program on them), in this repository's style. Three things differ, each measured
+| // by benchmark-lanes: the calling thread is lane 0 rather than waiting for the others, so one lane starts no thread; a
+| // broadcast is one barrier rather than two (see LaneGroup); and the barrier spins and then waits in mwaitx before it
+| // sleeps on a futex, where the RAD Debugger's on Linux is pthread_barrier_wait, which sleeps at every wait. Its GUI's
+| // asynchronous lanes are one group for the process's life too, which lane_session_run is, without its unconditional
+| // helper threads: a session of one lane creates none.
+| //
+| // Each translation unit that includes the base (base_unity.c) owns its thread context and any command-long team, but for main.c's
+| // units, which share one (thread_context): a command runs in its own unit's code and in the homes of the modules it
+| // calls (main.c). A team or a session must therefore be started in the command's code, not in main.c's dispatcher,
+| // which also runs the benchmarks' units, whose contexts are their own.
+| //
+| // The compiler's commands (the C driver's and link-foreign's) run on a session (#905): the process's lanes, created once,
+| // right after the command's options and before any of its inputs is read, the calling thread lane 0, with as many lanes
+| // as the command may take (one creates no thread), or for the C driver's one source file once it is preprocessed, if it
+| // is large enough for a second lane to pay (#1444, BUSTER_LANE_SESSION_ON_DEMAND). Every lane runs the command's flow
+| // (lane_session_run's entry), lane 0 its serial parts while the others park (lane_park), and each wide part on as many
+| // lanes as it pays for and the worker budget gives (lane_narrow), so that nothing in the command creates or joins a
+| // thread after its start. In this order:
+| //   - The thread context: thread_context, which holds the thread's lane and its scratch arenas, and scratch_begin and
+| //     scratch_end.
+| //   - Lanes: Lane, LaneGroup, LaneSession, lane_index, lane_count, lane_sync, lane_broadcast, lane_from_task_index,
+| //     lane_range, lane_range_by_cost, range_part, range_part_by_cost, lane_part_count, lane_parts_by_cost,
+| //     parts_by_cost, lane_take, lane_alone, lane_restore, lane_park, lane_park_broadcast, lane_narrow and lane_widen.
+| //   - Starting lanes: lane_team_start and lane_team_stop own a command's fixed threads; lane_run dispatches a whole
+| //     operation to them, and lane_team_keep_scratch has them keep their scratch arenas from one to the next. Without a
+| //     team or a session, lane_run starts and joins a fresh group, as the cold-start benchmark needs.
+| //   - Sessions: lane_session_run, lane_session_start, lane_session_current, lane_session_settle, and a command's flow of
+| //     rounds: LaneFlow, lane_flow_begin, lane_flow_lanes, lane_flow_round_begin, lane_flow_round_end, lane_flow_next and
+| //     lane_flow_end.
+| //
+| // The barrier, dispatch/completion and lane_take use atomics. lane_take adds one to its group's counter, and the last
+| // take of a loop resets it, since every lane takes once more than it gets parts. In lane_arrive, each lane counts itself
+| // in, and the last one advances the group's generation word with lane_publish while the others wait for it in
+| // lane_wait. A waiting lane spins for BUSTER_LANE_SPINS pauses, waits in mwaitx for the word's line to be written for up
+| // to BUSTER_LANE_WAIT_NANOSECONDS (lane_wait_ticks), and then sleeps on the word with a futex, setting its bit 0 first
+| // so that the lane that advances it knows to wake the sleepers: a sync at which no lane slept makes no system call.
+| // A group with more lanes than the CPUs the process may run on shares them (lane_group_shares_cpus), and there a lane
+| // that would wait in mwaitx sleeps at once instead: a wait in mwaitx, or the spin that takes its place in a build without
+| // it, keeps the lane's CPU for up to BUSTER_LANE_WAIT_NANOSECONDS, and the lanes that haven't arrived need those CPUs
+| // before they can arrive, so that every sync would cost a timeslice. Another process computing on one of the CPUs is the
+| // same shortage, which the affinity mask doesn't show: a lane whose wait ran out the mwaitx budget while the machine had
+| // more runnable threads than the process's CPUs sleeps at once for its next waits as well (BUSTER_LANE_STARVED_WAITS).
+| #pragma once
+|
+| #include "arena.h"
+| #include <pthread.h>
+
+new src/buster/lane_internal.h
+| // SPDX-License-Identifier: MIT
+| // Copyright (c) Epic Games Tools. Local modifications Copyright (c) 2026 David Gonzalez Martin.
+| // This file, including local changes, uses MIT. Retain LICENSES/RAD-Debugger.txt; see THIRD_PARTY_NOTICES.md.
+| //
+| // What the files of `lane` share, and what its tests look at.
+| #pragma once
+|
+| #include "lane.h"
+| #include <sys/types.h>
+
+new src/buster/lane_state.c
+| // SPDX-License-Identifier: MIT
+| // Copyright (c) Epic Games Tools. Local modifications Copyright (c) 2026 David Gonzalez Martin.
+| // This file, including local changes, uses MIT. Retain LICENSES/RAD-Debugger.txt; see THIRD_PARTY_NOTICES.md.
+| //
+| // The state of `lane`. It stands apart until Mod 4 (docs/modules.md): of build/compiler's units only the driver's has it (base_unity.c).
+|
+| #include "lane_internal.h"
+
+new src/buster/lane.c
+| // SPDX-License-Identifier: MIT
+| // Copyright (c) Epic Games Tools. Local modifications Copyright (c) 2026 David Gonzalez Martin.
+| // Adapted interface/base-layer patterns from RAD Debugger; locally implemented barrier, allocation and scheduling.
+| // This file, including local changes, uses MIT. Retain LICENSES/RAD-Debugger.txt; see THIRD_PARTY_NOTICES.md.
+|
+| #ifndef _GNU_SOURCE
+| #define _GNU_SOURCE
+| #endif
+| #include "lane_internal.h"
+| #include <assert.h>
+| #include <errno.h>
+| #include <fcntl.h>
+| #include <limits.h>
+| #include <linux/futex.h>
+| #include <sched.h>
+| #include <signal.h>
+| #include <stdio.h>
+| #include <stdlib.h>
+| #include <string.h>
+| #include <sys/mman.h>
+| #include <sys/syscall.h>
+| #include <time.h>
+| #include <unistd.h>
+| // x86intrin.h has AMD's monitorx and mwaitx besides immintrin.h: lane_wait uses them where the build's target has mwaitx, __MWAITX__.
+| #include <x86intrin.h>
+
+new src/buster/exit_helper.h
+| // SPDX-License-Identifier: MIT
+| // Copyright (c) Epic Games Tools. Local modifications Copyright (c) 2026 David Gonzalez Martin.
+| // This file, including local changes, uses MIT. Retain LICENSES/RAD-Debugger.txt; see THIRD_PARTY_NOTICES.md.
+| //
+| // Lets a program end before the kernel has given its memory back: a helper that shares the address space stays until that is done.
+| #pragma once
+|
+| #include "lane.h"
+
+new src/buster/exit_helper_internal.h
+| // SPDX-License-Identifier: MIT
+| // Copyright (c) Epic Games Tools. Local modifications Copyright (c) 2026 David Gonzalez Martin.
+| // This file, including local changes, uses MIT. Retain LICENSES/RAD-Debugger.txt; see THIRD_PARTY_NOTICES.md.
+| //
+| // What `exit_helper`'s tests look at.
+| #pragma once
+|
+| #include "exit_helper.h"
+| #include <elf.h>
+| #include <sys/types.h>
+
+new src/buster/exit_helper.c
+| // SPDX-License-Identifier: MIT
+| // Copyright (c) Epic Games Tools. Local modifications Copyright (c) 2026 David Gonzalez Martin.
+| // This file, including local changes, uses MIT. Retain LICENSES/RAD-Debugger.txt; see THIRD_PARTY_NOTICES.md.
+|
+| #ifndef _GNU_SOURCE
+| #define _GNU_SOURCE
+| #endif
+| #include "exit_helper_internal.h"
+| #include <errno.h>
+| #include <fcntl.h>
+| #include <linux/futex.h>
+| #include <signal.h>
+| #include <stdio.h>
+| #include <stdlib.h>
+| #include <string.h>
+| #include <sys/auxv.h>
+| #include <sys/ioctl.h>
+| #include <sys/mman.h>
+| #include <sys/prctl.h>
+| #include <sys/stat.h>
+| #include <sys/syscall.h>
+| #include <time.h>
+| #include <unistd.h>

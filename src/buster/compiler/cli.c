@@ -1115,7 +1115,7 @@ static inline const char* wf_cli_dep_entry(const WfEngine* eng, const char* in_f
     }
     else
     {
-        const WfDepExtra* const de = &eng->dep_extra[fi - 1u - eng->hdr_cache_count];
+        const WfDepExtra* const de = &eng->dep->extra[fi - 1u - eng->hdr_cache_count];
         result = (const char*)(eng->src_arena + de->path_off);
         *out_len = de->path_len;
         *out_sys = de->sys != 0u;
@@ -1352,11 +1352,13 @@ BUSTER_WF_COLD static bool wf_cli_write_depfile_ex(const WfCli* cli, WfEngine* e
     {
         known = known && eng->hdr_cache[hi].path_len != 0u;
     }
+    const bool dep_ok = !eng->failed && (!eng->dep_track || eng->dep != NULL) && (eng->dep_extra_count == 0u || eng->dep != NULL);
     const bool one_target = explicit_target != NULL && explicit_target[0] != '\0';
     const uint32_t target_count = one_target ? 0u : cli->dep_target_count;
-    if (!known)
+    if (!known || !dep_ok)
     {
-        fprintf(stderr, "%s: error: cannot write depfile %s: a header of %s has no recorded path\n", cli->tool, path, in_file);
+        fprintf(stderr, "%s: error: cannot write depfile %s: %s\n", cli->tool, path,
+                !known ? "a header has no recorded path" : "dependency metadata is incomplete");
     }
     else
     {
@@ -1486,6 +1488,9 @@ BUSTER_WF_COLD static bool wf_cli_write_depfile(const WfCli* cli, WfEngine* eng,
     return wf_cli_write_depfile_ex(cli, eng, in_file, obj_path, NULL, NULL);
 }
 
+#if !BUSTER_WF_OPT || BUSTER_WF_OPT_CODEGEN
+#include "cli_diagnostic.c"
+#endif
 #if !BUSTER_WF_OPT
 #include "cli_manifest.c"
 #endif

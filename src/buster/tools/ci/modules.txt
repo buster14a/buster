@@ -146,7 +146,7 @@ module capture     src/buster/compiler/opt/capture.c
 module b1          src/buster/compiler/opt/b1.h src/buster/compiler/opt/b1.c \
                    src/buster/compiler/opt/b1_vec.c src/buster/compiler/opt/b1_c17.c \
                    src/buster/compiler/opt/b1_sink.c src/buster/compiler/opt/b1_inline.c \
-                   src/buster/compiler/opt/ops.c
+                   src/buster/compiler/opt/b1_tail.c src/buster/compiler/opt/ops.c
 module b2          src/buster/compiler/opt/b2.h src/buster/compiler/opt/b2_order.c \
                    src/buster/compiler/opt/b2_score.c src/buster/compiler/opt/b2_edge.c \
                    src/buster/compiler/opt/b2_soa.c
@@ -170,7 +170,7 @@ module cxx_print   src/buster/compiler/cxx/print.c
 
 # ---------------------------------------------------------------------------------------------------------------------
 area app
-module cli         src/buster/compiler/cli.c src/buster/compiler/cli_manifest.c
+module cli         src/buster/compiler/cli.c src/buster/compiler/cli_diagnostic.c src/buster/compiler/cli_manifest.c
 module opt_cli     src/buster/compiler/opt/cli_objrecord.h src/buster/compiler/opt/cli.c src/buster/compiler/opt/cli_record.c
 module entry       src/buster/app/cc.c src/buster/app/opt.c src/buster/app/cxx.c src/buster/app/ld.c src/buster/app/ldc.c
 
@@ -211,6 +211,7 @@ moves lower        src/buster/compiler/engine.h wf_note_noreturn wf_val_* BUSTER
                    BUSTER_WF_OFFSETOF_INDEXES BUSTER_WF_GOTO_LABEL_PLACED WfSwitchCase BUSTER_WF_ATTR_VIS_DEFAULT WfInitNote \
                    WfInitNotes BUSTER_WF_INIT_NOTE_BLOCK WfGlobalLit WfGInit* BUSTER_WF_GINIT_MAX_LEVELS WfFnJob WfLazyProto \
                    BUSTER_WF_INL_VARIADIC BUSTER_WF_INL_PARAMS_LAZY BUSTER_WF_INL_DATA_PACKED BUSTER_WF_INL_C99_ONLY BUSTER_WF_INL_KR_PROMOTED BUSTER_WF_INL_ALWAYS \
+                   BUSTER_WF_INL_IN_TILE BUSTER_WF_LAZY_IN_TILE_BIT BUSTER_WF_LAZY_OFF_MASK \
                    WfDeferredInline wf_decl_vis wf_reset_decl_link_attrs wf_frame_sub wf_tok_is_atomic_kw BUSTER_WF_PROLOG_TRIM_MAX_MOPS BUSTER_WF_REALIGN_BYTES_MAX \
                    BUSTER_WF_STACK_* BUSTER_WF_MAX_ENUM_POOL BUSTER_WF_MAX_QFN*
 moves unit         src/buster/compiler/engine.h BUSTER_WF_INIT_ALREADY_ZERO BUSTER_WF_INIT_SMALL_UNIT BUSTER_WF_INIT_MEDIUM_UNIT \
@@ -260,10 +261,10 @@ moves object       src/buster/compiler/encode.c wf_elf_* wf_add_sym_id wf_data_r
                    wf_append_tls_relocs_cold wf_label_data_ahead wf_label_data_drop_cold wf_label_data_add_cold wf_fold_local_text_relocs \
                    wf_apply_*_weak_cold wf_eh_* WfEh* wf_extra_* WfExtra* wf_write_tdata_relas_cold wf_object_alias_target_cold \
                    wf_check_fn_aligns_cold wf_fn_align_of_cold wf_outside_addresses_cold wf_settle_null_tests wf_find_unnamed_symbols \
-                   wf_mark_named_syms wf_bind_weak_label* \
+                   wf_mark_named_syms wf_bind_weak_label* wf_sym_name_cold wf_sym_is_object_cold wf_sym_is_builtin_use_cold wf_move_relocs_cold wf_join_library_symbols_cold \
                    wf_build_elf BUSTER_WF_SH_* BUSTER_WF_DIRECT_SECTION_MIN \
                    BUSTER_WF_EH_* BUSTER_WF_EXTRA_* BUSTER_WF_MAX_EXTRA_SECS wf_name_has_prefix wf_sec_align
-moves encode       src/buster/compiler/unit.c wf_grow_patches_cold
+moves encode       src/buster/compiler/unit.c wf_grow_patches_cold wf_grow_label_off_cold
 moves type         src/buster/compiler/unit.c wf_grow_fn_sigs_cold wf_grow_struct* wf_ensure_struct_cap
 moves lower        src/buster/compiler/unit.c wf_grow_lazy_* wf_grow_inl_cold
 moves cxx_text     src/buster/compiler/cxx/state.h WfEngine cxx_*
@@ -285,7 +286,7 @@ owner intern       WfEngine.t1_* WfEngine.t1s_* WfEngine.t1l_* WfEngine.l2_* WfE
 owner intern       WfEngine.binds WfEngine.macro_of_ident WfEngine.mac_fast_id WfEngine.is_macro_bits WfEngine.has_macros WfEngine.tag_struct_id \
                    WfEngine.fn_proto_idx WfEngine.sym_dirty_* WfEngine.bind_dirty_* WfEngine.tag_dirty_* WfEngine.ty_extra_dirty_* \
                    WfEngine.asm_dirty_*
-owner object       WfEngine.text WfEngine.text_used WfEngine.text_cap WfEngine.text_align WfEngine.rodata* WfEngine.data_sec WfEngine.data_used \
+owner object       WfEngine.has_asm_renames WfEngine.text WfEngine.text_used WfEngine.text_cap WfEngine.text_align WfEngine.rodata* WfEngine.data_sec WfEngine.data_used \
                    WfEngine.data_cap WfEngine.data_align WfEngine.bss_* WfEngine.tdata* WfEngine.tbss* WfEngine.elf_* WfEngine.syms WfEngine.sym_remap \
                    WfEngine.sym_count WfEngine.sym_cap WfEngine.local_sym_count WfEngine.relocs WfEngine.reloc_* WfEngine.data_reloc* \
                    WfEngine.tls_reloc* WfEngine.sym_alias* WfEngine.init_fn* WfEngine.sec_obj* WfEngine.init_other WfEngine.pragma_weak* \
@@ -304,7 +305,7 @@ owner pp           WfEngine.pp_if_* WfEngine.pp_elif_resume WfEngine.pp_deferred
 owner pp           WfEngine.inc_depth WfEngine.inc_stack WfEngine.inc_cont WfEngine.inc_dir_fds WfEngine.inc_dir_misses WfEngine.inc_dir_has_bloom \
                    WfEngine.inc_dir_empty WfEngine.inc_dir_bloom WfEngine.inc_sys_start WfEngine.sys_inc_buf WfEngine.hdr_cache* WfEngine.hdr_rec* \
                    WfEngine.hdr_replay_var WfEngine.hdr_pool WfEngine.hdr_fd_* WfEngine.hdr_ino_* WfEngine.hdr_ang_* WfEngine.hdr_vfs_* WfEngine.vfs_* \
-                   WfEngine.dep_extra* WfEngine.dep_enter_* WfEngine.dep_seen_* WfEngine.dep_local WfEngine.dep_parent WfEngine.cond_* \
+                   WfEngine.dep_extra* WfEngine.dep_enter_* WfEngine.dep_seen_* WfDepBuf.* WfEngine.cond_* \
                    WfEngine.cur_dir_* WfEngine.lex_start_count WfEngine.lex_stopped_at_dir WfEngine.saw_stray
 # The structures that WfEngine, or the preamble pool's notes, hold by value.
 owner type         WfStructInfo.* WfArrayInfo.* WfFnSig.*
@@ -326,7 +327,7 @@ owner lower        WfEngine.expr_* WfEngine.call_leaf_* WfEngine.addr_taken_ids 
 owner lower        WfEngine.goto_* WfEngine.switch_* WfEngine.ctrl WfEngine.ctrl_* WfEngine.undo WfEngine.undo_count WfEngine.tag_undo* \
                    WfEngine.cleanup* WfEngine.vm_* WfEngine.sizeof_vla
 owner lower        WfEngine.decl_* WfEngine.emitting_deferred WfEngine.keep_fn_* WfEngine.unity_checked \
-                   WfEngine.has_asm_renames WfEngine.pragma_pack* WfEngine.pragma_visibility* WfEngine.attr_memo* WfEngine.tail_memos \
+                   WfEngine.pragma_pack* WfEngine.pragma_visibility* WfEngine.attr_memo* WfEngine.tail_memos \
                    WfEngine.phrase_memos
 owner type         WfEngine.structs WfEngine.struct_* WfEngine.members WfEngine.member_l1* WfEngine.memb_dirty* WfEngine.arr_* WfEngine.fn_sig* \
                    WfEngine.vec_type_* WfEngine.va_list_type WfEngine.lazy_structs
@@ -342,7 +343,7 @@ owner codegen      WfOptCtx.checking
 owner opt_state    WfOptCtx.cfg
 
 # C++'s state. `cxx_state` itself has the options.
-owner cxx_text     CxxUnit.dialect CxxUnit.first_query CxxUnit.kind_of_word CxxUnit.long_name_* CxxUnit.run* CxxRun.*
+owner cxx_text     CxxUnit.dialect CxxUnit.first_query CxxUnit.kind_of_word CxxUnit.run* CxxRun.*
 owner cxx_names    CxxUnit.spans CxxSpan.* CxxUnit.decl* CxxUnit.bucket*
 owner cxx_tape     CxxUnit.tape CxxUnit.open* CxxTape.*
 owner cxx_index    CxxUnit.index_refused* CxxUnit.scope* CxxUnit.use*
@@ -540,13 +541,10 @@ hook   scan       cxx_text   field      CxxUnit.dialect buster-cxx
 hook   pp         cxx_text   function   cxx_literal_suffix buster-cxx
 hook   pp         cxx_text   inline     cxx_lt_stands_alone buster-cxx
 hook   lex        cxx_text   inline     cxx_lt_stands_alone buster-cxx
-because C++'s keywords have the first numbers of all names, and long names have a table of their own
+because C++'s keywords have the first numbers of all names
 hook   intern     cxx_words  macro      BUSTER_CXX_WORD_COUNT buster-cxx
 hook   intern     cxx_text   field      CxxUnit.kind_of_word buster-cxx
-hook   intern     cxx_text   field      CxxUnit.long_name_count buster-cxx
-hook   intern     cxx_text   field      CxxUnit.long_name_mask buster-cxx
 hook   unit       cxx_text   function   cxx_seed_words buster-cxx
-hook   unit       cxx_text   field      CxxUnit.long_name_mask buster-cxx
 because the tape takes a tile's tokens in runs, each with its place in the text
 hook   intern     cxx_state  type       CxxRun buster-cxx
 hook   intern     cxx_text   field      CxxRun.token buster-cxx

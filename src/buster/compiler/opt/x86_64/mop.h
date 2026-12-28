@@ -73,6 +73,10 @@ static inline uint32_t wf_b2_frame_add(uint32_t off, uint32_t size, uint32_t ali
 // (wf_eh_frame_measure), so the prologue is -O0's byte for byte and pushes every one up to the last it needs.
 static const uint8_t wf_b2_saved_gprs[5] = { BUSTER_WF_B2_GPR_RBX, BUSTER_WF_B2_GPR_R13, BUSTER_WF_B2_GPR_R14, BUSTER_WF_B2_GPR_R15, BUSTER_WF_B2_GPR_R12 };
 
+// The most bytes between rbp and B2's frame: those five, to a multiple of 16. K-Emit takes them from every place in the frame.
+#define BUSTER_WF_B2_PUSHED_MOST 48
+_Static_assert(((sizeof(wf_b2_saved_gprs) * 8u + 15u) & ~(size_t)15u) == BUSTER_WF_B2_PUSHED_MOST, "the saved registers' bytes");
+
 static inline uint32_t wf_b2_pushes(uint32_t callee_mask)
 {
     uint32_t count = 0u;
@@ -549,6 +553,7 @@ struct WfOptB2FuncOut
     uint32_t* bb_vmop_cnt;
     WfOptMop* vmops;
     uint32_t vmop_count;
+    bool has_overaligned_local; // a fixed alloca aligned to more than 16 bytes, even if dead
 
     // K-RA outputs (16 B WfOptPhysMop per block + per CFG edge)
     uint32_t* bb_pmop_off;     // block b's allocated physical MOP slice

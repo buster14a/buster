@@ -204,7 +204,12 @@ static uint32_t wf_ai_place_body(WfEngine* eng, const WfDeferredInline* d)
     }
     else
 #endif
-    if ((d->inl_flags & BUSTER_WF_INL_DATA_PACKED) != 0u)
+    if ((d->inl_flags & BUSTER_WF_INL_IN_TILE) != 0u)
+    {
+        memcpy(lt->kind + base, eng->main_tile->kind_buf0 + d->tok_off, d->tok_count);
+        memcpy(lt->data + base, eng->main_tile->data_buf0 + d->data_off, (size_t)d->tok_count * sizeof(uint32_t));
+    }
+    else if ((d->inl_flags & BUSTER_WF_INL_DATA_PACKED) != 0u)
     {
         wf_inl_expand_data_cold((const uint8_t*)eng->inl_data + d->tok_off, eng->inl_data + d->data_off, lt->kind + base,
                                 lt->data + base, d->tok_count);
@@ -312,7 +317,8 @@ static uint32_t wf_ai_name_flags(WfEngine* eng, WfAlwaysInline* st, const WfAlwa
     }
     else if (b == 0u && len > 10u && memcmp(name, "__builtin_", 10u) == 0)
     {
-        result = len >= 16u && memcmp(name + 10u, "alloca", 6u) == 0 ? WF_AI_REFUSE : 0u;
+        const bool refuses = len >= 16u && memcmp(name + 10u, "alloca", 6u) == 0;
+        result = refuses ? WF_AI_REFUSE : wf_library_builtin_of(eng, id) != NULL ? WF_AI_REACHES : 0u;
     }
     else if ((b == 0u && wf_func_name_is_ident(eng, id)) || (len == 6u && memcmp(name, "alloca", 6u) == 0))
     {
