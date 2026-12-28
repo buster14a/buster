@@ -19,10 +19,21 @@ S4 vi_small(S4);
 void vi_large(const L4*, L4*);
 struct Held vi_members(V4, U4, S4);
 int vi_loop(V4, int);
+extern int vi_makes, vi_others;
+V4 vi_once(int), vi_excess(int), vi_excess_lane(int), vi_arm(int), vi_volatile(volatile V4*), vi_excess_member(int);
 
 static void print(const char* name, V4 v)
 {
     printf("%s %d %d %d %d\n", name, v[0], v[1], v[2], v[3]);
+}
+
+// V, and how often its function called the two that count, which start again.
+static void print_calls(const char* name, V4 v)
+{
+    print(name, v);
+    printf("%d %d\n", vi_makes, vi_others);
+    vi_makes = 0;
+    vi_others = 0;
 }
 
 int main(void)
@@ -53,5 +64,13 @@ int main(void)
         print("element", vi_elements(x, y, i));
     }
     printf("loop %d\n", vi_loop(x, 9));
+    print_calls("once", vi_once(3));
+    print_calls("excess", vi_excess(4));
+    print_calls("excess lane", vi_excess_lane(5));
+    print_calls("excess member", vi_excess_member(6));
+    print_calls("arm", vi_arm(0));
+    print_calls("arm", vi_arm(7));
+    volatile V4 watched = { 5, 6, 7, 8 };
+    print_calls("volatile", vi_volatile(&watched));
     return 0;
 }

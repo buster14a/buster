@@ -309,7 +309,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "types", 2u, "", 0u }, // `[0]` beside `[]` in `?:` until the optimizer has the shared types (#6202, O1)
     { "value_type", 28u, "", 0u },
     { "vector_cast", 3u, "", 0u },
-    { "vector_init", 12u, "", 0u },
+    { "vector_init", 18u, "", 0u },
     { "vla_align", 1u, "", 0u },
     { "vla_scope", 16u, "", 0u },
     { "vla_types", 39u, "", 0u },

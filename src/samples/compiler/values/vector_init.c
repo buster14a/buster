@@ -66,6 +66,43 @@ V4 vi_elements(V4 x, V4 y, int i)
     V4 list[5] = { x, { y }, { 9 }, [3 ... 4] = { x + y } };
     return list[i];
 }
+// The vector is evaluated once, and the values behind it, which have no object, never: clang leaves them out.
+int vi_makes, vi_others;
+V4 vi_make(int a)
+{
+    vi_makes++;
+    return (V4){ a, a + 1, a + 2, a + 3 };
+}
+int vi_other(void)
+{
+    return ++vi_others;
+}
+V4 vi_once(int a)
+{
+    V4 r = { vi_make(a) };
+    return r;
+}
+V4 vi_excess(int a)
+{
+    return (V4){ vi_make(a), vi_other(), vi_other() };
+}
+V4 vi_excess_lane(int a)
+{
+    return (V4){ a, 2, 3, 4, vi_other() };
+}
+V4 vi_excess_member(int a)
+{
+    struct Held h = { 1, { vi_make(a), vi_other() }, { { a } }, vi_other() };
+    return h.v * 10 + h.after + h.s[0][0];
+}
+V4 vi_arm(int a)
+{
+    return (V4){ a ? vi_make(a) : (vi_other(), vi_make(9)) };
+}
+V4 vi_volatile(volatile V4* x)
+{
+    return (V4){ *x };
+}
 int vi_loop(V4 x, int n)
 {
     int sum = 0;
