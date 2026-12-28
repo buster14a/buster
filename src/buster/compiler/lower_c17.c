@@ -3865,7 +3865,7 @@ static uint32_t wf_attr_vector_size_cold(WfEngine* eng, uint32_t args, uint32_t 
 // The vector of BYTES bytes whose lanes are T, or T with the unit failed (#5573). A lane is an integer other than _Bool or a real floating
 // value; an enumerated type is its integer type, as gcc has it. The number of lanes is a power of two, which gcc asks for too. clang
 // takes any number of them and rounds the size up.
-BUSTER_WF_COLD
+BUSTER_WF_PRESERVE_COLD
 static WfType wf_type_vector_cold(WfEngine* eng, WfType t, uint32_t bytes)
 {
     const bool lane = (wf_type_is_int(t) || wf_type_is_real(t)) && !wf_ty_is_bool(t.word) && !wf_ty_is_atomic(t.word);
@@ -4004,6 +4004,14 @@ static uint32_t wf_read_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limi
 #endif
     *pos_io = p;
     return vector;
+}
+
+// wf_read_attr_cold for who reads a type in pieces: *VECTOR_IO keeps the bytes that a vector_size asked for so far. One call that preserves
+// the registers, and a size that stays in memory, leave the loops over a type's specifiers as they are without vectors.
+BUSTER_WF_PRESERVE_COLD
+static void wf_read_vector_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint32_t* vector_io)
+{
+    *vector_io = wf_vector_size_join_cold(eng, *vector_io, wf_read_attr_cold(eng, pos_io, limit, NULL));
 }
 
 // wf_read_attr_cold where no type is read, or none that has vectors.

@@ -2250,8 +2250,8 @@ static bool wf_parse_atomic_type_spec_cold(WfEngine* eng, uint32_t* pos_io, uint
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_read_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint32_t* out_align);
 BUSTER_WF_PRESERVE_COLD static void wf_skip_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint32_t* out_align);
 BUSTER_WF_PRESERVE_COLD static WfType wf_read_type_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, WfType t);
-BUSTER_WF_COLD static WfType wf_type_vector_cold(WfEngine* eng, WfType t, uint32_t bytes);
-BUSTER_WF_COLD static uint32_t wf_vector_size_join_cold(WfEngine* eng, uint32_t a, uint32_t b);
+BUSTER_WF_PRESERVE_COLD static WfType wf_type_vector_cold(WfEngine* eng, WfType t, uint32_t bytes);
+BUSTER_WF_PRESERVE_COLD static void wf_read_vector_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint32_t* vector_io);
 BUSTER_WF_PRESERVE_COLD static bool wf_attr_is_packed_cold(const WfEngine* eng, uint32_t id);
 BUSTER_WF_PRESERVE_END_COLD_OZ static void wf_mark_transparent_cold(WfEngine* eng, uint32_t ty);
 BUSTER_WF_PRESERVE_COLD static WfType wf_parse_typeof_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit);
@@ -6038,7 +6038,7 @@ static bool wf_parse_type_flat_impl(WfEngine* eng, uint32_t* pos_io, uint32_t li
         else if (k == WF_TOK_KW_ATTRIBUTE || k == WF_TOK_KW_ALIGNAS)
         {
             seen = true;
-            vector = wf_vector_size_join_cold(eng, vector, wf_read_attr_cold(eng, &p, limit, NULL));
+            wf_read_vector_attr_cold(eng, &p, limit, &vector);
         }
         else if (k == WF_TOK_KW_UNSIGNED)
         {
@@ -6660,7 +6660,7 @@ static bool wf_parse_type_impl(WfEngine* eng, uint32_t* pos_io, uint32_t limit, 
                 case WF_TOK_KW_ATTRIBUTE:
                 case WF_TOK_KW_ALIGNAS:
                     seen = true;
-                    vector = wf_vector_size_join_cold(eng, vector, wf_read_attr_cold(eng, &p, limit, NULL));
+                    wf_read_vector_attr_cold(eng, &p, limit, &vector);
                     continue;
                 case WF_TOK_KW_UNSIGNED:
                     is_unsigned = true;
@@ -32457,7 +32457,7 @@ static uint32_t wf_parse_decl_item_cold(
                 }
                 else if (k == WF_TOK_KW_ATTRIBUTE)
                 {
-                    vector = wf_vector_size_join_cold(eng, vector, wf_read_attr_cold(eng, &p, limit, NULL));
+                    wf_read_vector_attr_cold(eng, &p, limit, &vector);
                 }
                 else if (k == WF_TOK_STAR || k == WF_TOK_KW_CONST || k == WF_TOK_KW_RESTRICT || k == WF_TOK_KW_VOLATILE ||
                          wf_tok_is_atomic_kw(k, datas[p]))
@@ -32560,7 +32560,7 @@ static uint32_t wf_parse_decl_item_cold(
                 }
                 else if (may_be_abstract && kinds[p] == WF_TOK_KW_ATTRIBUTE)
                 {
-                    vector = wf_vector_size_join_cold(eng, vector, wf_read_attr_cold(eng, &p, limit, NULL));
+                    wf_read_vector_attr_cold(eng, &p, limit, &vector);
                 }
                 else
                 {
@@ -32811,7 +32811,7 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
         {
             if (kinds[p] == WF_TOK_KW_ATTRIBUTE)
             {
-                vector = wf_vector_size_join_cold(eng, vector, wf_read_attr_cold(eng, &p, count, NULL));
+                wf_read_vector_attr_cold(eng, &p, count, &vector);
             }
             else
             {
