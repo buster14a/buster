@@ -6185,7 +6185,8 @@ static uint32_t wf_sink_local_decl_list_cold(WfB1SinkCtx* sink, const WfB1dDeclS
             if (BUSTER_UNLIKELY(at && !is_agg && !vol_at && bound == 0u && ir_ty != WF_IR_TY_V128 && ir_ty != WF_IR_TY_VOID))
             {
                 const uint32_t dp = has_init ? p - 1u : p;
-                if (dp < body_end && eng->tile->brace_depth[dp] >= 2u)
+                if (fc->fn_desc->tok_count <= 2048u && fc->ssa->var_count < 48u && dp < body_end &&
+                    eng->tile->brace_depth[dp] >= 2u)
                 {
                     at = wf_b1_is_addr_taken_in_scope_cold(fc, v_id, dp, body_end);
                 }
@@ -6499,7 +6500,8 @@ static uint32_t wf_sink_local_decl(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
                             uint32_t sz = 0u;
                             if (BUSTER_UNLIKELY(at))
                             {
-                                if (eng->tile->brace_depth[q + 1u] >= 2u)
+                                if (fc->fn_desc->tok_count <= 2048u && fc->ssa->var_count < 48u &&
+                                    eng->tile->brace_depth[q + 1u] >= 2u)
                                 {
                                     at = wf_b1_is_addr_taken_in_scope_cold(fc, v_id, q + 1u, body_end);
                                 }

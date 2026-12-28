@@ -4295,6 +4295,12 @@ static BUSTER_WF_PROMO_OZ bool wf_opt_promote_func_body(WfOptModule* mod, WfOptF
                             {
                                 max_add_h = 16u;
                             }
+                            const uint32_t word_lim = old_nh == 0u ? 64u : ((old_nh + 63u) & ~63u);
+                            const uint32_t word_slack = word_lim - old_nh;
+                            if ((old_nh <= 64u || old_nb >= 128u) && max_add_h > word_slack)
+                            {
+                                max_add_h = word_slack;
+                            }
                             if (ok && total_want_h > max_add_h)
                             {
                                 uint32_t used_h = 0u;

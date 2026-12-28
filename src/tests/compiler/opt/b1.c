@@ -3100,6 +3100,121 @@ static bool b1_run_scan_effects(void)
     return ok;
 }
 
+static bool b1_run_scope_addr_scan(void)
+{
+    const size_t tile_sz = (sizeof(WfTile) + 63u) & ~(size_t)63u;
+    const size_t eng_sz = (sizeof(WfEngine) + 63u) & ~(size_t)63u;
+    WfTile* const tile = (WfTile*)aligned_alloc(64u, tile_sz);
+    bool ok = tile != NULL;
+    if (ok)
+    {
+        memset(tile, 0, sizeof(WfTile));
+        tile->kind = tile->kind_buf0;
+        tile->data = tile->data_buf0;
+        WfEngine* const eng = (WfEngine*)aligned_alloc(64u, eng_sz);
+        ok = eng != NULL;
+        if (ok)
+        {
+            memset(eng, 0, sizeof(WfEngine));
+            eng->tile = tile;
+            WfOptFnDesc fd;
+            memset(&fd, 0, sizeof(fd));
+            WfB1FnCtx fc;
+            memset(&fc, 0, sizeof(fc));
+            fc.eng = eng;
+            fc.fn_desc = &fd;
+            const uint32_t target_id = 42u;
+
+            // 1. Clean nested scope (d=2, ends at tok 30), &x only outside at tok 40 -> false.
+            fd.tok_count = 64u;
+            memset(tile->brace_depth, 1, 64u);
+            memset(tile->brace_depth + 4u, 2, 26u);
+            memset(tile->kind, WF_TOK_SEMI, 64u);
+            memset(tile->data, 0, 64u * sizeof(uint32_t));
+            memset(tile->amp_mask, 0, 4u * sizeof(uint64_t));
+            tile->kind[40] = WF_TOK_AMP;
+            tile->kind[41] = WF_TOK_IDENT;
+            tile->data[41] = target_id;
+            tile->amp_mask[0] = UINT64_C(1) << 40;
+            const bool c1 = !wf_b1_is_addr_taken_in_scope_cold(&fc, target_id, 5u, 64u);
+
+            // 2. Outer local (d=2) addressed inside a deeper nested block (bd=3) -> true.
+            memset(tile->brace_depth + 12u, 3, 10u);
+            tile->kind[16] = WF_TOK_AMP;
+            tile->kind[17] = WF_TOK_IDENT;
+            tile->data[17] = target_id;
+            tile->amp_mask[0] = (UINT64_C(1) << 16) | (UINT64_C(1) << 40);
+            const bool c2 = wf_b1_is_addr_taken_in_scope_cold(&fc, target_id, 5u, 64u);
+
+            // 3. Bounded scan overflow (!found_end past max_scan=1024): &x at tok 1100 -> true.
+            fd.tok_count = 1200u;
+            memset(tile->brace_depth, 2, 1200u);
+            tile->brace_depth[1150] = 1u;
+            memset(tile->kind, WF_TOK_SEMI, 1200u);
+            memset(tile->data, 0, 1200u * sizeof(uint32_t));
+            memset(tile->amp_mask, 0, 20u * sizeof(uint64_t));
+            tile->kind[1100] = WF_TOK_AMP;
+            tile->kind[1101] = WF_TOK_IDENT;
+            tile->data[1101] = target_id;
+            tile->amp_mask[1100u >> 6] = UINT64_C(1) << (1100u & 63u);
+            const bool c3 = wf_b1_is_addr_taken_in_scope_cold(&fc, target_id, 5u, 1200u);
+
+            // 4. Brace-depth wraparound hazard (bd hits 250 then wraps to 0 < d before &x) -> true.
+            fd.tok_count = 128u;
+            memset(tile->brace_depth, 2, 128u);
+            tile->brace_depth[20] = 250u;
+            tile->brace_depth[21] = 0u;
+            memset(tile->kind, WF_TOK_SEMI, 128u);
+            memset(tile->data, 0, 128u * sizeof(uint32_t));
+            memset(tile->amp_mask, 0, 4u * sizeof(uint64_t));
+            tile->kind[30] = WF_TOK_AMP;
+            tile->kind[31] = WF_TOK_IDENT;
+            tile->data[31] = target_id;
+            tile->amp_mask[0] = UINT64_C(1) << 30;
+            const bool c4 = wf_b1_is_addr_taken_in_scope_cold(&fc, target_id, 5u, 128u);
+
+            // 5. Declaration itself at brace_depth >= 250 -> true.
+            tile->brace_depth[5] = 250u;
+            tile->brace_depth[20] = 250u;
+            tile->amp_mask[0] = 0u;
+            const bool c5 = wf_b1_is_addr_taken_in_scope_cold(&fc, target_id, 5u, 128u);
+
+            // 6. Big function (tok_count=3000 > 2048, max_scan=256): deeper &x inside 256 -> true,
+            //    scope ending past 256 (!found_end) -> true, short clean scope ending at 80 -> false.
+            fd.tok_count = 3000u;
+            memset(tile->brace_depth, 2, 400u);
+            tile->brace_depth[320] = 1u;
+            memset(tile->brace_depth + 100u, 3, 120u);
+            memset(tile->kind, WF_TOK_SEMI, 400u);
+            memset(tile->data, 0, 400u * sizeof(uint32_t));
+            memset(tile->amp_mask, 0, 8u * sizeof(uint64_t));
+            tile->kind[200] = WF_TOK_AMP;
+            tile->kind[201] = WF_TOK_IDENT;
+            tile->data[201] = target_id;
+            tile->amp_mask[200u >> 6] = UINT64_C(1) << (200u & 63u);
+            const bool c6a = wf_b1_is_addr_taken_in_scope_cold(&fc, target_id, 5u, 400u);
+            tile->amp_mask[200u >> 6] = 0u;
+            const bool c6b = wf_b1_is_addr_taken_in_scope_cold(&fc, target_id, 5u, 400u);
+            tile->brace_depth[80] = 1u;
+            const bool c6c = !wf_b1_is_addr_taken_in_scope_cold(&fc, target_id, 5u, 400u);
+
+            ok = c1 && c2 && c3 && c4 && c5 && c6a && c6b && c6c;
+            if (ok)
+            {
+                printf("[scope_addr_scan] PASS (8/8 nested, bounded-scan, wraparound and big-fn controls)\n");
+            }
+            else
+            {
+                fprintf(stderr, "FAIL [scope_addr_scan]: c1=%d c2=%d c3=%d c4=%d c5=%d c6a=%d c6b=%d c6c=%d\n",
+                        c1, c2, c3, c4, c5, c6a, c6b, c6c);
+            }
+            free(eng);
+        }
+        free(tile);
+    }
+    return ok;
+}
+
 // Suite 1c: the initializer reader resolves designators, gaps, full-width casts
 // and additions of zero. Differences and nonzero offsets still take -O0. Check
 // that a refusal after a valid table leaves no relocation to the missing body.
@@ -4173,6 +4288,10 @@ int main(int argc, char** argv)
             all_ok = false;
         }
         if (!b1_run_scan_effects())
+        {
+            all_ok = false;
+        }
+        if (!b1_run_scope_addr_scan())
         {
             all_ok = false;
         }

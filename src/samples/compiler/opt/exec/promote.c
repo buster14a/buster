@@ -591,6 +591,123 @@ static uint64_t loop_swap_oracle(uint64_t a_off, uint64_t a_sz, uint64_t b_off, 
     return a_off * 131u + a_sz * 17u + b_off * 31u + b_sz;
 }
 
+static int* g_saved_ptr;
+
+NOINLINE static int save_addr_and_ret(int* p, int v)
+{
+    g_saved_ptr = p;
+    return v;
+}
+
+// Controls for nested-scope address-taken scan (#5759): outer local addressed in deeper block,
+// bidirectional same-name shadowing, self-referential initializer, comma declarator, for-init, and &((x)).
+NOINLINE static uint64_t test_scope_addr_scan(int a)
+{
+    uint64_t acc = 0u;
+    if (a > 0)
+    {
+        int x = a + 1;
+        if (a >= 5)
+        {
+            take_int(&x);
+        }
+        acc += (uint64_t)(uint32_t)x;
+    }
+    if (a > 0)
+    {
+        int x = a * 3;
+        {
+            int x = a + 2;
+            take_int(&x);
+            acc += (uint64_t)(uint32_t)x;
+        }
+        acc += (uint64_t)(uint32_t)x;
+    }
+    if (a > 0)
+    {
+        int x = a * 4;
+        {
+            int x = a + 3;
+            acc += (uint64_t)(uint32_t)x;
+        }
+        take_int(&x);
+        acc += (uint64_t)(uint32_t)x;
+    }
+    if (a > 0)
+    {
+        int x = a * 2;
+        if (a > 5)
+        {
+            x += 9;
+        }
+        else
+        {
+            x -= 1;
+        }
+        acc += (uint64_t)(uint32_t)x;
+    }
+    if (a > 0)
+    {
+        int x = save_addr_and_ret(&x, a + 5);
+        take_int(g_saved_ptr);
+        acc += (uint64_t)(uint32_t)x;
+    }
+    if (a > 0)
+    {
+        int x = a + 4, *px = &x;
+        take_int(px);
+        acc += (uint64_t)(uint32_t)x;
+    }
+    if (a > 0)
+    {
+        for (int x = 0; x < 4; x += 1)
+        {
+            if (x == 1)
+            {
+                take_int(&x);
+            }
+            acc += (uint64_t)(uint32_t)x;
+        }
+    }
+    if (a > 0)
+    {
+        int x = a + 6;
+        take_int(&((x)));
+        acc += (uint64_t)(uint32_t)x;
+    }
+    return acc;
+}
+
+#define BUMP4(v) (v) += 1u; (v) += 1u; (v) += 1u; (v) += 1u;
+#define BUMP16(v) BUMP4(v) BUMP4(v) BUMP4(v) BUMP4(v)
+#define BUMP64(v) BUMP16(v) BUMP16(v) BUMP16(v) BUMP16(v)
+
+// Bounded-scan overflow control: >1024 tokens between nested decl and &x (total fn <= 2048 tokens).
+NOINLINE static uint64_t test_scope_scan_bounded(int a)
+{
+    uint64_t acc = 0u;
+    if (a < 0)
+    {
+        int x = 1;
+        take_int(&x);
+        acc += (uint64_t)(uint32_t)x;
+    }
+    if (a > 0)
+    {
+        int x = a + 3;
+        BUMP64(acc)
+        BUMP64(acc)
+        BUMP64(acc)
+        BUMP64(acc)
+        BUMP16(acc)
+        BUMP4(acc)
+        BUMP4(acc)
+        take_int(&x);
+        acc += (uint64_t)(uint32_t)x;
+    }
+    return acc;
+}
+
 static int check_u64(const char* name, uint64_t got, uint64_t want)
 {
     printf("%s=%016llx\n", name, (unsigned long long)got);
@@ -683,6 +800,10 @@ int main(void)
         ok &= check_u64("standalone_boundary", test_standalone_boundary(7u), standalone_boundary_oracle(7u));
         // repeated_addr_deref(13): x=24->27->32->39->50 (acc=206), z=24->26->30^0x55=75, y=42->51 (+218=424), ex=50->84, +y=51 -> 559.
         ok &= check_u64("repeated_addr_deref", test_repeated_addr_deref(13u), 559u);
+        // scope_addr_scan(10): 28 + (29+30) + (13+57) + 29 + 32 + 31 + 18 + 33 = 300.
+        ok &= check_u64("scope_addr_scan", test_scope_addr_scan(10), 300u);
+        // scope_scan_bounded(10): 280 bumps + (10 + 3 + 17) = 310.
+        ok &= check_u64("scope_scan_bounded", test_scope_scan_bounded(10), 310u);
         rc = ok ? 0 : 1;
     }
     return rc;
