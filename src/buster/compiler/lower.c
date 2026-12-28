@@ -29032,6 +29032,18 @@ static uint64_t wf_close_brace_slow_cold(WfEngine* eng, uint32_t p, uint32_t bod
     return opened;
 }
 
+// Whether one of the SP open frames that end with this statement is a loop, whose step or condition comes behind it.
+BUSTER_WF_COLD
+static bool wf_loop_goes_on_cold(const WfEngine* eng, uint32_t sp)
+{
+    bool found = false;
+    for (uint32_t c = sp; c > 0u && !found && eng->ctrl[c - 1u].target_bdepth == 255u; c -= 1u)
+    {
+        found = ((BUSTER_WF_CTRL_LOOPS >> eng->ctrl[c - 1u].kind) & 1u) != 0u;
+    }
+    return found;
+}
+
 // A `return` with a value in a function returning void, or without one in a function returning a value (C17
 // 6.8.6.4p1, #5564). Returning a void expression from a void function (`return f();`) is the GNU extension clang
 // accepts, and is kept.
