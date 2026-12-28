@@ -1864,6 +1864,7 @@ static uint32_t wf_b1d_expr_type_sizeof(WfB1FnCtx* fc, const uint8_t* kinds, con
                     }
                     wty = wf_val_type(b);
                 }
+                (void)wf_unary_invalid_cold(fc->eng, WF_TOK_STAR, wty);
                 const WfType target = wf_type_target(fc->eng, wf_type_make(wty, wf_ident_code(fc->eng, id)));
                 sz = is_alignof ? wf_type_alignment(fc->eng, target) : wf_type_byte_size(fc->eng, target.word);
                 if (BUSTER_UNLIKELY(wf_ty_may_be_incomplete(target.word, sz)))
