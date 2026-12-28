@@ -124,6 +124,9 @@ static inline long wf_sys_call6(long number, long a0, long a1, long a2, long a3,
         case SYS_writev:
             result = writev((int)a0, (const struct iovec*)a1, (int)a2);
             break;
+        case SYS_pwritev:
+            result = pwritev((int)a0, (const struct iovec*)a1, (int)a2, (off_t)a3);
+            break;
         case SYS_fstat:
             result = fstat((int)a0, (struct stat*)a1);
             break;
