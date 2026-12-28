@@ -2866,6 +2866,45 @@ static void wf_dr_trigraphs(WfFx* fx)
         snprintf(arguments, sizeof(arguments), "-w -std=gnu17 %s", both[i]);
         wf_dr_same_value(fx, arguments, NULL);
     }
+    // The first two question marks on both sides of each 64 bytes that are looked at together, behind a byte order mark or none, in a
+    // file that ends with one or two more. Alone, and in a batch that reads its files ahead: object, depfile and value.
+    static const uint32_t places[] = { 62u, 63u, 64u, 126u, 127u, 128u, 190u, 191u, 192u, 254u, 255u, 256u, 257u };
+    wf_dr_fresh(fx, "tri/edge");
+    wf_dr_mkdir(fx, "tri/edge/alone");
+    for (uint32_t i = 0u; i < 300u; i += 1u)
+    {
+        static const char start[] = "int get(void) { return (int)sizeof(\"";
+        const bool marked = i % 2u != 0u;
+        const uint32_t place = i / 2u < BUSTER_WF_FX_COUNT(places) ? places[i / 2u] : 70u;
+        const int spaces = (int)(place - (uint32_t)strlen(start) - (marked ? 3u : 0u));
+        char path[64];
+        snprintf(path, sizeof(path), "tri/edge/e%03u.c", i);
+        wf_dr_writef(fx, path, "%s%s%*s\?\?=\"); }\n// %s", marked ? "\xef\xbb\xbf" : "", start, spaces, "", i % 4u < 2u ? "\?" : "\?\?");
+    }
+    for (uint32_t d = 0u; d < 3u; d += 1u)
+    {
+        wf_dr_need(fx, "a batch with trigraphs at the edges of blocks", "sh", "tri/edge", "-c '%s -std=c17 -MD -c e*.c'", drivers[d]);
+        for (uint32_t i = 0u; i < 2u * BUSTER_WF_FX_COUNT(places); i += 1u)
+        {
+            char name[2][64];
+            for (uint32_t dep = 0u; dep < 2u; dep += 1u)
+            {
+                snprintf(name[0], sizeof(name[0]), "tri/edge/e%03u.%c", i, dep != 0u ? 'd' : 'o');
+                snprintf(name[1], sizeof(name[1]), "tri/edge/alone/e%03u.%c", i, dep != 0u ? 'd' : 'o');
+                if (dep == 0u)
+                {
+                    wf_dr_need(fx, "one unit of it alone", drivers[d], "tri/edge", "-std=c17 -MD -MT e%03u.o -c e%03u.c -o alone/e%03u.o", i, i, i);
+                }
+                wf_dr_same(fx, drivers[d], "alone and in a batch", name[1], name[0]);
+            }
+            if (d == 0u)
+            {
+                char unit[64];
+                snprintf(unit, sizeof(unit), "-w -std=c17 tri/edge/e%03u.c", i);
+                wf_dr_same_value(fx, unit, NULL);
+            }
+        }
+    }
     // Batches keep headers and whole preambles, whose place in the text they note: few units, and so many that they are read ahead.
     for (uint32_t i = 0u; i < 6u; i += 1u)
     {
