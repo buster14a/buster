@@ -300,9 +300,10 @@ walk are in `compiler/pp.c`). Of musl's 294,066 header declarations in 1,336 uni
     further up. Where a need doesn't hold, the header goes on as text from that line on and is recorded again, up to 16 times.
   - Recordings name identifiers by number. A batch's identifiers keep their numbers until they fill three quarters of the table (98,304
     of 131,072). Then the numbers and all recordings go. A unit that fails behind that mark is compiled again with the table to itself.
-  - The tables grow, so a header with 66,000 names, or with 300 `#include` lines, is recorded like any other.
-  - A header is read as text each time where it uses `#pragma weak`, `push_macro`, `pop_macro`, `#line` or, outside a definition, a macro
-    like `__LINE__` or `__COUNTER__`.
+  - The tables grow, so a header with 66,000 names, or with 300 `#include` lines, is recorded like any other, and so is one at any depth of
+    includes.
+  - A header is read as text each time where it uses `#pragma weak`, `push_macro`, `pop_macro`, `#line` or, outside a definition,
+    `__COUNTER__`, `__DATE__`, `__TIME__` or `__BASE_FILE__`. The recording of one with `__FILE__` holds for the path that it was found by.
 - **Macros wait in every unit.** A segment's definitions set the bits that say which identifiers are macros, so that is always exact. A
   definition is filled in when something first asks for it. Every reader of `macro_of_ident` goes through `wf_mid_of` or
   `wf_mac_hash_of`. Behind a macro with `__LINE__` in the unit's own text they come at once, since the lexer must know each one like it.
@@ -339,7 +340,8 @@ walk are in `compiler/pp.c`). Of musl's 294,066 header declarations in 1,336 uni
   - `waiting`: what each kind of declaration is asked for by: a macro's body, `##`, an alias's string, a builtin's library function, a
     test with `#ifdef`; and the same header inside a structure, in a function and under another macro;
   - `refused`: a unit that must be refused behind valid ones, in the words that it is refused with alone;
-  - `huge`: headers beyond the first size of each of a recording's tables;
+  - `huge`: headers beyond the first size of each of a recording's tables, and `nested`: 40 headers, each inside the one before;
+  - `full`: a unit that leaves no room in its tile for what it names of its header, between small ones;
   - `large`: 260 units, for which the tables start larger, from two directories with a header of one name. The later of two objects with
     one name stays, a unit that isn't there ends the batch at its place, and a manifest gives the same objects;
   - `spell` (#6326): `#` and `##` on every kind of constant, in units whose own strings differ in length, so that one written over a kept
@@ -361,6 +363,8 @@ walk are in `compiler/pp.c`). Of musl's 294,066 header declarations in 1,336 uni
     does;
   - `mac`, `hdr`, `stk`, `dead`, `used` and `stray`: what a unit does to macros, headers, types, symbols and `used` marks is gone in the
     next one.
+
+  The [value fixtures](wavefront-fixtures-code.md) are compiled as one batch, too, and must give the objects that they give alone.
 
   ```sh
   ./build/wf_gates --fixture batch build/buster-cc clang build/buster-wf

@@ -825,18 +825,6 @@ BUSTER_ISA_INLINE void buster_isa_mm512_mask_storeu_epi64(void* mem, __mmask8 k,
     }
 }
 
-// The highest of the lanes with one address stays, as Intel orders them.
-BUSTER_ISA_INLINE void buster_isa_mm512_mask_i32scatter_epi32(void* mem, __mmask16 k, __m512i idx, __m512i a, int scale)
-{
-    const BusterIsaV16i32 at = (BusterIsaV16i32)idx;
-    const BusterIsaV16u32 v = (BusterIsaV16u32)a;
-    for (uint32_t m = (uint32_t)k; m != 0u; m &= m - 1u)
-    {
-        const uint32_t i = _tzcnt_u32(m);
-        *(BusterIsaU32*)(void*)((uint8_t*)mem + (int64_t)at[i] * scale) = v[i];
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Bitwise, arithmetic, saturating, min/max, multiplies, popcnt, AES, ternlog
 // ---------------------------------------------------------------------------
@@ -2412,8 +2400,6 @@ BUSTER_ISA_INLINE long long buster_isa_mm512_reduce_or_epi64(__m512i a)
 #define _mm512_maskz_loadu_epi64 buster_isa_mm512_maskz_loadu_epi64
 #undef _mm512_mask_storeu_epi64
 #define _mm512_mask_storeu_epi64 buster_isa_mm512_mask_storeu_epi64
-#undef _mm512_mask_i32scatter_epi32
-#define _mm512_mask_i32scatter_epi32 buster_isa_mm512_mask_i32scatter_epi32
 
 #undef _mm512_and_si512
 #define _mm512_and_si512 buster_isa_mm512_and_si512

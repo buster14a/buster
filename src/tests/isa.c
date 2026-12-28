@@ -722,13 +722,6 @@ static void wf_isa_fn__mm512_i32gather_epi64(const WfIsaArgs* a, WfIsaOut* o)
     wf_isa_st512(o, r);
 }
 
-// Sixteen words, v0, of which v2's lanes write the ones that v1 names; some twice, others not at all.
-static void wf_isa_fn__mm512_mask_i32scatter_epi32(const WfIsaArgs* a, WfIsaOut* o)
-{
-    memcpy(o->vec, a->v[0], sizeof(o->vec));
-    _mm512_mask_i32scatter_epi32(o->vec, (__mmask16)a->k[0], _mm512_and_si512(wf_isa_ld512(a->v[1]), _mm512_set1_epi32(15)), wf_isa_ld512(a->v[2]), 4);
-}
-
 static void wf_isa_fn__mm_cmp_sd_mask(const WfIsaArgs* a, WfIsaOut* o)
 {
     const __m128d x = _mm_castsi128_pd(wf_isa_ld128(a->v[0]));
@@ -1310,7 +1303,6 @@ const WfIsaEntry wf_isa_entries_emu[] = {
     BUSTER_ISA_ROW(_mm512_mask_i32gather_epi32, WF_ISA_K_MASK_GATHER, 16, 4, 64, 0),
     BUSTER_ISA_ROW(_mm512_mask_i32gather_epi64, WF_ISA_K_MASK_GATHER, 8, 8, 64, 0),
     BUSTER_ISA_ROW(_mm512_i32gather_epi64, WF_ISA_K_GATHER, 8, 8, 64, 0),
-    BUSTER_ISA_ROW(_mm512_mask_i32scatter_epi32, WF_ISA_K_VM_BINARY_V, 16, 0, 64, 0),
     BUSTER_ISA_ROW(_mm_cmp_sd_mask, WF_ISA_K_CMP_SD_MASK, 0, 8, 0, 0),
     // 7. Blends, masked moves, mask<->vec conversions (15)
     BUSTER_ISA_ROW(_mm512_mask_blend_epi8, WF_ISA_K_MASK_BINARY_V, 64, 0, 64, 0),

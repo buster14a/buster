@@ -1077,14 +1077,37 @@ static void wf_encode_flush(WfEngine* eng)
                 const __m128i exc_b16 = _mm_slli_si128(inc_b16, 1);
                 const __m512i v_off = _mm512_add_epi32(_mm512_set1_epi32((int)text_pos), _mm512_cvtepu8_epi32(exc_b16));
 
-                // 1. Write label offsets directly from the lane indices.
+                // 1. Label offsets, four without a branch: a lane without a label writes the slot behind the last one.
                 const __mmask16 km_lbl_raw = _mm512_test_epi32_mask(v_lo, _mm512_set1_epi32(BUSTER_WF_MOP_FLAG_LABEL << 20));
                 const __mmask16 km_lbl = _mm512_mask_cmplt_epu32_mask(km_lbl_raw, v_imm_raw, v_dummy_lbl);
                 if (BUSTER_UNLIKELY(km_lbl != km_lbl_raw))
                 {
                     wf_fail_cold(eng, "label capacity exceeded");
                 }
-                _mm512_mask_i32scatter_epi32(label_off, km_lbl, v_imm_raw, v_off, 4);
+                const __m512i lids = _mm512_mask_compress_epi32(v_dummy_lbl, km_lbl, v_imm_raw);
+                const __m512i loffs = _mm512_maskz_compress_epi32(km_lbl, v_off);
+                const __m128i lid4 = _mm512_castsi512_si128(lids);
+                const __m128i loff4 = _mm512_castsi512_si128(loffs);
+                const uint64_t lid01 = (uint64_t)_mm_cvtsi128_si64(lid4);
+                const uint64_t lid23 = (uint64_t)_mm_extract_epi64(lid4, 1);
+                const uint64_t loff01 = (uint64_t)_mm_cvtsi128_si64(loff4);
+                const uint64_t loff23 = (uint64_t)_mm_extract_epi64(loff4, 1);
+                label_off[(uint32_t)lid01] = (uint32_t)loff01;
+                label_off[lid01 >> 32] = (uint32_t)(loff01 >> 32);
+                label_off[(uint32_t)lid23] = (uint32_t)loff23;
+                label_off[lid23 >> 32] = (uint32_t)(loff23 >> 32);
+                const uint32_t n_lbl = (uint32_t)__builtin_popcount((uint32_t)km_lbl);
+                if (BUSTER_UNLIKELY(n_lbl > 4u))
+                {
+                    uint32_t ids[16];
+                    uint32_t offs[16];
+                    _mm512_storeu_si512((void*)ids, lids);
+                    _mm512_storeu_si512((void*)offs, loffs);
+                    for (uint32_t li = 4u; li < n_lbl; li += 1u)
+                    {
+                        label_off[ids[li]] = offs[li];
+                    }
+                }
 
                 // 2. Branch patches: branch-free 0..16 patches via inclusive-end - 4 (covers JMP_REL32, JCC_REL32, LEA_RIP)!
                 const __mmask16 km_br = _mm512_test_epi32_mask(v_lo, _mm512_set1_epi32(BUSTER_WF_MOP_FLAG_BRANCH << 20));
