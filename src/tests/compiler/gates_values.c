@@ -255,6 +255,7 @@ struct WfVlUnit
 // open_array_types.c declares types inside an initializer that is read twice; its object must be that of the same arrays
 // with sizes, which are read once, and both units' objects must be the same from a batch.
 // str_address.c takes the address of string literals, which is a pointer to their array (#6167).
+// block_extern.c declares objects in a block first and in the file after it (#6154).
 // stringize_escape.c has backslashes outside of literals in the operand of # (#5917).
 // for_extension_gnu.c, against gcc, has `__extension__` in front of the declaration that starts a `for`, which clang refuses.
 // open_array_gnu.c, compiled by wavefront and by gcc, has compound literals with a flexible array member, which gcc
@@ -496,6 +497,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "auto_type", true },
     { "baseline_isa", true },
     { "bitfield_bounds", true },
+    { "block_extern", true },
     { "bitfield_neighbours", true },
     { "bitfield_cond", true },
     { "bitfield_promote", true },

@@ -284,6 +284,9 @@ Part of [the wavefront guide](wavefront.md).
   static initializers. The typer keeps a literal as a pointer with its size beside it and makes the array's type for `&` alone
   (`wf_str_array_type_cold`), so other literals make no type. At run time `wf_str_operand_type_cold` does the same in
   `buster-cc`, and `buster-opt`'s sink where a `&` is in front of the literal.
+- `block_extern.c` ([#6154](https://github.com/buster14a/buster/issues/6154)): objects that a block declares `extern` before the
+  file does. The block's declaration makes the symbol, and the file's binds the name all the same. It didn't, and then
+  `return v;` gave the address of a `long v`.
 - `function_step.c` ([#6169](https://github.com/buster14a/buster/issues/6169)): steps over functions, which are of 1 byte, from a name, a pointer,
   a member, a `?:`, `+=`, `++` and a difference, and of 8 over a pointer to a function. It is linked with `-pie`, too.
 - `members.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 133 values about members of structs and unions, one after the other

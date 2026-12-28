@@ -32737,11 +32737,15 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
             {
                 sym_idx = wf_add_sym_id(eng, cur_name, SHN_UNDEF, 0u, 0u, STB_GLOBAL, is_tls ? STT_TLS : STT_OBJECT);
                 wf_set_ident_sym_idx(eng, cur_name, sym_idx);
-                wf_set_bind(eng, cur_name, wf_bind_sym(is_tls ? WF_SYM_TLS : WF_SYM_GLOBAL_DATA, gty));
             }
             else if (eng->ident_asm_off[cur_name] != 0u)
             {
                 eng->syms[sym_idx].name_off = eng->ident_asm_off[cur_name];
+            }
+            if (eng->binds[cur_name] == 0u)
+            {
+                // Its first declaration at file scope, also where a block's `extern` made the symbol (#6154).
+                wf_set_bind(eng, cur_name, wf_bind_sym(is_tls ? WF_SYM_TLS : WF_SYM_GLOBAL_DATA, gty));
             }
         }
         if (eng->ident_sym_idx[cur_name] != 0u)
