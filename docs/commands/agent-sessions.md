@@ -164,6 +164,28 @@ Fix a bug you come across instead of filing an issue and walking away:
   drop it if you cannot fix it soon. Batch the fixes you have; do not wait for
   more.
 
+## PR updates
+
+Before a long sweep or first PR push, check the committed work against
+[`queue-conflicts --local`](ci.md#will-a-queued-change-conflict-with-mine).
+Resolve conflicts with main before spending machine time. A queued change
+can still drop out, so coordinate with its owner on overlapping edits.
+
+Include the tests, measurement links and fixes already in hand when opening
+the PR. While it is open, collect the review findings you have, fix them
+together in separate commits, and validate the resulting head once. Push that
+batch once. Keep intermediate checkpoints on `-wip`. When the required
+checks and reviews clear, follow the owner's queue instructions promptly.
+Do not wait for hypothetical feedback.
+
+Avoid merging or rebasing solely to refresh a clean PR. If in doubt,
+[`queue-conflicts --compare`](ci.md#would-a-refresh-change-what-lands)
+shows whether your proposed update changes the tree that would land.
+Put a report link or clarification in the PR body when it needs no tracked
+change. Resolve real conflicts, required base updates and review requests.
+Preserve necessary history and redo affected checks and measurements when
+their inputs change. The queue still checks its exact candidate.
+
 ## Checkpoints
 
 A session can end at any moment: its usage runs out, its container is
