@@ -409,10 +409,10 @@ static uint32_t foreign_relink_frames_line(ForeignTestLine* line, ForeignTestSys
     return line->our_count - 1;
 }
 
-// One set of objects, `entry` (null for none) after them: linked as they are, unless `fixture` says that they are refused,
-// and merged by -r and then linked, both on each count of lanes, whose bytes must be the first's. Every program must exit
-// with 42, and have as many FDEs in its header as the first. A C++ set has no fixture.
-static void foreign_relink_frames_test_links(ForeignTestTally* tally, const char* directory, char** objects, uint32_t count, char* entry, const ForeignRelinkFramesCase* fixture,
+// One set of objects between `around`'s two, null for none: linked as they are, unless `fixture` says that they are
+// refused, and merged by -r and then linked, both on each count of lanes, whose bytes must be the first's. Every program
+// must exit with 42, and have as many FDEs in its header as the first. A C++ set has no fixture.
+static void foreign_relink_frames_test_links(ForeignTestTally* tally, const char* directory, char** objects, uint32_t count, char* const* around, const ForeignRelinkFramesCase* fixture,
                                              const char* name, bool cross_check, uint32_t reference, ForeignTestSystem* system, Arena* arena)
 {
     const uint64_t saved = arena->length;
@@ -420,12 +420,14 @@ static void foreign_relink_frames_test_links(ForeignTestTally* tally, const char
     char output[80];
     char file[80];
     uint64_t entries = UINT64_MAX;
+    char* inputs[8] = { around[0] };
+    const uint32_t before = around[0] != 0 ? 1 : 0;
+    const uint32_t after = around[1] != 0 ? 1 : 0;
     if (fixture == 0 || !fixture->refused)
     {
-        char* direct[8] = { 0 };
-        memcpy(direct, objects, count * sizeof(char*));
-        direct[count] = entry;
-        foreign_relink_frames_line(line, system, direct, count + (entry != 0 ? 1 : 0), fixture == 0);
+        memcpy(inputs + before, objects, count * sizeof(char*));
+        inputs[before + count] = around[1];
+        foreign_relink_frames_line(line, system, inputs, before + count + after, fixture == 0);
         snprintf(output, sizeof(output), "relink_%s_direct", name);
         entries = foreign_relink_frames_entries(foreign_driver_test_invoke(tally, directory, output, "-o", line->ours, line->our_count, true, 42, arena));
         foreign_test_expect(tally, entries != UINT64_MAX, "the direct link has a header of its FDEs", name);
@@ -433,7 +435,6 @@ static void foreign_relink_frames_test_links(ForeignTestTally* tally, const char
     const uint32_t earlier = fixture != 0 ? fixture->earlier : 0;
     String8 first_merged = { 0 };
     String8 first_program = { 0 };
-    char* inputs[2] = { 0, entry };
     char lanes[16];
     for (uint32_t l = 0; l < BUSTER_ARRAY_LENGTH(foreign_test_lanes); l += 1)
     {
@@ -451,9 +452,10 @@ static void foreign_relink_frames_test_links(ForeignTestTally* tally, const char
         memcpy(rest + rest_count, objects + earlier, (count - earlier) * sizeof(char*));
         rest_count += count - earlier;
         snprintf(file, sizeof(file), "relink_%s_%u.o", name, foreign_test_lanes[l]);
-        inputs[0] = foreign_test_path(directory, file, arena);
-        const String8 merged = foreign_relink_frames_merge(tally, rest, rest_count, lanes, inputs[0], name, arena);
-        const uint32_t lanes_at = foreign_relink_frames_line(line, system, inputs, entry != 0 ? 2 : 1, fixture == 0);
+        inputs[before] = foreign_test_path(directory, file, arena);
+        inputs[before + 1] = around[1];
+        const String8 merged = foreign_relink_frames_merge(tally, rest, rest_count, lanes, inputs[before], name, arena);
+        const uint32_t lanes_at = foreign_relink_frames_line(line, system, inputs, before + 1 + after, fixture == 0);
         line->ours[lanes_at] = lanes;
         snprintf(output, sizeof(output), "relink_%s_lanes%u", name, foreign_test_lanes[l]);
         const String8 program = foreign_driver_test_invoke(tally, directory, output, "-o", line->ours, line->our_count, true, 42, arena);
@@ -502,8 +504,9 @@ static bool foreign_relink_frames_test(const char* directory, Arena* arena, bool
     const uint64_t saved = arena->length;
     ForeignTestTally tally = { .check = "foreign unwind through partial links" };
     foreign_test_expect(&tally, system->found, "find the system's runtime", 0);
-    char* entry = system->found ? foreign_driver_dedup_compile(&tally, directory, "relink_entry", "", foreign_relink_frames_entry, "c", BUSTER_TEST_CC, arena) : 0;
-    for (uint32_t c = 0; entry != 0 && c < BUSTER_ARRAY_LENGTH(foreign_relink_frames_cases); c += 1)
+    char* entry[2] = { 0 };
+    entry[1] = system->found ? foreign_driver_dedup_compile(&tally, directory, "relink_entry", "", foreign_relink_frames_entry, "c", BUSTER_TEST_CC, arena) : 0;
+    for (uint32_t c = 0; entry[1] != 0 && c < BUSTER_ARRAY_LENGTH(foreign_relink_frames_cases); c += 1)
     {
         const ForeignRelinkFramesCase* fixture = &foreign_relink_frames_cases[c];
         char* objects[BUSTER_ARRAY_LENGTH(fixture->sources)] = { 0 };
@@ -522,9 +525,18 @@ static bool foreign_relink_frames_test(const char* directory, Arena* arena, bool
             foreign_relink_frames_test_links(&tally, directory, objects, count, entry, fixture, fixture->name, cross_check, 200 + c, system, arena);
         }
     }
-    // The C++ objects of tests/linker/unwind_runtime.c, of which the second loses a function to the first with its FDE.
+    // The C++ objects of tests/linker/unwind_runtime.c, of which the second loses a function to the first with its FDE; and
+    // an object before the merged one that has that function too, whose copy then stays: the merged object's references to
+    // it, and to the personality's hidden weak pointer, have to go by name.
+    static const char winner[] =
+        "extern \"C\" int drops; struct Guard { ~Guard() { drops += 1; } };\n"
+        "template<int N> __attribute__((noinline)) int shared_throw(int n) { Guard guard; if (n) throw n + N; return N; }\n"
+        "template int shared_throw<7>(int);\n"
+        "extern \"C\" int run_c() { try { return shared_throw<7>(1); } catch (int value) { return value; } }\n";
     char* objects[BUSTER_ARRAY_LENGTH(foreign_unwind_runtime_sources)] = { 0 };
-    bool ready = system->found;
+    char* around[2] = { 0 };
+    around[0] = system->found ? foreign_driver_dedup_compile(&tally, directory, "relink_cpp_winner", "", winner, "cpp", "g++", arena) : 0;
+    bool ready = around[0] != 0;
     for (uint32_t i = 0; ready && i < BUSTER_ARRAY_LENGTH(objects); i += 1)
     {
         char name[32];
@@ -534,7 +546,9 @@ static bool foreign_relink_frames_test(const char* directory, Arena* arena, bool
     }
     if (ready)
     {
-        foreign_relink_frames_test_links(&tally, directory, objects, BUSTER_ARRAY_LENGTH(objects), 0, 0, "cpp", cross_check, 199, system, arena);
+        char* const alone[2] = { 0 };
+        foreign_relink_frames_test_links(&tally, directory, objects, BUSTER_ARRAY_LENGTH(objects), alone, 0, "cpp", cross_check, 198, system, arena);
+        foreign_relink_frames_test_links(&tally, directory, objects, BUSTER_ARRAY_LENGTH(objects), around, 0, "cpp_loser", cross_check, 199, system, arena);
     }
     arena_pop_to(arena, saved);
     return foreign_test_report(&tally);
