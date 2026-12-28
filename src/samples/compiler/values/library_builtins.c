@@ -127,6 +127,8 @@ static inline __attribute__((always_inline)) unsigned long lb_length(const char*
 unsigned long lb_inlined(const char* text) { return lb_length(text) * 10 + lb_length("four"); }
 unsigned long strlen(const char*);
 unsigned long lb_both(const char* text) { return strlen(text) * 100 + __builtin_strlen(text); }
+unsigned long lb_labelled(const char*) __asm__("strlen");
+unsigned long (*lb_length_at)(const char*) = lb_labelled;
 
 // An object with a function's name isn't what the builtin calls, in a block or at file scope.
 unsigned long lb_beside_object(const char* text)

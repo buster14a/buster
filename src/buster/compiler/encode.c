@@ -3272,6 +3272,12 @@ static bool wf_sym_is_object_cold(WfEngine* eng, const WfObjSym* s)
     return is_object;
 }
 
+// Whether S is undefined and has its name from a label, a builtin's or one in the source.
+static inline bool wf_sym_is_labelled_use(const WfObjSym* s)
+{
+    return s->shndx == SHN_UNDEF && s->name_off != 0u && (s->name_off & BUSTER_WF_IDENT_SRC_BIT) == 0u;
+}
+
 // Gives the relocations that name symbol i symbol sym_remap[i] instead.
 BUSTER_WF_COLD_END
 static void wf_move_relocs_cold(const WfEngine* eng, WfObjReloc* relocs, uint32_t count)
@@ -3293,21 +3299,22 @@ static void wf_join_library_symbols_cold(WfEngine* eng)
     bool joined = false;
     for (uint32_t si = 1u; si < eng->sym_count; si += 1u)
     {
-        const WfObjSym* const s = &eng->syms[si];
-        if (s->shndx == SHN_UNDEF && s->name_off != 0u && (s->name_off & BUSTER_WF_IDENT_SRC_BIT) == 0u)
+        if (wf_sym_is_labelled_use(&eng->syms[si]))
         {
             uint32_t len = 0u;
             const char* const name = wf_sym_name_cold(eng, si, &len);
-            uint32_t own = wf_library_function_find_cold(name, len) != NULL ? 1u : eng->sym_count;
-            bool found = false;
-            while (!found && own < eng->sym_count)
+            // The symbol that isn't a labelled use, or else the first of those, so that all of them come to one.
+            const uint32_t end = wf_library_function_find_cold(name, len) != NULL ? eng->sym_count : 0u;
+            uint32_t own = 0u;
+            for (uint32_t i = 1u; i < end && (own == 0u || wf_sym_is_labelled_use(&eng->syms[own])); i += 1u)
             {
+                const bool candidate = i != si && (i < si || !wf_sym_is_labelled_use(&eng->syms[i]));
                 uint32_t own_len = 0u;
-                const char* const own_name = own != si ? wf_sym_name_cold(eng, own, &own_len) : NULL;
-                found = own_name != NULL && own_len == len && memcmp(own_name, name, len) == 0 && !wf_sym_is_object_cold(eng, &eng->syms[own]);
-                own += found ? 0u : 1u;
+                const char* const own_name = candidate ? wf_sym_name_cold(eng, i, &own_len) : NULL;
+                const bool same = own_name != NULL && own_len == len && memcmp(own_name, name, len) == 0 && !wf_sym_is_object_cold(eng, &eng->syms[i]);
+                own = same && (own == 0u || !wf_sym_is_labelled_use(&eng->syms[i])) ? i : own;
             }
-            if (found)
+            if (own != 0u)
             {
                 for (uint32_t i = 0u; i < eng->sym_count && !joined; i += 1u)
                 {

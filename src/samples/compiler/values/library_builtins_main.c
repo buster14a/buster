@@ -3,6 +3,7 @@
 // Calls library_builtins.c's functions and prints what they give.
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
 
 int lb_print(signed char c, float f, unsigned short u);
 int lb_forward(char* to, const char* format, ...);
@@ -19,6 +20,7 @@ double lb_floats(float x, int n);
 int lb_shadowed(const char* text);
 unsigned long lb_inlined(const char* text);
 unsigned long lb_both(const char* text);
+extern unsigned long (*lb_length_at)(const char*);
 unsigned long lb_beside_object(const char* text);
 unsigned long lb_by_alias(const char* text);
 int lb_beside_static(const char* text);
@@ -48,6 +50,7 @@ int main(void)
     printf("mixed %a %a\n", lb_fabs_int(-9), lb_fabs_deep(-3.5, 2.25, -8));
     printf("floats %a\n", lb_floats(6.25f, 4));
     printf("names %d %lu %lu\n", lb_shadowed("seven77"), lb_inlined("ab"), lb_both("abc"));
+    printf("label %lu %d\n", lb_length_at("abc"), lb_length_at == strlen);
     printf("beside %lu %d %lu\n", lb_beside_object("abxc"), lb_beside_static("ab"), lb_by_alias("cc"));
     printf("ends %d %d\n", lb_ends(4), lb_unless(4));
     lb_goodbye(0);
