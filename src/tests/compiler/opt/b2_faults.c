@@ -451,12 +451,12 @@ static bool b2_fault_borrows(const B2Faults* f, const WfOptPhysMop* pm, const Wf
     return found;
 }
 
-// A call runs for its effects even when all readers of its result are dead. Spilling that result
-// out of the return register then changes nothing. Include phi arguments, calls and home writes.
+// A call runs for its effects even when all readers of its result are dead, and a division because
+// it can trap. Spilling that result then changes nothing. Include phi arguments, calls and home writes.
 static bool b2_fault_unused_result(const B2Faults* f, uint32_t v)
 {
     const WfOptFunc* const fn = f->fn;
-    bool unused = v < fn->inst_count && wf_b2v_is_call(fn->insts[v].op);
+    bool unused = v < fn->inst_count;
     for (uint32_t h = 0u; unused && h < fn->home_write_count; h += 1u)
     {
         unused = fn->home_writes[h].val != v;

@@ -2,7 +2,7 @@
 name: gate-9700x
 description: >-
   Times a change to the wavefront compiler against its merge base on the Ryzen 7 9700X (benchpress) and decides the 1% gate.
-  Use before opening or queueing a pull request that changes src/buster/compiler/c_wavefront*.c or its build flags, or when a review asks for timings of the final head.
+  Use once a review has cleared a pull request that changes src/buster/compiler/ or its build flags, before queueing it. Not before the review, whose fixes would make the timing worthless.
   Not for the linker or documentation-only changes.
 ---
 
@@ -22,12 +22,13 @@ build/wf_bench --sweep report build/sweep-ISSUE                                 
 
 ## Rules
 
+- **Once, after the review:** open the pull request without the table and say that the timing comes after the review. A sweep sent before it is lost when the review finds something, and other sessions wait behind it.
 - **Correctness first:** run `wf_gates` before spending 9700X lock time.
-- **Corpora selection:** default `sqlite3,shell` (~42 s on `benchpress`). Set `BUSTER_SWEEP_CORPORA=sqlite3,shell,lua33,musl1336,ctest220` for lexer, preprocessor or large changes, and add `raddbg,radbin,lnk` for large units.
+- **Corpora selection:** default `sqlite3,shell` (~42 s on `benchpress`). Set `BUSTER_SWEEP_CORPORA=sqlite3,shell,lua33,musl1336,ctest220` for lexer, preprocessor or large changes, and add `raddbg,radbin,lnk` for large units. Do not take all eight to be safe.
 - **Optimizing driver:** if the change touches code compiled by `buster-opt`, sweep a second directory with `BUSTER_SWEEP_DRIVER=buster-opt`.
 - **Waiting cleanly:** `report` exits `3` while waiting for the lock or running. Use `/schedule` (one-off check-in) rather than polling in a tight loop.
 - **Verdict:**
   - Exit `0` (within 1%): include the table in the PR body.
   - Exit `1` (over 1%): already timed twice. Profile for a concrete fix; only then ask the owner for a PR-specific exception with the table and root cause.
-- **New head:** re-sweep only if new commits can change the compiler's machine code.
+- **New head:** re-sweep only if new commits can change the compiler's machine code. Have a fix reviewed first.
 - **Evidence & cleanup:** commit `results/raw/`, `manifest` and the summary table to `buster14a/buster-performance` under `docs/measurements/`, push straight to `main`, and delete the directory that `send` created on `benchpress`.

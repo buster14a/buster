@@ -329,12 +329,12 @@ bool_bit_field_from_struct|a struct or union value cannot be converted to a scal
 inlined_later_argument_missing|expected an expression after '++'||static inline __attribute__((always_inline)) int g(int x); int f(int x) { return g(++ ); } static inline __attribute__((always_inline)) int g(int x) { return x + 1; }
 thread_local_automatic|a thread-local object in a function needs static or extern|cc accepts, #5564|int f(void) { _Thread_local int k = 3; return k++; }
 thread_local_automatic_not_constant|initializer element is not a compile-time constant||int f(int* p) { _Thread_local int k = *p; return k; }
-extension_behind_declarator|unexpected '__extension__' after ']'||int f(void) { int a[] __extension__ = { 1, 2 }; return a[0]; }
+extension_behind_declarator|unexpected '=' after '__extension__'||int f(void) { int a[] __extension__ = { 1, 2 }; return a[0]; }
 extension_before_second_declarator|unexpected '__extension__' after ','||int f(void) { int a = 1, __extension__ b = 2; return a + b; }
-extension_for_empty|expected an expression after '__extension__'||int f(int i) { for (__extension__; i < 3; i++) { } return i; }
-extension_for_empty_twice|expected an expression after '__extension__'||int f(int i) { for (__extension__ __extension__; i < 3; i++) { } return i; }
-extension_for_empty_nested|expected an expression after '__extension__'||int f(int i) { if (i) for (__extension__; i < 3; i++) for (__extension__; i < 2; i++) ; return i; }
-extension_for_statement|expected an expression after '__extension__'||int f(int i) { for (__extension__ return 1; i < 3; i++) { } return i; }
+extension_for_empty|unexpected ';' after '__extension__'||int f(int i) { for (__extension__; i < 3; i++) { } return i; }
+extension_for_empty_twice|unexpected ';' after '__extension__'||int f(int i) { for (__extension__ __extension__; i < 3; i++) { } return i; }
+extension_for_empty_nested|unexpected ';' after '__extension__'||int f(int i) { if (i) for (__extension__; i < 3; i++) for (__extension__; i < 2; i++) ; return i; }
+extension_for_statement|unexpected 'return' after '__extension__'||int f(int i) { for (__extension__ return 1; i < 3; i++) { } return i; }
 va_end_without_arguments|a builtin without its arguments|cc accepts, #5564|int f(int x) { return x * __builtin_va_end + 1; }
 fetch_add_without_arguments|a builtin without its arguments|cc accepts, #5564|int f(int x) { return x * __atomic_fetch_add + 1; }
 array_string_with_operator|unexpected '+' after '"..."'||int f(void) { char s[4] = "abc" + 1; return s[0]; }
@@ -468,8 +468,12 @@ label_address_of_expression|expected a label's name after '&&'||void* f(int a) {
 vector_returned_as_struct|a returned value's type is incompatible with the function's structure or vector type||typedef int V __attribute__((vector_size(16))); struct S { int a[4]; }; struct S f(V v) { return v; }
 int128_returned_as_vector|a returned value's type is incompatible with the function's structure or vector type||typedef int V __attribute__((vector_size(16))); V f(__int128 q) { return q; }
 int_returned_as_struct|a returned value's type is incompatible with the function's structure or vector type||struct S { int a; }; struct S f(int a) { return a; }
+cast_to_enum_to_come|a cast to an incomplete type||enum E; int f(void) { return (enum E)1; }
+cast_to_struct_to_come|a cast to an incomplete type||struct S; void f(int a) { (struct S)a; }
+cast_to_union_without_member|a cast to a union that has no member of the operand's type||union U { int a; }; int f(double a) { return ((union U)a).a; }
+sizeof_cast_to_union_without_member|a cast to a union that has no member of the operand's type||union U { int i; }; int f(void) { return sizeof((union U)1.0); }
+generic_cast_to_union_without_member|a cast to a union that has no member of the operand's type||union U { int i; }; int f(double x) { return _Generic((union U)x, union U: 1, default: 2); }
 # Both drivers compile these. B1 refuses the functions (wf_opt_b1_test's refusals), so buster-opt has -O0's code for them.
-cast_to_enum_to_come|*|cc accepts, opt accepts, #5564|enum E; int f(void) { return (enum E)1; }
 cast_to_struct|*|cc accepts, opt accepts, #5564|struct S { int a; }; int f(int a) { return ((struct S)a).a; }
 dot_on_ptr|*|cc accepts, opt accepts, #5564|struct S { int a; }; int f(struct S* s) { return s.a; }
 member_int|*|cc accepts, opt accepts, #5564|int f(int a) { return a.b; }
