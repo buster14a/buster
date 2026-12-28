@@ -17,7 +17,10 @@
 #   hooks AREA TO...              the only areas that hooks may lead to from AREA. From an area without this line none may lead
 #   circle USER OWNER KIND NAME PROGRAM...   a use against the order inside an area, in these programs
 #   hook USER OWNER KIND NAME PROGRAM...     the same between two areas
-#   because TEXT                  why the circles and hooks right behind it are there. Each has a reason
+#   way MODULE AREA...            in these areas only MODULE reaches the system by itself
+#   calls NAME...                 the C library's functions that reach it. An instruction `syscall` does too, and needs no line
+#   past FILE NAME...             functions in FILE that may do it all the same; a * stands for any characters
+#   because TEXT                  why the circles, the hooks and the lines `past` right behind it are there. Each has a reason
 #
 # Of the lines `moves` and `owner` the last one that fits a name counts. A module's own file needs no line for what it keeps.
 
@@ -187,6 +190,23 @@ area app
 module cli         src/buster/compiler/cli.c src/buster/compiler/cli_diagnostic.c src/buster/compiler/cli_manifest.c
 module opt_cli     src/buster/compiler/opt/cli_objrecord.h src/buster/compiler/opt/cli.c src/buster/compiler/opt/cli_record.c
 module entry       src/buster/app/cc.c src/buster/app/opt.c src/buster/app/cxx.c src/buster/app/ld.c src/buster/app/ldc.c
+
+# Only os.h reaches the system, in the base and in the linker (docs/hosts.md, "Past os.h"). What the C library does with it by itself isn't here: threads,
+# streams such as fopen's, malloc, and glob.
+way os base linker
+calls syscall _exit access chdir chmod clock_gettime clock_nanosleep close close_range copy_file_range creat dup dup2 dup3 execv execve execvp faccessat \
+    fallocate fchmod fcntl fdatasync flock fork fstat fstatat fstatfs fstatvfs fsync ftruncate futimens getcwd getegid geteuid getgid getpid getppid \
+    getrandom getrlimit getrusage gettid gettimeofday getuid ioctl kill link linkat lockf lseek lstat madvise memfd_create mincore mkdir mkdirat mlock mmap \
+    mprotect mremap msync munmap nanosleep open openat pipe pipe2 poll posix_fallocate posix_madvise prctl pread pread64 preadv prlimit process_madvise \
+    process_vm_readv pwrite pwrite64 pwritev read readlink readlinkat readv rename renameat rmdir sched_getaffinity sched_setaffinity sched_yield select sendfile \
+    setrlimit sleep socket stat statfs statvfs statx symlink time truncate umask uname unlink unlinkat usleep utimensat vfork wait waitpid write writev
+because the start check writes its message and exits before the program knows that its CPU can run the rest
+past src/buster/cpu.c host_tier_write host_tier_exit
+because the helper shares its caller's thread-local data, so the C library could overwrite the caller's errno
+past src/buster/exit_helper.c lane_exit_syscall lane_exit_clone
+because the daemon stays on Linux
+past src/buster/linker/daemon.c *
+past src/buster/linker/daemon_merged.c *
 
 # No other area may have hooks, and the base never.
 hooks compiler     opt_state cxx_state optimizer cxx

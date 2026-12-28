@@ -151,6 +151,7 @@ struct ModulesTarget
     uint32_t file; // of the table
     uint32_t line;
     ModulesKind kind;
+    const char* call; // the table's name for a function that reaches the system
 };
 
 typedef struct ModulesMacro ModulesMacro;
@@ -246,6 +247,9 @@ struct ModulesWalk
     ModulesRef* refs;
     uint32_t ref_count;
     uint32_t ref_capacity;
+    ModulesRef* calls; // that reach the system
+    uint32_t call_count;
+    uint32_t call_capacity;
     const void** written; // the uses of fields that write, by clang's addresses: a hash table
     uint32_t written_count;
     uint32_t written_mask;
@@ -424,6 +428,16 @@ static ModulesTarget modules_target(ModulesWalk* walk, CXCursor referenced)
         unsigned line = 0u;
         target.file = modules_place(walk, clang_Cursor_isNull(definition) ? referenced : definition, &line);
         target.line = line;
+    }
+    // One that this program has no body of, whoever declares it.
+    if (target.kind == MODULES_FUNCTION && counts && clang_Cursor_isNull(definition))
+    {
+        char* const name = modules_string(clang_getCursorSpelling(referenced));
+        for (uint32_t i = 0u; target.call == NULL && i < walk->table->call_count; i += 1u)
+        {
+            target.call = strcmp(walk->table->calls[i], name) == 0 ? walk->table->calls[i] : NULL;
+        }
+        free(name);
     }
     if (target.file != BUSTER_MODULES_NONE && walk->table->files[target.file].module != BUSTER_MODULES_NONE)
     {
@@ -959,6 +973,37 @@ static bool modules_points(CXCursor declaration, CXCursor named)
     return declares && record.kind == CXType_Record && type.kind == CXType_Pointer && !modules_holds(type, record);
 }
 
+// The instruction that enters the kernel, where a table's line `past` or a message names it.
+#define BUSTER_MODULES_INSTRUCTION "the-instruction-syscall"
+
+static bool modules_enters(const ModulesWalk* walk, CXCursor assembly)
+{
+    CXToken* tokens = NULL;
+    unsigned count = 0u;
+    bool enters = false;
+    clang_tokenize(walk->unit, clang_getCursorExtent(assembly), &tokens, &count);
+    for (unsigned i = 0u; !enters && i < count; i += 1u)
+    {
+        char* const token = modules_string(clang_getTokenSpelling(walk->unit, tokens[i]));
+        enters = token[0] == '"' && (strstr(token, "syscall") != NULL || strstr(token, "sysenter") != NULL || strstr(token, "int $0x80") != NULL);
+        free(token);
+    }
+    clang_disposeTokens(walk->unit, tokens, count);
+    return enters;
+}
+
+static void modules_call(ModulesWalk* walk, CXCursor cursor, const char* name)
+{
+    unsigned line = 0u;
+    const uint32_t user = modules_place(walk, cursor, &line);
+    if (user != BUSTER_MODULES_NONE)
+    {
+        walk->calls = modules_grow(walk->calls, &walk->call_capacity, walk->call_count + 1u, sizeof(ModulesRef));
+        walk->calls[walk->call_count] = (ModulesRef){ .name = name, .file = user, .line = line };
+        walk->call_count += 1u;
+    }
+}
+
 static enum CXChildVisitResult modules_visit(CXCursor cursor, CXCursor parent, CXClientData data)
 {
     ModulesWalk* const walk = data;
@@ -1003,6 +1048,10 @@ static enum CXChildVisitResult modules_visit(CXCursor cursor, CXCursor parent, C
                 walk->expansion_count += 1u;
             }
         }
+        if (target != NULL && target->call != NULL)
+        {
+            modules_call(walk, cursor, target->call);
+        }
         if (target != NULL && target->name != NULL)
         {
             const uint32_t user = modules_place(walk, cursor, &line);
@@ -1015,6 +1064,10 @@ static enum CXChildVisitResult modules_visit(CXCursor cursor, CXCursor parent, C
                 modules_note(walk, user, line, target->kind, target->name, target->file, target->line, marked || made ? MODULES_WRITES : points ? MODULES_POINTS : MODULES_NAMES);
             }
         }
+    }
+    else if ((kind == CXCursor_GCCAsmStmt || kind == CXCursor_MSAsmStmt) && modules_enters(walk, cursor))
+    {
+        modules_call(walk, cursor, BUSTER_MODULES_INSTRUCTION);
     }
     return CXChildVisit_Recurse;
 }
@@ -1281,11 +1334,11 @@ static int modules_ref_order(const void* a, const void* b)
 }
 
 // Writes the files that no line of the table has, for each of the table's whether the program has it, the definitions and
-// declarations, the fields and enumerators, and each use once: ModulesTree reads it.
+// declarations, the fields and enumerators, the calls that reach the system, and each use once: ModulesTree reads it.
 static void modules_write(ModulesWalk* walk)
 {
     qsort(walk->refs, walk->ref_count, sizeof(ModulesRef), modules_ref_order);
-    fprintf(walk->out, "%u %u %u\n", walk->stranger_count, walk->item_count, walk->member_count);
+    fprintf(walk->out, "%u %u %u %u\n", walk->stranger_count, walk->item_count, walk->member_count, walk->call_count);
     for (uint32_t i = 0u; i < walk->stranger_count; i += 1u)
     {
         fprintf(walk->out, "%s\n", walk->strangers[i]);
@@ -1305,6 +1358,11 @@ static void modules_write(ModulesWalk* walk)
     {
         const ModulesRef* const member = &walk->members[i];
         fprintf(walk->out, "%u %u %u %u %s\n", member->target, member->target_line, modules_item_at(walk, member->target, member->target_line), (uint32_t)member->kind, member->name);
+    }
+    for (uint32_t i = 0u; i < walk->call_count; i += 1u)
+    {
+        const ModulesRef* const call = &walk->calls[i];
+        fprintf(walk->out, "%u %u %u %s\n", call->file, call->line, modules_item_at(walk, call->file, call->line), call->name);
     }
     for (uint32_t i = 0u; i < walk->ref_count; i += 1u)
     {
@@ -1384,6 +1442,8 @@ struct ModulesTree
     uint32_t item_count;
     ModulesPlace* members; // fields and enumerators, by what a use of one would say of its definition
     uint32_t member_count;
+    ModulesPlace* calls; // that reach the system
+    uint32_t call_count;
     ModulesPlace* uses;
     uint32_t use_count;
     uint32_t use_capacity;
@@ -1415,10 +1475,11 @@ static ModulesTree modules_tree(const ModulesTable* table, uint32_t program, FIL
     ModulesTree tree = { 0 };
     char name[4096];
     rewind(in);
-    bool good = fscanf(in, "%u %u %u", &tree.stranger_count, &tree.item_count, &tree.member_count) == 3;
+    bool good = fscanf(in, "%u %u %u %u", &tree.stranger_count, &tree.item_count, &tree.member_count, &tree.call_count) == 4;
     tree.strangers = calloc((size_t)tree.stranger_count + 1u, sizeof(char*));
     tree.items = calloc((size_t)tree.item_count + 1u, sizeof(ModulesItem));
     tree.members = calloc((size_t)tree.member_count + 1u, sizeof(ModulesPlace));
+    tree.calls = calloc((size_t)tree.call_count + 1u, sizeof(ModulesPlace));
     for (uint32_t i = 0u; good && i < tree.stranger_count; i += 1u)
     {
         good = fscanf(in, "%4095s", name) == 1;
@@ -1454,6 +1515,13 @@ static ModulesTree modules_tree(const ModulesTable* table, uint32_t program, FIL
         member.kind = (ModulesKind)kind;
         member.name = modules_keep(name);
         tree.members[i] = member;
+    }
+    for (uint32_t i = 0u; good && i < tree.call_count; i += 1u)
+    {
+        ModulesPlace call = { 0 };
+        good = fscanf(in, "%u %u %u %4095s", &call.file, &call.line, &call.item, name) == 4;
+        call.name = modules_keep(name);
+        tree.calls[i] = call;
     }
     int words = 0;
     while (good && words != EOF)
@@ -1520,12 +1588,26 @@ struct ModulesUse
     bool writes;
 };
 
+// A call that reaches the system.
+typedef struct ModulesCall ModulesCall;
+struct ModulesCall
+{
+    uint32_t file;
+    uint32_t line;
+    uint32_t programs;
+    const char* name;
+    const char* item; // the definition around it
+};
+
 typedef struct ModulesUses ModulesUses;
 struct ModulesUses
 {
     ModulesUse* items;
     uint32_t count;
     uint32_t capacity;
+    ModulesCall* calls;
+    uint32_t call_count;
+    uint32_t call_capacity;
     char** strangers; // files that no line of the table has
     uint32_t stranger_count;
     uint32_t stranger_capacity;
@@ -1637,6 +1719,23 @@ static void modules_take(const ModulesTable* table, ModulesUses* uses, const Mod
             (void)modules_module(table, tree, tree->items[i].file, i); // which lines of the table some definition needs
         }
     }
+    for (uint32_t i = 0u; i < tree->call_count; i += 1u)
+    {
+        const ModulesPlace* const call = &tree->calls[i];
+        const char* const item = call->item != BUSTER_MODULES_NONE ? tree->items[call->item].name : "-";
+        uint32_t at = 0u;
+        while (at < uses->call_count && (uses->calls[at].file != call->file || uses->calls[at].line != call->line || strcmp(uses->calls[at].name, call->name) != 0 || strcmp(uses->calls[at].item, item) != 0))
+        {
+            at += 1u;
+        }
+        if (at == uses->call_count)
+        {
+            uses->calls = modules_grow(uses->calls, &uses->call_capacity, uses->call_count + 1u, sizeof(ModulesCall));
+            uses->calls[at] = (ModulesCall){ .file = call->file, .line = call->line, .name = call->name, .item = item };
+            uses->call_count += 1u;
+        }
+        uses->calls[at].programs |= 1u << program;
+    }
     for (uint32_t i = 0u; i < tree->use_count; i += 1u)
     {
         const ModulesPlace* const use = &tree->uses[i];
@@ -1729,6 +1828,7 @@ static ModulesUses modules_uses(const ModulesTable* table, const char* root, Mod
             }
             free(tree.uses);
             free(tree.members);
+            free(tree.calls);
             free(tree.items);
             free(tree.strangers);
             free(tree.included);
@@ -1886,6 +1986,42 @@ static uint32_t modules_judge_includes(const ModulesTable* table, uint32_t* line
     return problems;
 }
 
+// The calls that reach the system past the one module that may, and the exceptions that nothing needs. Returns the number of problems.
+static uint32_t modules_judge_calls(const ModulesTable* table, const ModulesUses* uses, bool whole, bool quiet)
+{
+    uint32_t problems = 0u;
+    for (uint32_t i = 0u; i < uses->call_count; i += 1u)
+    {
+        const ModulesCall* const call = &uses->calls[i];
+        const uint32_t module = table->files[call->file].module;
+        const bool counts = module != BUSTER_MODULES_NONE && module != table->way && ((table->way_areas >> table->modules[module].area) & 1u) != 0u && modules_asked(table, module);
+        bool allowed = !counts;
+        for (uint32_t p = 0u; counts && p < table->past_count; p += 1u)
+        {
+            const bool fits = table->pasts[p].file == call->file && modules_fits(table->pasts[p].pattern, call->item);
+            table->pasts[p].used = table->pasts[p].used || fits;
+            allowed = allowed || fits;
+        }
+        problems += allowed ? 0u : 1u;
+        if (!allowed && !quiet)
+        {
+            fprintf(modules_out, "%s:%u: %s of %s reaches the system by %s, which only %s may, in", table->files[call->file].path, call->line, call->item, table->modules[module].name, call->name,
+                    table->modules[table->way].name);
+            modules_print_programs(table, call->programs);
+            fprintf(modules_out, "\n");
+        }
+    }
+    for (uint32_t p = 0u; whole && p < table->past_count; p += 1u)
+    {
+        if (!table->pasts[p].used && modules_asked(table, table->files[table->pasts[p].file].module))
+        {
+            problems += 1u;
+            fprintf(modules_out, "%s:%u: nothing that %s names reaches the system by itself\n", table->path, table->pasts[p].line, table->pasts[p].pattern);
+        }
+    }
+    return problems;
+}
+
 // How many uses the table doesn't allow, and how many of its lines nothing needs. Prints each, but for `quiet`.
 static uint32_t modules_judge(const ModulesTable* table, const ModulesUses* uses, bool quiet)
 {
@@ -1953,6 +2089,7 @@ static uint32_t modules_judge(const ModulesTable* table, const ModulesUses* uses
         }
     }
     const bool whole = !quiet && wanted + 1u == 1u << table->program_count;
+    problems += modules_judge_calls(table, uses, whole, quiet);
     for (uint32_t f = 0u; whole && f < table->file_count; f += 1u)
     {
         if (!table->files[f].included && modules_asked(table, table->files[f].module))
@@ -3459,9 +3596,29 @@ struct ModulesCase
 // Another use of the module `hooks`, and a line for it.
 #define BUSTER_MODULES_MORE { "hooks.h", "base != 0;", "base != 0 && base_function();" }
 #define BUSTER_MODULES_MORE_HOOK "hook   hooks base   function base_function   one two\n"
+// Only `base` reaches the system, in the area `low`. The other programs' file of the same area declares a function that does.
+#define BUSTER_MODULES_WAY(more) { "modules.txt", BUSTER_MODULES_WHY, "way base low\ncalls getpid syscall\n" more BUSTER_MODULES_WHY }
+#define BUSTER_MODULES_PAST(names) "because it has to\npast first.c " names "\n"
+#define BUSTER_MODULES_DECLARES { "base.h", "#include <stddef.h>\n", "#include <stddef.h>\nint getpid(void);\n" }
+#define BUSTER_MODULES_ASM(text) BUSTER_MODULES_FIRST("1; __asm__ volatile(\"" text "\")")
 
 static const ModulesCase modules_cases[] = {
     { "the program as it is", { { 0 } }, 0u, ", 0 lines #include between them, 0 problems" },
+    // Ways to the system.
+    { "a call that only another module may make", { BUSTER_MODULES_WAY(""), BUSTER_MODULES_DECLARES, BUSTER_MODULES_FIRST("getpid()") }, 1u, "first.c:11: first of first reaches the system by getpid, which only base may, in one two\n" },
+    { "one that it hands on", { BUSTER_MODULES_WAY(""), BUSTER_MODULES_DECLARES, BUSTER_MODULES_FIRST("(getpid != 0)") }, 1u, "first of first reaches the system by getpid, which only base may, in one two\n" },
+    { "one that it declares itself", { BUSTER_MODULES_WAY(""), { "first.c", "// top\n", "int getpid(void);\n" }, BUSTER_MODULES_FIRST("getpid()") }, 1u, "first of first reaches the system by getpid, which only base may, in one two\n" },
+    { "one in one program alone", { BUSTER_MODULES_WAY(""), BUSTER_MODULES_DECLARES, { "first.c", "    // extra\n", "    result += getpid();\n" } }, 1u, "first of first reaches the system by getpid, which only base may, in two\n" },
+    { "one by the module that may", { BUSTER_MODULES_WAY(""), { "base.h", "    return base_table[0];\n", "    int getpid(void);\n    return base_table[0] + getpid();\n" } }, 0u, ", 0 problems" },
+    { "one in another area", { BUSTER_MODULES_WAY(""), BUSTER_MODULES_DECLARES, BUSTER_MODULES_THIRD("getpid()") }, 0u, ", 0 problems" },
+    { "a function of the program with such a name", { BUSTER_MODULES_WAY(""), { "base.h", "#include <stddef.h>\n", "#include <stddef.h>\nstatic int getpid(void)\n{\n    return 1;\n}\n" }, BUSTER_MODULES_FIRST("getpid()") }, 0u, ", 0 problems" },
+    { "a function that may", { BUSTER_MODULES_WAY(BUSTER_MODULES_PAST("first")), BUSTER_MODULES_DECLARES, BUSTER_MODULES_FIRST("getpid()") }, 0u, ", 0 problems" },
+    { "all of a file may", { BUSTER_MODULES_WAY(BUSTER_MODULES_PAST("*")), BUSTER_MODULES_DECLARES, BUSTER_MODULES_FIRST("getpid()") }, 0u, ", 0 problems" },
+    { "another function of the file may", { BUSTER_MODULES_WAY(BUSTER_MODULES_PAST("other")), BUSTER_MODULES_DECLARES, BUSTER_MODULES_FIRST("getpid()") }, 2u, "nothing that other names reaches the system by itself\n" },
+    { "a function that may, and doesn't", { BUSTER_MODULES_WAY(BUSTER_MODULES_PAST("first")) }, 1u, "nothing that first names reaches the system by itself\n" },
+    { "the instruction itself", { BUSTER_MODULES_WAY(""), BUSTER_MODULES_ASM("syscall") }, 1u, "first of first reaches the system by the-instruction-syscall, which only base may, in one two\n" },
+    { "the instruction among others", { BUSTER_MODULES_WAY(""), BUSTER_MODULES_ASM("nop; syscall; nop") }, 1u, "by the-instruction-syscall, which only base may, in one two\n" },
+    { "another instruction", { BUSTER_MODULES_WAY(""), BUSTER_MODULES_ASM("nop") }, 0u, ", 0 problems" },
     // The #include lines count where an area has tests.
     { "a header of a later module", { BUSTER_MODULES_TEST }, 1u, "first.c:3: first includes second.h, whose module comes later or stands apart\n" },
     { "a header of its own, by a longer way", { BUSTER_MODULES_TEST, BUSTER_MODULES_INCLUDE("\"none/../second.h\"") }, 1u, ", 6 lines #include between them, 1 problems" },
@@ -3652,11 +3809,18 @@ static const ModulesCase modules_tables[] = {
     { "a direction into the area itself", { { "modules.txt", BUSTER_MODULES_HOOKS, "hooks part low part\n" } }, 0u, "this area needs no hook to use part" },
     { "two lines of directions for one area", { { "modules.txt", BUSTER_MODULES_HOOKS, BUSTER_MODULES_HOOKS "hooks part high\n" } }, 0u, "there is such a line already for part" },
     { "an area twice", { { "modules.txt", "area high apart part", "area part" } }, 0u, "the area part is there twice" },
+    { "a second way", { BUSTER_MODULES_WAY("way first low\n") }, 0u, "can't read this line" },
+    { "a way by a module that isn't there", { { "modules.txt", BUSTER_MODULES_WHY, "way basis low\ncalls getpid\n" BUSTER_MODULES_WHY } }, 0u, "there is no module basis" },
+    { "a way in an area that isn't there", { { "modules.txt", BUSTER_MODULES_WHY, "way base lower\ncalls getpid\n" BUSTER_MODULES_WHY } }, 0u, "there is no area lower" },
+    { "a way without calls", { { "modules.txt", BUSTER_MODULES_WHY, "way base low\n" BUSTER_MODULES_WHY } }, 0u, "`way`, `calls` and `past` belong together, and one of them is missing" },
+    { "calls without a way", { { "modules.txt", BUSTER_MODULES_WHY, "calls getpid\n" BUSTER_MODULES_WHY } }, 0u, "`way`, `calls` and `past` belong together, and one of them is missing" },
+    { "an exception without a reason", { BUSTER_MODULES_WAY("past first.c first\n") }, 0u, "no line `because` in front of this one says why first.c may do that" },
+    { "an exception in a file that isn't there", { BUSTER_MODULES_WAY("because it has to\npast fourth.c first\n") }, 0u, "no module has the file fourth.c" },
     { "a circle without a reason", { { "modules.txt", BUSTER_MODULES_WHY, "" } }, 0u, "no line `because` in front of this one says why it is there" },
     { "a hook without a reason", { { "modules.txt", BUSTER_MODULES_WHY_HOOK, "hooks high part\n" } }, 0u, "no line `because` in front of this one says why it is there" },
     { "a reason twice", { { "modules.txt", BUSTER_MODULES_WHY_HOOK, BUSTER_MODULES_WHY } }, 0u, "this reason is there already, in line 27" },
-    { "a reason for nothing", { { "modules.txt", BUSTER_MODULES_WHY, "because nobody uses it\n" BUSTER_MODULES_WHY } }, 0u, "modules.txt:27: this reason stands in front of no circle and no hook" },
-    { "a reason at the end", { { "modules.txt", BUSTER_MODULES_HOOK, BUSTER_MODULES_HOOK "because it is the last line\n" } }, 0u, "modules.txt:31: this reason stands in front of no circle and no hook" },
+    { "a reason for nothing", { { "modules.txt", BUSTER_MODULES_WHY, "because nobody uses it\n" BUSTER_MODULES_WHY } }, 0u, "modules.txt:27: this reason stands in front of no circle, no hook and no line `past`" },
+    { "a reason at the end", { { "modules.txt", BUSTER_MODULES_HOOK, BUSTER_MODULES_HOOK "because it is the last line\n" } }, 0u, "modules.txt:31: this reason stands in front of no circle, no hook and no line `past`" },
     { "a reason without words", { { "modules.txt", BUSTER_MODULES_WHY, "because\n" } }, 0u, "can't read this line" },
     { "a test of a module that isn't there", { { "modules.txt", BUSTER_MODULES_HOOK, BUSTER_MODULES_HOOK "test basis base_test.c\n" } }, 0u, "modules.txt:31: there is no module basis" },
     { "a test without a file", { { "modules.txt", BUSTER_MODULES_HOOK, BUSTER_MODULES_HOOK "test base\n" } }, 0u, "modules.txt:31: can't read this line" },
