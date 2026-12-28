@@ -273,6 +273,8 @@ Part of [the wavefront guide](wavefront.md).
   `_Generic` and `va_arg`. Then the scalars that may stand beside a vector. `vector_large.c`: vectors of 128, 256 and 4,096 bytes in every
   operator, in calls, and as aligned objects and members. Each prints the size, the alignment or a hash of the lanes, so that a
   scalar in a vector's place shows.
+- `complex_to_scalar.c` ([#5573](https://github.com/buster14a/buster/issues/5573)): complex values of three types where 14 real types stand
+  without a cast, in initializers, assignments and arguments. Calls and members of at most `int`'s size took the bytes of the object.
 - `types.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 186 values that depend on a type which has a row or on a
   rule about two types: enums that a pointer, a member, a parameter or a typedef names before their bodies, in functions that
   stand before, between and after two of those and are read at once, when something names them or in their caller; typedefs' alignments of one byte and more, in structs, arrays and `_Alignof`; vectors past the
