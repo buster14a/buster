@@ -14944,9 +14944,11 @@ static bool wf_pp_pop_include_cold(WfEngine* eng)
             // The file ends inside a conditional it opened (#5294); failing first keeps its recording from committing.
             wf_fail_cold(eng, "unterminated conditional directive");
         }
+        bool whole = false; // the header was read from its first line on
         if (eng->hdr_pool != NULL && eng->hdr_pool->rec_depth > 0u &&
             eng->hdr_pool->rec_stack[eng->hdr_pool->rec_depth - 1u].inc_depth == eng->inc_depth)
         {
+            whole = eng->dm_on && !eng->hdr_pool->rec_stack[eng->hdr_pool->rec_depth - 1u].part;
             wf_hdr_rec_finish_cold(eng);
         }
         const WfIncFrame* const pop_fr = &eng->inc_stack[eng->inc_depth];
@@ -14960,6 +14962,19 @@ static bool wf_pp_pop_include_cold(WfEngine* eng)
             if (!pce->guard_checked && pce->guard_endif_pos == 0u)
             {
                 pce->guard_endif_pos = UINT32_MAX;
+            }
+            if (whole && pce->vfs_idx >= 0 && !eng->vfs_entries[wf_vfs_base_vidx(&eng->vfs_entries[pce->vfs_idx])].guard_checked)
+            {
+                // Where its last #endif is says whether it has an include guard, without a second look at the text.
+                WfVfsEntry* const ve = &eng->vfs_entries[wf_vfs_base_vidx(&eng->vfs_entries[pce->vfs_idx])];
+                const uint32_t gep = pce->guard_endif_pos;
+                uint32_t goff = 0u;
+                uint32_t after_def = 0u;
+                uint32_t glen = gep != UINT32_MAX ? wf_pp_detect_guard_prefix_cold(eng->src, pce->src_start, pce->src_end, &goff, &after_def) : 0u;
+                glen = glen > 0u && glen < 65535u && gep >= after_def && wf_guard_skip_ws_cmt(eng->src, gep, pce->src_end) >= pce->src_end ? glen : 0u;
+                ve->guard_checked = true;
+                ve->guard_off = glen > 0u ? goff : 0u;
+                ve->guard_len = (uint16_t)glen;
             }
         }
         eng->inc_depth -= 1u;

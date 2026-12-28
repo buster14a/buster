@@ -856,6 +856,7 @@ struct WfDmScan
     const uint8_t* k;
     const uint32_t* d;
     WfEngine* eng;
+    const uint64_t* brk; // the brackets among the segment's tokens
     uint32_t item;
     uint32_t base_n;     // words of the segment's typedef names from others, from the first free one in words on
     uint32_t tdefs[64];  // typedef names that it declares
@@ -864,29 +865,31 @@ struct WfDmScan
     bool marks;          // an attribute or an assembler name of the item belongs to its symbol
 };
 
-static inline uint32_t wf_dm_group_end(const uint8_t* k, uint32_t p, uint32_t e)
+// The first set bit of bits from p on, or n.
+static inline uint32_t wf_dm_next_bit(const uint64_t* bits, uint32_t p, uint32_t n)
 {
-    // p is at an opening bracket; returns the place after the one that closes it, or e.
-    uint32_t depth = 0u;
-    uint32_t r = e;
-    for (uint32_t j = p; j < e && r == e; j += 1u)
+    uint32_t w = p >> 6;
+    uint64_t m = p < n ? bits[w] & (~UINT64_C(0) << (p & 63u)) : 0u;
+    while (m == 0u && (w << 6) + 64u < n)
     {
-        const uint8_t t = k[j];
-        if (t == WF_TOK_LPAREN || t == WF_TOK_LBRACE || t == WF_TOK_LBRACKET)
-        {
-            depth += 1u;
-        }
-        else if (t == WF_TOK_RPAREN || t == WF_TOK_RBRACE || t == WF_TOK_RBRACKET)
-        {
-            depth -= 1u;
-            if (depth == 0u)
-            {
-                r = j + 1u;
-                break;
-            }
-        }
+        w += 1u;
+        m = bits[w];
     }
-    return r;
+    const uint32_t r = m != 0u ? (w << 6) + (uint32_t)__builtin_ctzll(m) : n;
+    return r < n ? r : n;
+}
+
+static inline uint32_t wf_dm_group_end(const uint8_t* k, const uint64_t* brk, uint32_t p, uint32_t e)
+{
+    // p is at an opening bracket; returns the place after the one that closes it, or e. Opening kinds are even.
+    uint32_t depth = 1u;
+    uint32_t j = p;
+    while (depth != 0u && j < e)
+    {
+        j = wf_dm_next_bit(brk, j + 1u, e);
+        depth += j < e ? ((k[j] & 1u) == 0u ? 1u : UINT32_MAX) : 0u;
+    }
+    return j < e ? j + 1u : e;
 }
 
 BUSTER_WF_COLD
@@ -957,7 +960,7 @@ static uint32_t wf_dm_attribute_cold(WfDmScan* s, uint32_t p, uint32_t e)
     uint32_t r = p;
     if (p < e && s->k[p] == WF_TOK_LPAREN)
     {
-        r = wf_dm_group_end(s->k, p, e);
+        r = wf_dm_group_end(s->k, s->brk, p, e);
         for (uint32_t j = p; j < r; j += 1u)
         {
             if (s->k[j] == WF_TOK_IDENT)
@@ -1025,7 +1028,7 @@ static void wf_dm_tags_cold(WfDmScan* s, uint32_t p, uint32_t e)
             }
             if (defines && t == WF_TOK_KW_ENUM)
             {
-                const uint32_t end = wf_dm_group_end(k, q, e);
+                const uint32_t end = wf_dm_group_end(k, s->brk, q, e);
                 uint32_t depth = 0u;
                 bool at = true;
                 for (uint32_t c = q + 1u; c + 1u < end; c += 1u)
@@ -1097,7 +1100,7 @@ static bool wf_dm_item_cold(WfDmScan* s, uint32_t i, uint32_t e, bool body)
         else if (t == WF_TOK_KW_TYPEOF && p + 1u < e && k[p + 1u] == WF_TOK_LPAREN)
         {
             typed = true;
-            p = wf_dm_group_end(k, p + 1u, e);
+            p = wf_dm_group_end(k, s->brk, p + 1u, e);
         }
         else if (t == WF_TOK_KW_STRUCT || t == WF_TOK_KW_UNION || t == WF_TOK_KW_ENUM)
         {
@@ -1115,7 +1118,7 @@ static bool wf_dm_item_cold(WfDmScan* s, uint32_t i, uint32_t e, bool body)
             if (p < e && k[p] == WF_TOK_LBRACE)
             {
                 tag_defined = true;
-                p = wf_dm_group_end(k, p, e);
+                p = wf_dm_group_end(k, s->brk, p, e);
             }
         }
         else if (t == WF_TOK_IDENT && !typed)
@@ -1198,13 +1201,13 @@ static bool wf_dm_item_cold(WfDmScan* s, uint32_t i, uint32_t e, bool body)
                 {
                     // Only a static inline function emits nothing when nothing calls it, whatever else declares it.
                     s->ok = body && is_fn && is_inline && is_static;
-                    p = wf_dm_group_end(k, p, e);
+                    p = wf_dm_group_end(k, s->brk, p, e);
                     s->ok = s->ok && p == e;
                     done = true;
                 }
                 else if (t == WF_TOK_LPAREN || t == WF_TOK_LBRACKET)
                 {
-                    p = wf_dm_group_end(k, p, e);
+                    p = wf_dm_group_end(k, s->brk, p, e);
                 }
                 else if (t == WF_TOK_KW_ATTRIBUTE)
                 {
@@ -1213,7 +1216,7 @@ static bool wf_dm_item_cold(WfDmScan* s, uint32_t i, uint32_t e, bool body)
                 else if (t == WF_TOK_KW_ASM && p + 1u < e && k[p + 1u] == WF_TOK_LPAREN)
                 {
                     s->marks = true;
-                    p = wf_dm_group_end(k, p + 1u, e);
+                    p = wf_dm_group_end(k, s->brk, p + 1u, e);
                 }
                 else if (t == WF_TOK_COMMA)
                 {
@@ -1248,68 +1251,64 @@ static bool wf_dm_item_cold(WfDmScan* s, uint32_t i, uint32_t e, bool body)
     return s->ok;
 }
 
-// The end of the item that starts at i: after its `;`, or after its body's `}`. 0 when it does not end before n.
+// The end of the item that starts at i: after its `;`, or after its body's `}`. 0 when it does not end before n. stops
+// are the tokens that matter: brackets, `;`, `=` and the keywords of tags.
 BUSTER_WF_COLD
-static uint32_t wf_dm_item_end_cold(const uint8_t* k, uint32_t i, uint32_t n, bool* out_body)
+static uint32_t wf_dm_item_end_cold(const uint8_t* k, const uint64_t* brk, const uint64_t* stops, uint32_t i, uint32_t n, bool* out_body)
 {
     uint32_t end = 0u;
-    bool tag = false;  // after `struct`, `union` or `enum` and its attributes and tag: a brace opens its members
     bool init = false;
     bool stop = false;
+    uint32_t tag = UINT32_MAX; // the last `struct`, `union` or `enum`
     *out_body = false;
     uint32_t j = i;
-    while (!stop && j < n)
+    while (!stop)
     {
-        const uint8_t t = k[j];
+        j = wf_dm_next_bit(stops, j, n);
+        const uint8_t t = j < n ? k[j] : (uint8_t)WF_TOK_EOF;
         if (t == WF_TOK_SEMI)
         {
             end = j + 1u;
             stop = true;
         }
+        else if (t == WF_TOK_LPAREN || t == WF_TOK_LBRACKET)
+        {
+            // An attribute group between `struct` and its tag leaves a brace the member list.
+            const uint32_t g = wf_dm_group_end(k, brk, j, n);
+            tag = tag != UINT32_MAX && k[j - 1u] == WF_TOK_KW_ATTRIBUTE ? tag + (g - j) + 1u : UINT32_MAX;
+            j = g;
+        }
         else if (t == WF_TOK_LBRACE)
         {
-            const uint32_t g = wf_dm_group_end(k, j, n);
-            const bool closed = k[g - 1u] == WF_TOK_RBRACE;
-            if (!closed || j == i)
+            const uint32_t g = wf_dm_group_end(k, brk, j, n);
+            // Members follow the keyword at once, or its tag.
+            const bool members = tag != UINT32_MAX && (j == tag + 1u || (j == tag + 2u && k[j - 1u] == WF_TOK_IDENT));
+            if (k[g - 1u] != WF_TOK_RBRACE || j == i)
             {
                 stop = true;
             }
-            else if (!tag && !init)
+            else if (!members && !init)
             {
                 *out_body = true;
                 end = g;
                 stop = true;
             }
             j = g;
-            tag = false;
+            tag = UINT32_MAX;
         }
-        else if (t == WF_TOK_LPAREN || t == WF_TOK_LBRACKET)
+        else if (t == WF_TOK_ASSIGN)
         {
-            // An attribute group between `struct` and its tag leaves the brace a member list.
-            tag = tag && j > i && k[j - 1u] == WF_TOK_KW_ATTRIBUTE;
-            j = wf_dm_group_end(k, j, n);
+            init = true;
+            j += 1u;
         }
-        else if (t == WF_TOK_RPAREN || t == WF_TOK_RBRACKET || t == WF_TOK_RBRACE)
+        else if (t == WF_TOK_KW_STRUCT || t == WF_TOK_KW_UNION || t == WF_TOK_KW_ENUM)
         {
-            stop = true;
+            tag = j;
+            j += 1u;
         }
         else
         {
-            if (t == WF_TOK_KW_STRUCT || t == WF_TOK_KW_UNION || t == WF_TOK_KW_ENUM)
-            {
-                tag = true;
-            }
-            else if (t == WF_TOK_ASSIGN)
-            {
-                init = true;
-                tag = false;
-            }
-            else if (t != WF_TOK_KW_ATTRIBUTE && !(t == WF_TOK_IDENT && tag && (k[j - 1u] == WF_TOK_KW_STRUCT || k[j - 1u] == WF_TOK_KW_UNION ||
-                                                                                 k[j - 1u] == WF_TOK_KW_ENUM || k[j - 1u] == WF_TOK_RPAREN)))
-            {
-                tag = false;
-            }
-            j += 1u;
+            stop = true; // a closing bracket that nothing opened, or the end
         }
     }
     return end;
@@ -1330,18 +1329,28 @@ static uint32_t wf_dm_index_seg_cold(WfEngine* eng, WfDemand* dm, uint32_t var, 
         const uint32_t n = b - a;
         const uint32_t seg = dm->seg_count;
         const uint32_t item0 = dm->item_count;
-        bool lazy = true;
-        for (uint32_t j = 0u; j < n; j += 1u)
+        bool lazy = n <= BUSTER_WF_HR_REC_MAX_TOKS;
+        uint64_t brk[BUSTER_WF_HR_REC_MAX_TOKS / 64u + 2u];
+        uint64_t stops[BUSTER_WF_HR_REC_MAX_TOKS / 64u + 2u];
+        for (uint32_t j = 0u; j < n && lazy; j += 64u)
         {
-            lazy = lazy && k[j] < WF_TOK_MACRO_IDENT; // no pragma among the tokens
+            const uint32_t r = n - j;
+            const __mmask64 in = r >= 64u ? ~(__mmask64)0 : (__mmask64)((UINT64_C(1) << r) - 1u);
+            const __m512i v = _mm512_maskz_loadu_epi8(in, (const void*)(k + j));
+            // The six brackets are the kinds 16 to 21, then comes `;`. A pragma among the tokens keeps them all.
+            const uint64_t m = (uint64_t)_mm512_mask_cmplt_epu8_mask(in, _mm512_sub_epi8(v, _mm512_set1_epi8((char)WF_TOK_LPAREN)), _mm512_set1_epi8(6));
+            brk[j >> 6] = m;
+            stops[j >> 6] = m | (uint64_t)(_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8((char)WF_TOK_SEMI)) | _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8((char)WF_TOK_ASSIGN))) |
+                            (uint64_t)_mm512_mask_cmplt_epu8_mask(in, _mm512_sub_epi8(v, _mm512_set1_epi8((char)WF_TOK_KW_STRUCT)), _mm512_set1_epi8(3));
+            lazy = _mm512_cmpge_epu8_mask(v, _mm512_set1_epi8((char)WF_TOK_MACRO_IDENT)) == 0u;
         }
         uint32_t i = 0u;
-        WfDmScan s = { .dm = dm, .k = k, .d = d, .eng = eng };
+        WfDmScan s = { .dm = dm, .k = k, .d = d, .eng = eng, .brk = brk };
         dm->def_no += 1u;
         while (lazy && i < n)
         {
             bool body = false;
-            const uint32_t e = wf_dm_item_end_cold(k, i, n, &body);
+            const uint32_t e = wf_dm_item_end_cold(k, brk, stops, i, n, &body);
             lazy = e != 0u && dm->item_count < BUSTER_WF_DM_MAX_ITEMS && e - i <= UINT16_MAX;
             if (lazy && e > i + 1u)
             {
@@ -1877,36 +1886,33 @@ BUSTER_WF_WARM_FE
 static void wf_dm_new_names_cold(WfEngine* eng)
 {
     WfDemand* const dm = eng->dm;
-    static const char* const wf_dm_quoting[] = { "alias", "ifunc", "weakref", "cleanup" };
+    if (dm->named == 0u)
+    {
+        static const char* const wf_dm_quoting[] = { "alias", "__alias__", "ifunc", "__ifunc__", "weakref", "__weakref__" };
+        for (uint32_t a = 0u; a < sizeof(wf_dm_quoting) / sizeof(wf_dm_quoting[0]); a += 1u)
+        {
+            const uint32_t id = wf_intern_one(eng, (const uint8_t*)wf_dm_quoting[a], (uint32_t)strlen(wf_dm_quoting[a]), NULL);
+            dm->has[id >> 6] |= UINT64_C(1) << (id & 63u);
+        }
+    }
     const uint32_t end = eng->ident_count;
     for (uint32_t id = dm->named + 1u; id <= end; id += 1u)
     {
+        // Every spelling has eight readable bytes: the string pool and the source are padded.
+        uint64_t head8;
         const uint8_t* const p = wf_ident_ptr(eng, id);
+        memcpy(&head8, p, 8u);
         const uint32_t n = (uint32_t)eng->ident_str_len[id];
-        if (n > 10u && p[0] == '_' && p[2] == 'b' && memcmp(p, "__builtin_", 10u) == 0)
+        if (BUSTER_UNLIKELY(head8 == UINT64_C(0x69746c6975625f5f) && n > 10u && p[8] == 'n' && p[9] == '_' && dm->head[id] == 0u && dm->ref_count + 1u < BUSTER_WF_DM_MAX_REFS))
         {
-            if (dm->head[id] == 0u && dm->ref_count + 1u < BUSTER_WF_DM_MAX_REFS)
-            {
-                char name[256];
-                const uint32_t len = n - 10u < sizeof(name) ? n - 10u : (uint32_t)sizeof(name);
-                memcpy(name, p + 10u, len);
-                const uint32_t to = wf_intern_one(eng, (const uint8_t*)name, len, NULL);
-                dm->refs[dm->ref_count] = (WfDmRef){ .item = to, .next = UINT32_MAX };
-                dm->head[id] = dm->ref_count;
-                dm->ref_count += 1u;
-                dm->has[id >> 6] |= UINT64_C(1) << (id & 63u);
-            }
-        }
-        else if (n >= 5u && n <= 11u)
-        {
-            const uint32_t q = p[0] == '_' && p[1] == '_' && n > 8u && p[n - 1u] == '_' && p[n - 2u] == '_' ? 2u : 0u;
-            for (uint32_t a = 0u; a < sizeof(wf_dm_quoting) / sizeof(wf_dm_quoting[0]); a += 1u)
-            {
-                if (strlen(wf_dm_quoting[a]) == n - 2u * q && memcmp(wf_dm_quoting[a], p + q, n - 2u * q) == 0)
-                {
-                    dm->has[id >> 6] |= UINT64_C(1) << (id & 63u);
-                }
-            }
+            char name[256];
+            const uint32_t len = n - 10u < sizeof(name) ? n - 10u : (uint32_t)sizeof(name);
+            memcpy(name, p + 10u, len);
+            const uint32_t to = wf_intern_one(eng, (const uint8_t*)name, len, NULL);
+            dm->refs[dm->ref_count] = (WfDmRef){ .item = to, .next = UINT32_MAX };
+            dm->head[id] = dm->ref_count;
+            dm->ref_count += 1u;
+            dm->has[id >> 6] |= UINT64_C(1) << (id & 63u);
         }
     }
     dm->named = end;
