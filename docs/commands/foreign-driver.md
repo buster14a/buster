@@ -204,7 +204,8 @@ requirements. [Command index](README.md).
   phases.
   With `--version-script`, the conversion compiles the patterns once and each lane records the winning
   rule for its names (#6372). Visibility, version assignment and export collection share that decision.
-  A `.symver` definition is decided by its own version's node instead (#6408). The [pattern matcher](../linker-suite.md#version-script-patterns)
+  A `.symver` definition's visibility follows its own version's node instead (#6408), and an executable exports it only if
+  this decision or another option exports its name. The [pattern matcher](../linker-suite.md#version-script-patterns)
   uses the linker's name table for exact names and scans for required substrings 64 bytes at a time.
   [The command contract](../../docs/foreign-driver.md) has the details. Its tests
   (`tests/linker/driver*.c`, `tests/linker/copy.c`, `tests/linker/bounds.c`)
