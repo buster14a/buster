@@ -775,6 +775,29 @@ Use the normal release binary for all measurements.
 | `harbor1` | 103.378 | 462.666 | 127.617 | 159.049 |
 | `harbor2` | 102.796 | 461.232 | 127.297 | 158.562 |
 
+On the 9700X, 24 reversed and rotated rounds of four executables
+(`main`, `crest1`, `harbor1`, `harbor2`) gave these development results.
+The times and instruction counts below are separate raw medians. The
+speedup uses within-pair wall-time ratios. Brackets give the bootstrap
+interval over twelve pairs, conditional on this machine and placement.
+The instruction medians use 16 separate eight-arm counter rounds.
+
+| Project | Pin ms | `harbor2` ms | Paired speedup | Pin M user insns | `harbor2` M user insns |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| SQLite | 9.188 | 9.095 | 1.0110 [1.0068, 1.0117] | 106.337 | 103.538 |
+| Lua | 25.739 | 24.703 | 1.0413 [1.0397, 1.0431] | 188.922 | 177.505 |
+| musl | 306.110 | 278.840 | 1.0978 [1.0966, 1.0985] | 1777.313 | 1451.558 |
+| c-testsuite | 31.757 | 29.935 | 1.0595 [1.0579, 1.0627] | 125.114 | 107.570 |
+| RAD Debugger | 36.055 | 35.565 | 1.0135 [1.0131, 1.0150] | 502.936 | 461.382 |
+| radbin | 10.122 | 10.057 | 1.0077 [1.0032, 1.0121] | 129.782 | 127.946 |
+| lnk | 13.008 | 12.937 | 1.0072 [1.0026, 1.0092] | 161.656 | 159.227 |
+
+With the same reference, `harbor1` gave 1.0066, 1.0402, 1.0956,
+1.0619, 1.0132, 1.0078 and 1.0067. The incremental evidence for
+operand masks is concentrated in SQLite. In particular, RAD user
+instructions fell 8.3% overall but user cycles only fell 2.2% and
+kernel cycles barely moved. The lower IPC consumes most of the saving.
+
 ## Charge instructions to the expression that spent them
 
 I instrumented the entry and return of the production reference's
@@ -899,3 +922,66 @@ with 7.804 M in paths, 5.855 M in joins, 1.387 M in dispatch and
 2.19 M more at entry. The gain is too small to justify another
 representation of expression syntax while the rest of the walker and
 micro-op emission still run.
+
+## Transpose the name table while reading it
+
+The short-name dictionary has four full 64-bit spellings and four
+payloads in each line. Keep all eight bytes of the key, including
+padding. Hash collisions, table growth and dynamic macros still go
+through the original resolver.
+
+* `stamp1` loads a whole row and moves the match bits over to the
+  payload half before compression. This saved 203 K SQLite loads but
+  left instructions essentially flat.
+* `stamp2` searches eight independent rows per vector. The loads for
+  later ways are masked by the misses so far. The last gather brings
+  back the eight results. Only hits get to scatter IDs. `stamp8`
+  issues the four ways independently. A slot number is the sum of
+  predicates for odd ways and twice the predicates for high ways.
+* `stamp3` carries a compact vector of lengths and one target bit per
+  token out of classification. It can expand the kinds directly
+  into the original positions. Resolved misses and the tail already
+  have kinds, so their replies are zero and skipped. `stamp4` uses
+  independent loads in this version.
+* `stamp5` replaces **all** the indices with the column of selected
+  source offsets and the original selection masks. Each offset becomes
+  a resolved ID in place. On a miss, walk the group populations in
+  order, deposit a bit at the corresponding rank and select the token
+  number with a trailing-zero count. Expand both IDs and kinds through
+  the saved masks. Neither output needs scatter.
+* `stamp6` takes the same stream but transposes pairs of rows into
+  keys and payloads in registers. Mask off every non-match. At most one
+  way per key has a result. Two stages of shuffles and OR now produce
+  eight answers. Pairing keys 0 and 2, 1 and 3, 4 and 6, 5 and 7 makes
+  the last shuffle produce them in order. `stamp7` tests this
+  reduction with the original 16-bit index stream.
+
+Lookup never creates a symbol speculatively. Every set of simultaneous
+misses resolves from low to high, including repeated uses of a new
+name. Recompute the set at each such step because a previous insertion
+may have doubled the dictionary and unmapped its old storage. Hits
+retain their payload across growth and promotion. A dynamic line
+mark in a key prevents an early hit. The batch-persistent path with
+macros retains its own kind handling.
+
+| Traced user instructions (M) | SQLite | RAD Debugger |
+| --- | ---: | ---: |
+| Pin | 105.560 | 502.484 |
+| `stamp1` | 105.564 | 502.490 |
+| `stamp2` | 102.926 | 497.597 |
+| `stamp3` | 102.826 | 497.687 |
+| `stamp4` | 103.013 | 498.034 |
+| `stamp5` | 103.702 | 499.903 |
+| `stamp6` | 104.079 | 500.622 |
+| `stamp7` | 103.450 | 498.568 |
+| `stamp8` | 103.111 | 497.939 |
+
+All matched the 1,593 objects and diagnostic streams. For the register
+transpose and stream together, a further 8,192 generated units used
+sets of 48 distinct eight-byte names sharing the top eleven bits of
+their bucket index. Cases included dictionary growth, repeated uses,
+macro redefinitions, pastes and line directives. All agreed, including
+630 diagnosed cases. Another 16,384 identifier cases and 1,024 large
+tile cases agreed with 3,711 and 439 diagnosed respectively. Gathers
+and scatters each count as one instruction in this trace. The native
+counters are the critical comparison.

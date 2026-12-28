@@ -3111,43 +3111,107 @@ static void wf_intern_t1s_miss_ctx(
     wf_intern_t1s_miss_body(ctx->eng, ctx->seg_base, idx, src_off, k, sidx);
 }
 
-// 4-way SoA T1S batch interner for 1..8B identifiers.
+// A stream entry starts as a source offset and ends as a symbol ID.
+// Misses find their original token by selecting a bit in the masks.
+// Both the masks and the misses are consumed in order, even after growth.
 BUSTER_WF_HOT_FE
-static void wf_intern_batch_t1s_4w(WfEngine* restrict eng, uint32_t seg_base, const uint16_t* restrict idxs, uint32_t count)
+static void wf_intern_batch_t1s_4w(WfEngine* restrict eng, uint32_t seg_base,
+                                    uint32_t count, uint32_t blk_start, uint32_t blk_end)
 {
-    WfTile* const restrict tile = eng->tile;
-    uint8_t* const restrict kinds = tile->kind + seg_base;
-    const uint8_t* const restrict lens = tile->tok_len + seg_base;
-    uint32_t* const restrict datas = tile->data + seg_base;
-    const uint8_t* const restrict src = eng->src;
-
+    WfTile* const tile = eng->tile;
+    uint8_t* const kinds = tile->kind;
+    uint32_t* const datas = tile->data;
+    const uint8_t* const src = eng->src;
+    const uint8_t* const sizes = tile->short_stream.sizes;
+    const uint64_t* const targets = tile->short_stream.targets;
+    uint32_t* const words = tile->intern_short_words;
+    uint8_t* const replies = (uint8_t*)tile->intern_int1_idxs;
     WfT1sMissCtx ctx = { eng, seg_base, 0u, count };
     const WfT1Set8* t1s_sets = eng->t1s_sets;
     uint32_t rsh = 64u - eng->t1s_shift;
-    const uint16_t* p = idxs;
-    const uint16_t* const pe = idxs + count;
-#pragma clang loop vectorize(disable) unroll(disable)
-    for (; p < pe; p += 1u)
+    uint32_t first = 0u;
+    uint32_t group = blk_start & ~63u;
+    const uint32_t groups = BUSTER_WF_INTERN_BLK / 64u;
+    const __m512i multiplier = _mm512_set1_epi64((long long)UINT64_C(0x9e3779b97f4a7c15));
+    const __m512i ones = _mm512_set1_epi64(-1LL);
+    for (uint32_t p = 0u; p < count; p += 8u)
     {
-        const uint32_t idx = *p;
-        const uint32_t o = datas[idx];
-        const uint64_t k = wf_load_key8_src(src + o, lens[idx]);
-        const uint32_t sidx = (uint32_t)((k * UINT64_C(0x9e3779b97f4a7c15)) >> rsh);
-        const WfT1Set8* const st = t1s_sets + sidx;
-        const __mmask8 m = _mm256_cmpeq_epi64_mask(_mm256_load_si256((const __m256i*)st->k),
-                                                   _mm256_set1_epi64x((long long)k));
-        if (BUSTER_LIKELY(m != 0u))
+        const __mmask8 live = (__mmask8)_bzhi_u32(255u, (count - p < 8u) ? count - p : 8u);
+        const __m256i off = _mm256_maskz_load_epi32(live, words + p);
+        const __m256i ls = _mm256_cvtepu8_epi32(_mm_loadl_epi64((const __m128i*)(sizes + p)));
+        const __m512i raw = _mm512_i64gather_epi64(_mm512_cvtepu32_epi64(off), src, 1);
+        const __m256i bits = _mm256_slli_epi32(ls, 3);
+        const __m512i keys = _mm512_andnot_si512(_mm512_sllv_epi64(ones, _mm512_cvtepu32_epi64(bits)), raw);
+        const __m512i hash = _mm512_mullo_epi64(keys, multiplier);
+        const __m512i home = _mm512_srl_epi64(hash, _mm_cvtsi32_si128((int)rsh));
+        // Load one complete 64-byte row per key and fold four ways
+        // down to one result. Pair 0 with 2, 1 with 3, 4 with 6, 5 with 7
+        // to leave the last two shuffles in input order.
+        uint32_t offsets[8];
+        _mm256_storeu_si256((__m256i*)offsets, _mm256_slli_epi32(_mm512_cvtepi64_epi32(home), 6));
+        __m512i pair[4];
+#pragma clang loop unroll(full)
+        for (uint32_t j = 0u; j < 4u; j += 1u)
         {
-            const __m256i vdk = _mm256_maskz_compress_epi64(m, _mm256_load_si256((const __m256i*)st->dk));
-            const uint64_t dk = (uint64_t)_mm_cvtsi128_si64(_mm256_castsi256_si128(vdk));
-            datas[idx] = (uint32_t)dk;
-            kinds[idx] = (uint8_t)(dk >> 32);
+            const uint32_t a = (j & 1u) + ((j & 2u) << 1);
+            const uint32_t b = a + 2u;
+            const __m512i ai = _mm512_setr_epi64(a, a, a, a, b, b, b, b);
+            const __m512i broadcast = _mm512_permutexvar_epi64(ai, keys);
+            const uint8_t* const rows = (const uint8_t*)t1s_sets;
+            const __m512i left = _mm512_load_si512(rows + (uint32_t)offsets[a]);
+            const __m512i right = _mm512_load_si512(rows + (uint32_t)offsets[b]);
+            const __m512i both = _mm512_shuffle_i64x2(left, right, 0x44);
+            const __mmask8 hits = _mm512_cmpeq_epi64_mask(broadcast, both);
+            pair[j] = _mm512_maskz_shuffle_i64x2(hits, left, right, 0xee);
         }
-        else
+        const __m512i lo = _mm512_or_si512(_mm512_unpacklo_epi64(pair[0], pair[1]),
+                                           _mm512_unpackhi_epi64(pair[0], pair[1]));
+        const __m512i hi = _mm512_or_si512(_mm512_unpacklo_epi64(pair[2], pair[3]),
+                                           _mm512_unpackhi_epi64(pair[2], pair[3]));
+        const __m512i result = _mm512_or_si512(_mm512_shuffle_i64x2(lo, hi, 0x88),
+                                               _mm512_shuffle_i64x2(lo, hi, 0xdd));
+        const __mmask8 miss = _mm512_testn_epi64_mask(result, result);
+        const __m256i ids = _mm512_cvtepi64_epi32(result);
+        // All misses still own their original offsets.
+        _mm256_mask_store_epi32(words + p, (__mmask8)~miss, ids);
+        _mm_storel_epi64((__m128i*)(replies + p), _mm512_cvtepi64_epi8(_mm512_srli_epi64(result, 32)));
+        uint32_t m = (uint32_t)(miss & live);
+        while (BUSTER_UNLIKELY(m != 0u))
         {
-            wf_intern_t1s_miss_ctx(&ctx, idx, o, k, sidx);
+            const uint32_t n = p + (uint32_t)_tzcnt_u32(m);
+            uint64_t bits_here = targets[(group / 64u) % groups];
+            while (n >= first + (uint32_t)__builtin_popcountll(bits_here))
+            {
+                first += (uint32_t)__builtin_popcountll(bits_here);
+                group += 64u;
+                bits_here = targets[(group / 64u) % groups];
+            }
+            const uint32_t index = group + (uint32_t)_tzcnt_u64(_pdep_u64(UINT64_C(1) << (n - first), bits_here));
+            const uint32_t o = words[n];
+            const uint64_t k = wf_load_key8_src(src + o, sizes[n]);
+            const uint32_t si = (uint32_t)((k * UINT64_C(0x9e3779b97f4a7c15)) >> rsh);
+            wf_intern_t1s_miss_ctx(&ctx, index - seg_base, o, k, si);
             t1s_sets = ctx.eng->t1s_sets;
             rsh = 64u - ctx.eng->t1s_shift;
+            words[n] = datas[index];
+            replies[n] = kinds[index];
+            m &= m - 1u;
+        }
+    }
+
+    uint32_t n = 0u;
+    for (uint32_t i = blk_start & ~63u; i < blk_end; i += 64u)
+    {
+        const uint64_t target = targets[(i / 64u) % groups];
+        const __m512i tags = _mm512_maskz_expand_epi8((__mmask64)target, _mm512_loadu_si512(replies + n));
+        _mm512_mask_storeu_epi8(kinds + i, (__mmask64)target, tags);
+#pragma clang loop unroll(full)
+        for (uint32_t j = 0u; j < 64u; j += 16u)
+        {
+            const __mmask16 mask = (__mmask16)(target >> j);
+            const __m512i ids = _mm512_maskz_expandloadu_epi32(mask, words + n);
+            _mm512_mask_store_epi32(datas + i + j, mask, ids);
+            n += (uint32_t)__builtin_popcount(mask);
         }
     }
     ctx.eng->stats.l1_hits += (ctx.count - ctx.total_misses);
@@ -4790,7 +4854,28 @@ static inline __attribute__((always_inline)) void wf_intern_chunk64(
     const __mmask64 k_id24 = _kandn_mask64(k_xl, k_gt8);
     const uint32_t b8 = *n_id8;
     const uint32_t b24 = *n_id24;
-    const uint32_t e8 = wf_emit_idx_zmm(tile->intern_id8_idxs, b8, k_le8, vi64, vbase);
+    _Static_assert(BUSTER_WF_INTERN_BLK % 64u == 0u, "whole groups");
+    const uint32_t e8 = b8 + (uint32_t)__builtin_popcountll(k_le8);
+    if (BUSTER_UNLIKELY(eng->batch_ident_persist && eng->has_macros))
+    {
+        (void)wf_emit_idx_zmm(tile->intern_id8_idxs, b8, k_le8, vi64, vbase);
+    }
+    else
+    {
+        // Compact input for eight parallel lookups. Keep the bit mask
+        // for bringing both outputs back without a single scatter.
+        _mm512_storeu_si512(tile->short_stream.sizes + b8, _mm512_maskz_compress_epi8(k_le8, vl));
+        tile->short_stream.targets[(i / 64u) % (BUSTER_WF_INTERN_BLK / 64u)] = k_le8;
+        uint32_t at = b8;
+#pragma clang loop unroll(full)
+        for (uint32_t j = 0u; j < 64u; j += 16u)
+        {
+            const __mmask16 m = (__mmask16)(k_le8 >> j);
+            const __m512i data = _mm512_load_si512(tile->data + i + j);
+            _mm512_mask_compressstoreu_epi32(tile->intern_short_words + at, m, data);
+            at += (uint32_t)__builtin_popcount(m);
+        }
+    }
     const uint32_t e24 = wf_emit_idx_zmm(tile->intern_id24_idxs, b24, k_id24, vi64, vbase);
     *n_id8 = e8;
     *n_id24 = e24;
@@ -4870,6 +4955,7 @@ static uint32_t wf_intern_block_scan(WfEngine* eng, uint32_t seg_base, uint32_t 
             if ((nums | braces | commas) == UINT64_MAX && (i + 64u >= count || kinds[i + 64u] != WF_TOK_DOT) &&
                 wf_intern_decimal_block(eng->src, datas + i, lens + i, nums))
             {
+                tile->short_stream.targets[(i / 64u) % (BUSTER_WF_INTERN_BLK / 64u)] = 0u;
                 continue;
             }
         }
@@ -5020,7 +5106,7 @@ static void wf_intern_tile(WfEngine* eng, uint32_t start_count)
             if (BUSTER_LIKELY(n_id8 != 0u))
             {
                 eng->stats.total_idents += n_id8;
-                wf_intern_batch_t1s_4w(eng, seg_base, tile->intern_id8_idxs, n_id8);
+                wf_intern_batch_t1s_4w(eng, seg_base, n_id8, blk_start, blk_end);
             }
             if (n_id24 != 0u)
             {

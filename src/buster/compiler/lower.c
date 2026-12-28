@@ -865,85 +865,6 @@ static void wf_reject_stray_tile_cold(WfEngine* eng, WfTile* tile, uint32_t coun
     }
 }
 
-// Selectors are two-token edges. Pointer doubling finds lengths one,
-// two and four at every position simultaneously. A single byte encodes
-// two paths, one inside a possibly parenthesized operand and one outside.
-// The longest span including its terminator is 21 tokens. Advance by 44.
-static inline __attribute__((always_inline)) void wf_expr_shapes(WfTile* tile, uint32_t lo, uint32_t hi)
-{
-    static const uint8_t tags[64] __attribute__((aligned(64))) = {
-        [WF_TOK_LPAREN] = 1u,
-        [WF_TOK_RPAREN] = 2u | 32u,
-        [WF_TOK_PLUS] = 4u | 128u,
-        [WF_TOK_MINUS] = 4u | 128u,
-        [WF_TOK_STAR] = 4u | 128u,
-        [WF_TOK_AMP] = 4u | 128u,
-        [WF_TOK_BITNOT] = 4u,
-        [WF_TOK_LNOT] = 4u,
-        [WF_TOK_DEC] = 4u,
-        [WF_TOK_INC] = 4u,
-        [WF_TOK_IDENT] = 8u,
-        [WF_TOK_INT] = 8u | 64u,
-        [WF_TOK_DOT] = 16u,
-        [WF_TOK_ARROW] = 16u,
-        [WF_TOK_SEMI] = 32u,
-        [WF_TOK_EOF] = 32u,
-        [WF_TOK_RBRACE] = 32u,
-        [WF_TOK_RBRACKET] = 32u,
-        [WF_TOK_COLON] = 32u,
-        [WF_TOK_COMMA] = 32u,
-        [WF_TOK_ASSIGN ... WF_TOK_SHR_ASSIGN] = 128u,
-        [WF_TOK_BITOR ... WF_TOK_BITXOR] = 128u,
-        [WF_TOK_EQ ... WF_TOK_SHR] = 128u,
-        [WF_TOK_SLASH ... WF_TOK_PERCENT] = 128u,
-    };
-    tile->shape_start = lo;
-    tile->shape_end = hi;
-    const __m512i lanes = _mm512_load_si512(wf_iota64);
-    const __m512i one = _mm512_set1_epi8(1);
-    const __m512i two = _mm512_set1_epi8(2);
-    for (uint32_t pos = lo; pos < hi; pos += 44u)
-    {
-        const __m512i vk = _mm512_loadu_si512(tile->kind + pos);
-        const __mmask64 valid = _mm512_cmplt_epu8_mask(vk, _mm512_set1_epi8(64));
-        const __m512i t = _mm512_maskz_permutexvar_epi8(valid, vk, _mm512_load_si512(tags));
-        const __mmask64 open = _mm512_test_epi8_mask(t, one);
-        const __mmask64 id = _mm512_cmpeq_epi8_mask(t, _mm512_set1_epi8(8));
-        const __mmask64 link = _mm512_test_epi8_mask(t, _mm512_set1_epi8(16)) & (id >> 1);
-        const __m512i group = _mm512_mask_add_epi8(lanes, open, lanes, one);
-        const __mmask64 unary = _mm512_test_epi8_mask(_mm512_permutexvar_epi8(group, t), _mm512_set1_epi8(4));
-        const __m512i pivot = _mm512_mask_add_epi8(group, unary, group, one);
-        const __m512i len1 = _mm512_maskz_mov_epi8(link, two);
-        const __m512i len2 = _mm512_add_epi8(len1, _mm512_permutexvar_epi8(_mm512_add_epi8(lanes, len1), len1));
-        const __m512i len4 = _mm512_add_epi8(len2, _mm512_permutexvar_epi8(_mm512_add_epi8(lanes, len2), len2));
-        const __m512i after = _mm512_add_epi8(pivot, one);
-        const __m512i inner = _mm512_permutexvar_epi8(after, len4);
-        const __m512i close = _mm512_add_epi8(after, inner);
-        const __m512i ext = _mm512_mask_add_epi8(close, open, close, one);
-        const __m512i outer = _mm512_maskz_permutexvar_epi8(open, ext, len4);
-        const __m512i end = _mm512_add_epi8(ext, outer);
-        const __mmask64 atom = _mm512_test_epi8_mask(_mm512_permutexvar_epi8(pivot, t), _mm512_set1_epi8(8));
-        const __mmask64 closes = _mm512_test_epi8_mask(_mm512_permutexvar_epi8(close, t), two);
-        const __mmask64 ends = _mm512_test_epi8_mask(_mm512_permutexvar_epi8(end, t), _mm512_set1_epi8(32));
-        // A span without a prefix can join a second such span. Its outer
-        // count is one greater to reserve zero for a single operand.
-        const __mmask64 op = _mm512_test_epi8_mask(_mm512_permutexvar_epi8(end, t), _mm512_set1_epi8((char)128));
-        const __m512i rhs = _mm512_add_epi8(end, one);
-        const __mmask64 right = _mm512_test_epi8_mask(_mm512_permutexvar_epi8(rhs, t), _mm512_set1_epi8(8));
-        const __m512i rp = _mm512_add_epi8(rhs, one);
-        const __m512i last = _mm512_permutexvar_epi8(rp, len4);
-        const __m512i limit = _mm512_add_epi8(rp, last);
-        const __mmask64 boundary = _mm512_test_epi8_mask(_mm512_permutexvar_epi8(limit, t), _mm512_set1_epi8(32));
-        const __mmask64 pair = op & right & boundary & ~(open | unary);
-        const __mmask64 usable = atom & (closes | ~open) & (ends | pair);
-        const __m512i count = _mm512_mask_add_epi8(outer, pair, last, two);
-        const __m512i flags = _mm512_mask_add_epi8(_mm512_maskz_mov_epi8(open, one), unary, _mm512_maskz_mov_epi8(open, one), two);
-        const __m512i length = _mm512_or_si512(_mm512_add_epi8(inner, inner), _mm512_slli_epi16(count, 4));
-        const __m512i path = _mm512_or_si512(flags, length);
-        _mm512_storeu_si512(tile->tok_len_buf0 + pos, _mm512_maskz_mov_epi8(usable, path));
-    }
-}
-
 // Stage 3A: 64-wide AVX-512 structural depth scan + exact unary_amp_mask.
 BUSTER_WF_HOT_FE
 static void wf_structure_tile(WfEngine* eng)
@@ -32078,7 +31999,6 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
     const uint32_t epilogue_label = eng->label_count++;
     eng->mop_count = mc;
     eng->fn_body_end = body_end;
-    wf_expr_shapes(eng->tile, body_start + 1u, body_end);
     eng->expr_end = body_end;
     eng->fn_ret_type = ret_type;
     eng->fn_epilogue_label = epilogue_label;
@@ -32115,7 +32035,6 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
     {
         wf_lower_function_body_fast(eng, tile, body_start + 1u, body_end);
     }
-    eng->tile->shape_end = 0u;
     if (BUSTER_UNLIKELY(eng->cleanup_fn_active))
     {
         wf_cleanup_fn_end_cold(eng);

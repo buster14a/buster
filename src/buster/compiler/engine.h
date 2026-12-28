@@ -2247,8 +2247,6 @@ struct WfTile
     // tokens behind a WF_TOK_NUMBER_HEAD, which wf_number_tails_cold marks first (#5913).
     uint8_t exp_hole;
     bool body_pragmas; // a pragma stands inside braces: set by wf_lower_tile (#6139)
-    uint32_t shape_start;
-    uint32_t shape_end;
     uint32_t dyn_line_count;
     uint32_t dyn_line_idx[BUSTER_WF_MAX_DYN_LINE];
     uint32_t dyn_line_off[BUSTER_WF_MAX_DYN_LINE];
@@ -2256,14 +2254,26 @@ struct WfTile
 #define BUSTER_WF_INTERN_BLK 2048u
 #endif
 #define BUSTER_WF_INTERN_ACC (BUSTER_WF_INTERN_BLK * 2u)
-    uint16_t intern_id8_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
+    union
+    {
+        uint16_t intern_id8_idxs[BUSTER_WF_INTERN_BLK + 128u];
+        uint32_t intern_short_words[BUSTER_WF_INTERN_BLK + 64u];
+    } __attribute__((aligned(64)));
     uint16_t intern_id24_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
     uint16_t intern_xlong_idxs[BUSTER_WF_INTERN_ACC + 128u] __attribute__((aligned(64)));
     uint16_t intern_int1_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
     uint16_t intern_int2_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
     uint16_t intern_int3_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
     uint16_t intern_int4p_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
-    __m256i intern_m_key[128] __attribute__((aligned(64)));
+    union
+    {
+        __m256i intern_m_key[128];
+        struct
+        {
+            uint8_t sizes[BUSTER_WF_INTERN_BLK + 64u];
+            uint64_t targets[BUSTER_WF_INTERN_BLK / 64u];
+        } short_stream;
+    } __attribute__((aligned(64)));
     uint32_t intern_batch_off[128] __attribute__((aligned(64)));
     uint32_t intern_l2_hash[128] __attribute__((aligned(64)));
     uint8_t intern_l2_j[128] __attribute__((aligned(64)));
