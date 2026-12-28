@@ -1853,10 +1853,13 @@ typedef struct WfUndo WfUndo;
 struct WfUndo
 {
     uint32_t ident_id;
-    uint8_t prev_next_callee;
+    uint16_t prev_next_callee; // the high byte: the register that the binding's assembler name gives it (wf_local_asm_reg_cold)
     uint16_t prev_code; // of the identifier's type, which leaves scope with the binding
     WfBind prev;
 };
+
+#define BUSTER_WF_UNDO_ASM_REG_SHIFT 8u
+#define BUSTER_WF_ASM_REG_OTHER 0xffu // a register that no statement but the empty one takes a variable in
 
 typedef struct WfTagUndo WfTagUndo;
 struct WfTagUndo
