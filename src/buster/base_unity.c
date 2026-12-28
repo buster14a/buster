@@ -3,7 +3,8 @@
 //
 // The base's modules in a program that is one file, until Mod 4 brings the build table (docs/modules.md, "Programs that are still one file"). Their
 // names stay inside the program, so clang sees them as it sees `static`. build/compiler's units share arena's and lane's state: only the driver's unit
-// defines it.
+// defines it. Whether the C library has started is one fact for the whole process, so there every unit shares os's state, also the benchmarks, which have an
+// arena and lanes of their own.
 #pragma once
 
 #include <cpuid.h>
@@ -43,9 +44,15 @@
 #pragma clang diagnostic ignored "-Wunused-function"
 #pragma clang diagnostic ignored "-Wunused-variable"
 
+#if !defined(BUSTER_UNIT) && !defined(BUSTER_EXECUTABLE_UNIT)
 #pragma clang attribute push(__attribute__((internal_linkage)), apply_to = any(function, variable(is_global)))
 #include "os.c"
 #pragma clang attribute pop
+#elif defined(BUSTER_UNIT) && BUSTER_UNIT == BUSTER_UNIT_DRIVER
+#include "os.c"
+#else
+#include "os.h"
+#endif
 #if defined(BUSTER_UNIT)
 #pragma clang attribute push(__attribute__((internal_linkage)), apply_to = function)
 #include "arena_internal.h"

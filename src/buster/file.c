@@ -5,23 +5,23 @@
 #define _GNU_SOURCE
 #endif
 #include "file.h"
+#include "os.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/stat.h>
-#include <unistd.h>
 
 bool perf_read_file(const char *path, PerfBuffer *buffer)
 {
-    int descriptor = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    int descriptor = os_open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC, 0);
     struct stat information;
-    bool result = descriptor >= 0 && fstat(descriptor, &information) == 0 && S_ISREG(information.st_mode) && information.st_size >= 0 && information.st_size <= BUSTER_PERF_BYTE_LIMIT;
+    bool result = descriptor >= 0 && os_fstat(descriptor, &information) == 0 && S_ISREG(information.st_mode) && information.st_size >= 0 && information.st_size <= BUSTER_PERF_BYTE_LIMIT;
     if (result)
     {
         unsigned char block[65536];
         bool done = false;
         while (result && !done)
         {
-            ssize_t size = read(descriptor, block, sizeof(block));
+            const long size = os_read(descriptor, block, sizeof(block));
             if (size > 0)
             {
                 result = perf_buffer_append(buffer, (PerfBytes){.data = block, .size = (size_t)size});
@@ -32,13 +32,13 @@ bool perf_read_file(const char *path, PerfBuffer *buffer)
             }
             else
             {
-                result = errno == EINTR;
+                result = size == -EINTR;
             }
         }
     }
     if (descriptor >= 0)
     {
-        result = close(descriptor) == 0 && result;
+        result = os_close(descriptor) == 0 && result;
     }
     return result;
 }
