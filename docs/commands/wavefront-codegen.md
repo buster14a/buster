@@ -230,6 +230,10 @@ arithmetic on vectors (`-(V)5LL`), which gcc and clang fold and the constant eva
 (`wf_emit_vec_wide_cold`), and their other operators but `&`, `|`, `^` and `~` are refused.
 `src/samples/compiler/values/vector_cast.c` is compared with clang and `extra/vector_incdec.c` with gcc.
 
+A list whose first value is a vector gives a vector object all of it, as in clang: `(v4){ x }` is `x`, and more values are
+dropped (`wf_init_is_vector_expr_cold`, `values/vector_init.c`). gcc refuses such a list. A vector or a struct for a scalar in any list is
+an error.
+
 ## Switch dispatch: jump tables (#5744)
 
 `wf_emit_switch_dispatch_cold` (`compiler/lower.c`) emits a `switch` with at least 48 cases whose values span at
@@ -295,8 +299,12 @@ name doesn't record `volatile` (#5862).
   `__int128` output of a narrower input, a signed bit-field or a register variable as a tied input, `"=m"` tied to
   another object, alternatives with a tie), an output that reads a register (`"=a"(x)` alone, `"=r"` of a register
   variable), a value its constraint can't hold, and every other constraint letter. A register variable is known by the
-  local's assembler name, which an identifier keeps for the rest of the unit, so a later plain local of that name is
-  refused in those forms too.
+  local's assembler name, which is in the undo entry of its binding (`wf_local_asm_reg_cold`): it ends with the scope,
+  and what shadows the variable has none ([#5903](https://github.com/buster14a/buster/issues/5903)).
+
+**A register variable at file scope**, `register unsigned long sp __asm__("rsp");`, is refused by name
+(`wf_parse_object_label_cold`, [#5901](https://github.com/buster14a/buster/issues/5901)): no code here reads the register. A label
+without `register` names the object's symbol, and a local's label never names a file-scope one's.
 
 `src/samples/compiler/values/syscalls.c` ([#6094](https://github.com/buster14a/buster/issues/6094)) makes system calls with zero
 to six arguments and reads the thread pointer.

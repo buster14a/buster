@@ -1,0 +1,2 @@
+VERSION_1 { local: first; second; };
+VERSION_2 { } VERSION_1;

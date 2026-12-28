@@ -15,7 +15,7 @@
 // reference to it keeps its entire record graph conservatively. Automatic roots also include dynamic exports/init/
 // fini, command-line -u, and SHF_GNU_RETAIN. Init/fini fragments and arrays remain the marker's implicit roots.
 // An SHF_LINK_ORDER section and its sh_link section are edges of each other (foreign_link_orders, #4305): the metadata
-// is no root and lives exactly when its code does, as lld keeps it.
+// is no root and lives exactly when its code does, as lld keeps it. An R_X86_64_NONE is an edge too (foreign_gc_link_holds).
 //
 // After closure, optional ICF moves equivalent symbols before the same compaction. With ICF alone, all input atoms
 // start live. foreign_unwind_prune replays the original ELF records with dead code sections removed. It rewrites
@@ -44,6 +44,15 @@ struct ForeignGcFrame
     ForeignLinkUnwind* final;
 };
 
+// The atoms that an R_X86_64_NONE of `holder` keeps.
+typedef struct ForeignGcHolds ForeignGcHolds;
+struct ForeignGcHolds
+{
+    AtomId* holder;
+    AtomId* held;
+    uint32_t count;
+};
+
 typedef struct ForeignGcLinkState ForeignGcLinkState;
 struct ForeignGcLinkState
 {
@@ -53,6 +62,7 @@ struct ForeignGcLinkState
     ForeignGcEdges edges;
     // The SHF_LINK_ORDER pairs (foreign_link_orders): each dependent and its linked atom are one another's edges.
     ForeignLinkOrders orders;
+    ForeignGcHolds holds;
     Link graph;
     ForeignGc marked;
     AtomId* atoms;
@@ -329,6 +339,105 @@ static bool foreign_gc_link_has_group_edges(const Foreign* foreign, const Foreig
     return result;
 }
 
+// Which of the eight Elf64_Rela at `entries`, or the `count` of them that there are, are an R_X86_64_NONE with a symbol.
+static __mmask8 foreign_gc_link_none_lanes(const uint8_t* entries, uint64_t count)
+{
+    const uint32_t words = count < 8 ? (uint32_t)count * 3 : 24;
+    const uint32_t valid = _bzhi_u32(0xffffff, words);
+    // The r_info of three, three and two entries: words 1, 4 and 7, then 2 and 5, then 0, 3 and 6 of the three vectors.
+    const __m512i type = _mm512_set1_epi64(0xffffffff);
+    const __m512i symbol = _mm512_set1_epi64((long long)0xffffffff00000000);
+    const __m512i first = _mm512_maskz_loadu_epi64((__mmask8)valid, entries);
+    const __m512i second = _mm512_maskz_loadu_epi64((__mmask8)(valid >> 8), entries + 64);
+    const __m512i third = _mm512_maskz_loadu_epi64((__mmask8)(valid >> 16), entries + 128);
+    const uint32_t none = (uint32_t)_mm512_mask_testn_epi64_mask(_mm512_test_epi64_mask(first, symbol), first, type) |
+                          (uint32_t)_mm512_mask_testn_epi64_mask(_mm512_test_epi64_mask(second, symbol), second, type) << 8 |
+                          (uint32_t)_mm512_mask_testn_epi64_mask(_mm512_test_epi64_mask(third, symbol), third, type) << 16;
+    return (__mmask8)_pext_u32(none, 0x492492);
+}
+
+// The atom that an object's symbol is defined in, or 0.
+static AtomId foreign_gc_link_symbol_atom(const Foreign* foreign, const ForeignLink* input, uint32_t id, uint32_t index)
+{
+    const ForeignObject* object = &foreign->objects[id];
+    const ImportObject* imported = &input->objects[id];
+    AtomId result = 0;
+    if (index >= object->first_global && index < imported->symbol_count)
+    {
+        result = input->link.symbols.atom[imported->symbols[index]];
+    }
+    else if (index < object->first_global && index < object->symbols.count)
+    {
+        const Elf64_Sym symbol = import_symbol(&object->symbols, index);
+        uint32_t section = 0;
+        const bool indexed = import_symbol_section(&object->symbols, index, &symbol, &section);
+        const bool reserved = section >= SHN_LORESERVE && symbol.st_shndx != SHN_XINDEX;
+        result = indexed && !reserved && section < imported->section_count ? imported->section_atoms[section] : 0;
+    }
+    return result;
+}
+
+// What the R_X86_64_NONE relocations refer to. An assembler's .reloc writes one to say that a section needs another, without a
+// field for it, and GNU ld, lld, mold and wild keep the other with the one. The import makes no fixup of them, so only a
+// section with fewer fixups than relocations is read, or one that shares its atom with others.
+static ForeignLinkResult foreign_gc_link_holds(ForeignGcHolds* holds, const Foreign* foreign, const ForeignLink* input, Arena* arena)
+{
+    ForeignLinkResult result = { 0 };
+    const LinkAtoms* atoms = &input->link.atoms;
+    // The first pass counts them.
+    for (uint32_t pass = 0; input->has_none && result.error == FOREIGN_LINK_ERROR_NONE && pass < 2; pass += 1)
+    {
+        uint64_t count = 0;
+        for (uint32_t id = 1; id < foreign->object_count; id += 1)
+        {
+            const ForeignObject* object = &foreign->objects[id];
+            const ImportObject* imported = &input->objects[id];
+            const uint32_t relocations = object->library == 0 && imported->section_atoms != 0 ? object->relocation_count : 0;
+            for (uint32_t r = 0; r < relocations; r += 1)
+            {
+                const uint32_t target = object->reloc_targets[r];
+                const AtomId holder = target < imported->section_count ? imported->section_atoms[target] : 0;
+                const Elf64_Shdr header = import_section_header(&object->elf, object->relocations[r]);
+                const uint64_t entries = header.sh_size / sizeof(Elf64_Rela);
+                const bool shared = holder != 0 && atoms->size[holder] != import_section_header(&object->elf, target).sh_size;
+                const bool read = holder != 0 && atoms->class[holder] != BUSTER_LINK_CLASS_EH_FRAME && (shared || atoms->fixup_count[holder] < entries);
+                const uint8_t* bytes = (const uint8_t*)import_section_bytes(&object->elf, &header).pointer;
+                for (uint64_t first = 0; read && first < entries; first += 8)
+                {
+                    uint32_t lanes = foreign_gc_link_none_lanes(bytes + first * sizeof(Elf64_Rela), entries - first);
+                    for (; lanes != 0; lanes &= lanes - 1)
+                    {
+                        Elf64_Rela relocation;
+                        memcpy(&relocation, bytes + (first + (uint64_t)__builtin_ctz(lanes)) * sizeof(relocation), sizeof(relocation));
+                        const AtomId held = foreign_gc_link_symbol_atom(foreign, input, id, (uint32_t)ELF64_R_SYM(relocation.r_info));
+                        if (pass == 1 && held != 0)
+                        {
+                            holds->holder[count] = holder;
+                            holds->held[count] = held;
+                        }
+                        count += held != 0 ? 1 : 0;
+                    }
+                }
+            }
+        }
+        if (pass == 1)
+        {
+            holds->count = (uint32_t)count;
+        }
+        else if (count >= UINT32_MAX)
+        {
+            result.error = FOREIGN_LINK_ERROR_CAPACITY;
+        }
+        else
+        {
+            holds->holder = BUSTER_ARENA_PUSH_ARRAY(arena, AtomId, count + 1);
+            holds->held = BUSTER_ARENA_PUSH_ARRAY(arena, AtomId, count + 1);
+            result.error = holds->holder != 0 && holds->held != 0 ? FOREIGN_LINK_ERROR_NONE : FOREIGN_LINK_ERROR_MEMORY;
+        }
+    }
+    return result;
+}
+
 // Only the atom columns and fixup offsets change in this temporary graph. The other immutable Link columns are
 // borrowed. Marking follows its edges and ICF compares its records using the record-local fixup offsets.
 static ForeignLinkResult foreign_gc_link_graph(ForeignGcLinkState* state, const Foreign* foreign, const ForeignLink* input, Arena* arena)
@@ -426,6 +535,10 @@ static ForeignLinkResult foreign_gc_link_graph(ForeignGcLinkState* state, const 
             offsets[(uint64_t)linked + 1] += 1;
         }
     }
+    for (uint32_t i = 0; result.error == FOREIGN_LINK_ERROR_NONE && i < state->holds.count; i += 1)
+    {
+        offsets[(uint64_t)state->holds.holder[i] + 1] += 1;
+    }
     // A group without GRP_COMDAT's members live and die together (buster#5048): edges both ways between
     // successive member atoms, as the link-order edges above.
     for (uint32_t id = 1; result.error == FOREIGN_LINK_ERROR_NONE && id < foreign->object_count; id += 1)
@@ -518,6 +631,12 @@ static ForeignLinkResult foreign_gc_link_graph(ForeignGcLinkState* state, const 
         cursors[linked] += 1;
         targets[cursors[dependent]] = linked;
         cursors[dependent] += 1;
+    }
+    for (uint32_t i = 0; result.error == FOREIGN_LINK_ERROR_NONE && i < state->holds.count; i += 1)
+    {
+        const AtomId holder = state->holds.holder[i];
+        targets[cursors[holder]] = state->holds.held[i];
+        cursors[holder] += 1;
     }
     for (uint32_t id = 1; result.error == FOREIGN_LINK_ERROR_NONE && id < foreign->object_count; id += 1)
     {
@@ -1032,8 +1151,12 @@ static ForeignLinkResult foreign_gc_link_compact(ForeignLink* output, const Fore
     {
         result = foreign_link_orders(foreign, input->objects, scratch.arena, &state.orders);
     }
+    if (result.error == FOREIGN_LINK_ERROR_NONE && !icf.keep_all)
+    {
+        result = foreign_gc_link_holds(&state.holds, foreign, input, scratch.arena);
+    }
     const ForeignGcEdges* edges = 0;
-    if (result.error == FOREIGN_LINK_ERROR_NONE && (state.needs_unwind_graph || state.orders.count != 0 || foreign_gc_link_has_group_edges(foreign, input)))
+    if (result.error == FOREIGN_LINK_ERROR_NONE && (state.needs_unwind_graph || state.orders.count != 0 || state.holds.count != 0 || foreign_gc_link_has_group_edges(foreign, input)))
     {
         result = foreign_gc_link_graph(&state, foreign, input, scratch.arena);
         edges = &state.edges;

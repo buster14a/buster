@@ -1722,6 +1722,7 @@ static void check_incremental(void)
         { "src/tests/linker/resolve.c", "main_unit_executable.c " },
         { "src/tests/linker/unwind_runtime.c", "main_unit_executable.c " },
         { "src/tests/linker/driver_symbols.c", "main_unit_executable.c " },
+        { "src/tests/linker/driver_versions.c", "main_unit_executable.c " },
         { "src/buster/linker/literals.c", "main_unit_executable.c " },
         { "src/tests/linker/literals.c", "main_unit_executable.c " },
         { "src/tests/linker/write_symbols.c", "main_unit_executable.c " },

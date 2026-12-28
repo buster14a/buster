@@ -13368,6 +13368,17 @@ static bool executable_script_is_got_symbol(const Link* link, SymbolId symbol)
     return named != 0 && link->names.length[named] == 21 && memcmp(link->names.bytes[named], "_GLOBAL_OFFSET_TABLE_", 21) == 0;
 }
 
+// The script's value for the name of `symbol`, UINT32_MAX for none. A name with a version of its own (name@VERSION) has the text of the
+// bare name and another hash, as in executable_script_find_name: what the script assigns to the bare name isn't its.
+static uint32_t executable_script_symbol_index(const ExecutableScriptLayout* layout, SymbolId symbol)
+{
+    const LinkNames* names = &layout->link->names;
+    const NameId named = layout->link->symbols.name[symbol];
+    const String8 text = named != 0 ? (String8){ .pointer = (char*)names->bytes[named], .length = names->length[named] } : (String8){ 0 };
+    const uint32_t found = named != 0 ? executable_script_value_index(layout, text) : UINT32_MAX;
+    return found != UINT32_MAX && names->hash[named] == link_hash((const uint8_t*)text.pointer, text.length) ? found : UINT32_MAX;
+}
+
 static bool executable_script_symbol_value(ExecutableScriptLayout* layout, SymbolId symbol, uint64_t* value)
 {
     bool result = true;
@@ -13375,7 +13386,9 @@ static bool executable_script_symbol_value(ExecutableScriptLayout* layout, Symbo
     // A name the script assigned (a PROVIDE's pecompat_fsize included) carries its script value, as the
     // evaluator's own resolution reads it: patching a fixup against it takes the same value.
     const NameId named = link->symbols.name[symbol];
-    const bool assigned = named != 0 && executable_script_value_get(layout, (String8){ .pointer = (char*)link->names.bytes[named], .length = link->names.length[named] }, value);
+    const uint32_t index = executable_script_symbol_index(layout, symbol);
+    const bool assigned = index != UINT32_MAX;
+    *value = assigned ? layout->values[index].value : *value;
     const uint8_t source = link->symbols.source[symbol];
     if (!assigned && executable_script_is_got_symbol(link, symbol))
     {
@@ -17546,7 +17559,7 @@ static bool executable_script_tables_data(ExecutableScriptLayout* layout, uint8_
                         if (named != 0)
                         {
                             const String8 text = { .pointer = (char*)link->names.bytes[named], .length = link->names.length[named] };
-                            const uint32_t walked = executable_script_value_index(layout, text);
+                            const uint32_t walked = executable_script_symbol_index(layout, symbol);
                             const uint32_t bound_section = walked != UINT32_MAX ? layout->values[walked].bound_section : 0;
                             if (walked != UINT32_MAX)
                             {
@@ -17554,7 +17567,7 @@ static bool executable_script_tables_data(ExecutableScriptLayout* layout, uint8_
                             }
                             // A section's bound is in that section, though another one may end or start at its address.
                             shndx = bound_section != 0 ? (uint16_t)header_index[bound_section - 1] : shndx;
-                            settled = bound_section != 0 || executable_script_assignment_absolute(layout->options->script, text);
+                            settled = bound_section != 0 || (walked != UINT32_MAX && executable_script_assignment_absolute(layout->options->script, text));
                         }
                         // A script assignment inside a section (an `= .` the conversion left absolute) is that
                         // section's symbol in GNU ld's symtab, not an absolute one: emitted so, consumers that

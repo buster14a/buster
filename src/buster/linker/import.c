@@ -5238,9 +5238,9 @@ static __attribute__((noinline)) bool import_archive_index_ordered(ImportArchive
     }
     result = result && failed == 0;
     archive_index->member_count = result ? indexed : 0;
-    // The names after the offsets, split at their NULs, 64 bytes at a time.
+    // The names after the offsets, split at their NULs, 64 bytes at a time. A damaged index has none: its count may be any number.
     const String8 names = {
-        .pointer = index.pointer + width + count * width,
+        .pointer = index.pointer + (result ? width + count * width : 0),
         .length = result ? index.length - width - count * width : 0,
     };
     uint64_t name_start = 0;
@@ -7250,6 +7250,7 @@ static uint64_t import_scan_binary(ImportScriptScan* scan, int level)
             scan->result = import_fail(IMPORT_ERROR_SCRIPT, scan->start);
             break;
         }
+        // A shift's count is taken modulo 64 (linker_script_apply).
         result = strcmp(op, "||") == 0        ? (result != 0 || right != 0) :
                  strcmp(op, "&&") == 0        ? (result != 0 && right != 0) :
                  strcmp(op, "|") == 0         ? result | right :
@@ -7261,8 +7262,8 @@ static uint64_t import_scan_binary(ImportScriptScan* scan, int level)
                  strcmp(op, ">=") == 0        ? result >= right :
                  strcmp(op, "<") == 0         ? result < right :
                  strcmp(op, ">") == 0         ? result > right :
-                 strcmp(op, "<<") == 0        ? result << right :
-                 strcmp(op, ">>") == 0        ? result >> right :
+                 strcmp(op, "<<") == 0        ? result << (right & 63) :
+                 strcmp(op, ">>") == 0        ? result >> (right & 63) :
                  strcmp(op, "+") == 0         ? result + right :
                  strcmp(op, "-") == 0         ? result - right :
                  strcmp(op, "*") == 0         ? result * right :
@@ -7343,8 +7344,8 @@ static void import_scan_assignment(ImportScriptScan* scan, String8 name, bool pr
                            strcmp(op, "&=") == 0    ? base & value :
                            strcmp(op, "|=") == 0    ? base | value :
                            strcmp(op, "^=") == 0    ? base ^ value :
-                           strcmp(op, "<<=") == 0   ? base << value :
-                                                      base >> value;
+                           strcmp(op, "<<=") == 0   ? base << (value & 63) :
+                                                      base >> (value & 63);
                 if ((strcmp(op, "/=") == 0 || strcmp(op, "%=") == 0) && value == 0)
                 {
                     scan->result = import_fail(IMPORT_ERROR_SCRIPT, scan->start);

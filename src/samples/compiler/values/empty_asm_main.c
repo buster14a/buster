@@ -27,6 +27,7 @@ extern void ea_evaluation(int*);
 extern void ea_bits(EaBits*, long*);
 extern int ea_idioms(int, char*, int*);
 extern int ea_register_variables(int);
+extern int ea_plain_after_register(int);
 extern int ea_atomic(int);
 extern void ea_volatile(int);
 
@@ -103,6 +104,6 @@ int main(void)
         return 2;
     }
     printf(" %d\n", ea_pages.i);
-    printf("register %d atomic %d\n", ea_register_variables(4), ea_atomic(6));
+    printf("register %d plain %d atomic %d\n", ea_register_variables(4), ea_plain_after_register(5), ea_atomic(6));
     return 0;
 }
