@@ -374,8 +374,7 @@ index](docs/commands/README.md#detailed-sections).
 - `correctness.tests, costs, nightly observe, nightly-incident, queue-conflicts, campaign, /bench` — `src/buster/tools/ci/` —
   [guide](docs/commands/ci.md).
 - `dco status, audit, compose` — `src/buster/tools/ci/dco.c` — [guide](docs/commands/dco.md).
-- `fetch-suite` / `gcc-torture` (pins, harness) — `src/buster/tools/ci/` —
-  [fetch-suite](docs/commands/fetch-suite.md), [gcc-torture](docs/commands/gcc-torture.md).
+- `fetch-suite`, `gcc-torture` — `src/buster/tools/ci/` — [fetch](docs/commands/fetch-suite.md), [torture](docs/commands/gcc-torture.md).
 - `check-linked` (whether an output of it is right), `sandbox` — `src/buster/tools/ci/` —
   [guide](docs/commands/check-linked.md).
 - `single_return list, check` (one return per function) — `src/buster/tools/ci/single_return.c` —
