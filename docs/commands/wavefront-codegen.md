@@ -35,7 +35,7 @@ A local smaller than 16 bytes that asks for 16 has its 8-byte slot moved to a mu
 
 `_Alignof` of an object or a member is its own alignment ([#6063](https://github.com/buster14a/buster/issues/6063)), as clang has it:
 the largest that its declarations ask for, larger or smaller than its type's, and for a member no more than its place in the record
-gives it. The typer's record of an expression has it (`WfExprInfo.alignment`). A local's is in its undo entry, above the byte of
+gives it. The typer's record of an expression has it (`WfExprInfo.alignment`). A local's is in its undo entry, in the upper half of
 `prev_next_callee`; a member's request in the first byte of `bf_meta`; and that of a name at file scope in `link_log`. A body that
 is read late sees what was declared before it: `WfRedeclared` and buster-opt's name log have the earlier alignment. An `aligned` on a
 parameter has no effect, so `_Alignof` of the parameter is its type's; clang aligns the parameter, and gcc refuses it.

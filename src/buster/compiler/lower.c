@@ -4485,7 +4485,7 @@ static void wf_note_object_align_cold(WfEngine* eng, uint32_t id)
             wf_opt_name_changes(eng, id);
 #endif
         }
-        if (eng->link_log_count < BUSTER_WF_LINK_LOG_CAP / 3u)
+        if (eng->link_log_count < BUSTER_WF_MAX_IDENTS) // the rest is for the others
         {
             wf_note_ident_link(eng, id, code << BUSTER_WF_LINK_LOG_ALIGN_SHIFT);
         }
@@ -4506,7 +4506,7 @@ static uint32_t wf_own_align_code_cold(const WfEngine* eng, uint32_t id)
     {
         at -= 1u;
     }
-    return at != 0u ? (uint32_t)eng->undo[at - 1u].prev_next_callee >> 8 : wf_object_align_code(eng, id);
+    return at != 0u ? (uint32_t)eng->undo[at - 1u].prev_next_callee >> 4 : wf_object_align_code(eng, id);
 }
 
 // The same for what an `extern` declaration of id in a block repeats (C17 6.2.2p4): one in a block around it, or else at file scope.
@@ -4524,7 +4524,7 @@ static inline void wf_note_own_align(WfEngine* eng, uint32_t code)
 {
     if (!eng->failed && eng->undo_count != 0u)
     {
-        eng->undo[eng->undo_count - 1u].prev_next_callee |= (uint16_t)(code << 8);
+        eng->undo[eng->undo_count - 1u].prev_next_callee |= (uint8_t)(code << 4);
     }
 }
 
@@ -16005,7 +16005,7 @@ static inline __attribute__((always_inline)) void wf_bind_pop_to(WfEngine* eng, 
         eng->undo_count = uc;
         // Reuse block-local callee-saved registers on scope exit once no goto/label has been seen (#5300).
         // Any label inside this block or goto targeting/leaving it sets fn_pad0 bit 1 before block close.
-        eng->fn_next_callee = (eng->fn_pad0 & 2u) == 0u ? (uint8_t)undo[mark].prev_next_callee : eng->fn_next_callee;
+        eng->fn_next_callee = (eng->fn_pad0 & 2u) == 0u ? (uint8_t)(undo[mark].prev_next_callee & 15u) : eng->fn_next_callee;
     }
 }
 

@@ -1022,7 +1022,7 @@ _Static_assert(sizeof(WfTypeSlot) == 32u, "two slots in a cache line");
 // An entry of link_log: an identifier, and above it what its declarations gave it so far, which ident_link has too.
 #define BUSTER_WF_LINK_LOG_VIS_SHIFT 20u
 #define BUSTER_WF_LINK_LOG_WEAK (UINT32_C(1) << 22)
-#define BUSTER_WF_LINK_LOG_ALIGN_SHIFT 23u // the wf_align_code of an object, the largest that its declarations ask for (#6063)
+#define BUSTER_WF_LINK_LOG_ALIGN_SHIFT 24u // the wf_align_code of an object, the largest that its declarations ask for (#6063)
 #define BUSTER_WF_LINK_LOG_ALIGN (UINT32_C(15) << BUSTER_WF_LINK_LOG_ALIGN_SHIFT)
 #define BUSTER_WF_LINK_LOG_ID_MASK 0xfffffu
 #define BUSTER_WF_LINK_LOG_CAP (3u * BUSTER_WF_MAX_IDENTS) // `weak` and a visibility, once each, and wf_note_object_align_cold's share
@@ -1852,8 +1852,8 @@ typedef struct WfUndo WfUndo;
 struct WfUndo
 {
     uint32_t ident_id;
-    uint16_t prev_next_callee; // and above its byte the wf_align_code that the new binding's own declaration asked for (#6063)
-    uint16_t prev_code;        // of the identifier's type, which leaves scope with the binding
+    uint8_t prev_next_callee; // in the low half; above it the wf_align_code that the new binding's own declaration asked for (#6063)
+    uint16_t prev_code; // of the identifier's type, which leaves scope with the binding
     WfBind prev;
 };
 
