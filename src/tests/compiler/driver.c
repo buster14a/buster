@@ -509,11 +509,12 @@ static bool wf_test_medium_compact_growth(void)
     bool ok = false;
     if (wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_MEDIUM_UNIT))
     {
-        const bool init_ok = eng.ident_cap == 2048u && eng.macro_cap == 1024u && eng.reloc_cap == 1024u &&
+        const bool init_ok = eng.ident_cap == 4096u && eng.macro_cap == 2048u && eng.reloc_cap == 1024u &&
                              eng.patch_cap == 1024u && eng.sym_cap == 512u && eng.fn_sig_cap == 256u &&
                              eng.lazy_proto_cap == 512u && eng.struct_cap == 256u && eng.struct_field_cap == 512u &&
                              eng.pp_tok_cap == 4096u && eng.lazy_tok_cap == 4096u && eng.str_pool_cap == 32768u &&
-                             eng.vfs_floor > 0u && eng.vfs_floor <= BUSTER_WF_HUGE_PAGE;
+                             eng.l2_mask == 511u && eng.memb_mask == 1023u && eng.label_off_cap == 4096u &&
+                             eng.t1l_mask == 511u && eng.vfs_floor > 0u && eng.vfs_floor <= BUSTER_WF_HUGE_PAGE;
         char* const dst = (char*)eng.src_arena;
         const uint64_t cap = BUSTER_WF_VFS_ARENA_BASE - 8192u;
         uint64_t pos = 0u;
@@ -525,8 +526,8 @@ static bool wf_test_medium_compact_growth(void)
                                          "struct S%u { int a%u; int b%u; int c%u; }; struct S%u sv%u;\n",
                                          i, i, i, i, i, i);
         }
-        // 1100 function-like macros, expanded later: macro_cap 1024 and pp_tok_cap 4096 (plus identifiers).
-        for (uint32_t i = 0u; gen_ok && i < 1100u; i += 1u)
+        // 2200 function-like macros, expanded later: macro_cap 2048 and pp_tok_cap 4096 (plus >4096 identifiers).
+        for (uint32_t i = 0u; gen_ok && i < 2200u; i += 1u)
         {
             gen_ok = wf_test_medium_emit(dst, cap, &pos, "#define FM%u(P%u) (P%u + %u + 1 + 2 + 3)\n",
                                          i, i, i, i);
@@ -583,7 +584,7 @@ static bool wf_test_medium_compact_growth(void)
         {
             gen_ok = wf_test_medium_emit(dst, cap, &pos, "; }\nint use_macros(void) { return ");
         }
-        for (uint32_t i = 0u; gen_ok && i < 1100u; i += 1u)
+        for (uint32_t i = 0u; gen_ok && i < 2200u; i += 1u)
         {
             gen_ok = wf_test_medium_emit(dst, cap, &pos, "%sFM%u(1)", i == 0u ? "" : "+", i);
         }
@@ -608,7 +609,7 @@ static bool wf_test_medium_compact_growth(void)
             eng.src_arena_used = (uint32_t)(((pos + 4095u) & ~UINT64_C(4095)) + 4096u);
             wf_init_src_frame_0(&eng, "<medium_grow>", pos);
             const bool compiled = wf_compile_memory(&eng, false);
-            const bool grew = eng.ident_cap > 2048u && eng.macro_cap > 1024u && eng.reloc_cap > 1024u &&
+            const bool grew = eng.ident_cap > 4096u && eng.macro_cap > 2048u && eng.reloc_cap > 1024u &&
                               eng.patch_cap > 1024u && eng.sym_cap > 512u && eng.fn_sig_cap > 256u &&
                               eng.lazy_proto_cap > 512u && eng.struct_cap > 256u && eng.struct_field_cap > 512u &&
                               eng.pp_tok_cap > 4096u && eng.lazy_tok_cap > 4096u && eng.str_pool_cap > 32768u;
@@ -637,6 +638,491 @@ static bool wf_test_medium_compact_growth(void)
                     (int)init_ok, (unsigned long long)pos);
         }
         wf_engine_destroy(&eng);
+    }
+    return ok;
+}
+
+static bool wf_test_dense_front_alloc_failures(void)
+{
+    char tmp_dir[] = "/tmp/wf_alloc_fail_XXXXXX";
+    const bool have_tmp = mkdtemp(tmp_dir) != NULL;
+    bool ok = have_tmp;
+
+    // 1. Exhaust slab before label_off growth: wf_encode_flush and wf_flush_and_patch_tile must fail cleanly
+    //    without indexing past compact label_off[label_off_cap] for branches, fn_fixups, label_data_fixups, or
+    //    eh_pending, and wf_write_elf_file must refuse to create an object file.
+    if (ok && wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_MEDIUM_UNIT))
+    {
+        bool step_ok = eng.label_off_cap == 4096u;
+        const uint32_t hi_lbl = eng.label_off_cap;
+        wf_eh_note_pending_cold(&eng, hi_lbl, 0u, 0u, 0u);
+        step_ok = step_ok && !eng.failed && eng.eh_pending_count == 1u;
+        eng.use_dense_huge = false;
+        eng.slab.used = eng.slab.size;
+        eng.label_count = hi_lbl + 1u;
+        wf_mop_put(&eng, 0u, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)hi_lbl));
+        eng.mop_count = 1u;
+        eng.patches[0] = (WfBranchPatch){ .text_off = 0u, .label_id = hi_lbl };
+        eng.patch_count = 1u;
+        eng.fn_fixups[0] = (WfFnSymFixup){ .sym_idx = 0u, .start_lbl = 0u, .end_lbl = hi_lbl };
+        eng.fn_fixup_count = 1u;
+        eng.label_data_fixups[0] = (WfLabelDataFixup){
+            .add = 0,
+            .data_off = 0u,
+            .data_reloc_idx = UINT32_MAX,
+            .label_a = (uint16_t)hi_lbl,
+            .label_b = 0u,
+            .width = 8u,
+            .is_unsigned = false,
+            .is_tls = false,
+        };
+        eng.label_data_fixup_count = 1u;
+        wf_flush_and_patch_tile(&eng);
+        char obj_path[192];
+        (void)snprintf(obj_path, sizeof(obj_path), "%s/lbl_fail.o", tmp_dir);
+        const bool wrote_obj = wf_write_elf_file(&eng, obj_path);
+        struct stat st;
+        const bool obj_exists = stat(obj_path, &st) == 0;
+        (void)unlink(obj_path);
+        step_ok = step_ok && eng.failed && eng.label_off_cap == 4096u && eng.patch_count == 0u &&
+                  eng.fn_fixup_count == 0u && eng.label_data_fixup_count == 0u && eng.eh_pending_count == 0u &&
+                  eng.label_count == 0u && eng.raw_reloc_count == 0u && !wrote_obj && !obj_exists;
+        if (!step_ok)
+        {
+            fprintf(stderr, "FAIL: dense front label_off flush failure path (failed=%d cap=%u pc=%u fc=%u ldc=%u ehc=%u lc=%u wo=%d oe=%d)\n",
+                    (int)eng.failed, eng.label_off_cap, eng.patch_count, eng.fn_fixup_count,
+                    eng.label_data_fixup_count, eng.eh_pending_count, eng.label_count, (int)wrote_obj, (int)obj_exists);
+            ok = false;
+        }
+        wf_engine_destroy(&eng);
+    }
+    else
+    {
+        ok = false;
+    }
+
+    // 2. Direct wf_encode_flush_sib_cold label_off growth failure must set eng.failed without OOB indexing.
+    if (ok && wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_MEDIUM_UNIT))
+    {
+        bool step_ok = eng.label_off_cap == 4096u;
+        eng.use_dense_huge = false;
+        eng.slab.used = eng.slab.size;
+        const uint32_t hi_lbl = eng.label_off_cap;
+        memset(eng.mops, 0, 16u * sizeof(uint64_t));
+        wf_mop_put(&eng, 0u, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)hi_lbl));
+        uint32_t pc = 0u;
+        uint32_t rc = 0u;
+        const uint32_t end_pos = wf_encode_flush_sib_cold(
+            &eng, 0u, 0u, 0u, 0u, _mm512_setzero_si512(), _mm512_setzero_si512(), _mm_setzero_si128(), &pc, &rc);
+        step_ok = step_ok && eng.failed && eng.label_off_cap == 4096u && end_pos == 0u && pc == 0u && rc == 0u;
+        if (!step_ok)
+        {
+            fprintf(stderr, "FAIL: dense front sib label_off growth failure path (failed=%d cap=%u pos=%u pc=%u rc=%u)\n",
+                    (int)eng.failed, eng.label_off_cap, end_pos, pc, rc);
+            ok = false;
+        }
+        wf_engine_destroy(&eng);
+    }
+    else
+    {
+        ok = false;
+    }
+
+    // 3. Exhaust slab before wf_emit_raw_reloc_cold AND direct wf_drain_raw_relocs_cold with compact label_off.
+    if (ok && wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_MEDIUM_UNIT))
+    {
+        bool step_ok = eng.label_off_cap == 4096u;
+        eng.use_dense_huge = false;
+        eng.slab.used = eng.slab.size;
+        static const uint8_t raw4[4] = { 0x90u, 0x90u, 0x90u, 0x90u };
+        wf_emit_raw_reloc_cold(&eng, raw4, 4u, 0u, 1u, 0, R_X86_64_PC32);
+        step_ok = step_ok && eng.failed && eng.raw_reloc_count == 0u && eng.label_off_cap == 4096u;
+        wf_flush_and_patch_tile(&eng);
+        step_ok = step_ok && eng.failed && eng.raw_reloc_count == 0u;
+        eng.failed = false;
+        eng.fail_reason = NULL;
+        eng.raw_reloc_count = 1u;
+        wf_drain_raw_relocs_cold(&eng);
+        step_ok = step_ok && eng.failed && eng.raw_reloc_count == 0u && eng.tls_reloc_count == 0u && eng.label_off_cap == 4096u;
+        if (!step_ok)
+        {
+            fprintf(stderr, "FAIL: dense front raw_reloc label_off growth failure path (failed=%d rc=%u trc=%u cap=%u)\n",
+                    (int)eng.failed, eng.raw_reloc_count, eng.tls_reloc_count, eng.label_off_cap);
+            ok = false;
+        }
+        wf_engine_destroy(&eng);
+    }
+    else
+    {
+        ok = false;
+    }
+
+    // 4. Direct wf_label_data_resolve_cold and wf_encode_resolve_eh_pending_cold must reject out-of-range label IDs.
+    if (ok && wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_MEDIUM_UNIT))
+    {
+        bool step_ok = eng.label_off_cap == 4096u;
+        eng.label_data_fixups[0] = (WfLabelDataFixup){
+            .add = 0,
+            .data_off = 0u,
+            .data_reloc_idx = UINT32_MAX,
+            .label_a = (uint16_t)eng.label_off_cap,
+            .label_b = 0u,
+            .width = 8u,
+            .is_unsigned = false,
+            .is_tls = false,
+        };
+        eng.label_data_fixup_count = 1u;
+        wf_label_data_resolve_cold(&eng);
+        step_ok = step_ok && eng.failed && eng.label_data_fixup_count == 0u;
+        eng.failed = false;
+        eng.fail_reason = NULL;
+        wf_eh_note_pending_cold(&eng, eng.label_off_cap, 0u, 0u, 0u);
+        wf_encode_resolve_eh_pending_cold(&eng);
+        step_ok = step_ok && eng.failed && eng.eh_pending_count == 0u && eng.eh_event_count == 0u;
+        if (!step_ok)
+        {
+            fprintf(stderr, "FAIL: dense front direct label_data/eh_pending guard (failed=%d ldc=%u ehc=%u ehec=%u)\n",
+                    (int)eng.failed, eng.label_data_fixup_count, eng.eh_pending_count, eng.eh_event_count);
+            ok = false;
+        }
+        wf_engine_destroy(&eng);
+    }
+    else
+    {
+        ok = false;
+    }
+
+    // 5. Exhaust slab under dep_track: lazy WfDepBuf failure must fail compilation and refuse both .d and .o output.
+    if (ok && wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_MEDIUM_UNIT))
+    {
+        bool step_ok = eng.dep == NULL;
+        eng.dep_track = true;
+        eng.use_dense_huge = false;
+        eng.slab.used = eng.slab.size;
+        static const char tiny_src[] = "int dep_fail_fn(void) { return 7; }\n";
+        const uint64_t slen = sizeof(tiny_src) - 1u;
+        memcpy(eng.src_arena, tiny_src, slen);
+        memset(eng.src_arena + slen, 0, BUSTER_WF_SRC_PAD);
+        eng.src = eng.src_arena;
+        eng.src_len = slen;
+        eng.src_mapped_len = 0u;
+        eng.src_arena_used = 4096u;
+        wf_init_src_frame_0(&eng, "<dep_fail>", slen);
+        const bool compiled = wf_compile_memory(&eng, false);
+        char dep_path[192];
+        char obj_path[192];
+        (void)snprintf(dep_path, sizeof(dep_path), "%s/dep_fail.d", tmp_dir);
+        (void)snprintf(obj_path, sizeof(obj_path), "%s/dep_fail.o", tmp_dir);
+        WfCli cli;
+        memset(&cli, 0, sizeof(cli));
+        cli.tool = "buster-wf";
+        cli.dep_write = true;
+        const bool wrote_dep = wf_cli_write_depfile_ex(&cli, &eng, "<dep_fail>", obj_path, dep_path, NULL);
+        const bool wrote_obj = wf_write_elf_file(&eng, obj_path);
+        struct stat st;
+        const bool dep_exists = stat(dep_path, &st) == 0;
+        const bool obj_exists = stat(obj_path, &st) == 0;
+        (void)unlink(dep_path);
+        (void)unlink(obj_path);
+        step_ok = step_ok && !compiled && eng.failed && eng.dep == NULL &&
+                  !wrote_dep && !dep_exists && !wrote_obj && !obj_exists;
+        if (!step_ok)
+        {
+            fprintf(stderr, "FAIL: dense front dep_track OOM path (compiled=%d failed=%d dep=%p wd=%d de=%d wo=%d oe=%d)\n",
+                    (int)compiled, (int)eng.failed, (void*)eng.dep, (int)wrote_dep, (int)dep_exists,
+                    (int)wrote_obj, (int)obj_exists);
+            ok = false;
+        }
+        wf_engine_destroy(&eng);
+    }
+    else
+    {
+        ok = false;
+    }
+
+    // 6. Direct dependency helpers (note, mark_sys_local, note_reinclude, note_variant) must all mark eng.failed on OOM.
+    if (ok && wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_BATCH))
+    {
+        WfHdrReplayPool* const pool = wf_hdr_pool_ensure_cold(&eng);
+        bool step_ok = pool != NULL && wf_hr_ensure_dep_files_cold(pool, 1u);
+        if (step_ok)
+        {
+            const char* const pstr = "replay_dep.h";
+            const uint32_t plen = 12u;
+            const uint32_t poff = wf_vfs_arena_copy_str_cold(&eng, (const uint8_t*)pstr, plen);
+            step_ok = poff != 0u;
+            if (step_ok)
+            {
+                pool->vars[0].ip_start = 0u;
+                pool->vars[0].ip_count = 0u;
+                pool->var_dep_file_start[0] = 0u;
+                pool->var_dep_file_count[0] = 1u;
+                pool->dep_files[0] = (WfDepExtra){
+                    .path_off = poff,
+                    .path_len = plen,
+                    .sys = 0u,
+                    .local = 0u,
+                    .parent = -1,
+                };
+                eng.dep_track = true;
+                eng.use_dense_huge = false;
+                eng.slab.used = eng.slab.size;
+
+                wf_dep_note_cold(&eng, "missing_dep.h", 13u, false, -1);
+                const bool note_failed = eng.failed && eng.dep == NULL && eng.dep_extra_count == 0u;
+
+                eng.failed = false;
+                eng.fail_reason = NULL;
+                wf_dep_mark_sys_local_cold(&eng, 0u, false);
+                const bool mark_failed = eng.failed && eng.dep == NULL;
+
+                eng.failed = false;
+                eng.fail_reason = NULL;
+                WfHdrCacheEntry re_ce;
+                memset(&re_ce, 0, sizeof(re_ce));
+                re_ce.path_off = poff;
+                re_ce.path_len = plen;
+                re_ce.dep_sys = true;
+                wf_dep_note_reinclude_cold(&eng, &re_ce, UINT32_MAX);
+                const bool re_failed = eng.failed && eng.dep == NULL && eng.dep_extra_count == 0u;
+
+                eng.failed = false;
+                eng.fail_reason = NULL;
+                wf_dep_note_variant_cold(&eng, pool, 0u, 0u);
+                const bool var_failed = eng.failed && eng.dep == NULL && eng.dep_extra_count == 0u;
+
+                step_ok = note_failed && mark_failed && re_failed && var_failed;
+                if (!step_ok)
+                {
+                    fprintf(stderr, "FAIL: dense front direct dep helpers OOM (note=%d mark=%d re=%d var=%d)\n",
+                            (int)note_failed, (int)mark_failed, (int)re_failed, (int)var_failed);
+                    ok = false;
+                }
+            }
+        }
+        if (!step_ok)
+        {
+            ok = false;
+        }
+        wf_engine_destroy(&eng);
+    }
+    else
+    {
+        ok = false;
+    }
+
+    // 7. Transactional wf_hr_ensure_dep_files_cold: cover every partial failure point (start fails, start-only,
+    //    start+count without dep_files, and post-init dep_files growth OOM), plus clean success and data preservation.
+    if (ok && wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_BATCH))
+    {
+        WfHdrReplayPool* const pool = wf_hdr_pool_ensure_cold(&eng);
+        bool step_ok = pool != NULL && pool->var_dep_file_start == NULL &&
+                       pool->var_dep_file_count == NULL && pool->dep_files == NULL;
+        if (step_ok)
+        {
+            const uint64_t orig_used = pool->arena_used;
+            const uint64_t one_arr = ((uint64_t)BUSTER_WF_HR_MAX_VARS * sizeof(uint32_t) + 63u) & ~UINT64_C(63);
+            const uint64_t tight_0 = (pool->arena_cap - 64u) & ~UINT64_C(63);
+            const uint64_t tight_1 = (pool->arena_cap - one_arr - 128u) & ~UINT64_C(63);
+            const uint64_t tight_2 = (pool->arena_cap - one_arr * 2u - 128u) & ~UINT64_C(63);
+            const uint64_t cut_pts[3] = { tight_0, tight_1, tight_2 };
+            for (uint32_t ci = 0u; ci < 3u && step_ok; ci += 1u)
+            {
+                pool->arena_used = cut_pts[ci];
+                const bool partial = wf_hr_ensure_dep_files_cold(pool, 1u);
+                step_ok = !partial && pool->var_dep_file_start == NULL && pool->var_dep_file_count == NULL &&
+                          pool->dep_files == NULL && pool->dep_file_cap == 0u && pool->arena_used == cut_pts[ci];
+            }
+
+            pool->arena_used = orig_used;
+            const bool full = wf_hr_ensure_dep_files_cold(pool, 1u);
+            step_ok = step_ok && full && pool->var_dep_file_start != NULL && pool->var_dep_file_count != NULL &&
+                      pool->dep_files != NULL && pool->dep_file_cap >= 1u;
+            if (step_ok)
+            {
+                WfDepExtra* const old_df = pool->dep_files;
+                const uint32_t old_cap = pool->dep_file_cap;
+                pool->dep_files[0] = (WfDepExtra){ .path_off = 0x1234u, .path_len = 7u, .sys = 1u, .local = 0u, .parent = -1 };
+                pool->dep_file_used = 1u;
+                const uint64_t after_init = pool->arena_used;
+                const uint64_t tight_grow = (pool->arena_cap - 64u) & ~UINT64_C(63);
+                pool->arena_used = tight_grow;
+                const bool p3 = wf_hr_ensure_dep_files_cold(pool, old_cap + 1u);
+                step_ok = !p3 && pool->dep_files == old_df && pool->dep_file_cap == old_cap &&
+                          pool->arena_used == tight_grow && pool->dep_files[0].path_off == 0x1234u;
+                pool->arena_used = after_init;
+                const bool grown = wf_hr_ensure_dep_files_cold(pool, old_cap + 1u);
+                step_ok = step_ok && grown && pool->dep_file_cap > old_cap && pool->dep_files[0].path_off == 0x1234u;
+            }
+        }
+        if (!step_ok)
+        {
+            fprintf(stderr, "FAIL: dense front transactional wf_hr_ensure_dep_files_cold\n");
+            ok = false;
+        }
+        wf_engine_destroy(&eng);
+    }
+    else
+    {
+        ok = false;
+    }
+
+    // 8. Transactional wf_hr_grow_toks_cold: exercise all 3 allocation failure points (nk, nd, nb) -> rollback & preserve.
+    if (ok && wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_BATCH))
+    {
+        WfHdrReplayPool* const pool = wf_hdr_pool_ensure_cold(&eng);
+        bool step_ok = pool != NULL && pool->tok_cap > 0u;
+        if (step_ok)
+        {
+            uint8_t* const old_k = pool->tok_kind;
+            uint32_t* const old_d = pool->tok_data;
+            uint32_t* const old_b = pool->tok_data_batch;
+            const uint32_t old_cap = pool->tok_cap;
+            const uint64_t orig_used = pool->arena_used;
+            pool->tok_kind[0] = 0x5au;
+            pool->tok_data[0] = 0x11223344u;
+            pool->tok_data_batch[0] = 0x55667788u;
+            pool->tok_used = 1u;
+            const uint64_t ncap = (uint64_t)old_cap * 2u;
+            const uint64_t nk_sz = (ncap * sizeof(uint8_t) + 63u) & ~UINT64_C(63);
+            const uint64_t nd_sz = (ncap * sizeof(uint32_t) + 63u) & ~UINT64_C(63);
+            const uint64_t cut_pts[3] = {
+                (pool->arena_cap - 64u) & ~UINT64_C(63),
+                (pool->arena_cap - nk_sz - 128u) & ~UINT64_C(63),
+                (pool->arena_cap - nk_sz - nd_sz - 128u) & ~UINT64_C(63),
+            };
+            for (uint32_t ci = 0u; ci < 3u && step_ok; ci += 1u)
+            {
+                pool->arena_used = cut_pts[ci];
+                const bool partial = wf_hr_grow_toks_cold(pool, old_cap + 1u);
+                step_ok = !partial && pool->tok_kind == old_k && pool->tok_data == old_d &&
+                          pool->tok_data_batch == old_b && pool->tok_cap == old_cap &&
+                          pool->arena_used == cut_pts[ci] && pool->tok_kind[0] == 0x5au &&
+                          pool->tok_data[0] == 0x11223344u && pool->tok_data_batch[0] == 0x55667788u;
+            }
+            pool->arena_used = orig_used;
+            const bool full = wf_hr_grow_toks_cold(pool, old_cap + 1u);
+            step_ok = step_ok && full && pool->tok_cap == (uint32_t)ncap && pool->tok_kind[0] == 0x5au &&
+                      pool->tok_data[0] == 0x11223344u && pool->tok_data_batch[0] == 0x55667788u;
+        }
+        if (!step_ok)
+        {
+            fprintf(stderr, "FAIL: dense front transactional wf_hr_grow_toks_cold\n");
+            ok = false;
+        }
+        wf_engine_destroy(&eng);
+    }
+    else
+    {
+        ok = false;
+    }
+
+    // 9. Transactional wf_hr_grow_baked_macs_cold: exercise all 4 allocation failure points (nm, nf, ndh, nid).
+    if (ok && wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_BATCH))
+    {
+        WfHdrReplayPool* const pool = wf_hdr_pool_ensure_cold(&eng);
+        bool step_ok = pool != NULL && pool->baked_mac_cap > 0u;
+        if (step_ok)
+        {
+            WfMacro* const old_m = pool->baked_macs;
+            WfMacFast* const old_f = pool->baked_mf;
+            uint64_t* const old_dh = pool->baked_dh;
+            uint32_t* const old_id = pool->baked_ids;
+            const uint32_t old_cap = pool->baked_mac_cap;
+            const uint64_t orig_used = pool->arena_used;
+            pool->baked_macs[0].tok_count = 19u;
+            pool->baked_mf[0].fast_tag = 3u;
+            pool->baked_dh[0] = UINT64_C(0xdeadbeefcafebabe);
+            pool->baked_ids[0] = 4242u;
+            pool->baked_mac_used = 1u;
+            const uint64_t ncap = (uint64_t)old_cap * 2u;
+            const uint64_t nm_sz = (ncap * sizeof(WfMacro) + 63u) & ~UINT64_C(63);
+            const uint64_t nf_sz = (ncap * sizeof(WfMacFast) + 63u) & ~UINT64_C(63);
+            const uint64_t ndh_sz = (ncap * sizeof(uint64_t) + 63u) & ~UINT64_C(63);
+            const uint64_t cut_pts[4] = {
+                (pool->arena_cap - 64u) & ~UINT64_C(63),
+                (pool->arena_cap - nm_sz - 128u) & ~UINT64_C(63),
+                (pool->arena_cap - nm_sz - nf_sz - 128u) & ~UINT64_C(63),
+                (pool->arena_cap - nm_sz - nf_sz - ndh_sz - 128u) & ~UINT64_C(63),
+            };
+            for (uint32_t ci = 0u; ci < 4u && step_ok; ci += 1u)
+            {
+                pool->arena_used = cut_pts[ci];
+                const bool partial = wf_hr_grow_baked_macs_cold(pool, old_cap + 1u);
+                step_ok = !partial && pool->baked_macs == old_m && pool->baked_mf == old_f &&
+                          pool->baked_dh == old_dh && pool->baked_ids == old_id && pool->baked_mac_cap == old_cap &&
+                          pool->arena_used == cut_pts[ci] && pool->baked_ids[0] == 4242u &&
+                          pool->baked_dh[0] == UINT64_C(0xdeadbeefcafebabe);
+            }
+            pool->arena_used = orig_used;
+            const bool full = wf_hr_grow_baked_macs_cold(pool, old_cap + 1u);
+            step_ok = step_ok && full && pool->baked_mac_cap == (uint32_t)ncap &&
+                      pool->baked_macs[0].tok_count == 19u && pool->baked_mf[0].fast_tag == 3u &&
+                      pool->baked_dh[0] == UINT64_C(0xdeadbeefcafebabe) && pool->baked_ids[0] == 4242u;
+        }
+        if (!step_ok)
+        {
+            fprintf(stderr, "FAIL: dense front transactional wf_hr_grow_baked_macs_cold\n");
+            ok = false;
+        }
+        wf_engine_destroy(&eng);
+    }
+    else
+    {
+        ok = false;
+    }
+
+    // 10. Generic wf_hr_grow_arr_cold OOM: preserves existing pointer, capacity, arena_used, and entries, then grows cleanly.
+    if (ok && wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_BATCH))
+    {
+        WfHdrReplayPool* const pool = wf_hdr_pool_ensure_cold(&eng);
+        bool step_ok = pool != NULL && pool->dep_cap > 0u;
+        if (step_ok)
+        {
+            WfHdrDep* const old_deps = pool->deps;
+            const uint32_t old_cap = pool->dep_cap;
+            const uint64_t orig_used = pool->arena_used;
+            pool->deps[0] = (WfHdrDep){
+                .name_off = 99u,
+                .hash = 0xabcdef01u,
+                .batch_id = 77u,
+                .name_len = 5u,
+                .kind = 1u,
+                .pad = 0u,
+                .def_hash = UINT64_C(0x13579bdf2468ace0),
+            };
+            pool->dep_used = 1u;
+            const uint64_t tight = (pool->arena_cap - 64u) & ~UINT64_C(63);
+            pool->arena_used = tight;
+            const bool fail_grow = wf_hr_grow_arr_cold(
+                pool, (void**)&pool->deps, &pool->dep_cap, pool->dep_used, old_cap + 1u, BUSTER_WF_HR_MAX_DEPS, sizeof(WfHdrDep));
+            step_ok = !fail_grow && pool->deps == old_deps && pool->dep_cap == old_cap &&
+                      pool->arena_used == tight && pool->deps[0].hash == 0xabcdef01u;
+            pool->arena_used = orig_used;
+            const bool ok_grow = wf_hr_grow_arr_cold(
+                pool, (void**)&pool->deps, &pool->dep_cap, pool->dep_used, old_cap + 1u, BUSTER_WF_HR_MAX_DEPS, sizeof(WfHdrDep));
+            step_ok = step_ok && ok_grow && pool->dep_cap == old_cap * 2u &&
+                      pool->deps[0].hash == 0xabcdef01u && pool->deps[0].def_hash == UINT64_C(0x13579bdf2468ace0);
+        }
+        if (!step_ok)
+        {
+            fprintf(stderr, "FAIL: dense front wf_hr_grow_arr_cold OOM path\n");
+            ok = false;
+        }
+        wf_engine_destroy(&eng);
+    }
+    else
+    {
+        ok = false;
+    }
+
+    if (have_tmp)
+    {
+        (void)rmdir(tmp_dir);
+    }
+    if (ok)
+    {
+        printf("wf_test_dense_front_alloc_failures: 10/10 PASS (flush/sib/raw_reloc/label_data/eh_pending, dep_track compile+helpers, hdr dep_files/toks/baked_macs/arr)\n");
     }
     return ok;
 }
@@ -2418,7 +2904,7 @@ static int wf_run_oracle_test(void)
 #endif
                                         if (!done)
                                         {
-                                            if (!wf_test_medium_compact_growth())
+                                            if (!wf_test_medium_compact_growth() || !wf_test_dense_front_alloc_failures())
                                             {
                                                 result = 1;
                                                 done = true;
