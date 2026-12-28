@@ -78,12 +78,13 @@ int vp_typedefs(int i)
     typedef int VpLocal VP16;
     typedef long VP16 VpLocalMiddle, *VpLocalPointer;
     typedef int VpOne, VP16 VpLeading;
+    typedef int VpAligned __attribute__((aligned(64))), VpNatural;
     VpLocal a = { 1, 2, 3, 4 };
     VpLocalMiddle b = { 5, 6 };
     VpLocalPointer p = &b;
     VpLeading c = { 7, 8, 9, 10 };
     return (int)(sizeof(VpPrefix) + sizeof(VpMiddle) + sizeof(VpPointer) + sizeof(VpArray) + sizeof(VpFirst) + sizeof(VpPlain) * 2 + sizeof(VpUnder) + _Alignof(VpUnder) + sizeof(VpOne)) +
-           a[i] + (int)b[i & 1] + (int)(*p)[i & 1] + c[i];
+           (int)(_Alignof(VpAligned) + _Alignof(VpNatural) * 16) + a[i] + (int)b[i & 1] + (int)(*p)[i & 1] + c[i];
 }
 
 // Members.
@@ -265,7 +266,7 @@ void vp_scalars(const float* in, float* out, int* bits, signed char* bytes)
     double VP16 d = { in[0], in[1] };
     f = f * 2.0 - 0.5 + (1.0 / 4) * f + (double)3 / f;
     f = -0.25 * f + 16777216 - 3L;
-    f *= -(2.0 * 0.5);
+    f *= -(2.0 * 0.25);
     f += (f < 0.5)[1] != 0 ? 1.0f : 2.0f;
     n = (n & 0xFFFFFFFFL) + 1L + sizeof(int) - 'a';
     n ^= 0x80000000;

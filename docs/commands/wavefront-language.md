@@ -330,6 +330,46 @@ clang's object or stop the compile with a diagnostic naming them:
   and `attr_init.c` (constructor/destructor priorities, `__start_`/`__stop_` walks, local static and aligned sections,
   `mode` typedefs, an ifunc) print clang's values at every tile target.
 
+## GNU C vectors: `vector_size` and what a vector can be an operand of (#5573)
+
+**Where it stands decides what it applies to,** as in clang. Among the specifiers, in front of the type or behind it, it makes the
+type that every declarator starts from, so `int __attribute__((vector_size(16))) *p` is a pointer to a vector. Behind a declarator,
+or in front of a later one of a list, it belongs to that declarator alone and applies to its whole type:
+`int *p __attribute__((vector_size(16)))` asks for a vector of pointers and is refused, where gcc takes the pointer to a vector.
+
+- **Reading it.** `wf_read_attr_cold` returns the bytes that a list asks for, and the reader of a type gives them to
+  `wf_type_vector_cold`: the two readers of specifiers, each reader of declarators and B1's own (`wf_b1d_decl_attrs`). Everyone else
+  calls `wf_skip_attr_cold`, which refuses it. So a new place for attributes can't lose one, as all but a typedef at file scope did.
+- **Sizes:** a positive multiple of the element's with a power of two of elements, as gcc has it, and at most 4,096 bytes, since a
+  vector's alignment is its size. The argument has to be an integer constant expression that both compilers take:
+  `(8, 16)` and `(int)(8.5 + 7.5)` are refused.
+- **Elements:** integers but `_Bool`, and real floating types. An `enum` counts as its integer type, as in gcc. Refused are pointers,
+  arrays, functions, structures, complex and `_Atomic` types and vectors.
+- **An error in a structure's body or in a prototype** that nothing uses isn't found, as every other error there, since those are read
+  when they are needed.
+
+**Operands.** `wf_vector_operands_invalid_cold` has the rule for both emitters and for the typer:
+
+| Beside the vector | Taken |
+| --- | --- |
+| another vector | one of its size, whatever its lanes, as clang does. A shift's count needs as many lanes; `%`, shifts and bitwise operators need integers |
+| an integer, for integer lanes | one that is no wider than a lane, or a constant that a lane holds, signed or not: `v + 1L`, `v & 0x80000000` |
+| a floating value, for floating lanes | one of the lanes' type or a narrower one, or a constant that a lane holds exactly: `f * 2.0`, but not `f * 0.1` |
+| an integer, for floating lanes | one whose type the significand holds, or a constant that a lane holds exactly |
+| a floating value, for integer lanes | one of a lane's size, which clang converts |
+| the count of `v << s` | any integer; and `s << v` makes every lane of any integer `s` |
+
+- **A scalar that has to be a constant** is an immediate, or its tokens are read again (`wf_lane_takes_expression_cold`), since a floating
+  constant's value is only in the code by then. B1 leaves an expression that isn't an immediate to `-O0`'s copy of the reader, by
+  `unread`, and keeps its own code.
+- **Without a cast** a vector becomes another of its size and nothing else, in an assignment, an initializer, an argument, a result and
+  `?:` (`wf_record_value_invalid_cold`). clang also takes a scalar in `?:`, for every lane; gcc refuses it, and so do we.
+- **Refused, too:** `!v`, `v && w`, `~` of floating lanes, and a vector as a condition or in `switch`.
+- **Sizes above 16 bytes** are objects in memory for both emitters, which compute them in pieces of 16. They are passed and returned in
+  memory above 64 bytes, as clang does.
+
+`vector_places.c` and `vector_large.c` are the value fixtures, and the groups `vector_places` in `gates_values.c` the refusals.
+
 ## Record layout (#6117, #6118, #6119)
 
 `wf_parse_struct_body_cold` places each member as it reads it, by clang's rules (gcc's too except where noted):

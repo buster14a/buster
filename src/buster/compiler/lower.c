@@ -7367,7 +7367,7 @@ static void wf_check_record_value_cold(WfEngine* eng, uint32_t from, uint32_t ty
 {
     if (wf_record_value_invalid_cold(eng, from, ty) && !wf_ty_is_complex(eng, ty) && wf_checks_on(eng))
     {
-        wf_fail_cold(eng, BUSTER_WF_WRONG_VALUE);
+        wf_fail_cold(eng, wf_ty_is_incomplete(eng, ty) ? BUSTER_WF_INCOMPLETE_VALUE : BUSTER_WF_WRONG_VALUE);
     }
 }
 

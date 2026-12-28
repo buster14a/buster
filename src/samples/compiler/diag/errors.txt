@@ -292,7 +292,7 @@ case_range_converted_long|duplicate case value||int f(unsigned long i) { switch 
 void_returns_function|void function should not return a value||void g(void); void f(void) { return g; }
 variadic_too_few_after_struct|too few arguments to function call||struct S { int a; }; int v(struct S, int, ...); int f(struct S s) { return v(s); }
 variadic_too_few_after_double|too few arguments to function call||int v(double, int, ...); int f(void) { return v(1); }
-vector_index_by_function|a floating value and a pointer cannot be converted to each other||typedef double V __attribute__((vector_size(16))); V g(int); double f(V v) { return 100 * v[g]; }
+vector_index_by_function|invalid operands to a binary operator: a vector and a value that is no number||typedef double V __attribute__((vector_size(16))); V g(int); double f(V v) { return 100 * v[g]; }
 qualifier_before_star|this parenthesized declarator of a local variable is not supported||double c(float); void f(void) { double (const *t)(float) = c; }
 function_name_to_double|a floating value and a pointer cannot be converted to each other||int g(int); int f(void) { return (double)g; }
 function_name_in_vector|a floating value and a pointer cannot be converted to each other||typedef double V __attribute__((vector_size(8))); int g(int); double f(void) { V w = { g }; return w[0]; }
