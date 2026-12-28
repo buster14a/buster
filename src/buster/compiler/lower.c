@@ -2583,7 +2583,7 @@ BUSTER_WF_COLD
 static void wf_bind_func_sig_cold(
     WfEngine* eng, uint32_t name_id, uint32_t ret_type, const uint32_t* param_types, const uint32_t* param_idents, uint32_t nparams,
     bool is_variadic, uint64_t linkage_bits);
-BUSTER_WF_PRESERVE_COLD static void wf_set_asm_name_cold(WfEngine* eng, uint32_t ident_id, const uint8_t* name, uint32_t len);
+BUSTER_WF_PRESERVE_COLD static void wf_set_asm_name_cold(WfEngine* eng, uint32_t ident_id, const uint8_t* name, uint32_t len, uint32_t from);
 
 // The type that a letter of WfLibraryBuiltin.type stands for.
 BUSTER_WF_COLD
@@ -2649,7 +2649,11 @@ static WfBind wf_library_builtin_bind_cold(WfEngine* eng, uint32_t id)
 #if BUSTER_WF_OPT
         eng->opt = opt;
 #endif
-        wf_set_asm_name_cold(eng, id, (const uint8_t*)row->name, (uint32_t)strlen(row->name));
+        // The label is the end of the builtin's name, by which the object writer knows whose symbol it is.
+        uint8_t name[10u + sizeof(row->name)];
+        const uint32_t len = eng->ident_str_len[id];
+        memcpy(name, wf_ident_ptr(eng, id), len);
+        wf_set_asm_name_cold(eng, id, name, len, 10u);
     }
     return eng->binds[id];
 }

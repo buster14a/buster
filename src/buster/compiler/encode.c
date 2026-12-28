@@ -3272,10 +3272,13 @@ static bool wf_sym_is_object_cold(WfEngine* eng, const WfObjSym* s)
     return is_object;
 }
 
-// Whether S is undefined and has its name from a label, a builtin's or one in the source.
-static inline bool wf_sym_is_labelled_use(const WfObjSym* s)
+// Whether S is a library function's as its builtin (wf_library_builtin_bind_cold). Its name is the end of the builtin's in the pool. Any other
+// string there, such as a label of the source, has a zero before it.
+BUSTER_WF_COLD_END
+static bool wf_sym_is_builtin_use_cold(const WfEngine* eng, const WfObjSym* s)
 {
-    return s->shndx == SHN_UNDEF && s->name_off != 0u && (s->name_off & BUSTER_WF_IDENT_SRC_BIT) == 0u;
+    return s->shndx == SHN_UNDEF && (s->name_off & BUSTER_WF_IDENT_SRC_BIT) == 0u && s->name_off > 10u &&
+           memcmp(eng->str_pool + s->name_off - 10u, "__builtin_", 10u) == 0;
 }
 
 // Gives the relocations that name symbol i symbol sym_remap[i] instead.
@@ -3290,29 +3293,30 @@ static void wf_move_relocs_cold(const WfEngine* eng, WfObjReloc* relocs, uint32_
 }
 
 // A unit can name a library function as itself and as its builtin (#6555), which have a symbol each: the lowering can't tell what the rest of
-// the unit declares, and with a front end on another thread can't look a name up. Here the builtin's gives its uses to the function's own, and
-// wf_find_unnamed_symbols then leaves it out. A static function of the name is the one that is called, as in clang's and gcc's assembly. A unit
-// has few symbols that a label names, and the library table has few names.
+// the unit declares, and with a front end on another thread can't look a name up. Here the builtin's gives its uses to the function's own, or to
+// a declaration's that a label gives the name, and wf_find_unnamed_symbols then leaves it out. No other symbol is replaced, so nothing that the
+// source says of one is lost. A static function of the name is the one that is called, as in clang's and gcc's assembly.
 BUSTER_WF_COLD_END
 static void wf_join_library_symbols_cold(WfEngine* eng)
 {
     bool joined = false;
     for (uint32_t si = 1u; si < eng->sym_count; si += 1u)
     {
-        if (wf_sym_is_labelled_use(&eng->syms[si]))
+        if (wf_sym_is_builtin_use_cold(eng, &eng->syms[si]))
         {
             uint32_t len = 0u;
             const char* const name = wf_sym_name_cold(eng, si, &len);
-            // The symbol that isn't a labelled use, or else the first of those, so that all of them come to one.
-            const uint32_t end = wf_library_function_find_cold(name, len) != NULL ? eng->sym_count : 0u;
             uint32_t own = 0u;
-            for (uint32_t i = 1u; i < end && (own == 0u || wf_sym_is_labelled_use(&eng->syms[own])); i += 1u)
+            bool plain = false;
+            for (uint32_t i = 1u; i < eng->sym_count && !plain; i += 1u)
             {
-                const bool candidate = i != si && (i < si || !wf_sym_is_labelled_use(&eng->syms[i]));
                 uint32_t own_len = 0u;
-                const char* const own_name = candidate ? wf_sym_name_cold(eng, i, &own_len) : NULL;
-                const bool same = own_name != NULL && own_len == len && memcmp(own_name, name, len) == 0 && !wf_sym_is_object_cold(eng, &eng->syms[i]);
-                own = same && (own == 0u || !wf_sym_is_labelled_use(&eng->syms[i])) ? i : own;
+                const char* const own_name = i != si ? wf_sym_name_cold(eng, i, &own_len) : NULL;
+                if (own_name != NULL && own_len == len && memcmp(own_name, name, len) == 0 && !wf_sym_is_object_cold(eng, &eng->syms[i]))
+                {
+                    plain = (eng->syms[i].name_off & BUSTER_WF_IDENT_SRC_BIT) != 0u;
+                    own = own == 0u || plain ? i : own;
+                }
             }
             if (own != 0u)
             {
@@ -3321,7 +3325,7 @@ static void wf_join_library_symbols_cold(WfEngine* eng)
                     eng->sym_remap[i] = i;
                 }
                 joined = true;
-                eng->sym_remap[si] = eng->sym_remap[own];
+                eng->sym_remap[si] = own;
             }
         }
     }

@@ -3947,9 +3947,9 @@ static void wf_skip_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, u
     *pos_io = p;
 }
 
-// The symbol of identifier IDENT_ID gets the name NAME, of LEN bytes.
+// The symbol of identifier IDENT_ID gets the name NAME, of LEN bytes, from byte FROM on. The pool keeps all of it.
 BUSTER_WF_PRESERVE_COLD
-static void wf_set_asm_name_cold(WfEngine* eng, uint32_t ident_id, const uint8_t* name, uint32_t len)
+static void wf_set_asm_name_cold(WfEngine* eng, uint32_t ident_id, const uint8_t* name, uint32_t len, uint32_t from)
 {
     uint32_t soff = 0u;
     bool ok_s = false;
@@ -3979,12 +3979,12 @@ static void wf_set_asm_name_cold(WfEngine* eng, uint32_t ident_id, const uint8_t
     {
         memcpy(eng->str_pool + soff, name, len);
         eng->str_pool[soff + len] = 0;
-        wf_set_asm_off(eng, ident_id, soff);
+        wf_set_asm_off(eng, ident_id, soff + from);
         eng->has_asm_renames = true;
         const uint32_t si = eng->ident_sym_idx[ident_id];
         if (si != 0u)
         {
-            eng->syms[si].name_off = soff;
+            eng->syms[si].name_off = soff + from;
         }
     }
     else
@@ -4037,7 +4037,7 @@ static void wf_parse_asm_rename_cold(WfEngine* eng, uint32_t* pos_io, uint32_t l
                 }
                 if (total > 0u)
                 {
-                    wf_set_asm_name_cold(eng, ident_id, abuf, total);
+                    wf_set_asm_name_cold(eng, ident_id, abuf, total, 0u);
                 }
             }
             p = end_p < limit ? end_p + 1u : limit;
