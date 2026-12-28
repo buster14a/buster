@@ -2787,7 +2787,7 @@ static void resolve_script_directory(void)
 static void compute_ci_key(char hex[17])
 {
     static const char* const scripts[] = {
-        "fetch-pinned.c", "cached-download.c"
+        "fetch-pinned.c", "cached-download.c", "gcc_torture_pin.h", "suite_hash.h"
     };
     resolve_script_directory();
     PerfSha256 hash = perf_sha256_start();
