@@ -318,8 +318,8 @@ subagents on the owner's minipc, without asking, through its `deepseek` command.
 Other or unknown models and the workers themselves may not. Check their claims,
 review every diff, and run the gate and commit yourself; never time anything there.
 Read `~/llm-memory/projects/buster-fast/deepseek-flash-workers.md` first
-(connection, commands, limits); without it, start none. Other subagents still
-need the owner's ask.
+(connection, commands, limits); without it, start none. Use them only while the
+minipc is up (`tailscale status`). Other subagents still need the owner's ask.
 
 ## Build
 
