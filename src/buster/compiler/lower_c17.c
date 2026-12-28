@@ -7029,6 +7029,8 @@ static WfVal wf_cx_equal_cold(WfEngine* eng, bool is_ne, uint32_t kind, int32_t 
 }
 
 // A binary operator with a complex operand (C17 6.5.5, 6.5.6, 6.5.9; Annex G's real-operand forms, as clang).
+#define BUSTER_WF_COMPLEX_OPERATOR_ERROR "invalid operands to a binary operator with a complex operand"
+
 BUSTER_WF_PRESERVE_COLD
 static WfVal wf_emit_cx_binop_cold(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rhs, uint8_t dst_reg)
 {
@@ -7046,7 +7048,7 @@ static WfVal wf_emit_cx_binop_cold(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal
     if (!arith_ok || !(kind == WF_TOK_PLUS || kind == WF_TOK_MINUS || kind == WF_TOK_STAR || kind == WF_TOK_SLASH ||
                        kind == WF_TOK_EQ || kind == WF_TOK_NE))
     {
-        wf_fail_cold(eng, "invalid operands to a binary operator with a complex operand");
+        wf_fail_cold(eng, BUSTER_WF_COMPLEX_OPERATOR_ERROR);
         result = wf_val_pack(dst_reg, 0u, wf_ty_scalar(2u, false), 0);
     }
     else
