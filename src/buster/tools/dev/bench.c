@@ -4698,6 +4698,7 @@ static int wfb_self_test_pair_m0(void)
 }
 
 #include "bench_corpora.c"
+#include "bench_line.c"
 #include "bench_sweep.c"
 #include "bench_linker.c"
 #include "bench_builds.c"
