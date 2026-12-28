@@ -599,7 +599,7 @@ static inline bool wf_ai_body_is_private(const WfAlwaysInline* st)
     return st->depth != 0u && (st->fns[st->active[st->depth - 1u]].flags & WF_AI_ADDRESS) == 0u;
 }
 
-// The end of the argument at s: its `,` at the depth of the call's `(` at lparen, or the call's `)` rp. A comma in brackets is an operator.
+// The end of the argument at s: its `,` at the depth of the call's `(` at lparen, or the call's `)` rp. A comma in brackets, or between a `?` and its `:`, is an operator.
 static uint32_t wf_ai_argument_end(const WfTile* tile, uint32_t s, uint32_t rp, uint32_t lparen)
 {
     uint32_t e = wf_next_bit(tile->comma_mask, s, rp);
@@ -607,7 +607,8 @@ static uint32_t wf_ai_argument_end(const WfTile* tile, uint32_t s, uint32_t rp, 
     {
         e = wf_next_bit(tile->comma_mask, e + 1u, rp);
     }
-    return BUSTER_UNLIKELY(wf_has_kind(tile->kind, s, e, WF_TOK_LBRACKET)) ? wf_find_comma(tile->kind, s, rp) : e;
+    const bool operators = wf_has_kind(tile->kind, s, e, WF_TOK_LBRACKET) || wf_has_kind(tile->kind, s, e, WF_TOK_QUESTION);
+    return BUSTER_UNLIKELY(operators) ? wf_find_comma(tile->kind, s, rp) : e;
 }
 
 // Loads v into reg as a value of the scalar type ty, as the initializer of a variable of that type is.

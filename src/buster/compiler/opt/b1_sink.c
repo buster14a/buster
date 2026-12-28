@@ -389,22 +389,6 @@ static uint32_t wf_sink_handle_return(WfB1SinkCtx* sink, uint32_t p, uint32_t bo
 // 3. Expression Sink Callbacks (called by compiler/lower.c's wf_eval_expr)
 // ---------------------------------------------------------------------------
 
-// The end of the argument that starts at P: the comma or the parenthesis after it.
-BUSTER_WF_OPT_B1_COLD_OZ
-static uint32_t wf_sink_arg_end(const uint8_t* kinds, uint32_t p, uint32_t limit)
-{
-    uint32_t end = p;
-    bool more = true;
-    while (more && end < limit)
-    {
-        const uint8_t k = kinds[end];
-        const uint8_t close = k == WF_TOK_LPAREN ? WF_TOK_RPAREN : k == WF_TOK_LBRACKET ? WF_TOK_RBRACKET : k == WF_TOK_LBRACE ? WF_TOK_RBRACE : 0u;
-        more = k != WF_TOK_COMMA && k != WF_TOK_RPAREN;
-        end = close != 0u ? wf_b1d_skip_balanced(kinds, end, limit, k, close) : end + (more ? 1u : 0u);
-    }
-    return end;
-}
-
 // The type of the expression from S to E as a value, which nothing evaluates.
 BUSTER_WF_OPT_B1_COLD_OZ
 static uint32_t wf_sink_unevaluated_type(WfB1SinkCtx* sink, uint32_t s, uint32_t e)
@@ -452,7 +436,7 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
         const uint8_t param = params[n < 4u ? n : 3u];
         if (param == WF_BT_TYPED)
         {
-            const uint32_t end = wf_sink_arg_end(kinds, p + 1u, limit);
+            const uint32_t end = wf_list_value_end_cold(kinds, p + 1u, limit);
             typed = which == WF_BUILTIN_NONDETERMINISTIC ? wf_sink_unevaluated_type(sink, p + 1u, end) : typed;
             // -O0's copy of the reader finds the errors in it, but for a name's, which the typer finds.
             fc->unread = fc->unread || p + 2u != end || which != WF_BUILTIN_NONDETERMINISTIC;
@@ -460,7 +444,7 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
         }
         else if (param == WF_BT_CONSTANT)
         {
-            const uint32_t end = wf_sink_arg_end(kinds, p + 1u, limit);
+            const uint32_t end = wf_list_value_end_cold(kinds, p + 1u, limit);
             uint32_t next = p + 1u;
             imm = wf_const_count_cold(eng, p + 1u, end, WF_CONTEXT_OPERAND, &next);
             fc->unread = fc->unread || next != end;
@@ -5313,19 +5297,6 @@ static uint32_t wf_sink_init_current(const WfB1FnCtx* fc, const WfB1InitLevel* l
     return wty;
 }
 
-// Skips the value at P, one that has no subobject left to go to.
-static uint32_t wf_sink_init_skip(const uint8_t* kinds, uint32_t p, uint32_t limit)
-{
-    while (p < limit && kinds[p] != WF_TOK_COMMA && kinds[p] != WF_TOK_RBRACE)
-    {
-        p = kinds[p] == WF_TOK_LBRACE     ? wf_b1d_skip_balanced(kinds, p, limit, WF_TOK_LBRACE, WF_TOK_RBRACE)
-            : kinds[p] == WF_TOK_LPAREN   ? wf_b1d_skip_balanced(kinds, p, limit, WF_TOK_LPAREN, WF_TOK_RPAREN)
-            : kinds[p] == WF_TOK_LBRACKET ? wf_b1d_skip_balanced(kinds, p, limit, WF_TOK_LBRACKET, WF_TOK_RBRACKET)
-                                          : p + 1u;
-    }
-    return p;
-}
-
 // Where LV fills its aggregate next, in bytes; behind the bits before it when that is inside a byte.
 static uint32_t wf_sink_init_pos(const WfEngine* eng, const WfB1InitLevel* lv)
 {
@@ -6007,7 +5978,7 @@ static uint32_t wf_sink_lower_brace_init_ex(WfB1SinkCtx* sink, uint32_t base_ptr
             }
             if (wf_sink_init_ended(&lv[top]))
             {
-                p = wf_sink_init_skip(kinds, p, end - 1u); // too many values
+                p = wf_list_value_end_cold(kinds, p, end - 1u); // too many values
                 fc->unread = true;
             }
             else
@@ -6475,7 +6446,7 @@ static uint32_t wf_sink_local_decl_special_cold(WfB1SinkCtx* sink, const WfB1dDe
                 {
                     semi += 1u;
                 }
-                p = wf_sink_init_skip(kinds, p, semi);
+                p = wf_list_value_end_cold(kinds, p, semi);
             }
             init_e = p;
         }
