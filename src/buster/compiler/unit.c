@@ -2176,6 +2176,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->redeclared_count = 0u;
     eng->const_lit_count = 0u;
     eng->const_object_count = 0u;
+    eng->const_not_null_count = 0u;
     eng->const_leaf_count = 0u;
     eng->init_keeps_notes = false;
     eng->const_resolving = false;
@@ -6232,6 +6233,10 @@ static const char* wf_pre_capture_cold(WfEngine* eng, WfPrePool* pool, WfPreEntr
     {
         why = "the preamble made relocations or symbol aliases";
     }
+    else if (eng->const_not_null_count != 0u)
+    {
+        why = "a constant of the preamble took an address for one that isn't null";
+    }
     else if (eng->fn_fixup_count != 0u || eng->label_data_fixup_count != 0u || eng->label_count != 0u || eng->patch_count != 0u ||
              eng->undo_count != 0u || eng->stream_init.active)
     {
@@ -7545,6 +7550,7 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->redeclared_count = hwm->redeclared_count;
     eng->const_lit_count = 0u;
     eng->const_object_count = 0u;
+    eng->const_not_null_count = 0u;
     eng->const_leaf_count = 0u;
     eng->init_keeps_notes = false;
     eng->const_resolving = false;

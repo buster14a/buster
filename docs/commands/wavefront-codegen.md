@@ -294,8 +294,12 @@ name doesn't record `volatile` (#5862).
   `__int128` output of a narrower input, a signed bit-field or a register variable as a tied input, `"=m"` tied to
   another object, alternatives with a tie), an output that reads a register (`"=a"(x)` alone, `"=r"` of a register
   variable), a value its constraint can't hold, and every other constraint letter. A register variable is known by the
-  local's assembler name, which an identifier keeps for the rest of the unit, so a later plain local of that name is
-  refused in those forms too.
+  local's assembler name, which is in the undo entry of its binding (`wf_local_asm_reg_cold`): it ends with the scope,
+  and what shadows the variable has none ([#5903](https://github.com/buster14a/buster/issues/5903)).
+
+**A register variable at file scope**, `register unsigned long sp __asm__("rsp");`, is refused by name
+(`wf_parse_object_label_cold`, [#5901](https://github.com/buster14a/buster/issues/5901)): no code here reads the register. A label
+without `register` names the object's symbol, and a local's label never names a file-scope one's.
 
 `src/samples/compiler/values/syscalls.c` ([#6094](https://github.com/buster14a/buster/issues/6094)) makes system calls with zero
 to six arguments and reads the thread pointer.

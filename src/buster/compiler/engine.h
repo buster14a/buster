@@ -1022,9 +1022,8 @@ _Static_assert(sizeof(WfTypeSlot) == 32u, "two slots in a cache line");
 // An entry of link_log: an identifier, and above it what its declarations gave it so far, which ident_link has too.
 #define BUSTER_WF_LINK_LOG_VIS_SHIFT 20u
 #define BUSTER_WF_LINK_LOG_WEAK (UINT32_C(1) << 22)
-#define BUSTER_WF_LINK_LOG_NOT_NULL (UINT32_C(1) << 23) // a constant took its address for one that isn't null, so it can't become weak (#6163)
 #define BUSTER_WF_LINK_LOG_ID_MASK 0xfffffu
-#define BUSTER_WF_LINK_LOG_CAP (3u * BUSTER_WF_MAX_IDENTS) // each of them once
+#define BUSTER_WF_LINK_LOG_CAP (2u * BUSTER_WF_MAX_IDENTS) // `weak` and a visibility, once each
 
 #define BUSTER_WF_MAX_REDECLARED 4096u
 
@@ -1849,10 +1848,13 @@ typedef struct WfUndo WfUndo;
 struct WfUndo
 {
     uint32_t ident_id;
-    uint8_t prev_next_callee;
+    uint16_t prev_next_callee; // the high byte: the register that the binding's assembler name gives it (wf_local_asm_reg_cold)
     uint16_t prev_code; // of the identifier's type, which leaves scope with the binding
     WfBind prev;
 };
+
+#define BUSTER_WF_UNDO_ASM_REG_SHIFT 8u
+#define BUSTER_WF_ASM_REG_OTHER 0xffu // a register that no statement but the empty one takes a variable in
 
 typedef struct WfTagUndo WfTagUndo;
 struct WfTagUndo
@@ -1978,6 +1980,7 @@ struct WfConstLocal
     uint8_t state;
 };
 #define BUSTER_WF_MAX_CONST_LOCALS 1024u
+#define BUSTER_WF_MAX_CONST_NOT_NULL 1024u
 #define BUSTER_WF_CONST_IMAGE_BYTES 262144u
 #define BUSTER_WF_CONST_IMAGE_RELOCS 4096u
 #define BUSTER_WF_CONST_IMAGE_NOTES 1024u
@@ -2006,6 +2009,7 @@ struct WfConstTables
     _Alignas(4096) WfObjReloc const_image_relocs[BUSTER_WF_CONST_IMAGE_RELOCS];
     WfInitNote const_image_notes[BUSTER_WF_CONST_IMAGE_NOTES];
     _Alignas(4096) uint8_t const_lanes[BUSTER_WF_CONST_LANE_BYTES]; // the vectors that an expression computes
+    _Alignas(4096) uint32_t const_not_null[BUSTER_WF_MAX_CONST_NOT_NULL]; // the names whose address a constant took for one that isn't null (#6163)
     _Alignas(4096) WfUndo const_aside[BUSTER_WF_MAX_UNDO]; // the bindings that came after an object, while its initializer is read
     _Alignas(4096) WfTagUndo const_aside_tags[BUSTER_WF_MAX_TAG_UNDO];
 };
@@ -3860,6 +3864,7 @@ struct WfEngine
     uint32_t const_image_reloc_count;
     uint32_t const_image_note_count;
     uint32_t const_lane_used;
+    uint32_t const_not_null_count; // one more than there is room for if some are missing
     uint32_t const_wanted[16]; // const_locals that the initializer being evaluated needs, from 0 on
     uint32_t const_wanted_count;
     bool const_resolving;      // an initializer is being evaluated for a constant expression

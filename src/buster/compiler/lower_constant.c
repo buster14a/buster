@@ -1506,15 +1506,33 @@ static WfCeVal wf_ce_changed_cold(WfCeVal x)
     return r;
 }
 
+// Whether a constant took the address of the name ID for one that isn't null, or whether that isn't known.
+BUSTER_WF_COLD
+static bool wf_const_is_not_null_cold(const WfEngine* eng, uint32_t id)
+{
+    const uint32_t* const names = eng->constants->const_not_null;
+    const uint32_t count = eng->const_not_null_count;
+    bool found = count > BUSTER_WF_MAX_CONST_NOT_NULL;
+    for (uint32_t i = 0u; i < count && !found; i += 1u)
+    {
+        found = names[i] == id;
+    }
+    return found;
+}
+
 // The address x is taken for one that isn't null, in a truth test or a comparison. The name that it is of can't be declared weak any
 // more: it could be null then.
 BUSTER_WF_COLD
 static void wf_ce_not_null_cold(WfEngine* eng, const WfCe* c, const WfCeVal* x)
 {
     const bool address = wf_const_known(&x->c) && x->c.kind == WF_CONST_ADDRESS && (x->c.address.storage == WF_BASE_STATIC || x->c.address.storage == WF_BASE_FUNCTION);
-    if (address && x->linked && c->dead == 0u && (wf_ident_link(eng, x->name) & BUSTER_WF_LINK_LOG_NOT_NULL) == 0u)
+    if (address && x->linked && c->dead == 0u && !wf_const_is_not_null_cold(eng, x->name))
     {
-        wf_note_ident_link(eng, x->name, BUSTER_WF_LINK_LOG_NOT_NULL);
+        if (eng->const_not_null_count < BUSTER_WF_MAX_CONST_NOT_NULL)
+        {
+            eng->constants->const_not_null[eng->const_not_null_count] = x->name;
+        }
+        eng->const_not_null_count += 1u;
     }
 }
 

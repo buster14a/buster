@@ -334,7 +334,7 @@ owner type         WfEngine.structs WfEngine.struct_* WfEngine.members WfEngine.
                    WfEngine.vec_type_* WfEngine.va_list_type WfEngine.lazy_structs
 owner lower        WfEngine.enum_const_*
 owner lower        WfEngine.constants WfEngine.const_lit_count WfEngine.const_object_count WfEngine.const_leaf_count WfEngine.const_local* \
-                   WfEngine.const_image_* WfEngine.const_lane_used WfEngine.const_wanted* WfEngine.const_resolving WfEngine.init_keeps_notes \
+                   WfEngine.const_image_* WfEngine.const_lane_used WfEngine.const_not_null_count WfEngine.const_wanted* WfEngine.const_resolving WfEngine.init_keeps_notes \
                    WfConstTables.* WfConstLit.* WfConstObject.* WfConstLeaf.* WfConstLocal.*
 owner lower        WfEngine.stream_init* WfEngine.ginit* WfEngine.init_rep* WfEngine.init_note* WfEngine.init_whole_* WfEngine.init_self_* \
                    WfEngine.inl_* WfEngine.always_inline* WfEngine.lazy_proto* WfEngine.lazy_tok_* WfEngine.lazy_tile_used \
