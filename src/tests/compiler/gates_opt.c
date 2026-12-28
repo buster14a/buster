@@ -285,6 +285,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "compare_exchange", 0u, "cmpxchg16b 18", 18u },
     { "complex", 93u, "", 0u },
     { "complex_to_scalar", 16u, "", 0u },
+    { "const_values", 7u, "", 0u },
     { "dead_code", 3u, "", 0u },
     { "deep_operand", 2u, "", 0u },
     { "dense", 1u, "", 0u },
@@ -303,6 +304,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "label_diff", 11u, "", 0u },
     { "own_align", 3u, "", 0u },
     { "paren_str", 1u, "", 0u },
+    { "pointee_addr", 1u, "", 0u }, // `__real__` of a double
     { "pragma_in_body", 1u, "", 0u },
     { "prototypes", 4u, "", 0u },
     { "return_bounds", 58u, "", 0u },

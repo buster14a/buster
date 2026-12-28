@@ -85,23 +85,30 @@ Part of [the wavefront guide](wavefront.md).
   initializers that are cast, offset, subtracted, compared or tested for truth: `(char*)&s.c + 4` is 4 bytes past
   `s.c`, `(uintptr_t)&a[1] + 8` adds 8 bytes, `&a[7] - &a[2]` is 5, `(char*)&s.m - (char*)&s` and
   `(long)&((struct S*)0)->m` are offsets, `_Bool b = a` and `&a[1] == &a[1]` are 1 and `!a` is 0, in file-scope
-  objects, static locals and struct arrays with function pointers. `wf_eval_global_addr_cold` evaluates an
-  initializer that names an object or function, takes an address or casts to a pointer whole, by operator precedence
-  with explicit 64-entry stacks (no recursion, which `check-call-graph` refuses): a value is an integer, a pointer (whose type scales what is added to it) or an lvalue, each
-  with a symbol and a byte offset. The arithmetic is `wf_const_binary`'s; an address may be offset,
+  objects, static locals and struct arrays with function pointers. [One reader](../c-types-and-constants.md#contract-2-constant-expressions)
+  (`compiler/lower_constant.c`) has the rules: an address may be offset,
   cast to a pointer or a 64-bit integer, subtracted from or compared with an address in the same symbol, compared
   with a null pointer and tested for truth. The arm of `?:` and the operand of `&&` or `||` the condition does not
   select are parsed and typed but not evaluated (C17 6.6p3), so what fails there does not fail the initializer.
   Anything else on an address (`| 1`, `* 2`, a cast to `int`, two
   symbols) fails the unit with `initializer element is not a compile-time constant`, as clang does; the `values` suite
-  keeps such refusals. An arithmetic initializer it folds is stored the same way; one it cannot fold without an
-  address goes to the integer and floating paths, and `f` or `&x` alone skip the descent.
+  keeps such refusals.
   `*` of a function or of a pointer constant to one is the function again, so `*f`, `**f` and `&*f` are `f`'s address
-  ([#6164](https://github.com/buster14a/buster/issues/6164)); of a function pointer object it reads the object, which is refused.
+  ([#6164](https://github.com/buster14a/buster/issues/6164)); of a function pointer object it reads the object, which has a value if it is `const`.
   A string literal is an array lvalue in `.rodata`, so `&"XY"[1]`, `&*"XY"`, `&1["XY"]` and `L"XY" + 1` are
   relocations to it plus the scaled index ([#5860](https://github.com/buster14a/buster/issues/5860)). `"XY"[1]`
-  folds to the element's value unless a pending `&` takes its address (`wf_ac_str_elem_addr_cold`); a pointer
-  initializer that is one literal alone skips the evaluator.
+  folds to the element's value; a pointer
+  initializer that is one literal alone skips the reader.
+- `const_values.c` ([#6202](https://github.com/buster14a/buster/issues/6202), slice C2): static initializers that read objects with a
+  value: `const` objects of each kind, at file scope and in functions, elements and members of them, through pointers that are
+  `const` themselves, whole structures, and compound literals, `const` or not. Also vectors computed lane by lane
+  ([#6084](https://github.com/buster14a/buster/issues/6084)), complex values in braces
+  ([#6110](https://github.com/buster14a/buster/issues/6110)), a literal anywhere in the expression
+  ([#6097](https://github.com/buster14a/buster/issues/6097)), and the builtins that fold
+  ([#5983](https://github.com/buster14a/buster/issues/5983)). The object is identical at every tile target. The `values` suite
+  has what has no value: an object that isn't `const`, or is weak or volatile, a union's other member, an element outside its
+  array, a read as another type, and a weak symbol's address where it must not be null
+  ([#6163](https://github.com/buster14a/buster/issues/6163)).
 - `tls_addr.c` ([#5850](https://github.com/buster14a/buster/issues/5850)): address constants in thread-local
   objects, at file scope and `static` in a function: objects, string literals, functions, compound literals and
   `&&label`, in scalars, arrays and structures, printed beside the `.data` objects at the same offsets, in two
@@ -116,8 +123,7 @@ Part of [the wavefront guide](wavefront.md).
   chooses its table. Both fixtures also run as `buster-opt -O2` compiles them.
 - `label_diff.c` ([#5857](https://github.com/buster14a/buster/issues/5857)): GNU label addresses in static
   initializers. `&&a` is an `R_X86_64_64` relocation, as before, now with `+ n` or `- n` too; `&&a - &&b` is a
-  constant with no relocation. Both go through `wf_eval_global_addr_cold`, so parentheses, casts and constant
-  conditionals work around them. A `WfLabelDataFixup` holds the two labels and the element's width, and
+  constant with no relocation. Parentheses, casts and constant conditionals work around them. A `WfLabelDataFixup` holds the two labels and the element's width, and
   `wf_label_data_resolve_cold` writes the value when the tile's labels have offsets. What a difference may do
   follows clang: its element has 4 or 8 bytes, a negative one wraps in `unsigned int`, a cast may not widen it or
   take it below 4 bytes, and arithmetic on it (`+ 1` included), a comparison, a truth test or a floating, `_Bool`,
@@ -150,9 +156,7 @@ Part of [the wavefront guide](wavefront.md).
   (global and static local), scalars, struct members, enumerators and case labels. The cast converts its operand
   first (C17 6.3.1.3): `long b[] = {(int)0xffffffff}` holds -1, `unsigned long u = (unsigned)-1` holds
   `0xffffffff`, `(_Bool)256` is 1. `wf_const_cast` has the conversion. A floating object converts through such casts too:
-  `double d = (unsigned char)300` holds 44 and `float f = (signed char)200` holds -56. `wf_eval_global_scalar_cold`
-  drops the casts in front of a value, so the floating path is in `wf_eval_global_float_cold`, whose terms are each converted
-  through their casts innermost first (a floating operand truncates toward zero).
+  `double d = (unsigned char)300` holds 44 and `float f = (signed char)200` holds -56.
 - `const_arith.c` ([#6202](https://github.com/buster14a/buster/issues/6202), slice C1): one arithmetic for every constant,
   each operation in its operands' own type: enumerators, extents, widths, designators, `case` labels and `offsetof`
   subscripts from floating, `__int128` and overflowing operands, complex products and quotients, differences of addresses beside
@@ -207,9 +211,7 @@ Part of [the wavefront guide](wavefront.md).
   `data section capacity exceeded`. Both put the literals at the same offsets: the object is identical at every tile
   target. A second reading changes no type, symbol or constant: `open_array_types.c`, which declares types inside such
   an initializer, gives the same object when its arrays have sizes and are read once. `open_array_gnu.c` has compound
-  literals with a flexible array member, compared with gcc's build, since clang refuses them. The block-scope `static`
-  objects in it name compound literals, which C17 6.7.9p4 forbids and gcc and clang refuse: that is wavefront's own
-  extension, checked against values written in the fixture, and no conformance result.
+  literals with a flexible array member, compared with gcc's build, since clang refuses them.
 - `stream_self.c` ([#6178](https://github.com/buster14a/buster/issues/6178)): initializers longer than a tile that
   name their own object, which `wf_try_begin_stream_init_cold` now binds first, as `wf_lower_global_decl_slow` does
   (`wf_bind_before_init_cold`). Both also complete an earlier `extern T a[];` there: `sizeof a` in the initializer of
@@ -321,9 +323,8 @@ Part of [the wavefront guide](wavefront.md).
   name's sake now, and its callers refuse it, `const` objects included. `wf_eval_array_bound_cold` lets it be in a
   function's arrays and in parameters.
 - `omitted_init.c` ([#6101](https://github.com/buster14a/buster/issues/6101)): GNU C's `c ?: b` in floating and address
-  initializers. Their evaluators, `wf_float_init_level_cold` and `wf_ac_expr_cold`, push the condition's value again as
-  the middle operand. Both refuse an initializer with more than `BUSTER_WF_FLOAT_STACK` or `BUSTER_WF_AC_STACK` operands
-  or operators waiting; an address too deep is not left to the integer evaluator, which reads a name as 0.
+  initializers. The reader pushes the condition's value again as the middle operand. It refuses an initializer with more
+  than `BUSTER_WF_CE_STACK` (1,024) operands or operators waiting.
 - `sizeof_operand.c` ([#5989](https://github.com/buster14a/buster/issues/5989)): the operand of `sizeof` and
   `_Alignof` is a whole unary expression, so `sizeof (a)[i]` is an element's size. One scan finds its end for the
   lowering, constant expressions and B1 (`wf_unary_expr_end_cold`): prefix operators, the casts after them, and a
@@ -355,14 +356,13 @@ Part of [the wavefront guide](wavefront.md).
   string literal inside the index.
   The element folds however it is written ([#5979](https://github.com/buster14a/buster/issues/5979)): `("ab")[1]`,
   `1["ab"]` and `*"ab"` in all of these. A static initializer also folds `*("ab" + 1)` and a string literal inside
-  the index: the address evaluator puts the literal in `.rodata`, reads the element there, and takes the literal
-  back if the value is no address in it (`wf_ac_rvalue_cold`, `wf_ac_drop_strings_cold`).
+  the index: the reader puts the literal in `.rodata`, reads the element there, and takes the literal
+  back if the value is no address in it (`wf_ce_drop_literals_cold`).
   A floating initializer never stores 0 for an operand it can't evaluate: the value keeps the reason
   (`WfConst.reason`), which fails the unit unless C leaves the operand unevaluated (`1 ? 2.0 : x`). An operand
   that is not evaluated keeps its type, which can be the whole expression's: `1 ? 16777217 : f` is 16777216 when
   `f` is a `float`. An integer initializer must be read whole, and so must an enumerator's value begin with
-  something the evaluator reads (`wf_const_is_missing`). So `(int){3}`, `__builtin_nanf("")` and the value of
-  a `const` object, which clang and gcc fold there, are refused, not 0.
+  something the evaluator reads (`wf_const_is_missing`).
 - `function_name_sum.c` ([#6169](https://github.com/buster14a/buster/issues/6169)): a function's name plus a count that is 0
   at run time is the function's address, for functions that return a `double` and an `int`. The `values` suite links it with
   `-pie`, too: below 4 GB a sum that was cut to 32 bits doesn't show.

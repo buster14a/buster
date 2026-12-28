@@ -5045,13 +5045,11 @@ static uint32_t wf_ty_fnptr_fn_bind_cold(WfEngine* eng, uint32_t id, WfBind bind
 BUSTER_WF_PRESERVE_COLD
 static bool wf_try_const_expr_cold(WfEngine* eng, uint32_t s, uint32_t e, int64_t* out_value)
 {
-    const bool was_failed = eng->failed;
-    const char* const was_reason = eng->fail_reason;
+    const WfFailure was = wf_failure_now(eng);
     uint32_t next = s;
     const WfConst value = wf_eval_const_expr_named_cold(eng, s, e, &next);
-    const bool result = eng->failed == was_failed && wf_const_is_integer(&value) && next == e;
-    eng->failed = was_failed;
-    eng->fail_reason = was_reason;
+    const bool result = eng->failed == was.failed && wf_const_is_integer(&value) && next == e;
+    wf_failure_take_back(eng, was);
     *out_value = result ? (int64_t)value.integer : 0;
     return result;
 }
@@ -5105,8 +5103,7 @@ static int64_t wf_offsetof_walk_cold(
                 int64_t idx = 0;
                 if (indexes == NULL)
                 {
-                    const WfConst c = wf_eval_const_expr_named_cold(eng, s, end_p, &p);
-                    wf_expect(eng, p == e, p);
+                    const WfConst c = wf_const_expr_cold(eng, s, e);
                     const uint8_t facts = constant->facts;
                     if (wf_const_is_integer(&c))
                     {
