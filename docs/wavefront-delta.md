@@ -5,12 +5,13 @@ The reference tree is `1c4e6c05de1031a2c9f0b822fff075fa416a6d90`. Keep that tree
 comparisons. Use identical Clang 23.1.4 release flags from `src/buster/app/drivers.flags` and
 `BUSTER_HOST_ARCH=vector ./build.sh print-host-flags`.
 
-The [experiment archive](https://github.com/buster14a/buster-performance/tree/db81f95854a9cfb293e3fc51d23fed57de7fcb69/docs/measurements/wf4961-delta-cad166)
-contains independent source patches for all 161 trials through `ledger4`,
+The [experiment archive](https://github.com/buster14a/buster-performance/tree/a9afde59caab1e08c24ecb1e4805474c6ce7141e/docs/measurements/wf4961-delta-cad166)
+contains independent source patches for all 217 trials through `hull4`,
 the build script, launch and counter samples, input identities, replay
 commands, analysis and differential tests. Later measurements follow on
 the [matching evidence branch](https://github.com/buster14a/buster-performance/tree/codex/wf4961-delta-cad166/docs/measurements/wf4961-delta-cad166).
-Use `harbor2` for the integrated timed comparison and `ledger4` to
+Use `shelf10` for the current prototype, `harbor2` for the earlier
+integrated timed comparison and `ledger4` to
 replay the subsequent deferred-definition experiment. I rebuilt both
 and the reference from the archive and matched all three executable
 digests. The rebuilt `ledger4` matched all 1,593 objects and diagnostics.
@@ -1659,3 +1660,48 @@ and the price of unmatched inputs falls sharply, but SQLite saves
 only 546 K instructions and RAD is flat. The inlined emitter enlarged
 the body loop from 2,976 to 8,431 bytes. Do not select by instruction
 count alone.
+
+The hardware [counter run](https://github.com/buster14a/buster-performance/blob/a9afde59caab1e08c24ecb1e4805474c6ce7141e/docs/measurements/wf4961-delta-cad166/runs/beam-count.tsv)
+confirms the risk. In order, `spindle2`, `lap1`, `beam3`, `beam4`,
+`beam5` and `beam6` scored 0.9929×, 0.9973×, 0.9864×, 0.9917×,
+0.9886× and 0.9949× against `shelf10` in user cycles. Each figure
+is the geometric mean across seven projects of a paired ratio in
+16 measured rounds. Treat the close ones as unresolved. Keep the
+existing evaluator.
+
+## Emit a call as one vector
+
+For an ordinary register call the position of each argument already
+names its destination register. Can a call consist of the instruction
+words themselves? First I changed leaf classification to construct the
+move instruction on the spot. Keep it until any non-leaf argument has
+been evaluated. Use spare bits for cases such as a widening, an operand
+already in place or a string. This avoids rereading the operand when
+emitting the move but duplicates part of the selection logic.
+
+Next I kept the original argument admission and evaluation and built
+all six moves together. Compute the register numbers by lane position.
+A lookup indexed by operand form selects an opcode. Interleave moves
+and optional extensions with two permutations. Deposit the two masks
+in even and odd bit positions and compress-store the surviving words.
+The last version adds the call itself in lane six and records its
+relocation. The ordinary paths handle signatures and operands outside
+the rule. A separate [generator](https://github.com/buster14a/buster-performance/blob/a9afde59caab1e08c24ecb1e4805474c6ce7141e/docs/measurements/wf4961-delta-cad166/checks/args.inc)
+varies prototypes, conversions, nested calls, argument counts and
+errors. All six builds matched 1,593 objects and diagnostics. The
+last also matched 43,008 generated cases including 9,454 rejections.
+
+| Change on shelf10 | SQLite user instructions | Seven-project user instructions | Seven-project user cycles |
+| --- | ---: | ---: | ---: |
+| Emit a leaf plan, `quiver1` | 0.9960× | 0.9991× | 0.9892× |
+| Store extension in operand form, `quiver2` | 1.0001× | 1.0000× | 0.9974× |
+| Compress single moves, `quiver3` | 1.0006× | 1.0000× | 0.9926× |
+| Transpose all moves, `quiver4` | 1.0033× | 1.0004× | 0.9932× |
+| Share one byte permutation, `quiver5` | 1.0045× | 1.0009× | 0.9886× |
+| Include the call, `quiver6` | 1.0050× | 1.0010× | 0.9974× |
+
+Use [the second run](https://github.com/buster14a/buster-performance/blob/a9afde59caab1e08c24ecb1e4805474c6ce7141e/docs/measurements/wf4961-delta-cad166/runs/quiver-count.tsv)
+with arm 1 as the numerator. The last encoder gained 1.0043× in
+SQLite user cycles but fell to 0.9859× in musl and 0.9868× in
+c-testsuite. A six-lane encoding pays a fixed cost even with one
+argument. Leave it out.
