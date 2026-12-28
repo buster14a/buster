@@ -2814,8 +2814,8 @@ static int wf_dr_run_crowded(WfFx* fx, const char* program, const char* dir, uin
     return child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
 
-// A run over several files keeps some of their descriptors for a while (#6517). It mustn't when few are free: as many as one unit
-// needs are enough for all, wherever they lie. With 700 files under a limit of 512, they all have to be closed at some time.
+// A run over several files closes each source: as many free descriptors as one unit needs are enough for all, wherever they lie, and
+// 700 files compile under a limit of 512.
 static void wf_dr_descriptors(WfFx* fx)
 {
     enum
@@ -2838,17 +2838,12 @@ static void wf_dr_descriptors(WfFx* fx)
     }
     // Where the free descriptors begin, how far apart they are, how many there are, and the files.
     static const uint32_t cases[][4] = { { 3u, 1u, 509u, FILES }, { 3u, 1u, 24u, 200u }, { 5u, 21u, 24u, 200u }, { 300u, 1u, 24u, 200u }, { 3u, 1u, 70u, 200u }, { 200u, 1u, 100u, 200u } };
-    for (uint32_t i = 0u; i < 4u * BUSTER_WF_FX_COUNT(cases); i += 1u)
+    for (uint32_t i = 0u; i < 3u * BUSTER_WF_FX_COUNT(cases); i += 1u)
     {
-        const uint32_t* const c = cases[i / 4u];
-        const bool no_call = i % 4u == 3u;
-        const char* const driver = no_call ? fx->extra : drivers[i % 4u];
+        const uint32_t* const c = cases[i / 3u];
+        const char* const driver = drivers[i % 3u];
         uint32_t n = 0u;
         argv[n++] = (char*)driver;
-        if (no_call)
-        {
-            argv[n++] = "--no-close-range";
-        }
         argv[n++] = "-MD";
         argv[n++] = "-c";
         const uint32_t options = n;
@@ -2866,8 +2861,8 @@ static void wf_dr_descriptors(WfFx* fx)
         const uint32_t objects = wf_dr_take_objects(fx, "many");
         if (alone != 0 || all != 0 || objects != c[3])
         {
-            wf_fx_fail(fx, "%s%s with %u free descriptors from %u in steps of %u: exit %d alone, %d and %u objects for %u files:", wf_dr_name(driver),
-                       no_call ? " --no-close-range" : "", c[2], c[0], c[1], alone, all, objects, c[3]);
+            wf_fx_fail(fx, "%s with %u free descriptors from %u in steps of %u: exit %d alone, %d and %u objects for %u files:", wf_dr_name(driver),
+                       c[2], c[0], c[1], alone, all, objects, c[3]);
             wf_fx_print_file(fx->log);
         }
     }

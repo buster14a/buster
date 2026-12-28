@@ -5941,12 +5941,6 @@ int main(int argc, char** argv)
                                                             {
                                                                 no_write = true;
                                                             }
-                                                            else if (strcmp(a, "--no-close-range") == 0)
-                                                            {
-#if BUSTER_WF_ENABLE_TRACE
-                                                                wf_test_no_close_range = true;
-#endif
-                                                            }
                                                             else if (strcmp(a, "--no-trigraph-memory") == 0)
                                                             {
 #if BUSTER_WF_ENABLE_TRACE
