@@ -3866,9 +3866,10 @@ struct WfEngine
     uint32_t vfs_base;
     bool static_front;
     struct WfLiteralPrefix* literal_prefix; // the first entries of the number pools while they stay together (unit.c), or NULL
-    // Header declarations on demand (demand.c): the index, and whether this process uses it.
-    bool demand_off; // headers never come on demand (--no-demand)
-    bool dm_on;      // they do in the unit that is compiled (wf_compile_unit)
+    // Headers on demand in a batch (demand.c). wf_compile_unit sets dm_items and dm_full.
+    bool demand_off; // their declarations always come in full (--no-demand)
+    bool dm_items;   // the index has their declarations, for this unit or a later one
+    bool dm_full;    // none of them waits in this unit
     bool dm_bloom_full; // defined_bloom has every bit
     uint32_t dm_path;   // the path of hdr_replay_var's header in src, UINT32_MAX when it isn't known
     uint32_t dm_edge;   // the edge that hdr_replay_var stands for, + 1 (demand.c)
@@ -4894,30 +4895,26 @@ struct WfPredefSnap
     uint16_t f64_ld_hi[BUSTER_WF_PSNAP_MAX_LITS];
 };
 
-// Persistent dependency-tracked pre-tokenized header replay cache (Phase E2b; lazily mmap'd on multi-TU batches!).
+// What a batch keeps of the headers that it read (Phase E2b): recordings of their tokens and macros, and what a recording needs of
+// the state before it. They name identifiers by number, so they last as long as the numbers do.
 #define BUSTER_WF_HR_MAX_VARS 4096u
 #define BUSTER_WF_HR_INO_HT 4096u
 #define BUSTER_WF_HR_MAX_TOKS (4u << 20)
-#define BUSTER_WF_HR_MAX_DEPS 262144u
-#define BUSTER_WF_HR_MAX_SYMS (1u << 20)
+#define BUSTER_WF_HR_MAX_NEEDS (1u << 20)
 #define BUSTER_WF_HR_MAX_MAC_EFFS 524288u
 #define BUSTER_WF_HR_MAX_HDR_EFFS 32768u
 #define BUSTER_WF_HR_MAX_DEP_FILES 32768u
 #define BUSTER_WF_HR_MAX_I64 131072u
 #define BUSTER_WF_HR_MAX_F64 32768u
-#define BUSTER_WF_HR_STR_CAP (16u << 20)
+#define BUSTER_WF_HR_MAX_IPS 32768u
+#define BUSTER_WF_HR_IP_IF_SNAP 8u
 // What a recorder has room for at first. Its arrays grow in the pool's arena, up to a million tokens, as the headers of a graphics or
 // a platform interface need.
 #define BUSTER_WF_HR_REC_TOKS 24576u
-#define BUSTER_WF_HR_REC_DEPS 512u
-#define BUSTER_WF_HR_REC_SYMS 2048u
+#define BUSTER_WF_HR_REC_NEEDS 512u
 #define BUSTER_WF_HR_REC_MACS 4096u
-#define BUSTER_WF_HR_REC_LDEFS 4096u
 #define BUSTER_WF_HR_REC_LITS 512u
-#define BUSTER_WF_HR_REC_IPS 64u
 #define BUSTER_WF_HR_REC_MAX_TOKS (1u << 20)
-#define BUSTER_WF_HR_MAX_IPS 32768u
-#define BUSTER_WF_HR_IP_IF_SNAP 8u
 
 // Batch-persistent parsed macro, compiled template, and pre-baked header macro replay pool capacities.
 #define BUSTER_WF_HR_PMAC_HT 4096u
@@ -4930,12 +4927,17 @@ struct WfPredefSnap
 #define BUSTER_WF_HR_MAX_TMPL_DEPS 24576u
 #define BUSTER_WF_HR_MAX_TMPL_I64S 1024u
 #define BUSTER_WF_HR_MAX_TMPL_F64S 256u
-#define BUSTER_WF_HR_MAX_BAKED_SEGS 1024u
-#define BUSTER_WF_HR_MAX_BAKED_MACS 12288u
-#define BUSTER_WF_HR_MAX_BAKED_WORDS 6144u
-#define BUSTER_WF_HR_MAX_BAKED_RUNS 4096u
-#define BUSTER_WF_HR_MAX_VAL_SEGS 2048u
-#define BUSTER_WF_HR_MAX_VAL_WORDS 262144u
+
+// Where a segment of a recording ends in each of its tables, or how much of them the recording has.
+typedef struct WfHdrEnds WfHdrEnds;
+struct WfHdrEnds
+{
+    uint32_t tok;
+    uint32_t mac;
+    uint32_t need;
+    uint32_t exact;
+    uint32_t plain;
+};
 
 // #4961 compositional replay: a recording keeps each #include in its header's own text as an include point instead
 // of the child's tokens, so its variant does not depend on its children's state. At replay the directive is run
@@ -4948,15 +4950,10 @@ struct WfHdrIncPoint
     uint32_t next;
     uint32_t line_off; // the frame's line anchor at the directive, for resuming the header from source
     int64_t line_num;
-    uint32_t tok_end;  // the recording's counts before the include: its segment's ends
-    uint32_t mac_end;
-    uint32_t dep_end;
-    uint32_t sym_end;
+    WfHdrEnds end;     // the recording's counts before the include
     uint8_t is_next;
     uint8_t rel_if_depth;
     uint8_t if_snap[BUSTER_WF_HR_IP_IF_SNAP];
-    uint16_t baked_seg;        // 0 = untried, 0xffff = ineligible, else (index + 1) in pool->baked_segs
-    uint16_t val_seg;          // 0 = untried, 0xfffe = trivially valid, 0xffff = ineligible, else (index + 1) in pool->baked_val_segs
     uint16_t cached_vidx_plus1;// 0 = uncached, else (vidx + 1) in eng->vfs_entries (#5490 M4a)
     uint32_t cached_nhash;     // wf_pp_hash_name(name, nlen) for wf_hdr_ang_put
     uint32_t parent_path_off;  // cur->file_path_off when cached (validated for quoted includes)
@@ -4969,40 +4966,15 @@ struct WfHdrIncPoint
     uint16_t dm_seg;           // the segment after this include point in the index of demand.c: its number + 1, 0 = untried
 };
 
-typedef struct WfHdrDep WfHdrDep;
-struct WfHdrDep
-{
-    uint32_t name_off;
-    uint32_t hash;
-    uint32_t batch_id;
-    uint16_t name_len;
-    uint8_t kind; // 0 = must be undef, 1 = must be def w/ exact def_hash, 2 = must be def (any value)
-    uint8_t pad;
-    uint64_t def_hash;
-};
-
-typedef struct WfHdrSym WfHdrSym;
-struct WfHdrSym
-{
-    uint32_t name_off;
-    uint32_t hash;
-    uint32_t batch_id;
-    uint16_t name_len;
-    uint8_t must_not_be_macro;
-    uint8_t pad;
-};
-
+// What a header does to a macro.
 typedef struct WfHdrMacEff WfHdrMacEff;
 struct WfHdrMacEff
 {
-    uint32_t name_off;
-    uint32_t hash;
+    uint32_t id;
     uint32_t val_a;
     uint32_t val_b;
-    uint32_t batch_id;
-    uint16_t name_len;
     uint8_t eff_kind; // 0 = undef, 1 = def empty, 2 = def int(val_b), 3 = def lazy(vfs_off=val_a, len=val_b)
-    uint8_t pad;
+    uint8_t pad[3];
     uint64_t def_hash;
 };
 
@@ -5047,31 +5019,20 @@ struct WfHdrVariant
 {
     uint64_t dev;
     uint64_t ino;
-    uint64_t used_kw_mask[2];
     uint32_t dir_idx;
-    uint32_t batch_epoch;
-    uint32_t tok_start;
-    uint32_t tok_count;
-    uint32_t dep_start;
-    uint32_t dep_count;
-    uint32_t sym_start;
-    uint32_t sym_count;
-    uint32_t mac_start;
-    uint32_t mac_count;
+    WfHdrEnds start; // in the pool's tables
+    WfHdrEnds count;
     uint32_t hdr_start;
     uint32_t hdr_count;
     uint32_t i64_start;
     uint32_t i64_count;
     uint32_t f64_start;
     uint32_t f64_count;
+    uint32_t ip_start;
+    uint32_t ip_count;
     uint16_t next_var; // 0 = end, else (index + 1)
     uint8_t has_float;
     uint8_t used_inc_next;
-    uint32_t ip_start;
-    uint32_t ip_count;
-    uint32_t batch_tok_epoch;
-    uint16_t baked_seg0; // 0 = untried, 0xffff = ineligible, else (index + 1) in pool->baked_segs
-    uint16_t val_seg0;   // 0 = untried, 0xfffe = trivially valid, 0xffff = ineligible, else (index + 1) in pool->baked_val_segs
     uint16_t dm_seg0;    // its first segment in the index of demand.c: the number + 1, 0 = untried
     bool once;           // its header has #pragma once
 };
@@ -5112,7 +5073,6 @@ _Static_assert((BUSTER_WF_MAX_IDENTS >> 6) <= 65535u, "WfCondGuard word indices 
 typedef struct WfCondHeader WfCondHeader;
 struct WfCondHeader
 {
-    uint32_t batch_epoch;
     uint16_t item_count;
     uint16_t cond_count;
     uint8_t du_count;
@@ -5126,26 +5086,40 @@ struct WfCondHeader
     uint16_t item_var[BUSTER_WF_CH_ITEMS_MAX]; // each item's recording that held last (demand.c): its number + 1
 };
 
+typedef struct WfBakedBit WfBakedBit;
+struct WfBakedBit
+{
+    uint64_t m;
+    uint32_t w;
+    uint32_t pad;
+};
+
+// Macros of one word of is_defined_bits that a segment needs defined, and undefined.
+typedef struct WfHdrNeed WfHdrNeed;
+struct WfHdrNeed
+{
+    uint64_t defined;
+    uint64_t undefined;
+    uint32_t w;
+    uint32_t pad;
+};
+
+typedef struct WfBatchDep WfBatchDep;
+struct WfBatchDep
+{
+    uint64_t dh;
+    uint32_t id;
+    uint32_t pad;
+};
+
+// What the segment that is being recorded has noted of an identifier, in the pool's notes below the segment's number.
+#define BUSTER_WF_HDR_NOTE_OWN 1u   // the segment defined or undefined it itself: from there on it needs nothing
+#define BUSTER_WF_HDR_NOTE_PLAIN 2u // a token with this name
+#define BUSTER_WF_HDR_NOTE_NEED 4u  // whether it is defined
+#define BUSTER_WF_HDR_NOTE_EXACT 8u // its definition
+#define BUSTER_WF_HDR_NOTE_BITS 4u
+
 #define BUSTER_WF_HR_REC_STACK 8u
-
-// A recorder's names by a key of 32 bits: open addressing, with two slots for each entry that there is room for. A slot has its
-// entry's number + 1, or 0.
-typedef struct WfHdrIndex WfHdrIndex;
-struct WfHdrIndex
-{
-    uint32_t* slots;
-    uint32_t* keys;  // by entry
-    uint32_t cap;    // entries: a power of two, or 0
-    uint32_t shift;  // the product of a key by the golden ratio, shifted by it, is the first slot to look at
-    uint32_t first;  // the first entry that is in slots: each segment has names of its own
-};
-
-typedef struct WfHdrName WfHdrName;
-struct WfHdrName
-{
-    uint32_t off; // in the pool's strs
-    uint32_t len;
-};
 
 typedef struct WfHdrRecorder WfHdrRecorder;
 struct WfHdrRecorder
@@ -5159,38 +5133,30 @@ struct WfHdrRecorder
     uint32_t inc_depth;
     uint32_t if_depth_base;
     uint32_t hdr_cache_base;
-    uint32_t var_count_start;
-    uint64_t used_kw_mask[2];
-    uint64_t ldef_kw_mask[2];
-    uint32_t tok_count;
-    uint32_t dep_count;
-    uint32_t sym_count;
-    uint32_t mac_count;
-    uint32_t ldef_count;
+    uint32_t seg_no;   // the number of the segment that is being recorded, among all
+    WfHdrEnds n;
     uint32_t i64_count;
     uint32_t f64_count;
-    uint32_t tok_cap; // of tok_kind and tok_data; 0 before the recorder's first use
+    uint32_t ip_count;
+    uint32_t tok_cap;  // of tok_kind and tok_data; 0 before the recorder's first use
     uint32_t mac_cap;
+    uint32_t need_cap;
+    uint32_t exact_cap;
+    uint32_t plain_cap;
     uint32_t i64_cap;
     uint32_t f64_cap;
     uint32_t ip_cap;
     uint8_t* tok_kind;
-    uint32_t* tok_data;
-    WfHdrDep* deps;
-    WfHdrIndex dep_index;
-    WfHdrSym* syms;
-    WfHdrIndex sym_index; // by identifier
+    uint32_t* tok_data; // of a literal its place among the recording's
     WfHdrMacEff* macs;
-    WfHdrName* ldefs; // the macros that the header defined or undefined itself
-    WfHdrIndex ldef_index;
+    WfHdrNeed* needs;
+    WfBatchDep* exact;  // macros that it needs with one definition
+    WfBakedBit* plain;  // names, keywords too, that must not be macros
     WfHdrI64Lit* i64s;
     WfHdrF64Lit* f64s;
-    uint32_t str_rec_start;
-    uint32_t suspend_depth; // non-zero while a child of the header runs: its frame's depth
-    uint32_t ip_count;
     WfHdrIncPoint* ips;
+    uint32_t suspend_depth; // non-zero while a child of the header runs: its frame's depth
     bool part;               // it records a part of a header, whose frame is already there (demand.c)
-    uint32_t part_no;        // the number of its segment among all, for wf_dm_rec_fresh; 0 for none
     uint32_t dep_extra_base; // dep_extra_count when the recording started (#5368)
     int32_t dep_includer;    // the hdr_cache entry of the header that included the recorded one, -1 for the main file
 };
@@ -5203,22 +5169,6 @@ struct WfBatchTok
     uint8_t len;
     uint8_t flags;
     uint8_t pad;
-};
-
-typedef struct WfBatchDep WfBatchDep;
-struct WfBatchDep
-{
-    uint64_t dh;
-    uint32_t id;
-    uint32_t pad;
-};
-
-typedef struct WfBakedBit WfBakedBit;
-struct WfBakedBit
-{
-    uint64_t m;
-    uint32_t w;
-    uint32_t pad;
 };
 
 typedef struct WfBatchParsedMac WfBatchParsedMac;
@@ -5259,51 +5209,6 @@ struct WfBatchTmpl
     WfPpTmpl tmpl;
 };
 
-typedef struct WfBakedRun WfBakedRun;
-struct WfBakedRun
-{
-    uint32_t id0;
-    uint16_t rel_off;
-    uint16_t len;
-};
-
-typedef struct WfBakedDepWord WfBakedDepWord;
-struct WfBakedDepWord
-{
-    uint64_t must1;
-    uint64_t must0;
-    uint32_t w;
-    uint32_t pad;
-};
-
-typedef struct WfBakedValSeg WfBakedValSeg;
-struct WfBakedValSeg
-{
-    uint32_t epoch;
-    uint32_t dw_off;
-    uint32_t dw_cnt;
-    uint32_t k1_off;
-    uint32_t k1_cnt;
-    uint32_t sw_off;
-    uint32_t sw_cnt;
-};
-
-typedef struct WfBakedMacSeg WfBakedMacSeg;
-struct WfBakedMacSeg
-{
-    uint32_t epoch;
-    uint32_t mac_off;
-    uint32_t mac_cnt;
-    uint32_t bit_off;
-    uint32_t bit_cnt;
-    uint32_t bl_off;
-    uint32_t bl_cnt;
-    uint32_t min_id;
-    uint32_t run_off;
-    uint16_t run_cnt; // 0 = scalar scatter, 1 = full contiguous at min_id, >1 = pool->baked_runs[run_off..run_off+run_cnt)
-    uint16_t pad;
-};
-
 #define BUSTER_WF_BATCH_LARGE 256u
 typedef struct WfHdrReplayPool WfHdrReplayPool;
 struct WfHdrReplayPool
@@ -5311,14 +5216,10 @@ struct WfHdrReplayPool
     void* map_raw;
     uint64_t map_sz;
     uint32_t var_count;
-    uint32_t tok_used;
-    uint32_t dep_used;
-    uint32_t sym_used;
-    uint32_t mac_used;
+    WfHdrEnds used;
     uint32_t hdr_used;
     uint32_t i64_used;
     uint32_t f64_used;
-    uint32_t str_used;
     uint32_t rec_depth;
     uint32_t cond_count;
     uint32_t ip_used;
@@ -5330,29 +5231,19 @@ struct WfHdrReplayPool
     uint32_t tmpl_dep_used;
     uint32_t tmpl_i64_used;
     uint32_t tmpl_f64_used;
-    uint32_t baked_seg_count;
-    uint32_t baked_mac_used;
-    uint32_t baked_bit_used;
-    uint32_t baked_bl_used;
-    uint32_t baked_run_used;
-    uint32_t baked_val_seg_count;
-    uint32_t baked_val_dw_used;
-    uint32_t baked_val_k1_used;
-    uint32_t baked_val_sw_used;
     uint32_t dep_file_used;
     uint64_t arena_used;
     uint64_t arena_cap;
     uint32_t cond_cap;
-    uint32_t baked_mac_cap;
     uint32_t tok_cap;
-    uint32_t dep_cap;
-    uint32_t sym_cap;
     uint32_t mac_cap;
+    uint32_t need_cap;
+    uint32_t exact_cap;
+    uint32_t plain_cap;
     uint32_t hdr_cap;
     uint32_t i64_cap;
     uint32_t f64_cap;
     uint32_t ip_cap;
-    uint32_t str_cap;
     uint32_t pmac_cap;
     uint32_t pmac_tok_cap;
     uint32_t tmpl_cap;
@@ -5360,27 +5251,20 @@ struct WfHdrReplayPool
     uint32_t tmpl_bc_cap;
     uint32_t tmpl_dep_cap;
     uint32_t dep_file_cap;
-    uint32_t baked_val_dw_cap;
-    uint32_t baked_val_k1_cap;
-    uint32_t baked_val_sw_cap;
-    uint32_t remap_cap;
     WfCondHeader* conds;
-    WfMacro* baked_macs;
-    WfMacFast* baked_mf;
-    uint64_t* baked_dh;
-    uint32_t* baked_ids;
     WfHdrRecorder* rec_stack;
     uint8_t* tok_kind;
     uint32_t* tok_data;
-    uint32_t* tok_data_batch;
-    WfHdrDep* deps;
-    WfHdrSym* syms;
     WfHdrMacEff* macs;
+    WfHdrNeed* needs;
+    WfBatchDep* exact;
+    WfBakedBit* plain;
+    uint32_t* notes; // by identifier: a segment's number and what it noted (BUSTER_WF_HDR_NOTE_*)
+    uint32_t seg_no; // of the last segment that a recording started
     WfHdrGuardEff* hdrs;
     WfHdrI64Lit* i64s;
     WfHdrF64Lit* f64s;
     WfHdrIncPoint* ips;
-    uint8_t* strs;
     WfBatchParsedMac* pmacs;
     WfBatchTok* pmac_toks;
     WfBatchTmpl* tmpls;
@@ -5390,17 +5274,8 @@ struct WfHdrReplayPool
     uint32_t* var_dep_file_start;
     uint32_t* var_dep_file_count;
     WfDepExtra* dep_files;
-    WfBakedDepWord* baked_val_dw;
-    WfBatchDep* baked_val_k1;
-    WfBakedBit* baked_val_sw;
-    uint32_t* replay_remap; // room for the names of each variant
     WfHdrInoSlot ino_ht[BUSTER_WF_HR_INO_HT];
     WfHdrVariant vars[BUSTER_WF_HR_MAX_VARS];
-    WfBakedMacSeg baked_segs[BUSTER_WF_HR_MAX_BAKED_SEGS];
-    WfBakedBit baked_bits[BUSTER_WF_HR_MAX_BAKED_WORDS];
-    WfBakedBit baked_bl[BUSTER_WF_HR_MAX_BAKED_WORDS];
-    WfBakedRun baked_runs[BUSTER_WF_HR_MAX_BAKED_RUNS];
-    WfBakedValSeg baked_val_segs[BUSTER_WF_HR_MAX_VAL_SEGS];
     uint16_t pmac_ht[BUSTER_WF_HR_PMAC_HT];
     uint16_t tmpl_ht[BUSTER_WF_HR_TMPL_HT];
     WfHdrI64Lit tmpl_i64s[BUSTER_WF_HR_MAX_TMPL_I64S];

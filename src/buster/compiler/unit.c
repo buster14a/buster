@@ -2006,6 +2006,12 @@ static void wf_predef_snap_capture_cold(WfEngine* eng, uint64_t cfg_hash)
     }
 }
 
+// Whether the identifiers of a batch's units so far leave too little room for those of another one: then they lose their numbers.
+static inline bool wf_idents_full(const WfEngine* eng)
+{
+    return eng->ident_count >= BUSTER_WF_MAX_IDENTS / 4u * 3u || eng->str_pool_used >= (5u << 20) || eng->t1_gen >= 0x7ff0u;
+}
+
 // Fast warm reset between compilations (zero mmap/munmap, zero page faults!).
 BUSTER_WF_COLD
 static void wf_engine_reset_warm(WfEngine* eng)
@@ -2024,17 +2030,11 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->hdr_replay_var = NULL;
     if (eng->hdr_pool != NULL)
     {
-        while (eng->hdr_pool->rec_depth > 0u)
-        {
-            eng->hdr_pool->rec_depth -= 1u;
-            wf_hdr_rec_clear_tables_cold(&eng->hdr_pool->rec_stack[eng->hdr_pool->rec_depth]);
-        }
+        eng->hdr_pool->rec_depth = 0u;
     }
     const WfPredefSnap* const snap = eng->predef_snap;
     const bool use_snap = snap != NULL && snap->valid && snap->cfg_hash == wf_predef_cfg_hash_cold(eng);
-    const bool persist_idents = eng->batch_mode && eng->batch_ident_persist && use_snap &&
-                                eng->ident_count < 196608u && eng->str_pool_used < (5u << 20) &&
-                                eng->t1_gen < 0x7ff0u;
+    const bool persist_idents = eng->batch_mode && eng->batch_ident_persist && use_snap && !wf_idents_full(eng);
     if (!persist_idents)
     {
         eng->attr_memo_gen[0] += 1u;
@@ -2145,6 +2145,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
             eng->batch_ident_epoch += 1u;
         }
         eng->batch_ident_persist = false;
+        wf_hdr_pool_reset_cold(eng);
         if (eng->t1s_dirty_count <= 2048u)
         {
             WfT1Set8* const t1s = eng->t1s_sets;
@@ -5367,29 +5368,32 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
 
 // Compiles the unit at PATH. A driver calls this for each of its inputs, and wf_engine_reset_warm between two of them.
 //
-// In a batch the headers come on demand (demand.c). A unit that fails is compiled again with its headers in full, for its
-// diagnostic, and so is one whose implicit symbols need a declaration that was left out. The text of a pipe can't be read
-// again (#6517), so that unit has them in full at once, as has each one that the optimizer or the C++ front end reads.
+// In a batch the headers come on demand (demand.c): their macros always, their declarations unless the optimizer or the C++
+// front end reads the tokens. A unit that fails is compiled again with its headers in full, for its diagnostic, and so is one
+// whose implicit symbols need a declaration that was left out. The text of a pipe can't be read again (#6517), so that unit
+// has them in full at once. One that fails when the units before it have used most identifiers gets the table for itself.
 BUSTER_WF_COLD BUSTER_MAYBE_UNUSED
 static bool wf_compile_unit(WfEngine* eng, const char* path, bool timed)
 {
 #if BUSTER_WF_CXX
-    const bool demand = false;
+    eng->dm_items = false;
 #elif BUSTER_WF_OPT
-    const bool demand = eng->batch_mode && !eng->demand_off && !wf_opt_captures(eng->opt);
+    eng->dm_items = eng->batch_mode && !wf_opt_captures(eng->opt);
 #else
-    const bool demand = eng->batch_mode && !eng->demand_off;
+    eng->dm_items = eng->batch_mode;
 #endif
     bool ok = false;
     bool again = false;
     do
     {
         const uint64_t start = timed ? wf_now_ns() : 0u;
-        ok = wf_read_source_into_slab(eng, path);
+        const bool read = wf_read_source_into_slab(eng, path);
         eng->stats.io_read_ns += timed ? wf_now_ns() - start : 0u;
-        eng->dm_on = demand && ok && !again && !eng->in_stream;
-        ok = ok && wf_compile_memory(eng, timed);
-        again = eng->dm_on && (!ok || wf_dm_implicit_cold(eng));
+        eng->dm_full = again || !eng->dm_items || eng->demand_off || eng->in_stream;
+        ok = read && wf_compile_memory(eng, timed);
+        const bool left_out = !eng->dm_full && (!ok || wf_dm_implicit_cold(eng));
+        const bool crowded = !ok && eng->batch_ident_persist && wf_idents_full(eng);
+        again = !again && read && !eng->in_stream && (left_out || crowded);
         if (BUSTER_UNLIKELY(again))
         {
             wf_engine_reset_warm(eng);

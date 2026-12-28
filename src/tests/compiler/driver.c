@@ -1023,7 +1023,7 @@ static bool wf_test_dense_front_alloc_failures(void)
         ok = false;
     }
 
-    // 8. Transactional wf_hr_grow_toks_cold: exercise all 3 allocation failure points (nk, nd, nb) -> rollback & preserve.
+    // 8. Transactional wf_hr_grow_toks_cold: exercise both allocation failure points -> rollback & preserve.
     if (ok && wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_BATCH))
     {
         WfHdrReplayPool* const pool = wf_hdr_pool_ensure_cold(&eng);
@@ -1032,34 +1032,29 @@ static bool wf_test_dense_front_alloc_failures(void)
         {
             uint8_t* const old_k = pool->tok_kind;
             uint32_t* const old_d = pool->tok_data;
-            uint32_t* const old_b = pool->tok_data_batch;
             const uint32_t old_cap = pool->tok_cap;
             const uint64_t orig_used = pool->arena_used;
             pool->tok_kind[0] = 0x5au;
             pool->tok_data[0] = 0x11223344u;
-            pool->tok_data_batch[0] = 0x55667788u;
-            pool->tok_used = 1u;
+            pool->used.tok = 1u;
             const uint64_t ncap = (uint64_t)old_cap * 2u;
             const uint64_t nk_sz = (ncap * sizeof(uint8_t) + 63u) & ~UINT64_C(63);
-            const uint64_t nd_sz = (ncap * sizeof(uint32_t) + 63u) & ~UINT64_C(63);
-            const uint64_t cut_pts[3] = {
+            const uint64_t cut_pts[2] = {
                 (pool->arena_cap - 64u) & ~UINT64_C(63),
                 (pool->arena_cap - nk_sz - 128u) & ~UINT64_C(63),
-                (pool->arena_cap - nk_sz - nd_sz - 128u) & ~UINT64_C(63),
             };
-            for (uint32_t ci = 0u; ci < 3u && step_ok; ci += 1u)
+            for (uint32_t ci = 0u; ci < 2u && step_ok; ci += 1u)
             {
                 pool->arena_used = cut_pts[ci];
                 const bool partial = wf_hr_grow_toks_cold(pool, old_cap + 1u);
                 step_ok = !partial && pool->tok_kind == old_k && pool->tok_data == old_d &&
-                          pool->tok_data_batch == old_b && pool->tok_cap == old_cap &&
-                          pool->arena_used == cut_pts[ci] && pool->tok_kind[0] == 0x5au &&
-                          pool->tok_data[0] == 0x11223344u && pool->tok_data_batch[0] == 0x55667788u;
+                          pool->tok_cap == old_cap && pool->arena_used == cut_pts[ci] &&
+                          pool->tok_kind[0] == 0x5au && pool->tok_data[0] == 0x11223344u;
             }
             pool->arena_used = orig_used;
             const bool full = wf_hr_grow_toks_cold(pool, old_cap + 1u);
             step_ok = step_ok && full && pool->tok_cap == (uint32_t)ncap && pool->tok_kind[0] == 0x5au &&
-                      pool->tok_data[0] == 0x11223344u && pool->tok_data_batch[0] == 0x55667788u;
+                      pool->tok_data[0] == 0x11223344u;
         }
         if (!step_ok)
         {
@@ -1073,92 +1068,29 @@ static bool wf_test_dense_front_alloc_failures(void)
         ok = false;
     }
 
-    // 9. Transactional wf_hr_grow_baked_macs_cold: exercise all 4 allocation failure points (nm, nf, ndh, nid).
+    // 9. Generic wf_hr_grow_arr_cold OOM: preserves existing pointer, capacity, arena_used, and entries, then grows cleanly.
     if (ok && wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_BATCH))
     {
         WfHdrReplayPool* const pool = wf_hdr_pool_ensure_cold(&eng);
-        bool step_ok = pool != NULL && pool->baked_mac_cap > 0u;
+        bool step_ok = pool != NULL && pool->exact_cap > 0u;
         if (step_ok)
         {
-            WfMacro* const old_m = pool->baked_macs;
-            WfMacFast* const old_f = pool->baked_mf;
-            uint64_t* const old_dh = pool->baked_dh;
-            uint32_t* const old_id = pool->baked_ids;
-            const uint32_t old_cap = pool->baked_mac_cap;
+            WfBatchDep* const old_exact = pool->exact;
+            const uint32_t old_cap = pool->exact_cap;
             const uint64_t orig_used = pool->arena_used;
-            pool->baked_macs[0].tok_count = 19u;
-            pool->baked_mf[0].fast_tag = 3u;
-            pool->baked_dh[0] = UINT64_C(0xdeadbeefcafebabe);
-            pool->baked_ids[0] = 4242u;
-            pool->baked_mac_used = 1u;
-            const uint64_t ncap = (uint64_t)old_cap * 2u;
-            const uint64_t nm_sz = (ncap * sizeof(WfMacro) + 63u) & ~UINT64_C(63);
-            const uint64_t nf_sz = (ncap * sizeof(WfMacFast) + 63u) & ~UINT64_C(63);
-            const uint64_t ndh_sz = (ncap * sizeof(uint64_t) + 63u) & ~UINT64_C(63);
-            const uint64_t cut_pts[4] = {
-                (pool->arena_cap - 64u) & ~UINT64_C(63),
-                (pool->arena_cap - nm_sz - 128u) & ~UINT64_C(63),
-                (pool->arena_cap - nm_sz - nf_sz - 128u) & ~UINT64_C(63),
-                (pool->arena_cap - nm_sz - nf_sz - ndh_sz - 128u) & ~UINT64_C(63),
-            };
-            for (uint32_t ci = 0u; ci < 4u && step_ok; ci += 1u)
-            {
-                pool->arena_used = cut_pts[ci];
-                const bool partial = wf_hr_grow_baked_macs_cold(pool, old_cap + 1u);
-                step_ok = !partial && pool->baked_macs == old_m && pool->baked_mf == old_f &&
-                          pool->baked_dh == old_dh && pool->baked_ids == old_id && pool->baked_mac_cap == old_cap &&
-                          pool->arena_used == cut_pts[ci] && pool->baked_ids[0] == 4242u &&
-                          pool->baked_dh[0] == UINT64_C(0xdeadbeefcafebabe);
-            }
-            pool->arena_used = orig_used;
-            const bool full = wf_hr_grow_baked_macs_cold(pool, old_cap + 1u);
-            step_ok = step_ok && full && pool->baked_mac_cap == (uint32_t)ncap &&
-                      pool->baked_macs[0].tok_count == 19u && pool->baked_mf[0].fast_tag == 3u &&
-                      pool->baked_dh[0] == UINT64_C(0xdeadbeefcafebabe) && pool->baked_ids[0] == 4242u;
-        }
-        if (!step_ok)
-        {
-            fprintf(stderr, "FAIL: dense front transactional wf_hr_grow_baked_macs_cold\n");
-            ok = false;
-        }
-        wf_engine_destroy(&eng);
-    }
-    else
-    {
-        ok = false;
-    }
-
-    // 10. Generic wf_hr_grow_arr_cold OOM: preserves existing pointer, capacity, arena_used, and entries, then grows cleanly.
-    if (ok && wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_BATCH))
-    {
-        WfHdrReplayPool* const pool = wf_hdr_pool_ensure_cold(&eng);
-        bool step_ok = pool != NULL && pool->dep_cap > 0u;
-        if (step_ok)
-        {
-            WfHdrDep* const old_deps = pool->deps;
-            const uint32_t old_cap = pool->dep_cap;
-            const uint64_t orig_used = pool->arena_used;
-            pool->deps[0] = (WfHdrDep){
-                .name_off = 99u,
-                .hash = 0xabcdef01u,
-                .batch_id = 77u,
-                .name_len = 5u,
-                .kind = 1u,
-                .pad = 0u,
-                .def_hash = UINT64_C(0x13579bdf2468ace0),
-            };
-            pool->dep_used = 1u;
+            pool->exact[0] = (WfBatchDep){ .dh = UINT64_C(0x13579bdf2468ace0), .id = 77u };
+            pool->used.exact = 1u;
             const uint64_t tight = (pool->arena_cap - 64u) & ~UINT64_C(63);
             pool->arena_used = tight;
             const bool fail_grow = wf_hr_grow_arr_cold(
-                pool, (void**)&pool->deps, &pool->dep_cap, pool->dep_used, old_cap + 1u, BUSTER_WF_HR_MAX_DEPS, sizeof(WfHdrDep));
-            step_ok = !fail_grow && pool->deps == old_deps && pool->dep_cap == old_cap &&
-                      pool->arena_used == tight && pool->deps[0].hash == 0xabcdef01u;
+                pool, (void**)&pool->exact, &pool->exact_cap, pool->used.exact, old_cap + 1u, BUSTER_WF_HR_MAX_NEEDS, sizeof(WfBatchDep));
+            step_ok = !fail_grow && pool->exact == old_exact && pool->exact_cap == old_cap &&
+                      pool->arena_used == tight && pool->exact[0].id == 77u;
             pool->arena_used = orig_used;
             const bool ok_grow = wf_hr_grow_arr_cold(
-                pool, (void**)&pool->deps, &pool->dep_cap, pool->dep_used, old_cap + 1u, BUSTER_WF_HR_MAX_DEPS, sizeof(WfHdrDep));
-            step_ok = step_ok && ok_grow && pool->dep_cap == old_cap * 2u &&
-                      pool->deps[0].hash == 0xabcdef01u && pool->deps[0].def_hash == UINT64_C(0x13579bdf2468ace0);
+                pool, (void**)&pool->exact, &pool->exact_cap, pool->used.exact, old_cap + 1u, BUSTER_WF_HR_MAX_NEEDS, sizeof(WfBatchDep));
+            step_ok = step_ok && ok_grow && pool->exact_cap == old_cap * 2u &&
+                      pool->exact[0].id == 77u && pool->exact[0].dh == UINT64_C(0x13579bdf2468ace0);
         }
         if (!step_ok)
         {

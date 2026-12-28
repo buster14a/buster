@@ -172,7 +172,6 @@ struct WfDmEdge
 
 struct WfDemand
 {
-    uint32_t epoch;      // the epoch of the persistent identifiers that the index is for, 0 for none
     uint32_t unit;       // the unit's number: what a mark must equal
     uint32_t seg_count;
     uint32_t item_count;
@@ -205,8 +204,6 @@ struct WfDemand
     uint32_t known_top;                       // the words of known before it can be set
     uint32_t def_mark[BUSTER_WF_MAX_IDENTS];  // the segment, by def_no, that declared the name as a typedef or a complete tag
     uint32_t def_no;
-    uint32_t rec_no;                          // for the parts of recordings
-    uint32_t rec_mark[BUSTER_WF_MAX_IDENTS];  // the last part that noted the name as a dependency, times 4, and how strongly
     uint64_t mac_wait[BUSTER_WF_MAX_IDENTS / 64u]; // the unit's macros whose definitions are still to be filled in
     uint32_t mac_eff[BUSTER_WF_MAX_IDENTS];   // ... each one's definition in the replay pool's macs
     uint32_t mac_seg[BUSTER_WF_MAX_IDENTS];   // the segment that defined it first, + 1; the top bit: another gives it another text
@@ -279,30 +276,9 @@ static inline void wf_dm_open_filter(WfEngine* eng)
     }
 }
 
-// The state is there from the first header on that a unit takes again, so it may come in the middle of a unit.
+// Empties the index, before its first use and when the identifiers lose their numbers or the replay pool its recordings.
 BUSTER_WF_COLD
-static WfDemand* wf_dm_ensure_cold(WfEngine* eng)
-{
-    WfDemand* dm = eng->dm;
-    if (dm == NULL)
-    {
-        void* const p = mmap(NULL, sizeof(WfDemand), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-        if (p != MAP_FAILED)
-        {
-            // A unit touches some fifty of its pages, all over it. Where the kernel gives huge pages to every mapping, as
-            // on the 9700X, each touch would clear 2 MiB: that made c-testsuite's batch 10% slower.
-            (void)madvise(p, sizeof(WfDemand), MADV_NOHUGEPAGE);
-            dm = (WfDemand*)p;
-            eng->dm = dm;
-            wf_dm_open_filter(eng);
-        }
-    }
-    return dm;
-}
-
-// Drops the index: the identifiers' numbers or the replay pool's tokens changed.
-BUSTER_WF_COLD
-static void wf_dm_reset_cold(WfDemand* dm, WfHdrReplayPool* pool, uint32_t epoch)
+static void wf_dm_reset_cold(WfDemand* dm, WfHdrReplayPool* pool)
 {
     if (dm->seg_count != 0u)
     {
@@ -337,7 +313,28 @@ static void wf_dm_reset_cold(WfDemand* dm, WfHdrReplayPool* pool, uint32_t epoch
     dm->item_count = 0u;
     dm->always_count = 0u;
     dm->ref_count = 1u;
-    dm->epoch = epoch;
+}
+
+// The state is there from the first header on that a unit takes again, so it may come in the middle of a unit.
+BUSTER_WF_COLD
+static WfDemand* wf_dm_ensure_cold(WfEngine* eng)
+{
+    WfDemand* dm = eng->dm;
+    if (dm == NULL)
+    {
+        void* const p = mmap(NULL, sizeof(WfDemand), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        if (p != MAP_FAILED)
+        {
+            // A unit touches some fifty of its pages, all over it. Where the kernel gives huge pages to every mapping, as
+            // on the 9700X, each touch would clear 2 MiB: that made c-testsuite's batch 10% slower.
+            (void)madvise(p, sizeof(WfDemand), MADV_NOHUGEPAGE);
+            dm = (WfDemand*)p;
+            eng->dm = dm;
+            wf_dm_reset_cold(dm, eng->hdr_pool);
+            wf_dm_open_filter(eng);
+        }
+    }
+    return dm;
 }
 
 static inline void wf_dm_begin_unit(WfEngine* eng)
@@ -366,10 +363,7 @@ static inline void wf_dm_begin_unit(WfEngine* eng)
         dm->cond_quiet = false;
         memset(dm->cond_need, 0, sizeof(dm->cond_need));
         memset(dm->cond_have, 0, sizeof(dm->cond_have));
-        if (eng->dm_on)
-        {
-            wf_dm_open_filter(eng);
-        }
+        wf_dm_open_filter(eng);
     }
 }
 
@@ -450,7 +444,7 @@ static uint32_t wf_dm_macro_cold(WfEngine* eng, uint32_t id)
 static inline uint32_t wf_mid_of(WfEngine* eng, uint32_t id)
 {
     uint32_t mid = eng->macro_of_ident[id];
-    if (BUSTER_UNLIKELY(mid == 0u && eng->dm_on))
+    if (BUSTER_UNLIKELY(mid == 0u && eng->dm != NULL))
     {
         mid = wf_dm_macro_cold(eng, id);
     }
@@ -461,26 +455,23 @@ BUSTER_WF_WARM_FE
 static void wf_dm_touch_cold(WfEngine* eng, uint32_t id)
 {
     WfDemand* const dm = eng->dm;
-    if (dm != NULL)
+    if (((dm->cond_names[id >> 6] >> (id & 63u)) & 1u) != 0u)
     {
-        if (((dm->cond_names[id >> 6] >> (id & 63u)) & 1u) != 0u)
-        {
-            dm->cond_known = false;
-            dm->cond_quiet = false;
-        }
-        if (eng->inc_depth == 0u && !dm->walking)
-        {
-            dm->own[dm->own_n & (BUSTER_WF_DM_MAX_OWN - 1u)] = id;
-            dm->own_n += 1u;
-            dm->env = dm->own_n < BUSTER_WF_DM_MAX_OWN ? dm->env : 0u;
-        }
+        dm->cond_known = false;
+        dm->cond_quiet = false;
+    }
+    if (eng->inc_depth == 0u && !dm->walking)
+    {
+        dm->own[dm->own_n & (BUSTER_WF_DM_MAX_OWN - 1u)] = id;
+        dm->own_n += 1u;
+        dm->env = dm->own_n < BUSTER_WF_DM_MAX_OWN ? dm->env : 0u;
     }
 }
 
 // id is defined or undefined other than by a waiting segment.
 static inline void wf_dm_touch(WfEngine* eng, uint32_t id)
 {
-    if (BUSTER_UNLIKELY(eng->dm_on))
+    if (BUSTER_UNLIKELY(eng->dm != NULL))
     {
         wf_dm_touch_cold(eng, id);
     }
@@ -489,25 +480,11 @@ static inline void wf_dm_touch(WfEngine* eng, uint32_t id)
 // Another definition or none replaces id's: a waiting one is dropped.
 static inline void wf_dm_forget(WfEngine* eng, uint32_t id)
 {
-    if (BUSTER_UNLIKELY(eng->dm_on && eng->dm != NULL))
+    if (BUSTER_UNLIKELY(eng->dm != NULL))
     {
         eng->dm->mac_wait[id >> 6] &= ~(UINT64_C(1) << (id & 63u));
         wf_dm_touch(eng, id);
     }
-}
-
-// The recorder notes id as a dependency of this kind (WfHdrDep.kind): false when this part of the recording did before.
-static inline bool wf_dm_rec_fresh(WfEngine* eng, const WfHdrRecorder* rec, uint32_t id, uint8_t kind)
-{
-    bool result = true;
-    if (eng->dm_on && eng->dm != NULL && rec->part_no != 0u)
-    {
-        const uint32_t rank = kind == 1u ? 2u : (kind == 2u ? 1u : 0u);
-        const uint32_t mark = eng->dm->rec_mark[id];
-        result = mark >> 2 != rec->part_no || (mark & 3u) < rank;
-        eng->dm->rec_mark[id] = result ? (rec->part_no << 2) | rank : mark;
-    }
-    return result;
 }
 
 // Whether id names a macro and, in *out, the hash of its definition, waiting or not.
@@ -516,7 +493,7 @@ static inline bool wf_mac_hash_of(const WfEngine* eng, uint32_t id, uint64_t* ou
     const uint32_t mid = eng->macro_of_ident[id];
     bool result = mid != 0u;
     *out = eng->macro_def_hash[mid];
-    if (BUSTER_UNLIKELY(mid == 0u && eng->dm_on && wf_dm_waits(eng, id)))
+    if (BUSTER_UNLIKELY(mid == 0u && wf_dm_waits(eng, id)))
     {
         *out = eng->hdr_pool->macs[eng->dm->mac_eff[id]].def_hash;
         result = true;
@@ -764,7 +741,7 @@ static void wf_dm_index_macs_cold(const WfHdrReplayPool* pool, WfDemand* dm, uin
     bool ok = w0 + 2u * (b - a) <= BUSTER_WF_DM_MAX_WORDS && dm->share_count + 2u * (b - a) <= BUSTER_WF_DM_MAX_SHARES;
     for (uint32_t e = a; e < b && ok; e += 1u)
     {
-        const uint32_t id = pool->macs[e].batch_id;
+        const uint32_t id = pool->macs[e].id;
         ok = id != 0u && id < BUSTER_WF_MAX_IDENTS;
     }
     if (ok)
@@ -777,7 +754,7 @@ static void wf_dm_index_macs_cold(const WfHdrReplayPool* pool, WfDemand* dm, uin
             for (uint32_t e = b; e > a;)
             {
                 e -= 1u;
-                const uint32_t id = pool->macs[e].batch_id;
+                const uint32_t id = pool->macs[e].id;
                 if (dm->in_item[id] != dm->mark)
                 {
                     dm->in_item[id] = dm->mark;
@@ -1453,7 +1430,7 @@ static uint32_t wf_dm_index_seg_cold(WfEngine* eng, WfDemand* dm, uint32_t var, 
     {
         const WfHdrReplayPool* const pool = eng->hdr_pool;
         const uint8_t* const k = pool->tok_kind + a;
-        const uint32_t* const d = pool->tok_data_batch + a;
+        const uint32_t* const d = pool->tok_data + a;
         const uint32_t n = b - a;
         const uint32_t seg = dm->seg_count;
         const uint32_t item0 = dm->item_count;
@@ -1475,7 +1452,7 @@ static uint32_t wf_dm_index_seg_cold(WfEngine* eng, WfDemand* dm, uint32_t var, 
         uint32_t i = 0u;
         WfDmScan s = { .dm = dm, .k = k, .d = d, .eng = eng, .brk = brk };
         const uint32_t always0 = dm->always_count;
-        bool lazy = true;
+        bool lazy = eng->dm_items;
         dm->def_no += 1u;
         while (lazy && i < n)
         {
@@ -1570,10 +1547,6 @@ static WfDmSeg* wf_dm_seg_cold(WfEngine* eng, const WfHdrVariant* v, uint32_t se
     WfDemand* const dm = wf_dm_ensure_cold(eng);
     if (dm != NULL)
     {
-        if (BUSTER_UNLIKELY(dm->epoch != eng->batch_ident_epoch))
-        {
-            wf_dm_reset_cold(dm, eng->hdr_pool, eng->batch_ident_epoch);
-        }
         uint32_t s = *slot;
         if (BUSTER_UNLIKELY(s == 0u))
         {
@@ -1591,7 +1564,7 @@ static bool wf_dm_activate_cold(WfEngine* eng, WfDmSeg* sg, uint32_t fill, uint3
 {
     WfDemand* const dm = eng->dm;
     // A header without a guard may come twice: its second copy joins the tile.
-    bool result = sg->lazy && !dm->filled && sg->unit != dm->unit && !eng->pp_deferred_macro && eng->pp_spill_head == eng->pp_spill_tail &&
+    bool result = sg->lazy && !eng->dm_full && !dm->filled && sg->unit != dm->unit && !eng->pp_deferred_macro && eng->pp_spill_head == eng->pp_spill_tail &&
                   dm->act_count < BUSTER_WF_DM_MAX_ACTS && dm->unit_items + sg->item_n <= BUSTER_WF_DM_UNIT_ITEMS && wf_dm_at_file_scope(eng, dm, fill);
     const WfBakedBit* const base = dm->words + sg->base;
     uint64_t missing = 0u;
@@ -1969,7 +1942,7 @@ static void wf_dm_mentions_cold(WfDemand* dm, const WfHdrReplayPool* pool, uint3
     for (uint32_t i = 0u; i < it->tok_n; i += BUSTER_WF_DM_SCAN)
     {
         const uint32_t left = it->tok_n - i;
-        const uint32_t c = wf_dm_idents(pool->tok_kind + it->tok + i, pool->tok_data_batch + it->tok + i, left < BUSTER_WF_DM_SCAN ? left : BUSTER_WF_DM_SCAN, ids);
+        const uint32_t c = wf_dm_idents(pool->tok_kind + it->tok + i, pool->tok_data + it->tok + i, left < BUSTER_WF_DM_SCAN ? left : BUSTER_WF_DM_SCAN, ids);
         for (uint32_t j = 0u; j < c; j += 1u)
         {
             const uint32_t id = ids[j];
@@ -2007,7 +1980,7 @@ static inline uint32_t wf_dm_scan_item(WfDemand* dm, const WfHdrReplayPool* pool
     }
     else
     {
-        n = wf_dm_scan(dm, pool->tok_kind + dm->items[item].tok, pool->tok_data_batch + dm->items[item].tok, dm->items[item].tok_n, n);
+        n = wf_dm_scan(dm, pool->tok_kind + dm->items[item].tok, pool->tok_data + dm->items[item].tok, dm->items[item].tok_n, n);
     }
     return n;
 }
@@ -2292,7 +2265,7 @@ static uint32_t wf_dm_fill_cold(WfEngine* eng, uint32_t end, bool goes_on)
                     }
                     const uint32_t n = it->tok_n;
                     dst -= n;
-                    wf_dm_copy_toks(tk + dst, td + dst, pool->tok_kind + it->tok, pool->tok_data_batch + it->tok, n);
+                    wf_dm_copy_toks(tk + dst, td + dst, pool->tok_kind + it->tok, pool->tok_data + it->tok, n);
                     if (BUSTER_UNLIKELY(sg->has_lit))
                     {
                         if (act->i64_base == UINT32_MAX)

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# fuzz_headers.py NEW BASE SEED COUNT [keep]: random headers and units, compiled as one batch by both; objects, messages and exit codes must agree.
+# fuzz_headers.py NEW BASE SEED COUNT: random headers and units. Each unit alone by BASE, then all as one batch by NEW, with headers on demand and in full:
+# the same objects, and the messages and exit codes of BASE's batch.
 import sys,os,random,subprocess,shutil
 new,base,seed,count=sys.argv[1],sys.argv[2],int(sys.argv[3]),int(sys.argv[4])
 root=f'/dev/shm/fzh.{seed}'
@@ -70,8 +71,20 @@ def cond_header(r,g):
     if r.random()<.5: o+=['#ifdef __cplusplus','#if defined(__NEED_ctz) && !defined(__DEFINED_ctz)','typedef long ctz;','#define __DEFINED_ctz','#endif','#else','#if defined(__NEED_ctz) && !defined(__DEFINED_ctz)','typedef struct ztag *ctz;','#define __DEFINED_ctz','#endif','#endif']; names.append('ctz')
     if r.random()<.7: o.append('#undef _Ad')
     return names,'\n'.join(o)+'\n'
+def shared(r,g):
+    # names that every header may define, undefine and test: what an include did to them shows behind it
+    x=f'X{r.randint(0,3)}'; k=r.random()
+    if k<.3: return [f'#undef {x}',f'#define {x} {r.randint(0,6)}']
+    if k<.4: return [f'#undef {x}']
+    if k<.5: return [f'#ifndef {x}',f'#define {x} {r.randint(0,6)}','#endif']
+    if k<.6: y=f'X{r.randint(0,3)}'; return [f'#ifdef {y}',f'#undef {x}',f'#define {x} {r.randint(0,6)}','#endif']
+    c=r.choice([f'#ifdef {x}',f'#ifndef {x}',f'#if {x} + 0 > 3',f'#if defined({x}) && {x} == {r.randint(0,6)}',f'#if !defined {x} || {x} + 1 > 4'])
+    n=g.id('sh'); return [c,f'static const int {n} = 1;',f'enum {{ {n}_e = {r.randint(1,9)} }};','#else',f'extern int {n}_f(void);',f'enum {{ {n}_e = {r.randint(10,19)} }};','#endif',f'static inline int {n}_g(void) {{ return {n}_e; }}']+(g.enums.append(n+'_e') or [])
 def make(d,r):
     os.makedirs(d); os.makedirs(d+'/sub'); g=G(r); H=[]; V={}; nh=r.randint(3,11); cn,ct=cond_header(r,g); open(d+'/ct.h','w').write(ct); info=[]
+    for i in range(4):
+        x=f'X{r.randint(0,3)}'; y=f'X{r.randint(0,3)}'; f=r.choice(['FEAT_A','FEAT_B','FEAT_C',y])
+        open(f'{d}/x{i}.h','w').write(r.choice([f'#ifdef {f}\n#undef {x}\n#define {x} {r.randint(0,6)}\n#endif\n',f'#ifndef {f}\n#undef {x}\n#endif\n',f'#undef {x}\n#define {x} {y}\n',f'#if {y} + 0 > 2\n#undef {x}\n#define {x} {r.randint(0,6)}\n#else\n#undef {x}\n#endif\n']))
     for h in range(nh):
         name=(r.choice(['','','sub/']))+f'h{h}.h'; b=[]; guard=r.random()
         if guard<.1: b.append('#pragma once')
@@ -84,6 +97,11 @@ def make(d,r):
             use=r.sample(cn,r.randint(1,min(5,len(cn)))); b+=[f'#define __NEED_{x}' for x in use]+['#include <ct.h>']; b+=[f'{x} *{g.id("fc")}({x} a);' for x in use if r.random()<.8]
             b+=[f'extern {x} {g.id("gc")};' for x in use if r.random()<.3]
         for _ in range(r.randint(2,14)):
+            if r.random()<.14: b+=shared(r,g); continue
+            if r.random()<.08:
+                # an include in the middle, often of a header without a guard that only changes the shared names
+                if r.random()<.6 or not H: b.append(f'#include <x{r.randint(0,3)}.h>'); continue
+                x=r.choice(H); inc.append(x); b.append(f'#include <{x}>'); keep=g.view(); g.enter([keep,V[x]]); continue
             if r.random()<.12:
                 f=r.choice(['FEAT_A','FEAT_B','FEAT_C']); keep=g.view(); b.append(f'#if{r.choice(["def","ndef"])} {f}'); b+=g.decl(False)
                 if r.random()<.4:
@@ -109,6 +127,8 @@ def make(d,r):
         b=[]; 
         for f in ('FEAT_A','FEAT_B','FEAT_C'):
             if r.random()<.18: b.append(f'#define {f}'+r.choice([' 1','']))
+        for i in range(4):
+            if r.random()<.2: b.append(f'#define X{i} {r.randint(0,6)}')
         if r.random()<.1: b.append(f'typedef int own{u};')
         inc=r.sample(H,r.randint(0,min(5,len(H))))
         for x in inc: b.append(f'#include <{x}>' if r.random()<.7 else f'#include "{x}"'); 
@@ -146,20 +166,26 @@ def make(d,r):
 def run(bin,d,U,out,extra=()):
     os.makedirs(out); r=subprocess.run([bin,'-c','-std=gnu17','-nostdinc',f'-I{d}/nx',f'-I{d}',f'-I{d}/sub',*extra,*U],cwd=out,capture_output=True)
     return r.returncode,r.stderr.replace(out.encode(),b'OUT')
-bad=0; okunits=0; fails=0
+bad=0; okunits=0; fails=0; basewrong=0
 for i in range(count):
     r=random.Random(seed*1000003+i); d=f'{root}/{i}'; shutil.rmtree(d,ignore_errors=True); U,H=make(d,r)
     # drop the units that the base refuses alone, but for a few: errors are part of the test
-    good=[]
+    good=[]; alone={}
     for u in U:
-        rc,_=run(base,d,[u],d+'/t'); shutil.rmtree(d+'/t')
+        rc,_=run(base,d,[u],d+'/t'); o=os.path.basename(u)[:-1]+'o'
+        if rc==0: alone[o]=open(d+'/t/'+o,'rb').read()
+        shutil.rmtree(d+'/t')
         if rc==0 or r.random()<.04: good.append(u)
     if len(good)<2: shutil.rmtree(d); continue
-    a=run(base,d,good,d+'/a'); b=run(new,d,good,d+'/b'); fa=sorted(os.listdir(d+'/a')); fb=sorted(os.listdir(d+'/b'))
-    diff=[f for f in fa if f not in fb or open(f'{d}/a/{f}','rb').read()!=open(f'{d}/b/{f}','rb').read()]
-    okunits+=len(fa); fails+=a[0]!=0
-    if a!=b or fa!=fb or diff:
-        bad+=1; print(f'case {seed}/{i}: exit {a[0]}/{b[0]} objects {len(fa)}/{len(fb)} differ {diff[:4]}\n   base {a[1][:160]}\n   new  {b[1][:160]}\n   units {" ".join(os.path.basename(x) for x in good)} in {d}'); sys.stdout.flush()
+    a=run(base,d,good,d+'/a'); fa=sorted(os.listdir(d+'/a')); okunits+=len(fa); fails+=a[0]!=0; wrong=False
+    basewrong+=sum(open(f'{d}/a/{f}','rb').read()!=alone.get(f) for f in fa)
+    for mode,extra in (('b',()),('c',('--no-demand',)),('d',('-MD',))):
+        b=run(new,d,good,f'{d}/{mode}',extra); fb=sorted(x for x in os.listdir(f'{d}/{mode}') if x.endswith('.o'))
+        diff=[f for f in fb if open(f'{d}/{mode}/{f}','rb').read()!=alone.get(f)]
+        if a!=b or fa!=fb or diff:
+            wrong=True; print(f'case {seed}/{i} {mode}: exit {a[0]}/{b[0]} objects {len(fa)}/{len(fb)} differ from alone {diff[:4]}\n   base {a[1][:160]}\n   new  {b[1][:160]}\n   units {" ".join(os.path.basename(x) for x in good)} in {d}'); sys.stdout.flush()
+    if wrong:
+        bad+=1
         if bad>=6: break
     else: shutil.rmtree(d)
-print(f'seed {seed}: {i+1} batches, {okunits} objects compared, {fails} batches with an error, {bad} differ')
+print(f'seed {seed}: {i+1} batches, {okunits} objects compared, {fails} batches with an error, {bad} differ; {basewrong} objects of the base\'s batches differ from alone')
