@@ -107,3 +107,7 @@ type_ok10|struct S { int a; long b; } s; int *p; long v[4]; int f(void); int g(v
 type_ok11|struct S { int a; long b; } s; int *p; long v[4]; int f(void); int g(void) { return sizeof(++*p); }
 type_ok12|struct S { int a; long b; } s; int *p; long v[4]; int f(void); int g(void) { __auto_type q = ({ 3L; }); return q; }
 type_ok13|struct S { int a; long b; } s; int *p; long v[4]; int f(void); int g(void) { __typeof__(({ 3L; })) q = 1; return q; }
+ext_file|__extension__;\n__extension__ __extension__;\nint x;
+ext_file_far|__extension__;\nint a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, d0, d1, d2;\n__extension__;
+ext_attribute|int x __attribute__((__extension__));\nint f(void) { __attribute__((__extension__)); return 0; }
+ext_before|struct S { __extension__ int a; __extension__ __extension__ int b; };\nint f(int *p) { __extension__ _Static_assert(1, "a"); __extension__ *p = 1; __extension__ ++*p; __extension__ &*p; __extension__ ({ (*p)++; }); void *q = __extension__ &&l; l: __extension__ (*p)++; return q != 0; }

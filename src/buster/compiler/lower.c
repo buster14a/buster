@@ -957,13 +957,14 @@ static void wf_structure_tile(WfEngine* eng)
     eng->carry_paren = (uint8_t)_mm_extract_epi8(running, 8);
     wf_paren_depth_check(eng, lp_min, rp_underflow, i);
     wf_brace_depth_check(eng, lb_max, rb_underflow, i);
-    if (BUSTER_UNLIKELY(pair_bad != 0u))
-    {
-        wf_pair_fail_cold(eng, count);
-    }
     if (i < count)
     {
         amp_any |= wf_structure_tail_cold(eng, i, count, running, prev_val, pair_before);
+    }
+    // After the tail: the check reads the depths at a pair. A pair that the tail has refused emptied the tile.
+    if (BUSTER_UNLIKELY(pair_bad != 0u) && tile->count != 0u)
+    {
+        wf_pair_fail_cold(eng, count);
     }
     const uint32_t w_end = (count + 63u) >> 6;
     tile->semi_mask[w_end] = ~UINT64_C(0);
