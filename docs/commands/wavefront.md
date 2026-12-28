@@ -51,6 +51,7 @@ Read the one for what you change; this file has what every change needs: the too
 | [Compile speed](wavefront-throughput.md) | start-up, tiles, unity units, header records, the batch pool |
 | [Preprocessor](wavefront-preprocessor.md) | splices, directives, digraphs, predefined macros, headers, tokens in macros |
 | [Language](wavefront-language.md) | qualifiers, complex, binary128, attributes, pragmas, size limits |
+| [Constraints](wavefront-constraints.md) | what C forbids in an expression, and which function refuses it |
 | [Generated code](wavefront-codegen.md) | `-O0`: unwinding, alignment, `always_inline`, switches, inline assembly, vectors |
 | [Optimizer](wavefront-optimizer.md) | `buster-opt`: its code and encoder, the checks on B1 and B2, whole-program differentials |
 | [Per-function optimization experiment](wavefront-adaptive.md) | Compile time and generated program speed when selecting bodies for optimization and inlining |

@@ -428,26 +428,7 @@ otherwise unchanged on SQLite, Lua, musl, the RAD Debugger and c-testsuite (1,78
 0.22% of `sqlite3.c`'s user instructions and 0.18% to 0.35% of five Lua units'; wall time at four `.text`
 placements read 0.999 to 1.003 on SQLite and 0.999 to 1.005 on `lvm.c`.
 
-- **Operands** ([#6498](https://github.com/buster14a/buster/issues/6498), [#6499](https://github.com/buster14a/buster/issues/6499)): each
-  operator asks one function what it takes before it applies. `-O0`'s emitter, B1 and `wf_infer_expr_type_cold`, which types what isn't
-  evaluated, ask the same ones, so `sizeof(-p)` is refused as `-p` is, and a new rule goes in there once:
-
-  | Function | What it is about (C17) |
-  | --- | --- |
-  | `wf_binop_operands_invalid_cold`, `wf_arith` | the binary operators and `op=` (6.5.5 to 6.5.12) |
-  | `wf_unary_invalid_cold` | `*`, `+`, `-`, `~` and `!` (6.5.3.2p2, 6.5.3.3p1) |
-  | `wf_subscript_invalid_cold` | a pointer and an integer in `a[b]`, in either order (6.5.2.1p1) |
-  | `wf_member_base_invalid_cold` | what is left of `.` and `->` (6.5.2.3) |
-  | `wf_check_distance_cold` | pointers to compatible types in `p - q` (6.5.6p3) |
-  | `wf_type_conditional`, `wf_arms_invalid_cold` | the arms of `?:` (6.5.15p3) |
-  | `wf_operand_invalid_cold` | a condition, and the operands of `&&`, `||` and `!` (6.5.13p2, 6.5.14p2, 6.5.15p2, 6.8.4.1p1, 6.8.5p2) |
-  | `wf_struct_cast_invalid_cold` | a cast to a struct (6.5.4p2) |
-
-  The common operands never get there: the inlined paths take what they always took, and `.` and `->` fold the test into the one that
-  they had. `long*` beside `long long*` and `char*` beside `signed char*` have the same type word, so `p - q` accepts those unless
-  the typer reads it. A vector beside something else in `?:` is [#5573](https://github.com/buster14a/buster/issues/5573)'s.
-- **Conversions:** `&` of a bit-field; a conversion to a scalar type from a struct or union value, from a void expression, or between a
-  floating value and a pointer (`wf_cast_invalid_cold` in `wf_emit_cast_cold`).
+- **Operands and conversions**: [C's constraints](wavefront-constraints.md) says which function has which rule.
 - **Argument counts** (`wf_call_count_check_cold`): a direct call whose argument count its prototype refuses. A
   compact signature (GP-register parameters, never variadic) carries its count in the binding and is checked on the
   inlined direct-call path and the multi-argument path; a full signature (floating, struct or variadic parameters)
