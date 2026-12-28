@@ -5688,6 +5688,7 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "complex_fold",
                                 "cond",
                                 "const_arith",
+                                "const_values",
                                 "decl_phrase",
                                 "def_burst",
                                 "dense",
