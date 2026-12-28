@@ -117,7 +117,8 @@ Part of [the wavefront guide](wavefront.md).
   that diagnostic after `32 * pp_work_cap` token steps, so an exponential macro expansion stops before spending the
   fuzzer's timeout reaching the capacity; a main-tile expansion whose output fills its segment is refused with the
   same diagnostic rather than compiled truncated (#5468). Verified at every tile target from 16
-  to 80.
+  to 80. Also a macro whose own parentheses don't match, `3) + (4`, handed to another
+  ([#6207](https://github.com/buster14a/buster/issues/6207)): it has to be this unit's first one.
 - `pragma_in_body.c` ([#6124](https://github.com/buster14a/buster/issues/6124)): `#pragma STDC` and `#pragma pack` inside
   functions, one of them in a body that the optimizer leaves to `-O0`'s code, and the declarations after such functions
   ([#6139](https://github.com/buster14a/buster/issues/6139)). `unity.c` has them in functions that a unity unit keeps back. See [the language guide](wavefront-language.md#pragmas-in-a-captured-body).

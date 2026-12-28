@@ -406,8 +406,8 @@ the call. That one works step by step and is right in all of these cases.
   its `)` share, as in the general expander. clang and gcc hide a macro for a shorter time
   ([#6635](https://github.com/buster14a/buster/issues/6635)).
 - **An empty parameter** at the edge of a longer argument of `##` (`BUSTER_WF_PP_PARAM_EDGE`) ends the plan: the paste takes the token beside it.
-- **Fixtures:** `values/pp_tmpl.c`, sections 19 to 21, and the families of macros in `wf_cxx_check --generate`
-  ([guide](cxx.md#checks)), which compares the tokens with clang's.
+- **Fixtures:** `values/pp_tmpl.c`, sections 19 to 21, the end of `values/macro_nest.c`, and the families of macros in
+  `wf_cxx_check --generate` ([guide](cxx.md#checks)), which compares the tokens with clang's.
 
 ## The form of a condition (#5916)
 
