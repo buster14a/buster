@@ -265,7 +265,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "always_inline_needed", 1u, "", 0u },
     { "always_inline_scope", 3u, "", 0u },
     { "asm_atomics", 1u, "", 0u },
-    { "atomic_objects", 580u, "", 0u },
+    { "atomic_objects", 590u, "", 0u },
     { "atomic_paths", 72u, "", 0u },
     { "atomic_rmw", 4u, "", 0u },
     { "attr_cleanup", 17u, "", 0u },

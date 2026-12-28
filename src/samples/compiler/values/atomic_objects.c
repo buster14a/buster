@@ -111,6 +111,74 @@ long large_load_arguments(_Atomic Text* t, _Atomic Wide* w, _Atomic Extended* x,
     return take(*t, *w, *x, *b, *c, f, *t, *w, *l, *t) + f;
 }
 
+// Floating-point numbers, vectors and what is in memory wait over the calls, too, whose callee may change every xmm register.
+double waiting_double(double a, double b, double c, _Atomic Extended* p, _Atomic Wide* w)
+{
+    return (a + 1) * ((b + 2) * ((c + 3) + ((a * b) - ((double)*p * ((b - c) + (double)(*w -= 3))))));
+}
+float waiting_float(float a, float b, _Atomic Wide* p, _Atomic CDouble* q)
+{
+    return (a / b) + (float)(*p)++ * (b - a) + (a - b) * (float)__real__(*q *= 2);
+}
+Lanes waiting_lanes(Lanes a, Lanes b, _Atomic Wide* p, _Atomic Lanes* q)
+{
+    return (a + b) * ((a - b) + (int)*p) - ((a * b) ^ ({ Lanes read = *q; read; }));
+}
+Extended waiting_extended(Extended a, Extended b, _Atomic Extended* p)
+{
+    return (a + b) * ((a - b) - (*p *= 2));
+}
+CDouble waiting_complex(CDouble a, CDouble b, _Atomic CDouble* p)
+{
+    return (a + b) * ((a - b) + *p);
+}
+double waiting_small(double a, double b, _Atomic Bytes3* p, Bytes3 q)
+{
+    return (a + b) * ((a - b) + (*p = q).at[1]);
+}
+double take_floats(double a, double b, float c, long d, Extended e, double f);
+double waiting_arguments(double a, double b, _Atomic Extended* p, _Atomic Wide* w, _Atomic CDouble* z)
+{
+    return a * b + take_floats(a + b, (double)*p, (float)(a - b), (long)(*w += 1), (a * 2) * *p, __imag__(CDouble)*z + a);
+}
+double waiting_arms(double a, double b, _Atomic Extended* p, int one)
+{
+    return a * b + (one ? (double)*p + a : (double)(*p = b)) * (a - b);
+}
+double waiting_elements(double a, long i, double* q, _Atomic Wide* p)
+{
+    return q[i + 1] * (a + q[i]) + q[(i + (long)*p) & 3] * (a - q[i]);
+}
+
+// Objects of every storage duration, and qualified ones.
+_Atomic Extended file_extended = 2.5L;
+_Atomic Wide file_wide = -5;
+_Atomic Text file_text = (Text)&file_wide + 3;
+static _Thread_local _Atomic Extended thread_extended = 1.25L;
+static _Thread_local _Atomic Text thread_text;
+_Thread_local _Atomic Bytes12 thread_bytes;
+double durations(Text t, Bytes12 b, int n)
+{
+    static _Atomic Wide held = 40;
+    static _Atomic Bytes3 zero;
+    volatile _Atomic Wide watched = n;
+    const _Atomic Extended fixed = n + 0.5L;
+    register _Atomic Pair pair = (Pair){ n, 9 };
+    thread_text = t;
+    thread_text++;
+    --thread_text;
+    thread_bytes = b;
+    held += n;
+    watched--;
+    file_text++;
+    file_wide ^= n;
+    thread_extended += file_extended;
+    const Bytes3 z = zero;
+    const Pair q = pair;
+    const Bytes12 c = thread_bytes;
+    return (double)held + (double)watched * 10 + (double)fixed * 100 + q.a + q.b + z.at[2] + c.at[11] + (double)thread_extended * 1000 + thread_text[1] + (double)file_wide + (file_text - (Text)&file_wide);
+}
+
 // Through the pointer: members, elements, the function.
 long update_list(_Atomic Next* head, struct Link* add)
 {

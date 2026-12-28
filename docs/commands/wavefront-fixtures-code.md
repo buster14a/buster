@@ -434,7 +434,8 @@ Part of [the wavefront guide](wavefront.md).
 - `atomic_objects.c` ([#5754](https://github.com/buster14a/buster/issues/5754)): pointers, `__int128`, `long double`, `__float128`,
   complex numbers, structs of 1 to 40 bytes and unions behind `_Atomic`, read, stored, stepped and updated through pointers, members,
   elements, calls, `?:` and commas, and initialized from plain ones. The harness prints every byte of the objects, padding
-  included, puts them at the end of a page in front of a closed one, and updates them in four threads. Each function's name says which
+  included, puts them at the end of a page in front of a closed one, and updates them in four threads. Operands of every kind
+  wait over the library's calls (`waiting_*`), and `durations` has objects of each storage duration. Each function's name says which
   instruction or which of libatomic's functions it has to have (`large_loop_*` calls `__atomic_load` and `__atomic_compare_exchange`), and `wf_opt_atomic` reads those from both
   drivers' objects, since a missing lock shows only by luck.
 - `atomic_exact.c` has what clang 23 refuses or gets wrong there

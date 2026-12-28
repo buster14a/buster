@@ -191,6 +191,40 @@ static void others(void)
     printf(" %ld %c\n", large_load_lists(6, make_bytes3(1), text + 9, (Pair){ 1, 2 }, out), out[0]);
 }
 
+double waiting_double(double, double, double, _Atomic Extended*, _Atomic Wide*), waiting_small(double, double, _Atomic Bytes3*, Bytes3);
+double waiting_arguments(double, double, _Atomic Extended*, _Atomic Wide*, _Atomic CDouble*), waiting_arms(double, double, _Atomic Extended*, int);
+double waiting_elements(double, long, double*, _Atomic Wide*), durations(Text, Bytes12, int);
+float waiting_float(float, float, _Atomic Wide*, _Atomic CDouble*);
+Lanes waiting_lanes(Lanes, Lanes, _Atomic Wide*, _Atomic Lanes*);
+Extended waiting_extended(Extended, Extended, _Atomic Extended*);
+CDouble waiting_complex(CDouble, CDouble, _Atomic CDouble*);
+double take_floats(double a, double b, float c, long d, Extended e, double f)
+{
+    return a + 10 * b + 100 * c + 1000 * d + 10000 * (double)e + 100000 * f;
+}
+extern _Thread_local _Atomic Bytes12 thread_bytes;
+
+static void waiting(void)
+{
+    static _Atomic Extended x = 7;
+    static _Atomic Wide w = 11;
+    static _Atomic CDouble z;
+    static _Atomic Lanes v;
+    static _Atomic Bytes3 b;
+    double list[4] = { 1.5, 2.5, 3.5, 4.5 };
+    CDouble first, second;
+    __real__ first = 2, __imag__ first = 3, __real__ second = -1, __imag__ second = 4;
+    z = first, v = (Lanes){ 1, 2, 3, 4 };
+    printf("%g %g %g", waiting_double(1.25, 2.5, 3.75, &x, &w), waiting_float(2, 4, &w, &z), waiting_small(3, 4, &b, make_bytes3(6)));
+    const Lanes lanes = waiting_lanes((Lanes){ 1, 2, 3, 4 }, (Lanes){ 5, -6, 7, 9 }, &w, &v);
+    const CDouble c = waiting_complex(first, second, &z);
+    printf(" %d %d %d %d %Lg %g%+gi", lanes[0], lanes[1], lanes[2], lanes[3], waiting_extended(2, 3, &x), __real__ c, __imag__ c);
+    printf(" %g %g", waiting_arguments(2, 3, &x, &w, &z), waiting_arms(2, 3, &x, 1));
+    printf(" %g %Lg", waiting_arms(2, 3, &x, 0), (Extended)x);
+    printf(" %g %g", waiting_elements(1, 1, list, &w), durations(text, make_bytes12(2), 5));
+    printf(" %g %d\n", durations(text, make_bytes12(4), -6), ((Bytes12)thread_bytes).at[11]);
+}
+
 enum
 {
     THREADS = 4,
@@ -251,6 +285,7 @@ int main(void)
 #define CALL_COPY(T, n) copy_##n();
     LARGE(CALL_COPY)
     others();
+    waiting();
     race();
     return 0;
 }
