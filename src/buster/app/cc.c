@@ -316,6 +316,12 @@ static int wf_cc_main(int argc, char** argv)
                     if (preamble_stats)
                     {
                         wf_pre_pool_report(eng, stderr);
+                        if (eng->dm != NULL)
+                        {
+                            const WfDemand* const dm = eng->dm;
+                            fprintf(stderr, "demand: %u segments with %u items; waited %u, taken in full %u; items taken %u; traces %u, hits %u\n", dm->seg_count,
+                                    dm->item_count, dm->stat_lazy, dm->stat_eager, dm->stat_taken, dm->stat_trace_new, dm->stat_trace_hits);
+                        }
                     }
                     _exit(0);
                 }
@@ -590,6 +596,12 @@ static int wf_cc_main(int argc, char** argv)
                     if (preamble_stats)
                     {
                         wf_pre_pool_report(eng, stderr);
+                        if (eng->dm != NULL)
+                        {
+                            const WfDemand* const dm = eng->dm;
+                            fprintf(stderr, "demand: %u segments with %u items; waited %u, taken in full %u; items taken %u; traces %u, hits %u\n", dm->seg_count,
+                                    dm->item_count, dm->stat_lazy, dm->stat_eager, dm->stat_taken, dm->stat_trace_new, dm->stat_trace_hits);
+                        }
                     }
                     _exit(0);
                 }

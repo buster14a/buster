@@ -3847,6 +3847,8 @@ struct WfEngine
     // Header declarations on demand (demand.c): the index, and whether this process uses it.
     bool dm_on;
     bool dm_bloom_full; // defined_bloom has every bit
+    bool dm_tracing;    // an own #include is being walked for the first time
+    uint32_t dm_hit;    // the trace that hdr_replay_var stands for, + 1
     struct WfDemand* dm;
 #if BUSTER_WF_CXX
     CxxUnit cxx;

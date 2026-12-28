@@ -18,6 +18,10 @@
 //   that mentions it is taken with those that define it.
 // - A header is read in full, with all its diagnostics, by the first unit that includes it.
 //
+// A unit's own #include walks its header's whole include tree. The first walk that only replays is kept as a trace: the
+// names whose state it depended on, what it did to macros in all, and its segments. A later #include of the header, in
+// any unit, whose names are in that state takes the trace at once.
+//
 // Macros wait too. A segment's definitions set the bits that say which identifiers are macros, so every test of them
 // is exact, and a definition is filled in when something first asks for it (wf_mid_of).
 
@@ -29,10 +33,17 @@
 #define BUSTER_WF_DM_UNIT_ITEMS 65536u
 #define BUSTER_WF_DM_MAX_WORDS 262144u
 #define BUSTER_WF_DM_MAX_SHARES 131072u
+#define BUSTER_WF_DM_MAX_TRACES 8192u
+#define BUSTER_WF_DM_MAX_TRACE_DEPS 262144u
+#define BUSTER_WF_DM_MAX_TRACE_OPS 262144u
+#define BUSTER_WF_DM_TRACE_HT 4096u
+#define BUSTER_WF_DM_TRACE_OPS 1024u
 #define BUSTER_WF_DM_WEAK 0x80000000u
 
 BUSTER_WF_WARM_FE
 static void wf_pp_undef_id(WfEngine* eng, uint32_t id);
+BUSTER_WF_WARM_FE
+static uint32_t wf_hdr_replay_seg_cold(WfEngine* eng, const WfHdrVariant* v, uint32_t fill, uint32_t seg, uint32_t* io_i64_base, uint32_t* io_f64_base);
 
 typedef struct WfDmItem WfDmItem;
 struct WfDmItem
@@ -92,6 +103,32 @@ struct WfDmAct
     uint32_t added;  // tokens that the last wf_dm_fill put there
 };
 
+// The walk of one own #include (above).
+typedef struct WfDmTrace WfDmTrace;
+struct WfDmTrace
+{
+    uint64_t dev;
+    uint64_t ino;
+    uint32_t dir_idx;
+    uint32_t next;    // another trace of the header, + 1
+    uint32_t dep;     // words of is_defined_bits that it needs, in trace_deps, then words of is_macro_bits
+    uint32_t dep_n;
+    uint32_t plain_n;
+    uint32_t val;     // names that it needs with one definition, in trace_vals
+    uint32_t val_n;
+    uint32_t op;      // its segments with tokens, in trace_ops
+    uint32_t op_n;
+    uint32_t seg_n;   // all its segments follow them
+    uint32_t macs;    // the segment record that has its whole effect on macros
+    uint32_t item_n;
+    uint32_t cond_ran_mask; // the conditional headers that it ran, and what they left
+    uint16_t cond_def_mask;
+    uint8_t cond_idx;
+    uint8_t cond_du_n;
+    uint64_t cond_hash[4];
+    bool saw_float;
+};
+
 struct WfDemand
 {
     uint32_t epoch;      // the epoch of the persistent identifiers that the index is for, 0 for none
@@ -130,6 +167,38 @@ struct WfDemand
     uint32_t uses[BUSTER_WF_DM_MAX_USES];
     WfDmAct acts[BUSTER_WF_DM_MAX_ACTS];
     uint64_t cond_live[BUSTER_WF_MAX_INC_DEPTH][4]; // by include depth: a conditional header's items still to come
+    uint32_t trace_count;
+    uint32_t trace_dep_count;
+    uint32_t trace_val_count;
+    uint32_t trace_op_count;
+    uint32_t stat_trace_hits;
+    uint32_t stat_trace_new;
+    // The walk being traced.
+    bool tr_ok;
+    bool tr_float;
+    uint32_t tr_seg_n;
+    uint32_t tr_word_n;
+    uint32_t tr_val_n;
+    uint32_t tr_conds;
+    uint64_t tr_dev;
+    uint64_t tr_ino;
+    uint32_t tr_dir;
+    uint32_t tr_segs[BUSTER_WF_DM_TRACE_OPS];
+    uint32_t tr_words[BUSTER_WF_DM_TRACE_OPS * 4u]; // the words that it touched, in any of these sets
+    WfBatchDep tr_vals[BUSTER_WF_DM_TRACE_OPS];
+    uint32_t tr_mark[BUSTER_WF_MAX_IDENTS / 64u];
+    uint32_t tr_no;
+    uint64_t tr_local[BUSTER_WF_MAX_IDENTS / 64u]; // names that the walk itself has defined or undefined
+    uint64_t tr_must1[BUSTER_WF_MAX_IDENTS / 64u];
+    uint64_t tr_must0[BUSTER_WF_MAX_IDENTS / 64u];
+    uint64_t tr_plain[BUSTER_WF_MAX_IDENTS / 64u];
+    uint64_t tr_def[BUSTER_WF_MAX_IDENTS / 64u];   // names that are macros after it, by its own definitions
+    uint64_t tr_undef[BUSTER_WF_MAX_IDENTS / 64u];
+    uint16_t trace_ht[BUSTER_WF_DM_TRACE_HT];      // by a header's file: its newest trace, + 1
+    WfDmTrace traces[BUSTER_WF_DM_MAX_TRACES];
+    WfBakedDepWord trace_deps[BUSTER_WF_DM_MAX_TRACE_DEPS];
+    WfBatchDep trace_vals[BUSTER_WF_DM_MAX_TRACE_DEPS];
+    uint32_t trace_ops[BUSTER_WF_DM_MAX_TRACE_OPS];
     uint64_t need[BUSTER_WF_DM_UNIT_ITEMS / 64u]; // by the unit's order; zero between units
     uint32_t work[BUSTER_WF_DM_UNIT_ITEMS];
 };
@@ -159,7 +228,12 @@ static void wf_dm_reset_cold(WfDemand* dm, uint32_t epoch)
         memset(dm->has, 0, sizeof(dm->has));
         memset(dm->head, 0, sizeof(dm->head));
         memset(dm->mac_seg, 0, sizeof(dm->mac_seg));
+        memset(dm->trace_ht, 0, sizeof(dm->trace_ht));
     }
+    dm->trace_count = 0u;
+    dm->trace_dep_count = 0u;
+    dm->trace_val_count = 0u;
+    dm->trace_op_count = 0u;
     dm->word_count = 0u;
     dm->share_count = 1u;
     dm->seg_count = 0u;
@@ -184,6 +258,8 @@ static inline void wf_dm_begin_unit(WfEngine* eng)
         dm->wait_top = 0u;
         dm->waits = 0u;
     }
+    eng->dm_tracing = false;
+    eng->dm_hit = 0u;
 }
 
 // ---------------------------------------------------------------------------
@@ -388,9 +464,10 @@ static void wf_dm_index_macs_cold(const WfHdrReplayPool* pool, WfDemand* dm, uin
     sg->macs_lazy = ok;
 }
 
-// The definitions of a segment take effect: its names become macros, and what they expand to waits.
+// The definitions of a segment take effect: its names become macros, and what they expand to waits. Of a name that
+// several segments define, the last of the seg_n segments at segs says which definition it is.
 BUSTER_WF_WARM_FE
-static void wf_dm_apply_macs_cold(WfEngine* eng, const WfDmSeg* sg)
+static void wf_dm_apply_macs_cold(WfEngine* eng, const WfDmSeg* sg, const uint32_t* segs, uint32_t seg_n)
 {
     WfDemand* const dm = eng->dm;
     uint64_t* const restrict imb = eng->is_macro_bits;
@@ -416,23 +493,26 @@ static void wf_dm_apply_macs_cold(WfEngine* eng, const WfDmSeg* sg)
         }
     }
     // A name that is a macro already keeps its definition when this one is the same text.
-    for (uint32_t s = sg->shared; s != 0u; s = dm->shares[s].next)
+    for (uint32_t i = 0u; i < seg_n; i += 1u)
     {
-        const uint32_t id = dm->shares[s].id;
-        const uint32_t eff = dm->shares[s].eff;
-        if (((imb[id >> 6] >> (id & 63u)) & 1u) == 0u)
+        for (uint32_t s = dm->segs[segs[i]].shared; s != 0u; s = dm->shares[s].next)
         {
-            dm->mac_eff[id] = eff;
-        }
-        else
-        {
-            uint64_t dh = 0u;
-            (void)wf_mac_hash_of(eng, id, &dh);
-            if (dh != eng->hdr_pool->macs[eff].def_hash)
+            const uint32_t id = dm->shares[s].id;
+            const uint32_t eff = dm->shares[s].eff;
+            if (((imb[id >> 6] >> (id & 63u)) & 1u) == 0u)
             {
-                wait[id >> 6] &= ~(UINT64_C(1) << (id & 63u));
-                (void)wf_dm_define_cold(eng, id, eff);
-                wf_pp_bump_macro_ver(eng, id);
+                dm->mac_eff[id] = eff;
+            }
+            else
+            {
+                uint64_t dh = 0u;
+                (void)wf_mac_hash_of(eng, id, &dh);
+                if (dh != eng->hdr_pool->macs[eff].def_hash)
+                {
+                    wait[id >> 6] &= ~(UINT64_C(1) << (id & 63u));
+                    (void)wf_dm_define_cold(eng, id, eff);
+                    wf_pp_bump_macro_ver(eng, id);
+                }
             }
         }
     }
@@ -937,6 +1017,374 @@ static uint32_t wf_dm_index_seg_cold(WfEngine* eng, WfDemand* dm, uint32_t var, 
 }
 
 // ---------------------------------------------------------------------------
+// Traces of an own #include
+// ---------------------------------------------------------------------------
+
+static inline uint32_t wf_dm_trace_slot(uint64_t dev, uint64_t ino)
+{
+    return (uint32_t)(((ino ^ (dev << 7)) * UINT64_C(0x9e3779b97f4a7c15)) >> 52) & (BUSTER_WF_DM_TRACE_HT - 1u);
+}
+
+// The walk needs word w's sets: clears them at its first use of the word.
+static void wf_dm_trace_word(WfDemand* dm, uint32_t w)
+{
+    if (dm->tr_mark[w] != dm->tr_no)
+    {
+        dm->tr_mark[w] = dm->tr_no;
+        dm->tr_local[w] = 0u;
+        dm->tr_must1[w] = 0u;
+        dm->tr_must0[w] = 0u;
+        dm->tr_plain[w] = 0u;
+        dm->tr_def[w] = 0u;
+        dm->tr_undef[w] = 0u;
+        if (dm->tr_word_n < BUSTER_WF_DM_TRACE_OPS * 4u)
+        {
+            dm->tr_words[dm->tr_word_n] = w;
+            dm->tr_word_n += 1u;
+        }
+        else
+        {
+            dm->tr_ok = false;
+        }
+    }
+}
+
+// The walk depends on whether id is defined.
+static void wf_dm_trace_dep(WfDemand* dm, uint32_t id, bool defined)
+{
+    const uint32_t w = id >> 6;
+    const uint64_t bit = UINT64_C(1) << (id & 63u);
+    wf_dm_trace_word(dm, w);
+    if ((dm->tr_local[w] & bit) == 0u)
+    {
+        dm->tr_must1[w] |= defined ? bit : 0u;
+        dm->tr_must0[w] |= defined ? 0u : bit;
+    }
+}
+
+// ... and on its definition, whose hash is dh.
+static void wf_dm_trace_val(WfDemand* dm, uint32_t id, uint64_t dh)
+{
+    wf_dm_trace_word(dm, id >> 6);
+    if (((dm->tr_local[id >> 6] >> (id & 63u)) & 1u) == 0u)
+    {
+        bool known = false;
+        for (uint32_t j = 0u; j < dm->tr_val_n && !known; j += 1u)
+        {
+            known = dm->tr_vals[j].id == id;
+        }
+        if (!known && dm->tr_val_n < BUSTER_WF_DM_TRACE_OPS)
+        {
+            dm->tr_vals[dm->tr_val_n] = (WfBatchDep){ .dh = dh, .id = id };
+            dm->tr_val_n += 1u;
+        }
+        else if (!known)
+        {
+            dm->tr_ok = false;
+        }
+    }
+}
+
+// The walk reads a header as text: it is no trace.
+static inline void wf_dm_trace_text(WfEngine* eng)
+{
+    if (eng->dm_tracing)
+    {
+        eng->dm->tr_ok = false;
+    }
+}
+
+BUSTER_WF_WARM_FE
+static void wf_dm_trace_begin_cold(WfEngine* eng, uint64_t dev, uint64_t ino, uint32_t dir_idx)
+{
+    WfDemand* const dm = eng->dm;
+    dm->tr_ok = true;
+    dm->tr_float = false;
+    dm->tr_seg_n = 0u;
+    dm->tr_word_n = 0u;
+    dm->tr_val_n = 0u;
+    dm->tr_conds = 0u;
+    dm->tr_no += 1u;
+    dm->tr_dev = dev;
+    dm->tr_ino = ino;
+    dm->tr_dir = dir_idx;
+    eng->dm_tracing = true;
+}
+
+// The walk takes a segment of a variant: what that needs of the state before it, and what it does to macros.
+BUSTER_WF_WARM_FE
+static void wf_dm_trace_seg_cold(WfEngine* eng, const WfHdrVariant* v, uint32_t seg_no, uint32_t seg)
+{
+    WfDemand* const dm = eng->dm;
+    const WfHdrReplayPool* const pool = eng->hdr_pool;
+    const uint16_t val = seg_no == 0u ? v->val_seg0 : pool->ips[v->ip_start + seg_no - 1u].val_seg;
+    if (val == 0u || val == 0xffffu || dm->tr_seg_n >= BUSTER_WF_DM_TRACE_OPS)
+    {
+        dm->tr_ok = false;
+    }
+    else
+    {
+        if (val != 0xfffeu)
+        {
+            const WfBakedValSeg* const vs = &pool->baked_val_segs[val - 1u];
+            const WfBakedDepWord* const dw = pool->baked_val_dw + vs->dw_off;
+            for (uint32_t i = 0u; i < vs->dw_cnt; i += 1u)
+            {
+                const uint32_t w = dw[i].w;
+                wf_dm_trace_word(dm, w);
+                dm->tr_must1[w] |= dw[i].must1 & ~dm->tr_local[w];
+                dm->tr_must0[w] |= dw[i].must0 & ~dm->tr_local[w];
+            }
+            const WfBatchDep* const k1 = pool->baked_val_k1 + vs->k1_off;
+            for (uint32_t i = 0u; i < vs->k1_cnt; i += 1u)
+            {
+                wf_dm_trace_val(dm, k1[i].id, k1[i].dh);
+            }
+            const WfBakedBit* const sw = pool->baked_val_sw + vs->sw_off;
+            for (uint32_t i = 0u; i < vs->sw_cnt; i += 1u)
+            {
+                const uint32_t w = sw[i].w;
+                wf_dm_trace_word(dm, w);
+                dm->tr_plain[w] |= sw[i].m & ~dm->tr_local[w];
+            }
+        }
+        for (uint32_t w = 0u; w < 2u; w += 1u)
+        {
+            if (v->used_kw_mask[w] != 0u)
+            {
+                wf_dm_trace_word(dm, w);
+                dm->tr_plain[w] |= v->used_kw_mask[w] & ~dm->tr_local[w];
+            }
+        }
+        for (uint32_t i = 0u; seg_no == 0u && i < v->hdr_count; i += 1u)
+        {
+            // A #pragma once header asks which headers the unit has seen, which no name tells.
+            dm->tr_ok = dm->tr_ok && pool->hdrs[v->hdr_start + i].pragma_once == 0u;
+        }
+        const WfDmSeg* const sg = &dm->segs[seg];
+        for (uint32_t i = 0u; i < (uint32_t)sg->word_n + sg->undef_n; i += 1u)
+        {
+            const WfBakedBit b = dm->words[sg->word + i];
+            wf_dm_trace_word(dm, b.w);
+            dm->tr_local[b.w] |= b.m;
+            if (i < sg->word_n)
+            {
+                dm->tr_def[b.w] |= b.m;
+                dm->tr_undef[b.w] &= ~b.m;
+            }
+            else
+            {
+                dm->tr_undef[b.w] |= b.m;
+                dm->tr_def[b.w] &= ~b.m;
+            }
+        }
+        dm->tr_segs[dm->tr_seg_n] = seg;
+        dm->tr_seg_n += 1u;
+        dm->tr_float = dm->tr_float || v->has_float != 0u;
+    }
+}
+
+// The walk runs a conditional header: its guards' states decide which items are active.
+BUSTER_WF_WARM_FE
+static void wf_dm_trace_cond_cold(WfEngine* eng, const WfCondHeader* ch, uint32_t cidx)
+{
+    WfDemand* const dm = eng->dm;
+    const uint64_t* const def = eng->is_defined_bits;
+    for (uint32_t i = 0u; i < ch->cond_count; i += 1u)
+    {
+        const uint32_t pos = ch->pos_id[i];
+        const uint32_t neg = ch->neg_id[i];
+        const bool pos_def = ((def[pos >> 6] >> (pos & 63u)) & 1u) != 0u;
+        if (neg != 0u && ((def[neg >> 6] >> (neg & 63u)) & 1u) != 0u)
+        {
+            wf_dm_trace_dep(dm, neg, true);
+        }
+        else
+        {
+            wf_dm_trace_dep(dm, pos, pos_def);
+            if (pos_def && neg != 0u)
+            {
+                wf_dm_trace_dep(dm, neg, false);
+            }
+        }
+    }
+    dm->tr_conds |= UINT32_C(1) << cidx;
+}
+
+// The conditional header has nothing to do: its unconditional macros are as its last run left them.
+BUSTER_WF_WARM_FE
+static void wf_dm_trace_cond_same_cold(WfEngine* eng, const WfCondHeader* ch)
+{
+    for (uint32_t i = 0u; i < ch->du_count; i += 1u)
+    {
+        const uint32_t id = ch->du_ids[i];
+        const bool defined = ((eng->is_defined_bits[id >> 6] >> (id & 63u)) & 1u) != 0u;
+        uint64_t dh = 0u;
+        wf_dm_trace_dep(eng->dm, id, defined);
+        if (defined && wf_mac_hash_of(eng, id, &dh))
+        {
+            wf_dm_trace_val(eng->dm, id, dh);
+        }
+    }
+}
+
+// The walk is done: keeps it when every step was a replay whose needs are known.
+BUSTER_WF_COLD
+static void wf_dm_trace_end_cold(WfEngine* eng)
+{
+    WfDemand* const dm = eng->dm;
+    eng->dm_tracing = false;
+    if (dm->tr_ok && dm->tr_seg_n != 0u && dm->trace_count < BUSTER_WF_DM_MAX_TRACES && dm->seg_count < BUSTER_WF_DM_MAX_SEGS &&
+        dm->trace_dep_count + 2u * dm->tr_word_n <= BUSTER_WF_DM_MAX_TRACE_DEPS && dm->trace_val_count + dm->tr_val_n <= BUSTER_WF_DM_MAX_TRACE_DEPS &&
+        dm->trace_op_count + 2u * dm->tr_seg_n <= BUSTER_WF_DM_MAX_TRACE_OPS && dm->word_count + 2u * dm->tr_word_n <= BUSTER_WF_DM_MAX_WORDS &&
+        (dm->tr_conds & (dm->tr_conds - 1u)) == 0u)
+    {
+        const uint32_t slot = wf_dm_trace_slot(dm->tr_dev, dm->tr_ino);
+        WfDmTrace* const t = &dm->traces[dm->trace_count];
+        *t = (WfDmTrace){
+            .dev = dm->tr_dev,
+            .ino = dm->tr_ino,
+            .dir_idx = dm->tr_dir,
+            .next = dm->trace_ht[slot],
+            .dep = dm->trace_dep_count,
+            .val = dm->trace_val_count,
+            .val_n = dm->tr_val_n,
+            .op = dm->trace_op_count,
+            .seg_n = dm->tr_seg_n,
+            .macs = dm->seg_count,
+            .saw_float = dm->tr_float,
+        };
+        for (uint32_t i = 0u; i < dm->tr_word_n; i += 1u)
+        {
+            const uint32_t w = dm->tr_words[i];
+            if ((dm->tr_must1[w] | dm->tr_must0[w]) != 0u)
+            {
+                dm->trace_deps[t->dep + t->dep_n] = (WfBakedDepWord){ .must1 = dm->tr_must1[w], .must0 = dm->tr_must0[w], .w = w };
+                t->dep_n += 1u;
+            }
+        }
+        for (uint32_t i = 0u; i < dm->tr_word_n; i += 1u)
+        {
+            const uint32_t w = dm->tr_words[i];
+            if (dm->tr_plain[w] != 0u)
+            {
+                dm->trace_deps[t->dep + t->dep_n + t->plain_n] = (WfBakedDepWord){ .must0 = dm->tr_plain[w], .w = w };
+                t->plain_n += 1u;
+            }
+        }
+        dm->trace_dep_count += t->dep_n + t->plain_n;
+        memcpy(dm->trace_vals + t->val, dm->tr_vals, (size_t)dm->tr_val_n * sizeof(WfBatchDep));
+        dm->trace_val_count += dm->tr_val_n;
+        WfDmSeg macs = { .var = UINT32_MAX, .word = dm->word_count, .macs_lazy = true };
+        for (uint32_t pass = 0u; pass < 2u; pass += 1u)
+        {
+            for (uint32_t i = 0u; i < dm->tr_word_n; i += 1u)
+            {
+                const uint32_t w = dm->tr_words[i];
+                const uint64_t m = pass == 0u ? dm->tr_def[w] : dm->tr_undef[w];
+                if (m != 0u)
+                {
+                    dm->words[dm->word_count] = (WfBakedBit){ .m = m, .w = w };
+                    dm->word_count += 1u;
+                    macs.word_n += pass == 0u ? 1u : 0u;
+                    macs.undef_n += pass == 0u ? 0u : 1u;
+                    macs.mac_n += pass == 0u ? (uint32_t)__builtin_popcountll(m) : 0u;
+                }
+            }
+        }
+        for (uint32_t i = 0u; i < dm->tr_seg_n; i += 1u)
+        {
+            const WfDmSeg* const sg = &dm->segs[dm->tr_segs[i]];
+            if (sg->tok_n != 0u)
+            {
+                dm->trace_ops[t->op + t->op_n] = dm->tr_segs[i];
+                t->op_n += 1u;
+                t->item_n += sg->item_n;
+            }
+        }
+        memcpy(dm->trace_ops + t->op + t->op_n, dm->tr_segs, (size_t)dm->tr_seg_n * sizeof(uint32_t));
+        dm->trace_op_count += t->op_n + t->seg_n;
+        if (dm->tr_conds != 0u)
+        {
+            const uint32_t cidx = (uint32_t)__builtin_ctz(dm->tr_conds);
+            const uint32_t du = eng->hdr_pool->conds[cidx].du_count;
+            t->cond_idx = (uint8_t)cidx;
+            t->cond_du_n = (uint8_t)du;
+            t->cond_ran_mask = du <= 4u ? dm->tr_conds & eng->cond_ran_mask : 0u;
+            t->cond_def_mask = eng->cond_ran_du_def_mask[cidx];
+            for (uint32_t i = 0u; i < du && i < 4u; i += 1u)
+            {
+                t->cond_hash[i] = eng->cond_ran_du_hash[cidx][i];
+            }
+        }
+        dm->segs[dm->seg_count] = macs;
+        dm->seg_count += 1u;
+        dm->trace_count += 1u;
+        dm->trace_ht[slot] = (uint16_t)dm->trace_count;
+        dm->stat_trace_new += 1u;
+    }
+}
+
+// A trace of the header whose names are in the state that it needs: its number + 1, or 0. It moves to the front of the
+// header's list.
+BUSTER_WF_WARM_FE
+static uint32_t wf_dm_trace_find_cold(const WfEngine* eng, uint64_t dev, uint64_t ino, uint32_t dir_idx)
+{
+    WfDemand* const dm = eng->dm;
+    const uint64_t* const def = eng->is_defined_bits;
+    const uint64_t* const mac = eng->is_macro_bits;
+    uint16_t* const head = &dm->trace_ht[wf_dm_trace_slot(dev, ino)];
+    uint32_t result = 0u;
+    uint32_t before = 0u;
+    uint32_t n = *head;
+    while (n != 0u && result == 0u)
+    {
+        WfDmTrace* const t = &dm->traces[n - 1u];
+        bool ok = t->ino == ino && t->dev == dev && t->dir_idx == dir_idx;
+        const WfBakedDepWord* const dep = dm->trace_deps + t->dep;
+        // The words that failed last time come first (below), so that most misses end at once.
+        for (uint32_t i = 0u; i < t->dep_n && ok; i += 1u)
+        {
+            const uint64_t w = def[dep[i].w];
+            ok = ((~w & dep[i].must1) | (w & dep[i].must0)) == 0u;
+            if (!ok && i != 0u)
+            {
+                WfBakedDepWord* const d = &dm->trace_deps[t->dep];
+                const WfBakedDepWord first = d[0];
+                d[0] = d[i];
+                d[i] = first;
+            }
+        }
+        for (uint32_t i = t->dep_n; i < t->dep_n + t->plain_n && ok; i += 1u)
+        {
+            ok = (mac[dep[i].w] & dep[i].must0) == 0u;
+        }
+        for (uint32_t i = 0u; i < t->val_n && ok; i += 1u)
+        {
+            const WfBatchDep* const val = &dm->trace_vals[t->val + i];
+            uint64_t dh = 0u;
+            ok = ((mac[val->id >> 6] >> (val->id & 63u)) & 1u) != 0u && wf_mac_hash_of(eng, val->id, &dh) && dh == val->dh;
+        }
+        if (ok)
+        {
+            result = n;
+            if (before != 0u)
+            {
+                dm->traces[before - 1u].next = t->next;
+                t->next = *head;
+                *head = (uint16_t)n;
+            }
+        }
+        else
+        {
+            before = n;
+            n = t->next;
+        }
+    }
+    return result;
+}
+
+// ---------------------------------------------------------------------------
 // A unit
 // ---------------------------------------------------------------------------
 
@@ -1009,6 +1457,58 @@ static bool wf_dm_activate_cold(WfEngine* eng, WfDmSeg* sg, uint32_t fill, uint3
         dm->stat_eager += 1u;
     }
     return result;
+}
+
+// Takes the trace that wf_dm_trace_find_cold gave: its segments wait at fill, its names become macros.
+BUSTER_WF_WARM_FE
+static uint32_t wf_dm_trace_take_cold(WfEngine* eng, uint32_t trace, uint32_t fill)
+{
+    WfDemand* const dm = eng->dm;
+    WfDmTrace* const t = &dm->traces[trace - 1u];
+    const uint32_t* const ops = dm->trace_ops + t->op;
+    bool wait = !dm->filled && !eng->pp_deferred_macro && eng->pp_spill_head == eng->pp_spill_tail && dm->act_count + t->op_n <= BUSTER_WF_DM_MAX_ACTS &&
+                dm->unit_items + t->item_n <= BUSTER_WF_DM_UNIT_ITEMS && (t->op_n == 0u || wf_dm_at_file_scope(eng, dm, fill));
+    for (uint32_t i = 0u; i < t->op_n && wait; i += 1u)
+    {
+        wait = dm->segs[ops[i]].unit != dm->unit;
+    }
+    if (wait)
+    {
+        for (uint32_t i = 0u; i < t->op_n; i += 1u)
+        {
+            WfDmSeg* const sg = &dm->segs[ops[i]];
+            const uint32_t a = dm->act_count;
+            sg->unit = dm->unit;
+            sg->act = a;
+            dm->acts[a] = (WfDmAct){ .seg = ops[i], .pos = fill, .first = dm->unit_items, .i64_base = UINT32_MAX, .f64_base = UINT32_MAX };
+            dm->act_count = a + 1u;
+            dm->unit_items += sg->item_n;
+        }
+        wf_dm_apply_macs_cold(eng, &dm->segs[t->macs], ops + t->op_n, t->seg_n);
+        if (t->cond_ran_mask != 0u)
+        {
+            const uint32_t cidx = t->cond_idx;
+            eng->cond_ran_mask |= t->cond_ran_mask;
+            eng->cond_ran_du_def_mask[cidx] = t->cond_def_mask;
+            for (uint32_t i = 0u; i < t->cond_du_n; i += 1u)
+            {
+                eng->cond_ran_du_hash[cidx][i] = t->cond_hash[i];
+            }
+        }
+        eng->tile->saw_float = eng->tile->saw_float || t->saw_float;
+    }
+    else
+    {
+        for (uint32_t i = 0u; i < t->seg_n && !eng->failed; i += 1u)
+        {
+            const WfDmSeg* const sg = &dm->segs[ops[t->op_n + i]];
+            uint32_t i64_base = UINT32_MAX;
+            uint32_t f64_base = UINT32_MAX;
+            fill = wf_hdr_replay_seg_cold(eng, &eng->hdr_pool->vars[sg->var], fill, sg->no, &i64_base, &f64_base);
+        }
+    }
+    dm->stat_trace_hits += 1u;
+    return fill;
 }
 
 // The place of an item in the unit's order, or UINT32_MAX when its segment is not active.

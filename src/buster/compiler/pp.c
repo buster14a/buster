@@ -2419,7 +2419,9 @@ static void wf_hdr_rec_start_cold(WfEngine* eng, uint64_t dev, uint64_t ino, uin
         // header, 71% of musl's recorded variants were never replayed. On musl's 1,336-unit batch, 4 against 32/16 is 9.1%
         // faster in the given order and 11.6% in a shuffled one (2 reads 4.5%, 8 reads 8.4%), and Lua's batch is 1.5% faster
         // (#4961, measured on the 9700X).
-        const uint32_t vcap = 4u;
+        // On demand (demand.c) a replay copies nothing and a recording holds only its header's own text, so more of them
+        // pay: clang's stddef.h alone has one for each set of `__need_*` macros.
+        const uint32_t vcap = eng->dm_on ? 16u : 4u;
         uint32_t slot = wf_hdr_ino_hash(dev, ino);
         for (uint32_t pr = 0u; pr < 64u; pr += 1u)
         {
@@ -3035,6 +3037,10 @@ static void wf_hdr_rec_finish_cold(WfEngine* eng)
                         break;
                     }
                 }
+                // On demand, a header that the unit included before has its entry from then.
+                const int32_t own = eng->dm_on && rec->compose && !rec->part && n_he == 0u ? wf_hdr_ino_find(eng, rec->dev, rec->ino) : -1;
+                const bool own_early = own >= 0 && (uint32_t)own < hc_start && eng->hdr_cache[own].vfs_idx >= 0;
+                n_he += own_early ? 1u : 0u;
                 // A compositional variant with include points needs its header's own entry: its continuation frame takes the
                 // header's path and source from it.
                 if (rec->compose && rec->ip_count > 0u && n_he == 0u && !rec->part)
@@ -3113,6 +3119,17 @@ static void wf_hdr_rec_finish_cold(WfEngine* eng)
                     }
                     v->hdr_start = pool->hdr_used;
                     v->hdr_count = n_he;
+                    if (own_early)
+                    {
+                        const WfHdrCacheEntry* const ce = &eng->hdr_cache[own];
+                        pool->hdrs[pool->hdr_used++] = (WfHdrGuardEff){
+                            .dev = ce->dev,
+                            .ino = ce->ino,
+                            .vfs_idx = (uint32_t)ce->vfs_idx,
+                            .pragma_once = ce->pragma_once ? 1u : 0u,
+                            .sys = 0u,
+                        };
+                    }
                     for (uint32_t hi = hc_start; hi < hc_end; hi += 1u)
                     {
                         const WfHdrCacheEntry* const ce = &eng->hdr_cache[hi];
@@ -4210,7 +4227,8 @@ static uint32_t wf_hdr_replay_seg_full_cold(WfEngine* eng, const WfHdrVariant* v
     const bool macs_wait = dseg != NULL && dseg->macs_lazy && !eng->pp_has_line_macros;
     if (macs_wait)
     {
-        wf_dm_apply_macs_cold(eng, dseg);
+        const uint32_t own = (uint32_t)(dseg - eng->dm->segs);
+        wf_dm_apply_macs_cold(eng, dseg, &own, 1u);
     }
 
     // 1. Intern unique symbols (skipped completely when tok_batch_ok && !parent_rec!).
@@ -4993,9 +5011,14 @@ static uint32_t wf_hdr_replay_seg_cold(WfEngine* eng, const WfHdrVariant* v, uin
             waits = sg->tok_n == 0u || wf_dm_activate_cold(eng, sg, fill, i64_base, f64_base);
             if (waits)
             {
+                if (eng->dm_tracing)
+                {
+                    wf_dm_trace_seg_cold(eng, v, seg, s - 1u);
+                }
                 if (sg->mac_n != 0u || sg->undef_n != 0u)
                 {
-                    wf_dm_apply_macs_cold(eng, sg);
+                    const uint32_t own = s - 1u;
+                    wf_dm_apply_macs_cold(eng, sg, &own, 1u);
                 }
                 if (seg == 0u && v->hdr_count != 0u)
                 {
@@ -5012,6 +5035,10 @@ static uint32_t wf_hdr_replay_seg_cold(WfEngine* eng, const WfHdrVariant* v, uin
     }
     if (!waits)
     {
+        if (eng->dm_tracing)
+        {
+            eng->dm->tr_ok = false;
+        }
         result = wf_hdr_replay_seg_full_cold(eng, v, fill, seg, io_i64_base, io_f64_base);
     }
     return result;
@@ -5026,8 +5053,10 @@ static uint32_t wf_hdr_apply_replay_cold(WfEngine* eng, const WfHdrVariant* v, u
 {
     uint32_t i64_base = 0u;
     uint32_t f64_base = 0u;
-    uint32_t nfill = wf_hdr_replay_seg_cold(eng, v, fill, 0u, &i64_base, &f64_base);
-    if (v->ip_count != 0u && !eng->failed)
+    const uint32_t hit = eng->dm_hit;
+    eng->dm_hit = 0u;
+    uint32_t nfill = hit != 0u ? wf_dm_trace_take_cold(eng, hit, fill) : wf_hdr_replay_seg_cold(eng, v, fill, 0u, &i64_base, &f64_base);
+    if (hit == 0u && v->ip_count != 0u && !eng->failed)
     {
         nfill = wf_hdr_cont_start_cold(eng, v, nfill, i64_base, f64_base);
     }
@@ -5199,6 +5228,7 @@ static uint32_t wf_cond_hdr_advance_cold(WfEngine* eng, uint32_t fill)
                     memcpy(eng->src_arena + s0, eng->src + it->src_start, n);
                     eng->src_arena[s0 + n] = '\n';
                     memset(eng->src_arena + s0 + n + 1u, 0, BUSTER_WF_SRC_PAD);
+                    wf_dm_trace_text(eng);
                     eng->inc_stack[d].saved_pos = 0u;
                     eng->inc_depth += 1u;
                     WfIncFrame* const nf = &eng->inc_stack[eng->inc_depth];
@@ -5268,6 +5298,7 @@ static uint32_t wf_hdr_cont_advance_cold(WfEngine* eng, uint32_t fill)
             }
             else
             {
+                wf_dm_trace_text(eng);
                 wf_hdr_cont_fallback_cold(eng, v, c->next_ip);
                 if (!eng->failed)
                 {
@@ -12735,6 +12766,10 @@ static bool wf_cond_hdr_try_cold(
                         }
                         else
                         {
+                            if (eng->dm_tracing)
+                            {
+                                wf_dm_trace_cond_cold(eng, ch, cidx);
+                            }
                             const uint64_t* const def_bits = eng->is_defined_bits;
                             const uint32_t ccount = ch->cond_count;
                             uint64_t active_items[4] = { 0u, 0u, 0u, 0u };
@@ -12850,6 +12885,10 @@ static bool wf_cond_hdr_try_cold(
                                 }
                                 if (noop_skip)
                                 {
+                                    if (eng->dm_tracing)
+                                    {
+                                        wf_dm_trace_cond_same_cold(eng, ch);
+                                    }
                                     if (BUSTER_UNLIKELY(eng->hdr_rec_active))
                                     {
                                         for (uint32_t di = 0u; di < (uint32_t)ch->du_count; di += 1u)
@@ -12874,22 +12913,7 @@ static bool wf_cond_hdr_try_cold(
                             }
                             if (!done && eng->dm_on && !eng->hdr_rec_active && wf_dm_ensure_cold(eng) != NULL && eng->inc_depth + 2u < BUSTER_WF_MAX_INC_DEPTH)
                             {
-                                // The active items are replayed one by one (wf_cond_hdr_advance_cold). Spans that only define macros
-                                // which already have their values say nothing new.
-                                const bool ran = ch->du_count > 0u && (eng->cond_ran_mask & (UINT32_C(1) << cidx)) != 0u;
-                                bool same = ran;
-                                for (uint32_t di = 0u; same && di < (uint32_t)ch->du_count; di += 1u)
-                                {
-                                    const uint32_t did = ch->du_ids[di];
-                                    const bool is_def = ((def_bits[did >> 6] >> (did & 63u)) & 1u) != 0u;
-                                    uint64_t dh = 0u;
-                                    if (((eng->is_macro_bits[did >> 6] >> (did & 63u)) & 1u) == 0u || !wf_mac_hash_of(eng, did, &dh))
-                                    {
-                                        dh = 0u;
-                                    }
-                                    same = is_def == (((eng->cond_ran_du_def_mask[cidx] >> di) & 1u) != 0u) &&
-                                           (!is_def || dh == eng->cond_ran_du_hash[cidx][di]);
-                                }
+                                // The active items are replayed one by one (wf_cond_hdr_advance_cold), and all that is unconditional.
                                 eng->inc_stack[eng->inc_depth].saved_pos = (uint32_t)resume_pos;
                                 eng->inc_depth += 1u;
                                 const uint32_t d = eng->inc_depth;
@@ -12909,9 +12933,9 @@ static bool wf_cond_hdr_try_cold(
                                 eng->inc_cont[d] = (WfHdrCont){ .var_plus1 = BUSTER_WF_CONT_COND, .hdr_idx = (int32_t)cidx, .if_base = eng->pp_if_depth };
                                 for (uint32_t w = 0u; w < 4u; w += 1u)
                                 {
-                                    eng->dm->cond_live[d][w] = active_items[w] | (same ? 0u : ch->span_mask[w]);
+                                    eng->dm->cond_live[d][w] = active_items[w] | ch->span_mask[w];
                                 }
-                                if (ch->du_count > 0u && !same)
+                                if (ch->du_count > 0u)
                                 {
                                     eng->cond_active_cidx = (uint8_t)cidx;
                                     eng->cond_active_inc_depth = (uint8_t)d;
@@ -12986,6 +13010,7 @@ static bool wf_cond_hdr_try_cold(
                                             }
                                             memset(dst_a + cur, 0, BUSTER_WF_SRC_PAD);
 
+                                            wf_dm_trace_text(eng);
                                             eng->inc_stack[eng->inc_depth].saved_pos = (uint32_t)resume_pos;
                                             eng->inc_depth += 1u;
                                             WfIncFrame* const nf = &eng->inc_stack[eng->inc_depth];
@@ -13111,6 +13136,10 @@ static uint64_t wf_pp_push_cached_hdr_cold(WfEngine* eng, int32_t hit, uint32_t 
     }
     if (ce->pragma_once)
     {
+        if (eng->dm_tracing)
+        {
+            eng->dm->tr_ok = false;
+        }
         if (BUSTER_UNLIKELY(eng->dep_track))
         {
             wf_dep_note_reinclude_cold(eng, ce, dir_idx);
@@ -13127,6 +13156,10 @@ static uint64_t wf_pp_push_cached_hdr_cold(WfEngine* eng, int32_t hit, uint32_t 
         {
             if (wf_pp_id_is_defined(eng, ce->guard_id))
             {
+                if (eng->dm_tracing)
+                {
+                    wf_dm_trace_dep(eng->dm, ce->guard_id, true);
+                }
                 if (BUSTER_UNLIKELY(eng->hdr_rec_active))
                 {
                     wf_hdr_rec_dep_id_cold(eng, ce->guard_id, 2u, 0u);
@@ -13182,6 +13215,7 @@ static uint64_t wf_pp_push_cached_hdr_cold(WfEngine* eng, int32_t hit, uint32_t 
                 {
                     wf_hdr_rec_abort_cold(eng);
                 }
+                wf_dm_trace_text(eng);
                 eng->inc_stack[eng->inc_depth].saved_pos = (uint32_t)resume_pos;
                 eng->inc_depth += 1u;
                 WfIncFrame* const nf = &eng->inc_stack[eng->inc_depth];
@@ -13417,6 +13451,7 @@ static uint64_t wf_pp_push_fd_cold(
                         }
                         pushed_idx = cidx;
 
+                        wf_dm_trace_text(eng);
                         eng->inc_stack[eng->inc_depth].saved_pos = (uint32_t)resume_pos;
                         eng->inc_depth += 1u;
                         WfIncFrame* const nf = &eng->inc_stack[eng->inc_depth];
@@ -13849,6 +13884,8 @@ static uint64_t wf_pp_handle_include_impl_cold(
 {
     uint64_t result = next;
     bool done = false;
+    // A header that #include_next finds is recorded and replayed only on demand.
+    const bool replays = !is_next || eng->dm_on;
     if (BUSTER_UNLIKELY(eng->hdr_rec_active && is_next && eng->hdr_rec != NULL))
     {
         eng->hdr_rec->used_inc_next = true;
@@ -13949,6 +13986,7 @@ static uint64_t wf_pp_handle_include_impl_cold(
         else
         {
             // Computed `#include MACRO`: macro-expand the rest of the line in a cold helper (keeps hot frame small).
+            wf_dm_trace_text(eng);
             if (wf_pp_parse_computed_inc_cold(
                     eng, src, p, next, name, (uint32_t)sizeof(name), &is_angled, &nlen, &nhash))
             {
@@ -14110,7 +14148,7 @@ static uint64_t wf_pp_handle_include_impl_cold(
                     const int32_t hhit = wf_hdr_ino_find(eng, ve->dev, ve->ino);
                     if (hhit >= 0)
                     {
-                        result = wf_pp_push_cached_hdr_cold(eng, hhit, ve->dir_idx, next, !is_next);
+                        result = wf_pp_push_cached_hdr_cold(eng, hhit, ve->dir_idx, next, replays);
                         done = true;
                     }
                 }
@@ -14124,10 +14162,24 @@ static uint64_t wf_pp_handle_include_impl_cold(
                         {
                             gve = &eng->vfs_entries[bvidx];
                         }
+                        if (!gve->guard_checked && eng->dm_on && eng->batch_ident_persist)
+                        {
+                            // A trace enters no header in hdr_cache, where a second #include in the unit would look for it.
+                            uint32_t goff = 0u;
+                            const uint32_t glen = wf_pp_detect_guard_cold(eng, ve->src_start, ve->src_end, &goff);
+                            WfVfsEntry* const wve = &eng->vfs_entries[bvidx];
+                            wve->guard_checked = true;
+                            wve->guard_off = glen > 0u && glen < 65535u ? goff : 0u;
+                            wve->guard_len = (uint16_t)(glen < 65535u ? glen : 0u);
+                        }
                     }
                     if (gve->guard_checked && gve->guard_len > 0u &&
                         wf_is_macro_defined_src(eng, eng->src + gve->guard_off, gve->guard_len))
                     {
+                        if (eng->dm_tracing)
+                        {
+                            wf_dm_trace_dep(eng->dm, wf_pp_intern_raw(eng, eng->src + gve->guard_off, gve->guard_len), true);
+                        }
                         // Skipped unread: its guard is already defined, so the unit never enters it.
                         // gcc and clang open it and list it.
                         if (BUSTER_UNLIKELY(eng->dep_track))
@@ -14138,7 +14190,25 @@ static uint64_t wf_pp_handle_include_impl_cold(
                         done = true;
                     }
                 }
-                if (!done && !is_next && wf_hdr_replay_on(eng) && !eng->pp_deferred_macro)
+                if (!done && eng->dm_on && eng->inc_depth == 0u && replays && eng->dm != NULL && eng->batch_ident_persist && eng->hdr_pool != NULL &&
+                    eng->dm->epoch == eng->batch_ident_epoch && !eng->dm->filled && !eng->pp_deferred_macro && !eng->hdr_rec_active &&
+                    !eng->pp_has_line_macros && !eng->dep_track)
+                {
+                    const uint32_t hit = wf_dm_trace_find_cold(eng, ve->dev, ve->ino, ve->dir_idx);
+                    if (hit != 0u)
+                    {
+                        eng->dm_hit = hit;
+                        eng->hdr_replay_var = &eng->hdr_pool->vars[0];
+                        eng->lex_stopped_at_dir = true;
+                        result = next;
+                        done = true;
+                    }
+                    else
+                    {
+                        wf_dm_trace_begin_cold(eng, ve->dev, ve->ino, ve->dir_idx);
+                    }
+                }
+                if (!done && replays && wf_hdr_replay_on(eng) && !eng->pp_deferred_macro)
                 {
                     uint64_t cpos = 0u;
                     if (wf_cond_hdr_try_cold(eng, ve->dev, ve->ino, ve->src_start, ve->src_end, ve->path_off, ve->path_len, ve->dir_idx, next, false, &cpos))
@@ -14212,6 +14282,7 @@ static uint64_t wf_pp_handle_include_impl_cold(
                     {
                         wf_fail_cold(eng, "header cache capacity exceeded");
                     }
+                    wf_dm_trace_text(eng);
                     eng->inc_stack[eng->inc_depth].saved_pos = (uint32_t)next;
                     eng->inc_depth += 1u;
                     WfIncFrame* const nf = &eng->inc_stack[eng->inc_depth];
@@ -14230,7 +14301,7 @@ static uint64_t wf_pp_handle_include_impl_cold(
                     nf->hdr_idx = cidx;
                     eng->cur_src_start = ve->src_start;
                     eng->cur_src_end = ve->src_end;
-                    if (!is_next && wf_hdr_replay_on(eng) && eng->inc_depth >= 1u && eng->inc_depth <= BUSTER_WF_HR_REC_STACK &&
+                    if (replays && wf_hdr_replay_on(eng) && eng->inc_depth >= 1u && eng->inc_depth <= BUSTER_WF_HR_REC_STACK &&
                         !eng->pp_deferred_macro && ve->src_start >= BUSTER_WF_VFS_BASE(eng))
                     {
                         wf_hdr_rec_start_cold(eng, ve->dev, ve->ino, ve->dir_idx, hc_base);
@@ -14254,7 +14325,7 @@ static uint64_t wf_pp_handle_include_impl_cold(
                     const uint32_t prev_cnt = eng->hdr_cache_count;
                     const uint32_t prev_depth = eng->inc_depth;
                     int32_t pushed_hdr_idx = -1;
-                    const uint64_t rpos = wf_pp_push_fd_cold(eng, fd, &fd_st, resolved, dir_idx, next, !is_next, &pushed_hdr_idx);
+                    const uint64_t rpos = wf_pp_push_fd_cold(eng, fd, &fd_st, resolved, dir_idx, next, replays, &pushed_hdr_idx);
                     if (eng->hdr_rec_active && eng->inc_depth > prev_depth && eng->cur_src_start < BUSTER_WF_VFS_BASE(eng))
                     {
                         wf_hdr_rec_abort_cold(eng);
@@ -14361,7 +14432,7 @@ static uint64_t wf_pp_handle_include_impl_cold(
                             }
                         }
                     }
-                    if (!is_next && eng->hdr_cache_count > prev_cnt && pushed_hdr_idx >= 0)
+                    if (replays && eng->hdr_cache_count > prev_cnt && pushed_hdr_idx >= 0)
                     {
                         const WfHdrCacheEntry* const ce = &eng->hdr_cache[pushed_hdr_idx];
                         if (wf_hdr_replay_on(eng) && eng->inc_depth > prev_depth && eng->inc_depth <= BUSTER_WF_HR_REC_STACK &&
