@@ -5118,6 +5118,7 @@ static uint32_t wf_generic_pick_cold(WfEngine* eng, uint32_t q, uint32_t end, Wf
     uint32_t first_s = 0u, first_e = 0u;
     WfType named[BUSTER_WF_GENERIC_COMPARED];
     uint32_t named_count = 0u;
+    const uint32_t start = q;
     while (q < end)
     {
         const uint32_t ts = q;
@@ -5173,6 +5174,8 @@ static uint32_t wf_generic_pick_cold(WfEngine* eng, uint32_t q, uint32_t end, Wf
             first_e = ee;
         }
     }
+    // Nothing reads the associations that aren't chosen.
+    wf_check_strs_cold(eng, start, end);
     const uint32_t pick_s = match_e > match_s ? match_s : (def_e > def_s ? def_s : first_s);
     const uint32_t pick_e = match_e > match_s ? match_e : (def_e > def_s ? def_e : first_e);
     const bool chosen = match_e > match_s || def_e > def_s;
@@ -8961,9 +8964,7 @@ static WfType wf_parse_typeof_cold(WfEngine* eng, uint32_t* pos_io, uint32_t lim
                 }
                 if (str_bytes != 0u && wf_type_is_pointer(result))
                 {
-                    const WfType element = wf_type_target(eng, result);
-                    const uint32_t width = wf_type_byte_size(eng, element.word);
-                    result = width != 0u ? wf_type_array_of(eng, element, str_bytes / width) : result;
+                    result = wf_str_array_type_cold(eng, result, str_bytes);
                 }
             }
         }
