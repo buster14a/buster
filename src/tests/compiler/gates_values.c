@@ -517,6 +517,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "const_fold", true },
     { "const_ptr", true },
     { "const_ptr_addr", true },
+    { "const_values", true },
     { "char_const", true },
     { "char_const_crlf", true },
     { "char_residual", true },
@@ -1098,11 +1099,10 @@ static const WfVlRow wf_vl_deep_constant[] = {
 };
 
 static const WfVlRow wf_vl_deep_initializer[] = {
-    { "int* p = OR_64(OR_16(OR_16(OR_16(OR_4(OR_4(OR_4(0 ?: 0 ?: 0 ?: a)))))));", NULL, true },
-    { "int* p = OR_64(OR_64(a));", NULL, false },
-    { "int* p = OR_64(OR_64(OR_64(OR_64(a))));", NULL, false },
-    { "long v = OR_64(OR_64((long)a));", NULL, false },
-    { "int* p = 1 ? OR_64(OR_64(a)) : 0;", NULL, false },
+    { "int* p = OR_256(OR_64(OR_64(OR_64(OR_16(OR_16(OR_16(OR_4(OR_4(OR_4(0 ?: 0 ?: 0 ?: a))))))))));", NULL, true },
+    { "int* p = OR_256(OR_256(a));", NULL, false },
+    { "long v = OR_256(OR_256((long)a));", NULL, false },
+    { "int* p = 1 ? OR_256(OR_256(a)) : 0;", NULL, false },
     { "double p = 1.0 + (OR_256(OR_64(OR_64(OR_64(OR_16(OR_16(OR_16(OR_4(OR_4(OR_4(0 ?: 0 ?: 0 ?: 2.5)))))))))));", NULL, true },
     { "double p = OR_256(OR_256(2.5));", NULL, false },
     { "double p = 1.0 + (1.0 + (OR_256(OR_64(OR_64(OR_64(OR_16(OR_16(OR_16(OR_4(OR_4(OR_4(0 ?: 0 ?: 0 ?: 2.5))))))))))));", NULL, false },
@@ -1244,9 +1244,7 @@ static const WfVlRow wf_vl_paren_str[] = {
 
 static const WfVlRow wf_vl_builtins[] = {
     { "int f(int x) { return __builtin_constant_p(x); }", "'__builtin_constant_p'", false },
-    { "int gi = __builtin_constant_p(1);", "'__builtin_constant_p'", false },
     { "int f(void) { return sizeof(__builtin_constant_p(1)); }", "'__builtin_constant_p'", false },
-    { "double gd = __builtin_constant_p(1);", "'__builtin_constant_p'", false },
     { "int f(int x) { char *p = __builtin_alloca(x); return p != 0; }", "'__builtin_alloca'", false },
     { "int f(void) { return __builtin_types_compatible_p(int, long); }", "'__builtin_types_compatible_p'", false },
     { "int f(int x) { return __builtin_choose_expr(1, x, 0); }", "'__builtin_choose_expr'", false },
@@ -1344,13 +1342,12 @@ static const WfVlRow wf_vl_vector_cast[] = {
     { "typedef int V8i __attribute__((vector_size(32)));\nV8i vc_bad = (V8i)(__int128)5;", BUSTER_WF_VL_VECTOR_CAST, false },
 };
 
-// Arithmetic on vectors in a static initializer, which the constant evaluator can't do lane by lane (#6038).
-#define BUSTER_WF_VL_VECTOR_STATIC "initializer element is not a compile-time constant: unsupported vector expression"
+// Arithmetic on vectors in a static initializer, lane by lane (#6084). const_values.c has the values.
 static const WfVlRow wf_vl_vector_static[] = {
-    { BUSTER_WF_VL_V2I "V2i vc_limit = -(V2i)5LL;", BUSTER_WF_VL_VECTOR_STATIC, false },
-    { BUSTER_WF_VL_V2I "V2i vc_limit = (V2i)5LL + 3;", BUSTER_WF_VL_VECTOR_STATIC, false },
-    { BUSTER_WF_VL_V2I "V2i vc_limit[1] = { (V2i)5LL - (V2i)6LL };", BUSTER_WF_VL_VECTOR_STATIC, false },
-    { BUSTER_WF_VL_V2I "V2i vc_f(void) { static V2i vc_limit = -((V2i)5LL); return vc_limit; }", BUSTER_WF_VL_VECTOR_STATIC, false },
+    { BUSTER_WF_VL_V2I "V2i vc_value = -(V2i)5LL;", NULL, true },
+    { BUSTER_WF_VL_V2I "V2i vc_value = (V2i)5LL + 3;", NULL, true },
+    { BUSTER_WF_VL_V2I "V2i vc_value[1] = { (V2i)5LL - (V2i)6LL };", NULL, true },
+    { BUSTER_WF_VL_V2I "V2i vc_value = { 1 }; V2i vc_f(void) { static V2i vc_limit = -((V2i)5LL); return vc_limit; }", NULL, true },
 };
 
 static const WfVlRow wf_vl_atomic[] = {
@@ -1608,10 +1605,37 @@ static const WfVlRow wf_vl_address[] = {
     { "void f(void) { static double x = arr[1]; }", NULL, false },
     { "_Complex double x = arr[1];", NULL, false },
     { "int x = *(unsigned char*)\"ab\";", NULL, false },
-    { "double x = ({ 3; });", NULL, false },
-    { "int x = ({ 3; });", NULL, false },
+    { "double x = ({ 3; });", "statement expression not allowed at file scope", false },
+    { "int x = ({ 3; });", "statement expression not allowed at file scope", false },
     { "int g(int); int x = g(3);", NULL, false },
-    { "double g(void); double x = 1 ? 1 : g();", NULL, false },
+    { "double g(void); double x = 1 ? g() : 1;", NULL, false },
+    // A compound literal of a function has automatic storage (C17 6.5.2.5p5).
+    { "int* f(void) { static int* p = &(int){ 5 }; return p; }", "it names an automatic object", false },
+    { "int* f(void) { static int* p[] = { 0, (int[]){ 7, 8 } }; return p[1]; }", "it names an automatic object", false },
+    { "struct S { int* p; }; int* f(void) { static struct S s = { &(int){ 5 } }; return s.p; }", "it names an automatic object", false },
+    { "int* f(void) { static _Thread_local int* p = &(int){ 5 }; return p; }", "it names an automatic object", false },
+    { "int f(void) { int n = 1; static int* p = &n; return *p; }", "it names an automatic object", false },
+    // Objects without a value: not `const`, volatile, weak, another member of a union, outside the array, of another type.
+    { "int n = 1; int x = n;", "it reads an object 'n'", false },
+    { "const volatile int n = 1; int x = n;", "it reads an object 'n'", false },
+    { "const int n __attribute__((weak)) = 1; int x = n;", "it reads an object 'n'", false },
+    { "extern const int n; int x = n;", "it reads an object 'n'", false },
+    { "const union { int i; float f; } u = { 1 }; float x = u.f;", "it reads an object 'u'", false },
+    { "const union { int i; float f; } u = { .f = 1 }; int x = u.i;", "it reads an object 'u'", false },
+    { "const int a[2] = { 1, 2 }; int x = a[2];", "it reads an object 'a'", false },
+    { "const int a[2][2] = { 1, 2, 3 }; int x = a[0][2];", "it reads an object 'a'", false },
+    { "const int n = 1; unsigned x = *(const unsigned*)&n;", "it reads an object 'n'", false },
+    { "const struct { volatile int v; } s = { 1 }; int x = s.v;", "it reads an object 's'", false },
+    { "const int a[2] = { 1, 2 }; const int* const end = a + 2; int x = *end;", "it reads an object 'end'", false },
+    { "int f(void) { const int n = n; static int x = n; return x; }", "it reads an object 'n'", false },
+    { "int f(int k) { const int n = k; static int x = n; return x; }", "it reads an object 'n'", false },
+    { "int f(void) { const int a = 1; { int a = 2; static int x = a; return x; } }", "it reads an object 'a'", false },
+    { "int f(void) { { const int a = 1; } { const int a; static int x = a; return x; } }", "it reads an object 'a'", false },
+    { "int x = ((int[]){ 1, 2 })[1];", NULL, false },
+    // A constant that needs an address not to be null, and a declaration that lets it be (#6163).
+    { "extern int w; int x = &w != 0; extern int w __attribute__((weak));", "a weak declaration behind a constant", false },
+    { "void w(void); int x = w ? 1 : 2; void w(void) __attribute__((weak));", "a weak declaration behind a constant", false },
+    { "extern int w __attribute__((weak)); int x = &w ? 1 : 2;", "the address of a weak symbol can be null", false },
     { "_Thread_local int t; _Thread_local int* p = &t;", NULL, false },
     { "_Thread_local int t[2]; _Thread_local int* p = t;", NULL, false },
     { "_Thread_local int t[2]; int* p = t + 1;", NULL, false },
@@ -2567,7 +2591,7 @@ static const WfVlGroup wf_vl_groups[] = {
     // double divisions and long double/__float128 comparisons; it rejects floating-point `%` and long double/__float128
     // shifts as C does.
     { "vector_cast, invalid", BUSTER_WF_VL_ROWS(wf_vl_vector_cast), .clang = WF_VL_CLANG_AGREES },
-    { "vector_cast, static arithmetic", BUSTER_WF_VL_ROWS(wf_vl_vector_static), .clang = WF_VL_CLANG_ACCEPTS },
+    { "vector_cast, static arithmetic", BUSTER_WF_VL_ROWS(wf_vl_vector_static), .clang = WF_VL_CLANG_ACCEPTS, .defines = "vc_value:D" },
     { "vector_div", BUSTER_WF_VL_ROWS(wf_vl_vector), .clang = WF_VL_CLANG_ACCEPTS },
     { "vector_div, invalid", BUSTER_WF_VL_ROWS(wf_vl_vector_invalid), .clang = WF_VL_CLANG_UNASKED },
     // Atomic compound assignment computes in an integer of at most 64 bits, float or double: a long double or
@@ -2588,7 +2612,8 @@ static const WfVlGroup wf_vl_groups[] = {
     // _Pragma operands the engine refuses (#5303).
     { "_Pragma", BUSTER_WF_VL_ROWS(wf_vl_pragma), .clang = WF_VL_CLANG_UNASKED, .pattern = "_Pragma" },
     // Address expressions no relocation can hold (#5577).
-    { "address", BUSTER_WF_VL_ROWS(wf_vl_address), .clang = WF_VL_CLANG_UNASKED, .pattern = "not a compile-time constant",
+    { "address", BUSTER_WF_VL_ROWS(wf_vl_address), .clang = WF_VL_CLANG_UNASKED,
+      .pattern = "not a compile-time constant|statement expression not allowed at file scope|a weak declaration behind a constant",
       .prefix = "static int arr[4];\nstatic int brr[4];\n" },
     // GNU __auto_type (#5576): forms it cannot deduce from.
     { "__auto_type", BUSTER_WF_VL_ROWS(wf_vl_auto_type), .clang = WF_VL_CLANG_UNASKED, .pattern = "__auto_type" },
@@ -2645,8 +2670,8 @@ static const WfVlGroup wf_vl_groups[] = {
     { "offsetof indexes", BUSTER_WF_VL_ROWS(wf_vl_offsetof_indexes), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "more than eight subscripts", .prefix = "typedef struct { struct { char c; int m[3][3]; } s[2][2][2][2][2][2][2]; } T;\n", .defines = "f:T" },
     // An integer constant with more waiting operands or operators than the evaluator keeps (#6079): the last that fits, and one more.
     { "deep constant", BUSTER_WF_VL_ROWS(wf_vl_deep_constant), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "constant expression nested too deeply", .prefix = "#define OR_4(x) 0 ?: 0 ?: 0 ?: 0 ?: x\n#define OR_16(x) OR_4(OR_4(OR_4(OR_4(x))))\n#define OR_64(x) OR_16(OR_16(OR_16(OR_16(x))))\n#define NOT_4(x) !!!!x\n#define NOT_16(x) NOT_4(NOT_4(NOT_4(NOT_4(x))))\n#define NOT_64(x) NOT_16(NOT_16(NOT_16(NOT_16(x))))\nint f(int);\n" },
-    // An address or a floating initializer with more waiting operands than its evaluator keeps (#6101): the last that fits, and
-    // more. The address was a null pointer.
+    // An initializer with more waiting operands than the reader keeps (#6101): the last that fits, and more. The address was a null
+    // pointer.
     { "deep initializer", BUSTER_WF_VL_ROWS(wf_vl_deep_initializer), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "initializer element nested too deeply", .prefix = "#define OR_4(x) 0 ?: 0 ?: 0 ?: 0 ?: x\n#define OR_16(x) OR_4(OR_4(OR_4(OR_4(x))))\n#define OR_64(x) OR_16(OR_16(OR_16(OR_16(x))))\n#define OR_256(x) OR_64(OR_64(OR_64(OR_64(x))))\nint a[2] = {1, 2};\n", .defines = "a:D p:D" },
     // A computed goto pops what is pushed around its statement expression (#6051), so all the labels that it can reach must be
     // under the same bytes; the rows that compile have one depth for them, or nothing pushed.

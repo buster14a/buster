@@ -4924,8 +4924,7 @@ static int64_t wf_offsetof_walk_cold(
                 int64_t idx = 0;
                 if (indexes == NULL)
                 {
-                    const WfConst c = wf_eval_const_expr_named_cold(eng, s, end_p, &p);
-                    wf_expect(eng, p == e, p);
+                    const WfConst c = wf_const_expr_cold(eng, s, e);
                     const uint8_t facts = constant->facts;
                     if (wf_const_is_integer(&c))
                     {

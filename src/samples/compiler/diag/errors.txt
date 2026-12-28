@@ -88,10 +88,10 @@ init_no_member|no member named 'c'||struct S { int a; }; int f(void) { struct S 
 no_member_nested|no member named 'y'||struct S { struct { int x; } a; }; int f(struct S* s) { return s->a.y; }
 return_nothing_struct|non-void function should return a value||struct S { int a; }; struct S f(void) { return; }
 return_nothing_struct_local|non-void function should return a value||struct S { int a; }; struct S f(void) { struct S s; return; }
-static_nonconst|not a constant in an integer constant expression: 'a'||int f(int a) { static int b = a; return b; }
+static_nonconst|not a compile-time constant: it reads an object 'a'||int f(int a) { static int b = a; return b; }
 case_nonconst|not a constant in an integer constant expression: 'b'||int f(int a, int b) { switch (a) { case b: return 1; } return 0; }
 case_not_constant_call|not a constant in an integer constant expression: 'g'||int g(void); int f(int a) { switch (a) { case g(): return 1; } return 0; }
-static_reads_parameter|not a constant in an integer constant expression: 'x'||int f(int x) { static int y = x; return y; }
+static_reads_parameter|not a compile-time constant: it reads an object 'x'||int f(int x) { static int y = x; return y; }
 dup_label|redefinition of label 'l'||int f(void) { l: ; l: return 1; }
 label_twice_nested|redefinition of label 'l'||int f(int a) { if (a) { l: a = 1; } l: return a; }
 sizeof_incomplete|sizeof or _Alignof of an incomplete struct or union type||struct T; int f(void) { return sizeof(struct T); }

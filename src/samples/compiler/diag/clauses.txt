@@ -155,9 +155,9 @@
 6.7.9p3|init_incomplete|an object of incomplete type|struct s; extern struct s x; void f(void) { struct s y = { 0 }; }|struct s; extern struct s x; void f(void) { struct s *y = { 0 }; }
 6.7.9p3|init_vla|an array of variable length cannot be initialized|void f(int n) { int a[n] = { 0 }; }|void f(int n) { int a[3] = { 0 }; }
 6.7.9p3|init_function|expected a function body, ',' or ';' after a function declarator|int f(void) = 0;|int (*f)(void) = 0;
-6.7.9p4|static_not_constant|initializer element is not a compile-time constant: unexpected token|int g(void); int x = g();|int g(void); int (*x)(void) = g;
+6.7.9p4|static_not_constant|initializer element is not a compile-time constant: it calls a function|int g(void); int x = g();|int g(void); int (*x)(void) = g;
 6.7.9p4|static_variable|initializer element is not a compile-time constant: it reads an object|int y; int x = y;|int y; int *x = &y;
-6.7.9p4|static_local_not_constant|not a constant in an integer constant expression: 'a'|int f(int a) { static int b = a; return b; }|int f(int a) { static int b = 1; return a + b; }
+6.7.9p4|static_local_not_constant|initializer element is not a compile-time constant: it reads an object 'a'|int f(int a) { static int b = a; return b; }|int f(int a) { static int b = 1; return a + b; }
 6.7.9p4|thread_local_address|initializer element is not a compile-time constant: it names a thread-local object|_Thread_local int y; int *x = &y;|static int y; int *x = &y;
 6.7.9p5|extern_local_initializer|unexpected '=' after 'a'|void f(void) { extern int a = 1; }|void f(void) { static int a = 1; }
 6.7.9p6|designator_not_constant|not a constant in an integer constant expression: 'n'|int n; int a[2] = { [n] = 1 };|enum { n = 1 }; int a[2] = { [n] = 1 };

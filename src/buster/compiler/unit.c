@@ -1254,6 +1254,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->enum_const_pool = (uint64_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_ENUM_POOL * sizeof(uint64_t), 64u);
         eng->f64_ld_hi = (uint16_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_F64_POOL * sizeof(uint16_t), 64u);
         eng->types = (WfTypeTables*)wf_slab_alloc(s, sizeof(WfTypeTables), 4096u);
+        eng->constants = (WfConstTables*)wf_slab_alloc(s, sizeof(WfConstTables), 4096u);
         if (use_dense_huge)
         {
             eng->dense_slab.persistent_end = eng->dense_slab.used;
@@ -1284,7 +1285,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
              eng->qfn != NULL && eng->qfn_pids != NULL && eng->qfn_ptys != NULL &&
              eng->i64_pool != NULL && eng->i64_type != NULL && eng->i64_is_ll != NULL && eng->enum_const_pool != NULL &&
              eng->f64_pool != NULL && eng->f64_kind != NULL && eng->f64_ld_hi != NULL && eng->ident_ty_extra != NULL &&
-             eng->types != NULL &&
+             eng->types != NULL && eng->constants != NULL &&
              eng->macros != NULL && eng->mac_fast != NULL && eng->mac_fast_id != NULL && eng->pp_tmpl_buf != NULL && eng->macro_def_hash != NULL && eng->macro_of_ident != NULL &&
              eng->ident_mac_ver != NULL && eng->pp_plan_dep_bits != NULL && eng->pp_plan_deps != NULL && eng->macro_pdep != NULL &&
              eng->pp_tmpls != NULL && eng->pp_bc != NULL &&
@@ -2173,6 +2174,12 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->late_clock = 0u;
     eng->link_log_count = 0u;
     eng->redeclared_count = 0u;
+    eng->const_lit_count = 0u;
+    eng->const_object_count = 0u;
+    eng->const_leaf_count = 0u;
+    eng->init_keeps_notes = false;
+    eng->const_resolving = false;
+    wf_const_locals_drop(eng);
     eng->struct_field_count = 0u;
     eng->fn_sig_count = 0u;
     eng->fn_sig_ext_used = 0u;
@@ -7536,6 +7543,12 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     wf_type_rows_drop(eng, hwm->type_row_count);
     eng->stand_in_count = hwm->stand_in_count;
     eng->redeclared_count = hwm->redeclared_count;
+    eng->const_lit_count = 0u;
+    eng->const_object_count = 0u;
+    eng->const_leaf_count = 0u;
+    eng->init_keeps_notes = false;
+    eng->const_resolving = false;
+    wf_const_locals_drop(eng);
     if (BUSTER_UNLIKELY(eng->link_log_count != hwm->link_log_count))
     {
         eng->link_log_count = hwm->link_log_count;
