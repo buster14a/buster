@@ -3954,7 +3954,8 @@ static uint32_t wf_pool_label_cold(WfEngine* eng, const uint8_t* name, uint32_t 
     uint32_t result = 0u;
     if (BUSTER_UNLIKELY(eng->pipe_active))
     {
-        if (BUSTER_LIKELY(eng->asm_str_top >= eng->str_pool_cap + len + 1u))
+        // With room for the zero before it: the byte below may be the other pool's last one, which the front end's thread writes.
+        if (BUSTER_LIKELY(eng->asm_str_top >= eng->str_pool_cap + len + 2u))
         {
             result = eng->asm_str_top - (len + 1u);
             eng->asm_str_top = result;
