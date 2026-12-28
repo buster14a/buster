@@ -2321,10 +2321,8 @@ static const WfFxBatch wf_fx_batches[] = {
         .unit_count = 6u,
         .units = { "u1.c", "u2.c", "u3.c", "u4.c", "u5.c", "u6.c" },
     },
-    // Baked header-segment replay and validation bitmask regression (#5272 Phase 1 + #5273 Ideas 1 & 2): exercises
-    // contiguous full-run (>32 macros) and multi-run vector copy, bitmask-AND overlap fallback, has_pdep ident_mac_ver
-    // bumping, k0/k1/k2 and multi-word must_not_be_macro pass/fail on both seg 0 (wf_hdr_try_match_cold) and seg >= 1
-    // (wf_hdr_seg_ok_cold), trivially-valid 0xfffe segments, and -MD.
+    // Headers in several segments (#5272, #5273): more than 32 macros in a row and in several runs, macros with parameters, and names that
+    // must not be macros, in one word of identifiers and in several. The first segment holds or doesn't, and so do later ones. And -MD.
     {
         .name = "hdr",
         .waits = true,
