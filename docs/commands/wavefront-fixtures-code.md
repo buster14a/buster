@@ -534,3 +534,9 @@ Part of [the wavefront guide](wavefront.md).
   cold-fallback boundaries (`> 6` GP, `> 8` XMM, SysV non-splitting overflow, `> 16 B` hidden `sret`,
   `_Bool`, variadic, and indirect calls). Verified against clang, at every tile target from 16 to 80, and
   under ASan+UBSan in `san`.
+- `switch_i128.c` ([#6239](https://github.com/buster14a/buster/issues/6239)): 128-bit `switch` dispatch on signed
+  and unsigned `__int128` in both `buster-cc` and `buster-opt` (zero fallbacks): cases differing only in the high
+  64 bits, negative and extreme constants, GNU case ranges (empty, full, spans above 2^64, crossing 0/2^64/2^127),
+  signed/unsigned 32- and 64-bit enumerators, fallthrough, missing default, nested mixed-width switches, loops with
+  mutation and side effects, constant selectors, 52 cases, pointers and globals. Verified against clang, at every
+  tile target from 16 to 80, and under ASan+UBSan in `san`.

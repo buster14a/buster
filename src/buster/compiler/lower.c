@@ -17205,6 +17205,244 @@ static void wf_emit_switch_table_cold(WfEngine* eng, WfSwitchFrame sf, uint32_t 
     BUSTER_WF_CENSUS_NOTE_SWITCH_TABLE(eng);
 }
 
+static inline unsigned __int128 wf_switch_i128_pack(int64_t lo, int64_t hi)
+{
+    return ((unsigned __int128)(uint64_t)hi << 64) | (unsigned __int128)(uint64_t)lo;
+}
+
+BUSTER_WF_PRESERVE_COLD
+static void wf_switch_i128_sift_down(unsigned __int128* lo, unsigned __int128* hi, uint32_t* aux, uint32_t root, uint32_t limit)
+{
+    const unsigned __int128 rlo = lo[root];
+    const unsigned __int128 rhi = hi[root];
+    const uint32_t raux = aux != NULL ? aux[root] : 0u;
+    uint32_t at = root;
+    while (at * 2u + 1u < limit)
+    {
+        uint32_t child = at * 2u + 1u;
+        if (child + 1u < limit && (lo[child + 1u] > lo[child] || (lo[child + 1u] == lo[child] && hi[child + 1u] > hi[child])))
+        {
+            child += 1u;
+        }
+        if (rlo > lo[child] || (rlo == lo[child] && rhi >= hi[child]))
+        {
+            break;
+        }
+        lo[at] = lo[child];
+        hi[at] = hi[child];
+        if (aux != NULL)
+        {
+            aux[at] = aux[child];
+        }
+        at = child;
+    }
+    lo[at] = rlo;
+    hi[at] = rhi;
+    if (aux != NULL)
+    {
+        aux[at] = raux;
+    }
+}
+
+// Sorts N non-empty 128-bit intervals (lo[i] <= hi[i]) ascending by (lo, hi), permuting AUX in lockstep if non-NULL,
+// and reports whether any two overlap. Shared by -O0 and buster-opt (#6239).
+BUSTER_WF_PRESERVE_COLD
+static bool wf_switch_i128_sort_and_dup(unsigned __int128* lo, unsigned __int128* hi, uint32_t* aux, uint32_t n)
+{
+    bool rising = true;
+    for (uint32_t i = 1u; i < n && rising; i += 1u)
+    {
+        rising = lo[i] > hi[i - 1u];
+    }
+    bool dup = false;
+    if (!rising)
+    {
+        for (uint32_t i = n / 2u; i > 0u; i -= 1u)
+        {
+            wf_switch_i128_sift_down(lo, hi, aux, i - 1u, n);
+        }
+        for (uint32_t end = n; end > 1u; end -= 1u)
+        {
+            const uint32_t last = end - 1u;
+            const unsigned __int128 tlo = lo[0];
+            const unsigned __int128 thi = hi[0];
+            lo[0] = lo[last];
+            hi[0] = hi[last];
+            lo[last] = tlo;
+            hi[last] = thi;
+            if (aux != NULL)
+            {
+                const uint32_t taux = aux[0];
+                aux[0] = aux[last];
+                aux[last] = taux;
+            }
+            wf_switch_i128_sift_down(lo, hi, aux, 0u, last);
+        }
+        for (uint32_t i = 1u; i < n && !dup; i += 1u)
+        {
+            dup = lo[i] <= hi[i - 1u];
+        }
+    }
+    return dup;
+}
+
+BUSTER_WF_PRESERVE_COLD
+static int32_t wf_switch_i128_store_val_cold(WfEngine* eng, WfVal sv, uint32_t* cty_io)
+{
+    if (wf_val_is_atomic_memory(eng, sv))
+    {
+        sv = wf_emit_atomic_read_cold(eng, sv);
+        *cty_io = wf_val_type(sv);
+    }
+    if (eng->switch_cases_hi == NULL)
+    {
+        eng->switch_cases_hi = (WfSwitchCaseHi*)wf_grow_alloc_cold(eng, 2048u * sizeof(WfSwitchCaseHi));
+        if (eng->switch_cases_hi == NULL)
+        {
+            wf_fail_cold(eng, "out of memory for 128-bit switch cases");
+        }
+    }
+    const int32_t sw_slot = wf_i128_alloc_temp_cold(eng);
+    const uint8_t sbase = wf_val_is_stack(sv) ? WF_REG_RBP : wf_val_reg(sv);
+    wf_emit_i128_copy_cold(eng, WF_REG_RBP, sw_slot, sbase, wf_val_disp(sv));
+    return sw_slot;
+}
+
+BUSTER_WF_PRESERVE_COLD
+static void wf_emit_switch_cmp64_reg_cold(WfEngine* eng, uint8_t reg, uint64_t val)
+{
+    const int64_t sval = (int64_t)val;
+    if (sval == (int64_t)(int32_t)sval)
+    {
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_CMP_RI, 3u, reg, 0u, 0u, 0u, (int32_t)sval));
+    }
+    else
+    {
+        wf_emit_movabs_i64_cold(eng, WF_REG_R10, val);
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_CMP_RR, 3u, reg, WF_REG_R10, 0u, 0u, 0));
+    }
+}
+
+BUSTER_WF_PRESERVE_COLD
+static void wf_switch_dup_check_i128_cold(WfEngine* eng, uint32_t case_start, uint32_t cond_ty)
+{
+    unsigned __int128 lo[2048];
+    unsigned __int128 hi[2048];
+    const uint32_t cases = eng->switch_case_count - case_start;
+    const unsigned __int128 flip = (cond_ty & BUSTER_WF_TY_UNSIGNED) != 0u ? 0u : ((unsigned __int128)1u << 127);
+    uint32_t n = 0u;
+    for (uint32_t i = 0u; i < cases; i += 1u)
+    {
+        const WfSwitchCase sc = eng->switch_cases[case_start + i];
+        const WfSwitchCaseHi sch = eng->switch_cases_hi[case_start + i];
+        const unsigned __int128 a = wf_switch_i128_pack(sc.val, sch.val_hi) ^ flip;
+        const unsigned __int128 b = wf_switch_i128_pack(sc.hi, sch.hi_hi) ^ flip;
+        if (a <= b)
+        {
+            lo[n] = a;
+            hi[n] = b;
+            n += 1u;
+        }
+    }
+    if (n >= 2u && wf_switch_i128_sort_and_dup(lo, hi, NULL, n))
+    {
+        wf_fail_cold(eng, "duplicate case value");
+    }
+}
+
+// 128-bit switch dispatch (#6239): loads the controlling value into (RDX:RAX) once and tests each case or GNU range
+// over all 128 bits without clobbering RDX:RAX. Ranges use unsigned subtraction (RDX:RAX - lo) <=u (hi - lo), which
+// handles signed and unsigned 128-bit order alike with no overflow edge cases.
+BUSTER_WF_PRESERVE_COLD
+static void wf_emit_switch_dispatch_i128_cold(WfEngine* eng, WfSwitchFrame sf, bool leaves)
+{
+    const uint32_t def_lbl = sf.default_lbl != UINT32_MAX ? sf.default_lbl : sf.end_lbl;
+    const bool is_unsigned = (sf.cond_ty & BUSTER_WF_TY_UNSIGNED) != 0u;
+    if (eng->switch_cases_hi != NULL && eng->switch_case_count - sf.case_start >= 2u && wf_checks_on(eng))
+    {
+        wf_switch_dup_check_i128_cold(eng, sf.case_start, sf.cond_ty);
+    }
+    if (!wf_unreached(eng))
+    {
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JMP_REL32, 2u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)sf.end_lbl));
+        leaves = true;
+    }
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)sf.dispatch_lbl));
+    leaves = leaves || def_lbl == sf.end_lbl;
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, sf.sw_slot));
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RDX, WF_REG_RBP, 0u, 0u, sf.sw_slot + 8));
+    if (eng->switch_cases_hi != NULL)
+    {
+        for (uint32_t i = sf.case_start; i < eng->switch_case_count; i += 1u)
+        {
+            wf_maybe_flush_mops(eng);
+            const WfSwitchCase sc = eng->switch_cases[i];
+            const WfSwitchCaseHi sch = eng->switch_cases_hi[i];
+            const unsigned __int128 u_lo = wf_switch_i128_pack(sc.val, sch.val_hi);
+            const unsigned __int128 u_hi = wf_switch_i128_pack(sc.hi, sch.hi_hi);
+            if (u_lo == u_hi)
+            {
+                const uint32_t skip_lbl = eng->label_count++;
+                wf_emit_switch_cmp64_reg_cold(eng, WF_REG_RAX, (uint64_t)u_lo);
+                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JCC_REL32, 2u, 0u, 0u, WF_CC_NE, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)skip_lbl));
+                wf_emit_switch_cmp64_reg_cold(eng, WF_REG_RDX, (uint64_t)(u_lo >> 64));
+                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JCC_REL32, 2u, 0u, 0u, WF_CC_E, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)sc.label_id));
+                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)skip_lbl));
+            }
+            else
+            {
+                const bool empty = is_unsigned ? (u_lo > u_hi) : ((__int128)u_lo > (__int128)u_hi);
+                if (!empty)
+                {
+                    const unsigned __int128 span = u_hi - u_lo;
+                    if (span == ~(unsigned __int128)0u)
+                    {
+                        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JMP_REL32, 2u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)sc.label_id));
+                    }
+                    else
+                    {
+                        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RR, 3u, WF_REG_RCX, WF_REG_RAX, 0u, 0u, 0));
+                        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RR, 3u, WF_REG_R11, WF_REG_RDX, 0u, 0u, 0));
+                        if (u_lo != 0u)
+                        {
+                            wf_emit_movabs_i64_cold(eng, WF_REG_R10, (uint64_t)u_lo);
+                            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SUB_RR, 3u, WF_REG_RCX, WF_REG_R10, 0u, 0u, 0));
+                            wf_emit_movabs_i64_cold(eng, WF_REG_R10, (uint64_t)(u_lo >> 64));
+                            static const uint8_t sbb_r11_r10[3] = { 0x4Du, 0x19u, 0xD3u }; // sbb r11, r10
+                            wf_emit_raw_cold(eng, sbb_r11_r10, 3u);
+                        }
+                        const uint64_t span_lo = (uint64_t)span;
+                        const uint64_t span_hi = (uint64_t)(span >> 64);
+                        const uint32_t skip_lbl = eng->label_count++;
+                        if (span_hi == 0u)
+                        {
+                            wf_emit_switch_cmp64_reg_cold(eng, WF_REG_R11, 0u);
+                            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JCC_REL32, 2u, 0u, 0u, WF_CC_NE, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)skip_lbl));
+                            wf_emit_switch_cmp64_reg_cold(eng, WF_REG_RCX, span_lo);
+                            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JCC_REL32, 2u, 0u, 0u, WF_CC_BE, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)sc.label_id));
+                        }
+                        else
+                        {
+                            wf_emit_switch_cmp64_reg_cold(eng, WF_REG_R11, span_hi);
+                            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JCC_REL32, 2u, 0u, 0u, WF_CC_B, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)sc.label_id));
+                            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JCC_REL32, 2u, 0u, 0u, WF_CC_A, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)skip_lbl));
+                            wf_emit_switch_cmp64_reg_cold(eng, WF_REG_RCX, span_lo);
+                            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JCC_REL32, 2u, 0u, 0u, WF_CC_BE, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)sc.label_id));
+                        }
+                        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)skip_lbl));
+                    }
+                }
+            }
+        }
+    }
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JMP_REL32, 2u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)def_lbl));
+    if (leaves)
+    {
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)sf.end_lbl));
+    }
+    eng->switch_case_count = sf.case_start;
+}
+
 // The end of the statement of the innermost open switch. LEAVES says whether a `break` goes there.
 BUSTER_WF_PRESERVE_COLD
 static void wf_emit_switch_dispatch_cold(WfEngine* eng, bool leaves)
@@ -17212,57 +17450,65 @@ static void wf_emit_switch_dispatch_cold(WfEngine* eng, bool leaves)
     if (eng->switch_depth != 0u)
     {
         const WfSwitchFrame sf = eng->switch_stack[--eng->switch_depth];
-        const WfSwitchKnown on = eng->switch_known[eng->switch_depth];
-        const uint32_t csz = wf_ty_size_log2(sf.cond_ty);
-        const uint32_t rsz = csz < 2u ? 2u : csz;
-        const uint32_t def_lbl = sf.default_lbl != UINT32_MAX ? sf.default_lbl : sf.end_lbl;
-        const bool wide_cases = BUSTER_UNLIKELY(eng->switch_wide != 0u) && rsz == 3u &&
-                                ((eng->switch_wide >> eng->switch_depth) & 1u) != 0u;
-        if (wide_cases)
+        if (BUSTER_UNLIKELY(wf_ty_is_i128(sf.cond_ty)))
         {
             eng->switch_wide &= (uint16_t)~(1u << eng->switch_depth);
+            wf_emit_switch_dispatch_i128_cold(eng, sf, leaves);
         }
-        if (BUSTER_UNLIKELY(eng->switch_case_count - sf.case_start >= 2u && wf_checks_on(eng)))
+        else
         {
-            wf_switch_dup_check_cold(eng, sf.case_start, sf.cond_ty);
-        }
-        // On a known value the statement has the label that it goes to, unless that is a `default` or behind the switch.
-        if (!on.placed)
-        {
-            if (!wf_unreached(eng))
+            const WfSwitchKnown on = eng->switch_known[eng->switch_depth];
+            const uint32_t csz = wf_ty_size_log2(sf.cond_ty);
+            const uint32_t rsz = csz < 2u ? 2u : csz;
+            const uint32_t def_lbl = sf.default_lbl != UINT32_MAX ? sf.default_lbl : sf.end_lbl;
+            const bool wide_cases = BUSTER_UNLIKELY(eng->switch_wide != 0u) && rsz == 3u &&
+                                    ((eng->switch_wide >> eng->switch_depth) & 1u) != 0u;
+            if (wide_cases)
             {
-                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JMP_REL32, 2u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)sf.end_lbl));
-                leaves = true;
+                eng->switch_wide &= (uint16_t)~(1u << eng->switch_depth);
             }
-            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)sf.dispatch_lbl));
-            leaves = leaves || def_lbl == sf.end_lbl;
-            uint64_t lo_key = 0u;
-            if (!on.known)
+            if (BUSTER_UNLIKELY(eng->switch_case_count - sf.case_start >= 2u && wf_checks_on(eng)))
             {
-                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, rsz, WF_REG_RAX, WF_REG_RBP, 0u, 0u, sf.sw_slot));
+                wf_switch_dup_check_cold(eng, sf.case_start, sf.cond_ty);
             }
-            const uint32_t entries = !on.known && eng->switch_case_count - sf.case_start >= BUSTER_WF_SWITCH_TABLE_MIN_CASES
-                                         ? wf_switch_table_plan_cold(eng, sf.case_start, sf.cond_ty, &lo_key)
-                                         : 0u;
-            if (entries != 0u)
+            // On a known value the statement has the label that it goes to, unless that is a `default` or behind the switch.
+            if (!on.placed)
             {
-                wf_emit_switch_table_cold(eng, sf, rsz, lo_key, entries, def_lbl);
-                wf_emit_mop_fast(eng, BUSTER_WF_MOP_NO_RETURN);
-            }
-            else if (!on.known || def_lbl != sf.end_lbl)
-            {
+                if (!wf_unreached(eng))
+                {
+                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JMP_REL32, 2u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)sf.end_lbl));
+                    leaves = true;
+                }
+                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)sf.dispatch_lbl));
+                leaves = leaves || def_lbl == sf.end_lbl;
+                uint64_t lo_key = 0u;
                 if (!on.known)
                 {
-                    wf_emit_switch_cases_cold(eng, sf.case_start, rsz, sf.cond_ty, wide_cases);
+                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, rsz, WF_REG_RAX, WF_REG_RBP, 0u, 0u, sf.sw_slot));
                 }
-                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JMP_REL32, 2u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)def_lbl));
+                const uint32_t entries = !on.known && eng->switch_case_count - sf.case_start >= BUSTER_WF_SWITCH_TABLE_MIN_CASES
+                                             ? wf_switch_table_plan_cold(eng, sf.case_start, sf.cond_ty, &lo_key)
+                                             : 0u;
+                if (entries != 0u)
+                {
+                    wf_emit_switch_table_cold(eng, sf, rsz, lo_key, entries, def_lbl);
+                    wf_emit_mop_fast(eng, BUSTER_WF_MOP_NO_RETURN);
+                }
+                else if (!on.known || def_lbl != sf.end_lbl)
+                {
+                    if (!on.known)
+                    {
+                        wf_emit_switch_cases_cold(eng, sf.case_start, rsz, sf.cond_ty, wide_cases);
+                    }
+                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JMP_REL32, 2u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)def_lbl));
+                }
             }
+            if (leaves)
+            {
+                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)sf.end_lbl));
+            }
+            eng->switch_case_count = sf.case_start;
         }
-        if (leaves)
-        {
-            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)sf.end_lbl));
-        }
-        eng->switch_case_count = sf.case_start;
     }
 }
 
@@ -29293,9 +29539,15 @@ static uint64_t wf_lower_stmt_other_cold(WfEngine* eng, uint32_t p, uint32_t ctr
                     const WfVal sv = wf_lower_expr_slice(eng, cs, ce, WF_REG_RAX);
                     const uint32_t cty = wf_val_type(sv);
                     bool nonzero = false;
-                    const bool known = wf_val_known(sv, &nonzero) && (cty & BUSTER_WF_TY_PTR_MASK) == 0u && !eng->dead;
+                    const bool is_i128 = wf_ty_is_i128(cty);
+                    const bool known = !is_i128 && wf_val_known(sv, &nonzero) && (cty & BUSTER_WF_TY_PTR_MASK) == 0u && !eng->dead;
                     int32_t sw_slot = 0;
-                    if (!known)
+                    uint32_t sw_cty = cty;
+                    if (BUSTER_UNLIKELY(is_i128))
+                    {
+                        sw_slot = wf_switch_i128_store_val_cold(eng, sv, &sw_cty);
+                    }
+                    else if (!known)
                     {
                         wf_emit_load_lval(eng, sv, WF_REG_RAX);
                         eng->fn_next_slot -= 8;
@@ -29320,7 +29572,7 @@ static uint64_t wf_lower_stmt_other_cold(WfEngine* eng, uint32_t p, uint32_t ctr
                             .default_lbl = UINT32_MAX,
                             .end_lbl = end_lbl,
                             .sw_slot = sw_slot,
-                            .cond_ty = cty,
+                            .cond_ty = sw_cty,
                         };
                     }
                     else
@@ -29365,7 +29617,10 @@ static uint64_t wf_lower_stmt_other_cold(WfEngine* eng, uint32_t p, uint32_t ctr
                     if (k == WF_TOK_KW_CASE)
                     {
                         p += 1u;
-                        val = wf_eval_const_expr_cold(eng, p, body_end, &p);
+                        const WfConst cv = wf_eval_const_expr_typed_cold(eng, p, body_end, &p);
+                        const __int128 cval128 = wf_const_is_integer(&cv) ? cv.integer : 0;
+                        __int128 chi128 = cval128;
+                        val = (int64_t)cval128;
                         hi = val;
                         bool is_range = false;
                         if (p < body_end && kinds[p] == WF_TOK_DOT)
@@ -29375,7 +29630,9 @@ static uint64_t wf_lower_stmt_other_cold(WfEngine* eng, uint32_t p, uint32_t ctr
                             {
                                 p += 3u;
                                 const uint32_t hi_s = p;
-                                hi = wf_eval_const_expr_cold(eng, p, body_end, &p);
+                                const WfConst chv = wf_eval_const_expr_typed_cold(eng, p, body_end, &p);
+                                chi128 = wf_const_is_integer(&chv) ? chv.integer : 0;
+                                hi = (int64_t)chi128;
                                 if (p == hi_s)
                                 {
                                     wf_fail_cold(eng, "case range has no upper bound");
@@ -29405,7 +29662,15 @@ static uint64_t wf_lower_stmt_other_cold(WfEngine* eng, uint32_t p, uint32_t ctr
                         }
                         if (eng->switch_case_count < 2048u)
                         {
-                            eng->switch_cases[eng->switch_case_count++] = (WfSwitchCase){ .val = val, .hi = hi, .label_id = lbl };
+                            const uint32_t idx = eng->switch_case_count++;
+                            eng->switch_cases[idx] = (WfSwitchCase){ .val = val, .hi = hi, .label_id = lbl };
+                            if (BUSTER_UNLIKELY(eng->switch_cases_hi != NULL))
+                            {
+                                eng->switch_cases_hi[idx] = (WfSwitchCaseHi){
+                                    .val_hi = (int64_t)((unsigned __int128)cval128 >> 64),
+                                    .hi_hi = (int64_t)((unsigned __int128)chi128 >> 64),
+                                };
+                            }
                         }
                         else
                         {
@@ -29663,7 +29928,13 @@ static uint64_t wf_stmt_case_default_cold(WfEngine* eng, uint32_t p, uint32_t ct
         {
             if (eng->switch_case_count < 2048u)
             {
-                eng->switch_cases[eng->switch_case_count++] = (WfSwitchCase){ .val = val, .hi = val, .label_id = lbl };
+                const uint32_t idx = eng->switch_case_count++;
+                eng->switch_cases[idx] = (WfSwitchCase){ .val = val, .hi = val, .label_id = lbl };
+                if (BUSTER_UNLIKELY(eng->switch_cases_hi != NULL))
+                {
+                    const int64_t hi_bits = val >> 63;
+                    eng->switch_cases_hi[idx] = (WfSwitchCaseHi){ .val_hi = hi_bits, .hi_hi = hi_bits };
+                }
             }
             else
             {
