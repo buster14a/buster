@@ -6935,7 +6935,6 @@ static void wf_b1_bind_params_with_agg_cold(WfB1FnCtx* fc, const uint32_t* pids,
                     {
                         if (ir_ty == WF_IR_TY_AGG)
                         {
-                            ssa->promo_flags |= BUSTER_WF_SSA_PF_AGG_STORE;
                             (void)wf_b1_emit_checked(fc, WF_IR_OP_AGG_STORE, WF_IR_TY_VOID, 0u,
                                                      wf_opt_ssa_var_addr(ssa, vid), pv, BUSTER_WF_IR_VAL_NONE,
                                                      wf_b1_copy_size(fc, pwty), alias, wf_ir_meta_pack(al, 0u));

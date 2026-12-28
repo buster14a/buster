@@ -34,11 +34,9 @@
 #if defined(__ELF__)
 #define BUSTER_B2_PROMO_COLD __attribute__((noinline, cold, aligned(16), section(".wf_opt_agg")))
 #define BUSTER_B2_PROMO_COLD_PMOST __attribute__((noinline, cold, preserve_most, aligned(16), section(".wf_opt_agg")))
-#define BUSTER_B2_PARAM_AGG_COLD __attribute__((noinline, cold, preserve_most, aligned(16), section(".wf_opt_agg")))
 #else
 #define BUSTER_B2_PROMO_COLD __attribute__((noinline, cold))
 #define BUSTER_B2_PROMO_COLD_PMOST __attribute__((noinline, cold, preserve_most))
-#define BUSTER_B2_PARAM_AGG_COLD __attribute__((noinline, cold, preserve_most))
 #endif
 #else
 #define BUSTER_B2_PMOST BUSTER_B2_NOINLINE
@@ -46,7 +44,6 @@
 #define BUSTER_B2_OUTLINE_PMOST BUSTER_B2_OUTLINE
 #define BUSTER_B2_PROMO_COLD BUSTER_B2_COLD
 #define BUSTER_B2_PROMO_COLD_PMOST BUSTER_B2_COLD
-#define BUSTER_B2_PARAM_AGG_COLD BUSTER_B2_COLD
 #endif
 #if defined(__clang__)
 #define BUSTER_B2_NOUNROLL _Pragma("clang loop unroll(disable)")

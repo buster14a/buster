@@ -7790,22 +7790,7 @@ static bool test_promote_pass(void)
         const char* ir;
         uint64_t want;
         uint32_t want_allocas;
-        bool scalar_only;
     } cases[] = {
-        { "str8_call_size_only",
-          "fn @make_s(i64, i64) -> agg 16 [auto] {\nbb0:\n"
-          "  %0:i64 = param 0\n  %1:i64 = param 1\n  %2:ptr = alloca size 16 align 8\n"
-          "  store %2, %0 align 8 alias 0\n  %3:i64 = iconst 8\n  %4:ptr = ptradd %2, %3\n"
-          "  store %4, %1 align 8 alias 0\n  %5:agg = agg.load %2 size 16 align 8 alias 0\n"
-          "  ret %5 abi 5\n}\n"
-          "fn @entry() -> i64 [auto] {\nbb0:\n"
-          "  %0:i64 = iconst 100\n  %1:i64 = iconst 42\n"
-          "  %2:agg = call @make_s(%0, %1) abi 16:5\n"
-          "  %3:ptr = alloca size 16 align 8\n"
-          "  agg.store %3, %2 size 16 align 8 alias 0\n"
-          "  %4:i64 = iconst 8\n  %5:ptr = ptradd %3, %4\n"
-          "  %6:i64 = load %5 align 8 alias 0\n  ret %6\n}\n",
-          UINT64_C(42), 0u, false },
         { "pun_f32_i32_5759",
           "fn @entry() -> i64 [auto] {\nbb0:\n"
           "  %0:f32 = fconst 0x40490fdb\n"
@@ -7813,42 +7798,7 @@ static bool test_promote_pass(void)
           "  store %1, %0 align 4 alias 0\n"
           "  %2:i32 = load %1 align 4 alias 0\n"
           "  %3:i64 = zext %2\n  ret %3\n}\n",
-          UINT64_C(0x40490fdb), 0u, false },
-        { "loop_swap_homes",
-          "fn @entry() -> i64 [auto] {\nbb0:\n"
-          "  %0:ptr = alloca size 16 align 8\n  %1:ptr = alloca size 16 align 8\n"
-          "  %2:i64 = iconst 8\n  %3:ptr = ptradd %0, %2\n  %4:ptr = ptradd %1, %2\n"
-          "  %5:i64 = iconst 10\n  %6:i64 = iconst 20\n  %7:i64 = iconst 30\n  %8:i64 = iconst 40\n"
-          "  store %0, %5 align 8 alias 0\n  store %3, %6 align 8 alias 0\n"
-          "  store %1, %7 align 8 alias 0\n  store %4, %8 align 8 alias 0\n"
-          "  %9:i64 = iconst 0\n  br bb1\n"
-          "bb1:\n"
-          "  %10:i64 = phi2 %9, %18\n"
-          "  %11:agg = agg.load %0 size 16 align 8 alias 0\n"
-          "  %12:agg = agg.load %1 size 16 align 8 alias 0\n"
-          "  agg.store %0, %12 size 16 align 8 alias 0\n"
-          "  agg.store %1, %11 size 16 align 8 alias 0\n"
-          "  %13:i64 = load %3 align 8 alias 0\n"
-          "  %14:i64 = iconst 1\n  %15:i64 = add.wrap %13, %14\n"
-          "  store %3, %15 align 8 alias 0\n"
-          "  %18:i64 = add.wrap %10, %14\n"
-          "  %19:i64 = iconst 5\n  %20:i1 = icmp ult %18, %19\n"
-          "  cond_br %20, bb1, bb2\n"
-          "bb2:\n"
-          "  %21:i64 = load %0 align 8 alias 0\n  %22:i64 = load %3 align 8 alias 0\n"
-          "  %23:i64 = add.wrap %21, %22\n  ret %23\n}\n",
-          UINT64_C(73), 0u, false },
-        { "memset_zero_and_copy",
-          "fn @entry() -> i64 [auto] {\nbb0:\n"
-          "  %0:ptr = alloca size 16 align 8\n"
-          "  %1:i8 = iconst 0\n  %2:i64 = iconst 16\n"
-          "  memset %0, %1, %2\n"
-          "  %3:i32 = iconst 0x12345678\n  store %0, %3 align 4 alias 0\n"
-          "  %4:i64 = iconst 8\n  %5:ptr = ptradd %0, %4\n"
-          "  %6:i64 = load %5 align 8 alias 0\n"
-          "  %7:i32 = load %0 align 4 alias 0\n"
-          "  %8:i64 = zext %7\n  %9:i64 = add.wrap %6, %8\n  ret %9\n}\n",
-          UINT64_C(0x12345678), 0u, false },
+          UINT64_C(0x40490fdb), 0u },
         { "partial_overlap_kept",
           "fn @entry() -> i64 [auto] {\nbb0:\n"
           "  %0:ptr = alloca size 8 align 8\n"
@@ -7856,7 +7806,7 @@ static bool test_promote_pass(void)
           "  store %0, %1 align 8 alias 0\n"
           "  %2:i32 = load %0 align 4 alias 0\n"
           "  %3:i64 = zext %2\n  ret %3\n}\n",
-          UINT64_C(0x55667788), 1u, false },
+          UINT64_C(0x55667788), 1u },
         { "volatile_kept",
           "fn @entry() -> i64 [auto] {\nbb0:\n"
           "  %0:ptr = alloca size 8 align 8\n"
@@ -7864,7 +7814,7 @@ static bool test_promote_pass(void)
           "  store.volatile %0, %1 align 8 alias 0\n"
           "  %2:i64 = load.volatile %0 align 8 alias 0\n"
           "  ret %2\n}\n",
-          UINT64_C(99), 1u, false },
+          UINT64_C(99), 1u },
         { "scalar_only_ptr_bitcast_kept",
           "fn @entry() -> i64 [auto] {\nbb0:\n"
           "  %0:ptr = alloca size 8 align 8\n"
@@ -7873,7 +7823,7 @@ static bool test_promote_pass(void)
           "  %3:ptr = bitcast %0\n"
           "  %4:i64 = load %3 align 8 alias 0\n"
           "  ret %4\n}\n",
-          UINT64_C(0x123456789abcdef0), 1u, true },
+          UINT64_C(0x123456789abcdef0), 1u },
         { "scalar_only_multi_bb_scalar",
           "fn @entry() -> i64 [auto] {\nbb0:\n"
           "  %0:ptr = alloca size 8 align 8\n"
@@ -7895,20 +7845,7 @@ static bool test_promote_pass(void)
           "bb2:\n"
           "  %15:i64 = load %0 align 8 alias 0\n"
           "  ret %15\n}\n",
-          UINT64_C(22), 0u, true },
-        { "i128_v128_pun_kept",
-          "fn @entry() -> i64 [auto] {\nbb0:\n"
-          "  %0:ptr = alloca size 16 align 16\n"
-          "  %1:i64 = iconst 0x0102030405060708\n"
-          "  %2:i64 = iconst 0x1112131415161718\n"
-          "  %3:i128 = i128.make %1, %2\n"
-          "  store %0, %3 align 16 alias 0\n"
-          "  %5:v128 = load %0 align 16 alias 0\n"
-          "  %6:ptr = alloca size 16 align 16\n"
-          "  store %6, %5 align 16 alias 0\n"
-          "  %8:i64 = load %6 align 8 alias 0\n"
-          "  ret %8\n}\n",
-          UINT64_C(0x0102030405060708), 2u, false },
+          UINT64_C(22), 0u },
         { "scalar_only_i128_v128_pun_kept",
           "fn @entry() -> i64 [auto] {\nbb0:\n"
           "  %0:ptr = alloca size 16 align 16\n"
@@ -7921,7 +7858,7 @@ static bool test_promote_pass(void)
           "  store %6, %5 align 16 alias 0\n"
           "  %8:i64 = load %6 align 8 alias 0\n"
           "  ret %8\n}\n",
-          UINT64_C(0x0102030405060708), 2u, true },
+          UINT64_C(0x0102030405060708), 2u },
     };
     for (uint32_t c = 0u; c < sizeof(cases) / sizeof(cases[0]); c += 1u)
     {
@@ -7942,7 +7879,7 @@ static bool test_promote_pass(void)
                                before.ok && before.ret_u64 == cases[c].want;
             for (uint32_t fi = 0u; fi < mod.func_count && r_pre; fi += 1u)
             {
-                (void)wf_opt_promote_func(&mod, &mod.funcs[fi], &ps, NULL, NULL, cases[c].scalar_only);
+                (void)wf_opt_promote_func(&mod, &mod.funcs[fi], &ps, NULL);
             }
             const WfOptVerifyResult vr = r_pre ? wf_opt_verify_module(&vs, &mod) : (WfOptVerifyResult){ 0 };
             const bool r_post = vr.ok && wf_opt_interp_run(&mod, "entry", NULL, 0u, UINT64_C(200000), &after) &&

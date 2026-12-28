@@ -1419,10 +1419,7 @@ struct WfOptSsaBuilder
 };
 
 #define BUSTER_WF_SSA_PF_SMALL_ALLOCA      1u
-#define BUSTER_WF_SSA_PF_AGG_CALL_RET      2u
-#define BUSTER_WF_SSA_PF_AGG_STORE         4u
 #define BUSTER_WF_SSA_PF_HAS_AGG_OPS       8u
-#define BUSTER_WF_SSA_PF_ALLOCA_DEREF      16u
 #define BUSTER_WF_SSA_PF_LATE_SUB_OVERFLOW 32u
 #define BUSTER_WF_SSA_PF_SMALL_UNION       64u
 #define BUSTER_WF_SSA_PF_HAS_COST_ADJ      128u

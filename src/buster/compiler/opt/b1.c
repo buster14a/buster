@@ -5351,7 +5351,6 @@ static WfB1Val wf_b1_store_agg_ssa_cold(WfB1FnCtx* fc, WfB1Val lhs, WfB1Val rhs,
     if (!direct_done && wf_b1_ok(fc))
     {
         const uint32_t dptr = wf_b1_addr_of(fc, lhs);
-        fc->ssa->promo_flags |= BUSTER_WF_SSA_PF_AGG_STORE;
         (void)wf_b1_emit_checked(fc, WF_IR_OP_AGG_STORE, WF_IR_TY_VOID,
                                  (uint16_t)(lmfl & BUSTER_WF_IR_F_VOLATILE),
                                  dptr, rv_id, BUSTER_WF_IR_VAL_NONE,
@@ -6056,7 +6055,6 @@ static void wf_b1_note_alloca_deref_cold(WfB1FnCtx* fc, uint32_t ptr, uint32_t s
                                 if ((sv->read_flags & BUSTER_WF_SSA_VAR_ADDR_TAKEN_SMALL) != 0u &&
                                     wf_ir_type_bytes(sv->ir_ty) == dsz)
                                 {
-                                    ssa->promo_flags |= BUSTER_WF_SSA_PF_ALLOCA_DEREF;
                                     sv->read_flags =
                                         (uint8_t)((sv->read_flags & ~BUSTER_WF_SSA_VAR_ADDR_TAKEN_SMALL) |
                                                   BUSTER_WF_SSA_VAR_UNADDRESSED_SMALL);
@@ -6080,7 +6078,6 @@ static void wf_b1_note_alloca_deref_cold(WfB1FnCtx* fc, uint32_t ptr, uint32_t s
                                     {
                                         if (wf_ir_type_bytes(sv->ir_ty) == dsz)
                                         {
-                                            ssa->promo_flags |= BUSTER_WF_SSA_PF_ALLOCA_DEREF;
                                             sv->read_flags =
                                                 (uint8_t)((sv->read_flags & ~BUSTER_WF_SSA_VAR_ADDR_TAKEN_SMALL) |
                                                           BUSTER_WF_SSA_VAR_UNADDRESSED_SMALL);
@@ -7146,7 +7143,6 @@ static uint32_t wf_b1_call_abi_describe_cold(WfB1FnCtx* fc, uint8_t ret_irty, ui
     uint32_t described = 0u;
     if (ret_irty == WF_IR_TY_AGG)
     {
-        fc->ssa->promo_flags |= BUSTER_WF_SSA_PF_AGG_CALL_RET;
         wf_b1_abi_describe(fc, ret_wty, WF_B1_ABI_RESULT, &described);
         if (wf_type_align(fc->eng, ret_wty) > 16u && !wf_ty_is_vector(fc->eng, ret_wty) && wf_sysv_struct_class(fc->eng, ret_wty) != WF_SYSV_WIDE)
         {
@@ -7975,7 +7971,7 @@ static void wf_b1_finalize_func_rare_cold(WfB1FnCtx* fc)
 }
 
 static bool wf_opt_promote_func(WfOptModule* mod, WfOptFunc* fn, WfOptIrArena* scratch,
-                                WfOptIrArena* fallback_scratch, const WfOptSsaBuilder* ssa, bool scalar_only);
+                                const WfOptSsaBuilder* ssa);
 
 BUSTER_WF_OPT_B1_SCAL_OZ
 static void wf_b1_finalize_promote_cold(WfB1FnCtx* fc, uint32_t fn_idx)
@@ -7994,15 +7990,8 @@ static void wf_b1_finalize_promote_cold(WfB1FnCtx* fc, uint32_t fn_idx)
         (fc->ssa->unaddressed_small_scalars != 0u || allow_small_union);
     if (want_scalar)
     {
-        const uint32_t pre_ni = pfn->inst_count;
-        if (wf_opt_promote_func(fc->mc->mod, pfn, &fc->ssa->scratch, &fc->ssa->fallback_scratch, fc->ssa, true))
+        if (wf_opt_promote_func(fc->mc->mod, pfn, &fc->ssa->scratch, fc->ssa))
         {
-            if (pfn->inst_count < pre_ni)
-            {
-                const uint32_t diff = pre_ni - pfn->inst_count;
-                const uint32_t sum = (uint32_t)pfn->promo_cost_adj + diff;
-                pfn->promo_cost_adj = (uint16_t)(sum <= UINT16_MAX ? sum : UINT16_MAX);
-            }
             fc->ssa->draft_inst = NULL;
         }
     }
