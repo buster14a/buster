@@ -643,31 +643,42 @@ static void wf_dr_own_source_batches(WfFx* fx)
     }
 }
 
-// Known to be missed (#6541): a later input that is a link to the output of a unit before it, if no input before it is a link and
-// the driver hasn't read them all ahead. To see it takes a system call for each input. The source is lost here. Once it isn't,
-// the two command lines belong into wf_dr_own_source's list.
-static void wf_dr_own_source_missed(WfFx* fx)
+// A later input that is a link to the output of a unit before it (#6541). Without a link before it and without reading ahead, the
+// drivers ask who their inputs are once a file is there that isn't as long as what they are about to write over it.
+static void wf_dr_own_source_later(WfFx* fx)
 {
     static const char source[] = "int get(void) { return 5; }\n";
     char opt_driver[BUSTER_WF_FX_PATH];
     snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
     const char* const drivers[3] = { fx->cc, fx->extra, opt_driver };
-    for (uint32_t i = 0u; i < 6u; i += 1u)
+    for (uint32_t i = 0u; i < 12u; i += 1u)
     {
-        const char* const driver = drivers[i / 2u];
-        const char* const output = i % 2u == 0u ? "own/other.o" : "own/other.d";
-        const char* const arguments = i % 2u == 0u ? "-c other.c own.c" : "-c other.c own.c -MD";
+        const char* const driver = drivers[i / 4u];
+        const bool dep = i % 2u != 0u;
+        // The first unit's outputs are there from an earlier run and are as long as the new ones, so that the second unit's ask.
+        const bool second = i / 2u % 2u != 0u;
+        char output[32], arguments[64];
+        snprintf(output, sizeof(output), "own/%s.%c", second ? "other" : "first", dep ? 'd' : 'o');
+        snprintf(arguments, sizeof(arguments), "-c first.c other.c own.c%s", dep ? " -MD" : "");
         wf_dr_fresh(fx, "own");
+        wf_dr_write(fx, "own/first.c", "int first(void) { return 4; }\n");
         wf_dr_write(fx, "own/other.c", "int other(void) { return 6; }\n");
+        if (second)
+        {
+            wf_dr_need(fx, "an earlier run", driver, "own", "-c first.c -MD");
+        }
         wf_dr_write(fx, output, source);
         wf_fx_need(fx, symlink(wf_dr_name(output), wf_dr_at(fx, "own/own.c")), "an input that is a link to an output");
-        (void)wf_dr_run(fx, driver, "own", "%s", arguments);
-        if (wf_dr_text_is(fx, output, source))
+        wf_dr_refuse(fx, dep ? "the depfile is an input file" : "the output file is an input file", driver, "own", "%s", arguments);
+        wf_dr_need_text(fx, driver, output, source);
+        // An input that isn't there doesn't keep the units before it from being written.
+        wf_dr_remove(fx, "own/own.c");
+        wf_dr_refuse(fx, "cannot open or read source file", driver, "own", "%s", arguments);
+        if (wf_dr_text_is(fx, output, source) || !wf_dr_filled(fx, "own/other.o"))
         {
-            wf_fx_fail(fx, "%s %s, with own.c a link to the first output, keeps the source now: move it to wf_dr_own_source", wf_dr_name(driver), arguments);
+            wf_fx_fail(fx, "%s %s: a missing last input keeps %s from being written", wf_dr_name(driver), arguments, output);
         }
     }
-    printf("known: a later input that is a link to an earlier unit's output still loses its source (#6541)\n");
 }
 
 // The second input is a pipe, whose writer waits until the first unit's object is there. So it may not be opened before its
@@ -1040,7 +1051,7 @@ static void wf_dr_options(WfFx* fx)
         wf_dr_own_source(fx);
         wf_dr_own_source_mapped(fx);
         wf_dr_own_source_batches(fx);
-        wf_dr_own_source_missed(fx);
+        wf_dr_own_source_later(fx);
         wf_dr_own_source_pipe(fx);
         wf_dr_own_source_unknown(fx);
         wf_dr_accepted(fx);

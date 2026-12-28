@@ -125,10 +125,12 @@ gcc and clang.
 It costs 40 instructions a file and no system call (`wf_may_write_over`). The writers know the old file's size and link count
 anyway, and every file is opened with `O_NOFOLLOW` first, which says whether its name is a link. Every input is asked who it is
 only where that leaves it open: an input is a link, is called `*.o` or `*.d` or didn't open, or an output is a link or has a
-second name. One case is missed, in a run over several files that hasn't read them all ahead, as `buster-cc` does with 256 or
-more: an input that is a symbolic link to the output of a unit before it, if no input before it is a link (#6541). To ask all
-inputs always closes that and takes 0.27 µs each on the 9700X, 2.4% of c-testsuite's 220 files and nothing measurable on Lua's 33
+second name. In a run over several files that hasn't read them all ahead, as `buster-cc` does with 256 or more, a later input
+can also be a symbolic link to the output of a unit before it (#6541). To ask all inputs always takes 0.27 µs each on the
+9700X, 2.4% of c-testsuite's 220 files and nothing measurable on Lua's 33
 ([measured](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/jolt-comparison-2026-12-26/outputs-6532)).
+So such a run asks them once, when a file is there that isn't as long as what will be written over it. A rebuild of the same
+sources never does. **One case is left:** a source that is exactly as long as the output that replaces it is lost.
 None is opened before its turn to find out, since it may be a pipe whose writer waits for an earlier object. Several files also
 hide a source that is bind-mounted, as a single file, over a name of its own.
 

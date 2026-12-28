@@ -3094,7 +3094,7 @@ static void wf_read_input_names_cold(WfEngine* eng)
 
 // wf_may_write_over's answer when it isn't plain. ST is NULL if fstat failed.
 BUSTER_WF_COLD_END
-static bool wf_ask_inputs_cold(WfEngine* eng, const struct stat* st, bool link, const char* is_input, const char* may_be_input)
+static bool wf_ask_inputs_cold(WfEngine* eng, const struct stat* st, bool link, uint64_t new_size, const char* is_input, const char* may_be_input)
 {
     WfSameFile result = WF_FILE_UNKNOWN;
     if (st != NULL)
@@ -3106,8 +3106,10 @@ static bool wf_ask_inputs_cold(WfEngine* eng, const struct stat* st, bool link, 
             {
                 wf_read_input_names_cold(eng);
             }
-            const bool others = eng->in_file_count > 1u && (eng->in_doubt != 0u || link || st->st_nlink > 1u);
-            const bool own = eng->in_file != NULL && (eng->in_doubt != 0u || (uint64_t)st->st_size == eng->src_len);
+            const bool doubt = (eng->in_doubt & BUSTER_WF_IN_DOUBT) != 0u;
+            const bool later = (eng->in_doubt & BUSTER_WF_IN_LINKS_UNKNOWN) != 0u && (uint64_t)st->st_size != new_size;
+            const bool others = eng->in_file_count > 1u && (doubt || later || link || st->st_nlink > 1u);
+            const bool own = eng->in_file != NULL && (doubt || (uint64_t)st->st_size == eng->src_len);
             result = own ? wf_is_file_cold(eng->in_file, st) : result;
             if (others && result == WF_FILE_OTHER)
             {
@@ -3131,14 +3133,17 @@ static bool wf_ask_inputs_cold(WfEngine* eng, const struct stat* st, bool link, 
 //
 // What is known already rules nearly all out. The unit's own source has the size that was read. Another unit's source has this
 // file's one name only if it is called like an output, or its name or the output's is a link; in_doubt has the first two, for
-// the inputs opened so far. Those are all if the batch has read them ahead (wf_batch_preread_cold). Else one case is missed: a
-// later input that is a link to this output, if none before it was a link. To ask them all takes 0.27 us each on the 9700X,
-// 2.4% of c-testsuite's 220 files, and a pipe must not be opened early to find out.
-static inline __attribute__((always_inline)) bool wf_may_write_over(WfEngine* eng, int fd, bool link, struct stat* st, const char* is_input, const char* may_be_input)
+// the inputs opened so far. Those are all if the batch has read them ahead (wf_batch_preread_cold). Else a later input can be a
+// link to this output (#6541), and a pipe must not be opened early to find out. To ask them all takes 0.27 us each on the 9700X,
+// 2.4% of c-testsuite's 220 files. So that waits for a file that isn't as long as NEW_SIZE, what will be written: the output of
+// the same source and options is. A source that is exactly as long as the output that replaces it is still lost.
+static inline __attribute__((always_inline)) bool wf_may_write_over(
+    WfEngine* eng, int fd, bool link, struct stat* st, uint64_t new_size, const char* is_input, const char* may_be_input)
 {
     const bool known = fstat(fd, st) == 0;
-    const bool plain = known && eng->in_doubt == 0u && !link && st->st_nlink == 1u && (uint64_t)st->st_size != eng->src_len;
-    return BUSTER_LIKELY(plain) || wf_ask_inputs_cold(eng, known ? st : NULL, link, is_input, may_be_input);
+    const bool told = eng->in_doubt == 0u || (eng->in_doubt == BUSTER_WF_IN_LINKS_UNKNOWN && (uint64_t)st->st_size == new_size);
+    const bool plain = known && told && !link && st->st_nlink == 1u && (uint64_t)st->st_size != eng->src_len;
+    return BUSTER_LIKELY(plain) || wf_ask_inputs_cold(eng, known ? st : NULL, link, new_size, is_input, may_be_input);
 }
 
 // #5247 Part 2: open .o output via cached out_dir_fd and O_CREAT|O_EXCL fast path, switching to direct O_CREAT
@@ -3329,7 +3334,7 @@ static bool wf_write_elf_file(WfEngine* eng, const char* out_path)
             if (!is_stdout && !is_fresh)
             {
                 struct stat before;
-                ok = wf_may_write_over(eng, fd, is_link != 0u, &before, "the output file is an input file", "cannot tell whether the output file is an input file");
+                ok = wf_may_write_over(eng, fd, is_link != 0u, &before, eng->elf_out_size, "the output file is an input file", "cannot tell whether the output file is an input file");
                 cut = ok && S_ISREG(before.st_mode) && (uint64_t)before.st_size > eng->elf_out_size;
             }
             uint32_t sent = 0u;
@@ -8679,6 +8684,7 @@ static bool wf_batch_preread_cold(WfEngine* eng, uint32_t in_count, char* const*
                 {
                     units[i].flags = 0u;
                 }
+                eng->in_doubt |= BUSTER_WF_IN_LINKS_UNKNOWN;
             }
             out_plan->units = units;
             out_plan->order = order;

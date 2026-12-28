@@ -2963,6 +2963,8 @@ struct WfDeadMark
 // opened and is a symbolic link, or it didn't open. The names have to be read first.
 #define BUSTER_WF_IN_DOUBT 1u
 #define BUSTER_WF_IN_NAMES_UNREAD 2u
+// There are inputs that weren't opened yet, so that one may still be a link (#6541).
+#define BUSTER_WF_IN_LINKS_UNKNOWN 4u
 
 // Whole-compiler persistent state (all large buffers live in WfSlab; hot ring stays in L1D).
 typedef struct WfEngine WfEngine;
