@@ -19,6 +19,7 @@
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_array_word_cold(WfEngine* eng, uint32_t elem_ty, uint32_t elem_sz, uint32_t elem_count, bool is_none);
 static inline bool wf_ty_is_vla(const WfEngine* eng, uint32_t t);
 BUSTER_WF_WARM_OZ static uint32_t wf_ty_deref_ext(const WfEngine* eng, uint32_t t);
+static inline __attribute__((always_inline)) uint32_t wf_ty_pointee_word(const WfEngine* eng, uint32_t t);
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_atomic_adjust_type_cold(WfEngine* eng, uint32_t ty);
 BUSTER_WF_PRESERVE_COLD static void wf_materialize_struct_cold(WfEngine* eng, uint32_t sid);
 BUSTER_WF_WARM_OZ static uint32_t wf_type_byte_size(WfEngine* eng, uint32_t t);
@@ -130,30 +131,33 @@ static uint32_t wf_enum_word_cold(const WfEngine* eng, uint32_t number)
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_ty_fresh_cold(const WfEngine* eng, uint32_t t)
 {
-    const WfStructInfo* const si = &eng->structs[(t & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT];
-    const uint32_t stands_in = si->overlap_flags & BUSTER_WF_STRUCT_STANDS_IN;
-    uint32_t word = 0u;
-    bool known = true; // the word of `char` is 0
-    if (stands_in == BUSTER_WF_STRUCT_STANDS_IN)
+    uint32_t fresh = t;
+    bool again = true;
+    while (again)
     {
-        const uint32_t pointer = si->vec_elem_ty;
-        const uint32_t function = wf_ty_fn_type_of_fnptr(pointer);
-        word = wf_ty_is_void_pointer(pointer) ? wf_ty_void() : function != pointer ? function : wf_ty_deref_ext(eng, pointer);
+        const WfStructInfo* const si = &eng->structs[(fresh & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT];
+        const uint32_t stands_in = si->overlap_flags & BUSTER_WF_STRUCT_STANDS_IN;
+        const uint32_t rest = fresh & ~(BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_SID_MASK);
+        again = false;
+        if (stands_in == BUSTER_WF_STRUCT_STANDS_IN)
+        {
+            const uint32_t pointer = si->vec_elem_ty;
+            const uint32_t function = wf_ty_fn_type_of_fnptr(pointer);
+            fresh = rest | (wf_ty_is_void_pointer(pointer) ? wf_ty_void() : function != pointer ? function : wf_ty_pointee_word(eng, pointer));
+            // That can be such a number again: an enum's without its body yet, or a pointer's of more than seven levels.
+            again = function == pointer && (fresh & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT;
+        }
+        else if (stands_in == BUSTER_WF_STRUCT_IS_POINTER)
+        {
+            fresh = rest | si->vec_elem_ty;
+        }
+        else if (stands_in == BUSTER_WF_STRUCT_IS_ENUM)
+        {
+            const uint32_t word = wf_enum_word_cold(eng, si->vec_elem_ty >> BUSTER_WF_TY_ID_SHIFT);
+            fresh = word != 0u ? rest | word : fresh;
+        }
     }
-    else if (stands_in == BUSTER_WF_STRUCT_IS_POINTER)
-    {
-        word = si->vec_elem_ty;
-    }
-    else if (stands_in == BUSTER_WF_STRUCT_IS_ENUM)
-    {
-        word = wf_enum_word_cold(eng, si->vec_elem_ty >> BUSTER_WF_TY_ID_SHIFT);
-        known = word != 0u;
-    }
-    else
-    {
-        known = false;
-    }
-    return known ? (t & ~(BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_SID_MASK)) | word : t;
+    return fresh;
 }
 
 static inline __attribute__((always_inline)) uint32_t wf_ty_fresh(const WfEngine* eng, uint32_t t)

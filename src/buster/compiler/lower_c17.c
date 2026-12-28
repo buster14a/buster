@@ -4370,8 +4370,9 @@ static inline __attribute__((always_inline)) bool wf_ty_fnptr_desc_get(
     return ok;
 }
 
-BUSTER_WF_WARM_OZ
-static uint32_t wf_ty_deref_ext(const WfEngine* eng, uint32_t t)
+// The word of what a pointer or array of type T points to, or the result of a function that it points to. A struct number in it may
+// stand for another type, which wf_ty_fresh knows.
+static inline __attribute__((always_inline)) uint32_t wf_ty_pointee_word(const WfEngine* eng, uint32_t t)
 {
     uint32_t result;
     if (BUSTER_UNLIKELY((t & BUSTER_WF_TY_ARRAY) != 0u && wf_ty_arr_id(t) != 0u && wf_ty_arr_id(t) <= eng->arr_count))
@@ -4414,7 +4415,13 @@ static uint32_t wf_ty_deref_ext(const WfEngine* eng, uint32_t t)
     {
         result = wf_ty_deref(t);
     }
-    return wf_ty_fresh(eng, result);
+    return result;
+}
+
+BUSTER_WF_WARM_OZ
+static uint32_t wf_ty_deref_ext(const WfEngine* eng, uint32_t t)
+{
+    return wf_ty_fresh(eng, wf_ty_pointee_word(eng, t));
 }
 
 static inline uint32_t wf_ty_decay_array(const WfEngine* eng, uint32_t t)
