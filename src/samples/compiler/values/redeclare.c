@@ -32,6 +32,50 @@ int rd_two[] = { 6, 7 };
 extern int rd_long[20016];
 int rd_long[] = { THOUSAND(1), THOUSAND(2), THOUSAND(3), THOUSAND(4), THOUSAND(5), THOUSAND(6), THOUSAND(7), THOUSAND(8), THOUSAND(9), 10 };
 
+// Objects of zero bytes that a later declaration defines, moves to a stronger alignment or leaves alone, between others. .bss and .tbss
+// close the places that are left (#6587), and no object may share one with another.
+_Thread_local char rd_zero_a = 0;
+_Thread_local int rd_zero_b;
+extern _Thread_local int rd_zero_b;
+_Thread_local char rd_zero_c[3];
+_Thread_local long rd_zero_d __attribute__((aligned(8)));
+_Thread_local short rd_zero_e = 0;
+_Thread_local int rd_zero_b = 0;
+_Thread_local long rd_zero_d __attribute__((aligned(64)));
+extern _Thread_local short rd_zero_e;
+_Thread_local char rd_zero_c[3] = { 0 };
+_Thread_local char rd_zero_f;
+_Thread_local int rd_zero_g;
+_Thread_local int rd_zero_g = 5;
+char rd_plain_a = 0;
+int rd_plain_b;
+char rd_plain_c[3];
+long rd_plain_d;
+extern long rd_plain_d __attribute__((aligned(128)));
+int rd_plain_b = 0;
+char rd_plain_c[3] = { 0 };
+char rd_plain_e;
+long rd_plain_d = 0;
+
+static long rd_zeros(void)
+{
+    // Each gets a value of its own, which has to be there when all are written.
+    rd_zero_a = 1;
+    rd_zero_b = 2;
+    rd_zero_c[0] = rd_zero_c[1] = rd_zero_c[2] = 3;
+    rd_zero_d = 4;
+    rd_zero_e = 5;
+    rd_zero_f = 6;
+    rd_plain_a = 7;
+    rd_plain_b = 8;
+    rd_plain_c[0] = rd_plain_c[1] = rd_plain_c[2] = 9;
+    rd_plain_d = 10;
+    rd_plain_e = 11;
+    return rd_zero_a + rd_zero_b * 10l + (rd_zero_c[0] + rd_zero_c[1] + rd_zero_c[2]) * 100l + rd_zero_d * 10000l + rd_zero_e * 100000l + rd_zero_f * 1000000l +
+           rd_zero_g * 10000000l + rd_plain_a * 100000000l + rd_plain_b * 1000000000l + (rd_plain_c[0] + rd_plain_c[1] + rd_plain_c[2]) * 10000000000l +
+           rd_plain_d * 1000000000000l + rd_plain_e * 100000000000000l;
+}
+
 // Functions through a typedef, behind another declarator, in parentheses, and with an alignment of the type's.
 typedef int rd_fn(int);
 typedef int rd_far_fn(int) __attribute__((aligned(64)));
@@ -216,5 +260,8 @@ int redeclare_values(long *out)
     PUT(rd_half_promoted(3.0f) * 10), PUT(rd_half_converted(5) * 10), PUT(rd_old(4, 7.5)), PUT(rd_many(1, 2, 3, 4, 5, 6, 7, 8, 9));
     PUT(rd_real()), PUT(rd_replaced()), PUT(rd_read_twice), PUT(rd_inner_object.b), PUT(rd_block_function(5)), PUT(rd_block_function(6)), PUT(rd_uses_type(3));
     PUT(rd_words(1, "0", rd_set, rd_inner_object, &pair, two, &thousand));
+    PUT(rd_zeros());
+    PUT((unsigned long)&rd_zero_d % 64u);
+    PUT((unsigned long)&rd_plain_d % 128u);
     return n;
 }
