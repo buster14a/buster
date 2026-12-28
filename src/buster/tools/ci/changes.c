@@ -4503,7 +4503,7 @@ static bool changes_drawn_policy(Text drawn, Text script)
     };
     static const char* const wavefront_run[] = {
         "\n        if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION == 'wavefront'\n",
-        "\n              w1) gates=(--except opt,san --keep-tmp) ;;\n              w2) gates=(--only build,opt,san) ;;\n              *) ",
+        "\n              w1) gates=(--except opt,san,calls --keep-tmp) ;;\n              w2) gates=(--only build,opt,san,calls) ;;\n              *) ",
         "\n          \"$RUNNER_TEMP/wf_gates\" \"${gates[@]}\" --arch vector --inputs \"$RUNNER_TEMP/wavefront-inputs\" --clang \"$(command -v clang)\" \\\n",
         "\n            --tmp /dev/shm/wf_gates --require-qemu 2>&1 | tee \"$RUNNER_TEMP/wf_gates.log\"\n",
         NULL,
@@ -4738,8 +4738,10 @@ static void changes_test_drawn_policy(ChangesTest* test, Text drawn, Text script
         { 0, "settings=(BUSTER_HOST_ARCH=vector BUSTER_HOSTED_LLVM_LIBRARIES=0)", "settings=(BUSTER_HOST_ARCH=native BUSTER_HOSTED_LLVM_LIBRARIES=0)", "the wavefront gates on the native target" },
         { 0, "--arch vector --inputs", "--inputs", "the wavefront gates for the 9700X's znver5 target" },
         { 0, "\"$RUNNER_TEMP/wf_gates\" \"${gates[@]}\" --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only build,self --arch vector", "the wavefront gates run in part" },
-        { 0, "w1) gates=(--except opt,san --keep-tmp) ;;", "w1) gates=(--except opt,san,rad --keep-tmp) ;;", "a wavefront gate that neither item runs" },
-        { 0, "w2) gates=(--only build,opt,san) ;;", "w2) gates=(--only build,san) ;;", "the optimizing compiler's suites that neither item runs" },
+        { 0, "w1) gates=(--except opt,san,calls --keep-tmp) ;;", "w1) gates=(--except opt,san,calls,rad --keep-tmp) ;;", "a wavefront gate that neither item runs" },
+        { 0, "w2) gates=(--only build,opt,san,calls) ;;", "w2) gates=(--only build,san,calls) ;;", "the optimizing compiler's suites that neither item runs" },
+        { 0, "w2) gates=(--only build,opt,san,calls) ;;", "w2) gates=(--only build,opt,san) ;;", "generated calls missing from both items" },
+        { 0, "w1) gates=(--except opt,san,calls --keep-tmp) ;;", "w1) gates=(--except opt,san --keep-tmp) ;;", "generated calls repeated on the comparison runner" },
         { 0, "            --tmp /dev/shm/wf_gates --require-qemu 2>&1 | tee \"$RUNNER_TEMP/wf_gates.log\"\n", "            --tmp /dev/shm/wf_gates 2>&1 | tee \"$RUNNER_TEMP/wf_gates.log\"\n", "the hosted wavefront gates skip a missing QEMU's start check" },
         { 0, "          \"$RUNNER_TEMP/wf_host_isa_test\" --repo . --require-avx512\n", "          \"$RUNNER_TEMP/wf_host_isa_test\" --repo .\n", "the drawn AVX-512 vector-layer test without --require-avx512" },
         { 0, "      - name: Check the AVX2 vector layer against AVX-512 instructions\n", "      - name: Check nothing\n", "the AVX2 vector-layer comparison dropped" },
