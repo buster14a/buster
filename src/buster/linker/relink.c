@@ -1396,7 +1396,8 @@ static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_relink_write(const ForeignL
             }
             if (state.merged[merged].type != SHT_NOBITS && state.merged[merged].size != 0)
             {
-                contents[merged] = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, state.merged[merged].size);
+                const uint64_t align = state.merged[merged].group != 0 ? _Alignof(uint32_t) : _Alignof(uint8_t);
+                contents[merged] = arena_push_array(arena, state.merged[merged].size, 1, align);
                 state.failed = state.failed || ((contents[merged] == 0));
                 if (contents[merged] != 0)
                 {
