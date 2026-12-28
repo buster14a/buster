@@ -4038,6 +4038,12 @@ static WfType wf_parse_enum_body_cold(WfEngine* eng, uint32_t* pos_io, uint32_t 
     uint32_t p = *pos_io;
     uint32_t tag_id = 0u;
     uint32_t tag_tok = UINT32_MAX;
+    if (BUSTER_UNLIKELY(p + 1u < limit && kinds[p] == WF_TOK_KW_ATTRIBUTE))
+    {
+        // Both compilers ignore the attributes of `enum __attribute__((x)) E e;`. In front of a body they count, and are refused.
+        const uint32_t tag = wf_group_end(kinds, p + 1u, limit);
+        p = tag + 1u < limit && kinds[tag] == WF_TOK_IDENT && kinds[tag + 1u] != WF_TOK_LBRACE ? tag : p;
+    }
     if (p < limit && kinds[p] == WF_TOK_IDENT)
     {
         tag_tok = p;

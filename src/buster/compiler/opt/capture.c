@@ -2807,6 +2807,10 @@ static WfOptSpecRes wf_opt_parse_decl_spec_slow_cold(WfEngine* eng, uint32_t* po
             res.seen = true;
             p += 1u;
             uint32_t tag_id = 0u;
+            if (p < limit && kinds[p] == WF_TOK_KW_ATTRIBUTE)
+            {
+                p = wf_group_end(kinds, p + 1u, limit); // the engine has read them
+            }
             if (p < limit && kinds[p] == WF_TOK_IDENT)
             {
                 tag_id = datas[p++];

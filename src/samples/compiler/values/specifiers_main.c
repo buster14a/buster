@@ -17,6 +17,8 @@ extern _Complex double sp_plain_complex;
 extern unsigned sp_word;
 extern const volatile _Atomic int sp_atomic;
 extern const long sp_complex_size;
+extern unsigned sp_enum;
+extern const int sp_enum_member_size;
 int* sp_thread_static_address(void);
 long sp_locals(int x);
 long sp_sizes(void);
@@ -45,5 +47,6 @@ int main(void)
     printf("%llx %x %d %lld %x %d\n", sp_long_long, sp_short, sp_char, sp_split, sp_word, sp_atomic);
     printf("%Lg %Lg %g %g\n", __real__ sp_complex, __imag__ sp_complex, __real__ sp_plain_complex, __imag__ sp_plain_complex);
     printf("%ld %ld %ld %ld\n", sp_locals(-70000), sp_locals(300), sp_sizes(), sp_complex_size);
+    printf("%u %d\n", sp_enum, sp_enum_member_size);
     return 0;
 }

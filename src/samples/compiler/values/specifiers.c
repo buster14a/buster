@@ -25,6 +25,15 @@ struct SpNames
     Name other;
 };
 
+enum SpBefore { SP_BEFORE = 3 };
+enum __attribute__((unused)) SpBefore sp_enum = SP_BEFORE;
+struct SpEnumMember
+{
+    char before;
+    enum __attribute__((packed)) SpBefore member; // the attribute says nothing here
+};
+const int sp_enum_member_size = sizeof(struct SpEnumMember);
+
 int static inline sp_inline(int x)
 {
     return x + 1;
@@ -44,7 +53,8 @@ long sp_locals(int x)
     register int const e = x;
     static __attribute__((unused)) _Thread_local int f = 11;
     struct SpNames names = { 4000000000u, x };
-    f += 1;
+    enum __attribute__((unused)) SpBefore g = SP_BEFORE;
+    f += 1 + (int)g;
     return (long)(a / 3u) + b + c + d / 3 + e + f + (long)(names.Name / 3u) + names.other + sp_inline(x);
 }
 
