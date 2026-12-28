@@ -2250,6 +2250,15 @@ static void* b2_agg_copy_helper(void* dst, const void* src, size_t n)
     return memmove(dst, src, n);
 }
 
+// Indirect calls into freshly mmap'd JIT code pages bypass Clang UBSan's -fsanitize=function preamble check at [fn - 8].
+static __attribute__((no_sanitize("function"))) void b2_call_agg_copy_jit(const void* code, uint8_t* buf)
+{
+    typedef void (*B2AggCopyFn)(uint8_t*);
+    B2AggCopyFn fn_ptr = NULL;
+    memcpy(&fn_ptr, &code, sizeof(fn_ptr));
+    fn_ptr(buf);
+}
+
 // IR-interpreter vs native x86-64 differential for AGG_LOAD + AGG_STORE overlap, disjoint, cross-root dynamic-offset, and 16-byte single-piece controls.
 static bool b2_run_agg_overlap_diff(bool quiet)
 {
@@ -2521,10 +2530,7 @@ static bool b2_run_agg_overlap_diff(bool quiet)
             const bool prot_rx = reloc_ok && mprotect(page, 4096u, PROT_READ | PROT_EXEC) == 0;
             if (prot_rx)
             {
-                typedef void (*B2AggCopyFn)(uint8_t*);
-                B2AggCopyFn fn_ptr = NULL;
-                memcpy(&fn_ptr, &(void*){ page }, sizeof(fn_ptr));
-                fn_ptr(native_buf);
+                b2_call_agg_copy_jit(page, native_buf);
             }
             const bool bytes_match = ir_ok && prot_rx && !b2_agg_memcpy_overlapped && memcmp(native_buf, ir_buf, 160u) == 0;
             const bool mops_ok = mops_seen == cases[ci].want_mops;
