@@ -610,6 +610,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "late_type", true },
     { "lazy_member", true },
     { "limits", true },
+    { "limits_held", true },
     { "line", true },
     { "line_marker", true },
     { "lit_prefix", true },

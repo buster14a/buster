@@ -259,7 +259,9 @@ Part of [the wavefront guide](wavefront.md).
   structs in registers and in memory, `long double` and `__int128`, go from our code to clang's and back, through a prototype, a
   pointer, an old-style definition and `...`. The last digit of a parameter's number says its type, so a wrong value names its place. A
   macro has 127 parameters, a struct 63 definitions inside one another, and declarators have 12 pointers, 12 levels of
-  pointers, arrays and functions, and 12 dimensions, whose elements say how the array is aligned in a struct.
+  pointers, arrays and functions, and 12 dimensions, whose elements say how the array is aligned in a struct. `limits_held.c` is a
+  unity unit with twelve such functions, one behind the other and held back until they are named: each has to get its own list and
+  its own promoted parameters.
 - `wide.c` (#5310): constant byte offsets at and past the signed 32-bit limit, from a literal subscript
   (pointer, stack array, global array, a pointer held in a frame slot or a global), pointer `+`/`-` a
   constant, `+=`/`-=`, and a member offset after a subscript. The final displacement is computed at full
