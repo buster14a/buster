@@ -202,6 +202,14 @@ static int mn_if_bits(void)
     return r;
 }
 
+// A body whose parentheses don't match divides the call that it is handed to (#6207). It is the only such macro in this file, and the
+// first one in a unit has its plans look for more, so pp_tmpl.c, which begins with a macro that is one parenthesis, can't show this.
+#define SPLIT 3) + (4
+#define SPLIT_CALL() 3) + (4
+#define HAND(x) C2(x)
+#define C2(x) (x * 2)
+#define FIXED() C2(SPLIT_CALL())
+
 int macro_nest_values(int* out)
 {
     int n = 0;
@@ -220,5 +228,7 @@ int macro_nest_values(int* out)
     out[n++] = mn_c20();      // 3145706
     out[n++] = mn_cnext();    // 21
     out[n++] = mn_if_bits();  // 341
+    out[n++] = HAND(SPLIT);   // 10
+    out[n++] = FIXED();       // 11
     return n;
 }
