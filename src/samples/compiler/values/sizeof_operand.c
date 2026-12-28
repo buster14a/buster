@@ -116,6 +116,39 @@ void so_shadow(void)
     P((td)); P((td)[0]); P(-(td)[1]); P((S)->h); P(*(S)); P((td) * 2);
 }
 
+static int so_steps;
+
+static int so_step(void)
+{
+    so_steps += 1;
+    return so_steps;
+}
+
+// Subscripts, shift counts and the operands of `&&` and `||` that aren't evaluated are read for their types, and have no effect (#6498, #6499).
+void so_unread(void)
+{
+    int a[5] = {10, 11, 12, 13, 14};
+    int* p = a;
+    int x = 1;
+    P(a[so_step()]); P(p[x++]); P(a[({ int i = so_step(); i; })]); P((1 << so_step())); P((x++ << 2L)); P((so_step() && x++)); P((so_step() || so_step()));
+    so_report("generic", _Generic(p[({ so_step(); })] << x++, int: 1, default: 2) + _Generic(a[x++], int: 10, default: 20));
+    __typeof__(a[so_step()] || so_step()) y = 5;
+    so_report("steps", so_steps * 100 + x * 10 + y);
+}
+
+// The same in an array of variable size. One call is evaluated, in the operand whose type is such an array (C17 6.5.3.4p2), and so is a bound.
+void so_unread_rows(int k)
+{
+    int rows[k][k + 1];
+    int x = 1;
+    rows[1][2] = 7;
+    P(rows[so_step()]); P(rows[1][x++]); P((rows[1][so_step()] << so_step()));
+    __typeof__(rows[1][so_step()]) z = rows[1][2];
+    so_report("steps", so_steps * 100 + x * 10 + z);
+    so_report("bound", (long)sizeof(int[++k]));
+    so_report("k", k);
+}
+
 void so_run(void)
 {
     for (unsigned long k = 0; k < so_static_count; k += 1)
@@ -129,4 +162,6 @@ void so_run(void)
     so_wide(1);
     so_align(1, 2);
     so_shadow();
+    so_unread();
+    so_unread_rows(3);
 }

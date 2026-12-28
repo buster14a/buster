@@ -1594,9 +1594,8 @@ static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kin
             }
             // The engine's sections end where they did, with zeros past that.
             memset(eng->data_sec + data_used, 0, eng->data_used - data_used);
-            memset(eng->rodata + rodata_used, 0, eng->rodata_used - rodata_used);
+            wf_rodata_rewind(eng, rodata_used);
             eng->data_used = data_used;
-            eng->rodata_used = rodata_used;
             eng->data_align = data_align;
             eng->rodata_align = rodata_align;
             eng->data_reloc_count = first_reloc;
@@ -1874,6 +1873,7 @@ static uint32_t wf_b1d_expr_type_sizeof(WfB1FnCtx* fc, const uint8_t* kinds, con
                     }
                     wty = wf_val_type(b);
                 }
+                (void)wf_unary_invalid_cold(fc->eng, WF_TOK_STAR, wty);
                 const WfType target = wf_type_target(fc->eng, wf_type_make(wty, wf_ident_code(fc->eng, id)));
                 sz = is_alignof ? wf_type_alignment(fc->eng, target) : wf_type_byte_size(fc->eng, target.word);
                 if (BUSTER_UNLIKELY(wf_ty_may_be_incomplete(target.word, sz)))
