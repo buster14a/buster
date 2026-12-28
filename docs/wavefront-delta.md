@@ -552,3 +552,44 @@ The variant combining both subtractions and both kinds of literal
 (`tide10`) also matched the seven projects, the two adversarial inputs and
 8,192 randomized literal cases. Its implementation is kept in this
 experiment's checkpoint for study.
+
+On CPU 2, 18 interleaved counter rounds of the four single-source projects
+gave SQLite user-cycle ratios of 0.9961× for `tide10`, 1.0060× for
+`tide7` and 1.0062× for `stride2`. Reading four vectors per long
+comment in `tide8` reached 1.0070×. Keep `stride2` for simplicity.
+The single-cursor expression experiment (`heel9`, 20 rounds) gave
+1.0032×, 1.0104×, 1.0042× and 1.0035× for SQLite, RAD, radbin and lnk
+respectively. The extra stack headroom also moves other engine members,
+so test a storage-only control before attributing that effect.
+
+## Keep the spelling alongside the token reference
+
+One interning block is 2,048 tokens. For names of 1–24 bytes, a 16-bit
+queue entry can hold both the position from the aligned block start and
+the spelling length. The position takes bits 5–15. This removes a second
+dependent lookup through the original token number. For short names,
+shifting the reference by three puts the bit count in the low byte, which
+is all that BZHI uses. For longer names, load four references together.
+Permute each low byte across half a vector and compare against 0–31 to
+get two pairs of length masks without crossing into integer registers.
+
+`band6` goes further. Compress the original source positions with the
+same lane masks and keep them available for miss recovery, even when the
+lookup has already written a provisional identifier ID. This can share
+storage with the long-name key buffer because the long-name queue drains
+after both short queues. The order of names within each class, insertion,
+rehashing, full-key equality, macro handling and dynamic builtins stay
+with the existing implementation.
+
+| RAD on the cloud, dynamic trace, M | Total instructions | Loads | Stores | 9–24 byte loop instructions | Block scan instructions |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Pin | 502.484 | 100.906 | 53.241 | 24.145 | 5.455 |
+| Packed references (`band4`) | 502.587 | 98.245 | 52.787 | 23.863 | 5.894 |
+| Vector lengths (`band5`) | 501.856 | 98.513 | 53.260 | 23.133 | 5.894 |
+| Source positions (`band6`) | 500.931 | 99.126 | 52.755 | 21.234 | 6.867 |
+
+The scan gets more expensive for all tokens. On SQLite the change costs
+107 K instructions across the entire compile. `band6` matched all
+1,593 objects and diagnostic streams plus 12,288 generated identifier
+cases, including 2,759 diagnosed inputs. Check native counters before
+choosing any of these representations.

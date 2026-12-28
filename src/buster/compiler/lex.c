@@ -7459,60 +7459,73 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
         uint32_t post_special = 0u;
         bool skip_emit = false;
 
-        uint64_t literal_edges = 0u;
         if (BUSTER_UNLIKELY(hi_mask != 0u))
         {
-            // The borrow into bit i of closes - opens is the state just before byte i.
-            // Repeated opens or closes leave it set or clear, respectively. Include the
-            // opening slash itself, require a last close, and retain only spans before
-            // the next non-comment event. Let the normal scanner handle a shared byte.
+            uint64_t rem = hi_mask;
+            uint64_t masked = 0u;
             const uint64_t slash = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('/'));
             const uint64_t star = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('*'));
             const uint64_t opens = slash & (star >> 1);
             const uint64_t closes = slash & (star << 1);
-            const uint64_t inside = ((closes - opens) ^ closes) | opens;
-            const uint64_t conflict = opens & (closes | (closes >> 2));
-            const uint64_t blocks = conflict == 0u ? _bzhi_u64(inside, 64u - _lzcnt_u64(closes)) : 0u;
             const uint64_t lines = slash & (slash >> 1);
-            const uint64_t nl = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\n'));
-            const uint64_t full = _bzhi_u64(((nl - lines) ^ nl) | lines, 64u - _lzcnt_u64(nl)) & ~nl;
-            const uint64_t escapes = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\\'));
-            const uint64_t accept = blocks | ((full & (escapes | blocks)) == 0u ? full : 0u);
-            uint64_t masked = accept & (_blsi_u64(hi_mask & ~accept) - 1u);
-            if (BUSTER_UNLIKELY(_mm512_mask_cmpeq_epi8_mask((__mmask64)masked, v, _mm512_set1_epi8('\\')) != 0u))
+            for (;;)
             {
-                masked = wf_comment_block_spliced_cold(src, pos, masked);
-            }
-            ws |= masked;
-            word &= ~masked;
-            emit_op_mask = ~masked;
-            hi_mask &= ~masked;
-#if !BUSTER_WF_CXX
-            // A literal is one long operator. Deposit alternating bits at quotes.
-            // Each right quote minus the matching left fills the intervening edges.
-            const uint64_t single = hi_mask & _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\''));
-            const uint64_t quotes = single | (hi_mask & _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('"')));
-            if (BUSTER_UNLIKELY(quotes != 0u))
-            {
-                const uint64_t left = _pdep_u64(UINT64_C(0x5555555555555555), quotes);
-                const uint64_t right = quotes ^ left;
-                const uint64_t chars = left & single;
-                const uint64_t edges = right - left;
-                const uint64_t invalid = edges & ((hi_mask ^ quotes) | nl);
-                const uint64_t prefix = left & ((word << 1) | 1u);
-                const uint64_t mismatch = ((chars << 2) ^ (single & right)) | (chars >> 62);
-                const uint64_t cr = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\r'));
-                if (left < right && (invalid | prefix | mismatch | (cr & (chars << 1))) == 0u && pos + 64u <= len)
+                // A close must end at least three bytes after the opening slash.
+                // Shifting a one-hot bit beyond the window naturally rejects the
+                // final three lanes, including an opener split across blocks.
+                const uint64_t first = _blsi_u64(rem);
+                const uint64_t min_close = (first & opens) << 3;
+                const uint64_t last = _blsi_u64(closes & (0u - min_close));
+                if (last != 0u)
                 {
-                    cls = _mm512_mask_set1_epi8(cls, (__mmask64)left, WF_TOK_STR);
-                    cls = _mm512_mask_set1_epi8(cls, (__mmask64)chars, WF_TOK_SPELL);
-                    literal_edges = edges;
-                    emit_op_mask &= ~edges;
-                    hi_mask ^= quotes;
-                    saw_char |= chars != 0u;
+                    const uint64_t cm = (last - first) | last;
+                    masked |= cm;
+                    rem &= ~cm;
+                    if (rem == 0u)
+                    {
+                        break;
+                    }
+                    continue;
                 }
+                if ((lines & first) != 0u)
+                {
+                    const uint64_t nl = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\n'));
+                    const uint64_t nla = nl & (0u - (first << 2));
+                    if (nla == 0u)
+                    {
+                        break;
+                    }
+                    const uint32_t nb = (uint32_t)__builtin_ctzll(nla);
+                    if (wf_newline_maybe_escaped(src, pos + nb + 1u))
+                    {
+                        break;
+                    }
+                    const uint64_t cm = _blsi_u64(nla) - first;
+                    masked |= cm;
+                    rem &= ~cm;
+                    if (rem == 0u)
+                    {
+                        break;
+                    }
+                    continue;
+                }
+                break;
             }
-#endif
+            if (masked != 0u)
+            {
+                if (BUSTER_UNLIKELY(_mm512_mask_cmpeq_epi8_mask((__mmask64)masked, v, _mm512_set1_epi8('\\')) != 0u))
+                {
+                    // A splice may cut a `*/` before the one found (#5969).
+                    masked = wf_comment_block_spliced_cold(src, pos, masked);
+                    rem = hi_mask & ~masked;
+                }
+                const __mmask64 keep_k = (__mmask64)~masked;
+                ws |= masked;
+                word &= ~masked;
+                cls = _mm512_maskz_mov_epi8(keep_k, cls);
+                v = _mm512_maskz_mov_epi8(keep_k, v);
+                hi_mask = rem;
+            }
             if (hi_mask != 0u)
             {
                 prev_len = 0u;
@@ -7522,9 +7535,15 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
                 const bool pre_empty = (((~ws) & cmask) == 0u);
                 if (sc == '/' && src[pos + sp + 1u] == '*')
                 {
-                    // Overlapping delimiters or an early splice require the original spelling.
+                    // The in-block scan already ruled out closes ending
+                    // in this vector. Reuse its last byte as lookahead.
+                    // A backslash behind the opener may cut a `*/` in it (#5969): scan it all.
                     bc_from = pos + sp + 2u;
-                    bc_pos = bc_from;
+                    bc_pos = pos + (sp < 62u ? 63u : sp + 2u);
+                    if (BUSTER_UNLIKELY(_mm512_mask_cmpeq_epi8_mask((__mmask64)(0u - _blsi_u64(hi_mask)), v, _mm512_set1_epi8('\\')) != 0u))
+                    {
+                        bc_pos = bc_from;
+                    }
                     sp_next_pos = bc_pos;
                     post_special = 2u;
                 }
@@ -7594,7 +7613,7 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
                 else
                 {
                     emit_mask = cmask;
-                    emit_op_mask &= cmask & (cmask >> 1);
+                    emit_op_mask = cmask & (cmask >> 1);
                 }
             }
         }
@@ -7607,8 +7626,6 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
             const uint64_t punct = active & ~cword;
             uint64_t starts = (cword & ~(cword << 1)) | punct;
             uint64_t ends = (cword & ~(cword >> 1)) | punct;
-            starts &= ~(literal_edges << 1);
-            ends &= ~literal_edges;
 
             const __m512i v_next = _mm512_loadu_si512((const void*)(src + pos + 1u));
             const __m512i first = _mm512_permutex2var_epi8(first_lo, v, first_hi);
