@@ -663,11 +663,12 @@ static bool eq_is_same_target(const EqObject* a, const EqRel* ra, const EqObject
     {
         // A string, or another constant without a name. Ours may have it in any section, and with a name, such as __func__.
         const uint32_t length = eq_literal_length(a, ra->into, (uint64_t)ra->at);
+        const uint32_t known = eq_literal_length(b, rb->into, eq_target_place(b, rb)); // of ours, as in eq_match_constant
         const uint8_t* const x = eq_section_data(a, ra->into, (uint64_t)ra->at, length);
         const uint8_t* const y = eq_section_data(b, rb->into, eq_target_place(b, rb), length);
         uint32_t others = 0u; // of clang's objects by the name that ours has here
         (void)(rb->cover != 0u ? eq_find_short_name(a, nb, lb, &others) : 0u);
-        same = others == 0u && length != 0u && eq_is_constant_section(a, ra->into) && x != NULL && y != NULL && memcmp(x, y, length) == 0;
+        same = others == 0u && length != 0u && (known == 0u || length <= known) && eq_is_constant_section(a, ra->into) && x != NULL && y != NULL && memcmp(x, y, length) == 0;
     }
     return same;
 }
@@ -790,8 +791,9 @@ static uint64_t eq_inside_constant(const EqRun* run, uint32_t section, uint64_t 
     return result;
 }
 
-// Whether the addresses A and B are of constants with the same bytes up to the end of the string there: C doesn't say whether
-// equal string literals are one object. If one's size isn't known, the other's counts for both.
+// Whether the addresses A in clang's code and B in ours are of constants with the same bytes up to the end of the string there: C doesn't say
+// whether equal string literals are one object. If the size of ours isn't known, clang's counts for both. Nothing is equal to one of clang's
+// that has no known size.
 static bool eq_same_literal(const EqRun* run, uint64_t a, uint64_t b)
 {
     const uint64_t c[2] = { a, b };
@@ -808,7 +810,7 @@ static bool eq_same_literal(const EqRun* run, uint64_t a, uint64_t b)
         left[i] = t->kind == 'l' && at[i] < t->length ? t->length - at[i] : 0u;
         constants = constants && c[i] >= BUSTER_EQ_THINGS && thing < run->thing_count && (left[i] != 0u || t->kind == 'c');
     }
-    const uint64_t bytes = left[0] != 0u ? left[0] : left[1];
+    const uint64_t bytes = left[0];
     bool same = constants && bytes != 0u && (left[1] == 0u || left[1] == bytes);
     if (same)
     {
@@ -901,9 +903,11 @@ static uint64_t eq_link_code(EqRun* run, EqState* s, uint64_t at)
 }
 
 // A constant of ours without a name: the thing of clang's with the same bytes, the longest if there are several, and of those the first that
-// stands for no place of ours yet. Not one that other files can use, since our object has its name.
+// stands for no place of ours yet. Not one that other files can use, since our object has its name. Nor one with more bytes than ours is known
+// to have: what is behind an entry that the linker may fold or move is another constant. Ours may well have more, since nothing reads them.
 static uint32_t eq_match_constant(const EqRun* run, uint32_t section, uint64_t at)
 {
+    const uint32_t known = eq_literal_length(run->object[1], section, at); // 0 if it isn't
     uint32_t best = UINT32_MAX;
     uint64_t length = 0u;
     bool free = false;
@@ -912,7 +916,7 @@ static uint32_t eq_match_constant(const EqRun* run, uint32_t section, uint64_t a
         const EqThing* const t = &run->things[i];
         const uint64_t bytes = t->kind == 'l' ? t->length : t->bytes;
         const bool shared = t->kind == 'n' && ELF64_ST_BIND(run->object[0]->o.syms[t->sym].st_info) != STB_LOCAL;
-        const bool better = bytes > length || (bytes == length && bytes != 0u && !free && t->section[1] == 0u);
+        const bool better = (known == 0u || bytes <= known) && (bytes > length || (bytes == length && bytes != 0u && !free && t->section[1] == 0u));
         char why[64];
         if (t->section[0] != 0u && !shared && better && eq_same_bytes(run->object[0], t->section[0], t->at[0], run->object[1], section, at, bytes, why, sizeof(why)))
         {
