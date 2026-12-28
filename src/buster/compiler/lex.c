@@ -3338,6 +3338,14 @@ static inline uint32_t wf_skip_prefix(const uint8_t* name)
     return pair[name[0]] & ((pair[name[1]] >> 3u) | 4u);
 }
 
+// Where `#` and `%` are among the 64 bytes at p.
+static inline uint64_t wf_skip_markers(const uint8_t* p)
+{
+    const __m512i lookup = _mm512_broadcast_i32x4(_mm_setr_epi8(1, 0, 0, '#', 0, '%', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
+    const __m512i v = _mm512_loadu_si512((const void*)p);
+    return (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_shuffle_epi8(lookup, v));
+}
+
 BUSTER_WF_WARM_FE
 // mode 1: the group's #if or #elif was false, so an #elif or #else at its level may take an arm. Otherwise the taken arm
 // ended at an #else or #elif, named by its third byte ('s' or 'i'), and the skip runs to the group's #endif (#5294).
@@ -3368,54 +3376,20 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, u
         .first = src[pos - 1u] == '\n',
     };
     bool done = false;
-    const __m512i lookup = _mm512_broadcast_i32x4(_mm_setr_epi8(1, 0, 0, '#', 0, '%', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
     while (pos < len && !done)
     {
+        // Four blocks at a time, up to the first that has a marker.
         uint64_t markers = 0u;
-        while (pos + 256u <= len)
+        while (markers == 0u && pos + 256u <= len)
         {
-            const __m512i v0 = _mm512_loadu_si512((const void*)(src + pos));
-            const __m512i v1 = _mm512_loadu_si512((const void*)(src + pos + 64u));
-            const __m512i v2 = _mm512_loadu_si512((const void*)(src + pos + 128u));
-            const __m512i v3 = _mm512_loadu_si512((const void*)(src + pos + 192u));
-            const uint64_t m0 = (uint64_t)_mm512_cmpeq_epi8_mask(v0, _mm512_shuffle_epi8(lookup, v0));
-            const uint64_t m1 = (uint64_t)_mm512_cmpeq_epi8_mask(v1, _mm512_shuffle_epi8(lookup, v1));
-            const uint64_t m2 = (uint64_t)_mm512_cmpeq_epi8_mask(v2, _mm512_shuffle_epi8(lookup, v2));
-            const uint64_t m3 = (uint64_t)_mm512_cmpeq_epi8_mask(v3, _mm512_shuffle_epi8(lookup, v3));
-            if (BUSTER_UNLIKELY((m0 | m1 | m2 | m3) != 0u))
-            {
-                if (m0 != 0u)
-                {
-                    markers = m0;
-                }
-                else if (m1 != 0u)
-                {
-                    pos += 64u;
-                    markers = m1;
-                }
-                else if (m2 != 0u)
-                {
-                    pos += 128u;
-                    markers = m2;
-                }
-                else
-                {
-                    pos += 192u;
-                    markers = m3;
-                }
-                break;
-            }
-            pos += 256u;
+            const uint64_t m0 = wf_skip_markers(src + pos);
+            const uint64_t m1 = wf_skip_markers(src + pos + 64u);
+            const uint64_t m2 = wf_skip_markers(src + pos + 128u);
+            const uint64_t m3 = wf_skip_markers(src + pos + 192u);
+            markers = m0 != 0u ? m0 : m1 != 0u ? m1 : m2 != 0u ? m2 : m3;
+            pos += m0 != 0u ? 0u : m1 != 0u ? 64u : m2 != 0u ? 128u : m3 != 0u ? 192u : 256u;
         }
-        if (markers == 0u)
-        {
-            if (pos >= len)
-            {
-                break;
-            }
-            const __m512i v = _mm512_loadu_si512((const void*)(src + pos));
-            markers = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_shuffle_epi8(lookup, v));
-        }
+        markers = markers == 0u ? wf_skip_markers(src + pos) : markers;
         const uint64_t base = pos;
         pos += 64u;
         if (markers == 0u)

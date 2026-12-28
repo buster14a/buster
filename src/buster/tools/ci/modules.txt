@@ -264,7 +264,7 @@ moves encode       src/buster/compiler/unit.c wf_grow_patches_cold wf_grow_label
 moves type         src/buster/compiler/unit.c wf_grow_fn_sigs_cold wf_grow_struct* wf_ensure_struct_cap
 moves lower        src/buster/compiler/unit.c wf_grow_lazy_* wf_grow_inl_cold
 moves cxx_text     src/buster/compiler/cxx/state.h WfEngine cxx_*
-moves engine       src/buster/compiler/unit.c wf_grow_alloc_cold
+moves engine       src/buster/compiler/unit.c wf_grow_alloc_cold wf_raw_full_cold
 moves engine       src/buster/compiler/pp.c WfPpExpFrame
 moves engine       src/buster/compiler/lower_always_inline.c WfAlwaysInline WfAlwaysInlineFn BUSTER_WF_AI_MAX_*
 moves unit         src/buster/compiler/intern.c wf_seed_keywords
