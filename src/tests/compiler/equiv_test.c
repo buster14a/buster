@@ -800,6 +800,13 @@ static const EqPair eq_pairs[] = {
       "int static_sections(int x) { int r; { static int n __attribute__((section(\"eq_one\"))) = 5; n += x; r = n; } { static int n __attribute__((section(\"eq_two\"))) = 5; n ^= x; r += n * 3; } return r; }" },
     { "static_tables", '=', "void static_tables(int x) { { static const int t[2] = { 3, 7 }; ext_i(t[x & 1]); } { static const int t[2] = { 3, 7 }; ext_i(t[x & 1]); } }", BUSTER_EQ_ASM("static_tables", BUSTER_EQ_TWO_TABLES("3, 7")) },
     { "static_tables_bad", '!', "void static_tables_bad(int x) { { static const int t[2] = { 3, 7 }; ext_i(t[x & 1]); } { static const int t[2] = { 3, 7 }; ext_i(t[x & 1]); } }", BUSTER_EQ_ASM("static_tables_bad", BUSTER_EQ_TWO_TABLES("3, 8")) },
+    // Constants of clang's without a name that start with the same bytes and a zero: its tables for ?: beside a vector, whose sum the checker
+    // leaves open, and wide strings.
+    { "choices", 'n', "typedef float V4f __attribute__((vector_size(16))); V4f choices(V4f v, int a, int b) { v += a ? 1.0f : 2.0f; v += b ? 3.0f : 4.0f; return v; }",
+      BUSTER_EQ_ASM("choices", "movl $0x3f800000, %eax\\n movl $0x40000000, %ecx\\n testl %edi, %edi\\n cmovel %ecx, %eax\\n movd %eax, %xmm1\\n shufps $0, %xmm1, %xmm1\\n addps %xmm1, %xmm0\\n"
+                               " movl $0x40400000, %eax\\n movl $0x40800000, %ecx\\n testl %esi, %esi\\n cmovel %ecx, %eax\\n movd %eax, %xmm1\\n shufps $0, %xmm1, %xmm1\\n addps %xmm1, %xmm0\\n retq") },
+    { "wide_texts", '=', "void wide_texts(void) { ext_p((int*)L\"ab\"); ext_p((int*)L\"ac\"); }", "void wide_texts(void) { int* p = (int*)L\"ac\"; ext_p((int*)L\"ab\"); ext_p(p); }" },
+    { "wide_texts_bad", '!', "void wide_texts_bad(void) { ext_p((int*)L\"ab\"); ext_p((int*)L\"ac\"); }", "void wide_texts_bad(void) { ext_p((int*)L\"ac\"); ext_p((int*)L\"ab\"); }" },
     // Our compiler may have a literal that clang -O1 would take from an object with a name.
     { "shared_text_used", '=', "void shared_text_used(void) { ext_s(shared_text); ext_s(\"pair\"); }", BUSTER_EQ_ASM("shared_text_used", BUSTER_EQ_TWO_TEXTS) },
     { "shared_text_bad", '!', "void shared_text_bad(void) { ext_s(shared_text); ext_s(shared_text); }", BUSTER_EQ_ASM("shared_text_bad", BUSTER_EQ_TWO_TEXTS) },

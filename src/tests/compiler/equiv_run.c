@@ -482,13 +482,30 @@ static uint32_t eq_data_by_short_name(const EqObject* ob, const char* name, uint
     return count == 1u ? ob->by_short[at] : 0u;
 }
 
-// The constant bytes of a section from AT on that a reference may mean: a string with its zero, or 16 bytes.
+// The constant bytes of a section from AT on that a reference may mean: the rest of an entry where the linker may fold entries of one
+// size, as clang's vectors and its tables for ?: are; a string with its zero, which is as wide as a character; or 16 bytes.
 static uint32_t eq_literal_length(const EqObject* ob, uint32_t section, uint64_t at)
 {
-    const uint64_t left = ob->o.sections[section].sh_size - at;
-    const uint8_t* const from = ob->o.file + ob->o.sections[section].sh_offset + at;
-    const uint8_t* const zero = (const uint8_t*)memchr(from, 0, left);
-    return zero != NULL ? (uint32_t)(zero - from) + 1u : (uint32_t)(left < 16u ? left : 16u);
+    const Elf64_Shdr* const sh = &ob->o.sections[section];
+    const uint64_t left = sh->sh_size - at;
+    const uint8_t* const from = ob->o.file + sh->sh_offset + at;
+    const uint64_t unit = (sh->sh_flags & SHF_MERGE) != 0u && sh->sh_entsize != 0u ? sh->sh_entsize : 1u;
+    uint64_t length = left < 16u ? left : 16u;
+    if (unit != 1u && (sh->sh_flags & SHF_STRINGS) == 0u)
+    {
+        length = unit - at % unit;
+    }
+    else
+    {
+        static const uint8_t zeros[4];
+        bool ends = false;
+        for (uint64_t end = unit; end <= left && unit <= sizeof(zeros) && !ends; end += unit)
+        {
+            ends = memcmp(from + end - unit, zeros, unit) == 0;
+            length = ends ? end : length;
+        }
+    }
+    return (uint32_t)(length < left ? length : left);
 }
 
 static uint32_t eq_rel_at(const EqObject* ob, uint32_t section, uint64_t offset)
