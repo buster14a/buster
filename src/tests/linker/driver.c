@@ -9251,16 +9251,18 @@ static void foreign_driver_test_runpath_storage(ForeignTestTally* tally)
 {
     String8 storage[2];
     Arena arena = { .base = (uint8_t*)storage, .capacity = sizeof(storage) - 1 };
-    LinkerOptions options = { .path_capacity = BUSTER_ARRAY_LENGTH(storage) };
+    LinkerOptions options = { 0 };
     char* arguments[] = { (char*)"--disable-new-dtags", (char*)"-rpath", (char*)"" };
     int index = 0;
-    const bool flags = linker_options_parse(&options, BUSTER_ARRAY_LENGTH(arguments), arguments, &index, &arena);
+    const LinkerOption tags = linker_options_read(BUSTER_ARRAY_LENGTH(arguments), arguments, &index);
+    const bool flags = linker_options_parse(&options, &tags, BUSTER_ARRAY_LENGTH(arguments), arguments, &index, &arena);
     const bool empty = flags && linker_options_finish(&options, &arena);
     foreign_test_expect(tally, empty && options.old_dtags && options.runpath.pointer == NULL && arena.length == 0,
                         "no RUNPATH uses no path storage", 0);
 
     index = 1;
-    const bool path = linker_options_parse(&options, BUSTER_ARRAY_LENGTH(arguments), arguments, &index, &arena);
+    const LinkerOption runpath = linker_options_read(BUSTER_ARRAY_LENGTH(arguments), arguments, &index);
+    const bool path = !linker_options_lacks_value(&runpath) && linker_options_parse(&options, &runpath, BUSTER_ARRAY_LENGTH(arguments), arguments, &index, &arena);
     foreign_test_expect(tally, path && index == 2 && options.resource && options.paths == NULL && options.path_count == 0 &&
                         arena.length == 0 && !linker_options_finish(&options, &arena), "first empty RUNPATH requires the component table", 0);
 }

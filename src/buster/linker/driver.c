@@ -295,27 +295,7 @@ static bool foreign_driver_escape_pattern(String8 literal, Arena* arena, String8
 // Appends one name to the dynamic list's names (--dynamic-list's and --export-dynamic-symbol's alike, #5051).
 static bool foreign_driver_add_dynamic_name(ForeignDriver* driver, String8 name, Arena* arena)
 {
-    bool result = true;
-    if (driver->dynamic_list_count == driver->dynamic_list_capacity)
-    {
-        const uint32_t capacity = driver->dynamic_list_capacity != 0 ? driver->dynamic_list_capacity * 2 : 16;
-        String8* grown = BUSTER_ARENA_PUSH_ARRAY(arena, String8, capacity);
-        result = grown != 0;
-        if (result)
-        {
-            if (driver->dynamic_list_count != 0)
-            {
-                memcpy(grown, driver->dynamic_list, (uint64_t)driver->dynamic_list_count * sizeof(String8));
-            }
-            driver->dynamic_list = grown;
-            driver->dynamic_list_capacity = capacity;
-        }
-    }
-    if (result)
-    {
-        driver->dynamic_list[driver->dynamic_list_count++] = name;
-    }
-    return result;
+    return linker_options_append(&driver->dynamic_list, &driver->dynamic_list_count, &driver->dynamic_list_capacity, name, arena);
 }
 
 // One --dynamic-list file's names appended to the driver's: GNU ld's grammar, groups of `{ name; ... };` (a name
@@ -534,24 +514,7 @@ static bool foreign_driver_version_skip(const char* content, uint64_t length, ui
 
 static bool foreign_driver_version_append(String8** patterns, uint32_t* count, uint32_t* capacity, String8 text, Arena* arena)
 {
-    bool result = true;
-    if (*count == *capacity)
-    {
-        const uint32_t capacity_next = *capacity != 0 ? *capacity * 2 : 16;
-        String8* grown = BUSTER_ARENA_PUSH_ARRAY(arena, String8, capacity_next);
-        result = grown != 0;
-        if (result && *count != 0)
-        {
-            memcpy(grown, *patterns, (uint64_t)*count * sizeof(String8));
-        }
-        *patterns = result ? grown : *patterns;
-        *capacity = result ? capacity_next : *capacity;
-    }
-    if (result)
-    {
-        (*patterns)[(*count)++] = text;
-    }
-    return result;
+    return linker_options_append(patterns, count, capacity, text, arena);
 }
 
 // Appends one named version node (#5025) and returns its index, or -1 on memory failure.
@@ -1260,6 +1223,36 @@ static bool foreign_driver_links_shared(ForeignDriver* driver, char* const* inpu
     return result;
 }
 
+// How foreign_arguments spells a long option that it reads, or null for another: those of the inputs' order and state.
+static const char* foreign_driver_input_option(LinkerOptionName name)
+{
+    const char* result = 0;
+    switch (name)
+    {
+        case LINKER_OPTION_AS_NEEDED: result = "--as-needed"; break;
+        case LINKER_OPTION_NO_AS_NEEDED: result = "--no-as-needed"; break;
+        case LINKER_OPTION_WHOLE_ARCHIVE: result = "--whole-archive"; break;
+        case LINKER_OPTION_NO_WHOLE_ARCHIVE: result = "--no-whole-archive"; break;
+        case LINKER_OPTION_PUSH_STATE: result = "--push-state"; break;
+        case LINKER_OPTION_POP_STATE: result = "--pop-state"; break;
+        case LINKER_OPTION_START_GROUP: result = "--start-group"; break;
+        case LINKER_OPTION_END_GROUP: result = "--end-group"; break;
+        case LINKER_OPTION_START_LIB: result = "--start-lib"; break;
+        case LINKER_OPTION_END_LIB: result = "--end-lib"; break;
+        case LINKER_OPTION_STATIC: result = "-static"; break;
+        case LINKER_OPTION_BSTATIC:
+        case LINKER_OPTION_DN:
+        case LINKER_OPTION_NON_SHARED: result = "-Bstatic"; break;
+        case LINKER_OPTION_BDYNAMIC:
+        case LINKER_OPTION_DY:
+        case LINKER_OPTION_CALL_SHARED: result = "-Bdynamic"; break;
+        case LINKER_OPTION_UNDEFINED: result = "--undefined"; break;
+        case LINKER_OPTION_FORMAT: result = "--format"; break;
+        default: break;
+    }
+    return result;
+}
+
 static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** argv, Arena* arena)
 {
     *driver = (ForeignDriver){
@@ -1272,10 +1265,10 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         // As the other linkers do (#5841). -r turns both off below: a partial link's sections stay for the last link to merge.
         .merge_strings = true,
         .dedup_unwind = true,
-        .linker = { .path_capacity = (uint32_t)argc + 1 },
         .asked = { .begun = foreign_tick() },
     };
-    char** inputs = argc >= 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, char*, (uint64_t)argc + 2) : 0;
+    // An argument is at most two of the inputs' (--undefined=NAME), and the first is the search's default.
+    char** inputs = argc >= 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, char*, 2 * (uint64_t)argc + 2) : 0;
     bool valid = inputs != 0;
     uint32_t count = 1;
     bool pie = false;
@@ -1290,26 +1283,45 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
     bool dedup_asked = false;
     for (int i = 0; valid && i < argc; i += 1)
     {
-        // GNU ld's getopt_long_only (#5023): -export-dynamic and friends reach here as their -- forms, with the
-        // spelling as given kept for diagnostics.
-        const char* const given = argv[i];
-        const char* argument = linker_options_single_dash(given, arena);
-        // Most of a compiler driver's line: an input's path, -lNAME, -LDIRECTORY and the two words between which it names
-        // its libraries. foreign_arguments reads them; no other option's spelling is compared with them.
-        const bool joined = argument[0] == '-' && (argument[1] == 'l' || argument[1] == 'L') && argument[2] != 0;
-        if (argument[0] != '-' || joined || strcmp(argument, "--as-needed") == 0 || strcmp(argument, "--no-as-needed") == 0)
+        const LinkerOption option = linker_options_read(argc, argv, &i);
+        const LinkerOptionName name = option.name;
+        const char* const argument = option.argument;
+        const char* const value = option.value;
+        const bool short_option = name == LINKER_OPTION_NONE && argument[0] == '-';
+        // Most of a compiler driver's line: an input's path, -lNAME and -LDIRECTORY, which foreign_arguments reads.
+        const bool joined = short_option && (argument[1] == 'l' || argument[1] == 'L') && argument[2] != 0;
+        if (argument[0] != '-' || joined)
         {
             inputs[count] = (char*)argument;
             count += 1;
             continue;
         }
-        const bool foreign_value = strcmp(argument, "-L") == 0 || strcmp(argument, "-l") == 0 || strcmp(argument, "-u") == 0 || strcmp(argument, "--undefined") == 0;
-        const bool output = strcmp(argument, "-o") == 0 || strcmp(argument, "--output") == 0 || foreign_starts_with(argument, "--output=") ||
-                            (foreign_starts_with(argument, "-o") && argument[2] != 0);
-        const bool interpreter = strcmp(argument, "-dynamic-linker") == 0 || strcmp(argument, "--dynamic-linker") == 0 || foreign_starts_with(argument, "--dynamic-linker=");
-        const bool threads = strcmp(argument, "--threads") == 0 || foreign_starts_with(argument, "--threads=");
-        const bool lanes = threads || strcmp(argument, "--lanes") == 0 || foreign_starts_with(argument, "--lanes=");
-        if (linker_options_parse(&driver->linker, argc, argv, &i, arena))
+        const char* const input = foreign_driver_input_option(name);
+        const bool short_input = short_option && (strcmp(argument, "-L") == 0 || strcmp(argument, "-l") == 0 || strcmp(argument, "-u") == 0);
+        const bool short_output = short_option && argument[1] == 'o';
+        const bool short_soname = short_option && argument[1] == 'h';
+        if (linker_options_lacks_value(&option))
+        {
+            fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
+            valid = false;
+        }
+        else if (input != 0 || short_input)
+        {
+            // Read by foreign_arguments, which has the inputs' order.
+            const char* const following = short_input ? linker_options_next(argc, argv, &i) : value;
+            inputs[count] = (char*)(input != 0 ? input : argument);
+            count += 1;
+            if (following != 0)
+            {
+                inputs[count] = (char*)following;
+                count += 1;
+            }
+            // Scoped -static is only an input-search control.
+            state_depth += name == LINKER_OPTION_PUSH_STATE ? 1 : 0;
+            state_depth -= name == LINKER_OPTION_POP_STATE && state_depth != 0 ? 1 : 0;
+            static_link = static_link || (name == LINKER_OPTION_STATIC && state_depth == 0);
+        }
+        else if (linker_options_parse(&driver->linker, &option, argc, argv, &i, arena))
         {
             if (driver->linker.shlib_undefined_given)
             {
@@ -1326,12 +1338,7 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
                 driver->no_undefined = driver->linker.no_undefined;
             }
             valid = driver->linker.error == NULL && !driver->linker.resource;
-            // As with the input array above, a failed initial path-array reservation returns the usage diagnostic.
-            if (!valid && (!driver->linker.resource || driver->linker.paths != NULL))
-            {
-                linker_options_diagnose(&driver->linker, "link-foreign: ");
-            }
-            if (valid && argument[1] == 'R')
+            if (valid && short_option && argument[1] == 'R')
             {
                 // A file there, GNU ld's --just-symbols, would have been refused.
                 struct stat status;
@@ -1339,381 +1346,166 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
                 foreign_ask(&driver->asked, arena, directory, foreign_answer(stat(directory, &status) == 0 ? &status : 0), 0);
             }
         }
-        else if (foreign_value)
+        else if (name == LINKER_OPTION_OUTPUT || short_output || name == LINKER_OPTION_SONAME || short_soname)
         {
-            inputs[count] = (char*)argument;
-            count += 1;
-            if (i + 1 < argc)
-            {
-                i += 1;
-                inputs[count] = argv[i];
-                count += 1;
-            }
-        }
-        else if (output || interpreter || lanes)
-        {
-            const char* equals = strchr(argument, '=');
-            const char* value = output && argument[0] == '-' && argument[1] == 'o' && argument[2] != 0 ? argument + 2 : equals != 0 ? equals + 1 : 0;
-            if (value == 0 && i + 1 < argc)
-            {
-                i += 1;
-                value = argv[i];
-            }
-            valid = value != 0 && value[0] != 0;
-            if (valid && output)
-            {
-                driver->output = foreign_string(value);
-            }
-            else if (valid && interpreter)
-            {
-                driver->interpreter = foreign_string(value);
-            }
-            else if (valid)
-            {
-                uint32_t lane_count = 0;
-                valid = threads ? foreign_driver_threads(value, &lane_count) : foreign_driver_count(value, &lane_count);
-                driver->lanes = threads ? 0 : lane_count;
-                driver->most_lanes = threads ? lane_count : 0;
-            }
+            const char* const file = short_option ? linker_options_short_value(argc, argv, &i, 2) : value;
+            valid = file != 0 && file[0] != 0;
             if (!valid)
             {
-                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", given);
+                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
+            }
+            else if (name == LINKER_OPTION_OUTPUT || short_output)
+            {
+                driver->output = foreign_string(file);
+            }
+            else
+            {
+                driver->soname = foreign_string(file);
             }
         }
-        else if (strcmp(argument, "-r") == 0 || strcmp(argument, "--relocatable") == 0)
+        else if (name == LINKER_OPTION_DYNAMIC_LINKER)
+        {
+            driver->interpreter = foreign_string(value);
+        }
+        else if (name == LINKER_OPTION_LANES || name == LINKER_OPTION_THREADS)
+        {
+            const bool threads = name == LINKER_OPTION_THREADS;
+            uint32_t lane_count = 0;
+            valid = threads ? foreign_driver_threads(value, &lane_count) : foreign_driver_count(value, &lane_count);
+            driver->lanes = threads ? 0 : lane_count;
+            driver->most_lanes = threads ? lane_count : 0;
+            if (!valid)
+            {
+                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
+            }
+        }
+        else if (name == LINKER_OPTION_RELOCATABLE || strcmp(argument, "-r") == 0)
         {
             driver->relink = true;
         }
-        else if (strcmp(argument, "-pie") == 0 || strcmp(argument, "--pie") == 0 || strcmp(argument, "-pic-executable") == 0)
+        else if (name == LINKER_OPTION_PIE || name == LINKER_OPTION_PIC_EXECUTABLE)
         {
             pie = true;
             no_pie = false;
         }
-        else if (strcmp(argument, "-no-pie") == 0 || strcmp(argument, "--no-pie") == 0 || strcmp(argument, "--no-pic-executable") == 0)
+        else if (name == LINKER_OPTION_NO_PIE || name == LINKER_OPTION_NO_PIC_EXECUTABLE)
         {
             // GNU ld's and lld's: the last of -pie and -no-pie counts.
             pie = false;
             no_pie = true;
         }
-        else if (strcmp(argument, "--push-state") == 0 || strcmp(argument, "--pop-state") == 0)
-        {
-            if (strcmp(argument, "--push-state") == 0)
-            {
-                state_depth += 1;
-            }
-            else if (state_depth != 0)
-            {
-                state_depth -= 1;
-            }
-            inputs[count] = (char*)argument;
-            count += 1;
-        }
-        else if (strcmp(argument, "-static") == 0)
-        {
-            static_link = static_link || state_depth == 0;
-            inputs[count] = (char*)argument;
-            count += 1;
-        }
-        else if (strcmp(argument, "-shared") == 0 || strcmp(argument, "-Bshareable") == 0)
+        else if (name == LINKER_OPTION_SHARED || name == LINKER_OPTION_BSHAREABLE)
         {
             shared = true;
         }
-        else if (strcmp(argument, "-soname") == 0 || strcmp(argument, "--soname") == 0 || strcmp(argument, "-h") == 0 ||
-                 foreign_starts_with(argument, "-soname=") || foreign_starts_with(argument, "--soname=") ||
-                 (argument[0] == '-' && argument[1] == 'h' && argument[2] != 0))
-        {
-            const char* equals = strchr(argument, '=');
-            const char* value = argument[1] == 'h' && argument[2] != 0 ? argument + 2 : equals != 0 ? equals + 1 : i + 1 < argc ? argv[++i] : 0;
-            valid = value != 0 && value[0] != 0;
-            driver->soname = valid ? foreign_string(value) : driver->soname;
-            if (!valid)
-            {
-                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", given);
-            }
-        }
-        else if (strcmp(argument, "--export-dynamic") == 0 || strcmp(argument, "-E") == 0)
+        else if (name == LINKER_OPTION_EXPORT_DYNAMIC || strcmp(argument, "-E") == 0)
         {
             driver->export_dynamic = true;
         }
-        else if (strcmp(argument, "--no-export-dynamic") == 0)
+        else if (name == LINKER_OPTION_NO_EXPORT_DYNAMIC)
         {
             // Undoes -E: the last of the two counts (#6365).
             driver->export_dynamic = false;
         }
-        else if (strcmp(argument, "-nostdlib") == 0)
+        else if (name == LINKER_OPTION_NOSTDLIB)
         {
             // No default directories here to skip (#5034): search only the line's -L dirs, as given.
         }
-        else if (strcmp(argument, "--require-defined") == 0 || foreign_starts_with(argument, "--require-defined="))
+        else if (name == LINKER_OPTION_REQUIRE_DEFINED)
         {
-            const char* equals = strchr(argument, '=');
-            const char* value = equals != 0 ? equals + 1 : i + 1 < argc ? argv[++i] : 0;
-            valid = value != 0 && value[0] != 0;
-            if (valid && driver->required_count == driver->required_capacity)
-            {
-                const uint32_t capacity = driver->required_capacity != 0 ? driver->required_capacity * 2 : 16;
-                String8* grown = BUSTER_ARENA_PUSH_ARRAY(arena, String8, capacity);
-                valid = grown != 0;
-                if (valid)
-                {
-                    if (driver->required_count != 0)
-                    {
-                        memcpy(grown, driver->required, (uint64_t)driver->required_count * sizeof(String8));
-                    }
-                    driver->required = grown;
-                    driver->required_capacity = capacity;
-                }
-            }
-            if (valid)
-            {
-                driver->required[driver->required_count++] = foreign_string(value);
-            }
-            if (!valid)
-            {
-                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
-            }
+            driver->linker.resource |= !linker_options_append(&driver->required, &driver->required_count, &driver->required_capacity, foreign_string(value), arena);
+            valid = !driver->linker.resource;
         }
-        else if (strcmp(argument, "--export-dynamic-symbol") == 0 || strcmp(argument, "-export-dynamic-symbol") == 0 ||
-                 foreign_starts_with(argument, "--export-dynamic-symbol=") || foreign_starts_with(argument, "-export-dynamic-symbol="))
+        else if (name == LINKER_OPTION_EXPORT_DYNAMIC_SYMBOL)
         {
             // One named symbol exported as --dynamic-list exports it (#5051; Go's cgo link passes three per link).
-            const char* equals = strchr(argument, '=');
-            const char* value = equals != 0 ? equals + 1 : i + 1 < argc ? argv[++i] : 0;
-            valid = value != 0 && value[0] != 0;
-            if (valid)
-            {
-                valid = foreign_driver_add_dynamic_name(driver, foreign_string(value), arena);
-            }
-            if (!valid)
-            {
-                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
-            }
+            driver->linker.resource |= !foreign_driver_add_dynamic_name(driver, foreign_string(value), arena);
+            valid = !driver->linker.resource;
         }
-        else if (strcmp(argument, "--export-dynamic-symbol-list") == 0 || strcmp(argument, "-export-dynamic-symbol-list") == 0 ||
-                 foreign_starts_with(argument, "--export-dynamic-symbol-list=") || foreign_starts_with(argument, "-export-dynamic-symbol-list="))
+        else if (name == LINKER_OPTION_DYNAMIC_LIST || name == LINKER_OPTION_EXPORT_DYNAMIC_SYMBOL_LIST)
         {
-            const char* equals = strchr(argument, '=');
-            const char* value = equals != 0 ? equals + 1 : i + 1 < argc ? argv[++i] : 0;
-            valid = value != 0 && value[0] != 0;
-            if (valid)
-            {
-                valid = foreign_driver_dynamic_list(driver, value, arena);
-            }
-            if (!valid)
-            {
-                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
-            }
+            valid = foreign_driver_dynamic_list(driver, value, arena);
         }
-        else if (strcmp(argument, "--sysroot") == 0 || foreign_starts_with(argument, "--sysroot="))
+        else if (name == LINKER_OPTION_SYSROOT)
         {
-            const char* equals = strchr(argument, '=');
-            const char* value = equals != 0 ? equals + 1 : i + 1 < argc ? argv[++i] : 0;
-            valid = value != 0 && value[0] != 0;
-            if (valid)
-            {
-                driver->sysroot = foreign_string(value);
-            }
-            else
-            {
-                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", given);
-            }
+            driver->sysroot = foreign_string(value);
         }
-        else if (strcmp(argument, "--print-map") == 0)
+        else if (name == LINKER_OPTION_PRINT_MAP)
         {
             driver->print_map = true;
         }
-        else if (strcmp(argument, "--cref") == 0)
+        else if (name == LINKER_OPTION_CREF)
         {
             driver->cref = true;
         }
-        else if (strcmp(argument, "--trace") == 0 || strcmp(argument, "-t") == 0)
+        else if (name == LINKER_OPTION_TRACE || strcmp(argument, "-t") == 0)
         {
             driver->trace = true;
         }
-        else if (strcmp(argument, "-Map") == 0 || strcmp(argument, "--Map") == 0 || foreign_starts_with(argument, "-Map=") ||
-                 foreign_starts_with(argument, "--Map=") || (argument[0] == '-' && argument[1] == 'M' && argument[2] == 'a' && argument[3] == 'p' &&
-                                                            argument[4] != 0))
+        else if (name == LINKER_OPTION_MAP || (short_option && foreign_starts_with(argument, "-Map")))
         {
-            const char* equals = strchr(argument, '=');
-            const char* value = equals != 0                                    ? equals + 1 :
-                                strcmp(argument, "-Map") == 0 || strcmp(argument, "--Map") == 0 ? (i + 1 < argc ? argv[++i] : 0) :
-                                                                                                 argument + 4;
-            valid = value != 0 && value[0] != 0;
-            if (valid)
-            {
-                driver->map_path = value;
-            }
-            else
-            {
-                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
-            }
+            driver->map_path = short_option ? argument + 4 : value;
         }
-        else if (strcmp(argument, "--version-script") == 0 || foreign_starts_with(argument, "--version-script="))
+        else if (name == LINKER_OPTION_VERSION_SCRIPT)
         {
-            const char* equals = strchr(argument, '=');
-            const char* value = equals != 0 ? equals + 1 : i + 1 < argc ? argv[++i] : 0;
-            valid = value != 0 && value[0] != 0;
-            if (valid)
-            {
-                valid = foreign_driver_version_script(driver, value, arena);
-            }
-            else
-            {
-                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", given);
-            }
+            valid = foreign_driver_version_script(driver, value, arena);
         }
-        else if (strcmp(argument, "--defsym") == 0 || foreign_starts_with(argument, "--defsym="))
+        else if (name == LINKER_OPTION_DEFSYM)
         {
             // --defsym=SYMBOL=VALUE (#5034): foreign_driver_defsym_value's forms.
-            const char* equals = strchr(argument, '=');
-            const char* text = equals != 0 ? equals + 1 : i + 1 < argc ? argv[++i] : 0;
-            const char* split = text != 0 ? strchr(text, '=') : 0;
+            const char* const split = strchr(value, '=');
             ForeignDefsym defsym = { 0 };
-            valid = split != 0 && split != text && foreign_driver_defsym_value(split + 1, &defsym);
+            valid = split != 0 && split != value && foreign_driver_defsym_value(split + 1, &defsym);
             if (valid)
             {
-                defsym.name = (String8){ .pointer = (char*)text, .length = (uint64_t)(split - text) };
+                defsym.name = (String8){ .pointer = (char*)value, .length = (uint64_t)(split - value) };
                 valid = foreign_driver_add_defsym(driver, defsym, arena);
             }
             else
             {
-                fprintf(stderr, "link-foreign: unsupported --defsym '%s': only SYMBOL=NUMBER and SYMBOL=OTHER[+NUMBER] are taken\n", text != NULL ? text : "");
+                fprintf(stderr, "link-foreign: unsupported --defsym '%s': only SYMBOL=NUMBER and SYMBOL=OTHER[+NUMBER] are taken\n", value);
             }
         }
-        else if (strcmp(argument, "--symbol-ordering-file") == 0 || foreign_starts_with(argument, "--symbol-ordering-file="))
+        else if (name == LINKER_OPTION_SYMBOL_ORDERING_FILE)
         {
-            const char* equals = strchr(argument, '=');
-            const char* value = equals != 0 ? equals + 1 : i + 1 < argc ? argv[++i] : 0;
-            valid = value != 0 && value[0] != 0;
-            if (valid)
-            {
-                valid = foreign_driver_symbol_order(driver, value, arena);
-            }
-            else
-            {
-                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
-            }
+            valid = foreign_driver_symbol_order(driver, value, arena);
         }
-        else if (strcmp(argument, "--warn-symbol-ordering") == 0 || strcmp(argument, "--no-warn-symbol-ordering") == 0)
+        else if (name == LINKER_OPTION_WARN_SYMBOL_ORDERING || name == LINKER_OPTION_NO_WARN_SYMBOL_ORDERING)
         {
-            driver->place.quiet_order = strcmp(argument, "--no-warn-symbol-ordering") == 0;
+            driver->place.quiet_order = name == LINKER_OPTION_NO_WARN_SYMBOL_ORDERING;
         }
-        else if (strcmp(argument, "--wrap") == 0 || foreign_starts_with(argument, "--wrap="))
+        else if (name == LINKER_OPTION_WRAP)
         {
             // --wrap=SYM (#5034): collected here, handed to the command once its arguments are read (the
             // resolver renames undefined references to it, foreign_wrap_name).
-            const char* equals = strchr(argument, '=');
-            const char* value = equals != 0 ? equals + 1 : i + 1 < argc ? argv[++i] : 0;
-            valid = value != 0 && value[0] != 0;
-            if (valid && driver->wrap_count == driver->wrap_capacity)
-            {
-                const uint32_t capacity = driver->wrap_capacity != 0 ? driver->wrap_capacity * 2 : 8;
-                String8* grown = BUSTER_ARENA_PUSH_ARRAY(arena, String8, capacity);
-                valid = grown != 0;
-                if (valid)
-                {
-                    if (driver->wrap_count != 0)
-                    {
-                        memcpy(grown, driver->wrap, (uint64_t)driver->wrap_count * sizeof(String8));
-                    }
-                    driver->wrap = grown;
-                    driver->wrap_capacity = capacity;
-                }
-            }
-            if (valid)
-            {
-                driver->wrap[driver->wrap_count++] = (String8){ .pointer = (char*)value, .length = strlen(value) };
-            }
-            else
-            {
-                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
-            }
+            driver->linker.resource |= !linker_options_append(&driver->wrap, &driver->wrap_count, &driver->wrap_capacity, foreign_string(value), arena);
+            valid = !driver->linker.resource;
         }
-        else if (strcmp(argument, "--require-defined") == 0 || foreign_starts_with(argument, "--require-defined="))
-        {
-            const char* equals = strchr(argument, '=');
-            const char* value = equals != 0 ? equals + 1 : i + 1 < argc ? argv[++i] : 0;
-            valid = value != 0 && value[0] != 0;
-            if (valid && driver->require_defined_count == driver->require_defined_capacity)
-            {
-                const uint32_t capacity = driver->require_defined_capacity != 0 ? driver->require_defined_capacity * 2 : 8;
-                String8* grown = BUSTER_ARENA_PUSH_ARRAY(arena, String8, capacity);
-                valid = grown != 0;
-                if (valid)
-                {
-                    if (driver->require_defined_count != 0)
-                    {
-                        memcpy(grown, driver->require_defined, (uint64_t)driver->require_defined_count * sizeof(String8));
-                    }
-                    driver->require_defined = grown;
-                    driver->require_defined_capacity = capacity;
-                }
-            }
-            if (valid)
-            {
-                driver->require_defined[driver->require_defined_count++] = foreign_string(value);
-            }
-            else
-            {
-                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
-            }
-        }
-        else if (strcmp(argument, "-dT") == 0 || strcmp(argument, "--default-script") == 0 || foreign_starts_with(argument, "--default-script=") ||
-                 (argument[0] == '-' && argument[1] == 'd' && argument[2] == 'T' && argument[3] != 0))
+        else if (name == LINKER_OPTION_DEFAULT_SCRIPT || (short_option && foreign_starts_with(argument, "-dT")))
         {
             // -dT/--default-script FILE (#5033): the default script's INSERT placements, not a layout
-            // script (-T above is the layout form; the two spellings stay distinct, as GNU ld keeps them).
-            const char* equals = strchr(argument, '=');
-            const char* value = equals != 0                        ? equals + 1
-                                : argument[1] == 'd' && argument[3] != 0 ? argument + 3
-                                : i + 1 < argc                         ? argv[++i]
-                                                                       : 0;
-            valid = value != 0 && value[0] != 0;
+            // script (-T below is the layout form; the two spellings stay distinct, as GNU ld keeps them).
+            const char* const file = short_option ? linker_options_short_value(argc, argv, &i, 3) : value;
+            valid = file != 0 && file[0] != 0;
             if (valid)
             {
-                valid = foreign_driver_default_script(driver, value, arena);
+                valid = foreign_driver_default_script(driver, file, arena);
             }
             else
             {
                 fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
             }
         }
-        else if (strcmp(argument, "--undefined-version") == 0)
-        {
-            // Accepted without effect (#5034): GNU ld takes it for lld compatibility; undefined version
-            // references are already left to the loader here unless --no-undefined-version asked otherwise.
-        }
-        else if (strcmp(argument, "--ld-generated-unwind-info") == 0 || strcmp(argument, "--no-ld-generated-unwind-info") == 0)
+        else if (name == LINKER_OPTION_LD_GENERATED_UNWIND_INFO || name == LINKER_OPTION_NO_LD_GENERATED_UNWIND_INFO)
         {
             // Accepted without effect: the kernel's compressed-vmlinux link spells it, and this linker
             // generates no unwind info of its own for the flag to suppress or keep.
         }
-        else if (strcmp(argument, "--no-undefined-version") == 0)
+        else if (name == LINKER_OPTION_IMAGE_BASE)
         {
-            // Undefined version needs are refused, with the needed libraries' references (#5034).
-            driver->refuse_shlib_undefined = true;
-        }
-        else if (strcmp(argument, "--dynamic-list") == 0 || foreign_starts_with(argument, "--dynamic-list="))
-        {
-            const char* equals = strchr(argument, '=');
-            const char* value = equals != 0 ? equals + 1 : i + 1 < argc ? argv[++i] : 0;
-            valid = value != 0 && value[0] != 0;
-            if (valid)
-            {
-                valid = foreign_driver_dynamic_list(driver, value, arena);
-            }
-            else
-            {
-                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", given);
-            }
-        }
-        else if (strcmp(argument, "--image-base") == 0 || foreign_starts_with(argument, "--image-base="))
-        {
-            const char* equals = strchr(argument, '=');
-            const char* value = equals != 0 ? equals + 1 : i + 1 < argc ? argv[++i] : 0;
             char* end = 0;
-            const uint64_t parsed = value != 0 ? strtoull(value, &end, 0) : 0;
-            valid = value != 0 && end != value && *end == 0;
+            const uint64_t parsed = strtoull(value, &end, 0);
+            valid = end != value && *end == 0;
             if (valid)
             {
                 driver->image_base = parsed;
@@ -1724,7 +1516,9 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
                 fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
             }
         }
-        else if (foreign_starts_with(argument, "-Ttext") || foreign_starts_with(argument, "-Tdata") || foreign_starts_with(argument, "-Tbss"))
+        else if (name == LINKER_OPTION_TBSS || name == LINKER_OPTION_TDATA || name == LINKER_OPTION_TTEXT_SEGMENT || name == LINKER_OPTION_TRODATA_SEGMENT ||
+                 name == LINKER_OPTION_TLDATA_SEGMENT ||
+                 (short_option && (foreign_starts_with(argument, "-Ttext") || foreign_starts_with(argument, "-Tdata") || foreign_starts_with(argument, "-Tbss"))))
         {
             // -Tdata/-Tbss/-Ttext-segment: the fixed layout packs its segments; a named section's address is a
             // linker script's to give (these spellings refuse by name rather than as an invalid input option,
@@ -1732,87 +1526,72 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             fprintf(stderr, "link-foreign: %s sets a section address, which the fixed layout cannot honour: use --image-base=ADDR to move the image, or --script for named sections\n", argument);
             valid = false;
         }
-        else if (strcmp(argument, "--script") == 0 || strcmp(argument, "-T") == 0 || foreign_starts_with(argument, "--script=") ||
-                 (argument[0] == '-' && argument[1] == 'T' && argument[2] != 0 && strncmp(argument + 2, "text", 4) != 0 &&
-                  strncmp(argument + 2, "data", 4) != 0 && strncmp(argument + 2, "bss", 3) != 0))
+        else if (name == LINKER_OPTION_SCRIPT || (short_option && argument[1] == 'T'))
         {
-            const char* value = NULL;
-            const char* equals = strchr(argument, '=');
-            if (equals != 0)
-            {
-                value = equals + 1;
-            }
-            else if (argument[1] == 'T' && argument[2] != 0)
-            {
-                value = argument + 2;
-            }
-            else if (i + 1 < argc)
-            {
-                value = argv[++i];
-            }
-            valid = value != 0 && value[0] != 0;
+            const char* const file = short_option ? linker_options_short_value(argc, argv, &i, 2) : value;
+            valid = file != 0 && file[0] != 0;
             if (valid)
             {
-                valid = foreign_driver_script(driver, value, arena);
+                valid = foreign_driver_script(driver, file, arena);
             }
             else
             {
-                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", given);
+                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
             }
         }
-        else if (strcmp(argument, "--no-undefined") == 0)
+        else if (name == LINKER_OPTION_NO_UNDEFINED)
         {
             // The own-references check (#5043), not the needed-libraries one below.
             driver->no_undefined = true;
         }
-        else if (strcmp(argument, "--no-allow-shlib-undefined") == 0)
+        else if (name == LINKER_OPTION_NO_ALLOW_SHLIB_UNDEFINED)
         {
             driver->refuse_shlib_undefined = true;
             driver->refuse_shlib_undefined_asked = true;
         }
-        else if (strcmp(argument, "--allow-shlib-undefined") == 0)
+        else if (name == LINKER_OPTION_ALLOW_SHLIB_UNDEFINED)
         {
             driver->refuse_shlib_undefined = false;
             driver->refuse_shlib_undefined_asked = false;
         }
-        else if (strcmp(argument, "--no-dynamic-linker") == 0)
+        else if (name == LINKER_OPTION_NO_DYNAMIC_LINKER)
         {
             // A static PIE's, which has no interpreter whatever this says.
             no_interpreter = true;
         }
-        else if (strcmp(argument, "--startup-applies-irelative") == 0)
+        else if (name == LINKER_OPTION_STARTUP_APPLIES_IRELATIVE)
         {
             driver->startup_irelative = true;
         }
-        else if (strcmp(argument, "--gc-sections") == 0 || strcmp(argument, "--no-gc-sections") == 0)
+        else if (name == LINKER_OPTION_GC_SECTIONS || name == LINKER_OPTION_NO_GC_SECTIONS)
         {
-            driver->gc = strcmp(argument, "--gc-sections") == 0;
+            driver->gc = name == LINKER_OPTION_GC_SECTIONS;
         }
-        else if (strcmp(argument, "--icf=all") == 0 || strcmp(argument, "--icf=none") == 0)
+        else if (name == LINKER_OPTION_ICF && value != 0 && (strcmp(value, "all") == 0 || strcmp(value, "none") == 0))
         {
-            driver->icf = strcmp(argument, "--icf=all") == 0;
+            driver->icf = strcmp(value, "all") == 0;
         }
-        else if (strcmp(argument, "--print-icf-sections") == 0 || strcmp(argument, "--no-print-icf-sections") == 0)
+        else if (name == LINKER_OPTION_PRINT_ICF_SECTIONS || name == LINKER_OPTION_NO_PRINT_ICF_SECTIONS)
         {
-            driver->print_icf = strcmp(argument, "--print-icf-sections") == 0;
+            driver->print_icf = name == LINKER_OPTION_PRINT_ICF_SECTIONS;
         }
-        else if (strcmp(argument, "--merge-strings") == 0 || strcmp(argument, "--no-merge-strings") == 0)
+        else if (name == LINKER_OPTION_MERGE_STRINGS || name == LINKER_OPTION_NO_MERGE_STRINGS)
         {
-            merge_asked = strcmp(argument, "--merge-strings") == 0;
+            merge_asked = name == LINKER_OPTION_MERGE_STRINGS;
             driver->merge_strings = merge_asked;
         }
-        else if (strcmp(argument, "--merge-debug-strings") == 0 || strcmp(argument, "--no-merge-debug-strings") == 0)
+        else if (name == LINKER_OPTION_MERGE_DEBUG_STRINGS || name == LINKER_OPTION_NO_MERGE_DEBUG_STRINGS)
         {
-            driver->concatenate_debug_strings = strcmp(argument, "--no-merge-debug-strings") == 0;
+            driver->concatenate_debug_strings = name == LINKER_OPTION_NO_MERGE_DEBUG_STRINGS;
         }
-        else if (strcmp(argument, "--dedup-unwind") == 0 || strcmp(argument, "--no-dedup-unwind") == 0)
+        else if (name == LINKER_OPTION_DEDUP_UNWIND || name == LINKER_OPTION_NO_DEDUP_UNWIND)
         {
-            dedup_asked = strcmp(argument, "--dedup-unwind") == 0;
+            dedup_asked = name == LINKER_OPTION_DEDUP_UNWIND;
             driver->dedup_unwind = dedup_asked;
         }
-        else if (strcmp(argument, "--incremental") == 0 || strcmp(argument, "--no-incremental") == 0)
+        else if (name == LINKER_OPTION_INCREMENTAL || name == LINKER_OPTION_NO_INCREMENTAL)
         {
-            driver->incremental = strcmp(argument, "--incremental") == 0;
+            driver->incremental = name == LINKER_OPTION_INCREMENTAL;
         }
         else if (strcmp(argument, "-melf_x86_64") == 0 || strcmp(argument, "-melf_i386") == 0)
         {
@@ -1833,54 +1612,43 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
                 driver->elf32 = strcmp(keyword, "elf_i386") == 0;
             }
         }
-        else if (strcmp(argument, "-s") == 0 || strcmp(argument, "--strip-all") == 0)
+        else if (name == LINKER_OPTION_STRIP_ALL || strcmp(argument, "-s") == 0)
         {
             driver->strip_all = true;
         }
-        else if (strcmp(argument, "-S") == 0 || strcmp(argument, "--strip-debug") == 0)
+        else if (name == LINKER_OPTION_STRIP_DEBUG || strcmp(argument, "-S") == 0)
         {
             driver->strip_debug = true;
         }
-        else if (strcmp(argument, "--time") == 0)
+        else if (name == LINKER_OPTION_TIME)
         {
             driver->time = true;
         }
-        else if (strcmp(argument, "-plugin-opt") == 0 || strcmp(argument, "--plugin-opt") == 0 ||
-                 foreign_starts_with(argument, "-plugin-opt=") || foreign_starts_with(argument, "--plugin-opt=") ||
-                 strcmp(argument, "-mllvm") == 0 || strcmp(argument, "--mllvm") == 0 || foreign_starts_with(argument, "-mllvm=") || foreign_starts_with(argument, "--mllvm="))
+        else if (name == LINKER_OPTION_PLUGIN_OPT || name == LINKER_OPTION_MLLVM)
         {
             // GCC's collect2 passes the LTO wrapper's and the linker's options through it, and lld's -mllvm the code
             // generator's (#6365). Without an input that needs the plugin they change nothing, and an input that needs it
             // is refused by name.
-            const char* equals = strchr(argument, '=');
-            const char* value = equals != 0 ? equals + 1 : i + 1 < argc ? argv[++i] : 0;
-            valid = value != 0 && value[0] != 0;
+        }
+        else if (name == LINKER_OPTION_PLUGIN)
+        {
+            valid = foreign_driver_lto_plugin(value);
             if (!valid)
             {
-                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", given);
-            }
-        }
-        else if (strcmp(argument, "-plugin") == 0 || strcmp(argument, "--plugin") == 0 ||
-                 foreign_starts_with(argument, "-plugin=") || foreign_starts_with(argument, "--plugin="))
-        {
-            const char* equals = strchr(argument, '=');
-            const char* value = equals != 0 ? equals + 1 : i + 1 < argc ? argv[++i] : 0;
-            valid = value != 0 && value[0] != 0;
-            if (valid && !foreign_driver_lto_plugin(value))
-            {
-                valid = false;
                 fprintf(stderr, "link-foreign: unsupported plugin: %s (only GCC's liblto_plugin.so or LLVM's LLVMgold.so is taken, "
                                 "and its LTO transformations aren't run)\n",
                         value);
             }
-            else if (!valid)
-            {
-                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", given);
-            }
         }
-        else if (strcmp(argument, "--help") == 0)
+        else if (name == LINKER_OPTION_HELP)
         {
             driver->help = true;
+        }
+        else if (name != LINKER_OPTION_NONE)
+        {
+            // A value that the option doesn't take, or one of BUSTER_LINKER_REFUSED_OPTIONS.
+            fprintf(stderr, "link-foreign: invalid input option: %s\n", argument);
+            valid = false;
         }
         else
         {
@@ -1888,13 +1656,10 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             count += 1;
         }
     }
-    if (valid)
+    valid = valid && linker_options_finish(&driver->linker, arena);
+    if (driver->linker.error != NULL || driver->linker.resource)
     {
-        valid = linker_options_finish(&driver->linker, arena);
-        if (!valid)
-        {
-            linker_options_diagnose(&driver->linker, "link-foreign: ");
-        }
+        linker_options_diagnose(&driver->linker, "link-foreign: ");
     }
     if (driver->linker.entry.pointer != NULL)
     {
