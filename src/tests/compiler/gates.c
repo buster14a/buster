@@ -2466,7 +2466,7 @@ static bool wf_gate_build(const WfGateCfg* cfg)
         av[i][k] = NULL;
     }
 
-    // Build what the selected gates use (#5966). On the vector row, calls adds the two static C drivers to w2.
+    // Build what the selected gates use (#5966). calls and self share the two static C drivers on w3.
     // The comparison on w1 needs both of them too.
     bool alone = false;
     bool want[BUSTER_WF_BUILD_COUNT];

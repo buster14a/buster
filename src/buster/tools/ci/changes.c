@@ -3345,7 +3345,7 @@ static bool changes_main_policy(Text workflow)
         { 14, "      hosted-tools: ${{ needs.prepare-hosted-tools.outputs.artifact-name }}" },
         { 14, "      wavefront-inputs: ${{ needs.prepare-hosted-tools.outputs.wavefront-artifact-name }}" },
         // The gates of m1 and t1 and the campaign of fw1 for AVX2, under the wavefront job's condition for m1 and t1.
-        { 14, "      items: ${{ needs.evidence.outputs.scope == 'plain' && '[\"v3-1\", \"v3-2\"]' || '[\"v3-1\", \"v3-2\", \"v3-3\", \"v3-4\", \"v3-5\"]' }}" },
+        { 14, "      items: ${{ needs.evidence.outputs.scope == 'plain' && '[\"v3-1\", \"v3-2\", \"v3-6\"]' || '[\"v3-1\", \"v3-2\", \"v3-3\", \"v3-4\", \"v3-5\", \"v3-6\"]' }}" },
         { 4, "      wavefront: true" },
     };
     bool seen[sizeof(required) / sizeof(required[0])] = { false };
@@ -3664,8 +3664,8 @@ static void changes_test_main_policy(ChangesTest* test, Text workflow)
         { "\n  hosts:\n", " && github.event_name != 'pull_request' && ", " && github.event_name != 'merge_group' && ", "a merge-queue candidate skips other hosts" },
         { "\n  hosts:\n", " && (github.event_name != 'merge_group' || needs.policy.result == 'success') }}", " }}", "a merge-queue candidate's other hosts bypass the policy" },
         { "\n  hosts:\n", "      wavefront-inputs: ${{ needs.prepare-hosted-tools.outputs.wavefront-artifact-name }}", "      wavefront-inputs: ''", "other hosts without their bundle" },
-        { "\n  hosts:\n", ", \"v3-3\", \"v3-4\", \"v3-5\"]' }}", "]' }}", "a merge-queue candidate without the AVX2 sanitizer items" },
-        { "\n  hosts:\n", ", \"v3-5\"]' }}", "]' }}", "a merge-queue candidate without the AVX2 fuzzer" },
+        { "\n  hosts:\n", ", \"v3-3\", \"v3-4\", \"v3-5\", \"v3-6\"]' }}", ", \"v3-6\"]' }}", "a merge-queue candidate without the AVX2 sanitizer items" },
+        { "\n  hosts:\n", ", \"v3-5\", \"v3-6\"]' }}", ", \"v3-6\"]' }}", "a merge-queue candidate without the AVX2 fuzzer" },
         { "\n  hosts:\n", "needs.evidence.outputs.scope == 'plain' && '[\"v3-1\"", "true && '[\"v3-1\"", "the AVX2 sanitizer items never run" },
         { "  qualification:", "test, wavefront, hosts, fuzz", "test, wavefront, fuzz", "the aggregate does not await other hosts" },
         { "  qualification:", "          HOSTS_RESULT: ${{ needs.hosts.result }}\n", "", "the aggregate ignores other hosts" },
@@ -4401,7 +4401,7 @@ static const char* changes_step_holding(const char* after, const char* name, con
 
 // The AVX-512 jobs' draws (.github/workflows/drawn.yml, #2924): its draws are changes_draw_scaffold's; its first draw
 // has 3 candidates per item, which src/buster/tools/ci/vector-draw.c's table names: the fuzz row's two items fl1
-// and fw1 (#5468), the wavefront row's w1 and w2 (#5966), and the build's regressions' three, each running its shard of build_regression.c's checks by the
+// and fw1 (#5468), the wavefront row's w1 to w3 (#5966), and the build's regressions' three, each running its shard of build_regression.c's checks by the
 // take's count (#4618); and every draw and collector of a job fails fast where its job's workflow did; each job's own
 // steps, between the draw's record and the item's evidence, run only for a candidate that took an item; and its
 // ledgers and verdict are the job's row's. The fuzz row's fl1 item runs the expanded linker fuzzer in one tree for the
@@ -4415,7 +4415,7 @@ static const char* changes_step_holding(const char* after, const char* name, con
 // its
 // planted crash preservation and exact replay. Every run keeps the campaigns' records, a failed one alone the
 // executables.
-// The wavefront row's items (#5466, #5966) run wf_gates' every gate between them, w1 all that w2 doesn't name, for the
+// The wavefront row's items (#5466, #5966) run wf_gates' every gate between them, w1 all that w2 and w3 don't name, for the
 // explicit vector target, without LLVM's static
 // libraries, from its corpora in the row's own offline bundle, and a failed run keeps its working directory.
 #define BUSTER_CHANGES_DRAWN_WORKFLOW ".github/workflows/drawn.yml"
@@ -4423,8 +4423,8 @@ static bool changes_drawn_policy(Text drawn, Text script)
 {
     const char* text = text_terminated(drawn);
     static const char* const required[] = {
-        "\n        candidate: ${{ fromJSON(inputs.configurations == 'wavefront memory thread' && '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]' || (inputs.row == 'regressions' && '[1, 2, 3, 4, 5, 6, 7, 8, 9]' || '[1, 2, 3, 4, 5, 6]')) }}\n",
-        "\n      BUSTER_DRAW_CANDIDATES: ${{ inputs.configurations == 'wavefront memory thread' && '12' || (inputs.row == 'regressions' && '9' || '6') }}\n",
+        "\n        candidate: ${{ fromJSON(inputs.configurations == 'wavefront memory thread' && '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]' || ((inputs.row == 'regressions' || inputs.row == 'wavefront') && '[1, 2, 3, 4, 5, 6, 7, 8, 9]' || '[1, 2, 3, 4, 5, 6]')) }}\n",
+        "\n      BUSTER_DRAW_CANDIDATES: ${{ inputs.configurations == 'wavefront memory thread' && '15' || ((inputs.row == 'regressions' || inputs.row == 'wavefront') && '9' || '6') }}\n",
         "\n  BUSTER_DRAW_CONFIGURATIONS: ${{ inputs.configurations }}\n",
         "\n          TMPDIR=\"$RUNNER_TEMP\" \"$RUNNER_TEMP/build-regression\" --shard \"$BUSTER_SHARD/$BUSTER_VECTOR_SHARDS\"\n",
         "\n                  settings=(BUSTER_HOST_ARCH=vector BUSTER_SANITIZER=address BUSTER_SANITIZER_OPTIMIZATION=3 BUSTER_FUZZ_AVAILABLE=1 BUSTER_LINKER=lld)\n",
@@ -4458,7 +4458,7 @@ static bool changes_drawn_policy(Text drawn, Text script)
         "            every_items[2] = format_alloc(\"%s\", \"r3\");\n"
         "            every_count = 3;\n"
         "        }\n";
-    // The wavefront row's items: w1 and w2 (#5966) alone, or with the MSan and TSan items m1 and t1, as its caller asks
+    // The wavefront row's items: w1 to w3 (#5966) alone, or with the MSan and TSan items m1 and t1, as its caller asks
     // (#5467).
     static const char wavefront_table[] =
         "\n        else if (strcmp(draw_row, \"wavefront\") == 0)\n"
@@ -4481,11 +4481,13 @@ static bool changes_drawn_policy(Text drawn, Text script)
         "                fprintf(stderr, \"vector-draw: the wavefront row has no configurations %s\\n\", draw_configurations);\n"
         "                exit(1);\n"
         "            }\n"
+        "            // The first ones get the faster runners. On a merge-queue candidate w1 takes longest and then w3.\n"
         "            every_items[0] = format_alloc(\"%s\", \"w1\");\n"
-        "            every_items[1] = format_alloc(\"%s\", \"w2\");\n"
-        "            every_items[2] = format_alloc(\"%s\", \"m1\");\n"
-        "            every_items[3] = format_alloc(\"%s\", \"t1\");\n"
-        "            every_count = 4;\n"
+        "            every_items[1] = format_alloc(\"%s\", \"w3\");\n"
+        "            every_items[2] = format_alloc(\"%s\", \"w2\");\n"
+        "            every_items[3] = format_alloc(\"%s\", \"m1\");\n"
+        "            every_items[4] = format_alloc(\"%s\", \"t1\");\n"
+        "            every_count = 5;\n"
         "        }\n";
     valid = valid && strstr(script_text, fuzz_table) != NULL && strstr(script_text, regressions_table) != NULL &&
             strstr(script_text, wavefront_table) != NULL;
@@ -4506,8 +4508,8 @@ static bool changes_drawn_policy(Text drawn, Text script)
     };
     static const char* const wavefront_run[] = {
         "\n        if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION == 'wavefront'\n",
-        "\n              w1) gates=(--except opt,san,calls --keep-tmp) ;;\n              w2)\n                  gates=(--only build,opt,san,calls)\n"
-        "                  if [ \"$GITHUB_EVENT_NAME\" = pull_request ]; then gates=(--only build,opt,san); fi\n                  ;;\n              *) ",
+        "\n              w1) gates=(--except self,san,calls --keep-tmp) ;;\n              w2) gates=(--only build,san) ;;\n              w3)\n                  gates=(--only build,self,calls)\n"
+        "                  if [ \"$GITHUB_EVENT_NAME\" = pull_request ]; then gates=(--only build,self); fi\n                  ;;\n              *) ",
         "\n          \"$RUNNER_TEMP/wf_gates\" \"${gates[@]}\" --arch vector --inputs \"$RUNNER_TEMP/wavefront-inputs\" --clang \"$(command -v clang)\" \\\n",
         "\n            --tmp /dev/shm/wf_gates --require-qemu 2>&1 | tee \"$RUNNER_TEMP/wf_gates.log\"\n",
         NULL,
@@ -4720,13 +4722,13 @@ static void changes_test_drawn_policy(ChangesTest* test, Text drawn, Text script
     } mutants[] = {
         { 0, "&& '[1, 2, 3, 4, 5, 6, 7, 8, 9]' || '[1, 2, 3, 4, 5, 6]')) }}\n", "&& '[1, 2, 3, 4, 5, 6, 7, 8, 9]' || '[1, 2, 3]')) }}\n", "a two-item row drawn with three candidates" },
         { 0, "&& '[1, 2, 3, 4, 5, 6, 7, 8, 9]'", "&& '[1, 2, 3, 4, 5, 6, 7, 8]'", "a draw of fewer than 3 candidates per regressions item" },
-        { 0, "      BUSTER_DRAW_CANDIDATES: ${{ inputs.configurations == 'wavefront memory thread' && '12' || (inputs.row == 'regressions' && '9' || '6') }}\n", "      BUSTER_DRAW_CANDIDATES: '3'\n", "a collector waiting for other candidates than the draw's" },
-        { 0, "inputs.configurations == 'wavefront memory thread' && '12' || (inputs.row == 'regressions' && '9' || '6')", "inputs.configurations == 'wavefront memory thread' && '12' || (inputs.row == 'regressions' && '9' || '5')", "a job's collector waiting for fewer candidates than the draw's" },
+        { 0, "      BUSTER_DRAW_CANDIDATES: ${{ inputs.configurations == 'wavefront memory thread' && '15' || ((inputs.row == 'regressions' || inputs.row == 'wavefront') && '9' || '6') }}\n", "      BUSTER_DRAW_CANDIDATES: '3'\n", "a collector waiting for other candidates than the draw's" },
+        { 0, "inputs.configurations == 'wavefront memory thread' && '15' || ((inputs.row == 'regressions' || inputs.row == 'wavefront') && '9' || '6')", "inputs.configurations == 'wavefront memory thread' && '15' || ((inputs.row == 'regressions' || inputs.row == 'wavefront') && '9' || '5')", "a job's collector waiting for fewer candidates than the draw's" },
         { 1, "            configurations[0] = format_alloc(\"%s\", \"fuzz\");\n            configuration_count = 1;\n            every_items[0] = format_alloc(\"%s\", \"fl1\");\n            every_items[1] = format_alloc(\"%s\", \"fw1\");\n            every_count = 2;\n", "            configurations[0] = format_alloc(\"%s\", \"fuzz\");\n            configuration_count = 1;\n            every_items[0] = format_alloc(\"%s\", \"fl1\");\n            every_count = 1;\n", "the fuzz campaigns drawn as one item again" },
         { 1, "            every_items[0] = format_alloc(\"%s\", \"r1\");\n            every_items[1] = format_alloc(\"%s\", \"r2\");\n            every_items[2] = format_alloc(\"%s\", \"r3\");\n", "            every_items[0] = format_alloc(\"%s\", \"r1\");\n", "the build's regressions drawn as one item again" },
-        { 1, "            every_items[0] = format_alloc(\"%s\", \"w1\");\n            every_items[1] = format_alloc(\"%s\", \"w2\");\n            every_items[2] = format_alloc(\"%s\", \"m1\");\n            every_items[3] = format_alloc(\"%s\", \"t1\");\n            every_count = 4;\n", "            every_items[0] = format_alloc(\"%s\", \"w1\");\n            every_items[1] = format_alloc(\"%s\", \"w2\");\n            every_count = 2;\n", "the wavefront gates without their sanitizer items" },
+        { 1, "            every_items[0] = format_alloc(\"%s\", \"w1\");\n            every_items[1] = format_alloc(\"%s\", \"w3\");\n            every_items[2] = format_alloc(\"%s\", \"w2\");\n            every_items[3] = format_alloc(\"%s\", \"m1\");\n            every_items[4] = format_alloc(\"%s\", \"t1\");\n            every_count = 5;\n", "            every_items[0] = format_alloc(\"%s\", \"w1\");\n            every_items[1] = format_alloc(\"%s\", \"w3\");\n            every_items[2] = format_alloc(\"%s\", \"w2\");\n            every_count = 3;\n", "the wavefront gates without their sanitizer items" },
         { 1, "            else if (strcmp(draw_configurations, \"wavefront memory thread\") == 0)\n            {\n                configurations[0] = format_alloc(\"%s\", \"wavefront\");\n                configurations[1] = format_alloc(\"%s\", \"memory\");\n                configurations[2] = format_alloc(\"%s\", \"thread\");\n                configuration_count = 3;\n            }\n", "            else if (strcmp(draw_configurations, \"wavefront memory thread\") == 0)\n            {\n                configurations[0] = format_alloc(\"%s\", \"wavefront\");\n                configuration_count = 1;\n            }\n", "the wavefront row's sanitizer configurations dropped" },
-        { 0, "inputs.configurations == 'wavefront memory thread' && '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]'", "inputs.configurations == 'wavefront memory thread' && '[1, 2, 3, 4, 5, 6, 7, 8, 9]'", "a draw of fewer than 3 candidates per wavefront item" },
+        { 0, "inputs.configurations == 'wavefront memory thread' && '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]'", "inputs.configurations == 'wavefront memory thread' && '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]'", "a draw of fewer than 3 candidates per wavefront item" },
         { 0, "  BUSTER_DRAW_CONFIGURATIONS: ${{ inputs.configurations }}\n", "", "the wavefront row blind to its caller's configurations" },
         { 0, "if [ \"$BUSTER_DRAW_CONFIGURATION\" != wavefront ]; then settings+=(\"BUSTER_SANITIZER=$BUSTER_DRAW_CONFIGURATION\"); fi", "true", "a wavefront sanitizer item without its sanitizer's settings" },
         { 0, "\"$RUNNER_TEMP/wf_gates\" --only msan,equiv --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only equiv --arch vector", "the MemorySanitizer item running no MSan gate" },
@@ -4742,13 +4744,14 @@ static void changes_test_drawn_policy(ChangesTest* test, Text drawn, Text script
         { 0, "settings=(BUSTER_HOST_ARCH=vector BUSTER_HOSTED_LLVM_LIBRARIES=0)", "settings=(BUSTER_HOST_ARCH=native BUSTER_HOSTED_LLVM_LIBRARIES=0)", "the wavefront gates on the native target" },
         { 0, "--arch vector --inputs", "--inputs", "the wavefront gates for the 9700X's znver5 target" },
         { 0, "\"$RUNNER_TEMP/wf_gates\" \"${gates[@]}\" --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only build,self --arch vector", "the wavefront gates run in part" },
-        { 0, "w1) gates=(--except opt,san,calls --keep-tmp) ;;", "w1) gates=(--except opt,san,calls,rad --keep-tmp) ;;", "a wavefront gate that neither item runs" },
-        { 0, "                  gates=(--only build,opt,san,calls)\n", "                  gates=(--only build,san,calls)\n", "the optimizing compiler's suites that neither item runs" },
-        { 0, "                  gates=(--only build,opt,san,calls)\n", "                  gates=(--only build,opt,san)\n", "generated calls missing from both items" },
-        { 0, "then gates=(--only build,opt,san); fi", "then gates=(--only build,san); fi", "a pull request without the optimizing compiler's suites" },
+        { 0, "w1) gates=(--except self,san,calls --keep-tmp) ;;", "w1) gates=(--except self,san,calls,rad --keep-tmp) ;;", "a wavefront gate that no item runs" },
+        { 0, "w1) gates=(--except self,san,calls --keep-tmp) ;;", "w1) gates=(--except self,opt,san,calls --keep-tmp) ;;", "the optimizing compiler's suites that no item runs" },
+        { 0, "w2) gates=(--only build,san) ;;", "w2) gates=(--only build) ;;", "the sanitized drivers' gate that no item runs" },
+        { 0, "                  gates=(--only build,self,calls)\n", "                  gates=(--only build,self)\n", "generated calls missing from every item" },
+        { 0, "then gates=(--only build,self); fi", "then gates=(--only build); fi", "a pull request without the drivers' own fixtures" },
         { 0, "if [ \"$GITHUB_EVENT_NAME\" = pull_request ]; then gates=", "if [ \"$GITHUB_EVENT_NAME\" != schedule ]; then gates=", "a merge-queue candidate without the generated calls" },
         { 0, "env.BUSTER_VECTOR_ITEM == 'w1' && github.event_name != 'pull_request'\n", "env.BUSTER_VECTOR_ITEM == 'w1' && github.event_name != 'merge_group'\n", "a merge-queue candidate without the Zen 5 vs AVX2 output comparison" },
-        { 0, "w1) gates=(--except opt,san,calls --keep-tmp) ;;", "w1) gates=(--except opt,san --keep-tmp) ;;", "generated calls repeated on the comparison runner" },
+        { 0, "w1) gates=(--except self,san,calls --keep-tmp) ;;", "w1) gates=(--except self,san --keep-tmp) ;;", "generated calls repeated on the comparison runner" },
         { 0, "            --tmp /dev/shm/wf_gates --require-qemu 2>&1 | tee \"$RUNNER_TEMP/wf_gates.log\"\n", "            --tmp /dev/shm/wf_gates 2>&1 | tee \"$RUNNER_TEMP/wf_gates.log\"\n", "the hosted wavefront gates skip a missing QEMU's start check" },
         { 0, "          \"$RUNNER_TEMP/wf_host_isa_test\" --repo . --require-avx512\n", "          \"$RUNNER_TEMP/wf_host_isa_test\" --repo .\n", "the drawn AVX-512 vector-layer test without --require-avx512" },
         { 0, "      - name: Check the AVX2 vector layer against AVX-512 instructions\n", "      - name: Check nothing\n", "the AVX2 vector-layer comparison dropped" },
@@ -4812,7 +4815,7 @@ static void changes_test_drawn_policy(ChangesTest* test, Text drawn, Text script
 }
 
 // Other hosts (.github/workflows/hosts.yml, #6270, #5672): Linux x86-64 AVX2 (v3) wavefront gates on any ubuntu-26.04
-// runner without drawing an AVX-512 machine. Two items (v3-1 and v3-2) split wf_gates' fifteen gates between them,
+// runner without drawing an AVX-512 machine. Three items (v3-1, v3-2 and v3-6) split wf_gates' fifteen gates between them,
 // linked with clang until Host 2 brings buster-ld to v3, and v3-1 also runs wf_host_isa_test's audit, guard pages and
 // AES agreement without requiring AVX-512. The caller adds v3-3 and v3-4, the gates of drawn.yml's m1 and t1, and v3-5,
 // the campaign of its fw1, on merge-queue candidates and the full scope; they run under the same sanitizer policy, probe and audit.
@@ -4842,8 +4845,9 @@ static bool changes_hosts_policy(Text hosts)
     };
     static const char* const run_step[] = {
         "\n        if: matrix.item != 'v3-5'\n",
-        "\n              v3-1) gates=(--except opt,san,cxx) ;;\n              v3-2) gates=(--only build,opt,san,cxx) ;;\n"
-        "              v3-3) gates=(--only msan,equiv) ;;\n              v3-4) gates=(--only tsan,csmith,number,gen) ;;\n              *) ",
+        "\n              v3-1) gates=(--except self,san,calls) ;;\n              v3-2) gates=(--only build,san) ;;\n"
+        "              v3-3) gates=(--only msan,equiv) ;;\n              v3-4) gates=(--only tsan,csmith,number,gen) ;;\n"
+        "              v3-6) gates=(--only build,self,calls) ;;\n              *) ",
         "\n          \"$RUNNER_TEMP/wf_gates\" \"${gates[@]}\" --arch v3 --linker clang --inputs \"$RUNNER_TEMP/wavefront-inputs\" --clang \"$(command -v clang)\" \\\n",
         "\n            --tmp /dev/shm/wf_gates --require-qemu 2>&1 | tee \"$RUNNER_TEMP/wf_gates.log\"\n",
         NULL,
@@ -4935,7 +4939,7 @@ static void changes_test_hosts_policy(ChangesTest* test, Text hosts)
         const char* after;
         const char* name;
     } mutants[] = {
-        { "        item: ${{ fromJSON(inputs.items) }}\n", "        item: [v3-1, v3-2]\n", "hosts.yml blind to its caller's items" },
+        { "        item: ${{ fromJSON(inputs.items) }}\n", "        item: [v3-1, v3-2, v3-6]\n", "hosts.yml blind to its caller's items" },
         { "matrix.item == 'v3-5' && 'address' || ", "", "the AVX2 fuzzer without its detector" },
         { "          runs=10000\n", "          runs=1\n", "the AVX2 fuzz campaign cut short" },
         { "-DBUSTER_WF_CHECK_LABELS=1 ", "", "the AVX2 fuzzer without the label check" },
@@ -4951,10 +4955,11 @@ static void changes_test_hosts_policy(ChangesTest* test, Text hosts)
         { "          \"$RUNNER_TEMP/sanitizers\" probe \"$RUNNER_TEMP/sanitizer-probes\"\n", "", "the AVX2 sanitizer items without their detector's proof" },
         { "          \"$RUNNER_TEMP/sanitizers\" audit \"$RUNNER_TEMP/sanitizer-reports\"\n", "", "the AVX2 sanitizer items without their audit" },
         { "      BUSTER_HOST_ARCH: v3\n", "      BUSTER_HOST_ARCH: vector\n", "other hosts built for vector instead of v3" },
-        { "v3-1) gates=(--except opt,san,cxx) ;;", "v3-1) gates=(--except opt,san,cxx,rad) ;;", "an AVX2 wavefront gate that neither item runs" },
-        { "v3-2) gates=(--only build,opt,san,cxx) ;;", "v3-2) gates=(--only build,san,cxx) ;;", "the AVX2 optimizer gates dropped" },
-        { "v3-1) gates=(--except opt,san,cxx) ;;", "v3-1) gates=(--except opt,san) ;;", "both AVX2 items run the C++ gate" },
-        { "v3-2) gates=(--only build,opt,san,cxx) ;;", "v3-2) gates=(--only build,opt,san) ;;", "neither AVX2 item runs the C++ gate" },
+        { "v3-1) gates=(--except self,san,calls) ;;", "v3-1) gates=(--except self,san,calls,rad) ;;", "an AVX2 wavefront gate that no item runs" },
+        { "v3-1) gates=(--except self,san,calls) ;;", "v3-1) gates=(--except self,opt,san,calls) ;;", "the AVX2 optimizer gates dropped" },
+        { "v3-2) gates=(--only build,san) ;;", "v3-2) gates=(--only build,san,cxx) ;;", "two AVX2 items run the C++ gate" },
+        { "v3-1) gates=(--except self,san,calls) ;;", "v3-1) gates=(--except self,san,calls,cxx) ;;", "no AVX2 item runs the C++ gate" },
+        { "v3-6) gates=(--only build,self,calls) ;;", "v3-6) gates=(--only build,self) ;;", "the AVX2 calls dropped" },
         { "--arch v3 --linker clang --inputs", "--arch vector --linker clang --inputs", "hosts.yml running vector instead of v3" },
         { "--tmp /dev/shm/wf_gates --require-qemu", "--tmp /dev/shm/wf_gates", "hosts.yml skipping missing QEMU" },
         { "\"$RUNNER_TEMP/wf_host_isa_test\" --repo .\n", "\"$RUNNER_TEMP/wf_host_isa_test\" --repo . --require-avx512\n", "hosts.yml requiring AVX-512 on an arbitrary runner" },
