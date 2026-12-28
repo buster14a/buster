@@ -45,10 +45,16 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
 
   - **The comparison with the least time left goes first.** So a sweep of a minute goes between two holds of a linker
     comparison of a hundred minutes. `run.log` says at each turn how long it waited and about how much is left.
-  - **Every fourth turn goes to the one that has stood in line longest,** so a long comparison always gets on.
+  - **Every fourth turn goes to the one that joined the line first,** until that is finished. So the oldest always gets on, and each
+    one is the oldest some day. Until then a long one can go for hours without a turn while shorter ones come.
   - **`exclusive.sh` still grants the machine alone,** one hold at a time. CI and everything else ask there as before, and
     have at most one of these holds in front of them, not one for each comparison.
-  - **A failed hold** pauses for 30 s, and others go meanwhile. A controller that dies, or that somebody stops, keeps nobody.
+  - **A failed hold** pauses for 30 s, and others go meanwhile. A controller that ends, however that happens, keeps nobody, and one
+    that is stopped (`SIGSTOP`) while it waits is passed over after a minute.
+  - **A controller that is stopped during its turn keeps everybody.** If no comparison gets on although the machine is free, look at
+    `cat ~/buster-fast-bench/.wf-line/front`: the turns so far, the last one's time and its process. End that process if its
+    state in `ps -o pid,stat,args -p PROCESS` is `T`, and the next one goes. A hold of its that still runs ends by itself, since
+    `exclusive.sh` has the machine's lock for it.
 
   The line is `~/buster-fast-bench/.wf-line`, with a ticket for each controller and the lock `front`. Leave its files alone: a
   dead controller's ticket is removed by the next one that looks. A `wf_bench` from before the line asks `exclusive.sh` by
@@ -77,8 +83,9 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
   event, begin and end in `CLOCK_MONOTONIC_RAW` nanoseconds on this boot, index and status. A point repeats its
   time. Join on machine, boot, manifest and run, then turn. Keep a missing end or a mismatched key separate.
 
-  - `start` and `end` cover the controller. In each turn `queue` to `admit` is the wait in the line, and
-    `request` to `return` covers the wrapper call. `pause` to `resume` measures the sleep after a failed one.
+  - `start`, `queue`, `admit` (the wait in the line for the first turn) and `end` cover the controller.
+    `request` to `return` covers the wrapper call. `pause` to `resume` is the time to the next turn: in the line, and
+    after a failed call the sleep before it.
     `return` and `pause` carry the call's status. Three consecutive failures still stop the run.
   - `entry` begins the inner command **after** the lock and any settling. Request to entry includes both
     and process startup. A true lock wait needs an independent observation of blocking and acquisition.

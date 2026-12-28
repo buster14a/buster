@@ -5,20 +5,23 @@
 // exclusive.sh grants the machine, for one hold at a time, and everything else that wants it asks there as before.
 //
 // The comparison with the least time left goes first, so a sweep of a minute doesn't wait for a linker comparison of a hundred.
-// Every fourth turn goes to the one that has stood in line longest, so a long one always gets on. Only the first in line asks
-// exclusive.sh, so whoever else waits there has one of these holds before them at most, and not one for each comparison.
+// Every fourth turn goes to the one that joined the line first, until that is finished. So the oldest always gets on, and each one is
+// the oldest some day. That isn't the one that has gone longest without a turn: long ones that share those turns all end later
+// (docs/measurements/wf-bench-line-2026-12-28 in buster-performance). Only the first in line asks exclusive.sh, so whoever else waits there has one of these holds before them at most, and not one for each comparison.
 //
 // The line is a directory. Each controller has a ticket there with its time left, and keeps the ticket's file locked while it lives,
 // so a ticket that can be locked is a dead one's and is removed. `front` is locked by the one whose turn it is, from before it asks
 // for the machine until its hold has ended. The others sleep in that lock and nobody polls. When it's free each looks through the
-// tickets, and only the first keeps it. The kernel gives every lock back when its process ends, however that happens.
+// tickets, and only the first keeps it. The kernel gives every lock back when its process ends, however that happens. A process that
+// is stopped while it has the turn keeps the front, and everybody waits: `front` says which process it is, and ending it frees the line.
+// Its hold, if there is one, goes on to its end under exclusive.sh's lock, which nothing here touches.
 // Layout: the tickets; who is first; joining, waiting for a turn and giving it back; the self-test.
 
 #include <dirent.h>
 #include <sys/file.h>
 
-#define BUSTER_WFL_LONGEST_WAIT 4u                     // every so many turns the one that has waited longest is first
-#define BUSTER_WFL_STUCK_NS UINT64_C(60000000000) // whoever is first and doesn't come for so long loses the turn
+#define BUSTER_WFL_OLDEST 4u // every so many turns the one that joined first is first
+#define BUSTER_WFL_STUCK_NS UINT64_C(60000000000) // whoever is first and doesn't take a free front for so long is passed over
 
 typedef struct WflTicket WflTicket;
 struct WflTicket
@@ -38,12 +41,13 @@ struct WflLine
     int front;
 };
 
-// What `front` says: how many turns there were, and when the last one began or ended.
+// What `front` says: how many turns there were, when the last one began or ended, and whose it is or was.
 typedef struct WflFront WflFront;
 struct WflFront
 {
     unsigned long long turns;
     unsigned long long at;
+    long process;
 };
 
 static void wfl_lock(int file, const char* what)
@@ -96,7 +100,7 @@ static WflFront wfl_read_front(int file)
     const ssize_t length = pread(file, text, sizeof(text) - 1u, 0);
     WflFront front = { 0 };
     text[length > 0 ? length : 0] = '\0';
-    if (sscanf(text, "%llu %llu", &front.turns, &front.at) != 2)
+    if (sscanf(text, "%llu %llu %ld", &front.turns, &front.at, &front.process) != 3)
     {
         front = (WflFront){ 0 };
     }
@@ -106,7 +110,7 @@ static WflFront wfl_read_front(int file)
 static void wfl_write_front(int file, WflFront front)
 {
     char text[64];
-    const int length = snprintf(text, sizeof(text), "%020llu %020llu\n", front.turns, front.at);
+    const int length = snprintf(text, sizeof(text), "%020llu %020llu %010ld\n", front.turns, front.at, (long)getpid());
     if (pwrite(file, text, (size_t)length, 0) != length)
     {
         wfb_corpora_die("can't write whose turn it was: %s", strerror(errno));
@@ -114,15 +118,15 @@ static void wfl_write_front(int file, WflFront front)
 }
 
 // Whether A goes before B. Equal ones go in the order in which they came.
-static bool wfl_before(const WflTicket* a, const WflTicket* b, bool longest_wait)
+static bool wfl_before(const WflTicket* a, const WflTicket* b, bool oldest)
 {
-    return longest_wait || a->left == b->left ? a->joined < b->joined : a->left < b->left;
+    return oldest || a->left == b->left ? a->joined < b->joined : a->left < b->left;
 }
 
 // The name of the ticket that is first at this turn, or an empty one. It removes the tickets of controllers that are gone.
 static const char* wfl_first(const char* directory, unsigned long long turn)
 {
-    const bool longest_wait = turn % BUSTER_WFL_LONGEST_WAIT == BUSTER_WFL_LONGEST_WAIT - 1u;
+    const bool oldest = turn % BUSTER_WFL_OLDEST == BUSTER_WFL_OLDEST - 1u;
     const char* first = "";
     WflTicket best = { 0 };
     DIR* const tickets = opendir(directory);
@@ -139,7 +143,7 @@ static const char* wfl_first(const char* directory, unsigned long long turn)
         {
             (void)unlinkat(dirfd(tickets), entry->d_name, 0);
         }
-        else if (file >= 0 && wfl_read_ticket(file, &ticket) && ticket.waits != 0 && (first[0] == '\0' || wfl_before(&ticket, &best, longest_wait)))
+        else if (file >= 0 && wfl_read_ticket(file, &ticket) && ticket.waits != 0 && (first[0] == '\0' || wfl_before(&ticket, &best, oldest)))
         {
             first = wfb_text("%s", entry->d_name);
             best = ticket;
@@ -193,7 +197,7 @@ static double wfl_wait(const WflLine* line, double left)
         wfl_lock(line->front, "the front of the line");
         const WflFront last = wfl_read_front(line->front);
         const uint64_t now = wfb_now_ns();
-        // Whoever is first sleeps in the same lock and has it in a moment. If it doesn't come, somebody has stopped it.
+        // Whoever is first sleeps in the same lock and has it in a moment. If it doesn't come, somebody has stopped it in its wait.
         mine = strcmp(wfl_first(line->directory, last.turns), line->name) == 0 || now - last.at > BUSTER_WFL_STUCK_NS;
         if (mine)
         {
@@ -250,9 +254,9 @@ static bool wfl_test_order(const char* directory)
     lines[3] = wfl_test_ticket(directory, 40u, 42.0, true);
     lines[4] = wfl_test_ticket(directory, 5u, 1.0, false); // has a turn or pauses
     bool ok = true;
-    for (unsigned long long turn = 0u; turn < 2u * BUSTER_WFL_LONGEST_WAIT; turn += 1u)
+    for (unsigned long long turn = 0u; turn < 2u * BUSTER_WFL_OLDEST; turn += 1u)
     {
-        const uint32_t first = turn % BUSTER_WFL_LONGEST_WAIT == 3u ? 0u : 1u;
+        const uint32_t first = turn % BUSTER_WFL_OLDEST == 3u ? 0u : 1u;
         ok = ok && strcmp(wfl_first(directory, turn), lines[first].name) == 0;
     }
     // One whose process has ended is passed over, and its ticket goes. One that nobody can read is only passed over.
@@ -261,9 +265,13 @@ static bool wfl_test_order(const char* directory)
     ok = ok && strcmp(wfl_first(directory, 0u), lines[3].name) == 0 && access(dead, F_OK) != 0;
     ok = ok && ftruncate(lines[3].ticket, 3) == 0 && strcmp(wfl_first(directory, 0u), lines[2].name) == 0;
     ok = ok && access(wfb_text("%s/%s", directory, lines[3].name), F_OK) == 0;
-    // Longer to go than before: it isn't first any more.
+    // Longer to go than before: it isn't first any more. The oldest has its turns until it's finished, and then the next one is the oldest.
     wfl_write_ticket(&lines[2], 7000.0, true);
-    ok = ok && strcmp(wfl_first(directory, 0u), lines[0].name) == 0;
+    const WflLine young = wfl_test_ticket(directory, 50u, 8000.0, true);
+    ok = ok && strcmp(wfl_first(directory, 0u), lines[0].name) == 0 && strcmp(wfl_first(directory, 3u), lines[0].name) == 0 && strcmp(wfl_first(directory, 7u), lines[0].name) == 0;
+    wfl_write_ticket(&lines[0], 0.0, false);
+    ok = ok && strcmp(wfl_first(directory, 3u), lines[2].name) == 0;
+    wfl_leave(&young);
     ok = ok && fcntl(lines[0].ticket, F_GETFD) == FD_CLOEXEC && fcntl(lines[0].front, F_GETFD) == FD_CLOEXEC;
     close(lines[1].front);
     for (uint32_t i = 0u; i < 5u; i += 1u)
@@ -276,8 +284,8 @@ static bool wfl_test_order(const char* directory)
     return ok && wfl_first(directory, 0u)[0] == '\0';
 }
 
-// A controller that writes its letter at each of its turns, and dies in the middle of the last one if that's asked.
-static pid_t wfl_test_controller(const char* directory, const char* log, char letter, unsigned turns, double seconds, bool dies)
+// A controller that writes its letter at each of its turns, and is stopped in the middle of the last one if that's asked.
+static pid_t wfl_test_controller(const char* directory, const char* log, char letter, unsigned turns, double seconds, bool stops)
 {
     const pid_t child = fork();
     if (child == 0)
@@ -291,9 +299,9 @@ static pid_t wfl_test_controller(const char* directory, const char* log, char le
             (void)wfl_wait(&line, seconds * (turns - turn));
             // Nobody else has a turn now.
             ok = flock(busy, LOCK_EX | LOCK_NB) == 0 && write(file, &letter, 1u) == 1;
-            if (dies && turn + 1u == turns)
+            if (stops && turn + 1u == turns)
             {
-                (void)raise(SIGKILL);
+                (void)raise(SIGSTOP);
             }
             wfl_nap(5u);
             ok = ok && flock(busy, LOCK_UN) == 0;
@@ -328,8 +336,9 @@ static uint32_t wfl_test_count(const char* directory, bool all)
     return count;
 }
 
-// Three controllers with 6, 2 and 3 turns to go, of which the last dies in its third. All wait before the first turn: this process has
-// it. The shortest is first, the one that came first has every fourth turn, and the one that dies keeps nobody.
+// Three controllers with 6, 2 and 3 turns to go, of which the last is stopped in its third. All wait before the first turn: this
+// process has it. The shortest is first and the one that came first has every fourth turn. The one that is stopped has the front, so
+// nobody goes on until the process that `front` names is ended.
 static bool wfl_test_turns(const char* directory, const char* log)
 {
     const WflLine line = wfl_join(directory);
@@ -350,6 +359,16 @@ static bool wfl_test_turns(const char* directory, const char* log)
         ok = ok && children[i] > 0;
     }
     wfl_done(&line, 0.0);
+    int stopped = 0;
+    struct stat before = { 0 };
+    struct stat after = { 0 };
+    ok = ok && waitpid(children[2], &stopped, WUNTRACED) == children[2] && WIFSTOPPED(stopped) && stat(log, &before) == 0;
+    wfl_nap(150u);
+    ok = ok && stat(log, &after) == 0 && before.st_size == 6 && after.st_size == 6 && wfl_read_front(line.front).process == (long)children[2];
+    if (children[2] > 0)
+    {
+        (void)kill(children[2], SIGKILL);
+    }
     wfl_leave(&line);
     for (uint32_t i = 0u; i < 3u; i += 1u)
     {
@@ -357,7 +376,7 @@ static bool wfl_test_turns(const char* directory, const char* log)
         const bool ended = children[i] > 0 && waitpid(children[i], &status, 0) == children[i];
         ok = ok && ended && (i == 2u ? WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL : WIFEXITED(status) && WEXITSTATUS(status) == 0);
     }
-    // This process had turn 0. Turns 3 and 7 are those of the longest wait.
+    // This process had turn 0. Turns 3 and 7 are the oldest's.
     char order[32] = { 0 };
     const int file = open(log, O_RDONLY | O_CLOEXEC);
     ok = ok && file >= 0 && read(file, order, sizeof(order) - 1u) == 11 && strcmp(order, "bbacccaaaaa") == 0;
@@ -368,7 +387,7 @@ static bool wfl_test_turns(const char* directory, const char* log)
     return ok && wfl_first(directory, 0u)[0] == '\0' && wfl_test_count(directory, true) == 0u;
 }
 
-// Someone is first and never comes, since it was stopped. The next one goes once nobody has had a turn for a minute. After its turn
+// Someone is first and never comes, since it was stopped in its wait. The next one goes once nobody has had a turn for a minute. After its turn
 // it's in line again if it has more to do.
 static bool wfl_test_stuck(const char* directory)
 {

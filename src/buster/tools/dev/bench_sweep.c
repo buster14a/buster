@@ -901,6 +901,12 @@ static double wfs_left(const char* directory, const WfsSettings* settings)
     return left;
 }
 
+static void wfs_wait(const WflLine* line, double left)
+{
+    const double waited = wfl_wait(line, left);
+    printf("sweep: its turn after %.1f s in line, with about %.0f s to go\n", waited, left);
+}
+
 static int wfs_run(const char* directory, const char* self, bool clocks)
 {
     const uint64_t start = clocks ? wfb_now_ns() : 0u;
@@ -918,6 +924,13 @@ static int wfs_run(const char* directory, const char* self, bool clocks)
     int failures = 0;
     uint32_t turn = 0u;
     double left = wfs_left(directory, &settings);
+    if (left > 0.0)
+    {
+        const uint64_t queued = wfb_now_ns();
+        wfs_clock(&settings, run, "queue", queued, queued, 0u, 0);
+        wfs_wait(&line, left);
+        wfs_clock(&settings, run, "admit", queued, wfb_now_ns(), 0u, 0);
+    }
     while (failures < 3 && left > 0.0)
     {
         turn += 1u;
@@ -928,20 +941,17 @@ static int wfs_run(const char* directory, const char* self, bool clocks)
             snprintf(option, sizeof(option), "--sweep %016llx.%08x", (unsigned long long)start, turn);
             key = option + strlen("--sweep ");
         }
-        wfs_stamp(&settings, key, "queue", 0);
-        const uint64_t before = key != NULL ? wfb_now_ns() : 0u;
-        printf("sweep: its turn after %.1f s in line, with about %.0f s to go\n", wfl_wait(&line, left), left);
-        wfs_clock(&settings, key, "admit", before, key != NULL ? wfb_now_ns() : 0u, 0u, 0);
         wfs_stamp(&settings, key, "request", 0);
         const int status = wfs_take_hold(directory, self, option);
         wfs_stamp(&settings, key, "return", status);
         failures = status == 0 ? 0 : failures + 1;
         left = wfs_left(directory, &settings);
         wfl_done(&line, status == 0 ? left : 0.0);
-        if (status != 0 && failures < 3 && left > 0.0)
+        if (failures < 3 && left > 0.0)
         {
             wfs_stamp(&settings, key, "pause", status);
-            sleep(pause);
+            sleep(status == 0 ? 0u : pause);
+            wfs_wait(&line, left);
             wfs_stamp(&settings, key, "resume", 0);
         }
     }
@@ -1358,7 +1368,7 @@ static int wfb_self_test_sweep(void)
     ok = ok && ordered && apart && flags_ok;
     (void)wfs_shell("rm -rf '%s'", work);
     printf("wf_bench --self-test: --sweep %s (%zu sets of samples: the arms' order cancels, and those that aren't whole or have another receipt don't count; the order of work, "
-           "with a retest cut short; two bases of one head stay apart; the line for the 9700X: the shortest first, the longest wait every fourth turn, one turn at a time, and controllers that die or stop; %zu per-revision buster-opt flag cases)\n",
+           "with a retest cut short; two bases of one head stay apart; the line for the 9700X: the shortest first, the oldest every fourth turn, one turn at a time, and controllers that end or are stopped; %zu per-revision buster-opt flag cases)\n",
            ok ? "PASS" : "FAIL", sizeof(cases) / sizeof(cases[0]), sizeof(flag_cases) / sizeof(flag_cases[0]));
     return ok ? 0 : 1;
 }
