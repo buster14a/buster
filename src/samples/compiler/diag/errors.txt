@@ -44,7 +44,13 @@ double_for_second_pointer|a floating value and a pointer cannot be converted to 
 long_double_for_pointer_param|a floating value and a pointer cannot be converted to each other||int g(void*, double); int f(long double d) { return g(d, 1.0); }
 complex_for_pointer_param|a floating value and a pointer cannot be converted to each other||int g(int*); int f(_Complex double z) { return g(z); }
 complex_in_pointer|a floating value and a pointer cannot be converted to each other||int f(_Complex double z) { int* p = z; return p != 0; }
-too_many_doubles|too many arguments to function call||int g(int); int h(int*); int f(double d) { return g(1, 2); }
+# h's parameter stands right behind g's in the pool, since both were called: an argument too many isn't checked against it.
+too_many_doubles|too many arguments to function call||int g(int); int h(int*); int b(int* p) { return g(1) + h(p); } int f(double d) { return g(1, d + 1); }
+too_many_doubles_first|too many arguments to function call||int g(int); int h(int*); int b(int* p) { return g(1) + h(p); } int f(double d) { return g(d, d); }
+too_many_complex|too many arguments to function call||int g(int); int h(int*); int b(int* p) { return g(1) + h(p); } int f(_Complex double z) { return g(1, z); }
+too_many_vectors|too many arguments to function call||int g(int); int h(int*); int b(int* p) { return g(1) + h(p); } typedef int V __attribute__((vector_size(16))); int f(V v) { return g(1, v); }
+too_many_structs|too many arguments to function call||int g(int); int h(int*); int b(int* p) { return g(1) + h(p); } struct S { int a; }; int f(struct S s) { return g(1, s); }
+too_many_in_a_call|too many arguments to function call||int g(int); int h(int*); int b(int* p) { return g(1) + h(p); } int f(double d) { return g(g((int)d), ({ d; })); }
 incomplete_param_use|a structure, a union or a vector as the argument for a parameter that is none||struct T; int g(struct T*); int f(struct T* p) { return g(*p); }
 init_struct_in_int|a struct or union value cannot be converted to a scalar type||struct S { int a; }; int f(struct S s) { int a = s; return a; }
 incomplete_local|a variable has an incomplete struct or union type||struct T; int f(void) { struct T t; return 0; }

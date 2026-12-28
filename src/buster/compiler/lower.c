@@ -11831,22 +11831,43 @@ static void wf_goto_pop_cold(WfEngine* eng, uint32_t label_id)
     wf_emit_pop_to_cold(eng, depth);
 }
 
-// The argument AV of a direct call in AREG, where its type isn't a plain integer or pointer. SIG_IDX is the function's binding's: a plain
-// signature's words are at the place that wf_bind_fn_plain_off gives. Without a prototype any type is right. An argument too many may read
-// another function's word here, before wf_call_count_check_cold refuses the call.
+// The binding of the function that a direct call names, one of whose arguments starts at token AT.
 BUSTER_WF_PRESERVE_COLD_OZ
-static void wf_emit_call_arg_coerce_cold(WfEngine* eng, WfVal av, uint32_t arg_idx, uint32_t sig_idx, uint32_t p64_mask, uint8_t areg)
+static WfBind wf_call_bind_of_arg_cold(const WfEngine* eng, uint32_t at)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    uint32_t depth = 1u; // of the brackets that are open in front of q
+    uint32_t q = at;
+    while (depth != 0u && q > 1u)
+    {
+        q -= 1u;
+        const uint8_t k = kinds[q];
+        depth += k == WF_TOK_RPAREN || k == WF_TOK_RBRACKET || k == WF_TOK_RBRACE ? 1u : 0u;
+        depth -= k == WF_TOK_LPAREN || k == WF_TOK_LBRACKET || k == WF_TOK_LBRACE ? 1u : 0u;
+    }
+    return depth == 0u && kinds[q - 1u] == WF_TOK_IDENT ? eng->binds[eng->tile->data[q - 1u]] : 0u;
+}
+
+// The argument AV of a direct call in AREG, where its type isn't a plain integer or pointer. It is number ARG_IDX and starts at token AT.
+// SIG_P64 has the function's signature number and wf_bind_fn_p64_mask. A plain signature's number doesn't tell how many parameters it has,
+// which the binding does: the words behind them are another function's. Without a prototype any type is right.
+BUSTER_WF_PRESERVE_COLD_OZ
+static void wf_emit_call_arg_coerce_cold(WfEngine* eng, WfVal av, uint32_t at, uint32_t arg_idx, uint32_t sig_p64, uint8_t areg)
 {
     const uint32_t aty = wf_ty_strip_bitfield(wf_val_type(av));
-    const uint32_t plain_bit = (uint32_t)(BUSTER_WF_FUNC_PLAIN_SIG_BIT >> 33);
-    const uint32_t word = (sig_idx & (plain_bit - 1u)) + arg_idx;
-    const bool in_plain = (sig_idx & plain_bit) != 0u && word < eng->fn_sig_ext_used;
+    const uint32_t sig_idx = sig_p64 >> 8;
+    const bool other = (aty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT || wf_ty_is_float(aty) ||
+                       wf_ty_is_ldouble(aty) || wf_ty_is_i128(aty);
+    const bool asks = other && (sig_idx & (uint32_t)(BUSTER_WF_FUNC_PLAIN_SIG_BIT >> 33)) != 0u;
+    const WfBind bind = BUSTER_UNLIKELY(asks) ? wf_call_bind_of_arg_cold(eng, at) : 0u;
+    const bool in_plain = wf_bind_sym_kind(bind) == WF_SYM_FUNC && wf_bind_fn_has_plain_sig(bind) && wf_bind_fn_sig(bind) == sig_idx &&
+                          arg_idx < wf_bind_fn_plain_nparams(bind);
     const bool in_full = sig_idx != 0u && sig_idx <= eng->fn_sig_count && arg_idx < eng->fn_sigs[sig_idx].nparams;
     const bool known = in_plain || in_full;
-    const uint32_t declared = in_plain  ? wf_param_word_type(eng, eng->fn_sig_ext_words[word])
+    const uint32_t declared = in_plain  ? wf_param_word_type(eng, eng->fn_sig_ext_words[wf_bind_fn_plain_off(bind) + arg_idx])
                               : in_full ? wf_fn_sig_param_type(eng, &eng->fn_sigs[sig_idx], arg_idx)
                                         : 0u;
-    const bool p_is_64 = (arg_idx < 6u) ? (((p64_mask >> arg_idx) & 1u) != 0u) : (known && wf_ty_size_log2(declared) == 3u);
+    const bool p_is_64 = (arg_idx < 6u) ? (((sig_p64 >> arg_idx) & 1u) != 0u) : (known && wf_ty_size_log2(declared) == 3u);
     const bool need_widen = p_is_64 && wf_ty_size_log2(aty) < 3u;
     const bool is_complex = known && wf_ty_is_complex(eng, aty);
     if (known && wf_ty_is_uncastable_record(eng, aty) && wf_checks_on(eng))
@@ -12889,7 +12910,7 @@ static uint32_t wf_eval_call_multi_cold(
         const bool narrow_a = na < 6u && ((narrow_mask >> na) & 1u) != 0u;
         if (BUSTER_UNLIKELY(rare_t))
         {
-            wf_emit_call_arg_coerce_cold(eng, ar.v, na, sig_idx, p64_mask, WF_REG_RAX);
+            wf_emit_call_arg_coerce_cold(eng, ar.v, before, na, sig_p64, WF_REG_RAX);
             if (narrow_a)
             {
                 wf_call_arg_narrow_cold(eng, sig_idx, na, ar.v, WF_REG_RAX);
@@ -13045,7 +13066,7 @@ static inline __attribute__((always_inline)) uint32_t wf_eval_call_1nl_body(
         const bool rare_t = (aty & ~7u) != 0u && ((aty & BUSTER_WF_TY_PTR_MASK) == 0u || (aty & BUSTER_WF_TY_ARRAY) != 0u);
         if (BUSTER_UNLIKELY(rare_t))
         {
-            wf_emit_call_arg_coerce_cold(eng, ar.v, na, sig_p64 >> 8, p64_mask, areg);
+            wf_emit_call_arg_coerce_cold(eng, ar.v, before, na, sig_p64, areg);
             if (narrow)
             {
                 wf_call_arg_narrow_cold(eng, sig_p64 >> 8, na, ar.v, areg);
