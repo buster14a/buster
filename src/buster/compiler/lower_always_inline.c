@@ -463,7 +463,6 @@ static uint32_t wf_ai_read_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t def_id
             WfFnParamRes pr = {
                 .dst_pids = st->param_ids + st->param_used,
                 .dst_ptys = st->param_types + st->param_used,
-                .may_be_names = true,
             };
             eng->vm_params = false;
             (void)wf_parse_fn_params_cold(eng, base, rp + 2u, ret, &pr);
@@ -741,7 +740,6 @@ static void wf_ai_hide_caller(WfEngine* eng, const WfAlwaysInlineFn* f)
             if (!seen)
             {
                 wf_ai_bind(eng, entry.ident_id, entry.prev, entry.prev_code);
-                wf_note_own_align(eng, wf_object_align_code(eng, entry.ident_id));
             }
         }
     }
@@ -783,7 +781,6 @@ static void wf_ai_names_at(WfEngine* eng, uint32_t from, uint32_t to)
         if (e->held_back >= low && e->held_back < high)
         {
             wf_ai_bind(eng, e->id, to < start ? e->before : e->after, to < start ? e->before_code : e->after_code);
-            wf_note_own_align(eng, to < start ? e->before_align : e->after_align);
         }
     }
 }

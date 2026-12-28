@@ -48,12 +48,6 @@ Part of [the wavefront guide](wavefront.md).
   ([the rules](wavefront-language.md#record-layout-6117-6118-6119)). It holds the sizes, alignments and offsets, initialized
   objects and functions that take and return the types; clang builds the harness from the same header, so each type crosses
   compilers. At every tile target too.
-- `own_align.c` ([#6063](https://github.com/buster14a/buster/issues/6063)): `_Alignof` of objects at file scope and in blocks and of
-  members, packed, under `#pragma pack` and anonymous ones too, whose declarations ask for an alignment, and of expressions that
-  have only their type's. `attr_place.c` ([#6176](https://github.com/buster14a/buster/issues/6176)): attributes behind a
-  declarator's `*`, in its parentheses and in front of later declarators, of objects, members, typedefs, parameters and in
-  `for`, with the size, alignment and place of each and of its neighbours. Both are at every tile target, and `self` builds them
-  with buster-opt too.
 - `bitfield_bounds.c` ([#6006](https://github.com/buster14a/buster/issues/6006)): bit-fields of packed structs and unions
   whose bits lie in one to seven bytes, fewer than their type's unit has. The record may end with them, so the layout marks
   such a field in its type word (`wf_ty_make_narrow_bitfield`: an offset and width pair that no other field has) and both

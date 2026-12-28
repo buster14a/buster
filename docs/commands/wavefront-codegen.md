@@ -31,17 +31,6 @@ same bytes and objects stay the same at every tile target. Its FDE adds `DW_CFA_
 `DW_CFA_def_cfa_expression` `[rbp] + 16` (`wf_eh_mark_realigned`, a pass of its own run only when the unit has such
 a function). A request that is not a power of two or is above 4096 fails, and so does an over-aligned local in a
 variadic function or with over 96 bytes of stack arguments, unless a stack parameter is aligned to as much.
-A local smaller than 16 bytes that asks for 16 has its 8-byte slot moved to a multiple of 16.
-
-`_Alignof` of an object or a member is its own alignment ([#6063](https://github.com/buster14a/buster/issues/6063)), as clang has it:
-the largest that its declarations ask for, larger or smaller than its type's, and for a member no more than its place in the record
-gives it. The typer's record of an expression has it (`WfExprInfo.alignment`). A local's is in its undo entry, in the upper half of
-`prev_next_callee`; a member's request in the first byte of `bf_meta`; and that of a name at file scope in `link_log`. A body that
-is read late sees what was declared before it: `WfRedeclared` and buster-opt's name log have the earlier alignment. An `aligned` on a
-parameter has no effect, so `_Alignof` of the parameter is its type's; clang aligns the parameter, and gcc refuses it.
-
-An attribute behind a declarator's `*`, in its parentheses or in front of a later declarator belongs to that declarator
-([#6176](https://github.com/buster14a/buster/issues/6176)); one among the specifiers belongs to each.
 `src/samples/compiler/values/request_align.c` compares layouts and placements with clang, and `unwind.c`'s
 `uw_aligned` throws and walks through a realigned frame.
 
@@ -307,8 +296,12 @@ name doesn't record `volatile` (#5862).
   `__int128` output of a narrower input, a signed bit-field or a register variable as a tied input, `"=m"` tied to
   another object, alternatives with a tie), an output that reads a register (`"=a"(x)` alone, `"=r"` of a register
   variable), a value its constraint can't hold, and every other constraint letter. A register variable is known by the
-  local's assembler name, which an identifier keeps for the rest of the unit, so a later plain local of that name is
-  refused in those forms too.
+  local's assembler name, which is in the undo entry of its binding (`wf_local_asm_reg_cold`): it ends with the scope,
+  and what shadows the variable has none ([#5903](https://github.com/buster14a/buster/issues/5903)).
+
+**A register variable at file scope**, `register unsigned long sp __asm__("rsp");`, is refused by name
+(`wf_parse_object_label_cold`, [#5901](https://github.com/buster14a/buster/issues/5901)): no code here reads the register. A label
+without `register` names the object's symbol, and a local's label never names a file-scope one's.
 
 `src/samples/compiler/values/syscalls.c` ([#6094](https://github.com/buster14a/buster/issues/6094)) makes system calls with zero
 to six arguments and reads the thread pointer.

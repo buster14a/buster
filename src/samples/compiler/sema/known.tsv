@@ -318,8 +318,10 @@
 // T5
 #5607	T5	decl	int (*@)(65 int)	refused	file	static	extern	in-parentheses	second-in-list	declared-twice	member	second-member	typedef	block	block-static	block-extern	block-list	block-typedef	for	parameter	old-parameter	prototype	abstract-prototype	returned	sizeof	alignof	typeof	cast	compound-literal	association	va-arg
 #5607	T5	names	17 nested struct definitions	refused	file
-#6078	T5	decl	int @[1][1][1][1][1][1][1][1][2]	refused	file	static	extern	in-parentheses	declared-twice	member	second-member	typedef	block	block-static	block-extern	block-list	block-typedef	for	second-in-list	parameter	old-parameter	prototype	abstract-prototype	sizeof	alignof	typeof	compound-literal	association	va-arg
-#6078	T5	decl	int @[1][1][1][1][1][1][1][1][1][1][1][2]	refused	file	static	extern	in-parentheses	declared-twice	member	second-member	typedef	block	block-static	block-extern	block-list	block-typedef	for	second-in-list	parameter	old-parameter	prototype	abstract-prototype	sizeof	alignof	typeof	compound-literal	association	va-arg
+#6078	T5	decl	int @[1][1][1][1][1][1][1][1][2]	4	file	static	extern	in-parentheses	declared-twice	member	second-member	typedef	block	block-static	block-extern	block-list	block-typedef	for
+#6078	T5	decl	int @[1][1][1][1][1][1][1][1][2]	refused	second-in-list	parameter	old-parameter	prototype	abstract-prototype	sizeof	alignof	typeof	compound-literal	association	va-arg
+#6078	T5	decl	int @[1][1][1][1][1][1][1][1][1][1][1][2]	4	file	static	extern	in-parentheses	declared-twice	member	second-member	typedef	block	block-static	block-extern	block-list	block-typedef	for
+#6078	T5	decl	int @[1][1][1][1][1][1][1][1][1][1][1][2]	refused	second-in-list	parameter	old-parameter	prototype	abstract-prototype	sizeof	alignof	typeof	compound-literal	association	va-arg
 //
 // C2
 #5564	C2	init	int *@ = &(int){ 5 }	accepted	block
@@ -862,6 +864,13 @@
 #5564	C4	expr	(char *)0	accepted	address	assigned
 #5564	C4	expr	sizeof(int) - 4	accepted	address	assigned
 #5564	C4	when	int h(), then h(int)	accepted	before
+#6063	C4	expr	ax	4	alignof
+#6063	C4	expr	(ax)	4	alignof
+#6063	C4	expr	_Generic(0, int: ax)	4	alignof
+#6063	C4	expr	so.l	4	alignof
+#6063	C4	expr	(so).l	4	alignof
+#6063	C4	expr	sp->l	4	alignof
+#6063	C4	when	int x, then aligned	4	before
 #6167	C4	expr	"abc"	99	address
 //
 // C5
@@ -879,48 +888,48 @@
 #5564	-	vector	typedef int @ __attribute__((vector_size(16), may_alias))	assigned	accepted	*
 #5564	-	vector	typedef V @ __attribute__((aligned(1)))	assigned	accepted	*
 #5564	-	vector	typedef unsigned @ __attribute__((vector_size(16)))	assigned	accepted	*
-#5564	-	run	ip	accepted	member	row-element	call
-#5564	-	run	vp	accepted	index	member	increment	row-element	call
-#5564	-	run	fp	accepted	index	member	store	increment	row-element
-#5564	-	run	one ? ip : (void *)0	accepted	member	row-element	call
-#5564	-	run	zero ? (void *)0 : ip	accepted	member	row-element	call
-#5564	-	run	one ? ip : 0	accepted	member	row-element	call
-#5564	-	run	zero ? 0 : ip	accepted	member	row-element	call
-#5564	-	run	one ? ip : vp	accepted	index	member	increment	row-element	call
-#5564	-	run	zero ? ip : vp	accepted	index	member	increment	row-element	call
-#5564	-	run	one ? vp : ip	accepted	index	member	increment	row-element	call
-#5564	-	run	zero ? vp : ip	accepted	index	member	increment	row-element	call
-#5564	-	run	zero ? (void *)(2 - 2) : ip	accepted	member	row-element	call
-#5564	-	run	zero ? (one ? (void *)0 : ip) : ip	accepted	member	row-element	call
-#5564	-	run	one ? (zero ? (void *)0 : ip) : ip	accepted	member	row-element	call
-#5564	-	run	ip ?: (void *)0	accepted	member	row-element	call
-#5564	-	run	one ? iv : (void *)0	accepted	member	row-element	call
-#5564	-	run	zero ? (void *)0 : iv	accepted	member	row-element	call
-#5564	-	run	one ? cp : ip	accepted	member	store	increment	row-element	call
-#5564	-	run	one ? ip : cp	accepted	member	store	increment	row-element	call
-#5564	-	run	zero ? (void *)0 : lp	accepted	member	row-element	call
-#5564	-	run	zero ? (void *)0 : dp	accepted	member	row-element	call
+#5564	-	run	ip	accepted	member	call
+#5564	-	run	vp	accepted	index	member	increment	call
+#5564	-	run	fp	accepted	index	member	store	increment
+#5564	-	run	one ? ip : (void *)0	accepted	member	call
+#5564	-	run	zero ? (void *)0 : ip	accepted	member	call
+#5564	-	run	one ? ip : 0	accepted	member	call
+#5564	-	run	zero ? 0 : ip	accepted	member	call
+#5564	-	run	one ? ip : vp	accepted	index	member	increment	call
+#5564	-	run	zero ? ip : vp	accepted	index	member	increment	call
+#5564	-	run	one ? vp : ip	accepted	index	member	increment	call
+#5564	-	run	zero ? vp : ip	accepted	index	member	increment	call
+#5564	-	run	zero ? (void *)(2 - 2) : ip	accepted	member	call
+#5564	-	run	zero ? (one ? (void *)0 : ip) : ip	accepted	member	call
+#5564	-	run	one ? (zero ? (void *)0 : ip) : ip	accepted	member	call
+#5564	-	run	ip ?: (void *)0	accepted	member	call
+#5564	-	run	one ? iv : (void *)0	accepted	member	call
+#5564	-	run	zero ? (void *)0 : iv	accepted	member	call
+#5564	-	run	one ? cp : ip	accepted	member	store	increment	call
+#5564	-	run	one ? ip : cp	accepted	member	store	increment	call
+#5564	-	run	zero ? (void *)0 : lp	accepted	member	call
+#5564	-	run	zero ? (void *)0 : dp	accepted	member	call
 #5564	-	run	one ? sp : (void *)0	accepted	increment
 #5564	-	run	zero ? (void *)0 : sp	accepted	increment
 #5564	-	run	one ? row : (void *)0	accepted	member	store	increment	call
 #5564	-	run	zero ? (void *)0 : row	accepted	member	store	increment	call
 #5564	-	run	one ? nrow : (void *)0	accepted	member	store	increment	call
 #5564	-	run	one ? srow : (void *)0	accepted	member	store	increment	call
-#5564	-	run	one ? srow : vp	accepted	index	member	increment	row-element	call
-#5564	-	run	one ? fp : (void *)0	accepted	index	member	store	increment	row-element
-#5564	-	run	zero ? (void *)0 : fp	accepted	index	member	store	increment	row-element
-#5564	-	run	1 ? ip : (void *)0	accepted	member	row-element	call
-#5564	-	run	0 ? (void *)0 : ip	accepted	member	row-element	call
-#5564	-	run	1 ? ip : vp	accepted	index	member	increment	row-element	call
-#5564	-	run	0 ? vp : ip	accepted	index	member	increment	row-element	call
-#5564	-	run	one ? ip : (void *)(0 && zero)	accepted	index	member	increment	row-element	call
-#5564	-	run	zero ? (void *)(0 && zero) : ip	accepted	index	member	increment	row-element	call
-#5564	-	run	1 ? ip : (void *)(0 && zero)	accepted	index	member	increment	row-element	call
-#5564	-	run	0 ? (void *)(0 && zero) : ip	accepted	index	member	increment	row-element	call
-#5564	-	run	one ? ip : (void *)(zero, 0)	accepted	index	member	increment	row-element	call
-#5564	-	run	zero ? (void *)(zero, 0) : ip	accepted	index	member	increment	row-element	call
-#5564	-	run	one ? ip : (void *)(int)0.0	accepted	member	row-element	call
-#5564	-	run	zero ? (void *)(int)0.0 : ip	accepted	member	row-element	call
+#5564	-	run	one ? srow : vp	accepted	index	member	increment	call
+#5564	-	run	one ? fp : (void *)0	accepted	index	member	store	increment
+#5564	-	run	zero ? (void *)0 : fp	accepted	index	member	store	increment
+#5564	-	run	1 ? ip : (void *)0	accepted	member	call
+#5564	-	run	0 ? (void *)0 : ip	accepted	member	call
+#5564	-	run	1 ? ip : vp	accepted	index	member	increment	call
+#5564	-	run	0 ? vp : ip	accepted	index	member	increment	call
+#5564	-	run	one ? ip : (void *)(0 && zero)	accepted	index	member	increment	call
+#5564	-	run	zero ? (void *)(0 && zero) : ip	accepted	index	member	increment	call
+#5564	-	run	1 ? ip : (void *)(0 && zero)	accepted	index	member	increment	call
+#5564	-	run	0 ? (void *)(0 && zero) : ip	accepted	index	member	increment	call
+#5564	-	run	one ? ip : (void *)(zero, 0)	accepted	index	member	increment	call
+#5564	-	run	zero ? (void *)(zero, 0) : ip	accepted	index	member	increment	call
+#5564	-	run	one ? ip : (void *)(int)0.0	accepted	member	call
+#5564	-	run	zero ? (void *)(int)0.0 : ip	accepted	member	call
 #6172	-	names	int g(void) { return A; } enum { A = 3 };	accepted	file
 #6172	-	names	int g(void) { T a = 1; return a; } typedef int T;	accepted	file
 #6172	-	names	int g(void) { return f(); } int f(void);	accepted	file

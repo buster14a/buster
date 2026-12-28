@@ -83,6 +83,16 @@ struct EqFunction
     bool local; // static
 };
 
+// The bytes of an object of data, by its symbol.
+typedef struct EqExtent EqExtent;
+struct EqExtent
+{
+    uint64_t start;
+    uint64_t end;
+    uint32_t section;
+    bool sized; // if not, END is where the next one starts
+};
+
 typedef struct EqObject EqObject;
 struct EqObject
 {
@@ -93,6 +103,7 @@ struct EqObject
     uint32_t* by_name;     // the functions' numbers
     uint32_t* data;        // the symbols of data, by section and address
     uint32_t* by_short;    // and by eq_short_name
+    EqExtent* extents;     // of all data, labels of the compiler's own (.L) included, by section and address
     uint8_t* settled;      // of our symbols: 1 or 2 if nothing can change its first value (eq_settle)
     uint32_t* labels;      // the instructions whose address the code or data have, by address
     uint32_t* signatures;  // of the call at each instruction of clang's: 1 more than its number, UINT32_MAX if there is none
@@ -101,6 +112,7 @@ struct EqObject
     uint32_t rel_count;
     uint32_t function_count;
     uint32_t data_count;
+    uint32_t extent_count;
     uint32_t outside; // functions that aren't in .text
 };
 
@@ -114,7 +126,7 @@ struct EqThing
     uint32_t section[2]; // 0 if its bytes there aren't known
     uint32_t sym;        // of a static local of clang's
     uint32_t length;
-    char kind; // 'n' a name, 's' a static object of clang's, 'l' a constant's bytes, 'u' a place in one object
+    char kind; // 'n' a name, 's' a static object of clang's, 'l' a constant's bytes, 'c' one of ours whose size isn't known, 'u' a place in one object
 };
 
 typedef struct EqEvent EqEvent;
@@ -353,7 +365,7 @@ static uint32_t eq_thing(EqRun* run, char kind, const char* key, uint32_t length
     while (i < run->thing_count && !found)
     {
         const EqThing* const t = &run->things[i];
-        found = t->kind == kind && t->length == length && (t->key == key || (kind != 'u' && memcmp(t->key, key, length) == 0));
+        found = t->kind == kind && t->length == length && (t->key == key || (kind != 'u' && kind != 'c' && memcmp(t->key, key, length) == 0));
         i += found ? 0u : 1u;
     }
     if (i == BUSTER_EQ_THING_CAP)
@@ -482,30 +494,50 @@ static uint32_t eq_data_by_short_name(const EqObject* ob, const char* name, uint
     return count == 1u ? ob->by_short[at] : 0u;
 }
 
-// The constant bytes of a section from AT on that a reference may mean: the rest of an entry where the linker may fold entries of one
-// size, as clang's vectors and its tables for ?: are; a string with its zero, which is as wide as a character; or 16 bytes.
+// How many bytes a constant without a name has from AT of its SECTION on, or 0 if nothing says so. Then it may not be taken for one with the
+// same first bytes: a zero ends a string literal only where the section has nothing but strings. What does say so are a symbol with a size, as
+// clang's object has them for all constants but its pools (-Wa,-L), an entry of a section whose entries the linker may fold, a string's zero,
+// which is as wide as its characters, and for a pool the label behind it.
 static uint32_t eq_literal_length(const EqObject* ob, uint32_t section, uint64_t at)
 {
     const Elf64_Shdr* const sh = &ob->o.sections[section];
     const uint64_t left = sh->sh_size - at;
-    const uint8_t* const from = ob->o.file + sh->sh_offset + at;
-    const uint64_t unit = (sh->sh_flags & SHF_MERGE) != 0u && sh->sh_entsize != 0u ? sh->sh_entsize : 1u;
-    uint64_t length = left < 16u ? left : 16u;
-    if (unit != 1u && (sh->sh_flags & SHF_STRINGS) == 0u)
+    const uint64_t unit = (sh->sh_flags & SHF_MERGE) != 0u ? sh->sh_entsize : 0u;
+    uint32_t lo = 0u;
+    uint32_t hi = ob->extent_count;
+    while (lo < hi)
+    {
+        const uint32_t mid = lo + (hi - lo) / 2u;
+        const EqExtent* const e = &ob->extents[mid];
+        const bool before = e->section < section || (e->section == section && e->start <= at);
+        lo = before ? mid + 1u : lo;
+        hi = before ? hi : mid;
+    }
+    const EqExtent* const e = lo != 0u ? &ob->extents[lo - 1u] : NULL;
+    const bool covered = e != NULL && e->section == section && at < e->end;
+    uint64_t length = 0u;
+    if (covered && e->sized)
+    {
+        length = e->end - at;
+    }
+    else if (unit != 0u && (sh->sh_flags & SHF_STRINGS) == 0u)
     {
         length = unit - at % unit;
     }
-    else
+    else if (unit != 0u)
     {
         static const uint8_t zeros[4];
-        bool ends = false;
-        for (uint64_t end = unit; end <= left && unit <= sizeof(zeros) && !ends; end += unit)
+        const uint8_t* const from = ob->o.file + sh->sh_offset + at;
+        for (uint64_t end = unit; end <= left && unit <= sizeof(zeros) && length == 0u; end += unit)
         {
-            ends = memcmp(from + end - unit, zeros, unit) == 0;
-            length = ends ? end : length;
+            length = memcmp(from + end - unit, zeros, unit) == 0 ? end : 0u;
         }
     }
-    return (uint32_t)(length < left ? length : left);
+    else if (covered)
+    {
+        length = e->end - at;
+    }
+    return length <= left ? (uint32_t)length : 0u;
 }
 
 static uint32_t eq_rel_at(const EqObject* ob, uint32_t section, uint64_t offset)
@@ -635,7 +667,7 @@ static bool eq_is_same_target(const EqObject* a, const EqRel* ra, const EqObject
         const uint8_t* const y = eq_section_data(b, rb->into, eq_target_place(b, rb), length);
         uint32_t others = 0u; // of clang's objects by the name that ours has here
         (void)(rb->cover != 0u ? eq_find_short_name(a, nb, lb, &others) : 0u);
-        same = others == 0u && eq_is_constant_section(a, ra->into) && x != NULL && y != NULL && memcmp(x, y, length) == 0;
+        same = others == 0u && length != 0u && eq_is_constant_section(a, ra->into) && x != NULL && y != NULL && memcmp(x, y, length) == 0;
     }
     return same;
 }
@@ -759,23 +791,33 @@ static uint64_t eq_inside_constant(const EqRun* run, uint32_t section, uint64_t 
 }
 
 // Whether the addresses A and B are of constants with the same bytes up to the end of the string there: C doesn't say whether
-// equal string literals are one object.
+// equal string literals are one object. If one's size isn't known, the other's counts for both.
 static bool eq_same_literal(const EqRun* run, uint64_t a, uint64_t b)
 {
     const uint64_t c[2] = { a, b };
-    const uint8_t* data[2] = { NULL, NULL };
-    uint64_t left[2] = { 0u, 0u };
+    const EqThing* things[2] = { NULL, NULL };
+    uint64_t at[2] = { 0u, 0u };
+    uint64_t left[2] = { 0u, 0u }; // 0 if that isn't known
+    bool constants = true;
     for (uint32_t i = 0u; i < 2u; i += 1u)
     {
         const uint64_t thing = (c[i] - BUSTER_EQ_THINGS) >> BUSTER_EQ_THING_SHIFT;
         const EqThing* const t = &run->things[c[i] >= BUSTER_EQ_THINGS && thing < run->thing_count ? thing : 0u];
-        const uint64_t at = c[i] & ((UINT64_C(1) << BUSTER_EQ_THING_SHIFT) - 1u);
-        const uint32_t side = t->section[0] != 0u ? 0u : 1u;
-        const bool literal = c[i] >= BUSTER_EQ_THINGS && thing < run->thing_count && t->kind == 'l' && at < t->length;
-        data[i] = literal ? eq_section_data(run->object[side], t->section[side], t->at[side] + at, t->length - at) : NULL;
-        left[i] = literal ? t->length - at : 0u;
+        at[i] = c[i] & ((UINT64_C(1) << BUSTER_EQ_THING_SHIFT) - 1u);
+        things[i] = t;
+        left[i] = t->kind == 'l' && at[i] < t->length ? t->length - at[i] : 0u;
+        constants = constants && c[i] >= BUSTER_EQ_THINGS && thing < run->thing_count && (left[i] != 0u || t->kind == 'c');
     }
-    return data[0] != NULL && data[1] != NULL && left[0] == left[1] && data[0][left[0] - 1u] == 0u && memcmp(data[0], data[1], left[0]) == 0;
+    const uint64_t bytes = left[0] != 0u ? left[0] : left[1];
+    bool same = constants && bytes != 0u && (left[1] == 0u || left[1] == bytes);
+    if (same)
+    {
+        const uint32_t side[2] = { things[0]->section[0] != 0u ? 0u : 1u, things[1]->section[0] != 0u ? 0u : 1u };
+        const uint8_t* const x = eq_section_data(run->object[side[0]], things[0]->section[side[0]], things[0]->at[side[0]] + at[0], bytes);
+        const uint8_t* const y = eq_section_data(run->object[side[1]], things[1]->section[side[1]], things[1]->at[side[1]] + at[1], bytes);
+        same = x != NULL && y != NULL && x[bytes - 1u] == 0u && memcmp(x, y, bytes) == 0;
+    }
+    return same;
 }
 
 // The number of the instruction at AT of .text, or UINT32_MAX.
@@ -1094,7 +1136,13 @@ static uint64_t eq_link(EqRun* run, EqState* s, uint32_t sym, uint32_t into, int
         uint32_t t = side == 1u ? eq_match_constant(run, into, (uint64_t)at) : UINT32_MAX;
         if (t == UINT32_MAX)
         {
-            t = eq_thing(run, 'l', (const char*)eq_section_data(ob, into, (uint64_t)at, 1u), eq_literal_length(ob, into, (uint64_t)at));
+            // Ours that isn't any of clang's stands for itself, if its size isn't known.
+            const uint32_t length = eq_literal_length(ob, into, (uint64_t)at);
+            t = eq_thing(run, length != 0u ? 'l' : 'c', (const char*)eq_section_data(ob, into, (uint64_t)at, 1u), length != 0u ? length : 1u);
+            if (length == 0u && side == 0u)
+            {
+                eq_undecided(s, "a constant whose size isn't known");
+            }
         }
         run->things[t].section[side] = into;
         run->things[t].at[side] = (uint64_t)at;

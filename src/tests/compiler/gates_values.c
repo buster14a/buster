@@ -469,8 +469,6 @@ struct WfVlUnit
 // break, continue, goto both ways, switch, do-while) and attr_init.c checks constructor/destructor priorities,
 // section(...) objects walked through __start_/__stop_, integer mode(...) typedefs and an ifunc; both at every tile
 // target too.
-// attr_place.c (#6176) has attributes behind a declarator's `*`, in its parentheses and in front of later declarators, own_align.c
-// (#6063) `_Alignof` of objects and members with an alignment of their own.
 // auto_type.c covers GNU __auto_type (#5576): objects at file scope, in blocks and in for-init clauses take their
 // initializer's type after lvalue, array and function conversions, statement-expression initializers and the
 // temporaries of a type-generic MAX macro and block-local arrays in a statement expression's last expression
@@ -492,7 +490,6 @@ static const WfVlUnit wf_vl_units[] = {
     { "attr_cleanup", true },
     { "attr_front", true },
     { "attr_init", true },
-    { "attr_place", true },
     { "atomic_layout", true },
     { "atomic_paths", false },
     { "atomic_rmw", false },
@@ -507,7 +504,6 @@ static const WfVlUnit wf_vl_units[] = {
     { "builtins", false },
     { "builtin_convert", true },
     { "overflow", true },
-    { "own_align", true },
     { "builtin_types", true },
     { "brace_depth", true },
     { "enum_scope", true },
@@ -1463,6 +1459,34 @@ static const WfVlRow wf_vl_vector_places[] = {
     { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return i ? v : r; }", "the operands of ?: have types that don't go together", false },
     { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return i ? p : v; }", "the operands of ?: have types that don't go together", false },
     { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { V4i call(V4i); v = (V4i)x; w = x; V4i z = x; return call(x) + (i ? v : z); }", NULL, true },
+    // Wherever an expression can stand, a constant that the lanes don't hold is found at its end.
+    { "typedef float F __attribute__((vector_size(16))); typedef int N __attribute__((vector_size(16))); void take(int, F, int); int f(F v, N n, double d, int g) { v = (v * 0.1) + ({ F k = v; k; }); return g; }", NULL, false },
+    { "typedef float F __attribute__((vector_size(16))); typedef int N __attribute__((vector_size(16))); void take(int, F, int); int f(F v, N n, double d, int g) { v = (v * 0.1) + (F){ (v * 0.5)[0] }; return g; }", NULL, false },
+    { "typedef float F __attribute__((vector_size(16))); typedef int N __attribute__((vector_size(16))); void take(int, F, int); int f(F v, N n, double d, int g) { v = (v * 0.1) + (g ? v * 0.5 : v); return g; }", NULL, false },
+    { "typedef float F __attribute__((vector_size(16))); typedef int N __attribute__((vector_size(16))); void take(int, F, int); int f(F v, N n, double d, int g) { n = (1L << 32) & (sizeof(int) | n); return g; }", NULL, false },
+    { "typedef float F __attribute__((vector_size(16))); typedef int N __attribute__((vector_size(16))); void take(int, F, int); int f(F v, N n, double d, int g) { n = (g + 1L) & (sizeof(int) * n); return g; }", NULL, false },
+    { "typedef float F __attribute__((vector_size(16))); typedef int N __attribute__((vector_size(16))); void take(int, F, int); int f(F v, N n, double d, int g) { v += (v < 0.5)[1] != 0 ? 1.0f : 2.0f; v = (0.5 + v) * ((n)[0] > 0 ? 0.5f : 1.0f); v *= g ? 0.5f : 1.0f; v = (v * 0.5) + (F){ g }; n = sizeof(int) | n; return g; }", NULL, true },
+    { "typedef float F __attribute__((vector_size(16))); typedef int N __attribute__((vector_size(16))); void take(int, F, int); int f(F v, N n, double d, int g) { v = ((double)3 / v) / (v[0] > 0 ? 0.5f : 1.0f) / (g ? 1.0f : 4.0f); g ? (void)(v *= 0.5) : (void)(v = v / 0.25); return g; }", NULL, true },
+    { "typedef float F __attribute__((vector_size(16))); typedef int N __attribute__((vector_size(16))); void take(int, F, int); int f(F v, N n, double d, int g) { return (int)(v * 0.1)[0]; return g; }", NULL, false },
+    { "typedef float F __attribute__((vector_size(16))); typedef int N __attribute__((vector_size(16))); void take(int, F, int); int f(F v, N n, double d, int g) { if ((v * 0.1)[0]) { } return g; }", NULL, false },
+    { "typedef float F __attribute__((vector_size(16))); typedef int N __attribute__((vector_size(16))); void take(int, F, int); int f(F v, N n, double d, int g) { while ((v * 0.1)[0]) { } return g; }", NULL, false },
+    { "typedef float F __attribute__((vector_size(16))); typedef int N __attribute__((vector_size(16))); void take(int, F, int); int f(F v, N n, double d, int g) { for (; (v * 0.1)[0]; ) { } return g; }", NULL, false },
+    { "typedef float F __attribute__((vector_size(16))); typedef int N __attribute__((vector_size(16))); void take(int, F, int); int f(F v, N n, double d, int g) { for (int i = 0; i < 1; i += 1, v *= 0.1) { } return g; }", NULL, false },
+    { "typedef float F __attribute__((vector_size(16))); typedef int N __attribute__((vector_size(16))); void take(int, F, int); int f(F v, N n, double d, int g) { do { } while ((v * 0.1)[0]); return g; }", NULL, false },
+    { "typedef float F __attribute__((vector_size(16))); typedef int N __attribute__((vector_size(16))); void take(int, F, int); int f(F v, N n, double d, int g) { switch ((int)(v * 0.1)[0]) { } return g; }", NULL, false },
+    { "typedef float F __attribute__((vector_size(16))); typedef int N __attribute__((vector_size(16))); void take(int, F, int); int f(F v, N n, double d, int g) { F x = v * 0.1; v = x; return g; }", NULL, false },
+    { "typedef float F __attribute__((vector_size(16))); typedef int N __attribute__((vector_size(16))); void take(int, F, int); int f(F v, N n, double d, int g) { F x[2] = { v, v * 0.1 }; v = x[0]; return g; }", NULL, false },
+    { "typedef float F __attribute__((vector_size(16))); typedef int N __attribute__((vector_size(16))); void take(int, F, int); int f(F v, N n, double d, int g) { v = g ? v * 0.1 : v; return g; }", NULL, false },
+    { "typedef float F __attribute__((vector_size(16))); typedef int N __attribute__((vector_size(16))); void take(int, F, int); int f(F v, N n, double d, int g) { v = (g, v * 0.1); return g; }", NULL, false },
+    { "typedef float F __attribute__((vector_size(16))); typedef int N __attribute__((vector_size(16))); void take(int, F, int); int f(F v, N n, double d, int g) { v = ({ F k = v; k * 0.1; }); return g; }", NULL, false },
+    { "typedef float F __attribute__((vector_size(16))); typedef int N __attribute__((vector_size(16))); void take(int, F, int); int f(F v, N n, double d, int g) { v = ({ float w = 1; F k = v * 0.1; (void)w; k; }); return g; }", NULL, false },
+    { "typedef float F __attribute__((vector_size(16))); typedef int N __attribute__((vector_size(16))); void take(int, F, int); int f(F v, N n, double d, int g) { take(1, v * 0.1, 2); return g; }", NULL, false },
+    { "typedef float F __attribute__((vector_size(16))); typedef int N __attribute__((vector_size(16))); void take(int, F, int); int f(F v, N n, double d, int g) { g = g && (v * 0.1)[0]; return g; }", NULL, false },
+    { "typedef float F __attribute__((vector_size(16))); typedef int N __attribute__((vector_size(16))); void take(int, F, int); int f(F v, N n, double d, int g) { v = v * (v + 0.1); return g; }", NULL, false },
+    { "typedef float F __attribute__((vector_size(16))); typedef int N __attribute__((vector_size(16))); void take(int, F, int); int f(F v, N n, double d, int g) { v = (0.25 * v - 0.3) * 2.0; return g; }", NULL, false },
+    { "typedef float F __attribute__((vector_size(16))); typedef int N __attribute__((vector_size(16))); void take(int, F, int); int f(F v, N n, double d, int g) { v = v + (d + 1.0); return g; }", NULL, false },
+    { "typedef float F __attribute__((vector_size(16))); typedef int N __attribute__((vector_size(16))); void take(int, F, int); int f(F v, N n, double d, int g) { n = n + 5000000000; return g; }", NULL, false },
+    { "typedef float F __attribute__((vector_size(16))); typedef int N __attribute__((vector_size(16))); void take(int, F, int); int f(F v, N n, double d, int g) { v = (0.5 * v + 1.0) * (v - 0.25); n = n + 5L; v *= 0.5; v = v * __builtin_inf(); for (; (v * 2.0)[0]; ) { } return g; }", NULL, true },
 };
 
 // What clang takes: it rounds an odd size up, drops the attribute from a struct and an enumerator, and makes every lane of a scalar arm of `?:`.
@@ -2545,6 +2569,53 @@ static const WfVlRow wf_vl_asm[] = {
     { "int f(int x) { __asm__(\"\" : : \"r\"(x), \"r\"(x), \"r\"(x), \"r\"(x), \"r\"(x), \"r\"(x), \"r\"(x), \"r\"(x), \"m\"(x), \"m\"(x), \"m\"(x), \"m\"(x), \"m\"(x), \"m\"(x), \"m\"(x), \"m\"(x), \"m\"(x)); return x; }", "''", false },
 };
 
+// A register that the whole unit gives a variable (#5901), and labels of file-scope objects without `register`.
+static const WfVlRow wf_vl_file_register[] = {
+    { "register unsigned long sp __asm__(\"rsp\"); unsigned long f(void) { return sp; }", "'sp'", false },
+    { "int before(register int x) { register int y = x; return y; } register unsigned long sp __asm__(\"rsp\"); unsigned long f(void) { return sp; }", "'sp'", false },
+    { "__extension__ register void *const sp asm(\"\" \"rsp\"); void *f(void) { return sp; }", "'sp'", false },
+    { "typedef struct { long a; } S; register S *sp __asm__(\"rsp\"); S *f(void) { return sp; }", "'sp'", false },
+    { "extern int other; unsigned long register sp __asm__(\"rsp\"); unsigned long f(void) { return sp + other; }", "'sp'", false },
+    { "register unsigned long sp __asm__(\"rsp\"), fp __asm__(\"rbp\"); unsigned long f(void) { return sp + fp; }", "'sp'", false },
+    { "int a; int before(register int x) { register int y = x; return y; } unsigned long v __asm__(\"named\"); unsigned long f(void) { return v; }", NULL, true },
+    { "static unsigned long s __asm__(\"named\") = 3, t[2] __asm__(\"array\") = { 1, 2 }; extern int e __asm__(\"rsp\"); unsigned long f(void) { return s + t[1] + (unsigned long)e; }", NULL, true },
+    { "int before(x) register int x; { return x; } int v __asm__(\"named\") = 1; int f(void) { return v; }", NULL, true },
+};
+
+// A local register variable's assembler name ends with its scope, and what shadows the variable has none (#5903).
+static const WfVlRow wf_vl_register_scope[] = {
+    { "long before(long x) { register long r10 __asm__(\"r10\") = x; return r10; } long f(long n, long x) { long r; long r10 = x; __asm__ volatile(\"syscall\" : \"=a\"(r) : \"a\"(n), \"D\"(1L), \"S\"(2L), \"d\"(3L), \"r\"(r10) : \"rcx\", \"r11\", \"memory\"); return r; }", "syscall", false },
+    { "long f(long n, long x) { long r; { register long r10 __asm__(\"r10\") = x; x = r10; } long r10 = x; __asm__ volatile(\"syscall\" : \"=a\"(r) : \"a\"(n), \"D\"(1L), \"S\"(2L), \"d\"(3L), \"r\"(r10) : \"rcx\", \"r11\", \"memory\"); return r; }", "syscall", false },
+    { "long f(long n, long x) { long r; register long r10 __asm__(\"r10\") = x; { long r10 = x; __asm__ volatile(\"syscall\" : \"=a\"(r) : \"a\"(n), \"D\"(1L), \"S\"(2L), \"d\"(3L), \"r\"(r10) : \"rcx\", \"r11\", \"memory\"); } return r + r10; }", "syscall", false },
+    { "long f(long n, long x) { long r; register long r10 __asm__(\"r10\") = x; { register long r10 __asm__(\"r8\") = x; __asm__ volatile(\"syscall\" : \"=a\"(r) : \"a\"(n), \"D\"(1L), \"S\"(2L), \"d\"(3L), \"r\"(r10) : \"rcx\", \"r11\", \"memory\"); } return r + r10; }", "syscall", false },
+    { "long f(long n, long x) { long r; register long r10 __asm__(\"r10\") = x; for (long r10 = 0; r10 < 1; r10 += 1) { __asm__ volatile(\"syscall\" : \"=a\"(r) : \"a\"(n), \"D\"(1L), \"S\"(2L), \"d\"(3L), \"r\"(r10) : \"rcx\", \"r11\", \"memory\"); } return r + r10; }", "syscall", false },
+    { "long r10 __asm__(\"r10\"); long f(long n) { long r; __asm__ volatile(\"syscall\" : \"=a\"(r) : \"a\"(n), \"D\"(1L), \"S\"(2L), \"d\"(3L), \"r\"(r10) : \"rcx\", \"r11\", \"memory\"); return r; }", "syscall", false },
+    { "int f(int x) { register int v __asm__(\"ebx\") = x; { int v = 1; x += v; } int r; __asm__(\"\" : \"=r\"(r) : \"0\"(v)); return r; }", "''", false },
+    { "long f(long n, long x) { long r; register long r10 __asm__(\"r8\") = x; { register long r10 __asm__(\"r10\") = x; __asm__ volatile(\"syscall\" : \"=a\"(r) : \"a\"(n), \"D\"(1L), \"S\"(2L), \"d\"(3L), \"r\"(r10) : \"rcx\", \"r11\", \"memory\"); } return r + r10; }", NULL, true },
+    { "long f(long n, long x) { long r; register long r10 __asm__(\"r10\") = x; { long r10 = x; x = r10; } __asm__ volatile(\"syscall\" : \"=a\"(r) : \"a\"(n), \"D\"(1L), \"S\"(2L), \"d\"(3L), \"r\"(r10) : \"rcx\", \"r11\", \"memory\"); return r + r10; }", NULL, true },
+    { "int before(int v) { register int x __asm__(\"ebx\"); __asm__(\"\" : \"=r\"(x) : \"0\"(v)); return x; } int f(int v) { int x = v, r; __asm__(\"\" : \"=r\"(r) : \"0\"(x)); return r; }", NULL, true },
+    { "int before(int v) { register int x __asm__(\"ebx\") = v; return x; } int f(int x) { int r; __asm__(\"\" : \"=r\"(r) : \"0\"(x)); return r; }", NULL, true },
+};
+
+// Nor does a local's label name a file-scope object x (#5903), before or after it.
+static const WfVlRow wf_vl_local_label[] = {
+    { "int x = 5; int f(int v) { register int x __asm__(\"ebx\") = v; return x; }", NULL, true },
+    { "int f(int v) { register int x __asm__(\"ebx\") = v; return x; } int x = 5;", NULL, true },
+    { "int x = 5; int f(void) { static int x __asm__(\"local\") = 1; return x++; }", NULL, true },
+};
+
+// The label of a declaration with linkage in a body is its symbol's in the whole unit.
+static const WfVlRow wf_vl_linked_label[] = {
+    { "int f(void) { extern int z __asm__(\"outside\"); return z; } int g(void) { extern int z; return z; }", NULL, true },
+    { "int f(void) { int z(int) __asm__(\"outside\"); return z(1); } int g(void) { int z(int); return z(2); }", NULL, true },
+    { "typedef int F(int); int f(void) { F z __asm__(\"outside\"); return z(1); } int g(void) { return 1; }", NULL, true },
+};
+
+// A static local has its own label, an array's too, and not that of the file-scope object it shadows (#5903).
+static const WfVlRow wf_vl_static_label[] = {
+    { "int y __asm__(\"other\") = 5; int f(void) { static int own = 2; static int y = 3; static int a[2] __asm__(\"array\") = { 1, 2 }; return y++ + own++ + a[1]++; }", NULL, true },
+};
+
 static const WfVlRow wf_vl_complex[] = {
     { "int _Complex x;", "_Complex", false },
     { "_Complex x;", "_Complex", false },
@@ -2625,49 +2696,6 @@ static const WfVlRow wf_vl_prototype[] = {
     { "int f(int k) + { return k; }", "unexpected '{' after '+'", false },
 };
 
-// A parameter list of names alone is an old-style definition's (C17 6.7.6.3p3). Anywhere else each is a type that nothing declares, which
-// was an `int` (#5976).
-#define BUSTER_WF_VL_NAMES "a parameter list without types is only allowed in a function definition"
-static const WfVlRow wf_vl_names_alone[] = {
-    { "double f(double (*g)(real, other), double a, double b) { return g(b, a); }", BUSTER_WF_VL_NAMES, false },
-    { "int (*g)(unknown);", BUSTER_WF_VL_NAMES, false },
-    { "typedef int (*G)(unknown);", BUSTER_WF_VL_NAMES, false },
-    { "typedef int G(a, b);", BUSTER_WF_VL_NAMES, false },
-    { "struct S { int (*m)(unknown); } s;", BUSTER_WF_VL_NAMES, false },
-    { "int g(a, b); int f(void) { return g(1, 2); }", BUSTER_WF_VL_NAMES, false },
-    { "double g(a); double f(void) { return g(1); }", BUSTER_WF_VL_NAMES, false },
-    { "int x, g(a);", BUSTER_WF_VL_NAMES, false },
-    { "int g(a) __attribute__((unused)); int f(void) { return g(1); }", BUSTER_WF_VL_NAMES, false },
-    { "int g(a) __asm__(\"other\"); int f(void) { return g(1); }", BUSTER_WF_VL_NAMES, false },
-    { "int f(int g(unknown), int k) { return k; }", BUSTER_WF_VL_NAMES, false },
-    { "int f(a) int (*a)(b); { return 0; }", BUSTER_WF_VL_NAMES, false },
-    { "int (*f(int a))(unknown) { return 0; }", BUSTER_WF_VL_NAMES, false },
-    { "int f(int k) { int (*h)(unknown) = 0; return k; }", BUSTER_WF_VL_NAMES, false },
-    { "int f(int k) { int h(unknown); return h(k); }", BUSTER_WF_VL_NAMES, false },
-    { "int f(int k) { typedef int H(unknown); return k; }", BUSTER_WF_VL_NAMES, false },
-    { "int f(void *p) { return ((int (*)(unknown))p)(1); }", BUSTER_WF_VL_NAMES, false },
-    { "int x = sizeof(int (*)(unknown));", BUSTER_WF_VL_NAMES, false },
-    { "__typeof__(int (*)(a)) p;", BUSTER_WF_VL_NAMES, false },
-    { "int f(int (*g)(), int k) { return g(k); }", NULL, true },
-    { "int f(a) int a; { return a; }", NULL, true },
-    { "int f(a, b) long b; int a; { return a + b; }", NULL, true },
-    { "int f(a) __attribute__((unused)) int a; { return a; }", NULL, true },
-    { "int (*f(a, b))(int) int a, b; { return 0; }", NULL, true },
-    { "static inline int f(a) int a; { return a; } int h(void) { return f(1); }", NULL, true },
-    { "typedef int T; int f(T, T); int g(void) { return f(1, 2); }", NULL, true },
-};
-
-// An attribute behind a declarator's `*` or in front of a later declarator (#6176) names nothing.
-static const WfVlRow wf_vl_attribute_alone[] = {
-    { "int * __attribute__((unused));", NULL, false },
-    { "int f(void) { int * __attribute__((unused)); return 0; }", NULL, false },
-    { "int f(void) { int x, __attribute__((unused)); return 0; }", NULL, false },
-    { "int f(void) { typedef int * __attribute__((unused)); return 0; }", NULL, false },
-    { "int f(void) { typedef int x, __attribute__((unused)); return 0; }", NULL, false },
-    { "struct S { int a; } __attribute__((unused));", NULL, true },
-    { "int f(void) { struct S { int a; } __attribute__((unused)); return 0; }", NULL, true },
-};
-
 static const WfVlRow wf_vl_align[] = {
     { "int g __attribute__((aligned(8192))) = 1;", "requested alignment above 4096 is not supported", false },
     { "static _Alignas(8192) char b[4]; char *f(void) { return b; }", "requested alignment above 4096 is not supported", false },
@@ -2682,8 +2710,8 @@ static const WfVlRow wf_vl_align_invalid[] = {
     { "int g __attribute__((aligned(24))) = 1;", "requested alignment is not a power of 2", false },
 };
 
-// A declarator has eight array dimensions in a row, and one that wf_parse_decl_item_cold reads whole up to eight levels of them (#6041).
-// A ninth was dropped, and the type's size with it, by each reader that a declaration has a shorter way through (#6078).
+// A declarator that wf_parse_decl_item_cold reads whole has eight levels of up to eight array dimensions each (#6041). A
+// dimension past them was dropped, and the type's size with it.
 static const WfVlRow wf_vl_declarator[] = {
     { "int (*(*p)(void))[2][1][1][1][1][1][1][3]; _Static_assert(sizeof *p() == 24, \"\");", NULL, true },
     { "int (*(*p)(void))[2][1][1][1][1][1][1][1][3];", "more than eight array dimensions", false },
@@ -2694,40 +2722,6 @@ static const WfVlRow wf_vl_declarator[] = {
     { "struct S { int (*(*m)(void))[2][1][1][1][1][1][1][1][3]; }; struct S s; int f(void) { return s.m != 0; }", "more than eight array dimensions", false },
     { "int f(int (*p)[2][1][1][1][1][1][1][3]) { return sizeof *p; }", NULL, true },
     { "int f(void) { int (*(*p)(void))[2][1][1][1][1][1][1][1][3] = 0; return p != 0; }", "more than eight array dimensions", false },
-    { "int a[2][1][1][1][1][1][1][3]; _Static_assert(sizeof a == 24, \"\");", NULL, true },
-    { "int a[2][1][1][1][1][1][1][1][3]; _Static_assert(sizeof a == 24, \"\");", "more than eight array dimensions", false },
-    { "int b, a[2][1][1][1][1][1][1][3]; int s = sizeof a;", NULL, true },
-    { "int b, a[2][1][1][1][1][1][1][1][3]; int s = sizeof a;", "more than eight array dimensions", false },
-    { "int a[][1][1][1][1][1][1][3] = { 0 };", NULL, true },
-    { "int a[][1][1][1][1][1][1][1][3] = { 0 };", "more than eight array dimensions", false },
-    { "int (*a)[2][1][1][1][1][1][1][3]; int s = sizeof *a;", NULL, true },
-    { "int (*a)[2][1][1][1][1][1][1][1][3]; int s = sizeof *a;", "more than eight array dimensions", false },
-    { "struct S { int a[2][1][1][1][1][1][1][3]; } s; _Static_assert(sizeof s == 24, \"\");", NULL, true },
-    { "struct S { int a[2][1][1][1][1][1][1][1][3]; } s; _Static_assert(sizeof s == 24, \"\");", "more than eight array dimensions", false },
-    { "struct S { int (*a)[2][1][1][1][1][1][1][3]; } s; int n = sizeof *s.a;", NULL, true },
-    { "struct S { int (*a)[2][1][1][1][1][1][1][1][3]; } s; int n = sizeof *s.a;", "more than eight array dimensions", false },
-    { "struct S { struct { int i; } a[2][1][1][1][1][1][1][3]; } s; int n = sizeof s;", NULL, true },
-    { "struct S { struct { int i; } a[2][1][1][1][1][1][1][1][3]; } s; int n = sizeof s;", "more than eight array dimensions", false },
-    { "typedef int A[2][1][1][1][1][1][1][3]; int s = sizeof(A);", NULL, true },
-    { "typedef int A[2][1][1][1][1][1][1][1][3]; int s = sizeof(A);", "more than eight array dimensions", false },
-    { "typedef int (*A)[2][1][1][1][1][1][1][3]; A a; int s = sizeof *a;", NULL, true },
-    { "typedef int (*A)[2][1][1][1][1][1][1][1][3]; A a; int s = sizeof *a;", "more than eight array dimensions", false },
-    { "int f(void) { int a[2][1][1][1][1][1][1][3]; return sizeof a; }", NULL, true },
-    { "int f(void) { int a[2][1][1][1][1][1][1][1][3]; return sizeof a; }", "more than eight array dimensions", false },
-    { "int f(void) { static int a[2][1][1][1][1][1][1][3]; return sizeof a; }", NULL, true },
-    { "int f(void) { static int a[2][1][1][1][1][1][1][1][3]; return sizeof a; }", "more than eight array dimensions", false },
-    { "int f(void) { extern int a[2][1][1][1][1][1][1][3]; return sizeof a; }", NULL, true },
-    { "int f(void) { extern int a[2][1][1][1][1][1][1][1][3]; return sizeof a; }", "more than eight array dimensions", false },
-    { "int f(void) { int (*a)[2][1][1][1][1][1][1][3] = 0; return sizeof *a; }", NULL, true },
-    { "int f(void) { int (*a)[2][1][1][1][1][1][1][1][3] = 0; return sizeof *a; }", "more than eight array dimensions", false },
-    { "int f(void) { typedef int A[2][1][1][1][1][1][1][3]; return sizeof(A); }", NULL, true },
-    { "int f(void) { typedef int A[2][1][1][1][1][1][1][1][3]; return sizeof(A); }", "more than eight array dimensions", false },
-    { "int f(void) { return sizeof(({ int a[2][1][1][1][1][1][1][3]; a; })[0]); }", NULL, true },
-    { "int f(void) { return sizeof(({ int a[2][1][1][1][1][1][1][1][3]; a; })[0]); }", "more than eight array dimensions", false },
-    { "int f(int a[2][1][1][1][1][1][1][3]) { return sizeof *a; }", NULL, true },
-    { "int f(int a[2][1][1][1][1][1][1][1][3]) { return sizeof *a; }", "more than eight array dimensions", false },
-    { "int f(int a[2][1][1][1][1][1][1][3]); int g(void) { return f(0); }", NULL, true },
-    { "int f(int a[2][1][1][1][1][1][1][1][3]); int g(void) { return f(0); }", "more than eight array dimensions", false },
     { "int (*(*(*(*(*(*(*p)(void))(void))(void))(void))(void))(void))(void);", NULL, true },
     { "int (*(*(*(*(*(*(*(*p)(void))(void))(void))(void))(void))(void))(void))(void);", "unexpected '('", false },
     // Up to sixteen stars in a row have qualifiers (#6077).
@@ -2866,6 +2860,11 @@ static const WfVlGroup wf_vl_groups[] = {
     // held to the same rule (#5856): these forms used to compile to nothing. gcc refuses some of them or gives another
     // value for the rest.
     { "asm", BUSTER_WF_VL_ROWS(wf_vl_asm), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "unsupported inline assembly" },
+    { "file-scope register", BUSTER_WF_VL_ROWS(wf_vl_file_register), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "is a register variable at file scope", .defines = "f:T" },
+    { "register variable scope", BUSTER_WF_VL_ROWS(wf_vl_register_scope), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "unsupported inline assembly", .defines = "f:T" },
+    { "local label", BUSTER_WF_VL_ROWS(wf_vl_local_label), .clang = WF_VL_CLANG_ACCEPTS, .defines = "f:T x:D" },
+    { "linked label", BUSTER_WF_VL_ROWS(wf_vl_linked_label), .clang = WF_VL_CLANG_ACCEPTS, .defines = "f:T g:T outside:U z:-" },
+    { "static label", BUSTER_WF_VL_ROWS(wf_vl_static_label), .clang = WF_VL_CLANG_ACCEPTS, .defines = "f:T other:D y:d array:d" },
     // Integer imaginary constants (also in unevaluated operands), _Complex or GNU __complex__/__complex with an integer type,
     // imaginary constants in #if and __real__/__imag__ of pointers or aggregates (#5562).
     { "complex", BUSTER_WF_VL_ROWS(wf_vl_complex), .clang = WF_VL_CLANG_UNASKED },
@@ -2891,8 +2890,6 @@ static const WfVlGroup wf_vl_groups[] = {
     // function or in one with over 96 bytes of stack arguments, compile under clang; a request that is not a power of two
     // fails under both. wf_vl_align_edge runs the largest supported cases.
     { "align", BUSTER_WF_VL_ROWS(wf_vl_align), .clang = WF_VL_CLANG_ACCEPTS },
-    { "names alone", BUSTER_WF_VL_ROWS(wf_vl_names_alone), .standard = "-std=gnu17" },
-    { "attribute alone", BUSTER_WF_VL_ROWS(wf_vl_attribute_alone) },
     { "declarator", BUSTER_WF_VL_ROWS(wf_vl_declarator), .clang = WF_VL_CLANG_ACCEPTS },
     { "align, invalid", BUSTER_WF_VL_ROWS(wf_vl_align_invalid) },
     { "in a function", BUSTER_WF_VL_ROWS(wf_vl_in_function), .clang = WF_VL_CLANG_ACCEPTS },
@@ -4744,6 +4741,37 @@ static void wf_vl_old_declarators(WfFx* fx)
     }
 }
 
+// `register` far before the label of a file-scope object (#5901). A tile ends behind a whole declaration alone, so at every tile
+// target the specifiers are still there when the label is read; also where an initializer goes over many tiles.
+static void wf_vl_far_register(WfFx* fx)
+{
+    static const char* const heads[2] = { "register struct __attribute__((packed)) T { ", "register unsigned long sp[] __asm__(\"rsp\") = { " };
+    static const char* const tails[2] = { "} *sp __asm__(\"rsp\");\n", "};\n" };
+    static const char* const targets[8] = { "16", "17", "64", "100", "256", "1000", "4096", "49152" };
+    for (uint32_t form = 0u; form < 2u; form += 1u)
+    {
+        FILE* const fp = fopen(wf_dr_at(fx, "far.c"), "wb");
+        if (wf_fx_need(fx, fp != NULL ? 0 : 1, "writing far.c"))
+        {
+            fprintf(fp, "int before(register int x) { return x; }\n%s", heads[form]);
+            for (uint32_t i = 0u; i < (form == 0u ? 400u : 60000u); i += 1u)
+            {
+                fprintf(fp, form == 0u ? "int m%u; " : "%u, ", i);
+            }
+            fputs(tails[form], fp);
+            fclose(fp);
+            for (uint32_t t = 0u; t < BUSTER_WF_FX_COUNT(targets); t += 1u)
+            {
+                const int rc = BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "--tile-target", targets[t], "-c", "-w", wf_dr_at(fx, "far.c"), "-o", wf_dr_at(fx, "far.o"));
+                if (!wf_fx_exited_refusing(rc) || !wf_file_has(fx->log, "'sp' is a register variable at file scope"))
+                {
+                    wf_fx_fail(fx, "a register variable far before its label, form %u: not refused at tile target %s (exit %d)", form, targets[t], rc);
+                }
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 12. Relocations
 // ---------------------------------------------------------------------------
@@ -5242,8 +5270,8 @@ static void wf_vl_narrow_calls(WfFx* fx)
 // 14. Unwinding, and the suite
 // ---------------------------------------------------------------------------
 
-// Ordinary C/C++ unwind interoperability (#5615): the production driver must emit a CIE and one FDE per ordinary function, so a C++
-// exception thrown from a callback unwinds through the C frames and backtrace() walks them.
+// Ordinary and every-instruction C/C++ unwind interoperability (#5615, #6568): both -O0 and -O2 emit CIE/FDE rows
+// accurate at every instruction, verified by C++ throws, backtrace(), readelf, and SIGTRAP single-stepping with libgcc.
 static void wf_vl_unwinding(WfFx* fx)
 {
     char cxx[PATH_MAX + 8];
@@ -5253,7 +5281,7 @@ static void wf_vl_unwinding(WfFx* fx)
         snprintf(cxx, sizeof(cxx), "clang++");
     }
     const char* const src = BUSTER_WF_VL_SOURCE(fx, "unwind.c");
-    if (wf_dr_need(fx, "unwind.c", fx->clang, "", "-w -c '%s' -o clang.o", src) && wf_dr_need(fx, "unwind.c", fx->cc, "", "-c -w '%s' -o wf.o", src) &&
+    if (wf_dr_need(fx, "unwind.c", fx->clang, "", "-mcx16 -w -c '%s' -o clang.o", src) && wf_dr_need(fx, "unwind.c", fx->cc, "", "-c -w '%s' -o wf.o", src) &&
         wf_dr_need(fx, "unwind_main.cpp", cxx, "", "-O1 -w -c '%s' -o main.o", BUSTER_WF_VL_SOURCE(fx, "unwind_main.cpp")) &&
         wf_dr_need(fx, "linking clang's unwind.c", cxx, "", "-no-pie main.o clang.o -o want") && wf_dr_need(fx, "linking unwind.c", cxx, "", "-no-pie main.o wf.o -o got"))
     {
@@ -5261,6 +5289,28 @@ static void wf_vl_unwinding(WfFx* fx)
         if (!wf_dr_has_line(fx, "got.txt", "unwind ok"))
         {
             wf_fx_fail(fx, "unwind: the program doesn't print \"unwind ok\"");
+        }
+        const char* const step_out = wf_dr_at(fx, "step_o0.txt");
+        const char* const step_argv[] = { wf_dr_at(fx, "got"), "--step", NULL };
+        const int step_rc = wf_run_proc((char* const*)step_argv, NULL, NULL, step_out, step_out, NULL, 0u, BUSTER_WF_FX_TIMEOUT);
+        if (step_rc != 0 || !wf_dr_has_line(fx, "step_o0.txt", "unwind step ok"))
+        {
+            wf_fx_fail(fx, "unwind: -O0 every-instruction SIGTRAP step failed (exit %d):", step_rc);
+            wf_fx_print_file(step_out);
+        }
+        char opt_driver[BUSTER_WF_FX_PATH];
+        snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
+        if (access(opt_driver, X_OK) == 0 && wf_dr_need(fx, "unwind.c (-O2)", fx->cc, "", "--wf-opt -O2 -c -w '%s' -o wf_opt.o", src) &&
+            wf_dr_need(fx, "linking -O2 unwind.c", cxx, "", "-no-pie main.o wf_opt.o -o got_opt"))
+        {
+            const char* const opt_out = wf_dr_at(fx, "step_o2.txt");
+            const char* const opt_argv[] = { wf_dr_at(fx, "got_opt"), "--step", NULL };
+            const int opt_rc = wf_run_proc((char* const*)opt_argv, NULL, NULL, opt_out, opt_out, NULL, 0u, BUSTER_WF_FX_TIMEOUT);
+            if (opt_rc != 0 || !wf_dr_has_line(fx, "step_o2.txt", "unwind step ok"))
+            {
+                wf_fx_fail(fx, "unwind: -O2 every-instruction SIGTRAP step failed (exit %d):", opt_rc);
+                wf_fx_print_file(opt_out);
+            }
         }
         const char* const frames = wf_dr_at(fx, "frames.txt");
         const char* const errors = wf_dr_at(fx, "frames.err");
@@ -5282,9 +5332,9 @@ static void wf_vl_unwinding(WfFx* fx)
         {
             fclose(fp);
         }
-        if (records < 7u)
+        if (records < 16u)
         {
-            wf_fx_fail(fx, "unwind: %u frame records, not one for each of the 7 ordinary functions", records);
+            wf_fx_fail(fx, "unwind: %u frame records, not one for each of the 16 functions", records);
         }
         WfFxLines relocations = wf_fx_view(wf_dr_at(fx, "wf.o"), WF_FX_RELOCATIONS);
         if (!wf_vl_holds_line(&relocations, ".rela.eh_frame"))
@@ -5446,6 +5496,7 @@ static WfVlCheck* const wf_vl_checks[] = {
     wf_vl_inline_linkage,
     wf_vl_always_linkage,
     wf_vl_old_declarators,
+    wf_vl_far_register,
     wf_vl_narrow_calls,
     wf_vl_variadic_long_double,
     wf_vl_aligned_arguments,

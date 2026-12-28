@@ -337,9 +337,12 @@ type that every declarator starts from, so `int __attribute__((vector_size(16)))
 or in front of a later one of a list, it belongs to that declarator alone and applies to its whole type:
 `int *p __attribute__((vector_size(16)))` asks for a vector of pointers and is refused, where gcc takes the pointer to a vector.
 
-- **Reading it.** `wf_read_attr_cold` returns the bytes that a list asks for, and the reader of a type gives them to
-  `wf_type_vector_cold`: the two readers of specifiers, each reader of declarators and B1's own (`wf_b1d_decl_attrs`). Everyone else
+- **Reading it.** `wf_read_attr_cold` gives the bytes that a list asks for to who passes a `WfAttrOut`, and that reader of a type gives them
+  to `wf_type_vector_cold`: the two readers of specifiers, each reader of declarators and B1's own (`wf_b1d_decl_attrs`). Everyone else
   calls `wf_skip_attr_cold`, which refuses it. So a new place for attributes can't lose one, as all but a typedef at file scope did.
+- **What it costs a type without one.** The loops over specifiers run for every type of every header and have no register to spare, so the
+  size stands above the qualifiers in their `quals` (`wf_read_spec_attr`). A variable of its own there and in the loop over members, and a
+  second function around the reader of attributes, made `buster-opt` execute 0.4% more on Lua and 0.3% more on musl.
 - **Sizes:** a positive multiple of the element's with a power of two of elements, as gcc has it, and at most 4,096 bytes, since a
   vector's alignment is its size. The argument has to be an integer constant expression that both compilers take:
   `(8, 16)` and `(int)(8.5 + 7.5)` are refused.
@@ -359,9 +362,10 @@ or in front of a later one of a list, it belongs to that declarator alone and ap
 | a floating value, for integer lanes | one of a lane's size, which clang converts |
 | the count of `v << s` | any integer; and `s << v` makes every lane of any integer `s` |
 
-- **A scalar that has to be a constant** is an immediate, or its tokens are read again (`wf_lane_takes_expression_cold`), since a floating
-  constant's value is only in the code by then. B1 leaves an expression that isn't an immediate to `-O0`'s copy of the reader, by
-  `unread`, and keeps its own code.
+- **A scalar that has to be a constant** is an immediate, or its tokens are read again (`wf_check_lanes_cold`), since a floating
+  constant's value is only in the code by then. The emitter leaves a mark, and `wf_eval_expr` checks its whole expression at its end if
+  there is one: any more use of the operator's place inside that walk costs its loop a register. B1 leaves an expression that isn't an
+  immediate to `-O0`'s copy of the reader, by `unread`, and keeps its own code. An operand of `sizeof` isn't checked for this.
 - **Without a cast** a vector becomes another of its size and nothing else, in an assignment, an initializer, an argument, a result and
   `?:` (`wf_record_value_invalid_cold`). clang also takes a scalar in `?:`, for every lane; gcc refuses it, and so do we.
 - **Refused, too:** `!v`, `v && w`, `~` of floating lanes, and a vector as a condition or in `switch`.
@@ -425,11 +429,6 @@ the compile stops with exit 1, a `fatal error: wavefront compile failed` message
 | An array dimension | below 2^31 | `array dimension reaches 2^31` |
 | A function's frame below `%rbp` | below 2^31 - 16 bytes | `local frame reaches 2^31 bytes` |
 | `.bss`, `.tbss` | at most 2^32 - 16 bytes each | `.bss or .tbss passes 2^32 - 16 bytes` |
-| Array dimensions in a row, in one declarator | 8 | `a declarator with more than eight array dimensions in a row is not supported` |
-
-Every reader of a declarator adds a dimension with `wf_dim_add`, which refuses the ninth
-([#6078](https://github.com/buster14a/buster/issues/6078)). buster-opt's capture of signatures drops it: `-O0`'s reader refuses the
-prototype when something names it.
 
 C17 requires 65,535 bytes in an object. Before the checks, structs from 512 MiB and arrays from 2 GiB compiled with
 exit 0 to wrong sizes and offsets. The checks are `wf_checked_size`, `wf_array_dim`, `wf_frame_sub` and

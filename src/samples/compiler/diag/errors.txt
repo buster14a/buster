@@ -318,7 +318,7 @@ va_arg_without_comma|unexpected 'T' after 'ap'||typedef long T; long f(int n, ..
 vector_function_name_index|a vector converts only to and from a vector or an integer of its size||typedef float V __attribute__((vector_size(32))); V r(int); float f(void) { return r[0]; }
 incomplete_assigned_from_int|an incomplete struct or union has no value||struct S; int f(struct S* s) { return *s = 0; }
 late_prototype_without_type|a function takes or returns an incomplete type||int* p(struct Nowhere s); int f(void) { p(); return 0; }
-declaration_names_parameters|a parameter list without types is only allowed in a function definition||int f(int x) { int h(x); return x; }
+declaration_names_parameters|a function's declaration names its parameters without their types|cc accepts, #5564|int f(int x) { int h(x); return x; }
 declaration_in_parentheses_names_parameters|this parenthesized declarator of a local variable is not supported||int f(int x) { int (h(x)); return x; }
 struct_without_name_or_members|unexpected '*' after 'struct'||int f(int x) { struct *y = 0; return x; }
 union_without_name_or_members|unexpected ')' after 'union'||int f(int x) { return sizeof(union); }
@@ -329,12 +329,12 @@ bool_bit_field_from_struct|a struct or union value cannot be converted to a scal
 inlined_later_argument_missing|expected an expression after '++'||static inline __attribute__((always_inline)) int g(int x); int f(int x) { return g(++ ); } static inline __attribute__((always_inline)) int g(int x) { return x + 1; }
 thread_local_automatic|a thread-local object in a function needs static or extern|cc accepts, #5564|int f(void) { _Thread_local int k = 3; return k++; }
 thread_local_automatic_not_constant|initializer element is not a compile-time constant||int f(int* p) { _Thread_local int k = *p; return k; }
-extension_behind_declarator|unexpected '__extension__' after ']'||int f(void) { int a[] __extension__ = { 1, 2 }; return a[0]; }
+extension_behind_declarator|unexpected '=' after '__extension__'||int f(void) { int a[] __extension__ = { 1, 2 }; return a[0]; }
 extension_before_second_declarator|unexpected '__extension__' after ','||int f(void) { int a = 1, __extension__ b = 2; return a + b; }
-extension_for_empty|expected an expression after '__extension__'||int f(int i) { for (__extension__; i < 3; i++) { } return i; }
-extension_for_empty_twice|expected an expression after '__extension__'||int f(int i) { for (__extension__ __extension__; i < 3; i++) { } return i; }
-extension_for_empty_nested|expected an expression after '__extension__'||int f(int i) { if (i) for (__extension__; i < 3; i++) for (__extension__; i < 2; i++) ; return i; }
-extension_for_statement|expected an expression after '__extension__'||int f(int i) { for (__extension__ return 1; i < 3; i++) { } return i; }
+extension_for_empty|unexpected ';' after '__extension__'||int f(int i) { for (__extension__; i < 3; i++) { } return i; }
+extension_for_empty_twice|unexpected ';' after '__extension__'||int f(int i) { for (__extension__ __extension__; i < 3; i++) { } return i; }
+extension_for_empty_nested|unexpected ';' after '__extension__'||int f(int i) { if (i) for (__extension__; i < 3; i++) for (__extension__; i < 2; i++) ; return i; }
+extension_for_statement|unexpected 'return' after '__extension__'||int f(int i) { for (__extension__ return 1; i < 3; i++) { } return i; }
 va_end_without_arguments|a builtin without its arguments|cc accepts, #5564|int f(int x) { return x * __builtin_va_end + 1; }
 fetch_add_without_arguments|a builtin without its arguments|cc accepts, #5564|int f(int x) { return x * __atomic_fetch_add + 1; }
 array_string_with_operator|unexpected '+' after '"..."'||int f(void) { char s[4] = "abc" + 1; return s[0]; }

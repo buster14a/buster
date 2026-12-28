@@ -244,8 +244,7 @@ struct WfOptIdentMeta
 typedef struct WfOptNameLog WfOptNameLog;
 struct WfOptNameLog
 {
-    uint32_t id : 24;
-    uint32_t align : 8; // an object's wf_align_code
+    uint32_t id;
     WfOptTypeId opt_ty;
     uint64_t bind;
     uint32_t tag;
