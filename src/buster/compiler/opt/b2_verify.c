@@ -1911,6 +1911,38 @@ static bool wf_b2v_va_arg_row(const WfB2vCtx* c, uint32_t i, const WfOptMop* m)
     return wf_b2v_same(c, m, want) && (!agg || (cls != WF_IR_ABI_NONE && wf_b2v_frame_object(c, m->disp, 16u)));
 }
 
+// Whether V is a constant vector shift count (fconst or vec.un from.int of iconst), returning its low 64 bits.
+static bool wf_b2v_vec_shift_const(const WfB2vCtx* c, uint32_t v, uint64_t* cnt)
+{
+    const WfOptFunc* const fn = c->fn;
+    bool ok = false;
+    uint64_t val = 0u;
+    if (v < fn->inst_count)
+    {
+        const WfOptInst* const ins = &fn->insts[v];
+        if (ins->op == WF_IR_OP_FCONST)
+        {
+            const uint32_t idx = wf_ir_aux_lo(fn->aux[v].imm_u64);
+            if (idx < fn->const_pool_count)
+            {
+                val = fn->const_pool[idx].lo;
+                ok = true;
+            }
+        }
+        else if (ins->op == WF_IR_OP_VEC_UN && wf_ir_vec_what(wf_ir_aux_lo(fn->aux[v].imm_u64)) == WF_VEC_FROM_INT)
+        {
+            const uint32_t k = ins->op0;
+            if (k < fn->inst_count && fn->insts[k].op == WF_IR_OP_ICONST)
+            {
+                val = fn->insts[k].ty == WF_IR_TY_I32 ? (uint32_t)fn->aux[k].imm_u64 : fn->aux[k].imm_u64;
+                ok = true;
+            }
+        }
+    }
+    *cnt = val;
+    return ok;
+}
+
 // A row whose operands map one to one onto its operation's.
 static bool wf_b2v_direct_row(const WfB2vCtx* c, uint32_t i, const WfOptMop* m)
 {
@@ -1942,6 +1974,17 @@ static bool wf_b2v_direct_row(const WfB2vCtx* c, uint32_t i, const WfOptMop* m)
     if (ins->op == WF_IR_OP_VEC_CMP && wf_b2v_val(c, m->v_src2) == none && wf_b2v_every_lane(c, s2, wf_b2_type_width(from) / wf_ir_vec_lanes[wf_ir_vec_what(want.aux)]))
     {
         want.v_src2 = none;
+    }
+    if (ins->op == WF_IR_OP_VEC_BIN && want.width == 16u && vec < WF_VEC_COUNT &&
+        wf_ir_vec_shapes[vec] == WF_VEC_SHAPE_SHIFT && (m->flags & BUSTER_WF_VMOP_F_HAS_IMM) != 0u)
+    {
+        uint64_t cnt = 0u;
+        if (wf_b2v_vec_shift_const(c, s1, &cnt))
+        {
+            want.v_src1 = none;
+            want.flags |= BUSTER_WF_VMOP_F_HAS_IMM;
+            want.aux = wf_ir_vec_pack(vec, cnt > 255u ? 255u : (uint32_t)cnt);
+        }
     }
     const bool exchanges = wf_ir_store_exchanges(ins->op, ins->flags);
     want.op = exchanges ? WF_MOP2_ATOMIC_RMW : want.op;
