@@ -1055,32 +1055,46 @@ static bool b2n_slots_aligned(const WfOptB2FuncOut* b2, const WfOptEmitOut* emit
 
 // Function FI for TARGET through B2, K-Emit and the encoder to the block's end, with PLANT in it, and its relocations to the
 // list. Returns why it has no code, or NULL.
-// Whether function NAME, if it is goto_loop or goto_frame, jumps to its address at the end of both ways to it, from the same register
-// or slot, and nowhere jumps to such a jump (#6534). goto_frame's address is in a slot.
+// Whether function NAME, if it is one of these, has the indirect jumps that it should and nowhere jumps to such a jump (#6534): so many
+// that read their address from memory, and so many through a register. The two of goto_loop and those of goto_frame, whose address is in a
+// stack slot, are at the end of both ways to one jump. goto_table's read a table, which leaves the first jump behind them.
 static bool b2n_check_gotos(B2nNative* n, const char* name, const WfOptEmitOut* emit)
 {
-    const bool framed = strcmp(name, "goto_frame") == 0;
-    const bool looks = framed || strcmp(name, "goto_loop") == 0;
-    const WfOptPhysMop* first = NULL;
-    uint32_t jumps = 0u;
-    bool ok = true;
-    for (uint32_t i = 0u; i < emit->op_count && looks; i += 1u)
+    static const struct
     {
-        const WfOptPhysMop* const m = &emit->ops[i];
-        const uint32_t to = m->op == WF_MOP2_JMP ? emit->label_op[m->disp] : emit->op_count;
-        ok = ok && (to >= emit->op_count || emit->ops[to].op != WF_MOP2_JMP_IND);
-        if (m->op == WF_MOP2_JMP_IND)
-        {
-            first = first == NULL ? m : first;
-            ok = ok && memcmp(first, m, sizeof(*m)) == 0 && ((m->flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u) == framed;
-            jumps += 1u;
-        }
+        const char* name;
+        uint32_t memory;
+        uint32_t registers;
+    } want[] = {
+        { "goto_loop", 0u, 2u },
+        { "goto_frame", 2u, 0u },
+        { "goto_table", 2u, 1u },
+        { "goto_table_twice", 0u, 2u },
+    };
+    uint32_t at = 0u;
+    while (at < sizeof(want) / sizeof(want[0]) && strcmp(want[at].name, name) != 0)
+    {
+        at += 1u;
     }
-    ok = !looks || (ok && jumps == 2u);
-    n->gotos += looks && ok ? 1u : 0u;
-    if (!ok)
+    bool ok = true;
+    if (at < sizeof(want) / sizeof(want[0]))
     {
-        fprintf(stderr, "[exec] FAIL: %s has %u indirect jumps, or a jump to one\n", name, jumps);
+        uint32_t jumps[2] = { 0u, 0u };
+        uint32_t twice = 0u;
+        for (uint32_t i = 0u; i < emit->op_count; i += 1u)
+        {
+            const WfOptPhysMop* const m = &emit->ops[i];
+            const uint32_t to = m->op == WF_MOP2_JMP ? emit->label_op[m->disp] : emit->op_count;
+            twice += to < emit->op_count && emit->ops[to].op == WF_MOP2_JMP_IND ? 1u : 0u;
+            jumps[(m->flags & BUSTER_WF_PMOP_F_HAS_MEM) != 0u ? 1u : 0u] += m->op == WF_MOP2_JMP_IND ? 1u : 0u;
+        }
+        ok = twice == 0u && jumps[1] == want[at].memory && jumps[0] == want[at].registers;
+        n->gotos += ok ? 1u : 0u;
+        if (!ok)
+        {
+            fprintf(stderr, "[exec] FAIL: %s has %u indirect jumps through memory (want %u), %u through registers (want %u) and %u jumps to one\n", name, jumps[1], want[at].memory, jumps[0],
+                    want[at].registers, twice);
+        }
     }
     return ok;
 }
@@ -1132,7 +1146,7 @@ static const char* b2n_compile(B2nNative* n, uint32_t target, uint32_t fi, enum 
     }
     else if (!b2n_check_gotos(n, wf_opt_mod_sym_name(&s->mod, s->mod.funcs[fi].sym_id), &emit))
     {
-        why = "a jump to an indirect jump";
+        why = "other indirect jumps than it should have";
     }
     else if (!swapped && !b2n_fills_upper_first(n, fi, &b2))
     {
@@ -2210,9 +2224,9 @@ static bool b2n_run_suite(const B2xSuite* made, uint32_t inputs, bool faults, bo
         printf("[exec] native: %u functions, %u of them also for baseline x86-64 and %u with other vector registers, over %llu inputs: %u match the IR, %u differ, %u lose a register or a mode, %u write beside a global, %u crash (%.0f ms, and %.0f ms to compile)\n",
                n->suite.gen.count, again[B2N_TARGET_BASELINE], again[B2N_TARGET_SWAPPED], (unsigned long long)n->shared->runs, counts[B2N_MATCHES], counts[B2N_DIFFERS], counts[B2N_REGISTERS], counts[B2N_OUTSIDE],
                counts[B2N_CRASHES], (double)(b2x_now_ns() - t1) / 1e6, (double)(t1 - t0) / 1e6);
-        if (n->gotos < 4u)
+        if (n->gotos < 8u)
         {
-            fprintf(stderr, "[exec] FAIL: %u codes of goto_loop and goto_frame have their jumps, at least 4 should\n", n->gotos);
+            fprintf(stderr, "[exec] FAIL: %u codes of the functions that b2n_check_gotos names have their jumps, at least 8 should\n", n->gotos);
         }
         const uint32_t expected = again[B2N_TARGET_FULL] + again[B2N_TARGET_BASELINE] + again[B2N_TARGET_SWAPPED];
         int status = 0;
@@ -2221,7 +2235,7 @@ static bool b2n_run_suite(const B2xSuite* made, uint32_t inputs, bool faults, bo
         {
             fprintf(stderr, "[exec] FAIL: %u of the %u codes that there are match\n", counts[B2N_MATCHES], expected);
         }
-        ok = n->gotos >= 4u && ok;
+        ok = n->gotos >= 8u && ok;
         ok = b2n_check_refusals(n) && ok;
         ok = b2x_ended_well(features, &status) && ok;
         ok = (!faults || b2x_ended_well(planted, &status)) && ok;

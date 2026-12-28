@@ -79,6 +79,8 @@ struct WfEmit
     uint8_t free_vector;    // a vector register that takes no parameter: xmm15, or xmm16 where there is one
     bool dirty;             // something writes more than 16 bytes to one of xmm0 to xmm15, so calls and returns need a vzeroupper
     bool passes_wide;       // the next call has more than 16 bytes of an argument in a register, and so must not have one
+    uint32_t read_hub;      // the block that wf_ke_only_jumps last looked at, UINT32_MAX before the first,
+    bool only_jumps;        // and what it said
     const char* refused;
 };
 
@@ -3097,6 +3099,73 @@ static uint32_t wf_ke_param_ops(const WfOptPhysMop* m, uint32_t count)
     return end;
 }
 
+// Whether nothing but the jump of block HUB reads its address, a row or a home. A reader behind the jump would need it in its register.
+__attribute__((noinline, cold)) static bool wf_ke_only_jumps(WfEmit* e, uint32_t hub)
+{
+    if (e->read_hub != hub)
+    {
+        const WfOptFunc* const fn = e->fn;
+        const uint32_t end = fn->blocks[hub].inst_off + fn->blocks[hub].inst_count;
+        const WfOptInst* const jump = end != 0u ? &fn->insts[end - 1u] : NULL;
+        const bool jumps = jump != NULL && jump->op == WF_IR_OP_INDIRECT_BR;
+        uint32_t reads = 0u;
+        for (uint32_t i = 0u; jumps && i < fn->inst_count; i += 1u)
+        {
+            const WfOptInst* const in = &fn->insts[i];
+            const uint32_t count = in->op == WF_IR_OP_PHI2 ? 2u : in->op == WF_IR_OP_CALL_IND ? 1u : (uint32_t)wf_ir_op_operand_count_tbl[in->op];
+            reads += (count > 0u && in->op0 == jump->op0 ? 1u : 0u) + (count > 1u && in->op1 == jump->op0 ? 1u : 0u) + (count > 2u && in->op2 == jump->op0 ? 1u : 0u);
+        }
+        for (uint32_t k = 0u; jumps && k < fn->phi_arg_count; k += 1u)
+        {
+            reads += fn->phi_args[k] == jump->op0 ? 1u : 0u;
+        }
+        for (uint32_t k = 0u; jumps && k < fn->call_arg_count; k += 1u)
+        {
+            reads += fn->call_args[k] == jump->op0 ? 1u : 0u;
+        }
+        for (uint32_t k = 0u; jumps && k < fn->home_write_count; k += 1u)
+        {
+            reads += fn->home_writes[k].val == jump->op0 ? 1u : 0u;
+        }
+        e->read_hub = hub;
+        e->only_jumps = reads == 1u;
+    }
+    return e->only_jumps;
+}
+
+// Whether M is a move between registers that a jump through LOAD's memory can follow in place of one through TARGET, the register
+// LOAD fills. LOAD NULL: that TARGET alone allows.
+static bool wf_ke_jump_passes(const WfOptPhysMop* m, const WfOptPhysMop* load, uint8_t target)
+{
+    return m->op == WF_MOP2_MOV_RR && (m->flags & BUSTER_WF_PMOP_F_HAS_MEM) == 0u && m->dst_reg != target && m->src0_reg != target &&
+           (load == NULL || (m->dst_reg != load->src0_reg && m->dst_reg != load->src1_reg));
+}
+
+// The op of the COUNT at M that loads the address for block HUB's jump THERE, if the jump can read it from memory instead: only
+// moves between other registers follow it, there and on EDGE, and only the jump reads it. K-RA copies a value that something reads
+// later, and such a copy reads or writes the jump's register, so it isn't one of these moves. COUNT when there is no such load.
+static uint32_t wf_ke_jump_load(WfEmit* e, const WfOptPhysMop* m, uint32_t count, uint32_t edge, uint32_t hub, const WfOptPhysMop* there)
+{
+    const uint8_t target = there->src0_reg;
+    uint32_t at = (there->flags & BUSTER_WF_PMOP_F_HAS_MEM) == 0u ? count : 0u;
+    while (at != 0u && wf_ke_jump_passes(&m[at - 1u], NULL, target))
+    {
+        at -= 1u;
+    }
+    const WfOptPhysMop* const load = at != 0u ? &m[at - 1u] : NULL;
+    bool folds = load != NULL && load->op == WF_MOP2_LOAD && load->width == 8u && load->dst_reg == target &&
+                 (load->flags & (BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_RIP)) == BUSTER_WF_PMOP_F_HAS_MEM;
+    for (uint32_t k = at; folds && k < count; k += 1u)
+    {
+        folds = wf_ke_jump_passes(&m[k], load, target);
+    }
+    for (uint32_t k = 0u; folds && k < e->b2->edge_mop_cnt[edge]; k += 1u)
+    {
+        folds = wf_ke_jump_passes(&e->b2->edge_mops[e->b2->edge_mop_off[edge] + k], load, target);
+    }
+    return folds && wf_ke_only_jumps(e, hub) ? at - 1u : count;
+}
+
 static void wf_ke_block(WfEmit* e, WfOptIrArena* arena, uint32_t b, uint32_t first)
 {
     const WfOptFunc* const fn = e->fn;
@@ -3122,19 +3191,33 @@ static void wf_ke_block(WfEmit* e, WfOptIrArena* arena, uint32_t b, uint32_t fir
     const WfOptPhysMop last = count > first ? m[count - 1u] : (WfOptPhysMop){ .op = WF_MOP2_NOP };
     const bool branches = last.op == WF_MOP2_JMP || last.op == WF_MOP2_JCC || last.op == WF_MOP2_JMP_TABLE;
     const uint32_t body = count - first - (branches ? 1u : 0u);
-    if (body != 0u)
+    // A computed goto's block that only jumps, and the load of the address that it jumps to.
+    const uint32_t target = last.op == WF_MOP2_JMP ? fn->succs[blk->succ_off] : 0u;
+    const WfOptPhysMop* const there = e->b2->pmops + e->b2->bb_pmop_off[target];
+    const bool hub = last.op == WF_MOP2_JMP && fn->ind_target_count != 0u && e->b2->bb_pmop_cnt[target] == 1u && there->op == WF_MOP2_JMP_IND;
+    const uint32_t load = hub ? wf_ke_jump_load(e, m + first, body, blk->succ_off, target, there) : body;
+    if (load != 0u)
     {
-        wf_ke_ops(e, m + first, body);
+        wf_ke_ops(e, m + first, load);
+    }
+    if (load + 1u < body)
+    {
+        wf_ke_ops(e, m + first + load + 1u, body - load - 1u);
     }
     if (e->refused == NULL && last.op == WF_MOP2_JMP)
     {
         // A block with one successor makes that edge's moves itself.
         wf_ke_edge_moves(e, blk->succ_off);
-        const uint32_t target = fn->succs[blk->succ_off];
-        const WfOptPhysMop* const there = e->b2->pmops + e->b2->bb_pmop_off[target];
-        // A computed goto's block that only jumps: the moves have put the address where it expects it, so that jump goes here (#6534).
-        // The block stays for the ways that fall into it and for references to its label.
-        if (fn->ind_target_count != 0u && target != e->next_label && e->b2->bb_pmop_cnt[target] == 1u && there->op == WF_MOP2_JMP_IND)
+        // The moves have put the address where that block expects it, so its jump goes here (#6534), or it reads the address from
+        // memory itself. The block stays for the ways that fall into it and for references to its label.
+        if (load != body)
+        {
+            WfOptPhysMop jump = m[first + load];
+            jump.op = WF_MOP2_JMP_IND;
+            jump.dst_reg = BUSTER_WF_EMIT_NONE;
+            wf_ke_ops(e, &jump, 1u);
+        }
+        else if (hub && target != e->next_label)
         {
             wf_ke_ops(e, there, 1u);
         }
@@ -3540,6 +3623,7 @@ static bool wf_opt_emit_func(WfOptIrArena* arena, const WfOptModule* mod, const 
     e.callee = BUSTER_WF_EMIT_NONE;
     e.stack_align = 16u;
     e.check_each = b2->wide_bytes != 0u || b2->has_masks;
+    e.read_hub = UINT32_MAX;
     e.free_vector = (wf_ir_type_isa(WF_IR_TY_V512) & ~fn->isa) == 0u ? BUSTER_WF_B2_XMM_HIGH_BASE : BUSTER_WF_B2_XMM_BASE + 15u;
     e.callee_mask = b2->callee_saved_mask;
     e.refused = fn->param_count > 64u ? "more than 64 parameters"

@@ -159,6 +159,28 @@ static void b2x_def(B2xGen* g, enum B2xInputs inputs, const char* name, const ch
     }
 }
 
+// Gives the last function, which has nothing after it, the homes HOMES, a list of types.
+static void b2x_homes(B2xGen* g, const char* homes)
+{
+    size_t at = g->used;
+    while (at > 6u && memcmp(g->text + at - 6u, "{\nbb0:", 6u) != 0)
+    {
+        at -= 1u;
+    }
+    char line[64];
+    const int n = snprintf(line, sizeof(line), "homes [%s]\n", homes);
+    if (at > 6u && n > 0 && (size_t)n < sizeof(line) && g->used + (size_t)n < BUSTER_B2X_TEXT_CAP)
+    {
+        memmove(g->text + at - 4u + n, g->text + at - 4u, g->used - at + 4u);
+        memcpy(g->text + at - 4u, line, (size_t)n);
+        g->used += (size_t)n;
+    }
+    else
+    {
+        g->failed = true;
+    }
+}
+
 static const char* const b2x_ints[4] = { "i8", "i16", "i32", "i64" };
 static const char* const b2x_masks[4] = { "k8", "k16", "k32", "k64" }; // of the same sizes
 static const char* const b2x_reals[2] = { "f32", "f64" };
@@ -1183,6 +1205,32 @@ static void b2x_gen_control(B2xGen* g)
             "  cond_br %0, bb1, bb2\nbb1:\n  %2:ptr = blockaddr bb4\n  %3:i64 = iconst 27\n  br bb3\nbb2:\n  %4:ptr = blockaddr bb5\n  br bb3\n"
             "bb3:\n  %5:ptr = phi2 %2, %4\n  %6:i64 = phi2 %3, %1\n  %8:i64 = add %6, %1\n  indirect_br %5 [bb4, bb5]\n"
             "bb4 [addr_taken]:\n  ret %8\nbb5 [addr_taken]:\n  %7:i64 = neg %6\n  ret %7\n", BUSTER_B2X_ARGS(""));
+    // The address comes from a table, and the jump can read it there. In goto_table_twice the block behind the loop reads it too, so it
+    // has to be in a register. In goto_table_step the table's index changes between the load and the jump. The tables are cleared at the end:
+    // the twins compare memory, and another function's labels are elsewhere.
+    static const char* const tables[2][3] = {
+        { "goto_table", "", "%h1" },
+        { "goto_table_twice", "  %20:i1 = icmp eq %h2, %4\n  %21:i64 = zext %20\n  %22:i64 = add %h1, %21\n", "%22" },
+    };
+    for (uint32_t t = 0u; t < 2u; t += 1u)
+    {
+        b2x_def(g, B2X_ANY, tables[t][0], "i64, i64", "i64",
+                "  %2:ptr = alloca size 16 align 16\n  %3:ptr = blockaddr bb2\n  %4:ptr = blockaddr bb3\n  store %2, %3 align 8 alias 0\n  %5:i64 = iconst 8\n  %6:ptr = ptradd %2, %5\n"
+                "  store %6, %4 align 8 alias 0\n  %7:i64 = iconst 7\n  %8:i64 = and %0, %7\n  %9:i64 = iconst 0\n  %10:i64 = iconst 3\n  %11:i1 = icmp eq %8, %9\n  %12:i64 = zext %11\n"
+                "  %13:i64 = shl %12, %10\n  %14:ptr = ptradd %2, %13\n  %15:ptr = load %14 align 8 alias 0\n  %16:i64 = iconst 1\n  home_write %h0 = %8\n  home_write %h1 = %1\n"
+                "  home_write %h2 = %15\n  br bb1\nbb1:\n  indirect_br %h2 [bb2, bb3]\nbb2 [addr_taken]:\n  %17:i64 = sub %h0, %16\n  %18:i64 = add %h1, %h0\n  %23:i1 = icmp eq %17, %9\n"
+                "  %24:i64 = zext %23\n  %25:i64 = shl %24, %10\n  %26:ptr = ptradd %2, %25\n  %19:ptr = load %26 align 8 alias 0\n  home_write %h0 = %17\n  home_write %h1 = %18\n"
+                "  home_write %h2 = %19\n  br bb1\nbb3 [addr_taken]:\n  store %2, %9 align 8 alias 0\n  store %6, %9 align 8 alias 0\n$a  ret $b\n", BUSTER_B2X_ARGS(tables[t][1], tables[t][2]));
+        b2x_homes(g, "i64, i64, ptr");
+    }
+    b2x_def(g, B2X_LOOP, "goto_table_step", "i1, i64", "i64",
+            "  %2:ptr = alloca size 32 align 16\n  %3:ptr = blockaddr bb2\n  %4:ptr = blockaddr bb3\n  store %2, %3 align 8 alias 0\n  %5:i64 = iconst 8\n  %6:ptr = ptradd %2, %5\n"
+            "  store %6, %3 align 8 alias 0\n  %7:ptr = ptradd %6, %5\n  store %7, %3 align 8 alias 0\n  %8:ptr = ptradd %7, %5\n  store %8, %4 align 8 alias 0\n  %9:i64 = zext %0\n"
+            "  %10:i64 = iconst 3\n  %11:i64 = iconst 1\n  %12:i64 = shl %9, %10\n  %13:ptr = ptradd %2, %12\n  %14:ptr = load %13 align 8 alias 0\n  home_write %h0 = %9\n  home_write %h1 = %1\n"
+            "  home_write %h2 = %14\n  br bb1\nbb1:\n  indirect_br %h2 [bb2, bb3]\nbb2 [addr_taken]:\n  %15:i64 = add %h0, %11\n  %16:i64 = add %h1, %h0\n  %17:i64 = shl %h0, %10\n"
+            "  %18:ptr = ptradd %2, %17\n  %19:ptr = load %18 align 8 alias 0\n  home_write %h0 = %15\n  home_write %h1 = %16\n  home_write %h2 = %19\n  br bb1\nbb3 [addr_taken]:\n"
+            "  %20:i64 = add %h1, %h0\n  store %2, %5 align 8 alias 0\n  store %6, %5 align 8 alias 0\n  store %7, %5 align 8 alias 0\n  store %8, %5 align 8 alias 0\n  ret %20\n", BUSTER_B2X_ARGS(""));
+    b2x_homes(g, "i64, i64, ptr");
     // Loops whose values change places on the back edge: exchanges, and cycles through memory.
     static const char* const rotated[4] = { "i64", "i32", "f64", "i8" };
     for (uint32_t t = 0u; t < 4u; t += 1u)
