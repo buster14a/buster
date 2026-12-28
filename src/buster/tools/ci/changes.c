@@ -4803,7 +4803,7 @@ static void changes_test_drawn_policy(ChangesTest* test, Text drawn, Text script
 }
 
 // Other hosts (.github/workflows/hosts.yml, #6270, #5672): Linux x86-64 AVX2 (v3) wavefront gates on any ubuntu-26.04
-// runner without drawing an AVX-512 machine. Two items (v3-1 and v3-2) split wf_gates' fourteen gates between them,
+// runner without drawing an AVX-512 machine. Two items (v3-1 and v3-2) split wf_gates' fifteen gates between them,
 // linked with clang until Host 2 brings buster-ld to v3, and v3-1 also runs wf_host_isa_test's audit, guard pages and
 // AES agreement without requiring AVX-512. The caller adds v3-3 and v3-4, the gates of drawn.yml's m1 and t1, and v3-5,
 // the campaign of its fw1, on merge-queue candidates and the full scope; they run under the same sanitizer policy, probe and audit.
