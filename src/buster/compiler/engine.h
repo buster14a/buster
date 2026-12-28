@@ -2876,6 +2876,7 @@ struct WfGInitLevel
     bool root_unbounded;
     bool started; // the start above is recorded: not a stream's frames, nor a scalar's
     bool restarted;
+    bool overlaid;            // a literal was placed on bytes of it that had no room reserved, which its end takes back
 };
 
 // Each literal opens a parenthesis, so the tile's nesting cap (#5373) bounds a declaration's levels to about 256; a

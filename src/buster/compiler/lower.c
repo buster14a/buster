@@ -3695,6 +3695,7 @@ static WfConst wf_eval_const_expr_named_cold(WfEngine* eng, uint32_t p, uint32_t
     {
         top = wf_const_unknown(wf_type_of_word(wf_ty_void()), WF_REASON_NONE);
     }
+    eng->const_unsure = eng->const_unsure || depth != 0u; // it stopped inside parentheses, as at the comma of `(1, 2)`
     eng->vm_eval = saved_eval;
     eng->const_waiting = outer;
 
@@ -22107,7 +22108,8 @@ static void wf_store_global_const_cold(WfEngine* eng, uint32_t data_off, uint32_
     }
 }
 
-// The end of the scalar initializer at p: the first `,`, `}` or `;` outside its parentheses, or the `)` that closes one opened before it.
+// The end of the initializer at p that is an expression: the first `,`, `}` or `;` outside its own parentheses, brackets and braces, as those of
+// `(struct S){ 1, 2 }.b`, or the `)` that closes one opened before it.
 BUSTER_WF_COLD
 static uint32_t wf_init_expr_end_cold(WfEngine* eng, uint32_t p, uint32_t limit)
 {
@@ -22121,8 +22123,8 @@ static uint32_t wf_init_expr_end_cold(WfEngine* eng, uint32_t p, uint32_t limit)
         open = !((k == WF_TOK_COMMA || k == WF_TOK_RBRACE || k == WF_TOK_SEMI || k == WF_TOK_RPAREN) && depth == 0u);
         if (open)
         {
-            depth += k == WF_TOK_LPAREN ? 1u : 0u;
-            depth -= k == WF_TOK_RPAREN ? 1u : 0u;
+            depth += k == WF_TOK_LPAREN || k == WF_TOK_LBRACKET || k == WF_TOK_LBRACE ? 1u : 0u;
+            depth -= (k == WF_TOK_RPAREN || k == WF_TOK_RBRACKET || k == WF_TOK_RBRACE) && depth != 0u ? 1u : 0u;
             q += 1u;
         }
     }
@@ -22462,6 +22464,7 @@ static bool wf_ginit_restart_cold(WfEngine* eng, WfGInitLevel* lv)
         eng->label_data_fixup_count = lv->start_labels;
         lv->reserved_end = (uint32_t)end;
         lv->restarted = true;
+        lv->overlaid = false;
         lv->state = WF_GINIT_START;
     }
     return restart;
@@ -22567,6 +22570,12 @@ static uint32_t wf_init_global_run_cold(WfEngine* eng, uint32_t base, uint32_t p
         }
         if (lit_pending)
         {
+            // An object without a size yet has no room of its own, so the literal can lie on what it has so far, its scalar included. If the
+            // literal is only read, it is taken back, and those bytes with it.
+            const uint32_t written_end = lv->data_off + lv->written;
+            const uint32_t scalar_end = lv->rs.target_off + wf_type_byte_size(eng, lv->rs.target_ty);
+            const uint32_t object_end = written_end > scalar_end ? written_end : scalar_end;
+            lv->overlaid = lv->overlaid || (!lit.in_tls && object_end > eng->constants->const_lits[lit.number].data_used);
             WfGInitLevel* const child = wf_ginit_push_cold(eng);
             if (child != NULL)
             {
@@ -22580,7 +22589,7 @@ static uint32_t wf_init_global_run_cold(WfEngine* eng, uint32_t base, uint32_t p
                 wf_end_global_lit_cold(eng, &lit, 0u, p);
             }
         }
-        else if (level_done && BUSTER_UNLIKELY(lv->started && eng->data_used != lv->reserved_end) && wf_ginit_restart_cold(eng, lv))
+        else if (level_done && BUSTER_UNLIKELY(lv->started && (eng->data_used != lv->reserved_end || lv->overlaid)) && wf_ginit_restart_cold(eng, lv))
         {
             p = lv->start_p;
         }
@@ -22637,6 +22646,23 @@ static uint32_t wf_cast_operand_end_cold(WfEngine* eng, uint32_t p, uint32_t end
     return wf_unary_expr_end_cold(eng, p, end);
 }
 
+// Whether the expression [p, end) can be a structure's or union's value by its words: that comes from a name with such a type in its own, a
+// compound literal or statement expression, or a type that is written there. The numbers and casts of most tables have none.
+BUSTER_WF_COLD
+static bool wf_expr_names_record_cold(const WfEngine* eng, uint32_t p, uint32_t end)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    bool found = false;
+    for (uint32_t q = p; q < end && !found; q += 1u)
+    {
+        const uint8_t k = kinds[q];
+        const WfBind b = k == WF_TOK_IDENT ? eng->binds[eng->tile->data[q]] : 0u;
+        const bool typed = k == WF_TOK_IDENT && (b == 0u || (wf_val_type(b) & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY)) != 0u);
+        found = typed || k == WF_TOK_LBRACE || k == WF_TOK_KW_STRUCT || k == WF_TOK_KW_UNION || k == WF_TOK_KW_TYPEOF;
+    }
+    return found;
+}
+
 // Whether the expression at p, without braces, is the value of the whole structure or vector TARGET_TY, a member or an element (C17
 // 6.7.9p13): one of that type. Any other one is the value of its first member, whose braces were left out.
 BUSTER_WF_COLD
@@ -22654,7 +22680,8 @@ static bool wf_init_takes_whole_cold(WfEngine* eng, uint32_t p, uint32_t limit, 
     bool whole = false;
     if (may)
     {
-        const uint32_t ty = wf_infer_expr_word_cold(eng, p, wf_init_expr_end_cold(eng, p, limit));
+        const uint32_t end = wf_init_expr_end_cold(eng, p, limit);
+        const uint32_t ty = vector || wf_expr_names_record_cold(eng, p, end) ? wf_infer_expr_word_cold(eng, p, end) : 0u;
         whole = vector ? wf_ty_is_vector(eng, ty) : wf_const_same_target(eng, wf_type_of_word(ty), wf_type_of_word(target_ty));
     }
     return whole;

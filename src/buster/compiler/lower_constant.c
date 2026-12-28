@@ -2999,8 +2999,7 @@ static bool wf_ce_is_integer_cold(WfEngine* eng, WfCe* c, uint32_t ty, WfConst* 
         uint32_t next = c->p;
         bool typed = false;
         const WfConst value = wf_const_by_integers_cold(eng, c->p, c->limit, &next, &typed);
-        taken = wf_const_is_integer(&value) && typed && eng->failed == was.failed && wf_init_value_ends(eng->tile->kind, next, c->limit) &&
-                wf_init_expr_end_cold(eng, c->p, c->limit) == next;
+        taken = wf_const_is_integer(&value) && typed && eng->failed == was.failed && wf_init_value_ends(eng->tile->kind, next, c->limit);
         if (taken)
         {
             *out = value;
