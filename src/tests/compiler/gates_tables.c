@@ -42,7 +42,8 @@ static uint32_t wf_tb_random(uint64_t* state, uint32_t below)
 }
 
 // Objects of any size, none included, and alignment, in .data, .bss, .tdata and .tbss. Many move in a second declaration, and some have an
-// alias. The program adds up what they hold and whether each is aligned, then writes all of each and adds it up again, which shows an overlap.
+// alias. The program adds up what they hold and whether each is aligned, then writes all of each and adds it up again, which shows an overlap,
+// and through the pointers, most of which come before the last declaration.
 static void wf_tb_write_places(FILE* file, uint32_t seed)
 {
     static const uint32_t sizes[10] = { 0u, 1u, 2u, 3u, 5u, 16u, 17u, 40u, 100u, 1000u };
@@ -52,6 +53,7 @@ static void wf_tb_write_places(FILE* file, uint32_t seed)
         uint32_t size;
         uint32_t align;
         uint32_t left; // declarations
+        uint32_t pointers; // a bit for each that a pointer to the object follows
         bool valued;   // the last one gives a value
         bool alias;
         bool own; // thread-local
@@ -68,6 +70,7 @@ static void wf_tb_write_places(FILE* file, uint32_t seed)
         o[i].valued = o[i].size != 0u && wf_tb_random(&state, 2u) == 0u;
         o[i].left = 1u + (wf_tb_random(&state, 4u) != 0u ? 1u : 0u);
         o[i].alias = !local && !o[i].own && wf_tb_random(&state, 4u) == 0u;
+        o[i].pointers = 0u;
         o[i].storage = local ? (o[i].own ? "static _Thread_local " : "static ") : o[i].own ? "_Thread_local " : "";
         left += o[i].left;
     }
@@ -93,6 +96,7 @@ static void wf_tb_write_places(FILE* file, uint32_t seed)
             if (!o[i].own && wf_tb_random(&state, 4u) == 0u)
             {
                 fprintf(file, "char* const at%u_%u = v%u;\n", i, o[i].left, i);
+                o[i].pointers |= 1u << o[i].left;
             }
             if (o[i].left == 0u && o[i].alias)
             {
@@ -112,6 +116,13 @@ static void wf_tb_write_places(FILE* file, uint32_t seed)
     for (uint32_t i = 0u; i < BUSTER_WF_TB_OBJECTS; i += 1u)
     {
         fprintf(file, "    for (int i = 0; i < %u; i += 1) h = h * 31 + %c%u[i];\n", o[i].size, o[i].alias ? 'a' : 'v', i);
+        for (uint32_t k = 0u; k < 2u; k += 1u)
+        {
+            if ((o[i].pointers >> k & 1u) != 0u)
+            {
+                fprintf(file, "    h = h * 31 + (at%u_%u == v%u);\n    for (int i = 0; i < %u; i += 1) h = h * 31 + at%u_%u[i];\n", i, k, i, o[i].size, i, k);
+            }
+        }
     }
     fprintf(file, "    printf(\"%%lu\\n\", h);\n    return 0;\n}\n");
 }
