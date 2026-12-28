@@ -19801,6 +19801,23 @@ static bool wf_init_is_matching_struct_expr_cold(
     return is_struct_expr;
 }
 
+// Whether the value at P in a list, which ends at a comma or a brace before LIMIT, is a vector.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_init_is_vector_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit)
+{
+    const WfTile* const tile = eng->tile;
+    const uint8_t first = tile->kind[p];
+    const bool other = first == WF_TOK_LBRACE || first == WF_TOK_INT || first == WF_TOK_INT64 || first == WF_TOK_FLOAT || first == WF_TOK_CHAR;
+    const uint32_t end = other ? p : wf_init_find_elem_end_cold(tile->kind, tile->brace_depth, tile->paren_depth, p, limit);
+    bool result = false;
+    if (end > p)
+    {
+        const WfExprInfo x = wf_infer_expr_type_cold(eng, p, end, NULL);
+        result = x.category != WF_CAT_FUNCTION && wf_ty_is_vector(eng, x.type.word); // a function's word has other bits there
+    }
+    return result;
+}
+
 // True for the GNU old-style member designator `field:`, which a strict C dialect does not accept.
 static inline bool wf_init_old_designator(const uint8_t* kinds, uint32_t p, uint32_t limit)
 {
@@ -21084,9 +21101,17 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                                 p = wf_init_skip_excess(eng, p, limit);
                                 continue;
                             }
-                            target_off = fr->base_off + (int32_t)(fr->idx * fr->stride);
-                            target_ty = fr->elem_ty;
-                            fr->idx += 1u;
+                            if (BUSTER_UNLIKELY(fr->idx == 0u && fr->has_brace && wf_ty_is_vector(eng, fr->ty)) && wf_init_is_vector_expr_cold(eng, p, limit))
+                            {
+                                // `(V){ x }` for a vector x is x, as in clang. gcc refuses it.
+                                fr->idx = fr->count;
+                            }
+                            else
+                            {
+                                target_off = fr->base_off + (int32_t)(fr->idx * fr->stride);
+                                target_ty = fr->elem_ty;
+                                fr->idx += 1u;
+                            }
                         }
                         else if (fr->is_struct)
                         {
@@ -21233,7 +21258,8 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                             bool is_struct_expr = false;
                             if (t_is_st && !cl_nonmatch_end)
                             {
-                                is_struct_expr = wf_init_is_matching_struct_expr_cold(eng, p, limit, target_ty, &pe_known);
+                                is_struct_expr = wf_init_is_matching_struct_expr_cold(eng, p, limit, target_ty, &pe_known) ||
+                                                 (wf_ty_is_vector(eng, target_ty) && wf_init_is_vector_expr_cold(eng, p, limit));
                             }
                             if (!is_struct_expr)
                             {
@@ -21278,8 +21304,9 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                         {
                             wf_maybe_flush_mops(eng);
                             WfVal iv = wf_lower_expr_slice(eng, es, p, WF_REG_RAX);
-                            if (t_is_cx)
+                            if (t_is_cx || (BUSTER_UNLIKELY((wf_val_type(iv) & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT) && wf_val_type(iv) != target_ty))
                             {
+                                // Another vector's bits, or an error: neither a struct nor a vector is a scalar's value.
                                 iv = wf_emit_cast_cold(eng, iv, target_ty, WF_REG_RAX);
                             }
                             if (t_is_st)
