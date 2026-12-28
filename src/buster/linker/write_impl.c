@@ -12997,10 +12997,10 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
                 // uuid: random bytes, as GNU ld's; an unreadable /dev/urandom falls back to the own hash below.
                 const int random = os_open("/dev/urandom", O_RDONLY, 0);
                 uint64_t got = 0;
-                while (random >= 0 && got < descriptor_bytes)
+                for (long took = 1; random >= 0 && took > 0 && got < descriptor_bytes;)
                 {
-                    const long took = os_read(random, build_id + got, descriptor_bytes - got);
-                    got = took > 0 ? got + (uint64_t)took : descriptor_bytes;
+                    took = os_read(random, build_id + got, descriptor_bytes - got);
+                    got += took > 0 ? (uint64_t)took : 0;
                 }
                 if (random >= 0)
                 {
