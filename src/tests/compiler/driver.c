@@ -187,6 +187,62 @@ static int wf_generate_corpus(const char* out_path, uint64_t target_bytes)
     return result;
 }
 
+// A label in the pool that grows down has a zero before it, and both are above the pool that grows up, also where that is the last room there is
+// (#6555). What an earlier unit left below a label must not make it a library builtin's.
+static bool wf_test_pool_label(void)
+{
+    static const uint8_t label[] = "strlen";
+    static const uint8_t builtin[] = "__builtin_strlen";
+    static uint8_t pool[256];
+    const uint32_t cap = 64u;
+    const uint32_t len = (uint32_t)sizeof(label) - 1u;
+    WfEngine* const e = calloc(1u, sizeof(WfEngine));
+    bool ok = e != NULL;
+    if (ok)
+    {
+        e->str_pool = pool;
+        e->str_pool_cap = cap;
+        e->pipe_active = true;
+
+        // One byte too few: nothing is written and the unit fails.
+        memset(pool, 'x', sizeof(pool));
+        e->asm_str_top = cap + len + 1u;
+        ok = wf_pool_label_cold(e, label, len) == 0u && e->failed && e->asm_str_top == cap + len + 1u;
+        for (uint32_t i = 0u; i < sizeof(pool); i += 1u)
+        {
+            ok = ok && pool[i] == 'x';
+        }
+
+        // Exactly enough: the zero is the first byte above the other pool.
+        e->failed = false;
+        e->asm_str_top = cap + len + 2u;
+        ok = ok && wf_pool_label_cold(e, label, len) == cap + 1u && !e->failed && pool[cap - 1u] == 'x' && pool[cap] == 0u &&
+             memcmp(pool + cap + 1u, label, len + 1u) == 0 && pool[cap + len + 2u] == 'x';
+
+        // A builtin's name, the pool given back for the next unit, and a label whose place is the end of that name.
+        const uint32_t top = 200u;
+        e->asm_str_top = top;
+        const uint32_t first = wf_pool_label_cold(e, builtin, (uint32_t)sizeof(builtin) - 1u);
+        const WfObjSym from_builtin = { .name_off = first + 10u, .shndx = SHN_UNDEF };
+        ok = ok && first != 0u && wf_sym_is_builtin_use_cold(e, &from_builtin);
+        e->asm_str_top = top;
+        const uint32_t second = wf_pool_label_cold(e, label, len);
+        const WfObjSym from_label = { .name_off = second, .shndx = SHN_UNDEF };
+        ok = ok && second == first + 10u && !wf_sym_is_builtin_use_cold(e, &from_label);
+
+        // The next one ends where the zero is.
+        const uint32_t third = wf_pool_label_cold(e, builtin, (uint32_t)sizeof(builtin) - 1u);
+        const WfObjSym beside = { .name_off = third + 10u, .shndx = SHN_UNDEF };
+        ok = ok && third + (uint32_t)sizeof(builtin) == second && wf_sym_is_builtin_use_cold(e, &beside) && !wf_sym_is_builtin_use_cold(e, &from_label);
+        free(e);
+    }
+    if (!ok)
+    {
+        fprintf(stderr, "FAIL: a label in the pool that grows down\n");
+    }
+    return ok;
+}
+
 // The index folds four bytes together. Check the two masks against the scalar grammar for every byte in every lane.
 static bool wf_test_name_masks(void)
 {
@@ -2993,7 +3049,7 @@ static int wf_run_oracle_test(void)
                                         }
                                         if (!done)
                                         {
-                                            if (!wf_test_name_masks() || !wf_test_line_cache_order())
+                                            if (!wf_test_name_masks() || !wf_test_pool_label() || !wf_test_line_cache_order())
                                             {
                                                 result = 1;
                                                 done = true;

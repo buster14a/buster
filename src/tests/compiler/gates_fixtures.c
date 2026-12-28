@@ -212,6 +212,7 @@ enum WfFxView
     WF_FX_OBJECTS,    // the same without functions: size, type, binding, visibility, defined or not, name
     WF_FX_SECTIONS,   // sections.c's own: name, type, flags
     WF_FX_TEXT_ALIGN, // .text's alignment
+    WF_FX_ZERO_SIZES, // the sizes of .bss and .tbss, where the object has them
     WF_FX_FUNCTIONS,  // fn_align.c's functions in an executable: start and end address
     WF_FX_KINDS,      // every symbol but sections' and files': name, and nm's letter for its section and binding
     WF_FX_SIZES,      // every defined symbol but sections', files' and .L ones: name, size
@@ -444,7 +445,7 @@ static void wf_fx_view_file(WfFxLines* lines, WfFxView view, const uint8_t* file
     for (uint32_t s = 0u; s < header.e_shnum && lines->ok; s += 1u)
     {
         const Elf64_Shdr* const section = &sections[s];
-        if (view == WF_FX_SECTIONS || view == WF_FX_TEXT_ALIGN)
+        if (view == WF_FX_SECTIONS || view == WF_FX_TEXT_ALIGN || view == WF_FX_ZERO_SIZES)
         {
             const char* const name = wf_fx_string(file, size, &sections[header.e_shstrndx], section->sh_name);
             if (name == NULL)
@@ -458,6 +459,10 @@ static void wf_fx_view_file(WfFxLines* lines, WfFxView view, const uint8_t* file
             else if (view == WF_FX_TEXT_ALIGN && strcmp(name, ".text") == 0)
             {
                 wf_fx_add(lines, "%" PRIu64, (uint64_t)section->sh_addralign);
+            }
+            else if (view == WF_FX_ZERO_SIZES && (strcmp(name, ".bss") == 0 || strcmp(name, ".tbss") == 0))
+            {
+                wf_fx_add(lines, "%s %" PRIu64, name, (uint64_t)section->sh_size);
             }
         }
         else if (view == WF_FX_RELOCATIONS || view == WF_FX_TABLE)
@@ -2557,6 +2562,78 @@ static void wf_fx_preamble_links(WfFx* fx)
     }
 }
 
+// The marks of `used` in a header stay with the units that include it (#6580). Between those, units give the same names no mark, and
+// each has marks of its own.
+static void wf_fx_preamble_used(WfFx* fx)
+{
+    static const WfFxBatch group = {
+        .name = "used",
+        .written = true,
+        .no_pool = true,
+        .reverse = true,
+        .restores = true,
+        .unit_count = 6u,
+        .units = { "m0.c", "p1.c", "m2.c", "m3.c", "p4.c", "m5.c" },
+    };
+    char path[BUSTER_WF_FX_PATH], object[BUSTER_WF_FX_PATH];
+    wf_fx_out(fx, path, "used");
+    bool ok = wf_mkdir_p(path);
+    for (uint32_t marked = 0u; marked < 2u && ok; marked += 1u)
+    {
+        wf_fx_out(fx, path, "used/%s", marked != 0u ? "m.h" : "p.h");
+        FILE* const fp = fopen(path, "wb");
+        ok = fp != NULL;
+        for (uint32_t i = 0u; i < 200u && ok; i += 1u)
+        {
+            fprintf(fp, "typedef struct us_%u { int a, b[%u]; } us_%u;\n", i, i + 1u, i);
+        }
+        for (uint32_t i = 0u; i < 80u && ok; i += 1u)
+        {
+            // Of the marked ones, half have the mark apart from the definition.
+            const char* const mark = marked != 0u ? "__attribute__((used)) " : "";
+            fprintf(fp, "static inline %sint header_%u(void);\nstatic inline %sint header_%u(void) { return %u; }\n", (i & 1u) != 0u ? mark : "", i, (i & 1u) != 0u ? "" : mark, i, i);
+        }
+        ok = ok && fclose(fp) == 0;
+    }
+    for (uint32_t u = 0u; u < group.unit_count && ok; u += 1u)
+    {
+        wf_fx_out(fx, path, "used/%s", group.units[u]);
+        FILE* const fp = fopen(path, "wb");
+        ok = fp != NULL;
+        if (ok)
+        {
+            fprintf(fp, "#include \"%c.h\"\n", group.units[u][0]);
+        }
+        for (uint32_t i = 0u; i < 40u && ok; i += 1u)
+        {
+            fprintf(fp, "static inline %sint own_%u(void) { return %u; }\n", (i + u) % 3u == 0u ? "__attribute__((used)) " : "", i, i);
+        }
+        ok = ok && fprintf(fp, "int unit_%u(void) { return header_%u(); }\n", u, u) > 0;
+        ok = fp != NULL && fclose(fp) == 0 && ok;
+    }
+    if (wf_fx_need(fx, ok ? 0 : 1, "writing used/"))
+    {
+        wf_fx_batch(fx, &group);
+        for (uint32_t u = 0u; u < 2u; u += 1u)
+        {
+            wf_fx_out(fx, object, "used/batch/%c%u.o", u == 0u ? 'm' : 'p', u);
+            WfFxLines names = wf_fx_view(object, WF_FX_NAMES);
+            uint32_t header = 0u;
+            uint32_t own = 0u;
+            for (uint32_t i = 0u; i < names.count; i += 1u)
+            {
+                header += strstr(names.line[i], " header_") != NULL ? 1u : 0u;
+                own += strstr(names.line[i], " own_") != NULL ? 1u : 0u;
+            }
+            wf_fx_free(&names);
+            if (header != (u == 0u ? 80u : 1u) || own != (u == 0u ? 14u : 13u))
+            {
+                wf_fx_fail(fx, "preamble used: %s has %u functions of the header and %u of its own", object, header, own);
+            }
+        }
+    }
+}
+
 // Adaptive small-batch breaker (#5216 / #5537 review): a 20-unit mixed batch (16 distinct full preambles followed by a 4-unit
 // repeated-header tail) trips the per-batch breaker after 16 unseen preambles with 0 restores, trading off the late
 // repeated tail. In --bench-batch, clearing the pool at each batch boundary resets the breaker so it trips again during
@@ -3514,6 +3591,7 @@ static void wf_fx_preamble(WfFx* fx)
     wf_fx_preamble_neighbours(fx);
     wf_fx_preamble_bodies(fx);
     wf_fx_preamble_links(fx);
+        wf_fx_preamble_used(fx);
         wf_fx_preamble_breaker(fx);
         wf_fx_preamble_stray(fx);
         wf_fx_preamble_bucket(fx);
