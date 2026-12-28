@@ -3423,23 +3423,6 @@ static inline __attribute__((always_inline)) __m128i wf_t1m_hash4(
     return v_b4;
 }
 
-static inline __attribute__((always_inline)) uint32_t wf_t1m_probe1(
-    const uint8_t* restrict t1_bytes, uint32_t boff, __m512i vk2,
-    __m512i vgen512, __m512i vmask24_gen,
-    uint32_t* restrict datas, uint8_t* restrict kinds, uint32_t idx)
-{
-    const WfT1Set* const st = (const WfT1Set*)(t1_bytes + boff);
-    const __m512i vx = _mm512_ternarylogic_epi64(_mm512_load_si512((const void*)st), vk2, vgen512, 0x96);
-    const uint32_t d = (uint32_t)_mm512_test_epi64_mask(vx, vmask24_gen);
-    const uint32_t w0_miss = (d & 0x0fu) != 0u;
-    const uint32_t miss = (uint32_t)((d & (0u - w0_miss)) >= 16u);
-    uint64_t dk = 0u;
-    memcpy(&dk, &st->w[w0_miss].data, sizeof(dk));
-    datas[idx] = (uint32_t)dk;
-    kinds[idx] = (uint8_t)(dk >> 32);
-    return miss;
-}
-
 static inline __attribute__((always_inline)) uint32_t wf_t1m_probe1_mac(
     const uint8_t* restrict t1_bytes, uint32_t boff, __m512i vk2,
     __m512i vgen512, __m512i vmask24_gen,
@@ -3458,78 +3441,33 @@ static inline __attribute__((always_inline)) uint32_t wf_t1m_probe1_mac(
     return miss;
 }
 
-// Probes 4 T1M sets using folded vpternlogq(mem) + kunpckbw/kunpckwd into ONE kmovd (4x fewer FP2
-// domain crossings on Zen 5) and SWAR nibble decoding for branchless way-0/way-1 selection. Direct-ID
-// extraction from vset via vpermq/vpextrq loses on Zen 5 because it saturates the single FP2 port;
-// loading dk from the already-L1D-resident set keeps FP2 free for kmovd and hash extraction.
-static inline __attribute__((always_inline)) uint32_t wf_t1m_probe4_both(
-    const uint8_t* restrict t1_bytes, __m128i v_b4, __m512i z01, __m512i z23,
-    __m512i vgen512, __m512i vmask24_gen,
-    uint32_t* restrict datas, uint8_t* restrict kinds, const uint16_t* restrict ic)
-{
-    _Static_assert(sizeof(WfT1Entry) == 32u && offsetof(WfT1Entry, data) == 24u && offsetof(WfT1Entry, kind) == 28u,
-                   "WfT1Entry layout mismatch for SWAR way offset");
-    const uint64_t b01 = (uint64_t)_mm_cvtsi128_si64(v_b4);
-    uint64_t b23 = (uint64_t)_mm_extract_epi64(v_b4, 1);
-    __asm__("" : "+r"(b23));
+// Index by the eight comparison bits returned for a set. Name bytes and generation are
+// four compares per way. A zero nibble names the byte offset of that way, negatives miss.
+static const int8_t wf_t1m_way[256] __attribute__((aligned(64))) = {
+    0, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32,
+    0, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    0, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    0, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    0, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    0, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    0, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    0, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    0, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    0, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    0, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    0, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    0, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    0, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    0, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    0, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+};
 
-    const uint8_t* const st0 = t1_bytes + (uint32_t)b01;
-    const uint8_t* const st1 = t1_bytes + (uint32_t)(b01 >> 32);
-    const uint8_t* const st2 = t1_bytes + (uint32_t)b23;
-    const uint8_t* const st3 = t1_bytes + (uint32_t)(b23 >> 32);
-
-    const __m512i vk0 = _mm512_shuffle_i64x2(z01, z01, 0x44);
-    const __m512i vk1 = _mm512_shuffle_i64x2(z01, z01, 0xee);
-    const __m512i vk2 = _mm512_shuffle_i64x2(z23, z23, 0x44);
-    const __m512i vk3 = _mm512_shuffle_i64x2(z23, z23, 0xee);
-
-    const __mmask8 k0 = _mm512_test_epi64_mask(_mm512_ternarylogic_epi64(_mm512_load_si512((const void*)st0), vk0, vgen512, 0x96), vmask24_gen);
-    const __mmask8 k1 = _mm512_test_epi64_mask(_mm512_ternarylogic_epi64(_mm512_load_si512((const void*)st1), vk1, vgen512, 0x96), vmask24_gen);
-    const __mmask8 k2 = _mm512_test_epi64_mask(_mm512_ternarylogic_epi64(_mm512_load_si512((const void*)st2), vk2, vgen512, 0x96), vmask24_gen);
-    const __mmask8 k3 = _mm512_test_epi64_mask(_mm512_ternarylogic_epi64(_mm512_load_si512((const void*)st3), vk3, vgen512, 0x96), vmask24_gen);
-
-    const __mmask16 k01 = _mm512_kunpackb((__mmask16)k1, (__mmask16)k0);
-    const __mmask16 k23 = _mm512_kunpackb((__mmask16)k3, (__mmask16)k2);
-    const uint32_t p = (uint32_t)_mm512_kunpackw((__mmask32)k23, (__mmask32)k01);
-
-    const uint32_t lo_nz = (p & 0x0f0f0f0fu) + 0x0f0f0f0fu;
-    const uint32_t hi_nz = ((p >> 4) & 0x0f0f0f0fu) + 0x0f0f0f0fu;
-    uint32_t both = lo_nz & hi_nz & 0x10101010u;
-    __asm__("" : "+r"(both));
-    const uint32_t w0 = (lo_nz & 0x10101010u) << 1;
-
-    uint64_t dk = 0u;
-    memcpy(&dk, st0 + (uint32_t)(uint8_t)w0 + 24u, sizeof(dk));
-    const uint32_t i0 = ic[0];
-    datas[i0] = (uint32_t)dk;
-    kinds[i0] = (uint8_t)(dk >> 32);
-
-    memcpy(&dk, st1 + (uint32_t)(uint8_t)(w0 >> 8) + 24u, sizeof(dk));
-    const uint32_t i1 = ic[1];
-    datas[i1] = (uint32_t)dk;
-    kinds[i1] = (uint8_t)(dk >> 32);
-
-    memcpy(&dk, st2 + (uint32_t)(uint8_t)(w0 >> 16) + 24u, sizeof(dk));
-    const uint32_t i2 = ic[2];
-    datas[i2] = (uint32_t)dk;
-    kinds[i2] = (uint8_t)(dk >> 32);
-
-    memcpy(&dk, st3 + (w0 >> 24) + 24u, sizeof(dk));
-    const uint32_t i3 = ic[3];
-    datas[i3] = (uint32_t)dk;
-    kinds[i3] = (uint8_t)(dk >> 32);
-    return both;
-}
-
-// 2-way T1M interner for 9..24B identifiers: register-resident rolling depth-16 pipeline over
-// 64-item chunks (single 64-bit GPR miss mask, zero key/bucket scratch arrays or stack canary,
-// ~2.4 KiB body to stay well under Zen 5's 4 KiB L1I way budget while keeping missed sets warm in L1D).
+// Probe a 9..24-byte name with one line load. Each nibble in the result represents a whole
+// way, including its generation. Keep the token offset in the source until either way hits.
 BUSTER_WF_HOT_FE
 static void wf_intern_batch_t1_2w(WfEngine* restrict eng, uint32_t seg_base, const uint16_t* restrict idxs, uint32_t count)
 {
     WfTile* const restrict tile = eng->tile;
-    _Static_assert(sizeof(tile->intern_m_key) >= BUSTER_WF_T1M_CHUNK * sizeof(uint32_t),
-                   "intern_m_key too small for T1M save_off");
     uint8_t* const restrict kinds = tile->kind + seg_base;
     const uint8_t* const restrict lens = tile->tok_len + seg_base;
     uint32_t* const restrict datas = tile->data + seg_base;
@@ -3541,121 +3479,33 @@ static void wf_intern_batch_t1_2w(WfEngine* restrict eng, uint32_t seg_base, con
     const __m512i vgen512 = _mm512_setr_epi64(
         0LL, 0LL, 0LL, (long long)gen_hi,
         0LL, 0LL, 0LL, (long long)gen_hi);
-    const __m512i vseed512 = _mm512_broadcast_i32x4(_mm_set_epi64x(
-        (long long)UINT64_C(0x94d049bb133111eb), (long long)UINT64_C(0x9e3779b97f4a7c15)));
-    const __m512i vidx048c = _mm512_setr_epi32(0, 4, 8, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
-
-    const uint8_t* t1_bytes = (const uint8_t*)eng->t1_sets;
-    uint32_t t1_mask = eng->t1_mask;
-    __m128i vmask128 = _mm_set1_epi32((int)t1_mask);
-    uint32_t* const restrict save_off = (uint32_t*)tile->intern_m_key;
+    const WfT1Set* sets = eng->t1_sets;
+    uint32_t mask = eng->t1_mask;
     eng->stats.l1_hits += count;
-
-    for (uint32_t base = 0u; base < count; base += BUSTER_WF_T1M_CHUNK)
+#pragma clang loop vectorize(disable) unroll(disable)
+    for (uint32_t j = 0u; j < count; j += 1u)
     {
-        const uint32_t n = (count - base) < BUSTER_WF_T1M_CHUNK ? (count - base) : BUSTER_WF_T1M_CHUNK;
-        const uint16_t* const restrict ic = idxs + base;
-        uint32_t j = 0u;
-        uint64_t m64 = 0u;
-
-        if (BUSTER_LIKELY(n >= 16u))
+        const uint32_t idx = idxs[j];
+        const uint32_t o = datas[idx];
+        const __m256i key = wf_load_key24_src(src + o, lens[idx]);
+        const uint32_t ix = (uint32_t)wf_t1_hash24_ymm(key) & mask;
+        const WfT1Set* const set = sets + ix;
+        const __m512i words = _mm512_load_si512((const void*)set);
+        const __m512i diff = _mm512_ternarylogic_epi64(words, _mm512_broadcast_i64x4(key), vgen512, 0x96);
+        const uint32_t d = (uint32_t)_mm512_test_epi64_mask(diff, vmask24_gen);
+        const int32_t way = wf_t1m_way[d];
+        if (BUSTER_LIKELY(way >= 0))
         {
-            const uint32_t n4 = n & ~3u;
-            __m512i k0 = _mm512_setzero_si512();
-            __m512i k1 = _mm512_setzero_si512();
-            __m512i k2 = _mm512_setzero_si512();
-            __m512i k3 = _mm512_setzero_si512();
-            __m512i k4 = _mm512_setzero_si512();
-            __m512i k5 = _mm512_setzero_si512();
-            __m512i k6 = _mm512_setzero_si512();
-            __m512i k7 = _mm512_setzero_si512();
-            __m128i bo0 = _mm_setzero_si128();
-            __m128i bo1 = _mm_setzero_si128();
-            __m128i bo2 = _mm_setzero_si128();
-            __m128i bo3 = _mm_setzero_si128();
-#pragma clang loop vectorize(disable) unroll(disable)
-            for (uint32_t p = 0u; p < 16u; p += 4u)
-            {
-                __m512i nk0;
-                __m512i nk1;
-                const __m128i nbo = wf_t1m_hash4(
-                    src, datas, lens, ic + p, save_off + p, t1_bytes,
-                    vseed512, vidx048c, vmask128, &nk0, &nk1);
-                k0 = k2;
-                k1 = k3;
-                bo0 = bo1;
-                k2 = k4;
-                k3 = k5;
-                bo1 = bo2;
-                k4 = k6;
-                k5 = k7;
-                bo2 = bo3;
-                k6 = nk0;
-                k7 = nk1;
-                bo3 = nbo;
-            }
-#pragma clang loop vectorize(disable) unroll(disable)
-            for (; j + 16u < n4; j += 4u)
-            {
-                __m512i nk0;
-                __m512i nk1;
-                const __m128i nbo = wf_t1m_hash4(
-                    src, datas, lens, ic + j + 16u, save_off + j + 16u, t1_bytes,
-                    vseed512, vidx048c, vmask128, &nk0, &nk1);
-                const uint32_t both = wf_t1m_probe4_both(
-                    t1_bytes, bo0, k0, k1, vgen512, vmask24_gen, datas, kinds, ic + j);
-                const uint32_t m4 = _pext_u32(both, 0x10101010u);
-                k0 = k2;
-                k1 = k3;
-                bo0 = bo1;
-                k2 = k4;
-                k3 = k5;
-                bo1 = bo2;
-                k4 = k6;
-                k5 = k7;
-                bo2 = bo3;
-                k6 = nk0;
-                k7 = nk1;
-                bo3 = nbo;
-                m64 |= (uint64_t)m4 << j;
-            }
-#pragma clang loop vectorize(disable) unroll(disable)
-            for (uint32_t d = 0u; d < 4u; d += 1u)
-            {
-                const uint32_t both = wf_t1m_probe4_both(
-                    t1_bytes, bo0, k0, k1, vgen512, vmask24_gen, datas, kinds, ic + j);
-                const uint32_t m4 = _pext_u32(both, 0x10101010u);
-                k0 = k2;
-                k1 = k3;
-                bo0 = bo1;
-                k2 = k4;
-                k3 = k5;
-                bo1 = bo2;
-                k4 = k6;
-                k5 = k7;
-                bo2 = bo3;
-                m64 |= (uint64_t)m4 << j;
-                j += 4u;
-            }
+            uint64_t dk;
+            memcpy(&dk, (const uint8_t*)set + way + offsetof(WfT1Entry, data), sizeof(dk));
+            datas[idx] = (uint32_t)dk;
+            kinds[idx] = (uint8_t)(dk >> 32);
         }
-#pragma clang loop vectorize(disable) unroll(disable)
-        for (; j < n; j += 1u)
+        else
         {
-            const uint32_t idx = ic[j];
-            const uint32_t o = datas[idx];
-            save_off[j] = o;
-            const __m256i vk = wf_load_key24_src(src + o, lens[idx]);
-            const uint32_t boff = ((uint32_t)wf_t1_hash24_ymm(vk) & t1_mask) << 6;
-            const uint32_t miss = wf_t1m_probe1(
-                t1_bytes, boff, _mm512_broadcast_i64x4(vk), vgen512, vmask24_gen, datas, kinds, idx);
-            m64 |= (uint64_t)miss << j;
-        }
-        if (BUSTER_UNLIKELY(m64 != 0u))
-        {
-            wf_intern_resolve_t1_mask_cold(eng, seg_base, ic, save_off, m64, false);
-            t1_bytes = (const uint8_t*)eng->t1_sets;
-            t1_mask = eng->t1_mask;
-            vmask128 = _mm_set1_epi32((int)t1_mask);
+            wf_intern_resolve_t1_mask_cold(eng, seg_base, idxs + j, &o, 1u, false);
+            sets = eng->t1_sets;
+            mask = eng->t1_mask;
         }
     }
 }
