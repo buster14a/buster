@@ -377,6 +377,8 @@ or in front of a later one of a list, it belongs to that declarator alone and ap
 - **Members** (`wf_place_member_cold`): `packed` on the record or the member drops the alignment of the member's type, an aligned
   typedef's included; the member's own `_Alignas` or `aligned` raises it again; `#pragma pack(N)` caps the result. It is the same for
   scalars, for a struct or union defined inside the record and for an anonymous one.
+- **A declarator in parentheses, or with an attribute in front of it or behind its `*`** (`wf_parse_odd_member_cold`, #5573): the
+  attribute counts for that member alone, as in `int a, __attribute__((aligned(16))) b, c;`. The usual declarators don't get there.
 - **Bit-fields** (`wf_place_bitfield_cold`): one that would cross its type's storage unit starts the next, unless it is packed or any
   `#pragma pack` is in force. A packed one has alignment 1, but under `#pragma pack(N)` its type's, at most N. An unnamed one
   doesn't align the record. A union grows by the bytes that the bits need, not by the unit.

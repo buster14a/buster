@@ -1619,6 +1619,20 @@ static const WfVlRow wf_vl_bit_field[] = {
     { "struct A { long a : 65; }; long f(struct A* p) { return p->a; }", NULL, false },
 };
 
+// A bit-field has an integer type (C17 6.7.2.1p5), whether an attribute stands in front of its declarator or not (#5564, #5573).
+static const WfVlRow wf_vl_bit_field_type[] = {
+    { "struct A { float a : 4; int k; }; int f(struct A* p) { return p->k; }", NULL, false },
+    { "struct A { double : 4; int k; }; int f(struct A* p) { return p->k; }", NULL, false },
+    { "struct A { int *a : 4; int k; }; int f(struct A* p) { return p->k; }", NULL, false },
+    { "struct A { int (*a) : 4; int k; }; int f(struct A* p) { return p->k; }", NULL, false },
+    { "struct B { int x; }; struct A { struct B a : 4; int k; }; int f(struct A* p) { return p->k; }", NULL, false },
+    { "enum E; struct A { enum E a : 3; int k; }; int f(struct A* p) { return p->k; }", NULL, false },
+    { "struct A { int k, *__attribute__((unused)) a : 4; }; int f(struct A* p) { return p->k; }", NULL, false },
+    { "struct A { int k, __attribute__((vector_size(16))) a : 4; }; int f(struct A* p) { return p->k; }", NULL, false },
+    { "typedef int V __attribute__((vector_size(16))); struct A { V a : 4; int k; }; int f(struct A* p) { return p->k; }", NULL, false },
+    { "typedef enum E { X, Y = 3 } T; struct A { const T a : 4, (b) : 3; volatile unsigned g : 2; _Bool h : 1; __int128 : 3; int k; }; int f(struct A* p) { return p->k + p->b; }", NULL, true },
+};
+
 // A named one of any width is refused; one without a name only takes room (#6221).
 static const WfVlRow wf_vl_i128_bit_field[] = {
     { "struct A { __int128 a : 70; }; long f(struct A* p) { return p->a >> 64; }", NULL, false },
@@ -2712,6 +2726,7 @@ static const WfVlGroup wf_vl_groups[] = {
     // A bit-field wider than its type (C17 6.7.2.1p4): the packed split load and store paths of #5558 shifted past 31 bits on
     // such a field (#5790, a libFuzzer finding).
     { "bf_wide", BUSTER_WF_VL_ROWS(wf_vl_bit_field), .pattern = "width of bit-field exceeds the width of its type" },
+    { "bf_type", BUSTER_WF_VL_ROWS(wf_vl_bit_field_type), .clang = WF_VL_CLANG_AGREES, .pattern = "a bit-field's type is not an integer type" },
     { "bf_int128", BUSTER_WF_VL_ROWS(wf_vl_i128_bit_field), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "a named bit-field of type __int128 is not supported" },
     // Generic selections that are no constant expression (#6052), instead of the value 0 or of the first association.
     { "generic_const", BUSTER_WF_VL_ROWS(wf_vl_generic_const), .prefix = "int x;\nlong y;\n" },

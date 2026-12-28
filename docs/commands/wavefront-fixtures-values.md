@@ -43,7 +43,8 @@ Part of [the wavefront guide](wavefront.md).
   structs right before a `PROT_NONE` page.
 - `record_layout.c` ([#6117](https://github.com/buster14a/buster/issues/6117),
   [#6118](https://github.com/buster14a/buster/issues/6118), [#6119](https://github.com/buster14a/buster/issues/6119)):
-  structs and unions whose members are nested, anonymous or bit-fields, with `packed`, `aligned` and `#pragma pack`
+  structs and unions whose members are nested, anonymous or bit-fields, with `packed`, `aligned` and `#pragma pack`,
+  and members with an attribute in front of their declarator or behind its `*` (#5573)
   ([the rules](wavefront-language.md#record-layout-6117-6118-6119)). It holds the sizes, alignments and offsets, initialized
   objects and functions that take and return the types; clang builds the harness from the same header, so each type crosses
   compilers. At every tile target too.
