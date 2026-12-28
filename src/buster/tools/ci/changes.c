@@ -323,7 +323,7 @@ static const char* const changes_fixed_names[CHANGES_FIXED_COUNT] = {
 // the CI tools and their fixtures, the hooks of Git and the agents, the paired reader the job self-tests, the build's description, and the compiler
 // sources the fixtures copy (bench-run.c's profile.c and profile_order.h, bench-request.c's import_benchmark.c, and the
 // base's modules that the tools include), and build-benchmarks.c's reader of the drivers' flags. A merge-queue candidate runs them whatever it changes.
-#define BUSTER_CHANGES_GLUE_PATHS "\\.github/.*|\\.githooks/.*|\\.claude/hooks/.*|\\.agents/(hooks|skills)/.*|src/buster/tools/ci/.*|src/tests/tools/ci/.*|src/samples/tools/.*|src/buster/tools/dev/performance/paired\\.c|build\\.sh|CMakeLists\\.txt|CMakePresets\\.json|cmake/.*|src/buster/(string|sha256|file)\\.(c|h)|src/buster/tools/dev/(profile\\.c|profile_order\\.h|import_benchmark\\.c|driver_flags\\.h)"
+#define BUSTER_CHANGES_GLUE_PATHS "\\.github/.*|\\.githooks/.*|\\.claude/hooks/.*|\\.agents/(hooks|skills)/.*|src/buster/tools/ci/.*|src/tests/tools/ci/.*|src/samples/tools/.*|src/buster/tools/dev/performance/paired\\.c|build\\.sh|CMakeLists\\.txt|CMakePresets\\.json|cmake/.*|src/buster/(string|sha256|file|os|base)\\.(c|h)|src/buster/tools/dev/(profile\\.c|profile_order\\.h|import_benchmark\\.c|driver_flags\\.h)"
 
 // The workflows a merge-queue candidate calls where they apply (#1430), by file stem: .github/workflows/NAME.yml, which
 // 9700x.yml's job auxiliary-NAME calls. Each runs on its own for a pull request that changes a path its
@@ -984,7 +984,7 @@ static ChangesResult changes_decide(const ChangesInput* input)
         Text base_performance = changes_campaign_job(input->base_workflow, "performance");
         Text head_performance = changes_campaign_job(input->head_workflow, "performance");
         result.fixed[CHANGES_PERFORMANCE] = changes_files_match("", "src/buster/tools/dev/performance|docs/performance|web/perf", "/.*", files) ||
-                                            changes_files_match("src/buster/", "string|sha256|file|json", "\\.(c|h)", files) ||
+                                            changes_files_match("src/buster/", "string|sha256|file|json|os|base", "\\.(c|h)", files) ||
                                             !text_equal(base_performance, head_performance);
         // The steps of the workflow that the merge changes or adds, and the commands they run. A changed step gated on
         // an output runs, so that its own pull request runs what it changed.
