@@ -2308,10 +2308,12 @@ records which compiles repeat and what each item must still prove (#6507).
 **Two items (#5966).** While `w1` also builds the AVX2 comparison, `w2` runs the optimizer suites
 (`opt`), `san` and every generated caller/callee pairing (`calls`). This costs two extra vector builds
 on `w2` for `buster-cc` and `buster-opt`. Each item still builds `wf_opt_corpus_test` for its own tests.
-The AVX2 items have no second comparison build, so `calls` stays on `v3-1` there.
-`w1` names what it leaves out, so a new default gate runs there unless assigned to `w2`.
-`src/buster/tools/ci/changes.c` checks the two lists and rejects missing or repeated generated calls.
-
+The AVX2 items have no second comparison build. `calls` stays on `v3-1` to share both C drivers with
+`self`. The C++ checks run on `v3-2` alongside `opt` and `san`. Only `cxx` uses its three builds
+(the static driver, the sanitized driver and the checker), so they all move with it.
+`w1` and `v3-1` name what they leave out. A new default gate runs on both until assigned elsewhere.
+`src/buster/tools/ci/changes.c` checks both splits and rejects missing or repeated `calls` on vector
+and `cxx` on AVX2.
 
 `--arch vector` builds the drivers, the ASan+UBSan driver with the label check and `buster-ld` for build.sh's
 `print-host-flags` target, which every drawn runner runs; the gates' executables link with that `buster-ld`. The `skip`

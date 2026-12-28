@@ -4835,7 +4835,7 @@ static bool changes_hosts_policy(Text hosts)
     };
     static const char* const run_step[] = {
         "\n        if: matrix.item != 'v3-5'\n",
-        "\n              v3-1) gates=(--except opt,san) ;;\n              v3-2) gates=(--only build,opt,san) ;;\n"
+        "\n              v3-1) gates=(--except opt,san,cxx) ;;\n              v3-2) gates=(--only build,opt,san,cxx) ;;\n"
         "              v3-3) gates=(--only msan,equiv) ;;\n              v3-4) gates=(--only tsan,csmith,number,gen) ;;\n              *) ",
         "\n          \"$RUNNER_TEMP/wf_gates\" \"${gates[@]}\" --arch v3 --linker clang --inputs \"$RUNNER_TEMP/wavefront-inputs\" --clang \"$(command -v clang)\" \\\n",
         "\n            --tmp /dev/shm/wf_gates --require-qemu 2>&1 | tee \"$RUNNER_TEMP/wf_gates.log\"\n",
@@ -4944,8 +4944,10 @@ static void changes_test_hosts_policy(ChangesTest* test, Text hosts)
         { "          \"$RUNNER_TEMP/sanitizers\" probe \"$RUNNER_TEMP/sanitizer-probes\"\n", "", "the AVX2 sanitizer items without their detector's proof" },
         { "          \"$RUNNER_TEMP/sanitizers\" audit \"$RUNNER_TEMP/sanitizer-reports\"\n", "", "the AVX2 sanitizer items without their audit" },
         { "      BUSTER_HOST_ARCH: v3\n", "      BUSTER_HOST_ARCH: vector\n", "other hosts built for vector instead of v3" },
-        { "v3-1) gates=(--except opt,san) ;;", "v3-1) gates=(--except opt,san,rad) ;;", "an AVX2 wavefront gate that neither item runs" },
-        { "v3-2) gates=(--only build,opt,san) ;;", "v3-2) gates=(--only build,san) ;;", "the AVX2 optimizer gates dropped" },
+        { "v3-1) gates=(--except opt,san,cxx) ;;", "v3-1) gates=(--except opt,san,cxx,rad) ;;", "an AVX2 wavefront gate that neither item runs" },
+        { "v3-2) gates=(--only build,opt,san,cxx) ;;", "v3-2) gates=(--only build,san,cxx) ;;", "the AVX2 optimizer gates dropped" },
+        { "v3-1) gates=(--except opt,san,cxx) ;;", "v3-1) gates=(--except opt,san) ;;", "both AVX2 items run the C++ gate" },
+        { "v3-2) gates=(--only build,opt,san,cxx) ;;", "v3-2) gates=(--only build,opt,san) ;;", "neither AVX2 item runs the C++ gate" },
         { "--arch v3 --linker clang --inputs", "--arch vector --linker clang --inputs", "hosts.yml running vector instead of v3" },
         { "--tmp /dev/shm/wf_gates --require-qemu", "--tmp /dev/shm/wf_gates", "hosts.yml skipping missing QEMU" },
         { "\"$RUNNER_TEMP/wf_host_isa_test\" --repo .\n", "\"$RUNNER_TEMP/wf_host_isa_test\" --repo . --require-avx512\n", "hosts.yml requiring AVX-512 on an arbitrary runner" },
