@@ -4585,6 +4585,12 @@ static uint32_t wf_b1_address_opt_type(WfB1FnCtx* fc, WfB1Val v)
     return type;
 }
 
+// Whether the type T is a pointer to a function, and not one to such a pointer.
+static inline bool wf_b1_points_to_function(uint32_t t)
+{
+    return wf_ty_is_fnptr(t) && (t & 3u) == 3u && (t & BUSTER_WF_TY_PTR_MASK) == (UINT32_C(1) << BUSTER_WF_TY_PTR_SHIFT);
+}
+
 BUSTER_WF_OPT_B1_COLD_OZ
 static WfB1Val wf_b1_emit_unary(WfB1FnCtx* fc, uint8_t tok_op, WfB1Val rhs)
 {
@@ -4625,8 +4631,7 @@ static WfB1Val wf_b1_emit_unary(WfB1FnCtx* fc, uint8_t tok_op, WfB1Val rhs)
             }
             const uint32_t ptr = wf_b1_materialize_rval(fc, rhs);
             const uint32_t roty = wf_b1_v_opt_ty(rhs);
-            if (wf_ty_is_fnptr(decayed) && (decayed & 3u) == 3u &&
-                (decayed & BUSTER_WF_TY_PTR_MASK) == (UINT32_C(1) << BUSTER_WF_TY_PTR_SHIFT))
+            if (wf_b1_points_to_function(decayed))
             {
                 uint32_t fn_oty = roty;
                 if (fc->opt != NULL && roty != 0u && roty < fc->opt->type_count &&
@@ -5012,6 +5017,11 @@ static WfB1Val wf_b1_emit_index(WfB1FnCtx* fc, WfB1Val base, WfB1Val idx)
         else if (BUSTER_UNLIKELY(!b_is_ptr && wf_ty_is_vector(fc->eng, wf_ty_strip_bitfield(base.wf_ty))))
         {
             res = wf_b1_vec_index(fc, base, idx);
+        }
+        else if (BUSTER_UNLIKELY(wf_b1_points_to_function(b_is_ptr ? base.wf_ty : idx.wf_ty)))
+        {
+            // `*` gives such a pointer back, so without this any number of subscripts would pass (#5564).
+            wf_b1_invalid(fc->eng, "a subscript with a pointer to a function");
         }
         else
         {
