@@ -5,7 +5,7 @@ candidate for it runs the complete hosted contract on its exact commit before
 it merges: the vector pool (plain and three sanitizer configurations, which
 replaced the `native` sanitizer rows, #2032, and the `x86-64` rows, which went
 with the scalar host, #2924; its plain configuration replaced the `native` plain
-row, #5464), the Wavefront gates' items (`w1` and `w2` on pull requests and plain scopes, with `m1` and `t1` on candidates and full runs, #5466, #5467, #5966), the same gates for the AVX2 version (`v3-1` and `v3-2`, with `v3-3`, `v3-4` and the fuzzer's `v3-5` on candidates and full runs, #6270), the performance readers' one job, the two fuzz items `fl1` and `fw1`, the Clang Static Analyzer job and each auxiliary workflow its change touches (see "The
+row, #5464), the Wavefront gates' items (`w1` and `w2` on pull requests and plain scopes, with `m1` and `t1` on candidates and full runs, #5466, #5467, #5966), the same gates for the AVX2 version (`v3-1` and `v3-2`, with `v3-3`, `v3-4` and the fuzzer's `v3-5` on candidates and full runs, #6270; none of them on pull requests), the performance readers' one job, the two fuzz items `fl1` and `fw1`, the Clang Static Analyzer job and each auxiliary workflow its change touches (see "The
 merge queue"). Documentation-only changes run it too. Main's ruleset requires
 the queue, with no bypass, and main is fast-forwarded to the commit the queue
 tested. A push to `main` runs no checks (the owner's decision on 2026-11-10);
@@ -1298,12 +1298,15 @@ on 2026-11-10). It works like this:
   own commit as a coverage gap, and the coordinator raises an alert for it.
 
 Main's own runs alone save the hosted input caches every branch reads: a
-push, a dispatch or a scheduled run on main. A candidate's caches would belong
-to its branch alone, and a nightly dispatch runs on a `nightly/` branch. Once
-pushes run nothing, `prepare-hosted-tools.yml`'s own daily schedule (05:41
-UTC) keeps the caches fresh, which `selfhost.yml`'s did before #5156 deleted
-it. The apt closure's key changes with
-each runner image.
+dispatch or a scheduled run on main. A candidate's caches would belong
+to its branch alone, and a nightly dispatch runs on a `nightly/` branch.
+`prepare-hosted-tools.yml`'s daily schedule (05:41 UTC, often hours late) keeps
+them fresh, since the apt closure's key changes with each runner image. The
+other keys hash files of the repository: after a change to one of those, every
+job of every branch misses the caches until the next daily run, so dispatch the
+workflow on main once the change has landed. After the files' move on December
+27, 2026 each gate job read 1.27 GB instead of 235 MB for a day. A job without
+the reduced inputs now says so in a notice.
 
 **Hotfix entry.** The `hotfix` label lets a pull request enter the queue without waiting for its own rows, to land
 a fix as fast as possible. The queue admits a pull request only once the ruleset's contexts pass on the pull
@@ -2295,18 +2298,28 @@ apply as on the linker sanitizer items. The `w1` and `w2` items build `wf_gates`
 
 ```sh
 "$RUNNER_TEMP/fetch-pinned" wavefront "$RUNNER_TEMP/wavefront-inputs"
-# w1 keeps the three drivers for the comparison. w2 uses --only build,opt,san,calls without --keep-tmp.
+# w1 keeps the three drivers for the comparison. w2 uses --only build,opt,san,calls without --keep-tmp,
+# and --only build,opt,san on a pull request.
 "$RUNNER_TEMP/wf_gates" --except opt,san,calls --keep-tmp --arch vector --inputs "$RUNNER_TEMP/wavefront-inputs" --clang "$(command -v clang)" \
   --tmp /dev/shm/wf_gates --require-qemu
 ```
 
 On the same AVX-512 runner, w1 also runs `--only build --arch v3 --linker clang` in
-`/dev/shm/wf_gates_v3`, with `--keep-tmp --require-qemu`. It compares the drivers in both
-directories. The [offline comparison of w1 and the AVX2 shards](ci-wavefront-builds.md)
+`/dev/shm/wf_gates_v3`, with `--keep-tmp --require-qemu`, except on a pull request. It compares
+the drivers in both directories. The [offline comparison of w1 and the AVX2 shards](ci-wavefront-builds.md)
 records which compiles repeat and what each item must still prove (#6507).
 
+<a id="queue-only-checks"></a>**What a pull request leaves to the queue.** Three checks run on merge-queue candidates and on every other run, and
+not on pull requests: the AVX2 jobs (`hosts.yml`), `w1`'s comparison of the Zen 5 and AVX2 output, and `w2`'s `calls`.
+Between December 22 and 28, 2026 they and other new gates took a pull request's median run from 5.2 to 10.4 minutes, and
+a pull request ran CI 3.2 to 3.7 times. Of the 16 pull request runs that failed from December 26 to 28, these checks
+alone found the fault in one. A missing AVX2 form of an intrinsic still fails on a pull request: `w1` checks the vector
+layer and every use of it before its gates. `qualification.c` requires that a pull request skipped the AVX2 jobs and that
+a candidate passed them. [The wavefront guide](commands/wavefront.md#wf_gates) has the commands that run them before the
+queue does.
+
 **Two items (#5966).** While `w1` also builds the AVX2 comparison, `w2` runs the optimizer suites
-(`opt`), `san` and every generated caller/callee pairing (`calls`). This costs two extra vector builds
+(`opt`), `san` and every generated caller/callee pairing (`calls`). `calls` costs two extra vector builds
 on `w2` for `buster-cc` and `buster-opt`. Each item still builds `wf_opt_corpus_test` for its own tests.
 The AVX2 items have no second comparison build. `calls` stays on `v3-1` to share both C drivers with
 `self`. The C++ checks run on `v3-2` alongside `opt` and `san`. Only `cxx` uses its three builds

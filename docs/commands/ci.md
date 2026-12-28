@@ -67,6 +67,20 @@ the same records:
 clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/feedback.c -o /tmp/feedback && BUSTER_COMPILER=build/compiler /tmp/feedback run build/feedback full --jobs 4
 ```
 
+## Opt-in GCC torture classification
+
+`.github/workflows/gcc-torture.yml` is an optional GitHub-hosted Ubuntu 26.04
+job for the pinned GCC 13.2.0 `execute` slice ([#5637](https://github.com/buster14a/buster/issues/5637)).
+It runs only on `workflow_dispatch` or when the `gcc-torture` label is added to
+a pull request; it has no push, schedule or merge-queue trigger and is not in
+the required aggregate or `correctness.tests`. It restores the pinned hosted
+tools, builds `buster-cc` and `buster-opt` for the AVX2 (`v3`) host, fetches
+the archive by its pinned SHA-256, runs `src/buster/tools/ci/gcc-torture.c`'s
+self-test, classifies all 1,680 programs with both drivers and the Clang/GCC
+references, verifies the result table, and uploads the summary and TSV. The
+[gcc-torture guide](gcc-torture.md) has the pin, commands, directives, patch
+actions and result columns.
+
 ## The merge queue
 
 `9700x.yml` runs on `merge_group` (`checks_requested`, main, no path filter),
@@ -80,9 +94,11 @@ nothing, since the queue tested it before it landed.
     `native` plain row, and the `x86-64` rows are gone with the scalar host,
     #2924);
   - the Wavefront gates' items `w1`, `w2`, `m1` and `t1` in the drawn `wavefront`
-    row (#5466, #5467, #5966; a pull request runs `w1` and `w2` alone);
+    row (#5466, #5467, #5966; a pull request runs `w1` and `w2` alone, without
+    the `calls` gate and without `w1`'s comparison with the AVX2 version);
   - the same gates for the AVX2 version, `v3-1` to `v3-4` in `hosts.yml`, and
-    `fw1`'s campaign, `v3-5` (#6270; a pull request runs `v3-1` and `v3-2` alone);
+    `fw1`'s campaign, `v3-5` (#6270; [not on a pull
+    request](../ci.md#queue-only-checks));
   - the performance readers' one job and the CI glue fixtures (#5464);
   - two fuzz items in one drawn job, `fl1` (the expanded linker libFuzzer entry,
     override and crash/replay proof) and `fw1` (the Wavefront C17 libFuzzer

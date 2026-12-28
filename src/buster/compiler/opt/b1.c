@@ -1465,6 +1465,15 @@ static void wf_b1_name_sym(WfB1ModuleCtx* mc, uint32_t ident_id, uint32_t sym)
     }
 }
 
+// The module's symbol of the library function NAME, which returns RET. An object can have the same name (#6555).
+BUSTER_WF_OPT_B1_COLD_OZ
+static uint32_t wf_b1_add_library_fn(WfOptModule* mod, const char* name, uint8_t ret)
+{
+    const uint32_t sym = wf_opt_mod_add_sym(mod, name, WF_IR_SYM_FUNC_EXTERN, ret);
+    const bool other = sym != BUSTER_WF_IR_SYM_NONE && mod->syms[sym].kind != WF_IR_SYM_FUNC_EXTERN && mod->syms[sym].kind != WF_IR_SYM_FUNC_DEF;
+    return other ? wf_opt_mod_add_sym_unique(mod, name, (uint32_t)strlen(name), WF_IR_SYM_FUNC_EXTERN, ret) : sym;
+}
+
 BUSTER_WF_OPT_B1_COLD_OZ
 static uint32_t wf_b1_get_or_add_ident_sym_slow_cold(WfB1ModuleCtx* mc, uint32_t ident_id, bool is_func, uint8_t ret_ty)
 {
@@ -1491,7 +1500,10 @@ static uint32_t wf_b1_get_or_add_ident_sym_slow_cold(WfB1ModuleCtx* mc, uint32_t
                 const char* const nm = (const char*)wf_ident_ptr(mc->eng, ident_id);
                 const uint32_t nlen = (uint32_t)mc->eng->ident_str_len[ident_id];
                 const uint8_t sk = is_func ? WF_IR_SYM_FUNC_EXTERN : WF_IR_SYM_GLOBAL_EXTERN;
-                sym = wf_opt_mod_add_sym_unique(mc->mod, nm, nlen, sk, is_func ? ret_ty : WF_IR_TY_PTR);
+                // A builtin's name for a library function is no symbol's. The function may have one already, by its own name.
+                const WfLibraryBuiltin* const library = is_func ? wf_library_builtin_of(mc->eng, ident_id) : NULL;
+                sym = library != NULL ? wf_b1_add_library_fn(mc->mod, library->name, ret_ty)
+                                      : wf_opt_mod_add_sym_unique(mc->mod, nm, nlen, sk, is_func ? ret_ty : WF_IR_TY_PTR);
                 if (sym != BUSTER_WF_IR_SYM_NONE)
                 {
                     if (wf_b1_ident_is_thread_local(mc->eng, ident_id))
@@ -1535,7 +1547,7 @@ static uint32_t wf_b1_library_sym(WfB1ModuleCtx* mc, const char* name, uint8_t r
     {
         at += 1u;
     }
-    const uint32_t sym = at < mc->library_count ? mc->library_syms[at] : wf_opt_mod_add_sym(mc->mod, name, WF_IR_SYM_FUNC_EXTERN, ret);
+    const uint32_t sym = at < mc->library_count ? mc->library_syms[at] : wf_b1_add_library_fn(mc->mod, name, ret);
     if (at == mc->library_count && at < BUSTER_WF_B1_LIBRARY && sym != BUSTER_WF_IR_SYM_NONE)
     {
         mc->library_names[at] = name;
@@ -4676,19 +4688,22 @@ static WfB1Val wf_b1_emit_cast(WfB1FnCtx* fc, WfB1Val src, uint32_t dst_wty, uin
     WfB1Val res = wf_b1_v_none();
     if (wf_b1_ok(fc))
     {
-        if (BUSTER_UNLIKELY(((dst_wty | src.wf_ty) & BUSTER_WF_TY_STRUCT) != 0u) &&
+        // Vectors of some sizes are aggregates to B1, too.
+        const bool to_record = BUSTER_UNLIKELY(wf_b1_wfty_is_agg_val(fc->eng, dst_wty)) && !wf_ty_is_vector(fc->eng, dst_wty);
+        if (!to_record && BUSTER_UNLIKELY(((dst_wty | src.wf_ty) & BUSTER_WF_TY_STRUCT) != 0u) &&
                  (wf_ty_is_vector(fc->eng, dst_wty) || wf_ty_is_vector(fc->eng, wf_ty_strip_bitfield(src.wf_ty))))
         {
             // A function's name has its result's type, and is a pointer.
             const bool invalid = wf_b1_v_kind(src) == WF_B1_V_FN_SYM && wf_b1_cast_invalid(fc, src, dst_wty);
             res = invalid ? res : wf_b1_vec_cast(fc, src, dst_wty, dst_opt_ty);
         }
-        else if (wf_b1_wfty_is_agg_val(fc->eng, dst_wty) && !wf_b1_wfty_is_agg_val(fc->eng, wf_ty_strip_bitfield(src.wf_ty)))
+        else if (to_record && (wf_b1_v_kind(src) == WF_B1_V_FN_SYM || !wf_b1_wfty_is_agg_val(fc->eng, src.wf_ty) ||
+                               ((src.wf_ty ^ dst_wty) & BUSTER_WF_TY_SID_MASK) != 0u))
         {
-            // GNU C's cast to a union, or a mistake. The value has no address, which an aggregate stands for here.
-            wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "a cast of a scalar to a struct or union");
+            // GNU C's cast to a union, or a mistake (#6241). -O0's code gives a member the value.
+            wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "a cast of another type to a struct or union");
         }
-        else if (wf_b1_wfty_is_agg_val(fc->eng, dst_wty))
+        else if (to_record)
         {
             res = src;
             res.wf_ty = dst_wty;
