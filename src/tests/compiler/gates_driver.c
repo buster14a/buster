@@ -2879,6 +2879,77 @@ static void wf_dr_descriptors(WfFx* fx)
     }
 }
 
+// Whether a short read ends a source (#6517). buster-wf's --short-read cuts every one, as a file system that answers in pieces does,
+// so a source of three pieces only compiles if the driver doesn't trust the directory it is in: when it is a link, and when it is
+// a file that is mounted there on its own. In the directory itself it does, and the first piece alone makes the object.
+static void wf_dr_short_reads(WfFx* fx)
+{
+    static const char start[] = "int first(void) { return 3; }\n";
+    static const char* const argv[] = { "sh", "-c", "exec \"$0\" --short-read 1000 -c \"$1\"/a.c \"$1\"/b.c", NULL, NULL, NULL };
+    const char* const directory = "/dev/shm";
+    char made[64], source[96], target[96];
+    snprintf(made, sizeof(made), "%s/wf_short_XXXXXX", directory);
+    struct statfs fs;
+    const bool ready = statfs(directory, &fs) == 0 && fs.f_type == 0x01021994 && mkdtemp(made) != NULL;
+    wf_dr_fresh(fx, "short");
+    wf_dr_write_filled(fx, "short/whole.c", start, ' ', 2000u, "\nint get(void) { return 73; }\n");
+    snprintf(source, sizeof(source), "%s/b.c", made);
+    snprintf(target, sizeof(target), "%s/a.c", made);
+    if (!ready)
+    {
+        printf("note: /dev/shm is no tmpfs, so short reads aren't tried\n");
+    }
+    else
+    {
+        wf_fx_need(fx, wf_write_text(target, "int a(void) { return 1; }\n") ? 0 : 1, target);
+        for (uint32_t kind = 0u; kind < 3u; kind += 1u)
+        {
+            static const char* const names[3] = { "a file of the directory", "a link", "a mounted file" };
+            (void)unlink(source);
+            (void)unlink(wf_dr_at(fx, "short/b.o"));
+            const char* const whole = wf_dr_at(fx, "short/whole.c");
+            bool set = kind == 1u ? symlink(whole, source) == 0 : kind == 0u ? wf_copy_file(whole, source) : wf_write_text(source, "int empty;\n");
+            wf_fx_need(fx, set ? 0 : 1, names[kind]);
+            const pid_t child = fork();
+            if (child == 0)
+            {
+                char* run[6];
+                memcpy(run, argv, sizeof(run));
+                run[3] = fx->extra;
+                run[4] = made;
+                const int log = open(fx->log, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+                bool ok = log >= 0 && dup2(log, 1) == 1 && dup2(log, 2) == 2 && chdir(wf_dr_at(fx, "short")) == 0;
+                if (ok && kind == 2u)
+                {
+                    ok = (unshare(CLONE_NEWNS) == 0 || unshare(CLONE_NEWUSER | CLONE_NEWNS) == 0) && mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) == 0 &&
+                         mount(whole, source, NULL, MS_BIND, NULL) == 0;
+                }
+                if (ok)
+                {
+                    execv("/bin/sh", run);
+                }
+                _exit(125);
+            }
+            int status = 0;
+            const int rc = child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+            const char* const value = rc == 0 ? wf_dr_linked(fx, "short/b.o") : "-";
+            const bool right = kind == 0u ? rc == 0 && strcmp(value, "no link") == 0 : rc == 0 && strcmp(value, "73") == 0;
+            if (kind == 2u && rc == 125)
+            {
+                printf("note: this host allows no mount, so a mounted source isn't tried\n");
+            }
+            else if (!right)
+            {
+                wf_fx_fail(fx, "buster-wf --short-read 1000, %s of 2,059 bytes: exit %d, value %s", names[kind], rc, value);
+                wf_fx_print_file(fx->log);
+            }
+        }
+        (void)unlink(source);
+        (void)unlink(target);
+        (void)rmdir(made);
+    }
+}
+
 // The nine trigraphs (#6535), which the strict -std= options replace and the others leave: clang's values, as main files, as
 // headers from every place that keeps a header's text, and in a definition of the command line.
 static void wf_dr_trigraphs(WfFx* fx)
@@ -3362,6 +3433,7 @@ static void wf_dr_driver(WfFx* fx)
         wf_dr_spans(fx);
         wf_dr_pieces(fx);
         wf_dr_descriptors(fx);
+        wf_dr_short_reads(fx);
         wf_dr_trigraphs(fx);
         wf_dr_byte_order_marks(fx);
         wf_dr_line_markers(fx);

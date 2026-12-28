@@ -3012,8 +3012,9 @@ static bool wf_batch_load_source_cold(WfEngine* eng, const char* path, const uin
     return ok;
 }
 
-// Whether a read of less than a page from a file in the directory FD has all of it. These file systems read through the page
-// cache, which gives what a page holds up to the file's end and stops at nothing else (filemap_read). Any other can answer in
+// Whether a read of less than a page from a file in the file system of the directory FD has all of it. POSIX has a read of a
+// regular file stop early at its end or for a signal, and these file systems keep to that: they read through the page cache, which
+// gives what a page holds up to the file's end (filemap_read) and waits for the page uninterrupted. Any other can answer in
 // pieces, and is asked again until it gives nothing (#6517).
 BUSTER_WF_COLD
 static bool wf_reads_whole_cold(int fd)
@@ -3028,18 +3029,25 @@ static bool wf_reads_whole_cold(int fd)
     return result;
 }
 
+// Opens NAME in the directory DIR_FD if it is no link and in the directory's own mount, so that both are in one file system. A
+// file can be mounted over a name on its own. An error says only that wf_open_noting_link has to try.
+static inline long wf_open_in_mount(int dir_fd, const char* name)
+{
+    const struct open_how how = { .flags = O_RDONLY | O_NOFOLLOW, .resolve = RESOLVE_NO_XDEV };
+    return wf_sys_call6(SYS_openat2, dir_fd, (long)name, (long)&how, (long)sizeof(how), 0, 0);
+}
+
 // The start of the source FD, which wf_open_source_cold has opened, up to CAP bytes, as wf_read_input_at reads it.
 static inline long wf_read_source_at_start(const WfEngine* eng, int fd, uint8_t* dst, uint64_t cap)
 {
     long r = -EINTR;
-#if BUSTER_WF_ENABLE_TRACE
-    const bool whole = eng->in_whole && wf_test_short_read == 0u;
-#else
-    const bool whole = eng->in_whole;
-#endif
-    if (whole)
+    if (eng->in_whole)
     {
-        r = wf_sys_pread_raw(fd, dst, (size_t)cap, 0);
+        uint64_t want = cap;
+#if BUSTER_WF_ENABLE_TRACE
+        want = wf_test_short_read != 0u && want > wf_test_short_read ? wf_test_short_read : want; // so that a wrong trust shows
+#endif
+        r = wf_sys_pread_raw(fd, dst, (size_t)want, 0);
     }
     if (r <= 0 || r >= 4096)
     {
@@ -3136,13 +3144,22 @@ static int wf_open_source_cold(WfEngine* eng, const char* path)
     {
         const char* name = path;
         const int dfd = wf_source_dir(eng, path, &name);
-        uint8_t link = 0u;
-        fd = wf_open_noting_link(dfd, name, O_RDONLY, 0, &link);
-        eng->in_doubt |= link;
-        eng->in_whole = eng->in_whole && link == 0u; // a link can lead into another file system
+        if (eng->in_whole)
+        {
+            const long raw = wf_open_in_mount(dfd, name);
+            fd = raw >= 0 ? (int)raw : -1;
+            eng->in_whole = raw >= 0;
+            if (BUSTER_UNLIKELY(raw == -ENOSYS || raw == -EPERM))
+            {
+                memset(eng->src_dir_whole, 0, sizeof(eng->src_dir_whole)); // a kernel before 5.6, or a filter that refuses it
+            }
+        }
+        if (fd < 0)
+        {
+            fd = wf_open_noting_link(dfd, name, O_RDONLY, 0, &eng->in_doubt);
+        }
         if (fd < 0 && dfd != AT_FDCWD)
         {
-            eng->in_whole = false;
             fd = wf_open_noting_link(AT_FDCWD, path, O_RDONLY, 0, &eng->in_doubt);
         }
     }

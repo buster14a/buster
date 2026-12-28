@@ -140,8 +140,8 @@ hide a source that is bind-mounted, as a single file, over a name of its own.
 **An input or header may be a pipe,** whose text ends when its writers close it, not at the first short read (#6517). An input is
 read with `pread`, which a pipe refuses, until a call gives nothing: a short one doesn't end a file either, in a file system that
 answers in pieces. That is one call more for a small file. A run over several saves it where the source's directory is on ext4,
-btrfs, XFS or tmpfs, which one `fstatfs` a directory tells: less than a page from their page cache is the whole file. A single file
-that is bind-mounted there from another file system isn't noticed. A batch that reads its inputs ahead leaves a pipe open for its
+btrfs, XFS or tmpfs, which one `fstatfs` a directory tells: less than a page from their page cache is the whole file. The source
+has to be in the directory's own mount, which `openat2` sees to with `RESOLVE_NO_XDEV`, and no link. A batch that reads its inputs ahead leaves a pipe open for its
 turn, since its writer may wait for an earlier object.
 
 **Trigraphs** (#6535) are replaced under `-std=c99`, `c11` and `c17`, and not in the GNU modes, as in clang and gcc.
