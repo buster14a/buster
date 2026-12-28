@@ -212,6 +212,16 @@ static char* string_list_join(const StringList* list, const char* separator)
     return text;
 }
 
+static bool string_lists_equal(const StringList* left, const StringList* right)
+{
+    bool equal = left->count == right->count;
+    for (size_t i = 0; equal && i < left->count; i += 1)
+    {
+        equal = strcmp(left->items[i], right->items[i]) == 0;
+    }
+    return equal;
+}
+
 typedef struct Buffer Buffer;
 struct Buffer
 {
@@ -586,6 +596,7 @@ static ProcessResult run_process(char* const argv[], const char* cwd, int timeou
                     process_reap_blocking(child, &status, &wait_failed);
                     reaped = true;
                     result.timed_out = true;
+                    process_close_fd(&read_fd);
                 }
                 else if (read_fd >= 0)
                 {
@@ -597,13 +608,19 @@ static ProcessResult run_process(char* const argv[], const char* cwd, int timeou
             }
             else
             {
+                bool io_failed = false;
                 if (read_fd >= 0)
                 {
                     struct pollfd polled = { .fd = read_fd, .events = POLLIN | POLLHUP };
                     uint64_t remaining = deadline - now;
                     const int slice = remaining > 5 ? 5 : (int)remaining + 1;
                     const int ready = poll(&polled, 1, slice);
-                    if (ready > 0 && (polled.revents & (POLLIN | POLLHUP | POLLERR)) != 0)
+                    if (ready < 0 && errno != EINTR)
+                    {
+                        process_set_harness_error(&result, "polling compiler output failed");
+                        io_failed = true;
+                    }
+                    else if (ready > 0 && (polled.revents & (POLLIN | POLLHUP | POLLERR)) != 0)
                     {
                         char block[4096];
                         const ssize_t got = read(read_fd, block, sizeof(block));
@@ -611,13 +628,29 @@ static ProcessResult run_process(char* const argv[], const char* cwd, int timeou
                         {
                             process_append_output(&output, block, (size_t)got);
                         }
-                        else if (got == 0 || (got < 0 && errno != EINTR))
+                        else if (got == 0)
                         {
                             process_close_fd(&read_fd);
                         }
+                        else if (errno != EINTR)
+                        {
+                            process_set_harness_error(&result, "reading compiler output failed");
+                            io_failed = true;
+                        }
                     }
                 }
-                if (!reaped)
+                if (io_failed)
+                {
+                    process_close_fd(&read_fd);
+                    if (!reaped)
+                    {
+                        process_kill_group(child);
+                        process_reap_blocking(child, &status, &wait_failed);
+                        reaped = true;
+                    }
+                    finished = true;
+                }
+                if (!finished && !reaped)
                 {
                     const pid_t waited = waitpid(child, &status, WNOHANG);
                     if (waited == child)
@@ -632,17 +665,18 @@ static ProcessResult run_process(char* const argv[], const char* cwd, int timeou
                         reaped = true;
                     }
                 }
-                if (reaped && read_fd < 0)
+                if (!finished && reaped && read_fd < 0)
                 {
                     finished = true;
                 }
-                else if (!reaped || read_fd >= 0)
+                else if (!finished && (!reaped || read_fd >= 0))
                 {
                     struct timespec pause = { .tv_sec = 0, .tv_nsec = read_fd >= 0 ? 100000 : 5000000 };
                     nanosleep(&pause, NULL);
                 }
             }
         }
+        process_close_fd(&read_fd);
         if (capture)
         {
             if (output.data == NULL)
@@ -3055,7 +3089,7 @@ static bool run_suite(RunConfig* config)
     size_t harness_errors = 0;
     for (size_t i = 0; ok && i < row_count; i += 1)
     {
-        harness_errors += strcmp(rows[i].class_name, "harness-error") == 0 ? 1u : 0u;
+        harness_errors += harness_result(rows[i].original.result) || harness_result(rows[i].patched.result) ? 1u : 0u;
     }
     if (ok && harness_errors != 0)
     {
@@ -3567,11 +3601,25 @@ static bool verify_results_stream(const char* path, FILE* file, const ProgramLis
         const size_t pi = row_program[i];
         const size_t di = row_driver[i];
         const bool is_reference = drivers->items[di].reference;
-        StringList flags = { 0 };
+        StringList reported_flags = { 0 };
         if (strcmp(f[4], "-") != 0)
         {
-            split_options(f[4], &flags);
+            split_options(f[4], &reported_flags);
         }
+        StringList flags = { 0 };
+        string_list_copy(&flags, &drivers->items[di].args);
+        for (size_t fi = 0; fi < directives[pi].options.count; fi += 1)
+        {
+            string_list_add(&flags, directives[pi].options.items[fi]);
+        }
+        const bool options_match = string_lists_equal(&reported_flags, &flags);
+        if (!options_match)
+        {
+            fprintf(stderr, "gcc-torture verify: line %zu: %s/%s options do not match the frozen invocation flags\n",
+                    rows[i].line, f[0], f[2]);
+            failures += 1;
+        }
+        string_list_clear(&reported_flags);
         DirectiveDecision decision;
         evaluate_directives(&directives[pi], &flags, &decision);
         char expected_expect[32];
@@ -3591,8 +3639,8 @@ static bool verify_results_stream(const char* path, FILE* file, const ProgramLis
         {
             snprintf(expected_expect, sizeof(expected_expect), "%s", "run");
         }
-        bool consistent = strcmp(f[5], expected_expect) == 0;
-        if (!consistent)
+        bool consistent = options_match && strcmp(f[5], expected_expect) == 0;
+        if (!consistent && options_match)
         {
             fprintf(stderr, "gcc-torture verify: line %zu: %s/%s expectation %s contradicts source directives (%s)\n",
                     rows[i].line, f[0], f[2], f[5], expected_expect);
@@ -3680,6 +3728,12 @@ static bool verify_results_stream(const char* path, FILE* file, const ProgramLis
                 fprintf(stderr, "gcc-torture verify: line %zu: %s/%s is misclassified as %s or has inconsistent results\n",
                         rows[i].line, f[0], f[2], class_name);
             }
+        }
+        if (consistent && (harness_result(original) || harness_result(patched)))
+        {
+            fprintf(stderr, "gcc-torture verify: line %zu: %s/%s records a harness error (%s/%s)\n",
+                    rows[i].line, f[0], f[2], original, patched);
+            consistent = false;
         }
         if (!consistent)
         {
@@ -3875,6 +3929,35 @@ static char* selftest_replace_in_row(const char* text, const char* prefix, const
     return buffer.data;
 }
 
+static char* selftest_replace_row(const char* text, const char* prefix, const char* replacement)
+{
+    Buffer buffer = { 0 };
+    const char* cursor = text;
+    while (*cursor != 0)
+    {
+        const char* end = strchr(cursor, '\n');
+        const size_t length = end != NULL ? (size_t)(end - cursor) + 1 : strlen(cursor);
+        if (strncmp(cursor, prefix, strlen(prefix)) == 0)
+        {
+            buffer_append_text(&buffer, replacement);
+            if (replacement[0] != 0 && replacement[strlen(replacement) - 1] != '\n')
+            {
+                buffer_append(&buffer, "\n", 1);
+            }
+        }
+        else
+        {
+            buffer_append(&buffer, cursor, length);
+        }
+        cursor += length;
+    }
+    if (buffer.data == NULL)
+    {
+        buffer_reserve(&buffer, 0);
+    }
+    return buffer.data;
+}
+
 static bool selftest_row_contains(const char* text, const char* prefix, const char* needle)
 {
     bool found = false;
@@ -3975,6 +4058,10 @@ static bool self_test(void)
                                  "if grep -q requires_crash \"$src\" 2>/dev/null; then kill -SEGV $$; fi\n"
                                  "if grep -q requires_nodialog \"$src\" 2>/dev/null; then exit 1; fi\n"
                                  "if grep -q requires_xfail \"$src\" 2>/dev/null; then echo \"$src:1:1: error: selftest expected failure\" >&2; exit 1; fi\n"
+                                 "if grep -q requires_patched_harness \"$src\" 2>/dev/null; then\n"
+                                 "    if grep -q 'void abort(void);' \"$src\" 2>/dev/null; then (sleep 5) & exit 0; fi\n"
+                                 "    echo \"$src:1:1: error: call of undeclared function 'abort'\" >&2; exit 1\n"
+                                 "fi\n"
                                  "if grep -q requires_abort_proto \"$src\" 2>/dev/null && ! grep -q 'void abort(void);' \"$src\" 2>/dev/null; then\n"
                                  "    echo \"$src:1:1: error: call of undeclared function 'abort'\" >&2\n"
                                  "    exit 1\n"
@@ -4135,6 +4222,31 @@ static bool self_test(void)
     }
     if (ok)
     {
+        const char* replacement = "skip-option\tdriver\tdriver-b\texecute\t-DSELFTEST_KEEP -DSELFTEST_SKIP\tunsupported\texcluded:skip:selftest option guard\texcluded:skip:selftest option guard\tnot-c17-or-gnu-only\tskip:selftest option guard\tselftest option guard\t-\n";
+        char* changed = selftest_replace_row(results, "skip-option\tdriver\tdriver-b\t", replacement);
+        char* changed_path = format_alloc("%s/changed-options.tsv", root);
+        ok = selftest_write(changed_path, changed);
+        selftest_check(&checks, &failures, ok && strstr(results, "skip-option\tdriver\tdriver-b\texecute\t-DSELFTEST_KEEP\trun\tpass\tpass\tpass\t-") != NULL &&
+                                              !verify_file_with_suite(changed_path, suite, &drivers, (long long)fixture_programs, false, false),
+                       "verify refuses changed invocation flags with a changed guard result");
+        free(changed);
+        free(changed_path);
+    }
+    if (ok)
+    {
+        const char* needle = "-DSELFTEST_XFAIL_OPT -DSELFTEST_XFAIL_RUN -DSELFTEST_SKIP -DSELFTEST_TARGET_OK=1";
+        const char* replacement = "-DSELFTEST_XFAIL_OPT -DSELFTEST_XFAIL_RUN -DSELFTEST_SKIP";
+        char* dropped = selftest_replace_in_row(results, "pass\tdriver\tdriver-a\t", needle, replacement);
+        char* dropped_path = format_alloc("%s/dropped-options.tsv", root);
+        ok = selftest_write(dropped_path, dropped);
+        selftest_check(&checks, &failures, ok && strstr(results, needle) != NULL &&
+                                              !verify_file_with_suite(dropped_path, suite, &drivers, (long long)fixture_programs, false, false),
+                       "verify refuses a required dg-options flag missing from the row");
+        free(dropped);
+        free(dropped_path);
+    }
+    if (ok)
+    {
         const char* needle = "compile:signal:11\tcompile:signal:11\tabnormal\t-";
         char* hidden = selftest_replace_in_row(results, "crash\tdriver\tdriver-a\t", needle,
                                                "compile:signal:11\tpass\tabnormal\t-");
@@ -4255,6 +4367,72 @@ static bool self_test(void)
         free(fault_work);
         free(missing_output);
         free(pipe_output);
+    }
+    if (ok)
+    {
+        char* patched_suite = format_alloc("%s/patched-harness-suite", root);
+        char* patched_output = format_alloc("%s/patched-harness.tsv", root);
+        ok = make_directory(patched_suite) &&
+             selftest_write_path(root, "patched-harness-suite/patched.c",
+                                 "/* requires_patched_harness */\nint main(void) { return 0; }\n");
+        DriverList patched_drivers = { 0 };
+        Driver patched_driver = { .name = xstrdup("patched-driver"), .path = xstrdup(fake), .reference = false };
+        driver_list_add(&patched_drivers, patched_driver);
+        RunConfig patched_config = {
+            .suite = patched_suite,
+            .output = patched_output,
+            .work = work,
+            .clang = "clang",
+            .linker = "clang",
+            .expected_programs = 1,
+            .timeout_seconds = BUSTER_GCC_TORTURE_DEFAULT_TIMEOUT,
+            .compile_timeout_seconds = 1,
+            .jobs = 1,
+            .quiet_summary = true,
+            .drivers = &patched_drivers,
+        };
+        const bool patched_failed = ok && !run_suite(&patched_config);
+        char* patched_text = patched_failed ? read_text(patched_output, NULL) : NULL;
+        selftest_check(&checks, &failures, patched_failed && patched_text != NULL &&
+                                              selftest_row_contains(patched_text, "patched\tdriver\tpatched-driver\t",
+                                                                    "\trun\tcompile:refused\tharness:compile\trefused\t-\t") &&
+                                              strstr(patched_text, "decl abort") != NULL,
+                       "a harness error in the patched observation fails the run and keeps the original class and outcomes");
+        free(patched_text);
+        ok = ok && patched_failed;
+        driver_list_clear(&patched_drivers);
+        free(patched_suite);
+        free(patched_output);
+    }
+    if (ok)
+    {
+        struct rlimit old_limit = { 0, 0 };
+        struct rlimit low_limit = { 0, 0 };
+        bool limited = getrlimit(RLIMIT_NOFILE, &old_limit) == 0;
+        if (limited)
+        {
+            low_limit = old_limit;
+            low_limit.rlim_cur = old_limit.rlim_cur > 32 ? 32 : old_limit.rlim_cur;
+            limited = setrlimit(RLIMIT_NOFILE, &low_limit) == 0;
+        }
+        size_t timeouts = 0;
+        for (size_t i = 0; limited && i < 60; i += 1)
+        {
+            char* arguments[] = { "sleep", "1", NULL };
+            ProcessResult timed = run_process(arguments, NULL, 10, true, 0);
+            if (timed.timed_out && !timed.harness_error)
+            {
+                timeouts += 1;
+            }
+            process_result_clear(&timed);
+        }
+        if (limited)
+        {
+            (void)setrlimit(RLIMIT_NOFILE, &old_limit);
+        }
+        selftest_check(&checks, &failures, limited && timeouts == 60,
+                       "repeated captured timeouts under a small fd limit stay bounded and close descriptors");
+        ok = ok && limited && timeouts == 60;
     }
     if (ok)
     {
@@ -4543,9 +4721,17 @@ static int verify_cli(int argc, char** argv)
             {
                 add_cli_driver(&drivers, argument, argv[++i], false, false);
             }
+            else if (i + 1 < argc && strcmp(argument, "--driver-arg") == 0)
+            {
+                add_cli_driver_arg(&drivers, argument, argv[++i]);
+            }
             else if (i + 1 < argc && strcmp(argument, "--reference") == 0)
             {
                 add_cli_driver(&drivers, argument, argv[++i], true, false);
+            }
+            else if (i + 1 < argc && strcmp(argument, "--reference-arg") == 0)
+            {
+                add_cli_driver_arg(&drivers, argument, argv[++i]);
             }
             else
             {

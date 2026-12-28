@@ -109,8 +109,10 @@ build/gcc-torture run \
   nonzero exit is `compile:timeout`, `compile:signal:N` or `compile:exit:N`
   and class `abnormal`. A failed launch, failed wait, missing compiler or a
   descendant holding the captured pipe open is `harness:*` and class
-  `harness-error`; `run` writes the table and then fails on harness errors.
-  A run timeout, exit or signal is the test program's result (`fails`).
+  `harness-error`; `run` writes the table and then fails if either the
+  original or the patched observation is a harness error, keeping the original
+  class and both outcomes. A run timeout, exit or signal is the test program's
+  result (`fails`).
 - **Patching** starts only for a diagnosed `compile:refused` original. It
   writes out implicit `int` from clang's diagnostics, adds the historical
   libc prototypes and `__builtin_` mappings, applies the floating-builtin
@@ -135,24 +137,32 @@ build/gcc-torture run \
   `harness-error` take precedence over references and patched results.
   Empty fields are `-`.
 - **`verify RESULTS.tsv --suite EXECUTE`** re-reads the pinned source and its
-  directives for every row: it checks the program's area, reprocesses options
-  and directive guards to verify `expect` and exclusions, rejects invented
-  exclusions, false `fails` classes, impossible exit/signal tokens (`0`
+  directives for every row: it checks the program's area, regenerates the
+  expected invocation flags from the frozen `--driver-arg`/`--reference-arg`
+  arguments plus the source directives and compares them with the row's
+  `options`, then reprocesses the directive guards to verify `expect` and
+  exclusions. It rejects invented exclusions, changed flags with matching
+  changed results, false `fails` classes, impossible exit/signal tokens (`0`
   included), contradictory reference-fails in both directions, misplaced or
-  duplicate rows, and inconsistent patch/patched results. Pass
-  `--driver`/`--reference` to pin the exact compiler set; `--require-pin`
-  requires that exact matrix (never derived from the submitted rows) and the
-  pinned suite digest. `--expect-programs` checks the program count.
+  duplicate rows, harness errors in either observation, and inconsistent
+  patch/patched results. Pass `--driver`/`--reference` and the same
+  `--driver-arg`/`--reference-arg` list to pin the exact compiler matrix and
+  flags; `--require-pin` requires that exact matrix (never derived from the
+  submitted rows) and the pinned suite digest. `--expect-programs` checks the
+  program count.
 - **`--self-test`** builds a temporary suite with passing, refused-but-patched,
   failing, reference-failing, excluded, `ieee`, non-diagnostic crash, silent
   nonzero exit, compile timeout, option-dependent skip/xfail and unexpected
   pass programs plus two drivers and a reference. It proves both drivers cover
   every program, original and patched results stay separate, and `verify`
   refuses missing/unknown rows, contradictory classes, invented exclusions,
+  changed flags/guard results, a required directive flag disappearing,
   impossible exit tokens, either direction of reference-fails, deleted
   compilers and an omitted program file. Separate fault fixtures prove a
-  missing compiler and a child holding the captured pipe fail the run while
-  preserving their `harness:*` observations.
+  missing compiler, a child holding the captured pipe and a diagnosed refusal
+  followed by a patched harness failure fail the run while preserving their
+  observations; repeated captured timeouts also run under a small
+  file-descriptor limit.
 
 ## Hosted opt-in run
 
