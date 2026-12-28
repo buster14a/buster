@@ -1527,3 +1527,61 @@ The four viable designs matched all 1,593 objects and diagnostics.
 Each also matched 1,088 cases including dependency files and 195
 diagnostics. See the [replay and raw counts](https://github.com/buster14a/buster-performance/tree/42bef504126e5d8a82b7f352e016723e3a93d7c9/docs/measurements/wf4961-delta-cad166).
 A change to the number of calls alone doesn't establish a speedup.
+
+## Save space by scheduling storage
+
+Use `shelf10` for the integrated version at this checkpoint. The cold
+medium driver places the short kind stream and both structure indexes
+next to the headers. The raw payload occupies the constant evaluator's
+storage. Its last read precedes lowering. The interner has exclusive
+use of an empty native micro-op queue until preprocessing ends. A tile
+continuation with outstanding operations uses separate storage. Long
+streams transfer the live token prefix to the full tile and select
+full-size indexes before indexing. The limits are unchanged.
+
+The [replay archive](https://github.com/buster14a/buster-performance/tree/70788e97a3fd3e089d87c13dc37d42f643911729/docs/measurements/wf4961-delta-cad166)
+includes 198 trials, the eight-arm `port-time` comparison and the new
+`live` cases that repeatedly switch owners. In the cloud all 1,593
+objects and diagnostics agreed in both ordinary and sanitized builds.
+The 27,096 ordinary generated comparisons included 5,607 rejected
+programs. A further 2,480 comparisons used the optimizing driver and
+1,160 used the sanitized compiler. All matched.
+
+| Project | Pin ms | shelf10 ms | Paired speedup [95%] |
+| --- | ---: | ---: | ---: |
+| SQLite | 9.236 | 9.138 | 1.0104 [1.0052, 1.0172] |
+| Lua | 25.822 | 24.905 | 1.0378 [1.0331, 1.0416] |
+| musl | 306.598 | 268.121 | 1.1438 [1.1428, 1.1448] |
+| c-testsuite | 31.926 | 29.257 | 1.0889 [1.0855, 1.1023] |
+| RAD Debugger | 36.058 | 35.337 | 1.0211 [1.0193, 1.0218] |
+| radbin | 10.168 | 10.043 | 1.0117 [1.0093, 1.0152] |
+| lnk | 13.057 | 12.921 | 1.0113 [1.0085, 1.0154] |
+
+Geometric mean 1.0454× over the seven paired estimates. On Lua
+the new distribution of storage restores most of the displaced header
+capacity, with 4,563 median minor faults compared with 5,246 for
+`shelf8` in its preceding run. The two new layouts are essentially
+tied in aggregate. The extra queue reuse in `shelf10` helped musl by
+0.29% against `shelf9` in the same run and hurt the SQLite point estimate
+by 0.39% with an interval spanning zero. Keep both in the archive.
+
+Retain the upstream directory filter. Compared to the transposed
+filter in `port1`, building the index earlier lost 1.27% on musl
+and replacing failed opens with cheaper probes lost about 0.37%
+for either probe. The corresponding `port1` and `shelf8` seven-project
+means were 1.0434× and 1.0425× against the pin. That difference is
+too small to justify another index representation.
+
+### Feed a primary directly into a reduction
+
+On top of `shelf10`, look two tokens ahead at a shift. A terminal
+primary can pass its value to the reduction immediately if its
+binding is ready and the pending operator would reduce next.
+`lap1` recognizes only a stop. `lap2` also orders the incoming
+operator by associativity and precedence. `lap3` shares the actual
+register choice, spill and capacity checks with an ordinary shift.
+All three matched the entire corpus. Traced SQLite instructions rose
+from 102.668 M to 102.729 M, 102.967 M and 103.211 M respectively.
+Even sharing the eligibility checks increases the number of paths
+through the main loop, where a register spill can affect every atom.
+Reject these three versions.

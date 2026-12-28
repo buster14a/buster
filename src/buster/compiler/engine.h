@@ -2240,32 +2240,20 @@ struct WfMacroSaved
 #define BUSTER_WF_INTERN_BLK 2048u
 #endif
 #define BUSTER_WF_INTERN_ACC (BUSTER_WF_INTERN_BLK * 2u)
-
-// The preprocessor empties the interner queues before the structure
-// scan produces the two indexes. A single block owns both lifetimes.
-#define BUSTER_WF_WORK_WORDS 2048u
-typedef union WfTileWork WfTileWork;
-union WfTileWork
+typedef struct WfTileWork WfTileWork;
+struct WfTileWork
 {
-    struct
-    {
-        uint16_t intern_xlong_idxs[BUSTER_WF_INTERN_ACC + 128u] __attribute__((aligned(64)));
-        uint16_t intern_id8_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
-        uint16_t intern_int1_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
-        uint16_t intern_id24_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
-        uint16_t intern_int2_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
-        uint16_t intern_int3_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
-        uint16_t intern_int4p_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
-        __m256i intern_m_key[128] __attribute__((aligned(64)));
-        uint32_t intern_batch_off[128] __attribute__((aligned(64)));
-        uint32_t intern_l2_hash[128] __attribute__((aligned(64)));
-        uint8_t intern_l2_j[128] __attribute__((aligned(64)));
-    };
-    struct
-    {
-        uint64_t semis[BUSTER_WF_WORK_WORDS + 8u] __attribute__((aligned(64)));
-        uint64_t ends[BUSTER_WF_WORK_WORDS + 8u] __attribute__((aligned(64)));
-    };
+    uint16_t intern_xlong_idxs[BUSTER_WF_INTERN_ACC + 128u] __attribute__((aligned(64)));
+    uint16_t intern_id8_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
+    uint16_t intern_int1_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
+    uint16_t intern_id24_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
+    uint16_t intern_int2_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
+    uint16_t intern_int3_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
+    uint16_t intern_int4p_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
+    __m256i intern_m_key[128] __attribute__((aligned(64)));
+    uint32_t intern_batch_off[128] __attribute__((aligned(64)));
+    uint32_t intern_l2_hash[128] __attribute__((aligned(64)));
+    uint8_t intern_l2_j[128] __attribute__((aligned(64)));
 };
 
 typedef union WfTileBacking WfTileBacking;
@@ -2288,7 +2276,9 @@ typedef struct WfRawWindow WfRawWindow;
 struct WfRawWindow
 {
     uint8_t kinds[BUSTER_WF_RAW_SPACE] __attribute__((aligned(64)));
-    uint32_t data[BUSTER_WF_RAW_SPACE] __attribute__((aligned(64)));
+    uint64_t semis[BUSTER_WF_RAW_WINDOW / 64u + 8u] __attribute__((aligned(64)));
+    uint64_t ends[BUSTER_WF_RAW_WINDOW / 64u + 8u] __attribute__((aligned(64)));
+    uint32_t* data;
 };
 
 typedef struct WfTile WfTile;
@@ -3089,7 +3079,11 @@ struct WfEngine
     WfT1Set* t1_sets;
 
     // 64 KB AoS MicroOp ring starting at offset +0x40 (1-byte disp8, single 8-byte store per micro-op!) + L1D expr/control stacks
-    uint64_t mops[BUSTER_WF_MOP_RING_CAP + 16u] __attribute__((aligned(64)));
+    union
+    {
+        uint64_t mops[BUSTER_WF_MOP_RING_CAP + 16u] __attribute__((aligned(64)));
+        WfTileWork tile_queues;
+    };
     WfVal expr_vstk[BUSTER_WF_EXPR_STACK_CAP] __attribute__((aligned(64)));
     uint32_t expr_ostk[BUSTER_WF_EXPR_STACK_CAP] __attribute__((aligned(64)));
     uint32_t expr_cast_tys[BUSTER_WF_CAST_STACK_CAP] __attribute__((aligned(64)));
@@ -3348,8 +3342,8 @@ struct WfEngine
     const char* inc_dirs[BUSTER_WF_MAX_INC_DIRS];
     int inc_dir_fds[BUSTER_WF_MAX_INC_DIRS];
     uint16_t inc_dir_misses[BUSTER_WF_MAX_INC_DIRS];
-    uint64_t inc_dir_has_bloom;
-    uint64_t inc_dir_empty;
+    bool inc_dir_has_bloom[BUSTER_WF_MAX_INC_DIRS];
+    bool inc_dir_empty[BUSTER_WF_MAX_INC_DIRS];
     uint32_t inc_dir_count;
     uint32_t inc_sys_start;
     // The driver's directories come in gcc's search order (#5301): inc_quote_count `-iquote` directories, which
@@ -3601,7 +3595,7 @@ struct WfEngine
     uint64_t defined_bloom[512] __attribute__((aligned(64)));
     WfIncFrame inc_stack[BUSTER_WF_MAX_INC_DEPTH];
     WfMacroSaved pp_macro_stack[BUSTER_WF_MAX_PUSH_MACROS];
-    uint64_t inc_dir_bloom[1024];
+    uint64_t inc_dir_bloom[BUSTER_WF_MAX_INC_DIRS][16];
     const char* cli_defines[BUSTER_WF_MAX_CLI_DEFS];
     uint16_t t1s_dirty_sets[2048];
     uint16_t l2_dirty_sets[4096];
@@ -3863,7 +3857,14 @@ struct WfEngine
     // expression and those inside its types, `sizeof(int[sizeof(int[...` among them, whose readers call one another. At the
     // tail so no hot field moves.
     uint32_t const_waiting;
-    _Alignas(16) uint8_t const_stack[BUSTER_WF_CONST_POOL * BUSTER_WF_CONST_BYTES];
+    // In a single-threaded cold compile the raw preprocessor payload
+    // dies before lowering can enter a constant expression. Even the
+    // long-lived inline definitions use only expanded tokens.
+    union
+    {
+        _Alignas(16) uint8_t const_stack[BUSTER_WF_CONST_POOL * BUSTER_WF_CONST_BYTES];
+        _Alignas(64) uint32_t raw_payload[BUSTER_WF_RAW_SPACE];
+    };
     // Tile-local `static inline` prefix cache for wf_fs_inline_run (compiler/lower_decl_phrase.c, #6506). At the tail
     // so no hot field moves.
     WfFsInlPrefix inl_prefixes[BUSTER_WF_INL_PREFIXES];

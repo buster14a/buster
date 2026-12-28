@@ -862,6 +862,8 @@ static void wf_raw_full_cold(WfTile* tile, uint32_t keep)
     tile->alt_kind = tile->paren_buf0;
     tile->alt_data = tile->buf1_data;
     tile->buf1_kind = tile->paren_buf0;
+    tile->semi_mask = tile->backing.semis;
+    tile->top_end_mask = tile->backing.ends;
     tile->raw_window = NULL;
 }
 
@@ -1566,20 +1568,17 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         if (ok && used_static_front && is_medium && !is_batch)
         {
             wf_literal_prefix_start(eng, &vfs_slab);
-            WfTileWork* const hot = (WfTileWork*)wf_slab_alloc(&vfs_slab, sizeof(WfTileWork), 64u);
-            if (hot != NULL)
+            WfRawWindow* const raw = (WfRawWindow*)wf_slab_alloc(&vfs_slab, sizeof(WfRawWindow), 64u);
+            if (raw != NULL)
             {
-                eng->tile->work = hot;
-                eng->tile->semi_mask = hot->semis;
-                eng->tile->top_end_mask = hot->ends;
-                WfRawWindow* const raw = (WfRawWindow*)wf_slab_alloc(&vfs_slab, sizeof(WfRawWindow), 64u);
-                if (raw != NULL)
-                {
-                    eng->tile->raw_window = raw;
-                    eng->tile->buf1_kind = raw->kinds;
-                    eng->tile->alt_kind = raw->kinds;
-                    eng->tile->alt_data = raw->data;
-                }
+                raw->data = eng->raw_payload;
+                eng->tile->work = &eng->tile_queues;
+                eng->tile->semi_mask = raw->semis;
+                eng->tile->top_end_mask = raw->ends;
+                eng->tile->raw_window = raw;
+                eng->tile->buf1_kind = raw->kinds;
+                eng->tile->alt_kind = raw->kinds;
+                eng->tile->alt_data = raw->data;
             }
             // The one-shot driver owns WfStaticFront. Keep the rest of
             // the header arena disjoint from the entire payload column.
@@ -1656,7 +1655,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
                     BUSTER_WF_FIRST(eng->i64_is_ll),
                 };
 #undef BUSTER_WF_FIRST
-                const uint32_t needed = t->raw_window != NULL ? 6u : (t->work != &t->backing.queues ? 8u : 10u);
+                const uint32_t needed = t->raw_window != NULL ? 6u : 10u;
                 const uint32_t pages = (uint32_t)(sizeof(first) / sizeof(first[0]));
                 wf_map_ranges_cold(first, eng->literal_prefix != NULL ? needed : pages);
             }
@@ -5033,6 +5032,12 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
         if (fill == 0u)
         {
             eng->tile->saw_float = false;
+        }
+        // Interner queues are dead before lowering. Use only an empty
+        // micro-op buffer, including at a continuation of a large unit.
+        if (BUSTER_UNLIKELY(eng->mop_count != 0u && eng->tile->work == &eng->tile_queues))
+        {
+            eng->tile->work = &eng->tile->backing.queues;
         }
         // Phase A: Fill tile up to cur_target expanded tokens (draining pp_spill first and stepping cleanly across directives/#include!).
         while (!eng->failed)

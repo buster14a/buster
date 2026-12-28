@@ -901,11 +901,6 @@ static void wf_structure_tile(WfEngine* eng)
     {
         wf_raw_full_cold(tile, 0u);
     }
-    if (BUSTER_UNLIKELY(tile->count > BUSTER_WF_WORK_WORDS * 64u))
-    {
-        tile->semi_mask = tile->backing.semis;
-        tile->top_end_mask = tile->backing.ends;
-    }
     if (BUSTER_UNLIKELY(eng->saw_stray))
     {
         wf_reject_stray_tile_cold(eng, tile, tile->count);

@@ -10547,46 +10547,6 @@ static void wf_pp_clang_include_dir(char* out, uint32_t capacity, uint32_t versi
     (void)wf_str_put(out, capacity, used, "/include", 8u);
 }
 
-// The include path has at most 64 directories. Keep one word for
-// each Bloom bit, so a first component needs just three reads over
-// the whole path. Unscanned directories always survive the test.
-_Static_assert(BUSTER_WF_MAX_INC_DIRS <= 64u, "one search bit per directory");
-
-static inline void wf_pp_index_component(WfEngine* eng, uint64_t bit, const char* s, uint32_t len)
-{
-    const uint32_t h = wf_pp_hash_name(s, len);
-    eng->inc_dir_bloom[h & 1023u] |= bit;
-    eng->inc_dir_bloom[(h >> 10) & 1023u] |= bit;
-    eng->inc_dir_bloom[(h * UINT32_C(0x9e3779b1)) >> 22] |= bit;
-}
-
-static inline uint64_t wf_pp_search_dirs(const WfEngine* eng, const char* name, uint32_t len, uint32_t start)
-{
-    uint64_t remaining = _bzhi_u64(UINT64_MAX, eng->inc_dir_count) & ~eng->inc_dir_empty;
-    remaining &= start < eng->inc_dir_count ? (UINT64_MAX << start) : 0u;
-    if ((eng->inc_dir_has_bloom & remaining) != 0u && len != 0u && name[0] != '.')
-    {
-        const uint32_t h = wf_pp_hash_name(name, len);
-        const uint64_t matches = eng->inc_dir_bloom[h & 1023u] & eng->inc_dir_bloom[(h >> 10) & 1023u] &
-                                 eng->inc_dir_bloom[(h * UINT32_C(0x9e3779b1)) >> 22];
-        remaining &= matches | ~eng->inc_dir_has_bloom;
-    }
-    return remaining;
-}
-
-// A quoted include can borrow just one of these columns.
-BUSTER_WF_COLD
-static void wf_pp_dir_column_cold(const WfEngine* eng, WfCurDirBloom* dir, uint32_t d)
-{
-    const __m512i bit = _mm512_set1_epi64((long long)(UINT64_C(1) << d));
-    uint8_t* const bytes = (uint8_t*)dir->bloom;
-    for (uint32_t i = 0u; i < 1024u; i += 8u)
-    {
-        const __m512i v = _mm512_loadu_si512(eng->inc_dir_bloom + i);
-        bytes[i >> 3] = (uint8_t)_mm512_test_epi64_mask(v, bit);
-    }
-}
-
 static void wf_pp_init_sys_dirs_cold(WfEngine* eng)
 {
     if (!eng->pp_sys_dirs_inited)
@@ -10668,13 +10628,9 @@ static void wf_pp_init_sys_dirs_cold(WfEngine* eng)
         {
             eng->inc_dir_fds[d] = -2;
             eng->inc_dir_misses[d] = 0u;
+            eng->inc_dir_has_bloom[d] = false;
+            eng->inc_dir_empty[d] = false;
         }
-        if (eng->inc_dir_has_bloom != 0u)
-        {
-            memset(eng->inc_dir_bloom, 0, sizeof(eng->inc_dir_bloom));
-        }
-        eng->inc_dir_has_bloom = 0u;
-        eng->inc_dir_empty = 0u;
     }
 }
 
@@ -10688,7 +10644,7 @@ static int wf_pp_ensure_dir_fd_cold(WfEngine* eng, uint32_t d)
         eng->inc_dir_fds[d] = dfd;
         if (dfd < 0)
         {
-            eng->inc_dir_empty |= UINT64_C(1) << d;
+            eng->inc_dir_empty[d] = true;
         }
     }
     return dfd;
@@ -10698,9 +10654,9 @@ BUSTER_WF_COLD
 static void wf_pp_build_dir_bloom_cold(WfEngine* eng, uint32_t d)
 {
     const int dfd = eng->inc_dir_fds[d];
-    const uint64_t bit = UINT64_C(1) << d;
-    if (dfd >= 0 && ((eng->inc_dir_has_bloom | eng->inc_dir_empty) & bit) == 0u)
+    if (!(dfd < 0 || eng->inc_dir_has_bloom[d] || eng->inc_dir_empty[d]))
     {
+        memset(eng->inc_dir_bloom[d], 0, sizeof(eng->inc_dir_bloom[d]));
         uint8_t dbuf[32768];
         uint32_t entries = 0u;
         bool reached_eof = false;
@@ -10723,7 +10679,7 @@ static void wf_pp_build_dir_bloom_cold(WfEngine* eng, uint32_t d)
                 const char* const dn = de->d_name;
                 if (!(dn[0] == '.' && (dn[1] == '\0' || (dn[1] == '.' && dn[2] == '\0'))))
                 {
-                    wf_pp_index_component(eng, bit, dn, (uint32_t)strlen(dn));
+                    wf_pp_dir_bloom_add(eng->inc_dir_bloom[d], dn, (uint32_t)strlen(dn));
                     entries += 1u;
                 }
                 if (de->d_reclen == 0u)
@@ -10737,11 +10693,11 @@ static void wf_pp_build_dir_bloom_cold(WfEngine* eng, uint32_t d)
         {
             if (entries == 0u)
             {
-                eng->inc_dir_empty |= bit;
+                eng->inc_dir_empty[d] = true;
             }
             else
             {
-                eng->inc_dir_has_bloom |= bit;
+                eng->inc_dir_has_bloom[d] = true;
             }
         }
     }
@@ -11058,13 +11014,13 @@ static void wf_pp_cur_dir_note_miss_cold(WfEngine* eng, int32_t slot, const char
                     const uint32_t d = (uint32_t)inc_idx;
                     wf_pp_cur_dir_assign_canon_cold(eng, b, borrowed);
                     wf_pp_build_dir_bloom_cold(eng, d);
-                    if (((eng->inc_dir_empty >> d) & 1u) != 0u)
+                    if (eng->inc_dir_empty[d])
                     {
                         b->state = 2u;
                     }
-                    else if (((eng->inc_dir_has_bloom >> d) & 1u) != 0u)
+                    else if (eng->inc_dir_has_bloom[d])
                     {
-                        wf_pp_dir_column_cold(eng, b, d);
+                        memcpy(b->bloom, eng->inc_dir_bloom[d], sizeof(b->bloom));
                         b->state = 1u;
                     }
                     else
@@ -11198,9 +11154,16 @@ static bool wf_pp_resolve_include_cold(WfEngine* eng, const char* name, bool is_
             // `#include <...>` skips the `-iquote` directories (#5301).
             const uint32_t next_d = is_next ? (cur->dir_idx == UINT32_MAX ? 0u : cur->dir_idx + 1u) : 0u;
             const uint32_t start_d = is_angled && next_d < eng->inc_quote_count ? eng->inc_quote_count : next_d;
-            for (uint64_t left = wf_pp_search_dirs(eng, name, comp_len, start_d); left != 0u; left &= left - 1u)
+            for (uint32_t d = start_d; d < eng->inc_dir_count; d += 1u)
             {
-                const uint32_t d = (uint32_t)_tzcnt_u64(left);
+                if (eng->inc_dir_empty[d])
+                {
+                    continue;
+                }
+                if (eng->inc_dir_has_bloom[d] && !wf_pp_dir_bloom_has(eng->inc_dir_bloom[d], name, comp_len))
+                {
+                    continue;
+                }
                 const int dfd = eng->inc_dir_fds[d] == -2 ? wf_pp_ensure_dir_fd_cold(eng, d) : eng->inc_dir_fds[d];
                 if (dfd >= 0)
                 {
@@ -11220,7 +11183,7 @@ static bool wf_pp_resolve_include_cold(WfEngine* eng, const char* name, bool is_
                         done = true;
                         break;
                     }
-                    if (((eng->inc_dir_has_bloom >> d) & 1u) == 0u)
+                    if (!eng->inc_dir_has_bloom[d])
                     {
                         eng->inc_dir_misses[d] += 1u;
                         const uint32_t thresh = eng->is_unity ? 1u : (eng->batch_mode ? 2u : ((eng->src_len < 65536u && d < eng->inc_sys_start) ? 8u : 4u));
@@ -11246,9 +11209,16 @@ static int wf_pp_open_in_inc_dirs_cold(WfEngine* eng, const char* name, uint32_t
 {
     int result = -1;
     wf_pp_init_sys_dirs_cold(eng);
-    for (uint64_t left = wf_pp_search_dirs(eng, name, comp_len, start_d); left != 0u; left &= left - 1u)
+    for (uint32_t d = start_d; d < eng->inc_dir_count; d += 1u)
     {
-        const uint32_t d = (uint32_t)_tzcnt_u64(left);
+        if (eng->inc_dir_empty[d])
+        {
+            continue;
+        }
+        if (eng->inc_dir_has_bloom[d] && !wf_pp_dir_bloom_has(eng->inc_dir_bloom[d], name, comp_len))
+        {
+            continue;
+        }
         const int dfd = eng->inc_dir_fds[d] == -2 ? wf_pp_ensure_dir_fd_cold(eng, d) : eng->inc_dir_fds[d];
         if (dfd >= 0)
         {
@@ -11263,7 +11233,7 @@ static int wf_pp_open_in_inc_dirs_cold(WfEngine* eng, const char* name, uint32_t
                 result = fd;
                 break;
             }
-            if (((eng->inc_dir_has_bloom >> d) & 1u) == 0u)
+            if (!eng->inc_dir_has_bloom[d])
             {
                 eng->inc_dir_misses[d] += 1u;
                 const uint32_t thresh = eng->is_unity ? 1u : (eng->batch_mode ? 2u : ((eng->src_len < 65536u && d < eng->inc_sys_start) ? 8u : 4u));
