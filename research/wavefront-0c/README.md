@@ -5,6 +5,10 @@ No issue was claimed, no pull request opened, and no other participant's branch 
 
 ## Result
 
+**Update, first runs on the 9700X.** At eight placements the head `56de30ac8` read 0.750 on musl, 0.914 on Lua and 1.100 on c-testsuite: 10% slower. The cause was
+one missing `madvise`: that machine gives 2 MiB pages to every mapping, so the new tables cleared 12 MiB that they never used. The VM below doesn't do that. With the
+fix (`dc8b8cc07`) its counters read 0.711, 0.871 and 1.001 of `main`'s cycles (`research/wavefront-0c/results/9700x/counters.md`). A second sweep, of the fixed head, is running.
+
 A working prototype, on by default for batches in `buster-cc`. It does not reach 2x. It is **1.44x** faster on musl and **1.18x** on Lua, level
 on c-testsuite, and changes nothing for a single file.
 
