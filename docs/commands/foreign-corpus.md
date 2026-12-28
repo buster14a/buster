@@ -124,7 +124,7 @@ auld and `buster-ld` keep one and write 0 for the others, and mold, wild and bal
 objects have them without being asked is up to how the host's binutils were configured: the 9700X's `as` compresses, Ubuntu's doesn't. So
 the corpus has its two programs a second time, as PIEs, with `-gz=zlib` (C) and `-gz=zstd` (C++). In those, faults are planted in
 the fields that a compressed section has, and the inputs' `.debug_info` is damaged: a byte of its stream, its type, its
-size. One that can't be decompressed is wrong, not skipped. The decoders are `buster-ld`'s own, so each section that they make is
+sizes, its place in the file. One that can't be decompressed is wrong, not skipped. The decoders are `buster-ld`'s own, so each section that they make is
 compared with what GNU `objcopy --decompress-debug-sections` makes of the same file.
 
 To try another default than the host's, put an `as` that runs `/usr/bin/as --compress-debug-sections=zlib "$@"` in a folder and name

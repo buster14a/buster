@@ -114,20 +114,21 @@ static Elf64_Chdr foreign_corpus_compression(String8 file, const ForeignCorpusSe
 }
 
 // A copy of the file in the arena with the decompressed sections behind it, to which their headers point. So the rest of the checks
-// reads them as if the compiler had written them plain.
+// reads them as if the compiler had written them plain. If the arena has no room for all of them, none is decompressed.
 static ForeignCorpusUnpacked foreign_corpus_unpack(String8 file, Arena* arena)
 {
     ForeignCorpusUnpacked result = { .file = file };
     const ForeignCorpusObject object = foreign_corpus_object(file);
     uint64_t length = (file.length + 7) & ~7ull;
     uint64_t count = 0;
+    bool fits = true;
     for (uint64_t s = 1; s < object.section_count; s += 1)
     {
         const Elf64_Chdr compression = foreign_corpus_compression(file, &object.sections[s]);
-        length += (compression.ch_size + 7) & ~7ull;
+        fits = fits && !__builtin_add_overflow(length, (compression.ch_size + 7) & ~7ull, &length);
         count += compression.ch_type != 0 ? 1 : 0;
     }
-    uint8_t* packed = count != 0 ? arena_push(arena, object.section_count, 1) : 0;
+    uint8_t* packed = fits && count != 0 ? arena_push(arena, object.section_count, 1) : 0;
     char* copy = packed != 0 ? arena_push(arena, length, 64) : 0;
     if (copy != 0)
     {
@@ -138,20 +139,24 @@ static ForeignCorpusUnpacked foreign_corpus_unpack(String8 file, Arena* arena)
         for (uint64_t s = 1; s < object.section_count; s += 1)
         {
             const Elf64_Chdr compression = foreign_corpus_compression(file, &object.sections[s]);
-            const uint8_t* stream = (const uint8_t*)file.pointer + object.sections[s].sh_offset + sizeof(compression);
-            const uint64_t size = object.sections[s].sh_size - sizeof(compression);
-            uint8_t* output = (uint8_t*)copy + end;
-            const bool zlib = compression.ch_type == ELFCOMPRESS_ZLIB && inflate_zlib(stream, size, output, compression.ch_size) == INFLATE_ERROR_NONE;
-            const bool zstd = compression.ch_type == ELFCOMPRESS_ZSTD && zstd_decompress(stream, size, output, compression.ch_size) == ZSTD_ERROR_NONE;
-            if (zlib || zstd)
+            // Only a section that lies in the file has bytes to point at.
+            if (compression.ch_type != 0)
             {
-                sections[s].sh_flags &= ~(uint64_t)SHF_COMPRESSED;
-                sections[s].sh_offset = end;
-                sections[s].sh_size = compression.ch_size;
-                sections[s].sh_addralign = compression.ch_addralign;
-                packed[s] = 1;
+                const uint8_t* stream = (const uint8_t*)file.pointer + object.sections[s].sh_offset + sizeof(compression);
+                const uint64_t size = object.sections[s].sh_size - sizeof(compression);
+                uint8_t* output = (uint8_t*)copy + end;
+                const bool done = compression.ch_type == ELFCOMPRESS_ZLIB ? inflate_zlib(stream, size, output, compression.ch_size) == INFLATE_ERROR_NONE :
+                                                                            zstd_decompress(stream, size, output, compression.ch_size) == ZSTD_ERROR_NONE;
+                if (done)
+                {
+                    sections[s].sh_flags &= ~(uint64_t)SHF_COMPRESSED;
+                    sections[s].sh_offset = end;
+                    sections[s].sh_size = compression.ch_size;
+                    sections[s].sh_addralign = compression.ch_addralign;
+                    packed[s] = 1;
+                }
+                end += (compression.ch_size + 7) & ~7ull;
             }
-            end += (compression.ch_size + 7) & ~7ull;
         }
         result = (ForeignCorpusUnpacked){ .file = { .pointer = copy, .length = length }, .packed = packed };
     }

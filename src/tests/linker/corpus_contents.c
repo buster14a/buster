@@ -1376,6 +1376,10 @@ static void foreign_corpus_planted_packed(ForeignCorpus* corpus, String8 file, c
         LONGER,
         SHORTER,
         CUT,
+        BEHIND,
+        OVER,
+        HUGE_SIZE,
+        NO_ROOM,
         DAMAGES,
     };
     static const char* const names[DAMAGES] = {
@@ -1384,6 +1388,10 @@ static void foreign_corpus_planted_packed(ForeignCorpus* corpus, String8 file, c
         [LONGER] = "a size one byte longer than the stream's",
         [SHORTER] = "a size one byte shorter than the stream's",
         [CUT] = "a section shorter than its header",
+        [BEHIND] = "a section that begins behind the file's end",
+        [OVER] = "a section that ends behind the file's end",
+        [HUGE_SIZE] = "a size that no section has",
+        [NO_ROOM] = "a size that the arena has no room for",
     };
     Arena* arena = corpus->arena;
     const uint64_t mark = arena->length;
@@ -1419,16 +1427,27 @@ static void foreign_corpus_planted_packed(ForeignCorpus* corpus, String8 file, c
             compression.ch_type = d == TYPE ? 0x7f : compression.ch_type;
             compression.ch_size += d == LONGER ? 1 : 0;
             compression.ch_size -= d == SHORTER ? 1 : 0;
+            compression.ch_size = d == HUGE_SIZE ? UINT64_MAX : compression.ch_size;
+            compression.ch_size = d == NO_ROOM ? 1ull << 40 : compression.ch_size;
             memcpy(start, &compression, sizeof(compression));
             start[sizeof(compression) + (section->sh_size - sizeof(compression)) / 2] ^= (char)(d == STREAM ? 0xff : 0);
             section->sh_size = d == CUT ? sizeof(compression) - 1 : section->sh_size;
+            section->sh_offset = d == BEHIND ? good.length + 4096 : section->sh_offset;
+            section->sh_size = d == OVER ? good.length : section->sh_size;
         }
+        // Without room for one, none of the object's is decompressed.
+        uint64_t compressed = 0;
+        for (uint64_t s = 1; s < object.section_count; s += 1)
+        {
+            compressed += (object.sections[s].sh_flags & SHF_COMPRESSED) != 0 ? 1 : 0;
+        }
+        const uint64_t left = d == NO_ROOM ? compressed : 1;
         const bool written = ready && foreign_test_write(damaged, copy, good.length);
         const ForeignCorpusCoverage coverage = written ? foreign_corpus_contents(&image, &changed, true, arena) : (ForeignCorpusCoverage){ 0 };
         char what[BUSTER_FOREIGN_TEST_PATH_BYTES + 160];
         snprintf(what, sizeof(what), "%s, %s: %" PRIu64 " wrong, %" PRIu64 " not decompressed", detail, d < DAMAGES ? names[d] : "as it is", coverage.wrong, coverage.packed);
         // A zstd frame needs no checksum, so another byte in its stream may only give other contents.
-        const bool seen = d == DAMAGES ? coverage.wrong == 0 : coverage.wrong != 0 && (d == STREAM || coverage.packed == 1);
+        const bool seen = d == DAMAGES ? coverage.wrong == 0 : coverage.wrong != 0 && (d == STREAM || coverage.packed == left);
         foreign_test_expect(&corpus->tally, written && seen, "the contents check sees a damaged compressed section of an input, and nothing in a good one", what);
         arena_pop_to(arena, copy_mark);
     }
