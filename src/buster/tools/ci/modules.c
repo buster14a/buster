@@ -1986,15 +1986,17 @@ static uint32_t modules_judge_includes(const ModulesTable* table, uint32_t* line
     return problems;
 }
 
-// The calls that reach the system past the one module that may, and the exceptions that nothing needs. Returns the number of problems.
+// The calls that reach the system past the one module that may, and the exceptions that nothing needs. The rule is that module's, so a check of its area
+// alone looks at all areas where the rule counts. Returns the number of problems.
 static uint32_t modules_judge_calls(const ModulesTable* table, const ModulesUses* uses, bool whole, bool quiet)
 {
     uint32_t problems = 0u;
+    const bool all = table->way != BUSTER_MODULES_NONE && modules_asked(table, table->way);
     for (uint32_t i = 0u; i < uses->call_count; i += 1u)
     {
         const ModulesCall* const call = &uses->calls[i];
         const uint32_t module = table->files[call->file].module;
-        const bool counts = module != BUSTER_MODULES_NONE && module != table->way && ((table->way_areas >> table->modules[module].area) & 1u) != 0u && modules_asked(table, module);
+        const bool counts = module != BUSTER_MODULES_NONE && module != table->way && ((table->way_areas >> table->modules[module].area) & 1u) != 0u && (all || modules_asked(table, module));
         bool allowed = !counts;
         for (uint32_t p = 0u; counts && p < table->past_count; p += 1u)
         {
@@ -2013,7 +2015,7 @@ static uint32_t modules_judge_calls(const ModulesTable* table, const ModulesUses
     }
     for (uint32_t p = 0u; whole && p < table->past_count; p += 1u)
     {
-        if (!table->pasts[p].used && modules_asked(table, table->files[table->pasts[p].file].module))
+        if (!table->pasts[p].used && (all || modules_asked(table, table->files[table->pasts[p].file].module)))
         {
             problems += 1u;
             fprintf(modules_out, "%s:%u: nothing that %s names reaches the system by itself\n", table->path, table->pasts[p].line, table->pasts[p].pattern);
@@ -3921,10 +3923,11 @@ typedef enum ModulesOther
     MODULES_EMPTY, // one file with nothing in it is all
     MODULES_LOWER, // two modules, of which the later one uses a type of the earlier one, and that is all
     MODULES_ROUND, // the first module calls the other, with one reason for all of it
+    MODULES_WAY,   // `base` alone reaches the system, in two of the areas
     MODULES_OTHERS,
 } ModulesOther;
 
-static const char* const modules_others[MODULES_OTHERS] = { "@fewer", "@none", "@bare", "@empty", "@lower", "@round" };
+static const char* const modules_others[MODULES_OTHERS] = { "@fewer", "@none", "@bare", "@empty", "@lower", "@round", "@way" };
 
 static const ModulesLine modules_lines[] = {
     { { "check" }, 0, " 0 problems\n" },
@@ -3962,6 +3965,11 @@ static const ModulesLine modules_lines[] = {
     { { "check", "--area", "low" }, 0, "modules: 4 modules of the area low in 2 programs: " },
     { { "check", "--area", "low", "--table", "@none" }, 1, ", 1 of them against the order, 0 lines #include between them, 1 problems\n" },
     { { "check", "--area", "high", "--table", "@none" }, 0, ", 0 of them against the order, 0 lines #include between them, 0 problems\n" },
+    // Who may reach the system is a rule of the one module that may, so the check of its area says so of the others too.
+    { { "check", "--table", "@way" }, 1, "main.c:19: main of entry reaches the system by the-instruction-syscall, which only base may, in one two\n" },
+    { { "check", "--area", "low", "--table", "@way" }, 1, "main.c:19: main of entry reaches the system by the-instruction-syscall, which only base may, in one two\n" },
+    { { "check", "--area", "high", "--table", "@way" }, 1, "main.c:19: main of entry reaches the system by the-instruction-syscall, which only base may, in one two\n" },
+    { { "check", "--area", "part", "--table", "@way" }, 0, ", 0 problems\n" },
     { { "check", "--area", "lower" }, 2, "modules.txt has no area lower\n" },
     { { "check", "--area" }, 2, "usage: " },
     { { "uses", "--area", "low" }, 2, "usage: " },
@@ -4137,6 +4145,10 @@ static FILE* modules_other(ModulesOther other)
                      "module rest conditions.h base.h state.h hooks.h first.c first_internal.h second.h second.c third.c\n"
                      "because it calls all\ncircle entry rest function second one\ncircle entry rest function first one\ncircle entry rest function third one\ncircle entry rest type State one\n",
                      file) != EOF;
+    }
+    else if (good && other == MODULES_WAY)
+    {
+        good = fprintf(file, "%s\nway base low high\ncalls getpid\n", text) > 0;
     }
     else if (good)
     {
