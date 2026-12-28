@@ -1593,9 +1593,37 @@ static bool wf_engine_init(WfEngine* eng, uint64_t slab_bytes)
     return wf_engine_init_ex(eng, slab_bytes, 0u);
 }
 
+// Closes the sources that wf_source_fd_done kept, a run of descriptors in one call.
+BUSTER_WF_COLD
+static void wf_close_sources_cold(WfEngine* eng)
+{
+    for (uint32_t w = 0u; w < 4u; w += 1u)
+    {
+        uint64_t left = eng->src_kept[w];
+        while (left != 0u)
+        {
+            const uint32_t first = (uint32_t)__builtin_ctzll(left);
+            const uint64_t above = ~(left >> first);
+            const uint32_t count = above != 0u ? (uint32_t)__builtin_ctzll(above) : 64u;
+            const long from = (long)(w * 64u + first);
+            if (wf_sys_call3(SYS_close_range, from, from + count - 1, 0) != 0)
+            {
+                for (uint32_t i = 0u; i < count; i += 1u)
+                {
+                    (void)close((int)from + (int)i); // a kernel before 5.9
+                }
+            }
+            left &= count < 64u ? ~(((UINT64_C(1) << count) - 1u) << first) : 0u;
+        }
+        eng->src_kept[w] = 0u;
+    }
+    eng->src_kept_count = 0u;
+}
+
 BUSTER_WF_COLD BUSTER_MAYBE_UNUSED
 static void wf_engine_destroy(WfEngine* eng)
 {
+    wf_close_sources_cold(eng);
 #if BUSTER_WF_OPT
     wf_opt_destroy_cold(eng);
 #endif
@@ -3079,6 +3107,33 @@ static inline __attribute__((always_inline)) int wf_source_dir(WfEngine* eng, co
     return dfd > 0 ? dfd : AT_FDCWD;
 }
 
+#define BUSTER_WF_SRC_KEPT 64u
+
+// A source's descriptor is done with. A run over several files closes them 64 at a time, which saves nearly a system call a
+// file. That pays for the one that finds the file's end (#6517). Not with a limit under 512, or if descriptors run high.
+static inline void wf_source_fd_done(WfEngine* eng, int fd)
+{
+    if (BUSTER_UNLIKELY(eng->src_kept_state == 0u))
+    {
+        struct rlimit limit;
+        const bool many = eng->batch_mode && !eng->pipe_mode && syscall(SYS_prlimit64, 0, RLIMIT_NOFILE, NULL, &limit) == 0 && limit.rlim_cur >= 512u;
+        eng->src_kept_state = many ? 2u : 1u;
+    }
+    if (eng->src_kept_state == 2u && fd < 256)
+    {
+        eng->src_kept[fd >> 6] |= UINT64_C(1) << (fd & 63);
+        eng->src_kept_count += 1u;
+        if (eng->src_kept_count == BUSTER_WF_SRC_KEPT)
+        {
+            wf_close_sources_cold(eng);
+        }
+    }
+    else
+    {
+        (void)close(fd);
+    }
+}
+
 // Opens a unit's source, and notes whether its name may be another file's.
 BUSTER_WF_COLD
 static int wf_open_source_cold(WfEngine* eng, const char* path)
@@ -3095,8 +3150,9 @@ static int wf_open_source_cold(WfEngine* eng, const char* path)
         const char* name = path;
         const int dfd = wf_source_dir(eng, path, &name);
         fd = wf_open_noting_link(dfd, name, O_RDONLY, 0, &eng->in_doubt);
-        if (fd < 0 && dfd != AT_FDCWD)
+        if (fd < 0 && (dfd != AT_FDCWD || eng->src_kept_count != 0u))
         {
+            wf_close_sources_cold(eng); // there may be no descriptor left
             fd = wf_open_noting_link(AT_FDCWD, path, O_RDONLY, 0, &eng->in_doubt);
         }
     }
@@ -3131,7 +3187,7 @@ static bool wf_read_source_into_slab(WfEngine* eng, const char* path)
                     eng->src_mapped_len = 0u;
                     eng->src_arena_used = (uint32_t)(map_len + 4096u);
                     wf_init_src_frame_0(eng, path, sz);
-                    (void)close(fd);
+                    wf_source_fd_done(eng, fd);
                     wf_perf_pop(eng, prev_stg);
                     result = true;
                     done = true;
@@ -8644,7 +8700,7 @@ static bool wf_batch_read_one_cold(WfEngine* eng, const char* path, uint8_t* dst
             }
             else
             {
-                (void)close(fd);
+                wf_source_fd_done(eng, fd);
             }
         }
     }
