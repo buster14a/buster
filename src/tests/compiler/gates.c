@@ -5529,6 +5529,7 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "aligned_args_caller",
                                 "aligned_results_callee",
                                 "aligned_results_caller",
+                                "array_literal",
                                 "array_param",
                                 "brace_depth",
                                 "builtins",

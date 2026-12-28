@@ -406,8 +406,9 @@ struct WfVlUnit
 // kind of operand, static objects included, and `+`, `-`, unary `-`, scalar broadcasts and subscripts of __int128, long
 // double and __float128 lanes. extra/vector_incdec.c, compiled by wavefront and by gcc, checks `++` and `--` on vectors,
 // which clang refuses in C.
-// union_cast.c covers GNU C's casts to a union (#6241): every kind of member, wherever such a cast can stand. What
-// clang refuses is refused below.
+// union_cast.c covers GNU C's casts to a union (#6241): every kind of member, wherever such a cast can stand. array_literal.c
+// covers arrays in functions that a compound literal of their type initializes (#6192), which is GNU C too. What clang refuses
+// of both is refused below.
 // vector_mul.c covers ordinary integer GCC/clang vector multiplication (#5573): signed and unsigned byte, short,
 // int, long and long long lanes at 8, 16, 32 and 64 bytes, vector by vector, vector by scalar on both sides,
 // compound assignment and nested expressions.
@@ -482,6 +483,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "addr_const", false },
     { "agg_copy", true },
     { "anon_member", false },
+    { "array_literal", true },
     { "array_param", true },
     { "array_typedef_ptr", false },
     { "asm_atomics", true },
@@ -2574,8 +2576,25 @@ static const WfVlRow wf_vl_union_cast[] = {
     { BUSTER_WF_VL_UNION "int uc_ok(int x, float f) { return ((union uc_u)x).a + (((union uc_u)f).f > 1.0f); }", NULL, true },
 };
 
+// Expressions that have no value for an array in a function (#6192). The literal's type must be the array's.
+static const WfVlRow wf_vl_array_literal[] = {
+    { "int al_bad(void) { int x[2] = (int[]){ 1, 2, 3 }; return x[0]; }", NULL, false },
+    { "int al_bad(void) { int x[2] = (long[]){ 1, 2 }; return x[0]; }", NULL, false },
+    { "int al_bad(void) { int x[2] = (unsigned[]){ 1, 2 }; return x[0]; }", NULL, false },
+    { "int al_bad(void) { int x[2] = (int[]){ 1, 2 } + 1; return x[0]; }", NULL, false },
+    { "int al_bad(void) { int x[2] = (int){ 1 }; return x[0]; }", NULL, false },
+    { "int al_bad(void) { int y[2] = { 1, 2 }; int x[2] = y; return x[0]; }", NULL, false },
+    { "int al_bad(void) { int y[2] = { 1, 2 }; int x[] = y; return x[0]; }", NULL, false },
+    { "struct al_s { int a[2]; };\nint al_bad(struct al_s s) { int x[2] = s.a; return x[0]; }", NULL, false },
+    { "int al_bad(void) { int x[2] = 5; return x[0]; }", NULL, false },
+    { "int al_bad(void) { char s[] = __func__; return s[0]; }", NULL, false },
+    { "int al_ok(int n) { int x[] = ((int[]){ n, 2 }); return x[0]; }", NULL, true },
+};
+
 static const WfVlGroup wf_vl_groups[] = {
     { "union_cast", BUSTER_WF_VL_ROWS(wf_vl_union_cast), .clang = WF_VL_CLANG_AGREES, .pattern = "a cast to a union that has no member of the operand's type|incomplete" },
+    { "array_literal", BUSTER_WF_VL_ROWS(wf_vl_array_literal), .clang = WF_VL_CLANG_AGREES,
+      .pattern = "an array needs an initializer list, a string literal or a compound literal of its own type" },
     // A string literal, in parentheses (#5892) or bare (#5977), that doesn't fit the array's element type: outside braces,
     // and in braces where its address doesn't fit the element.
     { "paren_str", BUSTER_WF_VL_ROWS(wf_vl_paren_str), .pattern = "array initialized from a string literal of another element type" },

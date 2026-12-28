@@ -28465,6 +28465,50 @@ static uint32_t wf_skip_declarator_attrs(WfEngine* eng, uint32_t p, uint32_t end
     return p;
 }
 
+// The `{` of the compound literal that initializes an automatic array of type *DECLARED (GNU C, #6192), with its initializer at P. An array without a
+// size gets the literal's. 0 for a string literal. Any other expression fails the unit: it has no value for an array.
+BUSTER_WF_PRESERVE_COLD_OZ
+static uint32_t wf_array_literal_init_cold(WfEngine* eng, uint32_t p, uint32_t limit, WfType* declared)
+{
+    const WfTile* const tile = eng->tile;
+    const uint8_t* const kinds = tile->kind;
+    uint32_t lbrace = 0u;
+    if (kinds[wf_init_str_pos(eng, p, limit, wf_ty_deref_ext(eng, declared->word), true)] != WF_TOK_STR)
+    {
+        const uint32_t end = wf_init_find_elem_end_cold(kinds, tile->brace_depth, tile->paren_depth, p, limit);
+        while (p < end && kinds[p] == WF_TOK_KW_EXTENSION)
+        {
+            p += 1u;
+        }
+        uint32_t lb = 0u;
+        uint8_t outer = 0u;
+        uint32_t word = 0u;
+        bool ok = p < end && wf_match_compound_lit_cold(eng, p, end, &lb, &outer, &word) && wf_group_end(kinds, lb, end) + outer == end;
+        WfType literal = wf_type_make(word, eng->last_type_code);
+        ok = ok && wf_type_is_array(literal) && !wf_ty_is_vla(eng, word);
+        if (ok)
+        {
+            const WfType element = wf_type_element(eng, literal);
+            if (wf_type_byte_size(eng, word) == 0u && !wf_type_array_has_none(eng, literal))
+            {
+                literal = wf_type_array_of(eng, element, wf_count_unsized_elems_cold(eng, element.word, lb, end));
+            }
+            ok = wf_type_compatible(eng, wf_type_plain(eng, *declared), wf_type_plain(eng, literal));
+        }
+        if (ok)
+        {
+            lbrace = lb;
+            const bool sized = wf_type_byte_size(eng, declared->word) != 0u || wf_type_array_has_none(eng, *declared);
+            *declared = sized ? *declared : wf_type_array_with(eng, wf_type_element(eng, *declared), literal.word);
+        }
+        else if (wf_checks_on(eng))
+        {
+            wf_fail_cold(eng, "an array needs an initializer list, a string literal or a compound literal of its own type as its initializer");
+        }
+    }
+    return lbrace;
+}
+
 BUSTER_WF_PRESERVE_COLD_OZ
 static uint32_t wf_lower_local_decl_loop_cold(
     WfEngine* eng, uint32_t p, uint8_t decl_bd, uint32_t base_ty, WfTypeCode base_ex, bool is_static, bool is_extern, bool is_tls)
@@ -28761,6 +28805,12 @@ static uint32_t wf_lower_local_decl_loop_cold(
                 {
                     declared = wf_type_array_of(eng, element, wf_count_unsized_elems_cold(eng, elem_ty, p + 1u, stmt_semi));
                 }
+                uint32_t array_lit = 0u;
+                if (BUSTER_UNLIKELY(wf_type_is_array(declared)) && !unsized_str && !is_static && !is_tls && p + 1u < stmt_semi && kinds[p] == WF_TOK_ASSIGN &&
+                    kinds[p + 1u] != WF_TOK_LBRACE)
+                {
+                    array_lit = wf_array_literal_init_cold(eng, p + 1u, stmt_semi, &declared);
+                }
                 uint32_t var_ty = declared.word;
                 dex = declared.code;
                 eng->vm_eval = false;
@@ -29025,16 +29075,22 @@ static uint32_t wf_lower_local_decl_loop_cold(
                 {
                     p += 1u;
                     if (p < stmt_semi &&
-                        (kinds[p] == WF_TOK_LBRACE ||
+                        (kinds[p] == WF_TOK_LBRACE || array_lit != 0u ||
                          (is_arr && kinds[wf_init_str_pos(eng, p, stmt_semi, wf_ty_deref_ext(eng, var_ty), true)] == WF_TOK_STR)))
                     {
                         if (!eng->failed)
                         {
+                            // The literal's list makes the array itself: the program has no other name for the literal.
+                            p = array_lit != 0u ? array_lit : p;
                             // Statement boundaries (and wf_eval_stmt_expr_cold's save_mask) guarantee rdi/rcx/rax are dead here.
                             const int32_t made = wf_init_place_cold(eng, slot_off, slot_sz, var_ty, p, stmt_semi);
                             wf_emit_zero_slot_cold(eng, made, slot_sz, 0u);
                             wf_init_local_mem_cold(eng, made, var_ty, &p, stmt_semi);
                             wf_init_made_cold(eng, slot_off, made, var_ty);
+                            while (array_lit != 0u && p < stmt_semi && kinds[p] == WF_TOK_RPAREN)
+                            {
+                                p += 1u;
+                            }
                         }
                         else
                         {
