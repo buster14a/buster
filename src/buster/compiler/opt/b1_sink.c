@@ -852,6 +852,7 @@ static WfB1Val wf_sink_eval_ident(WfB1SinkCtx* sink, uint32_t id, uint32_t p)
 BUSTER_WF_OPT_B1_COLD_OZ
 static WfB1Val wf_sink_eval_call_args_and_emit(WfB1SinkCtx* sink, WfB1Val callee, uint32_t* p_io)
 {
+    callee = wf_b1_plain_pointer(wf_sink_fc(sink)->eng, callee);
     WfB1FnCtx* const fc = wf_sink_fc(sink);
     const uint8_t* const kinds = fc->eng->tok_kind;
     const uint32_t* const datas = fc->eng->tok_data;
@@ -984,7 +985,7 @@ static WfB1Val wf_sink_eval_call_args_and_emit(WfB1SinkCtx* sink, WfB1Val callee
         {
             wf_fail_cold(fc->eng, "called object is not a function or function pointer");
         }
-        else if (wf_b1_v_kind(callee) != WF_B1_V_FN_SYM && !wf_ty_is_fnptr(wf_ty_strip_atomic(callee.wf_ty)) && !wf_ty_is_fn_type(callee.wf_ty))
+        else if (wf_b1_v_kind(callee) != WF_B1_V_FN_SYM && !wf_ty_is_fnptr(callee.wf_ty) && !wf_ty_is_fn_type(callee.wf_ty))
         {
             wf_b1_invalid(fc->eng, "called object is a pointer to something else than a function");
         }
@@ -2680,7 +2681,11 @@ static WfB1Val wf_sink_sc_reduce_ternary_cold(WfB1SinkCtx* sink, WfB1SinkScEntry
     const uint32_t false_exit = ssa->cur_bb;
     const WfB1Val side = fv;
     const bool t_vec = wf_ty_is_vector(eng, tw);
-    if (BUSTER_UNLIKELY(t_void != f_void || t_vec != wf_ty_is_vector(eng, fw)))
+    if (BUSTER_UNLIKELY(wf_b1_is_atomic_memory(eng, tw) || wf_b1_is_atomic_memory(eng, fw)))
+    {
+        (void)(wf_b1_refuse_type(fc, tw) || wf_b1_refuse_type(fc, fw));
+    }
+    else if (BUSTER_UNLIKELY(t_void != f_void || t_vec != wf_ty_is_vector(eng, fw)))
     {
         // GNU C has one of type void beside a scalar. -O0's lowering takes that but for these.
         const uint32_t other = t_void || t_vec ? fw : tw;
@@ -5067,6 +5072,7 @@ static WfB1InitLevel wf_sink_init_level(WfB1FnCtx* fc, uint32_t wty, uint32_t ot
     else
     {
         lv.sid = (wty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+        (void)(wf_b1_is_atomic_memory(eng, wty) && wf_b1_refuse_type(fc, wty));
         if (wf_ty_is_vector(eng, wty))
         {
             // Its lanes are filled as an array's elements are, when its braces were left out.
@@ -5293,7 +5299,7 @@ static uint32_t wf_sink_init_designators(WfB1FnCtx* fc, WfB1InitLevel* lv, uint3
 // Stores the first value of an object. That isn't an atomic access, whatever the object's type (C17 7.17.2.1).
 static void wf_sink_init_object(WfB1FnCtx* fc, uint8_t kind, uint32_t id, uint32_t wty, uint32_t oty, uint16_t mfl, WfB1Val v)
 {
-    const uint32_t plain = wf_b1_is_atomic(wty) ? wf_ty_strip_atomic(wty) : wty;
+    const uint32_t plain = wf_b1_is_atomic(wty) ? wf_ty_unatomic(fc->eng, wty) : wty;
     (void)wf_b1_store_to_lval(fc, wf_b1_v_make_addr(kind, id, 0, plain, oty, (uint16_t)(mfl & BUSTER_WF_IR_F_VOLATILE)), v);
 }
 
@@ -5495,6 +5501,7 @@ static uint32_t wf_sink_lower_brace_init(WfB1SinkCtx* sink, uint32_t base_ptr, u
                         {
                             v = wf_sink_eval_expr_val(sink, p, 0u, &p);
                             evaluated = true;
+                            (void)(wf_b1_is_atomic_memory(eng, v.wf_ty) && wf_b1_refuse_type(fc, v.wf_ty));
                             if (range > 1u && wf_b1_ok(fc))
                             {
                                 v = wf_b1_make_rval(wf_b1_materialize_rval(fc, v), v.wf_ty, wf_b1_v_opt_ty(v));
