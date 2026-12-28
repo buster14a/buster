@@ -2209,6 +2209,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
             if (!use_snap)
             {
                 memset(eng->defined_bloom, 0, sizeof(eng->defined_bloom));
+                eng->dm_bloom_full = false;
             }
         }
     }
@@ -2606,19 +2607,9 @@ static void wf_engine_reset_warm(WfEngine* eng)
             memcpy(eng->is_macro_bits, snap->is_macro_bits, sbw);
             memcpy(eng->is_defined_bits, snap->is_defined_bits, sbw);
         }
-        if (eng->dm_on)
-        {
-            // The names of waiting macros are not entered one by one: the filter lets every question through.
-            if (!eng->dm_bloom_full)
-            {
-                memset(eng->defined_bloom, 0xff, sizeof(eng->defined_bloom));
-                eng->dm_bloom_full = true;
-            }
-        }
-        else
+        if (!eng->dm_bloom_full)
         {
             memcpy(eng->defined_bloom, snap->defined_bloom, sizeof(snap->defined_bloom));
-            eng->dm_bloom_full = false;
         }
         if (eng->snap_arenas_ptr != snap)
         {
@@ -5133,10 +5124,9 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
 
 
         // The header declarations that this tile's tokens name join it before it is lowered (demand.c).
-        const bool demand = eng->dm != NULL && eng->dm->act_count != 0u;
-        if (demand)
+        if (eng->dm != NULL && eng->dm->act_count != 0u)
         {
-            const uint32_t added = wf_dm_fill_cold(eng, lower_end);
+            const uint32_t added = wf_dm_fill_cold(eng, lower_end, !true_eof || has_defer);
             for (uint32_t dk = 0u; dk < tile->dyn_line_count; dk += 1u)
             {
                 tile->dyn_line_idx[dk] += added;
@@ -5197,11 +5187,6 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
         {
             eng->stats.struct_ns += t3 - t2;
             eng->stats.lower_ns += t4 - t3;
-        }
-
-        if (demand && !true_eof)
-        {
-            wf_dm_consumed_cold(eng, consumed);
         }
 
         if (consumed < lower_end || (defer_n > 0u && !true_eof))

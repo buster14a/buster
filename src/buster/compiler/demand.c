@@ -119,7 +119,6 @@ struct WfDmAct
     uint32_t first;  // the number of its first item in the unit's order
     uint32_t i64_base; // UINT32_MAX while the variant's literals are not in the unit's pools
     uint32_t f64_base;
-    uint32_t added;  // tokens that the last wf_dm_fill put there
 };
 
 // What a segment does to the names of the conditional header that the index follows (WfDemand.cond).
@@ -181,6 +180,7 @@ struct WfDemand
     int32_t depth;
     uint32_t mark;       // for the identifiers of one item
     bool filled;         // the unit's names were followed once: no new segment may join
+    bool whole;          // all that waited came (wf_dm_fill_cold)
     uint32_t word_count;
     uint32_t share_count; // shares[0] ends a list
     uint32_t waits;      // at most so many macros wait
@@ -328,6 +328,7 @@ static inline void wf_dm_begin_unit(WfEngine* eng)
         dm->depth_pos = 0u;
         dm->depth = 0;
         dm->filled = false;
+        dm->whole = false;
         memset(dm->mac_wait, 0, (size_t)dm->wait_top * sizeof(uint64_t));
         dm->wait_top = 0u;
         dm->waits = 0u;
@@ -341,6 +342,12 @@ static inline void wf_dm_begin_unit(WfEngine* eng)
         dm->cond_quiet = false;
         memset(dm->cond_need, 0, sizeof(dm->cond_need));
         memset(dm->cond_have, 0, sizeof(dm->cond_have));
+        if (eng->dm_on && !eng->dm_bloom_full)
+        {
+            // The names of waiting macros are not entered one by one, so the filter lets every question through. It stays so.
+            memset(eng->defined_bloom, 0xff, sizeof(eng->defined_bloom));
+            eng->dm_bloom_full = true;
+        }
     }
 }
 
@@ -2074,7 +2081,7 @@ static bool wf_dm_implicit_cold(const WfEngine* eng)
 {
     const WfDemand* const dm = eng->dm;
     bool result = false;
-    if (dm != NULL && dm->filled)
+    if (dm != NULL && dm->filled && !dm->whole)
     {
         for (uint32_t i = 0u; i < eng->sym_dirty_count && i < 2048u; i += 1u)
         {
@@ -2108,9 +2115,10 @@ static inline void wf_dm_copy_toks(uint8_t* restrict dk, uint32_t* restrict dd, 
 }
 
 // Puts the header declarations that the tile's tokens [0, end) name, and what those name, into the tile. Returns how
-// many tokens that adds; the tokens after end are the caller's to move.
+// many tokens that adds; the tokens after end are the caller's to move. If the unit goes on behind this tile, what the
+// rest names isn't known yet: then all of them come, and later tiles find none that waits.
 BUSTER_WF_WARM_FE
-static uint32_t wf_dm_fill_cold(WfEngine* eng, uint32_t end)
+static uint32_t wf_dm_fill_cold(WfEngine* eng, uint32_t end, bool goes_on)
 {
     WfDemand* const dm = eng->dm;
     const WfHdrReplayPool* const pool = eng->hdr_pool;
@@ -2119,8 +2127,21 @@ static uint32_t wf_dm_fill_cold(WfEngine* eng, uint32_t end)
     uint32_t* const td = tile->data;
     uint32_t added = 0u;
     dm->filled = true;
-    wf_dm_new_names_cold(eng);
-    uint32_t names = wf_dm_scan(dm, tk, td, end, 0u);
+    dm->whole = goes_on;
+    for (uint32_t a = 0u; a < dm->act_count && goes_on; a += 1u)
+    {
+        const WfDmSeg* const sg = &dm->segs[dm->acts[a].seg];
+        for (uint32_t i = 0u; i < sg->item_n; i += 1u)
+        {
+            added += wf_dm_take(dm, sg->item + i, dm->acts[a].first + i);
+        }
+    }
+    uint32_t names = 0u;
+    if (BUSTER_LIKELY(!goes_on))
+    {
+        wf_dm_new_names_cold(eng);
+        names = wf_dm_scan(dm, tk, td, end, 0u);
+    }
     for (uint32_t w = 0u; w < names; w += 1u)
     {
         const uint32_t id = dm->names[w];
@@ -2193,7 +2214,6 @@ static uint32_t wf_dm_fill_cold(WfEngine* eng, uint32_t end)
                     }
                     const uint32_t n = it->tok_n;
                     dst -= n;
-                    act->added += n;
                     wf_dm_copy_toks(tk + dst, td + dst, pool->tok_kind + it->tok, pool->tok_data_batch + it->tok, n);
                     if (BUSTER_UNLIKELY(sg->has_lit))
                     {
@@ -2212,28 +2232,21 @@ static uint32_t wf_dm_fill_cold(WfEngine* eng, uint32_t end)
             }
         }
     }
+    dm->act_count = 0u;
+    dm->unit_items = 0u;
     return added;
-}
-
-// The lowering took the tile's first consumed tokens and the unit goes on: where the active segments stand now.
-BUSTER_WF_COLD
-static void wf_dm_consumed_cold(WfEngine* eng, uint32_t consumed)
-{
-    WfDemand* const dm = eng->dm;
-    uint32_t shift = 0u;
-    for (uint32_t i = 0u; i < dm->act_count; i += 1u)
-    {
-        WfDmAct* const act = &dm->acts[i];
-        shift += act->added;
-        act->added = 0u;
-        const uint32_t pos = act->pos + shift;
-        act->pos = pos > consumed ? pos - consumed : 0u;
-    }
 }
 
 BUSTER_MAYBE_UNUSED BUSTER_WF_COLD
 static void wf_dm_report_cold(const WfDemand* dm)
 {
-    fprintf(stderr, "demand: %u segments with %u items; waited %u, taken in full %u; items taken %u; walks %u, handed over %u; includes kept %u, taken %u\n",
-            dm->seg_count, dm->item_count, dm->stat_lazy, dm->stat_eager, dm->stat_taken, dm->stat_walks, dm->stat_handed, dm->stat_edges, dm->stat_edge_hits);
+    if (dm == NULL)
+    {
+        fprintf(stderr, "headers on demand: none\n");
+    }
+    else
+    {
+        fprintf(stderr, "headers on demand: segments=%u items=%u waited=%u full=%u taken=%u walks=%u handed_over=%u includes_kept=%u includes_taken=%u\n",
+                dm->seg_count, dm->item_count, dm->stat_lazy, dm->stat_eager, dm->stat_taken, dm->stat_walks, dm->stat_handed, dm->stat_edges, dm->stat_edge_hits);
+    }
 }

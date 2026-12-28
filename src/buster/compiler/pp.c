@@ -1904,6 +1904,10 @@ static void wf_hdr_pool_reset_cold(WfEngine* eng)
     eng->hdr_replay_var = NULL;
     if (pool != NULL)
     {
+        if (eng->dm != NULL)
+        {
+            wf_dm_reset_cold(eng->dm, pool, 0u);
+        }
         while (pool->rec_depth > 0u)
         {
             pool->rec_depth -= 1u;
