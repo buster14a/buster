@@ -428,6 +428,10 @@ A `#if` or `#elif` that is evaluated has to be an integer constant expression (C
 (`0 && ...`) included. Its macros are expanded first, so what one puts there counts too.
 
 - **`wf_try_eval_if_flat`** reads the text of a plain line, and refuses a line that it can't read to its end. It reports nothing.
+- **A call such as glibc's `__GNUC_PREREQ (4, 3)`** is worked out in the macro's own body (`wf_ifx_scalar_call`), while each argument is
+  a number and each name in the body stands for one, so nothing is expanded. `wf_ifx_order` finds the order of up to eight operators at
+  once: it compares each one's precedence with all later ones, and a bit transpose (GFNI) puts the results in order. On the 9700X a
+  process for one small file with system headers takes 1.4 to 2.0% fewer cycles with it (#4961).
 - **What doesn't count**, behind `0 &&` and `1 ||`, has its form checked and nothing expanded (`wf_if_dead_end`): names, decimal
   numbers, operators and parentheses. A call has the form of an operand if its macro's body has it with each parameter an operand
   (`wf_pp_if_call_has_form`) and no `||` or `?:` outside its parentheses, which would take in the text before the call: `0 && F(1)`

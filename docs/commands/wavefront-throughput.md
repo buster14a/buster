@@ -52,6 +52,13 @@ the first header page holds the identifier cache, predefined macro snapshot and 
 the ELF buffer. Header allocation skips that buffer, and the mapping grows to preserve
 header capacity. These layouts work with ordinary pages when huge pages are unavailable.
 
+A unit that a process compiles alone touches fewer pages where two stages use one place at different times (#4961). The depths of
+braces and parentheses stand where the lengths and the raw kinds of the tokens were, and the structure's masks where the interner had
+its queues (`WfTile`, `WfTileBacking`). A small unit keeps its raw tokens behind the text of its headers (`WfRawWindow`) and goes on in the
+tile's own arrays when those are full (`wf_raw_full_cold`). A function body that was held back is read in the lazy tile's first page
+if it has up to 512 tokens. With the last two, 56 of musl's files, each in a process of its own, take 2.6% fewer cycles on the 9700X,
+ten of c-testsuite's 0.7% fewer and five of Lua's as many as before.
+
 On the 9700X, cold paired `wf_bench --pair` after-itself ratios for head against base read
 0.986 on `<stdio.h>` + `main`, 0.970 on a 16.5 KiB included unit and 0.964 on a 49.5 KiB
 one; the seven full corpora read 0.994 to 1.002. `wf_driver --test`'s
