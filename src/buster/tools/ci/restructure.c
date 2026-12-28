@@ -53,7 +53,7 @@
 //   hand PATTERN REASON    a definition that has changed by hand since, for `account`
 //   unseen PATTERN REASON  one that no build has
 //   outside PATTERN REASON one that something else than C defines
-//   without PROGRAM REASON a program that no longer has any of the old file, by its name in clang's lists
+//   without PROGRAM NAME... definitions of the old file that a program, by its name in clang's lists, no longer has. Each by its whole name
 //
 // A piece is a definition or a directive with what stands in front of it. A comment goes with what stands behind it, one in front of an #if with the
 // #if, and the conditions around a piece are repeated around it. What has no place, such as an old file's first lines, is dropped, and `apply` prints it.
@@ -2281,7 +2281,7 @@ struct NameRule
 {
     NameKind kind;
     Slice pattern;
-    Slice file; // or the reason
+    Slice file; // or the reason, or what a program no longer has
 };
 
 // What the list says of one old file.
@@ -2359,7 +2359,7 @@ static const Section* section_of(const Names* names, Slice file)
 static Names names_read(Slice text, const char* path)
 {
     static const char wrong[] = "a line is `staged`, `file FILE`, `decide MACRO=NUMBER [NAME=NUMBER...]`, `to FILE PATTERN...`, `in FILE PATTERN...`, `state FILE PATTERN...`, `gone PATTERN...`, `hand PATTERN REASON`, "
-                                "`unseen PATTERN REASON`, `outside PATTERN REASON`, `without PROGRAM REASON`, `declare WORD [WORD]`, `include FILE...`, `new FILE` or `| TEXT` behind it";
+                                "`unseen PATTERN REASON`, `outside PATTERN REASON`, `without PROGRAM NAME...`, `declare WORD [WORD]`, `include FILE...`, `new FILE` or `| TEXT` behind it";
     Names names = { 0 };
     size_t number = 0u;
     bool top = false;
@@ -2415,13 +2415,14 @@ static Names names_read(Slice text, const char* path)
         else if (section != NULL && kind != NAME_KINDS)
         {
             const bool to_file = kind == NAME_TO || kind == NAME_IN || kind == NAME_STATE;
-            const bool reason = kind == NAME_HAND || kind == NAME_UNSEEN || kind == NAME_OUTSIDE || kind == NAME_WITHOUT;
+            const bool reason = kind == NAME_HAND || kind == NAME_UNSEEN || kind == NAME_OUTSIDE;
+            const bool without = kind == NAME_WITHOUT;
             const Slice file = to_file ? first : reason ? trimmed(line) : (Slice){ 0 };
-            good = first.length != 0u && (!(to_file || reason) || line.length != 0u);
-            for (Slice pattern = to_file ? next_word(&line) : first; good && pattern.length != 0u; pattern = reason ? (Slice){ 0 } : next_word(&line))
+            good = first.length != 0u && (!(to_file || reason || without) || line.length != 0u);
+            for (Slice pattern = to_file || without ? next_word(&line) : first; good && pattern.length != 0u; pattern = reason ? (Slice){ 0 } : next_word(&line))
             {
                 section->rules = grown(section->rules, &section->rule_capacity, section->rule_count + 1u, sizeof(NameRule));
-                section->rules[section->rule_count] = (NameRule){ .kind = kind, .pattern = pattern, .file = file };
+                section->rules[section->rule_count] = (NameRule){ .kind = kind, .pattern = without ? first : pattern, .file = without ? pattern : file };
                 section->rule_count += 1u;
             }
         }
@@ -2472,6 +2473,18 @@ static const NameRule* rule_of(const Section* section, NameKind kind, Slice name
         rule = section->rules[i].kind == kind && fits(section->rules[i].pattern, name) ? &section->rules[i] : NULL;
     }
     return rule;
+}
+
+// Whether a line says that the program BUILD no longer has NAME of the section's file.
+static bool is_given_up(const Section* section, Slice build, Slice name)
+{
+    bool given = false;
+    for (size_t i = 0u; !given && i < section->rule_count; i += 1u)
+    {
+        const NameRule* const rule = &section->rules[i];
+        given = rule->kind == NAME_WITHOUT && fits(rule->pattern, build) && slice_compare(rule->file, name) == 0;
+    }
+    return given;
 }
 
 static bool has_rule(const Names* names, NameKind kind, Slice name)
@@ -3193,7 +3206,7 @@ static size_t apply_names(const char* root, const Names* names, const char* list
     return wrong;
 }
 
-// What the beginnings of the new files define, which the old ones never had.
+// What the beginnings of the new files define, which the old ones never had, each with its file.
 static Pairs tops_define(const Names* names)
 {
     Pairs defined = { 0 };
@@ -3206,12 +3219,23 @@ static Pairs tops_define(const Names* names)
         {
             if (gives_definition(code.pieces[p].gives))
             {
-                pairs_add(&defined, code.pieces[p].name, code.pieces[p].name);
+                pairs_add(&defined, code.pieces[p].name, names->tops[i].file);
             }
         }
     }
     pairs_sort(&defined);
     return defined;
+}
+
+// Whether the beginning of FILE defines NAME. The same definition in any other file isn't excused by it.
+static bool top_defines(const Pairs* tops, Slice name, Slice file)
+{
+    bool defines = false;
+    for (size_t i = 0u; !defines && i < tops->count; i += 1u)
+    {
+        defines = slice_compare(tops->items[i].old, name) == 0 && slice_compare(tops->items[i].new, file) == 0;
+    }
+    return defines;
 }
 
 // Names each definition that stands in a file which it has left.
@@ -3234,7 +3258,7 @@ static size_t check_names(const char* root, const Names* names)
             const Piece* const piece = &code.pieces[p];
             const Place place = place_of(names, section, piece->name);
             const Slice file = place_for(&place, piece->gives, piece->is_inline);
-            const bool left = gives_definition(piece->gives) && !place.gone && pairs_find(&tops, piece->name) == NULL && (gone || (file.length != 0u && slice_compare(file, section->file) != 0));
+            const bool left = gives_definition(piece->gives) && !place.gone && !top_defines(&tops, piece->name, section->file) && (gone || (file.length != 0u && slice_compare(file, section->file) != 0));
             if (left)
             {
                 printf("restructure: %.*s:%zu: %.*s has left this file. %s%.*s\n", (int)section->file.length, section->file.bytes, code.lines[piece->first].number, (int)piece->name.length, piece->name.bytes,
@@ -3467,7 +3491,7 @@ static size_t cuts_agree(const Names* names, const Cuts* cuts, const Rows* rows,
                     seen = cuts->seen[k][q] && other->lines[other->pieces[q].last].number == code->lines[piece->last].number && slice_compare(other->pieces[q].name, piece->name) == 0;
                 }
             }
-            const bool excused = seen || pairs_find(tops, piece->name) != NULL || has_rule(names, NAME_UNSEEN, piece->name) || has_rule(names, NAME_GONE, piece->name);
+            const bool excused = seen || top_defines(tops, piece->name, code->path) || has_rule(names, NAME_UNSEEN, piece->name) || has_rule(names, NAME_GONE, piece->name);
             if (!excused)
             {
                 fprintf(stderr, "restructure: %s: no build has the %s %.*s at %.*s:%zu. A line `unseen` can say why\n", tree, gives_names[piece->gives], (int)piece->name.length, piece->name.bytes, (int)code->path.length,
@@ -3517,7 +3541,7 @@ static void pairs_sort_whole(Pairs* pairs)
 
 // Compares two lists of definitions. `where` says what the lists are about, and `shown` has what the new one may have besides. Returns the number of
 // differences, which it names.
-static size_t lists_differ(const Names* names, const Pairs* old, const Pairs* new, const Pairs* tops, const Pairs* shown, const char* where, const char* what)
+static size_t lists_differ(const Names* names, const Pairs* old, const Pairs* new, const Pairs* tops, const Pairs* shown, bool places, const char* where, const char* what)
 {
     size_t wrong = 0u;
     size_t i = 0u;
@@ -3528,7 +3552,7 @@ static size_t lists_differ(const Names* names, const Pairs* old, const Pairs* ne
         const Slice key = order <= 0 ? old->items[i].old : new->items[k].old;
         const char* const space = memrchr(key.bytes, ' ', key.length);
         const Slice name = slice_first(key, (size_t)(space - key.bytes));
-        const bool excused = has_rule(names, NAME_HAND, name) || has_rule(names, NAME_GONE, name) || (order > 0 && (pairs_find(tops, name) != NULL || pairs_find(shown, key) != NULL));
+        const bool excused = has_rule(names, NAME_HAND, name) || has_rule(names, NAME_GONE, name) || (order > 0 && ((places ? top_defines(tops, name, new->items[k].new) : pairs_find(tops, name) != NULL) || pairs_find(shown, key) != NULL));
         if (order != 0 && !excused)
         {
             fprintf(stderr, "restructure: %s: %s %.*s: %s\n", where, what, (int)key.length, key.bytes, order < 0 ? "the old tree has it, and the new one doesn't" : "the new tree has it, and the old one doesn't");
@@ -3584,6 +3608,34 @@ static size_t owners_missing(const Names* names, const Rows* rows, const Pairs* 
                 wrong += 1u;
             }
             *shared += 1u;
+        }
+    }
+    return wrong;
+}
+
+// The lines `without` that name something which the program never had.
+static size_t given_up_missing(const Names* names, const Rows* rows)
+{
+    size_t wrong = 0u;
+    for (size_t s = 0u; s < names->section_count; s += 1u)
+    {
+        const Section* const section = &names->sections[s];
+        for (size_t i = 0u; i < section->rule_count; i += 1u)
+        {
+            const NameRule* const rule = &section->rules[i];
+            bool had = rule->kind != NAME_WITHOUT;
+            for (size_t r = 0u; !had && r < rows->count; r += 1u)
+            {
+                const Row* const row = &rows->items[r];
+                const bool defines = gives_definition(row->gives) || row->gives == GIVES_ASSERTION;
+                had = defines && slice_compare(row->file, section->file) == 0 && slice_compare(row->name, rule->file) == 0 && fits(rule->pattern, row->build);
+            }
+            if (!had)
+            {
+                fprintf(stderr, "restructure: %.*s never had %.*s of %.*s, which a line `without` names\n", (int)rule->pattern.length, rule->pattern.bytes, (int)rule->file.length, rule->file.bytes, (int)section->file.length,
+                        section->file.bytes);
+                wrong += 1u;
+            }
         }
     }
     return wrong;
@@ -3666,9 +3718,10 @@ static bool account(const Names* names, const char* old_root, const char* old_li
     piece_list(names, &new_cuts, 0u, new_cuts.count, &new_texts);
     pairs_sort_whole(&old_texts);
     pairs_sort_whole(&new_texts);
-    wrong += lists_differ(names, &old_texts, &new_texts, &tops, &(Pairs){ 0 }, "text", "the text of");
+    wrong += lists_differ(names, &old_texts, &new_texts, &tops, &(Pairs){ 0 }, false, "text", "the text of");
     // Each build's definitions, and where they are now.
     size_t count = 0u;
+    size_t given_count = 0u;
     for (size_t b = 0u; b < builds.count; b += 1u)
     {
         const Slice build = builds.items[b].old;
@@ -3703,7 +3756,7 @@ static bool account(const Names* names, const char* old_root, const char* old_li
             {
                 Slice file = row->file;
                 const Section* const section = is_old ? section_of(names, row->file) : NULL;
-                const bool given_up = section != NULL && rule_of(section, NAME_WITHOUT, build) != NULL;
+                const bool given_up = section != NULL && is_given_up(section, build, row->name);
                 if (section != NULL)
                 {
                     const Place place = place_of(names, section, row->name);
@@ -3713,20 +3766,22 @@ static bool account(const Names* names, const char* old_root, const char* old_li
                 {
                     pairs_add(is_old ? &old_items : &new_items, slice_of(formatted("%.*s %s", (int)row->name.length, row->name.bytes, gives_names[row->gives])), file);
                 }
+                given_count += given_up ? 1u : 0u;
             }
         }
         pairs_sort_whole(&old_items);
         pairs_sort_whole(&new_items);
-        wrong += lists_differ(names, &old_items, &new_items, &tops, &shown, slice_text(build), "in its place,");
+        wrong += lists_differ(names, &old_items, &new_items, &tops, &shown, true, slice_text(build), "in its place,");
         count += old_items.count;
     }
+    wrong += given_up_missing(names, &old_rows);
     size_t shared = 0u;
     wrong += owners_missing(names, &new_rows, &builds, &shared);
     if (builds.count == 0u || count == 0u)
     {
         die("the lists have no definition of the files that move");
     }
-    printf("restructure: %zu definitions in %zu builds, %zu texts, %zu objects that units share: %zu differences\n", count, builds.count, old_texts.count, shared, wrong);
+    printf("restructure: %zu definitions in %zu builds, %zu texts, %zu objects that units share, %zu more that programs have given up: %zu differences\n", count, builds.count, old_texts.count, shared, given_count, wrong);
     return wrong == 0u;
 }
 
@@ -4578,6 +4633,7 @@ static const struct
     { "a body that becomes a prototype", "src/buster/arena.c", "uint32_t arena_size(const Arena* arena)\n{\n    return arena->used;\n}\n", "uint32_t arena_size(const Arena* arena);\n\n\n\n",
       "tool: in its place, arena_size body: the old tree has it, and the new one doesn't" },
     { "an object that becomes a declaration", "src/buster/arena_state.c", "_Thread_local uint32_t arena_shared;", "extern _Thread_local uint32_t arena_shared;", "app: 0 of its units define arena_shared, and it has to be one" },
+    { "what the top of one file defines, in another file", "src/buster/arena.h", "#define ARENA_BYTES 64u\n", "#define ARENA_BYTES 64u\n#define ARENA_TOP 1\n", "tool: in its place, ARENA_TOP text: the new tree has it, and the old one doesn't" },
     { "a line that goes", "src/buster/arena.c", "    arena->used += arena_step(size);\n", "\n", "text: the text of arena_take body: the old tree has it, and the new one doesn't" },
     { "another blank in a string", "src/buster/arena.c", "\"an  arena\"", "\"an arena\"", "text: the text of arena_name body: the old tree has it, and the new one doesn't" },
     { "a tab for a blank in a string", "src/buster/arena.c", "\"an  arena\"", "\"an \tarena\"", "text: the text of arena_name body: the old tree has it, and the new one doesn't" },
@@ -4648,6 +4704,9 @@ static bool self_test_names(const char* root)
     test_edit(root, BUSTER_TEST_LANE, "#include \"lane.h\"\n", "#include \"lane.h\"\nstatic int arena_stray(void)\n{\n    return 1;\n}\nstatic int arena_declared(void);\n");
     file_write(formatted("%s/src/buster/tools/core.c", root), slice_of("static int helper;\n"), 0644);
     ok = test_expect(check_names(root, &names) == 2u, "check doesn't find one definition each in a file that has it no more, and in one that is gone") && ok;
+    // What the top of lane.c defines is in its place there, and nowhere else.
+    file_write(formatted("%s/src/buster/tools/core.c", root), slice_of("#define ARENA_TOP 1\n"), 0644);
+    ok = test_expect(check_names(root, &names) == 2u, "check passes over a name in another file than the one whose top defines it") && ok;
     git(root, "reset", "--quiet", "--hard");
     git(root, "clean", "-fdq");
 
@@ -4683,22 +4742,30 @@ static bool self_test_names(const char* root)
     file_write(new_list, (Slice){ rows.bytes, rows.length }, 0644);
     const char* const words[] = { old_tree, old_list, root, new_list };
     ok = test_says(test_account(&names, words, &said), 1, &said, "after: clang has the prototype ghost at src/buster/lane.c:3, and the cut doesn't", "a cut that differs from clang's list") && ok;
-    // A program that has given up a whole old file: it has to say so, and to have done it.
-    for (uint32_t i = 0u; i < 4u; i += 1u)
+    // A program that has given up an old file: the list has to name each definition, and the program has to have given it up.
+    static const struct
     {
-        const bool says = (i & 1u) != 0u;
-        const bool gives_up = (i & 2u) != 0u;
-        Names given = names;
-        if (says)
-        {
-            Text with = { 0 };
-            const char* const at = strstr(names_after[10].text, "to src/buster/text.c text_*\n");
-            text_add(&with, names_after[10].text, (size_t)(at - names_after[10].text));
-            const char* const line = "without tool it needs none of it\n";
-            text_add(&with, line, strlen(line));
-            text_add(&with, at, strlen(at));
-            given = names_read((Slice){ with.bytes, with.length }, "the test's list");
-        }
+        const char* line; // of the list, or none
+        bool gives_up;
+        const char* says; // NULL where the account has to pass
+    } given_up[] = {
+        { "", false, NULL },
+        { "without tool text_length text_step\n", true, NULL },
+        { "without to* text_length\nwithout tool text_step\n", true, NULL },
+        { "", true, "tool: in its place, text_step body: the old tree has it, and the new one doesn't" },
+        { "without tool text_step\n", true, "tool: in its place, text_length body: the old tree has it, and the new one doesn't" },
+        { "without tool text_length text_step\n", false, "tool: in its place, text_step body: the new tree has it, and the old one doesn't" },
+        { "without tool text_length text_step text_none\n", true, "tool never had text_none of src/buster/tools/core.c, which a line `without` names" },
+        { "without tools text_length text_step\n", true, "tools never had text_step of src/buster/tools/core.c, which a line `without` names" },
+    };
+    for (size_t i = 0u; i < sizeof(given_up) / sizeof(given_up[0]); i += 1u)
+    {
+        Text with = { 0 };
+        const char* const at = strstr(names_after[10].text, "to src/buster/text.c text_*\n");
+        text_add(&with, names_after[10].text, (size_t)(at - names_after[10].text));
+        text_add(&with, given_up[i].line, strlen(given_up[i].line));
+        text_add(&with, at, strlen(at));
+        const Names given = names_read((Slice){ with.bytes, with.length }, "the test's list");
         const char* const list = test_list(root, &new_files, formatted("%s.old/new", root), true);
         Text whole;
         Text kept = { 0 };
@@ -4706,14 +4773,13 @@ static bool self_test_names(const char* root)
         Slice rest = { whole.bytes, whole.length };
         for (Slice line; slice_line(&rest, &line);)
         {
-            const bool goes = gives_up && slice_starts(line, slice_of("tool src/buster/text."));
+            const bool goes = given_up[i].gives_up && slice_starts(line, slice_of("tool src/buster/text."));
             text_add(&kept, line.bytes, goes ? 0u : line.length);
             text_add(&kept, "\n", goes ? 0u : 1u);
         }
         file_write(list, (Slice){ kept.bytes, kept.length }, 0644);
         const char* const program_words[] = { old_tree, old_list, root, list };
-        const char* const wanted = says == gives_up ? NULL : says ? "tool: in its place, text_step body: the new tree has it, and the old one doesn't" : "tool: in its place, text_step body: the old tree has it, and the new one doesn't";
-        ok = test_says(test_account(&given, program_words, &said), wanted == NULL ? 0 : 1, &said, wanted, "a program that gives up a file") && ok;
+        ok = test_says(test_account(&given, program_words, &said), given_up[i].says == NULL ? 0 : 1, &said, given_up[i].says, "a program that gives up a file") && ok;
     }
     git(root, "worktree", "remove", "--force", (char*)old_tree);
 
