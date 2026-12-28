@@ -1299,11 +1299,15 @@ on 2026-11-10). It works like this:
 
 Main's own runs alone save the hosted input caches every branch reads: a
 push, a dispatch or a scheduled run on main. A candidate's caches would belong
-to its branch alone, and a nightly dispatch runs on a `nightly/` branch. Once
-pushes run nothing, `prepare-hosted-tools.yml`'s own daily schedule (05:41
-UTC) keeps the caches fresh, which `selfhost.yml`'s did before #5156 deleted
-it. The apt closure's key changes with
-each runner image.
+to its branch alone, and a nightly dispatch runs on a `nightly/` branch.
+`prepare-hosted-tools.yml`'s daily schedule (05:41 UTC, often hours late) keeps
+them fresh, since the apt closure's key changes with each runner image. The
+other keys hash files of the repository. A push to main that changes one of
+those starts the workflow too, the only thing that a push starts: it checks
+nothing, and until the next daily run every job of every branch would miss the
+caches. After the files' move on December 27, 2026 each gate job read 1.27 GB
+instead of 235 MB for a day. A job without the reduced inputs now says so in a
+notice.
 
 **Hotfix entry.** The `hotfix` label lets a pull request enter the queue without waiting for its own rows, to land
 a fix as fast as possible. The queue admits a pull request only once the ruleset's contexts pass on the pull
