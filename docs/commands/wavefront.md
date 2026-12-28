@@ -347,7 +347,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   ./build/wf_gates
   ```
   Optional filters: `--only GATE[,GATE...]` of `build`, `self`, `tile`, `ctest`, `sqlite`, `lua`, `musl`, `rad`,
-  `skip`, `objcheck`, `opt`, `san`, `cxx`, `calls` (or `all`), `--except GATE[,GATE...]`, `--inputs DIR`, `--repo`, `--corpus`, `--ctest`, `--lua`, `--lua-scripts`, `--rad`,
+  `libraries`, `skip`, `objcheck`, `opt`, `san`, `cxx`, `calls` (or `all`), `--except GATE[,GATE...]`, `--inputs DIR`, `--repo`, `--corpus`, `--ctest`, `--lua`, `--lua-scripts`, `--libraries`, `--rad`,
   `--rad-system-headers`, `--clang`, `--arch NAME`, `--host-flags FLAGS`, `--linker`, `--parent-cc PATH` with `--parent-opt PATH`,
   `--require-qemu`, `--tmp`, `--keep-tmp`. An unknown option or gate name fails (#5466).
 
@@ -365,12 +365,17 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   ./build/wf_gates --only msan,equiv --arch vector --inputs /tmp/wf-inputs
   ./build/wf_gates --only tsan,csmith,number,gen --arch vector --inputs /tmp/wf-inputs
   ```
-  The default (`all`) runs the fourteen gates; `--only msan`, `--only tsan` (#5467), `--only csmith`
+  The default (`all`) runs the fifteen gates; `--only msan`, `--only tsan` (#5467), `--only csmith`
   ([the optimizer guide](wavefront-optimizer.md#differential-runs-wf_opt_diff-5524)), `--only equiv`
   ([its guide](wavefront-equiv.md)), `--only number`
   ([the checks guide](wavefront-checks.md#floating-constants-wf_number_test-6274)) and `--only gen`
   ([the checks guide](wavefront-checks.md#generated-expressions-and-initializers-wf_gen-5638)) run only when named and build only their own drivers (plus `buster-cc`
   for `tsan`'s single-threaded object oracle):
+  - `libraries` ([#5641](https://github.com/buster14a/buster/issues/5641), `src/tests/compiler/gates_libraries.c`) builds zlib as a
+    static archive with `buster-cc`, `buster-opt -O2` and clang, and links `buster-cc`'s objects with both linkers. Ten inputs
+    go through zlib between clang's build and each of the engine's, in both directions. zlib's `example` runs too.
+    `src/samples/compiler/libraries/` has the program and the frozen results. `--libraries DIR` holds `zlib`, from
+    `fetch-pinned zlib DIR/zlib`; without `--inputs` it is `~/buster-fast-bench/wf-m1/corpora`.
   - `skip` runs the C3 skip census (`#5715`) of SQLite, Lua, musl and c-testsuite with the trace `buster-wf` under
     the frozen corpus headers and compares every arm's token count with the reviewed list under
     `src/samples/compiler/skip_census/`. A changed count, missing arm or unreviewed arm fails. RAD is not gated here:
@@ -406,7 +411,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   CI's explicit target; `native`); `--host-flags FLAGS` gives the flags verbatim; neither builds the Zen 5 version's
   flags, which are `vector`'s too. The `build` gate fails for flags with more features than those, such as
   `--host-flags -march=znver5`, or `--arch native` on a Zen 5 (#5827). `--inputs DIR` reads `fetch-pinned wavefront`'s layout (`src/buster/tools/ci/fetch-pinned.c`): `DIR/corpus` (the frozen
-  SQLite and musl archive), `DIR/c-testsuite`, `DIR/lua` (Lua 5.4.8) and `DIR/raddebugger` (the RAD Debugger at
+  SQLite and musl archive), `DIR/c-testsuite`, `DIR/lua` (Lua 5.4.8), `DIR/zlib` and `DIR/raddebugger` (the RAD Debugger at
   `5b0d5f6`), each
   fetched through its pin. The Lua scripts default to `src/samples/compiler/lua`. The RAD Debugger's tree is `--rad`'s
   `raddebugger/` (the 9700X's, beside its frozen `headers/`) or `--rad` itself (a checkout); without `headers/gui` the

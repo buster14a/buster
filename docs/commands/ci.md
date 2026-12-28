@@ -570,7 +570,7 @@ Ubuntu mirror, DNS or release-host outage can't fail a shard (#2275).
   packages, `qemu-user` (`qemu-x86_64` for the start check on CPUs without
   AVX-512) and Csmith to `setup-hosted.c`'s, and its `ci` directory holds
   `src/buster/tools/ci/fetch-pinned.c`'s corpora (the frozen corpus, c-testsuite, Lua
-  5.4.8 and the RAD Debugger, each through its pin) as `BUSTER_CI_CACHE` lays
+  5.4.8, the RAD Debugger and zlib, each through its pin) as `BUSTER_CI_CACHE` lays
   them out. Two caches keep it (`apt-key`, and `ci-key` from the pinning
   scripts), seeded by main's daily run. Only the wavefront item reads it: the
   hosted-tools action's `wavefront-inputs` input installs and verifies it in

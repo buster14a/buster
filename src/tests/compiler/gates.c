@@ -41,6 +41,7 @@ struct WfGateCfg
     char ctest[PATH_MAX];
     char lua_src[PATH_MAX];
     char lua_scripts[PATH_MAX];
+    char libraries[PATH_MAX];
     char rad_root[PATH_MAX];
     char clang_bin[PATH_MAX];
     char tmp_dir[PATH_MAX];
@@ -1095,7 +1096,7 @@ static bool wf_list_holds(const char* list, const char* name)
 
 // Whether the gate runs: --only absent, `all`, or a list that holds it, and --except's list doesn't. The msan and tsan
 // gates (#5467), the csmith gate (#5524), the equiv gate (#6249), the number gate (#6274) and the gen gate (#5638) run only where the
-// list names them: `all` is the fourteen gates every pull request runs, msan and tsan are the merge queue's items, equiv runs beside
+// list names them: `all` is the fifteen gates every pull request runs, msan and tsan are the merge queue's items, equiv runs beside
 // msan, and csmith, which needs Csmith, number, and gen, which needs gcc, beside tsan.
 static bool wf_gate_selected(const WfGateCfg* cfg, const char* name)
 {
@@ -1602,12 +1603,12 @@ static const char* const wf_build_logs[BUSTER_WF_BUILD_COUNT] = {
 #define BUSTER_WF_PROGRAM_GATES "self,tile,ctest,sqlite,lua,musl,rad,skip"
 static const char* const wf_build_users[BUSTER_WF_BUILD_COUNT] = {
     BUSTER_WF_PROGRAM_GATES,
-    BUSTER_WF_PROGRAM_GATES ",objcheck,calls,tsan,csmith,equiv,number,gen",
+    BUSTER_WF_PROGRAM_GATES ",libraries,objcheck,calls,tsan,csmith,equiv,number,gen",
     "san",
-    "self,ctest,sqlite,lua,musl,rad",
+    "self,ctest,sqlite,lua,musl,rad,libraries",
     "msan",
     "tsan",
-    "self,ctest,sqlite,lua,musl,rad,objcheck,calls,csmith,equiv,number,gen",
+    "self,ctest,sqlite,lua,musl,rad,libraries,objcheck,calls,csmith,equiv,number,gen",
     "opt",
     "san",
     "opt",
@@ -1630,7 +1631,7 @@ static const char* const wf_build_users[BUSTER_WF_BUILD_COUNT] = {
     "number",
 };
 static const char* const wf_gate_names[] = {
-    "all", "build", "self", "tile", "ctest", "sqlite", "lua", "musl", "rad", "skip", "objcheck", "opt", "san", "cxx", "calls", "msan", "tsan", "csmith", "equiv", "number", "gen",
+    "all", "build", "self", "tile", "ctest", "sqlite", "lua", "musl", "rad", "libraries", "skip", "objcheck", "opt", "san", "cxx", "calls", "msan", "tsan", "csmith", "equiv", "number", "gen",
 };
 #define BUSTER_WF_GATE_NAMES (sizeof(wf_gate_names) / sizeof(wf_gate_names[0]))
 
@@ -5668,6 +5669,11 @@ static bool wf_skip_census_run(const WfGateCfg* cfg, const char* tag, char* cons
     return result;
 }
 
+// Gate 8b: zlib as a static library (#5641)
+// ---------------------------------------------------------------------------
+#include "gates_libraries.c"
+
+// ---------------------------------------------------------------------------
 // Gate 9: C3 skip census (#5715). The four corpora with frozen or self-contained headers must match their reviewed
 // TSV lists exactly; RAD's host/GUI headers are not pinned by src/buster/tools/ci/fetch-pinned.c, so its counts are a
 // record observation, not a gate input.
@@ -6673,17 +6679,18 @@ static bool wf_inputs_present(WfGateCfg* cfg, bool rad_system)
         const char* what;
         const char* dir;
         const char* file;
-    } need[8] = {
+    } need[9] = {
         { tile || opt || san || tsan || skip || objects || wf_gate_selected(cfg, "sqlite"), "SQLite (--corpus)", cfg->corpus, "sqlite/sqlite3.c" },
         { san || skip || objects || wf_gate_selected(cfg, "musl"), "musl (--corpus)", cfg->corpus, "libc/musl/src/string/strverscmp.c" },
         { opt || san || skip || objects || wf_gate_selected(cfg, "ctest"), "c-testsuite (--ctest)", cfg->ctest, "00001.c" },
         { tile || opt || san || tsan || skip || objects || wf_gate_selected(cfg, "lua"), "Lua (--lua)", cfg->lua_src, "lua.c" },
+        { wf_gate_selected(cfg, "libraries"), "zlib (--libraries)", cfg->libraries, "zlib/zlib.h" },
         { wf_gate_selected(cfg, "lua"), "the Lua scripts (--lua-scripts)", cfg->lua_scripts, NULL },
         { rad, "the RAD Debugger (--rad)", cfg->rad_root, NULL },
         { skip, "frozen clang headers (--corpus)", cfg->corpus, "headers/usr/lib/clang/23/include/stdarg.h" },
         { skip, "frozen system headers (--corpus)", cfg->corpus, "headers/usr/include/stdio.h" },
     };
-    for (uint32_t i = 0u; i < 8u; i += 1u)
+    for (uint32_t i = 0u; i < sizeof(need) / sizeof(need[0]); i += 1u)
     {
         if (need[i].needed)
         {
@@ -6767,6 +6774,7 @@ static int wf_gates_main(int argc, char** argv)
     }
     snprintf(cfg.ctest, sizeof(cfg.ctest), "%s/buster-fast-bench/wf-c-testsuite/tests/single-exec", home);
     snprintf(cfg.lua_src, sizeof(cfg.lua_src), "%s/buster-fast-bench/wf-m1/corpora/lua-5.4.8/src", home);
+    snprintf(cfg.libraries, sizeof(cfg.libraries), "%s/buster-fast-bench/wf-m1/corpora", home);
     snprintf(cfg.rad_root, sizeof(cfg.rad_root), "%s/buster-fast-bench/wf-vs-tape-agy/rad/raddebugger-tape-5b0d5f6", home);
     snprintf(cfg.clang_bin, sizeof(cfg.clang_bin),
              "%s/.cache/buster/benchpress-clang/efdd1dbd089b99bfcfcde7b8eb1236163f2e88df5a981cca4f783ec9cb5e0378/bin/clang", home);
@@ -6791,6 +6799,7 @@ static int wf_gates_main(int argc, char** argv)
             snprintf(cfg.corpus, sizeof(cfg.corpus), "%s/corpus", root);
             snprintf(cfg.ctest, sizeof(cfg.ctest), "%s/c-testsuite/tests/single-exec", root);
             snprintf(cfg.lua_src, sizeof(cfg.lua_src), "%s/lua/src", root);
+            snprintf(cfg.libraries, sizeof(cfg.libraries), "%s", root);
             snprintf(cfg.rad_root, sizeof(cfg.rad_root), "%s/raddebugger", root);
         }
         else if (strcmp(argv[i], "--arch") == 0 && i + 1 < argc)
@@ -6824,6 +6833,10 @@ static int wf_gates_main(int argc, char** argv)
         else if (strcmp(argv[i], "--lua-scripts") == 0 && i + 1 < argc)
         {
             snprintf(cfg.lua_scripts, sizeof(cfg.lua_scripts), "%s", argv[++i]);
+        }
+        else if (strcmp(argv[i], "--libraries") == 0 && i + 1 < argc)
+        {
+            snprintf(cfg.libraries, sizeof(cfg.libraries), "%s", argv[++i]);
         }
         else if (strcmp(argv[i], "--rad") == 0 && i + 1 < argc)
         {
@@ -6940,7 +6953,7 @@ static int wf_gates_main(int argc, char** argv)
     if (usage)
     {
         fprintf(stderr, "usage: wf_gates [--only GATE[,GATE...]] [--except GATE[,GATE...]] [--inputs DIR] [--corpus DIR] [--ctest DIR] [--lua DIR] "
-                        "[--lua-scripts DIR] [--rad DIR] [--rad-system-headers] [--clang PATH] [--arch NAME | --host-flags FLAGS] "
+                        "[--lua-scripts DIR] [--libraries DIR] [--rad DIR] [--rad-system-headers] [--clang PATH] [--arch NAME | --host-flags FLAGS] "
                         "[--linker built|clang|PATH] [--parent-cc PATH --parent-opt PATH] [--require-qemu] [--repo DIR] [--tmp DIR] [--keep-tmp]\n"
                         "       wf_gates --fixture SUITE BUSTER_WF_CC [CLANG [EXTRA]]\n");
         result = 2;
@@ -7018,6 +7031,7 @@ static int wf_gates_main(int argc, char** argv)
             { "lua", wf_gate_lua },
             { "musl", wf_gate_musl },
             { "rad", wf_gate_rad },
+            { "libraries", wf_gate_libraries },
             { "skip", wf_gate_skip },
             { "objcheck", wf_gate_objcheck },
             { "opt", wf_gate_opt },

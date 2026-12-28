@@ -2,20 +2,20 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // The wavefront gates' corpora (src/tests/compiler/gates.c, #5466) and the pins they come by:
 //
-//   fetch-pinned c-testsuite|raddebugger|corpus|wavefront DESTINATION
+//   fetch-pinned c-testsuite|raddebugger|zlib|corpus|wavefront DESTINATION
 //   fetch-pinned corpus --verify DESTINATION
 //
-// `c-testsuite` and `raddebugger` are pinned Git checkouts, fetched through a verified shallow mirror when
+// `c-testsuite`, `raddebugger` and `zlib` are pinned Git checkouts, fetched through a verified shallow mirror when
 // BUSTER_CI_CACHE names a persistent directory. The mirror holds refs/pinned/COMMIT under a per-tool lock and is
 // repaired from the pinned URL when missing or corrupt. Git runs as argv with maintenance disabled; checkouts use no
-// Git template, so no hooks are installed. BUSTER_C_TESTSUITE_URL/COMMIT and BUSTER_RADDEBUGGER_URL/COMMIT exist for
+// Git template, so no hooks are installed. BUSTER_C_TESTSUITE_URL/COMMIT and the others' like it exist for
 // src/tests/tools/ci/caches-fixtures.c and src/tests/tools/ci/hosted-offline.c alone.
 //
 // `corpus` is the frozen archive of SQLite 3.53, musl 1.2.5, its generated headers and the system headers, downloaded
 // by cached-download.c and verified file by file after it is extracted. --verify only checks an extracted one.
 //
 // `wavefront` is the layout `wf_gates --inputs` reads: corpus/ (or a link to BUSTER_WAVEFRONT_CORPUS_SOURCE, which the
-// 9700X already has), c-testsuite/, raddebugger/ and lua/ (Lua 5.4.8's release archive). Each comes through its own
+// 9700X already has), c-testsuite/, raddebugger/, zlib/ and lua/ (Lua 5.4.8's release archive). Each comes through its own
 // pin: with BUSTER_CI_OFFLINE=1, from the prepared bundle in BUSTER_CI_CACHE alone
 // (src/buster/tools/ci/hosted-offline.c), so that a hosted job never reaches the network.
 #ifndef _GNU_SOURCE
@@ -85,6 +85,18 @@ static const PinnedProfile raddebugger_profile = {
     .mirror_name = "raddebugger.git",
     .lock_name = "raddebugger.lock",
     .required_files = raddebugger_required_files
+};
+
+// The libraries gate's (#5641): zlib 1.3.1.
+static const PinnedProfile zlib_profile = {
+    .script_name = "fetch-pinned zlib",
+    .url_env = "BUSTER_ZLIB_URL",
+    .default_url = "https://github.com/madler/zlib",
+    .commit_env = "BUSTER_ZLIB_COMMIT",
+    .default_commit = "51b7f2abdade71cd9bb0e7a373ef2610ec6f9daf",
+    .mirror_name = "zlib.git",
+    .lock_name = "zlib.lock",
+    .required_files = NULL
 };
 
 static int remove_entry(const char* path, const struct stat* info, int kind, struct FTW* walk)
@@ -304,14 +316,14 @@ static const char* env_or_default(const char* name, const char* fallback)
 
 static const PinnedProfile* find_profile(const char* name)
 {
+    static const PinnedProfile* const profiles[] = {
+        &c_testsuite_profile, &raddebugger_profile, &zlib_profile
+    };
     const PinnedProfile* result = NULL;
-    if (strcmp(name, "c-testsuite") == 0)
+    for (size_t i = 0; i < sizeof(profiles) / sizeof(profiles[0]) && result == NULL; i += 1)
     {
-        result = &c_testsuite_profile;
-    }
-    else if (strcmp(name, "raddebugger") == 0)
-    {
-        result = &raddebugger_profile;
+        // The name is what follows "fetch-pinned ".
+        result = strcmp(name, strchr(profiles[i]->script_name, ' ') + 1) == 0 ? profiles[i] : NULL;
     }
     return result;
 }
@@ -750,10 +762,10 @@ static int count_program(const char* path, const struct stat* info, int kind, st
 
 static bool fetch_wavefront(const char* destination)
 {
-    static const char* const names[] = { "corpus", "c-testsuite", "raddebugger", "lua" };
-    char paths[4][PATH_MAX];
+    static const char* const names[] = { "corpus", "c-testsuite", "raddebugger", "lua", "zlib" };
+    char paths[5][PATH_MAX];
     bool ok = make_directories(destination);
-    for (size_t i = 0; ok && i < 4; i += 1)
+    for (size_t i = 0; ok && i < sizeof(names) / sizeof(names[0]); i += 1)
     {
         struct stat info;
         format_text(paths[i], sizeof(paths[i]), "%s/%s", destination, names[i]);
@@ -780,6 +792,7 @@ static bool fetch_wavefront(const char* destination)
     }
     ok = ok && fetch_profile(&c_testsuite_profile, paths[1]);
     ok = ok && fetch_profile(&raddebugger_profile, paths[2]);
+    ok = ok && fetch_profile(&zlib_profile, paths[4]);
     // Lua 5.4.8, the version wf_gates' lua, tile and san gates were checked against (#4961).
     ok = ok && fetch_archive("https://www.lua.org/ftp/lua-5.4.8.tar.gz", "4f18ddae154e793e46eeab727c59ef1c0c0c2b744e7b94219710d76f530629ae",
                              "1", paths[3]);
@@ -817,7 +830,7 @@ int main(int argc, char** argv)
     bool ok = false;
     if ((argc != 3 && !verify) || destination[0] == 0)
     {
-        fputs("usage: fetch-pinned c-testsuite|raddebugger|corpus|wavefront DESTINATION\n"
+        fputs("usage: fetch-pinned c-testsuite|raddebugger|zlib|corpus|wavefront DESTINATION\n"
               "       fetch-pinned corpus --verify DESTINATION\n", stderr);
     }
     else if (verify)

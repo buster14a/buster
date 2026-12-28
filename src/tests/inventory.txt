@@ -318,6 +318,12 @@ compiler/rad
   needs    x86-64
   today    wf_gates rad
 
+compiler/libraries
+  proves   zlib as a static archive gives frozen results from both paths, through both linkers
+  owner    runner
+  needs    x86-64
+  today    wf_gates libraries
+
 compiler/skipped-tokens
   proves   The tokens that the compiler steps over are the reviewed ones
   owner    runner

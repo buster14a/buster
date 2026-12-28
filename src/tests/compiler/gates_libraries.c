@@ -1,0 +1,268 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+// A library as other projects use them (#5641): static archives and the programs that link them, which
+// tests/compiler/gates.c includes. The sources are pinned checkouts that src/buster/tools/ci/fetch-pinned.c fetches.
+//   zlib    ten inputs, compressed by one compiler's build and decompressed by another's, and zlib's own example program
+// buster-cc's, buster-opt's and clang's builds all have to give the frozen results, buster-cc's through both linkers.
+
+#define BUSTER_WF_LIB_UNITS 32u
+#define BUSTER_WF_LIB_JOBS 8u
+#define BUSTER_WF_LIB_SECONDS 60u
+
+typedef enum WfLibCompiler WfLibCompiler;
+enum WfLibCompiler
+{
+    WF_LIB_CLANG,
+    WF_LIB_CC,
+    WF_LIB_OPT,
+    WF_LIB_COMPILERS,
+};
+static const char* const wf_lib_compilers[WF_LIB_COMPILERS] = { "clang", "buster-cc", "buster-opt" };
+
+// A program of each: clang's, linked by clang, and the engine's.
+typedef struct WfLibBuild WfLibBuild;
+struct WfLibBuild
+{
+    const char* name;
+    WfLibCompiler compiler;
+    bool external;
+};
+#define BUSTER_WF_LIB_BUILDS 4u
+static const WfLibBuild wf_lib_builds[BUSTER_WF_LIB_BUILDS] = {
+    { "clang", WF_LIB_CLANG, true },
+    { "buster-cc_external", WF_LIB_CC, true },
+    { "buster-cc_buster-ld", WF_LIB_CC, false },
+    { "buster-opt_buster-ld", WF_LIB_OPT, false },
+};
+
+typedef enum WfLibrary WfLibrary;
+enum WfLibrary
+{
+    WF_LIB_ZLIB,
+    WF_LIB_COUNT,
+};
+
+// UNITS are the archive's, PROGRAM_UNITS the programs'. A name is one of the checkout, DIR, unless it starts with '@', for a file of this
+// repository's samples.
+typedef struct WfLibSource WfLibSource;
+struct WfLibSource
+{
+    const char* name;
+    const char* flags[8];
+    const char* units[BUSTER_WF_LIB_UNITS + 1u];
+    const char* program_units[4];
+};
+static const WfLibSource wf_lib_sources[WF_LIB_COUNT] = {
+    {
+        .name = "zlib",
+        .flags = { "-DHAVE_UNISTD_H", "-DHAVE_STDARG_H" },
+        .units = { "adler32.c", "compress.c", "crc32.c", "deflate.c", "gzclose.c", "gzlib.c", "gzread.c", "gzwrite.c", "infback.c", "inffast.c", "inflate.c",
+                   "inftrees.c", "trees.c", "uncompr.c", "zutil.c" },
+        .program_units = { "test/example.c", "@zlib_round_trip.c" },
+    },
+};
+
+// The directory of LIBRARY's files, or of what COMPILER made of them.
+static void wf_lib_directory(const WfGateCfg* cfg, char* text, size_t size, WfLibrary library, const char* compiler)
+{
+    snprintf(text, size, "%s/libraries/%s%s%s", cfg->tmp_dir, wf_lib_sources[library].name, compiler != NULL ? "/" : "", compiler != NULL ? compiler : "");
+}
+
+// Compiles UNIT, the program's or the archive's, to the object at OBJECT.
+static pid_t wf_lib_compile(const WfGateCfg* cfg, WfLibrary library, WfLibCompiler compiler, const char* unit, const char* object, const char* log)
+{
+    const WfLibSource* const lib = &wf_lib_sources[library];
+    char dir[PATH_MAX], source[PATH_MAX + 128], include[2][PATH_MAX + 32];
+    wf_lib_directory(cfg, dir, sizeof(dir), library, NULL);
+    if (unit[0] == '@')
+    {
+        snprintf(source, sizeof(source), "%s/src/samples/compiler/libraries/%s", cfg->repo, unit + 1);
+    }
+    else
+    {
+        snprintf(source, sizeof(source), "%s/%s/%s", cfg->libraries, lib->name, unit);
+    }
+    snprintf(include[0], sizeof(include[0]), "-I%s", dir);
+    snprintf(include[1], sizeof(include[1]), "-I%s/%s", cfg->libraries, lib->name);
+    const char* const compilers[WF_LIB_COMPILERS] = { cfg->clang_bin, cfg->wf_cc_bin, cfg->wf_opt_cc_bin };
+    char* av[24] = { (char*)compilers[compiler], compiler == WF_LIB_OPT ? "-O2" : "-O0", "-w", "-c", source, "-o", (char*)object, include[0], include[1] };
+    uint32_t k = 9u;
+    for (uint32_t i = 0u; i < 8u && lib->flags[i] != NULL; i += 1u)
+    {
+        av[k++] = (char*)lib->flags[i];
+    }
+    return wf_spawn_proc(av, dir, NULL, log, log, NULL, 0u, BUSTER_WF_LIB_SECONDS);
+}
+
+// COMPILER's archive of LIBRARY, lib.a, and the objects of its programs, program_N.o. The members are in the order of the list.
+static bool wf_lib_make(const WfGateCfg* cfg, WfLibrary library, WfLibCompiler compiler)
+{
+    const WfLibSource* const lib = &wf_lib_sources[library];
+    char dir[PATH_MAX], archive[PATH_MAX + 32], log[PATH_MAX + 32];
+    static char objects[BUSTER_WF_LIB_UNITS + 4u][PATH_MAX + 32];
+    static char logs[BUSTER_WF_LIB_UNITS + 4u][PATH_MAX + 32];
+    const char* names[BUSTER_WF_LIB_UNITS + 4u];
+    char* av[BUSTER_WF_LIB_UNITS + 8u] = { "ar", "rcsD", archive };
+    wf_lib_directory(cfg, dir, sizeof(dir), library, wf_lib_compilers[compiler]);
+    snprintf(archive, sizeof(archive), "%s/lib.a", dir);
+    snprintf(log, sizeof(log), "%s/ar.log", dir);
+    bool ok = wf_mkdir_p(dir);
+    uint32_t members = 0u;
+    uint32_t count = 0u;
+    while (members < BUSTER_WF_LIB_UNITS && lib->units[members] != NULL)
+    {
+        snprintf(objects[members], sizeof(objects[members]), "%s/unit_%02u.o", dir, members);
+        names[members] = lib->units[members];
+        av[3u + members] = objects[members];
+        members += 1u;
+    }
+    count = members;
+    for (uint32_t i = 0u; i < 4u && lib->program_units[i] != NULL; i += 1u)
+    {
+        snprintf(objects[count], sizeof(objects[count]), "%s/program_%u.o", dir, i);
+        names[count] = lib->program_units[i];
+        count += 1u;
+    }
+    pid_t pids[BUSTER_WF_LIB_JOBS];
+    for (uint32_t first = 0u; first < count && ok; first += BUSTER_WF_LIB_JOBS)
+    {
+        const uint32_t end = count - first < BUSTER_WF_LIB_JOBS ? count : first + BUSTER_WF_LIB_JOBS;
+        for (uint32_t i = first; i < end; i += 1u)
+        {
+            snprintf(logs[i], sizeof(logs[i]), "%s/unit_%02u.log", dir, i);
+            pids[i - first] = wf_lib_compile(cfg, library, compiler, names[i], objects[i], logs[i]);
+        }
+        for (uint32_t i = first; i < end; i += 1u)
+        {
+            if (wf_wait_proc(pids[i - first]) != 0)
+            {
+                fprintf(stderr, "[libraries] FAIL: %s doesn't compile %s's %s:\n", wf_lib_compilers[compiler], lib->name, names[i]);
+                wf_print_file_tail(logs[i], 2048u);
+                ok = false;
+            }
+        }
+    }
+    if (ok && wf_run_proc(av, dir, NULL, log, log, NULL, 0u, BUSTER_WF_LIB_SECONDS) != 0)
+    {
+        fprintf(stderr, "[libraries] FAIL: ar on %s's objects of %s:\n", wf_lib_compilers[compiler], lib->name);
+        wf_print_file_tail(log, 2048u);
+        ok = false;
+    }
+    return ok;
+}
+
+// The path of BUILD's program I of LIBRARY.
+static void wf_lib_program(const WfGateCfg* cfg, char* text, size_t size, WfLibrary library, const WfLibBuild* build, uint32_t i)
+{
+    char dir[PATH_MAX];
+    wf_lib_directory(cfg, dir, sizeof(dir), library, NULL);
+    snprintf(text, size, "%s/%s_%u", dir, build->name, i);
+}
+
+// Links them all. The archives are named by their paths, so that no library of the host's can take their place.
+static bool wf_lib_link(const WfGateCfg* cfg, WfLibrary library)
+{
+    bool ok = true;
+    for (uint32_t b = 0u; b < BUSTER_WF_LIB_BUILDS && ok; b += 1u)
+    {
+        const WfLibBuild* const build = &wf_lib_builds[b];
+        char dir[PATH_MAX], archive[PATH_MAX + 32], log[PATH_MAX + 64];
+        wf_lib_directory(cfg, dir, sizeof(dir), library, wf_lib_compilers[build->compiler]);
+        snprintf(archive, sizeof(archive), "%s/lib.a", dir);
+        snprintf(log, sizeof(log), "%s/%s.log", dir, build->name);
+        for (uint32_t i = 0u; i < 4u && wf_lib_sources[library].program_units[i] != NULL && ok; i += 1u)
+        {
+            char object[PATH_MAX + 32], program[PATH_MAX + 64];
+            snprintf(object, sizeof(object), "%s/program_%u.o", dir, i);
+            wf_lib_program(cfg, program, sizeof(program), library, build, i);
+            char* av[] = { object, archive, "-o", program, NULL };
+            ok = wf_link(cfg, av, build->external, dir, log, BUSTER_WF_LIB_SECONDS);
+            if (!ok)
+            {
+                fprintf(stderr, "[libraries] FAIL: the link of %s:\n", program);
+                wf_print_file_tail(log, 2048u);
+            }
+        }
+    }
+    return ok;
+}
+
+// Runs AV in DIR and compares what it prints with the file WANT.
+static bool wf_lib_prints(char* const* av, const char* dir, const char* want)
+{
+    char out[PATH_MAX + 32], log[PATH_MAX + 32];
+    snprintf(out, sizeof(out), "%s/run.out", dir);
+    snprintf(log, sizeof(log), "%s/run.log", dir);
+    const bool ok = wf_run_proc(av, dir, "/dev/null", out, log, NULL, 0u, BUSTER_WF_LIB_SECONDS) == 0 && wf_files_equal(out, want);
+    if (!ok)
+    {
+        fprintf(stderr, "[libraries] FAIL: %s %s %s doesn't print %s, but:\n", av[0], av[1] != NULL ? av[1] : "", av[1] != NULL && av[2] != NULL ? av[2] : "", want);
+        wf_print_file_tail(out, 2048u);
+        wf_print_file_tail(log, 2048u);
+    }
+    return ok;
+}
+
+static bool wf_lib_zlib(const WfGateCfg* cfg)
+{
+    char dir[PATH_MAX], want[PATH_MAX + 64], example[PATH_MAX + 64], log[PATH_MAX + 32];
+    char programs[BUSTER_WF_LIB_BUILDS][PATH_MAX + 64], packed[BUSTER_WF_LIB_BUILDS][PATH_MAX + 64];
+    wf_lib_directory(cfg, dir, sizeof(dir), WF_LIB_ZLIB, NULL);
+    snprintf(want, sizeof(want), "%s/src/samples/compiler/libraries/zlib_round_trip.txt", cfg->repo);
+    snprintf(example, sizeof(example), "%s/src/samples/compiler/libraries/zlib_example.txt", cfg->repo);
+    snprintf(log, sizeof(log), "%s/pack.log", dir);
+    bool ok = true;
+    for (uint32_t b = 0u; b < BUSTER_WF_LIB_BUILDS && ok; b += 1u)
+    {
+        char program[PATH_MAX + 64];
+        wf_lib_program(cfg, program, sizeof(program), WF_LIB_ZLIB, &wf_lib_builds[b], 0u);
+        wf_lib_program(cfg, programs[b], sizeof(programs[b]), WF_LIB_ZLIB, &wf_lib_builds[b], 1u);
+        snprintf(packed[b], sizeof(packed[b]), "%s/%s.packed", dir, wf_lib_builds[b].name);
+        char* run[] = { program, NULL };
+        char* pack[] = { programs[b], "pack", packed[b], NULL };
+        ok = wf_lib_prints(run, dir, example);
+        if (ok && wf_run_proc(pack, dir, "/dev/null", log, log, NULL, 0u, BUSTER_WF_LIB_SECONDS) != 0)
+        {
+            fprintf(stderr, "[libraries] FAIL: %s can't compress the ten inputs\n", programs[b]);
+            ok = false;
+        }
+    }
+    // The first build is clang's: each of the engine's reads what that one packed, and that one what each of them packed.
+    for (uint32_t b = 1u; b < BUSTER_WF_LIB_BUILDS && ok; b += 1u)
+    {
+        char* from_clang[] = { programs[b], "unpack", packed[0], NULL };
+        char* from_engine[] = { programs[0], "unpack", packed[b], NULL };
+        ok = wf_lib_prints(from_clang, dir, want) && wf_lib_prints(from_engine, dir, want);
+    }
+    return ok;
+}
+
+// Runs each library's checks. A run's files stay in the gate's directory, so that a failure can be looked at.
+static bool wf_gate_libraries(const WfGateCfg* cfg)
+{
+    static const struct
+    {
+        const char* what;
+        bool (*run)(const WfGateCfg* cfg);
+    } checks[WF_LIB_COUNT] = {
+        { "zlib's ten inputs, packed and unpacked across compilers, and its example", wf_lib_zlib },
+    };
+    bool ok = true;
+    for (uint32_t l = 0u; l < WF_LIB_COUNT && ok; l += 1u)
+    {
+        const double start = wf_now_sec();
+        char dir[PATH_MAX];
+        wf_lib_directory(cfg, dir, sizeof(dir), (WfLibrary)l, NULL);
+        ok = wf_mkdir_p(dir);
+        for (uint32_t c = 0u; c < WF_LIB_COMPILERS && ok; c += 1u)
+        {
+            ok = wf_lib_make(cfg, (WfLibrary)l, (WfLibCompiler)c);
+        }
+        ok = ok && wf_lib_link(cfg, (WfLibrary)l) && checks[l].run(cfg);
+        if (ok)
+        {
+            printf("  [libraries] %s PASS in %.2f s\n", checks[l].what, wf_now_sec() - start);
+        }
+    }
+    return ok;
+}
