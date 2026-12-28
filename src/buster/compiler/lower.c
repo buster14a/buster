@@ -32335,6 +32335,33 @@ static inline bool wf_is_known_object(const WfEngine* eng, uint32_t id)
     return (kind >= WF_SYM_GLOBAL_DATA && kind <= WF_SYM_GLOBAL_BSS) || kind == WF_SYM_TLS;
 }
 
+// The label of the file-scope object ID, whose `asm` is at *P_IO. With `register` among the declaration's specifiers it names a
+// register that the whole unit gives the variable, which no code here does (#5901). The specifiers are read for the
+// declaration's first label alone, which SEEN keeps, so a long list of declarators takes no longer for each.
+BUSTER_WF_PRESERVE_COLD
+static void wf_parse_object_label_cold(WfEngine* eng, uint32_t* p_io, uint32_t count, uint32_t id, bool* seen)
+{
+    const WfTile* const tile = eng->tile;
+    const uint8_t* const kinds = tile->kind;
+    uint32_t p = *p_io;
+    bool in_decl = !*seen;
+    bool is_register = false;
+    *seen = true;
+    // The bodies of functions before the declaration, and of its own structs, are at another depth.
+    while (in_decl && !is_register && p > 0u)
+    {
+        p -= 1u;
+        const bool is_outer = tile->brace_depth[p] == 0u && tile->paren_depth[p] == 0u;
+        in_decl = !(is_outer && kinds[p] == WF_TOK_SEMI);
+        is_register = is_outer && kinds[p] == WF_TOK_KW_REGISTER;
+    }
+    if (is_register)
+    {
+        wf_fail_ident_cold(eng, id, " is a register variable at file scope, which is not supported");
+    }
+    wf_parse_asm_rename_cold(eng, p_io, count, id);
+}
+
 // Cold global variable path (tentative defs, multi-dim/unsized arrays, .rela.data, struct/designated/string/float inits, .bss, extern, multi-decl) -> out of OpCache!
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t count, uint32_t name_id, uint32_t first_ty, uint32_t spec_ty, uint32_t flags)
@@ -32350,6 +32377,7 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
 
     uint32_t cur_name = name_id;
     uint32_t cur_ty = first_ty;
+    bool label_seen = false;
     for (;;)
     {
         wf_note_ident_vis(eng, cur_name, wf_decl_vis(eng));
@@ -32390,7 +32418,7 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
             }
             else
             {
-                wf_parse_asm_rename_cold(eng, &p, count, cur_name);
+                wf_parse_object_label_cold(eng, &p, count, cur_name, &label_seen);
             }
         }
         const uint8_t own_link = eng->decl_link_attrs & (uint8_t)~lead_link;
@@ -34494,6 +34522,7 @@ static uint32_t wf_try_begin_stream_init_cold(WfEngine* eng, uint32_t count)
                             dims[nd++] = d;
                         }
                     }
+                    bool label_seen = false;
                     while (p < count && (kinds[p] == WF_TOK_KW_ATTRIBUTE || kinds[p] == WF_TOK_KW_ASM))
                     {
                         if (kinds[p] == WF_TOK_KW_ATTRIBUTE)
@@ -34502,7 +34531,7 @@ static uint32_t wf_try_begin_stream_init_cold(WfEngine* eng, uint32_t count)
                         }
                         else
                         {
-                            wf_parse_asm_rename_cold(eng, &p, count, cur_name);
+                            wf_parse_object_label_cold(eng, &p, count, cur_name, &label_seen);
                         }
                     }
                     wf_note_decl_link(eng, cur_name);

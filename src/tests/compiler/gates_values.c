@@ -2395,6 +2395,19 @@ static const WfVlRow wf_vl_asm[] = {
     { "int f(int x) { __asm__(\"\" : : \"r\"(x), \"r\"(x), \"r\"(x), \"r\"(x), \"r\"(x), \"r\"(x), \"r\"(x), \"r\"(x), \"m\"(x), \"m\"(x), \"m\"(x), \"m\"(x), \"m\"(x), \"m\"(x), \"m\"(x), \"m\"(x), \"m\"(x)); return x; }", "''", false },
 };
 
+// A register that the whole unit gives a variable (#5901), and labels of file-scope objects without `register`.
+static const WfVlRow wf_vl_file_register[] = {
+    { "register unsigned long sp __asm__(\"rsp\"); unsigned long f(void) { return sp; }", "'sp'", false },
+    { "int before(register int x) { register int y = x; return y; } register unsigned long sp __asm__(\"rsp\"); unsigned long f(void) { return sp; }", "'sp'", false },
+    { "__extension__ register void *const sp asm(\"\" \"rsp\"); void *f(void) { return sp; }", "'sp'", false },
+    { "typedef struct { long a; } S; register S *sp __asm__(\"rsp\"); S *f(void) { return sp; }", "'sp'", false },
+    { "extern int other; unsigned long register sp __asm__(\"rsp\"); unsigned long f(void) { return sp + other; }", "'sp'", false },
+    { "register unsigned long sp __asm__(\"rsp\"), fp __asm__(\"rbp\"); unsigned long f(void) { return sp + fp; }", "'sp'", false },
+    { "int a; int before(register int x) { register int y = x; return y; } unsigned long v __asm__(\"named\"); unsigned long f(void) { return v; }", NULL, true },
+    { "static unsigned long s __asm__(\"named\") = 3, t[2] __asm__(\"array\") = { 1, 2 }; extern int e __asm__(\"rsp\"); unsigned long f(void) { return s + t[1] + (unsigned long)e; }", NULL, true },
+    { "int before(x) register int x; { return x; } int v __asm__(\"named\") = 1; int f(void) { return v; }", NULL, true },
+};
+
 // A local register variable's assembler name ends with its scope, and what shadows the variable has none (#5903).
 static const WfVlRow wf_vl_register_scope[] = {
     { "long before(long x) { register long r10 __asm__(\"r10\") = x; return r10; } long f(long n, long x) { long r; long r10 = x; __asm__ volatile(\"syscall\" : \"=a\"(r) : \"a\"(n), \"D\"(1L), \"S\"(2L), \"d\"(3L), \"r\"(r10) : \"rcx\", \"r11\", \"memory\"); return r; }", "syscall", false },
@@ -2670,6 +2683,7 @@ static const WfVlGroup wf_vl_groups[] = {
     // held to the same rule (#5856): these forms used to compile to nothing. gcc refuses some of them or gives another
     // value for the rest.
     { "asm", BUSTER_WF_VL_ROWS(wf_vl_asm), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "unsupported inline assembly" },
+    { "file-scope register", BUSTER_WF_VL_ROWS(wf_vl_file_register), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "is a register variable at file scope", .defines = "f:T" },
     { "register variable scope", BUSTER_WF_VL_ROWS(wf_vl_register_scope), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "unsupported inline assembly", .defines = "f:T" },
     { "local label", BUSTER_WF_VL_ROWS(wf_vl_local_label), .clang = WF_VL_CLANG_ACCEPTS, .defines = "f:T x:D" },
     { "linked label", BUSTER_WF_VL_ROWS(wf_vl_linked_label), .clang = WF_VL_CLANG_ACCEPTS, .defines = "f:T g:T outside:U z:-" },
