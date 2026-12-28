@@ -1585,3 +1585,77 @@ from 102.668 M to 102.729 M, 102.967 M and 103.211 M respectively.
 Even sharing the eligibility checks increases the number of paths
 through the main loop, where a register spill can affect every atom.
 Reject these three versions.
+
+### Hardware counts of the shared storage compiler
+
+The [counter run](https://github.com/buster14a/buster-performance/blob/d9dcf1f13829e728d79ec2af12fb463bc74f295d/docs/measurements/wf4961-delta-cad166/runs/shapes-count.tsv)
+has the same eight arms and 16 rotated rounds as `port-time`. All groups
+ran for 100% of enabled time. These are medians of full project sums
+from exec to exit, including the native writer, in millions. Time the
+same compiles from spawn to wait in the separate wall run above.
+
+| Project | Pin user insn | shelf10 user insn | Pin user cycles | shelf10 user cycles | Pin kernel cycles | shelf10 kernel cycles |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| SQLite | 106.337 | 103.389 | 46.642 | 46.159 | 3.776 | 3.714 |
+| Lua | 188.922 | 177.365 | 96.917 | 93.172 | 34.181 | 32.668 |
+| musl | 1,777.313 | 1,450.160 | 746.391 | 650.504 | 695.027 | 602.762 |
+| c-testsuite | 125.114 | 107.499 | 65.646 | 59.224 | 75.224 | 68.693 |
+| RAD Debugger | 502.936 | 458.662 | 166.106 | 162.550 | 27.914 | 27.733 |
+| radbin | 129.782 | 127.416 | 47.194 | 46.582 | 7.786 | 7.745 |
+| lnk | 161.656 | 158.574 | 61.667 | 61.052 | 9.083 | 9.031 |
+
+The user instruction ratio is 1.226× for musl and 1.097× for RAD.
+On RAD the corresponding IPC falls from 3.03 to 2.82. Many of the
+operations we removed could issue together. Pricing them at average
+cost would predict much too large a gain.
+
+## Keep whole operands or grammar rules in registers
+
+For the pending left operands of binary expressions I tried three
+representations. Keep just the innermost waiting value, keep the first
+eight in a vector addressed by the cursor, or shift the same vector so
+the lowest lane always holds the next value. The latter two keep the
+tail in the regular stack. Publish the live values to the ordinary
+stack before an operation that needs them, including a direct call
+that computes the live registers. Short-circuiting can change that
+stack. Import the new values after it returns. These costs, plus the
+register pressure on the whole walker, outweighed the ordinary saves.
+
+A different use of a register fits an expression of up to seven tokens
+and the following delimiter into one word. Project two bits from each
+of the first three odd positions into a 64-way table. Each candidate
+rule accepts a primary followed by selections, optionally an operator
+and a second primary with selections. A single byte permutation gives
+eight sets of allowed roles. The rule tests every required role at once.
+This rejects names missing after selectors, a second operator, every
+out-of-range token and invalid endings even on projection collisions.
+In the second encoding the low two bytes carry the operator and stop
+positions as well. Choose the role map for the caller's comma context.
+
+The [independent parser](https://github.com/buster14a/buster-performance/blob/92814e3b99f3fc3a085a03accc1436a1d01e2cbd/docs/measurements/wf4961-delta-cad166/oracle/beamtest.c)
+checks all 256 byte values at each position to form equivalence classes
+for both readers. Their decisions, operator and terminal agreed across
+590,490 representative windows. Every variant matched the seven
+project builds. In `beam5`, 26,624 additional programs agreed including
+6,584 diagnostic comparisons.
+
+| Variant on shelf10 | Traced SQLite M insn | Traced RAD M insn |
+| --- | ---: | ---: |
+| Control | 102.668 | 458.461 |
+| Hold one waiting value, `spindle1` | 103.937 | 462.319 |
+| Eight addressable lanes, `spindle2` | 105.448 | 466.235 |
+| Shift eight lanes, `spindle3` | 106.861 | 469.962 |
+| Check a rule at entry, `beam1` | 103.504 | 464.150 |
+| Include operand positions, `beam2` | 103.725 | 464.747 |
+| Dispatch with tail calls, `beam3` | 102.299 | 460.070 |
+| Check only statements and conditions, `beam4` | 102.143 | 458.861 |
+| Move the check to those callers, `beam5` | 102.122 | 458.476 |
+| Inline the emitter as well, `beam6` | 102.262 | 458.723 |
+
+In `beam3` the general evaluator handled 35,419 of 50,674 SQLite
+walks and 117,265 of 137,752 RAD walks. Its dispatcher alone spent
+1.090 M and 2.876 M instructions. Move the decision into two callers
+and the price of unmatched inputs falls sharply, but SQLite saves
+only 546 K instructions and RAD is flat. The inlined emitter enlarged
+the body loop from 2,976 to 8,431 bytes. Do not select by instruction
+count alone.
