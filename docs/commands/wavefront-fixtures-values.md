@@ -225,6 +225,10 @@ Part of [the wavefront guide](wavefront.md).
 - `array_literal.c` ([#6192](https://github.com/buster14a/buster/issues/6192)): an array in a function takes a compound literal of its type, in
   GNU C. The literal's list makes the array itself (`wf_array_literal_init_cold`). Any other expression is an error. clang also refuses
   a literal with side effects, which the engine evaluates once. `buster-opt` leaves these functions to `-O0`'s code.
+- `literal_init.c` ([#6664](https://github.com/buster14a/buster/issues/6664)): the same for whole static objects of every kind. The literal's own
+  type says how its list is read (`wf_init_literal_ty_cold`), in both walks and for members, too. An open array has the
+  literal's size, and a vector the bits of a literal of another vector type. An array literal of another type is the address of its
+  first element, as `int* p[2] = { (int[2]){ 1, 2 } }` needs. For a whole object it is an error, as is another structure's.
 - `init_walk.c` ([#6113](https://github.com/buster14a/buster/issues/6113),
   [#6114](https://github.com/buster14a/buster/issues/6114), [#6115](https://github.com/buster14a/buster/issues/6115),
   [#6120](https://github.com/buster14a/buster/issues/6120), [#6205](https://github.com/buster14a/buster/issues/6205)):
