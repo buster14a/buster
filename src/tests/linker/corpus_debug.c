@@ -20,6 +20,10 @@
 // code or data in the output has to have its debug information there; one that hasn't may have been left out. Which sections an
 // object has says the object alone: one that the output doesn't have at all is missing, but for a COMDAT group's, and for what the
 // link's options leave out. In a section of merged strings only those that a field refers to are looked at.
+//
+// An input's sections may be compressed (GNU as does that by default where binutils is configured so, -gz elsewhere), while the
+// outputs' aren't. foreign_corpus_unpack decompresses them first, and all of the above goes for them too. One that can't be
+// decompressed is wrong. The decoders are the linker's own, so foreign_corpus_unpacked_file compares what they make with objcopy's.
 
 #define BUSTER_FOREIGN_CORPUS_DEBUG_SECTIONS 64
 #define BUSTER_FOREIGN_CORPUS_DEBUG_NONE UINT64_MAX
@@ -75,6 +79,8 @@ struct ForeignCorpusDebug
     bool full;
     // The files whose debug information isn't there, none of which has anything else in the output.
     uint64_t absent;
+    // Which sections of the object that is looked at were compressed, by their numbers, or 0 for none.
+    const uint8_t* packed;
     // The files whose debug information is or should be there: --trace doesn't say which of an archive's members of one name is
     // loaded, so that one of them is there is enough.
     ForeignCorpusDebugFile* files;
@@ -83,6 +89,74 @@ struct ForeignCorpusDebug
     // The lists, which grow while the arena of the checks is popped.
     Arena arena;
 };
+
+// An object's file with its compressed sections decompressed.
+typedef struct ForeignCorpusUnpacked ForeignCorpusUnpacked;
+struct ForeignCorpusUnpacked
+{
+    // The file itself if it has none that can be. Those that can't keep SHF_COMPRESSED.
+    String8 file;
+    // Which sections were, by their numbers, or 0 for none.
+    const uint8_t* packed;
+};
+
+// The header of a section that may be decompressed, or one of type 0.
+static Elf64_Chdr foreign_corpus_compression(String8 file, const ForeignCorpusSection* section)
+{
+    Elf64_Chdr result = { 0 };
+    // No section is a terabyte: a size like that is damage.
+    const uint64_t limit = 1ull << 40;
+    if ((section->sh_flags & (SHF_COMPRESSED | SHF_ALLOC)) == SHF_COMPRESSED && foreign_corpus_inside(file, section) && section->sh_size >= sizeof(result))
+    {
+        memcpy(&result, file.pointer + section->sh_offset, sizeof(result));
+    }
+    return result.ch_size <= limit && (result.ch_type == ELFCOMPRESS_ZLIB || result.ch_type == ELFCOMPRESS_ZSTD) ? result : (Elf64_Chdr){ 0 };
+}
+
+// A copy of the file in the arena with the decompressed sections behind it, to which their headers point. So the rest of the checks
+// reads them as if the compiler had written them plain.
+static ForeignCorpusUnpacked foreign_corpus_unpack(String8 file, Arena* arena)
+{
+    ForeignCorpusUnpacked result = { .file = file };
+    const ForeignCorpusObject object = foreign_corpus_object(file);
+    uint64_t length = (file.length + 7) & ~7ull;
+    uint64_t count = 0;
+    for (uint64_t s = 1; s < object.section_count; s += 1)
+    {
+        const Elf64_Chdr compression = foreign_corpus_compression(file, &object.sections[s]);
+        length += (compression.ch_size + 7) & ~7ull;
+        count += compression.ch_type != 0 ? 1 : 0;
+    }
+    uint8_t* packed = count != 0 ? arena_push(arena, object.section_count, 1) : 0;
+    char* copy = packed != 0 ? arena_push(arena, length, 64) : 0;
+    if (copy != 0)
+    {
+        memset(packed, 0, object.section_count);
+        memcpy(copy, file.pointer, file.length);
+        ForeignCorpusSection* sections = (ForeignCorpusSection*)(void*)(copy + ((const char*)object.sections - file.pointer));
+        uint64_t end = (file.length + 7) & ~7ull;
+        for (uint64_t s = 1; s < object.section_count; s += 1)
+        {
+            const Elf64_Chdr compression = foreign_corpus_compression(file, &object.sections[s]);
+            const uint8_t* stream = (const uint8_t*)file.pointer + object.sections[s].sh_offset + sizeof(compression);
+            const uint64_t size = object.sections[s].sh_size - sizeof(compression);
+            uint8_t* output = (uint8_t*)copy + end;
+            const bool zlib = compression.ch_type == ELFCOMPRESS_ZLIB && inflate_zlib(stream, size, output, compression.ch_size) == INFLATE_ERROR_NONE;
+            const bool zstd = compression.ch_type == ELFCOMPRESS_ZSTD && zstd_decompress(stream, size, output, compression.ch_size) == ZSTD_ERROR_NONE;
+            if (zlib || zstd)
+            {
+                sections[s].sh_flags &= ~(uint64_t)SHF_COMPRESSED;
+                sections[s].sh_offset = end;
+                sections[s].sh_size = compression.ch_size;
+                sections[s].sh_addralign = compression.ch_addralign;
+                packed[s] = 1;
+            }
+            end += (compression.ch_size + 7) & ~7ull;
+        }
+        result = (ForeignCorpusUnpacked){ .file = { .pointer = copy, .length = length }, .packed = packed };
+    }
+    return result;
+}
 
 static int foreign_corpus_debug_compare_units(const void* a, const void* b)
 {
@@ -404,6 +478,10 @@ static void foreign_corpus_check_debug_part(const DynamicTestImage* image, Forei
             {
                 coverage->first[kind] = (uint64_t)((const char*)part->section->bytes + part->place + offset - image->file.pointer);
             }
+            if (kind < FOREIGN_CORPUS_FIELDS && debug->packed != 0 && debug->packed[input] != 0 && coverage->unpacked_first[kind] == 0)
+            {
+                coverage->unpacked_first[kind] = (uint64_t)((const char*)part->section->bytes + part->place + offset - image->file.pointer);
+            }
             coverage->wrong += right ? 0 : 1;
             if (!right && !quiet && coverage->wrong <= 8)
             {
@@ -560,10 +638,12 @@ static void foreign_corpus_check_debug(const ForeignCorpusOutput* output, Foreig
     {
         foreign_corpus_debug_places(image, debug, object, parts, live, targets, arena);
     }
-    coverage->wrong += packed != 0 && live ? 1 : 0;
-    if (packed != 0 && live && !quiet && coverage->wrong <= 8)
+    // What foreign_corpus_unpack left.
+    coverage->wrong += packed != 0 ? 1 : 0;
+    coverage->packed += packed;
+    if (packed != 0 && !quiet && coverage->wrong <= 8)
     {
-        printf("    %s: it has compressed debug sections, which aren't checked\n", path);
+        printf("    %s: %" PRIu64 " of its compressed debug sections can't be decompressed\n", path, packed);
     }
     bool there = false;
     for (uint64_t s = 1; wanted != 0 && s < object->section_count; s += 1)
@@ -583,6 +663,7 @@ static void foreign_corpus_check_debug(const ForeignCorpusOutput* output, Foreig
             // What is found by an offset alone has other bytes if the offset is wrong.
             const bool same = foreign_corpus_debug_same(object, s, &parts[s], parts[s].place, arena);
             coverage->debug_parts += 1;
+            coverage->unpacked_parts += debug->packed != 0 && debug->packed[s] != 0 ? 1 : 0;
             coverage->table = alone && coverage->table == 0 ? (uint64_t)(parts[s].section->bytes - (const uint8_t*)image->file.pointer) + parts[s].place : coverage->table;
             coverage->wrong += same ? 0 : 1;
             if (!same && !quiet && coverage->wrong <= 8)

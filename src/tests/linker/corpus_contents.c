@@ -74,8 +74,13 @@ struct ForeignCorpusCoverage
     uint64_t wrong;
     uint64_t debug_parts;
     uint64_t debug_fields;
+    // The debug sections among those that the inputs have compressed, and the ones that can't be decompressed, which are wrong.
+    uint64_t unpacked_parts;
+    uint64_t packed;
     // Where the file has the value of the first field checked of each kind, for the planted faults, 0 for none.
     uint64_t first[FOREIGN_CORPUS_FIELDS];
+    // And that of the first one of each kind in a debug section that an input has compressed.
+    uint64_t unpacked_first[FOREIGN_CORPUS_FIELDS];
     // Where the file has the first fields of each skipped kind, whose faults the programs themselves have to notice.
     uint64_t skipped[FOREIGN_CORPUS_FIELD_KINDS][FOREIGN_CORPUS_SKIPPED];
     // Where the file has the first line table that stands alone, of an object without a .debug_info, 0 for none.
@@ -901,7 +906,12 @@ struct ForeignCorpusContentsPass
 static void foreign_corpus_contents_file(void* context, String8 file, const char* path)
 {
     const ForeignCorpusContentsPass* pass = context;
-    foreign_corpus_check_object(pass->output, pass->debug, file, path, pass->coverage, pass->quiet, pass->arena);
+    const uint64_t mark = pass->arena->length;
+    const ForeignCorpusUnpacked unpacked = foreign_corpus_unpack(file, pass->arena);
+    pass->debug->packed = unpacked.packed;
+    foreign_corpus_check_object(pass->output, pass->debug, unpacked.file, path, pass->coverage, pass->quiet, pass->arena);
+    pass->debug->packed = 0;
+    arena_pop_to(pass->arena, mark);
 }
 
 // Checks an output against the files in `loaded` (foreign_corpus_loaded). The fields that are wrong are counted, and the
@@ -947,6 +957,10 @@ static uint64_t foreign_corpus_print_coverage(const ForeignCorpusCoverage* cover
         printf("%s%s%s %" PRIu64, k == 0 ? "" : ", ", k == FOREIGN_CORPUS_FIELDS ? "skipped: " : "", foreign_corpus_field_names[k], coverage->kinds[k]);
     }
     printf(")\n");
+    if (coverage->unpacked_parts != 0)
+    {
+        printf("    %s's debug sections: %" PRIu64 " of the %" PRIu64 " are compressed in the inputs\n", linker, coverage->unpacked_parts, coverage->debug_parts);
+    }
     if (checked == 0)
     {
         printf("    %s's contents: no relocated field was checked, so nothing is known about its relocations\n", linker);
@@ -1044,15 +1058,19 @@ static void foreign_corpus_rewrite_test(ForeignCorpus* corpus)
     }
 }
 
-// A wrong value in the first field checked of each kind, planted into a copy of an output: the check has to see it.
+// A wrong value in the first field checked of each kind, planted into a copy of an output: the check has to see it. So it does in
+// the first of each kind that a compressed section of an input has. `needed` has the kinds that have to be there, a bit each, and
+// `needed_unpacked` those that have to be in such a section.
 static void foreign_corpus_planted_contents(ForeignCorpus* corpus, String8 file, const ForeignCorpusLoaded* loaded, const ForeignCorpusCoverage* coverage, uint32_t needed,
-                                            const char* detail)
+                                            uint32_t needed_unpacked, const char* detail)
 {
     Arena* arena = corpus->arena;
-    for (uint32_t kind = 0; kind < FOREIGN_CORPUS_FIELDS; kind += 1)
+    for (uint32_t f = 0; f < 2 * FOREIGN_CORPUS_FIELDS; f += 1)
     {
         const uint64_t mark = arena->length;
-        const uint64_t at = coverage->first[kind];
+        const uint32_t kind = f % FOREIGN_CORPUS_FIELDS;
+        const bool unpacked = f >= FOREIGN_CORPUS_FIELDS;
+        const uint64_t at = unpacked ? coverage->unpacked_first[kind] : coverage->first[kind];
         char* copy = at != 0 ? arena_push(arena, file.length, 64) : 0;
         uint64_t wrong = 0;
         if (copy != 0)
@@ -1070,8 +1088,11 @@ static void foreign_corpus_planted_contents(ForeignCorpus* corpus, String8 file,
             wrong = foreign_corpus_contents(&changed, loaded, true, arena).wrong;
         }
         char what[BUSTER_FOREIGN_TEST_PATH_BYTES + 128];
-        snprintf(what, sizeof(what), "%s, planted in: %s, %" PRIu64 " wrong", detail, foreign_corpus_field_names[kind], wrong);
-        foreign_test_expect(&corpus->tally, copy != 0 ? wrong != 0 : (needed >> kind & 1) == 0, "the contents check sees a field that reaches something else", what);
+        snprintf(what, sizeof(what), "%s, planted in: %s%s, %" PRIu64 " wrong", detail, foreign_corpus_field_names[kind], unpacked ? " of a compressed section" : "", wrong);
+        if (copy != 0 || !unpacked || (needed_unpacked >> kind & 1) != 0)
+        {
+            foreign_test_expect(&corpus->tally, copy != 0 ? wrong != 0 : ((unpacked ? needed_unpacked : needed) >> kind & 1) == 0, "the contents check sees a field that reaches something else", what);
+        }
         arena_pop_to(arena, mark);
     }
     // One part of an instruction that was rewritten, or a dynamic relocation's type, with every address as it was.
@@ -1267,4 +1288,149 @@ static void foreign_corpus_planted_debug(ForeignCorpus* corpus, String8 file, co
         }
         free(copy);
     }
+}
+
+// The k-th section of a name, or 0 if there are no more.
+static uint64_t foreign_corpus_section_of_name(const ForeignCorpusObject* object, const char* name, uint64_t k)
+{
+    uint64_t result = 0;
+    uint64_t seen = 0;
+    for (uint64_t s = 1; result == 0 && s < object->section_count; s += 1)
+    {
+        const bool named = strcmp(foreign_corpus_section_name(object, s), name) == 0;
+        result = named && seen == k ? s : 0;
+        seen += named ? 1 : 0;
+    }
+    return result;
+}
+
+typedef struct ForeignCorpusUnpackedPass ForeignCorpusUnpackedPass;
+struct ForeignCorpusUnpackedPass
+{
+    ForeignCorpus* corpus;
+    const char* base;
+    const char* detail;
+    // The sections that were compared, and the first loose object with a compressed .debug_info.
+    uint64_t sections;
+    char object[BUSTER_FOREIGN_TEST_PATH_BYTES + 32];
+};
+
+// One loaded file's sections as foreign_corpus_unpack decompresses them, against those that objcopy makes of the same file. The
+// decoders are link-foreign's, and an oracle that shares its subject's mistakes sees none of them.
+static void foreign_corpus_unpacked_file(void* context, String8 file, const char* path)
+{
+    ForeignCorpusUnpackedPass* pass = context;
+    Arena* arena = pass->corpus->arena;
+    const uint64_t mark = arena->length;
+    const ForeignCorpusUnpacked unpacked = foreign_corpus_unpack(file, arena);
+    const ForeignCorpusObject object = foreign_corpus_object(unpacked.file);
+    if (unpacked.packed != 0)
+    {
+        char input[BUSTER_FOREIGN_TEST_PATH_BYTES + 64];
+        char output[BUSTER_FOREIGN_TEST_PATH_BYTES + 64];
+        char log[BUSTER_FOREIGN_TEST_PATH_BYTES + 64];
+        snprintf(input, sizeof(input), "%s/packed.o", pass->base);
+        snprintf(output, sizeof(output), "%s/plain.o", pass->base);
+        snprintf(log, sizeof(log), "%s/objcopy", pass->base);
+        char* decompress[] = { (char*)"objcopy", (char*)"--decompress-debug-sections", input, output, 0 };
+        const bool made = foreign_test_write(input, file.pointer, file.length) && test_run(decompress, "/dev/null", log) == 0;
+        const ForeignCorpusObject plain = foreign_corpus_object(made ? foreign_test_read(arena, output) : (String8){ 0 });
+        foreign_test_expect(&pass->corpus->tally, plain.section_count != 0, "objcopy decompresses an input's debug sections", path);
+        for (uint64_t s = 1; plain.section_count != 0 && s < object.section_count; s += 1)
+        {
+            const char* name = foreign_corpus_section_name(&object, s);
+            uint64_t before = 0;
+            for (uint64_t b = 1; unpacked.packed[s] != 0 && b < s; b += 1)
+            {
+                before += strcmp(foreign_corpus_section_name(&object, b), name) == 0 ? 1 : 0;
+            }
+            const uint64_t twin = unpacked.packed[s] != 0 ? foreign_corpus_section_of_name(&plain, name, before) : 0;
+            const ForeignCorpusSection* ours = &object.sections[s];
+            const ForeignCorpusSection* theirs = &plain.sections[twin];
+            const bool same = twin != 0 && foreign_corpus_inside(plain.file, theirs) && ours->sh_size == theirs->sh_size && ours->sh_flags == theirs->sh_flags && ours->sh_addralign == theirs->sh_addralign &&
+                              memcmp(object.file.pointer + ours->sh_offset, plain.file.pointer + theirs->sh_offset, ours->sh_size) == 0;
+            if (unpacked.packed[s] != 0)
+            {
+                char what[2 * PATH_MAX];
+                snprintf(what, sizeof(what), "%s: %s of %s", pass->detail, name, path);
+                foreign_test_expect(&pass->corpus->tally, same, "a compressed section is decompressed as objcopy does it", what);
+                pass->sections += 1;
+            }
+            if (unpacked.packed[s] != 0 && strcmp(name, ".debug_info") == 0 && pass->object[0] == 0 && strchr(path, '(') == 0)
+            {
+                snprintf(pass->object, sizeof(pass->object), "%s", path);
+            }
+        }
+    }
+    arena_pop_to(arena, mark);
+}
+
+// A program whose inputs have compressed debug sections: they are decompressed right, and an input whose .debug_info is damaged,
+// in place of the one that was linked, is wrong.
+static void foreign_corpus_planted_packed(ForeignCorpus* corpus, String8 file, const ForeignCorpusLoaded* loaded, const char* base, const char* detail)
+{
+    enum
+    {
+        STREAM,
+        TYPE,
+        LONGER,
+        SHORTER,
+        CUT,
+        DAMAGES,
+    };
+    static const char* const names[DAMAGES] = {
+        [STREAM] = "a byte in the middle of its stream",
+        [TYPE] = "an unknown type of compression",
+        [LONGER] = "a size one byte longer than the stream's",
+        [SHORTER] = "a size one byte shorter than the stream's",
+        [CUT] = "a section shorter than its header",
+    };
+    Arena* arena = corpus->arena;
+    const uint64_t mark = arena->length;
+    ForeignCorpusUnpackedPass pass = { .corpus = corpus, .base = base, .detail = detail };
+    foreign_corpus_each_file(loaded, foreign_corpus_unpacked_file, &pass);
+    foreign_test_expect(&corpus->tally, pass.sections != 0 && pass.object[0] != 0, "a program compiled with -gz has compressed debug sections", detail);
+    char damaged[BUSTER_FOREIGN_TEST_PATH_BYTES + 64];
+    snprintf(damaged, sizeof(damaged), "%s/damaged.o", base);
+    char** files = BUSTER_ARENA_PUSH_ARRAY(arena, char*, loaded->count + 1);
+    const String8 good = files != 0 && pass.object[0] != 0 ? foreign_test_read(arena, pass.object) : (String8){ 0 };
+    const DynamicTestImage image = foreign_corpus_image(file);
+    ForeignCorpusLoaded changed = *loaded;
+    changed.files = files;
+    for (uint64_t i = 0; good.pointer != 0 && i < loaded->count; i += 1)
+    {
+        files[i] = strcmp(loaded->files[i], pass.object) == 0 ? damaged : loaded->files[i];
+    }
+    // The last one is the object as it is, by the name of the damaged ones.
+    for (uint32_t d = 0; good.pointer != 0 && d <= DAMAGES; d += 1)
+    {
+        const uint64_t copy_mark = arena->length;
+        char* copy = arena_push(arena, good.length, 64);
+        memcpy(copy, good.pointer, copy != 0 ? good.length : 0);
+        const ForeignCorpusObject object = foreign_corpus_object((String8){ .pointer = copy, .length = copy != 0 ? good.length : 0 });
+        const uint64_t info = foreign_corpus_section_of_name(&object, ".debug_info", 0);
+        ForeignCorpusSection* section = (ForeignCorpusSection*)(uintptr_t)&object.sections[info];
+        Elf64_Chdr compression = { 0 };
+        const bool ready = info != 0 && section->sh_size > sizeof(compression) + 16;
+        if (ready)
+        {
+            char* start = copy + section->sh_offset;
+            memcpy(&compression, start, sizeof(compression));
+            compression.ch_type = d == TYPE ? 0x7f : compression.ch_type;
+            compression.ch_size += d == LONGER ? 1 : 0;
+            compression.ch_size -= d == SHORTER ? 1 : 0;
+            memcpy(start, &compression, sizeof(compression));
+            start[sizeof(compression) + (section->sh_size - sizeof(compression)) / 2] ^= (char)(d == STREAM ? 0xff : 0);
+            section->sh_size = d == CUT ? sizeof(compression) - 1 : section->sh_size;
+        }
+        const bool written = ready && foreign_test_write(damaged, copy, good.length);
+        const ForeignCorpusCoverage coverage = written ? foreign_corpus_contents(&image, &changed, true, arena) : (ForeignCorpusCoverage){ 0 };
+        char what[BUSTER_FOREIGN_TEST_PATH_BYTES + 160];
+        snprintf(what, sizeof(what), "%s, %s: %" PRIu64 " wrong, %" PRIu64 " not decompressed", detail, d < DAMAGES ? names[d] : "as it is", coverage.wrong, coverage.packed);
+        // A zstd frame needs no checksum, so another byte in its stream may only give other contents.
+        const bool seen = d == DAMAGES ? coverage.wrong == 0 : coverage.wrong != 0 && (d == STREAM || coverage.packed == 1);
+        foreign_test_expect(&corpus->tally, written && seen, "the contents check sees a damaged compressed section of an input, and nothing in a good one", what);
+        arena_pop_to(arena, copy_mark);
+    }
+    arena_pop_to(arena, mark);
 }
