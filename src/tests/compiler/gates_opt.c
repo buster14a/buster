@@ -3439,26 +3439,31 @@ static bool wf_musl_driver_calls(const char* driver)
     return ok;
 }
 
-// Whether the executable EXE defines each of them.
+// Whether the executable EXE defines each of them as a function, and imports none. It imports printf, or its imports weren't read.
 static bool wf_musl_defines(const char* exe)
 {
-    WfFxLines names = wf_fx_view(exe, WF_FX_NAMES);
-    bool ok = names.ok;
+    WfFxLines defined = wf_fx_view(exe, WF_FX_DEFINED);
+    WfFxLines imports = wf_fx_view(exe, WF_FX_IMPORTS);
+    bool ok = defined.ok && imports.ok && wf_fx_has_line(&imports, "printf");
     if (!ok)
     {
-        fprintf(stderr, "[musl] FAIL: the symbols of %s can't be read\n", exe);
+        fprintf(stderr, "[musl] FAIL: the symbols of %s can't be read, or it doesn't import printf\n", exe);
     }
-    for (uint32_t c = 0u; c < BUSTER_WF_FX_COUNT(wf_musl_calls) && names.ok; c += 1u)
+    for (uint32_t c = 0u; c < BUSTER_WF_FX_COUNT(wf_musl_calls); c += 1u)
     {
-        char defined[64];
-        snprintf(defined, sizeof(defined), "DEF %s", wf_musl_calls[c]);
-        if (!wf_fx_has_line(&names, defined))
+        if (!wf_fx_has_line(&defined, wf_musl_calls[c]))
         {
-            fprintf(stderr, "[musl] FAIL: %s doesn't define %s, so the host's libc answers for musl's\n", exe, wf_musl_calls[c]);
+            fprintf(stderr, "[musl] FAIL: %s doesn't define the function %s\n", exe, wf_musl_calls[c]);
+            ok = false;
+        }
+        if (wf_fx_has_line(&imports, wf_musl_calls[c]))
+        {
+            fprintf(stderr, "[musl] FAIL: %s imports %s, so the host's libc answers for musl's\n", exe, wf_musl_calls[c]);
             ok = false;
         }
     }
-    wf_fx_free(&names);
+    wf_fx_free(&imports);
+    wf_fx_free(&defined);
     return ok;
 }
 

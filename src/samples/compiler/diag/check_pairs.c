@@ -42,6 +42,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#define PAIRS_IDS 6u // the pairs of c17-diag-01, which gates_fixtures.c counts
 #define PAIRS_MAX_UNITS 64u
 #define PAIRS_FIELD_BYTES 256u
 #define PAIRS_TEXT_BYTES 65536u
@@ -956,10 +957,10 @@ int main(int argc, char** argv)
         if (ok)
         {
             pairs_print_score("buster-cc", &candidate);
-            ok = candidate.ids != 0u && candidate.pairs == candidate.ids && candidate.located == candidate.ids;
+            ok = candidate.ids == PAIRS_IDS && candidate.pairs == candidate.ids && candidate.located == candidate.ids;
             if (!ok)
             {
-                fprintf(stderr, "FAIL: buster-cc does not pass every pair at the manifest's lines\n");
+                fprintf(stderr, "FAIL: buster-cc does not pass every pair at the manifest's lines, or there are not %u pairs\n", PAIRS_IDS);
             }
         }
         if (report != NULL)
