@@ -681,6 +681,38 @@ static void wf_dr_own_source_later(WfFx* fx)
     }
 }
 
+// Known to be missed (#6541): the same, if the file is exactly as long as the output that replaces it. The source is lost here. Once
+// it isn't, wf_dr_own_source_later gets this length too.
+static void wf_dr_own_source_missed(WfFx* fx)
+{
+    static const char source[] = "int own;\n";
+    char opt_driver[BUSTER_WF_FX_PATH];
+    snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
+    const char* const drivers[3] = { fx->cc, fx->extra, opt_driver };
+    for (uint32_t i = 0u; i < 6u; i += 1u)
+    {
+        const char* const driver = drivers[i / 2u];
+        const char* const output = i % 2u == 0u ? "own/other.o" : "own/other.d";
+        const char* const arguments = i % 2u == 0u ? "-c other.c own.c" : "-c other.c own.c -MD";
+        struct stat st = { 0 };
+        wf_dr_fresh(fx, "own");
+        wf_dr_write(fx, "own/other.c", "int other(void) { return 6; }\n");
+        wf_dr_need(fx, "an earlier run", driver, "own", "-c other.c -MD");
+        wf_fx_need(fx, stat(wf_dr_at(fx, "%s", output), &st), output);
+        const uint32_t length = (uint32_t)strlen(source);
+        const uint32_t spaces = st.st_size > (off_t)length ? (uint32_t)st.st_size - length : 0u;
+        wf_dr_write_filled(fx, output, source, ' ', spaces, "");
+        wf_dr_write_filled(fx, "own/kept", source, ' ', spaces, "");
+        wf_fx_need(fx, symlink(wf_dr_name(output), wf_dr_at(fx, "own/own.c")), "an input that is a link to an output");
+        (void)wf_dr_run(fx, driver, "own", "%s", arguments);
+        if (wf_files_equal(wf_dr_at(fx, "%s", output), wf_dr_at(fx, "own/kept")))
+        {
+            wf_fx_fail(fx, "%s %s, with own.c a link to an output of its length, keeps the source now: move it to wf_dr_own_source_later", wf_dr_name(driver), arguments);
+        }
+    }
+    printf("known: a later input that is a link to an earlier unit's output of the same length still loses its source (#6541)\n");
+}
+
 // The second input is a pipe, whose writer waits until the first unit's object is there. So it may not be opened before its
 // turn, or both would wait. The object of an earlier run is there already, which is when a driver asks who the inputs are.
 static void wf_dr_own_source_pipe(WfFx* fx)
@@ -1052,6 +1084,7 @@ static void wf_dr_options(WfFx* fx)
         wf_dr_own_source_mapped(fx);
         wf_dr_own_source_batches(fx);
         wf_dr_own_source_later(fx);
+        wf_dr_own_source_missed(fx);
         wf_dr_own_source_pipe(fx);
         wf_dr_own_source_unknown(fx);
         wf_dr_accepted(fx);
@@ -2653,6 +2686,9 @@ static void wf_dr_pieces(WfFx* fx)
             wf_fx_fail(fx, "%s: a file of %u bytes gives %s, not 73", wf_dr_name(driver), length, value);
         }
         static const char* const forms[] = { "-c piece.c", "-c before.c piece.c" };
+        // A file system may answer in pieces, too. buster-wf has the hook for that.
+        wf_dr_need(fx, "a file that comes in pieces", fx->extra, "io/plain", "--short-read 1000 -c piece.c -o short.o");
+        wf_dr_same(fx, fx->extra, "a file that comes in pieces", "io/plain/piece.o", "io/plain/short.o");
         for (uint32_t f = 0u; f < 2u; f += 1u)
         {
             (void)unlink(wf_dr_at(fx, "io/pipe/piece.o"));

@@ -30,6 +30,8 @@ BUSTER_WF_PRESERVE_FE_COLD static void wf_materialize_baked_pp_cold(WfEngine* en
 #if BUSTER_WF_ENABLE_TRACE
 // Test hook: wf_driver's --short-write N makes the direct writev span path write only N bytes first.
 static uint32_t wf_test_short_write;
+// Test hook: --short-read N has no read of an input give more than N bytes.
+static uint32_t wf_test_short_read;
 #endif
 
 BUSTER_WF_COLD
@@ -2631,18 +2633,30 @@ static void wf_init_src_frame_0(WfEngine* eng, const char* path, uint64_t sz)
     eng->in_file = path;
 }
 
-// Up to CAP bytes of the input FD from OFFSET on. Fewer mean that it ends there: only a file that has offsets answers, whose
-// reads stop short at its end alone. A pipe, a socket or a terminal gives -ESPIPE and keeps what is in it, for
-// wf_read_fd_until_eof_cold (#6517). It is one call, as read() is, where asking for the end of a file would be a second one.
+// The bytes of the input FD from OFFSET on, up to CAP: how many there are, or an error. Fewer than CAP mean that it ends there,
+// which a read that gives nothing has said: a short one alone doesn't, in a file system that answers in pieces. A pipe, a socket
+// or a terminal has no offsets. It gives -ESPIPE and keeps what is in it, for wf_read_fd_until_eof_cold (#6517).
 static inline long wf_read_input_at(int fd, uint8_t* dst, uint64_t cap, uint64_t offset)
 {
-    long r = 0;
-    do
+    uint64_t got = 0u;
+    long r = 1;
+    while (r != 0 && got < cap)
     {
-        r = wf_sys_pread_raw(fd, dst, (size_t)cap, (off_t)offset);
+        uint64_t want = cap - got;
+#if BUSTER_WF_ENABLE_TRACE
+        want = wf_test_short_read != 0u && want > wf_test_short_read ? wf_test_short_read : want;
+#endif
+        r = wf_sys_pread_raw(fd, dst + got, (size_t)want, (off_t)(offset + got));
+        if (r > 0)
+        {
+            got += (uint64_t)r;
+        }
+        else if (r != 0 && r != -EINTR)
+        {
+            break;
+        }
     }
-    while (r == -EINTR);
-    return r;
+    return r < 0 ? r : (long)got;
 }
 
 // Reads the input FD, which has no size to go by, to its end.
@@ -3020,7 +3034,7 @@ static bool wf_read_source_into_slab(WfEngine* eng, const char* path)
                 struct stat st;
                 if (fstat(fd, &st) == 0)
                 {
-                    if (S_ISREG(st.st_mode) && st.st_size >= 0)
+                    if (S_ISREG(st.st_mode) && st.st_size > 0) // a file of /proc has none, whatever is in it
                     {
                         result = wf_read_source_fd_into_slab_ex(eng, path, fd, (uint64_t)st.st_size, NULL, 0u);
                         done = true;
@@ -3141,8 +3155,7 @@ static inline __attribute__((always_inline)) bool wf_may_write_over(
     WfEngine* eng, int fd, bool link, struct stat* st, uint64_t new_size, const char* is_input, const char* may_be_input)
 {
     const bool known = fstat(fd, st) == 0;
-    const bool told = eng->in_doubt == 0u || (eng->in_doubt == BUSTER_WF_IN_LINKS_UNKNOWN && (uint64_t)st->st_size == new_size);
-    const bool plain = known && told && !link && st->st_nlink == 1u && (uint64_t)st->st_size != eng->src_len;
+    const bool plain = known && (eng->in_doubt == 0u || (eng->in_doubt == BUSTER_WF_IN_LINKS_UNKNOWN && (uint64_t)st->st_size == new_size)) && !link && st->st_nlink == 1u && (uint64_t)st->st_size != eng->src_len;
     return BUSTER_LIKELY(plain) || wf_ask_inputs_cold(eng, known ? st : NULL, link, new_size, is_input, may_be_input);
 }
 
