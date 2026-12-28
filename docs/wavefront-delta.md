@@ -1765,3 +1765,49 @@ including exact dependency output. Its sanitizer build matched the
 full projects and 2,688 more cases. Both auxiliary drivers built and
 the optimizing driver matched another 2,064 generated programs.
 Keep these as separate experiments pending the hardware results.
+
+## Transfer the entire expression continuation
+
+The walker exchanges six scratch words with callees. A call needs the
+location and result, a reduction needs the condition and depth, and a
+parenthesis may consume an expression or start a cast. Give each
+operation a specific return type small enough to fit in two registers.
+A branch returns a new cursor including the pending operator. The
+cursor's impossible depth marks failure. This removes the shared array.
+
+The first version to change reductions, `courier3`, lost the answer
+from the constant short-circuit helper. SQLite caught it, as did
+case 1 of [the focused test](https://github.com/buster14a/buster-performance/blob/869ef21702d21bf5af4db0eea04dcade596a9429/docs/measurements/wf4961-delta-cad166/checks/truth.inc).
+Both compilers succeeded and the objects differed. `courier4`
+returns a known immediate directly and uses zero for unknown. In
+`courier6` all 1,593 builds and 104,448 generated cases matched.
+
+Now give the walker itself one signature for its entire live state.
+Use a private calling convention with no preserved registers and
+required tail calls. The atom jumps to the postfix and operator
+handler. That handler jumps to the next atom or the exit. In a third
+stage, separate the reduction from the postfix scan. Both versions
+built the seven projects identically and each matched another 8,192
+programs. The hot transfers compiled to jumps. However, the extra
+register assignments and spills are visible in the
+[SQLite trace](https://github.com/buster14a/buster-performance/blob/869ef21702d21bf5af4db0eea04dcade596a9429/docs/measurements/wf4961-delta-cad166/pin/trace.tsv). Counts in millions.
+
+| Exchange | Instructions | Loads | Stores |
+| --- | ---: | ---: | ---: |
+| Shared area, `shelf10` | 102.668 | 20.461 | 10.352 |
+| Through reductions, `courier4` | 102.294 | 20.223 | 9.977 |
+| Through parentheses, `courier5` | 102.037 | 20.345 | 10.213 |
+| Everything, `courier6` | 102.243 | 20.577 | 10.265 |
+| Two stages, `post1` | 106.952 | 21.947 | 11.108 |
+| Three stages, `post2` | 108.602 | 21.758 | 11.355 |
+| One loop and regcall helpers, `post3` | 102.798 | 20.607 | 10.482 |
+
+Reject the split at this frequency. Removing storage from the C
+source does not imply less memory traffic in the host binary.
+The largest instruction reduction here amounts to 0.62% of the
+traced compile. The actual dependency cost needs hardware counters.
+
+In the separate [ELF counter run](https://github.com/buster14a/buster-performance/blob/869ef21702d21bf5af4db0eea04dcade596a9429/docs/measurements/wf4961-delta-cad166/runs/hulls-count.tsv),
+the equal-project geometric means of paired user-cycle ratios against
+`shelf10` were 0.9908× for `hull8`, 1.0051× for `hull9` and 1.0018× for
+`hull10`. All three increased instructions by about 0.05%.
