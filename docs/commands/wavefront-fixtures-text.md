@@ -50,7 +50,10 @@ Part of [the wavefront guide](wavefront.md).
   overflow fallback), dynamic `__LINE__` pasting, Tag-7 SIMD burst, Tag-8 fast patching, hoisted
   object/function X-list streaming, hideset disjointness, `#exp` spacing, and `__COUNTER__` exactness,
   verified at every tile target from 16 to 80. Also ([#6326](https://github.com/buster14a/buster/issues/6326)) a name that
-  `#`, `##` or an unused parameter took out of a plan, defined afterwards, and the blanks that `#` spells in a plan.
+  `#`, `##` or an unused parameter took out of a plan, defined afterwards, and the blanks that `#` spells in a plan. And
+  ([#6207](https://github.com/buster14a/buster/issues/6207)) a pasted name that one macro hands to another, a row for each place it can
+  have, and the other calls that a plan could write out wrongly. Each of these rows was wrong before, but for the ones with a name that
+  is no macro, which are there to stay in the plan.
 - `counter_if.c`: `__COUNTER__` read by `#if` and `#elif`
   ([#5317](https://github.com/buster14a/buster/issues/5317)), directly and through object-like and
   function-like macros, with text uses before, between and after; `#elif` after a false `#if`, in skipped
