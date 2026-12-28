@@ -44,6 +44,10 @@ int pa_ptr_to_array_local_and_slot5(int s0, int s1, int s2, int s3, int (*src)[3
 int pa_overflow_exact64(PaNode* p);
 int pa_overflow_63_plus_p(PaNode* p, PaNode* alt);
 int pa_overflow_65_plus_q(PaNode* p, PaNode* q, PaNode* alt);
+int pa_word_extension(int x);
+int pa_word_generic(int x, int y);
+double pa_word_real(double d);
+int pa_word_pointer(int* p, int* alt);
 
 void pa_add_int(int* p, int d)
 {
@@ -137,5 +141,6 @@ int main(void)
            pa_overflow_65_plus_q(&o1, &o1, &o2),
            o1.a,
            o1.b);
+    printf("words: %d %d %g %d\n", pa_word_extension(1), pa_word_generic(5, 6), pa_word_real(0.5), pa_word_pointer(a1, a2));
     return 0;
 }

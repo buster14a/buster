@@ -1392,6 +1392,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->enum_const_pool = (uint64_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_ENUM_POOL * sizeof(uint64_t), 64u);
         eng->f64_ld_hi = (uint16_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_F64_POOL * sizeof(uint16_t), 64u);
         eng->types = (WfTypeTables*)wf_slab_alloc(s, sizeof(WfTypeTables), 4096u);
+        eng->constants = (WfConstTables*)wf_slab_alloc(s, sizeof(WfConstTables), 4096u);
         if (use_dense_huge)
         {
             eng->dense_slab.persistent_end = eng->dense_slab.used;
@@ -1422,7 +1423,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
              eng->qfn != NULL && eng->qfn_pids != NULL && eng->qfn_ptys != NULL &&
              eng->i64_pool != NULL && eng->i64_type != NULL && eng->i64_is_ll != NULL && eng->enum_const_pool != NULL &&
              eng->f64_pool != NULL && eng->f64_kind != NULL && eng->f64_ld_hi != NULL && eng->ident_ty_extra != NULL &&
-             eng->types != NULL &&
+             eng->types != NULL && eng->constants != NULL &&
              eng->macros != NULL && eng->mac_fast != NULL && eng->mac_fast_id != NULL && eng->pp_tmpl_buf != NULL && eng->macro_def_hash != NULL && eng->macro_of_ident != NULL &&
              eng->ident_mac_ver != NULL && eng->pp_plan_dep_bits != NULL && eng->pp_plan_deps != NULL && eng->macro_pdep != NULL &&
              eng->pp_tmpls != NULL && eng->pp_bc != NULL &&
@@ -2317,6 +2318,14 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->link_log_count = 0u;
     eng->redeclared_count = 0u;
     eng->prototypes_after = 0u;
+    eng->const_lit_count = 0u;
+    eng->const_object_count = 0u;
+    eng->const_not_null_count = 0u;
+    eng->const_leaf_count = 0u;
+    eng->init_keeps_notes = false;
+    eng->const_image_open = false;
+    eng->const_resolving = false;
+    wf_const_locals_drop(eng);
     eng->struct_field_count = 0u;
     eng->fn_sig_count = 0u;
     eng->fn_sig_ext_used = 0u;
@@ -2471,6 +2480,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->carry_brace = 0u;
     eng->carry_paren = 0u;
     eng->failed = false;
+    eng->fail_stays = false;
     eng->fail_reason = NULL;
     eng->saw_stray = false;
     eng->lex_hash_pos = 0u;
@@ -6408,6 +6418,10 @@ static const char* wf_pre_capture_cold(WfEngine* eng, WfPrePool* pool, WfPreEntr
     {
         why = "the preamble made relocations or symbol aliases";
     }
+    else if (eng->const_not_null_count != 0u)
+    {
+        why = "a constant of the preamble took an address for one that isn't null";
+    }
     else if (eng->fn_fixup_count != 0u || eng->label_data_fixup_count != 0u || eng->label_count != 0u || eng->patch_count != 0u ||
              eng->undo_count != 0u || eng->stream_init.active)
     {
@@ -7724,6 +7738,14 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->ptr_assign_cold = hwm->ptr_assign_cold;
     eng->redeclared_count = hwm->redeclared_count;
     eng->prototypes_after = hwm->prototypes_after;
+    eng->const_lit_count = 0u;
+    eng->const_object_count = 0u;
+    eng->const_not_null_count = 0u;
+    eng->const_leaf_count = 0u;
+    eng->init_keeps_notes = false;
+    eng->const_image_open = false;
+    eng->const_resolving = false;
+    wf_const_locals_drop(eng);
     if (BUSTER_UNLIKELY(eng->link_log_count != hwm->link_log_count))
     {
         eng->link_log_count = hwm->link_log_count;
@@ -7828,6 +7850,7 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->carry_brace = 0u;
     eng->carry_paren = 0u;
     eng->failed = false;
+    eng->fail_stays = false;
     eng->fail_reason = NULL;
     eng->pp_macro_sp = 0u;
     eng->inc_depth = 0u;
@@ -8413,6 +8436,7 @@ static bool wf_compile_unit_pooled_ex(WfEngine* eng, const char* path, bool time
                         eng->emitting_deferred = false;
                         wf_reset_dead_code(eng);
                         eng->failed = false;
+                        eng->fail_stays = false;
                         eng->fail_reason = NULL;
                         eng->elf_out_size = 0u;
                         eng->data_reloc_max_off = 0u;
