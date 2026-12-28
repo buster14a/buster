@@ -1439,8 +1439,8 @@ BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_parse_decl_item_cold(WfEngine* eng, uint32_t p, uint32_t limit, WfType base, WfDeclMode mode, WfWalk walk, WfDeclItem* out);
 
 // The shapes that are read without wf_parse_decl_item_cold, where most declarations pass:
-//  - `*name`, stars and qualifiers in front of a name with neither `(` nor `[` behind it (wf_read_stars): members, locals, and the
-//    first declarator at file scope, where a `(` is the function's own;
+//  - `*name`, stars and qualifiers in front of a name with neither `(` nor `[` behind it (wf_read_stars): members, locals, typedefs,
+//    and the first declarator at file scope, where a `(` is the function's own;
 //  - `const T *name`, a parameter without parentheses, extents and attributes: wf_parse_fn_params_cold and wf_parse_fnptr_type_cold;
 //  - `(T *)`, a cast: wf_expr_lparen_type_io_cold;
 //  - `extern T name[];` and `extern T name[4];`: wf_fs_extern_object;
@@ -1463,7 +1463,7 @@ static inline void wf_check_declarator(WfEngine* eng, uint32_t p, uint32_t end, 
 #endif
 
 // Reads the stars and qualifiers at *P_IO behind the type T: the whole declarator of the plain ones, `*name`, which the readers of
-// members, locals and file-scope declarations take themselves. Whatever else stands there, such as an attribute, is
+// members, locals, typedefs and file-scope declarations take themselves. Whatever else stands there, such as an attribute, is
 // wf_parse_decl_item_cold's.
 static inline __attribute__((always_inline)) WfType wf_read_stars(WfEngine* eng, uint32_t* p_io, uint32_t limit, WfType t)
 {
@@ -33167,13 +33167,27 @@ static uint32_t wf_lower_global_decl(WfEngine* eng, uint32_t p, uint32_t count, 
 BUSTER_WF_COLD
 static uint32_t wf_parse_typedef_item_cold(WfEngine* eng, uint32_t p, uint32_t limit, WfDeclMode mode, WfWalk walk, WfType* type_io, uint32_t* out_id)
 {
+    const uint8_t* const kinds = eng->tile->kind;
     WfDeclItem item;
-    p = wf_parse_decl_item_cold(eng, p, limit, *type_io, mode, walk, &item);
-    const bool ok = item.ok && item.name_id != 0u;
+    const uint32_t first = p;
+    WfType t = wf_read_stars(eng, &p, limit, *type_io);
+    bool ok = p + 1u < limit && kinds[p] == WF_TOK_IDENT && kinds[p + 1u] != WF_TOK_LPAREN && kinds[p + 1u] != WF_TOK_LBRACKET;
+    if (BUSTER_LIKELY(ok))
+    {
+        item.name_id = eng->tile->data[p];
+        item.is_function = false;
+        p += 1u;
+        wf_check_declarator(eng, first, p, limit, *type_io, mode, item.name_id, t);
+    }
+    else
+    {
+        p = wf_parse_decl_item_cold(eng, first, limit, *type_io, mode, walk, &item);
+        ok = item.ok && item.name_id != 0u;
+        t = ok ? wf_decl_item_type(eng, &item, limit) : t;
+    }
     wf_expect(eng, ok, p);
     if (ok)
     {
-        WfType t = wf_decl_item_type(eng, &item, limit);
         if (BUSTER_UNLIKELY(item.is_function && mode == WF_DECL_MODE_BLOCK))
         {
             wf_local_fn_def_check_cold(eng, item.fn_lparen, p, limit);
