@@ -27,7 +27,7 @@
 // driver
 // (buster-cc, buster-opt, at -O2, or buster-cxx, whose one corpus is a unit with libstdc++'s headers) and BUSTER_SWEEP_BASE another base. BUSTER_SWEEP_HOST, BUSTER_SWEEP_LOCK and
 // BUSTER_SWEEP_PAUSE stand for the 9700X, its lock script and the pause after a failed hold in a trial elsewhere.
-// Layout: wfs_shell and wfs_plain; what the linker's comparison shares (wfs_change to wfs_take_hold: the revisions, the owner,
+// Layout: wfs_shell and wfs_plain; what the linker's comparison shares (wfs_change to wfs_turn: the revisions, the owner,
 // the way there and back, the lock); wfs_settings (the manifest), wfs_read (a cell's ratio from its samples), wfs_next (what is
 // left to time); the parts of a build (wfs_tree to wfs_places), which --linker and --check-builds share; the steps and the
 // self-test.
@@ -300,17 +300,18 @@ static void wfs_prepare_run(const char* directory)
     wfs_expect(wfs_shell("mkdir -p '%s/raw'", directory), "making raw/");
 }
 
-// One hold of the lock for `wf_bench OPTION hold`.
-static int wfs_take_hold(const char* directory, const char* self, const char* option)
-{
-    return wfs_shell("\"%s\" '%s' %s hold '%s'", wfb_corpora_setting("BUSTER_SWEEP_LOCK", "$HOME/buster-fast-bench/exclusive.sh"), self, option, directory);
-}
-
-// The line that all comparisons on the 9700X share (bench_line.c). A trial with another lock has one beside its directory.
-static WflLine wfs_join_line(const char* directory)
+// The line that all comparisons on the 9700X share (bench_line.c). A trial with another lock has one beside its directory. Its first version
+// was .wf-line, whose tickets this one can't read.
+static WflLine wfs_join_line(const char* directory, const char* self)
 {
     const bool trial = wfb_corpora_setting("BUSTER_SWEEP_LOCK", "")[0] != '\0';
-    return wfl_join(trial ? wfb_text("%s/../.wf-line", directory) : wfb_text("%s/buster-fast-bench/.wf-line", wfb_corpora_setting("HOME", ".")));
+    return wfl_join(trial ? wfb_text("%s/../.wf-turns", directory) : wfb_text("%s/buster-fast-bench/.wf-turns", wfb_corpora_setting("HOME", ".")), self, directory);
+}
+
+// Waits for one hold of the machine for `wf_bench OPTION hold`, and gives its status.
+static int wfs_turn(WflLine* line, const char* option, double left)
+{
+    return wfl_turn(line, wfb_corpora_setting("BUSTER_SWEEP_LOCK", "$HOME/buster-fast-bench/exclusive.sh"), option, left);
 }
 
 static WfsSettings wfs_settings(const char* directory)
@@ -901,12 +902,6 @@ static double wfs_left(const char* directory, const WfsSettings* settings)
     return left;
 }
 
-static void wfs_wait(const WflLine* line, double left)
-{
-    const double waited = wfl_wait(line, left);
-    printf("sweep: its turn after %.1f s in line, with about %.0f s to go\n", waited, left);
-}
-
 static int wfs_run(const char* directory, const char* self, bool clocks)
 {
     const uint64_t start = clocks ? wfb_now_ns() : 0u;
@@ -920,7 +915,7 @@ static int wfs_run(const char* directory, const char* self, bool clocks)
     wfs_clock(&settings, run, "start", start, start, 0u, 0);
     wfs_prepare_run(directory);
     const unsigned pause = (unsigned)atoi(wfb_corpora_setting("BUSTER_SWEEP_PAUSE", "30"));
-    const WflLine line = wfs_join_line(directory);
+    WflLine line = wfs_join_line(directory, self);
     int failures = 0;
     uint32_t turn = 0u;
     double left = wfs_left(directory, &settings);
@@ -928,8 +923,7 @@ static int wfs_run(const char* directory, const char* self, bool clocks)
     {
         const uint64_t queued = wfb_now_ns();
         wfs_clock(&settings, run, "queue", queued, queued, 0u, 0);
-        wfs_wait(&line, left);
-        wfs_clock(&settings, run, "admit", queued, wfb_now_ns(), 0u, 0);
+        wfs_clock(&settings, run, "admit", queued, queued, 0u, 0);
     }
     while (failures < 3 && left > 0.0)
     {
@@ -942,16 +936,14 @@ static int wfs_run(const char* directory, const char* self, bool clocks)
             key = option + strlen("--sweep ");
         }
         wfs_stamp(&settings, key, "request", 0);
-        const int status = wfs_take_hold(directory, self, option);
+        const int status = wfs_turn(&line, option, left);
         wfs_stamp(&settings, key, "return", status);
         failures = status == 0 ? 0 : failures + 1;
         left = wfs_left(directory, &settings);
-        wfl_done(&line, status == 0 ? left : 0.0);
         if (failures < 3 && left > 0.0)
         {
             wfs_stamp(&settings, key, "pause", status);
             sleep(status == 0 ? 0u : pause);
-            wfs_wait(&line, left);
             wfs_stamp(&settings, key, "resume", 0);
         }
     }
@@ -1368,7 +1360,7 @@ static int wfb_self_test_sweep(void)
     ok = ok && ordered && apart && flags_ok;
     (void)wfs_shell("rm -rf '%s'", work);
     printf("wf_bench --self-test: --sweep %s (%zu sets of samples: the arms' order cancels, and those that aren't whole or have another receipt don't count; the order of work, "
-           "with a retest cut short; two bases of one head stay apart; the line for the 9700X: the shortest first, the oldest every fourth turn, one turn at a time, and controllers that end or are stopped; %zu per-revision buster-opt flag cases)\n",
+           "with a retest cut short; two bases of one head stay apart; the line for the 9700X: the shortest first and the oldest every fourth turn, whoever's request is granted; controllers and servers that end or are stopped; %zu per-revision buster-opt flag cases)\n",
            ok ? "PASS" : "FAIL", sizeof(cases) / sizeof(cases[0]), sizeof(flag_cases) / sizeof(flag_cases[0]));
     return ok ? 0 : 1;
 }
