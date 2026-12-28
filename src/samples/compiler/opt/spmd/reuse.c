@@ -58,6 +58,7 @@ int main(void)
         x[i] = (float)i + 1.25f;
         y[i] = (float)i - 1.25f;
     }
+    int failures = 0;
     for (unsigned n = 0; n <= count; ++n)
     {
         int out[count] = { 0 }, ref[count] = { 0 };
@@ -68,14 +69,14 @@ int main(void)
         const float f = product_ref(b, x, y, n);
         if (points(out, saved, data, index, n) != p || memcmp(out, ref, sizeof(out)) || memcmp(saved, want, sizeof(saved)))
         {
-            return 1;
+            failures |= 1;
         }
         const float g = product(a, x, y, n);
         if (memcmp(&f, &g, sizeof(f)) || memcmp(a, b, sizeof(a)))
         {
-            return 2;
+            failures |= 2;
         }
     }
-    return 0;
+    return failures;
 }
 #endif

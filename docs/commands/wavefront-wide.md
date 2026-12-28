@@ -4,9 +4,35 @@ What `buster-opt` does with them, and what other compilers do with C's. **Wide**
 [the wavefront guide](wavefront.md). [The optimizer's guide](wavefront-optimizer.md) has the rest of that driver, and [the
 design](../wavefront-vectors.md) the reasons.
 
-**No C source makes a wide value or a mask in a register yet.** The IR has them for [SPMD code](../spmd.md), and the generated functions of
-`wf_opt_b2_test --exec` test them. C's own vectors of these sizes [stay in
-memory](#vectors-wider-than-16-bytes-with-an-avx-target-5849).
+[SPMD C loops](../spmd.md#compiling-a-loop) produce wide values and masks in registers on AVX-512 targets.
+C's explicit vectors of these sizes [stay in memory](#vectors-wider-than-16-bytes-with-an-avx-target-5849).
+
+## From a loop to vector rows (#6126)
+
+```sh
+build/buster-opt -O2 -march=x86-64-v4 --opt-verify --spmd-report --spmd-lanes=16 \
+    -c src/samples/compiler/opt/spmd/lanes.c -o build/lanes.o
+```
+
+Check for `16 lanes` on each loop. `--opt-report` also gives the width and explains each refusal. A command-line width
+allows serial fallback. In the source, `_Gang(16)` requires 16 lanes even at `-O0`. `_Strict` requires vector code and
+also rules out gathers and scatters. A refusal discards the rewrite for the whole function.
+
+1. [B1](../../src/buster/compiler/opt/b1_spmd.c) checks the source before choosing an implementation. It checks
+   callees before their callers, substituting arguments at each call. For the two
+   [definite conflicts](../spmd.md#errors-and-fallback), an access keeps its binding, field path, fixed indices and
+   one index that can depend on the iteration. The caller still promises independence for every other access.
+2. [K-Gang](../../src/buster/compiler/opt/gang.c) checks that the body has a forward order, assigns strides and
+   counts uses, including assignments to homes. A gather can use the base and index directly while a store still
+   needs the computed pointer. A multiply used by a last assignment must also survive contraction at another use.
+3. Full groups and the masked tail use the same plan. Edge masks split and rejoin at branches. Memory rows use
+   the active lanes, including on an empty arm. A last assignment keeps a mask of the lanes that wrote it. The
+   highest such lane of the last group that wrote supplies the scalar. [Reductions](../spmd.md#_reduce) combine
+   the lanes in halves, then apply the original seed. The zero-trip path skips both steps.
+
+The [SPMD tests](../../src/tests/compiler/gates_spmd.c) run in the `self` gate. The generated functions of
+`wf_opt_b2_test --exec` test the vector and mask rows independently. See also the
+[floating-point environment](../wavefront-vectors.md#the-floating-point-environment).
 
 ## Values in registers (#6125)
 
