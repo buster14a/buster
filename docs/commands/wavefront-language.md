@@ -405,7 +405,7 @@ prototype when something names it.
 | Parameters of a macro, `...` included | 127 | 128, in C++ 256 | `a macro has more than 128 parameters`, where it is first used |
 | Struct and union definitions inside another | 63 | 63 | `struct nesting depth exceeded` |
 
-An array for each parameter has `BUSTER_WF_MAX_PARAMS` entries, never a number of its own: `buster-opt`'s calls had 64, 72 and 80, and
+An array for each parameter has `BUSTER_WF_MAX_PARAMS` entries, or `BUSTER_WF_IR_MAX_ARGS` where only the IR is known, never a number of its own: `buster-opt`'s calls had 64, 72 and 80, and
 one of them would have been written past its end.
 
 C17 requires 65,535 bytes in an object. Before the checks, structs from 512 MiB and arrays from 2 GiB compiled with

@@ -3212,7 +3212,7 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_call_abi(const WfOptSoAFunc* sf,
     const int32_t result = lands ? -(int32_t)ctx->alloca_off[i] : returns_agg ? wf_b2_soa_frame_object(frame_off, ret_size) : 0;
     next += returns_agg ? 1 : 0;
     WfOptMop regs[24]; // six general and eight vector registers, each written from the entry behind it
-    WfOptMop stack[BUSTER_WF_MAX_PARAMS + 8u];
+    WfOptMop stack[BUSTER_WF_IR_MAX_ARGS + 8u];
     uint32_t nregs = 0u;
     uint32_t nstack = 0u;
     uint32_t gprs = 0u;

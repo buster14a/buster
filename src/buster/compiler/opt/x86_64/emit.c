@@ -23,9 +23,9 @@
 typedef struct WfEmitPlaces WfEmitPlaces;
 struct WfEmitPlaces
 {
-    uint8_t reg[BUSTER_WF_MAX_PARAMS][2];
-    uint8_t cls[BUSTER_WF_MAX_PARAMS];
-    int32_t stack[BUSTER_WF_MAX_PARAMS];
+    uint8_t reg[BUSTER_WF_IR_MAX_ARGS][2];
+    uint8_t cls[BUSTER_WF_IR_MAX_ARGS];
+    int32_t stack[BUSTER_WF_IR_MAX_ARGS];
     uint32_t gprs;
     uint32_t xmms;
     int32_t end; // the first argument past the named ones
@@ -1057,7 +1057,7 @@ static void wf_ke_params(WfEmit* e, const WfOptPhysMop* m, uint32_t count, const
     {
         const uint32_t k = (uint32_t)m[i].imm32;
         const int32_t slot = m[i].disp - e->bias;
-        const bool in_reg = k < BUSTER_WF_MAX_PARAMS && (p->reg[k][0] != BUSTER_WF_EMIT_NONE || p->reg[k][1] != BUSTER_WF_EMIT_NONE);
+        const bool in_reg = k < BUSTER_WF_IR_MAX_ARGS && (p->reg[k][0] != BUSTER_WF_EMIT_NONE || p->reg[k][1] != BUSTER_WF_EMIT_NONE);
         if (m[i].op == WF_MOP2_LEA_FRAME && i + 1u < count && m[i + 1u].op == WF_MOP2_SPILL_STORE)
         {
             wf_ke_lea(e, BUSTER_WF_EMIT_RAX, BUSTER_WF_EMIT_RBP, slot);
@@ -1067,7 +1067,7 @@ static void wf_ke_params(WfEmit* e, const WfOptPhysMop* m, uint32_t count, const
         {
             // An address that stays in a register: below.
         }
-        else if (k >= e->fn->param_count || k >= BUSTER_WF_MAX_PARAMS)
+        else if (k >= e->fn->param_count || k >= BUSTER_WF_IR_MAX_ARGS)
         {
             wf_ke_refuse(e, "a parameter has no type");
         }
@@ -3622,7 +3622,7 @@ static bool wf_opt_emit_func(WfOptIrArena* arena, const WfOptModule* mod, const 
     e.check_each = b2->wide_bytes != 0u || b2->has_masks;
     e.free_vector = (wf_ir_type_isa(WF_IR_TY_V512) & ~fn->isa) == 0u ? BUSTER_WF_B2_XMM_HIGH_BASE : BUSTER_WF_B2_XMM_BASE + 15u;
     e.callee_mask = b2->callee_saved_mask;
-    e.refused = fn->param_count > BUSTER_WF_MAX_PARAMS ? "too many parameters"
+    e.refused = fn->param_count > BUSTER_WF_IR_MAX_ARGS ? "too many parameters"
                 : b2->has_overaligned_local ? "a local aligned to more than 16 bytes" : NULL;
     // What the buffers must hold: every op, the expansions, the edges' moves twice (inline and in a stub never both, but
     // a duplicate edge may count for two), and the switches' searches and tables.

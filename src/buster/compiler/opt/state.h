@@ -12,6 +12,7 @@
 #include <stdint.h>
 
 #include <buster/compiler/opt/x86_64/isa.h>
+#include <buster/compiler/parameters.h>
 
 enum WfOptLevel
 {

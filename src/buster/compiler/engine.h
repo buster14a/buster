@@ -32,6 +32,7 @@
 
 // After every system header: its macros carry glibc's names.
 #include <buster/os.h>
+#include <buster/compiler/parameters.h>
 #include <buster/compiler/type_target.h>
 
 // The floating literal pool stores the ten bytes of a long double literal: the significand in f64_pool and the sign and
@@ -49,20 +50,6 @@
 #ifndef BUSTER_WF_OPT
 #define BUSTER_WF_OPT 0
 #endif
-#define BUSTER_WF_MAX_PARAMS 128u // C17 5.2.4.1 asks for 127
-
-// A bit for each parameter of a function.
-typedef struct WfParamMask WfParamMask;
-struct WfParamMask
-{
-    uint64_t word[BUSTER_WF_MAX_PARAMS / 64u];
-};
-
-static inline bool wf_param_mask_has(const WfParamMask* mask, uint32_t a)
-{
-    return (mask->word[a / 64u] >> (a % 64u) & 1u) != 0u;
-}
-
 #if BUSTER_WF_OPT
 #include <buster/compiler/opt/state.h>
 #endif
