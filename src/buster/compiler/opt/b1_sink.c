@@ -11,7 +11,7 @@
 #include <buster/compiler/opt/b1.c>
 
 // ---------------------------------------------------------------------------
-// 1. 64-Wide AVX-512 Single-Pass Prescan (amp_mask + brace_depth + tight caps)
+// 1. 64-Wide AVX-512 Single-Pass Prescan (has_amp + brace_depth + tight caps)
 // ---------------------------------------------------------------------------
 
 typedef struct WfB1SinkPrescan WfB1SinkPrescan;
@@ -66,7 +66,6 @@ static WfB1SinkPrescan wf_b1_sink_prescan(WfTile* tile, const uint8_t* kinds, ui
         const uint64_t next_ok = (m_tgt >> 1) | ((uint64_t)1u << 63);
         const uint64_t m_uamp = m_amp & next_ok;
 
-        tile->amp_mask[i >> 6] = m_uamp;
         amp_any |= m_uamp;
         semi_cnt += (uint32_t)__builtin_popcountll(m_semi);
         colon_cnt += (uint32_t)__builtin_popcountll(m_colon);
@@ -102,7 +101,6 @@ static WfB1SinkPrescan wf_b1_sink_prescan(WfTile* tile, const uint8_t* kinds, ui
                                (uint64_t)_mm512_mask_cmpeq_epi8_mask(tail_m, vk, v_lp);
         const uint64_t m_uamp = m_amp & (m_tgt >> 1);
 
-        tile->amp_mask[i >> 6] = m_uamp;
         amp_any |= m_uamp;
         semi_cnt += (uint32_t)__builtin_popcountll(m_semi);
         colon_cnt += (uint32_t)__builtin_popcountll(m_colon);
@@ -6320,13 +6318,13 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
     eng->carry_brace = 0u;
     eng->carry_paren = 0u;
     wf_structure_tile(eng);
-    // 1. Single-pass AVX-512 prescan: computes amp_mask + brace_depth + tight caps!
+    // 1. Single-pass AVX-512 prescan: computes has_amp + brace_depth + tight caps!
     const WfB1SinkPrescan ps = wf_b1_sink_prescan(tile, kinds, fn->tok_count);
     eng->fn_at_bloom = 0u;
     eng->fn_nat = 0u;
     if (ps.has_amp && fn->tok_count > 2u)
     {
-        wf_scan_addr_taken_cold(eng, 0u, fn->tok_count - 1u);
+        wf_scan_addr_taken_cold(eng, 0u, fn->tok_count - 1u, true);
     }
 
     mc->statics.owner = 0u;

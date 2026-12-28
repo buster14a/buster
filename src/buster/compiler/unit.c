@@ -1594,7 +1594,6 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
                     BUSTER_WF_FIRST(t, 4096u),
                     BUSTER_WF_FIRST(t->rbrace_b0_mask, 4096u),
                     BUSTER_WF_FIRST(t->top_end_mask, 4096u),
-                    BUSTER_WF_FIRST(t->amp_mask, 4096u),
                     BUSTER_WF_FIRST(t->paren_depth, 4096u),
                     BUSTER_WF_FIRST(t->kind, 4096u),
                     BUSTER_WF_FIRST(t->tok_len, 4096u),
@@ -4196,7 +4195,6 @@ struct WfPipeSlot
     uint32_t main_ident_id;
     uint32_t ident_count;
     bool saw_float;
-    bool has_amp;
     bool failed;
     bool last;
     const char* fail_reason;
@@ -4331,7 +4329,6 @@ static void* wf_pipe_fe_thread(void* arg)
         tile->alt_kind = pipe->fe_alt_kind;
         tile->alt_data = pipe->fe_alt_data;
         tile->saw_float = false;
-        tile->has_amp = false;
 
         uint32_t fill = 0u;
         uint32_t pending_exp = 0u;
@@ -4560,7 +4557,6 @@ static void* wf_pipe_fe_thread(void* arg)
         const bool is_last = fe->failed || (true_eof && !has_defer);
         s->count = fe->failed ? 0u : lower_end;
         s->saw_float = tile->saw_float;
-        s->has_amp = tile->has_amp;
         s->i64_count = fe->i64_count;
         s->f64_count = fe->f64_count;
         s->main_ident_id = fe->main_ident_id;
@@ -4754,7 +4750,6 @@ static bool wf_compile_memory_pipe_cold(
                         tile->data = s->data;
                         tile->count = s->count;
                         tile->saw_float = s->saw_float;
-                        tile->has_amp = s->has_amp;
                         const uint64_t t2 = timed ? wf_now_ns() : 0u;
                         eng->carry_brace = 0u;
                         eng->carry_paren = 0u;
@@ -4771,7 +4766,6 @@ static bool wf_compile_memory_pipe_cold(
                         const uint32_t scnt = s->count;
                         const bool was_last = s->last;
                         const bool had_flt = s->saw_float;
-                        const bool had_amp = s->has_amp;
                         if (consumed < scnt)
                         {
                             if (consumed == 0u && was_last)
@@ -4785,7 +4779,6 @@ static bool wf_compile_memory_pipe_cold(
                                 memcpy(be_d, s->data + consumed, (size_t)rem * sizeof(uint32_t));
                                 be_fill = rem;
                                 tile->saw_float = had_flt;
-                                tile->has_amp = had_amp;
                                 if (consumed == 0u)
                                 {
                                     cur_target = (be_fill + 16384u < defer_cap) ? (be_fill + 16384u) : defer_cap;
@@ -4843,7 +4836,6 @@ static bool wf_compile_memory_pipe_cold(
                         be_fill += take;
                         slot_off += take;
                         tile->saw_float |= s->saw_float;
-                        tile->has_amp |= s->has_amp;
                     }
                     if (slot_off == s->count)
                     {
@@ -4914,7 +4906,6 @@ static bool wf_compile_memory_pipe_cold(
                     cur_target = pipe_target;
                     be_fill = 0u;
                     tile->saw_float = false;
-                    tile->has_amp = false;
                 }
             }
 

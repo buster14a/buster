@@ -1195,3 +1195,85 @@ The cases cover varying token alignment, empty and oversized argument
 lists, nested calls, depth limits, compound literals, subscript commas,
 inline calls, strings and both kinds of call targets. These counts
 establish feasibility. The decision still needs elapsed time.
+
+## Keep address-taking local to a body
+
+The structure pass used to compute a carry across 64-token windows
+just to remove likely binary ampersands. It also checked the following
+token. The address-taken pass repeats these checks since a word can
+end with `&`. Instead, read each vector of kinds once in the body
+that needs this information. A direct scan of the open interval
+between braces needs no cross-vector carry. Mask off the final
+position where an operand would already be outside the body. Preserve
+the old exclusion of strings in the direct front and the captured
+front's different rule. Each candidate still checks enclosing
+parentheses and distinguishes a variable from its pointee.
+
+In `wake5`, the tile still indicates the presence of ampersands. In
+`wake6`, even this information disappears. The body scan starts at
+the first possible operator. It visits only a function that actually
+undergoes lowering. The final partial load is masked. There is no
+bit string to spill, combine over tile boundaries, reload or search
+twice. The interner still needs its own queue in that storage.
+
+| Cloud, M instructions | SQLite | RAD Debugger | RAD structure | RAD address scan |
+| --- | ---: | ---: | ---: | ---: |
+| `wake4` | 102.736 | 460.084 | 10.462 | 1.624 |
+| `wake5` | 102.699 | 458.219 | 8.439 | 1.812 |
+| `wake6` | 102.573 | 457.800 | 8.131 | 1.696 |
+
+Both builds matched the seven project comparisons. The sixth build
+also matched 33,792 generated units including 16,384 specifically
+testing address-taking, binary `&`, malformed input, alignment, casts,
+subscripts, pointer and member combinations, scopes and more than
+64 address-taken names. In this last group 1,594 led to diagnostics.
+
+## Account for each invocation from entry to exit
+
+The [phase probe](https://github.com/buster14a/buster-performance/tree/7a1d38a0138685519f01bf35dc933efb9e8d2bf9/docs/measurements/wf4961-delta-cad166/probes)
+tracks exclusive elapsed intervals inside the actual driver. Both the
+pin and `harbor2` have instrumented and ordinary arms. Each round visits
+all four arms and each project once in rotated and reversed order.
+There are 54,162 child records including round zero. The first clock
+read precedes BSS advice. The last precedes the reporting write and
+exit. Interior markers read the TSC, including around nested work.
+Within each child the sum of those ticks scales to its elapsed time.
+The outer clock still runs from spawn through wait. Stage time includes
+system calls, faults, interruptions and instrumentation. The ordinary
+arm measures the perturbation in the same round.
+
+Here are the reference medians across 16 rounds, in milliseconds.
+The [full table](https://github.com/buster14a/buster-performance/blob/7a1d38a0138685519f01bf35dc933efb9e8d2bf9/docs/measurements/wf4961-delta-cad166/analysis/phases.tsv)
+includes the remaining phases and both compilers. Columns have independent
+medians. The grouped entries below sum their constituent medians.
+
+| Project | Ordinary | Probe | Outside | Init | Include | Front | Body | Structure | Probe cost |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| SQLite | 9.19 | 9.42 | 0.17 | 0.15 | 0.22 | 3.36 | 4.21 | 0.13 | 2.6% |
+| Lua | 25.67 | 26.70 | 2.74 | 1.33 | 3.78 | 13.59 | 2.24 | 0.15 | 4.1% |
+| musl | 306.64 | 319.42 | 73.02 | 39.87 | 39.35 | 103.87 | 13.08 | 2.79 | 4.2% |
+| c-testsuite | 31.83 | 32.90 | 9.51 | 3.22 | 3.09 | 9.82 | 1.51 | 0.58 | 3.4% |
+| RAD Debugger | 36.05 | 36.49 | 1.13 | 0.37 | 2.14 | 13.69 | 11.25 | 0.70 | 1.2% |
+| radbin | 9.93 | 10.18 | 0.24 | 0.19 | 0.89 | 4.61 | 2.63 | 0.14 | 2.8% |
+| lnk | 13.02 | 13.33 | 0.29 | 0.21 | 1.00 | 5.11 | 4.60 | 0.15 | 2.5% |
+
+* Outside includes launch, early startup, the probe's one 352-byte
+  write, exit, address space destruction and reaping. Compare the
+  73.02 ms for musl with the 24–27 ms empty process controls above.
+  Only a fraction is fixed.
+* Init includes the engine's first write and allocation. The initial
+  advice and first engine touch alone take 21.52 ms over musl.
+  Turning off large pages makes the compiler pay elsewhere.
+* Include covers resolving and reading headers in the include handler.
+  Subsequent compilation of their contents appears in ordinary stages.
+  Front adds lexing, including other directives, interning and expansion.
+
+The 2× budget would consume 62% of front plus body for SQLite and
+73% for RAD, holding everything else fixed. Even erasing these two
+groups on musl or c-testsuite would fall short. Erasing structure
+alone frees at most about 2% here. For musl, the biggest changes in
+`harbor2` are lexical processing including directives (74.57 to
+58.05 ms) and allocation after first touch (18.35 to 13.26 ms).
+The include handler still takes 38.52 ms. These are useful bounds on
+what to tackle next, conditional on the rest of the design and this
+fresh-process measurement protocol.
