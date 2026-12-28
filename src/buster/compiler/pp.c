@@ -334,8 +334,7 @@ static void wf_restore_spelled_ints_range(WfEngine* eng, uint32_t start, uint32_
     _Alignas(64) uint32_t offs[BUSTER_WF_SPELL_BATCH + 16u];
     _Alignas(64) uint32_t pos[BUSTER_WF_SPELL_BATCH + 16u];
     uint32_t n = 0u;
-    // A batch's last eight may run past its count: every entry names source bytes from the start.
-    memset(offs, 0, sizeof(offs));
+    bool offs_zeroed = false;
     const __m512i vspell = _mm512_set1_epi8((char)WF_TOK_SPELL);
     const __m512i iota = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
     for (uint32_t i = start; i < end; i += 64u)
@@ -345,6 +344,12 @@ static void wf_restore_spelled_ints_range(WfEngine* eng, uint32_t start, uint32_
         const uint64_t all = (uint64_t)_mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(kinds + i)), vspell) & valid;
         if (all != 0u)
         {
+            if (BUSTER_UNLIKELY(!offs_zeroed))
+            {
+                // A batch's last eight may run past its count: every entry names source bytes from the start.
+                memset(offs, 0, sizeof(offs));
+                offs_zeroed = true;
+            }
             _mm512_mask_storeu_epi8((void*)(kinds + i), all, _mm512_set1_epi8((char)WF_TOK_INT));
             uint64_t m = all;
             do
@@ -25883,8 +25888,26 @@ static uint32_t wf_pp_expand_tile(WfEngine* eng, uint32_t start_count, bool is_e
 
         if (detach_pos != UINT32_MAX)
         {
-            const uint32_t rem = wf_pp_detach_tail_cold(tile, detach_pos, count);
-            res = wf_pp_expand_raw_to_tile(eng, tile->alt_kind, tile->alt_data, rem, detach_pos, start_count, detach_pos, is_eof);
+            const uint32_t tail_rem = count - detach_pos;
+            if (detach_pos < tail_rem && tile->alt_kind != NULL && tile->alt_data != NULL)
+            {
+                if (detach_pos > 0u)
+                {
+                    wf_soa_copy_warm(tile->alt_kind, tile->alt_data, tile->kind, tile->data, detach_pos);
+                }
+                uint8_t* const old_k = tile->kind;
+                uint32_t* const old_d = tile->data;
+                tile->kind = tile->alt_kind;
+                tile->data = tile->alt_data;
+                tile->alt_kind = old_k;
+                tile->alt_data = old_d;
+                res = wf_pp_expand_raw_to_tile(eng, old_k + detach_pos, old_d + detach_pos, tail_rem, detach_pos, start_count, detach_pos, is_eof);
+            }
+            else
+            {
+                const uint32_t rem = wf_pp_detach_tail_cold(tile, detach_pos, count);
+                res = wf_pp_expand_raw_to_tile(eng, tile->alt_kind, tile->alt_data, rem, detach_pos, start_count, detach_pos, is_eof);
+            }
         }
         else
         {

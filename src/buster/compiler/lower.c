@@ -977,6 +977,70 @@ static void wf_structure_tile(WfEngine* eng)
     tile->has_amp = (amp_any != 0u);
 }
 
+// Lean 64-wide structural scan for already-validated deferred function bodies: skips spelled-int restoration,
+// stray checks, pair validation, and file-scope-only bitmasks (top_end/rbrace_b0/rparen_p0).
+BUSTER_WF_WARM_FE
+static void wf_structure_deferred_body(WfEngine* eng)
+{
+    WfTile* const tile = eng->tile;
+    const uint32_t count = tile->count;
+    const uint8_t* const kinds = tile->kind;
+    uint8_t* const bdepth = tile->brace_depth;
+    uint8_t* const pdepth = tile->paren_depth;
+
+    const __m512i v_lb = _mm512_set1_epi8(WF_TOK_LBRACE);
+    const __m512i v_rb = _mm512_set1_epi8(WF_TOK_RBRACE);
+    const __m512i v_lp = _mm512_set1_epi8(WF_TOK_LPAREN);
+    const __m512i v_rp = _mm512_set1_epi8(WF_TOK_RPAREN);
+    const __m512i v_rbr = _mm512_set1_epi8(WF_TOK_RBRACKET);
+    const __m512i v_semi = _mm512_set1_epi8(WF_TOK_SEMI);
+    const __m512i v_amp = _mm512_set1_epi8(WF_TOK_AMP);
+    const __m512i v_comma = _mm512_set1_epi8(WF_TOK_COMMA);
+    const __m512i v_id = _mm512_set1_epi8(WF_TOK_IDENT);
+    const __m512i v_one = _mm512_set1_epi8(1);
+    const __m512i v_three = _mm512_set1_epi8(3);
+    __m128i running = _mm_setzero_si128();
+    uint64_t prev_val = 0u;
+    uint64_t amp_any = 0u;
+
+    for (uint32_t i = 0u; i < count; i += 64u)
+    {
+        const uint32_t w = i >> 6;
+        const __m512i vk = _mm512_loadu_si512((const void*)(kinds + i));
+        const __mmask64 mb_l = _mm512_cmpeq_epi8_mask(vk, v_lb);
+        const __mmask64 mb_r = _mm512_cmpeq_epi8_mask(vk, v_rb);
+        const __mmask64 mp_l = _mm512_cmpeq_epi8_mask(vk, v_lp);
+        const __mmask64 mp_r = _mm512_cmpeq_epi8_mask(vk, v_rp);
+        const __mmask64 m_semi = _mm512_cmpeq_epi8_mask(vk, v_semi);
+        const __mmask64 m_amp = _mm512_cmpeq_epi8_mask(vk, v_amp);
+        const __mmask64 m_comma = _mm512_cmpeq_epi8_mask(vk, v_comma);
+        const uint64_t m_id = (uint64_t)_mm512_cmpeq_epi8_mask(vk, v_id);
+        const uint64_t m_val = (uint64_t)_mm512_cmplt_epu8_mask(_mm512_sub_epi8(vk, v_one), v_three) |
+                               (uint64_t)_mm512_cmpeq_epi8_mask(vk, v_rbr);
+
+        const WfDepths depths = wf_scan_depths(running, mb_l, mb_r, mp_l, mp_r);
+        running = depths.next;
+        _mm512_store_si512((void*)(bdepth + i), depths.braces);
+        _mm512_store_si512((void*)(pdepth + i), depths.parens);
+
+        tile->semi_mask[w] = (uint64_t)m_semi;
+        const uint64_t amp_w = (uint64_t)m_amp & ~((m_val << 1) | prev_val) & (((m_id | (uint64_t)mp_l) >> 1) | (UINT64_C(1) << 63));
+        tile->amp_mask[w] = amp_w;
+        amp_any |= amp_w;
+        tile->comma_mask[w] = (uint64_t)m_comma;
+        tile->rparen_mask[w] = (uint64_t)mp_r;
+        prev_val = m_val >> 63;
+    }
+    eng->carry_brace = (uint8_t)_mm_extract_epi8(running, 0);
+    eng->carry_paren = (uint8_t)_mm_extract_epi8(running, 8);
+    const uint32_t w_end = (count + 63u) >> 6;
+    tile->semi_mask[w_end] = ~UINT64_C(0);
+    tile->amp_mask[w_end] = ~UINT64_C(0);
+    tile->comma_mask[w_end] = ~UINT64_C(0);
+    tile->rparen_mask[w_end] = ~UINT64_C(0);
+    tile->has_amp = (amp_any != 0u);
+}
+
 BUSTER_WF_PRESERVE_COLD_OZ
 static uint32_t wf_next_bit_slow(const uint64_t* mask, uint32_t w, uint32_t end)
 {
@@ -13017,7 +13081,7 @@ static inline __attribute__((always_inline)) bool wf_expr_op_is_deep(WfVal lv, W
 
 BUSTER_WF_PRESERVE_COLD_OZ
 static WfVal wf_expr_deep_binop_cold(WfEngine* eng);
-BUSTER_WF_WARM_OZ
+BUSTER_WF_PRESERVE_WARM_PM
 static WfVal wf_expr_binop_io_cold(WfEngine* eng);
 
 // Cold spill helper when expression stack depth >= 5: spills volatile scratch-reg operands to an rbp slot so
@@ -13689,13 +13753,14 @@ static WfVal wf_eval_stmt_expr_cold(WfEngine* eng, uint32_t p, uint32_t end, uin
     }
     const uint32_t blk_s = lbrace + 1u;
 
-    // Save active control stack and outer volatile regs so `({ ... })` is 100% reentrant inside loops/ifs/expressions!
+    // Save active control stack (bounded by statement-expression token span + 2 frames) and outer volatile regs.
+    const uint32_t n_ctrl = (blk_end - blk_s) + 2u < BUSTER_WF_MAX_CONTROL ? ((blk_end - blk_s) + 2u) : BUSTER_WF_MAX_CONTROL;
     WfCtrlFrame saved_ctrl[BUSTER_WF_MAX_CONTROL];
     uint32_t saved_cont[BUSTER_WF_MAX_CONTROL];
     uint8_t saved_leaves[BUSTER_WF_MAX_CONTROL];
-    memcpy(saved_ctrl, eng->ctrl, sizeof(saved_ctrl));
-    memcpy(saved_cont, eng->ctrl_cont_lbl, sizeof(saved_cont));
-    memcpy(saved_leaves, eng->ctrl_leaves, sizeof(saved_leaves));
+    memcpy(saved_ctrl, eng->ctrl, (size_t)n_ctrl * sizeof(WfCtrlFrame));
+    memcpy(saved_cont, eng->ctrl_cont_lbl, (size_t)n_ctrl * sizeof(uint32_t));
+    memcpy(saved_leaves, eng->ctrl_leaves, (size_t)n_ctrl * sizeof(uint8_t));
     const uint32_t saved_body_end = eng->fn_body_end;
     const uint32_t saved_undo = eng->undo_count;
     const uint32_t saved_tag_undo = eng->tag_undo_count;
@@ -13815,9 +13880,9 @@ static WfVal wf_eval_stmt_expr_cold(WfEngine* eng, uint32_t p, uint32_t end, uin
     }
     eng->fn_body_end = saved_body_end;
     eng->fn_return_jumps = saved_return_jumps;
-    memcpy(eng->ctrl, saved_ctrl, sizeof(saved_ctrl));
-    memcpy(eng->ctrl_cont_lbl, saved_cont, sizeof(saved_cont));
-    memcpy(eng->ctrl_leaves, saved_leaves, sizeof(saved_leaves));
+    memcpy(eng->ctrl, saved_ctrl, (size_t)n_ctrl * sizeof(WfCtrlFrame));
+    memcpy(eng->ctrl_cont_lbl, saved_cont, (size_t)n_ctrl * sizeof(uint32_t));
+    memcpy(eng->ctrl_leaves, saved_leaves, (size_t)n_ctrl * sizeof(uint8_t));
     eng->stmt_p = saved_stmt;
     eng->no_return_p = saved_no_return;
     eng->walk_base = saved_base;
@@ -14310,7 +14375,7 @@ static WfVal wf_expr_rare_atom_io_cold(WfEngine* eng)
 }
 
 // Compact warm handler for CHAR, single STR (AVX-512), and INT64 -> kills .text.unlikely escapes!
-BUSTER_WF_WARM_OZ
+BUSTER_WF_PRESERVE_WARM_PM
 static WfVal wf_expr_rare_atom_warm(WfEngine* eng)
 {
     WfVal result;
@@ -14416,7 +14481,7 @@ static WfVal wf_expr_rare_atom_warm(WfEngine* eng)
     return result;
 }
 
-BUSTER_WF_WARM_OZ
+BUSTER_WF_PRESERVE_WARM_PM
 static WfVal wf_leaf_warm(WfEngine* eng, uint32_t p, uint8_t sv)
 {
     WfVal result;
@@ -14621,7 +14686,7 @@ static void wf_postfix_stride_add_cold(WfEngine* eng, uint8_t sreg_v, uint8_t br
 }
 
 // Unified warm postfix handler: compact [C]/[i] fast paths in .text.wf_warm_be; recursive [expr] outlined (#5486).
-BUSTER_WF_WARM_OZ
+BUSTER_WF_PRESERVE_WARM_PM
 static WfVal wf_expr_postfix_slow_io_cold(WfEngine* eng)
 {
     WfVal result;
@@ -14804,7 +14869,7 @@ static WfVal wf_expr_cassign_cold(WfEngine* eng, uint8_t tok, WfVal lv, WfVal rv
     return wf_val_pack(cur, 0u, lv_ty, 0);
 }
 
-BUSTER_WF_WARM_OZ
+BUSTER_WF_PRESERVE_WARM_PM
 static WfVal wf_expr_binop_io_cold(WfEngine* eng)
 {
     WfVal result;
@@ -14990,7 +15055,7 @@ static WfVal wf_integer_to_void_pointer_cold(WfEngine* eng, WfVal v, uint32_t en
     return null || zero ? wf_val_pack(null ? 0u : BUSTER_WF_NOT_NULL_CONSTANT, BUSTER_WF_VAL_IMM, wf_ty_ptr(wf_ty_void(), 0u), 0) : v;
 }
 
-BUSTER_WF_WARM_OZ
+BUSTER_WF_PRESERVE_WARM_PM
 static WfVal wf_expr_unary_io_cold(WfEngine* eng)
 {
     WfVal result;
@@ -15431,7 +15496,7 @@ static WfVal wf_expr_sc_val_reduce_cold(WfEngine* eng, WfVal vtop, uint8_t targe
     return wf_val_pack(target_reg, 0u, wf_ty_scalar(2u, false), 0);
 }
 
-BUSTER_WF_WARM_OZ
+BUSTER_WF_PRESERVE_WARM_PM
 static WfVal wf_expr_sc_reduce_io_cold(WfEngine* eng)
 {
     WfVal result;
@@ -15533,7 +15598,7 @@ static void wf_expr_sc_test_rare_cold(WfEngine* eng, WfVal vtop, uint8_t treg)
     wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_TEST_RR, 2u, treg, treg, 0u, 0u, 0));
 }
 
-BUSTER_WF_WARM_OZ
+BUSTER_WF_PRESERVE_WARM_PM
 static bool wf_expr_sc_push_io_cold(WfEngine* eng)
 {
     bool pushed = true;
@@ -15687,7 +15752,7 @@ static uint32_t wf_expr_lparen_rare_cold(WfEngine* eng, uint32_t p, uint32_t end
 }
 
 // 1-arg warm helper for `(` followed by type starter (uses zero-canary wf_parse_fast_type_warm; pushes cast directly!).
-BUSTER_WF_WARM_OZ
+BUSTER_WF_PRESERVE_WARM_PM
 static uint32_t wf_expr_lparen_type_io_cold(WfEngine* eng)
 {
     const uint8_t* const kinds = eng->tile->kind;
@@ -38010,7 +38075,7 @@ static void wf_emit_one_deferred_inline_cold(
                 tile->count = own_count;
                 eng->carry_brace = 0u;
                 eng->carry_paren = 0u;
-                wf_structure_tile(eng);
+                wf_structure_deferred_body(eng);
             }
         }
         if (params_lazy)
@@ -38063,7 +38128,7 @@ static void wf_emit_one_deferred_inline_cold(
             if (BUSTER_LIKELY(data_packed))
             {
                 // Expand unified packed body (`kind` + payload-only `data` in `eng->inl_data`) into L1/L2-hot
-                // `own_kind`/`own_data` so `wf_structure_tile` gets 64B-aligned kinds and lowering stays cache-hot.
+                // `own_kind`/`own_data` so `wf_structure_deferred_body` gets 64B-aligned kinds and lowering stays cache-hot.
                 wf_inl_expand_data_cold((const uint8_t*)eng->inl_data + d->tok_off, eng->inl_data + d->data_off,
                                         own_kind, own_data, d->tok_count);
                 memset(own_kind + d->tok_count, 0, BUSTER_WF_TILE_PAD);
@@ -38079,7 +38144,7 @@ static void wf_emit_one_deferred_inline_cold(
             bpos = 0u;
             eng->carry_brace = 0u;
             eng->carry_paren = 0u;
-            wf_structure_tile(eng);
+            wf_structure_deferred_body(eng);
         }
         eng->decl_is_weak = false;
         const uint8_t unit_pack = eng->pragma_pack;

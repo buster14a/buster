@@ -5027,7 +5027,27 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
                 const bool chunk_eof = (eng->lex_pos >= (uint64_t)eng->cur_src_end && eng->inc_depth == 0u);
                 if (use_raw)
                 {
-                    fill = wf_pp_expand_raw_to_tile(eng, ltile->alt_kind, ltile->alt_data, raw_end, 0u, fill, fill, chunk_eof);
+                    if (fill == 0u && ltile->saw_macro == 0u && !eng->pp_pragma_pending)
+                    {
+                        ltile->kind = ltile->alt_kind;
+                        ltile->data = ltile->alt_data;
+                        ltile->alt_kind = out_k;
+                        ltile->alt_data = out_d;
+                        fill = raw_end;
+                        ltile->count = fill;
+                        eng->pp_deferred_pos = fill;
+                        ltile->dyn_line_count = 0u;
+                    }
+                    else
+                    {
+                        fill = wf_pp_expand_raw_to_tile(eng, ltile->alt_kind, ltile->alt_data, raw_end, 0u, fill, fill, chunk_eof);
+                    }
+                }
+                else if (BUSTER_LIKELY(!eng->pp_deferred_macro && ltile->saw_macro == 0u && !eng->pp_pragma_pending))
+                {
+                    fill = ltile->count;
+                    eng->pp_deferred_pos = fill;
+                    ltile->dyn_line_count = 0u;
                 }
                 else
                 {
