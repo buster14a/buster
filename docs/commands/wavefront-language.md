@@ -29,6 +29,12 @@ words to tell whether two types match.
 - **Deeper pointers** (#6077): a word counts seven pointer levels, or four to a function. For one more it points to a struct
   number marked `BUSTER_WF_STRUCT_IS_POINTER`, which stands for the pointer behind it, and `wf_ty_fresh` gives that one's word. So
   take a pointer's word from `wf_ty_pointer_to` wherever the target can be a pointer: `wf_ty_ptr` has no number to give.
+- **`_Atomic` types** (#5754): the word keeps the qualifier where an access depends on it. A scalar has `BUSTER_WF_TY_ATOMIC`. A
+  pointer, struct, union, complex number or vector gets a struct number of its own, whose `vec_elem_ty` is the plain type's word:
+  the pointer's is marked `BUSTER_WF_STRUCT_STANDS_IN`, and `wf_ty_fresh` reads through it; the others have the same members, and the size and
+  alignment of `_Atomic` (3 bytes become 4). `wf_ty_unatomic` gives the plain word, which every value has. `eng->ptr_assign_cold`
+  says that the unit has such a type, so that others don't look. What the accesses compile to is in
+  [the code guide](wavefront-codegen.md#_atomic-objects-5754).
 - **A row belongs to its unit** or to the preamble that the unit shares, and 16,383 are the most. `buster-wf --test`
   (`wf_test_deep_rows`) fills the table and goes one past, which has to fail the compile. So does the function types' table
   (`wf_test_qualified_type_tables`).
@@ -397,6 +403,11 @@ the compile stops with exit 1, a `fatal error: wavefront compile failed` message
 | An array dimension | below 2^31 | `array dimension reaches 2^31` |
 | A function's frame below `%rbp` | below 2^31 - 16 bytes | `local frame reaches 2^31 bytes` |
 | `.bss`, `.tbss` | at most 2^32 - 16 bytes each | `.bss or .tbss passes 2^32 - 16 bytes` |
+| Array dimensions in a row, in one declarator | 8 | `a declarator with more than eight array dimensions in a row is not supported` |
+
+Every reader of a declarator adds a dimension with `wf_dim_add`, which refuses the ninth
+([#6078](https://github.com/buster14a/buster/issues/6078)). buster-opt's capture of signatures drops it: `-O0`'s reader refuses the
+prototype when something names it.
 
 C17 requires 65,535 bytes in an object. Before the checks, structs from 512 MiB and arrays from 2 GiB compiled with
 exit 0 to wrong sizes and offsets. The checks are `wf_checked_size`, `wf_array_dim`, `wf_frame_sub` and
