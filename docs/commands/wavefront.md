@@ -41,6 +41,10 @@ the build that the linker has, on AVX2, Arm, macOS and Windows, and writing code
 ([#6265](https://github.com/buster14a/buster/issues/6265)). They are designs; the engine runs on Linux x86-64 with AVX-512
 and writes code for x86-64 Linux only.
 
+[Whole builds in one process](../one-process-builds.md): Buster in Ninja's place under CMake, with an engine on each of its
+threads, and what an engine may keep between units ([#6702](https://github.com/buster14a/buster/issues/6702)). It is a
+design; today `buster-cc` compiles a batch on one thread and doesn't link.
+
 ## Guides
 
 Read the one for what you change; this file has what every change needs: the tools, the options, the build and the gates.
@@ -51,6 +55,7 @@ Read the one for what you change; this file has what every change needs: the too
 | [Compile speed](wavefront-throughput.md) | start-up, tiles, unity units, header records, the batch pool |
 | [Preprocessor](wavefront-preprocessor.md) | splices, directives, digraphs, predefined macros, headers, tokens in macros |
 | [Language](wavefront-language.md) | qualifiers, complex, binary128, attributes, pragmas, size limits |
+| [Constraints](wavefront-constraints.md) | what C forbids in an expression, and which function refuses it |
 | [Generated code](wavefront-codegen.md) | `-O0`: unwinding, alignment, `always_inline`, switches, inline assembly, vectors |
 | [Optimizer](wavefront-optimizer.md) | `buster-opt`: its code and encoder, the checks on B1 and B2, whole-program differentials |
 | [Per-function optimization experiment](wavefront-adaptive.md) | Compile time and generated program speed when selecting bodies for optimization and inlining |
@@ -153,6 +158,8 @@ the `-idirafter` directories, each kind in command-line order. The driver passes
 with `inc_quote_count`, `inc_isystem_count` and `inc_after_count`; `wf_pp_init_sys_dirs_cold` puts the system
 directories between `-isystem` and `-idirafter` and sets `inc_sys_start` at the first `-isystem` directory, so
 `-isystem` headers are system headers for `-MMD`. The VFS and preamble-pool keys include the three counts.
+A directory that is given twice is searched once, by device and inode and not by its spelling (#6574): where it comes
+first, or in its place among the `-isystem`, system and `-idirafter` directories if it is one of those.
 
 **Depfiles** (`wf_cli_write_depfile`): before a unit's object is published, `-MD`/`-MMD` write one make rule to `-MF`'s file or
 to the object's path with `.d` for its suffix. Its targets are the `-MT`/`-MQ` ones or the object (quoted as `-MQ`

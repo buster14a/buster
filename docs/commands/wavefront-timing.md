@@ -41,24 +41,30 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
     preprocessor and large changes. The first two take 42 s of the machine, all eight take six minutes.
 
   <a id="line"></a>**Waiting for a turn.** `--sweep`, `--linker` and `--build-times` stand in one line for the 9700X
-  (`src/buster/tools/dev/bench_line.c`), and only the first in it asks `exclusive.sh` for the machine:
+  (`src/buster/tools/dev/bench_line.c`). Each of them always has one request at `exclusive.sh`, and whoever's request is
+  granted does the hold of the one that is first in the line:
 
   - **The comparison with the least time left goes first.** So a sweep of a minute goes between two holds of a linker
     comparison of a hundred minutes. `run.log` says at each turn how long it waited and about how much is left.
   - **Every fourth turn goes to the one that joined the line first,** until that is finished. So the oldest always gets on, and each
     one is the oldest some day. Until then a long one can go for hours without a turn while shorter ones come.
-  - **`exclusive.sh` still grants the machine alone,** one hold at a time. CI and everything else ask there as before, and
-    have at most one of these holds in front of them, not one for each comparison.
-  - **A failed hold** pauses for 30 s, and others go meanwhile. A controller that ends, however that happens, keeps nobody, and one
-    that is stopped (`SIGSTOP`) while it waits is passed over after a minute.
-  - **A controller that is stopped during its turn keeps everybody.** If no comparison gets on although the machine is free, ask who
-    has the front: `lslocks -o PID,MODE,PATH | grep wf-line/front`. The one with `WRITE` has it, those with `WRITE*` wait. Look at that
-    process with `ps -o pid,stat,args -p PID`. If it's a `wf_bench ... run` in state `T`, end it, and the next one goes. Leave any
-    other alone. A hold of its that still runs ends by itself, since `exclusive.sh` has the machine's lock for it.
+  - **`exclusive.sh` still grants the machine alone,** one hold at a time and in the order of the requests. CI and everything else
+    ask there as before, and can have one hold of each comparison in front of them.
+  - **Who asked isn't who is timed.** `exclusive.sh` names the comparison whose request it was. The one that has the hold says so in its
+    own `run.log`, with the name of the one that asked. What `exclusive.sh` said to a request is in `line.log`.
+  - **A hold is its comparison's own, whoever asked:** it has its controller's environment, directory, CPUs, limits, priority and
+    output, and otherwise doesn't start, which is a failed hold. Whatever `exclusive.sh` sets for what it runs stays as it has set it:
+    today that is `BUSTER_9700X_HELD` alone.
+  - **A failed hold** pauses for 30 s, and others go meanwhile. A controller that ends or is stopped (`SIGSTOP`) keeps nobody. A
+    stopped one gets one more hold at most until it goes on.
+  - **A comparison that is finished ends at once.** Its last request stays at `exclusive.sh` and serves somebody else. So a
+    `wf_bench --line serve` whose comparison is over is no mistake. If its directory is gone by then, it serves nobody.
 
-  The line is `~/buster-fast-bench/.wf-line`, with a ticket for each controller and the lock `front`. Leave its files alone: a
-  dead controller's ticket is removed by the next one that looks. A `wf_bench` from before the line asks `exclusive.sh` by
-  itself, so merge `main` before you send a comparison.
+  The line is `~/buster-fast-bench/.wf-turns`, with a ticket for each controller and the count of the turns. A ticket has a command
+  that others run, so the directory belongs to one user (mode 0700), and `wf_bench` refuses any other. Leave its files alone: a
+  dead controller's ticket is removed by the next one that looks. A `wf_bench` from before the line asks `exclusive.sh` for
+  itself, and those of December 28, 2026 have a line of their own (`.wf-line`), of which only one asks at a time. That one place
+  is all they have, so merge `main` before you send a comparison.
 
   Leave `BUSTER_SWEEP_LOCK` unset on the 9700X. Any nonempty value selects trial mode, even a wrapper around
   `exclusive.sh`. A trial has a line beside its directory, which it shares with trials that have the same parent.
@@ -76,19 +82,21 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
   the tab-separated clock rows. The rest of the log can name other sessions.
 
   ```sh
-  awk -F '\t' '$1=="sweep-clock-v1" && NF==8' run.log >clocks.tsv
+  awk -F '\t' '$1=="sweep-clock-v2" && NF==8' run.log >clocks.tsv
   ```
 
-  The columns are `sweep-clock-v1`, manifest ID, `run.turn` (16 and 8 hex digits, turn zero for the controller),
+  The columns are `sweep-clock-v2`, manifest ID, `run.turn` (16 and 8 hex digits, turn zero for the controller),
   event, begin and end in `CLOCK_MONOTONIC_RAW` nanoseconds on this boot, index and status. A point repeats its
   time. Join on machine, boot, manifest and run, then turn. Keep a missing end or a mismatched key separate.
 
-  - `start`, `queue`, `admit` (the wait in the line for the first turn) and `end` cover the controller.
-    `request` to `return` covers the wrapper call. `pause` to `resume` is the time to the next turn: in the line, and
-    after a failed call the sleep before it.
-    `return` and `pause` carry the call's status. Three consecutive failures still stop the run.
-  - `entry` begins the inner command **after** the lock and any settling. Request to entry includes both
-    and process startup. A true lock wait needs an independent observation of blocking and acquisition.
+  - `start`, `queue`, `admit` and `end` cover the controller. `queue` and `admit` are the same moment.
+    `request` to `return` is from asking for a turn until the controller hears of the hold's end, so it includes the wait in the line.
+    `pause` to `resume` is the sleep after a failed hold, or nothing. In `sweep-clock-v1` the wait in the line was between
+    `queue` and `admit` and between `pause` and `resume`, and `request` to `return` was the call of `exclusive.sh` alone. So don't
+    compare the spans of the two.
+    `return` and `pause` carry the hold's status. Three consecutive failures still stop the run.
+  - `entry` begins the inner command **after** the lock and any settling. Request to entry includes both, the wait in
+    the line and process startup. A true lock wait needs an independent observation of blocking and acquisition.
     Never subtract the time printed for another holder.
   - `verify`, each `cell` and `held` reuse the holder's clocks and include status. Their rows are written
     after the hold timer stops. Cell indices start at zero in pad then corpus order, with the retest indices
