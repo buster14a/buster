@@ -23,11 +23,12 @@
 // writes the file. linker/convert.c converts the inputs first (ForeignLinkOptions.relink: undefined deferred,
 // IFUNCs carried), so the Link's canonical symbols and fixups are the resolution this writer renames into.
 
-// linker/write_impl.c's local test, restated (the pieces keep that one file-local): local binding, or hidden/internal.
+// Whether a symbol is local in the merged object: by its binding alone. A hidden or internal one, which an image's writer
+// also makes local (linker/write_impl.c), is still a global here, as GNU ld -r and lld -r keep it: the final link resolves it
+// by name, against the other objects' references, and may take another object's copy of its COMDAT group.
 static bool relink_symbol_is_local(uint8_t flags)
 {
-    const uint8_t visibility = flags & BUSTER_LINK_SYMBOL_VISIBILITY;
-    return (flags & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_LOCAL || visibility == BUSTER_LINK_SYMBOL_HIDDEN || visibility == BUSTER_LINK_SYMBOL_INTERNAL;
+    return (flags & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_LOCAL;
 }
 
 // -r --build-id's note (#5200), as the driver's LinkerOptions gives it: the style (0 the own hash, 1 sha1, 2 md5,
@@ -70,6 +71,8 @@ struct RelinkMerged
     uint32_t group_object;
     uint32_t group_signature;
     uint32_t group_flags;
+    // Whether a kept group lists the section's relocation section, which then has SHF_GROUP too.
+    bool rela_grouped;
 };
 
 typedef struct RelinkState RelinkState;
@@ -533,7 +536,8 @@ static void relink_place_all(RelinkState* state)
             const uint32_t member = group_input->group_sections[group_section->group->first + at];
             // A rela member names its target's generated rela section, which follows the target's own header.
             const Elf64_Shdr member_header = import_section_header(&group_input->elf, member);
-            const uint32_t base_member = member_header.sh_type == SHT_RELA || member_header.sh_type == SHT_REL ? member_header.sh_info : member;
+            const bool rela_member = member_header.sh_type == SHT_RELA || member_header.sh_type == SHT_REL;
+            const uint32_t base_member = rela_member ? member_header.sh_info : member;
             const uint32_t target = base_member < state->foreign->objects[group_section->group_object].elf.section_count
                                         ? state->section_merged[slot_base + base_member]
                                         : UINT32_MAX;
@@ -541,6 +545,7 @@ static void relink_place_all(RelinkState* state)
             if (target != UINT32_MAX)
             {
                 state->merged[target].flags |= SHF_GROUP;
+                state->merged[target].rela_grouped = state->merged[target].rela_grouped || rela_member;
             }
         }
     }
@@ -1468,7 +1473,7 @@ static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_relink_write(const ForeignL
                         headers[header_at] = (Elf64_Shdr){
                             .sh_name = name_offsets[header_at],
                             .sh_type = SHT_RELA,
-                            .sh_flags = SHF_INFO_LINK,
+                            .sh_flags = SHF_INFO_LINK | (section->rela_grouped ? SHF_GROUP : 0),
                             .sh_offset = cursor,
                             .sh_size = section->rela_count * sizeof(Elf64_Rela),
                             .sh_link = header_count - 3,
