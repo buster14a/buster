@@ -73,7 +73,7 @@ long sp_far_locals(int x)
     const const const const const const const const char const const unsigned b = (char)x;
     const const const const __attribute__((unused)) const const const const const short const unsigned c = (short)x;
     const const const const const const const const const Word const const d = (Word)x;
-    static const const const const const const const const _Thread_local const const int e = 12;
+    static volatile volatile volatile volatile volatile volatile volatile volatile _Thread_local volatile int e = 12;
     const long f = (long)(const const const const const const const const unsigned const const char)x;
     return (long)(a / 5u) + b / 3 + c / 3 + d / 3u + e + f + (long)sizeof(const const const const const const const long const const const long) +
            10 * (long)sizeof(const const const const const const const const const unsigned const const short);
