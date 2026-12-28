@@ -1122,3 +1122,76 @@ RAD medium loop had 4.377 M loads and 0.926 M stores but its instruction
 count went back up to 21.888 M. Both implementations matched the 1,593
 project objects and diagnostic streams. The first matched 16,384
 generated name and macro cases including 2,533 diagnosed inputs.
+
+## Cost of the in-register replies
+
+In `barge3` a group whose successful replies are all ordinary
+identifiers need not store the kind bytes. That extra decision raised
+the RAD loop's statically less frequent branch outcomes from 49,946 to
+88,415. In `barge4` use the empty high half of the 128-bit bucket vector
+widened to 256 bits for the four original source offsets. Blend offsets
+and replies in registers and store unconditionally in ordinary order.
+Every implementation matched the seven-project differential. The
+second and fourth versions also matched 20,480 generated inputs apiece,
+including 5,385 diagnosed inputs.
+
+Here are the reference-to-trial user cycle ratios from 36 fresh
+counter rounds (`barge-count`). No candidate won on all four sources.
+
+| Project | `harbor2` | `barge1` | `barge2` | `barge3` | `barge4` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| SQLite | 1.0085 | 1.0135 | 1.0139 | 1.0053 | 1.0125 |
+| RAD Debugger | 1.0185 | 1.0163 | 1.0190 | 1.0106 | 1.0201 |
+| radbin | 1.0110 | 1.0099 | 1.0097 | 1.0014 | 1.0101 |
+| lnk | 1.0096 | 1.0077 | 1.0085 | 0.9979 | 1.0077 |
+
+The greatest reduction in traced load and store instructions produces
+little gain even in the program doing the most of this work. Drop
+the conditional kind stores. Leave the address stream alone while
+testing structural representations.
+
+## Remove punctuation indexes and store just the cuts
+
+The token stream already says which lanes are commas and right
+parentheses. Its two depth columns describe nesting. The structure
+pass was also storing those two predicates as bitmaps and another
+bitmap for parentheses closing at depth zero. Each one occupied
+32 KiB plus padding per tile. The first experiment (`wake1`) derived
+semicolons and commas when queried. The statement machinery can hide
+a semicolon temporarily at a call that cannot return, so keep its
+stable bitmap while testing the other predicates.
+
+The second experiment (`wake2`) reads kinds and parenthesis depths at
+the query position. Select the first close with smaller inclusive
+depth. The formula holds for all starting positions and includes
+synthetic closing tokens in lazy prototypes. The third (`wake3`) also
+handles depth zero this way. In the file-scope declaration reader
+the 32 kinds already in a register can detect forbidden parameters
+and find the end in the same window. The upper bound on this form is
+31 tokens.
+
+In `wake4` filter separators in parallel by both depths. For a call,
+compress the selected offsets against a byte ramp and store groups of
+up to sixteen absolute delimiter positions. The left parenthesis is
+the initial delimiter. Argument *i* starts just after delimiter *i*
+and ends at delimiter *i+1*. The same sequence serves the two orders
+of argument traversal. A trailing comma suppresses the extra end
+entry. An opening bracket anywhere in the range still requires the
+ordinary subscript-aware scan, including when there appears to be
+an overflow before that bracket. Preserve the existing single-word
+rule on malformed input. No argument evaluation or ABI decisions move.
+
+| Cloud, M instructions | SQLite | RAD Debugger | RAD structure only |
+| --- | ---: | ---: | ---: |
+| `harbor2` | 102.796 | 461.232 | 11.055 |
+| `wake1` | 102.792 | 461.050 | 10.763 |
+| `wake2` | 102.757 | 460.597 | 10.957 |
+| `wake3` | 102.740 | 460.293 | 10.656 |
+| `wake4` | 102.736 | 460.084 | 10.462 |
+
+All four matched 1,593 objects and diagnostic streams. The last also
+matched 16,384 generated calls, including 7,247 diagnosed inputs.
+The cases cover varying token alignment, empty and oversized argument
+lists, nested calls, depth limits, compound literals, subscript commas,
+inline calls, strings and both kinds of call targets. These counts
+establish feasibility. The decision still needs elapsed time.
