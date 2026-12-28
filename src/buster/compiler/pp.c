@@ -10687,12 +10687,12 @@ static void wf_pp_empty_repeated_dirs_cold(WfEngine* eng)
     for (uint32_t d = 0u; d < eng->inc_dir_count; d += 1u)
     {
         unknown[d] = stat(eng->inc_dirs[d], &ids[d]) != 0;
-        uint32_t same = d < eng->inc_quote_count ? 0u : eng->inc_quote_count;
+        uint32_t same = unknown[d] ? d : d < eng->inc_quote_count ? 0u : eng->inc_quote_count;
         while (same < d && (unknown[same] || eng->inc_dir_empty[same] || ids[same].st_ino != ids[d].st_ino || ids[same].st_dev != ids[d].st_dev))
         {
             same += 1u;
         }
-        if (!unknown[d] && same < d)
+        if (same < d)
         {
             const uint32_t repeated = d >= eng->inc_sys_start && same < eng->inc_sys_start ? same : d;
             eng->inc_dir_empty[repeated] = true;
