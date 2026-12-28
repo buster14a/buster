@@ -565,7 +565,6 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                         eng->expr_io[0] = lv;
                         eng->expr_io[1] = (uint64_t)tok | ((uint64_t)target_reg << 8);
                         eng->expr_io[2] = rv;
-                        eng->expr_io[4] = p;
                         eng->mop_count = mc;
                         vtop = wf_expr_binop_io_cold(eng);
                         mc = eng->mop_count;
@@ -765,6 +764,10 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
 }
 #else
         eng->mop_count = mc;
+        if (BUSTER_UNLIKELY(eng->lane_checks != 0u))
+        {
+            wf_check_lanes_cold(eng, p);
+        }
         result = (WfExprOut){ .v = vtop, .next_p = p, .cc = (d_osp >> 12) & 15u };
     }
     return result;

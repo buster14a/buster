@@ -362,9 +362,10 @@ or in front of a later one of a list, it belongs to that declarator alone and ap
 | a floating value, for integer lanes | one of a lane's size, which clang converts |
 | the count of `v << s` | any integer; and `s << v` makes every lane of any integer `s` |
 
-- **A scalar that has to be a constant** is an immediate, or its tokens are read again (`wf_lane_takes_expression_cold`), since a floating
-  constant's value is only in the code by then. B1 leaves an expression that isn't an immediate to `-O0`'s copy of the reader, by
-  `unread`, and keeps its own code.
+- **A scalar that has to be a constant** is an immediate, or its tokens are read again (`wf_check_lanes_cold`), since a floating
+  constant's value is only in the code by then. The emitter leaves a mark, and `wf_eval_expr` checks its whole expression at its end if
+  there is one: any more use of the operator's place inside that walk costs its loop a register. B1 leaves an expression that isn't an
+  immediate to `-O0`'s copy of the reader, by `unread`, and keeps its own code. An operand of `sizeof` isn't checked for this.
 - **Without a cast** a vector becomes another of its size and nothing else, in an assignment, an initializer, an argument, a result and
   `?:` (`wf_record_value_invalid_cold`). clang also takes a scalar in `?:`, for every lane; gcc refuses it, and so do we.
 - **Refused, too:** `!v`, `v && w`, `~` of floating lanes, and a vector as a condition or in `switch`.

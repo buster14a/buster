@@ -9884,6 +9884,8 @@ static inline uint32_t wf_tok_level(uint8_t k)
     return k >= WF_TOK_BINOP_FIRST && k <= WF_TOK_BINOP_LAST ? (wf_op_lut32[k] >> 16) & 15u : 0u;
 }
 
+#define BUSTER_WF_ASSIGN_LEVEL 2u // wf_tok_level of the assignments, or less
+
 // Where the left operand of the binary operator at AT begins.
 BUSTER_WF_COLD
 static uint32_t wf_left_operand_cold(const uint8_t* kinds, uint32_t at)
@@ -9899,7 +9901,8 @@ static uint32_t wf_left_operand_cold(const uint8_t* kinds, uint32_t at)
         const bool closes = k == WF_TOK_RPAREN || k == WF_TOK_RBRACKET || k == WF_TOK_RBRACE;
         const bool separates = opens || k == WF_TOK_RBRACE || k == WF_TOK_SEMI || k == WF_TOK_COMMA || k == WF_TOK_COLON || k == WF_TOK_QUESTION ||
                                k == WF_TOK_KW_RETURN || k == WF_TOK_KW_CASE || k == WF_TOK_KW_ELSE || k == WF_TOK_KW_DO;
-        const bool weaker = wf_tok_level(k) != 0u && wf_tok_level(k) < level && p >= 2u && wf_tok_ends_value(kinds[p - 2u]);
+        // An assignment groups from the right, so in `a = b += c` its left operand ends at any other operator.
+        const bool weaker = wf_tok_level(k) != 0u && (wf_tok_level(k) < level || level <= BUSTER_WF_ASSIGN_LEVEL) && p >= 2u && wf_tok_ends_value(kinds[p - 2u]);
         more = depth != 0u || !(separates || weaker);
         depth += (closes ? 1u : 0u) - (opens && more ? 1u : 0u);
         p -= more ? 1u : 0u;
@@ -9908,25 +9911,29 @@ static uint32_t wf_left_operand_cold(const uint8_t* kinds, uint32_t at)
     return p;
 }
 
-// Where the right operand of the binary operator at AT ends, at LIMIT or before.
+// Where the right operand of the binary operator at AT ends, at LIMIT or before. An assignment's has the whole of a `?:`. A slice of tokens that
+// is lowered by itself ends at WF_TOK_EOF for that time. If that is one arm of such a `?:`, the operand ends behind LIMIT.
 BUSTER_WF_COLD
 static uint32_t wf_right_operand_cold(const uint8_t* kinds, uint32_t at, uint32_t limit)
 {
     const uint32_t level = wf_tok_level(kinds[at]);
+    const bool assigns = level <= BUSTER_WF_ASSIGN_LEVEL;
     uint32_t p = at + 1u;
+    uint32_t arms = 0u; // `?` whose `:` comes later
     bool more = p < limit;
     while (more)
     {
         const uint8_t k = kinds[p];
         const bool opens = k == WF_TOK_LPAREN || k == WF_TOK_LBRACKET || k == WF_TOK_LBRACE;
         const bool closes = k == WF_TOK_RPAREN || k == WF_TOK_RBRACKET || k == WF_TOK_RBRACE;
-        const bool separates = closes || k == WF_TOK_SEMI || k == WF_TOK_COMMA || k == WF_TOK_COLON || k == WF_TOK_QUESTION;
-        const bool weaker = level > 2u && wf_tok_level(k) != 0u && wf_tok_level(k) <= level && wf_tok_ends_value(kinds[p - 1u]);
+        const bool separates = closes || k == WF_TOK_SEMI || k == WF_TOK_EOF || (k == WF_TOK_COMMA && arms == 0u) || (k == WF_TOK_COLON && arms == 0u) || (k == WF_TOK_QUESTION && !assigns);
+        const bool weaker = !assigns && wf_tok_level(k) != 0u && wf_tok_level(k) <= level && wf_tok_ends_value(kinds[p - 1u]);
         more = !(separates || weaker);
+        arms += (more && k == WF_TOK_QUESTION ? 1u : 0u) - (more && k == WF_TOK_COLON ? 1u : 0u);
         p = !more ? p : opens ? wf_group_end(kinds, p, limit) : p + 1u;
         more = more && p < limit;
     }
-    return p;
+    return arms == 0u ? p : limit + 1u;
 }
 
 // Whether an expression [s, e) names an object or a function other than a builtin. One that doesn't has a constant value, whether the
@@ -9947,57 +9954,68 @@ static bool wf_names_object_cold(const WfEngine* eng, uint32_t s, uint32_t e)
     return names;
 }
 
-// How far back an operator's tokens are looked for, and among how many operators. Behind that a scalar passes for a constant.
+// How far back operators are looked for, and how many. Behind that a scalar passes for a constant.
 #define BUSTER_WF_LANE_TOKENS 4096u
-#define BUSTER_WF_LANE_OPERATORS 64u
+#define BUSTER_WF_LANE_OPERATORS 256u
 
-// Whether `a TOK b`, where a vector stands beside a scalar of type SCALAR in no object, may have that scalar: whether it is a constant that
-// the vector's lanes hold. TOK is the token, a compound assignment's too, and what wf_eval_expr has just read ends before expr_io[4].
-//
-// A floating constant's value and one of 64 bits are only in the code by now, so the tokens are read again. In `x * (v * (2.0 * v))` each `*`
-// may be the one that is being reduced, since all end here. Those that have been are right, and one that comes later is wrong if it
-// looks wrong now, so every one with such a scalar and a vector on their sides is checked.
+// Checks the operators of the full expression that wf_eval_expr has read up to END for a scalar beside a vector that has to be a constant which
+// the vector's lanes hold, and isn't. An emitter that meets such a scalar only marks it: a floating constant's value and one of 64 bits are
+// in the code by then, so the tokens are read again, and the walk has no register to spare for where they are. It comes here from its end,
+// if there is a mark. What isn't declared yet, in a statement expression, has no type here and is checked at the end of its own expression.
+// The other way round, the walk of a `?:`'s arm or of an argument ends inside of an operand of the operators around it. So the marks go only
+// where all operators from the statement's beginning on were read to their ends.
+static bool wf_expr_is_cast_close(WfEngine* eng, uint32_t cur_s, uint32_t rparen, const uint8_t* kinds);
 BUSTER_WF_PRESERVE_COLD
-static bool wf_lane_takes_expression_cold(WfEngine* eng, uint8_t tok, uint32_t scalar, bool vector_left)
+static void wf_check_lanes_cold(WfEngine* eng, uint32_t end)
 {
     const uint8_t* const kinds = eng->tile->kind;
-    const uint32_t end = (uint32_t)eng->expr_io[4] - 1u;
     const uint32_t first = end > BUSTER_WF_LANE_TOKENS ? end - BUSTER_WF_LANE_TOKENS : 1u;
+    const uint32_t limit = eng->fn_body_end > end ? eng->fn_body_end : end;
     bool takes = true;
     uint32_t operators = 0u;
     uint32_t braces = 0u; // of a compound literal or a statement expression, whose `}` was passed
     uint32_t at = end;
-    while (takes && operators < BUSTER_WF_LANE_OPERATORS && at > first && (braces != 0u || (kinds[at - 1u] != WF_TOK_SEMI && kinds[at - 1u] != WF_TOK_LBRACE)))
+    const uint64_t marked = eng->lane_checks; // the operators' tokens
+    _Static_assert(WF_TOK_BINOP_LAST < 64, "each has a bit");
+    bool whole = eng->stmt_expr == NULL;
+    bool begins = false; // the statement does, at AT
+    while (takes && !begins && operators < BUSTER_WF_LANE_OPERATORS && at > first && (braces != 0u || kinds[at - 1u] != WF_TOK_LBRACE))
     {
         at -= 1u;
-        braces += (kinds[at] == WF_TOK_RBRACE ? 1u : 0u) - (kinds[at] == WF_TOK_LBRACE ? 1u : 0u);
-        if (braces == 0u && kinds[at] == tok && wf_tok_ends_value(kinds[at - 1u]))
+        const uint8_t k = kinds[at];
+        braces += (k == WF_TOK_RBRACE ? 1u : 0u) - (k == WF_TOK_LBRACE ? 1u : 0u);
+        if (braces == 0u && k < 64u && (marked >> k & 1u) != 0u && wf_tok_ends_value(kinds[at - 1u]) && !(kinds[at - 1u] == WF_TOK_RPAREN && wf_expr_is_cast_close(eng, first, at - 1u, kinds)))
         {
             const uint32_t left = wf_left_operand_cold(kinds, at);
-            const uint32_t right = wf_right_operand_cold(kinds, at, end);
-            uint32_t behind = right;
-            while (behind < end && kinds[behind] == WF_TOK_RPAREN)
-            {
-                behind += 1u;
-            }
-            const uint32_t vector_s = vector_left ? left : at + 1u;
-            const uint32_t vector_e = vector_left ? at : right;
-            const uint32_t scalar_s = vector_left ? at + 1u : left;
-            const uint32_t scalar_e = vector_left ? right : at;
-            const bool ends_here = behind == end && vector_s < vector_e && scalar_s < scalar_e;
-            const uint32_t vector = ends_here ? wf_infer_expr_word_cold(eng, vector_s, vector_e) : 0u;
+            const uint32_t right = wf_right_operand_cold(kinds, at, limit);
+            const bool read = right <= end;
+            whole = whole && read;
+            const uint32_t left_ty = read && left < at ? wf_infer_expr_word_cold(eng, left, at) : 0u;
+            const uint32_t right_ty = read && at + 1u < right ? wf_infer_expr_word_cold(eng, at + 1u, right) : 0u;
+            const bool vector_left = wf_ty_is_vector(eng, left_ty);
+            const uint32_t scalar = vector_left ? right_ty : left_ty;
             operators += 1u;
-            if (wf_ty_is_vector(eng, vector) && wf_infer_expr_word_cold(eng, scalar_s, scalar_e) == scalar &&
-                wf_lane_fit_cold(eng, scalar, wf_vec_elem_ty(eng, vector)) == WF_LANE_CONSTANT)
+            if (read && left < at && at + 1u < right && vector_left != wf_ty_is_vector(eng, right_ty) &&
+                wf_lane_fit_cold(eng, scalar, wf_vec_elem_ty(eng, vector_left ? left_ty : right_ty)) == WF_LANE_CONSTANT)
             {
+                const uint32_t scalar_s = vector_left ? at + 1u : left;
+                const uint32_t scalar_e = vector_left ? right : at;
                 uint32_t next = scalar_s;
                 const WfConst c = wf_eval_const_expr_named_cold(eng, scalar_s, scalar_e, &next);
                 const bool known = wf_const_known(&c) && next == scalar_e && (c.kind == WF_CONST_INT || c.kind == WF_CONST_FLOAT);
-                takes = known ? wf_lane_holds_cold(eng, &c, wf_vec_elem_ty(eng, vector)) : !wf_names_object_cold(eng, scalar_s, scalar_e);
+                takes = known ? wf_lane_holds_cold(eng, &c, wf_vec_elem_ty(eng, vector_left ? left_ty : right_ty)) : !wf_names_object_cold(eng, scalar_s, scalar_e);
             }
         }
+        // Names are looked up as they are here, so a statement before this one, and a loop's head before its body, stay out. No value goes on
+        // behind a `}` with a name, a number or a keyword, and where an expression statement begins is known.
+        const bool behind_block = kinds[at - 1u] == WF_TOK_RBRACE && (k <= WF_TOK_FLOAT || k >= WF_TOK_KW_BASE);
+        begins = braces == 0u && (at == eng->stmt_p || kinds[at - 1u] == WF_TOK_SEMI || behind_block);
     }
-    return takes;
+    eng->lane_checks = whole && begins ? 0u : marked;
+    if (!takes)
+    {
+        wf_fail_cold(eng, BUSTER_WF_LANE_ERROR);
+    }
 }
 
 // `lhs OP rhs` with a vector on one side or both, whose types wf_arith takes. TOK is the operator's token, `+=` for `+` in an
@@ -10031,7 +10049,8 @@ static WfVal wf_emit_vec_checked_cold(WfEngine* eng, uint8_t tok, uint8_t op, Wf
         {
             // A constant of 16 bytes is in memory, as an object of that type is.
             const bool in_memory = wf_val_is_lval(v) && !wf_ty_is_ldouble(scalar) && !wf_ty_is_i128(scalar);
-            takes = !in_memory && wf_lane_takes_expression_cold(eng, tok, scalar, left);
+            takes = !in_memory;
+            eng->lane_checks |= takes ? UINT64_C(1) << tok : 0u; // wf_check_lanes_cold decides
         }
         if (!takes)
         {
@@ -28772,6 +28791,12 @@ static void wf_note_local_fn(WfEngine* eng, uint32_t id, uint32_t req)
     wf_note_decl_link(eng, id);
 }
 
+// Whether wf_read_declarator_attrs has something to read at a token of KIND.
+static inline bool wf_tok_is_declarator_attr(uint8_t kind)
+{
+    return kind == WF_TOK_KW_ATTRIBUTE || kind == WF_TOK_KW_ASM;
+}
+
 // The attributes and the asm label behind the declarator of VID, up to END, with what they make of its type in *type_io. Returns
 // where they end. The label names VID's symbol, unless LABEL takes it: a declaration without linkage keeps its label to
 // itself (#5903).
@@ -28779,7 +28804,7 @@ BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_read_declarator_attrs(WfEngine* eng, uint32_t p, uint32_t end, uint32_t vid, WfType* type_io, uint32_t* label)
 {
     const uint8_t* const kinds = eng->tile->kind;
-    while (p < end && (kinds[p] == WF_TOK_KW_ATTRIBUTE || kinds[p] == WF_TOK_KW_ASM))
+    while (p < end && wf_tok_is_declarator_attr(kinds[p]))
     {
         if (kinds[p] == WF_TOK_KW_ATTRIBUTE)
         {
@@ -28948,10 +28973,13 @@ static uint32_t wf_lower_local_decl_loop_cold(
             }
             const bool is_linked = is_extern || item_params != 0u || wf_ty_is_fn_type(dty);
             uint32_t label = 0u;
-            WfType with_attrs = wf_type_make(dty, dex);
-            p = wf_read_declarator_attrs(eng, p, stmt_semi, vid, &with_attrs, is_linked ? NULL : &label);
-            dty = with_attrs.word;
-            dex = with_attrs.code;
+            if (BUSTER_UNLIKELY(p < stmt_semi && wf_tok_is_declarator_attr(kinds[p])))
+            {
+                WfType with_attrs = wf_type_make(dty, dex);
+                p = wf_read_declarator_attrs(eng, p, stmt_semi, vid, &with_attrs, is_linked ? NULL : &label);
+                dty = with_attrs.word;
+                dex = with_attrs.code;
+            }
             if (vid != 0u && BUSTER_UNLIKELY(wf_ty_is_fn_type(dty)))
             {
                 // `F f;` (#5740) and `__typeof__(f) g;` (#6042) in a body declare a function, as `int f(char *);` below does.
@@ -29058,8 +29086,11 @@ static uint32_t wf_lower_local_decl_loop_cold(
                         }
                     }
                 }
-                WfType array = wf_type_make(wf_ty_void(), 0u); // which is no vector's lane either
-                p = wf_read_declarator_attrs(eng, p, stmt_semi, vid, &array, is_linked ? NULL : &label);
+                if (BUSTER_UNLIKELY(p < stmt_semi && wf_tok_is_declarator_attr(kinds[p])))
+                {
+                    WfType array = wf_type_make(wf_ty_void(), 0u); // which is no vector's lane either
+                    p = wf_read_declarator_attrs(eng, p, stmt_semi, vid, &array, is_linked ? NULL : &label);
+                }
                 const bool pre_unsized = (nd == 0u) && (dty & BUSTER_WF_TY_ARRAY) != 0u && wf_ty_arr_id(dty) != 0u &&
                                          eng->arr_info[wf_ty_arr_id(dty)].elem_count == 0u;
                 const bool unsized_init = ((unsized_arr && nd > 0u && dims[0] == 0u) || pre_unsized) &&

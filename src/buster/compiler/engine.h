@@ -3032,6 +3032,7 @@ struct WfEngine
     uint64_t expr_io[6];
     uint32_t expr_end;
     uint32_t expr_cond_false_lbl;
+    uint64_t lane_checks; // tokens of operators with a scalar beside a vector that may be no constant which its lanes hold (wf_check_lanes_cold)
     const uint8_t* tok_kind;
     const uint32_t* tok_data;
     uint32_t expr_outer_live;
