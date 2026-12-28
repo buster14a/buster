@@ -699,6 +699,13 @@ convert_int_to_pointer_assign|a value that is neither a pointer nor the constant
 convert_long_to_pointer_assign|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||void f(long x, char* y) { y = x; }
 convert_pointer_to_lane|a pointer converts to a number only with a cast||typedef int V4 __attribute__((vector_size(16))); V4 f(int* p) { V4 v = { 1, p }; return v; }
 convert_pointer_to_literal_lane|a pointer converts to a number only with a cast||typedef int V4 __attribute__((vector_size(16))); V4 f(int* p) { return (V4){ p }; }
+string_address_longer_array|a pointer converts to one of an incompatible type only with a cast||void f(void) { char (*b)[5] = &"abc"; (void)b; }
+string_address_to_pointer|a pointer converts to one of an incompatible type only with a cast||void f(void) { char* b = &"abc"; (void)b; }
+string_address_two_levels|a pointer converts to one of an incompatible type only with a cast||void f(char** b) { b = &("abc"); (void)b; }
+string_address_other_element|a pointer converts to one of an incompatible type only with a cast||void f(void) { unsigned char (*b)[4]; b = &"abc"; (void)b; }
+string_address_wide_element|a pointer converts to one of an incompatible type only with a cast||void f(void) { char (*b)[4] = &L"abc"; (void)b; }
+string_address_argument|a pointer converts to one of an incompatible type only with a cast||int g(char (*p)[4]); int f(void) { return g(&"abc" "d"); }
+string_address_returned|a pointer converts to one of an incompatible type only with a cast||char (*f(void))[5] { return &"abc"; }
 convert_pointer_to_pointer_assign|a pointer converts to one of an incompatible type only with a cast||void f(int* x, long* y) { y = x; }
 convert_two_levels_assign|a pointer converts to one of an incompatible type only with a cast||void f(int* x, int** y) { y = x; }
 convert_function_assign|a pointer converts to one of an incompatible type only with a cast||typedef void FN(int); void f(int* x, FN* y) { y = x; }
