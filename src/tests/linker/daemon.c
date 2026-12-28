@@ -78,8 +78,7 @@ extern char** environ;
 #define BUSTER_DAEMON_TEST_ENVIRONMENT 256
 // How long a process may take before the test kills it (a link, a run, the daemon after --stop), in milliseconds.
 #define BUSTER_DAEMON_TEST_TIMEOUT 120000
-// How long the daemon may take to listen on its socket, in nanoseconds; the test checks after 0.1 ms, then after each
-// pause twice as long as the last, up to 10 ms.
+// How long the daemon may take to answer a ping, in nanoseconds, including retries.
 #define BUSTER_DAEMON_TEST_START_TIMEOUT 30000000000LL
 // BUSTER_LD_MAGIC, the first word of a request and of its response, and an older version's.
 #define BUSTER_DAEMON_TEST_OLD_MAGIC (BUSTER_LD_MAGIC - (1u << 24)) // the version is its last byte
@@ -334,41 +333,88 @@ static bool daemon_test_link(DaemonTest* test, const DaemonTestProgram* program,
     return result;
 }
 
+static int64_t daemon_test_now(void)
+{
+    struct timespec now = { 0 };
+    return clock_gettime(CLOCK_MONOTONIC, &now) == 0 ? now.tv_sec * 1000000000LL + now.tv_nsec : -1;
+}
+
+// bind creates the socket before listen accepts clients. A link in that gap succeeds locally and leaves the
+// cache empty. Wait for a successful ping, with one deadline even if a listener never answers.
+static bool daemon_test_ready(DaemonTest* test, const posix_spawn_file_actions_t* actions, int64_t deadline)
+{
+    char* ping[] = { (char*)test->ld, "--ping", "--socket", test->socket, NULL };
+    struct stat st = { 0 };
+    pid_t child = 0;
+    long pause = 100000;
+    bool ready = false;
+    for (int64_t now = daemon_test_now(); !ready && now >= 0 && now < deadline; now = daemon_test_now())
+    {
+        if (child == 0 && stat(test->socket, &st) == 0 && S_ISSOCK(st.st_mode))
+        {
+            if (posix_spawn(&child, test->ld, actions, NULL, ping, environ) != 0)
+            {
+                child = 0;
+                break;
+            }
+        }
+        if (child > 0)
+        {
+            int status = 0;
+            const pid_t waited = waitpid(child, &status, WNOHANG);
+            if (waited == child)
+            {
+                child = 0;
+                ready = WIFEXITED(status) && WEXITSTATUS(status) == 0;
+            }
+            else if (waited < 0 && errno != EINTR)
+            {
+                child = 0;
+                break;
+            }
+        }
+        if (!ready)
+        {
+            const int64_t left = deadline - now;
+            const struct timespec interval = { .tv_nsec = left < pause ? left : pause };
+            nanosleep(&interval, NULL);
+            pause = pause < 5000000 ? pause * 2 : 10000000;
+        }
+    }
+    if (child > 0)
+    {
+        kill(child, SIGKILL);
+        daemon_test_wait(child);
+    }
+    return ready;
+}
+
 static bool daemon_test_start(DaemonTest* test, const char* entries)
 {
+    const int64_t start = daemon_test_now();
     unlink(test->socket);
     // By its name from the test's directory, which the daemon leaves for its clients' (#6312).
     char* arguments[] = { (char*)test->ld, "--daemon", "--socket", strrchr(test->socket, '/') + 1, entries != NULL ? "--entries" : NULL, (char*)entries, NULL };
     char log[BUSTER_DAEMON_TEST_PATH_BYTES + 16];
     snprintf(log, sizeof(log), "%s/daemon.log", test->directory);
     posix_spawn_file_actions_t actions;
-    bool result = posix_spawn_file_actions_init(&actions) == 0;
+    bool result = start >= 0 && posix_spawn_file_actions_init(&actions) == 0;
     if (result)
     {
         result = posix_spawn_file_actions_addopen(&actions, 1, log, O_WRONLY | O_CREAT | O_APPEND, 0644) == 0 &&
                  posix_spawn_file_actions_adddup2(&actions, 1, 2) == 0 && posix_spawn_file_actions_addchdir_np(&actions, test->directory) == 0 &&
                  posix_spawn(&test->daemon, test->ld, &actions, NULL, arguments, environ) == 0;
+        if (result && !daemon_test_ready(test, &actions, start + BUSTER_DAEMON_TEST_START_TIMEOUT))
+        {
+            kill(test->daemon, SIGKILL);
+            daemon_test_wait(test->daemon);
+            test->daemon = 0;
+            unlink(test->socket);
+            result = false;
+        }
         posix_spawn_file_actions_destroy(&actions);
     }
-    // bind creates the socket before listen accepts clients. A link in that gap succeeds locally and leaves the
-    // daemon's cache empty, so wait for the daemon to answer a request before the first link.
-    char* ping[] = { (char*)test->ld, "--ping", "--socket", test->socket, NULL };
-    struct stat st = { 0 };
-    long long waited = 0;
-    long pause = 100000;
-    bool listening = false;
-    while (result && !listening && waited < BUSTER_DAEMON_TEST_START_TIMEOUT)
-    {
-        listening = stat(test->socket, &st) == 0 && S_ISSOCK(st.st_mode) && daemon_test_spawn(test, ping, environ, NULL) == 0;
-        if (!listening)
-        {
-            const struct timespec interval = { .tv_sec = 0, .tv_nsec = pause };
-            nanosleep(&interval, NULL);
-            waited += pause;
-            pause = pause < 5000000 ? pause * 2 : 10000000;
-        }
-    }
-    return result && listening;
+    return result;
 }
 
 // Stops the daemon, or kills it when --stop fails: whether it exited with status 0 and removed its socket.
