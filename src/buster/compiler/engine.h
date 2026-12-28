@@ -2261,11 +2261,7 @@ struct WfTile
     uint16_t intern_int2_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
     uint16_t intern_int3_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
     uint16_t intern_int4p_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
-    union
-    {
-        __m256i intern_m_key[128] __attribute__((aligned(64)));
-        uint32_t intern_positions[BUSTER_WF_INTERN_BLK] __attribute__((aligned(64)));
-    };
+    __m256i intern_m_key[128] __attribute__((aligned(64)));
     uint32_t intern_batch_off[128] __attribute__((aligned(64)));
     uint32_t intern_l2_hash[128] __attribute__((aligned(64)));
     uint8_t intern_l2_j[128] __attribute__((aligned(64)));

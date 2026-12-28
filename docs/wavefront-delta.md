@@ -593,3 +593,64 @@ The scan gets more expensive for all tokens. On SQLite the change costs
 1,593 objects and diagnostic streams plus 12,288 generated identifier
 cases, including 2,759 diagnosed inputs. Check native counters before
 choosing any of these representations.
+
+A later alternative (`band7`) gathers locations only for 9–24 byte names,
+sixteen at a time, retaining a maximum of 64 between checks. It drops the
+RAD trace to 500.303 M instructions. Here are the hardware results for
+the same pin, 30 rounds. Larger ratios are better.
+
+| Representation | SQLite user cycles | RAD user cycles | RAD user instructions |
+| --- | ---: | ---: | ---: |
+| `band4` | 0.9949× | 0.9885× | 0.9998× |
+| `band5` | 0.9579× | 0.9840× | 1.0013× |
+| `band6` | 0.9956× | 0.9964× | 1.0031× |
+| `band7` | 0.9991× | 0.9952× | 1.0044× |
+
+Drop all four. Scattered loads can already run independently. Putting a
+new dependency in front of them or paying to produce a separate stream
+has a visible cost. The storage-only control for `heel9` also counsels
+against adoption. Over 14 more rounds, the single-cursor walker relative
+to the control managed 1.0008× on SQLite, 1.0012× on RAD and 0.9929×
+on c-testsuite. The earlier gains did not repeat.
+
+## Choose conversions and operations together
+
+A scalar expression rarely has enough independent operators for a vector.
+One binary operator can still have many **rules** evaluated in parallel.
+Use eight bits for simultaneous tests. Each left and right operand
+contributes a mask, and so does the incoming operation. A bit survives
+the intersection if and only if all three require the same exception.
+For example, widening needs special treatment when the left is 64 bits,
+the right is smaller and isn't a signed integer immediate, and the
+operation checks that direction. An assignment can ignore narrowing
+only for an unused result going to memory. Compare and arithmetic have
+different pointer rules.
+
+A 2 KiB table takes two storage bits, the three size and signedness bits
+and three pointer depth bits. Each word contains both masks, a mask
+against the original type, load opcode, promoted type, store width and
+immediate extension flag. A pointer to a floating type must ignore the
+floating bit, while an array must still fail the test. The complete
+types and register conflicts are available to the existing general
+reducer. A second 256-byte table adds the operation mask, native
+instruction and both condition codes. This representation also selects
+the flags passed directly into a following branch.
+
+| Variant | SQLite M instructions | RAD M instructions |
+| --- | ---: | ---: |
+| Pin | 105.560 | 502.484 |
+| Operand masks only (`weft1`) | 105.096 | 501.501 |
+| Also operation masks and flags (`weft2`) | 104.978 | 501.050 |
+| Merge assignment and arithmetic checks (`weft3`) | 106.146 | 504.136 |
+| Compress load, ALU and condition in one vector store (`weft4`) | 105.174 | 502.048 |
+| Reuse the operand masks for simple statements (`weft5`) | 105.294 | 501.454 |
+
+A separate enumeration checked the exception decisions and selected
+load, promoted types and width against the reference over 21,233,664
+cases. It covered all 128 low type codes, three storage forms and six
+examples of high type bits per operand under four policies. All
+matched. All five builds matched the seven projects. `weft2` also
+matched 24,576 generated source inputs varying the operand types,
+storage, operators and uses, including 12,904 diagnostic cases. The
+table is a prototype. Its size, key extraction and dependency length
+still need to earn their cost on the target processor.
