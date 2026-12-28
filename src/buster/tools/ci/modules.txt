@@ -120,7 +120,7 @@ module scan
 module intern      src/buster/compiler/intern.c
 module object
 module encode      src/buster/compiler/encode.c
-module pp          src/buster/compiler/pp.c
+module pp          src/buster/compiler/pp.c src/buster/compiler/demand.c
 module lex         src/buster/compiler/lex.c
 module constant    src/buster/compiler/constant.c
 module lower       src/buster/compiler/lower.c src/buster/compiler/lower_c17.c \
@@ -204,7 +204,7 @@ moves pp           src/buster/compiler/engine.h wf_hdr_* wf_ino_hash wf_vfs_* wf
                    BUSTER_WF_VFS_* BUSTER_WF_CUR_DIR_* BUSTER_WF_CF_* WfPpTmpl WfPlanDep BUSTER_WF_TMPL_* BUSTER_WF_BC_* wf_bc_make \
                    WfHdrCacheEntry WfHdrIncPoint WfHdrDep WfHdrSym WfHdrMacEff WfHdrGuardEff WfHdrI64Lit WfHdrF64Lit WfHdrVariant WfHdrInoSlot \
                    WfHdrRecorder WfHdrReplayPool BUSTER_WF_HR_* WfCondItem WfCondGuard WfCondHeader WfBatchTok WfBatchDep \
-                   WfBatchParsedMac WfBatchTmpl WfBaked*
+                   WfBatchParsedMac WfBatchTmpl WfBakedRun WfBakedDepWord WfBakedValSeg WfBakedMacSeg
 moves lex          src/buster/compiler/engine.h WfRawBytes
 moves lower        src/buster/compiler/engine.h wf_note_noreturn wf_val_* BUSTER_WF_VAL_* wf_bind_local_* wf_bind_f* wf_bind_is_* wf_bind_sym_kind \
                    wf_bind_enum_* wf_bind_retyped BUSTER_WF_FUNC_* wf_ctrl_* BUSTER_WF_CTRL_* WfStmtExprScope WfOffsetofIndex \
@@ -270,9 +270,10 @@ moves lower        src/buster/compiler/unit.c wf_grow_lazy_* wf_grow_inl_cold
 moves cxx_text     src/buster/compiler/cxx/state.h WfEngine cxx_*
 moves engine       src/buster/compiler/unit.c wf_grow_alloc_cold
 moves engine       src/buster/compiler/pp.c WfPpExpFrame
+moves engine       src/buster/compiler/demand.c WfDemand WfDm* BUSTER_WF_DM_*
 moves engine       src/buster/compiler/lower_always_inline.c WfAlwaysInline WfAlwaysInlineFn BUSTER_WF_AI_MAX_*
 moves unit         src/buster/compiler/intern.c wf_seed_keywords
-moves preamble     src/buster/compiler/unit.c wf_pre_* WfPre* BUSTER_WF_PRE_* wf_engine_reset_sticky_cold wf_compile_unit_pooled* wf_batch_* WfBatch*
+moves preamble     src/buster/compiler/unit.c wf_pre_* WfPre* BUSTER_WF_PRE_* wf_engine_reset_sticky_cold wf_compile_unit_pooled* wf_compile_unit_batch* wf_batch_* WfBatch*
 moves unit         src/buster/compiler/unit.c wf_batch_load_source_cold
 moves trace        src/buster/compiler/unit.c wf_census_* wf_rec_* wf_cfg_* WfCfg* wf_perf_switch_cold
 

@@ -286,6 +286,33 @@ most of what they declare is never used. But they spell few phrases: musl's 1,33
   extras, symbol and waiting parameters; `wf_test_attr_memo_renumbered` has a warm reset that gives a remembered list's
   identifiers to other names. A new form of declaration belongs in the first one's text.
 
+## Headers on demand (#4961, prototype)
+
+In a multi-input run of `buster-cc`, a header's text is read in full once, with everything that `main` checks and says about it. After
+that its declarations and macros stay in the process, and a later unit only switches the header on (`compiler/demand.c`; the walk is in
+`compiler/pp.c`). It replaces the preamble pool below and keeps the units' order.
+
+- **What waits.** A recorded segment (a stretch of a header between two `#include` points, see "Header replay variants" below) is split
+  into *items*: one declaration or definition at file scope each. Items are indexed by the names that they declare. Its macros are kept
+  as bits by identifier: whether a name is a macro is always exact, and its definition is filled in at the first question
+  (`wf_mid_of`, `wf_mac_hash_of`). Every reader of `macro_of_ident` goes through those two.
+- **What a unit takes.** Before a tile is lowered, `wf_dm_fill_cold` scans its tokens, follows the names that some active item declares,
+  and those that these items mention, and inserts the items at the places where the header had them. The lowering sees the same tokens as
+  before without the declarations that nothing names, so the objects are the same bytes.
+- **What can't wait** is taken in full, as a replay did before: a segment with an item that ends outside it, a `#pragma`, a declaration
+  whose types are not all known where it stands, or an attribute that acts without a mention. That is what `main` diagnoses in a
+  declaration that nothing uses, so the messages stay too.
+- **The walk** runs a header's recording as a small program: test a segment's needs, set its macros' bits, mark it active, go into an
+  `#include` or skip one whose guard is defined. A conditional header (musl's `alltypes.h`) is one mask operation. A step that can't be
+  taken hands over to the ordinary include code at that line.
+- **Kept includes.** The state after one of the unit's own `#include` lines depends only on the state before it, which a hash over its
+  own macro lines and headers numbers. The second walk from one state is kept as one merged effect (`WfDmEdge`).
+- **Falls back** to a normal compile of the unit when that finds an error, so messages are those of a normal compile; with depfiles
+  (`-MD` and the like), a manifest, one input or `--preamble-stats` the mode is off. A full table makes its segments replay in full.
+- **Flags**: `--no-demand`, and `--demand-stats` for its counts.
+- **One known difference**: a unit of more than one tile (49,152 tokens) whose second tile is the first to name a header's function has
+  that symbol later in its string table (musl's `iconv.o`).
+
 ## Batch preamble pool (#4961 M2.6c)
 
 In a multi-input run, a unit's leading block of `#include` lines is compiled once and its state is

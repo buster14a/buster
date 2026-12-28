@@ -1,6 +1,7 @@
 // Cold (fresh process) compile timing of one corpus by several arms, interleaved ABBA, pinned to one CPU.
 //   xcold ARGDIR CORPUS OUTROOT ROUNDS CPU MODE(batch|each) BIN...
-// Prints per arm: min and median wall, median user+sys, minor faults and max RSS, and the median ratio to arm 0.
+// Prints per arm: min and median wall, median user+sys, minor faults and max RSS, and the median ratio to arm 0 with its 95% interval
+// (bootstrap over the ABBA rounds). WF_RAW=FILE appends every sample: corpus, mode, round, arm, wall ms.
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -26,6 +27,14 @@ static List load(const char* d, const char* c, const char* e) {
 static uint64_t now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC_RAW, &t); return t.tv_sec * 1000000000ull + t.tv_nsec; }
 static int cmp(const void* a, const void* b) { double x = *(double*)a, y = *(double*)b; return (x > y) - (x < y); }
 static double med(double* v, int n) { double* w = malloc(n * sizeof *w); memcpy(w, v, n * sizeof *w); qsort(w, n, sizeof *w, cmp); double r = n & 1 ? w[n / 2] : 0.5 * (w[n / 2 - 1] + w[n / 2]); free(w); return r; }
+static uint64_t rng = 0x9e3779b97f4a7c15ull;
+static uint32_t rnd(uint32_t n) { rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17; return (uint32_t)((rng >> 32) * n >> 32); }
+// The middle 95% of the medians of resampled rounds; a round is two neighbouring samples.
+static void interval(double* q, int n, double* lo, double* hi) {
+    enum { B = 4000 }; static double m[B]; double* w = malloc(n * sizeof *w);
+    for (int b = 0; b < B; b++) { for (int i = 0; i + 1 < n; i += 2) { uint32_t r = rnd(n / 2) * 2; w[i] = q[r]; w[i + 1] = q[r + 1]; } m[b] = med(w, n); }
+    qsort(m, B, sizeof *m, cmp); *lo = m[B / 40]; *hi = m[B - 1 - B / 40]; free(w);
+}
 static double mn(double* v, int n) { double r = v[0]; for (int i = 1; i < n; i++) if (v[i] < r) r = v[i]; return r; }
 int main(int c, char** a) {
     if (c < 8) return 2;
@@ -51,7 +60,10 @@ int main(int c, char** a) {
     }
     int n = rounds * 2; for (int i = 0; i < arms; i++) {
         double* q = malloc(n * 8); for (int r = 0; r < n; r++) q[r] = w[i][r] / w[0][r];
-        printf("%-9s arm%d min %8.3f med %8.3f ms  user %7.2f sys %6.2f  faults %7.0f rss %6.0f KiB  ratio %.4f (min/min %.4f)  %s\n", corpus, i, mn(w[i], n), med(w[i], n), med(u[i], n), med(k[i], n), med(mf[i], n), rss[i], med(q, n), mn(w[i], n) / mn(w[0], n), a[7 + i]);
+        double lo, hi; interval(q, n, &lo, &hi);
+        printf("%-9s arm%d min %8.3f med %8.3f ms  user %7.2f sys %6.2f  faults %7.0f rss %6.0f KiB  ratio %.4f [%.4f, %.4f] (min/min %.4f)  %s\n", corpus, i, mn(w[i], n), med(w[i], n), med(u[i], n), med(k[i], n), med(mf[i], n), rss[i], med(q, n), lo, hi, mn(w[i], n) / mn(w[0], n), a[7 + i]);
     }
+    FILE* raw = getenv("WF_RAW") ? fopen(getenv("WF_RAW"), "a") : NULL;
+    if (raw) { for (int r = 0; r < n; r++) for (int i = 0; i < arms; i++) fprintf(raw, "%s %s %d %d %.6f\n", corpus, a[6], r, i, w[i][r]); fclose(raw); }
     return 0;
 }
