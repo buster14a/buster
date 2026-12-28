@@ -18,6 +18,50 @@ enum WfSpmdCalls
 
 static bool wf_spmd_known_call(const WfEngine* eng, uint32_t id);
 
+// Member names, tags and labels have their own namespaces. In
+// particular, the i in p->i cannot refer to an induction variable i.
+static bool wf_spmd_label(const uint8_t* k, uint32_t i)
+{
+    bool label = false;
+    if (k[i] == WF_TOK_IDENT && k[i + 1u] == WF_TOK_COLON)
+    {
+        const uint8_t t = k[i - 1u];
+        label = t == WF_TOK_LBRACE || t == WF_TOK_RBRACE || t == WF_TOK_SEMI || t == WF_TOK_KW_ELSE ||
+                t == WF_TOK_KW_DO;
+        if (t == WF_TOK_COLON)
+        {
+            // A colon can also be the middle of a conditional expression.
+            uint32_t p = i - 1u;
+            while (p > 1u && k[p] != WF_TOK_LBRACE && k[p] != WF_TOK_SEMI && k[p] != WF_TOK_QUESTION)
+            {
+                p -= 1u;
+            }
+            label = k[p] != WF_TOK_QUESTION;
+        }
+        if (t == WF_TOK_RPAREN)
+        {
+            const uint32_t open = wf_group_start(k, i - 1u);
+            const uint8_t before = open > 0u ? k[open - 1u] : 0u;
+            label = before == WF_TOK_KW_IF || before == WF_TOK_KW_WHILE || before == WF_TOK_KW_FOR || before == WF_TOK_KW_SWITCH;
+        }
+    }
+    return label;
+}
+
+static bool wf_spmd_ident(const uint8_t* k, uint32_t i)
+{
+    const uint8_t prev = k[i - 1u];
+    return k[i] == WF_TOK_IDENT && prev != WF_TOK_DOT && prev != WF_TOK_ARROW && prev != WF_TOK_KW_GOTO &&
+           prev != WF_TOK_KW_STRUCT && prev != WF_TOK_KW_UNION && prev != WF_TOK_KW_ENUM && !wf_spmd_label(k, i);
+}
+
+// The ordinary reader checks these operands for type errors. Their
+// assignments and calls do not execute in the region.
+static bool wf_spmd_unevaluated(const uint8_t* k, uint32_t i, uint32_t end)
+{
+    return (k[i] == WF_TOK_KW_SIZEOF || k[i] == WF_TOK_KW_ALIGNOF) && i + 1u < end && k[i + 1u] == WF_TOK_LPAREN;
+}
+
 // Qualifiers on a pointer's target, including ones hidden behind typedefs,
 // are known on the draft accesses. Check before B1's refusal can send a
 // region down the serial path, even at -O0.
@@ -228,22 +272,85 @@ static bool wf_spmd_known_call(const WfEngine* eng, uint32_t id)
 // The same place can be written as p[i], (p)[i] or *(p + i).
 // Keep the full lvalue for the update and the subscript for conflict checks.
 // A dereference without an offset and a direct member have subscript zero.
+// Compare the entire path to the selected subobject. Leave one subscript
+// for the affine check. The others must be fixed, and their positions must
+// agree. In particular a[i].x, a[i].y and a[0].x[i] are distinct.
+typedef struct WfSpmdPart WfSpmdPart;
+struct WfSpmdPart
+{
+    const WfSpmdPart* prev;
+    int64_t fixed;
+    uint32_t member;
+    bool selected;
+};
+
+static bool wf_spmd_same_part(const WfSpmdPart* a, const WfSpmdPart* b)
+{
+    while (a != b && a != NULL && b != NULL && a->member == b->member && a->fixed == b->fixed && a->selected == b->selected)
+    {
+        a = a->prev;
+        b = b->prev;
+    }
+    return a == b;
+}
+
 typedef struct WfSpmdPlace WfSpmdPlace;
 struct WfSpmdPlace
 {
     WfSpmdUse use;
+    const WfSpmdPart* part;
     uint32_t first;
     uint32_t end;
-    uint32_t member;
     bool memory;
+    bool unknown;
 };
 
-static WfSpmdPlace wf_spmd_place(const WfEngine* eng, uint32_t i, uint32_t end)
+// Append a field or an array dimension. Store fixed indices in the
+// path and keep the one varying index separate for the affine check.
+static void wf_spmd_part(WfEngine* eng, const WfSpmdLoop* loop, WfSpmdPlace* place,
+                         uint32_t member, uint32_t first, uint32_t end, int64_t add)
+{
+    WfSpmdPart* const part = wf_grow_alloc_cold(eng, sizeof(*part));
+    if (part == NULL)
+    {
+        wf_spmd_error(eng, loop, 0u, "no room for subobjects");
+        place->unknown = true;
+    }
+    else
+    {
+        *part = (WfSpmdPart){ .prev = place->part, .member = member };
+        if (member == 0u)
+        {
+            int64_t index = 0;
+            if (first == end || wf_try_const_expr_cold(eng, first, end, &index))
+            {
+                part->fixed = (int64_t)((uint64_t)add + (uint64_t)index);
+            }
+            else
+            {
+                // Swap in a varying inner index only if the outer one is fixed.
+                part->selected = true;
+                if (place->first != place->end && !wf_try_const_expr_cold(eng, place->first, place->end, &part->fixed))
+                {
+                    place->unknown = true;
+                }
+                place->first = first;
+                place->end = end;
+            }
+        }
+        place->part = part;
+    }
+}
+
+// A null loop asks only whether the parameter itself is assigned.
+static WfSpmdPlace wf_spmd_place(WfEngine* eng, const WfSpmdLoop* loop, uint32_t i, uint32_t end)
 {
     const uint8_t* const k = eng->tok_kind;
     const WfSpmdUse name = wf_spmd_use(k, i, i + 1u);
     const uint32_t a = name.first;
     const uint32_t b = name.after;
+    const uint32_t ty = wf_val_type(eng->binds[eng->tok_data[i]]);
+    const bool pointer = (ty & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) != 0u;
     WfSpmdPlace place = { .use = name, .memory = true };
     if (b < end && k[b] == WF_TOK_LBRACKET)
     {
@@ -252,25 +359,44 @@ static WfSpmdPlace wf_spmd_place(const WfEngine* eng, uint32_t i, uint32_t end)
         place.first = b + 1u;
         place.end = after - 1u;
     }
-    else if (b + 1u < end && (k[b] == WF_TOK_ARROW || k[b] == WF_TOK_DOT) && k[b + 1u] == WF_TOK_IDENT)
-    {
-        place.use = wf_spmd_use(k, a, b + 2u);
-        place.member = eng->tok_data[b + 1u];
-    }
-    else if (a > 2u && k[a - 2u] == WF_TOK_STAR && k[a - 1u] == WF_TOK_LPAREN && b < end && k[b] == WF_TOK_PLUS)
+    else if (pointer && a > 2u && k[a - 2u] == WF_TOK_STAR && k[a - 1u] == WF_TOK_LPAREN && b < end && k[b] == WF_TOK_PLUS)
     {
         const uint32_t after = wf_group_end(k, a - 1u, end);
         place.use = wf_spmd_use(k, a - 2u, after);
         place.first = b + 1u;
         place.end = after - 1u;
     }
-    else if (a > 1u && k[a - 1u] == WF_TOK_STAR && !name.suffix)
+    else if (pointer && a > 1u && k[a - 1u] == WF_TOK_PLUS && b < end && k[b] == WF_TOK_RPAREN)
+    {
+        const uint32_t open = wf_group_start(k, b);
+        place.memory = open > 1u && k[open - 1u] == WF_TOK_STAR;
+        if (place.memory)
+        {
+            place.use = wf_spmd_use(k, open - 1u, b + 1u);
+            place.first = open + 1u;
+            place.end = a - 1u;
+        }
+    }
+    else if (a > 1u && k[a - 1u] == WF_TOK_STAR && !name.suffix &&
+             (pointer || wf_bind_sym_kind(eng->binds[eng->tok_data[i]]) == WF_SYM_FUNC))
     {
         place.use = wf_spmd_use(k, a - 1u, b);
     }
     else
     {
-        place.memory = false;
+        place.memory = b < end && (k[b] == WF_TOK_DOT || k[b] == WF_TOK_ARROW);
+    }
+    while (place.memory && loop != NULL && place.use.after < end)
+    {
+        const uint32_t p = place.use.after;
+        const bool member = (k[p] == WF_TOK_DOT || k[p] == WF_TOK_ARROW) && p + 1u < end && k[p + 1u] == WF_TOK_IDENT;
+        if (!member && k[p] != WF_TOK_LBRACKET)
+        {
+            break;
+        }
+        const uint32_t after = member ? p + 2u : wf_group_end(k, p, end);
+        wf_spmd_part(eng, loop, &place, member ? eng->tok_data[p + 1u] : 0u, p + 1u, after - 1u, 0);
+        place.use = wf_spmd_use(k, place.use.first, after);
     }
     return place;
 }
@@ -337,11 +463,16 @@ static void wf_spmd_header(WfB1FnCtx* fc, WfSpmdLoop* loop, uint32_t init, uint3
     const bool up = (k[cmp] <= WF_TOK_LE) == left;
     for (uint32_t i = left ? cmp + 1u : first; i < (left ? end : cmp) && !eng->failed; i += 1u)
     {
-        if (wf_spmd_assign(k[i]) || (k[i] == WF_TOK_IDENT && d[i] == id))
+        if (wf_spmd_unevaluated(k, i, left ? end : cmp))
+        {
+            i = wf_group_end(k, i + 1u, left ? end : cmp) - 1u;
+            continue;
+        }
+        if (wf_spmd_assign(k[i]) || (wf_spmd_ident(k, i) && d[i] == id))
         {
             wf_spmd_error(eng, loop, id, "the bound must be invariant");
         }
-        if (k[i] == WF_TOK_IDENT)
+        if (wf_spmd_ident(k, i))
         {
             if (k[wf_spmd_use(k, i, i + 1u).after] == WF_TOK_LPAREN &&
                 wf_bind_sym_kind(eng->binds[d[i]]) == WF_SYM_FUNC && !wf_spmd_known_call(eng, d[i]))
@@ -390,7 +521,7 @@ struct WfSpmdAccess
     WfSpmdAccess* next;
     uint32_t id;
     uint32_t base;
-    uint32_t member;
+    const WfSpmdPart* part;
     uint32_t sub;
     int64_t offset;
     bool write;
@@ -430,13 +561,13 @@ static uint32_t wf_spmd_param(const WfSpmdBody* body, uint32_t id)
     // Substituting its original argument in that case is unsound.
     if (number != 0u)
     {
-        const WfEngine* const eng = body->fc->eng;
+        WfEngine* const eng = body->fc->eng;
         const uint8_t* const k = eng->tok_kind;
         for (uint32_t i = 1u; i < body->loop->end; i += 1u)
         {
-            if (k[i] == WF_TOK_IDENT && eng->tok_data[i] == id && body->loop->bindings[i] == 0u)
+            if (wf_spmd_ident(k, i) && eng->tok_data[i] == id && body->loop->bindings[i] == 0u)
             {
-                const WfSpmdPlace at = wf_spmd_place(eng, i, body->loop->end);
+                const WfSpmdPlace at = wf_spmd_place(eng, NULL, i, body->loop->end);
                 if (!at.memory && (at.use.op != 0u || wf_spmd_address(body->fc, at.use.first)))
                 {
                     number = UINT32_MAX;
@@ -481,14 +612,17 @@ static void wf_spmd_bound(WfSpmdBody* body, const WfSpmdAccess* dst, int64_t ele
     const uint8_t* const k = eng->tok_kind;
     for (uint32_t i = body->cond_first; i < body->cond_end && !eng->failed; i += 1u)
     {
-        if (k[i] == WF_TOK_IDENT && eng->tok_data[i] == dst->id && k[i - 1u] != WF_TOK_DOT &&
-            k[i - 1u] != WF_TOK_ARROW && wf_spmd_base(body, dst->id) == dst->base)
+        if (wf_spmd_unevaluated(k, i, body->cond_end))
         {
-            const WfSpmdPlace src = wf_spmd_place(eng, i, body->cond_end);
+            i = wf_group_end(k, i + 1u, body->cond_end) - 1u;
+        }
+        else if (wf_spmd_ident(k, i) && eng->tok_data[i] == dst->id && wf_spmd_base(body, dst->id) == dst->base)
+        {
+            const WfSpmdPlace src = wf_spmd_place(eng, body->loop, i, body->cond_end);
             const uint32_t ty = wf_val_type(eng->binds[dst->id]);
             int64_t offset = 0;
             const bool fixed = src.first == src.end || wf_try_const_expr_cold(eng, src.first, src.end, &offset);
-            if (direct || (src.member == dst->member && fixed && offset == element &&
+            if (direct || (!src.unknown && wf_spmd_same_part(src.part, dst->part) && fixed && offset == element &&
                            (src.memory || (ty & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == 0u)))
             {
                 wf_spmd_error(eng, body->loop, dst->id, "the body assigns an object used by the bound");
@@ -524,7 +658,7 @@ static void wf_spmd_access(WfSpmdBody* body, WfSpmdAccess access, uint32_t s, ui
     {
         for (uint32_t j = s; j < e; j += 1u)
         {
-            if (k[j] == WF_TOK_IDENT && loop->bindings[j] == 0u && wf_spmd_param(body, d[j]) != 0u)
+            if (wf_spmd_ident(k, j) && loop->bindings[j] == 0u && wf_spmd_param(body, d[j]) != 0u)
             {
                 index = d[j];
                 break;
@@ -570,7 +704,7 @@ static void wf_spmd_access(WfSpmdBody* body, WfSpmdAccess access, uint32_t s, ui
             bool seen = false;
             for (const WfSpmdAccess* a = body->accesses; a != NULL && !seen; a = a->next)
             {
-                seen = a->id == id && a->base == base && a->member == access.member && a->sub == sub &&
+                seen = a->id == id && a->base == base && wf_spmd_same_part(a->part, access.part) && a->sub == sub &&
                        a->offset == offset && a->write == write && a->guarded == guarded;
             }
             if (!seen && base != UINT32_MAX && sub != UINT32_MAX)
@@ -587,7 +721,8 @@ static void wf_spmd_access(WfSpmdBody* body, WfSpmdAccess access, uint32_t s, ui
         for (const WfSpmdAccess* a = body->accesses; a != NULL; a = a->next)
         {
             const uint64_t dist = off >= a->offset ? (uint64_t)off - (uint64_t)a->offset : (uint64_t)a->offset - (uint64_t)off;
-            if (id == a->id && base == a->base && (write || a->write) && dist != 0u && stride != 0u && dist % stride == 0u)
+            if (id == a->id && base == a->base && (write || a->write) && dist != 0u && stride != 0u &&
+                wf_spmd_same_part(a->part, access.part) && dist % stride == 0u)
             {
                 if (!guarded && !a->guarded)
                 {
@@ -610,7 +745,7 @@ static void wf_spmd_access(WfSpmdBody* body, WfSpmdAccess access, uint32_t s, ui
         bool shared = s < e;
         for (uint32_t j = s; j < e; j += 1u)
         {
-            if ((k[j] == WF_TOK_IDENT && (loop->bindings[j] >= loop->body || d[j] == loop->index ||
+            if ((wf_spmd_ident(k, j) && (loop->bindings[j] >= loop->body || d[j] == loop->index ||
                                           (fc->mc->loc_fast[d[j]].aux & BUSTER_WF_B1_LOC_HAS_VAR) == 0u)) ||
                 k[j] == WF_TOK_LBRACKET || wf_spmd_assign(k[j]))
             {
@@ -700,8 +835,9 @@ static uint32_t wf_spmd_pointer_name(const WfSpmdBody* body, uint32_t p, uint32_
 }
 
 static uint32_t wf_spmd_pointer(const WfSpmdBody* body, uint32_t open, uint32_t number,
-                                uint32_t* sub, uint32_t* end, int64_t* add)
+                                uint32_t* sub, uint32_t* end, WfSpmdAccess* access)
 {
+    int64_t* const add = &access->offset;
     WfEngine* const eng = body->fc->eng;
     const uint8_t* const k = eng->tok_kind;
     uint32_t p, e;
@@ -719,7 +855,33 @@ static uint32_t wf_spmd_pointer(const WfSpmdBody* body, uint32_t open, uint32_t 
         }
     }
     uint32_t after = p < e ? wf_group_end(k, p, e) : e;
-    uint32_t id = wf_spmd_pointer_name(body, p, after, address);
+    uint32_t id = wf_spmd_pointer_name(body, p, after, address || (after < e && k[after] == WF_TOK_DOT));
+    WfSpmdPlace array = { 0 };
+    if (!address && id != 0u && after < e && access->part == NULL &&
+        (k[after] == WF_TOK_DOT || k[after] == WF_TOK_ARROW || k[after] == WF_TOK_LBRACKET))
+    {
+        uint32_t name = p;
+        uint32_t to = after;
+        wf_spmd_peel(k, &name, &to);
+        array = wf_spmd_place(eng, body->loop, name, e);
+        after = array.use.after;
+    }
+    // Passing the address of a field to a helper that dereferences
+    // its argument transfers the entire selection to the caller.
+    if (address && id != 0u && after < e && access->part == NULL && *sub == *end && *add == 0)
+    {
+        uint32_t name = p;
+        uint32_t to = after;
+        wf_spmd_peel(k, &name, &to);
+        const WfSpmdPlace place = wf_spmd_place(eng, body->loop, name, e);
+        if (place.part != NULL && !place.unknown && place.use.after >= e)
+        {
+            access->part = place.part;
+            *sub = place.first;
+            *end = place.end;
+            after = e;
+        }
+    }
     if (address && after < e && k[after] == WF_TOK_LBRACKET)
     {
         const uint32_t close = wf_group_end(k, after, e);
@@ -749,7 +911,52 @@ static uint32_t wf_spmd_pointer(const WfSpmdBody* body, uint32_t open, uint32_t 
         }
         id = ok ? id : 0u;
     }
+    if (array.memory && id != 0u)
+    {
+        // The helper indexes the array or pointer held in this field.
+        wf_spmd_part(eng, body->loop, &array, 0u, *sub, *end, *add);
+        if (array.unknown)
+        {
+            id = 0u;
+        }
+        else
+        {
+            access->part = array.part;
+            if (!array.part->selected)
+            {
+                *add = 0;
+            }
+            *sub = array.first;
+            *end = array.end;
+        }
+    }
     return id;
+}
+
+// Substituting a constant for the helper's inner index can leave
+// the outer one varying. Copy just the affected part of the summary.
+// Its next use may pass a different argument.
+static void wf_spmd_reselect(WfSpmdBody* body, WfSpmdAccess* access, const WfSpmdPart* at, bool selected, int64_t fixed)
+{
+    const WfSpmdPart** dst = &access->part;
+    for (const WfSpmdPart* p = access->part; p != NULL; p = p->prev)
+    {
+        WfSpmdPart* const copy = wf_grow_alloc_cold(body->fc->eng, sizeof(*copy));
+        if (copy == NULL)
+        {
+            wf_spmd_error(body->fc->eng, body->loop, access->id, "no room for subobjects");
+            break;
+        }
+        *copy = *p;
+        *dst = copy;
+        dst = &copy->prev;
+        if (p == at)
+        {
+            copy->selected = selected;
+            copy->fixed = fixed;
+            break;
+        }
+    }
 }
 
 static void wf_spmd_apply(WfSpmdBody* body, uint32_t fi, uint32_t open, bool guarded)
@@ -757,11 +964,10 @@ static void wf_spmd_apply(WfSpmdBody* body, uint32_t fi, uint32_t open, bool gua
     WfB1ModuleCtx* const mc = body->fc->mc;
     for (const WfSpmdAccess* a = mc->spmd == NULL ? NULL : mc->spmd->uses[fi]; a != NULL; a = a->next)
     {
-        uint32_t id = a->id;
-        uint32_t base = 0u;
+        WfSpmdAccess access = { .id = a->id, .part = a->part, .offset = a->offset,
+                                 .write = a->write, .guarded = guarded || a->guarded };
         uint32_t s = 0u;
         uint32_t e = 0u;
-        int64_t offset = a->offset;
         if (a->sub != 0u)
         {
             wf_spmd_actual(body, open, a->sub, &s, &e);
@@ -770,17 +976,49 @@ static void wf_spmd_apply(WfSpmdBody* body, uint32_t fi, uint32_t open, bool gua
                 continue;
             }
         }
+        // In p[k].a[j], moving p shifts k, never j.
+        const WfSpmdPart* inner = a->part;
+        while (inner != NULL && !inner->selected)
+        {
+            inner = inner->prev;
+        }
+        uint32_t outer = 0u;
+        uint32_t last = 0u;
+        if (inner != NULL)
+        {
+            access.offset = inner->fixed;
+        }
         if (a->base != 0u)
         {
-            id = wf_spmd_pointer(body, open, a->base, &s, &e, &offset);
-            if (id == 0u)
+            access.id = wf_spmd_pointer(body, open, a->base, inner != NULL ? &outer : &s, inner != NULL ? &last : &e, &access);
+            if (access.id == 0u)
             {
                 continue;
             }
-            base = wf_spmd_base(body, id);
+            access.base = wf_spmd_base(body, access.id);
         }
-        const WfSpmdAccess access = { .id = id, .base = base, .member = a->member, .offset = offset,
-                                      .write = a->write, .guarded = guarded || a->guarded };
+        if (inner != NULL)
+        {
+            int64_t index = 0;
+            if (s == e || wf_try_const_expr_cold(mc->eng, s, e, &index))
+            {
+                wf_spmd_reselect(body, &access, inner, false, (int64_t)((uint64_t)index + (uint64_t)a->offset));
+                s = outer;
+                e = last;
+            }
+            else if (outer != last)
+            {
+                continue;
+            }
+            else
+            {
+                if (inner->fixed != access.offset)
+                {
+                    wf_spmd_reselect(body, &access, inner, true, access.offset);
+                }
+                access.offset = a->offset;
+            }
+        }
         wf_spmd_access(body, access, s, e);
     }
 }
@@ -892,7 +1130,11 @@ static void wf_spmd_body(WfSpmdBody* body, uint32_t body_end)
             conditional = arm_end;
         }
         const uint8_t t = k[i];
-        if (t == WF_TOK_KW_SWITCH || t == WF_TOK_KW_FOR || t == WF_TOK_KW_DO || t == WF_TOK_KW_WHILE || t == WF_TOK_KW_IF)
+        if (wf_spmd_unevaluated(k, i, loop->end))
+        {
+            i = wf_group_end(k, i + 1u, loop->end) - 1u;
+        }
+        else if (t == WF_TOK_KW_SWITCH || t == WF_TOK_KW_FOR || t == WF_TOK_KW_DO || t == WF_TOK_KW_WHILE || t == WF_TOK_KW_IF)
         {
             const uint32_t end = wf_whole_stmt_end_cold(eng, i, loop->end);
             // A write in the first test is unconditional. Only the arms
@@ -915,6 +1157,19 @@ static void wf_spmd_body(WfSpmdBody* body, uint32_t body_end)
         {
             conditional = wf_spmd_guard_end(k, i + 1u, loop->end);
         }
+        else if (t == WF_TOK_KW_GOTO && i + 1u < loop->end && k[i + 1u] == WF_TOK_IDENT)
+        {
+            // Accesses skipped by a forward jump are conditional up
+            // to its label. Check jumps across the boundary below.
+            for (uint32_t j = i + 2u; j + 1u < loop->end; j += 1u)
+            {
+                if (wf_spmd_label(k, j) && d[j] == d[i + 1u])
+                {
+                    conditional = j > conditional ? j : conditional;
+                    break;
+                }
+            }
+        }
         else if (t == WF_TOK_KW_CONTINUE && i >= breakable)
         {
             conditional = loop->end;
@@ -934,12 +1189,12 @@ static void wf_spmd_body(WfSpmdBody* body, uint32_t body_end)
         {
             wf_spmd_error(eng, loop, body->helper ? fc->fn_desc->name_id : 0u, "asm, volatile, atomic or static in the body");
         }
-        else if (t == WF_TOK_IDENT && k[i - 1u] != WF_TOK_DOT && k[i - 1u] != WF_TOK_ARROW)
+        else if (wf_spmd_ident(k, i))
         {
             const uint32_t id = d[i];
             const WfB1LocFast loc = fc->mc->loc_fast[id];
             const bool local = (loc.aux & BUSTER_WF_B1_LOC_HAS_VAR) != 0u;
-            const WfSpmdPlace place = wf_spmd_place(eng, i, loop->end);
+            const WfSpmdPlace place = wf_spmd_place(eng, loop, i, loop->end);
             const WfSpmdUse use = place.use;
             const uint8_t op = use.op;
             if (loop->bindings[i] >= loop->body)
@@ -991,9 +1246,9 @@ static void wf_spmd_body(WfSpmdBody* body, uint32_t body_end)
                         write = wf_spmd_use(k, ptr.first - 1u, ptr.after).op != 0u;
                     }
                 }
-                if ((local || global) && !address)
+                if ((local || global) && !address && !place.unknown)
                 {
-                    const WfSpmdAccess access = { .id = id, .base = wf_spmd_base(body, id), .member = place.member,
+                    const WfSpmdAccess access = { .id = id, .base = wf_spmd_base(body, id), .part = place.part,
                                                   .write = write, .guarded = i < conditional };
                     wf_spmd_access(body, access, place.first, place.end);
                 }
@@ -1052,7 +1307,11 @@ static void wf_spmd_body(WfSpmdBody* body, uint32_t body_end)
         }
         for (uint32_t i = 1u; i < body_end && !eng->failed; i += 1u)
         {
-            if (k[i] == WF_TOK_IDENT && d[i] == c->name && k[i - 1u] != WF_TOK_DOT && k[i - 1u] != WF_TOK_ARROW)
+            if (wf_spmd_unevaluated(k, i, body_end))
+            {
+                i = wf_group_end(k, i + 1u, body_end) - 1u;
+            }
+            else if (wf_spmd_ident(k, i) && d[i] == c->name)
             {
                 if (loop->bindings[i] != c->binding)
                 {
@@ -1076,7 +1335,7 @@ static void wf_spmd_body(WfSpmdBody* body, uint32_t body_end)
         {
             for (uint32_t j = 1u; j + 1u < body_end; j += 1u)
             {
-                if (k[j] == WF_TOK_IDENT && d[j] == d[i + 1u] && k[j + 1u] == WF_TOK_COLON &&
+                if (wf_spmd_label(k, j) && d[j] == d[i + 1u] &&
                     (i >= loop->body && i < loop->end) != (j >= loop->body && j < loop->end))
                 {
                     wf_spmd_error(eng, loop, d[j], "goto crosses the region boundary");

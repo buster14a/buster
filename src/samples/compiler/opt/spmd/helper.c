@@ -214,7 +214,7 @@ void copy_cells(int* cells, int n)
     }
 }
 
-#if BUSTER_CASE >= 31
+#if BUSTER_CASE == 31
 void use_bound(int* a)
 {
     _Foreach (int i = 0; i < a[1]; ++i)
@@ -226,6 +226,101 @@ void use_bound(int* a)
     }
 }
 #endif
+
+struct Record
+{
+    int x, y, i, j;
+    int data[3];
+};
+
+static void stamp(struct Record* r, int j)
+{
+    r[j].j = j;
+}
+
+int labels(struct Record* r)
+{
+    int first = 0;
+    _Foreach (int i = 0; i < r->i; ++i)
+    {
+#if BUSTER_CASE == 43
+        stamp(r, i);
+        r[i].x = r[i + 1].j;
+#elif BUSTER_CASE == 44
+        r[r->i].x = i;
+#else
+        if (i != 0)
+        {
+            goto first;
+        }
+        first += 2;
+first:
+        stamp(r, i);
+#endif
+    }
+    return first;
+}
+
+static void fill(struct Record* r, int j)
+{
+    r->data[j] = 4 + j;
+}
+
+void fields(struct Record* r, int n)
+{
+#if BUSTER_CASE == 36
+    _Foreach (int i = 0; i < r->data[0]; ++i)
+    {
+        if (i == 0)
+        {
+            fill(r, 0);
+        }
+    }
+#else
+    _Foreach (int i = 0; i < n; ++i)
+    {
+#if BUSTER_CASE == 32
+        r[0].x = i;
+#elif BUSTER_CASE == 33
+        r[i].x = r[i + 1].x;
+#elif BUSTER_CASE == 34
+        store(&r->x);
+#elif BUSTER_CASE == 35
+        store(&r[i].x);
+        r[i].y = r[i + 1].x;
+#elif BUSTER_CASE == 37
+        fill(r + i, 0);
+        r[i].y = r[i + 1].data[0];
+#elif BUSTER_CASE == 38
+        fill(r + 1, i);
+        r[i].y = r[1].data[i + 1];
+#elif BUSTER_CASE == 39
+        store(r[i].data);
+        r[i].x = r[i + 1].data[0];
+#elif BUSTER_CASE == 40
+        store(r->data + i);
+        r[i].x = r->data[i + 1];
+#elif BUSTER_CASE == 41
+        r[i].data[0] = r[i + 1].data[0];
+#elif BUSTER_CASE == 42
+        (*r).data[0] = i;
+#else
+        if (i != 0)
+        {
+            goto ordinary;
+        }
+        r[0].x = 0;
+ordinary:
+        store(&r[i].x);
+        r[i].x += r[i + 1].y;
+        fill(r + i, 0);
+        fill(r + i, 1);
+        r[i].data[0] += r[i + 1].data[2];
+        r[i].data[1] += (int)sizeof(r[0].x = i);
+#endif
+    }
+#endif
+}
 
 void stripe(int* cells, int n)
 {

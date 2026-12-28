@@ -1060,9 +1060,13 @@ static void wf_spmd_calls(WfOptCodegen* cg, const WfSpmdLoop* loop, uint32_t fi)
             }
             const uint8_t* const k = s->tok_kind + fn->tok_off;
             const uint32_t i = path->next++;
+            if (wf_spmd_unevaluated(k, i, path->end))
+            {
+                path->next = wf_group_end(k, i + 1u, path->end);
+                continue;
+            }
             const uint32_t id = s->tok_data[fn->data_off + i];
-            if (k[i] == WF_TOK_IDENT && k[i - 1u] != WF_TOK_DOT && k[i - 1u] != WF_TOK_ARROW &&
-                id < mc->ident_cap && mc->ident_to_fn_desc[id] != 0u && !wf_spmd_known_call(eng, id))
+            if (wf_spmd_ident(k, i) && id < mc->ident_cap && mc->ident_to_fn_desc[id] != 0u && !wf_spmd_known_call(eng, id))
             {
                 const uint32_t first = i > 1u && k[i - 1u] == WF_TOK_STAR ? i - 1u : i;
                 if (k[wf_spmd_use(k, first, i + 1u).after] != WF_TOK_LPAREN)
