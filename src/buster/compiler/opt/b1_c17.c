@@ -345,7 +345,7 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
         {
             ds.is_thread_local = ds.is_thread_local || k == WF_TOK_KW_THREAD_LOCAL;
             saw_auto = saw_auto || k == WF_TOK_KW_AUTO;
-            ds.seen = true;
+            ds.seen = ds.seen || k != WF_TOK_KW_EXTENSION; // which starts an expression, too
             p += 1u;
         }
         else if (k == WF_TOK_KW_ATTRIBUTE || k == WF_TOK_KW_ALIGNAS)
