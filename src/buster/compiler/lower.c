@@ -512,19 +512,46 @@ static const uint32_t wf_decl_kw_ty[36] __attribute__((aligned(64))) = {
     [WF_TOK_KW_DOUBLE - WF_TOK_KW_VOID] = (3u | BUSTER_WF_TY_FLOAT) + 1u,
 };
 
-// The fast binary path needs three facts from each operand. Bits 0..2 are the promoted type, 3..5
-// the class for wf_load_mop_lut. Bits 11..31 select the parts of the packed WfVal that rule out a
-// comparison. Other operators always test the whole mask. The two operand lookups are independent.
+// Bits 4..5 of the value give the storage form. Bits 8..10 and 12..14 give
+// the scalar type and pointer depth. One lookup per operand resolves both
+// type validity and its concrete load. The full value still guards the slow
+// cases, including arrays, which must keep their element information.
 #define BUSTER_WF_BIN_CHECK ((BUSTER_WF_TY_MASK & ~7u) << 8)
-#define BUSTER_WF_BIN_INT(t) (BUSTER_WF_BIN_CHECK | ((t) << 3) | (((t) & 2u) == 0u ? 2u : (t)))
-static const uint32_t wf_operand_class[128] __attribute__((aligned(64))) = {
-    BUSTER_WF_BIN_INT(0u), BUSTER_WF_BIN_INT(1u), BUSTER_WF_BIN_INT(2u), BUSTER_WF_BIN_INT(3u),
-    BUSTER_WF_BIN_INT(4u), BUSTER_WF_BIN_INT(5u), BUSTER_WF_BIN_INT(6u), BUSTER_WF_BIN_INT(7u),
-    [8 ... 15] = BUSTER_WF_BIN_CHECK, // bit 3 set, no pointer depth, always slow
-    // A pointer compares as an unsigned long and loads as a long. Arrays still need the slow path.
-    [16 ... 127] = (BUSTER_WF_TY_ARRAY << 8) | (3u << 3) | 7u,
+typedef struct WfOperandPlan WfOperandPlan;
+struct WfOperandPlan
+{
+    uint32_t check;
+    uint8_t load;
+    uint8_t promoted;
+    uint8_t width;
+    uint8_t store;
 };
-#undef BUSTER_WF_BIN_INT
+
+#define BUSTER_WF_PLAN(t, load_op, mask) \
+    { (mask), (load_op) | (((t) & 3u) == 3u ? 3u : 2u) << 6, ((t) & 2u) == 0u ? 2u : (t), (t) & 3u, \
+      (UINT32_C(0xe4a4a6a5) >> (((t) & 3u) * 8u)) & 255u }
+#define BUSTER_WF_STORAGE(t, mem, mask) \
+    BUSTER_WF_PLAN(t, WF_MOP_MOV_RR, mask), BUSTER_WF_PLAN(t, mem, mask), BUSTER_WF_PLAN(t, WF_MOP_MOV_RI32, mask), { .check = UINT32_MAX }
+#define BUSTER_WF_PTR_PLAN BUSTER_WF_STORAGE(7, WF_MOP_LOAD_DISP, BUSTER_WF_TY_ARRAY << 8)
+#define BUSTER_WF_PTR_ROW \
+    BUSTER_WF_PTR_PLAN, BUSTER_WF_PTR_PLAN, BUSTER_WF_PTR_PLAN, BUSTER_WF_PTR_PLAN, \
+    BUSTER_WF_PTR_PLAN, BUSTER_WF_PTR_PLAN, BUSTER_WF_PTR_PLAN, BUSTER_WF_PTR_PLAN
+static const WfOperandPlan wf_operand_plan[256] __attribute__((aligned(64))) = {
+    BUSTER_WF_STORAGE(0, WF_MOP_LOAD_DISP8S, BUSTER_WF_BIN_CHECK),
+    BUSTER_WF_STORAGE(1, WF_MOP_LOAD_DISP16S, BUSTER_WF_BIN_CHECK),
+    BUSTER_WF_STORAGE(2, WF_MOP_LOAD_DISP, BUSTER_WF_BIN_CHECK),
+    BUSTER_WF_STORAGE(3, WF_MOP_LOAD_DISP, BUSTER_WF_BIN_CHECK),
+    BUSTER_WF_STORAGE(4, WF_MOP_LOAD_DISP8U, BUSTER_WF_BIN_CHECK),
+    BUSTER_WF_STORAGE(5, WF_MOP_LOAD_DISP16U, BUSTER_WF_BIN_CHECK),
+    BUSTER_WF_STORAGE(6, WF_MOP_LOAD_DISP, BUSTER_WF_BIN_CHECK),
+    BUSTER_WF_STORAGE(7, WF_MOP_LOAD_DISP, BUSTER_WF_BIN_CHECK),
+    BUSTER_WF_PTR_ROW, BUSTER_WF_PTR_ROW, BUSTER_WF_PTR_ROW, BUSTER_WF_PTR_ROW,
+    BUSTER_WF_PTR_ROW, BUSTER_WF_PTR_ROW, BUSTER_WF_PTR_ROW,
+};
+#undef BUSTER_WF_PTR_ROW
+#undef BUSTER_WF_PTR_PLAN
+#undef BUSTER_WF_STORAGE
+#undef BUSTER_WF_PLAN
 
 // 128-byte pre-baked 32/64-bit binary op + comparison table indexed by ((tok - WF_TOK_BITOR) | (rv & 0x30u)):
 //   tok - 45: 0=BITOR, 1=BITXOR, 2=AMP, 3..8=EQ..GE(BCMP), 9=SHL, 10=SHR, 11=PLUS, 12=MINUS, 13=STAR, 14..15=slow.
@@ -579,15 +606,17 @@ static const uint32_t wf_lv_base_mop[64] __attribute__((aligned(64))) = {
 };
 #undef BUSTER_WF_LV16
 
-// Pre-baked 32-bit operator table for shunting-yard (4 cache lines vs 8):
+// Bits 20..22 also select the next step when the pending operator can wait.
+// Stop 0, postfix 1, ordinary push 2, conditional push 3. A comma or
+// colon sets bit 22 to defer the choice to the current depth.
 //   bits [19:16] = prec, bit [15] = right_assoc, bits [14:9] = tok, bits [3:0] = fast_idx.
 //   Since pushed otop clears bit 15 and always has bits [14:0] != 0, thresh = push_op & 0xffff8000u!
 #define BUSTER_WF_OP_FIDX(tok) \
     (((tok) >= WF_TOK_BITOR && (tok) <= WF_TOK_STAR) ? (uint32_t)((tok) - WF_TOK_BITOR) : UINT32_C(15))
 #define BUSTER_WF_OPL(tok, prec) \
-    (((uint32_t)(prec) << 16) | ((uint32_t)(tok) << 9) | BUSTER_WF_OP_FIDX(tok))
+    (0x200000u | ((uint32_t)(prec) << 16) | ((uint32_t)(tok) << 9) | BUSTER_WF_OP_FIDX(tok))
 #define BUSTER_WF_OPR(tok, prec) \
-    (((uint32_t)(prec) << 16) | UINT32_C(0x8000) | ((uint32_t)(tok) << 9) | BUSTER_WF_OP_FIDX(tok))
+    (0x200000u | ((uint32_t)(prec) << 16) | UINT32_C(0x8000) | ((uint32_t)(tok) << 9) | BUSTER_WF_OP_FIDX(tok))
 
 static const uint32_t wf_op_lut32[256] __attribute__((aligned(64))) = {
     [WF_TOK_ASSIGN]     = BUSTER_WF_OPR(WF_TOK_ASSIGN, 2u),
@@ -601,11 +630,11 @@ static const uint32_t wf_op_lut32[256] __attribute__((aligned(64))) = {
     [WF_TOK_XOR_ASSIGN] = BUSTER_WF_OPR(WF_TOK_XOR_ASSIGN, 2u),
     [WF_TOK_SHL_ASSIGN] = BUSTER_WF_OPR(WF_TOK_SHL_ASSIGN, 2u),
     [WF_TOK_SHR_ASSIGN] = BUSTER_WF_OPR(WF_TOK_SHR_ASSIGN, 2u),
-    [WF_TOK_LOR]        = (4u << 16) | UINT32_C(0x8000) | ((uint32_t)WF_TOK_LOR << 9) | 0x82u,
-    [WF_TOK_LAND]       = (5u << 16) | UINT32_C(0x8000) | ((uint32_t)WF_TOK_LAND << 9) | 0x81u,
-    [WF_TOK_QUESTION]   = (3u << 16) | 0x8083u,
-    [WF_TOK_COLON]      = 0x100084u,
-    [WF_TOK_COMMA]      = 0x110085u,
+    [WF_TOK_LOR]        = 0x300000u | (4u << 16) | UINT32_C(0x8000) | ((uint32_t)WF_TOK_LOR << 9) | 0x82u,
+    [WF_TOK_LAND]       = 0x300000u | (5u << 16) | UINT32_C(0x8000) | ((uint32_t)WF_TOK_LAND << 9) | 0x81u,
+    [WF_TOK_QUESTION]   = 0x300000u | (3u << 16) | 0x8083u,
+    [WF_TOK_COLON]      = 0x700084u,
+    [WF_TOK_COMMA]      = 0x710085u,
     [WF_TOK_DOT]        = 0x1f0000u,
     [WF_TOK_ARROW]      = 0x1f0000u,
     [WF_TOK_LBRACKET]   = 0x1f0000u,
@@ -3434,7 +3463,7 @@ static WfConst wf_eval_const_expr_named_cold(WfEngine* eng, uint32_t p, uint32_t
             const uint8_t nk = kinds[p];
             if (nk >= WF_TOK_LOR && nk <= WF_TOK_PERCENT)
             {
-                push_op = (depth << 20) | wf_op_lut32[nk];
+                push_op = (depth << 20) | (wf_op_lut32[nk] & 0xfffffu);
                 p += 1u;
             }
             else if (nk == WF_TOK_QUESTION)

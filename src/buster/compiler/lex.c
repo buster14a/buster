@@ -12,6 +12,7 @@
 #define BUSTER_WF_CLS_RARE 0x85u
 #define BUSTER_WF_CLS_SLASH 0x86u
 
+#define BUSTER_WF_CLS_DUP 0x40u
 #if BUSTER_WF_CXX
 // `<:` in C++, until the bytes behind it say whether it is a digraph ([lex.pptoken]/3.2). No token's kind.
 #define BUSTER_WF_CLS_LT_COLON 13u
@@ -37,12 +38,12 @@ static const uint8_t wf_ascii_lut_lo[64] __attribute__((aligned(64))) = {
     BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE,
     0, WF_TOK_LNOT, BUSTER_WF_CLS_STR, BUSTER_WF_CLS_HASH,
     WF_TOK_IDENT, BUSTER_WF_CLS_RARE, WF_TOK_AMP, BUSTER_WF_CLS_CHAR,
-    WF_TOK_LPAREN, WF_TOK_RPAREN, WF_TOK_STAR, WF_TOK_PLUS,
-    WF_TOK_COMMA, WF_TOK_MINUS, WF_TOK_DOT, BUSTER_WF_CLS_SLASH,
+    WF_TOK_LPAREN, WF_TOK_RPAREN, WF_TOK_STAR, WF_TOK_PLUS | BUSTER_WF_CLS_DUP,
+    WF_TOK_COMMA, WF_TOK_MINUS | BUSTER_WF_CLS_DUP, WF_TOK_DOT, BUSTER_WF_CLS_SLASH,
     WF_TOK_INT, WF_TOK_INT, WF_TOK_INT, WF_TOK_INT,
     WF_TOK_INT, WF_TOK_INT, WF_TOK_INT, WF_TOK_INT,
     WF_TOK_INT, WF_TOK_INT, WF_TOK_COLON, WF_TOK_SEMI,
-    WF_TOK_LT, WF_TOK_ASSIGN, WF_TOK_GT, WF_TOK_QUESTION,
+    WF_TOK_LT | BUSTER_WF_CLS_DUP, WF_TOK_ASSIGN, WF_TOK_GT | BUSTER_WF_CLS_DUP, WF_TOK_QUESTION,
 };
 
 static const uint8_t wf_ascii_lut_hi[64] __attribute__((aligned(64))) = {
@@ -61,7 +62,7 @@ static const uint8_t wf_ascii_lut_hi[64] __attribute__((aligned(64))) = {
     WF_TOK_IDENT, WF_TOK_IDENT, WF_TOK_IDENT, WF_TOK_IDENT,
     WF_TOK_IDENT, WF_TOK_IDENT, WF_TOK_IDENT, WF_TOK_IDENT,
     WF_TOK_IDENT, WF_TOK_IDENT, WF_TOK_IDENT, WF_TOK_LBRACE,
-    WF_TOK_BITOR, WF_TOK_RBRACE, WF_TOK_BITNOT, BUSTER_WF_CLS_RARE,
+    WF_TOK_BITOR | BUSTER_WF_CLS_DUP, WF_TOK_RBRACE, WF_TOK_BITNOT, BUSTER_WF_CLS_RARE,
 };
 
 static const uint8_t wf_iota64[64] __attribute__((aligned(64))) = {
@@ -78,38 +79,54 @@ static const uint8_t wf_shift1_64[64] __attribute__((aligned(64))) = {
     49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64,
 };
 
-// Each second byte selects a displacement of the ordinary kind row. Only
-// recognized pairs land at a nonzero cell in the sum modulo 128. Other
-// second bytes have displacement zero. No flag on a kind is needed.
+// Each bit denotes one possible second byte of an operator. The two tables can be
+// looked up in parallel with classification. '/' already takes the comment path, and '%' the rare one (its digraphs,
+// #5303). The bit assignments in wf_op_second also encode '->', and the digraphs '<:' '<%' ':>', without a separate
+// test; no other pair of these bytes matches ('::', ':<', '<>' stay two tokens).
+static const uint8_t wf_op_first[128] __attribute__((aligned(64))) = {
+    ['='] = 1, ['!'] = 1, ['*'] = 1, ['^'] = 1,
+    ['+'] = 1 | 2, ['-'] = 1 | 4 | 8, ['>'] = 1 | 8, ['<'] = 1 | 16,
+    ['&'] = 1 | 32, ['|'] = 1 | 64, [':'] = 8,
+};
 static const uint8_t wf_op_second[128] __attribute__((aligned(64))) = {
-    ['='] = 75, ['>'] = 10, ['+'] = 29, ['-'] = 31, ['<'] = 19, [':'] = 58, ['&'] = 26, ['|'] = 25,
+    ['='] = 1, ['+'] = 2, ['-'] = 4, ['>'] = 8, ['<'] = 16, ['&'] = 32, ['|'] = 64, [':'] = 16,
 };
 
-static const uint8_t wf_op_merge[128] __attribute__((aligned(64))) = {
-    [WF_TOK_ASSIGN + 75] = WF_TOK_EQ,
-    [WF_TOK_BITOR + 75] = WF_TOK_OR_ASSIGN,
-    [WF_TOK_BITXOR + 75] = WF_TOK_XOR_ASSIGN,
-    [WF_TOK_AMP + 75] = WF_TOK_AND_ASSIGN,
-    [WF_TOK_LT + 75] = WF_TOK_LE,
-    [WF_TOK_GT + 75] = WF_TOK_GE,
-    [(WF_TOK_PLUS + 75) & 127] = WF_TOK_ADD_ASSIGN,
-    [(WF_TOK_MINUS + 75) & 127] = WF_TOK_SUB_ASSIGN,
-    [(WF_TOK_STAR + 75) & 127] = WF_TOK_MUL_ASSIGN,
-    [(WF_TOK_LNOT + 75) & 127] = WF_TOK_NE,
-    [WF_TOK_MINUS + 10] = WF_TOK_ARROW,
-    [WF_TOK_COLON + 10] = WF_TOK_RBRACKET,
-    [WF_TOK_GT + 10] = WF_TOK_SHR,
-    [WF_TOK_PLUS + 29] = WF_TOK_INC,
-    [WF_TOK_MINUS + 31] = WF_TOK_DEC,
-    [WF_TOK_LT + 19] = WF_TOK_SHL,
+// The 18 operator pairs the tables match and the digraphs '<:' and ':>' have distinct (cls + v_next) & 127 indices
+// ('&' carries no BUSTER_WF_CLS_DUP so that '&=' leaves '<:' its slot). '<%' is fixed up by the rare path's '%'.
+#define BUSTER_WF_M_LO(c, ch) ((((uint32_t)(c) + (uint32_t)(ch)) & 127u))
+#define BUSTER_WF_M_HI(c, ch) ((((uint32_t)(c) + (uint32_t)(ch)) & 127u) - 64u)
+static const uint8_t wf_op_merge_lo[64] __attribute__((aligned(64))) = {
+    [BUSTER_WF_M_LO(WF_TOK_PLUS | BUSTER_WF_CLS_DUP, '+')]  = WF_TOK_INC,
+    [BUSTER_WF_M_LO(WF_TOK_MINUS | BUSTER_WF_CLS_DUP, '-')] = WF_TOK_DEC,
+    [BUSTER_WF_M_LO(WF_TOK_BITOR | BUSTER_WF_CLS_DUP, '=')] = WF_TOK_OR_ASSIGN,
 #if BUSTER_WF_CXX
-    [WF_TOK_LT + 58] = BUSTER_WF_CLS_LT_COLON,
+    [BUSTER_WF_M_LO(WF_TOK_LT | BUSTER_WF_CLS_DUP, ':')]    = BUSTER_WF_CLS_LT_COLON,
 #else
-    [WF_TOK_LT + 58] = WF_TOK_LBRACKET,
+    [BUSTER_WF_M_LO(WF_TOK_LT | BUSTER_WF_CLS_DUP, ':')]    = WF_TOK_LBRACKET,
 #endif
-    [WF_TOK_AMP + 26] = WF_TOK_LAND,
-    [WF_TOK_BITOR + 25] = WF_TOK_LOR,
+    [BUSTER_WF_M_LO(WF_TOK_LT | BUSTER_WF_CLS_DUP, '<')]    = WF_TOK_SHL,
+    [BUSTER_WF_M_LO(WF_TOK_LT | BUSTER_WF_CLS_DUP, '=')]    = WF_TOK_LE,
+    [BUSTER_WF_M_LO(WF_TOK_GT | BUSTER_WF_CLS_DUP, '=')]    = WF_TOK_GE,
+    [BUSTER_WF_M_LO(WF_TOK_GT | BUSTER_WF_CLS_DUP, '>')]    = WF_TOK_SHR,
+    [BUSTER_WF_M_LO(WF_TOK_PLUS | BUSTER_WF_CLS_DUP, '=')]  = WF_TOK_ADD_ASSIGN,
+    [BUSTER_WF_M_LO(WF_TOK_MINUS | BUSTER_WF_CLS_DUP, '=')] = WF_TOK_SUB_ASSIGN,
+    [BUSTER_WF_M_LO(WF_TOK_MINUS | BUSTER_WF_CLS_DUP, '>')] = WF_TOK_ARROW,
 };
+
+static const uint8_t wf_op_merge_hi[64] __attribute__((aligned(64))) = {
+    [BUSTER_WF_M_HI(WF_TOK_AMP, '&')]                       = WF_TOK_LAND,
+    [BUSTER_WF_M_HI(WF_TOK_AMP, '=')]                       = WF_TOK_AND_ASSIGN,
+    [BUSTER_WF_M_HI(WF_TOK_COLON, '>')]                     = WF_TOK_RBRACKET,
+    [BUSTER_WF_M_HI(WF_TOK_ASSIGN, '=')]                    = WF_TOK_EQ,
+    [BUSTER_WF_M_HI(WF_TOK_BITOR | BUSTER_WF_CLS_DUP, '|')] = WF_TOK_LOR,
+    [BUSTER_WF_M_HI(WF_TOK_BITXOR, '=')]                    = WF_TOK_XOR_ASSIGN,
+    [BUSTER_WF_M_HI(WF_TOK_STAR, '=')]                      = WF_TOK_MUL_ASSIGN,
+    [BUSTER_WF_M_HI(WF_TOK_SLASH, '=')]                     = WF_TOK_DIV_ASSIGN,
+    [BUSTER_WF_M_HI(WF_TOK_LNOT, '=')]                      = WF_TOK_NE,
+};
+#undef BUSTER_WF_M_LO
+#undef BUSTER_WF_M_HI
 
 // 256-byte LUT for fast identifier scanning inside #define / long-word fallback (zero 4-range branch chains!).
 static const uint8_t wf_ident_char_lut[256] __attribute__((aligned(64))) = {
@@ -1864,6 +1881,32 @@ static bool wf_comment_spliced_open_cold(WfEngine* eng, uint64_t slash, uint64_t
     const bool opens = p != slash + 1u && p < len && (eng->src[p] == '*' || eng->src[p] == '/');
     bool writable = false;
     return opens && wf_spl_compact(eng, slash, p + 1u, false, &writable);
+}
+
+// The comments `masked` that the lexer found whole in the 64 bytes at pos, one with a backslash in it: the part of
+// `masked` before the first one that a spliced `*/` closes earlier. The lexer takes that one with its comment scan.
+BUSTER_WF_PRESERVE_FE_COLD
+static uint64_t wf_comment_block_spliced_cold(const uint8_t* src, uint64_t pos, uint64_t masked)
+{
+    uint64_t rem = masked;
+    uint64_t result = masked;
+    while (rem != 0u && result == masked)
+    {
+        const uint64_t open = pos + (uint64_t)_tzcnt_u64(rem);
+        const bool block = src[open + 1u] == '*';
+        uint64_t p = open + 2u;
+        while (block ? !(src[p] == '*' && src[p + 1u] == '/') : (p < pos + 64u && src[p] != '\n'))
+        {
+            p += 1u;
+            if (block && src[p] == '/' && src[p - 1u] == '\n' && wf_comment_spliced_star_cold(src, open + 2u, p) != 0u)
+            {
+                result = masked & (_blsi_u64(rem) - 1u);
+            }
+        }
+        const uint64_t end = p + (block ? 2u : 0u) - pos;
+        rem &= end < 64u ? ~UINT64_C(0) << end : 0u;
+    }
+    return result;
 }
 
 // The splices with blanks before their newline (#5980) on the logical line from the backslash at `at`: moves the blanks to
@@ -7316,7 +7359,7 @@ static WfLexOperators wf_lex_operators_cold(uint64_t m_all, uint64_t m_sh_eq)
     return cut;
 }
 
-// Emit the complete token prefix of each 64-byte window. Resume at the first event or unfinished word.
+// Stage 1 V12V57C: Fixed-stride 64B AVX-512 lexer + 128B escalated dual-load comment warp.
 BUSTER_WF_HOT_FE
 static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32_t start_count, uint32_t limit, bool* saw_char_io)
 {
@@ -7331,10 +7374,13 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
     const __m512i lut_hi = _mm512_load_si512((const void*)wf_ascii_lut_hi);
     const __m512i v_iota = _mm512_load_si512((const void*)wf_iota64);
     const __m512i v_sh1 = _mm512_load_si512((const void*)wf_shift1_64);
-    const __m512i v_merge_lo = _mm512_load_si512(wf_op_merge);
-    const __m512i v_merge_hi = _mm512_load_si512(wf_op_merge + 64u);
+    const __m512i v_merge_lo = _mm512_load_si512((const void*)wf_op_merge_lo);
+    const __m512i v_merge_hi = _mm512_load_si512((const void*)wf_op_merge_hi);
     const __m512i v2 = _mm512_set1_epi8(2);
     const __m512i v_80 = _mm512_set1_epi8((char)0x80);
+    const __m512i v_40 = _mm512_set1_epi8(0x40);
+    const __m512i first_lo = _mm512_load_si512(wf_op_first);
+    const __m512i first_hi = _mm512_load_si512(wf_op_first + 64u);
     const __m512i second_lo = _mm512_load_si512(wf_op_second);
     const __m512i second_hi = _mm512_load_si512(wf_op_second + 64u);
     const __m512i v_char_eq = _mm512_set1_epi8('=');
@@ -7346,6 +7392,10 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
     uint64_t pos = eng->lex_pos;
     uint32_t count = start_count;
     bool saw_char = *saw_char_io;
+    uint32_t prev_len = 0u; // 0 if no trailing word, 1..191 if lane 63 of prev chunk was a word char
+    uint64_t sp_next_pos = 0u;
+    uint32_t sp_lit_off = 0u;
+    uint32_t sp_lit_aux = 0u;
     bool lex_done = false;
 
     while (pos < len && count < limit)
@@ -7359,119 +7409,309 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
         uint64_t word = (uint64_t)_mm512_mask_cmple_epu8_mask((__mmask64)~ws, cls, v2);
         uint64_t hi_mask = (uint64_t)_mm512_movepi8_mask(cls);
 
+        uint64_t skip_m = ~UINT64_C(0);
         uint64_t bc_pos = 0u;
         uint64_t bc_from = 0u;
 
         if (BUSTER_UNLIKELY(word == ~UINT64_C(0)))
         {
-            uint64_t end = pos + 64u;
-            while (end < len && wf_is_word_byte(src[end]))
+            if (prev_len != 0u)
             {
-                end += 1u;
+                uint32_t nl = prev_len + 64u;
+                if (BUSTER_UNLIKELY(nl >= 192u))
+                {
+                    pos += 64u;
+                    while (pos < len && wf_is_word_byte(src[pos]))
+                    {
+                        pos += 1u;
+                        nl += 1u;
+                    }
+                    out_len[count - 1u] = nl < 255u ? (uint8_t)nl : 255u;
+                    prev_len = 0u;
+                    continue;
+                }
+                out_len[count - 1u] = (uint8_t)nl;
+                prev_len = nl;
             }
-            const uint64_t n = end - pos;
-            out_kind[count] = src[pos] >= '0' && src[pos] <= '9' ? WF_TOK_INT : WF_TOK_IDENT;
-            out_len[count] = n < 255u ? (uint8_t)n : 255u;
-            out_data[count] = (uint32_t)pos;
-            count += 1u;
-            pos = end;
+            else
+            {
+                out_kind[count] = (src[pos] >= '0' && src[pos] <= '9') ? WF_TOK_INT : WF_TOK_IDENT;
+                out_len[count] = 64u;
+                out_data[count] = (uint32_t)pos;
+                count += 1u;
+                prev_len = 64u;
+            }
+            pos += 64u;
             continue;
-        }
-
-        // Every source word produces one prefix, ending just before the first
-        // event. The empty event mask puts the cut beyond lane 63.
-        const uint64_t emit_mask = _blsi_u64(hi_mask) - 1u;
-        const uint64_t emit_op_mask = emit_mask;
-        const uint64_t active = (~ws) & emit_mask;
-        const uint64_t cword = word & emit_mask;
-        const uint64_t punct = active & ~cword;
-        uint64_t starts = (cword & ~(cword << 1)) | punct;
-        uint64_t ends = (cword & ~(cword >> 1)) | punct;
-
-        const __m512i v_next = _mm512_loadu_si512((const void*)(src + pos + 1u));
-        // Lane 63 can see a non-ASCII byte beyond the current classification mask.
-        const __m512i idx = _mm512_min_epu8(v_next, _mm512_set1_epi8(127));
-        const __m512i second = _mm512_permutex2var_epi8(second_lo, idx, second_hi);
-        const __m512i merged = _mm512_permutex2var_epi8(v_merge_lo, _mm512_add_epi8(cls, second), v_merge_hi);
-        const uint64_t m_all_raw = (uint64_t)_mm512_mask_test_epi8_mask((__mmask64)emit_op_mask, merged, merged);
-        uint64_t m_all = m_all_raw;
-
-        if (BUSTER_LIKELY((m_all & (m_all << 1)) == 0u))
-        {
-            cls = _mm512_mask_mov_epi8(cls, (__mmask64)m_all, merged);
-            starts &= ~(m_all << 1);
-            ends &= ~m_all;
         }
         else
         {
-            const uint64_t m_eq = (uint64_t)_mm512_mask_cmpeq_epi8_mask((__mmask64)m_all, v_next, v_char_eq);
-            const uint64_t m_dup = (uint64_t)_mm512_mask_cmpeq_epi8_mask((__mmask64)m_all, v_next, v);
-            uint64_t m_sh_eq = m_dup & (m_eq >> 1) & (uint64_t)_kor_mask64(
-                _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('<')), _mm512_cmpeq_epi8_mask(v, v_char_gt));
-            const WfLexOperators cut = wf_lex_operators_cold(m_all, m_sh_eq);
-            m_all = cut.pairs;
-            m_sh_eq = cut.triples;
-            cls = _mm512_mask_mov_epi8(cls, (__mmask64)m_all, merged);
-            starts &= ~(m_all << 1);
-            ends &= ~m_all;
-            if (m_sh_eq != 0u)
+            // Pure 1-byte store (ZERO load -> eliminates 64B ZMM store-to-load forwarding stall on out_len!).
+            const int64_t prev_w = -(int64_t)(prev_len != 0u);
+            const uint32_t ext = (uint32_t)__builtin_ctzll(~(word & (uint64_t)prev_w));
+            out_len[count + (uint32_t)prev_w] = (uint8_t)(prev_len + ext);
+            skip_m = ~UINT64_C(0) << ext;
+        }
+
+        // In-block comment absorption + unified single emit path (halves wf_lex_tile L1I/op-cache footprint!).
+        uint64_t emit_mask = skip_m;
+        uint64_t emit_op_mask = ~UINT64_C(0);
+        uint32_t post_special = 0u;
+        bool skip_emit = false;
+
+        if (BUSTER_UNLIKELY(hi_mask != 0u))
+        {
+            uint64_t rem = hi_mask;
+            uint64_t masked = 0u;
+            const uint64_t slash = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('/'));
+            const uint64_t star = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('*'));
+            const uint64_t opens = slash & (star >> 1);
+            const uint64_t closes = slash & (star << 1);
+            const uint64_t lines = slash & (slash >> 1);
+            for (;;)
             {
-                const __mmask64 m_shl_eq = (__mmask64)(m_sh_eq & (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('<')));
-                cls = _mm512_mask_mov_epi8(cls, m_shl_eq, _mm512_set1_epi8(WF_TOK_SHL_ASSIGN));
-                cls = _mm512_mask_mov_epi8(cls, (__mmask64)m_sh_eq & ~m_shl_eq, _mm512_set1_epi8(WF_TOK_SHR_ASSIGN));
-                starts &= ~((m_sh_eq << 1) | (m_sh_eq << 2));
-                ends &= ~(m_sh_eq | (m_sh_eq << 1));
+                // A close must end at least three bytes after the opening slash.
+                // Shifting a one-hot bit beyond the window naturally rejects the
+                // final three lanes, including an opener split across blocks.
+                const uint64_t first = _blsi_u64(rem);
+                const uint64_t min_close = (first & opens) << 3;
+                const uint64_t last = _blsi_u64(closes & (0u - min_close));
+                if (last != 0u)
+                {
+                    const uint64_t cm = (last - first) | last;
+                    masked |= cm;
+                    rem &= ~cm;
+                    if (rem == 0u)
+                    {
+                        break;
+                    }
+                    continue;
+                }
+                if ((lines & first) != 0u)
+                {
+                    const uint64_t nl = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\n'));
+                    const uint64_t nla = nl & (0u - (first << 2));
+                    if (nla == 0u)
+                    {
+                        break;
+                    }
+                    const uint32_t nb = (uint32_t)__builtin_ctzll(nla);
+                    if (wf_newline_maybe_escaped(src, pos + nb + 1u))
+                    {
+                        break;
+                    }
+                    const uint64_t cm = _blsi_u64(nla) - first;
+                    masked |= cm;
+                    rem &= ~cm;
+                    if (rem == 0u)
+                    {
+                        break;
+                    }
+                    continue;
+                }
+                break;
+            }
+            if (masked != 0u)
+            {
+                if (BUSTER_UNLIKELY(_mm512_mask_cmpeq_epi8_mask((__mmask64)masked, v, _mm512_set1_epi8('\\')) != 0u))
+                {
+                    // A splice may cut a `*/` before the one found (#5969).
+                    masked = wf_comment_block_spliced_cold(src, pos, masked);
+                    rem = hi_mask & ~masked;
+                }
+                const __mmask64 keep_k = (__mmask64)~masked;
+                ws |= masked;
+                word &= ~masked;
+                cls = _mm512_maskz_mov_epi8(keep_k, cls);
+                v = _mm512_maskz_mov_epi8(keep_k, v);
+                hi_mask = rem;
+            }
+            if (hi_mask != 0u)
+            {
+                prev_len = 0u;
+                const uint32_t sp = (uint32_t)__builtin_ctzll(hi_mask);
+                const uint64_t cmask = ((UINT64_C(1) << sp) - 1u) & skip_m;
+                const uint8_t sc = src[pos + sp];
+                const bool pre_empty = (((~ws) & cmask) == 0u);
+                if (sc == '/' && src[pos + sp + 1u] == '*')
+                {
+                    // The in-block scan already ruled out closes ending
+                    // in this vector. Reuse its last byte as lookahead.
+                    // A backslash behind the opener may cut a `*/` in it (#5969): scan it all.
+                    bc_from = pos + sp + 2u;
+                    bc_pos = pos + (sp < 62u ? 63u : sp + 2u);
+                    if (BUSTER_UNLIKELY(_mm512_mask_cmpeq_epi8_mask((__mmask64)(0u - _blsi_u64(hi_mask)), v, _mm512_set1_epi8('\\')) != 0u))
+                    {
+                        bc_pos = bc_from;
+                    }
+                    sp_next_pos = bc_pos;
+                    post_special = 2u;
+                }
+                else if (sc == '#' && pre_empty)
+                {
+                    tile->count = count;
+                    pos = wf_lex_hash_warm(eng, pos + sp);
+                    count = tile->count;
+                    len = (uint64_t)eng->cur_src_end;
+                    if (BUSTER_UNLIKELY(eng->lex_stopped_at_dir || eng->failed))
+                    {
+                        break;
+                    }
+                    continue;
+                }
+                else
+                {
+                    if (sc == '"' && sp < 63u)
+                    {
+                        // The first special byte or newline after the quote. A newline leaves the string open: no
+                        // backslash stands before it, so it isn't a splice, and the rare path takes it (#5894).
+                        const uint64_t nl = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\n'));
+                        const uint64_t rem_hi = (hi_mask | nl) & (~UINT64_C(0) << (sp + 1u));
+                        if (rem_hi != 0u)
+                        {
+                            const uint32_t qe = (uint32_t)__builtin_ctzll(rem_hi);
+                            if (src[pos + qe] == '"' && pos + qe < len
+#if BUSTER_WF_CXX
+                                && wf_ident_char_lut[src[pos + qe + 1u]] == 0u // a suffix takes the rare path
+#endif
+                            )
+                            {
+                                sp_lit_off = (uint32_t)(pos + sp);
+                                sp_lit_aux = qe - sp + 1u;
+                                sp_next_pos = pos + qe + 1u;
+                                post_special = 4u;
+                            }
+                        }
+                    }
+                    // One byte between quotes, other than a backslash, which starts an escape, a quote (an empty or
+                    // ''' constant), a physical line end, or a byte above 0x7f, a negative plain char, and the quote
+                    // not after a word character, which may be its prefix (L, u, U, u8): the rare path takes those
+                    // and decodes a prefix with its constant (#5419, #5451). A quote in lane 0 may follow a word
+                    // character at the end of the previous block, so it takes the rare path too.
+                    else if (sc == '\'' && sp - 1u < 61u && ((word >> (sp - 1u)) & 1u) == 0u && pos + sp + 2u < len &&
+                             wf_char3_mid_lut[src[pos + sp + 1u]] != 0u && src[pos + sp + 2u] == '\''
+#if BUSTER_WF_CXX
+                             && wf_ident_char_lut[src[pos + sp + 3u]] == 0u
+#endif
+                    )
+                    {
+                        sp_lit_off = (uint32_t)(pos + sp);
+                        sp_lit_aux = (uint32_t)src[pos + sp + 1u];
+                        sp_next_pos = pos + sp + 3u;
+                        post_special = 5u;
+                    }
+                    if (post_special == 0u)
+                    {
+                        sp_next_pos = pos + sp;
+                        post_special = 1u;
+                    }
+                }
+                if (pre_empty)
+                {
+                    skip_emit = true;
+                }
+                else
+                {
+                    emit_mask = cmask;
+                    emit_op_mask = cmask & (cmask >> 1);
+                }
             }
         }
+
+        // Unified single AVX-512 emit path (full64 AND pre_active share one copy in L1I/op-cache!).
+        if (!skip_emit)
+        {
+            const uint64_t active = (~ws) & emit_mask;
+            const uint64_t cword = word & emit_mask;
+            const uint64_t punct = active & ~cword;
+            uint64_t starts = (cword & ~(cword << 1)) | punct;
+            uint64_t ends = (cword & ~(cword >> 1)) | punct;
+
+            const __m512i v_next = _mm512_loadu_si512((const void*)(src + pos + 1u));
+            const __m512i first = _mm512_permutex2var_epi8(first_lo, v, first_hi);
+            // Lane 63 can see a non-ASCII byte beyond the current classification mask.
+            const __m512i idx = _mm512_min_epu8(v_next, _mm512_set1_epi8(127));
+            const __m512i second = _mm512_permutex2var_epi8(second_lo, idx, second_hi);
+            const uint64_t m_all_raw = (uint64_t)_mm512_mask_test_epi8_mask((__mmask64)emit_op_mask, first, second);
+            uint64_t m_all = m_all_raw;
+            const __m512i cls_clean = _mm512_andnot_si512(v_40, cls);
+            const __m512i merged = _mm512_permutex2var_epi8(v_merge_lo, _mm512_add_epi8(cls, v_next), v_merge_hi);
+
+            if (BUSTER_LIKELY((m_all & (m_all << 1)) == 0u))
+            {
+                cls = _mm512_mask_mov_epi8(cls_clean, (__mmask64)m_all, merged);
+                starts &= ~(m_all << 1);
+                ends &= ~m_all;
+            }
+            else
+            {
+                const uint64_t m_eq = (uint64_t)_mm512_mask_cmpeq_epi8_mask((__mmask64)m_all, v_next, v_char_eq);
+                const uint64_t m_dup = (uint64_t)_mm512_mask_cmpeq_epi8_mask((__mmask64)m_all, v_next, v);
+                uint64_t m_sh_eq = m_dup & (m_eq >> 1) & (uint64_t)_kor_mask64(
+                    _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('<')), _mm512_cmpeq_epi8_mask(v, v_char_gt));
+                const WfLexOperators cut = wf_lex_operators_cold(m_all, m_sh_eq);
+                m_all = cut.pairs;
+                m_sh_eq = cut.triples;
+                cls = _mm512_mask_mov_epi8(cls_clean, (__mmask64)m_all, merged);
+                starts &= ~(m_all << 1);
+                ends &= ~m_all;
+                if (m_sh_eq != 0u)
+                {
+                    const __mmask64 m_shl_eq = (__mmask64)(m_sh_eq & (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('<')));
+                    cls = _mm512_mask_mov_epi8(cls, m_shl_eq, _mm512_set1_epi8(WF_TOK_SHL_ASSIGN));
+                    cls = _mm512_mask_mov_epi8(cls, (__mmask64)m_sh_eq & ~m_shl_eq, _mm512_set1_epi8(WF_TOK_SHR_ASSIGN));
+                    starts &= ~((m_sh_eq << 1) | (m_sh_eq << 2));
+                    ends &= ~(m_sh_eq | (m_sh_eq << 1));
+                }
+            }
 
 #if BUSTER_WF_CXX
-        const uint64_t lt_colon = (uint64_t)_mm512_mask_cmpeq_epi8_mask((__mmask64)starts, cls, v_lt_colon);
-        if (BUSTER_UNLIKELY(lt_colon != 0u))
-        {
-            cls = cxx_lex_lt_colon_cold(src + pos, cls, lt_colon, &starts, &ends);
-        }
-#endif
-        const uint32_t ntok = (uint32_t)__builtin_popcountll(starts);
-        const __m512i sp_v = _mm512_maskz_compress_epi8((__mmask64)starts, v_iota);
-        const __m512i ep_v = _mm512_maskz_compress_epi8((__mmask64)ends, v_sh1);
-        const __m512i pk = _mm512_permutexvar_epi8(sp_v, cls);
-        const __m512i pl = _mm512_sub_epi8(ep_v, sp_v);
-
-        const __m512i vbase = _mm512_set1_epi32((int)pos);
-        _mm512_storeu_si512((void*)(out_kind + count), pk);
-        _mm512_storeu_si512((void*)(out_len + count), pl);
-        _mm512_storeu_si512((void*)(out_data + count), _mm512_add_epi32(vbase, _mm512_cvtepu8_epi32(_mm512_castsi512_si128(sp_v))));
-        _mm512_storeu_si512((void*)(out_data + count + 16u), _mm512_add_epi32(vbase, _mm512_cvtepu8_epi32(_mm512_extracti32x4_epi32(sp_v, 1))));
-        if (BUSTER_UNLIKELY(ntok > 32u))
-        {
-            _mm512_storeu_si512((void*)(out_data + count + 32u), _mm512_add_epi32(vbase, _mm512_cvtepu8_epi32(_mm512_extracti32x4_epi32(sp_v, 2))));
-            if (ntok > 48u)
+            const uint64_t lt_colon = (uint64_t)_mm512_mask_cmpeq_epi8_mask((__mmask64)starts, cls, v_lt_colon);
+            if (BUSTER_UNLIKELY(lt_colon != 0u))
             {
-                _mm512_storeu_si512((void*)(out_data + count + 48u), _mm512_add_epi32(vbase, _mm512_cvtepu8_epi32(_mm512_extracti32x4_epi32(sp_v, 3))));
+                cls = cxx_lex_lt_colon_cold(src + pos, cls, lt_colon, &starts, &ends);
             }
-        }
-        count += ntok;
+#endif
+            const uint32_t ntok = (uint32_t)__builtin_popcountll(starts);
+            const __m512i sp_v = _mm512_maskz_compress_epi8((__mmask64)starts, v_iota);
+            const __m512i ep_v = _mm512_maskz_compress_epi8((__mmask64)ends, v_sh1);
+            const __m512i pk = _mm512_permutexvar_epi8(sp_v, cls);
+            const __m512i pl = _mm512_sub_epi8(ep_v, sp_v);
 
-        if (BUSTER_LIKELY(hi_mask == 0u))
-        {
-            if (BUSTER_UNLIKELY((int64_t)m_all_raw < 0))
+            const __m512i vbase = _mm512_set1_epi32((int)pos);
+            _mm512_storeu_si512((void*)(out_kind + count), pk);
+            _mm512_storeu_si512((void*)(out_len + count), pl);
+            _mm512_storeu_si512((void*)(out_data + count), _mm512_add_epi32(vbase, _mm512_cvtepu8_epi32(_mm512_castsi512_si128(sp_v))));
+            _mm512_storeu_si512((void*)(out_data + count + 16u), _mm512_add_epi32(vbase, _mm512_cvtepu8_epi32(_mm512_extracti32x4_epi32(sp_v, 1))));
+            if (BUSTER_UNLIKELY(ntok > 32u))
             {
-                count -= 1u;
-                pos = out_data[count];
+                _mm512_storeu_si512((void*)(out_data + count + 32u), _mm512_add_epi32(vbase, _mm512_cvtepu8_epi32(_mm512_extracti32x4_epi32(sp_v, 2))));
+                if (ntok > 48u)
+                {
+                    _mm512_storeu_si512((void*)(out_data + count + 48u), _mm512_add_epi32(vbase, _mm512_cvtepu8_epi32(_mm512_extracti32x4_epi32(sp_v, 3))));
+                }
+            }
+            count += ntok;
+
+            if (BUSTER_LIKELY(post_special == 0u))
+            {
+                if (BUSTER_UNLIKELY((int64_t)m_all_raw < 0))
+                {
+                    count -= 1u;
+                    pos = out_data[count];
+                    prev_len = 0u;
+                    continue;
+                }
+                prev_len = (uint32_t)__builtin_clzll(~word);
+                pos += 64u;
                 continue;
             }
-            // An unfinished final word has no consumer. Drop its slot and
-            // begin with the whole word again. The all-word case above
-            // guarantees progress and a nonzero argument to clz.
-            count -= (uint32_t)(word >> 63);
-            pos += 64u - (uint64_t)__builtin_clzll(~word);
-            continue;
         }
-        pos += (uint64_t)_tzcnt_u64(hi_mask);
-        if (src[pos] == '/' && src[pos + 1u] == '*')
+
+        pos = sp_next_pos;
+        if (post_special == 2u)
         {
-            bc_from = pos + 2u;
-            bc_pos = bc_from;
+            bc_pos = pos;
             // Search both 64-byte halves in parallel. The extra byte lets
             // the mask name the star even when the slash is in the next
             // window. The source tail has 256 bytes of zero padding.
@@ -7540,22 +7780,51 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
             }
             continue;
         }
-        if (pos < len && count < limit)
+        else if (post_special == 1u)
         {
-            saw_char |= src[pos] == '\'';
-            tile->count = count;
-            pos = wf_consume_special_rare(eng, pos);
-            count = tile->count;
-            len = (uint64_t)eng->cur_src_end;
-            if (BUSTER_UNLIKELY(eng->lex_stopped_at_dir || eng->failed))
+            if (pos < len && count < limit)
             {
-                break;
+                if (BUSTER_UNLIKELY(src[pos] == '\''))
+                {
+                    saw_char = true;
+                }
+                tile->count = count;
+                pos = wf_consume_special_rare(eng, pos);
+                count = tile->count;
+                len = (uint64_t)eng->cur_src_end;
+                if (BUSTER_UNLIKELY(eng->lex_stopped_at_dir || eng->failed))
+                {
+                    break;
+                }
             }
+        }
+        else if (post_special == 4u)
+        {
+            count = wf_strip_lit_prefix(src, out_kind, out_len, out_data, count, sp_lit_off);
+            out_kind[count] = WF_TOK_STR;
+            out_len[count] = (uint8_t)sp_lit_aux;
+            out_data[count] = sp_lit_off;
+            count += 1u;
+        }
+        else
+        {
+            // A nonnegative plain or L constant is WF_TOK_SPELL at its quote (#5448): `#` and macro arguments keep
+            // its source spelling without a value pool entry.
+            out_kind[count] = WF_TOK_SPELL;
+            out_len[count] = 3u;
+            out_data[count] = sp_lit_off;
+            count += 1u;
+            saw_char = true;
         }
     }
 
     if (!eng->lex_stopped_at_dir)
     {
+        if (prev_len != 0u && pos < len && count > start_count)
+        {
+            count -= 1u;
+            pos = out_data[count];
+        }
         if (pos < len)
         {
             uint32_t rw = 0u;
