@@ -5083,7 +5083,6 @@ struct WfHdrEnds
 // #4961 compositional replay: a recording keeps each #include in its header's own text as an include point instead
 // of the child's tokens, so its variant does not depend on its children's state. At replay the directive is run
 // again from a continuation frame, and each segment after it is checked against the macro state the child left.
-typedef struct WfDemand WfDemand;
 typedef struct WfHdrIncPoint WfHdrIncPoint;
 struct WfHdrIncPoint
 {

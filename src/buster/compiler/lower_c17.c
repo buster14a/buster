@@ -8337,12 +8337,7 @@ static uint32_t wf_call_cuts(WfEngine* eng, uint32_t lp, uint32_t rp, uint32_t* 
             brackets = true;
             break;
         }
-        // Keep the existing single-word rule, including for ill-formed calls.
-        const bool same = ((lp + 1u) >> 6) == (rp >> 6);
-        const uint64_t closes = (uint64_t)_mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_RPAREN));
-        const uint64_t commas = same && (closes & live) == 0u ?
-            (uint64_t)_mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_COMMA)) : wf_comma_lanes(tile, pos, vk, pd, bd);
-        uint64_t take = live & commas;
+        uint64_t take = live & wf_comma_lanes(tile, pos, vk, pd, bd);
         while (take != 0u && n < BUSTER_WF_MAX_PARAMS)
         {
             const __m512i loc = _mm512_maskz_compress_epi8((__mmask64)take, ramp);

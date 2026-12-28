@@ -1,25 +1,27 @@
-// Header declarations on demand (#4961, research prototype).
+// Header declarations on demand (#4961).
 //
-// One process that compiles many units reads a header's text once: its variants hold the tokens that the header leaves
-// (wf_hdr_replay_seg_cold). Those tokens are the largest class of work that a unit does not need. Of musl's 294,066
-// header declarations in 1,336 units, the units name 11,078.
+// One process that compiles many units reads a header's text once: its recordings (WfHdrVariant, pp.c) hold the tokens
+// that the header leaves. Those tokens are the largest class of work that a unit does not need. Of musl's 294,066 header
+// declarations in 1,336 units, the units name 11,078.
 //
 // So a later unit does not take a segment's tokens. It notes that the segment is active and at which token of the tile
-// it stands. Before a tile is lowered, wf_dm_fill finds the header declarations that its tokens name, and what those
-// name in turn, and puts them into the tile where they stood. The lowered token stream is then the one of a full
-// replay less the declarations whose names occur nowhere in it, so nothing that is lowered can tell the difference.
+// it stands. Before a tile is lowered, wf_dm_fill_cold finds the header declarations that its tokens name, and what
+// those name in turn, and puts them into the tile where they stood. The lowered token stream is then the one of a full
+// replay less the declarations whose names occur nowhere in it, so nothing that is lowered can tell the difference. A
+// unit that goes on into another tile takes all of them with its first one.
 //
-// - A segment is split once into items: a typedef, a prototype, an `extern` object, a struct, union or enum, or an
-//   inline function. An index holds the items that declare each identifier. A segment with anything else in it (a
-//   definition that emits something, an assertion, a pragma) is replayed in full, as is one that starts or ends inside
-//   a declaration.
+// - A segment is split once into items: a typedef, a prototype, an `extern` object, a struct, union or enum, an inline
+//   function, or whatever else goes up to a `;` or a body's `}`. An index holds the items that declare each identifier.
+// - What a unit has without naming it comes whenever its segment is active: a definition, an assertion, a pragma, or a
+//   declaration with an attribute like `used`, `weak` or `constructor`. A segment that starts or ends inside a
+//   declaration comes in full, and so does one with an alias.
 // - An item is taken when any name that it declares is mentioned, in whatever name space, so the closure takes too
 //   much at times and never too little. A tag is also declared by a mere mention at file scope: the first active item
 //   that mentions it is taken with those that define it.
 // - A header is read in full, with all its diagnostics, by the first unit that includes it. In a later unit the same
 //   declarations could only fail for want of a type name, or of a complete struct for an array. So a segment waits only
-//   where the type names that its declarations start with are typedefs that waiting segments declared, or its own; with
-//   an array of a struct that it does not define itself it never waits.
+//   where the type names that its declarations start with are typedefs that waiting segments declared, or its own; and
+//   an array of a struct that its segment does not define comes with every unit.
 // - `__builtin_f` mentions f, and so does the string of an alias attribute. The lowering calls a few functions that no
 //   token names: a unit where a header declares one of them with a visibility or an assembler name is compiled again
 //   without this (wf_dm_implicit_cold), as is a unit that fails, for its diagnostic.
@@ -34,8 +36,12 @@
 // done for the second time from the same state is kept whole (WfDmEdge): its macros in one set of words, its segments
 // in one list.
 //
-// Macros wait too. A segment's definitions set the bits that say which identifiers are macros, so every test of them
-// is exact, and a definition is filled in when something first asks for it (wf_mid_of).
+// Macros wait too, in every batch, whatever the declarations do. A segment's definitions set the bits that say which
+// identifiers are macros, so every test of them is exact, and a definition is filled in when something first asks for it
+// (wf_mid_of).
+//
+// The index and the recordings name identifiers by their numbers, so they live as long as those: until the units of a
+// batch have used most of the table and it starts again (wf_idents_full).
 
 #define BUSTER_WF_DM_MAX_SEGS 65535u
 #define BUSTER_WF_DM_MAX_ITEMS 524288u
@@ -170,6 +176,7 @@ struct WfDmEdge
     uint32_t share_gen;
 };
 
+typedef struct WfDemand WfDemand;
 struct WfDemand
 {
     uint32_t unit;       // the unit's number: what a mark must equal
