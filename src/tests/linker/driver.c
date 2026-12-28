@@ -4638,6 +4638,76 @@ static void foreign_driver_test_plain_groups(ForeignTestTally* tally, const char
     }
 }
 
+// What an R_X86_64_NONE refers to is kept under section GC with the section that has it, and what that needs too (#6544), as with GNU
+// ld, lld, mold and wild. _start holds 19 functions h0 to h18, so that some are past the last whole eight relocations, and two of
+// other files: one by a weak name that both files define, and one by the name of a section that shares its atom with others
+// (__start_kept's). A section that nothing refers to holds nothing.
+static void foreign_driver_test_none(ForeignTestTally* tally, const char* directory, Arena* arena)
+{
+    static const char macro[] = ".macro part name\n.section .text.\\name,\"ax\",@progbits\n.globl \\name\n.type \\name,@function\n\\name:\n.endm\n"
+                                ".macro hold name\n.reloc ., R_X86_64_NONE, \\name\n.endm\n";
+    static const char start[] = "part _start\nlea __start_kept(%rip),%rax\nmovl $0,%edi\n.irp n,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18\nhold h\\n\n.endr\n"
+                                "hold twice\nhold missing\n.weak missing\ncall used\nmovl $42,%edi\nmovl $60,%eax\nsyscall\n"
+                                ".irp n,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18\npart h\\n\nret\n.endr\n"
+                                "part used\nret\npart dropped\nhold by_dropped\nret\npart by_dropped\nret\n.weak twice\npart twice_first\n.weak twice\ntwice:\ncall by_twice\nret\n"
+                                "part by_twice\n.reloc ., R_X86_64_NONE, local\nret\n.section .text.local,\"ax\",@progbits\n.type local,@function\nlocal:\nret\n";
+    static const char other[] = "part twice_second\n.weak twice\ntwice:\nret\n.section kept,\"a\",@progbits\n.quad 1\nhold by_kept\n.quad 2\npart by_kept\nret\n";
+    static const struct
+    {
+        const char* name;
+        // How many symbols of the name the output has.
+        uint32_t count;
+    } names[] = {
+        { "used", 1 },
+        { "twice", 1 },
+        { "twice_first", 1 },
+        { "by_twice", 1 },
+        { "local", 1 },
+        { "by_kept", 1 },
+        { "dropped", 0 },
+        { "by_dropped", 0 },
+        { "twice_second", 0 },
+    };
+    static const char* const lanes[] = { "1", "3", "8" };
+    const uint64_t mark = arena->length;
+    const char* texts[] = { start, other };
+    char objects[2][BUSTER_FOREIGN_TEST_PATH_BYTES];
+    char log[BUSTER_FOREIGN_TEST_PATH_BYTES];
+    snprintf(log, sizeof(log), "%s/none.err", directory);
+    bool ready = true;
+    for (uint32_t o = 0; ready && o < BUSTER_ARRAY_LENGTH(objects); o += 1)
+    {
+        char source[BUSTER_FOREIGN_TEST_PATH_BYTES];
+        snprintf(source, sizeof(source), "%s/none_%u.s", directory, o);
+        snprintf(objects[o], sizeof(objects[o]), "%s/none_%u.o", directory, o);
+        FILE* file = fopen(source, "w");
+        ready = file != 0 && fprintf(file, "%s%s.section .note.GNU-stack,\"\",@progbits\n", macro, texts[o]) > 0;
+        ready = file != 0 && fclose(file) == 0 && ready;
+        char* assemble[] = { (char*)BUSTER_TEST_CC, (char*)"-c", source, (char*)"-o", objects[o], 0 };
+        ready = ready && test_run(assemble, "/dev/null", log) == 0;
+    }
+    foreign_test_expect(tally, ready, "assemble the files with R_X86_64_NONE relocations", log);
+    for (uint32_t l = 0; ready && l < BUSTER_ARRAY_LENGTH(lanes); l += 1)
+    {
+        char name[64];
+        snprintf(name, sizeof(name), "none_%s", lanes[l]);
+        char* arguments[] = { objects[0], objects[1], (char*)"--gc-sections", (char*)"--lanes", (char*)lanes[l] };
+        const String8 linked = foreign_driver_test_invoke(tally, directory, name, "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        const ForeignDriverSymbolsTable table = foreign_driver_symbols_table(linked);
+        for (uint32_t n = 0; n < BUSTER_ARRAY_LENGTH(names) + 19; n += 1)
+        {
+            Elf64_Sym symbol;
+            char held[8];
+            snprintf(held, sizeof(held), "h%u", n < 19 ? n : 0);
+            const char* wanted = n < 19 ? held : names[n - 19].name;
+            const uint32_t expected = n < 19 ? 1 : names[n - 19].count;
+            const uint32_t found = foreign_driver_symbols_find(&table, wanted, &symbol);
+            foreign_test_expect(tally, table.valid && found == expected, expected != 0 ? "section GC keeps what an R_X86_64_NONE refers to" : "section GC drops what only a dropped section holds", wanted);
+        }
+    }
+    arena_pop_to(arena, mark);
+}
+
 // The section header of `name` in an object's bytes, to change it in place; 0 without one.
 static Elf64_Shdr* foreign_driver_test_header(String8 bytes, const char* name)
 {
@@ -9481,10 +9551,8 @@ static void foreign_driver_test_exports(String8 bytes, const char* const* names,
     }
 }
 
-// What version scripts and dynamic lists export and at which version, on one lane and on several. The expected exports
-// are those that GNU ld 2.42, lld 23 and mold 3.0 all give for these scripts: an exact name counts before a wildcard and
-// that before a bare `*`, a global wildcard before a local one, of equal wildcards the last, and a name that no pattern
-// has is exported.
+#include <tests/linker/driver_versions.c>
+
 // Definitions of `f` in one object or in two, by .symver at a version or plainly, on one lane and on three. Two strong ones
 // of one version, or for the bare name, are refused as GNU ld, lld and mold refuse them, but not the plain one beside its
 // default version in one object, which lld and mold take (GNU ld doesn't). With --allow-multiple-definition the first one in the link wins,
@@ -9495,26 +9563,27 @@ static void foreign_driver_test_version_duplicates(ForeignTestTally* tally, cons
     {
         const char* first;
         const char* second;
-        // Whether both are in one object, and whether they are refused without --allow-multiple-definition.
+        // Whether both are in one object, and the names with which they are refused without --allow-multiple-definition, in the
+        // two orders below: the later one's.
         bool together;
-        bool refused;
+        const char* refused[2];
         // The exports with the first one's object first, and with the second one's. The dynamic symbols of one name are in the
         // order of the link.
         const char* exports[2];
     } cases[] = {
-        { "f@V1", "f@V1", false, true, { "f@V1 of 4 ", "f@V1 of 8 " } },
-        { "f@@V1", "f@@V1", false, true, { "f@@V1 of 4 ", "f@@V1 of 8 " } },
-        { "f@@V1", "f@V1", false, true, { "f@@V1 of 4 ", "f@@V1 of 4 " } },
-        { "f@@V1", "f@@V2", false, true, { "f@@V1 of 4 f@@V2 of 8 ", "f@@V2 of 8 f@@V1 of 4 " } },
-        { "f@@V1", "f", false, true, { "f@@V1 of 4 ", "f@@V1 of 8 " } },
-        { "f@V1", "f@V2", false, false, { "f@V1 of 4 f@V2 of 8 ", "f@V2 of 8 f@V1 of 4 " } },
-        { "f@@V1", "f@V2", false, false, { "f@@V1 of 4 f@V2 of 8 ", "f@V2 of 8 f@@V1 of 4 " } },
-        { "f", "f@V1", false, false, { "f of 4 f@V1 of 8 ", "f of 4 f@V1 of 8 " } },
-        { "f@@V1", "weak f", false, false, { "f@@V1 of 4 ", "f@@V1 of 4 " } },
-        { "f@@V1", "weak f@@V1", false, false, { "f@@V1 of 4 ", "f@@V1 of 4 " } },
-        { "weak f@V1", "f@V1", false, false, { "f@V1 of 8 ", "f@V1 of 8 " } },
-        { "f", "f@@V1", true, false, { "f@@V1 of 4 ", 0 } },
-        { "f", "f@V1", true, false, { "f of 4 f@V1 of 8 ", 0 } },
+        { "f@V1", "f@V1", false, { "f@V1", "f@V1" }, { "f@V1 of 4 ", "f@V1 of 8 " } },
+        { "f@@V1", "f@@V1", false, { "f", "f" }, { "f@@V1 of 4 ", "f@@V1 of 8 " } },
+        { "f@@V1", "f@V1", false, { "f@V1", "f" }, { "f@@V1 of 4 ", "f@@V1 of 4 " } },
+        { "f@@V1", "f@@V2", false, { "f", "f" }, { "f@@V1 of 4 f@@V2 of 8 ", "f@@V2 of 8 f@@V1 of 4 " } },
+        { "f@@V1", "f", false, { "f", "f" }, { "f@@V1 of 4 ", "f@@V1 of 8 " } },
+        { "f@V1", "f@V2", false, { 0 }, { "f@V1 of 4 f@V2 of 8 ", "f@V2 of 8 f@V1 of 4 " } },
+        { "f@@V1", "f@V2", false, { 0 }, { "f@@V1 of 4 f@V2 of 8 ", "f@V2 of 8 f@@V1 of 4 " } },
+        { "f", "f@V1", false, { 0 }, { "f of 4 f@V1 of 8 ", "f@V1 of 8 f of 4 " } },
+        { "f@@V1", "weak f", false, { 0 }, { "f@@V1 of 4 ", "f@@V1 of 4 " } },
+        { "f@@V1", "weak f@@V1", false, { 0 }, { "f@@V1 of 4 ", "f@@V1 of 4 " } },
+        { "weak f@V1", "f@V1", false, { 0 }, { "f@V1 of 8 ", "f@V1 of 8 " } },
+        { "f", "f@@V1", true, { 0 }, { "f@@V1 of 4 ", 0 } },
+        { "f", "f@V1", true, { 0 }, { "f of 4 f@V1 of 8 ", 0 } },
     };
     static const char* const names[] = { "f" };
     ForeignTestPath script;
@@ -9554,12 +9623,15 @@ static void foreign_driver_test_version_duplicates(ForeignTestTally* tally, cons
                 (char*)"-shared", (char*)lanes[run & 1], (char*)"--version-script", script, objects[cases[c].together ? 1 : order], cases[c].together ? (char*)"--as-needed" : objects[1 - order],
                 (char*)"--allow-multiple-definition",
             };
-            if (cases[c].refused)
+            const char* refused = cases[c].refused[order];
+            if (refused != 0)
             {
                 const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "version_duplicate", arguments, 6, arena);
-                foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "multiple definitions: f in "), "two definitions of one name and version are refused", detail);
+                char message[64];
+                snprintf(message, sizeof(message), "multiple definitions: %s in ", refused);
+                foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, message), "two definitions of one name and version are refused", detail);
             }
-            if (foreign_driver_test_link_shared(tally, directory, "version_duplicate", library, arguments + 1, cases[c].refused ? 6 : 5))
+            if (foreign_driver_test_link_shared(tally, directory, "version_duplicate", library, arguments + 1, refused != 0 ? 6 : 5))
             {
                 char exports[256];
                 foreign_driver_test_exports(foreign_test_read(arena, library), names, BUSTER_ARRAY_LENGTH(names), true, exports, sizeof(exports));
@@ -9571,6 +9643,10 @@ static void foreign_driver_test_version_duplicates(ForeignTestTally* tally, cons
     }
 }
 
+// What version scripts and dynamic lists export and at which version, on one lane and on several. The expected exports
+// are those that GNU ld 2.42, lld 23 and mold 3.0 all give for these scripts: an exact name counts before a wildcard and
+// that before a bare `*`, a global wildcard before a local one, of equal wildcards the last, and a name that no pattern
+// has is exported.
 static void foreign_driver_test_version_scripts(ForeignTestTally* tally, const char* directory, Arena* arena)
 {
     static const char* const names[] = { "a_one", "a_two", "b_one", "b_two", "ab", "c" };
@@ -9746,6 +9822,10 @@ static void foreign_driver_test_data_start(ForeignTestTally* tally, const char* 
         const String8 bytes = foreign_driver_test_invoke(tally, directory, "data_start_program", "-o", arguments, count, true, 42, arena);
         foreign_test_expect(tally, foreign_driver_test_dynamic_exported(bytes, "__data_start"), "a name that the linker places is exported for a library", lanes[c & 1]);
         foreign_test_expect(tally, foreign_driver_test_dynamic_exported(bytes, "data_start") == (c >= 2), "-E exports it too", lanes[c & 1]);
+        const ForeignDriverSymbolsTable table = foreign_driver_symbols_table(bytes);
+        Elf64_Sym symbols[2] = { 0 };
+        const bool found = foreign_driver_symbols_find(&table, "data_start", &symbols[0]) == 1 && foreign_driver_symbols_find(&table, "__data_start", &symbols[1]) == 1;
+        foreign_test_expect(tally, found && ELF64_ST_BIND(symbols[0].st_info) == STB_WEAK && ELF64_ST_BIND(symbols[1].st_info) == STB_GLOBAL, "each keeps the startup object's binding", lanes[c & 1]);
     }
 }
 
@@ -11398,6 +11478,7 @@ static void foreign_driver_test_regressions(ForeignTestTally* tally, const char*
         foreign_driver_test_shared_names(tally, directory, arena, interpreter);
         foreign_driver_test_tls_dialects(tally, directory, arena, interpreter, start_object, system);
         foreign_driver_test_default_version(tally, directory, arena, interpreter, start_object);
+        foreign_driver_test_versions(tally, directory, interpreter, arena);
         foreign_driver_test_data_start(tally, directory, arena, interpreter);
         foreign_driver_test_suite_links(tally, directory, arena, interpreter, start_object);
         ForeignTestPath source;
@@ -11453,6 +11534,7 @@ static bool foreign_driver_test(const char* directory, Arena* arena, bool cross_
         foreign_driver_test_build_id(&tally, directory, &files, arena);
         foreign_driver_test_execstack(&tally, directory, &files, arena);
         foreign_driver_test_plain_groups(&tally, directory, &files, arena);
+        foreign_driver_test_none(&tally, directory, arena);
         foreign_driver_test_unread_relocations(&tally, directory, arena);
         foreign_driver_test_ctors(&tally, directory, &files, arena);
         foreign_driver_test_init_priorities(&tally, directory, &files, arena);
