@@ -5669,7 +5669,7 @@ static bool wf_skip_census_run(const WfGateCfg* cfg, const char* tag, char* cons
     return result;
 }
 
-// Gate 8b: zlib as a static library (#5641)
+// Gate 8b: zlib and libpng as static libraries (#5641, #5643)
 // ---------------------------------------------------------------------------
 #include "gates_libraries.c"
 
@@ -6679,12 +6679,13 @@ static bool wf_inputs_present(WfGateCfg* cfg, bool rad_system)
         const char* what;
         const char* dir;
         const char* file;
-    } need[9] = {
+    } need[10] = {
         { tile || opt || san || tsan || skip || objects || wf_gate_selected(cfg, "sqlite"), "SQLite (--corpus)", cfg->corpus, "sqlite/sqlite3.c" },
         { san || skip || objects || wf_gate_selected(cfg, "musl"), "musl (--corpus)", cfg->corpus, "libc/musl/src/string/strverscmp.c" },
         { opt || san || skip || objects || wf_gate_selected(cfg, "ctest"), "c-testsuite (--ctest)", cfg->ctest, "00001.c" },
         { tile || opt || san || tsan || skip || objects || wf_gate_selected(cfg, "lua"), "Lua (--lua)", cfg->lua_src, "lua.c" },
         { wf_gate_selected(cfg, "libraries"), "zlib (--libraries)", cfg->libraries, "zlib/zlib.h" },
+        { wf_gate_selected(cfg, "libraries"), "libpng (--libraries)", cfg->libraries, "libpng/png.h" },
         { wf_gate_selected(cfg, "lua"), "the Lua scripts (--lua-scripts)", cfg->lua_scripts, NULL },
         { rad, "the RAD Debugger (--rad)", cfg->rad_root, NULL },
         { skip, "frozen clang headers (--corpus)", cfg->corpus, "headers/usr/lib/clang/23/include/stdarg.h" },

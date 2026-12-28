@@ -319,7 +319,7 @@ compiler/rad
   today    wf_gates rad
 
 compiler/libraries
-  proves   zlib as a static archive gives frozen results from both paths, through both linkers
+  proves   zlib and libpng as static archives give frozen results from both paths, through both linkers
   owner    runner
   needs    x86-64
   today    wf_gates libraries
