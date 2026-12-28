@@ -1421,6 +1421,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
             eng->sym_count = 1u;
             eng->pp_macro_gen = 1u;
             eng->cond_active_cidx = 255u;
+            eng->ptr_assign_cold = BUSTER_WF_TY_ARRAY;
             if (!is_batch)
             {
                 // Non-batch single-TU compiles skip dirty-ID tracking; any later wf_engine_reset_warm sees the overflow sentinel, falls back to memset, and resets to 0.
@@ -2162,6 +2163,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
 
     wf_type_rows_drop(eng, 0u);
     eng->stand_in_count = 0u;
+    eng->ptr_assign_cold = BUSTER_WF_TY_ARRAY;
     eng->late_clock = 0u;
     eng->link_log_count = 0u;
     eng->redeclared_count = 0u;
@@ -6028,6 +6030,7 @@ static void wf_pre_pack_scalars_cold(const WfEngine* eng, WfPreScalars* out)
     out->fn_align_count = eng->fn_align_count;
     out->type_row_count = eng->type_row_count;
     out->stand_in_count = eng->stand_in_count;
+    out->ptr_assign_cold = eng->ptr_assign_cold;
     out->link_log_count = eng->link_log_count;
     out->redeclared_count = eng->redeclared_count;
     out->cond_ran_mask = eng->cond_ran_mask;
@@ -6113,6 +6116,7 @@ static void wf_pre_apply_scalars_cold(WfEngine* eng, const WfPreScalars* sc)
     eng->fn_align_count = sc->fn_align_count;
     eng->type_row_count = sc->type_row_count;
     eng->stand_in_count = sc->stand_in_count;
+    eng->ptr_assign_cold = sc->ptr_assign_cold;
     eng->link_log_count = sc->link_log_count;
     eng->redeclared_count = sc->redeclared_count;
     eng->cond_ran_mask = sc->cond_ran_mask;
@@ -7523,6 +7527,7 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     // 9. Restore preamble scalar HWMs (keeping monotonic PP/literal pools intact) and clear transient state.
     wf_type_rows_drop(eng, hwm->type_row_count);
     eng->stand_in_count = hwm->stand_in_count;
+    eng->ptr_assign_cold = hwm->ptr_assign_cold;
     eng->redeclared_count = hwm->redeclared_count;
     if (BUSTER_UNLIKELY(eng->link_log_count != hwm->link_log_count))
     {

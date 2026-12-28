@@ -822,6 +822,9 @@ struct WfLdShape
 #define BUSTER_WF_LD_SHAPES 8u
 #define BUSTER_WF_LD_MAX_ARGS 1024u
 
+// libatomic for the programs that need it, whose objects call __atomic_load and its like (#5754).
+#define BUSTER_WF_LIBATOMIC "-Wl,--as-needed,-latomic"
+
 static WfLdShape wf_ld_shapes[BUSTER_WF_LD_SHAPES];
 static uint32_t wf_ld_shape_next;
 

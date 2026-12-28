@@ -641,7 +641,7 @@ static WfBind wf_ai_argument(WfEngine* eng, const WfAlwaysInline* st, const WfAl
     // A vector's elements can be addressed without a mark on its name, so its function may reach no memory at all.
     const bool apart = is_vector && (f->flags & WF_AI_REACHES) == 0u;
     WfBind result = 0u;
-    if (e == s + 1u && id != 0u && keeps && wf_bind_is_fast(b) && wf_val_type(b) == pty && !wf_ty_is_atomic(pty) &&
+    if (e == s + 1u && id != 0u && keeps && wf_bind_is_fast(b) && wf_val_type(b) == pty && wf_ty_unatomic(eng, pty) == pty &&
         (pty & BUSTER_WF_TY_ARRAY) == 0u && (wf_type_own_quals(eng, wf_ident_code(eng, id)) & BUSTER_WF_TYPE_VOLATILE) == 0u &&
         (is_struct ? apart : (!wf_is_addr_taken_fast(eng, id) || wf_ai_body_is_private(st) || wf_val_is_imm(b))))
     {
@@ -677,7 +677,11 @@ static WfBind wf_ai_argument(WfEngine* eng, const WfAlwaysInline* st, const WfAl
             wf_maybe_flush_mops(eng);
             if (is_struct)
             {
-                if (!wf_ty_is_complex(eng, pty) && wf_arg_is_member(eng, pty, vty))
+                if (wf_ty_is_atomic_record(eng, pty))
+                {
+                    v = wf_emit_atomic_argument_cold(eng, v, pty);
+                }
+                else if (!wf_ty_is_complex(eng, pty) && wf_arg_is_member(eng, pty, vty))
                 {
                     v = wf_transparent_union_cold(eng, v, pty);
                 }
