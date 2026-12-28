@@ -3593,7 +3593,7 @@ static uint32_t wf_sink_close_loop_or_switch_cold(WfB1SinkCtx* sink, uint32_t p,
         wf_b1_switch_bb(fc, sc.bb_step);
         p = wf_sink_token(sink, p, WF_TOK_KW_WHILE);
         p = wf_sink_token(sink, p, WF_TOK_LPAREN);
-        const uint32_t close = wf_find_rparen_depth(eng->tile->rparen_mask, eng->tile->paren_depth, p, body_end, eng->tile->paren_depth[p - 1u]);
+        const uint32_t close = wf_find_rparen_depth(eng->tile->kind, eng->tile->paren_depth, p, body_end, eng->tile->paren_depth[p - 1u]);
         wf_expect(eng, close + 1u < body_end && kinds[close + 1u] == WF_TOK_SEMI, close + 1u);
         wf_expect(eng, p < close, p);
         const WfB1Val cv = wf_sink_eval_expr_val(sink, p, 0x80040u, &p);
@@ -6451,12 +6451,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
     eng->carry_brace = 0u;
     eng->carry_paren = 0u;
     const WfB1SinkPrescan ps = wf_b1_sink_prescan(eng, fn->tok_count);
-    eng->fn_at_bloom = 0u;
-    eng->fn_nat = 0u;
-    if (tile->has_amp && fn->tok_count > 2u)
-    {
-        wf_scan_addr_taken_cold(eng, 0u, fn->tok_count - 1u);
-    }
+    wf_scan_addr_taken(eng, 0u, fn->tok_count - 1u);
 
     mc->statics.owner = 0u;
     mc->last_refusal = NULL;
