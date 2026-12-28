@@ -31468,6 +31468,10 @@ static void wf_realign_frame_cold(WfEngine* eng, uint32_t epilogue_idx, uint32_t
         eng->mops[mc++] = end_mop;
         eng->mop_count = mc;
         wf_encode_flush(eng);
+        if (!eng->failed && (fn_start_lbl >= eng->label_off_cap || stub_lbl >= eng->label_off_cap || fn_end_lbl >= eng->label_off_cap))
+        {
+            wf_fail_cold(eng, "label capacity exceeded");
+        }
         if (!eng->failed)
         {
             uint8_t* const text = eng->text;

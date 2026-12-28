@@ -1488,29 +1488,37 @@ BUSTER_WF_COLD
 static void wf_label_data_resolve_cold(WfEngine* eng)
 {
     const uint32_t* const labels = eng->label_off;
+    const uint32_t lcap = eng->label_off_cap;
     for (uint32_t i = 0u; i < eng->label_data_fixup_count && !eng->failed; i += 1u)
     {
         const WfLabelDataFixup lf = eng->label_data_fixups[i];
-        const int64_t a = (int64_t)labels[lf.label_a];
-        if (lf.data_reloc_idx == UINT32_MAX)
+        if (BUSTER_UNLIKELY(lf.label_a >= lcap || (lf.data_reloc_idx == UINT32_MAX && lf.label_b >= lcap)))
         {
-            const int64_t v = (int64_t)((uint64_t)(a - (int64_t)labels[lf.label_b]) + (uint64_t)lf.add);
-            if (lf.width == 8u || (v >= INT32_MIN && v <= (lf.is_unsigned ? (int64_t)UINT32_MAX : INT32_MAX)))
-            {
-                memcpy((lf.is_tls ? eng->tdata : eng->data_sec) + lf.data_off, &v, lf.width);
-            }
-            else
-            {
-                wf_fail_cold(eng, "a difference of two label addresses does not fit its initializer element");
-            }
-        }
-        else if (a + lf.add <= INT32_MAX)
-        {
-            (lf.is_tls ? eng->init_other.relocs : eng->data_relocs)[lf.data_reloc_idx].addend = (int32_t)(a + lf.add);
+            wf_fail_cold(eng, "label capacity exceeded");
         }
         else
         {
-            wf_fail_cold(eng, "initializer element is not a compile-time constant: an address offset outside 32 bits");
+            const int64_t a = (int64_t)labels[lf.label_a];
+            if (lf.data_reloc_idx == UINT32_MAX)
+            {
+                const int64_t v = (int64_t)((uint64_t)(a - (int64_t)labels[lf.label_b]) + (uint64_t)lf.add);
+                if (lf.width == 8u || (v >= INT32_MIN && v <= (lf.is_unsigned ? (int64_t)UINT32_MAX : INT32_MAX)))
+                {
+                    memcpy((lf.is_tls ? eng->tdata : eng->data_sec) + lf.data_off, &v, lf.width);
+                }
+                else
+                {
+                    wf_fail_cold(eng, "a difference of two label addresses does not fit its initializer element");
+                }
+            }
+            else if (a + lf.add <= INT32_MAX)
+            {
+                (lf.is_tls ? eng->init_other.relocs : eng->data_relocs)[lf.data_reloc_idx].addend = (int32_t)(a + lf.add);
+            }
+            else
+            {
+                wf_fail_cold(eng, "initializer element is not a compile-time constant: an address offset outside 32 bits");
+            }
         }
     }
     eng->label_data_fixup_count = 0u;

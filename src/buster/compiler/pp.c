@@ -1674,25 +1674,31 @@ BUSTER_WF_COLD
 static bool wf_hr_ensure_dep_files_cold(WfHdrReplayPool* pool, uint32_t need)
 {
     bool ok = true;
-    if (pool->var_dep_file_start == NULL)
+    const uint64_t saved_used = pool->arena_used;
+    const bool had_idx = pool->var_dep_file_start != NULL;
+    uint32_t* ns = pool->var_dep_file_start;
+    uint32_t* nc = pool->var_dep_file_count;
+    if (!had_idx)
     {
-        const uint64_t saved_used = pool->arena_used;
-        uint32_t* const ns = (uint32_t*)wf_hr_alloc_cold(pool, (uint64_t)BUSTER_WF_HR_MAX_VARS * sizeof(uint32_t), 64u);
-        uint32_t* const nc = ns != NULL ? (uint32_t*)wf_hr_alloc_cold(pool, (uint64_t)BUSTER_WF_HR_MAX_VARS * sizeof(uint32_t), 64u) : NULL;
-        if (ns != NULL && nc != NULL)
-        {
-            pool->var_dep_file_start = ns;
-            pool->var_dep_file_count = nc;
-        }
-        else
-        {
-            pool->arena_used = saved_used;
-            ok = false;
-        }
+        ns = (uint32_t*)wf_hr_alloc_cold(pool, (uint64_t)BUSTER_WF_HR_MAX_VARS * sizeof(uint32_t), 64u);
+        nc = ns != NULL ? (uint32_t*)wf_hr_alloc_cold(pool, (uint64_t)BUSTER_WF_HR_MAX_VARS * sizeof(uint32_t), 64u) : NULL;
+        ok = ns != NULL && nc != NULL;
     }
     if (ok && need > pool->dep_file_cap)
     {
         ok = wf_hr_grow_arr_cold(pool, (void**)&pool->dep_files, &pool->dep_file_cap, pool->dep_file_used, need, BUSTER_WF_HR_MAX_DEP_FILES, sizeof(WfDepExtra));
+    }
+    if (ok)
+    {
+        if (!had_idx)
+        {
+            pool->var_dep_file_start = ns;
+            pool->var_dep_file_count = nc;
+        }
+    }
+    else if (!had_idx)
+    {
+        pool->arena_used = saved_used;
     }
     return ok;
 }
@@ -2328,72 +2334,72 @@ static void wf_dep_note_variant_cold(WfEngine* eng, const WfHdrReplayPool* pool,
     const bool have_df = pool->var_dep_file_start != NULL && pool->var_dep_file_count != NULL && pool->dep_files != NULL;
     if (have_df)
     {
-    const int32_t top = wf_dep_frame_hdr(eng, eng->inc_depth);
-    const bool includer_sys = wf_dep_top_sys(eng);
-    // A recording open around this replay keeps what it lists from its own start on, so an entry listed before the
-    // outermost one started does not count as listed (#5368).
-    const uint32_t rec_base = eng->hdr_pool->rec_depth > 0u ? eng->hdr_pool->rec_stack[0].dep_extra_base : UINT32_MAX;
-    const WfHdrVariant* const v = &pool->vars[vidx];
-    const WfHdrIncPoint* const ips = pool->ips + v->ip_start;
-    const uint32_t start = pool->var_dep_file_start[vidx];
-    const uint32_t count = seg < v->ip_count ? ips[seg].df_end : pool->var_dep_file_count[vidx];
-    WfDepBuf* const dep = wf_dep_ensure_cold(eng);
-    for (uint32_t i = seg == 0u ? 0u : ips[seg - 1u].df_end; dep != NULL && i < count && !eng->failed; i += 1u)
-    {
-        const WfDepExtra de = pool->dep_files[start + i];
-        // Each path once a unit: a header replayed many times lists its files once.
-        // A repeat listed under a user includer is no system header (clang lists a file one user inclusion enters).
-        const bool sys = de.sys != 0u || includer_sys;
-        uint32_t slot = (de.path_off * UINT32_C(0x9e3779b1)) >> 19;
-        bool seen = false;
-        bool placed = false;
-        for (uint32_t probe = 0u; !seen && !placed && probe < BUSTER_WF_DEP_SEEN_SLOTS; probe += 1u)
+        const int32_t top = wf_dep_frame_hdr(eng, eng->inc_depth);
+        const bool includer_sys = wf_dep_top_sys(eng);
+        // A recording open around this replay keeps what it lists from its own start on, so an entry listed before the
+        // outermost one started does not count as listed (#5368).
+        const uint32_t rec_base = eng->hdr_pool->rec_depth > 0u ? eng->hdr_pool->rec_stack[0].dep_extra_base : UINT32_MAX;
+        const WfHdrVariant* const v = &pool->vars[vidx];
+        const WfHdrIncPoint* const ips = pool->ips + v->ip_start;
+        const uint32_t start = pool->var_dep_file_start[vidx];
+        const uint32_t count = seg < v->ip_count ? ips[seg].df_end : pool->var_dep_file_count[vidx];
+        WfDepBuf* const dep = wf_dep_ensure_cold(eng);
+        for (uint32_t i = seg == 0u ? 0u : ips[seg - 1u].df_end; dep != NULL && i < count && !eng->failed; i += 1u)
         {
-            if (dep->seen_gen[slot] != eng->dep_seen_epoch)
+            const WfDepExtra de = pool->dep_files[start + i];
+            // Each path once a unit: a header replayed many times lists its files once.
+            // A repeat listed under a user includer is no system header (clang lists a file one user inclusion enters).
+            const bool sys = de.sys != 0u || includer_sys;
+            uint32_t slot = (de.path_off * UINT32_C(0x9e3779b1)) >> 19;
+            bool seen = false;
+            bool placed = false;
+            for (uint32_t probe = 0u; !seen && !placed && probe < BUSTER_WF_DEP_SEEN_SLOTS; probe += 1u)
             {
-                dep->seen_gen[slot] = eng->dep_seen_epoch;
-                dep->seen_off[slot] = de.path_off;
-                dep->seen_idx[slot] = eng->dep_extra_count;
-                placed = true;
-            }
-            else if (dep->seen_off[slot] == de.path_off)
-            {
-                seen = rec_base == UINT32_MAX || dep->seen_idx[slot] >= rec_base;
-                if (seen && !sys)
+                if (dep->seen_gen[slot] != eng->dep_seen_epoch)
                 {
-                    dep->extra[dep->seen_idx[slot]].sys = 0u;
-                }
-                if (!seen)
-                {
+                    dep->seen_gen[slot] = eng->dep_seen_epoch;
+                    dep->seen_off[slot] = de.path_off;
                     dep->seen_idx[slot] = eng->dep_extra_count;
                     placed = true;
                 }
+                else if (dep->seen_off[slot] == de.path_off)
+                {
+                    seen = rec_base == UINT32_MAX || dep->seen_idx[slot] >= rec_base;
+                    if (seen && !sys)
+                    {
+                        dep->extra[dep->seen_idx[slot]].sys = 0u;
+                    }
+                    if (!seen)
+                    {
+                        dep->seen_idx[slot] = eng->dep_extra_count;
+                        placed = true;
+                    }
+                }
+                else
+                {
+                    slot = (slot + 1u) & (BUSTER_WF_DEP_SEEN_SLOTS - 1u);
+                }
+            }
+            if (seen)
+            {
+                // Listed already.
+            }
+            else if (eng->dep_extra_count >= BUSTER_WF_MAX_DEP_EXTRA)
+            {
+                wf_fail_cold(eng, "depfile dependency list capacity exceeded");
             }
             else
             {
-                slot = (slot + 1u) & (BUSTER_WF_DEP_SEEN_SLOTS - 1u);
+                dep->extra[eng->dep_extra_count] = (WfDepExtra){
+                    .path_off = de.path_off,
+                    .path_len = de.path_len,
+                    .sys = sys ? 1u : 0u,
+                    .local = de.sys,
+                    .parent = (int16_t)top,
+                };
+                eng->dep_extra_count += 1u;
             }
         }
-        if (seen)
-        {
-            // Listed already.
-        }
-        else if (eng->dep_extra_count >= BUSTER_WF_MAX_DEP_EXTRA)
-        {
-            wf_fail_cold(eng, "depfile dependency list capacity exceeded");
-        }
-        else
-        {
-            dep->extra[eng->dep_extra_count] = (WfDepExtra){
-                .path_off = de.path_off,
-                .path_len = de.path_len,
-                .sys = sys ? 1u : 0u,
-                .local = de.sys,
-                .parent = (int16_t)top,
-            };
-            eng->dep_extra_count += 1u;
-        }
-    }
     }
 }
 

@@ -3439,8 +3439,8 @@ static bool wf_write_elf_file(WfEngine* eng, const char* out_path)
 {
     const uint32_t prev_stg = wf_perf_push(eng, WF_STG_ELF_WRITE);
     bool ok = false;
-    bool done = false;
-    if (eng->elf_map != NULL && eng->elf_map_built && eng->elf_map_path != NULL && out_path != NULL &&
+    bool done = eng->failed;
+    if (!done && eng->elf_map != NULL && eng->elf_map_built && eng->elf_map_path != NULL && out_path != NULL &&
         strcmp(eng->elf_map_path, out_path) == 0)
     {
         ok = true;
