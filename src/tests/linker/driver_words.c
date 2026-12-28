@@ -6,7 +6,7 @@
 // tests/linker/copy.c's. A library's variable that such a word names takes a copy relocation in a position-dependent
 // executable, so that the program's word and the library's own reads are of one object: from .rodata, from code, out of
 // order, between __start_ and __stop_, at the end of a table that the lanes share, and among more library symbols than an
-// object's short list holds. With -z notext the loader relocates the word instead, in every section and kind of output,
+// object's short list holds. Two versions of one name take one each. With -z notext the loader relocates the word instead, in every section and kind of output,
 // also where RELR packs the data's. Nothing changes for what can't be copied: such a word is refused as a text relocation
 // where it stays, and not where --gc-sections drops it. Nor does a function whose address only dropped code took stay
 // exported at its PLT entry, which nothing made, or which would bind to itself. Each case links on one and on three lanes to the same bytes, and
@@ -37,7 +37,12 @@ static const char foreign_driver_words_library[] =
     "int fdriver_rw_1 = 1, fdriver_rw_2 = 2, fdriver_rw_3 = 3, fdriver_rw_4 = 4, fdriver_rw_5 = 5, fdriver_rw_6 = 6, fdriver_rw_7 = 7, fdriver_rw_8 = 8, fdriver_rw_9 = 6;\n"
     "int fdriver_rw_get(void) { return fdriver_rw_data; }\n"
     "int fdriver_rw_function(int x) { return x + 1; }\n"
-    "int fdriver_rw_call(int x) { return fdriver_rw_function(x); }\n";
+    "int fdriver_rw_call(int x) { return fdriver_rw_function(x); }\n"
+    "int fdriver_rw_old = 5, fdriver_rw_new = 6;\n"
+    "__asm__(\".symver fdriver_rw_old,fdriver_rw_versioned@V1,remove\\n.symver fdriver_rw_new,fdriver_rw_versioned@@V2,remove\\n\");\n"
+    "int fdriver_rw_get_versions(void) { return 2 * fdriver_rw_old + fdriver_rw_new; }\n";
+
+static const char foreign_driver_words_versions[] = "V1 { };\nV2 { } V1;\n";
 
 // Writes 30 through a word, reads it back by the library, and adds the 3 of another word's object and 9; a third word's
 // name, the first's alias, and a word that the loader does write must be the first's address.
@@ -99,6 +104,15 @@ static const ForeignDriverWord foreign_driver_words[] = {
         .text = ".section .rodata,\"a\"\n.p2align 3\nwords: .quad fdriver_rw_1, fdriver_rw_2, fdriver_rw_3, fdriver_rw_4, fdriver_rw_5, fdriver_rw_6, fdriver_rw_7, fdriver_rw_8, fdriver_rw_9\n"
                 ".text\n.globl main\nmain:\nxorl %eax,%eax\nxorl %edx,%edx\nleaq words(%rip),%rsi\n1: movq (%rsi,%rdx,8),%rcx\naddl (%rcx),%eax\nincl %edx\ncmpl $9,%edx\njne 1b\nret\n",
         .copies = 9,
+    },
+    {
+        // Two versions of one name are two variables with a copy each (#6408), which the library's own reads reach.
+        .name = "versions",
+        .options = { "-no-pie" },
+        .text = ".symver fdriver_rw_first,fdriver_rw_versioned@V1\n.section .rodata,\"a\"\n.p2align 3\nwords: .quad fdriver_rw_first, fdriver_rw_versioned\n"
+                ".text\n.globl main\nmain:\nsubq $8,%rsp\nmovq words(%rip),%rax\nmovq words+8(%rip),%rcx\nmovl (%rax),%edx\naddl %edx,%edx\naddl (%rcx),%edx\n"
+                "movl $1,%eax\ncmpl $16,%edx\njne 1f\nmovq words(%rip),%rax\nmovl $20,(%rax)\nmovl $2,(%rcx)\ncall fdriver_rw_get_versions\n1: addq $8,%rsp\nret\n",
+        .copies = 2,
     },
     {
         .name = "collected",
@@ -234,11 +248,16 @@ static void foreign_driver_test_words(ForeignTestTally* tally, const char* direc
     ForeignTestPath library_source;
     ForeignTestPath library_object;
     ForeignTestPath library;
+    ForeignTestPath versions;
     snprintf(library_source, sizeof(library_source), "%s/fdriver_rw_library.c", directory);
     snprintf(library_object, sizeof(library_object), "%s/fdriver_rw_library.o", directory);
     snprintf(library, sizeof(library), "%s/libfdriver_rw.so", directory);
-    char* library_inputs[] = { (char*)"-soname", (char*)"libfdriver_rw.so", library_object };
-    const bool shared = foreign_driver_test_compile_c(tally, "compile the read-only words' library", library_source, library_object, foreign_driver_words_library, library_flags,
+    snprintf(versions, sizeof(versions), "%s/fdriver_rw_library.map", directory);
+    char* library_inputs[] = { (char*)"-soname", (char*)"libfdriver_rw.so", (char*)"--version-script", versions, library_object };
+    const bool scripted = foreign_test_write(versions, foreign_driver_words_versions, sizeof(foreign_driver_words_versions) - 1);
+    foreign_test_expect(tally, scripted, "write the version script of the read-only words' library", 0);
+    const bool shared = scripted &&
+                        foreign_driver_test_compile_c(tally, "compile the read-only words' library", library_source, library_object, foreign_driver_words_library, library_flags,
                                                       BUSTER_ARRAY_LENGTH(library_flags)) &&
                         foreign_driver_test_link_shared(tally, directory, "rw_library", library, library_inputs, BUSTER_ARRAY_LENGTH(library_inputs));
     foreign_test_expect(tally, system->found, "find the C library of the read-only words", 0);
