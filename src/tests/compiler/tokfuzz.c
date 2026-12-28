@@ -8,27 +8,35 @@
 // and reports every mutant where only one driver refuses, their refusal messages differ, or either
 // driver crashes, times out, or violates the exit/output contract.
 //
+// Each mutant is seeded from (seed, unit_name, unit_case) so adding or removing a unit in the input
+// list never changes any other unit's mutants. With --select K/M, units are chosen by a hash of
+// (seed, unit_name), so adding or removing a unit changes only that unit's own cases.
+//
 //   wf_tokfuzz [run] [options] [FILE.c...]
-//   wf_tokfuzz replay SEED:INDEX [options] [FILE.c...]
+//   wf_tokfuzz replay SEED:UNIT:CASE [options] [FILE.c...]
 //   wf_tokfuzz self-test [--cc BIN] [--opt BIN]
 //
 // Options:
 //   --cc BIN           buster-cc binary (default: build/buster-cc)
 //   --opt BIN          buster-opt binary (default: build/buster-opt)
 //   --seed N           PRNG seed (uint64, default: 1)
-//   --seconds N        wall-clock budget in seconds (default: 10 when --cases is unset)
-//   --cases N          exact number of mutants to test (0..N-1; repeatable for a seed)
+//   --seconds N        wall-clock budget in seconds (default: 10 when --cases/--per-unit are unset)
+//   --cases N          exact total number of mutants to test across selected units
+//   --per-unit N       exact number of mutants to test per selected unit (0..N-1)
+//   --select K/M       select units whose hash(seed, unit_name) % M < K
 //   --jobs N           parallel worker processes (default: CPU affinity count, capped at 4)
 //   --list FILE        TSV of units: NAME<tab>PATH[<tab>FLAG...]
+//   --known FILE       TSV of known differences on main (each witness is checked; resolved rows fail)
 //   --flag ARG         extra compiler flag for positional files (repeatable)
 //   --max-bytes N      skip input files larger than N bytes (default: 262144, 0 = unlimited)
-//   --max-findings N   stop after N findings (default: 20, 0 = unlimited)
+//   --max-findings N   stop after N unexpected findings (default: 20, 0 = unlimited)
 //   --timeout N        per-compile timeout in seconds (default: 10)
 //   --dir DIR          directory for saved failing mutants and logs (kept when set)
 //   --print-mutant     in replay mode, print the mutated source to stdout
 //
-// Layout: PRNG and helpers; C tokenizer; mutation planner and writer; driver runner and verdict
-// normalizer; input loader; parallel campaign runner and reporting; planted-fault self-test; main.
+// Layout: PRNG and helpers; C tokenizer; mutation planner and emitter; driver runner and verdict
+// normalizer; known-differences table; input loader and unit selector; parallel campaign runner and
+// reporting; planted-fault self-test; main.
 #define _GNU_SOURCE
 #include <ctype.h>
 #include <dirent.h>
@@ -75,10 +83,20 @@ struct TfUnit
     char* dir;
     char* text;
     size_t size;
+    uint64_t name_hash;
+    uint64_t order_key;
     char* flags[BUSTER_TF_MAX_FLAGS];
     uint32_t flag_count;
     TfToken* tokens;
     uint32_t token_count;
+};
+
+typedef struct TfSelItem TfSelItem;
+struct TfSelItem
+{
+    uint32_t unit_idx;
+    uint64_t order_key;
+    const char* name;
 };
 
 typedef enum TfMutKind
@@ -105,6 +123,7 @@ typedef struct TfPlan TfPlan;
 struct TfPlan
 {
     uint32_t unit_idx;
+    uint64_t unit_case;
     uint32_t edit_count;
     uint32_t patch_count;
     TfPatch patches[BUSTER_TF_MAX_PATCHES];
@@ -138,10 +157,34 @@ typedef enum TfDiffKind
     TF_DIFF_BAD,
 } TfDiffKind;
 
+typedef enum TfKnownScope
+{
+    TF_KNOWN_CASE,
+    TF_KNOWN_MATCH,
+} TfKnownScope;
+
+typedef struct TfKnownRow TfKnownRow;
+struct TfKnownRow
+{
+    uint32_t line_no;
+    uint64_t seed;
+    char unit_name[256];
+    uint64_t unit_case;
+    TfKnownScope scope;
+    TfDiffKind kind;
+    TfOutcome cc_outcome;
+    char cc_pat[256];
+    TfOutcome opt_outcome;
+    char opt_pat[256];
+    char issue[32];
+    char note[256];
+};
+
 typedef struct TfFinding TfFinding;
 struct TfFinding
 {
-    uint64_t case_index;
+    uint64_t order_key;
+    uint64_t unit_case;
     uint32_t unit_idx;
     TfDiffKind kind;
     TfSaid cc;
@@ -157,7 +200,10 @@ struct TfShared
     _Atomic uint64_t done_cases;
     _Atomic uint64_t both_accept;
     _Atomic uint64_t both_refuse;
+    _Atomic uint64_t known_hits;
     _Atomic uint32_t finding_count;
+    _Atomic uint32_t worker_errors;
+    _Atomic bool hit_max_findings;
     _Atomic bool stop;
     TfFinding findings[BUSTER_TF_MAX_FINDINGS];
 };
@@ -171,13 +217,20 @@ struct TfCfg
     const char* opt_bin[4];
     uint32_t opt_words;
     const char* list_path;
+    const char* known_path;
     const char* out_dir;
+    const char* worker_fault;
     char work_dir[PATH_MAX];
     bool own_work_dir;
     bool print_mutant;
     uint64_t seed;
     uint64_t cases;
     bool has_cases;
+    uint64_t per_unit;
+    bool has_per_unit;
+    uint32_t select_num;
+    uint32_t select_den;
+    bool has_select;
     double seconds;
     bool has_seconds;
     uint32_t jobs;
@@ -191,6 +244,11 @@ struct TfCfg
     TfUnit* units;
     uint32_t unit_count;
     uint32_t unit_cap;
+    uint32_t* selected;
+    uint32_t selected_count;
+    TfKnownRow* known;
+    uint32_t known_count;
+    uint32_t known_cap;
 };
 
 // Curated C tokens for replace and insert mutations. None starts with '#' so a mutation
@@ -288,7 +346,7 @@ static const char* const tf_vocab[] = {
 };
 
 // ---------------------------------------------------------------------------
-// 1. PRNG, time, and file helpers
+// 1. PRNG, hashing, time, and file helpers
 // ---------------------------------------------------------------------------
 
 static double tf_now_sec(void)
@@ -304,6 +362,17 @@ static uint64_t tf_mix64(uint64_t x)
     x = (x ^ (x >> 30)) * UINT64_C(0xbf58476d1ce4e5b9);
     x = (x ^ (x >> 27)) * UINT64_C(0x94d049bb133111eb);
     return x ^ (x >> 31);
+}
+
+static uint64_t tf_hash_name(const char* name)
+{
+    uint64_t h = UINT64_C(14695981039346656037);
+    for (const unsigned char* p = (const unsigned char*)name; *p != '\0'; p += 1u)
+    {
+        h ^= (uint64_t)*p;
+        h *= UINT64_C(1099511628211);
+    }
+    return tf_mix64(h);
 }
 
 static uint64_t tf_rng_next(uint64_t* state)
@@ -332,6 +401,82 @@ static uint32_t tf_default_jobs(void)
         n = cpus > 0 ? (int)cpus : 1;
     }
     return n < 1 ? 1u : n > 4 ? 4u : (uint32_t)n;
+}
+
+static bool tf_parse_u64_exact(const char* s, size_t len, uint64_t* out)
+{
+    bool ok = len > 0u && len <= 20u;
+    uint64_t val = 0u;
+    for (size_t i = 0u; ok && i < len; i += 1u)
+    {
+        if (s[i] < '0' || s[i] > '9')
+        {
+            ok = false;
+        }
+        else
+        {
+            const uint64_t digit = (uint64_t)(s[i] - '0');
+            if (val > (UINT64_MAX - digit) / 10u)
+            {
+                ok = false;
+            }
+            else
+            {
+                val = val * 10u + digit;
+            }
+        }
+    }
+    if (ok)
+    {
+        *out = val;
+    }
+    return ok;
+}
+
+static bool tf_parse_spec(const char* spec, uint64_t* out_seed, char* out_unit, size_t unit_cap, uint64_t* out_case)
+{
+    const char* const c1 = strchr(spec, ':');
+    const char* const c2 = c1 != NULL ? strrchr(spec, ':') : NULL;
+    bool ok = c1 != NULL && c2 != NULL && c1 < c2;
+    if (ok)
+    {
+        const size_t seed_len = (size_t)(c1 - spec);
+        const size_t unit_len = (size_t)(c2 - (c1 + 1));
+        const size_t case_len = strlen(c2 + 1);
+        ok = unit_len > 0u && unit_len < unit_cap && tf_parse_u64_exact(spec, seed_len, out_seed) && tf_parse_u64_exact(c2 + 1, case_len, out_case);
+        if (ok)
+        {
+            memcpy(out_unit, c1 + 1, unit_len);
+            out_unit[unit_len] = '\0';
+        }
+    }
+    return ok;
+}
+
+static bool tf_parse_ratio(const char* s, uint32_t* out_num, uint32_t* out_den)
+{
+    const char* const slash = strchr(s, '/');
+    uint64_t num = 0u;
+    uint64_t den = 0u;
+    const bool ok = slash != NULL && tf_parse_u64_exact(s, (size_t)(slash - s), &num) && tf_parse_u64_exact(slash + 1, strlen(slash + 1), &den) && num > 0u && den > 0u && num <= den && den <= UINT32_MAX;
+    if (ok)
+    {
+        *out_num = (uint32_t)num;
+        *out_den = (uint32_t)den;
+    }
+    return ok;
+}
+
+static void tf_sanitize_name(const char* name, char* out, size_t cap)
+{
+    size_t j = 0u;
+    for (size_t i = 0u; name[i] != '\0' && j + 1u < cap; i += 1u)
+    {
+        const unsigned char c = (unsigned char)name[i];
+        const bool safe = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.';
+        out[j++] = safe ? (char)c : '_';
+    }
+    out[j] = '\0';
 }
 
 static bool tf_path_exists(const char* path)
@@ -445,12 +590,14 @@ static bool tf_write_file(const char* path, const void* data, size_t size)
 {
     const int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     bool ok = fd >= 0;
+    int saved_err = ok ? 0 : errno;
     size_t written = 0u;
     while (ok && written < size)
     {
         const ssize_t w = write(fd, (const char*)data + written, size - written);
         if (w <= 0)
         {
+            saved_err = w < 0 ? errno : EIO;
             ok = false;
         }
         else
@@ -460,7 +607,18 @@ static bool tf_write_file(const char* path, const void* data, size_t size)
     }
     if (fd >= 0)
     {
-        ok = close(fd) == 0 && ok;
+        if (close(fd) != 0)
+        {
+            if (ok)
+            {
+                saved_err = errno;
+            }
+            ok = false;
+        }
+    }
+    if (!ok)
+    {
+        errno = saved_err;
     }
     return ok;
 }
@@ -771,7 +929,7 @@ static bool tf_tokenize(const char* s, size_t n, TfToken** out_tokens, uint32_t*
 }
 
 // ---------------------------------------------------------------------------
-// 3. Mutation planner and emitter
+// 3. Mutation planner and emitter (seeded strictly from seed + unit name + unit case)
 // ---------------------------------------------------------------------------
 
 static bool tf_patch_uses(const TfPlan* plan, uint32_t tok_idx)
@@ -818,13 +976,13 @@ static void tf_pick_token_text(uint64_t* rng, const TfUnit* u, const char** out_
     }
 }
 
-static void tf_plan_case(const TfCfg* cfg, uint64_t case_index, TfPlan* plan)
+static void tf_plan_unit_case(uint64_t seed, const TfUnit* u, uint32_t unit_idx, uint64_t unit_case, TfPlan* plan)
 {
     static const char* const mut_names[TF_MUT_COUNT] = { "drop", "repeat", "swap", "replace", "insert" };
     memset(plan, 0, sizeof(*plan));
-    uint64_t rng = tf_mix64(cfg->seed ^ UINT64_C(0x9e3779b97f4a7c15)) ^ tf_mix64(case_index + 1u);
-    plan->unit_idx = tf_rng_bound(&rng, cfg->unit_count);
-    const TfUnit* const u = &cfg->units[plan->unit_idx];
+    plan->unit_idx = unit_idx;
+    plan->unit_case = unit_case;
+    uint64_t rng = tf_mix64(seed ^ UINT64_C(0x9e3779b97f4a7c15)) ^ tf_mix64(u->name_hash ^ UINT64_C(0xbf58476d1ce4e5b9)) ^ tf_mix64(unit_case + 1u);
     const uint32_t want_edits = u->token_count >= 4u && tf_rng_bound(&rng, 100u) >= 65u ? 2u : 1u;
     uint32_t anchor = 0u;
     size_t desc_used = 0u;
@@ -1075,6 +1233,24 @@ static void tf_normalize_message(const char* src, const char* raw, char out[512]
     out[strcspn(out, "\r\n")] = '\0';
 }
 
+static const char* tf_strip_line_prefix(const char* msg)
+{
+    const char* res = msg;
+    if (msg[0] == ':')
+    {
+        const char* p = msg + 1;
+        while (*p >= '0' && *p <= '9')
+        {
+            p += 1;
+        }
+        if (p > msg + 1 && p[0] == ':' && p[1] == ' ')
+        {
+            res = p + 2;
+        }
+    }
+    return res;
+}
+
 static TfSaid tf_ask_driver(const char* const* driver_words, uint32_t driver_word_count, bool is_opt, const TfUnit* u, const char* src, const char* obj, const char* log_path, uint32_t timeout_sec)
 {
     char* argv[BUSTER_TF_MAX_FLAGS + 24u];
@@ -1142,7 +1318,225 @@ static TfDiffKind tf_compare_said(const TfSaid* cc, const TfSaid* opt)
 }
 
 // ---------------------------------------------------------------------------
-// 5. Input loading
+// 5. Known-differences table (--known FILE)
+// ---------------------------------------------------------------------------
+
+static bool tf_glob_match(const char* pat, const char* text)
+{
+    const char* p = pat;
+    const char* t = text;
+    const char* star_p = NULL;
+    const char* star_t = NULL;
+    bool ok = true;
+    while (*t != '\0' && ok)
+    {
+        if (*p == '*')
+        {
+            star_p = p;
+            p += 1;
+            star_t = t;
+        }
+        else if (*p == *t)
+        {
+            p += 1;
+            t += 1;
+        }
+        else if (star_p != NULL)
+        {
+            p = star_p + 1;
+            star_t += 1;
+            t = star_t;
+        }
+        else
+        {
+            ok = false;
+        }
+    }
+    while (ok && *p == '*')
+    {
+        p += 1;
+    }
+    return ok && *p == '\0';
+}
+
+static bool tf_parse_known_pat(const char* field, bool is_match_scope, TfOutcome* out_outcome, char out_pat[256])
+{
+    bool ok = false;
+    if (strcmp(field, "accepts") == 0)
+    {
+        *out_outcome = TF_OUT_ACCEPT;
+        out_pat[0] = '\0';
+        ok = true;
+    }
+    else if (strncmp(field, "refuses:", 8u) == 0 && field[8] != '\0')
+    {
+        const char* const pat = field + 8;
+        const size_t len = strlen(pat);
+        uint32_t literals = 0u;
+        for (size_t i = 0u; i < len; i += 1u)
+        {
+            if (pat[i] != '*')
+            {
+                literals += 1u;
+            }
+        }
+        if (len < 256u && literals > 0u && (!is_match_scope || literals >= 8u))
+        {
+            *out_outcome = TF_OUT_REFUSE;
+            memcpy(out_pat, pat, len + 1u);
+            ok = true;
+        }
+    }
+    return ok;
+}
+
+static bool tf_said_matches_pat(const TfSaid* said, TfOutcome want_outcome, const char* pat)
+{
+    bool match = said->outcome == want_outcome;
+    if (match && want_outcome == TF_OUT_REFUSE)
+    {
+        match = tf_glob_match(pat, tf_strip_line_prefix(said->message));
+    }
+    return match;
+}
+
+static bool tf_load_known(TfCfg* cfg)
+{
+    bool ok = true;
+    if (cfg->known_path != NULL)
+    {
+        FILE* const fp = fopen(cfg->known_path, "r");
+        ok = fp != NULL;
+        if (!ok)
+        {
+            fprintf(stderr, "wf_tokfuzz: cannot open known list '%s'\n", cfg->known_path);
+        }
+        char line[4096];
+        uint32_t line_no = 0u;
+        while (ok && fgets(line, sizeof(line), fp) != NULL)
+        {
+            line_no += 1u;
+            line[strcspn(line, "\r\n")] = '\0';
+            if (line[0] == '\0' || line[0] == '#' || (line[0] == '/' && line[1] == '/'))
+            {
+                continue;
+            }
+            char* fields[8];
+            uint32_t nf = 0u;
+            char* p = line;
+            while (p != NULL && nf < 8u)
+            {
+                fields[nf++] = p;
+                char* const tab = strchr(p, '\t');
+                if (tab != NULL)
+                {
+                    *tab = '\0';
+                    p = tab + 1;
+                }
+                else
+                {
+                    p = NULL;
+                }
+            }
+            TfKnownRow row = { .line_no = line_no };
+            bool row_ok = nf >= 6u && tf_parse_spec(fields[0], &row.seed, row.unit_name, sizeof(row.unit_name), &row.unit_case);
+            if (row_ok)
+            {
+                if (strcmp(fields[1], "case") == 0)
+                {
+                    row.scope = TF_KNOWN_CASE;
+                }
+                else if (strcmp(fields[1], "match") == 0)
+                {
+                    row.scope = TF_KNOWN_MATCH;
+                }
+                else
+                {
+                    row_ok = false;
+                }
+            }
+            if (row_ok)
+            {
+                if (strcmp(fields[2], "split") == 0)
+                {
+                    row.kind = TF_DIFF_SPLIT;
+                }
+                else if (strcmp(fields[2], "message-diff") == 0)
+                {
+                    row.kind = TF_DIFF_MESSAGE;
+                }
+                else
+                {
+                    row_ok = false;
+                }
+            }
+            if (row_ok)
+            {
+                const bool is_match = row.scope == TF_KNOWN_MATCH;
+                row_ok = tf_parse_known_pat(fields[3], is_match, &row.cc_outcome, row.cc_pat) && tf_parse_known_pat(fields[4], is_match, &row.opt_outcome, row.opt_pat);
+            }
+            if (row_ok)
+            {
+                uint64_t issue_num = 0u;
+                row_ok = fields[5][0] == '#' && strlen(fields[5]) < sizeof(row.issue) && tf_parse_u64_exact(fields[5] + 1, strlen(fields[5] + 1), &issue_num) && issue_num > 0u;
+                if (row_ok)
+                {
+                    snprintf(row.issue, sizeof(row.issue), "%s", fields[5]);
+                    snprintf(row.note, sizeof(row.note), "%s", nf >= 7u ? fields[6] : "");
+                }
+            }
+            if (!row_ok)
+            {
+                fprintf(stderr, "wf_tokfuzz: %s:%u: invalid known row (expect SPEC\\tcase|match\\tsplit|message-diff\\tCC_PAT\\tOPT_PAT\\t#ISSUE[\\tNOTE])\n", cfg->known_path, line_no);
+                ok = false;
+            }
+            else
+            {
+                if (cfg->known_count == cfg->known_cap)
+                {
+                    const uint32_t next_cap = cfg->known_cap == 0u ? 16u : cfg->known_cap * 2u;
+                    TfKnownRow* const grown = realloc(cfg->known, (size_t)next_cap * sizeof(TfKnownRow));
+                    if (grown == NULL)
+                    {
+                        ok = false;
+                    }
+                    else
+                    {
+                        cfg->known = grown;
+                        cfg->known_cap = next_cap;
+                    }
+                }
+                if (ok)
+                {
+                    cfg->known[cfg->known_count++] = row;
+                }
+            }
+        }
+        if (fp != NULL)
+        {
+            (void)fclose(fp);
+        }
+    }
+    return ok;
+}
+
+static bool tf_matches_known(const TfCfg* cfg, uint64_t seed, const TfUnit* u, uint64_t unit_case, TfDiffKind diff, const TfSaid* cc, const TfSaid* opt)
+{
+    bool matched = false;
+    for (uint32_t i = 0u; i < cfg->known_count && !matched; i += 1u)
+    {
+        const TfKnownRow* const row = &cfg->known[i];
+        const bool scope_ok = row->scope == TF_KNOWN_MATCH || (row->seed == seed && row->unit_case == unit_case && strcmp(row->unit_name, u->name) == 0);
+        if (scope_ok && row->kind == diff && tf_said_matches_pat(cc, row->cc_outcome, row->cc_pat) && tf_said_matches_pat(opt, row->opt_outcome, row->opt_pat))
+        {
+            matched = true;
+        }
+    }
+    return matched;
+}
+
+// ---------------------------------------------------------------------------
+// 6. Input loading and deterministic unit selection
 // ---------------------------------------------------------------------------
 
 static bool tf_add_unit(TfCfg* cfg, const char* name, const char* path, char* const* flags, uint32_t flag_count, uint32_t* skipped_large, uint32_t* skipped_small)
@@ -1202,6 +1596,8 @@ static bool tf_add_unit(TfCfg* cfg, const char* name, const char* path, char* co
                 u->dir = tf_dirname_dup(path);
                 u->text = text;
                 u->size = size;
+                u->name_hash = tf_hash_name(name);
+                u->order_key = tf_mix64(cfg->seed ^ u->name_hash);
                 u->tokens = tokens;
                 u->token_count = tok_count;
                 for (uint32_t i = 0u; i < flag_count && i < BUSTER_TF_MAX_FLAGS; i += 1u)
@@ -1269,6 +1665,73 @@ static bool tf_load_list(TfCfg* cfg, const char* list_path, uint32_t* skipped_la
     return ok;
 }
 
+static int tf_cmp_sel_item(const void* a, const void* b)
+{
+    const TfSelItem* const sa = (const TfSelItem*)a;
+    const TfSelItem* const sb = (const TfSelItem*)b;
+    int cmp = sa->order_key < sb->order_key ? -1 : sa->order_key > sb->order_key ? 1 : 0;
+    if (cmp == 0)
+    {
+        cmp = strcmp(sa->name, sb->name);
+    }
+    return cmp;
+}
+
+static bool tf_select_units(TfCfg* cfg)
+{
+    TfSelItem* const items = malloc((size_t)cfg->unit_count * sizeof(TfSelItem));
+    uint32_t* const sel = malloc((size_t)cfg->unit_count * sizeof(uint32_t));
+    bool ok = items != NULL && sel != NULL;
+    uint32_t n = 0u;
+    for (uint32_t i = 0u; ok && i < cfg->unit_count; i += 1u)
+    {
+        const TfUnit* const u = &cfg->units[i];
+        const uint64_t sel_hash = tf_mix64(cfg->seed ^ u->name_hash ^ UINT64_C(0x517cc1b727220a95));
+        if (!cfg->has_select || (sel_hash % (uint64_t)cfg->select_den) < (uint64_t)cfg->select_num)
+        {
+            items[n++] = (TfSelItem){ .unit_idx = i, .order_key = u->order_key, .name = u->name };
+        }
+    }
+    if (ok && n == 0u)
+    {
+        fprintf(stderr, "wf_tokfuzz: --select %u/%u matched 0 of %u units\n", cfg->select_num, cfg->select_den, cfg->unit_count);
+        ok = false;
+    }
+    if (ok)
+    {
+        if (n > 1u)
+        {
+            qsort(items, n, sizeof(TfSelItem), tf_cmp_sel_item);
+        }
+        for (uint32_t i = 0u; i < n; i += 1u)
+        {
+            sel[i] = items[i].unit_idx;
+        }
+        cfg->selected = sel;
+        cfg->selected_count = n;
+    }
+    else
+    {
+        free(sel);
+    }
+    free(items);
+    return ok;
+}
+
+static bool tf_find_unit_by_name(const TfCfg* cfg, const char* name, uint32_t* out_idx)
+{
+    bool found = false;
+    for (uint32_t i = 0u; i < cfg->unit_count && !found; i += 1u)
+    {
+        if (strcmp(cfg->units[i].name, name) == 0)
+        {
+            *out_idx = i;
+            found = true;
+        }
+    }
+    return found;
+}
+
 static bool tf_load_inputs(TfCfg* cfg)
 {
     uint32_t skipped_large = 0u;
@@ -1286,6 +1749,10 @@ static bool tf_load_inputs(TfCfg* cfg)
     {
         fprintf(stderr, "wf_tokfuzz: no usable input files loaded (skipped %u large, %u with <2 tokens)\n", skipped_large, skipped_small);
         ok = false;
+    }
+    if (ok)
+    {
+        ok = tf_select_units(cfg);
     }
     return ok;
 }
@@ -1306,13 +1773,20 @@ static void tf_free_inputs(TfCfg* cfg)
         }
     }
     free(cfg->units);
+    free(cfg->selected);
+    free(cfg->known);
     cfg->units = NULL;
     cfg->unit_count = 0u;
     cfg->unit_cap = 0u;
+    cfg->selected = NULL;
+    cfg->selected_count = 0u;
+    cfg->known = NULL;
+    cfg->known_count = 0u;
+    cfg->known_cap = 0u;
 }
 
 // ---------------------------------------------------------------------------
-// 6. Campaign runner and reporting
+// 7. Campaign runner, witness verifier, and reporting
 // ---------------------------------------------------------------------------
 
 static const char* tf_outcome_word(TfOutcome o)
@@ -1327,10 +1801,10 @@ static const char* tf_diff_word(TfDiffKind k)
     return words[k];
 }
 
-static void tf_print_finding(const TfCfg* cfg, const TfFinding* f)
+static void tf_print_finding(const TfCfg* cfg, uint64_t seed, const TfFinding* f)
 {
     const TfUnit* const u = &cfg->units[f->unit_idx];
-    printf("DIFF [%s] seed=%" PRIu64 ":%" PRIu64 " unit=%s edit=%s\n", tf_diff_word(f->kind), cfg->seed, f->case_index, u->name, f->desc);
+    printf("DIFF [%s] replay=%" PRIu64 ":%s:%" PRIu64 " edit=%s\n", tf_diff_word(f->kind), seed, u->name, f->unit_case, f->desc);
     printf("  cc:  %s (rc=%d)%s%s\n", tf_outcome_word(f->cc.outcome), f->cc.rc, f->cc.message[0] != '\0' ? ": " : "", f->cc.message);
     printf("  opt: %s (rc=%d)%s%s\n", tf_outcome_word(f->opt.outcome), f->opt.rc, f->opt.message[0] != '\0' ? ": " : "", f->opt.message);
     if (f->saved_path[0] != '\0')
@@ -1339,10 +1813,79 @@ static void tf_print_finding(const TfCfg* cfg, const TfFinding* f)
     }
 }
 
-static void tf_run_worker(const TfCfg* cfg, TfShared* shared, uint32_t worker_id, double deadline)
+// Replays every witness in --known FILE and fails if any unit is missing, no longer differs, or
+// differs in another way.
+static bool tf_verify_known(const TfCfg* cfg)
+{
+    bool ok = true;
+    char src[PATH_MAX];
+    char cc_obj[PATH_MAX];
+    char opt_obj[PATH_MAX];
+    char cc_log[PATH_MAX];
+    char opt_log[PATH_MAX];
+    snprintf(src, sizeof(src), "%s/witness.c", cfg->work_dir);
+    snprintf(cc_obj, sizeof(cc_obj), "%s/witness_cc.o", cfg->work_dir);
+    snprintf(opt_obj, sizeof(opt_obj), "%s/witness_opt.o", cfg->work_dir);
+    snprintf(cc_log, sizeof(cc_log), "%s/witness_cc.err", cfg->work_dir);
+    snprintf(opt_log, sizeof(opt_log), "%s/witness_opt.err", cfg->work_dir);
+    for (uint32_t i = 0u; i < cfg->known_count; i += 1u)
+    {
+        const TfKnownRow* const row = &cfg->known[i];
+        uint32_t unit_idx = 0u;
+        if (!tf_find_unit_by_name(cfg, row->unit_name, &unit_idx))
+        {
+            fprintf(stderr, "wf_tokfuzz: %s:%u: witness unit '%s' (%" PRIu64 ":%s:%" PRIu64 ", %s) not found in input list\n", cfg->known_path, row->line_no, row->unit_name, row->seed, row->unit_name, row->unit_case, row->issue);
+            ok = false;
+            continue;
+        }
+        const TfUnit* const u = &cfg->units[unit_idx];
+        TfPlan plan;
+        tf_plan_unit_case(row->seed, u, unit_idx, row->unit_case, &plan);
+        char* mutant = NULL;
+        size_t mutant_len = 0u;
+        if (!tf_emit_mutant(u, &plan, &mutant, &mutant_len))
+        {
+            fprintf(stderr, "wf_tokfuzz: allocation failed while checking witness %" PRIu64 ":%s:%" PRIu64 "\n", row->seed, row->unit_name, row->unit_case);
+            ok = false;
+            continue;
+        }
+        if (!tf_write_file(src, mutant, mutant_len))
+        {
+            fprintf(stderr, "wf_tokfuzz: cannot write witness file '%s': %s\n", src, strerror(errno));
+            free(mutant);
+            ok = false;
+            continue;
+        }
+        const TfSaid cc = tf_ask_driver(cfg->cc_bin, cfg->cc_words, false, u, src, cc_obj, cc_log, cfg->timeout_sec);
+        const TfSaid opt = tf_ask_driver(cfg->opt_bin, cfg->opt_words, true, u, src, opt_obj, opt_log, cfg->timeout_sec);
+        const TfDiffKind diff = tf_compare_said(&cc, &opt);
+        if (diff == TF_DIFF_NONE)
+        {
+            printf("KNOWN RESOLVED [%s] replay=%" PRIu64 ":%s:%" PRIu64 " (%s): no longer differs (both %s); remove from %s\n", tf_diff_word(row->kind), row->seed, row->unit_name, row->unit_case, row->issue, tf_outcome_word(cc.outcome), cfg->known_path);
+            ok = false;
+        }
+        else if (diff != row->kind || !tf_said_matches_pat(&cc, row->cc_outcome, row->cc_pat) || !tf_said_matches_pat(&opt, row->opt_outcome, row->opt_pat))
+        {
+            printf("KNOWN CHANGED [%s] replay=%" PRIu64 ":%s:%" PRIu64 " (%s): got [%s], update %s\n", tf_diff_word(row->kind), row->seed, row->unit_name, row->unit_case, row->issue, tf_diff_word(diff), cfg->known_path);
+            printf("  cc:  %s (rc=%d)%s%s\n", tf_outcome_word(cc.outcome), cc.rc, cc.message[0] != '\0' ? ": " : "", cc.message);
+            printf("  opt: %s (rc=%d)%s%s\n", tf_outcome_word(opt.outcome), opt.rc, opt.message[0] != '\0' ? ": " : "", opt.message);
+            ok = false;
+        }
+        free(mutant);
+    }
+    (void)unlink(src);
+    (void)unlink(cc_obj);
+    (void)unlink(opt_obj);
+    (void)unlink(cc_log);
+    (void)unlink(opt_log);
+    return ok;
+}
+
+static bool tf_run_worker(const TfCfg* cfg, TfShared* shared, uint32_t worker_id, uint64_t planned_cases, double deadline)
 {
     const struct rlimit no_core = { 0u, 0u };
     (void)setrlimit(RLIMIT_CORE, &no_core);
+    (void)signal(SIGXFSZ, SIG_IGN);
     char src[PATH_MAX];
     char cc_obj[PATH_MAX];
     char opt_obj[PATH_MAX];
@@ -1353,6 +1896,7 @@ static void tf_run_worker(const TfCfg* cfg, TfShared* shared, uint32_t worker_id
     snprintf(opt_obj, sizeof(opt_obj), "%s/w%u_opt.o", cfg->work_dir, worker_id);
     snprintf(cc_log, sizeof(cc_log), "%s/w%u_cc.err", cfg->work_dir, worker_id);
     snprintf(opt_log, sizeof(opt_log), "%s/w%u_opt.err", cfg->work_dir, worker_id);
+    bool worker_ok = true;
     for (;;)
     {
         if (atomic_load(&shared->stop))
@@ -1365,77 +1909,120 @@ static void tf_run_worker(const TfCfg* cfg, TfShared* shared, uint32_t worker_id
             break;
         }
         const uint64_t idx = atomic_fetch_add(&shared->next_case, 1u);
-        if (cfg->has_cases && idx >= cfg->cases)
+        if (planned_cases > 0u && idx >= planned_cases)
         {
             break;
         }
+        if (cfg->worker_fault != NULL && strcmp(cfg->worker_fault, "die") == 0 && worker_id == 0u && idx >= 1u)
+        {
+            (void)raise(SIGKILL);
+        }
+        const uint32_t unit_idx = cfg->selected[(uint32_t)(idx % (uint64_t)cfg->selected_count)];
+        const uint64_t unit_case = idx / (uint64_t)cfg->selected_count;
+        const TfUnit* const u = &cfg->units[unit_idx];
         TfPlan plan;
-        tf_plan_case(cfg, idx, &plan);
-        const TfUnit* const u = &cfg->units[plan.unit_idx];
+        tf_plan_unit_case(cfg->seed, u, unit_idx, unit_case, &plan);
         char* mutant = NULL;
         size_t mutant_len = 0u;
-        if (!tf_emit_mutant(u, &plan, &mutant, &mutant_len))
+        const bool alloc_fault = cfg->worker_fault != NULL && strcmp(cfg->worker_fault, "alloc") == 0 && idx == 2u;
+        if (alloc_fault || !tf_emit_mutant(u, &plan, &mutant, &mutant_len))
         {
+            fprintf(stderr, "wf_tokfuzz: worker %u: allocation failed emitting mutant %" PRIu64 ":%s:%" PRIu64 "\n", worker_id, cfg->seed, u->name, unit_case);
+            atomic_fetch_add(&shared->worker_errors, 1u);
             atomic_store(&shared->stop, true);
+            worker_ok = false;
             break;
         }
-        const bool wrote = tf_write_file(src, mutant, mutant_len);
-        if (wrote)
+        if (!tf_write_file(src, mutant, mutant_len))
         {
-            const TfSaid cc = tf_ask_driver(cfg->cc_bin, cfg->cc_words, false, u, src, cc_obj, cc_log, cfg->timeout_sec);
-            const TfSaid opt = tf_ask_driver(cfg->opt_bin, cfg->opt_words, true, u, src, opt_obj, opt_log, cfg->timeout_sec);
-            const TfDiffKind diff = tf_compare_said(&cc, &opt);
-            if (diff == TF_DIFF_NONE)
+            fprintf(stderr, "wf_tokfuzz: worker %u: cannot write mutant '%s' (%zu bytes): %s\n", worker_id, src, mutant_len, strerror(errno));
+            free(mutant);
+            atomic_fetch_add(&shared->worker_errors, 1u);
+            atomic_store(&shared->stop, true);
+            worker_ok = false;
+            break;
+        }
+        const TfSaid cc = tf_ask_driver(cfg->cc_bin, cfg->cc_words, false, u, src, cc_obj, cc_log, cfg->timeout_sec);
+        const TfSaid opt = tf_ask_driver(cfg->opt_bin, cfg->opt_words, true, u, src, opt_obj, opt_log, cfg->timeout_sec);
+        const TfDiffKind diff = tf_compare_said(&cc, &opt);
+        if (diff == TF_DIFF_NONE)
+        {
+            if (cc.outcome == TF_OUT_ACCEPT)
             {
-                if (cc.outcome == TF_OUT_ACCEPT)
-                {
-                    atomic_fetch_add(&shared->both_accept, 1u);
-                }
-                else
-                {
-                    atomic_fetch_add(&shared->both_refuse, 1u);
-                }
+                atomic_fetch_add(&shared->both_accept, 1u);
             }
             else
             {
-                const uint32_t slot = atomic_fetch_add(&shared->finding_count, 1u);
-                if (slot < BUSTER_TF_MAX_FINDINGS)
+                atomic_fetch_add(&shared->both_refuse, 1u);
+            }
+        }
+        else if (tf_matches_known(cfg, cfg->seed, u, unit_case, diff, &cc, &opt))
+        {
+            atomic_fetch_add(&shared->known_hits, 1u);
+        }
+        else
+        {
+            const uint32_t slot = atomic_fetch_add(&shared->finding_count, 1u);
+            if (slot < BUSTER_TF_MAX_FINDINGS)
+            {
+                TfFinding* const f = &shared->findings[slot];
+                f->order_key = u->order_key;
+                f->unit_case = unit_case;
+                f->unit_idx = unit_idx;
+                f->kind = diff;
+                f->cc = cc;
+                f->opt = opt;
+                snprintf(f->desc, sizeof(f->desc), "%s", plan.desc);
+                f->saved_path[0] = '\0';
+                if (cfg->out_dir != NULL)
                 {
-                    TfFinding* const f = &shared->findings[slot];
-                    f->case_index = idx;
-                    f->unit_idx = plan.unit_idx;
-                    f->kind = diff;
-                    f->cc = cc;
-                    f->opt = opt;
-                    snprintf(f->desc, sizeof(f->desc), "%s", plan.desc);
-                    f->saved_path[0] = '\0';
-                    if (cfg->out_dir != NULL)
+                    char safe_name[256];
+                    tf_sanitize_name(u->name, safe_name, sizeof(safe_name));
+                    snprintf(f->saved_path, sizeof(f->saved_path), "%s/finding_%" PRIu64 "_%s_%" PRIu64 ".c", cfg->out_dir, cfg->seed, safe_name, unit_case);
+                    if (!tf_write_file(f->saved_path, mutant, mutant_len))
                     {
-                        snprintf(f->saved_path, sizeof(f->saved_path), "%s/finding_%" PRIu64 "_%" PRIu64 ".c", cfg->out_dir, cfg->seed, idx);
-                        (void)tf_write_file(f->saved_path, mutant, mutant_len);
+                        fprintf(stderr, "wf_tokfuzz: worker %u: cannot save finding '%s': %s\n", worker_id, f->saved_path, strerror(errno));
+                        atomic_fetch_add(&shared->worker_errors, 1u);
+                        atomic_store(&shared->stop, true);
+                        worker_ok = false;
                     }
                 }
-                if (cfg->max_findings > 0u && slot + 1u >= cfg->max_findings)
-                {
-                    atomic_store(&shared->stop, true);
-                }
             }
-            atomic_fetch_add(&shared->done_cases, 1u);
+            if (cfg->max_findings > 0u && slot + 1u >= cfg->max_findings)
+            {
+                atomic_store(&shared->hit_max_findings, true);
+                atomic_store(&shared->stop, true);
+            }
         }
+        atomic_fetch_add(&shared->done_cases, 1u);
         free(mutant);
+        if (!worker_ok)
+        {
+            break;
+        }
     }
     (void)unlink(src);
     (void)unlink(cc_obj);
     (void)unlink(opt_obj);
     (void)unlink(cc_log);
     (void)unlink(opt_log);
+    return worker_ok;
 }
 
 static int tf_cmp_finding(const void* a, const void* b)
 {
     const TfFinding* const fa = (const TfFinding*)a;
     const TfFinding* const fb = (const TfFinding*)b;
-    return fa->case_index < fb->case_index ? -1 : fa->case_index > fb->case_index ? 1 : 0;
+    int cmp = fa->unit_case < fb->unit_case ? -1 : fa->unit_case > fb->unit_case ? 1 : 0;
+    if (cmp == 0)
+    {
+        cmp = fa->order_key < fb->order_key ? -1 : fa->order_key > fb->order_key ? 1 : 0;
+    }
+    if (cmp == 0)
+    {
+        cmp = fa->unit_idx < fb->unit_idx ? -1 : fa->unit_idx > fb->unit_idx ? 1 : 0;
+    }
+    return cmp;
 }
 
 static bool tf_prepare_dirs(TfCfg* cfg)
@@ -1463,41 +2050,78 @@ static bool tf_prepare_dirs(TfCfg* cfg)
 static int tf_cmd_run(TfCfg* cfg)
 {
     int rc = 2;
-    if (tf_load_inputs(cfg) && tf_prepare_dirs(cfg))
+    if (tf_load_inputs(cfg) && tf_load_known(cfg) && tf_prepare_dirs(cfg))
     {
+        const bool known_ok = tf_verify_known(cfg);
         TfShared* const shared = mmap(NULL, sizeof(TfShared), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
         if (shared != MAP_FAILED)
         {
             memset(shared, 0, sizeof(*shared));
+            const uint64_t planned_cases = cfg->has_cases ? cfg->cases : cfg->has_per_unit ? (uint64_t)cfg->selected_count * cfg->per_unit : 0u;
             const double start = tf_now_sec();
             const double deadline = start + cfg->seconds;
             const uint32_t jobs = cfg->jobs < 1u ? 1u : cfg->jobs > BUSTER_TF_MAX_JOBS ? BUSTER_TF_MAX_JOBS : cfg->jobs;
             pid_t pids[BUSTER_TF_MAX_JOBS];
             uint32_t spawned = 0u;
+            bool worker_failed = false;
+            bool fork_failed = false;
             if (jobs == 1u)
             {
-                tf_run_worker(cfg, shared, 0u, deadline);
+                if (!tf_run_worker(cfg, shared, 0u, planned_cases, deadline))
+                {
+                    worker_failed = true;
+                }
             }
             else
             {
                 for (uint32_t w = 0u; w < jobs; w += 1u)
                 {
-                    const pid_t pid = fork();
+                    const bool sim_fork_fail = cfg->worker_fault != NULL && strcmp(cfg->worker_fault, "fork") == 0 && w == 1u;
+                    const pid_t pid = sim_fork_fail ? -1 : fork();
+                    if (sim_fork_fail)
+                    {
+                        errno = EAGAIN;
+                    }
                     if (pid == 0)
                     {
-                        tf_run_worker(cfg, shared, w, deadline);
-                        _exit(0);
+                        const bool ok = tf_run_worker(cfg, shared, w, planned_cases, deadline);
+                        _exit(ok ? 0 : 2);
                     }
                     else if (pid > 0)
                     {
                         pids[spawned++] = pid;
                     }
+                    else
+                    {
+                        fprintf(stderr, "wf_tokfuzz: fork failed for worker %u: %s\n", w, strerror(errno));
+                        fork_failed = true;
+                        atomic_store(&shared->stop, true);
+                        break;
+                    }
                 }
                 for (uint32_t w = 0u; w < spawned; w += 1u)
                 {
                     int st = 0;
-                    while (waitpid(pids[w], &st, 0) < 0 && errno == EINTR)
+                    pid_t got = -1;
+                    do
                     {
+                        got = waitpid(pids[w], &st, 0);
+                    }
+                    while (got < 0 && errno == EINTR);
+                    if (got != pids[w])
+                    {
+                        fprintf(stderr, "wf_tokfuzz: waitpid failed for worker %u: %s\n", w, strerror(errno));
+                        worker_failed = true;
+                    }
+                    else if (WIFSIGNALED(st))
+                    {
+                        fprintf(stderr, "wf_tokfuzz: worker %u died by signal %d\n", w, WTERMSIG(st));
+                        worker_failed = true;
+                    }
+                    else if (!WIFEXITED(st) || WEXITSTATUS(st) != 0)
+                    {
+                        fprintf(stderr, "wf_tokfuzz: worker %u exited with status %d\n", w, WIFEXITED(st) ? WEXITSTATUS(st) : -1);
+                        worker_failed = true;
                     }
                 }
             }
@@ -1505,7 +2129,10 @@ static int tf_cmd_run(TfCfg* cfg)
             const uint64_t done = atomic_load(&shared->done_cases);
             const uint64_t acc = atomic_load(&shared->both_accept);
             const uint64_t ref = atomic_load(&shared->both_refuse);
+            const uint64_t known_hits = atomic_load(&shared->known_hits);
             const uint32_t total_findings = atomic_load(&shared->finding_count);
+            const uint32_t worker_errors = atomic_load(&shared->worker_errors);
+            const bool hit_max = atomic_load(&shared->hit_max_findings);
             const uint32_t stored = total_findings < BUSTER_TF_MAX_FINDINGS ? total_findings : BUSTER_TF_MAX_FINDINGS;
             if (stored > 1u)
             {
@@ -1513,12 +2140,34 @@ static int tf_cmd_run(TfCfg* cfg)
             }
             for (uint32_t i = 0u; i < stored; i += 1u)
             {
-                tf_print_finding(cfg, &shared->findings[i]);
+                tf_print_finding(cfg, cfg->seed, &shared->findings[i]);
+            }
+            bool lost_cases = false;
+            if (planned_cases > 0u && done < planned_cases && !hit_max && !cfg->has_seconds)
+            {
+                fprintf(stderr, "wf_tokfuzz: lost cases: completed %" PRIu64 " of %" PRIu64 " planned cases\n", done, planned_cases);
+                lost_cases = true;
+            }
+            else if (done == 0u)
+            {
+                fprintf(stderr, "wf_tokfuzz: lost cases: 0 cases completed\n");
+                lost_cases = true;
             }
             const double rate = elapsed > 0.0 ? (double)done / elapsed : 0.0;
-            printf("wf_tokfuzz: seed=%" PRIu64 " units=%u cases=%" PRIu64 " accept=%" PRIu64 " refuse=%" PRIu64 " findings=%u elapsed=%.2fs rate=%.1f/s\n",
-                   cfg->seed, cfg->unit_count, done, acc, ref, total_findings, elapsed, rate);
-            rc = total_findings == 0u && done > 0u ? 0 : 1;
+            printf("wf_tokfuzz: seed=%" PRIu64 " units=%u/%u cases=%" PRIu64 " accept=%" PRIu64 " refuse=%" PRIu64 " known=%" PRIu64 " findings=%u elapsed=%.2fs rate=%.1f/s\n",
+                   cfg->seed, cfg->selected_count, cfg->unit_count, done, acc, ref, known_hits, total_findings, elapsed, rate);
+            if (fork_failed || worker_failed || worker_errors > 0u || lost_cases)
+            {
+                rc = 2;
+            }
+            else if (!known_ok || total_findings > 0u)
+            {
+                rc = 1;
+            }
+            else
+            {
+                rc = 0;
+            }
             (void)munmap(shared, sizeof(TfShared));
         }
         if (cfg->own_work_dir)
@@ -1533,50 +2182,63 @@ static int tf_cmd_run(TfCfg* cfg)
 static int tf_cmd_replay(TfCfg* cfg, const char* spec)
 {
     int rc = 2;
-    unsigned long long seed_val = 0u;
-    unsigned long long idx_val = 0u;
-    if (sscanf(spec, "%llu:%llu", &seed_val, &idx_val) != 2)
+    uint64_t seed_val = 0u;
+    uint64_t unit_case = 0u;
+    char unit_name[256] = { 0 };
+    if (!tf_parse_spec(spec, &seed_val, unit_name, sizeof(unit_name), &unit_case))
     {
-        fprintf(stderr, "wf_tokfuzz: replay expects SEED:INDEX, got '%s'\n", spec);
+        fprintf(stderr, "wf_tokfuzz: replay expects SEED:UNIT:CASE, got '%s'\n", spec);
     }
     else
     {
-        cfg->seed = (uint64_t)seed_val;
-        if (tf_load_inputs(cfg) && tf_prepare_dirs(cfg))
+        cfg->seed = seed_val;
+        if (tf_load_inputs(cfg) && tf_load_known(cfg) && tf_prepare_dirs(cfg))
         {
-            TfPlan plan;
-            tf_plan_case(cfg, (uint64_t)idx_val, &plan);
-            const TfUnit* const u = &cfg->units[plan.unit_idx];
-            char* mutant = NULL;
-            size_t mutant_len = 0u;
-            if (tf_emit_mutant(u, &plan, &mutant, &mutant_len))
+            uint32_t unit_idx = 0u;
+            if (!tf_find_unit_by_name(cfg, unit_name, &unit_idx))
             {
-                if (cfg->print_mutant)
+                fprintf(stderr, "wf_tokfuzz: unit '%s' not found in loaded inputs\n", unit_name);
+            }
+            else
+            {
+                const TfUnit* const u = &cfg->units[unit_idx];
+                TfPlan plan;
+                tf_plan_unit_case(seed_val, u, unit_idx, unit_case, &plan);
+                char* mutant = NULL;
+                size_t mutant_len = 0u;
+                if (tf_emit_mutant(u, &plan, &mutant, &mutant_len))
                 {
-                    (void)fwrite(mutant, 1u, mutant_len, stdout);
+                    if (cfg->print_mutant)
+                    {
+                        (void)fwrite(mutant, 1u, mutant_len, stdout);
+                    }
+                    char src[PATH_MAX];
+                    char cc_obj[PATH_MAX];
+                    char opt_obj[PATH_MAX];
+                    char cc_log[PATH_MAX];
+                    char opt_log[PATH_MAX];
+                    snprintf(src, sizeof(src), "%s/replay.c", cfg->work_dir);
+                    snprintf(cc_obj, sizeof(cc_obj), "%s/replay_cc.o", cfg->work_dir);
+                    snprintf(opt_obj, sizeof(opt_obj), "%s/replay_opt.o", cfg->work_dir);
+                    snprintf(cc_log, sizeof(cc_log), "%s/replay_cc.err", cfg->work_dir);
+                    snprintf(opt_log, sizeof(opt_log), "%s/replay_opt.err", cfg->work_dir);
+                    if (tf_write_file(src, mutant, mutant_len))
+                    {
+                        const TfSaid cc = tf_ask_driver(cfg->cc_bin, cfg->cc_words, false, u, src, cc_obj, cc_log, cfg->timeout_sec);
+                        const TfSaid opt = tf_ask_driver(cfg->opt_bin, cfg->opt_words, true, u, src, opt_obj, opt_log, cfg->timeout_sec);
+                        const TfDiffKind diff = tf_compare_said(&cc, &opt);
+                        TfFinding f = { .order_key = u->order_key, .unit_case = unit_case, .unit_idx = unit_idx, .kind = diff, .cc = cc, .opt = opt };
+                        snprintf(f.desc, sizeof(f.desc), "%s", plan.desc);
+                        f.saved_path[0] = '\0';
+                        tf_print_finding(cfg, seed_val, &f);
+                        rc = diff == TF_DIFF_NONE ? 0 : 1;
+                    }
+                    else
+                    {
+                        fprintf(stderr, "wf_tokfuzz: cannot write replay file '%s': %s\n", src, strerror(errno));
+                    }
+                    free(mutant);
                 }
-                char src[PATH_MAX];
-                char cc_obj[PATH_MAX];
-                char opt_obj[PATH_MAX];
-                char cc_log[PATH_MAX];
-                char opt_log[PATH_MAX];
-                snprintf(src, sizeof(src), "%s/replay.c", cfg->work_dir);
-                snprintf(cc_obj, sizeof(cc_obj), "%s/replay_cc.o", cfg->work_dir);
-                snprintf(opt_obj, sizeof(opt_obj), "%s/replay_opt.o", cfg->work_dir);
-                snprintf(cc_log, sizeof(cc_log), "%s/replay_cc.err", cfg->work_dir);
-                snprintf(opt_log, sizeof(opt_log), "%s/replay_opt.err", cfg->work_dir);
-                if (tf_write_file(src, mutant, mutant_len))
-                {
-                    const TfSaid cc = tf_ask_driver(cfg->cc_bin, cfg->cc_words, false, u, src, cc_obj, cc_log, cfg->timeout_sec);
-                    const TfSaid opt = tf_ask_driver(cfg->opt_bin, cfg->opt_words, true, u, src, opt_obj, opt_log, cfg->timeout_sec);
-                    const TfDiffKind diff = tf_compare_said(&cc, &opt);
-                    TfFinding f = { .case_index = (uint64_t)idx_val, .unit_idx = plan.unit_idx, .kind = diff, .cc = cc, .opt = opt };
-                    snprintf(f.desc, sizeof(f.desc), "%s", plan.desc);
-                    f.saved_path[0] = '\0';
-                    tf_print_finding(cfg, &f);
-                    rc = diff == TF_DIFF_NONE ? 0 : 1;
-                }
-                free(mutant);
             }
             if (cfg->own_work_dir)
             {
@@ -1589,7 +2251,7 @@ static int tf_cmd_replay(TfCfg* cfg, const char* spec)
 }
 
 // ---------------------------------------------------------------------------
-// 7. Faulty driver wrapper and self-test
+// 8. Faulty driver wrapper and self-test
 // ---------------------------------------------------------------------------
 
 static int tf_cmd_fault(const char* kind, char* const* driver_argv)
@@ -1602,38 +2264,73 @@ static int tf_cmd_fault(const char* kind, char* const* driver_argv)
             out_obj = driver_argv[i + 1u];
         }
     }
-    char err_path[PATH_MAX];
-    snprintf(err_path, sizeof(err_path), "/tmp/wf_tokfuzz_fault_%d.err", (int)getpid());
-    int rc = tf_exec(driver_argv, err_path, BUSTER_TF_DEFAULT_TIMEOUT);
-    char raw[4096] = { 0 };
-    FILE* const fp = fopen(err_path, "rb");
-    if (fp != NULL)
+    int rc = 2;
+    if (out_obj == NULL)
     {
-        (void)fread(raw, 1u, sizeof(raw) - 1u, fp);
-        (void)fclose(fp);
+        fprintf(stderr, "wf_tokfuzz --fault: missing -o output path\n");
     }
-    (void)unlink(err_path);
-    if (strcmp(kind, "swallow") == 0 && rc == 1)
+    else
     {
-        if (out_obj != NULL)
+        char err_path[PATH_MAX];
+        snprintf(err_path, sizeof(err_path), "%s.fault.%d.err", out_obj, (int)getpid());
+        rc = tf_exec(driver_argv, err_path, BUSTER_TF_DEFAULT_TIMEOUT);
+        char raw[4096] = { 0 };
+        FILE* const fp = fopen(err_path, "rb");
+        if (fp != NULL)
+        {
+            (void)fread(raw, 1u, sizeof(raw) - 1u, fp);
+            (void)fclose(fp);
+        }
+        (void)unlink(err_path);
+        if (strcmp(kind, "swallow") == 0 && rc == 1)
         {
             (void)tf_write_file(out_obj, "FAKEOBJ", 7u);
+            rc = 0;
         }
-        rc = 0;
-    }
-    else if (strcmp(kind, "message") == 0 && rc == 1)
-    {
-        fprintf(stderr, "wavefront opt compile failed (planted): planted different message\n");
-    }
-    else if (strcmp(kind, "crash") == 0 && rc == 1)
-    {
-        (void)raise(SIGABRT);
-    }
-    else if (raw[0] != '\0')
-    {
-        fputs(raw, stderr);
+        else if (strcmp(kind, "message") == 0 && rc == 1)
+        {
+            fprintf(stderr, "wavefront opt compile failed (planted): planted different message\n");
+        }
+        else if (strcmp(kind, "crash") == 0 && rc == 1)
+        {
+            (void)raise(SIGABRT);
+        }
+        else if (raw[0] != '\0')
+        {
+            fputs(raw, stderr);
+        }
     }
     return rc;
+}
+
+static int tf_exec_fsize(char* const argv[], const char* log_path, uint64_t fsize_limit)
+{
+    const pid_t pid = fork();
+    if (pid == 0)
+    {
+        const int in_fd = open("/dev/null", O_RDONLY);
+        const int log_fd = open(log_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (in_fd >= 0 && log_fd >= 0 && dup2(in_fd, STDIN_FILENO) >= 0 && dup2(log_fd, STDOUT_FILENO) >= 0 && dup2(log_fd, STDERR_FILENO) >= 0)
+        {
+            (void)close(in_fd);
+            (void)close(log_fd);
+            const struct rlimit rl = { (rlim_t)fsize_limit, (rlim_t)fsize_limit };
+            if (setrlimit(RLIMIT_FSIZE, &rl) == 0)
+            {
+                (void)alarm(30u);
+                (void)execvp(argv[0], argv);
+            }
+        }
+        _exit(127);
+    }
+    int status = -1;
+    pid_t got = -1;
+    do
+    {
+        got = pid > 0 ? waitpid(pid, &status, 0) : -1;
+    }
+    while (got < 0 && pid > 0 && errno == EINTR);
+    return got != pid || pid <= 0 ? -1 : WIFEXITED(status) ? WEXITSTATUS(status) : WIFSIGNALED(status) ? 128 + WTERMSIG(status) : -1;
 }
 
 static bool tf_self_expect(const char* name, char* const argv[], int want_rc, const char* want_sub, const char* log_path, char* out_buf, size_t out_cap)
@@ -1658,6 +2355,106 @@ static bool tf_self_expect(const char* name, char* const argv[], int want_rc, co
     return ok;
 }
 
+static bool tf_self_test_list_invariance(const char* dir)
+{
+    static const char* const names[6] = { "grp/added", "grp/u0", "grp/u1", "grp/u2", "grp/u3", "grp/u4" };
+    char paths[6][PATH_MAX];
+    bool ok = true;
+    for (uint32_t i = 0u; ok && i < 6u; i += 1u)
+    {
+        snprintf(paths[i], sizeof(paths[i]), "%s/inv_%u.c", dir, i);
+        char src[256];
+        const int n = snprintf(src, sizeof(src), "int fn_%u(int a, int b) { int s = a + b + %u; return s * 3 - a; }\n", i, i + 1u);
+        ok = n > 0 && tf_write_file(paths[i], src, (size_t)n);
+    }
+    char list_base[PATH_MAX];
+    char list_add[PATH_MAX];
+    char list_rm[PATH_MAX];
+    snprintf(list_base, sizeof(list_base), "%s/inv_base.tsv", dir);
+    snprintf(list_add, sizeof(list_add), "%s/inv_add.tsv", dir);
+    snprintf(list_rm, sizeof(list_rm), "%s/inv_rm.tsv", dir);
+    if (ok)
+    {
+        char buf[4096];
+        int n = snprintf(buf, sizeof(buf), "%s\t%s\n%s\t%s\n%s\t%s\n%s\t%s\n%s\t%s\n",
+                         names[1], paths[1], names[2], paths[2], names[3], paths[3], names[4], paths[4], names[5], paths[5]);
+        ok = n > 0 && tf_write_file(list_base, buf, (size_t)n);
+        n = snprintf(buf, sizeof(buf), "%s\t%s\n%s\t%s\n%s\t%s\n%s\t%s\n%s\t%s\n%s\t%s\n",
+                     names[0], paths[0], names[1], paths[1], names[2], paths[2], names[3], paths[3], names[4], paths[4], names[5], paths[5]);
+        ok = ok && n > 0 && tf_write_file(list_add, buf, (size_t)n);
+        n = snprintf(buf, sizeof(buf), "%s\t%s\n%s\t%s\n%s\t%s\n%s\t%s\n",
+                     names[1], paths[1], names[3], paths[3], names[4], paths[4], names[5], paths[5]);
+        ok = ok && n > 0 && tf_write_file(list_rm, buf, (size_t)n);
+    }
+    TfCfg cfg_base = { .seed = 6325u, .list_path = list_base, .has_select = true, .select_num = 1u, .select_den = 2u };
+    TfCfg cfg_add = { .seed = 6325u, .list_path = list_add, .has_select = true, .select_num = 1u, .select_den = 2u };
+    TfCfg cfg_rm = { .seed = 6325u, .list_path = list_rm, .has_select = true, .select_num = 1u, .select_den = 2u };
+    ok = ok && tf_load_inputs(&cfg_base) && tf_load_inputs(&cfg_add) && tf_load_inputs(&cfg_rm);
+    if (ok && (cfg_base.selected_count == 0u || cfg_base.selected_count == cfg_base.unit_count))
+    {
+        fprintf(stderr, "wf_tokfuzz self-test FAIL (list invariance): expected partial hash selection, got %u/%u\n", cfg_base.selected_count, cfg_base.unit_count);
+        ok = false;
+    }
+    const char* const shared_names[4] = { "grp/u0", "grp/u2", "grp/u3", "grp/u4" };
+    for (uint32_t i = 0u; ok && i < 4u; i += 1u)
+    {
+        uint32_t ib = 0u;
+        uint32_t ia = 0u;
+        uint32_t ir = 0u;
+        ok = tf_find_unit_by_name(&cfg_base, shared_names[i], &ib) && tf_find_unit_by_name(&cfg_add, shared_names[i], &ia) && tf_find_unit_by_name(&cfg_rm, shared_names[i], &ir);
+        if (ok)
+        {
+            bool sel_b = false;
+            bool sel_a = false;
+            bool sel_r = false;
+            for (uint32_t k = 0u; k < cfg_base.selected_count; k += 1u)
+            {
+                sel_b = sel_b || cfg_base.selected[k] == ib;
+            }
+            for (uint32_t k = 0u; k < cfg_add.selected_count; k += 1u)
+            {
+                sel_a = sel_a || cfg_add.selected[k] == ia;
+            }
+            for (uint32_t k = 0u; k < cfg_rm.selected_count; k += 1u)
+            {
+                sel_r = sel_r || cfg_rm.selected[k] == ir;
+            }
+            if (sel_b != sel_a || sel_b != sel_r)
+            {
+                fprintf(stderr, "wf_tokfuzz self-test FAIL (list invariance): selection changed for '%s'\n", shared_names[i]);
+                ok = false;
+            }
+            for (uint64_t c = 0u; ok && c < 3u; c += 1u)
+            {
+                TfPlan pb;
+                TfPlan pa;
+                TfPlan pr;
+                tf_plan_unit_case(6325u, &cfg_base.units[ib], ib, c, &pb);
+                tf_plan_unit_case(6325u, &cfg_add.units[ia], ia, c, &pa);
+                tf_plan_unit_case(6325u, &cfg_rm.units[ir], ir, c, &pr);
+                char* mb = NULL;
+                char* ma = NULL;
+                char* mr = NULL;
+                size_t lb = 0u;
+                size_t la = 0u;
+                size_t lr = 0u;
+                if (!tf_emit_mutant(&cfg_base.units[ib], &pb, &mb, &lb) || !tf_emit_mutant(&cfg_add.units[ia], &pa, &ma, &la) || !tf_emit_mutant(&cfg_rm.units[ir], &pr, &mr, &lr) || lb != la || lb != lr || memcmp(mb, ma, lb) != 0 || memcmp(mb, mr, lb) != 0)
+                {
+                    fprintf(stderr, "wf_tokfuzz self-test FAIL (list invariance): mutant changed for '%s':%" PRIu64 "\n", shared_names[i], c);
+                    ok = false;
+                }
+                free(mb);
+                free(ma);
+                free(mr);
+            }
+        }
+    }
+    tf_free_inputs(&cfg_base);
+    tf_free_inputs(&cfg_add);
+    tf_free_inputs(&cfg_rm);
+    return ok;
+}
+
 static int tf_cmd_self_test(const TfCfg* cfg)
 {
     char dir[PATH_MAX];
@@ -1671,8 +2468,22 @@ static int tf_cmd_self_test(const TfCfg* cfg)
     if (ok)
     {
         char sample[PATH_MAX];
+        char big[PATH_MAX];
+        char list[PATH_MAX];
+        char list_plus[PATH_MAX];
+        char known_file[PATH_MAX];
+        char known_match[PATH_MAX];
+        char known_wrong[PATH_MAX];
+        char ro_dir[PATH_MAX];
         char log[PATH_MAX];
         snprintf(sample, sizeof(sample), "%s/sample.c", dir);
+        snprintf(big, sizeof(big), "%s/big.c", dir);
+        snprintf(list, sizeof(list), "%s/list.tsv", dir);
+        snprintf(list_plus, sizeof(list_plus), "%s/list_plus.tsv", dir);
+        snprintf(known_file, sizeof(known_file), "%s/known.tsv", dir);
+        snprintf(known_match, sizeof(known_match), "%s/known_match.tsv", dir);
+        snprintf(known_wrong, sizeof(known_wrong), "%s/known_wrong.tsv", dir);
+        snprintf(ro_dir, sizeof(ro_dir), "%s/ro", dir);
         snprintf(log, sizeof(log), "%s/st.log", dir);
         // Valid C file with directives (which must never be mutated) and varied C constructs.
         static const char sample_src[] =
@@ -1690,65 +2501,164 @@ static int tf_cmd_self_test(const TfCfg* cfg)
             "    return total;\n"
             "}\n";
         ok = tf_write_file(sample, sample_src, sizeof(sample_src) - 1u);
+        if (ok)
+        {
+            char big_buf[4096];
+            size_t pos = 0u;
+            pos += (size_t)snprintf(big_buf + pos, sizeof(big_buf) - pos, "int big_fn(int x) {\n    int s = x;\n");
+            for (uint32_t i = 0u; i < 90u && pos + 32u < sizeof(big_buf); i += 1u)
+            {
+                pos += (size_t)snprintf(big_buf + pos, sizeof(big_buf) - pos, "    s += (x ^ %u);\n", i);
+            }
+            pos += (size_t)snprintf(big_buf + pos, sizeof(big_buf) - pos, "    return s;\n}\n");
+            ok = pos > 1500u && tf_write_file(big, big_buf, pos);
+        }
+        if (ok)
+        {
+            char buf[2048];
+            int n = snprintf(buf, sizeof(buf), "st/sample\t%s\n", sample);
+            ok = n > 0 && tf_write_file(list, buf, (size_t)n);
+            n = snprintf(buf, sizeof(buf), "st/aaa_front\t%s\nst/sample\t%s\n", big, sample);
+            ok = ok && n > 0 && tf_write_file(list_plus, buf, (size_t)n);
+        }
 
         // 1. Clean control: real buster-cc vs buster-opt -O2 on 40 cases must be clean.
         if (ok)
         {
-            char* av[] = { (char*)cfg->self, "run", "--cc", (char*)cfg->cc_bin[0], "--opt", (char*)cfg->opt_bin[0], "--seed", "7", "--cases", "40", "--jobs", "2", sample, NULL };
+            char* av[] = { (char*)cfg->self, "run", "--cc", (char*)cfg->cc_bin[0], "--opt", (char*)cfg->opt_bin[0], "--list", list, "--seed", "7", "--cases", "40", "--jobs", "2", NULL };
             ok = tf_self_expect("clean control", av, 0, "findings=0", log, NULL, 0u);
         }
 
-        // 2. Planted fault: opt swallows refusals -> must detect split and be repeatable across jobs=1 vs jobs=2.
+        // 2. Planted fault: opt swallows refusals -> must detect split, repeat across jobs=1 vs
+        // jobs=2, replay identically even with a prepended unit in --list, and test --known.
         char out1[8192] = { 0 };
         char out2[8192] = { 0 };
+        char spec1[256] = { 0 };
         if (ok)
         {
-            char* av1[] = { (char*)cfg->self, "run", "--cc", (char*)cfg->cc_bin[0], "--opt-fault", "swallow", "--opt", (char*)cfg->opt_bin[0], "--seed", "7", "--cases", "30", "--jobs", "1", "--max-findings", "3", sample, NULL };
-            char* av2[] = { (char*)cfg->self, "run", "--cc", (char*)cfg->cc_bin[0], "--opt-fault", "swallow", "--opt", (char*)cfg->opt_bin[0], "--seed", "7", "--cases", "30", "--jobs", "2", "--max-findings", "3", sample, NULL };
+            char* av1[] = { (char*)cfg->self, "run", "--cc", (char*)cfg->cc_bin[0], "--opt-fault", "swallow", "--opt", (char*)cfg->opt_bin[0], "--list", list, "--seed", "7", "--cases", "30", "--jobs", "1", "--max-findings", "3", NULL };
+            char* av2[] = { (char*)cfg->self, "run", "--cc", (char*)cfg->cc_bin[0], "--opt-fault", "swallow", "--opt", (char*)cfg->opt_bin[0], "--list", list, "--seed", "7", "--cases", "30", "--jobs", "2", "--max-findings", "3", NULL };
             ok = tf_self_expect("planted swallow (jobs=1)", av1, 1, "DIFF [split]", log, out1, sizeof(out1)) &&
                  tf_self_expect("planted swallow (jobs=2)", av2, 1, "DIFF [split]", log, out2, sizeof(out2));
             if (ok)
             {
-                const char* const p1 = strstr(out1, "DIFF [split] seed=");
-                const char* const p2 = strstr(out2, "DIFF [split] seed=");
-                char spec1[64] = { 0 };
-                char spec2[64] = { 0 };
-                if (p1 == NULL || p2 == NULL || sscanf(p1, "DIFF [split] seed=%63s", spec1) != 1 || sscanf(p2, "DIFF [split] seed=%63s", spec2) != 1 || strcmp(spec1, spec2) != 0)
+                const char* const p1 = strstr(out1, "DIFF [split] replay=");
+                const char* const p2 = strstr(out2, "DIFF [split] replay=");
+                char spec2[256] = { 0 };
+                if (p1 == NULL || p2 == NULL || sscanf(p1, "DIFF [split] replay=%255s", spec1) != 1 || sscanf(p2, "DIFF [split] replay=%255s", spec2) != 1 || strcmp(spec1, spec2) != 0 || strstr(spec1, ":st/sample:") == NULL)
                 {
                     fprintf(stderr, "wf_tokfuzz self-test FAIL (repeatability): jobs=1 got '%s', jobs=2 got '%s'\n", spec1, spec2);
                     ok = false;
                 }
+                else if (strstr(out1, "lost cases") != NULL || strstr(out2, "lost cases") != NULL)
+                {
+                    fprintf(stderr, "wf_tokfuzz self-test FAIL (--max-findings reported lost cases)\n");
+                    ok = false;
+                }
                 else
                 {
-                    // 3. Replay the exact reported SEED:INDEX and verify it reproduces the same split.
-                    char* av_rep[] = { (char*)cfg->self, "replay", spec1, "--cc", (char*)cfg->cc_bin[0], "--opt-fault", "swallow", "--opt", (char*)cfg->opt_bin[0], sample, NULL };
-                    ok = tf_self_expect("replay planted split", av_rep, 1, "DIFF [split]", log, NULL, 0u);
+                    // 3. Replay SEED:UNIT:CASE against a modified list that prepends another unit.
+                    char* av_rep[] = { (char*)cfg->self, "replay", spec1, "--cc", (char*)cfg->cc_bin[0], "--opt-fault", "swallow", "--opt", (char*)cfg->opt_bin[0], "--list", list_plus, NULL };
+                    ok = tf_self_expect("replay on shifted list", av_rep, 1, "DIFF [split]", log, NULL, 0u);
                 }
             }
         }
 
-        // 4. Planted fault: opt prints a different error message -> must detect message-diff.
+        // 4. List invariance: adding/removing units never changes other units' selection or mutants.
         if (ok)
         {
-            char* av[] = { (char*)cfg->self, "run", "--cc", (char*)cfg->cc_bin[0], "--opt-fault", "message", "--opt", (char*)cfg->opt_bin[0], "--seed", "7", "--cases", "30", "--jobs", "2", "--max-findings", "1", sample, NULL };
-            ok = tf_self_expect("planted message-diff", av, 1, "DIFF [message-diff]", log, NULL, 0u);
+            ok = tf_self_test_list_invariance(dir);
         }
 
-        // 5. Planted fault: opt crashes -> must detect crash.
+        // 5. Known differences list: matching entry passes while fault is active, fails once fixed
+        // or when the diff kind changes.
         if (ok)
         {
-            char* av[] = { (char*)cfg->self, "run", "--cc", (char*)cfg->cc_bin[0], "--opt-fault", "crash", "--opt", (char*)cfg->opt_bin[0], "--seed", "7", "--cases", "30", "--jobs", "2", "--max-findings", "1", sample, NULL };
-            ok = tf_self_expect("planted crash", av, 1, "DIFF [crash]", log, NULL, 0u);
+            char kbuf[1024];
+            const char* const cc_line = strstr(out1, "  cc:  refuses (rc=1): ");
+            char cc_msg[256] = { 0 };
+            if (cc_line != NULL)
+            {
+                snprintf(cc_msg, sizeof(cc_msg), "%s", tf_strip_line_prefix(cc_line + 23));
+                cc_msg[strcspn(cc_msg, "\r\n")] = '\0';
+            }
+            int n = snprintf(kbuf, sizeof(kbuf), "%s\tcase\tsplit\trefuses:*error*\taccepts\t#6325\tplanned swallow\n", spec1);
+            ok = cc_msg[0] != '\0' && n > 0 && tf_write_file(known_file, kbuf, (size_t)n);
+            n = snprintf(kbuf, sizeof(kbuf), "%s\tmatch\tsplit\trefuses:%s\taccepts\t#6325\tmatch swallow\n", spec1, cc_msg);
+            ok = ok && n > 0 && tf_write_file(known_match, kbuf, (size_t)n);
+            n = snprintf(kbuf, sizeof(kbuf), "%s\tcase\tmessage-diff\trefuses:*error*\trefuses:*error*\t#6325\twrong kind\n", spec1);
+            ok = ok && n > 0 && tf_write_file(known_wrong, kbuf, (size_t)n);
+            if (ok)
+            {
+                // Run only up to the witness case with --opt-fault swallow: extract unit_case from spec1.
+                uint64_t ks = 0u;
+                uint64_t kc = 0u;
+                char ku[256] = { 0 };
+                char cases_str[32];
+                ok = tf_parse_spec(spec1, &ks, ku, sizeof(ku), &kc);
+                snprintf(cases_str, sizeof(cases_str), "%" PRIu64, kc + 1u);
+                char* av_pass[] = { (char*)cfg->self, "run", "--cc", (char*)cfg->cc_bin[0], "--opt-fault", "swallow", "--opt", (char*)cfg->opt_bin[0], "--list", list, "--known", known_file, "--seed", "7", "--cases", cases_str, "--jobs", "1", NULL };
+                char* av_match[] = { (char*)cfg->self, "run", "--cc", (char*)cfg->cc_bin[0], "--opt-fault", "swallow", "--opt", (char*)cfg->opt_bin[0], "--list", list, "--known", known_match, "--seed", "7", "--cases", cases_str, "--jobs", "2", NULL };
+                char* av_resolved[] = { (char*)cfg->self, "run", "--cc", (char*)cfg->cc_bin[0], "--opt", (char*)cfg->opt_bin[0], "--list", list, "--known", known_file, "--seed", "7", "--cases", cases_str, "--jobs", "1", NULL };
+                char* av_changed[] = { (char*)cfg->self, "run", "--cc", (char*)cfg->cc_bin[0], "--opt-fault", "swallow", "--opt", (char*)cfg->opt_bin[0], "--list", list, "--known", known_wrong, "--seed", "7", "--cases", cases_str, "--jobs", "1", NULL };
+                ok = ok &&
+                     tf_self_expect("known case suppresses listed diff", av_pass, 0, "known=1 findings=0", log, NULL, 0u) &&
+                     tf_self_expect("known match suppresses matching diff", av_match, 0, "known=1 findings=0", log, NULL, 0u) &&
+                     tf_self_expect("known fails when resolved", av_resolved, 1, "KNOWN RESOLVED", log, NULL, 0u) &&
+                     tf_self_expect("known fails when changed", av_changed, 1, "KNOWN CHANGED", log, NULL, 0u);
+            }
         }
 
-        // 6. --seconds mode runs and finishes cleanly.
+        // 6. Planted message-diff and crash faults.
+        if (ok)
+        {
+            char* av_msg[] = { (char*)cfg->self, "run", "--cc", (char*)cfg->cc_bin[0], "--opt-fault", "message", "--opt", (char*)cfg->opt_bin[0], "--list", list, "--seed", "7", "--cases", "30", "--jobs", "2", "--max-findings", "1", NULL };
+            char* av_cr[] = { (char*)cfg->self, "run", "--cc", (char*)cfg->cc_bin[0], "--opt-fault", "crash", "--opt", (char*)cfg->opt_bin[0], "--list", list, "--seed", "7", "--cases", "30", "--jobs", "2", "--max-findings", "1", NULL };
+            ok = tf_self_expect("planted message-diff", av_msg, 1, "DIFF [message-diff]", log, NULL, 0u) &&
+                 tf_self_expect("planted crash", av_cr, 1, "DIFF [crash]", log, NULL, 0u);
+        }
+
+        // 7. No lost cases: unwritable file (RLIMIT_FSIZE & read-only dir), failed allocation,
+        // failed fork, and worker death must each fail the run.
+        if (ok)
+        {
+            char* av_fsize[] = { (char*)cfg->self, "run", "--cc", (char*)cfg->cc_bin[0], "--opt", (char*)cfg->opt_bin[0], "--seed", "7", "--cases", "10", "--jobs", "2", big, NULL };
+            const int rc_fsize = tf_exec_fsize(av_fsize, log, 1024u);
+            if (rc_fsize != 2)
+            {
+                fprintf(stderr, "wf_tokfuzz self-test FAIL (RLIMIT_FSIZE): expected rc=2, got rc=%d\n", rc_fsize);
+                ok = false;
+            }
+        }
+        if (ok)
+        {
+            ok = mkdir(ro_dir, 0755) == 0 && chmod(ro_dir, 0555) == 0;
+            if (ok)
+            {
+                char* av_ro[] = { (char*)cfg->self, "run", "--cc", (char*)cfg->cc_bin[0], "--opt", (char*)cfg->opt_bin[0], "--dir", ro_dir, "--seed", "7", "--cases", "5", "--jobs", "1", sample, NULL };
+                ok = tf_self_expect("unwritable dir", av_ro, 2, "cannot write mutant", log, NULL, 0u);
+            }
+            (void)chmod(ro_dir, 0755);
+            (void)rmdir(ro_dir);
+        }
+        if (ok)
+        {
+            char* av_alloc[] = { (char*)cfg->self, "run", "--cc", (char*)cfg->cc_bin[0], "--opt", (char*)cfg->opt_bin[0], "--worker-fault", "alloc", "--seed", "7", "--cases", "10", "--jobs", "2", sample, NULL };
+            char* av_fork[] = { (char*)cfg->self, "run", "--cc", (char*)cfg->cc_bin[0], "--opt", (char*)cfg->opt_bin[0], "--worker-fault", "fork", "--seed", "7", "--cases", "10", "--jobs", "2", sample, NULL };
+            char* av_die[] = { (char*)cfg->self, "run", "--cc", (char*)cfg->cc_bin[0], "--opt", (char*)cfg->opt_bin[0], "--worker-fault", "die", "--seed", "7", "--cases", "10", "--jobs", "2", sample, NULL };
+            ok = tf_self_expect("failed allocation", av_alloc, 2, "allocation failed", log, NULL, 0u) &&
+                 tf_self_expect("failed fork", av_fork, 2, "fork failed", log, NULL, 0u) &&
+                 tf_self_expect("worker dies", av_die, 2, "died by signal", log, NULL, 0u);
+        }
+
+        // 8. --seconds mode runs and finishes cleanly.
         if (ok)
         {
             char* av[] = { (char*)cfg->self, "run", "--cc", (char*)cfg->cc_bin[0], "--opt", (char*)cfg->opt_bin[0], "--seed", "11", "--seconds", "0.3", "--jobs", "2", sample, NULL };
             ok = tf_self_expect("--seconds mode", av, 0, "findings=0", log, NULL, 0u);
         }
 
-        // 7. Directive preservation: verify no token in sample_src starts inside '#define' or '#if'.
+        // 9. Directive preservation: verify no token in sample_src starts inside '#define' or '#if'.
         if (ok)
         {
             TfToken* toks = NULL;
@@ -1768,24 +2678,24 @@ static int tf_cmd_self_test(const TfCfg* cfg)
     }
     if (ok)
     {
-        printf("wf_tokfuzz self-test: PASS (clean control, planted split/message-diff/crash, seed repeatability, replay, --seconds, directive skip)\n");
+        printf("wf_tokfuzz self-test: PASS (clean control, list invariance, known list, planted split/message-diff/crash, lost-case checks, replay, --seconds, directive skip)\n");
     }
     return ok ? 0 : 1;
 }
 
 // ---------------------------------------------------------------------------
-// 8. Main and CLI parsing
+// 9. Main and CLI parsing
 // ---------------------------------------------------------------------------
 
 static void tf_usage(void)
 {
     fprintf(stderr,
             "usage: wf_tokfuzz [run] [options] [FILE.c...]\n"
-            "       wf_tokfuzz replay SEED:INDEX [options] [FILE.c...]\n"
+            "       wf_tokfuzz replay SEED:UNIT:CASE [options] [FILE.c...]\n"
             "       wf_tokfuzz self-test [--cc BIN] [--opt BIN]\n"
-            "options: --cc BIN --opt BIN --seed N --seconds N --cases N --jobs N\n"
-            "         --list FILE --flag ARG --max-bytes N --max-findings N\n"
-            "         --timeout N --dir DIR --print-mutant\n");
+            "options: --cc BIN --opt BIN --seed N --seconds N --cases N --per-unit N\n"
+            "         --select K/M --jobs N --list FILE --known FILE --flag ARG\n"
+            "         --max-bytes N --max-findings N --timeout N --dir DIR --print-mutant\n");
 }
 
 int main(int argc, char** argv)
@@ -1845,6 +2755,10 @@ int main(int argc, char** argv)
             {
                 opt_fault = argv[argi++];
             }
+            else if (strcmp(a, "--worker-fault") == 0 && argi < argc)
+            {
+                cfg.worker_fault = argv[argi++];
+            }
             else if (strcmp(a, "--seed") == 0 && argi < argc)
             {
                 cfg.seed = strtoull(argv[argi++], NULL, 10);
@@ -1858,6 +2772,18 @@ int main(int argc, char** argv)
             {
                 cfg.cases = strtoull(argv[argi++], NULL, 10);
                 cfg.has_cases = true;
+                parse_ok = cfg.cases > 0u;
+            }
+            else if (strcmp(a, "--per-unit") == 0 && argi < argc)
+            {
+                cfg.per_unit = strtoull(argv[argi++], NULL, 10);
+                cfg.has_per_unit = true;
+                parse_ok = cfg.per_unit > 0u;
+            }
+            else if (strcmp(a, "--select") == 0 && argi < argc)
+            {
+                cfg.has_select = true;
+                parse_ok = tf_parse_ratio(argv[argi++], &cfg.select_num, &cfg.select_den);
             }
             else if (strcmp(a, "--jobs") == 0 && argi < argc)
             {
@@ -1866,6 +2792,10 @@ int main(int argc, char** argv)
             else if (strcmp(a, "--list") == 0 && argi < argc)
             {
                 cfg.list_path = argv[argi++];
+            }
+            else if (strcmp(a, "--known") == 0 && argi < argc)
+            {
+                cfg.known_path = argv[argi++];
             }
             else if (strcmp(a, "--flag") == 0 && argi < argc)
             {
@@ -1908,9 +2838,14 @@ int main(int argc, char** argv)
                 pos[cfg.pos_file_count++] = a;
             }
         }
+        if (parse_ok && cfg.has_cases && cfg.has_per_unit)
+        {
+            fprintf(stderr, "wf_tokfuzz: --cases and --per-unit cannot be combined\n");
+            parse_ok = false;
+        }
         if (parse_ok)
         {
-            if (!cfg.has_cases && !cfg.has_seconds)
+            if (!cfg.has_cases && !cfg.has_per_unit && !cfg.has_seconds)
             {
                 cfg.has_seconds = true;
             }

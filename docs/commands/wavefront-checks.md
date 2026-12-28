@@ -348,16 +348,14 @@ refuses one or runs out of time. The judge (`wf_er_verdict`) has a test of its o
 
 ### Token-mutation fuzzer (`wf_tokfuzz`, #6325)
 
-`src/tests/compiler/tokfuzz.c` mutates one or two random tokens outside directives (drop, repeat, swap, replace, insert)
-in valid C files and compares `buster-cc` against `buster-opt -O2`, reporting splits, differing refusal messages, crashes
-and timeouts. Results repeat per `--seed` and `--cases`; `replay SEED:INDEX` replays one mutant, and `self-test` plants
-swallowed refusals, differing messages and crashes. `wf_gates`' `tokfuzz` gate runs `self-test` and a fixed-seed slice
-over `values`, `ctest`, `lua` and `musl`.
+`src/tests/compiler/tokfuzz.c` mutates 1–2 tokens outside directives and compares `buster-cc` with `buster-opt -O2`.
+Mutants seed from `(seed, unit, case)` and `--select K/M` hashes unit names, so list edits move no other unit.
+`wf_gates`' `tokfuzz` gate runs `self-test`, checks `src/samples/compiler/tokfuzz/known.tsv` (resolved rows fail),
+and runs `--seed 6325 --select 1/6 --per-unit 1`.
 
-```sh
-clang -O2 -Wall -Wextra -Werror src/tests/compiler/tokfuzz.c -o build/wf_tokfuzz
-./build/wf_tokfuzz run --seed 1 --seconds 30 --list units.tsv
-```
+Longer: `wf_tokfuzz run --list units.tsv --known src/samples/compiler/tokfuzz/known.tsv --seed 1 --seconds 60 --dir out`.
+Finding: `replay SEED:UNIT:CASE --print-mutant`, reduce, check with `clang` and `buster-opt --opt-strict`,
+search open issues, then fix or file and update `known.tsv`.
 
 ## C17 fuzzer (`src/tests/compiler/fuzz.c`)
 

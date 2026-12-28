@@ -1103,7 +1103,7 @@ static bool wf_list_holds(const char* list, const char* name)
 
 // Whether the gate runs: --only absent, `all`, or a list that holds it, and --except's list doesn't. The msan and tsan
 // gates (#5467), the csmith gate (#5524), the equiv gate (#6249), the number gate (#6274) and the gen gate (#5638) run only where the
-// list names them: `all` is the fifteen gates every pull request runs, msan and tsan are the merge queue's items, equiv runs beside
+// list names them: `all` is the sixteen gates every pull request runs, msan and tsan are the merge queue's items, equiv runs beside
 // msan, and csmith, which needs Csmith, number, and gen, which needs gcc, beside tsan.
 static bool wf_gate_selected(const WfGateCfg* cfg, const char* name)
 {

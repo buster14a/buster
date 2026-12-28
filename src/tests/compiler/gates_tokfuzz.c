@@ -5,7 +5,8 @@
 // across the value fixtures, c-testsuite, Lua and musl.
 
 #define BUSTER_WF_TOKFUZZ_SEED "6325"
-#define BUSTER_WF_TOKFUZZ_CASES "300"
+#define BUSTER_WF_TOKFUZZ_SELECT "1/6"
+#define BUSTER_WF_TOKFUZZ_PER_UNIT "1"
 
 static const char* const wf_tf_groups[WF_OC_GROUPS] = {
     [WF_CORPUS_LUA33] = "lua",
@@ -91,11 +92,13 @@ static bool wf_gate_tokfuzz(const WfGateCfg* cfg)
     char src[PATH_MAX];
     char bin[PATH_MAX];
     char list[PATH_MAX];
+    char known[PATH_MAX];
     char log[PATH_MAX];
     WfCorporaRoots roots;
     snprintf(src, sizeof(src), "%s/src/tests/compiler/tokfuzz.c", cfg->repo);
     snprintf(bin, sizeof(bin), "%s/wf_tokfuzz", cfg->tmp_dir);
     snprintf(list, sizeof(list), "%s/tokfuzz.tsv", cfg->tmp_dir);
+    snprintf(known, sizeof(known), "%s/src/samples/compiler/tokfuzz/known.tsv", cfg->repo);
     snprintf(log, sizeof(log), "%s/tokfuzz.log", cfg->tmp_dir);
     char* build[] = { (char*)cfg->clang_bin, "-O2", "-Wall", "-Wextra", "-Werror", src, "-o", bin, NULL };
     char* self_test[] = { bin, "self-test", "--cc", (char*)cfg->wf_cc_bin, "--opt", (char*)cfg->wf_opt_cc_bin, NULL };
@@ -132,7 +135,8 @@ static bool wf_gate_tokfuzz(const WfGateCfg* cfg)
     {
         char* run[] = {
             bin, "run", "--cc", (char*)cfg->wf_cc_bin, "--opt", (char*)cfg->wf_opt_cc_bin, "--list", list,
-            "--seed", BUSTER_WF_TOKFUZZ_SEED, "--cases", BUSTER_WF_TOKFUZZ_CASES, "--jobs", "2", NULL,
+            "--known", known, "--seed", BUSTER_WF_TOKFUZZ_SEED, "--select", BUSTER_WF_TOKFUZZ_SELECT,
+            "--per-unit", BUSTER_WF_TOKFUZZ_PER_UNIT, "--jobs", "2", NULL,
         };
         ok = wf_run_proc(run, cfg->tmp_dir, NULL, log, log, NULL, 0u, 300u) == 0;
         if (ok)
@@ -141,7 +145,7 @@ static bool wf_gate_tokfuzz(const WfGateCfg* cfg)
         }
         else
         {
-            fprintf(stderr, "[tokfuzz] FAIL: fixed-seed token fuzzer found differences:\n");
+            fprintf(stderr, "[tokfuzz] FAIL: fixed-seed token fuzzer found differences (or a resolved row in src/samples/compiler/tokfuzz/known.tsv):\n");
             wf_print_file_tail(log, 16384u);
         }
     }
