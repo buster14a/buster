@@ -202,6 +202,7 @@ struct WfOptDeclAttr
     uint32_t target_off;
     uint16_t section_len;
     uint16_t target_len;
+    uint32_t vec_bytes; // of a vector_size among the declarator's own
 };
 
 typedef struct WfOptFieldMeta WfOptFieldMeta;

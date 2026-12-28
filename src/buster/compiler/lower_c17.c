@@ -3862,6 +3862,20 @@ static uint32_t wf_attr_vector_size_cold(WfEngine* eng, uint32_t args, uint32_t 
     return wf_vector_size_join_cold(eng, before, wrong == NULL ? (uint32_t)asked.integer : 0u);
 }
 
+// The same for wf_read_attr_cold: OUT gets the size, unless its caller takes none.
+BUSTER_WF_COLD
+static void wf_take_vector_size_cold(WfEngine* eng, uint32_t args, uint32_t args_end, WfAttrOut* out)
+{
+    if (out == NULL || out->vector == BUSTER_WF_NO_VECTOR)
+    {
+        wf_fail_cold(eng, "the vector_size attribute is not supported here");
+    }
+    else
+    {
+        out->vector = wf_attr_vector_size_cold(eng, args, args_end, out->vector);
+    }
+}
+
 // The vector of BYTES bytes whose lanes are T, or T with the unit failed (#5573). A lane is an integer other than _Bool or a real floating
 // value; an enumerated type is its integer type, as gcc has it. The number of lanes is a power of two, which gcc asks for too. clang
 // takes any number of them and rounds the size up.
@@ -3890,12 +3904,13 @@ static WfType wf_type_vector_cold(WfEngine* eng, WfType t, uint32_t bytes)
     return result;
 }
 
-// Reads the attributes and `_Alignas` specifiers at *pos_io, and returns the bytes of the vector_size among them, or 0. That one makes another
-// type of what is declared, so only who reads a type takes it; everyone else calls wf_skip_attr_cold.
+// Reads the attributes and `_Alignas` specifiers at *pos_io. OUT, which may be NULL, gets the largest alignment that they ask for and the bytes
+// of a vector_size. That one makes another type of what is declared, so only who reads a type takes it: without OUT, or with
+// BUSTER_WF_NO_VECTOR in it, it is refused. The headers' attributes come here, so all that is rare stays behind that one pointer.
 BUSTER_WF_PRESERVE_COLD
-static uint32_t wf_read_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint32_t* out_align)
+static void wf_read_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, WfAttrOut* out)
 {
-    uint32_t vector = 0u;
+    uint32_t* const out_align = out != NULL ? &out->align : NULL;
     const WfTile* const tile = eng->tile;
     const uint8_t* const kinds = tile->kind;
     const uint8_t* const pdepths = tile->paren_depth;
@@ -3954,7 +3969,7 @@ static uint32_t wf_read_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limi
                                 }
                                 if (kind == WF_ATTR_VECTOR_SIZE)
                                 {
-                                    vector = wf_attr_vector_size_cold(eng, args, args_end, vector);
+                                    wf_take_vector_size_cold(eng, args, args_end, out);
                                 }
                                 else
                                 {
@@ -4003,33 +4018,15 @@ static uint32_t wf_read_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limi
     wf_census_skip(eng, WF_CSKIP_ATTR_TOK, p - skip_s);
 #endif
     *pos_io = p;
-    return vector;
-}
-
-// wf_read_attr_cold for who reads a type in pieces: *VECTOR_IO keeps the bytes that a vector_size asked for so far. One call that preserves
-// the registers, and a size that stays in memory, leave the loops over a type's specifiers as they are without vectors.
-BUSTER_WF_PRESERVE_COLD
-static void wf_read_vector_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint32_t* vector_io)
-{
-    *vector_io = wf_vector_size_join_cold(eng, *vector_io, wf_read_attr_cold(eng, pos_io, limit, NULL));
-}
-
-// wf_read_attr_cold where no type is read, or none that has vectors.
-BUSTER_WF_PRESERVE_COLD
-static void wf_skip_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint32_t* out_align)
-{
-    if (wf_read_attr_cold(eng, pos_io, limit, out_align) != 0u)
-    {
-        wf_fail_cold(eng, "the vector_size attribute is not supported here");
-    }
 }
 
 // Reads the attributes at *pos_io, which stand behind the type T or the declarator that made it, and returns what they make of T.
 BUSTER_WF_PRESERVE_COLD
 static WfType wf_read_type_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, WfType t)
 {
-    const uint32_t vector = wf_read_attr_cold(eng, pos_io, limit, NULL);
-    return BUSTER_UNLIKELY(vector != 0u) ? wf_type_vector_cold(eng, t, vector) : t;
+    WfAttrOut out = { 0 };
+    wf_read_attr_cold(eng, pos_io, limit, &out);
+    return BUSTER_UNLIKELY(out.vector != 0u) ? wf_type_vector_cold(eng, t, out.vector) : t;
 }
 
 // Reads an asm label, whose keyword is at *POS_IO, and moves past it. Returns where the pool has its name, 0 for none.

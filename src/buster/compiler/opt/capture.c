@@ -4082,7 +4082,6 @@ static void wf_opt_parse_declarator_slow_cold(
     };
     WfOptLayer layers[8];
     uint32_t nlayers = 0u;
-    uint32_t vec_bytes = 0u;
     uint32_t cur_lo = decl_lo;
     uint32_t cur_hi = limit;
 
@@ -4099,7 +4098,7 @@ static void wf_opt_parse_declarator_slow_cold(
         {
             if (kinds[q] == WF_TOK_KW_ATTRIBUTE)
             {
-                wf_opt_parse_attrs(eng, &q, cur_hi, &out->attr, &vec_bytes);
+                wf_opt_parse_attrs(eng, &q, cur_hi, &out->attr, &out->attr.vec_bytes);
             }
             else if (kinds[q] == WF_TOK_STAR)
             {
@@ -4212,7 +4211,7 @@ static void wf_opt_parse_declarator_slow_cold(
         {
             if (kinds[sq] == WF_TOK_KW_ATTRIBUTE || kinds[sq] == WF_TOK_KW_ALIGNAS || kinds[sq] == WF_TOK_KW_NORETURN)
             {
-                wf_opt_parse_attrs(eng, &sq, se, &out->attr, &vec_bytes);
+                wf_opt_parse_attrs(eng, &sq, se, &out->attr, &out->attr.vec_bytes);
             }
             else if (kinds[sq] == WF_TOK_KW_ASM)
             {
@@ -4229,10 +4228,10 @@ static void wf_opt_parse_declarator_slow_cold(
             }
         }
     }
-    if (vec_bytes != 0u && ty != 0u && ty < opt->type_count)
+    if (out->attr.vec_bytes != 0u && ty != 0u && ty < opt->type_count)
     {
         // `int v __attribute__((vector_size(16)))`: the engine refuses a declarator whose lanes these can't be.
-        ty = wf_opt_make_vector_cold(opt, ty, opt->types[ty].quals, opt->types[ty].flags, vec_bytes, 0u);
+        ty = wf_opt_make_vector_cold(opt, ty, opt->types[ty].quals, opt->types[ty].flags, out->attr.vec_bytes, 0u);
     }
     if ((out->attr.flags & (BUSTER_WF_OPT_ATTR_MAY_ALIAS | BUSTER_WF_OPT_ATTR_PACKED | BUSTER_WF_OPT_ATTR_ALIGNED)) != 0u)
     {
