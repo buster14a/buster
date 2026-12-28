@@ -1649,36 +1649,6 @@ static void wf_engine_destroy(WfEngine* eng)
             }
         }
     }
-    if (eng->raw_bodies != NULL)
-    {
-        (void)munmap(eng->raw_bodies, (size_t)eng->raw_body_cap * sizeof(WfRawBody));
-        eng->raw_bodies = NULL;
-        eng->raw_body_cap = 0u;
-    }
-    if (eng->raw_mac_log != NULL)
-    {
-        (void)munmap(eng->raw_mac_log, (size_t)eng->raw_mac_log_cap * sizeof(WfRawMacLog));
-        eng->raw_mac_log = NULL;
-        eng->raw_mac_log_cap = 0u;
-    }
-    if (eng->raw_mac_birth != NULL)
-    {
-        (void)munmap(eng->raw_mac_birth, (size_t)BUSTER_WF_MAX_IDENTS * sizeof(uint16_t));
-        eng->raw_mac_birth = NULL;
-    }
-    if (eng->raw_mac_hdr_safe != NULL)
-    {
-        (void)munmap(eng->raw_mac_hdr_safe, (size_t)BUSTER_WF_MAX_MACROS);
-        eng->raw_mac_hdr_safe = NULL;
-    }
-    if (eng->raw_mat_kind != NULL)
-    {
-        const size_t stride = (size_t)((BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD + 63u) & ~63u);
-        (void)munmap(eng->raw_mat_kind, stride * 6u);
-        eng->raw_mat_kind = NULL;
-        eng->raw_mat_len = NULL;
-        eng->raw_mat_data = NULL;
-    }
     if (eng->in_ids != NULL)
     {
         (void)munmap(eng->in_ids, ((size_t)eng->in_file_count + 7u) / 8u * sizeof(__m512i));
@@ -1963,22 +1933,6 @@ static void wf_engine_reset_warm(WfEngine* eng)
 #endif
     eng->warm_reset_count += 1u;
     eng->deferred_warm_reset = false;
-    if (eng->raw_body_count != 0u && eng->raw_mac_birth != NULL)
-    {
-        memset(eng->raw_mac_birth, 0, (size_t)(eng->ident_count + 1u) * sizeof(uint16_t));
-    }
-    if (eng->raw_body_count != 0u && eng->raw_mac_hdr_safe != NULL)
-    {
-        memset(eng->raw_mac_hdr_safe, 0, (size_t)(eng->macro_count + 1u));
-    }
-    eng->raw_body_count = 0u;
-    eng->raw_mac_log_count = 0u;
-    eng->raw_mac_cursor = 0u;
-    eng->raw_mac_epoch_plus1 = 0u;
-    eng->lex_raw_bdepth = 0;
-    eng->raw_body_materializing = false;
-    eng->pp_has_unbalanced_brace_macro = false;
-    eng->raw_static_mac_count = 0u;
     eng->pre_sticky_tainted = false;
     eng->pre_mat_active_sid = 0u;
     if (eng->pre_pool != NULL)
@@ -3839,7 +3793,6 @@ static void wf_prepare_unit_cold(WfEngine* eng)
         eng->unit_text_len = (uint32_t)(unit_len < 65536u ? unit_len : 65536u);
         eng->unity_checked = false;
         eng->lazy_static_fns = false;
-        eng->lex_raw_bdepth = 0;
     }
     // No continuation frame survives a unit, even one that failed part way through a compositional replay.
     memset(eng->inc_cont, 0, sizeof(eng->inc_cont));
