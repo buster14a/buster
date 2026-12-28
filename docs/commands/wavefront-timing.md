@@ -336,9 +336,15 @@ mkdir -p "$inputs/raddebugger/build"   # fetch-pinned wavefront "$inputs" as in 
 taskset -c 2 build/wf_cold "$inputs" verify 1 all "$base" "$head"
 taskset -c 2 build/wf_cold "$inputs" time 20 sqlite3 "$base" "$head"
 taskset -c 2 build/wf_cold "$inputs" count 4 sqlite3 "$base" "$head"
+taskset -c 2 build/wf_cold "$inputs" count 8 single --arms 4 "$base" "$lexer" "$operators" "$names"
 ```
 
 Choose `sqlite3`, `lua33`, `musl1336`, `ctest220`, `raddbg`, `radbin` or `lnk`, or `all` for these seven.
+`single` selects the four one-file projects for prototype screening. For two to ten compilers,
+put `--arms N` before their paths. The columns count from zero in argument order. Verification
+compares each with the first. After round zero, each pair of rounds visits the compilers in opposite
+orders. With three or more compilers the starting position rotates after every pair. Use multiples of
+`2*N` rounds to balance all positions. Give all executables paths of equal length.
 `shell` selects SQLite's shell alone. If Clang's headers are outside `/usr/lib/clang/23/include`, append
 `"$(clang -print-resource-dir)/include"`. This names RAD's resource directory and passes it via `-isystem`
 where the driver would otherwise find it itself. A final optional directory supplies RAD's GUI includes

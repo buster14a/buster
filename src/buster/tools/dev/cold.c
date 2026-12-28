@@ -18,18 +18,20 @@
 enum
 {
     COLD_EVENTS = 4,
-    COLD_ARGS = 64
+    COLD_ARGS = 64,
+    COLD_ARMS = 10
 };
 
 typedef struct ColdRun ColdRun;
 struct ColdRun
 {
     const char* mode;
-    const char* exe[2];
+    unsigned arms;
+    const char* exe[COLD_ARMS];
     const char* resources;
     const char* gui;
-    const char* out[2];
-    const char* err[2];
+    const char* out[COLD_ARMS];
+    const char* err[COLD_ARMS];
     bool verify;
     bool count;
 };
@@ -275,19 +277,19 @@ static void cold_run(const ColdRun* run, const WfCorpus* corpus, unsigned rounds
     }
     if (run->verify)
     {
-        ColdTotal totals[2] = { 0 };
+        ColdTotal totals[COLD_ARMS] = { 0 };
         for (unsigned i = 0; i < corpus->units.count; i += 1)
         {
-            for (unsigned side = 0; side < 2; side += 1)
+            for (unsigned side = 0; side < run->arms; side += 1)
             {
                 cold_compile(run, corpus, i, side, &totals[side]);
+                if (side > 0 && (!cold_same(run->out[0], run->out[side]) || !cold_same(run->err[0], run->err[side])))
+                {
+                    fprintf(stderr, "mismatch on %s, retained %s and %s\n", corpus->units.items[i], run->out[0], run->out[side]);
+                    exit(1);
+                }
             }
-            if (!cold_same(run->out[0], run->out[1]) || !cold_same(run->err[0], run->err[1]))
-            {
-                fprintf(stderr, "mismatch on %s, retained %s and %s\n", corpus->units.items[i], run->out[0], run->out[1]);
-                exit(1);
-            }
-            for (unsigned side = 0; side < 2; side += 1)
+            for (unsigned side = 0; side < run->arms; side += 1)
             {
                 cold_require(unlink(run->out[side]) == 0 && unlink(run->err[side]) == 0, "remove comparison");
             }
@@ -296,12 +298,16 @@ static void cold_run(const ColdRun* run, const WfCorpus* corpus, unsigned rounds
     }
     else
     {
-        // Keep round zero as a labelled first observation. AB BA blocks put either arm first equally often.
+        // Reverse the order in adjacent rounds. With more than two arms rotate the start
+        // of each pair so every compiler sees each position over a complete cycle.
+        // Round zero is a separate first observation.
         for (unsigned r = 0; r <= rounds; r += 1)
         {
-            for (unsigned order = 0; order < 2; order += 1)
+            for (unsigned order = 0; order < run->arms; order += 1)
             {
-                const unsigned side = (r & 1u) ^ order;
+                const unsigned offset = run->arms > 2 && r > 0 ? (r - 1) / 2 : 0;
+                const unsigned column = r & 1u ? run->arms - order - 1 : order;
+                const unsigned side = (column + offset) % run->arms;
                 ColdTotal total = { .least = 1.0 };
                 for (unsigned i = 0; i < corpus->units.count; i += 1)
                 {
@@ -315,7 +321,13 @@ static void cold_run(const ColdRun* run, const WfCorpus* corpus, unsigned rounds
 
 int main(int argc, char** argv)
 {
-    cold_require(argc >= 7 && argc <= 9, "usage: wf_cold INPUTS verify|count|time ROUNDS LABEL|all BASE HEAD [CLANG_INCLUDE [GUI_INCLUDE]]");
+    cold_require(argc >= 7, "usage: wf_cold INPUTS verify|count|time ROUNDS LABEL|all|single [--arms N] BASE HEAD ... [CLANG_INCLUDE [GUI_INCLUDE]]");
+    const bool many = strcmp(argv[5], "--arms") == 0;
+    const unsigned long arms = many ? strtoul(argv[6], NULL, 10) : 2;
+    cold_require(arms >= 2 && arms <= COLD_ARMS, "number of compilers");
+    const int first = many ? 7 : 5;
+    const int end = first + (int)arms;
+    cold_require(argc >= end && argc <= end + 2, "argument count");
     const char* const root = realpath(argv[1], NULL);
     const unsigned long rounds = strtoul(argv[3], NULL, 10);
     cold_require(root != NULL && rounds > 0 && rounds <= 10000, "inputs or round count");
@@ -323,16 +335,17 @@ int main(int argc, char** argv)
     cold_require(mkdtemp(work) != NULL, "make work directory");
     ColdRun run = {
         .mode = argv[2],
-        .resources = argc >= 8 ? realpath(argv[7], NULL) : NULL,
-        .gui = argc >= 9 ? realpath(argv[8], NULL) : "/usr/include",
+        .arms = (unsigned)arms,
+        .resources = argc > end ? realpath(argv[end], NULL) : NULL,
+        .gui = argc > end + 1 ? realpath(argv[end + 1], NULL) : "/usr/include",
         .verify = strcmp(argv[2], "verify") == 0,
         .count = strcmp(argv[2], "count") == 0,
     };
-    cold_require((argc < 8 || run.resources != NULL) && run.gui != NULL, "header directory");
+    cold_require((argc == end || run.resources != NULL) && run.gui != NULL, "header directory");
     cold_require(run.verify || run.count || strcmp(run.mode, "time") == 0, "mode");
-    for (unsigned side = 0; side < 2; side += 1)
+    for (unsigned side = 0; side < run.arms; side += 1)
     {
-        run.exe[side] = realpath(argv[5 + side], NULL);
+        run.exe[side] = realpath(argv[first + side], NULL);
         run.out[side] = wf_corpora_text("%s/%u.o", work, side);
         run.err[side] = wf_corpora_text("%s/%u.err", work, side);
         cold_require(run.exe[side] != NULL && access(run.exe[side], X_OK) == 0, "executable");
@@ -355,7 +368,7 @@ int main(int argc, char** argv)
         .ctest = wf_corpora_text("%s/c-testsuite/tests/single-exec", root),
         .rad = wf_corpora_text("%s/raddebugger", root),
         .headers = headers,
-        .header_count = argc == 9 ? 10u : 8u,
+        .header_count = argc == end + 2 ? 10u : 8u,
     };
     cpu_set_t allowed;
     cold_require(sched_getaffinity(0, sizeof(allowed), &allowed) == 0 && CPU_COUNT(&allowed) == 1, "pin to one CPU with taskset");
@@ -363,7 +376,9 @@ int main(int argc, char** argv)
     bool found = false;
     for (unsigned i = 0; i < WF_CORPORA; i += 1)
     {
-        if ((i != WF_CORPUS_SHELL && strcmp(argv[4], "all") == 0) || strcmp(argv[4], wf_corpus_kinds[i].label) == 0)
+        const bool single = i == WF_CORPUS_SQLITE3 || i == WF_CORPUS_RADDBG || i == WF_CORPUS_RADBIN || i == WF_CORPUS_LNK;
+        if ((i != WF_CORPUS_SHELL && strcmp(argv[4], "all") == 0) || (single && strcmp(argv[4], "single") == 0) ||
+            strcmp(argv[4], wf_corpus_kinds[i].label) == 0)
         {
             const WfCorpus corpus = wf_corpora_load(&roots, (WfCorpusId)i);
             cold_run(&run, &corpus, (unsigned)rounds);

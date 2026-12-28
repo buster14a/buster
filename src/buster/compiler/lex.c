@@ -12,7 +12,6 @@
 #define BUSTER_WF_CLS_RARE 0x85u
 #define BUSTER_WF_CLS_SLASH 0x86u
 
-#define BUSTER_WF_CLS_DUP 0x40u
 #if BUSTER_WF_CXX
 // `<:` in C++, until the bytes behind it say whether it is a digraph ([lex.pptoken]/3.2). No token's kind.
 #define BUSTER_WF_CLS_LT_COLON 13u
@@ -38,12 +37,12 @@ static const uint8_t wf_ascii_lut_lo[64] __attribute__((aligned(64))) = {
     BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE,
     0, WF_TOK_LNOT, BUSTER_WF_CLS_STR, BUSTER_WF_CLS_HASH,
     WF_TOK_IDENT, BUSTER_WF_CLS_RARE, WF_TOK_AMP, BUSTER_WF_CLS_CHAR,
-    WF_TOK_LPAREN, WF_TOK_RPAREN, WF_TOK_STAR, WF_TOK_PLUS | BUSTER_WF_CLS_DUP,
-    WF_TOK_COMMA, WF_TOK_MINUS | BUSTER_WF_CLS_DUP, WF_TOK_DOT, BUSTER_WF_CLS_SLASH,
+    WF_TOK_LPAREN, WF_TOK_RPAREN, WF_TOK_STAR, WF_TOK_PLUS,
+    WF_TOK_COMMA, WF_TOK_MINUS, WF_TOK_DOT, BUSTER_WF_CLS_SLASH,
     WF_TOK_INT, WF_TOK_INT, WF_TOK_INT, WF_TOK_INT,
     WF_TOK_INT, WF_TOK_INT, WF_TOK_INT, WF_TOK_INT,
     WF_TOK_INT, WF_TOK_INT, WF_TOK_COLON, WF_TOK_SEMI,
-    WF_TOK_LT | BUSTER_WF_CLS_DUP, WF_TOK_ASSIGN, WF_TOK_GT | BUSTER_WF_CLS_DUP, WF_TOK_QUESTION,
+    WF_TOK_LT, WF_TOK_ASSIGN, WF_TOK_GT, WF_TOK_QUESTION,
 };
 
 static const uint8_t wf_ascii_lut_hi[64] __attribute__((aligned(64))) = {
@@ -62,7 +61,7 @@ static const uint8_t wf_ascii_lut_hi[64] __attribute__((aligned(64))) = {
     WF_TOK_IDENT, WF_TOK_IDENT, WF_TOK_IDENT, WF_TOK_IDENT,
     WF_TOK_IDENT, WF_TOK_IDENT, WF_TOK_IDENT, WF_TOK_IDENT,
     WF_TOK_IDENT, WF_TOK_IDENT, WF_TOK_IDENT, WF_TOK_LBRACE,
-    WF_TOK_BITOR | BUSTER_WF_CLS_DUP, WF_TOK_RBRACE, WF_TOK_BITNOT, BUSTER_WF_CLS_RARE,
+    WF_TOK_BITOR, WF_TOK_RBRACE, WF_TOK_BITNOT, BUSTER_WF_CLS_RARE,
 };
 
 static const uint8_t wf_iota64[64] __attribute__((aligned(64))) = {
@@ -79,54 +78,38 @@ static const uint8_t wf_shift1_64[64] __attribute__((aligned(64))) = {
     49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64,
 };
 
-// Each bit denotes one possible second byte of an operator. The two tables can be
-// looked up in parallel with classification. '/' already takes the comment path, and '%' the rare one (its digraphs,
-// #5303). The bit assignments in wf_op_second also encode '->', and the digraphs '<:' '<%' ':>', without a separate
-// test; no other pair of these bytes matches ('::', ':<', '<>' stay two tokens).
-static const uint8_t wf_op_first[128] __attribute__((aligned(64))) = {
-    ['='] = 1, ['!'] = 1, ['*'] = 1, ['^'] = 1,
-    ['+'] = 1 | 2, ['-'] = 1 | 4 | 8, ['>'] = 1 | 8, ['<'] = 1 | 16,
-    ['&'] = 1 | 32, ['|'] = 1 | 64, [':'] = 8,
-};
+// Each second byte selects a displacement of the ordinary kind row. Only
+// recognized pairs land at a nonzero cell in the sum modulo 128. Other
+// second bytes have displacement zero. No flag on a kind is needed.
 static const uint8_t wf_op_second[128] __attribute__((aligned(64))) = {
-    ['='] = 1, ['+'] = 2, ['-'] = 4, ['>'] = 8, ['<'] = 16, ['&'] = 32, ['|'] = 64, [':'] = 16,
+    ['='] = 75, ['>'] = 10, ['+'] = 29, ['-'] = 31, ['<'] = 19, [':'] = 58, ['&'] = 26, ['|'] = 25,
 };
 
-// The 18 operator pairs the tables match and the digraphs '<:' and ':>' have distinct (cls + v_next) & 127 indices
-// ('&' carries no BUSTER_WF_CLS_DUP so that '&=' leaves '<:' its slot). '<%' is fixed up by the rare path's '%'.
-#define BUSTER_WF_M_LO(c, ch) ((((uint32_t)(c) + (uint32_t)(ch)) & 127u))
-#define BUSTER_WF_M_HI(c, ch) ((((uint32_t)(c) + (uint32_t)(ch)) & 127u) - 64u)
-static const uint8_t wf_op_merge_lo[64] __attribute__((aligned(64))) = {
-    [BUSTER_WF_M_LO(WF_TOK_PLUS | BUSTER_WF_CLS_DUP, '+')]  = WF_TOK_INC,
-    [BUSTER_WF_M_LO(WF_TOK_MINUS | BUSTER_WF_CLS_DUP, '-')] = WF_TOK_DEC,
-    [BUSTER_WF_M_LO(WF_TOK_BITOR | BUSTER_WF_CLS_DUP, '=')] = WF_TOK_OR_ASSIGN,
+static const uint8_t wf_op_merge[128] __attribute__((aligned(64))) = {
+    [WF_TOK_ASSIGN + 75] = WF_TOK_EQ,
+    [WF_TOK_BITOR + 75] = WF_TOK_OR_ASSIGN,
+    [WF_TOK_BITXOR + 75] = WF_TOK_XOR_ASSIGN,
+    [WF_TOK_AMP + 75] = WF_TOK_AND_ASSIGN,
+    [WF_TOK_LT + 75] = WF_TOK_LE,
+    [WF_TOK_GT + 75] = WF_TOK_GE,
+    [(WF_TOK_PLUS + 75) & 127] = WF_TOK_ADD_ASSIGN,
+    [(WF_TOK_MINUS + 75) & 127] = WF_TOK_SUB_ASSIGN,
+    [(WF_TOK_STAR + 75) & 127] = WF_TOK_MUL_ASSIGN,
+    [(WF_TOK_LNOT + 75) & 127] = WF_TOK_NE,
+    [WF_TOK_MINUS + 10] = WF_TOK_ARROW,
+    [WF_TOK_COLON + 10] = WF_TOK_RBRACKET,
+    [WF_TOK_GT + 10] = WF_TOK_SHR,
+    [WF_TOK_PLUS + 29] = WF_TOK_INC,
+    [WF_TOK_MINUS + 31] = WF_TOK_DEC,
+    [WF_TOK_LT + 19] = WF_TOK_SHL,
 #if BUSTER_WF_CXX
-    [BUSTER_WF_M_LO(WF_TOK_LT | BUSTER_WF_CLS_DUP, ':')]    = BUSTER_WF_CLS_LT_COLON,
+    [WF_TOK_LT + 58] = BUSTER_WF_CLS_LT_COLON,
 #else
-    [BUSTER_WF_M_LO(WF_TOK_LT | BUSTER_WF_CLS_DUP, ':')]    = WF_TOK_LBRACKET,
+    [WF_TOK_LT + 58] = WF_TOK_LBRACKET,
 #endif
-    [BUSTER_WF_M_LO(WF_TOK_LT | BUSTER_WF_CLS_DUP, '<')]    = WF_TOK_SHL,
-    [BUSTER_WF_M_LO(WF_TOK_LT | BUSTER_WF_CLS_DUP, '=')]    = WF_TOK_LE,
-    [BUSTER_WF_M_LO(WF_TOK_GT | BUSTER_WF_CLS_DUP, '=')]    = WF_TOK_GE,
-    [BUSTER_WF_M_LO(WF_TOK_GT | BUSTER_WF_CLS_DUP, '>')]    = WF_TOK_SHR,
-    [BUSTER_WF_M_LO(WF_TOK_PLUS | BUSTER_WF_CLS_DUP, '=')]  = WF_TOK_ADD_ASSIGN,
-    [BUSTER_WF_M_LO(WF_TOK_MINUS | BUSTER_WF_CLS_DUP, '=')] = WF_TOK_SUB_ASSIGN,
-    [BUSTER_WF_M_LO(WF_TOK_MINUS | BUSTER_WF_CLS_DUP, '>')] = WF_TOK_ARROW,
+    [WF_TOK_AMP + 26] = WF_TOK_LAND,
+    [WF_TOK_BITOR + 25] = WF_TOK_LOR,
 };
-
-static const uint8_t wf_op_merge_hi[64] __attribute__((aligned(64))) = {
-    [BUSTER_WF_M_HI(WF_TOK_AMP, '&')]                       = WF_TOK_LAND,
-    [BUSTER_WF_M_HI(WF_TOK_AMP, '=')]                       = WF_TOK_AND_ASSIGN,
-    [BUSTER_WF_M_HI(WF_TOK_COLON, '>')]                     = WF_TOK_RBRACKET,
-    [BUSTER_WF_M_HI(WF_TOK_ASSIGN, '=')]                    = WF_TOK_EQ,
-    [BUSTER_WF_M_HI(WF_TOK_BITOR | BUSTER_WF_CLS_DUP, '|')] = WF_TOK_LOR,
-    [BUSTER_WF_M_HI(WF_TOK_BITXOR, '=')]                    = WF_TOK_XOR_ASSIGN,
-    [BUSTER_WF_M_HI(WF_TOK_STAR, '=')]                      = WF_TOK_MUL_ASSIGN,
-    [BUSTER_WF_M_HI(WF_TOK_SLASH, '=')]                     = WF_TOK_DIV_ASSIGN,
-    [BUSTER_WF_M_HI(WF_TOK_LNOT, '=')]                      = WF_TOK_NE,
-};
-#undef BUSTER_WF_M_LO
-#undef BUSTER_WF_M_HI
 
 // 256-byte LUT for fast identifier scanning inside #define / long-word fallback (zero 4-range branch chains!).
 static const uint8_t wf_ident_char_lut[256] __attribute__((aligned(64))) = {
@@ -4610,7 +4593,7 @@ static uint32_t wf_if_dead_end(WfEngine* eng, const uint8_t* s, uint32_t i, uint
 // formed too (wf_if_dead_end, #5916). It refuses any line that it can't read to its end: wf_pp_eval_if_cold evaluates it, or says
 // what is wrong with it.
 BUSTER_WF_WARM_FE
-static bool wf_if_flat_ordered(WfEngine* eng, const uint8_t* s, uint32_t n, bool* out_true)
+static bool wf_try_eval_if_flat(WfEngine* eng, const uint8_t* s, uint32_t n, bool* out_true)
 {
     struct
     {
@@ -4937,157 +4920,6 @@ static bool wf_if_flat_ordered(WfEngine* eng, const uint8_t* s, uint32_t n, bool
         }
     }
     return result;
-}
-
-
-typedef struct WfIfWord WfIfWord;
-struct WfIfWord
-{
-    uint64_t names;
-    uint64_t args;
-    uint32_t invert;
-    uint32_t disjunction;
-};
-
-// Represent the entire boolean expression over defined tests as masks, including every unused operand.
-// The mask for a token is at its first byte. PEXT removes whitespace and moves masks to token ordinals.
-// Nothing has called into the macro table if a check fails. The source has BUSTER_WF_SRC_PAD.
-static inline __attribute__((always_inline)) bool wf_if_defined_word(const uint8_t* s, uint32_t n, WfIfWord* out)
-{
-    const __m512i v = _mm512_loadu_si512(s);
-    const uint64_t valid = _bzhi_u64(UINT64_MAX, n);
-    const uint64_t names = (uint64_t)wf_name_mask(v) & valid;
-    const uint64_t words = names & ~(names << 1);
-    const uint64_t ws = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(' ')) |
-                        (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\t')) |
-                        (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\n')) |
-                        (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\r'));
-    const uint64_t amp = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('&')) & valid;
-    const uint64_t bar = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('|')) & valid;
-    const uint64_t join = (amp & (amp >> 1)) | (bar & (bar >> 1));
-    const uint64_t tok = words | (valid & ~(ws | names | (join << 1)));
-    const uint32_t count = (uint32_t)__builtin_popcountll(tok);
-    const uint64_t sep = _pext_u64(join, tok);
-    const uint64_t neg = _pext_u64((uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('!')), tok);
-    const uint64_t lp = _pext_u64((uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('(')), tok);
-    const uint64_t rp = _pext_u64((uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(')')), tok);
-
-    // Every term starts at token zero or after a join. Optional ! shifts the keyword one token.
-    // The opening parenthesis, where present, likewise shifts the name and implies a closing one.
-    const uint64_t start = (sep << 1) | 1u;
-    const uint64_t keyword = (start & ~neg) | (neg << 1);
-    const uint64_t arg = ((keyword << 1) & ~lp) | (lp << 1);
-    const uint64_t last = (arg & ~(lp << 1)) | (lp << 2);
-    const uint64_t errors = (join & (join << 1)) | (words & ~(uint64_t)wf_name_start_mask(v)) |
-                            (neg & ~start) | (lp & ~(keyword << 1)) | (rp ^ (lp << 2)) |
-                            ((keyword | arg) ^ _pext_u64(words, tok)) |
-                            ((sep | (UINT64_C(1) << (count & 63u))) ^ (last << 1));
-    bool accepted = false;
-    if (count < 48u && errors == 0u)
-    {
-        const uint64_t ends = names & ~(names >> 1);
-        uint64_t defs = _pdep_u64(keyword, tok);
-        bool ok = (defs & ~(ends >> 6)) == 0u;
-        while (defs != 0u && ok)
-        {
-            const uint32_t q = (uint32_t)_tzcnt_u64(defs);
-            uint64_t word;
-            __builtin_memcpy(&word, s + q, 8u);
-            ok = (word & UINT64_C(0x00ffffffffffffff)) == UINT64_C(0x0064656e69666564);
-            defs &= defs - 1u;
-        }
-        if (ok)
-        {
-            out->args = _pdep_u64(arg, tok);
-            out->names = names;
-            out->invert = (uint32_t)_pext_u64(neg, start);
-            out->disjunction = (uint32_t)_pext_u64(bar, join);
-            accepted = true;
-        }
-    }
-    return accepted;
-}
-
-// Return 0 for a false conjunction, 1 for a true conjunction, 2 when an earlier conjunction has won.
-// A false conjunction suppresses lookups up to the next ||. A true disjunction suppresses all later ones.
-static inline __attribute__((always_inline)) uint32_t wf_if_word_eval(WfEngine* eng, const uint8_t* s, WfIfWord word, uint32_t value)
-{
-    while (word.args != 0u)
-    {
-        if (value != 0u)
-        {
-            const uint32_t q = (uint32_t)_tzcnt_u64(word.args);
-            const uint32_t len = (uint32_t)_tzcnt_u64(~(word.names >> q));
-            value = (uint32_t)wf_is_macro_defined_src(eng, s + q, len) ^ (word.invert & 1u);
-        }
-        if ((word.disjunction & 1u) != 0u)
-        {
-            if (value != 0u)
-            {
-                value = 2u;
-                break;
-            }
-            value = 1u;
-        }
-        word.invert >>= 1;
-        word.disjunction >>= 1;
-        word.args &= word.args - 1u;
-    }
-    return value;
-}
-
-// A longer directive may split at a complete join in its first 64 bytes.
-BUSTER_WF_WARM_FE
-static uint32_t wf_if_defined_pair(WfEngine* eng, const uint8_t* s, uint32_t n)
-{
-    const __m512i v = _mm512_loadu_si512(s);
-    const uint64_t amp = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('&'));
-    const uint64_t bar = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('|'));
-    const uint64_t join = (amp & (amp >> 1)) | (bar & (bar >> 1));
-    const uint32_t q = 63u - (uint32_t)_lzcnt_u64(join);
-    WfIfWord left;
-    WfIfWord right;
-    uint32_t result = 0u;
-    if (join != 0u && n - (q + 2u) <= 64u && wf_if_defined_word(s, q, &left) &&
-        wf_if_defined_word(s + q + 2u, n - (q + 2u), &right))
-    {
-        left.disjunction |= (uint32_t)((bar >> q) & 1u) << ((uint32_t)__builtin_popcountll(left.args) - 1u);
-        uint32_t value = wf_if_word_eval(eng, s, left, 1u);
-        if (value != 2u)
-        {
-            value = wf_if_word_eval(eng, s + q + 2u, right, value);
-        }
-        result = 1u + (uint32_t)(value != 0u);
-    }
-    return result;
-}
-
-BUSTER_WF_WARM_FE
-static bool wf_try_eval_if_flat(WfEngine* eng, const uint8_t* s, uint32_t n, bool* out_true)
-{
-    WfIfWord word;
-    uint32_t result = 0u;
-    if (n >= 9u && n <= 64u)
-    {
-        if (wf_if_defined_word(s, n, &word))
-        {
-            result = 1u + (uint32_t)(wf_if_word_eval(eng, s, word, 1u) != 0u);
-        }
-    }
-    else if (n > 64u && n <= 128u)
-    {
-        result = wf_if_defined_pair(eng, s, n);
-    }
-    bool ok = result != 0u;
-    if (ok)
-    {
-        *out_true = result == 2u;
-    }
-    else
-    {
-        ok = wf_if_flat_ordered(eng, s, n, out_true);
-    }
-    return ok;
 }
 
 #if BUSTER_WF_ENABLE_TRACE
@@ -7499,13 +7331,10 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
     const __m512i lut_hi = _mm512_load_si512((const void*)wf_ascii_lut_hi);
     const __m512i v_iota = _mm512_load_si512((const void*)wf_iota64);
     const __m512i v_sh1 = _mm512_load_si512((const void*)wf_shift1_64);
-    const __m512i v_merge_lo = _mm512_load_si512((const void*)wf_op_merge_lo);
-    const __m512i v_merge_hi = _mm512_load_si512((const void*)wf_op_merge_hi);
+    const __m512i v_merge_lo = _mm512_load_si512(wf_op_merge);
+    const __m512i v_merge_hi = _mm512_load_si512(wf_op_merge + 64u);
     const __m512i v2 = _mm512_set1_epi8(2);
     const __m512i v_80 = _mm512_set1_epi8((char)0x80);
-    const __m512i v_40 = _mm512_set1_epi8(0x40);
-    const __m512i first_lo = _mm512_load_si512(wf_op_first);
-    const __m512i first_hi = _mm512_load_si512(wf_op_first + 64u);
     const __m512i second_lo = _mm512_load_si512(wf_op_second);
     const __m512i second_hi = _mm512_load_si512(wf_op_second + 64u);
     const __m512i v_char_eq = _mm512_set1_epi8('=');
@@ -7560,18 +7389,16 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
         uint64_t ends = (cword & ~(cword >> 1)) | punct;
 
         const __m512i v_next = _mm512_loadu_si512((const void*)(src + pos + 1u));
-        const __m512i first = _mm512_permutex2var_epi8(first_lo, v, first_hi);
         // Lane 63 can see a non-ASCII byte beyond the current classification mask.
         const __m512i idx = _mm512_min_epu8(v_next, _mm512_set1_epi8(127));
         const __m512i second = _mm512_permutex2var_epi8(second_lo, idx, second_hi);
-        const uint64_t m_all_raw = (uint64_t)_mm512_mask_test_epi8_mask((__mmask64)emit_op_mask, first, second);
+        const __m512i merged = _mm512_permutex2var_epi8(v_merge_lo, _mm512_add_epi8(cls, second), v_merge_hi);
+        const uint64_t m_all_raw = (uint64_t)_mm512_mask_test_epi8_mask((__mmask64)emit_op_mask, merged, merged);
         uint64_t m_all = m_all_raw;
-        const __m512i cls_clean = _mm512_andnot_si512(v_40, cls);
-        const __m512i merged = _mm512_permutex2var_epi8(v_merge_lo, _mm512_add_epi8(cls, v_next), v_merge_hi);
 
         if (BUSTER_LIKELY((m_all & (m_all << 1)) == 0u))
         {
-            cls = _mm512_mask_mov_epi8(cls_clean, (__mmask64)m_all, merged);
+            cls = _mm512_mask_mov_epi8(cls, (__mmask64)m_all, merged);
             starts &= ~(m_all << 1);
             ends &= ~m_all;
         }
@@ -7584,7 +7411,7 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
             const WfLexOperators cut = wf_lex_operators_cold(m_all, m_sh_eq);
             m_all = cut.pairs;
             m_sh_eq = cut.triples;
-            cls = _mm512_mask_mov_epi8(cls_clean, (__mmask64)m_all, merged);
+            cls = _mm512_mask_mov_epi8(cls, (__mmask64)m_all, merged);
             starts &= ~(m_all << 1);
             ends &= ~m_all;
             if (m_sh_eq != 0u)
