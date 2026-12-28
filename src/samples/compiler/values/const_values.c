@@ -134,6 +134,12 @@ struct
     _Complex double z;
 } cv_cc = { 1, { 5.0i, } };
 _Complex float cv_cd[3] = { { 1, 2 }, 5.0f, { 3, 4 } }; // their parts were lost
+_Complex double cv_cmplx[2] = { __builtin_complex(2.0, -0.0), 1 + __builtin_complex(-1.0, 3.0) * 2 };
+struct
+{
+    int n;
+    _Complex float z;
+} cv_cmplxf = { 1, __builtin_complex(1.5f, 2.5f) };
 struct
 {
     int n;
@@ -245,6 +251,8 @@ int const_values_run(void)
     cv_bytes("cb", &cv_cb, sizeof cv_cb);
     cv_bytes("cc", &cv_cc.z, sizeof cv_cc.z);
     cv_bytes("cd", &cv_cd, sizeof cv_cd);
+    cv_bytes("cmplx", &cv_cmplx, sizeof cv_cmplx);
+    cv_bytes("cmplxf", &cv_cmplxf.z, sizeof cv_cmplxf.z);
     printf("%Lg %Lg %d\n", __real__ cv_ce.z, __imag__ cv_ce.z, cv_ce.after);
     cv_automatic(6);
     cv_bytes("nan", &cv_nan, sizeof cv_nan);

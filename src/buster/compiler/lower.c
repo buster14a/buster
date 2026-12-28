@@ -3431,6 +3431,7 @@ static WfConst wf_eval_const_expr_named_cold(WfEngine* eng, uint32_t p, uint32_t
                 {
                     p = tp + 1u;
                     cstack[osp & (BUSTER_WF_CONST_STACK - 1u)] = wf_const_cast_kept(eng, cty);
+                    eng->const_unsure = eng->const_unsure || !wf_type_is_int(wf_type_of_word(cty));
                     osp = wf_const_push_op_cold(eng, ostack, osp, (depth << 20) | 0xd0100u | (uint32_t)WF_TOK_LPAREN);
                     continue;
                 }

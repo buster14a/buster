@@ -1197,6 +1197,16 @@ static WfConst wf_ce_vector_cast_cold(WfEngine* eng, const WfConst* c, uint32_t 
     return r;
 }
 
+// The type of X as an operand, for the checks of C's constraints: that of a floating value for a complex one, which is a structure to them, and
+// a char's, which every operator takes, where it isn't known, as that of `c ? p : 5`. A void expression's is known.
+BUSTER_WF_COLD
+static uint32_t wf_ce_known_type_cold(const WfEngine* eng, const WfConst* x)
+{
+    const uint32_t ty = wf_ty_strip_bitfield(x->type.word);
+    const bool unknown = wf_arith_void(ty) && (wf_const_known(x) || x->reason == WF_REASON_SELECTED_TYPE || x->reason == WF_REASON_NONE);
+    return unknown ? wf_ty_scalar(0u, false) : wf_ty_is_complex(eng, ty) ? wf_ty_float(true) : ty;
+}
+
 // The cast `(kept)x` of an rvalue, as wf_const_cast_kept gives its type.
 BUSTER_WF_COLD
 static WfCeVal wf_ce_cast_cold(WfEngine* eng, WfCeVal x, uint32_t kept)
@@ -1205,6 +1215,12 @@ static WfCeVal wf_ce_cast_cold(WfEngine* eng, WfCeVal x, uint32_t kept)
     const uint32_t ty = wf_ty_strip_atomic(kept ^ mark);
     const bool is_pointer = (ty & BUSTER_WF_TY_PTR_MASK) != 0u && (ty & BUSTER_WF_TY_ARRAY) == 0u;
     const bool vector = wf_ty_is_vector(eng, ty) || (wf_ty_is_vector(eng, x.c.type.word) && ty != wf_ty_void());
+    const uint32_t from = wf_ce_known_type_cold(eng, &x.c);
+    const bool record = (ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT;
+    if (!vector && !record && !wf_arith_void(ty))
+    {
+        (void)wf_cast_invalid_cold(eng, from, ty); // evaluated or not
+    }
     WfCeVal r = wf_ce_value(vector ? wf_ce_vector_cast_cold(eng, &x.c, ty) : wf_const_cast_word(eng, x.c, ty | mark));
     r.is_fn = is_pointer && wf_ty_is_fnptr(ty) && (ty & 3u) == 3u;
     return r;
@@ -1215,6 +1231,10 @@ BUSTER_WF_COLD
 static WfCeVal wf_ce_address_cold(WfEngine* eng, WfCeVal x)
 {
     WfCeVal r = x;
+    if (!x.lvalue && !x.is_fn && wf_checks_on(eng))
+    {
+        wf_fail_cold(eng, "the operand of '&' is not an lvalue"); // C17 6.5.3.2p1
+    }
     r.lvalue = false;
     r.c = wf_const_address_of(eng, x.c, x.is_fn);
     r.c = x.lvalue ? r.c : wf_const_lose(r.c, r.c.type, WF_REASON_NOT_LVALUE);
@@ -1518,9 +1538,12 @@ BUSTER_WF_COLD
 static WfCeVal wf_ce_changed_cold(WfEngine* eng, WfCeVal x)
 {
     const WfType type = wf_type_of_word(wf_ty_strip_atomic(wf_ty_promote_bitfield(x.c.type.word)));
-    if (!x.lvalue && wf_const_known(&x.c) && wf_checks_on(eng))
+    // A name's own type has the `const`, which the operand's hasn't; a member's or an element's isn't asked for here.
+    const bool named = x.name != 0u && x.c.type.word == wf_val_type(eng->binds[x.name]);
+    const bool constant = named && (wf_type_own_quals(eng, wf_ident_code(eng, x.name)) & BUSTER_WF_TYPE_CONST) != 0u;
+    if ((!x.lvalue || x.is_fn || constant || wf_type_is_array(x.c.type)) && wf_checks_on(eng))
     {
-        wf_fail_cold(eng, "the operand of an assignment, '++' or '--' is not an lvalue");
+        wf_fail_cold(eng, constant ? "a const object cannot be changed" : "the operand of an assignment, '++' or '--' is not an lvalue");
     }
     WfCeVal r = wf_ce_value(wf_const_unknown(type, x.lvalue ? WF_REASON_CHANGES : WF_REASON_NOT_LVALUE));
     r.is_fn = false;
@@ -1554,6 +1577,18 @@ static void wf_ce_not_null_cold(WfEngine* eng, const WfCe* c, const WfCeVal* x)
             eng->constants->const_not_null[eng->const_not_null_count] = x->name;
         }
         eng->const_not_null_count += 1u;
+    }
+}
+
+// Refuses X where a scalar's truth is asked for (C17 6.5.3.3p1, 6.5.13p2, 6.5.14p2, 6.5.15p2), evaluated or not.
+BUSTER_WF_COLD
+static void wf_ce_check_truth_cold(WfEngine* eng, const WfConst* x)
+{
+    const uint32_t ty = wf_ce_known_type_cold(eng, x);
+    const bool record = (ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT; // a vector, too
+    if ((record || wf_arith_void(ty)) && wf_checks_on(eng))
+    {
+        wf_fail_cold(eng, record ? "a struct or union value cannot be converted to a scalar type" : "a void expression cannot be used as a value");
     }
 }
 
@@ -1594,6 +1629,7 @@ static void wf_ce_reduce_cold(WfEngine* eng, WfCe* c, WfCeStacks* s)
         const WfCeVal t = wf_ce_rvalue_cold(eng, wf_ce_pop_val_cold(c, s));
         const WfCeVal cond = wf_ce_rvalue_cold(eng, wf_ce_pop_val_cold(c, s));
         wf_ce_not_null_cold(eng, c, &cond);
+        wf_ce_check_truth_cold(eng, &cond.c);
         const WfCeVal taken = (op.arg & BUSTER_WF_CE_TAKEN) != 0u ? t : f;
         r = wf_ce_value(wf_const_select(eng, cond.c, t.c, f.c, (op.arg & BUSTER_WF_CE_ELVIS) != 0u));
         r.is_fn = taken.is_fn;
@@ -1616,6 +1652,11 @@ static void wf_ce_reduce_cold(WfEngine* eng, WfCe* c, WfCeStacks* s)
         {
             wf_ce_not_null_cold(eng, c, &a);
             wf_ce_not_null_cold(eng, c, &b);
+        }
+        if (op.kind == WF_TOK_LAND || op.kind == WF_TOK_LOR)
+        {
+            wf_ce_check_truth_cold(eng, &a.c);
+            wf_ce_check_truth_cold(eng, &b.c);
         }
         const bool vector = op.kind != WF_TOK_COMMA && (wf_ty_is_vector(eng, a.c.type.word) || wf_ty_is_vector(eng, b.c.type.word));
         if (!vector)
@@ -1683,6 +1724,7 @@ static void wf_ce_reduce_cold(WfEngine* eng, WfCe* c, WfCeStacks* s)
             if (op.kind == WF_CE_LNOT)
             {
                 wf_ce_not_null_cold(eng, c, &from);
+                wf_ce_check_truth_cold(eng, &from.c);
             }
         }
     }
@@ -1728,6 +1770,7 @@ typedef enum WfCeBuiltin : uint8_t
     WF_CE_BUILTIN_SIGNBIT,
     WF_CE_BUILTIN_FABS,
     WF_CE_BUILTIN_COPYSIGN,
+    WF_CE_BUILTIN_COMPLEX, // of two values of one floating type, whatever that is
 } WfCeBuiltin;
 
 typedef struct WfCeBuiltinRow WfCeBuiltinRow;
@@ -1776,6 +1819,7 @@ static const WfCeBuiltinRow wf_ce_builtins[] = {
     { "copysign", WF_CE_BUILTIN_COPYSIGN, WF_BT_DOUBLE, WF_BT_DOUBLE, 2u },
     { "copysignf", WF_CE_BUILTIN_COPYSIGN, WF_BT_FLOAT, WF_BT_FLOAT, 2u },
     { "copysignl", WF_CE_BUILTIN_COPYSIGN, WF_BT_NONE, WF_BT_NONE, 2u },
+    { "complex", WF_CE_BUILTIN_COMPLEX, WF_BT_NONE, WF_BT_NONE, 2u },
     { "rotateleft32", WF_CE_BUILTIN_ROTATE_LEFT, WF_BT_UINT, WF_BT_UINT, 2u },
     { "rotateleft64", WF_CE_BUILTIN_ROTATE_LEFT, WF_BT_ULONG, WF_BT_ULONG, 2u },
     { "rotateright32", WF_CE_BUILTIN_ROTATE_RIGHT, WF_BT_UINT, WF_BT_UINT, 2u },
@@ -1871,6 +1915,29 @@ static WfConst wf_ce_strlen_cold(WfEngine* eng, WfConst c)
     return r;
 }
 
+// __builtin_complex(re, im), what `CMPLX` is (C17 7.3.9.3).
+BUSTER_WF_COLD
+static WfConst wf_ce_complex_cold(WfEngine* eng, const WfConst* re, const WfConst* im)
+{
+    const bool real = wf_type_is_real(re->type) && !wf_ty_is_complex(eng, re->type.word);
+    WfConst r = wf_const_lose(wf_const_known(re) ? *im : *re, re->type, WF_REASON_OPERANDS);
+    if (!real || re->type.word != im->type.word)
+    {
+        wf_fail_cold(eng, BUSTER_WF_COMPLEX_ERROR);
+    }
+    else
+    {
+        const WfType type = wf_type_of_word(wf_make_complex_type_cold(eng, re->type.word));
+        r.type = type;
+        if (wf_const_known(re) && re->kind == WF_CONST_FLOAT && wf_const_known(im) && im->kind == WF_CONST_FLOAT)
+        {
+            r = wf_const_real(re->real.re, type, false);
+            r.real.im = im->real.re;
+        }
+    }
+    return r;
+}
+
 // The value of a builtin for the operands a and b, which have their parameters' types; b is a again where there is one.
 BUSTER_WF_COLD
 static WfConst wf_ce_apply_cold(WfEngine* eng, const WfCeBuiltinRow* row, WfConst a, WfConst b)
@@ -1881,6 +1948,10 @@ static WfConst wf_ce_apply_cold(WfEngine* eng, const WfCeBuiltinRow* row, WfCons
     if (row->builtin == WF_CE_BUILTIN_STRLEN)
     {
         r = wf_ce_strlen_cold(eng, a);
+    }
+    else if (row->builtin == WF_CE_BUILTIN_COMPLEX)
+    {
+        r = wf_ce_complex_cold(eng, &a, &b);
     }
     else if (row->builtin == WF_CE_BUILTIN_SIGNBIT)
     {
@@ -2175,7 +2246,7 @@ static void wf_ce_leave_cold(WfEngine* eng, WfCe* c, WfCeStacks* s, bool* expect
         {
             wf_fail_cold(eng, "floating point classification requires argument of floating point type");
         }
-        x = row->builtin == WF_CE_BUILTIN_STRLEN ? x : wf_ce_cast_cold(eng, x, wf_ce_builtin_type(eng, row->param).word);
+        x = row->builtin == WF_CE_BUILTIN_STRLEN || row->builtin == WF_CE_BUILTIN_COMPLEX ? x : wf_ce_cast_cold(eng, x, wf_ce_builtin_type(eng, row->param).word);
         frame.args += 1u;
         if (frame.args < row->args)
         {
@@ -2882,7 +2953,7 @@ static uint32_t wf_ce_lone_string_cold(WfEngine* eng, uint32_t p, uint32_t limit
 }
 
 // What the evaluator of integers says of the constant at P. *TYPED: it met no name that isn't constant, whose type it takes for int, and no
-// floating constant, which some operators don't take. Then the value has the right type, and nothing in it has to be refused. One
+// floating constant and no cast to anything but an integer, which some operators don't take. Then the value has the right type, and nothing in it has to be refused. One
 // expression can be read inside another, whose own mark then stays.
 BUSTER_WF_COLD
 static WfConst wf_const_by_integers_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next, bool* typed)
