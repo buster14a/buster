@@ -164,13 +164,13 @@ static int wf_cc_main(int argc, char** argv)
             }
             else
             {
-                long pr = 0;
-                do
+                const long pr = wf_read_input_at(single_fd, wf_opt_prebuf, 8192u, 0u);
+                if (pr == -ESPIPE)
                 {
-                    pr = wf_sys_read_raw(single_fd, wf_opt_prebuf, 8192u);
+                    // A pipe or the like, which a short read doesn't end (#6517): the engine reads it to its end.
+                    single_sz = UINT64_MAX;
                 }
-                while (pr == -EINTR);
-                if (pr < 0)
+                else if (pr < 0)
                 {
                     (void)close(single_fd);
                     single_fd = -1;
@@ -202,7 +202,6 @@ static int wf_cc_main(int argc, char** argv)
                     else if (!S_ISREG(st.st_mode))
                     {
                         single_sz = UINT64_MAX;
-                        single_pre_got = 8192u;
                     }
                     else
                     {
@@ -218,11 +217,7 @@ static int wf_cc_main(int argc, char** argv)
                             }
                             while (got < single_sz)
                             {
-                                const long r = wf_sys_read_raw(single_fd, wf_opt_prebuf + got, (size_t)(single_sz - got));
-                                if (r == -EINTR)
-                                {
-                                    continue;
-                                }
+                                const long r = wf_read_input_at(single_fd, wf_opt_prebuf + got, single_sz - got, got);
                                 if (r <= 0)
                                 {
                                     break;

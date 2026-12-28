@@ -12635,6 +12635,69 @@ static void wf_hdr_fd_done(WfEngine* eng, int fd)
     }
 }
 
+// Reads all that is left of FD, at most CAP bytes. False on an error, or if there is more.
+BUSTER_WF_COLD
+static bool wf_read_fd_until_eof_cold(int fd, uint8_t* dst, uint64_t cap, uint64_t* out_got)
+{
+    uint64_t got = 0u;
+    bool ok = true;
+    while (got < cap)
+    {
+        const long r = wf_sys_read_raw(fd, dst + got, (size_t)(cap - got));
+        if (r == -EINTR)
+        {
+            continue;
+        }
+        if (r < 0)
+        {
+            ok = false;
+            break;
+        }
+        if (r == 0)
+        {
+            break;
+        }
+        got += (uint64_t)r;
+    }
+    if (ok && got == cap)
+    {
+        uint8_t extra = 0u;
+        long r = 0;
+        do
+        {
+            r = wf_sys_read_raw(fd, &extra, 1u);
+        }
+        while (r == -EINTR);
+        if (r != 0)
+        {
+            ok = false;
+        }
+    }
+    *out_got = got;
+    return ok;
+}
+
+// Reads the header FD, a pipe or the like without a size, to its end (#6517). Returns where its text is, which is this unit's
+// alone: the text's length is in OUT_LEN.
+BUSTER_WF_COLD
+static uint32_t wf_pp_read_stream_cold(WfEngine* eng, int fd, const char* full_path, uint32_t* out_len)
+{
+    const uint32_t start = (eng->src_arena_used + 63u) & ~63u;
+    const uint64_t cap = (uint64_t)BUSTER_WF_VFS_ARENA_BASE - 8192u;
+    uint64_t got = 0u;
+    if (start < cap && wf_read_fd_until_eof_cold(fd, eng->src_arena + start, cap - start, &got))
+    {
+        memset(eng->src_arena + start + got, 0, BUSTER_WF_SRC_PAD);
+        eng->src_arena_used = start + (uint32_t)got + BUSTER_WF_SRC_PAD;
+    }
+    else
+    {
+        wf_fail_named_cold(eng, full_path, " could not be read");
+    }
+    *out_len = (uint32_t)got;
+    return start;
+}
+
 BUSTER_WF_WARM_FE
 static uint64_t wf_pp_push_fd_cold(
     WfEngine* eng, int fd, const struct stat* st, const char* full_path, uint32_t dir_idx, uint64_t resume_pos, bool allow_replay,
@@ -12728,7 +12791,17 @@ static uint64_t wf_pp_push_fd_cold(
                                 }
                             }
                         }
-                        if (!mapped_inc)
+                        if (BUSTER_UNLIKELY(!S_ISREG(st->st_mode)))
+                        {
+                            start = wf_pp_read_stream_cold(eng, fd, full_path, &got);
+                            wf_hdr_fd_done(eng, fd);
+                            if (eng->failed)
+                            {
+                                result = resume_pos;
+                                done = true;
+                            }
+                        }
+                        else if (!mapped_inc)
                         {
                             start = wf_vfs_arena_alloc_cold(eng, fsz + BUSTER_WF_SRC_PAD, 64u);
                             if (start == 0u)
@@ -12752,6 +12825,12 @@ static uint64_t wf_pp_push_fd_cold(
                                     }
                                     if (r <= 0)
                                     {
+                                        if (r < 0)
+                                        {
+                                            wf_fail_named_cold(eng, full_path, " could not be read");
+                                            result = resume_pos;
+                                            done = true;
+                                        }
                                         break;
                                     }
                                     got += (uint32_t)r;

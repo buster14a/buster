@@ -2620,47 +2620,42 @@ static void wf_init_src_frame_0(WfEngine* eng, const char* path, uint64_t sz)
     eng->in_file = path;
 }
 
-BUSTER_WF_COLD
-static bool wf_read_fd_until_eof_cold(int fd, uint8_t* dst, uint64_t pre_got, uint64_t cap, uint64_t* out_got)
+// Up to CAP bytes of the input FD from OFFSET on. Fewer mean that it ends there: only a file that has offsets answers, whose
+// reads stop short at its end alone. A pipe, a socket or a terminal gives -ESPIPE and keeps what is in it, for
+// wf_read_fd_until_eof_cold (#6517). It is one call, as read() is, where asking for the end of a file would be a second one.
+static inline long wf_read_input_at(int fd, uint8_t* dst, uint64_t cap, uint64_t offset)
 {
-    uint64_t got = pre_got;
-    bool ok = true;
-    while (got < cap)
+    long r = 0;
+    do
     {
-        const long r = wf_sys_read_raw(fd, dst + got, (size_t)(cap - got));
-        if (r == -EINTR)
-        {
-            continue;
-        }
-        if (r < 0)
-        {
-            ok = false;
-            break;
-        }
-        if (r == 0)
-        {
-            break;
-        }
-        got += (uint64_t)r;
+        r = wf_sys_pread_raw(fd, dst, (size_t)cap, (off_t)offset);
     }
-    if (ok && got == cap)
+    while (r == -EINTR);
+    return r;
+}
+
+// Reads the input FD, which has no size to go by, to its end.
+BUSTER_WF_COLD
+static bool wf_read_stream_into_slab_cold(WfEngine* eng, const char* path, int fd)
+{
+    uint64_t got = 0u;
+    const uint64_t cap = (uint64_t)BUSTER_WF_VFS_ARENA_BASE - 8192u;
+    const bool ok = wf_read_fd_until_eof_cold(fd, eng->src_arena, cap, &got);
+    if (ok)
     {
-        uint8_t extra = 0u;
-        long r = 0;
-        do
-        {
-            r = wf_sys_read_raw(fd, &extra, 1u);
-        }
-        while (r == -EINTR);
-        if (r != 0)
-        {
-            ok = false;
-        }
+        const uint64_t map_len = (got + 4095u) & ~UINT64_C(4095);
+        memset(eng->src_arena + got, 0, BUSTER_WF_SRC_PAD);
+        eng->src = eng->src_arena;
+        eng->src_len = got;
+        eng->src_mapped_len = 0u;
+        eng->src_arena_used = (uint32_t)(map_len + 4096u);
+        eng->in_stream = true;
+        wf_init_src_frame_0(eng, path, got);
     }
-    *out_got = got;
     return ok;
 }
 
+// SZ is UINT64_MAX for an input that isn't a regular file. PRE_BUF has a regular one's first PRE_GOT bytes.
 BUSTER_WF_COLD
 static bool wf_read_source_fd_into_slab_ex(
     WfEngine* eng, const char* path, int fd, uint64_t sz, const uint8_t* pre_buf, uint64_t pre_got)
@@ -2687,24 +2682,7 @@ static bool wf_read_source_fd_into_slab_ex(
         {
             if (sz == UINT64_MAX)
             {
-                const uint64_t cap = (uint64_t)BUSTER_WF_VFS_ARENA_BASE - 8192u;
-                uint64_t pre = pre_got < cap ? pre_got : cap;
-                if (pre > 0u && pre_buf != NULL && pre_buf != eng->src_arena)
-                {
-                    memcpy(eng->src_arena, pre_buf, (size_t)pre);
-                }
-                uint64_t got = 0u;
-                ok = (pre_got <= cap) && wf_read_fd_until_eof_cold(fd, eng->src_arena, pre, cap, &got);
-                if (ok)
-                {
-                    const uint64_t map_len = (got + 4095u) & ~UINT64_C(4095);
-                    memset(eng->src_arena + got, 0, BUSTER_WF_SRC_PAD);
-                    eng->src = eng->src_arena;
-                    eng->src_len = got;
-                    eng->src_mapped_len = 0u;
-                    eng->src_arena_used = (uint32_t)(map_len + 4096u);
-                    wf_init_src_frame_0(eng, path, got);
-                }
+                ok = wf_read_stream_into_slab_cold(eng, path, fd);
             }
             else
             {
@@ -2764,11 +2742,7 @@ static bool wf_read_source_fd_into_slab_ex(
                         ok = true;
                         while (got < sz)
                         {
-                            const long r = wf_sys_read_raw(fd, eng->src_arena + got, (size_t)(sz - got));
-                            if (r == -EINTR)
-                            {
-                                continue;
-                            }
+                            const long r = wf_read_input_at(fd, eng->src_arena + got, sz - got, got);
                             if (r <= 0)
                             {
                                 ok = false;
@@ -2946,12 +2920,22 @@ static inline __attribute__((always_inline)) int wf_source_dir(WfEngine* eng, co
 BUSTER_WF_COLD
 static int wf_open_source_cold(WfEngine* eng, const char* path)
 {
-    const char* name = path;
-    const int dfd = wf_source_dir(eng, path, &name);
-    int fd = wf_open_noting_link(dfd, name, O_RDONLY, 0, &eng->in_doubt);
-    if (fd < 0 && dfd != AT_FDCWD)
+    int fd = -1;
+    eng->in_stream = false;
+    if (BUSTER_UNLIKELY(eng->in_stream_path == path))
     {
-        fd = wf_open_noting_link(AT_FDCWD, path, O_RDONLY, 0, &eng->in_doubt);
+        fd = eng->in_stream_fd;
+        eng->in_stream_path = NULL;
+    }
+    else
+    {
+        const char* name = path;
+        const int dfd = wf_source_dir(eng, path, &name);
+        fd = wf_open_noting_link(dfd, name, O_RDONLY, 0, &eng->in_doubt);
+        if (fd < 0 && dfd != AT_FDCWD)
+        {
+            fd = wf_open_noting_link(AT_FDCWD, path, O_RDONLY, 0, &eng->in_doubt);
+        }
     }
     // One that didn't open has not shown that it is no link.
     eng->in_doubt |= fd < 0 ? BUSTER_WF_IN_DOUBT : 0u;
@@ -2972,13 +2956,8 @@ static bool wf_read_source_into_slab(WfEngine* eng, const char* path)
             {
                 const uint32_t prev_stg = wf_perf_push(eng, WF_STG_READ);
                 wf_unmap_source(eng);
-                // #5247 Part 1: read up to 64 KiB directly without fstat; >99% of musl/Lua TUs finish in 1 read().
-                long raw = 0;
-                do
-                {
-                    raw = wf_sys_read_raw(fd, eng->src_arena, 65536u);
-                }
-                while (raw == -EINTR);
+                // #5247 Part 1: read up to 64 KiB directly without fstat; >99% of musl/Lua TUs finish in one call.
+                const long raw = wf_read_input_at(fd, eng->src_arena, 65536u, 0u);
                 if (raw >= 0 && raw < 65536)
                 {
                     const uint64_t sz = (uint64_t)raw;
@@ -3007,21 +2986,8 @@ static bool wf_read_source_into_slab(WfEngine* eng, const char* path)
                     else if (st_ok)
                     {
                         const uint32_t stg2 = wf_perf_push(eng, WF_STG_READ);
-                        uint64_t got = 0u;
-                        const uint64_t cap = (uint64_t)BUSTER_WF_VFS_ARENA_BASE - 8192u;
-                        const bool eof_ok = wf_read_fd_until_eof_cold(fd, eng->src_arena, 65536u, cap, &got);
+                        result = wf_read_stream_into_slab_cold(eng, path, fd);
                         (void)close(fd);
-                        if (eof_ok)
-                        {
-                            const uint64_t map_len = (got + 4095u) & ~UINT64_C(4095);
-                            memset(eng->src_arena + got, 0, BUSTER_WF_SRC_PAD);
-                            eng->src = eng->src_arena;
-                            eng->src_len = got;
-                            eng->src_mapped_len = 0u;
-                            eng->src_arena_used = (uint32_t)(map_len + 4096u);
-                            wf_init_src_frame_0(eng, path, got);
-                            result = true;
-                        }
                         wf_perf_pop(eng, stg2);
                         done = true;
                     }
@@ -3032,6 +2998,8 @@ static bool wf_read_source_into_slab(WfEngine* eng, const char* path)
                 }
                 else
                 {
+                    result = raw == -ESPIPE && wf_read_stream_into_slab_cold(eng, path, fd);
+                    done = result;
                     (void)close(fd);
                     wf_perf_pop(eng, prev_stg);
                 }
@@ -3050,21 +3018,8 @@ static bool wf_read_source_into_slab(WfEngine* eng, const char* path)
                     {
                         const uint32_t prev_stg = wf_perf_push(eng, WF_STG_READ);
                         wf_unmap_source(eng);
-                        uint64_t got = 0u;
-                        const uint64_t cap = (uint64_t)BUSTER_WF_VFS_ARENA_BASE - 8192u;
-                        const bool eof_ok = wf_read_fd_until_eof_cold(fd, eng->src_arena, 0u, cap, &got);
+                        result = wf_read_stream_into_slab_cold(eng, path, fd);
                         (void)close(fd);
-                        if (eof_ok)
-                        {
-                            const uint64_t map_len = (got + 4095u) & ~UINT64_C(4095);
-                            memset(eng->src_arena + got, 0, BUSTER_WF_SRC_PAD);
-                            eng->src = eng->src_arena;
-                            eng->src_len = got;
-                            eng->src_mapped_len = 0u;
-                            eng->src_arena_used = (uint32_t)(map_len + 4096u);
-                            wf_init_src_frame_0(eng, path, got);
-                            result = true;
-                        }
                         wf_perf_pop(eng, prev_stg);
                         done = true;
                     }
@@ -8008,12 +7963,14 @@ static bool wf_compile_unit_pooled_ex(WfEngine* eng, const char* path, bool time
                         eng->stats.io_read_ns = read_ns;
                     }
                 }
-                if (eng->batch_ident_persist && wf_pre_pool_ensure_scratch_cold(pool))
+                const uint64_t scratch_off = (uint64_t)BUSTER_WF_MAX_IDENTS * 12u;
+                const uint64_t scratch_cap = (uint64_t)BUSTER_WF_MAX_IDENTS * 40u - scratch_off;
+                // What doesn't fit there is read again, which a pipe's text can't be.
+                const bool has_again = !eng->in_stream || eng->src_len <= scratch_cap;
+                if (has_again && eng->batch_ident_persist && wf_pre_pool_ensure_scratch_cold(pool))
                 {
                     eng->last_pre_ent = NULL;
                     const uint64_t saved_len = eng->src_len;
-                    const uint64_t scratch_off = (uint64_t)BUSTER_WF_MAX_IDENTS * 12u;
-                    const uint64_t scratch_cap = (uint64_t)BUSTER_WF_MAX_IDENTS * 40u - scratch_off;
                     const bool saved_in_mem = !has_pre_src && saved_len <= scratch_cap;
                     if (saved_in_mem && saved_len > 0u)
                     {
@@ -8423,12 +8380,7 @@ static bool wf_batch_read_one_cold(WfEngine* eng, const char* path, uint8_t* dst
         if (fd >= 0)
         {
             const uint32_t first_cap = max_read < 65536u ? max_read : 65536u;
-            long raw = 0;
-            do
-            {
-                raw = wf_sys_read_raw(fd, dst, first_cap);
-            }
-            while (raw == -EINTR);
+            const long raw = wf_read_input_at(fd, dst, first_cap, 0u);
             if (raw >= 0 && (uint32_t)raw < first_cap)
             {
                 sz = (uint32_t)raw;
@@ -8445,11 +8397,7 @@ static bool wf_batch_read_one_cold(WfEngine* eng, const char* path, uint8_t* dst
                     bool r_ok = true;
                     while (got < sz)
                     {
-                        const long r = wf_sys_read_raw(fd, dst + got, (size_t)(sz - got));
-                        if (r == -EINTR)
-                        {
-                            continue;
-                        }
+                        const long r = wf_read_input_at(fd, dst + got, sz - got, got);
                         if (r <= 0)
                         {
                             r_ok = false;
@@ -8460,7 +8408,17 @@ static bool wf_batch_read_one_cold(WfEngine* eng, const char* path, uint8_t* dst
                     ok = r_ok && got == sz;
                 }
             }
-            (void)close(fd);
+            if (BUSTER_UNLIKELY(raw == -ESPIPE))
+            {
+                // Its writer may wait for the object of a unit before it, and what it writes can be read once. So it stays open for
+                // its turn.
+                eng->in_stream_path = path;
+                eng->in_stream_fd = fd;
+            }
+            else
+            {
+                (void)close(fd);
+            }
         }
     }
     *out_sz = sz;

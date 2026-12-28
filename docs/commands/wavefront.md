@@ -132,6 +132,10 @@ inputs always closes that and takes 0.27 µs each on the 9700X, 2.4% of c-testsu
 None is opened before its turn to find out, since it may be a pipe whose writer waits for an earlier object. Several files also
 hide a source that is bind-mounted, as a single file, over a name of its own.
 
+**An input or header may be a pipe,** whose text ends when its writers close it, not at the first short read (#6517). The first
+read is a `pread`, which a pipe refuses and which stops short in a file only at its end. So a small file still takes one call. A
+batch that reads its inputs ahead leaves a pipe open for its turn, since its writer may wait for an earlier object.
+
 **Include search** is gcc's: `#include "..."` searches the including file's directory, then the `-iquote`
 directories; both forms then search every `-I` directory, every `-isystem` directory, the system directories and
 the `-idirafter` directories, each kind in command-line order. The driver passes the directories grouped by kind

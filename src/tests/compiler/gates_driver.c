@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // The fixture suites of the drivers' command line (#5301, #5324, #5992), against clang where it decides, which
-// tests/compiler/gates_fixtures.c includes: `options` (sections 2 to 5) and `driver` (6 to 12). Both take EXTRA, a
+// tests/compiler/gates_fixtures.c includes: `options` (sections 2 to 5) and `driver` (6 to 13). Both take EXTRA, a
 // buster-wf, and find buster-opt beside BUSTER_WF_CC. They write their units in the temporary directory, where every
 // command runs:
 // a path here is relative to it.
@@ -2554,7 +2554,155 @@ static void wf_dr_make(WfFx* fx)
 }
 
 // ---------------------------------------------------------------------------
-// 12. driver: the suite
+// 12. driver: inputs that arrive in pieces
+// ---------------------------------------------------------------------------
+
+// Writes TEXT to the pipe at PATH, CUT bytes first and the rest once a reader has taken those, so that no read() gets both.
+static pid_t wf_dr_feed(const char* path, const char* text, size_t length, size_t cut)
+{
+    const pid_t writer = fork();
+    if (writer == 0)
+    {
+        signal(SIGPIPE, SIG_IGN);
+        const int fd = open(path, O_WRONLY);
+        bool ok = fd >= 0;
+        size_t at = 0u;
+        while (ok && at < length)
+        {
+            const size_t end = at < cut ? cut : length;
+            const ssize_t n = write(fd, text + at, end - at);
+            ok = n > 0;
+            at += ok ? (size_t)n : 0u;
+            int waiting = at == cut ? 1 : 0;
+            while (ok && waiting != 0)
+            {
+                struct pollfd reader = { .fd = fd, .events = POLLOUT };
+                ok = ioctl(fd, FIONREAD, &waiting) == 0 && poll(&reader, 1u, 0) >= 0 && (reader.revents & POLLERR) == 0;
+                usleep(50u);
+            }
+        }
+        _exit(ok ? 0 : 1);
+    }
+    return writer;
+}
+
+// Runs DRIVER in the directory io/pipe with the arguments while the pipe FIFO gets TEXT in two pieces. The writer must get rid of
+// all of it, unless REFUSED.
+static int wf_dr_run_fed(WfFx* fx, const char* driver, const char* fifo, const char* text, size_t length, size_t cut, bool refused, const char* arguments)
+{
+    const char* const path = wf_dr_at(fx, "io/pipe/%s", fifo);
+    (void)unlink(path);
+    wf_fx_need(fx, mkfifo(path, 0600), "a pipe");
+    const pid_t writer = wf_dr_feed(path, text, length, cut);
+    char split[512];
+    snprintf(split, sizeof(split), "%s", arguments);
+    const int rc = wf_dr_exec(fx, driver, "io/pipe", NULL, NULL, split);
+    int status = 0;
+    while (writer > 0 && waitpid(writer, &status, WNOHANG) == 0)
+    {
+        // The driver has ended. A writer that still waits for a reader gets one that goes at once.
+        close(open(path, O_RDONLY | O_NONBLOCK));
+        usleep(1000u);
+    }
+    if (writer < 0 || (!refused && status != 0))
+    {
+        wf_fx_fail(fx, "%s %s: the writer of %s couldn't write all of it", wf_dr_name(driver), arguments, fifo);
+    }
+    return rc;
+}
+
+// A pipe's text is all that comes until it is closed, not what the first read gives (#6517): as the only input, one of a few or
+// of a batch that is read ahead, and as a header. The object is the same text's from an ordinary file.
+static void wf_dr_pieces(WfFx* fx)
+{
+    static const uint32_t lengths[] = { 60u, 8191u, 8192u, 8193u, 65536u, 65537u, 300000u };
+    static const char first[] = "int first(void) { return 3; }\n";
+    static const char last[] = "\nint get(void) { return 73; }\n";
+    char opt_driver[BUSTER_WF_FX_PATH];
+    snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
+    const char* const drivers[3] = { fx->cc, fx->extra, opt_driver };
+    char* const text = (char*)malloc(300001u);
+    wf_fx_need(fx, text != NULL ? 0 : 1, "memory");
+    for (uint32_t i = 0u; i < 3u * BUSTER_WF_FX_COUNT(lengths) && text != NULL; i += 1u)
+    {
+        const char* const driver = drivers[i % 3u];
+        const uint32_t length = lengths[i / 3u];
+        memset(text, ' ', length);
+        text[length] = '\0';
+        memcpy(text, first, sizeof(first) - 1u);
+        memcpy(text + length - (sizeof(last) - 1u), last, sizeof(last) - 1u);
+        wf_dr_fresh(fx, "io/plain");
+        wf_dr_fresh(fx, "io/pipe");
+        wf_dr_write(fx, "io/plain/piece.c", text);
+        wf_dr_write(fx, "io/pipe/before.c", "int before(void) { return 1; }\n");
+        wf_dr_need(fx, "a file", driver, "io/plain", "-c piece.c");
+        const char* const value = wf_dr_linked(fx, "io/plain/piece.o");
+        if (strcmp(value, "73") != 0)
+        {
+            wf_fx_fail(fx, "%s: a file of %u bytes gives %s, not 73", wf_dr_name(driver), length, value);
+        }
+        static const char* const forms[] = { "-c piece.c", "-c before.c piece.c" };
+        for (uint32_t f = 0u; f < 2u; f += 1u)
+        {
+            (void)unlink(wf_dr_at(fx, "io/pipe/piece.o"));
+            wf_fx_need(fx, wf_dr_run_fed(fx, driver, "piece.c", text, length, sizeof(first) - 1u, false, forms[f]), forms[f]);
+            wf_dr_same(fx, driver, forms[f], "io/plain/piece.o", "io/pipe/piece.o");
+        }
+        // What comes later can make the unit wrong. Its older outputs go then.
+        text[length - 1u] = '}';
+        wf_dr_write(fx, "io/pipe/piece.o", "older\n");
+        wf_dr_write(fx, "io/pipe/piece.d", "older\n");
+        const int rc = wf_dr_run_fed(fx, driver, "piece.c", text, length, sizeof(first) - 1u, true, "-c piece.c -MD");
+        if (!wf_fx_exited_refusing(rc))
+        {
+            wf_fx_fail(fx, "%s: an invalid second piece at %u bytes: exit %d", wf_dr_name(driver), length, rc);
+        }
+        wf_dr_need_absent(fx, "a pipe with an invalid second piece", "io/pipe/piece.o");
+        wf_dr_need_absent(fx, "a pipe with an invalid second piece", "io/pipe/piece.d");
+        // As a header it is read once for the unit, however often it is included.
+        text[length - 1u] = '\n';
+        text[0] = ' ';
+        wf_dr_write(fx, "io/pipe/quoted.c", "#include \"piece.h\"\nint more(void) { return get(); }\n");
+        wf_dr_write(fx, "io/pipe/forced.c", "int more(void) { return get(); }\n");
+        static const char* const headers[] = { "-c quoted.c -o header.o", "-include piece.h -c forced.c -o header.o" };
+        memcpy(text, "int first;       ", 17u);
+        memset(text + 17, ' ', sizeof(first) - 18u);
+        for (uint32_t f = 0u; f < 2u; f += 1u)
+        {
+            (void)unlink(wf_dr_at(fx, "io/pipe/header.o"));
+            wf_fx_need(fx, wf_dr_run_fed(fx, driver, "piece.h", text, length, sizeof(first) - 1u, false, headers[f]), headers[f]);
+            const char* const got = wf_dr_linked(fx, "io/pipe/header.o");
+            if (strcmp(got, "73") != 0)
+            {
+                wf_fx_fail(fx, "%s %s: a header of %u bytes from a pipe gives %s, not 73", wf_dr_name(driver), headers[f], length, got);
+            }
+        }
+    }
+    // A batch that is read ahead leaves the pipe to its turn. The files behind it follow then.
+    for (uint32_t d = 0u; d < 3u && text != NULL; d += 1u)
+    {
+        wf_dr_fresh(fx, "io/pipe");
+        for (uint32_t f = 0u; f < 300u; f += 1u)
+        {
+            char path[64];
+            snprintf(path, sizeof(path), "io/pipe/f%03u.c", f);
+            wf_dr_writef(fx, path, "#include <stddef.h>\nint f%u(void) { return %u; }\n", f, f);
+        }
+        static const char body[] = "#include <stddef.h>\nint first(void) { return 3; }\n\nint get(void) { return 73; }\n";
+        char command[BUSTER_WF_FX_PATH + 64u];
+        snprintf(command, sizeof(command), "-c '%s -c f*.c'", drivers[d]);
+        wf_fx_need(fx, wf_dr_run_fed(fx, "/bin/sh", "f150.c", body, sizeof(body) - 1u, 50u, false, command), "a batch with a pipe");
+        const char* const got = wf_dr_linked(fx, "io/pipe/f150.o");
+        if (strcmp(got, "73") != 0 || !wf_dr_filled(fx, "io/pipe/f299.o"))
+        {
+            wf_fx_fail(fx, "%s: a pipe in a batch of 300 gives %s, not 73", wf_dr_name(drivers[d]), got);
+        }
+    }
+    free(text);
+}
+
+// ---------------------------------------------------------------------------
+// 13. driver: the suite
 // ---------------------------------------------------------------------------
 
 static void wf_dr_driver(WfFx* fx)
@@ -2571,6 +2719,7 @@ static void wf_dr_driver(WfFx* fx)
         wf_dr_symlinks(fx);
         wf_dr_sizes(fx);
         wf_dr_spans(fx);
+        wf_dr_pieces(fx);
         wf_dr_byte_order_marks(fx);
         wf_dr_line_markers(fx);
         wf_dr_include_next(fx);
