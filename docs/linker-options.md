@@ -134,12 +134,16 @@ message: ``required symbol `NAME' not defined``. lld has no such option.
   what only the layout decides, before it opens the output: `__start_NAME` is
   undefined if the script discards or renames that section.
 - `--wrap=NAME` doesn't rename it.
-- A name with a version (`NAME@VERSION`) isn't found and is refused, though GNU
-  ld finds it: the resolution has names without their versions (#6408).
+- A name with a version (`NAME@VERSION`) is found where an object or a needed
+  library defines that version of it, the default one too. `NAME` alone is found
+  only by a plain definition or a default version.
 
-GNU ld differs in three cases, and refuses each link:
+GNU ld takes `NAME@@VERSION`, too, for a definition with that default version.
+Here it is always refused: ask for `NAME@VERSION`. GNU ld refuses these four, which
+are taken here:
 
-- `-r` allocates common symbols here, so one counts there too.
+- `-r` counts a definition `NAME@@VERSION` for `NAME`, as other links do.
+- `-r` allocates common symbols, so one counts there too.
 - A library after `--as-needed` that only `-u` or `--require-defined` refers to is
   needed here, so its definition counts. GNU ld drops the library.
 - `__ehdr_start` and `_GLOBAL_OFFSET_TABLE_` are always defined here, and in GNU ld

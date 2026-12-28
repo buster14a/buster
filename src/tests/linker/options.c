@@ -24,6 +24,8 @@ static const struct
     { "reference", ".globl _start\n_start: call extra\nmov $60,%eax\nsyscall\n" },
     { "dropped", ".section .text.dropped,\"ax\",@progbits\n.globl dropped\ndropped: call extra@PLT\nret\n" },
     { "member", ".globl extra\nextra: ret\n.globl beside\nbeside: ret\n" },
+    { "versioned", ".globl impl\n.type impl,@function\nimpl: ret\n.symver impl,extra@V1\n" },
+    { "default", ".globl impl\n.type impl,@function\nimpl: ret\n.symver impl,extra@@V1\n" },
     { "caller", ".globl caller\ncaller: call _start\nret\n" },
     { "bound", ".section bound,\"aw\",@progbits\n.quad 1\n" },
     // Entries whose names are what is left of a long option's word, or nearly, without its first two bytes.
@@ -42,6 +44,7 @@ static const struct
     { "assign.ld", "SECTIONS { . = 0x400000; .text : { *(.text*) } extra = .; }\n" },
     { "provide.ld", "SECTIONS { . = 0x400000; .text : { *(.text*) } PROVIDE(extra = .); }\n" },
     { "plain.ld", "SECTIONS { . = 0x400000; .text : { *(.text*) } bound : { *(bound) } }\n" },
+    { "one.map", "V1 { global: *; };\n" },
     { "renamed.ld", "SECTIONS { . = 0x400000; .text : { *(.text*) } other : { *(bound) } }\n" },
 };
 
@@ -201,6 +204,18 @@ static const ForeignOptionsTestCase foreign_options_test_cases[] = {
     // A version is a part of the name, and _end~V1 isn't the linker's _end.
     { "-static ?extra~V1 @start.o @extra.a", "extra@V1", { "refused", 0, "/" }, 0 },
     { "-static ?_end~V1 @start.o", "_end@V1", { "refused", 0, "/" }, 0 },
+    // versioned.a defines extra@V1 and default.a extra@@V1, which is extra as well.
+    { "-static ?extra~V1 @start.o @versioned.a", "impl", { "G/" }, 0 },
+    { "-static ?extra~V1 @start.o @default.a", "impl", { "G/", 0, "/" }, 0 },
+    { "-static ?extra @start.o @versioned.a", "impl", { "refused", 0, "/" }, "required symbol `extra' not defined" },
+    { "-static ?extra @start.o @default.a", "impl", { "G/" }, 0 },
+    { "-static ?extra~V2 @start.o @versioned.a", "impl", { "refused", 0, "/" }, "required symbol `extra@V2' not defined" },
+    { "-shared --version-script=@one.map ?extra~V1 @start.o @versioned.a", "impl", { "G/G" }, 0 },
+    { "-r ?extra~V1 @start.o @versioned.a", "impl", { "G/" }, 0 },
+    { "-r ?extra @start.o @versioned.a", "impl", { "refused", 0, "/" }, "required symbol `extra' not defined" },
+    // Where GNU ld differs: a name with a default version isn't looked for here, and -r's definition of one counts for the bare name.
+    { "-static ?extra~~V1 @start.o @default.a", "impl", { "refused", "G/", "G/" }, "required symbol `extra@@V1' not defined" },
+    { "-r ?extra @start.o @default.a", "impl", { "G/", "refused", "G/" }, "required symbol `extra' not defined" },
     { "-static ?extra @start.o @weak.a", "extra", { "W/" }, 0 },
     { "-static ?extra @start.o @hidden.a", "extra", { "L/", "unrun" }, 0 },
     { "-static ?extra @start.o @common.a", "extra", { "G/" }, 0 },
@@ -264,6 +279,11 @@ static const ForeignOptionsTestCase foreign_options_test_cases[] = {
     // #6640: a needed library can't refer to a definition that isn't exported.
     { "-pie --dynamic-linker=% -u hidden @start.o @libhide.a @libuse.so", "hidden", { "G/G" }, 0 },
     { "-pie --dynamic-linker=% -u hidden --exclude-libs=other.a:libhide.a @start.o @libhide.a @libuse.so", "hidden", { "refused" }, "hidden" },
+    // Nor does an archive's name with a version get into an executable's exports.
+    { "-pie --dynamic-linker=% -E --version-script=@one.map -u extra~V1 @start.o @versioned.a", "extra", { "G/G", "/G" }, 0 },
+    { "-pie --dynamic-linker=% -E --version-script=@one.map -u extra~V1 --exclude-libs=other.a:versioned.a @start.o @versioned.a", "extra", { "L/", "/" }, 0 },
+    { "-pie --dynamic-linker=% -E --version-script=@one.map -u extra --exclude-libs=ALL @start.o @default.a", "extra", { "L/", "/", "/" }, 0 },
+    { "-shared --version-script=@one.map -u extra~V1 --exclude-libs=versioned.a @start.o @versioned.a", "extra", { "L/", "/" }, 0 },
 };
 
 static void foreign_options_test_case(ForeignOptionsTest* test, const ForeignOptionsTestCase* row)
