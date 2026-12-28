@@ -1469,3 +1469,61 @@ digest. A fresh sanitizer build from the same replay matched 660
 additional programs using oversized headers, macro expansion across
 tile boundaries and payloads spanning the end of the page. See the
 [replay, all 188 trial patches and raw data](https://github.com/buster14a/buster-performance/tree/f51b98df053b9127e4261abf363f1c0b50b44f4d/docs/measurements/wf4961-delta-cad166).
+
+## Cold timing and header search
+
+The [eight-arm run](https://github.com/buster14a/buster-performance/blob/42bef504126e5d8a82b7f352e016723e3a93d7c9/docs/measurements/wf4961-delta-cad166/runs/shelf-time.tsv)
+covers the entire source-to-ELF path. Here are the raw wall medians in
+ms and the paired wall ratios over 16 rotated, reversed rounds. The
+interval resamples adjacent pairs. It excludes relinking, placement
+and between-run variation.
+
+| Project | Pin | shelf8 | Paired speedup [95%] | Minor faults, pin | Minor faults, shelf8 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| SQLite | 9.221 | 9.083 | 1.0139 [1.0112, 1.0162] | 275 | 270 |
+| Lua | 25.775 | 24.876 | 1.0359 [1.0344, 1.0374] | 5,429 | 5,246 |
+| musl | 305.714 | 267.666 | 1.1427 [1.1391, 1.1433] | 142,100 | 80,163.5 |
+| c-testsuite | 32.239 | 29.366 | 1.0836 [1.0722, 1.0990] | 24,708 | 21,021 |
+| RAD Debugger | 36.094 | 35.458 | 1.0180 [1.0169, 1.0200] | 3,199 | 3,145 |
+| radbin | 10.149 | 10.028 | 1.0137 [1.0082, 1.0201] | 702.5 | 686 |
+| lnk | 13.056 | 12.939 | 1.0107 [1.0080, 1.0141] | 917 | 900 |
+
+The equal-project geometric mean is 1.0445×. Relative to `wake6`,
+sharing the page raised musl throughput by 4.07%, while
+Lua paid about 0.5% and incurred 778 more minor faults per traversal.
+The estimator for c-testsuite gives 0.9998× despite slightly lower
+unpaired medians. Header displacement is real. Two further layouts
+give some space back. `shelf9` keeps raw data in the otherwise idle
+constant-expression stack. `shelf10` also uses the micro-op buffer
+as interner queues only when it is empty, with separate masks needed
+through lowering. The number of musl units crossing the end of the
+page drops to two, then one.
+
+### Search a set of directories in one operation
+
+A separate cloud syscall trace of all 1,593 children in each arm found
+42,004 failed directory-relative file opens in musl, including 14,357
+with a slash in the name. The driver also read 17,754 directory entries.
+Transpose the 64 per-directory filters to one 64-bit search mask
+for each of 1,024 possible hash bits. Hash the first component once,
+intersect three rows and OR in every unscanned directory. Dot names
+still pass. Clear directories before the search start, including for
+`#include_next`. Take surviving bits from low to high and open and
+check the descriptor as usual. A quoted search can recover an individual
+column using vector bit tests.
+
+This version (`port1`) preserved the syscall counts of `shelf8` per
+unit. `port2` builds the index at the first user directory miss for a
+short input. Musl's failed anchored opens drop to 14,278 but it now
+calls getdents64 15,664 times instead of 4,278 and reads 91,794
+entries. The next two viable designs try a negative query on directories
+that have had only misses. Both keep descriptor-based identity checks.
+`port3` failed at the first missing file because the libc failure
+path needs thread-local storage before the driver starts libc. Discard
+it. The raw system calls in `port4` (status) and `port5` (existence)
+replace 20,027 failed opens with 23,357 probes.
+
+The four viable designs matched all 1,593 objects and diagnostics.
+Each also matched 1,088 cases including dependency files and 195
+diagnostics. See the [replay and raw counts](https://github.com/buster14a/buster-performance/tree/42bef504126e5d8a82b7f352e016723e3a93d7c9/docs/measurements/wf4961-delta-cad166).
+A change to the number of calls alone doesn't establish a speedup.

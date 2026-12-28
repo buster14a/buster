@@ -3348,8 +3348,8 @@ struct WfEngine
     const char* inc_dirs[BUSTER_WF_MAX_INC_DIRS];
     int inc_dir_fds[BUSTER_WF_MAX_INC_DIRS];
     uint16_t inc_dir_misses[BUSTER_WF_MAX_INC_DIRS];
-    bool inc_dir_has_bloom[BUSTER_WF_MAX_INC_DIRS];
-    bool inc_dir_empty[BUSTER_WF_MAX_INC_DIRS];
+    uint64_t inc_dir_has_bloom;
+    uint64_t inc_dir_empty;
     uint32_t inc_dir_count;
     uint32_t inc_sys_start;
     // The driver's directories come in gcc's search order (#5301): inc_quote_count `-iquote` directories, which
@@ -3601,7 +3601,7 @@ struct WfEngine
     uint64_t defined_bloom[512] __attribute__((aligned(64)));
     WfIncFrame inc_stack[BUSTER_WF_MAX_INC_DEPTH];
     WfMacroSaved pp_macro_stack[BUSTER_WF_MAX_PUSH_MACROS];
-    uint64_t inc_dir_bloom[BUSTER_WF_MAX_INC_DIRS][16];
+    uint64_t inc_dir_bloom[1024];
     const char* cli_defines[BUSTER_WF_MAX_CLI_DEFS];
     uint16_t t1s_dirty_sets[2048];
     uint16_t l2_dirty_sets[4096];
