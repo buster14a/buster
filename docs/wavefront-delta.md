@@ -5,6 +5,16 @@ The reference tree is `1c4e6c05de1031a2c9f0b822fff075fa416a6d90`. Keep that tree
 comparisons. Use identical Clang 23.1.4 release flags from `src/buster/app/drivers.flags` and
 `BUSTER_HOST_ARCH=vector ./build.sh print-host-flags`.
 
+The [experiment archive](https://github.com/buster14a/buster-performance/tree/db81f95854a9cfb293e3fc51d23fed57de7fcb69/docs/measurements/wf4961-delta-cad166)
+contains independent source patches for all 161 trials through `ledger4`,
+the build script, launch and counter samples, input identities, replay
+commands, analysis and differential tests. Later measurements follow on
+the [matching evidence branch](https://github.com/buster14a/buster-performance/tree/codex/wf4961-delta-cad166/docs/measurements/wf4961-delta-cad166).
+Use `harbor2` for the integrated timed comparison and `ledger4` to
+replay the subsequent deferred-definition experiment. I rebuilt both
+and the reference from the archive and matched all three executable
+digests. The rebuilt `ledger4` matched all 1,593 objects and diagnostics.
+
 ## Price the target first
 
 The 22 December budget in #4961 puts SQLite at 153.4 user instructions per expanded token, 0.961
@@ -1030,5 +1040,15 @@ once, including short names. In `ledger3` it reserves the spelling
 space but copies from the full key only on publication. In `ledger4`
 an ordinary one-to-eight digit unsigned spelling without an octal
 prefix can travel as a checked source offset and length until needed.
-All four matched 1,593 objects and diagnostic streams. This is a
-development checkpoint awaiting the performance comparison.
+All four matched 1,593 objects and diagnostic streams. The fourth also
+matched 32,768 generated cases covering publication order, definitions,
+guards and spelling, including 12,838 diagnosed inputs.
+
+The first 20-round hardware comparison, `ledger-count`, tested the
+first three designs against the pin and `harbor2`. On musl the ratios
+of reference to `ledger2` were 1.285× in user instructions and 1.140×
+in user cycles, up from 1.224× and 1.125× for `harbor2`. Lua moved from
+1.036× to 1.028× in user cycles. The other five projects moved by less
+than 0.3 percentage points each in that metric. These counters include
+the work in each fresh compiler process. They do not measure launch or
+kernel cost. The next decision needs independent elapsed times.
