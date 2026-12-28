@@ -32,10 +32,8 @@ void* __wrap___deregister_frame_info(const void* begin)
     BUSTER_UNUSED(begin);
     return NULL;
 }
-// The first read already lands in the final arena whenever the engine
-// uses the static front. Engine setup only writes above the source head.
-_Static_assert(sizeof(wf_cc_front.src_head) >= 65536u + BUSTER_WF_SRC_PAD, "source head holds the initial read");
-static uint8_t* const wf_cc_prebuf = wf_cc_front.src_head;
+// Page-aligned: a unit under a page touches one page of it, and a larger one is mapped in one call before its read.
+static uint8_t wf_cc_prebuf[65536u + BUSTER_WF_SRC_PAD] __attribute__((aligned(4096)));
 
 // Scan leading source buffer in 64B AVX-512 steps:
 //   0 = no #include (SMALL_UNIT), 1 = header #include (MEDIUM_UNIT), 2 = unity build (wf_unit_is_unity).

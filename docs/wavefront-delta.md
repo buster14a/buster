@@ -798,3 +798,71 @@ consumed 8.37 M of the walker's instructions. That is still only 1.7%
 of total instructions. Specializing for one shape wouldn't change
 the budget much. A general design has to handle composition and
 account for *every* new check at unmatched positions.
+
+## Measure the part of launch that survives an empty program
+
+Kernel cost includes memory management and file I/O. It overstates the cost
+of starting a new process. I kept the ordinary spawn and wait, argv,
+directory, core and timer. I measured three interleaved arms over 30
+rounds. The pin compiled every file to a fresh checked ELF as before. Two
+separate **process controls** just entered the executable, set EAX to
+60, cleared EDI and executed `syscall`. The first was a minimal static
+executable. The other linked this entry with the pin's production object.
+The controls read no source and produced no file. They never enter a
+compiler throughput comparison.
+
+| Project | Pin ms | Minimal launch ms | Launch with driver image ms |
+| --- | ---: | ---: | ---: |
+| SQLite | 9.102 | 0.038 | 0.028 |
+| Lua | 25.839 | 0.546 | 0.617 |
+| musl | 312.309 | 24.213 | 26.502 |
+| c-testsuite | 32.950 | 3.779 | 4.211 |
+| RAD Debugger | 35.995 | 0.054 | 0.031 |
+| radbin | 9.911 | 0.041 | 0.029 |
+| lnk | 12.822 | 0.042 | 0.030 |
+
+Those are independent medians. A single tiny launch is noisy. Over
+1,336 and 220 units the two controls account for 7.8–8.5% and 11.5–12.8%
+respectively. This is a practical estimate on this machine, not a proof
+of a universal bound. It rules out blaming most of the measured kernel
+cycles on launch. A design for 2× on these projects must change what
+the compiler maps, touches, reads and writes too. For c-testsuite the
+launch alone is already bigger than the 10× target time.
+
+## Pair both sides of a member expression in registers
+
+Consider one identifier or integer with field selections, nested grouping
+and up to one unary operator at each nesting depth. Prefix operators
+reduce inside out. Selections execute in source order. The entire merged
+order can be formed with bit operations, even when there are selections
+on both sides of several closing parentheses.
+
+1. Classify 32 tokens in parallel. Find the first atom and the first end
+   of a suffix of selector-name pairs and closing parentheses. Deposit
+   bit D into the close mask to locate the first unmatched close when
+   there were D opens. Use the earlier boundary and check the number of
+   closes, terminal, expression slice, stack and emission space.
+2. Extract the unary-presence bits just after the opens. Reverse those D
+   bits. Deposit them at the closes. A prefix outside all groups reduces
+   at the end. Merge that bit and the selector bits by OR.
+3. Walk the set bits in order. A reduction takes the highest remaining
+   prefix bit. A selector uses the original name position. Read current
+   bindings and use the same emission and address rules as the ordinary
+   walk. A type name can still start a cast.
+
+An independent enumeration compared stop and reduction masks and the
+merged order with a stack on 1,318,602 windows through depth eight.
+The generator tried zero to three fields at each level, with and without
+a unary operator, leaving space for a trailing unmatched close. Both
+versions of the compiler matched 32,768 generated programs, including
+2,715 diagnosed cases, and the 1,593 project objects.
+
+In `arc1` the loop can abandon the uncommitted micro-ops on a table
+miss. That limited coverage. In `arc2` complete the syntax checks before
+any effect. Then use all the ordinary lookup and conversion facilities
+in order. This raised the number of completed RAD walks from 15,591
+to 34,037 of 137,752, but cost 504.716 M instructions against 502.484 M
+on the pin. SQLite cost 106.620 M against 105.560 M. Even in the better
+version, it costs a vector classification and several dependent bit
+operations to discover a single chain. The alternative is to prove
+several starts in the same vector.
