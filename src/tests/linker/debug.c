@@ -1259,6 +1259,192 @@ static void foreign_debug_test_relink_addrsig(ForeignTestTally* tally, const cha
     arena_pop_to(arena, mark);
 }
 
+// -r scaling and bucket-table growth (#6599): 512 tiny objects merge to the exact bytes of one packed object, and
+// 512 function/data sections (>1,024 distinct merged sections across multiple bucket resizes) with a COMDAT group
+// and --build-id=sha1 relink identically across lanes, link finally, and execute.
+static void foreign_debug_test_relink_scaling(ForeignTestTally* tally, const char* directory, ForeignTestSystem* system, bool cross_check, Arena* arena)
+{
+    const uint64_t mark = arena->length;
+    ForeignTestPath errors;
+    snprintf(errors, sizeof(errors), "%s/relink_scale.err", directory);
+
+    ForeignTestPath nop_src;
+    ForeignTestPath packed_src;
+    ForeignTestPath nop_obj;
+    ForeignTestPath packed_obj;
+    ForeignTestPath many1_obj;
+    ForeignTestPath many3_obj;
+    ForeignTestPath one_obj;
+    snprintf(nop_src, sizeof(nop_src), "%s/relink_scale_nop.s", directory);
+    snprintf(packed_src, sizeof(packed_src), "%s/relink_scale_packed.s", directory);
+    snprintf(nop_obj, sizeof(nop_obj), "%s/relink_scale_nop.o", directory);
+    snprintf(packed_obj, sizeof(packed_obj), "%s/relink_scale_packed.o", directory);
+    snprintf(many1_obj, sizeof(many1_obj), "%s/relink_scale_many1.o", directory);
+    snprintf(many3_obj, sizeof(many3_obj), "%s/relink_scale_many3.o", directory);
+    snprintf(one_obj, sizeof(one_obj), "%s/relink_scale_one.o", directory);
+
+    static const char nop_asm[] = ".text\nnop\n.section .note.GNU-stack,\"\",@progbits\n";
+    static const char packed_asm[] = ".text\n.rept 511\nnop\n.zero 3\n.endr\nnop\n.section .note.GNU-stack,\"\",@progbits\n";
+    bool ready = foreign_test_write(nop_src, nop_asm, sizeof(nop_asm) - 1) &&
+                 foreign_test_write(packed_src, packed_asm, sizeof(packed_asm) - 1);
+    char* asm_nop[] = { "clang", "-c", nop_src, "-o", nop_obj, 0 };
+    char* asm_packed[] = { "clang", "-c", packed_src, "-o", packed_obj, 0 };
+    ready = ready && test_run(asm_nop, "/dev/null", errors) == 0 && test_run(asm_packed, "/dev/null", errors) == 0;
+
+    static const uint32_t scale_count = 512;
+    char** many_args = BUSTER_ARENA_PUSH_ARRAY(arena, char*, scale_count + 16);
+    ready = ready && many_args != 0;
+    if (ready)
+    {
+        uint32_t at = 0;
+        many_args[at++] = "/proc/self/exe";
+        many_args[at++] = "link-foreign";
+        many_args[at++] = "--lanes";
+        many_args[at++] = "1";
+        many_args[at++] = "-r";
+        many_args[at++] = "-o";
+        many_args[at++] = many1_obj;
+        for (uint32_t i = 0; i < scale_count; i += 1)
+        {
+            many_args[at++] = nop_obj;
+        }
+        many_args[at] = 0;
+        char* one_args[] = { "/proc/self/exe", "link-foreign", "--lanes", "1", "-r", "-o", one_obj, packed_obj, 0 };
+        const bool ok1 = test_run(many_args, "/dev/null", errors) == 0 && test_run(one_args, "/dev/null", errors) == 0;
+        many_args[3] = "3";
+        many_args[6] = many3_obj;
+        const bool ok3 = ok1 && test_run(many_args, "/dev/null", errors) == 0;
+        const String8 one_bytes = ok3 ? foreign_test_read(arena, one_obj) : (String8){ 0 };
+        const String8 many1_bytes = ok3 ? foreign_test_read(arena, many1_obj) : (String8){ 0 };
+        const String8 many3_bytes = ok3 ? foreign_test_read(arena, many3_obj) : (String8){ 0 };
+        foreign_test_expect(tally, ok3 && one_bytes.length != 0 && foreign_driver_test_same(one_bytes, many1_bytes) &&
+                            foreign_driver_test_same(one_bytes, many3_bytes),
+                            "-r of 512 objects writes the exact bytes of one packed object across lanes", errors);
+    }
+
+    ForeignTestPath split_src;
+    ForeignTestPath grp0_src;
+    ForeignTestPath grp1_src;
+    ForeignTestPath split_obj;
+    ForeignTestPath grp0_obj;
+    ForeignTestPath grp1_obj;
+    ForeignTestPath split_r1;
+    ForeignTestPath split_r3;
+    snprintf(split_src, sizeof(split_src), "%s/relink_scale_split.c", directory);
+    snprintf(grp0_src, sizeof(grp0_src), "%s/relink_scale_grp0.s", directory);
+    snprintf(grp1_src, sizeof(grp1_src), "%s/relink_scale_grp1.s", directory);
+    snprintf(split_obj, sizeof(split_obj), "%s/relink_scale_split.o", directory);
+    snprintf(grp0_obj, sizeof(grp0_obj), "%s/relink_scale_grp0.o", directory);
+    snprintf(grp1_obj, sizeof(grp1_obj), "%s/relink_scale_grp1.o", directory);
+    snprintf(split_r1, sizeof(split_r1), "%s/relink_scale_split-r1.o", directory);
+    snprintf(split_r3, sizeof(split_r3), "%s/relink_scale_split-r3.o", directory);
+
+    const uint64_t split_cap = 65536;
+    char* const split_buf = BUSTER_ARENA_PUSH_ARRAY(arena, char, split_cap);
+    uint64_t split_len = 0;
+    bool split_built = ready && split_buf != 0;
+    if (split_built)
+    {
+        split_len += (uint64_t)snprintf(split_buf + split_len, split_cap - split_len,
+                                        "int printf(const char*, ...);\nint comdat_val(void);\n");
+        for (uint32_t i = 0; i < scale_count && split_len + 128 < split_cap; i += 1)
+        {
+            split_len += (uint64_t)snprintf(split_buf + split_len, split_cap - split_len,
+                                            "static int d%03u = %u;\n__attribute__((noinline)) int f%03u(void) { return d%03u; }\n",
+                                            i, i, i, i);
+        }
+        split_len += (uint64_t)snprintf(split_buf + split_len, split_cap - split_len,
+                                        "int main(void) { printf(\"scale %%d %%d %%d %%d\\n\", f000(), f255(), f511(), comdat_val()); return 0; }\n");
+        static const char grp_asm[] = ".section .text.comdat_val,\"axG\",@progbits,comdat_val,comdat\n"
+                                      ".globl comdat_val\ncomdat_val:\nmovl $77, %eax\nret\n"
+                                      ".section .note.GNU-stack,\"\",@progbits\n";
+        split_built = foreign_test_write(split_src, split_buf, split_len) &&
+                      foreign_test_write(grp0_src, grp_asm, sizeof(grp_asm) - 1) &&
+                      foreign_test_write(grp1_src, grp_asm, sizeof(grp_asm) - 1);
+        char* c_split[] = { "clang", "-std=c17", "-O0", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables",
+                            "-ffunction-sections", "-fdata-sections", "-c", split_src, "-o", split_obj, 0 };
+        char* c_grp0[] = { "clang", "-c", grp0_src, "-o", grp0_obj, 0 };
+        char* c_grp1[] = { "clang", "-c", grp1_src, "-o", grp1_obj, 0 };
+        split_built = split_built && test_run(c_split, "/dev/null", errors) == 0 &&
+                      test_run(c_grp0, "/dev/null", errors) == 0 && test_run(c_grp1, "/dev/null", errors) == 0;
+    }
+    char* r_split1[] = { "/proc/self/exe", "link-foreign", "--lanes", "1", "-r", "--build-id=sha1", "-o", split_r1, split_obj, grp0_obj, grp1_obj, 0 };
+    char* r_split3[] = { "/proc/self/exe", "link-foreign", "--lanes", "3", "-r", "--build-id=sha1", "-o", split_r3, split_obj, grp0_obj, grp1_obj, 0 };
+    const bool split_relinked = split_built && test_run(r_split1, "/dev/null", errors) == 0 && test_run(r_split3, "/dev/null", errors) == 0;
+    const String8 r1_bytes = split_relinked ? foreign_test_read(arena, split_r1) : (String8){ 0 };
+    const String8 r3_bytes = split_relinked ? foreign_test_read(arena, split_r3) : (String8){ 0 };
+    foreign_test_expect(tally, split_relinked && r1_bytes.length != 0 && foreign_driver_test_same(r1_bytes, r3_bytes),
+                        "-r of 1,024+ distinct sections with COMDAT group and --build-id writes identical bytes across lanes", errors);
+
+    ForeignTestPath linker;
+    const ssize_t self = readlink("/proc/self/exe", linker, sizeof(linker) - 1);
+    linker[self > 0 ? self : 0] = 0;
+    char* const slash = strrchr(linker, '/');
+    const uint64_t prefix = slash != 0 ? (uint64_t)(slash + 1 - linker) : 0;
+    if (split_relinked && prefix != 0 && prefix + sizeof("buster-ld") <= sizeof(linker))
+    {
+        memcpy(linker + prefix, "buster-ld", sizeof("buster-ld"));
+        if (access(linker, X_OK) == 0)
+        {
+            ForeignTestPath split_ld;
+            snprintf(split_ld, sizeof(split_ld), "%s/relink_scale_split-ld.o", directory);
+            char* r_ld[] = { linker, "--lanes", "1", "-r", "--build-id=sha1", "-o", split_ld, split_obj, grp0_obj, grp1_obj, 0 };
+            const bool ld_ok = test_run(r_ld, "/dev/null", errors) == 0;
+            foreign_test_expect(tally, ld_ok && foreign_driver_test_same(r1_bytes, foreign_test_read(arena, split_ld)),
+                                "buster-ld -r matches link-foreign -r bytes on 1,024+ distinct sections", errors);
+        }
+    }
+
+    static const char* const ways[] = {
+        "split-section -r output links (link-foreign) and runs",
+        "split-section -r output links (GNU ld) and runs",
+        "split-section -r output links (lld) and runs",
+    };
+    for (uint32_t way = 0; split_relinked && way < (cross_check ? 3 : 2); way += 1)
+    {
+        ForeignTestPath program;
+        ForeignTestPath printed_path;
+        snprintf(program, sizeof(program), "%s/relink_scale_prog-%u", directory, way);
+        snprintf(printed_path, sizeof(printed_path), "%s.run", program);
+        char** arguments = BUSTER_ARENA_PUSH_ARRAY(arena, char*, BUSTER_FOREIGN_TEST_MAX_ARGUMENTS + 16);
+        ForeignTestLine* line = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignTestLine, 1);
+        const bool held = arguments != 0 && line != 0;
+        uint32_t count = 0;
+        if (held)
+        {
+            *line = (ForeignTestLine){ 0 };
+            foreign_test_pie_begin(line, system);
+            foreign_test_add(line, split_r1, true, true);
+            foreign_test_pie_end(line, system);
+            static const char* const ours[] = { "/proc/self/exe", "link-foreign", "-pie", "--dynamic-linker", "/lib64/ld-linux-x86-64.so.2" };
+            const uint32_t head = way == 0 ? BUSTER_ARRAY_LENGTH(ours) : 1;
+            for (uint32_t i = 0; i < head; i += 1)
+            {
+                arguments[count++] = (char*)(way == 0 ? ours[i] : way == 1 ? "gcc" : "ld.lld");
+            }
+            arguments[count++] = "-o";
+            arguments[count++] = program;
+            char** const inputs = way == 0 ? line->ours : line->theirs;
+            const uint32_t input_count = way == 0 ? line->our_count : line->their_count;
+            for (uint32_t i = 0; way != 1 && i < input_count; i += 1)
+            {
+                arguments[count++] = inputs[i];
+            }
+            if (way == 1)
+            {
+                arguments[count++] = split_r1;
+            }
+            arguments[count] = 0;
+        }
+        const bool linked = held && test_run(arguments, "/dev/null", errors) == 0;
+        char* run[] = { program, 0 };
+        const bool ran = linked && test_run(run, printed_path, "/dev/null") == 0;
+        const String8 printed = ran ? foreign_test_read(arena, printed_path) : (String8){ 0 };
+        foreign_test_expect(tally, printed.pointer != 0 && strcmp(printed.pointer, "scale 0 255 511 77\n") == 0, ways[way], errors);
+    }
+    arena_pop_to(arena, mark);
+}
+
 // A zstd-compressed debug section (objcopy's, where binutils has it) that a link now decompresses, and a zlib
 // stream with a byte changed in its middle that a link refuses, naming it.
 static void foreign_debug_test_refusals(ForeignTestTally* tally, const char* directory, ForeignTestSystem* system, Arena* arena)
@@ -3665,6 +3851,7 @@ static bool foreign_debug_test(const char* directory, Arena* arena, bool cross_c
         foreign_debug_test_relink_fidelity(&tally, directory, system, arena);
         foreign_debug_test_relink_exclude(&tally, directory, arena);
         foreign_debug_test_relink_addrsig(&tally, directory, system, cross_check, arena);
+        foreign_debug_test_relink_scaling(&tally, directory, system, cross_check, arena);
         foreign_debug_test_sections(&tally, directory, system, cross_check, arena);
         foreign_debug_test_names(&tally, directory, system, cross_check, arena);
         foreign_debug_test_offsets(&tally, directory, system, cross_check, arena);
