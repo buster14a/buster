@@ -354,6 +354,9 @@ Part of [the wavefront guide](wavefront.md).
   `kr_float_params` and `kr_narrow_params`). `wf_gates`'
   `self` gate also builds `kr_call.c`, both `kr_declarator` files and `unity.c` with `buster-opt --wf-opt` at
   `-O0` and `-O2`; every pairing of those objects with clang's must print what clang's objects print.
+  `double g();` in a block has the signature that it has at file scope, variadic and without parameters, so its calls
+  promote too ([#5637](https://github.com/buster14a/buster/issues/5637)). `buster-cc` used to make such a call by the
+  path for integers and pointers, which turned a `float`, `long double`, `_Complex` or `struct` argument into an integer.
 - `kr_declarator_callee.c`, `kr_declarator_caller.c` ([#5859](https://github.com/buster14a/buster/issues/5859)):
   old-style definitions whose parameters have full declarators. `wf_parse_kr_params_cold` reads each one with
   `wf_parse_decl_item_cold`, the file-scope declarator reader, asking it for parameter array extents (`[static 2]`,

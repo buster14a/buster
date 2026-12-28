@@ -35419,14 +35419,15 @@ static WfBind wf_bind_block_end_cold(WfEngine* eng, uint32_t name_id, WfBind pre
 
 // A function first declared at block scope (`int g(signed char);` in a body) keeps its parameter list too, parsed where
 // it stands so that the block's typedefs and tags resolve, and its calls convert their arguments (#5557). Returns the
-// binding without leaving it in place when name_id names something else; an empty list stays unprototyped.
+// binding without leaving it in place when name_id names something else. An empty list has file scope's signature, so that
+// calls promote their arguments: the fast call path takes integers and pointers alone (#5637).
 BUSTER_WF_COLD
 static WfBind wf_bind_block_proto_cold(WfEngine* eng, uint32_t name_id, uint32_t ret_type, uint32_t lp, uint32_t limit)
 {
     const WfTile* const tile = eng->tile;
     const uint32_t rp = wf_find_rparen_depth(tile->rparen_mask, tile->paren_depth, lp + 1u, limit, tile->paren_depth[lp]);
-    WfBind result = rp == lp + 1u ? wf_bind_func_open(ret_type) : wf_bind_func(ret_type, 0u, false, 0u);
-    if (rp < limit && tile->kind[rp] == WF_TOK_RPAREN && rp > lp + 1u)
+    WfBind result = wf_bind_func(ret_type, 0u, false, 0u);
+    if (rp < limit && tile->kind[rp] == WF_TOK_RPAREN)
     {
         WfFnParamRes pr = {
             .dst_pids = eng->param_ids_ext,
