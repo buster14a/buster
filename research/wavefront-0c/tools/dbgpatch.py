@@ -83,3 +83,22 @@ s=s.replace('''static void wf_hdr_rec_abort_cold(WfEngine* eng)
     }
 ''',1)
 open(p,'w').write(s)
+p='src/buster/compiler/pp.c'
+s=open(p).read()
+old='''    eng->dm->stat_handed += 1u;
+'''
+assert s.count(old)==1
+s=s.replace(old,old+'''    if (eng->pre_trace)
+    {
+        const WfDmLevel* const t = &st[n - 1u];
+        const int32_t vi_ = wf_vfs_ino_find(eng, t->root->dev, t->root->ino);
+        const WfHdrIncPoint* const ip_ = t->next < t->v->ip_count ? &eng->hdr_pool->ips[t->v->ip_start + t->next] : NULL;
+        const WfVfsEntry* const ch_ = ip_ != NULL && ip_->cached_vidx_plus1 != 0u ? &eng->vfs_entries[ip_->cached_vidx_plus1 - 1u] : NULL;
+        const WfDmHdr* const h_ = ch_ != NULL ? &eng->dm->hdrs[ip_->cached_vidx_plus1 - 1u] : NULL;
+        fprintf(stderr, "handover: step %u done %u at %.*s ip %u/%u child %.*s cached %u ready %d cond %d follow %u pathok %d\\n", step, seg_done,
+                vi_ >= 0 ? (int)eng->vfs_entries[vi_].path_len : 1, vi_ >= 0 ? (const char*)eng->src + eng->vfs_entries[vi_].path_off : "?", t->next, t->v->ip_count,
+                ch_ != NULL ? (int)ch_->path_len : 1, ch_ != NULL ? (const char*)eng->src + ch_->path_off : "?", ip_ != NULL ? ip_->cached_vidx_plus1 : 0u,
+                h_ != NULL ? h_->ready : -1, h_ != NULL && h_->ready ? eng->hdr_pool->ino_ht[h_->slot].cond_state : -1, eng->dm->cond, ip_ != NULL ? (ip_->cached_is_angled != 0u || ip_->parent_path_off == t->path_off) : -1);
+    }
+''')
+open(p,'w').write(s)

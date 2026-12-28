@@ -2171,6 +2171,7 @@ struct WfHdrCont
     uint32_t if_base;   // pp_if_depth when the header's replay started
     uint32_t i64_base;  // where the variant's literals were copied
     uint32_t f64_base;
+    bool seg_done;      // the segment before include point next_ip is replayed already
 };
 
 // The continuation of a conditional header (wf_cond_hdr_advance_cold): hdr_idx is its place in conds.
@@ -3847,8 +3848,7 @@ struct WfEngine
     // Header declarations on demand (demand.c): the index, and whether this process uses it.
     bool dm_on;
     bool dm_bloom_full; // defined_bloom has every bit
-    bool dm_tracing;    // an own #include is being walked for the first time
-    uint32_t dm_hit;    // the trace that hdr_replay_var stands for, + 1
+    uint32_t dm_path;   // the path of hdr_replay_var's header in src, UINT32_MAX when it isn't known
     struct WfDemand* dm;
 #if BUSTER_WF_CXX
     CxxUnit cxx;
@@ -5122,6 +5122,7 @@ struct WfHdrVariant
     uint16_t baked_seg0; // 0 = untried, 0xffff = ineligible, else (index + 1) in pool->baked_segs
     uint16_t val_seg0;   // 0 = untried, 0xfffe = trivially valid, 0xffff = ineligible, else (index + 1) in pool->baked_val_segs
     uint16_t dm_seg0;    // its first segment in the index of demand.c: the number + 1, 0 = untried
+    bool once;           // its header has #pragma once
 };
 
 typedef struct WfHdrInoSlot WfHdrInoSlot;
@@ -5221,6 +5222,7 @@ struct WfHdrRecorder
     uint32_t ip_count;
     WfHdrIncPoint ips[BUSTER_WF_HR_REC_MAX_IPS];
     bool part;               // it records a part of a header, whose frame is already there (demand.c)
+    uint32_t part_no;        // the number of its segment among all, for wf_dm_rec_fresh; 0 for none
     uint32_t dep_extra_base; // dep_extra_count when the recording started (#5368)
     uint32_t dep_enter_base; // dep_enter_counter when the recording started (#5368)
     int32_t dep_includer;    // the hdr_cache entry of the header that included the recorded one, -1 for the main file

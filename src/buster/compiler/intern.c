@@ -2432,6 +2432,7 @@ static inline __attribute__((always_inline)) void wf_def_commit_macro(
     uint32_t dkind, uint32_t va, uint32_t vb, uint32_t mid_hwm, bool track_dh)
 {
     bool done = false;
+    wf_dm_touch(eng, id);
     uint32_t mid = wf_mid_of(eng, id);
     if (BUSTER_LIKELY(mid == 0u))
     {

@@ -4958,19 +4958,6 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
                 break;
             }
 
-            if (BUSTER_UNLIKELY(eng->dm_tracing))
-            {
-                // Back in the unit's own text, the walk is done; text of a header means that it was not all replays.
-                if (eng->inc_depth == 0u)
-                {
-                    wf_dm_trace_end_cold(eng);
-                }
-                else
-                {
-                    eng->dm->tr_ok = false;
-                }
-            }
-
             const uint32_t prev_fill = fill;
             const uint32_t lex_cap = eng->pp_deferred_macro ? defer_cap : cur_target;
             const bool use_raw = (BUSTER_WF_PP_SUBTILE_CAP != 0u && eng->has_macros && !eng->pp_deferred_macro && !eng->hdr_rec_active &&
