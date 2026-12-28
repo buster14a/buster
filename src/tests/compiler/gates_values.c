@@ -2713,8 +2713,7 @@ static const WfVlRow wf_vl_align_invalid[] = {
     { "int g __attribute__((aligned(24))) = 1;", "requested alignment is not a power of 2", false },
 };
 
-// A declarator has eight array dimensions in a row, and one that wf_parse_decl_item_cold reads whole up to eight levels of them (#6041).
-// A ninth was dropped, and the type's size with it, by each reader that a declaration has a shorter way through (#6078).
+// A declarator has eight array dimensions in a row (#6078), and up to 63 parentheses inside one another (#6202).
 static const WfVlRow wf_vl_declarator[] = {
     { "int (*(*p)(void))[2][1][1][1][1][1][1][3]; _Static_assert(sizeof *p() == 24, \"\");", NULL, true },
     { "int (*(*p)(void))[2][1][1][1][1][1][1][1][3];", "more than eight array dimensions", false },

@@ -15,7 +15,7 @@ words to tell whether two types match.
   behind four pointers or behind a pointer to an array or function, has a row in `eng->types`, and its code is the row's number. `[0]`
   and `[]` have array numbers of their own.
 - **Where they are:** in `ident_ty_extra` for a name, `WfStructField.bf_meta` for a member and the top of a parameter's identifier
-  word (`wf_param_pack`), and in `last_type_code` for the type just parsed. `wf_ident_code` reads a name's. A new way to declare
+  word (`wf_param_pack`). A reader returns a whole `WfType`. `wf_ident_code` reads a name's. A new way to declare
   something has to set the code. A local's belongs to its scope: `wf_bind_push` takes it with the binding, and `WfUndo.prev_ex` puts
   the outer name's back.
 - **Functions:** a signature keeps a word for each parameter (`wf_param_word`, in `WfFnSig.param_words` and `fn_sig_ext_words`), its
@@ -390,8 +390,8 @@ the compile stops with exit 1, a `fatal error: wavefront compile failed` message
 | `.bss`, `.tbss` | at most 2^32 - 16 bytes each | `.bss or .tbss passes 2^32 - 16 bytes` |
 | Array dimensions in a row, in one declarator | 8 | `a declarator with more than eight array dimensions in a row is not supported` |
 
-Every reader of a declarator adds a dimension with `wf_dim_add`, which refuses the ninth
-([#6078](https://github.com/buster14a/buster/issues/6078)). buster-opt's capture of signatures drops it: `-O0`'s reader refuses the
+`wf_parse_decl_item_cold` reads every declarator (#6202) and refuses the ninth dimension in a row, a 65th in all, and more than the
+63 parentheses inside one another that C17 5.2.4.1 asks for ([#6078](https://github.com/buster14a/buster/issues/6078)). buster-opt's capture of signatures drops it: `-O0`'s reader refuses the
 prototype when something names it.
 
 C17 requires 65,535 bytes in an object. Before the checks, structs from 512 MiB and arrays from 2 GiB compiled with

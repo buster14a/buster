@@ -160,7 +160,7 @@ Part of [the wavefront guide](wavefront.md).
   - **Types.** An array type whose size is not a constant has its own `WfArrayInfo`, whose `elem_count` names the frame
     slot with the array's bytes (`wf_count_varies`). `sizeof` loads the slot, and a subscript, a step or a difference of
     pointers scales by it. The code that computes the slots is emitted where the program reaches the declarator: a
-    declaration, a type name in `sizeof` or a cast, and a function's entry set `vm_eval` while the declarator is read.
+    declaration, a type name in `sizeof`, a cast or `va_arg`, and a function's entry read it with `wf_walk_sizes`.
     Any other reader gets `BUSTER_WF_VLA_UNKNOWN`, and a use that needs such a size fails the compile.
   - **Storage.** `wf_declare_vla_cold` lowers the stack pointer, aligned, and keeps the array's address in a slot, from
     which a name bound as `WF_SYM_VLA` loads it. The scope is an entry of `cleanups` without a function, so everything
@@ -173,8 +173,7 @@ Part of [the wavefront guide](wavefront.md).
     `goto` or a `switch` that jumps into the scope of a variably modified declaration (6.8.6.1p1, 6.8.4.2p2) is
     diagnosed (`wf_check_jumps_into_cold`).
   - **Refused** are GNU C's and C23's uses: an array of variable length with `cleanup` or an initializer, a computed `goto`
-    that may leave its scope and `typeof` of such an expression with a side effect; and more than 512 in scope at once,
-    cleanup variables included.
+    that may leave its scope; and more than 512 in scope at once, cleanup variables included.
   - `buster-opt` lowers an array with one extent whose address, size and type nothing asks for, where nothing declares it
     again before the function returns, as a loop would, for its stack space goes back only then (`wf_b1_lowers_vla`). Any
     other function with a variably modified type takes `-O0`'s code.
@@ -398,22 +397,26 @@ Part of [the wavefront guide](wavefront.md).
   names (#5598's descriptor: return type and parameter types resolved where the typedef was declared, read by
   `wf_fn_typedef_sig_cold`), so a block that shadows a typedef the parameter list names does not change it.
   `wf_lower_tile`'s fast path and the body's statement dispatcher leave `F name` to the slow and cold declaration
-  paths, whatever the binding's upper half (#5571's alignment) holds: `wf_lower_fn_typedef_decls_cold` and
-  `wf_lower_local_decl_loop_cold` bind each plain declarator through `wf_bind_func_sig_cold`, as a
-  spelled-out prototype is bound. `F *p` keeps its paths and objects. Covers narrow, floating, `_Bool`, struct, variadic, unprototyped and `(void)` lists, lists with an `F*`
+  paths, whatever the binding's upper half (#5571's alignment) holds: `wf_lower_global_fn_item_cold` and
+  `wf_lower_block_fn_cold` bind each such declarator, as a spelled-out prototype is bound. `F *p` keeps its paths and objects. Covers narrow, floating, `_Bool`, struct, variadic, unprototyped and `(void)` lists, lists with an `F*`
   object after the functions, attributes, `asm` labels, an aligned function typedef, `(*f)(x)`, a block declaration
   hiding a local object, shadowed parameter typedefs, and a typedef'd struct with an `F*` member (still a struct).
   Verified against clang and gcc and at every tile target from 16 to 80.
 - `fn_declarators.c` ([#6041](https://github.com/buster14a/buster/issues/6041),
   [#6042](https://github.com/buster14a/buster/issues/6042), [#5960](https://github.com/buster14a/buster/issues/5960)): a
   function inside another declarator, `short (*(*p)(int))[5]`, as an object, member, local, parameter, typedef and type
-  name, and a function whose result points to one, `long (*(*f(int))(int))(void) { ... }`. The readers of members,
-  locals, typedefs and file-scope objects read only a plain `(*name)(...)` or `(*name)[...]` themselves
-  (`wf_group_is_plain_cold`). Every other parenthesized declarator, a type name's (`WF_DECL_MODE_TYPE_NAME`) and those of
-  a statement expression's block are `wf_parse_decl_item_cold`'s, which reads all of it and then builds the type from
-  the outermost level in. A new form belongs there, not in another reader. The fixture also declares pointers,
+  name, and a function whose result points to one, `long (*(*f(int))(int))(void) { ... }`. `wf_parse_decl_item_cold` reads all
+  of a declarator and then builds the type from the outermost level in. The fixture also declares pointers,
   functions, aliases and parameters through `__typeof__(f)`, and asks `_Generic` for each type with its pointer levels.
   Verified against clang and at every tile target from 16 to 80.
+- `one_reader.c` ([#6202](https://github.com/buster14a/buster/issues/6202), T2): what only one reader of declarators gets
+  right in every place, with half of its functions in `one_reader_main.c`.
+  - **Functions through a typedef** behind a pointer, an array, an initializer or another function of the same list, at file
+    scope and in blocks ([#5784](https://github.com/buster14a/buster/issues/5784)). Each is called, passed and compared.
+  - **Sizes in type names,** counted: `__auto_type`, `va_arg` and casts compute them once
+    ([#6223](https://github.com/buster14a/buster/issues/6223)), and `__typeof__` evaluates its operand as `sizeof` does
+    ([#6227](https://github.com/buster14a/buster/issues/6227)).
+  - **Shapes:** 63 parentheses around names, and attributes with qualifiers behind them.
 - `fold_reloc.c` ([#5292](https://github.com/buster14a/buster/issues/5292)): direct PC-relative `.text` -> `.text`
   relocations (`R_X86_64_PLT32` / `R_X86_64_PC32`) targeting `STB_LOCAL` symbols defined in `.text` are resolved
   directly into `eng->text` and compacted out of `.rela.text` in `wf_build_elf` (`wf_fold_local_text_relocs`),
