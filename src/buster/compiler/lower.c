@@ -3627,6 +3627,7 @@ static WfConst wf_eval_const_expr_named_cold(WfEngine* eng, uint32_t p, uint32_t
     {
         top = wf_const_unknown(wf_type_of_word(wf_ty_void()), WF_REASON_NONE);
     }
+    eng->const_unsure = eng->const_unsure || depth != 0u; // it stopped inside parentheses, as at the comma of `(1, 2)`
     eng->vm_eval = saved_eval;
     eng->const_waiting = outer;
 

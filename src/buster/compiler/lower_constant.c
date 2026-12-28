@@ -3272,7 +3272,7 @@ static bool wf_const_suits(const WfConst* c, WfConstContext context)
 // The evaluator of integers reads nearly all of them, and in a fraction of the time. What it doesn't take whole, the other reader reads. If
 // that has no value for it either, the first one's answer stands: it knows more about broken syntax.
 BUSTER_WF_COLD
-static WfConst wf_const_read_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next)
+static WfConst wf_const_read_long_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next)
 {
     const uint8_t* const kinds = eng->tile->kind;
     const WfFailure was = wf_failure_now(eng);
@@ -3281,7 +3281,7 @@ static WfConst wf_const_read_cold(WfEngine* eng, uint32_t p, uint32_t limit, uin
     WfConst c = wf_const_by_integers_cold(eng, p, limit, &next, &typed);
     const bool ends = wf_const_ends_at(kinds, next, limit);
     const bool refused = eng->failed && !was.failed;
-    const bool whole = ends && typed && !refused && wf_const_is_integer(&c) && (next == p + 1u || wf_const_end_cold(kinds, p, limit) == next);
+    const bool whole = ends && typed && !refused && wf_const_is_integer(&c);
     const uint32_t end = whole ? next : wf_const_end_cold(kinds, p, limit);
     if (!whole && end > p)
     {
@@ -3310,6 +3310,24 @@ static WfConst wf_const_read_cold(WfEngine* eng, uint32_t p, uint32_t limit, uin
         }
     }
     *out_next = next;
+    return c;
+}
+
+// The same, where most are one number, as in `a[5]`, `A = 3,` and `case 7:`.
+BUSTER_WF_COLD
+static WfConst wf_const_read_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    WfConst c;
+    if (BUSTER_LIKELY(p + 1u < limit && kinds[p] == WF_TOK_INT && wf_const_ends_at(kinds, p + 1u, limit)))
+    {
+        c = wf_const_integer((int32_t)eng->tile->data[p], wf_type_int(WF_RANK_INT, false));
+        *out_next = p + 1u;
+    }
+    else
+    {
+        c = wf_const_read_long_cold(eng, p, limit, out_next);
+    }
     return c;
 }
 
