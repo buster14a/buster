@@ -478,8 +478,8 @@ jobs:
         run: |
           set -euo pipefail
           case $BUSTER_VECTOR_ITEM in
-              w1) gates=(--except opt,san --keep-tmp) ;;
-              w2) gates=(--only build,opt,san) ;;
+              w1) gates=(--except opt,san,calls --keep-tmp) ;;
+              w2) gates=(--only build,opt,san,calls) ;;
               *) echo "::error::No wavefront gates for item $BUSTER_VECTOR_ITEM"; exit 1 ;;
           esac
           "$RUNNER_TEMP/wf_gates" "${gates[@]}" --arch vector --inputs "$RUNNER_TEMP/wavefront-inputs" --clang "$(command -v clang)" \
