@@ -169,3 +169,33 @@ The shared shape of these savings matters. Large batches of fields, names and su
 exist in generated data. They are much less common in control flow, where a new mechanism
 must address binding, decisions and emission together. An instruction reduction on one large
 unit is insufficient evidence of an overall win.
+
+## Do ordinary operators need a parser stack?
+
+For a flat sequence of eight operands, a single 8×8 comparison contains the entire
+reduction order. Give incoming operator `r` the key `2 * precedence + right_associative`.
+Give a pending operator `j` the even part of its key. Append a zero terminator.
+In each row, keep the first column with `r > j` whose incoming key is at most the pending
+key. This is exactly where `j` reduces. Any operator still above it at that point has
+at least its precedence, so it too must reduce. Equal keys on entry use the ordinary
+left or right association rule. Short circuiting and conditional expressions stay in
+the general parser.
+
+Isolate the low bit in each row with byte subtraction and AND. A GFNI transpose with
+unit vectors reverses each column. Compress a constant matrix of byte pairs `(r << 3) | j`
+under that mask. The low word now holds postorder, with the most recently pushed member
+of a tie first. There are no precedence decisions in the reduction loop. Each pair joins
+the adjacent intervals ending at `j` and `r`, replacing the latter. At step `k` (zero based)
+the destination slot is `r - k - 1`. Leaf reads that can emit code and moves of waiting
+values still take place in source order. The ordinary member and binary emitters are
+shared. A prototype also keeps all eight mutable values in one ZMM register.
+
+The independent stack oracle compared the complete order for all 5,380,840 sequences
+of zero through seven operators drawn from the nine precedence and associativity classes.
+All agreed. On SQLite, 17,459 of 50,674 expressions passed the full grammar and binding
+checks, yet **only 889** needed more than one binary operator. On RAD it was 776 out of
+137,752 invocations. Even after bypassing matrix construction for the trivial groups, the
+register version (`tree3`) used 107.032 M and 506.485 M traced instructions vs 105.560 M
+and 502.484 M. Removing work on a parser stack does little for the common cost of deciding
+what kind of expression this is, reading a name, choosing the operand conversions and
+emitting the result. A useful vector group would need to span many independent operations.
