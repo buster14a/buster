@@ -164,6 +164,37 @@ Fix a bug you come across instead of filing an issue and walking away:
   drop it if you cannot fix it soon. Batch the fixes you have; do not wait for
   more.
 
+## Checkpoints
+
+A session can end at any moment: its usage runs out, its container is
+discarded, or its provider's safety check stops it by mistake. Work that exists
+only in that session is then lost, or takes hours to rebuild: an exported Codex
+transcript has the commands and the prose, but no diffs and no command output.
+So in any task longer than a few minutes, keep the unfinished work on GitHub:
+
+- **When:** commit and push after each step that works, before each long run
+  (a gate, a fuzz campaign, a 9700X sweep), and as soon as a plan is frozen. A
+  checkpoint has to build; if it doesn't, its message says so. It needs no gate
+  or benchmark: those come once, before the pull request.
+- **Where:** the session's own branch until its pull request is open. After
+  that, `<session branch>-wip`, because each push to a pull request restarts
+  its CI. The owner allows pushing that branch without asking. Open no pull
+  request for a checkpoint, and push none to another session's branch.
+- **Message:** start the subject with `WIP:`. The body lets a new session go on
+  without the transcript: the goal, what is done, what is next, the exact
+  commands, and results that exist nowhere else, with the paths of any folders
+  on `benchpress`. Records go to `buster-performance` as usual.
+- **Claim:** name the branch in the issue's claim comment, once, so that the
+  next session finds it.
+- **Cleaning up:** squash the `WIP:` commits into coherent ones before the pull
+  request opens, keeping their trailers, and delete the `-wip` branch once its
+  work has merged. Rewrite only your own branch, never one that another session
+  has taken over.
+
+After a stop, start a new session from the branch and its last message instead
+of retrying in the stopped one. First look at what finished without it: the
+worktree, the branch, subagents, and sweeps on `benchpress`, which run on.
+
 ## Sharing the owner's machines' cores
 
 Where `cores` is on `PATH` (the owner's own machines; `cores help`), every

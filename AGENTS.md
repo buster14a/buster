@@ -239,7 +239,7 @@ accommodate module detail.
 
 ## How much to check
 
-- Run the tests for what you changed, once. Before pushing, run the area's full
+- Run the tests for what you changed, once. Before a PR push, run the area's full
   gate once: `wf_gates` for the wavefront compiler, the module's `test-*`
   commands for the linker. Don't re-run a check that passed on the same code.
 - Benchmark a change to a default path, a throughput claim, or what another
@@ -248,10 +248,12 @@ accommodate module detail.
   compiler, `wf_bench --linker` for the linker; don't script them again). Complete means all that the owning guide
   requires (placements, copies, controls, the 1% gate), not one placement.
   Repeat it when the tested source, its base or a configuration it covers
-  changes in a way that can move the result, or when noise hides the answer.
-- Check as much as you need to for wrong code, a failure that is hard to
-  reproduce, and the sanitizer runs a change needs before it is queued.
-- Do what was asked, and fix what you notice on the way as the next section says.
+  changes in a way that can move the result, or noise hides the answer.
+- Check as much as needed for wrong code, a hard-to-reproduce failure, and the
+  sanitizer runs a change needs before it is queued.
+- Do what was asked; fix what you notice (next section).
+- Push unfinished work after each step, with no gate or PR
+  ([how](docs/commands/agent-sessions.md#checkpoints)).
 - Judge other agents' reviews and warnings yourself: fix what you confirm and
   answer the rest with the reason. Issue claims, the 9700X's lock and the
   `cores` queue still bind.
