@@ -2513,38 +2513,42 @@ static uint32_t wf_sink_last_arm_end(const uint8_t* kinds, uint32_t p, uint32_t 
 // Whether V, the operand [p, end) of a `?:`, is a null pointer constant of type `void *`: an integer constant expression with the value 0
 // that is cast to that (C17 6.3.2.3p3). C says it of the tokens and not of the value: `(void *)(0 && x)` is none.
 BUSTER_WF_OPT_B1_COLD_OZ
-static bool wf_sink_is_null_constant(WfB1SinkCtx* sink, WfB1Val v, uint32_t p, uint32_t end)
+static WfB1Null wf_sink_null_constant(WfB1SinkCtx* sink, WfB1Val v, uint32_t p, uint32_t end)
 {
     WfB1FnCtx* const fc = wf_sink_fc(sink);
     WfEngine* const eng = fc->eng;
     const uint8_t* const kinds = eng->tok_kind;
-    const uint32_t* const datas = eng->tok_data;
-    bool null = false;
-    // `(int)0.0` is a constant, too, but code here.
-    if (wf_ty_is_void_pointer(v.wf_ty) && wf_b1_v_kind(v) == WF_B1_V_SSA && (wf_b1_is_null(fc->ssa, wf_b1_v_id(v)) || wf_has_kind(kinds, p, end, WF_TOK_FLOAT)))
+    WfB1Null null = WF_B1_NULL_NO;
+    if (wf_ty_is_void_pointer(v.wf_ty) && wf_b1_v_kind(v) == WF_B1_V_SSA)
     {
+        const bool zero = wf_b1_is_null(fc->ssa, wf_b1_v_id(v));
         // `(void *)0` in any number of parentheses, as most are.
         const uint32_t q = wf_kind_run_end(kinds, p, end, WF_TOK_LPAREN);
-        null = q + 4u <= end && kinds[q] == WF_TOK_KW_VOID && kinds[q + 1u] == WF_TOK_STAR && kinds[q + 2u] == WF_TOK_RPAREN && kinds[q + 3u] == WF_TOK_INT &&
-               datas[q + 3u] == 0u && wf_kind_run_end(kinds, q + 4u, end, WF_TOK_RPAREN) == end;
-        // The evaluator refuses a unit for the name of a builtin, whose call is no constant to it.
-        bool reads = !null;
-        for (uint32_t i = p; i + 1u < end && reads; i += 1u)
+        const bool plain = zero && q + 4u <= end && kinds[q] == WF_TOK_KW_VOID && kinds[q + 1u] == WF_TOK_STAR && kinds[q + 2u] == WF_TOK_RPAREN &&
+                           kinds[q + 3u] == WF_TOK_INT && eng->tok_data[q + 3u] == 0u && wf_kind_run_end(kinds, q + 4u, end, WF_TOK_RPAREN) == end;
+        if (plain)
         {
-            reads = kinds[i] != WF_TOK_IDENT || kinds[i + 1u] != WF_TOK_LPAREN || eng->binds[datas[i]] != 0u;
+            null = WF_B1_NULL_YES;
         }
-        if (reads)
+        else if (zero || wf_has_kind(kinds, p, end, WF_TOK_FLOAT)) // `(int)0.0` is a constant, too, but code here
         {
-            wf_b1d_ensure_structured(eng, &sink->structured);
-            const uint32_t binds = eng->undo_count;
-            const uint32_t tags = eng->tag_undo_count;
-            uint32_t next = p;
-            const WfConst c = wf_eval_const_expr_named_cold(eng, p, end, &next);
-            null = next == end && wf_const_known(&c) && c.kind == WF_CONST_ADDRESS && c.address.null;
-            wf_bind_pop_to(eng, binds);
-            if (tags < eng->tag_undo_count)
+            if (wf_calls_builtin_cold(eng, p, end))
             {
-                wf_tag_pop_to(eng, tags);
+                null = zero ? WF_B1_NULL_UNSURE : WF_B1_NULL_NO;
+            }
+            else
+            {
+                wf_b1d_ensure_structured(eng, &sink->structured);
+                const uint32_t binds = eng->undo_count;
+                const uint32_t tags = eng->tag_undo_count;
+                uint32_t next = p;
+                const WfConst c = wf_eval_const_expr_named_cold(eng, p, end, &next);
+                null = next == end && wf_const_known(&c) && c.kind == WF_CONST_ADDRESS && c.address.null ? WF_B1_NULL_YES : WF_B1_NULL_NO;
+                wf_bind_pop_to(eng, binds);
+                if (tags < eng->tag_undo_count)
+                {
+                    wf_tag_pop_to(eng, tags);
+                }
             }
         }
     }
@@ -2563,8 +2567,13 @@ static uint32_t wf_sink_ternary_type(WfB1SinkCtx* sink, const WfB1SinkScEntry* e
     }
     else if ((tw & BUSTER_WF_TY_PTR_MASK) != 0u && (fw & BUSTER_WF_TY_PTR_MASK) != 0u && tw != fw)
     {
-        const bool f_null = wf_sink_is_null_constant(sink, fv, e->arm, wf_sink_last_arm_end(eng->tok_kind, e->arm, sink->body_limit));
-        type = wf_tern_pointer_type_cold(eng, tw, e->true_null != 0u, fw, f_null);
+        const WfB1Null f_null = wf_sink_null_constant(sink, fv, e->arm, wf_sink_last_arm_end(eng->tok_kind, e->arm, sink->body_limit));
+        if (e->true_null == WF_B1_NULL_UNSURE || f_null == WF_B1_NULL_UNSURE)
+        {
+            // -O0's lowering refuses it by name.
+            wf_b1_refuse(wf_sink_fc(sink), WF_B1_REFUSE_UNSUPPORTED_EXPR, "a builtin that decides whether an operand is a null pointer constant");
+        }
+        type = wf_tern_pointer_type_cold(eng, tw, e->true_null == WF_B1_NULL_YES, fw, f_null == WF_B1_NULL_YES);
     }
     else
     {
@@ -3151,8 +3160,9 @@ static bool wf_sink_sc_push(WfB1SinkCtx* sink, uint32_t* p_io, uint32_t* vsp_io,
                 e->true_oty = wf_sink_arm_opt_type(fc, ev_top);
                 e->true_exit_bb = cond_exit;
                 e->true_term = known == WF_B1_NEVER ? 1u : 0u;
-                e->true_null = wf_ty_is_void_pointer(ev_top.wf_ty) &&
-                               wf_sink_is_null_constant(sink, ev_top, wf_sink_condition_start(eng->tok_kind, question), question);
+                e->true_null = (uint8_t)(wf_ty_is_void_pointer(ev_top.wf_ty)
+                                             ? wf_sink_null_constant(sink, ev_top, wf_sink_condition_start(eng->tok_kind, question), question)
+                                             : WF_B1_NULL_NO);
                 e->arm = *p_io + 1u;
                 e->cond_row = ssa->bb_tail[cond_exit];
                 sink->vstk[sb + vsp++] = wf_b1_v_none();
@@ -3241,7 +3251,7 @@ static bool wf_sink_sc_push(WfB1SinkCtx* sink, uint32_t* p_io, uint32_t* vsp_io,
             e->kind = 4u;
             e->true_wty = tv.wf_ty;
             e->true_oty = wf_sink_arm_opt_type(fc, tv);
-            e->true_null = wf_sink_is_null_constant(sink, tv, e->arm, *p_io - 1u);
+            e->true_null = (uint8_t)wf_sink_null_constant(sink, tv, e->arm, *p_io - 1u);
             e->arm = *p_io;
             wf_b1_end_no_return(fc);
             wf_sink_end_dead_arm(fc, e->dead == 1u);

@@ -14845,6 +14845,20 @@ static WfVal wf_expr_unary_imm_negnot_cold(WfEngine* eng, uint8_t uop, WfVal vto
 #define BUSTER_WF_CAST_TO_VOID_POINTER (UINT32_C(1) << 30)
 #define BUSTER_WF_CAST_QUALIFIED (UINT32_C(1) << 29)
 
+// Whether the tokens [s, e) call a function that isn't declared: a builtin that is no keyword. A constant evaluator refuses the unit for
+// its name.
+BUSTER_WF_COLD
+static bool wf_calls_builtin_cold(const WfEngine* eng, uint32_t s, uint32_t e)
+{
+    const WfTile* const tile = eng->tile;
+    bool calls = false;
+    for (uint32_t p = s; p + 1u < e && !calls; p += 1u)
+    {
+        calls = tile->kind[p] == WF_TOK_IDENT && tile->kind[p + 1u] == WF_TOK_LPAREN && eng->binds[tile->data[p]] == 0u;
+    }
+    return calls;
+}
+
 // V, an integer that has been cast to `void *`: a null pointer constant if the operand is an integer constant expression with the
 // value 0 (C17 6.3.2.3p3). C says that of its tokens, and not of the value that has been folded: `0 && x` and `(x, 0)` are none, and
 // `(int)0.0`, which code has converted, is one.
@@ -14860,12 +14874,7 @@ static WfVal wf_integer_to_void_pointer_cold(WfEngine* eng, WfVal v, uint32_t en
     if (BUSTER_UNLIKELY(plain && !literal && (zero || (!wf_val_is_imm(v) && kinds[first] == WF_TOK_LPAREN))))
     {
         const uint32_t end = wf_cast_operand_end_cold(eng, first, eng->expr_end);
-        uint32_t last = end - 1u;
-        while (last > first && kinds[last] == WF_TOK_RPAREN)
-        {
-            last -= 1u;
-        }
-        if (zero || kinds[last] == WF_TOK_FLOAT)
+        if (zero || (wf_has_kind(kinds, first, end, WF_TOK_FLOAT) && !wf_calls_builtin_cold(eng, first, end)))
         {
             uint32_t next = first;
             const WfConst c = wf_eval_const_expr_named_cold(eng, first, end, &next);
@@ -15171,23 +15180,20 @@ static inline __attribute__((always_inline)) bool wf_expr_push_room(WfEngine* en
     return room;
 }
 
-// Whether the right operand of a `,`, which starts at token P, is `(void *)0`, in any number of parentheses, but not in front of a `?`.
-static inline bool wf_comma_right_is_null(const WfTile* tile, uint32_t p, uint32_t end)
+// Whether the right operand of a `,`, which starts at token P, is a cast to `void *` in any number of parentheses, but not in front of a `?`.
+BUSTER_WF_COLD
+static bool wf_comma_right_is_cast_cold(WfEngine* eng, uint32_t p, uint32_t end)
 {
-    const uint8_t* const kinds = tile->kind;
-    uint32_t q = p;
-    while (q < end && kinds[q] == WF_TOK_LPAREN)
+    const uint8_t* const kinds = eng->tile->kind;
+    const uint32_t q = wf_kind_run_end(kinds, p, end, WF_TOK_LPAREN);
+    bool cast = q != p && q + 3u < end && kinds[q] == WF_TOK_KW_VOID && kinds[q + 1u] == WF_TOK_STAR && kinds[q + 2u] == WF_TOK_RPAREN;
+    if (cast)
     {
-        q += 1u;
+        const uint32_t closes = q - p - 1u; // the parentheses around the cast
+        const uint32_t behind = wf_cast_operand_end_cold(eng, q - 1u, end);
+        cast = behind + closes < end && wf_kind_run_end(kinds, behind, behind + closes, WF_TOK_RPAREN) == behind + closes && kinds[behind + closes] != WF_TOK_QUESTION;
     }
-    const uint32_t closes = q - p - 1u; // behind the 0
-    bool null = q != p && q + 4u + closes < end && kinds[q] == WF_TOK_KW_VOID && kinds[q + 1u] == WF_TOK_STAR && kinds[q + 2u] == WF_TOK_RPAREN &&
-                kinds[q + 3u] == WF_TOK_INT && tile->data[q + 3u] == 0u && kinds[q + 4u + closes] != WF_TOK_QUESTION;
-    for (uint32_t i = 0u; i < closes && null; i += 1u)
-    {
-        null = kinds[q + 4u + i] == WF_TOK_RPAREN;
-    }
-    return null;
+    return cast;
 }
 
 BUSTER_WF_PRESERVE_COLD_OZ
@@ -15258,7 +15264,7 @@ static bool wf_expr_tern_push_cold(WfEngine* eng)
         {
             wf_discard_rare(eng, vtop, wf_comma_left_cold(tile->kind, p - 1u), p - 1u, sreg[vsp]);
         }
-        if (sc_kind == 5u && wf_comma_right_is_null(tile, p, end))
+        if (sc_kind == 5u && BUSTER_UNLIKELY(wf_comma_right_is_cast_cold(eng, p, end)))
         {
             // `(x, (void *)0)` is no null pointer constant, as if the operand was cast to `void *` once more.
             const uint32_t slot = eng->expr_cast_top + ((d_osp >> 20) & 15u);

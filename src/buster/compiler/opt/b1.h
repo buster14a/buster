@@ -48,6 +48,14 @@ struct WfB1Val
 _Static_assert(sizeof(WfB1Val) == 16u, "WfB1Val must be 16 bytes for SysV 2-register return/pass");
 #endif
 
+// Whether an arm of a `?:` is a null pointer constant of type `void *` (wf_sink_null_constant).
+typedef enum WfB1Null
+{
+    WF_B1_NULL_NO,
+    WF_B1_NULL_YES,
+    WF_B1_NULL_UNSURE, // it is 0 and calls a builtin, which can be a constant: `(void *)__builtin_constant_p(x)`
+} WfB1Null;
+
 typedef struct WfB1SinkScEntry WfB1SinkScEntry;
 struct WfB1SinkScEntry
 {
@@ -56,7 +64,7 @@ struct WfB1SinkScEntry
     uint8_t is_gnu_elvis;
     uint8_t dead;      // the arm of a `?:` that a constant condition leaves out: 1 = the first, 2 = the second
     uint8_t known;     // enum WfB1Known, of the left operand of `&&` and `||`
-    uint8_t true_null; // whether the first arm of a `?:` is `(void *)0` (wf_sink_is_null_constant)
+    uint8_t true_null; // enum WfB1Null, of the first arm of a `?:`
     union
     {
         uint32_t bb_lhs_exit; // of `&&` and `||`

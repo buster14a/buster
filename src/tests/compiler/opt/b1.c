@@ -2041,6 +2041,8 @@ static bool b1_run_refusals(void)
         "int r_member_of_stored_pointer(struct P *p) { return p->k.a; }\n"
         "void r_member_of_int(int x) { x.a = 1; }\n"
         "int r_member_through_int_pointer(int *p) { return p->a; }\n"
+        "int r_null_by_builtin(int c, int x, int *p) { return *(c ? p : (void *)__builtin_constant_p(x)); }\n"
+        "void *k_null_by_builtin(int c, int x, void *p) { return c ? p : (void *)__builtin_constant_p(x); }\n"
         "int k_struct_cast(struct P p) { return ((struct P)p).k->a; }\n"
         "int r_quad_and(Q a, Q b) { return a && b; }\n"
         "Q r_quad_pass(Q a) { return a; }\n";
@@ -2050,9 +2052,9 @@ static bool b1_run_refusals(void)
                                            "r_vla_extents", "r_vla_rows", "r_vla_block", "r_vla_goto", "r_vla_computed", "r_vla_clause", "r_vla_do", "r_vla_while", "r_vla_else", "r_vla_address", "r_vla_typeof", "r_vla_parameter", "r_vla_entry",
                                            "r_vla_sizeof", "r_vla_pointer",  "r_quad_and",   "r_quad_pass",
                                            "r_vector_not", "r_vector_designated", "r_builtin",
-                                           "r_union_cast", "r_member_of_pointer", "r_member_of_stored_pointer", "r_member_of_int", "r_member_through_int_pointer" };
+                                           "r_union_cast", "r_member_of_pointer", "r_member_of_stored_pointer", "r_member_of_int", "r_member_through_int_pointer", "r_null_by_builtin" };
     static const char* const built[] = { "k_near",      "k_straddles", "k_straddling_store", "k_atomic", "k_atomic_bool", "k_attribute", "k_aligned", "k_alignas",
-                                         "k_aligned_typedef", "k_empty_asm", "k_builtin", "k_vla", "k_vla_goto", "k_vla_block", "k_proto", "k_proto_later", "k_vector", "k_vector_list", "k_vector_asm", "k_vector_builtin", "k_struct_cast" };
+                                         "k_aligned_typedef", "k_empty_asm", "k_builtin", "k_vla", "k_vla_goto", "k_vla_block", "k_proto", "k_proto_later", "k_vector", "k_vector_list", "k_vector_asm", "k_vector_builtin", "k_struct_cast", "k_null_by_builtin" };
     const uint32_t refused_count = (uint32_t)(sizeof(refused) / sizeof(refused[0]));
     const uint32_t built_count = (uint32_t)(sizeof(built) / sizeof(built[0]));
     bool ok = true;

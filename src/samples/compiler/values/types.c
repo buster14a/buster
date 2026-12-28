@@ -394,12 +394,14 @@ static __attribute__((noinline)) int arms_null(long* out, int n, int one, int ze
     PUT(BOTH((void*)(sizeof(int) - 4)) + 10000 * BOTH((void*)(1 ? 0 : 5)));
     PUT(BOTH((void*)(int)0.0) + 10000 * BOTH((plain_pointer)0));
     PUT(BOTH(_Generic(one, int: (void*)0, default: vp)) + 10000 * BOTH((void*)AGAIN_A));
+    PUT(BOTH((void*)((int)0.0 * 2)) + 10000 * BOTH((void*)(unsigned long)0.0));
     PUT(BOTH((void*)&((struct arm*)0)->a) + 10000 * BOTH((void*)__builtin_offsetof(struct arm, a)));
     // ... and null pointers that aren't.
     PUT(BOTH((const void*)0) + 10000 * BOTH((void*)(void*)0));
     PUT(BOTH((void*)(int*)0) + 10000 * BOTH((void*)(0 && zero)));
     PUT(BOTH((void*)(zero * 0)) + 10000 * BOTH((const_pointer)0));
     PUT(BOTH((one, (void*)0)) + 10000 * BOTH((one, ((void*)0))));
+    PUT(BOTH((one, (void*)(2 - 2))) + 10000 * BOTH((one, ((void*)(sizeof(int) - 4)))));
     PUT(BOTH(({ (void*)0; })) + 10000 * BOTH((vp = (void*)0)));
     PUT(BOTH((one ? (void*)0 : (void*)0)) + 10000 * BOTH((void*)zero));
     return n;
