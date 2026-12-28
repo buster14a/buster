@@ -3640,7 +3640,11 @@ static uint32_t wf_b1_materialize_rval_cold(WfB1FnCtx* fc, WfB1Val v)
     else if (vk == WF_B1_V_ADDR || vk == WF_B1_V_SYM)
     {
         const uint32_t ptr = wf_b1_addr_of(fc, v);
-        if (ir_ty == WF_IR_TY_AGG)
+        if (BUSTER_UNLIKELY(ptr == BUSTER_WF_IR_VAL_NONE))
+        {
+            // A full draft can leave the address without a value. Keep the refusal for the retry.
+        }
+        else if (ir_ty == WF_IR_TY_AGG)
         {
             if (wf_ty_is_incomplete(fc->eng, wty))
             {
