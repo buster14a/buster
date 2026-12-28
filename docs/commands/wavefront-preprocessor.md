@@ -393,6 +393,8 @@ A `#if` or `#elif` that is evaluated has to be an integer constant expression (C
 - **`wf_pp_eval_if_cold`** takes the lines that the other refuses. `wf_pp_if_form_cold` checks the expanded tokens before the
   arithmetic: operands and operators in turn, closed parentheses, and a `:` for each `?` within the same ones. The comma operator is
   accepted, as gcc does.
+- **`__has_include` and `__has_include_next`** replace the macros of an operand that is neither a string nor starts with `<`, as an
+  `#include` does (#6208). What comes out has to be a header's name (the `values` suite's `header operand` rows).
 - **`defined`** needs a name, and a query its operand. Clang's and gcc's queries that this engine doesn't have
   (`wf_if_query_names`) are 0, since headers ask `defined(__has_c_attribute) && __has_c_attribute(x)` on one line. The name of any
   other macro that isn't defined can't be called, as under clang and gcc.

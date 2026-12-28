@@ -1083,6 +1083,9 @@ static void wf_dr_dead_conditions(WfFx* fx)
         { "#define G(x) (x)\n#if 0 && G(F)", "#define F 1", "#define F __has_include(\"q.h\")", NULL },
         { "#define U(x) V_ ## x\n#if 0 && U(F)", "#define V_F 1", "#define V_F \"s\"", "expected value in expression" },
         { "#define U(x) V_ ## x\n#if 0 && U(F)", "", "#define V_F __has_include(\"q.h\")", NULL },
+        // The header that a macro names (#6208), which each unit's own definition gives.
+        { "#if __has_include(F)", "#define F \"none.h\"", "#define F \"q.h\"", NULL },
+        { "#if __has_include(F)", "#define T \"none.h\"\n#define F T", "#define T \"q.h\"\n#define F T", NULL },
     };
     char opt_driver[BUSTER_WF_FX_PATH];
     snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);

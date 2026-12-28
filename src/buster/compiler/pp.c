@@ -14613,6 +14613,42 @@ static void wf_pp_handle_line_cold(WfEngine* eng, uint64_t q, uint64_t next)
 // 8. Full C17 #if / #elif 64-bit Signed/Unsigned Constant Expression Evaluator
 // ---------------------------------------------------------------------------
 
+// Whether token kind k is a name.
+static inline bool wf_pp_if_name(uint8_t k)
+{
+    return k == WF_TOK_IDENT || k == WF_TOK_MACRO_IDENT || (k >= WF_TOK_KW_FIRST && k <= WF_TOK_KW_LAST);
+}
+
+#if !BUSTER_WF_CXX
+// Whether toks[start, end) are an operand of the query qid: a header's name for __has_include and __has_include_next, or a macro
+// that may give one (#6208), and for the others a name, or two of them with `::` between.
+BUSTER_WF_COLD_END
+static bool wf_pp_if_query_operand(const WfEngine* eng, uint32_t qid, const WfPpTok* toks, uint32_t start, uint32_t end)
+{
+    const uint32_t n = end - start;
+    const uint8_t k = n != 0u ? toks[start].kind : (uint8_t)WF_TOK_EOF;
+    bool ok = false;
+    if (qid != eng->has_include_id && qid != eng->has_include_next_id)
+    {
+        ok = wf_pp_if_name(k) && (n == 1u || (n == 4u && toks[start + 1u].kind == WF_TOK_COLON && toks[start + 2u].kind == WF_TOK_COLON && wf_pp_if_name(toks[start + 3u].kind)));
+    }
+    else if (k == WF_TOK_LT)
+    {
+        uint32_t close = start + 1u;
+        while (close < end && toks[close].kind != WF_TOK_GT)
+        {
+            close += 1u;
+        }
+        ok = close + 1u == end;
+    }
+    else
+    {
+        ok = k == WF_TOK_MACRO_IDENT || (k == WF_TOK_STR && n == 1u);
+    }
+    return ok;
+}
+#endif
+
 BUSTER_WF_WARM_FE
 static int64_t wf_pp_eval_has_query_cold(WfEngine* eng, uint32_t qid, const WfPpTok* toks, uint32_t start, uint32_t end)
 {
@@ -14633,8 +14669,7 @@ static int64_t wf_pp_eval_has_query_cold(WfEngine* eng, uint32_t qid, const WfPp
             }
             char name[512];
             bool is_angled = false;
-#if BUSTER_WF_CXX
-            // Anything but a header's name is replaced first, as an #include's operand is.
+            // Anything but a header's name is replaced first, as an #include's operand is (#6208).
             WfPpTok replaced[128];
             if (toks[start].kind != WF_TOK_STR && toks[start].kind != WF_TOK_LT && toks[start].kind != WF_TOK_STRAY)
             {
@@ -14650,8 +14685,13 @@ static int64_t wf_pp_eval_has_query_cold(WfEngine* eng, uint32_t qid, const WfPp
                 replaced[0].kind = end != 0u ? replaced[0].kind : (uint8_t)WF_TOK_OTHER;
                 toks = replaced;
                 start = 0u;
-            }
+#if !BUSTER_WF_CXX
+                if (!wf_pp_if_query_operand(eng, qid, toks, start, end))
+                {
+                    wf_fail_cold(eng, "expected \"FILENAME\" or <FILENAME>");
+                }
 #endif
+            }
             if (toks[start].kind == WF_TOK_STR)
             {
                 const uint32_t soff = toks[start].data;
@@ -14782,41 +14822,7 @@ static bool wf_pp_if_query_fail_cold(WfEngine* eng)
     return true;
 }
 
-// Whether token kind k is a name.
-static inline bool wf_pp_if_name(uint8_t k)
-{
-    return k == WF_TOK_IDENT || k == WF_TOK_MACRO_IDENT || (k >= WF_TOK_KW_FIRST && k <= WF_TOK_KW_LAST);
-}
-
 #if !BUSTER_WF_CXX
-// Whether toks[start, end) are an operand of the query qid: a header's name for __has_include and __has_include_next, or a macro
-// that may give one (#6208), and for the others a name, or two of them with `::` between.
-BUSTER_WF_COLD_END
-static bool wf_pp_if_query_operand(const WfEngine* eng, uint32_t qid, const WfPpTok* toks, uint32_t start, uint32_t end)
-{
-    const uint32_t n = end - start;
-    const uint8_t k = n != 0u ? toks[start].kind : (uint8_t)WF_TOK_EOF;
-    bool ok = false;
-    if (qid != eng->has_include_id && qid != eng->has_include_next_id)
-    {
-        ok = wf_pp_if_name(k) && (n == 1u || (n == 4u && toks[start + 1u].kind == WF_TOK_COLON && toks[start + 2u].kind == WF_TOK_COLON && wf_pp_if_name(toks[start + 3u].kind)));
-    }
-    else if (k == WF_TOK_LT)
-    {
-        uint32_t close = start + 1u;
-        while (close < end && toks[close].kind != WF_TOK_GT)
-        {
-            close += 1u;
-        }
-        ok = close + 1u == end;
-    }
-    else
-    {
-        ok = k == WF_TOK_MACRO_IDENT || (k == WF_TOK_STR && n == 1u);
-    }
-    return ok;
-}
-
 // Whether the name id is a query that this engine doesn't have (wf_if_query_names).
 BUSTER_WF_COLD_END
 static bool wf_pp_if_unknown_query(const WfEngine* eng, uint32_t id)
