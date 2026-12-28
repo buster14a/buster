@@ -2755,30 +2755,17 @@ static bool wf_read_source_fd_into_slab_ex(
 #endif
                     if (!ok)
                     {
-                        uint64_t got = 0u;
-                        if (pre_got > 0u)
+                        uint8_t* const arena = eng->src_arena; // wf_unmap_source keeps it
+                        const uint64_t got = pre_got < sz ? pre_got : sz;
+                        if (pre_buf != NULL && pre_buf != arena && got > 0u)
                         {
-                            got = pre_got < sz ? pre_got : sz;
-                            if (pre_buf != NULL && pre_buf != eng->src_arena && got > 0u)
-                            {
-                                memcpy(eng->src_arena, pre_buf, (size_t)got);
-                            }
+                            memcpy(arena, pre_buf, (size_t)got);
                         }
-                        ok = true;
-                        while (got < sz)
-                        {
-                            const long r = wf_read_input_at(fd, eng->src_arena + got, sz - got, got);
-                            if (r <= 0)
-                            {
-                                ok = false;
-                                break;
-                            }
-                            got += (uint64_t)r;
-                        }
+                        ok = arena != NULL && wf_read_input_at(fd, arena + got, sz - got, got) == (long)(sz - got);
                         if (ok)
                         {
-                            memset(eng->src_arena + sz, 0, BUSTER_WF_SRC_PAD);
-                            eng->src = eng->src_arena;
+                            memset(arena + sz, 0, BUSTER_WF_SRC_PAD);
+                            eng->src = arena;
                             eng->src_len = sz;
                             eng->src_mapped_len = 0u;
                             eng->src_arena_used = (uint32_t)(map_len + 4096u);
@@ -8422,19 +8409,7 @@ static bool wf_batch_read_one_cold(WfEngine* eng, const char* path, uint8_t* dst
                     st.st_size >= (off_t)first_cap && (uint64_t)st.st_size <= (uint64_t)max_read)
                 {
                     sz = (uint32_t)st.st_size;
-                    uint32_t got = first_cap;
-                    bool r_ok = true;
-                    while (got < sz)
-                    {
-                        const long r = wf_read_input_at(fd, dst + got, sz - got, got);
-                        if (r <= 0)
-                        {
-                            r_ok = false;
-                            break;
-                        }
-                        got += (uint32_t)r;
-                    }
-                    ok = r_ok && got == sz;
+                    ok = wf_read_input_at(fd, dst + first_cap, sz - first_cap, first_cap) == (long)(sz - first_cap);
                 }
             }
 #if !BUSTER_WF_CXX

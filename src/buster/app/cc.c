@@ -375,28 +375,19 @@ static int wf_cc_main(int argc, char** argv)
                     }
                     else
                     {
-                        single_sz = (uint64_t)st.st_size;
+                        single_sz = (uint64_t)st.st_size > 8192u ? (uint64_t)st.st_size : 8192u; // cut short since the read
                         if (single_sz < 65536u)
                         {
-                            uint64_t got = 8192u;
                             if (single_sz > 8192u)
                             {
                                 (void)madvise(wf_cc_prebuf + 8192u,
                                               (size_t)(((single_sz - 8192u) + BUSTER_WF_SRC_PAD + 4095u) & ~UINT64_C(4095)),
                                               BUSTER_WF_MADV_POPULATE_WRITE);
                             }
-                            while (got < single_sz)
-                            {
-                                const long r = wf_read_input_at(single_fd, wf_cc_prebuf + got, single_sz - got, got);
-                                if (r <= 0)
-                                {
-                                    break;
-                                }
-                                got += (uint64_t)r;
-                            }
+                            const long rest = wf_read_input_at(single_fd, wf_cc_prebuf + 8192u, single_sz - 8192u, 8192u);
                             (void)close(single_fd);
                             single_fd = -1;
-                            if (got < single_sz)
+                            if (rest != (long)(single_sz - 8192u))
                             {
                                 wf_cli_remove_failed_input(cli, in_files[0], out_path);
                                 fprintf(stderr, "fatal error: wavefront compile failed (%s): short read\n", in_files[0]);
@@ -405,10 +396,6 @@ static int wf_cc_main(int argc, char** argv)
                             }
                             else
                             {
-                                if (got > single_sz)
-                                {
-                                    single_sz = got;
-                                }
                                 memset(wf_cc_prebuf + single_sz, 0, BUSTER_WF_SRC_PAD);
                                 have_prebuf = true;
                             }
