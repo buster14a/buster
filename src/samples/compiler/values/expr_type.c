@@ -200,6 +200,18 @@ int et_tags(int* out)
     ET_REC(sizeof 1);
     ET_REC(sizeof arr);
     ET_REC(_Alignof(d));
+    // The operator behind `sizeof (type)` is a binary one, though `(type)` alone would be a cast before a unary one.
+    ET_REC(sizeof(int) + d);
+    ET_REC(sizeof(int) * f);
+    ET_REC(sizeof(int) - ld);
+    ET_REC(sizeof(int) & 3);
+    ET_REC(sizeof(int) + ip);
+    ET_REC(sizeof(int) == 4);
+    ET_REC(sizeof(int[2]) / sizeof(int) * d);
+    ET_REC(_Alignof(int) * d);
+    ET_REC((int) + d);
+    ET_REC((int) * ip);
+    ET_REC((long) - d);
     ET_REC(c ? i : l);
     ET_REC(c ? f : i);
     ET_REC(c ? u : i);
@@ -321,6 +333,7 @@ void et_behavior(long* longs, double* doubles)
     struct EtS s0 = { 1, 2.0, "abc", 3, 4 };
     struct EtS* ps = &s0;
     struct EtS two[2] = { { 1, 1.0, "a", 1, 1 }, { 2, 2.0, "b", 2, 2 } };
+    __auto_type scaled = sizeof(int) * d / 4;
     longs[0] = et_max(arr[1], arr[3]);
     doubles[0] = et_max(ps->d, 0.5);
     doubles[1] = et_max(ps->d, i + d);
@@ -330,4 +343,6 @@ void et_behavior(long* longs, double* doubles)
     et_swap(*ps, two[0]);
     longs[3] = s0.a;
     longs[4] = two[0].a;
+    doubles[2] = scaled;
+    doubles[3] = et_max(sizeof(int) + 0.25, 1);
 }
