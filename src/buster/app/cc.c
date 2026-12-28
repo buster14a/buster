@@ -318,8 +318,8 @@ static int wf_cc_main(int argc, char** argv)
                         if (eng->dm != NULL)
                         {
                             const WfDemand* const dm = eng->dm;
-                            fprintf(stderr, "demand: %u segments with %u items; waited %u, taken in full %u; items taken %u; walks %u, handed over %u\n", dm->seg_count,
-                                    dm->item_count, dm->stat_lazy, dm->stat_eager, dm->stat_taken, dm->stat_walks, dm->stat_handed);
+                            fprintf(stderr, "demand: %u segments with %u items; waited %u, taken in full %u; items taken %u; walks %u, handed over %u; includes kept %u, taken %u\n", dm->seg_count,
+                                    dm->item_count, dm->stat_lazy, dm->stat_eager, dm->stat_taken, dm->stat_walks, dm->stat_handed, dm->stat_edges, dm->stat_edge_hits);
                         }
                     }
                     _exit(0);
@@ -601,8 +601,8 @@ static int wf_cc_main(int argc, char** argv)
                         if (eng->dm != NULL)
                         {
                             const WfDemand* const dm = eng->dm;
-                            fprintf(stderr, "demand: %u segments with %u items; waited %u, taken in full %u; items taken %u; walks %u, handed over %u\n", dm->seg_count,
-                                    dm->item_count, dm->stat_lazy, dm->stat_eager, dm->stat_taken, dm->stat_walks, dm->stat_handed);
+                            fprintf(stderr, "demand: %u segments with %u items; waited %u, taken in full %u; items taken %u; walks %u, handed over %u; includes kept %u, taken %u\n", dm->seg_count,
+                                    dm->item_count, dm->stat_lazy, dm->stat_eager, dm->stat_taken, dm->stat_walks, dm->stat_handed, dm->stat_edges, dm->stat_edge_hits);
                         }
                     }
                     _exit(0);

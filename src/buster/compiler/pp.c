@@ -5041,6 +5041,9 @@ static uint32_t wf_hdr_cont_start_cold(WfEngine* eng, const WfHdrVariant* v, uin
 BUSTER_WF_WARM_FE
 static uint32_t wf_dm_walk_cold(WfEngine* eng, const WfHdrVariant* v0, uint32_t path_off, uint32_t fill);
 
+BUSTER_WF_WARM_FE
+static const WfHdrVariant* wf_hdr_try_match_cold(WfEngine* eng, uint64_t dev, uint64_t ino, uint32_t dir_idx);
+
 // Replays a matched variant: all of a flat one, or a compositional one's first segment, after which a continuation
 // frame performs its include points and replays the segments between them.
 BUSTER_WF_WARM_FE
@@ -5048,9 +5051,31 @@ static uint32_t wf_hdr_apply_replay_cold(WfEngine* eng, const WfHdrVariant* v, u
 {
     uint32_t nfill = fill;
     const uint32_t path = eng->dm_path;
+    const uint32_t edge = eng->dm_edge;
     eng->dm_path = UINT32_MAX;
-    if (eng->dm_on && eng->dm != NULL && !eng->hdr_rec_active && !eng->pp_has_line_macros && !eng->dep_track && eng->batch_ident_persist &&
-        eng->dm->epoch == eng->batch_ident_epoch && v->batch_epoch == eng->batch_ident_epoch && !v->once)
+    eng->dm_edge = 0u;
+    bool taken = false;
+    if (edge != 0u)
+    {
+        // The unit was in this state before, at this header. If that can't be used, the header is matched as usual.
+        WfDmEdge* const e = &eng->dm->edges[edge - 1u];
+        taken = wf_dm_edge_take_cold(eng, e, fill);
+        if (!taken)
+        {
+            const WfVfsEntry* const ve = &eng->vfs_entries[e->vidx];
+            v = wf_hdr_try_match_cold(eng, ve->dev, ve->ino, ve->dir_idx);
+            if (v == NULL)
+            {
+                wf_fail_cold(eng, "a header's recordings no longer hold");
+            }
+        }
+    }
+    if (taken || eng->failed)
+    {
+        eng->tile->count = fill;
+    }
+    else if (eng->dm_on && eng->dm != NULL && !eng->hdr_rec_active && !eng->pp_has_line_macros && !eng->dep_track && eng->batch_ident_persist &&
+             eng->dm->epoch == eng->batch_ident_epoch && v->batch_epoch == eng->batch_ident_epoch && !v->once)
     {
         nfill = wf_dm_walk_cold(eng, v, path, fill);
     }
@@ -13167,6 +13192,18 @@ static uint64_t wf_pp_push_cached_hdr_cold(WfEngine* eng, int32_t hit, uint32_t 
         }
         if (!done)
         {
+            if (eng->dm_on && eng->dm != NULL && eng->inc_depth == 0u)
+            {
+                // The unit's own text enters the header again.
+                if (ce->vfs_idx >= 0)
+                {
+                    (void)wf_dm_own_include_cold(eng, (uint32_t)ce->vfs_idx, false);
+                }
+                else
+                {
+                    eng->dm->env = 0u;
+                }
+            }
             if (allow_replay && wf_hdr_replay_on(eng) && !eng->pp_deferred_macro)
             {
                 uint64_t cpos = 0u;
@@ -13925,9 +13962,13 @@ static inline uint32_t wf_dm_take_seg(WfEngine* eng, const WfHdrVariant* v, uint
             wf_dm_apply_macs_cold(eng, sg);
         }
         eng->tile->saw_float = eng->tile->saw_float || v->has_float != 0u;
+        WfDemand* const dm = eng->dm;
+        dm->walk[dm->walk_n & (BUSTER_WF_DM_MAX_PATH - 1u)] = s - 1u;
+        dm->walk_n += 1u;
     }
     else
     {
+        eng->dm->building = 0u;
         result = wf_hdr_replay_seg_full_cold(eng, v, fill, seg, i64_base, f64_base);
     }
     return result;
@@ -14093,6 +14134,8 @@ BUSTER_WF_WARM_FE
 static uint32_t wf_dm_hand_over_cold(WfEngine* eng, const WfDmLevel* st, uint32_t n, uint32_t step, bool seg_done, uint32_t vidx, uint32_t fill)
 {
     eng->dm->stat_handed += 1u;
+    eng->dm->building = 0u;
+    eng->dm->walking = false;
     for (uint32_t i = 0u; i < n && !eng->failed; i += 1u)
     {
         const WfDmLevel* const l = &st[i];
@@ -14172,6 +14215,8 @@ static uint32_t wf_dm_walk_cold(WfEngine* eng, const WfHdrVariant* v0, uint32_t 
     bool seg_done = false; // the last level has taken its segment next
     bool more = true;
     eng->dm->stat_walks += 1u;
+    eng->dm->walking = eng->inc_depth == 0u;
+    eng->dm->walk_n = 0u;
     st[0] = (WfDmLevel){ .v = v0, .root = v0, .i64_base = UINT32_MAX, .f64_base = UINT32_MAX, .path_off = path_off };
     while (more && !eng->failed)
     {
@@ -14234,6 +14279,12 @@ static uint32_t wf_dm_walk_cold(WfEngine* eng, const WfHdrVariant* v0, uint32_t 
                 }
             }
         }
+    }
+    eng->dm->walking = false;
+    if (eng->dm->building != 0u && eng->inc_depth == 0u && !eng->failed)
+    {
+        eng->dm->edges[eng->dm->building - 1u].saw_float = eng->tile->saw_float;
+        wf_dm_edge_keep_cold(eng);
     }
     return fill;
 }
@@ -14541,6 +14592,20 @@ static uint64_t wf_pp_handle_include_impl_cold(
                         done = true;
                     }
                 }
+                if (!done && eng->dm_on && eng->dm != NULL && eng->inc_depth == 0u)
+                {
+                    const uint32_t edge = wf_dm_own_include_cold(eng, vidx, replays && eng->batch_ident_persist && eng->dm->epoch == eng->batch_ident_epoch &&
+                                                                 !eng->pp_deferred_macro && !eng->hdr_rec_active && !eng->pp_has_line_macros && !eng->dep_track);
+                    if (edge != 0u)
+                    {
+                        eng->dm_edge = edge;
+                        eng->dm_path = ve->path_off;
+                        eng->hdr_replay_var = &eng->hdr_pool->vars[0];
+                        eng->lex_stopped_at_dir = true;
+                        result = next;
+                        done = true;
+                    }
+                }
                 if (!done && replays && wf_hdr_replay_on(eng) && !eng->pp_deferred_macro)
                 {
                     uint64_t cpos = 0u;
@@ -14658,6 +14723,10 @@ static uint64_t wf_pp_handle_include_impl_cold(
                     const uint32_t prev_cnt = eng->hdr_cache_count;
                     const uint32_t prev_depth = eng->inc_depth;
                     int32_t pushed_hdr_idx = -1;
+                    if (eng->dm != NULL && eng->inc_depth == 0u)
+                    {
+                        eng->dm->env = 0u; // the process sees the header for the first time: it has no number yet
+                    }
                     const uint64_t rpos = wf_pp_push_fd_cold(eng, fd, &fd_st, resolved, dir_idx, next, replays, &pushed_hdr_idx);
                     if (eng->hdr_rec_active && eng->inc_depth > prev_depth && eng->cur_src_start < BUSTER_WF_VFS_BASE(eng))
                     {
@@ -15287,6 +15356,10 @@ static void wf_pp_handle_pragma_cold(WfEngine* eng, uint64_t q, uint64_t next)
                 wf_hdr_rec_abort_cold(eng);
             }
             const bool is_push = (kw_len == 10u);
+            if (eng->dm != NULL)
+            {
+                eng->dm->env = 0u; // the stack of saved macros is no part of the state's number
+            }
             while (p < next && src[p] != '"')
             {
                 p += 1u;

@@ -3849,6 +3849,7 @@ struct WfEngine
     bool dm_on;
     bool dm_bloom_full; // defined_bloom has every bit
     uint32_t dm_path;   // the path of hdr_replay_var's header in src, UINT32_MAX when it isn't known
+    uint32_t dm_edge;   // the edge that hdr_replay_var stands for, + 1 (demand.c)
     struct WfDemand* dm;
 #if BUSTER_WF_CXX
     CxxUnit cxx;

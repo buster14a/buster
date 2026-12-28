@@ -29,6 +29,11 @@
 // defined. A conditional header like musl's alltypes.h is one mask operation on the types that are needed and those
 // that are there.
 //
+// The unit's own #include lines make a path through states: the state after one depends on nothing but the state before
+// it. States are numbered by a hash over the unit's own #define and #undef and the headers so far, and a walk that is
+// done for the second time from the same state is kept whole (WfDmEdge): its macros in one set of words, its segments
+// in one list.
+//
 // Macros wait too. A segment's definitions set the bits that say which identifiers are macros, so every test of them
 // is exact, and a definition is filled in when something first asks for it (wf_mid_of).
 
@@ -40,6 +45,11 @@
 #define BUSTER_WF_DM_MAX_WORDS 262144u
 #define BUSTER_WF_DM_MAX_SHARES 131072u
 #define BUSTER_WF_DM_MAX_CONDFX 8192u
+#define BUSTER_WF_DM_MAX_EDGES 8192u
+#define BUSTER_WF_DM_EDGE_HT 16384u
+#define BUSTER_WF_DM_MAX_PATHS 262144u
+#define BUSTER_WF_DM_MAX_PATH 1024u
+#define BUSTER_WF_DM_MAX_OWN 32u
 #define BUSTER_WF_DM_WEAK 0x80000000u
 #define BUSTER_WF_DM_ONE 0x80000000u
 
@@ -130,6 +140,23 @@ struct WfDmHdr
     bool ready;
 };
 
+// One own #include from one state.
+typedef struct WfDmEdge WfDmEdge;
+struct WfDmEdge
+{
+    uint64_t env;     // the state before it
+    uint32_t vidx;    // the header, in vfs_entries
+    uint8_t state;    // 1 seen once, 2 kept, 3 can't be kept
+    bool saw_float;
+    bool quiet;       // cond_quiet after it
+    uint32_t macs;    // the segment record with its whole effect on macros, on the followed conditional header and on typedefs
+    uint32_t path;    // its segments, in paths: first those with tokens
+    uint16_t op_n;
+    uint16_t path_n;
+    uint32_t item_n;
+    uint32_t share_gen;
+};
+
 struct WfDemand
 {
     uint32_t epoch;      // the epoch of the persistent identifiers that the index is for, 0 for none
@@ -175,6 +202,27 @@ struct WfDemand
     WfDmRef refs[BUSTER_WF_DM_MAX_REFS];
     WfDmAct acts[BUSTER_WF_DM_MAX_ACTS];
     uint64_t cond_live[BUSTER_WF_MAX_INC_DEPTH][4]; // by include depth: a conditional header's items still to come
+    // The unit's state, 0 when it isn't known, and the names that its own text defined or undefined since.
+    uint64_t env;
+    uint32_t own_n;
+    uint32_t own[BUSTER_WF_DM_MAX_OWN];
+    bool walking;          // a walk takes segments: what they define isn't the unit's own
+    uint32_t building;     // the edge whose walk is being kept, + 1
+    uint32_t edge_count;
+    uint32_t path_count;
+    uint32_t share_gen;    // changes when a name gets a second definition
+    uint32_t stat_edges;
+    uint32_t stat_edge_hits;
+    uint32_t walk_n;
+    uint32_t walk[BUSTER_WF_DM_MAX_PATH];
+    uint32_t tmp_no;
+    uint32_t tmp_mark[BUSTER_WF_MAX_IDENTS / 64u];
+    uint64_t tmp_a[BUSTER_WF_MAX_IDENTS / 64u];
+    uint64_t tmp_b[BUSTER_WF_MAX_IDENTS / 64u];
+    uint32_t tmp_words[4096];
+    uint16_t edge_ht[BUSTER_WF_DM_EDGE_HT];
+    WfDmEdge edges[BUSTER_WF_DM_MAX_EDGES];
+    uint32_t paths[BUSTER_WF_DM_MAX_PATHS];
     // The conditional header that the walk runs by masks: its place in conds + 1, and the unit's state of its guards.
     uint32_t cond;
     uint32_t condfx_count; // condfx[0] is none
@@ -221,6 +269,7 @@ static void wf_dm_reset_cold(WfDemand* dm, WfHdrReplayPool* pool, uint32_t epoch
         memset(dm->head, 0, sizeof(dm->head));
         memset(dm->mac_seg, 0, sizeof(dm->mac_seg));
         memset(dm->hdrs, 0, sizeof(dm->hdrs));
+        memset(dm->edge_ht, 0, sizeof(dm->edge_ht));
         memset(dm->attr, 0, sizeof(dm->attr));
         memset(dm->marked, 0, sizeof(dm->marked));
         memset(dm->cond_names, 0, sizeof(dm->cond_names));
@@ -236,6 +285,8 @@ static void wf_dm_reset_cold(WfDemand* dm, WfHdrReplayPool* pool, uint32_t epoch
     dm->cond = 0u;
     dm->condfx_count = 1u;
     dm->named = 0u;
+    dm->edge_count = 0u;
+    dm->path_count = 0u;
     dm->word_count = 0u;
     dm->share_count = 1u;
     dm->seg_count = 0u;
@@ -260,6 +311,10 @@ static inline void wf_dm_begin_unit(WfEngine* eng)
         dm->waits = 0u;
         memset(dm->known, 0, (size_t)dm->known_top * sizeof(uint64_t));
         dm->known_top = 0u;
+        dm->env = 1u;
+        dm->own_n = 0u;
+        dm->walking = false;
+        dm->building = 0u;
         dm->cond_known = dm->cond_base;
         dm->cond_quiet = false;
         memset(dm->cond_need, 0, sizeof(dm->cond_need));
@@ -354,10 +409,20 @@ static inline uint32_t wf_mid_of(WfEngine* eng, uint32_t id)
 // id is defined or undefined other than by a waiting segment.
 static inline void wf_dm_touch(WfEngine* eng, uint32_t id)
 {
-    if (BUSTER_UNLIKELY(eng->dm_on && eng->dm != NULL && ((eng->dm->cond_names[id >> 6] >> (id & 63u)) & 1u) != 0u))
+    WfDemand* const dm = eng->dm;
+    if (BUSTER_UNLIKELY(eng->dm_on && dm != NULL))
     {
-        eng->dm->cond_known = false;
-        eng->dm->cond_quiet = false;
+        if (((dm->cond_names[id >> 6] >> (id & 63u)) & 1u) != 0u)
+        {
+            dm->cond_known = false;
+            dm->cond_quiet = false;
+        }
+        if (eng->inc_depth == 0u && !dm->walking)
+        {
+            dm->own[dm->own_n & (BUSTER_WF_DM_MAX_OWN - 1u)] = id;
+            dm->own_n += 1u;
+            dm->env = dm->own_n < BUSTER_WF_DM_MAX_OWN ? dm->env : 0u;
+        }
     }
 }
 
@@ -646,6 +711,7 @@ static void wf_dm_index_macs_cold(const WfHdrReplayPool* pool, WfDemand* dm, uin
                             {
                                 // Its only definition so far was the first one's: from now on that segment says so, too.
                                 dm->mac_seg[id] = first | 0x80000000u;
+                                dm->share_gen += 1u;
                                 wf_dm_share_cold(dm, first - 1u, id, dm->mac_eff[id]);
                             }
                             wf_dm_share_cold(dm, seg, id, e);
@@ -1417,6 +1483,264 @@ static bool wf_dm_activate_cold(WfEngine* eng, WfDmSeg* sg, uint32_t fill, uint3
         dm->stat_eager += 1u;
     }
     return result;
+}
+
+// ---------------------------------------------------------------------------
+// Edges: a whole own #include from a known state
+// ---------------------------------------------------------------------------
+
+static inline uint64_t wf_dm_mix(uint64_t env, uint64_t x)
+{
+    const uint64_t h = (env ^ x) * UINT64_C(0x9e3779b97f4a7c15);
+    return env != 0u ? (h ^ (h >> 29)) | 1u : 0u;
+}
+
+// The unit's own text is at an #include of header vidx, which it will enter. Returns the edge to take, + 1, or 0.
+BUSTER_WF_WARM_FE
+static uint32_t wf_dm_own_include_cold(WfEngine* eng, uint32_t vidx, bool usable)
+{
+    WfDemand* const dm = eng->dm;
+    uint32_t result = 0u;
+    uint64_t env = dm->env;
+    for (uint32_t i = 0u; i < dm->own_n && env != 0u; i += 1u)
+    {
+        const uint32_t id = dm->own[i];
+        uint64_t dh = 0u;
+        const bool defined = ((eng->is_defined_bits[id >> 6] >> (id & 63u)) & 1u) != 0u && wf_mac_hash_of(eng, id, &dh);
+        env = wf_dm_mix(env, ((uint64_t)id << 1) + (defined ? 1u : 0u));
+        env = wf_dm_mix(env, defined ? dh : 0u);
+    }
+    dm->own_n = 0u;
+    dm->building = 0u;
+    if (env != 0u && usable)
+    {
+        uint32_t slot = (uint32_t)((env ^ ((uint64_t)vidx * UINT64_C(0xbf58476d1ce4e5b9))) >> 40) & (BUSTER_WF_DM_EDGE_HT - 1u);
+        uint32_t e = dm->edge_ht[slot];
+        while (e != 0u && (dm->edges[e - 1u].env != env || dm->edges[e - 1u].vidx != vidx))
+        {
+            slot = (slot + 1u) & (BUSTER_WF_DM_EDGE_HT - 1u);
+            e = dm->edge_ht[slot];
+        }
+        if (e == 0u && dm->edge_count + 1u < BUSTER_WF_DM_MAX_EDGES)
+        {
+            dm->edges[dm->edge_count] = (WfDmEdge){ .env = env, .vidx = vidx, .state = 1u };
+            dm->edge_count += 1u;
+            dm->edge_ht[slot] = (uint16_t)dm->edge_count;
+        }
+        else if (e != 0u && dm->edges[e - 1u].state == 1u)
+        {
+            dm->building = e;
+        }
+        else if (e != 0u && dm->edges[e - 1u].state == 2u)
+        {
+            result = e;
+        }
+    }
+    dm->env = wf_dm_mix(env, (uint64_t)vidx + (UINT64_C(1) << 40));
+    return result;
+}
+
+// Word w of the temporary sets, cleared at its first use.
+static inline uint32_t wf_dm_tmp_word(WfDemand* dm, uint32_t w, uint32_t n)
+{
+    if (dm->tmp_mark[w] != dm->tmp_no)
+    {
+        dm->tmp_mark[w] = dm->tmp_no;
+        dm->tmp_a[w] = 0u;
+        dm->tmp_b[w] = 0u;
+        dm->tmp_words[n] = w;
+        n += 1u;
+    }
+    return n;
+}
+
+// Of the names that several segments define, which definition the edge's segments leave.
+BUSTER_WF_WARM_FE
+static void wf_dm_edge_shares_cold(WfDemand* dm, WfDmEdge* e)
+{
+    WfDmSeg* const macs = &dm->segs[e->macs];
+    const uint32_t* const path = dm->paths + e->path + e->op_n;
+    macs->shared = 0u;
+    dm->mark += 1u;
+    for (uint32_t i = e->path_n; i > 0u;)
+    {
+        i -= 1u;
+        for (uint32_t h = dm->segs[path[i]].shared; h != 0u && dm->share_count + 1u < BUSTER_WF_DM_MAX_SHARES; h = dm->shares[h].next)
+        {
+            const uint32_t id = dm->shares[h].id;
+            if (dm->in_item[id] != dm->mark)
+            {
+                dm->in_item[id] = dm->mark;
+                wf_dm_share_cold(dm, e->macs, id, dm->shares[h].eff);
+            }
+        }
+    }
+    e->share_gen = dm->share_gen;
+}
+
+// The walk that building asked for took the segments in walk, all of them waiting: keeps it.
+BUSTER_WF_WARM_FE
+static void wf_dm_edge_keep_cold(WfEngine* eng)
+{
+    WfDemand* const dm = eng->dm;
+    WfDmEdge* const e = &dm->edges[dm->building - 1u];
+    dm->building = 0u;
+    e->state = 3u;
+    if (dm->walk_n <= BUSTER_WF_DM_MAX_PATH && dm->seg_count + 1u < BUSTER_WF_DM_MAX_SEGS && dm->path_count + 2u * dm->walk_n <= BUSTER_WF_DM_MAX_PATHS &&
+        dm->word_count + 8192u <= BUSTER_WF_DM_MAX_WORDS && dm->condfx_count + 1u < BUSTER_WF_DM_MAX_CONDFX)
+    {
+        WfDmSeg macs = { .var = UINT32_MAX, .word = dm->word_count, .macs_lazy = true };
+        WfDmCondFx fx;
+        memset(&fx, 0, sizeof(fx));
+        // The names that are macros after it, and those that are not.
+        uint32_t n = 0u;
+        dm->tmp_no += 1u;
+        for (uint32_t i = 0u; i < dm->walk_n; i += 1u)
+        {
+            const WfDmSeg* const sg = &dm->segs[dm->walk[i]];
+            const WfBakedBit* const w = dm->words + sg->word;
+            for (uint32_t j = 0u; j < (uint32_t)sg->word_n + sg->undef_n && n < 4000u; j += 1u)
+            {
+                n = wf_dm_tmp_word(dm, w[j].w, n);
+                uint64_t* const on = j < sg->word_n ? &dm->tmp_a[w[j].w] : &dm->tmp_b[w[j].w];
+                uint64_t* const off = j < sg->word_n ? &dm->tmp_b[w[j].w] : &dm->tmp_a[w[j].w];
+                *on |= w[j].m;
+                *off &= ~w[j].m;
+            }
+            if (sg->condfx != 0u)
+            {
+                const WfDmCondFx* const f = &dm->condfx[sg->condfx];
+                for (uint32_t q = 0u; q < 4u; q += 1u)
+                {
+                    fx.need[q] |= f->need[q];
+                    fx.have[q] |= f->have[q];
+                }
+                fx.lost = fx.lost || f->lost;
+            }
+            e->path_n += 1u;
+        }
+        for (uint32_t pass = 0u; pass < 2u; pass += 1u)
+        {
+            for (uint32_t i = 0u; i < n; i += 1u)
+            {
+                const uint32_t w = dm->tmp_words[i];
+                const uint64_t m = pass == 0u ? dm->tmp_a[w] : dm->tmp_b[w];
+                if (m != 0u)
+                {
+                    dm->words[dm->word_count] = (WfBakedBit){ .m = m, .w = w };
+                    dm->word_count += 1u;
+                    macs.word_n += pass == 0u ? 1u : 0u;
+                    macs.undef_n += pass == 0u ? 0u : 1u;
+                    macs.mac_n += pass == 0u ? (uint32_t)__builtin_popcountll(m) : 0u;
+                    macs.top = pass == 0u && w >= macs.top ? w + 1u : macs.top;
+                }
+            }
+        }
+        // The typedef names that it needs from before it, and those that it declares.
+        n = 0u;
+        dm->tmp_no += 1u;
+        e->path = dm->path_count;
+        for (uint32_t i = 0u; i < dm->walk_n; i += 1u)
+        {
+            const WfDmSeg* const sg = &dm->segs[dm->walk[i]];
+            if (sg->tok_n != 0u)
+            {
+                const WfBakedBit* const b = dm->words + sg->base;
+                for (uint32_t j = 0u; j < (uint32_t)sg->base_n + sg->tdef_n && n < 4000u; j += 1u)
+                {
+                    n = wf_dm_tmp_word(dm, b[j].w, n);
+                    dm->tmp_a[b[j].w] |= j < sg->base_n ? b[j].m & ~dm->tmp_b[b[j].w] : 0u;
+                    dm->tmp_b[b[j].w] |= j < sg->base_n ? 0u : b[j].m;
+                }
+                dm->paths[dm->path_count] = dm->walk[i];
+                dm->path_count += 1u;
+                e->op_n += 1u;
+                e->item_n += sg->item_n;
+            }
+        }
+        macs.base = dm->word_count;
+        for (uint32_t pass = 0u; pass < 2u; pass += 1u)
+        {
+            for (uint32_t i = 0u; i < n; i += 1u)
+            {
+                const uint32_t w = dm->tmp_words[i];
+                const uint64_t m = pass == 0u ? dm->tmp_a[w] : dm->tmp_b[w];
+                if (m != 0u)
+                {
+                    dm->words[dm->word_count] = (WfBakedBit){ .m = m, .w = w };
+                    dm->word_count += 1u;
+                    macs.base_n += pass == 0u ? 1u : 0u;
+                    macs.tdef_n += pass == 0u ? 0u : 1u;
+                }
+            }
+        }
+        memcpy(dm->paths + dm->path_count, dm->walk, (size_t)dm->walk_n * sizeof(uint32_t));
+        dm->path_count += dm->walk_n;
+        dm->condfx[dm->condfx_count] = fx;
+        macs.condfx = dm->condfx_count;
+        dm->condfx_count += 1u;
+        e->macs = dm->seg_count;
+        dm->segs[dm->seg_count] = macs;
+        dm->seg_count += 1u;
+        wf_dm_edge_shares_cold(dm, e);
+        e->quiet = dm->cond_quiet;
+        e->state = 2u;
+        dm->stat_edges += 1u;
+    }
+}
+
+// Takes edge e at fill. False, with nothing done, when some segment of it can't wait here.
+BUSTER_WF_WARM_FE
+static bool wf_dm_edge_take_cold(WfEngine* eng, WfDmEdge* e, uint32_t fill)
+{
+    WfDemand* const dm = eng->dm;
+    const WfDmSeg* const macs = &dm->segs[e->macs];
+    const uint32_t* const ops = dm->paths + e->path;
+    const WfBakedBit* const base = dm->words + macs->base;
+    uint64_t missing = 0u;
+    for (uint32_t i = 0u; i < macs->base_n; i += 1u)
+    {
+        missing |= base[i].m & ~dm->known[base[i].w];
+    }
+    bool ok = missing == 0u && !dm->filled && !eng->pp_deferred_macro && eng->pp_spill_head == eng->pp_spill_tail &&
+              dm->act_count + e->op_n <= BUSTER_WF_DM_MAX_ACTS && dm->unit_items + e->item_n <= BUSTER_WF_DM_UNIT_ITEMS &&
+              (e->op_n == 0u || wf_dm_at_file_scope(eng, dm, fill));
+    const uint32_t unit = dm->unit;
+    for (uint32_t i = 0u; i < e->op_n; i += 1u)
+    {
+        ok = ok && dm->segs[ops[i]].unit != unit;
+    }
+    if (ok)
+    {
+        uint32_t a = dm->act_count;
+        uint32_t first = dm->unit_items;
+        for (uint32_t i = 0u; i < e->op_n; i += 1u)
+        {
+            WfDmSeg* const sg = &dm->segs[ops[i]];
+            sg->unit = unit;
+            sg->act = a;
+            dm->acts[a] = (WfDmAct){ .seg = ops[i], .pos = fill, .first = first, .i64_base = UINT32_MAX, .f64_base = UINT32_MAX };
+            a += 1u;
+            first += sg->item_n;
+        }
+        dm->act_count = a;
+        dm->unit_items = first;
+        dm->stat_lazy += e->op_n;
+        for (uint32_t i = macs->base_n; i < (uint32_t)macs->base_n + macs->tdef_n; i += 1u)
+        {
+            dm->known[base[i].w] |= base[i].m;
+            dm->known_top = base[i].w >= dm->known_top ? base[i].w + 1u : dm->known_top;
+        }
+        if (BUSTER_UNLIKELY(e->share_gen != dm->share_gen))
+        {
+            wf_dm_edge_shares_cold(dm, e);
+        }
+        wf_dm_apply_macs_cold(eng, macs);
+        dm->cond_quiet = e->quiet;
+        eng->tile->saw_float = eng->tile->saw_float || e->saw_float;
+        dm->stat_edge_hits += 1u;
+    }
+    return ok;
 }
 
 // The place of an item in the unit's order, or UINT32_MAX when its segment is not active.
