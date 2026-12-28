@@ -239,10 +239,16 @@ follow up on a claim, before a long 9700X sweep, and before you queue:
 
 ```sh
 clang -std=c17 -O2 -Wall -Wextra -Werror -o build/queue-conflicts src/buster/tools/ci/queue-conflicts.c
+build/queue-conflicts --local       # committed HEAD against origin's main and the visible queue before opening a PR
 build/queue-conflicts PR            # --quiet PR prints only a conflict, once for each head and queued change
 build/queue-conflicts --at MAIN HEAD PEER...   # offline: commits that this checkout has, the queued heads in order
 ```
 
+- **Before publication**, `--local` checks the committed tip of a full checkout.
+  It reads the remote refs and fetches into the temporary repository. It needs
+  no PR number, pushes nothing and ignores uncommitted changes. A shallow or
+  partial checkout can give an unknown result. Once queued, use the PR number
+  so the check can stop at your own candidate.
 - **Its answer** names each queued change ahead of yours that conflicts, its
   place, the paths, and which comparisons of your head the resolved source may
   need again. A conflict with `main` hides the others. Exit status: 0 none, 1 a
@@ -258,6 +264,29 @@ build/queue-conflicts --at MAIN HEAD PEER...   # offline: commits that this chec
 - **It is advice.** It takes nothing out of the queue and changes no branch. A
   clean answer doesn't replace the queue's candidate, and a conflict can go away
   when the change ahead fails.
+
+### Would a refresh change what lands?
+
+For an open PR against `main`, compare its published head and your proposed
+commit against the same fetched base. Use the actual PR number in place of
+`123`. The two commits must be available locally.
+
+```sh
+git fetch origin main
+git fetch origin refs/pull/123/head
+build/queue-conflicts --compare origin/main FETCH_HEAD HEAD
+```
+
+The tool resolves the three commits, prints their IDs and merges each head
+into the base in its temporary repository. Exit 0 means the two clean merges
+give the same Git tree, including file names, modes and contents. Exit 4 means
+the trees differ, 1 means a conflict, 2 means bad arguments and 3 means the
+answer is unknown. A shallow checkout can lack the required history.
+
+This compares committed content only. It cannot see uncommitted changes,
+queued peers, required history or reviews. Recheck if the refs move. A matching
+tree helps avoid a [refresh-only push](agent-sessions.md#pr-updates).
+It gives no credit for another revision's CI or measurements.
 
 ## The inventory
 

@@ -257,6 +257,9 @@ failure statuses, depfiles through the manifest and the GNU Make `$(file >>manif
 
 ## Build commands (Zen 5 / `benchpress`)
 
+For [local fixture work](build.md#a-quick-wavefront-edit), `./build.sh --target wf-edit`
+builds the driver and runner incrementally at `-O0`. Use the optimized commands below for qualification.
+
 ```sh
 mapfile -d '' -t zen5 < <(BUSTER_HOST_ARCH=znver5 ./build.sh print-host-flags)
 clang -g "${zen5[@]}" -O3 -fno-strict-aliasing -fsigned-char -ffp-contract=off -Wall -Wextra -Werror -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie -Isrc src/tests/compiler/driver.c -o build/buster-wf -no-pie -lm
@@ -361,10 +364,15 @@ the linker and the order apart.
   ```sh
   clang -O2 src/buster/tools/ci/fetch-pinned.c -o build/fetch-pinned && build/fetch-pinned wavefront /tmp/wf-inputs
   ./build/wf_gates --arch vector --inputs /tmp/wf-inputs
-  ./build/wf_gates --except opt,san --arch vector --inputs /tmp/wf-inputs     # CI's w1
-  ./build/wf_gates --only build,opt,san --arch vector --inputs /tmp/wf-inputs # CI's w2
+  ./build/wf_gates --except opt,san,calls --arch vector --inputs /tmp/wf-inputs     # CI's w1
+  ./build/wf_gates --only build,opt,san,calls --arch vector --inputs /tmp/wf-inputs # CI's w2
   ./build/wf_gates --only msan,equiv --arch vector --inputs /tmp/wf-inputs
   ./build/wf_gates --only tsan,csmith,number,gen --arch vector --inputs /tmp/wf-inputs
+  ```
+  CI splits the same default gates differently on AVX2. Both items use the same inputs.
+  ```sh
+  ./build/wf_gates --except opt,san,cxx --arch v3 --linker clang --inputs /tmp/wf-inputs     # CI's v3-1
+  ./build/wf_gates --only build,opt,san,cxx --arch v3 --linker clang --inputs /tmp/wf-inputs # CI's v3-2
   ```
   The default (`all`) runs the fifteen gates; `--only msan`, `--only tsan` (#5467), `--only csmith`
   ([the optimizer guide](wavefront-optimizer.md#differential-runs-wf_opt_diff-5524)), `--only equiv`

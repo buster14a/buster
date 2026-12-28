@@ -1204,6 +1204,26 @@ static bool wfs_test_limits(void)
     return ok && !wfs_pair_clear(&config, wfs_labels, 4, samples, 15);
 }
 
+// Every tail length on both sides of a block boundary, including the empty file. Files and
+// descriptor lists use all 64 digits before the corpus ID takes its prefix.
+static bool wfs_test_corpus_hash(void)
+{
+    uint8_t data[257];
+    bool ok = true;
+    for (size_t i = 0u; i < sizeof(data); i += 1u)
+    {
+        data[i] = (uint8_t)(i * 37u);
+    }
+    for (size_t n = 0u; ok && n < sizeof(data); n += 1u)
+    {
+        char expected[65], actual[65];
+        wf_sha256_hex(data + 1u, n, expected);
+        wf_corpora_sha256(data + 1u, n, actual);
+        ok = memcmp(actual, expected, sizeof(actual)) == 0;
+    }
+    return ok;
+}
+
 static int wfb_self_test_sweep(void)
 {
     static const struct
@@ -1357,6 +1377,11 @@ static int wfb_self_test_sweep(void)
         {
             fprintf(stderr, "wf_bench --self-test FAIL: --sweep per-revision buster-opt flags (%s)\n", flag_cases[i].name);
         }
+    }
+    if (!wfs_test_corpus_hash())
+    {
+        fputs("wf_bench --self-test FAIL: corpus SHA-256 differs from the object record's\n", stderr);
+        ok = false;
     }
     if (ok && !wfs_test_queue(work))
     {
