@@ -1808,7 +1808,7 @@ struct ExecutableFrameRun
 
 // What a lane's share of the .eh_frame atoms has for the others, which read it after a sync: the CIEs of the share that
 // are first of their like in it, in link order; how many CIEs its atoms of several have, each of which can split its
-// atom; and whether its range of the symbols has an .eh_frame section's own symbol.
+// atom; its atoms' bytes with every CIE; and whether its range of the symbols has an .eh_frame section's own symbol.
 typedef struct ExecutableFrameShare ExecutableFrameShare;
 struct ExecutableFrameShare
 {
@@ -1816,6 +1816,7 @@ struct ExecutableFrameShare
     uint32_t distinct_count;
     uint32_t atom_count;
     uint32_t splits;
+    uint64_t bytes;
     bool section_symbols;
 };
 
@@ -5698,9 +5699,10 @@ struct ExecutableFrames
 //     a position-independent output one with an ABS64, which the loader relocates at the atom's address.
 //   - After the count's sync each lane interns the distinct CIEs of the lanes up to its own, in their order, which gives
 //     the first of each kind the same id in every lane; and so knows which of its own go, and its atoms' bytes and pieces,
-//     which are .eh_frame's counts for the layout (executable_pool_frames). The count and the placement of the other
-//     atoms leave .eh_frame's out: the shares are in id order, as .eh_frame's atoms are, so a lane's start after the
-//     lanes' before it.
+//     which are .eh_frame's counts for the layout (executable_pool_frames). No other lane reads those before the next
+//     sync: executable_reduce_got, which follows without one, has the shares' bytes instead (#6628). The count and the
+//     placement of the other atoms leave .eh_frame's out: the shares are in id order, as .eh_frame's atoms are, so a
+//     lane's start after the lanes' before it.
 //   - An atom that loses a CIE is placed as runs of whole records (ExecutableFrameRun, executable_place_frames), each with
 //     the address the atom would have if all of it were there: its fields' addresses, and its FDEs' in .eh_frame_hdr, are
 //     then the atom's rule as anywhere else. .eh_frame_hdr has as many entries as without pooling.
@@ -5877,14 +5879,17 @@ static bool executable_share_cies(const Link* link, ExecutableFrames* frames, Ex
         cie->first = set.count != before;
     }
     uint32_t splits = 0;
+    uint64_t bytes = 0;
     for (uint32_t f = 0; room && f < frames->count; f += 1)
     {
         splits += frames->cie_counts[f] > 1 ? frames->cie_counts[f] : 0;
+        bytes += link->atoms.size[frames->atoms[f]];
     }
     share->distinct = set.known;
     share->distinct_count = room ? set.count : 0;
     share->atom_count = frames->count;
     share->splits = splits;
+    share->bytes = bytes;
     return room;
 }
 
@@ -6647,16 +6652,26 @@ static uint64_t executable_unrelaxed(const Link* link, const ExecutableShared* s
 static void executable_reduce_got(const Link* link, ExecutableShared* shared, uint32_t lane, uint32_t lanes)
 {
     const Range64 words = lane_range(shared->words_per_lane);
+    // Every lane computes the same answer from what no lane writes after the count phase's sync: each keeps its own,
+    // rather than all of them writing one shared flag at once. In a link that pools its CIEs .eh_frame's counts aren't
+    // that, since each lane may still be writing its own (executable_pool_frames): its atoms' bytes with every CIE, which
+    // the shares have had since that sync, stand for them, at most more than the output will have.
+    const ExecutableFramePool* pool = shared->frame_pool;
+    const uint32_t frames = executable_bucket(BUSTER_LINK_CLASS_EH_FRAME, 0);
     uint64_t total = 0;
     for (uint32_t other = 0; other < lanes; other += 1)
     {
-        for (uint32_t bucket = 0; bucket < BUSTER_EXECUTABLE_BUCKETS; bucket += 1)
+        const uint64_t* bytes = shared->counts[other].bytes;
+        for (uint32_t bucket = 0; bucket < frames; bucket += 1)
         {
-            total += shared->counts[other].bytes[bucket];
+            total += bytes[bucket];
         }
+        for (uint32_t bucket = frames + 1; bucket < BUSTER_EXECUTABLE_BUCKETS; bucket += 1)
+        {
+            total += bytes[bucket];
+        }
+        total += pool != 0 ? pool->shares[other].bytes : bytes[frames];
     }
-    // Every lane computes the same answer from the counts, which no lane writes after the count phase's sync: each keeps
-    // its own, rather than all of them writing one shared flag at once.
     const bool far_possible = total > BUSTER_EXECUTABLE_MAX_ADDRESS - BUSTER_EXECUTABLE_BASE - BUSTER_EXECUTABLE_FAR_SLACK;
     const bool dynamic = shared->dynamic_bits != 0;
     const bool stubbed = dynamic || shared->runtime;
