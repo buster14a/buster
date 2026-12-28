@@ -4337,6 +4337,8 @@ static bool wf_gate_sqlite(const WfGateCfg* cfg)
 // ---------------------------------------------------------------------------
 // Gate 6: Lua 5.4.8 (33u batch==single, 3 link orders x 5 scripts byte-equal)
 // ---------------------------------------------------------------------------
+#define BUSTER_WF_LUA_CELLS 6u
+
 static bool wf_gate_lua(const WfGateCfg* cfg)
 {
     bool result;
@@ -4368,7 +4370,8 @@ static bool wf_gate_lua(const WfGateCfg* cfg)
         closedir(d);
         qsort(files, cnt, sizeof(char*), wf_cmp_strptr);
 
-        char d_wf_b[PATH_MAX], d_wf_s[PATH_MAX], d_c0[PATH_MAX], log[PATH_MAX];
+        char d_wf_b[PATH_MAX], d_wf_s[PATH_MAX], d_cc_b[PATH_MAX], d_c0[PATH_MAX], log[PATH_MAX];
+        snprintf(d_cc_b, sizeof(d_cc_b), "%s/lua_cc_b", cfg->tmp_dir);
         snprintf(d_wf_b, sizeof(d_wf_b), "%s/lua_wf_b", cfg->tmp_dir);
         snprintf(d_wf_s, sizeof(d_wf_s), "%s/lua_wf_s", cfg->tmp_dir);
         snprintf(d_c0, sizeof(d_c0), "%s/lua_c0", cfg->tmp_dir);
@@ -4376,12 +4379,14 @@ static bool wf_gate_lua(const WfGateCfg* cfg)
         wf_mkdir_p(d_wf_b);
         wf_mkdir_p(d_wf_s);
         wf_mkdir_p(d_c0);
+        wf_mkdir_p(d_cc_b);
 
-        // Batch compile Lua 33u
+        // Batch compile Lua 33u, by buster-wf and by buster-cc
+        for (uint32_t b = 0u; b < 2u && !done; b += 1u)
         {
             char* argv[160];
             uint32_t k = 0u;
-            argv[k++] = (char*)cfg->wf_bin;
+            argv[k++] = (char*)(b == 0u ? cfg->wf_bin : cfg->wf_cc_bin);
             argv[k++] = "-w";
             argv[k++] = "-std=gnu99";
             argv[k++] = "-DLUA_COMPAT_5_3";
@@ -4392,9 +4397,9 @@ static bool wf_gate_lua(const WfGateCfg* cfg)
                 argv[k++] = files[i];
             }
             argv[k] = NULL;
-            if (wf_run_proc(argv, d_wf_b, NULL, log, log, NULL, 0u, 60u) != 0)
+            if (wf_run_proc(argv, b == 0u ? d_wf_b : d_cc_b, NULL, log, log, NULL, 0u, 60u) != 0)
             {
-                fprintf(stderr, "[lua] FAIL: batch compile failed\n");
+                fprintf(stderr, "[lua] FAIL: %s batch compile failed\n", b == 0u ? "buster-wf" : "buster-cc");
                 for (uint32_t i = 0u; i < cnt; i += 1u)
                 {
                     free(files[i]);
@@ -4415,7 +4420,8 @@ static bool wf_gate_lua(const WfGateCfg* cfg)
                 snprintf(oname, sizeof(oname), "%.*s.o", (int)blen, base);
                 obj_names[i] = strdup(oname);
 
-                char os[PATH_MAX], ob[PATH_MAX], oc[PATH_MAX];
+                char os[PATH_MAX], ob[PATH_MAX], ocb[PATH_MAX], oc[PATH_MAX];
+                snprintf(ocb, sizeof(ocb), "%s/%s", d_cc_b, oname);
                 snprintf(os, sizeof(os), "%s/%s", d_wf_s, oname);
                 snprintf(ob, sizeof(ob), "%s/%s", d_wf_b, oname);
                 snprintf(oc, sizeof(oc), "%s/%s", d_c0, oname);
@@ -4423,9 +4429,10 @@ static bool wf_gate_lua(const WfGateCfg* cfg)
                 char* av_c[] = { (char*)cfg->clang_bin, "-O0", "-w", "-std=gnu99", "-DLUA_COMPAT_5_3", "-DLUA_USE_LINUX", "-c", files[i], "-o", oc, NULL };
                 if (wf_run_proc(av_s, d_wf_s, NULL, log, log, NULL, 0u, 30u) != 0 ||
                     !wf_files_equal(os, ob) ||
+                    !wf_files_equal(os, ocb) ||
                     wf_run_proc(av_c, d_c0, NULL, log, log, NULL, 0u, 30u) != 0)
                 {
-                    fprintf(stderr, "[lua] FAIL: unit %s compile or batch==single failed\n", oname);
+                    fprintf(stderr, "[lua] FAIL: unit %s compile, or buster-wf's or buster-cc's batch==buster-cc single, failed\n", oname);
                     for (uint32_t j = 0u; j <= i; j += 1u)
                     {
                         free(obj_names[j]);
@@ -4459,38 +4466,44 @@ static bool wf_gate_lua(const WfGateCfg* cfg)
                     perm[2][j] = t;
                 }
 
-                char exe_c0[PATH_MAX], exe_wf[3][PATH_MAX];
-                snprintf(exe_c0, sizeof(exe_c0), "%s/lua_c0_exe", cfg->tmp_dir);
-                for (uint32_t p = 0u; p < 4u; p += 1u)
+                // Each link is a cell: whose objects (C clang -O0's, W the engine's), which linker (E an external one,
+                // B buster-ld) and which order (A alphabetical, R reverse, S shuffled). Two cells that differ in one of
+                // these name the cause of a failure (#5632). The first cell's output is the scripts' reference.
+                static const struct
                 {
-                    const bool is_c0 = (p == 3u);
-                    const uint32_t ord = is_c0 ? 0u : p;
+                    const char* name;
+                    bool clang_objects;
+                    bool external;
+                    uint32_t order;
+                } cells[BUSTER_WF_LUA_CELLS] = {
+                    { "C-E-A", true, true, 0u },
+                    { "W-E-A", false, true, 0u },
+                    { "W-B-R", false, false, 1u },
+                    { "W-B-S", false, false, 2u },
+                    { "C-B-A", true, false, 0u },
+                    { "W-B-A", false, false, 0u },
+                };
+                char exe[BUSTER_WF_LUA_CELLS][PATH_MAX];
+                for (uint32_t c = 0u; c < BUSTER_WF_LUA_CELLS; c += 1u)
+                {
                     char* argv[160];
                     char paths[128][PATH_MAX];
                     uint32_t k = 0u;
                     for (uint32_t i = 0u; i < cnt; i += 1u)
                     {
-                        snprintf(paths[i], sizeof(paths[i]), "%s/%s", is_c0 ? d_c0 : d_wf_b, obj_names[perm[ord][i]]);
+                        snprintf(paths[i], sizeof(paths[i]), "%s/%s", cells[c].clang_objects ? d_c0 : d_wf_b, obj_names[perm[cells[c].order][i]]);
                         argv[k++] = paths[i];
                     }
+                    snprintf(exe[c], sizeof(exe[c]), "%s/lua_%s", cfg->tmp_dir, cells[c].name);
                     argv[k++] = "-lm";
                     argv[k++] = "-ldl";
                     argv[k++] = "-o";
-                    if (is_c0)
-                    {
-                        argv[k++] = exe_c0;
-                    }
-                    else
-                    {
-                        snprintf(exe_wf[p], sizeof(exe_wf[p]), "%s/lua_wf_%u", cfg->tmp_dir, p);
-                        argv[k++] = exe_wf[p];
-                    }
+                    argv[k++] = exe[c];
                     argv[k] = NULL;
-                    // The clang -O0 reference and the first order link with clang -no-pie: an external linker keeps
-                    // taking the engine's objects, as buster-ld takes the other two orders.
-                    if (!wf_link(cfg, argv, is_c0 || p == 0u, cfg->tmp_dir, log, 60u))
+                    if (!wf_link(cfg, argv, cells[c].external, cfg->tmp_dir, log, 60u))
                     {
-                        fprintf(stderr, "[lua] FAIL: link failed (order %u)\n", p);
+                        fprintf(stderr, "[lua] FAIL: cell %s did not link\n", cells[c].name);
+                        wf_print_file_tail(log, 2048u);
                         for (uint32_t i = 0u; i < cnt; i += 1u)
                         {
                             free(obj_names[i]);
@@ -4517,23 +4530,32 @@ static bool wf_gate_lua(const WfGateCfg* cfg)
                             break;
                         }
                         snprintf(oc, sizeof(oc), "%s/lua_%s_c0.out", cfg->tmp_dir, scripts[s]);
-                        char* av_c[] = { exe_c0, sp, NULL };
-                        if (wf_run_proc(av_c, cfg->tmp_dir, "/dev/null", oc, log, NULL, 0u, 30u) != 0)
+                        for (uint32_t c = 0u; c < BUSTER_WF_LUA_CELLS && ok; c += 1u)
                         {
-                            fprintf(stderr, "[lua] FAIL: clang0 %s failed\n", scripts[s]);
-                            ok = false;
-                            break;
-                        }
-                        for (uint32_t p = 0u; p < 3u; p += 1u)
-                        {
-                            snprintf(ow, sizeof(ow), "%s/lua_%s_wf_%u.out", cfg->tmp_dir, scripts[s], p);
-                            char* av_w[] = { exe_wf[p], sp, NULL };
-                            if (wf_run_proc(av_w, cfg->tmp_dir, "/dev/null", ow, log, NULL, 0u, 30u) != 0 ||
-                                !wf_files_equal(oc, ow))
+                            char err[PATH_MAX];
+                            snprintf(err, sizeof(err), "%s/lua_%s_%s.err", cfg->tmp_dir, scripts[s], cells[c].name);
+                            snprintf(ow, sizeof(ow), "%s/lua_%s_%s.out", cfg->tmp_dir, scripts[s], cells[c].name);
+                            char* av[] = { exe[c], sp, NULL };
+                            const int rc = wf_run_proc(av, cfg->tmp_dir, "/dev/null", c == 0u ? oc : ow, err, NULL, 0u, 30u);
+                            struct stat st;
+                            const char* why = NULL;
+                            if (rc != 0)
                             {
-                                fprintf(stderr, "[lua] FAIL: %s mismatch on link order %u\n", scripts[s], p);
+                                why = "failed";
+                            }
+                            else if (stat(err, &st) != 0 || st.st_size != 0)
+                            {
+                                why = "wrote to stderr";
+                            }
+                            else if (c != 0u && !wf_files_equal(oc, ow))
+                            {
+                                why = "printed other than C-E-A";
+                            }
+                            if (why != NULL)
+                            {
+                                fprintf(stderr, "[lua] FAIL: cell %s, script %s.lua %s (exit %d):\n", cells[c].name, scripts[s], why, rc);
+                                wf_print_file_tail(err, 2048u);
                                 ok = false;
-                                break;
                             }
                         }
                     }
@@ -4545,7 +4567,7 @@ static bool wf_gate_lua(const WfGateCfg* cfg)
                     }
                     if (ok)
                     {
-                        printf("  [lua] %u units (batch==single) x 3 link orders x 5 scripts PASS byte-equal\n", cnt);
+                        printf("  [lua] %u units (buster-wf and buster-cc batch==single) x %u cells (C-E-A, W-E-A, W-B-R, W-B-S, C-B-A, W-B-A) x 5 scripts PASS byte-equal, no stderr\n", cnt, BUSTER_WF_LUA_CELLS);
                     }
                     result = ok;
                 }

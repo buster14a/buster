@@ -303,7 +303,7 @@ compiler/sqlite
   today    wf_gates sqlite
 
 compiler/lua
-  proves   Lua compiles, links in three orders, and its scripts give clang's results
+  proves   Lua compiles, links by either linker and in three orders, and its scripts give clang's results
   owner    runner
   needs    x86-64
   today    wf_gates lua
