@@ -4383,16 +4383,28 @@ static bool wf_gate_lua(const WfGateCfg* cfg)
 
         // A run with a kept --tmp must not pass on an earlier run's files: no object is there before its compile, so
         // a compiler that reports success and writes none fails the comparison.
-        for (uint32_t i = 0u; i < cnt; i += 1u)
+        for (uint32_t i = 0u; i < cnt && !done; i += 1u)
         {
             const char* const slash = strrchr(files[i], '/');
             const char* const base = slash != NULL ? slash + 1 : files[i];
             const char* const dirs[4] = { d_wf_b, d_wf_s, d_cc_b, d_c0 };
-            for (uint32_t d_i = 0u; d_i < 4u; d_i += 1u)
+            for (uint32_t d_i = 0u; d_i < 4u && !done; d_i += 1u)
             {
-                char object[PATH_MAX + 128];
-                snprintf(object, sizeof(object), "%s/%.*s.o", dirs[d_i], (int)strlen(base) - 2, base);
-                unlink(object);
+                char object[PATH_MAX];
+                const int length = snprintf(object, sizeof(object), "%s/%.*s.o", dirs[d_i], (int)strlen(base) - 2, base);
+                if (length < 0 || (size_t)length >= sizeof(object) || (unlink(object) != 0 && errno != ENOENT))
+                {
+                    fprintf(stderr, "[lua] FAIL: cannot remove %s before its compile\n", object);
+                    result = false;
+                    done = true;
+                }
+            }
+        }
+        if (done)
+        {
+            for (uint32_t i = 0u; i < cnt; i += 1u)
+            {
+                free(files[i]);
             }
         }
 
