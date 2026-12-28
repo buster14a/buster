@@ -4,9 +4,11 @@ This is a design. Ninja starts a shell and a compiler for every file. Here one B
 what is out of date, and compiles, archives and links on its own threads. [#6702](https://github.com/buster14a/buster/issues/6702)
 tracks the work.
 
-**Status.** Nothing is built yet. [Step 0](#step-0-the-experiment) measures first. The owner has accepted [what a lane may
-remember](#what-a-lane-may-remember) and [the guard and the locks](#children-their-guard-and-one-build-at-a-time).
-[What an interruption may cost](#what-an-interruption-may-cost) is still open, and steps 3 to 5 wait for it.
+**Status.** Nothing is built yet. [Step 0](#step-0-the-experiment) has been measured: one process is 13 times as fast as Ninja for
+musl, but 19% slower than eight processes with fixed shares. So the owner decides about steps 4 to 8. The owner has accepted
+[what a lane may remember](#what-a-lane-may-remember) and [the guard and the locks](#children-their-guard-and-one-build-at-a-time).
+The review of this document has cleared [what an interruption may cost](#what-an-interruption-may-cost). Steps 3 to 5 wait for the
+owner's decision on it.
 
 **What is measured and what is planned.** Times are the Ryzen 7 9700X's, from the records under [Evidence](#evidence). What
 Ninja does is read from the source of 1.13.2, and what CMake does from 3.25.3, 3.28.3 and 4.4.3. Each estimate says that it is
@@ -41,7 +43,8 @@ The owner's, of December 28, 2026:
 | [What a lane may remember](#what-a-lane-may-remember) | Accepted. There is no exception for new directories |
 | [The guard and the locks](#children-their-guard-and-one-build-at-a-time) | Accepted |
 | [Step 0](#step-0-the-experiment) | The candidate with depfiles and a new engine for each new directory decides. Other variants are only measured |
-| [Interruptions](#what-an-interruption-may-cost) | Open |
+| [Interruptions](#what-an-interruption-may-cost) | Not decided. The review of this document has cleared the design |
+| [Step 0's result](#the-result) | Not decided: one process is slower than eight, so steps 4 to 8 wait |
 
 ## One file, several names
 
@@ -134,8 +137,12 @@ the same tick of the file system's clock goes unnoticed, as in Ninja.
   header search takes it for "not there" (`wf_pp_ensure_dir_fd_cold`).
 - **Each lane has a stack of 64 MiB and a margin,** and its room for nesting comes from the limits that the process started
   with, by the standalone compiler's formula (`wf_stack_room_cold`).
-- **Files under a limit are read, not mapped,** because unmapping interrupts all cores. The limit is 64 KiB today, and step 0
-  looks for the new one.
+- **An engine's memory stays with its lane.** Threads share their memory, so the kernel interrupts every core that runs a lane
+  whenever it replaces or removes a page. A new engine therefore gets the old one's memory, with every page that was written
+  zeroed. An engine also writes to its tables before it reads them, because the kernel shows a page of zeroes at the first read
+  and replaces it at the first write. In [step 0](#the-result) the two halved the time.
+- **Files under a limit are read, not mapped,** because unmapping interrupts all cores. The limit is 64 KiB today. Step 0 found no
+  difference between 16 KiB, 64 KiB and never, but only one of its files is that large.
 - **One link at a time,** on one lane while other work goes on, on all lanes when nothing else runs. Several at once come in
   step 6. Archives have no such limit, since `buster-ar` is new and shares nothing.
 - **The umask is read once, before there are threads.** Today the linker sets it to 0 for a moment to read it, which is right
@@ -189,8 +196,8 @@ Nothing else is asked about the old build: a pending signal, for one, doesn't sh
 
 ## What an interruption may cost
 
-**This section is open.** The owner's reviews found ways to lose the evidence of an interruption, and [the answers
-below](#what-the-reviews-found) haven't been accepted yet.
+**This section isn't decided yet.** The reviews found ways to lose the evidence of an interruption. The last one has cleared [the
+answers below](#what-the-reviews-found) as a design. The owner decides whether steps 3 to 5 start.
 
 **The promise: the next build is right, or it stops with an error that names a file. It never takes something half written, or
 written by a survivor, for finished.**
@@ -349,7 +356,7 @@ last two come from the document's own first review.
 | **D** Commands | Only what we fully understand runs inside | Every shell feature outside the rules goes to the shell, with nothing run before. On random texts our words are `/bin/sh`'s. Two Buster commands in one line, `buster-ninja -t clean`, or a program of the same name in another file, are a process |
 | **E** Inside equals outside | Files, permissions, messages and exit statuses | Against `--spawn`, for every accepted option, each `-O` level, 1 to 8 lanes, random order and after failed units. Nesting that is just allowed and just refused, under several stack limits. A depfile that can be written but not read (mode 0200, as an ordinary user), that stays, has another name, is a link, or can't be made in its directory. Each limit under [what runs inside](#what-runs-inside). An archive whose member goes away |
 | **F** Children and descriptors | A child can't tell Buster from Ninja, but for its parent and that it dies with it. No descriptor is mistaken | A child prints its whole state under both. A program is linked and started 10,000 times while children start. A link on all lanes writes without the mapping, while each lane has other files open. With few descriptors a build fails or is right, never wrong |
-| **G** Interruptions, open | [The promise](#what-an-interruption-may-cost) | [Its table](#criterion-g-interruptions). The kills come at every write of every kind of file, logs, list and depfiles included |
+| **G** Interruptions, not decided | [The promise](#what-an-interruption-may-cost) | [Its table](#criterion-g-interruptions). The kills come at every write of every kind of file, logs, list and depfiles included |
 
 **A, B, E and G also run at random:** graphs with generators, fallback headers, links, changing options, failing units and kills.
 Every object and every dependency list has to equal a fresh process's. ASan and TSan run on all of it.
@@ -398,9 +405,43 @@ Measured on the 9700X with musl's 1,336 files:
 
 **The budget is 10 ms** for musl to `libc.a`: 1.0 to read the build, 0.5 to start threads, 6.4 to compile, 1.5 for the archive,
 0.6 for logs and the end. It leaves 1.1 ms of the 2.24, **which is an assumption.** It has no room for depfiles and fresh starts.
-There is no forecast of a factor. Edits and unity builds will gain little, because the compile itself decides.
+There is no forecast of a factor. Edits and unity builds will gain little, because the compile itself decides. **Step 0 has shown
+that this budget doesn't hold:** with depfiles, the compiles alone take 11.6 ms, and eight processes take 9.9.
 
 ### Step 0, the experiment
+
+#### The result
+
+Measured on December 28, 2026, in three holds of the 9700X
+([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/one-process-step0-6703-2026-12-28)):
+
+| Milliseconds, median, fresh tree | musl | Lua |
+| --- | ---: | ---: |
+| **1** Stock Ninja `-j8` with `buster-cc` | 151.6 | 10.8 |
+| **2** Ninja with the stub | 98.8 | 3.7 |
+| **3** Eight processes with fixed shares | 9.9 | 4.9 |
+| **4** The candidate, with every rule | 11.7 | 5.6 |
+| The candidate, from its start to the last object | 11.5 | 5.5 |
+| The candidate, from its start to its end | 11.6 | 5.5 |
+
+- **It isn't competitive as defined:** 19% slower than the processes for musl, 14% for Lua, and between 10% and 20% in every
+  single hold. It misses both budgets, which the eight processes miss as well.
+- **Against Ninja it's 13 times as fast** for musl and 1.9 times for Lua.
+- **In a rebuild it's level** with the processes for musl, 9.6 against 9.7 ms.
+- **The rule on new directories costs 1.8 ms.** Lanes start anew 48 times instead of 8. A fresh start that only forgets what
+  depends on files brings that down to 0.6 ms. It would have to pass criterion A first.
+- **The rest** is mostly the start of threads and engines, 1.8 ms until every lane has its first unit, and uneven ends, 0.8 ms.
+  Nobody has tried to shorten these.
+- **It's right:** the same objects in every run. Stock Ninja then finds nothing to do and lists the same dependencies.
+- **What isn't in its time:** reading `build.ninja`, the archive and the guard.
+
+The first version took 24 ms, since it unmapped the old engine for each new one and read tables before it wrote them. The point on
+[an engine's memory](#lanes-and-links) comes from that.
+
+For step 3: Ninja 1.13.2 stops reading `.ninja_deps` at a path that has two ids. A source can be another file's header, as musl's
+`malloc/calloc.c`, so both need one table.
+
+#### The plan
 
 All four compile the same files with the same options to the same objects, and write every depfile. 1, 2 and 4 also read and
 remove it and record it in Ninja's logs. They run in turn, for musl with its own output directories and for Lua, in a fresh tree
@@ -420,8 +461,9 @@ and in a rebuild:
   lane. The best one counts.
 - **Competitive:** it is no slower than 3.
 - **Within the budget:** at most 6.9 ms from the start of the process to its last object, and 7.5 ms to its end.
-- **It will probably miss 6.9 ms, for a known reason.** An engine's start takes about 0.17 ms, going by an empty file. With whole
-  directories a lane needs about 6 of them for musl, so 1 ms. With all lanes going through the list together it can be 43.
+- **Expected before the run: it misses 6.9 ms, for a known reason.** An engine's start takes about 0.17 ms, going by an empty
+  file. With whole directories a lane needs about 6 of them for musl, so 1 ms. With all lanes going through the list together
+  it can be 43.
 - **Measured next to it, without deciding:** a tree whose directories already exist, which shows what any exception could save. A
   fresh start that forgets only what depends on files. No depfiles. The mapping limit, small and huge pages, and musl with 40
   option sets.
@@ -433,11 +475,11 @@ and in a rebuild:
 
 | Step | Needs | Delivers | Done when |
 | --- | --- | --- | --- |
-| **0** Experiment ([#6703](https://github.com/buster14a/buster/issues/6703)) | | The four measurements | The owner has the numbers |
+| **0** Experiment ([#6703](https://github.com/buster14a/buster/issues/6703)) | | The four measurements | Done. [The result](#the-result) |
 | **1** One `buster` file ([#6704](https://github.com/buster14a/buster/issues/6704)) | [#6660](https://github.com/buster14a/buster/pull/6660), agreed with [#6269](https://github.com/buster14a/buster/issues/6269) | The start object, the names, the way out | The engines' code is the same by [`same-code`](commands/same-code.md), all timings stay within 1%, a message from each engine returns to its own compile |
 | **2** CMake's compiler ([#6705](https://github.com/buster14a/buster/issues/6705)) | 1 | `buster-cc` links, `buster-ar`, `buster.cmake` | CMake 3.25, 3.28 and 4.4.3 with stock Ninja configure, build and run a C project. Archives have `llvm-ar`'s bytes |
 | **3** The Ninja reader | 1, and the owner's OK for [interruptions](#what-an-interruption-may-cost) | Graph, logs, the guard, the locks, the `-t` tools. Every command is a process | **C**, and **F** and **G** for processes |
-| **4** Compiles inside | 0, 3 | `wf_engine_configure`, the lanes, the numbers | **A to G** for compiles, step 0's gate |
+| **4** Compiles inside | 3, and the owner's decision on [step 0's result](#the-result) | `wf_engine_configure`, the lanes, the numbers | **A to G** for compiles, step 0's gate |
 | **5** Archives and links inside | 2, 4 | One link at a time | **A to G**. `strace -f` shows no second process for a C project without commands of its own. The whole budget against the real baseline |
 | **6** Edits and many programs | 5 | Timings of no change, one file and one header. Several links at once if they pay | Never slower than Ninja. Links at once: the same files and messages as one by one, TSan |
 | **7** The optimizer inside | 4 | Its two globals, `wf_opt_cg` and `sink_ctx`, move into the lane | **B, E and G** for `-O1` and up |
@@ -478,6 +520,8 @@ and in a rebuild:
 
 ## Evidence
 
+- [Step 0](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/one-process-step0-6703-2026-12-28): the
+  four arms, the diagnostics and the candidate's source.
 - [The census of warm compiles](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-5249-5280-5281-warm-census-2026-12-17):
   Ninja with a stub, processes and warm engines on one and eight cores, and one-file edits.
 - [Eight workers](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-5268-eight-workers-2026-12-21):
