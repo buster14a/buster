@@ -438,9 +438,10 @@ static bool wf_opt_enc_work_init(WfOptEncWork* w, WfOptIrArena* arena, uint32_t 
     w->br_align_at = NULL;
     w->br_align_to = NULL;
     w->lanes = (uint8_t*)wf_opt_ir_arena_alloc(arena, batches * BUSTER_WF_ENC_LANE_BYTES, 64u);
-    uint32_t* const u32_buf = (uint32_t*)wf_opt_ir_arena_alloc(arena, (7u * n + batches) * sizeof(uint32_t), 64u);
+    uint32_t* const u32_buf = (uint32_t*)wf_opt_ir_arena_alloc(arena, (6u * n + batches) * sizeof(uint32_t), 64u);
+    uint8_t* const u8_buf = (uint8_t*)wf_opt_ir_arena_alloc(arena, n, 64u);
     uint64_t* const u64_buf = (uint64_t*)wf_opt_ir_arena_alloc(arena, 5u * b_stride * sizeof(uint64_t), 64u);
-    const bool ok = w->lanes != NULL && u32_buf != NULL && u64_buf != NULL;
+    const bool ok = w->lanes != NULL && u32_buf != NULL && u8_buf != NULL && u64_buf != NULL;
     if (ok)
     {
         w->op_off = u32_buf;
@@ -448,9 +449,9 @@ static bool wf_opt_enc_work_init(WfOptEncWork* w, WfOptIrArena* arena, uint32_t 
         w->br_dist = (int32_t*)(u32_buf + 2u * n);
         w->br_final = (int32_t*)(u32_buf + 3u * n);
         w->br_rank = u32_buf + 4u * n;
-        w->br_grow = u32_buf + 5u * n;
-        w->br_cum = u32_buf + 6u * n;
-        w->batch_br = u32_buf + 7u * n;
+        w->br_cum = u32_buf + 5u * n;
+        w->batch_br = u32_buf + 6u * n;
+        w->br_grow = u8_buf;
         w->batch_bm = u64_buf;
         w->batch_jm = u64_buf + b_stride;
         w->batch_rm = u64_buf + 2u * b_stride;
@@ -589,7 +590,6 @@ static __attribute__((noinline)) bool wf_opt_enc_lanes(const WfOptEncJob* job, W
     const __m512i b80 = _mm512_set1_epi8((char)0x80);
     const __m512i bc0 = _mm512_set1_epi8((char)0xC0);
 
-    WfOptPhysMop last[BUSTER_WF_ENC_BATCH] __attribute__((aligned(64)));
     uint32_t text = 0u;
     uint32_t nbr = 0u;
     uint32_t nrel = 0u;
@@ -600,34 +600,78 @@ static __attribute__((noinline)) bool wf_opt_enc_lanes(const WfOptEncJob* job, W
     op_off[0] = 0u;
     for (; b < n && bad == 0u; b += BUSTER_WF_ENC_BATCH)
     {
-        const WfOptPhysMop* src = job->ops + b;
+        const WfOptPhysMop* const src = job->ops + b;
         const uint32_t batch = b / BUSTER_WF_ENC_BATCH;
         uint8_t* const lane = w->lanes + (size_t)batch * BUSTER_WF_ENC_LANE_BYTES;
-        if (n - b < BUSTER_WF_ENC_BATCH)
-        {
-            // The rest of the batch is NOPs, which have no code.
-            memset(last, 0, sizeof(last));
-            memcpy(last, src, (size_t)(n - b) * sizeof(WfOptPhysMop));
-            src = last;
-        }
 
         __m512i col[8];
         __m512i disp[4];
         __m512i immv[4];
-        __m512i tail_prev = zero;
-        for (uint32_t k = 0u; k < 8u; k += 1u)
+        if (BUSTER_LIKELY(n - b >= BUSTER_WF_ENC_BATCH))
         {
-            const __m512i z0 = _mm512_loadu_si512((const void*)(src + 8u * k));
-            const __m512i z1 = _mm512_loadu_si512((const void*)(src + 8u * k + 4u));
-            const __m512i tail = _mm512_permutex2var_epi64(z0, odd64, z1);
-            col[k] = _mm512_permutex2var_epi8(z0, columns, z1);
-            _mm512_store_si512((void*)(lane + (size_t)(BUSTER_WF_ENC_LANE_COLUMNS + k) * 64u), tail);
-            if ((k & 1u) != 0u)
+            __m512i tail_prev = zero;
+            for (uint32_t k = 0u; k < 8u; k += 1u)
             {
-                disp[k / 2u] = _mm512_permutex2var_epi32(tail_prev, even32, tail);
-                immv[k / 2u] = _mm512_permutex2var_epi32(tail_prev, odd32, tail);
+                const __m512i z0 = _mm512_loadu_si512((const void*)(src + 8u * k));
+                const __m512i z1 = _mm512_loadu_si512((const void*)(src + 8u * k + 4u));
+                const __m512i tail = _mm512_permutex2var_epi64(z0, odd64, z1);
+                col[k] = _mm512_permutex2var_epi8(z0, columns, z1);
+                _mm512_store_si512((void*)(lane + (size_t)(BUSTER_WF_ENC_LANE_COLUMNS + k) * 64u), tail);
+                if ((k & 1u) != 0u)
+                {
+                    disp[k / 2u] = _mm512_permutex2var_epi32(tail_prev, even32, tail);
+                    immv[k / 2u] = _mm512_permutex2var_epi32(tail_prev, odd32, tail);
+                }
+                tail_prev = tail;
             }
-            tail_prev = tail;
+        }
+        else
+        {
+            // Zero-copy guard-page-safe tail load: full 4-op quads come straight from src, the 1..3 leftover ops
+            // load via branchless 16-byte loads into one ZMM, and unused trailing quads stay zero without touching memory.
+            const uint32_t left = n - b;
+            const uint32_t full4 = left >> 2;
+            const uint32_t rem4 = left & 3u;
+            __m512i z_part = zero;
+            if (rem4 != 0u)
+            {
+                const WfOptPhysMop* const p = src + (full4 << 2);
+                const __m128i v0 = _mm_loadu_si128((const __m128i*)(const void*)p);
+                const __m128i v1 = _mm_loadu_si128((const __m128i*)(const void*)(p + (rem4 > 1u ? 1u : 0u)));
+                const __m128i v2 = _mm_loadu_si128((const __m128i*)(const void*)(p + (rem4 > 2u ? 2u : 0u)));
+                z_part = _mm512_inserti32x4(_mm512_inserti32x4(_mm512_castsi128_si512(v0), v1, 1), v2, 2);
+                z_part = _mm512_maskz_mov_epi64((__mmask8)((UINT32_C(1) << (2u * rem4)) - 1u), z_part);
+            }
+            __m512i tail_prev = zero;
+            for (uint32_t k = 0u; k < 8u; k += 1u)
+            {
+                const uint32_t q0 = 2u * k;
+                if (q0 <= full4)
+                {
+                    const uint32_t q1 = q0 + 1u;
+                    const __m512i z0 = q0 < full4 ? _mm512_loadu_si512((const void*)(src + 8u * k)) : z_part;
+                    const __m512i z1 = q1 < full4 ? _mm512_loadu_si512((const void*)(src + 8u * k + 4u)) : (q1 == full4 ? z_part : zero);
+                    const __m512i tail = _mm512_permutex2var_epi64(z0, odd64, z1);
+                    col[k] = _mm512_permutex2var_epi8(z0, columns, z1);
+                    _mm512_store_si512((void*)(lane + (size_t)(BUSTER_WF_ENC_LANE_COLUMNS + k) * 64u), tail);
+                    if ((k & 1u) != 0u)
+                    {
+                        disp[k / 2u] = _mm512_permutex2var_epi32(tail_prev, even32, tail);
+                        immv[k / 2u] = _mm512_permutex2var_epi32(tail_prev, odd32, tail);
+                    }
+                    tail_prev = tail;
+                }
+                else
+                {
+                    col[k] = zero;
+                    if ((k & 1u) != 0u)
+                    {
+                        disp[k / 2u] = _mm512_permutex2var_epi32(tail_prev, even32, zero);
+                        immv[k / 2u] = _mm512_permutex2var_epi32(tail_prev, odd32, zero);
+                    }
+                    tail_prev = zero;
+                }
+            }
         }
         wf_opt_enc_transpose(col);
         const __mmask64 k_vi = _mm512_cmpge_epu8_mask(col[0], bc0);
@@ -1321,7 +1365,7 @@ static __attribute__((noinline)) void wf_opt_enc_vectors(const WfOptEncJob* job,
 static inline uint32_t wf_opt_enc_rank(const WfOptEncWork* w, uint32_t at)
 {
     const uint32_t batch = at / BUSTER_WF_ENC_BATCH;
-    const uint64_t before = w->batch_bm[batch] & ((UINT64_C(1) << (at % BUSTER_WF_ENC_BATCH)) - 1u);
+    const uint64_t before = _bzhi_u64(w->batch_bm[batch], at & (BUSTER_WF_ENC_BATCH - 1u));
     return w->batch_br[batch] + (uint32_t)__builtin_popcountll(before);
 }
 
@@ -1501,13 +1545,16 @@ static uint32_t wf_opt_enc_eval_aligns(const WfOptEncJob* job, WfOptEncWork* w, 
     return cum;
 }
 
-// Each branch's op, distance with every branch short, rank of its target and growth. Returns the first branch that
-// names no label, or UINT32_MAX.
-static __attribute__((noinline)) uint32_t wf_opt_enc_branches(const WfOptEncJob* job, WfOptEncWork* w)
+_Static_assert((WF_MOP2_JMP & 0x81u) == 0u && (WF_MOP2_JCC & 0x81u) == 1u && (WF_MACH_LEA_LABEL & 0x80u) != 0u,
+               "branch growth bit formula requires JMP even <128, JCC odd <128, LEA_LABEL >=128");
+
+// Cold aligned-job branch scan (align_count != 0): stores exact op indices in br_op for alignment-coupled relaxation.
+static __attribute__((noinline)) uint32_t wf_opt_enc_branches_aligned(const WfOptEncJob* job, WfOptEncWork* w)
 {
     const WfOptPhysMop* const restrict ops = job->ops;
     const uint32_t* const restrict label_op = job->label_op;
     const uint32_t* const restrict op_off = w->op_off;
+    uint8_t* const restrict br_grow = w->br_grow;
     const uint32_t label_count = job->label_count;
     const uint32_t n = job->op_count;
     uint32_t failed = UINT32_MAX;
@@ -1515,12 +1562,12 @@ static __attribute__((noinline)) uint32_t wf_opt_enc_branches(const WfOptEncJob*
     for (uint32_t b = 0u; b < n; b += BUSTER_WF_ENC_BATCH)
     {
         uint64_t left = w->batch_bm[b / BUSTER_WF_ENC_BATCH];
-        const uint64_t jcc = w->batch_jm[b / BUSTER_WF_ENC_BATCH];
         while (left != 0u)
         {
             const uint32_t bit = (uint32_t)__builtin_ctzll(left);
             const uint32_t at = b + bit;
-            const uint32_t label = (uint32_t)ops[at].disp;
+            const WfOptPhysMop* const m = &ops[at];
+            const uint32_t label = (uint32_t)m->disp;
             uint32_t to = label < label_count ? label_op[label] : UINT32_MAX;
             left &= left - 1u;
             if (BUSTER_UNLIKELY(to > n))
@@ -1528,10 +1575,52 @@ static __attribute__((noinline)) uint32_t wf_opt_enc_branches(const WfOptEncJob*
                 failed = failed == UINT32_MAX ? at : failed;
                 to = 0u;
             }
+            const uint8_t op_b = m->op;
             w->br_op[k] = at;
             w->br_dist[k] = (int32_t)(op_off[to] - op_off[at + 1u]);
             w->br_rank[k] = wf_opt_enc_rank(w, to);
-            w->br_grow[k] = ops[at].op == WF_MACH_LEA_LABEL ? 0u : 3u + (uint32_t)((jcc >> bit) & 1u);
+            br_grow[k] = (op_b & 0x80u) != 0u ? 0u : (uint8_t)(3u + (op_b & 1u));
+            k += 1u;
+        }
+    }
+    return failed;
+}
+
+// Each branch's precomputed lane tail byte offset, distance with every branch short, rank of its target and 1-byte growth.
+// Deriving growth from ops[at].op drops batch_jm/jcc from the inner loop (eliminating GPR spills), and storing lane tail byte
+// offsets in br_op eliminates per-branch imul $1088 in wf_opt_enc_pack. Returns the first invalid branch, or UINT32_MAX.
+static __attribute__((noinline)) uint32_t wf_opt_enc_branches(const WfOptEncJob* job, WfOptEncWork* w)
+{
+    const WfOptPhysMop* const restrict ops = job->ops;
+    const uint32_t* const restrict label_op = job->label_op;
+    const uint32_t* const restrict op_off = w->op_off;
+    uint8_t* const restrict br_grow = w->br_grow;
+    const uint32_t label_count = job->label_count;
+    const uint32_t n = job->op_count;
+    uint32_t failed = UINT32_MAX;
+    uint32_t k = 0u;
+    for (uint32_t b = 0u; b < n; b += BUSTER_WF_ENC_BATCH)
+    {
+        uint64_t left = w->batch_bm[b / BUSTER_WF_ENC_BATCH];
+        const uint32_t lane_off = (b << 4) + b + BUSTER_WF_ENC_LANE_COLUMNS * 64u;
+        while (left != 0u)
+        {
+            const uint32_t bit = (uint32_t)__builtin_ctzll(left);
+            const uint32_t at = b + bit;
+            const WfOptPhysMop* const m = &ops[at];
+            const uint32_t label = (uint32_t)m->disp;
+            uint32_t to = label < label_count ? label_op[label] : UINT32_MAX;
+            left &= left - 1u;
+            if (BUSTER_UNLIKELY(to > n))
+            {
+                failed = failed == UINT32_MAX ? at : failed;
+                to = 0u;
+            }
+            const uint8_t op_b = m->op;
+            w->br_op[k] = lane_off + bit * 8u;
+            w->br_dist[k] = (int32_t)(op_off[to] - op_off[at + 1u]);
+            w->br_rank[k] = wf_opt_enc_rank(w, to);
+            br_grow[k] = (op_b & 0x80u) != 0u ? 0u : (uint8_t)(3u + (op_b & 1u));
             k += 1u;
         }
     }
@@ -1577,16 +1666,13 @@ static __attribute__((noinline)) void wf_opt_enc_fill_br_aligns(const WfOptEncJo
     }
 }
 
-// Fast unaligned branch relaxation (job->align_count == 0): every branch starts short; one that doesn't reach becomes
-// long, which can push others out of reach, so repeat until none is left. A branch never goes back, so this terminates
-// with the fewest long branches. Leaves each branch's final distance in br_final, the long ones in br_long and their
-// prefix sum in br_cum.
-static __attribute__((noinline)) void wf_opt_enc_relax(WfOptEncWork* w, WfOptEncResult* res)
+// Cold large-function branch relaxation (nbr > 63): handles rare large functions out-of-line so wf_opt_enc_relax stays compact in L1I.
+static __attribute__((noinline)) void wf_opt_enc_relax_large_cold(WfOptEncWork* restrict w, WfOptEncResult* restrict res)
 {
     const uint32_t nbr = res->branch_count;
     const int32_t* const restrict br_dist = w->br_dist;
     const uint32_t* const restrict br_rank = w->br_rank;
-    const uint32_t* const restrict br_grow = w->br_grow;
+    const uint8_t* const restrict br_grow = w->br_grow;
     int32_t* const restrict br_final = w->br_final;
     uint32_t* const restrict br_cum = w->br_cum;
     uint16_t* const br_long = (uint16_t*)(void*)w->br_long;
@@ -1594,65 +1680,148 @@ static __attribute__((noinline)) void wf_opt_enc_relax(WfOptEncWork* w, WfOptEnc
     const __m512i v_255 = _mm512_set1_epi32(255);
     const __m512i zero = _mm512_setzero_si512();
     const __m512i last = _mm512_set1_epi32(15);
-    uint32_t changed = 0u;
+    uint32_t long_cnt = res->long_branches;
+    uint32_t rounds = 1u;
     uint32_t total = 0u;
+    uint32_t changed = 1u;
+    while (changed != 0u)
+    {
+        __m512i run = zero;
+        for (uint32_t k = 0u; k < nbr; k += 16u)
+        {
+            const __m512i grow = _mm512_maskz_mov_epi32((__mmask16)br_long[k / 16u], _mm512_cvtepu8_epi32(_mm_load_si128((const __m128i*)(const void*)(br_grow + k))));
+            const __m512i g1 = _mm512_add_epi32(grow, _mm512_alignr_epi32(grow, zero, 15));
+            const __m512i g2 = _mm512_add_epi32(g1, _mm512_alignr_epi32(g1, zero, 14));
+            const __m512i g4 = _mm512_add_epi32(g2, _mm512_alignr_epi32(g2, zero, 12));
+            const __m512i upto = _mm512_add_epi32(_mm512_add_epi32(g4, _mm512_alignr_epi32(g4, zero, 8)), run);
+            _mm512_store_si512((void*)(br_cum + k), _mm512_sub_epi32(upto, grow));
+            run = _mm512_permutexvar_epi32(last, upto);
+        }
+        total = (uint32_t)_mm_cvtsi128_si32(_mm512_castsi512_si128(run));
+        br_cum[nbr] = total;
+        changed = 0u;
+        for (uint32_t k = 0u; k < nbr; k += 16u)
+        {
+            const uint32_t left = nbr - k;
+            const __mmask16 live = (__mmask16)(left >= 16u ? 0xFFFFu : ((UINT32_C(1) << left) - 1u));
+            const __mmask16 is_long = (__mmask16)br_long[k / 16u];
+            const __m512i grow = _mm512_cvtepu8_epi32(_mm_load_si128((const __m128i*)(const void*)(br_grow + k)));
+            const __m512i before = _mm512_load_si512((const void*)(br_cum + k));
+            const __m512i end = _mm512_mask_add_epi32(before, is_long, before, grow);
+            const __m512i to = _mm512_mask_i32gather_epi32(zero, live, _mm512_load_si512((const void*)(br_rank + k)), (const void*)br_cum, 4);
+            const __m512i dist = _mm512_add_epi32(_mm512_load_si512((const void*)(br_dist + k)), _mm512_sub_epi32(to, end));
+            _mm512_store_si512((void*)(br_final + k), dist);
+            const __mmask16 can = _mm512_mask_test_epi32_mask((__mmask16)(live & ~is_long), grow, grow);
+            const __mmask16 far = _mm512_mask_cmpgt_epu32_mask(can, _mm512_add_epi32(dist, v_128), v_255);
+            br_long[k / 16u] = (uint16_t)(is_long | far);
+            changed |= (uint32_t)far;
+            long_cnt += (uint32_t)__builtin_popcount((uint32_t)far);
+        }
+        rounds += 1u;
+    }
+    res->long_branches = long_cnt;
+    res->relax_rounds = rounds;
+    res->bytes += total;
+}
+
+// Fast unaligned branch relaxation (job->align_count == 0): every branch starts short; one that doesn't reach becomes
+// long, which can push others out of reach, so repeat until none is left. A branch never goes back, so this terminates
+// with the fewest long branches. When all branches stay short, Round 1 skips br_final writes and pack reads br_dist directly.
+// When nbr <= 63 (over 90% of long-branch functions), br_cum[0..63] lives in 4 ZMMs for gather-free vpermi2d lookup.
+static __attribute__((noinline)) void wf_opt_enc_relax(WfOptEncWork* restrict w, WfOptEncResult* restrict res)
+{
+    const uint32_t nbr = res->branch_count;
+    const int32_t* const restrict br_dist = w->br_dist;
+    const uint32_t* const restrict br_rank = w->br_rank;
+    const uint8_t* const restrict br_grow = w->br_grow;
+    int32_t* const restrict br_final = w->br_final;
+    uint32_t* const restrict br_cum = w->br_cum;
+    uint16_t* const br_long = (uint16_t*)(void*)w->br_long;
+    const __m512i v_128 = _mm512_set1_epi32(128);
+    const __m512i v_255 = _mm512_set1_epi32(255);
+    const __m512i v_32 = _mm512_set1_epi32(32);
+    const __m512i zero = _mm512_setzero_si512();
+    const __m512i last = _mm512_set1_epi32(15);
+    uint32_t changed = 0u;
+    uint32_t long_cnt = 0u;
 
     if (nbr != 0u)
     {
         w->br_long[nbr / 64u] = 0u;
         w->br_long[nbr / 64u + 1u] = 0u;
-        // Gather-free, prefix-sum-free Round 1: every branch is short.
+        // Gather-free Round 1 without dead br_final stores (pack reads br_dist directly when long_branches == 0).
         for (uint32_t k = 0u; k < nbr; k += 16u)
         {
             const uint32_t left = nbr - k;
             const __mmask16 live = (__mmask16)(left >= 16u ? 0xFFFFu : ((UINT32_C(1) << left) - 1u));
-            const __m512i grow = _mm512_load_si512((const void*)(br_grow + k));
+            const __m512i grow = _mm512_cvtepu8_epi32(_mm_load_si128((const __m128i*)(const void*)(br_grow + k)));
             const __m512i dist = _mm512_load_si512((const void*)(br_dist + k));
-            _mm512_store_si512((void*)(br_final + k), dist);
             const __mmask16 can = _mm512_mask_test_epi32_mask(live, grow, grow);
             const __mmask16 far = _mm512_mask_cmpgt_epu32_mask(can, _mm512_add_epi32(dist, v_128), v_255);
             br_long[k / 16u] = (uint16_t)far;
             changed |= (uint32_t)far;
-            res->long_branches += (uint32_t)__builtin_popcount((uint32_t)far);
+            long_cnt += (uint32_t)__builtin_popcount((uint32_t)far);
         }
+        res->long_branches = long_cnt;
         res->relax_rounds = 1u;
-        while (changed != 0u)
+        if (changed != 0u)
         {
-            __m512i run = zero;
-            for (uint32_t k = 0u; k < nbr; k += 16u)
+            if (BUSTER_UNLIKELY(nbr > 63u))
             {
-                const __m512i grow = _mm512_maskz_load_epi32((__mmask16)br_long[k / 16u], (const void*)(br_grow + k));
-                const __m512i g1 = _mm512_add_epi32(grow, _mm512_alignr_epi32(grow, zero, 15));
-                const __m512i g2 = _mm512_add_epi32(g1, _mm512_alignr_epi32(g1, zero, 14));
-                const __m512i g4 = _mm512_add_epi32(g2, _mm512_alignr_epi32(g2, zero, 12));
-                const __m512i upto = _mm512_add_epi32(_mm512_add_epi32(g4, _mm512_alignr_epi32(g4, zero, 8)), run);
-                _mm512_store_si512((void*)(br_cum + k), _mm512_sub_epi32(upto, grow));
-                run = _mm512_permutexvar_epi32(last, upto);
+                wf_opt_enc_relax_large_cold(w, res);
             }
-            total = (uint32_t)_mm_cvtsi128_si32(_mm512_castsi512_si128(run));
-            br_cum[nbr] = total;
-            changed = 0u;
-            for (uint32_t k = 0u; k < nbr; k += 16u)
+            else
             {
-                const uint32_t left = nbr - k;
-                const __mmask16 live = (__mmask16)(left >= 16u ? 0xFFFFu : ((UINT32_C(1) << left) - 1u));
-                const __mmask16 is_long = (__mmask16)br_long[k / 16u];
-                const __m512i grow = _mm512_load_si512((const void*)(br_grow + k));
-                const __m512i before = _mm512_load_si512((const void*)(br_cum + k));
-                const __m512i end = _mm512_mask_add_epi32(before, is_long, before, grow);
-                const __m512i to = _mm512_mask_i32gather_epi32(zero, live, _mm512_load_si512((const void*)(br_rank + k)), (const void*)br_cum, 4);
-                const __m512i dist = _mm512_add_epi32(_mm512_load_si512((const void*)(br_dist + k)), _mm512_sub_epi32(to, end));
-                _mm512_store_si512((void*)(br_final + k), dist);
-                const __mmask16 can = _mm512_mask_test_epi32_mask((__mmask16)(live & ~is_long), grow, grow);
-                const __mmask16 far = _mm512_mask_cmpgt_epu32_mask(can, _mm512_add_epi32(dist, v_128), v_255);
-                br_long[k / 16u] = (uint16_t)(is_long | far);
-                changed |= (uint32_t)far;
-                res->long_branches += (uint32_t)__builtin_popcount((uint32_t)far);
+                uint32_t rounds = 1u;
+                uint32_t total = 0u;
+                while (changed != 0u)
+                {
+                    __m512i run = zero;
+                    for (uint32_t k = 0u; k < nbr; k += 16u)
+                    {
+                        const __m512i grow = _mm512_maskz_mov_epi32((__mmask16)br_long[k / 16u], _mm512_cvtepu8_epi32(_mm_load_si128((const __m128i*)(const void*)(br_grow + k))));
+                        const __m512i g1 = _mm512_add_epi32(grow, _mm512_alignr_epi32(grow, zero, 15));
+                        const __m512i g2 = _mm512_add_epi32(g1, _mm512_alignr_epi32(g1, zero, 14));
+                        const __m512i g4 = _mm512_add_epi32(g2, _mm512_alignr_epi32(g2, zero, 12));
+                        const __m512i upto = _mm512_add_epi32(_mm512_add_epi32(g4, _mm512_alignr_epi32(g4, zero, 8)), run);
+                        _mm512_store_si512((void*)(br_cum + k), _mm512_sub_epi32(upto, grow));
+                        run = _mm512_permutexvar_epi32(last, upto);
+                    }
+                    total = (uint32_t)_mm_cvtsi128_si32(_mm512_castsi512_si128(run));
+                    br_cum[nbr] = total;
+                    const __m512i c0 = _mm512_load_si512((const void*)(br_cum));
+                    const __m512i c1 = _mm512_load_si512((const void*)(br_cum + 16u));
+                    const __m512i c2 = _mm512_load_si512((const void*)(br_cum + 32u));
+                    const __m512i c3 = _mm512_load_si512((const void*)(br_cum + 48u));
+                    changed = 0u;
+                    for (uint32_t k = 0u; k < nbr; k += 16u)
+                    {
+                        const uint32_t left = nbr - k;
+                        const __mmask16 live = (__mmask16)(left >= 16u ? 0xFFFFu : ((UINT32_C(1) << left) - 1u));
+                        const __mmask16 is_long = (__mmask16)br_long[k / 16u];
+                        const __m512i grow = _mm512_cvtepu8_epi32(_mm_load_si128((const __m128i*)(const void*)(br_grow + k)));
+                        const __m512i before = _mm512_load_si512((const void*)(br_cum + k));
+                        const __m512i end = _mm512_mask_add_epi32(before, is_long, before, grow);
+                        const __m512i rk = _mm512_load_si512((const void*)(br_rank + k));
+                        const __m512i to = _mm512_mask_blend_epi32(_mm512_test_epi32_mask(rk, v_32),
+                                                                   _mm512_permutex2var_epi32(c0, rk, c1),
+                                                                   _mm512_permutex2var_epi32(c2, rk, c3));
+                        const __m512i dist = _mm512_add_epi32(_mm512_load_si512((const void*)(br_dist + k)), _mm512_sub_epi32(to, end));
+                        _mm512_store_si512((void*)(br_final + k), dist);
+                        const __mmask16 can = _mm512_mask_test_epi32_mask((__mmask16)(live & ~is_long), grow, grow);
+                        const __mmask16 far = _mm512_mask_cmpgt_epu32_mask(can, _mm512_add_epi32(dist, v_128), v_255);
+                        br_long[k / 16u] = (uint16_t)(is_long | far);
+                        changed |= (uint32_t)far;
+                        long_cnt += (uint32_t)__builtin_popcount((uint32_t)far);
+                    }
+                    rounds += 1u;
+                }
+                res->long_branches = long_cnt;
+                res->relax_rounds = rounds;
+                res->bytes += total;
             }
-            res->relax_rounds += 1u;
         }
     }
-    res->bytes += total;
 }
 
 // Coupled alignment + monotonic branch relaxation (job->align_count != 0). Conservative monotonic heuristic that always
@@ -1685,7 +1854,7 @@ static __attribute__((noinline)) void wf_opt_enc_relax_aligned(const WfOptEncJob
     {
         const int32_t* const restrict br_dist = w->br_dist;
         const uint32_t* const restrict br_rank = w->br_rank;
-        const uint32_t* const restrict br_grow = w->br_grow;
+        const uint8_t* const restrict br_grow = w->br_grow;
         int32_t* const restrict br_final = w->br_final;
         uint32_t* const restrict br_cum = w->br_cum;
         uint16_t* const br_long = (uint16_t*)(void*)w->br_long;
@@ -1735,7 +1904,7 @@ static __attribute__((noinline)) void wf_opt_enc_relax_aligned(const WfOptEncJob
                     {
                         const uint32_t left = nbr - k;
                         const __mmask16 live = (__mmask16)(left >= 16u ? 0xFFFFu : ((UINT32_C(1) << left) - 1u));
-                        const __m512i grow = _mm512_load_si512((const void*)(br_grow + k));
+                        const __m512i grow = _mm512_cvtepu8_epi32(_mm_load_si128((const __m128i*)(const void*)(br_grow + k)));
                         const __m512i dist = _mm512_load_si512((const void*)(br_dist + k));
                         _mm512_store_si512((void*)(br_final + k), dist);
                         const __mmask16 can = _mm512_mask_test_epi32_mask(live, grow, grow);
@@ -1755,7 +1924,7 @@ static __attribute__((noinline)) void wf_opt_enc_relax_aligned(const WfOptEncJob
                     {
                         const uint32_t left = nbr - k;
                         const __mmask16 live = (__mmask16)(left >= 16u ? 0xFFFFu : ((UINT32_C(1) << left) - 1u));
-                        const __m512i grow = _mm512_load_si512((const void*)(br_grow + k));
+                        const __m512i grow = _mm512_cvtepu8_epi32(_mm_load_si128((const __m128i*)(const void*)(br_grow + k)));
                         const __m512i a_at = _mm512_mask_i32gather_epi32(zero, live, _mm512_load_si512((const void*)(br_align_at + k)), (const void*)align_cum, 4);
                         const __m512i a_to = _mm512_mask_i32gather_epi32(zero, live, _mm512_load_si512((const void*)(br_align_to + k)), (const void*)align_cum, 4);
                         const __m512i dist = _mm512_add_epi32(_mm512_load_si512((const void*)(br_dist + k)), _mm512_sub_epi32(a_to, a_at));
@@ -1780,7 +1949,7 @@ static __attribute__((noinline)) void wf_opt_enc_relax_aligned(const WfOptEncJob
                         __m512i run = zero;
                         for (uint32_t k = 0u; k < nbr; k += 16u)
                         {
-                            const __m512i grow = _mm512_maskz_load_epi32((__mmask16)br_long[k / 16u], (const void*)(br_grow + k));
+                            const __m512i grow = _mm512_maskz_mov_epi32((__mmask16)br_long[k / 16u], _mm512_cvtepu8_epi32(_mm_load_si128((const __m128i*)(const void*)(br_grow + k))));
                             const __m512i g1 = _mm512_add_epi32(grow, _mm512_alignr_epi32(grow, zero, 15));
                             const __m512i g2 = _mm512_add_epi32(g1, _mm512_alignr_epi32(g1, zero, 14));
                             const __m512i g4 = _mm512_add_epi32(g2, _mm512_alignr_epi32(g2, zero, 12));
@@ -1797,7 +1966,7 @@ static __attribute__((noinline)) void wf_opt_enc_relax_aligned(const WfOptEncJob
                             const uint32_t left = nbr - k;
                             const __mmask16 live = (__mmask16)(left >= 16u ? 0xFFFFu : ((UINT32_C(1) << left) - 1u));
                             const __mmask16 is_long = (__mmask16)br_long[k / 16u];
-                            const __m512i grow = _mm512_load_si512((const void*)(br_grow + k));
+                            const __m512i grow = _mm512_cvtepu8_epi32(_mm_load_si128((const __m128i*)(const void*)(br_grow + k)));
                             const __m512i before = _mm512_load_si512((const void*)(br_cum + k));
                             const __m512i end = _mm512_mask_add_epi32(before, is_long, before, grow);
                             const __m512i to = _mm512_mask_i32gather_epi32(zero, live, _mm512_load_si512((const void*)(br_rank + k)), (const void*)br_cum, 4);
@@ -1859,15 +2028,16 @@ static inline uint8_t* wf_opt_enc_emit_nops(uint8_t* out, uint32_t pad)
 }
 
 // Fast unaligned lanes-to-text packer (align_pad_bytes == 0): zero calls inside loop, zero stack spills.
-static __attribute__((noinline)) void wf_opt_enc_pack(const WfOptEncJob* job, const WfOptEncWork* w, uint32_t nbr, uint32_t long_branches)
+static __attribute__((noinline)) void wf_opt_enc_pack(const WfOptEncJob* restrict job, const WfOptEncWork* restrict w, uint32_t patch_nbr, uint32_t long_branches)
 {
     const uint32_t n = job->op_count;
-    uint8_t* out = job->out;
-    for (uint32_t k = 0u; k < nbr; k += 1u)
+    uint8_t* restrict out = job->out;
+    uint8_t* const restrict lanes = w->lanes;
+    const uint32_t* const restrict br_op = w->br_op;
+    const int32_t* const restrict br_vals = long_branches != 0u ? w->br_final : w->br_dist;
+    for (uint32_t k = 0u; k < patch_nbr; k += 1u)
     {
-        const uint32_t at = w->br_op[k];
-        uint8_t* const row = w->lanes + (size_t)(at / BUSTER_WF_ENC_BATCH) * BUSTER_WF_ENC_LANE_BYTES + BUSTER_WF_ENC_LANE_COLUMNS * 64u;
-        memcpy(row + (size_t)(at % BUSTER_WF_ENC_BATCH) * 8u, &w->br_final[k], sizeof(int32_t));
+        memcpy(lanes + br_op[k], &br_vals[k], sizeof(int32_t));
     }
 
     // An op's 16 bytes from its row of the head's columns (byte c of op i at 8c + i) and its last 8.
@@ -2196,103 +2366,176 @@ static __attribute__((noinline)) void wf_opt_enc_places_aligned(const WfOptEncJo
 // 6. One job
 // ---------------------------------------------------------------------------
 
+// Out-of-line aligned job tail (align_count != 0) so wf_opt_enc_job keeps a minimal stack frame and compact L1I footprint.
+static __attribute__((noinline)) void wf_opt_enc_job_aligned_cold(const WfOptEncJob* job, WfOptEncWork* w, WfOptEncResult* res)
+{
+    WfOptEncAlign active_buf[65];
+    WfOptEncJob eff_job;
+    const WfOptEncJob* active_job = job;
+    // Monotonicity pre-filter: a conditional directive whose unpadded all-short span already exceeds its
+    // alignment boundary can never emit padding after branch growth or inner padding.
+    const uint32_t raw_ac = job->align_count;
+    uint32_t live_ac = 0u;
+    for (uint32_t j = 0u; j < raw_ac; j += 1u)
+    {
+        const WfOptEncAlign a = job->aligns[j];
+        const uint32_t align = UINT32_C(1) << a.align_log2;
+        const bool live = a.span_op == 0u || (w->op_off[a.span_op] - w->op_off[a.op_idx]) <= align;
+        active_buf[live_ac < 64u ? live_ac : 64u] = a;
+        live_ac += (uint32_t)live;
+    }
+    if (live_ac == 0u)
+    {
+        eff_job = *job;
+        eff_job.align_count = 0u;
+        active_job = &eff_job;
+    }
+    else if (live_ac <= 64u && live_ac < raw_ac)
+    {
+        eff_job = *job;
+        eff_job.aligns = active_buf;
+        eff_job.align_count = live_ac;
+        active_job = &eff_job;
+    }
+    if (active_job->align_count == 0u)
+    {
+        uint32_t patch_nbr = 0u;
+        if (res->branch_count != 0u)
+        {
+            const uint32_t failed = wf_opt_enc_branches(job, w);
+            if (failed != UINT32_MAX)
+            {
+                res->status = WF_ENC_ERR_LABEL;
+                res->fail_op = failed;
+            }
+            else
+            {
+                wf_opt_enc_relax(w, res);
+                patch_nbr = res->branch_count;
+            }
+        }
+        if (res->status == WF_ENC_OK && (uint64_t)res->bytes + BUSTER_WF_ENC_OUT_SLACK > (uint64_t)job->out_cap)
+        {
+            res->status = WF_ENC_ERR_OUT_CAP;
+        }
+        if (res->status == WF_ENC_OK && res->reloc_count > job->reloc_cap)
+        {
+            res->status = WF_ENC_ERR_RELOC_CAP;
+        }
+        if (res->status == WF_ENC_OK)
+        {
+            wf_opt_enc_pack(job, w, patch_nbr, res->long_branches);
+            if ((job->label_off != NULL && job->label_count != 0u) || res->reloc_count != 0u)
+            {
+                wf_opt_enc_places(job, w, res->long_branches);
+            }
+        }
+    }
+    else
+    {
+        if (res->branch_count != 0u)
+        {
+            const uint32_t failed = wf_opt_enc_branches_aligned(job, w);
+            if (failed != UINT32_MAX)
+            {
+                res->status = WF_ENC_ERR_LABEL;
+                res->fail_op = failed;
+            }
+        }
+        if (res->status == WF_ENC_OK)
+        {
+            wf_opt_enc_relax_aligned(active_job, w, res);
+        }
+        if (res->status == WF_ENC_OK && (uint64_t)res->bytes + BUSTER_WF_ENC_OUT_SLACK > (uint64_t)job->out_cap)
+        {
+            res->status = WF_ENC_ERR_OUT_CAP;
+        }
+        if (res->status == WF_ENC_OK && res->reloc_count > job->reloc_cap)
+        {
+            res->status = WF_ENC_ERR_RELOC_CAP;
+        }
+        if (res->status == WF_ENC_OK)
+        {
+            if (res->align_pad_bytes == 0u)
+            {
+                uint8_t* const restrict lanes = w->lanes;
+                for (uint32_t k = 0u; k < res->branch_count; k += 1u)
+                {
+                    const uint32_t at = w->br_op[k];
+                    uint8_t* const row = lanes + (size_t)(at / BUSTER_WF_ENC_BATCH) * BUSTER_WF_ENC_LANE_BYTES + BUSTER_WF_ENC_LANE_COLUMNS * 64u;
+                    memcpy(row + (size_t)(at % BUSTER_WF_ENC_BATCH) * 8u, &w->br_final[k], sizeof(int32_t));
+                }
+                wf_opt_enc_pack(job, w, 0u, res->long_branches);
+                if ((job->label_off != NULL && job->label_count != 0u) || res->reloc_count != 0u)
+                {
+                    wf_opt_enc_places(job, w, res->long_branches);
+                }
+            }
+            else
+            {
+                wf_opt_enc_pack_aligned(active_job, w, res->branch_count, res->long_branches);
+                if ((job->label_off != NULL && job->label_count != 0u) || res->reloc_count != 0u)
+                {
+                    wf_opt_enc_places_aligned(active_job, w, res->long_branches);
+                }
+            }
+        }
+    }
+}
+
 static WfOptEncResult wf_opt_enc_job(const WfOptEncJob* job, WfOptEncWork* w)
 {
-    WfOptEncResult res;
-    memset(&res, 0, sizeof(res));
-    if (job->op_count > w->op_cap || job->align_count > w->op_cap + 1u)
+    WfOptEncResult res = { 0 };
+    if (BUSTER_UNLIKELY(job->op_count > w->op_cap || job->align_count > w->op_cap + 1u))
     {
         res.status = WF_ENC_ERR_WORK_CAP;
     }
-    else if (job->align_count != 0u && !wf_opt_enc_validate_aligns(job, &res.fail_op))
+    else if (BUSTER_UNLIKELY(job->align_count != 0u && !wf_opt_enc_validate_aligns(job, &res.fail_op)))
     {
         res.status = WF_ENC_ERR_OP;
     }
     else
     {
         const bool has_vec = wf_opt_enc_lanes(job, w, &res);
-        if (res.status == WF_ENC_OK && has_vec)
+        if (BUSTER_UNLIKELY(res.status == WF_ENC_OK && has_vec))
         {
             wf_opt_enc_vectors(job, w, &res);
         }
-        WfOptEncAlign active_buf[65];
-        WfOptEncJob eff_job;
-        const WfOptEncJob* active_job = job;
-        if (res.status == WF_ENC_OK && job->align_count != 0u)
+        if (BUSTER_UNLIKELY(res.status == WF_ENC_OK && job->align_count != 0u))
         {
-            // Monotonicity pre-filter: a conditional directive whose unpadded all-short span already exceeds its
-            // alignment boundary can never emit padding after branch growth or inner padding.
-            const uint32_t raw_ac = job->align_count;
-            uint32_t live_ac = 0u;
-            for (uint32_t j = 0u; j < raw_ac; j += 1u)
-            {
-                const WfOptEncAlign a = job->aligns[j];
-                const uint32_t align = UINT32_C(1) << a.align_log2;
-                const bool live = a.span_op == 0u || (w->op_off[a.span_op] - w->op_off[a.op_idx]) <= align;
-                active_buf[live_ac < 64u ? live_ac : 64u] = a;
-                live_ac += (uint32_t)live;
-            }
-            if (live_ac == 0u)
-            {
-                eff_job = *job;
-                eff_job.align_count = 0u;
-                active_job = &eff_job;
-            }
-            else if (live_ac <= 64u && live_ac < raw_ac)
-            {
-                eff_job = *job;
-                eff_job.aligns = active_buf;
-                eff_job.align_count = live_ac;
-                active_job = &eff_job;
-            }
+            wf_opt_enc_job_aligned_cold(job, w, &res);
         }
-        if (res.status == WF_ENC_OK && (res.branch_count != 0u || active_job->align_count != 0u))
+        else if (res.status == WF_ENC_OK)
         {
+            uint32_t patch_nbr = 0u;
             if (res.branch_count != 0u)
             {
                 const uint32_t failed = wf_opt_enc_branches(job, w);
-                if (failed != UINT32_MAX)
+                if (BUSTER_UNLIKELY(failed != UINT32_MAX))
                 {
                     res.status = WF_ENC_ERR_LABEL;
                     res.fail_op = failed;
                 }
+                else
+                {
+                    wf_opt_enc_relax(w, &res);
+                    patch_nbr = res.branch_count;
+                }
+            }
+            if (BUSTER_UNLIKELY(res.status == WF_ENC_OK && (uint64_t)res.bytes + BUSTER_WF_ENC_OUT_SLACK > (uint64_t)job->out_cap))
+            {
+                res.status = WF_ENC_ERR_OUT_CAP;
+            }
+            if (BUSTER_UNLIKELY(res.status == WF_ENC_OK && res.reloc_count > job->reloc_cap))
+            {
+                res.status = WF_ENC_ERR_RELOC_CAP;
             }
             if (res.status == WF_ENC_OK)
             {
-                if (active_job->align_count == 0u)
-                {
-                    wf_opt_enc_relax(w, &res);
-                }
-                else
-                {
-                    wf_opt_enc_relax_aligned(active_job, w, &res);
-                }
-            }
-        }
-        if (res.status == WF_ENC_OK && (uint64_t)res.bytes + BUSTER_WF_ENC_OUT_SLACK > (uint64_t)job->out_cap)
-        {
-            res.status = WF_ENC_ERR_OUT_CAP;
-        }
-        if (res.status == WF_ENC_OK && res.reloc_count > job->reloc_cap)
-        {
-            res.status = WF_ENC_ERR_RELOC_CAP;
-        }
-        if (res.status == WF_ENC_OK)
-        {
-            if (res.align_pad_bytes == 0u)
-            {
-                wf_opt_enc_pack(job, w, res.branch_count, res.long_branches);
+                wf_opt_enc_pack(job, w, patch_nbr, res.long_branches);
                 if ((job->label_off != NULL && job->label_count != 0u) || res.reloc_count != 0u)
                 {
                     wf_opt_enc_places(job, w, res.long_branches);
-                }
-            }
-            else
-            {
-                wf_opt_enc_pack_aligned(active_job, w, res.branch_count, res.long_branches);
-                if ((job->label_off != NULL && job->label_count != 0u) || res.reloc_count != 0u)
-                {
-                    wf_opt_enc_places_aligned(active_job, w, res.long_branches);
                 }
             }
         }
