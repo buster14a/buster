@@ -468,8 +468,10 @@ label_address_of_expression|expected a label's name after '&&'||void* f(int a) {
 vector_returned_as_struct|a returned value's type is incompatible with the function's structure or vector type||typedef int V __attribute__((vector_size(16))); struct S { int a[4]; }; struct S f(V v) { return v; }
 int128_returned_as_vector|a returned value's type is incompatible with the function's structure or vector type||typedef int V __attribute__((vector_size(16))); V f(__int128 q) { return q; }
 int_returned_as_struct|a returned value's type is incompatible with the function's structure or vector type||struct S { int a; }; struct S f(int a) { return a; }
+cast_to_enum_to_come|a cast to an incomplete type||enum E; int f(void) { return (enum E)1; }
+cast_to_struct_to_come|a cast to an incomplete type||struct S; void f(int a) { (struct S)a; }
+cast_to_union_without_member|a cast to a union that has no member of the operand's type||union U { int a; }; int f(double a) { return ((union U)a).a; }
 # Both drivers compile these. B1 refuses the functions (wf_opt_b1_test's refusals), so buster-opt has -O0's code for them.
-cast_to_enum_to_come|*|cc accepts, opt accepts, #5564|enum E; int f(void) { return (enum E)1; }
 cast_to_struct|*|cc accepts, opt accepts, #5564|struct S { int a; }; int f(int a) { return ((struct S)a).a; }
 dot_on_ptr|*|cc accepts, opt accepts, #5564|struct S { int a; }; int f(struct S* s) { return s.a; }
 member_int|*|cc accepts, opt accepts, #5564|int f(int a) { return a.b; }

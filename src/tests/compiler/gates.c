@@ -5603,6 +5603,7 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "two_phase",
                                 "type_quals",
                                 "uint_fold",
+                                "union_cast",
                                 "unity",
                                 "va_opt",
                                 "value_type",
