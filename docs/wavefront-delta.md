@@ -1052,3 +1052,73 @@ in user cycles, up from 1.224× and 1.125× for `harbor2`. Lua moved from
 than 0.3 percentage points each in that metric. These counters include
 the work in each fresh compiler process. They do not measure launch or
 kernel cost. The next decision needs independent elapsed times.
+
+## Timing the deferred definitions
+
+The [four-arm comparison](https://github.com/buster14a/buster-performance/blob/ddcf57b134253059dcccf6bd8ae8d844b9ff7a7b/docs/measurements/wf4961-delta-cad166/runs/ledger-time.tsv)
+has 16 rotated, reversed rounds after round zero. These paired ratios
+compare wall time with the same reference. Each invocation started
+a process and finished a fresh ELF object.
+
+| Project | `harbor2` | `ledger2` | `ledger4` |
+| --- | ---: | ---: | ---: |
+| SQLite | 1.0101× | 1.0087× | 1.0109× |
+| Lua | 1.0418× | 1.0371× | 1.0341× |
+| musl | 1.0999× | 1.1072× | 1.0955× |
+| c-testsuite | 1.0556× | 1.0712× | 1.0601× |
+| RAD Debugger | 1.0179× | 1.0169× | 1.0138× |
+| radbin | 1.0094× | 1.0080× | 1.0098× |
+| lnk | 1.0103× | 1.0060× | 1.0073× |
+
+The best musl difference against `harbor2` was 1.72 ms across 1,336
+processes in the raw medians. A new interpretation of two name-table
+markers and new publication points across the compiler buy little on
+the other projects. Leave this out of the next integration.
+
+I also tried classifying adjacent definitions in one 64-byte register.
+Within each line, a name followed by a single unbroken word can have
+only one hole in the mask of identifier bytes. Its position gives the
+name length. An empty right side needs no payload. Otherwise, a second
+mask selects decimal spans or aliases. Unexpected characters, padding,
+line joins and complex bodies need the ordinary reader. This `ledger5`
+version matched all 1,593 objects and the same 32,768 generated cases as
+`ledger4`. Its new test duplicated work too often. Against `ledger4`
+it raised traced instructions from 5.146 M to 5.184 M on musl source 18,
+0.966 M to 0.975 M on source 1,285 and 461.193 M to 461.325 M on RAD.
+Reject it.
+
+## Keep the unresolved source address in its destination
+
+A 9–24 byte name uses a four-lane software pipeline. Each lane needs
+a 64-byte line with two full spellings, generation tags and two
+eight-byte replies. A hit returns an ID and a token kind. A miss needs
+the original source address for the ordered resolver. The current
+pipeline copies every source address to a second stream before storing
+provisional answers, and reads the selected replies again after
+comparing the keys.
+
+In `barge1` the four loaded lines survive the comparison. Two permutes
+and a shuffle bring the eight replies into a register. Select four,
+then scatter just the matching IDs. The source addresses of misses
+remain in their original slots. Each kind byte can be written
+unconditionally because the miss resolver replaces it before a
+consumer can read it. Dynamic names miss the generation test as before.
+The resolver still visits them in order, even after a table move.
+The batch-persistent path retains its separate source addresses.
+
+The RAD trace of the medium-name loop dropped from 24.145 M to 21.716 M
+instructions. Executed load instructions fell from 5.896 M to 4.551 M
+and stores from 2.088 M to 0.926 M. A scatter counts as a single vector
+instruction in this trace, and can still write four locations. Across
+the full compile the change was 461.232 M to 459.094 M on RAD and
+102.796 M to 102.644 M on SQLite. Establish the price in cycles before
+deciding whether to keep this representation.
+
+In `barge2` keep the high 128-bit halves of both ways in two registers.
+A byte selects one of two 64-bit replies within its four-word group.
+The four bytes start at 1, 5, 9 and 13. A failed first-way comparison
+adds two. A single two-source permute reads all four replies. The
+RAD medium loop had 4.377 M loads and 0.926 M stores but its instruction
+count went back up to 21.888 M. Both implementations matched the 1,593
+project objects and diagnostic streams. The first matched 16,384
+generated name and macro cases including 2,533 diagnosed inputs.
