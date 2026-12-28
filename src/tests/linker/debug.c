@@ -738,9 +738,469 @@ static void foreign_debug_test_emit_relocs_lanes(ForeignTestTally* tally, const 
     arena_pop_to(arena, mark);
 }
 
+// Verifies --emit-relocs section symbols and kept relocations (#6104): every STT_SECTION symbol must hold its
+// section header's sh_addr (including the image base for SHF_ALLOC sections and 0 for non-alloc sections), and
+// recomputing S + A (less P for PC-relative types) for kept relocations against defined/section symbols must
+// reproduce the bytes in the output file.
+static bool foreign_debug_test_verify_emit_relocs_bytes(String8 bytes, uint16_t elf_type, uint64_t min_alloc_addr, bool require_nonalloc,
+                                                        uint64_t* section_symbols_out, uint64_t* section_relocs_out)
+{
+    ImportElf elf;
+    bool ok = bytes.pointer != 0 && import_elf(&elf, bytes, elf_type, NULL).error == IMPORT_ERROR_NONE;
+    uint32_t symtab_section = 0;
+    String8 symtab_bytes = { 0 };
+    uint64_t symtab_count = 0;
+    for (uint32_t s = 1; ok && s < elf.section_count; s += 1)
+    {
+        const Elf64_Shdr header = import_section_header(&elf, s);
+        if (header.sh_type == SHT_SYMTAB)
+        {
+            symtab_section = s;
+            symtab_bytes = import_section_bytes(&elf, &header);
+            symtab_count = header.sh_size / sizeof(Elf64_Sym);
+            break;
+        }
+    }
+    ok = ok && symtab_section != 0 && symtab_count != 0 && symtab_bytes.length >= symtab_count * sizeof(Elf64_Sym);
+    uint64_t section_symbols = 0;
+    uint64_t alloc_section_symbols = 0;
+    uint64_t nonalloc_section_symbols = 0;
+    for (uint64_t at = 1; ok && at < symtab_count; at += 1)
+    {
+        Elf64_Sym symbol;
+        memcpy(&symbol, symtab_bytes.pointer + at * sizeof(Elf64_Sym), sizeof(symbol));
+        if (ELF64_ST_TYPE(symbol.st_info) != STT_SECTION)
+        {
+            continue;
+        }
+        const bool valid_shndx = symbol.st_shndx != 0 && symbol.st_shndx < elf.section_count;
+        const Elf64_Shdr target = valid_shndx ? import_section_header(&elf, symbol.st_shndx) : (Elf64_Shdr){ 0 };
+        const bool alloc = (target.sh_flags & SHF_ALLOC) != 0;
+        ok = valid_shndx && symbol.st_value == target.sh_addr;
+        ok = ok && (!alloc || symbol.st_value >= min_alloc_addr);
+        ok = ok && (alloc || symbol.st_value == 0);
+        section_symbols += 1;
+        alloc_section_symbols += alloc ? 1 : 0;
+        nonalloc_section_symbols += alloc ? 0 : 1;
+    }
+    ok = ok && alloc_section_symbols != 0 && (!require_nonalloc || nonalloc_section_symbols != 0);
+    uint64_t section_relocs = 0;
+    for (uint32_t s = 1; ok && s < elf.section_count; s += 1)
+    {
+        const Elf64_Shdr header = import_section_header(&elf, s);
+        if (header.sh_type != SHT_RELA || (header.sh_flags & SHF_ALLOC) != 0 || header.sh_link != symtab_section)
+        {
+            continue;
+        }
+        const bool valid_target = header.sh_info != 0 && header.sh_info < elf.section_count;
+        const Elf64_Shdr target = valid_target ? import_section_header(&elf, header.sh_info) : (Elf64_Shdr){ 0 };
+        ok = valid_target && target.sh_type != SHT_NOBITS;
+        const String8 entries = ok ? import_section_bytes(&elf, &header) : (String8){ 0 };
+        const uint64_t count = header.sh_size / sizeof(Elf64_Rela);
+        for (uint64_t at = 0; ok && at < count; at += 1)
+        {
+            Elf64_Rela relocation;
+            memcpy(&relocation, entries.pointer + at * sizeof(Elf64_Rela), sizeof(relocation));
+            const uint32_t sym_idx = (uint32_t)ELF64_R_SYM(relocation.r_info);
+            const uint32_t type = (uint32_t)ELF64_R_TYPE(relocation.r_info);
+            ok = sym_idx < symtab_count && relocation.r_offset >= target.sh_addr && relocation.r_offset - target.sh_addr < target.sh_size;
+            if (!ok)
+            {
+                break;
+            }
+            Elf64_Sym symbol;
+            memcpy(&symbol, symtab_bytes.pointer + (uint64_t)sym_idx * sizeof(Elf64_Sym), sizeof(symbol));
+            if (symbol.st_shndx == SHN_UNDEF)
+            {
+                continue;
+            }
+            const bool is_section = ELF64_ST_TYPE(symbol.st_info) == STT_SECTION;
+            const uint64_t field_off = target.sh_offset + (relocation.r_offset - target.sh_addr);
+            const uint64_t s_val = symbol.st_value;
+            const int64_t a_val = relocation.r_addend;
+            const uint64_t p_val = relocation.r_offset;
+            const bool check_abs64 = elf_type == ET_EXEC || (target.sh_flags & SHF_ALLOC) == 0;
+            if (type == R_X86_64_64 && check_abs64)
+            {
+                uint64_t stored = 0;
+                ok = field_off + sizeof(stored) <= bytes.length;
+                if (ok)
+                {
+                    memcpy(&stored, bytes.pointer + field_off, sizeof(stored));
+                    ok = stored == s_val + (uint64_t)a_val;
+                    section_relocs += is_section ? 1 : 0;
+                }
+            }
+            else if (type == R_X86_64_32)
+            {
+                uint32_t stored = 0;
+                ok = field_off + sizeof(stored) <= bytes.length;
+                if (ok)
+                {
+                    memcpy(&stored, bytes.pointer + field_off, sizeof(stored));
+                    ok = stored == (uint32_t)(s_val + (uint64_t)a_val);
+                    section_relocs += is_section ? 1 : 0;
+                }
+            }
+            else if (type == R_X86_64_32S)
+            {
+                uint32_t stored = 0;
+                ok = field_off + sizeof(stored) <= bytes.length;
+                if (ok)
+                {
+                    memcpy(&stored, bytes.pointer + field_off, sizeof(stored));
+                    ok = stored == (uint32_t)(int32_t)((int64_t)s_val + a_val);
+                    section_relocs += is_section ? 1 : 0;
+                }
+            }
+            else if (type == R_X86_64_PC32 || type == R_X86_64_PLT32)
+            {
+                uint32_t stored = 0;
+                ok = field_off + sizeof(stored) <= bytes.length;
+                if (ok)
+                {
+                    memcpy(&stored, bytes.pointer + field_off, sizeof(stored));
+                    ok = stored == (uint32_t)(int32_t)((int64_t)s_val + a_val - (int64_t)p_val);
+                    section_relocs += is_section ? 1 : 0;
+                }
+            }
+            else if (type == R_X86_64_PC64)
+            {
+                uint64_t stored = 0;
+                ok = field_off + sizeof(stored) <= bytes.length;
+                if (ok)
+                {
+                    memcpy(&stored, bytes.pointer + field_off, sizeof(stored));
+                    ok = stored == s_val + (uint64_t)a_val - p_val;
+                    section_relocs += is_section ? 1 : 0;
+                }
+            }
+        }
+    }
+    if (section_symbols_out != 0)
+    {
+        *section_symbols_out = section_symbols;
+    }
+    if (section_relocs_out != 0)
+    {
+        *section_relocs_out = section_relocs;
+    }
+    return ok;
+}
+
+// --emit-relocs section symbol values across fixed-address (-static, --image-base, -no-pie) and base-0 (-pie,
+// -shared) outputs, recomputing S + A (and S + A - P) against the output bytes alongside ld.lld (#6104).
+static void foreign_debug_test_emit_relocs_section_values(ForeignTestTally* tally, const char* directory, ForeignTestSystem* system, bool cross_check, Arena* arena)
+{
+    const uint64_t mark = arena->length;
+    ForeignTestPath errors;
+    snprintf(errors, sizeof(errors), "%s/emit_sec_val.err", directory);
+
+    // 1. Freestanding static assembly fixture covering R_X86_64_64, 32, 32S, PC32, PC64 against section symbols.
+    static const char asm_source[] =
+        ".section .rodata,\"a\",@progbits\n"
+        ".Lro:\n"
+        "    .long 0x11223344\n"
+        "    .long 0x55667788\n"
+        ".section .data,\"aw\",@progbits\n"
+        ".Ldat:\n"
+        "    .quad .Lro + 4\n"
+        "    .quad .Lbss + 8\n"
+        ".Ldat2:\n"
+        "    .long .Lro + 4\n"
+        "    .quad .Lro - .\n"
+        ".section .bss,\"aw\",@nobits\n"
+        ".Lbss:\n"
+        "    .zero 32\n"
+        ".section .text,\"ax\",@progbits\n"
+        ".globl _start\n"
+        "_start:\n"
+        "    .cfi_startproc\n"
+        "    movl $.Ldat2, %eax\n"
+        "    movq $.Lro, %rcx\n"
+        "    lea .Ldat(%rip), %rdx\n"
+        "    lea .Lbss(%rip), %rsi\n"
+        "    call .Lhelper\n"
+        "    mov $60, %eax\n"
+        "    xor %edi, %edi\n"
+        "    syscall\n"
+        "    .cfi_endproc\n"
+        ".Lhelper:\n"
+        "    .cfi_startproc\n"
+        "    mov .Lro(%rip), %eax\n"
+        "    ret\n"
+        "    .cfi_endproc\n";
+    ForeignTestPath asm_src;
+    ForeignTestPath asm_obj;
+    snprintf(asm_src, sizeof(asm_src), "%s/emit_sec_val.s", directory);
+    snprintf(asm_obj, sizeof(asm_obj), "%s/emit_sec_val.o", directory);
+    bool asm_ready = foreign_test_write(asm_src, asm_source, sizeof(asm_source) - 1);
+    if (asm_ready)
+    {
+        char* assemble[] = {
+            (char*)"clang",
+            (char*)"-c",
+            asm_src,
+            (char*)"-o",
+            asm_obj,
+            0,
+        };
+        asm_ready = test_run(assemble, "/dev/null", errors) == 0;
+    }
+    foreign_test_expect(tally, asm_ready, "assemble --emit-relocs section-value fixture", errors);
+
+    if (asm_ready)
+    {
+        static const char* const base_flags[2] = {
+            0,
+            "--image-base=0x800000",
+        };
+        static const uint64_t expected_bases[2] = {
+            BUSTER_EXECUTABLE_BASE,
+            0x800000,
+        };
+        static const char* const labels[2] = {
+            "--emit-relocs -static section symbols hold sh_addr and recompute output bytes",
+            "--emit-relocs -static --image-base=0x800000 section symbols hold sh_addr and recompute output bytes",
+        };
+        for (uint32_t b = 0; b < 2; b += 1)
+        {
+            ForeignTestPath out;
+            snprintf(out, sizeof(out), "%s/emit_sec_static_%u", directory, b);
+            char* args[10];
+            uint32_t argc = 0;
+            args[argc++] = (char*)"/proc/self/exe";
+            args[argc++] = (char*)"link-foreign";
+            args[argc++] = (char*)"-static";
+            args[argc++] = (char*)"--emit-relocs";
+            args[argc++] = (char*)"--lanes=1";
+            if (base_flags[b] != 0)
+            {
+                args[argc++] = (char*)base_flags[b];
+            }
+            args[argc++] = (char*)"-o";
+            args[argc++] = out;
+            args[argc++] = asm_obj;
+            args[argc] = 0;
+            const int status = test_run(args, "/dev/null", errors);
+            const String8 bytes = foreign_test_read(arena, out);
+            uint64_t sec_syms = 0;
+            uint64_t sec_relocs = 0;
+            const bool verified = status == 0 && foreign_debug_test_verify_emit_relocs_bytes(bytes, ET_EXEC, expected_bases[b], false, &sec_syms, &sec_relocs);
+            char* run_cmd[] = {
+                out,
+                0,
+            };
+            const bool ran = verified && test_run(run_cmd, "/dev/null", errors) == 0;
+            foreign_test_expect(tally, verified && sec_syms >= 5 && sec_relocs >= 8 && ran, labels[b], errors);
+
+            if (cross_check)
+            {
+                ForeignTestPath lld_out;
+                snprintf(lld_out, sizeof(lld_out), "%s/emit_sec_static_lld_%u", directory, b);
+                char* lld_args[10];
+                uint32_t lld_argc = 0;
+                lld_args[lld_argc++] = (char*)"ld.lld";
+                lld_args[lld_argc++] = (char*)"-static";
+                lld_args[lld_argc++] = (char*)"--emit-relocs";
+                if (base_flags[b] != 0)
+                {
+                    lld_args[lld_argc++] = (char*)base_flags[b];
+                }
+                lld_args[lld_argc++] = (char*)"-o";
+                lld_args[lld_argc++] = lld_out;
+                lld_args[lld_argc++] = asm_obj;
+                lld_args[lld_argc] = 0;
+                const int lld_status = test_run(lld_args, "/dev/null", errors);
+                const String8 lld_bytes = foreign_test_read(arena, lld_out);
+                uint64_t lld_syms = 0;
+                uint64_t lld_relocs = 0;
+                const uint64_t lld_min = b == 0 ? 0x200000 : expected_bases[b];
+                const bool lld_ok = lld_status == 0 && foreign_debug_test_verify_emit_relocs_bytes(lld_bytes, ET_EXEC, lld_min, false, &lld_syms, &lld_relocs);
+                foreign_test_expect(tally, lld_ok && lld_syms >= 4 && lld_relocs >= 8,
+                                    "ld.lld -static --emit-relocs passes the same relocation recomputation check", errors);
+            }
+        }
+    }
+
+    // 2. Compiled C fixture with -g: -no-pie (fixed address + non-alloc DWARF), -pie, and -shared.
+    static const char c_source[] =
+        "static const int k_ro = 17;\n"
+        "static int k_data = 25;\n"
+        "static int k_bss;\n"
+        "const int* volatile p_ro = &k_ro;\n"
+        "int* volatile p_data = &k_data;\n"
+        "int* volatile p_bss = &k_bss;\n"
+        "static int add_all(int x) { return x + *p_ro + *p_data + *p_bss; }\n"
+        "int main(void) { k_bss = 3; return add_all(5) == 50 ? 0 : 1; }\n";
+    ForeignTestPath c_src;
+    ForeignTestPath nopie_obj;
+    ForeignTestPath pic_obj;
+    snprintf(c_src, sizeof(c_src), "%s/emit_sec_c.c", directory);
+    snprintf(nopie_obj, sizeof(nopie_obj), "%s/emit_sec_nopie.o", directory);
+    snprintf(pic_obj, sizeof(pic_obj), "%s/emit_sec_pic.o", directory);
+    bool c_ready = foreign_test_write(c_src, c_source, sizeof(c_source) - 1);
+    if (c_ready)
+    {
+        char* compile_nopie[] = {
+            (char*)"clang",
+            (char*)"-O1",
+            (char*)"-fno-pie",
+            (char*)"-g",
+            (char*)"-c",
+            c_src,
+            (char*)"-o",
+            nopie_obj,
+            0,
+        };
+        char* compile_pic[] = {
+            (char*)"clang",
+            (char*)"-O1",
+            (char*)"-fPIC",
+            (char*)"-g",
+            (char*)"-c",
+            c_src,
+            (char*)"-o",
+            pic_obj,
+            0,
+        };
+        c_ready = test_run(compile_nopie, "/dev/null", errors) == 0 && test_run(compile_pic, "/dev/null", errors) == 0;
+    }
+    foreign_test_expect(tally, c_ready, "compile -fno-pie/-fPIC -g fixtures for --emit-relocs section symbols", errors);
+
+    if (c_ready)
+    {
+        ForeignTestLine* line = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignTestLine, 1);
+        char** arguments = BUSTER_ARENA_PUSH_ARRAY(arena, char*, BUSTER_FOREIGN_TEST_MAX_ARGUMENTS + 16);
+        const bool alloc_ok = line != 0 && arguments != 0;
+        foreign_test_expect(tally, alloc_ok, "room for --emit-relocs -no-pie/-pie link lines", errors);
+        if (alloc_ok)
+        {
+            // -no-pie with DWARF: alloc section symbols >= BUSTER_EXECUTABLE_BASE, non-alloc .debug_* == 0.
+            ForeignTestPath nopie_out;
+            snprintf(nopie_out, sizeof(nopie_out), "%s/emit_sec_nopie", directory);
+            *line = (ForeignTestLine){ 0 };
+            foreign_test_pie_begin(line, system);
+            foreign_test_add(line, nopie_obj, true, true);
+            foreign_test_pie_end(line, system);
+            uint32_t count = 0;
+            arguments[count++] = (char*)"/proc/self/exe";
+            arguments[count++] = (char*)"link-foreign";
+            arguments[count++] = (char*)"-no-pie";
+            arguments[count++] = (char*)"--dynamic-linker";
+            arguments[count++] = (char*)"/lib64/ld-linux-x86-64.so.2";
+            arguments[count++] = (char*)"--emit-relocs";
+            arguments[count++] = (char*)"--lanes=1";
+            arguments[count++] = (char*)"-o";
+            arguments[count++] = nopie_out;
+            for (uint32_t i = 0; i < line->our_count; i += 1)
+            {
+                arguments[count++] = line->ours[i];
+            }
+            arguments[count] = 0;
+            const int nopie_status = test_run(arguments, "/dev/null", errors);
+            const String8 nopie_bytes = foreign_test_read(arena, nopie_out);
+            uint64_t nopie_syms = 0;
+            uint64_t nopie_relocs = 0;
+            const bool nopie_ok = nopie_status == 0 &&
+                                  foreign_debug_test_verify_emit_relocs_bytes(nopie_bytes, ET_EXEC, BUSTER_EXECUTABLE_BASE, true, &nopie_syms, &nopie_relocs);
+            char* run_nopie[] = {
+                nopie_out,
+                0,
+            };
+            const bool nopie_ran = nopie_ok && test_run(run_nopie, "/dev/null", errors) == 0;
+            foreign_test_expect(tally, nopie_ok && nopie_syms >= 10 && nopie_relocs >= 4 && nopie_ran,
+                                "--emit-relocs -no-pie -g section symbols match sh_addr (alloc and non-alloc) and recompute output bytes", errors);
+
+            if (cross_check)
+            {
+                ForeignTestPath lld_nopie;
+                snprintf(lld_nopie, sizeof(lld_nopie), "%s/emit_sec_nopie_lld", directory);
+                uint32_t lld_count = 0;
+                arguments[lld_count++] = (char*)"ld.lld";
+                arguments[lld_count++] = (char*)"--dynamic-linker";
+                arguments[lld_count++] = (char*)"/lib64/ld-linux-x86-64.so.2";
+                arguments[lld_count++] = (char*)"--emit-relocs";
+                arguments[lld_count++] = (char*)"-o";
+                arguments[lld_count++] = lld_nopie;
+                for (uint32_t i = 0; i < line->our_count; i += 1)
+                {
+                    arguments[lld_count++] = line->ours[i];
+                }
+                arguments[lld_count] = 0;
+                const int lld_status = test_run(arguments, "/dev/null", errors);
+                const String8 lld_bytes = foreign_test_read(arena, lld_nopie);
+                uint64_t lld_syms = 0;
+                uint64_t lld_relocs = 0;
+                const bool lld_ok = lld_status == 0 && foreign_debug_test_verify_emit_relocs_bytes(lld_bytes, ET_EXEC, 0x200000, true, &lld_syms, &lld_relocs);
+                foreign_test_expect(tally, lld_ok && lld_syms >= 8 && lld_relocs >= 4,
+                                    "ld.lld -no-pie -g --emit-relocs passes the same relocation recomputation check", errors);
+            }
+
+            // -pie with DWARF (base 0).
+            ForeignTestPath pie_out;
+            snprintf(pie_out, sizeof(pie_out), "%s/emit_sec_pie", directory);
+            *line = (ForeignTestLine){ 0 };
+            foreign_test_pie_begin(line, system);
+            foreign_test_add(line, pic_obj, true, true);
+            foreign_test_pie_end(line, system);
+            count = 0;
+            arguments[count++] = (char*)"/proc/self/exe";
+            arguments[count++] = (char*)"link-foreign";
+            arguments[count++] = (char*)"-pie";
+            arguments[count++] = (char*)"--dynamic-linker";
+            arguments[count++] = (char*)"/lib64/ld-linux-x86-64.so.2";
+            arguments[count++] = (char*)"--emit-relocs";
+            arguments[count++] = (char*)"--lanes=1";
+            arguments[count++] = (char*)"-o";
+            arguments[count++] = pie_out;
+            for (uint32_t i = 0; i < line->our_count; i += 1)
+            {
+                arguments[count++] = line->ours[i];
+            }
+            arguments[count] = 0;
+            const int pie_status = test_run(arguments, "/dev/null", errors);
+            const String8 pie_bytes = foreign_test_read(arena, pie_out);
+            uint64_t pie_syms = 0;
+            uint64_t pie_relocs = 0;
+            const bool pie_ok = pie_status == 0 && foreign_debug_test_verify_emit_relocs_bytes(pie_bytes, ET_DYN, 0, true, &pie_syms, &pie_relocs);
+            char* run_pie[] = {
+                pie_out,
+                0,
+            };
+            const bool pie_ran = pie_ok && test_run(run_pie, "/dev/null", errors) == 0;
+            foreign_test_expect(tally, pie_ok && pie_syms >= 10 && pie_relocs >= 4 && pie_ran,
+                                "--emit-relocs -pie -g section symbols match sh_addr and recompute output bytes", errors);
+        }
+
+        // -shared with DWARF (base 0).
+        ForeignTestPath shared_out;
+        snprintf(shared_out, sizeof(shared_out), "%s/emit_sec_shared.so", directory);
+        char* shared_args[] = {
+            (char*)"/proc/self/exe",
+            (char*)"link-foreign",
+            (char*)"-shared",
+            (char*)"--emit-relocs",
+            (char*)"--lanes=1",
+            (char*)"-o",
+            shared_out,
+            pic_obj,
+            0,
+        };
+        const int shared_status = test_run(shared_args, "/dev/null", errors);
+        const String8 shared_bytes = foreign_test_read(arena, shared_out);
+        uint64_t shared_syms = 0;
+        uint64_t shared_relocs = 0;
+        const bool shared_ok = shared_status == 0 && foreign_debug_test_verify_emit_relocs_bytes(shared_bytes, ET_DYN, 0, true, &shared_syms, &shared_relocs);
+        foreign_test_expect(tally, shared_ok && shared_syms >= 5 && shared_relocs >= 2,
+                            "--emit-relocs -shared -g section symbols match sh_addr and recompute output bytes", errors);
+    }
+    arena_pop_to(arena, mark);
+}
+
 // --emit-relocs: the dbg fixtures linked with it keep .rela.text and .rela.debug_info over the output's symbols
 // (offsets sorted and in their sections, section symbols in .symtab); without it, neither.
-static void foreign_debug_test_emit_relocs(ForeignTestTally* tally, const char* directory, ForeignTestSystem* system, Arena* arena)
+static void foreign_debug_test_emit_relocs(ForeignTestTally* tally, const char* directory, ForeignTestSystem* system, bool cross_check, Arena* arena)
 {
     const uint64_t mark = arena->length;
     for (uint32_t with = 0; with < 2; with += 1)
@@ -846,6 +1306,7 @@ static void foreign_debug_test_emit_relocs(ForeignTestTally* tally, const char* 
                             errors);
     }
     foreign_debug_test_emit_relocs_lanes(tally, directory, system, arena);
+    foreign_debug_test_emit_relocs_section_values(tally, directory, system, cross_check, arena);
     arena_pop_to(arena, mark);
 }
 
@@ -3905,7 +4366,7 @@ static bool foreign_debug_test(const char* directory, Arena* arena, bool cross_c
     if (written)
     {
         foreign_debug_test_refusals(&tally, directory, system, arena);
-        foreign_debug_test_emit_relocs(&tally, directory, system, arena);
+        foreign_debug_test_emit_relocs(&tally, directory, system, cross_check, arena);
         foreign_debug_test_relink(&tally, directory, system, arena);
         foreign_debug_test_relink_fidelity(&tally, directory, system, arena);
         foreign_debug_test_relink_exclude(&tally, directory, arena);

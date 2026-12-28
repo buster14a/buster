@@ -11882,7 +11882,7 @@ static void executable_symbol_sections(const Link* link, const ExecutableLayout*
                 symbols[entry] = (Elf64_Sym){
                     .st_info = ELF64_ST_INFO(STB_LOCAL, STT_SECTION),
                     .st_shndx = (uint16_t)layout->section_index[section],
-                    .st_value = layout->sections[section].address,
+                    .st_value = (executable_section_flags[section] & SHF_ALLOC) != 0 ? layout->base + layout->sections[section].address : 0,
                 };
                 entry += 1;
             }
