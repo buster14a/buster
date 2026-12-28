@@ -5,6 +5,23 @@ builds and the gates. [The optimizer's guide](wavefront-optimizer.md) has the re
 [the generated-code guide](wavefront-codegen.md#calls-of-always_inline-functions-are-expanded-where-they-stand-5830) how `-O0` expands such
 calls.
 
+## Self tail calls (#6538)
+
+Before the inliner judges a finished body, `compiler/opt/b1_tail.c` turns direct calls of the function itself in return
+position into jumps. This also runs with `-fno-inline`. A `return` of a conditional expression can be distributed over
+the two arms when each jumps straight to a join that only returns their phi. The new entry reads the parameters once.
+The next block has a phi per parameter with the initial value and one input per recursive edge. Swapping two arguments
+therefore reads both old values. B1 rebuilds the edges in block order and recomputes the loops and leaf flag.
+
+An integer sum, product, AND, OR or XOR can travel around the loop in one more phi. Each eliminated reduction must
+use the same operation, with its other operand available before the call or a literal. Plain tail calls pass the
+accumulator through. Every remaining return combines its result with the accumulator. Addition and multiplication wrap
+at the result width because the new order can overflow earlier. In `fib(n-1) + fib(n-2)` the first call stays.
+
+The call and definition must agree on parameter and result types. B1 keeps calls for replaceable definitions, variable
+arguments, stack objects (even fixed ones), wide or aggregate values, label addresses, assembly, indirect calls and
+functions that can return twice or call one that can. Calls of other functions follow the ordinary inlining rules below.
+
 ## Inlined calls in optimized code (#6090)
 
 From `-O1` on, a call of an `always_inline` function takes the function's body, and so does a call of an ordinary function that is
@@ -104,6 +121,11 @@ A function's size is the number of its lowered rows, each of which is an operati
   Estimated call frequencies from the call graph were no better than chance, so the rule doesn't use any.
 
 ## Tests
+
+- `wf_gates`' `self` gate runs `opt/exec/tail.c` at `-O2` with and without inlining, checks its output against clang
+  and counts calls in the object. Both `count` and `total` run to depth 40,000,000. The tests also cover multiple
+  recursive edges, a switch table, a loop without parameters, stack arguments, wrapping arithmetic, escaped
+  addresses, `setjmp` and mutual recursion.
 
 - **Programs, in `wf_gates`' `self` gate:** `opt/exec/inline.c` has what the caller's code must keep: arguments, structures, names, control flow, stack objects,
   constants, calls, and the functions that stay calls. `opt/exec/inline_blocks.c` calls bodies of several blocks with arguments that say much,

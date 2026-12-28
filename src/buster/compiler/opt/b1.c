@@ -590,6 +590,7 @@ struct WfB1FnCtx
     uint8_t ret_ir_ty;
     bool is_main;
     bool is_variadic;
+    bool calls_self;
     uint16_t fp_flags;
     uint16_t int_flags;
 
@@ -1973,6 +1974,7 @@ static bool wf_b1_fn_ctx_begin(WfB1FnCtx* fc, WfB1ModuleCtx* mc, const WfOptFnDe
     fc->ret_ir_ty = wf_b1_ir_ty_from_wfty(mc->eng, fn_desc->wf_ret_ty);
     fc->ret_agg_size = fc->ret_ir_ty == WF_IR_TY_AGG ? wf_type_byte_size(mc->eng, fn_desc->wf_ret_ty) : 0u;
     fc->is_main = (fn_desc->name_id == mc->eng->main_ident_id);
+    fc->calls_self = false;
     fc->is_variadic = (fn_desc->flags & BUSTER_WF_OPT_FN_VARIADIC) != 0u;
     fc->fp_flags = wf_b1_fn_fp_flags(fn_desc, fc->opt != NULL ? &fc->opt->cfg : NULL);
     fc->int_flags = (fc->opt != NULL && fc->opt->cfg.wrapv) ? BUSTER_WF_IR_F_WRAP : 0u;
@@ -5381,6 +5383,7 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
             }
             ret_wty = callee.wf_ty & ~BUSTER_WF_B1_TY_FUNCTION_NAME;
             const uint32_t fid = wf_b1_v_fn_ident(callee);
+            fc->calls_self |= fid == fc->fn_desc->name_id;
             if (BUSTER_LIKELY(fid != 0u && fid <= fc->eng->ident_count))
             {
                 const WfBind fb = fc->eng->binds[fid];

@@ -2902,12 +2902,12 @@ struct WfPhraseMemo
     uint32_t fn_mask;     // all ones for a function
     uint16_t kept[2];     // all ones if the function waits for its parameters to be read, by bind's index
     uint16_t first_ex;    // ident_ty_extra of the first name
-    uint16_t code;      // the declared name's
+    uint16_t code;        // the declared name's
     uint8_t params_at;    // a function's first parameter token
     uint8_t use;          // WF_PHRASE_*
 } __attribute__((aligned(64)));
 
-#define BUSTER_WF_INL_PREFIXES 16u
+#define BUSTER_WF_INL_PREFIXES 64u
 
 // A `static inline` prefix cached within a single wf_fs_phrase_run call (#6506).
 typedef struct WfFsInlPrefix WfFsInlPrefix;
@@ -3371,6 +3371,11 @@ struct WfEngine
     bool raw_byte_thp_done;
     bool lex_in_raw_init;
     bool lex_raw_need_comma;
+    bool in_tile_lazy;
+    bool has_in_tile_lazy;
+    bool multi_tile;
+    bool inl_has_nonstatic;
+    bool inl_has_c99;
     struct WfLazyStruct* lazy_structs;
     struct WfLazyProto* lazy_protos;
     uint16_t* fn_proto_idx;
@@ -3422,6 +3427,7 @@ struct WfEngine
     bool pre_pool_off;
     bool pre_trace;
     bool pre_capturing;
+    bool pre_building;
     // A batch opens its sources through these cached directory descriptors (#4961): see wf_open_source_cold.
     uint32_t src_dir_next;
     int src_dir_fd[8];
@@ -3777,6 +3783,8 @@ struct WfEngine
     uint64_t* in_ids; // wf_file_id of each, made when an output first has a reason to ask
     uint32_t in_file_count;
     uint8_t in_doubt; // BUSTER_WF_IN_* bits: 0 if their names, as far as they have been opened, tell them from any output
+    // Main tile pointer for zero-copy in-tile lazy reads (#6506). Written once at init; stays at tail.
+    WfTile* main_tile;
     uint32_t l2_mask;
     uint32_t l2_used;
     uint32_t memb_rshift;
@@ -5492,6 +5500,8 @@ struct WfPreScalars
     bool decl_is_gnu_inline;
     bool decl_is_tls;
     bool decl_is_packed;
+    bool inl_has_nonstatic;
+    bool inl_has_c99;
     uint64_t hdr_vfs_seen[16];
     uint64_t hdr_vfs_po[16];
 };
@@ -5877,6 +5887,9 @@ static void wf_pre_undo_memb_cold(WfEngine* eng, uint32_t idx, uint32_t ins_w, b
 #define BUSTER_WF_INL_C99_ONLY 0x08u
 #define BUSTER_WF_INL_KR_PROMOTED 0x10u // an old-style definition with a float or _Bool parameter that arrives promoted (#5882)
 #define BUSTER_WF_INL_ALWAYS 0x20u   // `always_inline` (#5830)
+#define BUSTER_WF_INL_IN_TILE 0x40u  // body and parameter tokens stay zero-copy in eng->main_tile->kind_buf0/data_buf0 (#6506)
+#define BUSTER_WF_LAZY_IN_TILE_BIT UINT32_C(0x80000000)
+#define BUSTER_WF_LAZY_OFF_MASK UINT32_C(0x7fffffff)
 
 typedef struct WfDeferredInline WfDeferredInline;
 struct WfDeferredInline

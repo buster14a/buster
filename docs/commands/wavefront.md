@@ -53,7 +53,8 @@ Read the one for what you change; this file has what every change needs: the too
 | [Language](wavefront-language.md) | qualifiers, complex, binary128, attributes, pragmas, size limits |
 | [Generated code](wavefront-codegen.md) | `-O0`: unwinding, alignment, `always_inline`, switches, inline assembly, vectors |
 | [Optimizer](wavefront-optimizer.md) | `buster-opt`: its code and encoder, the checks on B1 and B2, whole-program differentials |
-| [Inlining](wavefront-inlining.md) | `buster-opt`: which calls take the function's body, and how |
+| [Per-function optimization experiment](wavefront-adaptive.md) | Compile time and generated program speed when selecting bodies for optimization and inlining |
+| [Inlining](wavefront-inlining.md) | Self tail calls and which functions `buster-opt` inlines |
 | [Wide vectors and masks](wavefront-wide.md) | `buster-opt`: vectors of 32 and 64 bytes and masks, in registers, in arithmetic and in calls |
 | [The machine code against clang's](wavefront-equiv.md) | `wf_equiv`: whether our code does what clang's does for every input, and what the gate `equiv` expects |
 | [Two versions of a kernel](wavefront-kernels.md) | `wf_equiv pair` and `wf_equiv layer`: the engine's vector code for Zen 5 against that for x86-64-v3 |

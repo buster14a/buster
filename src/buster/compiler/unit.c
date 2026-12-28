@@ -1290,6 +1290,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
             eng->tile->data = eng->tile->data_buf0;
             eng->tile->alt_kind = eng->tile->buf1_kind;
             eng->tile->alt_data = eng->tile->buf1_data;
+            eng->main_tile = eng->tile;
         }
 
         eng->data_cap = BUSTER_WF_DATA_CAP;
@@ -2352,6 +2353,11 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->inl_param_used = 0u;
     eng->inl_tok_used = 0u;
     eng->inl_data_used = 0u;
+    eng->in_tile_lazy = false;
+    eng->has_in_tile_lazy = false;
+    eng->multi_tile = false;
+    eng->inl_has_nonstatic = false;
+    eng->inl_has_c99 = false;
     eng->vec_type_count = 0u;
     eng->pragma_pack = 0u;
     eng->pragma_pack_sp = 0u;
@@ -6203,6 +6209,8 @@ static void wf_pre_pack_scalars_cold(const WfEngine* eng, WfPreScalars* out)
     out->decl_is_gnu_inline = eng->decl_is_gnu_inline;
     out->decl_is_tls = eng->decl_is_tls;
     out->decl_is_packed = eng->decl_is_packed;
+    out->inl_has_nonstatic = eng->inl_has_nonstatic;
+    out->inl_has_c99 = eng->inl_has_c99;
     const uint32_t hcc = eng->hdr_cache_count;
     const WfHdrCacheEntry* const hc = eng->hdr_cache;
     for (uint32_t ci = 0u; ci < hcc; ci += 1u)
@@ -6292,6 +6300,11 @@ static void wf_pre_apply_scalars_cold(WfEngine* eng, const WfPreScalars* sc)
     eng->decl_is_gnu_inline = sc->decl_is_gnu_inline;
     eng->decl_is_tls = sc->decl_is_tls;
     eng->decl_is_packed = sc->decl_is_packed;
+    eng->inl_has_nonstatic = sc->inl_has_nonstatic;
+    eng->inl_has_c99 = sc->inl_has_c99;
+    eng->in_tile_lazy = false;
+    eng->has_in_tile_lazy = false;
+    eng->multi_tile = false;
     const uint32_t vc = eng->vfs_count < 1024u ? eng->vfs_count : 1024u;
     const size_t vfs_bw = (size_t)((vc + 63u) >> 6) * sizeof(uint64_t);
     if (vfs_bw != 0u)
@@ -6385,7 +6398,7 @@ static const char* wf_pre_capture_cold(WfEngine* eng, WfPrePool* pool, WfPreEntr
     {
         why = "the preamble materialized a stray byte token";
     }
-    else if (!eng->batch_ident_persist || eng->memb_dirty_count > 2048u || eng->sym_dirty_count > 2048u || eng->tag_dirty_count > 1024u)
+    else if (!eng->batch_ident_persist || eng->has_in_tile_lazy || eng->memb_dirty_count > 2048u || eng->sym_dirty_count > 2048u || eng->tag_dirty_count > 1024u)
     {
         why = "the engine was not in a reusable batch state";
     }
@@ -7727,6 +7740,11 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->decl_is_gnu_inline = hwm->decl_is_gnu_inline;
     eng->decl_is_tls = hwm->decl_is_tls;
     eng->decl_is_packed = hwm->decl_is_packed;
+    eng->inl_has_nonstatic = hwm->inl_has_nonstatic;
+    eng->inl_has_c99 = hwm->inl_has_c99;
+    eng->in_tile_lazy = false;
+    eng->has_in_tile_lazy = false;
+    eng->multi_tile = false;
 
     eng->pp_if_depth = 0u;
     eng->mop_count = 0u;
@@ -8207,7 +8225,9 @@ static bool wf_compile_unit_pooled_ex(WfEngine* eng, const char* path, bool time
                         eng->pre_mac_cache_dirty = true;
                         eng->pre_inl_emitted_dirty = false;
                         eng->pre_capturing = track_touched;
+                        eng->pre_building = true;
                         const bool built = wf_compile_memory(eng, false);
+                        eng->pre_building = false;
                         eng->pre_capturing = false;
                         const bool partial_prefix = seen_idx < (int32_t)line_count - 1;
                         const WfPredefSnap* const ps_chk = eng->predef_snap;

@@ -360,8 +360,7 @@ static int wf_cc_main(int argc, char** argv)
                             wf_elf_map_abort_cold(&eng, true);
                         }
                         wf_cli_remove_failed_unit(cli, dst_o);
-                        fprintf(stderr, "fatal error: wavefront opt compile failed (%s): %s\n", in_files[fi],
-                                eng.fail_reason != NULL ? eng.fail_reason : "memory/io");
+                        wf_cli_report_failure(&eng, in_files[fi], eng.fail_reason, NULL);
                         result = 1;
                         done = true;
                         break;

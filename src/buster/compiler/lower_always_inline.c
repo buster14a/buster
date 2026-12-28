@@ -204,7 +204,12 @@ static uint32_t wf_ai_place_body(WfEngine* eng, const WfDeferredInline* d)
     }
     else
 #endif
-    if ((d->inl_flags & BUSTER_WF_INL_DATA_PACKED) != 0u)
+    if ((d->inl_flags & BUSTER_WF_INL_IN_TILE) != 0u)
+    {
+        memcpy(lt->kind + base, eng->main_tile->kind_buf0 + d->tok_off, d->tok_count);
+        memcpy(lt->data + base, eng->main_tile->data_buf0 + d->data_off, (size_t)d->tok_count * sizeof(uint32_t));
+    }
+    else if ((d->inl_flags & BUSTER_WF_INL_DATA_PACKED) != 0u)
     {
         wf_inl_expand_data_cold((const uint8_t*)eng->inl_data + d->tok_off, eng->inl_data + d->data_off, lt->kind + base,
                                 lt->data + base, d->tok_count);

@@ -113,6 +113,27 @@ what CI or another agent reported, and preserve the original source links.
 Keep the [attribution footer](#github-attribution-templates) on all agent
 GitHub posts and follow the [DCO mechanics](dco.md#maintainer-sign-off-mechanics).
 
+### Links in GitHub posts
+
+Keep every URL in an issue, pull request description, comment or review under
+150 characters. Posts from cloud sessions have come back with longer links
+wrapped in backticks, which GitHub stores and shows as code instead of a link.
+Files pushed with git are not affected.
+
+A link to a measurement record with a full commit hash has 112 characters
+before the record's name, so a file inside it is over the limit. Pin it with
+a 10-character hash, link only the record's directory, and name its files as
+paths, such as `sweep/report.md`.
+
+Before posting the text in `FILE`, this must print nothing:
+
+```sh
+grep -oE '\]\(https?://[^)]{142,}' FILE
+```
+
+After posting, compare the stored body with `FILE`. To repair a broken link,
+edit the post with a shorter URL: the same one is wrapped again.
+
 ## Fix what you notice
 
 Fix a bug you come across instead of filing an issue and walking away:
