@@ -383,9 +383,8 @@ Built with `-DBUSTER_WF_CHECK_LABELS=1`, the engine fails a compile whose code b
 
 Found this way (#4961): a signed exponent without a `.` (`1e-3f`, musl's `0x1p-120f`) is lexed as three tokens that the intern stage merges into one literal; the two it leaves behind ended the expression, so `c ? 2 - 0x1p-120f : 0` lost its `:` arm.
 
-**The shortcuts of declarators** (#6202) are checked by the same builds: each shape that is read without `wf_parse_decl_item_cold`
-asks that reader as well, and the process ends if the two differ (`wf_check_declarator`, whose comment lists the shapes).
-`-DBUSTER_WF_CHECK_DECLARATORS=1` turns this on alone.
+**Declarators read without `wf_parse_decl_item_cold`** (#6202) ask that reader too in these builds, and the process ends if the
+two differ (`wf_check_declarator`). `-DBUSTER_WF_CHECK_DECLARATORS=1` turns on this alone.
 
 ## Required diagnostics (#5564)
 
