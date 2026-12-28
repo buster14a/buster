@@ -4,7 +4,9 @@
 //
 // Partial linking (-r, #5034): the selected input objects merged into one relocatable object, as GNU ld's and
 // lld's -r write it: sections merged by name, type, flags and entry size in first-appearance order, each input's
-// contribution at its alignment (commons allocated into .bss), defined globals and undefined symbols kept by
+// contribution at its alignment (commons allocated into .bss; .eh_frame's of either type in the inputs' order, its padding
+// inside the record before it, and another .eh_frame section after a terminator and at an empty one, #6598), defined
+// globals and undefined symbols kept by
 // name, locals kept under each of their input's FILE symbols (relocations to them folded to the merged section
 // symbol, as GNU ld folds them, except a named local in an SHF_MERGE section, which stays the target), and the
 // merged relocations written back per section, every one of them (the imported fixups for atom sections, the
@@ -13,21 +15,22 @@
 // without one takes every address as significant. So is its .llvm.call-graph-profile with its relocations (#6305), which
 // the import doesn't read: it only orders code. Refused by name: any other SHF_EXCLUDE section (the import gives
 // none an atom) but one discarded with its COMDAT group. Refused without a name: a merged section offered both atom and input
-// contributions, and an atom no walk places. A linker script places sections by the same first-match rule
-// as a final link (/DISCARD/ honored; SORT ordering is not). The driver's -r refuses --gc-sections,
-// --dedup-unwind, --merge-strings, stripping and an incremental link with it (linker/driver.c). Global
-// symbol order is the link's id order, not GNU ld's hash order; the output relinks either way.
+// contributions, an atom no walk places, and an output of SHN_LORESERVE sections or more. A linker script places
+// sections by the same first-match rule as a final link (/DISCARD/ honored; SORT ordering is not). The driver's -r
+// refuses --gc-sections, --dedup-unwind, --merge-strings, stripping and an incremental link with it
+// (linker/driver.c). Global symbol order is the link's id order, not GNU ld's hash order; the output relinks either way.
 //
 // Layout map: RelinkMerged (a merged section), RelinkPart (one contribution: an atom's or an input section's
 // bytes at an offset in it), then foreign_relink_write, which places, resolves symbols and relocations, and
 // writes the file. linker/convert.c converts the inputs first (ForeignLinkOptions.relink: undefined deferred,
 // IFUNCs carried), so the Link's canonical symbols and fixups are the resolution this writer renames into.
 
-// linker/write_impl.c's local test, restated (the pieces keep that one file-local): local binding, or hidden/internal.
+// Whether a symbol is local in the merged object: by its binding alone. A hidden or internal one, which an image's writer
+// also makes local (linker/write_impl.c), is still a global here, as GNU ld -r and lld -r keep it: the final link resolves it
+// by name, against the other objects' references, and may take another object's copy of its COMDAT group.
 static bool relink_symbol_is_local(uint8_t flags)
 {
-    const uint8_t visibility = flags & BUSTER_LINK_SYMBOL_VISIBILITY;
-    return (flags & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_LOCAL || visibility == BUSTER_LINK_SYMBOL_HIDDEN || visibility == BUSTER_LINK_SYMBOL_INTERNAL;
+    return (flags & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_LOCAL;
 }
 
 // -r --build-id's note (#5200), as the driver's LinkerOptions gives it: the style (0 the own hash, 1 sha1, 2 md5,
@@ -50,7 +53,21 @@ struct RelinkPart
     uint32_t object;
     uint32_t section;
     const uint8_t* bytes;
+    // An .eh_frame contribution's last record, and the padding after the contribution that joins it (relink_join_frames).
+    uint64_t last_record;
+    uint64_t padding;
 };
+
+// Which contributions may join a merged section, besides its name's, type's, flags' and entry size's.
+typedef enum RelinkMergedKind
+{
+    RELINK_MERGED_ANY,
+    // .eh_frame's, of either type (GNU as's SHT_PROGBITS, clang's SHT_X86_64_UNWIND), so that they keep the inputs' order;
+    // no other section's bytes come between them, even if a script gives both one name.
+    RELINK_MERGED_FRAMES,
+    // None: a COMDAT group's member. Groups' members may have one name (.debug_types), but a section can be in one group.
+    RELINK_MERGED_ALONE,
+} RelinkMergedKind;
 
 typedef struct RelinkMerged RelinkMerged;
 struct RelinkMerged
@@ -65,16 +82,24 @@ struct RelinkMerged
     uint64_t cursor;
     bool has_atoms;
     bool has_inputs;
+    RelinkMergedKind kind;
+    // Whether .eh_frame's section takes no more, so that the next contribution starts another one; and 1 plus the last
+    // part with records, or 0 (relink_join_frames).
+    bool ended;
+    uint32_t frame_part;
     uint64_t rela_count;
     // A kept COMDAT group section (.group): its ImportGroup, whose members' merged sections it names.
     const ImportGroup* group;
     uint32_t group_object;
     uint32_t group_signature;
     uint32_t group_flags;
+    // Whether a kept group lists the section's relocation section, which then has SHF_GROUP too.
+    bool rela_grouped;
 };
 
 // 16-slot SIMD hash bucket group for merged-section lookup: 32-bit hash tags paired with 1-based indices into
-// RelinkState.merged (0 = empty). SHT_GROUP sections stay out of the table (each is its own output section).
+// RelinkState.merged (0 = empty, UINT32_MAX = retired ended .eh_frame slot reusable on insert without breaking
+// probe chains). SHT_GROUP and RELINK_MERGED_ALONE sections stay out of the table.
 typedef struct RelinkMergedBucket RelinkMergedBucket;
 struct RelinkMergedBucket
 {
@@ -94,7 +119,8 @@ struct RelinkState
     uint32_t merged_capacity;
     RelinkMergedBucket* merged_buckets;
     uint32_t merged_bucket_count;
-    uint32_t merged_indexed_count;
+    uint32_t merged_live_count;
+    uint32_t merged_bucket_used;
     RelinkPart* parts;
     uint32_t part_count;
     uint32_t part_capacity;
@@ -120,19 +146,21 @@ struct RelinkState
     uint64_t build_id_offset;
 };
 
-static uint64_t relink_merged_hash(String8 name, uint32_t type, uint64_t flags, uint64_t entsize)
+static uint64_t relink_merged_hash(String8 name, uint32_t type, uint64_t flags, uint64_t entsize, RelinkMergedKind kind)
 {
     const uint8_t* const pointer = name.length != 0 ? (const uint8_t*)name.pointer : (const uint8_t*)"";
+    const uint32_t key_type = kind == RELINK_MERGED_FRAMES ? 0u : type;
     const uint64_t name_hash = link_hash(pointer, name.length);
-    uint64_t h = name_hash ^ ((uint64_t)type * BUSTER_LINK_HASH_MULTIPLIER);
+    uint64_t h = name_hash ^ ((((uint64_t)kind << 32) | (uint64_t)key_type) * BUSTER_LINK_HASH_MULTIPLIER);
     h = link_hash_finish(h ^ flags);
     h = link_hash_finish(h ^ entsize);
     return h;
 }
 
-static inline bool relink_merged_matches(const RelinkMerged* merged, String8 name, uint32_t type, uint64_t flags, uint64_t entsize, uint64_t key_hash)
+static inline bool relink_merged_matches(const RelinkMerged* merged, String8 name, uint32_t type, uint64_t flags, uint64_t entsize, RelinkMergedKind kind, uint64_t key_hash)
 {
-    return merged->key_hash == key_hash && merged->type == type && merged->flags == flags && merged->entsize == entsize &&
+    return !merged->ended && merged->key_hash == key_hash && merged->kind == kind &&
+           (kind == RELINK_MERGED_FRAMES || merged->type == type) && merged->flags == flags && merged->entsize == entsize &&
            merged->name.length == name.length && (name.length == 0 || memcmp(merged->name.pointer, name.pointer, name.length) == 0);
 }
 
@@ -157,19 +185,98 @@ static void relink_index_insert(RelinkMergedBucket* buckets, uint32_t bucket_mas
     }
 }
 
-static uint32_t relink_find_merged(RelinkState* state, String8 name, uint32_t type, uint64_t flags, uint64_t entsize)
+static void relink_index_rebuild(RelinkState* state, uint32_t target_live)
+{
+    uint32_t new_buckets = 4;
+    while (new_buckets <= UINT32_MAX / 2 && (uint64_t)new_buckets * 6 <= target_live)
+    {
+        new_buckets *= 2;
+    }
+    RelinkMergedBucket* const grown_buckets = BUSTER_ARENA_PUSH_ARRAY(state->arena, RelinkMergedBucket, new_buckets);
+    state->failed = state->failed || grown_buckets == 0;
+    if (!state->failed)
+    {
+        memset(grown_buckets, 0, sizeof(RelinkMergedBucket) * new_buckets);
+        const uint32_t new_mask = new_buckets - 1;
+        const RelinkMerged* const merged_list = state->merged;
+        const uint32_t merged_count = state->merged_count;
+        uint32_t reinserted = 0;
+        for (uint32_t i = 0; i < merged_count; i += 1)
+        {
+            const RelinkMerged* const merged = &merged_list[i];
+            if (merged->group == 0 && merged->kind != RELINK_MERGED_ALONE && !merged->ended)
+            {
+                relink_index_insert(grown_buckets, new_mask, merged->key_hash, i);
+                reinserted += 1;
+            }
+        }
+        state->merged_buckets = grown_buckets;
+        state->merged_bucket_count = new_buckets;
+        state->merged_live_count = reinserted;
+        state->merged_bucket_used = reinserted;
+    }
+}
+
+// Mark a merged section ended and retire its hash slot to UINT32_MAX so subsequent lookups skip it in O(1) and reuse
+// its slot without breaking linear probe chains for keys that overflowed past that bucket.
+static void relink_retire_merged(RelinkState* state, uint32_t merged_index)
+{
+    RelinkMerged* const merged = &state->merged[merged_index];
+    if (!merged->ended)
+    {
+        merged->ended = true;
+        if (merged->group == 0 && merged->kind != RELINK_MERGED_ALONE && state->merged_bucket_count != 0)
+        {
+            const uint32_t target = merged_index + 1;
+            const uint32_t bucket_mask = state->merged_bucket_count - 1;
+            const __m512i zero = _mm512_setzero_si512();
+            const __m512i target_vec = _mm512_set1_epi32((int)target);
+            RelinkMergedBucket* const buckets = state->merged_buckets;
+            uint32_t bucket_at = (uint32_t)merged->key_hash & bucket_mask;
+            for (uint32_t probe = 0; probe <= bucket_mask; probe += 1)
+            {
+                RelinkMergedBucket* const bucket = &buckets[bucket_at];
+                const __m512i indices = _mm512_loadu_si512((const __m512i*)bucket->indices);
+                const uint32_t hit = (uint32_t)_mm512_cmpeq_epi32_mask(indices, target_vec);
+                if (hit != 0)
+                {
+                    const uint32_t slot = (uint32_t)__builtin_ctz(hit);
+                    bucket->indices[slot] = UINT32_MAX;
+                    state->merged_live_count -= 1;
+                    break;
+                }
+                if (_mm512_cmpeq_epi32_mask(indices, zero) != 0)
+                {
+                    break;
+                }
+                bucket_at = (bucket_at + 1) & bucket_mask;
+            }
+        }
+    }
+}
+
+static uint32_t relink_find_merged(RelinkState* state, String8 name, uint32_t type, uint64_t flags, uint64_t entsize, RelinkMergedKind kind)
 {
     uint32_t result = UINT32_MAX;
     if (!state->failed)
     {
-        const uint64_t key_hash = relink_merged_hash(name, type, flags, entsize);
+        const bool indexed = kind != RELINK_MERGED_ALONE;
+        const uint64_t key_hash = indexed ? relink_merged_hash(name, type, flags, entsize, kind) : 0;
         const uint32_t tag = (uint32_t)(key_hash >> 32);
-        if (state->merged_bucket_count != 0)
+        uint32_t free_bucket = UINT32_MAX;
+        uint32_t free_slot = 0;
+        bool free_is_empty = false;
+        if (indexed && state->merged_bucket_count == 0 && state->merged_live_count != 0)
+        {
+            relink_index_rebuild(state, state->merged_live_count);
+        }
+        if (!state->failed && indexed && state->merged_bucket_count != 0)
         {
             const RelinkMergedBucket* const buckets = state->merged_buckets;
             const RelinkMerged* const merged_list = state->merged;
             const uint32_t bucket_mask = state->merged_bucket_count - 1;
             const __m512i zero = _mm512_setzero_si512();
+            const __m512i retired_vec = _mm512_set1_epi32((int)UINT32_MAX);
             const __m512i tag_vec = _mm512_set1_epi32((int)tag);
             uint32_t bucket_at = (uint32_t)key_hash & bucket_mask;
             for (uint32_t probe = 0; probe <= bucket_mask; probe += 1)
@@ -177,29 +284,46 @@ static uint32_t relink_find_merged(RelinkState* state, String8 name, uint32_t ty
                 const RelinkMergedBucket* const bucket = &buckets[bucket_at];
                 const __m512i indices = _mm512_loadu_si512((const __m512i*)bucket->indices);
                 const __m512i tags = _mm512_loadu_si512((const __m512i*)bucket->tags);
-                const __mmask16 occupied = (__mmask16)~_mm512_cmpeq_epi32_mask(indices, zero);
-                uint32_t matches = (uint32_t)_mm512_mask_cmpeq_epi32_mask(occupied, tags, tag_vec);
+                const uint32_t empties = (uint32_t)_mm512_cmpeq_epi32_mask(indices, zero);
+                const uint32_t retired = (uint32_t)_mm512_cmpeq_epi32_mask(indices, retired_vec);
+                const __mmask16 live = (__mmask16)~(empties | retired);
+                uint32_t matches = (uint32_t)_mm512_mask_cmpeq_epi32_mask(live, tags, tag_vec);
                 while (matches != 0)
                 {
                     const uint32_t slot = (uint32_t)__builtin_ctz(matches);
                     matches &= matches - 1;
                     const uint32_t idx = bucket->indices[slot] - 1;
-                    if (relink_merged_matches(&merged_list[idx], name, type, flags, entsize, key_hash))
+                    if (relink_merged_matches(&merged_list[idx], name, type, flags, entsize, kind, key_hash))
                     {
                         result = idx;
                         break;
                     }
                 }
-                if (result != UINT32_MAX || occupied != 0xffffu)
+                if (result != UINT32_MAX)
+                {
+                    break;
+                }
+                if (free_bucket == UINT32_MAX && (retired | empties) != 0)
+                {
+                    const uint32_t pick = retired != 0 ? retired : empties;
+                    free_bucket = bucket_at;
+                    free_slot = (uint32_t)__builtin_ctz(pick);
+                    free_is_empty = retired == 0;
+                }
+                if (empties != 0)
                 {
                     break;
                 }
                 bucket_at = (bucket_at + 1) & bucket_mask;
             }
         }
-        if (result == UINT32_MAX)
+        if (!state->failed && result == UINT32_MAX)
         {
-            if (state->merged_count == state->merged_capacity)
+            if (state->merged_count >= UINT32_MAX - 1)
+            {
+                state->failed = true;
+            }
+            if (!state->failed && state->merged_count == state->merged_capacity)
             {
                 const uint32_t capacity = state->merged_capacity != 0 ? state->merged_capacity * 2 : 16;
                 RelinkMerged* grown = BUSTER_ARENA_PUSH_ARRAY(state->arena, RelinkMerged, capacity);
@@ -214,28 +338,14 @@ static uint32_t relink_find_merged(RelinkState* state, String8 name, uint32_t ty
                     state->merged_capacity = capacity;
                 }
             }
-            if (!state->failed && (state->merged_bucket_count == 0 || state->merged_indexed_count >= state->merged_bucket_count * 8))
+            if (!state->failed && indexed)
             {
-                uint32_t new_buckets = state->merged_bucket_count != 0 ? state->merged_bucket_count * 2 : 4;
-                while (new_buckets <= UINT32_MAX / 2 && (uint64_t)new_buckets * 8 <= state->merged_indexed_count)
+                const bool need_rebuild = state->merged_bucket_count == 0 || free_bucket == UINT32_MAX ||
+                                          (free_is_empty && state->merged_bucket_used >= (uint64_t)state->merged_bucket_count * 8);
+                if (need_rebuild)
                 {
-                    new_buckets *= 2;
-                }
-                RelinkMergedBucket* grown_buckets = BUSTER_ARENA_PUSH_ARRAY(state->arena, RelinkMergedBucket, new_buckets);
-                state->failed = grown_buckets == 0;
-                if (!state->failed)
-                {
-                    memset(grown_buckets, 0, sizeof(RelinkMergedBucket) * new_buckets);
-                    const uint32_t new_mask = new_buckets - 1;
-                    for (uint32_t i = 0; i < state->merged_count; i += 1)
-                    {
-                        if (state->merged[i].group == 0)
-                        {
-                            relink_index_insert(grown_buckets, new_mask, state->merged[i].key_hash, i);
-                        }
-                    }
-                    state->merged_buckets = grown_buckets;
-                    state->merged_bucket_count = new_buckets;
+                    relink_index_rebuild(state, state->merged_live_count + 1);
+                    free_bucket = UINT32_MAX;
                 }
             }
             if (!state->failed)
@@ -247,10 +357,25 @@ static uint32_t relink_find_merged(RelinkState* state, String8 name, uint32_t ty
                     .flags = flags,
                     .entsize = entsize,
                     .key_hash = key_hash,
+                    .kind = kind,
                 };
                 state->merged_count += 1;
-                state->merged_indexed_count += 1;
-                relink_index_insert(state->merged_buckets, state->merged_bucket_count - 1, key_hash, result);
+                if (indexed)
+                {
+                    if (free_bucket != UINT32_MAX)
+                    {
+                        state->merged_buckets[free_bucket].tags[free_slot] = tag;
+                        state->merged_buckets[free_bucket].indices[free_slot] = result + 1;
+                        state->merged_live_count += 1;
+                        state->merged_bucket_used += free_is_empty ? 1 : 0;
+                    }
+                    else
+                    {
+                        relink_index_insert(state->merged_buckets, state->merged_bucket_count - 1, key_hash, result);
+                        state->merged_live_count += 1;
+                        state->merged_bucket_used += 1;
+                    }
+                }
             }
         }
     }
@@ -298,6 +423,52 @@ static bool relink_add_part(RelinkState* state, RelinkPart part)
     }
     state->failed = state->failed || ((!result));
     return result;
+}
+
+// Where the last record of an .eh_frame contribution starts, if its records run to its end: UINT64_MAX for one that has a
+// terminator, at its end or before it, or bytes that aren't a record. Each record's length gives the next one's place.
+static uint64_t relink_last_record(const uint8_t* bytes, uint64_t size)
+{
+    uint64_t last = UINT64_MAX;
+    uint64_t at = 0;
+    bool records = bytes != 0;
+    while (records && at < size)
+    {
+        uint32_t length = 0;
+        records = size - at >= sizeof(length);
+        if (records)
+        {
+            memcpy(&length, bytes + at, sizeof(length));
+            records = length >= 4 && length <= size - at - sizeof(length);
+        }
+        last = records ? at : UINT64_MAX;
+        at += sizeof(length) + (uint64_t)length;
+    }
+    return last;
+}
+
+// Joins the .eh_frame contribution just added, the last part, to the ones before it in its merged section, which ended at
+// `end`, so that a reader finds the records it would find in the inputs. The zeros that align the part would read as a
+// terminator, where a reader stops: they go into the record before them, as DW_CFA_nops at its end, as GNU ld -r has
+// them. After a part that doesn't end with a record, such as crtend.o's terminator, the section takes no more: a
+// terminator then ends the records it ended in its own object, and no others.
+static void relink_join_frames(RelinkState* state, uint64_t end)
+{
+    RelinkPart* part = &state->parts[state->part_count - 1];
+    RelinkMerged* merged = &state->merged[part->merged];
+    if (merged->frame_part != 0)
+    {
+        state->parts[merged->frame_part - 1].padding += part->offset - end;
+    }
+    if (part->size != 0)
+    {
+        part->last_record = relink_last_record(state->link->atoms.bytes[part->atom], part->size);
+        if (part->last_record == UINT64_MAX)
+        {
+            relink_retire_merged(state, part->merged);
+        }
+        merged->frame_part = state->part_count;
+    }
 }
 
 static inline uint64_t relink_slot_base(const RelinkState* state, uint32_t object)
@@ -497,6 +668,8 @@ static void relink_place_all(RelinkState* state)
             const bool script_mapped = name.length != input_name.length || (name.length != 0 && memcmp(name.pointer, input_name.pointer, name.length) != 0);
             const uint64_t key_flags = script_mapped ? ~(uint64_t)(SHF_MERGE | SHF_STRINGS) : ~(uint64_t)0;
             const uint64_t key_entsize = script_mapped ? 0 : header.sh_entsize;
+            // Where a script places a group's member, it goes with the others there.
+            const bool grouped = (header.sh_flags & SHF_GROUP) != 0 && !script_mapped;
             if (script_discarded)
             {
                 continue;
@@ -505,7 +678,7 @@ static void relink_place_all(RelinkState* state)
             {
                 if (!state->gnu_property_emitted && state->converted->gnu_property != 0)
                 {
-                    const uint32_t merged = relink_find_merged(state, name, SHT_NOTE, SHF_ALLOC, 0);
+                    const uint32_t merged = relink_find_merged(state, name, SHT_NOTE, SHF_ALLOC, 0, RELINK_MERGED_ANY);
                     state->failed = state->failed || merged == UINT32_MAX;
                     if (!state->failed)
                     {
@@ -544,9 +717,18 @@ static void relink_place_all(RelinkState* state)
                 {
                     bytes = relink_section_bytes(state, input, &header, &size, &alignment);
                 }
-                const uint32_t merged = relink_find_merged(state, name, header.sh_type,
-                                                           header.sh_flags & ~(uint64_t)(SHF_GROUP | (compressed ? SHF_COMPRESSED : 0)) & key_flags,
-                                                           key_entsize);
+                const bool frames = !compressed && link->atoms.class[atom] == BUSTER_LINK_CLASS_EH_FRAME;
+                const RelinkMergedKind kind = grouped ? RELINK_MERGED_ALONE : frames ? RELINK_MERGED_FRAMES : RELINK_MERGED_ANY;
+                const uint64_t flags = header.sh_flags & ~(uint64_t)(SHF_GROUP | (compressed ? SHF_COMPRESSED : 0)) & key_flags;
+                uint32_t merged = relink_find_merged(state, name, header.sh_type, flags, key_entsize, kind);
+                if (frames && header.sh_size == 0 && merged != UINT32_MAX && state->merged[merged].frame_part != 0)
+                {
+                    // An empty .eh_frame's symbol is where the records after it start (crtbeginT.o's __EH_FRAME_BEGIN__). It
+                    // starts another section with them: after records, the padding that aligns the next ones, by whatever
+                    // they ask, could come between the symbol and them.
+                    relink_retire_merged(state, merged);
+                    merged = relink_find_merged(state, name, header.sh_type, flags, key_entsize, kind);
+                }
                 state->failed = state->failed || ((merged == UINT32_MAX || (compressed && bytes == 0 && size != 0)));
                 if (!state->failed)
                 {
@@ -556,13 +738,18 @@ static void relink_place_all(RelinkState* state)
                     }
                     state->merged[merged].has_atoms = state->merged[merged].has_atoms || !compressed;
                     state->merged[merged].has_inputs = compressed || state->merged[merged].has_inputs;
+                    const uint64_t end = state->merged[merged].cursor;
                     uint64_t offset = 0;
                     relink_place(state, merged, alignment, size, &offset);
                     state->atom_merged[atom] = merged;
                     state->atom_offset[atom] = offset;
                     state->section_merged[slot] = merged;
                     state->section_offset[slot] = offset;
-                    relink_add_part(state, (RelinkPart){ .merged = merged, .offset = offset, .size = size, .atom = compressed ? 0 : atom, .object = id, .section = section, .bytes = bytes });
+                    const bool added = relink_add_part(state, (RelinkPart){ .merged = merged, .offset = offset, .size = size, .atom = compressed ? 0 : atom, .object = id, .section = section, .bytes = bytes });
+                    if (added && frames)
+                    {
+                        relink_join_frames(state, end);
+                    }
                 }
             }
             else
@@ -575,7 +762,8 @@ static void relink_place_all(RelinkState* state)
                 uint64_t alignment = 1;
                 const uint8_t* bytes = relink_section_bytes(state, input, &header, &size, &alignment);
                 const uint32_t merged = relink_find_merged(state, name, header.sh_type,
-                                                           header.sh_flags & ~(uint64_t)(SHF_GROUP | SHF_COMPRESSED) & key_flags, key_entsize);
+                                                           header.sh_flags & ~(uint64_t)(SHF_GROUP | SHF_COMPRESSED) & key_flags, key_entsize,
+                                                           grouped ? RELINK_MERGED_ALONE : RELINK_MERGED_ANY);
                 state->failed = state->failed || ((merged == UINT32_MAX || (bytes == 0 && size != 0 && header.sh_type != SHT_NOBITS)));
                 if (!state->failed)
                 {
@@ -610,7 +798,7 @@ static void relink_place_all(RelinkState* state)
             state->failed = !discarded && link->atoms.size[atom] != 0;
             continue;
         }
-        const uint32_t merged = relink_find_merged(state, (String8){ .pointer = (char*)".bss", .length = 4 }, SHT_NOBITS, SHF_WRITE | SHF_ALLOC, 0);
+        const uint32_t merged = relink_find_merged(state, (String8){ .pointer = (char*)".bss", .length = 4 }, SHT_NOBITS, SHF_WRITE | SHF_ALLOC, 0, RELINK_MERGED_ANY);
         state->failed = state->failed || ((merged == UINT32_MAX || state->merged[merged].has_inputs));
         if (!state->failed)
         {
@@ -637,7 +825,8 @@ static void relink_place_all(RelinkState* state)
             const uint32_t member = group_input->group_sections[group_section->group->first + at];
             // A rela member names its target's generated rela section, which follows the target's own header.
             const Elf64_Shdr member_header = import_section_header(&group_input->elf, member);
-            const uint32_t base_member = member_header.sh_type == SHT_RELA || member_header.sh_type == SHT_REL ? member_header.sh_info : member;
+            const bool rela_member = member_header.sh_type == SHT_RELA || member_header.sh_type == SHT_REL;
+            const uint32_t base_member = rela_member ? member_header.sh_info : member;
             const uint32_t target = base_member < state->foreign->objects[group_section->group_object].elf.section_count
                                         ? state->section_merged[slot_base + base_member]
                                         : UINT32_MAX;
@@ -645,6 +834,7 @@ static void relink_place_all(RelinkState* state)
             if (target != UINT32_MAX)
             {
                 state->merged[target].flags |= SHF_GROUP;
+                state->merged[target].rela_grouped = state->merged[target].rela_grouped || rela_member;
             }
         }
     }
@@ -669,7 +859,7 @@ static void relink_place_build_id(RelinkState* state, const ForeignRelinkBuildId
     // appends it (a part of bytes beside their atoms: it has no relocations, so it stays out of the atom-or-input
     // rule the relocations' passes need); otherwise relink_find_merged appends a section at the end, which then moves to `at`.
     const uint32_t before = state->merged_count;
-    const uint32_t appended = !state->failed ? relink_find_merged(state, (String8){ .pointer = (char*)".note.gnu.build-id", .length = 18 }, SHT_NOTE, SHF_ALLOC, 0) : UINT32_MAX;
+    const uint32_t appended = !state->failed ? relink_find_merged(state, (String8){ .pointer = (char*)".note.gnu.build-id", .length = 18 }, SHT_NOTE, SHF_ALLOC, 0, RELINK_MERGED_ANY) : UINT32_MAX;
     state->failed = state->failed || appended == UINT32_MAX;
     at = state->merged_count == before ? appended : at;
     if (!state->failed && state->merged_count != before)
@@ -691,6 +881,7 @@ static void relink_place_build_id(RelinkState* state, const ForeignRelinkBuildId
         }
         state->merged_buckets = 0;
         state->merged_bucket_count = 0;
+        state->merged_bucket_used = 0;
     }
     if (!state->failed)
     {
@@ -1396,8 +1587,8 @@ static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_relink_write(const ForeignL
             }
             if (state.merged[merged].type != SHT_NOBITS && state.merged[merged].size != 0)
             {
-                const uint64_t align = state.merged[merged].group != 0 ? _Alignof(uint32_t) : _Alignof(uint8_t);
-                contents[merged] = arena_push_array(arena, state.merged[merged].size, 1, align);
+                // Aligned for a .group's words, which are written in place.
+                contents[merged] = arena_push(arena, state.merged[merged].size, sizeof(uint32_t));
                 state.failed = state.failed || ((contents[merged] == 0));
                 if (contents[merged] != 0)
                 {
@@ -1406,6 +1597,8 @@ static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_relink_write(const ForeignL
             }
         }
         header_count += 3;
+        // More sections need extended numbers, in section 0 and .symtab_shndx, which this doesn't write.
+        state.failed = state.failed || header_count >= SHN_LORESERVE;
     }
     if (!state.failed)
     {
@@ -1453,7 +1646,16 @@ static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_relink_write(const ForeignL
             {
                 if (link->atoms.bytes[piece->atom] != 0 && contents[piece->merged] != 0)
                 {
-                    memcpy(contents[piece->merged] + piece->offset, link->atoms.bytes[piece->atom], piece->size);
+                    uint8_t* bytes = contents[piece->merged] + piece->offset;
+                    memcpy(bytes, link->atoms.bytes[piece->atom], piece->size);
+                    if (piece->padding != 0)
+                    {
+                        // The zeros after the contribution become its last record's.
+                        uint32_t length;
+                        memcpy(&length, bytes + piece->last_record, sizeof(length));
+                        length += (uint32_t)piece->padding;
+                        memcpy(bytes + piece->last_record, &length, sizeof(length));
+                    }
                 }
             }
             else if (piece->bytes != 0 && contents[piece->merged] != 0)
@@ -1583,7 +1785,7 @@ static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_relink_write(const ForeignL
                         headers[header_at] = (Elf64_Shdr){
                             .sh_name = name_offsets[header_at],
                             .sh_type = SHT_RELA,
-                            .sh_flags = SHF_INFO_LINK,
+                            .sh_flags = SHF_INFO_LINK | (section->rela_grouped ? SHF_GROUP : 0),
                             .sh_offset = cursor,
                             .sh_size = section->rela_count * sizeof(Elf64_Rela),
                             .sh_link = header_count - 3,

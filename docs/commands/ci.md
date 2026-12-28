@@ -80,9 +80,11 @@ nothing, since the queue tested it before it landed.
     `native` plain row, and the `x86-64` rows are gone with the scalar host,
     #2924);
   - the Wavefront gates' items `w1`, `w2`, `m1` and `t1` in the drawn `wavefront`
-    row (#5466, #5467, #5966; a pull request runs `w1` and `w2` alone);
+    row (#5466, #5467, #5966; a pull request runs `w1` and `w2` alone, without
+    the `calls` gate and without `w1`'s comparison with the AVX2 version);
   - the same gates for the AVX2 version, `v3-1` to `v3-4` in `hosts.yml`, and
-    `fw1`'s campaign, `v3-5` (#6270; a pull request runs `v3-1` and `v3-2` alone);
+    `fw1`'s campaign, `v3-5` (#6270; [not on a pull
+    request](../ci.md#queue-only-checks));
   - the performance readers' one job and the CI glue fixtures (#5464);
   - two fuzz items in one drawn job, `fl1` (the expanded linker libFuzzer entry,
     override and crash/replay proof) and `fw1` (the Wavefront C17 libFuzzer

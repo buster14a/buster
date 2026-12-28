@@ -171,8 +171,9 @@ Before a long sweep or first PR push, check the committed work against
 Resolve conflicts with main before spending machine time. A queued change
 can still drop out, so coordinate with its owner on overlapping edits.
 
-Include the tests, measurement links and fixes already in hand when opening
-the PR. While it is open, collect the review findings you have, fix them
+Include the tests and fixes already in hand when opening the PR. The 9700X
+comparison comes [once, after the review](wavefront-timing.md#when): say so in
+the body. While it is open, collect the review findings you have, fix them
 together in separate commits, and validate the resulting head once. Push that
 batch once. Keep intermediate checkpoints on `-wip`. When the required
 checks and reviews clear, follow the owner's queue instructions promptly.

@@ -260,18 +260,18 @@ directory, addresses, padding or uninitialized bytes, hash seeds, or the C rules
 
 ## CI
 
-- **The jobs are in a file of their own,** `hosts.yml`, and each starts with its step. They run on pull requests and in
-  the queue, and the required check waits for them. Their target is 5 minutes, and later the run's own aim, because
-  the slowest job decides how long a pull request takes.
+- **The jobs are in a file of their own,** `hosts.yml`, and each starts with its step. They run in the queue, and the
+  required check waits for them there. Pull requests don't run them ([why](ci.md#queue-only-checks)). Their target is 5
+  minutes, and later the run's own aim, because the slowest job decides how long the queue takes.
 - **Runners:** any `ubuntu-26.04` for the AVX2 version, `ubuntu-26.04-arm`, `macos-26`, `windows-2025` and
   `windows-11-arm`. All of these [labels](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
   exist and are free for public repositories.
 - **The AVX2 job runs `wf_gates --arch v3 --linker clang` at first.** Without that option `wf_gates` builds `buster-ld`
   for the same CPU, and its AVX2 version only comes with Host 2. From then on the job uses the default linker, until the
   runner replaces `wf_gates`.
-- **The AVX2 version passes every gate that the Zen 5 version does,** wherever that does. On a pull request that is the
-  fifteen gates (`v3-1`, `v3-2`). In the queue `v3-3` adds `msan` and `equiv`, and `v3-4` adds `tsan`, `csmith`, `number`
-  and `gen`. `v3-5` is the compiler's fuzzer. The linker's checks and its fuzzer run for Zen 5 only until Host 2.
+- **In the queue the AVX2 version passes every gate that the Zen 5 version does:** the fifteen gates (`v3-1`, `v3-2`),
+  `msan` and `equiv` (`v3-3`), and `tsan`, `csmith`, `number` and `gen` (`v3-4`). On a pull request `w1` checks only the
+  vector layer and every use of it, which finds an operation without an AVX2 form. `v3-5` is the compiler's fuzzer. The linker's checks and its fuzzer run for Zen 5 only until Host 2.
 - **An independent probe works out what a program should do on a machine:** run the Zen 5 version, run the AVX2 version,
   or refuse. `src/buster/tools/ci/vector-probe.c` does that for Zen 5 code today. The answer depends on the program and
   on a forced version: a Haswell must refuse a Zen 5 program and `--host-tier=zen5`, and run the others.
