@@ -14,6 +14,10 @@
 BUSTER_WF_PRESERVE_COLD static void wf_eval_builtin_arg_cold(WfEngine* eng, uint8_t type, uint32_t as, uint32_t ae, uint8_t reg, uint32_t outer_live);
 BUSTER_WF_PRESERVE_TAIL_COLD static uint32_t wf_shuffle_type_cold(WfEngine* eng, uint32_t vty, uint32_t lanes);
 static inline __attribute__((always_inline)) WfVal wf_lower_expr_slice(WfEngine* eng, uint32_t start, uint32_t end, uint8_t dst_reg);
+static inline __attribute__((always_inline)) bool wf_convert_arg_invalid(WfEngine* eng, uint32_t dst, WfVal v);
+static inline __attribute__((always_inline)) WfVal wf_val_string_leaf(uint32_t p);
+BUSTER_WF_PRESERVE_COLD static void wf_check_open_arg_cold(WfEngine* eng, uint32_t src);
+BUSTER_WF_PRESERVE_COLD_OZ static void wf_call_through_check_cold(WfEngine* eng, uint32_t ty, uint32_t nargs);
 static inline __attribute__((always_inline)) WfVal wf_lower_expr_complex(WfEngine* eng, uint32_t start, uint32_t end, uint8_t dst_reg, uint32_t outer_live);
 static bool wf_parse_type_flat(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint32_t* out_type);
 static int64_t wf_eval_const_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next);
@@ -4898,8 +4902,9 @@ static bool wf_fn_keeps_type_cold(WfEngine* eng, uint32_t id, bool gives_one)
     }
     else if (gives_one)
     {
-        // The functions that are waiting call it without one.
+        // The functions that are waiting call it without one, and so do those that are held back.
         wf_flush_queued_fns(eng);
+        eng->prototypes_after = eng->inl_def_count;
     }
     return keeps;
 }
@@ -8219,6 +8224,10 @@ static WfVal wf_call_full_cast_arg_cold(
         av = wf_emit_cast_cold(eng, av, wf_ty_float(true), WF_REG_RAX);
         aty = wf_ty_float(true);
     }
+    else
+    {
+        wf_check_open_arg_cold(eng, aty);
+    }
     *out_aty = aty;
     return av;
 }
@@ -8539,6 +8548,10 @@ static WfVal wf_emit_call_full_cold(
         {
             wf_call_count_check_cold(eng, fb, nargs);
         }
+        else if (is_indirect)
+        {
+            wf_call_through_check_cold(eng, wf_val_type(indirect_callee), nargs);
+        }
         const uint32_t cal_ty = is_indirect ? wf_val_type(indirect_callee) : 0u;
         uint32_t sig_idx = !is_indirect && wf_bind_sym_kind(fb) == WF_SYM_FUNC ? wf_bind_fn_sig(fb) : 0u;
         uint32_t fn_ret_ty = 0u;
@@ -8673,6 +8686,7 @@ static WfVal wf_emit_call_full_cold(
                         const uint32_t rm = (raw_ty & BUSTER_WF_TY_PTR_MASK) != 0u ? BUSTER_WF_TY_ARRAY : ~7u;
                         if (n_gp < 6u && pty_plain_gp && (raw_ty & rm) == 0u)
                         {
+                            (void)(has_param_ty && wf_convert_arg_invalid(eng, pty, lv));
                             const bool w64 = has_param_ty && wf_ty_size_log2(pty) == 3u && wf_ty_size_log2(raw_ty) < 3u;
                             arg_leaf[a] = lv;
                             arg_cls[a] = w64 ? 5u : 4u;
@@ -8690,6 +8704,7 @@ static WfVal wf_emit_call_full_cold(
                     {
                         const bool w64 = has_param_ty && wf_ty_size_log2(pty) == 3u;
                         arg_leaf[a] = wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, (int32_t)datas[as]);
+                        (void)(has_param_ty && wf_convert_arg_invalid(eng, pty, arg_leaf[a]));
                         arg_cls[a] = w64 ? 5u : 4u;
                         arg_loc[a] = n_gp++;
                         continue;
@@ -8699,6 +8714,7 @@ static WfVal wf_emit_call_full_cold(
                 }
                 else if (k0 == WF_TOK_STR && n_gp < 6u && pty_plain_gp)
                 {
+                    (void)(has_param_ty && wf_convert_arg_invalid(eng, pty, wf_val_string_leaf(as)));
                     arg_cls[a] = 6u;
                     arg_loc[a] = n_gp++;
                     continue;
@@ -8708,12 +8724,13 @@ static WfVal wf_emit_call_full_cold(
             {
                 av = wf_lower_expr_slice(eng, as, ae, WF_REG_RAX);
             }
+            (void)(has_param_ty && wf_convert_arg_invalid(eng, pty, av));
             uint32_t aty = wf_ty_strip_bitfield(wf_val_type(av));
             // Convert to declared parameter type if known, or apply C17 default variadic promotion (float -> double)!
             // A computed value of the parameter's own narrow type is converted too: the caller owns the extension to
             // 32 bits (#5557), and the register of such a value is not always extended (an assignment's value).
             if ((has_param_ty && (pty != aty || (wf_ty_is_narrow_int(pty) && (av & (BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_IMM)) == 0u))) ||
-                (!has_param_ty && BUSTER_UNLIKELY(wf_ty_is_float(aty) || wf_ty_is_ldouble(aty))))
+                (!has_param_ty && BUSTER_UNLIKELY(wf_ty_is_float(aty) || wf_ty_is_ldouble(aty) || aty == wf_ty_void())))
             {
                 av = wf_call_full_cast_arg_cold(eng, av, aty, has_param_ty, pty, known_nonvar_gp, &aty);
             }

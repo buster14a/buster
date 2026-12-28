@@ -63,6 +63,7 @@ struct WfCli
     bool no_rtti;
 #endif
     bool strict_ansi;
+    uint8_t allowed_conversions; // BUSTER_WF_ALLOW_*
     bool freestanding;
     bool pthread;
     bool dep_write;
@@ -303,6 +304,31 @@ BUSTER_WF_COLD static void wf_cli_add_dep_target(WfCli* cli, const char* target,
         else
         {
             wf_cli_error(cli, "too many depfile targets (16 at most), at", option);
+        }
+    }
+}
+
+// Reads the option A of a warning. There are no warnings here, so it matters only for two that are errors by default: `-Wno-NAME` and
+// `-Wno-error=NAME` let the program compile, and a later `-Werror=NAME` refuses it again, as with clang.
+BUSTER_WF_COLD static void wf_cli_warning(WfCli* cli, const char* a)
+{
+    static const struct
+    {
+        const char* name;
+        uint8_t allows;
+    } options[] = {
+        { "incompatible-pointer-types", BUSTER_WF_ALLOW_POINTERS },
+        { "int-conversion", BUSTER_WF_ALLOW_INTEGERS },
+        { "everything", BUSTER_WF_ALLOW_POINTERS | BUSTER_WF_ALLOW_INTEGERS },
+    };
+    const bool allow = wf_cli_starts_with(a, "-Wno-");
+    const bool refuse = wf_cli_starts_with(a, "-Werror=");
+    const char* const name = allow ? a + (wf_cli_starts_with(a, "-Wno-error=") ? 11u : 5u) : refuse ? a + 8u : "";
+    for (uint32_t i = 0u; i < (uint32_t)(sizeof(options) / sizeof(options[0])); i += 1u)
+    {
+        if (strcmp(name, options[i].name) == 0)
+        {
+            cli->allowed_conversions = (uint8_t)(allow ? cli->allowed_conversions | options[i].allows : cli->allowed_conversions & ~options[i].allows);
         }
     }
 }
@@ -644,7 +670,7 @@ BUSTER_WF_COLD static void wf_cli_take(WfCli* cli, int argc, char** argv, int* i
     }
     else if (wf_cli_starts_with(a, "-W") && !wf_cli_starts_with(a, "-Wp,") && !wf_cli_starts_with(a, "-Wa,"))
     {
-        // Warnings, and -Wl, (nothing is linked).
+        wf_cli_warning(cli, a); // and -Wl, (nothing is linked)
     }
     else if (wf_cli_in_list(a, wf_cli_ignored_prefix, (uint32_t)(sizeof(wf_cli_ignored_prefix) / sizeof(wf_cli_ignored_prefix[0])), true))
     {
@@ -711,6 +737,7 @@ BUSTER_WF_COLD static void wf_cli_apply(const WfCli* cli, WfEngine* eng)
     eng->in_doubt = cli->in_count > 1u ? BUSTER_WF_IN_NAMES_UNREAD | BUSTER_WF_IN_LINKS_UNKNOWN : BUSTER_WF_IN_NAMES_UNREAD;
     eng->pp_nostdinc = cli->nostdinc;
     eng->pp_strict_ansi = cli->strict_ansi;
+    eng->allowed_conversions = cli->allowed_conversions;
     eng->dep_track = cli->dep_write;
 #if BUSTER_WF_CXX
     eng->cxx.no_library_dirs = cli->no_library_dirs;

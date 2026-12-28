@@ -655,6 +655,7 @@ static WfBind wf_ai_argument(WfEngine* eng, const WfAlwaysInline* st, const WfAl
         const bool from_call = is_struct && kinds[s + 1u] == WF_TOK_LPAREN && wf_bind_sym_kind(b) == WF_SYM_FUNC &&
                                wf_find_rparen_depth(tile->rparen_mask, tile->paren_depth, s + 2u, e, tile->paren_depth[s + 1u]) == e - 1u;
         WfVal v = wf_lower_expr_slice(eng, s, e, WF_REG_RAX);
+        (void)wf_convert_arg_invalid(eng, pty, v);
         const uint32_t vty = wf_val_type(v);
         // A called function's result has a slot of its own. An expanded one's may be the caller's object.
         if (from_call && keeps && wf_val_is_stack(v) && wf_val_is_lval(v) && vty == pty &&
@@ -806,13 +807,17 @@ static WfVal wf_ai_returned(WfEngine* eng, WfVal v, uint32_t ty, uint8_t dst)
             wf_fail_return_cold(eng, true);
         }
     }
+    else if (wf_convert_invalid(eng, ty, v))
+    {
+        // An error.
+    }
     else if ((ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT)
     {
         if (wf_ty_is_complex(eng, ty))
         {
             v = wf_emit_cast_cold(eng, v, ty, dst);
         }
-        else if (wf_return_invalid_cold(eng, vty, ty) || !wf_val_is_lval(v))
+        else if (!wf_val_is_lval(v))
         {
             wf_fail_cold(eng, BUSTER_WF_WRONG_RETURN);
         }

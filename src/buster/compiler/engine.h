@@ -698,12 +698,20 @@ static inline __attribute__((always_inline)) bool wf_ty_is_bool_pointee(uint32_t
            (t & (BUSTER_WF_TY_UNSIGNED | BUSTER_WF_TY_PUNSIGNED)) == BUSTER_WF_TY_PUNSIGNED;
 }
 
+// Conversions without a cast that C doesn't have and that an option allows, as clang and gcc 14 do: between pointers to incompatible types
+// (-Wno-incompatible-pointer-types), and between a pointer and an integer (-Wno-int-conversion).
+#define BUSTER_WF_ALLOW_POINTERS 1u
+#define BUSTER_WF_ALLOW_INTEGERS 2u
+
 // A one-level pointer to void: wf_ty_ptr leaves both UNSIGNED and PUNSIGNED clear only for a plain void pointee at
 // depth one, with no pointee-size bits, struct, float, array or void/fnptr marker; bool*, char/fn/array/struct
 // pointers all have a marker bit, and void** another depth. Its encoding is therefore exactly this constant.
+#define BUSTER_WF_TY_VOID_POINTER (3u | (1u << BUSTER_WF_TY_PTR_SHIFT))
+#define BUSTER_WF_TY_CHAR_POINTER (BUSTER_WF_TY_VOID_POINTER | BUSTER_WF_TY_UNSIGNED) // wf_ty_ptr's of `char`
+
 static inline __attribute__((always_inline)) bool wf_ty_is_void_pointer(uint32_t t)
 {
-    return t == (3u | (1u << BUSTER_WF_TY_PTR_SHIFT));
+    return t == BUSTER_WF_TY_VOID_POINTER;
 }
 
 #define BUSTER_WF_TY_I128 (UINT32_C(1) << 18)
@@ -912,6 +920,12 @@ static inline __attribute__((always_inline)) bool wf_ty_is_fn_type(uint32_t t)
 {
     return (t & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) ==
            (BUSTER_WF_TY_VOID | BUSTER_WF_TY_STRUCT);
+}
+
+// Whether a value of type T can be called: a pointer to a function, not to a pointer to one, or the function itself.
+static inline __attribute__((always_inline)) bool wf_ty_is_callable(uint32_t t)
+{
+    return wf_ty_is_fn_type(t) || (wf_ty_is_fnptr(t) && (t & (BUSTER_WF_TY_PTR_MASK | 3u)) == BUSTER_WF_TY_VOID_POINTER);
 }
 
 static inline __attribute__((always_inline)) uint32_t wf_ty_fn_type_of_fnptr(uint32_t fnptr)
@@ -1334,6 +1348,7 @@ typedef uint64_t WfVal;
 #define BUSTER_WF_VAL_IMM UINT64_C(0x20)
 #define BUSTER_WF_VAL_STACK UINT64_C(0x40)
 #define BUSTER_WF_VAL_FAST_LOCAL UINT64_C(0x80)
+#define BUSTER_WF_VAL_NULL (BUSTER_WF_VAL_IMM | (UINT64_C(2) << 8)) // the constant 0 of type int
 
 static inline __attribute__((always_inline)) WfVal wf_val_pack(uint8_t reg, uint32_t flags, uint32_t type, int32_t disp)
 {
@@ -3402,6 +3417,7 @@ struct WfEngine
     uint32_t has_include_id;
     uint32_t has_include_next_id;
     bool pp_strict_ansi;
+    uint8_t allowed_conversions; // BUSTER_WF_ALLOW_*, from the command line
     bool pp_nostdinc;
     bool pp_sys_dirs_inited;
     bool pp_base_seeded;
@@ -3768,6 +3784,7 @@ struct WfEngine
     // `#pragma GCC visibility` state (#5303): current STV_* for global declarations/definitions, its push stack.
     uint8_t pragma_visibility;
     uint8_t pragma_visibility_sp;
+    uint8_t pragma_conversions; // BUSTER_WF_ALLOW_*, from `#pragma GCC diagnostic` up to here
     uint8_t pragma_visibility_stk[16];
     // A stray byte token was lexed into a macro argument or replacement list (#5450), or a macro body has a '#' that is
     // no operator (#5912), so tiles need the cold scan before lowering. False for nearly every valid unit, keeping the
@@ -3915,6 +3932,7 @@ struct WfEngine
     uint32_t late_clock; // while the body of held-back function n is read, n + 1; else 0
     uint32_t link_log_count;
     uint32_t redeclared_count;
+    uint32_t prototypes_after; // how many functions had been held back when one without a prototype last got one
     WfTypeCode code_before; // the code that wf_declare_ty_extra replaced
     WfPhraseMemo phrase_memos[BUSTER_WF_PHRASE_MEMOS]; // what the tokens before a declared name mean, in any unit
     // The last '#' that wf_hash_starts_line_cold lexed up to: a place outside comments and literals, from which its next
@@ -5709,12 +5727,14 @@ struct WfPreScalars
     uint32_t ptr_assign_cold;
     uint32_t link_log_count;
     uint32_t redeclared_count;
+    uint32_t prototypes_after; // how many functions had been held back when one without a prototype last got one
     uint32_t cond_ran_mask;
     uint8_t pragma_pack;
     uint8_t pragma_pack_sp;
     uint8_t pragma_pack_stk[16];
     uint8_t pragma_visibility;
     uint8_t pragma_visibility_sp;
+    uint8_t pragma_conversions; // BUSTER_WF_ALLOW_*, from `#pragma GCC diagnostic` up to here
     uint8_t pragma_visibility_stk[16];
     uint16_t last_type_code;
     uint8_t cond_active_cidx;

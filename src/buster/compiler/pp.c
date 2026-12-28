@@ -14687,12 +14687,35 @@ static uint32_t wf_pp_pragma_pack_code_cold(WfEngine* eng, uint64_t p, uint64_t 
 }
 
 // Pragmas that change the object (#5303), with the keyword at kw_s (kw_len bytes) and its operands from p to next.
+// `#pragma GCC diagnostic ignored "-Wint-conversion"` and its like, from their word on (`warning` does the same): the unit may use such
+// conversions from there on. `pop` and `error` don't end that, since the pragma can stand within an expression, which has no token for it.
+BUSTER_WF_COLD
+static void wf_pp_pragma_diagnostic_cold(WfEngine* eng, uint64_t p, uint64_t next)
+{
+    static const char* const lines[4] = { "ignored \"-Wincompatible-pointer-types\"", "ignored \"-Wint-conversion\"", "warning \"-Wincompatible-pointer-types\"", "warning \"-Wint-conversion\"" };
+    for (uint32_t i = 0u; i < 4u; i += 1u)
+    {
+        const uint64_t word = 7u;
+        const uint64_t quoted = strlen(lines[i]) - word - 1u;
+        const uint64_t at = p + word < next ? wf_pp_skip_ws(eng->src, p + word, next) : next;
+        if (at + quoted <= next && memcmp(eng->src + p, lines[i], word) == 0 && memcmp(eng->src + at, lines[i] + word + 1u, quoted) == 0)
+        {
+            if (BUSTER_UNLIKELY(eng->hdr_rec_active))
+            {
+                wf_hdr_rec_abort_cold(eng);
+            }
+            eng->pp_dyn_unit_bound = true;
+            eng->pragma_conversions |= (i & 1u) == 0u ? BUSTER_WF_ALLOW_POINTERS : BUSTER_WF_ALLOW_INTEGERS;
+        }
+    }
+}
+
 // `weak NAME` returns a WF_TOK_PRAGMA_PACK coded BUSTER_WF_PRAGMA_WEAK_BIT | id; `GCC visibility push(v)` and `pop`
 // return BUSTER_WF_PRAGMA_VIS_BIT | op | v (op 1 push, 2 pop; v STV_DEFAULT, STV_HIDDEN or STV_PROTECTED; clang maps
 // `internal` to STV_HIDDEN). Lowering takes both in token order where it takes a pack. Clang's result for a weak NAME
 // depends on what of NAME was emitted before the pragma, so lowering takes it only before any declaration of NAME and
 // fails the compile otherwise; `weak NAME = ALIAS` fails too. `redefine_extname`, `ms_struct on`, `clang section` and
-// `clang attribute` fail the compile, naming the pragma. Returns 0 for every pragma ignored here.
+// `clang attribute` fail the compile, naming the pragma. Returns 0 for every pragma ignored here, and for `diagnostic`.
 BUSTER_WF_COLD
 static uint32_t wf_pp_pragma_object_cold(WfEngine* eng, uint64_t kw_s, uint32_t kw_len, uint64_t p, uint64_t next)
 {
@@ -14781,6 +14804,10 @@ static uint32_t wf_pp_pragma_object_cold(WfEngine* eng, uint64_t kw_s, uint32_t 
                 }
             }
         }
+    }
+    else if (nlen == 10u && memcmp(src + ns, "diagnostic", 10u) == 0)
+    {
+        wf_pp_pragma_diagnostic_cold(eng, after, next);
     }
     else if (kw_len == 16u && memcmp(src + kw_s, "redefine_extname", 16u) == 0)
     {

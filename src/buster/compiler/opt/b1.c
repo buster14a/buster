@@ -3973,6 +3973,34 @@ static inline bool wf_b1_cast_invalid(WfB1FnCtx* fc, WfB1Val v, uint32_t dst)
     return BUSTER_UNLIKELY(odd) && wf_b1_ok(fc) && wf_b1_cast_invalid_cold(fc, v, dst);
 }
 
+// Whether V is the integer constant 0, folded or not.
+static bool wf_b1_v_is_zero(const WfB1FnCtx* fc, WfB1Val v)
+{
+    uint64_t bits = 1u;
+    return wf_b1_v_kind(v) == WF_B1_V_IMM_I ? v.u == 0u : wf_b1_v_kind(v) == WF_B1_V_SSA && wf_b1_const_int(fc->ssa, wf_b1_v_id(v), &bits) && bits == 0u;
+}
+
+BUSTER_WF_COLD
+static bool wf_b1_convert_invalid_cold(WfB1FnCtx* fc, WfB1Val v, uint32_t dst, bool argument)
+{
+    const uint32_t src = wf_b1_v_kind(v) == WF_B1_V_FN_SYM ? wf_b1_fn_ptr_type(fc, v) : v.wf_ty;
+    const bool zero = wf_b1_v_is_zero(fc, v);
+    return wf_convert_may_fail(dst, src) && (argument ? wf_convert_arg_type_invalid_cold(fc->eng, dst, src, zero) : wf_convert_invalid_cold(fc->eng, dst, src, zero));
+}
+
+// Whether C doesn't convert V to the type DST without a cast: where an assignment, an argument, an initializer or a return does it. That
+// fails the unit (wf_convert_invalid_cold).
+static inline __attribute__((always_inline)) bool wf_b1_convert_invalid(WfB1FnCtx* fc, WfB1Val v, uint32_t dst)
+{
+    return BUSTER_UNLIKELY(wf_convert_differs(dst, v.wf_ty) || wf_b1_v_kind(v) == WF_B1_V_FN_SYM) && wf_b1_convert_invalid_cold(fc, v, dst, false);
+}
+
+// The same for an argument, whose parameter can be a transparent union.
+static inline __attribute__((always_inline)) bool wf_b1_convert_arg_invalid(WfB1FnCtx* fc, WfB1Val v, uint32_t dst)
+{
+    return BUSTER_UNLIKELY(wf_convert_differs(dst, v.wf_ty)) && wf_b1_convert_invalid_cold(fc, v, dst, true);
+}
+
 BUSTER_WF_OPT_B1_COLD_OZ
 static uint32_t wf_b1_materialize_as_slow(WfB1FnCtx* fc, WfB1Val v, uint32_t dst_wty)
 {
@@ -4026,6 +4054,21 @@ static inline __attribute__((always_inline)) uint32_t wf_b1_materialize_as(WfB1F
         }
     }
     return out;
+}
+
+BUSTER_WF_OPT_B1_COLD_OZ
+static uint32_t wf_b1_convert_to_cold(WfB1FnCtx* fc, WfB1Val v, uint32_t dst, bool argument)
+{
+    const bool may = wf_convert_differs(dst, v.wf_ty) || wf_b1_v_kind(v) == WF_B1_V_FN_SYM;
+    (void)(may && fc->refused == WF_B1_OK && wf_b1_convert_invalid_cold(fc, v, dst, argument));
+    return wf_b1_materialize_as(fc, v, dst);
+}
+
+// V as a value of type DST, which an object, or a parameter if ARGUMENT, gets without a cast: a conversion that C doesn't have fails the unit.
+static inline __attribute__((always_inline)) uint32_t wf_b1_convert_to(WfB1FnCtx* fc, WfB1Val v, uint32_t dst, bool argument)
+{
+    const uint8_t kind = wf_b1_v_kind(v);
+    return BUSTER_LIKELY(v.wf_ty == dst && kind != WF_B1_V_IMM_I && kind != WF_B1_V_FN_SYM) ? wf_b1_materialize_rval(fc, v) : wf_b1_convert_to_cold(fc, v, dst, argument);
 }
 
 BUSTER_WF_OPT_B1_COLD_OZ
@@ -4236,6 +4279,10 @@ static WfB1Val wf_b1_store_to_lval_slow_cold(WfB1FnCtx* fc, WfB1Val lhs, WfB1Val
         {
             wf_b1_invalid(fc->eng, "an assignment to an expression of type 'void'");
         }
+        else
+        {
+            (void)wf_b1_convert_invalid(fc, rhs, lty);
+        }
         if (BUSTER_UNLIKELY(lk == WF_B1_V_BF_ADDR || lk == WF_B1_V_BF_SYM || lk == WF_B1_V_BF_VAR))
         {
             res = wf_b1_store_bf_cold(fc, lhs, rhs, lty, lmfl, loty, lalias);
@@ -4309,11 +4356,12 @@ static WfB1Val wf_b1_store_to_lval(WfB1FnCtx* fc, WfB1Val lhs, WfB1Val rhs)
         {
             const uint8_t rk = wf_b1_v_kind(rhs);
             uint32_t rv = BUSTER_WF_IR_VAL_NONE;
-            if (rk == WF_B1_V_SSA && wf_b1_same_ir_wty(rhs.wf_ty, lty) && wf_b1_v_id(rhs) < dc0)
+            if (rk == WF_B1_V_SSA && wf_b1_same_ir_wty(rhs.wf_ty, lty) && !wf_convert_differs(lty, rhs.wf_ty) && wf_b1_v_id(rhs) < dc0)
             {
                 rv = wf_b1_v_id(rhs);
             }
-            else if (rk == WF_B1_V_IMM_I && !wf_b1_is_void(rhs.wf_ty) && ssa->cur_bb_contig && dc0 + 5u <= ssa->draft_cap)
+            else if (rk == WF_B1_V_IMM_I && ((rhs.wf_ty & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_PTR_MASK)) == 0u || (l_is_ptr && wf_ty_is_void_pointer(rhs.wf_ty))) &&
+                     ssa->cur_bb_contig && dc0 + 5u <= ssa->draft_cap)
             {
                 if (l_is_int)
                 {
@@ -5503,8 +5551,9 @@ struct WfB1IndSig
 };
 
 BUSTER_WF_OPT_B1_COLD_OZ
-static WfB1IndSig wf_b1_call_ind_sig_cold(WfB1FnCtx* fc, WfB1Val callee)
+static WfB1IndSig wf_b1_call_ind_sig_cold(WfB1FnCtx* fc, WfB1Val callee, uint32_t nargs)
 {
+    wf_call_through_check_cold(fc->eng, callee.wf_ty, nargs);
     WfB1IndSig sig = {
         .wf_sig = NULL,
         .opt_sig = NULL,
@@ -5746,7 +5795,7 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
         }
         else
         {
-            const WfB1IndSig sig = wf_b1_call_ind_sig_cold(fc, callee);
+            const WfB1IndSig sig = wf_b1_call_ind_sig_cold(fc, callee, nargs);
             fn_ptr_id = sig.fn_ptr_id;
             ret_wty = sig.ret_wty;
             ret_opt_ty = sig.ret_opt_ty;
@@ -5796,6 +5845,7 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
                     const uint32_t pty = wf_sig != NULL ? wf_fn_sig_param_type(fc->eng, wf_sig, i)
                                                         : wf_param_word_type(fc->eng, plain_words[i]);
                     const bool scalar = (pty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) != BUSTER_WF_TY_STRUCT;
+                    (void)wf_b1_convert_arg_invalid(fc, av, pty);
                     if (BUSTER_UNLIKELY(!scalar && wf_arg_is_member(fc->eng, pty, aty)))
                     {
                         av = wf_b1_transparent_union_cold(fc, av, aty, pty);
@@ -5814,6 +5864,7 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
                 }
                 else
                 {
+                    wf_check_open_arg_cold(fc->eng, aty);
                     aid = wf_b1_materialize_rval(fc, av);
                     aid = wf_b1_call_arg_other_cold(fc, aid, aty, i, fixed_params, opt_sig, &passed_ty);
                 }
@@ -6325,10 +6376,9 @@ static void wf_b1_emit_return_val(WfB1FnCtx* fc, bool has_val, WfB1Val rv)
         {
             (void)wf_b1_refuse_type(fc, rv.wf_ty);
         }
-        else if (BUSTER_UNLIKELY(has_val && (fc->ret_wf_ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT) &&
-                 wf_return_invalid_cold(fc->eng, wf_ty_strip_atomic(rv.wf_ty), fc->ret_wf_ty))
+        else if (has_val && wf_b1_convert_invalid(fc, rv, fc->ret_wf_ty))
         {
-            wf_b1_error(fc->eng, BUSTER_WF_WRONG_RETURN);
+            // An error.
         }
         else if (has_val)
         {

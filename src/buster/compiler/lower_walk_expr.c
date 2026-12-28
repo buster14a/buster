@@ -476,7 +476,6 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                         if (tok == WF_TOK_ASSIGN)
                         {
                             const uint32_t lm = (lv_ty & BUSTER_WF_TY_PTR_MASK) != 0u ? eng->ptr_assign_cold : ~7u;
-                            const uint32_t rm = (rv_ty & BUSTER_WF_TY_PTR_MASK) != 0u ? BUSTER_WF_TY_ARRAY : ~7u;
                             const uint32_t lsz = (lv_ty & BUSTER_WF_TY_PTR_MASK) != 0u ? 3u : (lv_ty & 3u);
                             const uint32_t rsz = (rv_ty & BUSTER_WF_TY_PTR_MASK) != 0u ? 3u : (rv_ty & 3u);
                             const uint32_t r_imm_i32 = (uint32_t)(rv_ty == 2u) & (uint32_t)((rv_lo & BUSTER_WF_VAL_IMM) != 0u);
@@ -485,7 +484,8 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                             // An assignment's value is the converted one (#5741). A statement's has no user and needs no conversion.
                             const uint32_t used = push_op | otop | ((d_osp ^ BUSTER_WF_EXPR_UNUSED) & BUSTER_WF_EXPR_USES);
                             const uint32_t n_bad = (uint32_t)(lsz < 2u) & ((uint32_t)l_is_reg | (uint32_t)(used != 0u));
-                            if (BUSTER_LIKELY(((lv_ty & lm) | (rv_ty & rm) | w_bad | n_bad) == 0u))
+                            const uint32_t differ = wf_types_differ(lv_ty, rv_ty, rv);
+                            if (BUSTER_LIKELY(((lv_ty & lm) | w_bad | n_bad | differ) == 0u))
                             {
                                 const uint32_t slot = ((d_osp >> 16) & 7u) + vsp;
                                 uint8_t sreg_v;
@@ -566,6 +566,8 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                         eng->expr_io[0] = lv;
                         eng->expr_io[1] = (uint64_t)tok | ((uint64_t)target_reg << 8);
                         eng->expr_io[2] = rv;
+                        eng->expr_io[3] = d_osp;
+                        eng->expr_io[4] = vsp;
                         eng->mop_count = mc;
                         vtop = wf_expr_binop_io_cold(eng);
                         mc = eng->mop_count;

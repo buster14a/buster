@@ -923,6 +923,62 @@ static void wf_dr_accepted(WfFx* fx)
     wf_dr_need_filled(fx, fx->cc, "order_joined.o");
 }
 
+// Which conversions without a cast compile (#6497): those that C doesn't have are errors, as clang's are, unless an option or a pragma
+// says that the program means them. Clang decides each, and the pragma of one unit says nothing about the next one of a batch.
+static void wf_dr_conversions(WfFx* fx)
+{
+    static const WfDrFile files[] = {
+        { "pointers.c", "int* f(float* p) { return p; }\n" },
+        { "integers.c", "int* f(long i) { return i; }\nlong g(int* p) { return p; }\n" },
+        { "both.c", "int* f(float* p) { return p; }\nint* g(long i) { return i; }\n" },
+        { "complex.c", "int* f(_Complex double z) { return z; }\n_Complex double g(int* p) { return p; }\n" },
+        { "neither.c", "struct S { int a; } s;\nint f(void) { return s; }\n" },
+        { "pragma_pointers.c", "float v;\nstruct S { int* p; } s = {\n#pragma GCC diagnostic ignored \"-Wincompatible-pointer-types\"\n    .p = &v,\n};\nint* f(float* p) { return p; }\n" },
+        { "pragma_integers.c", "#pragma clang diagnostic push\n#pragma clang diagnostic  warning  \"-Wint-conversion\"\nint* f(long i) { return i; }\n#pragma clang diagnostic pop\n" },
+        { "pragma_operator.c", "int* f(float* p)\n{\n    _Pragma(\"GCC diagnostic ignored \\\"-Wincompatible-pointer-types\\\"\") int* q = p;\n    return q;\n}\n" },
+        { "pragma_other.c", "#pragma GCC diagnostic ignored \"-Wincompatible-pointer-types-discards-qualifiers\"\nint* f(float* p) { return p; }\n" },
+        { "allow.h", "#pragma GCC diagnostic ignored \"-Wincompatible-pointer-types\"\n" },
+        { "pragma_header.c", "#include \"allow.h\"\nint* f(float* p) { return p; }\n" },
+    };
+    static const char* const options[] = {
+        "", "-w", "-Wno-error", "-Wno-incompatible-pointer-types", "-Wno-error=incompatible-pointer-types", "-Wno-int-conversion", "-Wno-error=int-conversion",
+        "-Wno-int-conversion -Wno-incompatible-pointer-types", "-Wno-everything", "-Wno-int-conversion -Werror=int-conversion", "-Werror=int-conversion -Wno-int-conversion",
+        "-Wno-incompatible-pointer-types-discards-qualifiers",
+    };
+    char opt_driver[BUSTER_WF_FX_PATH];
+    snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
+    const char* const drivers[2] = { fx->cc, opt_driver };
+    uint32_t compiled = 0u;
+    uint32_t refused = 0u;
+    wf_dr_write_files(fx, files, BUSTER_WF_FX_COUNT(files));
+    for (uint32_t f = 0u; f < BUSTER_WF_FX_COUNT(files); f += 1u)
+    {
+        for (uint32_t o = 0u; o < BUSTER_WF_FX_COUNT(options) && strstr(files[f].path, ".c") != NULL; o += 1u)
+        {
+            const bool compiles = wf_dr_run(fx, fx->clang, "", "-c %s %s -o want.o", options[o], files[f].path) == 0;
+            compiled += compiles ? 1u : 0u;
+            refused += compiles ? 0u : 1u;
+            for (uint32_t d = 0u; d < 2u; d += 1u)
+            {
+                const int rc = wf_dr_run(fx, drivers[d], "", "-c %s %s -o got.o", options[o], files[f].path);
+                if (compiles ? rc != 0 : !wf_fx_exited_refusing(rc))
+                {
+                    wf_fx_fail(fx, "%s -c %s %s: exit %d, but clang %s it", wf_dr_name(drivers[d]), options[o], files[f].path, rc, compiles ? "compiles" : "refuses");
+                }
+            }
+        }
+    }
+    wf_fx_need(fx, compiled >= 40u && refused >= 40u ? 0 : 1, "conversions that clang compiles and others that it refuses");
+    for (uint32_t d = 0u; d < 2u; d += 1u)
+    {
+        wf_dr_remove(fx, "pragma_header.o");
+        wf_dr_remove(fx, "pointers.o");
+        wf_dr_refuse(fx, "pointers.c:1: error: a pointer converts to one of an incompatible type only with a cast", drivers[d], "", "-c pragma_header.c pointers.c pragma_pointers.c");
+        wf_dr_need_filled(fx, drivers[d], "pragma_header.o");
+        wf_dr_need_absent(fx, "the unit behind one with a pragma", "pointers.o");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 4. options: operands spelled --wf-opt (#5522)
 // ---------------------------------------------------------------------------
@@ -1130,6 +1186,7 @@ static void wf_dr_options(WfFx* fx)
         wf_dr_own_source_unknown(fx);
         wf_dr_accepted(fx);
         wf_dr_long_definitions(fx);
+        wf_dr_conversions(fx);
         wf_dr_literal_operands(fx);
         wf_dr_host_tier(fx);
         wf_dr_bench_front(fx);

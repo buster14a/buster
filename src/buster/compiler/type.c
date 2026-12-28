@@ -270,6 +270,26 @@ static uint32_t wf_ty_atomic_pointer_cold(WfEngine* eng, uint32_t pointer)
     return BUSTER_WF_TY_DEEP_POINTER | BUSTER_WF_TY_PUNSIGNED | (sid << BUSTER_WF_TY_ID_SHIFT);
 }
 
+// T, or the word that it has with the body of the enum in it, wherever that stands: what two words of one type that are older and newer than
+// the body have in common.
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_ty_settled_cold(WfEngine* eng, uint32_t t)
+{
+    const uint32_t sid = (t & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+    uint32_t result = t;
+    if (eng->stand_in_count != 0u && (t & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT && sid <= eng->struct_count &&
+        (eng->structs[sid].overlap_flags & (BUSTER_WF_STRUCT_IS_ENUM | BUSTER_WF_STRUCT_IS_POINTER)) == BUSTER_WF_STRUCT_IS_ENUM)
+    {
+        const uint32_t word = eng->types->slots[eng->structs[sid].vec_elem_ty >> BUSTER_WF_TY_ID_SHIFT].info.word;
+        result = word != 0u ? word : result;
+        for (uint32_t level = 0u; word != 0u && level < (t & BUSTER_WF_TY_PTR_MASK) >> BUSTER_WF_TY_PTR_SHIFT; level += 1u)
+        {
+            result = wf_ty_pointer_to(eng, result);
+        }
+    }
+    return result;
+}
+
 // What a row is made of.
 static inline WfType wf_type_row_part(const WfEngine* eng, const WfTypeRow* row)
 {
