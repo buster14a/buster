@@ -708,7 +708,7 @@ BUSTER_WF_COLD static void wf_cli_apply(const WfCli* cli, WfEngine* eng)
 {
     eng->in_files = cli->in_files;
     eng->in_file_count = cli->in_count;
-    eng->in_doubt = BUSTER_WF_IN_NAMES_UNREAD;
+    eng->in_doubt = cli->in_count > 1u ? BUSTER_WF_IN_NAMES_UNREAD | BUSTER_WF_IN_LINKS_UNKNOWN : BUSTER_WF_IN_NAMES_UNREAD;
     eng->pp_nostdinc = cli->nostdinc;
     eng->pp_strict_ansi = cli->strict_ansi;
     eng->dep_track = cli->dep_write;
@@ -909,7 +909,8 @@ BUSTER_WF_COLD_END static void wf_cli_dep_open_if_needed(WfCliDepWriter* w)
         else if (!w->is_fresh)
         {
             struct stat before;
-            w->ok = wf_may_write_over(w->eng, w->fd, is_link != 0u, &before, "the depfile is an input file", "cannot tell whether the depfile is an input file");
+            const WfOutput output = { .path = w->path, .size = w->used };
+            w->ok = wf_may_write_over(w->eng, w->fd, is_link != 0u, &before, &output, "the depfile is an input file", "cannot tell whether the depfile is an input file");
             w->before_size = w->ok && S_ISREG(before.st_mode) ? (uint64_t)before.st_size : 0u;
         }
     }

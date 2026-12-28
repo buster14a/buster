@@ -173,7 +173,19 @@ Part of [the wavefront guide](wavefront.md).
     `wf_enter_vm_params_cold` reads them again with the parameters bound.
   - **C17** has every form, so `__STDC_NO_VLA__` (6.10.8.3) is not defined; the fixture fails to compile if it is. A
     `goto` or a `switch` that jumps into the scope of a variably modified declaration (6.8.6.1p1, 6.8.4.2p2) is
-    diagnosed (`wf_check_jumps_into_cold`).
+    diagnosed at the declaration (`wf_check_jumps_into_cold`).
+  - **Jump scopes** ([#6582](https://github.com/buster14a/buster/issues/6582)). Both readers build the facts in
+    `lower_jumps.c` on demand for the complete function body. A single mask scan finds possible origins. When a
+    scope query needs labels, one grammar walk puts them in token order. A range tree combines each target's
+    first and last origins. For the labels after a declaration and before
+    its closing brace (or the end of its entire `for`), either extreme outside the scope proves an illegal entry.
+    A separate suffix records the next case or default, skipping inner switches and excluding generic associations.
+    A jump out keeps the prefix of open scopes containing the destination. A single stack restore releases the
+    arrays being left, in place among cleanup calls. `vs_siblings` checks this among sibling blocks at equal depth.
+    In B1 a label can bypass earlier declarations. Each binding records how many already checked bindings a
+    later label can skip. On leaving a statement expression only the last enclosing initializer can still finish
+    and need checking again (`after_expression` in `opt/exec/verified.c`).
+    `buster-wf --test` counts the work on unused labels, repeated targets, distinct targets and initializer lists.
   - **Refused** are GNU C's and C23's uses: an array of variable length with `cleanup` or an initializer, a computed `goto`
     that may leave its scope and `typeof` of such an expression with a side effect; and more than 512 in scope at once,
     cleanup variables included.
@@ -236,8 +248,16 @@ Part of [the wavefront guide](wavefront.md).
   braces, uses it where a bracket stands between. `_Generic(x, int: (T){ 1, 2 }, default: 0)` once selected `(T){ 1`.
 - `init_again.c` ([#6323](https://github.com/buster14a/buster/issues/6323)): declarations and compound literals that a
   `goto` runs again in their block, whose values read the object's last value. Where a value names something and a `goto`
-  behind the list goes back over it (`wf_list_again_cold`), the list makes its object in another place and copies it.
-  Otherwise the zeros of the parts without a value came first.
+  behind the list goes back over it (`wf_jump_back_cold`), the list makes its object in another place and copies it.
+  The ordinary path can zero the omitted elements first. For [#6585](https://github.com/buster14a/buster/issues/6585),
+  both readers track the last direct jump to a label already placed and the last computed jump. Only a crossing
+  requires looking for a name in the list. Both readers stop at its closing brace. The jump work test puts 512
+  lists in one declaration with a back edge and checks that only the last, which names an object, needs a copy.
+  The fixture checks a label placed after an earlier query and a compound
+  literal read through an alias on computed re-entry. The self gate compares both drivers' objects on either side of
+  the old 65,536-token cutoff, with and without a real back edge. A statement expression keeps its own
+  record of placed labels through its final operand. In `opt/exec/jump_lists.c` the self gate checks that
+  an outer jump needs no second array slot and that jumps within the expression preserve the old value.
 - `value_type.c` ([#5853](https://github.com/buster14a/buster/issues/5853)): who uses the value of an operation gets it in
   the operation's type, already converted. An assignment to a `char` or `short` in memory, in 28 contexts and at seven
   places: the hot store in `wf_eval_expr` leaves the right operand as the value where the assignment ends its expression,
@@ -387,7 +407,8 @@ Part of [the wavefront guide](wavefront.md).
   members and block-scope prototypes.
   A list that can't be read (no known type, a malformed declarator, an array of functions, a function returning an
   array or a function, a trailing comma, `...` before the end) and anything but a body, `,` or `;` after a function
-  declarator fail the compile. A prototype nothing names, and a static inline function nothing calls, keep their
+  declarator fail the compile. So does a list of names alone, `(a, b)`, unless it is a definition's own: the list's reader takes it
+  only where its caller sets `may_be_names` ([#5976](https://github.com/buster14a/buster/issues/5976)). A prototype nothing names, and a static inline function nothing calls, keep their
   lists unread, so theirs are not diagnosed.
   The fixture is paired, checked at every tile target and compiled in `san` as `kr_declarator`'s is. Beside it, 23
   lists that clang refuses must fail with their diagnostic and no object, and four valid ones must define `f`.
@@ -438,6 +459,18 @@ Part of [the wavefront guide](wavefront.md).
   by luck, so `expected` is also the object itself: the exchange always succeeds, and a store after it undoes it. In
   `buster-opt` the store has a block of its own (`wf_b1_begin_failed`), so operands, arguments and variables read before
   the exchange, and stepped before it (`a++`), are also used behind that block.
+- `atomic_objects.c` ([#5754](https://github.com/buster14a/buster/issues/5754)): pointers, `__int128`, `long double`, `__float128`,
+  complex numbers, structs of 1 to 40 bytes and unions behind `_Atomic`, read, stored, stepped and updated through pointers, members,
+  elements, calls, `?:` and commas, and initialized from plain ones. The harness prints every byte of the objects, padding
+  included, puts them at the end of a page in front of a closed one, and updates them in four threads. Operands of every kind
+  wait over the library's calls (`waiting_*`), and `durations` has objects of each storage duration. Each function's name says which
+  instruction or which of libatomic's functions it has to have (`large_loop_*` calls `__atomic_load` and `__atomic_compare_exchange`), and `wf_opt_atomic` reads those from both
+  drivers' objects, since a missing lock shows only by luck.
+- `atomic_members.c` reads the members of 320 structs through atomic pointers, each when it is new and again when the tables of
+  structs and members have grown (#5349). `buster-wf --test` (`wf_test_atomic_members`) checks that they do grow for such a unit, and what a full
+  table and a number that no struct has give.
+- `atomic_exact.c` has what clang 23 refuses or gets wrong there
+  ([the list](wavefront-codegen.md#_atomic-objects-5754)). `extra/atomic_exact_main.c` prints C17's results, which `wf_opt_atomic` has as text.
 - `returns_twice.c` ([#6090](https://github.com/buster14a/buster/issues/6090)): values that only the second return of `_setjmp` needs keep
   their places in the frame while the code behind the first one fills others. Once under that name and once under one that only its
   declaration, `returns_twice`, makes known. `returns_twice_main.c` has that function, which jumps to `_setjmp`.

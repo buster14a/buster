@@ -389,12 +389,16 @@ written back for later units with the same block (`wf_compile_unit_pooled` in `c
       isn't, in units whose own strings differ in length, so that one written over a kept plan's text shows; one value in
       five spellings, and empty arguments. Batches run with and without the pool, in both orders, and each unit alone must
       spell its string as clang does. The 260 units of the grouped batch (#6333) spell a constant too;
+    - `paste` ([#6207](https://github.com/buster14a/buster/issues/6207)), by both drivers: macros' plans with a paste in a
+      call's argument, taken over from the units before, whose names other units define otherwise;
     - `quals` ([#6008](https://github.com/buster14a/buster/issues/6008)): two headers in turn give the same names
       different qualifiers behind more than three pointers, and each unit adds its own, so the numbers that a
       restored preamble and a remembered phrase keep must still name the right types;
     - `rows` ([#6202](https://github.com/buster14a/buster/issues/6202)): the same with every kind of type that has a row, with
       an enum that each unit completes in its own way or not at all, and with `weak` and hidden names. Each unit's string says
       in the object which of its types is wrong;
+    - `aligns` ([#6063](https://github.com/buster14a/buster/issues/6063)): units that raise the alignment of the headers'
+      objects, and units behind them that ask for it;
     - `bodies`: an enum that the preamble only declares loses the body that a unit gave it, also for the preamble's prototypes,
       and a unit behind it that needs the enum's size is refused;
     - `neighbours`, `siblings` and `links`, written at run time, whose units couldn't share one table: 9,000 enums each, 8,000

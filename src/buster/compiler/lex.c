@@ -6079,6 +6079,28 @@ static uint32_t wf_char_utf8_decode(const uint8_t* src, uint64_t p, uint64_t len
     return ok ? cp : 0u;
 }
 
+// Why a \u or \U escape of a character constant or a string literal is refused (C17 6.4.3p2), or NULL. It names code point
+// cp; whole is whether it has its 4 or 8 digits.
+static const char* wf_ucn_error(uint32_t cp, bool whole)
+{
+    const char* err = NULL;
+    if (!whole)
+    {
+        err = "incomplete universal character name";
+    }
+    else if (cp > 0x10ffffu || (cp >= 0xd800u && cp <= 0xdfffu))
+    {
+        err = "invalid universal character";
+    }
+    else if (cp < 0xa0u && cp != 0x24u && cp != 0x40u && cp != 0x60u)
+    {
+        err = "a character below U+00A0 other than $, @ and ` cannot be specified by a universal character name";
+    }
+    return err;
+}
+
+#define BUSTER_WF_NO_HEX_DIGITS "\\x used with no following hex digits"
+
 // Decodes the character constant whose opening quote is at src[pos] as clang does (#5419), with the prefix before it in
 // the source. A \x or octal escape is one code unit of the prefix's width (8, 16 or 32 bits); \u, \U and a UTF-8
 // source character are their code point; an unknown escape is its character. A plain constant of one character is
@@ -6123,7 +6145,7 @@ static WfCharConst wf_char_const_cold(WfEngine* eng, const uint8_t* src, uint64_
                     p += 1u;
                     digits += 1u;
                 }
-                err = digits == 0u ? "\\x used with no following hex digits" : (v > max_unit ? "hex escape sequence out of range" : err);
+                err = digits == 0u ? BUSTER_WF_NO_HEX_DIGITS : (v > max_unit ? "hex escape sequence out of range" : err);
                 unit = (uint32_t)v;
             }
             else if (e >= '0' && e <= '7')
@@ -6147,17 +6169,10 @@ static WfCharConst wf_char_const_cold(WfEngine* eng, const uint8_t* src, uint64_
                     p += 1u;
                     got += 1u;
                 }
-                if (got < need)
+                const char* const refused = wf_ucn_error(cp, got == need);
+                if (refused != NULL)
                 {
-                    err = "incomplete universal character name";
-                }
-                else if (cp > 0x10ffffu || (cp >= 0xd800u && cp <= 0xdfffu))
-                {
-                    err = "invalid universal character";
-                }
-                else if (cp < 0xa0u && cp != 0x24u && cp != 0x40u && cp != 0x60u)
-                {
-                    err = "a character below U+00A0 other than $, @ and ` cannot be specified by a universal character name";
+                    err = refused;
                 }
                 else if (cp > max_cp)
                 {

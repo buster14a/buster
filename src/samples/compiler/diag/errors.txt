@@ -94,6 +94,9 @@ case_not_constant_call|not a constant in an integer constant expression: 'g'||in
 static_reads_parameter|not a constant in an integer constant expression: 'x'||int f(int x) { static int y = x; return y; }
 dup_label|redefinition of label 'l'||int f(void) { l: ; l: return 1; }
 label_twice_nested|redefinition of label 'l'||int f(int a) { if (a) { l: a = 1; } l: return a; }
+# At a direct jump under pushed values, cc first checks all definitions for the same depth. Opt reaches the redefinition (#6582).
+label_twice_live|:7: error: a computed goto in a statement expression with values live around it, in a function with labels in and out of it, is not supported|opt refuses: :7: error: redefinition of label 'x'|int id(int);\nint f(int n) {\n    return id(n)+({\n        goto x;\n        x: n;\n    });\nx: return n;\n}
+label_twice_same_depth|:5: error: redefinition of label 'x'||int id(int);\nint f(int n) {\n    return id(n)+({\n        goto x;\n        x: x: n;\n    });\n}
 sizeof_incomplete|sizeof or _Alignof of an incomplete struct or union type||struct T; int f(void) { return sizeof(struct T); }
 sizeof_open_rows|sizeof or _Alignof of an array whose size is not known||unsigned long f(int n, int (*a)[][n]) { return sizeof *a; }
 incomplete_alignof|sizeof or _Alignof of an incomplete struct or union type||struct T; int f(void) { return _Alignof(struct T); }
@@ -322,7 +325,7 @@ va_arg_without_comma|unexpected 'T' after 'ap'||typedef long T; long f(int n, ..
 vector_function_name_index|a vector converts only to and from a vector or an integer of its size||typedef float V __attribute__((vector_size(32))); V r(int); float f(void) { return r[0]; }
 incomplete_assigned_from_int|an incomplete struct or union has no value||struct S; int f(struct S* s) { return *s = 0; }
 late_prototype_without_type|a function takes or returns an incomplete type||int* p(struct Nowhere s); int f(void) { p(); return 0; }
-declaration_names_parameters|a function's declaration names its parameters without their types|cc accepts, #5564|int f(int x) { int h(x); return x; }
+declaration_names_parameters|a parameter list without types is only allowed in a function definition||int f(int x) { int h(x); return x; }
 declaration_in_parentheses_names_parameters|this parenthesized declarator of a local variable is not supported||int f(int x) { int (h(x)); return x; }
 struct_without_name_or_members|unexpected '*' after 'struct'||int f(int x) { struct *y = 0; return x; }
 union_without_name_or_members|unexpected ')' after 'union'||int f(int x) { return sizeof(union); }
