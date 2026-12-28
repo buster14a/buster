@@ -389,7 +389,7 @@ index](docs/commands/README.md#detailed-sections).
   [guide](docs/commands/ci.md#the-inventory).
 - `modules check` (what each module may use of the others) — `src/buster/tools/ci/modules.c` —
   [guide](docs/modules.md#the-check).
-- `restructure merge COMMIT` (a branch from before the files moved, #6269), `check` —
+- `restructure merge COMMIT` (a branch from before a move), `check`, `account` —
   `src/buster/tools/ci/restructure.c` — [guide](docs/commands/restructure.md).
 - `build/compiler COMMAND`, `buster-ld`'s response files — `main.c` — [guide](docs/commands/driver.md).
 - `test-executable, benchmark-executable` — `linker/write.c` — [guide](docs/commands/executable.md).

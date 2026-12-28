@@ -10,8 +10,8 @@ changes the guides about its subject.
 that the comparisons can build an old revision ([guide](commands/wavefront-timing.md)), and the comparison of build
 times ([guide](commands/build.md#comparing-build-times)). With Mod 2 the files, directories and programs have
 [their new places and names](commands/restructure.md). [Modules](modules.md) says which modules there will be, and what
-each has and may use. It also has the design of [the next step](modules.md#mod-3-the-base). [The steps](#the-steps) come
-one at a time, with one pull request each. Mod 3 has three.
+each has and may use. It also has the design of [the next step](modules.md#mod-3-the-base), Mod 3, of which the tool is
+built. [The steps](#the-steps) come one at a time, with one pull request each. Mod 3 has three.
 
 **What is measured and what is planned.** Counts of files are from `main` at `a4b4b48f`. Counts of copied helpers and
 all build times are from December 23, 2026, the times on a container with 4 CPUs ([Evidence](#evidence)). What a step
