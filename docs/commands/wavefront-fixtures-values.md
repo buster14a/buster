@@ -273,13 +273,14 @@ Part of [the wavefront guide](wavefront.md).
   the declarations of a statement expression, which it binds until the last statement's type is known. An expression
   that it cannot type, or one with too many operators for the stack, fails the compile; it is no longer an `int`.
   The middle operand of `?:` is an expression of its own, so a `,` or `=` there isn't where the typer splits (#6230).
-- `types.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 186 values that depend on a type which has a row or on a
+- `types.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 222 values that depend on a type which has a row or on a
   rule about two types: enums that a pointer, a member, a parameter or a typedef names before their bodies, in functions that
   stand before, between and after two of those and are read at once, when something names them or in their caller; typedefs' alignments of one byte and more, in structs, arrays and `_Alignof`; vectors past the
   128th, and vectors of `long` and of `long long` lanes; `_Atomic` pointers and structs; `?:` between pointers with `void *`, null pointer constants and qualifiers, and what is
   read or stepped through the result; steps over `void`, functions, empty structs, `[0]` and arrays of variable length;
   parameters with `[0]` in them, and `[0]` beside `[]` in `?:`; objects that a second declaration completes, also in bodies that are read late; `?:` in address constants; and the types
-  of real parts and of unsigned bit-fields.
+  of real parts and of unsigned bit-fields. `arms_*` have the `?:` of pointers in functions that `buster-opt` compiles itself: 30 spellings of a
+  null pointer in each place, taken or not, and calls through a function pointer without a prototype beside one with it ([#6148](https://github.com/buster14a/buster/issues/6148)).
 - `deep_pointers.c` ([#6077](https://github.com/buster14a/buster/issues/6077)): pointers of eight to twelve levels, and of five and
   six to a function, which a type's word can't count: read, written, stepped, passed and compared, and the qualifiers of each level.
 - `prototypes.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): functions that are declared more than once, with a
