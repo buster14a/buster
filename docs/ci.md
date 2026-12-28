@@ -5,7 +5,7 @@ candidate for it runs the complete hosted contract on its exact commit before
 it merges: the vector pool (plain and three sanitizer configurations, which
 replaced the `native` sanitizer rows, #2032, and the `x86-64` rows, which went
 with the scalar host, #2924; its plain configuration replaced the `native` plain
-row, #5464), the Wavefront gates' items (`w1` and `w2` on pull requests and plain scopes, with `m1` and `t1` on candidates and full runs, #5466, #5467, #5966), the same gates for the AVX2 version (`v3-1` and `v3-2`, with `v3-3`, `v3-4` and the fuzzer's `v3-5` on candidates and full runs, #6270; none of them on pull requests), the performance readers' one job, the two fuzz items `fl1` and `fw1`, the Clang Static Analyzer job and each auxiliary workflow its change touches (see "The
+row, #5464), the Wavefront gates' items (`w1` to `w3` on pull requests and plain scopes, with `m1` and `t1` on candidates and full runs, #5466, #5467, #5966), the same gates for the AVX2 version (`v3-1`, `v3-2` and `v3-6`, with `v3-3`, `v3-4` and the fuzzer's `v3-5` on candidates and full runs, #6270; none of them on pull requests), the performance readers' one job, the two fuzz items `fl1` and `fw1`, the Clang Static Analyzer job and each auxiliary workflow its change touches (see "The
 merge queue"). Documentation-only changes run it too. Main's ruleset requires
 the queue, with no bypass, and main is fast-forwarded to the commit the queue
 tested. A push to `main` runs no checks (the owner's decision on 2026-11-10);
@@ -249,7 +249,7 @@ changes keep their explicit no-code path. A nightly dispatch reports through
 its coverage record and has no such context, and neither does a scheduled run
 the nightly mode retired.
 
-A push to main runs nothing (#1430): its candidate's run qualified it before
+A push to main runs no checks (#1430): its candidate's run qualified it before
 it landed, and its state's nightly run qualifies it on the 9700X, recorded in
 the ledger. Before the queue, a push reused no pull request's native
 qualification (that run has none, and the `host-identity` job is gone); before
@@ -541,7 +541,7 @@ compiler; three items, `r1` to `r3`, each running its shard of
 compiler tree, and `fw1`, the Wavefront C17 fuzzer built and run with clang for
 the explicit vector target; both have planted crash-replay proofs; see
 "In-process coverage-guided fuzzing"), and `wavefront` (`9700x.yml`'s Wavefront
-gate items, #5466, #5467: `w1` and `w2`, which share `wf_gates`' fifteen gates
+gate items, #5466, #5467: `w1` to `w3`, which share `wf_gates`' fifteen gates
 (#5966), and `m1` and
 `t1`, its MemorySanitizer and ThreadSanitizer gates where the caller's
 `configurations` adds them; see "Wavefront gates on hosted runners").
@@ -552,7 +552,7 @@ configuration and items; its artifacts, REST ledgers and job names are the
 row's (`fuzz-ATTEMPT-...`, `Vector draw 1, candidate 2 (fuzz)`), so they never
 meet a hosted row's or another job's. The draws are the rows': 3 candidates per
 item first (the regressions' 9 for its three items, the fuzz row's 6 for its
-two, the wavefront row's 12 for its four on sanitizer runs or 6 for `w1` and `w2`
+two, the wavefront row's 15 for its five on sanitizer runs or 9 for `w1` to `w3`
 on a pull request or the plain scope),
 then 4, 5 and 5 per item while one is missing, a collector each, and a verdict,
 `Vector row verdict (ROW)`, which is the job's credit. Each job's own settings
@@ -563,7 +563,7 @@ probe's CPU and its steps' pass, with no product or kernels' run. A job without
 a qualifying CPU after the last draw fails as incomplete, where before #2924
 the self-host bootstrap skipped itself on such a runner and passed. The fuzz
 items never run on a pull request, so their draws first run in a merge-queue
-candidate or the nightly; the wavefront row runs `w1` and `w2` on a pull request and the
+candidate or the nightly; the wavefront row runs `w1` to `w3` on a pull request and the
 whole row on a merge-queue candidate and the full scope; the build regressions
 run on the pull requests whose paths their workflow lists, which include
 `drawn.yml`, the draw's script and its probe.
@@ -765,15 +765,15 @@ native row (#2924), which ran outside pull requests, had no product consumers:
 its four collectors and two quota samples make at most 10. A drawn AVX-512 job
 (`drawn.yml`) has none either: at most 10 for a job with one item a
 configuration, 12 for two, the fuzz row's `fl1` and `fw1` (#5468; one item was
-10, #4616) and the wavefront row's `w1` and `w2` (#5966), and 14 for three, the build
+10, #4616), and 14 for three, the wavefront row's `w1` to `w3` (#5966) and the build
 regressions' three shards (#4618). So a pull request that runs the wavefront row
-and the build regressions beside its vector row adds at most 26 (12 + 14), and
-a merge-queue candidate runs at most 10 for the vector pool, 12 for the
-wavefront row, 12 for the fuzz row and 14 for the build regressions: 48
-requests for the draws (72 with the sixteen-item pool's 34 as an upper bound:
-34 + 12 + 12 + 14).
+and the build regressions beside its vector row adds at most 28 (14 + 14), and
+a merge-queue candidate runs at most 10 for the vector pool, 14 for the
+wavefront row, 12 for the fuzz row and 14 for the build regressions: 50
+requests for the draws (74 with the sixteen-item pool's 34 as an upper bound:
+34 + 14 + 12 + 14).
 The optional first-parent object handoff adds at most nine on the first attempt, bringing the candidate total
-to 57 (81 with that pool bound). Preparation looks up one completed queue run and up to four named row artifacts. Each eligible
+to 59 (83 with that pool bound). Preparation looks up one completed queue run and up to four named row artifacts. Each eligible
 builder (the four vector configurations and the `fl1` fuzz item) downloads one archive at most. A pull request's adds three: one queue run, the plain row's
 artifact and its builder's download. A miss takes the cold build path without polling. Job lists larger than their allowance remain unknown; they do not
 extend the budget or permit a partial list to establish that a job is absent.
@@ -1139,9 +1139,9 @@ on 2026-11-10). It works like this:
   - the vector pool's 4 items, one per configuration (16 until #5464, beside
     the `native` plain row, which #5464 dropped; the `x86-64` rows are gone,
     #2924);
-  - the Wavefront gates' items `w1`, `w2`, `m1` and `t1` in the drawn `wavefront` row
+  - the Wavefront gates' items `w1` to `w3`, `m1` and `t1` in the drawn `wavefront` row
     (#5466, #5467);
-  - the same gates for the AVX2 version, `v3-1` to `v3-4`, and its fuzzer, `v3-5`
+  - the same gates for the AVX2 version, `v3-1` to `v3-4` and `v3-6`, and its fuzzer, `v3-5`
     (`hosts.yml`, #6270);
   - the performance readers' one job (#5464; before, each row's item 1);
   - the CI glue fixtures;
@@ -1299,11 +1299,17 @@ on 2026-11-10). It works like this:
 
 Main's own runs alone save the hosted input caches every branch reads: a
 push, a dispatch or a scheduled run on main. A candidate's caches would belong
-to its branch alone, and a nightly dispatch runs on a `nightly/` branch. Once
-pushes run nothing, `prepare-hosted-tools.yml`'s own daily schedule (05:41
-UTC) keeps the caches fresh, which `selfhost.yml`'s did before #5156 deleted
-it. The apt closure's key changes with
-each runner image.
+to its branch alone, and a nightly dispatch runs on a `nightly/` branch.
+`prepare-hosted-tools.yml`'s daily schedule (05:41 UTC, often hours late) keeps
+them fresh, since the apt closure's key changes with each runner image. The
+other keys hash files of the repository, and a push to main that changes one
+starts the workflow at once: every job of every branch would miss the renamed
+caches until the next daily run. After the files' move on December 27, 2026 each
+gate job read 1.27 GB instead of 235 MB for a day. The owner approved this
+exception to "a push to main runs nothing" on December 28; it takes about a
+minute on a hosted runner, tests nothing and gates nothing. The `hosted-offline`
+glue fixture fails when the push trigger's paths aren't the files that decide the
+keys. A job without the reduced inputs says so in a notice.
 
 **Hotfix entry.** The `hotfix` label lets a pull request enter the queue without waiting for its own rows, to land
 a fix as fast as possible. The queue admits a pull request only once the ruleset's contexts pass on the pull
@@ -2281,11 +2287,11 @@ qualification can start.
 
 The wavefront compiler's fifteen default gates (`src/tests/compiler/gates.c`, [guide](commands/wavefront.md#wf_gates)) run on
 every pull request and merge-queue candidate that changes code, and on every other run whose hosted rows run (#5466):
-9700x.yml's `wavefront` job, `Wavefront gates`, beside the rows, is drawn.yml's `wavefront` row, whose items `w1`
-and `w2` draw an AVX-512 runner each as the rows' items do ([the vector row](#the-vector-row)); a pull request therefore draws three
-items, `n1`, `w1` and `w2`, 3 candidates each. Where the test job runs the sanitizer configurations (merge-queue candidates
+9700x.yml's `wavefront` job, `Wavefront gates`, beside the rows, is drawn.yml's `wavefront` row, whose items `w1`,
+`w2` and `w3` draw an AVX-512 runner each as the rows' items do ([the vector row](#the-vector-row)); a pull request therefore draws four
+items, `n1` and `w1` to `w3`, 3 candidates each. Where the test job runs the sanitizer configurations (merge-queue candidates
 and the full scope), `drawn.yml`'s `configurations` input switches the `wavefront` row to `wavefront memory thread`
-(#5467): `w1` and `w2` (the fifteen gates, now with LeakSanitizer enabled in `san`), `m1` (`wf_gates --only msan,equiv`:
+(#5467): `w1` to `w3` (the fifteen gates, now with LeakSanitizer enabled in `san`), `m1` (`wf_gates --only msan,equiv`:
 MemorySanitizer with origins over `--test`, every corpus and the preamble pool's fixtures; and the plain drivers'
 [machine code against clang's](commands/wavefront-equiv.md), here because `m1`
 ended first of its row, at 150 s, about 120 s before the last one, on 24 December 2026) and `t1` (`wf_gates --only tsan,csmith,number,gen`:
@@ -2294,17 +2300,17 @@ against `buster-cc`; and [Csmith's programs for fixed
 seeds](commands/wavefront-optimizer.md#differential-runs-wf_opt_diff-5524) through the plain drivers, here because `t1` ended 130 s
 before the queue's last job on 22 December 2026; [the integer code for floating
 constants](commands/wavefront-checks.md#floating-constants-wf_number_test-6274), #6274; and [generated expressions and
-initializers](commands/wavefront-checks.md#generated-expressions-and-initializers-wf_gen-5638) against clang and gcc, #5638). Together with the linker pool's `n1`, `a1`, `t1`, `m1`, a merge-queue candidate runs 8 items
-(24 draw-1 candidates) in two drawn rows, each with its own verdict. Each `m1` and `t1` item runs
+initializers](commands/wavefront-checks.md#generated-expressions-and-initializers-wf_gen-5638) against clang and gcc, #5638). Together with the linker pool's `n1`, `a1`, `t1`, `m1`, a merge-queue candidate runs 9 items
+(27 draw-1 candidates) in two drawn rows, each with its own verdict. Each `m1` and `t1` item runs
 `src/buster/tools/ci/sanitizers.c host`, `configure`, `probe` and `audit` so fatal symbolized proofs and child-report
 auditing
-apply as on the linker sanitizer items. The `w1` and `w2` items build `wf_gates` with the pinned Clang and share its gates:
+apply as on the linker sanitizer items. The `w1`, `w2` and `w3` items build `wf_gates` with the pinned Clang and share its gates:
 
 ```sh
 "$RUNNER_TEMP/fetch-pinned" wavefront "$RUNNER_TEMP/wavefront-inputs"
-# w1 keeps the three drivers for the comparison. w2 uses --only build,opt,san,calls without --keep-tmp,
-# and --only build,opt,san on a pull request.
-"$RUNNER_TEMP/wf_gates" --except opt,san,calls --keep-tmp --arch vector --inputs "$RUNNER_TEMP/wavefront-inputs" --clang "$(command -v clang)" \
+# w1 keeps the three drivers for the comparison. Without --keep-tmp, w2 uses --only build,san, and w3 uses
+# --only build,self,calls, and --only build,self on a pull request.
+"$RUNNER_TEMP/wf_gates" --except self,san,calls --keep-tmp --arch vector --inputs "$RUNNER_TEMP/wavefront-inputs" --clang "$(command -v clang)" \
   --tmp /dev/shm/wf_gates --require-qemu
 ```
 
@@ -2314,7 +2320,7 @@ the drivers in both directories. The [offline comparison of w1 and the AVX2 shar
 records which compiles repeat and what each item must still prove (#6507).
 
 <a id="queue-only-checks"></a>**What a pull request leaves to the queue.** Three checks run on merge-queue candidates and on every other run, and
-not on pull requests: the AVX2 jobs (`hosts.yml`), `w1`'s comparison of the Zen 5 and AVX2 output, and `w2`'s `calls`.
+not on pull requests: the AVX2 jobs (`hosts.yml`), `w1`'s comparison of the Zen 5 and AVX2 output, and `w3`'s `calls`.
 Between December 22 and 28, 2026 they and other new gates took a pull request's median run from 5.2 to 10.4 minutes, and
 a pull request ran CI 3.2 to 3.7 times. Of the 16 pull request runs that failed from December 26 to 28, these checks
 alone found the fault in one. A missing AVX2 form of an intrinsic still fails on a pull request: `w1` checks the vector
@@ -2322,22 +2328,25 @@ layer and every use of it before its gates. `qualification.c` requires that a pu
 a candidate passed them. [The wavefront guide](commands/wavefront.md#wf_gates) has the commands that run them before the
 queue does.
 
-**Two items (#5966).** While `w1` also builds the AVX2 comparison, `w2` runs the optimizer suites
-(`opt`), `san` and every generated caller/callee pairing (`calls`). `calls` costs two extra vector builds
-on `w2` for `buster-cc` and `buster-opt`. Each item still builds `wf_opt_corpus_test` for its own tests.
-The AVX2 items have no second comparison build. `calls` stays on `v3-1` to share both C drivers with
-`self`. The C++ checks run on `v3-2` alongside `opt` and `san`. Only `cxx` uses its three builds
-(the static driver, the sanitized driver and the checker), so they all move with it.
-`w1` and `v3-1` name what they leave out. A new default gate runs on both until assigned elsewhere.
-`src/buster/tools/ci/changes.c` checks both splits and rejects missing or repeated `calls` on vector
-and `cxx` on AVX2.
+**Three items (#5966).** The gates take all four CPUs of a runner almost all the time, so an item only ends earlier with fewer of them. On
+December 28, 2026 `w1` with `self` and the C++ checks took 215 s of a pull request's gates, and `w2` with `opt` and `san` 207 s, and these two
+ended last. On four CPUs of a container the two took 285 and 230 s, and the three that replaced them 181, 182 and 170 s (241 s with `calls`):
+
+| Item | AVX2 | Gates | Why together |
+| --- | --- | --- | --- |
+| `w1` | `v3-1` | all but the others' | Every driver is built here, which the comparison needs |
+| `w2` | `v3-2` | `san` | Its sanitized builds are nobody else's |
+| `w3` | `v3-6` | `self`, and `calls` except on a pull request | Both use the C drivers |
+
+On a merge-queue candidate `w1` takes longest, with the comparison, and then `w3`, so they are the first to get a runner. `w1` and `v3-1` name what they leave out, so a new default gate
+runs on both until assigned elsewhere. `src/buster/tools/ci/changes.c` checks both splits and rejects a missing or repeated gate.
 
 `--arch vector` builds the drivers, the ASan+UBSan driver with the label check and `buster-ld` for build.sh's
 `print-host-flags` target, which every drawn runner runs; the gates' executables link with that `buster-ld`. The `skip`
 gate compares the trace skip census of SQLite, Lua, musl and c-testsuite with the reviewed lists under
 `src/samples/compiler/skip_census/`; RAD is excluded because its system/GUI headers are not pinned. The `objcheck` gate (#5837) runs in `w1`. The RAD
 Debugger compiles against the runner's Ubuntu headers (`--rad-system-headers`, taken because the checkout has no frozen
-`headers/`). The `self` gate's `buster-wf --test` is `w1`'s vector kernel evidence ([hosted
+`headers/`). The `self` gate's `buster-wf --test` is `w3`'s vector kernel evidence ([hosted
 coverage](hosted-coverage.md)). The items install no LLVM static libraries (`BUSTER_HOSTED_LLVM_LIBRARIES=0`): they build
 with clang alone, never the compiler's CMake tree. `--require-qemu` fails the gate if `qemu-x86_64` is absent, so a
 runner image without `qemu-user` can't pass with the CPU-start check skipped.
@@ -2350,7 +2359,7 @@ Xfixes, Xrandr, GL, EGL), `qemu-user`'s `qemu-x86_64` for the start check on CPU
 directory the corpora `fetch-pinned wavefront` reads through their pins (the
 frozen SQLite and musl archive, c-testsuite's commit, Lua 5.4.8's archive and the commits of the RAD Debugger, zlib, libpng and PCRE2), about 32 MB.
 It is an artifact of its own, `wavefront-inputs-RUN-ATTEMPT`, so that no other job downloads or installs it; main's
-daily run of the preparation seeds its two caches. The item reads it with `BUSTER_CI_OFFLINE=1`: a missing or altered
+own runs of the preparation seed its two caches. The item reads it with `BUSTER_CI_OFFLINE=1`: a missing or altered
 input fails, and nothing is fetched. `hosted-inputs-drill.yml` sets the item up and reads its corpora with Ubuntu's
 mirrors, Lua's host and GitHub's sources down, and prepares the bundle warm with every source down.
 

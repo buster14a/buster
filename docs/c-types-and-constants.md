@@ -4,15 +4,16 @@ Two contracts for the wavefront engine ([#4961](https://github.com/buster14a/bus
 what a constant expression is. Each rule gets one implementation, which every reader, the typer, the evaluators and the
 lowering use. [The slices](#the-slices) at the end split the work.
 
-Status, on December 24, 2026:
+Status, on December 28, 2026:
 
 - **Built:** the test matrix, [`wf_sema`](https://github.com/buster14a/buster/pull/6200) (slice S0), and T1:
   `compiler/type.c` has contract 1's rules, and this document says what T1 found that the plan didn't have.
 - **Built:** `WfReal` and its functions, `c_wavefront_number.{h,c}` ([#6274](https://github.com/buster14a/buster/issues/6274)).
   The lexer, today's folding and both interpreters use them, so C1 finds them there.
 - **Built:** **C1**, constant values, their facts and the arithmetic, in `compiler/constant.c` and
-  `compiler/integer.c`. Today's evaluators compute there. What reads the facts, apart from the unit test, comes with C2
-  and C3.
+  `compiler/integer.c`.
+- **Built:** **C2**, one reader of constant expressions, in `compiler/lower_constant.c`: every static initializer's value
+  comes from it. C3 gives the other contexts to the same reader.
 - **Proposed:** the other C interfaces here.
 - **Checked:** what this document says about clang 23.1.8 and gcc 13.3, what it says the engine does today (at
   `1889e56db`), and the counts in [Evidence](#evidence).
@@ -35,8 +36,8 @@ One rule has several copies today:
 | What the specifiers mean | the phrase reader's table (`wf_fs_read_phrase`) and a second loop |
 | Whether two types match | `==` on type words, `wf_generic_types_match_cold`, `wf_fnptr_types_compatible_cold` |
 | The type of `?:` | `wf_expr_tern_reduce_cold` in evaluated code, `wf_infer_expr_type_cold` elsewhere, and buster-opt's |
-| An integer constant's value | `wf_eval_const_expr_named_cold`, the integer half of `wf_ac_*`, `wf_opt_eval_const_leaf` |
-| A static initializer's value | `wf_ac_*` for addresses, `wf_float_init_*` for floating values, the integer evaluator for the rest |
+| An integer constant's value | `wf_eval_const_expr_named_cold`, the reader of `lower_constant.c`, `wf_opt_eval_const_leaf` |
+| A static initializer's value | until C2: `wf_ac_*` for addresses, `wf_float_init_*` for floating values, the integer evaluator for the rest |
 | Where an initializer's values go | four walks: static objects, automatic objects, element counts, buster-opt |
 
 A fix goes into one copy. #6008, #6041, #6042, #5960, #5983, #6011 and #6052 each fixed one, and #6064 had to add
@@ -206,8 +207,10 @@ number. **Equal words mean equal size, natural alignment and passing class, and 
   full type: from the name, the member or the signature, or from [the walk](#one-walk) over the operand. Or it refuses
   by name.
 
-Today a run-time `?:` takes its true arm's word. So `(c ? ip : vp) + 1` steps 4 bytes where both compilers step 1, and
-`*(c ? (void *)0 : ip)` loads one byte ([#6148](https://github.com/buster14a/buster/issues/6148)).
+A run-time `?:` took its true arm's word before T1. So `(c ? ip : vp) + 1` stepped 4 bytes where both compilers step 1,
+and `*(c ? (void *)0 : ip)` loaded one byte ([#6148](https://github.com/buster14a/buster/issues/6148)). Both drivers ask
+`wf_type_conditional` now, with the operands' words. Two types that share a word, such as `long *` and `long long *`,
+still give the first one, where a constraint is violated (6.5.15p3) and both compilers go on with `void *`.
 
 ### A type in the engine
 
@@ -516,7 +519,7 @@ inside one another.
 | --- | --- | --- | --- |
 | Pointers to an object | 7; the 8th gives wrong code | the 8th is refused by name | 12 or more |
 | Pointers to a function | 4; the 5th equals the 4th | the 5th is refused by name | 12 or more |
-| Array dimensions | 8; more is refused or lost, by reader (#6078) | one answer at `-O0`, and no fewer than any reader takes today | 12 or more |
+| Array dimensions | 8; more is refused (#6078) | one answer at `-O0`, and no fewer than any reader takes today | 12 or more |
 | Parameters | 64, then refused | the same | 127 |
 | Struct definitions inside one another | 16, then refused | the same | 63 or more |
 | Structs nested in an initializer, `{ 7 }` | automatic: 16, then wrong code, and 24 at `-O2`; static: 63 | the same | 64 for both, then refused by name |
@@ -676,9 +679,10 @@ typedef struct WfAddress WfAddress;
 struct WfAddress
 {
     uint32_t base;     // a symbol, a literal, a label, an automatic object's undo slot; 0 for a number
-    uint8_t storage;   // WF_BASE_NONE, _STATIC, _WEAK, _FUNCTION, _STRING or _LABEL; with C2 _THREAD, _AUTOMATIC and _LITERAL
+    uint8_t storage;   // WF_BASE_NONE, _STATIC, _WEAK, _FUNCTION, _STRING, _LABEL, _AUTOMATIC or _LANES
     bool designates;   // whether `object`, `elements` and `index` mean anything
     bool null;         // a null pointer constant, `(void *)0`
+    bool hidden;       // a member that nothing can be read from: volatile, or not the one that its union holds
     int64_t offset;
     WfType object;     // the subobject that it designates
     uint32_t elements; // of the array it moves in, 1 for a lone object
@@ -689,7 +693,7 @@ typedef struct WfConst WfConst;
 struct WfConst
 {
     WfType type;
-    uint8_t kind;    // WF_CONST_INT, _FLOAT, _ADDRESS or _LABEL_DIFFERENCE; with C2 _BYTES
+    uint8_t kind;    // WF_CONST_INT, _FLOAT, _ADDRESS, _LABEL_DIFFERENCE, or _BYTES of a struct, union or vector at `address`
     uint8_t facts;   // known; accepted and ISO, with three answers each; the two marks; an overflow
     uint16_t reason; // why it isn't known; C3 adds why it isn't ISO
     union
@@ -707,8 +711,7 @@ struct WfConst
             uint32_t minus;
             int64_t offset;
         } difference;
-        uint32_t name;      // of a value that isn't known: the name that it is for, or 0
-        WfConstBytes bytes; // C2's: of a struct, union, array or vector in the scratch image, with its address leaves
+        uint32_t name;    // of a value that isn't known: the name that it is for, or 0
     };
 };
 
@@ -741,7 +744,7 @@ length it isn't constant.
 
 **One arithmetic.** Each operation is done in the type that 6.3.1.8 gives its operands: integers in 64 bits, or 128
 when the type asks, and cut to the type after each step; each floating type in its own format, by the functions of
-`WfReal`; addresses; label differences; from C2 on, vectors lane by lane. Before C1 a cast from a floating expression
+`WfReal`; addresses; label differences; vectors lane by lane. Before C1 a cast from a floating expression
 computed with integers, so `enum { N = (int)(1.5 * 2) };` was 2 ([#6152](https://github.com/buster14a/buster/issues/6152)).
 
 **`#if` shares the operations, not the types** (6.10.1p4). An operation on two integers is a plain function without a
@@ -766,29 +769,35 @@ give 0.
     holds.
 - **A constant object** is its bytes, its address leaves and the member that each union holds. A `const` pointer
   therefore keeps the address itself: clang reads `*p` for `p = &s.b` and refuses it for `p = s.a + 2`.
-- **Static storage:** the bytes come from the definition. Address leaves and union members are noted beside them only
-  where bytes and relocations can't give them back. C2 measures that cost on the corpora's tables.
+- **Static storage:** the bytes come from the definition. Two notes stand beside them, only where bytes and
+  relocations can't give the answer back: `const_leaves` says which addresses designate nothing, or the end of an array of
+  how many elements, and `init_notes` which member a union holds.
+- **A constant that took an address for one that isn't null** is noted with its symbol. A later `weak` of that name is
+  refused, as gcc does.
 
 **An automatic `const` object** has no image to read, so its initializer is read again when something asks:
 
-- **Its declaration notes** the initializer's first token and the marks of both undo logs just after its own name. The
-  notes are in an array beside the undo log, one place for each entry, because `WfUndo` stays at 16 bytes. Binding a
-  name clears its place.
+- **Its declaration notes** the initializer's first token and the marks of both undo logs just after its own name, in
+  `const_locals`, a stack beside the undo log. Only `const` objects have an entry there, so a name's binding stores nothing
+  more. An entry whose place in the undo log is reached again has left its scope, and goes.
 - **On demand** the walk sets aside what was bound later, evaluates into a scratch image, and puts it back. It has its
   own save buffer and leaves the logs' counts alone. So what an initializer declares, as in
   `sizeof(struct Q { int x; })`, is pushed above and popped again, and overwrites nothing.
 - **A search of the log skips what was set aside.** In
   `const int a = 10; const int b = a + 1; { const int a = 20; static int z = b; }`, reading `b` again must find the
   outer `a`, though the inner one still lies in the log above it.
+- **String literals** of such an initializer stay in the scratch image. One is copied to `.rodata` when a static object
+  gets its address.
 - **It defines nothing twice,** by the rule for [operands that are read twice](#evaluated-or-only-read). The body in
   `struct S; const int a = sizeof(struct S { enum { K = 5 } x; }) + K;` is still read, because `K` is used behind it.
   Its tags and enumerators are bound for the reading, and `S` keeps its members.
 - **It never nests.** One reading collects the names whose values aren't known yet, a work list evaluates them, and a
   second reading finishes. So each initializer is read at most twice, and a long chain stays linear.
-- **Completions are taken back too,** as entries of the block's log. After
+- **A type that is completed later** isn't complete for it. After
   `enum E; const int n = _Generic((enum E *)0, unsigned *: 1, default: 2); enum E { A };`, `n` is 2, also when
-  something asks for it behind the enum's body. For a struct it makes no difference: an initializer that needs the
-  complete type was refused at its declaration.
+  something asks for it behind the enum's body. The plan was to take completions back with the block's log. Instead
+  the objects that still wait are evaluated just before a block's struct, union or enum body (`wf_ce_resolve_all_cold`):
+  few functions have such a body, and no completion needs an entry.
 - **`eng->now` stays** where it is. The tokens are the function's own, so the names in them have the right meaning.
 - **`__builtin_constant_p` of something that isn't constant** has no value here either. clang refuses
   `const int a = __builtin_constant_p(x); static int s = a;`, because the optimizer could still find `x` to be
@@ -853,7 +862,8 @@ readings](#what-a-late-reading-sees).
   parameters have a row.
 - **T4** checks each second declaration of a name. `sqlite3.c` has 1,626 among its 6,471 at file scope, and no unit of
   the corpora has an `extern` in a block.
-- **C2** adds one store to `wf_bind_push`, which `sqlite3.c` runs 8,769 times.
+- **C2** adds a test of the type's `const` to each declaration of a block and to each definition at file scope, and no
+  store to `wf_bind_push`.
 - **T1's goal** is to win back the 0.3% that #6049's wider qualifiers cost.
 
 ## The slices
@@ -866,20 +876,20 @@ column adds holds.
 | Slice | Does | Deletes | Closes | And |
 | --- | --- | --- | --- | --- |
 | **T1** | The type table and its life, the rule functions, `wf_type_complete`, 15-bit codes, the expression record | `tyex_deep`, `tyex_far`, `wf_generic_types_match_cold`, `wf_fnptr_types_compatible_cold`, the run-time `?:`'s own rule, the clamp in `wf_ty_ptr` | #6077; #6148 at `-O0`; #6153; #6156's `_Generic`; #6157; #6160; #6165; #6169; #6177; #6193; #6194; #6225 | round trips and parity pass. A build with Windows x64's constants agrees with clang for that target on units of `_Static_assert`s: `_Generic`, compatible types, `int` with `long`, `double` with `long double` |
-| **T2** | One declarator reader at `-O0`; the modes of a reading | the dimension loops, the four readers of `(*name)`, `vm_eval` | #5976, the rest of #5784, #6156's two declarators, #6223, #6227 | #5560's fixtures pass |
+| **T2** | One declarator reader at `-O0`; the modes of a reading | the dimension loops, the four readers of `(*name)`, `vm_eval` | the rest of #5784, #6156's two declarators, #6223, #6227 | #5560's fixtures pass |
 | **T3** | One specifier table, from the phrase reader's | the second specifier loop | | every keyword set of up to five agrees with clang |
-| **T4** | Entities and bindings; new types instead of changed ones; the queue is lowered before a prototype changes a name | | #5564's redeclaration group, #6154, #6224 | the cost on prototypes is measured |
-| **T5** | 127 parameters (and so more than 64 bits in the three `kr_float_mask` fields), nested definitions | | #6078 at `-O0`; #5607's pointers, parameters and definitions | 12 levels in any mix |
+| **T4** | Entities and bindings; new types instead of changed ones; the queue is lowered before a prototype changes a name | | #5564's redeclaration group, #6224 | the cost on prototypes is measured |
+| **T5** | 127 parameters (and so more than 64 bits in the three `kr_float_mask` fields), nested definitions | | #5607's pointers, parameters and definitions | 12 levels in any mix |
 | **C1** | Constant values with their designated subobject, the three facts, the arithmetic, on `WfReal` for floating values | the four copies of a cast, `wf_float_val_*` with `wf_f80_*` and `wf_f128_*`, the arithmetic of `#if` | #6112, #6152, #6216, #6218, #6226, #6263, #6266, most of #6155 | **built.** operator × type × type agrees with clang, and so does the record's table of forms: `wf_opt_test --const`, with its inputs in `src/samples/compiler/constants` |
-| **C2** | Static initializers, those with a null pointer constant included; objects with a value, and completions in a block's log | `wf_ac_*`, `wf_float_init_*`, their dispatch | #5983, #6011, #5876, #6084, #6097, #6110, #6163, #6164, item 4 of #5948 | |
+| **C2** | Static initializers, those with a null pointer constant included; objects with a value | `wf_ac_*`, `wf_float_init_*`, their dispatch | #5983, #6011, #5876, #6084, #6097, #6110, #6163, #6164, item 4 of #5948 | **built.** Random initializers that read random `const` objects agree with clang |
 | **C3** | The context table, and the proofs that typing asks for | `wf_eval_const_expr_typed_cold` | #5564's constants group; #6123 at `-O0`; the rest of #6155; #6158; #6161; #6162; #6195; #5573's arguments | `(void *)(2 - 2)` is right through the old typer |
-| **C4** | The typer merged into the walk | `wf_infer_expr_type_cold` | #6063 at `-O0`; #6159; #6167 | the typer's fuzz finds 0 wrong |
+| **C4** | The typer merged into the walk | `wf_infer_expr_type_cold` | #6159 | the typer's fuzz finds 0 wrong |
 | **C5** | One initializer walk at `-O0`, 64 levels | the automatic and counting walks | #5607's braces at `-O0`; what is left of #6113, #6114, #6115, #6120, #5760 and #6205 | their tests and `wf_gen`'s initializers are right |
-| **O1** | buster-opt's types on the shared table | `WfOptType`'s table, the capture's and B1's five dimension loops | #6078, #6148 and #6154's block half at `-O2` | the IR is unchanged or explained |
-| **O2** | buster-opt's constants and initializer walk | `wf_opt_eval_const_leaf`; B1's `sizeof`, `_Alignof`, `offsetof`, `__builtin_constant_p`, selection and brace walk | #5958; #6168; #6196; the rest of #5948; #6063, #6123 and #6115 at `-O2` | B1's fixtures are right |
+| **O1** | buster-opt's types on the shared table | `WfOptType`'s table, the capture's and B1's five dimension loops | #6078 at `-O2` | the IR is unchanged or explained |
+| **O2** | buster-opt's constants and initializer walk | `wf_opt_eval_const_leaf`; B1's `sizeof`, `_Alignof`, `offsetof`, `__builtin_constant_p`, selection and brace walk | #5958; #6168; #6196; the rest of #5948; #6123 and #6115 at `-O2` | B1's fixtures are right |
 
-**Order.** T1 can start; C1 was built beside it. T2 to T5 and C2 to C5 follow side by side. C2 needs T1, C4 needs C3, and
-C5 needs C2. O1 and O2 are last. **Until a slice lands,** a fix in its area goes into the reader or evaluator that the
+**Order.** T1, C1 and C2 are built. T2 to T5 and C3 to C5 follow side by side. C3 needs C2, whose reader it gives the
+other contexts and in which `const` objects have a value, and C4 needs C3. O1 and O2 are last. **Until a slice lands,** a fix in its area goes into the reader or evaluator that the
 slice keeps, not into a new copy. #6113, #6114, #6115, #6120, #5760 and #6205 are being fixed that way now, in today's
 initializer walks.
 
@@ -925,8 +935,8 @@ The rows count the types of expressions too, whether or not the engine would ask
 are enums and 95 pointers to one of the others. Of its 12,744 declarations at file scope, 466 have a type with a row
 and 113 of those are "the type of the first name", so at most 353 would miss the phrase memo.
 
-**Cells known to be wrong,** by the slice that owns them, at `1889e56db`. C1 since made 105 of them right, among them 71 of C3's
-wrong values:
+**Cells known to be wrong,** by the slice that owns them, at `1889e56db`. T1, C1 and C2 since made theirs right, and C1 71 of
+C3's wrong values too:
 
 | Slice | Wrong value | Missing refusal | False refusal | Abnormal end |
 | --- | ---: | ---: | ---: | ---: |

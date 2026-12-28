@@ -291,6 +291,18 @@ after a failed step, so that one run reports every failure. A one-line unit is a
 `src/samples/compiler/values` and a line of
 `wf_vl_units`, which `wf_objcheck`'s inventory reads too, and a refusal is a row of its table.
 
+`tables` also has the lists that both drivers share, each program against clang's:
+
+- **Lines** ([#6105](https://github.com/buster14a/buster/issues/6105)): 1,100 and 12,000 places whose line is needed, in four spellings and in as
+  many functions. A tile has room for one at each of its tokens.
+- **`used`** ([#6580](https://github.com/buster14a/buster/issues/6580)): 16 to 5,000 `used` functions that are held back, marked where they are
+  defined or apart from it, beside 1,024 that nothing asks for and that would need a function from elsewhere. `preamble` has such marks
+  in a header that a batch restores.
+- **Moved objects** ([#6587](https://github.com/buster14a/buster/issues/6587)): objects that get their value or their size in a later declaration
+  leave no room behind in `.bss` or `.tbss`. `wf_close_bss_gaps_cold` moves the others down before the optimizer's code refers to
+  constants by their place. Forty more units have 60 objects each, of any size and alignment, with aliases, whose declarations
+  stand in an order that the unit's number decides.
+
 ### Errors, names and references from both drivers (#6089)
 
 `buster-cc` and `buster-opt` read a function's body with readers of their own, which share their walks and some checks
@@ -306,7 +318,10 @@ build/wf_gates --fixture errors build/buster-cc clang build/buster-opt # or name
   `diag`, `attributes`, `pragma` and `values` suites have `buster-cc` refuse, and `src/samples/compiler/diag/errors.txt`. The
   valid units beside them must compile. The comparison includes the first error's line (#6533). The required examples
   check the line itself, including a function with a wrong member before another function with a wrong name, a macro in
-  an open conditional, and a missing semicolon. The driver suite checks a refusal that completing the input would hide.
+  an open conditional, and a missing semicolon. `wf_er_recovery` compares the entire diagnostic stream from each
+  driver, including the 20-error limit, and checks for stale objects and depfiles. The driver suite checks a refusal
+  that completing the input would hide and the report of a failed manifest request with two errors. The next
+  request stays unstarted until a new invocation runs it with a separate report.
 - **Errors beside refusals:** `diag/error-bodies.txt` has 38 bodies, one for each place in `-O0`'s lowering of a body whose
   error `buster-opt` lost when nothing but B1 read it. Each goes into eight functions (`wf_er_functions`): alone, held back until
   something names it, and in six that B1, K-Emit or the last step refuse. The error comes first, with `--opt-strict` too. A valid
@@ -328,8 +343,8 @@ such as `cc accepts, opt accepts, #5564`. The suite fails when that changes, so 
 Such a unit isn't qualified: the suite prints what each run did, and the `self` gate repeats it. It still fails if a driver
 refuses one or runs out of time. The judge (`wf_er_verdict`) has a test of its own, which every run does first.
 
-**Qualifiers** are in `wf_opt_b1_test`'s `[qualifiers]` suite: 115 accesses to `volatile` and `_Atomic` objects, by the width,
-`volatile` and memory order that B1 gives them. 18 rows say what it makes instead today (#6229).
+**Qualifiers** are in `wf_opt_b1_test`'s `[qualifiers]` suite: 148 accesses to `volatile` and `_Atomic` objects, by the width,
+`volatile` and memory order that B1 gives them. 17 rows say what it makes instead today (#6229).
 
 ## C17 fuzzer (`src/tests/compiler/fuzz.c`)
 
@@ -384,8 +399,8 @@ object. These now stop the compile with exit 1, a message and no object:
 - **Undeclared names** (`wf_fail_undeclared_cold`): an identifier or a called function with no binding and no symbol
   (`use of undeclared identifier 'y'`, `call of undeclared function 'foo'`), at every lookup that already fell back to
   `wf_func_name_bind_cold`. An undeclared name of a builtin family (`__builtin_`, `__sync_`, `__atomic_`, `__c11_`) that
-  nothing lowers fails as `unknown builtin 'NAME' is not supported` (`wf_check_unknown_builtin_cold`, #5565, #5611). In a static initializer the object being declared may name itself
-  (`T nil = { &nil };`, `wf_init_ident_bind_cold` finds the name among the declaration's tokens).
+  nothing lowers and that isn't a function of the library ([the language guide](wavefront-language.md#builtins)) fails as `unknown builtin 'NAME' is not supported` (`wf_check_unknown_builtin_cold`, #5565, #5611). In a static initializer the object being declared may name itself
+  (`T nil = { &nil };`).
 - **Members**: a member a complete struct or union does not have, in an expression, a designator or `offsetof`
   (`wf_fail_no_member_cold`, on the member table's miss paths).
 - **Statements**: `break` outside a loop or switch and `continue` outside a loop (`wf_fail_break_cont_cold`); a
@@ -413,12 +428,7 @@ otherwise unchanged on SQLite, Lua, musl, the RAD Debugger and c-testsuite (1,78
 0.22% of `sqlite3.c`'s user instructions and 0.18% to 0.35% of five Lua units'; wall time at four `.text`
 placements read 0.999 to 1.003 on SQLite and 0.999 to 1.005 on `lvm.c`.
 
-- **Operands and conversions** (step 4): a struct or union value as a binary operator's operand, and a floating
-  operand of `%`, a shift or a bitwise operator (`wf_binop_operands_invalid_cold`, on the path that already takes
-  float and struct operands); unary `*` of a local variable whose type is no pointer, and a call through a name bound
-  to a non-pointer (both trust only a variable's own type: an element of an array of function pointers is not typed
-  as a pointer); unary `&` of a bit-field; a conversion to a scalar type from a struct or union value, from a void
-  expression, or between a floating value and a pointer (`wf_cast_invalid_cold` in `wf_emit_cast_cold`).
+- **Operands and conversions**: [C's constraints](wavefront-constraints.md) says which function has which rule.
 - **Argument counts** (`wf_call_count_check_cold`): a direct call whose argument count its prototype refuses. A
   compact signature (GP-register parameters, never variadic) carries its count in the binding and is checked on the
   inlined direct-call path and the multi-argument path; a full signature (floating, struct or variadic parameters)
@@ -445,8 +455,9 @@ registers `wf_answer()` and calls it, comparing the output with clang's build. `
 nested declarators, which `wf_parse_decl_item_cold` reads level by level, without recursion (#6041).
 
 Not yet diagnosed: duplicate locals and conflicting file-scope redeclarations, negative array sizes, assignment to a
-`const` object or to an rvalue, `sizeof(void)` and `sizeof` of a bit-field, arithmetic and assignment on void values
-outside initializers, and argument counts of `f()`/`f(void)` declarations.
+`const` object or to an rvalue, `sizeof(void)` and `sizeof` of a bit-field, assignment of void values, and argument counts of
+`f()`/`f(void)` declarations. What clang and gcc only warn about, such as `p == 1`, has no message
+([#6493](https://github.com/buster14a/buster/issues/6493)).
 
 - **Fixtures**: `wf_gates --fixture required BUSTER_WF_CC [CLANG]`, which the diagnostic pairs' suite runs
   after the pairs (`wf_gates`' `self` gate; `--fixture errors` has `buster-opt` say the same): each unit with a message
@@ -455,7 +466,7 @@ outside initializers, and argument counts of `f()`/`f(void)` declarations.
   named like a typedef, a parenthesized declarator, `continue` in a switch in a loop, labels, distinct promoted case
   values, `#bogus` in a skipped group and `#warning`, `return g();` of a void `g`), must compile under both.
 
-## The first error's line (#6533)
+## Multiple errors in a C unit (#6533)
 
 For a failed C unit, `buster-cc` and `buster-opt` print e.g. `demo.c:5: error: no member named 'z'`. A token check
 can already supply the line (#6190). Otherwise, after discarding the failed unit's outputs, the driver copies its
@@ -465,9 +476,28 @@ groups so the end of the prefix needn't be the end of a function. Cutting a func
 label can create an undeclared-label error. For that message the probe also has to match at the function's real
 closing brace. With no match, the original message stands without a line. A successful compile never enters this search.
 
-The line counts physical lines of the main file. For an error in a header this can be the include line. A check
-deferred until a function is used can point at the use. The drivers still give just the first error the compiler
-finds, which can be a bad token pair later in the file than an error in a type.
+The first message stays first. A bad token pair can therefore precede a type error earlier in the file. The drivers
+then try to isolate one bad statement at a time in the copy. The scanners recognize digraphs and skip literals,
+comments and branches excluded by a literal `#if 0` or `#if 1`. The compiler still reads the actual directives.
+Edits preserve line breaks and the surrounding block. They can insert a missing separator, remove an initializer, or replace a
+condition while keeping its body. If several statements share a line, a prefix ending at a statement boundary can
+distinguish them. A probe's own diagnostic never goes to stderr. Only compiling the entire edited unit can supply
+another error, and the driver must locate it before printing it.
+
+The drivers suppress a repeated message on the same line and skip missing names that an earlier edit may have
+removed. A removed declaration can also uncover an outer name of another type. They keep a `for` initializer
+while trying to clear its condition and increment. If a declaration is lost, they skip possible type and
+constant-expression errors on lines that mention its name.
+
+They print at most 20 errors, with at most 40 recovery attempts including suppressed errors. Recovery stops
+on success or when the driver cannot isolate the next error. The original compile still fails. A manifest keeps its
+first diagnostic in the report and includes the request ID on each line of stderr.
+
+Recovery is best effort. An edit can expose a problem that the original unit did not have, and the name check
+can hide a real error. One edit can hide other errors in the same expression. A conditional that depends on a
+macro can hide a bracket from the compiler but leave it visible to the scanner. The line counts physical lines of
+the main file. For an error in a header this can be the include line. A check deferred until a function is used
+can point at the use.
 
 ## Tokens that no reader consumes (#5836)
 
@@ -627,11 +657,11 @@ control: exit 0 with a fresh object and depfile.
   token that appears only in a file or directory name or before the label, a stale object and a leftover depfile
   after a refusal, a warning without a refusal and a crash, and each must fail. It also checks pairs that reject both halves. Then `true` runs as the
   candidate, and it must miss all six diagnostics and fail all six controls.
-- **Pairs by clause:** `diag/clauses.txt` has 236 more, a line each: `CLAUSE|NAME|MESSAGE|INVALID|VALID`, from 6.4 to 6.10. It is where a new
+- **Pairs by clause:** `diag/clauses.txt` has 262 more, a line each: `CLAUSE|NAME|MESSAGE|INVALID|VALID`, from 6.4 to 6.10. It is where a new
   pair goes. The `diag` suite has Clang (`-std=c17 -pedantic-errors`) and `buster-cc -std=c17` refuse the invalid unit and compile the valid
   one. `buster-cc` must say MESSAGE and leave no object. The `errors` suite asks the same of `buster-opt -O2`. A violation that `main` accepts
   has no pair: the issues under [#5564](https://github.com/buster14a/buster/issues/5564) add theirs.
-- **Count:** the suite prints `diagnostics: 242 C17 pairs`, the six and those by clause, and fails below issue #5636's target of 200. The
+- **Count:** the suite prints `diagnostics: 268 C17 pairs`, the six and those by clause, and fails below issue #5636's target of 200. The
   units of `wf_fx_diagnostics` (`gates_fixtures.c`) and `tokens-bad.txt` are required too, but don't count: some need GNU extensions, such as
   case ranges, and several test one rule.
   GNU-profile checks, optional warnings and invalid programs without a diagnostic obligation stay outside that count.

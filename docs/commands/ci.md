@@ -67,22 +67,38 @@ the same records:
 clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/feedback.c -o /tmp/feedback && BUSTER_COMPILER=build/compiler /tmp/feedback run build/feedback full --jobs 4
 ```
 
+## Opt-in GCC torture classification
+
+`.github/workflows/gcc-torture.yml` is an optional GitHub-hosted Ubuntu 26.04
+job for the pinned GCC 13.2.0 `execute` slice ([#5637](https://github.com/buster14a/buster/issues/5637)).
+It runs only on `workflow_dispatch` or when the `gcc-torture` label is added to
+a pull request; it has no push, schedule or merge-queue trigger and is not in
+the required aggregate or `correctness.tests`. It restores the pinned hosted
+tools, builds `buster-cc` and `buster-opt` for the AVX2 (`v3`) host, fetches
+the archive by its pinned SHA-256, runs `src/buster/tools/ci/gcc-torture.c`'s
+self-test, classifies all 1,680 programs with both drivers and the Clang/GCC
+references, verifies the result table, and uploads the summary and TSV. The
+[gcc-torture guide](gcc-torture.md) has the pin, commands, directives, patch
+actions and result columns.
+
 ## The merge queue
 
 `9700x.yml` runs on `merge_group` (`checks_requested`, main, no path filter),
 the merge queue's candidates (#1430). Main's ruleset requires the queue with no
 bypass, and the checking workflows have no `push` trigger: a push to main runs
-nothing, since the queue tested it before it landed.
+no checks, since the queue tested it before it landed. One that changes a file
+which decides a hosted cache's key seeds the new entry
+(`prepare-hosted-tools.yml`; [CI guide](../ci.md#the-merge-queue)).
 
 - **What a candidate runs.** The full hosted contract on its exact commit,
   documentation alone included:
   - the vector pool, one item per configuration (#5464; it replaced the
     `native` plain row, and the `x86-64` rows are gone with the scalar host,
     #2924);
-  - the Wavefront gates' items `w1`, `w2`, `m1` and `t1` in the drawn `wavefront`
-    row (#5466, #5467, #5966; a pull request runs `w1` and `w2` alone, without
+  - the Wavefront gates' items `w1` to `w3`, `m1` and `t1` in the drawn `wavefront`
+    row (#5466, #5467, #5966; a pull request runs `w1` to `w3` alone, without
     the `calls` gate and without `w1`'s comparison with the AVX2 version);
-  - the same gates for the AVX2 version, `v3-1` to `v3-4` in `hosts.yml`, and
+  - the same gates for the AVX2 version, `v3-1` to `v3-4` and `v3-6` in `hosts.yml`, and
     `fw1`'s campaign, `v3-5` (#6270; [not on a pull
     request](../ci.md#queue-only-checks));
   - the performance readers' one job and the CI glue fixtures (#5464);
@@ -630,7 +646,7 @@ Ubuntu mirror, DNS or release-host outage can't fail a shard (#2275).
   `src/buster/tools/ci/fetch-pinned.c`'s corpora (the frozen corpus, c-testsuite, Lua
   5.4.8, the RAD Debugger, zlib, libpng and PCRE2, each through its pin) as `BUSTER_CI_CACHE` lays
   them out. Two caches keep it (`apt-key`, and `ci-key` from the pinning
-  scripts), seeded by main's daily run. Only the wavefront item reads it: the
+  scripts), seeded by main's own runs. Only the wavefront item reads it: the
   hosted-tools action's `wavefront-inputs` input installs and verifies it in
   place of the companion artifact, and sets `BUSTER_CI_CACHE` and
   `BUSTER_CI_OFFLINE=1`, under which the fetch scripts and
