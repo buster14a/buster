@@ -316,8 +316,6 @@
 #6154	T4	visible	x[3] then x[]	1	at-file-block-first
 //
 // T5
-#5607	T5	decl	int (*@)(65 int)	refused	file	static	extern	in-parentheses	second-in-list	declared-twice	member	second-member	typedef	block	block-static	block-extern	block-list	block-typedef	for	parameter	old-parameter	prototype	abstract-prototype	returned	sizeof	alignof	typeof	cast	compound-literal	association	va-arg
-#5607	T5	names	17 nested struct definitions	refused	file
 #6078	T5	decl	int @[1][1][1][1][1][1][1][1][2]	4	file	static	extern	in-parentheses	declared-twice	member	second-member	typedef	block	block-static	block-extern	block-list	block-typedef	for
 #6078	T5	decl	int @[1][1][1][1][1][1][1][1][2]	refused	second-in-list	parameter	old-parameter	prototype	abstract-prototype	sizeof	alignof	typeof	compound-literal	association	va-arg
 #6078	T5	decl	int @[1][1][1][1][1][1][1][1][1][1][1][2]	4	file	static	extern	in-parentheses	declared-twice	member	second-member	typedef	block	block-static	block-extern	block-list	block-typedef	for

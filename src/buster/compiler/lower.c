@@ -1996,8 +1996,7 @@ static inline uint32_t wf_type_align(WfEngine* eng, uint32_t t)
         if (aid != 0u && aid <= eng->arr_count)
         {
             uint32_t et = eng->arr_info[aid].elem_type;
-            uint32_t guard = 0u;
-            while ((et & BUSTER_WF_TY_ARRAY) != 0u && wf_ty_arr_id(et) != 0u && guard++ < 8u)
+            while ((et & BUSTER_WF_TY_ARRAY) != 0u && wf_ty_arr_id(et) != 0u)
             {
                 et = eng->arr_info[wf_ty_arr_id(et)].elem_type;
             }

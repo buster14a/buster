@@ -918,7 +918,7 @@ static bool wf_b1d_parse_grouped_declarator(WfB1FnCtx* fc, const uint8_t* kinds,
     {
         uint32_t under = item.ty;
         uint32_t depth = 0u;
-        while ((under & BUSTER_WF_TY_ARRAY) != 0u && depth < 8u)
+        while ((under & BUSTER_WF_TY_ARRAY) != 0u)
         {
             under = wf_ty_deref_ext(fc->eng, under);
             depth += 1u;

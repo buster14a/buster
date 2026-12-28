@@ -3655,7 +3655,7 @@ static WfOptTypeId wf_opt_parse_inner_params(WfEngine* eng, uint32_t lo, uint32_
 {
     WfOptCtx* const opt = eng->opt;
     const uint8_t* const kinds = eng->tile->kind;
-    WfOptTypeId tys[32];
+    WfOptTypeId tys[BUSTER_WF_MAX_PARAMS];
     uint32_t count = 0u;
     bool is_variadic = false;
     const bool is_void = lo + 1u == hi && kinds[lo] == WF_TOK_KW_VOID;
@@ -3707,7 +3707,7 @@ static WfOptTypeId wf_opt_parse_inner_params(WfEngine* eng, uint32_t lo, uint32_
             {
                 ty = wf_opt_make_ptr(opt, wf_opt_make_func(opt, ty, NULL, 0u, false, true), 0u, 0u, 0u);
             }
-            if (count < 32u)
+            if (count < BUSTER_WF_MAX_PARAMS)
             {
                 tys[count] = ty;
                 count += 1u;
@@ -3728,7 +3728,7 @@ static WfOptTypeId wf_opt_param_declarator(WfEngine* eng, uint32_t lo, uint32_t 
     typedef struct WfOptParamLayer WfOptParamLayer;
     struct WfOptParamLayer
     {
-        uint8_t stars[4];
+        uint8_t stars[16];
         uint32_t star_count;
         uint32_t suffix;
         uint32_t end;
@@ -3749,7 +3749,7 @@ static WfOptTypeId wf_opt_param_declarator(WfEngine* eng, uint32_t lo, uint32_t 
         {
             at += 1u;
             const uint8_t quals = wf_opt_parse_ptr_quals(eng, &at, end);
-            if (layer->star_count < 4u)
+            if (layer->star_count < sizeof(layer->stars))
             {
                 layer->stars[layer->star_count] = quals;
                 layer->star_count += 1u;
@@ -4062,7 +4062,7 @@ static void wf_opt_parse_declarator_slow_cold(
     struct WfOptLayer
     {
         uint32_t ptr_count;
-        uint8_t ptr_quals[8];
+        uint8_t ptr_quals[16];
         uint32_t suffix_start;
         uint32_t suffix_end;
     };
@@ -4111,7 +4111,7 @@ static void wf_opt_parse_declarator_slow_cold(
                     }
                     q += 1u;
                 }
-                if (ly->ptr_count < 8u)
+                if (ly->ptr_count < sizeof(ly->ptr_quals))
                 {
                     ly->ptr_quals[ly->ptr_count++] = pq;
                 }
