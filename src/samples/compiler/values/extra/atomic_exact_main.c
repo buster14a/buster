@@ -19,14 +19,14 @@ static char text[256];
 static struct Link links[256];
 static int* rows[256];
 
-// Each function starts at element 100 and gives the element that it leaves its pointer at.
+// Each function starts at element 150 of 256 and gives the element that it leaves its pointer at.
 #define STEPS(T, n, base)                                                                                                        \
     static void steps_##n(void)                                                                                                  \
     {                                                                                                                            \
         T update_int_##n(_Atomic T*, int), update_back_##n(_Atomic T*, long), update_unsigned_##n(struct Outer_##n*, unsigned);  \
         T update_narrow_##n(struct Outer_##n*, signed char, unsigned short), update_wide_##n(_Atomic T*, Wide), update_constant_##n(_Atomic T*); \
         T update_field_##n(_Atomic T*, struct Fields*), large_load_and_step_##n(_Atomic T*, _Atomic int*, _Atomic Wide*, _Atomic _Bool*); \
-        const T start = (T)(base + 100);                                                                                         \
+        const T start = (T)(base + 150);                                                                                         \
         struct Outer_##n s = { .in.m = start, .list[1] = start, .after = 7 };                                                    \
         _Atomic T p = start;                                                                                                     \
         struct Fields f = { -9, 6, 20 };                                                                                         \
@@ -70,7 +70,8 @@ enum
     TURNS = 20000,
 };
 static pthread_barrier_t barrier;
-static struct Outer_text race_text;
+static char race_chars[3 * THREADS * TURNS + 1]; // the pointers move from one end to the other, and by a third back
+static struct Outer_text race_text = { .in.m = race_chars, .list[2] = race_chars + 3 * THREADS * TURNS };
 static _Atomic CFloat race_float;
 static _Atomic CDouble race_double;
 
@@ -138,6 +139,6 @@ int main(void)
     }
     const CFloat f2 = race_float;
     const CDouble d2 = race_double;
-    printf("%ld %ld %g %g\n", (long)race_text.in.m, (long)race_text.list[2], __real__ f2, __real__ d2);
+    printf("%ld %ld %g %g\n", (long)(race_text.in.m - race_chars), (long)(race_text.list[2] - race_chars), __real__ f2, __real__ d2);
     return 0;
 }

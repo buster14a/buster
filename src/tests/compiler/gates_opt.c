@@ -1462,8 +1462,8 @@ static const struct
     { "asm_atomics", false, { { 27u, 16u, 14u, 0u, 0u }, { 0u } }, 16u, NULL, NULL },
     { "atomic_objects", true, { { 87u, 138u, 131u, 0u, 0u, 157u, 126u, 14u, 57u, 49u }, { 87u, 138u, 131u, 0u, 0u, 157u, 126u, 14u, 57u, 49u } }, 0u, NULL, NULL },
     { "atomic_exact", true, { { 31u, 1u, 0u, 0u, 0u, 5u, 0u, 0u, 0u, 5u }, { 31u, 1u, 0u, 0u, 0u, 5u, 0u, 0u, 0u, 5u } }, 0u, "extra/atomic_exact_main.c",
-      "text 93 113 111 -40 100 105 110 135 0 7\nnext 1488 113 111 -40 100 105 110 135 0 7\nany 93 113 111 -40 100 105 110 135 0 7\n"
-      "deep 744 113 111 -40 100 105 110 135 0 7\n1 2 7-6i 1.5-1.5i 3.5+0i -4 25 11.5 0 598238738\n9 8 7\n240000 -80000 80000 10000\n" },
+      "text 143 163 161 10 150 155 160 185 0 7\nnext 2288 163 161 10 150 155 160 185 0 7\nany 143 163 161 10 150 155 160 185 0 7\n"
+      "deep 1144 163 161 10 150 155 160 185 0 7\n1 2 7-6i 1.5-1.5i 3.5+0i -4 25 11.5 0 598238738\n9 8 7\n240000 160000 80000 10000\n" },
 };
 
 // What the functions of an object have, by the kinds of wf_opt_accesses.

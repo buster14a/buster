@@ -37,18 +37,19 @@ static char text[64];
 static struct Link links[16];
 static int ints[16];
 static int* rows[16];
-static Text make_text(int k) { return text + k + 8; }
-static Next make_next(int k) { return links + k + 8; }
-static Any make_any(int k) { return text + k + 8; }
-static Deep make_deep(int k) { return rows + k + 8; }
+static Text make_text(int k) { return text + (k + 8); }
+static Next make_next(int k) { return links + (k + 8); }
+static Any make_any(int k) { return text + (k + 8); }
+static Deep make_deep(int k) { return rows + (k + 8); }
 static void note_text(Text x) { const long i = x - text; note(&i, sizeof(i)); }
 static void note_next(Next x) { const long i = x - links; note(&i, sizeof(i)); }
 static void note_any(Any x) { const long i = (Text)x - text; note(&i, sizeof(i)); }
 static void note_deep(Deep x) { const long i = x - rows; note(&i, sizeof(i)); }
 SMALL(PLAIN_NOTE) INTEGERS(PLAIN_NOTE)
 FILL(Bytes1, bytes1) FILL(Bytes2, bytes2) FILL(Bytes3, bytes3) FILL(Bytes5, bytes5) FILL(Bytes7, bytes7) FILL(Bytes8, bytes8) FILL(Pair, pair) FILL(Either, either) NUMBER(CFloat, cfloat)
-FILL(Wide, wide) FILL(UWide, uwide) NUMBER(Extended, extended) NUMBER(CDouble, cdouble) NUMBER(CExtended, cextended)
+FILL(UWide, uwide) NUMBER(Extended, extended) NUMBER(CDouble, cdouble) NUMBER(CExtended, cextended)
 FILL(Bytes9, bytes9) FILL(Bytes12, bytes12) FILL(Bytes15, bytes15) FILL(Bytes16, bytes16) FILL(Bytes17, bytes17) FILL(Bytes24, bytes24) FILL(Bytes40, bytes40) FILL(Longs, longs) FILL(Lanes, lanes)
+static Wide make_wide(int k) { return (Wide)make_uwide(k) >> 3; } // three times it still fits
 PLAIN_NOTE(CDouble, cdouble) PLAIN_NOTE(Bytes9, bytes9) PLAIN_NOTE(Bytes12, bytes12) PLAIN_NOTE(Bytes15, bytes15) PLAIN_NOTE(Bytes16, bytes16) PLAIN_NOTE(Bytes17, bytes17) PLAIN_NOTE(Bytes24, bytes24) PLAIN_NOTE(Bytes40, bytes40) PLAIN_NOTE(Longs, longs) PLAIN_NOTE(Lanes, lanes)
 static void note_extended(Extended x) { note(&x, 10); }
 static void note_cextended(CExtended x) { note(&x, 10); note((char*)&x + 16, 10); }
@@ -145,7 +146,7 @@ LARGE(LARGE_COPY)
 #define POINTER_USES(T, n) static void use_##n(void) { T plain_start_##n(T), plain_choose_##n(_Atomic T*, int, T); int plain_test_##n(_Atomic T*); reset_##n(); note_##n(plain_start_##n(make_##n(3))); int r = plain_test_##n(&other_##n) * 100 + plain_test_##n(&object_##n); memset((void*)&other_##n, 0, 8); r = r * 100 + plain_test_##n(&other_##n); note(&r, sizeof(r)); reset_##n(); note_##n(plain_choose_##n(&other_##n, 1, make_##n(4))); note_##n(plain_choose_##n(&other_##n, 0, make_##n(4))); line("uses of " #n); }
 POINTERS(POINTER_USES)
 
-long large_fetch_deep(_Atomic Wide*, long, long, long, long, long), update_deep(_Atomic Text*, long, long, long, long, long);
+long large_fetch_deep(_Atomic Wide*, long, long, long, long, long), update_deep(_Atomic Text*, Text, long, long, long, long, long);
 long large_load_arguments(_Atomic Text*, _Atomic Wide*, _Atomic Extended*, _Atomic Bytes3*, _Atomic Bytes24*, _Atomic Longs*, long);
 long update_list(_Atomic Next*, struct Link*), large_load_lists(int, Bytes3, Text, Pair, char*);
 int large_load_wide_test(_Atomic Wide*, _Atomic Extended*), plain_call(int (*_Atomic*)(int), _Atomic(int (*)(int)), int), store_call(int (*_Atomic*)(int), int (*)(int)), update_deep_pointer(int* _Atomic* _Atomic*, int*);
@@ -165,10 +166,13 @@ static void others(void)
     static _Atomic Bytes24 c;
     static _Atomic Longs l;
     b = make_bytes3(2), c = make_bytes24(3), l = (Longs){ 4, -5 };
+    // One call in each printf where it changes an object: C leaves the order of the arguments open.
     printf("%d %ld", large_load_wide_test(&w, &x), large_load_arguments(&t, &w, &x, &b, &c, &l, 6));
-    printf(" %ld %ld", large_fetch_deep(&w, 2, 3, 4, 5, 6), (long)w);
-    static _Atomic Text null;
-    printf(" %ld %d", update_deep(&null, 2, 3, 4, 5, 6), null == (Text)1);
+    printf(" %ld", large_fetch_deep(&w, 2, 3, 4, 5, 6));
+    printf(" %ld", (long)w);
+    static _Atomic Text at = text + 1;
+    printf(" %ld", update_deep(&at, text, 2, 3, 4, 5, 6));
+    printf(" %ld", (long)(at - text));
     w = 0, x = 0;
     printf(" %d\n", large_load_wide_test(&w, &x));
     static _Atomic Next head;
@@ -181,14 +185,18 @@ static void others(void)
         head = &chain[i];
     }
     int (*_Atomic call)(int) = twice;
-    printf(" %d %d %d", plain_call(&call, next, 3), store_call(&call, next), call(6));
+    printf(" %d", plain_call(&call, next, 3));
+    printf(" %d", store_call(&call, next));
+    printf(" %d", call(6));
     int numbers[3] = { 7, 8, 9 };
     int* _Atomic row[2] = { 0, 0 };
     int* _Atomic* _Atomic place = row;
-    printf(" %d %d", update_deep_pointer(&place, numbers), place == row + 1);
+    printf(" %d", update_deep_pointer(&place, numbers));
+    printf(" %d", place == row + 1);
     char out[1];
     text[9] = 'z';
-    printf(" %ld %c\n", large_load_lists(6, make_bytes3(1), text + 9, (Pair){ 1, 2 }, out), out[0]);
+    printf(" %ld", large_load_lists(6, make_bytes3(1), text + 9, (Pair){ 1, 2 }, out));
+    printf(" %c\n", out[0]);
 }
 
 double waiting_double(double, double, double, _Atomic Extended*, _Atomic Wide*), waiting_small(double, double, _Atomic Bytes3*, Bytes3);
@@ -216,15 +224,18 @@ static void waiting(void)
     CDouble first, second;
     __real__ first = 2, __imag__ first = 3, __real__ second = -1, __imag__ second = 4;
     z = first, v = (Lanes){ 1, 2, 3, 4 };
-    printf("%g %g %g", waiting_double(1.25, 2.5, 3.75, &x, &w), waiting_float(2, 4, &w, &z), waiting_small(3, 4, &b, make_bytes3(6)));
+    printf("%g", waiting_double(1.25, 2.5, 3.75, &x, &w));
+    printf(" %g %g", waiting_float(2, 4, &w, &z), waiting_small(3, 4, &b, make_bytes3(6)));
     const Lanes lanes = waiting_lanes((Lanes){ 1, 2, 3, 4 }, (Lanes){ 5, -6, 7, 9 }, &w, &v);
     const CDouble c = waiting_complex(first, second, &z);
     printf(" %d %d %d %d %Lg %g%+gi", lanes[0], lanes[1], lanes[2], lanes[3], waiting_extended(2, 3, &x), __real__ c, __imag__ c);
     printf(" %g %g", waiting_arguments(2, 3, &x, &w, &z), waiting_arms(2, 3, &x, 1));
-    printf(" %g %Lg", waiting_arms(2, 3, &x, 0), (Extended)x);
+    printf(" %g", waiting_arms(2, 3, &x, 0));
+    printf(" %Lg", (Extended)x);
     printf(" %g %g", waiting_elements(1, 1, list, &w), durations(text, make_bytes12(2), 5));
     int seven = 7;
-    printf(" %g %d %d\n", durations(text, make_bytes12(4), -6), ((Bytes12)thread_bytes).at[11], stand_ins(&seven));
+    printf(" %g", durations(text, make_bytes12(4), -6));
+    printf(" %d %d\n", ((Bytes12)thread_bytes).at[11], stand_ins(&seven));
 }
 
 enum
@@ -233,8 +244,11 @@ enum
     TURNS = 20000,
 };
 static pthread_barrier_t barrier;
-static _Atomic Text race_text;
-static struct Outer_next race_next;
+// The pointers move from one end of these to the other.
+static char race_chars[THREADS * TURNS + 1];
+static struct Link race_links[THREADS * TURNS + 1];
+static _Atomic Text race_text = race_chars;
+static struct Outer_next race_next = { .in.m = race_links, .list[1] = race_links + THREADS * TURNS };
 static _Atomic Wide race_wide;
 static _Atomic Extended race_extended;
 void race_updates(_Atomic Text*, struct Outer_next*, _Atomic Wide*, _Atomic Extended*, int);
@@ -264,7 +278,7 @@ static void race(void)
         torn += (long)r;
     }
     const Extended x = race_extended;
-    printf("%ld %ld %ld %ld %Lg torn %ld\n", (long)race_text, (long)race_next.in.m / (long)sizeof(struct Link), (long)race_next.list[1] / (long)sizeof(struct Link), (long)race_wide, x, torn);
+    printf("%ld %ld %ld %ld %Lg torn %ld\n", (long)(race_text - race_chars), (long)(race_next.in.m - race_links), (long)(race_next.list[1] - race_links), (long)race_wide, x, torn);
 }
 
 int main(void)

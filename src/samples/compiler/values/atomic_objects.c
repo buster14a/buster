@@ -45,7 +45,7 @@ LARGE(DEFINE_LARGES)
     T large_fetch_and_##n##_##path ARGUMENTS(T, n) { UNUSED; return (e) &= x; }       \
     T large_fetch_int_##n##_##path ARGUMENTS(T, n) { UNUSED; return (e) -= -5 * one; } \
     T large_fetch_post_##n##_##path ARGUMENTS(T, n) { UNUSED; return (e)++; }         \
-    T large_loop_mul_##n##_##path ARGUMENTS(T, n) { UNUSED; return (e) *= x; }        \
+    T large_loop_mul_##n##_##path ARGUMENTS(T, n) { UNUSED; return (e) *= _Generic(x, Wide: 3 - 5 * one, default: x); } \
     T large_loop_shift_##n##_##path ARGUMENTS(T, n) { UNUSED; return (e) >>= 60 + one; }
 #define DEFINE_INTEGERS(T, n) PATHS(DEFINE_INTEGER, T, n)
 INTEGERS(DEFINE_INTEGERS)
@@ -101,9 +101,9 @@ long large_fetch_deep(_Atomic Wide* p, long a, long b, long c, long d, long e)
 {
     return a * (b + (c * (d + (e * (a + (b * (c + (d * (e + (long)(*p += a))))))))));
 }
-long update_deep(_Atomic Text* p, long a, long b, long c, long d, long e)
+long update_deep(_Atomic Text* p, Text base, long a, long b, long c, long d, long e)
 {
-    return a * (b + (c * (d + (e * (a + (b * (c + (d * (e + (long)((*p)++ - (Text)0))))))))));
+    return a * (b + (c * (d + (e * (a + (b * (c + (d * (e + (long)((*p)++ - base))))))))));
 }
 long take(Text a, Wide b, Extended c, Bytes3 d, Bytes24 e, long f, Text g, Wide h, Longs i, Text j);
 long large_load_arguments(_Atomic Text* t, _Atomic Wide* w, _Atomic Extended* x, _Atomic Bytes3* b, _Atomic Bytes24* c, _Atomic Longs* l, long f)
