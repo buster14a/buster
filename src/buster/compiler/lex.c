@@ -991,58 +991,6 @@ static bool wf_num_head_cold(WfTile* tile, uint32_t idx, const uint8_t* p, uint3
     return head;
 }
 
-static inline bool wf_try_parse_int_slow_fast(WfEngine* eng, WfTile* tile, uint32_t idx, const uint8_t* p, uint32_t len)
-{
-    bool handled = false;
-    if (tile->exp_hole == 0u && len >= 3u && len <= 10u && p[0] == '0' && (p[1] | 0x20u) == 'x' &&
-        (len < 10u || (uint32_t)(p[2] - '0') <= 7u) &&
-        !(((p[len - 1u] | 0x20u) == 'e') && wf_num_is_sign(p[len])))
-    {
-        uint64_t raw;
-        memcpy(&raw, p + 2u, 8u);
-        const uint32_t sh = (10u - len) << 3;
-        const uint64_t t = (raw << sh) | _bzhi_u64(UINT64_C(0x3030303030303030), sh);
-        const uint64_t th = t | UINT64_C(0x8080808080808080);
-        const uint64_t is_d = (th - UINT64_C(0x3030303030303030)) & ~(th - UINT64_C(0x3a3a3a3a3a3a3a3a));
-        const uint64_t lh = t | UINT64_C(0xa0a0a0a0a0a0a0a0);
-        const uint64_t is_a = (lh - UINT64_C(0x6161616161616161)) & ~(lh - UINT64_C(0x6767676767676767));
-        if (BUSTER_LIKELY((t & UINT64_C(0x8080808080808080)) == 0u &&
-                          ((is_d | is_a) & UINT64_C(0x8080808080808080)) == UINT64_C(0x8080808080808080)))
-        {
-            tile->kind[idx] = WF_TOK_SPELL;
-            handled = true;
-        }
-    }
-    else if (tile->exp_hole == 0u && (len == 2u || len == 3u) && (p[len - 1u] | 0x20u) == 'u' &&
-             BUSTER_LIKELY(eng->i64_count < BUSTER_WF_MAX_I64_POOL))
-    {
-        const uint32_t d0 = (uint32_t)(p[0] - '0');
-        if (len == 2u && d0 <= 9u)
-        {
-            const uint32_t iid = eng->i64_count++;
-            eng->i64_pool[iid] = (uint64_t)d0;
-            eng->i64_type[iid] = wf_ty_scalar(2u, true);
-            eng->i64_is_ll[iid] = 0u;
-            wf_lit_src_put(eng, eng->i64_src, iid, (uint32_t)(p - eng->src));
-            tile->kind[idx] = WF_TOK_INT64;
-            tile->data[idx] = iid;
-            handled = true;
-        }
-        else if (len == 3u && (uint32_t)(p[0] - '1') <= 8u && (uint32_t)(p[1] - '0') <= 9u)
-        {
-            const uint32_t iid = eng->i64_count++;
-            eng->i64_pool[iid] = (uint64_t)(d0 * 10u + (uint32_t)(p[1] - '0'));
-            eng->i64_type[iid] = wf_ty_scalar(2u, true);
-            eng->i64_is_ll[iid] = 0u;
-            wf_lit_src_put(eng, eng->i64_src, iid, (uint32_t)(p - eng->src));
-            tile->kind[idx] = WF_TOK_INT64;
-            tile->data[idx] = iid;
-            handled = true;
-        }
-    }
-    return handled;
-}
-
 BUSTER_WF_PRESERVE_WARM_FE
 static void wf_parse_int_slow_ext(WfEngine* eng, WfTile* tile, uint32_t idx, const uint8_t* p, uint32_t len)
 {
@@ -1051,7 +999,7 @@ static void wf_parse_int_slow_ext(WfEngine* eng, WfTile* tile, uint32_t idx, con
         len += 1u; // as wf_tile_word_end
     }
     // The exponent of a literal merged below: it stays WF_TOK_OTHER for the compaction to drop.
-    if (!BUSTER_UNLIKELY(tile->kind[idx] != WF_TOK_INT) && !wf_try_parse_int_slow_fast(eng, tile, idx, p, len))
+    if (!BUSTER_UNLIKELY(tile->kind[idx] != WF_TOK_INT))
     {
         uint64_t val = 0u;
         uint32_t i = 0u;

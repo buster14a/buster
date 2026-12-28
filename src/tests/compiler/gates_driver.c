@@ -2070,7 +2070,7 @@ static void wf_dr_spans(WfFx* fx)
 // a batch.
 static void wf_dr_byte_order_marks(WfFx* fx)
 {
-    static const char header[] = "\357\273\277#ifndef BOM_H\n#define BOM_H\n#define BOM_VAL 40\n#endif\n";
+    static const char header[] = "\357\273\277#ifndef BOM_H\n#define BOM_H\n#define BOM_VAL 40\nextern int bom_waits;\n#endif\n";
     static const char source[] = "\357\273\277#include \"bom_h.h\"\nint get(void) { return BOM_VAL + __LINE__; }\n";
     static const WfDrFile files[] = {
         { "bom/bom_h.h", header },

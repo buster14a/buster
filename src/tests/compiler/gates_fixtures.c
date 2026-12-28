@@ -2663,6 +2663,13 @@ static void wf_fx_batch_waiting(WfFx* fx)
         // The header again under another macro, and inside a struct and a function.
         { "#ifdef WX_BIG\ntypedef long wx_t;\n#else\ntypedef char wx_t;\n#endif\nextern wx_t wx_v;\n", "#define WX_BIG\n#include \"w22.h\"\nint wx(void) { return sizeof(wx_v); }\n" },
         { "int wy_a;\nint wy_b;\n", "#define WY\nstruct wy {\n#include \"w23.h\"\n};\nint wy(struct wy* p)\n{\n#include \"w23.h\"\n    wy_a = p->wy_a;\n    wy_b = p->wy_b;\n    return wy_a + wy_b;\n}\n" },
+        // Values of the text itself: lines, the header's path, the compiler's version, and a pragma that a macro makes.
+        { "extern void w0_fail(const char*, const char*, int);\n#define W0_ASSERT(x) ((x) ? (void)0 : w0_fail(#x, __FILE__, __LINE__))\n"
+          "static inline int w0_get(int* p) { W0_ASSERT(p); return *p; }\nstatic const char w0_version[] = __VERSION__;\n",
+          "int w0(int* p) { W0_ASSERT(p != 0); return w0_get(p) + w0_version[0]; }\n" },
+        { "extern void w1_fail(const char*, int);\n#define W1_DO(x) _Pragma(x)\nW1_DO(\"pack(push, 1)\")\nstruct w1 { char c; int i; };\nW1_DO(\"pack(pop)\")\n"
+          "static inline int w1_get(int* p) { if (!p) w1_fail(__FILE__, __LINE__); return *p; }\n",
+          "int w1(int* p) { return w1_get(p) + sizeof(struct w1); }\n" },
         // Objects that a kept `#pragma` is open for.
         { "#pragma GCC visibility push(hidden)\nextern int wz_v;\nint wz_f(void);\n#pragma GCC visibility pop\nint wz_g(void);\n", "int wz(void) { return wz_v + wz_f() + wz_g(); }\n" },
     };

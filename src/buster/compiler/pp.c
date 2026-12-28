@@ -1942,18 +1942,28 @@ static void wf_hdr_rec_dep_cold(WfEngine* eng, const uint8_t* name, uint32_t nam
     }
 }
 
+// WfMacro.dyn_kind of __VERSION__, a string constant, which the baked tables can't hold. It agrees with __GNUC__.
+#define BUSTER_WF_DYNAMIC_VERSION 0u
+
+// The recorded text expands a macro. What `__LINE__`, `__VERSION__` and _Pragma give is the text's own, and `__FILE__` belongs to the path
+// that the header was found by. `__COUNTER__`, `__DATE__`, `__TIME__` and `__BASE_FILE__` give each unit something else.
 BUSTER_WF_WARM_FE
 static void wf_hdr_rec_use_macro_cold(WfEngine* eng, uint32_t mid)
 {
     if (eng->hdr_rec_active && mid != 0u)
     {
         const WfMacro* const m = &eng->macros[mid];
-        if (m->mac_kind == WF_MAC_DYNAMIC)
+        const bool dynamic = m->mac_kind == WF_MAC_DYNAMIC;
+        const uint32_t path = eng->inc_stack[eng->inc_depth].file_path_off;
+        const bool named = dynamic && m->dyn_kind == 2u;
+        const bool own = m->dyn_kind == 1u || m->dyn_kind == 7u || m->dyn_kind == BUSTER_WF_DYNAMIC_VERSION || (named && path >= BUSTER_WF_VFS_BASE(eng));
+        if (dynamic && !own)
         {
             wf_hdr_rec_abort_cold(eng);
         }
         else
         {
+            eng->hdr_rec->file_off = named ? path : eng->hdr_rec->file_off;
             wf_hdr_rec_dep_id_cold(eng, m->ident_id, 1u, eng->macro_def_hash[mid]);
         }
     }
@@ -2241,6 +2251,7 @@ static void wf_hdr_rec_start_cold(WfEngine* eng, uint64_t dev, uint64_t ino, uin
             rec->dev = dev;
             rec->ino = ino;
             rec->dir_idx = dir_idx;
+            rec->file_off = 0u;
             rec->inc_depth = eng->inc_depth;
             rec->if_depth_base = eng->pp_if_depth;
             rec->hdr_cache_base = hdr_cache_base;
@@ -2543,6 +2554,7 @@ static void wf_hdr_rec_finish_cold(WfEngine* eng)
                     v->dev = rec->dev;
                     v->ino = rec->ino;
                     v->dir_idx = rec->dir_idx;
+                    v->file_off = rec->file_off;
                     v->dm_seg0 = 0u;
                     v->start = pool->used;
                     v->count = rec->n;
@@ -2693,9 +2705,16 @@ static inline bool wf_hdr_seg_ok(const WfEngine* eng, const WfHdrVariant* v, uin
     return ok;
 }
 
-// The recording of a header file whose first segment holds, or NULL.
+// Whether a recording can stand for a header that was found through directory dir_idx at this path: one whose text has an
+// #include_next belongs to the directory, and one with `__FILE__` to the path.
+static inline bool wf_hdr_fits(const WfEngine* eng, const WfHdrVariant* v, uint32_t dir_idx, const char* path)
+{
+    return (v->used_inc_next == 0u || v->dir_idx == dir_idx) && (v->file_off == 0u || strcmp((const char*)(eng->src_arena + v->file_off), path) == 0);
+}
+
+// The recording of a header file, found through directory dir_idx at PATH, whose first segment holds, or NULL.
 BUSTER_WF_WARM_FE
-static const WfHdrVariant* wf_hdr_try_match_cold(WfEngine* eng, uint64_t dev, uint64_t ino, uint32_t dir_idx)
+static const WfHdrVariant* wf_hdr_try_match_cold(WfEngine* eng, uint64_t dev, uint64_t ino, uint32_t dir_idx, const char* path)
 {
     const WfHdrReplayPool* const pool = eng->hdr_pool;
     const WfHdrVariant* result = NULL;
@@ -2713,7 +2732,7 @@ static const WfHdrVariant* wf_hdr_try_match_cold(WfEngine* eng, uint64_t dev, ui
     {
         const WfHdrVariant* const v = &pool->vars[next - 1u];
         next = v->next_var;
-        if ((v->used_inc_next == 0u || v->dir_idx == dir_idx) && eng->i64_count + v->i64_count < BUSTER_WF_MAX_I64_POOL &&
+        if (wf_hdr_fits(eng, v, dir_idx, path) && eng->i64_count + v->i64_count < BUSTER_WF_MAX_I64_POOL &&
             eng->f64_count + v->f64_count < BUSTER_WF_MAX_F64_POOL && wf_hdr_seg_ok(eng, v, 0u))
         {
             result = v;
@@ -3089,7 +3108,7 @@ BUSTER_WF_WARM_FE
 static uint32_t wf_dm_walk_cold(WfEngine* eng, const WfHdrVariant* v0, uint32_t path_off, uint32_t fill);
 
 BUSTER_WF_WARM_FE
-static const WfHdrVariant* wf_hdr_try_match_cold(WfEngine* eng, uint64_t dev, uint64_t ino, uint32_t dir_idx);
+static const WfHdrVariant* wf_hdr_try_match_cold(WfEngine* eng, uint64_t dev, uint64_t ino, uint32_t dir_idx, const char* path);
 
 // Replays a matched variant: all of a flat one, or a compositional one's first segment, after which a continuation
 // frame performs its include points and replays the segments between them.
@@ -3110,7 +3129,7 @@ static uint32_t wf_hdr_apply_replay_cold(WfEngine* eng, const WfHdrVariant* v, u
         if (!taken)
         {
             const WfVfsEntry* const ve = &eng->vfs_entries[e->vidx];
-            v = wf_hdr_try_match_cold(eng, ve->dev, ve->ino, ve->dir_idx);
+            v = wf_hdr_try_match_cold(eng, ve->dev, ve->ino, ve->dir_idx, (const char*)(eng->src_arena + ve->path_off));
             if (v == NULL)
             {
                 wf_fail_cold(eng, "a header's recordings no longer hold");
@@ -3218,6 +3237,7 @@ static uint32_t wf_cond_hdr_advance_cold(WfEngine* eng, uint32_t fill)
     WfCondHeader* const ch = &eng->hdr_pool->conds[cidx];
     uint64_t* const live = eng->dm->cond_live[d];
     const uint64_t dev = wf_hdr_part_dev(cidx);
+    const char* const path = (const char*)(eng->src_arena + eng->inc_stack[d].file_path_off);
     bool text = false;
     for (uint32_t w = 0u; w < 4u; w += 1u)
     {
@@ -3227,9 +3247,9 @@ static uint32_t wf_cond_hdr_advance_cold(WfEngine* eng, uint32_t fill)
             live[w] &= live[w] - 1u;
             const uint32_t last = ch->item_var[i];
             const WfHdrVariant* v = last != 0u ? &eng->hdr_pool->vars[last - 1u] : NULL;
-            if (v == NULL || !wf_hdr_seg_ok(eng, v, 0u))
+            if (v == NULL || !wf_hdr_fits(eng, v, eng->inc_stack[d].dir_idx, path) || !wf_hdr_seg_ok(eng, v, 0u))
             {
-                v = wf_hdr_try_match_cold(eng, dev, (uint64_t)i + 1u, eng->inc_stack[d].dir_idx);
+                v = wf_hdr_try_match_cold(eng, dev, (uint64_t)i + 1u, eng->inc_stack[d].dir_idx, path);
                 ch->item_var[i] = v != NULL ? (uint16_t)(v - eng->hdr_pool->vars + 1) : 0u;
             }
             if (v != NULL)
@@ -3303,7 +3323,7 @@ static uint32_t wf_hdr_cont_advance_cold(WfEngine* eng, uint32_t fill)
             const uint64_t dev = wf_hdr_part_dev(ce->dev);
             const uint64_t ino = wf_hdr_tail_ino(ce->ino, ip->next - ce->src_start);
             const uint32_t dir_idx = eng->inc_stack[d].dir_idx;
-            const WfHdrVariant* const tail = wf_hdr_try_match_cold(eng, dev, ino, dir_idx);
+            const WfHdrVariant* const tail = wf_hdr_try_match_cold(eng, dev, ino, dir_idx, (const char*)(eng->src_arena + ce->path_off));
             if (tail != NULL)
             {
                 uint32_t i64_base = 0u;
@@ -5598,9 +5618,6 @@ static inline uint32_t wf_pp_get_quoted_file(WfEngine* eng, uint32_t depth, uint
     *out_tok_len = (uint8_t)(fr->quoted_file_len < 255u ? fr->quoted_file_len : 255u);
     return fr->quoted_file_off;
 }
-
-// WfMacro.dyn_kind of __VERSION__, a string constant, which the baked tables can't hold. It agrees with __GNUC__.
-#define BUSTER_WF_DYNAMIC_VERSION 0u
 
 BUSTER_WF_WARM_FE
 static WfPpTok wf_pp_eval_dynamic_cold(WfEngine* eng, const WfMacro* m, const WfPpTok* inv)
@@ -11133,7 +11150,7 @@ static uint64_t wf_pp_push_cached_hdr_cold(WfEngine* eng, int32_t hit, uint32_t 
                 }
                 else
                 {
-                    const WfHdrVariant* const rv = wf_hdr_try_match_cold(eng, ce->dev, ce->ino, dir_idx);
+                    const WfHdrVariant* const rv = wf_hdr_try_match_cold(eng, ce->dev, ce->ino, dir_idx, (const char*)(eng->src_arena + ce->path_off));
                     if (rv != NULL)
                     {
                         eng->hdr_replay_var = rv;
@@ -11324,7 +11341,7 @@ static uint64_t wf_pp_push_fd_cold(
             {
                 if (allow_replay && wf_hdr_replay_on(eng) && !eng->pp_deferred_macro)
                 {
-                    const WfHdrVariant* const rv = wf_hdr_try_match_cold(eng, (uint64_t)st->st_dev, (uint64_t)st->st_ino, dir_idx);
+                    const WfHdrVariant* const rv = wf_hdr_try_match_cold(eng, (uint64_t)st->st_dev, (uint64_t)st->st_ino, dir_idx, full_path);
                     if (rv != NULL)
                     {
                         wf_hdr_fd_done(eng, fd);
@@ -11977,9 +11994,10 @@ static inline uint32_t wf_dm_take_seg(WfEngine* eng, const WfHdrVariant* v, uint
 // Runs the conditional header that the index follows. PART: cond_left has the items that are left, from one without a
 // recording that holds.
 BUSTER_WF_WARM_FE
-static uint32_t wf_dm_run_cond_cold(WfEngine* eng, uint32_t dir_idx, uint32_t* io_fill)
+static uint32_t wf_dm_run_cond_cold(WfEngine* eng, const WfVfsEntry* ve, uint32_t* io_fill)
 {
     WfDemand* const dm = eng->dm;
+    const char* const path = (const char*)(eng->src_arena + ve->path_off);
     const uint32_t cidx = dm->cond - 1u;
     WfCondHeader* const ch = &eng->hdr_pool->conds[cidx];
     uint32_t step = WF_DM_SKIP;
@@ -12014,9 +12032,9 @@ static uint32_t wf_dm_run_cond_cold(WfEngine* eng, uint32_t dir_idx, uint32_t* i
             const uint32_t i = (w << 6) + (uint32_t)__builtin_ctzll(m);
             const uint32_t last = ch->item_var[i];
             const WfHdrVariant* v = last != 0u ? &vars[last - 1u] : NULL;
-            if (v == NULL || !wf_hdr_seg_ok(eng, v, 0u))
+            if (v == NULL || !wf_hdr_fits(eng, v, ve->dir_idx, path) || !wf_hdr_seg_ok(eng, v, 0u))
             {
-                v = wf_hdr_try_match_cold(eng, wf_hdr_part_dev(cidx), (uint64_t)i + 1u, dir_idx);
+                v = wf_hdr_try_match_cold(eng, wf_hdr_part_dev(cidx), (uint64_t)i + 1u, ve->dir_idx, path);
                 ch->item_var[i] = v != NULL ? (uint16_t)(v - vars + 1) : 0u;
             }
             all = all || v == NULL || v->count.tok != 0u || v->count.mac != 0u;
@@ -12033,9 +12051,9 @@ static uint32_t wf_dm_run_cond_cold(WfEngine* eng, uint32_t dir_idx, uint32_t* i
                 const uint32_t i = (w << 6) + (uint32_t)__builtin_ctzll(m);
                 const uint32_t last = ch->item_var[i];
                 const WfHdrVariant* v = last != 0u ? &vars[last - 1u] : NULL;
-                if (BUSTER_UNLIKELY(v == NULL || !wf_hdr_seg_ok(eng, v, 0u)))
+                if (BUSTER_UNLIKELY(v == NULL || !wf_hdr_fits(eng, v, ve->dir_idx, path) || !wf_hdr_seg_ok(eng, v, 0u)))
                 {
-                    v = wf_hdr_try_match_cold(eng, wf_hdr_part_dev(cidx), (uint64_t)i + 1u, dir_idx);
+                    v = wf_hdr_try_match_cold(eng, wf_hdr_part_dev(cidx), (uint64_t)i + 1u, ve->dir_idx, path);
                     ch->item_var[i] = v != NULL ? (uint16_t)(v - vars + 1) : 0u;
                 }
                 if (BUSTER_LIKELY(v != NULL))
@@ -12105,7 +12123,7 @@ static inline uint32_t wf_dm_step(WfEngine* eng, const WfHdrIncPoint* ip, uint32
                 {
                     wf_dm_cond_follow_cold(eng, cond - 1u);
                 }
-                step = dm->cond == cond ? wf_dm_run_cond_cold(eng, ve->dir_idx, io_fill) : (uint32_t)WF_DM_STUCK;
+                step = dm->cond == cond ? wf_dm_run_cond_cold(eng, ve, io_fill) : (uint32_t)WF_DM_STUCK;
             }
             else
             {
@@ -12115,7 +12133,7 @@ static inline uint32_t wf_dm_step(WfEngine* eng, const WfHdrIncPoint* ip, uint32
                 for (uint32_t n = holds ? 0u : slot->head_var; n != 0u && !holds; n = v->next_var)
                 {
                     v = &pool->vars[n - 1u];
-                    holds = !v->once && (v->used_inc_next == 0u || v->dir_idx == ve->dir_idx) && wf_hdr_seg_ok(eng, v, 0u);
+                    holds = !v->once && wf_hdr_fits(eng, v, ve->dir_idx, (const char*)(eng->src_arena + ve->path_off)) && wf_hdr_seg_ok(eng, v, 0u);
                 }
                 if (holds)
                 {
@@ -12264,7 +12282,7 @@ static uint32_t wf_dm_walk_cold(WfEngine* eng, const WfHdrVariant* v0, uint32_t 
                 // Another recording of the header from here on may hold.
                 const WfHdrIncPoint* const ip = &eng->hdr_pool->ips[p->v->ip_start + p->next - 1u];
                 const int32_t vi = wf_vfs_ino_find(eng, p->root->dev, p->root->ino);
-                const WfHdrVariant* const tail = vi >= 0 ? wf_hdr_try_match_cold(eng, wf_hdr_part_dev(p->root->dev), wf_hdr_tail_ino(p->root->ino, ip->next - eng->vfs_entries[vi].src_start), p->root->dir_idx) : NULL;
+                const WfHdrVariant* const tail = vi >= 0 ? wf_hdr_try_match_cold(eng, wf_hdr_part_dev(p->root->dev), wf_hdr_tail_ino(p->root->ino, ip->next - eng->vfs_entries[vi].src_start), p->root->dir_idx, (const char*)(eng->src_arena + p->path_off)) : NULL;
                 if (tail != NULL)
                 {
                     p->v = tail;
@@ -12615,7 +12633,7 @@ static uint64_t wf_pp_handle_include_impl_cold(
                     }
                     else
                     {
-                        const WfHdrVariant* const rv = wf_hdr_try_match_cold(eng, ve->dev, ve->ino, ve->dir_idx);
+                        const WfHdrVariant* const rv = wf_hdr_try_match_cold(eng, ve->dev, ve->ino, ve->dir_idx, (const char*)(eng->src_arena + ve->path_off));
                         if (rv != NULL)
                         {
                             eng->hdr_replay_var = rv;

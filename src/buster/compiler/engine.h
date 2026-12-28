@@ -5176,6 +5176,7 @@ struct WfHdrVariant
     uint64_t dev;
     uint64_t ino;
     uint32_t dir_idx;
+    uint32_t file_off; // the header's path where its text has `__FILE__`, 0 where it doesn't
     WfHdrEnds start; // in the pool's tables
     WfHdrEnds count;
     uint32_t hdr_start;
@@ -5286,6 +5287,7 @@ struct WfHdrRecorder
     uint64_t dev;
     uint64_t ino;
     uint32_t dir_idx;
+    uint32_t file_off;
     uint32_t inc_depth;
     uint32_t if_depth_base;
     uint32_t hdr_cache_base;
