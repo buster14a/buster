@@ -4636,7 +4636,7 @@ static uint32_t wf_if_dead_end(WfEngine* eng, const uint8_t* s, uint32_t i, uint
 // formed too (wf_if_dead_end, #5916). It refuses any line that it can't read to its end: wf_pp_eval_if_cold evaluates it, or says
 // what is wrong with it.
 BUSTER_WF_WARM_FE
-static bool wf_try_eval_if_flat(WfEngine* eng, const uint8_t* s, uint32_t n, bool* out_true)
+static bool wf_if_flat_ordered(WfEngine* eng, const uint8_t* s, uint32_t n, bool* out_true)
 {
     struct
     {
@@ -4963,6 +4963,157 @@ static bool wf_try_eval_if_flat(WfEngine* eng, const uint8_t* s, uint32_t n, boo
         }
     }
     return result;
+}
+
+
+typedef struct WfIfWord WfIfWord;
+struct WfIfWord
+{
+    uint64_t names;
+    uint64_t args;
+    uint32_t invert;
+    uint32_t disjunction;
+};
+
+// Represent the entire boolean expression over defined tests as masks, including every unused operand.
+// The mask for a token is at its first byte. PEXT removes whitespace and moves masks to token ordinals.
+// Nothing has called into the macro table if a check fails. The source has BUSTER_WF_SRC_PAD.
+static inline __attribute__((always_inline)) bool wf_if_defined_word(const uint8_t* s, uint32_t n, WfIfWord* out)
+{
+    const __m512i v = _mm512_loadu_si512(s);
+    const uint64_t valid = _bzhi_u64(UINT64_MAX, n);
+    const uint64_t names = (uint64_t)wf_name_mask(v) & valid;
+    const uint64_t words = names & ~(names << 1);
+    const uint64_t ws = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(' ')) |
+                        (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\t')) |
+                        (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\n')) |
+                        (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\r'));
+    const uint64_t amp = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('&')) & valid;
+    const uint64_t bar = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('|')) & valid;
+    const uint64_t join = (amp & (amp >> 1)) | (bar & (bar >> 1));
+    const uint64_t tok = words | (valid & ~(ws | names | (join << 1)));
+    const uint32_t count = (uint32_t)__builtin_popcountll(tok);
+    const uint64_t sep = _pext_u64(join, tok);
+    const uint64_t neg = _pext_u64((uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('!')), tok);
+    const uint64_t lp = _pext_u64((uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('(')), tok);
+    const uint64_t rp = _pext_u64((uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(')')), tok);
+
+    // Every term starts at token zero or after a join. Optional ! shifts the keyword one token.
+    // The opening parenthesis, where present, likewise shifts the name and implies a closing one.
+    const uint64_t start = (sep << 1) | 1u;
+    const uint64_t keyword = (start & ~neg) | (neg << 1);
+    const uint64_t arg = ((keyword << 1) & ~lp) | (lp << 1);
+    const uint64_t last = (arg & ~(lp << 1)) | (lp << 2);
+    const uint64_t errors = (join & (join << 1)) | (words & ~(uint64_t)wf_name_start_mask(v)) |
+                            (neg & ~start) | (lp & ~(keyword << 1)) | (rp ^ (lp << 2)) |
+                            ((keyword | arg) ^ _pext_u64(words, tok)) |
+                            ((sep | (UINT64_C(1) << (count & 63u))) ^ (last << 1));
+    bool accepted = false;
+    if (count < 48u && errors == 0u)
+    {
+        const uint64_t ends = names & ~(names >> 1);
+        uint64_t defs = _pdep_u64(keyword, tok);
+        bool ok = (defs & ~(ends >> 6)) == 0u;
+        while (defs != 0u && ok)
+        {
+            const uint32_t q = (uint32_t)_tzcnt_u64(defs);
+            uint64_t word;
+            __builtin_memcpy(&word, s + q, 8u);
+            ok = (word & UINT64_C(0x00ffffffffffffff)) == UINT64_C(0x0064656e69666564);
+            defs &= defs - 1u;
+        }
+        if (ok)
+        {
+            out->args = _pdep_u64(arg, tok);
+            out->names = names;
+            out->invert = (uint32_t)_pext_u64(neg, start);
+            out->disjunction = (uint32_t)_pext_u64(bar, join);
+            accepted = true;
+        }
+    }
+    return accepted;
+}
+
+// Return 0 for a false conjunction, 1 for a true conjunction, 2 when an earlier conjunction has won.
+// A false conjunction suppresses lookups up to the next ||. A true disjunction suppresses all later ones.
+static inline __attribute__((always_inline)) uint32_t wf_if_word_eval(WfEngine* eng, const uint8_t* s, WfIfWord word, uint32_t value)
+{
+    while (word.args != 0u)
+    {
+        if (value != 0u)
+        {
+            const uint32_t q = (uint32_t)_tzcnt_u64(word.args);
+            const uint32_t len = (uint32_t)_tzcnt_u64(~(word.names >> q));
+            value = (uint32_t)wf_is_macro_defined_src(eng, s + q, len) ^ (word.invert & 1u);
+        }
+        if ((word.disjunction & 1u) != 0u)
+        {
+            if (value != 0u)
+            {
+                value = 2u;
+                break;
+            }
+            value = 1u;
+        }
+        word.invert >>= 1;
+        word.disjunction >>= 1;
+        word.args &= word.args - 1u;
+    }
+    return value;
+}
+
+// A longer directive may split at a complete join in its first 64 bytes.
+BUSTER_WF_WARM_FE
+static uint32_t wf_if_defined_pair(WfEngine* eng, const uint8_t* s, uint32_t n)
+{
+    const __m512i v = _mm512_loadu_si512(s);
+    const uint64_t amp = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('&'));
+    const uint64_t bar = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('|'));
+    const uint64_t join = (amp & (amp >> 1)) | (bar & (bar >> 1));
+    const uint32_t q = 63u - (uint32_t)_lzcnt_u64(join);
+    WfIfWord left;
+    WfIfWord right;
+    uint32_t result = 0u;
+    if (join != 0u && n - (q + 2u) <= 64u && wf_if_defined_word(s, q, &left) &&
+        wf_if_defined_word(s + q + 2u, n - (q + 2u), &right))
+    {
+        left.disjunction |= (uint32_t)((bar >> q) & 1u) << ((uint32_t)__builtin_popcountll(left.args) - 1u);
+        uint32_t value = wf_if_word_eval(eng, s, left, 1u);
+        if (value != 2u)
+        {
+            value = wf_if_word_eval(eng, s + q + 2u, right, value);
+        }
+        result = 1u + (uint32_t)(value != 0u);
+    }
+    return result;
+}
+
+BUSTER_WF_WARM_FE
+static bool wf_try_eval_if_flat(WfEngine* eng, const uint8_t* s, uint32_t n, bool* out_true)
+{
+    WfIfWord word;
+    uint32_t result = 0u;
+    if (n >= 9u && n <= 64u)
+    {
+        if (wf_if_defined_word(s, n, &word))
+        {
+            result = 1u + (uint32_t)(wf_if_word_eval(eng, s, word, 1u) != 0u);
+        }
+    }
+    else if (n > 64u && n <= 128u)
+    {
+        result = wf_if_defined_pair(eng, s, n);
+    }
+    bool ok = result != 0u;
+    if (ok)
+    {
+        *out_true = result == 2u;
+    }
+    else
+    {
+        ok = wf_if_flat_ordered(eng, s, n, out_true);
+    }
+    return ok;
 }
 
 #if BUSTER_WF_ENABLE_TRACE
