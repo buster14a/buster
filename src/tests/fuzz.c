@@ -22,6 +22,10 @@ static void buster_fuzz_foreign_object(String8 bytes, Arena* arena)
     if (headers)
     {
         ForeignCommand command = { 0 };
+        Foreign foreign = { 0 };
+        foreign.objects = &object;
+        foreign.lanes = 1u;
+        foreign.command = &command;
         ForeignLane lane = { 0 };
         lane.failed_at = UINT32_MAX;
         ForeignSymbols symbols = { 0 };
@@ -34,8 +38,14 @@ static void buster_fuzz_foreign_object(String8 bytes, Arena* arena)
         symbols.other = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, (uint64_t)count + 1u);
         const bool symbols_ready = symbols.name != NULL && symbols.length != NULL && symbols.hash != NULL &&
                                    symbols.section != NULL && symbols.info != NULL && symbols.other != NULL;
-        const bool parsed = symbols_ready && foreign_symbols_vector(&command, &object, object.first_global, object.global_count,
-                                                                    0u, &symbols, arena, &failure);
+        // The lane's own memory from here on: the names' copies, and the default versions that it lists.
+        lane.arena = *arena;
+        const bool parsed = symbols_ready && foreign_symbols_vector(&foreign, &object, object.first_global, object.global_count,
+                                                                    0u, &symbols, &lane, &failure);
+        if (lane.arena.length > arena->length)
+        {
+            arena->length = lane.arena.length;
+        }
         if (parsed && object.group_count != 0)
         {
             ForeignGroups groups = { 0 };
@@ -49,10 +59,6 @@ static void buster_fuzz_foreign_object(String8 bytes, Arena* arena)
                                       groups.object != NULL && groups.kept != NULL;
             if (groups_ready)
             {
-                Foreign foreign = { 0 };
-                foreign.objects = &object;
-                foreign.lanes = 1u;
-                foreign.command = &command;
                 ForeignRound round = { 0 };
                 round.symbols = symbols;
                 round.groups = groups;
