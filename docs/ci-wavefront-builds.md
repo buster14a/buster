@@ -9,6 +9,8 @@ set the coverage and timing targets.
 The measurements and slot owners below describe Mod 2. In the
 [current split](ci.md#wavefront-gates-on-hosted-runners), `calls` runs on w2 and the AVX2
 C++ builds (slots 18, 19 and 20) run on v3-2. The comparison still builds all 24 slots.
+Since December 28, 2026 [pull requests run neither the comparison nor the AVX2 jobs](ci.md#queue-only-checks),
+so what follows about pull requests is history and the plan is about candidates.
 Before using this plan, check which builds still match and when their results become available.
 
 ## What repeats
@@ -164,7 +166,7 @@ complete attempt without automatically starting one. Today's qualification rules
 
 | Scope | Drawn Wavefront items | Other hosts | Additional protections |
 | --- | --- | --- | --- |
-| Code PR | w1 and w2 | v3-1 and v3-2 | Plain vector tests, analyzer, policy, selected glue and performance readers |
+| Code PR | w1 and w2, without `calls` and the comparison | None | Plain vector tests, analyzer, policy, selected glue and performance readers |
 | Candidate | w1, w2, m1 and t1 | v3-1 to v3-5 | Plain, address, thread and memory vector tests, analyzer, policy, glue, readers, both fuzz items and applicable auxiliary jobs |
 
 - Keep `build,self,tile,ctest,sqlite,lua,musl,rad,libraries,skip,objcheck` on w1 and v3-1, and

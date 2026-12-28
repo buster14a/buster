@@ -206,8 +206,10 @@ number. **Equal words mean equal size, natural alignment and passing class, and 
   full type: from the name, the member or the signature, or from [the walk](#one-walk) over the operand. Or it refuses
   by name.
 
-Today a run-time `?:` takes its true arm's word. So `(c ? ip : vp) + 1` steps 4 bytes where both compilers step 1, and
-`*(c ? (void *)0 : ip)` loads one byte ([#6148](https://github.com/buster14a/buster/issues/6148)).
+A run-time `?:` took its true arm's word before T1. So `(c ? ip : vp) + 1` stepped 4 bytes where both compilers step 1,
+and `*(c ? (void *)0 : ip)` loaded one byte ([#6148](https://github.com/buster14a/buster/issues/6148)). Both drivers ask
+`wf_type_conditional` now, with the operands' words. Two types that share a word, such as `long *` and `long long *`,
+still give the first one, where a constraint is violated (6.5.15p3) and both compilers go on with `void *`.
 
 ### A type in the engine
 
@@ -808,8 +810,8 @@ top.
 - **A range is evaluated once and its block repeated** (`[off, off + len)`, N times). So nested ranges work, and one
   compound literal serves every element ([#5760](https://github.com/buster14a/buster/issues/5760)). GNU C defines the
   once; clang can't compile a range with a side effect.
-- **An array takes a compound literal of its type** as its value, element by element. Today an automatic one gets the
-  literal's address ([#6192](https://github.com/buster14a/buster/issues/6192)).
+- **An array takes a compound literal of its type** as its value, element by element, and an automatic one does so already
+  ([#6192](https://github.com/buster14a/buster/issues/6192)).
 
 ## Redeclarations
 
@@ -868,15 +870,15 @@ column adds holds.
 | **T1** | The type table and its life, the rule functions, `wf_type_complete`, 15-bit codes, the expression record | `tyex_deep`, `tyex_far`, `wf_generic_types_match_cold`, `wf_fnptr_types_compatible_cold`, the run-time `?:`'s own rule, the clamp in `wf_ty_ptr` | #6077; #6148 at `-O0`; #6153; #6156's `_Generic`; #6157; #6160; #6165; #6169; #6177; #6193; #6194; #6225 | round trips and parity pass. A build with Windows x64's constants agrees with clang for that target on units of `_Static_assert`s: `_Generic`, compatible types, `int` with `long`, `double` with `long double` |
 | **T2** | One declarator reader at `-O0`; the modes of a reading | the dimension loops, the four readers of `(*name)`, `vm_eval` | #5976, the rest of #5784, #6156's two declarators, #6223, #6227 | #5560's fixtures pass |
 | **T3** | One specifier table, from the phrase reader's | the second specifier loop | | every keyword set of up to five agrees with clang |
-| **T4** | Entities and bindings; new types instead of changed ones; the queue is lowered before a prototype changes a name | | #5564's redeclaration group, #6154, #6224 | the cost on prototypes is measured |
+| **T4** | Entities and bindings; new types instead of changed ones; the queue is lowered before a prototype changes a name | | #5564's redeclaration group, #6224 | the cost on prototypes is measured |
 | **T5** | 127 parameters (and so more than 64 bits in the three `kr_float_mask` fields), nested definitions | | #6078 at `-O0`; #5607's pointers, parameters and definitions | 12 levels in any mix |
 | **C1** | Constant values with their designated subobject, the three facts, the arithmetic, on `WfReal` for floating values | the four copies of a cast, `wf_float_val_*` with `wf_f80_*` and `wf_f128_*`, the arithmetic of `#if` | #6112, #6152, #6216, #6218, #6226, #6263, #6266, most of #6155 | **built.** operator × type × type agrees with clang, and so does the record's table of forms: `wf_opt_test --const`, with its inputs in `src/samples/compiler/constants` |
 | **C2** | Static initializers, those with a null pointer constant included; objects with a value, and completions in a block's log | `wf_ac_*`, `wf_float_init_*`, their dispatch | #5983, #6011, #5876, #6084, #6097, #6110, #6163, #6164, item 4 of #5948 | |
 | **C3** | The context table, and the proofs that typing asks for | `wf_eval_const_expr_typed_cold` | #5564's constants group; #6123 at `-O0`; the rest of #6155; #6158; #6161; #6162; #6195; #5573's arguments | `(void *)(2 - 2)` is right through the old typer |
-| **C4** | The typer merged into the walk | `wf_infer_expr_type_cold` | #6063 at `-O0`; #6159; #6167 | the typer's fuzz finds 0 wrong |
-| **C5** | One initializer walk at `-O0`, 64 levels | the automatic and counting walks | #5607's braces at `-O0`; #6192; what is left of #6113, #6114, #6115, #6120, #5760 and #6205 | their tests and `wf_gen`'s initializers are right |
-| **O1** | buster-opt's types on the shared table | `WfOptType`'s table, the capture's and B1's five dimension loops | #6078, #6148 and #6154's block half at `-O2` | the IR is unchanged or explained |
-| **O2** | buster-opt's constants and initializer walk | `wf_opt_eval_const_leaf`; B1's `sizeof`, `_Alignof`, `offsetof`, `__builtin_constant_p`, selection and brace walk | #5958; #6168; #6196; the rest of #5948; #6063, #6123, #6115 and #6192 at `-O2` | B1's fixtures are right |
+| **C4** | The typer merged into the walk | `wf_infer_expr_type_cold` | #6063 at `-O0`; #6159 | the typer's fuzz finds 0 wrong |
+| **C5** | One initializer walk at `-O0`, 64 levels | the automatic and counting walks | #5607's braces at `-O0`; what is left of #6113, #6114, #6115, #6120, #5760 and #6205 | their tests and `wf_gen`'s initializers are right |
+| **O1** | buster-opt's types on the shared table | `WfOptType`'s table, the capture's and B1's five dimension loops | #6078 at `-O2` | the IR is unchanged or explained |
+| **O2** | buster-opt's constants and initializer walk | `wf_opt_eval_const_leaf`; B1's `sizeof`, `_Alignof`, `offsetof`, `__builtin_constant_p`, selection and brace walk | #5958; #6168; #6196; the rest of #5948; #6063, #6123 and #6115 at `-O2` | B1's fixtures are right |
 
 **Order.** T1 can start; C1 was built beside it. T2 to T5 and C2 to C5 follow side by side. C2 needs T1, C4 needs C3, and
 C5 needs C2. O1 and O2 are last. **Until a slice lands,** a fix in its area goes into the reader or evaluator that the

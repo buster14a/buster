@@ -1020,8 +1020,9 @@ _Static_assert(sizeof(WfTypeSlot) == 32u, "two slots in a cache line");
 // An entry of link_log: an identifier, and above it what its declarations gave it so far, which ident_link has too.
 #define BUSTER_WF_LINK_LOG_VIS_SHIFT 20u
 #define BUSTER_WF_LINK_LOG_WEAK (UINT32_C(1) << 22)
+#define BUSTER_WF_LINK_LOG_KEEP (UINT32_C(1) << 23) // `used` and the like: a held-back function is emitted though nothing names it
 #define BUSTER_WF_LINK_LOG_ID_MASK 0xfffffu
-#define BUSTER_WF_LINK_LOG_CAP (2u * BUSTER_WF_MAX_IDENTS) // `weak` and a visibility, once each
+#define BUSTER_WF_LINK_LOG_CAP (3u * BUSTER_WF_MAX_IDENTS) // `weak`, `used` and a visibility, once each
 
 #define BUSTER_WF_MAX_REDECLARED 4096u
 
@@ -1995,8 +1996,15 @@ enum WfMacroKind
 #define BUSTER_WF_PP_PARAM_RAW 0x08u
 #define BUSTER_WF_PP_PARAM_STR_EXP 0x10u
 #define BUSTER_WF_PP_APART 0x20u // while a plan is made: a parenthesis that no name before it calls (wf_pp_flat_set_apart_cold)
+// While a plan is made, of a parameter (the bit is a parenthesis' above): it begins or ends an argument of several tokens that `##`
+// takes. If nothing replaces it, `##` takes its neighbour.
+#define BUSTER_WF_PP_PARAM_EDGE 0x20u
+// While a plan is made, of a `##`: with its left operand begins, and with its right one ends, a chain that stands in an argument whose
+// macros are replaced (wf_flat_mark_arg_pastes).
+#define BUSTER_WF_PP_PASTE_OPENS 0x40u
+#define BUSTER_WF_PP_PASTE_CLOSES 0x80u
 
-#define BUSTER_WF_MAX_DYN_LINE 1024u
+#define BUSTER_WF_MAX_DYN_LINE BUSTER_WF_TILE_MAX // each token can need its line (#6105)
 #define BUSTER_WF_MAX_INC_DEPTH 64u
 #if BUSTER_WF_CXX
 #define BUSTER_WF_MAX_HDR_CACHE 4096u // Boost.Geometry reaches 2,600
@@ -2252,8 +2260,6 @@ struct WfTile
     uint8_t exp_hole;
     bool body_pragmas; // a pragma stands inside braces: set by wf_lower_tile (#6139)
     uint32_t dyn_line_count;
-    uint32_t dyn_line_idx[BUSTER_WF_MAX_DYN_LINE];
-    uint32_t dyn_line_off[BUSTER_WF_MAX_DYN_LINE];
 #ifndef BUSTER_WF_INTERN_BLK
 #define BUSTER_WF_INTERN_BLK 2048u
 #endif
@@ -2288,6 +2294,9 @@ struct WfTile
     uint8_t kind_buf0[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
     uint8_t tok_len_buf0[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
     uint32_t data_buf0[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
+    // The tokens whose line is needed, in order, and where they stand in the source. Last: a page of these that no line needs is never touched.
+    uint32_t dyn_line_idx[BUSTER_WF_MAX_DYN_LINE] __attribute__((aligned(64)));
+    uint32_t dyn_line_off[BUSTER_WF_MAX_DYN_LINE] __attribute__((aligned(64)));
 };
 
 typedef struct WfTimings WfTimings;
@@ -3016,6 +3025,17 @@ struct WfDeadMark
 // opened and is a symbolic link, or it didn't open. The names have to be read first.
 #define BUSTER_WF_IN_DOUBT 1u
 #define BUSTER_WF_IN_NAMES_UNREAD 2u
+// There are inputs that weren't opened yet, so that one may still be a link (#6541).
+#define BUSTER_WF_IN_LINKS_UNKNOWN 4u
+#define BUSTER_WF_IN_LOOKS 32u // how many existing files a run looks into before it asks its inputs
+
+// What a driver is about to write over an existing file.
+typedef struct WfOutput WfOutput;
+struct WfOutput
+{
+    const char* path;
+    uint64_t size;
+};
 
 // Whole-compiler persistent state (all large buffers live in WfSlab; hot ring stays in L1D).
 typedef struct WfEngine WfEngine;
@@ -3091,10 +3111,7 @@ struct WfEngine
     bool inl_store_huge;
     uint32_t unit_text_start;
     uint32_t unit_text_len;
-    // Functions a declaration apart from the definition marks `used`: emitted as if something named them. Past
-    // the list's capacity every kept-back function is.
-    uint32_t keep_fn_ids[32];
-    uint32_t keep_fn_count;
+    uint32_t keep_fn_count; // the functions with BUSTER_WF_LINK_LOG_KEEP
     WfSwitchCase* switch_cases;
     uint32_t switch_case_count;
     WfSwitchFrame switch_stack[16];
@@ -3197,6 +3214,7 @@ struct WfEngine
     bool decl_is_tls;
     bool decl_is_packed;
     bool elf_direct_data;  // File consumer permits writev from section slabs.
+    bool bss_has_gaps;     // An object left the place in .bss or .tbss that an earlier declaration gave it (wf_close_bss_gaps_cold).
     uint32_t elf_data_off; // Zero for a contiguous object in elf_out.
     uint8_t* elf_out;
     uint32_t elf_out_cap;
@@ -3401,6 +3419,7 @@ struct WfEngine
     bool dep_track;
     bool hdr_compose;
     bool pp_has_line_macros;
+    bool pp_has_split_parens; // a macro whose own parentheses don't match has been read (wf_pp_parens_split); it stays set, as hdr_pool's plans stay
     bool pp_baked_lazy;
     bool small_unit;
     bool is_unity;
@@ -3824,7 +3843,12 @@ struct WfEngine
     const char* in_file;
     uint64_t* in_ids; // wf_file_id of each, made when an output first has a reason to ask
     uint32_t in_file_count;
+    uint8_t in_looks; // how often wf_is_elf_file_cold was asked
     uint8_t in_doubt; // BUSTER_WF_IN_* bits: 0 if their names, as far as they have been opened, tell them from any output
+    bool in_text_done;          // the source that is being loaded has no trigraph left (#6535)
+    bool in_stream;             // the source that was read last is a pipe or the like, whose text can't be read again (#6517)
+    int in_stream_fd;           // such an input, opened as a batch read ahead, for its turn
+    const char* in_stream_path; // which one, or NULL
     // Main tile pointer for zero-copy in-tile lazy reads (#6506). Written once at init; stays at tail.
     WfTile* main_tile;
     // Extra per-instruction .eh_frame events (#6568, M5 of #6180). Lazy-allocated at the tail so no hot field moves.
@@ -4563,7 +4587,7 @@ static inline uint8_t wf_ident_vis_get(const WfEngine* eng, uint32_t id)
     return (uint8_t)((wf_ident_link(eng, id) >> BUSTER_WF_LINK_LOG_VIS_SHIFT) & 3u);
 }
 
-// Appends an entry with bits, BUSTER_WF_LINK_LOG_WEAK or a visibility, and those that id has.
+// Appends an entry with bits, BUSTER_WF_LINK_LOG_WEAK, BUSTER_WF_LINK_LOG_KEEP or a visibility, and those that id has.
 BUSTER_WF_PRESERVE_COLD
 static void wf_note_ident_link(WfEngine* eng, uint32_t id, uint32_t bits)
 {
@@ -4577,7 +4601,7 @@ static void wf_note_ident_link(WfEngine* eng, uint32_t id, uint32_t bits)
     }
     else
     {
-        wf_fail_cold(eng, "too many names with a visibility or the weak attribute");
+        wf_fail_cold(eng, "too many names with a visibility or the weak or used attribute");
     }
 }
 
@@ -4727,6 +4751,17 @@ struct WfPlanDep
 #define BUSTER_WF_BC_DYN 5u
 #define BUSTER_WF_BC_PASTE 6u
 #define BUSTER_WF_BC_CALL_OBJ 7u
+// A paste's payload is the number of its operands, which come next, and that of the names behind them (at BUSTER_WF_BC_PASTE_HIDES):
+// the macros written out around the paste, which what it makes can't call again.
+#define BUSTER_WF_BC_PASTE_HIDES 8u
+// Of an operand: with it ends a paste that stands in an argument whose macros are replaced, so what that made may not name a macro.
+// Of the paste: one of its operands has this.
+#define BUSTER_WF_BC_PASTE_IN_ARG (1u << 27)
+// Of an operand behind others: such a paste begins with it, and is made before it joins what is in front of it.
+#define BUSTER_WF_BC_PASTE_OPENS (1u << 26)
+// Of a parameter as an operand, and of its paste: the plan ends if nothing replaces it (BUSTER_WF_PP_PARAM_EDGE).
+#define BUSTER_WF_BC_PASTE_FILLED (1u << 24)
+#define BUSTER_WF_BC_PASTE_OPERAND ((1u << 24) - 1u)
 
 static inline uint32_t wf_bc_make(uint32_t op, uint32_t payload)
 {

@@ -235,7 +235,7 @@ static inline uint8_t wf_kw_kind_for_id(uint32_t id)
     return result;
 }
 
-// `asm` is the GNU alternate spelling only in GNU modes; strict ISO C17 keeps it an ordinary identifier.
+// `asm` and `typeof` are GNU's alternate spellings only in GNU modes; strict ISO C17 keeps them ordinary identifiers.
 // The two IEEE binary128 spellings are reserved GCC/Clang type names, GNU's __complex__/__complex are alternate
 // spellings of `_Complex` in every mode, and GNU's __real__/__imag__ (or the short __real/__imag spellings) are
 // operator keywords in every mode; giving them a keyword token kind lets every type parser diagnose the former
@@ -274,6 +274,10 @@ static inline uint8_t wf_kw_kind_for_eng(const WfEngine* eng, uint32_t id)
             else if (dunder && ((len == 8u && memcmp(name, "__imag__", 8u) == 0) || (len == 6u && memcmp(name, "__imag", 6u) == 0)))
             {
                 result = WF_TOK_KW_IMAG;
+            }
+            else if (len == 6u && memcmp(name, "typeof", 6u) == 0 && !eng->pp_strict_ansi)
+            {
+                result = WF_TOK_KW_TYPEOF;
             }
         }
         else if (len == 17u || len == 18u)
@@ -5063,4 +5067,253 @@ static void wf_intern_tile(WfEngine* eng, uint32_t start_count)
             wf_compact_skipped_cold(tile, start_count);
         }
     }
+}
+
+// The library's functions that have a builtin's name, too: __builtin_NAME (#6555). A use of one declares it.
+typedef struct WfLibraryBuiltin WfLibraryBuiltin;
+struct WfLibraryBuiltin
+{
+    char name[16]; // zeros behind it
+    char type[16]; // the result, the parameters, `.` for more arguments and `!` for a function that doesn't return
+};
+_Static_assert(sizeof(WfLibraryBuiltin) == 32u, "a name is a vector that wf_library_builtin_find_cold compares");
+
+// v void, i int, l long, L long long, z size_t, f float, d double, D long double, p void*, P const void*, c char*, C const char*, I int*,
+// E double*. A FILE* and a va_list are p: nothing declares the first, and the second is an array that becomes a pointer.
+static const WfLibraryBuiltin wf_library_builtins[] __attribute__((aligned(64))) = {
+    { "printf", "iC." },
+    { "sprintf", "icC." },
+    { "snprintf", "iczC." },
+    { "vprintf", "iCp" },
+    { "vsprintf", "icCp" },
+    { "vsnprintf", "iczCp" },
+    { "fprintf", "ipC." },
+    { "vfprintf", "ipCp" },
+    { "scanf", "iC." },
+    { "sscanf", "iCC." },
+    { "puts", "iC" },
+    { "putchar", "ii" },
+    { "abort", "v!" },
+    { "exit", "vi!" },
+    { "malloc", "pz" },
+    { "calloc", "pzz" },
+    { "realloc", "ppz" },
+    { "free", "vp" },
+    { "memcpy", "ppPz" },
+    { "mempcpy", "ppPz" },
+    { "memmove", "ppPz" },
+    { "memset", "ppiz" },
+    { "memcmp", "iPPz" },
+    { "memchr", "pPiz" },
+    { "bcmp", "iPPz" },
+    { "bcopy", "vPpz" },
+    { "bzero", "vpz" },
+    { "strlen", "zC" },
+    { "strcmp", "iCC" },
+    { "strncmp", "iCCz" },
+    { "strcasecmp", "iCC" },
+    { "strncasecmp", "iCCz" },
+    { "strcpy", "ccC" },
+    { "strncpy", "ccCz" },
+    { "stpcpy", "ccC" },
+    { "stpncpy", "ccCz" },
+    { "strcat", "ccC" },
+    { "strncat", "ccCz" },
+    { "strchr", "cCi" },
+    { "strrchr", "cCi" },
+    { "index", "cCi" },
+    { "rindex", "cCi" },
+    { "strstr", "cCC" },
+    { "strpbrk", "cCC" },
+    { "strspn", "zCC" },
+    { "strcspn", "zCC" },
+    { "strdup", "cC" },
+    { "strndup", "cCz" },
+    { "abs", "ii" },
+    { "labs", "ll" },
+    { "llabs", "LL" },
+    { "fabsl", "DD" },
+    { "sqrt", "dd" },
+    { "sqrtf", "ff" },
+    { "sqrtl", "DD" },
+    { "cbrt", "dd" },
+    { "cbrtf", "ff" },
+    { "cbrtl", "DD" },
+    { "sin", "dd" },
+    { "sinf", "ff" },
+    { "sinl", "DD" },
+    { "cos", "dd" },
+    { "cosf", "ff" },
+    { "cosl", "DD" },
+    { "tan", "dd" },
+    { "tanf", "ff" },
+    { "tanl", "DD" },
+    { "asin", "dd" },
+    { "asinf", "ff" },
+    { "asinl", "DD" },
+    { "acos", "dd" },
+    { "acosf", "ff" },
+    { "acosl", "DD" },
+    { "atan", "dd" },
+    { "atanf", "ff" },
+    { "atanl", "DD" },
+    { "sinh", "dd" },
+    { "sinhf", "ff" },
+    { "sinhl", "DD" },
+    { "cosh", "dd" },
+    { "coshf", "ff" },
+    { "coshl", "DD" },
+    { "tanh", "dd" },
+    { "tanhf", "ff" },
+    { "tanhl", "DD" },
+    { "asinh", "dd" },
+    { "asinhf", "ff" },
+    { "asinhl", "DD" },
+    { "acosh", "dd" },
+    { "acoshf", "ff" },
+    { "acoshl", "DD" },
+    { "atanh", "dd" },
+    { "atanhf", "ff" },
+    { "atanhl", "DD" },
+    { "exp", "dd" },
+    { "expf", "ff" },
+    { "expl", "DD" },
+    { "exp2", "dd" },
+    { "exp2f", "ff" },
+    { "exp2l", "DD" },
+    { "expm1", "dd" },
+    { "expm1f", "ff" },
+    { "expm1l", "DD" },
+    { "log", "dd" },
+    { "logf", "ff" },
+    { "logl", "DD" },
+    { "log2", "dd" },
+    { "log2f", "ff" },
+    { "log2l", "DD" },
+    { "log10", "dd" },
+    { "log10f", "ff" },
+    { "log10l", "DD" },
+    { "log1p", "dd" },
+    { "log1pf", "ff" },
+    { "log1pl", "DD" },
+    { "logb", "dd" },
+    { "logbf", "ff" },
+    { "logbl", "DD" },
+    { "erf", "dd" },
+    { "erff", "ff" },
+    { "erfl", "DD" },
+    { "erfc", "dd" },
+    { "erfcf", "ff" },
+    { "erfcl", "DD" },
+    { "tgamma", "dd" },
+    { "tgammaf", "ff" },
+    { "tgammal", "DD" },
+    { "lgamma", "dd" },
+    { "lgammaf", "ff" },
+    { "lgammal", "DD" },
+    { "floorf", "ff" },
+    { "floorl", "DD" },
+    { "ceilf", "ff" },
+    { "ceill", "DD" },
+    { "trunc", "dd" },
+    { "truncf", "ff" },
+    { "truncl", "DD" },
+    { "round", "dd" },
+    { "roundf", "ff" },
+    { "roundl", "DD" },
+    { "rint", "dd" },
+    { "rintf", "ff" },
+    { "rintl", "DD" },
+    { "nearbyint", "dd" },
+    { "nearbyintf", "ff" },
+    { "nearbyintl", "DD" },
+    { "pow", "ddd" },
+    { "powf", "fff" },
+    { "powl", "DDD" },
+    { "atan2", "ddd" },
+    { "atan2f", "fff" },
+    { "atan2l", "DDD" },
+    { "fmin", "ddd" },
+    { "fminf", "fff" },
+    { "fminl", "DDD" },
+    { "fmax", "ddd" },
+    { "fmaxf", "fff" },
+    { "fmaxl", "DDD" },
+    { "fmod", "ddd" },
+    { "fmodf", "fff" },
+    { "fmodl", "DDD" },
+    { "remainder", "ddd" },
+    { "remainderf", "fff" },
+    { "remainderl", "DDD" },
+    { "copysign", "ddd" },
+    { "copysignf", "fff" },
+    { "copysignl", "DDD" },
+    { "hypot", "ddd" },
+    { "hypotf", "fff" },
+    { "hypotl", "DDD" },
+    { "fdim", "ddd" },
+    { "fdimf", "fff" },
+    { "fdiml", "DDD" },
+    { "nextafter", "ddd" },
+    { "nextafterf", "fff" },
+    { "nextafterl", "DDD" },
+    { "fma", "dddd" },
+    { "fmaf", "ffff" },
+    { "fmal", "DDDD" },
+    { "ldexp", "ddi" },
+    { "ldexpf", "ffi" },
+    { "ldexpl", "DDi" },
+    { "scalbn", "ddi" },
+    { "scalbnf", "ffi" },
+    { "scalbnl", "DDi" },
+    { "frexp", "ddI" },
+    { "frexpf", "ffI" },
+    { "frexpl", "DDI" },
+    { "modf", "ddE" },
+    { "ilogb", "id" },
+    { "ilogbf", "if" },
+    { "ilogbl", "iD" },
+    { "lrint", "ld" },
+    { "lrintf", "lf" },
+    { "lrintl", "lD" },
+    { "lround", "ld" },
+    { "lroundf", "lf" },
+    { "lroundl", "lD" },
+    { "llrint", "Ld" },
+    { "llrintf", "Lf" },
+    { "llrintl", "LD" },
+    { "llround", "Ld" },
+    { "llroundf", "Lf" },
+    { "llroundl", "LD" },
+};
+
+// The row of the library function that the LEN bytes at NAME name, or NULL.
+BUSTER_WF_PRESERVE_COLD
+static const WfLibraryBuiltin* wf_library_function_find_cold(const char* name, uint32_t len)
+{
+    const WfLibraryBuiltin* result = NULL;
+    if (len != 0u && len < sizeof(result->name))
+    {
+        const __m128i want = _mm_maskz_loadu_epi8((__mmask16)_bzhi_u32(~0u, len), name);
+        for (uint32_t i = 0u; i < sizeof(wf_library_builtins) / sizeof(wf_library_builtins[0]) && result == NULL; i += 1u)
+        {
+            const __m128i row = _mm_load_si128((const __m128i*)(const void*)wf_library_builtins[i].name);
+            result = _mm_movemask_epi8(_mm_cmpeq_epi8(row, want)) == 0xffff ? &wf_library_builtins[i] : NULL;
+        }
+    }
+    return result;
+}
+
+// The row of the library function that the LEN bytes at NAME name as a builtin, or NULL.
+BUSTER_WF_PRESERVE_COLD
+static const WfLibraryBuiltin* wf_library_builtin_find_cold(const char* name, uint32_t len)
+{
+    return len > 10u && memcmp(name, "__builtin_", 10u) == 0 ? wf_library_function_find_cold(name + 10u, len - 10u) : NULL;
+}
+
+// The same for identifier ID.
+static inline const WfLibraryBuiltin* wf_library_builtin_of(const WfEngine* eng, uint32_t id)
+{
+    const uint32_t len = id != 0u && id <= eng->ident_count ? (uint32_t)eng->ident_str_len[id] : 0u;
+    return len != 0u ? wf_library_builtin_find_cold((const char*)wf_ident_ptr(eng, id), len) : NULL;
 }

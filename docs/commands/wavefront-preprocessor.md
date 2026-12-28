@@ -318,6 +318,11 @@ a line number is missing or is none; before, each was skipped or read as somethi
   function-like `#define`. One load accepts a plain list by its masks, with the `)` looked for only before the
   logical line's end. Comments, splices, `...`, long lists and errors go to `wf_pp_params_check_cold`.
   It doesn't look for a name used twice.
+- **`#` and `##`** (#5921): `wf_pp_define_full_cold` looks for a `#` or a `%`, 64 bytes at a time. Only a body
+  with one goes to `wf_pp_hashes_check`: no `##` at either end, and a parameter behind each `#` of a function-like
+  macro. The text beside each settles that, also where it may stand in a literal or a comment: a `##` with text on both sides
+  that is no comment or splice is right, and so is a `#` in front of a parameter's name. The parameters are found by masks;
+  the others, and what is wrong, go to `wf_pp_hashes_check_cold`. The `values` suite's `replacement list` rows test both.
 - **Line numbers:** `#line` or a line marker without a decimal number (`#1x`, `#line X`) is refused.
 - **Tests:** the `values` suite's `directive name` refusal rows and `directive_name.c`.
 
@@ -377,6 +382,43 @@ white space (C17 5.1.1.2, 6.10p2). `T((mov r0, #1))` has none, and `int t = 2; #
   `macro arguments` rows and its calls that end beside the 16th, 32nd, 48th and 64th token (`wf_vl_call_edge`, both drivers), and
   `wf_pptok`'s spellings and its `live-operator`, `live-range` and `name` places.
 
+## Calls written out in a macro's plan (#6207)
+
+A macro's plan (`wf_pp_compile_tmpl_complex_cold`) has the calls in the macro's body written out: `#define F(x) G(x, 1)` becomes G's
+body with `x` in it. C replaces step by step instead. First the parameters are replaced and the pastes made, then the result is
+read again, and G's arguments have their own macros replaced before G's body is around them (C17 6.10.3.1p1, 6.10.3.4p1). The plan
+may only be used where both give the same tokens. Otherwise it isn't made, or it ends when it runs and the general expander takes
+the call. That one works step by step and is right in all of these cases.
+
+- **A pasted name in an argument**, `G(NAME_ ## x)`, is only known when the plan runs. `wf_flat_mark_arg_pastes` marks where such a paste
+  begins and ends (`BUSTER_WF_PP_PASTE_OPENS`, `_CLOSES`). `wf_pp_exec_paste_bc_cold` ends the plan if the marked part names a macro, and
+  goes on if it doesn't. A call costs more only if it needs to: in the eight corpora no call leaves its plan for this. In glibc's
+  `<math.h>` the marked part is the second operand of another paste (`__DECL_SIMD_ ## sin ## f`), so `wf_pp_paste_groups` makes it on its
+  own and then joins it to the front.
+- **An argument that the inner macro drops** leaves nothing to check when the plan runs. With a marked paste in it there is only a plan if
+  the same paste stands in another place of it, where it is checked (`wf_flat_has_dropped_cold`). The RAD Debugger's `DumpSubset` is one:
+  without its plan each of 22 calls took about 66,000 instructions more. A parameter in a variadic macro's arguments stays in
+  `exp_pmask`, since a comma in its replacement decides which argument is which.
+- **What replaces a parameter** may have a comma outside of parentheses (`wf_pp_toks_divide_args`). It may also have a parenthesis whose
+  partner is elsewhere (`1)(`), but only if the unit has a macro with such a body. `wf_pp_parens_split` sees that as each used macro's body
+  is read, and until then nothing else looks for it (`pp_has_split_parens`). A dropped replacement isn't looked at,
+  so its parentheses don't count and it takes no `__COUNTER__` ([#6634](https://github.com/buster14a/buster/issues/6634)).
+- **A name that becomes a call** only with the next tokens: behind an alias (`#define A G`, then `A(M)`), G has to get `M` as it is
+  written, so `wf_pp_flat_go_on_cold` keeps the pass from replacing it. Where a parameter, a paste or a macro may supply the `(`, there
+  is no plan, or it ends (`wf_pp_plan_may_open`). In an argument that is replaced, `wf_pp_expand_range_soa` asks this behind each macro
+  (`wf_pp_call_may_go_on`): `F(G(1) T)` is a call if G leaves a macro's name and T is `(1, 2)`.
+- **What is hidden:** the names of the macros written out around a paste follow its operands in the bytecode
+  (`BUSTER_WF_BC_PASTE_HIDES`), and stay hidden while the pasted name's macro is replaced. A plan with such names isn't taken over into
+  another macro's (`wf_pp_tmpl_hides_names`), since its tokens don't show them. A call's hide set is the one that its name and its `)`
+  share, as in the general expander. clang and gcc hide a macro for a shorter time
+  ([#6635](https://github.com/buster14a/buster/issues/6635)).
+- **An empty parameter** at the edge of a longer argument of `##` (`BUSTER_WF_PP_PARAM_EDGE`) ends the plan: the paste takes the token beside it.
+- **In a batch** later units take a plan's bytecode as it is, with the marks and the hidden names, whose numbers last as long as the
+  plans do. `pp_has_split_parens` stays set for as long, so it needs no place in the plan.
+- **Fixtures:** `values/pp_tmpl.c`, sections 19 to 21, the end of `values/macro_nest.c`, the batches of `preamble/paste`, which the
+  sanitizer gates run too, and the families of macros in `wf_cxx_check --generate` ([guide](cxx.md#checks)), which compares the tokens
+  with clang's.
+
 ## The form of a condition (#5916)
 
 A `#if` or `#elif` that is evaluated has to be an integer constant expression (C17 6.10.1p1), an operand that doesn't count
@@ -393,6 +435,8 @@ A `#if` or `#elif` that is evaluated has to be an integer constant expression (C
 - **`wf_pp_eval_if_cold`** takes the lines that the other refuses. `wf_pp_if_form_cold` checks the expanded tokens before the
   arithmetic: operands and operators in turn, closed parentheses, and a `:` for each `?` within the same ones. The comma operator is
   accepted, as gcc does.
+- **`__has_include` and `__has_include_next`** replace the macros of an operand that is neither a string nor starts with `<`, as an
+  `#include` does (#6208). What comes out has to be a header's name (the `values` suite's `header operand` rows).
 - **`defined`** needs a name, and a query its operand. Clang's and gcc's queries that this engine doesn't have
   (`wf_if_query_names`) are 0, since headers ask `defined(__has_c_attribute) && __has_c_attribute(x)` on one line. The name of any
   other macro that isn't defined can't be called, as under clang and gcc.
@@ -415,6 +459,9 @@ after expansion refuses it.
 - **Stray bytes** (#5450, and the control bytes but NUL, tab, LF, VT, FF and CR, #5914): always a `WF_TOK_STRAY`, which `wf_reject_stray_tile_cold` refuses after expansion and
   `wf_pp_reject_stray_tokens_cold` in a `#if`. The lexer doesn't ask whether it is inside a macro call: in `C(D)(@)`,
   with `C(x)` giving `x`, the call only exists after an expansion.
+  Its `#` is the byte itself: only a literal's `\` and `"` get a backslash (#5973), so `#` of `\n` is a newline. A lone `\` left at
+  the string's end is dropped, as in clang and gcc, and one in front of a string without a prefix is doubled, so that the
+  string's quote keeps its own.
 - **Numbers:** a malformed one is a `WF_TOK_PP_NUMBER` or a `WF_TOK_SPELL`, refused by the same readers (#5719).
 - **Numbers behind an exponent's sign** (#5913): `0x1e+1` is one pp-number, whatever its radix (C17 6.4.8). The lexer makes a
   token of each word, dot and sign, and the interner joins them. A number that ends in an e or a p with a sign behind it, and
@@ -424,11 +471,11 @@ after expansion refuses it.
   `values/pp_number.c` cuts these numbers at every tile target from 16 to 80 (`wf_lex_piece_joins` keeps them whole). A letter
   in front of a quote is no prefix where it belongs to a number, as in `1.L"a"` (`wf_num_covers_cold`).
 
-`wf_pptok` checks the rule as a matrix, 223 spellings in 45 places, so that a class of tokens or a kind of place is
+`wf_pptok` checks the rule as a matrix, 226 spellings in 45 places, so that a class of tokens or a kind of place is
 tested whole. Each cell is a unit of its own, and its answer is the refusal or the value of its `s`.
 
 - **Run:** `wf_gates --fixture pptok BUSTER_WF_CC [CLANG]`, by `wf_gates`' `self` gate. It takes about three
-  seconds on four CPUs: 10,035 compiles by `buster-cc` and none by clang or gcc, whose answers are in `expected.tsv`.
+  seconds on four CPUs: 10,170 compiles by `buster-cc` and none by clang or gcc, whose answers are in `expected.tsv`.
 - **`known.tsv`** lists the cells that are known to be wrong, by issue, with the driver's wrong answer. An unlisted
   wrong cell fails. So does a listed one that is right, since a fix removes its lines, and one that is wrong in another
   way. A crash, a hang, a refusal without a message or an object left behind fails even when listed.

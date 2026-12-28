@@ -72,7 +72,7 @@ struct WfVlUnit
 // directive_name.c has null directives, blanks and splices around macro names, the forms of a parameter list and names that
 // are no identifiers in skipped groups, beside the directive name refusal rows (#6340).
 // directive_text.c puts strings in #line, in #include through a macro and in spliced #if and #elif lines, whose text
-// is copied to a buffer before it is lexed (#6240).
+// is copied to a buffer before it is lexed (#6240), and macros in __has_include (#6208).
 // numeric_literals.c holds valid C17 constants beside #5719's malformed shapes and malformed pp-numbers kept only in
 // stringizing, skipped groups and unused macro bodies; its values match clang's, and the suite refuses the malformed
 // shapes with clang's ordinary numeric-literal diagnostic.
@@ -254,6 +254,9 @@ struct WfVlUnit
 // lies outside them, also in initializers longer than a tile, whose objects are the same at every tile target.
 // open_array_types.c declares types inside an initializer that is read twice; its object must be that of the same arrays
 // with sizes, which are read once, and both units' objects must be the same from a batch.
+// str_address.c takes the address of string literals, which is a pointer to their array (#6167).
+// block_extern.c declares objects in a block first and in the file after it (#6154).
+// stringize_escape.c has backslashes outside of literals in the operand of # (#5917).
 // for_extension_gnu.c, against gcc, has `__extension__` in front of the declaration that starts a `for`, which clang refuses.
 // open_array_gnu.c, compiled by wavefront and by gcc, has compound literals with a flexible array member, which gcc
 // accepts and clang refuses. Its block-scope static objects are wavefront's own extension, which neither accepts: their
@@ -406,6 +409,10 @@ struct WfVlUnit
 // kind of operand, static objects included, and `+`, `-`, unary `-`, scalar broadcasts and subscripts of __int128, long
 // double and __float128 lanes. extra/vector_incdec.c, compiled by wavefront and by gcc, checks `++` and `--` on vectors,
 // which clang refuses in C.
+// vector_init.c has lists whose first value is a vector, for a vector object, and vectors among the values of other lists.
+// union_cast.c covers GNU C's casts to a union (#6241): every kind of member, wherever such a cast can stand. array_literal.c
+// covers arrays in functions that a compound literal of their type initializes (#6192), which is GNU C too. What clang refuses
+// of both is refused below.
 // vector_mul.c covers ordinary integer GCC/clang vector multiplication (#5573): signed and unsigned byte, short,
 // int, long and long long lanes at 8, 16, 32 and 64 bytes, vector by vector, vector by scalar on both sides,
 // compound assignment and nested expressions.
@@ -480,6 +487,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "addr_const", false },
     { "agg_copy", true },
     { "anon_member", false },
+    { "array_literal", true },
     { "array_param", true },
     { "array_typedef_ptr", false },
     { "asm_atomics", true },
@@ -494,6 +502,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "auto_type", true },
     { "baseline_isa", true },
     { "bitfield_bounds", true },
+    { "block_extern", true },
     { "bitfield_neighbours", true },
     { "bitfield_cond", true },
     { "bitfield_promote", true },
@@ -502,6 +511,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "builtin_convert", true },
     { "overflow", true },
     { "builtin_types", true },
+    { "library_builtins", true },
     { "brace_depth", true },
     { "enum_scope", true },
     { "enum_type", true },
@@ -666,6 +676,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "stmt_expr_live", true },
     { "stmt_expr_return", true },
     { "stmt_expr_value", true },
+    { "str_address", true },
     { "str_char", false },
     { "str_int", false },
     { "str_lit", false },
@@ -675,6 +686,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "stream_depth", true },
     { "stream_self", true },
     { "string_value", true },
+    { "stringize_escape", true },
     { "switch_table", true },
     { "syscalls", true },
     { "t1l_pp", true },
@@ -686,6 +698,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "transparent_union", true },
     { "two_phase", true },
     { "type_quals", true },
+    { "union_cast", true },
     { "types", true },
     { "ucn", false },
     { "uint_fold", false },
@@ -695,6 +708,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "value_type", true },
     { "vector_arith", true },
     { "vector_cast", true },
+    { "vector_init", true },
     { "vector_div", true },
     { "vector_divmod", true },
     { "vector_mul", true },
@@ -1252,10 +1266,8 @@ static const WfVlRow wf_vl_builtins[] = {
     { "int f(int x) { return __builtin_choose_expr(1, x, 0); }", "'__builtin_choose_expr'", false },
     { "int f(int x) { int r; return __builtin_sadd_overflow(x, 1, &r); }", "'__builtin_sadd_overflow'", false },
     { "int f(long x) { return __builtin_clrsbl(x); }", "'__builtin_clrsbl'", false },
-    { "void f(char *d, const char *s) { __builtin_memcpy(d, s, 4); }", "'__builtin_memcpy'", false },
     { "int f(double x) { return __builtin_isfinite(x); }", "'__builtin_isfinite'", false },
-    { "int f(int x) { return __builtin_abs(x); }", "'__builtin_abs'", false },
-    { "int f(void) { return __builtin_printf(\"x\"); }", "'__builtin_printf'", false },
+    { "int f(const char* s) { return __builtin_strlenx(s); }", "'__builtin_strlenx'", false },
     { "int f(int x) { return __builtin_expect_with_probability(x, 1, 0.5); }", "'__builtin_expect_with_probability'", false },
     { "void f(void) { __builtin_ia32_pause(); }", "'__builtin_ia32_pause'", false },
     { "int f(int x) { return __builtin_not_a_real_builtin(x); }", "'__builtin_not_a_real_builtin'", false },
@@ -1325,6 +1337,16 @@ static const WfVlRow wf_vl_vector_cast[] = {
     { BUSTER_WF_VL_V2I "_Bool vc_bad(V2i v) { return (_Bool)v; }", BUSTER_WF_VL_VECTOR_CAST, false },
     { BUSTER_WF_VL_V2I "struct vc_s { long long a; };\nV2i vc_bad(struct vc_s s) { return (V2i)s; }", BUSTER_WF_VL_VECTOR_CAST, false },
     { BUSTER_WF_VL_V2I "typedef int V4i __attribute__((vector_size(16)));\nV2i vc_bad(V4i v) { return (V2i)v; }", BUSTER_WF_VL_VECTOR_CAST, false },
+    // In lists: a vector for a scalar, one of another size for a vector, and a struct for a scalar.
+    { BUSTER_WF_VL_V2I "int vc_bad(V2i v) { int a[2] = { v, 1 }; return a[0]; }", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V2I "int vc_bad(V2i v) { struct { int a, b; } s = { 1, { v } }; return s.b; }", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V2I "int vc_bad(V2i v) { int a = { v }; return a; }", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V2I "V2i vc_bad(V2i v) { return (V2i){ 1, v }; }", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V2I "V2i vc_bad(V2i v) { V2i a = { { v } }; return a; }", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V2I "typedef int V4i __attribute__((vector_size(16)));\nV2i vc_bad(V4i v) { return (V2i){ v }; }", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V2I "typedef int V4i __attribute__((vector_size(16)));\nint vc_bad(V4i v) { struct { V2i a; int b; } s = { v, 1 }; return s.b; }", BUSTER_WF_VL_VECTOR_CAST, false },
+    { "struct vc_s { int a, b; };\nint vc_bad(struct vc_s s) { int a[2] = { s, 1 }; return a[0]; }", "a struct or union value cannot be converted to a scalar type", false },
+    { "struct vc_s { int a, b; };\nint vc_bad(struct vc_s s) { struct { int x : 3; struct vc_s s; } t = { s, s }; return t.x; }", "a struct or union value cannot be converted to a scalar type", false },
     // Static objects: at file scope, in a function, an element, a member, one nested in others, a range and a literal.
     { BUSTER_WF_VL_V2I "V2i vc_bad = (V2i)5;", BUSTER_WF_VL_VECTOR_CAST, false },
     { BUSTER_WF_VL_V2I "V2i vc_bad = (V2i)1.5;", BUSTER_WF_VL_VECTOR_CAST, false },
@@ -1560,6 +1582,42 @@ static const WfVlRow wf_vl_string[] = {
     { "const char x[] = \"\\u00e9\\400\";", NULL, false },
     { "const char x[] = \"\\x100000000\";", NULL, false },
     { "const char* f(void) { return \"\\x1ff\"; }", NULL, false },
+};
+
+static const WfVlRow wf_vl_string_escape[] = {
+    { "const char x[] = \"\\x\";", NULL, false },
+    { "const int x[] = L\"\\x\";", NULL, false },
+    { "const char* f(void) { return \"\\x\"; }", NULL, false },
+    { "const void* f(void) { return L\"a\\xg\"; }", NULL, false },
+    { "const char* f(void) { return \"a\" \"\\u12\"; }", NULL, false },
+    { "const char x[] = \"\\u12\";", NULL, false },
+    { "const char x[] = u8\"\\U0010fff\";", NULL, false },
+    { "const char x[] = \"\\ud800\";", NULL, false },
+    { "const void* f(void) { return U\"\\udfff\"; }", NULL, false },
+    { "const char x[] = \"\\U00110000\";", NULL, false },
+    { "const char* f(void) { return \"\\u0041\"; }", NULL, false },
+    { "const char x[] = \"\\u009f\";", NULL, false },
+    { "char x[2] = \"ab\\u12\";", NULL, false },
+    { "int f(void) { return sizeof(\"\\x\"); }", NULL, false },
+    { "int f(void) { return sizeof(sizeof(\"\\x\")); }", NULL, false },
+    { "int g(const char*); int x = sizeof(g(\"\\u12\"));", NULL, false },
+    { "int f(void) { return _Generic(0, int: 1, default: \"\\x\"); }", NULL, false },
+    { "_Static_assert(1, \"\\u12\");", NULL, false },
+    { "struct s { int a; _Static_assert(1, \"\\x\"); };", NULL, false },
+    { "int f(void) { return 1 ? 2 : \"\\x\"[0]; }", NULL, false },
+    { "#define S(x) #x\nconst char x[] = S(\\u12);", NULL, false },
+    { "#define S(x) #x\nconst char* f(void) { return S(\\x); }", NULL, false },
+    { "#define A(x) x\nconst char x[] = A(\"\\x\");", NULL, false },
+    { "#line 3 \"\\x\"\nint x;", NULL, false },
+    { "const int x[] = L\"\xe9\";", "illegal character encoding", false },
+    // One that is only spelled or dropped is never decoded.
+    { "#define S(x) #x\nconst char x[] = S(\"\\x\");", NULL, true },
+    { "#define D(x) 1\nint x = D(\"\\u12\");", NULL, true },
+    { "#define B \"\\x\"\nint x;", NULL, true },
+    { "#if 0\nconst char* x = \"\\ud800\";\n#endif\nint x;", NULL, true },
+    { "#pragma foo \"\\x\"\nint x;", NULL, true },
+    { "const char x[] = \"\\u0024\\u0040\\u0060\\u00a0\\ud7ff\\ue000\\U0010ffff\";", NULL, true },
+    { "const char x[] = \"\\x\\\n41\\u00\\\ne9\";", NULL, true },
 };
 
 static const WfVlRow wf_vl_pragma[] = {
@@ -2322,6 +2380,128 @@ static const WfVlRow wf_vl_directive_end[] = {
     { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", NULL, false },
 };
 
+// '#' and '##' in a replacement list (#5921, C17 6.10.3.2p1, 6.10.3.3p1), in macros that nothing uses. wf_pp_hashes_check settles
+// what the text beside each shows, and wf_pp_hashes_check_cold the rest.
+static const WfVlRow wf_vl_replacement[] = {
+    { "#define B ## x", NULL, false },
+    { "#define B x ##", NULL, false },
+    { "#define B ##", NULL, false },
+    { "#define B ##\\\n", NULL, false },
+    { "#define B /* c */ ## x", NULL, false },
+    { "#define B x ## /* c */", NULL, false },
+    { "#define B x ## // c", NULL, false },
+    { "#define B ###", NULL, false },
+    { "#define B x #\\\n#", NULL, false },
+    { "#define B %:%: x", NULL, false },
+    { "#define B x %:%:", NULL, false },
+    { "#define B \"##\" ##", NULL, false },
+    { "#define B x \"\\\"\" ##", NULL, false },
+    { "#define F(x) x ##", NULL, false },
+    { "#define F(x) ## x", NULL, false },
+    { "#define F(x) x #", NULL, false },
+    { "#define F(x) #", NULL, false },
+    { "#define F(x) # y", NULL, false },
+    { "#define F(x) #1", NULL, false },
+    { "#define F(x) #\"x\"", NULL, false },
+    { "#define F(x) # /* x */ y", NULL, false },
+    { "#define F(x) %:y", NULL, false },
+    { "#define F(x) x %:", NULL, false },
+    { "#define F(x) #x #", NULL, false },
+    { "#define F(x) ##x", NULL, false },
+    { "#define F(xx) #x", NULL, false },
+    { "#define F(x) #xx", NULL, false },
+    { "#define F(ab, b) #a", NULL, false },
+    { "#define F(a, bcd) #bc", NULL, false },
+    { "#define F(a /* ) b */, c) #b", NULL, false },
+    { "#define F() #a", NULL, false },
+    { "#define F(...) #x", NULL, false },
+    { "#define F(a...) #__VA_ARGS__", NULL, false },
+    { "#define F(x) #__VA_ARGS__", NULL, false },
+    { "#define F(x) __LINE__ #y", NULL, false },
+    { "#define F(x) x // #y\n#define G(x) #y", NULL, false },
+    { "#define F(x) 1 % 2 #y", NULL, false },
+    { "#define F(x) aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa #y", NULL, false },
+    { "#define F(x) aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ##", NULL, false },
+    { "#define B aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ##", NULL, false },
+    { "#define B aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \"'\" \\\n ##", NULL, false },
+    { "#define F(x) x \\\n #\\\n y", NULL, false },
+    { "#define B # x\nint a;", NULL, true },
+    { "#define B x #\nint a;", NULL, true },
+    { "#define B #\nint a;", NULL, true },
+    { "#define B # ## #\nint a;", NULL, true },
+    { "#define B x ## y\nint a;", NULL, true },
+    { "#define B \"##\"\nint a;", NULL, true },
+    { "#define B '#'\nint a;", NULL, true },
+    { "#define B x // ##\nint a;", NULL, true },
+    { "#define B /* ## */ x\nint a;", NULL, true },
+    { "#define B x /* # */\nint a;", NULL, true },
+    { "#define F(x) #x\nint a;", NULL, true },
+    { "#define F(x) # x\nint a;", NULL, true },
+    { "#define F(x) # /* c */ x\nint a;", NULL, true },
+    { "#define F(x) #x \"#y\"\nint a;", NULL, true },
+    { "#define F(x) '#' #x\nint a;", NULL, true },
+    { "#define F(x) x ## x\nint a;", NULL, true },
+    { "#define F(x) x###x\nint a;", NULL, true },
+    { "#define F(x) %:x\nint a;", NULL, true },
+    { "#define F(x) %: x\nint a;", NULL, true },
+    { "#define F(x) x %:%: x\nint a;", NULL, true },
+    { "#define F(x) x % #x\nint a;", NULL, true },
+    { "#define F(x) 1#x\nint a;", NULL, true },
+    { "#define F(x) 0x1e+#x\nint a;", NULL, true },
+    { "#define F(x) .5e+#x\nint a;", NULL, true },
+    { "#define F(x) .#x\nint a;", NULL, true },
+    { "#define F(x) #x#x\nint a;", NULL, true },
+    { "#define F(ab, b) #b #ab\nint a;", NULL, true },
+    { "#define F(a /* ) */, b) #b\nint a;", NULL, true },
+    { "#define F(...) #__VA_ARGS__\nint a;", NULL, true },
+    { "#define F(x, ...) x, ## __VA_ARGS__\nint a;", NULL, true },
+    { "#define F(a...) #a\nint a;", NULL, true },
+    { "#define F(...) #__VA_OPT__(a)\nint a;", NULL, true },
+    { "#define F($x) #$x\nint a;", NULL, true },
+    { "#define F(\303\251) #\303\251\nint a;", NULL, true },
+    { "#define F(x) #\\\nx\nint a;", NULL, true },
+    { "#define F(x\\\ny) #xy\nint a;", NULL, true },
+    { "#define F(x) aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa #x\nint a;", NULL, true },
+    { "#define F(x) __LINE__ #x\nint a;", NULL, true },
+    { "#define F(x) it's #y\nint a;", NULL, true },
+    { "#define B it's ##\nint a;", NULL, true },
+};
+
+// The operand of __has_include or __has_include_next once its macros are replaced (#6208). directive_text.c has the answers.
+static const WfVlRow wf_vl_header_operand[] = {
+    { "#if __has_include(NUMBER)\n#endif", NULL, false },
+    { "#if __has_include(EMPTY)\n#endif", NULL, false },
+    { "#if __has_include(NAME)\n#endif", NULL, false },
+    { "#if __has_include(TWO)\n#endif", NULL, false },
+    { "#if __has_include(OPEN)\n#endif", NULL, false },
+    { "#if __has_include(MORE)\n#endif", NULL, false },
+    { "#if __has_include(ID(NUMBER))\n#endif", NULL, false },
+    { "#if __has_include(ID())\n#endif", NULL, false },
+    { "#if __has_include(GONE)\n#endif", NULL, false },
+    // A name that is still a macro's: a function-like one without its arguments, and ones that are their own replacement.
+    { "#if __has_include(ID)\n#endif", NULL, false },
+    { "#if __has_include(SELF)\n#endif", NULL, false },
+    { "#if __has_include(ID(SELF))\n#endif", NULL, false },
+    { "#if __has_include(LOOP)\n#endif", NULL, false },
+    { "#if __has_include_next(NUMBER)\n#endif", NULL, false },
+    { "#if __has_include_next(EMPTY)\n#endif", NULL, false },
+    { "#if __has_include_next(NAME)\n#endif", NULL, false },
+    { "#if __has_include_next(TWO)\n#endif", NULL, false },
+    { "#if __has_include_next(OPEN)\n#endif", NULL, false },
+    { "#if __has_include_next(MORE)\n#endif", NULL, false },
+    { "#if __has_include_next(ID(NUMBER))\n#endif", NULL, false },
+    { "#if __has_include_next(ID())\n#endif", NULL, false },
+    { "#if __has_include_next(GONE)\n#endif", NULL, false },
+    { "#if __has_include(PLAIN)\n#error found\n#endif\nint a;", NULL, true },
+    { "#if __has_include(ANGLED)\n#error found\n#endif\nint a;", NULL, true },
+    { "#if __has_include(ID(PLAIN))\n#error found\n#endif\nint a;", NULL, true },
+    { "#if __has_include(ID(<none.h>))\n#error found\n#endif\nint a;", NULL, true },
+    { "#if __has_include(SPELL(none.h))\n#error found\n#endif\nint a;", NULL, true },
+    { "#if 0\n#elif __has_include(NUMBER)\n#endif", NULL, false },
+    { "#if 0\n#if __has_include(NUMBER)\n#endif\n#endif\nint a;", NULL, true },
+    { "#if __has_c_attribute(NAME) || __has_c_attribute(nothing)\n#error found\n#endif\nint a;", NULL, true },
+};
+
 static const WfVlRow wf_vl_line_open[] = {
     { "#line 7 \"\\\\", NULL, false },
     { "#line 7 \"ab\nint x;\n", NULL, false },
@@ -2600,7 +2780,51 @@ static const WfVlRow wf_vl_old_designator[] = {
     { "int f(void) { struct S s = { .a = 1 }; return s.a; } struct S s = { .a = 1 };", NULL, true },
 };
 
+// Casts to a union without a member of the operand's type (#6241).
+#define BUSTER_WF_VL_UNION "union uc_u { int a; float f; const int* p; long l; };\n"
+static const WfVlRow wf_vl_union_cast[] = {
+    { BUSTER_WF_VL_UNION "union uc_u uc_bad(double x) { return (union uc_u)x; }", NULL, false },
+    { BUSTER_WF_VL_UNION "union uc_u uc_bad(char x) { return (union uc_u)x; }", NULL, false },
+    { BUSTER_WF_VL_UNION "union uc_u uc_bad(unsigned x) { return (union uc_u)x; }", NULL, false },
+    { BUSTER_WF_VL_UNION "union uc_u uc_bad(long long x) { return (union uc_u)x; }", NULL, false },
+    { BUSTER_WF_VL_UNION "union uc_u uc_bad(int* x) { return (union uc_u)x; }", NULL, false },
+    { BUSTER_WF_VL_UNION "int uc_bad(void) { return ((union uc_u)'a' , (union uc_u)0u).a; }", NULL, false },
+    { BUSTER_WF_VL_UNION "enum uc_e { E0, E1 };\nint uc_bad(enum uc_e x) { return ((union uc_u)x).a; }", NULL, false },
+    { BUSTER_WF_VL_UNION "void uc_v(void);\nint uc_bad(void) { return ((union uc_u)uc_v()).a; }", NULL, false },
+    { BUSTER_WF_VL_UNION "union uc_t { int a; };\nint uc_bad(union uc_t x) { return ((union uc_u)x).a; }", NULL, false },
+    { BUSTER_WF_VL_UNION "struct uc_s { int a; };\nvoid uc_bad(struct uc_s x) { union uc_u u = { 0 }; u = (union uc_u)x; (void)u; }", NULL, false },
+    { "union uc_u { int : 4; float g; };\nfloat uc_bad(void) { return ((union uc_u)0).g; }", NULL, false },
+    { "union uc_u;\nvoid uc_bad(int x) { (union uc_u)x; }", "a cast to an incomplete type", false },
+    // Where nothing evaluates the cast (the review of #6632).
+    { BUSTER_WF_VL_UNION "int uc_bad(void) { return sizeof((union uc_u)1.0); }", NULL, false },
+    { BUSTER_WF_VL_UNION "int uc_bad(double x) { return _Generic((union uc_u)x, union uc_u: 1, default: 2); }", NULL, false },
+    { BUSTER_WF_VL_UNION "int uc_bad(void) { __typeof__((union uc_u)1.0) u = { 3 }; return u.a; }", NULL, false },
+    { BUSTER_WF_VL_UNION "int uc_bad(double x) { return sizeof(((union uc_u)x).a); }", NULL, false },
+    { BUSTER_WF_VL_UNION "_Static_assert(sizeof((union uc_u)1.0) == 8, \"\");", NULL, false },
+    { BUSTER_WF_VL_UNION "union uc_t { int a; };\nint uc_bad(union uc_t x) { return sizeof((union uc_u)x); }", NULL, false },
+    { BUSTER_WF_VL_UNION "_Static_assert(sizeof((union uc_u)1) == 8 && _Generic((union uc_u)(union uc_u)1.0f, union uc_u: 1, default: 0), \"\");", NULL, true },
+    { BUSTER_WF_VL_UNION "int uc_ok(int x, float f) { return ((union uc_u)x).a + (((union uc_u)f).f > 1.0f); }", NULL, true },
+};
+
+// Expressions that have no value for an array in a function (#6192). The literal's type must be the array's.
+static const WfVlRow wf_vl_array_literal[] = {
+    { "int al_bad(void) { int x[2] = (int[]){ 1, 2, 3 }; return x[0]; }", NULL, false },
+    { "int al_bad(void) { int x[2] = (long[]){ 1, 2 }; return x[0]; }", NULL, false },
+    { "int al_bad(void) { int x[2] = (unsigned[]){ 1, 2 }; return x[0]; }", NULL, false },
+    { "int al_bad(void) { int x[2] = (int[]){ 1, 2 } + 1; return x[0]; }", NULL, false },
+    { "int al_bad(void) { int x[2] = (int){ 1 }; return x[0]; }", NULL, false },
+    { "int al_bad(void) { int y[2] = { 1, 2 }; int x[2] = y; return x[0]; }", NULL, false },
+    { "int al_bad(void) { int y[2] = { 1, 2 }; int x[] = y; return x[0]; }", NULL, false },
+    { "struct al_s { int a[2]; };\nint al_bad(struct al_s s) { int x[2] = s.a; return x[0]; }", NULL, false },
+    { "int al_bad(void) { int x[2] = 5; return x[0]; }", NULL, false },
+    { "int al_bad(void) { char s[] = __func__; return s[0]; }", NULL, false },
+    { "int al_ok(int n) { int x[] = ((int[]){ n, 2 }); return x[0]; }", NULL, true },
+};
+
 static const WfVlGroup wf_vl_groups[] = {
+    { "union_cast", BUSTER_WF_VL_ROWS(wf_vl_union_cast), .clang = WF_VL_CLANG_AGREES, .pattern = "a cast to a union that has no member of the operand's type|incomplete" },
+    { "array_literal", BUSTER_WF_VL_ROWS(wf_vl_array_literal), .clang = WF_VL_CLANG_AGREES,
+      .pattern = "an array needs an initializer list, a string literal or a compound literal of its own type" },
     // A string literal, in parentheses (#5892) or bare (#5977), that doesn't fit the array's element type: outside braces,
     // and in braces where its address doesn't fit the element.
     { "paren_str", BUSTER_WF_VL_ROWS(wf_vl_paren_str), .pattern = "array initialized from a string literal of another element type" },
@@ -2632,6 +2856,8 @@ static const WfVlGroup wf_vl_groups[] = {
     { "generic_const, too deep", BUSTER_WF_VL_ROWS(wf_vl_generic_deep), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "generic selections in a constant expression nested too deeply",
       .prefix = "int x;\n#define G(v) _Generic(x, int: v, default: 0)\n#define G4(v) G(G(G(G(v))))\n#define G17(v) G(G4(G4(G4(G4(v)))))\n" },
     { "string literal", BUSTER_WF_VL_ROWS(wf_vl_string), .clang = WF_VL_CLANG_UNASKED, .pattern = "string literal" },
+    // Malformed escapes in string literals that survive macro expansion (#5917), read or not, beside ones that don't survive.
+    { "string escape", BUSTER_WF_VL_ROWS(wf_vl_string_escape), .pattern = "hex digits|universal character name|invalid universal character|character encoding" },
     // _Pragma operands the engine refuses (#5303).
     { "_Pragma", BUSTER_WF_VL_ROWS(wf_vl_pragma), .clang = WF_VL_CLANG_UNASKED, .pattern = "_Pragma" },
     // Address expressions no relocation can hold (#5577).
@@ -2661,12 +2887,16 @@ static const WfVlGroup wf_vl_groups[] = {
       .pattern = "invalid preprocessing directive|macro name (missing|must be an identifier)|macro parameter list|#line directive requires" },
     { "directive name at the file's end", BUSTER_WF_VL_ROWS(wf_vl_directive_end),
       .pattern = "invalid preprocessing directive|macro name (missing|must be an identifier)|macro parameter list", .suffix = "" },
+    { "replacement list", BUSTER_WF_VL_ROWS(wf_vl_replacement),
+      .pattern = "'##' cannot appear at (start|end) of macro expansion|not followed by a macro parameter" },
+    { "header operand", BUSTER_WF_VL_ROWS(wf_vl_header_operand), .pattern = "expected \"FILENAME\" or <FILENAME>",
+      .prefix = "#define NUMBER 3\n#define EMPTY\n#define NAME x\n#define TWO \"a\" \"b\"\n#define OPEN <a.h\n#define MORE <a.h> x\n#define PLAIN \"none.h\"\n#define ANGLED <none.h>\n#define ID(x) x\n#define SPELL(x) #x\n#define GONE \"a\"\n#undef GONE\n#define SELF SELF\n#define LOOP BACK\n#define BACK LOOP\n" },
     // A #line filename that does not close on its line (at the end of the file, before a newline, after an escaped backslash):
     // it was scanned to the source arena's capacity, and a batch or the fuzzer's reused engine then decoded it over its own
     // source (#5761's merge-queue fuzz campaign).
     { "line_open", BUSTER_WF_VL_ROWS(wf_vl_line_open), .pattern = "invalid filename for #line directive", .suffix = "", .limit = 10u },
     { "condition", BUSTER_WF_VL_ROWS(wf_vl_condition),
-      .pattern = "in (a )?preprocessor (sub)?expression|expected value in expression|function-like macro|missing '\\)' after 'defined'",
+      .pattern = "in (a )?preprocessor (sub)?expression|expected value in expression|function-like macro|missing '\\)' after 'defined'|expected \"FILENAME\"",
       .prefix = "#define STR \"a\"\n#define FLT 1.0\n#define EMPTY\n#define TWO 1 2\n#define PLUS +\n#define OPEN (\n#define f(x) x\n#define X 1\n#define CAT(a, b) a##b\n" },
     { "macro arguments", BUSTER_WF_VL_ROWS(wf_vl_macro_arguments), .pattern = "arguments provided to function-like macro invocation",
       .prefix = "#define ZERO() 1\n#define ONE(x) x\n#define TWO(x, y) x y\n#define ANY(x, ...) x\n#define LAST(x, y, ...) x\n#define FEW(...) 1\n#define UNUSED(x) 1\n#define UNUSED_TWO(x, y) 1\n#define EMPTY(x)\n#define EMPTY_ZERO()\n#define EMPTY_TWO(x, y)\n#define EMPTY_LAST(x, y, ...)\n#define PASTE(x, y) x##y\n#define SPELL(x) #x\n#define APPLY(m) m\n#define NOTHING\n#define PAIR 1, 2\n" },
@@ -2830,14 +3060,38 @@ static void wf_vl_tile(WfFx* fx, const char* name, const char* src, const char* 
     }
 }
 
+// The units' objects at the tile target are those of the default one. One process compiles them all: each target in a process of its
+// own for each unit was 12,000 processes. A batch ends at the first unit that it refuses, whose name is in its message.
 static void wf_vl_unit_tiles(WfFx* fx, uint32_t target)
 {
-    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(wf_vl_units); i += 1u)
+    char number[16], what[256], manifest[BUSTER_WF_FX_PATH];
+    wf_fx_out(fx, manifest, "tiles.txt");
+    snprintf(number, sizeof(number), "%u", target);
+    snprintf(what, sizeof(what), "the units at tile target %u, in one batch", target);
+    FILE* const file = fopen(manifest, "wb");
+    bool written = file != NULL && fputs("#buster-wf-manifest-v1\n", file) >= 0;
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(wf_vl_units) && written; i += 1u)
     {
         const char* const name = wf_vl_units[i].name;
         if (wf_vl_units[i].tiled)
         {
-            wf_vl_tile(fx, name, wf_vl_unit_source(fx, name), NULL, target, BUSTER_WF_VL_SHARED("%s-wf.o", name));
+            written = fprintf(file, "job %s\nsrc %s\nobj %s\ndep \ntarget \n", name, wf_vl_unit_source(fx, name), wf_dr_at(fx, "tile-%s.o", name)) > 0;
+        }
+    }
+    written = file != NULL && fclose(file) == 0 && written;
+    if (wf_fx_need(fx, written ? 0 : 1, manifest) &&
+        wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "--tile-target", number, "-c", "-w", "--manifest", manifest), what))
+    {
+        for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(wf_vl_units); i += 1u)
+        {
+            const char* const name = wf_vl_units[i].name;
+            if (wf_vl_units[i].tiled)
+            {
+                const char* const object = wf_dr_at(fx, "tile-%s.o", name);
+                snprintf(what, sizeof(what), "%s: tile target %u", name, target);
+                wf_vl_same_object(fx, what, BUSTER_WF_VL_SHARED("%s-wf.o", name), object);
+                (void)unlink(object);
+            }
         }
     }
 }

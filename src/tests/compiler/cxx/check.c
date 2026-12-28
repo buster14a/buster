@@ -1359,6 +1359,121 @@ static void check_random_call(CheckRandom* r, CheckText* t, CheckSpot spot, bool
     check_printf(t, ")");
 }
 
+// Writes what a macro of a family (check_random_family) has in its body or gets as an argument, or both: a pasted name, a call of
+// one of the family's `calls` first macros G, or a call or a name that a later one may call. s and x are parameters.
+static void check_random_item(CheckRandom* r, CheckText* t, uint32_t family, uint32_t calls, bool body, uint32_t depth)
+{
+    static const char* const plain[] = { "", "5", "a", "( 3 , 4 )", "- 1", "x1 y1" };
+    const char* const end = body ? "s" : &"a\0b\0c\0d"[2u * check_random(r, 4u)];
+    const char* const paste = body ? " ## " : "";
+    const uint32_t kind = check_random(r, depth < 3u ? 16u : 8u);
+    if (kind < 3u)
+    {
+        check_printf(t, "%s", body ? "x" : plain[check_random(r, BUSTER_CHECK_COUNT(plain))]);
+    }
+    else if (kind < 5u)
+    {
+        check_printf(t, "T%u_%s%s", family, paste, end);
+    }
+    else if (kind < 6u)
+    {
+        check_printf(t, "%s", plain[check_random(r, BUSTER_CHECK_COUNT(plain))]);
+    }
+    else if (kind < 7u)
+    {
+        check_printf(t, "%s", body ? "# x" : "\"s\"");
+    }
+    else if (kind < 8u)
+    {
+        check_printf(t, "%s%u", check_random(r, 2u) == 0u ? "P" : "A", family);
+    }
+    else if (kind < 10u && body)
+    {
+        // Pastes in pastes, whose results are always valid: a V is a name or nothing.
+        static const char* const chains[] = { "J%u(V%u_ ## s, _1)", "J%u(W, V%u_ ## s)", "J%u(W, J%u(V0, _ ## s))", "E%u(, s)" };
+        const uint32_t chain = check_random(r, BUSTER_CHECK_COUNT(chains));
+        check_printf(t, chains[chain], family, family);
+    }
+    else
+    {
+        // P(p, ...) is `p`, Q(p, ...) its other arguments, and A stands for Q. C(p) leaves R, which takes two. G takes a suffix first.
+        const uint32_t callee = check_random(r, 3u + calls);
+        if (callee < 3u)
+        {
+            check_printf(t, "%c%u(", "PQA"[callee], family);
+        }
+        else
+        {
+            check_printf(t, "G%u_%u(%s, ", family, callee - 3u, end);
+        }
+        for (uint32_t n = check_random(r, 2u); n < 2u; n += 1u)
+        {
+            check_random_item(r, t, family, calls, body, depth + 1u);
+            if (check_random(r, 4u) == 0u)
+            {
+                // A call leaves a macro's name, and the parenthesis for it may come from the next macro.
+                check_printf(t, " C%u(1) T%u_%c", family, family, "abcd"[check_random(r, 4u)]);
+            }
+            check_printf(t, "%s", n == 0u ? ", " : "");
+        }
+        check_printf(t, ")");
+    }
+}
+
+// Writes a family of macros that hand each other pasted names and calls, some uses, and definitions between them. What a plan
+// of the engine writes out has to be what clang gets by replacing step by step (#6207). Every macro here takes any number of
+// arguments, so that a comma in a replacement is no error. No parenthesis lacks its partner (#6634) and no macro reaches itself
+// (#6635): there the engine is known to differ.
+static void check_random_family(CheckRandom* r, CheckText* t, uint32_t family)
+{
+    static const char* const targets[] = { ",", "( 1 , 2 )", "", "7", "1 , 2", "P%u", "Q%u", "A%u", "x1 y1", "P%u ( 8 , 9 )" };
+    static const char* const names[] = { "a", "b", "V%u_c", "" };
+    check_printf(t, "#define P%u(p, ...) p\n#define Q%u(p, ...) < __VA_ARGS__ >\n#define A%u Q%u\n", family, family, family, family);
+    check_printf(t, "#define R%u(p, q) [ q p ]\n#define C%u(p) R%u\n", family, family, family);
+    check_printf(t, "#define JJ%u(a, b, ...) a ## b\n#define J%u(a, b, ...) JJ%u(a, b)\n", family, family, family);
+    check_printf(t, "#define E%u(e, s) J%u(W, e V%u_ ## s)\n", family, family, family);
+    const uint32_t macros = 1u + check_random(r, 3u);
+    for (uint32_t i = 0u; i < macros; i += 1u)
+    {
+        check_printf(t, "#define G%u_%u(s, x, ...)", family, i);
+        for (uint32_t n = 1u + check_random(r, 3u); n != 0u; n -= 1u)
+        {
+            check_printf(t, " ");
+            check_random_item(r, t, family, i, true, 0u);
+        }
+        check_printf(t, "\n");
+    }
+    // Often the inner macros are used first, so that the outer ones' plans take over the plans that are there.
+    const uint32_t first = check_random(r, 2u) == 0u ? macros : 0u;
+    for (uint32_t i = 0u; i < first; i += 1u)
+    {
+        check_printf(t, "G%u_%u(%c, ", family, i, "abcd"[check_random(r, 4u)]);
+        check_random_item(r, t, family, macros, false, 1u);
+        check_printf(t, ") ;\n");
+    }
+    for (uint32_t line = 4u + check_random(r, 12u); line != 0u; line -= 1u)
+    {
+        const char suffix = "abcd"[check_random(r, 4u)];
+        if (check_random(r, 2u) == 0u)
+        {
+            const bool name = check_random(r, 3u) == 0u;
+            check_printf(t, "#undef %c%u_%c\n", name ? 'V' : 'T', family, suffix);
+            if (check_random(r, 4u) != 0u)
+            {
+                check_printf(t, "#define %c%u_%c ", name ? 'V' : 'T', family, suffix);
+                check_printf(t, name ? names[suffix == 'c' ? 0u : check_random(r, BUSTER_CHECK_COUNT(names))] : targets[check_random(r, BUSTER_CHECK_COUNT(targets))], family);
+                check_printf(t, "\n");
+            }
+        }
+        else
+        {
+            check_printf(t, "G%u_%u(%c, ", family, check_random(r, macros), suffix);
+            check_random_item(r, t, family, macros, false, 1u);
+            check_printf(t, ") ;\n");
+        }
+    }
+}
+
 static CheckResult check_random_unit(const CheckContext* context, uint32_t item, FILE* report)
 {
     CheckRandom r = { .state = context->seed + (uint64_t)item * UINT64_C(0x9e3779b97f4a7c15) };
@@ -1404,6 +1519,10 @@ static CheckResult check_random_unit(const CheckContext* context, uint32_t item,
         {
             check_printf(&plain, "__LINE__\n");
         }
+    }
+    for (uint32_t family = 0u; family < 6u; family += 1u)
+    {
+        check_random_family(&r, &plain, family);
     }
     // Splices, but none beside a digit separator (compiler/cxx/text.c), and none that a #define's body has inside an
     // operator, where the tape can't tell that its parts touch. C has two more places wrong: in front of a #define's
