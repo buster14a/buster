@@ -189,6 +189,8 @@ compiler/preamble
   proves   A unit gives the same object with the preamble pool, in any order and alone
   owner    runner
   today    wf_gates --fixture preamble
+  today    wf_gates san: the preamble pool under ASan+UBSan
+  today    wf_gates msan: the preamble pool under MSan
 
 compiler/values
   proves   Expressions, calls, layouts and initializers have clang's values
@@ -301,7 +303,7 @@ compiler/sqlite
   today    wf_gates sqlite
 
 compiler/lua
-  proves   Lua compiles, links in three orders, and its scripts give clang's results
+  proves   Lua compiles, links by either linker and in three orders, and its scripts give clang's results
   owner    runner
   needs    x86-64
   today    wf_gates lua
