@@ -28,9 +28,93 @@ enum WfTbUnit
     WF_TB_LINES,      // N places in one function, and N functions, for each way to ask for the line (#6105)
     WF_TB_USED,       // N `used` functions that are held back, and others that would need a function from elsewhere (#6580)
     WF_TB_MOVED,      // objects that get a value only in a later declaration, the first one of N elements (#6587)
+    WF_TB_PLACES,     // 60 objects, each declared once or twice in an order that N decides (#6587)
     WF_TB_HEADER,     // a header of 6,000 functions with long names
     WF_TB_INCLUDES,   // and the unit that includes it
 };
+
+#define BUSTER_WF_TB_OBJECTS 60u
+
+static uint32_t wf_tb_random(uint64_t* state, uint32_t below)
+{
+    *state = *state * UINT64_C(6364136223846793005) + UINT64_C(1442695040888963407);
+    return (uint32_t)(*state >> 33) % below;
+}
+
+// Objects of any size, none included, and alignment, in .data, .bss, .tdata and .tbss. Many move in a second declaration, and some have an
+// alias. The program adds up what they hold and whether each is aligned, then writes all of each and adds it up again, which shows an overlap.
+static void wf_tb_write_places(FILE* file, uint32_t seed)
+{
+    static const uint32_t sizes[10] = { 0u, 1u, 2u, 3u, 5u, 16u, 17u, 40u, 100u, 1000u };
+    static const uint32_t aligns[8] = { 0u, 0u, 0u, 0u, 32u, 64u, 256u, 4096u };
+    struct
+    {
+        uint32_t size;
+        uint32_t align;
+        uint32_t left; // declarations
+        bool valued;   // the last one gives a value
+        bool alias;
+        bool own; // thread-local
+        const char* storage;
+    } o[BUSTER_WF_TB_OBJECTS];
+    uint64_t state = seed;
+    uint32_t left = 0u;
+    for (uint32_t i = 0u; i < BUSTER_WF_TB_OBJECTS; i += 1u)
+    {
+        const bool local = wf_tb_random(&state, 3u) == 0u;
+        o[i].size = sizes[wf_tb_random(&state, 10u)];
+        o[i].align = aligns[wf_tb_random(&state, 8u)];
+        o[i].own = wf_tb_random(&state, 3u) == 0u;
+        o[i].valued = o[i].size != 0u && wf_tb_random(&state, 2u) == 0u;
+        o[i].left = 1u + (wf_tb_random(&state, 4u) != 0u ? 1u : 0u);
+        o[i].alias = !local && !o[i].own && wf_tb_random(&state, 4u) == 0u;
+        o[i].storage = local ? (o[i].own ? "static _Thread_local " : "static ") : o[i].own ? "_Thread_local " : "";
+        left += o[i].left;
+    }
+    fprintf(file, "int printf(const char* format, ...);\nvoid* memset(void* to, int value, unsigned long size);\n");
+    while (left != 0u)
+    {
+        const uint32_t i = wf_tb_random(&state, BUSTER_WF_TB_OBJECTS);
+        if (o[i].left != 0u)
+        {
+            o[i].left -= 1u;
+            left -= 1u;
+            fprintf(file, "%s", o[i].storage);
+            if (o[i].align != 0u)
+            {
+                fprintf(file, "__attribute__((aligned(%u))) ", o[i].align);
+            }
+            fprintf(file, "char v%u[%u]", i, o[i].size);
+            if (o[i].left == 0u && o[i].valued)
+            {
+                fprintf(file, " = { %u }", wf_tb_random(&state, 3u));
+            }
+            fprintf(file, ";\n");
+            if (!o[i].own && wf_tb_random(&state, 4u) == 0u)
+            {
+                fprintf(file, "char* const at%u_%u = v%u;\n", i, o[i].left, i);
+            }
+            if (o[i].left == 0u && o[i].alias)
+            {
+                fprintf(file, "extern char a%u[%u] __attribute__((alias(\"v%u\")));\n", i, o[i].size, i);
+            }
+        }
+    }
+    fprintf(file, "int main(void)\n{\n    unsigned long h = 0;\n");
+    for (uint32_t i = 0u; i < BUSTER_WF_TB_OBJECTS; i += 1u)
+    {
+        fprintf(file, "    for (int i = 0; i < %u; i += 1) h = h * 31 + v%u[i];\n    h = h * 31 + ((unsigned long)v%u & %u);\n", o[i].size, i, i, o[i].align != 0u ? o[i].align - 1u : 0u);
+    }
+    for (uint32_t i = 0u; i < BUSTER_WF_TB_OBJECTS; i += 1u)
+    {
+        fprintf(file, "    memset(v%u, %u, sizeof(v%u));\n", i, i + 1u, i);
+    }
+    for (uint32_t i = 0u; i < BUSTER_WF_TB_OBJECTS; i += 1u)
+    {
+        fprintf(file, "    for (int i = 0; i < %u; i += 1) h = h * 31 + %c%u[i];\n", o[i].size, o[i].alias ? 'a' : 'v', i);
+    }
+    fprintf(file, "    printf(\"%%lu\\n\", h);\n    return 0;\n}\n");
+}
 
 static bool wf_tb_write(const char* path, WfTbUnit unit, uint32_t n)
 {
@@ -160,6 +244,10 @@ static bool wf_tb_write(const char* path, WfTbUnit unit, uint32_t n)
                       "    for (int i = 0; i < %u; i += 1)\n    {\n        s = s * 31u + (unsigned)moved[i];\n    }\n    for (int i = 0; i < 99; i += 1)\n    {\n        s = s * 31u + (unsigned)later[i];\n    }\n"
                       "    printf(\"%%u %%d %%d %%d %%d %%d %%d %%d\\n\", s, first, last, count(), own[0], own_between, own_zero[9], own_aligned);\n"
                       "    return (int)(((unsigned long)&aligned & 63u) | ((unsigned long)&own_aligned & 31u));\n}\n", n);
+    }
+    else if (ok && unit == WF_TB_PLACES)
+    {
+        wf_tb_write_places(file, n);
     }
     else if (ok && unit == WF_TB_HEADER)
     {
@@ -340,6 +428,8 @@ static void wf_tb_no_memory(WfFx* fx, const char* src, uint32_t functions)
 // How many units have about as many addresses or strings as there is room for, and the least of the strings.
 #define BUSTER_WF_TB_AROUND 32u
 #define BUSTER_WF_TB_STRINGS_FROM 616u
+// And how many have objects at random places.
+#define BUSTER_WF_TB_PLACES 40u
 
 // The items, the slowest first.
 static void wf_tb_item(WfFx* fx, uint32_t item)
@@ -378,7 +468,18 @@ static void wf_tb_item(WfFx* fx, uint32_t item)
     const uint32_t n = item < kinds ? units[i].n : strings ? BUSTER_WF_TB_STRINGS_FROM + item - kinds - BUSTER_WF_TB_AROUND : 1012u + item - kinds;
     wf_fx_out(fx, src, "%s_%u.c", units[i].name, item);
     wf_fx_out(fx, obj, "%s_%u.o", units[i].name, item);
-    if (!wf_tb_write(src, units[i].unit, n))
+    if (item >= kinds + 2u * BUSTER_WF_TB_AROUND)
+    {
+        const uint32_t seed = item - kinds - 2u * BUSTER_WF_TB_AROUND + 1u;
+        char name[64];
+        snprintf(name, sizeof(name), "places_%u", seed);
+        wf_fx_out(fx, src, "%s.c", name);
+        if (wf_fx_need(fx, wf_tb_write(src, WF_TB_PLACES, seed) ? 0 : 1, "writing objects"))
+        {
+            wf_tb_program(fx, name, src, true);
+        }
+    }
+    else if (!wf_tb_write(src, units[i].unit, n))
     {
         wf_fx_fail(fx, "writing %s", src);
     }
@@ -424,7 +525,7 @@ static void wf_tb_item(WfFx* fx, uint32_t item)
     }
 }
 
-#define BUSTER_WF_TB_ITEMS (18u + 2u * BUSTER_WF_TB_AROUND)
+#define BUSTER_WF_TB_ITEMS (18u + 2u * BUSTER_WF_TB_AROUND + BUSTER_WF_TB_PLACES)
 
 static void wf_tb_work(WfFx* fx, const void* data, uint32_t worker, uint32_t workers)
 {

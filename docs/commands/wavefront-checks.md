@@ -292,7 +292,8 @@ after a failed step, so that one run reports every failure. A one-line unit is a
   in a header that a batch restores.
 - **Moved objects** ([#6587](https://github.com/buster14a/buster/issues/6587)): objects that get their value or their size in a later declaration
   leave no room behind in `.bss` or `.tbss`. `wf_close_bss_gaps_cold` moves the others down before the optimizer's code refers to
-  constants by their place.
+  constants by their place. Forty more units have 60 objects each, of any size and alignment, with aliases, whose declarations
+  stand in an order that the unit's number decides.
 
 ### Errors, names and references from both drivers (#6089)
 
