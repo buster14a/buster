@@ -464,7 +464,7 @@ struct WfVlUnit
 // inline_linkage_a/b/c/d.c and inline_linkage.h are ordinary C99 multi-TU fixtures (#5605): a pure `inline` definition
 // has no external definition and calls the external one, while `extern inline` and plain file-scope declarations make
 // the definition external. They check bindings against clang, both ordinary and `--wf-opt -O2` cold/batch objects,
-// batch order and preamble-pool isolation, every tile target, cross-linkings, and that linking without an external
+// batch order and headers on demand and in full, every tile target, cross-linkings, and that linking without an external
 // definition fails like clang.
 // always_linkage_a/b.c and always_linkage.h are the same with always_inline (#6080): every direct call has the body of its
 // own unit, an address is the external definition's, a declaration behind the calls makes one, and a function that nobody
@@ -4326,11 +4326,11 @@ static void wf_vl_version(WfFx* fx)
             char what[128];
             snprintf(what, sizeof(what), "__VERSION__ [%s %s]", drivers[d], modes[m].option);
             wf_dr_fresh(fx, "vbatch");
-            bool ok = wf_dr_need(fx, what, fx->cc, "vbatch", "%s %s -c -w --preamble-stats ../v0.c ../v1.c ../v2.c ../v3.c ../v4.c ../v5.c", drivers[d], modes[m].option);
+            bool ok = wf_dr_need(fx, what, fx->cc, "vbatch", "%s %s -c -w --demand-stats ../v0.c ../v1.c ../v2.c ../v3.c ../v4.c ../v5.c", drivers[d], modes[m].option);
             if (ok && d == 0u)
             {
-                // --wf-opt has no pool.
-                wf_dr_need_restored(fx, fx->cc, what);
+                // --wf-opt reads its headers in full.
+                wf_dr_need_waited(fx, fx->cc, what);
             }
             n = 0u;
             for (uint32_t u = 0u; u < 6u && ok; u += 1u)
@@ -4376,7 +4376,7 @@ static void wf_vl_open_array(WfFx* fx)
 static void wf_vl_pp_boundaries(WfFx* fx)
 {
     static const char* const names[] = { "pp_runs", "pp_spill" };
-    if (wf_vl_batch(fx, "macro names at header ends", "batch", "--no-preamble-pool", BUSTER_WF_VL_SOURCE(fx, "."), names, 2u, false))
+    if (wf_vl_batch(fx, "macro names at header ends", "batch", "--no-demand", BUSTER_WF_VL_SOURCE(fx, "."), names, 2u, false))
     {
         for (uint32_t i = 0u; i < 2u; i += 1u)
         {
@@ -4395,14 +4395,14 @@ static void wf_vl_static_linkage(WfFx* fx)
     wf_vl_need_symbols(fx, "static_linkage.c", BUSTER_WF_VL_SHARED("static_linkage-wf.o"), locals);
     wf_vl_need_symbols(fx, "static_linkage.c", BUSTER_WF_VL_SHARED("static_linkage-wf.o"),
                        "sl_obj_ext:d sl_gnu_inl:T sl_plain_global:T sl_check_int:T sl_check_fp:T sl_sinl_dead:- sl_plain_to_inl_dead:-");
-    // Multi-TU link, warm-engine isolation, header-replay and preamble-pool isolation (#5394).
+    // Multi-TU link, and units of a batch that leave each other alone, with headers on demand and in full (#5394).
     static const char* const names[4] = { "sl_iso_1", "sl_iso_2", "sl_iso_3", "sl_iso_4" };
     char where[BUSTER_WF_FX_PATH], include[BUSTER_WF_FX_PATH + 2];
     snprintf(where, sizeof(where), "%s", BUSTER_WF_VL_SOURCE(fx, "extra"));
     snprintf(include, sizeof(include), "-I%s", BUSTER_WF_VL_SOURCE(fx, "."));
     wf_dr_mkdir(fx, "cold");
     wf_dr_mkdir(fx, "clang");
-    bool ok = wf_vl_batch(fx, "sl_iso, a batch", "pool", "", where, names, 4u, false) && wf_vl_batch(fx, "sl_iso, a batch without the pool", "nopool", "--no-preamble-pool", where, names, 4u, false);
+    bool ok = wf_vl_batch(fx, "sl_iso, a batch", "demand", "", where, names, 4u, false) && wf_vl_batch(fx, "sl_iso, a batch with headers in full", "full", "--no-demand", where, names, 4u, false);
     for (uint32_t i = 0u; i < 4u; i += 1u)
     {
         ok = wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-c", "-w", include, BUSTER_WF_VL_SOURCE(fx, "extra/%s.c", names[i]), "-o", wf_dr_at(fx, "cold/%s.o", names[i])), names[i]) && ok;
@@ -4410,17 +4410,17 @@ static void wf_vl_static_linkage(WfFx* fx)
     }
     if (ok)
     {
-        wf_vl_same_as_cold(fx, "pool", "cold", names, 4u);
-        wf_vl_same_as_cold(fx, "nopool", "cold", names, 4u);
+        wf_vl_same_as_cold(fx, "demand", "cold", names, 4u);
+        wf_vl_same_as_cold(fx, "full", "cold", names, 4u);
         for (uint32_t i = 0u; i < 3u; i += 1u)
         {
-            wf_vl_need_symbols(fx, names[i], wf_dr_at(fx, "pool/%s.o", names[i]), "slh_plain:t slh_extern:t slh_inl_live:t slh_kept:t slh_inl_dead:-");
+            wf_vl_need_symbols(fx, names[i], wf_dr_at(fx, "demand/%s.o", names[i]), "slh_plain:t slh_extern:t slh_inl_live:t slh_kept:t slh_inl_dead:-");
         }
-        wf_vl_need_symbols(fx, names[0], wf_dr_at(fx, "pool/sl_iso_1.o"), "sl_warm_iso:t");
-        wf_vl_need_symbols(fx, names[3], wf_dr_at(fx, "pool/sl_iso_4.o"), "sl_warm_iso:T slh_plain:T");
+        wf_vl_need_symbols(fx, names[0], wf_dr_at(fx, "demand/sl_iso_1.o"), "sl_warm_iso:t");
+        wf_vl_need_symbols(fx, names[3], wf_dr_at(fx, "demand/sl_iso_4.o"), "sl_warm_iso:T slh_plain:T");
         if (wf_dr_need(fx, "sl_iso_main.c", fx->clang, "", "-w -c '%s/sl_iso_main.c' -o main.o", where) &&
             wf_dr_need(fx, "linking clang's sl_iso", fx->clang, "", "main.o clang/sl_iso_1.o clang/sl_iso_2.o clang/sl_iso_3.o clang/sl_iso_4.o -o want") &&
-            wf_dr_need(fx, "linking sl_iso", fx->clang, "", "main.o pool/sl_iso_1.o pool/sl_iso_2.o pool/sl_iso_3.o pool/sl_iso_4.o -o got"))
+            wf_dr_need(fx, "linking sl_iso", fx->clang, "", "main.o demand/sl_iso_1.o demand/sl_iso_2.o demand/sl_iso_3.o demand/sl_iso_4.o -o got"))
         {
             wf_vl_same_programs(fx, "sl_iso", wf_dr_at(fx, "want"), wf_dr_at(fx, "got"), NULL, NULL);
         }
@@ -4438,7 +4438,7 @@ static void wf_vl_long_name(FILE* fp, const char* prefix, uint32_t length, char 
 
 // Names of 65,535 characters, the most that an identifier may have (#5971): two each of objects, static objects and macros that
 // differ in the last one only, written in the source and in a header that every unit includes twice, with a guard as long. A
-// unit alone, in a batch, in one without the preamble pool and in reverse gives one object. clang compiles the harness, so
+// unit alone, in a batch, in one with headers in full and in reverse gives one object. clang compiles the harness, so
 // the program links and prints the right values only if the symbols' names are whole.
 static void wf_vl_long_names(WfFx* fx)
 {
@@ -4516,9 +4516,9 @@ static void wf_vl_long_names(WfFx* fx)
             fclose(fp);
         }
     }
-    ok = ok && wf_vl_batch(fx, "long names, a batch", "pool", "", where, names, 3u, false) &&
+    ok = ok && wf_vl_batch(fx, "long names, a batch", "demand", "", where, names, 3u, false) &&
          wf_vl_batch(fx, "long names, a batch in reverse", "rev", "", where, names, 3u, true) &&
-         wf_vl_batch(fx, "long names, a batch without the pool", "nopool", "--no-preamble-pool", where, names, 3u, false);
+         wf_vl_batch(fx, "long names, a batch with headers in full", "full", "--no-demand", where, names, 3u, false);
     for (uint32_t i = 0u; i < 3u && ok; i += 1u)
     {
         ok = wf_dr_need(fx, names[i], fx->cc, "", "-w -c long/%s.c -o cold/%s.o", names[i], names[i]) &&
@@ -4526,12 +4526,12 @@ static void wf_vl_long_names(WfFx* fx)
     }
     if (ok)
     {
-        wf_vl_same_as_cold(fx, "pool", "cold", names, 3u);
+        wf_vl_same_as_cold(fx, "demand", "cold", names, 3u);
         wf_vl_same_as_cold(fx, "rev", "cold", names, 3u);
-        wf_vl_same_as_cold(fx, "nopool", "cold", names, 3u);
+        wf_vl_same_as_cold(fx, "full", "cold", names, 3u);
         if (wf_dr_need(fx, "long_main.c", fx->clang, "", "-w -c long/long_main.c -o main.o") &&
             wf_dr_need(fx, "linking clang's long names", fx->clang, "", "main.o clang/long_a.o clang/long_b.o clang/long_c.o -o want") &&
-            wf_dr_need(fx, "linking long names", fx->clang, "", "main.o pool/long_a.o pool/long_b.o pool/long_c.o -o got"))
+            wf_dr_need(fx, "linking long names", fx->clang, "", "main.o demand/long_a.o demand/long_b.o demand/long_c.o -o got"))
         {
             wf_vl_same_programs(fx, "long names", wf_dr_at(fx, "want"), wf_dr_at(fx, "got"),
                                 "1 2\n111 222 777 888 555 666 111 222 777 888 555 666 612561256125 ", NULL);
@@ -4626,9 +4626,9 @@ static void wf_vl_inline_linkage(WfFx* fx)
         {
             wf_vl_same_as_cold(fx, "rev", "cold", names, 4u);
         }
-        if (wf_vl_batch(fx, "inline_linkage, a batch without the pool", "nopool", "-std=c99 --no-preamble-pool", where, names, 4u, false))
+        if (wf_vl_batch(fx, "inline_linkage, a batch with headers in full", "full", "-std=c99 --no-demand", where, names, 4u, false))
         {
-            wf_vl_same_as_cold(fx, "nopool", "cold", names, 4u);
+            wf_vl_same_as_cold(fx, "full", "cold", names, 4u);
         }
         if (wf_vl_batch(fx, "inline_linkage, a batch with --wf-opt", "optbatch", "--wf-opt -O2 -std=c99", where, names, 4u, false))
         {

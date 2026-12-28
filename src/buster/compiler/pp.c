@@ -1835,7 +1835,7 @@ static inline uint32_t wf_hdr_index_find(const WfHdrIndex* ix, uint32_t key, uin
 static inline void wf_hdr_index_put(WfHdrIndex* ix, uint32_t key, uint32_t slot, uint32_t entry)
 {
     ix->keys[entry] = key;
-    ix->slots[slot] = (uint16_t)(entry + 1u);
+    ix->slots[slot] = entry + 1u;
 }
 
 // Takes the entries before COUNT out of the index; the next one that it holds is FIRST.
@@ -1859,7 +1859,7 @@ static bool wf_hdr_index_grow_cold(WfHdrReplayPool* pool, WfHdrIndex* ix, void**
 {
     void* const elements = wf_hr_alloc_cold(pool, (uint64_t)cap * size, 64u);
     uint32_t* const keys = (uint32_t*)wf_hr_alloc_cold(pool, (uint64_t)cap * sizeof(uint32_t), 64u);
-    uint16_t* const slots = (uint16_t*)wf_hr_alloc_cold(pool, (uint64_t)cap * 2u * sizeof(uint16_t), 64u);
+    uint32_t* const slots = (uint32_t*)wf_hr_alloc_cold(pool, (uint64_t)cap * 2u * sizeof(uint32_t), 64u);
     const bool ok = elements != NULL && keys != NULL && slots != NULL;
     if (ok)
     {
@@ -1880,7 +1880,7 @@ static bool wf_hdr_index_grow_cold(WfHdrReplayPool* pool, WfHdrIndex* ix, void**
             {
                 s = wf_hdr_index_next(ix, s);
             }
-            slots[s] = (uint16_t)(i + 1u);
+            slots[s] = i + 1u;
         }
     }
     return ok;
@@ -1889,7 +1889,7 @@ static bool wf_hdr_index_grow_cold(WfHdrReplayPool* pool, WfHdrIndex* ix, void**
 // Room for one more element behind the first COUNT.
 static inline bool wf_hdr_index_room(WfHdrReplayPool* pool, WfHdrIndex* ix, void** table, uint32_t count, size_t size)
 {
-    return count < BUSTER_WF_HR_REC_MAX_NAMES && (BUSTER_LIKELY(count < ix->cap) || wf_hdr_index_grow_cold(pool, ix, table, count, 2u * ix->cap, size));
+    return BUSTER_LIKELY(count < ix->cap) || wf_hdr_index_grow_cold(pool, ix, table, count, 2u * ix->cap, size);
 }
 
 BUSTER_WF_COLD

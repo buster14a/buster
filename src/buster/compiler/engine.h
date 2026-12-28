@@ -4899,15 +4899,15 @@ struct WfPredefSnap
 #define BUSTER_WF_HR_INO_HT 4096u
 #define BUSTER_WF_HR_MAX_TOKS (4u << 20)
 #define BUSTER_WF_HR_MAX_DEPS 262144u
-#define BUSTER_WF_HR_MAX_SYMS 262144u
+#define BUSTER_WF_HR_MAX_SYMS (1u << 20)
 #define BUSTER_WF_HR_MAX_MAC_EFFS 524288u
 #define BUSTER_WF_HR_MAX_HDR_EFFS 32768u
 #define BUSTER_WF_HR_MAX_DEP_FILES 32768u
 #define BUSTER_WF_HR_MAX_I64 131072u
 #define BUSTER_WF_HR_MAX_F64 32768u
 #define BUSTER_WF_HR_STR_CAP (16u << 20)
-// What a recorder has room for at first. Its arrays grow in the pool's arena, up to 65,535 names and a million tokens, as the
-// headers of a graphics or a platform interface need.
+// What a recorder has room for at first. Its arrays grow in the pool's arena, up to a million tokens, as the headers of a graphics or
+// a platform interface need.
 #define BUSTER_WF_HR_REC_TOKS 24576u
 #define BUSTER_WF_HR_REC_DEPS 512u
 #define BUSTER_WF_HR_REC_SYMS 2048u
@@ -4916,7 +4916,6 @@ struct WfPredefSnap
 #define BUSTER_WF_HR_REC_LITS 512u
 #define BUSTER_WF_HR_REC_IPS 64u
 #define BUSTER_WF_HR_REC_MAX_TOKS (1u << 20)
-#define BUSTER_WF_HR_REC_MAX_NAMES 65535u
 #define BUSTER_WF_HR_MAX_IPS 32768u
 #define BUSTER_WF_HR_IP_IF_SNAP 8u
 
@@ -5134,7 +5133,7 @@ struct WfCondHeader
 typedef struct WfHdrIndex WfHdrIndex;
 struct WfHdrIndex
 {
-    uint16_t* slots;
+    uint32_t* slots;
     uint32_t* keys;  // by entry
     uint32_t cap;    // entries: a power of two, or 0
     uint32_t shift;  // the product of a key by the golden ratio, shifted by it, is the first slot to look at
