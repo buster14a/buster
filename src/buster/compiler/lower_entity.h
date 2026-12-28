@@ -87,7 +87,7 @@ struct WfFnDeclared
     bool is_static;           // here
     bool old_style;           // a definition with an identifier list
     bool defines;             // a definition with a list of its own, which may be empty
-    bool own_tag;             // wf_params_declare_tag's answer from before the list was read
+    bool own_tag;             // the list was read and declares a tag or an enumerator, so its types are its own
 };
 
 // What the function's binding says of its type afterwards.
@@ -96,8 +96,7 @@ typedef enum WfFnAgain
     WF_FN_OWN,  // the declaration's own type counts from here on: the ones before gave no prototype
     WF_FN_SAME, // it has the type of the ones before
     WF_FN_KEPT, // it is bound with the composite type, which this declaration alone doesn't have
-    WF_FN_LATER,         // that shows once the parameters are read (wf_declare_read_fn_cold)
-    WF_FN_LATER_OWN_TAG, // the same, and the list declares a tag (wf_params_declare_tag)
+    WF_FN_LATER, // that shows once the parameters are read (wf_declare_read_fn_cold)
 } WfFnAgain;
 
 BUSTER_WF_PRESERVE_COLD static bool wf_counted_before_cold(const WfEngine* eng, uint32_t id, uint32_t* count);
@@ -116,7 +115,7 @@ static inline bool wf_may_be_kept_back(const WfEngine* eng, WfBind before, uint3
 BUSTER_WF_PRESERVE_COLD static WfFnAgain wf_declare_fn_again_cold(WfEngine* eng, uint32_t id, const WfFnDeclared* d);
 static WfFnAgain wf_declare_fn_by_tokens(WfEngine* eng, uint32_t id, uint32_t result, uint32_t p, uint32_t flags);
 BUSTER_WF_PRESERVE_COLD static WfFnAgain wf_declare_read_fn_cold(
-    WfEngine* eng, uint32_t id, uint32_t result, uint32_t p, uint32_t flags, bool own_tag, bool old_style, const WfFnParamRes* read);
+    WfEngine* eng, uint32_t id, uint32_t result, uint32_t p, uint32_t flags, bool old_style, const WfFnParamRes* read);
 static bool wf_params_declare_tag(const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t count);
 BUSTER_WF_PRESERVE_COLD static void wf_keep_no_params_cold(WfEngine* eng, uint32_t id);
 BUSTER_WF_PRESERVE_COLD static void wf_keep_old_style_cold(WfEngine* eng, uint32_t id, const uint32_t* types, const uint32_t* idents, uint32_t count);

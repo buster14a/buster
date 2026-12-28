@@ -839,9 +839,10 @@ only then:
 | `wf_meet_tag`, `wf_defines_first` | a tag's kind and its one body, and whether that is read for the first time: some constants are read twice |
 
 - **Functions are compared by their tokens first.** Most of a unit's second declarations are definitions behind their
-  prototypes, 1,372 in `sqlite3.c`, whose parameter list isn't read before something needs it. `wf_params_read_alike` drops
-  the parameters' names from both lists and compares the rest, 64 tokens at a time. Only a list that is spelled in another
-  way is read and compared by its types.
+  prototypes, 1,372 in `sqlite3.c`, and 1,026 of these prototypes were never read. `wf_params_read_alike` has both lists in one
+  vector, up to 32 tokens each, drops the parameters' names and compares the rest. The other prototypes were read for a call.
+  Their words are compared with the definition's once its list is read (`wf_declare_read_fn_cold`). Only what is spelled in
+  another way is compared by its types.
 - **Two bodies** show at the symbol, or, where a function waits until something names it, in one pass over those
   (`wf_check_defined_once_cold`) at the end of a unit that has a definition behind another declaration.
 - **An old-style definition** has no prototype, but one behind it has to agree with its parameters (C17 6.7.6.3p15). So the

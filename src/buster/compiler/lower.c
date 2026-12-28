@@ -37780,7 +37780,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                             .nparams = nparams,
                             .is_variadic = is_variadic,
                         };
-                        again = wf_declare_read_fn_cold(eng, name_id, base_ty, list_open, decl_flags, later == WF_FN_LATER_OWN_TAG, kr_definition, &read);
+                        again = wf_declare_read_fn_cold(eng, name_id, base_ty, list_open, decl_flags, kr_definition, &read);
                     }
 
                     const WfBind prev_fb = eng->binds[name_id];

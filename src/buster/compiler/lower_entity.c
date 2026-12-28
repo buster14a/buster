@@ -396,14 +396,13 @@ static bool wf_fn_params_match_cold(WfEngine* eng, const WfFnParams* a, const Wf
     return match;
 }
 
-// What a token of a plain parameter list can be, by its kind, in bits. A kind of 128 or more isn't in one.
-#define BUSTER_WF_PW_TYPE 1u   // a word that a type can end with, in front of a name
-#define BUSTER_WF_PW_STOP 2u   // what stands behind a parameter's name
-#define BUSTER_WF_PW_IDENT 4u
-#define BUSTER_WF_PW_OPEN 8u   // `[`
-#define BUSTER_WF_PW_CLOSE 16u // `]`
-#define BUSTER_WF_PW_TAG 32u   // `struct` and the like
-#define BUSTER_WF_PW_OTHER 64u
+// What a token of a plain parameter list can be, by its kind, in bits: the ones that wf_params_read_alike asks for from the highest on. A
+// kind of 128 or more isn't in one, and an array isn't plain: in its size a word could pass for a parameter's name.
+#define BUSTER_WF_PW_IDENT 128u
+#define BUSTER_WF_PW_TYPE 64u // a word that a type can end with, in front of a name
+#define BUSTER_WF_PW_STOP 32u // what stands behind a parameter's name
+#define BUSTER_WF_PW_TAG 16u  // `struct` and the like
+#define BUSTER_WF_PW_OTHER 1u
 static const uint8_t wf_param_words_of_kind[128] __attribute__((aligned(64))) = {
     [WF_TOK_IDENT] = BUSTER_WF_PW_TYPE | BUSTER_WF_PW_IDENT,
     [WF_TOK_STAR] = BUSTER_WF_PW_TYPE,
@@ -423,27 +422,11 @@ static const uint8_t wf_param_words_of_kind[128] __attribute__((aligned(64))) = 
     [WF_TOK_COMMA] = BUSTER_WF_PW_STOP,
     [WF_TOK_LPAREN] = BUSTER_WF_PW_OTHER,
     [WF_TOK_RPAREN] = BUSTER_WF_PW_STOP,
-    [WF_TOK_LBRACKET] = BUSTER_WF_PW_STOP | BUSTER_WF_PW_OPEN,
-    [WF_TOK_RBRACKET] = BUSTER_WF_PW_CLOSE,
     [WF_TOK_DOT] = BUSTER_WF_PW_OTHER,
     [WF_TOK_KW_STRUCT] = BUSTER_WF_PW_TAG,
     [WF_TOK_KW_UNION] = BUSTER_WF_PW_TAG,
     [WF_TOK_KW_ENUM] = BUSTER_WF_PW_TAG,
 };
-
-static inline __attribute__((always_inline)) uint64_t wf_param_words_with(__m512i words, uint32_t bit)
-{
-    return _cvtmask64_u64(_mm512_test_epi8_mask(words, _mm512_set1_epi8((char)bit)));
-}
-
-// The parameters' names among the count tokens with these words: an identifier behind a type's word and in front of `,`, `)`, `[` or the
-// list's end.
-static inline __attribute__((always_inline)) uint64_t wf_param_names(__m512i words, uint64_t idents, uint32_t count)
-{
-    const uint64_t types = wf_param_words_with(words, BUSTER_WF_PW_TYPE);
-    const uint64_t stops = wf_param_words_with(words, BUSTER_WF_PW_STOP);
-    return idents & (types << 1) & ((stops >> 1) | ((UINT64_C(1) << (count & 63u)) >> 1) | ((uint64_t)(count == 64u) << 63));
-}
 
 // Whether a parameter list has a tag that nothing has declared: it is a type of its own, which ends with the list (C17 6.2.1p4).
 static bool wf_params_declare_tag(const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t count)
@@ -475,60 +458,71 @@ static inline __m512i wf_pack_values(const uint32_t* datas, uint32_t mask)
     return _mm512_or_si512(from_low, _mm512_maskz_expand_epi32((__mmask16)(0xffffu << (uint32_t)_mm_popcnt_u32(low)), from_high));
 }
 
-// Whether the prototype WAITS of eng->lazy_protos has the same parameters as the count tokens at p: the same words but for the
-// parameters' names, which most headers and definitions spell alike or leave out. False says nothing.
-static inline __attribute__((always_inline)) bool wf_params_read_alike(const WfEngine* eng, uint32_t waits, uint32_t p, uint32_t count)
+// What the tokens of two parameter lists say. Only the first two say that they are the same.
+typedef enum WfAlike
+{
+    WF_ALIKE_UNKNOWN,
+    WF_ALIKE,
+    WF_ALIKE_TAGS, // if none of their tags is new (wf_params_declare_tag)
+} WfAlike;
+
+// Whether the prototype WAITS of eng->lazy_protos has the same parameters as the COUNT tokens at p: the same words but for the
+// parameters' names, which most headers and definitions spell alike or leave out. A name is an identifier behind a type's word and in front of
+// `,`, `)` or the list's end. Both lists are in one vector, the prototype's first, and so are their bits in each mask. Longer ones are read.
+static inline __attribute__((always_inline)) WfAlike wf_params_read_alike(const WfEngine* eng, uint32_t waits, uint32_t p, uint32_t count)
 {
     const WfLazyProto lp = eng->lazy_protos[waits];
-    bool alike = false;
-    if (BUSTER_LIKELY(count <= 64u && lp.tok_len <= 64u))
+    WfAlike result = WF_ALIKE_UNKNOWN;
+    if (BUSTER_LIKELY(count <= 32u && lp.tok_len <= 32u))
     {
         const bool in_tile = (lp.tok_off & BUSTER_WF_LAZY_IN_TILE_BIT) != 0u;
         const uint32_t off = lp.tok_off & ~BUSTER_WF_LAZY_IN_TILE_BIT;
         const uint8_t* const ka = in_tile ? eng->main_tile->kind_buf0 + off : eng->lazy_tok_k + off;
         const uint32_t* const da = in_tile ? eng->main_tile->data_buf0 + off : eng->lazy_tok_d + off;
-        const uint8_t* const kb = eng->tile->kind + p;
         const uint32_t* const db = eng->tile->data + p;
-        const uint64_t in_a = _bzhi_u64(~UINT64_C(0), lp.tok_len);
-        const uint64_t in_b = _bzhi_u64(~UINT64_C(0), count);
-        const __m512i a = _mm512_maskz_loadu_epi8(_cvtu64_mask64(in_a), ka);
-        const __m512i b = _mm512_maskz_loadu_epi8(_cvtu64_mask64(in_b), kb);
-        const __m512i table = _mm512_load_si512(wf_param_words_of_kind);
-        const __m512i wa = _mm512_permutex2var_epi8(table, a, _mm512_load_si512(wf_param_words_of_kind + 64));
-        const __m512i wb = _mm512_permutex2var_epi8(table, b, _mm512_load_si512(wf_param_words_of_kind + 64));
-        const uint64_t idents_a = wf_param_words_with(wa, BUSTER_WF_PW_IDENT);
-        const uint64_t idents_b = wf_param_words_with(wb, BUSTER_WF_PW_IDENT);
-        const uint64_t left_a = in_a & ~wf_param_names(wa, idents_a, lp.tok_len);
-        const uint64_t left_b = in_b & ~wf_param_names(wb, idents_b, count);
-        const __mmask64 differ = _mm512_cmpneq_epi8_mask(_mm512_maskz_compress_epi8(_cvtu64_mask64(left_a), a),
-                                                         _mm512_maskz_compress_epi8(_cvtu64_mask64(left_b), b));
-        // One list says it for both: whether there is a token whose place isn't known here, and an expression between brackets, in which a
-        // word could pass for a parameter's name.
-        const uint64_t odd = (_cvtmask64_u64(_mm512_mask_testn_epi8_mask(_cvtu64_mask64(in_a), wa, wa)) | _cvtmask64_u64(_mm512_movepi8_mask(a))) |
-                             ((wf_param_words_with(wa, BUSTER_WF_PW_OPEN) << 1) ^ wf_param_words_with(wa, BUSTER_WF_PW_CLOSE));
-        if (BUSTER_LIKELY((_cvtmask64_u64(differ) | odd) == 0u))
+        const uint64_t in_a = _bzhi_u64(UINT32_MAX, lp.tok_len);
+        const uint64_t in_b = _bzhi_u64(UINT32_MAX, count);
+        const uint64_t in = in_a | in_b << 32;
+        const __m256i a = _mm256_maskz_loadu_epi8((__mmask32)in_a, ka);
+        const __m256i b = _mm256_maskz_loadu_epi8((__mmask32)in_b, eng->tile->kind + p);
+        const __m512i kinds = _mm512_inserti64x4(_mm512_castsi256_si512(a), b, 1);
+        const __m512i words = _mm512_permutex2var_epi8(_mm512_load_si512(wf_param_words_of_kind), kinds, _mm512_load_si512(wf_param_words_of_kind + 64));
+        const __m512i words2 = _mm512_add_epi8(words, words);
+        const __m512i words4 = _mm512_add_epi8(words2, words2);
+        const uint64_t idents = _cvtmask64_u64(_mm512_movepi8_mask(words));
+        const uint64_t types = _cvtmask64_u64(_mm512_movepi8_mask(words2));
+        const uint64_t stops = _cvtmask64_u64(_mm512_movepi8_mask(words4));
+        const uint64_t tags = _cvtmask64_u64(_mm512_movepi8_mask(_mm512_add_epi8(words4, words4)));
+        const uint64_t last = in & ~(in >> 1);
+        const uint64_t left = in & ~(idents & (types << 1) & ((stops >> 1) | last));
+        const __mmask64 differ = _mm512_cmpneq_epi8_mask(_mm512_maskz_compress_epi8(_cvtu64_mask64(left & UINT32_MAX), kinds),
+                                                         _mm512_maskz_compress_epi8(_cvtu64_mask64(left & ~(uint64_t)UINT32_MAX), kinds));
+        const __mmask64 odd = _kor_mask64(_mm512_mask_testn_epi8_mask(_cvtu64_mask64(in), words, words), _mm512_movepi8_mask(kinds));
+        if (BUSTER_LIKELY(_kortestz_mask64_u8(differ, odd) != 0))
         {
-            uint64_t va = idents_a & left_a;
-            uint64_t vb = idents_b & left_b;
-            alike = true;
-            if (BUSTER_LIKELY(((va | vb) >> 32) == 0u && (uint32_t)_mm_popcnt_u64(va) <= 16u))
+            // The identifiers that are left stand at other places in the two lists. They are types, so there are at most 16.
+            const uint64_t values = idents & left;
+            const uint32_t va = (uint32_t)values;
+            const uint32_t vb = (uint32_t)(values >> 32);
+            __m512i na;
+            __m512i nb;
+            bool same = true;
+            if (BUSTER_LIKELY(((va | vb) >> 16) == 0u))
             {
-                alike = _mm512_cmpneq_epi32_mask(wf_pack_values(da, (uint32_t)va), wf_pack_values(db, (uint32_t)vb)) == 0u;
+                na = _mm512_maskz_compress_epi32((__mmask16)va, _mm512_maskz_loadu_epi32((__mmask16)va, da));
+                nb = _mm512_maskz_compress_epi32((__mmask16)vb, _mm512_maskz_loadu_epi32((__mmask16)vb, db));
             }
             else
             {
-                // They stand at other places in the two lists: one at a time.
-                while (alike && va != 0u)
-                {
-                    alike = da[_tzcnt_u64(va)] == db[_tzcnt_u64(vb)];
-                    va &= va - 1u;
-                    vb &= vb - 1u;
-                }
+                na = wf_pack_values(da, va);
+                nb = wf_pack_values(db, vb);
+                same = _mm_popcnt_u32(va) <= 16;
             }
-            alike = alike && !(BUSTER_UNLIKELY(wf_param_words_with(wb, BUSTER_WF_PW_TAG) != 0u) && wf_params_declare_tag(eng, kb, db, count));
+            same = same && _mm512_cmpneq_epi32_mask(na, nb) == 0u;
+            result = !same ? WF_ALIKE_UNKNOWN : (tags != 0u ? WF_ALIKE_TAGS : WF_ALIKE);
         }
     }
-    return alike;
+    return result;
 }
 
 BUSTER_WF_PRESERVE_COLD static void wf_materialize_fn_proto_cold(WfEngine* eng, uint32_t name_id);
@@ -662,6 +656,17 @@ static WfFnDeclared wf_fn_declared_at(const WfEngine* eng, uint32_t id, uint32_t
     };
 }
 
+// Whether the function id with the binding KNOWN and the declaration with this result and wf_lower_tile's flags differ in their parameters
+// at most.
+static inline __attribute__((always_inline)) bool wf_fn_result_is_same(const WfEngine* eng, uint32_t id, WfBind known, uint32_t result, uint32_t flags)
+{
+    return wf_bind_sym_kind(known) == WF_SYM_FUNC && wf_type_is_one(wf_type_make(wf_val_type(known), eng->code_before), wf_type_make(result, wf_ident_code(eng, id))) &&
+           !((flags & 1u) != 0u && wf_bind_fn_needs_extdef(known));
+}
+
+// With wf_lower_tile's flags: the tokens of the parameters are the same, and there are tags among them.
+#define BUSTER_WF_FN_ALIKE_TAGS UINT32_C(0x80000000)
+
 // The rest of wf_declare_fn_by_tokens, whose arguments these are.
 BUSTER_WF_PRESERVE_COLD
 static WfFnAgain wf_declare_fn_by_types_cold(WfEngine* eng, uint32_t id, uint32_t result, uint32_t p, uint32_t flags)
@@ -671,13 +676,23 @@ static WfFnAgain wf_declare_fn_by_types_cold(WfEngine* eng, uint32_t id, uint32_
     const WfBind known = eng->binds[id];
     const uint8_t* const kinds = eng->tile->kind;
     const uint32_t* const datas = eng->tile->data;
+    const bool waits = eng->fn_proto_idx[id] != 0u;
     // An old-style definition, which starts with a name that is no type, can only be compared once its parameters are read. So is one of a
     // function whose prototype was read already, since its list is read anyway, but for an inline function's.
     const bool old_style = kinds[d.at] == WF_TOK_IDENT && wf_bind_sym_kind(eng->binds[datas[d.at]]) != WF_SYM_TYPEDEF;
     const bool is_inline = (flags & 4u) != 0u || wf_bind_fn_is_static_inline(known);
-    if (wf_bind_sym_kind(known) == WF_SYM_FUNC && (old_style || (d.defines && !is_inline && d.count > 1u && eng->fn_proto_idx[id] == 0u)))
+    const bool later = wf_bind_sym_kind(known) == WF_SYM_FUNC && (old_style || (d.defines && !is_inline && d.count > 1u && !waits));
+    if ((flags & BUSTER_WF_FN_ALIKE_TAGS) != 0u && !wf_params_declare_tag(eng, kinds + d.at, datas + d.at, d.count))
     {
-        again = wf_params_declare_tag(eng, kinds + d.at, datas + d.at, d.count) ? WF_FN_LATER_OWN_TAG : WF_FN_LATER;
+        again = WF_FN_SAME;
+    }
+    else if (later)
+    {
+        again = WF_FN_LATER;
+    }
+    else if (!waits && d.count == 1u && kinds[d.at] == WF_TOK_KW_VOID && wf_bind_fn_takes_none(known) && wf_fn_result_is_same(eng, id, known, result, flags))
+    {
+        again = WF_FN_SAME;
     }
     else
     {
@@ -692,31 +707,78 @@ BUSTER_WF_WARM_FE
 static WfFnAgain wf_declare_fn_by_tokens(WfEngine* eng, uint32_t id, uint32_t result, uint32_t p, uint32_t flags)
 {
     WfFnAgain again = WF_FN_SAME;
-    const WfTile* const tile = eng->tile;
-    const uint32_t list = p + 1u;
-    const uint32_t count = wf_find_rparen_p0(tile, list, tile->count, tile->paren_depth[p]) - list;
-    const WfBind known = eng->binds[id];
+    WfAlike alike = WF_ALIKE_UNKNOWN;
     const uint32_t waits = eng->fn_proto_idx[id];
-    const bool plain = wf_bind_sym_kind(known) == WF_SYM_FUNC && wf_type_is_one(wf_type_make(wf_val_type(known), eng->code_before), wf_type_make(result, wf_ident_code(eng, id))) &&
-                       !((flags & 1u) != 0u && wf_bind_fn_needs_extdef(known));
-    const bool none = waits == 0u && count == 1u && tile->kind[list] == WF_TOK_KW_VOID && wf_bind_fn_takes_none(known);
-    if (BUSTER_UNLIKELY(!plain || !(none || (waits != 0u && wf_params_read_alike(eng, waits, list, count)))))
+    const WfBind known = eng->binds[id];
+    // The list's own `)`, unless the function's name is in parentheses. Such a list, with a `)` too many, is like no other.
+    const uint32_t list = p + 1u;
+    uint64_t closes;
+    memcpy(&closes, (const uint8_t*)eng->tile->rparen_p0_mask + (list >> 3), sizeof(closes));
+    const uint32_t count = (uint32_t)_tzcnt_u64(closes >> (list & 7u));
+    if (BUSTER_LIKELY(waits != 0u && wf_fn_result_is_same(eng, id, known, result, flags)))
     {
-        again = wf_declare_fn_by_types_cold(eng, id, result, p, flags);
+        alike = wf_params_read_alike(eng, waits, list, count);
+    }
+    if (waits == 0u && wf_bind_sym_kind(known) == WF_SYM_FUNC && count > 1u && eng->tile->kind[list + count + 1u] == WF_TOK_LBRACE &&
+        (flags & 4u) == 0u && !wf_bind_fn_is_static_inline(known))
+    {
+        // The definition of a function whose prototype was read for a call, or of one without a prototype. Its list is read anyway.
+        again = WF_FN_LATER;
+    }
+    else if (BUSTER_UNLIKELY(alike != WF_ALIKE))
+    {
+        again = wf_declare_fn_by_types_cold(eng, id, result, p, flags | (alike == WF_ALIKE_TAGS ? BUSTER_WF_FN_ALIKE_TAGS : 0u));
     }
     return again;
 }
 
-// The same behind WF_FN_LATER, once the parameters are in READ.
+// The words of up to 16 parameters of a function with the binding b and a prototype that isn't variadic, or NULL. Their number is in *count.
+static const uint32_t* wf_fn_few_words(const WfEngine* eng, WfBind b, uint32_t* count)
+{
+    const uint32_t number = wf_bind_fn_call_sig(b);
+    const WfFnSig* const sig = number != 0u && number <= eng->fn_sig_count ? &eng->fn_sigs[number] : NULL;
+    const uint32_t* words = NULL;
+    *count = 0u;
+    if (wf_bind_fn_has_plain_sig(b))
+    {
+        *count = wf_bind_fn_plain_nparams(b);
+        words = *count <= 16u ? eng->fn_sig_ext_words + wf_bind_fn_plain_off(b) : NULL;
+    }
+    else if (sig != NULL && sig->nparams <= BUSTER_WF_SIG_INLINE_PARAMS && (sig->abi_meta & (BUSTER_WF_SIG_META_VARIADIC | BUSTER_WF_SIG_META_OLD_STYLE)) == 0u)
+    {
+        *count = sig->nparams;
+        words = sig->param_words;
+    }
+    return words;
+}
+
+// The same behind WF_FN_LATER, once the parameters are in READ. Most have the prototype's words, and then the binding stays as it is.
 BUSTER_WF_PRESERVE_COLD
 static WfFnAgain wf_declare_read_fn_cold(
-    WfEngine* eng, uint32_t id, uint32_t result, uint32_t p, uint32_t flags, bool own_tag, bool old_style, const WfFnParamRes* read)
+    WfEngine* eng, uint32_t id, uint32_t result, uint32_t p, uint32_t flags, bool old_style, const WfFnParamRes* read)
 {
-    WfFnDeclared d = wf_fn_declared_at(eng, id, result, p, flags);
-    d.own_tag = own_tag;
-    d.old_style = old_style;
-    d.read = read;
-    return wf_declare_fn_again_cold(eng, id, &d);
+    WfFnAgain again = WF_FN_KEPT;
+    const bool own_tag = eng->list_declares && !old_style;
+    const WfBind known = eng->binds[id];
+    uint32_t count;
+    const uint32_t* const words = wf_fn_few_words(eng, known, &count);
+    bool same = words != NULL && !own_tag && !old_style && !read->is_variadic && read->nparams == count && wf_fn_result_is_same(eng, id, known, result, flags);
+    if (same)
+    {
+        uint32_t own[16];
+        const __mmask16 in = (__mmask16)_bzhi_u32(0xffffu, count);
+        wf_param_words(eng, own, read->dst_ptys, read->dst_pids, count);
+        same = _mm512_cmpneq_epi32_mask(_mm512_maskz_loadu_epi32(in, own), _mm512_maskz_loadu_epi32(in, words)) == 0u;
+    }
+    if (!same)
+    {
+        WfFnDeclared d = wf_fn_declared_at(eng, id, result, p, flags);
+        d.own_tag = own_tag;
+        d.old_style = old_style;
+        d.read = read;
+        again = wf_declare_fn_again_cold(eng, id, &d);
+    }
+    return again;
 }
 
 // Refuses a function that two definitions gave a body, one of which at least waits until something names the function: a function that is
