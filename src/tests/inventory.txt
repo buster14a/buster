@@ -797,6 +797,11 @@ ci/nightly-observer
   owner    ci
   today    nightly-observe.yml test: Test calendar decisions and bounded read-only collection
 
+ci/queue-conflicts
+  proves   A pull request's conflict with a queued change is found by Git's own merge, with nothing checked out or run
+  owner    ci
+  today    9700x.yml glue fixture: queue-conflicts
+
 ci/timings
   proves   CI's own times are read and summed
   owner    ci

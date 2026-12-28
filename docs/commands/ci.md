@@ -232,6 +232,33 @@ nothing, since the queue tested it before it landed.
 [The merge queue](../ci.md#the-merge-queue) has the details and the ruleset's
 settings.
 
+### Will a queued change conflict with mine?
+
+`queue-conflicts` says so before the change lands (#6513). Run it when you
+follow up on a claim, before a long 9700X sweep, and before you queue:
+
+```sh
+clang -std=c17 -O2 -Wall -Wextra -Werror -o build/queue-conflicts src/buster/tools/ci/queue-conflicts.c
+build/queue-conflicts PR            # --quiet PR prints only a conflict, once for each head and queued change
+build/queue-conflicts --at MAIN HEAD PEER...   # offline: commits that this checkout has, the queued heads in order
+```
+
+- **Its answer** names each queued change ahead of yours that conflicts, its
+  place, the paths, and which comparisons of your head the resolved source may
+  need again. A conflict with `main` hides the others. Exit status: 0 none, 1 a
+  conflict, 2 a wrong command, 3 unknown.
+- **Git's merge engine decides,** in a temporary bare repository without a work
+  tree, hooks or your configuration. A file in both changes is no conflict, and
+  nothing of a pull request is checked out or run.
+- **It holds for one head, `main` and queue,** which it prints. If one of them
+  moves while it works, it starts again, and after three tries says unknown.
+- **It sees the queue by its candidates' branches,** so a change that waits
+  without a candidate is missing. A stacked pull request counts with what it is
+  stacked on.
+- **It is advice.** It takes nothing out of the queue and changes no branch. A
+  clean answer doesn't replace the queue's candidate, and a conflict can go away
+  when the change ahead fails.
+
 ## The inventory
 
 [`src/tests/inventory.txt`](../../src/tests/inventory.txt) names every test, gate and
