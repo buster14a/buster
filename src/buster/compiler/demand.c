@@ -1385,24 +1385,7 @@ static uint32_t wf_dm_index_seg_cold(WfEngine* eng, WfDemand* dm, uint32_t var, 
         wf_dm_index_macs_cold(pool, dm, seg, mac_a, mac_b);
         if (BUSTER_UNLIKELY(eng->pre_trace && n != 0u))
         {
-            fprintf(stderr, "demand: variant %u segment %u: %u tokens, %u items, %s", var, no, n, dm->item_count - item0, lazy ? "lazy\n" : "eager at");
-            if (!lazy)
-            {
-                const WfDmItem* const it = dm->item_count > item0 ? &dm->items[dm->item_count - 1u] : NULL;
-                const uint32_t from = it != NULL ? it->tok - a : 0u;
-                for (uint32_t j = from; j < n && j < from + 12u; j += 1u)
-                {
-                    if (k[j] == WF_TOK_IDENT || (k[j] >= WF_TOK_KW_FIRST && k[j] <= WF_TOK_KW_LAST))
-                    {
-                        fprintf(stderr, " %.*s", (int)eng->ident_str_len[d[j]], (const char*)wf_ident_ptr(eng, d[j]));
-                    }
-                    else
-                    {
-                        fprintf(stderr, " #%u", k[j]);
-                    }
-                }
-                fprintf(stderr, "\n");
-            }
+            fprintf(stderr, "demand: variant %u segment %u: %u tokens, %u items, %s\n", var, no, n, dm->item_count - item0, lazy ? "waits" : "in full");
         }
     }
     return result;
@@ -2109,4 +2092,11 @@ static void wf_dm_consumed_cold(WfEngine* eng, uint32_t consumed)
         const uint32_t pos = act->pos + shift;
         act->pos = pos > consumed ? pos - consumed : 0u;
     }
+}
+
+BUSTER_MAYBE_UNUSED BUSTER_WF_COLD
+static void wf_dm_report_cold(const WfDemand* dm)
+{
+    fprintf(stderr, "demand: %u segments with %u items; waited %u, taken in full %u; items taken %u; walks %u, handed over %u; includes kept %u, taken %u\n",
+            dm->seg_count, dm->item_count, dm->stat_lazy, dm->stat_eager, dm->stat_taken, dm->stat_walks, dm->stat_handed, dm->stat_edges, dm->stat_edge_hits);
 }

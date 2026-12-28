@@ -225,6 +225,7 @@ static int wf_cc_main(int argc, char** argv)
     bool pipe_mode = false;
     bool hdr_compose = true;
     bool demand = true;
+    bool demand_stats = false;
 
     cli->tool = "buster-cc";
     for (int i = 1; i < argc; i += 1)
@@ -250,9 +251,15 @@ static int wf_cc_main(int argc, char** argv)
         {
             demand = false;
         }
+        else if (strcmp(a, "--demand-stats") == 0)
+        {
+            demand_stats = true;
+        }
         else if (strcmp(a, "--preamble-stats") == 0)
         {
+            // The preamble pool does nothing where headers come on demand.
             preamble_stats = true;
+            demand = false;
         }
         else if (strcmp(a, "--preamble-trace") == 0)
         {
@@ -315,12 +322,6 @@ static int wf_cc_main(int argc, char** argv)
                     if (preamble_stats)
                     {
                         wf_pre_pool_report(eng, stderr);
-                        if (eng->dm != NULL)
-                        {
-                            const WfDemand* const dm = eng->dm;
-                            fprintf(stderr, "demand: %u segments with %u items; waited %u, taken in full %u; items taken %u; walks %u, handed over %u; includes kept %u, taken %u\n", dm->seg_count,
-                                    dm->item_count, dm->stat_lazy, dm->stat_eager, dm->stat_taken, dm->stat_walks, dm->stat_handed, dm->stat_edges, dm->stat_edge_hits);
-                        }
                     }
                     _exit(0);
                 }
@@ -598,12 +599,10 @@ static int wf_cc_main(int argc, char** argv)
                     if (preamble_stats)
                     {
                         wf_pre_pool_report(eng, stderr);
-                        if (eng->dm != NULL)
-                        {
-                            const WfDemand* const dm = eng->dm;
-                            fprintf(stderr, "demand: %u segments with %u items; waited %u, taken in full %u; items taken %u; walks %u, handed over %u; includes kept %u, taken %u\n", dm->seg_count,
-                                    dm->item_count, dm->stat_lazy, dm->stat_eager, dm->stat_taken, dm->stat_walks, dm->stat_handed, dm->stat_edges, dm->stat_edge_hits);
-                        }
+                    }
+                    if (demand_stats && eng->dm != NULL)
+                    {
+                        wf_dm_report_cold(eng->dm);
                     }
                     _exit(0);
                 }
