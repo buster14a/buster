@@ -483,30 +483,59 @@ static void process_reap_blocking(pid_t child, int* status, bool* harness_error)
     }
 }
 
+typedef struct ProcessExecFailure ProcessExecFailure;
+struct ProcessExecFailure
+{
+    int stage;
+    int error;
+};
+
 // Runs ARGV with CWD, a single timeout for the complete invocation (including draining captured output), and bounded
-// output capture. A failed launch, failed wait or a descendant holding the capture pipe after the child exits is a
-// harness error, never a successful exit or an ordinary compiler diagnostic.
+// output capture. A failed launch (including chdir or exec), failed wait, pipe failure or a descendant holding the
+// capture pipe after the child exits is a harness error, never a successful exit or an ordinary compiler diagnostic.
 static ProcessResult run_process(char* const argv[], const char* cwd, int timeout_ms, bool capture, long long stack_min)
 {
     ProcessResult result = { .exit_code = -1 };
     int descriptors[2] = { -1, -1 };
+    int exec_pipe[2] = { -1, -1 };
+    bool exec_ok = pipe(exec_pipe) == 0;
+    if (exec_ok)
+    {
+        exec_ok = fcntl(exec_pipe[1], F_SETFD, FD_CLOEXEC) == 0;
+    }
     bool pipe_ok = !capture || pipe(descriptors) == 0;
     bool available = command_available(argv[0]);
-    pid_t child = pipe_ok && available ? fork() : -1;
-    if (!pipe_ok)
+    pid_t child = exec_ok && pipe_ok && available ? fork() : -1;
+    if (!exec_ok)
+    {
+        process_set_harness_error(&result, "can't create the compiler launch-status pipe");
+        process_close_fd(&exec_pipe[0]);
+        process_close_fd(&exec_pipe[1]);
+        if (pipe_ok)
+        {
+            process_close_fd(&descriptors[0]);
+            process_close_fd(&descriptors[1]);
+        }
+    }
+    else if (!pipe_ok)
     {
         process_set_harness_error(&result, "can't create the output pipe");
+        process_close_fd(&exec_pipe[0]);
+        process_close_fd(&exec_pipe[1]);
     }
     else if (!available)
     {
         char detail[192];
         snprintf(detail, sizeof(detail), "compiler command is not executable: %s", argv[0]);
         process_set_harness_error(&result, detail);
-        close(descriptors[0]);
-        close(descriptors[1]);
+        process_close_fd(&exec_pipe[0]);
+        process_close_fd(&exec_pipe[1]);
+        process_close_fd(&descriptors[0]);
+        process_close_fd(&descriptors[1]);
     }
     else if (child == 0)
     {
+        close(exec_pipe[0]);
         (void)setpgid(0, 0);
         int input = open("/dev/null", O_RDONLY);
         if (input >= 0)
@@ -557,22 +586,26 @@ static ProcessResult run_process(char* const argv[], const char* cwd, int timeou
         }
         if (cwd != NULL && chdir(cwd) != 0)
         {
+            ProcessExecFailure failure = { .stage = 0, .error = errno };
+            (void)write(exec_pipe[1], &failure, sizeof(failure));
             _exit(126);
         }
         execvp(argv[0], argv);
+        ProcessExecFailure failure = { .stage = 1, .error = errno };
+        (void)write(exec_pipe[1], &failure, sizeof(failure));
         _exit(127);
     }
     else if (child < 0)
     {
         process_set_harness_error(&result, "can't start the compiler process");
-        if (pipe_ok)
-        {
-            close(descriptors[0]);
-            close(descriptors[1]);
-        }
+        process_close_fd(&exec_pipe[0]);
+        process_close_fd(&exec_pipe[1]);
+        process_close_fd(&descriptors[0]);
+        process_close_fd(&descriptors[1]);
     }
     else
     {
+        close(exec_pipe[1]);
         result.launched = true;
         if (capture)
         {
@@ -677,6 +710,35 @@ static ProcessResult run_process(char* const argv[], const char* cwd, int timeou
             }
         }
         process_close_fd(&read_fd);
+        ProcessExecFailure launch_failure = { 0, 0 };
+        ssize_t launch_got = -1;
+        do
+        {
+            launch_got = read(exec_pipe[0], &launch_failure, sizeof(launch_failure));
+        }
+        while (launch_got < 0 && errno == EINTR);
+        close(exec_pipe[0]);
+        if (launch_got == (ssize_t)sizeof(launch_failure))
+        {
+            char detail[192];
+            if (launch_failure.stage == 0)
+            {
+                snprintf(detail, sizeof(detail), "can't enter working directory %s: %s", cwd != NULL ? cwd : ".", strerror(launch_failure.error));
+            }
+            else
+            {
+                snprintf(detail, sizeof(detail), "can't execute compiler %s: %s", argv[0], strerror(launch_failure.error));
+            }
+            process_set_harness_error(&result, detail);
+        }
+        else if (launch_got < 0)
+        {
+            process_set_harness_error(&result, "reading the compiler launch status failed");
+        }
+        else if (launch_got > 0)
+        {
+            process_set_harness_error(&result, "incomplete compiler launch status");
+        }
         if (capture)
         {
             if (output.data == NULL)
@@ -2186,9 +2248,25 @@ static bool apply_diagnostic_patch(const char* diagnostic, StringList* options, 
     return option || builtin || undeclared;
 }
 
+static bool infrastructure_diagnostic(const char* output)
+{
+    static const char* const markers[] = {
+        "internal compiler error", "out of memory", "cannot allocate", "failed to allocate",
+        "cannot map", "no space left", "too many open files", "resource temporarily unavailable",
+        "resource exhausted"
+    };
+    bool found = false;
+    for (size_t i = 0; output != NULL && i < sizeof(markers) / sizeof(markers[0]) && !found; i += 1)
+    {
+        found = strcasestr(output, markers[i]) != NULL;
+    }
+    return found;
+}
+
 static bool diagnostic_present(const char* output)
 {
-    return output != NULL && (strcasestr(output, "error:") != NULL || strcasestr(output, "fatal error") != NULL);
+    return output != NULL && !infrastructure_diagnostic(output) &&
+           (strcasestr(output, "error:") != NULL || strcasestr(output, "fatal error") != NULL);
 }
 
 static void sanitize_diagnostic(const char* output, char* result, size_t capacity)
@@ -2561,9 +2639,13 @@ static void run_patched(const RunConfig* config, const Driver* driver, const Pro
             else if (!diagnostic_present(compile.output))
             {
                 char result[32];
-                char cause[128];
+                char cause[512];
+                sanitize_diagnostic(compile.output, cause, sizeof(cause));
                 snprintf(result, sizeof(result), "compile:exit:%d", compile.exit_code);
-                snprintf(cause, sizeof(cause), "compiler exited %d without a diagnostic", compile.exit_code);
+                if (cause[0] == 0)
+                {
+                    snprintf(cause, sizeof(cause), "compiler exited %d without a diagnostic", compile.exit_code);
+                }
                 observation_set(&final, result, cause);
                 finished = true;
             }
@@ -2664,9 +2746,13 @@ static void observe_original(const RunConfig* config, const Driver* driver, cons
     else
     {
         char result[32];
-        char cause[128];
+        char cause[512];
+        sanitize_diagnostic(compile.output, cause, sizeof(cause));
         snprintf(result, sizeof(result), "compile:exit:%d", compile.exit_code);
-        snprintf(cause, sizeof(cause), "compiler exited %d without a diagnostic", compile.exit_code);
+        if (cause[0] == 0)
+        {
+            snprintf(cause, sizeof(cause), "compiler exited %d without a diagnostic", compile.exit_code);
+        }
         observation_set(observation, result, cause);
     }
     process_result_clear(&compile);
@@ -4033,6 +4119,8 @@ static bool self_test(void)
                                  "int main(void) { return 0; }\n") &&
              selftest_write_path(root, "suite/nodialog.c", "/* requires_nodialog */\nint main(void) { return 0; }\n") &&
              selftest_write_path(root, "suite/timeout.c", "/* requires_compile_timeout */\nint main(void) { return 0; }\n") &&
+             selftest_write_path(root, "suite/ice.c", "/* requires_ice */\nint main(void) { return 0; }\n") &&
+             selftest_write_path(root, "suite/oom.c", "/* requires_oom */\nint main(void) { return 0; }\n") &&
              selftest_write_path(root, "suite/xfail-compile.c",
                                  "/* requires_xfail */\n"
                                  "/* { dg-xfail-if \"selftest expected compile failure\" { *-*-* } { \"-DSELFTEST_XFAIL_OPT\" } { \"\" } } */\n"
@@ -4054,6 +4142,8 @@ static bool self_test(void)
                                  "    case \"$arg\" in *.c) src=$arg ;; esac\n"
                                  "done\n"
                                  "if grep -q requires_compile_timeout \"$src\" 2>/dev/null; then sleep 5; exit 0; fi\n"
+                                 "if grep -q requires_ice \"$src\" 2>/dev/null; then echo \"$src:1:1: internal compiler error: selftest ICE\" >&2; exit 1; fi\n"
+                                 "if grep -q requires_oom \"$src\" 2>/dev/null; then echo \"error: out of memory for selftest\" >&2; exit 1; fi\n"
                                  "if grep -q requires_pipe_holder \"$src\" 2>/dev/null; then (sleep 5) & exit 0; fi\n"
                                  "if grep -q requires_crash \"$src\" 2>/dev/null; then kill -SEGV $$; fi\n"
                                  "if grep -q requires_nodialog \"$src\" 2>/dev/null; then exit 1; fi\n"
@@ -4074,7 +4164,7 @@ static bool self_test(void)
         ok = chmod(fake, 0755) == 0;
         selftest_check(&checks, &failures, ok, "make the fake driver executable");
     }
-    const size_t fixture_programs = 15;
+    const size_t fixture_programs = 17;
     DriverList drivers = { 0 };
     if (ok)
     {
@@ -4151,6 +4241,14 @@ static bool self_test(void)
                        "a silent nonzero compiler exit is abnormal, not a diagnosed refusal");
         selftest_check(&checks, &failures, strstr(results, "timeout\tdriver\tdriver-a\texecute\t") != NULL && strstr(results, "\trun\tcompile:timeout\tcompile:timeout\tabnormal\t-") != NULL,
                        "a compiler timeout is bounded and recorded as abnormal");
+        selftest_check(&checks, &failures,
+                       selftest_row_contains(results, "ice\tdriver\tdriver-a\texecute\t",
+                                             "\trun\tcompile:exit:1\tcompile:exit:1\tabnormal\t-") &&
+                           selftest_row_contains(results, "oom\tdriver\tdriver-a\texecute\t",
+                                                 "\trun\tcompile:exit:1\tcompile:exit:1\tabnormal\t-") &&
+                           selftest_row_contains(results, "ice\tdriver\tdriver-a\texecute\t", "internal compiler error") &&
+                           selftest_row_contains(results, "oom\tdriver\tdriver-a\texecute\t", "out of memory"),
+                       "an ICE or out-of-memory diagnostic is abnormal, not a diagnosed unsupported refusal");
         selftest_check(&checks, &failures, strstr(results, "xfail-compile\tdriver\tdriver-a\t") != NULL &&
                                               strstr(results, "\tcompile-xfail\tcompile:refused\tcompile:refused\texpected-fails\t-") != NULL,
                        "an option-dependent compile xfail is retained as expected-fails");
@@ -4359,7 +4457,48 @@ static bool self_test(void)
                                               strstr(pipe_text, "harness-error") != NULL,
                        "a compiler descendant holding captured output is bounded as a harness error");
         free(pipe_text);
-        ok = ok && missing_failed && pipe_failed;
+        char* bad_driver = format_alloc("%s/bad-driver", root);
+        char* bad_output = format_alloc("%s/bad-exec.tsv", root);
+        bool bad_ready = ok && selftest_write(bad_driver, "#!/nonexistent/selftest-interpreter\nexit 0\n") &&
+                         chmod(bad_driver, 0755) == 0;
+        DriverList bad_drivers = { 0 };
+        Driver bad_driver_entry = { .name = xstrdup("bad-driver"), .path = xstrdup(bad_driver), .reference = false };
+        driver_list_add(&bad_drivers, bad_driver_entry);
+        RunConfig bad_config = {
+            .suite = fault_missing,
+            .output = bad_output,
+            .work = fault_work,
+            .clang = "clang",
+            .linker = "clang",
+            .expected_programs = 1,
+            .timeout_seconds = BUSTER_GCC_TORTURE_DEFAULT_TIMEOUT,
+            .compile_timeout_seconds = 1,
+            .jobs = 1,
+            .quiet_summary = true,
+            .drivers = &bad_drivers,
+        };
+        const bool bad_failed = bad_ready && !run_suite(&bad_config);
+        char* bad_text = bad_failed ? read_text(bad_output, NULL) : NULL;
+        selftest_check(&checks, &failures, bad_failed && bad_text != NULL &&
+                                              strstr(bad_text, "harness:compile") != NULL &&
+                                              strstr(bad_text, "harness-error") != NULL &&
+                                              strstr(bad_text, "can't execute compiler") != NULL,
+                       "a failed child exec is recorded as a harness error, not a compiler result");
+        free(bad_text);
+        driver_list_clear(&bad_drivers);
+        free(bad_driver);
+        free(bad_output);
+        ProcessResult bad_cwd = { 0 };
+        if (bad_ready)
+        {
+            char* true_arguments[] = { "true", NULL };
+            bad_cwd = run_process(true_arguments, "/nonexistent/selftest-cwd", 1000, true, 0);
+        }
+        selftest_check(&checks, &failures, bad_ready && bad_cwd.launched && bad_cwd.harness_error &&
+                                              strstr(bad_cwd.harness_detail, "working directory") != NULL,
+                       "a failed child chdir is recorded as a harness error");
+        process_result_clear(&bad_cwd);
+        ok = ok && missing_failed && pipe_failed && bad_failed && bad_ready;
         driver_list_clear(&missing_drivers);
         driver_list_clear(&pipe_drivers);
         free(fault_missing);

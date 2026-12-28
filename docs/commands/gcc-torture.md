@@ -105,9 +105,11 @@ build/gcc-torture run \
   `expect` as `compile-xfail` or `run-xfail` (`unsupported` for an excluded
   program, `run` otherwise).
 - **Process outcomes.** A nonzero compiler exit counts as `compile:refused`
-  only when its output contains a diagnostic; a timeout, signal or silent
+  only when its output contains a source/compiler diagnostic; an internal
+  compiler error, allocation/resource failure, timeout, signal or silent
   nonzero exit is `compile:timeout`, `compile:signal:N` or `compile:exit:N`
-  and class `abnormal`. A failed launch, failed wait, missing compiler or a
+  and class `abnormal`. A failed launch (including a failed `exec` or working
+  directory change in the child), failed wait, missing compiler or a
   descendant holding the captured pipe open is `harness:*` and class
   `harness-error`; `run` writes the table and then fails if either the
   original or the patched observation is a harness error, keeping the original
@@ -152,8 +154,9 @@ build/gcc-torture run \
   program count.
 - **`--self-test`** builds a temporary suite with passing, refused-but-patched,
   failing, reference-failing, excluded, `ieee`, non-diagnostic crash, silent
-  nonzero exit, compile timeout, option-dependent skip/xfail and unexpected
-  pass programs plus two drivers and a reference. It proves both drivers cover
+  nonzero exit, internal-compiler-error and out-of-memory exits, compile
+  timeout, option-dependent skip/xfail and unexpected pass programs plus two
+  drivers and a reference. It proves both drivers cover
   every program, original and patched results stay separate, and `verify`
   refuses missing/unknown rows, contradictory classes, invented exclusions,
   changed flags/guard results, a required directive flag disappearing,
@@ -161,7 +164,8 @@ build/gcc-torture run \
   compilers and an omitted program file. Separate fault fixtures prove a
   missing compiler, a child holding the captured pipe and a diagnosed refusal
   followed by a patched harness failure fail the run while preserving their
-  observations; repeated captured timeouts also run under a small
+  observations, a failed child `exec` or working-directory change is a harness
+  error, and repeated captured timeouts also run under a small
   file-descriptor limit.
 
 ## Hosted opt-in run
