@@ -843,6 +843,7 @@ static bool wf_b1d_parse_type_name(WfB1FnCtx* fc, const uint8_t* kinds, const ui
             p = wf_parse_decl_item_cold(fc->eng, p, limit, wf_type_make(wty, 0u), WF_DECL_MODE_TYPE_NAME, wf_walk_type(), &item);
             wf_expect(fc->eng, item.ok, p);
             wty = item.ok ? wf_decl_item_type(fc->eng, &item, limit).word : wty;
+            wf_b1_refuse_varying(fc, wty);
             oty = returns_void && wf_ty_is_fnptr(wty) ? wf_b1d_void_fn_opt_ty(fc->opt) : oty;
         }
         else if (p < limit && kinds[p] == WF_TOK_LBRACKET)
@@ -928,6 +929,7 @@ static bool wf_b1d_parse_grouped_declarator(WfB1FnCtx* fc, const uint8_t* kinds,
     wf_b1d_refuse_runtime_extents(fc, kinds, datas, *pos_io, end);
     if (item.ok)
     {
+        wf_b1_refuse_varying(fc, item.type.word);
         uint32_t under = item.type.word;
         uint32_t depth = 0u;
         while ((under & BUSTER_WF_TY_ARRAY) != 0u && depth < 8u)
@@ -955,6 +957,7 @@ static bool wf_b1d_parse_grouped_declarator(WfB1FnCtx* fc, const uint8_t* kinds,
             wf_b1_error_holds(fc->eng, before); // that copy doesn't look at the parameters of a function that is known
         }
         d->is_unsized_arr = wf_type_is_array(item.type) && wf_type_byte_size(fc->eng, item.type.word) == 0u;
+        d->no_size = wf_type_is_array(item.type) && !wf_type_array_is_counted(fc->eng, item.type);
         d->ok = true;
         for (uint32_t q = *pos_io; q < end; q += 1u)
         {

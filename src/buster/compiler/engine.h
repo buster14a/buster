@@ -44,6 +44,12 @@
 #define BUSTER_WF_CHECK_LABELS 0
 #endif
 
+// The same for the shapes of declarators that are read without wf_parse_decl_item_cold: each asks the reader too and ends the
+// process if it says something else (wf_check_declarator).
+#ifndef BUSTER_WF_CHECK_DECLARATORS
+#define BUSTER_WF_CHECK_DECLARATORS BUSTER_WF_CHECK_LABELS
+#endif
+
 // Optimizing path seam (#5520, #5522 Opt-1): 0 in -O0 production builds (zero code/struct growth),
 // 1 in buster-opt and wf_opt_test.
 #ifndef BUSTER_WF_OPT

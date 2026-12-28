@@ -3095,6 +3095,14 @@ static WfVal wf_emit_ldouble_incdec_cold(WfEngine* eng, WfVal lv, bool is_inc, b
     return is_post ? old : lv;
 }
 
+// Whether a cast from FROM to TO, one of them a vector, is valid: from and to a vector or an integer of its size.
+BUSTER_WF_COLD
+static bool wf_vec_cast_ok_cold(WfEngine* eng, uint32_t from, uint32_t to)
+{
+    return (wf_ty_is_vector(eng, from) || wf_ty_is_vec_cast_int(from)) && (wf_ty_is_vector(eng, to) || wf_ty_is_vec_cast_int(to)) &&
+           wf_type_byte_size(eng, from) == wf_type_byte_size(eng, to);
+}
+
 // A cast to or from a vector keeps the bits: between two vectors or a vector and an integer, of one size (GNU C, #6038).
 // A vector is an object in memory: an integer in a register or an immediate is stored to a slot of its own, and the other
 // way the vector's bytes are read as the integer. Anything else fails the unit, as in gcc and clang.
@@ -3107,8 +3115,7 @@ static WfVal wf_emit_vec_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, ui
     const bool src_vec = wf_ty_is_vector(eng, src_ty);
     const bool dst_vec = wf_ty_is_vector(eng, dst_ty);
     const uint32_t sz = wf_type_byte_size(eng, dst_ty);
-    const bool ok = (src_vec || wf_ty_is_vec_cast_int(src_ty)) && (dst_vec || wf_ty_is_vec_cast_int(dst_ty)) &&
-                    wf_type_byte_size(eng, src_ty) == sz;
+    const bool ok = wf_vec_cast_ok_cold(eng, src_ty, dst_ty);
     const bool src_in_memory = src_vec || (wf_val_is_lval(src) && !wf_ty_is_bitfield(raw_ty));
     if (!ok)
     {
@@ -4387,6 +4394,10 @@ BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_make_array_type_cold(WfEngine* eng, uint32_t elem_ty, uint32_t elem_count, WfWalk walk)
 {
     wf_check_object_type_cold(eng, elem_ty, "an array of elements of incomplete type");
+    if (BUSTER_UNLIKELY((elem_ty & BUSTER_WF_TY_ARRAY) != 0u) && !wf_type_array_is_counted(eng, wf_type_make(elem_ty, 0u)) && wf_checks_on(eng))
+    {
+        wf_fail_cold(eng, "an array of arrays of unknown size");
+    }
     const uint32_t elem_sz = wf_type_byte_size(eng, elem_ty);
     const bool none = elem_count == BUSTER_WF_COUNT_NONE;
     elem_count = none ? 0u : elem_count;
