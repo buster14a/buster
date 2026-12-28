@@ -3456,6 +3456,403 @@ static void executable_test_frame_tails(ExecutableTestTally* tally)
     }
 }
 
+typedef struct ExecutableTestBigFrames ExecutableTestBigFrames;
+struct ExecutableTestBigFrames
+{
+    uint8_t* bytes;
+    uint32_t size;
+    uint32_t byte_capacity;
+    uint32_t* cie_offsets;
+    uint8_t* cie_widths;
+    uint32_t cie_count;
+    uint32_t* fde_offsets;
+    uint32_t* fde_cie_index;
+    uint32_t* fde_fixups;
+    uint32_t fde_count;
+    uint32_t* fixup_offsets;
+    uint8_t* fixup_kinds;
+    SymbolId* fixup_targets;
+    int64_t* fixup_addends;
+    uint32_t fixup_count;
+};
+
+static uint32_t executable_test_big_cie(ExecutableTestBigFrames* frames, uint8_t version, uint8_t fde_encoding, uint32_t extra_nops)
+{
+    const uint32_t start = frames->size;
+    const uint32_t zero = 0;
+    memcpy(frames->bytes + frames->size, &zero, 4);
+    frames->size += 4;
+    memcpy(frames->bytes + frames->size, &zero, 4);
+    frames->size += 4;
+    frames->bytes[frames->size++] = version;
+    frames->bytes[frames->size++] = 'z';
+    frames->bytes[frames->size++] = 'R';
+    frames->bytes[frames->size++] = 0;
+    frames->bytes[frames->size++] = 0x01;
+    frames->bytes[frames->size++] = 0x78;
+    frames->bytes[frames->size++] = 0x10;
+    frames->bytes[frames->size++] = 1;
+    frames->bytes[frames->size++] = fde_encoding;
+    static const uint8_t instructions[] = { 0x0c, 0x07, 0x08, 0x90, 0x01 };
+    memcpy(frames->bytes + frames->size, instructions, sizeof(instructions));
+    frames->size += (uint32_t)sizeof(instructions);
+    if (extra_nops != 0)
+    {
+        memset(frames->bytes + frames->size, 0, extra_nops);
+        frames->size += extra_nops;
+    }
+    while ((frames->size - start) % 4 != 0)
+    {
+        frames->bytes[frames->size++] = 0;
+    }
+    const uint32_t length = frames->size - start - 4;
+    memcpy(frames->bytes + start, &length, sizeof(length));
+    const uint32_t index = frames->cie_count;
+    frames->cie_offsets[index] = start;
+    frames->cie_widths[index] = fde_encoding == BUSTER_EXECUTABLE_EH_PE_PCREL_SDATA8 ? 8 : 4;
+    frames->cie_count += 1;
+    return index;
+}
+
+static uint32_t executable_test_big_fde(ExecutableTestBigFrames* frames, uint32_t cie_index, SymbolId target, int64_t addend, uint8_t fixup_kind, uint32_t range)
+{
+    const uint32_t start = frames->size;
+    const uint32_t width = frames->cie_widths[cie_index];
+    const uint32_t pointer = start + 4 - frames->cie_offsets[cie_index];
+    const uint32_t zero = 0;
+    memcpy(frames->bytes + frames->size, &zero, 4);
+    frames->size += 4;
+    memcpy(frames->bytes + frames->size, &pointer, 4);
+    frames->size += 4;
+    const uint32_t fde = frames->fde_count;
+    frames->fde_offsets[fde] = start;
+    frames->fde_cie_index[fde] = cie_index;
+    frames->fde_fixups[fde] = frames->fixup_count;
+    frames->fde_count += 1;
+    frames->fixup_offsets[frames->fixup_count] = frames->size;
+    frames->fixup_kinds[frames->fixup_count] = fixup_kind;
+    frames->fixup_targets[frames->fixup_count] = target;
+    frames->fixup_addends[frames->fixup_count] = addend;
+    frames->fixup_count += 1;
+    memset(frames->bytes + frames->size, 0, width);
+    frames->size += width;
+    if (width == 8)
+    {
+        const uint64_t wide_range = range;
+        memcpy(frames->bytes + frames->size, &wide_range, 8);
+        frames->size += 8;
+    }
+    else
+    {
+        memcpy(frames->bytes + frames->size, &range, 4);
+        frames->size += 4;
+    }
+    frames->bytes[frames->size++] = 0;
+    while ((frames->size - start) % 4 != 0)
+    {
+        frames->bytes[frames->size++] = 0;
+    }
+    const uint32_t length = frames->size - start - 4;
+    memcpy(frames->bytes + start, &length, sizeof(length));
+    return fde;
+}
+
+static AtomId executable_test_big_atom(Link* link, Arena* arena, const ExecutableTestBigFrames* frames)
+{
+    uint8_t* bytes = arena_push(arena, frames->size, 8);
+    if (bytes != 0)
+    {
+        memcpy(bytes, frames->bytes, frames->size);
+    }
+    AtomId atom = bytes != 0 ? link_add_atom(link, BUSTER_LINK_CLASS_EH_FRAME, 3, frames->size, bytes, 0) : 0;
+    for (uint32_t i = 0; atom != 0 && i < frames->fixup_count; i += 1)
+    {
+        atom = link_add_fixup(link, atom, frames->fixup_offsets[i], frames->fixup_kinds[i], frames->fixup_targets[i], frames->fixup_addends[i]) != 0 ? atom : 0;
+    }
+    return atom;
+}
+
+static void executable_test_frame_overflow_check(ExecutableTestTally* tally, Arena* tables, Arena* names, Arena* atom_bytes, ExecutableTestBigFrames* frames, uint8_t* marks, uint8_t* again,
+                                                 int32_t* entries, int32_t* expected, ExecutableCieCache* shared, const uint32_t* references, uint32_t expected_fdes, uint32_t expected_cies,
+                                                 const char* what, uint64_t detail)
+{
+    tables->length = 0;
+    names->length = 0;
+    atom_bytes->length = 0;
+    const LinkCapacity capacity = {
+        .names = 16,
+        .atoms = 4,
+        .symbols = BUSTER_EXECUTABLE_TEST_FRAMES_SYMBOLS + 4,
+        .fixups = frames->fixup_count + 4,
+        .wide_addends = 8,
+    };
+    Link link;
+    bool built = link_initialize(&link, tables, names, capacity);
+    for (uint32_t s = 1; built && s <= BUSTER_EXECUTABLE_TEST_FRAMES_SYMBOLS; s += 1)
+    {
+        char name[16];
+        snprintf(name, sizeof(name), "function_%u", s);
+        built = executable_test_symbol(&link, name, BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_FUNCTION) == s;
+        link.symbols.reference[s] = references[s];
+    }
+    const AtomId atom = built ? executable_test_big_atom(&link, atom_bytes, frames) : 0;
+    executable_test_expect(tally, atom != 0, what, detail);
+    if (atom != 0)
+    {
+        const uint32_t mark_bytes = frames->fixup_count + 2;
+        memset(marks, 0xa5, mark_bytes);
+        memset(again, 0xa5, mark_bytes);
+        bool plain = true;
+        bool plain_again = true;
+        ExecutableCieCache fresh = { 0 };
+        const uint32_t count = executable_eh_frame(&link, atom, marks, &plain, &fresh);
+        const uint32_t count_again = executable_eh_frame(&link, atom, again, &plain_again, shared);
+        executable_test_expect(tally, count == expected_fdes && count_again == expected_fdes && !plain && !plain_again && !fresh.out_of_memory && !shared->out_of_memory, what, detail);
+        executable_test_expect(tally, memcmp(marks, again, mark_bytes) == 0, "overflow shared CIE cache matches fresh", detail);
+        if (expected_fdes != UINT32_MAX)
+        {
+            executable_test_expect(tally, fresh.walked_count == expected_cies && shared->walked_count == expected_cies, "overflow CIE count", detail);
+            bool marks_ok = marks[frames->fixup_count] == 0xa5 && marks[frames->fixup_count + 1] == 0xa5;
+            for (uint32_t j = 0; marks_ok && j < expected_fdes; j += 1)
+            {
+                const uint32_t cie_idx = frames->fde_cie_index[j];
+                const uint8_t want = (uint8_t)(cie_idx < BUSTER_EXECUTABLE_EH_FRAME_CIES ? 1 + cie_idx : 33);
+                marks_ok = marks[frames->fde_fixups[j]] == want;
+            }
+            executable_test_expect(tally, marks_ok, "overflow marks", detail);
+            const uint64_t header = BUSTER_EXECUTABLE_TEST_FRAMES_HEADER;
+            const uint64_t address = BUSTER_EXECUTABLE_TEST_FRAMES_ADDRESS;
+            for (uint32_t j = 0; j < expected_fdes; j += 1)
+            {
+                const uint32_t fixup = frames->fde_fixups[j];
+                expected[2 * j] = (int32_t)((int64_t)references[frames->fixup_targets[fixup]] + frames->fixup_addends[fixup] - (int64_t)header);
+                expected[2 * j + 1] = (int32_t)(address + frames->fde_offsets[j] - header);
+            }
+            const bool given = executable_eh_frame_entries(&link, link.atoms.fixup_begin[atom], link.atoms.fixup_count[atom], count, marks, entries, header, address);
+            executable_test_expect(tally, given && memcmp(entries, expected, 8 * (uint64_t)expected_fdes) == 0, "overflow header entries", detail);
+        }
+    }
+}
+
+// Overflow CIE index past BUSTER_EXECUTABLE_EH_FRAME_CIES (#6597): growth boundaries, 4,096 and 16,384 CIEs/FDEs,
+// back-references across vector and overflow CIEs, mixed sdata4/sdata8 and >64-byte CIEs, and malformed pointers/CIEs.
+static void executable_test_frame_overflow(ExecutableTestTally* tally)
+{
+    const uint32_t max_cies = 16384;
+    const uint32_t max_fdes = 16640;
+    const uint32_t max_bytes = 1536 * 1024;
+    const LinkCapacity max_capacity = {
+        .names = 16,
+        .atoms = 4,
+        .symbols = BUSTER_EXECUTABLE_TEST_FRAMES_SYMBOLS + 4,
+        .fixups = max_fdes + 4,
+        .wide_addends = 8,
+    };
+    Arena work = arena_reserve(8 * 1024 * 1024);
+    Arena tables = arena_reserve(link_capacity_bytes(max_capacity));
+    Arena names = arena_reserve(BUSTER_EXECUTABLE_PAGE_BYTES);
+    Arena atom_bytes = arena_reserve(2 * max_bytes);
+    ExecutableTestBigFrames frames = {
+        .bytes = BUSTER_ARENA_PUSH_ARRAY(&work, uint8_t, max_bytes),
+        .byte_capacity = max_bytes,
+        .cie_offsets = BUSTER_ARENA_PUSH_ARRAY(&work, uint32_t, max_cies + 16),
+        .cie_widths = BUSTER_ARENA_PUSH_ARRAY(&work, uint8_t, max_cies + 16),
+        .fde_offsets = BUSTER_ARENA_PUSH_ARRAY(&work, uint32_t, max_fdes),
+        .fde_cie_index = BUSTER_ARENA_PUSH_ARRAY(&work, uint32_t, max_fdes),
+        .fde_fixups = BUSTER_ARENA_PUSH_ARRAY(&work, uint32_t, max_fdes),
+        .fixup_offsets = BUSTER_ARENA_PUSH_ARRAY(&work, uint32_t, max_fdes),
+        .fixup_kinds = BUSTER_ARENA_PUSH_ARRAY(&work, uint8_t, max_fdes),
+        .fixup_targets = BUSTER_ARENA_PUSH_ARRAY(&work, SymbolId, max_fdes),
+        .fixup_addends = BUSTER_ARENA_PUSH_ARRAY(&work, int64_t, max_fdes),
+    };
+    uint8_t* marks = BUSTER_ARENA_PUSH_ARRAY(&work, uint8_t, max_fdes + 2);
+    uint8_t* again = BUSTER_ARENA_PUSH_ARRAY(&work, uint8_t, max_fdes + 2);
+    int32_t* entries = BUSTER_ARENA_PUSH_ARRAY(&work, int32_t, 2 * max_fdes);
+    int32_t* expected = BUSTER_ARENA_PUSH_ARRAY(&work, int32_t, 2 * max_fdes);
+    const bool ready = work.base != 0 && tables.base != 0 && names.base != 0 && atom_bytes.base != 0 && frames.bytes != 0 && frames.cie_offsets != 0 && frames.cie_widths != 0 &&
+                       frames.fde_offsets != 0 && frames.fde_cie_index != 0 && frames.fde_fixups != 0 && frames.fixup_offsets != 0 && frames.fixup_kinds != 0 &&
+                       frames.fixup_targets != 0 && frames.fixup_addends != 0 && marks != 0 && again != 0 && entries != 0 && expected != 0;
+    executable_test_expect(tally, ready, "overflow test storage", 0);
+    if (ready)
+    {
+        uint32_t references[BUSTER_EXECUTABLE_TEST_FRAMES_SYMBOLS + 1] = { 0 };
+        for (uint32_t s = 1; s <= BUSTER_EXECUTABLE_TEST_FRAMES_SYMBOLS; s += 1)
+        {
+            references[s] = 0x10000u * s;
+        }
+        ExecutableCieCache shared = { 0 };
+        // Crosses the 8-lane vector boundary, initial overflow capacity (8+64=72 -> 73), second doubling (8+128=136 -> 137),
+        // and the issue's 4,096..16,384 scaling points.
+        static const uint32_t counts[] = { 9, 10, 17, 71, 72, 73, 136, 137, 4096, 16384 };
+        for (uint32_t c = 0; c < BUSTER_ARRAY_LENGTH(counts); c += 1)
+        {
+            const uint32_t n = counts[c];
+            frames.size = 0;
+            frames.cie_count = 0;
+            frames.fde_count = 0;
+            frames.fixup_count = 0;
+            for (uint32_t i = 0; i < n; i += 1)
+            {
+                const uint32_t cie = executable_test_big_cie(&frames, 1, BUSTER_EXECUTABLE_EH_PE_PCREL_SDATA4, 0);
+                executable_test_big_fde(&frames, cie, 1 + i % BUSTER_EXECUTABLE_TEST_FRAMES_SYMBOLS, (int64_t)(16 * i), BUSTER_LINK_FIXUP_PC32, 16);
+            }
+            // Back-references to every earlier CIE for small/medium sizes (covering every binary search span),
+            // and sampled across the full range for 4,096 and 16,384.
+            const uint32_t step = n <= 137 ? 1 : n / 64;
+            for (uint32_t back = 0; back < n; back += step)
+            {
+                executable_test_big_fde(&frames, back, 1 + back % BUSTER_EXECUTABLE_TEST_FRAMES_SYMBOLS, (int64_t)(32 * back), BUSTER_LINK_FIXUP_PC32, 16);
+            }
+            if (n > 137)
+            {
+                static const uint32_t fixed_backs[] = { 0, 7, 8, 9, 15, 16, 17, 71, 72, 73 };
+                for (uint32_t k = 0; k < BUSTER_ARRAY_LENGTH(fixed_backs); k += 1)
+                {
+                    const uint32_t back = fixed_backs[k];
+                    executable_test_big_fde(&frames, back, 1 + k % BUSTER_EXECUTABLE_TEST_FRAMES_SYMBOLS, (int64_t)(48 * k), BUSTER_LINK_FIXUP_PC32, 16);
+                }
+                executable_test_big_fde(&frames, n - 2, 1, 99, BUSTER_LINK_FIXUP_PC32, 16);
+                executable_test_big_fde(&frames, n - 1, 2, 115, BUSTER_LINK_FIXUP_PC32, 16);
+            }
+            executable_test_frame_overflow_check(tally, &tables, &names, &atom_bytes, &frames, marks, again, entries, expected, &shared, references, frames.fde_count, n,
+                                                 "overflow CIEs and back-references", n);
+        }
+
+        // Mixed sdata4 (PC32) and sdata8 (PC64) CIEs, including >64-byte CIEs that bypass the 64-byte CIE cache.
+        frames.size = 0;
+        frames.cie_count = 0;
+        frames.fde_count = 0;
+        frames.fixup_count = 0;
+        const uint32_t mixed_n = 80;
+        for (uint32_t i = 0; i < mixed_n; i += 1)
+        {
+            const bool wide = (i % 3) == 1;
+            const uint32_t extra_nops = (i == 5 || i == 40 || i == 75) ? 56 : 0;
+            const uint32_t cie = executable_test_big_cie(&frames, 1, wide ? BUSTER_EXECUTABLE_EH_PE_PCREL_SDATA8 : BUSTER_EXECUTABLE_EH_PE_PCREL_SDATA4, extra_nops);
+            executable_test_big_fde(&frames, cie, 1 + i % BUSTER_EXECUTABLE_TEST_FRAMES_SYMBOLS, (int64_t)(16 * i), wide ? BUSTER_LINK_FIXUP_PC64 : BUSTER_LINK_FIXUP_PC32, 16);
+        }
+        for (uint32_t back = 0; back < mixed_n; back += 1)
+        {
+            const uint8_t kind = frames.cie_widths[back] == 8 ? BUSTER_LINK_FIXUP_PC64 : BUSTER_LINK_FIXUP_PC32;
+            executable_test_big_fde(&frames, back, 1 + back % BUSTER_EXECUTABLE_TEST_FRAMES_SYMBOLS, (int64_t)(24 * back), kind, 16);
+        }
+        executable_test_frame_overflow_check(tally, &tables, &names, &atom_bytes, &frames, marks, again, entries, expected, &shared, references, frames.fde_count, mixed_n,
+                                             "mixed sdata4/sdata8 and large overflow CIEs", mixed_n);
+
+        // Mutated fixup kinds and lengths on back-references to overflow sdata8 and sdata4 CIEs must fail.
+        const uint32_t back_sdata8_fde = mixed_n + 40;
+        const uint32_t back_sdata4_fde = mixed_n + 39;
+        const uint32_t back_vec8_fde = mixed_n + 4;
+        frames.fixup_kinds[frames.fde_fixups[back_sdata8_fde]] = BUSTER_LINK_FIXUP_PC32;
+        executable_test_frame_overflow_check(tally, &tables, &names, &atom_bytes, &frames, marks, again, entries, expected, &shared, references, UINT32_MAX, mixed_n,
+                                             "overflow sdata8 CIE rejects PC32 fixup", back_sdata8_fde);
+        frames.fixup_kinds[frames.fde_fixups[back_sdata8_fde]] = BUSTER_LINK_FIXUP_PC64;
+
+        uint32_t saved_len = 0;
+        memcpy(&saved_len, frames.bytes + frames.fde_offsets[back_sdata8_fde], 4);
+        const uint32_t short_wide = 16;
+        memcpy(frames.bytes + frames.fde_offsets[back_sdata8_fde], &short_wide, 4);
+        executable_test_frame_overflow_check(tally, &tables, &names, &atom_bytes, &frames, marks, again, entries, expected, &shared, references, UINT32_MAX, mixed_n,
+                                             "overflow sdata8 CIE rejects FDE shorter than 20 bytes", back_sdata8_fde);
+        memcpy(frames.bytes + frames.fde_offsets[back_sdata8_fde], &saved_len, 4);
+
+        frames.fixup_kinds[frames.fde_fixups[back_sdata4_fde]] = BUSTER_LINK_FIXUP_PC64;
+        executable_test_frame_overflow_check(tally, &tables, &names, &atom_bytes, &frames, marks, again, entries, expected, &shared, references, UINT32_MAX, mixed_n,
+                                             "overflow sdata4 CIE rejects PC64 fixup", back_sdata4_fde);
+        frames.fixup_kinds[frames.fde_fixups[back_sdata4_fde]] = BUSTER_LINK_FIXUP_PC32;
+
+        frames.fixup_kinds[frames.fde_fixups[back_vec8_fde]] = BUSTER_LINK_FIXUP_PC32;
+        executable_test_frame_overflow_check(tally, &tables, &names, &atom_bytes, &frames, marks, again, entries, expected, &shared, references, UINT32_MAX, mixed_n,
+                                             "first-8 sdata8 CIE rejects PC32 fixup past overflow", back_vec8_fde);
+        frames.fixup_kinds[frames.fde_fixups[back_vec8_fde]] = BUSTER_LINK_FIXUP_PC64;
+
+        // Malformed pointers and CIEs past the 8-CIE limit (80 CIEs, after overflow growth).
+        frames.size = 0;
+        frames.cie_count = 0;
+        frames.fde_count = 0;
+        frames.fixup_count = 0;
+        for (uint32_t i = 0; i < 80; i += 1)
+        {
+            const uint32_t cie = executable_test_big_cie(&frames, 1, BUSTER_EXECUTABLE_EH_PE_PCREL_SDATA4, 0);
+            executable_test_big_fde(&frames, cie, 1 + i % BUSTER_EXECUTABLE_TEST_FRAMES_SYMBOLS, (int64_t)(16 * i), BUSTER_LINK_FIXUP_PC32, 16);
+        }
+        const uint32_t probe_fde = 79;
+        const uint32_t probe_off = frames.fde_offsets[probe_fde];
+        uint32_t orig_ptr = 0;
+        memcpy(&orig_ptr, frames.bytes + probe_off + 4, 4);
+        const uint32_t bad_pointers[] = {
+            probe_off + 4 - (frames.cie_offsets[40] + 4),
+            probe_off + 4 - (frames.cie_offsets[2] + 4),
+            probe_off + 4 - frames.fde_offsets[40],
+            4,
+            2,
+            probe_off + 8,
+        };
+        for (uint32_t b = 0; b < BUSTER_ARRAY_LENGTH(bad_pointers); b += 1)
+        {
+            memcpy(frames.bytes + probe_off + 4, &bad_pointers[b], 4);
+            executable_test_frame_overflow_check(tally, &tables, &names, &atom_bytes, &frames, marks, again, entries, expected, &shared, references, UINT32_MAX, 80,
+                                                 "overflow malformed CIE pointer refused", b);
+        }
+        memcpy(frames.bytes + probe_off + 4, &orig_ptr, 4);
+
+        // Short FDE and wrong fixup kind past 8 CIEs.
+        uint32_t probe_len = 0;
+        memcpy(&probe_len, frames.bytes + probe_off, 4);
+        const uint32_t short_len = 8;
+        memcpy(frames.bytes + probe_off, &short_len, 4);
+        executable_test_frame_overflow_check(tally, &tables, &names, &atom_bytes, &frames, marks, again, entries, expected, &shared, references, UINT32_MAX, 80,
+                                             "overflow short FDE refused", 0);
+        memcpy(frames.bytes + probe_off, &probe_len, 4);
+
+        frames.fixup_kinds[frames.fde_fixups[probe_fde]] = BUSTER_LINK_FIXUP_ABS32;
+        executable_test_frame_overflow_check(tally, &tables, &names, &atom_bytes, &frames, marks, again, entries, expected, &shared, references, UINT32_MAX, 80,
+                                             "overflow ABS32 FDE fixup refused", 0);
+        frames.fixup_kinds[frames.fde_fixups[probe_fde]] = BUSTER_LINK_FIXUP_PC32;
+
+        // Unreferenced unindexable CIE at index 8 (9th CIE), at index 80 (after growth), and large (>64 bytes) unindexable CIE.
+        const uint32_t base_size = frames.size;
+        const uint32_t base_cies = frames.cie_count;
+        executable_test_big_cie(&frames, 2, BUSTER_EXECUTABLE_EH_PE_PCREL_SDATA4, 0);
+        executable_test_frame_overflow_check(tally, &tables, &names, &atom_bytes, &frames, marks, again, entries, expected, &shared, references, UINT32_MAX, 81,
+                                             "unreferenced unindexable CIE after overflow growth refused", 0);
+        frames.size = base_size;
+        frames.cie_count = base_cies;
+
+        executable_test_big_cie(&frames, 1, 0x00, 56);
+        executable_test_frame_overflow_check(tally, &tables, &names, &atom_bytes, &frames, marks, again, entries, expected, &shared, references, UINT32_MAX, 81,
+                                             "unreferenced large unindexable overflow CIE refused", 0);
+        frames.size = base_size;
+        frames.cie_count = base_cies;
+
+        // Unindexable CIE after a zero-length terminator past 8 CIEs must be ignored.
+        const uint32_t zero_term = 0;
+        memcpy(frames.bytes + frames.size, &zero_term, 4);
+        frames.size += 4;
+        executable_test_big_cie(&frames, 2, 0x00, 0);
+        executable_test_frame_overflow_check(tally, &tables, &names, &atom_bytes, &frames, marks, again, entries, expected, &shared, references, 80, 80,
+                                             "unindexable CIE after overflow terminator ignored", 0);
+
+        // Unreferenced unindexable CIE specifically at index 8 (the 9th CIE).
+        frames.size = 0;
+        frames.cie_count = 0;
+        frames.fde_count = 0;
+        frames.fixup_count = 0;
+        for (uint32_t i = 0; i < BUSTER_EXECUTABLE_EH_FRAME_CIES; i += 1)
+        {
+            const uint32_t cie = executable_test_big_cie(&frames, 1, BUSTER_EXECUTABLE_EH_PE_PCREL_SDATA4, 0);
+            executable_test_big_fde(&frames, cie, 1 + i % BUSTER_EXECUTABLE_TEST_FRAMES_SYMBOLS, (int64_t)(16 * i), BUSTER_LINK_FIXUP_PC32, 16);
+        }
+        executable_test_big_cie(&frames, 1, 0x00, 0);
+        executable_test_frame_overflow_check(tally, &tables, &names, &atom_bytes, &frames, marks, again, entries, expected, &shared, references, UINT32_MAX, 9,
+                                             "unreferenced unindexable ninth CIE refused", 0);
+    }
+    arena_release(&atom_bytes);
+    arena_release(&names);
+    arena_release(&tables);
+    arena_release(&work);
+}
+
 static bool executable_test_frames(uint64_t seed)
 {
     ExecutableTestTally tally = {
@@ -3482,6 +3879,7 @@ static bool executable_test_frames(uint64_t seed)
     bool ready = frames != 0 && walk_entries != 0 && vector_entries != 0 && expected != 0 && tables.base != 0 && names.base != 0 && bytes.base != 0;
     executable_test_expect(&tally, ready, "room for the atoms", 0);
     executable_test_frame_tails(&tally);
+    executable_test_frame_overflow(&tally);
     uint64_t vector_taken = 0;
     uint64_t walk_taken = 0;
     // The CIEs that the atoms read so far found indexable.
@@ -3841,6 +4239,49 @@ static bool executable_test_unwind_many_cies(ExecutableTestLink* test, SymbolId*
     return atom != 0 && link_check(link) == LINK_ERROR_NONE;
 }
 
+// A program with one .eh_frame atom holding 80 CIEs (crossing the 64-entry overflow growth boundary) and FDEs that
+// both follow their own CIE and back-reference earlier CIEs in the vector and overflow ranges.
+static bool executable_test_unwind_many_cies_backrefs(ExecutableTestLink* test, SymbolId* start, ExecutableTestFrames* frames)
+{
+    const uint32_t cie_total = 80;
+    const LinkCapacity capacity = {
+        .names = 8,
+        .atoms = 24,
+        .symbols = 8,
+        .fixups = 128,
+        .wide_addends = 4,
+    };
+    bool result = executable_test_link_begin_with(test, 8 * BUSTER_EXECUTABLE_PAGE_BYTES, capacity);
+    Link* link = &test->link;
+    *start = result ? executable_test_symbol(link, "_start", BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_FUNCTION) : 0;
+    const SymbolId function = result ? executable_test_symbol(link, "function", BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_FUNCTION) : 0;
+    result = result && *start != 0 && function != 0;
+    ExecutableTestCode code = { 0 };
+    executable_test_exit(&code, 0);
+    uint8_t body[16];
+    memset(body, BUSTER_EXECUTABLE_INT3, sizeof(body));
+    result = result && executable_test_code(test, 32, &code, 1, *start) != 0 && executable_test_data(test, BUSTER_LINK_CLASS_TEXT, 4, sizeof(body), body, function) != 0;
+    memset(frames, 0, sizeof(*frames));
+    uint32_t cie_starts[80] = { 0 };
+    uint32_t fde_index = 0;
+    for (uint32_t cie = 0; result && cie < cie_total; cie += 1)
+    {
+        cie_starts[cie] = frames->size;
+        executable_test_frames_cie(frames, EXECUTABLE_TEST_CIE_ZR, 0);
+        executable_test_frames_fde(frames, fde_index == 1 ? function : *start, fde_index < 2 ? 0 : -(int64_t)(16 * fde_index), fde_index == 0 ? 32 : 16, 2, 0);
+        fde_index += 1;
+    }
+    static const uint32_t back_targets[] = { 0, 3, 7, 8, 9, 15, 16, 23, 39, 63, 71, 72, 73, 78, 79 };
+    for (uint32_t b = 0; result && b < BUSTER_ARRAY_LENGTH(back_targets); b += 1)
+    {
+        frames->cie = cie_starts[back_targets[b]];
+        executable_test_frames_fde(frames, *start, -(int64_t)(16 * fde_index), 16, 2, 0);
+        fde_index += 1;
+    }
+    const AtomId atom = result ? executable_test_frames_atom(link, &test->bytes, frames) : 0;
+    return atom != 0 && link_check(link) == LINK_ERROR_NONE;
+}
+
 // Writes `link` with every lane count, each from zeroed fields over the last file
 // scribbled over: whether every write succeeded into the same file, which runs, and whose unwind tables keep
 // executable_test_unwind's rules (with the functions of units below `units`). *result gets the first write's.
@@ -4092,6 +4533,30 @@ static bool executable_test_unwind_links(const ExecutableTestDirectory* director
     if (built)
     {
         executable_test_expect(&tally, executable_test_unwind_writes(directory, &tally, &test.link, start, path, 0, "an atom of ten CIEs", &result), "ten CIEs indexed", 0);
+    }
+    if (frames != 0)
+    {
+        executable_test_link_end(&test);
+    }
+    // An atom crossing the overflow CIE index growth boundary with back-references to earlier CIEs: it indexes across
+    // all lane counts, and starving its scratch arena reports EXECUTABLE_ERROR_MEMORY rather than EXECUTABLE_ERROR_UNWIND.
+    built = frames != 0 && executable_test_unwind_many_cies_backrefs(&test, &start, frames);
+    executable_test_expect(&tally, built, "the 80-CIE back-reference program", 0);
+    if (built)
+    {
+        executable_test_expect(&tally, executable_test_unwind_writes(directory, &tally, &test.link, start, path, 0, "an atom of 80 CIEs with back-references", &result),
+                               "80 CIEs with back-references indexed", 0);
+        executable_test_expect(&tally, result.fdes == 95, "80 CIEs with back-references FDE count", result.fdes);
+        bool succeeded = false;
+        uint64_t wrong = UINT64_MAX;
+        for (uint64_t room = 0; !succeeded && room <= BUSTER_EXECUTABLE_TEST_MAX_ROOM; room += BUSTER_EXECUTABLE_TEST_ROOM_STEP)
+        {
+            unlink(path.pointer);
+            succeeded = executable_test_write_starved(&test.link, start, path, 1, 0, room, &result);
+            const bool clean = succeeded || (result.error == EXECUTABLE_ERROR_MEMORY && access(path.pointer, F_OK) != 0);
+            wrong = !clean && wrong == UINT64_MAX ? room : wrong;
+        }
+        executable_test_expect(&tally, wrong == UINT64_MAX && succeeded, "overflow CIE OOM reports EXECUTABLE_ERROR_MEMORY", wrong);
     }
     if (frames != 0)
     {

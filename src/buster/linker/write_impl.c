@@ -3360,10 +3360,11 @@ static uint64_t executable_chunk_runs(const ExecutableLayout* layout, const Exec
 //     (executable_eh_frame_sort).
 
 // The CIEs a lane's count found indexable lately, by their bytes, whole records of at most 64 (`totals` has each one's
-// bytes, 0 for none): a CIE the same as one of them, length and all, is indexable too, since executable_cie_indexable
-// reads only the record's bytes, and a link's CIEs are a few compilers' copies, the same in every object (#5018). And
-// the CIEs of the atom the walk read last: their count, and unless they are more than BUSTER_EXECUTABLE_EH_FRAME_CIES,
-// their offsets in it.
+// bytes, 0 for none, and `widths` its FDE pointer width, 4 or 8): a CIE the same as one of them, length and all, is
+// indexable with the same FDE width too, since executable_cie_fde_width reads only the record's bytes, and a link's
+// CIEs are a few compilers' copies, the same in every object (#5018). And the CIEs of the atom the walk read last:
+// their count, and unless they are more than BUSTER_EXECUTABLE_EH_FRAME_CIES, their offsets in it. `out_of_memory`
+// records an arena failure while growing the overflow CIE index on an atom with more than BUSTER_EXECUTABLE_EH_FRAME_CIES CIEs.
 typedef struct ExecutableCieCache ExecutableCieCache;
 struct ExecutableCieCache
 {
@@ -3372,64 +3373,139 @@ struct ExecutableCieCache
     uint32_t totals[2];
     uint32_t next;
     uint32_t walked_count;
+    uint8_t widths[2];
+    bool out_of_memory;
 };
 
-// Whether the CIE at `cie`, of `length` bytes past its length field and within the atom, is one the header can index:
-// by `cache`, a register's compare an entry, or else by its parse, which `cache` then keeps if it is. Out of line: the
-// walk and the vector path ask once a CIE, after their loops, which it would otherwise cost registers.
-static __attribute__((noinline)) bool executable_cie_known(ExecutableCieCache* cache, const uint8_t* bytes, uint64_t cie, uint32_t length)
+// The FDE pointer width (4 or 8) of the CIE at `cie`, of `length` bytes past its length field and within the atom, if
+// the header can index it, or 0 otherwise: by `cache`, a register's compare an entry, or else by its parse, which
+// `cache` then keeps if indexable. Out of line: the walk and the vector path ask once a CIE, which would otherwise
+// cost the hot loops their registers.
+static __attribute__((noinline)) uint32_t executable_cie_known_width(ExecutableCieCache* cache, const uint8_t* bytes, uint64_t cie, uint32_t length)
 {
     const uint64_t total = (uint64_t)length + 4;
     const bool whole = total <= 64;
     const __m512i record = _mm512_maskz_loadu_epi8(whole ? _bzhi_u64(~0ull, (uint32_t)total) : 0, bytes + cie);
-    const bool known = whole && ((cache->totals[0] == total && _mm512_cmpneq_epi8_mask(record, cache->records[0]) == 0) ||
-                                 (cache->totals[1] == total && _mm512_cmpneq_epi8_mask(record, cache->records[1]) == 0));
-    const bool indexable = known || executable_cie_indexable(bytes, cie, length);
-    if (indexable && !known && whole)
+    const bool hit0 = whole && cache->totals[0] == total && _mm512_cmpneq_epi8_mask(record, cache->records[0]) == 0;
+    const bool hit1 = !hit0 && whole && cache->totals[1] == total && _mm512_cmpneq_epi8_mask(record, cache->records[1]) == 0;
+    const uint32_t width = hit0 ? cache->widths[0] : hit1 ? cache->widths[1] : executable_cie_fde_width(bytes, cie, length);
+    if (width != 0 && !hit0 && !hit1 && whole)
     {
         cache->records[cache->next] = record;
         cache->totals[cache->next] = (uint32_t)total;
+        cache->widths[cache->next] = (uint8_t)width;
         cache->next ^= 1;
     }
-    return indexable;
+    return width;
 }
 
-// Walks the records of an .eh_frame atom by their lengths and keeps the preceding CIE offsets in one vector. Returns
-// how many FDEs the header can index, or UINT32_MAX for a refused record. `marks` takes which of the atom's fixups
-// are its FDEs' pc_begins', a byte a fixup, for executable_eh_frame_entries: 0 for the others, and for those 1 plus their
-// CIE's index among the atom's, for executable_point_fdes, or more than BUSTER_EXECUTABLE_EH_FRAME_CIES for a CIE past
-// the vector's. It has room for one byte past them (a failed FDE's mark may go there). The fixups' columns are taken
-// from the atom's first, so that the loop keeps one index for them and the marks. The CIEs met are checked when the
-// records are read (executable_cie_known, with the lane's `cache`), outside the loop. Out of line: an atom of one CIE
-// and its FDEs, as most are, doesn't pass here, and its count would otherwise pay for this loop's registers.
-// Whether the record at `pointed` in an .eh_frame atom of `size` bytes is a CIE: the records before it walked by
-// their lengths. The walk's overflow path asks it for a CIE past the eight its vector holds (an atom merged by a
-// relocatable link holds one CIE per input object).
-static bool executable_walk_cie_at(const uint8_t* bytes, uint64_t size, uint64_t pointed)
+static bool executable_cie_known(ExecutableCieCache* cache, const uint8_t* bytes, uint64_t cie, uint32_t length)
 {
-    uint64_t at = 0;
-    uint64_t head = 0;
-    bool walked = true;
-    while (walked && at < pointed && size - at >= 8)
+    return executable_cie_known_width(cache, bytes, cie, length) != 0;
+}
+
+// Lazily allocated sorted index of validated CIEs past the first BUSTER_EXECUTABLE_EH_FRAME_CIES held in the walk's
+// vector register (#6597). Each entry encodes `(offset << 1) | (width == 8)` in strictly ascending record order, so
+// the most recent overflow CIE is matched in O(1) and any earlier back-reference in O(log K) without rereading earlier
+// .eh_frame records.
+typedef struct ExecutableCieOverflow ExecutableCieOverflow;
+struct ExecutableCieOverflow
+{
+    Scratch scratch;
+    uint64_t* entries;
+    uint32_t count;
+    uint32_t capacity;
+};
+
+static __attribute__((noinline)) bool executable_cie_overflow_push(ExecutableCieOverflow* overflow, uint64_t offset, uint32_t width)
+{
+    bool ok = offset < (UINT64_C(1) << 63);
+    if (ok && overflow->count == overflow->capacity)
     {
-        memcpy(&head, bytes + at, sizeof(head));
-        const uint32_t length = (uint32_t)head;
-        walked = length >= 4 && (uint64_t)length <= size - at - 4;
-        if (walked)
+        if (overflow->scratch.arena == 0)
         {
-            at += 4 + (uint64_t)length;
+            overflow->scratch = scratch_begin(0);
+        }
+        const uint32_t capacity = overflow->capacity;
+        const uint32_t added = capacity == 0 ? 64u : capacity <= UINT32_MAX / 2 ? capacity : 0;
+        uint64_t* more = added != 0 ? BUSTER_ARENA_PUSH_ARRAY(overflow->scratch.arena, uint64_t, added) : 0;
+        if (more == 0)
+        {
+            ok = false;
+        }
+        else if (capacity == 0)
+        {
+            overflow->entries = more;
+            overflow->capacity = added;
+        }
+        else if (more == overflow->entries + capacity)
+        {
+            overflow->capacity = capacity + added;
+        }
+        else
+        {
+            ok = false;
         }
     }
-    bool result = walked && at == pointed && size - at >= 8;
-    if (result)
+    if (ok)
     {
-        memcpy(&head, bytes + at, sizeof(head));
-        const uint32_t length = (uint32_t)head;
-        result = (uint32_t)(head >> 32) == 0 && length >= 4 && (uint64_t)length <= size - at - 4;
+        overflow->entries[overflow->count] = (offset << 1) | (uint64_t)(width == 8 ? 1u : 0u);
+        overflow->count += 1;
     }
-    return result;
+    return ok;
 }
 
+static __attribute__((noinline)) uint32_t executable_cie_overflow_width(const ExecutableCieOverflow* overflow, uint64_t pointed)
+{
+    const uint32_t count = overflow->count;
+    const uint64_t* entries = overflow->entries;
+    uint32_t width = 0;
+    if (count != 0)
+    {
+        const uint64_t last_entry = entries[count - 1];
+        const uint64_t last_offset = last_entry >> 1;
+        if (pointed == last_offset)
+        {
+            width = (last_entry & 1u) != 0 ? 8u : 4u;
+        }
+        else if (pointed >= (entries[0] >> 1) && pointed < last_offset)
+        {
+            // pointed < last_offset < 2^63, so shifting by 1 cannot overflow.
+            const uint64_t target = pointed << 1;
+            const uint64_t target_hi = target | 1u;
+            uint32_t low = 0;
+            uint32_t span = count - 1;
+            while (span > 8)
+            {
+                const uint32_t half = span / 2;
+                const uint32_t mid = low + half;
+                low = entries[mid] <= target_hi ? mid : low;
+                span -= half;
+            }
+            const __mmask8 lanes = (__mmask8)_bzhi_u32(0xff, span);
+            const __m512i group = _mm512_maskz_loadu_epi64(lanes, entries + low);
+            const __m512i offsets = _mm512_and_si512(group, _mm512_set1_epi64(~1ll));
+            const uint32_t hit = _mm512_mask_cmpeq_epi64_mask(lanes, offsets, _mm512_set1_epi64((int64_t)target));
+            if (hit != 0)
+            {
+                const uint32_t at = low + _tzcnt_u32(hit);
+                width = (entries[at] & 1u) != 0 ? 8u : 4u;
+            }
+        }
+    }
+    return width;
+}
+
+// Walks the records of an .eh_frame atom once by their lengths, keeping the first eight CIE offsets in one vector
+// register and spilling any additional validated CIEs lazily into an ascending overflow index. Returns how many FDEs
+// the header can index, or UINT32_MAX for a refused record (or OOM, with `cache->out_of_memory` set). `marks` takes
+// which of the atom's fixups are its FDEs' pc_begins', a byte a fixup, for executable_eh_frame_entries: 0 for the
+// others, and for those 1 plus their CIE's index among the atom's, for executable_point_fdes, or more than
+// BUSTER_EXECUTABLE_EH_FRAME_CIES for a CIE past the vector's. It has room for one byte past them (a failed FDE's mark
+// may go there). The fixups' columns are taken from the atom's first, so that the loop keeps one index for them and
+// the marks. Each CIE is validated once when met (executable_cie_known_width, with the lane's `cache`). Out of line:
+// an atom of one CIE and its FDEs, as most are, doesn't pass here, and its count would otherwise pay for this loop's
+// registers.
 static __attribute__((noinline)) uint32_t executable_eh_frame_walk(const Link* link, AtomId atom, uint8_t* marks, ExecutableCieCache* cache)
 {
     _Static_assert(BUSTER_EXECUTABLE_EH_FRAME_CIES <= 8, "CIE offsets fit eight 64-bit lanes");
@@ -3438,6 +3514,7 @@ static __attribute__((noinline)) uint32_t executable_eh_frame_walk(const Link* l
     const uint32_t* fixup_offsets = link->fixups.offset + link->atoms.fixup_begin[atom];
     const uint8_t* fixup_kinds = link->fixups.kind + link->atoms.fixup_begin[atom];
     const uint32_t fixups_end = link->atoms.fixup_count[atom];
+    cache->out_of_memory = false;
     uint32_t fixup = 0;
     for (uint32_t i = 0; i < fixups_end; i += 64)
     {
@@ -3445,6 +3522,8 @@ static __attribute__((noinline)) uint32_t executable_eh_frame_walk(const Link* l
         _mm512_mask_storeu_epi8(marks + i, _bzhi_u64(~0ull, left), _mm512_setzero_si512());
     }
     __m512i cies = _mm512_setzero_si512();
+    uint64_t cie_widths = 0;
+    ExecutableCieOverflow overflow = { 0 };
     uint32_t cie_count = 0;
     uint64_t offset = 0;
     uint32_t count = 0;
@@ -3467,11 +3546,22 @@ static __attribute__((noinline)) uint32_t executable_eh_frame_walk(const Link* l
         {
             if (id == 0)
             {
-                if (cie_count < BUSTER_EXECUTABLE_EH_FRAME_CIES)
+                const uint32_t width = executable_cie_known_width(cache, bytes, offset, length);
+                valid = width != 0;
+                if (valid)
                 {
-                    cies = _mm512_mask_set1_epi64(cies, (__mmask8)(1u << cie_count), (int64_t)offset);
+                    if (cie_count < BUSTER_EXECUTABLE_EH_FRAME_CIES)
+                    {
+                        cies = _mm512_mask_set1_epi64(cies, (__mmask8)(1u << cie_count), (int64_t)offset);
+                        cie_widths |= (uint64_t)width << (8 * cie_count);
+                    }
+                    else if (!executable_cie_overflow_push(&overflow, offset, width))
+                    {
+                        cache->out_of_memory = true;
+                        valid = false;
+                    }
+                    cie_count += 1;
                 }
-                cie_count += 1;
             }
             else
             {
@@ -3480,9 +3570,12 @@ static __attribute__((noinline)) uint32_t executable_eh_frame_walk(const Link* l
                 const uint64_t pointed_offset = offset + 4 >= (uint64_t)id ? offset + 4 - (uint64_t)id : UINT64_MAX;
                 const __m512i pointed = _mm512_set1_epi64((int64_t)pointed_offset);
                 const uint32_t pointed_lane = _mm512_mask_cmpeq_epi64_mask(known_cies, cies, pointed);
-                bool known = pointed_lane != 0;
-                known = known || (cie_count > BUSTER_EXECUTABLE_EH_FRAME_CIES && executable_walk_cie_at(bytes, size, pointed_offset));
-                const uint32_t width = known && pointed_offset <= size - 4 ? executable_cie_fde_width(bytes, pointed_offset, executable_load32(bytes + pointed_offset)) : 0;
+                const uint32_t lane = _tzcnt_u32(pointed_lane);
+                uint32_t width = pointed_lane != 0 ? (uint32_t)((cie_widths >> (8 * lane)) & 0xff) : 0;
+                if (pointed_lane == 0 && cie_count > BUSTER_EXECUTABLE_EH_FRAME_CIES)
+                {
+                    width = executable_cie_overflow_width(&overflow, pointed_offset);
+                }
                 const uint8_t fde_kind = width == 8 ? BUSTER_LINK_FIXUP_PC64 : BUSTER_LINK_FIXUP_PC32;
                 const uint32_t minimum = 4 + 2 * width;
                 const uint64_t field = offset + 8;
@@ -3490,11 +3583,11 @@ static __attribute__((noinline)) uint32_t executable_eh_frame_walk(const Link* l
                 {
                     fixup += 1;
                 }
-                valid = known && width != 0 && length >= minimum && fixup < fixups_end && fixup_offsets[fixup] == field &&
+                valid = width != 0 && length >= minimum && fixup < fixups_end && fixup_offsets[fixup] == field &&
                         (fixup_kinds[fixup] & BUSTER_LINK_FIXUP_KIND) == fde_kind;
                 // An FDE that failed marks a fixup that isn't its own, or the byte after the atom's, which nothing
                 // then reads. No lane of the vector's counts as 32.
-                marks[fixup] = (uint8_t)(_tzcnt_u32(pointed_lane) + 1);
+                marks[fixup] = (uint8_t)(lane + 1);
                 // If this FDE failed, neither cursor is used again. The next valid field is after the one just used.
                 count += 1;
                 fixup += 1;
@@ -3504,35 +3597,10 @@ static __attribute__((noinline)) uint32_t executable_eh_frame_walk(const Link* l
     }
     // The short tail can contain only a zero-length terminator, which needs no CIE pointer.
     valid = valid && (offset == size || (size - offset >= 4 && executable_load32(bytes + offset) == 0));
-    if (cie_count <= BUSTER_EXECUTABLE_EH_FRAME_CIES)
+    _mm512_store_si512(cache->walked_cies, cies);
+    if (overflow.scratch.arena != 0)
     {
-        // Each CIE met, one a lane from the first, the header's to index.
-        _mm512_store_si512(cache->walked_cies, cies);
-        for (uint32_t c = 0; valid && c < cie_count; c += 1)
-        {
-            const uint64_t cie = cache->walked_cies[c];
-            valid = executable_cie_known(cache, bytes, cie, executable_load32(bytes + cie));
-        }
-    }
-    else
-    {
-        // More CIEs than the vector holds: walk the records again, asking of each CIE.
-        uint64_t at = 0;
-        while (valid && size - at >= 8)
-        {
-            uint64_t head;
-            memcpy(&head, bytes + at, sizeof(head));
-            const uint32_t length = (uint32_t)head;
-            if (length == 0)
-            {
-                break;
-            }
-            if ((uint32_t)(head >> 32) == 0)
-            {
-                valid = executable_cie_known(cache, bytes, at, length);
-            }
-            at += 4 + (uint64_t)length;
-        }
+        scratch_end(overflow.scratch);
     }
     cache->walked_count = cie_count;
     return valid ? count : UINT32_MAX;
@@ -6143,11 +6211,19 @@ static void executable_count_frames(const Link* link, ExecutableShared* shared, 
                 marks += plain ? 0 : (uint64_t)atoms->fixup_count[atom] + 1;
                 if (count == UINT32_MAX)
                 {
-                    const uint64_t size = link->atoms.size[atom];
-                    const bool too_large = size > BUSTER_EXECUTABLE_MAX_ATOM_BYTES;
-                    executable_lane_fail_detail(error, EXECUTABLE_ERROR_UNWIND,
-                                                too_large ? EXECUTABLE_CAUSE_UNWIND_ATOM_TOO_LARGE : EXECUTABLE_CAUSE_UNWIND_ATOM_MALFORMED, size,
-                                                BUSTER_EXECUTABLE_MAX_ATOM_BYTES, atom, 0, 0);
+                    if (cache.out_of_memory)
+                    {
+                        room = false;
+                        executable_lane_fail(error, EXECUTABLE_ERROR_MEMORY, 0, 0, 0);
+                    }
+                    else
+                    {
+                        const uint64_t size = link->atoms.size[atom];
+                        const bool too_large = size > BUSTER_EXECUTABLE_MAX_ATOM_BYTES;
+                        executable_lane_fail_detail(error, EXECUTABLE_ERROR_UNWIND,
+                                                    too_large ? EXECUTABLE_CAUSE_UNWIND_ATOM_TOO_LARGE : EXECUTABLE_CAUSE_UNWIND_ATOM_MALFORMED, size,
+                                                    BUSTER_EXECUTABLE_MAX_ATOM_BYTES, atom, 0, 0);
+                    }
                 }
                 else if (pool != 0 && !executable_frame_cies(link, shared, frames, atom, plain, &cache, arena))
                 {
@@ -14064,7 +14140,7 @@ static uint32_t executable_script_eh_frame_hdr_count(ExecutableScriptLayout* lay
         const uint32_t count = marks != NULL ? executable_eh_frame(link, atom, marks, &plain, &cache) : UINT32_MAX;
         if (count == UINT32_MAX)
         {
-            executable_script_fail(layout, EXECUTABLE_ERROR_UNWIND, 0, 0, atom);
+            executable_script_fail(layout, marks == NULL || cache.out_of_memory ? EXECUTABLE_ERROR_MEMORY : EXECUTABLE_ERROR_UNWIND, 0, 0, atom);
             result = UINT32_MAX;
         }
         else
@@ -14411,6 +14487,10 @@ static bool executable_script_eh_frame_hdr_fill_active(ExecutableScriptLayout* l
             bool plain = false;
             const uint32_t count = marks != NULL ? executable_eh_frame(link, atom, marks, &plain, &cache) : UINT32_MAX;
             result = count != UINT32_MAX;
+            if (!result)
+            {
+                executable_script_fail(layout, marks == NULL || cache.out_of_memory ? EXECUTABLE_ERROR_MEMORY : EXECUTABLE_ERROR_UNWIND, 0, 0, atom);
+            }
             if (result && count != 0)
             {
                 result = executable_eh_frame_entries_from(link, references, link->atoms.fixup_begin[atom], link->atoms.fixup_count[atom], count, plain ? NULL : marks,
