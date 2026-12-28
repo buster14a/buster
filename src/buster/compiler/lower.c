@@ -799,6 +799,7 @@ static uint64_t wf_structure_tail_cold(WfEngine* eng, uint32_t i, uint32_t count
     const __mmask64 m_amp = _mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_AMP));
     const __mmask64 m_comma = _mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_COMMA));
     const uint64_t m_id = (uint64_t)_mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_IDENT));
+    const uint64_t m_word = (uint64_t)_mm512_cmpge_epu8_mask(vk, _mm512_set1_epi8(WF_TOK_KW_BASE));
     const uint64_t m_val = (uint64_t)_mm512_cmplt_epu8_mask(_mm512_sub_epi8(vk, v_one), _mm512_set1_epi8(3)) |
                            (uint64_t)_mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_RBRACKET));
 
@@ -819,7 +820,7 @@ static uint64_t wf_structure_tail_cold(WfEngine* eng, uint32_t i, uint32_t count
     tile->semi_mask[w] = (uint64_t)m_semi & vmask;
     tile->rbrace_b0_mask[w] = m_rb0;
     tile->top_end_mask[w] = (m_rb0 | ((uint64_t)m_semi & m_b0 & m_p0)) & vmask;
-    const uint64_t amp_w = (uint64_t)m_amp & ~((m_val << 1) | prev_val) & (((m_id | (uint64_t)mp_l) >> 1) | (UINT64_C(1) << 63)) & vmask;
+    const uint64_t amp_w = (uint64_t)m_amp & ~((m_val << 1) | prev_val) & (((m_id | m_word | (uint64_t)mp_l) >> 1) | (UINT64_C(1) << 63)) & vmask;
     tile->amp_mask[w] = amp_w;
     tile->comma_mask[w] = (uint64_t)m_comma & vmask;
     tile->rparen_mask[w] = (uint64_t)mp_r & vmask;
@@ -892,6 +893,7 @@ static void wf_structure_tile(WfEngine* eng)
     const __m512i v_amp = _mm512_set1_epi8(WF_TOK_AMP);
     const __m512i v_comma = _mm512_set1_epi8(WF_TOK_COMMA);
     const __m512i v_id = _mm512_set1_epi8(WF_TOK_IDENT);
+    const __m512i v_word = _mm512_set1_epi8(WF_TOK_KW_BASE);
     const __m512i v_one = _mm512_set1_epi8(1);
     const __m512i v_three = _mm512_set1_epi8(3);
     __m128i running = _mm_mask_mov_epi8(_mm_set1_epi8((char)eng->carry_brace), (__mmask16)0xff00u, _mm_set1_epi8((char)eng->carry_paren));
@@ -920,6 +922,7 @@ static void wf_structure_tile(WfEngine* eng)
         const __mmask64 m_amp = _mm512_cmpeq_epi8_mask(vk, v_amp);
         const __mmask64 m_comma = _mm512_cmpeq_epi8_mask(vk, v_comma);
         const uint64_t m_id = (uint64_t)_mm512_cmpeq_epi8_mask(vk, v_id);
+        const uint64_t m_word = (uint64_t)_mm512_cmpge_epu8_mask(vk, v_word);
         const uint64_t m_val = (uint64_t)_mm512_cmplt_epu8_mask(_mm512_sub_epi8(vk, v_one), v_three) |
                                (uint64_t)_mm512_cmpeq_epi8_mask(vk, v_rbr);
 
@@ -940,8 +943,8 @@ static void wf_structure_tile(WfEngine* eng)
         tile->semi_mask[w] = (uint64_t)m_semi;
         tile->rbrace_b0_mask[w] = m_rb0;
         tile->top_end_mask[w] = m_rb0 | ((uint64_t)m_semi & m_b0 & m_p0);
-        // Exact unary `&ident` / `&(ident)` mask: keeps casts like `(void*)&x`!
-        const uint64_t amp_w = (uint64_t)m_amp & ~((m_val << 1) | prev_val) & (((m_id | (uint64_t)mp_l) >> 1) | (UINT64_C(1) << 63));
+        // Exact unary `&ident` / `&(ident)` mask, with `&__extension__ x` and its like: keeps casts like `(void*)&x`!
+        const uint64_t amp_w = (uint64_t)m_amp & ~((m_val << 1) | prev_val) & (((m_id | m_word | (uint64_t)mp_l) >> 1) | (UINT64_C(1) << 63));
         tile->amp_mask[w] = amp_w;
         amp_any |= amp_w;
         tile->comma_mask[w] = (uint64_t)m_comma;
@@ -29745,15 +29748,26 @@ static void wf_scan_addr_taken_cold(WfEngine* eng, uint32_t body_start, uint32_t
                     // `&p`, `&(p)`, `&((p))` stay marked; an inner `&p` (e.g. `&p[foo(&p)]`, `&(&p)[0]`) has its own
                     // bit in `amp_mask` and marks `p` independently. Missing a mark leaves a variable in a register
                     // and is wrong code; an extra one costs a frame slot.
+                    // `&__extension__ x` and `&__real__ x` address x too. What `&_Generic(...)` addresses, its type decides: any name may be it.
                     uint32_t aid = 0u;
                     uint32_t q = ai + 1u;
-                    while (q < body_end && kinds[q] == WF_TOK_LPAREN)
+                    uint32_t words = 0u;
+                    while (q < body_end && kinds[q] != WF_TOK_IDENT &&
+                           (kinds[q] == WF_TOK_LPAREN || kinds[q] == WF_TOK_KW_EXTENSION || kinds[q] == WF_TOK_KW_REAL || kinds[q] == WF_TOK_KW_IMAG))
                     {
+                        words += kinds[q] != WF_TOK_LPAREN ? 1u : 0u;
                         q += 1u;
+                    }
+                    if (BUSTER_UNLIKELY(q < body_end && kinds[q] == WF_TOK_KW_GENERIC))
+                    {
+                        eng->fn_at_bloom = ~UINT64_C(0);
+                        eng->fn_nat = 255u;
+                        done = true;
+                        break;
                     }
                     if (q < body_end && kinds[q] == WF_TOK_IDENT)
                     {
-                        const uint32_t lp = q - (ai + 1u);
+                        const uint32_t lp = q - (ai + 1u) - words;
                         uint32_t r = q + 1u;
                         uint32_t closed = 0u;
                         while (closed < lp && r < body_end && kinds[r] == WF_TOK_RPAREN)

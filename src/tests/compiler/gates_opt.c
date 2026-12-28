@@ -299,6 +299,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "kr_call", 2u, "", 0u },
     { "label_diff", 11u, "", 0u },
     { "paren_str", 1u, "", 0u },
+    { "pointee_addr", 1u, "", 0u }, // `__real__` of a double
     { "pragma_in_body", 1u, "", 0u },
     { "prototypes", 4u, "", 0u },
     { "return_bounds", 38u, "", 0u },

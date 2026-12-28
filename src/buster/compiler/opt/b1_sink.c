@@ -37,6 +37,7 @@ static WfB1SinkPrescan wf_b1_sink_prescan(WfTile* tile, const uint8_t* kinds, ui
     const __m512i v_colon = _mm512_set1_epi8((char)WF_TOK_COLON);
     const __m512i v_ident = _mm512_set1_epi8((char)WF_TOK_IDENT);
     const __m512i v_lp = _mm512_set1_epi8((char)WF_TOK_LPAREN);
+    const __m512i v_word = _mm512_set1_epi8((char)WF_TOK_KW_BASE);
     const __m512i v_one = _mm512_set1_epi8(1);
     const __m512i v_ends_b = _mm512_setr_epi32(0x3f2f1f0f, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     const __m512i v_cperm_b = _mm512_setr_epi32(
@@ -62,6 +63,7 @@ static WfB1SinkPrescan wf_b1_sink_prescan(WfTile* tile, const uint8_t* kinds, ui
         const uint64_t m_semi = (uint64_t)_mm512_cmpeq_epi8_mask(vk, v_semi);
         const uint64_t m_colon = (uint64_t)_mm512_cmpeq_epi8_mask(vk, v_colon);
         const uint64_t m_tgt = (uint64_t)_mm512_cmpeq_epi8_mask(vk, v_ident) |
+                               (uint64_t)_mm512_cmpge_epu8_mask(vk, v_word) |
                                (uint64_t)_mm512_cmpeq_epi8_mask(vk, v_lp);
         const uint64_t next_ok = (m_tgt >> 1) | ((uint64_t)1u << 63);
         const uint64_t m_uamp = m_amp & next_ok;
@@ -99,6 +101,7 @@ static WfB1SinkPrescan wf_b1_sink_prescan(WfTile* tile, const uint8_t* kinds, ui
         const uint64_t m_semi = (uint64_t)_mm512_mask_cmpeq_epi8_mask(tail_m, vk, v_semi);
         const uint64_t m_colon = (uint64_t)_mm512_mask_cmpeq_epi8_mask(tail_m, vk, v_colon);
         const uint64_t m_tgt = (uint64_t)_mm512_mask_cmpeq_epi8_mask(tail_m, vk, v_ident) |
+                               (uint64_t)_mm512_cmpge_epu8_mask(vk, v_word) |
                                (uint64_t)_mm512_mask_cmpeq_epi8_mask(tail_m, vk, v_lp);
         const uint64_t m_uamp = m_amp & (m_tgt >> 1);
 
