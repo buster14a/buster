@@ -53,7 +53,8 @@ Read the one for what you change; this file has what every change needs: the too
 | [Language](wavefront-language.md) | qualifiers, complex, binary128, attributes, pragmas, size limits |
 | [Generated code](wavefront-codegen.md) | `-O0`: unwinding, alignment, `always_inline`, switches, inline assembly, vectors |
 | [Optimizer](wavefront-optimizer.md) | `buster-opt`: its code and encoder, the checks on B1 and B2, whole-program differentials |
-| [Inlining](wavefront-inlining.md) | `buster-opt`: which calls take the function's body, and how |
+| [Per-function optimization experiment](wavefront-adaptive.md) | Compile time and generated program speed when selecting bodies for optimization and inlining |
+| [Inlining](wavefront-inlining.md) | Self tail calls and which functions `buster-opt` inlines |
 | [Wide vectors and masks](wavefront-wide.md) | `buster-opt`: vectors of 32 and 64 bytes and masks, in registers, in arithmetic and in calls |
 | [The machine code against clang's](wavefront-equiv.md) | `wf_equiv`: whether our code does what clang's does for every input, and what the gate `equiv` expects |
 | [Two versions of a kernel](wavefront-kernels.md) | `wf_equiv pair` and `wf_equiv layer`: the engine's vector code for Zen 5 against that for x86-64-v3 |
@@ -71,7 +72,7 @@ move what a fixture or a function does into its own comment.
 | `buster-opt` | `src/buster/app/opt.c`, `compiler/opt/cli.c`, `compiler/opt/cli_record.c` | Lean static optimizing `-c` driver (`#define BUSTER_WF_OPT 1`, #5520/#5522 Opt-1: persistent `WfOptUnitStore`, C17 qualifier/type/fn-sig/attribute side tables, Clang 23.1.4 predefines, Fallback Compatibility Contract incl. unknown `__builtin_*` refusal (#5567), batch manifests rejected until supported; zero `-O0` cost) |
 | `buster-wf` | `src/tests/compiler/driver.c` | Driver with `--test`, `--bench-warm`, `--bench-batch`, `--perf-stages`, `--census`, `--census-json`, `--census-fns`, `--census-skip-tsv`, `--census-skip-expect`, `--record`, `--dump-mops`, `--replay-mops` ([the optimizer guide](wavefront-optimizer.md#the-encoder-corpus-5525)), `--dump-baked-predefs` |
 | `buster-cxx`, `wf_cxx_check` | `src/buster/app/cxx.c`, `compiler/cxx/print.c`, `tests/compiler/cxx/check.c` | The C++ driver, which reads text and declarations so far, and its checks against clang (#6135, [guide](cxx.md)) |
-| `wf_gates` | `src/tests/compiler/gates.c` | Single-command C gate runner (builds Release/static/opt/ASan+UBSan, runs `--test`, `wf_opt_test` (`--opt1`, `--ir`, `--const`), `wf_opt_b1_test`, `wf_opt_b2_test`, `wf_opt_corpus_test`, `wf_opt_enc_test`, `--wf-opt` contract checks, tile invariance, c-testsuite 220/220 + B1 IR/interp 220/220, B2's checker alone and its seeded faults (#5834), B2's operations and their native code run against the IR (#5833, #6125), SQLite0/14 + B1/B2 verified `sqlite3.c`, Lua 33u x 3 link orders + B1/B2 `lvm.c`, musl 1,336u + run set, RAD 5/5 + 8/8 official tests, C3 skip census against four reviewed corpus lists, `wf_objcheck` on every corpus object, ASan+UBSan+LSan sweep with the label check, value fixtures included, C17 diagnostic pairs (advisory, [the checks guide](wavefront-checks.md#c17-diagnostic-pairs-5636)); explicit `--only msan` and `--only tsan` run MSan with origins and TSan on `--wf-pipe`) |
+| `wf_gates` | `src/tests/compiler/gates.c` | Single-command C gate runner (builds Release/static/opt/ASan+UBSan, runs `--test`, `wf_opt_test` (`--opt1`, `--ir`, `--const`), `wf_opt_b1_test`, `wf_opt_b2_test`, `wf_opt_corpus_test`, `wf_opt_enc_test`, `--wf-opt` contract checks, tile invariance, c-testsuite 220/220 + B1 IR/interp 220/220, B2's checker alone and its seeded faults (#5834), B2's operations and their native code run against the IR (#5833, #6125), SQLite0/14 + B1/B2 verified `sqlite3.c`, Lua 33u x 3 link orders + B1/B2 `lvm.c`, musl 1,336u + run set, RAD 5/5 + 8/8 official tests, C3 skip census against four reviewed corpus lists, `wf_objcheck` on every corpus object, ASan+UBSan+LSan sweep with the label check, value fixtures included, C17 diagnostic pairs ([the checks guide](wavefront-checks.md#c17-diagnostic-pairs-5636)); explicit `--only msan` and `--only tsan` run MSan with origins and TSan on `--wf-pipe`) |
 | `wf_opt_test --opt1` | `src/tests/compiler/opt/opt.c` | Unit & negative test suite for the Opt-1 seam (#5522: persistent capture, C17 qualifiers/`_Atomic`, TBAA, exact array bounds `T[static N]` vs decayed refusal, fn-ptr signatures, attributes, `#5278` address-taken precision, Clang 23.1.4 predefines, `#pragma STDC`, Fallback Compatibility Contract) |
 | `wf_opt_test --const` | `src/tests/compiler/constant.c` | Part of the same program: constant values, their facts and their arithmetic against clang ([the checks guide](wavefront-checks.md#constant-values-wf_opt_test---const-6202)) |
 | `wf_opt_test --ir` | `src/tests/compiler/opt/ir.c` | Part of `tests/compiler/opt/opt.c`'s program, so that the engine is compiled once for both suites (#5966; no argument runs both). Unit, negative, linear-complexity & interpreter test suite for M1a Opt-2.1/Opt-3 (#5523/#5524: provisional 16 B + 16 B `WfOptIr`, positional phis & edge ordinals, neutral binary dump with a version and CRC32C & canonical textual roundtrip, 2-tier `#4337` SSA builder, iterative Tarjan SCC acyclic & independent leaf checks, 74 negative verifier tests incl. call-signature checks (#5568) and how calls pass aggregates (#5829), an opcode-row consumer roundtrip/remap and wrong-operand-type control plus checking every opcode's generated traits (operand count, purity, memory reads/writes, may-trap, commutativity) against `wf_opt_interp` with explicit conservative IR contracts, fail-closed unobserved-opcode checks and planted wrong-trait controls (#5679), 4x complexity scaling guards, and `M1a` `wf_opt_interp` with runtime `call.ind` signature traps, a definedness shadow (an undefined branch, address, divisor, libc argument or entry return from `undef` or uninitialized `alloca`/`malloc` bytes, and a shift count not below the width, are refused; #5568), host libc allowlist, virtual `FILE*`, strict refusal & T3 mapped-page semantics) |
@@ -256,6 +257,9 @@ failure statuses, depfiles through the manifest and the GNU Make `$(file >>manif
 
 ## Build commands (Zen 5 / `benchpress`)
 
+For [local fixture work](build.md#a-quick-wavefront-edit), `./build.sh --target wf-edit`
+builds the driver and runner incrementally at `-O0`. Use the optimized commands below for qualification.
+
 ```sh
 mapfile -d '' -t zen5 < <(BUSTER_HOST_ARCH=znver5 ./build.sh print-host-flags)
 clang -g "${zen5[@]}" -O3 -fno-strict-aliasing -fsigned-char -ffp-contract=off -Wall -Wextra -Werror -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie -Isrc src/tests/compiler/driver.c -o build/buster-wf -no-pie -lm
@@ -339,14 +343,15 @@ segment protections are left unchanged; keep the stock layout
 
 The [real-project qualification matrix](../wavefront-project-qualification.md) gives the proposed order and
 independent acceptance criteria for [#5630](https://github.com/buster14a/buster/issues/5630). The commands below
-cover only part of that matrix. In particular, the default Lua gate makes four of the twelve link combinations.
+cover only part of that matrix. The default Lua gate makes six of its twelve link combinations, enough to tell the compiler,
+the linker and the order apart.
 
 - **All correctness & sanitizer gates (one command):**
   ```sh
   ./build/wf_gates
   ```
   Optional filters: `--only GATE[,GATE...]` of `build`, `self`, `tile`, `ctest`, `sqlite`, `lua`, `musl`, `rad`,
-  `skip`, `objcheck`, `opt`, `san`, `cxx`, `calls` (or `all`), `--except GATE[,GATE...]`, `--inputs DIR`, `--repo`, `--corpus`, `--ctest`, `--lua`, `--lua-scripts`, `--rad`,
+  `libraries`, `skip`, `objcheck`, `opt`, `san`, `cxx`, `calls` (or `all`), `--except GATE[,GATE...]`, `--inputs DIR`, `--repo`, `--corpus`, `--ctest`, `--lua`, `--lua-scripts`, `--libraries`, `--rad`,
   `--rad-system-headers`, `--clang`, `--arch NAME`, `--host-flags FLAGS`, `--linker`, `--parent-cc PATH` with `--parent-opt PATH`,
   `--require-qemu`, `--tmp`, `--keep-tmp`. An unknown option or gate name fails (#5466).
 
@@ -359,17 +364,33 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   ```sh
   clang -O2 src/buster/tools/ci/fetch-pinned.c -o build/fetch-pinned && build/fetch-pinned wavefront /tmp/wf-inputs
   ./build/wf_gates --arch vector --inputs /tmp/wf-inputs
-  ./build/wf_gates --except opt,san --arch vector --inputs /tmp/wf-inputs     # CI's w1
-  ./build/wf_gates --only build,opt,san --arch vector --inputs /tmp/wf-inputs # CI's w2
+  ./build/wf_gates --except opt,san,calls --arch vector --inputs /tmp/wf-inputs     # CI's w1
+  ./build/wf_gates --only build,opt,san,calls --arch vector --inputs /tmp/wf-inputs # CI's w2, without calls on a pull request
   ./build/wf_gates --only msan,equiv --arch vector --inputs /tmp/wf-inputs
   ./build/wf_gates --only tsan,csmith,number,gen --arch vector --inputs /tmp/wf-inputs
   ```
-  The default (`all`) runs the fourteen gates; `--only msan`, `--only tsan` (#5467), `--only csmith`
+  CI splits the same default gates differently on AVX2, and runs them [only in the merge queue](../ci.md#queue-only-checks).
+  Run them yourself before you queue a change to `isa.h` or to code that is chosen by the host's CPU. Both items use the
+  same inputs.
+  ```sh
+  ./build/wf_gates --except opt,san,cxx --arch v3 --linker clang --inputs /tmp/wf-inputs     # CI's v3-1
+  ./build/wf_gates --only build,opt,san,cxx --arch v3 --linker clang --inputs /tmp/wf-inputs # CI's v3-2
+  ```
+  The default (`all`) runs the fifteen gates; `--only msan`, `--only tsan` (#5467), `--only csmith`
   ([the optimizer guide](wavefront-optimizer.md#differential-runs-wf_opt_diff-5524)), `--only equiv`
   ([its guide](wavefront-equiv.md)), `--only number`
   ([the checks guide](wavefront-checks.md#floating-constants-wf_number_test-6274)) and `--only gen`
   ([the checks guide](wavefront-checks.md#generated-expressions-and-initializers-wf_gen-5638)) run only when named and build only their own drivers (plus `buster-cc`
   for `tsan`'s single-threaded object oracle):
+  - `libraries` ([#5641](https://github.com/buster14a/buster/issues/5641), [#5643](https://github.com/buster14a/buster/issues/5643),
+    [#5644](https://github.com/buster14a/buster/issues/5644), `src/tests/compiler/gates_libraries.c`) builds zlib, libpng and
+    8-bit PCRE2 without its JIT as static archives with `buster-cc`, `buster-opt -O2` and clang, and links `buster-cc`'s
+    objects with both linkers. Ten inputs go through zlib between clang's build and each of the engine's, in both directions.
+    Four PngSuite images decode to the frozen pixels, and a wrong one is named with its row, column and channel.
+    `pcre2test` prints what upstream says for its test files 1, 4, 5 and 6. zlib's `example` and libpng's `pngtest` run too.
+    Each run builds in a new directory, `libraries_XXXXXX`. `--linker clang` links everything externally.
+    `src/samples/compiler/libraries/` has the two programs and the frozen results. `--libraries DIR` holds `zlib`, `libpng` and
+    `pcre2`, each from `fetch-pinned NAME DIR/NAME`; without `--inputs` it is `~/buster-fast-bench/wf-m1/corpora`.
   - `skip` runs the C3 skip census (`#5715`) of SQLite, Lua, musl and c-testsuite with the trace `buster-wf` under
     the frozen corpus headers and compares every arm's token count with the reviewed list under
     `src/samples/compiler/skip_census/`. A changed count, missing arm or unreviewed arm fails. RAD is not gated here:
@@ -389,7 +410,8 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     clang's ([guide](cxx.md#checks)).
   - `calls` ([#6284](https://github.com/buster14a/buster/issues/6284)) runs `wf_calls`' self-test and 2,700 generated signatures between
     both drivers, clang and gcc ([the checks guide](wavefront-checks.md#generated-calls-wf_calls-6284)). It needs `gcc`.
-  - `san` enables LeakSanitizer (`detect_leaks=1`). Because the drivers exit via `SYS_exit_group` past `atexit`,
+  - `san` runs `wf_gates --fixture preamble` with its ASan+UBSan driver, as `msan` does with its own
+    ([#5639](https://github.com/buster14a/buster/issues/5639)). It enables LeakSanitizer (`detect_leaks=1`). Because the drivers exit via `SYS_exit_group` past `atexit`,
     `os.h`'s `wf_sys_exit` calls `__lsan_do_leak_check()` under ASan/LSan (respecting `detect_leaks=0`).
   - `msan` builds at `-O1` with `-fsanitize=memory -fsanitize-memory-track-origins=2 -fno-omit-frame-pointer` and
     sweeps `--test`, SQLite, Lua 33u, RAD `raddbg_main.c`, musl 1,336u, c-testsuite 220u, value fixtures and
@@ -405,7 +427,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   CI's explicit target; `native`); `--host-flags FLAGS` gives the flags verbatim; neither builds the Zen 5 version's
   flags, which are `vector`'s too. The `build` gate fails for flags with more features than those, such as
   `--host-flags -march=znver5`, or `--arch native` on a Zen 5 (#5827). `--inputs DIR` reads `fetch-pinned wavefront`'s layout (`src/buster/tools/ci/fetch-pinned.c`): `DIR/corpus` (the frozen
-  SQLite and musl archive), `DIR/c-testsuite`, `DIR/lua` (Lua 5.4.8) and `DIR/raddebugger` (the RAD Debugger at
+  SQLite and musl archive), `DIR/c-testsuite`, `DIR/lua` (Lua 5.4.8), `DIR/zlib`, `DIR/libpng`, `DIR/pcre2` and `DIR/raddebugger` (the RAD Debugger at
   `5b0d5f6`), each
   fetched through its pin. The Lua scripts default to `src/samples/compiler/lua`. The RAD Debugger's tree is `--rad`'s
   `raddebugger/` (the 9700X's, beside its frozen `headers/`) or `--rad` itself (a checkout); without `headers/gui` the
@@ -427,7 +449,9 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   and a guard process ends those that still run when `wf_gates` itself is ended (#6245).
   That needs Linux 6.9 or later, and `wf_gates` stops at once on an older kernel. The `self` gate runs `--test` and its fixture suites at once, `values` its jobs in
   a process per CPU; the `rad` gate runs the
-  five clang -O0 reference compiles at once. The nine gates before `skip` took 46 to 50 s in a 4-CPU container (59.0 s
+  five clang -O0 reference compiles at once. `tile`, `ctest`, `sqlite`, `lua`, `musl`, `rad`, `libraries` and `skip` run beside each other,
+  each in a process of its own, and are printed in that order; when one fails, the others still say what they found. `san` runs the
+  optimizer's sanitized tests beside its sweep. A new gate that uses few CPUs and no file of another gate gets `true` in `wf_gates_main`'s table. The nine gates before `skip` took 46 to 50 s in a 4-CPU container (59.0 s
   before, 108.8 s before that); the `skip` gate adds four trace-census runs of about 0.2 s together.
   **Linking** ([#5398](https://github.com/buster14a/buster/issues/5398)): the wavefront executables link with
   `buster-ld`, which the `build` gate compiles from the same tree beside `buster-wf` (`--linker built`, the default;
@@ -438,7 +462,15 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   of that shape (c-testsuite's 220, Lua's orders) substitute their inputs and output, so clang's driver runs once
   for them. The clang -O0 reference executables (SQLite, Lua, musl's run set, RAD) and Lua's first link order still
   link with `clang -no-pie`, so the oracle doesn't depend on `buster-ld` and an external linker keeps taking the
-  engine's objects. With `--only GATE` after a `build`, the gate reuses the tree's `buster-ld` from `--tmp`.
+  engine's objects. SQLite's `sys0` objects link both ways. With `--only GATE` after a `build`, the gate reuses the tree's `buster-ld` from `--tmp`.
+
+  **SQLite on disk** ([#5635](https://github.com/buster14a/buster/issues/5635), `src/tests/compiler/gates_sqlite.c`): the
+  `sqlite` gate's other scripts run in `:memory:`, which never runs the pager's journal or the write-ahead log. Two
+  scenarios run on a database in a file, with `sys0`'s shell from the engine through the external linker and through
+  `buster-ld`, and from clang. All have to read the same frozen rows. `commit` writes with a rollback journal, and a
+  second process reads. In `wal`, a second process reads while the writer waits after its commit; then the writer
+  copies the log into the file, which has to report at least one frame and all of them copied, and a third process
+  reads. The readers have `-readonly`, so that a missing database fails.
 
 - **Self-tests (differential oracle + `> 32,768` FP-literal explicit failure + tile-straddling and cache-order `__LINE__` invariance across `4,096 / 24,576 / 49,152` + signed-exponent literals and long double operands, bit-equal to clang -O0):**
   ```sh

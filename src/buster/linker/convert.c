@@ -101,7 +101,6 @@ typedef enum ForeignLinkPhase
 } ForeignLinkPhase;
 
 typedef struct ForeignLink ForeignLink;
-typedef struct ForeignLinkBounds ForeignLinkBounds;
 typedef struct ForeignVersionNode ForeignVersionNode;
 typedef struct ForeignLinkUnwind ForeignLinkUnwind;
 struct ForeignLink
@@ -124,9 +123,6 @@ struct ForeignLink
     // The caller's linker script (ForeignLinkOptions.script), or null: its defined names are absolute here,
     // valued by the writer's scripted layout.
     const LinkerScript* script;
-    // The __start_/__stop_ bounds plan (its sections' places in their groups' merged atoms), borrowed from
-    // the build: the relink writer reads each bound section's base from it (linker/relink.c).
-    const ForeignLinkBounds* bounds;
     // -Bsymbolic's mode and -z pack-relative-relocs (ForeignLinkOptions'): foreign_link_decide_name and
     // foreign_link_libraries read them (#5033).
     uint32_t symbolic;
@@ -5298,7 +5294,6 @@ static void foreign_link_version_aliases(ForeignLinkBuild* build)
 // The step after the check: a dynamic PIE's exports, a shared library's or a static executable's inputs for the writer.
 static void foreign_link_build_finish(ForeignLinkBuild* build)
 {
-    build->output->bounds = &build->bounds;
     foreign_link_version_aliases(build);
     if (build->result.error == FOREIGN_LINK_ERROR_NONE && runtime_kind_is_dynamic_executable(build->kind))
     {

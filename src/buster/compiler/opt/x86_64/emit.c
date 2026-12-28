@@ -2,8 +2,8 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Wavefront optimizing path K-Emit (#5829, #5520 M2); compiler/opt/x86_64/emit.h has its place and its contract.
 //
-// Most ops are one instruction as B2 leaves them. They are copied four at a time, with the frame's bias added to their
-// displacements, up to the first op whose kind a table lookup marks; that one is expanded by itself.
+// One table counts the space expansions need and marks where a run of plain ops ends. K-Emit copies up to four plain
+// ops at a time, adjusting frame displacements, then expands the marked op.
 #pragma once
 
 #include <buster/isa.h>
@@ -66,13 +66,13 @@ struct WfEmit
     WfEmitPlaces places;    // where the parameters are
     bool hidden;            // the return value goes through hidden_at
     bool variadic;          // the function reads its variable arguments
+    bool check_each;        // wide values and masks need even moves and spill slots examined one by one
     uint32_t outgoing;      // bytes of stack arguments at rsp
     uint32_t stack_align;   // what rsp is a multiple of: 16, or more for a stack argument or a wide spill slot
     uint32_t callee_mask;
     uint32_t pushes;        // the callee-saved registers the prologue pushes
     uint32_t isa;
     uint32_t raw_regs;      // registers that RAW ops name, whose fields don't
-    const uint8_t* special; // the ops that wf_ke_one looks at: wf_ke_special, or all of them in a function with wide values
     int32_t slots_at;       // B2's wide spill slots lie from [slots_base + slots_at] on
     uint8_t slots_base;     // rsp, or rbp in a function whose alloca moves that
     uint8_t callee;         // the register the next indirect call goes through, when not its own
@@ -80,6 +80,8 @@ struct WfEmit
     bool dirty;             // something writes more than 16 bytes to one of xmm0 to xmm15, so calls and returns need a vzeroupper
     bool passes_wide;       // the next call has more than 16 bytes of an argument in a register, and so must not have one
     const char* refused;
+    WfOptIrArena* arena;
+    uint32_t eh_cap;
 };
 
 static void wf_ke_refuse(WfEmit* e, const char* why)
@@ -465,6 +467,7 @@ static uint32_t wf_ke_new_label(WfEmit* e)
     if (e->label_count < e->label_cap)
     {
         label = e->label_count;
+        e->out->label_op[label] = 0u;
         e->label_count += 1u;
     }
     else
@@ -477,6 +480,57 @@ static uint32_t wf_ke_new_label(WfEmit* e)
 static void wf_ke_place(WfEmit* e, uint32_t label)
 {
     e->out->label_op[label] = e->op_count;
+}
+
+__attribute__((noinline, cold))
+static void wf_ke_grow_eh_cold(WfEmit* e)
+{
+    const uint32_t next_cap = e->eh_cap * 2u;
+    WfOptEmitEh* const grown = (WfOptEmitEh*)wf_opt_ir_arena_alloc(e->arena, (size_t)next_cap * sizeof(WfOptEmitEh), 64u);
+    if (grown == NULL)
+    {
+        wf_ke_refuse(e, "no memory to emit it");
+    }
+    else
+    {
+        memcpy(grown, e->out->eh_events, (size_t)e->out->eh_event_count * sizeof(WfOptEmitEh));
+        e->out->eh_events = grown;
+        e->eh_cap = next_cap;
+    }
+}
+
+__attribute__((noinline))
+static void wf_ke_note_eh(WfEmit* e, uint8_t kind, uint8_t reg, uint8_t src_reg)
+{
+    if (BUSTER_UNLIKELY(e->out->eh_event_count >= e->eh_cap))
+    {
+        wf_ke_grow_eh_cold(e);
+    }
+    if (BUSTER_LIKELY(e->out->eh_event_count < e->eh_cap))
+    {
+        e->out->eh_events[e->out->eh_event_count] = (WfOptEmitEh){
+            .op_idx = e->op_count,
+            .kind = kind,
+            .reg = reg,
+            .src_reg = src_reg,
+            .pad = 0u,
+        };
+        e->out->eh_event_count += 1u;
+    }
+}
+
+__attribute__((noinline, cold))
+static void wf_ke_note_eh_borrow_cold(WfEmit* e, uint8_t kind, uint8_t reg)
+{
+    bool unsaved = reg < 16u && (((uint32_t)BUSTER_WF_B2_GPR_CALLEE_MASK >> reg) & 1u) != 0u;
+    for (uint32_t k = 0u; k < e->pushes; k += 1u)
+    {
+        unsaved = unsaved && wf_b2_saved_gprs[k] != reg;
+    }
+    if (unsaved)
+    {
+        wf_ke_note_eh(e, kind, reg, 0u);
+    }
 }
 
 static void wf_ke_jcc(WfEmit* e, uint8_t cc, uint32_t label)
@@ -526,29 +580,39 @@ static void wf_ke_branch(WfEmit* e, uint8_t cc, uint32_t label)
 
 static void wf_ke_ops(WfEmit* e, const WfOptPhysMop* m, uint32_t count);
 
+static uint32_t wf_ke_edge_count(const WfEmit* e, uint32_t edge)
+{
+    return e->b2->edge_mop_count != 0u ? e->b2->edge_mop_cnt[edge] : 0u;
+}
+
 // The moves of EDGE, plain operations that never branch.
 static void wf_ke_edge_moves(WfEmit* e, uint32_t edge)
 {
-    wf_ke_ops(e, e->b2->edge_mops + e->b2->edge_mop_off[edge], e->b2->edge_mop_cnt[edge]);
+    const uint32_t count = wf_ke_edge_count(e, edge);
+    if (count != 0u)
+    {
+        wf_ke_ops(e, e->b2->edge_mops + e->b2->edge_mop_off[edge], count);
+    }
 }
 
 // Whether EDGE's moves need a place of their own: its source has other successors and its target other predecessors.
 static bool wf_ke_edge_critical(const WfEmit* e, uint32_t edge)
 {
-    return e->b2->edge_mop_cnt[edge] != 0u && e->fn->blocks[e->fn->succs[edge]].pred_count > 1u;
+    return wf_ke_edge_count(e, edge) != 0u && e->fn->blocks[e->fn->succs[edge]].pred_count > 1u;
+}
+
+static uint32_t wf_ke_stub(WfEmit* e, uint32_t edge)
+{
+    const uint32_t label = wf_ke_new_label(e);
+    e->stubs[e->stub_count] = (WfEmitStub){ .label = label, .edge = edge };
+    e->stub_count += 1u;
+    return label;
 }
 
 // The label of the way along EDGE from a branch: the target, or a stub that makes the edge's moves first.
 static uint32_t wf_ke_edge_label(WfEmit* e, uint32_t edge)
 {
-    uint32_t label = e->fn->succs[edge];
-    if (wf_ke_edge_critical(e, edge))
-    {
-        label = wf_ke_new_label(e);
-        e->stubs[e->stub_count] = (WfEmitStub){ .label = label, .edge = edge };
-        e->stub_count += 1u;
-    }
-    return label;
+    return wf_ke_edge_critical(e, edge) ? wf_ke_stub(e, edge) : e->fn->succs[edge];
 }
 
 static void wf_ke_way_on(WfEmit* e, uint32_t target)
@@ -567,9 +631,11 @@ static void wf_ke_cond(WfEmit* e, uint8_t cc)
     const bool yes_moves = wf_ke_edge_critical(e, yes);
     const bool no_moves = wf_ke_edge_critical(e, no);
     const bool yes_follows = yes_moves != no_moves ? yes_moves : e->fn->succs[yes] == e->next_label;
-    wf_ke_branch(e, yes_follows ? cc ^ 1u : cc, wf_ke_edge_label(e, yes_follows ? no : yes));
+    // A lone critical edge always follows. Only two critical edges need a stub.
+    const uint32_t taken = yes_follows ? no : yes;
+    wf_ke_branch(e, yes_follows ? cc ^ 1u : cc, yes_moves && no_moves ? wf_ke_stub(e, taken) : e->fn->succs[taken]);
     const uint32_t follows = yes_follows ? yes : no;
-    if (wf_ke_edge_critical(e, follows))
+    if (yes_moves || no_moves)
     {
         wf_ke_edge_moves(e, follows);
     }
@@ -920,10 +986,10 @@ static void wf_ke_result(WfEmit* e, WfOptPhysMop m)
     }
 }
 
-static void wf_ke_places(const WfEmit* e, WfEmitPlaces* p)
+static void wf_ke_places(WfEmit* e)
 {
     const WfOptFunc* const fn = e->fn;
-    memset(p, 0, sizeof(*p));
+    WfEmitPlaces* const p = &e->places;
     p->end = 16;
     p->gprs = e->hidden ? 1u : 0u;
     // PARAM rows are the first of the entry block, one for each parameter.
@@ -1218,6 +1284,7 @@ static void wf_ke_return(WfEmit* e, WfOptPhysMop m)
         }
     }
     wf_ke_rr(e, WF_MACH_LEAVE, 0u, BUSTER_WF_EMIT_NONE, BUSTER_WF_EMIT_NONE, BUSTER_WF_EMIT_NONE);
+    wf_ke_note_eh(e, WF_EMIT_EH_RET, 0u, 0u);
     wf_ke_rr(e, WF_MOP2_RET, 0u, BUSTER_WF_EMIT_NONE, BUSTER_WF_EMIT_NONE, BUSTER_WF_EMIT_NONE);
 }
 
@@ -1715,11 +1782,19 @@ static void wf_ke_x86_sys(WfEmit* e, WfOptPhysMop m)
         wf_ke_load(e, 4u, BUSTER_WF_EMIT_RAX, at, 0);
         wf_ke_load(e, 4u, BUSTER_WF_B2_GPR_RCX, at, 8);
         wf_ke_move(e, kept, BUSTER_WF_B2_GPR_RBX, 8u);
+        if (e->pushes == 0u)
+        {
+            wf_ke_note_eh(e, WF_EMIT_EH_REG_IN_REG, BUSTER_WF_B2_GPR_RBX, kept);
+        }
         wf_ke_raw(e, 0xA20Fu, 2u);
         wf_ke_store(e, 4u, BUSTER_WF_B2_GPR_RBX, at, 4);
         wf_ke_store(e, 4u, BUSTER_WF_B2_GPR_RCX, at, 8);
         wf_ke_store(e, 4u, BUSTER_WF_B2_GPR_RDX, at, 12);
         wf_ke_move(e, BUSTER_WF_B2_GPR_RBX, kept, 8u);
+        if (e->pushes == 0u)
+        {
+            wf_ke_note_eh(e, WF_EMIT_EH_REG_RESTORE, BUSTER_WF_B2_GPR_RBX, 0u);
+        }
         wf_ke_store(e, 4u, BUSTER_WF_EMIT_RAX, at, 0);
     }
     else if (what == WF_X86_CMPXCHG16B)
@@ -1730,10 +1805,18 @@ static void wf_ke_x86_sys(WfEmit* e, WfOptPhysMop m)
         wf_ke_load(e, 8u, BUSTER_WF_B2_GPR_RCX, at, 24);
         wf_ke_load(e, 8u, object, at, 32);
         wf_ke_move(e, kept, BUSTER_WF_B2_GPR_RBX, 8u);
+        if (e->pushes == 0u)
+        {
+            wf_ke_note_eh(e, WF_EMIT_EH_REG_IN_REG, BUSTER_WF_B2_GPR_RBX, kept);
+        }
         wf_ke_load(e, 8u, BUSTER_WF_B2_GPR_RBX, at, 16);
         wf_ke_locked(e, 0xC70Fu, 2u, 1u, object, 8u);
         wf_ke_store(e, 8u, BUSTER_WF_B2_GPR_RDX, at, 8);
         wf_ke_move(e, BUSTER_WF_B2_GPR_RBX, kept, 8u);
+        if (e->pushes == 0u)
+        {
+            wf_ke_note_eh(e, WF_EMIT_EH_REG_RESTORE, BUSTER_WF_B2_GPR_RBX, 0u);
+        }
         wf_ke_store(e, 8u, BUSTER_WF_EMIT_RAX, at, 0);
     }
     else if (what == WF_X86_SHA256RNDS2)
@@ -2753,14 +2836,18 @@ static void wf_ke_switch(WfEmit* e, WfOptIrArena* arena, WfOptPhysMop m)
 // The stream
 // ---------------------------------------------------------------------------
 
-// Ops that are not one instruction as they stand, or not always.
+// Ops that are not one instruction as they stand, or not always. The low two bits count expansion units.
+// STACK marks the ops whose operands can change the outgoing area or the register save area.
 #define BUSTER_WF_EMIT_X 1u
+#define BUSTER_WF_EMIT_MANY 3u
+#define BUSTER_WF_EMIT_STACK 4u
+_Static_assert(WF_MOP2_OP_COUNT == 128 && WF_MOP2_NOP == 0, "two byte tables and NOP in the masked lanes");
 static const uint8_t wf_ke_special[128] __attribute__((aligned(64))) = {
     [WF_MOP2_NOP] = BUSTER_WF_EMIT_X,          [WF_MOP2_HOME_MOV] = BUSTER_WF_EMIT_X,
     [WF_MOP2_MOV_RI32] = BUSTER_WF_EMIT_X,
     [WF_MOP2_MOV_RI64] = BUSTER_WF_EMIT_X,     [WF_MOP2_MOV_FCONST] = BUSTER_WF_EMIT_X,
     [WF_MOP2_MOV_UNDEF] = BUSTER_WF_EMIT_X,    [WF_MOP2_XCHG_RR] = BUSTER_WF_EMIT_X,
-    [WF_MOP2_ARG_MOV] = BUSTER_WF_EMIT_X,      [WF_MOP2_STK_ARG] = BUSTER_WF_EMIT_X,
+    [WF_MOP2_ARG_MOV] = BUSTER_WF_EMIT_X,      [WF_MOP2_STK_ARG] = BUSTER_WF_EMIT_X | BUSTER_WF_EMIT_STACK,
     [WF_MOP2_PARAM_IN] = BUSTER_WF_EMIT_X,     [WF_MOP2_ALL_DYN] = BUSTER_WF_EMIT_X,
     [WF_MOP2_SHLX] = BUSTER_WF_EMIT_X,         [WF_MOP2_SHRX] = BUSTER_WF_EMIT_X,
     [WF_MOP2_SARX] = BUSTER_WF_EMIT_X,         [WF_MOP2_IDIV] = BUSTER_WF_EMIT_X,
@@ -2773,27 +2860,24 @@ static const uint8_t wf_ke_special[128] __attribute__((aligned(64))) = {
     [WF_MOP2_FNEG] = BUSTER_WF_EMIT_X,         [WF_MOP2_FMA] = BUSTER_WF_EMIT_X,
     [WF_MOP2_VLOAD_PAGE] = BUSTER_WF_EMIT_X,   [WF_MOP2_VBROADCAST] = BUSTER_WF_EMIT_X,
     [WF_MOP2_VEXTRACT] = BUSTER_WF_EMIT_X,     [WF_MOP2_VINSERT] = BUSTER_WF_EMIT_X,
-    [WF_MOP2_MEMCPY] = BUSTER_WF_EMIT_X,       [WF_MOP2_MEMMOVE] = BUSTER_WF_EMIT_X,
+    [WF_MOP2_MEMMOVE] = BUSTER_WF_EMIT_X,      [WF_MOP2_MEMCPY] = BUSTER_WF_EMIT_X | BUSTER_WF_EMIT_STACK,
     [WF_MOP2_MEMSET] = BUSTER_WF_EMIT_X,
     [WF_MOP2_MASK_IN] = BUSTER_WF_EMIT_X,      [WF_MOP2_ATOMIC_LOAD] = BUSTER_WF_EMIT_X,
     [WF_MOP2_ATOMIC_STORE] = BUSTER_WF_EMIT_X, [WF_MOP2_ATOMIC_RMW] = BUSTER_WF_EMIT_X,
     [WF_MOP2_ATOMIC_CAS] = BUSTER_WF_EMIT_X,   [WF_MOP2_FENCE] = BUSTER_WF_EMIT_X,
     [WF_MOP2_CALL_REL] = BUSTER_WF_EMIT_X,     [WF_MOP2_CALL_IND] = BUSTER_WF_EMIT_X,
-    [WF_MOP2_INLINE_ASM] = BUSTER_WF_EMIT_X,   [WF_MOP2_VA_START] = BUSTER_WF_EMIT_X,
-    [WF_MOP2_VA_ARG] = BUSTER_WF_EMIT_X,       [WF_MOP2_VA_COPY] = BUSTER_WF_EMIT_X,
+    [WF_MOP2_INLINE_ASM] = BUSTER_WF_EMIT_X,   [WF_MOP2_VA_START] = BUSTER_WF_EMIT_X | BUSTER_WF_EMIT_STACK,
+    [WF_MOP2_VA_ARG] = BUSTER_WF_EMIT_MANY,    [WF_MOP2_VA_COPY] = BUSTER_WF_EMIT_X,
     [WF_MOP2_VA_END] = BUSTER_WF_EMIT_X,       [WF_MOP2_JMP] = BUSTER_WF_EMIT_X,
     [WF_MOP2_JCC] = BUSTER_WF_EMIT_X,          [WF_MOP2_JMP_TABLE] = BUSTER_WF_EMIT_X,
     [WF_MOP2_RET] = BUSTER_WF_EMIT_X,          [WF_MOP2_LEA_BLOCK] = BUSTER_WF_EMIT_X,
-    [WF_MOP2_COPY] = BUSTER_WF_EMIT_X,         [WF_MOP2_FILL] = BUSTER_WF_EMIT_X,
-    [WF_MOP2_WIDE] = BUSTER_WF_EMIT_X,         [WF_MOP2_RESULT] = BUSTER_WF_EMIT_X,
+    [WF_MOP2_FILL] = BUSTER_WF_EMIT_MANY,      [WF_MOP2_COPY] = BUSTER_WF_EMIT_MANY | BUSTER_WF_EMIT_STACK,
+    [WF_MOP2_RESULT] = BUSTER_WF_EMIT_X,       [WF_MOP2_WIDE] = BUSTER_WF_EMIT_MANY | BUSTER_WF_EMIT_STACK,
     [WF_MOP2_X86] = BUSTER_WF_EMIT_X,          [WF_MOP2_X86_SYS] = BUSTER_WF_EMIT_X,
     [WF_MOP2_VEC] = BUSTER_WF_EMIT_X,
 };
 
-// The same for a function with wide values or masks: some of its moves are vector instructions, and a spill slot may be a wide one.
-static const uint8_t wf_ke_each[128] __attribute__((aligned(64))) = { [0 ... 127] = BUSTER_WF_EMIT_X };
-
-// An op of such a function that isn't expanded. Nothing else comes here but what the scalar path doesn't know.
+// An unexpanded op of a function with wide values or masks, or one the scalar path doesn't know.
 static BUSTER_B2_OUTLINE void wf_ke_plain(WfEmit* e, WfOptPhysMop m)
 {
     const WfEmitAt slot = wf_ke_slot(e, m.disp);
@@ -3028,30 +3112,36 @@ static uint32_t wf_ke_one(WfEmit* e, const WfOptPhysMop* ops, uint32_t i, uint32
 
 static void wf_ke_ops(WfEmit* e, const WfOptPhysMop* m, uint32_t count)
 {
-    const __m512i v_lo = _mm512_load_si512((const void*)e->special);
-    const __m512i v_hi = _mm512_load_si512((const void*)(e->special + 64));
+    const __m512i v_lo = _mm512_load_si512((const void*)wf_ke_special);
+    const __m512i v_hi = _mm512_load_si512((const void*)(wf_ke_special + 64));
     const __m512i v_bias = _mm512_set1_epi32(-e->bias);
     const __m512i v_frame = _mm512_set1_epi32((int)((uint32_t)BUSTER_WF_PMOP_F_MEM_FRAME << 24));
+    const bool check_each = e->check_each;
     for (uint32_t i = 0u; i < count && e->refused == NULL;)
     {
-        const uint32_t n = count - i < 4u ? count - i : 4u;
-        const __mmask8 lanes = (__mmask8)((1u << (2u * n)) - 1u);
-        const __m512i v = _mm512_maskz_loadu_epi64(lanes, (const void*)(m + i));
-        const __m512i kind = _mm512_permutex2var_epi8(v_lo, v, v_hi);
-        const __mmask16 marked = _mm512_mask_test_epi32_mask((__mmask16)0x1111u, kind, _mm512_set1_epi32(0xFF)) &
-                                 (__mmask16)((1u << (4u * n)) - 1u);
-        const __mmask16 framed = _mm512_mask_test_epi32_mask((__mmask16)0x1111u, v, v_frame);
-        const uint32_t plain = marked != 0u ? (uint32_t)__builtin_ctz(marked) / 4u : n;
-        if (e->op_count + 4u > e->op_cap)
+        const uint32_t at = e->op_count;
+        if (at + 4u > e->op_cap)
         {
             wf_ke_refuse(e, "the op buffer is full");
         }
         else
         {
-            _mm512_storeu_si512((void*)(e->ops + e->op_count), _mm512_mask_add_epi32(v, (__mmask16)(framed << 2), v, v_bias));
-            e->op_count += plain;
-            i += plain;
-            i = marked != 0u ? wf_ke_one(e, m, i, count) : i;
+            const uint32_t n = count - i < 4u ? count - i : 4u;
+            uint32_t plain = 0u;
+            if (!check_each && wf_ke_special[m[i].op & 127u] == 0u)
+            {
+                const __mmask8 lanes = (__mmask8)((1u << (2u * n)) - 1u);
+                const __m512i v = _mm512_maskz_loadu_epi64(lanes, (const void*)(m + i));
+                const __m512i kind = _mm512_permutex2var_epi8(v_lo, v, v_hi);
+                const __mmask16 marked = _mm512_mask_test_epi32_mask((__mmask16)0x1111u, kind, _mm512_set1_epi32(0xFF));
+                const __mmask16 framed = _mm512_mask_test_epi32_mask((__mmask16)0x1111u, v, v_frame);
+                // Zeroed lanes are NOPs, themselves marked. The last bit stops a full group of plain ops.
+                plain = (uint32_t)__builtin_ctz(marked | 0x10000u) / 4u;
+                _mm512_storeu_si512((void*)(e->ops + at), _mm512_mask_add_epi32(v, (__mmask16)(framed << 2), v, v_bias));
+                e->op_count = at + plain;
+                i += plain;
+            }
+            i = plain < n ? wf_ke_one(e, m, i, count) : i;
         }
     }
 }
@@ -3077,7 +3167,7 @@ static uint32_t wf_ke_param_ops(const WfOptPhysMop* m, uint32_t count)
     return end;
 }
 
-static void wf_ke_block(WfEmit* e, WfOptIrArena* arena, uint32_t b)
+static void wf_ke_block(WfEmit* e, WfOptIrArena* arena, uint32_t b, uint32_t first)
 {
     const WfOptFunc* const fn = e->fn;
     const WfOptBlock* const blk = &fn->blocks[b];
@@ -3085,7 +3175,8 @@ static void wf_ke_block(WfEmit* e, WfOptIrArena* arena, uint32_t b)
     const uint32_t count = e->b2->bb_pmop_cnt[b];
     e->cur_bb = b;
     wf_ke_place(e, b);
-    if (blk->pred_count == 1u)
+    // K-RA makes edge moves only for the target's phis.
+    if (blk->phi_count != 0u && blk->pred_count == 1u && e->b2->edge_mop_count != 0u)
     {
         // The moves of the edge into it, when its source has other successors and so could not make them.
         const WfOptBlock* const pred = &fn->blocks[fn->preds[blk->pred_off]];
@@ -3097,17 +3188,30 @@ static void wf_ke_block(WfEmit* e, WfOptIrArena* arena, uint32_t b)
             }
         }
     }
-    uint32_t first = 0u;
-    first = b == e->b2->rpo_order[0] ? wf_ke_param_ops(m, count) : 0u;
     // The branch that ends the block, whose edges may have moves. One anywhere else is refused as an unknown operation.
     const WfOptPhysMop last = count > first ? m[count - 1u] : (WfOptPhysMop){ .op = WF_MOP2_NOP };
     const bool branches = last.op == WF_MOP2_JMP || last.op == WF_MOP2_JCC || last.op == WF_MOP2_JMP_TABLE;
-    wf_ke_ops(e, m + first, count - first - (branches ? 1u : 0u));
+    const uint32_t body = count - first - (branches ? 1u : 0u);
+    if (body != 0u)
+    {
+        wf_ke_ops(e, m + first, body);
+    }
     if (e->refused == NULL && last.op == WF_MOP2_JMP)
     {
         // A block with one successor makes that edge's moves itself.
         wf_ke_edge_moves(e, blk->succ_off);
-        wf_ke_way_on(e, fn->succs[blk->succ_off]);
+        const uint32_t target = fn->succs[blk->succ_off];
+        const WfOptPhysMop* const there = e->b2->pmops + e->b2->bb_pmop_off[target];
+        // A computed goto's block that only jumps: the moves have put the address where it expects it, so that jump goes here (#6534).
+        // The block stays for the ways that fall into it and for references to its label.
+        if (fn->ind_target_count != 0u && target != e->next_label && e->b2->bb_pmop_cnt[target] == 1u && there->op == WF_MOP2_JMP_IND)
+        {
+            wf_ke_ops(e, there, 1u);
+        }
+        else
+        {
+            wf_ke_way_on(e, target);
+        }
     }
     else if (e->refused == NULL && last.op == WF_MOP2_JCC)
     {
@@ -3237,6 +3341,7 @@ static void wf_ke_thread_other(WfEmit* e, WfOptPhysMop m, uint32_t spare)
     if (borrows)
     {
         wf_ke_rr(e, WF_MACH_PUSH, 8u, BUSTER_WF_EMIT_NONE, extra, BUSTER_WF_EMIT_NONE);
+        wf_ke_note_eh_borrow_cold(e, WF_EMIT_EH_REG_AT_RSP, extra);
     }
     wf_ke_push(e, slot);
     m.imm32 = 0;
@@ -3258,6 +3363,7 @@ static void wf_ke_thread_other(WfEmit* e, WfOptPhysMop m, uint32_t spare)
     if (borrows)
     {
         wf_ke_rr(e, WF_MACH_POP, 8u, extra, BUSTER_WF_EMIT_NONE, BUSTER_WF_EMIT_NONE);
+        wf_ke_note_eh_borrow_cold(e, WF_EMIT_EH_REG_RESTORE, extra);
     }
 }
 
@@ -3314,6 +3420,7 @@ static void wf_ke_thread_locals(WfEmit* e, WfOptIrArena* arena)
     {
         const uint32_t cap = op_count + count * BUSTER_WF_EMIT_THREAD_OPS;
         const uint32_t spare = wf_ke_thread_spare(e);
+        const uint32_t old_eh = e->out->eh_event_count;
         uint32_t* const moved = (uint32_t*)wf_opt_ir_arena_alloc(arena, ((size_t)op_count + 1u) * sizeof(uint32_t), 64u);
         e->ops = (WfOptPhysMop*)wf_opt_ir_arena_alloc(arena, (size_t)cap * sizeof(WfOptPhysMop), 64u);
         e->op_count = 0u;
@@ -3354,6 +3461,10 @@ static void wf_ke_thread_locals(WfEmit* e, WfOptIrArena* arena)
         for (uint32_t l = 0u; l < e->label_count && e->refused == NULL; l += 1u)
         {
             e->out->label_op[l] = moved[e->out->label_op[l]];
+        }
+        for (uint32_t i = 0u; i < old_eh && e->refused == NULL; i += 1u)
+        {
+            e->out->eh_events[i].op_idx = moved[e->out->eh_events[i].op_idx];
         }
     }
 }
@@ -3429,20 +3540,65 @@ static BUSTER_B2_OUTLINE void wf_ke_wide_needs(WfEmit* e)
     }
 }
 
-// What the scalar path has no code for yet, by the IR's types and opcodes.
-static const char* wf_ke_unsupported(const WfOptModule* mod, const WfOptFunc* fn)
+typedef struct WfEmitNeeds WfEmitNeeds;
+struct WfEmitNeeds
 {
-    const char* why = fn->param_count > 64u ? "more than 64 parameters" : NULL;
-    BUSTER_UNUSED(mod);
-    for (uint32_t i = 0u; i < fn->inst_count && why == NULL; i += 1u)
+    uint32_t expansions;
+    uint32_t outgoing;
+    bool va_starts;
+    bool pairs;
+};
+
+// The end of an outgoing stack argument. A conversion from long double to __int128 passes its operand on the stack.
+static uint32_t wf_ke_stack_end(const WfOptPhysMop* m)
+{
+    uint32_t size = 0u;
+    if (m->op == WF_MOP2_STK_ARG)
     {
-        const WfOptInst* const ins = &fn->insts[i];
-        if (ins->op == WF_IR_OP_ALLOCA && ins->op0 == BUSTER_WF_IR_VAL_NONE && wf_ir_aux_hi(fn->aux[i].imm_u64) > 16u)
-        {
-            why = "a local aligned to more than 16 bytes";
-        }
+        size = m->width > 8u ? m->width : 8u;
     }
-    return why;
+    else if ((m->op == WF_MOP2_COPY || m->op == WF_MOP2_MEMCPY) && (m->cc_scale & BUSTER_WF_B2_OUTGOING) != 0u)
+    {
+        const uint32_t bytes = wf_b2_copy_frame_bytes(m->cc_scale);
+        size = bytes != 0u ? bytes : (uint32_t)m->imm32;
+    }
+    return size != 0u ? wf_b2_frame_add((uint32_t)m->disp, size, 1u) : m->op == WF_MOP2_WIDE ? 16u : 0u;
+}
+
+// Count expansions from sixteen op headers at once. Only the STACK lanes need a closer look.
+static WfEmitNeeds wf_ke_needs(const WfOptPhysMop* ops, uint32_t count)
+{
+    WfEmitNeeds needs = { 0 };
+    const __m512i lo = _mm512_load_si512((const void*)wf_ke_special);
+    const __m512i hi = _mm512_load_si512((const void*)(wf_ke_special + 64));
+    const __m512i even64 = _mm512_setr_epi64(0, 2, 4, 6, 8, 10, 12, 14);
+    const __m512i even32 = _mm512_setr_epi32(0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30);
+    const __m512i pair = _mm512_set1_epi32(WF_MOP2_PARAM_IN | (16u << 8));
+    __m512i sums = _mm512_setzero_si512();
+    for (uint32_t i = 0u; i < count;)
+    {
+        const uint32_t n = count - i < 16u ? count - i : 16u;
+        const __mmask16 valid = (__mmask16)((1u << n) - 1u);
+        const WfOptPhysMop* const p = ops + i;
+        const __m512i a = _mm512_permutex2var_epi64(wf_b2_soa_load4(p, 0u, n), even64, wf_b2_soa_load4(p, 4u, n));
+        const __m512i b = _mm512_permutex2var_epi64(wf_b2_soa_load4(p, 8u, n), even64, wf_b2_soa_load4(p, 12u, n));
+        // The first dword of each row starts with op and width. Only the low byte of each lookup result is used.
+        const __m512i headers = _mm512_permutex2var_epi32(a, even32, b);
+        const __m512i kind = _mm512_permutex2var_epi8(lo, headers, hi);
+        sums = _mm512_mask_add_epi32(sums, valid, sums, _mm512_and_si512(kind, _mm512_set1_epi32(3)));
+        needs.pairs |= _mm512_cmpeq_epi32_mask(_mm512_and_si512(headers, _mm512_set1_epi32(0xFFFF)), pair) != 0u;
+        uint32_t stack = _mm512_mask_test_epi32_mask(valid, kind, _mm512_set1_epi32(BUSTER_WF_EMIT_STACK));
+        for (; stack != 0u; stack &= stack - 1u)
+        {
+            const WfOptPhysMop* const m = p + (uint32_t)__builtin_ctz(stack);
+            const uint32_t end = wf_ke_stack_end(m);
+            needs.outgoing = end > needs.outgoing ? end : needs.outgoing;
+            needs.va_starts |= m->op == WF_MOP2_VA_START;
+        }
+        i += n;
+    }
+    needs.expansions = (uint32_t)_mm512_reduce_add_epi32(sums);
+    return needs;
 }
 
 // Emits FN, which B2 allocated as B2 (without certificates or with them). OUT's buffers come from ARENA. HAS_THREAD_LOCALS
@@ -3452,38 +3608,26 @@ static bool wf_opt_emit_func(WfOptIrArena* arena, const WfOptModule* mod, const 
 {
     WfEmit e;
     memset(&e, 0, sizeof(e));
-    memset(out, 0, sizeof(*out));
+    memset(out, 0, offsetof(WfOptEmitOut, eh_inline));
+    e.arena = arena;
     e.mod = mod;
     e.fn = fn;
     e.b2 = b2;
     e.out = out;
     e.isa = isa;
+    e.eh_cap = BUSTER_WF_EMIT_EH_INLINE;
+    out->eh_events = out->eh_inline;
     e.callee = BUSTER_WF_EMIT_NONE;
     e.stack_align = 16u;
-    e.special = b2->wide_bytes != 0u || b2->has_masks ? wf_ke_each : wf_ke_special;
+    e.check_each = b2->wide_bytes != 0u || b2->has_masks;
     e.free_vector = (wf_ir_type_isa(WF_IR_TY_V512) & ~fn->isa) == 0u ? BUSTER_WF_B2_XMM_HIGH_BASE : BUSTER_WF_B2_XMM_BASE + 15u;
     e.callee_mask = b2->callee_saved_mask;
-    e.refused = wf_ke_unsupported(mod, fn);
+    e.refused = fn->param_count > 64u ? "more than 64 parameters"
+                : b2->has_overaligned_local ? "a local aligned to more than 16 bytes" : NULL;
     // What the buffers must hold: every op, the expansions, the edges' moves twice (inline and in a stub never both, but
     // a duplicate edge may count for two), and the switches' searches and tables.
-    uint32_t expansions = 0u;
-    uint32_t outgoing = 0u;
-    bool va_starts = false;
-    bool pairs = false;
-    for (uint32_t i = 0u; i < b2->pmop_count; i += 1u)
-    {
-        const WfOptPhysMop* const m = &b2->pmops[i];
-        const bool copies = (m->op == WF_MOP2_COPY || m->op == WF_MOP2_MEMCPY) && (m->cc_scale & BUSTER_WF_B2_OUTGOING) != 0u;
-        const uint32_t bytes = wf_b2_copy_frame_bytes(m->cc_scale);
-        const uint32_t size = m->op == WF_MOP2_STK_ARG ? (m->width > 8u ? m->width : 8u) : copies ? (bytes != 0u ? bytes : (uint32_t)m->imm32) : 0u;
-        // A conversion from long double to __int128 passes its operand on the stack.
-        const uint32_t end = size != 0u ? wf_b2_frame_add((uint32_t)m->disp, size, 1u) : m->op == WF_MOP2_WIDE ? 16u : 0u;
-        const bool several = m->op == WF_MOP2_WIDE || m->op == WF_MOP2_VA_ARG || m->op == WF_MOP2_COPY || m->op == WF_MOP2_FILL;
-        expansions += wf_ke_special[m->op & 127u] + (several ? 2u : 0u);
-        outgoing = end > outgoing ? end : outgoing;
-        va_starts = va_starts || m->op == WF_MOP2_VA_START;
-        pairs = pairs || (m->op == WF_MOP2_PARAM_IN && m->width == 16u);
-    }
+    const WfEmitNeeds needs = wf_ke_needs(b2->pmops, b2->pmop_count);
+    const uint32_t expansions = needs.expansions;
     uint32_t entries = 0u;
     uint32_t tables = 0u;
     // Static label addresses need no switch table. Skip the walk when even
@@ -3510,7 +3654,7 @@ static bool wf_opt_emit_func(WfOptIrArena* arena, const WfOptModule* mod, const 
         e.ops = (WfOptPhysMop*)wf_opt_ir_arena_alloc(arena, (size_t)(op_cap + 4u) * sizeof(WfOptPhysMop), 64u);
         e.stubs = (WfEmitStub*)wf_opt_ir_arena_alloc(arena, ((size_t)fn->succ_count + 1u) * sizeof(WfEmitStub), 64u);
         e.block_label = (uint32_t*)wf_opt_ir_arena_alloc(arena, ((size_t)fn->block_count + 1u) * sizeof(uint32_t), 64u);
-        out->label_op = (uint32_t*)wf_opt_ir_arena_zalloc(arena, (size_t)label_cap * sizeof(uint32_t), 64u);
+        out->label_op = (uint32_t*)wf_opt_ir_arena_alloc(arena, (size_t)label_cap * sizeof(uint32_t), 64u);
         out->consts = (WfOptConst128*)wf_opt_ir_arena_alloc(arena, (size_t)const_cap * sizeof(WfOptConst128), 64u);
         out->tables = (WfOptEmitTable*)wf_opt_ir_arena_alloc(arena, ((size_t)tables + 1u) * sizeof(WfOptEmitTable), 64u);
         out->entries = (uint32_t*)wf_opt_ir_arena_alloc(arena, ((size_t)entries + 1u) * sizeof(uint32_t), 64u);
@@ -3527,16 +3671,21 @@ static bool wf_opt_emit_func(WfOptIrArena* arena, const WfOptModule* mod, const 
     if (e.refused == NULL)
     {
         e.label_count = fn->block_count;
+        // Every reachable block gets a position in wf_ke_block. Keep zero for unreachable blocks.
+        if (b2->rpo_count < fn->block_count)
+        {
+            memset(out->label_op, 0, (size_t)fn->block_count * sizeof(uint32_t));
+        }
         e.pushes = wf_b2_pushes(e.callee_mask);
         e.bias = (int32_t)((8u * e.pushes + 15u) & ~15u);
         e.hidden = (fn->flags & BUSTER_WF_IR_FN_RETURNS_IN_MEMORY) != 0u;
-        e.variadic = va_starts;
+        e.variadic = needs.va_starts;
         e.scratch = (uint32_t)e.bias + ((b2->frame_bytes + 15u) & ~15u) + 32u;
         e.hidden_at = e.scratch + (e.hidden ? 16u : 0u);
-        e.save = e.hidden_at + (va_starts ? 176u : 0u);
-        e.pairs = e.save + (pairs ? 16u * fn->param_count : 0u);
+        e.save = e.hidden_at + (needs.va_starts ? 176u : 0u);
+        e.pairs = e.save + (needs.pairs ? 16u * fn->param_count : 0u);
         e.frame = e.pairs;
-        e.outgoing = (outgoing + 15u) & ~15u;
+        e.outgoing = (needs.outgoing + 15u) & ~15u;
         if ((uint64_t)e.frame + e.outgoing >= BUSTER_WF_B2_FRAME_MOST)
         {
             wf_ke_refuse(&e, "a frame of 2^31 bytes or more");
@@ -3559,7 +3708,8 @@ static bool wf_opt_emit_func(WfOptIrArena* arena, const WfOptModule* mod, const 
             e.block_label[b] = b;
         }
         // A computed goto cannot make an edge's moves before it jumps, so a block's address is that edge's stub.
-        for (uint32_t ri = 0u; ri < b2->rpo_count; ri += 1u)
+        const uint32_t jump_blocks = fn->ind_target_count != 0u && b2->edge_mop_count != 0u ? b2->rpo_count : 0u;
+        for (uint32_t ri = 0u; ri < jump_blocks; ri += 1u)
         {
             const WfOptBlock* const blk = &fn->blocks[b2->layout[ri]];
             const bool jumps = fn->insts[blk->inst_off + blk->inst_count - 1u].op == WF_IR_OP_INDIRECT_BR;
@@ -3570,14 +3720,16 @@ static bool wf_opt_emit_func(WfOptIrArena* arena, const WfOptModule* mod, const 
         }
         const uint32_t entry = b2->rpo_order[0];
         const WfOptPhysMop* const params = b2->pmops + b2->bb_pmop_off[entry];
-        wf_ke_places(&e, &e.places);
+        wf_ke_places(&e);
         e.dirty = e.dirty || e.places.wide;
         wf_ke_prologue(&e);
-        wf_ke_params(&e, params, wf_ke_param_ops(params, b2->bb_pmop_cnt[entry]), &e.places);
+        const uint32_t param_ops = wf_ke_param_ops(params, b2->bb_pmop_cnt[entry]);
+        wf_ke_params(&e, params, param_ops, &e.places);
         for (uint32_t ri = 0u; ri < b2->rpo_count && e.refused == NULL; ri += 1u)
         {
             e.next_label = ri + 1u < b2->rpo_count ? b2->layout[ri + 1u] : UINT32_MAX;
-            wf_ke_block(&e, arena, b2->layout[ri]);
+            const uint32_t b = b2->layout[ri];
+            wf_ke_block(&e, arena, b, b == entry ? param_ops : 0u);
         }
         e.next_label = UINT32_MAX;
         for (uint32_t s = 0u; s < e.stub_count && e.refused == NULL; s += 1u)
@@ -3589,6 +3741,16 @@ static bool wf_opt_emit_func(WfOptIrArena* arena, const WfOptModule* mod, const 
         if (has_thread_locals && e.refused == NULL)
         {
             wf_ke_thread_locals(&e, arena);
+        }
+        if (e.refused == NULL)
+        {
+            out->no_end_ret = e.op_count == 0u || e.ops[e.op_count - 1u].op != WF_MOP2_RET;
+            // Ordinary single-trailing-`leave; ret` function with no borrows needs no per-instruction EH events.
+            if (!out->no_end_ret && out->eh_event_count == 1u && out->eh_events[0].kind == WF_EMIT_EH_RET &&
+                out->eh_events[0].op_idx + 1u == e.op_count)
+            {
+                out->eh_event_count = 0u;
+            }
         }
     }
     out->ops = e.ops;

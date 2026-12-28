@@ -235,7 +235,7 @@ static inline uint8_t wf_kw_kind_for_id(uint32_t id)
     return result;
 }
 
-// `asm` is the GNU alternate spelling only in GNU modes; strict ISO C17 keeps it an ordinary identifier.
+// `asm` and `typeof` are GNU's alternate spellings only in GNU modes; strict ISO C17 keeps them ordinary identifiers.
 // The two IEEE binary128 spellings are reserved GCC/Clang type names, GNU's __complex__/__complex are alternate
 // spellings of `_Complex` in every mode, and GNU's __real__/__imag__ (or the short __real/__imag spellings) are
 // operator keywords in every mode; giving them a keyword token kind lets every type parser diagnose the former
@@ -274,6 +274,10 @@ static inline uint8_t wf_kw_kind_for_eng(const WfEngine* eng, uint32_t id)
             else if (dunder && ((len == 8u && memcmp(name, "__imag__", 8u) == 0) || (len == 6u && memcmp(name, "__imag", 6u) == 0)))
             {
                 result = WF_TOK_KW_IMAG;
+            }
+            else if (len == 6u && memcmp(name, "typeof", 6u) == 0 && !eng->pp_strict_ansi)
+            {
+                result = WF_TOK_KW_TYPEOF;
             }
         }
         else if (len == 17u || len == 18u)
@@ -1296,39 +1300,45 @@ static void wf_caches_install_baked(WfEngine* eng, const uint8_t* p, uint32_t le
     }
 }
 
-#if BUSTER_WF_CXX
-// Doubles the table of names longer than 24 bytes, which a unit with clang's own tables fills. Without the memory it stays.
+// Doubles the >24B identifier table on demand (compact 32 KiB start on small/medium tiers, #5349, and C++ clang tables).
 BUSTER_WF_COLD
-static void cxx_grow_long_names(WfEngine* eng)
+static bool wf_l2_grow_cold(WfEngine* eng)
 {
-    const uint32_t sets = eng->cxx.long_name_mask + 1u;
-    const uint32_t mask = sets * 2u - 1u;
-    WfL2Set* const to = (WfL2Set*)wf_slab_alloc(&eng->slab, (uint64_t)sets * 2u * sizeof(WfL2Set), 64u);
-    for (uint32_t i = 0u; i < sets * 8u && to != NULL; i += 1u)
+    bool ok = false;
+    const uint32_t sets = eng->l2_mask + 1u;
+    const uint32_t new_sets = sets * 2u;
+    if (new_sets > sets)
     {
-        const WfL2Set* const from = &eng->l2_idents[i >> 3];
-        const uint32_t hash = from->hash[i & 7u];
-        if (hash != 0u)
+        const uint32_t mask = new_sets - 1u;
+        WfL2Set* const to = (WfL2Set*)wf_grow_alloc_cold(eng, (uint64_t)new_sets * sizeof(WfL2Set));
+        if (to != NULL)
         {
-            uint32_t at = hash & mask;
-            uint32_t empty = (uint32_t)_mm256_testn_epi32_mask(_mm256_load_si256((const __m256i*)to[at].hash), _mm256_set1_epi32(-1));
-            while (empty == 0u)
+            for (uint32_t i = 0u; i < sets * 8u; i += 1u)
             {
-                at = (at + 1u) & mask;
-                empty = (uint32_t)_mm256_testn_epi32_mask(_mm256_load_si256((const __m256i*)to[at].hash), _mm256_set1_epi32(-1));
+                const WfL2Set* const from = &eng->l2_idents[i >> 3];
+                const uint32_t hash = from->hash[i & 7u];
+                if (hash != 0u)
+                {
+                    uint32_t at = hash & mask;
+                    uint32_t empty = (uint32_t)_mm256_testn_epi32_mask(_mm256_load_si256((const __m256i*)to[at].hash), _mm256_set1_epi32(-1));
+                    while (empty == 0u)
+                    {
+                        at = (at + 1u) & mask;
+                        empty = (uint32_t)_mm256_testn_epi32_mask(_mm256_load_si256((const __m256i*)to[at].hash), _mm256_set1_epi32(-1));
+                    }
+                    const uint32_t w = (uint32_t)_tzcnt_u32(empty);
+                    to[at].hash[w] = hash;
+                    to[at].id_len[w] = from->id_len[i & 7u];
+                }
             }
-            const uint32_t w = (uint32_t)_tzcnt_u32(empty);
-            to[at].hash[w] = hash;
-            to[at].id_len[w] = from->id_len[i & 7u];
+            eng->l2_idents = to;
+            eng->l2_mask = mask;
+            eng->l2_dirty_count = 4097u;
+            ok = true;
         }
     }
-    if (to != NULL)
-    {
-        eng->l2_idents = to;
-        eng->cxx.long_name_mask = mask;
-    }
+    return ok;
 }
-#endif
 
 // Compact 8-way AVX2 L2 probe & insert exclusively for >24B identifiers; mode: 0=raw id, 1=baked.
 BUSTER_WF_WARM_FE
@@ -1338,19 +1348,18 @@ static uint64_t wf_intern_l2(WfEngine* restrict eng, const uint8_t* restrict p, 
     bool done = false;
     const __m256i vhash = _mm256_set1_epi32((int)hash);
     const __m256i vzero = _mm256_setzero_si256();
-#if BUSTER_WF_CXX
-    if (BUSTER_UNLIKELY(eng->cxx.long_name_count > (BUSTER_WF_L2_MASK + 1u) * 6u))
+    if (BUSTER_UNLIKELY(eng->l2_used >= (eng->l2_mask + 1u) * 6u))
     {
-        cxx_grow_long_names(eng);
+        (void)wf_l2_grow_cold(eng);
     }
-#endif
+    const uint32_t l2_mask = eng->l2_mask;
     WfL2Set* const restrict l2_base = eng->l2_idents;
     uint32_t* restrict str_off = eng->ident_str_off;
     uint8_t* restrict pool = eng->str_pool;
     uint32_t set_idx = hash & BUSTER_WF_L2_MASK;
     uint32_t found_id = 0u;
 
-    for (uint32_t probe = 0u; probe < BUSTER_WF_L2_SETS && found_id == 0u; probe += 1u)
+    for (uint32_t probe = 0u; probe <= l2_mask && found_id == 0u; probe += 1u)
     {
         WfL2Set* const set = l2_base + set_idx;
         const __m256i h8 = _mm256_load_si256((const __m256i*)set->hash);
@@ -1385,6 +1394,7 @@ static uint64_t wf_intern_l2(WfEngine* restrict eng, const uint8_t* restrict p, 
                 if (ins_id != 0u)
                 {
                     set->hash[w] = hash;
+                    eng->l2_used += 1u;
                     if (w == 0u)
                     {
                         if (eng->l2_dirty_count < 4096u)
@@ -1454,9 +1464,7 @@ static uint64_t wf_intern_l2(WfEngine* restrict eng, const uint8_t* restrict p, 
                         eng->ident_count = new_id;
                         eng->ident_str_len[new_id] = (uint16_t)len;
                         set->hash[w] = hash;
-#if BUSTER_WF_CXX
-                        eng->cxx.long_name_count += 1u;
-#endif
+                        eng->l2_used += 1u;
                         if (w == 0u)
                         {
                             if (eng->l2_dirty_count < 4096u)
@@ -1521,7 +1529,7 @@ static void wf_populate_t1_l2_from_pool_cold(WfEngine* eng, uint32_t max_id)
 {
     eng->id_lazy_mode = 0u;
     const uint16_t* const str_len = eng->ident_str_len;
-    WfL2Set* const l2_base = eng->l2_idents;
+    WfL2Set* l2_base = eng->l2_idents;
     if (eng->warm_reset_count == 0u)
     {
         // Write-fault fresh MADV_HUGEPAGE hot_slab and l2_idents THPs before the first read probe so Linux maps
@@ -1581,6 +1589,10 @@ static void wf_populate_t1_l2_from_pool_cold(WfEngine* eng, uint32_t max_id)
         }
         else if (len > 24u)
         {
+            if (BUSTER_UNLIKELY(eng->l2_used >= (eng->l2_mask + 1u) * 6u) && wf_l2_grow_cold(eng))
+            {
+                l2_base = eng->l2_idents;
+            }
             const uint32_t hash = wf_hash_long(p, len);
             if (BUSTER_UNLIKELY(eng->batch_ident_persist && len <= 56u))
             {
@@ -1588,7 +1600,8 @@ static void wf_populate_t1_l2_from_pool_cold(WfEngine* eng, uint32_t max_id)
             }
             uint32_t set_idx = hash & BUSTER_WF_L2_MASK;
             bool already = false;
-            for (uint32_t probe = 0u; probe < BUSTER_WF_L2_SETS && !already; probe += 1u)
+            const uint32_t l2_sets = eng->l2_mask + 1u;
+            for (uint32_t probe = 0u; probe < l2_sets && !already; probe += 1u)
             {
                 WfL2Set* const set = l2_base + set_idx;
                 uint32_t w = 0u;
@@ -1606,6 +1619,7 @@ static void wf_populate_t1_l2_from_pool_cold(WfEngine* eng, uint32_t max_id)
                     set->hash[w] = hash;
                     const uint32_t plen = len < 4095u ? len : 4095u;
                     set->id_len[w] = (plen << 20) | (id & 0xfffffu);
+                    eng->l2_used += 1u;
                     if (w == 0u)
                     {
                         if (eng->l2_dirty_count < 4096u)
@@ -1672,7 +1686,8 @@ static uint32_t wf_lookup_ident_ro_hash(const WfEngine* restrict eng, const uint
     const WfL2Set* const restrict l2_base = eng->l2_idents;
     uint32_t set_idx = hash & BUSTER_WF_L2_MASK;
     uint32_t found_id = 0u;
-    for (uint32_t probe = 0u; probe < BUSTER_WF_L2_SETS && found_id == 0u; probe += 1u)
+    const uint32_t l2_sets = eng->l2_mask + 1u;
+    for (uint32_t probe = 0u; probe < l2_sets && found_id == 0u; probe += 1u)
     {
         const WfL2Set* const set = l2_base + set_idx;
         const __m256i h8 = _mm256_load_si256((const __m256i*)set->hash);
@@ -5050,4 +5065,253 @@ static void wf_intern_tile(WfEngine* eng, uint32_t start_count)
             wf_compact_skipped_cold(tile, start_count);
         }
     }
+}
+
+// The library's functions that have a builtin's name, too: __builtin_NAME (#6555). A use of one declares it.
+typedef struct WfLibraryBuiltin WfLibraryBuiltin;
+struct WfLibraryBuiltin
+{
+    char name[16]; // zeros behind it
+    char type[16]; // the result, the parameters, `.` for more arguments and `!` for a function that doesn't return
+};
+_Static_assert(sizeof(WfLibraryBuiltin) == 32u, "a name is a vector that wf_library_builtin_find_cold compares");
+
+// v void, i int, l long, L long long, z size_t, f float, d double, D long double, p void*, P const void*, c char*, C const char*, I int*,
+// E double*. A FILE* and a va_list are p: nothing declares the first, and the second is an array that becomes a pointer.
+static const WfLibraryBuiltin wf_library_builtins[] __attribute__((aligned(64))) = {
+    { "printf", "iC." },
+    { "sprintf", "icC." },
+    { "snprintf", "iczC." },
+    { "vprintf", "iCp" },
+    { "vsprintf", "icCp" },
+    { "vsnprintf", "iczCp" },
+    { "fprintf", "ipC." },
+    { "vfprintf", "ipCp" },
+    { "scanf", "iC." },
+    { "sscanf", "iCC." },
+    { "puts", "iC" },
+    { "putchar", "ii" },
+    { "abort", "v!" },
+    { "exit", "vi!" },
+    { "malloc", "pz" },
+    { "calloc", "pzz" },
+    { "realloc", "ppz" },
+    { "free", "vp" },
+    { "memcpy", "ppPz" },
+    { "mempcpy", "ppPz" },
+    { "memmove", "ppPz" },
+    { "memset", "ppiz" },
+    { "memcmp", "iPPz" },
+    { "memchr", "pPiz" },
+    { "bcmp", "iPPz" },
+    { "bcopy", "vPpz" },
+    { "bzero", "vpz" },
+    { "strlen", "zC" },
+    { "strcmp", "iCC" },
+    { "strncmp", "iCCz" },
+    { "strcasecmp", "iCC" },
+    { "strncasecmp", "iCCz" },
+    { "strcpy", "ccC" },
+    { "strncpy", "ccCz" },
+    { "stpcpy", "ccC" },
+    { "stpncpy", "ccCz" },
+    { "strcat", "ccC" },
+    { "strncat", "ccCz" },
+    { "strchr", "cCi" },
+    { "strrchr", "cCi" },
+    { "index", "cCi" },
+    { "rindex", "cCi" },
+    { "strstr", "cCC" },
+    { "strpbrk", "cCC" },
+    { "strspn", "zCC" },
+    { "strcspn", "zCC" },
+    { "strdup", "cC" },
+    { "strndup", "cCz" },
+    { "abs", "ii" },
+    { "labs", "ll" },
+    { "llabs", "LL" },
+    { "fabsl", "DD" },
+    { "sqrt", "dd" },
+    { "sqrtf", "ff" },
+    { "sqrtl", "DD" },
+    { "cbrt", "dd" },
+    { "cbrtf", "ff" },
+    { "cbrtl", "DD" },
+    { "sin", "dd" },
+    { "sinf", "ff" },
+    { "sinl", "DD" },
+    { "cos", "dd" },
+    { "cosf", "ff" },
+    { "cosl", "DD" },
+    { "tan", "dd" },
+    { "tanf", "ff" },
+    { "tanl", "DD" },
+    { "asin", "dd" },
+    { "asinf", "ff" },
+    { "asinl", "DD" },
+    { "acos", "dd" },
+    { "acosf", "ff" },
+    { "acosl", "DD" },
+    { "atan", "dd" },
+    { "atanf", "ff" },
+    { "atanl", "DD" },
+    { "sinh", "dd" },
+    { "sinhf", "ff" },
+    { "sinhl", "DD" },
+    { "cosh", "dd" },
+    { "coshf", "ff" },
+    { "coshl", "DD" },
+    { "tanh", "dd" },
+    { "tanhf", "ff" },
+    { "tanhl", "DD" },
+    { "asinh", "dd" },
+    { "asinhf", "ff" },
+    { "asinhl", "DD" },
+    { "acosh", "dd" },
+    { "acoshf", "ff" },
+    { "acoshl", "DD" },
+    { "atanh", "dd" },
+    { "atanhf", "ff" },
+    { "atanhl", "DD" },
+    { "exp", "dd" },
+    { "expf", "ff" },
+    { "expl", "DD" },
+    { "exp2", "dd" },
+    { "exp2f", "ff" },
+    { "exp2l", "DD" },
+    { "expm1", "dd" },
+    { "expm1f", "ff" },
+    { "expm1l", "DD" },
+    { "log", "dd" },
+    { "logf", "ff" },
+    { "logl", "DD" },
+    { "log2", "dd" },
+    { "log2f", "ff" },
+    { "log2l", "DD" },
+    { "log10", "dd" },
+    { "log10f", "ff" },
+    { "log10l", "DD" },
+    { "log1p", "dd" },
+    { "log1pf", "ff" },
+    { "log1pl", "DD" },
+    { "logb", "dd" },
+    { "logbf", "ff" },
+    { "logbl", "DD" },
+    { "erf", "dd" },
+    { "erff", "ff" },
+    { "erfl", "DD" },
+    { "erfc", "dd" },
+    { "erfcf", "ff" },
+    { "erfcl", "DD" },
+    { "tgamma", "dd" },
+    { "tgammaf", "ff" },
+    { "tgammal", "DD" },
+    { "lgamma", "dd" },
+    { "lgammaf", "ff" },
+    { "lgammal", "DD" },
+    { "floorf", "ff" },
+    { "floorl", "DD" },
+    { "ceilf", "ff" },
+    { "ceill", "DD" },
+    { "trunc", "dd" },
+    { "truncf", "ff" },
+    { "truncl", "DD" },
+    { "round", "dd" },
+    { "roundf", "ff" },
+    { "roundl", "DD" },
+    { "rint", "dd" },
+    { "rintf", "ff" },
+    { "rintl", "DD" },
+    { "nearbyint", "dd" },
+    { "nearbyintf", "ff" },
+    { "nearbyintl", "DD" },
+    { "pow", "ddd" },
+    { "powf", "fff" },
+    { "powl", "DDD" },
+    { "atan2", "ddd" },
+    { "atan2f", "fff" },
+    { "atan2l", "DDD" },
+    { "fmin", "ddd" },
+    { "fminf", "fff" },
+    { "fminl", "DDD" },
+    { "fmax", "ddd" },
+    { "fmaxf", "fff" },
+    { "fmaxl", "DDD" },
+    { "fmod", "ddd" },
+    { "fmodf", "fff" },
+    { "fmodl", "DDD" },
+    { "remainder", "ddd" },
+    { "remainderf", "fff" },
+    { "remainderl", "DDD" },
+    { "copysign", "ddd" },
+    { "copysignf", "fff" },
+    { "copysignl", "DDD" },
+    { "hypot", "ddd" },
+    { "hypotf", "fff" },
+    { "hypotl", "DDD" },
+    { "fdim", "ddd" },
+    { "fdimf", "fff" },
+    { "fdiml", "DDD" },
+    { "nextafter", "ddd" },
+    { "nextafterf", "fff" },
+    { "nextafterl", "DDD" },
+    { "fma", "dddd" },
+    { "fmaf", "ffff" },
+    { "fmal", "DDDD" },
+    { "ldexp", "ddi" },
+    { "ldexpf", "ffi" },
+    { "ldexpl", "DDi" },
+    { "scalbn", "ddi" },
+    { "scalbnf", "ffi" },
+    { "scalbnl", "DDi" },
+    { "frexp", "ddI" },
+    { "frexpf", "ffI" },
+    { "frexpl", "DDI" },
+    { "modf", "ddE" },
+    { "ilogb", "id" },
+    { "ilogbf", "if" },
+    { "ilogbl", "iD" },
+    { "lrint", "ld" },
+    { "lrintf", "lf" },
+    { "lrintl", "lD" },
+    { "lround", "ld" },
+    { "lroundf", "lf" },
+    { "lroundl", "lD" },
+    { "llrint", "Ld" },
+    { "llrintf", "Lf" },
+    { "llrintl", "LD" },
+    { "llround", "Ld" },
+    { "llroundf", "Lf" },
+    { "llroundl", "LD" },
+};
+
+// The row of the library function that the LEN bytes at NAME name, or NULL.
+BUSTER_WF_PRESERVE_COLD
+static const WfLibraryBuiltin* wf_library_function_find_cold(const char* name, uint32_t len)
+{
+    const WfLibraryBuiltin* result = NULL;
+    if (len != 0u && len < sizeof(result->name))
+    {
+        const __m128i want = _mm_maskz_loadu_epi8((__mmask16)_bzhi_u32(~0u, len), name);
+        for (uint32_t i = 0u; i < sizeof(wf_library_builtins) / sizeof(wf_library_builtins[0]) && result == NULL; i += 1u)
+        {
+            const __m128i row = _mm_load_si128((const __m128i*)(const void*)wf_library_builtins[i].name);
+            result = _mm_movemask_epi8(_mm_cmpeq_epi8(row, want)) == 0xffff ? &wf_library_builtins[i] : NULL;
+        }
+    }
+    return result;
+}
+
+// The row of the library function that the LEN bytes at NAME name as a builtin, or NULL.
+BUSTER_WF_PRESERVE_COLD
+static const WfLibraryBuiltin* wf_library_builtin_find_cold(const char* name, uint32_t len)
+{
+    return len > 10u && memcmp(name, "__builtin_", 10u) == 0 ? wf_library_function_find_cold(name + 10u, len - 10u) : NULL;
+}
+
+// The same for identifier ID.
+static inline const WfLibraryBuiltin* wf_library_builtin_of(const WfEngine* eng, uint32_t id)
+{
+    const uint32_t len = id != 0u && id <= eng->ident_count ? (uint32_t)eng->ident_str_len[id] : 0u;
+    return len != 0u ? wf_library_builtin_find_cold((const char*)wf_ident_ptr(eng, id), len) : NULL;
 }

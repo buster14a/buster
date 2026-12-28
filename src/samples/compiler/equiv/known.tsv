@@ -43,6 +43,15 @@ shapes	cc	-	at least	6
 shapes	cc	-	at least to 3 turns	7
 shapes	opt	-	at least	6
 shapes	opt	-	at least to 3 turns	7
+# B1 turns tail calls into loops (#6538). wf_equiv compares calls against clang -O0.
+sqlite/sqlite3	opt	jsonUnescapeOneChar	differs	the loop adds nSkip to an unsigned accumulator and continues at z + nSkip
+sqlite/sqlite3	opt	sqlite3ExprAffinity	differs	the loop follows the selected expression instead of calling itself
+sqlite/sqlite3	opt	sqlite3ExprImpliesExpr	differs	the IIF case loops on its first argument, so the next OR call can have a different third argument
+sqlite/sqlite3	opt	exprImpliesNotNull	differs	the loop follows pLeft after any required test of pRight
+sqlite/sqlite3	opt	findConstInWhere	order	after the right call the loop reads pLeft and can reach exprNodeIsConstant there, where clang calls findConstInWhere on pLeft
+sqlite/sqlite3	opt	sqlite3WhereSplit	differs	the left call stays and the right subtree becomes the next iteration, changing the next left call's argument
+ctest/00181	opt	Hanoi	differs	after Move the loop continues with n-1 and exchanges source and spare, so the next call is one level deeper
+lua/ldebug	opt	basicgetobjname	differs	OP_MOVE loops on register b and calls luaF_getlocalname there instead of calling basicgetobjname
 lua/lcode	cc	luaK_exp2const	differs	reads (void)fs->ls->L, whose value isn't used
 lua/lcode	cc	stringK	differs	reads (void)fs->ls->L, whose value isn't used
 musl/aio	both	io_thread_func	order	undefined: ret has no value where op is none of the switch's cases
@@ -71,6 +80,8 @@ values/asm_atomics	opt	plain_log2	differs	what bsf and bsr leave of a zero, whic
 values/atomic_paths	both	calls_post_b_copied	differs	clang writes an exchange for ++ of a _Bool, and ours a compare and exchange that is tried until it works
 values/atomic_paths	both	update_post_b_*11	differs	clang writes an exchange for ++ of a _Bool, and ours a compare and exchange that is tried until it works
 values/attr_cleanup	both	ac_freep	differs	the order of a store and a read in one expression
+values/library_builtins	both	lb_shadowed	differs	clang has code of its own for abs, which is a call here (#6555)
+values/library_builtins	both	symbol table	differs	abs, for the same reason
 values/builtins	opt	bi_trap_unreachable	differs	the checker can't tell clang's ud2 for __builtin_unreachable from the one for __builtin_trap
 values/const_arith	both	data arith_empties	differs	an object without a size takes a byte here, so that its address is its own
 values/const_arith	both	data arith_empty_rows	differs	an object without a size takes a byte here, so that its address is its own
@@ -94,6 +105,9 @@ values/stmt_expr_goto	both	sg_assigned	differs	the order of two calls in one exp
 values/transparent_union	both	floats_inlined	differs	clang converts a number to a transparent union's first member, where gcc and ours pass its bits
 values/transparent_union	opt	floats	differs	clang converts a number to a transparent union's first member, where gcc and ours pass its bits
 values/types	cc	selections	differs	#5754: a store to an _Atomic pointer is a plain one
+values/union_cast	both	uc_mix	differs	a union has no value behind the member that a cast gives one: ours is 0, and clang writes nothing
+values/union_cast	both	uc_return_big	differs	a union has no value behind the member that a cast gives one: ours is 0, and clang writes nothing
+values/union_cast	cc	uc_take_big	order	a parameter in memory is read behind the stores to the callee's own frame, which lies below it
 values/vector_cast	both	symbol table	differs	clang converts constants to binary128 when it compiles, and our code when it runs
 values/volatile_unused	cc	vu_address	differs	nobody uses the value, and clang's code leaves out the read of the pointer, which isn't volatile
 values/volatile_unused	cc	vu_array_name	differs	nobody uses the value, and clang's code leaves out the read of the pointer, which isn't volatile

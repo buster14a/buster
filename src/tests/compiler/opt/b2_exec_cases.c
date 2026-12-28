@@ -636,6 +636,26 @@ static void b2x_gen_memory(B2xGen* g)
             "  %12:ptr = load %11 align 8 alias 0\n  %13:ptr = ptradd %12, %7\n  %14:i32 = load %13 align 4 alias 0\n  %15:i64 = sext %14\n"
             "  %16:i64 = load %6 align 8 alias 0\n  %17:i8 = load %3 align 1 alias 0\n  %18:i64 = zext %17\n  %19:i64 = mul %15, %16\n  %20:i64 = xor %19, %18\n  ret %20\n",
             BUSTER_B2X_ARGS(""));
+    // The address one past a local's end, where nothing lies and where the next local starts (#6566).
+    b2x_def(g, B2X_ANY, "frame_end", "i64", "i64",
+            "  %1:ptr = alloca size 16 align 8\n  %2:i64 = iconst 16\n  %3:ptr = ptradd %1, %2\n  %4:i64 = ptrtoint %3\n"
+            "  %5:i64 = ptrtoint %1\n  %6:i64 = sub %4, %5\n  %7:i64 = xor %0, %6\n  ret %7\n", BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_ANY, "frame_end_adjacent", "i64", "i64",
+            "  %1:ptr = alloca size 8 align 8\n  %2:ptr = alloca size 16 align 8\n  %3:i64 = iconst 16\n  %4:ptr = ptradd %2, %3\n"
+            "  %5:i64 = ptrtoint %4\n  %6:i64 = ptrtoint %2\n  %7:i64 = sub %5, %6\n"
+            "  store %1, %0 align 8 alias 0\n  %8:i64 = load %1 align 8 alias 0\n  %9:i64 = xor %8, %7\n  ret %9\n", BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_ANY, "frame_end_call", "i64", "i64",
+            "  %1:ptr = alloca size 8 align 8\n  %2:ptr = alloca size 16 align 8\n  %3:i64 = iconst 16\n  %4:ptr = ptradd %2, %3\n  store %1, %0 align 8 alias 0\n"
+            "  %5:i64 = call @h_apart(%4, %2)\n  %6:i64 = load %1 align 8 alias 0\n  %7:i64 = xor %5, %6\n  ret %7\n", BUSTER_B2X_ARGS(""));
+    // A vector that starts eight bytes in front of a local, in the one below it, with a mask of the lanes inside.
+    g->isa = ", x86-64-v4";
+    b2x_def(g, B2X_ANY, "frame_front_masked", "i64", "i64",
+            "  %1:ptr = alloca size 16 align 8\n  %2:ptr = alloca size 8 align 8\n  %3:i64 = not %0\n  store %1, %3 align 8 alias 0\n  store %2, %0 align 8 alias 0\n"
+            "  %4:i64 = iconst 8\n  %5:ptr = ptradd %1, %4\n  %6:i64 = add %0, %4\n  store %5, %6 align 8 alias 0\n"
+            "  %7:i64 = iconst 0xfffffffffffffff8\n  %8:ptr = ptradd %1, %7\n  %9:k8 = iconst 12\n  %10:v128 = vec.load load.d %8, %9 imm 0\n"
+            "  %11:ptr = symaddr @out\n  store %11, %10 align 1 alias 0\n  %12:i64 = load %2 align 8 alias 0\n  %13:i64 = load %5 align 8 alias 0\n"
+            "  %14:i64 = mul %12, %13\n  ret %14\n", BUSTER_B2X_ARGS(""));
+    g->isa = NULL;
     b2x_def(g, B2X_INDEX, "alloca_index", "ptr, i64, i64", "i64",
             "  %3:ptr = alloca size 128 align 16\n  %4:i64 = iconst 64\n  %5:ptr = ptradd %3, %4\n  %6:i64 = iconst 3\n  %7:i64 = shl %1, %6\n  %8:ptr = ptradd %5, %7\n"
             "  store %8, %2 align 8 alias 0\n  %9:i64 = load %8 align 8 alias 0\n  ret %9\n", BUSTER_B2X_ARGS(""));
@@ -730,6 +750,7 @@ static void b2x_gen_calls(B2xGen* g)
                "  %%17:i32 = xor %%15, %%16\n  %%18:i64 = sub %%0, %%1\n  %%19:i64 = mul %%18, %%2\n  %%20:i64 = sub %%19, %%3\n  %%21:i64 = xor %%20, %%4\n  %%22:i64 = iconst 5\n"
                "  %%23:i64 = lshr %%21, %%22\n  %%24:i64 = sub %%23, %%5\n  %%25:i32 = trunc %%24\n  %%26:i32 = add %%17, %%25\n  %%27:i16 = trunc %%26\n  ret %%27\n}\n"
                "fn @h_store(ptr, i32) -> void [auto] {\nbb0:\n  %%0:ptr = param 0\n  %%1:i32 = param 1\n  store %%0, %%1 align 1 alias 0\n  ret\n}\n"
+               "fn @h_apart(ptr, ptr) -> i64 [auto] {\nbb0:\n  %%0:ptr = param 0\n  %%1:ptr = param 1\n  %%2:i64 = ptrtoint %%0\n  %%3:i64 = ptrtoint %%1\n  %%4:i64 = sub %%2, %%3\n  ret %%4\n}\n"
                "fn @h_none() -> void [auto] {\nbb0:\n  ret\n}\n"
                "fn @h_swap(agg 16) -> agg 16 [auto] {\nbb0:\n  %%0:agg = param 0 size 16 abi 5\n  %%1:ptr = alloca size 16 align 8\n  agg.store %%1, %%0 size 16 align 8 alias 0\n  %%2:i64 = iconst 8\n"
                "  %%3:ptr = ptradd %%1, %%2\n  %%4:i64 = load %%1 align 8 alias 0\n  %%5:i64 = load %%3 align 8 alias 0\n  store %%1, %%5 align 8 alias 0\n  store %%3, %%4 align 8 alias 0\n"
@@ -1147,6 +1168,42 @@ static void b2x_gen_control(B2xGen* g)
     }
     b2x_def(g, B2X_ANY, "computed_goto", "i1, i64", "i64",
             "  %2:ptr = blockaddr bb1\n  %3:ptr = blockaddr bb2\n  %4:ptr = select %0, %2, %3\n  indirect_br %4 [bb1, bb2]\nbb1:\n  %5:i64 = neg %1\n  ret %5\nbb2:\n  ret %1\n", BUSTER_B2X_ARGS(""));
+    // One indirect jump that several ways lead to, with values that change on them (#6534): b2n_check_gotos looks at the jumps of
+    // the first two. A loop, whose first way falls into the jump and whose other one doesn't.
+    b2x_def(g, B2X_ANY, "goto_loop", "i64, i64", "i64",
+            "  %2:ptr = blockaddr bb2\n  %3:ptr = blockaddr bb3\n  %4:i64 = iconst 7\n  %5:i64 = and %0, %4\n  %6:i64 = iconst 1\n  br bb1\n"
+            "bb1:\n  %7:ptr = phi2 %2, %14\n  %8:i64 = phi2 %5, %11\n  %9:i64 = phi2 %1, %12\n  indirect_br %7 [bb2, bb3]\n"
+            "bb2 [addr_taken]:\n  %11:i64 = sub %8, %6\n  %12:i64 = add %9, %8\n  %13:i1 = icmp ugt %8, %6\n  %14:ptr = select %13, %2, %3\n  br bb1\n"
+            "bb3 [addr_taken]:\n  ret %9\n", BUSTER_B2X_ARGS(""));
+    // Sixteen values that change places on one way and live past the jump: the address is in a stack slot.
+    // B2X_RANDOM, because some of the moves between slots store a register back to where it was just loaded from.
+    b2x_def(g, B2X_RANDOM, "goto_frame", "i1, i64, i64", "i64", "", BUSTER_B2X_ARGS(""));
+    g->used -= 2u; // reopen the body
+    for (uint32_t k = 0u; k < 16u; k += 1u)
+    {
+        b2x_put(g, "  %%%u:i64 = add %%%u, %%2\n", 10u + k, k == 0u ? 1u : 9u + k);
+    }
+    b2x_put(g, "  cond_br %%0, bb1, bb2\nbb1:\n  %%3:ptr = blockaddr bb4\n  br bb3\nbb2:\n  %%4:ptr = blockaddr bb5\n  br bb3\nbb3:\n");
+    for (uint32_t k = 0u; k < 16u; k += 1u)
+    {
+        b2x_put(g, "  %%%u:i64 = phi2 %%%u, %%%u\n", 40u + k, 10u + k, 10u + (k + 1u) % 16u);
+    }
+    b2x_put(g, "  %%5:ptr = phi2 %%3, %%4\n  indirect_br %%5 [bb4, bb5]\nbb4 [addr_taken]:\n");
+    for (uint32_t k = 0u; k < 16u; k += 1u)
+    {
+        b2x_put(g, "  %%%u:i64 = sub %%%u, %%%u\n", 70u + k, 40u + k, k == 0u ? 2u : 69u + k);
+    }
+    b2x_put(g, "  ret %%85\nbb5 [addr_taken]:\n");
+    for (uint32_t k = 0u; k < 16u; k += 1u)
+    {
+        b2x_put(g, "  %%%u:i64 = %s %%%u, %%%u\n", 100u + k, k % 2u == 0u ? "xor" : "sub", 40u + k, k == 0u ? 1u : 99u + k);
+    }
+    b2x_put(g, "  ret %%115\n}\n");
+    // An addition before the jump, which no way may leave out.
+    b2x_def(g, B2X_ANY, "goto_add", "i1, i64", "i64",
+            "  cond_br %0, bb1, bb2\nbb1:\n  %2:ptr = blockaddr bb4\n  %3:i64 = iconst 27\n  br bb3\nbb2:\n  %4:ptr = blockaddr bb5\n  br bb3\n"
+            "bb3:\n  %5:ptr = phi2 %2, %4\n  %6:i64 = phi2 %3, %1\n  %8:i64 = add %6, %1\n  indirect_br %5 [bb4, bb5]\n"
+            "bb4 [addr_taken]:\n  ret %8\nbb5 [addr_taken]:\n  %7:i64 = neg %6\n  ret %7\n", BUSTER_B2X_ARGS(""));
     // Loops whose values change places on the back edge: exchanges, and cycles through memory.
     static const char* const rotated[4] = { "i64", "i32", "f64", "i8" };
     for (uint32_t t = 0u; t < 4u; t += 1u)

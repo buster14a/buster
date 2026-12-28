@@ -406,7 +406,10 @@ jobs:
             'source-checks|clang -std=c17 -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/style" src/buster/tools/ci/style.c && clang -std=c17 -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/single_return" src/buster/tools/ci/single_return.c && clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/source-checks.c -o "$RUNNER_TEMP/source-checks-fixtures" && "$RUNNER_TEMP/source-checks-fixtures" "$RUNNER_TEMP/style" "$RUNNER_TEMP/single_return"'
             'receipt|clang -std=c17 -O2 -Wall -Wextra -Werror src/buster/tools/ci/receipt.c -o "$RUNNER_TEMP/receipt" && "$RUNNER_TEMP/receipt" --self-test'
             'same-code|clang -std=c17 -O2 -Wall -Wextra -Werror src/buster/tools/ci/same-code.c -o "$RUNNER_TEMP/same-code" && "$RUNNER_TEMP/same-code" --self-test src/tests/tools/ci/same-code.c'
+            'queue-conflicts|clang -std=c17 -O2 -Wall -Wextra -Werror src/buster/tools/ci/queue-conflicts.c -o "$RUNNER_TEMP/queue-conflicts" && "$RUNNER_TEMP/queue-conflicts" --self-test'
+            'nightly-incident|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/nightly-incident.c -o "$RUNNER_TEMP/nightly-incident" && "$RUNNER_TEMP/nightly-incident" --self-test'
             'fetch-suite|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/fetch-suite.c -lz -o "$RUNNER_TEMP/fetch-suite" && "$RUNNER_TEMP/fetch-suite" --self-test'
+            'sandbox|clang -std=c17 -O2 -Wall -Wextra -Werror src/buster/tools/ci/sandbox.c -o "$RUNNER_TEMP/sandbox" && clang -std=c17 -O2 -Wall -Wextra -Werror src/buster/tools/ci/check-linked.c -o "$RUNNER_TEMP/check-linked" && sudo -n "$RUNNER_TEMP/sandbox" --self-test'
             'paired|cc -std=c17 -D_GNU_SOURCE -O2 -Wall -Wextra -Werror src/buster/tools/dev/performance/paired.c -lm -o "$RUNNER_TEMP/paired-fixtures" && "$RUNNER_TEMP/paired-fixtures" --self-test'
             'glue-deadline|clang -std=c17 -O2 -Wall -Wextra -Werror src/tests/tools/ci/glue-deadline.c -o "$RUNNER_TEMP/glue-deadline" && "$RUNNER_TEMP/glue-deadline"'
             'vector-runtime|node src/tests/tools/ci/vector-runtime.cjs'
@@ -796,7 +799,7 @@ jobs:
       row: fuzz
       hosted-tools: ${{ needs.prepare-hosted-tools.outputs.artifact-name }}
 
-  # The wavefront gates (#5466): src/tests/compiler/gates.c's fourteen gates (build, self, tile, ctest, sqlite, lua, musl,
+  # The wavefront gates (#5466): src/tests/compiler/gates.c's fifteen gates (build, self, tile, ctest, sqlite, lua, musl,
   # rad, skip, objcheck, opt, san, cxx, calls) for the explicit vector target, their executables linked by buster-ld built from this commit, on an
   # AVX-512 runner drawn as the rows' are (drawn.yml's `wavefront` row, whose items w1 and w2 share them, #5966). Its corpora
   # and the RAD Debugger's build packages are the preparation's wavefront bundle, read with no network. It runs wherever
@@ -821,20 +824,21 @@ jobs:
       configurations: ${{ (github.event_name == 'pull_request' || needs.evidence.outputs.scope == 'plain') && 'wavefront' || 'wavefront memory thread' }}
 
   # Other hosts (docs/hosts.md, #6270, #5672): Linux x86-64 AVX2 (v3) wavefront gates on any ubuntu-26.04 runner,
-  # without drawing an AVX-512 machine. Runs wherever the hosted rows and wavefront gates run, and qualification
-  # requires it alongside them. Its items v3-1 and v3-2 share the fourteen gates; where the wavefront job has m1 and t1,
-  # v3-3 and v3-4 run the same gates for AVX2, and v3-5 the fuzz job's Wavefront campaign (fw1).
+  # without drawing an AVX-512 machine. Not on pull requests, whose runs waited for it: the merge queue runs it on every
+  # candidate, and qualification requires it there, and requires that a pull request skipped it. Its items v3-1 and v3-2
+  # share the fifteen gates; where the wavefront job has m1 and t1, v3-3 and v3-4 run the same gates for AVX2, and v3-5
+  # the fuzz job's Wavefront campaign (fw1).
   hosts:
     name: Other hosts
     needs: [changes, evidence, policy, prepare-hosted-tools]
-    if: ${{ !cancelled() && needs.prepare-hosted-tools.result == 'success' && github.repository_id == '1421805693' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.policy.result == 'success') }}
+    if: ${{ !cancelled() && needs.prepare-hosted-tools.result == 'success' && github.repository_id == '1421805693' && github.event_name != 'pull_request' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) && (github.event_name != 'merge_group' || needs.policy.result == 'success') }}
     permissions:
       contents: read
     uses: ./.github/workflows/hosts.yml
     with:
       hosted-tools: ${{ needs.prepare-hosted-tools.outputs.artifact-name }}
       wavefront-inputs: ${{ needs.prepare-hosted-tools.outputs.wavefront-artifact-name }}
-      items: ${{ (github.event_name == 'pull_request' || needs.evidence.outputs.scope == 'plain') && '["v3-1", "v3-2"]' || '["v3-1", "v3-2", "v3-3", "v3-4", "v3-5"]' }}
+      items: ${{ needs.evidence.outputs.scope == 'plain' && '["v3-1", "v3-2"]' || '["v3-1", "v3-2", "v3-3", "v3-4", "v3-5"]' }}
 
   # Produce the immutable bundle on hosted resources before the native job can request Benchpress.
   # Explicit pilots and eligible nightly dispatches use the bundle mode selected by evidence.

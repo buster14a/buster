@@ -299,6 +299,7 @@ static int wf_cc_main(int argc, char** argv)
             }
             bool ready = wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, init_flags);
             eng.batch_mode = in_count > 1u; // on which the optimizer's memory depends
+            eng.batch_large = in_count >= BUSTER_WF_BATCH_MIN_UNITS;
             ready = ready && wf_opt_init_cold(&eng, &wf_opt_ctx, &cfg);
             if (!ready)
             {
@@ -359,8 +360,7 @@ static int wf_cc_main(int argc, char** argv)
                             wf_elf_map_abort_cold(&eng, true);
                         }
                         wf_cli_remove_failed_unit(cli, dst_o);
-                        fprintf(stderr, "fatal error: wavefront opt compile failed (%s): %s\n", in_files[fi],
-                                eng.fail_reason != NULL ? eng.fail_reason : "memory/io");
+                        wf_cli_report_failure(&eng, in_files[fi], eng.fail_reason, NULL);
                         result = 1;
                         done = true;
                         break;

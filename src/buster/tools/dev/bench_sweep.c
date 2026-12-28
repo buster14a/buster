@@ -7,6 +7,7 @@
 //   wf_bench --sweep build DIR INPUTS [REV]      builds REV (HEAD) and its merge base with origin/main at the eight pads
 //   wf_bench --sweep send DIR OWNER TITLE LINK   copies DIR to the 9700X, checks it and starts the timing there
 //   wf_bench --sweep report DIR                  fetches the samples and prints the table: 0 within 1%, 1 over it, 3 unfinished
+//   --clocks before send or run also logs controller and holder times. Only the sample receipts count in a report.
 //
 // It times one cell after another, a corpus at a pad: `--corpora` in the order main, head, head, main with two fresh copies
 // an arm, four a build, because an arm's place in the round alone moved c-testsuite by 0.7% (#6214). A corpus over 1% at a
@@ -717,14 +718,14 @@ static int wfs_build(const char* directory, const char* inputs, const char* revi
     return 0;
 }
 
-static int wfs_send(const char* directory, const char* owner, const char* title, const char* link)
+static int wfs_send(const char* directory, const char* owner, const char* title, const char* link, bool clocks)
 {
     const WfsSettings settings = wfs_settings(wfs_plain(directory));
     wfs_write_owner(directory, owner, title, link);
     wfs_expect(wfs_shell("cd '%s' && tar -chzf sweep.tgz --exclude=.git %s wf_bench manifest owner base head wavefront-inputs", directory,
                          wfs_needs_rad(settings.only) ? "" : "--exclude='raddebugger/*'"),
                "packing");
-    wfs_upload(directory, wfs_remote(directory, "sweep", settings.identity), "--sweep");
+    wfs_upload(directory, wfs_remote(directory, "sweep", settings.identity), clocks ? "--sweep --clocks" : "--sweep");
     return 0;
 }
 
@@ -773,7 +774,42 @@ static double wfs_budget_ns(const char* directory, const WfsSettings* settings, 
     return budget;
 }
 
-static int wfs_hold(const char* directory, const char* self)
+// A controller's local start tick and the number of its turn. A resume has a new start tick.
+// The controller and holder each read the manifest ID themselves. A changed manifest can't join.
+static bool wfs_clock_key(const char* key, bool controller)
+{
+    const char* hex = "0123456789abcdef";
+    return strlen(key) == 25u && strspn(key, hex) == 16u && key[16] == '.' && strspn(key + 17, hex) == 8u && (strcmp(key + 17, "00000000") == 0) == controller;
+}
+
+// Only these lines are metrics. In particular, "entry" is after any settling, never a lock grant.
+static void wfs_clock(const WfsSettings* settings, const char* key, const char* event, uint64_t begin, uint64_t end, uint32_t index, int status)
+{
+    if (key != NULL)
+    {
+        fprintf(stderr, "sweep-clock-v1\t%s\t%s\t%s\t%llu\t%llu\t%u\t%d\n", settings->identity, key, event, (unsigned long long)begin, (unsigned long long)end, index, status);
+    }
+}
+
+static void wfs_stamp(const WfsSettings* settings, const char* key, const char* event, int status)
+{
+    if (key != NULL)
+    {
+        const uint64_t now = wfb_now_ns();
+        wfs_clock(settings, key, event, now, now, 0u, status);
+    }
+}
+
+typedef struct WfsCellClock WfsCellClock;
+struct WfsCellClock
+{
+    uint64_t before;
+    uint64_t after;
+    uint32_t index;
+    int status;
+};
+
+static int wfs_hold(const char* directory, const char* self, const char* key)
 {
     const uint64_t start = wfb_now_ns();
     const WfsSettings settings = wfs_settings(wfs_plain(directory));
@@ -793,6 +829,8 @@ static int wfs_hold(const char* directory, const char* self)
         status = 1;
     }
     const uint64_t checking = wfb_now_ns() - start;
+    const int verify_status = status;
+    WfsCellClock times[2u * BUSTER_WFS_PADS * BUSTER_WFS_CORPORA];
     uint64_t timing = 0u;
     uint64_t longest = 0u;
     uint32_t cells = 0u;
@@ -802,12 +840,32 @@ static int wfs_hold(const char* directory, const char* self)
         const uint64_t before = wfb_now_ns();
         status = wfs_time(directory, &settings, cell, self);
         const uint64_t took = wfb_now_ns() - before;
+        if (key != NULL)
+        {
+            times[cells] = (WfsCellClock){ .before = before, .after = before + took, .index = cell.index, .status = status };
+        }
         timing += took;
         longest = took > longest ? took : longest;
         cells += 1u;
         cell = wfs_next(directory, &settings, cell.index + 1u);
     }
     const uint64_t held = wfb_now_ns() - start;
+    // Reuse the holder's existing clocks. No diagnostic I/O during verification, packing or sampling.
+    if (key != NULL)
+    {
+        wfs_clock(&settings, key, "entry", start, start, 0u, 0);
+        wfs_clock(&settings, key, "verify", start, start + checking, 0u, verify_status);
+        for (uint32_t i = 0u; i < cells; i += 1u)
+        {
+            const WfsCellClock* t = &times[i];
+            wfs_clock(&settings, key, "cell", t->before, t->after, t->index, t->status);
+            if (t->after - t->before > BUSTER_WFS_HOLD_NS)
+            {
+                wfs_clock(&settings, key, "oversize", t->before, t->after, t->index, t->status);
+            }
+        }
+        wfs_clock(&settings, key, "held", start, start + held, cells, status);
+    }
     printf("sweep: held %.2f s: %.2f s timing %u cells, %.2f s checking the files against the manifest, %.2f s reading samples\n", 1e-9 * (double)held, 1e-9 * (double)timing, cells,
            1e-9 * (double)checking, 1e-9 * (double)(held - timing - checking));
     return status;
@@ -830,8 +888,9 @@ static int wfs_queue_open(const char* root, const WfsSettings* settings)
     return fd;
 }
 
-static int wfs_wait_turn(const char* directory, const WfsSettings* settings)
+static int wfs_wait_turn(const char* directory, const WfsSettings* settings, const char* key)
 {
+    wfs_stamp(settings, key, "queue", 0);
     const uint64_t start = wfb_now_ns();
     // Stand-in lock trials have their own queues beside the trial directories.
     const bool trial = wfb_corpora_setting("BUSTER_SWEEP_LOCK", "")[0] != '\0';
@@ -848,32 +907,56 @@ static int wfs_wait_turn(const char* directory, const WfsSettings* settings)
     {
         wfb_corpora_die("cannot join the sweep queue: %s", strerror(errno));
     }
-    printf("sweep: admitted after %.2f s in the sweep queue\n", 1e-9 * (double)(wfb_now_ns() - start));
+    const uint64_t admitted = wfb_now_ns();
+    wfs_clock(settings, key, "admit", start, admitted, 0u, 0);
+    printf("sweep: admitted after %.2f s in the sweep queue\n", 1e-9 * (double)(admitted - start));
     return fd;
 }
 
-static int wfs_run(const char* directory, const char* self)
+static int wfs_run(const char* directory, const char* self, bool clocks)
 {
+    const uint64_t start = clocks ? wfb_now_ns() : 0u;
+    char id[sizeof("0000000000000000.00000000")];
+    if (clocks)
+    {
+        snprintf(id, sizeof(id), "%016llx.00000000", (unsigned long long)start);
+    }
+    const char* run = clocks ? id : NULL;
     const WfsSettings settings = wfs_settings(wfs_plain(directory));
+    wfs_clock(&settings, run, "start", start, start, 0u, 0);
     wfs_prepare_run(directory);
     const unsigned pause = (unsigned)atoi(wfb_corpora_setting("BUSTER_SWEEP_PAUSE", "30"));
     const unsigned between_holds = (unsigned)atoi(wfb_corpora_setting("BUSTER_SWEEP_PAUSE", "1"));
-    const int place = wfs_next(directory, &settings, 0u).left ? wfs_wait_turn(directory, &settings) : -1;
+    const int place = wfs_next(directory, &settings, 0u).left ? wfs_wait_turn(directory, &settings, run) : -1;
     int failures = 0;
+    uint32_t turn = 0u;
     while (place >= 0 && failures < 3 && wfs_next(directory, &settings, 0u).left)
     {
-        const int status = wfs_take_hold(directory, self, "--sweep");
+        turn += 1u;
+        char option[sizeof("--sweep ") + sizeof(id)] = "--sweep";
+        const char* key = NULL;
+        if (clocks)
+        {
+            snprintf(option, sizeof(option), "--sweep %016llx.%08x", (unsigned long long)start, turn);
+            key = option + strlen("--sweep ");
+        }
+        wfs_stamp(&settings, key, "request", 0);
+        const int status = wfs_take_hold(directory, self, option);
+        wfs_stamp(&settings, key, "return", status);
         failures = status == 0 ? 0 : failures + 1;
         if (failures < 3 && wfs_next(directory, &settings, 0u).left)
         {
             // Yield between successful turns. Keep the longer backoff for a failing run.
+            wfs_stamp(&settings, key, "pause", status);
             sleep(status == 0 ? between_holds : pause);
+            wfs_stamp(&settings, key, "resume", 0);
         }
     }
     if (place >= 0)
     {
         close(place);
     }
+    wfs_stamp(&settings, run, "end", failures < 3 ? 0 : 1);
     printf("sweep: %s\n", failures < 3 ? "finished" : "stopped after three holds that failed");
     return failures < 3 ? 0 : 1;
 }
@@ -1121,6 +1204,26 @@ static bool wfs_test_limits(void)
     return ok && !wfs_pair_clear(&config, wfs_labels, 4, samples, 15);
 }
 
+// Every tail length on both sides of a block boundary, including the empty file. Files and
+// descriptor lists use all 64 digits before the corpus ID takes its prefix.
+static bool wfs_test_corpus_hash(void)
+{
+    uint8_t data[257];
+    bool ok = true;
+    for (size_t i = 0u; i < sizeof(data); i += 1u)
+    {
+        data[i] = (uint8_t)(i * 37u);
+    }
+    for (size_t n = 0u; ok && n < sizeof(data); n += 1u)
+    {
+        char expected[65], actual[65];
+        wf_sha256_hex(data + 1u, n, expected);
+        wf_corpora_sha256(data + 1u, n, actual);
+        ok = memcmp(actual, expected, sizeof(actual)) == 0;
+    }
+    return ok;
+}
+
 static int wfb_self_test_sweep(void)
 {
     static const struct
@@ -1203,13 +1306,15 @@ static int wfb_self_test_sweep(void)
     const WfsSettings settings = written ? wfs_settings(work) : (WfsSettings){ 0 };
     const WfsFault none = { 0 };
     const WfsFault cut = { 'd', { 25, 25 }, { 15, 15 } };
-    bool ordered = written;
+    // Cold pad zero uses this hold's longest cell. Later pads use their own corpus at pad zero.
+    const WfsCell cold = { .pad = 0u, .corpus = 1u };
+    bool ordered = written && wfs_budget_ns(work, &settings, cold, UINT64_C(987654321)) == 987654321.0;
     for (uint32_t i = 0u; ordered && i < 2u * BUSTER_WFS_PADS; i += 1u)
     {
         const WfsCell cell = { .pad = i / 2u, .corpus = i % 2u };
         const char* samples = wfb_text("%s/raw/%s.raw", work, wfs_name(&settings, cell));
         const char* receipt = wfs_receipt(&settings, cell);
-        const unsigned head = i == 11u ? 11u : 0u;
+        const unsigned head = i == 11u ? 11u : i == 1u ? 6u : 0u;
         ordered = wfs_test_next(work, &settings, cell) && wfs_test_samples(samples, BUSTER_WFS_COPIES, BUSTER_WFS_ROUNDS, head, cut, receipt) && wfs_test_next(work, &settings, cell) &&
                   wfs_test_samples(samples, BUSTER_WFS_COPIES, i == 0u ? 13 : BUSTER_WFS_ROUNDS, head, none, receipt);
     }
@@ -1219,6 +1324,7 @@ static int wfb_self_test_sweep(void)
     ordered = ordered && wfs_test_next(work, &settings, over);
     // Budget all rounds after a short first pad, and twice the copies for the retest.
     ordered = ordered && wfs_budget_ns(work, &settings, (WfsCell){ .pad = 1u }, 1u) == 27 * 16 * (1008 + 250);
+    ordered = ordered && wfs_budget_ns(work, &settings, (WfsCell){ .pad = 3u, .corpus = 1u }, 1u) == 27 * 16 * (1008 + 250 + 3);
     ordered = ordered && wfs_budget_ns(work, &settings, over, 1u) == 27 * 32 * (1008 + 250 + 5.5);
     ordered = ordered && wfs_test_samples(retest, BUSTER_WFS_COPIES, BUSTER_WFS_ROUNDS, 0u, none, receipt) && wfs_test_next(work, &settings, over);
     ordered = ordered && wfs_test_samples(retest, BUSTER_WFS_COPIES_AGAIN, BUSTER_WFS_MEDIAN, 0u, none, receipt) && wfs_test_next(work, &settings, over);
@@ -1272,9 +1378,21 @@ static int wfb_self_test_sweep(void)
             fprintf(stderr, "wf_bench --self-test FAIL: --sweep per-revision buster-opt flags (%s)\n", flag_cases[i].name);
         }
     }
+    if (!wfs_test_corpus_hash())
+    {
+        fputs("wf_bench --self-test FAIL: corpus SHA-256 differs from the object record's\n", stderr);
+        ok = false;
+    }
     if (ok && !wfs_test_queue(work))
     {
         fputs("wf_bench --self-test FAIL: --sweep's queue admission and release\n", stderr);
+        ok = false;
+    }
+    if (!wfs_clock_key("0123456789abcdef.0000000a", false) || !wfs_clock_key("0123456789abcdef.00000000", true) || wfs_clock_key("0123456789abcdef.00000000", false) ||
+        wfs_clock_key("0123456789abcdef.00000001", true) || wfs_clock_key("0123456789abcdef.0000000", false) || wfs_clock_key("0123456789abcdef.00000001\n", false) ||
+        wfs_clock_key("0123456789abcdef/00000001", false) || wfs_clock_key("0123456789abcdef.0000000g", false))
+    {
+        fputs("wf_bench --self-test FAIL: --sweep clock key\n", stderr);
         ok = false;
     }
     ok = ok && ordered && apart && flags_ok;
@@ -1288,6 +1406,12 @@ static int wfb_self_test_sweep(void)
 static int wfs_main(const char* self, int count, char** arguments)
 {
     int result = 2;
+    const bool clocks = count >= 2 && strcmp(arguments[0], "--clocks") == 0 && (strcmp(arguments[1], "send") == 0 || strcmp(arguments[1], "run") == 0);
+    if (clocks)
+    {
+        arguments += 1;
+        count -= 1;
+    }
     const char* step = count > 0 ? arguments[0] : "";
     if (strcmp(step, "build") == 0 && (count == 3 || count == 4))
     {
@@ -1295,7 +1419,7 @@ static int wfs_main(const char* self, int count, char** arguments)
     }
     else if (strcmp(step, "send") == 0 && count == 5)
     {
-        result = wfs_send(arguments[1], arguments[2], arguments[3], arguments[4]);
+        result = wfs_send(arguments[1], arguments[2], arguments[3], arguments[4], clocks);
     }
     else if (strcmp(step, "report") == 0 && count == 2)
     {
@@ -1303,11 +1427,30 @@ static int wfs_main(const char* self, int count, char** arguments)
     }
     else if (strcmp(step, "run") == 0 && count == 2)
     {
-        result = wfs_run(arguments[1], self);
+        result = wfs_run(arguments[1], self, clocks);
     }
     else if (strcmp(step, "hold") == 0 && count == 2)
     {
-        result = wfs_hold(arguments[1], self);
+        result = wfs_hold(arguments[1], self, NULL);
+    }
+    else if (count == 3 && wfs_clock_key(step, false) && strcmp(arguments[1], "hold") == 0)
+    {
+        result = wfs_hold(arguments[2], self, step);
+    }
+    else if (strcmp(step, "superseded") == 0 && count == 4 && wfs_clock_key(arguments[3], true))
+    {
+        // A dated observation by the submitter. No update to any file, controller, queue or verdict.
+        const uint64_t now = wfb_now_ns();
+        const WfsSettings settings = wfs_settings(wfs_plain(arguments[1]));
+        if (strcmp(arguments[2], settings.identity) == 0)
+        {
+            wfs_clock(&settings, arguments[3], "superseded", now, now, 0u, 0);
+            result = 0;
+        }
+        else
+        {
+            fputs("sweep: the supersession names a different manifest\n", stderr);
+        }
     }
     else if (strcmp(step, "time") == 0 && count == 2)
     {
@@ -1316,7 +1459,7 @@ static int wfs_main(const char* self, int count, char** arguments)
     }
     else
     {
-        fputs("usage: wf_bench --sweep build DIR INPUTS [REV] | send DIR OWNER TITLE LINK | report DIR\n", stderr);
+        fputs("usage: wf_bench --sweep build DIR INPUTS [REV] | [--clocks] send DIR OWNER TITLE LINK | report DIR | superseded DIR MANIFEST RUN\n", stderr);
     }
     return result;
 }

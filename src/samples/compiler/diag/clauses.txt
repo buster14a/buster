@@ -1,0 +1,251 @@
+# Pairs of C17 constraints (#5636): CLAUSE|NAME|MESSAGE|INVALID|VALID, where \n is a newline. The invalid unit violates that paragraph once, and
+# the valid one differs from it as little as can be. `wf_gates --fixture diag` has clang (-std=c17 -pedantic-errors) and buster-cc refuse the
+# first, buster-cc with a message that holds MESSAGE and without an object, and both compile the second; `--fixture errors` has buster-opt do
+# the same. It fails with fewer than 200 pairs, the six of c17-diag-01 included, so units that need a GNU extension go elsewhere. Only the last column can have a bar. A violation that is accepted today isn't here: its issue (#5564 has the list) adds the pair.
+# 6.4 Lexical elements
+6.4.4.1p2|octal_digit|invalid digit '8' in octal constant|int x = 089;|int x = 077;
+6.4.4.1p2|int_suffix|invalid suffix 'lul' on integer constant|int x = 1lul;|unsigned long x = 1ull;
+6.4.4.1p2|hex_empty|invalid suffix 'x' on integer constant|int x = 0x;|int x = 0x0;
+6.4.4.1p2|int_too_large|integer literal is too large to be represented in any integer type|unsigned long x = 99999999999999999999999;|unsigned long x = 18446744073709551615u;
+6.4.4.2p1|exponent_empty|exponent has no digits|double x = 1e;|double x = 1e1;
+6.4.4.2p1|hex_no_exponent|hexadecimal floating constant requires an exponent|double x = 0x1.8;|double x = 0x1.8p0;
+6.4.4.2p1|float_suffix|invalid suffix 'q1' on floating constant|double x = 1.0q1;|double x = 1.0L;
+6.4.4.2p1|hex_exponent_empty|exponent has no digits|double x = 0x1p;|double x = 0x1p2;
+6.4.4.4p1|char_empty|empty character constant|int x = '';|int x = ' ';
+6.4.4.4p1|char_open|missing terminating ' character|int x = 'a;|int x = 'a';
+6.4.4.4p9|char_range|octal escape sequence out of range|int x = '\400';|int x = '\377';
+6.4.4.4p9|char_hex_range|hex escape sequence out of range|int x = '\x100';|int x = '\xff';
+6.4.5p1|string_open|missing terminating '"' character|char s[] = "a;|char s[] = "a";
+6.4.5p2|string_mix|adjacent string literals with different encoding prefixes cannot be concatenated|const void *p = u8"a" L"b";|const void *p = L"a" L"b";
+# 6.5 Expressions
+6.5.1p1|parenthesis_empty|expected an expression after '('|int f(void) { return (); }|int f(void) { return (0); }
+6.5.1.1p1|generic_no_colon|unexpected '1' after 'int'|int f(int x) { return _Generic(x, int 1); }|int f(int x) { return _Generic(x, int: 1); }
+6.5.1.1p2|generic_two_defaults|two default associations in a _Generic|int f(int x) { return _Generic(x, default: 1, default: 2); }|int f(int x) { return _Generic(x, default: 1, int: 2); }
+6.5.1.1p2|generic_same_type|two associations of a _Generic have compatible types|int f(int x) { return _Generic(x, int: 1, signed int: 2, default: 3); }|int f(int x) { return _Generic(x, int: 1, unsigned int: 2, default: 3); }
+6.5.1p2|undeclared_variable|use of undeclared identifier 'a'|int f(void) { return a; }|int a; int f(void) { return a; }
+6.5.1p2|undeclared_function|call of undeclared function 'g'|int f(void) { return g(); }|int g(void); int f(void) { return g(); }
+6.5.1p2|undeclared_after_block|use of undeclared identifier 'a'|int f(void) { { int a = 1; (void)a; } return a; }|int f(void) { { int a = 1; return a; } }
+6.5.1p2|undeclared_after_for|use of undeclared identifier 'i'|int f(void) { for (int i = 0; i < 3; i++) { } return i; }|int f(void) { int i; for (i = 0; i < 3; i++) { } return i; }
+6.5.2p1|subscript_empty|expected an expression after '['|int f(int *a) { return a[]; }|int f(int *a) { return a[0]; }
+6.5.2p1|call_trailing_comma|unexpected ')' after ','|int g(int); int f(void) { return g(1,); }|int g(int); int f(void) { return g(1); }
+6.5.2p1|member_number|unexpected '.1' after 'v'|struct s { int a; }; int f(struct s v) { return v.1; }|struct s { int a; }; int f(struct s v) { return v.a; }
+6.5.2p1|arrow_no_name|unexpected ';' after '->'|struct s { int a; }; int f(struct s *v) { return v->; }|struct s { int a; }; int f(struct s *v) { return v->a; }
+6.5.2.2p1|call_struct|called object is not a function or function pointer|struct s { int a; }; int f(struct s v) { return v(); }|struct s { int (*a)(void); }; int f(struct s v) { return v.a(); }
+6.5.2.2p1|call_incomplete|a function takes or returns an incomplete type|struct s; struct s g(void); void f(void) { g(); }|struct s; struct s *g(void); void f(void) { g(); }
+6.5.2.2p2|call_too_many|too many arguments to function call|int g(int); int f(void) { return g(1, 2); }|int g(int, ...); int f(void) { return g(1, 2); }
+6.5.2.2p2|call_int_for_struct|an argument's type is incompatible with its structure, union or vector parameter|struct s { int a; }; int g(struct s); int f(int v) { return g(v); }|struct s { int a; }; int g(struct s); int f(int v) { return g((struct s){ v }); }
+6.5.2.3p1|member_unknown|no member named 'c'|struct s { int b; }; int f(struct s a) { return a.c; }|struct s { int b, c; }; int f(struct s a) { return a.c; }
+6.5.2.3p2|arrow_unknown|no member named 'c'|struct s { int b; }; int f(struct s *a) { return a->c; }|union s { int b, c; }; int f(union s *a) { return a->c; }
+6.5.2.3p2|arrow_incomplete|a member of an incomplete struct or union|struct s; int f(struct s *a) { return a->b; }|struct s; struct s { int b; }; int f(struct s *a) { return a->b; }
+6.5.2.5p1|literal_incomplete|an object of incomplete type|struct s; void *f(void) { return &(struct s){ 0 }; }|struct s { int a; }; void *f(void) { return &(struct s){ 0 }; }
+6.5.2.5p1|literal_vla|a compound literal of variable length|int f(int n) { return ((int[n]){ 0 })[0]; }|int f(int n) { return ((int[]){ n })[0]; }
+6.5.3p1|sizeof_nothing|unexpected ';' after 'sizeof'|int f(void) { return sizeof; }|int f(void) { return sizeof 1; }
+6.5.3p1|sizeof_type_bare|unexpected 'int' after 'sizeof'|int f(void) { return sizeof int; }|int f(void) { return sizeof(int); }
+6.5.3p1|not_nothing|unexpected ';' after '!'|int f(void) { return !; }|int f(void) { return !1; }
+6.5.3.2p1|address_bitfield|the address of a bit-field cannot be taken|struct s { int a : 3; }; void *f(struct s *p) { return &p->a; }|struct s { int a; }; void *f(struct s *p) { return &p->a; }
+6.5.3.2p2|deref_int|indirection requires a pointer operand|int f(int a) { return *a; }|int f(int *a) { return *a; }
+6.5.3.2p2|deref_double|indirection requires a pointer operand|int f(double a) { return *a; }|int f(double *a) { return *a; }
+6.5.3.2p2|deref_struct|indirection requires a pointer operand|struct s { int a; }; int f(struct s v) { return *v; }|struct s { int *a; }; int f(struct s v) { return *v.a; }
+6.5.3.3p1|plus_struct|a struct or union value cannot be converted to a scalar type|struct s { int a; }; int f(struct s v) { return +v; }|struct s { int a; }; int f(struct s v) { return +v.a; }
+6.5.3.3p1|minus_struct|a struct or union value cannot be converted to a scalar type|struct s { int a; }; int f(struct s v) { return -v; }|struct s { int a; }; int f(struct s v) { return -v.a; }
+6.5.3.4p1|sizeof_incomplete|sizeof or _Alignof of an incomplete struct or union type|struct s; int a = sizeof(struct s);|struct s; int a = sizeof(struct s *);
+6.5.3.4p1|sizeof_expression|sizeof or _Alignof of an incomplete struct or union type|struct s; int f(struct s *p) { return sizeof *p; }|struct s; int f(struct s *p) { return sizeof p; }
+6.5.3.4p1|sizeof_array_unknown|sizeof or _Alignof of an array whose size is not known|extern int a[]; int f(void) { return sizeof a; }|extern int a[]; int f(void) { return sizeof a[0]; }
+6.5.3.4p1|alignof_incomplete|sizeof or _Alignof of an incomplete struct or union type|struct s; int a = _Alignof(struct s);|struct s; int a = _Alignof(struct s *);
+6.5.4p1|cast_nothing|expected an expression after ')'|int f(void) { return (int); }|int f(void) { return (int)1; }
+6.5.4p2|cast_from_struct|a struct or union value cannot be converted to a scalar type|struct s { int a; }; int f(struct s v) { return (int)v; }|struct s { int a; }; int f(struct s v) { return (int)v.a; }
+6.5.4p4|cast_double_to_pointer|a floating value and a pointer cannot be converted to each other|void *f(double a) { return (void *)a; }|void *f(double a) { return (void *)(long)a; }
+6.5.4p4|cast_pointer_to_float|a floating value and a pointer cannot be converted to each other|float f(int *a) { return (float)a; }|float f(int *a) { return (float)(long)a; }
+6.5.5p1|mul_nothing|unexpected ';' after '*'|int f(int a) { return a *; }|int f(int a) { return a * a; }
+6.5.5p1|div_leading|unexpected '/' after 'return'|int f(int a) { return / a; }|int f(int a) { return 1 / a; }
+6.5.5p2|mul_pointer|invalid operands to a binary operator: a pointer|int f(int *a) { return a * 2; }|int f(int *a) { return *a * 2; }
+6.5.5p2|div_struct|invalid operands to a binary operator: a struct or union value|struct s { int a; }; int f(struct s v) { return v / 2; }|struct s { int a; }; int f(struct s v) { return v.a / 2; }
+6.5.5p2|div_pointers|invalid operands to a binary operator: a pointer|long f(int *a, int *b) { return a / b; }|long f(int *a, int *b) { return *a / *b; }
+6.5.5p2|mod_double|invalid operands to a binary operator: '%', a shift or a bitwise operator on a floating value|int f(double a) { return 5 % a; }|int f(double a) { return 5 % (int)a; }
+6.5.5p2|mod_float|invalid operands to a binary operator: '%', a shift or a bitwise operator on a floating value|int f(float a, float b) { return a % b; }|float f(float a, float b) { return a / b; }
+6.5.6p1|add_nothing|unexpected ';' after '+'|int f(int a) { return a +; }|int f(int a) { return a + a; }
+6.5.6p2|add_pointers|invalid operands to a binary operator: a pointer|int *f(int *a, int *b) { return a + b; }|long f(int *a, int *b) { return a - b; }
+6.5.6p2|add_struct|invalid operands to a binary operator: a struct or union value|struct s { int a; }; int f(struct s v) { return v + 1; }|struct s { int a; }; int f(struct s v) { return v.a + 1; }
+6.5.6p2|add_pointer_double|a floating value and a pointer cannot be converted to each other|int *f(int *a) { return a + 1.0; }|int *f(int *a) { return a + 1; }
+6.5.6p2|add_incomplete|arithmetic on a pointer to an incomplete struct or union|struct s; void *f(struct s *p) { return p + 1; }|struct s { int a; }; void *f(struct s *p) { return p + 1; }
+6.5.6p3|sub_int_pointer|invalid operands to a binary operator: a pointer|int *f(int *a) { return 1 - a; }|int *f(int *a) { return a - 1; }
+6.5.6p3|sub_double|a floating value and a pointer cannot be converted to each other|int *f(int *a) { return a - 1.0; }|int *f(int *a) { return a - 1L; }
+6.5.6p3|sub_incomplete|arithmetic on a pointer to an incomplete struct or union|struct s; long f(struct s *a, struct s *b) { return a - b; }|struct s { int a; }; long f(struct s *a, struct s *b) { return a - b; }
+6.5.7p1|shift_nothing|unexpected ';' after '<<'|int f(int a) { return a <<; }|int f(int a) { return a << 1; }
+6.5.7p2|shl_double|invalid operands to a binary operator: '%', a shift or a bitwise operator on a floating value|int f(double a) { return a << 1; }|int f(double a) { return (int)a << 1; }
+6.5.7p2|shr_by_double|invalid operands to a binary operator: '%', a shift or a bitwise operator on a floating value|int f(int a) { return a >> 1.0; }|int f(int a) { return a >> 1L; }
+6.5.7p2|shl_pointer|invalid operands to a binary operator: a pointer|long f(int *a) { return a << 1; }|long f(int *a) { return (long)a << 1; }
+6.5.8p1|less_nothing|unexpected ';' after '<'|int f(int a) { return a <; }|int f(int a) { return a < 1; }
+6.5.8p2|less_struct|invalid operands to a binary operator: a struct or union value|struct s { int a; }; int f(struct s a, struct s b) { return a < b; }|struct s { int a; }; int f(struct s a, struct s b) { return a.a < b.a; }
+6.5.8p2|less_pointer_double|a floating value and a pointer cannot be converted to each other|int f(int *a) { return a < 1.0; }|int f(int *a) { return a < a + 1; }
+6.5.8p2|less_complex|invalid operands to a binary operator with a complex operand|int f(double _Complex a) { return a < 1; }|int f(double _Complex a) { return a == 1; }
+6.5.9p1|equal_nothing|unexpected ';' after '=='|int f(int a) { return a ==; }|int f(int a) { return a == 1; }
+6.5.9p2|equal_struct|invalid operands to a binary operator: a struct or union value|struct s { int a; }; int f(struct s a, struct s b) { return a != b; }|struct s { int a; }; int f(struct s a, struct s b) { return a.a != b.a; }
+6.5.9p2|equal_pointer_double|a floating value and a pointer cannot be converted to each other|int f(int *a) { return a == 1.0; }|int f(int *a) { return a == 0; }
+6.5.9p2|equal_pointer_struct|invalid operands to a binary operator: a struct or union value|struct s { int a; }; int f(struct s *a, struct s b) { return a == b; }|struct s { int a; }; int f(struct s *a, struct s b) { return a == &b; }
+6.5.10p1|and_nothing|unexpected ';' after '&'|int f(int a) { return a &; }|int f(int a) { return a & 1; }
+6.5.10p2|and_double|invalid operands to a binary operator: '%', a shift or a bitwise operator on a floating value|int f(double a) { return a & 1; }|int f(double a) { return (int)a & 1; }
+6.5.10p2|and_pointer|invalid operands to a binary operator: a pointer|long f(int *a) { return a & 1; }|long f(int *a) { return (long)a & 1; }
+6.5.11p2|xor_float|invalid operands to a binary operator: '%', a shift or a bitwise operator on a floating value|int f(float a, int b) { return a ^ b; }|int f(char a, int b) { return a ^ b; }
+6.5.11p2|xor_struct|invalid operands to a binary operator: a struct or union value|struct s { int a; }; int f(struct s a) { return a ^ 1; }|struct s { int a; }; int f(struct s a) { return a.a ^ 1; }
+6.5.13p1|land_nothing|unexpected ';' after '&&'|int f(int a) { return a &&; }|int f(int a) { return a && 1; }
+6.5.13p2|land_struct|a struct or union value cannot be converted to a scalar type|struct s { int a; }; int f(struct s a) { return a && 1; }|struct s { int a; }; int f(struct s a) { return a.a && 1; }
+6.5.15p1|cond_no_colon|expected ':' after the second operand of '?'|int f(int a) { return a ? 1; }|int f(int a) { return a ? 1 : 2; }
+6.5.15p1|cond_no_middle|expected an expression after ':'|int f(int a) { return a ? 1 : ; }|int f(int a) { return a ? 1 : 2; }
+6.5.15p2|cond_struct_test|a struct or union value cannot be converted to a scalar type|struct s { int a; }; int f(struct s a) { return a ? 1 : 2; }|struct s { int a; }; int f(struct s a) { return a.a ? 1 : 2; }
+6.5.16p1|assign_nothing|unexpected ';' after '='|void f(int a) { a = ; }|void f(int a) { a = 1; }
+6.5.16.1p1|assign_int_struct|a struct or union value cannot be converted to a scalar type|struct s { int a; }; void f(struct s v, int w) { w = v; }|struct s { int a; }; void f(struct s v, int w) { w = v.a; }
+6.5.16.1p1|assign_double_pointer|a floating value and a pointer cannot be converted to each other|void f(double d, int *p) { d = p; }|void f(double d, int *p) { d = *p; }
+6.5.16.1p1|assign_pointer_double|a floating value and a pointer cannot be converted to each other|void f(double d, int *p) { p = d; }|void f(double d, int *p) { *p = d; }
+6.5.16.2p1|plus_assign_pointer|invalid operands to a binary operator: a pointer|void f(int *a, int *b) { a += b; }|void f(int *a, int b) { a += b; }
+6.5.16.2p1|plus_assign_pointer_double|a floating value and a pointer cannot be converted to each other|void f(int *a) { a += 1.0; }|void f(int *a) { a += 1; }
+6.5.16.2p1|minus_assign_int_pointer|invalid operands to a binary operator: a pointer|void f(int *a, int b) { b -= a; }|void f(int *a, int b) { b -= *a; }
+6.5.16.2p2|mul_assign_pointer|invalid operands to a binary operator: a pointer|void f(int *a) { a *= 2; }|void f(int *a) { *a *= 2; }
+6.5.16.2p2|mod_assign_double|invalid operands to a binary operator: '%', a shift or a bitwise operator on a floating value|void f(double a) { a %= 2; }|void f(double a) { a /= 2; }
+6.5.16.2p2|shl_assign_double|invalid operands to a binary operator: '%', a shift or a bitwise operator on a floating value|void f(double a) { a <<= 2; }|void f(int a) { a <<= 2; }
+6.5.16.2p2|and_assign_struct|invalid operands to a binary operator: a struct or union value|struct s { int a; }; void f(struct s a) { a &= 1; }|struct s { int a; }; void f(struct s a) { a.a &= 1; }
+6.5.17p1|comma_nothing|unexpected ')' after ','|int f(int a) { return (a, ); }|int f(int a) { return (a, 1); }
+# 6.6 Constant expressions
+6.6p3|constant_comma|unexpected '2' after ','|enum { A = (1, 2) };|enum { A = 1 ? 2 : 3 };
+6.6p3|constant_assign|not a constant in an integer constant expression: 'x'|int x; enum { A = x = 1 };|int x; enum { A = sizeof(x = 1) };
+6.6p3|constant_call|not a constant in an integer constant expression: 'g'|int g(void); enum { A = g() };|int g(void); enum { A = sizeof g() };
+6.6p4|constant_overflow_div|division by zero in a constant expression|enum { A = 1 / 0 };|enum { A = 0 / 1 };
+6.6p4|constant_mod_zero|division by zero in a constant expression|int a[5 % 0];|int a[5 % 3];
+6.6p6|case_double|not an integer constant expression|int f(int a) { switch (a) { case 1.0: return 1; } return 0; }|int f(int a) { switch (a) { case (int)1.0: return 1; } return 0; }
+6.6p6|enum_double|not an integer constant expression|enum { A = 1.5 };|enum { A = (int)1.5 };
+6.6p6|enum_address|enumerator value is not an integer constant expression|int x; enum { A = (long)&x };|int x; enum { A = (long)0 };
+# 6.7 Declarations
+6.7p1|declaration_no_semicolon|unexpected 'int' after 'a'|int a int b;|int a; int b;
+6.7p1|declarator_comma|unexpected ';' after ','|int a, ;|int a, b;
+6.7.2.1p1|member_no_semicolon|unexpected 'int' after 'a'|struct s { int a int b; };|struct s { int a; int b; };
+6.7.2p2|long_long_long|unexpected 'long' after 'long'|long long long x;|long long int x;
+6.7.2p2|short_long|unexpected 'long' after 'short'|short long x;|short int x;
+6.7.2p2|signed_unsigned|unexpected 'unsigned' after 'signed'|signed unsigned x;|signed int x;
+6.7.2p2|signed_double|unexpected 'double' after 'signed'|signed double x;|long double x;
+6.7.2p2|two_types|unexpected 'char' after 'int'|int char x;|unsigned char x;
+6.7.2p2|void_int|unexpected 'int' after 'void'|void int f(void);|void f(void);
+6.7.2p2|bool_unsigned|unexpected '_Bool' after 'unsigned'|unsigned _Bool x;|_Bool x;
+6.7.2p2|struct_int|unexpected 'x' after 'int'|struct s { int a; } int x;|struct s { int a; } x;
+6.7.2.2p1|enum_empty|unexpected '}' after '{'|enum e { };|enum e { A };
+6.7.2.2p1|enum_number|unexpected '1' after '{'|enum e { 1 };|enum e { A = 1 };
+6.7.2.2p1|enum_no_value|unexpected '}' after '='|enum e { A = };|enum e { A = 1 };
+6.7.2.2p2|enum_not_constant|not a constant in an integer constant expression: 'n'|int n; enum { A = n };|enum { n }; enum { A = n };
+6.7.5p3|alignas_not_power|requested alignment is not a power of 2|_Alignas(3) int x;|_Alignas(8) int x;
+6.7.5p3|alignas_not_constant|not a constant in an integer constant expression: 'n'|int n; _Alignas(n) int x;|enum { n = 8 }; _Alignas(n) int x;
+6.7.6p1|declarator_number|unexpected '3' after 'int'|int 3;|int a;
+6.7.6p1|pointer_no_name|unexpected ';' after '*'|int *;|int *a;
+6.7.6p1|parameter_comma|unexpected ')' after ','|int f(int a, );|int f(int a, int b);
+6.7.6p1|ellipsis_not_last|unexpected ',' after '.'|int f(int a, ..., int b);|int f(int a, int b, ...);
+6.7.6.2p1|array_double|not an integer constant expression|int a[2.0];|int a[2];
+6.7.6.2p1|array_of_functions|unexpected '(' after ']'|int a[2](void);|int (*a[2])(void);
+6.7.6.2p1|array_of_incomplete|an array of elements of incomplete type|struct s; struct s a[2];|struct s; struct s *a[2];
+6.7.6.2p1|array_of_void|an array of elements of incomplete type|void a[2];|void *a[2];
+6.7.6.2p1|array_static_outside|unexpected 'static' after '['|int a[static 2];|int f(int a[static 2]);
+6.7.6.2p2|vla_file|not a constant in an integer constant expression: 'n'|int n; int a[n];|int n; int f(void) { int a[n]; return sizeof a; }
+6.7.6.2p2|vla_static|an array of variable length has automatic storage duration|int f(int n) { static int a[n]; return a[0]; }|int f(int n) { static int a[3]; return a[n]; }
+6.7.6.2p2|vla_extern|a variably modified declaration has no linkage|void f(int n) { extern int a[n]; }|void f(int n) { extern int a[]; }
+6.7.6.2p2|vla_member|not a constant in an integer constant expression: 'n'|void f(int n) { struct { int a[n]; } x; }|void f(int n) { struct { int a[3]; } x; }
+6.7.6.3p1|function_returns_array|expected a function body, ',' or ';' after a function declarator|int f(void)[2];|int (*f(void))[2];
+6.7.6.3p4|parameter_incomplete|a function's definition has a parameter of incomplete type|struct s; int f(struct s a) { return 0; }|struct s; int f(struct s *a) { return 0; }
+6.7.6.3p4|parameter_void_named|a function's parameter has type void|int f(void a) { return 0; }|int f(void *a) { return 0; }
+6.7.8p2|typedef_unknown|unknown type name 'T'|T x;|typedef int T; T x;
+6.7.9p1|initializer_nothing|unexpected ';' after '='|int x = ;|int x = 1;
+6.7.9p1|initializer_open|a '{' is never closed|int a[2] = { 1, 2;|int a[2] = { 1, 2 };
+6.7.9p1|designator_no_name|unexpected '=' after '.'|struct s { int a; } x = { . = 1 };|struct s { int a; } x = { .a = 1 };
+6.7.9p3|init_incomplete|an object of incomplete type|struct s; extern struct s x; void f(void) { struct s y = { 0 }; }|struct s; extern struct s x; void f(void) { struct s *y = { 0 }; }
+6.7.9p3|init_vla|an array of variable length cannot be initialized|void f(int n) { int a[n] = { 0 }; }|void f(int n) { int a[3] = { 0 }; }
+6.7.9p3|init_function|expected a function body, ',' or ';' after a function declarator|int f(void) = 0;|int (*f)(void) = 0;
+6.7.9p4|static_not_constant|initializer element is not a compile-time constant: unexpected token|int g(void); int x = g();|int g(void); int (*x)(void) = g;
+6.7.9p4|static_variable|initializer element is not a compile-time constant: it reads an object|int y; int x = y;|int y; int *x = &y;
+6.7.9p4|static_local_not_constant|not a constant in an integer constant expression: 'a'|int f(int a) { static int b = a; return b; }|int f(int a) { static int b = 1; return a + b; }
+6.7.9p4|thread_local_address|initializer element is not a compile-time constant: it names a thread-local object|_Thread_local int y; int *x = &y;|static int y; int *x = &y;
+6.7.9p5|extern_local_initializer|unexpected '=' after 'a'|void f(void) { extern int a = 1; }|void f(void) { static int a = 1; }
+6.7.9p6|designator_not_constant|not a constant in an integer constant expression: 'n'|int n; int a[2] = { [n] = 1 };|enum { n = 1 }; int a[2] = { [n] = 1 };
+6.7.9p7|designator_unknown_member|no member named 'b'|struct s { int a; } x = { .b = 1 };|union s { int a, b; } x = { .b = 1 };
+6.7.9p7|designator_member_of_array|invalid initializer designator|int a[2] = { .a = 1 };|struct { int a; } a[2] = { [1].a = 1 };
+6.7.9p11|init_int_struct|a struct or union value cannot be converted to a scalar type|struct s { int a; } y; int f(void) { int x = y; return x; }|struct s { int a; } y; int f(void) { int x = y.a; return x; }
+6.7.9p14|init_int_array_string|array initialized from a string literal of another element type|int a[] = "abc";|char a[] = "abc";
+6.7.10p1|static_assert_open|a '(' is never closed (expected ')')|_Static_assert(1, "a";|_Static_assert(1, "a");
+6.7.10p1|static_assert_message|expected a string literal as the message of a static assertion|_Static_assert(1, 2);|_Static_assert(1, "2");
+6.7.10p2|static_assert_double|not an integer constant expression|_Static_assert(1.0, "no");|_Static_assert((int)1.0, "no");
+# 6.8 Statements
+6.8.1p1|case_no_colon|unexpected 'return' after '1'|int f(int a) { switch (a) { case 1 return 1; } return 0; }|int f(int a) { switch (a) { case 1: return 1; } return 0; }
+6.8.1p1|case_no_value|unexpected ':' after 'case'|int f(int a) { switch (a) { case : return 1; } return 0; }|int f(int a) { switch (a) { case 0: return 1; } return 0; }
+6.8.1p3|label_twice|redefinition of label 'l'|int f(int a) { if (a) goto l; l: a++; l: return a; }|int f(int a) { if (a) goto l; a++; l: return a; }
+6.8.3p1|statement_no_semicolon|expected ';' after an expression|void g(void); void f(void) { g() }|void g(void); void f(void) { g(); }
+6.8.4p1|if_no_parenthesis|unexpected 'a' after 'if'|int f(int a) { if a return 1; return 0; }|int f(int a) { if (a) return 1; return 0; }
+6.8.4p1|if_empty_condition|expected an expression after '('|int f(int a) { if () return 1; return a; }|int f(int a) { if (a) return 1; return a; }
+6.8.4p1|else_without_if|unexpected 'else' after '{'|int f(int a) { else return 1; return a; }|int f(int a) { if (a) ; else return 1; return a; }
+6.8.4p1|switch_no_parenthesis|unexpected 'a' after 'switch'|int f(int a) { switch a { default: return 1; } }|int f(int a) { switch (a) { default: return 1; } }
+6.8.4.1p1|if_struct|a struct or union value cannot be converted to a scalar type|struct s { int a; }; int f(struct s a) { if (a) return 1; return 0; }|struct s { int a; }; int f(struct s a) { if (a.a) return 1; return 0; }
+6.8.4.2p2|switch_into_vla|a jump into the scope of a variably modified declaration|int f(int n) { switch (n) { int a[n]; case 1: return sizeof a; } return 0; }|int f(int n) { switch (n) { case 1: { int a[n]; return sizeof a; } } return 0; }
+6.8.4.2p3|case_variable|not a constant in an integer constant expression: 'b'|int f(int a, int b) { switch (a) { case b: return 1; } return 0; }|enum { b }; int f(int a) { switch (a) { case b: return 1; } return 0; }
+6.8.5p1|while_empty_condition|expected an expression after '('|void f(void) { while () { } }|void f(int a) { while (a) { a--; } }
+6.8.5p1|do_no_while|unexpected '}' after '}'|void f(int a) { do { a--; } }|void f(int a) { do { a--; } while (a); }
+6.8.5p1|do_no_semicolon|unexpected '}' after ')'|void f(int a) { do { a--; } while (a) }|void f(int a) { do { a--; } while (a); }
+6.8.5p1|for_three_semicolons|unexpected ';' after '--'|void f(int a) { for (;a;a--;) { } }|void f(int a) { for (;a;a--) { } }
+6.8.5p2|while_struct|a struct or union value cannot be converted to a scalar type|struct s { int a; }; void f(struct s a) { while (a) a.a--; }|struct s { int a; }; void f(struct s a) { while (a.a) a.a--; }
+6.8.5p2|do_struct|a struct or union value cannot be converted to a scalar type|struct s { int a; }; void f(struct s a) { do a.a--; while (a); }|struct s { int a; }; void f(struct s a) { do a.a--; while (a.a); }
+6.8.5p2|for_struct|a struct or union value cannot be converted to a scalar type|struct s { int a; }; void f(struct s a) { for (; a;) a.a--; }|struct s { int a; }; void f(struct s a) { for (; a.a;) a.a--; }
+6.8.6p1|goto_number|unexpected '1' after 'goto'|void f(void) { goto 1; }|void f(void) { goto l; l: ; }
+6.8.6p1|goto_nothing|unexpected ';' after 'goto'|void f(void) { goto ; }|void f(void) { goto l; l: ; }
+6.8.6p1|break_value|unexpected '1' after 'break'|void f(void) { while (1) { break 1; } }|void f(void) { while (1) { break; } }
+6.8.6p1|return_no_semicolon|expected ';' after an expression|int f(void) { return 1 }|int f(void) { return 1; }
+6.8.6.1p1|goto_unknown|use of undeclared label 'l'|void f(void) { goto l; }|void f(void) { goto l; l: ; }
+6.8.6.1p1|goto_other_function|use of undeclared label 'l'|void g(void) { l: ; } void f(void) { goto l; }|void g(void) { l: ; } void f(void) { goto l; l: ; }
+6.8.6.1p1|goto_into_vla|a jump into the scope of a variably modified declaration|int f(int n) { goto l; { int a[n]; l: a[0] = 1; } return 0; }|int f(int n) { goto l; l: { int a[n]; a[0] = 1; } return 0; }
+6.8.6.2p1|continue_in_switch|'continue' statement not in loop statement|int f(int a) { switch (a) { default: continue; } return 0; }|int f(int a) { while (a--) switch (a) { default: continue; } return 0; }
+6.8.6.3p1|break_after_loop|'break' statement not in loop or switch statement|int f(int a) { while (a) a--; break; return 0; }|int f(int a) { while (a) { a--; break; } return 0; }
+6.8.6.4p1|return_value_in_void|void function should not return a value|void f(void) { return 1; }|int f(void) { return 1; }
+6.8.6.4p1|return_nothing|non-void function should return a value|int f(void) { return; }|void f(void) { return; }
+# 6.9 External definitions
+6.9p1|statement_at_file|unexpected 'x' after ';'|int x; x = 1;|int x; int y = 1;
+6.9p1|expression_at_file|unexpected '1'|1 + 2;|int x = 1 + 2;
+6.9p1|brace_at_file|unexpected '{'|{ int x; }|int x;
+6.9.1p1|body_open|a '{' is never closed|int f(void) { return 1;|int f(void) { return 1; }
+6.9.1p1|body_closed_twice|unmatched closing '}'|int f(void) { return 1; } }|int f(void) { return 1; }
+6.9.1p2|function_typedef_definition|unexpected '{' after 'f'|typedef int F(void); F f { return 1; }|typedef int F(void); F f; int f(void) { return 1; }
+6.9.1p3|definition_returns_incomplete|a function takes or returns an incomplete type|struct s; struct s f(void) { }|struct s; struct s *f(void) { return 0; }
+6.9.1p4|definition_typedef|unexpected '{' after ')'|typedef int f(void) { return 1; }|extern int f(void) { return 1; }
+6.9.1p6|old_style_initialized|malformed parameter declaration in an old-style function definition|int f(a) int a = 1; { return a; }|int f(a) int a; { return a; }
+6.9.2p3|static_incomplete|an object of incomplete type|struct s; static struct s x;|struct s; extern struct s x;
+# 6.10 Preprocessing directives
+6.10p1|directive_unknown|invalid preprocessing directive '#nonsense'|#nonsense\nint x;|#pragma nonsense\nint x;
+6.10.1p1|if_empty|expected value in expression|#if\n#endif\nint x;|#if 1\n#endif\nint x;
+6.10.1p1|if_double|floating point literal in preprocessor expression|#if 1.0\n#endif\nint x;|#if 1\n#endif\nint x;
+6.10.1p1|if_string|expected value in expression|#if "a"\n#endif\nint x;|#if 'a'\n#endif\nint x;
+6.10.1p1|if_assign|token is not a valid binary operator in a preprocessor subexpression|#if x = 1\n#endif\nint x;|#if x == 1\n#endif\nint x;
+6.10.1p1|if_extra|token is not a valid binary operator in a preprocessor subexpression|#if 1 2\n#endif\nint x;|#if 1 + 2\n#endif\nint x;
+6.10.1p1|defined_no_name|'defined' in a preprocessor expression needs a macro name|#if defined 1\n#endif\nint x;|#if defined x\n#endif\nint x;
+6.10.1p1|defined_open|missing ')' after 'defined'|#if defined(x\n#endif\nint x;|#if defined(x)\n#endif\nint x;
+6.10.1p1|if_open|unterminated conditional directive|#if 1\nint x;|#if 1\nint x;\n#endif
+6.10.1p1|endif_alone|#endif without #if|int x;\n#endif|#ifdef x\n#endif\nint x;
+6.10.1p1|else_alone|#else without #if|int x;\n#else|#ifdef x\n#else\n#endif\nint x;
+6.10.1p1|else_twice|#else after #else|#if 1\n#else\n#else\n#endif\nint x;|#if 1\n#else\n#endif\nint x;
+6.10.1p1|elif_after_else|#elif after #else|#if 1\n#else\n#elif 1\n#endif\nint x;|#if 1\n#elif 1\n#else\n#endif\nint x;
+6.10.1p1|ifdef_no_name|macro name missing|#ifdef\n#endif\nint x;|#ifdef x\n#endif\nint x;
+6.10.1p1|ifdef_number|macro name must be an identifier|#ifdef 3\n#endif\nint x;|#ifndef x\n#endif\nint x;
+6.10.1p1|if_parenthesis|expected ')' in preprocessor expression|#if (1\n#endif\nint x;|#if (1)\n#endif\nint x;
+6.10.1p1|if_no_operand|expected value in expression|#if 1 +\n#endif\nint x;|#if 1 + 1\n#endif\nint x;
+6.10.1p1|if_cond_no_colon|expected ':' in preprocessor expression|#if 1 ? 2\n#endif\nint x;|#if 1 ? 2 : 3\n#endif\nint x;
+6.10.1p1|ifndef_no_name|macro name missing|#ifndef\n#endif\nint x;|#ifndef x\n#endif\nint x;
+6.10.1p1|elif_alone|#elif without #if|int x;\n#elif 1\n#endif|int x;\n#if 0\n#elif 1\n#endif
+6.10.1p4|if_divide_zero|division by zero in preprocessor expression|#if 1 / 0\n#endif\nint x;|#if 0 / 1\n#endif\nint x;
+6.10.2p1|include_missing|'no such file.h' file not found|#include "no such file.h"|#include <stddef.h>
+6.10.2p4|include_no_name|expected "FILENAME" or <FILENAME>|#include\nint x;|#define H <stddef.h>\n#include H\nint x;
+6.10.2p4|include_number|expected "FILENAME" or <FILENAME>|#include 3\nint x;|#include <stdint.h>\nint x;
+6.10.3p1|macro_no_name|macro name missing|#define\nint a;|#define A\nint a;
+6.10.3p1|macro_number|macro name must be an identifier|#define 3 4\nint a;|#define A 4\nint a;
+6.10.3p1|macro_parameter_list_open|missing ')' in macro parameter list|#define A(x\nint a;|#define A(x)\nint a;
+6.10.3p4|macro_too_few|too few arguments provided to function-like macro invocation|#define A(x, y) x + y\nint a = A(1);|#define A(x, y) x + y\nint a = A(1, 2);
+6.10.3p4|macro_too_many|too many arguments provided to function-like macro invocation|#define A(x) x\nint a = A(1, 2);|#define A(x) x\nint a = A((1 + 2));
+6.10.3p4|macro_open|a '(' is never closed (expected ')')|#define A(x) x\nint a = A(1;|#define A(x) x\nint a = A(1);
+6.10.3.2p1|hash_no_parameter|'#' is not followed by a macro parameter|#define A(x) #y\nint a;|#define A(x) #x\nint a;
+6.10.3.3p1|paste_first|'##' cannot appear at start of macro expansion|#define A(x) ## x\nint a;|#define A(x) a ## x\nint a;
+6.10.3.3p1|paste_last|'##' cannot appear at end of macro expansion|#define A(x) x ##\nint a;|#define A(x) x ## a\nint a;
+6.10.3.3p1|paste_object|'##' cannot appear at end of macro expansion|#define A 1 ##\nint a;|#define A 1 ## 2\nint a;
+6.10.3.5p1|undef_no_name|macro name missing|#undef\nint a;|#undef A\nint a;
+6.10.3.5p1|undef_number|macro name must be an identifier|#undef 3\nint a;|#undef A\nint a;
+6.10.4p3|line_not_digits|#line directive requires a simple digit sequence|#line abc\nint a;|#line 12\nint a;
+6.10.4p3|line_no_number|#line directive requires a positive integer argument|#line\nint a;|#line 12 "f.c"\nint a;
+6.10.9p1|pragma_no_string|_Pragma takes a parenthesized string literal|_Pragma(1) int a;|_Pragma("x") int a;

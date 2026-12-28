@@ -96,6 +96,9 @@ must be the input's.
   register and width (`foreign_corpus_rewrite`). The test's table of them is from GNU ld's, lld's, mold's and wild's outputs.
 - **A dynamic relocation's type** has to write the address that is read there: a `JUMP_SLOT`, which may wait for its
   stub's first call, is only for stubs. In an output that moves, an address without a relocation is wrong.
+- **The output's names** are the files'. Each name that it defines, local ones too, is one that a file defines, a linker's own, or a
+  library's data that it copies. Each import is one that a file refers to (`tests/linker/corpus_names.c`). mold's `--trace` also names members that
+  it didn't load, so its output is checked against `link-foreign`'s files, which this confirms.
 - **What it skips:** thread-local fields, those to sections whose place isn't
   sure (merged strings and constants) and those to names without one definition. The report counts all of them. An output in
   which no field was checked, though its files have some, fails.
@@ -105,7 +108,37 @@ be seen, and it alone: swapped versions, a default version made hidden, imports
 from another library, a symbol of a name that no file defines, a longer data
 symbol, a relative relocation left out, a slot for another import, a wrong
 value in the first checked field of each kind, and at the right address another register, another call or another type
-of dynamic relocation. For the reasons above, functions get the names of others that garbage collection dropped.
+of dynamic relocation. For the reasons above, functions get the names of others that garbage collection dropped. A definition and an
+import get a name that no file has. Whole debug sections are left out, one alone and all of them, one is added that no object has, and
+`.debug_aranges` is cut off at the end of the file after each of its sets.
+
+**Debug sections** are checked in full, whatever order a linker gives them. An object's `.debug_info` is where the output has a
+unit of its size with the same bytes, and its fields say where the object's other parts are. Then an address has to reach
+its symbol, where that has a sure place, an offset the same object's part of the other section, and one into merged
+strings the same string. Nothing else may be in those sections. What has to be there comes from the objects alone, so a section that
+the whole output lacks is missing, unless the link drops debug sections (`-S`), or makes an index in place of the names (`--gdb-index`). That goes for each section, also in an
+object without a `.debug_info`. One that nothing leads to can't be found, and counts as missing. Of a COMDAT group's copies (`-g3`'s `.debug_macro`) lld,
+auld and `buster-ld` keep one and write 0 for the others, and mold, wild and bald keep all.
+
+**Compressed debug sections** of the inputs (zlib or zstd) are decompressed first and then checked like the others. Whether GCC's
+objects have them without being asked is up to how the host's binutils were configured: the 9700X's `as` compresses, Ubuntu's doesn't. So
+the corpus has its two programs a second time, as PIEs, with `-gz=zlib` (C) and `-gz=zstd` (C++). In those, faults are planted in
+the fields that a compressed section has, and the inputs' `.debug_info` is damaged: a byte of its stream, its type, its
+sizes, its place in the file. One that can't be decompressed is wrong, not skipped. The decoders are `buster-ld`'s own, so each section that they make is
+compared with what GNU `objcopy --decompress-debug-sections` makes of the same file.
+
+To try another default than the host's, put an `as` that runs `/usr/bin/as --compress-debug-sections=zlib "$@"` in a folder and name
+the folder in `COMPILER_PATH`, which GCC reads.
+
+**In the kinds that the contents check skips** a wrong value has to change what a program of the corpus does, in its status or
+what it prints: for a thread-local field, one to a merged string or constant, and one to a name without one definition.
+
+**`--output FOLDER FILE TRACE`** checks the contents of an output that some linker has made of a suite's link. `TRACE` names
+the files that the link loads, as `buster-ld --trace` prints them. A stripped output needs `--twin FILE`, the same linker's
+without `-s`: both have to be the same program, and the twin's fields are checked. `--redirects` is for lld and the
+linkers made from it (`--wrap`). `--line FILE` has the link's whole line where it isn't the folder's `rsp` alone, and `--opened TRACE` names files that
+may have been loaded beside `TRACE`'s, for imports. [`check-linked`](check-linked.md) calls it. Where an archive has several members of the name that the trace gives,
+all of them are looked at, here and in `--suite`: `check-linked` gives them names of their own first.
 
 **`--suite DIR [LINK...]`** takes mold's benchmark suite
 ([#6363](https://github.com/buster14a/buster/issues/6363)) or a folder like it in place of the corpus: each
@@ -131,7 +164,7 @@ after their link, but with `--keep`. The corpus runs a suite of one link of its 
   Of a local name that the output has several times, the check can't tell which one is the extra one. A dropped section that is
   still needed shows in the contents.
 
-The corpus is two original programs, always: C, of three translation units
+The corpus is two original programs, always, each also with compressed debug sections: C, of three translation units
 and an archive (two members that load, one that doesn't), with threads,
 thread-locals, libc's and libm's data and functions, constructors and
 destructors, a weak reference, a `__start_`/`__stop_` registry and two

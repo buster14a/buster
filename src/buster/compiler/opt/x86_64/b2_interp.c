@@ -719,6 +719,36 @@ static WfB2iMem wf_b2i_frame_place(WfB2iMachine* m, int32_t disp)
     return at;
 }
 
+// [rbp + DISP], the address PTR of the IR. A static alloca, or a constant distance from one, stays that alloca's, also where another
+// one lies or none: the place one past its end is where the next one can start.
+static WfB2iMem wf_b2i_named_place(WfB2iMachine* m, int32_t disp, uint32_t ptr)
+{
+    const WfOptFunc* const fn = wf_b2i_fn(m);
+    const WfB2iFrame* const fr = wf_b2i_top(m);
+    const WfB2iFunc* const f = &m->funcs[fr->func_idx];
+    const WfB2iAlloca* const all = m->allocas + f->alloca_first;
+    const WfOptInst* const p = ptr < fn->inst_count ? &fn->insts[ptr] : NULL;
+    const bool sum = p != NULL && p->op == WF_IR_OP_PTRADD && p->op1 < fn->inst_count && fn->insts[p->op1].op == WF_IR_OP_ICONST;
+    const uint32_t object = sum ? p->op0 : ptr;
+    const uint64_t by = sum ? fn->aux[p->op1].imm_u64 : 0u;
+    uint32_t hit = UINT32_MAX;
+    for (uint32_t k = 0u; k < f->alloca_count && hit == UINT32_MAX; k += 1u)
+    {
+        hit = all[k].row == object && all[k].off != 0u && (uint64_t)(int64_t)disp == by - all[k].off ? k : hit;
+    }
+    WfB2iMem at = { .addr = 0u, .spill = 0u, .in_spill = false };
+    if (hit == UINT32_MAX)
+    {
+        at = wf_b2i_frame_place(m, disp);
+    }
+    else
+    {
+        wf_b2i_make_allocas(m, all[hit].row);
+        at.addr = m->alloca_addr[fr->alloca_base + hit] + by;
+    }
+    return at;
+}
+
 static uint64_t wf_b2i_symbol_address(WfB2iMachine* m, uint32_t sym)
 {
     uint64_t addr = 0u;
@@ -893,10 +923,10 @@ static WfB2iVal wf_b2i_reg_or_slot(WfB2iMachine* m, const WfOptPhysMop* pm, uint
     return spilled ? wf_b2i_load(m, wf_b2i_frame_place(m, pm->disp), bytes) : wf_b2i_reg(m, pm->src0_reg, bytes);
 }
 
-// The address of a static alloca, or of an aggregate's copy above the spill slots.
-static WfB2iVal wf_b2i_frame_address(WfB2iMachine* m, int32_t disp)
+// The address of a static alloca, or of an aggregate's copy above the spill slots. PTR is the pointer's row, if it has one.
+static WfB2iVal wf_b2i_frame_address(WfB2iMachine* m, int32_t disp, uint32_t ptr)
 {
-    const WfB2iMem at = wf_b2i_frame_place(m, disp);
+    const WfB2iMem at = wf_b2i_named_place(m, disp, ptr);
     if (at.in_spill && -(int64_t)disp > (int64_t)m->outs[wf_b2i_top(m)->func_idx].static_alloca_bytes)
     {
         wf_b2i_fail(m, WF_B2I_ERR_FRAME, "address of a spill slot");
@@ -2491,7 +2521,7 @@ static void wf_b2i_va_op(WfB2iMachine* m, const WfOptPhysMop* pm, uint32_t row)
             else if (size <= 16u && wf_interp_val_to_bytes(&m->st, val, bytes[0], bytes[1], &n))
             {
                 wf_b2i_write(m, wf_b2i_frame_place(m, pm->disp), bytes[0], bytes[1], size);
-                value = wf_b2i_frame_address(m, pm->disp);
+                value = wf_b2i_frame_address(m, pm->disp, BUSTER_WF_IR_VAL_NONE);
             }
             vs.next_arg += 1u;
         }
@@ -2682,7 +2712,7 @@ static WfB2iVal wf_b2i_argument(WfB2iMachine* m, const WfOptPhysMop* pm)
     }
     else if ((pm->flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u)
     {
-        x = memory ? wf_b2i_load(m, wf_b2i_frame_place(m, pm->disp), pm->width) : wf_b2i_frame_address(m, pm->disp);
+        x = memory ? wf_b2i_load(m, wf_b2i_frame_place(m, pm->disp), pm->width) : wf_b2i_frame_address(m, pm->disp, BUSTER_WF_IR_VAL_NONE);
     }
     else if ((pm->flags & BUSTER_WF_PMOP_F_MEM_RIP) != 0u)
     {
@@ -2765,7 +2795,7 @@ static void wf_b2i_argument_op(WfB2iMachine* m, const WfOptPhysMop* pm)
 }
 
 // Constants and addresses. An __int128 one is its low 64 bits, extended with zeros.
-static void wf_b2i_materialize_op(WfB2iMachine* m, const WfOptPhysMop* pm)
+static void wf_b2i_materialize_op(WfB2iMachine* m, const WfOptPhysMop* pm, uint32_t row)
 {
     const WfOptFunc* const fn = wf_b2i_fn(m);
     const uint32_t bytes = wf_b2i_alu_bytes(pm->width);
@@ -2796,7 +2826,7 @@ static void wf_b2i_materialize_op(WfB2iMachine* m, const WfOptPhysMop* pm)
             x = wf_b2i_block_address(m, (uint32_t)pm->imm32);
             break;
         case WF_MOP2_LEA_FRAME:
-            x = wf_b2i_frame_address(m, pm->disp);
+            x = wf_b2i_frame_address(m, pm->disp, row);
             break;
         default:
             break;
@@ -2920,8 +2950,9 @@ static void wf_b2i_mask_in(WfB2iMachine* m, const WfOptPhysMop* pm)
     wf_b2i_set(m, BUSTER_WF_B2_KMASK_IN, bits);
 }
 
-// A load, store, gather or scatter. The last two have their mask in k7, and leave none there.
-static void wf_b2i_vec_access(WfB2iMachine* m, const WfOptPhysMop* pm, uint8_t shape)
+// Row ROW, a load, store, gather or scatter. The last two have their mask in k7, and leave none there. The address may be outside
+// its object as long as the lanes that the mask has are inside.
+static void wf_b2i_vec_access(WfB2iMachine* m, const WfOptPhysMop* pm, uint32_t row, uint8_t shape)
 {
     const uint32_t word = (uint32_t)pm->imm32;
     const bool loads = shape == WF_VEC_SHAPE_LOAD || shape == WF_VEC_SHAPE_GATHER;
@@ -2944,7 +2975,7 @@ static void wf_b2i_vec_access(WfB2iMachine* m, const WfOptPhysMop* pm, uint8_t s
     {
         if ((pm->flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u)
         {
-            const WfB2iMem at = wf_b2i_frame_place(m, pm->disp);
+            const WfB2iMem at = wf_b2i_named_place(m, pm->disp, wf_b2i_fn(m)->insts[row].op0);
             x.at[0] = at.addr;
             x.at[1] = at.in_spill ? UINT64_MAX : 0u;
         }
@@ -2986,7 +3017,7 @@ static void wf_b2i_vec_access(WfB2iMachine* m, const WfOptPhysMop* pm, uint8_t s
     }
 }
 
-static void wf_b2i_vec_op(WfB2iMachine* m, const WfOptPhysMop* pm)
+static void wf_b2i_vec_op(WfB2iMachine* m, const WfOptPhysMop* pm, uint32_t row)
 {
     const uint32_t word = (uint32_t)pm->imm32;
     const uint32_t what = wf_ir_vec_what(word);
@@ -3001,7 +3032,7 @@ static void wf_b2i_vec_op(WfB2iMachine* m, const WfOptPhysMop* pm)
     }
     else if (wf_ir_vec_is_memory(what))
     {
-        wf_b2i_vec_access(m, pm, shape);
+        wf_b2i_vec_access(m, pm, row, shape);
     }
     else if (shape == WF_VEC_SHAPE_KTEST)
     {
@@ -3087,7 +3118,7 @@ static void wf_b2i_step(WfB2iMachine* m, const WfOptPhysMop* pm, uint32_t row)
         case WF_MOP2_LEA_RIP:
         case WF_MOP2_LEA_BLOCK:
         case WF_MOP2_LEA_FRAME:
-        case WF_MOP2_MOV_UNDEF: wf_b2i_materialize_op(m, pm); break;
+        case WF_MOP2_MOV_UNDEF: wf_b2i_materialize_op(m, pm, row); break;
         case WF_MOP2_LEA_SIB:
             wf_b2i_set(m, pm->dst_reg, wf_b2i_sum(m, pm, pm->src0_reg, pm->src1_reg, wf_b2i_alu_bytes(pm->width)));
             break;
@@ -3251,7 +3282,7 @@ static void wf_b2i_step(WfB2iMachine* m, const WfOptPhysMop* pm, uint32_t row)
                 wf_b2i_fail(m, WF_INTERP_ERR_ABORT, "executed hlt");
             }
             break;
-        case WF_MOP2_VEC: wf_b2i_vec_op(m, pm); break;
+        case WF_MOP2_VEC: wf_b2i_vec_op(m, pm, row); break;
         case WF_MOP2_MASK_IN: wf_b2i_mask_in(m, pm); break;
         // K-RA turns the first into moves. No B1 unit makes the others.
         case WF_MOP2_HOME_MOV:

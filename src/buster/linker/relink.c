@@ -89,8 +89,6 @@ struct RelinkState
     uint32_t* atom_merged;
     uint64_t* section_offset;
     uint32_t* section_merged;
-    // Each input section's place in its group's merged atom (the bounds plan's bases; 0 elsewhere).
-    uint64_t* section_base;
     uint32_t section_slots;
     bool failed;
     // By symbol, its name with its version where it has one (relink_whole_names), or 0 for a link without any. And the default
@@ -426,10 +424,10 @@ static void relink_place_all(RelinkState* state)
             {
                 if (state->atom_merged[atom] != UINT32_MAX)
                 {
-                    // A bounds-merged group atom another of its sections already placed whole: this section's
-                    // place in it is its plan base (0 for an atom the import itself shared).
+                    // An atom that the import shares between sections, which another of them has placed. The bounds of
+                    // __start_ and __stop_ merge none here: a partial link has no plan of them (foreign_link_bounds_plan).
                     state->section_merged[slot] = state->atom_merged[atom];
-                    state->section_offset[slot] = state->atom_offset[atom] + state->section_base[slot];
+                    state->section_offset[slot] = state->atom_offset[atom];
                     continue;
                 }
                 // The input section's own name (through the script's placement), type, flags and entry size
@@ -1324,24 +1322,14 @@ static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_relink_write(const ForeignL
     state.atom_merged = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, link->atoms.count != 0 ? link->atoms.count : 1);
     state.section_offset = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, total_sections != 0 ? total_sections : 1);
     state.section_merged = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, total_sections != 0 ? total_sections : 1);
-    state.section_base = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, total_sections != 0 ? total_sections : 1);
     state.section_slots = (uint32_t)total_sections;
-    state.failed = state.atom_offset == 0 || state.atom_merged == 0 || state.section_offset == 0 || state.section_merged == 0 || state.section_base == 0;
+    state.failed = state.atom_offset == 0 || state.atom_merged == 0 || state.section_offset == 0 || state.section_merged == 0;
     if (!state.failed)
     {
         memset(state.atom_merged, 0xff, sizeof(uint32_t) * link->atoms.count);
         memset(state.section_merged, 0xff, sizeof(uint32_t) * total_sections);
         memset(state.atom_offset, 0, sizeof(uint64_t) * link->atoms.count);
         memset(state.section_offset, 0, sizeof(uint64_t) * total_sections);
-        memset(state.section_base, 0, sizeof(uint64_t) * total_sections);
-        if (converted->bounds != NULL && converted->bounds->group_begin != NULL)
-        {
-            for (uint32_t b = 0; b < converted->bounds->group_begin[converted->bounds->group_count]; b += 1)
-            {
-                const ForeignLinkBound* bound = &converted->bounds->sections[b];
-                state.section_base[relink_slot_base(&state, bound->object) + bound->section] = bound->base;
-            }
-        }
     }
     relink_whole_names(&state);
     relink_place_all(&state);

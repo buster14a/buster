@@ -797,9 +797,63 @@ static bool b1_tested_joins(const WfOptModule* mod)
     return ok && seen == sizeof(want) / sizeof(want[0]);
 }
 
+// No remainder by one is left in main, not after its calls are inlined either, and the two by other numbers are.
+static bool b1_remainder_one(const WfOptModule* mod)
+{
+    uint32_t main_fi = 0u;
+    uint32_t others = 0u;
+    bool ok = b1_find_func_by_name(mod, "main", &main_fi) && (mod->funcs[main_fi].flags & BUSTER_WF_IR_FN_LEAF) != 0u;
+    if (!ok)
+    {
+        fprintf(stderr, "FAIL [op_families/remainder_one]: expected main with its calls to trim inlined\n");
+    }
+    else
+    {
+        const WfOptFunc* const fn = &mod->funcs[main_fi];
+        for (uint32_t i = 0u; i < fn->inst_count; i += 1u)
+        {
+            const WfOptInst* const in = &fn->insts[i];
+            const bool rem = in->op == WF_IR_OP_SREM || in->op == WF_IR_OP_UREM;
+            const uint64_t by = rem && in->op1 < fn->inst_count && fn->insts[in->op1].op == WF_IR_OP_ICONST ? fn->aux[in->op1].imm_u64 : 0u;
+            others += (uint32_t)(by == 257u || by == UINT64_C(4294967297));
+            if (by == 1u)
+            {
+                fprintf(stderr, "FAIL [op_families/remainder_one]: row %u is a remainder by one (%s)\n", i, in->op == WF_IR_OP_SREM ? "signed" : "unsigned");
+                ok = false;
+            }
+        }
+        if (others != 2u)
+        {
+            fprintf(stderr, "FAIL [op_families/remainder_one]: %u remainders by 257 and 2^32 + 1, expected 2\n", others);
+            ok = false;
+        }
+    }
+    return ok;
+}
+
 static bool b1_run_op_families(bool dump_ir)
 {
     static const B1OpFamCase cases[] = {
+        {
+            // #5520. A remainder by one is 0 and its first operand still runs: b1_remainder_one looks for what is left. The low bytes
+            // of 257 and 2^32 + 1 are one too.
+            "remainder_one",
+            "typedef unsigned long long U;\n"
+            "static inline U trim(U n, U size) { return n - n % size; }\n"
+            "int main(void)\n"
+            "{\n"
+            "    volatile long long low = -9223372036854775807ll - 1;\n"
+            "    volatile U high = 18446744073709551615ull;\n"
+            "    int failed = (low++ % 1) != 0;\n"
+            "    failed |= (low != -9223372036854775807ll) << 1;\n"
+            "    failed |= (low % 257 != -128) << 2;\n"
+            "    failed |= (trim(high, 1) != 18446744073709551615ull) << 3;\n"
+            "    failed |= (trim(high - 1, 4294967297ull) != 18446744069414584318ull) << 4;\n"
+            "    return failed;\n"
+            "}\n",
+            0,
+            "",
+        },
         {
             // #6075. The digit sequence records which operands ran and in which order. The last column needs
             // a value, the other chains only branch. Include a late else and both kinds of loop test.
@@ -1830,6 +1884,11 @@ static bool b1_run_op_families(bool dump_ir)
                 continue;
             }
             if (strcmp(tc->name, "tested_joins") == 0 && !b1_tested_joins(&mod))
+            {
+                ok = false;
+                continue;
+            }
+            if (strcmp(tc->name, "remainder_one") == 0 && !b1_remainder_one(&mod))
             {
                 ok = false;
                 continue;
@@ -2988,6 +3047,304 @@ static bool b1_run_inlined_scatter(void)
     return ok;
 }
 
+// Suite 1k: global symbol span tables sort lazily on first query and stay O(N) / O(N log N) on disordered inputs (#6594).
+static bool b1_check_span_array(const WfB1DataSymSpan* spans, uint32_t count)
+{
+    bool ok = true;
+    for (uint32_t i = 1u; i < count && ok; i += 1u)
+    {
+        const WfB1DataSymSpan prev = spans[i - 1u];
+        const WfB1DataSymSpan cur = spans[i];
+        ok = prev.off < cur.off || (prev.off == cur.off && prev.ir_sym < cur.ir_sym);
+    }
+    return ok;
+}
+
+static bool b1_run_span_sort_unit(void)
+{
+    bool ok = true;
+    WfOptSsaBuilder ssa;
+    WfOptIrArena map_ar;
+    memset(&ssa, 0, sizeof(ssa));
+    memset(&map_ar, 0, sizeof(map_ar));
+    if (!wf_opt_ssa_init(&ssa, UINT64_C(1) << 20) || !wf_opt_ir_arena_init_ex(&map_ar, UINT64_C(1) << 20, false))
+    {
+        ok = false;
+    }
+    else
+    {
+        WfB1ModuleCtx mc;
+        memset(&mc, 0, sizeof(mc));
+        mc.ssa = &ssa;
+        mc.map_arena = map_ar;
+
+        // 1. Empty & single-element tables.
+        WfB1DataSymSpan one_buf[2];
+        WfB1SpanTable empty_tbl = {
+            .spans = one_buf,
+            .count = 0u,
+            .last_off = 0u,
+            .unsorted = false,
+        };
+        uint32_t base = 999u;
+        ok = ok && wf_b1_find_span(&mc, &empty_tbl, 0u, &base) == BUSTER_WF_IR_SYM_NONE && base == 999u;
+        wf_b1_span_push(&empty_tbl, 16u, 24u, 7u);
+        ok = ok && !empty_tbl.unsorted && wf_b1_find_span(&mc, &empty_tbl, 16u, &base) == 7u && base == 16u &&
+             wf_b1_find_span(&mc, &empty_tbl, 23u, &base) == 7u && base == 16u &&
+             wf_b1_find_span(&mc, &empty_tbl, 15u, NULL) == BUSTER_WF_IR_SYM_NONE &&
+             wf_b1_find_span(&mc, &empty_tbl, 24u, NULL) == BUSTER_WF_IR_SYM_NONE;
+
+        // 2. Already-sorted table with equal offsets stays unsorted == false and picks the last span at equal offset.
+        WfB1DataSymSpan asc_buf[64];
+        WfB1SpanTable asc_tbl = {
+            .spans = asc_buf,
+            .count = 0u,
+            .last_off = 0u,
+            .unsorted = false,
+        };
+        for (uint32_t i = 0u; i < 32u; i += 1u)
+        {
+            wf_b1_span_push(&asc_tbl, i * 16u, i * 16u + 4u, 100u + i * 2u);
+            wf_b1_span_push(&asc_tbl, i * 16u, i * 16u + 8u, 100u + i * 2u + 1u);
+        }
+        ok = ok && !asc_tbl.unsorted && wf_b1_find_span(&mc, &asc_tbl, 5u * 16u + 6u, &base) == 111u && base == 80u &&
+             wf_b1_find_span(&mc, &asc_tbl, 5u * 16u + 12u, NULL) == BUSTER_WF_IR_SYM_NONE;
+
+        // 3. Lazy sorting: unqueried section remains unsorted while queried section sorts across every scratch tier.
+        const uint32_t sizes[5] = { 20u, 128u, 1024u, 512u, 512u };
+        WfB1DataSymSpan* const bss_buf = (WfB1DataSymSpan*)malloc(1024u * sizeof(WfB1DataSymSpan));
+        WfB1DataSymSpan* const work_buf = (WfB1DataSymSpan*)malloc(1024u * sizeof(WfB1DataSymSpan));
+        WfB1DataSymSpan* const heap_buf = (WfB1DataSymSpan*)malloc(1024u * sizeof(WfB1DataSymSpan));
+        if (bss_buf == NULL || work_buf == NULL || heap_buf == NULL)
+        {
+            ok = false;
+        }
+        else
+        {
+            mc.bss_spans = (WfB1SpanTable){
+                .spans = bss_buf,
+                .count = 0u,
+                .last_off = 0u,
+                .unsorted = false,
+            };
+            for (uint32_t i = 0u; i < 512u; i += 1u)
+            {
+                const uint32_t off = (511u - i) * 8u;
+                wf_b1_span_push(&mc.bss_spans, off, off + 4u, 5000u + i);
+            }
+            ok = ok && mc.bss_spans.unsorted;
+            for (uint32_t si = 0u; si < 5u && ok; si += 1u)
+            {
+                const uint32_t n = sizes[si];
+                WfB1SpanTable tbl = {
+                    .spans = work_buf,
+                    .count = 0u,
+                    .last_off = 0u,
+                    .unsorted = false,
+                };
+                uint32_t rng = UINT32_C(0x9e3779b9) ^ (si * UINT32_C(0x85ebca6b));
+                for (uint32_t i = 0u; i < n; i += 1u)
+                {
+                    uint32_t off = 0u;
+                    if (si == 1u)
+                    {
+                        // Full 32-bit range across all 4 radix bytes with deliberate equal-offset collisions.
+                        rng = rng * UINT32_C(1664525) + UINT32_C(1013904223);
+                        off = (i & 3u) == 3u && i > 0u ? work_buf[i - 1u].off : (rng & UINT32_C(0xfffffff0));
+                    }
+                    else
+                    {
+                        const uint32_t grp = (n - 1u - i) >> 1;
+                        off = grp * 16u;
+                    }
+                    const uint32_t end = off + ((i & 1u) != 0u ? 8u : 4u);
+                    wf_b1_span_push(&tbl, off, end, 1000u + i);
+                }
+                memcpy(heap_buf, work_buf, (size_t)n * sizeof(WfB1DataSymSpan));
+                const size_t ssa_used_before = ssa.scratch.used;
+                const size_t map_used_before = mc.map_arena.used;
+                mc.ssa = si == 3u ? NULL : &ssa;
+                WfB1ModuleCtx* const sort_mc = si == 4u ? NULL : &mc;
+                ok = ok && tbl.unsorted;
+                const uint32_t q_off = heap_buf[0].off;
+                const uint32_t got = wf_b1_find_span(sort_mc, &tbl, q_off, &base);
+                ok = ok && !tbl.unsorted && got != BUSTER_WF_IR_SYM_NONE && base == q_off &&
+                     ssa.scratch.used == ssa_used_before && mc.map_arena.used == map_used_before &&
+                     b1_check_span_array(tbl.spans, n);
+                wf_b1_heapsort_spans(heap_buf, n);
+                ok = ok && memcmp(tbl.spans, heap_buf, (size_t)n * sizeof(WfB1DataSymSpan)) == 0;
+                // Unqueried bss_spans must still be untouched and unsorted.
+                ok = ok && mc.bss_spans.unsorted && mc.bss_spans.spans[0].off == 511u * 8u;
+            }
+            mc.ssa = &ssa;
+            // Now query bss_spans once and verify lazy sort resolves every element.
+            for (uint32_t i = 0u; i < 512u && ok; i += 1u)
+            {
+                const uint32_t off = (511u - i) * 8u;
+                ok = ok && wf_b1_find_span(&mc, &mc.bss_spans, off + 2u, &base) == 5000u + i && base == off;
+            }
+            ok = ok && !mc.bss_spans.unsorted;
+        }
+        free(heap_buf);
+        free(work_buf);
+        free(bss_buf);
+        map_ar = mc.map_arena;
+    }
+    wf_opt_ir_arena_destroy(&map_ar);
+    wf_opt_ssa_destroy(&ssa);
+    return ok;
+}
+
+static bool b1_run_span_sort(void)
+{
+    bool ok = b1_run_span_sort_unit();
+    WfOptModule mod;
+    WfOptSsaBuilder ssa;
+    WfOptIrArena scratch;
+    char* const src = (char*)malloc(262144u);
+    if (src == NULL || !wf_opt_mod_init(&mod, UINT64_C(32) << 20) || !wf_opt_ssa_init(&ssa, UINT64_C(16) << 20) ||
+        !wf_opt_ir_arena_init(&scratch, UINT64_C(16) << 20))
+    {
+        fprintf(stderr, "FAIL [span_sort]: allocation failed\n");
+        ok = false;
+    }
+    else
+    {
+        // End-to-end forward and reverse cases for .bss, .data (with section-relative addends), static locals, and .tdata TLS relocs.
+        for (uint32_t kind = 0u; kind < 4u && ok; kind += 1u)
+        {
+            for (uint32_t rev = 0u; rev < 2u && ok; rev += 1u)
+            {
+                size_t used = 0u;
+                const uint32_t n = kind == 3u ? 128u : 512u;
+                if (kind == 0u || kind == 1u)
+                {
+                    for (uint32_t i = 0u; i < n; i += 1u)
+                    {
+                        used += (size_t)snprintf(src + used, 262144u - used, "extern int a%u[2];\n", i);
+                    }
+                    used += (size_t)snprintf(src + used, 262144u - used, "int* ptrs[] = {\n");
+                    for (uint32_t i = 0u; i < n; i += 1u)
+                    {
+                        used += (size_t)snprintf(src + used, 262144u - used, "&a%u[1],\n", i);
+                    }
+                    used += (size_t)snprintf(src + used, 262144u - used, "};\n");
+                    for (uint32_t i = 0u; i < n; i += 1u)
+                    {
+                        const uint32_t k = rev != 0u ? (n - 1u - i) : i;
+                        if (kind == 0u)
+                        {
+                            used += (size_t)snprintf(src + used, 262144u - used, "int a%u[2];\n", k);
+                        }
+                        else
+                        {
+                            used += (size_t)snprintf(src + used, 262144u - used, "int a%u[2] = { %u, %u };\n", k, k, k + 3u);
+                        }
+                    }
+                    if (kind == 0u)
+                    {
+                        used += (size_t)snprintf(src + used, 262144u - used,
+                                                 "int main(void) { for (int i = 0; i < %u; i += 1) { if (*ptrs[i] != 0) return 1; } return 0; }\n",
+                                                 n);
+                    }
+                    else
+                    {
+                        used += (size_t)snprintf(src + used, 262144u - used,
+                                                 "int main(void) { for (int i = 0; i < %u; i += 1) { if (*ptrs[i] != i + 3) return 1; } return 0; }\n",
+                                                 n);
+                    }
+                }
+                else if (kind == 2u)
+                {
+                    // Static-local initializers referencing reversed static .data and .bss arrays with zero file-scope relocations.
+                    for (uint32_t i = 0u; i < n; i += 1u)
+                    {
+                        used += (size_t)snprintf(src + used, 262144u - used, "static int sd%u[2];\nstatic int sb%u[2];\n", i, i);
+                    }
+                    used += (size_t)snprintf(src + used, 262144u - used,
+                                             "int check(void) { static int* pd = &sd0[1]; static int* pb = &sb0[1]; return *pd + *pb; }\n");
+                    for (uint32_t i = 0u; i < n; i += 1u)
+                    {
+                        const uint32_t k = rev != 0u ? (n - 1u - i) : i;
+                        used += (size_t)snprintf(src + used, 262144u - used, "static int sd%u[2] = { %u, %u };\n", k, k + 1u, k + 5u);
+                    }
+                    for (uint32_t i = 0u; i < n; i += 1u)
+                    {
+                        const uint32_t k = rev != 0u ? (n - 1u - i) : i;
+                        used += (size_t)snprintf(src + used, 262144u - used, "static int sb%u[2];\n", k);
+                    }
+                    used += (size_t)snprintf(src + used, 262144u - used, "int main(void) { sb0[1] = 11; return check() != 16; }\n");
+                }
+                else
+                {
+                    // Reversed _Thread_local .tdata variables with .tdata relocations.
+                    for (uint32_t i = 0u; i < n; i += 1u)
+                    {
+                        used += (size_t)snprintf(src + used, 262144u - used, "int g%u = %u;\nextern _Thread_local int* tp%u;\n", i, i + 1u, i);
+                    }
+                    used += (size_t)snprintf(src + used, 262144u - used, "int sum_tp(void) { int s = 0; ");
+                    for (uint32_t i = 0u; i < n; i += 1u)
+                    {
+                        used += (size_t)snprintf(src + used, 262144u - used, "s += *tp%u; ", i);
+                    }
+                    used += (size_t)snprintf(src + used, 262144u - used, "return s; }\n");
+                    for (uint32_t i = 0u; i < n; i += 1u)
+                    {
+                        const uint32_t k = rev != 0u ? (n - 1u - i) : i;
+                        used += (size_t)snprintf(src + used, 262144u - used, "_Thread_local int* tp%u = &g%u;\n", k, k);
+                    }
+                }
+                wf_opt_mod_reset(&mod);
+                WfB1Stats st;
+                memset(&st, 0, sizeof(st));
+                const bool built = b1_compile_and_build_mem("span_sort", src, &mod, &ssa, &st) && st.refused_fns == 0u &&
+                                   wf_opt_verify_module(&scratch, &mod).ok;
+                if (!built)
+                {
+                    fprintf(stderr, "FAIL [span_sort]: kind=%u rev=%u failed build/verify\n", kind, rev);
+                    ok = false;
+                }
+                else if (kind < 3u)
+                {
+                    WfOptInterpResult r;
+                    memset(&r, 0, sizeof(r));
+                    if (!b1_run_interp_main(&mod, "span_sort", &r) || r.exit_code != 0)
+                    {
+                        fprintf(stderr, "FAIL [span_sort]: kind=%u rev=%u interp exit=%d (want 0)\n", kind, rev, r.exit_code);
+                        ok = false;
+                    }
+                    wf_opt_interp_result_destroy(&r);
+                }
+                else
+                {
+                    uint32_t tls_relocs = 0u;
+                    for (uint32_t s = 0u; s < mod.sym_count; s += 1u)
+                    {
+                        if ((mod.syms[s].flags & BUSTER_WF_IR_SYM_TLS) != 0u)
+                        {
+                            tls_relocs += mod.syms[s].reloc_count;
+                        }
+                    }
+                    if (tls_relocs != n)
+                    {
+                        fprintf(stderr, "FAIL [span_sort]: tls kind=3 rev=%u relocs=%u (want %u)\n", rev, tls_relocs, n);
+                        ok = false;
+                    }
+                }
+            }
+        }
+        wf_opt_ir_arena_destroy(&scratch);
+        wf_opt_ssa_destroy(&ssa);
+        wf_opt_mod_destroy(&mod);
+    }
+    free(src);
+    if (ok)
+    {
+        printf("[span_sort] PASS (lazy sort, equal-offset stability, radix/heapsort parity, and .bss/.data/static-local/.tdata forward+reverse)\n");
+    }
+    return ok;
+}
+
 // Suite 1j: T3's census takes no loop for a scan that loads, stores, gathers or scatters under a mask (#6125). Its list has the rows with an
 // effect by name, and what isn't there counts as none. No C source makes these rows yet, so the loops are written as IR.
 static bool b1_run_scan_effects(void)
@@ -4114,6 +4471,10 @@ int main(int argc, char** argv)
             all_ok = false;
         }
         if (!b1_run_scan_effects())
+        {
+            all_ok = false;
+        }
+        if (!b1_run_span_sort())
         {
             all_ok = false;
         }

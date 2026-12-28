@@ -63,6 +63,15 @@ struct WfB1DataSymSpan
     uint32_t ir_sym;
 };
 
+typedef struct WfB1SpanTable WfB1SpanTable;
+struct WfB1SpanTable
+{
+    WfB1DataSymSpan* spans;
+    uint32_t count;
+    uint32_t last_off;
+    bool unsorted;
+};
+
 // 64-byte single-cache-line direct-call callee descriptor (lazily populated once per called function!).
 typedef struct WfB1DirectFn WfB1DirectFn;
 struct WfB1DirectFn
@@ -422,12 +431,9 @@ struct WfB1ModuleCtx
     uint32_t fn_work_head;
     uint32_t fn_work_tail;
 
-    WfB1DataSymSpan* data_spans;
-    uint32_t data_span_count;
-    WfB1DataSymSpan* bss_spans;
-    uint32_t bss_span_count;
-    WfB1DataSymSpan* tdata_spans;
-    uint32_t tdata_span_count;
+    WfB1SpanTable data_spans;
+    WfB1SpanTable bss_spans;
+    WfB1SpanTable tdata_spans;
     bool has_thread_locals; // some symbol is BUSTER_WF_IR_SYM_TLS
     bool has_returns_twice; // or BUSTER_WF_IR_SYM_RETURNS_TWICE
     char refusal[80];       // a refusal's message that names something
@@ -590,6 +596,7 @@ struct WfB1FnCtx
     uint8_t ret_ir_ty;
     bool is_main;
     bool is_variadic;
+    bool calls_self;
     uint16_t fp_flags;
     uint16_t int_flags;
 
@@ -1290,13 +1297,13 @@ static bool wf_b1_mod_ctx_init(WfB1ModuleCtx* mc, WfEngine* eng, WfOptModule* mo
         mc->fn_loc_undo = wf_opt_ir_arena_alloc(&mc->map_arena, (size_t)mc->fn_loc_cap * sizeof(WfB1LocUndo), 64u);
         mc->fn_loc_dirty = (uint32_t*)wf_opt_ir_arena_alloc(&mc->map_arena, (size_t)mc->fn_loc_cap * sizeof(uint32_t), 64u);
         mc->fn_cache = (WfB1DirectFn*)wf_opt_ir_arena_alloc(&mc->map_arena, (size_t)fccap * sizeof(WfB1DirectFn), 64u);
-        mc->data_spans = (WfB1DataSymSpan*)wf_opt_ir_arena_alloc(&mc->map_arena, (size_t)scap * sizeof(WfB1DataSymSpan), 64u);
-        mc->bss_spans = (WfB1DataSymSpan*)wf_opt_ir_arena_alloc(&mc->map_arena, (size_t)scap * sizeof(WfB1DataSymSpan), 64u);
-        mc->tdata_spans = (WfB1DataSymSpan*)wf_opt_ir_arena_alloc(&mc->map_arena, (size_t)scap * sizeof(WfB1DataSymSpan), 64u);
+        mc->data_spans.spans = (WfB1DataSymSpan*)wf_opt_ir_arena_alloc(&mc->map_arena, (size_t)scap * sizeof(WfB1DataSymSpan), 64u);
+        mc->bss_spans.spans = (WfB1DataSymSpan*)wf_opt_ir_arena_alloc(&mc->map_arena, (size_t)scap * sizeof(WfB1DataSymSpan), 64u);
+        mc->tdata_spans.spans = (WfB1DataSymSpan*)wf_opt_ir_arena_alloc(&mc->map_arena, (size_t)scap * sizeof(WfB1DataSymSpan), 64u);
         if (mc->ident_to_sym != NULL && mc->objsym_to_sym != NULL && mc->fn_desc_to_sym != NULL &&
             mc->ident_to_fn_desc != NULL && mc->ident_fn_cache != NULL && mc->fn_cache != NULL &&
             mc->fn_worklist != NULL && mc->fn_desc_queued != NULL &&
-            mc->data_spans != NULL && mc->bss_spans != NULL && mc->tdata_spans != NULL && mc->loc_fast != NULL &&
+            mc->data_spans.spans != NULL && mc->bss_spans.spans != NULL && mc->tdata_spans.spans != NULL && mc->loc_fast != NULL &&
             mc->fn_lbl_ident != NULL && mc->fn_lbl_bb != NULL && mc->fn_lbl_defined != NULL &&
             mc->fn_lbl_addr_taken != NULL && mc->fn_loc_undo != NULL && mc->fn_loc_dirty != NULL)
         {
@@ -1340,32 +1347,216 @@ static void wf_b1_mod_ctx_destroy(WfB1ModuleCtx* mc)
     memset(mc, 0, sizeof(*mc));
 }
 
-static uint32_t wf_b1_find_span(const WfB1DataSymSpan* spans, uint32_t count, uint32_t off, uint32_t* out_base_off)
+static inline void wf_b1_span_push(WfB1SpanTable* tbl, uint32_t off, uint32_t end, uint32_t ir_sym)
 {
-    uint32_t found = BUSTER_WF_IR_SYM_NONE;
-    uint32_t lo = 0u;
-    uint32_t hi = count;
-    while (lo < hi)
+    tbl->unsorted |= (off < tbl->last_off);
+    tbl->last_off = off;
+    tbl->spans[tbl->count++] = (WfB1DataSymSpan){
+        .off = off,
+        .end = end,
+        .ir_sym = ir_sym,
+    };
+}
+
+BUSTER_WF_OPT_B1_COLD_OZ
+static void wf_b1_sift_down_span(WfB1DataSymSpan* spans, uint32_t root, uint32_t limit)
+{
+    const WfB1DataSymSpan val = spans[root];
+    const uint64_t val_key = ((uint64_t)val.off << 32) | (uint64_t)val.ir_sym;
+    const uint32_t half = limit >> 1;
+    while (root < half)
     {
-        const uint32_t mid = lo + ((hi - lo) >> 1);
-        if (spans[mid].off <= off)
+        uint32_t child = (root << 1) + 1u;
+        uint64_t child_key = ((uint64_t)spans[child].off << 32) | (uint64_t)spans[child].ir_sym;
+        if (child + 1u < limit)
         {
-            lo = mid + 1u;
+            const uint64_t right_key = ((uint64_t)spans[child + 1u].off << 32) | (uint64_t)spans[child + 1u].ir_sym;
+            if (right_key > child_key)
+            {
+                child += 1u;
+                child_key = right_key;
+            }
+        }
+        if (child_key <= val_key)
+        {
+            break;
+        }
+        spans[root] = spans[child];
+        root = child;
+    }
+    spans[root] = val;
+}
+
+// In-place O(N log N) fallback if scratch allocation fails under OOM; ir_sym increases strictly in import order,
+// so ordering by (off, ir_sym) preserves arrival order of equal offsets.
+BUSTER_WF_OPT_B1_COLD_OZ
+static void wf_b1_heapsort_spans(WfB1DataSymSpan* spans, uint32_t count)
+{
+    for (uint32_t start = count >> 1; start > 0u; start -= 1u)
+    {
+        wf_b1_sift_down_span(spans, start - 1u, count);
+    }
+    for (uint32_t end = count; end > 1u; end -= 1u)
+    {
+        const WfB1DataSymSpan top = spans[0];
+        spans[0] = spans[end - 1u];
+        spans[end - 1u] = top;
+        wf_b1_sift_down_span(spans, 0u, end - 1u);
+    }
+}
+
+// Stable ascending sort by offset, run lazily on a section's first lookup when out of order (#6594).
+BUSTER_WF_OPT_B1_COLD_OZ
+static void wf_b1_sort_spans_cold(WfB1ModuleCtx* mc, WfB1SpanTable* tbl)
+{
+    const uint32_t count = tbl->count;
+    WfB1DataSymSpan* const spans = tbl->spans;
+    if (count > 1u)
+    {
+        if (count <= 32u)
+        {
+            for (uint32_t i = 1u; i < count; i += 1u)
+            {
+                const WfB1DataSymSpan key = spans[i];
+                uint32_t j = i;
+                while (j > 0u && spans[j - 1u].off > key.off)
+                {
+                    spans[j] = spans[j - 1u];
+                    j -= 1u;
+                }
+                spans[j] = key;
+            }
         }
         else
         {
-            hi = mid;
+            WfB1DataSymSpan stack_tmp[256];
+            WfOptIrArena tmp_arena;
+            memset(&tmp_arena, 0, sizeof(tmp_arena));
+            WfOptIrArena* borrowed_ar = NULL;
+            size_t borrowed_mark = 0u;
+            const size_t need = (size_t)count * sizeof(WfB1DataSymSpan);
+            WfB1DataSymSpan* tmp = NULL;
+            if (count <= 256u)
+            {
+                tmp = stack_tmp;
+            }
+            else
+            {
+                if (mc != NULL && mc->ssa != NULL)
+                {
+                    borrowed_mark = mc->ssa->scratch.used;
+                    tmp = (WfB1DataSymSpan*)wf_opt_ir_arena_alloc(&mc->ssa->scratch, need, 64u);
+                    if (tmp != NULL)
+                    {
+                        borrowed_ar = &mc->ssa->scratch;
+                    }
+                }
+                if (tmp == NULL && mc != NULL)
+                {
+                    borrowed_mark = mc->map_arena.used;
+                    tmp = (WfB1DataSymSpan*)wf_opt_ir_arena_alloc(&mc->map_arena, need, 64u);
+                    if (tmp != NULL)
+                    {
+                        borrowed_ar = &mc->map_arena;
+                    }
+                }
+                if (tmp == NULL && wf_opt_ir_arena_init_ex(&tmp_arena, need, false))
+                {
+                    tmp = (WfB1DataSymSpan*)wf_opt_ir_arena_alloc(&tmp_arena, need, 64u);
+                }
+            }
+            if (tmp != NULL)
+            {
+                uint32_t hist[4][256];
+                memset(hist, 0, sizeof(hist));
+                for (uint32_t i = 0u; i < count; i += 1u)
+                {
+                    const uint32_t k = spans[i].off;
+                    hist[0][k & 255u] += 1u;
+                    hist[1][(k >> 8) & 255u] += 1u;
+                    hist[2][(k >> 16) & 255u] += 1u;
+                    hist[3][k >> 24] += 1u;
+                }
+                WfB1DataSymSpan* src = spans;
+                WfB1DataSymSpan* dst = tmp;
+                for (uint32_t pass = 0u; pass < 4u; pass += 1u)
+                {
+                    const uint32_t shift = pass * 8u;
+                    const uint32_t b0 = (src[0].off >> shift) & 255u;
+                    if (hist[pass][b0] != count)
+                    {
+                        uint32_t sum = 0u;
+                        for (uint32_t b = 0u; b < 256u; b += 1u)
+                        {
+                            const uint32_t c = hist[pass][b];
+                            hist[pass][b] = sum;
+                            sum += c;
+                        }
+                        for (uint32_t i = 0u; i < count; i += 1u)
+                        {
+                            const WfB1DataSymSpan sp = src[i];
+                            const uint32_t bucket = (sp.off >> shift) & 255u;
+                            dst[hist[pass][bucket]++] = sp;
+                        }
+                        WfB1DataSymSpan* const swap = src;
+                        src = dst;
+                        dst = swap;
+                    }
+                }
+                if (src != spans)
+                {
+                    memcpy(spans, src, need);
+                }
+                if (borrowed_ar != NULL)
+                {
+                    borrowed_ar->used = borrowed_mark;
+                }
+            }
+            else
+            {
+                wf_b1_heapsort_spans(spans, count);
+            }
+            wf_opt_ir_arena_destroy(&tmp_arena);
         }
     }
-    if (lo > 0u)
+    tbl->unsorted = false;
+}
+
+static uint32_t wf_b1_find_span(WfB1ModuleCtx* mc, WfB1SpanTable* tbl, uint32_t off, uint32_t* out_base_off)
+{
+    uint32_t found = BUSTER_WF_IR_SYM_NONE;
+    const uint32_t count = tbl->count;
+    if (count != 0u)
     {
-        const WfB1DataSymSpan sp = spans[lo - 1u];
-        if (off >= sp.off && off < sp.end)
+        if (BUSTER_UNLIKELY(tbl->unsorted))
         {
-            found = sp.ir_sym;
-            if (out_base_off != NULL)
+            wf_b1_sort_spans_cold(mc, tbl);
+        }
+        const WfB1DataSymSpan* const spans = tbl->spans;
+        uint32_t lo = 0u;
+        uint32_t hi = count;
+        while (lo < hi)
+        {
+            const uint32_t mid = lo + ((hi - lo) >> 1);
+            if (spans[mid].off <= off)
             {
-                *out_base_off = sp.off;
+                lo = mid + 1u;
+            }
+            else
+            {
+                hi = mid;
+            }
+        }
+        if (lo > 0u)
+        {
+            const WfB1DataSymSpan sp = spans[lo - 1u];
+            if (off >= sp.off && off < sp.end)
+            {
+                found = sp.ir_sym;
+                if (out_base_off != NULL)
+                {
+                    *out_base_off = sp.off;
+                }
             }
         }
     }
@@ -1464,6 +1655,15 @@ static void wf_b1_name_sym(WfB1ModuleCtx* mc, uint32_t ident_id, uint32_t sym)
     }
 }
 
+// The module's symbol of the library function NAME, which returns RET. An object can have the same name (#6555).
+BUSTER_WF_OPT_B1_COLD_OZ
+static uint32_t wf_b1_add_library_fn(WfOptModule* mod, const char* name, uint8_t ret)
+{
+    const uint32_t sym = wf_opt_mod_add_sym(mod, name, WF_IR_SYM_FUNC_EXTERN, ret);
+    const bool other = sym != BUSTER_WF_IR_SYM_NONE && mod->syms[sym].kind != WF_IR_SYM_FUNC_EXTERN && mod->syms[sym].kind != WF_IR_SYM_FUNC_DEF;
+    return other ? wf_opt_mod_add_sym_unique(mod, name, (uint32_t)strlen(name), WF_IR_SYM_FUNC_EXTERN, ret) : sym;
+}
+
 BUSTER_WF_OPT_B1_COLD_OZ
 static uint32_t wf_b1_get_or_add_ident_sym_slow_cold(WfB1ModuleCtx* mc, uint32_t ident_id, bool is_func, uint8_t ret_ty)
 {
@@ -1490,7 +1690,10 @@ static uint32_t wf_b1_get_or_add_ident_sym_slow_cold(WfB1ModuleCtx* mc, uint32_t
                 const char* const nm = (const char*)wf_ident_ptr(mc->eng, ident_id);
                 const uint32_t nlen = (uint32_t)mc->eng->ident_str_len[ident_id];
                 const uint8_t sk = is_func ? WF_IR_SYM_FUNC_EXTERN : WF_IR_SYM_GLOBAL_EXTERN;
-                sym = wf_opt_mod_add_sym_unique(mc->mod, nm, nlen, sk, is_func ? ret_ty : WF_IR_TY_PTR);
+                // A builtin's name for a library function is no symbol's. The function may have one already, by its own name.
+                const WfLibraryBuiltin* const library = is_func ? wf_library_builtin_of(mc->eng, ident_id) : NULL;
+                sym = library != NULL ? wf_b1_add_library_fn(mc->mod, library->name, ret_ty)
+                                      : wf_opt_mod_add_sym_unique(mc->mod, nm, nlen, sk, is_func ? ret_ty : WF_IR_TY_PTR);
                 if (sym != BUSTER_WF_IR_SYM_NONE)
                 {
                     if (wf_b1_ident_is_thread_local(mc->eng, ident_id))
@@ -1534,7 +1737,7 @@ static uint32_t wf_b1_library_sym(WfB1ModuleCtx* mc, const char* name, uint8_t r
     {
         at += 1u;
     }
-    const uint32_t sym = at < mc->library_count ? mc->library_syms[at] : wf_opt_mod_add_sym(mc->mod, name, WF_IR_SYM_FUNC_EXTERN, ret);
+    const uint32_t sym = at < mc->library_count ? mc->library_syms[at] : wf_b1_add_library_fn(mc->mod, name, ret);
     if (at == mc->library_count && at < BUSTER_WF_B1_LIBRARY && sym != BUSTER_WF_IR_SYM_NONE)
     {
         mc->library_names[at] = name;
@@ -1640,27 +1843,15 @@ static bool wf_b1_import_unit_globals(WfB1ModuleCtx* mc)
                 }
                 if (sh == BUSTER_WF_SH_DATA && s->size != 0u)
                 {
-                    mc->data_spans[mc->data_span_count++] = (WfB1DataSymSpan){
-                        .off = s->value,
-                        .end = s->value + s->size,
-                        .ir_sym = ir_sym,
-                    };
+                    wf_b1_span_push(&mc->data_spans, s->value, s->value + s->size, ir_sym);
                 }
                 else if (sh == BUSTER_WF_SH_TDATA && s->size != 0u)
                 {
-                    mc->tdata_spans[mc->tdata_span_count++] = (WfB1DataSymSpan){
-                        .off = s->value,
-                        .end = s->value + s->size,
-                        .ir_sym = ir_sym,
-                    };
+                    wf_b1_span_push(&mc->tdata_spans, s->value, s->value + s->size, ir_sym);
                 }
                 else if (sh == BUSTER_WF_SH_BSS && s->size != 0u)
                 {
-                    mc->bss_spans[mc->bss_span_count++] = (WfB1DataSymSpan){
-                        .off = s->value,
-                        .end = s->value + s->size,
-                        .ir_sym = ir_sym,
-                    };
+                    wf_b1_span_push(&mc->bss_spans, s->value, s->value + s->size, ir_sym);
                 }
             }
         }
@@ -1734,42 +1925,7 @@ static bool wf_b1_import_unit_globals(WfB1ModuleCtx* mc)
         }
     }
 
-    // 4. Sort data_spans & bss_spans by ascending offset (almost always already sorted -> O(N) insertion sort!).
-    for (uint32_t i = 1u; i < mc->data_span_count; i += 1u)
-    {
-        const WfB1DataSymSpan key = mc->data_spans[i];
-        uint32_t j = i;
-        while (j > 0u && mc->data_spans[j - 1u].off > key.off)
-        {
-            mc->data_spans[j] = mc->data_spans[j - 1u];
-            j -= 1u;
-        }
-        mc->data_spans[j] = key;
-    }
-    for (uint32_t i = 1u; i < mc->bss_span_count; i += 1u)
-    {
-        const WfB1DataSymSpan key = mc->bss_spans[i];
-        uint32_t j = i;
-        while (j > 0u && mc->bss_spans[j - 1u].off > key.off)
-        {
-            mc->bss_spans[j] = mc->bss_spans[j - 1u];
-            j -= 1u;
-        }
-        mc->bss_spans[j] = key;
-    }
-
-    for (uint32_t i = 1u; i < mc->tdata_span_count; i += 1u)
-    {
-        const WfB1DataSymSpan key = mc->tdata_spans[i];
-        uint32_t j = i;
-        while (j > 0u && mc->tdata_spans[j - 1u].off > key.off)
-        {
-            mc->tdata_spans[j] = mc->tdata_spans[j - 1u];
-            j -= 1u;
-        }
-        mc->tdata_spans[j] = key;
-    }
-
+    // 4. Span tables stay unsorted until a section is queried by wf_b1_find_span (#6594).
     // 5. Import all .data relocations, then .tdata's (#5850), grouped contiguously per owning global symbol in O(N + R)!
     const uint32_t ndata_rel = eng->data_reloc_count;
     const uint32_t ndrel = ndata_rel + eng->init_other.reloc_count;
@@ -1797,8 +1953,7 @@ static bool wf_b1_import_unit_globals(WfB1ModuleCtx* mc)
                 const bool in_tdata = i >= ndata_rel;
                 const WfObjReloc* const r = in_tdata ? &eng->init_other.relocs[i - ndata_rel] : &eng->data_relocs[i];
                 uint32_t base_off = 0u;
-                uint32_t owner = wf_b1_find_span(in_tdata ? mc->tdata_spans : mc->data_spans,
-                                                 in_tdata ? mc->tdata_span_count : mc->data_span_count, r->offset, &base_off);
+                uint32_t owner = wf_b1_find_span(mc, in_tdata ? &mc->tdata_spans : &mc->data_spans, r->offset, &base_off);
                 if (owner == BUSTER_WF_IR_SYM_NONE && !in_tdata && eng->data_used != 0u)
                 {
                     if (mc->sym_data_anon == BUSTER_WF_IR_SYM_NONE)
@@ -1822,7 +1977,7 @@ static bool wf_b1_import_unit_globals(WfB1ModuleCtx* mc)
                     else if (sec == BUSTER_WF_SH_DATA)
                     {
                         uint32_t tb = 0u;
-                        tsym = wf_b1_find_span(mc->data_spans, mc->data_span_count, (uint32_t)r->addend, &tb);
+                        tsym = wf_b1_find_span(mc, &mc->data_spans, (uint32_t)r->addend, &tb);
                         if (tsym != BUSTER_WF_IR_SYM_NONE)
                         {
                             tadd = (int64_t)r->addend - (int64_t)tb;
@@ -1841,7 +1996,7 @@ static bool wf_b1_import_unit_globals(WfB1ModuleCtx* mc)
                     else if (sec == BUSTER_WF_SH_BSS)
                     {
                         uint32_t tb = 0u;
-                        tsym = wf_b1_find_span(mc->bss_spans, mc->bss_span_count, (uint32_t)r->addend, &tb);
+                        tsym = wf_b1_find_span(mc, &mc->bss_spans, (uint32_t)r->addend, &tb);
                         if (tsym != BUSTER_WF_IR_SYM_NONE)
                         {
                             tadd = (int64_t)r->addend - (int64_t)tb;
@@ -1973,6 +2128,7 @@ static bool wf_b1_fn_ctx_begin(WfB1FnCtx* fc, WfB1ModuleCtx* mc, const WfOptFnDe
     fc->ret_ir_ty = wf_b1_ir_ty_from_wfty(mc->eng, fn_desc->wf_ret_ty);
     fc->ret_agg_size = fc->ret_ir_ty == WF_IR_TY_AGG ? wf_type_byte_size(mc->eng, fn_desc->wf_ret_ty) : 0u;
     fc->is_main = (fn_desc->name_id == mc->eng->main_ident_id);
+    fc->calls_self = false;
     fc->is_variadic = (fn_desc->flags & BUSTER_WF_OPT_FN_VARIADIC) != 0u;
     fc->fp_flags = wf_b1_fn_fp_flags(fn_desc, fc->opt != NULL ? &fc->opt->cfg : NULL);
     fc->int_flags = (fc->opt != NULL && fc->opt->cfg.wrapv) ? BUSTER_WF_IR_F_WRAP : 0u;
@@ -2440,7 +2596,8 @@ static inline bool wf_b1_op2_might_fold(const WfOptSsaBuilder* ssa, uint8_t op, 
                                     ((uint32_t)((uint32_t)bv == UINT32_MAX) |
                                      ((uint32_t)(ty <= WF_IR_TY_I16) & (uint32_t)((uint8_t)bv == UINT8_MAX)));
         const uint32_t is_div1 = (uint32_t)((uint8_t)bv == 1u) &
-                                 ((uint32_t)(op == WF_IR_OP_SDIV) | (uint32_t)(op == WF_IR_OP_UDIV));
+                                 ((uint32_t)(op == WF_IR_OP_SDIV) | (uint32_t)(op == WF_IR_OP_UDIV) |
+                                  (uint32_t)(op == WF_IR_OP_SREM) | (uint32_t)(op == WF_IR_OP_UREM));
         uint32_t fold = c1 & (c0 | is_z | is_mul_p2 | is_and_all | is_div1);
         __asm__("" : "+r"(fold));
         res = fold != 0u;
@@ -2449,6 +2606,7 @@ static inline bool wf_b1_op2_might_fold(const WfOptSsaBuilder* ssa, uint8_t op, 
 }
 
 // The row that OP of type TY on OP0 and OP1 comes to without a new operation: a constant, or OP0 when OP1 leaves it as it is.
+// A remainder by one is 0; OP0 has run already.
 // BUSTER_WF_IR_VAL_NONE when there is none. *OP and *OP1 may change to a cheaper operation: a multiplication by a power of two
 // is a shift, which an address can hold.
 BUSTER_WF_OPT_B1_WARM
@@ -2485,6 +2643,10 @@ static uint32_t wf_b1_fold(WfB1FnCtx* fc, uint8_t* op, uint8_t ty, uint32_t op0,
         if (same)
         {
             id = op0;
+        }
+        else if (b == 1u && (*op == WF_IR_OP_SREM || *op == WF_IR_OP_UREM))
+        {
+            id = wf_b1_emit_imm(fc, WF_IR_OP_ICONST, ty, 0u);
         }
         else if (*op == WF_IR_OP_MUL && b != 0u && (b & (b - 1u)) == 0u)
         {
@@ -2532,7 +2694,7 @@ static uint32_t wf_b1_emit_op2(WfB1FnCtx* fc, uint8_t op, uint8_t ty, uint32_t o
                                (op == WF_IR_OP_MUL && (bm & (bm - 1u)) == 0u) ||
                                (op == WF_IR_OP_AND &&
                                 ((uint32_t)bv == UINT32_MAX || (ty <= WF_IR_TY_I16 && (uint8_t)bv == UINT8_MAX))) ||
-                               ((uint8_t)bv == 1u && (op == WF_IR_OP_SDIV || op == WF_IR_OP_UDIV));
+                               ((uint8_t)bv == 1u && (op == WF_IR_OP_SDIV || op == WF_IR_OP_UDIV || op == WF_IR_OP_SREM || op == WF_IR_OP_UREM));
             fast_ok = !might;
         }
         else
@@ -4650,19 +4812,22 @@ static WfB1Val wf_b1_emit_cast(WfB1FnCtx* fc, WfB1Val src, uint32_t dst_wty, uin
     WfB1Val res = wf_b1_v_none();
     if (wf_b1_ok(fc))
     {
-        if (BUSTER_UNLIKELY(((dst_wty | src.wf_ty) & BUSTER_WF_TY_STRUCT) != 0u) &&
+        // Vectors of some sizes are aggregates to B1, too.
+        const bool to_record = BUSTER_UNLIKELY(wf_b1_wfty_is_agg_val(fc->eng, dst_wty)) && !wf_ty_is_vector(fc->eng, dst_wty);
+        if (!to_record && BUSTER_UNLIKELY(((dst_wty | src.wf_ty) & BUSTER_WF_TY_STRUCT) != 0u) &&
                  (wf_ty_is_vector(fc->eng, dst_wty) || wf_ty_is_vector(fc->eng, wf_ty_strip_bitfield(src.wf_ty))))
         {
             // A function's name has its result's type, and is a pointer.
             const bool invalid = wf_b1_v_kind(src) == WF_B1_V_FN_SYM && wf_b1_cast_invalid(fc, src, dst_wty);
             res = invalid ? res : wf_b1_vec_cast(fc, src, dst_wty, dst_opt_ty);
         }
-        else if (wf_b1_wfty_is_agg_val(fc->eng, dst_wty) && !wf_b1_wfty_is_agg_val(fc->eng, wf_ty_strip_bitfield(src.wf_ty)))
+        else if (to_record && (wf_b1_v_kind(src) == WF_B1_V_FN_SYM || !wf_b1_wfty_is_agg_val(fc->eng, src.wf_ty) ||
+                               ((src.wf_ty ^ dst_wty) & BUSTER_WF_TY_SID_MASK) != 0u))
         {
-            // GNU C's cast to a union, or a mistake. The value has no address, which an aggregate stands for here.
-            wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "a cast of a scalar to a struct or union");
+            // GNU C's cast to a union, or a mistake (#6241). -O0's code gives a member the value.
+            wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "a cast of another type to a struct or union");
         }
-        else if (wf_b1_wfty_is_agg_val(fc->eng, dst_wty))
+        else if (to_record)
         {
             res = src;
             res.wf_ty = dst_wty;
@@ -4736,7 +4901,7 @@ static WfVal wf_b1_member_lookup_l2_warm(WfEngine* eng, uint32_t fkey)
     {
         const __m128i vfk = _mm_set1_epi32((int)fkey);
         const uint32_t h = fkey * UINT32_C(0x9e3779b1);
-        const uint32_t idx = h >> (32u - BUSTER_WF_MEMB_SHIFT);
+        const uint32_t idx = h >> eng->memb_rshift;
         const WfMemberSet* const set = eng->members + idx;
         const __m128i keys = _mm_load_si128((const __m128i*)set->full_key);
         const uint32_t eq = (uint32_t)_mm_cmpeq_epi32_mask(keys, vfk);
@@ -5381,6 +5546,7 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
             }
             ret_wty = callee.wf_ty & ~BUSTER_WF_B1_TY_FUNCTION_NAME;
             const uint32_t fid = wf_b1_v_fn_ident(callee);
+            fc->calls_self |= fid == fc->fn_desc->name_id;
             if (BUSTER_LIKELY(fid != 0u && fid <= fc->eng->ident_count))
             {
                 const WfBind fb = fc->eng->binds[fid];

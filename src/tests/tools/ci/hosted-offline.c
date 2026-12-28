@@ -1039,7 +1039,7 @@ static const char wavefront_setup_script[] =
     "set -euo pipefail\n"
     "work=$1\n"
     "mkdir -p \"$work/src/buster/tools/ci\" \"$work/src/buster/tools/dev/performance\" \"$work/upstream\" \"$work/sources\" \"$work/corpus-tree\" \"$work/lua-tree/lua-5.4.8/src\"\n"
-    "cp src/buster/tools/ci/cached-download.c src/buster/tools/ci/fetch-pinned.c \"$work/src/buster/tools/ci/\"\n"
+    "cp src/buster/tools/ci/cached-download.c src/buster/tools/ci/fetch-pinned.c src/buster/tools/ci/gcc_torture_pin.h src/buster/tools/ci/suite_hash.h \"$work/src/buster/tools/ci/\"\n"
     "cp src/buster/tools/dev/performance/core.c \"$work/src/buster/tools/dev/performance/core.c\"\n"
     // The corpus's layout with a file or two a directory, and its pins in the copied fetcher moved to this tree's.
     "fetcher=\"$work/src/buster/tools/ci/fetch-pinned.c\"\n"
@@ -1093,6 +1093,10 @@ static const char wavefront_setup_script[] =
     "git_upstream \"$work/sources/raddebugger\" src/raddbg/raddbg_main.c src/radbin/radbin_main.c src/raddbg_server/raddbg_server_main.c src/linker/lnk.c src/metagen/metagen_main.c src/third_party/blake3/blake3_avx512_x86-64_unix.S\n"
     "git -C \"$work/sources/c-testsuite\" rev-parse HEAD > \"$work/ct-commit\"\n"
     "git -C \"$work/sources/raddebugger\" rev-parse HEAD > \"$work/rad-commit\"\n"
+    "for library in zlib libpng pcre2; do\n"
+    "    git_upstream \"$work/sources/$library\" \"$library.c\"\n"
+    "    git -C \"$work/sources/$library\" rev-parse HEAD > \"$work/$library-commit\"\n"
+    "done\n"
     ;
 
 int main(void)
@@ -1853,6 +1857,23 @@ int main(void)
     setenv("BUSTER_C_TESTSUITE_COMMIT", ct_commit, 1);
     setenv("BUSTER_RADDEBUGGER_URL", format_alloc("file://%s/sources/raddebugger", work), 1);
     setenv("BUSTER_RADDEBUGGER_COMMIT", rad_commit, 1);
+    // The libraries gate's three checkouts: name, URL's variable, commit's variable.
+    static const char* const libraries[3][3] = {
+        { "zlib", "BUSTER_ZLIB_URL", "BUSTER_ZLIB_COMMIT" },
+        { "libpng", "BUSTER_LIBPNG_URL", "BUSTER_LIBPNG_COMMIT" },
+        { "pcre2", "BUSTER_PCRE2_URL", "BUSTER_PCRE2_COMMIT" },
+    };
+    for (size_t i = 0; i < 3; i += 1)
+    {
+        char* library_commit = trimmed(slurp(format_alloc("%s/%s-commit", work, libraries[i][0])));
+        if (library_commit == NULL)
+        {
+            fail("the wavefront fixture wrote no pin of a library");
+        }
+        setenv(libraries[i][1], format_alloc("file://%s/sources/%s", work, libraries[i][0]), 1);
+        setenv(libraries[i][2], library_commit, 1);
+        free(library_commit);
+    }
     write_image_status(status_path);
     setenv("BUSTER_HOSTED_SET", "wavefront", 1);
     char wkeys_path[PATH_MAX];
@@ -1939,6 +1960,13 @@ int main(void)
     {
         fail("a wavefront mirror lacks its commit");
     }
+    for (size_t i = 0; i < 3; i += 1)
+    {
+        if (run("git -C '%s/ci/%s.git' cat-file -e 'refs/pinned/%s^{commit}'", wbundle, libraries[i][0], getenv(libraries[i][2])) != 0)
+        {
+            fail("a library's mirror lacks its commit");
+        }
+    }
     if (run("test -z \"$(find '%s/ci' -name '*.lock' -print -quit)\"", wbundle) != 0)
     {
         fail("lock files were published in the wavefront bundle");
@@ -2001,6 +2029,13 @@ int main(void)
             work, work, work, work) != 0)
     {
         fail("a corpus was not read");
+    }
+    for (size_t i = 0; i < 3; i += 1)
+    {
+        if (run("test -f '%s/read/%s/%s.c'", work, libraries[i][0], libraries[i][0]) != 0)
+        {
+            fail("a library was not read");
+        }
     }
     if (requests("curl-requests") != 0)
     {
@@ -2086,6 +2121,11 @@ int main(void)
     unsetenv("BUSTER_C_TESTSUITE_COMMIT");
     unsetenv("BUSTER_RADDEBUGGER_URL");
     unsetenv("BUSTER_RADDEBUGGER_COMMIT");
+    for (size_t i = 0; i < 3; i += 1)
+    {
+        unsetenv(libraries[i][1]);
+        unsetenv(libraries[i][2]);
+    }
     free(ct_commit);
     free(rad_commit);
     free(corpus_digest);

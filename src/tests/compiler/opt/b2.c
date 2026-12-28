@@ -735,6 +735,93 @@ static bool b2_run_loop_order(bool quiet)
     return ok;
 }
 
+// Which results of a division the seeded faults may lose without a trace (b2_fault_unused_result): one that nothing reads, or only
+// an operation that is dead itself. One that is returned, that a phi takes or that a variable gets isn't.
+static bool b2_run_unused_results(bool quiet)
+{
+    static const char ir[] =
+        "fn @unused(i64, i64) -> i64 [auto] {\nbb0:\n  %0:i64 = param 0\n  %1:i64 = param 1\n  %2:i64 = sdiv %0, %1\n  ret %0\n}\n"
+        "fn @dead_reader(i64, i64) -> i64 [auto] {\nbb0:\n  %0:i64 = param 0\n  %1:i64 = param 1\n  %2:i64 = sdiv %0, %1\n  %3:i64 = add %2, %0\n  ret %0\n}\n"
+        "fn @returned(i64, i64) -> i64 [auto] {\nbb0:\n  %0:i64 = param 0\n  %1:i64 = param 1\n  %2:i64 = sdiv %0, %1\n  ret %2\n}\n"
+        "fn @joined(i64, i64) -> i64 [auto] {\nbb0:\n  %0:i64 = param 0\n  %1:i64 = param 1\n  %2:i64 = sdiv %0, %1\n  %3:i1 = icmp ne %0, %1\n"
+        "  cond_br %3, bb1, bb2\nbb1:\n  br bb2\nbb2:\n  %4:i64 = phi2 %2, %0\n  ret %4\n}\n"
+        "fn @written(i64, i64) -> i64 [auto] {\nhomes [i64]\nbb0:\n  %0:i64 = param 0\n  %1:i64 = param 1\n  %2:i64 = sdiv %0, %1\n"
+        "  home_write %h0 = %2\n  br bb1\nbb1:\n  ret %h0\n}\n";
+    static const bool wanted[] = { true, true, false, false, false };
+    const uint32_t count = sizeof(wanted) / sizeof(wanted[0]);
+    char why[256] = "out of memory";
+    B2xSuite s;
+    memset(&s, 0, sizeof(s));
+    bool ok = wf_opt_mod_init(&s.mod, UINT64_C(8) << 20) && wf_opt_ir_arena_init(&s.scratch, UINT64_C(16) << 20) &&
+              wf_opt_parse_ir(ir, sizeof(ir) - 1u, &s.mod, why, sizeof(why)) && wf_opt_verify_module(&s.scratch, &s.mod).ok;
+    ok = ok && s.mod.func_count == count && b2x_compile(&s.code, &s.mod);
+    if (!ok)
+    {
+        fprintf(stderr, "SELF-TEST FAIL [unused results]: B2 never saw the functions: %s\n", why);
+    }
+    for (uint32_t i = 0u; i < count && ok; i += 1u)
+    {
+        const B2Faults f = { .fn = &s.mod.funcs[i], .out = &s.code.outs[i] };
+        const bool divides = f.fn->insts[2].op == WF_IR_OP_SDIV && wf_b2_bit_get(f.out->live_bits, 2u);
+        ok = divides && b2_fault_unused_result(&f, 2u) == wanted[i];
+        if (!ok)
+        {
+            fprintf(stderr, "SELF-TEST FAIL [unused results]: function %u: %s\n", i,
+                    !divides ? "its division is gone" : wanted[i] ? "nothing reads the result, but it counts as read" : "the result is read, but losing it counts as harmless");
+        }
+    }
+    b2x_free(&s.code);
+    wf_opt_ir_arena_destroy(&s.scratch);
+    wf_opt_mod_destroy(&s.mod);
+    if (ok && !quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: a division's result that nothing reads may be lost, and one that a return, a phi or a variable takes may not\n");
+    }
+    return ok;
+}
+
+// Which functions the native test may have store 16 bytes of a wide value. The checker refuses all three without the store, but LOW reads only
+// the 16 bytes that a short one leaves right. b2n_only_wide keeps it out, and HIGH with it, for the value of 16 bytes that they return.
+static bool b2_run_short_stores(bool quiet)
+{
+    static const char ir[] =
+        "extern fn @c() -> void\n"
+        "fn @whole(v512) -> v512 [auto, x86-64-v4] {\nbb0:\n  %0:v512 = param 0\n  call @c()\n  ret %0\n}\n"
+        "fn @low(v512) -> v128 [auto, x86-64-v4] {\nbb0:\n  %0:v512 = param 0\n  call @c()\n  %1:v128 = vec.un quarter %0 imm 0\n  ret %1\n}\n"
+        "fn @high(v512) -> v128 [auto, x86-64-v4] {\nbb0:\n  %0:v512 = param 0\n  call @c()\n  %1:v128 = vec.un quarter %0 imm 3\n  ret %1\n}\n";
+    static const bool wanted[] = { true, false, false };
+    const uint32_t count = sizeof(wanted) / sizeof(wanted[0]);
+    char why[256] = "out of memory";
+    B2xSuite s;
+    memset(&s, 0, sizeof(s));
+    bool ok = wf_opt_mod_init(&s.mod, UINT64_C(8) << 20) && wf_opt_ir_arena_init(&s.scratch, UINT64_C(16) << 20) &&
+              wf_opt_parse_ir(ir, sizeof(ir) - 1u, &s.mod, why, sizeof(why)) && wf_opt_verify_module(&s.scratch, &s.mod).ok;
+    ok = ok && s.mod.func_count == count && b2x_compile(&s.code, &s.mod);
+    if (!ok)
+    {
+        fprintf(stderr, "SELF-TEST FAIL [short stores]: B2 never saw the functions: %s\n", why);
+    }
+    for (uint32_t i = 0u; i < count && ok; i += 1u)
+    {
+        B2nStore store = { 0 };
+        const bool needed = b2n_find_store(&s, i, &store);
+        ok = needed && b2n_only_wide(&s.mod.funcs[i]) == wanted[i];
+        if (!ok)
+        {
+            fprintf(stderr, "SELF-TEST FAIL [short stores]: function %u: %s\n", i,
+                    !needed ? "the checker takes it without its store" : wanted[i] ? "a short store shows, but it is left out" : "it reads 16 bytes, but it isn't left out");
+        }
+    }
+    b2x_free(&s.code);
+    wf_opt_ir_arena_destroy(&s.scratch);
+    wf_opt_mod_destroy(&s.mod);
+    if (ok && !quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: a short store goes only to a function that reads its wide values whole\n");
+    }
+    return ok;
+}
+
 // Whether each register has a number of its own that leads back to its class and lane, whether no other number is a register, and
 // whether the numbers are the ones that the masks of 64 registers, the encoder and K-Emit count on (#6125).
 static bool b2_run_register_numbers(bool quiet)
@@ -1709,6 +1796,97 @@ static bool b2_run_frame_places(bool quiet)
     return ok;
 }
 
+// Whether ACCESS at BY bytes from a local of 16 bytes, in a function that needs SAVED registers across a call, reaches that place:
+// from rbp if it FOLDS and that takes 32 bits however many registers are saved, else from a register (#6565).
+static bool b2_reaches(const char* access, bool folds, int32_t by, uint32_t saved, char* why, size_t room)
+{
+    char ir[2048];
+    int at = snprintf(ir, sizeof(ir),
+                      "extern fn @other() -> void\nfn @far(i64, i64, i64, i64, i64) -> i64 [auto] {\nbb0:\n  %%0:i64 = param 0\n  %%1:i64 = param 1\n  %%2:i64 = param 2\n"
+                      "  %%3:i64 = param 3\n  %%4:i64 = param 4\n  %%5:ptr = alloca size 16 align 16\n  %%6:i64 = iconst 0x%llx\n  %%7:i32 = trunc %%0\n  %%8:ptr = ptradd %%5, %%6\n"
+                      "%s  %%30:i64 = sext %%20\n%s",
+                      (unsigned long long)(int64_t)by, access, saved != 0u ? "  call @other()\n" : "");
+    for (uint32_t k = 0u; k < saved; k += 1u)
+    {
+        at += snprintf(ir + at, sizeof(ir) - (size_t)at, "  %%%u:i64 = add %%%u, %%%u\n", 31u + k, 30u + k, k);
+    }
+    at += snprintf(ir + at, sizeof(ir) - (size_t)at, "  ret %%%u\n}\n", 30u + saved);
+    B2xSuite s;
+    WfOptEmitOut emit;
+    const WfOptB2FuncOut* const b2 = b2_mask_compile(&s, ir, (size_t)at, &emit);
+    const uint32_t bias = b2 != NULL ? (8u * wf_b2_pushes(b2->callee_saved_mask) + 15u) & ~15u : 0u;
+    const bool near = folds && (int64_t)by - 16 >= (int64_t)INT32_MIN + 48;
+    const int32_t want = near ? by - 16 - (int32_t)bias : by;
+    uint32_t far = 0u;
+    bool ok = b2 != NULL && (saved == 0u ? bias == 0u : saved < 5u || bias == 48u);
+    for (uint32_t i = 0u; ok && i < emit.op_count; i += 1u)
+    {
+        const WfOptPhysMop m = emit.ops[i];
+        const bool memory = (m.flags & BUSTER_WF_PMOP_F_HAS_MEM) != 0u || m.op == WF_MOP2_LEA_SIB;
+        const bool frame = (m.flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u;
+        const bool wrapped = m.disp > INT32_MAX / 2;
+        far += memory && m.disp < INT32_MIN / 2 ? 1u : 0u;
+        ok = !memory || (!wrapped && (m.disp >= INT32_MIN / 2 || (frame == near && m.disp == want)));
+    }
+    ok = ok && far != 0u;
+    WfOptB2VerifyErr err = { 0 };
+    const bool opened = b2 != NULL && wf_opt_ir_arena_init(&s.scratch, UINT64_C(16) << 20);
+    const bool accepted = opened && b2x_accepted(&s, s.mod.func_count - 1u, &err);
+    if (!ok || !accepted)
+    {
+        snprintf(why, room, "%d bytes from a local, %u registers saved, %u far accesses: %s\n%s", by, saved, far, opened && !accepted ? err.msg : "another place", access);
+    }
+    if (opened)
+    {
+        wf_opt_ir_arena_destroy(&s.scratch);
+    }
+    b2_mask_close(&s);
+    return ok && accepted;
+}
+
+static bool b2_run_far_places(bool quiet)
+{
+    // Each leaves its result in %20. An address with two readers, or a copy's, has a register anyway.
+    static const struct
+    {
+        const char* rows;
+        bool folds;
+    } accesses[] = {
+        { "  %20:i32 = load %8 align 1 alias 0\n", true },
+        { "  store %8, %7 align 1 alias 0\n  %20:i32 = not %7\n", true },
+        { "  %9:i32 = iconst 77\n  store %8, %9 align 1 alias 0\n  %20:i32 = not %7\n", true },
+        { "  %9:i32 = load %8 align 1 alias 0\n  %20:i32 = xor %7, %9\n", true },
+        { "  %9:i32 = load %8 align 1 alias 0\n  %10:i32 = add %9, %7\n  store %8, %10 align 1 alias 0\n  %20:i32 = not %7\n", false },
+        { "  %9:i64 = iconst 16\n  memcpy %8, %5, %9\n  %20:i32 = not %7\n", false },
+    };
+    // From INT32_MIN on. The local is 16 bytes below the frame's top, which is up to 48 below rbp.
+    static const int32_t from[] = { 0, 1, 15, 16, 17, 31, 32, 48, 63, 64, 65, 80 };
+    static const uint32_t saved[] = { 0u, 1u, 5u };
+    char why[512] = "";
+    bool ok = true;
+    uint32_t count = 0u;
+    for (uint32_t a = 0u; a < sizeof(accesses) / sizeof(accesses[0]); a += 1u)
+    {
+        for (uint32_t d = 0u; d < sizeof(from) / sizeof(from[0]); d += 1u)
+        {
+            for (uint32_t r = 0u; ok && r < sizeof(saved) / sizeof(saved[0]); r += 1u)
+            {
+                ok = b2_reaches(accesses[a].rows, accesses[a].folds, INT32_MIN + from[d], saved[r], why, sizeof(why));
+                count += 1u;
+            }
+        }
+    }
+    if (!ok)
+    {
+        fprintf(stderr, "SELF-TEST FAIL [far places]: %s", why);
+    }
+    else if (!quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: %u accesses 2^31 bytes from a local, from rbp only where it reaches\n", count);
+    }
+    return ok;
+}
+
 // Whether memory operands name a symbol, at its start and behind it, unless it has BUSTER_WF_IR_SYM_ADDRESS_FIRST (#6106). Of two symbols
 // first none has it, then the first one, and then the workspace doesn't know the module's symbols, which leaves both in operands.
 static bool b2_run_operand_symbols(bool quiet)
@@ -1755,6 +1933,78 @@ static bool b2_run_operand_symbols(bool quiet)
         printf("[SELF-TEST B2-SoA] PASS: operand symbols: only one whose address comes first stays out of memory operands, at its start and behind it\n");
     }
     return ok;
+}
+
+// Every tail ends at the end of the array. NOP counts once, including a real NOP next to zeroed lanes.
+static bool b2_emit_needs(void)
+{
+    const WfOptPhysMop tail[33] = {
+        [32] = { .op = WF_MOP2_COPY, .cc_scale = (11u << 1) | BUSTER_WF_B2_OUTGOING, .disp = 24, .imm32 = -80 },
+    };
+    bool ok = true;
+    for (uint32_t n = 0u; n <= 33u; n += 1u)
+    {
+        const WfEmitNeeds needs = wf_ke_needs(tail + (33u - n), n);
+        ok = ok && needs.expansions == (n == 0u ? 0u : n + 2u) && needs.outgoing == (n == 0u ? 0u : 35u) && !needs.va_starts && !needs.pairs;
+    }
+    static const WfOptPhysMop ops[] = {
+        { .op = WF_MOP2_WIDE }, { .op = WF_MOP2_MOV_RR }, { .op = WF_MOP2_PARAM_IN, .width = 8u },
+        { .op = WF_MOP2_STK_ARG, .width = 1u, .disp = 16 }, { .op = WF_MOP2_VA_ARG },
+        { .op = WF_MOP2_FILL, .disp = 100 }, { .op = WF_MOP2_COPY, .disp = 100, .imm32 = 8 },
+        { .op = WF_MOP2_MEMCPY, .cc_scale = BUSTER_WF_B2_OUTGOING, .disp = 8, .imm32 = 72 },
+        { .op = WF_MOP2_VA_START }, { .op = WF_MOP2_PARAM_IN, .width = 16u },
+        { .op = WF_MOP2_STK_ARG, .width = 32u, .disp = 64 }, { .op = WF_MOP2_STK_ARG, .width = 8u, .disp = INT32_MAX },
+    };
+    static const uint32_t outgoing[] = { 16u, 16u, 16u, 24u, 24u, 24u, 24u, 80u, 80u, 80u, 96u, BUSTER_WF_B2_FRAME_MOST };
+    static const uint32_t expansions[] = { 3u, 3u, 4u, 5u, 8u, 11u, 14u, 15u, 16u, 17u, 18u, 19u };
+    for (uint32_t i = 0u; i < sizeof(ops) / sizeof(ops[0]); i += 1u)
+    {
+        const WfEmitNeeds needs = wf_ke_needs(ops, i + 1u);
+        ok = ok && needs.expansions == expansions[i] && needs.outgoing == outgoing[i] && needs.va_starts == (i >= 8u) && needs.pairs == (i >= 9u);
+    }
+    return ok;
+}
+
+// A leading expansion, four plain ops, a short run before another expansion, then one last frame access.
+static bool b2_emit_groups(void)
+{
+    const WfOptPhysMop move = { .op = WF_MOP2_MOV_RR, .width = 8u, .dst_reg = 1u, .src0_reg = 2u };
+    const WfOptPhysMop slot = { .op = WF_MOP2_RELOAD_LOAD, .width = 8u, .dst_reg = 3u, .flags = BUSTER_WF_PMOP_F_MEM_FRAME, .disp = -8 };
+    const WfOptPhysMop input[] = { { .op = WF_MOP2_NOP }, move, move, slot, move, move, { .op = WF_MOP2_MOV_UNDEF }, slot };
+    WfOptPhysMop wanted[] = { move, move, slot, move, move, slot };
+    wanted[2].disp = -24;
+    wanted[5].disp = -24;
+    WfOptPhysMop ops[12];
+    WfEmit e = { .ops = ops, .op_cap = 12u, .bias = 16 };
+    wf_ke_ops(&e, input, sizeof(input) / sizeof(input[0]));
+    return e.refused == NULL && e.op_count == 6u && memcmp(ops, wanted, sizeof(wanted)) == 0;
+}
+
+// An unused fixed local takes no frame space but its alignment still constrains K-Emit.
+static bool b2_run_emit_needs(bool quiet)
+{
+    static const char ir[] = "fn @dead() -> void [auto] {\nbb0:\n  %0:ptr = alloca size 64 align 32\n  ret\n}\n";
+    B2xSuite s;
+    WfOptEmitOut emit;
+    char why[256];
+    memset(&s, 0, sizeof(s));
+    const bool made = wf_opt_mod_init(&s.mod, UINT64_C(16) << 20) && wf_opt_parse_ir(ir, sizeof(ir) - 1u, &s.mod, why, sizeof(why)) && b2x_compile(&s.code, &s.mod);
+    const bool refused = made && s.code.outs[0].static_alloca_bytes == 0u &&
+                         !wf_opt_emit_func(&s.code.work.arena, &s.mod, &s.mod.funcs[0], &s.code.outs[0], s.code.work.isa, false, &emit) &&
+                         emit.refused != NULL && strcmp(emit.refused, "a local aligned to more than 16 bytes") == 0;
+    b2x_free(&s.code);
+    wf_opt_mod_destroy(&s.mod);
+    const bool sizes = b2_emit_needs();
+    const bool groups = b2_emit_groups();
+    if (!refused || !sizes || !groups)
+    {
+        fprintf(stderr, "SELF-TEST FAIL [K-Emit]: %s\n", !refused ? "dead local's alignment or size" : !sizes ? "expansion or stack requirements" : "plain op groups");
+    }
+    else if (!quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: K-Emit sizes every tail, copies plain ops with frame bias and checks dead locals' alignment\n");
+    }
+    return refused && sizes && groups;
 }
 
 // Whether --dump-enc refuses values of 32 and 64 bytes, masks and an operation that baseline x86-64 lacks, each by name, and K-Emit takes
@@ -2448,9 +2698,9 @@ int main(int argc, char** argv)
         rc = (b2_run_columns(quiet) && b2_run_self_test(dump_mop_path, quiet) && b2_run_tie_fixture(quiet) && b2_static_labels(quiet) &&
               b2_run_float_conditions(quiet) && b2_run_described(quiet) && b2_run_graphs(quiet) && b2_run_loop_order(quiet) &&
               b2_run_register_numbers(quiet) && b2_run_wide_choices(quiet) && b2_run_mask_choices(quiet) &&
-              b2_run_access_choices(quiet) && b2_run_arith_choices(quiet) && b2_run_frame_places(quiet) && b2_run_operand_symbols(quiet) &&
-              b2_run_wide_refusals(quiet) && b2_run_call_prices(quiet) && b2_run_call_choices(quiet) &&
-              b2_run_price_memory(quiet) && b2_run_many_prices(quiet) && b2_run_write_blocks(quiet)) ? 0 : 1;
+              b2_run_access_choices(quiet) && b2_run_arith_choices(quiet) && b2_run_frame_places(quiet) && b2_run_far_places(quiet) && b2_run_operand_symbols(quiet) &&
+              b2_run_emit_needs(quiet) && b2_run_wide_refusals(quiet) && b2_run_call_prices(quiet) && b2_run_call_choices(quiet) &&
+              b2_run_price_memory(quiet) && b2_run_many_prices(quiet) && b2_run_write_blocks(quiet) && b2_run_unused_results(quiet) && b2_run_short_stores(quiet)) ? 0 : 1;
     }
     else if (arg_ok && do_exec && only_fn != NULL)
     {

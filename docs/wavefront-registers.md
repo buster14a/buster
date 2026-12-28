@@ -53,7 +53,7 @@ The steps keep their numbers from the approved plan.
 ## What they save
 
 **Steps 4 and 2 together,** in % of the same `main` (`045c85cb7`) with both pull requests taken out. User cycles over twelve builds of each kind, six runs
-each, with the standard error of the mean. No program is slower:
+each, with the standard error of the mean. All measured program means improved. For Lua's `strings` in plain builds (-0.4 ±0.7) that is within the error:
 
 | | Lua, 5 scripts | speedtest1 | `radbin` | `radlink` |
 | --- | ---: | ---: | ---: | ---: |
@@ -306,6 +306,7 @@ For step 3's emitter:
 | Weights from real runs instead of the quarter for blocks that call | Hardly fewer instructions, and only a profile has them |
 | Splitting at the borders of regions, with moves on back edges | Zen 5 forwards most stores to their loads for free |
 | Allocation block by block over SSA | It lost the bake-off, at 2.8 times the compile time |
+| [Sharing identical tails after allocation](wavefront-tail-merging.md) | Short returns saved 9,008 bytes in SQLite but gave no suite speedup and missed the compile limit on retest |
 
 `rbp` as a fifteenth register, later saves and frames are [#5772](https://github.com/buster14a/buster/issues/5772), and the slots' order is
 [#6314](https://github.com/buster14a/buster/issues/6314).
