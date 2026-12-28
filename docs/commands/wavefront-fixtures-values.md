@@ -296,6 +296,8 @@ Part of [the wavefront guide](wavefront.md).
   evaluator of integer constants couldn't fold. `wf_eval_const_expr_named_cold` returns a value that isn't known for the
   name's sake now, and its callers refuse it, `const` objects included. `wf_eval_array_bound_cold` lets it be in a
   function's arrays and in parameters.
+- `specifiers.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): specifiers in rare orders and around attributes. A second
+  thread shows that each `_Thread_local` object is one.
 - `omitted_init.c` ([#6101](https://github.com/buster14a/buster/issues/6101)): GNU C's `c ?: b` in floating and address
   initializers. Their evaluators, `wf_float_init_level_cold` and `wf_ac_expr_cold`, push the condition's value again as
   the middle operand. Both refuse an initializer with more than `BUSTER_WF_FLOAT_STACK` or `BUSTER_WF_AC_STACK` operands

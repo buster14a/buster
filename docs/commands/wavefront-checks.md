@@ -583,6 +583,15 @@ program prints. A number is an `int`'s unless its size stands behind it, as in `
 - **Every program runs twice,** with its stack in another place the second time. If the answers differ, as an address does, the
   answer is `unsteady`. `--refresh` does the same, and freezes no such answer.
 
+## Specifiers (`buster-wf --specs`, #6202)
+
+`src/tests/compiler/specs.c` takes every set of up to five of the 25 specifier keywords, 142,505 with repeats, in 13 places: 1.85
+million cells, compiled in this process in 2 s on four CPUs. Its first comment has the forms and the answers that aren't clang's.
+
+- `buster-wf --specs src/samples/compiler/specs/expected.tsv` for `-O0`, `wf_opt_test --specs` for the capture, and
+  `buster-wf --specs-driver BUSTER_OPT FILE`, which starts `buster-opt` for sets of up to three in function bodies, since only it has B1.
+- `buster-wf --specs-refresh CLANG FILE` asks clang again, in half a minute. `--specs-unit PLACE LETTERS` prints a cell.
+
 ## Constant values (`wf_opt_test --const`, #6202)
 
 `wf_sema` asks whether a driver gives a form's value in a place. `src/tests/compiler/constant.c`, a part of `wf_opt_test`,

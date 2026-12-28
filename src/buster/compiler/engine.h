@@ -1065,8 +1065,8 @@ typedef enum WfRank
 // has `int`'s size.
 #define BUSTER_WF_RANK_MARKED (BUSTER_WF_TARGET_LONG_BYTES == 8u ? WF_RANK_LONG_LONG : WF_RANK_LONG)
 
-// Whether `long` has `int`'s word and the mark. The quick readers of specifiers give a word alone, or take `long long` to be the
-// marked one, so they leave `long` to wf_read_specs then.
+// Whether `long` has `int`'s word and the mark. The readers that take one keyword for a type (wf_spec_quick) give a word alone,
+// so they leave `long` to wf_read_specs then.
 #define BUSTER_WF_LONG_IS_MARKED (BUSTER_WF_TARGET_LONG_BYTES == 4u)
 // The last of `void`, `char`, `short`, `int` and `long`, by their kinds from `void`'s on, whose word alone is its type.
 #define BUSTER_WF_LAST_PLAIN_KW (BUSTER_WF_LONG_IS_MARKED ? 3u : 4u)

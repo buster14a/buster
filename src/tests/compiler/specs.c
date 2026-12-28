@@ -4,6 +4,7 @@
 // Part of tests/compiler/driver.c, for -O0, and of tests/compiler/opt/opt.c, for -O2: both include the engine, and compile each
 // unit in this process, because there are 1.7 million cells. A set can hold a keyword more than once.
 //   buster-wf --specs FILE [--jobs N]             judges the engine, as wf_opt_test does with the same arguments
+//   buster-wf --specs-driver BUSTER_OPT FILE [--jobs N]   judges a driver, whether it takes a unit, in function bodies
 //   buster-wf --specs-refresh CLANG FILE [--jobs N]     clang's answers again
 //   buster-wf --specs-unit PLACE LETTERS          prints a cell's unit, its keywords in the order given
 //
@@ -19,9 +20,14 @@
 // - A function returns the unqualified type (6.7.6.3p5, DR 423). clang keeps the qualifiers.
 // Qualifiers and function specifiers can be repeated.
 //
+// wf_opt_test has no B1, which reads function bodies for the optimizer with a reader of its own for declarations and type names. So
+// --specs-driver starts buster-opt -O2 for each set of up to three keywords in the places that B1 reads. That a type is right there is
+// for the value fixtures.
+//
 // The engine gets a set that is refused in one order of its keywords, which depends on the set and the place, and one that is
 // valid in every order. clang gets each valid set in two orders.
 #include <limits.h>
+#include <spawn.h>
 #include <sys/wait.h>
 
 typedef struct WfSpKeyword WfSpKeyword;
@@ -645,14 +651,11 @@ static bool wf_sp_judge_job(uint32_t index, uint32_t jobs, void* state)
     static char text[BUSTER_WF_SP_UNIT_BYTES];
     const WfSpJudge* const judge = state;
     WfSpCounts* const counts = &judge->counts[index];
-    // The refusals' messages, 1.6 million.
-    if (freopen("/dev/null", "w", stderr) == NULL)
-    {
-        return false;
-    }
+    // The refusals' messages, 1.8 million.
+    const bool quiet = freopen("/dev/null", "w", stderr) != NULL;
     // A whole line at a time, so that the jobs' reports don't mix.
     setvbuf(stdout, NULL, _IOLBF, 1u << 14);
-    for (uint32_t place = 0u; place < BUSTER_WF_SP_PLACES; place += 1u)
+    for (uint32_t place = 0u; place < BUSTER_WF_SP_PLACES && quiet; place += 1u)
     {
         WfSpSet batch[BUSTER_WF_SP_BATCH];
         uint32_t cells[BUSTER_WF_SP_BATCH];
@@ -716,7 +719,7 @@ static bool wf_sp_judge_job(uint32_t index, uint32_t jobs, void* state)
             }
         }
     }
-    return true;
+    return quiet;
 }
 
 static bool wf_sp_judge(WfEngine* engine, uint32_t jobs, uint32_t reports)
@@ -761,19 +764,110 @@ static bool wf_sp_judge(WfEngine* engine, uint32_t jobs, uint32_t reports)
     return ok;
 }
 
+// ---------------------------------------------------------------------------
+// A driver's answers in function bodies
+// ---------------------------------------------------------------------------
+
+#define BUSTER_WF_SP_BODY_LENGTH 3u
+#define BUSTER_WF_SP_BODIES 4u
+static const struct
+{
+    uint32_t place; // whose answers these are
+    const char* unit;
+} sp_bodies[BUSTER_WF_SP_BODIES] = {
+    { 2u, "int f(int n) { % x; return n; }\n" },
+    { 8u, "int f(int n) { (void)(%)n; return n; }\n" },
+    { 9u, "int f(int n) { return n + (int)sizeof(%); }\n" },
+    { BUSTER_WF_SP_LITERAL, "int f(int n) { (void)&(%){ 0 }; return n; }\n" },
+};
+
+typedef struct WfSpDriver WfSpDriver;
+struct WfSpDriver
+{
+    char* driver;
+    char directory[64];
+    uint32_t* wrong; // one count for each job, shared
+    uint32_t* cells; // the same
+};
+
+static bool wf_sp_driver_job(uint32_t index, uint32_t jobs, void* state)
+{
+    const WfSpDriver* const d = state;
+    char source[128];
+    char object[128];
+    snprintf(source, sizeof(source), "%s/%u.c", d->directory, index);
+    snprintf(object, sizeof(object), "%s/%u.o", d->directory, index);
+    char* const argv[] = { d->driver, "-O2", "-w", "-c", source, "-o", object, NULL };
+    posix_spawn_file_actions_t actions;
+    bool ok = posix_spawn_file_actions_init(&actions) == 0 && posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0) == 0;
+    setvbuf(stdout, NULL, _IOLBF, 1u << 14);
+    for (uint32_t s = index; s < BUSTER_WF_SP_SETS && ok; s += jobs)
+    {
+        for (uint32_t b = 0u; b < BUSTER_WF_SP_BODIES && sp_sets[s].length <= BUSTER_WF_SP_BODY_LENGTH && ok; b += 1u)
+        {
+            const uint32_t cell = s * BUSTER_WF_SP_PLACES + sp_bodies[b].place;
+            const WfSpSet set = wf_sp_shuffled(cell);
+            char text[256];
+            const size_t n = (size_t)(wf_sp_put(text, sp_bodies[b].unit, &set, 0u) - text);
+            FILE* const file = fopen(source, "w");
+            const bool written = file != NULL && fwrite(text, 1u, n, file) == n;
+            pid_t pid = -1;
+            int status = 0;
+            ok = file != NULL && fclose(file) == 0 && written && posix_spawn(&pid, d->driver, &actions, NULL, argv, environ) == 0 && waitpid(pid, &status, 0) == pid;
+            const bool wanted = sp_answers[cell] != 0u && !wf_sp_unsupported(&sp_sets[s]);
+            d->cells[index] += 1u;
+            if (ok && !(WIFEXITED(status) && WEXITSTATUS(status) == (wanted ? 0 : 1)))
+            {
+                d->wrong[index] += 1u;
+                if (d->wrong[index] <= 5u)
+                {
+                    printf("  %s: %s", !WIFEXITED(status) || WEXITSTATUS(status) > 1 ? "ended abnormally" : wanted ? "refused, and it is valid" : "accepted, and it has to be refused", text);
+                }
+            }
+        }
+    }
+    unlink(source);
+    unlink(object);
+    return ok;
+}
+
+static bool wf_sp_judge_driver(char* driver, uint32_t jobs)
+{
+    uint32_t* const counts = mmap(NULL, 2u * BUSTER_WF_SP_JOBS * sizeof(uint32_t), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    WfSpDriver d = {
+        .driver = driver,
+        .directory = "/dev/shm/wf_specs_XXXXXX",
+        .wrong = counts,
+        .cells = counts + BUSTER_WF_SP_JOBS,
+    };
+    bool ok = counts != MAP_FAILED && mkdtemp(d.directory) != NULL && wf_sp_fork(jobs, wf_sp_driver_job, &d);
+    uint32_t wrong = 0u;
+    uint32_t cells = 0u;
+    for (uint32_t j = 0u; j < jobs && ok; j += 1u)
+    {
+        wrong += d.wrong[j];
+        cells += d.cells[j];
+    }
+    rmdir(d.directory);
+    ok = ok && wrong == 0u && cells != 0u;
+    printf("  [specs] %s: %u sets of up to %u keywords and places in function bodies, from %s: %u wrong\n", ok ? "PASS" : "FAIL", cells, BUSTER_WF_SP_BODY_LENGTH, driver, wrong);
+    return ok;
+}
+
 // Runs what the arguments say with an engine that start has made ready; -1 if they are none of these.
 static int wf_specs_main(int argc, char** argv, WfEngine* (*start)(void))
 {
     int rc = -1;
     const bool judge = argc >= 3 && strcmp(argv[1], "--specs") == 0;
     const bool refresh = argc >= 4 && strcmp(argv[1], "--specs-refresh") == 0;
+    const bool driver = argc >= 4 && strcmp(argv[1], "--specs-driver") == 0;
     const bool unit = argc == 4 && strcmp(argv[1], "--specs-unit") == 0;
-    if (judge || refresh || unit)
+    if (judge || driver || refresh || unit)
     {
         uint32_t jobs = (uint32_t)sysconf(_SC_NPROCESSORS_ONLN);
         uint32_t reports = 5u;
         bool ok = true;
-        for (int i = refresh ? 4 : 3; i < argc && !unit; i += 2)
+        for (int i = refresh || driver ? 4 : 3; i < argc && !unit; i += 2)
         {
             const uint32_t value = i + 1 < argc ? (uint32_t)strtoul(argv[i + 1], NULL, 10) : 0u;
             const bool is_jobs = strcmp(argv[i], "--jobs") == 0;
@@ -802,6 +896,10 @@ static int wf_specs_main(int argc, char** argv, WfEngine* (*start)(void))
         else if (refresh)
         {
             ok = ok && wf_sp_refresh(argv[2], argv[3], jobs);
+        }
+        else if (driver)
+        {
+            ok = ok && wf_sp_load(argv[3]) && wf_sp_judge_driver(argv[2], jobs);
         }
         else
         {

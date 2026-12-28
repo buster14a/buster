@@ -169,8 +169,7 @@ static inline __attribute__((always_inline)) WfType wf_spec_type_of(const WfSpec
     return wf_type_make(entry->type & BUSTER_WF_TY_MASK, (entry->type & BUSTER_WF_SPEC_MARKED) != 0u ? BUSTER_WF_TYPE_MARK : 0u);
 }
 
-// A keyword that is a type by itself, one more than its word, or 0. The readers of parameters and of declarations at file
-// scope look at it before they read a list as a whole: most have one word, and the token behind it says that no other follows.
+// The type of each keyword that is one by itself, one more than its word.
 static const uint32_t wf_spec_plain_types[33] __attribute__((aligned(64))) = {
     [WF_TOK_KW_VOID - WF_TOK_KW_VOID] = BUSTER_WF_TY_VOID + 1u,
     [WF_TOK_KW_CHAR - WF_TOK_KW_VOID] = 0u + 1u,
@@ -181,10 +180,21 @@ static const uint32_t wf_spec_plain_types[33] __attribute__((aligned(64))) = {
     [WF_TOK_KW_FLOAT - WF_TOK_KW_VOID] = (2u | BUSTER_WF_TY_FLOAT) + 1u,
     [WF_TOK_KW_DOUBLE - WF_TOK_KW_VOID] = (3u | BUSTER_WF_TY_FLOAT) + 1u,
 };
-static inline __attribute__((always_inline)) uint32_t wf_spec_plain(uint8_t kind)
+
+// The type at kinds, one more than its word, if it is one keyword or `unsigned` and one more; else 0. The readers of parameters and of
+// declarations at file scope ask it: most of their lists are no longer, and the token behind it shows whether this one is.
+static inline __attribute__((always_inline)) uint32_t wf_spec_quick(const uint8_t* kinds, uint32_t* count)
 {
-    const uint32_t at = (uint32_t)kind - WF_TOK_KW_VOID;
-    return at < 33u ? wf_spec_plain_types[at] : 0u;
+    const uint32_t at = (uint32_t)kinds[0] - WF_TOK_KW_VOID;
+    const uint32_t sized = (uint32_t)kinds[1] - WF_TOK_KW_CHAR;
+    uint32_t result = at < 33u ? wf_spec_plain_types[at] : 0u;
+    *count = 1u;
+    if (at == WF_TOK_KW_UNSIGNED - WF_TOK_KW_VOID && sized < BUSTER_WF_LAST_PLAIN_KW)
+    {
+        result = (sized | BUSTER_WF_TY_UNSIGNED) + 1u;
+        *count = 2u;
+    }
+    return result;
 }
 
 // wf_type_qualify's qualifiers for the words of a set.
@@ -307,7 +317,7 @@ typedef enum WfSpecPlace : uint8_t
 static const uint32_t wf_spec_refused[WF_SPEC_PLACES] = {
     [WF_SPEC_IN_TYPE_NAME] = WF_SPEC_STORAGE | WF_SPEC_THREAD_LOCAL | WF_SPEC_FUNCTION,                          // 6.7.7, 6.7.2.1
     [WF_SPEC_IN_PARAMETER] = (WF_SPEC_STORAGE & ~WF_SPEC_REGISTER) | WF_SPEC_THREAD_LOCAL | WF_SPEC_FUNCTION, // 6.7.6.3p2
-    [WF_SPEC_IN_FILE] = WF_SPEC_AUTO | WF_SPEC_REGISTER,                                                        // 6.9p2
+    [WF_SPEC_IN_FILE] = WF_SPEC_AUTO, // 6.9p2, and wf_spec_check_declarator_cold has `register`
     [WF_SPEC_IN_BLOCK] = 0u,
 };
 
@@ -342,31 +352,38 @@ static uint64_t wf_spec_rare_cold(WfEngine* eng, uint32_t words, uint32_t twice,
     {
         fail = "type specifier missing (implicit int is not supported in C99 and later)";
     }
-    else if ((mix != 0u && !known) || (is_complex && (words & WF_SPEC_NAMED) != 0u) || (twice & (WF_SPEC_MIX | WF_SPEC_COMPLEX)) != 0u)
+    else if (is_complex && mix == WF_SPEC_NAMED)
+    {
+        fail = BUSTER_WF_COMPLEX_ONLY; // `_Complex T` and `T _Complex` are no types, whatever T is
+    }
+    else if ((mix != 0u && !known) || (twice & (WF_SPEC_MIX | WF_SPEC_COMPLEX)) != 0u)
     {
         fail = "type specifiers that don't go together";
     }
     else if ((twice & ~WF_SPEC_REPEATED) != 0u || !wf_spec_storage_ok(words, place))
     {
-        fail = (words & wf_spec_refused[place]) != 0u ? "a storage class or function specifier where C allows none"
-                                                      : "storage classes or function specifiers that don't go together";
+        fail = "storage classes or function specifiers that don't go together";
+        if ((words & wf_spec_refused[place]) != 0u)
+        {
+            fail = "a storage class or function specifier where C allows none";
+        }
+        else if (place == WF_SPEC_IN_BLOCK && (words & (WF_SPEC_THREAD_LOCAL | WF_SPEC_STORAGE)) == WF_SPEC_THREAD_LOCAL)
+        {
+            fail = "a thread-local object in a function needs static or extern";
+        }
+    }
+    else if ((words & WF_SPEC_RESTRICT) != 0u && (is_complex || !wf_type_takes_restrict(eng, type)))
+    {
+        fail = "restrict on a type that isn't a pointer to an object";
     }
     else if (is_complex)
     {
         // `_Complex` alone is GNU C's `_Complex double`.
         type = wf_type_make(wf_complex_spec_type_cold(eng, mix == 0u ? wf_ty_float(true) : type.word), 0u);
     }
-    else if ((words & WF_SPEC_RESTRICT) != 0u && !wf_type_takes_restrict(eng, type))
-    {
-        fail = "restrict on a type that isn't a pointer to an object";
-    }
     else if ((words & WF_SPEC_ATOMIC) != 0u && type.word == BUSTER_WF_TY_VOID)
     {
         fail = "_Atomic on an incomplete type";
-    }
-    if (is_complex && fail == NULL && (words & WF_SPEC_RESTRICT) != 0u)
-    {
-        fail = "restrict on a type that isn't a pointer to an object";
     }
     if (fail != NULL && wf_checks_on(eng))
     {
@@ -396,8 +413,8 @@ static void wf_bind_half_float_cold(WfEngine* eng, uint32_t id)
 
 // Reads the specifiers from *pos_io on, and with stars the pointers and qualifiers behind them, up to limit. Returns their
 // words: 0 if there are none, in which case it may still have passed an `__extension__`, and WF_SPEC_EXTENSION if there are only
-// attributes. The type goes to *out_type and eng->last_type_code. A typedef's name is a type only where none stands in front of it: any other is what the declaration declares
-// (C17 6.7.8p3), as in `typedef int s; struct A { int s; };`.
+// attributes. The type goes to *out_type and eng->last_type_code. A typedef's name is a type only where none stands in front of
+// it: any other is what the declaration declares (C17 6.7.8p3), as in `typedef int s; struct A { int s; };`.
 BUSTER_WF_COLD_OZ
 static uint32_t wf_read_specs(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint32_t* out_type, WfSpecPlace place, bool stars)
 {
@@ -471,9 +488,13 @@ static uint32_t wf_read_specs(WfEngine* eng, uint32_t* pos_io, uint32_t limit, u
             if (wf_tok_is_atomic_kw(k, datas[p]))
             {
                 word = WF_SPEC_ATOMIC;
-                if (p + 1u < limit && kinds[p + 1u] == WF_TOK_LPAREN && wf_parse_atomic_type_spec_cold(eng, &p, limit, &type))
+                if (p + 1u < limit && kinds[p + 1u] == WF_TOK_LPAREN)
                 {
-                    word = WF_SPEC_NAMED | WF_SPEC_ATOMIC;
+                    word |= WF_SPEC_NAMED;
+                    if (!wf_parse_atomic_type_spec_cold(eng, &p, limit, &type) && wf_checks_on(eng))
+                    {
+                        wf_fail_cold(eng, "_Atomic() with something else than a type name"); // 6.7.2.4p4
+                    }
                 }
             }
             p += p == at ? 1u : 0u;
@@ -499,6 +520,11 @@ static uint32_t wf_read_specs(WfEngine* eng, uint32_t* pos_io, uint32_t limit, u
         if (BUSTER_UNLIKELY(!wf_spec_is_plain(&set, entry, place)))
         {
             const bool typeless = (words & (WF_SPEC_MIX | WF_SPEC_COMPLEX)) == 0u;
+            if (BUSTER_UNLIKELY((words & (WF_SPEC_MIX | WF_SPEC_COMPLEX)) == WF_SPEC_COMPLEX) && p < limit && kinds[p] == WF_TOK_IDENT &&
+                wf_bind_sym_kind(eng->binds[datas[p]]) == WF_SYM_TYPEDEF)
+            {
+                words |= WF_SPEC_NAMED;
+            }
             if (typeless && p < limit && kinds[p] == WF_TOK_SEMI)
             {
                 type = wf_type_int(WF_RANK_INT, false); // `__attribute__((x));` and `static;` declare nothing
@@ -540,13 +566,14 @@ static uint32_t wf_read_specs(WfEngine* eng, uint32_t* pos_io, uint32_t limit, u
 }
 
 // Refuses words that what the declaration declares can't have: `inline` and `_Noreturn` are a function's (C17 6.7.4p1), and
-// `_Thread_local` an object's (6.7.1p4). In a block a function has no storage class but `extern` (6.7.1p7). type is the
+// `_Thread_local` an object's (6.7.1p4). In a block a function has no storage class but `extern` (6.7.1p7), and at file scope
+// nothing has `register` (6.9p2). Two errors have messages of their own later: a function's body in a block, and an `asm` that
+// names a register at file scope. type is the
 // specifiers', and the first declarator starts at p. One that isn't `name`, `*name` or `(*name)` is taken for right.
 BUSTER_WF_PRESERVE_COLD
 static void wf_spec_check_declarator_cold(WfEngine* eng, uint32_t words, uint32_t p, uint32_t limit, uint32_t type, WfSpecPlace place)
 {
     const uint8_t* const kinds = eng->tile->kind;
-    const uint32_t in_block = place == WF_SPEC_IN_BLOCK ? WF_SPEC_STATIC | WF_SPEC_AUTO | WF_SPEC_REGISTER : 0u;
     bool pointer = false;
     bool group = false;
     bool more = true;
@@ -566,7 +593,16 @@ static void wf_spec_check_declarator_cold(WfEngine* eng, uint32_t words, uint32_
     const bool object = named && !called && (group ? pointer : !of_function);
     const char* fail = object && (words & WF_SPEC_FUNCTION) != 0u ? "inline or _Noreturn on something that isn't a function" : NULL;
     fail = function && (words & WF_SPEC_THREAD_LOCAL) != 0u ? "_Thread_local on a function" : fail;
-    fail = function && (words & in_block) != 0u ? "a function that a block declares has a storage class other than extern" : fail;
+    const uint32_t behind = called ? wf_group_end(kinds, p + 1u, limit) : p + 1u;
+    const uint8_t next = behind < limit ? kinds[behind] : WF_TOK_EOF;
+    if (place == WF_SPEC_IN_FILE)
+    {
+        fail = (words & WF_SPEC_REGISTER) != 0u && next != WF_TOK_KW_ASM ? "a storage class or function specifier where C allows none" : fail;
+    }
+    else if (function && next != WF_TOK_LBRACE && (words & (WF_SPEC_STATIC | WF_SPEC_AUTO | WF_SPEC_REGISTER)) != 0u)
+    {
+        fail = "a function that a block declares has a storage class other than extern";
+    }
     if (fail != NULL && wf_checks_on(eng))
     {
         wf_fail_cold(eng, fail);

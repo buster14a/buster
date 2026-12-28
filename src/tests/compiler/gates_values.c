@@ -660,6 +660,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "hash_line_crlf", true },
     { "hash_line_blank", true },
     { "members", true },
+    { "specifiers", true },
     { "splice_token", true },
     { "splice_token_crlf", true },
     { "splice_token_blank", true },
@@ -2571,7 +2572,7 @@ static const WfVlRow wf_vl_static_label[] = {
 
 static const WfVlRow wf_vl_complex[] = {
     { "int _Complex x;", "_Complex", false },
-    { "_Complex x;", "_Complex", false },
+    { "_Complex x;", NULL, true }, // GNU C's _Complex double
     { "__complex__ int x;", "_Complex", false },
     { "__complex int x;", "_Complex", false },
     { "int __complex__ unsigned long long x;", "_Complex", false },

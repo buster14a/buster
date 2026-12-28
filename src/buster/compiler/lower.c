@@ -2217,6 +2217,8 @@ static inline uint32_t wf_type_pointee_size(WfEngine* eng, uint32_t t)
 
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_parse_type_name_cold(WfEngine* eng, uint32_t cp, uint32_t end, uint32_t* out_ty);
 
+#define BUSTER_WF_COMPLEX_ONLY "_Complex is supported only with float, double and long double"
+
 // The type a _Complex specifier gives with the other specifiers' type: float, double and long double only.
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_complex_spec_type_cold(WfEngine* eng, uint32_t ty)
@@ -2225,7 +2227,7 @@ static uint32_t wf_complex_spec_type_cold(WfEngine* eng, uint32_t ty)
     if (wf_ty_is_float128(ty))
     {
         // gcc has no _Complex __float128 spelling, and the complex paths would compute its parts as long double (#5600).
-        wf_fail_cold(eng, "_Complex is supported only with float, double and long double");
+        wf_fail_cold(eng, BUSTER_WF_COMPLEX_ONLY);
     }
     else if ((ty & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_FLOAT)
     {
@@ -2233,7 +2235,7 @@ static uint32_t wf_complex_spec_type_cold(WfEngine* eng, uint32_t ty)
     }
     else if (!wf_ty_is_complex(eng, ty))
     {
-        wf_fail_cold(eng, "_Complex is supported only with float, double and long double");
+        wf_fail_cold(eng, BUSTER_WF_COMPLEX_ONLY);
     }
     return result;
 }
@@ -34170,6 +34172,8 @@ static uint32_t wf_parse_fn_params_cold(
         uint32_t pty = 0u;
         WfTypeCode pex = q != p ? BUSTER_WF_TYPE_CONST : 0u;
         bool f_ok = false;
+        uint32_t quick = 0u;
+        uint32_t quick_count = 0u;
         if (bk == WF_TOK_IDENT)
         {
             const WfBind tb = binds[datas[q]];
@@ -34184,16 +34188,10 @@ static uint32_t wf_parse_fn_params_cold(
                 f_ok = true;
             }
         }
-        else if (wf_spec_plain(bk) != 0u)
+        else if ((quick = wf_spec_quick(kinds + q, &quick_count)) != 0u)
         {
-            pty = wf_spec_plain(bk) - 1u;
-            q += 1u;
-            f_ok = true;
-        }
-        else if (bk == WF_TOK_KW_UNSIGNED && (uint32_t)(kinds[q + 1u] - WF_TOK_KW_CHAR) < BUSTER_WF_LAST_PLAIN_KW)
-        {
-            pty = wf_ty_scalar((uint32_t)(kinds[q + 1u] - WF_TOK_KW_CHAR), true);
-            q += 2u;
+            pty = quick - 1u;
+            q += quick_count;
             f_ok = true;
         }
         else if ((bk == WF_TOK_KW_STRUCT || bk == WF_TOK_KW_UNION) && kinds[q + 1u] == WF_TOK_IDENT)
@@ -34439,6 +34437,8 @@ static uint32_t wf_parse_fnptr_type_cold(
             uint32_t pty = 0u;
             WfTypeCode pex = q != p ? BUSTER_WF_TYPE_CONST : 0u;
             bool f_ok = false;
+            uint32_t quick = 0u;
+            uint32_t quick_count = 0u;
             if (bk == WF_TOK_IDENT)
             {
                 const WfBind tb = eng->binds[datas[q]];
@@ -34453,16 +34453,10 @@ static uint32_t wf_parse_fnptr_type_cold(
                     f_ok = true;
                 }
             }
-            else if (wf_spec_plain(bk) != 0u)
+            else if ((quick = wf_spec_quick(kinds + q, &quick_count)) != 0u)
             {
-                pty = wf_spec_plain(bk) - 1u;
-                q += 1u;
-                f_ok = true;
-            }
-            else if (bk == WF_TOK_KW_UNSIGNED && (uint32_t)(kinds[q + 1u] - WF_TOK_KW_CHAR) < BUSTER_WF_LAST_PLAIN_KW)
-            {
-                pty = wf_ty_scalar((uint32_t)(kinds[q + 1u] - WF_TOK_KW_CHAR), true);
-                q += 2u;
+                pty = quick - 1u;
+                q += quick_count;
                 f_ok = true;
             }
             else if ((bk == WF_TOK_KW_STRUCT || bk == WF_TOK_KW_UNION) && kinds[q + 1u] == WF_TOK_IDENT)
@@ -35657,7 +35651,7 @@ static bool wf_lower_tile_slow_decl_cold(WfEngine* eng, uint32_t count, WfSlowDe
         const WfTypeCode pt_base_ex = eng->last_type_code;
         io->spec_ex = pt_base_ex;
         p = tp;
-        if (BUSTER_UNLIKELY((words & (WF_SPEC_FUNCTION | WF_SPEC_THREAD_LOCAL)) != 0u))
+        if (BUSTER_UNLIKELY((words & (WF_SPEC_FUNCTION | WF_SPEC_THREAD_LOCAL | WF_SPEC_REGISTER)) != 0u))
         {
             wf_spec_check_declarator_cold(eng, words, p, count, pt_spec, WF_SPEC_IN_FILE);
         }
@@ -36152,10 +36146,12 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                 uint32_t f_spec = 0u;
                 WfTypeCode f_tdex = 0u;
                 bool f_ok = false;
-                if (wf_spec_plain(bk) != 0u)
+                uint32_t quick = 0u;
+                uint32_t quick_count = 0u;
+                if ((quick = wf_spec_quick(kinds + q, &quick_count)) != 0u)
                 {
-                    f_spec = wf_spec_plain(bk) - 1u;
-                    q += 1u;
+                    f_spec = quick - 1u;
+                    q += quick_count;
                     f_ok = true;
                 }
                 else if (bk == WF_TOK_IDENT)
@@ -36173,12 +36169,6 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                         q += 1u;
                         f_ok = true;
                     }
-                }
-                else if (bk == WF_TOK_KW_UNSIGNED && (uint32_t)(kinds[q + 1u] - WF_TOK_KW_CHAR) < BUSTER_WF_LAST_PLAIN_KW)
-                {
-                    f_spec = wf_ty_scalar((uint32_t)(kinds[q + 1u] - WF_TOK_KW_CHAR), true);
-                    q += 2u;
-                    f_ok = true;
                 }
                 else if ((bk == WF_TOK_KW_STRUCT || bk == WF_TOK_KW_UNION) && kinds[q + 1u] == WF_TOK_IDENT)
                 {
