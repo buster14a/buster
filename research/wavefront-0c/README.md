@@ -1,37 +1,45 @@
 # Headers on demand: a Wavefront 0C redesign (blind entry for #4961)
 
 Research branch for [#4961](https://github.com/buster14a/buster/issues/4961), measured against `main` at `1c4e6c05de1031a2c9f0b822fff075fa416a6d90`.
-No issue was claimed, no pull request opened, and no other participant's branch read.
+No issue was claimed, no pull request opened, and no other participant's work read. The 9700X's queue shows who holds the lock, by title; one title was another entry's, and nothing of
+it was opened.
 
 ## Result
 
-A working prototype, on by default for batches in `buster-cc`. It is **1.40x** faster on musl and **1.16x** on Lua, level on c-testsuite, and changes
+A working prototype, on by default for batches in `buster-cc`. It is **1.4x** faster on musl and **1.16x** on Lua, level on c-testsuite, and changes
 nothing for a single file. It does not reach 2x, and the measured ceilings below say that no design of its kind can.
 
-On the Ryzen 7 9700X, with the repository's `wf_bench --sweep`: cold processes, one thread, one process a corpus, eight code placements of each program, `main` at
-the pinned revision, the prototype at `0d3fa5eb9`. The slowest single placement of any corpus reads 1.0049, within the 1% gate. Instructions are exact counts under Pin.
+**On the cloud machine, all eight corpora.** The repository's own `wf_bench --sweep` in its trial mode: cold processes, one thread, one process a corpus, `main` at the pinned revision, the
+final code (`0d3fa5eb9`) at eight code placements. Instructions are exact counts under Pin. The result, the ceilings and the recommendation
+stand on this machine alone; the few side findings that rest on the 9700X say so.
 
 | corpus | files | `main` | prototype | time ratio, lowest to highest placement | speedup | instructions, `main` to prototype | ratio |
 |---|---:|---:|---:|---|---:|---:|---:|
-| musl | 1,336 | 25.08 ms | 17.89 ms | 0.713 (0.711 to 0.716) | **1.40x** | 284.9 M to 173.8 M | 0.610 |
-| Lua | 33 | 7.46 ms | 6.41 ms | 0.859 (0.857 to 0.861) | **1.16x** | 86.9 M to 69.6 M | 0.801 |
-| c-testsuite | 220 | 2.43 ms | 2.42 ms | 0.997 (0.990 to 0.999) | level | 22.16 M to 21.68 M | 0.978 |
-| `sqlite3.c` | 1 | 8.99 ms | 8.99 ms | 1.000 (0.996 to 1.002) | no change | 105.44 M to 105.50 M | 1.001 |
-| `shell.c` | 1 | 3.38 ms | 3.38 ms | 1.000 (0.995 to 1.005) | no change | 39.03 M to 39.07 M | 1.001 |
+| musl | 1,336 | 65.24 ms | 45.09 ms | 0.691 (0.685 to 0.699) | **1.45x** | 284.9 M to 173.8 M | 0.610 |
+| Lua | 33 | 18.30 ms | 15.52 ms | 0.848 (0.841 to 0.856) | **1.18x** | 86.9 M to 69.6 M | 0.801 |
+| c-testsuite | 220 | 6.43 ms | 6.43 ms | 1.000 (0.989 to 1.007) | level | 22.16 M to 21.68 M | 0.978 |
+| `sqlite3.c` | 1 | 21.49 ms | 21.39 ms | 0.996 (0.973 to 1.004) | no change | 105.44 M to 105.50 M | 1.001 |
+| `shell.c` | 1 | 7.58 ms | 7.54 ms | 0.995 (0.989 to 1.001) | no change | 39.03 M to 39.07 M | 1.001 |
+| `raddbg_main.c` | 1 | 85.46 ms | 85.15 ms | 0.996 (0.985 to 1.004) | no change | 514.2 M to 514.4 M | 1.000 |
+| `radbin_main.c` | 1 | 25.41 ms | 25.36 ms | 0.998 (0.990 to 1.007) | no change | 129.3 M to 129.4 M | 1.001 |
+| `lnk.c` | 1 | 32.51 ms | 32.46 ms | 0.999 (0.994 to 1.003) | no change | 161.4 M to 161.6 M | 1.001 |
 
-These are times after a run of the same program. After another program's run musl reads 0.744, the others the same as above.
+**On the Ryzen 7 9700X, in addition.** The goal ruled that machine out; the owner lifted this during the session. The same harness, five corpora, every run under the shared lock. The slowest
+single placement reads 1.0049, within the 1% gate.
 
-The RAD Debugger's three programs are left for the owner's qualification. The design is not active for a single file. On a cloud VM (Sapphire Rapids, paired cold runs with 95%
-intervals) nothing moved, and on the 9700X, at one placement only, their cycles read 0.983 to 0.988 of `main`'s:
+| corpus | `main` | prototype | time ratio, lowest to highest placement | speedup |
+|---|---:|---:|---|---:|
+| musl | 25.08 ms | 17.89 ms | 0.713 (0.711 to 0.716) | **1.40x** |
+| Lua | 7.46 ms | 6.41 ms | 0.859 (0.857 to 0.861) | **1.16x** |
+| c-testsuite | 2.43 ms | 2.42 ms | 0.997 (0.990 to 0.999) | level |
+| `sqlite3.c` | 8.99 ms | 8.99 ms | 1.000 (0.996 to 1.002) | no change |
+| `shell.c` | 3.38 ms | 3.38 ms | 1.000 (0.995 to 1.005) | no change |
 
-| file | `main` | prototype | time ratio | instructions, `main` to prototype | ratio |
-|---|---:|---:|---|---:|---:|
-| `raddbg_main.c` | 84.94 ms | 84.60 ms | 0.993 [0.990, 1.001] | 514.2 M to 514.4 M | 1.000 |
-| `radbin_main.c` | 24.17 ms | 24.12 ms | 0.998 [0.994, 1.001] | 129.3 M to 129.4 M | 1.001 |
-| `lnk.c` | 30.99 ms | 30.93 ms | 0.998 [0.994, 1.003] | 161.4 M to 161.6 M | 1.001 |
+After another program's run musl reads 0.744 there, the others the same. The RAD Debugger's three programs are left for the owner's qualification; by counters at one placement their
+cycles read 0.983 to 0.988 of `main`'s.
 
 **The first sweep found a regression.** At `56de30ac8` c-testsuite was 10% *slower* on the 9700X (1.100), Lua read 0.914 and musl 0.750. The VM had shown c-testsuite level. The 9700X's
-kernel gives 2 MiB pages to every mapping unless told otherwise. `main` opts its tables out, and the new tables weren't: a run touched about fifty of their pages and cleared 12 MiB
+kernel gives 2 MiB pages to every mapping unless told otherwise; with the same setting the VM shows it too. `main` opts its tables out, and the new tables weren't: a run touched about fifty of their pages and cleared 12 MiB
 for that. One `madvise` fixed it (`dc8b8cc07`). The numbers above are from after the fix.
 
 The reuse is within one invocation, as `main`'s own batch mode has it: nothing is read from or written to a cache.
@@ -41,37 +49,45 @@ arithmetic below says why.
 
 ## The ceiling, measured
 
-All of this is measured on the 9700X in total cycles, user and kernel (`research/wavefront-0c/results/9700x/ceilings.md`).
+Measured twice, with the same outcome: in time and exact instructions on the cloud machine alone (`research/wavefront-0c/results/vm/ceilings.md`), and in total cycles, user and
+kernel, on the 9700X (`research/wavefront-0c/results/9700x/ceilings.md`).
 
-**Batches: 2x is out of reach for any design that attacks headers, and headers are the largest class.** Two independent bounds:
+**Batches: 2x is out of reach for any design that attacks headers, and headers are the largest class.**
 
-| batch | prototype | bound by an oracle | bound by the prototype's own profile | if no header were ever read (not legal) |
-|---|---:|---:|---:|---:|
-| musl | 1.40x | 1.63x | 1.71x | 1.87 to 1.96x |
-| Lua | 1.16x | 1.38x | 1.43x | 1.81 to 1.85x |
-| c-testsuite | level | 1.21x | 1.16x | 1.58 to 1.68x |
+| batch | where | prototype | bound by an oracle | bound by the prototype's own profile | if unused headers cost nothing (not legal) |
+|---|---|---:|---:|---:|---:|
+| musl | cloud, time | 1.45x | **1.66x** | | 1.93x |
+| | 9700X, cycles | 1.40x | **1.63x** | **1.71x** | 1.87 to 1.96x |
+| Lua | cloud, time | 1.17x | **1.38x** | | 1.87x |
+| | 9700X, cycles | 1.16x | **1.38x** | **1.43x** | 1.81 to 1.85x |
+| c-testsuite | cloud, time | level | **1.18x** | | 1.67x |
+| | 9700X, cycles | level | **1.21x** | **1.16x** | 1.58 to 1.68x |
 
 - **The oracle** cuts each file's headers down to what the file's text names, transitively, and leaves the text alone. `main` compiles that, and reading each header of the batch
   once is added, which diagnostics require of any design. In a few files the reduced headers changed the code; those are left out.
 - **The second bound** takes the prototype and removes every cycle that it spends on managing headers. It has none of the oracle's own cost, which reads the needed
   declarations as text in every file.
 - **The last column** is an imaginary compiler that gets all headers for nothing. Even that one stays below 2x on every batch.
-- **Reading a header once has no single waste to remove.** It costs 10.1 M cycles for musl's headers, 6.0 M for Lua's and 3.2 M for c-testsuite's. In Lua's, the largest of its
+- **By instructions alone** musl could just pass 2x: 2.04x if all bookkeeping were free. Time doesn't follow, because the instructions that vanish are cheaper than the rest and the
+  kernel's part stays.
+- **Reading a header once has no single waste to remove.** On the 9700X it costs 10.1 M cycles for musl's headers, 6.0 M for Lua's and 3.2 M for c-testsuite's. In Lua's, the largest of its
   functions has 9% of it and the third largest 6%.
 
 To double musl, a design would have to reach the first bound *and* cut a quarter of the work on the files' own text. For Lua it is half, for c-testsuite 85%.
 
-**Single files: no stage is worth 2x, even at no cost at all.** From pinned `main`'s own counters by stage:
+**Single files: no class of work is worth 2x, even at no cost at all.** The first figure of each pair is from the cloud machine: exact instructions for the first two columns, modelled for the
+third, time for the last. The second is from pinned `main`'s own cycle counters by stage on the 9700X.
 
 | file | all function bodies free | lexing, interning and preprocessing all free | no branch ever mispredicted | unused headers free (not legal) |
 |---|---:|---:|---:|---:|
-| `sqlite3.c` | 1.97x | 1.65x | 1.55 to 1.94x | 1.15x |
-| `shell.c` | 1.71x | 1.86x | 1.50 to 1.83x | 1.45x |
-| `radbin_main.c` | 1.44x | 2.33x | 1.35 to 1.55x | 1.41x |
-| `lnk.c` | 1.70x | 1.88x | 1.39 to 1.63x | 1.30x |
-| `raddbg_main.c` | 1.62x | 1.79x | 1.26 to 1.40x | not made |
+| `sqlite3.c` | 1.90x, 1.97x | 1.57x, 1.65x | 1.65x, 1.55 to 1.94x | 1.12x, 1.15x |
+| `shell.c` | 1.84x, 1.71x | 1.62x, 1.86x | 1.54x, 1.50 to 1.83x | 1.41x, 1.45x |
+| `radbin_main.c` | 1.45x, 1.44x | 1.92x, 2.33x | 1.34x, 1.35 to 1.55x | 1.39x, 1.41x |
+| `lnk.c` | 1.63x, 1.70x | 1.71x, 1.88x | 1.38x, 1.39 to 1.63x | 1.30x, 1.30x |
+| `raddbg_main.c` | 1.58x, 1.62x | 1.59x, 1.79x | 1.27x, 1.26 to 1.40x | not made |
 
-A single file reads each header once already, so it has nothing to share. The one entry above 2x needs `radbin_main.c` to be compiled without lexing, interning or
+With the encoding of their code free as well, the bodies of `sqlite3.c` would give 2.11x and those of `shell.c` 2.00x in instructions: a compiler that turns functions into machine code
+for nothing. A single file reads each header once already, so it has nothing to share. The one entry above 2x needs `radbin_main.c` to be compiled without lexing, interning or
 preprocessing it. The best complete design in the earlier records gave 1.044x.
 
 **Why headers are the class to attack.** Counting what each file's own text names, transitively:
@@ -82,7 +98,7 @@ preprocessing it. The best complete design in the earlier records gave 1.044x.
 | Lua | 2,807 of 18,893 | 2,649 of 37,562 |
 | musl | 11,078 of 294,066 | 8,740 of 933,411 |
 
-**On Zen 5 both builds mostly wait for instructions.** 47 to 54% of `main`'s dispatch slots get no instruction from the front end in the three batches, 34 to 48% in the single
+**On Zen 5 both builds mostly wait for instructions** (9700X only). 47 to 54% of `main`'s dispatch slots get no instruction from the front end in the three batches, 34 to 48% in the single
 files, and 51 to 55% of the prototype's. The back end holds up 11 to 17%. The prototype removes work, not that share.
 
 Costs by stage and per token for every corpus, exact in instructions and modelled in mispredicts, are in `research/wavefront-0c/results/stages.md`.
@@ -194,10 +210,11 @@ It builds pinned `main` and the head with the production flags, fetches the pinn
 - `xcold.c`: the cold timer. `objcmp.py`: objects against `main`. `shufcmp.py`: random orders and subsets. `flagcmp.py`: other options.
   `fuzz_headers.py`: the generator of headers.
 - `counters.sh`: Zen 5's counters for whole batches. `sweeptable.py`: the times behind a sweep's table.
+- `localceiling.py`: the ceilings of the cloud machine. `pmu/inside.cpp`: a Pin tool that counts what runs inside given functions.
 - `pmu`: the software counters, a Pin tool. `spmu.py`, `pm.sh`: run it and compare two builds by function. `stages.py`: the table by stage.
 - `oracle_env.py`, `oracle_bodies.py`: the source trees behind the bounds.
 
-Results, in `research/wavefront-0c/results`: `9700x` has the three sweeps' tables and manifests, the counters and the ceilings; `vm` has the VM's raw samples and placements;
+Results, in `research/wavefront-0c/results`: `vm` has the cloud machine's final sweep, ceilings and raw samples; `9700x` has its three sweeps, the counters and the ceilings;
 `stages.md` has the costs by stage for all corpora. The final sweep's raw samples are on the 9700X, in
 `~/buster-fast-bench/claude-4961-sweep-8d45e677d3ed3f62`.
 

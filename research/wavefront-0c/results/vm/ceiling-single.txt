@@ -1,0 +1,8 @@
+sqlite3F arm0 20.887 21.722 ratio 1.0000 [1.0000, 1.0000] base/buster-cc@sqlite3F
+sqlite3F arm1 18.730 19.381 ratio 0.8944 [0.8898, 0.8965] base/buster-cc@sqlite3env
+shellF arm0 7.874 8.000 ratio 1.0000 [1.0000, 1.0000] base/buster-cc@shellF
+shellF arm1 5.574 5.701 ratio 0.7114 [0.7088, 0.7154] base/buster-cc@shellenv
+radbinF arm0 21.169 23.465 ratio 1.0000 [1.0000, 1.0000] base/buster-cc@radbinF
+radbinF arm1 15.901 16.961 ratio 0.7218 [0.7187, 0.7246] base/buster-cc@radbinenv
+lnkF arm0 23.676 29.651 ratio 1.0000 [1.0000, 1.0000] base/buster-cc@lnkF
+lnkF arm1 18.097 22.919 ratio 0.7677 [0.7645, 0.7727] base/buster-cc@lnkenv
