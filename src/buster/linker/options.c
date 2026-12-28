@@ -37,8 +37,8 @@ struct LinkerOptions
     uint32_t discard_locals;
     // --allow-multiple-definition / -z muldefs: the first definition of a duplicated name wins, not an error.
     bool allow_multiple;
-    // --exclude-libs' libraries, comma-split across every spelling given: archive members' definitions hidden
-    // (made local) in a shared library.
+    // --exclude-libs' libraries, split at each ',' and ':', of every one given (#6640): the definitions of these
+    // archives' members aren't exported.
     String8* exclude_libs;
     uint32_t exclude_lib_count;
     uint32_t exclude_lib_capacity;
@@ -853,11 +853,11 @@ static bool linker_options_parse(LinkerOptions* options, const LinkerOption* opt
     }
     else if (name == LINKER_OPTION_EXCLUDE_LIBS)
     {
-        // Names split at each ','; an empty one names nothing.
+        // Names split at each ',' and ':', as GNU ld and lld split them (#6640); an empty one names nothing.
         const char* at = option->value;
         while (!options->resource && at[0] != 0)
         {
-            const uint64_t length = strcspn(at, ",");
+            const uint64_t length = strcspn(at, ",:");
             const String8 library = {
                 .pointer = (char*)at,
                 .length = length,

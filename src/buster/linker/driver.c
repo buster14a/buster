@@ -1778,6 +1778,8 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         driver->command.defsym_count = driver->defsym_count;
         driver->command.wrap = driver->wrap;
         driver->command.wrap_count = driver->wrap_count;
+        driver->command.exclude_libs = driver->linker.exclude_libs;
+        driver->command.exclude_lib_count = driver->linker.exclude_lib_count;
         driver->no_inputs = failure.error == FOREIGN_ERROR_NONE && driver->command.argument_count == 0;
         valid = failure.error == FOREIGN_ERROR_NONE && !driver->no_inputs && driver->entry.length <= UINT32_MAX;
         // Only a script's layout is written as ELF32 (ExecutableOptions.elf32): the fixed one would put 32-bit code in an
@@ -3421,8 +3423,6 @@ static int foreign_driver_link(ForeignDriverRun* run)
             .defsyms = driver.command.defsyms,
             .defsym_count = driver.command.defsym_count,
             .executable_stack = driver.linker.executable_stack,
-            .exclude_libs = driver.linker.exclude_libs,
-            .exclude_lib_count = driver.linker.exclude_lib_count,
             .no_undefined = driver.no_undefined,
         };
         const RuntimeKind build_kind = driver.relink ? RUNTIME_KIND_SHARED : driver.kind;

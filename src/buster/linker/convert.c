@@ -147,10 +147,10 @@ struct ForeignLink
     String8* symver_versions;
     uint32_t symver_version_count;
     bool version_aliases_created;
-    // --allow-multiple-definition's and --exclude-libs' (ForeignLinkOptions'): foreign_link_decide_name reads them.
+    // --allow-multiple-definition's (ForeignLinkOptions'), and the inputs that --exclude-libs names (Foreign.excluded)
+    // but in a static executable, which exports nothing: foreign_link_decide_name reads them.
     bool allow_multiple;
-    const String8* exclude_libs;
-    uint32_t exclude_lib_count;
+    const uint8_t* excluded;
     // --no-undefined's (ForeignLinkOptions.no_undefined): foreign_link_decide_name reads it (#5043).
     bool no_undefined;
     // -z nocopyreloc (ForeignLinkOptions', mirrored at build start).
@@ -255,10 +255,6 @@ struct ForeignLinkOptions
     uint32_t executable_stack;
     // --allow-multiple-definition / -z muldefs: the resolver's earliest strong definition wins where two meet.
     bool allow_multiple;
-    // --exclude-libs' libraries, borrowed: a definition from a matching archive member is hidden in a
-    // shared library, so it is not exported.
-    const String8* exclude_libs;
-    uint32_t exclude_lib_count;
     // --no-undefined / -z defs (#5043): a shared library's own strong references to nothing are refused
     // here instead of left to the loader.
     bool no_undefined;
@@ -1077,30 +1073,6 @@ static uint32_t foreign_link_tls_referrer(const Foreign* foreign, uint32_t name,
     return result;
 }
 
-// --exclude-libs: whether `object` is a member of an archive the caller excluded (by ALL, by the archive's
-// path or name as given, or by its file name), whose definitions a shared library then hides.
-static bool foreign_link_excluded(const Foreign* foreign, const ForeignLink* output, uint32_t object)
-{
-    bool excluded = false;
-    const uint32_t input = foreign->objects[object].input;
-    const ForeignInput* archive = input < foreign->input_count ? &foreign->inputs[input] : NULL;
-    if (archive != NULL && archive->kind == FOREIGN_KIND_ARCHIVE && !archive->lone)
-    {
-        const char* slash = archive->path.pointer != NULL ? strrchr(archive->path.pointer, '/') : NULL;
-        const String8 base = slash != NULL ? (String8){ .pointer = (char*)(slash + 1), .length = archive->path.length - (uint32_t)(slash + 1 - archive->path.pointer) } :
-                                             archive->path;
-        for (uint32_t i = 0; !excluded && i < output->exclude_lib_count; i += 1)
-        {
-            const String8 lib = output->exclude_libs[i];
-            const bool same = (lib.length == archive->name.length && memcmp(lib.pointer, archive->name.pointer, lib.length) == 0) ||
-                              (lib.length == archive->path.length && memcmp(lib.pointer, archive->path.pointer, lib.length) == 0) ||
-                              (lib.length == base.length && memcmp(lib.pointer, base.pointer, lib.length) == 0);
-            excluded = same || (lib.length == 3 && memcmp(lib.pointer, "ALL", 3) == 0);
-        }
-    }
-    return excluded;
-}
-
 // The first regular object with a strong undefined reference to `name`, or 0: an undefined refusal names the
 // referencing input, as GNU ld's does (#5043). Cold (an error path only), so it scans the objects' globals.
 static uint32_t foreign_link_referrer(const Foreign* foreign, uint32_t name)
@@ -1282,10 +1254,10 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
         flags = unique ? (uint8_t)((flags & ~BUSTER_LINK_SYMBOL_BINDING) | BUSTER_LINK_SYMBOL_UNIQUE) : flags;
         // -Bsymbolic (#5033, #5171): the writer binds the library's own definitions locally from the mode;
         // their .dynsym visibility stays the winner's (GNU ld keeps DEFAULT, so copy relocations still link).
-        // --exclude-libs: a shared library hides an excluded archive member's definition (its `hide` below),
-        // so it is not exported, as GNU ld and lld hide it. A hidden binding, not GNU ld's local one: the link
-        // check forbids another unit's reaching a local symbol, and the references stay.
-        if (kind == RUNTIME_KIND_SHARED && foreign_link_excluded(foreign, output, object_id))
+        // --exclude-libs: an excluded archive member's definition is hidden (its `hide` below), so it is not
+        // exported, as GNU ld and lld hide it. A hidden binding, not GNU ld's local one: the link check
+        // forbids another unit's reaching a local symbol, and the references stay.
+        if (output->excluded != 0 && output->excluded[foreign->objects[object_id].input] != 0)
         {
             hide = true;
         }
@@ -3858,8 +3830,7 @@ static void foreign_link_build_start(ForeignLinkBuild* build)
     output->version_node_count = build->options.version_node_count;
     output->version_base = build->options.version_base;
     output->allow_multiple = build->options.allow_multiple;
-    output->exclude_libs = build->options.exclude_libs;
-    output->exclude_lib_count = build->options.exclude_lib_count;
+    output->excluded = kind != RUNTIME_KIND_STATIC ? foreign->excluded : 0;
     output->no_undefined = build->options.no_undefined;
     output->no_copy_reloc = build->options.no_copy_reloc;
     output->version_globals = build->options.version_globals;
