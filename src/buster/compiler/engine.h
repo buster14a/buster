@@ -2509,11 +2509,11 @@ struct WfCleanup
     uint32_t end; // of an array of variable length in a `for`'s first clause: past the statement; else 0
 };
 
-// Per-function facts, built by lower_jumps.c. An identifier's row is current only for its generation.
+// Per-function facts, built by lower_jumps.c. Only the names seen in this body have rows.
 typedef struct WfJumpName WfJumpName;
 struct WfJumpName
 {
-    uint32_t generation;
+    uint32_t id;
     uint32_t first;
     uint32_t last;
     uint32_t address;
@@ -2525,6 +2525,13 @@ struct WfJumpName
 #if BUSTER_WF_OPT
     uint32_t whole;
 #endif
+};
+
+typedef struct WfJumpNames WfJumpNames;
+struct WfJumpNames
+{
+    uint32_t slot[BUSTER_WF_MAX_IDENTS];
+    WfJumpName rows[BUSTER_WF_MAX_IDENTS];
 };
 
 // Labels in token order, and a range tree over them. For n labels, positions use [0,n) and the tree uses
@@ -2572,9 +2579,9 @@ struct WfJumpFacts
     uint32_t end;
     bool current;
     uint8_t reading;
-    WfJumpName* names;
+    WfJumpNames* names;
     WfJumpName unavailable;
-    uint32_t generation;
+    uint32_t used;
     uint32_t back;
     uint32_t computed;
     uint32_t first;

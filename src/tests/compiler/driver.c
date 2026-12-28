@@ -1623,8 +1623,9 @@ static bool wf_test_jump_work(void)
         { WF_JUMP_TEST_RANGE, 127u },
         { WF_JUMP_TEST_RANGE, 511u },
         { WF_JUMP_TEST_FORWARD, 1024u },
-        { WF_JUMP_TEST_LONG, 128u },
+        // Same label and slot in both units. Only the first body has a jump back to it.
         { WF_JUMP_TEST_BACK, 1u },
+        { WF_JUMP_TEST_LONG, 128u },
         { WF_JUMP_TEST_COMPUTED, 1u },
         { WF_JUMP_TEST_UNUSED, 64u },
     };
@@ -1640,11 +1641,6 @@ static bool wf_test_jump_work(void)
         }
         const WfJumpTest test = cases[u].test;
         const uint32_t n = cases[u].n;
-        if (test == WF_JUMP_TEST_LONG)
-        {
-            // Reuse identifiers across the generation wrap as well as an ordinary tile reset.
-            eng.jumps.generation = UINT32_MAX;
-        }
         uint64_t pos = 0u;
         ok = wf_test_jump_text((char*)eng.src_arena, BUSTER_WF_VFS_ARENA_BASE - 8192u, &pos, test, n);
         memset(eng.src_arena + pos, 0, BUSTER_WF_SRC_PAD);

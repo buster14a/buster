@@ -49,15 +49,7 @@ static WfJumpFacts* wf_jump_facts_cold(WfEngine* eng)
     {
         j->current = true;
         j->reading = 1u;
-        j->generation += 1u;
-        if (j->generation == 0u)
-        {
-            if (j->names != NULL)
-            {
-                memset(j->names, 0, BUSTER_WF_MAX_IDENTS * sizeof(WfJumpName));
-            }
-            j->generation = 1u;
-        }
+        j->used = 0u;
         j->back = 0u;
         j->computed = 0u;
         j->first = UINT32_MAX;
@@ -78,8 +70,9 @@ static WfJumpFacts* wf_jump_facts_cold(WfEngine* eng)
     return j;
 }
 
-// Identifier numbers index the zero-filled slab directly. Only the pages of names actually used need backing.
-// The two slots are independent: B1 borrows -O0's label table to read a static initializer and then rewinds it.
+// Only the slot numbers are sparse. The full rows of a body sit together, even for identifiers
+// far apart in a large unit. A stale slot either falls outside the current prefix or names a
+// different identifier. At most one row per identifier can be added, and rows never move.
 BUSTER_WF_PRESERVE_END_COLD_OZ
 static WfJumpName* wf_jump_name_cold(WfEngine* eng, uint32_t id)
 {
@@ -87,16 +80,19 @@ static WfJumpName* wf_jump_name_cold(WfEngine* eng, uint32_t id)
     WfJumpFacts* const j = wf_jump_facts_cold(eng);
     if (j->names == NULL)
     {
-        j->names = (WfJumpName*)wf_slab_alloc(&eng->slab, BUSTER_WF_MAX_IDENTS * sizeof(WfJumpName), 64u);
+        j->names = (WfJumpNames*)wf_slab_alloc(&eng->slab, sizeof(WfJumpNames), 64u);
     }
     WfJumpName* name = &j->unavailable;
     if (j->names != NULL && id < BUSTER_WF_MAX_IDENTS)
     {
-        name = &j->names[id];
-        if (name->generation != j->generation)
+        uint32_t slot = j->names->slot[id];
+        if (slot >= j->used || j->names->rows[slot].id != id)
         {
-            *name = (WfJumpName){ .generation = j->generation };
+            slot = j->used++;
+            j->names->slot[id] = slot;
+            j->names->rows[slot] = (WfJumpName){ .id = id };
         }
+        name = &j->names->rows[slot];
     }
     else
     {
