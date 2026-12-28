@@ -3130,7 +3130,18 @@ static void wf_ke_block(WfEmit* e, WfOptIrArena* arena, uint32_t b, uint32_t fir
     {
         // A block with one successor makes that edge's moves itself.
         wf_ke_edge_moves(e, blk->succ_off);
-        wf_ke_way_on(e, fn->succs[blk->succ_off]);
+        const uint32_t target = fn->succs[blk->succ_off];
+        const WfOptPhysMop* const there = e->b2->pmops + e->b2->bb_pmop_off[target];
+        // A computed goto's block that only jumps: the moves have put the address where it expects it, so that jump goes here (#6534).
+        // The block stays for the ways that fall into it and for references to its label.
+        if (fn->ind_target_count != 0u && target != e->next_label && e->b2->bb_pmop_cnt[target] == 1u && there->op == WF_MOP2_JMP_IND)
+        {
+            wf_ke_ops(e, there, 1u);
+        }
+        else
+        {
+            wf_ke_way_on(e, target);
+        }
     }
     else if (e->refused == NULL && last.op == WF_MOP2_JCC)
     {
