@@ -570,11 +570,60 @@ static bool wf_opt_codegen_grow_homes_cold(WfOptCodegen* cg)
     return room != NULL;
 }
 
+// Appends K-Emit's resolved per-instruction unwind transitions to eng->eh_events (#6568).
+__attribute__((noinline, section(".text.wf_eh")))
+static void wf_opt_codegen_record_eh(WfEngine* eng, const WfOptEmitOut* emit, const WfOptEncJob* job, const WfOptEncWork* enc,
+                                     uint32_t long_branches, bool has_align, uint32_t start, uint32_t bytes)
+{
+    static const uint8_t gpr_to_dwarf[16] __attribute__((section(".rodata.wf_eh"))) = {
+        0u, 2u, 1u, BUSTER_WF_TARGET_DWARF_RBX, BUSTER_WF_TARGET_DWARF_RSP, BUSTER_WF_TARGET_DWARF_RBP, 4u, 5u,
+        8u, BUSTER_WF_TARGET_DWARF_R9, 10u, 11u, BUSTER_WF_TARGET_DWARF_R12, BUSTER_WF_TARGET_DWARF_R13,
+        BUSTER_WF_TARGET_DWARF_R14, BUSTER_WF_TARGET_DWARF_R15,
+    };
+    WfEhEvent buf[16];
+    uint32_t n = 0u;
+    if (emit->no_end_ret)
+    {
+        buf[n++] = (WfEhEvent){ .text_off = start, .kind = (uint8_t)WF_EH_EV_NO_END_RET, .reg = 0u, .src_reg = 0u, .pad = 0u };
+    }
+    for (uint32_t i = 0u; i < emit->eh_event_count; i += 1u)
+    {
+        const WfOptEmitEh ev = emit->eh_events[i];
+        const uint32_t off = wf_opt_enc_offset(job, enc, ev.op_idx, long_branches, has_align);
+        if (ev.kind == WF_EMIT_EH_RET)
+        {
+            const uint8_t kind = off + 1u == bytes ? (uint8_t)WF_EH_EV_RET_END : (uint8_t)WF_EH_EV_RET_MID;
+            buf[n++] = (WfEhEvent){ .text_off = start + off, .kind = kind, .reg = 0u, .src_reg = 0u, .pad = 0u };
+        }
+        else if (off < bytes)
+        {
+            const uint8_t kind = ev.kind == WF_EMIT_EH_REG_AT_RSP ? (uint8_t)WF_EH_EV_REG_AT_RSP
+                                 : ev.kind == WF_EMIT_EH_REG_IN_REG ? (uint8_t)WF_EH_EV_REG_IN_REG
+                                                                    : (uint8_t)WF_EH_EV_REG_RESTORE;
+            const uint8_t dreg = gpr_to_dwarf[ev.reg & 15u];
+            const uint8_t dsrc = ev.kind == WF_EMIT_EH_REG_IN_REG ? gpr_to_dwarf[ev.src_reg & 15u] : 0u;
+            buf[n++] = (WfEhEvent){ .text_off = start + off, .kind = kind, .reg = dreg, .src_reg = dsrc, .pad = 0u };
+        }
+        if (BUSTER_UNLIKELY(n == 16u))
+        {
+            wf_eh_append_events(eng, buf, n);
+            n = 0u;
+        }
+    }
+    if (n != 0u)
+    {
+        wf_eh_append_events(eng, buf, n);
+    }
+}
+
 // Appends the encoded function, whose code already lies past .text's end, with its constants, relocations and symbol. All of
 // it or nothing: a refusal takes back the data placed, its relocations, the symbols added, and what is known of their homes.
 static void wf_opt_codegen_append(WfOptCodegen* cg, WfEngine* eng, const WfOptFnDesc* fn, const WfOptEmitOut* emit,
-                                  const WfOptEncReloc* relocs, uint32_t reloc_count, uint32_t start, uint32_t bytes)
+                                  const WfOptEncJob* job, const WfOptEncWork* enc, const WfOptEncResult* r,
+                                  const WfOptEncReloc* relocs, uint32_t start)
 {
+    const uint32_t reloc_count = r->reloc_count;
+    const uint32_t bytes = r->bytes;
     const WfOptMark mark = wf_opt_codegen_mark(eng, fn->name_id);
     uint32_t helpers[WF_EMIT_FN_COUNT];
     memcpy(helpers, cg->helpers, sizeof(helpers));
@@ -592,7 +641,7 @@ static void wf_opt_codegen_append(WfOptCodegen* cg, WfEngine* eng, const WfOptFn
     }
     for (uint32_t i = 0u; i < reloc_count && cg->why == NULL; i += 1u)
     {
-        const WfObjReloc r = wf_opt_codegen_reloc(cg, eng, &relocs[i], consts);
+        const WfObjReloc r_out = wf_opt_codegen_reloc(cg, eng, &relocs[i], consts);
         if (eng->reloc_count >= eng->reloc_cap)
         {
             (void)wf_grow_relocs_cold(eng);
@@ -603,7 +652,7 @@ static void wf_opt_codegen_append(WfOptCodegen* cg, WfEngine* eng, const WfOptFn
         }
         else
         {
-            eng->relocs[eng->reloc_count] = r;
+            eng->relocs[eng->reloc_count] = r_out;
             eng->reloc_count += 1u;
         }
     }
@@ -630,6 +679,10 @@ static void wf_opt_codegen_append(WfOptCodegen* cg, WfEngine* eng, const WfOptFn
         WfObjSym* const s = &eng->syms[eng->fn_fixups[eng->fn_fixup_count].sym_idx];
         s->value = start;
         s->size = bytes;
+        if (BUSTER_UNLIKELY(emit->no_end_ret || emit->eh_event_count != 0u))
+        {
+            wf_opt_codegen_record_eh(eng, emit, job, enc, r->long_branches, r->align_pad_bytes != 0u, start, bytes);
+        }
 #if BUSTER_WF_CHECK_LABELS
         wf_eh_note_optimized(start);
 #endif
@@ -939,7 +992,7 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
                     sites = (WfOptBlockSites){ &cg->mod.funcs[built], &b2, &emit, label_off, start };
                     cg->sites = &sites;
                 }
-                wf_opt_codegen_append(cg, eng, fn, &emit, relocs, r.reloc_count, start, r.bytes);
+                wf_opt_codegen_append(cg, eng, fn, &emit, &job, &enc, &r, relocs, start);
                 cg->sites = NULL;
             }
         }

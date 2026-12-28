@@ -3673,7 +3673,7 @@ static void report(size_t argc, char** argv)
         ".path == \".github/workflows/bench-run.yml\" and .event == \"workflow_run\" and\n"
         ".head_branch == \"main\" and .head_repository.id == 1421805693 and\n"
         ".repository.id == 1421805693 and .status == \"completed\" and\n"
-        "(.display_title | test(\"^Bench request [1-9][0-9]{0,15}$\"))\n";
+        "(.display_title | test(\"^Bench request [1-9][0-9]{0,15}( no-request-v1)?$\"))\n";
     char* worker_args[] = {
         "jq", "-e", "--argjson", "run", (char*)run, "--argjson", "workflow", workflow_id,
         (char*)worker_filter, worker_path, NULL
@@ -3684,7 +3684,7 @@ static void report(size_t argc, char** argv)
         failf("untrusted result workflow");
     }
     free(workflow_id);
-    char* dispatcher_args[] = { "jq", "-er", ".display_title | ltrimstr(\"Bench request \")", worker_path, NULL };
+    char* dispatcher_args[] = { "jq", "-er", ".display_title | ltrimstr(\"Bench request \") | rtrimstr(\" no-request-v1\")", worker_path, NULL };
     int dispatcher_status = 1;
     char* dispatcher = argv_value(&dispatcher_status, dispatcher_args);
     if (dispatcher_status != 0)

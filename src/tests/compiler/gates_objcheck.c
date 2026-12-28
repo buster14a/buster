@@ -253,9 +253,25 @@ static pid_t wf_oc_start(const WfOptPool* pool, uint32_t mode, const char* produ
     }
     bool ok = fp != NULL && ferror(fp) == 0;
     ok = (fp == NULL || fclose(fp) == 0) && ok;
-    char* av[] = {
-        (char*)cfg->wf_objcheck_bin, "--jobs", jobs, "--mode", (char*)wf_oc_modes[mode], "--producer", (char*)producer, "--expect", expect, "--record", record, at, NULL,
-    };
+    char* av[16];
+    uint32_t k = 0u;
+    av[k++] = (char*)cfg->wf_objcheck_bin;
+    av[k++] = "--jobs";
+    av[k++] = jobs;
+    av[k++] = "--mode";
+    av[k++] = (char*)wf_oc_modes[mode];
+    av[k++] = "--producer";
+    av[k++] = (char*)producer;
+    av[k++] = "--expect";
+    av[k++] = expect;
+    av[k++] = "--record";
+    av[k++] = record;
+    if (mode == 2u)
+    {
+        av[k++] = "--allow-epilogue-below-rsp";
+    }
+    av[k++] = at;
+    av[k] = NULL;
     return ok ? wf_spawn_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 120u) : -1;
 }
 

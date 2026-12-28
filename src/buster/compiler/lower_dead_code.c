@@ -57,6 +57,7 @@ static WfObjMark wf_obj_mark(const WfEngine* eng)
         .tls_reloc_count = eng->tls_reloc_count,
         .sec_obj_count = eng->sec_obj_count,
         .realign_fn_count = eng->realign_fn_count,
+        .eh_event_count = eng->eh_event_count,
         .raw_reloc_count = eng->raw_reloc_count,
     };
 }
@@ -172,6 +173,7 @@ static void wf_obj_rewind(WfEngine* eng, const WfObjMark* m)
     eng->tls_reloc_count = m->tls_reloc_count;
     eng->sec_obj_count = m->sec_obj_count;
     eng->realign_fn_count = m->realign_fn_count;
+    eng->eh_event_count = m->eh_event_count;
     eng->raw_reloc_count = m->raw_reloc_count;
 }
 
@@ -194,6 +196,7 @@ static bool wf_dead_begin_cold(WfEngine* eng)
             .flush_gen = eng->flush_gen,
             .label = eng->label_count,
             .label_data_fixup_count = eng->label_data_fixup_count,
+            .eh_pending_count = eng->eh_pending_count,
             .fn_next_slot = eng->fn_next_slot,
             .fn_local_align = eng->fn_local_align,
             .fn_peak_callee = eng->fn_peak_callee,
@@ -237,11 +240,17 @@ static void wf_dead_end_cold(WfEngine* eng, bool outermost, bool declares)
             {
                 eng->tls_reloc_count -= 1u;
             }
+            while (eng->eh_event_count != 0u && eng->eh_events[eng->eh_event_count - 1u].text_off >= text)
+            {
+                eng->eh_event_count -= 1u;
+            }
             d->obj.reloc_count = eng->reloc_count;
             d->obj.tls_reloc_count = eng->tls_reloc_count;
+            d->obj.eh_event_count = eng->eh_event_count;
             d->obj.raw_reloc_count = 0u;
             eng->last_mop = d->last_mop;
         }
+        eng->eh_pending_count = d->eh_pending_count;
         if (!declares)
         {
             wf_obj_rewind(eng, &d->obj);
@@ -255,6 +264,7 @@ static void wf_dead_end_cold(WfEngine* eng, bool outermost, bool declares)
             eng->text_used = d->obj.text_used;
             eng->reloc_count = d->obj.reloc_count;
             eng->tls_reloc_count = d->obj.tls_reloc_count;
+            eng->eh_event_count = d->obj.eh_event_count;
             eng->raw_reloc_count = d->obj.raw_reloc_count;
             // An undefined symbol that no object's value names goes too, if it is at the end of the table.
             bool last = eng->data_reloc_count == d->obj.data_reloc_count && eng->init_other.reloc_count == d->obj.other_reloc_count;
