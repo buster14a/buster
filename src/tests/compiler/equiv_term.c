@@ -1143,9 +1143,25 @@ static EqTerm eq_logic_of(Eq* q, uint8_t op, EqTerm x, EqTerm y)
         const uint32_t low = (uint32_t)__builtin_popcountll(v);
         result = eq_zext(q, eq_ext(q, a, 0u, low), width);
     }
+    else if (na.op == EQ_ZEXT && nb.op == EQ_ZEXT && eq_at(q, na.a)->width == eq_at(q, nb.a)->width)
+    {
+        result = eq_zext(q, eq_logic_of(q, op, na.a, nb.a), width);
+    }
     else
     {
-        result = eq_term(q, op, width, a < b ? a : b, a < b ? b : a, 0u, 0u, na.flags | nb.flags);
+        const bool a_shl = op == EQ_OR && na.op == EQ_LIN && eq_is_const(q, na.b) && eq_at(q, na.b)->imm == 0u && na.imm > 1u && (na.imm & (na.imm - 1u)) == 0u && nb.op == EQ_ZEXT;
+        const bool b_shl = op == EQ_OR && nb.op == EQ_LIN && eq_is_const(q, nb.b) && eq_at(q, nb.b)->imm == 0u && nb.imm > 1u && (nb.imm & (nb.imm - 1u)) == 0u && na.op == EQ_ZEXT;
+        const EqTermNode* const hi = a_shl ? &na : b_shl ? &nb : NULL;
+        const EqTermNode* const lo = a_shl ? &nb : b_shl ? &na : NULL;
+        const uint32_t shift = hi != NULL ? (uint32_t)__builtin_ctzll(hi->imm) : 0u;
+        if (hi != NULL && shift < width && eq_at(q, lo->a)->width <= shift)
+        {
+            result = eq_cat(q, eq_ext(q, hi->a, 0u, width - shift), eq_zext(q, lo->a, shift));
+        }
+        else
+        {
+            result = eq_term(q, op, width, a < b ? a : b, a < b ? b : a, 0u, 0u, na.flags | nb.flags);
+        }
     }
     return result;
 }
