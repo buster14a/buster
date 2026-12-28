@@ -829,6 +829,7 @@ static void foreign_link_relocations_lanes(ForeignLinkLanes* state)
             .sym_flags = output->link.symbols.flags,
             .sym_source = output->link.symbols.source,
             .copied = state->copied,
+            .word_classes = foreign_link_word_classes(output, build->kind, state->copied),
             .min_special_sym = state->min_special_sym,
             .max_special_sym = state->max_special_sym,
             .min_local_special = state->min_local_special,
@@ -914,9 +915,13 @@ static void foreign_link_relocations_lanes(ForeignLinkLanes* state)
                                                                                output->link.atoms.bytes[atom], object->symbols, input->symbols.count, 0, kinds, slice_check);
                         if (stored.failed == 0 && stored.unordered == 0 && stored.missing == 0 && stored.added <= task->fixup_count && stored.wide <= task->wide_count)
                         {
-                            if (active_check != 0 && (slice_check == 0 || stored.binding_failed != 0))
+                            if (active_check != 0 && (slice_check == 0 || (stored.binding & BUSTER_IMPORT_BINDING_FAILED) != 0))
                             {
                                 lane_checked = false;
+                            }
+                            if ((stored.binding & BUSTER_IMPORT_BINDING_WORD) != 0)
+                            {
+                                import_fixup_mark_words(slice_check, atom, columns.kind, columns.target, stored.added);
                             }
                             task->fixup_actual = stored.added;
                             task->wide_actual = stored.wide;
@@ -1045,6 +1050,7 @@ static void foreign_link_relocations_lanes(ForeignLinkLanes* state)
                             .sym_flags = output->link.symbols.flags,
                             .sym_source = output->link.symbols.source,
                             .copied = state->copied,
+                            .word_classes = foreign_link_word_classes(output, build->kind, state->copied),
                             .min_special_sym = state->min_special_sym,
                             .max_special_sym = state->max_special_sym,
                             .min_local_special = state->min_local_special,
@@ -1762,7 +1768,8 @@ static void foreign_link_lane(void* argument)
         if (state->reloc_all_checked && bound_added_fixups)
         {
             state->reloc_all_checked = build->result.error == FOREIGN_LINK_ERROR_NONE &&
-                                       foreign_link_check_bound_fixups(&build->output->link, &build->bounds, pre_bounds_fixups, state->copied);
+                                       foreign_link_check_bound_fixups(&build->output->link, &build->bounds, pre_bounds_fixups, state->copied,
+                                                                       foreign_link_word_classes(build->output, build->kind, state->copied) != 0);
         }
         if (!state->reloc_all_checked)
         {
@@ -1802,6 +1809,11 @@ static void foreign_link_lane(void* argument)
         const uint64_t fixup_total = build->output->link.fixups.count > 1 ? build->output->link.fixups.count - 1 : 0;
         const Range64 fr = lane_range(fixup_total);
         foreign_link_mark_copies_range(&build->output->link, state->copied, 1 + fr.begin, 1 + fr.end, true);
+        if (foreign_link_word_classes(build->output, build->kind, state->copied) != 0)
+        {
+            const Range64 ar = lane_range(build->output->link.atoms.count - 1);
+            foreign_link_mark_word_copies(&build->output->link, state->copied, 1 + (AtomId)ar.begin, 1 + (AtomId)ar.end, true);
+        }
         lane_sync();
     }
     if (lane == 0)

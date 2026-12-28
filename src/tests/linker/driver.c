@@ -11369,6 +11369,8 @@ static void foreign_driver_test_tls_dialects(ForeignTestTally* tally, const char
     }
 }
 
+#include <tests/linker/driver_words.c>
+
 static void foreign_driver_test_regressions(ForeignTestTally* tally, const char* directory, Arena* arena, String8 interpreter, const ForeignTestSystem* system)
 {
     const uint64_t saved = arena->length;
@@ -11395,6 +11397,7 @@ static void foreign_driver_test_regressions(ForeignTestTally* tally, const char*
         foreign_driver_test_map_members(tally, directory, arena, start_object);
         foreign_driver_test_map_sections(tally, directory, arena, interpreter, start_object);
         foreign_driver_test_refusals(tally, directory, arena, interpreter, start_object);
+        foreign_driver_test_words(tally, directory, arena, interpreter, start_object, system);
         foreign_driver_test_shared_names(tally, directory, arena, interpreter);
         foreign_driver_test_tls_dialects(tally, directory, arena, interpreter, start_object, system);
         foreign_driver_test_default_version(tally, directory, arena, interpreter, start_object);

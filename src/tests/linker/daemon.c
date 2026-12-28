@@ -1350,11 +1350,13 @@ struct DaemonTestReference
 };
 
 // What `pick` does with a symbol: calls it, loads it, loads it through the GOT (by a load that relaxes, and by one that
-// doesn't), or loads a thread-local by a descriptor, with a number to add. Each of a use's texts has one size.
+// doesn't), loads it by its absolute address, or loads a thread-local by a descriptor, the last two with a number to add.
+// Each of a use's texts has one size.
 #define BUSTER_DAEMON_TEST_CALL(name) "call " name "@PLT\n"
 #define BUSTER_DAEMON_TEST_LOAD(name) "leaq " name "(%rip), %rax\nmovl (%rax), %eax\n"
 #define BUSTER_DAEMON_TEST_GOT(name) "movq " name "@GOTPCREL(%rip), %rax\nmovl (%rax), %eax\n"
 #define BUSTER_DAEMON_TEST_PUSH(name) "pushq " name "@GOTPCREL(%rip)\npopq %rax\nmovl (%rax), %eax\n"
+#define BUSTER_DAEMON_TEST_ADDRESS(name, number) "movabsq $" name ", %rax\nmovl (%rax), %eax\naddl $" number ", %eax\n"
 #define BUSTER_DAEMON_TEST_DESCRIPTOR(name, number) \
     "leaq " name "@tlsdesc(%rip), %rax\ncall *" name "@tlscall(%rax)\naddq %fs:0, %rax\nmovl (%rax), %eax\naddl $" number ", %eax\n"
 
@@ -1379,6 +1381,11 @@ static const DaemonTestReference daemon_test_references[] = {
     // A load through the GOT needs its slot, unless it relaxes.
     { "a slot of another variable", "-pie", BUSTER_DAEMON_TEST_PUSH("data_one"), BUSTER_DAEMON_TEST_PUSH("data_two"), BUSTER_DAEMON_TEST_REFERENCE_FULL, NULL },
     { "a load that relaxes", "-pie", BUSTER_DAEMON_TEST_GOT("data_one"), BUSTER_DAEMON_TEST_GOT("data_two"), BUSTER_DAEMON_TEST_REFERENCE_PATCHED, NULL },
+    // The address of a library's variable, in code that nothing writes, needs its copy, which a full link makes (#6147).
+    { "the address of another library's variable", "-no-pie", BUSTER_DAEMON_TEST_ADDRESS("variable_one", "0"), BUSTER_DAEMON_TEST_ADDRESS("variable_two", "0"), BUSTER_DAEMON_TEST_REFERENCE_FULL, NULL },
+    { "the address of a library's variable for its own", "-no-pie", BUSTER_DAEMON_TEST_ADDRESS("data_one", "0"), BUSTER_DAEMON_TEST_ADDRESS("variable_one", "0"), BUSTER_DAEMON_TEST_REFERENCE_FULL, NULL },
+    { "a number beside a library's variable", "-no-pie", BUSTER_DAEMON_TEST_ADDRESS("variable_one", "1"), BUSTER_DAEMON_TEST_ADDRESS("variable_one", "2"), BUSTER_DAEMON_TEST_REFERENCE_PATCHED, NULL },
+    { "the address of a library's variable", "-pie", BUSTER_DAEMON_TEST_GOT("data_one") "nop\nnop\nnop\nnop\n", BUSTER_DAEMON_TEST_ADDRESS("variable_one", "0"), BUSTER_DAEMON_TEST_REFERENCE_REFUSED, NULL },
     // What a fresh link refuses.
     { "a direct load of a preemptible variable", "-shared", BUSTER_DAEMON_TEST_GOT("data_one"), BUSTER_DAEMON_TEST_LOAD("data_one"), BUSTER_DAEMON_TEST_REFERENCE_REFUSED, NULL },
     { "a direct load of address 0", "-pie", BUSTER_DAEMON_TEST_LOAD("data_one"), BUSTER_DAEMON_TEST_LOAD("absent"), BUSTER_DAEMON_TEST_REFERENCE_REFUSED, NULL },
@@ -1411,6 +1418,7 @@ static const char daemon_test_reference_uses[] =
 
 static const char daemon_test_reference_library[] =
     "__thread int import_one = 41, import_two = 42;\n"
+    "int variable_one = 45, variable_two = 46;\n"
     "int import_used(void) { return 43; }\n"
     "int import_unused(void) { return 44; }\n";
 
@@ -1424,7 +1432,7 @@ static bool daemon_test_reference_unit(const DaemonTest* test, const char* use)
     const int length = snprintf(text, sizeof(text),
                                 ".section .note.names,\"\",@progbits\n"
                                 ".quad own_one@dtpoff, own_two@dtpoff, own_general@dtpoff, own_both@dtpoff, hidden_one@dtpoff, hidden_two@dtpoff, import_one@dtpoff, import_two@dtpoff\n"
-                                ".quad data_one, data_two, data_hidden, own_call, hidden_call, import_used, import_unused, absent\n"
+                                ".quad data_one, data_two, data_hidden, own_call, hidden_call, import_used, import_unused, absent, variable_one, variable_two\n"
                                 ".hidden hidden_one, hidden_two, data_hidden, hidden_call, absent\n.weak absent\n"
                                 ".text\n.globl pick\n.hidden pick\n.type pick, @function\npick: subq $8, %%rsp\n%saddq $8, %%rsp\nret\n.size pick, . - pick\n"
                                 ".section .note.GNU-stack,\"\",@progbits\n",
