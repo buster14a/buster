@@ -23,7 +23,17 @@ file src/buster/cpu.h
 to src/buster/cpu.c *
 in src/buster/cpu.h BUSTER_HOST_BASELINE BUSTER_HOST_BASELINE_CODE HostTier HostCpu host_cpu_read host_tier_select host_tier_start host_tier_exit host_tier_unbuilt host_tier_unbuilt_zen5
 declare BUSTER_HOST_BASELINE BUSTER_HOST_BASELINE_DECLARED
-without buster-wf* its test of the selection is a program of its own now, src/tests/cpu.c
+# buster-wf had this file for the test of the selection alone, wf_test_host_tier. That is a program of its own now, src/tests/cpu.c.
+without buster-wf BUSTER_HOST_BASELINE_CODE BUSTER_HOST_BASELINE BUSTER_HOST_LEAF1_SSE3 BUSTER_HOST_LEAF1_SSSE3 BUSTER_HOST_LEAF1_FMA
+without buster-wf BUSTER_HOST_LEAF1_CX16 BUSTER_HOST_LEAF1_SSE4_1 BUSTER_HOST_LEAF1_SSE4_2 BUSTER_HOST_LEAF1_MOVBE BUSTER_HOST_LEAF1_POPCNT
+without buster-wf BUSTER_HOST_LEAF1_AES BUSTER_HOST_LEAF1_XSAVE BUSTER_HOST_LEAF1_OSXSAVE BUSTER_HOST_LEAF1_AVX BUSTER_HOST_LEAF1_F16C
+without buster-wf BUSTER_HOST_LEAF7_BMI BUSTER_HOST_LEAF7_AVX2 BUSTER_HOST_LEAF7_BMI2 BUSTER_HOST_LEAF7_AVX512F BUSTER_HOST_LEAF7_AVX512DQ
+without buster-wf BUSTER_HOST_LEAF7_AVX512CD BUSTER_HOST_LEAF7_AVX512BW BUSTER_HOST_LEAF7_AVX512VL BUSTER_HOST_LEAF7_AVX512VBMI
+without buster-wf BUSTER_HOST_LEAF7_AVX512VBMI2 BUSTER_HOST_LEAF7_GFNI BUSTER_HOST_LEAF7_VAES BUSTER_HOST_LEAF7_AVX512VNNI
+without buster-wf BUSTER_HOST_LEAF7_AVX512BITALG BUSTER_HOST_LEAF7_AVX512VPOPCNTDQ BUSTER_HOST_EXTENDED1_LAHF BUSTER_HOST_EXTENDED1_LZCNT
+without buster-wf BUSTER_HOST_XCR0_AVX BUSTER_HOST_XCR0_AVX512 BUSTER_HOST_V3_LEAF1 BUSTER_HOST_V3_LEAF7_EBX BUSTER_HOST_V3_EXTENDED1
+without buster-wf BUSTER_HOST_ZEN5_LEAF7_EBX BUSTER_HOST_ZEN5_LEAF7_ECX HostTier HostCpu host_tier_select host_cpu_read host_tier_write host_tier_exit
+without buster-wf host_tier_length host_tier_error host_tier_prefix host_tier_start host_tier_unbuilt host_tier_unbuilt_zen5
 include src/buster/cpu.c
 
 file src/buster/os.h

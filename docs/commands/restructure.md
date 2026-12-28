@@ -95,8 +95,9 @@ build/modules --builds $builds --root build/trial raw > build/new.txt
 build/restructure account . build/old.txt build/trial build/new.txt
 ```
 
-A definition that was changed by hand needs a line `hand`, and a program that gave up a whole old file a line `without`,
-each with its reason.
+A definition that was changed by hand needs a line `hand` with the reason. If a program has given up some definitions on
+purpose, lines `without` name each of them. The program must have had them before, and none after. The last line says how
+many these were.
 
 **Every open branch that changes one of the old files** gets a trial too before the move merges: `restructure merge` onto
 the trial has to give the same files as merging the branch first and moving afterwards.
