@@ -255,7 +255,8 @@ TensorFlow has 24 global patterns and about 2.5 million symbols. Checking every 
 repeat the same work for visibility, version assignment and exports. Each lane now decides once for each of its
 names. Export collection reads those decisions after the lanes join.
 
-The linker looks up exact names in the name table, records the winning bare `*` and groups prefixes and suffixes
+The linker looks up exact names in the name table (each version of a `.symver` name has an entry of its own there,
+which finds them by their text instead), records the winning bare `*` and groups prefixes and suffixes
 by their anchored byte. For the other patterns it takes a required literal run where possible. Three 64-byte
 tables describe the first three bytes of all those runs. A bit in a table can stand for several runs. A short
 run accepts any byte in the remaining positions.

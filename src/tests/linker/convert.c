@@ -723,15 +723,15 @@ static void foreign_link_test_script_edges(ForeignTestTally* tally, Arena* arena
         {
             memset(name, '_', length);
         }
-        foreign_test_expect(tally, !foreign_link_script_match(script, 0, name, length).matched, "no pattern hits padding", 0);
+        foreign_test_expect(tally, !foreign_link_script_match(script, 0, name, length, 0).matched, "no pattern hits padding", 0);
         if (length >= 3)
         {
             memcpy(name + length - 3, "ABC", 3);
-            foreign_test_expect(tally, foreign_link_script_match(script, 0, name, length).global, "last complete triple", 0);
+            foreign_test_expect(tally, foreign_link_script_match(script, 0, name, length, 0).global, "last complete triple", 0);
             name[length - 3] = 0xc1;
-            foreign_test_expect(tally, !foreign_link_script_match(script, 0, name, length).matched, "verify colliding bytes", 0);
+            foreign_test_expect(tally, !foreign_link_script_match(script, 0, name, length, 0).matched, "verify colliding bytes", 0);
             memcpy(name + length - 2, "XY", 2);
-            foreign_test_expect(tally, foreign_link_script_match(script, 0, name, length).global, "two-byte tail", 0);
+            foreign_test_expect(tally, foreign_link_script_match(script, 0, name, length, 0).global, "two-byte tail", 0);
         }
     }
     foreign_test_edge_release(&edge);
@@ -798,7 +798,7 @@ static bool foreign_link_test_scripts(Arena* arena, uint64_t seed)
                     node = n - 1;
                 }
             }
-            const ForeignScriptDecision got = foreign_link_script_match(script, 0, (const uint8_t*)name, length);
+            const ForeignScriptDecision got = foreign_link_script_match(script, 0, (const uint8_t*)name, length, 0);
             const bool correct = node == UINT32_MAX ? !got.matched : got.matched && got.global && got.node == node;
             foreign_test_expect(&tally, correct, "version agrees with fnmatch", name);
         }

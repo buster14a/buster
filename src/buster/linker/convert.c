@@ -1199,12 +1199,14 @@ struct ForeignScript
     const ForeignScriptRule* suffix[64];
     const ForeignScriptRule* contains[64];
     const ForeignScriptRule* other;
+    // The exact names, for name@VERSION's entries: those have the bare name's text and the top bits of its hash, but not its id.
+    const ForeignScriptRule* exact[64];
     // Each bit represents a group of required literal runs. Collisions only admit extra candidates.
     uint8_t filter[3][64];
     uint64_t runs;
 };
 
-static ForeignScriptDecision foreign_link_script_match(const ForeignScript* script, uint32_t id, const uint8_t* name, uint32_t length);
+static ForeignScriptDecision foreign_link_script_match(const ForeignScript* script, uint32_t id, const uint8_t* name, uint32_t length, uint64_t hash);
 
 // Each lane owns its names' script decisions. foreign_link_add_name acts on the returned symbol decision.
 static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide_name(const ForeignLink* output, const Foreign* foreign, const uint8_t* required,
@@ -1216,7 +1218,7 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
     ForeignScriptDecision decision = { 0 };
     if (output->version_script != 0)
     {
-        decision = foreign_link_script_match(output->version_script, name, names->bytes[name], names->length[name]);
+        decision = foreign_link_script_match(output->version_script, name, names->bytes[name], names->length[name], names->hash[name]);
         output->version_script->decisions[name] = decision;
     }
     const bool defined = resolution == FOREIGN_RESOLUTION_STRONG || resolution == FOREIGN_RESOLUTION_WEAK || resolution == FOREIGN_RESOLUTION_COMMON;
@@ -3802,16 +3804,6 @@ static bool foreign_script_add(ForeignScript* script, const Foreign* foreign, Ar
             foreign_script_choose(&script->fallback, choice);
             continue;
         }
-        if (exact && text.length != 0 && text.length == literal.length)
-        {
-            const uint32_t id = foreign_link_name_id(foreign, text);
-            if (id != 0)
-            {
-                foreign_script_choose(&script->decisions[id - 1], choice);
-            }
-            continue;
-        }
-
         ForeignScriptRule* rule = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignScriptRule, 1);
         ok = rule != 0;
         if (!ok)
@@ -3822,6 +3814,18 @@ static bool foreign_script_add(ForeignScript* script, const Foreign* foreign, Ar
             .text = text,
             .decision = choice,
         };
+        if (exact && text.length != 0 && text.length == literal.length)
+        {
+            const uint32_t id = foreign_link_name_id(foreign, text);
+            if (id != 0)
+            {
+                foreign_script_choose(&script->decisions[id - 1], choice);
+            }
+            const ForeignScriptRule** same = &script->exact[link_hash((const uint8_t*)text.pointer, text.length) >> 58];
+            rule->next = *same;
+            *same = rule;
+            continue;
+        }
         foreign_script_choose(&script->strongest, choice);
         const ForeignScriptRule** list = &script->other;
         const bool leading = text.length != 0 && text.pointer[0] == '*';
@@ -3939,9 +3943,19 @@ static ForeignScriptDecision foreign_script_scan(const ForeignScript* script, co
     return best;
 }
 
-static ForeignScriptDecision foreign_link_script_match(const ForeignScript* script, uint32_t id, const uint8_t* name, uint32_t length)
+static ForeignScriptDecision foreign_link_script_match(const ForeignScript* script, uint32_t id, const uint8_t* name, uint32_t length, uint64_t hash)
 {
     ForeignScriptDecision best = script->decisions[id];
+    if (BUSTER_UNLIKELY((hash & BUSTER_FOREIGN_VERSION_MARK) == BUSTER_FOREIGN_VERSION_MARK))
+    {
+        for (const ForeignScriptRule* rule = script->exact[hash >> 58]; rule != 0; rule = rule->next)
+        {
+            if (rule->text.length == length && memcmp(name, rule->text.pointer, length) == 0)
+            {
+                foreign_script_choose(&best, rule->decision);
+            }
+        }
+    }
     foreign_script_choose(&best, script->fallback);
     if (foreign_script_precedes(script->strongest, best))
     {

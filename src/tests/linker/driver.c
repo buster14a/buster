@@ -9730,6 +9730,56 @@ static void foreign_driver_test_version_scripts(ForeignTestTally* tally, const c
     }
 }
 
+// A name with several versions has an entry for each, all with the bare name's text: a script's exact name is about every one
+// of them, also in an executable, whose exports have no other source than the script (#6372).
+static void foreign_driver_test_scripted_versions(ForeignTestTally* tally, const char* directory, Arena* arena)
+{
+    static const char* const names[] = { "v_many", "v_hidden", "v_plain" };
+    static const struct
+    {
+        const char* script;
+        const char* exports;
+    } cases[] = {
+        { "V1 { global: v_many; v_hidden; local: *; }; V2 { global: v_many; }; V3 { global: v_many; };", "v_many@V1 v_many@V2 v_many@@V3 v_hidden@V1 " },
+        { "V1 { global: v_many; local: v_*; }; V2 { local: v_plain; }; V3 { global: v_hidden; };", "v_many@V1 v_many@V2 v_many@@V3 " },
+        { "V1 { global: *_hid*; }; V2 { global: *; }; V3 { local: v_many; };", "v_hidden@V1 v_plain@@V2 " },
+    };
+    ForeignTestPath source;
+    ForeignTestPath object;
+    ForeignTestPath script;
+    snprintf(source, sizeof(source), "%s/fdriver_scripted_versions.c", directory);
+    snprintf(object, sizeof(object), "%s/fdriver_scripted_versions.o", directory);
+    snprintf(script, sizeof(script), "%s/fdriver_scripted_versions.map", directory);
+    bool ready = foreign_driver_test_compile_c(tally, "compile names with several versions", source, object,
+                                               "int v_1(void) { return 1; }\nint v_2(void) { return 2; }\nint v_3(void) { return 3; }\nint v_4(void) { return 4; }\n"
+                                               "int v_plain(void) { return 5; }\n"
+                                               "__asm__(\".symver v_1,v_many@V1\\n.symver v_2,v_many@V2\\n.symver v_3,v_many@@V3\\n.symver v_4,v_hidden@V1\\n\");\n",
+                                               0, 0);
+    static const char* const lanes[] = { "--lanes=1", "--lanes=3" };
+    for (uint32_t c = 0; ready && c < BUSTER_ARRAY_LENGTH(cases); c += 1)
+    {
+        ready = foreign_test_write(script, cases[c].script, strlen(cases[c].script));
+        for (uint32_t l = 0; ready && l < BUSTER_ARRAY_LENGTH(lanes); l += 1)
+        {
+            ForeignTestPath program;
+            ForeignTestPath output;
+            snprintf(program, sizeof(program), "%s/fdriver_scripted_versions_%u_%u", directory, c, l);
+            snprintf(output, sizeof(output), "%s/fdriver_scripted_versions.out", directory);
+            char* arguments[] = {
+                (char*)"/proc/self/exe", (char*)"link-foreign", (char*)lanes[l], (char*)"-pie", (char*)"-dynamic-linker", (char*)"/lib64/ld-linux-x86-64.so.2",
+                (char*)"-e", (char*)"v_plain", (char*)"--version-script", script, object, (char*)"-o", program, 0,
+            };
+            const bool linked = test_run(arguments, output, output) == 0;
+            foreign_test_expect(tally, linked, "link a program with a version script", cases[c].script);
+            char exports[256];
+            foreign_driver_test_exports(linked ? foreign_test_read(arena, program) : (String8){ 0 }, names, BUSTER_ARRAY_LENGTH(names), false, exports, sizeof(exports));
+            char detail[768];
+            snprintf(detail, sizeof(detail), "%s, %s: %s, expected %s", cases[c].script, lanes[l], exports, cases[c].exports);
+            foreign_test_expect(tally, strcmp(exports, cases[c].exports) == 0, "a version script's exact name is about each version", detail);
+        }
+    }
+}
+
 // A name with a hidden and a default version (.symver's name@VER and name@@VER): a reference to the bare name, in the
 // library itself too, reaches the default one, whichever comes first.
 static void foreign_driver_test_default_version(ForeignTestTally* tally, const char* directory, Arena* arena, String8 interpreter, char* start_object)
@@ -11553,6 +11603,7 @@ static bool foreign_driver_test(const char* directory, Arena* arena, bool cross_
         foreign_driver_test_notes(&tally, directory, &files, arena);
         foreign_driver_test_regressions(&tally, directory, arena, runtime.loader_path, system);
         foreign_driver_test_version_scripts(&tally, directory, arena);
+        foreign_driver_test_scripted_versions(&tally, directory, arena);
         foreign_driver_test_version_duplicates(&tally, directory, arena);
         foreign_driver_test_tls_definition(&tally, directory, &files, arena, cross_check, runtime.loader_path, system);
         if (cross_check)
