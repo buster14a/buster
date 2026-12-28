@@ -84,7 +84,7 @@ struct ForeignDriver
     // Whether the last of those options was --no-allow-shlib-undefined: with -shared only that asks for the check, as with
     // GNU ld, lld and mold.
     bool refuse_shlib_undefined_asked;
-    // --require-defined's names, in order given (#5034).
+    // --require-defined's names, in order given (#5034): references like -u's, and each has to be defined in the link.
     String8* required;
     uint32_t required_count;
     uint32_t required_capacity;
@@ -103,10 +103,6 @@ struct ForeignDriver
     String8* dynamic_list;
     uint32_t dynamic_list_count;
     uint32_t dynamic_list_capacity;
-    // --require-defined's names (#5034): forced references like -u's, checked after the resolution.
-    String8* require_defined;
-    uint32_t require_defined_count;
-    uint32_t require_defined_capacity;
     // --version-script's global and local patterns (#4989), in file order across every script given.
     String8* version_globals;
     uint32_t version_global_count;
@@ -1805,49 +1801,38 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             fprintf(stderr, "link-foreign: invalid input option: %s%s%.*s\n", inputs[failure.argument], failure.detail_length != 0 ? ": " : "",
                     (int)failure.detail_length, failure.detail);
         }
-        // A shared library without -e keeps the default entry name: foreign_driver_entry reads it only when a
-        // kept definition gives _start an atom, as GNU ld's default ENTRY does (the loader's own image needs it).
-        if (valid && (driver->require_defined_count != 0 || driver->defsym_count != 0))
+        // The command line's other references, after -u's (foreign_arguments): --require-defined's names bring in archives'
+        // members as -u's do. An unreferenced --defsym still defines its symbol in every output kind, as GNU ld's does
+        // (#5034), and a symbol that one takes its place from is one too, as in lld, so that an archive can define it (#5848).
+        uint32_t reference_count = driver->command.undefined_count + driver->required_count;
+        String8* references = valid ? BUSTER_ARENA_PUSH_ARRAY(arena, String8, reference_count + 2 * (uint64_t)driver->defsym_count + 1) : 0;
+        valid = references != 0;
+        if (valid)
         {
-            // --require-defined's names are command references (they pull archive members, as -u's do), and
-            // so are --defsym's (#5034): an unreferenced defsym still defines its symbol in every output kind, as
-            // GNU ld's does. A symbol that one takes its place from is one too, as in lld, so that an archive can
-            // define it (#5848). foreign_arguments reserved only the entry's slot, so the array grows by the names here.
-            String8* grown = BUSTER_ARENA_PUSH_ARRAY(arena, String8, driver->command.undefined_count + driver->require_defined_count + 2 * (uint64_t)driver->defsym_count + 1);
-            valid = grown != 0;
-            if (valid)
+            memcpy(references, driver->command.undefined, (uint64_t)driver->command.undefined_count * sizeof(String8));
+            for (uint32_t r = 0; r < driver->required_count; r += 1)
             {
-                if (driver->command.undefined_count != 0)
-                {
-                    memcpy(grown, driver->command.undefined, (uint64_t)driver->command.undefined_count * sizeof(String8));
-                }
-                if (driver->require_defined_count != 0)
-                {
-                    memcpy(grown + driver->command.undefined_count, driver->require_defined, (uint64_t)driver->require_defined_count * sizeof(String8));
-                }
-                for (uint32_t d = 0; d < driver->defsym_count; d += 1)
-                {
-                    grown[driver->command.undefined_count + driver->require_defined_count + d] = driver->defsyms[d].name;
-                }
-                driver->command.undefined = grown;
-                driver->command.undefined_count += driver->require_defined_count + driver->defsym_count;
-                for (uint32_t d = 0; d < driver->defsym_count; d += 1)
-                {
-                    if (driver->defsyms[d].target.length != 0)
-                    {
-                        grown[driver->command.undefined_count] = driver->defsyms[d].target;
-                        driver->command.undefined_count += 1;
-                    }
-                }
+                references[driver->command.undefined_count + r] = driver->required[r];
             }
-        }
-        // The shared default entry is no forced reference: under -z defs an undefined _start there is no error,
-        // and a defined one (the loader's own) is a regular definition already.
-        if (valid && driver->entry.length != 0 && (driver->entry_given || driver->kind != RUNTIME_KIND_SHARED))
-        {
-            // foreign_arguments reserves count + 1 entries, leaving room for the entry's forced reference.
-            driver->command.undefined[driver->command.undefined_count] = driver->entry;
-            driver->command.undefined_count += 1;
+            for (uint32_t d = 0; d < driver->defsym_count; d += 1)
+            {
+                references[reference_count] = driver->defsyms[d].name;
+                reference_count += 1;
+                references[reference_count] = driver->defsyms[d].target;
+                reference_count += driver->defsyms[d].target.length != 0 ? 1 : 0;
+            }
+            // A shared library without -e, or -r's output, has no reference to the default entry: under -z defs an
+            // undefined _start is no error in one, no archive's member is loaded for it, and foreign_driver_entry reads
+            // it only when a kept definition gives _start an atom, as GNU ld's default ENTRY does (the loader's own image
+            // needs it).
+            if (driver->entry.length != 0 && (driver->entry_given || (driver->kind != RUNTIME_KIND_SHARED && !driver->relink)))
+            {
+                references[reference_count] = driver->entry;
+                reference_count += 1;
+                driver->command.undefined_entry = reference_count;
+            }
+            driver->command.undefined = references;
+            driver->command.undefined_count = reference_count;
         }
     }
     return valid;
@@ -1898,29 +1883,35 @@ static void foreign_driver_version_error(const Foreign* foreign)
     }
 }
 
-// Whether every --require-defined name is defined by the converted link (#5034), naming each that is not.
-static bool foreign_driver_require_defined(const ForeignDriver* driver, const ForeignLink* converted)
+static void foreign_driver_required_error(String8 name)
+{
+    fprintf(stderr, "link-foreign: required symbol `%.*s' not defined\n", (int)name.length, name.pointer);
+}
+
+// Whether the converted link defines every --require-defined name (#5034, #6638), naming each that it doesn't, as GNU ld
+// words it. A name is a global one, so that an object's local symbol is no definition of it. A needed library's
+// definition, a script's or --defsym's, and the linker's own (_end) are some. What only a script's layout can define, a
+// PROVIDE's name or a section's bound, goes to `awaited`, *awaited_count of them, for the write to check.
+static bool foreign_driver_require_defined(const ForeignDriver* driver, const Foreign* foreign, const ForeignLink* converted, SymbolId* awaited, uint32_t* awaited_count)
 {
     bool result = true;
-    const Link* const link = &converted->link;
+    const LinkSymbols* const symbols = &converted->link.symbols;
+    const bool layout = driver->script != NULL && !driver->relink;
     for (uint32_t i = 0; i < driver->required_count; i += 1)
     {
-        const String8 wanted = driver->required[i];
-        bool defined = false;
-        for (uint32_t d = 0; converted->script != 0 && d < converted->script->defined_count && !defined; d += 1)
+        const String8 required = driver->required[i];
+        const uint64_t hash = link_hash((const uint8_t*)required.pointer, required.length);
+        const uint32_t name = foreign_find_name(foreign, (const uint8_t*)required.pointer, (uint32_t)required.length, hash);
+        const SymbolId symbol = name != 0 ? converted->names[name - 1] : 0;
+        const bool defined = symbol != 0 && (symbols->atom[symbol] != 0 || symbols->source[symbol] != BUSTER_LINK_SOURCE_NONE);
+        if (!defined && symbol != 0 && layout)
         {
-            defined = converted->script->defined[d].length == wanted.length &&
-                      memcmp(converted->script->defined[d].pointer, wanted.pointer, wanted.length) == 0;
+            awaited[*awaited_count] = symbol;
+            *awaited_count += 1;
         }
-        for (SymbolId s = 1; s < link->symbols.count && !defined; s += 1)
+        else if (!defined)
         {
-            const NameId named = link->symbols.name[s];
-            defined = named != 0 && link->names.length[named] == wanted.length && memcmp(link->names.bytes[named], wanted.pointer, wanted.length) == 0 &&
-                      (link->symbols.atom[s] != 0 || link->symbols.source[s] == BUSTER_LINK_SOURCE_ABSOLUTE);
-        }
-        if (!defined)
-        {
-            fprintf(stderr, "link-foreign: required symbol `%.*s' not defined\n", (int)wanted.length, wanted.pointer);
+            foreign_driver_required_error(required);
             result = false;
         }
     }
@@ -3140,6 +3131,9 @@ static int foreign_driver_link(ForeignDriverRun* run)
     Runtime runtime = { 0 };
     ForeignLink converted = { 0 };
     uint64_t convert[FOREIGN_LINK_PHASES] = { 0 };
+    // The --require-defined symbols that a script's layout has to define (foreign_driver_require_defined).
+    SymbolId* awaited = 0;
+    uint32_t awaited_count = 0;
     LaneFlow* const active_flow = run->flow_override != 0 ? run->flow_override : &run->flow;
     // The most lanes the link takes, which its session has (one if its threads couldn't start): --lanes's, or without it
     // BUSTER_FOREIGN_DRIVER_LANES, of which its objects' bytes then decide how many pay; at most one per CPU.
@@ -3216,30 +3210,12 @@ static int foreign_driver_link(ForeignDriverRun* run)
         {
             foreign_driver_trace(stdout, &foreign);
         }
-        bool require_failed = false;
-        if (succeeded && driver.require_defined_count != 0)
-        {
-            // --require-defined (#5034): each name must stand defined after the resolution, as GNU ld words it.
-            for (uint32_t r = 0; succeeded && r < driver.require_defined_count; r += 1)
-            {
-                const String8 required = driver.require_defined[r];
-                const uint32_t named = foreign_find_name(&foreign, (const uint8_t*)required.pointer, (uint32_t)required.length,
-                                                         link_hash((const uint8_t*)required.pointer, required.length));
-                const bool defined = named != 0 && foreign.names.resolution[named - 1] != FOREIGN_RESOLUTION_UNDEFINED;
-                if (!defined)
-                {
-                    fprintf(stderr, "link-foreign: required symbol `%.*s' not defined\n", (int)required.length, required.pointer);
-                    succeeded = false;
-                    require_failed = true;
-                }
-            }
-        }
         const bool versions = foreign.failure.error == FOREIGN_ERROR_LIBRARY_UNDEFINED || foreign.failure.error == FOREIGN_ERROR_LIBRARY_VERSION;
         if (versions)
         {
             foreign_driver_version_error(&foreign);
         }
-        else if (!succeeded && !require_failed)
+        else if (!succeeded)
         {
             static const char* const messages[] = {
                 "none",
@@ -3474,6 +3450,13 @@ static int foreign_driver_link(ForeignDriverRun* run)
         {
             foreign_driver_link_error(&driver, &foreign, result);
         }
+        awaited = succeeded && driver.required_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(&arena, SymbolId, driver.required_count) : 0;
+        if (succeeded && driver.required_count != 0 && awaited == 0)
+        {
+            fprintf(stderr, "link-foreign: out of memory\n");
+            succeeded = false;
+        }
+        succeeded = succeeded && foreign_driver_require_defined(&driver, &foreign, &converted, awaited, &awaited_count);
     }
     ends[FOREIGN_DRIVER_STAGE_CONVERT] = foreign_driver_now();
     if (succeeded && !driver.help)
@@ -3573,10 +3556,6 @@ static int foreign_driver_link(ForeignDriverRun* run)
         // --fatal-warnings (#5035): the warnings above were printed; the link fails without writing, as GNU ld's does.
         succeeded = false;
     }
-    if (succeeded && !driver.help && !foreign_driver_require_defined(&driver, &converted))
-    {
-        succeeded = false;
-    }
     if (succeeded && !driver.help && !driver.relink)
     {
         // The inputs' DWARF, unless -s or -S strips it, as GNU ld strips it.
@@ -3640,6 +3619,8 @@ static int foreign_driver_link(ForeignDriverRun* run)
                 .emit_relocs = driver.linker.emit_relocs,
                 .hash_style = driver.linker.hash_style,
                 .elf32 = driver.elf32,
+                .required = awaited,
+                .required_count = awaited_count,
 
                 // The atoms' bytes are the inputs' private mappings: staged, a chunk is patched in a lane's buffer
                 // rather than in pages that each write would copy.
@@ -3683,7 +3664,17 @@ static int foreign_driver_link(ForeignDriverRun* run)
                 fprintf(stderr, "link-foreign: cannot write map file %s\n", driver.map_path);
             }
         }
-        if (!succeeded)
+        bool required = false;
+        for (uint32_t i = 0; !succeeded && !required && write.result.error == EXECUTABLE_ERROR_UNDEFINED && i < awaited_count; i += 1)
+        {
+            required = awaited[i] == write.result.symbol;
+        }
+        if (required)
+        {
+            const NameId name = converted.link.symbols.name[write.result.symbol];
+            foreign_driver_required_error((String8){ .pointer = (char*)converted.link.names.bytes[name], .length = converted.link.names.length[name] });
+        }
+        else if (!succeeded)
         {
             const ExecutableResult* failure = &write.result;
             fprintf(stderr, "link-foreign: executable writing failed: %s", foreign_driver_executable_error_name(failure->error));

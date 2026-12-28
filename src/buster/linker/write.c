@@ -893,6 +893,10 @@ struct ExecutableOptions
     uint8_t hash_style;
     // -m elf_i386: a 32-bit output (the scripted writer's Elf32 emission; inputs were widened at import).
     bool elf32;
+    // With `script`: symbols that nothing defined before the layout and that it has to define, by a PROVIDE or as the bounds
+    // of a section (link-foreign's --require-defined, #6638), or the write fails before it opens the output.
+    const SymbolId* required;
+    uint32_t required_count;
 
     // --emit-relocs: after the layout, write each kept section's imported relocations back as .rela.<name>
     // sections rewritten against the output's symbols (linker/write_impl.c's script layout). Only fixups imported

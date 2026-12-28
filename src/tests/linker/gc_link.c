@@ -628,7 +628,7 @@ static void foreign_gc_link_test_undefined(ForeignTestTally* tally, const char* 
     static const char* const descriptions[] = {
         "unreachable strong undefined closure",
         "retained strong undefined closure",
-        "forced -u strong undefined root",
+        "unreachable strong undefined closure that -u names",
     };
     for (uint32_t mode = 0; mode < BUSTER_ARRAY_LENGTH(descriptions); mode += 1)
     {
@@ -695,7 +695,8 @@ static void foreign_gc_link_test_undefined(ForeignTestTally* tally, const char* 
                         const uint64_t name_mark = names.length;
                         const ForeignLinkResult result = foreign_gc_link(&output, &foreign, &input, &roots,
                                                                         &arena, &names);
-                        if (mode == 0)
+                        // -u's name is no root where nothing defines it: GNU ld and lld link this too (tests/linker/options.c).
+                        if (mode != 1)
                         {
                             foreign_test_expect(tally, result.error == FOREIGN_LINK_ERROR_NONE, "dead strong undefined does not prevent GC output", descriptions[mode]);
                             if (result.error == FOREIGN_LINK_ERROR_NONE)
@@ -740,7 +741,7 @@ static void foreign_gc_link_test_undefined(ForeignTestTally* tally, const char* 
                         else
                         {
                             foreign_test_expect(tally, result.error == FOREIGN_LINK_ERROR_UNDEFINED && result.name == missing_name,
-                                                "live or forced undefined reports its canonical name", descriptions[mode]);
+                                                "live undefined reports its canonical name", descriptions[mode]);
                             foreign_test_expect(tally, arena.length == output_mark && names.length == name_mark && memcmp(&output, &sentinel, sizeof(output)) == 0,
                                                 "undefined failure restores both output arenas and leaves output untouched", descriptions[mode]);
                         }
@@ -758,7 +759,7 @@ static void foreign_gc_link_test_undefined(ForeignTestTally* tally, const char* 
                 foreign_release(&foreign);
             }
             arena_pop_to(scratch, iteration);
-            if (mode == 0 && path == 0 && emitted)
+            if (mode != 1 && path == 0 && emitted)
             {
                 reference = foreign_test_read(scratch, reference_path);
                 foreign_test_expect(tally, reference.pointer != 0, "retain dead-undefined exact executable", 0);

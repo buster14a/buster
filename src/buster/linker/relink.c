@@ -800,13 +800,10 @@ static void relink_symtab_layout(RelinkState* state, RelinkSymtab* layout)
     {
         const String8 global_name = { .pointer = (char*)link->names.bytes[link->symbols.name[symbol]],
                                       .length = link->names.length[link->symbols.name[symbol]] };
-        const bool stray_entry = link->symbols.atom[symbol] == 0 && link->symbols.source[symbol] == BUSTER_LINK_SOURCE_NONE && global_name.length == 6 &&
-                                 memcmp(global_name.pointer, "_start", 6) == 0;
         const bool got_symbol = global_name.length == 21 && memcmp(global_name.pointer, "_GLOBAL_OFFSET_TABLE_", 21) == 0;
         // A hidden undefined (a script-defined name the final link provides, __pi__text among them) is no
         // pass's local either: it stands here as the undefined global it is.
-        if ((!relink_symbol_is_local(link->symbols.flags[symbol]) || got_symbol || link->symbols.atom[symbol] == 0) && !stray_entry &&
-            layout->sym_index[symbol] == 0)
+        if ((!relink_symbol_is_local(link->symbols.flags[symbol]) || got_symbol || link->symbols.atom[symbol] == 0) && layout->sym_index[symbol] == 0)
         {
             layout->sym_index[symbol] = next++;
             names += global_name.length + 1;

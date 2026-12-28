@@ -132,14 +132,13 @@ static ForeignLinkResult foreign_gc_link_roots(ForeignGcLinkState* state, const 
             const uint32_t id = command->global_begin + i;
             const ForeignRound* round = foreign_symbol_round(foreign, id);
             const uint32_t name = round->symbols.name_id[id - round->first_symbol];
-            if (name >= foreign->names.count || input->names[name] == 0)
+            const SymbolId symbol = name < foreign->names.count ? input->names[name] : 0;
+            const bool defined = symbol != 0 && (input->link.symbols.atom[symbol] != 0 || input->link.symbols.source[symbol] != BUSTER_LINK_SOURCE_NONE);
+            // An undefined name but the entry's is no root: it may stay undefined (foreign_link_undefined), unless a live
+            // relocation refers to it.
+            if (defined || (symbol != 0 && i + 1 == foreign->undefined_entry))
             {
-                result.error = FOREIGN_LINK_ERROR_UNDEFINED;
-                result.name = name + 1;
-            }
-            else
-            {
-                symbols[state->roots.export_count] = input->names[name];
+                symbols[state->roots.export_count] = symbol;
                 state->roots.export_count += 1;
             }
         }

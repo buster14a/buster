@@ -889,12 +889,16 @@ static uint8_t foreign_link_linker_visibility(const uint8_t* bytes, uint32_t len
 }
 
 // A symbol table alone cannot tell whether an undefined reference survived COMDAT selection. Only the surviving
-// sections' relocations require a definition, together with explicit -u roots. The extra scan is needed only when
-// resolution left an ordinary strong name undefined or assigned it to an unneeded DSO; ordinary resolved links
+// sections' relocations require a definition, and the command line's reference to the entry. The extra scan is needed only
+// when resolution left an ordinary strong name undefined or assigned it to an unneeded DSO; ordinary resolved links
 // avoid it entirely. A shared library's own references require nothing of the output: the loader binds them among the
 // libraries, and a name only they refer to gets no symbol (lld's --allow-shlib-undefined, which is its default for an
 // executable whose libraries' dependencies it doesn't see).
-static bool foreign_link_undefined(const ForeignLink* output, const Foreign* foreign, RuntimeKind kind, Arena* arena, uint8_t** out_required)
+//
+// The command line's other references, -u's and a script's EXTERN's among them, bring in an archive's member but may stay
+// undefined, and then get no symbol, as in lld. With `relink` each of them gets one: that output hands its references on
+// to the last link.
+static bool foreign_link_undefined(const ForeignLink* output, const Foreign* foreign, RuntimeKind kind, bool relink, Arena* arena, uint8_t** out_required)
 {
     bool all_libraries_needed = true;
     for (uint32_t l = 0; all_libraries_needed && l < foreign->library_count; l += 1)
@@ -946,7 +950,7 @@ static bool foreign_link_undefined(const ForeignLink* output, const Foreign* for
             for (uint32_t i = 0; i < input->global_count; i += 1)
             {
                 const uint32_t at = input->global_begin - round->first_symbol + i;
-                required[round->symbols.name_id[at]] = 1;
+                required[round->symbols.name_id[at]] |= relink || i + 1 == foreign->undefined_entry;
             }
         }
         else if (input->library == 0)
@@ -4031,7 +4035,7 @@ static void foreign_link_build_required(ForeignLinkBuild* build)
 {
     if (build->result.error == FOREIGN_LINK_ERROR_NONE)
     {
-        if (!foreign_link_undefined(build->output, build->foreign, build->kind, build->scratch.arena, &build->required))
+        if (!foreign_link_undefined(build->output, build->foreign, build->kind, build->options.relink, build->scratch.arena, &build->required))
         {
             build->result.error = FOREIGN_LINK_ERROR_MEMORY;
         }

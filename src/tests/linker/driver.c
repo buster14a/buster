@@ -1752,6 +1752,7 @@ static void foreign_driver_test_cases(ForeignTestTally* tally, const char* direc
             },
         },
         {
+            // The dead function refers to it, which GNU ld and lld forgive as well (tests/linker/options.c).
             .name = "gc_forced_undefined",
             .arguments = {
                 files->objects[FOREIGN_DRIVER_TEST_START],
@@ -1760,6 +1761,8 @@ static void foreign_driver_test_cases(ForeignTestTally* tally, const char* direc
                 (char*)"-u",
                 (char*)"driver_missing",
             },
+            .success = true,
+            .status = 42,
         },
         {
             .name = "gc_forced_dead_function",
@@ -5504,7 +5507,7 @@ static void foreign_driver_test_defsym_symbols(ForeignTestTally* tally, const ch
                             "--defsym NAME=SYMBOL takes the symbol's place in its section", cases[i].name);
     }
     static const char* const refused[][2] = {
-        { "--defsym=driver_alias=driver_missing", "undefined symbol: driver_missing" },
+        { "--defsym=driver_alias=driver_missing", "symbol driver_missing has no place to take: nothing defines it" },
         { "--defsym=driver_alias=driver_alias", "symbol driver_alias has no place to take: it is defined by itself" },
         { "--defsym=driver_alias=_end", "symbol _end has no place to take: the linker defines it" },
         { "--defsym=driver_alias=driver_defsymmed+4096", "symbol driver_defsymmed has no place to take: the place is outside its section" },

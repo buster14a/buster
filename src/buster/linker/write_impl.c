@@ -17680,6 +17680,14 @@ static bool executable_script_define(ExecutableScriptLayout* layout, Link* link)
             link->symbols.flags[symbol] = flags;
         }
     }
+    for (uint32_t i = 0; !layout->failed && i < layout->options->required_count; i += 1)
+    {
+        const SymbolId symbol = layout->options->required[i];
+        if (link->symbols.source[symbol] == BUSTER_LINK_SOURCE_NONE)
+        {
+            executable_script_fail(layout, EXECUTABLE_ERROR_UNDEFINED, symbol, 0, 0);
+        }
+    }
     return !layout->failed;
 }
 

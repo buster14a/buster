@@ -239,6 +239,9 @@ struct ForeignCommand
     // -u's names: strong references from the command line, before every input.
     String8* undefined;
     uint32_t undefined_count;
+    // The entry's place among them plus one, or 0: the one that fails the link where nothing defines it. The others may
+    // stay undefined, as in GNU ld and lld.
+    uint32_t undefined_entry;
     // -m elf_i386: the inputs are ELF32 (widened at import) and the output is too.
     bool elf32;
     // How many records each partition of the exchange aims at: 0 for BUSTER_FOREIGN_PARTITION_RECORDS. The tests take
@@ -962,6 +965,8 @@ struct Foreign
     uint32_t script_directory_count;
     String8* script_undefined;
     uint32_t script_undefined_count;
+    // ForeignCommand.undefined_entry, among object 0's references.
+    uint32_t undefined_entry;
     ImportScriptAssignment* script_assignments;
     uint32_t script_assignment_count;
     String8* script_version_globals;
@@ -3054,6 +3059,7 @@ static bool foreign_first_round(Foreign* foreign, ForeignLane* lane)
             .global_count = command->undefined_count + foreign->script_undefined_count,
         };
         foreign->object_count = 1;
+        foreign->undefined_entry = command->undefined_entry;
         for (uint32_t i = 0; i < foreign->input_count; i += 1)
         {
             const ForeignInput* input = &foreign->inputs[i];
