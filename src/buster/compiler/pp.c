@@ -58,6 +58,11 @@ static uint32_t wf_src_arena_copy_str_cold(WfEngine* eng, const uint8_t* data, u
 }
 
 #if !BUSTER_WF_CXX
+#if BUSTER_WF_ENABLE_TRACE
+// Test hook: with --no-trigraph-memory a text with trigraphs isn't made writable, so a mapped one stays read-only.
+static bool wf_test_no_trigraph_memory;
+#endif
+
 // Replaces the trigraphs (C17 5.2.1.1) in the N bytes at S, which is done to a whole file as it is loaded and only under the
 // strict -std= options, as in clang and gcc (#6535). Returns the new length. The lines stay, and the bytes that are left over at
 // the end become 0, as the padding behind them is. S needs BUSTER_WF_SRC_PAD bytes of that, and may be a file's private mapping.
@@ -80,7 +85,7 @@ static uint32_t wf_replace_trigraphs_cold(WfEngine* eng, uint8_t* s, uint32_t n)
     uint32_t out = 0u;
     uint64_t carry = 0u; // the bytes of this block that belong to a trigraph of the one before
     bool writable = false;
-    for (uint32_t i = 0u; i < n && !eng->failed; i += 64u)
+    for (uint32_t i = 0u; i < n; i += 64u)
     {
         const __m512i v0 = _mm512_loadu_si512(s + i);
         const __m512i v2 = _mm512_loadu_si512(s + i + 2u);
@@ -89,10 +94,18 @@ static uint32_t wf_replace_trigraphs_cold(WfEngine* eng, uint8_t* s, uint32_t n)
         if (starts != 0u && !writable)
         {
             const uintptr_t from = (uintptr_t)(s + i) & ~(uintptr_t)4095u;
-            writable = wf_sys_mprotect((void*)from, (uintptr_t)(s + n) - from, PROT_READ | PROT_WRITE) == 0;
+#if BUSTER_WF_ENABLE_TRACE
+            const bool ask = !wf_test_no_trigraph_memory;
+#else
+            const bool ask = true;
+#endif
+            writable = ask && wf_sys_mprotect((void*)from, (uintptr_t)(s + n) - from, PROT_READ | PROT_WRITE) == 0;
             if (!writable)
             {
+                // The text stays as it is, since nothing may be written to a mapping.
                 wf_fail_cold(eng, "no memory to replace the trigraphs in");
+                out = n;
+                break;
             }
         }
         const uint32_t left = n - i;
