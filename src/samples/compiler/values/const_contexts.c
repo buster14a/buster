@@ -120,6 +120,14 @@ struct CxPair
     int b;
 };
 
+// The type name after `sizeof` and `_Alignof` is no cast, so what follows it is an operator of the whole expression.
+_Static_assert(_Generic((sizeof(int) ? 0 : 8), int: 1, default: 0), "a conditional");
+_Static_assert(_Generic((sizeof(char[4]) ? 'a' : 2.5), double: 1, default: 0), "a conditional of a double");
+_Static_assert(_Generic((_Alignof(int) == 4), int: 1, default: 0), "a comparison");
+_Static_assert(_Generic((sizeof(int) && cx_calls), int: 1, default: 0), "a logical operator");
+_Static_assert(_Generic((sizeof(int) + 1), unsigned long: 1, default: 0), "a sum");
+_Static_assert(sizeof(__typeof__(sizeof(int[2]) ? (char)1 : (char)2)) == 4, "typeof");
+
 // Builtins that fold, in code that runs: nothing in what isn't chosen or asked about is evaluated.
 int cx_code(int n, struct CxPair* pair, double d)
 {
