@@ -2914,6 +2914,39 @@ struct WfFsInlPrefix
     uint8_t made_inline;
 };
 
+// Per-instruction .eh_frame events (#6568, M5 of #6180): populated only for functions that differ from the ordinary
+// single-trailing-`leave; ret` frame (realigned frames, -O0 rbx borrows, and -O2 mid/multi/no-ret or borrowed regs).
+enum WfEhEvKind
+{
+    WF_EH_EV_NONE = 0,
+    WF_EH_EV_REG_AT_RSP = 1,  // DW_CFA_expression reg, [DW_OP_breg7 0]
+    WF_EH_EV_REG_IN_REG = 2,  // DW_CFA_register reg, src_reg
+    WF_EH_EV_REG_RESTORE = 3, // DW_CFA_restore reg
+    WF_EH_EV_RET_MID = 4,     // -O2 ret followed by more bytes: remember_state + ret CFI; +1: restore_state
+    WF_EH_EV_RET_END = 5,     // -O2 ret at fn_end - 1: ret CFI
+    WF_EH_EV_NO_END_RET = 6,  // -O2 function without trailing `leave; ret` at fn_end - 1
+};
+
+typedef struct WfEhEvent WfEhEvent;
+struct WfEhEvent
+{
+    uint32_t text_off;
+    uint8_t kind;
+    uint8_t reg;
+    uint8_t src_reg;
+    uint8_t pad;
+};
+
+typedef struct WfEhPending WfEhPending;
+struct WfEhPending
+{
+    uint32_t label_id;
+    uint8_t kind;
+    uint8_t reg;
+    uint8_t src_reg;
+    uint8_t pad;
+};
+
 // How far the object goes: its sections, their alignments, its symbols and its relocations. wf_obj_rewind takes it back there.
 typedef struct WfObjMark WfObjMark;
 struct WfObjMark
@@ -2941,6 +2974,7 @@ struct WfObjMark
     uint32_t tls_reloc_count;
     uint32_t sec_obj_count;
     uint32_t realign_fn_count;
+    uint32_t eh_event_count;
     uint16_t raw_reloc_count;
 };
 
@@ -2954,6 +2988,7 @@ struct WfDeadMark
     uint32_t flush_gen;
     uint32_t label;          // of its first byte, for when a flush encodes some of it
     uint32_t label_data_fixup_count;
+    uint32_t eh_pending_count;
     int32_t fn_next_slot;
     uint32_t fn_local_align;
     uint8_t fn_peak_callee;
@@ -3784,6 +3819,13 @@ struct WfEngine
     uint8_t in_doubt; // BUSTER_WF_IN_* bits: 0 if their names, as far as they have been opened, tell them from any output
     // Main tile pointer for zero-copy in-tile lazy reads (#6506). Written once at init; stays at tail.
     WfTile* main_tile;
+    // Extra per-instruction .eh_frame events (#6568, M5 of #6180). Lazy-allocated at the tail so no hot field moves.
+    WfEhEvent* eh_events;
+    uint32_t eh_event_count;
+    uint32_t eh_event_cap;
+    WfEhPending* eh_pending;
+    uint32_t eh_pending_count;
+    uint32_t eh_pending_cap;
 #if BUSTER_WF_CXX
     CxxUnit cxx;
 #endif
