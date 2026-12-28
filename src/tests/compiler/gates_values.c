@@ -2830,14 +2830,38 @@ static void wf_vl_tile(WfFx* fx, const char* name, const char* src, const char* 
     }
 }
 
+// The units' objects at the tile target are those of the default one. One process compiles them all: each target in a process of its
+// own for each unit was 12,000 processes. A batch ends at the first unit that it refuses, whose name is in its message.
 static void wf_vl_unit_tiles(WfFx* fx, uint32_t target)
 {
-    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(wf_vl_units); i += 1u)
+    char number[16], what[256], manifest[BUSTER_WF_FX_PATH];
+    wf_fx_out(fx, manifest, "tiles.txt");
+    snprintf(number, sizeof(number), "%u", target);
+    snprintf(what, sizeof(what), "the units at tile target %u, in one batch", target);
+    FILE* const file = fopen(manifest, "wb");
+    bool written = file != NULL && fputs("#buster-wf-manifest-v1\n", file) >= 0;
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(wf_vl_units) && written; i += 1u)
     {
         const char* const name = wf_vl_units[i].name;
         if (wf_vl_units[i].tiled)
         {
-            wf_vl_tile(fx, name, wf_vl_unit_source(fx, name), NULL, target, BUSTER_WF_VL_SHARED("%s-wf.o", name));
+            written = fprintf(file, "job %s\nsrc %s\nobj %s\ndep \ntarget \n", name, wf_vl_unit_source(fx, name), wf_dr_at(fx, "tile-%s.o", name)) > 0;
+        }
+    }
+    written = file != NULL && fclose(file) == 0 && written;
+    if (wf_fx_need(fx, written ? 0 : 1, manifest) &&
+        wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "--tile-target", number, "-c", "-w", "--manifest", manifest), what))
+    {
+        for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(wf_vl_units); i += 1u)
+        {
+            const char* const name = wf_vl_units[i].name;
+            if (wf_vl_units[i].tiled)
+            {
+                const char* const object = wf_dr_at(fx, "tile-%s.o", name);
+                snprintf(what, sizeof(what), "%s: tile target %u", name, target);
+                wf_vl_same_object(fx, what, BUSTER_WF_VL_SHARED("%s-wf.o", name), object);
+                (void)unlink(object);
+            }
         }
     }
 }
