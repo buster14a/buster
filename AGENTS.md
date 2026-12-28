@@ -252,7 +252,7 @@ accommodate module detail.
 - Check as much as needed for wrong code, a hard-to-reproduce failure, and the
   sanitizer runs a change needs before it is queued.
 - Do what was asked; fix what you notice (next section).
-- Push unfinished work after each step, with no gate or PR
+- Push unfinished work each step or 20 min, with no gate or PR
   ([how](docs/commands/agent-sessions.md#checkpoints)).
 - Judge other agents' reviews and warnings yourself: fix what you confirm and
   answer the rest with the reason. Issue claims, the 9700X's lock and the
