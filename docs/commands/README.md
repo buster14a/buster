@@ -46,7 +46,8 @@ table are entry points, not an exhaustive list of every subtest or flag.
 | `--merge-strings` (string literals, constants) | `linker/literals.c` | [foreign-literals](foreign-literals.md) |
 | `foreign-unwind` (COMDAT unwind pruning) | `linker/unwind.c` | [foreign-unwind](foreign-unwind.md) |
 | `test-import, benchmark-import` | `import.c` | [import](import.md) |
-| `test-lanes, benchmark-lanes` | `lane.c` | [lanes](lanes.md) |
+| `test-lanes, benchmark-lanes` | `lane.c`, `arena.c`, `exit_helper.c` | [lanes](lanes.md) |
+| `module-tests` | `src/buster/tools/ci/module-tests.c` | [modules](../modules.md#their-tests) |
 | `test-link` | `link.c` | [link](link.md) |
 | `benchmark-link` | `link_benchmark.c` | [link-benchmark](link-benchmark.md) |
 | `wf_bench --linker` (a linker change against its base) | `src/buster/tools/dev/bench_linker.c` | [linker-comparison](linker-comparison.md) |

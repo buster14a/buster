@@ -63,8 +63,8 @@ What isn't offered is refused by name, with exit status 1.
 ## The system layer
 
 - **`os.h` is the only way to the system,** but for [four named exceptions](#past-osh). For the compiler it already is,
-  with 26 calls. Its functions get names of their own (`os_open`, `os_read`) in Mod 3b, because every module will include
-  it. The base and the linker follow in Mod 3c.
+  with 26 calls. The base and the linker follow in Mod 3c. For them it gets functions with names of their own (`os_open`,
+  `os_read`), because every module will include it.
 - **Three implementations:** Linux (today's raw calls, inline), macOS (libSystem) and Windows (Win32). Starting
   `buster-opt` from `buster-cc` is part of it. Windows has no `execve`, so there the driver starts a child, waits, and
   returns its status.
@@ -79,8 +79,8 @@ What isn't offered is refused by name, with exit status 1.
 - **Other hosts** start through their normal C runtime, take Linux headers only from `--sysroot`, and refuse
   `-march=native`. On Arm the check at the start needs AES and CRC32, which ARMv8.0 leaves optional. Without them the
   program names what is missing and exits with 1, as x86-64 does today.
-- **Memory and threads for the linker:** `lane.c` is 4,954 lines, mostly tuning for Linux, behind a small interface
-  (`arena_*`, `lane_*`). Mod 3 splits it. Host 12 adds a second, plain implementation, and proves it on Linux x86-64
+- **Memory and threads for the linker:** `arena.c`, `lane.c` and `exit_helper.c` are mostly tuning for Linux, behind a small
+  interface (`arena_*`, `lane_*`). Host 12 adds a second, plain implementation, and proves it on Linux x86-64
   first. The daemon stays on Linux. Until Host 13 and 14, LLVM's `lld` links on those hosts.
 
 ### Results and errors
@@ -167,7 +167,7 @@ reading `/proc/1/stat`, goes through `os.h`.
 | --- | --- |
 | Its segments, mapped from the file with their permissions | The loader maps them from the section, whose place in the file has to fit their alignment |
 | Zeros in `.bss` | The loader clears the rest of the last page and maps the pages behind it |
-| `AT_PHDR`, `AT_PHENT`, `AT_PHNUM`, `AT_ENTRY` | The loader writes the AVX2 program's. By them glibc finds the thread-local storage, and `lane.c` the segments |
+| `AT_PHDR`, `AT_PHENT`, `AT_PHNUM`, `AT_ENTRY` | The loader writes the AVX2 program's. By them glibc finds the thread-local storage, and `exit_helper.c` the segments |
 | The other start data, such as `AT_BASE` and `AT_EXECFN` | It stays, because it is the same for any static program from this file |
 | The stack pointer and the registers at the entry | The loader restores them |
 | A program break behind its `.bss` | It stays behind the Zen 5 program's, at a random place up to 1 GiB further on (measured on Linux 6.18). So the AVX2 program is linked above that, and `malloc` has to go on with `mmap` where the break can't grow |

@@ -1345,7 +1345,7 @@ once, and the instruction TLB holds it in one entry (#2873).
   that lives long enough for `khugepaged` to reach it, which a compile
   doesn't, or when asked (`MADV_COLLAPSE`, Linux 6.1, of a kernel with
   `CONFIG_READ_ONLY_THP_FOR_FS`). So the exit helper asks (`lane_exit_look`,
-  `lane.c`), after its command has gone, which no compile waits for. The
+  `exit_helper.c`), after its command has gone, which no compile waits for. The
   huge pages stay in the page cache, for every later process, until the
   kernel reclaims them or the file is written: an executable's first runs
   ask, and the later ones find them.
@@ -1442,7 +1442,7 @@ same bytes. What the executable still takes is its data: of `-c sqlite3.c`'s
 ## Compact writable startup state
 
 The small globals a compile reads or writes belong together, away from the
-driver's and tests' large arrays (#2886). `BUSTER_START_DATA` (`lane.c`) puts
+driver's and tests' large arrays (#2886). `BUSTER_START_DATA` (`app/main.c`) puts
 the driver unit's zero-initialized arena policy, reservation and exit-helper
 state and small driver controls in `.bss.buster_start` (and the checker
 unit's, until #5156 deleted it). The static
