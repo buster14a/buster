@@ -982,6 +982,36 @@ the policy. In short:
   calls `git`. Where the suite's time goes, and how its glue calls share one
   build of the tool: [fixture latency](../ci-evidence-fixtures.md#nightly-fixture-time).
 
+### Failed nightly attempts, and what a cooldown would defer
+
+`nightly-incident` groups a time's failed attempts by their first failing step,
+with their inputs, machine, spans and links, and replays a cooldown on them
+(#6510). **It is a shadow:** no workflow runs it, and the coordinator knows of no
+cooldown. Whether it gets one is the owner's decision.
+
+```sh
+clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing -o build/nightly-incident src/buster/tools/ci/nightly-incident.c
+build/nightly-incident collect --ledger L --since EPOCH --until EPOCH --evidence E          # reads GitHub and Git
+build/nightly-incident report --ledger L --states S --evidence E --since EPOCH --until EPOCH > report.md   # offline
+```
+
+`L` is `ledger.tsv` from a `nightly-ledger-window` artifact. `S` is the
+`states.tsv` that `nightly-worker coordinate DIRECTORY --phase prepare --mode
+dry-run` leaves in its directory.
+
+- **It includes `nightly.c`,** so the replay asks the planner that dispatches,
+  on the ledger as it was at each retry. The report says how many of the real
+  dispatches that reproduces.
+- **Only a proven failure starts a cooldown:** the exact recipe, source and step
+  in `incident_proofs`, which a person proved from the files. The log's line is
+  shown as advice. An unknown failure, one without evidence, a verdict on native
+  correctness, another base, machine or toolchain, and an owner's request keep
+  today's schedule. So does the snapshot, even where its own state is cooling.
+- **It exits with 1** if a deferred retry in fact gave a result, or a snapshot's
+  admission would have changed.
+- **It can't show** how the work in the freed time would have ended. For each
+  deferral it says what the planner would admit and how that state itself did.
+
 ## Observe closed nightly calendar cycles
 
 `nightly observe` assesses every expected closed Madrid date from

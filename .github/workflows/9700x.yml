@@ -407,6 +407,7 @@ jobs:
             'receipt|clang -std=c17 -O2 -Wall -Wextra -Werror src/buster/tools/ci/receipt.c -o "$RUNNER_TEMP/receipt" && "$RUNNER_TEMP/receipt" --self-test'
             'same-code|clang -std=c17 -O2 -Wall -Wextra -Werror src/buster/tools/ci/same-code.c -o "$RUNNER_TEMP/same-code" && "$RUNNER_TEMP/same-code" --self-test src/tests/tools/ci/same-code.c'
             'queue-conflicts|clang -std=c17 -O2 -Wall -Wextra -Werror src/buster/tools/ci/queue-conflicts.c -o "$RUNNER_TEMP/queue-conflicts" && "$RUNNER_TEMP/queue-conflicts" --self-test'
+            'nightly-incident|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/nightly-incident.c -o "$RUNNER_TEMP/nightly-incident" && "$RUNNER_TEMP/nightly-incident" --self-test'
             'fetch-suite|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/fetch-suite.c -lz -o "$RUNNER_TEMP/fetch-suite" && "$RUNNER_TEMP/fetch-suite" --self-test'
             'sandbox|clang -std=c17 -O2 -Wall -Wextra -Werror src/buster/tools/ci/sandbox.c -o "$RUNNER_TEMP/sandbox" && clang -std=c17 -O2 -Wall -Wextra -Werror src/buster/tools/ci/check-linked.c -o "$RUNNER_TEMP/check-linked" && sudo -n "$RUNNER_TEMP/sandbox" --self-test'
             'paired|cc -std=c17 -D_GNU_SOURCE -O2 -Wall -Wextra -Werror src/buster/tools/dev/performance/paired.c -lm -o "$RUNNER_TEMP/paired-fixtures" && "$RUNNER_TEMP/paired-fixtures" --self-test'
