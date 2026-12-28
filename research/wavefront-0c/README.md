@@ -5,24 +5,24 @@ No issue was claimed, no pull request opened, and no other participant's branch 
 
 ## Result
 
-A working prototype, on by default for batches in `buster-cc`. It does not reach 2x. It is **1.41x** faster on musl and **1.16x** on Lua, level
-on c-testsuite, and changes nothing for a single file.
+A working prototype, on by default for batches in `buster-cc`. It is **1.40x** faster on musl and **1.16x** on Lua, level on c-testsuite, and changes
+nothing for a single file. It does not reach 2x, and the measured ceilings below say that no design of its kind can.
 
 On the Ryzen 7 9700X, with the repository's `wf_bench --sweep`: cold processes, one thread, one process a corpus, eight code placements of each program, `main` at
-the pinned revision, the prototype at `30687f2b3`. The slowest single placement of any corpus reads 1.0047, within the 1% gate. Instructions are exact counts under Pin.
+the pinned revision, the prototype at `0d3fa5eb9`. The slowest single placement of any corpus reads 1.0049, within the 1% gate. Instructions are exact counts under Pin.
 
 | corpus | files | `main` | prototype | time ratio, lowest to highest placement | speedup | instructions, `main` to prototype | ratio |
 |---|---:|---:|---:|---|---:|---:|---:|
-| musl | 1,336 | 25.01 ms | 17.80 ms | 0.712 (0.707 to 0.716) | **1.41x** | 284.9 M to 174.2 M | 0.611 |
-| Lua | 33 | 7.45 ms | 6.43 ms | 0.864 (0.860 to 0.871) | **1.16x** | 86.9 M to 69.8 M | 0.804 |
-| c-testsuite | 220 | 2.42 ms | 2.41 ms | 0.997 (0.994 to 0.999) | level | 22.16 M to 21.68 M | 0.978 |
-| `sqlite3.c` | 1 | 8.95 ms | 8.95 ms | 1.000 (0.991 to 1.004) | no change | 105.44 M to 105.50 M | 1.001 |
-| `shell.c` | 1 | 3.38 ms | 3.38 ms | 0.999 (0.995 to 1.005) | no change | 39.03 M to 39.07 M | 1.001 |
+| musl | 1,336 | 25.08 ms | 17.89 ms | 0.713 (0.711 to 0.716) | **1.40x** | 284.9 M to 173.8 M | 0.610 |
+| Lua | 33 | 7.46 ms | 6.41 ms | 0.859 (0.857 to 0.861) | **1.16x** | 86.9 M to 69.6 M | 0.801 |
+| c-testsuite | 220 | 2.43 ms | 2.42 ms | 0.997 (0.990 to 0.999) | level | 22.16 M to 21.68 M | 0.978 |
+| `sqlite3.c` | 1 | 8.99 ms | 8.99 ms | 1.000 (0.996 to 1.002) | no change | 105.44 M to 105.50 M | 1.001 |
+| `shell.c` | 1 | 3.38 ms | 3.38 ms | 1.000 (0.995 to 1.005) | no change | 39.03 M to 39.07 M | 1.001 |
 
-These are times after a run of the same program. After another program's run musl reads 0.743, the others the same as above.
+These are times after a run of the same program. After another program's run musl reads 0.744, the others the same as above.
 
-The RAD Debugger's three programs are left for the owner's qualification. The design is not active for a single file, and on a cloud VM (Sapphire Rapids, paired cold runs with
-95% intervals) nothing moved:
+The RAD Debugger's three programs are left for the owner's qualification. The design is not active for a single file. On a cloud VM (Sapphire Rapids, paired cold runs with 95%
+intervals) nothing moved, and on the 9700X, at one placement only, their cycles read 0.983 to 0.988 of `main`'s:
 
 | file | `main` | prototype | time ratio | instructions, `main` to prototype | ratio |
 |---|---:|---:|---|---:|---:|
@@ -47,7 +47,7 @@ All of this is measured on the 9700X in total cycles, user and kernel (`research
 
 | batch | prototype | bound by an oracle | bound by the prototype's own profile | if no header were ever read (not legal) |
 |---|---:|---:|---:|---:|
-| musl | 1.41x | 1.63x | 1.71x | 1.87 to 1.96x |
+| musl | 1.40x | 1.63x | 1.71x | 1.87 to 1.96x |
 | Lua | 1.16x | 1.38x | 1.43x | 1.81 to 1.85x |
 | c-testsuite | level | 1.21x | 1.16x | 1.58 to 1.68x |
 
@@ -114,7 +114,7 @@ The code is `src/buster/compiler/demand.c` (2,243 lines) and the walk in `src/bu
 `docs/commands/wavefront-throughput.md`, "Headers on demand".
 
 **What each step gave**, musl in millions of instructions: replay alone (`main --no-preamble-pool`) 402.2; with the preamble pool (`main`) 284.9;
-declarations and macros on demand with the walk 188.7; kept includes 180.2; cheaper indexing 178.8; equal definitions shared 174.2. The prototype doesn't
+declarations and macros on demand with the walk 188.7; kept includes 180.2; cheaper indexing 178.8; equal definitions shared 174.2; each item's names looked up once 173.8. The prototype doesn't
 use the pool. It also needs less memory (17.7 MiB in place of 31.6 on musl), but takes more page faults: 1,222 in place of 493 on the
 9700X. Its kernel time there is still 22% lower.
 
@@ -123,12 +123,12 @@ use the pool. It also needs less memory (17.7 MiB in place of 31.6 on musl), but
 | check | result |
 |---|---|
 | Objects of all eight corpora, byte for byte | 1,593 of 1,594 equal |
-| Random orders and random subsets of the three batches (120 batches, 36,502 objects) | equal but for `iconv.o`, 25 times |
-| Generated headers and files, compared with `main` in objects, messages and exit codes: 3,600 batches on the final build, 26,172 objects, 293 batches with errors | no difference. Nor in 6,100 batches on the builds before it, since the one bug below |
+| Random orders and random subsets of the three batches (156 batches, 46,808 objects) | equal but for `iconv.o`, 31 times |
+| Generated headers and files, compared with `main` in objects, messages and exit codes: 2,000 batches on the final code, 14,427 objects, 171 batches with errors | no difference. Nor in 9,700 batches on the builds before it, since the one bug below |
 | The three batches under 19 sets of options each, forced includes among them (19,247 objects) | no difference; two failing batches stop at another file, as explained below |
-| The generator again, with very small tables, so that every limit is hit, and with all identifiers dropped every 23 files (1,400 batches) | no difference |
-| `wf_gates`, all fifteen default gates, ASan, UBSan and LSan included | all pass. After the one-line page fix: build, self, ctest, lua and musl again |
-| `wf_gates --only msan,equiv,tsan` | all pass |
+| The generator again, with very small tables, so that every limit is hit, and with all identifiers dropped every 23 files (2,150 batches) | no difference |
+| `wf_gates`, all fifteen default gates, ASan, UBSan and LSan included | all pass on the final code |
+| `wf_gates --only msan,equiv,tsan` | all pass on the final code |
 | `wf_gates --arch v3`, the AVX2 version: build, self, ctest, lua, musl, san | all pass |
 | The rules for returns, inventory and the vector layer; the module table | pass; the table has the same 3 findings as `main` here |
 
@@ -197,9 +197,9 @@ It builds pinned `main` and the head with the production flags, fetches the pinn
 - `pmu`: the software counters, a Pin tool. `spmu.py`, `pm.sh`: run it and compare two builds by function. `stages.py`: the table by stage.
 - `oracle_env.py`, `oracle_bodies.py`: the source trees behind the bounds.
 
-Results, in `research/wavefront-0c/results`: `9700x` has both sweeps' tables, their manifests and the counters; `vm` has the VM's raw samples and placements;
-`stages.md` has the costs by stage for all corpora. The second sweep's raw samples are on the 9700X, in
-`~/buster-fast-bench/claude-4961-sweep-dfd20d251ac6bdeb`.
+Results, in `research/wavefront-0c/results`: `9700x` has the three sweeps' tables and manifests, the counters and the ceilings; `vm` has the VM's raw samples and placements;
+`stages.md` has the costs by stage for all corpora. The final sweep's raw samples are on the 9700X, in
+`~/buster-fast-bench/claude-4961-sweep-8d45e677d3ed3f62`.
 
 Records read before designing, all in `buster-performance`: those of #4961 up to 26 December 2026, among them `wavefront-4961-strict-10x-2026-12-26` (its best
 complete design gave 1.044x) and `wavefront-arch-10x-search-2026-12-26`.
