@@ -237,7 +237,7 @@ moves scan         src/buster/compiler/lex.c wf_char3_mid_lut wf_iota64 wf_ident
                    wf_line_has_unclosed_bc* wf_tile_word_end wf_is_word_byte wf_tail_mask_* wf_skip_htab_simd16 \
                    wf_name_bound wf_name_mask wf_name_start_mask wf_newline_before_backslash \
                    wf_num_is_lazy_non_int_slow wf_num_end wf_num_covers_cold wf_num_head_cold wf_classify_define_le64 \
-                   wf_scan_string* wf_punct_tok_len wf_char_* wf_scan_char* WfSkipLine WfSplLiteral WfCharConst \
+                   wf_scan_string* wf_punct_tok_len wf_char_* wf_scan_char* wf_ucn_error BUSTER_WF_NO_HEX_DIGITS WfSkipLine WfSplLiteral WfCharConst \
                    BUSTER_WF_SKIP_LINE_AT BUSTER_WF_DEF_* BUSTER_WF_SPL_* BUSTER_WF_CHAR_*
 moves type         src/buster/compiler/constant.c wf_type_*
 moves number       src/buster/compiler/constant.c wf_real_*
@@ -248,14 +248,14 @@ moves type         src/buster/compiler/lower_c17.c wf_ty_deref_ext wf_ty_fnptr_d
                    wf_fn_sig_same wf_ty_is_vla
 # An enum's body gives its names and prototypes their type and lets go of queued functions, which only lower has.
 moves lower        src/buster/compiler/type.c wf_enum_complete_cold wf_enum_refresh_names_cold
-moves scan         src/buster/compiler/lower.c wf_ucn_hex wf_utf8_put wf_esc_* wf_unescape_ucn_narrow_cold wf_unescape_str_cold \
-                   wf_unescape_wide_cold BUSTER_WF_ESC_RANGE_*
+moves scan         src/buster/compiler/lower.c wf_utf8_put wf_unescape_str_cold wf_unescape_wide_cold BUSTER_WF_ESC_*
 moves intern       src/buster/compiler/lex.c wf_parse_int_slow_ext
 moves intern       src/buster/compiler/unit.c wf_grow_ident_tables_cold wf_grow_str_pool_cold
 moves pp           src/buster/compiler/unit.c wf_grow_macro_tables_cold wf_grow_pp_* wf_materialize_baked_pp_cold
 moves pp           src/buster/compiler/intern.c wf_id_needs_dyn_line wf_lookup_ident_bloom_hit* wf_pre_note_* wf_is_macro_defined* wf_try_get_macro_int_exact \
                    wf_define_* wf_def_* wf_register_define* wf_unregister_define
-moves pp           src/buster/compiler/lex.c wf_hdr_guard_note_cold wf_pp_params_check_cold WfIfQuery wf_if_query_* BUSTER_WF_IF_QUER*
+moves pp           src/buster/compiler/lex.c wf_hdr_guard_note_cold wf_pp_params_check_cold wf_pp_hashes_check_cold wf_pp_name_over_cold wf_pp_name_same_cold \
+                   wf_pp_names_param_cold wf_pp_number_over_cold WfIfQuery wf_if_query_* BUSTER_WF_IF_QUER*
 moves object       src/buster/compiler/unit.c wf_grow_relocs_cold wf_grow_data_relocs_cold wf_grow_syms_cold
 moves object       src/buster/compiler/encode.c wf_elf_* wf_add_sym_id wf_data_reloc_* wf_add_data_reloc_cold wf_clear_data_reloc_cold \
                    WfSameFile wf_is_file_* wf_file_id wf_is_input_cold \
@@ -301,7 +301,7 @@ owner pp           WfEngine.line_ident_id WfEngine.file_ident_id WfEngine.counte
 owner pp           WfEngine.pp_if_* WfEngine.pp_elif_resume WfEngine.pp_deferred_* WfEngine.pp_stream_* WfEngine.pp_counter WfEngine.pp_macro_* \
                    WfEngine.pp_sys_dirs_inited WfEngine.pp_base_seeded WfEngine.pp_predefs_seeded WfEngine.pp_tok_* WfEngine.pp_param_* \
                    WfEngine.pp_hs_* WfEngine.pp_flat_* WfEngine.pp_dep_* WfEngine.pp_work_* WfEngine.pp_spill* WfEngine.pp_plan_* WfEngine.pp_tmpl* \
-                   WfEngine.pp_bc* WfEngine.pp_p2_state WfEngine.pp_has_line_macros WfEngine.pp_dyn_unit_bound WfEngine.pp_pragma_pending \
+                   WfEngine.pp_bc* WfEngine.pp_p2_state WfEngine.pp_has_line_macros WfEngine.pp_has_split_parens WfEngine.pp_dyn_unit_bound WfEngine.pp_pragma_pending \
                    WfEngine.pp_exp_frames
 owner pp           WfEngine.inc_depth WfEngine.inc_stack WfEngine.inc_cont WfEngine.inc_dir_fds WfEngine.inc_dir_misses WfEngine.inc_dir_has_bloom \
                    WfEngine.inc_dir_empty WfEngine.inc_dir_bloom WfEngine.inc_sys_start WfEngine.sys_inc_buf WfEngine.hdr_cache* WfEngine.hdr_rec* \
