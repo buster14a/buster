@@ -13,8 +13,8 @@
 // so a ticket that can be locked is a dead one's and is removed. `front` is locked by the one whose turn it is, from before it asks
 // for the machine until its hold has ended. The others sleep in that lock and nobody polls. When it's free each looks through the
 // tickets, and only the first keeps it. The kernel gives every lock back when its process ends, however that happens. A process that
-// is stopped while it has the turn keeps the front, and everybody waits: `front` says which process it is, and ending it frees the line.
-// Its hold, if there is one, goes on to its end under exclusive.sh's lock, which nothing here touches.
+// is stopped while it has the turn keeps the front, and everybody waits until it's ended. `lslocks` says who has it. A hold of its goes on
+// to its end under exclusive.sh's lock, which nothing here touches.
 // Layout: the tickets; who is first; joining, waiting for a turn and giving it back; the self-test.
 
 #include <dirent.h>
@@ -41,13 +41,12 @@ struct WflLine
     int front;
 };
 
-// What `front` says: how many turns there were, when the last one began or ended, and whose it is or was.
+// What `front` says: how many turns there were, and when the last one began or ended.
 typedef struct WflFront WflFront;
 struct WflFront
 {
     unsigned long long turns;
     unsigned long long at;
-    long process;
 };
 
 static void wfl_lock(int file, const char* what)
@@ -100,7 +99,7 @@ static WflFront wfl_read_front(int file)
     const ssize_t length = pread(file, text, sizeof(text) - 1u, 0);
     WflFront front = { 0 };
     text[length > 0 ? length : 0] = '\0';
-    if (sscanf(text, "%llu %llu %ld", &front.turns, &front.at, &front.process) != 3)
+    if (sscanf(text, "%llu %llu", &front.turns, &front.at) != 2)
     {
         front = (WflFront){ 0 };
     }
@@ -110,7 +109,7 @@ static WflFront wfl_read_front(int file)
 static void wfl_write_front(int file, WflFront front)
 {
     char text[64];
-    const int length = snprintf(text, sizeof(text), "%020llu %020llu %010ld\n", front.turns, front.at, (long)getpid());
+    const int length = snprintf(text, sizeof(text), "%020llu %020llu\n", front.turns, front.at);
     if (pwrite(file, text, (size_t)length, 0) != length)
     {
         wfb_corpora_die("can't write whose turn it was: %s", strerror(errno));
@@ -338,7 +337,7 @@ static uint32_t wfl_test_count(const char* directory, bool all)
 
 // Three controllers with 6, 2 and 3 turns to go, of which the last is stopped in its third. All wait before the first turn: this
 // process has it. The shortest is first and the one that came first has every fourth turn. The one that is stopped has the front, so
-// nobody goes on until the process that `front` names is ended.
+// nobody goes on until it's ended.
 static bool wfl_test_turns(const char* directory, const char* log)
 {
     const WflLine line = wfl_join(directory);
@@ -364,7 +363,7 @@ static bool wfl_test_turns(const char* directory, const char* log)
     struct stat after = { 0 };
     ok = ok && waitpid(children[2], &stopped, WUNTRACED) == children[2] && WIFSTOPPED(stopped) && stat(log, &before) == 0;
     wfl_nap(150u);
-    ok = ok && stat(log, &after) == 0 && before.st_size == 6 && after.st_size == 6 && wfl_read_front(line.front).process == (long)children[2];
+    ok = ok && stat(log, &after) == 0 && before.st_size == 6 && after.st_size == 6;
     if (children[2] > 0)
     {
         (void)kill(children[2], SIGKILL);

@@ -51,10 +51,10 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
     have at most one of these holds in front of them, not one for each comparison.
   - **A failed hold** pauses for 30 s, and others go meanwhile. A controller that ends, however that happens, keeps nobody, and one
     that is stopped (`SIGSTOP`) while it waits is passed over after a minute.
-  - **A controller that is stopped during its turn keeps everybody.** If no comparison gets on although the machine is free, look at
-    `cat ~/buster-fast-bench/.wf-line/front`: the turns so far, the last one's time and its process. End that process if its
-    state in `ps -o pid,stat,args -p PROCESS` is `T`, and the next one goes. A hold of its that still runs ends by itself, since
-    `exclusive.sh` has the machine's lock for it.
+  - **A controller that is stopped during its turn keeps everybody.** If no comparison gets on although the machine is free, ask who
+    has the front: `lslocks -o PID,MODE,PATH | grep wf-line/front`. The one with `WRITE` has it, those with `WRITE*` wait. Look at that
+    process with `ps -o pid,stat,args -p PID`. If it's a `wf_bench ... run` in state `T`, end it, and the next one goes. Leave any
+    other alone. A hold of its that still runs ends by itself, since `exclusive.sh` has the machine's lock for it.
 
   The line is `~/buster-fast-bench/.wf-line`, with a ticket for each controller and the lock `front`. Leave its files alone: a
   dead controller's ticket is removed by the next one that looks. A `wf_bench` from before the line asks `exclusive.sh` by
