@@ -616,9 +616,9 @@ build/wf_opt_diff self-test --wf-opt build/buster-opt
   whose optimized code is wrong, or, when the program is right only with everything optimized, whose code from `-O0` is. The
   report says whether that function alone makes the difference.
 - **`--known FILE`** lists failures that have an issue: `CASE TAB COMPILER TAB RESULT TAB #ISSUE`, the result being how the
-  report's text begins (`wrong: it prints something else`, `malformed: callee-saved: func_1`). For a compiler refusal,
-  `refused:` precedes the reason without the source location. An unlisted failure fails the run. So does a listed
-  case that passes, fails differently, is skipped or is absent. A fix removes its lines.
+  report's text begins (`wrong: it prints something else`, `malformed: callee-saved: func_1`). A refusal is
+  `refused:` and its reason, without the source location. Unlisted failures fail the run, as do listed cases
+  that pass, fail differently or don't run. A fix removes its lines.
 - **Csmith's options** go by the seed (`diff_csmith_sets`), so that a range of seeds covers floats, deep expressions, many
   inline functions, builtins and programs without volatile objects.
 - **YARPGen** (#6036) is pinned at `1adb290f453505838f3aa33dc571f292b0c1810f` of `intel/yarpgen`, the revision of the
