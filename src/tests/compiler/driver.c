@@ -1136,8 +1136,8 @@ static bool wf_test_atomic_members(void)
         STRUCTS = 320,
         MEMBERS = 16,
     };
-    bool ok = false;
-    if (wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_MEDIUM_UNIT))
+    bool ok = wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_MEDIUM_UNIT);
+    if (ok)
     {
         const uint32_t struct_cap = eng.struct_cap;
         const uint32_t memb_mask = eng.memb_mask;
@@ -1180,20 +1180,29 @@ static bool wf_test_atomic_members(void)
         }
         // The entry behind the last one, which the table has room for, says that it stands for an atomic pointer to the first struct.
         const uint32_t past = eng.struct_count + 1u;
-        const WfStructInfo was = eng.structs[past];
-        eng.structs[past] = (WfStructInfo){ .vec_elem_ty = BUSTER_WF_TY_DEEP_POINTER | (1u << BUSTER_WF_TY_ID_SHIFT), .overlap_flags = BUSTER_WF_STRUCT_STANDS_IN, .complete = true };
-        const uint32_t behind = BUSTER_WF_TY_STRUCT | (past << BUSTER_WF_TY_ID_SHIFT);
-        const bool held = wf_atomic_pointee_sid(&eng, past) == 0u && wf_atomic_pointee_sid(&eng, 0u) == 0u && wf_ty_fresh(&eng, behind) == behind;
-        eng.structs[past] = was;
+        bool held = past < eng.struct_cap;
+        if (held)
+        {
+            const WfStructInfo was = eng.structs[past];
+            eng.structs[past] = (WfStructInfo){ .vec_elem_ty = BUSTER_WF_TY_DEEP_POINTER | (1u << BUSTER_WF_TY_ID_SHIFT), .overlap_flags = BUSTER_WF_STRUCT_STANDS_IN, .complete = true };
+            const uint32_t behind = BUSTER_WF_TY_STRUCT | (past << BUSTER_WF_TY_ID_SHIFT);
+            held = wf_atomic_pointee_sid(&eng, past) == 0u && wf_atomic_pointee_sid(&eng, 0u) == 0u && wf_ty_fresh(&eng, behind) == behind;
+            eng.structs[past] = was;
+        }
         ok = compiled && grew && right == STRUCTS && held;
         if (!ok)
         {
-            fprintf(stderr, "FAIL: wf_test_atomic_members: compiled=%d grew=%d right=%u held=%d reason=%s\n", (int)compiled, (int)grew, right, (int)held,
-                    eng.fail_reason != NULL ? eng.fail_reason : "none");
+            fprintf(stderr, "FAIL: wf_test_atomic_members: compiled=%d grew=%d right=%u held=%d past=%u of %u reason=%s\n", (int)compiled, (int)grew, right, (int)held, past,
+                    eng.struct_cap, eng.fail_reason != NULL ? eng.fail_reason : "none");
         }
         wf_engine_destroy(&eng);
     }
-    if (ok && wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_MEDIUM_UNIT))
+    else
+    {
+        fprintf(stderr, "FAIL: wf_test_atomic_members: no engine for the tables that grow\n");
+    }
+    const bool again = wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_MEDIUM_UNIT);
+    if (again)
     {
         // No room for a larger table: the last numbers are taken, and then the compile fails and 0 stands for nothing.
         eng.use_dense_huge = false;
@@ -1207,13 +1216,19 @@ static bool wf_test_atomic_members(void)
             made += eng.failed ? 0u : 1u;
         }
         const uint32_t sid = (word & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
-        ok = eng.failed && made == room && sid == 0u && eng.structs[0].overlap_flags == 0u && wf_atomic_pointee_sid(&eng, sid) == 0u;
-        if (!ok)
+        const bool full = eng.failed && made == room && sid == 0u && eng.structs[0].overlap_flags == 0u && wf_atomic_pointee_sid(&eng, sid) == 0u;
+        ok = ok && full;
+        if (!full)
         {
             fprintf(stderr, "FAIL: wf_test_atomic_members, a full table: failed=%d made=%u of %u sid=%u reason=%s\n", (int)eng.failed, made, room, sid,
                     eng.fail_reason != NULL ? eng.fail_reason : "none");
         }
         wf_engine_destroy(&eng);
+    }
+    else
+    {
+        fprintf(stderr, "FAIL: wf_test_atomic_members: no engine for the full table\n");
+        ok = false;
     }
     if (ok)
     {
