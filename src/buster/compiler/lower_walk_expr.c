@@ -56,63 +56,166 @@ static inline __attribute__((always_inline)) bool wf_expr_address(
     }
     return ok;
 }
+static inline __attribute__((always_inline)) WfVal wf_expr_binary(
+    WfEngine* eng, WfVal lv, WfVal rv, uint32_t op_packed, uint32_t waiting, uint32_t vsp, uint32_t* state, uint32_t* cursor)
+{
+    uint32_t mc = *cursor;
+    uint32_t d_osp = *state;
+    WfVal vtop;
+    do
+    {
+        const uint8_t target_reg = ((waiting) == 0u) ? (uint8_t)((d_osp >> 8) & 15u) : wf_sreg[((d_osp >> 16) & 7u) + vsp];
+        const uint32_t lv_lo = (uint32_t)lv;
+        const uint32_t rv_lo = (uint32_t)rv;
+        const uint32_t lv_ty = lv_lo >> 8;
+        const uint32_t rv_ty = rv_lo >> 8;
+        const uint8_t tok = (uint8_t)((op_packed >> 9) & 0x3fu);
+        if (tok == WF_TOK_ASSIGN)
+        {
+            const uint32_t lm = (lv_ty & BUSTER_WF_TY_PTR_MASK) != 0u ? BUSTER_WF_TY_ARRAY : ~7u;
+            const uint32_t rm = (rv_ty & BUSTER_WF_TY_PTR_MASK) != 0u ? BUSTER_WF_TY_ARRAY : ~7u;
+            const uint32_t lsz = (lv_ty & BUSTER_WF_TY_PTR_MASK) != 0u ? 3u : (lv_ty & 3u);
+            const uint32_t rsz = (rv_ty & BUSTER_WF_TY_PTR_MASK) != 0u ? 3u : (rv_ty & 3u);
+            const uint32_t r_imm_i32 = (uint32_t)(rv_ty == 2u) & (uint32_t)((rv_lo & BUSTER_WF_VAL_IMM) != 0u);
+            const bool l_is_reg = (lv_lo & BUSTER_WF_VAL_LVAL) == 0u;
+            const uint32_t w_bad = (uint32_t)(lsz == 3u) & (uint32_t)(rsz != 3u) & (1u - r_imm_i32);
+            // An assignment's value is the converted one (#5741). A statement's has no user and needs no conversion.
+            const uint32_t used = waiting | ((d_osp ^ BUSTER_WF_EXPR_UNUSED) & BUSTER_WF_EXPR_USES);
+            const uint32_t n_bad = (uint32_t)(lsz < 2u) & ((uint32_t)l_is_reg | (uint32_t)(used != 0u));
+            if (BUSTER_LIKELY(((lv_ty & lm) | (rv_ty & rm) | w_bad | n_bad) == 0u))
+            {
+                const uint32_t slot = ((d_osp >> 16) & 7u) + vsp;
+                uint8_t sreg_v;
+                if (l_is_reg)
+                {
+                    sreg_v = (uint8_t)(lv_lo & 15u);
+                }
+                else if (slot < 8u || (rv_lo & (BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_IMM)) != 0u)
+                {
+                    sreg_v = (((lv_lo & BUSTER_WF_VAL_STACK) != 0u || (lv_lo & 15u) != target_reg)
+                                  ? target_reg
+                                  : (target_reg == WF_REG_R11 ? WF_REG_RCX : WF_REG_R11));
+                }
+                else
+                {
+                    sreg_v = (uint8_t)(rv_lo & 15u);
+                }
+                const uint32_t tcls = (rv_ty & BUSTER_WF_TY_PTR_MASK) != 0u ? 3u : (rv_ty & 7u);
+                const uint32_t load_lo = (r_imm_i32 != 0u && lsz == 3u)
+                                             ? (WF_MOP_MOV_RI32 | (3u << 6))
+                                             : wf_load_mop_lut[(((rv_lo >> 4) & 3u) << 3) | tcls];
+                wf_store_mop32(eng, mc, load_lo | ((uint32_t)sreg_v << 8) | ((rv_lo & 15u) << 12), (uint32_t)(rv >> 32));
+                mc += (uint32_t)((rv_lo & 0x3fu) != (uint32_t)sreg_v);
+                if (!l_is_reg)
+                {
+                    const uint32_t st_op_sz = (UINT32_C(0xE4A4A6A5) >> (lsz << 3)) & 0xffu;
+                    wf_store_mop32(eng, mc++, st_op_sz | ((uint32_t)sreg_v << 8) | ((lv_lo & 15u) << 12), (uint32_t)(lv >> 32));
+                }
+                if (!l_is_reg && slot < 8u && sreg_v != target_reg)
+                {
+                    const uint32_t mov_sz = lsz == 3u ? 3u : 2u;
+                    wf_mop_put(eng, mc++, wf_mop_pack(WF_MOP_MOV_RR, mov_sz, target_reg, sreg_v, 0u, 0u, 0));
+                    sreg_v = target_reg;
+                }
+                vtop = wf_val_pack(sreg_v, 0u, lv_ty, 0);
+                d_osp &= ~UINT32_C(0xf000);
+                break;
+            }
+        }
+        else
+        {
+        const uint32_t op_idx = op_packed & 15u;
+        const uint32_t rv_op_sz = wf_binop_op64[op_idx | (rv_lo & 0x30u)];
+        const bool is_cmp = (rv_op_sz & BUSTER_WF_BCMP) != 0u;
+        const uint32_t l_info = wf_operand_class[lv_ty & 127u];
+        const uint32_t r_info = wf_operand_class[rv_ty & 127u];
+        const uint32_t l_eff = l_info & 7u;
+        const uint32_t r_eff = r_info & 7u;
+        const uint32_t pmask = is_cmp ? 0u : UINT32_MAX;
+        const uint32_t bad_l = ((l_info | pmask) & lv_lo) & BUSTER_WF_BIN_CHECK;
+        const uint32_t bad_r = ((r_info | pmask) & rv_lo) & BUSTER_WF_BIN_CHECK;
+        // An immediate int has a narrow right type. It accounts for the only allowed width mismatch.
+        const uint32_t r_imm32 = (uint32_t)((rv_lo & ((BUSTER_WF_TY_MASK << 8) | BUSTER_WF_VAL_IMM)) ==
+                                             ((2u << 8) | BUSTER_WF_VAL_IMM));
+        const uint32_t sz_bad = ((l_eff ^ r_eff) & 1u) & (r_imm32 ^ 1u);
+        if (BUSTER_LIKELY(((rv_op_sz & 0x100u) | bad_l | bad_r | sz_bad) == 0u &&
+                             (rv_lo & 0x210u) != 0x10u &&
+                             ((lv_lo & rv_lo) & BUSTER_WF_VAL_IMM) == 0u &&
+                             (rv_lo & 0x6fu) != (uint32_t)target_reg))
+        {
+            const bool cmp_reg_lv = is_cmp && ((lv_lo & 0x30u) == 0u);
+            const uint8_t op_dst = cmp_reg_lv ? (uint8_t)(lv_lo & 15u) : target_reg;
+            const uint32_t l_tcls = (l_info >> 3) & 7u;
+            wf_store_mop32(eng, mc, wf_load_mop_lut[(((lv_lo >> 4) & 3u) << 3) | l_tcls] | ((uint32_t)target_reg << 8) | ((lv_lo & 15u) << 12), (uint32_t)(lv >> 32));
+            mc += (uint32_t)(!cmp_reg_lv && ((lv_lo & 0x3fu) != (uint32_t)target_reg));
+            const uint8_t cc = wf_cc_lut[((l_eff | r_eff) >> 2) & 1u][(op_idx - 3u) & 7u];
+            const uint32_t sz_bit = (l_eff & 1u) << 6;
+            const uint32_t is_uns_shr = (op_idx == 10u && (l_eff & 4u) != 0u) ? 1u : 0u;
+            wf_store_mop32(eng, mc++, ((rv_op_sz & 0xffu) - is_uns_shr) | sz_bit | ((uint32_t)op_dst << 8) | ((rv_lo & 15u) << 12), (uint32_t)(rv >> 32));
+            wf_mop_put(eng, mc, wf_mop_pack(WF_MOP_SETCC, 2u, target_reg, 0u, cc, 0u, 0));
+            mc += (uint32_t)is_cmp;
+            const uint32_t res_ty = is_cmp ? 2u : ((op_idx == 9u || op_idx == 10u) ? l_eff : (l_eff | r_eff));
+            vtop = (uint64_t)target_reg | ((uint64_t)res_ty << 8);
+            d_osp = (d_osp & ~UINT32_C(0xf000)) | (is_cmp ? ((uint32_t)cc << 12) : 0u);
+            break;
+        }
+        }
+        eng->expr_io[0] = lv;
+        eng->expr_io[1] = (uint64_t)tok | ((uint64_t)target_reg << 8);
+        eng->expr_io[2] = rv;
+        eng->mop_count = mc;
+        vtop = wf_expr_binop_io_cold(eng);
+        mc = eng->mop_count;
+        d_osp = (d_osp & ~UINT32_C(0xf000)) | ((uint32_t)eng->expr_io[3] << 12);
+    }
+    while (false);
+    *cursor = mc;
+    *state = d_osp;
+    return vtop;
+}
+
 
 static WfExprOut wf_eval_expr_continue(WfEngine* eng, uint32_t p, uint32_t d_osp);
 
-// An operand with selectors has two ordered lists, the prefix operators
-// in reverse order and the field accesses in source order. The closing
-// parenthesis of a group is the reduce position of its leading operator.
-// Gather the presence bits in opening order, reverse, then distribute to
-// closing positions. This works at any nesting in the window, provided
-// there is at most one unary operator per group.
-BUSTER_WF_HOT_BE_PM
-static WfExprOut wf_expr_path(WfEngine* eng, uint32_t p, uint32_t d_osp)
+static inline __attribute__((always_inline)) WfVal wf_expr_members(
+    WfEngine* eng, WfVal v, uint32_t p, uint32_t end, uint32_t d_osp, uint8_t sv, uint32_t* cursor)
 {
-    static const uint8_t tags[64] __attribute__((aligned(64))) = {
-        [WF_TOK_LPAREN] = 1u,
-        [WF_TOK_RPAREN] = 2u | 32u,
-        [WF_TOK_PLUS] = 4u,
-        [WF_TOK_MINUS] = 4u,
-        [WF_TOK_STAR] = 4u,
-        [WF_TOK_AMP] = 4u,
-        [WF_TOK_BITNOT] = 4u,
-        [WF_TOK_LNOT] = 4u,
-        [WF_TOK_DEC] = 4u,
-        [WF_TOK_INC] = 4u,
-        [WF_TOK_IDENT] = 8u,
-        [WF_TOK_INT] = 8u | 64u,
-        [WF_TOK_DOT] = 16u,
-        [WF_TOK_ARROW] = 16u,
-        [WF_TOK_SEMI] = 32u,
-        [WF_TOK_EOF] = 32u,
-        [WF_TOK_RBRACE] = 32u,
-        [WF_TOK_RBRACKET] = 32u,
-        [WF_TOK_COLON] = 32u,
-        [WF_TOK_COMMA] = 32u,
-    };
+    uint32_t mc = *cursor;
+    while (p < end)
+    {
+        const bool arrow = eng->tok_kind[p] == WF_TOK_ARROW;
+        if (BUSTER_UNLIKELY(arrow && (v & (BUSTER_WF_VAL_IMM | (BUSTER_WF_TY_ARRAY << 8))) != 0u))
+        {
+            eng->expr_io[0] = v;
+            eng->expr_io[1] = p;
+            eng->expr_io[2] = d_osp;
+            eng->expr_io[3] = 0u;
+            eng->mop_count = mc;
+            v = wf_expr_postfix_slow_io_cold(eng);
+            mc = eng->mop_count;
+        }
+        else
+        {
+            const WfVal member = wf_member_lookup(eng, wf_val_struct_id(v), eng->tok_data[p + 1u]);
+            v = wf_expr_select_member(eng, v, member, arrow, sv, &mc);
+        }
+        p += 2u;
+    }
+    *cursor = mc;
+    return v;
+}
+
+BUSTER_WF_HOT_BE_PM
+static WfExprOut wf_expr_path(WfEngine* eng, uint32_t p, uint32_t d_osp, uint32_t path)
+{
     const uint8_t* const k = eng->tok_kind + p;
-    const __m512i vk = _mm512_loadu_si512(k);
-    const __mmask64 valid = _mm512_cmplt_epu8_mask(vk, _mm512_set1_epi8(64));
-    const __m512i t = _mm512_maskz_permutexvar_epi8(valid, vk, _mm512_load_si512(tags));
-    const uint32_t prefix = (uint32_t)_mm512_test_epi8_mask(t, _mm512_set1_epi8(5));
-    const uint32_t atom = _tzcnt_u32(~prefix | 0x80000000u);
-    const uint32_t front = (UINT32_C(1) << atom) - 1u;
-    uint32_t unary = front & (uint32_t)_mm512_test_epi8_mask(t, _mm512_set1_epi8(4));
-    const uint32_t opens = front ^ unary;
-    const uint32_t depth = (uint32_t)__builtin_popcount(opens);
-    const uint32_t close = (uint32_t)_mm512_test_epi8_mask(t, _mm512_set1_epi8(2));
-    const uint32_t id = (uint32_t)_mm512_cmpeq_epi8_mask(t, _mm512_set1_epi8(8));
-    const uint32_t fields = (uint32_t)_mm512_test_epi8_mask(t, _mm512_set1_epi8(16)) & (id >> 1);
-    const uint32_t unmatched = _pdep_u32(UINT32_C(1) << depth, close);
-    const uint32_t suffix = fields | (fields << 1) | close;
-    const uint32_t stop = _tzcnt_u32(unmatched | ~(suffix | (front * 2u + 1u)));
-    const uint32_t ends = (uint32_t)_mm512_test_epi8_mask(t, _mm512_set1_epi8(32));
-    const uint32_t leaves = (uint32_t)_mm512_test_epi8_mask(t, _mm512_set1_epi8(8));
+    const uint32_t group = path & 1u;
+    const uint32_t atom = group + ((path >> 1) & 1u);
+    const uint32_t close = atom + 1u + ((path >> 1) & 14u);
+    const uint32_t outer = (path >> 4) & 14u;
+    const uint32_t stop = close + group + outer;
     uint32_t mc = eng->mop_count;
-    bool ok = stop < 32u && (ends & (UINT32_C(1) << stop)) != 0u &&
-              (leaves & (UINT32_C(1) << atom)) != 0u && (unary & (unary << 1)) == 0u &&
-              (uint32_t)__builtin_popcount(_bzhi_u32(close, stop)) == depth &&
-              (k[stop] != WF_TOK_COMMA || (d_osp & 0x40u) == 0u) &&
+    bool ok = (k[stop] != WF_TOK_COMMA || (d_osp & 0x40u) == 0u) &&
               p + stop <= eng->expr_end && (d_osp & 0xff00003fu) == 0u &&
               eng->expr_stk_top < BUSTER_WF_EXPR_STACK_CAP - 32u && mc < BUSTER_WF_MOP_RING_CAP - 128u;
     WfVal v = 0u;
@@ -136,55 +239,23 @@ static WfExprOut wf_expr_path(WfEngine* eng, uint32_t p, uint32_t d_osp)
     }
     if (ok)
     {
-        const uint32_t inside = _pext_u32(unary >> 1, opens);
-        const uint32_t rev = __builtin_bitreverse32(inside) >> ((0u - depth) & 31u);
-        const uint32_t reduce = _pdep_u32(rev, close) | ((unary & 1u) << stop);
         const uint8_t sv = wf_sreg[(d_osp >> 16) & 7u];
-        uint32_t events = reduce | _bzhi_u32(fields, stop);
-        // The entire syntax has been checked. The stream can now commit
-        // in order, including all cold member and unary cases.
-        while (events != 0u)
+        v = wf_expr_members(eng, v, p + atom + 1u, p + close, d_osp, sv, &mc);
+        if ((path & 2u) != 0u)
         {
-            const uint32_t j = _tzcnt_u32(events);
-            const bool pop = (events & (0u - events) & reduce) != 0u;
-            events &= events - 1u;
-            cc = 0u;
-            if (pop)
+            const uint8_t op = k[group];
+            const uint8_t dst = outer == 0u ? (uint8_t)((d_osp >> 8) & 15u) : sv;
+            if (!wf_expr_address(eng, &v, op, dst, &mc))
             {
-                const uint32_t b = 31u - _lzcnt_u32(unary);
-                unary ^= UINT32_C(1) << b;
-                const uint8_t op = k[b];
-                const uint8_t dst = events == 0u ? (uint8_t)((d_osp >> 8) & 15u) : sv;
-                if (!wf_expr_address(eng, &v, op, dst, &mc))
-                {
-                    eng->expr_io[0] = v;
-                    eng->expr_io[1] = (uint64_t)op | ((uint64_t)dst << 8);
-                    eng->mop_count = mc;
-                    v = wf_expr_unary_io_cold(eng);
-                    mc = eng->mop_count;
-                    cc = (uint32_t)eng->expr_io[3] & 15u;
-                }
-            }
-            else
-            {
-                const bool arrow = k[j] == WF_TOK_ARROW;
-                if (BUSTER_UNLIKELY(arrow && (v & (BUSTER_WF_VAL_IMM | (BUSTER_WF_TY_ARRAY << 8))) != 0u))
-                {
-                    eng->expr_io[0] = v;
-                    eng->expr_io[1] = p + j;
-                    eng->expr_io[2] = d_osp;
-                    eng->expr_io[3] = 0u;
-                    eng->mop_count = mc;
-                    v = wf_expr_postfix_slow_io_cold(eng);
-                    mc = eng->mop_count;
-                }
-                else
-                {
-                    const WfVal member = wf_member_lookup(eng, wf_val_struct_id(v), eng->tok_data[p + j + 1u]);
-                    v = wf_expr_select_member(eng, v, member, arrow, sv, &mc);
-                }
+                eng->expr_io[0] = v;
+                eng->expr_io[1] = (uint64_t)op | ((uint64_t)dst << 8);
+                eng->mop_count = mc;
+                v = wf_expr_unary_io_cold(eng);
+                mc = eng->mop_count;
+                cc = outer == 0u ? (uint32_t)eng->expr_io[3] & 15u : 0u;
             }
         }
+        v = wf_expr_members(eng, v, p + close + group, p + stop, d_osp, sv, &mc);
     }
     WfExprOut result;
     if (ok)
@@ -199,12 +270,70 @@ static WfExprOut wf_expr_path(WfEngine* eng, uint32_t p, uint32_t d_osp)
     return result;
 }
 
+static inline __attribute__((always_inline)) WfVal wf_expr_leaf_value(WfEngine* eng, uint32_t p, bool* ok)
+{
+    const bool name = eng->tok_kind[p] == WF_TOK_IDENT;
+    const uint32_t data = eng->tok_data[p];
+    const WfVal v = eng->binds[name ? data : 0u];
+    *ok &= !name || wf_bind_is_fast(v);
+    return name ? v : wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, (int32_t)data);
+}
+
+BUSTER_WF_HOT_BE_PM
+static WfExprOut wf_expr_join(WfEngine* eng, uint32_t p, uint32_t d_osp, uint32_t path)
+{
+    const uint32_t base = (d_osp >> 16) & 7u;
+    const uint32_t op = p + 1u + ((path >> 1) & 14u);
+    const uint32_t stop = op + (path >> 5) * 2u;
+    const bool bin = op != stop;
+    uint32_t mc = eng->mop_count;
+    bool ok = (eng->tok_kind[stop] != WF_TOK_COMMA || (d_osp & 0x40u) == 0u) &&
+              stop <= eng->expr_end && base < 5u && (d_osp & 0xff00003fu) == 0u &&
+              eng->expr_stk_top < BUSTER_WF_EXPR_STACK_CAP - 32u && mc < BUSTER_WF_MOP_RING_CAP - 144u;
+    WfVal left = 0u;
+    WfVal right = 0u;
+    if (ok)
+    {
+        left = wf_expr_leaf_value(eng, p, &ok);
+        if (bin)
+        {
+            right = wf_expr_leaf_value(eng, op + 1u, &ok);
+        }
+    }
+    WfExprOut result;
+    if (ok)
+    {
+        d_osp &= ~UINT32_C(0xf000);
+        left = wf_expr_members(eng, left, p + 1u, op, d_osp, wf_sreg[base], &mc);
+        if (bin)
+        {
+            if (BUSTER_UNLIKELY(((BUSTER_WF_PUSH_MOVE_REGS >> ((uint32_t)left & 0x2fu)) & 1u) != 0u))
+            {
+                const uint8_t nr = wf_sreg[base];
+                wf_mop_put(eng, mc++, wf_mop_pack(WF_MOP_MOV_RR, 3u, nr, wf_val_reg(left), 0u, 0u, 0));
+                left = (left & ~UINT64_C(15)) | (uint64_t)nr;
+            }
+            right = wf_expr_members(eng, right, op + 2u, stop, d_osp, wf_sreg[base + 1u], &mc);
+            const uint32_t packed = wf_op_lut32[eng->tok_kind[op]] & ~UINT32_C(0x8000);
+            left = wf_expr_binary(eng, left, right, packed, 0u, 0u, &d_osp, &mc);
+        }
+        eng->mop_count = mc;
+        result = (WfExprOut){ .v = left, .next_p = stop, .cc = (d_osp >> 12) & 15u };
+    }
+    else
+    {
+        result = wf_eval_expr_continue(eng, p, d_osp);
+    }
+    return result;
+}
+
 BUSTER_WF_HOT_BE_PM
 static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
 {
-    const uint8_t k = eng->tok_kind[p];
-    const bool path = k == WF_TOK_LPAREN || (wf_role_lut[k] & BUSTER_WF_ROLE_UNARY) != 0u;
-    return path ? wf_expr_path(eng, p, d_osp) : wf_eval_expr_continue(eng, p, d_osp);
+    const WfTile* const tile = eng->tile;
+    const uint32_t path = p >= tile->shape_start && p < tile->shape_end ? tile->tok_len_buf0[p] : 0u;
+    return path == 0u ? wf_eval_expr_continue(eng, p, d_osp)
+                      : ((path & 3u) != 0u ? wf_expr_path(eng, p, d_osp, path) : wf_expr_join(eng, p, d_osp, path));
 }
 #endif
 
@@ -652,111 +781,7 @@ static WfExprOut wf_eval_expr_continue(WfEngine* eng, uint32_t p, uint32_t d_osp
                                : BUSTER_UNLIKELY(tok < WF_TOK_LOR) ? wf_b1_emit_assign(fc, tok, lv, vtop)
                                                                     : wf_b1_emit_binop(fc, tok, lv, vtop);
 #else
-                        const WfVal lv = eng->expr_vstk[sb + vsp];
-                        const WfVal rv = vtop;
-                        const uint8_t target_reg = ((push_op | otop) == 0u) ? (uint8_t)((d_osp >> 8) & 15u) : wf_sreg[((d_osp >> 16) & 7u) + vsp];
-                        const uint32_t lv_lo = (uint32_t)lv;
-                        const uint32_t rv_lo = (uint32_t)rv;
-                        const uint32_t lv_ty = lv_lo >> 8;
-                        const uint32_t rv_ty = rv_lo >> 8;
-                        const uint8_t tok = (uint8_t)((op_packed >> 9) & 0x3fu);
-                        if (tok == WF_TOK_ASSIGN)
-                        {
-                            const uint32_t lm = (lv_ty & BUSTER_WF_TY_PTR_MASK) != 0u ? BUSTER_WF_TY_ARRAY : ~7u;
-                            const uint32_t rm = (rv_ty & BUSTER_WF_TY_PTR_MASK) != 0u ? BUSTER_WF_TY_ARRAY : ~7u;
-                            const uint32_t lsz = (lv_ty & BUSTER_WF_TY_PTR_MASK) != 0u ? 3u : (lv_ty & 3u);
-                            const uint32_t rsz = (rv_ty & BUSTER_WF_TY_PTR_MASK) != 0u ? 3u : (rv_ty & 3u);
-                            const uint32_t r_imm_i32 = (uint32_t)(rv_ty == 2u) & (uint32_t)((rv_lo & BUSTER_WF_VAL_IMM) != 0u);
-                            const bool l_is_reg = (lv_lo & BUSTER_WF_VAL_LVAL) == 0u;
-                            const uint32_t w_bad = (uint32_t)(lsz == 3u) & (uint32_t)(rsz != 3u) & (1u - r_imm_i32);
-                            // An assignment's value is the converted one (#5741). A statement's has no user and needs no conversion.
-                            const uint32_t used = push_op | otop | ((d_osp ^ BUSTER_WF_EXPR_UNUSED) & BUSTER_WF_EXPR_USES);
-                            const uint32_t n_bad = (uint32_t)(lsz < 2u) & ((uint32_t)l_is_reg | (uint32_t)(used != 0u));
-                            if (BUSTER_LIKELY(((lv_ty & lm) | (rv_ty & rm) | w_bad | n_bad) == 0u))
-                            {
-                                const uint32_t slot = ((d_osp >> 16) & 7u) + vsp;
-                                uint8_t sreg_v;
-                                if (l_is_reg)
-                                {
-                                    sreg_v = (uint8_t)(lv_lo & 15u);
-                                }
-                                else if (slot < 8u || (rv_lo & (BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_IMM)) != 0u)
-                                {
-                                    sreg_v = (((lv_lo & BUSTER_WF_VAL_STACK) != 0u || (lv_lo & 15u) != target_reg)
-                                                  ? target_reg
-                                                  : (target_reg == WF_REG_R11 ? WF_REG_RCX : WF_REG_R11));
-                                }
-                                else
-                                {
-                                    sreg_v = (uint8_t)(rv_lo & 15u);
-                                }
-                                const uint32_t tcls = (rv_ty & BUSTER_WF_TY_PTR_MASK) != 0u ? 3u : (rv_ty & 7u);
-                                const uint32_t load_lo = (r_imm_i32 != 0u && lsz == 3u)
-                                                             ? (WF_MOP_MOV_RI32 | (3u << 6))
-                                                             : wf_load_mop_lut[(((rv_lo >> 4) & 3u) << 3) | tcls];
-                                wf_store_mop32(eng, mc, load_lo | ((uint32_t)sreg_v << 8) | ((rv_lo & 15u) << 12), (uint32_t)(rv >> 32));
-                                mc += (uint32_t)((rv_lo & 0x3fu) != (uint32_t)sreg_v);
-                                if (!l_is_reg)
-                                {
-                                    const uint32_t st_op_sz = (UINT32_C(0xE4A4A6A5) >> (lsz << 3)) & 0xffu;
-                                    wf_store_mop32(eng, mc++, st_op_sz | ((uint32_t)sreg_v << 8) | ((lv_lo & 15u) << 12), (uint32_t)(lv >> 32));
-                                }
-                                if (!l_is_reg && slot < 8u && sreg_v != target_reg)
-                                {
-                                    const uint32_t mov_sz = lsz == 3u ? 3u : 2u;
-                                    wf_mop_put(eng, mc++, wf_mop_pack(WF_MOP_MOV_RR, mov_sz, target_reg, sreg_v, 0u, 0u, 0));
-                                    sreg_v = target_reg;
-                                }
-                                vtop = wf_val_pack(sreg_v, 0u, lv_ty, 0);
-                                d_osp &= ~UINT32_C(0xf000);
-                                continue;
-                            }
-                        }
-                        else
-                        {
-                        const uint32_t op_idx = op_packed & 15u;
-                        const uint32_t rv_op_sz = wf_binop_op64[op_idx | (rv_lo & 0x30u)];
-                        const bool is_cmp = (rv_op_sz & BUSTER_WF_BCMP) != 0u;
-                        const uint32_t l_info = wf_operand_class[lv_ty & 127u];
-                        const uint32_t r_info = wf_operand_class[rv_ty & 127u];
-                        const uint32_t l_eff = l_info & 7u;
-                        const uint32_t r_eff = r_info & 7u;
-                        const uint32_t pmask = is_cmp ? 0u : UINT32_MAX;
-                        const uint32_t bad_l = ((l_info | pmask) & lv_lo) & BUSTER_WF_BIN_CHECK;
-                        const uint32_t bad_r = ((r_info | pmask) & rv_lo) & BUSTER_WF_BIN_CHECK;
-                        // An immediate int has a narrow right type. It accounts for the only allowed width mismatch.
-                        const uint32_t r_imm32 = (uint32_t)((rv_lo & ((BUSTER_WF_TY_MASK << 8) | BUSTER_WF_VAL_IMM)) ==
-                                                             ((2u << 8) | BUSTER_WF_VAL_IMM));
-                        const uint32_t sz_bad = ((l_eff ^ r_eff) & 1u) & (r_imm32 ^ 1u);
-                        if (BUSTER_LIKELY(((rv_op_sz & 0x100u) | bad_l | bad_r | sz_bad) == 0u &&
-                                             (rv_lo & 0x210u) != 0x10u &&
-                                             ((lv_lo & rv_lo) & BUSTER_WF_VAL_IMM) == 0u &&
-                                             (rv_lo & 0x6fu) != (uint32_t)target_reg))
-                        {
-                            const bool cmp_reg_lv = is_cmp && ((lv_lo & 0x30u) == 0u);
-                            const uint8_t op_dst = cmp_reg_lv ? (uint8_t)(lv_lo & 15u) : target_reg;
-                            const uint32_t l_tcls = (l_info >> 3) & 7u;
-                            wf_store_mop32(eng, mc, wf_load_mop_lut[(((lv_lo >> 4) & 3u) << 3) | l_tcls] | ((uint32_t)target_reg << 8) | ((lv_lo & 15u) << 12), (uint32_t)(lv >> 32));
-                            mc += (uint32_t)(!cmp_reg_lv && ((lv_lo & 0x3fu) != (uint32_t)target_reg));
-                            const uint8_t cc = wf_cc_lut[((l_eff | r_eff) >> 2) & 1u][(op_idx - 3u) & 7u];
-                            const uint32_t sz_bit = (l_eff & 1u) << 6;
-                            const uint32_t is_uns_shr = (op_idx == 10u && (l_eff & 4u) != 0u) ? 1u : 0u;
-                            wf_store_mop32(eng, mc++, ((rv_op_sz & 0xffu) - is_uns_shr) | sz_bit | ((uint32_t)op_dst << 8) | ((rv_lo & 15u) << 12), (uint32_t)(rv >> 32));
-                            wf_mop_put(eng, mc, wf_mop_pack(WF_MOP_SETCC, 2u, target_reg, 0u, cc, 0u, 0));
-                            mc += (uint32_t)is_cmp;
-                            const uint32_t res_ty = is_cmp ? 2u : ((op_idx == 9u || op_idx == 10u) ? l_eff : (l_eff | r_eff));
-                            vtop = (uint64_t)target_reg | ((uint64_t)res_ty << 8);
-                            d_osp = (d_osp & ~UINT32_C(0xf000)) | (is_cmp ? ((uint32_t)cc << 12) : 0u);
-                            continue;
-                        }
-                        }
-                        eng->expr_io[0] = lv;
-                        eng->expr_io[1] = (uint64_t)tok | ((uint64_t)target_reg << 8);
-                        eng->expr_io[2] = rv;
-                        eng->mop_count = mc;
-                        vtop = wf_expr_binop_io_cold(eng);
-                        mc = eng->mop_count;
-                        d_osp = (d_osp & ~UINT32_C(0xf000)) | ((uint32_t)eng->expr_io[3] << 12);
+                        vtop = wf_expr_binary(eng, eng->expr_vstk[sb + vsp], vtop, op_packed, push_op | otop, vsp, &d_osp, &mc);
 #endif
                     }
                     else if (BUSTER_LIKELY((op_packed & 0x100u) != 0u))

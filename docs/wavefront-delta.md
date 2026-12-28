@@ -866,3 +866,36 @@ on the pin. SQLite cost 106.620 M against 105.560 M. Even in the better
 version, it costs a vector classification and several dependent bit
 operations to discover a single chain. The alternative is to prove
 several starts in the same vector.
+
+In `arc3` each byte lane is one potential expression start. First
+recognize selector-name pairs. Double their reach twice by looking up
+the length again at the end of the current run with VPERMB. This proves
+up to four fields per run. Compose an optional group, optional unary,
+atom, fields, checked close and another run of fields. Carry the proof
+as two flags and two three-bit lengths in a byte freed by preprocessing.
+Produce 44 usable starts per 64 lanes to allow the full 21-token window.
+Limit every read of the proof to the current function. Type, scope and
+operator semantics remain live. This scratch byte conflicts with the
+storage overlap in `shuttle2`.
+
+In `arc4` use the zero-prefix case to join two operands, each with
+up to four fields. Accept one ordinary binary operator. Check the
+terminal, slice, comma context, bases, stack space and emission capacity
+before committing. Of 16,384 path, 16,384 pair and 8,192 generated tree
+tests, 1,376, 8,597 and 2,744 respectively were diagnosed. Both
+diagnostics and objects matched, including all 1,593 project TUs.
+
+| Traced user instructions (M) | SQLite | RAD Debugger |
+| --- | ---: | ---: |
+| Pin | 105.560 | 502.484 |
+| Paths in parallel (`arc3`) | 106.787 | 502.156 |
+| With joins (`arc4`) | 105.328 | 500.931 |
+| Inline wrapper throughout (`arc6`) | 105.430 | 501.092 |
+
+In SQLite the general evaluator fell from 19.362 M to 13.037 M, but
+joins took 4.148 M, paths 0.500 M, dispatch 0.511 M and function entry
+grew by 0.936 M. In RAD the evaluator fell from 54.511 M to 35.724 M,
+with 7.804 M in paths, 5.855 M in joins, 1.387 M in dispatch and
+2.19 M more at entry. The gain is too small to justify another
+representation of expression syntax while the rest of the walker and
+micro-op emission still run.
