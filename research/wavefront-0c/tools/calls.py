@@ -1,4 +1,4 @@
-import sys,re; S='/tmp/claude-0/s/744440734721/scratchpad'; sys.path.insert(0,S+'/tools'); import spmu,bisect,collections
+import os,sys,re; S=os.environ['WF_SCRATCH']; sys.path.insert(0,S+'/tools'); import spmu,bisect,collections
 b,o,pat=sys.argv[1:4]; A,N=spmu.syms(b); f,t=spmu.load(b,o); st=dict(zip(N,A)); cnt=collections.Counter(); addr={a:n for n,a in st.items()}
 for l in open(o):
     p=l.split(); a=int(p[0],16)

@@ -3,7 +3,7 @@
 #                    spmu.py sum BIN OUT [top]                             -> totals and by function
 #                    spmu.py diff BIN0 OUT0 BIN1 OUT1 [top]                -> by function, second minus first
 import sys,os,subprocess,bisect,collections
-S='/tmp/claude-0/s/744440734721/scratchpad'
+S=os.environ['WF_SCRATCH']
 def args(c):
     A=os.environ.get('SPMU_ARGS',S+'/args')
     r=lambda e:open(f'{A}/{c}.{e}','rb').read()

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # pm.sh BIN TAG CORPUS...: software PMU over a corpus in one batch; the profile goes to out/TAG.CORPUS. musl runs with short names, for Pin's argument limit.
-S=/tmp/claude-0/s/744440734721/scratchpad
+S=${WF_SCRATCH:?the work directory}
 B=$1; T=$2; shift 2
 one() {
   local c=$1

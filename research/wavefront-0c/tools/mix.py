@@ -1,5 +1,5 @@
 import sys,os,subprocess
-S='/tmp/claude-0/s/744440734721/scratchpad'; sys.path.insert(0,S+'/tools'); import spmu
+S=os.environ['WF_SCRATCH']; sys.path.insert(0,S+'/tools'); import spmu
 b=sys.argv[1]; R={}
 for c in sys.argv[2:]:
     fl,un,cwd=spmu.args(c); d='/dev/shm/mix.'+c; os.makedirs(d,exist_ok=True); o=f'{S}/out/mix.{c}'

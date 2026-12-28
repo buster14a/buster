@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # roles.py BIN0 OUT0 BIN1 OUT1: instructions and modelled cycles by role, and the difference
-import sys,re,collections,importlib.util
-S='/tmp/claude-0/s/744440734721/scratchpad'
+import os,sys,re,collections,importlib.util
+S=os.environ['WF_SCRATCH']
 sp=importlib.util.spec_from_file_location('spmu',S+'/tools/spmu.py'); m=importlib.util.module_from_spec(sp); sp.loader.exec_module(m)
 f,t=m.load(sys.argv[1],sys.argv[2]); g,u=m.load(sys.argv[3],sys.argv[4])
 def role(n):

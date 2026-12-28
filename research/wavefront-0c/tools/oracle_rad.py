@@ -1,5 +1,5 @@
 import sys,os,re,subprocess
-S='/tmp/claude-0/s/744440734721/scratchpad'; clang=sys.argv[1]; c=sys.argv[2]; A=S+'/args'
+S=os.environ['WF_SCRATCH']; clang=sys.argv[1]; c=sys.argv[2]; A=S+'/args'
 r=lambda e:[x.decode() for x in open(f'{A}/{c}.{e}','rb').read().split(b'\0')[:-1]]; fl,un=r('flags'),r('units'); cwd=open(f'{A}/{c}.cwd').read()
 src=open(S+'/tools/oracle_headers.py').read(); ns={}; i=src.index('T=re.compile'); j=src.index('def one(u)'); k=src.index('def isfn'); l=src.index('with ThreadPoolExecutor')
 exec('import re\n'+src[i:j]+src[k:l],ns); T,isfn,defs=ns['T'],ns['isfn'],ns['defs']; W=re.compile(r'[A-Za-z_]\w*')

@@ -13,5 +13,5 @@ for l in open(o):
     if lo<=a<hi: R.append((n*c,n,c,a,int(bm))); tot+=n*c; calls+=c if a==lo else 0
 print(f,'ins',tot/1e6,'M; first block runs',calls)
 R.sort(reverse=True)
-L='/root/.cache/buster/toolchain/4444af0bee44de2d/llvm-23.1.4/bin/llvm-objdump'
+L='llvm-objdump'
 for t,n,c,a,bm in R[:top]: print('%8.3fM  ins %3d x %8d misp %6d  at +0x%x'%(t/1e6,n,c,bm,a-lo),hex(a))

@@ -1,5 +1,5 @@
 import os,sys,shutil,subprocess
-S='/tmp/claude-0/s/744440734721/scratchpad'; c=sys.argv[1]; B=S+'/bundle'; O=f'{S}/orc/{c}'
+S=os.environ['WF_SCRATCH']; c=sys.argv[1]; B=S+'/bundle'; O=f'{S}/orc/{c}'
 r=lambda e:open(f'{S}/args_o/{c}.{e}','rb').read().split(b'\0')[:-1]
 cmd=[S+'/base/buster-cc']+[x.decode() for x in r('flags')+r('units')]+['-o','/dev/shm/bis.o']; cwd=f'{O}/rad/build'
 ok=lambda: subprocess.run(cmd,cwd=cwd,capture_output=True).returncode==0

@@ -1,56 +1,176 @@
-# Wavefront 0C redesign: working notes (blind entry)
+# Headers on demand: a Wavefront 0C redesign (blind entry for #4961)
 
-Isolated research branch for [#4961](https://github.com/buster14a/buster/issues/4961). No issue claim, no pull request.
-Pinned base: `main` at `1c4e6c05de1031a2c9f0b822fff075fa416a6d90`. Work in progress; nothing here is a result yet.
+Research branch for [#4961](https://github.com/buster14a/buster/issues/4961), measured against `main` at `1c4e6c05de1031a2c9f0b822fff075fa416a6d90`.
+No issue was claimed, no pull request opened, and no other participant's branch read.
 
-Prior evidence read before designing: the published records in `buster-performance` up to 28 December 2026, among them
-`wavefront-4961-strict-10x-2026-12-26` and `wavefront-arch-10x-search-2026-12-26`. No other participant's branch was read.
+## Result
 
-## Tools
+A working prototype, on by default for batches in `buster-cc`. It does not reach 2x. It is **1.44x** faster on musl and **1.18x** on Lua, level
+on c-testsuite, and changes nothing for a single file.
 
-- `tools/mkargs.py` writes each corpus's argument list as `src/buster/tools/dev/corpora.h` of the pinned revision defines it.
-- `tools/xcold.c` times fresh processes (batch: one process a corpus; each: one process a unit), interleaved ABBA.
-- `tools/pmu/` is a software PMU for hosts without counters, a Pin tool: exact instructions, branches, loads and stores by block, and
-  modelled mispredicts (TAGE), L1I, L1D and L2 misses. `tools/spmu.py` runs it and compares two builds by function. On `sqlite3.c` it
-  reads 105.44 M instructions and 572 K mispredicts where the 9700X's counters read 105.13 M and 649 K.
-- `tools/classify.py` groups functions by role. `tools/oracle_bodies.py` makes the source tree of the first bound below.
+Cold processes, one thread, one process a corpus, pinned to one CPU, interleaved with pinned `main`. The ratio is the median of paired runs with
+its 95% interval. Instructions are exact counts under Pin.
 
-## Bounds measured so far
+| corpus | files | `main` | prototype | time ratio | speedup | instructions, `main` to prototype | ratio |
+|---|---:|---:|---:|---|---:|---:|---:|
+| musl | 1,336 | 63.58 ms | 44.27 ms | 0.696 [0.693, 0.697] | **1.44x** | 284.9 M to 174.2 M | 0.611 |
+| Lua | 33 | 14.63 ms | 12.44 ms | 0.851 [0.849, 0.853] | **1.18x** | 86.9 M to 69.8 M | 0.804 |
+| c-testsuite | 220 | 6.27 ms | 6.24 ms | 0.994 [0.991, 1.000] | 1.01x | 22.16 M to 21.68 M | 0.978 |
+| `sqlite3.c` | 1 | 21.50 ms | 21.30 ms | 0.993 [0.992, 0.997] | no change | 105.44 M to 105.50 M | 1.001 |
+| `raddbg_main.c` | 1 | 84.94 ms | 84.60 ms | 0.993 [0.990, 1.001] | no change | 514.2 M to 514.4 M | 1.000 |
+| `radbin_main.c` | 1 | 24.17 ms | 24.12 ms | 0.998 [0.994, 1.001] | no change | 129.3 M to 129.4 M | 1.001 |
+| `lnk.c` | 1 | 30.99 ms | 30.93 ms | 0.998 [0.994, 1.003] | no change | 161.4 M to 161.6 M | 1.001 |
+| `shell.c` | 1 | 6.20 ms | 6.15 ms | 0.994 [0.989, 0.995] | no change | 39.03 M to 39.07 M | 1.001 |
 
-- **Function bodies that nothing uses.** `radbin_main.c` defines 6,867 functions and uses 606; 39% of its tokens are bodies that are read,
-  named, expanded, stored and dropped (`lnk.c` 32%, `raddbg_main.c` 10%). Yet the oracle that blanks exactly those bodies in the text saves
-  5.5% of `radbin_main.c`'s instructions, 4.4% of `lnk.c`'s and 2.1% of `raddbg_main.c`'s: such a token costs 22 instructions, not
-  the average 130. Skipping them in the source is worth having and is no leap.
-- **No uniform overhead.** By instruction class, pushes and pops are 5-7% of all instructions, stack loads 5-6%, stack stores 3-4%,
-  register moves about 10% and loads of engine pointers 1.0-1.7%. Nothing there is one thing to remove.
-- **Headers that a unit doesn't use are the largest class.** Counting what a unit's own text names, transitively:
+**These times are not from the 9700X.** They come from a cloud VM: 4 cores of a Sapphire Rapids Xeon with AVX-512 and no hardware counters. The design
+is not active for a single file, so the 0.2 to 0.7% there is what a new layout of the program moves, not a gain. The reuse is within one
+invocation, as `main`'s own batch mode has it: nothing is read from or written to a cache.
 
-  | corpus | header items needed | header macros needed |
-  |---|---:|---:|
-  | c-testsuite (220 units) | 143 of 12,873 | 8 of 18,109 |
-  | Lua (33) | 2,807 of 18,893 | 2,649 of 37,562 |
-  | musl (1,336) | 11,078 of 294,066 | 8,740 of 933,411 |
+**Recommendation:** take the design for batches, and let it replace the preamble pool. Qualify it on the 9700X first. Do not expect 2x from any
+one idea on the single files; the arithmetic below says why.
 
-  `tools/oracle_env.py` leaves each unit's own text alone and reduces its headers to what that text names. The objects disassemble the
-  same (c-testsuite 220 of 220, Lua 29 of 33, musl 1,275 of 1,336; the others are left out of the numbers). It is the ceiling for any
-  design that avoids work on unused declarations and macros:
+## Where the time goes, and the ceiling
 
-  | corpus | batch: instructions | batch: time | one process a unit: time |
-  |---|---:|---:|---:|
-  | c-testsuite | 22.16 -> 13.20 M | 1.35-1.75x | 1.73x |
-  | Lua, 29 units | 64.04 -> 36.24 M | 1.90x | 2.15x |
-  | musl, 1,275 units | 264.7 -> 140.3 M | 2.0x | 2.2x |
-  | sqlite3.c | 105.44 -> 95.17 M | about 1.15x | the same |
-  | radbin | 129.26 -> 98.29 M | not timed | the same |
-  | lnk | 161.44 -> 129.88 M | not timed | the same |
+Costs per lowered token on pinned `main`. Instructions are exact. Mispredicts come from a modelled TAGE predictor (573 K on `sqlite3.c`, where the
+9700X reads 649 K). Cycles use the records' price: 0.17 an instruction, 26 a mispredict, 8 an L1I miss.
 
-## The design being built
+| stage | `sqlite3.c`: instructions, mispredicts, cycles | `raddbg_main.c` | musl |
+|---|---|---|---|
+| lowering the bodies and declarations | 86.6, 0.542, 33.4 | 77.3, 0.168, 21.9 | 55.5, 0.167, 21.1 |
+| macro expansion | 14.9, 0.083, 5.7 | 17.8, 0.040, 4.7 | 5.2, 0.026, 2.7 |
+| directives | 11.9, 0.075, 4.7 | 5.8, 0.026, 2.0 | 15.4, 0.031, 5.0 |
+| interning | 15.6, 0.046, 4.3 | 16.0, 0.035, 3.9 | 7.5, 0.015, 2.3 |
+| lexing | 13.4, 0.064, 4.1 | 10.5, 0.017, 2.3 | 5.2, 0.008, 1.5 |
+| encoding, ELF, structure | 10.3, 0.021, 2.3 | 7.4, 0.008, 1.6 | 5.2, 0.007, 2.0 |
+| header replay, preamble pool, recording | 0.2, 0.001, 0.1 | 0.2, 0.000, 0.1 | 21.8, 0.042, 6.7 |
+| resets, copies | 0.5, 0.002, 0.3 | 0.5, 0.001, 0.2 | 8.9, 0.024, 3.1 |
+| **all** | **153.5, 0.833, 55.0** | **135.5, 0.297, 36.6** | **124.8, 0.320, 44.5** |
 
-A header is read once with all its diagnostics, as now. After that its declarations and macros stay in the process as entities, and a later
-unit only switches the header on. Before a unit's own tokens are lowered, a vector scan finds the header declarations that they name; those,
-and what those name in turn, are inserted in their original order in front of the unit's text. The rest is never copied, structured, typed or
-bound. The token stream that is lowered equals today's minus declarations that nothing names, so objects stay byte for byte the same, and
-the first full reading keeps every diagnostic that `main` gives.
+**A single file has no class of work worth 2x.** On `sqlite3.c`, 2x means removing 27.5 of 55.0 cycles a token. Every mispredict in the compiler
+together is 21.7 (1.65x if free). Everything before lowering together is 18.9 (1.52x if free). Header declarations and macros that the file never
+uses are 9.5% (1.10x if free). `raddbg_main.c` is flatter still: after `wf_eval_expr` (10%) and the lexer's core (6%), no function has more than 3.3%.
 
-Rejected: one shared environment of lowered bindings for all units with a visibility test on each lookup. It is cheaper still, but a later
-header can complete a struct or merge a redeclaration, and that would leak between units.
+**In a batch the largest class is headers that a file doesn't use.** Counting what each file's own text names, transitively:
+
+| corpus | header items needed, of those seen | header macros needed |
+|---|---:|---:|
+| c-testsuite | 143 of 12,873 | 8 of 18,109 |
+| Lua | 2,807 of 18,893 | 2,649 of 37,562 |
+| musl | 11,078 of 294,066 | 8,740 of 933,411 |
+
+**The ceiling of the idea** is an oracle that leaves each file's text alone and cuts its headers down to what that text names. It is not a legal
+design, since it skips reading the headers at all. In a few files the reduced headers changed the code; those are left out:
+
+| corpus, same files in each column | `main` | prototype | oracle | share of the possible taken |
+|---|---:|---:|---:|---:|
+| musl, 1,275 files | 264.7 M | 162.2 M | 140.3 M | 82% |
+| Lua, 29 files | 64.0 M | 50.0 M | 36.2 M | 51% |
+| c-testsuite | 22.2 M | 21.7 M | 13.2 M | 5% |
+
+The rest is mostly the first full reading of each header. The rules require it, because `main` diagnoses headers in full. With 33 or 220 files it
+weighs a lot; with 1,336 it is spread thin. So this idea is bounded at 1.9x (musl), 1.8x (Lua) and 1.7x (c-testsuite) in instructions, and in
+practice by how often a header comes back.
+
+## The design
+
+`main` handles a header in a batch by replaying it: it copies the header's tokens and macros into each file that includes it, then structures, types
+and binds all of it again, or restores a snapshot of that state (the preamble pool). Both cost in proportion to the header, not to its use.
+
+The prototype turns that around. A header is read in full once, with every check that `main` makes. After that its declarations and macros stay in the
+process as entities, and a later `#include` only switches them on.
+
+1. **Declarations wait.** A header's tokens are split into *items*, one declaration each, and indexed by the names that they declare. Before a tile is
+   lowered, a vector scan collects the names in it that some active item declares, follows what those items mention in turn, and inserts these
+   items where the header had them. The lowering sees `main`'s token stream without the declarations that nothing names. On musl it lowers 0.75 M
+   tokens in place of 2.28 M, on Lua 0.30 M in place of 0.56 M.
+2. **Macros wait.** An `#include` sets bits that say which names are macros, a few words at a time. Every test of a name is exact. The definition
+   itself is filled in at the first use, through one accessor.
+3. **An `#include` runs as a small program**, not as text: test the words of names that the header's conditions read, set its macros' words, mark its
+   items active, skip a nested header whose guard is defined. musl's `alltypes.h`, which hands out types by request, is one mask operation.
+4. **A whole `#include` is kept by state.** The preprocessor's state after a file's own `#include` depends only on the state before it. States are
+   numbered by a hash over the file's own macro lines and headers. The second walk from one state is kept as one merged effect.
+
+It is safe for the same reason in each case: what can't be proved harmless doesn't wait. A stretch of header with a `#pragma`, an attribute that acts
+without a mention, or a declaration whose types aren't all known is replayed in full, as before. That is exactly what `main` diagnoses in a declaration that
+nothing uses. A file that fails is compiled again the ordinary way, so its messages are `main`'s.
+
+The code is `src/buster/compiler/demand.c` (2,141 lines) and the walk in `src/buster/compiler/pp.c`. The guide is
+`docs/commands/wavefront-throughput.md`, "Headers on demand".
+
+**What each step gave**, musl in millions of instructions: replay alone (`main --no-preamble-pool`) 402.2; with the preamble pool (`main`) 284.9;
+declarations and macros on demand with the walk 188.7; kept includes 180.2; cheaper indexing 178.8; equal definitions shared 174.2. The prototype doesn't
+use the pool. It also needs less memory (17.7 MiB in place of 31.6 on musl), but takes 1,185 page faults in place of 476.
+
+## Checks
+
+| check | result |
+|---|---|
+| Objects of all eight corpora, byte for byte | 1,593 of 1,594 equal |
+| Random orders and random subsets of the three batches (120 batches, 36,502 objects) | equal but for `iconv.o`, 25 times |
+| Generated headers and files, compared with `main` in objects, messages and exit codes (over 6,000 batches) | no difference; about a tenth of them have errors |
+| The same with very small tables, so that every limit is hit, and with all identifiers dropped every 23 files (1,400 batches) | no difference |
+| `wf_gates`, all fifteen default gates, ASan, UBSan and LSan included | all pass |
+| `wf_gates --only msan,equiv,tsan` | running |
+| `wf_gates --arch v3`: build, self, ctest, lua, musl | pass, before the last change |
+| The rules for returns, inventory and the vector layer; the module table | pass; the table has the same 3 findings as `main` here |
+
+**The one different object** is musl's `iconv.o`. The file spans two tiles, and its second tile is the first to name some header functions. Their
+symbols are created later, so the string table lists them in another order. Code, data, symbols and relocations are the same.
+
+**One difference in errors:** in a batch of 256 files or more, `main` sorts the files by their includes, so the first error reported can be a later file's. The prototype
+keeps the given order.
+
+The fuzzer found one real bug during the work, a waiting macro that did not replace a different definition from the file's own text. It is fixed, and the
+generator now covers that case.
+
+## What it does not do
+
+- **One process a file gains nothing.** Every header is then read for the first time. This is how most build systems call a compiler, and it is far
+  slower to begin with: musl takes 870 ms that way and 50 ms as one batch on `main`. Compiling a project in one invocation is the one lever here
+  worth more than 2x, and `main` has it already.
+- **Small batches gain little.** On random musl files: 8 files, 1.01 in instructions; 32 files, 0.89; 128 files, 0.71; 400 files, 0.62.
+- It is off with depfiles (`-MD`), with a manifest and in `buster-wf` and `buster-opt`. Those still use the preamble pool.
+
+## Rejected alternatives
+
+| idea | why not |
+|---|---|
+| Skip function bodies that nothing calls | 39% of `radbin_main.c`'s tokens are such bodies, but they cost 22 instructions each, not 130. Blanking them in the source saves 5.5%, 4.4% on `lnk.c`, 2.1% on `raddbg_main.c` |
+| Leave header declarations of a single file unlowered at first sight | Lowering them is 4.6% of `radbin_main.c`, 3.8% of `lnk.c`, 2.3% of `shell.c`, 1.1% of `sqlite3.c`. The rest of a header's cost is reading it, which diagnostics require |
+| The same for the file's own declarations | All work at file scope, needed or not, is 7 to 11% of the single files |
+| One shared environment of lowered bindings for all files | Cheaper still, but a later header can complete a struct or merge a redeclaration, and that would leak between files |
+| Record the exact trace of each `#include` | musl's 2,749 includes gave 694 different traces. It was built, measured and replaced by the walk |
+| A trie over `#include` prefixes | 1,478 of musl's 3,181 steps are new, and all 358 of Lua's |
+| Reuse the lowering of repeated statements | Already refuted: 27 to 36% of `sqlite3.c`'s body tokens repeat, worth 1 to 3% (`wavefront-4961-unit-template-census-2026-12-21`) |
+| Process several files a phase at a time, for the instruction cache | An instruction of musl takes 5 to 17% longer than one of `sqlite3.c` on this host, file I/O taken out, which bounds it here. Worth another look on Zen 5, where instruction cache misses are four to six times as frequent as modelled here |
+| Fewer or smaller memory pages | On c-testsuite, a bare process that touches the same memory needs 1.2 to 1.4 of its 6 ms. 4 KiB pages in place of 2 MiB ones: no change |
+| Remove one overhead that all code shares | There is none. Pushes and pops are 5 to 7% of instructions, stack loads 5 to 6%, register moves about 10%, loads of engine pointers 1 to 2% |
+
+## Recommendation
+
+1. **Qualify this branch on the 9700X** with `wf_bench --sweep`. Compare musl and Lua in batches, and check that the single files stay within the 1% gate.
+2. **If it holds, finish it as a replacement of the preamble pool.** That pool is 31 functions and 3,218 lines, so the change would end with less code than
+   it starts. What is missing for that: note each entered header for `-MD`, turn the mode on in `buster-wf` and `buster-opt`, and port the fuzzer to C as a
+   `wf_gates` fixture.
+3. **Look for the next gain in the instruction cache, not in tokens.** After this change lowering is 54% of musl. The architecture search of 26 December measured 3.8 M
+   instruction cache misses on `sqlite3.c` and 15.9 M on musl on the 9700X. That is where a design for single files has to start.
+
+## Reproduce
+
+In a checkout of this branch, on any host with AVX-512 and network access (about 100 seconds; `PIN_KIT` adds the instruction counts):
+
+```sh
+CL=/path/to/clang-23.1.4/bin/clang PIN_KIT=/path/to/pin research/wavefront-0c/tools/reproduce.sh /tmp/wf0c 30 1
+```
+
+It builds pinned `main` and the head with the production flags, fetches the pinned inputs, compares all objects and times both cold. Tools, all in
+`research/wavefront-0c/tools`:
+
+- `xcold.c`: the cold timer. `objcmp.py`: objects against `main`. `shufcmp.py`: random orders and subsets. `fuzz_headers.py`: the generator of headers.
+- `pmu`: the software counters, a Pin tool. `spmu.py`, `pm.sh`: run it and compare two builds by function. `stages.py`: the table by stage.
+- `oracle_env.py`, `oracle_bodies.py`: the source trees behind the bounds.
+
+`research/wavefront-0c/results` has the raw samples and counts of the tables above.
+
+Records read before designing, all in `buster-performance`: those of #4961 up to 26 December 2026, among them `wavefront-4961-strict-10x-2026-12-26` (its best
+complete design gave 1.044x) and `wavefront-arch-10x-search-2026-12-26`.

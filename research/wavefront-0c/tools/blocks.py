@@ -1,5 +1,5 @@
 import sys,re,os
-S='/tmp/claude-0/s/744440734721/scratchpad'
+S=os.environ['WF_SCRATCH']
 c=sys.argv[1]
 r=lambda p:open(p,'rb').read().split(b'\0')[:-1]
 U=[x.decode() for x in r(f'{S}/args/{c}.units')]

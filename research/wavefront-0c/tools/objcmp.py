@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # objcmp.py BIN CORPUS...: compiles each corpus as one batch with the pinned base and with BIN, and compares the objects byte for byte.
 import sys,os,subprocess,shutil,filecmp
-S='/tmp/claude-0/s/744440734721/scratchpad'
+S=os.environ['WF_SCRATCH']
 args=os.environ.get('SPMU_ARGS',S+'/args')
 base=S+'/base/buster-cc'
 def rd(p): 
