@@ -232,6 +232,7 @@ Part of [the wavefront guide](wavefront.md).
   literal's size, and a vector the bits of a literal of another vector type. An array literal of another type is the address of its
   first element, as `int* p[2] = { (int[2]){ 1, 2 } }` needs. For a whole object it is an error, as is another structure's.
   A complex object converts the value of any arithmetic literal, which the constant evaluator reads.
+  `__extension__` may stand before a literal. An empty list makes an array of no elements, and an earlier declaration's size comes first.
 - `init_walk.c` ([#6113](https://github.com/buster14a/buster/issues/6113),
   [#6114](https://github.com/buster14a/buster/issues/6114), [#6115](https://github.com/buster14a/buster/issues/6115),
   [#6120](https://github.com/buster14a/buster/issues/6120), [#6205](https://github.com/buster14a/buster/issues/6205)):

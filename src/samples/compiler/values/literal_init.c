@@ -80,6 +80,20 @@ int* li_address_list[] = (int*[]){ &li_behind_open, li_rows[1], (int[]){ 4, 5 } 
 Pointers li_pointers = { (int[2]){ 1, 2 }, (int[1]){ 3 }, (A[2]){ { 5, 6 } }, (A[1]){ { 7, 8 } }, 9 };
 size_t li_sizes[] = (size_t[]){ sizeof(li_open), sizeof(li_typedef), sizeof(li_long_text) };
 
+// GNU C's __extension__ before a literal and inside its parentheses, arrays without an element, and sizes from an earlier declaration.
+int li_extension[] = __extension__ (int[]){ 1, 2 };
+int li_extension_sized[3] = (__extension__ ((int[3]){ 3, 4 }));
+A li_extension_record = __extension__ (A){ 5, 6 };
+I4 li_extension_bits = __extension__ (F4){ 1 };
+Pointers li_extension_members = { __extension__ (int[2]){ 1, 2 }, 0, (__extension__ (A[2]){ { 3, 4 } }), 0, 7 };
+int li_none[] = (int[]){};
+int li_behind_none = 15;
+A li_no_records[] = (A[]){};
+A li_zero_record = (A){};
+extern int li_known_size[3];
+int li_known_size[] = (int[]){ 1, 2, 3 };
+int li_behind_known_size = 16;
+
 Z li_complex = (Z){ 1, 2 };
 Z li_from_int = (int){ 1 };
 Z li_from_cut = (int){ 1.5 };
@@ -131,6 +145,14 @@ void li_locals(void)
     static Open open = (Open){ 6, 7 };
     static char texts[][3] = (char[][3]){ "ab", "c" };
     static I4 bits = (F4){ 1, 2 };
+    static int extension[] = __extension__ (int[]){ 8, 9 };
+    static A record = __extension__ (A){ 3 };
+    static int none[] = (int[]){};
+    static int behind_none = 81;
+    DUMP(extension);
+    DUMP(record);
+    DUMP(none);
+    DUMP(behind_none);
     DUMP(counted);
     DUMP(longer);
     DUMP(behind);
@@ -200,6 +222,17 @@ void li_run(void)
     DUMP(li_from_const);
     DUMP(li_ranges);
     DUMP(li_sizes);
+    DUMP(li_extension);
+    DUMP(li_extension_sized);
+    DUMP(li_extension_record);
+    DUMP(li_extension_bits);
+    printf("%d %d %d\n", li_extension_members.p[0][1], li_extension_members.q[0][0].b, li_extension_members.k);
+    DUMP(li_none);
+    DUMP(li_behind_none);
+    DUMP(li_no_records);
+    DUMP(li_zero_record);
+    DUMP(li_known_size);
+    DUMP(li_behind_known_size);
     DUMP(li_complex);
     DUMP(li_from_int);
     DUMP(li_from_cut);
