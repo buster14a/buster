@@ -37,6 +37,7 @@
 // Layout: processes and files; programs (diff_compile, diff_link, diff_answers); the search (DiffTarget, diff_probe,
 // diff_bisect); one case (diff_judge); many (diff_run_cases, diff_report); the faulty compiler and the self-test; main.
 #define _GNU_SOURCE
+#include <ctype.h>
 #include <dirent.h>
 #include <elf.h>
 #include <errno.h>
@@ -532,10 +533,12 @@ static void diff_last_line(const char* log, char* out, size_t cap)
     while (file != NULL && fgets(line, sizeof(line), file) != NULL)
     {
         line[strcspn(line, "\n")] = '\0';
+        // `fatal error: ... (FILE): MESSAGE`, or `FILE:LINE: error: MESSAGE` where the compiler knows the line (#6560).
         const char* const message = strstr(line, "): ");
+        const char* const located = strstr(line, ": error: ");
         if (line[0] != '\0')
         {
-            snprintf(out, cap, "%.150s", message != NULL ? message + 3 : line);
+            snprintf(out, cap, "%.150s", located != NULL && located != line && isdigit((unsigned char)located[-1]) ? located + 9 : message != NULL ? message + 3 : line);
         }
     }
     if (file != NULL)
@@ -1191,6 +1194,11 @@ struct DiffCheck
 #define BUSTER_DIFF_ENDLESS "int main(void)\n{\n    volatile int x = 1;\n    while (x)\n    {\n    }\n    return 0;\n}\n"
 // B1 lowers no inline assembly, so `g` takes -O0's code.
 #define BUSTER_DIFF_REFUSED "int g(int x) { __asm__(\"mfence\"); return x; }\nint main(void) { return g(0); }\n"
+// A parameter more than the compiler takes (#5607), 65.
+#define BUSTER_DIFF_P8(n) "int a" n ", int b" n ", int c" n ", int d" n ", int e" n ", int f" n ", int g" n ", int h" n ", "
+#define BUSTER_DIFF_LOCATED \
+    "int g(" BUSTER_DIFF_P8("0") BUSTER_DIFF_P8("1") BUSTER_DIFF_P8("2") BUSTER_DIFF_P8("3") BUSTER_DIFF_P8("4") BUSTER_DIFF_P8("5") BUSTER_DIFF_P8("6") BUSTER_DIFF_P8("7") \
+    "int last) { return last; }\nint main(void) { return 0; }\n"
 #define BUSTER_DIFF_FUNC "#include \"init.h\"\nvoid f0(int x) { total = x * 3 + 0x5a5a0000; }\n"
 #define BUSTER_DIFF_KEPT "#include \"init.h\"\n__attribute__((noinline)) void f0(int x) { total = x * 3 + 0x5a5a0000; }\n"
 #define BUSTER_DIFF_LISTED(result) "unit.c\tO1\t" result "\t#1\nunit.c\tO2\t" result "\t#1\nunit.c\tO3\t" result "\t#1\n"
@@ -1224,6 +1232,8 @@ static const DiffCheck diff_checks[] = {
     { "a known failure of a program that the run doesn't have", NULL, NULL, 0u, BUSTER_DIFF_PLAIN, "gone.c\tO2\twrong: it prints\t#1\n", 1, "FAIL gone.c: O2 is not in this run, and " },
     { "a list with a line that names no issue", NULL, NULL, 0u, BUSTER_DIFF_PLAIN, "unit.c\tO2\twrong\n", 1, "no `CASE TAB COMPILER TAB RESULT TAB ISSUE`" },
     { "a function that takes -O0's code", NULL, NULL, 0u, BUSTER_DIFF_REFUSED, NULL, 1, "O2 is refused: --opt-strict: 'g' can't be optimized: inline assembly" },
+    { "a known refusal with its place in the file", NULL, NULL, 0u, BUSTER_DIFF_LOCATED,
+      BUSTER_DIFF_LISTED("refused: function parameter count exceeds"), 1, "3 known failures, 0 new, 0 listed that didn't happen" },
     { "a program that doesn't end", NULL, NULL, 0u, BUSTER_DIFF_ENDLESS, NULL, 1,
       "1 programs, 0 compared with clang's answers, 1 left out: no end in time" },
     { "a program that is slow without optimization, but not too slow", NULL, NULL, 0u, BUSTER_DIFF_WAITS(BUSTER_DIFF_CLANG_O0, "4"), NULL, 0, "O2: 1 right, 0 wrong, 0 refused" },
