@@ -86,6 +86,8 @@ struct RelinkMerged
     // Whether .eh_frame's section takes no more, so that the next contribution starts another one; and 1 plus the last
     // part with records, or 0 (relink_join_frames).
     bool ended;
+    // Position in RelinkState.merged_live for live indexed sections, or UINT32_MAX when retired or unindexed.
+    uint32_t live_pos;
     uint32_t frame_part;
     uint64_t rela_count;
     // A kept COMDAT group section (.group): its ImportGroup, whose members' merged sections it names.
@@ -119,8 +121,11 @@ struct RelinkState
     uint32_t merged_capacity;
     RelinkMergedBucket* merged_buckets;
     uint32_t merged_bucket_count;
+    uint32_t* merged_live;
     uint32_t merged_live_count;
+    uint32_t merged_live_capacity;
     uint32_t merged_bucket_used;
+    uint64_t merged_rebuild_scans;
     RelinkPart* parts;
     uint32_t part_count;
     uint32_t part_capacity;
@@ -202,57 +207,65 @@ static void relink_index_rebuild(RelinkState* state, uint32_t target_live)
         memset(grown_buckets, 0, sizeof(RelinkMergedBucket) * new_buckets);
         const uint32_t new_mask = new_buckets - 1;
         const RelinkMerged* const merged_list = state->merged;
-        const uint32_t merged_count = state->merged_count;
-        uint32_t reinserted = 0;
-        for (uint32_t i = 0; i < merged_count; i += 1)
+        const uint32_t* const live_list = state->merged_live;
+        const uint32_t live_count = state->merged_live_count;
+        for (uint32_t i = 0; i < live_count; i += 1)
         {
-            const RelinkMerged* const merged = &merged_list[i];
-            if (merged->group == 0 && merged->kind != RELINK_MERGED_ALONE && !merged->ended)
-            {
-                relink_index_insert(grown_buckets, new_mask, merged->key_hash, i);
-                reinserted += 1;
-            }
+            const uint32_t idx = live_list[i];
+            relink_index_insert(grown_buckets, new_mask, merged_list[idx].key_hash, idx);
         }
+        state->merged_rebuild_scans += live_count;
         state->merged_buckets = grown_buckets;
         state->merged_bucket_count = new_buckets;
-        state->merged_live_count = reinserted;
-        state->merged_bucket_used = reinserted;
+        state->merged_bucket_used = live_count;
     }
 }
 
-// Mark a merged section ended and retire its hash slot to UINT32_MAX so subsequent lookups skip it in O(1) and reuse
-// its slot without breaking linear probe chains for keys that overflowed past that bucket.
+// Mark a merged section ended, swap-remove it from merged_live, and retire its hash slot to UINT32_MAX so subsequent
+// lookups skip it in O(1), rebuilds scan only live entries, and inserts reuse its slot without breaking probe chains.
 static void relink_retire_merged(RelinkState* state, uint32_t merged_index)
 {
     RelinkMerged* const merged = &state->merged[merged_index];
     if (!merged->ended)
     {
         merged->ended = true;
-        if (merged->group == 0 && merged->kind != RELINK_MERGED_ALONE && state->merged_bucket_count != 0)
+        if (merged->group == 0 && merged->kind != RELINK_MERGED_ALONE)
         {
-            const uint32_t target = merged_index + 1;
-            const uint32_t bucket_mask = state->merged_bucket_count - 1;
-            const __m512i zero = _mm512_setzero_si512();
-            const __m512i target_vec = _mm512_set1_epi32((int)target);
-            RelinkMergedBucket* const buckets = state->merged_buckets;
-            uint32_t bucket_at = (uint32_t)merged->key_hash & bucket_mask;
-            for (uint32_t probe = 0; probe <= bucket_mask; probe += 1)
+            if (merged->live_pos < state->merged_live_count && state->merged_live[merged->live_pos] == merged_index)
             {
-                RelinkMergedBucket* const bucket = &buckets[bucket_at];
-                const __m512i indices = _mm512_loadu_si512((const __m512i*)bucket->indices);
-                const uint32_t hit = (uint32_t)_mm512_cmpeq_epi32_mask(indices, target_vec);
-                if (hit != 0)
+                const uint32_t pos = merged->live_pos;
+                const uint32_t last_pos = state->merged_live_count - 1;
+                const uint32_t last_index = state->merged_live[last_pos];
+                state->merged_live[pos] = last_index;
+                state->merged[last_index].live_pos = pos;
+                state->merged_live_count = last_pos;
+                merged->live_pos = UINT32_MAX;
+            }
+            if (state->merged_bucket_count != 0)
+            {
+                const uint32_t target = merged_index + 1;
+                const uint32_t bucket_mask = state->merged_bucket_count - 1;
+                const __m512i zero = _mm512_setzero_si512();
+                const __m512i target_vec = _mm512_set1_epi32((int)target);
+                RelinkMergedBucket* const buckets = state->merged_buckets;
+                uint32_t bucket_at = (uint32_t)merged->key_hash & bucket_mask;
+                for (uint32_t probe = 0; probe <= bucket_mask; probe += 1)
                 {
-                    const uint32_t slot = (uint32_t)__builtin_ctz(hit);
-                    bucket->indices[slot] = UINT32_MAX;
-                    state->merged_live_count -= 1;
-                    break;
+                    RelinkMergedBucket* const bucket = &buckets[bucket_at];
+                    const __m512i indices = _mm512_loadu_si512((const __m512i*)bucket->indices);
+                    const uint32_t hit = (uint32_t)_mm512_cmpeq_epi32_mask(indices, target_vec);
+                    if (hit != 0)
+                    {
+                        const uint32_t slot = (uint32_t)__builtin_ctz(hit);
+                        bucket->indices[slot] = UINT32_MAX;
+                        break;
+                    }
+                    if (_mm512_cmpeq_epi32_mask(indices, zero) != 0)
+                    {
+                        break;
+                    }
+                    bucket_at = (bucket_at + 1) & bucket_mask;
                 }
-                if (_mm512_cmpeq_epi32_mask(indices, zero) != 0)
-                {
-                    break;
-                }
-                bucket_at = (bucket_at + 1) & bucket_mask;
             }
         }
     }
@@ -341,6 +354,21 @@ static uint32_t relink_find_merged(RelinkState* state, String8 name, uint32_t ty
                     state->merged_capacity = capacity;
                 }
             }
+            if (!state->failed && indexed && state->merged_live_count == state->merged_live_capacity)
+            {
+                const uint32_t capacity = state->merged_live_capacity != 0 ? state->merged_live_capacity * 2 : 16;
+                uint32_t* const grown = BUSTER_ARENA_PUSH_ARRAY(state->arena, uint32_t, capacity);
+                state->failed = grown == 0;
+                if (!state->failed)
+                {
+                    if (state->merged_live_count != 0)
+                    {
+                        memcpy(grown, state->merged_live, sizeof(uint32_t) * state->merged_live_count);
+                    }
+                    state->merged_live = grown;
+                    state->merged_live_capacity = capacity;
+                }
+            }
             if (!state->failed && indexed)
             {
                 const bool need_rebuild = state->merged_bucket_count == 0 || free_bucket == UINT32_MAX ||
@@ -354,6 +382,7 @@ static uint32_t relink_find_merged(RelinkState* state, String8 name, uint32_t ty
             if (!state->failed)
             {
                 result = state->merged_count;
+                const uint32_t live_pos = indexed ? state->merged_live_count : UINT32_MAX;
                 state->merged[state->merged_count] = (RelinkMerged){
                     .name = name,
                     .type = type,
@@ -361,21 +390,22 @@ static uint32_t relink_find_merged(RelinkState* state, String8 name, uint32_t ty
                     .entsize = entsize,
                     .key_hash = key_hash,
                     .kind = kind,
+                    .live_pos = live_pos,
                 };
                 state->merged_count += 1;
                 if (indexed)
                 {
+                    state->merged_live[live_pos] = result;
+                    state->merged_live_count += 1;
                     if (free_bucket != UINT32_MAX)
                     {
                         state->merged_buckets[free_bucket].tags[free_slot] = tag;
                         state->merged_buckets[free_bucket].indices[free_slot] = result + 1;
-                        state->merged_live_count += 1;
                         state->merged_bucket_used += free_is_empty ? 1 : 0;
                     }
                     else
                     {
                         relink_index_insert(state->merged_buckets, state->merged_bucket_count - 1, key_hash, result);
-                        state->merged_live_count += 1;
                         state->merged_bucket_used += 1;
                     }
                 }
@@ -637,6 +667,7 @@ static void relink_place_all(RelinkState* state)
                         .entsize = 4,
                         .align = 4,
                         .size = (1 + group->count) * sizeof(uint32_t),
+                        .live_pos = UINT32_MAX,
                         .group = group,
                         .group_object = id,
                         .group_signature = header.sh_info,
@@ -881,6 +912,11 @@ static void relink_place_build_id(RelinkState* state, const ForeignRelinkBuildId
         for (uint32_t part = 0; part < state->part_count; part += 1)
         {
             state->parts[part].merged += state->parts[part].merged >= at ? 1 : 0;
+        }
+        for (uint32_t live = 0; live < state->merged_live_count; live += 1)
+        {
+            const uint32_t idx = state->merged_live[live];
+            state->merged_live[live] = idx == appended ? at : idx >= at ? idx + 1 : idx;
         }
         state->merged_buckets = 0;
         state->merged_bucket_count = 0;

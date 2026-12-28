@@ -1294,8 +1294,109 @@ static bool foreign_debug_test_relink_members_hold(String8 file, uint32_t expect
     return valid && grouped == expected_grouped && ungrouped == 1;
 }
 
+// Direct index invariant and O(live) rebuild check (#6599): retired ended sections and unindexed RELINK_MERGED_ALONE
+// sections stay out of merged_live, so repeated distinct-key retirements and rebuilds scan only live entries.
+static void foreign_debug_test_relink_index_live_rebuilds(ForeignTestTally* tally, Arena* arena)
+{
+    const uint64_t mark = arena->length;
+    RelinkState state = { .arena = arena, .build_id_merged = UINT32_MAX };
+    const String8 alone_name = { .pointer = (char*)".relink_alone", .length = 13 };
+    const String8 frames_name = { .pointer = (char*)".eh_frame", .length = 9 };
+    const uint32_t alone_count = 4096;
+    const uint32_t live_count = 16;
+    const uint32_t rounds = 16;
+    const uint32_t batch = 48;
+    uint32_t live_ids[16] = { 0 };
+    uint32_t batch_ids[48] = { 0 };
+    uint32_t retired_first = UINT32_MAX;
+
+    bool ok = true;
+    for (uint32_t i = 0; ok && i < alone_count; i += 1)
+    {
+        const uint32_t idx = relink_find_merged(&state, alone_name, SHT_PROGBITS, SHF_ALLOC, 0, RELINK_MERGED_ALONE);
+        ok = !state.failed && idx == i;
+    }
+    ok = ok && state.merged_live_count == 0;
+
+    for (uint32_t i = 0; ok && i < live_count; i += 1)
+    {
+        const uint32_t idx = relink_find_merged(&state, alone_name, SHT_PROGBITS, SHF_ALLOC, (uint64_t)i + 1, RELINK_MERGED_ANY);
+        live_ids[i] = idx;
+        ok = !state.failed && idx != UINT32_MAX;
+    }
+    ok = ok && state.merged_live_count == live_count;
+
+    // Batched distinct-key insert + retire rounds force repeated table rebuilds while live_count stays small (<= 64).
+    for (uint32_t r = 0; ok && r < rounds; r += 1)
+    {
+        for (uint32_t k = 0; ok && k < batch; k += 1)
+        {
+            const uint64_t key_entsize = (uint64_t)(r * batch + k) + 1;
+            const uint32_t idx = relink_find_merged(&state, frames_name, SHT_PROGBITS, SHF_ALLOC, key_entsize, RELINK_MERGED_FRAMES);
+            batch_ids[k] = idx;
+            if (r == 0 && k == 0)
+            {
+                retired_first = idx;
+            }
+            ok = !state.failed && idx != UINT32_MAX;
+        }
+        for (uint32_t k = 0; ok && k < batch; k += 1)
+        {
+            relink_retire_merged(&state, batch_ids[k]);
+        }
+    }
+    ok = ok && state.merged_count == alone_count + live_count + rounds * batch && state.merged_live_count == live_count;
+    // Without merged_live, even one rebuild scans >= alone_count entries; with merged_live, all rebuilds scan <= 64 each.
+    const bool rebuild_bounded = ok && state.merged_rebuild_scans > 0 && state.merged_rebuild_scans < alone_count;
+    foreign_test_expect(tally, rebuild_bounded,
+                        "relink_index_rebuild scans only live indexed entries across repeated distinct-key retirements and ALONE sections", "");
+
+    bool lookup_ok = ok;
+    for (uint32_t i = 0; lookup_ok && i < live_count; i += 1)
+    {
+        const uint32_t found = relink_find_merged(&state, alone_name, SHT_PROGBITS, SHF_ALLOC, (uint64_t)i + 1, RELINK_MERGED_ANY);
+        lookup_ok = found == live_ids[i];
+    }
+    const uint32_t readded = lookup_ok ? relink_find_merged(&state, frames_name, SHT_PROGBITS, SHF_ALLOC, 1, RELINK_MERGED_FRAMES) : UINT32_MAX;
+    lookup_ok = lookup_ok && readded != UINT32_MAX && readded != retired_first && state.merged_live_count == live_count + 1;
+    const uint32_t extra_alone = lookup_ok ? relink_find_merged(&state, alone_name, SHT_PROGBITS, SHF_ALLOC, 1, RELINK_MERGED_ALONE) : UINT32_MAX;
+    lookup_ok = lookup_ok && extra_alone != UINT32_MAX && extra_alone != live_ids[0] && state.merged_live_count == live_count + 1;
+    for (uint32_t i = 0; lookup_ok && i < state.merged_live_count; i += 1)
+    {
+        const uint32_t idx = state.merged_live[i];
+        lookup_ok = idx < state.merged_count && state.merged[idx].live_pos == i && !state.merged[idx].ended &&
+                    state.merged[idx].kind != RELINK_MERGED_ALONE && state.merged[idx].group == 0;
+    }
+    foreign_test_expect(tally, lookup_ok,
+                        "merged_live invariants hold after tombstones, rebuilds, re-insertion and ALONE sections", "");
+
+    // Retiring while buckets are invalidated (as after relink_place_build_id) must still remove from merged_live.
+    bool invalid_ok = lookup_ok;
+    if (invalid_ok)
+    {
+        state.merged_buckets = 0;
+        state.merged_bucket_count = 0;
+        state.merged_bucket_used = 0;
+        relink_retire_merged(&state, live_ids[0]);
+        invalid_ok = state.merged_live_count == live_count && state.merged[live_ids[0]].live_pos == UINT32_MAX;
+        const uint32_t kept = relink_find_merged(&state, alone_name, SHT_PROGBITS, SHF_ALLOC, 2, RELINK_MERGED_ANY);
+        const uint32_t replaced = relink_find_merged(&state, alone_name, SHT_PROGBITS, SHF_ALLOC, 1, RELINK_MERGED_ANY);
+        invalid_ok = invalid_ok && kept == live_ids[1] && replaced != UINT32_MAX && replaced != live_ids[0] &&
+                     state.merged_live_count == live_count + 1;
+        for (uint32_t i = 0; invalid_ok && i < state.merged_live_count; i += 1)
+        {
+            const uint32_t idx = state.merged_live[i];
+            invalid_ok = idx < state.merged_count && state.merged[idx].live_pos == i && !state.merged[idx].ended;
+        }
+    }
+    foreign_test_expect(tally, invalid_ok,
+                        "relink_retire_merged updates merged_live even when buckets are invalidated", "");
+    arena_pop_to(arena, mark);
+}
+
 static void foreign_debug_test_relink_scaling(ForeignTestTally* tally, const char* directory, ForeignTestSystem* system, bool cross_check, Arena* arena)
 {
+    foreign_debug_test_relink_index_live_rebuilds(tally, arena);
     const uint64_t mark = arena->length;
     ForeignTestPath errors;
     snprintf(errors, sizeof(errors), "%s/relink_scale.err", directory);
