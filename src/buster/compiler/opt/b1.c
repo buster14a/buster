@@ -598,7 +598,7 @@ struct WfB1FnCtx
     uint32_t* lbl_ident;
     uint32_t* lbl_bb;
     uint8_t* lbl_defined;
-    bool unread;              // some of its tokens were skipped, such as an unevaluated operand: -O0's copy still has to check it
+    bool unread;              // some of its tokens were skipped, such as an unevaluated operand, or a constant beside a vector may be none: -O0's copy still has to check it
     uint8_t* lbl_addr_taken;
     uint32_t lbl_count;
     uint32_t lbl_cap;
@@ -4020,6 +4020,11 @@ static WfB1Val wf_b1_store_to_lval_slow_cold(WfB1FnCtx* fc, WfB1Val lhs, WfB1Val
         {
             wf_b1_invalid(fc->eng, "an assignment to a function");
         }
+        else if (BUSTER_UNLIKELY((lty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT) &&
+                 wf_record_value_invalid_cold(fc->eng, wf_ty_strip_bitfield(rhs.wf_ty), lty) && !wf_ty_is_complex(fc->eng, lty))
+        {
+            wf_b1_invalid(fc->eng, BUSTER_WF_WRONG_VALUE);
+        }
         else if (BUSTER_UNLIKELY(lty == wf_ty_void()))
         {
             wf_b1_invalid(fc->eng, "an assignment to an expression of type 'void'");
@@ -5290,7 +5295,7 @@ static uint32_t wf_b1_call_arg_other_cold(WfB1FnCtx* fc, uint32_t aid, uint32_t 
             aid = wf_b1_convert_id(fc, aid, aty, pwty);
             *io_passed_ty = pwty;
         }
-        *io_passed_ty = vector != NULL ? wf_make_vector_type_cold(fc->eng, wf_vec_elem_ty(fc->eng, aty), vector->aux, vector->align) : *io_passed_ty;
+        *io_passed_ty = vector != NULL ? wf_make_vector_type_cold(fc->eng, wf_vec_elem_ty(fc->eng, aty), wf_type_byte_size(fc->eng, aty), vector->align) : *io_passed_ty;
     }
     return aid;
 }
@@ -6011,7 +6016,7 @@ static void wf_b1_emit_return_val(WfB1FnCtx* fc, bool has_val, WfB1Val rv)
                                      BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
         }
         else if (BUSTER_UNLIKELY(has_val && (fc->ret_wf_ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT) &&
-                 wf_return_invalid_cold(fc->eng, wf_ty_strip_atomic(rv.wf_ty), fc->ret_wf_ty))
+                 wf_record_value_invalid_cold(fc->eng, wf_ty_strip_atomic(rv.wf_ty), fc->ret_wf_ty))
         {
             wf_b1_error(fc->eng, BUSTER_WF_WRONG_RETURN);
         }

@@ -804,7 +804,7 @@ static WfVal wf_ai_returned(WfEngine* eng, WfVal v, uint32_t ty, uint8_t dst)
         {
             v = wf_emit_cast_cold(eng, v, ty, dst);
         }
-        else if (wf_return_invalid_cold(eng, vty, ty) || !wf_val_is_lval(v))
+        else if (wf_record_value_invalid_cold(eng, vty, ty) || !wf_val_is_lval(v))
         {
             wf_fail_cold(eng, BUSTER_WF_WRONG_RETURN);
         }

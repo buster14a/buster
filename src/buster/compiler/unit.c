@@ -2192,7 +2192,6 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->keep_fn_count = 0u;
     eng->emitting_deferred = false;
     wf_reset_dead_code(eng);
-    eng->decl_vec_size = 0u;
     eng->decl_attr_align = 0u;
     eng->decl_req_align = 0u;
     eng->decl_alias_target_id = 0u;
@@ -6018,7 +6017,6 @@ static void wf_pre_pack_scalars_cold(const WfEngine* eng, WfPreScalars* out)
     out->pp_macro_gen = eng->pp_macro_gen;
     out->pp_counter = eng->pp_counter;
     out->va_list_type = eng->va_list_type;
-    out->decl_vec_size = eng->decl_vec_size;
     out->decl_attr_align = eng->decl_attr_align;
     out->decl_alias_target_id = eng->decl_alias_target_id;
     out->keep_fn_count = eng->keep_fn_count;
@@ -6103,7 +6101,6 @@ static void wf_pre_apply_scalars_cold(WfEngine* eng, const WfPreScalars* sc)
     eng->pp_macro_gen = sc->pp_macro_gen;
     eng->pp_counter = sc->pp_counter;
     eng->va_list_type = sc->va_list_type;
-    eng->decl_vec_size = sc->decl_vec_size;
     eng->decl_attr_align = sc->decl_attr_align;
     eng->decl_alias_target_id = sc->decl_alias_target_id;
     eng->keep_fn_count = sc->keep_fn_count;
@@ -7541,7 +7538,6 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->inl_data_used = hwm->inl_data_used;
     eng->pp_counter = hwm->pp_counter;
     eng->va_list_type = hwm->va_list_type;
-    eng->decl_vec_size = hwm->decl_vec_size;
     eng->decl_attr_align = hwm->decl_attr_align;
     eng->decl_alias_target_id = hwm->decl_alias_target_id;
     eng->keep_fn_count = hwm->keep_fn_count;

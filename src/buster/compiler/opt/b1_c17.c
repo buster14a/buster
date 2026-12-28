@@ -84,10 +84,11 @@ static void wf_b1d_requested_align(WfB1FnCtx* fc, const uint8_t* kinds, uint32_t
     fc->decl_align = want > fc->decl_align ? want : fc->decl_align;
 }
 
-// wf_b1d_skip_attrs for a declaration: the attributes that change what is declared, such as mode, vector_size and cleanup,
-// make B1 refuse the function; -O0 reads them. What aligned and _Alignas ask for goes into fc->decl_align.
+// wf_b1d_skip_attrs for a declaration: the attributes that change what is declared, such as mode and cleanup, make B1 refuse the
+// function; -O0 reads them. What aligned and _Alignas ask for goes into fc->decl_align, and the bytes of a vector_size into
+// *VECTOR_IO, which wf_b1d_make_vector takes.
 BUSTER_WF_OPT_B1_COLD_OZ
-static uint32_t wf_b1d_decl_attrs(WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas, uint32_t p, uint32_t limit)
+static uint32_t wf_b1d_decl_attrs(WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas, uint32_t p, uint32_t limit, uint32_t* vector_io)
 {
     static const char* const harmless[] = { "unused", "maybe_unused", "used",     "uninitialized", "nonstring", "noinline", "cold",
                                             "hot",    "nothrow",      "noreturn", "format",        "nonnull",   "deprecated",
@@ -120,6 +121,14 @@ static uint32_t wf_b1d_decl_attrs(WfB1FnCtx* fc, const uint8_t* kinds, const uin
             {
                 wf_b1d_requested_align(fc, kinds, &q, end);
             }
+            if (len == 11u && memcmp(s, "vector_size", 11u) == 0)
+            {
+                const bool has_args = q + 1u < end && kinds[q + 1u] == WF_TOK_LPAREN;
+                const uint32_t args = has_args ? q + 2u : q;
+                const uint32_t args_end = has_args ? wf_b1d_skip_balanced(kinds, q + 1u, end, WF_TOK_LPAREN, WF_TOK_RPAREN) - 1u : q;
+                *vector_io = wf_attr_vector_size_cold(fc->eng, args, args_end, *vector_io);
+                plain = true;
+            }
             for (uint32_t k = 0u; k < sizeof(harmless) / sizeof(harmless[0]) && !plain; k += 1u)
             {
                 plain = strlen(harmless[k]) == len && memcmp(harmless[k], s, len) == 0;
@@ -135,6 +144,19 @@ static uint32_t wf_b1d_decl_attrs(WfB1FnCtx* fc, const uint8_t* kinds, const uin
         }
     }
     return end;
+}
+
+// Makes the type *TYPE_IO, and the optimizer's *OPT_IO if it has one, the vector of BYTES bytes that a vector_size asks for.
+BUSTER_WF_COLD
+static void wf_b1d_make_vector(WfB1FnCtx* fc, uint32_t bytes, WfType* type_io, uint32_t* opt_io)
+{
+    WfOptCtx* const opt = fc->opt;
+    *type_io = wf_type_vector_cold(fc->eng, *type_io, bytes);
+    if (opt != NULL && *opt_io != 0u && *opt_io < opt->type_count)
+    {
+        const WfOptType lane = opt->types[*opt_io];
+        *opt_io = wf_opt_make_vector_cold(opt, *opt_io, lane.quals, lane.flags, bytes, 0u);
+    }
 }
 
 static inline bool wf_b1d_is_local_ident(const WfB1ModuleCtx* mc, uint32_t id)
@@ -288,6 +310,7 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
     uint32_t ints = 0u;
     uint32_t signs = 0u;
     uint32_t shorts = 0u;
+    uint32_t vector = 0u;
     bool has_explicit_ty = false;
     bool saw_auto = false;
 
@@ -341,7 +364,7 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
         else if (k == WF_TOK_KW_ATTRIBUTE || k == WF_TOK_KW_ALIGNAS)
         {
             ds.seen = true;
-            p = wf_b1d_decl_attrs(fc, kinds, datas, p, limit);
+            p = wf_b1d_decl_attrs(fc, kinds, datas, p, limit, &vector);
         }
         else if (wf_tok_is_atomic_kw(k, datas[p]) ||
                  (k == WF_TOK_IDENT && opt != NULL && datas[p] == opt->id_atomic && opt->id_atomic != 0u))
@@ -653,6 +676,13 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
             ds.opt_ty = wf_opt_intern_type(opt, nt);
         }
     }
+    if (BUSTER_UNLIKELY(vector != 0u))
+    {
+        WfType type = ds.typed ? wf_type_make(ds.wf_ty, ds.code) : wf_type_make(wf_ty_void(), 0u); // `__attribute__((...));` by itself has none
+        wf_b1d_make_vector(fc, vector, &type, &ds.opt_ty);
+        ds.wf_ty = type.word;
+        ds.code = type.code;
+    }
     *pos_io = p;
     return ds;
 }
@@ -890,7 +920,7 @@ struct WfB1dDeclarator
 // pointer to a function in its type. False when it can't be read or has an extent that may not be constant.
 BUSTER_WF_COLD
 static bool wf_b1d_parse_grouped_declarator(WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas, uint32_t base_wty,
-                                            uint32_t base_oty, WfTypeCode base_code, uint32_t* pos_io, uint32_t limit, WfB1dDeclarator* d)
+                                            uint32_t base_oty, WfTypeCode base_code, uint32_t vector, uint32_t* pos_io, uint32_t limit, WfB1dDeclarator* d)
 {
     WfDeclItem item;
     memset(&item, 0, sizeof(item));
@@ -946,9 +976,17 @@ static bool wf_b1d_parse_grouped_declarator(WfB1FnCtx* fc, const uint8_t* kinds,
         d->ok = true;
         for (uint32_t q = *pos_io; q < end; q += 1u)
         {
-            q = kinds[q] == WF_TOK_KW_ATTRIBUTE ? wf_b1d_decl_attrs(fc, kinds, datas, q, end) - 1u : q;
+            uint32_t inside = 0u; // the engine's reader has made that vector
+            q = kinds[q] == WF_TOK_KW_ATTRIBUTE ? wf_b1d_decl_attrs(fc, kinds, datas, q, end, &inside) - 1u : q;
         }
-        *pos_io = wf_b1d_decl_attrs(fc, kinds, datas, end, limit);
+        *pos_io = wf_b1d_decl_attrs(fc, kinds, datas, end, limit, &vector);
+        if (BUSTER_UNLIKELY(vector != 0u))
+        {
+            WfType type = item.is_function ? wf_type_make(wf_ty_void(), 0u) : wf_type_make(d->wf_ty, d->code);
+            wf_b1d_make_vector(fc, vector, &type, &d->opt_ty);
+            d->wf_ty = type.word;
+            d->code = type.code;
+        }
     }
     else
     {
@@ -978,9 +1016,10 @@ static WfB1dDeclarator wf_b1d_parse_plain_declarator(WfB1FnCtx* fc, const uint8_
     WfB1dDeclarator d;
     memset(&d, 0, sizeof(d));
     uint32_t p = *pos_io;
+    uint32_t vector = 0u;
     WfType type = wf_type_make(base_wty, base_code);
     uint32_t oty = base_oty;
-    p = wf_b1d_decl_attrs(fc, kinds, datas, p, limit);
+    p = wf_b1d_decl_attrs(fc, kinds, datas, p, limit, &vector);
 
     // Leading pointers
     while (p < limit && kinds[p] == WF_TOK_STAR)
@@ -1082,7 +1121,11 @@ static WfB1dDeclarator wf_b1d_parse_plain_declarator(WfB1FnCtx* fc, const uint8_
             }
         }
     }
-    p = wf_b1d_decl_attrs(fc, kinds, datas, p, limit);
+    p = wf_b1d_decl_attrs(fc, kinds, datas, p, limit, &vector);
+    if (BUSTER_UNLIKELY(vector != 0u))
+    {
+        wf_b1d_make_vector(fc, vector, &type, &oty);
+    }
     d.wf_ty = type.word;
     d.code = type.code;
     d.opt_ty = oty;
@@ -1097,9 +1140,10 @@ static WfB1dDeclarator wf_b1d_parse_declarator(WfB1FnCtx* fc, const uint8_t* kin
     memset(&d, 0, sizeof(d));
     if (wf_b1d_declarator_is_grouped(kinds, wf_b1d_skip_attrs(kinds, *pos_io, limit), limit))
     {
-        *pos_io = wf_b1d_decl_attrs(fc, kinds, datas, *pos_io, limit);
+        uint32_t vector = 0u;
+        *pos_io = wf_b1d_decl_attrs(fc, kinds, datas, *pos_io, limit, &vector);
         wf_b1d_ensure_structured(fc->eng, io_structured);
-        (void)wf_b1d_parse_grouped_declarator(fc, kinds, datas, base_wty, base_oty, base_code, pos_io, limit, &d);
+        (void)wf_b1d_parse_grouped_declarator(fc, kinds, datas, base_wty, base_oty, base_code, vector, pos_io, limit, &d);
     }
     else
     {

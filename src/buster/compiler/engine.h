@@ -565,6 +565,7 @@ typedef uint32_t WfTypeCode; // 15 bits, which tables keep in 16
 #define BUSTER_WF_TYPE_NUMBER_MASK 0x3fffu
 #define BUSTER_WF_MAX_TYPE_ROWS 16384u // numbers from 1 on
 #define BUSTER_WF_MAX_VEC_TYPES 128u  // vector and complex types that are looked up before the others
+#define BUSTER_WF_MAX_VECTOR 4096u     // bytes of a vector_size, which is also its alignment: as many as `aligned` takes
 // ident_ty_extra has the code of an identifier's type, and in bit 15 whether link_log has an entry for it: the visibility
 // or `weak` that a declaration gave it (#5303, #5572).
 #define BUSTER_WF_IDENT_LINK_BIT 0x8000u
@@ -3023,7 +3024,6 @@ struct WfEngine
     uint32_t label_data_end; // past every element in label_data_fixups, while there are any
     uint32_t sym_alias_count;
     uint32_t decl_alias_target_id;
-    uint32_t decl_vec_size;
     uint32_t decl_attr_align;
     bool decl_is_weak;
     bool decl_is_inline;
@@ -5414,7 +5414,6 @@ struct WfPreScalars
     uint32_t pp_macro_gen;
     uint32_t pp_counter;
     uint32_t va_list_type;
-    uint32_t decl_vec_size;
     uint32_t decl_attr_align;
     uint32_t decl_alias_target_id;
     uint32_t keep_fn_count;

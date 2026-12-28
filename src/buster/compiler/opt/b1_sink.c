@@ -2502,11 +2502,11 @@ static WfB1Val wf_sink_sc_reduce_ternary_cold(WfB1SinkCtx* sink, WfB1SinkScEntry
     const uint32_t false_exit = ssa->cur_bb;
     const WfB1Val side = fv;
     const bool t_vec = wf_ty_is_vector(eng, tw);
-    if (BUSTER_UNLIKELY(t_void != f_void || t_vec != wf_ty_is_vector(eng, fw)))
+    if (BUSTER_UNLIKELY(t_void != f_void || t_vec || wf_ty_is_vector(eng, fw)))
     {
         // GNU C has one of type void beside a scalar. -O0's lowering takes that but for these.
         const uint32_t other = t_void || t_vec ? fw : tw;
-        if (t_void || f_void ? wf_ty_is_ldouble(other) || wf_ty_is_i128(other) || wf_ty_is_vector(eng, other) : wf_b1_vec_cast_invalid(fc, tw, fw))
+        if (t_void || f_void ? wf_ty_is_ldouble(other) || wf_ty_is_i128(other) || wf_ty_is_vector(eng, other) : wf_vector_arms_invalid_cold(eng, tw, fw))
         {
             wf_b1_invalid(eng, "operands of a conditional expression that don't go together");
         }
