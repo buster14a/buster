@@ -322,7 +322,7 @@ va_arg_without_comma|unexpected 'T' after 'ap'||typedef long T; long f(int n, ..
 vector_function_name_index|a vector converts only to and from a vector or an integer of its size||typedef float V __attribute__((vector_size(32))); V r(int); float f(void) { return r[0]; }
 incomplete_assigned_from_int|an incomplete struct or union has no value||struct S; int f(struct S* s) { return *s = 0; }
 late_prototype_without_type|a function takes or returns an incomplete type||int* p(struct Nowhere s); int f(void) { p(); return 0; }
-declaration_names_parameters|a function's declaration names its parameters without their types|cc accepts, #5564|int f(int x) { int h(x); return x; }
+declaration_names_parameters|a parameter list without types is only allowed in a function definition||int f(int x) { int h(x); return x; }
 declaration_in_parentheses_names_parameters|this parenthesized declarator of a local variable is not supported||int f(int x) { int (h(x)); return x; }
 struct_without_name_or_members|unexpected '*' after 'struct'||int f(int x) { struct *y = 0; return x; }
 union_without_name_or_members|unexpected ')' after 'union'||int f(int x) { return sizeof(union); }

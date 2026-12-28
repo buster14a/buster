@@ -2430,6 +2430,16 @@ static const WfFxBatch wf_fx_batches[] = {
         .unit_count = 10u,
         .units = { "u1.c", "u2.c", "u3.c", "u4.c", "u5.c", "u6.c", "u7.c", "u8.c", "u9.c", "u10.c" },
     },
+    // What objects ask for with `aligned` (#6063) stands beside their visibility: a unit that raises the headers' leaves them as they were.
+    {
+        .name = "aligns",
+        .no_pool = true,
+        .reverse = true,
+        .restores = true,
+        .object_text = "aligns right",
+        .unit_count = 4u,
+        .units = { "u1.c", "u2.c", "u3.c", "u4.c" },
+    },
     // Code that can't run (#6319): a symbol that it alone names is taken back, and that alone mustn't keep the next unit from
     // taking over the headers' state.
     {

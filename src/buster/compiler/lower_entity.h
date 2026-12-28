@@ -157,6 +157,8 @@ struct WfFnParamRes
     bool is_variadic;
     bool has_special;
     bool record_sig;
+    bool may_be_names; // set by the caller: the list may be an old-style definition's, `(a, b)`
+    bool has_names;    // and it is one
 };
 
 // Declares id again, as a function whose result is of type `result` and whose code the caller gave the name already.

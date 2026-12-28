@@ -563,8 +563,8 @@ typedef uint32_t WfTypeCode; // 15 bits, which tables keep in 16
 #define BUSTER_WF_TYPE_NUMBER_MASK 0x3fffu
 #define BUSTER_WF_MAX_TYPE_ROWS 16384u // numbers from 1 on
 #define BUSTER_WF_MAX_VEC_TYPES 128u  // vector and complex types that are looked up before the others
-// ident_ty_extra has the code of an identifier's type, and in bit 15 whether link_log has an entry for it: the visibility
-// or `weak` that a declaration gave it (#5303, #5572).
+// ident_ty_extra has the code of an identifier's type, and in bit 15 whether link_log has an entry for it: the visibility,
+// `weak` or an object's alignment that a declaration gave it (#5303, #5572, #6063).
 #define BUSTER_WF_IDENT_LINK_BIT 0x8000u
 // A parameter's identifier and its type's code in one word, as the parameter lists keep them. BUSTER_WF_TYPE_ROW is then the
 // word's sign.
@@ -600,11 +600,12 @@ _Static_assert(BUSTER_WF_MAX_IDENTS <= BUSTER_WF_PARAM_ID_MASK + 1u, "a paramete
 #define BUSTER_WF_TY_VOID (UINT32_C(1) << 21)
 #define BUSTER_WF_TY_ARRAY (UINT32_C(1) << 22)
 #define BUSTER_WF_TY_PUNSIGNED (UINT32_C(1) << 23)
-// `_Atomic` qualifier for scalar integer, float and double objects uses bit 17 of the type encoding, which lies inside
+// `_Atomic` qualifier for arithmetic types that aren't complex uses bit 17 of the type encoding, which lies inside
 // the otherwise unused id field of scalar types; plain pointers to atomic scalars carry the same bit as their pointee
-// marker. An atomic pointer object has no such bit (struct pointers use the whole id field for the struct id).
-// Array, struct and function-pointer encodings use the id field for their own ids, so the helpers below restrict
-// the marker to scalar types and plain scalar pointers.
+// marker. Array, struct and function-pointer encodings use the id field for their own ids, so the helpers below restrict
+// the marker to scalar types and plain scalar pointers. An atomic pointer is a pointer to a struct number that stands for
+// what it points to, with BUSTER_WF_TY_PUNSIGNED, which no other pointer to a struct number has (wf_ty_is_atomic_pointer),
+// and an atomic struct, union, complex or vector type has a struct number of its own (wf_ty_is_atomic_record, #5754).
 #define BUSTER_WF_TY_ATOMIC (UINT32_C(1) << 17)
 #define BUSTER_WF_TY_MASK 0x00ffffffu
 
@@ -852,6 +853,19 @@ static inline __attribute__((always_inline)) bool wf_ty_is_atomic_pointee_ptr(ui
            (t & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID)) == 0u;
 }
 
+// An `_Atomic` __int128, long double or binary128, whose accesses are calls to libatomic.
+static inline __attribute__((always_inline)) bool wf_ty_is_atomic_wide(uint32_t t)
+{
+    return wf_ty_is_atomic(t) && (wf_ty_is_i128(t) || wf_ty_is_ldouble(t));
+}
+
+// The pointer itself is `_Atomic`, not what it points to.
+static inline __attribute__((always_inline)) bool wf_ty_is_atomic_pointer(uint32_t t)
+{
+    const uint32_t kind = BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_PUNSIGNED;
+    return (t & kind) == ((1u << BUSTER_WF_TY_PTR_SHIFT) | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PUNSIGNED);
+}
+
 // A signature's word for a parameter: its type word with its code from level 1 on, since a parameter's own qualifiers
 // aren't part of the function's type (C17 6.7.6.3p15). The code's nine bits take the eight above a type word and its array
 // bit, which no parameter's type has once it is adjusted. A type with a row has a `void` that isn't a pointer, which no
@@ -1021,13 +1035,15 @@ _Static_assert(sizeof(WfTypeSlot) == 32u, "two slots in a cache line");
 #define BUSTER_WF_LINK_LOG_VIS_SHIFT 20u
 #define BUSTER_WF_LINK_LOG_WEAK (UINT32_C(1) << 22)
 #define BUSTER_WF_LINK_LOG_KEEP (UINT32_C(1) << 23) // `used` and the like: a held-back function is emitted though nothing names it
+#define BUSTER_WF_LINK_LOG_ALIGN_SHIFT 24u // the wf_align_code of an object, the largest that its declarations ask for (#6063)
+#define BUSTER_WF_LINK_LOG_ALIGN (UINT32_C(15) << BUSTER_WF_LINK_LOG_ALIGN_SHIFT)
 #define BUSTER_WF_LINK_LOG_ID_MASK 0xfffffu
-#define BUSTER_WF_LINK_LOG_CAP (3u * BUSTER_WF_MAX_IDENTS) // `weak`, `used` and a visibility, once each
+#define BUSTER_WF_LINK_LOG_CAP (4u * BUSTER_WF_MAX_IDENTS) // `weak`, `used` and a visibility, once each, and wf_note_object_align_cold's share
 
 #define BUSTER_WF_MAX_REDECLARED 4096u
 
-// An object whose type a second declaration completed while functions were held back: a body from before it is read with the first
-// binding and code.
+// An object whose type a second declaration completed, or whose alignment it raised, while functions were held back: a body from before it
+// is read with the first binding, code and alignment.
 typedef struct WfRedeclared WfRedeclared;
 struct WfRedeclared
 {
@@ -1037,6 +1053,8 @@ struct WfRedeclared
     uint32_t held_back; // how many functions had been held back by then
     WfTypeCode before_code;
     WfTypeCode after_code;
+    uint8_t before_align; // wf_object_align_code
+    uint8_t after_align;
 };
 
 // The unit's types with rows and what else belongs to its declarations: one allocation, which most units use two pages of.
@@ -1856,7 +1874,9 @@ typedef struct WfUndo WfUndo;
 struct WfUndo
 {
     uint32_t ident_id;
-    uint16_t prev_next_callee; // the high byte: the register that the binding's assembler name gives it (wf_local_asm_reg_cold)
+    // The low four bits: the callee count to go back to. The next four: the wf_align_code that the new binding's own declaration asked
+    // for (#6063). The high byte: the register that the binding's assembler name gives it (wf_local_asm_reg_cold).
+    uint16_t prev_next_callee;
     uint16_t prev_code; // of the identifier's type, which leaves scope with the binding
     WfBind prev;
 };
@@ -1987,6 +2007,8 @@ struct WfFnSymFixup
 // What a pointer of more levels than a type's word has room for points to: a pointer, whose word is vec_elem_ty (#6077).
 #define BUSTER_WF_STRUCT_IS_POINTER 0x40u
 #define BUSTER_WF_STRUCT_IS_ENUM 0x20u // the number that an enum has until its body (#6225); its row's stands from bit 8 of vec_elem_ty on
+// Both: what an `_Atomic` pointer points to. vec_elem_ty is the word of that pointer without `_Atomic` (#5754).
+#define BUSTER_WF_STRUCT_STANDS_IN (BUSTER_WF_STRUCT_IS_POINTER | BUSTER_WF_STRUCT_IS_ENUM)
 
 typedef struct WfStructInfo WfStructInfo;
 struct WfStructInfo
@@ -2590,8 +2612,14 @@ struct WfStructField
     uint32_t byte_off;
     uint32_t field_type;
     uint32_t next_field;
-    uint32_t bf_meta; // bits [0:7]=bit_off, [8:15]=bit_width, [16:30]=the code of the field's type
+    // Bits [0:7]=bit_off, [8:15]=bit_width, [16:30]=the code of the field's type. A field that isn't a bit-field has
+    // BUSTER_WF_FIELD_* in the first eight.
+    uint32_t bf_meta;
 };
+// What the declaration of a member that isn't a bit-field says of its alignment, for _Alignof (#6063).
+#define BUSTER_WF_FIELD_ALIGN 0x0fu   // the wf_align_code that it asked for
+#define BUSTER_WF_FIELD_PACKED 0x10u  // it or its record is packed
+#define BUSTER_WF_FIELD_ALIGNED 0x20u // the code above is the member's whole answer, by the anonymous record that it came from
 
 typedef struct WfArrayInfo WfArrayInfo;
 struct WfArrayInfo
@@ -3071,6 +3099,8 @@ struct WfOutput
     uint64_t size;
 };
 
+#define BUSTER_WF_ATOMIC_FNS 8u // of libatomic, that the compiler's own code calls (compiler/lower_atomic.c)
+
 // Whole-compiler persistent state (all large buffers live in WfSlab; hot ring stays in L1D).
 typedef struct WfEngine WfEngine;
 struct WfEngine
@@ -3102,6 +3132,9 @@ struct WfEngine
     uint32_t expr_cond_false_lbl;
     const uint8_t* tok_kind;
     const uint32_t* tok_data;
+    // The bits of a pointer's word with which the walks leave an assignment to it to wf_expr_binop_io_cold: BUSTER_WF_TY_ARRAY, and
+    // BUSTER_WF_TY_STRUCT, too, once the unit has an `_Atomic` type that wf_has_atomic_objects is about (#5754).
+    uint32_t ptr_assign_cold;
     uint32_t expr_outer_live;
     uint32_t expr_ol_top;
     uint32_t expr_ol_stk[32];
@@ -3749,6 +3782,7 @@ struct WfEngine
     // the largest an object placed in each section asked for (16 when smaller), and realign_fn_count counts the
     // unit's realigned functions, so that .eh_frame looks for none in a unit without them.
     uint32_t decl_req_align;
+    uint32_t decl_spec_req; // what the specifiers at file scope ask for, where decl_req_align isn't 0: for each of their declarators
     uint32_t fn_local_align;
     // Of the function being lowered (#6029): the eightbytes its named parameters take on the stack, padding included,
     // and, when there are any, the largest alignment above 16 among those parameters (0 for none; stale without them).
@@ -3825,6 +3859,7 @@ struct WfEngine
     // The unit's types that have rows, from number 1 on. They belong to a unit, as numbers of structs do, and so does what
     // the declarations gave the identifiers in link_log.
     WfTypeTables* types;
+    uint32_t atomic_fn_syms[BUSTER_WF_ATOMIC_FNS]; // the symbols of libatomic's functions (wf_atomic_symbol, #5754)
     uint32_t type_row_count;
     uint32_t stand_in_count; // the struct numbers that stand for another type: BUSTER_WF_STRUCT_IS_ENUM, BUSTER_WF_STRUCT_IS_POINTER
     uint32_t late_clock; // while the body of held-back function n is read, n + 1; else 0
@@ -4650,11 +4685,12 @@ static inline uint8_t wf_ident_vis_get(const WfEngine* eng, uint32_t id)
     return (uint8_t)((wf_ident_link(eng, id) >> BUSTER_WF_LINK_LOG_VIS_SHIFT) & 3u);
 }
 
-// Appends an entry with bits, BUSTER_WF_LINK_LOG_WEAK, BUSTER_WF_LINK_LOG_KEEP or a visibility, and those that id has.
+// Appends an entry with bits, BUSTER_WF_LINK_LOG_WEAK, BUSTER_WF_LINK_LOG_KEEP, a visibility or an alignment, and what id has of the others.
 BUSTER_WF_PRESERVE_COLD
 static void wf_note_ident_link(WfEngine* eng, uint32_t id, uint32_t bits)
 {
-    const uint32_t all = wf_ident_link(eng, id) | bits;
+    const uint32_t kept = (bits & BUSTER_WF_LINK_LOG_ALIGN) != 0u ? ~BUSTER_WF_LINK_LOG_ALIGN : UINT32_MAX;
+    const uint32_t all = (wf_ident_link(eng, id) & kept) | bits;
     if (BUSTER_LIKELY(eng->link_log_count < BUSTER_WF_LINK_LOG_CAP))
     {
         eng->types->link_log[eng->link_log_count] = id | all;
@@ -4664,7 +4700,29 @@ static void wf_note_ident_link(WfEngine* eng, uint32_t id, uint32_t bits)
     }
     else
     {
-        wf_fail_cold(eng, "too many names with a visibility or the weak or used attribute");
+        wf_fail_cold(eng, "too many names with a visibility, an alignment or the weak or used attribute");
+    }
+}
+
+// An alignment as its log2 plus 1, and 0 for none.
+static inline uint32_t wf_align_code(uint32_t align)
+{
+    return 32u - _lzcnt_u32(align);
+}
+
+// What the declarations of the object id at file scope ask for with `_Alignas` and `aligned`, as a wf_align_code.
+static inline uint32_t wf_object_align_code(const WfEngine* eng, uint32_t id)
+{
+    return (wf_ident_link(eng, id) & BUSTER_WF_LINK_LOG_ALIGN) >> BUSTER_WF_LINK_LOG_ALIGN_SHIFT;
+}
+
+// Gives the object id, whose alignment link_log has, another one for a while: the one that an earlier body sees.
+static inline void wf_set_object_align_code(WfEngine* eng, uint32_t id, uint32_t code)
+{
+    if (BUSTER_UNLIKELY(code != wf_object_align_code(eng, id)))
+    {
+        const uint32_t link = (wf_ident_link(eng, id) & ~BUSTER_WF_LINK_LOG_ALIGN) | (code << BUSTER_WF_LINK_LOG_ALIGN_SHIFT);
+        eng->types->ident_link[id] = (uint8_t)(link >> BUSTER_WF_LINK_LOG_VIS_SHIFT);
     }
 }
 
@@ -5623,6 +5681,7 @@ struct WfPreScalars
     uint32_t fn_align_count;
     uint32_t type_row_count;
     uint32_t stand_in_count;
+    uint32_t ptr_assign_cold;
     uint32_t link_log_count;
     uint32_t redeclared_count;
     uint32_t cond_ran_mask;
