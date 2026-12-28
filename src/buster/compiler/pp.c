@@ -5079,7 +5079,7 @@ static uint32_t wf_hdr_replay_seg_cold(WfEngine* eng, const WfHdrVariant* v, uin
 {
     uint32_t result = 0u;
     bool waits = false;
-    if (eng->dm_on && eng->dm != NULL && !eng->hdr_rec_active && !eng->pp_has_line_macros && !eng->dep_track && eng->batch_ident_persist &&
+    if (eng->dm_on && eng->dm != NULL && !eng->hdr_rec_active && !eng->pp_has_line_macros && eng->batch_ident_persist &&
         eng->dm->epoch == eng->batch_ident_epoch && v->batch_epoch == eng->batch_ident_epoch)
     {
         const uint32_t s = seg == 0u ? v->dm_seg0 : eng->hdr_pool->ips[v->ip_start + seg - 1u].dm_seg;
@@ -5098,6 +5098,10 @@ static uint32_t wf_hdr_replay_seg_cold(WfEngine* eng, const WfHdrVariant* v, uin
                 if (seg == 0u && v->hdr_count != 0u)
                 {
                     wf_hdr_replay_guards_cold(eng, v);
+                }
+                if (BUSTER_UNLIKELY(eng->dep_track))
+                {
+                    wf_dep_note_variant_cold(eng, eng->hdr_pool, (uint32_t)(v - eng->hdr_pool->vars), seg);
                 }
                 *io_i64_base = i64_base;
                 *io_f64_base = f64_base;
