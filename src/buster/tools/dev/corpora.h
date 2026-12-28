@@ -27,6 +27,9 @@
 #include <unistd.h>
 
 #include "../../compiler/opt/cli_objrecord.h" // SHA-256
+#if defined(__x86_64__)
+#include "../ci/suite_hash.h"
+#endif
 
 typedef enum WfCorpusId
 {
@@ -347,11 +350,30 @@ static inline WfCorpus wf_corpora_load(const WfCorporaRoots* roots, WfCorpusId i
     return corpus;
 }
 
+// Each sweep cell checks every file again. Use fetch-suite's implementation where the CPU
+// supports it. Keep the portable object-record implementation for other machines.
+static inline void wf_corpora_sha256(const uint8_t* data, size_t bytes, char hex[65])
+{
+#if defined(__x86_64__)
+    if (__builtin_cpu_supports("sha") && __builtin_cpu_supports("ssse3") && __builtin_cpu_supports("sse4.1"))
+    {
+        SuiteHash hash;
+        suite_hash_begin(&hash);
+        suite_hash_add(&hash, data, bytes);
+        suite_hash_end(&hash, hex);
+    }
+    else
+#endif
+    {
+        wf_sha256_hex(data, bytes, hex);
+    }
+}
+
 // SHA-256's first 16 digits of a text.
 static inline void wf_corpora_digits(const char* text, size_t bytes, char out[17])
 {
     char hex[65];
-    wf_sha256_hex((const uint8_t*)text, bytes, hex);
+    wf_corpora_sha256((const uint8_t*)text, bytes, hex);
     memcpy(out, hex, 16u);
     out[16] = '\0';
 }
@@ -366,7 +388,7 @@ static inline bool wf_corpora_file(const char* path, char hex[65])
     strcpy(hex, "unread");
     if (read)
     {
-        wf_sha256_hex(bytes, (uint64_t)status.st_size, hex);
+        wf_corpora_sha256(bytes, (size_t)status.st_size, hex);
     }
     free(bytes);
     if (file != NULL)

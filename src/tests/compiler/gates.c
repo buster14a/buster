@@ -2460,8 +2460,8 @@ static bool wf_gate_build(const WfGateCfg* cfg)
         av[i][k] = NULL;
     }
 
-    // What the selected gates use (#5966): w2's opt and san gates need none of the programs, and w1's others none of the
-    // suites but wf_opt_corpus_test.
+    // Build what the selected gates use (#5966). On the vector row, calls adds the two static C drivers to w2.
+    // The comparison on w1 needs both of them too.
     bool alone = false;
     bool want[BUSTER_WF_BUILD_COUNT];
     for (uint32_t i = 0u; i < BUSTER_WF_BUILD_COUNT; i += 1u)
@@ -5663,6 +5663,7 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "aligned_args_caller",
                                 "aligned_results_callee",
                                 "aligned_results_caller",
+                                "array_literal",
                                 "array_param",
                                 "attr_place",
                                 "brace_depth",
@@ -5739,6 +5740,7 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "two_phase",
                                 "type_quals",
                                 "uint_fold",
+                                "union_cast",
                                 "unity",
                                 "va_opt",
                                 "value_type",

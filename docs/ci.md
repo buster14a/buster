@@ -5,7 +5,7 @@ candidate for it runs the complete hosted contract on its exact commit before
 it merges: the vector pool (plain and three sanitizer configurations, which
 replaced the `native` sanitizer rows, #2032, and the `x86-64` rows, which went
 with the scalar host, #2924; its plain configuration replaced the `native` plain
-row, #5464), the Wavefront gates' items (`w1` and `w2` on pull requests and plain scopes, with `m1` and `t1` on candidates and full runs, #5466, #5467, #5966), the same gates for the AVX2 version (`v3-1` and `v3-2`, with `v3-3`, `v3-4` and the fuzzer's `v3-5` on candidates and full runs, #6270), the performance readers' one job, the two fuzz items `fl1` and `fw1`, the Clang Static Analyzer job and each auxiliary workflow its change touches (see "The
+row, #5464), the Wavefront gates' items (`w1` and `w2` on pull requests and plain scopes, with `m1` and `t1` on candidates and full runs, #5466, #5467, #5966), the same gates for the AVX2 version (`v3-1` and `v3-2`, with `v3-3`, `v3-4` and the fuzzer's `v3-5` on candidates and full runs, #6270; none of them on pull requests), the performance readers' one job, the two fuzz items `fl1` and `fw1`, the Clang Static Analyzer job and each auxiliary workflow its change touches (see "The
 merge queue"). Documentation-only changes run it too. Main's ruleset requires
 the queue, with no bypass, and main is fast-forwarded to the commit the queue
 tested. A push to `main` runs no checks (the owner's decision on 2026-11-10);
@@ -2295,24 +2295,35 @@ apply as on the linker sanitizer items. The `w1` and `w2` items build `wf_gates`
 
 ```sh
 "$RUNNER_TEMP/fetch-pinned" wavefront "$RUNNER_TEMP/wavefront-inputs"
-# w1 keeps the three drivers for the comparison. w2 uses --only build,opt,san without --keep-tmp.
-"$RUNNER_TEMP/wf_gates" --except opt,san --keep-tmp --arch vector --inputs "$RUNNER_TEMP/wavefront-inputs" --clang "$(command -v clang)" \
+# w1 keeps the three drivers for the comparison. w2 uses --only build,opt,san,calls without --keep-tmp,
+# and --only build,opt,san on a pull request.
+"$RUNNER_TEMP/wf_gates" --except opt,san,calls --keep-tmp --arch vector --inputs "$RUNNER_TEMP/wavefront-inputs" --clang "$(command -v clang)" \
   --tmp /dev/shm/wf_gates --require-qemu
 ```
 
 On the same AVX-512 runner, w1 also runs `--only build --arch v3 --linker clang` in
-`/dev/shm/wf_gates_v3`, with `--keep-tmp --require-qemu`. It compares the drivers in both
-directories. The [offline comparison of w1 and the AVX2 shards](ci-wavefront-builds.md)
+`/dev/shm/wf_gates_v3`, with `--keep-tmp --require-qemu`, except on a pull request. It compares
+the drivers in both directories. The [offline comparison of w1 and the AVX2 shards](ci-wavefront-builds.md)
 records which compiles repeat and what each item must still prove (#6507).
 
-**Two items (#5966).** One item ran every gate until 22 December 2026, when it was the job that a pull request waited
-for: compiling took more than half of its CPU time. `w2` runs `opt`, the optimizing compiler's `wf_opt_*` suites, and
-`san`. For their vector builds, `wf_gates` compiles only what the selected gates use. Both items build just one
-program in common, `wf_opt_corpus_test`, for `sqlite` on w1 and `opt` on w2. `w1` names what it leaves out, so a
-new default gate runs there unless it is given to `w2`. `src/buster/tools/ci/changes.c` checks the two lists.
-In a 4-CPU container the two took 115 s and 69 s, and the whole
-run 193 s.
+<a id="queue-only-checks"></a>**What a pull request leaves to the queue.** Three checks run on merge-queue candidates and on every other run, and
+not on pull requests: the AVX2 jobs (`hosts.yml`), `w1`'s comparison of the Zen 5 and AVX2 output, and `w2`'s `calls`.
+Between December 22 and 28, 2026 they and other new gates took a pull request's median run from 5.2 to 10.4 minutes, and
+a pull request ran CI 3.2 to 3.7 times. Of the 16 pull request runs that failed from December 26 to 28, these checks
+alone found the fault in one. A missing AVX2 form of an intrinsic still fails on a pull request: `w1` checks the vector
+layer and every use of it before its gates. `qualification.c` requires that a pull request skipped the AVX2 jobs and that
+a candidate passed them. [The wavefront guide](commands/wavefront.md#wf_gates) has the commands that run them before the
+queue does.
 
+**Two items (#5966).** While `w1` also builds the AVX2 comparison, `w2` runs the optimizer suites
+(`opt`), `san` and every generated caller/callee pairing (`calls`). `calls` costs two extra vector builds
+on `w2` for `buster-cc` and `buster-opt`. Each item still builds `wf_opt_corpus_test` for its own tests.
+The AVX2 items have no second comparison build. `calls` stays on `v3-1` to share both C drivers with
+`self`. The C++ checks run on `v3-2` alongside `opt` and `san`. Only `cxx` uses its three builds
+(the static driver, the sanitized driver and the checker), so they all move with it.
+`w1` and `v3-1` name what they leave out. A new default gate runs on both until assigned elsewhere.
+`src/buster/tools/ci/changes.c` checks both splits and rejects missing or repeated `calls` on vector
+and `cxx` on AVX2.
 
 `--arch vector` builds the drivers, the ASan+UBSan driver with the label check and `buster-ld` for build.sh's
 `print-host-flags` target, which every drawn runner runs; the gates' executables link with that `buster-ld`. The `skip`

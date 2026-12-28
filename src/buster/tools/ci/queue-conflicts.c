@@ -4,10 +4,13 @@
 // Whether a pull request's head conflicts with a change in the merge queue, before it lands (#6513):
 //
 //   queue-conflicts [--quiet] PR              against main and the queue as they are now
+//   queue-conflicts --local                   committed HEAD against main and the queue, before a PR
 //   queue-conflicts --at MAIN HEAD PEER...    offline, for commits this checkout has: PEER is each queued head, in order
+//   queue-conflicts --compare MAIN POSTED LOCAL    would pushing LOCAL change the tree merged into MAIN?
 //   queue-conflicts --self-test
 //
-// Exit status: 0 no conflict, 1 a conflict, 2 a wrong command, 3 unknown. It is advice for a person: it takes nothing
+// Exit status: 0 no conflict (equal trees for --compare), 1 a conflict, 2 a wrong command, 3 unknown, 4 different trees.
+// It is advice for a person: it takes nothing
 // out of the queue, changes no branch, cancels nothing, and a clean answer doesn't replace the queue's own candidate.
 //
 // Git's own merge engine decides, never a file name in both changes. It runs in a temporary bare repository, which has
@@ -42,6 +45,7 @@ enum QcStatus
     QC_CONFLICT = 1,
     QC_USAGE = 2,
     QC_UNKNOWN = 3,
+    QC_DIFFERENT = 4,
 };
 
 // One queued change: its pull request's number, 0 in a replay, the queue's candidate, and the head it merges.
@@ -431,10 +435,11 @@ static QcStatus qc_compare(const QcSnapshot* snapshot, FILE* file, char* key, si
 
 // --- The queue as it is now ---
 
-// main, the pull request's head and the queue's candidates in one listing: false where one is missing.
+// With no pull ref, resolve this checkout's HEAD each time we read the queue. The second
+// reading catches local commits made during the check as well as a moving main or queue.
 static bool qc_list(const char* remote, const char* pull, QcSnapshot* snapshot)
 {
-    char* arguments[] = { "git", "ls-remote", (char*)remote, "refs/heads/main", (char*)pull, BUSTER_QC_QUEUE "*", NULL };
+    char* arguments[] = { "git", "ls-remote", (char*)remote, "refs/heads/main", BUSTER_QC_QUEUE "*", (char*)pull, NULL };
     char* output = NULL;
     const bool listed = qc_run(arguments, &output, NULL, false, false) == 0;
     *snapshot = (QcSnapshot){ 0 };
@@ -454,7 +459,7 @@ static bool qc_list(const char* remote, const char* pull, QcSnapshot* snapshot)
         {
             memcpy(snapshot->main, line, 41);
         }
-        else if (valid && strcmp(name, pull) == 0)
+        else if (valid && pull != NULL && strcmp(name, pull) == 0)
         {
             memcpy(snapshot->head, line, 41);
         }
@@ -473,6 +478,12 @@ static bool qc_list(const char* remote, const char* pull, QcSnapshot* snapshot)
         }
     }
     free(output);
+    if (valid && pull == NULL)
+    {
+        char* head[] = { "git", "rev-parse", "--verify", "--quiet", "HEAD^{commit}", NULL };
+        qc_line(head, false, snapshot->head, sizeof(snapshot->head));
+        valid = qc_sha(snapshot->head);
+    }
     return valid && snapshot->main[0] != 0 && snapshot->head[0] != 0;
 }
 
@@ -493,10 +504,14 @@ static bool qc_fetch(const char* remote, const char* pull, const QcSnapshot* lis
     char* arguments[BUSTER_QC_ARGUMENTS] = { "git", "--git-dir", qc_store, "-c", "core.hooksPath=/dev/null", "-c", "gc.auto=0", "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", (char*)remote };
     size_t count = 13;
     qc_format(names[0], sizeof(names[0]), "+refs/heads/main:refs/seen/main");
-    qc_format(names[1], sizeof(names[1]), "+%s:refs/seen/head", pull);
     arguments[count] = names[0];
-    arguments[count + 1] = names[1];
-    count += 2;
+    count += 1;
+    if (pull != NULL)
+    {
+        qc_format(names[1], sizeof(names[1]), "+%s:refs/seen/head", pull);
+        arguments[count] = names[1];
+        count += 1;
+    }
     // A queue reference's name ends in the base that it was made for, which isn't kept: its commit is asked for instead.
     for (uint32_t i = 0; i < listing->count; i += 1)
     {
@@ -506,7 +521,7 @@ static bool qc_fetch(const char* remote, const char* pull, const QcSnapshot* lis
     }
     arguments[count] = NULL;
     bool fetched = qc_run(arguments, NULL, NULL, false, true) == 0;
-    for (uint32_t i = 0; fetched && i < 2; i += 1)
+    for (uint32_t i = 0; fetched && i < (pull == NULL ? 1u : 2u); i += 1)
     {
         char seen[64];
         char* ask[] = { "git", "--git-dir", qc_store, "rev-parse", "--verify", i == 0 ? "refs/seen/main" : "refs/seen/head", NULL };
@@ -620,21 +635,29 @@ static bool qc_shown(const char* number, const char* key)
 
 static QcStatus qc_now(const char* number, bool quiet)
 {
-    char pull[64];
-    char base[256];
+    char ref[64];
+    const char* pull = NULL;
+    char subject[64] = "local HEAD";
+    char base[256] = "main";
     char remote[PATH_MAX];
-    qc_format(pull, sizeof(pull), "refs/pull/%s/head", number);
     char* ask[] = { "git", "remote", "get-url", "origin", NULL };
     qc_line(ask, false, remote, sizeof(remote));
     if (remote[0] == 0)
     {
         qc_fatal(QC_UNKNOWN, "run it in a checkout of %s", BUSTER_QC_REPOSITORY);
     }
-    qc_base(number, base, sizeof(base));
-    if (base[0] == 0)
+    if (number != NULL)
     {
-        qc_fatal(QC_UNKNOWN, "#%s isn't an open pull request, or GitHub can't be read", number);
+        qc_format(ref, sizeof(ref), "refs/pull/%s/head", number);
+        pull = ref;
+        qc_format(subject, sizeof(subject), "#%s", number);
+        qc_base(number, base, sizeof(base));
+        if (base[0] == 0)
+        {
+            qc_fatal(QC_UNKNOWN, "#%s isn't an open pull request, or GitHub can't be read", number);
+        }
     }
+    const unsigned long own = number == NULL ? 0ul : strtoul(number, NULL, 10);
     qc_open_store();
     QcStatus status = QC_UNKNOWN;
     bool settled = false;
@@ -644,7 +667,7 @@ static QcStatus qc_now(const char* number, bool quiet)
         static QcSnapshot listing;
         static QcSnapshot queue;
         static QcSnapshot after;
-        const bool ready = qc_list(remote, pull, &listing) && qc_fetch(remote, pull, &listing) && qc_order(&listing, strtoul(number, NULL, 10), &queue);
+        const bool ready = qc_list(remote, pull, &listing) && qc_fetch(remote, pull, &listing) && qc_order(&listing, own, &queue);
         if (ready)
         {
             QcReport report = { 0 };
@@ -662,7 +685,7 @@ static QcStatus qc_now(const char* number, bool quiet)
             const bool silent = settled && quiet && status != QC_UNKNOWN && (qc_shown(number, status == QC_CONFLICT ? key : "") || status == QC_CLEAR);
             if (settled && !silent)
             {
-                printf("#%s (%.12s) %s%s", number, listing.head, status == QC_CLEAR ? "merges cleanly with main and the queue\n" : "", report.text);
+                printf("%s (%.12s) %s%s", subject, listing.head, status == QC_CLEAR ? "merges cleanly with main and the queue\n" : "", report.text);
                 printf("  as of main %.12s and %u queued before it%s", listing.main, queue.count, queue.leftover != 0 ? ", with old queue branches ignored" : "");
                 printf("%s%s\n", strcmp(base, "main") != 0 ? "; stacked on " : "", strcmp(base, "main") != 0 ? base : "");
             }
@@ -672,12 +695,45 @@ static QcStatus qc_now(const char* number, bool quiet)
     if (!settled)
     {
         status = QC_UNKNOWN;
-        fprintf(stderr, "queue-conflicts: unknown: main, the queue or #%s kept changing, or couldn't be read. Run it again\n", number);
+        fprintf(stderr, "queue-conflicts: unknown: main, the queue or %s kept changing, or couldn't be read. Run it again\n", subject);
     }
     return status;
 }
 
-static QcStatus qc_at(int count, char** commits)
+// A merge of main into a branch can leave the result on main exactly as it was. Compare the
+// two hypothetical merges against one fixed base. Neither conflict trees nor failures count.
+static QcStatus qc_compare_push(const char* main, const char* posted, const char* local)
+{
+    const QcMerge before = qc_merge(main, posted);
+    const QcMerge after = qc_merge(main, local);
+    QcStatus status = QC_UNKNOWN;
+    printf("main %s  posted %s  local %s\n", main, posted, local);
+    if (before.status == QC_UNKNOWN || after.status == QC_UNKNOWN)
+    {
+        puts("Unknown merge result. Check the three commits and their history.");
+    }
+    else if (before.status == QC_CONFLICT || after.status == QC_CONFLICT)
+    {
+        status = QC_CONFLICT;
+        printf("Conflict with main on %s. Resolve it before comparing trees.\n",
+               before.status != QC_CONFLICT ? "the local head" : after.status != QC_CONFLICT ? "the posted head" : "both heads");
+    }
+    else if (strcmp(before.tree, after.tree) == 0)
+    {
+        status = QC_CLEAR;
+        printf("Same merge tree %s. A refresh alone would restart PR checks.\n", before.tree);
+    }
+    else
+    {
+        status = QC_DIFFERENT;
+        printf("Different merge trees. Posted gives %s and local gives %s.\n", before.tree, after.tree);
+    }
+    free(before.paths);
+    free(after.paths);
+    return status;
+}
+
+static QcStatus qc_at(int count, char** commits, bool compare)
 {
     static QcSnapshot snapshot;
     qc_open_store();
@@ -696,8 +752,8 @@ static QcStatus qc_at(int count, char** commits)
     }
     snapshot.count = (uint32_t)count - 2;
     char key[(BUSTER_QC_ENTRIES + 2) * 41];
-    const QcStatus status = qc_compare(&snapshot, stdout, key, sizeof(key));
-    if (status == QC_CLEAR)
+    const QcStatus status = compare ? qc_compare_push(snapshot.main, snapshot.head, snapshot.entries[0].head) : qc_compare(&snapshot, stdout, key, sizeof(key));
+    if (!compare && status == QC_CLEAR)
     {
         printf("%.12s merges cleanly with main and the queue\n", snapshot.head);
     }
@@ -819,6 +875,9 @@ static int qc_self_test(void)
     qc_queue("");
     qc_expect("an empty queue", "10", QC_CLEAR, "merges cleanly with main and the queue", NULL);
     qc_queue("10");
+    qc_expect("local head before a PR", "--local", QC_CLEAR, "local HEAD", "conflicts");
+    qc_shell("git checkout -q --detach main && sed -i '5s/.*/unpublished/' src/buster/compiler/a.c && git commit -qam unpublished");
+    qc_expect("a commit only in this checkout", "--local", QC_CONFLICT, "conflicts with #10", "merges cleanly");
     qc_expect("a file that both change, which merges", "11", QC_CLEAR, "1 queued before it", "conflicts");
     qc_expect("a real conflict names the change, the paths and the measurements", "12", QC_CONFLICT, "conflicts with #10, 1 of 1 in the queue, which lands first\n  paths: src/buster/compiler/a.c\n  measurements of this head that the resolved source may need again: wf_bench --sweep\n", NULL);
     qc_expect("a clean answer is quiet", "--quiet 11", QC_CLEAR, "", NULL);
@@ -871,6 +930,8 @@ static int qc_self_test(void)
     qc_queue("10");
     qc_expect("a queued change that can't land doesn't count", "13", QC_CLEAR, "#10, 1 of 1 in the queue, conflicts with main or the queue itself", NULL);
     qc_expect("a conflict with main hides the queue's", "12", QC_CONFLICT, "conflicts with main", "#10");
+    qc_shell("git checkout -q --detach refs/pull/12/head");
+    qc_expect("local head conflicts with main", "--local", QC_CONFLICT, "conflicts with main", "merges cleanly");
     qc_queue("");
     // A queue reference that disappears between the listing and the fetch, and one that keeps changing.
     qc_shell("mkdir -p \"$QC/bin\"; echo 1 > \"$QC/when\"; echo \"real=$(command -v git)\" > \"$QC/real\"; cat > \"$QC/bin/git\" <<'END'\n"
@@ -903,6 +964,15 @@ static int qc_self_test(void)
     qc_expect("a replay of commits", "--at main~1 refs/pull/12/head refs/pull/14/head refs/pull/10/head", QC_CONFLICT, ", 2 of 2 in the queue", NULL);
     qc_expect("a clean replay", "--at main~1 refs/pull/12/head refs/pull/14/head", QC_CLEAR, "merges cleanly", NULL);
     qc_expect("a commit that isn't here", "--at main nothing", QC_UNKNOWN, "no commit nothing", NULL);
+    qc_shell("git checkout -q -b refreshed refs/pull/14/head && git merge -qm refresh main");
+    qc_expect("refresh alone", "--compare main refs/pull/14/head refreshed", QC_CLEAR, "Same merge tree", NULL);
+    qc_expect("new content", "--compare main refs/pull/14/head refs/pull/11/head", QC_DIFFERENT, "Different merge trees", "Same merge tree");
+    qc_expect("conflicting posted head", "--compare main refs/pull/12/head refreshed", QC_CONFLICT, "the posted head", "Same merge tree");
+    qc_expect("conflicting local head", "--compare main refreshed refs/pull/12/head", QC_CONFLICT, "the local head", "Same merge tree");
+    qc_expect("same conflict twice", "--compare main refs/pull/12/head refs/pull/12/head", QC_CONFLICT, "both heads", "Same merge tree");
+    qc_expect("missing proposed commit", "--compare main refreshed missing", QC_UNKNOWN, "no commit missing", "Same merge tree");
+    qc_expect("unrelated proposed commit", "--compare main refreshed other", QC_UNKNOWN, "Unknown merge result", "Same merge tree");
+    qc_expect("missing argument", "--compare main refreshed", QC_USAGE, "usage", NULL);
     qc_expect("a wrong command", "12x", QC_USAGE, "usage", NULL);
     qc_shell("git clone -q --depth 1 --no-local \"$QC/origin.git\" \"$QC/shallow\"");
     qc_format(path, sizeof(path), "%s/shallow", qc_work);
@@ -928,9 +998,17 @@ int main(int argc, char** argv)
     {
         status = qc_self_test();
     }
+    else if (argc == 2 && strcmp(argv[1], "--local") == 0)
+    {
+        status = qc_now(NULL, false);
+    }
     else if (argc >= 4 && strcmp(argv[1], "--at") == 0)
     {
-        status = qc_at(argc - 2, argv + 2);
+        status = qc_at(argc - 2, argv + 2, false);
+    }
+    else if (argc == 5 && strcmp(argv[1], "--compare") == 0)
+    {
+        status = qc_at(3, argv + 2, true);
     }
     else if (number[0] >= '1' && number[0] <= '9' && strlen(number) < 10 && strspn(number, "0123456789") == strlen(number))
     {
@@ -938,7 +1016,7 @@ int main(int argc, char** argv)
     }
     else
     {
-        fprintf(stderr, "usage: queue-conflicts [--quiet] PR, --at MAIN HEAD PEER..., or --self-test\n");
+        fprintf(stderr, "usage: queue-conflicts [--quiet] PR, --local, --at MAIN HEAD PEER..., --compare MAIN POSTED LOCAL, or --self-test\n");
     }
     return status;
 }

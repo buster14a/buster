@@ -3336,15 +3336,16 @@ static bool changes_main_policy(Text workflow)
         // Its MSan and TSan items (#5467) wherever the test job runs the sanitizer configurations: the same condition.
         { 13, "      configurations: ${{ (github.event_name == 'pull_request' || needs.evidence.outputs.scope == 'plain') && 'wavefront' || 'wavefront memory thread' }}" },
         // Other hosts (#6270, #5672): hosts.yml runs the AVX2 (v3) wavefront gates on any ubuntu-26.04 runner without
-        // drawing an AVX-512 machine, wherever the hosted rows and wavefront gates run.
+        // drawing an AVX-512 machine, wherever the hosted rows and wavefront gates run but on pull requests: the merge
+        // queue's candidate is the first to run them.
         { 14, "    name: Other hosts" },
         { 14, "    needs: [changes, evidence, policy, prepare-hosted-tools]" },
-        { 14, "    if: ${{ !cancelled() && needs.prepare-hosted-tools.result == 'success' && github.repository_id == '1421805693' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.policy.result == 'success') }}" },
+        { 14, "    if: ${{ !cancelled() && needs.prepare-hosted-tools.result == 'success' && github.repository_id == '1421805693' && github.event_name != 'pull_request' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) && (github.event_name != 'merge_group' || needs.policy.result == 'success') }}" },
         { 14, "    uses: ./.github/workflows/hosts.yml" },
         { 14, "      hosted-tools: ${{ needs.prepare-hosted-tools.outputs.artifact-name }}" },
         { 14, "      wavefront-inputs: ${{ needs.prepare-hosted-tools.outputs.wavefront-artifact-name }}" },
         // The gates of m1 and t1 and the campaign of fw1 for AVX2, under the wavefront job's condition for m1 and t1.
-        { 14, "      items: ${{ (github.event_name == 'pull_request' || needs.evidence.outputs.scope == 'plain') && '[\"v3-1\", \"v3-2\"]' || '[\"v3-1\", \"v3-2\", \"v3-3\", \"v3-4\", \"v3-5\"]' }}" },
+        { 14, "      items: ${{ needs.evidence.outputs.scope == 'plain' && '[\"v3-1\", \"v3-2\"]' || '[\"v3-1\", \"v3-2\", \"v3-3\", \"v3-4\", \"v3-5\"]' }}" },
         { 4, "      wavefront: true" },
     };
     bool seen[sizeof(required) / sizeof(required[0])] = { false };
@@ -3659,11 +3660,13 @@ static void changes_test_main_policy(ChangesTest* test, Text workflow)
         { "\n  hosts:\n", "    uses: ./.github/workflows/hosts.yml", "    uses: ./.github/workflows/absent.yml", "missing other hosts workflow" },
         { "\n  hosts:\n", "needs.prepare-hosted-tools.result == 'success' && ", "", "other hosts bypass preparation failure" },
         { "\n  hosts:\n", "    needs: [changes, evidence, policy, prepare-hosted-tools]", "    needs: [changes, evidence, policy]", "other hosts omit the preparation dependency" },
-        { "\n  hosts:\n", " && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.policy.result == 'success') }}", " && github.event_name != 'pull_request' }}", "a pull request skips other hosts" },
+        { "\n  hosts:\n", " && github.event_name != 'pull_request' && ", " && ", "a pull request waits for other hosts" },
+        { "\n  hosts:\n", " && github.event_name != 'pull_request' && ", " && github.event_name != 'merge_group' && ", "a merge-queue candidate skips other hosts" },
+        { "\n  hosts:\n", " && (github.event_name != 'merge_group' || needs.policy.result == 'success') }}", " }}", "a merge-queue candidate's other hosts bypass the policy" },
         { "\n  hosts:\n", "      wavefront-inputs: ${{ needs.prepare-hosted-tools.outputs.wavefront-artifact-name }}", "      wavefront-inputs: ''", "other hosts without their bundle" },
         { "\n  hosts:\n", ", \"v3-3\", \"v3-4\", \"v3-5\"]' }}", "]' }}", "a merge-queue candidate without the AVX2 sanitizer items" },
         { "\n  hosts:\n", ", \"v3-5\"]' }}", "]' }}", "a merge-queue candidate without the AVX2 fuzzer" },
-        { "\n  hosts:\n", " || needs.evidence.outputs.scope == 'plain') && '[\"v3-1\"", " || true) && '[\"v3-1\"", "the AVX2 sanitizer items never run" },
+        { "\n  hosts:\n", "needs.evidence.outputs.scope == 'plain' && '[\"v3-1\"", "true && '[\"v3-1\"", "the AVX2 sanitizer items never run" },
         { "  qualification:", "test, wavefront, hosts, fuzz", "test, wavefront, fuzz", "the aggregate does not await other hosts" },
         { "  qualification:", "          HOSTS_RESULT: ${{ needs.hosts.result }}\n", "", "the aggregate ignores other hosts" },
     };
@@ -4503,7 +4506,8 @@ static bool changes_drawn_policy(Text drawn, Text script)
     };
     static const char* const wavefront_run[] = {
         "\n        if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION == 'wavefront'\n",
-        "\n              w1) gates=(--except opt,san --keep-tmp) ;;\n              w2) gates=(--only build,opt,san) ;;\n              *) ",
+        "\n              w1) gates=(--except opt,san,calls --keep-tmp) ;;\n              w2)\n                  gates=(--only build,opt,san,calls)\n"
+        "                  if [ \"$GITHUB_EVENT_NAME\" = pull_request ]; then gates=(--only build,opt,san); fi\n                  ;;\n              *) ",
         "\n          \"$RUNNER_TEMP/wf_gates\" \"${gates[@]}\" --arch vector --inputs \"$RUNNER_TEMP/wavefront-inputs\" --clang \"$(command -v clang)\" \\\n",
         "\n            --tmp /dev/shm/wf_gates --require-qemu 2>&1 | tee \"$RUNNER_TEMP/wf_gates.log\"\n",
         NULL,
@@ -4514,7 +4518,7 @@ static bool changes_drawn_policy(Text drawn, Text script)
         NULL,
     };
     static const char* const wavefront_host_diff[] = {
-        "\n        if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION == 'wavefront' && env.BUSTER_VECTOR_ITEM == 'w1'\n",
+        "\n        if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION == 'wavefront' && env.BUSTER_VECTOR_ITEM == 'w1' && github.event_name != 'pull_request'\n",
         "\n          \"$RUNNER_TEMP/wf_gates\" --only build --arch v3 --linker clang --inputs \"$RUNNER_TEMP/wavefront-inputs\" --clang \"$(command -v clang)\" \\\n",
         "\n          \"$RUNNER_TEMP/wf_host_diff\" --zen5-dir /dev/shm/wf_gates --v3-dir /dev/shm/wf_gates_v3 --inputs \"$RUNNER_TEMP/wavefront-inputs\" --repo .\n",
         NULL,
@@ -4552,8 +4556,8 @@ static bool changes_drawn_policy(Text drawn, Text script)
     };
     valid = valid && strstr(text, "\n                  if [ \"$BUSTER_DRAW_CONFIGURATION\" != wavefront ]; then settings+=(\"BUSTER_SANITIZER=$BUSTER_DRAW_CONFIGURATION\"); fi\n") != NULL;
     const char* gates = changes_step_holding(text, "Read the wavefront corpora from the offline bundle", wavefront_read, NULL);
-    gates = changes_step_holding(gates, "Run the wavefront gates", wavefront_run, NULL);
     gates = changes_step_holding(gates, "Check the AVX2 vector layer against AVX-512 instructions", wavefront_isa_test, NULL);
+    gates = changes_step_holding(gates, "Run the wavefront gates", wavefront_run, NULL);
     gates = changes_step_holding(gates, "Compare Zen 5 and AVX2 objects, messages and C++ output", wavefront_host_diff, NULL);
     gates = changes_step_holding(gates, "Set fatal sanitizer policy and verify the wavefront item's detector", wavefront_policy, NULL);
     gates = changes_step_holding(gates, "Run the wavefront gates under MemorySanitizer", wavefront_msan, NULL);
@@ -4738,8 +4742,13 @@ static void changes_test_drawn_policy(ChangesTest* test, Text drawn, Text script
         { 0, "settings=(BUSTER_HOST_ARCH=vector BUSTER_HOSTED_LLVM_LIBRARIES=0)", "settings=(BUSTER_HOST_ARCH=native BUSTER_HOSTED_LLVM_LIBRARIES=0)", "the wavefront gates on the native target" },
         { 0, "--arch vector --inputs", "--inputs", "the wavefront gates for the 9700X's znver5 target" },
         { 0, "\"$RUNNER_TEMP/wf_gates\" \"${gates[@]}\" --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only build,self --arch vector", "the wavefront gates run in part" },
-        { 0, "w1) gates=(--except opt,san --keep-tmp) ;;", "w1) gates=(--except opt,san,rad --keep-tmp) ;;", "a wavefront gate that neither item runs" },
-        { 0, "w2) gates=(--only build,opt,san) ;;", "w2) gates=(--only build,san) ;;", "the optimizing compiler's suites that neither item runs" },
+        { 0, "w1) gates=(--except opt,san,calls --keep-tmp) ;;", "w1) gates=(--except opt,san,calls,rad --keep-tmp) ;;", "a wavefront gate that neither item runs" },
+        { 0, "                  gates=(--only build,opt,san,calls)\n", "                  gates=(--only build,san,calls)\n", "the optimizing compiler's suites that neither item runs" },
+        { 0, "                  gates=(--only build,opt,san,calls)\n", "                  gates=(--only build,opt,san)\n", "generated calls missing from both items" },
+        { 0, "then gates=(--only build,opt,san); fi", "then gates=(--only build,san); fi", "a pull request without the optimizing compiler's suites" },
+        { 0, "if [ \"$GITHUB_EVENT_NAME\" = pull_request ]; then gates=", "if [ \"$GITHUB_EVENT_NAME\" != schedule ]; then gates=", "a merge-queue candidate without the generated calls" },
+        { 0, "env.BUSTER_VECTOR_ITEM == 'w1' && github.event_name != 'pull_request'\n", "env.BUSTER_VECTOR_ITEM == 'w1' && github.event_name != 'merge_group'\n", "a merge-queue candidate without the Zen 5 vs AVX2 output comparison" },
+        { 0, "w1) gates=(--except opt,san,calls --keep-tmp) ;;", "w1) gates=(--except opt,san --keep-tmp) ;;", "generated calls repeated on the comparison runner" },
         { 0, "            --tmp /dev/shm/wf_gates --require-qemu 2>&1 | tee \"$RUNNER_TEMP/wf_gates.log\"\n", "            --tmp /dev/shm/wf_gates 2>&1 | tee \"$RUNNER_TEMP/wf_gates.log\"\n", "the hosted wavefront gates skip a missing QEMU's start check" },
         { 0, "          \"$RUNNER_TEMP/wf_host_isa_test\" --repo . --require-avx512\n", "          \"$RUNNER_TEMP/wf_host_isa_test\" --repo .\n", "the drawn AVX-512 vector-layer test without --require-avx512" },
         { 0, "      - name: Check the AVX2 vector layer against AVX-512 instructions\n", "      - name: Check nothing\n", "the AVX2 vector-layer comparison dropped" },
@@ -4833,7 +4842,7 @@ static bool changes_hosts_policy(Text hosts)
     };
     static const char* const run_step[] = {
         "\n        if: matrix.item != 'v3-5'\n",
-        "\n              v3-1) gates=(--except opt,san) ;;\n              v3-2) gates=(--only build,opt,san) ;;\n"
+        "\n              v3-1) gates=(--except opt,san,cxx) ;;\n              v3-2) gates=(--only build,opt,san,cxx) ;;\n"
         "              v3-3) gates=(--only msan,equiv) ;;\n              v3-4) gates=(--only tsan,csmith,number,gen) ;;\n              *) ",
         "\n          \"$RUNNER_TEMP/wf_gates\" \"${gates[@]}\" --arch v3 --linker clang --inputs \"$RUNNER_TEMP/wavefront-inputs\" --clang \"$(command -v clang)\" \\\n",
         "\n            --tmp /dev/shm/wf_gates --require-qemu 2>&1 | tee \"$RUNNER_TEMP/wf_gates.log\"\n",
@@ -4942,8 +4951,10 @@ static void changes_test_hosts_policy(ChangesTest* test, Text hosts)
         { "          \"$RUNNER_TEMP/sanitizers\" probe \"$RUNNER_TEMP/sanitizer-probes\"\n", "", "the AVX2 sanitizer items without their detector's proof" },
         { "          \"$RUNNER_TEMP/sanitizers\" audit \"$RUNNER_TEMP/sanitizer-reports\"\n", "", "the AVX2 sanitizer items without their audit" },
         { "      BUSTER_HOST_ARCH: v3\n", "      BUSTER_HOST_ARCH: vector\n", "other hosts built for vector instead of v3" },
-        { "v3-1) gates=(--except opt,san) ;;", "v3-1) gates=(--except opt,san,rad) ;;", "an AVX2 wavefront gate that neither item runs" },
-        { "v3-2) gates=(--only build,opt,san) ;;", "v3-2) gates=(--only build,san) ;;", "the AVX2 optimizer gates dropped" },
+        { "v3-1) gates=(--except opt,san,cxx) ;;", "v3-1) gates=(--except opt,san,cxx,rad) ;;", "an AVX2 wavefront gate that neither item runs" },
+        { "v3-2) gates=(--only build,opt,san,cxx) ;;", "v3-2) gates=(--only build,san,cxx) ;;", "the AVX2 optimizer gates dropped" },
+        { "v3-1) gates=(--except opt,san,cxx) ;;", "v3-1) gates=(--except opt,san) ;;", "both AVX2 items run the C++ gate" },
+        { "v3-2) gates=(--only build,opt,san,cxx) ;;", "v3-2) gates=(--only build,opt,san) ;;", "neither AVX2 item runs the C++ gate" },
         { "--arch v3 --linker clang --inputs", "--arch vector --linker clang --inputs", "hosts.yml running vector instead of v3" },
         { "--tmp /dev/shm/wf_gates --require-qemu", "--tmp /dev/shm/wf_gates", "hosts.yml skipping missing QEMU" },
         { "\"$RUNNER_TEMP/wf_host_isa_test\" --repo .\n", "\"$RUNNER_TEMP/wf_host_isa_test\" --repo . --require-avx512\n", "hosts.yml requiring AVX-512 on an arbitrary runner" },
