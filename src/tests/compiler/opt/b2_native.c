@@ -820,12 +820,12 @@ static bool b2n_store_matters(B2Faults* f, WfOptPhysMop* pm, WfOptPhysCert* pc, 
     return found;
 }
 
-// The first store to a wide slot of function FI that must not write only 16 bytes. If it does, the slot keeps what it had above them.
+// The first store to a wide slot of S's function FI that must not write only 16 bytes. If it does, the slot keeps what it had above them.
 // That is right where it had the same value, and doesn't matter where nothing reads it, as when K-RA saves a register that an
-// operation borrows. So the checker has to refuse the code without the store.
-static bool b2n_find_store(B2nNative* n, uint32_t fi, B2nStore* store)
+// operation borrows. So the checker has to refuse the code without the store. It also does where only the 16 bytes are read, which is
+// why b2n_shows leaves out every function with a value of up to 16 bytes in a vector register.
+static bool b2n_find_store(B2xSuite* s, uint32_t fi, B2nStore* store)
 {
-    B2xSuite* const s = &n->suite;
     WfOptB2FuncOut out;
     B2Faults f;
     memset(&out, 0, sizeof(out));
@@ -1208,7 +1208,7 @@ static const char* b2n_compile(B2nNative* n, uint32_t target, uint32_t fi, enum 
     {
         why = BUSTER_B2N_NO_SHA;
     }
-    else if (half && !b2n_find_store(n, fi, &store))
+    else if (half && !b2n_find_store(s, fi, &store))
     {
         why = "there is no place for the mistake";
     }

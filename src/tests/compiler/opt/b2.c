@@ -780,6 +780,48 @@ static bool b2_run_unused_results(bool quiet)
     return ok;
 }
 
+// Which functions the native test may have store 16 bytes of a wide value. The checker refuses all three without the store, but LOW reads only
+// the 16 bytes that a short one leaves right. b2n_only_wide keeps it out, and HIGH with it, for the value of 16 bytes that they return.
+static bool b2_run_short_stores(bool quiet)
+{
+    static const char ir[] =
+        "extern fn @c() -> void\n"
+        "fn @whole(v512) -> v512 [auto, x86-64-v4] {\nbb0:\n  %0:v512 = param 0\n  call @c()\n  ret %0\n}\n"
+        "fn @low(v512) -> v128 [auto, x86-64-v4] {\nbb0:\n  %0:v512 = param 0\n  call @c()\n  %1:v128 = vec.un quarter %0 imm 0\n  ret %1\n}\n"
+        "fn @high(v512) -> v128 [auto, x86-64-v4] {\nbb0:\n  %0:v512 = param 0\n  call @c()\n  %1:v128 = vec.un quarter %0 imm 3\n  ret %1\n}\n";
+    static const bool wanted[] = { true, false, false };
+    const uint32_t count = sizeof(wanted) / sizeof(wanted[0]);
+    char why[256] = "out of memory";
+    B2xSuite s;
+    memset(&s, 0, sizeof(s));
+    bool ok = wf_opt_mod_init(&s.mod, UINT64_C(8) << 20) && wf_opt_ir_arena_init(&s.scratch, UINT64_C(16) << 20) &&
+              wf_opt_parse_ir(ir, sizeof(ir) - 1u, &s.mod, why, sizeof(why)) && wf_opt_verify_module(&s.scratch, &s.mod).ok;
+    ok = ok && s.mod.func_count == count && b2x_compile(&s.code, &s.mod);
+    if (!ok)
+    {
+        fprintf(stderr, "SELF-TEST FAIL [short stores]: B2 never saw the functions: %s\n", why);
+    }
+    for (uint32_t i = 0u; i < count && ok; i += 1u)
+    {
+        B2nStore store = { 0 };
+        const bool needed = b2n_find_store(&s, i, &store);
+        ok = needed && b2n_only_wide(&s.mod.funcs[i]) == wanted[i];
+        if (!ok)
+        {
+            fprintf(stderr, "SELF-TEST FAIL [short stores]: function %u: %s\n", i,
+                    !needed ? "the checker takes it without its store" : wanted[i] ? "a short store shows, but it is left out" : "it reads 16 bytes, but it isn't left out");
+        }
+    }
+    b2x_free(&s.code);
+    wf_opt_ir_arena_destroy(&s.scratch);
+    wf_opt_mod_destroy(&s.mod);
+    if (ok && !quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: a short store goes only to a function that reads its wide values whole\n");
+    }
+    return ok;
+}
+
 // Whether each register has a number of its own that leads back to its class and lane, whether no other number is a register, and
 // whether the numbers are the ones that the masks of 64 registers, the encoder and K-Emit count on (#6125).
 static bool b2_run_register_numbers(bool quiet)
@@ -2567,7 +2609,7 @@ int main(int argc, char** argv)
               b2_run_register_numbers(quiet) && b2_run_wide_choices(quiet) && b2_run_mask_choices(quiet) &&
               b2_run_access_choices(quiet) && b2_run_arith_choices(quiet) && b2_run_frame_places(quiet) && b2_run_operand_symbols(quiet) &&
               b2_run_emit_needs(quiet) && b2_run_wide_refusals(quiet) && b2_run_call_prices(quiet) && b2_run_call_choices(quiet) &&
-              b2_run_price_memory(quiet) && b2_run_many_prices(quiet) && b2_run_write_blocks(quiet) && b2_run_unused_results(quiet)) ? 0 : 1;
+              b2_run_price_memory(quiet) && b2_run_many_prices(quiet) && b2_run_write_blocks(quiet) && b2_run_unused_results(quiet) && b2_run_short_stores(quiet)) ? 0 : 1;
     }
     else if (arg_ok && do_exec && only_fn != NULL)
     {
