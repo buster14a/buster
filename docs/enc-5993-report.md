@@ -4,6 +4,7 @@
 
 - **Pinned Base Commit**: `1c4e6c05de1031a2c9f0b822fff075fa416a6d90` (`main`)
 - **Isolated Branch**: `agy/5993-enc-relax-budget`
+- **Raw Measurement Evidence**: [enc-relax-5993-agy-2026-12-28](https://github.com/buster14a/buster-performance/tree/3dceba94073031e1323349ea244d31b35647a055/docs/measurements/enc-relax-5993-agy-2026-12-28) (`buster14a/buster-performance` commit `3dceba94073031e1323349ea244d31b35647a055`)
 - **Host Environment (All Empirical Measurements Below)**: Intel Xeon Platinum 8581C (Emerald Rapids, 4 vCPU, 2.10 GHz nominal TSC, AVX-512F/BW/DQ/VL/VBMI/VBMI2/VNNI/VPOPCNTDQ/BITALG/GFNI/VAES, 48 KiB L1D / 32 KiB L1I per core, 2 MiB L2 per core), Linux x86-64, pinned toolchain `clang 23.1.4` with the repository's Zen 5 host flags (`-O3 -march=x86-64-v4 -maes -mgfni -mvaes -mavx512vbmi -mavx512vbmi2 -mavx512vpopcntdq -mavx512bitalg -mavx512vnni -mtune=znver5`; never `-march=znver5`). **No Benchpress / Ryzen 7 9700X runs were performed.**
 - **Production Changes (3 compiler files + 1 standalone C replay tool)**:
   - `src/buster/compiler/opt/x86_64/enc.h`
