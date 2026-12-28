@@ -2242,61 +2242,68 @@ struct WfTile
     uint32_t count;
     bool saw_char;
     bool saw_float;
-    bool has_amp;
     // What wf_parse_int_slow_ext left for wf_intern_tile to drop: 1 for the WF_TOK_OTHER tokens of a signed exponent, 2 for the
     // tokens behind a WF_TOK_NUMBER_HEAD, which wf_number_tails_cold marks first (#5913).
     uint8_t exp_hole;
     bool body_pragmas; // a pragma stands inside braces: set by wf_lower_tile (#6139)
     uint32_t dyn_line_count;
     uint8_t* kind;
-    uint8_t* tok_len;
+    union
+    {
+        uint8_t* tok_len;
+        uint8_t* brace_depth;
+    };
     uint32_t* data;
     uint8_t* alt_kind;
     uint32_t* alt_data;
-    uint8_t* buf1_kind;
+    union
+    {
+        uint8_t* buf1_kind;
+        uint8_t* paren_depth;
+    };
     uint32_t* buf1_data;
+    uint64_t* semi_mask;
+    uint64_t* top_end_mask;
 
     // The interner has drained every queue when the preprocessor receives a tile.
     // The structure scan writes the whole live range of each mask, plus its sentinel,
-    // before lowering. Give each queue the same first cache lines as one of those
-    // masks. The two uses never overlap, even in a tile assembled from several fills.
+    // before lowering. Give the two common queues the same first cache lines as the masks.
+    // The two uses never overlap, even in a tile assembled from several fills.
 #ifndef BUSTER_WF_INTERN_BLK
 #define BUSTER_WF_INTERN_BLK 2048u
 #endif
 #define BUSTER_WF_INTERN_ACC (BUSTER_WF_INTERN_BLK * 2u)
+    // The second tile never runs the interner. Its short declarations
+    // can keep all six columns in the long-name queue's storage.
+#define BUSTER_WF_SLICE_WINDOW 512u
     union
     {
-        uint64_t semi_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
+        uint16_t intern_xlong_idxs[BUSTER_WF_INTERN_ACC + 128u] __attribute__((aligned(64)));
+        struct
+        {
+            uint8_t slice_k[BUSTER_WF_SLICE_WINDOW] __attribute__((aligned(64)));
+            uint8_t slice_b[BUSTER_WF_SLICE_WINDOW] __attribute__((aligned(64)));
+            uint8_t slice_p[BUSTER_WF_SLICE_WINDOW] __attribute__((aligned(64)));
+            uint32_t slice_d[BUSTER_WF_SLICE_WINDOW] __attribute__((aligned(64)));
+            uint64_t slice_semi[BUSTER_WF_SLICE_WINDOW / 64u + 8u] __attribute__((aligned(64)));
+            uint64_t slice_top[BUSTER_WF_SLICE_WINDOW / 64u + 8u] __attribute__((aligned(64)));
+        };
+    };
+    union
+    {
+        uint64_t semi_store[BUSTER_WF_TILE_WORDS + 8u] __attribute__((aligned(64)));
         uint16_t intern_id8_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
     };
+    uint16_t intern_int1_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
     union
     {
-        uint64_t rbrace_b0_mask[BUSTER_WF_TILE_WORDS + 8u] __attribute__((aligned(64)));
+        uint64_t top_end_store[BUSTER_WF_TILE_WORDS + 8u] __attribute__((aligned(64)));
         uint16_t intern_id24_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
     };
+    uint16_t intern_int2_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
+    uint16_t intern_int3_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
     union
     {
-        uint64_t top_end_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
-        uint16_t intern_int1_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
-    };
-    union
-    {
-        uint64_t amp_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
-        uint16_t intern_xlong_idxs[BUSTER_WF_INTERN_ACC + 128u] __attribute__((aligned(64)));
-    };
-    union
-    {
-        uint64_t comma_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
-        uint16_t intern_int2_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
-    };
-    union
-    {
-        uint64_t rparen_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
-        uint16_t intern_int3_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
-    };
-    union
-    {
-        uint64_t rparen_p0_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
         uint16_t intern_int4p_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
         struct
         {
@@ -2310,12 +2317,8 @@ struct WfTile
     uint32_t dyn_line_off[BUSTER_WF_MAX_DYN_LINE];
     // Lexing and interning need token lengths. The structure scan replaces
     // them with brace depths for lowering, after the last preprocessor fill.
-    union
-    {
-        uint8_t tok_len_buf0[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
-        uint8_t brace_depth[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
-    };
-    uint8_t paren_depth[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
+    uint8_t tok_len_buf0[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
+    uint8_t paren_buf0[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
     uint8_t kind_buf0[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
     uint32_t data_buf0[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
 };

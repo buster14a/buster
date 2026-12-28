@@ -1357,3 +1357,65 @@ I ran 5,120 additional comparisons on the optimizing driver at
 at the other consumer of the same expression grammar. The reader,
 compiler sources and secondary driver build commands are in the
 [archive](https://github.com/buster14a/buster-performance/tree/03f05e5160c22971c1f1dd139e8b2285fed99da0/docs/measurements/wf4961-delta-cad166).
+
+## Which state has to exist during a cold compile?
+
+On the hardware counters, taking branches out of the expression loop
+did little to change the full compilation. In 36 rounds of
+`eddy-count`, user cycle ratios against the pin were as follows.
+
+| Build | SQLite | RAD Debugger | radbin | lnk |
+| --- | ---: | ---: | ---: | ---: |
+| `harbor2` | 1.0114 | 1.0190 | 1.0121 | 1.0097 |
+| `eddy6` | 1.0120 | 1.0168 | 1.0089 | 1.0094 |
+| `eddy7` | 1.0119 | 1.0210 | 1.0134 | 1.0123 |
+
+The sixth saved a few more misses on SQLite and lost ground on
+RAD. The third cut instructions on all four and took more cycles
+than the incumbent on all four. I dropped this family. I kept the
+smaller structural index. Here are the paired wall ratios from 24
+rounds of `wake-time`. The last column directly pairs the second
+and first contenders using the same round bootstrap as above.
+
+| Group | harbor2 | wake6 | wake7 | harbor2 / wake6 [95%] |
+| --- | ---: | ---: | ---: | --- |
+| SQLite | 1.0078 | 1.0087 | 1.0108 | 0.9977 [0.9942, 1.0039] |
+| Lua | 1.0354 | 1.0388 | 1.0349 | 1.0030 [1.0006, 1.0042] |
+| musl | 1.0944 | 1.0959 | 1.0938 | 1.0015 [1.0000, 1.0026] |
+| c-testsuite | 1.0641 | 1.0742 | 1.0642 | 1.0130 [1.0052, 1.0175] |
+| RAD Debugger | 1.0173 | 1.0168 | 1.0147 | 1.0005 [0.9986, 1.0014] |
+| radbin | 1.0055 | 1.0088 | 1.0080 | 1.0004 [0.9973, 1.0066] |
+| lnk | 1.0071 | 1.0107 | 1.0066 | 1.0021 [0.9984, 1.0075] |
+
+I added a separate cloud probe that calls mincore just before exit.
+Each cell gives the total number of resident 4 KiB pages in the
+general work mapping across the project, followed by the subset
+attributed to the scratch tile for deferred declarations. The probe
+includes prepopulation. A page crossing an allocation boundary goes
+to the last overlapping allocation. This excludes separate mappings
+for headers, stacks and code. Neither figure measures faults or time.
+
+| Group | harbor2 | wake6 | shelf2 | shelf3 |
+| --- | ---: | ---: | ---: | ---: |
+| Lua | 1553 / 281 | 1505 / 188 | 1466 / 140 | 1426 / 96 |
+| musl | 53154 / 10568 | 50792 / 7106 | 47656 / 3649 | 46257 / 1343 |
+| c-testsuite | 9403 / 924 | 8819 / 660 | 8555 / 396 | 8536 / 220 |
+
+The short-lived tile used for replay never interns names. `shelf1`
+uses its idle long-name work queue for four short columns. `shelf2`
+eliminates the close-brace index. A top-level boundary is a closing
+brace precisely when it is absent from the semicolon set. The two
+immutable sets also survive temporary parser sentinels. Both the
+ordinary and optimizing front ends use that rule. `shelf3` fits all
+six columns next to the control words on the first page.
+
+The cursor counts the 64-slot sentinel and retains two more vectors
+of slack. Requests above 384 use the original full tile with the
+same limit and diagnostic. On a nested crossing, copy the active
+prefix so an inline expansion can read its earlier body and the new
+parameter slice together. Restore the short view on return. The
+first three implementations each matched all 1,593 objects and
+diagnostics. The third also matched 29,696 generated cases, including
+12,288 focused on nesting and crossing the short-window boundary.
+The residency result justifies measuring the design. It does not
+establish a throughput improvement.

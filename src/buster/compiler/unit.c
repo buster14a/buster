@@ -1377,7 +1377,9 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
             eng->tile->buf1_data = b1d != NULL ? (uint32_t*)(b1d + 192u) : NULL;
             // Each raw macro window has drained before wf_structure_tile writes
             // parenthesis depths. The pipe has its own producer and slot buffers.
-            eng->tile->buf1_kind = eng->tile->paren_depth;
+            eng->tile->buf1_kind = eng->tile->paren_buf0;
+            eng->tile->semi_mask = eng->tile->semi_store;
+            eng->tile->top_end_mask = eng->tile->top_end_store;
             eng->tile->kind = eng->tile->kind_buf0;
             eng->tile->tok_len = eng->tile->tok_len_buf0;
             eng->tile->data = eng->tile->data_buf0;
@@ -1396,7 +1398,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->lazy_protos = (WfLazyProto*)wf_slab_alloc(tab_s, (uint64_t)eng->lazy_proto_cap * sizeof(WfLazyProto), 64u);
         eng->lazy_tok_k = (uint8_t*)wf_slab_alloc(tab_s, (uint64_t)(eng->lazy_tok_cap + 64u) * sizeof(uint8_t), 64u);
         eng->lazy_tok_d = (uint32_t*)wf_slab_alloc(tab_s, (uint64_t)(eng->lazy_tok_cap + 64u) * sizeof(uint32_t), 64u);
-        eng->lazy_tile = (WfTile*)wf_slab_alloc(s, sizeof(WfTile), 64u);
+        eng->lazy_tile = (WfTile*)wf_slab_alloc(s, sizeof(WfTile), 4096u);
         eng->lazy_saved_locals = (WfBind*)wf_slab_alloc(s, (uint64_t)(BUSTER_WF_MAX_UNDO + BUSTER_WF_MAX_TAG_UNDO) * sizeof(WfBind), 64u);
         eng->sym_dirty_ids = (uint32_t*)wf_slab_alloc(dirty_unused_s, 2048u * sizeof(uint32_t), 64u);
         eng->tag_dirty_ids = (uint32_t*)wf_slab_alloc(dirty_unused_s, 1024u * sizeof(uint32_t), 64u);
@@ -1406,9 +1408,12 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->asm_dirty_ids = (uint32_t*)wf_slab_alloc(dirty_unused_s, 1024u * sizeof(uint32_t), 64u);
         if (eng->lazy_tile != NULL)
         {
-            eng->lazy_tile->kind = eng->lazy_tile->kind_buf0;
-            eng->lazy_tile->tok_len = eng->lazy_tile->tok_len_buf0;
-            eng->lazy_tile->data = eng->lazy_tile->data_buf0;
+            eng->lazy_tile->kind = eng->lazy_tile->slice_k;
+            eng->lazy_tile->brace_depth = eng->lazy_tile->slice_b;
+            eng->lazy_tile->paren_depth = eng->lazy_tile->slice_p;
+            eng->lazy_tile->data = eng->lazy_tile->slice_d;
+            eng->lazy_tile->semi_mask = eng->lazy_tile->slice_semi;
+            eng->lazy_tile->top_end_mask = eng->lazy_tile->slice_top;
         }
         eng->tdata_cap = 256u << 10;
         eng->tdata = (uint8_t*)wf_slab_alloc(s, eng->tdata_cap, 64u);
@@ -1592,12 +1597,8 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
 #define BUSTER_WF_FIRST(pointer, bytes) { (void*)((uintptr_t)(pointer) & ~(uintptr_t)4095u), (bytes) }
                 const struct iovec first[] = {
                     BUSTER_WF_FIRST(t, 4096u),
-                    BUSTER_WF_FIRST(t->rbrace_b0_mask, 4096u),
+                    BUSTER_WF_FIRST(t->semi_mask, 4096u),
                     BUSTER_WF_FIRST(t->top_end_mask, 4096u),
-                    BUSTER_WF_FIRST(t->amp_mask, 4096u),
-                    BUSTER_WF_FIRST(t->comma_mask, 4096u),
-                    BUSTER_WF_FIRST(t->rparen_mask, 4096u),
-                    BUSTER_WF_FIRST(t->rparen_p0_mask, 4096u),
                     BUSTER_WF_FIRST(t->paren_depth, 4096u),
                     BUSTER_WF_FIRST(t->kind, 4096u),
                     BUSTER_WF_FIRST(t->tok_len, 4096u),
@@ -2549,7 +2550,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
         }
     }
     eng->lazy_tok_used = 0u;
-    eng->lazy_tile_used = 0u;
+    wf_slice_cursor(eng, 0u);
     eng->always_inline_unit += 1u;
     eng->carry_brace = 0u;
     eng->carry_paren = 0u;
@@ -4199,7 +4200,6 @@ struct WfPipeSlot
     uint32_t main_ident_id;
     uint32_t ident_count;
     bool saw_float;
-    bool has_amp;
     bool failed;
     bool last;
     const char* fail_reason;
@@ -4334,7 +4334,6 @@ static void* wf_pipe_fe_thread(void* arg)
         tile->alt_kind = pipe->fe_alt_kind;
         tile->alt_data = pipe->fe_alt_data;
         tile->saw_float = false;
-        tile->has_amp = false;
 
         uint32_t fill = 0u;
         uint32_t pending_exp = 0u;
@@ -4563,7 +4562,6 @@ static void* wf_pipe_fe_thread(void* arg)
         const bool is_last = fe->failed || (true_eof && !has_defer);
         s->count = fe->failed ? 0u : lower_end;
         s->saw_float = tile->saw_float;
-        s->has_amp = tile->has_amp;
         s->i64_count = fe->i64_count;
         s->f64_count = fe->f64_count;
         s->main_ident_id = fe->main_ident_id;
@@ -4680,6 +4678,9 @@ static bool wf_compile_memory_pipe_cold(
         pipe->fe_alt_kind = pipe->fe_tile.kind_buf0;
         pipe->fe_alt_data = pipe->fe_tile.data_buf0;
         pipe->fe_tile.tok_len = pipe->fe_tile.tok_len_buf0;
+        pipe->fe_tile.paren_depth = pipe->fe_tile.paren_buf0;
+        pipe->fe_tile.semi_mask = pipe->fe_tile.semi_store;
+        pipe->fe_tile.top_end_mask = pipe->fe_tile.top_end_store;
 
         pipe->fe_eng = *eng;
         pipe->fe_eng.tile = &pipe->fe_tile;
@@ -4757,7 +4758,6 @@ static bool wf_compile_memory_pipe_cold(
                         tile->data = s->data;
                         tile->count = s->count;
                         tile->saw_float = s->saw_float;
-                        tile->has_amp = s->has_amp;
                         const uint64_t t2 = timed ? wf_now_ns() : 0u;
                         eng->carry_brace = 0u;
                         eng->carry_paren = 0u;
@@ -4774,7 +4774,6 @@ static bool wf_compile_memory_pipe_cold(
                         const uint32_t scnt = s->count;
                         const bool was_last = s->last;
                         const bool had_flt = s->saw_float;
-                        const bool had_amp = s->has_amp;
                         if (consumed < scnt)
                         {
                             if (consumed == 0u && was_last)
@@ -4788,7 +4787,6 @@ static bool wf_compile_memory_pipe_cold(
                                 memcpy(be_d, s->data + consumed, (size_t)rem * sizeof(uint32_t));
                                 be_fill = rem;
                                 tile->saw_float = had_flt;
-                                tile->has_amp = had_amp;
                                 if (consumed == 0u)
                                 {
                                     cur_target = (be_fill + 16384u < defer_cap) ? (be_fill + 16384u) : defer_cap;
@@ -4846,7 +4844,6 @@ static bool wf_compile_memory_pipe_cold(
                         be_fill += take;
                         slot_off += take;
                         tile->saw_float |= s->saw_float;
-                        tile->has_amp |= s->has_amp;
                     }
                     if (slot_off == s->count)
                     {
@@ -4917,7 +4914,6 @@ static bool wf_compile_memory_pipe_cold(
                     cur_target = pipe_target;
                     be_fill = 0u;
                     tile->saw_float = false;
-                    tile->has_amp = false;
                 }
             }
 
@@ -7896,7 +7892,7 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->raw_byte_buf_used = 0u;
     eng->lex_in_raw_init = false;
     eng->lex_raw_need_comma = false;
-    eng->lazy_tile_used = 0u;
+    wf_slice_cursor(eng, 0u);
     eng->always_inline_unit += 1u;
     eng->carry_brace = 0u;
     eng->carry_paren = 0u;
@@ -8476,7 +8472,7 @@ static bool wf_compile_unit_pooled_ex(WfEngine* eng, const char* path, bool time
                         eng->pp_if_counter_stop = false;
                         eng->pp_elif_resume = false;
                         eng->hdr_replay_var = NULL;
-                        eng->lazy_tile_used = 0u;
+                        wf_slice_cursor(eng, 0u);
                         eng->always_inline_unit += 1u;
                         eng->raw_byte_buf_used = 0u;
                         eng->lex_in_raw_init = false;

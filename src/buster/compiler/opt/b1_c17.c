@@ -226,7 +226,7 @@ static inline bool wf_b1d_is_decl_stmt_start(const WfB1FnCtx* fc, const uint8_t*
     return yes;
 }
 
-// Lazily run wf_structure_tile(eng) only if a function body actually needs tile->paren_depth / rbrace_b0_mask
+// Lazily run wf_structure_tile(eng) only if a function body actually needs tile->paren_depth / top_end_mask
 // (local struct/union definition or _Generic or _Atomic(...) inside a function body).
 static void wf_b1d_ensure_structured(WfEngine* eng, bool* io_structured)
 {
