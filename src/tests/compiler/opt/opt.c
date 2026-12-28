@@ -1604,6 +1604,7 @@ static bool test_opt1_decl_item_end(void)
                 // `,` in front and behind: neither is part of it.
                 memset(kinds, WF_TOK_COMMA, sizeof(kinds));
                 memset(tile.top_end_mask, 0, (SIZE + 63u) / 64u * sizeof(uint64_t));
+                tile.top_end_mask[(SIZE + 63u) / 64u] = ~UINT64_C(0); // which ends every search, as in a real tile
                 for (uint32_t i = 0u; i < n + names; i += 1u)
                 {
                     const bool put_in = i >= place && i < place + names;
