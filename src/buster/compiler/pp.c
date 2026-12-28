@@ -25525,6 +25525,10 @@ static uint64_t wf_pp_phase2_slow_stop_cold(
 
     if (BUSTER_UNLIKELY(mid == 0u))
     {
+        mid = wf_mid_of(eng, st->src_d[in_i]); // one that waits (demand.c)
+    }
+    if (BUSTER_UNLIKELY(mid == 0u))
+    {
         const uint8_t sk = WF_TOK_IDENT;
         const uint32_t sd = st->src_d[in_i];
         if (BUSTER_LIKELY(!spilled && out_n < max_tile))
@@ -26182,7 +26186,7 @@ static uint32_t wf_pp_expand_raw_rec_cold(
             {
                 break;
             }
-            const uint32_t mid = wf_mid_of(eng, src_d[in_i]);
+            const uint32_t mid = eng->macro_of_ident[src_d[in_i]];
             const uint64_t sr = wf_pp_phase2_slow_stop_cold(eng, mid, in_i, out_n);
             out_n = (uint32_t)(sr >> 32);
             const uint32_t next_i = (uint32_t)sr;
@@ -26493,7 +26497,7 @@ static __attribute__((noinline)) uint32_t wf_pp_expand_raw_to_tile(
 
                     if (!handled)
                     {
-                        const uint64_t sr = wf_pp_phase2_slow_stop_cold(eng, wf_mid_of(eng, mac_id), in_i, out_n);
+                        const uint64_t sr = wf_pp_phase2_slow_stop_cold(eng, eng->macro_of_ident[mac_id], in_i, out_n);
                         out_n = (uint32_t)(sr >> 32);
                         const uint32_t next_i = (uint32_t)sr;
                         if (BUSTER_UNLIKELY(eng->pp_p2_state.spilled))

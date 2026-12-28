@@ -406,11 +406,11 @@ static inline uint32_t wf_mid_of(WfEngine* eng, uint32_t id)
     return mid;
 }
 
-// id is defined or undefined other than by a waiting segment.
-static inline void wf_dm_touch(WfEngine* eng, uint32_t id)
+BUSTER_WF_WARM_FE
+static void wf_dm_touch_cold(WfEngine* eng, uint32_t id)
 {
     WfDemand* const dm = eng->dm;
-    if (BUSTER_UNLIKELY(eng->dm_on && dm != NULL))
+    if (dm != NULL)
     {
         if (((dm->cond_names[id >> 6] >> (id & 63u)) & 1u) != 0u)
         {
@@ -423,6 +423,15 @@ static inline void wf_dm_touch(WfEngine* eng, uint32_t id)
             dm->own_n += 1u;
             dm->env = dm->own_n < BUSTER_WF_DM_MAX_OWN ? dm->env : 0u;
         }
+    }
+}
+
+// id is defined or undefined other than by a waiting segment.
+static inline void wf_dm_touch(WfEngine* eng, uint32_t id)
+{
+    if (BUSTER_UNLIKELY(eng->dm_on))
+    {
+        wf_dm_touch_cold(eng, id);
     }
 }
 
