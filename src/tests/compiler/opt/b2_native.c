@@ -775,6 +775,23 @@ static bool b2n_plant_apart(WfOptB2FuncOut* b2, bool number)
     return planted;
 }
 
+// Whether op AT of EMIT, which stores a register to a wide slot, saves it for an operation that borrows it: what comes next on that
+// slot puts the same register back. K-RA saves it whether or not its value is read again, so nothing may show that it is lost.
+static bool b2n_saves_borrowed(const WfOptEmitOut* emit, uint32_t at)
+{
+    const WfOptPhysMop* const store = &emit->ops[at];
+    bool next = false;
+    bool saves = false;
+    for (uint32_t i = at + 1u; i < emit->op_count && !next; i += 1u)
+    {
+        const WfOptPhysMop* const m = &emit->ops[i];
+        const bool load = b2n_is_vector(m, WF_VI_LOAD_Q);
+        next = (load || b2n_is_vector(m, WF_VI_STORE_Q)) && m->src0_reg == BUSTER_WF_B2_GPR_RSP && m->disp == store->disp;
+        saves = next && load && m->dst_reg == store->idx_reg;
+    }
+    return saves;
+}
+
 // Plants PLANT at the first op of EMIT that it fits, or at every return, since the inputs may reach only one. False if there is none.
 static bool b2n_plant(const B2nNative* n, const WfOptB2FuncOut* b2, WfOptEmitOut* emit, enum B2nPlant plant)
 {
@@ -809,7 +826,7 @@ static bool b2n_plant(const B2nNative* n, const WfOptB2FuncOut* b2, WfOptEmitOut
             i += 1u; // past the return, which has moved up
             planted = true;
         }
-        else if ((plant == B2N_PLANT_SLOT || plant == B2N_PLANT_HALF) && b2n_is_vector(m, WF_VI_STORE_Q) && m->src0_reg == BUSTER_WF_B2_GPR_RSP)
+        else if ((plant == B2N_PLANT_SLOT || plant == B2N_PLANT_HALF) && b2n_is_vector(m, WF_VI_STORE_Q) && m->src0_reg == BUSTER_WF_B2_GPR_RSP && !b2n_saves_borrowed(emit, i))
         {
             // B2nFunc.wide_slots says that the slots lie at rsp itself.
             m->disp += plant == B2N_PLANT_SLOT ? (int32_t)b2->wide_bytes : 0;

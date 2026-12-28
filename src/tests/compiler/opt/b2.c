@@ -735,6 +735,51 @@ static bool b2_run_loop_order(bool quiet)
     return ok;
 }
 
+// Which results of a division the seeded faults may lose without a trace (b2_fault_unused_result): one that nothing reads, or only
+// an operation that is dead itself. One that is returned, that a phi takes or that a variable gets isn't.
+static bool b2_run_unused_results(bool quiet)
+{
+    static const char ir[] =
+        "fn @unused(i64, i64) -> i64 [auto] {\nbb0:\n  %0:i64 = param 0\n  %1:i64 = param 1\n  %2:i64 = sdiv %0, %1\n  ret %0\n}\n"
+        "fn @dead_reader(i64, i64) -> i64 [auto] {\nbb0:\n  %0:i64 = param 0\n  %1:i64 = param 1\n  %2:i64 = sdiv %0, %1\n  %3:i64 = add %2, %0\n  ret %0\n}\n"
+        "fn @returned(i64, i64) -> i64 [auto] {\nbb0:\n  %0:i64 = param 0\n  %1:i64 = param 1\n  %2:i64 = sdiv %0, %1\n  ret %2\n}\n"
+        "fn @joined(i64, i64) -> i64 [auto] {\nbb0:\n  %0:i64 = param 0\n  %1:i64 = param 1\n  %2:i64 = sdiv %0, %1\n  %3:i1 = icmp ne %0, %1\n"
+        "  cond_br %3, bb1, bb2\nbb1:\n  br bb2\nbb2:\n  %4:i64 = phi2 %2, %0\n  ret %4\n}\n"
+        "fn @written(i64, i64) -> i64 [auto] {\nhomes [i64]\nbb0:\n  %0:i64 = param 0\n  %1:i64 = param 1\n  %2:i64 = sdiv %0, %1\n"
+        "  home_write %h0 = %2\n  br bb1\nbb1:\n  ret %h0\n}\n";
+    static const bool wanted[] = { true, true, false, false, false };
+    const uint32_t count = sizeof(wanted) / sizeof(wanted[0]);
+    char why[256] = "out of memory";
+    B2xSuite s;
+    memset(&s, 0, sizeof(s));
+    bool ok = wf_opt_mod_init(&s.mod, UINT64_C(8) << 20) && wf_opt_ir_arena_init(&s.scratch, UINT64_C(16) << 20) &&
+              wf_opt_parse_ir(ir, sizeof(ir) - 1u, &s.mod, why, sizeof(why)) && wf_opt_verify_module(&s.scratch, &s.mod).ok;
+    ok = ok && s.mod.func_count == count && b2x_compile(&s.code, &s.mod);
+    if (!ok)
+    {
+        fprintf(stderr, "SELF-TEST FAIL [unused results]: B2 never saw the functions: %s\n", why);
+    }
+    for (uint32_t i = 0u; i < count && ok; i += 1u)
+    {
+        const B2Faults f = { .fn = &s.mod.funcs[i], .out = &s.code.outs[i] };
+        const bool divides = f.fn->insts[2].op == WF_IR_OP_SDIV && wf_b2_bit_get(f.out->live_bits, 2u);
+        ok = divides && b2_fault_unused_result(&f, 2u) == wanted[i];
+        if (!ok)
+        {
+            fprintf(stderr, "SELF-TEST FAIL [unused results]: function %u: %s\n", i,
+                    !divides ? "its division is gone" : wanted[i] ? "nothing reads the result, but it counts as read" : "the result is read, but losing it counts as harmless");
+        }
+    }
+    b2x_free(&s.code);
+    wf_opt_ir_arena_destroy(&s.scratch);
+    wf_opt_mod_destroy(&s.mod);
+    if (ok && !quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: a division's result that nothing reads may be lost, and one that a return, a phi or a variable takes may not\n");
+    }
+    return ok;
+}
+
 // Whether each register has a number of its own that leads back to its class and lane, whether no other number is a register, and
 // whether the numbers are the ones that the masks of 64 registers, the encoder and K-Emit count on (#6125).
 static bool b2_run_register_numbers(bool quiet)
@@ -2522,7 +2567,7 @@ int main(int argc, char** argv)
               b2_run_register_numbers(quiet) && b2_run_wide_choices(quiet) && b2_run_mask_choices(quiet) &&
               b2_run_access_choices(quiet) && b2_run_arith_choices(quiet) && b2_run_frame_places(quiet) && b2_run_operand_symbols(quiet) &&
               b2_run_emit_needs(quiet) && b2_run_wide_refusals(quiet) && b2_run_call_prices(quiet) && b2_run_call_choices(quiet) &&
-              b2_run_price_memory(quiet) && b2_run_many_prices(quiet) && b2_run_write_blocks(quiet)) ? 0 : 1;
+              b2_run_price_memory(quiet) && b2_run_many_prices(quiet) && b2_run_write_blocks(quiet) && b2_run_unused_results(quiet)) ? 0 : 1;
     }
     else if (arg_ok && do_exec && only_fn != NULL)
     {
