@@ -190,7 +190,8 @@ It builds pinned `main` and the head with the production flags, fetches the pinn
 - `oracle_env.py`, `oracle_bodies.py`: the source trees behind the bounds.
 
 Results, in `research/wavefront-0c/results`: `9700x` has both sweeps' tables, their manifests and the counters; `vm` has the VM's raw samples and placements;
-`stages.md` has the costs by stage for all corpora.
+`stages.md` has the costs by stage for all corpora. The second sweep's raw samples are on the 9700X, in
+`~/buster-fast-bench/claude-4961-sweep-dfd20d251ac6bdeb`.
 
 Records read before designing, all in `buster-performance`: those of #4961 up to 26 December 2026, among them `wavefront-4961-strict-10x-2026-12-26` (its best
 complete design gave 1.044x) and `wavefront-arch-10x-search-2026-12-26`.
