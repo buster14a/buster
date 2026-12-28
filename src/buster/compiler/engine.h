@@ -3298,6 +3298,7 @@ struct WfEngine
     // Fits in existing 4 B padding before fail_reason (#5488): zero field-offset shift.
     uint16_t raw_reloc_count;
     bool fail_untyped; // the failure is only that the typer has no type for something, which may be right (wf_fail_untyped_cold)
+    bool fail_stays; // it is in a body or a prototype, which was read for an expression and isn't read again (wf_failure_take_back)
     const char* fail_reason;
     WfTimings stats;
 
@@ -3869,6 +3870,7 @@ struct WfEngine
     uint32_t const_wanted_count;
     bool const_resolving;      // an initializer is being evaluated for a constant expression
     bool const_locals_wait;    // one of const_locals may still have to be
+    bool const_named;          // the evaluator of integers met a name that isn't constant, whose type it takes for int
     bool init_keeps_notes;     // the object being initialized is one whose value can be read, so its notes stay
     WfTypeCode code_before; // the code that wf_declare_ty_extra replaced
     WfPhraseMemo phrase_memos[BUSTER_WF_PHRASE_MEMOS]; // what the tokens before a declared name mean, in any unit

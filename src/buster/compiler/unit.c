@@ -2333,6 +2333,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->carry_brace = 0u;
     eng->carry_paren = 0u;
     eng->failed = false;
+    eng->fail_stays = false;
     eng->fail_reason = NULL;
     eng->saw_stray = false;
     eng->lex_hash_pos = 0u;
@@ -7658,6 +7659,7 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->carry_brace = 0u;
     eng->carry_paren = 0u;
     eng->failed = false;
+    eng->fail_stays = false;
     eng->fail_reason = NULL;
     eng->pp_macro_sp = 0u;
     eng->inc_depth = 0u;
@@ -8241,6 +8243,7 @@ static bool wf_compile_unit_pooled_ex(WfEngine* eng, const char* path, bool time
                         eng->emitting_deferred = false;
                         wf_reset_dead_code(eng);
                         eng->failed = false;
+                        eng->fail_stays = false;
                         eng->fail_reason = NULL;
                         eng->elf_out_size = 0u;
                         eng->data_reloc_max_off = 0u;

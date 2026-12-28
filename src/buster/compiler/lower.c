@@ -2344,6 +2344,49 @@ static void wf_fail_untyped_cold(WfEngine* eng, const char* reason)
     wf_fail_cold(eng, reason);
 }
 
+// Whether the unit has failed, for one who reads an expression that another reader may take.
+typedef struct WfFailure WfFailure;
+struct WfFailure
+{
+    const char* reason;
+    bool failed;
+    bool untyped;
+    uint8_t refused; // B1's
+    uint8_t error;
+};
+
+static inline WfFailure wf_failure_now(const WfEngine* eng)
+{
+    return (WfFailure){
+        .reason = eng->fail_reason,
+        .failed = eng->failed,
+        .untyped = eng->fail_untyped,
+#if BUSTER_WF_OPT
+        .refused = eng->b1_refused != NULL ? *eng->b1_refused : 0u,
+        .error = eng->b1_error,
+#endif
+    };
+}
+
+// Takes back what was found wrong since WAS, but for an error that no second reading would find.
+BUSTER_WF_COLD
+static void wf_failure_take_back(WfEngine* eng, WfFailure was)
+{
+    if (!eng->fail_stays)
+    {
+        eng->failed = was.failed;
+        eng->fail_untyped = was.untyped;
+        eng->fail_reason = was.reason;
+#if BUSTER_WF_OPT
+        if (eng->b1_refused != NULL)
+        {
+            *eng->b1_refused = was.refused;
+        }
+        eng->b1_error = was.error;
+#endif
+    }
+}
+
 // A type in a builtin's signature.
 typedef enum WfBuiltinType : uint8_t
 {
@@ -3205,6 +3248,7 @@ static WfConst wf_eval_const_expr_named_cold(WfEngine* eng, uint32_t p, uint32_t
                 else
                 {
                     top = wf_const_name(id);
+                    eng->const_named = true;
                     missing = missing == 0u && b == 0u ? id : missing;
                 }
                 got_atom = true;
@@ -3971,6 +4015,7 @@ static WfType wf_parse_enum_body_cold(WfEngine* eng, uint32_t* pos_io, uint32_t 
         tag_id = datas[p++];
     }
     wf_expect(eng, tag_id != 0u || (p < limit && (kinds[p] == WF_TOK_LBRACE || wf_is_attr_tok(kinds[p]))), p);
+    const bool was_failed = eng->failed;
     WfType result = wf_type_make(wf_ty_scalar(2u, false), 0u);
     if (p < limit && kinds[p] == WF_TOK_LBRACE)
     {
@@ -4171,6 +4216,7 @@ static WfType wf_parse_enum_body_cold(WfEngine* eng, uint32_t* pos_io, uint32_t 
             }
         }
         result = wf_enum_type(eng, number);
+        eng->fail_stays = eng->fail_stays || (eng->failed && !was_failed);
     }
     *pos_io = p;
     return result;
@@ -5301,6 +5347,7 @@ static void wf_parse_struct_body_cold(
 {
     const uint8_t* const kinds = eng->tile->kind;
     const uint32_t* const datas = eng->tile->data;
+    const bool was_failed = eng->failed;
     uint32_t p = *pos_io;
 #if BUSTER_WF_OPT
     const uint32_t opt_body_start = p;
@@ -5532,6 +5579,7 @@ static void wf_parse_struct_body_cold(
     }
 
     eng->decl_req_align = saved_req;
+    eng->fail_stays = eng->fail_stays || (eng->failed && !was_failed);
     *pos_io = p;
 #if BUSTER_WF_OPT
     wf_opt_record_struct_fields_cold(eng, sid, top_is_union, top_packed, attr_align, opt_body_start, p);
@@ -33410,6 +33458,7 @@ static void wf_materialize_fn_proto_cold(WfEngine* eng, uint32_t name_id)
             .dst_pids = eng->param_ids_ext,
             .dst_ptys = eng->param_types_ext,
         };
+        const bool was_failed = eng->failed;
         if (lp.tok_len == 0u)
         {
             pr.is_variadic = true;
@@ -33443,6 +33492,7 @@ static void wf_materialize_fn_proto_cold(WfEngine* eng, uint32_t name_id)
             eng->tile = prev_tile;
             eng->lazy_tile_used = prev_lused;
         }
+        eng->fail_stays = eng->fail_stays || (eng->failed && !was_failed);
         eng->local_scope_depth = prev_local_scope;
 
         if (BUSTER_UNLIKELY(saved_undo > 0u || saved_tag_undo > 0u))

@@ -541,9 +541,7 @@ static bool wf_ce_keep_image_cold(WfEngine* eng, WfConstLocal* local, uint32_t o
 BUSTER_WF_COLD
 static void wf_ce_evaluate_local_cold(WfEngine* eng, WfConstLocal* local)
 {
-    const bool was_failed = eng->failed;
-    const bool was_untyped = eng->fail_untyped;
-    const char* const was_reason = eng->fail_reason;
+    const WfFailure was = wf_failure_now(eng);
     const bool in_tls = wf_tls_init_active(eng);
     if (in_tls)
     {
@@ -608,9 +606,7 @@ static void wf_ce_evaluate_local_cold(WfEngine* eng, WfConstLocal* local)
     wf_tag_pop_to(eng, local->tag_undo);
     wf_ce_bind_again_cold(eng, aside);
     eng->fn_next_callee = callee;
-    eng->failed = was_failed;
-    eng->fail_untyped = was_untyped;
-    eng->fail_reason = was_reason;
+    wf_failure_take_back(eng, was);
     local->state = ok ? WF_CONST_LOCAL_VALUE : WF_CONST_LOCAL_NO_VALUE;
     if (in_tls)
     {
@@ -2830,6 +2826,36 @@ static uint32_t wf_ce_lone_string_cold(WfEngine* eng, uint32_t p, uint32_t limit
     return found && open == 0u && wf_init_value_ends(kinds, q, limit) ? p : 0u;
 }
 
+// Whether the initializer at the cursor of an object of the integer type TY is an integer to the evaluator of integers, which then has its
+// value and goes behind it. It reads the sums of casts and enumerators that tables have in a fraction of the time.
+BUSTER_WF_COLD
+static bool wf_ce_is_integer_cold(WfEngine* eng, WfCe* c, uint32_t ty, WfConst* out)
+{
+    const uint8_t first = c->p < c->limit ? eng->tile->kind[c->p] : (uint8_t)WF_TOK_EOF;
+    const bool number = first == WF_TOK_INT || first == WF_TOK_INT64 || first == WF_TOK_CHAR || first == WF_TOK_MINUS || first == WF_TOK_BITNOT;
+    const bool integer = (ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY)) == 0u && !wf_ty_is_ldouble(ty);
+    bool taken = false;
+    if (integer && (number || first == WF_TOK_LPAREN || first == WF_TOK_IDENT))
+    {
+        const WfFailure was = wf_failure_now(eng);
+        uint32_t next = c->p;
+        eng->const_named = false;
+        const WfConst value = wf_eval_const_expr_named_cold(eng, c->p, c->limit, &next);
+        taken = wf_const_is_integer(&value) && !eng->const_named && eng->failed == was.failed && wf_init_value_ends(eng->tile->kind, next, c->limit) &&
+                wf_init_expr_end_cold(eng, c->p, c->limit) == next;
+        if (taken)
+        {
+            *out = value;
+            c->p = next;
+        }
+        else
+        {
+            wf_failure_take_back(eng, was);
+        }
+    }
+    return taken;
+}
+
 // Evaluates the scalar of a static initializer at *pos_io, of the type target_ty at data_off: one constant expression, whose value is
 // stored, or a relocation. A compound literal in it has to be initialized first: then this reserves its .data, fills `lit_out`, leaves
 // `*pos_io` at its `{` and returns true, and is called again when that has been done (wf_init_global_run_cold). LITS is where those of
@@ -2880,7 +2906,7 @@ static bool wf_eval_global_scalar_cold(
         c.p = q + 1u;
         r = amp ? wf_ce_address_cold(eng, x) : wf_ce_rvalue_cold(eng, x);
     }
-    else
+    else if (to_pointer || eng->const_lit_count != lits || !wf_ce_is_integer_cold(eng, &c, target_ty, &r.c))
     {
         r = wf_ce_rvalue_cold(eng, wf_ce_expr_cold(eng, &c));
     }
@@ -2993,16 +3019,13 @@ static WfConst wf_ce_fold_cold(WfEngine* eng, uint32_t s, uint32_t e)
 BUSTER_WF_COLD
 static WfConst wf_const_expr_cold(WfEngine* eng, uint32_t s, uint32_t e)
 {
-    const bool was_failed = eng->failed;
-    const bool was_untyped = eng->fail_untyped;
-    const char* const was_reason = eng->fail_reason;
+    const WfFailure was = wf_failure_now(eng);
     uint32_t next = s;
+    eng->const_named = false;
     WfConst c = wf_eval_const_expr_named_cold(eng, s, e, &next);
-    if (!wf_const_known(&c) || next != e || eng->failed != was_failed)
+    if (!wf_const_known(&c) || eng->const_named || next != e || eng->failed != was.failed)
     {
-        eng->failed = was_failed;
-        eng->fail_untyped = was_untyped;
-        eng->fail_reason = was_reason;
+        wf_failure_take_back(eng, was);
         c = wf_ce_fold_cold(eng, s, e);
     }
     return c;
