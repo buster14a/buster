@@ -893,159 +893,6 @@ static void wf_dr_own_source_mapped(WfFx* fx)
 // 3. options: ignored options, macros and the include search
 // ---------------------------------------------------------------------------
 
-// Interim C23/GNU23 `auto` type-inference safety guard (#6740 review, removable when #6763 lands real inference).
-static void wf_dr_c23_auto_guard(WfFx* fx, const char* opt_driver)
-{
-    static const WfDrFile files[] = {
-        { "auto_guard/file_plain.c", "auto value = 3L;\nint get(void) { return (int)sizeof(value); }\n" },
-        { "auto_guard/file_static.c", "static auto value = 3L;\nint get(void) { return (int)sizeof(value); }\n" },
-        { "auto_guard/file_const.c", "const auto value = 3L;\nint get(void) { return (int)sizeof(value); }\n" },
-        { "auto_guard/block_plain.c", "int get(void) { auto value = 3L; return (int)sizeof(value); }\n" },
-        { "auto_guard/block_const.c", "int get(void) { const auto value = 3L; return (int)sizeof(value); }\n" },
-        { "auto_guard/for_plain.c", "int get(void) { for (auto i = 0L; i < 1; i += 1L) return (int)sizeof(i); return 0; }\n" },
-        { "auto_guard/for_const.c", "int get(void) { for (const auto i = 0L; i < 1;) return (int)sizeof(i); return 0; }\n" },
-        { "auto_guard/stmt_expr.c", "int get(void) { return ({ auto v = 3L; (int)sizeof(v); }); }\n" },
-        { "auto_guard/implicit_fn.c", "auto f(void) { return 0; }\n" },
-        { "auto_guard/explicit_c23.c",
-          "typedef long my_long;\n"
-          "typedef const long my_clong;\n"
-          "int get(void) {\n"
-          "    auto int a = 1;\n"
-          "    int auto b = 2;\n"
-          "    const auto int c = 3;\n"
-          "    auto const int d = 4;\n"
-          "    my_long auto e = 5L;\n"
-          "    const my_long auto f = 6L;\n"
-          "    my_long const auto g = 7L;\n"
-          "    my_clong auto h = 8L;\n"
-          "    auto unsigned u = 9u;\n"
-          "    _Atomic(long) k = 10L;\n"
-          "    int sum = a + b + c + d + (int)(e + f + g + h + (long)u + (long)k);\n"
-          "    for (auto int i = 0; i < 2; i += 1) { sum += i; }\n"
-          "    for (my_long auto j = 0L; j < 2L; j += 1L) { sum += (int)sizeof(j); }\n"
-          "    return sum * 100 + (int)sizeof(e) * 10 + (int)sizeof(k);\n"
-          "}\n" },
-        { "auto_guard/explicit_td_after.c",
-          "typedef long my_long;\n"
-          "typedef const long my_clong;\n"
-          "int get(void) {\n"
-          "    auto my_long a = 3L;\n"
-          "    const auto my_long b = 4L;\n"
-          "    auto const my_long c = 5L;\n"
-          "    auto my_clong d = 6L;\n"
-          "    int sum = (int)(a + b + c + d);\n"
-          "    for (auto my_long j = 0L; j < 2L; j += 1L) { sum += (int)sizeof(j); }\n"
-          "    return sum * 10 + (int)sizeof(a);\n"
-          "}\n" },
-        { "auto_guard/pre_c23_auto.c",
-          "typedef long my_long;\n"
-          "int get(void) {\n"
-          "    auto int a = 3;\n"
-          "    auto my_long b = 4L;\n"
-          "    auto c = 5;\n"
-          "    return a + (int)b + c + (int)sizeof(b) * 10 + (int)sizeof(c);\n"
-          "}\n" },
-    };
-    static const char* const c23_modes[] = { "-std=c23", "-std=gnu23" };
-    static const char* const refused_cases[] = {
-        "auto_guard/file_plain.c", "auto_guard/file_static.c", "auto_guard/file_const.c",
-        "auto_guard/block_plain.c", "auto_guard/block_const.c",
-        "auto_guard/for_plain.c", "auto_guard/for_const.c",
-    };
-    static const char* const explicit_modes[] = { "-std=c23", "-std=gnu23", "-std=c17", "-std=gnu17" };
-    static const char* const pre_c23_modes[] = { "-std=c90", "-std=gnu90" };
-    const char* const drivers[4] = { fx->cc, fx->extra, opt_driver, opt_driver };
-    static const char* const driver_flags[4] = { "", "", "-O2", "-O2 --opt-strict --opt-verify" };
-    wf_dr_write_files(fx, files, BUSTER_WF_FX_COUNT(files));
-
-    // Compile-only refusal in C23 and GNU23 (never execute invalid programs); verify zero partial .o/.d outputs.
-    for (uint32_t m = 0u; m < BUSTER_WF_FX_COUNT(c23_modes); m += 1u)
-    {
-        for (uint32_t c = 0u; c < BUSTER_WF_FX_COUNT(refused_cases); c += 1u)
-        {
-            const bool check_dep = c == 0u || c == 3u || c == 5u;
-            for (uint32_t d = 0u; d < 4u; d += 1u)
-            {
-                (void)unlink(wf_dr_at(fx, "run/auto_guard.o"));
-                (void)unlink(wf_dr_at(fx, "run/auto_guard.d"));
-                wf_dr_refuse(fx, "C23 'auto' type inference is not yet supported (#6763)", drivers[d], "",
-                             "%s %s %s -c %s -o run/auto_guard.o",
-                             driver_flags[d], c23_modes[m], check_dep ? "-MD -MF run/auto_guard.d" : "", refused_cases[c]);
-                wf_dr_need_absent(fx, "refused C23 auto type inference", "run/auto_guard.o");
-                if (check_dep)
-                {
-                    wf_dr_need_absent(fx, "refused C23 auto depfile", "run/auto_guard.d");
-                }
-            }
-        }
-        // Existing implicit-int function diagnostic stays intact (not replaced by the auto guard).
-        for (uint32_t d = 0u; d < 3u; d += 1u)
-        {
-            (void)unlink(wf_dr_at(fx, "run/auto_guard.o"));
-            wf_dr_refuse(fx, "type specifier missing in function definition", drivers[d], "",
-                         "%s %s -c auto_guard/implicit_fn.c -o run/auto_guard.o", driver_flags[d], c23_modes[m]);
-            wf_dr_need_absent(fx, "refused implicit-int function", "run/auto_guard.o");
-        }
-    }
-    // GNU23 statement-expression block-scope auto type inference is refused too.
-    for (uint32_t d = 0u; d < 4u; d += 1u)
-    {
-        (void)unlink(wf_dr_at(fx, "run/auto_guard.o"));
-        wf_dr_refuse(fx, "C23 'auto' type inference is not yet supported (#6763)", drivers[d], "",
-                     "%s -std=gnu23 -c auto_guard/stmt_expr.c -o run/auto_guard.o", driver_flags[d]);
-        wf_dr_need_absent(fx, "refused GNU23 stmt-expr auto", "run/auto_guard.o");
-    }
-
-    // Explicit `auto int`, typedef-qualified explicit types and `_Atomic(long)` remain valid in C23, GNU23, C17 and GNU17.
-    char arguments[256];
-    char opt_arguments[320];
-    for (uint32_t m = 0u; m < BUSTER_WF_FX_COUNT(explicit_modes); m += 1u)
-    {
-        snprintf(arguments, sizeof(arguments), "%s auto_guard/explicit_c23.c", explicit_modes[m]);
-        wf_dr_same_value(fx, arguments, "7288");
-        snprintf(opt_arguments, sizeof(opt_arguments), "-O2 --opt-strict --opt-verify %s", arguments);
-        const char* const got = wf_dr_value(fx, opt_driver, opt_arguments);
-        if (strcmp(got, "7288") != 0)
-        {
-            wf_fx_fail(fx, "buster-opt %s: value %s, want 7288", opt_arguments, got);
-        }
-        // `auto my_long` (typedef after `auto`): cross-check against clang in C17/GNU17 and verify buster drivers in C23/GNU23 too
-        // (clang 23 treats `auto <typedef>` in C23 as a deduced variable name shadowing the typedef).
-        snprintf(arguments, sizeof(arguments), "%s auto_guard/explicit_td_after.c", explicit_modes[m]);
-        if (m >= 2u)
-        {
-            wf_dr_same_value(fx, arguments, "348");
-        }
-        else
-        {
-            const char* const c_got = wf_dr_value(fx, fx->cc, arguments);
-            const char* const w_got = wf_dr_value(fx, fx->extra, arguments);
-            if (strcmp(c_got, "348") != 0 || strcmp(w_got, "348") != 0)
-            {
-                wf_fx_fail(fx, "%s: buster-cc=%s buster-wf=%s, want 348", arguments, c_got, w_got);
-            }
-        }
-        snprintf(opt_arguments, sizeof(opt_arguments), "-O2 --opt-strict --opt-verify %s", arguments);
-        const char* const o_got = wf_dr_value(fx, opt_driver, opt_arguments);
-        if (strcmp(o_got, "348") != 0)
-        {
-            wf_fx_fail(fx, "buster-opt %s: value %s, want 348", opt_arguments, o_got);
-        }
-    }
-    // Valid pre-C23 behavior (C90/GNU90 implicit-int `auto c = 5;`) stays intact across all drivers.
-    for (uint32_t m = 0u; m < BUSTER_WF_FX_COUNT(pre_c23_modes); m += 1u)
-    {
-        snprintf(arguments, sizeof(arguments), "-w %s auto_guard/pre_c23_auto.c", pre_c23_modes[m]);
-        wf_dr_same_value(fx, arguments, "96");
-        snprintf(opt_arguments, sizeof(opt_arguments), "-O2 %s", arguments);
-        const char* const got = wf_dr_value(fx, opt_driver, opt_arguments);
-        if (strcmp(got, "96") != 0)
-        {
-            wf_fx_fail(fx, "buster-opt %s: value %s, want 96", opt_arguments, got);
-        }
-    }
-}
-
 static void wf_dr_accepted(WfFx* fx)
 {
     // The object is byte-identical.
@@ -1198,7 +1045,6 @@ static void wf_dr_accepted(WfFx* fx)
             wf_fx_fail(fx, "buster-opt %s: value %s, want 1", opt_arguments, got);
         }
     }
-    wf_dr_c23_auto_guard(fx, opt_driver);
     for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(searches); i += 1u)
     {
         wf_dr_same_value(fx, searches[i], NULL);
@@ -1399,6 +1245,555 @@ static void wf_dr_long_definitions(WfFx* fx)
     free(text);
 }
 
+// C23 single-declarator `auto` object type inference (#6763): valid cases compared against clang across buster-cc,
+// buster-wf and buster-opt -O2 --opt-strict --opt-verify, ISO C23 rules where clang diverges (typedef specifier,
+// _Atomic lvalue conversion), prior-edition preservation, GNU __auto_type independence, and negative controls (never run).
+static void wf_dr_c23_auto(WfFx* fx)
+{
+    static const WfDrFile files[] = {
+        { "auto_repro.c",
+          "int main(void)\n"
+          "{\n"
+          "    auto value = 3L;\n"
+          "    return sizeof(value) != sizeof(long);\n"
+          "}\n" },
+        { "auto_valid.c",
+          "struct Pair { long a; char b; };\n"
+          "struct SField { long x; };\n"
+          "union Word { long l; double d; };\n"
+          "static int g_side = 0;\n"
+          "static long bump_long(long v) { g_side += 1; return v + 10L; }\n"
+          "static void void_target(int* out) { *out += 7; }\n"
+          "static long add_fn(int a, long b) { return a + b; }\n"
+          "static int g_arr[4] = { 10, 20, 30, 40 };\n"
+          "static const int g_carr[3] = { 1, 2, 3 };\n"
+          "static int g_mat[2][3] = { { 1, 2, 3 }, { 4, 5, 6 } };\n"
+          "static volatile long g_vol = 10L;\n"
+          "auto fs_long = 3L;\n"
+          "static auto fs_ull = 5ULL;\n"
+          "const auto fs_dbl = 2.5;\n"
+          "volatile auto fs_i32 = 42;\n"
+          "_Thread_local auto fs_tls = 9L;\n"
+          "static _Thread_local auto fs_stls = 11ULL;\n"
+          "auto (fs_paren) = 7L;\n"
+          "auto ((fs_paren2)) = 8L;\n"
+          "auto fs_str = \"hello\";\n"
+          "auto fs_arrp = g_arr;\n"
+          "auto fs_fn = add_fn;\n"
+          "auto fs_vfn = void_target;\n"
+          "auto fs_vp = &g_vol;\n"
+          "extern auto fs_ext = 13L;\n"
+          "auto fs_after_ext = 17L;\n"
+          "extern long fs_after_ext;\n"
+          "auto fs_pair = (struct Pair){ 100L, 5 };\n"
+          "#define TTAG(e) _Generic((e), signed char: 1, unsigned char: 2, short: 3, int: 4, long: 5, long long: 6, "
+          "unsigned long long: 7, _Bool: 8, float: 9, double: 10, long double: 11, int*: 12, const int*: 13, char*: 14, "
+          "void*: 15, int (*)[3]: 16, char (*)[4]: 17, long (*)(int, long): 18, void (*)(int*): 19, struct Pair: 20, "
+          "union Word: 21, long*: 22, const long*: 23, volatile long*: 24, default: 99)\n"
+          "static int check_fs(void)\n"
+          "{\n"
+          "    int bad = 0;\n"
+          "    int sink = 2;\n"
+          "    *fs_vp = 25L;\n"
+          "    fs_vfn(&sink);\n"
+          "    if (sizeof(fs_long) != sizeof(long) || fs_long != 3L || TTAG(fs_long) != 5) { bad |= 1; }\n"
+          "    if (sizeof(fs_ull) != sizeof(unsigned long long) || fs_ull != 5ULL || TTAG(fs_ull) != 7) { bad |= 2; }\n"
+          "    if (sizeof(fs_dbl) != sizeof(double) || fs_dbl != 2.5 || TTAG(fs_dbl) != 10) { bad |= 4; }\n"
+          "    if (sizeof(fs_i32) != sizeof(int) || fs_i32 != 42 || TTAG(fs_i32) != 4) { bad |= 8; }\n"
+          "    if (fs_tls != 9L || fs_stls != 11ULL || fs_paren != 7L || fs_paren2 != 8L) { bad |= 16; }\n"
+          "    if (TTAG(fs_str) != 14 || fs_str[1] != 'e' || TTAG(fs_arrp) != 12 || fs_arrp[2] != 30) { bad |= 32; }\n"
+          "    if (TTAG(fs_fn) != 18 || fs_fn(2, 3L) != 5L || TTAG(fs_vfn) != 19 || sink != 9) { bad |= 64; }\n"
+          "    if (TTAG(fs_vp) != 24 || *fs_vp != 25L || fs_ext != 13L || fs_after_ext != 17L) { bad |= 128; }\n"
+          "    if (TTAG(fs_pair) != 20 || fs_pair.a != 100L || fs_pair.b != 5) { bad |= 256; }\n"
+          "    return bad;\n"
+          "}\n"
+          "static int check_local(int n)\n"
+          "{\n"
+          "    int bad = 0;\n"
+          "    auto a_sc = (signed char)-5;\n"
+          "    auto a_uc = (unsigned char)200;\n"
+          "    auto a_sh = (short)-12;\n"
+          "    auto a_i = 7;\n"
+          "    auto a_l = 3L;\n"
+          "    auto a_ll = 9LL;\n"
+          "    auto a_ull = 11ULL;\n"
+          "    auto a_b = (_Bool)1;\n"
+          "    auto a_f = 1.5f;\n"
+          "    auto a_d = 2.5;\n"
+          "    auto a_ld = 3.5L;\n"
+          "    auto a_vp = (void*)0;\n"
+          "    if (TTAG(a_sc) != 1 || TTAG(a_uc) != 2 || TTAG(a_sh) != 3 || TTAG(a_i) != 4) { bad |= 1; }\n"
+          "    if (TTAG(a_l) != 5 || TTAG(a_ll) != 6 || TTAG(a_ull) != 7 || TTAG(a_b) != 8) { bad |= 2; }\n"
+          "    if (TTAG(a_f) != 9 || TTAG(a_d) != 10 || TTAG(a_ld) != 11 || TTAG(a_vp) != 15) { bad |= 4; }\n"
+          "    const long cl = 55L;\n"
+          "    volatile long vl = 66L;\n"
+          "    auto from_cl = cl;\n"
+          "    auto from_vl = vl;\n"
+          "    from_cl = 56L;\n"
+          "    from_vl = 67L;\n"
+          "    const auto ca = 3L;\n"
+          "    auto const ac = 4L;\n"
+          "    volatile auto va = 5L;\n"
+          "    if (TTAG(&from_cl) != 22 || TTAG(&from_vl) != 22 || from_cl != 56L || from_vl != 67L) { bad |= 8; }\n"
+          "    if (TTAG(&ca) != 23 || TTAG(&ac) != 23 || TTAG(&va) != 24 || ca + ac + va != 12L) { bad |= 16; }\n"
+          "    int loc_arr[4] = { 1, 2, 3, 4 };\n"
+          "    auto p_arr = loc_arr;\n"
+          "    auto p_carr = g_carr;\n"
+          "    auto p_mat = g_mat;\n"
+          "    auto p_str = \"abc\";\n"
+          "    auto p_saddr = &\"abc\";\n"
+          "    auto p_fn = add_fn;\n"
+          "    auto p_vfn = void_target;\n"
+          "    int sink = 1;\n"
+          "    p_vfn(&sink);\n"
+          "    restrict auto rp = &sink;\n"
+          "    *rp += 2;\n"
+          "    if (TTAG(p_arr) != 12 || p_arr[3] != 4 || TTAG(p_carr) != 13 || p_carr[2] != 3) { bad |= 32; }\n"
+          "    if (TTAG(p_mat) != 16 || p_mat[1][2] != 6 || TTAG(p_str) != 14 || TTAG(p_saddr) != 17) { bad |= 64; }\n"
+          "    if (TTAG(p_fn) != 18 || p_fn(3, 4L) != 7L || TTAG(p_vfn) != 19 || sink != 10) { bad |= 128; }\n"
+          "    auto (pv) = 19L;\n"
+          "    auto ((pv2)) = 21L;\n"
+          "    register auto rv = 23L;\n"
+          "    static auto sv = 29L;\n"
+          "    static _Thread_local auto stv = 31L;\n"
+          "    _Alignas(16) auto av = 37L;\n"
+          "    if (pv != 19L || pv2 != 21L || rv != 23L || sv != 29L || stv != 31L || _Alignof(av) < 16) { bad |= 256; }\n"
+          "    g_side = 0;\n"
+          "    auto once = bump_long(5L);\n"
+          "    auto zero_eval = sizeof(bump_long(1L));\n"
+          "    if (g_side != 1 || once != 15L || zero_eval != sizeof(long)) { bad |= 512; }\n"
+          "    int vla[n + 2];\n"
+          "    vla[0] = 77;\n"
+          "    auto p_vla = vla;\n"
+          "    if (sizeof(p_vla) != sizeof(int*) || p_vla[0] != 77) { bad |= 1024; }\n"
+          "    int outer_i = 99;\n"
+          "    long fsum = 0;\n"
+          "    for (auto outer_i = 0L; outer_i < 4L; outer_i += 1L) { fsum += outer_i; }\n"
+          "    long ssum = 0;\n"
+          "    for (static auto j = 1L; j <= 3L; j += 1L) { ssum += j; }\n"
+          "    if (outer_i != 99 || fsum != 6L || ssum != 6L) { bad |= 2048; }\n"
+          "    struct SField sf = { 99L };\n"
+          "    struct SField* sfp = &sf;\n"
+          "    auto x = sf.x + sfp->x + ((struct SField){ .x = 2L }).x;\n"
+          "    auto y = (long)sizeof(int (*)(int y)) + (long)__builtin_offsetof(struct SField, x);\n"
+          "    struct z { long v; };\n"
+          "    auto z = (long)sizeof(struct z);\n"
+          "    if (x != 200L || y != (long)sizeof(int (*)(int)) || z != (long)sizeof(long)) { bad |= 4096; }\n"
+          "    auto int ai = 3L;\n"
+          "    int auto ia = 4L;\n"
+          "    auto int m1 = 10, *mp = &m1;\n"
+          "    union Word u0 = { .l = 555L };\n"
+          "    auto u1 = u0;\n"
+          "    if (sizeof(ai) != sizeof(int) || sizeof(ia) != sizeof(int) || *mp != 10 || TTAG(u1) != 21 || u1.l != 555L) { bad |= 8192; }\n"
+          "    return bad;\n"
+          "}\n"
+          "int get(void) { return check_fs() | check_local(3); }\n" },
+        { "auto_vla_sizeof.c",
+          "static int run_vla(int n)\n"
+          "{\n"
+          "    int k = 0;\n"
+          "    auto vla_sz = sizeof(int[++k + n]);\n"
+          "    return (k != 1 || vla_sz != (unsigned long)(n + 1) * sizeof(int)) ? 1 : 0;\n"
+          "}\n"
+          "int get(void) { return run_vla(3); }\n" },
+        { "auto_iso.c",
+          "int get(void)\n"
+          "{\n"
+          "    int bad = 0;\n"
+          "    typedef long MyLong;\n"
+          "    auto MyLong aml = 5;\n"
+          "    MyLong auto mla = 6;\n"
+          "    _Atomic long al = 123L;\n"
+          "    auto from_al = al;\n"
+          "    _Atomic auto to_al = 45L;\n"
+          "    if (sizeof(aml) != sizeof(long) || sizeof(mla) != sizeof(long) || aml + mla != 11L) { bad |= 1; }\n"
+          "    if (_Generic(&from_al, long*: 0, default: 1) || from_al != 123L || sizeof(to_al) != sizeof(long)) { bad |= 2; }\n"
+          "    return bad;\n"
+          "}\n" },
+        { "auto_gnu23.c",
+          "int get(void)\n"
+          "{\n"
+          "    auto x = ({ long x = 5L; x + 2L; });\n"
+          "    auto y = ({ long a = 1L, y = 10L; y + a; });\n"
+          "    auto z = ({ auto w = 3L; w * 4L; });\n"
+          "    auto lbl = ({ goto lbl; lbl: 7L; });\n"
+          "    return (sizeof(x) != sizeof(long) || x != 7L) | ((sizeof(y) != sizeof(long) || y != 11L) << 1) |\n"
+          "           ((sizeof(z) != sizeof(long) || z != 12L) << 2) | ((sizeof(lbl) != sizeof(long) || lbl != 7L) << 3);\n"
+          "}\n" },
+        { "auto_gnu_indep.c",
+          "int get(void)\n"
+          "{\n"
+          "    __auto_type g = 9L;\n"
+          "    return (sizeof(g) != sizeof(long) || g != 9L) ? 1 : 0;\n"
+          "}\n" },
+        { "auto_gnu_mix.c",
+          "int get(void)\n"
+          "{\n"
+          "    __auto_type g = 9L;\n"
+          "    auto a = 4ULL;\n"
+          "    return (sizeof(g) != sizeof(long) || sizeof(a) != sizeof(unsigned long long) || g + (long)a != 13L) ? 1 : 0;\n"
+          "}\n" },
+        { "auto_c90.c",
+          "int get(void)\n"
+          "{\n"
+          "    auto x = 3L;\n"
+          "    return sizeof(x) != sizeof(int);\n"
+          "}\n" },
+        // Retained safety cases from #6740's interim guard, now verified as positive semantic / diagnostic tests.
+        { "auto_guard/file_plain.c", "auto value = 3L;\nint get(void) { return (int)sizeof(value); }\n" },
+        { "auto_guard/file_static.c", "static auto value = 3L;\nint get(void) { return (int)sizeof(value); }\n" },
+        { "auto_guard/file_const.c", "const auto value = 3L;\nint get(void) { return (int)sizeof(value); }\n" },
+        { "auto_guard/block_plain.c", "int get(void) { auto value = 3L; return (int)sizeof(value); }\n" },
+        { "auto_guard/block_const.c", "int get(void) { const auto value = 3L; return (int)sizeof(value); }\n" },
+        { "auto_guard/for_plain.c", "int get(void) { for (auto i = 0L; i < 1; i += 1L) return (int)sizeof(i); return 0; }\n" },
+        { "auto_guard/for_const.c", "int get(void) { for (const auto i = 0L; i < 1;) return (int)sizeof(i); return 0; }\n" },
+        { "auto_guard/stmt_expr.c", "int get(void) { return ({ auto v = 3L; (int)sizeof(v); }); }\n" },
+        { "auto_guard/explicit_c23.c",
+          "typedef long my_long;\n"
+          "typedef const long my_clong;\n"
+          "int get(void) {\n"
+          "    auto int a = 1;\n"
+          "    int auto b = 2;\n"
+          "    const auto int c = 3;\n"
+          "    auto const int d = 4;\n"
+          "    my_long auto e = 5L;\n"
+          "    const my_long auto f = 6L;\n"
+          "    my_long const auto g = 7L;\n"
+          "    my_clong auto h = 8L;\n"
+          "    auto unsigned u = 9u;\n"
+          "    _Atomic(long) k = 10L;\n"
+          "    int sum = a + b + c + d + (int)(e + f + g + h + (long)u + (long)k);\n"
+          "    for (auto int i = 0; i < 2; i += 1) { sum += i; }\n"
+          "    for (my_long auto j = 0L; j < 2L; j += 1L) { sum += (int)sizeof(j); }\n"
+          "    return sum * 100 + (int)sizeof(e) * 10 + (int)sizeof(k);\n"
+          "}\n" },
+        { "auto_guard/explicit_td_after.c",
+          "typedef long my_long;\n"
+          "typedef const long my_clong;\n"
+          "int get(void) {\n"
+          "    auto my_long a = 3L;\n"
+          "    const auto my_long b = 4L;\n"
+          "    auto const my_long c = 5L;\n"
+          "    auto my_clong d = 6L;\n"
+          "    int sum = (int)(a + b + c + d);\n"
+          "    for (auto my_long j = 0L; j < 2L; j += 1L) { sum += (int)sizeof(j); }\n"
+          "    return sum * 10 + (int)sizeof(a);\n"
+          "}\n" },
+        { "auto_guard/pre_c23_auto.c",
+          "typedef long my_long;\n"
+          "int get(void) {\n"
+          "    auto int a = 3;\n"
+          "    auto my_long b = 4L;\n"
+          "    auto c = 5;\n"
+          "    return a + (int)b + c + (int)sizeof(b) * 10 + (int)sizeof(c);\n"
+          "}\n" },
+        { "auto_guard/td_shadow.c",
+          "typedef long T;\n"
+          "int get(void) {\n"
+          "    int bad = 0;\n"
+          "    {\n"
+          "        int T = 5;\n"
+          "        auto v = T;\n"
+          "        if (sizeof(v) != sizeof(int) || v != 5) { bad |= 1; }\n"
+          "        {\n"
+          "            auto T = 3L;\n"
+          "            if (sizeof(T) != sizeof(long) || T != 3L) { bad |= 2; }\n"
+          "        }\n"
+          "        if (sizeof(T) != sizeof(int) || T != 5) { bad |= 4; }\n"
+          "    }\n"
+          "    {\n"
+          "        typedef double T;\n"
+          "        auto T d = 2.5;\n"
+          "        if (sizeof(d) != sizeof(double) || d != 2.5) { bad |= 8; }\n"
+          "    }\n"
+          "    auto T restored = 9;\n"
+          "    if (sizeof(restored) != sizeof(long) || restored != 9L) { bad |= 16; }\n"
+          "    return bad;\n"
+          "}\n" },
+    };
+    typedef struct WfDrAutoBad WfDrAutoBad;
+    struct WfDrAutoBad
+    {
+        const char* name;
+        const char* std_flag;
+        const char* want_msg;
+        const char* code;
+    };
+    static const WfDrAutoBad invalid_cases[] = {
+        { "c17_block", "-std=c17", "type specifier missing in 'auto' declaration", "int f(void) { auto x = 3L; return (int)x; }\n" },
+        { "gnu17_block", "-std=gnu17", "type specifier missing in 'auto' declaration", "int f(void) { auto x = 3L; return (int)x; }\n" },
+        { "c99_block", "-std=c99", "type specifier missing in 'auto' declaration", "int f(void) { auto x = 3L; return (int)x; }\n" },
+        { "c11_block", "-std=c11", "type specifier missing in 'auto' declaration", "int f(void) { auto x = 3L; return (int)x; }\n" },
+        { "c17_file", "-std=c17", "type specifier missing in 'auto' declaration", "auto g = 3L;\n" },
+        { "c90_file", "-std=c90", "illegal storage class 'auto' on file-scope declaration", "auto g = 3L;\n" },
+        { "c95_file", "-std=iso9899:199409", "illegal storage class 'auto' on file-scope declaration", "auto g = 3L;\n" },
+        { "c23_file_auto_int", "-std=c23", "illegal storage class 'auto' on file-scope declaration", "auto int g = 1;\n" },
+        { "no_init", "-std=c23", "declaration with 'auto' requires an initializer", "int f(void) { auto x; return 0; }\n" },
+        { "empty_auto", "-std=c23", "'auto' declaration requires a declarator and an initializer", "int f(void) { auto; return 0; }\n" },
+        { "ptr_decl", "-std=c23", "'auto' requires a plain identifier declarator", "int f(void) { int a = 1; auto *p = &a; return *p; }\n" },
+        { "paren_ptr", "-std=c23", "'auto' requires a plain identifier declarator", "int f(void) { int a = 1; auto (*p) = &a; return *p; }\n" },
+        { "arr_decl", "-std=c23", "'auto' requires a plain identifier declarator", "int f(void) { auto a[] = { 1, 2 }; return a[0]; }\n" },
+        { "fn_decl", "-std=c23", "'auto' requires a plain identifier declarator", "auto f(void);\n" },
+        { "fn_def", "-std=c23", "type specifier missing in function definition", "auto f(void) { return 1; }\n" },
+        { "multi_decl_block", "-std=c23", "'auto' may only be used with a single declarator", "int f(void) { auto a = 1, b = 2; return a + b; }\n" },
+        { "multi_decl_file", "-std=c23", "'auto' may only be used with a single declarator", "auto a = 1, b = 2;\n" },
+        { "brace_empty", "-std=c23", "cannot deduce 'auto' from an empty or braced initializer", "int f(void) { auto x = {}; return 0; }\n" },
+        { "brace_single", "-std=c23", "cannot deduce 'auto' from an empty or braced initializer", "int f(void) { auto x = { 3L }; return (int)x; }\n" },
+        { "brace_file", "-std=c23", "cannot deduce 'auto' from an empty or braced initializer", "auto g = { 3L };\n" },
+        { "void_init", "-std=c23", "cannot deduce 'auto' from an initializer of type 'void'", "int f(void) { auto x = (void)0; return 0; }\n" },
+        { "bitfield_init", "-std=c23", "cannot deduce 'auto' from a bit-field initializer", "struct S { int b : 3; }; int f(struct S s) { auto x = s.b; return x; }\n" },
+        { "self_ref", "-std=c23", "cannot appear in its own initializer", "int f(void) { auto x = x; return 0; }\n" },
+        { "self_ref_outer", "-std=c23", "cannot appear in its own initializer", "double x = 2.5; int f(void) { auto x = x; return (int)x; }\n" },
+        { "self_sizeof", "-std=c23", "cannot appear in its own initializer", "double x = 2.5; int f(void) { auto x = sizeof(x); return (int)x; }\n" },
+        { "self_addr", "-std=c23", "cannot appear in its own initializer", "double x = 2.5; int f(void) { auto x = &x; return x != 0; }\n" },
+        { "self_call_arg", "-std=c23", "cannot appear in its own initializer", "long g(double); double x = 2.5; int f(void) { auto x = g(x); return (int)x; }\n" },
+        { "self_comp_lit", "-std=c23", "cannot appear in its own initializer", "struct S { double a; }; double x = 2.5; int f(void) { auto x = (struct S){ x }; return (int)x.a; }\n" },
+        { "self_ternary", "-std=c23", "cannot appear in its own initializer", "int x = 1; int f(void) { auto x = x ? 1L : 2L; return (int)x; }\n" },
+        { "self_short_circ", "-std=c23", "cannot appear in its own initializer", "int x = 1; int f(void) { auto x = 0 && x; return x; }\n" },
+        { "self_generic", "-std=c23", "cannot appear in its own initializer", "int x = 1; int f(void) { auto x = _Generic(1, int: 2L, float: x); return (int)x; }\n" },
+        { "self_stmt_expr", "-std=gnu23", "cannot appear in its own initializer", "int x = 1; int f(void) { auto x = ({ x + 1L; }); return (int)x; }\n" },
+        { "self_nested_auto", "-std=gnu23", "cannot appear in its own initializer", "int x = 1; int f(void) { auto x = ({ auto x = x; x; }); return (int)x; }\n" },
+        { "for_self_ref", "-std=c23", "cannot appear in its own initializer", "int f(void) { int i = 1; for (auto i = i; i < 2; i += 1) {} return i; }\n" },
+        { "file_self_addr", "-std=c23", "cannot appear in its own initializer", "auto g = &g;\n" },
+        { "static_self_addr", "-std=c23", "cannot appear in its own initializer", "int f(void) { static auto x = &x; return x != 0; }\n" },
+        { "redecl_after_ext", "-std=c23", "redeclares an identifier already in scope", "extern long g; auto g = 3L;\n" },
+        { "redecl_after_static", "-std=c23", "redeclares an identifier already in scope", "static long g; static auto g = 3L;\n" },
+        { "file_register", "-std=c23", "illegal storage class 'register' on file-scope declaration", "register auto g = 3L;\n" },
+        { "file_extern_no_init", "-std=c23", "declaration with 'auto' requires an initializer", "extern auto g;\n" },
+        { "block_extern", "-std=c23", "block-scope 'extern' declaration with 'auto' cannot have an initializer", "int f(void) { extern auto x = 3L; return (int)x; }\n" },
+        { "block_tls", "-std=c23", "a thread-local object in a function needs static or extern", "int f(void) { _Thread_local auto x = 3L; return (int)x; }\n" },
+        { "typedef_auto", "-std=c23", "'auto' cannot be combined with 'typedef'", "typedef auto T = 1;\n" },
+        { "inline_auto", "-std=c23", "function specifier is not allowed on an 'auto' object declaration", "inline auto g = 3L;\n" },
+        { "dup_auto", "-std=c23", "duplicate 'auto' declaration specifier", "int f(void) { auto auto x = 1; return x; }\n" },
+        { "static_auto_int", "-std=c23", "multiple storage classes in declaration specifiers", "int f(void) { static auto int x = 1; return x; }\n" },
+        { "restrict_nonptr", "-std=c23", "invalid use of 'restrict' with non-pointer 'auto' type", "int f(void) { restrict auto x = 1; return x; }\n" },
+        { "type_def_struct", "-std=c23", "type defined in 'auto' initializer is not allowed in C23", "int f(void) { auto s = (struct S { int a; }){ 1 }; return s.a; }\n" },
+        { "type_def_enum", "-std=c23", "type defined in 'auto' initializer is not allowed in C23", "int f(void) { auto e = (enum E { E1 = 5 })E1; return e; }\n" },
+        { "param_auto", "-std=c23", "'auto' is not allowed", "int f(auto x) { return 0; }\n" },
+        { "struct_member_unused", "-std=c23", "'auto' is not allowed here", "struct S { auto x; };\n" },
+        { "struct_member_local", "-std=c23", "'auto' is not allowed here", "int f(void) { struct S { auto x; }; return 0; }\n" },
+        { "sizeof_auto", "-std=c23", "'auto' is not allowed", "int f(void) { return sizeof(auto); }\n" },
+        { "cast_auto", "-std=c23", "'auto' is not allowed", "int f(void) { return (auto)1; }\n" },
+        { "file_nonconst", "-std=c23", "not a compile-time constant", "int y = 5; auto g = y;\n" },
+        { "static_nonconst", "-std=c23", "not a compile-time constant", "int y = 5; int f(void) { static auto x = y; return x; }\n" },
+        { "typedef_shadow", "-std=c23", "", "typedef long T; int f(void) { auto T = 3L; return 0; }\n" },
+        { "typedef_shadow_gnu23", "-std=gnu23", "", "typedef long T; int f(void) { auto T = 3L; return 0; }\n" },
+        { "shadowed_td_self_ref", "-std=c23", "cannot appear in its own initializer", "typedef long T; int f(void) { int T = 5; { auto T = T; return (int)T; } }\n" },
+        { "gnu17_stmt_expr", "-std=gnu17", "type specifier missing in 'auto' declaration", "int f(void) { return ({ auto v = 3L; (int)sizeof(v); }); }\n" },
+        { "c17_for_auto", "-std=c17", "type specifier missing in 'auto' declaration", "int f(void) { for (auto i = 0L; i < 1; i += 1L) return (int)sizeof(i); return 0; }\n" },
+        { "c17_with_gnu_auto_type", "-std=gnu17", "type specifier missing in 'auto' declaration", "int f(void) { __auto_type g = 9L; auto a = g; return (int)a; }\n" },
+        { "fn_def_gnu23", "-std=gnu23", "type specifier missing in function definition", "auto f(void) { return 0; }\n" },
+    };
+    char opt_driver[BUSTER_WF_FX_PATH];
+    snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
+    wf_dr_write_files(fx, files, BUSTER_WF_FX_COUNT(files));
+
+    // Exact #6763 reproducer: buster-cc, clang -std=c23, and buster-opt -O2 --opt-list --opt-strict --opt-verify.
+    (void)unlink(wf_dr_at(fx, "run/repro_cc.o"));
+    (void)unlink(wf_dr_at(fx, "run/repro_opt.o"));
+    if (wf_dr_need(fx, "#6763 reproducer", fx->cc, "", "-std=c23 -c auto_repro.c -o run/repro_cc.o") &&
+        wf_dr_need(fx, "link #6763 reproducer cc", fx->clang, "", "-no-pie run/repro_cc.o -o run/repro_cc"))
+    {
+        char none[1] = "";
+        const int rc = wf_dr_exec(fx, wf_dr_at(fx, "run/repro_cc"), "", NULL, NULL, none);
+        if (rc != 0)
+        {
+            wf_fx_fail(fx, "buster-cc -std=c23 auto_repro.c exited %d, want 0", rc);
+        }
+    }
+    if (wf_dr_need(fx, "#6763 reproducer opt", opt_driver, "", "-O2 --opt-list --opt-strict --opt-verify -std=c23 -c auto_repro.c -o run/repro_opt.o"))
+    {
+        if (!wf_file_has(fx->log, "main optimized verified"))
+        {
+            wf_fx_fail(fx, "buster-opt -O2 --opt-list --opt-strict --opt-verify -std=c23 auto_repro.c did not optimize main:");
+            wf_fx_print_file(fx->log);
+        }
+        if (wf_dr_need(fx, "link #6763 reproducer opt", fx->clang, "", "-no-pie run/repro_opt.o -o run/repro_opt"))
+        {
+            char none[1] = "";
+            const int rc = wf_dr_exec(fx, wf_dr_at(fx, "run/repro_opt"), "", NULL, NULL, none);
+            if (rc != 0)
+            {
+                wf_fx_fail(fx, "buster-opt -O2 -std=c23 auto_repro.c exited %d, want 0", rc);
+            }
+        }
+    }
+
+    // Valid C23/GNU23 modes compared directly against clang in buster-cc, buster-wf and buster-opt -O2 --opt-strict --opt-verify.
+    static const char* const c23_modes[] = { "-std=c23", "-std=c2x", "-std=iso9899:2024", "-std=gnu23", "-std=gnu2x" };
+    char args[256];
+    char opt_args[320];
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(c23_modes); i += 1u)
+    {
+        snprintf(args, sizeof(args), "-w %s auto_valid.c", c23_modes[i]);
+        wf_dr_same_value(fx, args, "0");
+        snprintf(opt_args, sizeof(opt_args), "-O2 --opt-strict --opt-verify %s auto_valid.c", c23_modes[i]);
+        const char* const opt_val = wf_dr_value(fx, opt_driver, opt_args);
+        if (strcmp(opt_val, "0") != 0)
+        {
+            wf_fx_fail(fx, "buster-opt %s: value %s, want 0", opt_args, opt_val);
+        }
+        snprintf(args, sizeof(args), "%s auto_iso.c", c23_modes[i]);
+        const char* const cc_iso = wf_dr_value(fx, fx->cc, args);
+        snprintf(opt_args, sizeof(opt_args), "-O2 --opt-strict --opt-verify %s auto_iso.c", c23_modes[i]);
+        const char* const opt_iso = wf_dr_value(fx, opt_driver, opt_args);
+        if (strcmp(cc_iso, "0") != 0 || strcmp(opt_iso, "0") != 0)
+        {
+            wf_fx_fail(fx, "auto_iso.c %s: cc=%s opt=%s, want 0", c23_modes[i], cc_iso, opt_iso);
+        }
+    }
+    wf_dr_same_value(fx, "-std=c23 auto_vla_sizeof.c", "0");
+    if (strcmp(wf_dr_value(fx, opt_driver, "-O2 --opt-verify -std=c23 auto_vla_sizeof.c"), "0") != 0)
+    {
+        wf_fx_fail(fx, "buster-opt -O2 --opt-verify -std=c23 auto_vla_sizeof.c failed");
+    }
+    wf_dr_same_value(fx, "-w -std=gnu23 auto_gnu23.c", "0");
+    if (strcmp(wf_dr_value(fx, opt_driver, "-O2 --opt-strict --opt-verify -std=gnu23 auto_gnu23.c"), "0") != 0)
+    {
+        wf_fx_fail(fx, "buster-opt -O2 --opt-strict --opt-verify -std=gnu23 auto_gnu23.c failed");
+    }
+    wf_dr_same_value(fx, "-std=gnu17 auto_gnu_indep.c", "0");
+    wf_dr_same_value(fx, "-std=c17 auto_gnu_indep.c", "0");
+    wf_dr_same_value(fx, "-std=gnu23 auto_gnu_indep.c", "0");
+    wf_dr_same_value(fx, "-std=c23 auto_gnu_indep.c", "0");
+    if (strcmp(wf_dr_value(fx, opt_driver, "-O2 --opt-verify -std=gnu17 auto_gnu_indep.c"), "0") != 0 ||
+        strcmp(wf_dr_value(fx, opt_driver, "-O2 --opt-verify -std=gnu23 auto_gnu_indep.c"), "0") != 0)
+    {
+        wf_fx_fail(fx, "buster-opt -O2 --opt-verify auto_gnu_indep.c failed");
+    }
+    wf_dr_same_value(fx, "-std=c23 auto_gnu_mix.c", "0");
+    wf_dr_same_value(fx, "-std=gnu23 auto_gnu_mix.c", "0");
+    if (strcmp(wf_dr_value(fx, opt_driver, "-O2 --opt-verify -std=c23 auto_gnu_mix.c"), "0") != 0 ||
+        strcmp(wf_dr_value(fx, opt_driver, "-O2 --opt-verify -std=gnu23 auto_gnu_mix.c"), "0") != 0)
+    {
+        wf_fx_fail(fx, "buster-opt -O2 --opt-verify auto_gnu_mix.c failed");
+    }
+
+    // Retained #6740 guard cases: file/block/for/stmt-expr C23 inference, explicit-type auto, and typedef shadowing.
+    static const char* const guard_positive[] = {
+        "auto_guard/file_plain.c", "auto_guard/file_static.c", "auto_guard/file_const.c",
+        "auto_guard/block_plain.c", "auto_guard/block_const.c",
+        "auto_guard/for_plain.c", "auto_guard/for_const.c",
+    };
+    static const char* const iso_gnu_23[] = { "-std=c23", "-std=gnu23" };
+    for (uint32_t m = 0u; m < BUSTER_WF_FX_COUNT(iso_gnu_23); m += 1u)
+    {
+        for (uint32_t c = 0u; c < BUSTER_WF_FX_COUNT(guard_positive); c += 1u)
+        {
+            snprintf(args, sizeof(args), "%s %s", iso_gnu_23[m], guard_positive[c]);
+            wf_dr_same_value(fx, args, "8");
+            snprintf(opt_args, sizeof(opt_args), "-O2 --opt-strict --opt-verify %s", args);
+            const char* const got = wf_dr_value(fx, opt_driver, opt_args);
+            if (strcmp(got, "8") != 0)
+            {
+                wf_fx_fail(fx, "buster-opt %s: value %s, want 8", opt_args, got);
+            }
+        }
+        snprintf(args, sizeof(args), "%s auto_guard/td_shadow.c", iso_gnu_23[m]);
+        const char* const cc_sh = wf_dr_value(fx, fx->cc, args);
+        const char* const wf_sh = wf_dr_value(fx, fx->extra, args);
+        snprintf(opt_args, sizeof(opt_args), "-O2 --opt-strict --opt-verify %s", args);
+        const char* const opt_sh = wf_dr_value(fx, opt_driver, opt_args);
+        if (strcmp(cc_sh, "0") != 0 || strcmp(wf_sh, "0") != 0 || strcmp(opt_sh, "0") != 0)
+        {
+            wf_fx_fail(fx, "auto_guard/td_shadow.c %s: cc=%s wf=%s opt=%s, want 0", iso_gnu_23[m], cc_sh, wf_sh, opt_sh);
+        }
+    }
+    wf_dr_same_value(fx, "-std=gnu23 auto_guard/stmt_expr.c", "8");
+    if (strcmp(wf_dr_value(fx, opt_driver, "-O2 --opt-strict --opt-verify -std=gnu23 auto_guard/stmt_expr.c"), "8") != 0)
+    {
+        wf_fx_fail(fx, "buster-opt -O2 --opt-strict --opt-verify -std=gnu23 auto_guard/stmt_expr.c failed");
+    }
+    static const char* const explicit_modes[] = { "-std=c23", "-std=gnu23", "-std=c17", "-std=gnu17" };
+    for (uint32_t m = 0u; m < BUSTER_WF_FX_COUNT(explicit_modes); m += 1u)
+    {
+        snprintf(args, sizeof(args), "%s auto_guard/explicit_c23.c", explicit_modes[m]);
+        wf_dr_same_value(fx, args, "7288");
+        snprintf(opt_args, sizeof(opt_args), "-O2 --opt-strict --opt-verify %s", args);
+        const char* const got = wf_dr_value(fx, opt_driver, opt_args);
+        if (strcmp(got, "7288") != 0)
+        {
+            wf_fx_fail(fx, "buster-opt %s: value %s, want 7288", opt_args, got);
+        }
+        snprintf(args, sizeof(args), "%s auto_guard/explicit_td_after.c", explicit_modes[m]);
+        if (m >= 2u)
+        {
+            wf_dr_same_value(fx, args, "348");
+        }
+        else
+        {
+            const char* const c_got = wf_dr_value(fx, fx->cc, args);
+            const char* const w_got = wf_dr_value(fx, fx->extra, args);
+            if (strcmp(c_got, "348") != 0 || strcmp(w_got, "348") != 0)
+            {
+                wf_fx_fail(fx, "%s: buster-cc=%s buster-wf=%s, want 348", args, c_got, w_got);
+            }
+        }
+        snprintf(opt_args, sizeof(opt_args), "-O2 --opt-strict --opt-verify %s", args);
+        const char* const o_got = wf_dr_value(fx, opt_driver, opt_args);
+        if (strcmp(o_got, "348") != 0)
+        {
+            wf_fx_fail(fx, "buster-opt %s: value %s, want 348", opt_args, o_got);
+        }
+    }
+
+    // Prior editions preserve C90/C95 implicit-int `auto` at block scope.
+    static const char* const c90_modes[] = { "-ansi", "-std=c90", "-std=gnu90", "-std=iso9899:199409" };
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(c90_modes); i += 1u)
+    {
+        snprintf(args, sizeof(args), "-w %s auto_c90.c", c90_modes[i]);
+        wf_dr_same_value(fx, args, "0");
+        snprintf(opt_args, sizeof(opt_args), "-O2 --opt-strict --opt-verify %s auto_c90.c", c90_modes[i]);
+        const char* const got = wf_dr_value(fx, opt_driver, opt_args);
+        if (strcmp(got, "0") != 0)
+        {
+            wf_fx_fail(fx, "buster-opt %s: value %s, want 0", opt_args, got);
+        }
+        snprintf(args, sizeof(args), "-w %s auto_guard/pre_c23_auto.c", c90_modes[i]);
+        wf_dr_same_value(fx, args, "96");
+        snprintf(opt_args, sizeof(opt_args), "-O2 --opt-strict --opt-verify %s", args);
+        const char* const pgot = wf_dr_value(fx, opt_driver, opt_args);
+        if (strcmp(pgot, "96") != 0)
+        {
+            wf_fx_fail(fx, "buster-opt %s: value %s, want 96", opt_args, pgot);
+        }
+    }
+
+    // Negative controls: refused with matching diagnostics and zero partial .o/.d outputs across buster-cc, buster-opt -O2 and --opt-strict.
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(invalid_cases); i += 1u)
+    {
+        const WfDrAutoBad* const c = &invalid_cases[i];
+        const bool check_dep = (i % 7u) == 0u;
+        const char* const dep_flag = check_dep ? "-MD -MF run/auto_bad.d" : "";
+        wf_dr_write(fx, "auto_bad.c", c->code);
+        (void)unlink(wf_dr_at(fx, "run/auto_bad.o"));
+        (void)unlink(wf_dr_at(fx, "run/auto_bad.d"));
+        wf_dr_refuse(fx, c->want_msg, fx->cc, "", "%s %s -c auto_bad.c -o run/auto_bad.o", c->std_flag, dep_flag);
+        wf_dr_need_absent(fx, c->name, "run/auto_bad.o");
+        if (check_dep)
+        {
+            wf_dr_need_absent(fx, c->name, "run/auto_bad.d");
+        }
+        wf_fx_need(fx, wf_copy_file(fx->log, wf_dr_at(fx, "run/auto_cc.err")) ? 0 : 1, "copy auto cc err");
+        wf_dr_refuse(fx, c->want_msg, opt_driver, "", "-O2 %s %s -c auto_bad.c -o run/auto_bad.o", c->std_flag, dep_flag);
+        wf_dr_need_absent(fx, c->name, "run/auto_bad.o");
+        if (check_dep)
+        {
+            wf_dr_need_absent(fx, c->name, "run/auto_bad.d");
+        }
+        wf_fx_need(fx, wf_copy_file(fx->log, wf_dr_at(fx, "run/auto_opt.err")) ? 0 : 1, "copy auto opt err");
+        wf_dr_same(fx, opt_driver, c->name, "run/auto_cc.err", "run/auto_opt.err");
+        wf_dr_refuse(fx, c->want_msg, opt_driver, "", "-O2 --opt-strict %s %s -c auto_bad.c -o run/auto_bad.o", c->std_flag, dep_flag);
+        wf_dr_need_absent(fx, c->name, "run/auto_bad.o");
+        if (check_dep)
+        {
+            wf_dr_need_absent(fx, c->name, "run/auto_bad.d");
+        }
+        wf_fx_need(fx, wf_copy_file(fx->log, wf_dr_at(fx, "run/auto_sopt.err")) ? 0 : 1, "copy auto strict err");
+        wf_dr_same(fx, opt_driver, c->name, "run/auto_cc.err", "run/auto_sopt.err");
+    }
+}
+
 static void wf_dr_options(WfFx* fx)
 {
     if (wf_dr_start(fx))
@@ -1413,6 +1808,7 @@ static void wf_dr_options(WfFx* fx)
         wf_dr_own_source_pipe(fx);
         wf_dr_own_source_unknown(fx);
         wf_dr_accepted(fx);
+        wf_dr_c23_auto(fx);
         wf_dr_long_definitions(fx);
         wf_dr_literal_operands(fx);
         wf_dr_host_tier(fx);

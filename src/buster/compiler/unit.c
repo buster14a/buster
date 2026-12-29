@@ -2426,6 +2426,8 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->eh_pending_count = 0u;
     eng->fn_local_align = 0u;
     eng->decl_is_tls = false;
+    eng->decl_is_auto_infer = false;
+    eng->auto_infer_depth = 0u;
     eng->stream_init.active = false;
     eng->sym_count = 1u;
     eng->local_sym_count = 0u;

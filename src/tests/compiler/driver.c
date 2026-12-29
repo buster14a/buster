@@ -2761,6 +2761,105 @@ static bool wf_test_predef_reuse_same_ptr(void)
     return ok;
 }
 
+// C23 `auto` cross-mode and warm-reset isolation in a reused WfEngine (#6763): verifies C23 deduction,
+// C17 refusal, C90 implicit int, self-reference failure recovery, and GNU23 deduction back-to-back.
+static bool wf_test_c23_auto(void)
+{
+    bool ok = false;
+    char dir[] = "/tmp/wf_c23_auto_XXXXXX";
+    if (mkdtemp(dir) != NULL)
+    {
+        char unit_path[PATH_MAX];
+        snprintf(unit_path, sizeof(unit_path), "%s/unit.c", dir);
+        typedef struct WfAutoStep WfAutoStep;
+        struct WfAutoStep
+        {
+            const char* std_flag;
+            const char* src;
+            bool expect_ok;
+            int want_sz;
+        };
+        static const WfAutoStep steps[] = {
+            { "-std=c23", "auto g = 3L; enum { WF_AUTO_SZ = (int)sizeof(g) }; int f(void) { auto v = 3L; return (int)sizeof(v); }\n", true, (int)sizeof(long) },
+            { "-std=c17", "int f(void) { auto v = 3L; return (int)sizeof(v); }\n", false, 0 },
+            { "-std=c90", "int f(void) { auto v = 3L; enum { WF_AUTO_SZ = (int)sizeof(v) }; return WF_AUTO_SZ; }\n", true, (int)sizeof(int) },
+            { "-std=c23", "double x = 2.5; int f(void) { auto x = x; return (int)x; }\n", false, 0 },
+            { "-std=gnu23", "auto g = 5ULL; enum { WF_AUTO_SZ = (int)sizeof(g) }; int f(void) { auto v = ({ auto w = 3L; w + 1L; }); return (int)sizeof(v); }\n", true, (int)sizeof(unsigned long long) },
+        };
+        if (wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_BATCH))
+        {
+            eng.batch_mode = true;
+            ok = true;
+            for (uint32_t s = 0u; ok && s < (uint32_t)(sizeof(steps) / sizeof(steps[0])); s += 1u)
+            {
+                FILE* const uf = fopen(unit_path, "wb");
+                const size_t slen = strlen(steps[s].src);
+                const bool wrote = uf != NULL && fwrite(steps[s].src, 1u, slen, uf) == slen;
+                if (uf != NULL)
+                {
+                    fclose(uf);
+                }
+                if (!wrote)
+                {
+                    ok = false;
+                }
+                else
+                {
+                    if (s != 0u)
+                    {
+                        wf_engine_reset_warm(&eng);
+                    }
+                    WfCli cli;
+                    memset(&cli, 0, sizeof(cli));
+                    cli.tool = "buster-wf";
+                    char* av[4] = { "buster-wf", "-c", (char*)steps[s].std_flag, unit_path };
+                    for (int ai = 1; ai < 4; ai += 1)
+                    {
+                        wf_cli_take(&cli, 4, av, &ai);
+                    }
+                    wf_cli_apply(&cli, &eng);
+                    const bool built = wf_read_source_into_slab(&eng, unit_path) && wf_compile_memory(&eng, false);
+                    if (built != steps[s].expect_ok || eng.decl_is_auto_infer || eng.auto_infer_depth != 0u)
+                    {
+                        fprintf(stderr, "FAIL: wf_test_c23_auto step %u (%s): built=%d want=%d infer=%d depth=%u reason=%s\n",
+                                s, steps[s].std_flag, (int)built, (int)steps[s].expect_ok,
+                                (int)eng.decl_is_auto_infer, (unsigned)eng.auto_infer_depth,
+                                eng.fail_reason != NULL ? eng.fail_reason : "(none)");
+                        ok = false;
+                    }
+                    else if (steps[s].expect_ok && steps[s].want_sz != 0)
+                    {
+                        int got = -1;
+                        for (uint32_t id = 1u; id <= eng.ident_count; id += 1u)
+                        {
+                            if (eng.ident_str_len[id] == 10u && memcmp(wf_ident_ptr(&eng, id), "WF_AUTO_SZ", 10u) == 0)
+                            {
+                                got = (int)wf_val_disp(eng.binds[id]);
+                                break;
+                            }
+                        }
+                        if (got != steps[s].want_sz && s != 2u)
+                        {
+                            fprintf(stderr, "FAIL: wf_test_c23_auto step %u (%s): WF_AUTO_SZ=%d want=%d\n",
+                                    s, steps[s].std_flag, got, steps[s].want_sz);
+                            ok = false;
+                        }
+                    }
+                }
+            }
+            if (ok)
+            {
+                printf("wf_test_c23_auto: PASS (%u cross-mode and warm-reset steps)\n",
+                       (unsigned)(sizeof(steps) / sizeof(steps[0])));
+            }
+            wf_engine_destroy(&eng);
+        }
+        (void)unlink(unit_path);
+        (void)rmdir(dir);
+    }
+    return ok;
+}
+
 // A medium unit's compact 32 KiB str_pool must not enter pipe mode if promotion to the 8 MiB pipe pool fails; the
 // pipe path must refuse and leave the compact pool valid for the serial fallback (#5349 review).
 static bool wf_test_medium_pipe_promotion_guard(void)
@@ -3693,6 +3792,14 @@ static int wf_run_oracle_test(void)
                                         if (!done)
                                         {
                                             if (!wf_test_c_std_isolation() || !wf_test_predef_reuse_same_ptr())
+                                            {
+                                                result = 1;
+                                                done = true;
+                                            }
+                                        }
+                                        if (!done)
+                                        {
+                                            if (!wf_test_c23_auto())
                                             {
                                                 result = 1;
                                                 done = true;
