@@ -334,7 +334,7 @@ owner lower        WfEngine.expr_* WfEngine.call_leaf_* WfEngine.addr_taken_ids 
                    WfEngine.fn_peak_callee WfEngine.fn_va_* WfEngine.fn_sret_* WfEngine.fn_local_align WfEngine.fn_param_align WfEngine.param_* \
                    WfEngine.def_param_* WfEngine.qfn* WfEngine.push_bytes WfEngine.local_scope_depth WfEngine.stmt_expr WfEngine.carry_*
 owner lower        WfEngine.jumps WfEngine.goto_* WfEngine.switch_* WfEngine.ctrl WfEngine.ctrl_* WfEngine.undo WfEngine.undo_count \
-                   WfEngine.tag_undo* WfEngine.cleanup* WfEngine.vm_* WfEngine.sizeof_vla
+                   WfEngine.tag_undo* WfEngine.cleanup* WfEngine.sizeof_vla
 owner lower        WfEngine.decl_* WfEngine.emitting_deferred WfEngine.keep_fn_* WfEngine.unity_checked \
                    WfEngine.pragma_pack* WfEngine.pragma_visibility* WfEngine.attr_memo* WfEngine.tail_memos \
                    WfEngine.phrase_memos
