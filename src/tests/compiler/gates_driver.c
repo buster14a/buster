@@ -1046,6 +1046,296 @@ static void wf_dr_c23_auto_guard(WfFx* fx, const char* opt_driver)
     }
 }
 
+// C23 UTF-8 character constants (`u8'...'`, #6769): unsigned char result type and byte value, escapes,
+// single UTF-8 code unit rule, constant contexts, preprocessing, earlier-edition tokenization, adjacent
+// identifiers, and invalid-literal diagnostics across buster-cc, buster-wf, and buster-opt -O2.
+static void wf_dr_c23_u8_char(WfFx* fx, const char* opt_driver)
+{
+    static const WfDrFile files[] = {
+        { "u8_char/valid_c23.c",
+          "#include <string.h>\n"
+          "#define WF_U8_M_A u8'A'\n"
+          "#define WF_U8_M_FF u8'\\xff'\n"
+          "#define WF_U8_PASTE(a, b) a##b\n"
+          "#define WF_U8_STR1(x) #x\n"
+          "#define WF_U8_STR(x) WF_U8_STR1(x)\n"
+          "#define WF_U8_DROP(x) 1\n"
+          "#if u8'A' != 65 || u8'\\xff' != 255 || u8'\\377' != 255 || u8'\\0' != 0\n"
+          "#error bad u8 #if value\n"
+          "#endif\n"
+          "#if u8'\\u0041' != 65 || u8'\\U0000007f' != 127 || u8'\\u0024' != 36\n"
+          "#error bad u8 #if ucn\n"
+          "#endif\n"
+          "#if !((u8'\\0' - 1) > 0 && (u8'\\xff' - 256) > 0)\n"
+          "#error u8 #if must be unsigned\n"
+          "#endif\n"
+          "#if WF_U8_M_A != 65 || WF_U8_M_FF != 255 || (WF_U8_M_FF - 256) < 0\n"
+          "#error bad u8 macro in #if\n"
+          "#endif\n"
+          "#if WF_U8_PASTE(u8, 'A') != 65 || WF_U8_PASTE(u8, '\\xff') != 255\n"
+          "#error bad u8 paste in #if\n"
+          "#endif\n"
+          "#define u8 10 +\n"
+          "#if u8'A' != 65\n"
+          "#error u8 macro must not expand in u8'A' under C23 #if\n"
+          "#endif\n"
+          "#if u8 'A' != 75\n"
+          "#error separated u8 macro must expand in C23 #if\n"
+          "#endif\n"
+          "static const char g_str_u8_nomac[] = WF_U8_STR(u8'A');\n"
+          "static const int g_u8_space = u8 'A';\n"
+          "static const int g_u8_comment = u8/*sep*/'A';\n"
+          "#undef u8\n"
+          "static const char g_str_pasted[] = WF_U8_STR(WF_U8_PASTE(u8, 'A'));\n"
+          "static const char g_str_esc[] = WF_U8_STR1(u8'\\n');\n"
+          "static const char g_str_add[] = WF_U8_STR1(1.0+u8'b');\n"
+          "static const int g_drop_bad = WF_U8_DROP(u8'ab') + WF_U8_DROP(u8'');\n"
+          "_Static_assert(sizeof(u8'A') == 1 && sizeof(u8'\\xff') == 1, \"size\");\n"
+          "_Static_assert(_Generic(u8'A', unsigned char: 1, char: 2, signed char: 3, int: 4, default: 5) == 1, \"type\");\n"
+          "_Static_assert(_Generic(u8'\\xff', unsigned char: 1, default: 0) == 1, \"ff type\");\n"
+          "_Static_assert(_Generic(u8'\\0', unsigned char: 1, default: 0) == 1, \"zero type\");\n"
+          "_Static_assert(_Generic(WF_U8_M_FF, unsigned char: 1, default: 0) == 1, \"macro type\");\n"
+          "_Static_assert(_Generic(WF_U8_PASTE(u8, 'A'), unsigned char: 1, default: 0) == 1, \"paste type\");\n"
+          "_Static_assert(_Generic(+u8'A', int: 1, unsigned char: 2, default: 0) == 1, \"promo +\");\n"
+          "_Static_assert(_Generic(-u8'A', int: 1, unsigned char: 2, default: 0) == 1, \"promo -\");\n"
+          "_Static_assert(_Generic(~u8'\\xff', int: 1, unsigned char: 2, default: 0) == 1, \"promo ~\");\n"
+          "_Static_assert(_Generic(u8'A' + u8'B', int: 1, unsigned char: 2, default: 0) == 1, \"promo add\");\n"
+          "_Static_assert(_Generic(1 ? u8'A' : u8'B', int: 1, unsigned char: 2, default: 0) == 1, \"promo cond\");\n"
+          "_Static_assert(_Alignof(__typeof__(u8'A')) == 1, \"alignof\");\n"
+          "_Static_assert(u8'\\'' == 39 && u8'\\\"' == 34 && u8'\\?' == 63 && u8'\\\\' == 92, \"punct esc\");\n"
+          "_Static_assert(u8'\\a' == 7 && u8'\\b' == 8 && u8'\\f' == 12 && u8'\\n' == 10 && u8'\\r' == 13 && u8'\\t' == 9 && u8'\\v' == 11, \"ctrl esc\");\n"
+          "_Static_assert(u8'\\0' == 0 && u8'\\101' == 65 && u8'\\177' == 127 && u8'\\200' == 128 && u8'\\377' == 255, \"octal\");\n"
+          "_Static_assert(u8'\\x00' == 0 && u8'\\x41' == 65 && u8'\\x7f' == 127 && u8'\\x80' == 128 && u8'\\xff' == 255 && u8'\\x000000ff' == 255, \"hex\");\n"
+          "_Static_assert(u8'\\u0000' == 0 && u8'\\u0024' == 36 && u8'\\u0040' == 64 && u8'\\u0041' == 65 && u8'\\u0060' == 96 && u8'\\u007f' == 127, \"ucn4\");\n"
+          "_Static_assert(u8'\\U00000041' == 65 && u8'\\U0000007f' == 127, \"ucn8\");\n"
+          "_Static_assert(u8'\\xff' > 0 && -u8'A' == -65 && ~u8'\\xff' == -256, \"const arith\");\n"
+          "enum { E_A = u8'A', E_FF = u8'\\xff', E_NEG = -u8'A' };\n"
+          "_Static_assert(E_A == 65 && E_FF == 255 && E_NEG == -65, \"enum\");\n"
+          "static int g_arr[u8'\\x04'];\n"
+          "_Static_assert(sizeof(g_arr) == 4 * sizeof(int), \"arr bound\");\n"
+          "struct WfBf { unsigned b : u8'\\x03'; };\n"
+          "_Static_assert(sizeof(struct WfBf) >= 1, \"bitfield\");\n"
+          "static const long g_init[] = { u8'A', u8'\\xff', -u8'A', -u8'\\xff', u8'\\x40' | u8'\\x81' };\n"
+          "static const int g_desig[256] = { [u8'A'] = 11, [u8'\\xff'] = 22 };\n"
+          "static void* const g_null = u8'\\0';\n"
+          "static unsigned f_rep(void) { return u8'A'; }\n"
+          "static unsigned char f_uchar(unsigned char c) { return c; }\n"
+          "static int f_va(int n, ...) {\n"
+          "    __builtin_va_list ap;\n"
+          "    __builtin_va_start(ap, n);\n"
+          "    int sum = 0;\n"
+          "    for (int i = 0; i < n; i += 1) { sum += __builtin_va_arg(ap, int); }\n"
+          "    __builtin_va_end(ap);\n"
+          "    return sum;\n"
+          "}\n"
+          "static int f_switch(int x) {\n"
+          "    switch (x) {\n"
+          "        case u8'A': return 3;\n"
+          "        case u8'\\xff': return 5;\n"
+          "        default: return 0;\n"
+          "    }\n"
+          "}\n"
+          "int get(void) {\n"
+          "    int u8 = 7;\n"
+          "    __typeof__(u8'A') tc = u8'\\xff';\n"
+          "    int splice_v = u\\\n"
+          "8'A' + u8\\\n"
+          "'B' + u8'\\\n"
+          "C' + u8'\\x\\\n"
+          "41';\n"
+          "    int ok = 1;\n"
+          "    ok &= (f_rep() == 65u);\n"
+          "    ok &= (f_uchar(u8'\\xff') == 255u);\n"
+          "    ok &= (tc == 255 && _Generic(tc, unsigned char: 1, default: 0) == 1);\n"
+          "    ok &= (f_va(2, u8'A', u8'\\xff') == 320);\n"
+          "    ok &= (f_switch(65) == 3 && f_switch(255) == 5 && f_switch(-1) == 0);\n"
+          "    ok &= (g_init[0] == 65 && g_init[1] == 255 && g_init[2] == -65 && g_init[3] == -255 && g_init[4] == 193);\n"
+          "    ok &= (g_desig[65] == 11 && g_desig[255] == 22);\n"
+          "    ok &= (g_null == 0);\n"
+          "    ok &= (g_u8_space == 75 && g_u8_comment == 75 && g_drop_bad == 2);\n"
+          "    ok &= (strcmp(g_str_u8_nomac, \"u8'A'\") == 0);\n"
+          "    ok &= (strcmp(g_str_pasted, \"u8'A'\") == 0);\n"
+          "    ok &= (strcmp(g_str_esc, \"u8'\\\\n'\") == 0);\n"
+          "    ok &= (strcmp(g_str_add, \"1.0+u8'b'\") == 0);\n"
+          "    ok &= (splice_v == 65 + 66 + 67 + 65);\n"
+          "    ok &= (u8 + (int)u8'\\xff' == 262);\n"
+          "    ok &= ((-u8'A') == -65 && (~u8'\\xff') == -256 && (u8'\\xff' - 256) < 0 && u8'A' < u8'\\xff');\n"
+          "    ok &= (WF_U8_PASTE(u8, '\\xff') == 255);\n"
+          "    return ok ? 6769 : 0;\n"
+          "}\n" },
+        { "u8_char/pre_c23_tok.c",
+          "#include <string.h>\n"
+          "#define WF_DROP(x) 1\n"
+          "#define WF_RAW(x) #x\n"
+          "#define WF_EXP(x) WF_RAW(x)\n"
+          "static const char g_raw_u8[] = WF_RAW(u8'a');\n"
+          "static const char g_raw_ppnum[] = WF_RAW(5e+u8'b');\n"
+          "static const int g_drop_pre = WF_DROP(u8'a') + WF_DROP(u8'');\n"
+          "#define u8 10 +\n"
+          "#define WF_BODY u8'A'\n"
+          "#if u8'A' != 75\n"
+          "#error pre-C23 u8 macro must expand before quote in #if\n"
+          "#endif\n"
+          "static int g_val_a = u8'A';\n"
+          "static int g_val_ff = u8'\\xff';\n"
+          "static int g_val_body = WF_BODY;\n"
+          "#undef u8\n"
+          "#define u8 X\n"
+          "static const char g_exp_str[] = WF_EXP(u8'A');\n"
+          "#undef u8\n"
+          "int get(void) {\n"
+          "    int ok = 1;\n"
+          "    ok &= (strcmp(g_raw_u8, \"u8'a'\") == 0);\n"
+          "    ok &= (strcmp(g_raw_ppnum, \"5e+u8'b'\") == 0);\n"
+          "    ok &= (g_drop_pre == 2);\n"
+          "    ok &= (g_val_a == 75);\n"
+          "    ok &= (g_val_ff == 9);\n"
+          "    ok &= (g_val_body == 75);\n"
+          "    ok &= (strcmp(g_exp_str, \"X'A'\") == 0);\n"
+          "    return ok ? 67690 : 0;\n"
+          "}\n" },
+        { "u8_char/bad_empty.c", "int x = u8'';\n" },
+        { "u8_char/bad_multi.c", "int x = u8'ab';\n" },
+        { "u8_char/bad_two_hex.c", "int x = u8'\\x41\\x42';\n" },
+        { "u8_char/bad_oct4.c", "int x = u8'\\0000';\n" },
+        { "u8_char/bad_oct_tail.c", "int x = u8'\\377a';\n" },
+        { "u8_char/bad_hex_tail.c", "int x = u8'\\x41g';\n" },
+        { "u8_char/bad_hex_range.c", "int x = u8'\\x100';\n" },
+        { "u8_char/bad_hex_range2.c", "int x = u8'\\x41a';\n" },
+        { "u8_char/bad_hex_empty.c", "int x = u8'\\x';\n" },
+        { "u8_char/bad_oct_range.c", "int x = u8'\\400';\n" },
+        { "u8_char/bad_utf8_2b.c", "int x = u8'\xc3\xa9';\n" },
+        { "u8_char/bad_utf8_4b.c", "int x = u8'\xf0\x9f\x98\x80';\n" },
+        { "u8_char/bad_ucn_80.c", "int x = u8'\\u0080';\n" },
+        { "u8_char/bad_ucn_a0.c", "int x = u8'\\u00a0';\n" },
+        { "u8_char/bad_ucn_e9.c", "int x = u8'\\u00e9';\n" },
+        { "u8_char/bad_ucn_emoji.c", "int x = u8'\\U0001f600';\n" },
+        { "u8_char/bad_raw_80.c", "int x = u8'\x80';\n" },
+        { "u8_char/bad_raw_ff.c", "int x = u8'\xff';\n" },
+        { "u8_char/bad_ucn_surr.c", "int x = u8'\\ud800';\n" },
+        { "u8_char/bad_ucn_high.c", "int x = u8'\\U00110000';\n" },
+        { "u8_char/bad_ucn_short.c", "int x = u8'\\u12';\n" },
+        { "u8_char/bad_unterm.c", "int x = u8'a\n" },
+        { "u8_char/bad_if_multi.c", "#if u8'ab'\nint x;\n#endif\n" },
+        { "u8_char/bad_if_hex.c", "#if u8'\\x100'\nint x;\n#endif\n" },
+        { "u8_char/bad_if_ucn.c", "#if u8'\\u0080'\nint x;\n#endif\n" },
+        { "u8_char/bad_adj_after.c", "int foo = 1; int x = u8'A'foo;\n" },
+        { "u8_char/bad_adj_before.c", "int au8 = 1; int x = au8'A';\n" },
+        { "u8_char/bad_adj_space.c", "int foo = 1; int x = foo u8'A';\n" },
+        { "u8_char/bad_adj_num.c", "int x = u8'A'123;\n" },
+        { "u8_char/bad_pre_bare.c", "unsigned f(void) { return u8'A'; }\n" },
+        { "u8_char/bad_pre_if.c", "#if u8'A'\nint x;\n#endif\n" },
+        { "u8_char/bad_pre_paste.c", "#define P(a, b) a##b\nint u8 = 7;\nint x = P(u8, 'A');\n" },
+        { "u8_char/bad_pre_if_paste.c", "#define P(a, b) a##b\n#if P(u8, 'A') == 65\nint x;\n#endif\n" },
+        { "u8_char/bad_pre_ucn41.c", "int x = '\\u0041';\n" },
+    };
+    static const char* const c23_modes[] = { "-std=c23", "-std=gnu23", "-std=c2x", "-std=iso9899:2024" };
+    static const char* const c23_neg_modes[] = { "-std=c23", "-std=gnu23" };
+    static const char* const pre_modes[] = { "-ansi", "-std=c90", "-std=iso9899:199409", "-std=c99", "-std=c11", "-std=c17", "-std=gnu17" };
+    typedef struct WfU8Neg WfU8Neg;
+    struct WfU8Neg
+    {
+        const char* file;
+        const char* msg;
+    };
+    static const WfU8Neg c23_neg[] = {
+        { "u8_char/bad_empty.c", "empty character constant" },
+        { "u8_char/bad_multi.c", "Unicode character literals may not contain multiple characters" },
+        { "u8_char/bad_two_hex.c", "Unicode character literals may not contain multiple characters" },
+        { "u8_char/bad_oct4.c", "Unicode character literals may not contain multiple characters" },
+        { "u8_char/bad_oct_tail.c", "Unicode character literals may not contain multiple characters" },
+        { "u8_char/bad_hex_tail.c", "Unicode character literals may not contain multiple characters" },
+        { "u8_char/bad_hex_range.c", "hex escape sequence out of range" },
+        { "u8_char/bad_hex_range2.c", "hex escape sequence out of range" },
+        { "u8_char/bad_hex_empty.c", "\\x used with no following hex digits" },
+        { "u8_char/bad_oct_range.c", "octal escape sequence out of range" },
+        { "u8_char/bad_utf8_2b.c", "character too large for enclosing character literal type" },
+        { "u8_char/bad_utf8_4b.c", "character too large for enclosing character literal type" },
+        { "u8_char/bad_ucn_80.c", "character too large for enclosing character literal type" },
+        { "u8_char/bad_ucn_a0.c", "character too large for enclosing character literal type" },
+        { "u8_char/bad_ucn_e9.c", "character too large for enclosing character literal type" },
+        { "u8_char/bad_ucn_emoji.c", "character too large for enclosing character literal type" },
+        { "u8_char/bad_raw_80.c", "illegal character encoding in character literal" },
+        { "u8_char/bad_raw_ff.c", "illegal character encoding in character literal" },
+        { "u8_char/bad_ucn_surr.c", "invalid universal character" },
+        { "u8_char/bad_ucn_high.c", "invalid universal character" },
+        { "u8_char/bad_ucn_short.c", "incomplete universal character name" },
+        { "u8_char/bad_unterm.c", "missing terminating ' character" },
+        { "u8_char/bad_if_multi.c", "Unicode character literals may not contain multiple characters" },
+        { "u8_char/bad_if_hex.c", "hex escape sequence out of range" },
+        { "u8_char/bad_if_ucn.c", "character too large for enclosing character literal type" },
+        { "u8_char/bad_adj_after.c", "" },
+        { "u8_char/bad_adj_before.c", "" },
+        { "u8_char/bad_adj_space.c", "" },
+        { "u8_char/bad_adj_num.c", "" },
+    };
+    static const WfU8Neg pre_neg[] = {
+        { "u8_char/bad_pre_bare.c", "" },
+        { "u8_char/bad_pre_if.c", "" },
+        { "u8_char/bad_pre_paste.c", "pasting does not give a valid preprocessing token" },
+        { "u8_char/bad_pre_if_paste.c", "pasting does not give a valid preprocessing token" },
+        { "u8_char/bad_pre_ucn41.c", "cannot be specified by a universal character name" },
+    };
+    const char* const drivers[3] = { fx->cc, fx->extra, opt_driver };
+    const char* const driver_flags[3] = { "", "", "-O2" };
+    wf_dr_write_files(fx, files, BUSTER_WF_FX_COUNT(files));
+
+    char arguments[256];
+    char opt_arguments[320];
+    // Valid C23/GNU23 UTF-8 character constants across buster-cc, buster-wf, buster-opt -O2 --opt-strict --opt-verify and clang.
+    for (uint32_t m = 0u; m < BUSTER_WF_FX_COUNT(c23_modes); m += 1u)
+    {
+        snprintf(arguments, sizeof(arguments), "%s u8_char/valid_c23.c", c23_modes[m]);
+        wf_dr_same_value(fx, arguments, "6769");
+        snprintf(opt_arguments, sizeof(opt_arguments), "-O2 --opt-strict --opt-verify %s", arguments);
+        const char* const got = wf_dr_value(fx, opt_driver, opt_arguments);
+        if (strcmp(got, "6769") != 0)
+        {
+            wf_fx_fail(fx, "buster-opt %s: value %s, want 6769", opt_arguments, got);
+        }
+    }
+    // Earlier editions preserve `u8` + `'...'` as two preprocessing tokens across all drivers and clang.
+    for (uint32_t m = 0u; m < BUSTER_WF_FX_COUNT(pre_modes); m += 1u)
+    {
+        snprintf(arguments, sizeof(arguments), "-w %s u8_char/pre_c23_tok.c", pre_modes[m]);
+        wf_dr_same_value(fx, arguments, "67690");
+        snprintf(opt_arguments, sizeof(opt_arguments), "-O2 --opt-strict --opt-verify %s", arguments);
+        const char* const got = wf_dr_value(fx, opt_driver, opt_arguments);
+        if (strcmp(got, "67690") != 0)
+        {
+            wf_fx_fail(fx, "buster-opt %s: value %s, want 67690", opt_arguments, got);
+        }
+    }
+    // Invalid C23 UTF-8 character constants and adjacent identifiers are refused (never executed).
+    for (uint32_t m = 0u; m < BUSTER_WF_FX_COUNT(c23_neg_modes); m += 1u)
+    {
+        for (uint32_t c = 0u; c < BUSTER_WF_FX_COUNT(c23_neg); c += 1u)
+        {
+            for (uint32_t d = 0u; d < 3u; d += 1u)
+            {
+                (void)unlink(wf_dr_at(fx, "run/u8_bad.o"));
+                wf_dr_refuse(fx, c23_neg[c].msg, drivers[d], "", "%s %s -c %s -o run/u8_bad.o",
+                             driver_flags[d], c23_neg_modes[m], c23_neg[c].file);
+                wf_dr_need_absent(fx, "refused invalid C23 u8 literal", "run/u8_bad.o");
+            }
+        }
+    }
+    // Earlier editions refuse bare u8'A', #if u8'A', invalid P(u8, 'A') paste, and pre-C23 basic-char UCN.
+    for (uint32_t m = 0u; m < BUSTER_WF_FX_COUNT(pre_modes); m += 1u)
+    {
+        for (uint32_t c = 0u; c < BUSTER_WF_FX_COUNT(pre_neg); c += 1u)
+        {
+            for (uint32_t d = 0u; d < 3u; d += 1u)
+            {
+                (void)unlink(wf_dr_at(fx, "run/u8_pre_bad.o"));
+                wf_dr_refuse(fx, pre_neg[c].msg, drivers[d], "", "%s %s -c %s -o run/u8_pre_bad.o",
+                             driver_flags[d], pre_modes[m], pre_neg[c].file);
+                wf_dr_need_absent(fx, "refused pre-C23 u8 literal", "run/u8_pre_bad.o");
+            }
+        }
+    }
+}
+
 static void wf_dr_accepted(WfFx* fx)
 {
     // The object is byte-identical.
@@ -1199,6 +1489,7 @@ static void wf_dr_accepted(WfFx* fx)
         }
     }
     wf_dr_c23_auto_guard(fx, opt_driver);
+    wf_dr_c23_u8_char(fx, opt_driver);
     for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(searches); i += 1u)
     {
         wf_dr_same_value(fx, searches[i], NULL);

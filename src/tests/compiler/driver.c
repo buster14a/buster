@@ -2524,6 +2524,108 @@ static bool wf_test_c_std_isolation(void)
 // Cache soundness when callers mutate -D / -U string buffers in place at identical pointer addresses (#6740 review):
 // verifies preamble pool (wf_compile_unit_pooled + deferred_warm_reset), post-reset predef_snap invalidation,
 // lazy macro bodies, hosted/freestanding flips, and zero-CLI-define fast-path edition/strictness switches.
+// C23 UTF-8 character constants across warm resets and shared-header replay (#6769):
+// confirms C17/C90 `u8` + `'...'` two-token expansion vs C23 `u8'...'` unsigned char literal isolation.
+static bool wf_test_c23_u8_char(void)
+{
+    bool ok = false;
+    char dir[] = "/tmp/wf_c23_u8_XXXXXX";
+    if (mkdtemp(dir) != NULL)
+    {
+        char hdr_path[PATH_MAX];
+        char unit_path[PATH_MAX];
+        snprintf(hdr_path, sizeof(hdr_path), "%s/u8_hdr.h", dir);
+        snprintf(unit_path, sizeof(unit_path), "%s/unit.c", dir);
+        static const char hdr_src[] =
+            "#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L\n"
+            "#define WF_U8_HDR_VAL ((int)sizeof(u8'\\xff') * 1000 + (int)u8'\\xff')\n"
+            "#define WF_U8_HDR_IS_UCHAR _Generic(u8'A', unsigned char: 1, default: 0)\n"
+            "#else\n"
+            "#define u8 10 +\n"
+            "enum { WF_U8_HDR_VAL = (u8'\\xff') };\n"
+            "#define WF_U8_HDR_IS_UCHAR 0\n"
+            "#undef u8\n"
+            "#endif\n";
+        static const char unit_src[] =
+            "#include \"u8_hdr.h\"\n"
+            "enum { WF_U8_CODE = WF_U8_HDR_IS_UCHAR * 10000 + WF_U8_HDR_VAL };\n"
+            "int wf_u8_fn(void) { return WF_U8_CODE; }\n";
+        FILE* const hf = fopen(hdr_path, "wb");
+        FILE* const uf = fopen(unit_path, "wb");
+        const bool wrote = hf != NULL && uf != NULL &&
+                           fwrite(hdr_src, 1u, sizeof(hdr_src) - 1u, hf) == sizeof(hdr_src) - 1u &&
+                           fwrite(unit_src, 1u, sizeof(unit_src) - 1u, uf) == sizeof(unit_src) - 1u;
+        if (hf != NULL)
+        {
+            fclose(hf);
+        }
+        if (uf != NULL)
+        {
+            fclose(uf);
+        }
+        if (wrote && wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_BATCH))
+        {
+            typedef struct WfU8Step WfU8Step;
+            struct WfU8Step
+            {
+                uint8_t c_std;
+                bool strict;
+                int want;
+            };
+            static const WfU8Step steps[] = {
+                { WF_C_STD_17, false, 9 },
+                { WF_C_STD_23, true, 11255 },
+                { WF_C_STD_23, false, 11255 },
+                { WF_C_STD_17, true, 9 },
+                { WF_C_STD_90, true, 9 },
+                { WF_C_STD_23, true, 11255 },
+            };
+            eng.batch_mode = true;
+            eng.inc_dirs[0] = dir;
+            eng.inc_dir_count = 1u;
+            ok = true;
+            for (uint32_t s = 0u; ok && s < (uint32_t)(sizeof(steps) / sizeof(steps[0])); s += 1u)
+            {
+                if (s != 0u)
+                {
+                    wf_engine_reset_warm(&eng);
+                }
+                eng.pp_c_std = steps[s].c_std;
+                eng.pp_strict_ansi = steps[s].strict;
+                const bool built = wf_compile_unit_pooled(&eng, unit_path, false);
+                int got = -1;
+                if (built)
+                {
+                    for (uint32_t id = 1u; id <= eng.ident_count; id += 1u)
+                    {
+                        if (eng.ident_str_len[id] == 10u && memcmp(wf_ident_ptr(&eng, id), "WF_U8_CODE", 10u) == 0)
+                        {
+                            got = (int)wf_val_disp(eng.binds[id]);
+                            break;
+                        }
+                    }
+                }
+                if (!built || got != steps[s].want)
+                {
+                    fprintf(stderr, "FAIL: wf_test_c23_u8_char step %u: built=%d got=%d want=%d reason=%s\n",
+                            s, (int)built, got, steps[s].want, eng.fail_reason != NULL ? eng.fail_reason : "(none)");
+                    ok = false;
+                }
+            }
+            if (ok)
+            {
+                printf("wf_test_c23_u8_char: PASS (%u cross-edition header/warm-reset steps)\n",
+                       (uint32_t)(sizeof(steps) / sizeof(steps[0])));
+            }
+            wf_engine_destroy(&eng);
+        }
+        (void)unlink(hdr_path);
+        (void)unlink(unit_path);
+        (void)rmdir(dir);
+    }
+    return ok;
+}
+
 static bool wf_test_predef_reuse_same_ptr(void)
 {
     bool ok = false;
@@ -3692,7 +3794,7 @@ static int wf_run_oracle_test(void)
                                         }
                                         if (!done)
                                         {
-                                            if (!wf_test_c_std_isolation() || !wf_test_predef_reuse_same_ptr())
+                                            if (!wf_test_c_std_isolation() || !wf_test_predef_reuse_same_ptr() || !wf_test_c23_u8_char())
                                             {
                                                 result = 1;
                                                 done = true;

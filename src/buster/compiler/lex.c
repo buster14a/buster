@@ -6043,17 +6043,21 @@ typedef struct
 // cold path, so a kept constant costs the others no test.
 #define BUSTER_WF_CHAR_BAD_VALUE UINT32_C(0x80000000)
 
-// The encoding prefix ending just before the quote at src[pos]: 'L', 'u', 'U', '8' for u8, or 0. The lexer drops the
-// prefix token, so it is read back from the source, where it ends an identifier only when nothing joins it on the left.
-static uint8_t wf_char_src_prefix(const uint8_t* src, uint64_t pos)
+// The encoding prefix ending just before the quote at src[pos]: 'L', 'u', 'U', '8' for u8 (when enabled), or 0.
+// The lexer drops the prefix token, so it is read back from the source, where it ends an identifier only when nothing
+// joins it on the left and no pp-number covers it (`5e+u8'b'`, `1.L'a'`).
+static uint8_t wf_char_src_prefix(const WfEngine* eng, const uint8_t* src, uint64_t pos)
 {
     uint8_t result = 0u;
     const uint8_t c1 = pos >= 1u ? src[pos - 1u] : 0u;
-    if ((c1 == 'L' || c1 == 'u' || c1 == 'U') && (pos < 2u || wf_ident_char_lut[src[pos - 2u]] == 0u))
+    if ((c1 == 'L' || c1 == 'u' || c1 == 'U') && (pos < 2u || wf_ident_char_lut[src[pos - 2u]] == 0u) &&
+        !(pos >= 2u && (src[pos - 2u] == '.' || wf_num_is_sign(src[pos - 2u])) && wf_num_covers_cold(src, pos - 1u)))
     {
         result = c1;
     }
-    else if (c1 == '8' && pos >= 2u && src[pos - 2u] == 'u' && (pos < 3u || wf_ident_char_lut[src[pos - 3u]] == 0u))
+    else if (wf_char_u8_enabled(eng) && c1 == '8' && pos >= 2u && src[pos - 2u] == 'u' &&
+             (pos < 3u || wf_ident_char_lut[src[pos - 3u]] == 0u) &&
+             !(pos >= 3u && (src[pos - 3u] == '.' || wf_num_is_sign(src[pos - 3u])) && wf_num_covers_cold(src, pos - 2u)))
     {
         result = '8';
     }
@@ -6079,9 +6083,9 @@ static uint32_t wf_char_utf8_decode(const uint8_t* src, uint64_t p, uint64_t len
     return ok ? cp : 0u;
 }
 
-// Why a \u or \U escape of a character constant or a string literal is refused (C17 6.4.3p2), or NULL. It names code point
-// cp; whole is whether it has its 4 or 8 digits.
-static const char* wf_ucn_error(uint32_t cp, bool whole)
+// Why a \u or \U escape of a character constant or a string literal is refused (C17 6.4.3p2, C23 6.4.3p2), or NULL.
+// It names code point cp; whole is whether it has its 4 or 8 digits; allow_basic permits U+0000..U+009F in C23 literals.
+static const char* wf_ucn_error_ex(uint32_t cp, bool whole, bool allow_basic)
 {
     const char* err = NULL;
     if (!whole)
@@ -6092,11 +6096,16 @@ static const char* wf_ucn_error(uint32_t cp, bool whole)
     {
         err = "invalid universal character";
     }
-    else if (cp < 0xa0u && cp != 0x24u && cp != 0x40u && cp != 0x60u)
+    else if (!allow_basic && cp < 0xa0u && cp != 0x24u && cp != 0x40u && cp != 0x60u)
     {
         err = "a character below U+00A0 other than $, @ and ` cannot be specified by a universal character name";
     }
     return err;
+}
+
+static const char* wf_ucn_error(uint32_t cp, bool whole)
+{
+    return wf_ucn_error_ex(cp, whole, false);
 }
 
 #define BUSTER_WF_NO_HEX_DIGITS "\\x used with no following hex digits"
@@ -6114,7 +6123,7 @@ static const char* wf_ucn_error(uint32_t cp, bool whole)
 BUSTER_WF_PRESERVE_COLD
 static WfCharConst wf_char_const_cold(WfEngine* eng, const uint8_t* src, uint64_t pos, uint64_t len, bool keep)
 {
-    const uint8_t prefix = wf_char_src_prefix(src, pos);
+    const uint8_t prefix = wf_char_src_prefix(eng, src, pos);
     const bool narrow = prefix == 0u || prefix == '8';
     const uint64_t max_unit = narrow ? 0xffu : (prefix == 'u' ? 0xffffu : 0xffffffffu);
     const uint32_t max_cp = narrow ? 0x7fu : (prefix == 'u' ? 0xffffu : 0x10ffffu);
@@ -6169,7 +6178,8 @@ static WfCharConst wf_char_const_cold(WfEngine* eng, const uint8_t* src, uint64_
                     p += 1u;
                     got += 1u;
                 }
-                const char* const refused = wf_ucn_error(cp, got == need);
+                const bool ucn_basic = !BUSTER_WF_CXX && wf_c_std_effective(eng->pp_c_std) >= WF_C_STD_23;
+                const char* const refused = wf_ucn_error_ex(cp, got == need, ucn_basic);
                 if (refused != NULL)
                 {
                     err = refused;
@@ -6195,8 +6205,8 @@ static WfCharConst wf_char_const_cold(WfEngine* eng, const uint8_t* src, uint64_
             const uint32_t cp = wf_char_utf8_decode(src, p - 1u, len, &n);
             if (n == 0u)
             {
-                // Not UTF-8: a plain constant takes the byte, as clang does with a warning.
-                err = narrow ? err : "illegal character encoding in character literal";
+                // Not UTF-8: a plain constant takes the byte, as clang does with a warning; u8/u/U/L refuse it.
+                err = prefix == 0u ? err : "illegal character encoding in character literal";
             }
             else
             {
@@ -6235,7 +6245,7 @@ static WfCharConst wf_char_const_cold(WfEngine* eng, const uint8_t* src, uint64_
             err = "a u8 character constant needs C++17";
         }
 #else
-        if (prefix == '8')
+        if (prefix == '8' && !wf_char_u8_enabled(eng))
         {
             err = "a u8 character constant needs C23";
         }
@@ -6244,7 +6254,7 @@ static WfCharConst wf_char_const_cold(WfEngine* eng, const uint8_t* src, uint64_
         {
             err = "empty character constant";
         }
-        else if (units > 1u && (prefix == 'u' || prefix == 'U'))
+        else if (units > 1u && (prefix == '8' || prefix == 'u' || prefix == 'U'))
         {
             err = "Unicode character literals may not contain multiple characters";
         }
@@ -6260,14 +6270,15 @@ static WfCharConst wf_char_const_cold(WfEngine* eng, const uint8_t* src, uint64_
         {
             wf_fail_cold(eng, err);
         }
-        else if (narrow)
+        else if (prefix == 0u)
         {
             result.value = units == 1u ? (uint32_t)(int32_t)(int8_t)first : acc;
         }
         else
         {
             result.value = first;
-            result.ty = prefix == 'u' ? wf_ty_scalar(1u, true) : (prefix == 'U' ? wf_ty_scalar(2u, true) : 0u);
+            result.ty = prefix == '8' ? wf_ty_scalar(0u, true)
+                                      : (prefix == 'u' ? wf_ty_scalar(1u, true) : (prefix == 'U' ? wf_ty_scalar(2u, true) : 0u));
         }
     }
     return result;
@@ -6406,7 +6417,7 @@ static inline uint64_t wf_scan_char(WfEngine* eng, const uint8_t* src, uint64_t 
 }
 
 static inline __attribute__((always_inline)) uint32_t wf_strip_lit_prefix(
-    const uint8_t* src, const uint8_t* kinds, const uint8_t* lens, const uint32_t* datas, uint32_t count, uint32_t lit_pos)
+    const uint8_t* src, const uint8_t* kinds, const uint8_t* lens, const uint32_t* datas, uint32_t count, uint32_t lit_pos, bool allow_u8)
 {
     uint32_t result;
     bool done = false;
@@ -6416,7 +6427,7 @@ static inline __attribute__((always_inline)) uint32_t wf_strip_lit_prefix(
         const uint32_t po = datas[count - 1u];
         if (po + pl == lit_pos &&
             ((pl == 1u && (src[po] == 'L' || src[po] == 'u' || src[po] == 'U')) ||
-             (pl == 2u && src[po] == 'u' && src[po + 1u] == '8')))
+             (allow_u8 && pl == 2u && src[po] == 'u' && src[po + 1u] == '8')))
         {
             // In `1.L"a"` and `1e+L"a"` the letter belongs to the number.
             const bool number = po != 0u && (src[po - 1u] == '.' || wf_num_is_sign(src[po - 1u])) && wf_num_covers_cold(src, po);
@@ -6431,15 +6442,15 @@ static inline __attribute__((always_inline)) uint32_t wf_strip_lit_prefix(
     return result;
 }
 
-// A character constant at lit_pos after an identifier, which may be its prefix (L, u, U, u8): emits it after the tile's
-// first count tokens, in place of the prefix, and returns the new count. A prefix makes the constant decoded again
-// with it (#5419), which gives u and U their types; an untyped nonnegative constant keeps its source spelling as
-// WF_TOK_SPELL (#5448); otherwise the token is val's, as wf_lex_char_tok emits it.
+// A character constant at lit_pos after an identifier, which may be its prefix (L, u, U, or u8 in C23): emits it after
+// the tile's first count tokens, in place of the prefix, and returns the new count. A prefix makes the constant decoded
+// again with it (#5419, #6769), which gives u8, u and U their types; an untyped nonnegative constant keeps its source
+// spelling as WF_TOK_SPELL (#5448); otherwise the token is val's, as wf_lex_char_tok emits it.
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_lex_char_after_ident_cold(WfEngine* eng, uint32_t count, uint32_t lit_pos, uint32_t tok_len, uint32_t val)
 {
     WfTile* const tile = eng->tile;
-    const uint32_t idx = wf_strip_lit_prefix(eng->src, tile->kind, tile->tok_len, tile->data, count, lit_pos);
+    const uint32_t idx = wf_strip_lit_prefix(eng->src, tile->kind, tile->tok_len, tile->data, count, lit_pos, wf_char_u8_enabled(eng));
     uint8_t kind = WF_TOK_CHAR;
     uint32_t data = val;
     if (idx != count)
@@ -6732,7 +6743,7 @@ BUSTER_WF_PRESERVE_COLD
 static uint64_t wf_lex_open_string_cold(WfEngine* eng, uint64_t pos)
 {
     WfTile* const tile = eng->tile;
-    const uint32_t idx = wf_strip_lit_prefix(eng->src, tile->kind, tile->tok_len, tile->data, tile->count, (uint32_t)pos);
+    const uint32_t idx = wf_strip_lit_prefix(eng->src, tile->kind, tile->tok_len, tile->data, tile->count, (uint32_t)pos, true);
     tile->kind[idx] = WF_TOK_STRAY;
     tile->tok_len[idx] = 1u;
     tile->data[idx] = (uint32_t)pos;
@@ -6782,7 +6793,7 @@ static uint64_t wf_consume_special_rare(WfEngine* eng, uint64_t pos)
         }
         if (BUSTER_LIKELY(end != 0u))
         {
-            const uint32_t idx = wf_strip_lit_prefix(src, tile->kind, tile->tok_len, tile->data, tile->count, (uint32_t)pos);
+            const uint32_t idx = wf_strip_lit_prefix(src, tile->kind, tile->tok_len, tile->data, tile->count, (uint32_t)pos, true);
             tile->kind[idx] = WF_TOK_STR;
             const uint64_t slen = end - pos;
             tile->tok_len[idx] = slen < 255u ? (uint8_t)slen : 255u;
@@ -7968,7 +7979,7 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
         }
         else if (post_special == 4u)
         {
-            count = wf_strip_lit_prefix(src, out_kind, out_len, out_data, count, sp_lit_off);
+            count = wf_strip_lit_prefix(src, out_kind, out_len, out_data, count, sp_lit_off, true);
             out_kind[count] = WF_TOK_STR;
             out_len[count] = (uint8_t)sp_lit_aux;
             out_data[count] = sp_lit_off;
@@ -8057,7 +8068,8 @@ static uint32_t wf_lex_tile_end_prefix_cold(WfEngine* eng, uint32_t count)
     uint32_t result = count;
     if (count > eng->lex_start_count && pos < (uint64_t)eng->cur_src_end)
     {
-        const uint32_t pi = wf_strip_lit_prefix(src, tile->kind, tile->tok_len, tile->data, count, (uint32_t)pos);
+        const bool allow_u8 = src[pos] == '"' || wf_char_u8_enabled(eng);
+        const uint32_t pi = wf_strip_lit_prefix(src, tile->kind, tile->tok_len, tile->data, count, (uint32_t)pos, allow_u8);
         if (pi != count)
         {
             eng->lex_pos = tile->data[pi];

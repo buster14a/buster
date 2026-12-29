@@ -4275,6 +4275,18 @@ static inline bool wf_pp_trigraphs_enabled(const WfEngine* eng)
     return eng->pp_strict_ansi && wf_c_std_effective(eng->pp_c_std) < WF_C_STD_23;
 }
 
+// Whether u8'...' is a UTF-8 character constant token (C23 6.4.4.4). In earlier C editions
+// `u8` and `'...'` remain separate preprocessing tokens so macros and pasting see `u8` as an identifier.
+static inline bool wf_char_u8_enabled(const WfEngine* eng)
+{
+#if BUSTER_WF_CXX
+    BUSTER_UNUSED(eng);
+    return true;
+#else
+    return wf_c_std_effective(eng->pp_c_std) >= WF_C_STD_23;
+#endif
+}
+
 // Records that pool entry id of arr (eng->i64_src or eng->f64_src) is spelled at eng->src[off] (#5448).
 static inline void wf_lit_src_put(const WfEngine* eng, uint64_t* arr, uint32_t id, uint32_t off)
 {

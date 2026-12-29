@@ -204,7 +204,7 @@ static int64_t wf_pp_spell_lit_value_cold(WfEngine* eng, uint32_t off)
     {
         q += 1u;
     }
-    else if (q + 2u < lim && src[q] == 'u' && src[q + 1u] == '8' && src[q + 2u] == '\'')
+    else if (wf_char_u8_enabled(eng) && q + 2u < lim && src[q] == 'u' && src[q + 1u] == '8' && src[q + 2u] == '\'')
     {
         q += 2u;
     }
@@ -5380,7 +5380,7 @@ static uint32_t wf_pp_char_tok_cold(WfEngine* eng, const uint8_t* buf, uint32_t 
 #if BUSTER_WF_CXX
     const uint32_t off = wf_pp_lit_src_keep_cold(eng, buf + start, n, src_off);
 #else
-    const uint32_t off = cc.ty == BUSTER_WF_CHAR_BAD ? wf_pp_lit_src_keep_cold(eng, buf + start, n, src_off) : wf_lit_src_at(eng, buf + start, src_off, n);
+    const uint32_t off = (cc.ty != 0u || (int32_t)cc.value < 0) ? wf_pp_lit_src_keep_cold(eng, buf + start, n, src_off) : wf_lit_src_at(eng, buf + start, src_off, n);
 #endif
     t->kind = WF_TOK_INT;
     t->len = (uint8_t)(cc.end - qpos);
@@ -5979,7 +5979,8 @@ static uint32_t wf_pp_lex_buffer_cold(WfEngine* eng, const uint8_t* buf, uint32_
                 {
                     lit_pref = 1u;
                 }
-                else if (c == 'u' && p + 2u < len && buf[p + 1u] == '8' && (buf[p + 2u] == '"' || buf[p + 2u] == '\''))
+                else if (c == 'u' && p + 2u < len && buf[p + 1u] == '8' &&
+                         (buf[p + 2u] == '"' || (buf[p + 2u] == '\'' && wf_char_u8_enabled(eng))))
                 {
                     lit_pref = 2u;
                 }
@@ -6096,6 +6097,16 @@ static uint32_t wf_pp_lex_buffer_cold(WfEngine* eng, const uint8_t* buf, uint32_
             {
                 // '\377' is -1, and an INT token's value is below 2^31 (#5419); one that clang refuses is kept (#5895).
                 (void)wf_pp_char_tok_cold(eng, buf, p, len, p, cur_off, &out[n - 1u]);
+            }
+            else
+            {
+                // Keep the source spelling so `#if` macro pasting (e.g. `u8 ## 'A'`) sees `'A'`, not `65` (#6769).
+                const uint32_t soff = wf_pp_lit_src_keep_cold(eng, buf + p, (uint32_t)(endq - p), cur_off);
+                if (soff != UINT32_MAX)
+                {
+                    out[n - 1u].kind = WF_TOK_SPELL;
+                    out[n - 1u].data = soff;
+                }
             }
 
             p = (uint32_t)endq;
@@ -6230,7 +6241,7 @@ static uint64_t wf_pp_lit_src_end_cold(const WfEngine* eng, uint32_t off)
     {
         q += 1u;
     }
-    else if (q + 2u < lim && src[q] == 'u' && src[q + 1u] == '8' && src[q + 2u] == '\'')
+    else if (wf_char_u8_enabled(eng) && q + 2u < lim && src[q] == 'u' && src[q + 1u] == '8' && src[q + 2u] == '\'')
     {
         q += 2u;
     }
@@ -6713,6 +6724,10 @@ static bool wf_pp_paste_text_cold(WfEngine* eng, const WfPpTok* lhs, const WfPpT
         }
 #else
         const uint32_t nt = wf_pp_lex_buffer_cold(eng, buf, total, lhs->src_off, false, tmp, 4u);
+        if (nt != 1u)
+        {
+            wf_fail_cold(eng, "pasting does not give a valid preprocessing token");
+        }
 #endif
         if (nt > 0u)
         {
@@ -9642,7 +9657,8 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
                     {
                         lit_pref = 1u;
                     }
-                    else if (c == 'u' && p + 2u < body_bytes && bp[p + 1u] == '8' && (bp[p + 2u] == '"' || bp[p + 2u] == '\''))
+                    else if (c == 'u' && p + 2u < body_bytes && bp[p + 1u] == '8' &&
+                             (bp[p + 2u] == '"' || (bp[p + 2u] == '\'' && wf_char_u8_enabled(eng))))
                     {
                         lit_pref = 2u;
                     }
@@ -18196,7 +18212,7 @@ static uint32_t wf_pp_spell_char_src_cold(WfEngine* eng, const uint8_t* kinds, c
         {
             q += 1u;
         }
-        else if (q + 2u < hi && src[q] == 'u' && src[q + 1u] == '8' && src[q + 2u] == '\'')
+        else if (wf_char_u8_enabled(eng) && q + 2u < hi && src[q] == 'u' && src[q + 1u] == '8' && src[q + 2u] == '\'')
         {
             q += 2u;
         }

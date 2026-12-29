@@ -3268,12 +3268,16 @@ static int64_t wf_eval_str_subscript_cold(WfEngine* eng, uint32_t str_s, uint32_
     return result;
 }
 
-// The negated 64-bit pool literal iid, in its type (#5495): -97u is the unsigned int 4294967199.
+// The negated 64-bit pool literal iid, after integer promotion (#5495, #6769): -97u is the unsigned int 4294967199,
+// while narrower unsigned character constants (u8'A', u'A') promote to int before negation.
 BUSTER_WF_PRESERVE_COLD
 static int64_t wf_const_neg_i64_cold(const WfEngine* eng, uint32_t iid)
 {
     const WfType type = wf_type_of_word(eng->i64_type[iid]);
-    return (int64_t)wf_int_wrap(-(__int128)(int64_t)eng->i64_pool[iid], wf_type_int_bits(type), wf_type_int_unsigned(type));
+    const uint32_t raw_bits = wf_type_int_bits(type);
+    const uint32_t bits = raw_bits < 32u ? 32u : raw_bits;
+    const bool uns = raw_bits >= 32u && wf_type_int_unsigned(type);
+    return (int64_t)wf_int_wrap(-(__int128)(int64_t)eng->i64_pool[iid], bits, uns);
 }
 
 // Refuses a pp-number that survived preprocessing (an imaginary constant or a malformed numeric constant, #5562).
