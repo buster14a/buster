@@ -280,3 +280,14 @@ At musl's price shell.c would take 10% less time, sqlite3.c and radbin 6 to 7%, 
   batch 0.45% more. Timed next (`h51`: `vz3` against `vd1`), then reviewed by the macros session before it goes in.
 - **Tried and dropped**: one rule for when a directory is listed (large units list the same ones later, after 150 more misses).
 - **Next**: names' fix, the deletions if they are level, then the freeze: series on the final head, all gates, final timing, record, pull request.
+
+## Notes of 23:00 UTC
+
+- **Head** `ed805d24` (main `3204fc70`): the declarations session's deletions are in (`33cfac42`), the tokens of nested plans share one set of arrays, and the macros session's rule for elements that take no value (`a7ff9602`) replaced
+  `45bcba20`, which refused `struct { char a[0]; } g[] = { "x" };`.
+- **`h51`** (200 rounds, four placements, `vz3` = `9a4336d3` against `vd1` = the deletions on it): 0.9995 over the eleven rows; musl one file each 0.991, radbin and raddbg 0.996, c-testsuite's batch 1.012, others within 0.3%.
+  **`h52`**: with the shared arrays (`vd2`) musl one file each 0.997; the frames of nested plans had reached four pages below the part of the stack that is ready at the start.
+- **A plan only from a macro's second use** (tried on the deletions, nothing kept): +2.1% instructions on musl one file each, +5.4% on Lua's, +3.1% on radbin. Expanding a call token by token costs more than writing its plan and running it once.
+- **Smaller tiles** (`h53`, 24, 32 and 40 K tokens in place of 48): radbin +0.5%, lnk -0.5%, shell.c, sqlite3.c and raddbg level. It is where the tables meet borders of 2 MB.
+- **Campaign of the names session** (`campaign.md`): 466,000 programs with each of two builds, 135,000 conditions, 3,450 batches; seven faults, all fixed.
+- **Reviews under way on `ed805d24`**: the macros session reads the one planner, the declarations session goes through every mask over token kinds, the names session runs a second round. Heavy gates run in `/dev/shm/hv3`.
