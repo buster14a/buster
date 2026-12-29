@@ -18277,9 +18277,10 @@ static WfApplied wf_apply_prefix_warm(WfEngine* eng, WfVal v, uint32_t op_packed
                                                                 : (((rty & 3u) << BUSTER_WF_TY_PELEM_SHIFT) | ((rty & 4u) << 21)));
         result.v = wf_val_pack((uint8_t)target, 0u, pty, 0);
     }
-    else if (uop == 0xfeu && cty <= BUSTER_WF_TY_MASK && !wf_has_atomic_objects(eng) && wf_cast_keeps_bits(rty, cty))
+    else if (uop == 0xfeu && cty <= BUSTER_WF_TY_MASK && !wf_has_atomic_objects(eng) && wf_cast_keeps_bits(rty, cty) && !wf_const_val_may_track(eng, v))
     {
-        // Casts to void and to `void *` have flags above a type's word: there is more to ask about them (C17 6.3.2.3p3).
+        // Casts to void and to `void *` have flags above a type's word: there is more to ask about them (C17 6.3.2.3p3). And a known constant has to
+        // stay known under its new type.
         result.v = (v & ~((WfVal)BUSTER_WF_TY_MASK << 8)) | ((WfVal)cty << 8);
     }
     else
