@@ -53,20 +53,20 @@ text and what has outgrown its first place, in the order in which they are neede
 | Small pages a process, with an empty environment | `26917b5f` | now |
 |---|---:|---:|
 | c-testsuite, 157 files without an `#include` | 69.0 | 30.2 |
-| c-testsuite, 63 files with headers | 34.9 | 5.0 |
+| c-testsuite, 63 files with headers | 34.9 | 5.2 |
 | musl, 1,336 files | 35.7 | 5.0 |
-| Lua, 33 files | 113.0 | 8.7 |
+| Lua, 33 files | 113.0 | 7.8 |
 
 | Huge and small pages of a larger compile | `26917b5f` | now |
 |---|---:|---:|
-| `sqlite3.c` | 5 + 167 | 3 + 89 |
-| `shell.c` | 4 + 146 | 3 + 52 |
-| `radbin_main.c` | 9 + 312 | 9 + 145 |
-| `lnk.c` | 10 + 380 | 9 + 142 |
-| `raddbg_main.c` | 17 + 569 | 17 + 366 |
-| batch of c-testsuite, 220 files | 6 + 240 | 4 + 166 |
-| batch of Lua, 33 files | 6 + 297 | 5 + 237 |
-| batch of musl, 1,336 files | 6 + 1,031 | 8 + 541 |
+| `sqlite3.c` | 5 + 167 | 3 + 90 |
+| `shell.c` | 4 + 146 | 3 + 51 |
+| `radbin_main.c` | 9 + 312 | 9 + 146 |
+| `lnk.c` | 10 + 380 | 9 + 141 |
+| `raddbg_main.c` | 17 + 569 | 17 + 367 |
+| batch of c-testsuite, 220 files | 6 + 240 | 4 + 87 |
+| batch of Lua, 33 files | 6 + 297 | 4 + 91 |
+| batch of musl, 1,336 files | 6 + 1,031 | 7 + 177 |
 
 These are what `/proc/PID/smaps` says when a process that has compiled everything exits. Check that it has: a compile that stops with an
 error touches less.

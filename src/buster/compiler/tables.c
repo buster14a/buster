@@ -298,8 +298,8 @@ static const WfMemoryMap wf_memory_map = {
 // How many entries each table starts with: X(table, small, medium, plain, large, large_4m, unity, batch), or the same under
 // every plan. Those of the first two hold what nine in ten such files need: the c-testsuite's, musl's and Lua's.
 #define BUSTER_WF_CAPS(X, EVERY) \
-    X(IDENT, 512u, 3584u, 16384u, 10240u, 16384u, 36864u, 73728u, 16384u) \
-    X(MACRO, 320u, 2304u, 5632u, 4608u, 5632u, 9216u, 24576u, 5632u) \
+    X(IDENT, 512u, 2560u, 16384u, 10240u, 16384u, 36864u, 73728u, 16384u) \
+    X(MACRO, 320u, 960u, 5632u, 4608u, 5632u, 9216u, 24576u, 5632u) \
     /* The #defines that wait for their names (wf_late_define). A small unit has no headers, a batch keeps its headers' macros from file \
        to file, and a large unit uses so many of them that nothing is saved. */ \
     X(LATE, 4u, 2048u, 0u, 0u, 0u, 0u, 0u, 0u) \
@@ -335,7 +335,7 @@ static const WfMemoryMap wf_memory_map = {
     X(SWITCH_CASE, 16u, 128u, 512u, 512u, 512u, 768u, 768u, 512u) \
     X(ARRAY, 16u, 128u, BUSTER_WF_MAX_ARRAYS, BUSTER_WF_MAX_ARRAYS, BUSTER_WF_MAX_ARRAYS, BUSTER_WF_MAX_ARRAYS, BUSTER_WF_MAX_ARRAYS, BUSTER_WF_MAX_ARRAYS) \
     EVERY(ARRAY_HT, BUSTER_WF_ARRAY_SLOTS) \
-    X(IDENT_WORD, 8u, 56u, BUSTER_WF_MAX_IDENTS / 64u, BUSTER_WF_MAX_IDENTS / 64u, BUSTER_WF_MAX_IDENTS / 64u, BUSTER_WF_MAX_IDENTS / 64u, BUSTER_WF_MAX_IDENTS / 64u, BUSTER_WF_MAX_IDENTS / 64u) /* one for 64 of IDENT's */ \
+    X(IDENT_WORD, 8u, 40u, BUSTER_WF_MAX_IDENTS / 64u, BUSTER_WF_MAX_IDENTS / 64u, BUSTER_WF_MAX_IDENTS / 64u, BUSTER_WF_MAX_IDENTS / 64u, BUSTER_WF_MAX_IDENTS / 64u, BUSTER_WF_MAX_IDENTS / 64u) /* one for 64 of IDENT's */ \
     EVERY(TMPL_BUF, 2u) \
     EVERY(TILE, sizeof(WfTileMemory) / 64u) \
     EVERY(TILE_RAW, BUSTER_WF_TILE_RAW_BYTES / 64u) \
