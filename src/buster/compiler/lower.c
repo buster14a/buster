@@ -1464,7 +1464,7 @@ static void wf_member_insert(WfEngine* eng, uint32_t struct_id, uint32_t field_i
             const uint32_t hf = wf_ty_hf_kind(eng, field_type);
             if (hf != 0u)
             {
-                si->lazy_flags |= (uint8_t)(hf << BUSTER_WF_STRUCT_HF_SHIFT);
+                si->lazy_flags |= wf_struct_half_float_flags(eng, struct_id, hf);
             }
         }
         if (si->first_field == 0u)
@@ -2463,11 +2463,10 @@ static uint32_t wf_atomic_adjust_type_cold(WfEngine* eng, uint32_t ty)
                 }
                 atomic.vec_elem_ty = ty;
                 atomic.is_vector = false;
-                atomic.lazy_flags = BUSTER_UNLIKELY(eng->has_half_float_typedef)
-                                        ? (uint8_t)(wf_ty_hf_kind(eng, ty) << BUSTER_WF_STRUCT_HF_SHIFT)
-                                        : 0u;
+                const uint32_t hf = BUSTER_UNLIKELY(eng->has_half_float_typedef) ? wf_ty_hf_kind(eng, ty) : 0u;
                 atomic.overlap_flags &= (uint8_t)~BUSTER_WF_STRUCT_MEMBERS_INDEXED;
                 found = ++eng->struct_count;
+                atomic.lazy_flags = wf_struct_half_float_flags(eng, found, hf);
                 eng->structs[found] = atomic;
             }
             result = found != 0u ? BUSTER_WF_TY_STRUCT | ((found & 0x1fffu) << BUSTER_WF_TY_ID_SHIFT) : ty;
@@ -4173,21 +4172,16 @@ static void wf_check_half_float_slow_cold(WfEngine* eng, uint32_t ty)
     }
 }
 
-// A structure whose members have been read and hold none is done with here, without a call or a saved register.
-BUSTER_WF_COLD_OZ
-static void wf_check_half_float_cold(WfEngine* eng, uint32_t ty)
-{
-    if (BUSTER_UNLIKELY(!wf_ty_is_record_without(eng, ty, BUSTER_WF_STRUCT_LAZY | BUSTER_WF_STRUCT_HF_MASK)))
-    {
-        wf_check_half_float_slow_cold(eng, ty);
-    }
-}
-
 static inline __attribute__((always_inline)) void wf_check_half_float(WfEngine* eng, uint32_t ty)
 {
-    if (BUSTER_UNLIKELY(eng->has_half_float_typedef && (ty & BUSTER_WF_TY_HF_HOLDERS) != 0u))
+    if (BUSTER_UNLIKELY(eng->has_half_float_typedef))
     {
-        wf_check_half_float_cold(eng, ty);
+        // A structure's members may still have to be read. No other type's number is one: structure 0 stands for them.
+        const uint32_t sid = (ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT ? (ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT : 0u;
+        if (BUSTER_UNLIKELY(wf_ty_may_hold_half_float(eng, ty) | wf_si_is_lazy(&eng->structs[sid])))
+        {
+            wf_check_half_float_slow_cold(eng, ty);
+        }
     }
 }
 
@@ -35924,13 +35918,12 @@ static uint32_t wf_parse_fn_params_cold(
             p64_mask |= _bzhi_u32(((uint32_t)_mm256_movepi32_mask((__m256i)wide) & read) << (nparams < 6u ? nparams : 31u), 6u);
             if (BUSTER_UNLIKELY(eng->has_half_float_typedef))
             {
-                for (uint32_t i = nparams; i < nparams + items.count; i += 1u)
+                const WfLanes maybe = wf_items_may_hold_half_float(eng, type);
+                for (uint32_t left = (uint32_t)_mm256_test_epi32_mask((__m256i)maybe, (__m256i)maybe) & read; BUSTER_UNLIKELY(left != 0u); left &= left - 1u)
                 {
-                    if (wf_ty_hf_kind(eng, dst_ptys[i]) != 0u)
-                    {
-                        record_sig = true;
-                        has_special_param = true;
-                    }
+                    const bool half = wf_ty_hf_kind(eng, dst_ptys[nparams + _tzcnt_u32(left)]) != 0u;
+                    record_sig = record_sig || half;
+                    has_special_param = has_special_param || half;
                 }
             }
             nparams += items.count;

@@ -182,7 +182,7 @@ static uint32_t wf_ty_deep_pointer_cold(WfEngine* eng, uint32_t to)
                 .size = 8u,
                 .align = 8u,
                 .vec_elem_ty = to,
-                .lazy_flags = (uint8_t)(hf << BUSTER_WF_STRUCT_HF_SHIFT),
+                .lazy_flags = wf_struct_half_float_flags(eng, sid, hf),
                 .overlap_flags = BUSTER_WF_STRUCT_IS_POINTER,
                 .complete = true,
             };
@@ -255,7 +255,7 @@ static uint32_t wf_ty_atomic_pointer_cold(WfEngine* eng, uint32_t pointer)
                 .size = 8u,
                 .align = 8u,
                 .vec_elem_ty = pointer,
-                .lazy_flags = (uint8_t)(hf << BUSTER_WF_STRUCT_HF_SHIFT),
+                .lazy_flags = wf_struct_half_float_flags(eng, sid, hf),
                 .overlap_flags = BUSTER_WF_STRUCT_STANDS_IN,
                 .complete = true,
             };
@@ -949,7 +949,7 @@ static uint32_t wf_type_with_lanes_cold(WfEngine* eng, WfStructInfo want)
     {
         sid = ++eng->struct_count;
         const uint32_t hf = BUSTER_UNLIKELY(eng->has_half_float_typedef) ? wf_ty_hf_kind(eng, want.vec_elem_ty) : 0u;
-        want.lazy_flags = (uint8_t)(hf << BUSTER_WF_STRUCT_HF_SHIFT);
+        want.lazy_flags = wf_struct_half_float_flags(eng, sid, hf);
         eng->structs[sid] = want;
         if (cached < BUSTER_WF_MAX_VEC_TYPES)
         {

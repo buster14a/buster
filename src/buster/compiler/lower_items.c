@@ -191,3 +191,11 @@ static void wf_items_read(const WfEngine* eng, uint32_t p, uint8_t sep, uint8_t 
     out->count = count;
     out->next = p + 32u - _lzcnt_u32(_pdep_u32((1u << count) >> 1, seps));
 }
+
+// wf_ty_may_hold_half_float for eight types.
+static inline __attribute__((always_inline)) WfLanes wf_items_may_hold_half_float(const WfEngine* eng, WfLanes type)
+{
+    const WfLanes is_struct = (WfLanes)((type & BUSTER_WF_TY_STRUCT) != 0u);
+    const WfLanes number = (type & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+    return (type & (BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID)) | (~is_struct & type & BUSTER_WF_TY_HALF_FLOAT) | (is_struct & (WfLanes)(number - 1u < eng->half_float_structs));
+}
