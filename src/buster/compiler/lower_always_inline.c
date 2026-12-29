@@ -644,7 +644,7 @@ static void wf_ai_load_as(WfEngine* eng, WfVal v, uint32_t ty, uint8_t reg)
 // Evaluates the argument tokens [s, e) for a parameter of type pty and returns the parameter's binding. An argument that
 // nothing can change while the body runs is the parameter itself; any other is converted into a slot.
 BUSTER_WF_AI_TEXT
-static WfBind wf_ai_argument(WfEngine* eng, const WfAlwaysInline* st, const WfAlwaysInlineFn* f, uint32_t s, uint32_t e, uint32_t pty)
+static WfBind wf_ai_argument(WfEngine* eng, const WfAlwaysInline* st, const WfAlwaysInlineFn* f, uint32_t s, uint32_t e, uint32_t pty, uint32_t place_align)
 {
     const WfTile* const tile = eng->tile;
     const uint8_t* const kinds = tile->kind;
@@ -652,7 +652,8 @@ static WfBind wf_ai_argument(WfEngine* eng, const WfAlwaysInline* st, const WfAl
     const WfBind b = eng->binds[id];
     const bool is_struct = (pty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT;
     const bool is_vector = is_struct && wf_ty_is_vector(eng, pty);
-    const bool keeps = (f->flags & WF_AI_WRITES) == 0u;
+    const bool over_aligned = place_align > wf_type_align(eng, pty);
+    const bool keeps = (f->flags & WF_AI_WRITES) == 0u && !over_aligned;
     // A vector's elements can be addressed without a mark on its name, so its function may reach no memory at all.
     const bool apart = is_vector && (f->flags & WF_AI_REACHES) == 0u;
     WfBind result = 0u;
@@ -682,41 +683,74 @@ static WfBind wf_ai_argument(WfEngine* eng, const WfAlwaysInline* st, const WfAl
             {
                 wf_fail_cold(eng, BUSTER_WF_ARG_ERROR); // as for a call
             }
+            const bool need_16 = wide || place_align >= 16u;
             const uint32_t size = wide ? wf_type_byte_size(eng, pty) : 8u;
-            if (wide)
+            if (need_16)
             {
                 eng->fn_next_slot = (eng->fn_next_slot - 15) & ~15;
             }
-            const uint32_t pal = is_struct && (f->flags & WF_AI_ADDRESS) != 0u ? wf_type_align(eng, pty) : 0u;
+            const uint32_t pal = over_aligned ? place_align
+                                              : (is_struct && (f->flags & WF_AI_ADDRESS) != 0u ? wf_type_align(eng, pty) : 0u);
             if (BUSTER_UNLIKELY(wf_fn_cannot_realign(eng, pal)))
             {
                 const uint32_t alloc_sz = (size + 15u) & ~15u;
                 const int32_t raw_slot = wf_frame_sub(eng, (alloc_sz > 0u ? alloc_sz : 16u) + (pal - 16u));
                 const int32_t top = raw_slot + (int32_t)(pal - 16u);
                 wf_maybe_flush_mops(eng);
-                if (wf_ty_is_atomic_record(eng, pty))
+                if (is_struct)
                 {
-                    v = wf_emit_atomic_argument_cold(eng, v, pty);
+                    if (wf_ty_is_atomic_record(eng, pty))
+                    {
+                        v = wf_emit_atomic_argument_cold(eng, v, pty);
+                    }
+                    else if (!wf_ty_is_complex(eng, pty) && wf_arg_is_member(eng, pty, vty))
+                    {
+                        v = wf_transparent_union_cold(eng, v, pty);
+                    }
+                    if (wf_ty_is_complex(eng, pty))
+                    {
+                        v = wf_emit_cast_cold(eng, v, pty, WF_REG_RAX);
+                    }
+                    const uint8_t sbase = wf_val_is_stack(v) ? WF_REG_RBP : wf_val_reg(v);
+                    const uint8_t dreg = sbase == WF_REG_RDI ? WF_REG_RCX : WF_REG_RDI;
+                    wf_em_d(eng, WF_MOP_LEA_DISP | (3u << 6), dreg, WF_REG_RBP, top);
+                    wf_em_d(eng, WF_MOP_AND_RI | (3u << 6), dreg, 0u, -(int32_t)pal);
+                    wf_emit_rep_movsb_cold(eng, dreg, 0, sbase, wf_val_disp(v), size);
                 }
-                else if (!wf_ty_is_complex(eng, pty) && wf_arg_is_member(eng, pty, vty))
+                else if (wf_ty_is_ldouble(pty))
                 {
-                    v = wf_transparent_union_cold(eng, v, pty);
+                    v = wf_ty_ldouble_same(vty, pty) ? v : wf_emit_cast_cold(eng, v, pty, WF_REG_RAX);
+                    const uint8_t sbase = wf_val_is_stack(v) ? WF_REG_RBP : wf_val_reg(v);
+                    const uint8_t dreg = sbase == WF_REG_RDI ? WF_REG_RCX : WF_REG_RDI;
+                    wf_em_d(eng, WF_MOP_LEA_DISP | (3u << 6), dreg, WF_REG_RBP, top);
+                    wf_em_d(eng, WF_MOP_AND_RI | (3u << 6), dreg, 0u, -(int32_t)pal);
+                    wf_emit_ldouble_copy_cold(eng, dreg, 0, sbase, wf_val_disp(v));
                 }
-                if (wf_ty_is_complex(eng, pty))
+                else if (wf_ty_is_i128(pty))
                 {
-                    v = wf_emit_cast_cold(eng, v, pty, WF_REG_RAX);
+                    v = wf_ty_is_i128(vty) ? v : wf_emit_cast_cold(eng, v, pty, WF_REG_RAX);
+                    const uint8_t sbase = wf_val_is_stack(v) ? WF_REG_RBP : wf_val_reg(v);
+                    const uint8_t dreg = sbase == WF_REG_RDI ? WF_REG_RCX : WF_REG_RDI;
+                    wf_em_d(eng, WF_MOP_LEA_DISP | (3u << 6), dreg, WF_REG_RBP, top);
+                    wf_em_d(eng, WF_MOP_AND_RI | (3u << 6), dreg, 0u, -(int32_t)pal);
+                    wf_emit_i128_copy_cold(eng, dreg, 0, sbase, wf_val_disp(v));
                 }
-                const uint8_t sbase = wf_val_is_stack(v) ? WF_REG_RBP : wf_val_reg(v);
-                const uint8_t dreg = sbase == WF_REG_RDI ? WF_REG_RCX : WF_REG_RDI;
-                wf_em_d(eng, WF_MOP_LEA_DISP | (3u << 6), dreg, WF_REG_RBP, top);
-                wf_em_d(eng, WF_MOP_AND_RI | (3u << 6), dreg, 0u, -(int32_t)pal);
-                wf_emit_rep_movsb_cold(eng, dreg, 0, sbase, wf_val_disp(v), size);
+                else
+                {
+                    wf_ai_load_as(eng, v, pty, WF_REG_RAX);
+                    wf_em_d(eng, WF_MOP_LEA_DISP | (3u << 6), WF_REG_RDI, WF_REG_RBP, top);
+                    wf_em_d(eng, WF_MOP_AND_RI | (3u << 6), WF_REG_RDI, 0u, -(int32_t)pal);
+                    uint32_t store_size = 2u;
+                    const uint32_t store = wf_store_op_for_type(pty, &store_size);
+                    wf_emit_mop_fast(eng, wf_mop_pack(store, store_size, WF_REG_RAX, WF_REG_RDI, 0u, 0u, 0));
+                }
                 result = wf_bind_local_aligned(top, pal, pty);
             }
             else
             {
-                (void)wf_frame_sub(eng, size == 0u ? 8u : (size + 7u) & ~7u);
-                if (pal != 0u)
+                const uint32_t sub_sz = need_16 ? (size == 0u ? 16u : (size + 15u) & ~15u) : (size == 0u ? 8u : (size + 7u) & ~7u);
+                (void)wf_frame_sub(eng, sub_sz);
+                if (pal > 16u)
                 {
                     wf_local_align_slot(eng, pal);
                 }
@@ -1031,7 +1065,14 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     for (uint32_t a = 0u; a < f->nparams; a += 1u)
     {
         const uint32_t e = wf_ai_argument_end(caller, s, rp, p + 1u);
-        bound[a] = wf_ai_argument(eng, st, f, s, e, st->param_types[f->param_off + a]);
+        const uint32_t word = st->param_ids[f->param_off + a];
+        const uint32_t pty = st->param_types[f->param_off + a];
+        const uint32_t own_code = wf_param_own_align_code(eng, d->name_id, a);
+        const uint32_t own_al = own_code != 0u ? (UINT32_C(1) << (own_code - 1u)) : 0u;
+        const WfTypeCode pcode = (WfTypeCode)(word >> BUSTER_WF_PARAM_CODE_SHIFT);
+        const uint32_t type_al = wf_type_alignment(eng, wf_type_make(pty, pcode));
+        const uint32_t place_al = own_al > type_al ? own_al : type_al;
+        bound[a] = wf_ai_argument(eng, st, f, s, e, pty, place_al);
         s = e + 1u;
     }
 
@@ -1086,6 +1127,11 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
         if (id != 0u)
         {
             wf_ai_bind(eng, id, bound[a], (WfTypeCode)(word >> BUSTER_WF_PARAM_CODE_SHIFT));
+            const uint32_t own_code = wf_param_own_align_code(eng, d->name_id, a);
+            if (BUSTER_UNLIKELY(own_code != 0u))
+            {
+                wf_note_own_align(eng, own_code);
+            }
         }
     }
     if (BUSTER_UNLIKELY(eng->list_names_kept != 0u))

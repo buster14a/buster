@@ -309,6 +309,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "half_float_fn_type", 1u, "", 0u },
     { "hidden_scopes", 2u, "", 0u }, // a function that a block declares where its name is a variable or a parameter
     { "index_first", 1u, "", 0u },
+    { "init_none", 1u, "", 0u }, // na_texts
     { "init_outer", 2u, "", 0u },
     { "init_places", 24u, "", 0u }, // B1's walk refuses 25 levels, complex parts, a union that changes its member and a range over values
     { "init_str_reuse", 1u, "", 0u }, // sr_check_c2_images_and_rollbacks reads const local objects

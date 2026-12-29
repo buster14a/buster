@@ -43,8 +43,7 @@ Part of [the wavefront guide](wavefront.md).
   structs right before a `PROT_NONE` page.
 - `record_layout.c` ([#6117](https://github.com/buster14a/buster/issues/6117),
   [#6118](https://github.com/buster14a/buster/issues/6118), [#6119](https://github.com/buster14a/buster/issues/6119)):
-  structs and unions whose members are nested, anonymous or bit-fields, with `packed`, `aligned` and `#pragma pack`,
-  and members with an attribute in front of their declarator or behind its `*` (#5573)
+  structs and unions whose members are nested, anonymous or bit-fields, with `packed`, `aligned` and `#pragma pack`
   ([the rules](wavefront-language.md#record-layout-6117-6118-6119)). It holds the sizes, alignments and offsets, initialized
   objects and functions that take and return the types; clang builds the harness from the same header, so each type crosses
   compilers. At every tile target too.
@@ -283,6 +282,8 @@ Part of [the wavefront guide](wavefront.md).
     `wf_data_reloc_remove_cold`, calls `wf_data_reloc_index_drop`. `wf_driver --test`
     counts what is looked at for 24 kinds of element (`wf_test_replaced_values`) and compares the
     index's addresses with those of the plain look (`wf_test_reloc_index`), and `init_outer.c` has the values.
+  - **An array of no elements**, `[0]`, is full from the start and drops what its braces hold. `[]` grows a static object whose own
+    last member it is, and a value for it anywhere else is refused (`wf_init_open_member_cold`, `init_none.c`).
   - **Without braces**, a union takes one value or one member's: `wf_init_field_after` steps every walk behind it,
     also when it starts with a bit-field or holds an anonymous struct.
   - `buster-opt` refuses a function where a designator changes a union's member, or may, so it gets `-O0`'s code.
