@@ -254,6 +254,7 @@ moves scan         src/buster/compiler/lex.c wf_char3_mid_lut wf_iota64 wf_ident
                    wf_pp_line_ends wf_pp_name_starts_cold wf_skip_hash_gap_cold \
                    wf_line_has_unclosed_bc* wf_tile_word_end wf_is_word_byte wf_tail_mask_* wf_skip_htab_simd16 \
                    wf_name_bound wf_name_mask wf_name_start_mask wf_newline_before_backslash wf_lone_returns \
+                   wf_lone_returns_256 wf_cr_* wf_bytes_here wf_src_make_writable_cold BUSTER_WF_CR_AHEAD \
                    wf_ascii_lut_* BUSTER_WF_ASCII_LOW BUSTER_WF_CLS_* wf_op_first wf_op_second wf_op_merge_* BUSTER_WF_M_LO BUSTER_WF_M_HI wf_shift1_64 WfLexOperators \
                    wf_lex_operators_cold cxx_lex_lt_colon_cold wf_splice_joins wf_if_skip_ws wf_if_skip_cmt_cold wf_if_splice_skip_cold \
                    wf_num_is_lazy_non_int_slow wf_num_end wf_num_covers_cold wf_num_head_cold wf_classify_define_le64 \
@@ -397,6 +398,10 @@ because the #define that waited is read when its name comes, by the reader of it
 circle pp         lex        inline     wf_define_long_int buster-cc buster-opt buster-cxx buster-wf wf_opt_b1_test
 because a lone carriage return makes a newline of itself in the whole text of the frame that is being read, whose place pp knows
 circle scan       pp         function   wf_on_cr_cold buster-cc buster-opt buster-cxx buster-wf wf_opt_b1_test
+because the text that is being read is one of the frames, which says how far it is checked and whether it is the unit's or a header's
+circle scan       pp         field      WfEngine.inc_depth buster-cc buster-opt buster-cxx buster-wf wf_opt_b1_test
+circle scan       pp         field      WfEngine.inc_stack buster-cc buster-opt buster-cxx buster-wf wf_opt_b1_test
+circle scan       pp         field      WfIncFrame.cr_end buster-cc buster-opt buster-cxx buster-wf wf_opt_b1_test
 because the last code has to be out before the object is written
 circle object     encode     function   wf_flush_and_patch_tile buster-cc buster-opt buster-cxx buster-wf wf_opt_b1_test
 because codegen keeps what a call needs to know of a function, which goes when its name gets another meaning

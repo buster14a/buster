@@ -51,40 +51,26 @@ static bool wf_test_no_trigraph_memory;
 #endif
 #endif
 
-// Whether one of the 256 bytes at s is a carriage return without a newline behind it: not 0 then.
-static inline __attribute__((always_inline)) uint64_t wf_lone_returns_256(const uint8_t* s)
-{
-    const __m512i cr = _mm512_set1_epi8('\r');
-    const __m512i lf = _mm512_set1_epi8('\n');
-    __mmask64 lone = 0u;
-#pragma clang loop unroll(full)
-    for (uint32_t i = 0u; i < 256u; i += 64u)
-    {
-        const __mmask64 returns = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(s + i)), cr);
-        lone = _kor_mask64(lone, _mm512_mask_cmpneq_epi8_mask(returns, _mm512_loadu_si512((const void*)(s + i + 1u)), lf));
-    }
-    return (uint64_t)lone;
-}
-
-// Rewrites lone carriage returns ('\r' not followed by '\n') to '\n' in place in the N bytes at S, starting at the
-// 64-byte-aligned offset FIRST where a '\r' was seen (#6654). Restores `\<LF><CR>` as `\<CR><LF>` (matching main and
-// clang inside #define). Leaves '\r\n' intact so CRLF-only files (such as RAD) do zero writes and zero mprotect calls.
-// S needs BUSTER_WF_SRC_PAD zero bytes past N.
+// Rewrites lone carriage returns ('\r' not followed by '\n') to '\n' in place in the bytes from FIRST to LAST of the N at S
+// (#6654). Where these two are inside the text, a byte that isn't part of a splice stands before them (wf_cr_border).
+// Restores `\<LF><CR>` as `\<CR><LF>` (matching main and clang inside #define); behind `\<CR><LF>` a '\r' is a newline of its
+// own. So none is left, and a second pass over the text changes nothing. Leaves '\r\n' intact so CRLF-only files (such as RAD) do
+// zero writes and zero mprotect calls. S needs BUSTER_WF_SRC_PAD zero bytes past N.
 BUSTER_WF_COLD
-static void wf_normalize_lone_cr_cold(WfEngine* eng, uint8_t* s, uint32_t n, uint32_t first, bool may_be_ro)
+static void wf_normalize_lone_cr_cold(WfEngine* eng, uint8_t* s, uint32_t n, uint32_t first, uint32_t last, bool may_be_ro)
 {
     const __m512i v_cr = _mm512_set1_epi8('\r');
     const __m512i v_lf = _mm512_set1_epi8('\n');
     bool writable = !may_be_ro;
     bool prev_was_cr = false;
-    for (uint32_t i = first; i < n; i += 64u)
+    for (uint32_t i = first; i < last; i += 64u)
     {
         // Most texts that come here end each line with both and have no lone one.
-        while (!prev_was_cr && i + 256u < n && wf_lone_returns_256(s + i) == 0u)
+        while (!prev_was_cr && i + 256u < last && wf_lone_returns_256(s + i, v_cr, v_lf) == 0u)
         {
             i += 256u;
         }
-        const uint32_t left = n - i;
+        const uint32_t left = last - i;
         const uint64_t valid = left < 64u ? ((UINT64_C(1) << left) - 1u) : UINT64_MAX;
         const __m512i v = _mm512_loadu_si512(s + i);
         const uint64_t cr = (uint64_t)_mm512_cmpeq_epi8_mask(v, v_cr) & valid;
@@ -114,7 +100,7 @@ static void wf_normalize_lone_cr_cold(WfEngine* eng, uint8_t* s, uint32_t n, uin
                     const uint32_t bit = (uint32_t)__builtin_ctzll(m_check);
                     m_check &= m_check - 1u;
                     const uint32_t k = i + bit;
-                    if (k >= 2u && !(bit == 0u && prev_was_cr) && s[k - 1u] == '\n' &&
+                    if (k >= 2u && !(bit == 0u && prev_was_cr) && s[k - 1u] == '\n' && s[k - 2u] != '\r' &&
                         wf_newline_maybe_escaped(s, (uint64_t)k) && wf_newline_escaped(s, 0u, (uint64_t)k))
                     {
                         s[k - 1u] = '\r';
@@ -132,37 +118,53 @@ static void wf_normalize_lone_cr_cold(WfEngine* eng, uint8_t* s, uint32_t n, uin
     }
 }
 
-static inline bool wf_vfs_is_cr_done(const WfEngine* eng, int16_t vidx)
+// cur_cr_end at the start of a header's text.
+static inline uint32_t wf_vfs_cr_end(const WfEngine* eng, int16_t vidx)
 {
-    return vidx >= 0 && (uint32_t)vidx < BUSTER_WF_MAX_VFS_HDRS &&
-           ((eng->vfs_cr_done[(uint32_t)vidx >> 6] >> ((uint32_t)vidx & 63u)) & 1u) != 0u;
+    const bool done = vidx >= 0 && (uint32_t)vidx < BUSTER_WF_MAX_VFS_HDRS &&
+                      ((eng->vfs_cr_done[(uint32_t)vidx >> 6] >> ((uint32_t)vidx & 63u)) & 1u) != 0u;
+    return done ? BUSTER_WF_CR_DONE : 0u;
 }
 
-// On-demand lone-CR normalizer called only when an in-register lexer or directive scan encounters a '\r' in a frame
-// not yet checked (#6654). Files without '\r' never call this and are never scanned a second time.
+// On-demand lone-CR normalizer called only when an in-register lexer or directive scan encounters a '\r' in text that is
+// not yet checked (#6654). Files without '\r' never call this and are never scanned a second time. It checks 8 KiB from `at` on.
+// The lexer goes on from there by itself (wf_cr_step), so that a text of some size isn't read twice from memory.
 BUSTER_WF_PRESERVE_COLD
 static void wf_on_cr_cold(WfEngine* eng, uint64_t at)
 {
-    if (!eng->cur_cr_done)
+    const uint32_t fstart = eng->cur_src_start;
+    const uint32_t fend = eng->cur_src_end;
+    const uint32_t len = fend > fstart ? fend - fstart : 0u;
+    uint8_t* const s = eng->src_arena + fstart;
+    const uint32_t from = eng->cur_cr_end > fstart ? eng->cur_cr_end - fstart : 0u;
+    if (from < len)
     {
-        const uint32_t fstart = eng->cur_src_start;
-        const uint32_t fend = eng->cur_src_end;
-        const uint32_t len = fend > fstart ? fend - fstart : 0u;
         const bool may_be_ro = eng->inc_depth == 0u ? (eng->src_mapped_len != 0u) : (fstart >= eng->src_map_limit);
-        (void)at;
-        wf_normalize_lone_cr_cold(eng, eng->src_arena + fstart, len, 0u, may_be_ro);
-        eng->cur_cr_done = true;
-        eng->inc_stack[eng->inc_depth].cr_done = 1u;
-        if (eng->inc_depth > 0u)
+        uint64_t to = at - fstart + 2u * BUSTER_WF_CR_AHEAD;
+        uint32_t border = 0u;
+        while (to < len && border == 0u)
         {
-            const int32_t hidx = eng->inc_stack[eng->inc_depth].hdr_idx;
-            if (hidx >= 0 && (uint32_t)hidx < eng->hdr_cache_count)
+            border = wf_cr_border(s + to, _mm512_set1_epi8(' '), _mm512_set1_epi8('\\'));
+            to += border == 0u ? 64u : border;
+        }
+        to = to < len ? to : len;
+        wf_normalize_lone_cr_cold(eng, s, len, from, (uint32_t)to, may_be_ro);
+        eng->cur_cr_end = to < len ? fstart + (uint32_t)to : BUSTER_WF_CR_DONE;
+    }
+    else
+    {
+        eng->cur_cr_end = BUSTER_WF_CR_DONE;
+    }
+    eng->inc_stack[eng->inc_depth].cr_end = eng->cur_cr_end;
+    if (eng->cur_cr_end == BUSTER_WF_CR_DONE && eng->inc_depth > 0u)
+    {
+        const int32_t hidx = eng->inc_stack[eng->inc_depth].hdr_idx;
+        if (hidx >= 0 && (uint32_t)hidx < eng->hdr_cache_count)
+        {
+            const int16_t vidx = eng->hdr_cache[hidx].vfs_idx;
+            if (vidx >= 0 && (uint32_t)vidx < BUSTER_WF_MAX_VFS_HDRS)
             {
-                const int16_t vidx = eng->hdr_cache[hidx].vfs_idx;
-                if (vidx >= 0 && (uint32_t)vidx < BUSTER_WF_MAX_VFS_HDRS)
-                {
-                    eng->vfs_cr_done[(uint32_t)vidx >> 6] |= UINT64_C(1) << ((uint32_t)vidx & 63u);
-                }
+                eng->vfs_cr_done[(uint32_t)vidx >> 6] |= UINT64_C(1) << ((uint32_t)vidx & 63u);
             }
         }
     }
@@ -205,7 +207,7 @@ static inline void wf_normalize_lone_cr(WfEngine* eng, uint8_t* s, uint32_t n, b
     }
     if (BUSTER_UNLIKELY(found))
     {
-        wf_normalize_lone_cr_cold(eng, s, n, at, may_be_ro);
+        wf_normalize_lone_cr_cold(eng, s, n, at, n, may_be_ro);
     }
 }
 
@@ -875,9 +877,9 @@ static uint32_t wf_pp_count_newlines_cr_cold(const uint8_t* p, uint32_t len)
     return cnt;
 }
 
-// How many lines end in the len bytes at p. A text that wf_on_cr_cold has been through (cr_done) has no carriage return without a newline.
+// How many newlines are in the len bytes at p. *returns gets not 0 if there is a carriage return, too.
 BUSTER_WF_WARM_FE
-static uint32_t wf_pp_count_newlines_avx512(const uint8_t* p, uint32_t len, bool cr_done)
+static uint32_t wf_pp_newlines_avx512(const uint8_t* p, uint32_t len, uint64_t* returns)
 {
     const __m512i vnl = _mm512_set1_epi8('\n');
     const __m512i vcr = _mm512_set1_epi8('\r');
@@ -916,11 +918,36 @@ static uint32_t wf_pp_count_newlines_avx512(const uint8_t* p, uint32_t len, bool
         cnt += (uint32_t)__builtin_popcountll((uint64_t)_mm512_mask_cmpeq_epi8_mask(km, v, vnl));
         cr_any = _kor_mask64(cr_any, _mm512_mask_cmpeq_epi8_mask(km, v, vcr));
     }
-    if (BUSTER_UNLIKELY(cr_any != 0u && !cr_done))
-    {
-        cnt = wf_pp_count_newlines_cr_cold(p, len);
-    }
+    *returns = (uint64_t)cr_any;
     return cnt;
+}
+
+// How many lines end in the len bytes at p. A text that wf_on_cr_cold has been through (cr_done) has no carriage return without a newline.
+static inline uint32_t wf_pp_count_newlines_avx512(const uint8_t* p, uint32_t len, bool cr_done)
+{
+    uint64_t returns = 0u;
+    uint32_t count = wf_pp_newlines_avx512(p, len, &returns);
+    if (BUSTER_UNLIKELY(returns != 0u && !cr_done))
+    {
+        count = wf_pp_count_newlines_cr_cold(p, len);
+    }
+    return count;
+}
+
+// A file that has asked for a line's number does so again: counts on up to where the lexer is while the last tile's text is still near. Where
+// a carriage return stands that no reader has met yet, as in a comment, the number of lines isn't settled: wf_on_cr_cold can make one of two.
+BUSTER_WF_WARM_FE
+static void wf_pp_count_on(WfEngine* eng)
+{
+    WfIncFrame* const fr = &eng->inc_stack[eng->inc_depth];
+    const uint32_t to = (uint32_t)eng->lex_pos;
+    uint64_t returns = 0u;
+    const uint32_t count = wf_pp_newlines_avx512(eng->src + fr->line_off, to - fr->line_off, &returns);
+    if (BUSTER_LIKELY(returns == 0u || eng->cur_cr_end >= to))
+    {
+        fr->line_num += (int64_t)count;
+        fr->line_off = to;
+    }
 }
 
 BUSTER_WF_WARM_FE
@@ -938,13 +965,17 @@ static int32_t wf_pp_line_at_off_cold(WfEngine* eng, uint32_t off)
     // Keep the logical line wide and unclamped (#5527): a clamped cache would lose how far a forward lookup moved
     // past INT32_MAX, making a later backward lookup depend on lookup order. Only the returned __LINE__ value is
     // clamped, to [1, INT32_MAX].
+    if (BUSTER_UNLIKELY(eng->cur_cr_end != 0u && off > eng->cur_cr_end))
+    {
+        wf_on_cr_cold(eng, off);
+    }
     if (off >= fr->line_off)
     {
-        fr->line_num += (int64_t)wf_pp_count_newlines_avx512(eng->src + fr->line_off, off - fr->line_off, eng->cur_cr_done);
+        fr->line_num += (int64_t)wf_pp_count_newlines_avx512(eng->src + fr->line_off, off - fr->line_off, eng->cur_cr_end >= off);
     }
     else
     {
-        fr->line_num -= (int64_t)wf_pp_count_newlines_avx512(eng->src + off, fr->line_off - off, eng->cur_cr_done);
+        fr->line_num -= (int64_t)wf_pp_count_newlines_avx512(eng->src + off, fr->line_off - off, eng->cur_cr_end >= fr->line_off);
     }
     fr->line_off = off;
     const int32_t line = fr->line_num > INT32_MAX ? INT32_MAX : (fr->line_num > 0 ? (int32_t)fr->line_num : 1);
@@ -3351,7 +3382,7 @@ static void wf_hdr_cont_fallback_cold(WfEngine* eng, const WfHdrVariant* v, uint
         fr->line_num = ip->line_num;
         fr->hdr_idx = c->hdr_idx;
         fr->if_depth_base = c->if_base;
-        fr->cr_done = wf_vfs_is_cr_done(eng, ce->vfs_idx) ? 1u : 0u;
+        fr->cr_end = wf_vfs_cr_end(eng, ce->vfs_idx);
         if (ip->rel_if_depth > 0u)
         {
             memcpy(eng->pp_if_stack + c->if_base, ip->if_snap, ip->rel_if_depth);
@@ -3359,7 +3390,7 @@ static void wf_hdr_cont_fallback_cold(WfEngine* eng, const WfHdrVariant* v, uint
         eng->pp_if_depth = depth;
         eng->cur_src_start = fr->src_start;
         eng->cur_src_end = fr->src_end;
-        eng->cur_cr_done = fr->cr_done != 0u;
+        eng->cur_cr_end = fr->cr_end;
         eng->lex_pos = ip->next;
     }
     c->var_plus1 = 0u;
@@ -3450,10 +3481,10 @@ static uint32_t wf_cond_hdr_advance_cold(WfEngine* eng, uint32_t fill)
                     nf->line_off = s0;
                     nf->line_num = 1;
                     nf->if_depth_base = eng->pp_if_depth;
-                    nf->cr_done = 0u;
+                    nf->cr_end = 0u;
                     eng->cur_src_start = nf->src_start;
                     eng->cur_src_end = nf->src_end;
-                    eng->cur_cr_done = false;
+                    eng->cur_cr_end = 0u;
                     eng->lex_pos = s0;
                     wf_hdr_part_rec_start_cold(eng, dev, (uint64_t)i + 1u, nf->dir_idx, eng->pp_if_depth);
                     text = true;
@@ -3581,10 +3612,10 @@ static uint32_t wf_hdr_cont_start_cold(WfEngine* eng, const WfHdrVariant* v, uin
         nf->virt_file_len = ce->path_len;
         nf->if_depth_base = eng->pp_if_depth;
         nf->hdr_idx = -1;
-        nf->cr_done = 1u;
+        nf->cr_end = BUSTER_WF_CR_DONE;
         eng->cur_src_start = 0u;
         eng->cur_src_end = 0u;
-        eng->cur_cr_done = true;
+        eng->cur_cr_end = BUSTER_WF_CR_DONE;
         eng->lex_pos = 0u;
         eng->inc_cont_top = d > eng->inc_cont_top ? d : eng->inc_cont_top;
         eng->inc_cont[d] = (WfHdrCont){
@@ -12330,10 +12361,10 @@ static bool wf_cond_hdr_try_cold(
             nf->virt_file_len = path_len;
             nf->if_depth_base = eng->pp_if_depth;
             nf->hdr_idx = -1;
-            nf->cr_done = 1u;
+            nf->cr_end = BUSTER_WF_CR_DONE;
             eng->cur_src_start = 0u;
             eng->cur_src_end = 0u;
-            eng->cur_cr_done = true;
+            eng->cur_cr_end = BUSTER_WF_CR_DONE;
             eng->inc_cont_top = d > eng->inc_cont_top ? d : eng->inc_cont_top;
             eng->inc_cont[d] = (WfHdrCont){ .var_plus1 = BUSTER_WF_CONT_COND, .hdr_idx = (int32_t)cidx, .if_base = eng->pp_if_depth };
             for (uint32_t w = 0u; w < 4u; w += 1u)
@@ -12531,10 +12562,10 @@ static uint64_t wf_pp_push_cached_hdr_cold(WfEngine* eng, int32_t hit, uint32_t 
                 nf->quoted_file_len = 0u;
                 nf->if_depth_base = eng->pp_if_depth;
                 nf->hdr_idx = hit;
-                nf->cr_done = wf_vfs_is_cr_done(eng, ce->vfs_idx) ? 1u : 0u;
+                nf->cr_end = wf_vfs_cr_end(eng, ce->vfs_idx);
                 eng->cur_src_start = ce->src_start;
                 eng->cur_src_end = ce->src_end;
-                eng->cur_cr_done = nf->cr_done != 0u;
+                eng->cur_cr_end = nf->cr_end;
                 if (allow_replay && wf_hdr_replay_on(eng) && eng->inc_depth >= 1u && eng->inc_depth <= BUSTER_WF_HR_REC_STACK &&
                     !eng->pp_deferred_macro && ce->src_start >= BUSTER_WF_VFS_BASE(eng))
                 {
@@ -12866,10 +12897,10 @@ static uint64_t wf_pp_push_fd_cold(
                 nf->quoted_file_len = 0u;
                 nf->if_depth_base = eng->pp_if_depth;
                 nf->hdr_idx = cidx;
-                nf->cr_done = wf_vfs_is_cr_done(eng, (int16_t)vhit) ? 1u : 0u;
+                nf->cr_end = wf_vfs_cr_end(eng, (int16_t)vhit);
                 eng->cur_src_start = start;
                 eng->cur_src_end = start + got;
-                eng->cur_cr_done = nf->cr_done != 0u;
+                eng->cur_cr_end = nf->cr_end;
                 result = (uint64_t)start;
             }
         }
@@ -13634,7 +13665,7 @@ static uint32_t wf_dm_hand_over_cold(WfEngine* eng, const WfDmLevel* st, uint32_
     }
     eng->cur_src_start = 0u;
     eng->cur_src_end = 0u;
-    eng->cur_cr_done = true;
+    eng->cur_cr_end = BUSTER_WF_CR_DONE;
     eng->lex_pos = 0u;
     return eng->failed ? fill : wf_hdr_cont_advance_cold(eng, fill);
 }
@@ -14133,10 +14164,10 @@ static uint64_t wf_pp_handle_include_impl_cold(
                     nf->quoted_file_len = 0u;
                     nf->if_depth_base = eng->pp_if_depth;
                     nf->hdr_idx = cidx;
-                    nf->cr_done = wf_vfs_is_cr_done(eng, (int16_t)vidx) ? 1u : 0u;
+                    nf->cr_end = wf_vfs_cr_end(eng, (int16_t)vidx);
                     eng->cur_src_start = ve->src_start;
                     eng->cur_src_end = ve->src_end;
-                    eng->cur_cr_done = nf->cr_done != 0u;
+                    eng->cur_cr_end = nf->cr_end;
                     if (replays && wf_hdr_replay_on(eng) && eng->inc_depth >= 1u && eng->inc_depth <= BUSTER_WF_HR_REC_STACK &&
                         !eng->pp_deferred_macro && ve->src_start >= BUSTER_WF_VFS_BASE(eng))
                     {
@@ -14385,6 +14416,7 @@ static bool wf_pp_pop_include_cold(WfEngine* eng)
             whole = !eng->hdr_pool->rec_stack[eng->hdr_pool->rec_depth - 1u].part;
             wf_hdr_rec_finish_cold(eng);
         }
+        wf_cr_finish(eng); // what looks at the header's text later finds all of it checked
         const WfIncFrame* const pop_fr = &eng->inc_stack[eng->inc_depth];
         if (BUSTER_UNLIKELY(eng->pp_if_depth != pop_fr->if_depth_base))
         {
@@ -14415,7 +14447,7 @@ static bool wf_pp_pop_include_cold(WfEngine* eng)
         const WfIncFrame* const fr = &eng->inc_stack[eng->inc_depth];
         eng->cur_src_start = fr->src_start;
         eng->cur_src_end = fr->src_end;
-        eng->cur_cr_done = fr->cr_done != 0u;
+        eng->cur_cr_end = fr->cr_end;
         eng->lex_pos = (uint64_t)fr->saved_pos;
         wf_hdr_rec_resume_check(eng);
         result = true;
@@ -18799,7 +18831,7 @@ BUSTER_WF_COLD
 static bool wf_pp_on_one_line(const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t last, uint32_t start)
 {
     const bool known = wf_pp_token_has_place(eng, kinds[last], datas[last]) && datas[last] >= start;
-    return known && wf_pp_count_newlines_avx512(eng->src + start, datas[last] - start, eng->cur_cr_done) == 0u;
+    return known && wf_pp_count_newlines_avx512(eng->src + start, datas[last] - start, eng->cur_cr_end >= datas[last]) == 0u;
 }
 
 #if BUSTER_WF_CXX
@@ -23265,7 +23297,7 @@ static bool wf_pp_tok_on_one_line(const WfEngine* eng, const uint8_t* kinds, con
     const bool has_place = (kind == WF_TOK_STR || (kind >= WF_TOK_LPAREN && kind <= WF_TOK_INC)) &&
                            off >= eng->cur_src_start && off < eng->cur_src_end;
     return has_place && start >= eng->cur_src_start && off >= start &&
-           wf_pp_count_newlines_avx512(eng->src + start, off - start, eng->cur_cr_done) == 0u;
+           wf_pp_count_newlines_avx512(eng->src + start, off - start, eng->cur_cr_end >= off) == 0u;
 }
 
 // Whether the macro call whose name is token i of the tile's n, at `start` in the source, ends on the line on which it
