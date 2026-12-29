@@ -12,8 +12,8 @@
 // other program. A program that the caller started doesn't hold it up: the directory goes from under one that still runs, whose
 // next file there fails.
 //
-// The watcher is a child of the caller, and wf_scratch_end waits for its end. So a run that ends normally leaves no process behind, not even
-// for a moment. CI's supervisor counts each one that it has to reap itself, and takes no measurement from such a run
+// The watcher is a child of the caller, and wf_scratch_end waits for its end once the directory is gone. So a run that ends normally and could
+// remove its directory leaves no process behind, not even for a moment. If it couldn't, the watcher stays to try again. CI's supervisor counts each one that it has to reap itself, and takes no measurement from such a run
 // (campaign_process.h). A caller mustn't wait for any child, only for its own by their numbers.
 #pragma once
 

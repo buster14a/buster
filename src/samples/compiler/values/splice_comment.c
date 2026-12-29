@@ -75,6 +75,14 @@ int sc_empty_defined = 1;
 #define SC_BODY_LINE_COMMENT 1 /\
 / x /* ' "
 int sc_bodies[] = { SC_BODY, SC_BODY_LINES, SC_BODY_LINE_COMMENT };
+
+// The `//` stands in a string or a character, so it starts no comment, and the one behind it goes on over the line.
+#define SC_SLASHES "//" /* x
+ y */ "z"
+#define SC_SLASHES_IN_CHARACTERS ('/' + '//') /* x
+ y */ + 1
+#define SC_SLASHES_BEHIND "a" // " /* x
+int sc_slashes[] = { sizeof(SC_SLASHES), SC_SLASHES_IN_CHARACTERS, sizeof(SC_SLASHES_BEHIND) };
 #undef SC_BODY /* x *\
 /
 #ifndef SC_BODY /* x *\

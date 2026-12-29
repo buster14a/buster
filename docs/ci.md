@@ -152,7 +152,9 @@ an admitted snapshot run are in the *plain* scope, as a pull request is: plain
 rows only, and no fuzzing (see "Nightly main measurements"). The hardware job checks out the same `github.sha`, verifies the Ryzen
 7 9700X identity and vector eligibility, and retains the existing host lock,
 CPU placements and benchmark selection. Native tests use eight CPUs under the
-lock, and separate `benchmark-blocks` jobs reuse that tested executable.
+lock, and separate `benchmark-blocks` jobs reuse that tested executable
+(a backlog's block with nothing to measure has a hosted `idle-blocks` job instead,
+[campaigns](ci-campaigns.md#jobs-and-bounds)).
 Each block releases the runner-hook lock when its job ends. A native test
 failure prevents the measurement matrix from starting. The hosted `benchmarks`
 collector requires every declared block's complete evidence. `benchmark-prepare`

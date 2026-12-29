@@ -332,15 +332,18 @@ clang's object or stop the compile with a diagnostic naming them:
   definition, which clang ignores with a warning, or an alias of a less aligned function. The bodies of deferred inline
   functions, and all bodies under `--wf-opt`, are lowered at the end of the unit, so an `aligned` that only a block in
   one of them gives comes too late for a file-scope `__alignof__`. The 1,025th entry in a unit fails.
-- **`section("name")` on objects** (file-scope and static local, `sec_objs`): `wf_extra_layout_cold` moves each object
+- **`section("name")` on objects and functions** (file-scope and static local objects, and functions, `sec_objs`, #5572, #5792): `wf_extra_layout_cold` moves each object
   out of `.data`, `.rodata` or `.bss` into its section in declaration order, at its `aligned` attribute's alignment or
   else the largest power of two up to 16 that divides its size (at least its type's alignment, and no padding between
   objects of one type, which `__start_NAME`/`__stop_NAME` walks need). The symbol moves with it (pseudo section
   index `BUSTER_WF_SH_EXTRA | n`), `.rela.data` entries inside it move to `.relaNAME` in a single pass, and the moved
   ranges are compacted out of `.data`, `.rodata` and `.bss` so payloads are not duplicated (#6590). Flags follow clang: `A` for a const object without relocations unless the name is
-  `.data*` or `.bss*`, `WA` otherwise; `NOBITS` for a zero object in a `.bss*` section. `section` on a function
-  (even a `.text.*` one: functions stay in `.text`, whose calls and `.eh_frame` entries are resolved in place) and on
-  a thread-local object fails.
+  `.data*` or `.bss*`, `WA` otherwise; `NOBITS` for a zero object in a `.bss*` section. Functions placed in a custom
+  section (`section(".text.hot")`, `section("mysec")`, ...) move out of `.text` into an `AX` section of that name
+  (align at least 16, or `aligned(N)`), with their relocations partitioned into `.relaNAME` before
+  `wf_fold_local_text_relocs`, their label-address relocations and `.eh_frame` FDEs targeting a local `STT_SECTION`
+  symbol for that section, and `section(".text")` keeping the function in `.text`. Mixing a function and an object in
+  one section, naming a reserved non-executable section on a function, and `section` on a thread-local object fail.
 - **`alias("target")` on objects** (#5855; global or static target, scalar, array, struct or thread-local): the name
   is bound with its own declared type and gets a symbol only when something names it, so an alias that nothing uses
   leaves the symbol order as it was. `wf_build_elf` then defines the symbol at its target
@@ -359,11 +362,12 @@ clang's object or stop the compile with a diagnostic naming them:
   inside the loop or switch), `goto` (those whose scope the label is outside of, found by scanning the function body
   for the label: a brace depth below the variable's between the goto and the label, or a label before its
   declaration), and falling off the function's end. The variable always gets a frame slot. A function without the
-  attribute pays one predicted test of `cleanup_count` at each closing brace and return. `cleanup` on a static or
-  extern, in a `for` initializer or a statement expression, more than 512 in scope at once (arrays of variable length, whose
-  scopes end the same way, included), a computed `goto` in a
-  cleanup scope and a returned vector wider than 16 bytes fail. The optimizing path's IR builder refuses a function
-  with one (`wf_sink_decl_has_cleanup`), which then takes the `-O0` lowering.
+  attribute pays one predicted test of `cleanup_count` at each closing brace and return. `cleanup` also works in a
+  `for`-loop initializer (ending when the loop finishes or is exited) and in a statement expression (running after the
+  yielded value is captured and before control leaves the expression). `cleanup` on a static or extern, more than 512 in
+  scope at once (arrays of variable length, whose scopes end the same way, included), a computed `goto` whose targets
+  are not all inside the cleanup scope and a returned vector wider than 16 bytes fail. The optimizing path's IR builder
+  refuses a function with one (`wf_sink_decl_has_cleanup`), which then takes the `-O0` lowering.
 - **`mode(QI | HI | SI | DI | TI | byte | word | pointer)`** on a typedef of an integer type gives the integer type of
   that size with the same signedness (`TI` is `__int128`); other modes, `mode` on a non-integer type and `mode` on a
   declaration other than a typedef fail.
