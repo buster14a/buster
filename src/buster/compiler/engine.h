@@ -2992,6 +2992,7 @@ struct WfStreamInit
     uint32_t min_sz;
     uint32_t first_reloc; // data_reloc_count at the initializer's start
     uint32_t home; // where the object belongs when it is built apart
+    uint32_t lit_align; // strongest alignment of any compound literal placed for this object
     uint32_t sp;
     bool apart; // built at data_off in .data's free bytes, away from the literals it names (wf_stream_init_part_cold)
     WfInitFrame st[16];
@@ -3053,6 +3054,7 @@ struct WfGInitLevel
     uint32_t start_relocs;
     uint32_t start_reloc_max;
     uint32_t start_labels;
+    uint32_t lit_align; // strongest alignment of any compound literal placed for this level
     uint8_t state;
     uint8_t trailing_rparen;
     bool root_unbounded;

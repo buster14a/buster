@@ -2228,14 +2228,20 @@ static uint32_t wf_zero_init_max_depth_cold(WfEngine* eng, uint32_t ty)
             {
                 wf_ensure_struct_parsed(eng, sid);
                 const WfStructInfo st = eng->structs[sid];
-                if ((st.complete & 1u) == 0u || st.first_field == 0u)
+                uint32_t fi = (st.complete & 1u) != 0u ? st.first_field : 0u;
+                while (fi != 0u && eng->struct_fields[fi].field_id == 0u &&
+                       wf_ty_is_bitfield(eng->struct_fields[fi].field_type))
+                {
+                    fi = eng->struct_fields[fi].next_field;
+                }
+                if (fi == 0u)
                 {
                     ok = false;
                 }
                 else
                 {
                     depth += 1u;
-                    ty = eng->struct_fields[st.first_field].field_type;
+                    ty = eng->struct_fields[fi].field_type;
                 }
             }
         }
@@ -2429,18 +2435,38 @@ static bool wf_try_zero_static_init_cold(WfEngine* eng, const uint8_t* kinds, co
     return ok;
 }
 
-// Where an object of type ty that asks for req goes in a section whose next free byte is used (#5571): at a 16-byte
-// boundary, as every object went before, or at the object's own or requested alignment when that is larger, which
-// then also aligns the section.
+// The alignment required for a global, static, or thread-local object of type ty with explicit alignment req (#6595):
+// its natural type alignment, at least 16 bytes for an array of 16 or more bytes (or an unsized array whose final size
+// is not known yet, SysV x86-64 ABI 3.1.2), and at least req when an attribute or _Alignas asks for more.
+static inline __attribute__((always_inline)) uint32_t wf_obj_align(WfEngine* eng, uint32_t ty, uint32_t req)
+{
+    uint32_t al = wf_type_align(eng, ty);
+    if (al == 0u)
+    {
+        al = 1u;
+    }
+    if ((ty & BUSTER_WF_TY_ARRAY) != 0u)
+    {
+        const uint32_t aid = wf_ty_arr_id(ty);
+        if (aid != 0u && aid <= eng->arr_count &&
+            (eng->arr_info[aid].total_bytes >= 16u || eng->arr_info[aid].elem_count == 0u))
+        {
+            al = al < 16u ? 16u : al;
+        }
+    }
+    if (req > al)
+    {
+        al = req;
+    }
+    return al;
+}
+
+// Where an object of type ty that asks for req goes in a section whose next free byte is used (#5571, #6595):
+// aligned to its type, ABI (16+ bytes for arrays >= 16 bytes), and explicit requested alignment, updating *sec_align.
 static inline __attribute__((always_inline)) uint32_t wf_obj_offset(WfEngine* eng, uint32_t used, uint32_t ty, uint32_t req,
                                                                     uint32_t* sec_align)
 {
-    uint32_t al = req > 16u ? req : 16u;
-    if ((ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY)) != 0u && (ty & BUSTER_WF_TY_PTR_MASK) == 0u)
-    {
-        const uint32_t tal = wf_type_align(eng, ty);
-        al = tal > al ? tal : al;
-    }
+    const uint32_t al = wf_obj_align(eng, ty, req);
     if (BUSTER_UNLIKELY(al > *sec_align))
     {
         *sec_align = al;
@@ -4481,7 +4507,7 @@ static void wf_note_late_object_cold(WfEngine* eng, uint32_t name_id, uint32_t a
 // The strongest alignment that a declaration of object NAME_ID has asked for up to this one, which asks for REQUEST. In GNU C any of them can
 // ask, before or after the one that places the object. C17 6.7.5p7 wants the same alignment in each.
 BUSTER_WF_PRESERVE_COLD
-static uint32_t wf_noted_align_cold(WfEngine* eng, uint32_t name_id, uint32_t request)
+static uint32_t wf_noted_align_cold(WfEngine* eng, uint32_t name_id, uint32_t request, uint32_t ty)
 {
     const uint32_t at = wf_find_late_object(eng, name_id);
     uint32_t align = request;
@@ -4490,7 +4516,7 @@ static uint32_t wf_noted_align_cold(WfEngine* eng, uint32_t name_id, uint32_t re
         align = eng->late_objects[at].align > request ? eng->late_objects[at].align : request;
         eng->late_objects[at].align = align;
     }
-    else if (request > 16u && at < BUSTER_WF_MAX_LATE_OBJECTS / 2u) // the other half is for objects that need theirs
+    else if (request > wf_obj_align(eng, ty, 0u) && at < BUSTER_WF_MAX_LATE_OBJECTS / 2u) // the other half is for objects that need theirs
     {
         eng->late_objects[at] = (WfLateObject){ .name_id = name_id, .align = request };
         eng->late_object_count += 1u;
@@ -4506,28 +4532,107 @@ static void wf_place_late_objects_cold(WfEngine* eng)
     for (uint32_t i = 0u; i < eng->late_object_count && !eng->failed; i += 1u)
     {
         const WfLateObject late = eng->late_objects[i];
-        const uint32_t ty = wf_val_type(eng->binds[late.name_id]);
-        WfObjSym* const sym = &eng->syms[eng->ident_sym_idx[late.name_id]];
-        const bool is_tls = sym->shndx == BUSTER_WF_SH_TBSS;
-        if (is_tls || sym->shndx == BUSTER_WF_SH_BSS)
+        const uint32_t si = eng->ident_sym_idx[late.name_id];
+        if (si == 0u || si >= eng->sym_count)
         {
+            continue;
+        }
+        const uint32_t ty = wf_val_type(eng->binds[late.name_id]);
+        WfObjSym* const sym = &eng->syms[si];
+        const uint32_t align = wf_obj_align(eng, ty, late.align);
+        if (sym->shndx == BUSTER_WF_SH_TBSS || sym->shndx == BUSTER_WF_SH_BSS)
+        {
+            const bool is_tls = sym->shndx == BUSTER_WF_SH_TBSS;
             uint32_t* const used = is_tls ? &eng->tbss_used : &eng->bss_used;
             uint32_t* const sec_align = is_tls ? &eng->tbss_align : &eng->bss_align;
             const uint32_t arr = (ty & BUSTER_WF_TY_ARRAY) != 0u ? wf_ty_arr_id(ty) : 0u;
             const uint32_t whole = arr != 0u && eng->arr_info[arr].elem_count == 0u ? eng->arr_info[arr].elem_stride : wf_type_byte_size(eng, ty);
             const uint32_t size = late.has_no_size && whole > sym->size ? whole : sym->size;
-            const uint32_t align = late.align > 16u ? late.align : 16u;
             if (late.has_no_size)
             {
                 wf_check_object_type(eng, ty, BUSTER_WF_INCOMPLETE_OBJECT);
             }
-            if (size > sym->size || align > *sec_align || (sym->value & (align - 1u)) != 0u)
+            if (size > sym->size || (sym->value & (align - 1u)) != 0u)
             {
                 const uint32_t off = wf_obj_offset(eng, *used, ty, align, sec_align);
                 *used = wf_section_end(eng, off, size);
                 sym->value = off;
                 sym->size = size;
                 eng->bss_has_gaps = true;
+            }
+            else if (align > *sec_align)
+            {
+                *sec_align = align;
+            }
+        }
+        else if (sym->shndx == BUSTER_WF_SH_DATA || sym->shndx == BUSTER_WF_SH_TDATA)
+        {
+            const bool is_tdata = sym->shndx == BUSTER_WF_SH_TDATA;
+            uint8_t* const sec = is_tdata ? eng->tdata : eng->data_sec;
+            uint32_t* const used = is_tdata ? &eng->tdata_used : &eng->data_used;
+            uint32_t* const sec_align = is_tdata ? &eng->tdata_align : &eng->data_align;
+            const uint32_t cap = is_tdata ? eng->tdata_cap : eng->data_cap;
+            if (align > *sec_align)
+            {
+                *sec_align = align;
+            }
+            if ((sym->value & (align - 1u)) != 0u)
+            {
+                const uint32_t old_off = sym->value;
+                const uint32_t off = wf_obj_offset(eng, *used, ty, align, sec_align);
+                if ((uint64_t)off + sym->size <= cap)
+                {
+                    if (off > *used)
+                    {
+                        memset(sec + *used, 0, off - *used);
+                    }
+                    if (sym->size > 0u)
+                    {
+                        memcpy(sec + off, sec + old_off, sym->size);
+                        memset(sec + old_off, 0, sym->size);
+                    }
+                    const uint32_t delta = off - old_off;
+                    WfObjReloc* const rels = is_tdata ? eng->init_other.relocs : eng->data_relocs;
+                    const uint32_t nrel = is_tdata ? eng->init_other.reloc_count : eng->data_reloc_count;
+                    for (uint32_t ri = 0u; ri < nrel; ri += 1u)
+                    {
+                        if (rels[ri].offset >= old_off && rels[ri].offset < old_off + sym->size)
+                        {
+                            rels[ri].offset += delta;
+                            if (!is_tdata && rels[ri].offset > eng->data_reloc_max_off)
+                            {
+                                eng->data_reloc_max_off = rels[ri].offset;
+                            }
+                        }
+                    }
+                    if (!is_tdata)
+                    {
+                        wf_data_reloc_index_cut(eng);
+                        for (uint32_t fi = 0u; fi < eng->label_data_fixup_count; fi += 1u)
+                        {
+                            if (eng->label_data_fixups[fi].data_off >= old_off &&
+                                eng->label_data_fixups[fi].data_off < old_off + sym->size)
+                            {
+                                eng->label_data_fixups[fi].data_off += delta;
+                            }
+                        }
+                        const uint32_t nc = eng->init_note_count;
+                        for (uint32_t ni = 0u; eng->init_notes != NULL && ni < nc; ni += 1u)
+                        {
+                            const WfInitNote note = eng->init_notes->at[ni];
+                            if (note.base >= (int32_t)old_off && note.base < (int32_t)(old_off + sym->size))
+                            {
+                                wf_init_note(eng, note.base + (int32_t)delta, note.sid, note.fi);
+                            }
+                        }
+                    }
+                    *used = off + sym->size;
+                    sym->value = off;
+                }
+                else
+                {
+                    wf_fail_cold(eng, is_tdata ? "tdata section capacity exceeded" : "data section capacity exceeded");
+                }
             }
         }
     }
@@ -4540,7 +4645,8 @@ BUSTER_WF_COLD
 static void wf_close_bss_gaps_cold(WfEngine* eng, uint16_t section)
 {
     const bool is_tls = section == BUSTER_WF_SH_TBSS;
-    const uint32_t sec_align = is_tls ? eng->tbss_align : eng->bss_align;
+    const uint32_t raw_align = is_tls ? eng->tbss_align : eng->bss_align;
+    const uint32_t sec_align = raw_align != 0u ? raw_align : 1u;
     WfObjSym* const syms = eng->syms;
     uint32_t* const order = eng->sym_remap; // free until the object is built
     uint32_t count = 0u;
@@ -24636,10 +24742,10 @@ static WfGInitLevel* wf_ginit_push_cold(WfEngine* eng)
 }
 
 // How far up the literals that an object names go when it ends `over` bytes past what was reserved for it (#5851): a
-// multiple of .data's alignment, so that their layout doesn't change.
-static inline uint64_t wf_init_lit_shift(const WfEngine* eng, uint64_t over)
+// multiple of the strongest alignment of those literals, so that their layout doesn't change.
+static inline uint64_t wf_init_lit_shift(uint32_t align, uint64_t over)
 {
-    const uint64_t al = eng->data_align != 0u ? eng->data_align : 1u;
+    const uint64_t al = align != 0u ? align : 1u;
     return (over + al - 1u) & ~(al - 1u);
 }
 
@@ -24662,7 +24768,7 @@ static bool wf_ginit_restart_cold(WfEngine* eng, WfGInitLevel* lv)
     const uint64_t gap = lv->restarted ? 0u : lv->reserved_end - lv->data_off - wf_type_byte_size(eng, lv->ty);
     const uint64_t object_end = lv->data_off + written + gap;
     const bool over = object_end > lv->reserved_end && !eng->failed;
-    const uint64_t end = over ? lv->reserved_end + wf_init_lit_shift(eng, object_end - lv->reserved_end) : lv->reserved_end;
+    const uint64_t end = over ? lv->reserved_end + wf_init_lit_shift(lv->lit_align, object_end - lv->reserved_end) : lv->reserved_end;
     if (over && (lv->restarted || end > eng->data_cap))
     {
         wf_fail_cold(eng, lv->restarted ? "a static initializer's size changed when it was read again" : "data section capacity exceeded");
@@ -24680,6 +24786,7 @@ static bool wf_ginit_restart_cold(WfEngine* eng, WfGInitLevel* lv)
         eng->data_reloc_max_off = lv->start_reloc_max;
         eng->label_data_fixup_count = lv->start_labels;
         lv->reserved_end = (uint32_t)end;
+        lv->lit_align = 0u;
         lv->restarted = true;
         lv->overlaid = false;
         lv->state = WF_GINIT_START;
@@ -29642,6 +29749,7 @@ static uint32_t wf_lower_local_decl_loop_cold(
                         }
                         else if (is_tls)
                         {
+                            const uint32_t saved_tdata_align = eng->tdata_align;
                             const uint32_t toff = wf_obj_offset(eng, eng->tdata_used, var_ty, obj_req, &eng->tdata_align);
                             if (toff + bsz <= eng->tdata_cap)
                             {
@@ -29677,21 +29785,14 @@ static uint32_t wf_lower_local_decl_loop_cold(
                                 }
                             }
                             const uint32_t fsz = wr > bsz ? wr : bsz;
-                            bool all_zero = !has_reloc;
-                            for (uint32_t zi = 0u; all_zero && zi < fsz && toff + zi < eng->tdata_cap; zi += 1u)
-                            {
-                                if (eng->tdata[toff + zi] != 0u)
-                                {
-                                    all_zero = false;
-                                    break;
-                                }
-                            }
+                            const bool all_zero = !eng->failed && !has_reloc && fsz > 0u &&
+                                                  toff + fsz <= eng->tdata_cap && wf_bytes_all_zero(eng->tdata + toff, fsz);
                             if (all_zero)
                             {
+                                eng->tdata_align = saved_tdata_align;
                                 const uint32_t boff = wf_obj_offset(eng, eng->tbss_used, var_ty, obj_req, &eng->tbss_align);
-                                const uint32_t zsz = fsz > 0u ? fsz : 1u;
-                                eng->tbss_used = wf_section_end(eng, boff, zsz);
-                                sym_idx = wf_add_sym_id(eng, vid, BUSTER_WF_SH_TBSS, boff, zsz, STB_LOCAL, STT_TLS);
+                                eng->tbss_used = wf_section_end(eng, boff, fsz);
+                                sym_idx = wf_add_sym_id(eng, vid, BUSTER_WF_SH_TBSS, boff, fsz, STB_LOCAL, STT_TLS);
                             }
                             else
                             {
@@ -29705,6 +29806,7 @@ static uint32_t wf_lower_local_decl_loop_cold(
                         else
                         {
                             const uint32_t saved_data_used = eng->data_used;
+                            const uint32_t saved_data_align = eng->data_align;
                             const uint32_t dr0 = eng->data_reloc_count;
                             const uint32_t lf0 = eng->label_data_fixup_count;
                             const uint32_t in0 = eng->init_note_count;
@@ -29750,16 +29852,16 @@ static uint32_t wf_lower_local_decl_loop_cold(
                                 }
                             }
                             const uint32_t fsz = wr > bsz ? wr : bsz;
-                            const bool promote_bss = !eng->failed && no_side_data && eng->data_reloc_count == dr0 &&
+                            const bool promote_bss = !eng->failed && no_side_data && fsz > 0u && eng->data_reloc_count == dr0 &&
                                                      eng->label_data_fixup_count == lf0 && eng->init_note_count == in0 &&
                                                      doff + fsz <= eng->data_cap && wf_bytes_all_zero(eng->data_sec + doff, fsz);
                             if (promote_bss)
                             {
                                 eng->data_used = saved_data_used;
+                                eng->data_align = saved_data_align;
                                 const uint32_t boff = wf_obj_offset(eng, eng->bss_used, var_ty, obj_req, &eng->bss_align);
-                                const uint32_t zsz = fsz > 0u ? fsz : 1u;
-                                eng->bss_used = wf_section_end(eng, boff, zsz);
-                                sym_idx = wf_add_sym_id(eng, vid, BUSTER_WF_SH_BSS, boff, zsz, STB_LOCAL, STT_OBJECT);
+                                eng->bss_used = wf_section_end(eng, boff, fsz);
+                                sym_idx = wf_add_sym_id(eng, vid, BUSTER_WF_SH_BSS, boff, fsz, STB_LOCAL, STT_OBJECT);
                             }
                             else
                             {
@@ -33441,9 +33543,9 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
             wf_note_object_align_cold(eng, cur_name);
         }
         uint32_t obj_req = wf_decl_req_align(eng, declared);
-        if (BUSTER_UNLIKELY(obj_req > 16u || eng->late_object_count != 0u))
+        if (BUSTER_UNLIKELY(obj_req > 1u || eng->late_object_count != 0u))
         {
-            obj_req = wf_noted_align_cold(eng, cur_name, obj_req);
+            obj_req = wf_noted_align_cold(eng, cur_name, obj_req, gty);
         }
 
         if (alias_is_fn)
@@ -33499,6 +33601,7 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
             }
             else if (is_tls)
             {
+                const uint32_t saved_tdata_align = eng->tdata_align;
                 const uint32_t toff = wf_obj_offset(eng, eng->tdata_used, gty, obj_req, &eng->tdata_align);
                 if (toff + min_sz <= eng->tdata_cap)
                 {
@@ -33535,23 +33638,15 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
                 {
                     written = min_sz;
                 }
-                bool all_zero = !has_reloc;
-                for (uint32_t zi = 0u; all_zero && zi < written && toff + zi < eng->tdata_cap; zi += 1u)
-                {
-                    if (eng->tdata[toff + zi] != 0u)
-                    {
-                        all_zero = false;
-                        break;
-                    }
-                }
+                const bool all_zero = !eng->failed && !has_reloc && written > 0u &&
+                                      toff + written <= eng->tdata_cap && wf_bytes_all_zero(eng->tdata + toff, written);
                 if (all_zero)
                 {
+                    eng->tdata_align = saved_tdata_align;
                     const uint32_t boff = wf_obj_offset(eng, eng->tbss_used, gty, obj_req, &eng->tbss_align);
-                    const uint32_t zsz = written > 0u ? written : 1u;
-                    eng->tbss_used = wf_section_end(eng, boff, zsz);
+                    eng->tbss_used = wf_section_end(eng, boff, written);
                     sym_sh = BUSTER_WF_SH_TBSS;
                     sym_off = boff;
-                    written = zsz;
                 }
                 else
                 {
@@ -33566,6 +33661,7 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
             else
             {
                 const uint32_t saved_data_used = eng->data_used;
+                const uint32_t saved_data_align = eng->data_align;
                 const uint32_t dr0 = eng->data_reloc_count;
                 const uint32_t lf0 = eng->label_data_fixup_count;
                 const uint32_t in0 = eng->init_note_count;
@@ -33612,18 +33708,17 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
                 {
                     written = min_sz;
                 }
-                const bool promote_bss = !eng->failed && no_side_data && eng->data_reloc_count == dr0 &&
+                const bool promote_bss = !eng->failed && no_side_data && written > 0u && eng->data_reloc_count == dr0 &&
                                          eng->label_data_fixup_count == lf0 && eng->init_note_count == in0 &&
                                          doff + written <= eng->data_cap && wf_bytes_all_zero(eng->data_sec + doff, written);
                 if (promote_bss)
                 {
                     eng->data_used = saved_data_used;
+                    eng->data_align = saved_data_align;
                     const uint32_t boff = wf_obj_offset(eng, eng->bss_used, gty, obj_req, &eng->bss_align);
-                    const uint32_t zsz = written > 0u ? written : 1u;
-                    eng->bss_used = wf_section_end(eng, boff, zsz);
+                    eng->bss_used = wf_section_end(eng, boff, written);
                     sym_sh = BUSTER_WF_SH_BSS;
                     sym_off = boff;
-                    written = zsz;
                 }
                 else
                 {
@@ -33921,7 +34016,9 @@ static uint32_t wf_lower_global_decl(WfEngine* eng, uint32_t p, uint32_t count, 
             else
             {
                 const uint32_t sl = base_ty & 3u;
-                const uint32_t doff = (eng->data_used + 15u) & ~15u;
+                const uint32_t base_al = 1u << sl;
+                const uint32_t init_al = (arr_n != 0u && ((uint64_t)arr_n << sl) >= 16u) ? 16u : base_al;
+                uint32_t doff = (eng->data_used + init_al - 1u) & ~(init_al - 1u);
                 uint8_t* const dst = eng->data_sec + doff;
                 const uint32_t max_e = (eng->data_cap > doff) ? ((eng->data_cap - doff) >> sl) : 0u;
 
@@ -34066,17 +34163,40 @@ static uint32_t wf_lower_global_decl(WfEngine* eng, uint32_t p, uint32_t count, 
                     {
                         uint32_t written = ne << sl;
                         const uint32_t min_sz = wf_type_byte_size(eng, aty);
+                        const uint32_t final_al = ((uint64_t)final_n << sl) >= 16u ? 16u : base_al;
+                        if (arr_n == 0u && final_al > init_al && (doff & (final_al - 1u)) != 0u)
+                        {
+                            const uint32_t aligned_off = (doff + final_al - 1u) & ~(final_al - 1u);
+                            if (aligned_off + written <= eng->data_cap)
+                            {
+                                memmove(eng->data_sec + aligned_off, dst, written);
+                                memset(dst, 0, aligned_off - doff);
+                                doff = aligned_off;
+                            }
+                            else
+                            {
+                                wf_fail_cold(eng, "data section capacity exceeded");
+                            }
+                        }
+                        if (doff > eng->data_used && doff <= eng->data_cap)
+                        {
+                            memset(eng->data_sec + eng->data_used, 0, doff - eng->data_used);
+                        }
                         if (written < min_sz)
                         {
                             if (doff + min_sz <= eng->data_cap)
                             {
-                                memset(dst + written, 0, min_sz - written);
+                                memset(eng->data_sec + doff + written, 0, min_sz - written);
                                 written = min_sz;
                             }
                             else
                             {
                                 wf_fail_cold(eng, "data section capacity exceeded");
                             }
+                        }
+                        if (final_al > eng->data_align)
+                        {
+                            eng->data_align = final_al;
                         }
                         eng->data_used = doff + written;
                         sym_idx = wf_add_sym_id(eng, name_id, BUSTER_WF_SH_DATA, doff, written, sbind, STT_OBJECT);
@@ -35278,7 +35398,7 @@ static void wf_stream_init_join_cold(WfEngine* eng, uint32_t size)
     const uint32_t apart = si->data_off;
     const uint32_t lits = si->home + si->min_sz;
     const uint32_t lits_size = eng->data_used - lits;
-    const uint64_t shift = size > si->min_sz && lits_size != 0u ? wf_init_lit_shift(eng, size - si->min_sz) : 0u;
+    const uint64_t shift = size > si->min_sz && lits_size != 0u ? wf_init_lit_shift(si->lit_align, size - si->min_sz) : 0u;
     if (eng->data_used + shift > apart)
     {
         wf_fail_cold(eng, "data section capacity exceeded");
@@ -35653,9 +35773,9 @@ static uint32_t wf_try_begin_stream_init_cold(WfEngine* eng, uint32_t count)
                             wf_note_object_align_cold(eng, cur_name);
                         }
                         uint32_t obj_req = wf_decl_req_align(eng, declared);
-                        if (BUSTER_UNLIKELY(eng->late_object_count != 0u))
+                        if (BUSTER_UNLIKELY(obj_req > 1u || eng->late_object_count != 0u))
                         {
-                            obj_req = wf_noted_align_cold(eng, cur_name, obj_req);
+                            obj_req = wf_noted_align_cold(eng, cur_name, obj_req, gty);
                         }
                         const uint32_t doff = wf_obj_offset(eng, eng->data_used, gty, obj_req, &eng->data_align);
                         if (doff + min_sz <= eng->data_cap)
@@ -35687,6 +35807,7 @@ static uint32_t wf_try_begin_stream_init_cold(WfEngine* eng, uint32_t count)
                         si->min_sz = min_sz;
                         si->first_reloc = eng->data_reloc_count;
                         eng->init_note_from = eng->init_note_count;
+                        si->lit_align = 0u;
                         si->apart = false;
                         si->sp = 1u;
                         si->st[0] = wf_make_init_frame_cold(eng, (int32_t)doff, gty, true);
