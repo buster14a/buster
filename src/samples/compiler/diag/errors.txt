@@ -409,6 +409,7 @@ incomplete_array_element_completed_later|an array of elements of incomplete type
 incomplete_array_typedef|an array of elements of incomplete type||struct S; typedef struct S T[2]; int f(void) { return 0; }
 incomplete_member_type|a member of incomplete type||struct S; struct T { int a; struct S s; int b; }; int f(struct T* t) { return t->b; }
 member_of_own_type|a member of incomplete type||struct T { int a; struct T s; }; int f(struct T* t) { return t->a; }
+first_member_of_own_type|a member of incomplete type||struct T { struct T s; }; void f(void) { struct T t = { 0 }; }
 member_void|a member of incomplete type||struct T { int a; void v; }; int f(struct T* t) { return t->a; }
 object_never_completed|an object of incomplete type||struct S; struct S s; int f(void) { return 0; }
 object_static_never_completed|an object of incomplete type||struct S; static struct S s; int f(void) { return 0; }
@@ -593,6 +594,11 @@ va_arg_with_three_operands|expected a type name in va_arg||int f(int n, ...) { _
 va_arg_without_a_type|expected a type name in va_arg||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return __builtin_va_arg(ap); }
 va_arg_not_closed_in_parentheses|a '(' is never closed||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return (__builtin_va_arg(ap, int); }
 va_arg_not_closed_in_subscript|unexpected ']' after 'int'||int f(int n, ...) { __builtin_va_list ap; int a[2] = { 0 }; __builtin_va_start(ap, n); return a[__builtin_va_arg(ap, int]; }
+sizeof_typedef_not_closed_in_array|unexpected ']' after 'T'||typedef long T; int w[sizeof(T])]; int f(void) { return w[0]; }
+alignof_typedef_not_closed_in_local|unexpected ']' after 'T'||typedef long T; int f(void) { int w[_Alignof(T])]; return w[0]; }
+bracket_behind_last_argument|unexpected ']' after 'a'||struct S { int m; }; int h(int, int); int f(int a, struct S *q) { return h(q->m, a]); }
+bracket_behind_plain_argument|unexpected ']' after '1'||int h(int, int, int); int f(int a) { return h(a, 1], a); }
+brace_behind_argument|unexpected '}' after 'a'||int h(int, int); void f(int a) { if (a) { h(a} a); { a = 1; } }
 va_arg_not_closed_in_braces|unexpected '}' after 'int'||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); int a[2] = { __builtin_va_arg(ap, int }; return a[0]; }
 va_arg_not_closed_at_the_end|unexpected '}' after 'int'||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return __builtin_va_arg(ap, int }
 va_arg_with_an_empty_type|unexpected ')' after ','||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return __builtin_va_arg(ap, ); }

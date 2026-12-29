@@ -1286,6 +1286,18 @@ static void wf_dr_looks_after_a_mistake(WfFx* fx)
     }
 }
 
+// An array that isn't of plain numbers, though it starts like one, leaves nothing behind the end of .data: the next unit of a batch has a gap there.
+static void wf_dr_gaps(WfFx* fx)
+{
+    wf_dr_fresh(fx, "gaps");
+    wf_dr_write(fx, "gaps/a.c", "int a[] = { 5, 12, 4 };\nint b[] = { 9 * 0 };\n");
+    wf_dr_write(fx, "gaps/b.c", "int z[] = { 5 };\nint y[] = { 1 + 1, 2, 3, 4 };\n");
+    if (wf_dr_need(fx, "a gap in .data, alone", fx->cc, "gaps", "-c b.c -o alone.o") && wf_dr_need(fx, "a gap in .data, in a batch", fx->cc, "gaps", "-c a.c b.c"))
+    {
+        (void)wf_dr_same(fx, fx->cc, "a gap in .data", "gaps/alone.o", "gaps/b.o");
+    }
+}
+
 // A header with a condition whose macro call or name doesn't count (#5916), read by two units that define the macro otherwise. The
 // second unit has to take the header by its own definitions, whatever the batch keeps of the first's: refused where clang refuses
 // it, or with the object of a compile alone and clang's files in the depfile, q.h among them if a macro asks for it.
@@ -4508,6 +4520,7 @@ static void wf_dr_driver(WfFx* fx)
         wf_dr_dead_conditions(fx);
         wf_dr_named_tags(fx);
         wf_dr_looks_after_a_mistake(fx);
+        wf_dr_gaps(fx);
         wf_dr_depfile_names(fx);
         wf_dr_depfile_inplace(fx);
         wf_dr_depfile_probes(fx);

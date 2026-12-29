@@ -4343,11 +4343,7 @@ static bool wf_ident_has_def_cold(const WfEngine* eng, uint32_t ident_id)
     {
         defined = eng->sym_aliases[ai].alias_id == ident_id;
     }
-    const WfDeferredInline* const defs = (const WfDeferredInline*)eng->inl_defs;
-    for (uint32_t di = 0u; !defined && defs != NULL && di < eng->inl_def_count; di += 1u)
-    {
-        defined = defs[di].name_id == ident_id;
-    }
+    defined = defined || wf_find_word(eng->inl_names, eng->inl_def_count, ident_id) != eng->inl_def_count;
 #if BUSTER_WF_OPT
     if (!defined && eng->opt != NULL)
     {

@@ -231,6 +231,7 @@ typedef enum WfPlan
     X(RODATA, rodata, 1u, SLAB, 6)                                               \
     X(ELF_OUT, elf_slab_out, 1u, SLAB, 12)                                       \
     X(INL_DEF, inl_defs, sizeof(WfDeferredInline), DENSE, 6)                     \
+    X(INL_DEF, inl_names, sizeof(uint32_t), DENSE, 6)                            \
     X(INL_PARAM, inl_param_ids, sizeof(uint32_t), SLAB, 6)                       \
     X(INL_PARAM, inl_param_types, sizeof(uint32_t), SLAB, 6)                     \
     X(INL_TOK, inl_data, sizeof(uint32_t), DENSE, 6)                             \
@@ -444,6 +445,7 @@ enum
     X(FN_SIG, fn_sigs)               \
     X(LAZY_PROTO, lazy_protos)       \
     X(INL_DEF, inl_defs)             \
+    X(INL_DEF, inl_names)            \
     X(DATA_RELOC, data_relocs)       \
     X(ENUM_CONST, enum_const_pool)   \
     X(SWITCH_CASE, switch_cases)     \
