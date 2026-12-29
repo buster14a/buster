@@ -60,7 +60,7 @@
 #endif
 
 // Another, off by default (its ASan+UBSan and MSan builds turn it on): every table that can grow and the tile start as small as a small unit's and
-// grow by a sixteenth, so that they move often. What they leave is overwritten, so that a pointer kept across a move reads garbage, and 64 bytes behind
+// grow by a sixteenth, from some size on by a quarter, so that they move often. What they leave is overwritten, so that a pointer kept across a move reads garbage, and 64 bytes behind
 // each column may not be written: the process ends with the table's number if they were (wf_check_tables).
 #ifndef BUSTER_WF_CHECK_TABLES
 #define BUSTER_WF_CHECK_TABLES 0

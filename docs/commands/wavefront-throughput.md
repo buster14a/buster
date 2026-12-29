@@ -95,7 +95,7 @@ little more than units of that kind use, and grow into the memory of the header 
 once: what it doesn't touch costs nothing in huge pages, and each copy takes new ones. In a batch a table doubles, and the headers' text never
 starts again in front of a table that grew (`vfs_floor`).
 **`-DBUSTER_WF_CHECK_TABLES=1`** (`wf_gates`' ASan+UBSan and MSan drivers have it) looks for the two mistakes that growing tables invite. Every table that
-can grow and the tile start as small as a small unit's and grow by a sixteenth, so that they move often. What they leave is overwritten, so a pointer that is
+can grow and the tile start as small as a small unit's and grow by a sixteenth, large ones by a quarter, so that they move often. What they leave is overwritten, so a pointer that is
 kept across a move reads garbage. And 64 bytes behind each column may not be written: the process ends with the table's number if they were, at the
 table's next move or at the end of the unit. `values/nested_room.c` has a record whose members went past the end, over the types of the unit's arrays: room
 was asked for once for eight members, and one of them was a record whose own members were read only then. The texts and plans of macros and the signatures of
