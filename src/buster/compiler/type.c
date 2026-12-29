@@ -740,7 +740,7 @@ static uint32_t wf_dim_add(WfEngine* eng, uint32_t* dims, uint32_t nd, uint32_t 
     }
     else
     {
-        wf_fail_cold(eng, "a declarator with more than sixteen array dimensions in a row is not supported");
+        wf_fail_limit_cold(eng, "a declarator with more than sixteen array dimensions in a row is not supported");
     }
     return nd;
 }

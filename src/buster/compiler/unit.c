@@ -2652,6 +2652,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->carry_paren = 0u;
     eng->failed = false;
     eng->fail_stays = false;
+    eng->fail_limit = false;
     eng->fail_reason = NULL;
     eng->saw_stray = false;
     eng->lex_hash_pos = 0u;
@@ -4047,6 +4048,7 @@ static void wf_prepare_unit_cold(WfEngine* eng)
     eng->lex_pos = (uint64_t)eng->cur_src_start;
     eng->pp_has_unit_time = false;
     eng->pp_pragma_pending = false;
+    eng->own_text.known = false;
     eng->saw_stray = false;
     eng->lex_hash_pos = 0u;
     eng->pragma_weak_count = 0u;
@@ -4722,6 +4724,7 @@ static bool wf_compile_memory_pipe_cold(
     WfEngine* eng, uint32_t rem_lower, uint32_t lower_end, uint32_t defer_n, bool timed)
 {
     bool result;
+    eng->own_text = (WfOwnText){ .known = false }; // the pipeline's tiles don't say it
     const bool promoted = wf_promote_all_for_pipe_cold(eng);
     const size_t pipe_bytes = (sizeof(WfPipe) + 4095u) & ~(size_t)4095u;
     WfPipe* const pipe = promoted ? (WfPipe*)mmap(NULL, pipe_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) : MAP_FAILED;
@@ -5061,6 +5064,8 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
     uint32_t cur_target = base_target;
     const uint32_t defer_cap = BUSTER_WF_TILE_MAX - 4096u;
     bool pipe_checked = false;
+    eng->own_text.known = true;
+    eng->own_text.count = 0u;
 
     while (!eng->failed)
     {
@@ -5084,7 +5089,12 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
                 {
                     break;
                 }
+                const uint32_t had = fill;
                 fill = wf_drain_pp_spill(eng, fill, cap, &pending_exp);
+                if (eng->inc_depth == 0u && fill > had)
+                {
+                    wf_note_own_text(eng, had, fill);
+                }
                 if (eng->pp_spill_head < eng->pp_spill_tail)
                 {
                     break;
@@ -5209,6 +5219,11 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
                 {
                     fill = wf_pp_expand_tile(eng, pending_exp, chunk_eof);
                 }
+                // The lexer stops in front of an `#include` and at a file's end, so all of it is from one file.
+                if (eng->inc_depth == 0u && fill > prev_fill)
+                {
+                    wf_note_own_text(eng, prev_fill, fill);
+                }
                 const uint64_t t2b = timed ? wf_now_ns() : 0u;
                 wf_perf_pop(eng, ps_pp);
                 if (timed)
@@ -5273,7 +5288,9 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
             const uint32_t ps_pp = wf_perf_push(eng, WF_STG_PP);
             const uint64_t t0 = timed ? wf_now_ns() : 0u;
             eng->tile->count = fill;
+            const uint32_t had = pending_exp;
             fill = wf_pp_expand_tile(eng, pending_exp, true);
+            wf_note_own_text(eng, had, fill);
             wf_perf_pop(eng, ps_pp);
             if (timed)
             {
@@ -5331,6 +5348,7 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
             fill += added;
             eng->pp_deferred_pos += has_defer ? added : 0u;
             pending_exp += added;
+            wf_move_own_text_cold(eng, added, 0u);
             if (eng->failed || lower_end == 0u)
             {
                 break;
@@ -5411,6 +5429,7 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
             cur_target = base_target;
             // Zero-rewind L1D carry-forward: every source byte is lexed & interned exactly once!
             const uint32_t rem_lower = lower_end - consumed;
+            wf_move_own_text_cold(eng, 0u, consumed);
             if (rem_lower > 0u)
             {
                 memmove(tile->kind, tile->kind + consumed, rem_lower);
@@ -5464,6 +5483,7 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
             cur_target = base_target;
             fill = 0u;
             pending_exp = 0u;
+            eng->own_text.count = 0u;
             eng->pp_deferred_macro = false;
             eng->pp_deferred_pos = 0u;
             tile->dyn_line_count = 0u;
