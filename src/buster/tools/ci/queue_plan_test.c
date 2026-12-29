@@ -73,7 +73,7 @@ static char* qt_merged(uint32_t number, uint32_t head, const char* how)
 // It changes the code of no program that is timed.
 static char* qt_untimed(uint32_t number, uint32_t head)
 {
-    return qp_text("changed\t%u\t%s\t-\tpaths\tdocs\n", number, qt_commit(number, head));
+    return qp_text("changed\t%u\t%s\t-\t-\tpaths\tdocs\n", number, qt_commit(number, head));
 }
 
 // A pull request with this head that shows all it has to, the last of it so many minutes ago. It touches no program that is timed.
@@ -106,18 +106,36 @@ static char* qt_heads(uint32_t number, uint32_t head)
     return qp_text("%s\t%s", qt_commit(number, head), qt_commit(0, 1));
 }
 
+// What a head changes, `builds` last, and the profiles for it.
 static char* qt_needs(uint32_t number, uint32_t head, const char* programs, const char* profiles)
 {
-    char* text = qp_text("changed\t%u\t%s\t%s\tpaths\tsource\n", number, qt_commit(number, head), programs);
+    char* const build = strstr(programs, "builds");
+    const int length = build == NULL ? (int)strlen(programs) : build == programs ? 0 : (int)(build - programs) - 1;
+    char* text = qp_text("changed\t%u\t%s\t%s\t%s\tpaths\tsource\n", number, qt_commit(number, head), length == 0 ? "-" : qp_text("%.*s", length, programs), build != NULL ? "builds" : "-");
     char* rest = qp_text("%s", profiles);
     while (rest != NULL)
     {
         char* one = strsep(&rest, ",");
         const char* const program = strsep(&one, " ");
-        text = qp_text("%smeasure\t%u\t%s\t%s\t%s\t%s\n", text, number, qt_commit(number, head), program, one, qp_is(one, "full") ? "-" : "a small change");
+        text = qp_text("%smeasure\t%u\t%s\t%s\t%s\t%s\n", text, number, qt_commit(number, head), program, one, qp_is(one, "full") ? "-" : qp_is(one, "same-objects") ? "objcheck" : "a small change");
     }
     return text;
 }
+
+// The build times of a head: 12 rows, all well within 1% but for `row`, which has this verdict and upper end.
+static char* qt_builds(uint32_t id, const char* pair, const char* shape, const char* row, const char* result)
+{
+    char* results = qp_text("%s", "");
+    char* rest = qp_text("%s", BUSTER_QP_TIMES);
+    while (rest != NULL)
+    {
+        const char* const one = strsep(&rest, ",");
+        results = qp_text("%s%s%s %s", results, results[0] != 0 ? "," : "", one, qp_is(one, row) ? result : "within 1.0040");
+    }
+    return qt_compared(id, "builds", pair, shape, results);
+}
+
+#define BUSTER_QT_BUILT "finished\t1\t2\t0/0"
 
 // The same for one that changes the compiler: a sweep of two corpora instead of the word that none is needed.
 static char* qt_timed(uint32_t number, uint32_t head, int64_t minutes, const char* sqlite, const char* shell)
@@ -501,7 +519,7 @@ static void qt_comparisons(void)
     }
     char* const good = qt_compared(1, cc, heads, BUSTER_QT_WHOLE, "sqlite3 within 1.0,shell within 1.0");
     // Both drivers with all eight corpora: nothing less stands for it.
-    char* const large = qt_join(bare, qt_needs(10, 1, "buster-cc,buster-opt", "buster-cc full,buster-opt full"));
+    char* const large = qt_join(bare, qt_needs(10, 1, "buster-cc,buster-opt", "buster-cc full,buster-opt full,runtime same-objects"));
     char* const cc_all = qt_compared(2, cc, heads, BUSTER_QT_WHOLE, BUSTER_QT_EIGHT("within 1.0"));
     char* const opt_all = qt_compared(3, "buster-opt", heads, BUSTER_QT_WHOLE, BUSTER_QT_EIGHT("within 1.0"));
     qt_case("both drivers in full", qp_text("%s%s%s", large, cc_all, opt_all), none, "admit 10 ordinary");
@@ -510,16 +528,18 @@ static void qt_comparisons(void)
     char* const three = qt_compared(4, cc, heads, BUSTER_QT_WHOLE, "sqlite3 within 1.0,shell within 1.0,lua33 within 1.0,musl1336 within 1.0");
     char* const four = qt_compared(5, cc, heads, BUSTER_QT_WHOLE, "ctest220 within 1.0,raddbg within 1.0,radbin within 1.0,lnk within 1.0");
     qt_case("put together from two halves", qp_text("%s%s%s%s", large, three, four, opt_all), none, "refused 10 9700x");
-    qt_case("a profile for one of the two programs that change", qp_text("%schanged\t10\t%s\tbuster-cc,buster-opt\tpaths\tx\nmeasure\t10\t%s\tbuster-cc\tfull\t-\n%s%s", bare, qt_commit(10, 1), qt_commit(10, 1), cc_all, opt_all), none, "refused 10 9700x");
+    qt_case("a profile for one of the two programs that change", qp_text("%schanged\t10\t%s\tbuster-cc,buster-opt\t-\tpaths\tx\nmeasure\t10\t%s\tbuster-cc\tfull\t-\nmeasure\t10\t%s\truntime\tsame-objects\tr\n%s%s", bare, qt_commit(10, 1), qt_commit(10, 1), qt_commit(10, 1), cc_all, opt_all), none, "refused 10 9700x");
     qt_case("a profile for one that doesn't change", qp_text("%s%s%s", bare, qt_needs(10, 1, "buster-cc", "buster-cc full,buster-opt full"), cc_all), none, "refused 10 9700x");
     qt_case("two profiles for one program", qp_text("%s%s%s", bare, qt_needs(10, 1, "buster-cc", "buster-cc full,buster-cc default"), cc_all), none, "refused 10 9700x");
     qt_case("a profile that nobody knows", qp_text("%s%s%s", bare, qt_needs(10, 1, "buster-cc", "buster-cc quick"), cc_all), none, "refused 10 9700x");
-    qt_case("a program that nobody knows", qp_text("%schanged\t10\t%s\tbuster-new\tpaths\tx\n", bare, qt_commit(10, 1)), none, "refused 10 9700x");
-    qt_case("a narrow profile without its reason", qp_text("%schanged\t10\t%s\tbuster-cc\tpaths\tx\nmeasure\t10\t%s\tbuster-cc\tdefault\t-\n%s", bare, qt_commit(10, 1), qt_commit(10, 1), good), none, "refused 10 9700x");
+    qt_case("a program that nobody knows", qp_text("%schanged\t10\t%s\tbuster-new\t-\tpaths\tx\n", bare, qt_commit(10, 1)), none, "refused 10 9700x");
+    qt_case("a narrow profile without its reason", qp_text("%schanged\t10\t%s\tbuster-cc\t-\tpaths\tx\nmeasure\t10\t%s\tbuster-cc\tdefault\t-\n%s", bare, qt_commit(10, 1), qt_commit(10, 1), good), none, "refused 10 9700x");
     qt_case("a larger comparison than the profile's", qt_join(small, cc_all), none, "admit 10 ordinary");
     qt_case("and what is over there counts", qt_join(small, qt_compared(2, cc, heads, BUSTER_QT_WHOLE, "sqlite3 within 1.0,shell within 1.0,lnk over 1.02")), none, "refused 10 9700x");
+    qt_case("a corpus that nobody knows", qt_join(small, qt_compared(1, cc, heads, BUSTER_QT_WHOLE, "sqlite3 within 1.0,shell within 1.0,sqlite4 within 1.0")), none, "refused 10 9700x");
+    qt_case("a row of another program", qt_join(small, qt_compared(1, cc, heads, BUSTER_QT_WHOLE, "sqlite3 within 1.0,shell within 1.0,headers within 1.0")), none, "refused 10 9700x");
     qt_case("said to change something and nothing", qp_text("%s%s%s", small, qt_untimed(10, 1), good), none, "refused 10 9700x");
-    qt_case("said to change one program and two", qp_text("%s%schanged\t10\t%s\tbuster-cc,buster-opt\tpaths\tsource\n", small, good, qt_commit(10, 1)), none, "refused 10 9700x");
+    qt_case("said to change one program and two", qp_text("%s%schanged\t10\t%s\tbuster-cc,buster-opt\t-\tpaths\tsource\n", small, good, qt_commit(10, 1)), none, "refused 10 9700x");
     // One run with one manifest, whole.
     static const char* const parts[] = { "unfinished\t8\t4\t0/0", "void\t8\t4\t0/0", "finished\t7\t4\t0/0", "finished\t8\t2\t0/0", "finished\t8\t4\t1/2" };
     for (uint32_t i = 0; i < BUSTER_QP_COUNT(parts); i += 1)
@@ -549,7 +569,7 @@ static void qt_comparisons(void)
     qt_case("nor does another comparison", qp_text("%s\tbuster-cc\t%016x\t%s\t%s\t%s\t%s\n", same, 2, hash, other, hash, other), none, "refused 10 9700x");
     // The owner's exception: one result of one comparison, as it is.
     char* const over = qt_join(small, qt_compared(1, cc, heads, BUSTER_QT_WHOLE, "sqlite3 over 1.0130,shell within 1.0"));
-    const QtDirective accepted[] = { { 4, "exception", "10", qp_text("%016x,sqlite3,over,1.0130", 1), 0 } };
+    const QtDirective accepted[] = { { 4, "exception", "10", qp_text("%s,%016x,sqlite3,over,1.0130", qt_commit(10, 1), 1), 0 } };
     const char* const record = qt_record(accepted, 1);
     qt_case("a result that the owner has accepted", over, record, "admit 10 ordinary");
     qt_case("another ratio", qt_join(small, qt_compared(1, cc, heads, BUSTER_QT_WHOLE, "sqlite3 over 1.0131,shell within 1.0")), record, "refused 10 9700x");
@@ -558,6 +578,11 @@ static void qt_comparisons(void)
     qt_case("another row", qt_join(small, qt_compared(1, cc, heads, BUSTER_QT_WHOLE, "sqlite3 over 1.0130,shell over 1.0130")), record, "refused 10 9700x");
     qt_case("a later comparison", qp_text("%s%s", over, qt_compared(2, cc, heads, BUSTER_QT_WHOLE, "sqlite3 over 1.0130,shell within 1.0")), record, "refused 10 9700x");
     qt_case("of the next head", qp_text("%s%s%s%s%s%s%s", qt_observed(), qt_pr(10, 2), qt_ci(10, 2, 40, "success"), qt_verdict(10, 2, 30, "CLEAR", "dot"), qt_merged(10, 2, "clean"), qt_needs(10, 2, "buster-cc", "buster-cc default"), qt_compared(1, cc, heads, BUSTER_QT_WHOLE, "sqlite3 over 1.0130,shell within 1.0")), record, "refused 10 9700x");
+    // The next head has byte for byte the same programs, so what was timed still counts. What the owner accepted was for the head before.
+    char* const next = qp_text("%s%s%s%s%s%s%ssame\t10\t%s\tbuster-cc\t%016x\t%s\t%s\t%s\t%s\n", qt_observed(), qt_pr(10, 2), qt_ci(10, 2, 40, "success"), qt_verdict(10, 2, 30, "CLEAR", "dot"), qt_merged(10, 2, "clean"), qt_needs(10, 2, "buster-cc", "buster-cc default"), qt_compared(1, cc, heads, BUSTER_QT_WHOLE, "sqlite3 over 1.0130,shell within 1.0"), qt_commit(10, 2), 1, hash, other, hash, other);
+    qt_case("of the next head, whose programs are the same", next, record, "refused 10 9700x");
+    const QtDirective renewed[] = { accepted[0], { 3, "exception", "10", qp_text("%s,%016x,sqlite3,over,1.0130", qt_commit(10, 2), 1), 0 } };
+    qt_case("which the owner has accepted as well", next, qt_record(renewed, 2), "admit 10 ordinary");
     qt_case("an unfinished comparison", qt_join(small, qt_compared(1, cc, heads, "unfinished\t8\t4\t0/1", "sqlite3 over 1.0130,shell within 1.0")), record, "refused 10 9700x");
     qt_case("no comparison", small, record, "refused 10 9700x");
     const QtDirective wrong_one[] = { { 4, "exception", "11", accepted[0].argument, 0 } };
@@ -569,7 +594,7 @@ static void qt_comparisons(void)
     // The linker's noisy rows have 2% each, and together 1%. A row has the limit that the planner knows for it, and no other.
     char* full = qp_text("%s", "");
     char* links = qp_text("%s", "");
-    char* rest = qp_text("%s", qp_profiles[BUSTER_QP_COUNT(qp_profiles) - 1u].rows);
+    char* rest = qp_text("%s", qp_named("buster-ld", "full")->rows);
     while (rest != NULL)
     {
         const char* const row = strsep(&rest, ",");
@@ -590,6 +615,15 @@ static void qt_comparisons(void)
     char* const mean = strstr(full, ",together");
     qt_case("no mean of the noisy rows", qt_join(linker, qt_compared(1, "buster-ld", heads, ld, qp_text("%.*s", (int)(mean - full), full))), none, "refused 10 9700x");
     qt_case("their mean over 1%", qt_join(linker, qt_compared(1, "buster-ld", heads, ld, qp_text("%.*s,together within 1.0101", (int)(mean - full), full))), none, "refused 10 9700x");
+    // Twenty links and a mean, without the twelve relinks that it has to be of: no row has 2% by it, and it is no evidence.
+    qt_case("a mean without all of its rows", qt_join(no_relinks, qt_compared(1, "buster-ld", heads, ld, qp_text("%s,together within 1.0", links))), none, "refused 10 9700x");
+    qt_case("which gives no noisy row its 2%", qt_join(no_relinks, qt_compared(1, "buster-ld", heads, ld, qp_text("%s,together within 1.0", loose))), none, "refused 10 9700x");
+    qt_case("nor does one beside a comparison of the links", qp_text("%s%s%s", no_relinks, qt_compared(1, "buster-ld", heads, ld, links), qt_compared(2, "buster-ld", heads, ld, qp_text("%s,together within 1.0", loose))), none, "refused 10 9700x");
+    char* const fewer = qp_text("%s", full);
+    char* const relink = strstr(fewer, ",letter-synth_o within 1.0200");
+    memmove(relink, relink + strlen(",letter-synth_o within 1.0200"), strlen(relink + strlen(",letter-synth_o within 1.0200")) + 1u);
+    qt_case("all rows but one that the mean is of", qt_join(linker, qt_compared(1, "buster-ld", heads, ld, fewer)), none, "refused 10 9700x");
+    qt_case("a row that the linker doesn't have", qt_join(linker, qt_compared(1, "buster-ld", heads, ld, qp_text("%s,sqlite3 within 1.0", full))), none, "refused 10 9700x");
     qt_case("a sweep's placements", qt_join(linker, qt_compared(1, "buster-ld", heads, BUSTER_QT_WHOLE, full)), none, "refused 10 9700x");
     for (uint32_t i = 0; i < 2u; i += 1)
     {
@@ -642,13 +676,19 @@ static void qt_stacks(void)
     const QtDirective no_more[] = { { 9, "after", "10", "11", 0 }, { 8, "withdraw", "-", "1", 0 } };
     qt_case("until the owner withdraws it", qp_text("%s%s", start, two), qt_record(no_more, 2), "admit 11 ordinary; admit 10 ordinary");
     // A change of the restructuring's map: its evidence is for one main and one tree, so its candidate starts from exactly that main.
-    char* const moved = qp_text("pr\t10\t%s\t%s\tmain\topen\tmap\ta\t0\n%s%s%schanged\t10\t%s\t-\tsame-code\treceipt\n", qt_commit(10, 1), qt_commit(0, 1), qt_ci(10, 1, 70, "success"), qt_verdict(10, 1, 70, "CLEAR", "dot"), qt_merged(10, 1, "clean"), qt_commit(10, 1));
+    char* const moved = qp_text("pr\t10\t%s\t%s\tmain\topen\tmap\ta\t0\n%s%s%s%s%s", qt_commit(10, 1), qt_commit(0, 1), qt_ci(10, 1, 70, "success"), qt_verdict(10, 1, 70, "CLEAR", "dot"), qt_merged(10, 1, "clean"), qt_needs(10, 1, "builds", "builds full"), qt_builds(1, qt_heads(10, 1), BUSTER_QT_BUILT, "", ""));
     char* const shown = qp_text("%smeasured\t10\t%s\t%s\t%s\t%s\n", moved, qt_commit(10, 1), qt_commit(0, 1), qt_commit(9, 9), qt_commit(9, 9));
+    // The two lines say for which main and tree it was measured, not that its builds are as fast.
+    char* const unsaid = qp_text("pr\t10\t%s\t%s\tmain\topen\tmap\ta\t0\n%s%s%s%smeasured\t10\t%s\t%s\t%s\t%s\n", qt_commit(10, 1), qt_commit(0, 1), qt_ci(10, 1, 70, "success"), qt_verdict(10, 1, 70, "CLEAR", "dot"), qt_merged(10, 1, "clean"), qt_untimed(10, 1), qt_commit(10, 1), qt_commit(0, 1), qt_commit(9, 9), qt_commit(9, 9));
+    qt_case("a measured base without the build times", qt_join(start, unsaid), none, "refused 10 9700x");
+    char* const slow = qp_text("%s", shown);
+    memcpy(strstr(slow, "arena-cpu\twithin\t1.0040") + strlen("arena-cpu\twithin\t"), "1.0140", 6u);
+    qt_case("a measured base and a slower build", qt_join(start, slow), none, "refused 10 9700x");
     qt_case("no measured base", qt_join(start, moved), none, "refused 10 measured-base");
     qt_case("a measured base, alone", qt_join(start, shown), none, "admit 10 ordinary");
     qt_case("another base", qp_text("%s%smeasured\t10\t%s\t%s\t%s\t%s\n", start, moved, qt_commit(10, 1), qt_commit(0, 2), qt_commit(9, 9), qt_commit(9, 9)), none, "refused 10 measured-base");
     qt_case("another tree", qp_text("%s%smeasured\t10\t%s\t%s\t%s\t%s\n", start, moved, qt_commit(10, 1), qt_commit(0, 1), qt_commit(9, 9), qt_commit(9, 8)), none, "refused 10 measured-base");
-    qt_case("others behind it", qp_text("%s%s%s", start, shown, qt_ready(11, 1, 30)), none, "admit 10 ordinary; admit 11 ordinary");
+    qt_case("others behind it", qp_text("%s%s%s", start, shown, qt_ready(11, 1, 3)), none, "admit 10 ordinary; admit 11 ordinary");
     qt_case("one before it", qp_text("%s%s%s", start, shown, qt_ready(11, 1, 90)), none, "admit 11 ordinary; wait 10 measured-base");
     qt_case("a queue before it", qp_text("%s%s%s", start, shown, queue), none, "keep 12 healthy; wait 10 measured-base");
     const QtDirective drain[] = { { 9, "drain", "10", "-", 0 } };
@@ -843,11 +883,13 @@ static void qt_records(void)
         { "a hold of nobody", "1", 5, BUSTER_QP_OWNER, "operator:s", "hold\t-\tall\t-\tr" },
         { "a hold of a part of a head", "1", 5, BUSTER_QP_OWNER, "operator:s", "hold\t10\tabc\t-\tr" },
         { "a hold of every head that expires", "1", 5, BUSTER_QP_OWNER, "operator:s", "hold\t10\tall\t2026-12-30T00:00:00Z\tr" },
-        { "an exception for every comparison", "1", 5, BUSTER_QP_OWNER, "operator:s", "exception\t10\tall,shell,over,1.02\t-\tr" },
-        { "an exception for a whole comparison", "1", 5, BUSTER_QP_OWNER, "operator:s", "exception\t10\t0123456789abcdef\t-\tr" },
-        { "an exception for a row without its result", "1", 5, BUSTER_QP_OWNER, "operator:s", "exception\t10\t0123456789abcdef,shell\t-\tr" },
-        { "an exception for a fault", "1", 5, BUSTER_QP_OWNER, "operator:s", "exception\t10\t0123456789abcdef,shell,fault,1.02\t-\tr" },
-        { "an exception that expires", "1", 5, BUSTER_QP_OWNER, "operator:s", "exception\t10\t0123456789abcdef,shell,over,1.02\t2026-12-30T00:00:00Z\tr" },
+        { "an exception for every comparison", "1", 5, BUSTER_QP_OWNER, "operator:s", "exception\t10\t0123456789012345678901234567890123456789,all,shell,over,1.02\t-\tr" },
+        { "an exception for a whole comparison", "1", 5, BUSTER_QP_OWNER, "operator:s", "exception\t10\t0123456789012345678901234567890123456789,0123456789abcdef\t-\tr" },
+        { "an exception for a row without its result", "1", 5, BUSTER_QP_OWNER, "operator:s", "exception\t10\t0123456789012345678901234567890123456789,0123456789abcdef,shell\t-\tr" },
+        { "an exception for a fault", "1", 5, BUSTER_QP_OWNER, "operator:s", "exception\t10\t0123456789012345678901234567890123456789,0123456789abcdef,shell,fault,1.02\t-\tr" },
+        { "an exception for any head", "1", 5, BUSTER_QP_OWNER, "operator:s", "exception\t10\tall,0123456789abcdef,shell,over,1.02\t-\tr" },
+        { "an exception without its head", "1", 5, BUSTER_QP_OWNER, "operator:s", "exception\t10\t0123456789abcdef,shell,over,1.02\t-\tr" },
+        { "an exception that expires", "1", 5, BUSTER_QP_OWNER, "operator:s", "exception\t10\t0123456789012345678901234567890123456789,0123456789abcdef,shell,over,1.02\t2026-12-30T00:00:00Z\tr" },
         { "after itself", "1", 5, BUSTER_QP_OWNER, "operator:s", "after\t10\t10\t-\tr" },
         { "no reason", "1", 5, BUSTER_QP_OWNER, "operator:s", "hold\t10\tall\t-\t" },
         { "one field too many", "1", 5, BUSTER_QP_OWNER, "operator:s", "hold\t10\tall\t-\tr\tmore" },
@@ -955,6 +997,97 @@ static void qt_drawn(void)
     qt_check(good > 2000u && admitted > 1500u && admitted < good, "the drawn scenarios have both kinds", qp_text("%u may go in, %u do", good, admitted));
 }
 
+// A change of the build or of the files' structure: its programs can stay as they are, and every build be slower.
+static void qt_build_times(void)
+{
+    const char* const none = qt_record(NULL, 0);
+    char* const bare = qp_text("%s%s%s%s%s", qt_observed(), qt_pr(10, 1), qt_ci(10, 1, 40, "success"), qt_verdict(10, 1, 30, "CLEAR", "dot"), qt_merged(10, 1, "clean"));
+    char* const only = qt_join(bare, qt_needs(10, 1, "builds", "builds full"));
+    const char* const heads = qt_heads(10, 1);
+    qt_case("the builds of a change that leaves the programs", qt_join(only, qt_builds(1, heads, BUSTER_QT_BUILT, "", "")), none, "admit 10 ordinary");
+    qt_case("nobody has timed them", only, none, "refused 10 9700x");
+    qt_case("nobody has named them", qp_text("%schanged\t10\t%s\t-\tbuilds\tsame-code\treport\n%s", bare, qt_commit(10, 1), qt_builds(1, heads, BUSTER_QT_BUILT, "", "")), none, "refused 10 9700x");
+    qt_case("named, and nobody says that they change", qp_text("%s%smeasure\t10\t%s\tbuilds\tfull\t-\n%s", bare, qt_untimed(10, 1), qt_commit(10, 1), qt_builds(1, heads, BUSTER_QT_BUILT, "", "")), none, "refused 10 9700x");
+    // Each row by itself, in each way that it can fail. Only the wall time of a clean build may stay open.
+    static const char* const failed[] = { "undecided 1.0120", "slower 1.0300", "over 1.0120", "fault 1.0", "within 1.0101", "undecided 1.0" };
+    uint32_t rows = 0u;
+    char* rest = qp_text("%s", BUSTER_QP_TIMES);
+    while (rest != NULL)
+    {
+        const char* const row = strsep(&rest, ",");
+        for (uint32_t i = 0; i < BUSTER_QP_COUNT(failed); i += 1)
+        {
+            qt_case(qp_text("the build row %s %s", row, failed[i]), qt_join(only, qt_builds(1, heads, BUSTER_QT_BUILT, row, failed[i])), none, "refused 10 9700x");
+        }
+        qt_case(qp_text("the build row %s at its limit", row), qt_join(only, qt_builds(1, heads, BUSTER_QT_BUILT, row, "within 1.0100")), none, "admit 10 ordinary");
+        const bool clean = rows == 0u || rows == 2u;
+        qt_case(qp_text("the build row %s is open", row), qt_join(only, qt_builds(1, heads, BUSTER_QT_BUILT, row, "open 1.0210")), none, clean ? "admit 10 ordinary" : "refused 10 9700x");
+        char* const less = qt_builds(1, heads, BUSTER_QT_BUILT, "", "");
+        char* const one = strstr(less, qp_text("result\t%016x\t%s\t", 1, row));
+        memmove(one, strchr(one, '\n') + 1, strlen(strchr(one, '\n') + 1) + 1u);
+        qt_case(qp_text("the build row %s has no result", row), qt_join(only, less), none, "refused 10 9700x");
+        rows += 1u;
+    }
+    qt_check(rows == 12u, "six builds by wall and CPU time", qp_text("%u", rows));
+    qt_case("an open wall time before the last round", qt_join(only, qt_builds(1, heads, "unfinished\t1\t2\t0/0", "release-wall", "open 1.0210")), none, "refused 10 9700x");
+    qt_case("a corpus that is open", qp_text("%s%s%s", bare, qt_needs(10, 1, "buster-cc", "buster-cc default"), qt_compared(1, "buster-cc", heads, BUSTER_QT_WHOLE, "sqlite3 open 1.0,shell within 1.0")), none, "refused 10 9700x");
+    qt_case("four of the six builds", qt_join(only, qt_compared(1, "builds", heads, BUSTER_QT_BUILT, "release-wall within 1.0,release-cpu within 1.0,develop-wall within 1.0,develop-cpu within 1.0,base-wall within 1.0,base-cpu within 1.0,arena-wall within 1.0,arena-cpu within 1.0")), none, "refused 10 9700x");
+    qt_case("wall times alone", qt_join(only, qt_compared(1, "builds", heads, BUSTER_QT_BUILT, "release-wall within 1.0,develop-wall within 1.0,base-wall within 1.0,arena-wall within 1.0,import-wall within 1.0,lower-wall within 1.0")), none, "refused 10 9700x");
+    qt_case("the build times of the head before", qt_join(only, qt_builds(1, qt_heads(10, 2), BUSTER_QT_BUILT, "", "")), none, "refused 10 9700x");
+    qt_case("equal programs don't carry build times over", qp_text("%s%ssame\t10\t%s\tbuilds\t%016x\t%064x\t%064x\t%064x\t%064x\n", only, qt_builds(1, qt_heads(10, 2), BUSTER_QT_BUILT, "", ""), qt_commit(10, 1), 1, 1, 2, 1, 2), none, "void");
+    // As #6939 was: all 35 rows of the linker are within their limits, and one edit's build isn't.
+    char* linker = qp_text("%s", "");
+    rest = qp_text("%s", qp_named("buster-ld", "full")->rows);
+    while (rest != NULL)
+    {
+        linker = qp_text("%s%s%s within 1.0", linker, linker[0] != 0 ? "," : "", strsep(&rest, ","));
+    }
+    char* const both = qp_text("%s%s%s", bare, qt_needs(10, 1, "buster-ld,builds", "buster-ld full,builds full"), qt_compared(2, "buster-ld", heads, "finished\t4\t2\t0/0", linker));
+    qt_case("the linker's rows and the builds", qt_join(both, qt_builds(1, heads, BUSTER_QT_BUILT, "", "")), none, "admit 10 ordinary");
+    qt_case("the linker's rows without the builds", both, none, "refused 10 9700x");
+    char* const slower = qt_join(both, qt_builds(1, heads, BUSTER_QT_BUILT, "import-wall", "undecided 1.0130"));
+    qt_case("the linker's rows and one slower build", slower, none, "refused 10 9700x");
+    const QtDirective accepted[] = { { 4, "exception", "10", qp_text("%s,%016x,import-wall,undecided,1.0130", qt_commit(10, 1), 1), 0 } };
+    qt_case("which the owner has accepted", slower, qt_record(accepted, 1), "admit 10 ordinary");
+}
+
+// What buster-opt compiles has to stay as fast, too: that is asked of each head that changes it, and of no other.
+static void qt_runtime(void)
+{
+    const char* const none = qt_record(NULL, 0);
+    char* const bare = qp_text("%s%s%s%s%s", qt_observed(), qt_pr(10, 1), qt_ci(10, 1, 40, "success"), qt_verdict(10, 1, 30, "CLEAR", "dot"), qt_merged(10, 1, "clean"));
+    const char* const heads = qt_heads(10, 1);
+    char* const sweep = qt_join(bare, qt_compared(1, "buster-opt", heads, BUSTER_QT_WHOLE, "sqlite3 within 1.0,shell within 1.0"));
+    char* const full = qt_join(sweep, qt_needs(10, 1, "buster-opt", "buster-opt default,runtime full"));
+    const char* const shape = "finished\t3\t25\t0/0";
+    const char* const scripts = "lua-arithmetic within 1.0200,lua-calls within 1.0200,lua-closures within 1.0200,lua-strings within 1.0200,lua-tables within 1.0200";
+    char* const good = qp_text("speedtest1 within 1.0100,radbin within 1.0100,%s", scripts);
+    qt_case("what it compiles is as fast", qt_join(full, qt_compared(2, "runtime", heads, shape, good)), none, "admit 10 ordinary");
+    qt_case("nobody has timed what it compiles", full, none, "refused 10 9700x");
+    qt_case("nobody has said whether that changes", qt_join(sweep, qt_needs(10, 1, "buster-opt", "buster-opt default")), none, "refused 10 9700x");
+    qt_case("it's the same", qt_join(sweep, qt_needs(10, 1, "buster-opt", "buster-opt default,runtime same-objects")), none, "admit 10 ordinary");
+    qt_case("without what shows it", qp_text("%schanged\t10\t%s\tbuster-opt\t-\tpaths\tx\nmeasure\t10\t%s\tbuster-opt\tfull\t-\nmeasure\t10\t%s\truntime\tsame-objects\t-\n%s", bare, qt_commit(10, 1), qt_commit(10, 1), qt_commit(10, 1), qt_compared(1, "buster-opt", heads, BUSTER_QT_WHOLE, BUSTER_QT_EIGHT("within 1.0"))), none, "refused 10 9700x");
+    qt_case("it's the same, and a comparison says slower", qp_text("%s%s%s", sweep, qt_needs(10, 1, "buster-opt", "buster-opt default,runtime same-objects"), qt_compared(2, "runtime", heads, shape, qp_text("speedtest1 over 1.0130,radbin within 1.0,%s", scripts))), none, "refused 10 9700x");
+    qt_case("the compiler alone has no such programs", qp_text("%s%s%s", bare, qt_needs(10, 1, "buster-cc", "buster-cc default,runtime same-objects"), qt_compared(1, "buster-cc", heads, BUSTER_QT_WHOLE, "sqlite3 within 1.0,shell within 1.0")), none, "refused 10 9700x");
+    static const char* const worse[] = { "speedtest1 within 1.0101,radbin within 1.0", "speedtest1 within 1.0,radbin within 1.0101", "speedtest1 within 1.0", "radbin undecided 1.0,speedtest1 within 1.0" };
+    for (uint32_t i = 0; i < BUSTER_QP_COUNT(worse); i += 1)
+    {
+        qt_case(qp_text("programs of its own: %s", worse[i]), qt_join(full, qt_compared(2, "runtime", heads, shape, qp_text("%s,%s", worse[i], scripts))), none, "refused 10 9700x");
+    }
+    char* const script = qp_text("%s", good);
+    memcpy(strstr(script, "lua-calls within ") + strlen("lua-calls within "), "1.0201", 6u);
+    qt_case("a script over its 2%", qt_join(full, qt_compared(2, "runtime", heads, shape, script)), none, "refused 10 9700x");
+    qt_case("two placements", qt_join(full, qt_compared(2, "runtime", heads, "finished\t2\t25\t0/0", good)), none, "refused 10 9700x");
+    qt_case("ten pairs", qt_join(full, qt_compared(2, "runtime", heads, "finished\t3\t10\t0/0", good)), none, "refused 10 9700x");
+    // The same optimizer compiles the same programs, so their times hold for the next head.
+    char* const old = qt_join(full, qt_compared(2, "runtime", qt_heads(10, 2), shape, good));
+    qt_case("timed at the head before", old, none, "refused 10 9700x");
+    for (uint32_t i = 0; i < 2u; i += 1)
+    {
+        qt_case(qp_text("and it's the same %s", i == 0u ? "optimizer" : "compiler"), qp_text("%ssame\t10\t%s\t%s\t%016x\t%064x\t%064x\t%064x\t%064x\n", old, qt_commit(10, 1), i == 0u ? "buster-opt" : "buster-cc", 2, 1, 2, 1, 2), none, i == 0u ? "admit 10 ordinary" : "refused 10 9700x");
+    }
+}
+
 // The program itself: its files, and what it says to a wrong command.
 static void qt_command(void)
 {
@@ -1059,6 +1192,33 @@ static void qt_repository(const char* example)
     qt_check(labels == 8u, "there are eight corpora", qp_text("%u", labels));
     qt_check(strstr(sweep, "#define BUSTER_WFS_PADS 8u\n") != NULL && strstr(sweep, "#define BUSTER_WFS_ARMS 4u\n") != NULL && strstr(sweep, "#define BUSTER_WFS_COPIES 2\n") != NULL, "a sweep's eight placements and four copies of a build", "BUSTER_WFS_PADS, BUSTER_WFS_ARMS, BUSTER_WFS_COPIES");
     qt_check(strstr(linker, "#define BUSTER_LINKER_PLACES 4u\n") != NULL && strstr(linker, "#define BUSTER_LINKER_ARMS 4u ") != NULL, "the linker's four placements and two of a build", "BUSTER_LINKER_PLACES, BUSTER_LINKER_ARMS");
+    // The builds: each scenario of `--build-times` by both times, the ones without an edit as those that may stay open, and its limit.
+    const char* const times = qt_file("src/buster/tools/dev/bench_times.c");
+    uint32_t scenarios = 0u;
+    for (const char* at = strstr(times, "static const TimesScenario times_scenarios[] = {\n"); at != NULL && strncmp(strchr(at, '\n') + 1, "};", 2u) != 0; at = strchr(at, '\n') + 1)
+    {
+        const char* const line = strchr(at, '\n') + 1;
+        const char* const name = line + strlen("    { \"");
+        if (strncmp(line, "    { \"", 7u) == 0)
+        {
+            const int length = (int)strcspn(name, "\"");
+            const bool clean = strstr(line, "{ NULL }, NULL, NULL }") != NULL && strstr(line, "{ NULL }, NULL, NULL }") < strchr(line, '\n');
+            scenarios += 1u;
+            qt_check(qp_listed(BUSTER_QP_TIMES, qp_text("%.*s-wall", length, name)) && qp_listed(BUSTER_QP_TIMES, qp_text("%.*s-cpu", length, name)), "each build is in the profile by both times", qp_text("%.40s", name));
+            qt_check(qp_listed(BUSTER_QP_CLEAN, qp_text("%.*s-wall", length, name)) == clean, "only a clean build's wall time may stay open", qp_text("%.40s", name));
+        }
+    }
+    qt_check(scenarios == 6u, "there are six builds", qp_text("%u", scenarios));
+    qt_check(strstr(times, "#define BUSTER_TIMES_LIMIT 1.01\n") != NULL && BUSTER_QP_LIMIT == 1010000u, "the limit of a build is this one's", "BUSTER_TIMES_LIMIT");
+    // Lua's scripts are those of the optimizer's own benchmark.
+    const char* const scripts = strstr(qt_file("src/buster/tools/dev/opt_bench.c"), "static const char* const scripts[5] = {");
+    char* lua = qp_text("%s", BUSTER_QP_SCRIPTS);
+    while (lua != NULL)
+    {
+        const char* const row = strsep(&lua, ",");
+        const char* const at = scripts != NULL ? strstr(scripts, qp_text("\"%s\"", row + strlen("lua-"))) : NULL;
+        qt_check(at != NULL && at < strchr(scripts, '\n'), "a script of the optimizer's benchmark", row);
+    }
     char* rest = qp_text("%s", BUSTER_QP_LINKS "," BUSTER_QP_RELINKS);
     while (rest != NULL)
     {
@@ -1088,6 +1248,8 @@ static int qp_self_test(const char* example)
     qt_missing();
     qt_evidence();
     qt_comparisons();
+    qt_build_times();
+    qt_runtime();
     qt_stacks();
     qt_holds();
     qt_exits();

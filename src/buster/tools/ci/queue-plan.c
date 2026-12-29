@@ -41,7 +41,7 @@
 #define BUSTER_QP_FRESH 900 // seconds after which an observation is too old to act on
 #define BUSTER_QP_AGING 14400 // seconds of being ready that lift a pull request by one class, up to QP_FIRST
 #define BUSTER_QP_LIMIT 1010000u // the gate of a 9700X comparison, in millionths
-#define BUSTER_QP_LIMIT_NOISY 1020000u // that of a row in qp_noisy where their mean is in the same comparison, and of nothing else
+#define BUSTER_QP_LIMIT_NOISY 1020000u // that of a row in qp_noisy where their mean is in the same comparison, of a Lua script, and of nothing else
 #define BUSTER_QP_APP "15368" // GitHub Actions, which the ruleset names for both checks
 
 typedef enum QpStatus QpStatus;
@@ -94,6 +94,7 @@ struct QpShape
 #define BUSTER_QP_CONTEXTS "Integration qualification|Measurement storage policy"
 #define BUSTER_QP_CONCLUSIONS "success|failure|cancelled|skipped|timed_out|neutral|action_required|stale|startup_failure|pending"
 #define BUSTER_QP_PROGRAMS "buster-cc|buster-opt|buster-cxx|buster-ld"
+#define BUSTER_QP_TIMED BUSTER_QP_PROGRAMS "|builds|runtime"
 #define BUSTER_QP_SOURCES "run|issue|record|review|stack|author"
 #define BUSTER_QP_REASONS "MANUAL|MERGE|ALREADY_MERGED|CI_FAILURE|CI_TIMEOUT|MERGE_CONFLICT|QUEUE_CLEARED|ROLL_BACK|BRANCH_PROTECTIONS|GIT_TREE_INVALID|INVALID_MERGE_COMMIT|UNKNOWN_REMOVAL_REASON"
 
@@ -103,10 +104,10 @@ static const QpShape qp_facts[QP_FACTS] = {
     [QP_CHECK] = { "check", { "number", "@sha", BUSTER_QP_CONTEXTS, "text", "number", BUSTER_QP_CONCLUSIONS, "time", "@run", "number", "@sha", "@sha" } }, // workflow, app, conclusion, end, run, check, and both parents of the merge that it tested
     [QP_REVIEW] = { "review", { "number", "@sha", "CLEAR|BLOCKED|INCOMPLETE", "time", "text", "text" } }, // reviewer, comment
     [QP_RESOLVED] = { "resolved", { "number", "text", "text", "time", "text" } }, // the BLOCKED comment, who has seen it resolved, when, where
-    [QP_CHANGED] = { "changed", { "number", "@sha", "text", "paths|same-code", "text" } }, // the timed programs whose code this head changes, with commas, or `-`; how that is known, and what shows it
-    [QP_MEASURE] = { "measure", { "number", "@sha", BUSTER_QP_PROGRAMS, "text", "text" } }, // the profile, and why a narrow one is enough, or `-`
-    [QP_COMPARISON] = { "comparison", { "id", BUSTER_QP_PROGRAMS, "@sha", "@sha", "finished|unfinished|void", "number", "number", "share", "text", "time", "text" } }, // head, base, state, placements, copies, retests, rows, end, where it's published
-    [QP_RESULT] = { "result", { "id", "text", "within|over|undecided|fault", "ratio" } }, // a row of a comparison
+    [QP_CHANGED] = { "changed", { "number", "@sha", "text", "builds|-", "paths|same-code", "text" } }, // the timed programs whose code this head changes, with commas, or `-`; whether it changes the build or the files' structure; how that is known, and what shows it
+    [QP_MEASURE] = { "measure", { "number", "@sha", BUSTER_QP_TIMED, "text", "text" } }, // the profile, and why a narrow one is enough, or `-`
+    [QP_COMPARISON] = { "comparison", { "id", BUSTER_QP_TIMED, "@sha", "@sha", "finished|unfinished|void", "number", "number", "share", "text", "time", "text" } }, // head, base, state, placements, copies, retests, rows, end, where it's published
+    [QP_RESULT] = { "result", { "id", "text", "within|over|slower|undecided|open|fault", "ratio" } }, // a row of a comparison. For a build the ratio is the upper end of the interval
     [QP_SAME] = { "same", { "number", "@sha", BUSTER_QP_PROGRAMS, "id", "hash", "hash", "hash", "hash" } }, // the comparison; base and head now, and those that it timed
     [QP_MERGE] = { "merge", { "number", "@sha", "@sha", "clean|conflict" } }, // with this main
     [QP_PAIR] = { "pair", { "number", "@sha", "number", "@sha", "clean|conflict" } },
@@ -273,6 +274,13 @@ static const char* const qp_noisy[] = {
 #define BUSTER_QP_RELINKS "text-synth_o,text-buster_self,text-synthcpp_g,fde-synth_o,fde-buster_self,letter-synth_o,letter-buster_self,letter-synthcpp_g,shared-synth_o," \
                           "shared-buster_self,shared-synthcpp_g,constant-buster_self,grown-synth_o,grown-buster_self,grown-synthcpp_g"
 
+// The six builds of `wf_bench --build-times`, each by its wall time and its CPU time. The wall time of a clean build may stay open: its CPU time then decides.
+#define BUSTER_QP_CLEAN "release-wall,develop-wall"
+#define BUSTER_QP_TIMES "release-wall,release-cpu,develop-wall,develop-cpu,base-wall,base-cpu,arena-wall,arena-cpu,import-wall,import-cpu,lower-wall,lower-cpu"
+
+// How fast the programs are that buster-opt compiles (#5520): Lua's scripts have 2% each, since placement alone moves some by more than 1%.
+#define BUSTER_QP_SCRIPTS "lua-arithmetic,lua-calls,lua-closures,lua-strings,lua-tables"
+
 typedef struct QpProfile QpProfile;
 struct QpProfile
 {
@@ -293,6 +301,9 @@ static const QpProfile qp_profiles[] = {
     { "buster-cxx", "full", "headers", 8, 4 },
     { "buster-ld", "links", BUSTER_QP_LINKS, 4, 2 }, // one that can't touch the relinks
     { "buster-ld", "full", BUSTER_QP_LINKS "," BUSTER_QP_RELINKS ",together", 4, 2 },
+    { "builds", "full", BUSTER_QP_TIMES, 1, 2 }, // a round builds each of the two trees twice
+    { "runtime", "full", "speedtest1,radbin," BUSTER_QP_SCRIPTS, 3, 25 }, // 25 pairs at each placement
+    { "runtime", "same-objects", NULL, 0, 0 }, // these programs are the same, so there is nothing to time
 };
 
 static void qp_die(const char* what) __attribute__((noreturn));
@@ -603,7 +614,7 @@ static const QpLine* qp_first(const QpPlan* plan, QpFact kind, const char* numbe
 
 // --- The owner's record ---
 
-// The argument of each action: `-`, a number, a head or `all`, or for an exception COMPARISON,ROW,VERDICT,RATIO.
+// The argument of each action: `-`, a number, a head or `all`, or for an exception HEAD,COMPARISON,ROW,VERDICT,RATIO.
 static bool qp_argument(QpAction action, const char* argument)
 {
     bool right = false;
@@ -618,10 +629,11 @@ static bool qp_argument(QpAction action, const char* argument)
     else if (action == QP_EXCEPTION)
     {
         char* rest = qp_text("%s", argument);
-        const char* const id = strsep(&rest, ",");
+        const char* const head = strsep(&rest, ",");
+        const char* const id = rest != NULL ? strsep(&rest, ",") : "";
         const char* const row = rest != NULL ? strsep(&rest, ",") : "";
         const char* const verdict = rest != NULL ? strsep(&rest, ",") : "";
-        right = qp_field(id, "id") && row[0] != 0 && qp_word(verdict, "over|undecided") && rest != NULL && qp_ratio(rest) != 0u;
+        right = qp_hex(head, 40u) && qp_field(id, "id") && row[0] != 0 && qp_word(verdict, "over|slower|undecided") && rest != NULL && qp_ratio(rest) != 0u;
     }
     else
     {
@@ -917,20 +929,45 @@ static bool qp_is_noisy(const char* program, const char* row)
     return noisy;
 }
 
-// Whether a comparison is about the head as it is: it timed this head against this merge base, or the very same two programs.
+// Whether a comparison has the mean of the linker's noisy rows, and each of them. Only then have they 2% each, since together they have 1%.
+static bool qp_together(const QpLine* comparison)
+{
+    bool together = qp_listed(comparison->fields[9], "together");
+    for (uint32_t i = 0; i < BUSTER_QP_COUNT(qp_noisy); i += 1)
+    {
+        together = together && qp_listed(comparison->fields[9], qp_noisy[i]);
+    }
+    return together;
+}
+
+// The largest profile of a program has all the rows that there are.
+static const QpProfile* qp_named(const char* program, const char* name)
+{
+    const QpProfile* profile = NULL;
+    for (uint32_t i = 0; i < BUSTER_QP_COUNT(qp_profiles); i += 1)
+    {
+        profile = qp_is(qp_profiles[i].program, program) && qp_is(qp_profiles[i].name, name) ? &qp_profiles[i] : profile;
+    }
+    return profile;
+}
+
+// Whether a comparison is about the head as it is: it timed this head against this merge base, or the very same two programs. The same buster-opt
+// also compiles the same programs.
 static bool qp_timed_this(const QpPlan* plan, const QpPull* pull, const QpLine* comparison)
 {
+    const char* const program = qp_is(comparison->fields[2], "runtime") ? "buster-opt" : comparison->fields[2];
     bool counts = qp_is(comparison->fields[3], pull->head) && qp_is(comparison->fields[4], pull->base);
     uint32_t at = 0u;
     for (const QpLine* same = qp_next(plan, &at, QP_SAME, pull->number, pull->head); !counts && same != NULL; same = qp_next(plan, &at, QP_SAME, pull->number, pull->head))
     {
-        counts = qp_is(same->fields[3], comparison->fields[2]) && qp_is(same->fields[4], comparison->fields[1]) && qp_is(same->fields[5], same->fields[7]) && qp_is(same->fields[6], same->fields[8]);
+        counts = qp_is(same->fields[3], program) && qp_is(same->fields[4], comparison->fields[1]) && qp_is(same->fields[5], same->fields[7]) && qp_is(same->fields[6], same->fields[8]);
     }
     return counts;
 }
 
 // What a comparison lacks to be the profile's, or NULL. It is one run with one manifest: finished, at all placements, with all copies, each cell that
-// was over timed again, and one result for each of its rows and for nothing else. So rows of two unfinished ones never make a whole one.
+// was over timed again, and one result for each of its rows and for nothing else, all of them rows that its program has. So rows of two unfinished
+// ones never make a whole one.
 static char* qp_lacks(const QpPlan* plan, const QpLine* comparison, const QpProfile* profile)
 {
     char* const* const f = comparison->fields;
@@ -965,6 +1002,7 @@ static char* qp_lacks(const QpPlan* plan, const QpLine* comparison, const QpProf
             results += 1u;
         }
         lacks = lacks == NULL && results != 1u ? qp_text("has %u results for its row %s", results, row) : lacks;
+        lacks = lacks == NULL && !qp_listed(qp_named(profile->program, "full")->rows, row) ? qp_text("has the row %s, which %s doesn't have", row, profile->program) : lacks;
         rows += 1u;
     }
     at = 0u;
@@ -973,6 +1011,7 @@ static char* qp_lacks(const QpPlan* plan, const QpLine* comparison, const QpProf
         rows -= 1u;
     }
     lacks = lacks == NULL && rows != 0u ? qp_text("has results for other rows than its own") : lacks;
+    lacks = lacks == NULL && qp_listed(f[9], "together") && !qp_together(comparison) ? qp_text("has a mean of the noisy rows without all of them") : lacks;
     rest = qp_text("%s", profile->rows);
     while (rest != NULL)
     {
@@ -982,11 +1021,20 @@ static char* qp_lacks(const QpPlan* plan, const QpLine* comparison, const QpProf
     return lacks;
 }
 
-// The owner's exception is for one result as it is: of this comparison, in this row, with this verdict and ratio. A later comparison needs its own.
+// The limit of a row: 1%, but for those that scatter more by their nature.
+static uint32_t qp_limit(const QpLine* comparison, const char* row)
+{
+    const char* const program = comparison->fields[2];
+    const bool loose = (qp_is_noisy(program, row) && qp_together(comparison)) || (qp_is(program, "runtime") && qp_listed(BUSTER_QP_SCRIPTS, row));
+    return loose ? BUSTER_QP_LIMIT_NOISY : BUSTER_QP_LIMIT;
+}
+
+// The owner's exception is for one result as it is, and for one head: of this comparison, in this row, with this verdict and ratio. A later comparison
+// needs its own, and so does a later head, also one whose programs are the same.
 static const QpDirective* qp_excepted(const QpPlan* plan, const QpPull* pull, const QpLine* result)
 {
     const QpDirective* found = NULL;
-    const char* const argument = qp_text("%s,%s,%s,%s", result->fields[1], result->fields[2], result->fields[3], result->fields[4]);
+    const char* const argument = qp_text("%s,%s,%s,%s,%s", pull->head, result->fields[1], result->fields[2], result->fields[3], result->fields[4]);
     for (uint32_t i = 0; found == NULL && i < plan->directive_count; i += 1)
     {
         const QpDirective* const directive = &plan->directives[i];
@@ -1000,11 +1048,7 @@ static const QpDirective* qp_excepted(const QpPlan* plan, const QpPull* pull, co
 static void qp_profile(const QpPlan* plan, QpPull* pull, const QpLine* measure)
 {
     const char* const program = measure->fields[3];
-    const QpProfile* profile = NULL;
-    for (uint32_t i = 0; i < BUSTER_QP_COUNT(qp_profiles); i += 1)
-    {
-        profile = qp_is(qp_profiles[i].program, program) && qp_is(qp_profiles[i].name, measure->fields[4]) ? &qp_profiles[i] : profile;
-    }
+    const QpProfile* const profile = qp_named(program, measure->fields[4]);
     const QpLine* whole = NULL;
     char* lacks = NULL;
     char* over = NULL;
@@ -1019,20 +1063,22 @@ static void qp_profile(const QpPlan* plan, QpPull* pull, const QpLine* measure)
         for (const QpLine* result = qp_next(plan, &next, QP_RESULT, line->fields[1], NULL); about && result != NULL; result = qp_next(plan, &next, QP_RESULT, line->fields[1], NULL))
         {
             char* const* const f = result->fields;
-            const uint32_t limit = qp_is_noisy(program, f[2]) && qp_listed(line->fields[9], "together") ? BUSTER_QP_LIMIT_NOISY : BUSTER_QP_LIMIT;
-            const bool within = qp_is(f[3], "within") && qp_ratio(f[4]) <= limit;
-            const bool open = qp_is(f[3], "undecided") && !qp_is(line->fields[5], "finished");
-            const QpDirective* const exception = within || open ? NULL : qp_excepted(plan, pull, result);
+            const uint32_t limit = qp_limit(line, f[2]);
+            const bool finished = qp_is(line->fields[5], "finished");
+            const bool open = qp_is(f[3], "open") && qp_is(program, "builds") && qp_listed(BUSTER_QP_CLEAN, f[2]);
+            const bool within = open || (qp_is(f[3], "within") && qp_ratio(f[4]) <= limit);
+            const bool running = !finished && qp_word(f[3], "undecided|open");
+            const QpDirective* const exception = within || running ? NULL : qp_excepted(plan, pull, result);
             if (exception != NULL)
             {
                 accepted = qp_text("%s(%s %s with %s, accepted by the owner in directive %lu)", accepted, f[2], f[3], f[4], exception->id);
             }
-            else if (!within && !open)
+            else if (!within && !running)
             {
                 over = qp_text("%s %s is %s with %s in %s, and the limit is %u%%", program, f[2], f[3], f[4], f[1], (limit - 1000000u) / 10000u);
             }
         }
-        if (about)
+        if (about && profile->rows != NULL)
         {
             char* const missing = qp_lacks(plan, line, profile);
             whole = missing == NULL ? line : whole;
@@ -1051,9 +1097,13 @@ static void qp_profile(const QpPlan* plan, QpPull* pull, const QpLine* measure)
     {
         qp_because(pull, QP_REFUSED, "9700x", over);
     }
+    else if (profile->rows == NULL)
+    {
+        qp_shown(pull, 0, qp_text("%s=none(%s: %s)", program, profile->name, measure->fields[5]));
+    }
     else if (whole == NULL)
     {
-        qp_because(pull, QP_REFUSED, "9700x", qp_text("%s %s: no whole comparison of this head and base, or of the same programs (%s)", program, profile->name, lacks != NULL ? lacks : qp_text("%u of others", others)));
+        qp_because(pull, QP_REFUSED, "9700x", qp_text("%s %s: no whole comparison of this head and base%s (%s)", program, profile->name, qp_is(program, "builds") ? "" : ", or of the same programs", lacks != NULL ? lacks : qp_text("%u of others", others)));
     }
     else
     {
@@ -1061,7 +1111,10 @@ static void qp_profile(const QpPlan* plan, QpPull* pull, const QpLine* measure)
     }
 }
 
-// The comparisons on the 9700X: one for each program whose code this head changes. That it changes none has to be said, too.
+// The comparisons on the 9700X: one for each program whose code this head changes, and one of the build times if it changes the build or the files'
+// structure. The second doesn't follow from the first: a change of the structure can leave all programs as they are and make every build slower. One that
+// changes buster-opt can also change how fast the programs are that it compiles, so that is always asked.
+// That it changes none of them has to be said, too, and a change of restructure.map is one of the structure whatever is said.
 static void qp_measurements(const QpPlan* plan, QpPull* pull)
 {
     uint32_t at = 0u;
@@ -1069,22 +1122,24 @@ static void qp_measurements(const QpPlan* plan, QpPull* pull)
     const bool twice = qp_next(plan, &at, QP_CHANGED, pull->number, pull->head) != NULL;
     if (changed == NULL || twice)
     {
-        qp_because(pull, QP_REFUSED, "9700x", changed == NULL ? qp_text("nobody has said which timed programs this head changes") : qp_text("it's said in two ways which timed programs this head changes"));
+        qp_because(pull, QP_REFUSED, "9700x", changed == NULL ? qp_text("nobody has said which timed programs this head changes, and whether the build") : qp_text("it's said in two ways what this head changes"));
     }
     else
     {
-        const char* const programs = changed->fields[3];
-        const bool none = qp_is(programs, "-");
-        char* rest = none ? NULL : qp_text("%s", programs);
+        const bool programs = !qp_is(changed->fields[3], "-");
+        const bool builds = qp_is(changed->fields[4], "builds");
+        const char* const compiled = programs && qp_listed(changed->fields[3], "buster-opt") ? ",runtime" : "";
+        char* const all = qp_text("%s%s%s%s", programs ? changed->fields[3] : "", compiled, programs && builds ? "," : "", builds ? "builds" : "");
+        char* rest = programs || builds ? qp_text("%s", all) : NULL;
         while (rest != NULL)
         {
-            const char* const program = strsep(&rest, ",");
+            const char* const timed = strsep(&rest, ",");
             const QpLine* measure = NULL;
             uint32_t profiles = 0u;
             at = 0u;
             for (const QpLine* line = qp_next(plan, &at, QP_MEASURE, pull->number, pull->head); line != NULL; line = qp_next(plan, &at, QP_MEASURE, pull->number, pull->head))
             {
-                const bool this_one = qp_is(line->fields[3], program);
+                const bool this_one = qp_is(line->fields[3], timed);
                 measure = this_one ? line : measure;
                 profiles += this_one ? 1u : 0u;
             }
@@ -1094,20 +1149,28 @@ static void qp_measurements(const QpPlan* plan, QpPull* pull)
             }
             else
             {
-                qp_because(pull, QP_REFUSED, "9700x", qp_text("%s changes, and %u profiles are named for its comparison", program, profiles));
+                qp_because(pull, QP_REFUSED, "9700x", qp_text("%s: this head changes them, and %u profiles are named for the comparison", timed, profiles));
             }
         }
         at = 0u;
         for (const QpLine* line = qp_next(plan, &at, QP_MEASURE, pull->number, pull->head); line != NULL; line = qp_next(plan, &at, QP_MEASURE, pull->number, pull->head))
         {
-            if (none || !qp_listed(programs, line->fields[3]))
+            if (!qp_listed(all, line->fields[3]))
             {
-                qp_because(pull, QP_REFUSED, "9700x", qp_text("%s has a profile and isn't said to change", line->fields[3]));
+                qp_because(pull, QP_REFUSED, "9700x", qp_text("%s: a profile is named, and nobody says that this head changes them", line->fields[3]));
             }
         }
-        if (none)
+        if (pull->map && !builds)
         {
-            qp_shown(pull, 0, qp_text("9700x=none(%s: %s)", changed->fields[4], changed->fields[5]));
+            qp_because(pull, QP_REFUSED, "9700x", qp_text("builds: it changes restructure.map, so its build times have to be compared"));
+        }
+        if (!programs)
+        {
+            qp_shown(pull, 0, qp_text("programs=none(%s: %s)", changed->fields[5], changed->fields[6]));
+        }
+        if (!builds)
+        {
+            qp_shown(pull, 0, qp_text("builds=none"));
         }
     }
 }
