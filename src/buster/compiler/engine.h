@@ -1726,7 +1726,7 @@ enum WfSymKind
     WF_SYM_ENUM_CONST = 8,
     WF_SYM_TLS = 9,
     WF_SYM_VLA = 10, // an array of variable length (#5560): bits [32:63]=the frame slot that holds its address
-    WF_SYM_LOCAL_ALIGNED = 11, // over-aligned local in a 16-aligned frame (#6098): [32:59]=top>>4, [60:63]=log2(align)
+    WF_SYM_LOCAL_ALIGNED = 11, // over-aligned local or parameter in a 16-aligned frame (#6098, #6624): [32:59]=top>>4, [60:63]=log2(align)
 };
 
 typedef uint64_t WfBind;
@@ -4356,6 +4356,10 @@ struct WfEngine
     // Objects that were declared before their type was complete, arrays without a size, and what asks for an alignment above 16.
     WfLateObject late_objects[BUSTER_WF_MAX_LATE_OBJECTS];
     uint32_t late_object_count;
+    // Per-parameter explicit `aligned(...)` codes recorded on function definitions (#6624). Empty for ordinary units.
+    struct WfParamAlign* param_aligns;
+    uint32_t param_align_count;
+    uint32_t param_align_cap;
 #if BUSTER_WF_OPT
     // Opt-only context pointer (strictly absent from -O0 WfEngine -> +0 B in -O0 structs, #5522 Opt-1.3).
     WfOptCtx* opt;
