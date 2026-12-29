@@ -267,6 +267,47 @@ static bool wf_test_name_masks(void)
     return ok;
 }
 
+// The baked tables find every predefined name by its hash, and those of the words give each the entry that the tables of names would: a stale
+// predefs.h fails here. A name that differs from a predefined one in its last byte is none.
+static bool wf_test_baked_names(void)
+{
+    bool ok = true;
+#ifndef BUSTER_WF_NO_BAKED_PREDEFS
+    for (uint32_t id = 1u; id <= BUSTER_WF_BAKED_IDENT_COUNT && ok; id += 1u)
+    {
+        uint8_t name[96] __attribute__((aligned(64))) = { 0 };
+        const uint32_t len = wf_baked_ident_str_len[id];
+        ok = len != 0u && len <= 56u;
+        for (uint32_t other = 0u; other < 2u && ok; other += 1u)
+        {
+            memcpy(name, wf_baked_str_pool + wf_baked_ident_str_off[id], len);
+            name[len - 1u] = (uint8_t)(name[len - 1u] + (other != 0u ? 128u : 0u));
+            const uint32_t hash = len <= 24u ? wf_hash_24_u32(name, len) : wf_hash_long(name, len);
+            const bool macro = ((wf_baked_is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u;
+            const bool slow = macro || id == BUSTER_WF_ASM_KW_ID || id == BUSTER_WF_TYPEOF_KW_ID;
+            const uint64_t entry = (uint64_t)id | (uint64_t)(wf_ident_kinds[0][id] + WF_TOK_IDENT) << 32;
+            uint64_t found = other != 0u || (len > 8u && macro) ? 0u : entry | (len <= 8u && slow ? UINT64_C(1) << 63 : 0u);
+            const uint64_t want = found;
+            if (len <= 8u)
+            {
+                const uint64_t key = wf_load_key8_src(name, len);
+                found = wf_baked_short((key * BUSTER_WF_BAKED_SHORT_FACTOR) >> 56, key);
+            }
+            else if (len <= 24u)
+            {
+                found = wf_baked_medium((hash * (uint32_t)BUSTER_WF_BAKED_MEDIUM_FACTOR) >> 24, wf_load_key24_src(name, len));
+            }
+            ok = (len > 24u || found == want) && (other != 0u || wf_baked_candidate(hash) == id);
+        }
+        if (!ok)
+        {
+            printf("wf_test_baked_names: predefined identifier %u, '%.*s', is not found as it should be\n", id, (int)len, wf_baked_str_pool + wf_baked_ident_str_off[id]);
+        }
+    }
+#endif
+    return ok;
+}
+
 // Verify that the #line cache keeps its logical line wide and unclamped, so forward saturation followed by a
 // backward lookup gives the same answer as a fresh lookup, and that saved include-point state restores the wide
 // anchor (#5527).
@@ -3648,7 +3689,7 @@ static int wf_run_oracle_test(void)
                                         }
                                         if (!done)
                                         {
-                                            if (!wf_test_name_masks() || !wf_test_pool_label() || !wf_test_line_cache_order())
+                                            if (!wf_test_name_masks() || !wf_test_baked_names() || !wf_test_pool_label() || !wf_test_line_cache_order())
                                             {
                                                 result = 1;
                                                 done = true;
