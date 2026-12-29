@@ -11,6 +11,7 @@ long et_values(long long* out);
 long et_unsigned_values(unsigned long long* out);
 long et_runtime_checks(long* out);
 long et_local_constants(long* out);
+long et_packed(long* out);
 
 int main(void)
 {
@@ -53,6 +54,11 @@ int main(void)
     for (long i = 0; i < nl; i += 1)
     {
         printf("local %ld %ld\n", i, checks[i]);
+    }
+    const long np = et_packed(checks);
+    for (long i = 0; i < np; i += 1)
+    {
+        printf("packed %ld %ld\n", i, checks[i]);
     }
     return 0;
 }

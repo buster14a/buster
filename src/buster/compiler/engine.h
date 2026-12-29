@@ -1046,10 +1046,13 @@ struct WfTypeRow
 _Static_assert(sizeof(WfTypeRow) == 16u, "four rows in a cache line");
 
 // An enum, by its row's number.
+// In place of an enum's integer type while its body hasn't been read. 0 is char's word, which a packed one can have.
+#define BUSTER_WF_ENUM_OPEN UINT32_MAX
+
 typedef struct WfEnumInfo WfEnumInfo;
 struct WfEnumInfo
 {
-    uint32_t word;      // its integer type's, or 0 while its body hasn't been read
+    uint32_t word;      // its integer type's, or BUSTER_WF_ENUM_OPEN
     uint32_t struct_id; // of one that was used before its body, else 0 (#6225)
     uint32_t held_back; // of such a one: how many functions had been held back when its body came
 };
@@ -6726,7 +6729,7 @@ struct WfRecField
     uint16_t code; // its type's
 };
 
-// A type that has a row, and for an enum its integer type's word, 0 if the unit doesn't complete it.
+// A type that has a row, and for an enum its integer type's word, BUSTER_WF_ENUM_OPEN if the unit doesn't complete it.
 typedef struct WfRecType WfRecType;
 struct WfRecType
 {

@@ -3307,6 +3307,12 @@ static WfOptSpecRes wf_opt_parse_decl_spec_slow_cold(WfEngine* eng, uint32_t* po
             res.seen = true;
             p += 1u;
             uint32_t tag_id = 0u;
+            WfOptDeclAttr own;
+            memset(&own, 0, sizeof(own));
+            if (BUSTER_UNLIKELY(p < limit && kinds[p] == WF_TOK_KW_ATTRIBUTE))
+            {
+                wf_opt_parse_attrs(eng, &p, limit, &own, NULL); // the type's, whose size wf_parse_enum_body_cold knows
+            }
             if (p < limit && kinds[p] == WF_TOK_IDENT)
             {
                 tag_id = datas[p++];
@@ -3315,6 +3321,13 @@ static WfOptSpecRes wf_opt_parse_decl_spec_slow_cold(WfEngine* eng, uint32_t* po
             {
                 const uint32_t rb = wf_opt_find_matching_rbrace(kinds, p + 1u, limit);
                 p = rb < limit ? rb + 1u : limit;
+                if (BUSTER_UNLIKELY(p < limit && kinds[p] == WF_TOK_KW_ATTRIBUTE))
+                {
+                    memset(&own, 0, sizeof(own));
+                    wf_opt_parse_attrs(eng, &p, limit, &own, NULL);
+                    res.attr.flags |= own.flags & ~(uint32_t)BUSTER_WF_OPT_ATTR_PACKED;
+                    res.attr.align = own.align > res.attr.align ? own.align : res.attr.align;
+                }
             }
             const WfOptType et = {
                 .kind = WF_OPT_TY_ENUM,

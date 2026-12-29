@@ -181,7 +181,7 @@ struct WfVlUnit
 // late_type.c has objects at file scope whose type is complete only after them, and arrays that a second declaration gives a
 // size or that never get one (#6154).
 // enum_type.c checks GCC/clang enumeration type selection and enumerator values outside int, 64-bit values included
-// (#5602).
+// (#5602), and `packed` enums (#6691).
 // expr_depth.c (#5437) nests conditional operators, GNU ?:, && and ||, assignments and unary operators 63 deep and
 // casts 15 deep, as deep as the expression evaluator's stacks hold, and is checked at every tile target too;
 // one more of each, and the 968- and 2000-term ?: chains that once hung the compile, must fail within 10 seconds with

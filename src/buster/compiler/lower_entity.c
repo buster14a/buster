@@ -134,7 +134,7 @@ static void wf_meet_tag_cold(WfEngine* eng, uint32_t id, uint32_t p, uint32_t ki
         // A struct's body may wait to be read.
         const uint32_t sid = wf_tag_struct_sid_value(val);
         const bool has_body = sid != 0u ? (eng->structs[sid].complete & 1u) != 0u || wf_si_is_lazy(&eng->structs[sid])
-                                        : eng->types->slots[wf_tag_enum_number(val)].info.word != 0u;
+                                        : eng->types->slots[wf_tag_enum_number(val)].info.word != BUSTER_WF_ENUM_OPEN;
         if (has_body)
         {
             wf_refuse_again_cold(eng, id, BUSTER_WF_AGAIN_TWICE);
