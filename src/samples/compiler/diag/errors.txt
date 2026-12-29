@@ -306,7 +306,7 @@ function_name_in_vector|a floating value and a pointer cannot be converted to ea
 function_name_negated|invalid operand of a unary operator: a pointer||double g(int); double f(void) { return -g; }
 function_name_plus|invalid operand of a unary operator: a pointer||int g(int); double f(void) { return +g; }
 function_name_index|subscripted value is not an array, pointer or vector||struct S { int a; }; struct S g(void); int f(void) { return g[1]; }
-function_name_atomic|a void expression cannot be used as a value||void g(void); double f(void) { return __atomic_load_n(g, 0); }
+function_name_atomic|atomic builtin requires a pointer to an object||void g(void); double f(void) { return __atomic_load_n(g, 0); }
 call_of_pointer_to_pointer|a floating value and a pointer cannot be converted to each other||double f(int** p) { return p(); }
 tag_declared_again|sizeof or _Alignof of an incomplete struct or union type||struct t { char a[8]; }; int f(void) { struct t; return sizeof(struct t); }
 attribute_without_parentheses|unexpected 'int' after '__attribute__'||int f(void) { __attribute__ int x = 1; return x; }
@@ -693,6 +693,17 @@ atomic_records|ok||struct S { char c; int i; }; struct S b; _Atomic(struct S) a;
 vectors_with_two_alignments|ok||typedef int V __attribute__((vector_size(16))); typedef V W __attribute__((aligned(32))); long f(V* p, W* q) { return p - q; } int g(V* p) { return _Generic(p, W*: 1, default: 2); }
 vectors_of_two_ranks|ok||typedef long A __attribute__((vector_size(16))); typedef long long B __attribute__((vector_size(16))); int f(A* a, B* b) { return _Generic(a, A*: 1, B*: 2) + _Generic(*b, A: 1, B: 2); }
 cast_to_union_in_sizeof|ok||union U { int i; float f; }; unsigned long f(int x) { return sizeof((union U)x); }
+# 128-bit switches (#6239): cases differing only in the high 64 bits are distinct; equal or overlapping 128-bit values are duplicates.
+switch_i128_high_distinct|ok||int f(__int128 v) { switch (v) { case 1: return 1; case ((__int128)1 << 64) + 1: return 2; case -1: return 3; case (unsigned long)-1: return 4; default: return 0; } }
+switch_u128_high_distinct|ok||int f(unsigned __int128 v) { switch (v) { case 0: return 1; case (unsigned __int128)1 << 100: return 2; case -1: return 3; case (unsigned long)-1: return 4; default: return 0; } }
+switch_i128_empty_range_ok|ok||int f(unsigned __int128 v) { switch (v) { case -1 ... 1: return 1; case 0: return 2; default: return 0; } }
+switch_i128_dup_high|duplicate case value||int f(__int128 v) { switch (v) { case ((__int128)1 << 100) + 7: return 1; case ((__int128)1 << 100) + 7: return 2; default: return 0; } }
+switch_i128_dup_range|duplicate case value||int f(__int128 v) { switch (v) { case ((__int128)1 << 64) - 2 ... ((__int128)1 << 64) + 2: return 1; case ((__int128)1 << 64): return 2; default: return 0; } }
+switch_i128_dup_signed_neg|duplicate case value||int f(__int128 v) { switch (v) { case -3 ... 3: return 1; case -1: return 2; default: return 0; } }
+switch_u128_dup_neg_max|duplicate case value||int f(unsigned __int128 v) { switch (v) { case -1: return 1; case ~(unsigned __int128)0: return 2; default: return 0; } }
+switch_u128_dup_full_range|duplicate case value||int f(unsigned __int128 v) { switch (v) { case 0 ... -1: return 1; case (unsigned __int128)1 << 100: return 2; default: return 0; } }
+switch_i128_dup_enum|duplicate case value||enum { E = -5 }; int f(unsigned __int128 v) { switch (v) { case E: return 1; case ~(unsigned __int128)4: return 2; default: return 0; } }
+switch_i32_dup_from_i128_case|duplicate case value||int f(int v) { switch (v) { case ((__int128)1 << 100) + 5: return 1; case 5: return 2; default: return 0; } }
 # Token-fuzzer findings (#6325, #6723, #6731).
 asm_output_trailing_token|unexpected 't' after 't'||double f(double x) { double t = x; __asm__ ("pcmpeqd %0, %0" : "=x"(t t)); return t; }
 asm_input_trailing_token|unexpected 'x' after 'x'||double f(double x) { double t = 0.0; __asm__ ("andps %1, %0" : "+x"(t) : "x"(x x)); return t; }

@@ -250,6 +250,65 @@ static void b2x_gen_arith(B2xGen* g)
         b2x_def(g, B2X_ANY, "andn_$a_left", "$a, $a", "$a", "  %2:$a = not %0\n  %3:$a = and %2, %1\n  ret %3\n", BUSTER_B2X_ARGS(ty));
         b2x_def(g, B2X_ANY, "blsi_$a", "$a", "$a", "  %2:$a = neg %0\n  %3:$a = and %0, %2\n  ret %3\n", BUSTER_B2X_ARGS(ty));
         b2x_def(g, B2X_ANY, "blsr_$a", "$a", "$a", "  %1:$a = iconst 1\n  %2:$a = sub %0, %1\n  %3:$a = and %0, %2\n  ret %3\n", BUSTER_B2X_ARGS(ty));
+        // Rotations (#6246): constant counts (|, ^, +, both directions, live operand), C-promoted 8/16-bit trunc,
+        // variable counts (masked, unmasked, self-count), and non-rotates.
+        {
+            static const char* const rot_ops[3] = { "or", "xor", "add" };
+            static const char* const rot_l[4][2] = { { "1", "3" }, { "5", "11" }, { "7", "16" }, { "13", "32" } };
+            static const char* const rot_r[4][2] = { { "7", "5" }, { "11", "5" }, { "25", "16" }, { "51", "32" } };
+            static const char* const rot_m[4] = { "7", "15", "31", "63" };
+            static const char* const rot_w[4] = { "8", "16", "32", "64" };
+            for (uint32_t o = 0u; o < 3u; o += 1u)
+            {
+                for (uint32_t c = 0u; c < 2u; c += 1u)
+                {
+                    b2x_def(g, B2X_ANY, "rotl_$a_$b_$c", "$a", "$a",
+                            "  %1:$a = iconst $c\n  %2:$a = iconst $d\n  %3:$a = shl %0, %1\n  %4:$a = lshr %0, %2\n  %5:$a = $b %3, %4\n  ret %5\n",
+                            BUSTER_B2X_ARGS(ty, rot_ops[o], rot_l[t][c], rot_r[t][c]));
+                    b2x_def(g, B2X_ANY, "rotr_$a_$b_$c", "$a", "$a",
+                            "  %1:$a = iconst $c\n  %2:$a = iconst $d\n  %3:$a = lshr %0, %1\n  %4:$a = shl %0, %2\n  %5:$a = $b %3, %4\n  ret %5\n",
+                            BUSTER_B2X_ARGS(ty, rot_ops[o], rot_l[t][c], rot_r[t][c]));
+                }
+            }
+            b2x_def(g, B2X_ANY, "rotl_$a_live", "$a", "$a",
+                    "  %1:$a = iconst $b\n  %2:$a = iconst $c\n  %3:$a = shl %0, %1\n  %4:$a = lshr %0, %2\n  %5:$a = or %3, %4\n  %6:$a = add %5, %0\n  ret %6\n",
+                    BUSTER_B2X_ARGS(ty, rot_l[t][0], rot_r[t][0]));
+            if (t < 2u)
+            {
+                b2x_def(g, B2X_ANY, "rot_narrow_$a_const", "$a", "$a",
+                        "  %1:i32 = zext %0\n  %2:i32 = iconst $b\n  %3:i32 = shl %1, %2\n  %4:i32 = zext %0\n  %5:i32 = iconst $c\n  %6:i32 = ashr %4, %5\n"
+                        "  %7:i32 = or %3, %6\n  %8:$a = trunc %7\n  ret %8\n",
+                        BUSTER_B2X_ARGS(ty, rot_l[t][0], rot_r[t][0]));
+                b2x_def(g, B2X_ANY, "rot_narrow_$a_var", "$a, i32", "$a",
+                        "  %2:i32 = iconst $b\n  %3:i32 = and %1, %2\n  %4:i32 = neg %1\n  %5:i32 = and %4, %2\n"
+                        "  %6:i32 = zext %0\n  %7:i32 = shl %6, %3\n  %8:i32 = zext %0\n  %9:i32 = ashr %8, %5\n"
+                        "  %10:i32 = or %7, %9\n  %11:$a = trunc %10\n  ret %11\n",
+                        BUSTER_B2X_ARGS(ty, rot_m[t]));
+            }
+            else
+            {
+                b2x_def(g, B2X_ANY, "rotl_$a_var", "$a, $a", "$a",
+                        "  %2:$a = iconst $b\n  %3:$a = and %1, %2\n  %4:$a = neg %1\n  %5:$a = and %4, %2\n"
+                        "  %6:$a = shl %0, %3\n  %7:$a = lshr %0, %5\n  %8:$a = or %6, %7\n  ret %8\n",
+                        BUSTER_B2X_ARGS(ty, rot_m[t]));
+                b2x_def(g, B2X_ANY, "rotr_$a_var", "$a, $a", "$a",
+                        "  %2:$a = iconst $b\n  %3:$a = and %1, %2\n  %4:$a = iconst $c\n  %5:$a = sub %4, %1\n  %6:$a = and %5, %2\n"
+                        "  %7:$a = lshr %0, %3\n  %8:$a = shl %0, %6\n  %9:$a = or %7, %8\n  ret %9\n",
+                        BUSTER_B2X_ARGS(ty, rot_m[t], rot_w[t]));
+                b2x_def(g, B2X_ANY, "rotl_$a_self", "$a", "$a",
+                        "  %1:$a = iconst $b\n  %2:$a = and %0, %1\n  %3:$a = neg %0\n  %4:$a = and %3, %1\n"
+                        "  %5:$a = shl %0, %2\n  %6:$a = lshr %0, %4\n  %7:$a = or %5, %6\n  ret %7\n",
+                        BUSTER_B2X_ARGS(ty, rot_m[t]));
+                b2x_def(g, B2X_ANY, "rotl_$a_var_live", "$a, $a", "$a",
+                        "  %2:$a = iconst $b\n  %3:$a = and %1, %2\n  %4:$a = neg %1\n  %5:$a = and %4, %2\n"
+                        "  %6:$a = shl %0, %3\n  %7:$a = lshr %0, %5\n  %8:$a = or %6, %7\n  %9:$a = xor %8, %0\n  %10:$a = add %9, %1\n  ret %10\n",
+                        BUSTER_B2X_ARGS(ty, rot_m[t]));
+                b2x_def(g, B2X_ANY, "rotl_$a_var_xor_no", "$a, $a", "$a",
+                        "  %2:$a = iconst $b\n  %3:$a = and %1, %2\n  %4:$a = neg %1\n  %5:$a = and %4, %2\n"
+                        "  %6:$a = shl %0, %3\n  %7:$a = lshr %0, %5\n  %8:$a = xor %6, %7\n  ret %8\n",
+                        BUSTER_B2X_ARGS(ty, rot_m[t]));
+            }
+        }
         b2x_def(g, B2X_ANY, "neg_$a", "$a", "$a", "  %1:$a = neg %0\n  ret %1\n", BUSTER_B2X_ARGS(ty));
         b2x_def(g, B2X_ANY, "not_$a", "$a", "$a", "  %1:$a = not %0\n  ret %1\n", BUSTER_B2X_ARGS(ty));
         b2x_def(g, B2X_ANY, "neg_$a_live", "$a", "$a", "  %1:$a = neg %0\n  %2:$a = not %0\n  %3:$a = mul %1, %2\n  %4:$a = xor %3, %0\n  ret %4\n", BUSTER_B2X_ARGS(ty));
@@ -1622,6 +1681,38 @@ static void b2x_gen_vectors(B2xGen* g)
             b2x_def(g, B2X_ANY, "$a_$b_constant", "i64, i64", "void",
                     BUSTER_B2X_VECTOR("50", "0", "1") "  %51:v128 = fconst 0x5 0x8000000000000003\n  %60:v128 = vec.bin $a %50, %51 imm $b\n  %61:v128 = vec.bin $a %51, %60 imm $b\n  %62:v128 = vec.bin paddb %61, %50 imm 0\n" BUSTER_B2X_WIDE_OUT("62"), args);
         }
+    }
+    for (uint32_t what = WF_VEC_PSLLW; what <= WF_VEC_PSRAD; what += 1u)
+    {
+        // Constant-count SSE2 shifts fold to 66 0F 71/72/73 ib, saturating counts above 255 without wrapping (#6150).
+        const uint32_t bits = 8u * wf_ir_vec_lanes[what];
+        const char* const op = wf_ir_vec_names[what];
+        const char* const counts[9] = {
+            "0x0", "0x1", bits == 16u ? "0xf" : bits == 32u ? "0x1f" : "0x3f",
+            bits == 16u ? "0x10" : bits == 32u ? "0x20" : "0x40",
+            bits == 16u ? "0x11" : bits == 32u ? "0x21" : "0x41",
+            "0xff", "0x100", "0x101", "0x100000003",
+        };
+        for (uint32_t c = 0u; c < 9u; c += 1u)
+        {
+            const char* const* const args = BUSTER_B2X_ARGS(op, counts[c], c == 1u ? "0xdeadbeefcafebabe" : "0x0");
+            b2x_def(g, B2X_ANY, "$a_imm_$b", "i64, i64", "void",
+                    BUSTER_B2X_VECTOR("50", "0", "1") "  %51:v128 = fconst $b $c\n  %60:v128 = vec.bin $a %50, %51 imm 0\n" BUSTER_B2X_WIDE_OUT("60"),
+                    args);
+        }
+        b2x_def(g, B2X_ANY, "$a_imm_live", "i64, i64", "void",
+                BUSTER_B2X_VECTOR("50", "0", "1") "  %51:v128 = fconst 0x3 0x0\n  %60:v128 = vec.bin $a %50, %51 imm 0\n"
+                "  %61:v128 = vec.bin paddd %60, %50 imm 0\n  %62:v128 = vec.bin pxor %61, %51 imm 0\n" BUSTER_B2X_WIDE_OUT("62"),
+                BUSTER_B2X_ARGS(op));
+        b2x_def(g, B2X_ANY, "$a_from_i32", "i64, i64", "void",
+                BUSTER_B2X_VECTOR("50", "0", "1") "  %51:i32 = iconst 7\n  %52:v128 = vec.un from.int %51 imm 0\n"
+                "  %60:v128 = vec.bin $a %50, %52 imm 0\n  %53:i32 = iconst 0xffffffff\n  %54:v128 = vec.un from.int %53 imm 0\n"
+                "  %61:v128 = vec.bin $a %50, %54 imm 0\n  %62:v128 = vec.bin pxor %60, %61 imm 0\n" BUSTER_B2X_WIDE_OUT("62"),
+                BUSTER_B2X_ARGS(op));
+        b2x_def(g, B2X_ANY, "$a_from_i64_hi", "i64, i64", "void",
+                BUSTER_B2X_VECTOR("50", "0", "1") "  %51:i64 = iconst 0x100000003\n  %52:v128 = vec.un from.int %51 imm 0\n"
+                "  %60:v128 = vec.bin $a %50, %52 imm 0\n" BUSTER_B2X_WIDE_OUT("60"),
+                BUSTER_B2X_ARGS(op));
     }
     for (uint32_t s = 0u; s < BUSTER_B2X_COUNT(shuffles); s += 1u)
     {
