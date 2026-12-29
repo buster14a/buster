@@ -630,6 +630,15 @@ static uint32_t wf_late_find(const WfEngine* restrict eng, const uint8_t* restri
     return found;
 }
 
+// Notes that an identifier with this hash was made.
+static inline __attribute__((always_inline)) void wf_note_named(WfEngine* eng, uint32_t hash)
+{
+    if (eng->late_cap != 0u)
+    {
+        eng->named_bloom[wf_bloom_word(hash)] |= wf_bloom_mask(hash);
+    }
+}
+
 static inline __attribute__((always_inline)) bool wf_bloom_has(const WfEngine* eng, uint32_t hash)
 {
     const uint64_t bits = wf_bloom_mask(hash);
@@ -989,6 +998,7 @@ static WfT1Entry* wf_t1_intern_24_entry_cold(WfEngine* restrict eng, uint32_t le
                         eng->ident_count = new_id;
                         eng->ident_str_off[new_id] = soff;
                         eng->ident_str_len[new_id] = (uint16_t)len;
+                        wf_note_named(eng, wf_h64_to_l2(h64));
                         if (BUSTER_UNLIKELY(len == 4u && (uint32_t)_mm_cvtsi128_si32(_mm256_castsi256_si128(vk)) == 0x6e69616du))
                         {
                             eng->main_ident_id = new_id;
@@ -1286,6 +1296,7 @@ static uint64_t wf_t1s_intern_8_cold(WfEngine* restrict eng, uint32_t len, uint6
                         pool[soff + len] = 0;
                         eng->str_pool_used = soff + len + 1u;
                         eng->ident_count = new_id;
+                        wf_note_named(eng, h32);
                         eng->ident_str_off[new_id] = soff;
                         eng->ident_str_len[new_id] = (uint16_t)len;
                         if (BUSTER_UNLIKELY(len == 4u && (uint32_t)k == 0x6e69616du))
@@ -1631,6 +1642,7 @@ static uint64_t wf_intern_l2(WfEngine* restrict eng, const uint8_t* restrict p, 
                             str_off[new_id] = soff;
                         }
                         eng->ident_count = new_id;
+                        wf_note_named(eng, hash);
                         eng->ident_str_len[new_id] = (uint16_t)len;
                         set->hash[w] = hash;
                         eng->l2_used += 1u;
@@ -2467,6 +2479,7 @@ static inline __attribute__((always_inline)) uint32_t wf_define_intern_impl(
                     eng->ident_str_off[new_id] = soff;
                 }
                 eng->ident_count = new_id;
+                wf_note_named(eng, hash);
                 eng->ident_str_len[new_id] = (uint16_t)nlen;
                 WfT1Entry* const dst = &setp->w[ins_w];
                 const uint64_t tk = tag_now ? (uint64_t)WF_TOK_MACRO_IDENT : (uint64_t)WF_TOK_IDENT;
@@ -2640,9 +2653,9 @@ static inline __attribute__((always_inline)) void wf_def_commit_macro(
                 wf_hdr_rec_mac_eff_cold(eng, id, name, name_len, eff_k, eff_a, eff_b, dh);
             }
         }
-        if (eng->pp_plan_dep_used != 0u || eng->hdr_pool == NULL)
+        if (eng->pp_plans_noted || eng->hdr_pool == NULL)
         {
-            if (BUSTER_LIKELY(eng->pp_plan_dep_used == 0u))
+            if (BUSTER_LIKELY(!eng->pp_plans_noted))
             {
                 eng->ident_mac_ver[id] += 1u;
             }
@@ -2932,8 +2945,7 @@ static bool wf_late_grow_cold(WfEngine* eng)
     return ok;
 }
 
-// Notes the #define of a name that is no identifier. A search takes the last one of a name (wf_late_find), so one that waits already gives
-// way to it. Returns false if there is no room.
+// Notes the #define of a name that is no identifier and that none waits for. Returns false if there is no room.
 static inline __attribute__((always_inline)) bool wf_late_note(WfEngine* restrict eng, uint64_t name, uint32_t len, uint32_t hash, uint64_t end)
 {
     const uint32_t number = eng->late_count + 1u;
@@ -2949,44 +2961,69 @@ static inline __attribute__((always_inline)) bool wf_late_note(WfEngine* restric
     return room;
 }
 
+// wf_name_is_new by the tables: whether neither the ones that a name of that length goes to hold it nor a set of theirs is full. Each asks for a line
+// that a process touches for the first time, and most often there.
+BUSTER_WF_WARM_FE
+static bool wf_name_is_new_warm(const WfEngine* restrict eng, const uint8_t* restrict name, uint32_t len, uint32_t hash)
+{
+    bool fresh;
+    if (len <= 8u)
+    {
+        const uint64_t key = wf_load_key8_src(name, len);
+        const __m256i keys = _mm256_load_si256((const __m256i*)eng->t1s_sets[(hash >> (32u - eng->t1s_shift)) & eng->t1s_mask].k);
+        const uint32_t held = _mm256_cmpeq_epi64_mask(_mm256_and_si256(keys, _mm256_load_si256((const __m256i*)wf_def_clr80_arr)), _mm256_set1_epi64x((long long)key));
+        // wf_lazy_id_lookup_cold knows `asm` and `_Atomic` without the table.
+        fresh = held == 0u && _mm256_testn_epi64_mask(keys, keys) != 0u && key != UINT64_C(0x6d7361) && key != UINT64_C(0x63696d6f74415f);
+    }
+    else if (len <= 24u)
+    {
+        const __m256i key = wf_load_key24_src(name, len);
+        const __m512i set = _mm512_load_si512((const void*)(eng->t1_sets + ((uint32_t)wf_t1_hash24_ymm(key) & eng->t1_mask)));
+        const __m512i two = _mm512_broadcast_i64x4(_mm256_insert_epi64(key, (long long)((uint64_t)eng->t1_gen << 48), 3));
+        const uint32_t differ = _mm512_test_epi64_mask(_mm512_xor_si512(set, two), _mm512_load_si512((const void*)wf_def_mask24_gen15_arr));
+        // Neither way holds the name, and one is free, where a search for it would end.
+        fresh = differ > 0x0fu && (differ & 0x0fu) != 0u && (differ & 0x88u) != 0u;
+    }
+    else
+    {
+        const __m256i hashes = _mm256_load_si256((const __m256i*)eng->l2_idents[hash & BUSTER_WF_L2_MASK].hash);
+        fresh = _mm256_cmpeq_epi32_mask(hashes, _mm256_set1_epi32((int)hash)) == 0u && _mm256_testn_epi32_mask(hashes, hashes) != 0u;
+    }
+    return fresh && wf_name_not_baked(eng, hash);
+}
+
 // Whether the 1 to 56 bytes at src[name] are certainly no identifier's name yet. *out_hash is their hash as in defined_bloom.
 static inline __attribute__((always_inline)) bool wf_name_is_new(const WfEngine* restrict eng, const uint8_t* restrict name, uint32_t len, uint32_t* restrict out_hash)
 {
-    bool fresh;
     uint32_t hash;
     if (BUSTER_LIKELY(len <= 24u))
     {
-        // Up to 8 bytes and up to 24 have a table each. Both are asked, and the length takes one answer.
+        // Names of up to 8 bytes have a hash of their own. Both are made, and the length takes one.
         const __m256i key = wf_load_key24_src(name, len);
-        const uint64_t h64 = wf_t1_hash24_ymm(key);
-        const __m512i set = _mm512_load_si512((const void*)(eng->t1_sets + ((uint32_t)h64 & eng->t1_mask)));
-        const __m512i two = _mm512_broadcast_i64x4(_mm256_insert_epi64(key, (long long)((uint64_t)eng->t1_gen << 48), 3));
-        const uint32_t differ = _mm512_test_epi64_mask(_mm512_xor_si512(set, two), _mm512_load_si512((const void*)wf_def_mask24_gen15_arr));
-        const uint64_t short_key = (uint64_t)_mm_cvtsi128_si64(_mm256_castsi256_si128(key));
-        const uint32_t short_hash = wf_t1s_hash8(short_key);
-        const __m256i keys = _mm256_load_si256((const __m256i*)eng->t1s_sets[(short_hash >> (32u - eng->t1s_shift)) & eng->t1s_mask].k);
-        const uint32_t held = _mm256_cmpeq_epi64_mask(_mm256_and_si256(keys, _mm256_load_si256((const __m256i*)wf_def_clr80_arr)), _mm256_set1_epi64x((long long)short_key));
-        // Neither way holds the name, and one is free, where a search for it would end.
-        const bool fresh24 = (differ > 0x0fu) & ((differ & 0x0fu) != 0u) & ((differ & 0x88u) != 0u);
-        // wf_lazy_id_lookup_cold knows `asm` and `_Atomic` without the table.
-        const bool fresh8 = (held == 0u) & (_mm256_testn_epi64_mask(keys, keys) != 0u) & (short_key != UINT64_C(0x6d7361)) & (short_key != UINT64_C(0x63696d6f74415f));
-        fresh = len <= 8u ? fresh8 : fresh24;
-        hash = len <= 8u ? short_hash : wf_h64_to_l2(h64);
+        const __m128i both = _mm_insert_epi32(_mm_cvtsi32_si128((int)wf_t1s_hash8((uint64_t)_mm_cvtsi128_si64(_mm256_castsi256_si128(key)))),
+                                              (int)wf_h64_to_l2(wf_t1_hash24_ymm(key)), 1);
+        hash = (uint32_t)_mm_cvtsi128_si32(_mm_maskz_compress_epi32((__mmask8)(len <= 8u ? 1u : 2u), both));
     }
     else
     {
         hash = wf_hash_long(name, len);
-        const __m256i hashes = _mm256_load_si256((const __m256i*)eng->l2_idents[hash & BUSTER_WF_L2_MASK].hash);
-        fresh = _mm256_cmpeq_epi32_mask(hashes, _mm256_set1_epi32((int)hash)) == 0u && _mm256_testn_epi32_mask(hashes, hashes) != 0u;
     }
+    // Nearly every name is new. The filter of all names met says so without their tables, as does the table of the predefined ones, which names of
+    // this process may still have to come from.
+    const uint64_t bits = wf_bloom_mask(hash);
+    bool fresh = (eng->named_bloom[wf_bloom_word(hash)] & bits) != bits;
+#ifndef BUSTER_WF_NO_BAKED_PREDEFS
+    const uint32_t tag = wf_baked_id_ht[hash & 1023u] >> 9;
+    fresh = fresh & (tag != 127u) & (tag != ((hash >> 10) & 127u));
+#endif
     *out_hash = hash;
-    return fresh && wf_name_not_baked(eng, hash);
+    return BUSTER_LIKELY(fresh) || wf_name_is_new_warm(eng, name, len, hash);
 }
 
 BUSTER_WF_WARM_FE static void wf_pp_params_check(WfEngine* eng, uint64_t p, uint64_t next);
-BUSTER_WF_PRESERVE_END_COLD static void wf_pp_hashes_check(WfEngine* eng, uint64_t p, uint64_t next);
+BUSTER_WF_WARM_FE static bool wf_pp_define_rare(WfEngine* eng, uint64_t p, uint64_t end);
 
-// The place behind a #define's line that is longer than a vector, or has a comment, a splice, a '#' or a '%', after the checks that
+// The place behind a #define's line that is longer than a vector, or has a comment, a splice, a '#', a '%' or a `__V`, after the checks that
 // wf_pp_define_full_cold makes for it. 0 leaves the line to wf_handle_directive.
 BUSTER_WF_WARM_FE __attribute__((noinline))
 static uint64_t wf_late_line(WfEngine* eng, uint64_t name, uint32_t len)
@@ -3018,27 +3055,17 @@ static uint64_t wf_late_line(WfEngine* eng, uint64_t name, uint32_t len)
         {
             wf_pp_params_check(eng, after + 1u, end);
         }
-        uint64_t marks = 0u;
-        for (uint64_t at = after; at < end; at += 64u)
-        {
-            const __m512i text = _mm512_loadu_si512((const void*)(src + at));
-            const uint64_t both = (uint64_t)(_mm512_cmpeq_epi8_mask(text, _mm512_set1_epi8('#')) | _mm512_cmpeq_epi8_mask(text, _mm512_set1_epi8('%')));
-            marks |= _bzhi_u64(both, (uint32_t)(end - at < 64u ? end - at : 64u));
-        }
-        if (BUSTER_UNLIKELY(marks != 0u) && !eng->failed)
-        {
-            wf_pp_hashes_check(eng, after, end);
-        }
+        (void)wf_pp_define_rare(eng, after, end);
     }
     return end;
 }
 
-// What wf_late_define asks of a byte: 1 a blank, 2 a newline, 4 in a name, 8 at a name's start, 16 a mark that wf_late_line looks at, 32 a
-// slash and 64 a star.
+// What wf_late_define asks of a byte: 1 a blank, 2 a V, 4 in a name, 8 at a name's start, 16 a mark that wf_late_line looks at, 32 a
+// slash, 64 a star and 128 a `_`.
 static const uint8_t wf_late_class[128] __attribute__((aligned(64))) = {
-    ['\t'] = 1, [' '] = 1, ['\n'] = 2, ['#'] = 16, ['%'] = 16, ['\\'] = 16, ['/'] = 32, ['*'] = 64, ['$'] = 12, ['_'] = 12,
+    ['\t'] = 1, [' '] = 1, ['#'] = 16, ['%'] = 16, ['\\'] = 16, ['/'] = 32, ['*'] = 64, ['$'] = 12, ['_'] = 140,
     ['0' ... '9'] = 4,
-    ['A' ... 'Z'] = 12,
+    ['A' ... 'U'] = 12, ['V'] = 14, ['W' ... 'Z'] = 12,
     ['a' ... 'z'] = 12,
 };
 
@@ -3059,35 +3086,42 @@ static uint64_t wf_late_define(WfEngine* restrict eng, uint64_t pos, uint64_t hp
         const __m512i v = _mm512_loadu_si512((const void*)(src + at));
         const __m512i kinds = _mm512_maskz_permutex2var_epi8(~_mm512_movepi8_mask(v), _mm512_load_si512((const void*)wf_late_class), v,
                                                              _mm512_load_si512((const void*)(wf_late_class + 64u)));
-        const uint64_t newline = (uint64_t)_mm512_test_epi8_mask(kinds, _mm512_set1_epi8(2));
+        // From the text itself: the next line's place hangs on it, and the table would make that wait.
+        const uint64_t newline = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\n'));
         const uint64_t line = _blsmsk_u64(newline);
         // One comment that ends on the line is as good as none: the line's slashes are its first and its last character.
         const uint64_t slashes = (uint64_t)_mm512_test_epi8_mask(kinds, _mm512_set1_epi8(32)) & line;
         const uint64_t stars = (uint64_t)_mm512_test_epi8_mask(kinds, _mm512_set1_epi8(64)) & line;
         const uint64_t comment = _blsi_u64(slashes & (stars >> 1));
         const uint64_t behind = _blsr_u64(slashes);
-        const uint64_t marks = ((uint64_t)_mm512_test_epi8_mask(kinds, _mm512_set1_epi8(16)) & line) | (_blsi_u64(slashes) ^ comment) |
+        // A `__V` may be the start of a __VA_ARGS__ that has no place in the text.
+        const uint64_t under = (uint64_t)_mm512_movepi8_mask(kinds);
+        const uint64_t odd = (uint64_t)_mm512_test_epi8_mask(kinds, _mm512_set1_epi8(16)) | ((uint64_t)_mm512_test_epi8_mask(kinds, _mm512_set1_epi8(2)) & (under << 1) & (under << 2));
+        const uint64_t marks = (odd & line) | (_blsi_u64(slashes) ^ comment) |
                                (behind & ~((stars & ~(comment << 1)) << 1)) | _blsr_u64(behind) | (behind != 0u ? 0u : comment);
         const uint32_t skip = (uint32_t)_tzcnt_u64(~(uint64_t)_mm512_test_epi8_mask(kinds, _mm512_set1_epi8(1))) & 63u;
         const uint32_t len = (uint32_t)_tzcnt_u64(~((uint64_t)_mm512_test_epi8_mask(kinds, _mm512_set1_epi8(4)) >> skip));
         const uint64_t starts = (uint64_t)_mm512_test_epi8_mask(kinds, _mm512_set1_epi8(8)) >> skip;
         const uint64_t name = at + skip;
         uint64_t end = at + _tzcnt_u64(newline) + 1u;
+        uint64_t next = end + ((newline >> 1u >> (_tzcnt_u64(newline) & 63u)) & 1u); // past one empty line
         if (BUSTER_LIKELY((starts & 1u) != 0u && len <= 56u))
         {
             if (BUSTER_UNLIKELY(marks != 0u || newline == 0u))
             {
                 end = wf_late_line(eng, name, len);
+                next = end + (uint64_t)(src[end] == '\n');
             }
             else if (src[name + len] == '(')
             {
                 wf_pp_params_check(eng, name + len + 1u, end);
             }
             uint32_t hash = 0u;
-            if (BUSTER_LIKELY(end != 0u && end <= limit) && wf_name_is_new(eng, src + name, len, &hash) && wf_late_note(eng, name, len, hash, end))
+            // A name that waits already goes the ordinary way, which first takes the waiting #define and then compares the two.
+            if (BUSTER_LIKELY(end != 0u && end <= limit) && wf_name_is_new(eng, src + name, len, &hash) &&
+                BUSTER_LIKELY(!wf_bloom_has(eng, hash) || wf_late_find(eng, src + name, len, hash) == 0u) && wf_late_note(eng, name, len, hash, end))
             {
                 result = end;
-                const uint64_t next = end + (uint64_t)(src[end] == '\n');
                 uint64_t word = 0u;
                 memcpy(&word, src + next, sizeof(word));
                 if (BUSTER_LIKELY(word == UINT64_C(0x20656e6966656423)))
@@ -3462,6 +3496,7 @@ static inline __attribute__((always_inline)) void wf_intern_t1s_miss_body(
                 eng->ident_str_off[new_id] = soff;
             }
             eng->ident_count = new_id;
+            wf_note_named(eng, wf_t1s_hash8(k));
             eng->ident_str_len[new_id] = (uint16_t)l;
             if (BUSTER_UNLIKELY(l == 4u && (uint32_t)k == 0x6e69616du))
             {
@@ -3525,7 +3560,7 @@ static void wf_intern_t1s_miss_slow(WfEngine* restrict eng, uint32_t seg_base, u
 
 // Makes the identifier of a plain name that is met for the first time, whose bytes are at src[src_off]. A process that compiles one file
 // leaves them there; else they go to the pool. Returns 0 if a table has to grow first.
-static inline __attribute__((always_inline)) uint32_t wf_new_ident(WfEngine* restrict eng, __m256i key, uint32_t len, uint32_t src_off)
+static inline __attribute__((always_inline)) uint32_t wf_new_ident(WfEngine* restrict eng, __m256i key, uint32_t len, uint32_t hash, uint32_t src_off)
 {
     uint32_t id = eng->ident_count + 1u;
     uint32_t off = BUSTER_WF_IDENT_SRC_BIT | src_off;
@@ -3544,6 +3579,7 @@ static inline __attribute__((always_inline)) uint32_t wf_new_ident(WfEngine* res
     if (BUSTER_LIKELY(room))
     {
         eng->ident_count = id;
+        wf_note_named(eng, hash);
         eng->ident_str_off[id] = off;
         eng->ident_str_len[id] = (uint16_t)len;
     }
@@ -3572,7 +3608,7 @@ static void wf_intern_t1s_miss_ctx(
         BUSTER_LIKELY(wf_name_is_plain(eng, wf_t1s_hash8(k))))
     {
         const uint32_t len = eng->tile->tok_len[at_token];
-        id = wf_new_ident(eng, _mm256_zextsi128_si256(_mm_cvtsi64_si128((long long)k)), len, src_off);
+        id = wf_new_ident(eng, _mm256_zextsi128_si256(_mm_cvtsi64_si128((long long)k)), len, wf_t1s_hash8(k), src_off);
         if (BUSTER_LIKELY(id != 0u))
         {
             const uint32_t place = _tzcnt_u32(vacant);
@@ -3733,7 +3769,7 @@ static void wf_intern_resolve_t1_mask_cold(
         if (BUSTER_LIKELY((differ & 0x88u) != 0u && (differ & 0x0fu) != 0u && differ > 0x0fu) && BUSTER_LIKELY(eng->t1_used < eng->t1_grow_limit) &&
             BUSTER_LIKELY(wf_name_is_plain(eng, wf_h64_to_l2(h64))))
         {
-            const uint32_t id = wf_new_ident(eng, vk, l, src_off);
+            const uint32_t id = wf_new_ident(eng, vk, l, wf_h64_to_l2(h64), src_off);
             if (BUSTER_LIKELY(id != 0u))
             {
                 const uint64_t dk = (uint64_t)id | ((uint64_t)WF_TOK_IDENT << 32) | ((uint64_t)l << 40) | ((uint64_t)t1_gen << 48);
@@ -3865,6 +3901,7 @@ static void wf_intern_resolve_t1_mask_cold(
                     eng->ident_str_off[new_id] = soff;
                 }
                 eng->ident_count = new_id;
+                wf_note_named(eng, wf_h64_to_l2(h64));
                 eng->ident_str_len[new_id] = (uint16_t)l;
                 id = new_id;
                 k = wf_kw_kind_for_eng(eng, id);

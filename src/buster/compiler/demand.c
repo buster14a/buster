@@ -632,6 +632,7 @@ static inline void wf_dm_clear_contexts(WfDemand* dm)
     dm->own_used = false;
     dm->own_met = false;
     dm->last_edge = 0u;
+    dm->act_total = 0u; // a unit in which nothing waits doesn't get to wf_dm_fill_cold
     dm->text_count = 0u;
     dm->text_n = 0u;
     dm->text_used = false;
@@ -1169,7 +1170,7 @@ static void wf_dm_apply_macs_cold(WfEngine* eng, const WfDmSeg* sg)
             // A macro that still waits is no more than its bits.
             const uint32_t w = words[i].w;
             const uint64_t waits = wait[w] & words[i].m;
-            const uint64_t dep = eng->pp_plan_dep_used != 0u ? eng->pp_plan_dep_bits[w] & waits : 0u;
+            const uint64_t dep = eng->pp_plans_noted ? eng->pp_plan_dep_bits[w] & waits : 0u;
             imb[w] &= ~waits;
             idb[w] &= ~waits;
             wait[w] &= ~waits;
@@ -1213,7 +1214,7 @@ static void wf_dm_apply_macs_cold(WfEngine* eng, const WfDmSeg* sg)
             }
         }
     }
-    if (BUSTER_UNLIKELY(eng->pp_plan_dep_used != 0u))
+    if (BUSTER_UNLIKELY(eng->pp_plans_noted))
     {
         uint64_t hit = 0u;
         for (uint32_t i = 0u; i < n; i += 1u)
@@ -2504,15 +2505,17 @@ static void wf_dm_before_cold(WfEngine* eng, WfDemand* dm, uint32_t fill)
     }
 }
 
-// The unit's first segment is active, or its first text is there: the contexts of the unit before it go. When it comes back to a header
-// that the one before it read as text, that one's texts behind all that waited are entered first: it compiled with them.
+// The unit's first segment is active or is to be split, or its first text is there: the contexts of the unit before it go. When it comes
+// back to a header that the one before it read as text, var with 1 added, that one's texts behind all that waited are entered first: it
+// compiled with them.
 BUSTER_WF_WARM_FE
-static void wf_dm_settle_cold(WfEngine* eng, WfDemand* dm, const WfDmSeg* sg)
+static void wf_dm_settle_cold(WfEngine* eng, WfDemand* dm, uint32_t var)
 {
     bool back = false;
-    for (uint32_t i = dm->text_n; i < dm->text_count && sg != NULL && !back; i += 1u)
+    dm->rest = false;
+    for (uint32_t i = dm->text_n; i < dm->text_count && var != 0u && !back; i += 1u)
     {
-        back = dm->texts[i].var == sg->var + 1u;
+        back = dm->texts[i].var == var;
     }
     if (back)
     {
@@ -2527,14 +2530,13 @@ static void wf_dm_settle_cold(WfEngine* eng, WfDemand* dm, const WfDmSeg* sg)
         wf_dm_checked_cold(dm);
     }
     wf_dm_clear_contexts(dm);
-    dm->rest = false;
 }
 
-static inline void wf_dm_settle(WfEngine* eng, WfDemand* dm, const WfDmSeg* sg)
+static inline void wf_dm_settle(WfEngine* eng, WfDemand* dm, uint32_t var)
 {
     if (BUSTER_UNLIKELY(dm->rest))
     {
-        wf_dm_settle_cold(eng, dm, sg);
+        wf_dm_settle_cold(eng, dm, var);
     }
 }
 
@@ -2545,7 +2547,7 @@ static void wf_dm_note_text_cold(WfEngine* eng, const WfHdrRecorder* rec, uint32
     WfDemand* const dm = eng->dm_items && !eng->dm_full ? wf_dm_ensure_cold(eng) : NULL;
     if (dm != NULL && !dm->filled)
     {
-        wf_dm_settle(eng, dm, NULL);
+        wf_dm_settle(eng, dm, 0u);
         WfDmText* const last = &dm->texts[dm->text_count - (dm->text_count != 0u ? 1u : 0u)];
         if (dm->text_count != 0u && last->recording == rec->number && last->no == rec->ip_count && last->end == start)
         {
@@ -2579,7 +2581,7 @@ static bool wf_dm_opens_cold(WfEngine* eng, const WfDmSeg* sg, uint32_t fill)
     const bool result = !eng->dm_full && !dm->filled && !eng->pp_deferred_macro && eng->pp_spill_head == eng->pp_spill_tail && wf_dm_at_file_scope(eng, dm, fill);
     if (result)
     {
-        wf_dm_settle(eng, dm, sg);
+        wf_dm_settle(eng, dm, sg->var + 1u);
         wf_dm_before_cold(eng, dm, fill);
     }
     return result;
@@ -2817,7 +2819,7 @@ static void wf_dm_edge_keep_cold(WfEngine* eng)
         e->macs = macs;
         wf_dm_edge_shares_cold(dm, e);
         e->quiet = dm->cond_quiet;
-        wf_dm_settle(eng, dm, NULL);
+        wf_dm_settle(eng, dm, 0u);
         wf_dm_contexts_cold(dm, UINT32_MAX);
         e->context_all = dm->context_all;
         e->kept = dm->kept_count;
@@ -2844,7 +2846,7 @@ static bool wf_dm_edge_take_cold(WfEngine* eng, WfDmEdge* e, uint32_t fill)
               BUSTER_WF_DM_FITS(dm, acts, dm->act_count + e->op_n) && wf_dm_items_fit(dm, dm->unit_items + e->item_n) &&
               (e->op_n == 0u || (!eng->dm_full && wf_dm_at_file_scope(eng, dm, fill)));
     const uint32_t unit = dm->unit;
-    wf_dm_settle(eng, dm, NULL);
+    wf_dm_settle(eng, dm, 0u);
     if (ok && e->op_n != 0u && dm->own_end != fill)
     {
         wf_dm_before_cold(eng, dm, fill);
@@ -3199,8 +3201,8 @@ static uint32_t wf_dm_fill_cold(WfEngine* eng, uint32_t end, bool goes_on)
     WfDemand* const dm = eng->dm;
     const WfHdrReplayPool* const pool = eng->hdr_pool;
     WfTile* const tile = eng->tile;
-    uint8_t* const tk = tile->kind;
-    uint32_t* const td = tile->data;
+    uint8_t* tk = tile->kind;
+    uint32_t* td = tile->data;
     uint32_t added = 0u;
     dm->filled = true;
     dm->whole = goes_on;
@@ -3281,6 +3283,10 @@ static uint32_t wf_dm_fill_cold(WfEngine* eng, uint32_t end, bool goes_on)
         }
         else
         {
+            // The tile starts shorter than it may get, and moves when it gets longer.
+            wf_tile_need(eng, end + added + 1024u);
+            tk = tile->kind;
+            td = tile->data;
             uint32_t src_end = end;
             uint32_t dst = end + added;
             for (uint32_t w = (dm->unit_items + 63u) >> 6; w > 0u;)

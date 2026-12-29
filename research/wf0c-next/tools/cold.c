@@ -59,7 +59,10 @@ int main(int c, char** a)
     cpu_set_t set; CPU_ZERO(&set); CPU_SET(cpu, &set); if (sched_setaffinity(0, sizeof set, &set)) perror("affinity");
     int null = open("/dev/null", O_WRONLY | O_CLOEXEC);
     int g = getenv("COLD_NO_COUNTERS") ? -1 : counter(cpu, PERF_TYPE_HARDWARE, PERF_COUNT_HW_CPU_CYCLES, 1, 0, -1);
-    if (g >= 0) { counter(cpu, PERF_TYPE_HARDWARE, PERF_COUNT_HW_CPU_CYCLES, 0, 1, g); counter(cpu, PERF_TYPE_HARDWARE, PERF_COUNT_HW_INSTRUCTIONS, 1, 0, g); counter(cpu, PERF_TYPE_HARDWARE, PERF_COUNT_HW_BRANCH_MISSES, 1, 0, g);
+    // COLD_EVENTS=EVENT:UMASK,... in hex: four raw events of the user's code in place of the kernel's cycles, instructions, mispredictions and L1I misses
+    const char* raw = getenv("COLD_EVENTS");
+    if (g >= 0 && raw) { for (const char* q = raw; *q;) { char* e; uint64_t ev = strtoull(q, &e, 16), um = *e == ':' ? strtoull(e + 1, &e, 16) : 0; if (counter(cpu, PERF_TYPE_RAW, (ev & 0xff) | um << 8 | (ev >> 8) << 32, 1, 0, g) < 0) perror(q); q = *e == ',' ? e + 1 : e; } }
+    else if (g >= 0) { counter(cpu, PERF_TYPE_HARDWARE, PERF_COUNT_HW_CPU_CYCLES, 0, 1, g); counter(cpu, PERF_TYPE_HARDWARE, PERF_COUNT_HW_INSTRUCTIONS, 1, 0, g); counter(cpu, PERF_TYPE_HARDWARE, PERF_COUNT_HW_BRANCH_MISSES, 1, 0, g);
         counter(cpu, PERF_TYPE_HW_CACHE, PERF_COUNT_HW_CACHE_L1I | PERF_COUNT_HW_CACHE_OP_READ << 8 | PERF_COUNT_HW_CACHE_RESULT_MISS << 16, 1, 0, g); }
     else fprintf(stderr, "no counters: %s\n", strerror(errno));
     static uint32_t bag[64][16][64]; static int left[64][16]; uint64_t seed = getenv("COLD_SEED") ? strtoull(getenv("COLD_SEED"), 0, 10) : now() | 1;

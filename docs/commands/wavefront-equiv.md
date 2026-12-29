@@ -27,7 +27,7 @@ clang -std=c17 -O2 -march=x86-64-v3 -maes -Isrc -fno-strict-aliasing -Wall -Wext
 | `order` | Equal, as far as the comparison gets, if calls, or calls and stores, leave alone what is read around them, and `wf_equiv` can't tell that C leaves that open. Where a sequence point decides it, `order` is a bug |
 | `undefined` | Every path of clang's code ends in undefined behaviour |
 | `differs` | There are inputs that show it. The report says what differs |
-| `undecided` | With the reason: too many paths or steps, or something that has no model yet. That is `long double` (#6467), arrays of variable length (#6470), and `cpuid` and a few more instructions and types (#6471) |
+| `undecided` | With the reason: too many paths or steps, or something that has no model yet. That is `long double` (#6467) and arrays of variable length (#6470) |
 | `unreadable` | An object, clang's IR or its report of the frames is missing or broken. Never expected |
 
 ## What it compares
@@ -49,8 +49,9 @@ clang -std=c17 -O2 -march=x86-64-v3 -maes -Isrc -fno-strict-aliasing -Wall -Wext
 - **Values.** Equal values mostly have one form. Where they don't, their bits are compared as decision diagrams. A product, a
   quotient or a floating-point result is a function of its operands, with a few exact rules.
 - **Floating point.** Results are compared, in the environment that C gives without `#pragma STDC FENV_ACCESS ON`: rounding to
-  nearest, no trap for any exception, and nobody who reads the status flags. So a proof doesn't say that both codes leave the same
-  flags, or trap alike where traps are on.
+  nearest and no trap for any exception. `comiss`/`comisd` (`vcomiss`/`vcomisd`) also track `FE_INVALID` (`MXCSR.IE`) where a
+  function observes it through `<fenv.h>` (`fetestexcept`, `fegetexceptflag`, `fegetenv`, `feholdexcept`, `feupdateenv`) or
+  `stmxcsr`/`vstmxcsr`, so signalling and quiet comparisons are told apart there; other exception flags and traps are not compared.
 - **Differences** need an example: numbers for the registers and for memory with which the two codes really differ. C leaves
   the sign and the fraction of a NaN that an operation gives open, so these bits show none. Infinity in its place shows one if
   the whole number is compared. If only a part is, as where code stores a number in halves, its bits don't say which of the two it
@@ -97,8 +98,8 @@ clang -std=c17 -O2 -march=x86-64-v3 -maes -Isrc -fno-strict-aliasing -Wall -Wext
 
 `wf_gates --only equiv` compares both compilers with clang on the `objcheck` gate's [corpora](wavefront-checks.md#the-corpora) and
 fixtures, but for two of the RAD Debugger's programs.
-Of 20,000 functions, 79% are proved for `buster-cc` and 7% more to 3 turns; 11% are undecided. It takes 29 s on the 9700X and
-127 s in a 4-CPU container, and runs in the merge queue and in full runs, on the item `m1`. What it may find is in
+Of 20,000 functions, 79% are proved for `buster-cc` and 7% more to 3 turns; 11% are undecided. It takes
+117 s in a 4-CPU container, with both versions' drivers, and runs in the merge queue and in full runs, on the item `m1`. What it may find is in
 `src/samples/compiler/equiv/known.tsv`: each difference and `order` with its reason, the units that clang refuses, and how
 many functions of each group must be proved for every input (`at least`) and to 3 turns (`at least to 3 turns`), where one
 that our object leaves out counts as proved. Anything else fails: a line that no longer happens, too, and an object or a
@@ -111,7 +112,7 @@ clang's that can't be read (`unreadable`). When it fails:
   shows why (RAD's paths start in its `build/`):
 
   ```sh
-  grep -P '^lua/lcode\t' TMP/equiv.1.tsv > one.tsv
+  grep -P '^lua/lcode\t' TMP/equiv.tsv > one.tsv
   TMP/wf_equiv --cc TMP/buster-cc --list one.tsv --function stringK
   ```
 
@@ -123,6 +124,10 @@ clang's that can't be read (`unreadable`). When it fails:
   with the one before the change. Lower the number only with a reason in the pull request.
 
 A budget of steps, not of time, ends a function (`--steps`), so every machine gives the same verdicts.
+
+**Both host versions** are judged at once with `--other-arch v3`, as on `m1` ([#6507](https://github.com/buster14a/buster/issues/6507)). The gate then also builds the AVX2 version's
+`buster-cc` and `buster-opt`, and `wf_equiv` runs them (`--other-cc`, `--other-opt`) on each text that it compiles. Each has to write the object that is judged, byte for byte, or
+refuse the unit with the same message. A refusal is an exit status of 1 and an error; anything else is `failed`, which no line of `known.tsv` can expect. A line `UNIT, compiler, -, other build` says what differs: compile the unit with both, and look at the first function whose code isn't the same.
 
 ## The self-test
 

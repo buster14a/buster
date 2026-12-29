@@ -21,7 +21,6 @@ struct WfItems
 {
     WfLanes type;   // the words of the items' types
     WfLanes name;   // wf_param_pack's words: the name, 0 if the item has none, and its type's code
-    WfLanes before; // the codes of the types in front of the stars
     uint32_t count; // how many lanes hold an item: those up to the first that isn't plain
     uint32_t next;  // how many tokens they are, with the last one's separator
     bool more;      // no lane was refused: what follows may be more of them
@@ -163,12 +162,15 @@ static void wf_items_read(const WfEngine* eng, const uint8_t* kinds, const uint3
     {
         const WfLanes by_tag = (WfLanes)((item & tag_names) != 0u);
         const WfLanes tag = (WfLanes)_mm512_castsi512_si256(_mm512_permutex2var_epi32(d0, _mm512_castsi256_si512((__m256i)(base_at + 1u)), d1)) & by_tag;
-        const uint32_t* const structs = eng->tag_struct_id;
-        const WfLanes number = {
-            structs[tag[0]], structs[tag[1]], structs[tag[2]], structs[tag[3]], structs[tag[4]], structs[tag[5]], structs[tag[6]], structs[tag[7]],
+        const uint32_t* const values = eng->tag_struct_id;
+        const WfLanes value = {
+            values[tag[0]], values[tag[1]], values[tag[2]], values[tag[3]], values[tag[4]], values[tag[5]], values[tag[6]], values[tag[7]],
         };
-        bad |= by_tag & (WfLanes)(number == 0u);
-        word = wf_lanes_pick(by_tag, BUSTER_WF_TY_STRUCT | ((number & 0x1fffu) << BUSTER_WF_TY_ID_SHIFT), word);
+        // wf_tag_record_sid: a tag of another kind of type has more bits than a structure's number.
+        const WfLanes is_union = (WfLanes)((item & (tag_names & (wf_items_is(k, WF_TOK_KW_UNION) << 1))) != 0u);
+        const WfLanes number = (value & ~BUSTER_WF_TAG_PROTOS_MASK) ^ (is_union & BUSTER_WF_TAG_UNION_BIT);
+        bad |= by_tag & (WfLanes)(number - 1u >= BUSTER_WF_TAG_SID_MASK);
+        word = wf_lanes_pick(by_tag, BUSTER_WF_TY_STRUCT | ((number & BUSTER_WF_TAG_SID_MASK) << BUSTER_WF_TY_ID_SHIFT), word);
     }
     const WfLanes base_code = extra & BUSTER_WF_TYPE_CODE_MASK;
     const WfLanes code = base_code | (is_const & BUSTER_WF_TYPE_CONST);
@@ -200,11 +202,49 @@ static void wf_items_read(const WfEngine* eng, const uint8_t* kinds, const uint3
     const uint32_t count = _tzcnt_u32(~good);
     out->type = type;
     out->name = name | (type_code << BUSTER_WF_PARAM_CODE_SHIFT);
-    out->before = code;
     out->count = count;
     out->more = good == lanes && lanes != 0u;
     out->next = 32u - _lzcnt_u32(_pdep_u32((1u << count) >> 1, seps));
 }
+
+// With BUSTER_WF_CHECK_DECLARATORS the readers of any type and any declarator are asked about each item that begins at token p of the tile.
+#if BUSTER_WF_CHECK_DECLARATORS
+static inline __attribute__((always_inline)) bool wf_parse_type_spec(WfEngine* eng, uint32_t* pos_io, uint32_t limit, WfType* out, bool* out_static, bool* out_extern, bool* out_typedef, WfWalk walk);
+BUSTER_WF_COLD
+static void wf_check_items(WfEngine* eng, uint32_t p, uint32_t limit, WfDeclMode mode, const WfItems* items)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    for (uint32_t i = 0u; i < items->count && !eng->failed; i += 1u)
+    {
+        WfType spec = { 0 };
+        uint32_t first = p;
+        const bool ok = wf_parse_type_spec(eng, &first, limit, &spec, NULL, NULL, NULL, wf_walk_type());
+        uint32_t end = first;
+        while (kinds[end] == WF_TOK_STAR || wf_type_qual_of(kinds[end]) != 0u)
+        {
+            end += 1u;
+        }
+        end += kinds[end] == WF_TOK_IDENT ? 1u : 0u;
+        if (!ok)
+        {
+            fprintf(stderr, "wf_items_read took what is no type at token %u\n", p);
+            abort();
+        }
+        const uint32_t name = items->name[i];
+        wf_check_declarator(eng, first, end, limit, spec, mode, name & BUSTER_WF_PARAM_ID_MASK, wf_type_make(items->type[i], name >> BUSTER_WF_PARAM_CODE_SHIFT));
+        p = end + 1u;
+    }
+}
+#else
+static inline void wf_check_items(WfEngine* eng, uint32_t p, uint32_t limit, WfDeclMode mode, const WfItems* items)
+{
+    (void)eng;
+    (void)p;
+    (void)limit;
+    (void)mode;
+    (void)items;
+}
+#endif
 
 // wf_ty_may_hold_half_float for eight types.
 static inline __attribute__((always_inline)) WfLanes wf_items_may_hold_half_float(const WfEngine* eng, WfLanes type)
@@ -214,20 +254,6 @@ static inline __attribute__((always_inline)) WfLanes wf_items_may_hold_half_floa
     const WfLanes numbered = (WfLanes)((type & (BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID)) != 0u) & (type & BUSTER_WF_TY_ID_MASK);
     return numbered | (~is_struct & type & BUSTER_WF_TY_HALF_FLOAT) | (is_struct & (WfLanes)(number - eng->half_float_first < eng->half_float_span));
 }
-
-typedef struct WfFnParamRes WfFnParamRes;
-struct WfFnParamRes
-{
-    uint32_t* dst_pids; // wf_param_pack's words, room for BUSTER_WF_MAX_PARAMS
-    uint32_t* dst_ptys;
-    uint32_t nparams;
-    uint32_t p64_mask;
-    bool is_variadic;
-    bool has_special;
-    bool record_sig;
-    bool may_be_names; // set by the caller: the list may be an old-style definition's, `(a, b)`
-    bool has_names;    // and it is one
-};
 
 // Whether a function that returns ty needs a signature for its result alone.
 static inline bool wf_result_is_special(const WfEngine* eng, uint32_t ty)

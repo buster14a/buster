@@ -140,6 +140,7 @@ struct EqEvent
     uint32_t at;
     EqTerm callee;
     EqTerm memory;
+    EqBit fp_invalid;
 };
 
 // A static local. Of a path of clang's code: what it came to, in this order. Of a pair: where ours is, which has no name.
@@ -1449,7 +1450,8 @@ static bool eq_is_own_local(const Eq* q, EqTerm addr)
 
 static uint64_t eq_local_address(const EqState* s, uint32_t local, uint64_t at)
 {
-    return BUSTER_EQ_LOCALS + ((uint64_t)s->locals[local].version << 32) + ((uint64_t)s->locals[local].number << 24) + at;
+    // Offset by half a slot so negative displacements folded into a local's base (such as p + n * 64 - 8) stay in the same local and version.
+    return BUSTER_EQ_LOCALS + ((uint64_t)s->locals[local].version << 32) + ((uint64_t)s->locals[local].number << 24) + UINT64_C(0x800000) + at;
 }
 
 // An instruction traps if the bit TRAPS holds. On a path that goes on, clang's code didn't, so ours may not either, as WHY says.
@@ -1487,9 +1489,9 @@ static void eq_check_alignment(EqRun* run, EqState* s, const EqOperand* o, EqTer
     uint64_t skew = 0u;
     for (uint32_t i = 0u; i < s->local_count && base >= BUSTER_EQ_LOCALS && base < BUSTER_EQ_LOCALS_END; i += 1u)
     {
-        skew = base - eq_local_address(s, i, 0u) < s->locals[i].hi - s->locals[i].lo ? s->locals[i].lo & 15u : skew;
+        skew = (base >> 24) == (eq_local_address(s, i, 0u) >> 24) ? s->locals[i].lo & 15u : skew;
     }
-    const EqBit off = placed && s->side == 1u ? (right ? BUSTER_EQ_FALSE : BUSTER_EQ_TRUE) : eq_not(eq_is_zero(q, eq_ext(q, eq_offset(q, addr, skew), 0u, 4u)));
+    const EqBit off = placed ? (right ? BUSTER_EQ_FALSE : BUSTER_EQ_TRUE) : eq_not(eq_is_zero(q, eq_ext(q, eq_offset(q, addr, skew), 0u, 4u)));
     if (s->side == 0u && off == BUSTER_EQ_TRUE)
     {
         eq_undecided(s, "a vector of clang's that isn't aligned");
@@ -1501,12 +1503,27 @@ static void eq_check_alignment(EqRun* run, EqState* s, const EqOperand* o, EqTer
 }
 
 // The same for a vector of BYTES bytes that isn't one of SSE's.
-static void eq_check_wide_alignment(EqRun* run, EqState* s, EqTerm addr, uint32_t bytes)
+static void eq_check_wide_alignment(EqRun* run, EqState* s, const EqOperand* o, EqTerm addr, uint32_t bytes)
 {
     Eq* const q = &run->q;
+    const EqObject* const ob = run->object[s->side];
+    const EqRel* const rel = o != NULL && o->rel != 0u ? &ob->rels[o->rel - 1u] : NULL;
     const uint32_t bits = (uint32_t)__builtin_ctz(bytes);
-    const EqBit off = eq_not(eq_is_zero(q, eq_ext(q, addr, 0u, bits)));
-    if (s->side == 0u && off != BUSTER_EQ_FALSE)
+    const uint64_t mask = (uint64_t)bytes - 1u;
+    const bool placed = rel != NULL && rel->into != 0u && eq_is_const(q, addr);
+    const bool right = placed && ob->o.sections[rel->into].sh_addralign >= bytes && (eq_target_place(ob, rel) & mask) == 0u;
+    const uint64_t base = eq_constant_part(q, addr);
+    uint64_t skew = 0u;
+    for (uint32_t i = 0u; i < s->local_count && base >= BUSTER_EQ_LOCALS && base < BUSTER_EQ_LOCALS_END; i += 1u)
+    {
+        skew = (base >> 24) == (eq_local_address(s, i, 0u) >> 24) ? s->locals[i].lo & mask : skew;
+    }
+    const EqBit off = placed ? (right ? BUSTER_EQ_FALSE : BUSTER_EQ_TRUE) : eq_not(eq_is_zero(q, eq_ext(q, eq_offset(q, addr, skew), 0u, bits)));
+    if (s->side == 0u && off == BUSTER_EQ_TRUE)
+    {
+        eq_undecided(s, "a vector of clang's that isn't aligned");
+    }
+    else if (s->side == 0u && off != BUSTER_EQ_FALSE)
     {
         // The first version's code is right, so this can't happen.
         eq_learn(q, &s->path, eq_not(off));
@@ -3722,7 +3739,9 @@ static EqTerm eq_place_value(EqRun* run, EqState* s, const EqPlace* p)
     }
     else
     {
-        v = eq_ext(q, s->x[p->reg][p->kind == 'y' ? 1u : 0u], 0u, p->width);
+        const uint32_t lane = p->kind == 'y' ? 1u : p->lane;
+        const EqTerm reg = eq_wide_register(run, s, &s->x[p->reg][lane], 8u * p->reg + lane);
+        v = eq_ext(q, reg, 0u, p->width);
     }
     return v;
 }
@@ -3754,11 +3773,12 @@ static void eq_after_call(EqRun* run, EqState* s, const EqSignature* sig, uint32
     for (uint32_t i = 0u; i < sig->result_count; i += 1u)
     {
         const EqPlace* const p = &sig->results[i];
-        const EqTerm word = eq_word(q, 64u, p->kind == 'r' ? EQ_W_RESULT : EQ_W_VRESULT, number, p->kind == 'y' ? 16u + p->reg : p->reg, 0u);
+        const uint32_t lane = p->kind == 'y' ? 1u : p->lane;
+        const EqTerm word = eq_word(q, 64u, p->kind == 'r' ? EQ_W_RESULT : EQ_W_VRESULT, number, lane * 16u + p->reg, 0u);
         // The bits above a narrow result are nobody's, and a _Bool is 0 or 1.
         const EqTerm low = p->truth ? eq_zext(q, eq_ext(q, word, 0u, 1u), 8u) : eq_ext(q, word, 0u, p->width);
         const uint32_t width = eq_at(q, low)->width;
-        EqTerm* const to = p->kind == 'r' ? &s->r[p->reg] : &s->x[p->reg][p->kind == 'y' ? 1u : 0u];
+        EqTerm* const to = p->kind == 'r' ? &s->r[p->reg] : &s->x[p->reg][lane];
         *to = width == 64u ? low : eq_cat(q, eq_ext(q, *to, width, 64u - width), low);
     }
     eq_clear_flags(s);
@@ -3833,6 +3853,7 @@ static bool eq_arithmetic_call(EqRun* run, EqState* s, const char* name)
             v[k] = eq_place_value(run, s, &sig->args[k]);
         }
         uint32_t op = function;
+        // All binary128 NaNs count as one canonical value (eq_from_f128), which the rewrites a - b -> a + (-b), 2 * a -> a + a, and a / 2 -> a * 0.5 rely on.
         if (op == EQ_N_TF_SUB)
         {
             op = EQ_N_TF_ADD;
@@ -3982,6 +4003,46 @@ static const char* eq_to_follow(const EqRun* run, const char* name)
     return !may ? NULL : own != UINT32_MAX ? run->object[1]->functions[own].name : run->object[0]->functions[f].name;
 }
 
+// Whether a call of NAME observes FE_INVALID (x86-64 Linux bit 0 of the exception mask), and its effective mask bit.
+static bool eq_fenv_observed(Eq* q, const EqEvent* e, EqBit* mask)
+{
+    bool reads = false;
+    *mask = BUSTER_EQ_TRUE;
+    if (strcmp(e->name, "fetestexcept") == 0)
+    {
+        reads = true;
+        *mask = e->sig->arg_count >= 1u ? eq_bits(q, e->values[0])[0] : BUSTER_EQ_TRUE;
+    }
+    else if (strcmp(e->name, "fegetexceptflag") == 0)
+    {
+        reads = true;
+        *mask = e->sig->arg_count >= 2u ? eq_bits(q, e->values[1])[0] : BUSTER_EQ_TRUE;
+    }
+    else if (strcmp(e->name, "fegetenv") == 0 || strcmp(e->name, "feholdexcept") == 0 || strcmp(e->name, "feupdateenv") == 0)
+    {
+        reads = true;
+    }
+    return reads;
+}
+
+// Updates S's FE_INVALID flag after a call of E.
+static void eq_fenv_after_event(Eq* q, EqState* s, const EqEvent* e)
+{
+    if (strcmp(e->name, "feclearexcept") == 0)
+    {
+        const EqBit clear = e->sig->arg_count >= 1u ? eq_bits(q, e->values[0])[0] : BUSTER_EQ_TRUE;
+        s->fp_invalid = eq_and(q, eq_fenv_bit(q, s->fp_invalid), eq_not(clear));
+    }
+    else if (strcmp(e->name, "feholdexcept") == 0)
+    {
+        s->fp_invalid = BUSTER_EQ_FALSE;
+    }
+    else if (strcmp(e->name, "fetestexcept") != 0 && strcmp(e->name, "fegetexceptflag") != 0 && strcmp(e->name, "fegetenv") != 0)
+    {
+        s->fp_invalid = UINT32_MAX - s->version;
+    }
+}
+
 // Compares what our code does with what clang's code did at this point of the path.
 static void eq_compare_event(EqRun* run, EqState* s, const EqEvent* e, const EqHappening* h)
 {
@@ -4030,6 +4091,18 @@ static void eq_compare_event(EqRun* run, EqState* s, const EqEvent* e, const EqH
             eq_differ(run, "%%al, the vector registers with arguments, at the call of %s", e->name);
         }
     }
+    if (s->end == EQ_RUNNING && !run->differs && s->undecided == NULL)
+    {
+        EqBit mask = BUSTER_EQ_FALSE;
+        if (eq_fenv_observed(q, e, &mask))
+        {
+            const EqBit a_inv = eq_and(q, eq_fenv_bit(q, e->fp_invalid), mask);
+            const EqBit b_inv = eq_and(q, eq_fenv_bit(q, s->fp_invalid), mask);
+            const EqTerm theirs = eq_choose(q, a_inv, eq_const(q, 1u, 8u), eq_const(q, 0u, 8u));
+            const EqTerm ours = eq_choose(q, b_inv, eq_const(q, 1u, 8u), eq_const(q, 0u, 8u));
+            (void)eq_same_value(run, s, theirs, ours, "FE_INVALID at the call of ", e->name);
+        }
+    }
     if (s->end == EQ_RUNNING)
     {
         eq_same_memory(run, s, e->memory, s->memory, false, "memory at the call of ", e->name);
@@ -4062,6 +4135,7 @@ static const EqEvent* eq_do_event(EqRun* run, EqState* s, const EqHappening* h)
             e->values[i] = h->values != NULL ? h->values[i] : hidden ? s->r[EQ_RDI] : eq_place_value(run, s, &h->sig->args[i]);
         }
         e->memory = s->memory;
+        e->fp_invalid = s->fp_invalid;
         s->events = run->event_count;
         run->event_count += 1u;
     }
@@ -4091,6 +4165,7 @@ static const EqEvent* eq_do_event(EqRun* run, EqState* s, const EqHappening* h)
         }
         s->version += 1u;
         s->memory = eq_memory_after(run, s, run->relaxed ? e->memory : eq_memory(q, s->version));
+        eq_fenv_after_event(q, s, e);
         const bool last = s->side == 1u && s->version == run->ref_event_count && run->walk[0]->now.end == EQ_IS_CUT;
         s->end = never ? EQ_NEVER_RETURNS : last ? EQ_IS_CUT : s->end;
     }
@@ -4152,6 +4227,84 @@ static void eq_try_again(EqRun* run, EqState* s, EqTerm addr, EqTerm expected)
         {
             eq_learn(q, &s->path, eq_test(q, EQ_IS_EQUAL, expected, found));
         }
+    }
+}
+
+static void eq_do_cpuid(EqRun* run, EqState* s)
+{
+    static const EqSignature two = { .arg_count = 2u };
+    Eq* const q = &run->q;
+    const EqTerm leaf = eq_ext(q, s->r[EQ_RAX], 0u, 32u);
+    const uint64_t lv = eq_at(q, leaf)->imm;
+    const bool ignores_ecx = eq_is_const(q, leaf) && (lv <= 3u || lv == 5u || lv == 6u || (lv >= 0x80000000u && lv <= 0x80000008u));
+    const EqTerm values[2] = { leaf, ignores_ecx ? eq_const(q, 0u, 32u) : eq_ext(q, s->r[EQ_RCX], 0u, 32u) };
+    const EqHappening h = { .name = "cpuid", .sig = &two, .values = values, .callee = eq_name_address(run, "cpuid") };
+    if (eq_do_event(run, s, &h) != NULL)
+    {
+        static const uint8_t regs[4] = { EQ_RAX, EQ_RBX, EQ_RCX, EQ_RDX };
+        for (uint32_t i = 0u; i < 4u; i += 1u)
+        {
+            s->r[regs[i]] = eq_zext(q, eq_ext(q, eq_word(q, 64u, EQ_W_RESULT, s->version, regs[i], 0u), 0u, 32u), 64u);
+        }
+        s->at += 1u;
+    }
+}
+
+static void eq_do_xgetbv(EqRun* run, EqState* s)
+{
+    static const EqSignature one = { .arg_count = 1u };
+    Eq* const q = &run->q;
+    const EqTerm values[1] = { eq_ext(q, s->r[EQ_RCX], 0u, 32u) };
+    const EqHappening h = { .name = "xgetbv", .sig = &one, .values = values, .callee = eq_name_address(run, "xgetbv") };
+    if (eq_do_event(run, s, &h) != NULL)
+    {
+        s->r[EQ_RAX] = eq_zext(q, eq_ext(q, eq_word(q, 64u, EQ_W_RESULT, s->version, EQ_RAX, 0u), 0u, 32u), 64u);
+        s->r[EQ_RDX] = eq_zext(q, eq_ext(q, eq_word(q, 64u, EQ_W_RESULT, s->version, EQ_RDX, 0u), 0u, 32u), 64u);
+        s->at += 1u;
+    }
+}
+
+static void eq_do_cmpxchg16b(EqRun* run, EqState* s, const EqInsn* in)
+{
+    static const EqSignature five = { .arg_count = 5u };
+    Eq* const q = &run->q;
+    const EqTerm addr = eq_operand_address(run, s, in, &in->v[0]);
+    eq_check_alignment(run, s, &in->v[0], addr);
+    const EqTerm exp_lo = s->r[EQ_RAX];
+    const EqTerm exp_hi = s->r[EQ_RDX];
+    const EqTerm des_lo = s->r[EQ_RBX];
+    const EqTerm des_hi = s->r[EQ_RCX];
+    const bool own = (eq_is_frame_term(q, addr) && eq_is_private(run, s, eq_at(q, addr)->imm)) || !in->lock;
+    EqTerm old_lo = 0u;
+    EqTerm old_hi = 0u;
+    bool goes_on = !run->differs && s->undecided == NULL && s->end == EQ_RUNNING;
+    if (goes_on && own)
+    {
+        old_lo = eq_read_memory(run, s, addr, 8u);
+        old_hi = eq_read_memory(run, s, eq_offset(q, addr, 8u), 8u);
+    }
+    else if (goes_on)
+    {
+        const EqTerm values[5] = { eq_leaving(run, s, addr), des_lo, des_hi, exp_lo, exp_hi };
+        const EqHappening h = { .name = "atomic compare and exchange 16", .sig = &five, .values = values, .callee = eq_name_address(run, "atomic compare and exchange 16") };
+        eq_touch(run, s, values[0], 16u, true);
+        goes_on = eq_do_event(run, s, &h) != NULL;
+        old_lo = eq_word(q, 64u, EQ_W_RESULT, s->version, EQ_RAX, 0u);
+        old_hi = eq_word(q, 64u, EQ_W_RESULT, s->version, EQ_RDX, 0u);
+    }
+    if (goes_on)
+    {
+        const EqBit same = eq_and(q, eq_test(q, EQ_IS_EQUAL, exp_lo, old_lo), eq_test(q, EQ_IS_EQUAL, exp_hi, old_hi));
+        if (own)
+        {
+            eq_write_memory(run, s, addr, eq_choose(q, same, des_lo, old_lo));
+            eq_write_memory(run, s, eq_offset(q, addr, 8u), eq_choose(q, same, des_hi, old_hi));
+        }
+        s->r[EQ_RAX] = eq_choose(q, same, exp_lo, old_lo);
+        s->r[EQ_RDX] = eq_choose(q, same, exp_hi, old_hi);
+        const EqBit bits[5] = { BUSTER_EQ_FALSE, BUSTER_EQ_FALSE, same, BUSTER_EQ_FALSE, BUSTER_EQ_FALSE };
+        eq_set_bits(s, EQ_F_ZERO, bits);
+        s->at += 1u;
     }
 }
 
@@ -4718,6 +4871,10 @@ static void eq_advance(EqRun* run, EqWalk* w, EqState* s)
     {
         eq_end_long(run, s, "a long path");
     }
+    else if (in->op == EQ_X_CMPXCHG16B)
+    {
+        eq_do_cmpxchg16b(run, s, in);
+    }
     else if (in->lock || (in->op == EQ_X_XCHG && (in->v[0].kind == 'm' || in->v[1].kind == 'm')))
     {
         eq_do_atomic(run, s, in);
@@ -4735,6 +4892,8 @@ static void eq_advance(EqRun* run, EqWalk* w, EqState* s)
                 }
                 break;
             case EQ_X_SYSCALL: eq_do_syscall(run, s, in); break;
+            case EQ_X_CPUID: eq_do_cpuid(run, s); break;
+            case EQ_X_XGETBV: eq_do_xgetbv(run, s); break;
             case EQ_X_FENCE: s->at += eq_do_fence(run, s) ? 1u : 0u; break;
             case EQ_X_RET: eq_do_return(run, s); break;
             // clang's sanitizers trap with ud1. Its ud2 is where the IR says that nothing comes, but for a __builtin_trap.
@@ -4846,10 +5005,15 @@ static void eq_enter(EqRun* run, EqWalk* w, uint32_t side, const EqSignature* si
     }
     s->r[EQ_RSP] = eq_const(q, run->entry, 64u);
     s->memory = eq_memory(q, 0u);
+    s->fp_invalid = UINT32_MAX;
     for (uint32_t i = 0u; i < sig->arg_count; i += 1u)
     {
         const EqPlace* const p = &sig->args[i];
         const bool extended = run->pair && p->extends;
+        if (p->kind == 'x' && p->lane >= 2u)
+        {
+            s->x[p->reg][p->lane] = eq_word(q, 64u, EQ_W_VREG, 32u + 8u * p->reg + p->lane, 0u, 0u);
+        }
         if (extended && p->kind == 'r')
         {
             s->r[p->reg] = eq_cat(q, eq_ext(q, s->r[p->reg], 32u, 32u), eq_extended(q, p, s->r[p->reg]));
@@ -5481,6 +5645,7 @@ static enum EqVerdict eq_judge_here(EqRun* run, uint32_t* how)
     char why[sizeof(run->why)];
     char open[sizeof(run->why)] = ""; // why there was no proof, for the first way without a difference
     uint8_t without = 0u;
+    const uint64_t every = run->every;
     enum EqVerdict result = eq_look(run, EQ_STRICTLY, how);
     snprintf(why, sizeof(why), "%s", run->why);
     const char* lacks = run->lacks; // of the difference in WHY
@@ -5493,6 +5658,7 @@ static enum EqVerdict eq_judge_here(EqRun* run, uint32_t* how)
     run->looked_count = 0u;
     for (uint32_t open = EQ_AS_C_ALLOWS; open <= EQ_LAST_FIRST && source && result == EQ_DIFFERS; open += 1u)
     {
+        run->every = every;
         const enum EqVerdict v = eq_look(run, (enum EqStrictness)open, how);
         if (v == EQ_UNDECIDED && (run->agrees || run->walk[0]->paths > paths))
         {
@@ -5514,6 +5680,7 @@ static enum EqVerdict eq_judge_here(EqRun* run, uint32_t* how)
     }
     for (uint32_t relaxed = EQ_CALLS_APART; relaxed <= EQ_ALL_APART && result == EQ_DIFFERS; relaxed += 1u)
     {
+        run->every = every;
         const enum EqVerdict v = eq_look(run, (enum EqStrictness)relaxed, how);
         const bool proved = eq_is_proof(v);
         unsettled = unsettled || v == EQ_UNDECIDED || (v == EQ_DIFFERS && run->lacks != NULL);
