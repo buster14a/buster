@@ -1213,7 +1213,9 @@ static uint32_t wf_sink_populate_fn_cache_cold(WfB1FnCtx* fc, uint32_t id)
             wf_check_half_float_fn(eng, id);
         }
         // An always_inline function may have to be expanded, which is asked at each call.
+        // Overloaded and unavailable functions always go through wf_sink_eval_direct_call_slow_cold (#6927).
         if (is_function && mc->fn_cache_count < mc->fn_cache_cap &&
+            !(eng->has_overloads && (wf_bind_fn_is_overload(eng->binds[id]) || wf_ov_is_unavailable_cold(eng, id))) &&
             (eng->binds[id] & (BUSTER_WF_FUNC_ALWAYS_INLINE_BIT | BUSTER_WF_FUNC_STATIC_BIT | BUSTER_WF_FUNC_EXTDEF_BIT)) != BUSTER_WF_FUNC_ALWAYS_INLINE_BIT)
         {
             const WfBind fb = eng->binds[id];
@@ -1316,36 +1318,57 @@ static uint32_t wf_sink_populate_fn_cache_cold(WfB1FnCtx* fc, uint32_t id)
     return out_ci;
 }
 
+BUSTER_WF_OPT_B1_HOT static WfB1Val wf_sink_eval_direct_call(WfB1SinkCtx* sink, uint32_t id, uint32_t* p_io);
+
 BUSTER_WF_OPT_B1_COLD_OZ
 static WfB1Val wf_sink_eval_direct_call_slow_cold(WfB1SinkCtx* sink, uint32_t id, uint32_t* p_io)
 {
     WfB1FnCtx* const fc = wf_sink_fc(sink);
+    WfEngine* const eng = fc->eng;
     uint32_t p = *p_io + 1u; // points at '('
-    WfB1Val callee = wf_b1d_eval_ident_fast(fc, id);
     WfB1Val res = wf_b1_v_none();
-    if (BUSTER_LIKELY(wf_b1_v_kind(callee) != WF_B1_V_NONE))
+    const bool is_ov_call = BUSTER_UNLIKELY(eng->has_overloads && id <= eng->ident_count &&
+                                            wf_bind_sym_kind(eng->binds[id]) == WF_SYM_FUNC &&
+                                            (wf_bind_fn_is_overload(eng->binds[id]) || wf_ov_is_unavailable_cold(eng, id)));
+    if (BUSTER_UNLIKELY(is_ov_call))
     {
-        res = wf_sink_eval_call_args_and_emit(sink, callee, &p);
-    }
-    else
-    {
-        const uint32_t p_before = p;
-        callee = wf_sink_eval_undeclared_ident_cold(sink, id, &p, true);
-        if (p != p_before || !wf_b1_ok(fc))
+        const uint32_t cand_id = wf_ov_resolve_direct_call_cold(eng, id, p, sink->body_limit);
+        if (cand_id != 0u && !eng->failed)
         {
-            res = callee;
+            res = wf_sink_eval_direct_call(sink, cand_id, p_io);
         }
         else
         {
-            res = wf_sink_eval_call_args_and_emit(sink, callee, &p);
+            *p_io = p;
         }
     }
-    const WfBind b = fc->eng->binds[id];
-    if (wf_bind_sym_kind(b) == WF_SYM_FUNC && (b & BUSTER_WF_FUNC_NORETURN_BIT) != 0u)
+    else
     {
-        fc->no_return_at = fc->ssa->draft_count;
+        WfB1Val callee = wf_b1d_eval_ident_fast(fc, id);
+        if (BUSTER_LIKELY(wf_b1_v_kind(callee) != WF_B1_V_NONE))
+        {
+            res = wf_sink_eval_call_args_and_emit(sink, callee, &p);
+        }
+        else
+        {
+            const uint32_t p_before = p;
+            callee = wf_sink_eval_undeclared_ident_cold(sink, id, &p, true);
+            if (p != p_before || !wf_b1_ok(fc))
+            {
+                res = callee;
+            }
+            else
+            {
+                res = wf_sink_eval_call_args_and_emit(sink, callee, &p);
+            }
+        }
+        const WfBind b = eng->binds[id];
+        if (wf_bind_sym_kind(b) == WF_SYM_FUNC && (b & BUSTER_WF_FUNC_NORETURN_BIT) != 0u)
+        {
+            fc->no_return_at = fc->ssa->draft_count;
+        }
+        *p_io = p;
     }
-    *p_io = p;
     return res;
 }
 
@@ -4416,11 +4439,11 @@ static uint64_t wf_sink_close_single(WfB1SinkCtx* sink, uint32_t p, uint32_t bod
 // its operands into OPS, 16 at most, of which the first *N_OUTS are outputs. Returns how many. *WHOLE says that this is all there is to the
 // statement, and that nothing in it is wrong but maybe an operand's expression. What isn't whole is for -O0's lowering to read and refuse.
 BUSTER_WF_OPT_B1_COLD_OZ
-static uint32_t wf_sink_asm_read_cold(WfB1SinkCtx* sink, uint32_t p, uint32_t end, char tmpl[256], WfAsmOp* ops, uint32_t* n_outs, bool* whole)
+static uint32_t wf_sink_asm_read_cold(WfB1SinkCtx* sink, uint32_t p, uint32_t end, char tmpl[512], WfAsmOp* ops, uint32_t* n_outs, bool* whole)
 {
     WfEngine* const eng = wf_sink_fc(sink)->eng;
     const uint8_t* const kinds = eng->tok_kind;
-    uint8_t raw[256];
+    uint8_t raw[512];
     uint32_t q = p + 1u;
     const uint32_t len = wf_unescape_adj_str_cold(eng, &q, end, raw, sizeof(raw) - 1u);
     uint32_t n = 0u;
@@ -4874,6 +4897,8 @@ static uint32_t wf_sink_asm_address_cold(WfB1FnCtx* fc, WfB1Val v)
     return there && !wf_ty_is_bitfield(v.wf_ty) ? wf_b1_addr_of(fc, v) : BUSTER_WF_IR_VAL_NONE;
 }
 
+#include <buster/compiler/opt/b1_asm.c>
+
 // The statement with template TMPL and operands OPS, if it is one of wf_sink_asm_forms. The outputs' objects are evaluated first, then the
 // inputs, each once and in order.
 //   - The locked ones, xchg and the store with a lock behind it are the IR's atomic operations, all sequentially consistent, which is what a
@@ -4983,7 +5008,7 @@ static uint32_t wf_sink_asm_cold(WfB1SinkCtx* sink, uint32_t p, uint32_t body_en
     WfB1FnCtx* const fc = wf_sink_fc(sink);
     const uint8_t* const kinds = fc->eng->tok_kind;
     WfAsmOp ops[16];
-    char tmpl[256];
+    char tmpl[512];
     uint32_t n_outs = 0u;
     bool whole = true;
     bool is_volatile = false;
@@ -5007,6 +5032,7 @@ static uint32_t wf_sink_asm_cold(WfB1SinkCtx* sink, uint32_t p, uint32_t body_en
     bool done = whole && strcmp(tmpl, "syscall") == 0 && wf_sink_syscall_cold(sink, ops, n_outs, n_ops);
     done = done || (whole && strcmp(tmpl, "mov %%fs:0,%0") == 0 && wf_sink_thread_pointer_cold(sink, ops, n_outs, n_ops, is_volatile));
     done = done || (whole && tmpl[0] != 0 && !cpuid && wf_sink_asm_form_cold(sink, tmpl, ops, n_outs, n_ops, is_volatile));
+    done = done || (whole && tmpl[0] != 0 && !cpuid && wf_sink_ext_asm_cold(sink, p, end, ops, n_outs, n_ops, is_volatile));
     fc->unread = fc->unread || !done;
     if (done)
     {
@@ -8342,10 +8368,12 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
         const uint32_t saved_fn_name_id = eng->cur_fn_name_id;
         const uint32_t saved_fn_name_sym = eng->cur_fn_name_sym;
         const uint32_t saved_fn_name_ty = eng->cur_fn_name_ty;
+        const uint32_t saved_ov_lim = eng->ov_visible_limit;
         eng->pragma_pack = fn->pragma_pack;
         eng->cur_fn_name_id = fn->name_id;
         eng->cur_fn_name_sym = 0u;
         eng->cur_fn_name_ty = 0u;
+        eng->ov_visible_limit = fn->ov_limit;
         if (wf_b1_ok(&fc) && !eng->failed && fn->tok_count >= 2u)
         {
             // Tags and enumerators that the body declares end with their block.
@@ -8367,6 +8395,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
         eng->cur_fn_name_id = saved_fn_name_id;
         eng->cur_fn_name_sym = saved_fn_name_sym;
         eng->cur_fn_name_ty = saved_fn_name_ty;
+        eng->ov_visible_limit = saved_ov_lim;
         eng->opt->b1_sink = NULL;
         eng->b1_refused = NULL;
         eng->pragma_pack = saved_pack;
