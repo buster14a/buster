@@ -128,7 +128,7 @@ static const char* const wf_atomic_fn_names[WF_ATOMIC_FN_NONE] = {
 static uint32_t wf_atomic_symbol(WfEngine* eng, WfAtomicFn fn)
 {
     const char* const name = wf_atomic_fn_names[fn];
-    const uint32_t id = wf_intern_one(eng, (const uint8_t*)name, (uint32_t)strlen(name), NULL);
+    const uint32_t id = wf_lower_name_cold(eng, (const uint8_t*)name, (uint32_t)strlen(name));
     uint32_t sym_idx = eng->ident_sym_idx[id];
     if (sym_idx == 0u || wf_sym_is_object_cold(eng, &eng->syms[sym_idx]))
     {
