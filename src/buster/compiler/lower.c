@@ -7869,7 +7869,7 @@ static bool wf_ty_is_uncastable_record(const WfEngine* eng, uint32_t ty)
 }
 
 // Whether a value of type FROM can't become one of type TY, a structure or a vector, without a cast: as a function's result, an argument,
-// an initializer or in an assignment. A vector becomes any other of its size, as clang has it; two structures aren't told apart (#6148).
+// an initializer or in an assignment. A vector becomes any other of its size, as clang has it; two structures aren't told apart (#5564).
 // `_Atomic` makes a type of its own of either, and no difference here (C17 6.5.16.1p1).
 BUSTER_WF_COLD
 static bool wf_record_value_invalid_cold(const WfEngine* eng, uint32_t from, uint32_t ty)

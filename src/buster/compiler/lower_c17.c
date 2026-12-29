@@ -8551,7 +8551,7 @@ static uint32_t wf_transparent_member_cold(WfEngine* eng, uint32_t pty, uint32_t
 }
 
 // Whether an argument of the type ATY for a parameter of the structure or vector type PTY has to be a member of a transparent union
-// (#6261). Another structure isn't refused for a parameter that is no such union (#6148), but a vector of another size is.
+// (#6261). Another structure isn't refused for a parameter that is no such union (#5564), but a vector of another size is.
 static inline bool wf_arg_is_member(const WfEngine* eng, uint32_t pty, uint32_t aty)
 {
     const bool record = (aty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT;
