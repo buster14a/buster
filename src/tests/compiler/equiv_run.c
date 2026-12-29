@@ -1421,7 +1421,7 @@ static void eq_check_alignment(EqRun* run, EqState* s, const EqOperand* o, EqTer
     {
         skew = (base >> 24) == (eq_local_address(s, i, 0u) >> 24) ? s->locals[i].lo & 15u : skew;
     }
-    const EqBit off = placed && s->side == 1u ? (right ? BUSTER_EQ_FALSE : BUSTER_EQ_TRUE) : eq_not(eq_is_zero(q, eq_ext(q, eq_offset(q, addr, skew), 0u, 4u)));
+    const EqBit off = placed ? (right ? BUSTER_EQ_FALSE : BUSTER_EQ_TRUE) : eq_not(eq_is_zero(q, eq_ext(q, eq_offset(q, addr, skew), 0u, 4u)));
     if (s->side == 0u && off == BUSTER_EQ_TRUE)
     {
         eq_undecided(s, "a vector of clang's that isn't aligned");
@@ -1433,12 +1433,27 @@ static void eq_check_alignment(EqRun* run, EqState* s, const EqOperand* o, EqTer
 }
 
 // The same for a vector of BYTES bytes that isn't one of SSE's.
-static void eq_check_wide_alignment(EqRun* run, EqState* s, EqTerm addr, uint32_t bytes)
+static void eq_check_wide_alignment(EqRun* run, EqState* s, const EqOperand* o, EqTerm addr, uint32_t bytes)
 {
     Eq* const q = &run->q;
+    const EqObject* const ob = run->object[s->side];
+    const EqRel* const rel = o != NULL && o->rel != 0u ? &ob->rels[o->rel - 1u] : NULL;
     const uint32_t bits = (uint32_t)__builtin_ctz(bytes);
-    const EqBit off = eq_not(eq_is_zero(q, eq_ext(q, addr, 0u, bits)));
-    if (s->side == 0u && off != BUSTER_EQ_FALSE)
+    const uint64_t mask = (uint64_t)bytes - 1u;
+    const bool placed = rel != NULL && rel->into != 0u && eq_is_const(q, addr);
+    const bool right = placed && ob->o.sections[rel->into].sh_addralign >= bytes && (eq_target_place(ob, rel) & mask) == 0u;
+    const uint64_t base = eq_constant_part(q, addr);
+    uint64_t skew = 0u;
+    for (uint32_t i = 0u; i < s->local_count && base >= BUSTER_EQ_LOCALS && base < BUSTER_EQ_LOCALS_END; i += 1u)
+    {
+        skew = (base >> 24) == (eq_local_address(s, i, 0u) >> 24) ? s->locals[i].lo & mask : skew;
+    }
+    const EqBit off = placed ? (right ? BUSTER_EQ_FALSE : BUSTER_EQ_TRUE) : eq_not(eq_is_zero(q, eq_ext(q, eq_offset(q, addr, skew), 0u, bits)));
+    if (s->side == 0u && off == BUSTER_EQ_TRUE)
+    {
+        eq_undecided(s, "a vector of clang's that isn't aligned");
+    }
+    else if (s->side == 0u && off != BUSTER_EQ_FALSE)
     {
         // The first version's code is right, so this can't happen.
         eq_learn(q, &s->path, eq_not(off));
@@ -3582,7 +3597,7 @@ static void eq_find_signatures(EqRun* run, uint32_t function)
     for (uint32_t i = 0u; i < f->count && sites != NULL; i += 1u)
     {
         const EqInsn* const in = &ob->insns[f->first + i];
-        const char* const name = in->op == EQ_X_CALL ? (eq_is_indirect(in) ? "*" : eq_callee(ob, in)) : in->op == EQ_X_SYSCALL ? "syscall" : in->op == EQ_X_CPUID ? "cpuid" : NULL;
+        const char* const name = in->op == EQ_X_CALL ? (eq_is_indirect(in) ? "*" : eq_callee(ob, in)) : in->op == EQ_X_SYSCALL ? "syscall" : NULL;
         sites[count] = (EqSite){ .name = name, .length = name != NULL ? (uint32_t)strlen(name) : 0u, .order = i, .what = f->first + i };
         count += name != NULL ? 1u : 0u;
         ob->signatures[f->first + i] = UINT32_MAX;
@@ -4091,17 +4106,15 @@ static void eq_try_again(EqRun* run, EqState* s, EqTerm addr, EqTerm expected)
     }
 }
 
-static void eq_do_cpuid(EqRun* run, EqState* s, const EqInsn* in)
+static void eq_do_cpuid(EqRun* run, EqState* s)
 {
-    static const EqSignature one = { .arg_count = 1u };
     static const EqSignature two = { .arg_count = 2u };
     Eq* const q = &run->q;
-    const EqSignature* const ir = s->side == 0u ? eq_call_signature(run, s->function, in, "cpuid") : NULL;
     const EqTerm leaf = eq_ext(q, s->r[EQ_RAX], 0u, 32u);
     const uint64_t lv = eq_at(q, leaf)->imm;
-    const bool ignores_ecx = (ir != NULL && ir->arg_count == 1u) || (eq_is_const(q, leaf) && (lv <= 3u || lv == 5u || lv == 6u || (lv >= 0x80000000u && lv <= 0x80000008u)));
+    const bool ignores_ecx = eq_is_const(q, leaf) && (lv <= 3u || lv == 5u || lv == 6u || (lv >= 0x80000000u && lv <= 0x80000008u));
     const EqTerm values[2] = { leaf, ignores_ecx ? eq_const(q, 0u, 32u) : eq_ext(q, s->r[EQ_RCX], 0u, 32u) };
-    const EqHappening h = { .name = "cpuid", .sig = ir != NULL && ir->arg_count == 1u ? &one : &two, .values = values, .callee = eq_name_address(run, "cpuid") };
+    const EqHappening h = { .name = "cpuid", .sig = &two, .values = values, .callee = eq_name_address(run, "cpuid") };
     if (eq_do_event(run, s, &h) != NULL)
     {
         static const uint8_t regs[4] = { EQ_RAX, EQ_RBX, EQ_RCX, EQ_RDX };
@@ -4755,7 +4768,7 @@ static void eq_advance(EqRun* run, EqWalk* w, EqState* s)
                 }
                 break;
             case EQ_X_SYSCALL: eq_do_syscall(run, s, in); break;
-            case EQ_X_CPUID: eq_do_cpuid(run, s, in); break;
+            case EQ_X_CPUID: eq_do_cpuid(run, s); break;
             case EQ_X_XGETBV: eq_do_xgetbv(run, s); break;
             case EQ_X_FENCE: s->at += eq_do_fence(run, s) ? 1u : 0u; break;
             case EQ_X_RET: eq_do_return(run, s); break;

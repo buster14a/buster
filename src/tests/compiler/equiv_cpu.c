@@ -405,7 +405,7 @@ static bool eq_cpu_once(EqCpuTest* t, const EqInsn* in, const uint8_t* bytes, ui
         {
             for (uint32_t k = 0u; k < 8u; k += 1u)
             {
-                same = same && eq_cpu_value(&world, s->x[i][k]) == eq_cpu_wide.z[i][k];
+                same = same && eq_cpu_same(in, k < 2u, eq_cpu_value(&world, s->x[i][k]), eq_cpu_wide.z[i][k]);
             }
             same = same && eq_cpu_value(&world, s->k[i & 7u]) == eq_cpu_wide.k[i & 7u];
         }

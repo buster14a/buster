@@ -771,31 +771,84 @@ static uint32_t eq_add_signature(EqFacts* f, const EqSignature* sig)
 }
 
 // What the assembler statement `syscall` with the constraints from AT on takes and gives: "={ax},{ax},{di},~{memory}".
+// Resolves tied numeric inputs ("0" for "+a" or "=a":"0") and requires {ax} as an input so the syscall number is never dropped.
 static EqSignature eq_read_syscall(const char* at)
 {
     static const char* const names[] = { "{ax}", "{cx}", "{dx}", "{bx}", "", "", "{si}", "{di}", "{r8}", "{r9}", "{r10}" };
     EqSignature sig = { 0 };
+    uint8_t out_regs[8];
+    uint32_t out_count = 0u;
+    bool has_ax = false;
+    bool bad = false;
     bool more = true;
     while (more)
     {
         const size_t length = strcspn(at, ",\"");
-        const bool result = at[0] == '=';
-        for (uint8_t i = 0u; i < sizeof(names) / sizeof(names[0]); i += 1u)
+        if (at[0] == '~' || length == 0u)
         {
-            if (eq_same_text(at + (result ? 1 : 0), length - (result ? 1u : 0u), names[i], strlen(names[i])))
+            // clobber or empty
+        }
+        else if (at[0] == '=')
+        {
+            const size_t skip = length > 1u && at[1] == '&' ? 2u : 1u;
+            uint8_t reg = BUSTER_EQ_NO_REG;
+            for (uint8_t i = 0u; i < sizeof(names) / sizeof(names[0]); i += 1u)
             {
-                const EqPlace place = { .kind = 'r', .reg = i, .width = 64u };
-                sig.results[0] = result ? place : sig.results[0];
-                sig.result_count = result ? 1u : sig.result_count;
-                sig.args[sig.arg_count] = place;
-                sig.arg_count += result ? 0u : 1u;
+                if (names[i][0] != '\0' && eq_same_text(at + skip, length - skip, names[i], strlen(names[i])))
+                {
+                    reg = i;
+                }
+            }
+            if (reg == BUSTER_EQ_NO_REG || out_count >= 8u)
+            {
+                bad = true;
+            }
+            else
+            {
+                out_regs[out_count] = reg;
+                out_count += 1u;
+                sig.results[0] = (EqPlace){ .kind = 'r', .reg = reg, .width = 64u };
+                sig.result_count += 1u;
+            }
+        }
+        else
+        {
+            uint8_t reg = BUSTER_EQ_NO_REG;
+            if (at[0] >= '0' && at[0] <= '9')
+            {
+                char* end = NULL;
+                const unsigned long idx = strtoul(at, &end, 10);
+                if (end == at + length && idx < out_count)
+                {
+                    reg = out_regs[idx];
+                }
+            }
+            else
+            {
+                for (uint8_t i = 0u; i < sizeof(names) / sizeof(names[0]); i += 1u)
+                {
+                    if (names[i][0] != '\0' && eq_same_text(at, length, names[i], strlen(names[i])))
+                    {
+                        reg = i;
+                    }
+                }
+            }
+            if (reg == BUSTER_EQ_NO_REG || sig.arg_count >= BUSTER_EQ_ARGS)
+            {
+                bad = true;
+            }
+            else
+            {
+                sig.args[sig.arg_count] = (EqPlace){ .kind = 'r', .reg = reg, .width = 64u };
+                sig.arg_count += 1u;
+                has_ax = has_ax || reg == 0u;
             }
         }
         more = at[length] == ',';
         at += length + 1u;
     }
     const bool bad_result = sig.result_count > 1u || (sig.result_count == 1u && sig.results[0].reg != 0u);
-    sig.problem = bad_result || sig.arg_count == 0u ? "a system call of another form" : NULL;
+    sig.problem = bad || bad_result || !has_ax ? "a system call of another form" : NULL;
     return sig;
 }
 
@@ -833,58 +886,6 @@ static const char* eq_find_syscall(const char* line, const char* end)
         }
     }
     return found;
-}
-
-// Finds the constraint string of an inline-asm cpuid statement in LINE..END, or NULL.
-static const char* eq_find_cpuid(const char* line, const char* end)
-{
-    const char* found = NULL;
-    const char* at = (const char*)memmem(line, (size_t)(end - line), " asm ", 5u);
-    if (at != NULL)
-    {
-        const char* const q1 = (const char*)memchr(at + 5, '"', (size_t)(end - (at + 5)));
-        const char* const q2 = q1 != NULL ? (const char*)memchr(q1 + 1, '"', (size_t)(end - (q1 + 1))) : NULL;
-        if (q2 != NULL && memmem(q1 + 1, (size_t)(q2 - (q1 + 1)), "cpuid", 5u) != NULL && end - q2 >= 4 && memcmp(q2, "\", \"", 4u) == 0)
-        {
-            found = q2 + 4;
-        }
-    }
-    return found;
-}
-
-// Whether a cpuid inline-asm statement takes a subleaf in %ecx (arg_count 2) or only %eax (arg_count 1).
-static EqSignature eq_read_cpuid(const char* at)
-{
-    EqSignature sig = { 0 };
-    uint32_t out_idx = 0u;
-    uint32_t cx_out = UINT32_MAX;
-    bool takes_cx = false;
-    bool more = true;
-    while (more)
-    {
-        const size_t length = strcspn(at, ",\"");
-        if (at[0] == '=')
-        {
-            const size_t skip = length > 1u && at[1] == '&' ? 2u : 1u;
-            if (eq_same_text(at + skip, length - skip, "{cx}", 4u))
-            {
-                cx_out = out_idx;
-            }
-            out_idx += 1u;
-        }
-        else if (at[0] != '~' && length != 0u)
-        {
-            const bool named = eq_same_text(at, length, "{cx}", 4u);
-            const bool tied = cx_out != UINT32_MAX && at[0] >= '0' && at[0] <= '9' && strtoul(at, NULL, 10) == cx_out;
-            takes_cx = takes_cx || named || tied;
-        }
-        more = at[length] == ',';
-        at += length + 1u;
-    }
-    sig.args[0] = (EqPlace){ .kind = 'r', .reg = 0u, .width = 32u };
-    sig.args[1] = (EqPlace){ .kind = 'r', .reg = 1u, .width = 32u };
-    sig.arg_count = takes_cx ? 2u : 1u;
-    return sig;
 }
 
 // Notes what the local NAME of the type at TYPE, or an argument without a name, asks for: the alignment that the line up to END gives it. That is no
@@ -941,7 +942,6 @@ static void eq_read_body_line(EqFacts* f, EqIrFunction* fn, const char* line, co
     const char* const divide = (const char*)memmem(line, (size_t)(end - line), " sdiv ", 6u);
     const char* const rest = (const char*)memmem(line, (size_t)(end - line), " srem ", 6u);
     const char* const syscall = eq_find_syscall(line, end);
-    const char* const cpuid = syscall == NULL ? eq_find_cpuid(line, end) : NULL;
     const char* const jump = (const char*)memmem(line, (size_t)(end - line), "indirectbr ", 11u);
     const char* const list = jump != NULL ? (const char*)memchr(jump, '[', (size_t)(end - jump)) : NULL;
     fn->bit_fields = fn->bit_fields || memmem(line, (size_t)(end - line), "%bf.load", 8u) != NULL;
@@ -985,17 +985,6 @@ static void eq_read_body_line(EqFacts* f, EqIrFunction* fn, const char* line, co
     {
         const EqSignature sig = eq_read_syscall(syscall);
         const EqIrCall c = { .callee = "syscall", .length = 7u, .signature = eq_add_signature(f, &sig) };
-        EqIrCall* const to = (EqIrCall*)wf_corpus_vec_add(&f->calls, 1u, sizeof(c));
-        if (to != NULL)
-        {
-            *to = c;
-            fn->call_count += 1u;
-        }
-    }
-    else if (cpuid != NULL)
-    {
-        const EqSignature sig = eq_read_cpuid(cpuid);
-        const EqIrCall c = { .callee = "cpuid", .length = 5u, .signature = eq_add_signature(f, &sig) };
         EqIrCall* const to = (EqIrCall*)wf_corpus_vec_add(&f->calls, 1u, sizeof(c));
         if (to != NULL)
         {

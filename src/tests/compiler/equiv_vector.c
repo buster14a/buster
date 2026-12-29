@@ -1002,14 +1002,22 @@ static EqVector eq_wide_value(EqRun* run, EqState* s, const EqInsn* in, const Eq
         }
         v = eq_join_lanes(q, lanes, w->name.lane, bits / w->name.lane);
     }
-    else if (o->kind == 'm' && !(bits >= 64u && eq_is_linked_load(run, s, in, o, bits / 8u, v.q)))
+    else if (o->kind == 'm')
     {
         const EqTerm addr = eq_operand_address(run, s, in, o);
-        if ((w->name.kind == EQ_V_MOVE && w->name.from != 0u) || w->sse)
+        const bool sse_aligned = w->sse && bits == 128u && !(w->name.kind == EQ_V_MOVE && w->name.from == 0u);
+        if (sse_aligned)
         {
-            eq_check_wide_alignment(run, s, addr, bits / 8u);
+            eq_check_alignment(run, s, o, addr);
         }
-        eq_load_vector(run, s, addr, bits / 8u, &v);
+        else if (w->name.kind == EQ_V_MOVE && w->name.from != 0u)
+        {
+            eq_check_wide_alignment(run, s, o, addr, bits / 8u);
+        }
+        if (!(bits >= 64u && eq_is_linked_load(run, s, in, o, bits / 8u, v.q)))
+        {
+            eq_load_vector(run, s, addr, bits / 8u, &v);
+        }
     }
     return v;
 }
@@ -1099,7 +1107,7 @@ static void eq_wide_move(EqRun* run, EqState* s, const EqInsn* in, const EqWide*
         const EqTerm addr = eq_operand_address(run, s, in, to);
         if (w->name.from != 0u)
         {
-            eq_check_wide_alignment(run, s, addr, w->bits / 8u);
+            eq_check_wide_alignment(run, s, to, addr, w->bits / 8u);
         }
         eq_split_lanes(q, &v, width, count, lanes);
         eq_store_lanes(run, s, addr, width, count, chooses, lanes);
@@ -1109,7 +1117,7 @@ static void eq_wide_move(EqRun* run, EqState* s, const EqInsn* in, const EqWide*
         const EqTerm addr = eq_operand_address(run, s, in, from);
         if (w->name.from != 0u)
         {
-            eq_check_wide_alignment(run, s, addr, w->bits / 8u);
+            eq_check_wide_alignment(run, s, from, addr, w->bits / 8u);
         }
         eq_load_lanes(run, s, addr, width, count, chooses, lanes);
         eq_put_lanes(run, s, w, to, lanes, width, count);

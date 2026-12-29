@@ -248,10 +248,9 @@ static const EqName eq_names[] = {
     { "ucomisd", EQ_X_FCMP, 64u, 0u },
     { "comiss", EQ_X_FCMP, 32u, 0u },
     { "comisd", EQ_X_FCMP, 64u, 0u },
+    // Signalling vcomiss/vcomisd stay separate from quiet vucomiss/vucomisd (#6829 tracks FE_INVALID).
     { "vucomiss", EQ_X_FCMP, 32u, 0u },
     { "vucomisd", EQ_X_FCMP, 64u, 0u },
-    { "vcomiss", EQ_X_FCMP, 32u, 0u },
-    { "vcomisd", EQ_X_FCMP, 64u, 0u },
     { "cvtsi2ss", EQ_X_CVT_INT_F, 32u, 32u },
     { "cvtsi2sd", EQ_X_CVT_INT_F, 64u, 32u },
     { "cvtsi2ssl", EQ_X_CVT_INT_F, 32u, 32u },
@@ -894,7 +893,7 @@ static void eq_undecided(EqState* s, const char* why);
 static void eq_step_wide(EqRun* run, EqState* s, const EqInsn* in); // in tests/compiler/equiv_vector.c
 static EqBit eq_only_if(EqRun* run, EqBit when);
 static EqTerm eq_peek_memory(EqRun* run, EqState* s, EqTerm addr, uint32_t bytes);
-static void eq_check_wide_alignment(EqRun* run, EqState* s, EqTerm addr, uint32_t bytes);
+static void eq_check_wide_alignment(EqRun* run, EqState* s, const EqOperand* o, EqTerm addr, uint32_t bytes);
 static void eq_check_alignment(EqRun* run, EqState* s, const EqOperand* o, EqTerm addr);
 static void eq_check_division(EqRun* run, EqState* s, EqTerm lo, EqTerm hi, EqTerm by, bool is_signed);
 static Eq* eq_of(EqRun* run);
@@ -975,15 +974,18 @@ static void eq_vector(EqRun* run, EqState* s, const EqInsn* in, const EqOperand*
         out[0] = eq_const(eq_of(run), 0u, 64u); // a count, which the instruction reads itself
         out[1] = out[0];
     }
-    else if (!eq_is_linked_load(run, s, in, o, 16u, out))
+    else
     {
-        const EqTerm addr = eq_operand_address(run, s, in, o);
         if (in->aligned)
         {
-            eq_check_alignment(run, s, o, addr);
+            eq_check_alignment(run, s, o, eq_operand_address(run, s, in, o));
         }
-        out[0] = eq_read_memory(run, s, addr, 8u);
-        out[1] = eq_read_memory(run, s, eq_offset(eq_of(run), addr, 8u), 8u);
+        if (!eq_is_linked_load(run, s, in, o, 16u, out))
+        {
+            const EqTerm addr = eq_operand_address(run, s, in, o);
+            out[0] = eq_read_memory(run, s, addr, 8u);
+            out[1] = eq_read_memory(run, s, eq_offset(eq_of(run), addr, 8u), 8u);
+        }
     }
 }
 
