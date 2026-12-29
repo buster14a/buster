@@ -2916,6 +2916,9 @@ static void wf_prepare_unit_cold(WfEngine* eng)
     eng->hdr_rec = NULL;
     eng->hdr_replay_var = NULL;
     eng->late_on = eng->late_cap != 0u && !eng->batch_mode && !eng->batch_ident_persist && !eng->pipe_mode;
+    // These two are identifiers that wf_lazy_id_lookup_cold makes without a table.
+    wf_note_named(eng, wf_t1s_hash8(UINT64_C(0x6d7361)));       // asm
+    wf_note_named(eng, wf_t1s_hash8(UINT64_C(0x63696d6f74415f))); // _Atomic
     if (eng->late_count != 0u)
     {
         memset(eng->late_rows, 0, ((size_t)eng->late_row_mask + 1u) * 64u);
