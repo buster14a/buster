@@ -31279,14 +31279,7 @@ static uint64_t wf_close_brace_for_warm(WfEngine* eng, uint32_t p, uint32_t body
 BUSTER_WF_PRESERVE_COLD_OZ
 static void wf_emit_return_convert_cold(WfEngine* eng, uint32_t fty, uint32_t rty)
 {
-    if (BUSTER_UNLIKELY(wf_ty_is_plain_void(rty) && !wf_ty_is_plain_void(fty)))
-    {
-        if (wf_checks_on(eng))
-        {
-            wf_fail_cold(eng, "a void expression cannot be used as a value");
-        }
-    }
-    else if (wf_ty_size_log2(fty) < 2u && (fty & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY)) == 0u)
+    if (wf_ty_size_log2(fty) < 2u && (fty & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY)) == 0u)
     {
         wf_emit_narrow_warm(eng, fty, WF_REG_RAX);
     }
@@ -31694,14 +31687,7 @@ static void wf_emit_return_eightbyte_cold(WfEngine* eng, uint8_t dst_reg, uint8_
 BUSTER_WF_PRESERVE_COLD
 static void wf_emit_return_special_cold(WfEngine* eng, WfVal rv, uint32_t fty)
 {
-    if (BUSTER_UNLIKELY(wf_ty_is_plain_void(wf_val_type(rv)) && !wf_ty_is_plain_void(fty)))
-    {
-        if (wf_checks_on(eng))
-        {
-            wf_fail_cold(eng, "a void expression cannot be used as a value");
-        }
-    }
-    else if (wf_ty_is_float128(fty))
+    if (wf_ty_is_float128(fty))
     {
         if (!wf_ty_is_float128(wf_val_type(rv)))
         {
