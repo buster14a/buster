@@ -3677,133 +3677,160 @@ static bool wf_attr_is_packed_cold(const WfEngine* eng, uint32_t id)
     return wf_attr_kind(wf_ident_ptr(eng, id), eng->ident_str_len[id]) == WF_ATTR_PACKED;
 }
 
-// Whether name[0..len) is in the NULL-terminated list of C strings.
+#include <buster/compiler/target_x86.h>
+
+// Binary searches a sorted WfTargetEntry table for name[0..len) (#6793).
 BUSTER_WF_PRESERVE_COLD
-static bool wf_target_in_list_cold(const uint8_t* name, uint32_t len, const char* const* list, uint32_t count)
+static const WfTargetEntry* wf_target_lookup_cold(const WfTargetEntry* table, uint32_t count, const uint8_t* name, uint32_t len)
 {
-    bool found = false;
-    for (uint32_t i = 0u; i < count && !found; i += 1u)
+    uint32_t lo = 0u;
+    uint32_t hi = count;
+    const WfTargetEntry* found = NULL;
+    while (lo < hi && found == NULL)
     {
-        found = wf_attr_is(name, len, list[i]);
+        const uint32_t mid = lo + ((hi - lo) >> 1);
+        const WfTargetEntry* const e = &table[mid];
+        const uint32_t min_len = len < (uint32_t)e->len ? len : (uint32_t)e->len;
+        int cmp = min_len != 0u ? memcmp(name, e->name, min_len) : 0;
+        if (cmp == 0)
+        {
+            cmp = len < (uint32_t)e->len ? -1 : (len > (uint32_t)e->len ? 1 : 0);
+        }
+        if (cmp == 0)
+        {
+            found = e;
+        }
+        else if (cmp < 0)
+        {
+            hi = mid;
+        }
+        else
+        {
+            lo = mid + 1u;
+        }
     }
     return found;
 }
 
-// Parses a comma-separated x86-64 __attribute__((target(...))) string left-to-right into AVX / AVX-512F bits (#6793).
+// Parses a comma-separated x86-64 __attribute__((target(...))) string matching clang 23 (#6793):
+//   - Any unknown/unsupported token, empty token, whitespace, or duplicate arch=/tune= ignores the whole attribute.
+//   - "default" is valid only as the sole token.
+//   - arch=<cpu> sets the base ISA regardless of position; features apply left-to-right on top of it.
+// Returns true and writes *out_bits when the attribute is valid; returns false when clang ignores it.
 BUSTER_WF_PRESERVE_COLD
-static uint8_t wf_parse_target_isa_cold(const uint8_t* s, uint32_t len, uint8_t cur)
+static bool wf_parse_target_isa_cold(const uint8_t* s, uint32_t len, uint8_t* out_bits)
 {
-    static const char* const avx_feats[] = {
-        "avx", "avx2", "fma", "fma4", "xop", "f16c",
-        "avxvnni", "avxvnniint8", "avxvnniint16", "avxifma", "avxneconvert",
-        "vaes", "vpclmulqdq",
-    };
-    static const char* const avx512_archs[] = {
-        "x86-64-v4", "znver4", "znver5", "skylake-avx512", "skx",
-        "cascadelake", "cooperlake", "cannonlake", "icelake-client", "icelake-server",
-        "tigerlake", "rocketlake", "sapphirerapids", "emeraldrapids",
-        "graniterapids", "graniterapids-d", "diamondrapids", "knl", "knm",
-    };
-    static const char* const avx_archs[] = {
-        "x86-64-v3", "sandybridge", "ivybridge", "haswell", "broadwell", "skylake",
-        "alderlake", "raptorlake", "meteorlake", "arrowlake", "arrowlake-s", "lunarlake",
-        "sierraforest", "grandridge", "clearwaterforest", "gracemont",
-        "bdver1", "bdver2", "bdver3", "bdver4", "btver2", "znver1", "znver2", "znver3",
-    };
-    static const char* const noavx_archs[] = {
-        "x86-64", "x86-64-v1", "x86-64-v2", "nocona", "core2", "penryn",
-        "nehalem", "westmere", "bonnell", "silvermont", "goldmont", "goldmont-plus", "tremont",
-        "k8", "k8-sse3", "opteron", "opteron-sse3", "athlon64", "athlon64-sse3", "athlon-fx",
-        "amdfam10", "barcelona", "btver1",
-    };
-    static const char* const noavx_feats[] = {
-        "no-avx", "no-sse4.2", "no-sse4.1", "no-ssse3", "no-sse3", "no-sse2", "no-sse",
-    };
-    static const char* const no512_feats[] = {
-        "no-avx512f", "no-avx2", "no-fma", "no-f16c",
-    };
-
-    uint8_t bits = cur;
-    uint32_t i = 0u;
-    while (i < len)
+    const uint32_t feat_count = (uint32_t)(sizeof(wf_target_features) / sizeof(wf_target_features[0]));
+    const uint32_t cpu_count = (uint32_t)(sizeof(wf_target_cpus) / sizeof(wf_target_cpus[0]));
+    bool ok = len != 0u;
+    if (ok && len == 7u && memcmp(s, "default", 7u) == 0)
     {
-        while (i < len && (s[i] == ',' || s[i] == ' ' || s[i] == '\t'))
+        *out_bits = 0u;
+    }
+    else if (ok)
+    {
+        bool has_arch = false;
+        bool has_tune = false;
+        uint8_t arch_bits = 0u;
+        uint8_t feat_bits = 0u;
+        uint32_t i = 0u;
+        while (ok && i <= len)
         {
+            const uint32_t start = i;
+            while (i < len && s[i] != ',')
+            {
+                i += 1u;
+            }
+            uint32_t ts = start;
+            uint32_t te = i;
+            while (ts < te && (s[ts] == ' ' || s[ts] == '\t'))
+            {
+                ts += 1u;
+            }
+            while (te > ts && (s[te - 1u] == ' ' || s[te - 1u] == '\t'))
+            {
+                te -= 1u;
+            }
+            const uint8_t* const tok = s + ts;
+            const uint32_t tlen = te - ts;
+            if (tlen == 0u)
+            {
+                ok = false;
+            }
+            else if (tlen > 5u && memcmp(tok, "arch=", 5u) == 0)
+            {
+                uint32_t ao = 5u;
+                while (ao < tlen && (tok[ao] == ' ' || tok[ao] == '\t'))
+                {
+                    ao += 1u;
+                }
+                const WfTargetEntry* const e = wf_target_lookup_cold(wf_target_cpus, cpu_count, tok + ao, tlen - ao);
+                if (has_arch || e == NULL)
+                {
+                    ok = false;
+                }
+                else
+                {
+                    has_arch = true;
+                    arch_bits = e->bits;
+                }
+            }
+            else if (tlen > 5u && memcmp(tok, "tune=", 5u) == 0)
+            {
+                uint32_t to = 5u;
+                while (to < tlen && (tok[to] == ' ' || tok[to] == '\t'))
+                {
+                    to += 1u;
+                }
+                const WfTargetEntry* const e = wf_target_lookup_cold(wf_target_cpus, cpu_count, tok + to, tlen - to);
+                if (has_tune || e == NULL)
+                {
+                    ok = false;
+                }
+                else
+                {
+                    has_tune = true;
+                }
+            }
+            else
+            {
+                const WfTargetEntry* const e = wf_target_lookup_cold(wf_target_features, feat_count, tok, tlen);
+                if (e == NULL)
+                {
+                    ok = false;
+                }
+                else
+                {
+                    feat_bits = wf_target_bits_merge(feat_bits, e->bits);
+                }
+            }
             i += 1u;
         }
-        const uint32_t start = i;
-        while (i < len && s[i] != ',')
+        if (ok)
         {
-            i += 1u;
-        }
-        uint32_t end = i;
-        while (end > start && (s[end - 1u] == ' ' || s[end - 1u] == '\t'))
-        {
-            end -= 1u;
-        }
-        const uint8_t* const tok = s + start;
-        const uint32_t tlen = end - start;
-        if (tlen == 0u)
-        {
-            continue;
-        }
-        if (tlen >= 6u && memcmp(tok, "avx512", 6u) == 0)
-        {
-            bits = wf_target_bits_merge(bits, BUSTER_WF_TGT_AVX_ON | BUSTER_WF_TGT_AVX512F_ON);
-        }
-        else if (wf_attr_is(tok, tlen, "avx10.1") || wf_attr_is(tok, tlen, "avx10.2"))
-        {
-            bits = wf_target_bits_merge(bits, BUSTER_WF_TGT_AVX_ON | BUSTER_WF_TGT_AVX512F_ON);
-        }
-        else if (tlen > 5u && memcmp(tok, "arch=", 5u) == 0)
-        {
-            const uint8_t* const arch = tok + 5u;
-            const uint32_t alen = tlen - 5u;
-            if (wf_target_in_list_cold(arch, alen, avx512_archs, (uint32_t)(sizeof(avx512_archs) / sizeof(avx512_archs[0]))))
-            {
-                bits = wf_target_bits_merge(bits, BUSTER_WF_TGT_AVX_ON | BUSTER_WF_TGT_AVX512F_ON);
-            }
-            else if (wf_target_in_list_cold(arch, alen, avx_archs, (uint32_t)(sizeof(avx_archs) / sizeof(avx_archs[0]))))
-            {
-                bits = wf_target_bits_merge(bits, BUSTER_WF_TGT_AVX_ON | BUSTER_WF_TGT_AVX512F_OFF);
-            }
-            else if (wf_target_in_list_cold(arch, alen, noavx_archs, (uint32_t)(sizeof(noavx_archs) / sizeof(noavx_archs[0]))))
-            {
-                bits = wf_target_bits_merge(bits, BUSTER_WF_TGT_AVX_OFF | BUSTER_WF_TGT_AVX512F_OFF);
-            }
-        }
-        else if (wf_target_in_list_cold(tok, tlen, avx_feats, (uint32_t)(sizeof(avx_feats) / sizeof(avx_feats[0]))))
-        {
-            bits = wf_target_bits_merge(bits, BUSTER_WF_TGT_AVX_ON);
-        }
-        else if (wf_target_in_list_cold(tok, tlen, noavx_feats, (uint32_t)(sizeof(noavx_feats) / sizeof(noavx_feats[0]))))
-        {
-            bits = wf_target_bits_merge(bits, BUSTER_WF_TGT_AVX_OFF | BUSTER_WF_TGT_AVX512F_OFF);
-        }
-        else if (wf_target_in_list_cold(tok, tlen, no512_feats, (uint32_t)(sizeof(no512_feats) / sizeof(no512_feats[0]))))
-        {
-            bits = wf_target_bits_merge(bits, BUSTER_WF_TGT_AVX512F_OFF);
+            *out_bits = has_arch ? wf_target_bits_merge(arch_bits, feat_bits) : feat_bits;
         }
     }
-    return bits;
+    return ok;
 }
 
-// Reads the string literal argument(s) of a target(...) attribute at [args, args_end) and merges onto cur (#6793).
+// Reads the string literal argument(s) of a target(...) attribute at [args, args_end) (#6793).
+// Returns true and writes *out_bits if valid; false if clang ignores the attribute.
 BUSTER_WF_PRESERVE_COLD
-static uint8_t wf_attr_target_bits_cold(WfEngine* eng, uint32_t args, uint32_t args_end, uint8_t cur)
+static bool wf_attr_target_bits_cold(WfEngine* eng, uint32_t args, uint32_t args_end, uint8_t* out_bits)
 {
-    uint8_t bits = cur;
+    bool ok = false;
     if (args < args_end && eng->tile->kind[args] == WF_TOK_STR)
     {
         uint32_t sp = args;
         uint8_t tbuf[256];
         const uint32_t tlen = wf_unescape_adj_str_cold(eng, &sp, args_end, tbuf, sizeof(tbuf) - 1u);
-        if (tlen > 0u)
+        if (sp == args_end)
         {
-            bits = wf_parse_target_isa_cold(tbuf, tlen, bits);
+            ok = wf_parse_target_isa_cold(tbuf, tlen, out_bits);
         }
     }
-    return bits;
+    return ok;
 }
 
 // One item of an attribute list that wf_attr_kind knows: NAME (without the __ __ wrapping) and the tokens of its
@@ -3987,11 +4014,11 @@ static void wf_apply_attr_item_cold(WfEngine* eng, uint32_t kind, const uint8_t*
     }
     else if (kind == WF_ATTR_TARGET)
     {
-        if (has_args)
+        // Clang takes the first valid target(...) attribute on a declaration and ignores any later one.
+        if (has_args && (eng->decl_link_attrs & BUSTER_WF_LINK_TARGET) == 0u)
         {
-            const uint8_t cur = (eng->decl_link_attrs & BUSTER_WF_LINK_TARGET) != 0u ? eng->decl_target_bits : 0u;
-            const uint8_t bits = wf_attr_target_bits_cold(eng, args, args_end, cur);
-            if (bits != 0u)
+            uint8_t bits = 0u;
+            if (wf_attr_target_bits_cold(eng, args, args_end, &bits))
             {
                 eng->decl_target_bits = bits;
                 eng->decl_link_attrs |= BUSTER_WF_LINK_TARGET;

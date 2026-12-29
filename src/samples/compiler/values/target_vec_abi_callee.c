@@ -57,6 +57,16 @@ __attribute__((target("no-avx,avx2"))) TvaI64_4 tva_re_enable_avx(long a, long b
     return (TvaI64_4){ a + 10, b + 20, a + 30, b + 40 };
 }
 
+__attribute__((target("fma,arch=x86-64"))) TvaI64_4 tva_fma_then_base_arch(long a, long b)
+{
+    return (TvaI64_4){ a + 11, b + 21, a + 31, b + 41 };
+}
+
+__attribute__((target("arch=core-avx2"))) TvaI64_4 tva_core_avx2_i64(long a, long b)
+{
+    return (TvaI64_4){ a + 12, b + 22, a + 32, b + 42 };
+}
+
 __attribute__((target("avx512f,no-avx512f"))) TvaI64_4 tva_drop_512_keep_avx(long a, long b)
 {
     return (TvaI64_4){ a * 3, b * 5, a + b + 7, a - b + 9 };
@@ -157,6 +167,11 @@ __attribute__((target("arch=x86-64-v4"))) TvaI64_8 tva_v4_i64(long a, long b)
     return (TvaI64_8){ a + 10, b + 20, a + 30, b + 40, a + 50, b + 60, a + 70, b + 80 };
 }
 
+__attribute__((target("avx512f,avx2,arch=haswell"))) TvaI64_8 tva_512_then_haswell(long a, long b)
+{
+    return (TvaI64_8){ a + 11, b + 21, a + 31, b + 41, a + 51, b + 61, a + 71, b + 81 };
+}
+
 TvaI64_8 tva_trailing_512f(long a, long b)
 {
     return (TvaI64_8){ b, a, b + 1, a + 2, b + 3, a + 4, b + a, b - a };
@@ -247,5 +262,50 @@ __attribute__((target("avx512f"))) TvaWrap8 tva_wrap8_wide(TvaI64_8 a, long k)
     TvaWrap8 w;
     w.v = a + (TvaI64_8){ k, k + 1, k + 2, k + 3, k + 4, k + 5, k + 6, k + 7 };
     return w;
+}
+
+__attribute__((target("avx512f"))) __attribute__((target("no-avx"))) TvaI64_8 tva_two_first_wins(long a, long b)
+{
+    return (TvaI64_8){ a, b, a + 2, b + 4, a + 6, b + 8, a + 10, b + 12 };
+}
+
+__attribute__((target("avx512bogus"))) __attribute__((target("avx2"))) TvaI64_4 tva_bogus_then_avx2(long a, long b)
+{
+    return (TvaI64_4){ a + 5, b + 6, a + 7, b + 8 };
+}
+
+__attribute__((target(" avx2 "))) TvaI64_4 tva_spaces_avx2(long a, long b)
+{
+    return (TvaI64_4){ a + 9, b + 10, a + 11, b + 12 };
+}
+
+__attribute__((target("sha512"))) TvaI64_4 tva_sha512_i64(long a, long b)
+{
+    return (TvaI64_4){ a + 13, b + 14, a + 15, b + 16 };
+}
+
+__attribute__((target("sm3"))) TvaI64_4 tva_sm3_i64(long a, long b)
+{
+    return (TvaI64_4){ a + 17, b + 18, a + 19, b + 20 };
+}
+
+__attribute__((target("sm4"))) TvaI64_4 tva_sm4_i64(long a, long b)
+{
+    return (TvaI64_4){ a + 21, b + 22, a + 23, b + 24 };
+}
+
+__attribute__((target("amx-avx512"))) TvaI64_8 tva_amx_avx512_i64(long a, long b)
+{
+    return (TvaI64_8){ a + 1, b + 3, a + 5, b + 7, a + 9, b + 11, a + 13, b + 15 };
+}
+
+__attribute__((target("arch=znver6"))) TvaI64_8 tva_znver6_i64(long a, long b)
+{
+    return (TvaI64_8){ a + 2, b + 4, a + 6, b + 8, a + 10, b + 12, a + 14, b + 16 };
+}
+
+__attribute__((target("arch=pantherlake"))) TvaI64_4 tva_pantherlake_i64(long a, long b)
+{
+    return (TvaI64_4){ a + 25, b + 26, a + 27, b + 28 };
 }
 #endif

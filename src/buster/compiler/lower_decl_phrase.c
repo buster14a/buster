@@ -74,6 +74,7 @@ static void wf_attr_memo_learn_cold(WfEngine* eng, uint32_t q, uint32_t count, W
             uint32_t effect = 0u;
             uint8_t vis = STV_DEFAULT;
             uint8_t target_bits = 0u;
+            bool has_target = false;
             for (uint32_t i = q + 3u; i < end; i += 1u)
             {
                 const uint32_t kind = kinds[i] == WF_TOK_IDENT ? wf_attr_kind(wf_ident_ptr(eng, datas[i]), eng->ident_str_len[datas[i]])
@@ -94,11 +95,16 @@ static void wf_attr_memo_learn_cold(WfEngine* eng, uint32_t q, uint32_t count, W
                     }
                     else if (kind == WF_ATTR_TARGET)
                     {
-                        if (kinds[i + 1u] == WF_TOK_LPAREN)
+                        if (!has_target && kinds[i + 1u] == WF_TOK_LPAREN)
                         {
                             const uint32_t arg_end = wf_find_rparen_depth(kinds, pdepths, i + 2u, end, pdepths[i + 1u]);
-                            target_bits = wf_attr_target_bits_cold(eng, i + 2u, arg_end, target_bits);
-                            effect |= target_bits != 0u ? WF_AMEMO_TARGET : 0u;
+                            uint8_t parsed = 0u;
+                            if (wf_attr_target_bits_cold(eng, i + 2u, arg_end, &parsed))
+                            {
+                                has_target = true;
+                                target_bits = parsed;
+                                effect |= WF_AMEMO_TARGET;
+                            }
                         }
                     }
                     else if (kind == WF_ATTR_VISIBILITY && kinds[i + 1u] == WF_TOK_LPAREN)
@@ -770,6 +776,7 @@ static uint32_t wf_fs_listed_decl(WfEngine* eng, uint32_t p, uint32_t count, WfF
     uint32_t vis = eng->pragma_visibility;
     uint32_t effect = 0u;
     uint8_t target_bits = 0u;
+    bool has_target = false;
     WfBind first_bind = 0u;
     uint16_t first_ex = 0u;
     bool has_name = false;
@@ -788,9 +795,10 @@ static uint32_t wf_fs_listed_decl(WfEngine* eng, uint32_t p, uint32_t count, WfF
             ok = (m->effect & WF_AMEMO_REFUSE) == 0u;
             effect |= m->effect;
             vis = (m->effect & WF_AMEMO_VIS) != 0u ? m->vis : vis;
-            if (BUSTER_UNLIKELY((m->effect & WF_AMEMO_TARGET) != 0u))
+            if (BUSTER_UNLIKELY((m->effect & WF_AMEMO_TARGET) != 0u) && !has_target)
             {
-                target_bits = wf_target_bits_merge(target_bits, m->target_bits);
+                has_target = true;
+                target_bits = m->target_bits;
             }
             q += m->len;
         }
@@ -841,7 +849,7 @@ static uint32_t wf_fs_listed_decl(WfEngine* eng, uint32_t p, uint32_t count, WfF
         uint32_t link = effect & WF_AMEMO_NORETURN;
         if (is_new && f->use == WF_PHRASE_OBJECT)
         {
-            next = !made_inline && link == 0u && target_bits == 0u ? wf_fs_extern_object(eng, f, id, q, count, vis) : 0u;
+            next = !made_inline && link == 0u && !has_target ? wf_fs_extern_object(eng, f, id, q, count, vis) : 0u;
         }
         else if (is_new && f->use == WF_PHRASE_FUNCTION && ((around ^ f->around) & f->around_mask) == 0u)
         {

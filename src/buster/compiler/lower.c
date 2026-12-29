@@ -5648,30 +5648,29 @@ static inline void wf_apply_pragma_visibility_sym(WfEngine* eng, uint32_t name_i
 // Records per-function target(...) AVX / AVX-512F bits for name_id (#6793). Flushes queued functions first so
 // earlier definitions in the same tile keep the target state that was in scope before this declaration.
 BUSTER_WF_COLD
-static void wf_note_fn_target_cold(WfEngine* eng, uint32_t name_id, uint8_t add)
+static void wf_note_fn_target_cold(WfEngine* eng, uint32_t name_id, uint8_t bits)
 {
-    if (name_id != 0u && name_id < BUSTER_WF_MAX_IDENTS && add != 0u)
+    if (name_id != 0u && name_id < BUSTER_WF_MAX_IDENTS)
     {
-        if (eng->fn_target_bits == NULL)
+        const uint8_t prev = wf_fn_target_of(eng, name_id);
+        if (bits != prev)
         {
-            void* const m = mmap(NULL, BUSTER_WF_MAX_IDENTS, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-            eng->fn_target_bits = m != MAP_FAILED ? (uint8_t*)m : NULL;
-        }
-        if (eng->fn_target_bits == NULL)
-        {
-            wf_fail_cold(eng, "no memory for target attribute table");
-        }
-        else
-        {
-            const uint8_t prev = eng->fn_target_bits[name_id];
-            const uint8_t next = wf_target_bits_merge(prev, add);
-            if (next != prev)
+            if (eng->fn_target_bits == NULL)
+            {
+                void* const m = mmap(NULL, BUSTER_WF_MAX_IDENTS, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                eng->fn_target_bits = m != MAP_FAILED ? (uint8_t*)m : NULL;
+            }
+            if (eng->fn_target_bits == NULL)
+            {
+                wf_fail_cold(eng, "no memory for target attribute table");
+            }
+            else
             {
                 if (eng->qfn_count != 0u)
                 {
                     wf_flush_queued_fns(eng);
                 }
-                eng->fn_target_bits[name_id] = next;
+                eng->fn_target_bits[name_id] = bits;
                 eng->fn_target_max = name_id > eng->fn_target_max ? name_id : eng->fn_target_max;
             }
         }
@@ -5777,7 +5776,7 @@ static void wf_note_decl_link_cold(WfEngine* eng, uint32_t name_id)
                 wf_fail_cold(eng, "symbol alias table capacity exceeded");
             }
         }
-        if ((la & BUSTER_WF_LINK_TARGET) != 0u && eng->decl_target_bits != 0u)
+        if ((la & BUSTER_WF_LINK_TARGET) != 0u)
         {
             wf_note_fn_target_cold(eng, name_id, eng->decl_target_bits);
         }

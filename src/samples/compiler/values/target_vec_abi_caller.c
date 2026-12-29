@@ -149,6 +149,8 @@ __attribute__((target("avx2"))) static long run_avx2_direct(void)
     acc += sum_u8_32(tva_avx2_u8(11, 23));
     acc += sum_i16_16(tva_avx2_i16(17, -9));
     acc += sum_i64_4(tva_re_enable_avx(4, 9));
+    acc += sum_i64_4(tva_fma_then_base_arch(5, 10));
+    acc += sum_i64_4(tva_core_avx2_i64(6, 11));
     acc += sum_i64_4(tva_drop_512_keep_avx(6, 11));
     acc += sum_i64_4(tva_trailing_avx2(8, 15));
     acc += sum_i64_4(tva_proto_only_avx2(12, 19));
@@ -168,6 +170,12 @@ __attribute__((target("avx2"))) static long run_avx2_direct(void)
     TvaI64_4 b4 = { 10, 20, 30, 40 };
     acc += sum_i64_4(tva_add4_wide(a4, b4));
     acc += sum_i64_4(tva_wrap4_wide(a4, 5).v);
+    acc += sum_i64_4(tva_bogus_then_avx2(2, 3));
+    acc += sum_i64_4(tva_spaces_avx2(4, 5));
+    acc += sum_i64_4(tva_sha512_i64(6, 7));
+    acc += sum_i64_4(tva_sm3_i64(8, 9));
+    acc += sum_i64_4(tva_sm4_i64(10, 11));
+    acc += sum_i64_4(tva_pantherlake_i64(12, 13));
 #endif
     return acc;
 }
@@ -201,6 +209,7 @@ __attribute__((target("avx512f"))) static long run_512f_direct(void)
     acc += sum_u8_64(tva_512vbmi_u8(5, 19));
     acc += sum_f64_8(tva_512bw_f64(2.0, 3.0));
     acc += sum_i64_8(tva_v4_i64(4, 9));
+    acc += sum_i64_8(tva_512_then_haswell(5, 10));
     acc += sum_i64_8(tva_trailing_512f(8, 15));
     acc += sum_i64_8(tva_proto_only_512f(12, 19));
     acc += sum_i64_8(tva_many_args_8(1, 2, 3, 4, 5, 6, 7, 8));
@@ -215,6 +224,9 @@ __attribute__((target("avx512f"))) static long run_512f_direct(void)
     TvaI64_8 b8 = { 10, 20, 30, 40, 50, 60, 70, 80 };
     acc += sum_i64_8(tva_add8_wide(a8, b8));
     acc += sum_i64_8(tva_wrap8_wide(a8, 7).v);
+    acc += sum_i64_8(tva_two_first_wins(3, 4));
+    acc += sum_i64_8(tva_amx_avx512_i64(5, 6));
+    acc += sum_i64_8(tva_znver6_i64(7, 8));
 #endif
     return acc;
 }
