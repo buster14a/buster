@@ -4440,6 +4440,9 @@ static void wf_vl_deferred_worklist(WfFx* fx)
                                  "int main(void) { printf(\"%d %d\\n\", dw_run(1), dw_run(-4)); return 0; }\n");
     // Both a queued body and an initializer can be first to use a signature. A
     // caller's locals must not change the types the definition saw (#6506).
+    // Counting the result, dw_edge takes 31 tokens up to ')'. Its first
+    // parameter hides the function, which is outside the parameter scope.
+    // dw_long crosses the boundary and uses the general reader.
     wf_dr_write(fx, "dw_typed.c",
                 "#include \"du_a.c\"\n"
                 "#include \"du_b.c\"\n"
@@ -4452,6 +4455,11 @@ static void wf_vl_deferred_worklist(WfFx* fx)
                 "static Real dw_sum(Pair, Real*);\n"
                 "static Word dw_rec(Word);\n"
                 "static int dw_many(int, int, int, int, int, int, int);\n"
+                "static int dw_edge(Word, Word, Word, Word, Word, Word, Word, Word, const Pair*);\n"
+                "static void dw_set(Word*, Word);\n"
+                "static const Word* dw_at(const Word*, Real);\n"
+                "static int* dw_ptr(int*);\n"
+                "static int dw_plain(const int*, int, const int*, int, int, int*);\n"
                 "static int dw_long(Word, Word, Word, Word, Word, Word, Word, Word, Small, const Pair*);\n"
                 "static int dw_dead(Small, Pair);\n"
                 "static int dw_narrow(Small);\n"
@@ -4460,6 +4468,13 @@ static void wf_vl_deferred_worklist(WfFx* fx)
                 "static Real dw_sum(Pair p, Real* q) { return *q * p.y + p.x; }\n"
                 "static Word dw_rec(Word x) { return x < 2 ? x : x + dw_rec(x - 1); }\n"
                 "static int dw_many(int a, int b, int c, int d, int e, int f, int g) { return a + b + c + d + e + f + g; }\n"
+                "static int dw_edge(Word dw_edge, Word b, Word c, Word d, Word e, Word f, Word g, Word h, const Pair* p)\n"
+                "{ return (int)(dw_edge + b + c + d + e + f + g + h) + p->y; }\n"
+                "static void dw_set(Word* p, Word n) { *p += n; }\n"
+                "static const Word* dw_at(const Word* p, Real n) { return n ? p : p + 1; }\n"
+                "static int* dw_ptr(int* p) { return p; }\n"
+                "static int dw_plain(const int* a, int x, const int* b, int y, int z, int* c)\n"
+                "{ return *a + x + *b + y + z + *c; }\n"
                 "static int dw_long(Word a, Word b, Word c, Word d, Word e, Word f, Word g, Word h, Small i, const Pair* p)\n"
                 "{ return (int)(a + b + c + d + e + f + g + h) + i + p->y; }\n"
                 "static int dw_narrow(Small x) { return x + 3; }\n"
@@ -4473,17 +4488,22 @@ static void wf_vl_deferred_worklist(WfFx* fx)
                 "    Real r = 2.5;\n"
                 "    Real (*volatile f)(Pair, Real*) = dw_sum;\n"
                 "    int (*volatile many)(int, int, int, int, int, int, int) = dw_many;\n"
+                "    Word w = 7;\n"
                 "    int Word = 31, Small = 5, Pair = 4;\n"
+                "    dw_set(&w, 4);\n"
                 "    int extra = many(1, 2, 3, 4, 5, 6, 7) + dw_long(1, 2, 3, 4, 5, 6, 7, 8, 255, &p);\n"
+                "    extra += dw_edge(1, 2, 3, 4, 5, 6, 7, 8, &p) + (int)*dw_at(&w, r);\n"
+                "    extra += dw_plain(&p.y, 1, &p.y, 2, 3, dw_ptr(&p.y));\n"
                 "    return (int)(f(p, &r) + dw_sum(p, &r)) + dw_narrow(255) + Word + Small + Pair + extra;\n"
                 "}\n");
-    wf_vl_differential(fx, "deferred signature", wf_dr_at(fx, "dw_typed.c"), wf_dr_at(fx, "dw_main.c"), "-std=c17", "-no-pie", "195 185\n");
+    wf_vl_differential(fx, "deferred signature", wf_dr_at(fx, "dw_typed.c"), wf_dr_at(fx, "dw_main.c"), "-std=c17", "-no-pie", "308 298\n");
     if (wf_fx_need(fx, BUSTER_WF_FX_RUN(fx->out, fx->log, fx->cc, "-c", "-w", "-std=c17", "--tile-target", "256",
                                         wf_dr_at(fx, "dw_typed.c"), "-o", wf_dr_at(fx, "dw_tiled/typed.o")), "deferred signature multi-tile"))
     {
         wf_vl_same_object(fx, "deferred signature multi-tile", wf_dr_at(fx, "d_wf.o"), wf_dr_at(fx, "dw_tiled/typed.o"));
         wf_vl_need_symbols(fx, "deferred signature", wf_dr_at(fx, "dw_tiled/typed.o"),
-                           "dw_make:t dw_sum:t dw_rec:t dw_many:t dw_long:t dw_narrow:t dw_dead:- dw_missing:-");
+                           "dw_make:t dw_sum:t dw_rec:t dw_many:t dw_edge:t dw_set:t dw_at:t dw_ptr:t dw_plain:t "
+                           "dw_long:t dw_narrow:t dw_dead:- dw_missing:-");
     }
     // Both the short span and the longer packed body must preserve _Atomic, which shares a kind with auto.
     wf_dr_write(fx, "dw_atomic.c",
