@@ -364,3 +364,25 @@ each file defines otherwise: 4,400 batches against the files alone and against m
 Left, and main's: `, ## __VA_ARGS__` replaces the macros in its argument first, where clang and gcc take it as written (`#define f(a, ...) f(a, 1, ## __VA_ARGS__)`, `f(x, f(y))` gives `f(x, 1, f(y, 1))`
 for `f(x, 1, f(y))`), and drops the comma for `f(a, )`, too, where they keep it. One program in 15,000: the general expander joins the hide sets of the two tokens of a `##` where they
 should be intersected (`#define bab b ab`, `#define a bab`, `#define ab a C(ba, a ba)`, `C` as a paste through a second macro: `ab` keeps a `bab`).
+
+### 22. The review goes on: cut calls, and a batch behind an error
+
+On `da5be063`. Two faults, each with a fixture case:
+
+- `f7d18daf`, a second message, only here: a macro that is first asked for behind a mistake has a text that nobody has read, and it was kept as such for the batch's next compile. That is
+  the refused file's own second look, which then left the macro's calls as they stand.
+- `e8ae8fe7`, in main, too: `int b[] = { 9 * 0 };` left its 9 behind the end of `.data`, and the next file of a batch had it in a gap between two objects. The objects' values were right.
+
+The first commit also doesn't keep the plan for a number of variable arguments that is made behind a mistake. That is a precaution: 816 programs made for it, each as the file's own second
+look and in front of another file, were right without it, too.
+
+Calls whose `)` comes from another tile, another file or behind a directive had no fault. `cutfuzz.py`: 10,600 programs, each at eight sizes of a tile. For 36 of the last 9,000, all of which
+clang refuses, the build isn't as main or isn't the same at each size: 29 that main takes and the build refuses, one the other way round (`V(L(,,))+` over four headers, where a macro's
+text opens a call), and 6 where a call that a macro's text opens never ends, and its name comes twice at one size of a tile. Main has that, too (`#define L F`, `#define G L(G`, `G(2`).
+One parenthesis has no partner in each of these files, so a compile refuses them at every size.
+
+No driver goes on behind a file that failed: `buster-cc`, `buster-opt`, `buster-wf` and the manifest all stop there. `errbatch.py` therefore takes a build of `buster-cc` that does, by
+one line in `app/cc.c`, and compares each file of a batch with that file alone. Its files share a header with 26 macros, some with a faulty text.
+A second build looks at every file of a batch twice, by one line in `wf_compile_unit`, not only at those that need it. The objects of 1,589 files (lua33, ctest220, musl1336) are main's
+with it, and 2,500 batches of errbatch.py and 1,500 of zerofuzz.py are right. In 1,500 of replayfuzz.py only 8 files differ from main's, alone, by a `__LINE__` that `f1313c6d` put right.
+`zerofuzz.py` has static objects whose values turn out to be zero, against clang's bytes, and against the same file behind another one in a batch.

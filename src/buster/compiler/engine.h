@@ -2145,6 +2145,7 @@ struct WfConstLit
     uint32_t relocs;
     uint32_t reloc_max;
     uint32_t labels;
+    uint32_t notes;
 };
 #define BUSTER_WF_MAX_CONST_LITS 4096u
 
@@ -3381,6 +3382,18 @@ typedef enum WfInitUse
     WF_INIT_AUTO, // stores into a slot of the function's frame, whose bytes are 0
 } WfInitUse;
 
+// How the last value began that is a member's (`r->a`): its tokens up to the last `.` or `->`, what the first name in them means, and the
+// structure of that member. In a list like `{ .a = r->a, .b = r->b }` the next value begins the same way (wf_init_like_last).
+typedef struct WfInitPrefix WfInitPrefix;
+struct WfInitPrefix
+{
+    WfBind bind;
+    uint32_t id;
+    uint32_t s;
+    uint32_t n; // 0: there is none, or it has more than BUSTER_WF_INIT_PREFIX tokens
+    uint32_t sid;
+};
+
 // One initializer being read by wf_init_next. Its frames are eng->init_stack->frames from `first` up to eng->init_frame_top, where a
 // walk that starts inside this one begins.
 typedef struct WfInitWalk WfInitWalk;
@@ -3395,6 +3408,7 @@ struct WfInitWalk
     uint32_t raw_at; // the rest of a run of packed bytes, in eng->raw_byte_buf
     uint32_t raw_left;
     uint32_t relocs; // data_reloc_from for a static object's value, while a compound literal in it is initialized
+    WfInitPrefix like; // of an automatic object's values
     uint8_t use; // WfInitUse
     bool fresh; // nothing has been read: the next value is the object's own
     bool open; // the object is a static array without a size, whose bytes are cleared when a value first reaches them
@@ -3424,16 +3438,42 @@ struct WfInitItem
     bool whole; // the object itself
 };
 
+typedef enum WfStreamState
+{
+    WF_STREAM_NONE = 0u,
+    WF_STREAM_INIT,
+    WF_STREAM_AFTER,
+    WF_STREAM_NEXT,
+} WfStreamState;
+
 typedef struct WfStreamInit WfStreamInit;
 struct WfStreamInit
 {
     bool active;
+    uint8_t state; // WfStreamState
     bool unsized_brace;
     bool known; // an earlier declaration has bound cur_name
     uint8_t sbind;
     uint32_t cur_name;
     uint32_t gty;
     WfType element;
+    WfType spec; // base type from the declaration's specifiers, kept across declarators (#6458)
+    uint32_t decl_flags;
+    uint32_t spec_req_align;
+    uint32_t spec_attr_align;
+    uint32_t spec_alias;
+    uint32_t spec_vec_size;
+    uint32_t spec_section_id;
+    uint32_t spec_ctor_prio;
+    uint32_t spec_dtor_prio;
+    uint32_t spec_ifunc_id;
+    uint16_t spec_link_attrs;
+    uint8_t spec_attr_vis;
+    uint8_t spec_target_bits;
+    bool spec_is_weak;
+    bool spec_is_inline;
+    bool spec_is_gnu_inline;
+    bool spec_keep_fn;
     uint32_t min_sz;
     uint32_t first_reloc; // data_reloc_count at the initializer's start
     uint32_t home; // where the object belongs when it is built apart
@@ -3987,6 +4027,7 @@ struct WfEngine
     uint32_t rodata_cap;
     uint8_t* data_sec;
     uint32_t data_used;
+    uint32_t data_left; // how far behind data_used something was written that was given up: the next unit of a batch has to find zeros there
     uint32_t data_cap;
     uint32_t bss_used;
     uint8_t* tdata;
@@ -4902,6 +4943,8 @@ static void wf_opt_record_struct_fields_cold(
     WfEngine* eng, uint32_t sid, bool is_union, bool is_packed, uint32_t attr_align,
     uint32_t body_start, uint32_t body_end);
 static void wf_opt_record_file_decl_cold(WfEngine* eng, uint32_t decl_start, uint32_t decl_end, uint32_t name_id, bool no_comma);
+static void wf_opt_stream_spec_begin_cold(WfEngine* eng, uint32_t decl_start, uint32_t spec_end);
+static void wf_opt_stream_decls_record_cold(WfEngine* eng, uint32_t decl_start, uint32_t decl_end);
 static bool wf_opt_capture_fn_cold(
     WfEngine* eng, uint32_t decl_start, uint32_t name_id, uint32_t wf_ret_ty, uint32_t wf_fn_flags,
     const uint32_t* pids, const uint32_t* ptys, uint32_t nparams, bool is_variadic,

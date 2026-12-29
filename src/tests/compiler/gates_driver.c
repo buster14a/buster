@@ -1258,6 +1258,46 @@ static void wf_dr_named_tags(WfFx* fx)
     }
 }
 
+// A file that is refused is compiled a second time in a batch, and a third time for its messages. A macro that is first asked for behind the mistake is
+// one that nobody has read, and as such it was kept for the next compile, which then left its calls as they are: a second message.
+static void wf_dr_looks_after_a_mistake(WfFx* fx)
+{
+    char opt_driver[BUSTER_WF_FX_PATH];
+    snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
+    const char* const drivers[2] = { fx->cc, opt_driver };
+    wf_dr_fresh(fx, "looks");
+    wf_dr_write(fx, "looks/m.h",
+                "#define ID(x) x\n#define P2(a, b) a ## b\n#define P(a, b) P2(a, b)\n#define NAME(n) P(n, _t)\n#define OPEN 'a\n#define NEED V\n#define TWO(a, b) (a * 10 + b)\n");
+    wf_dr_write(fx, "looks/h.h", "#if defined NEED && NEED > 1\nextern int NAME(q);\n#endif\n");
+    wf_dr_write(fx, "looks/a.c", "int a;\n");
+    wf_dr_write(fx, "looks/b.c",
+                "#include \"m.h\"\n#define V 5\n#include \"h.h\"\nint b(int x) { return x + OPEN; }\n#if ID(NEED)\n#endif\nint c[] = { TWO(1, 2), P(NE, ED) };\n");
+    for (uint32_t d = 0u; d < 2u; d += 1u)
+    {
+        for (uint32_t batch = 0u; batch < 2u; batch += 1u)
+        {
+            wf_dr_refuse(fx, "b.c:4: error: missing terminating ' character", drivers[d], "looks", "-w -c %s", batch != 0u ? "a.c b.c" : "b.c");
+            if (wf_file_has(fx->log, "b.c:7"))
+            {
+                wf_fx_fail(fx, "%s: a second message for a file with one mistake%s:", wf_dr_name(drivers[d]), batch != 0u ? ", in a batch" : "");
+                wf_fx_print_file(fx->log);
+            }
+        }
+    }
+}
+
+// An array that isn't of plain numbers, though it starts like one, leaves nothing behind the end of .data: the next unit of a batch has a gap there.
+static void wf_dr_gaps(WfFx* fx)
+{
+    wf_dr_fresh(fx, "gaps");
+    wf_dr_write(fx, "gaps/a.c", "int a[] = { 5, 12, 4 };\nint b[] = { 9 * 0 };\n");
+    wf_dr_write(fx, "gaps/b.c", "int z[] = { 5 };\nint y[] = { 1 + 1, 2, 3, 4 };\n");
+    if (wf_dr_need(fx, "a gap in .data, alone", fx->cc, "gaps", "-c b.c -o alone.o") && wf_dr_need(fx, "a gap in .data, in a batch", fx->cc, "gaps", "-c a.c b.c"))
+    {
+        (void)wf_dr_same(fx, fx->cc, "a gap in .data", "gaps/alone.o", "gaps/b.o");
+    }
+}
+
 // A header with a condition whose macro call or name doesn't count (#5916), read by two units that define the macro otherwise. The
 // second unit has to take the header by its own definitions, whatever the batch keeps of the first's: refused where clang refuses
 // it, or with the object of a compile alone and clang's files in the depfile, q.h among them if a macro asks for it.
@@ -3117,14 +3157,14 @@ static void wf_dr_trigraphs(WfFx* fx)
             wf_dr_same_value(fx, arguments, NULL);
         }
         // Without memory for it the unit is refused, and nothing is written to the text, which is read-only where it is mapped.
-        wf_dr_refuse(fx, "no memory to replace the trigraphs in", fx->extra, "", "--no-trigraph-memory -std=c17 -c tri/%s.c -o run/v.o", big != 0u ? "mapped" : "read");
+        wf_dr_refuse(fx, "no memory to replace the trigraphs in", fx->extra, "", "--no-text-memory -std=c17 -c tri/%s.c -o run/v.o", big != 0u ? "mapped" : "read");
         // The same text as the main file.
         wf_fx_need(fx, wf_copy_file(wf_dr_at(fx, "tri/%s.h", big != 0u ? "mapped" : "read"), wf_dr_at(fx, "tri/main_text.c")) ? 0 : 1, "a copy");
         FILE* const more = fopen(wf_dr_at(fx, "tri/main_text.c"), "a");
         wf_fx_need(fx, more != NULL && fputs("int get(void) { return all(); }\n", more) >= 0 && fclose(more) == 0 ? 0 : 1, "a main file");
         wf_dr_same_value(fx, "-w -std=c17 tri/main_text.c", NULL);
         wf_dr_same_value(fx, "-w -std=gnu17 tri/main_text.c", NULL);
-        wf_dr_refuse(fx, "no memory to replace the trigraphs in", fx->extra, "", "--no-trigraph-memory -std=c17 -c tri/main_text.c -o run/v.o");
+        wf_dr_refuse(fx, "no memory to replace the trigraphs in", fx->extra, "", "--no-text-memory -std=c17 -c tri/main_text.c -o run/v.o");
     }
     char arguments[256];
     for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(strict) * BUSTER_WF_FX_COUNT(units); i += 1u)
@@ -4445,6 +4485,8 @@ static void wf_dr_driver(WfFx* fx)
         wf_dr_depfiles(fx);
         wf_dr_dead_conditions(fx);
         wf_dr_named_tags(fx);
+        wf_dr_looks_after_a_mistake(fx);
+        wf_dr_gaps(fx);
         wf_dr_depfile_names(fx);
         wf_dr_depfile_inplace(fx);
         wf_dr_depfile_probes(fx);

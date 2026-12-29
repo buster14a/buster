@@ -32,6 +32,8 @@ BUSTER_WF_PRESERVE_FE_COLD static void wf_materialize_baked_pp_cold(WfEngine* en
 static uint32_t wf_test_short_write;
 // Test hook: --short-read N has no read of an input give more than N bytes.
 static uint32_t wf_test_short_read;
+// Test hook: with --no-text-memory a text with trigraphs, or one whose splices have to move, isn't made writable, so a mapped one stays read-only.
+static bool wf_test_no_text_memory;
 #endif
 
 #include <buster/compiler/memory.c>
@@ -1401,9 +1403,10 @@ static void wf_engine_reset_warm(WfEngine* eng)
     {
         memset(eng->rodata, 0, eng->rodata_used);
     }
-    if (eng->data_used != 0u)
+    const uint32_t data_end = eng->data_used > eng->data_left ? eng->data_used : eng->data_left;
+    if (data_end != 0u)
     {
-        memset(eng->data_sec, 0, eng->data_used);
+        memset(eng->data_sec, 0, data_end);
     }
     if (eng->tdata_used != 0u)
     {
@@ -1413,6 +1416,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->rodata_used = 0u;
     wf_ro_str_reset(eng);
     eng->data_used = 0u;
+    eng->data_left = 0u;
     eng->bss_used = 0u;
     eng->tdata_used = 0u;
     eng->tbss_used = 0u;
@@ -1428,6 +1432,8 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->fn_local_align = 0u;
     eng->decl_is_tls = false;
     eng->stream_init.active = false;
+    eng->stream_init.state = WF_STREAM_NONE;
+    eng->stream_init_lead = 0u;
     eng->sym_count = 1u;
     eng->local_sym_count = 0u;
     eng->reloc_count = 0u;
