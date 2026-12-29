@@ -14312,6 +14312,11 @@ static int64_t wf_pp_eval_has_query_cold(WfEngine* eng, uint32_t qid, const WfPp
                           strcmp(s, "__builtin_popcount") == 0 || strcmp(s, "__builtin_popcountl") == 0 ||
                           strcmp(s, "__builtin_popcountll") == 0 || strcmp(s, "__builtin_add_overflow") == 0 ||
                           strcmp(s, "__builtin_sub_overflow") == 0 || strcmp(s, "__builtin_mul_overflow") == 0 ||
+                          strcmp(s, "__builtin_addcb") == 0 || strcmp(s, "__builtin_addcs") == 0 ||
+                          strcmp(s, "__builtin_addc") == 0 || strcmp(s, "__builtin_addcl") == 0 ||
+                          strcmp(s, "__builtin_addcll") == 0 || strcmp(s, "__builtin_subcb") == 0 ||
+                          strcmp(s, "__builtin_subcs") == 0 || strcmp(s, "__builtin_subc") == 0 ||
+                          strcmp(s, "__builtin_subcl") == 0 || strcmp(s, "__builtin_subcll") == 0 ||
                           strcmp(s, "__builtin_bswap16") == 0 || strcmp(s, "__builtin_bswap32") == 0 ||
                           strcmp(s, "__builtin_bswap64") == 0 || strcmp(s, "__builtin_inff") == 0 ||
                           strcmp(s, "__builtin_inf") == 0 || strcmp(s, "__builtin_nanf") == 0 ||

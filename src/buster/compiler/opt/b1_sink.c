@@ -477,6 +477,10 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
     {
         wf_overflow_check_object_at_cold(eng, last, p);
     }
+    else if (which >= WF_BUILTIN_ADDCB && which <= WF_BUILTIN_SUBCLL && n == 4u && wf_b1_ok(fc))
+    {
+        (void)wf_carry_check_ptr_at_cold(eng, row->sig.result, last, p);
+    }
     const uint32_t behind = wf_b1d_skip_balanced(kinds, *p_io, limit, WF_TOK_LPAREN, WF_TOK_RPAREN);
     fc->unread = fc->unread || (n == 0u ? p + 2u : p + 1u) != behind;
     *p_io = behind;
@@ -525,6 +529,16 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
             case WF_BUILTIN_ADD_OVERFLOW: *out = wf_b1_emit_overflow(fc, WF_TOK_PLUS, args[0], args[1], args[2]); break;
             case WF_BUILTIN_SUB_OVERFLOW: *out = wf_b1_emit_overflow(fc, WF_TOK_MINUS, args[0], args[1], args[2]); break;
             case WF_BUILTIN_MUL_OVERFLOW: *out = wf_b1_emit_overflow(fc, WF_TOK_STAR, args[0], args[1], args[2]); break;
+            case WF_BUILTIN_ADDCB:
+            case WF_BUILTIN_ADDCS:
+            case WF_BUILTIN_ADDC:
+            case WF_BUILTIN_ADDCL:
+            case WF_BUILTIN_ADDCLL:
+            case WF_BUILTIN_SUBCB:
+            case WF_BUILTIN_SUBCS:
+            case WF_BUILTIN_SUBC:
+            case WF_BUILTIN_SUBCL:
+            case WF_BUILTIN_SUBCLL: *out = wf_b1_emit_carry(fc, which >= WF_BUILTIN_SUBCB, row->sig.result, args); break;
             case WF_BUILTIN_UNREACHABLE: fc->no_return_at = fc->ssa->draft_count; break;
             case WF_BUILTIN_TRAP:
             {

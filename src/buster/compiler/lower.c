@@ -2996,10 +2996,12 @@ typedef enum WfBuiltinType : uint8_t
     WF_BT_NONE,
     WF_BT_VOID,
     WF_BT_BOOL,
+    WF_BT_UCHAR,
     WF_BT_USHORT,
     WF_BT_INT,
     WF_BT_UINT,
     WF_BT_LONG,
+    WF_BT_UNSIGNED_LONG,
     WF_BT_ULONG,
     WF_BT_LLONG,
     WF_BT_ULLONG,
@@ -3047,6 +3049,16 @@ typedef enum WfNamedBuiltin : uint8_t
     WF_BUILTIN_ADD_OVERFLOW,
     WF_BUILTIN_SUB_OVERFLOW,
     WF_BUILTIN_MUL_OVERFLOW,
+    WF_BUILTIN_ADDCB,
+    WF_BUILTIN_ADDCS,
+    WF_BUILTIN_ADDC,
+    WF_BUILTIN_ADDCL,
+    WF_BUILTIN_ADDCLL,
+    WF_BUILTIN_SUBCB,
+    WF_BUILTIN_SUBCS,
+    WF_BUILTIN_SUBC,
+    WF_BUILTIN_SUBCL,
+    WF_BUILTIN_SUBCLL,
     WF_BUILTIN_UNREACHABLE,
     WF_BUILTIN_TRAP,
     WF_BUILTIN_PREFETCH,
@@ -3120,6 +3132,17 @@ static const WfNamedBuiltinRow wf_named_builtins[WF_BUILTIN_COUNT] __attribute__
     [WF_BUILTIN_ADD_OVERFLOW] = { "add_overflow", { WF_BT_BOOL, 3u, 3u, { WF_BT_ANY, WF_BT_ANY, WF_BT_ANY } }, 0u },
     [WF_BUILTIN_SUB_OVERFLOW] = { "sub_overflow", { WF_BT_BOOL, 3u, 3u, { WF_BT_ANY, WF_BT_ANY, WF_BT_ANY } }, 0u },
     [WF_BUILTIN_MUL_OVERFLOW] = { "mul_overflow", { WF_BT_BOOL, 3u, 3u, { WF_BT_ANY, WF_BT_ANY, WF_BT_ANY } }, 0u },
+    // Unsigned add-with-carry and sub-with-borrow across widths: wf_carry_* checks operands and exact outgoing pointer (#6899).
+    [WF_BUILTIN_ADDCB] = { "addcb", { WF_BT_UCHAR, 4u, 4u, { WF_BT_ANY, WF_BT_ANY, WF_BT_ANY, WF_BT_ANY } }, 0u },
+    [WF_BUILTIN_ADDCS] = { "addcs", { WF_BT_USHORT, 4u, 4u, { WF_BT_ANY, WF_BT_ANY, WF_BT_ANY, WF_BT_ANY } }, 0u },
+    [WF_BUILTIN_ADDC] = { "addc", { WF_BT_UINT, 4u, 4u, { WF_BT_ANY, WF_BT_ANY, WF_BT_ANY, WF_BT_ANY } }, 0u },
+    [WF_BUILTIN_ADDCL] = { "addcl", { WF_BT_UNSIGNED_LONG, 4u, 4u, { WF_BT_ANY, WF_BT_ANY, WF_BT_ANY, WF_BT_ANY } }, 0u },
+    [WF_BUILTIN_ADDCLL] = { "addcll", { WF_BT_ULLONG, 4u, 4u, { WF_BT_ANY, WF_BT_ANY, WF_BT_ANY, WF_BT_ANY } }, 0u },
+    [WF_BUILTIN_SUBCB] = { "subcb", { WF_BT_UCHAR, 4u, 4u, { WF_BT_ANY, WF_BT_ANY, WF_BT_ANY, WF_BT_ANY } }, 0u },
+    [WF_BUILTIN_SUBCS] = { "subcs", { WF_BT_USHORT, 4u, 4u, { WF_BT_ANY, WF_BT_ANY, WF_BT_ANY, WF_BT_ANY } }, 0u },
+    [WF_BUILTIN_SUBC] = { "subc", { WF_BT_UINT, 4u, 4u, { WF_BT_ANY, WF_BT_ANY, WF_BT_ANY, WF_BT_ANY } }, 0u },
+    [WF_BUILTIN_SUBCL] = { "subcl", { WF_BT_UNSIGNED_LONG, 4u, 4u, { WF_BT_ANY, WF_BT_ANY, WF_BT_ANY, WF_BT_ANY } }, 0u },
+    [WF_BUILTIN_SUBCLL] = { "subcll", { WF_BT_ULLONG, 4u, 4u, { WF_BT_ANY, WF_BT_ANY, WF_BT_ANY, WF_BT_ANY } }, 0u },
     [WF_BUILTIN_UNREACHABLE] = { "unreachable", { WF_BT_VOID, 0u, 0u, { WF_BT_NONE } }, 0u },
     [WF_BUILTIN_TRAP] = { "trap", { WF_BT_VOID, 0u, 0u, { WF_BT_NONE } }, 0u },
     [WF_BUILTIN_PREFETCH] = { "prefetch", { WF_BT_VOID, 1u, 3u, { WF_BT_POINTER, WF_BT_ANY, WF_BT_ANY } }, 0u },
@@ -3353,10 +3376,12 @@ static WfType wf_builtin_type_cold(WfEngine* eng, uint8_t type)
         {
             case WF_BT_VOID: result = wf_type_make(wf_ty_void(), 0u); break;
             case WF_BT_BOOL: result = wf_type_int(WF_RANK_BOOL, false); break;
+            case WF_BT_UCHAR: result = wf_type_int(WF_RANK_CHAR, true); break;
             case WF_BT_USHORT: result = wf_type_int(WF_RANK_SHORT, true); break;
             case WF_BT_INT: break;
             case WF_BT_UINT: result = wf_type_int(WF_RANK_INT, true); break;
             case WF_BT_LONG: result = wf_type_int(WF_RANK_LONG, false); break;
+            case WF_BT_UNSIGNED_LONG: result = wf_type_int(WF_RANK_LONG, true); break;
             // Each `unsigned long` of the table is a size or 64 bits, which is `unsigned long long` where `long` has 32.
             case WF_BT_ULONG: result = BUSTER_WF_TARGET_SIZE_T; break;
             case WF_BT_LLONG: result = wf_type_int(WF_RANK_LONG_LONG, false); break;
@@ -4173,7 +4198,10 @@ static WfConst wf_eval_const_expr_named_cold(WfEngine* eng, uint32_t p, uint32_t
             if (k == WF_TOK_IDENT)
             {
                 const uint32_t id = datas[p++];
-                wf_check_unknown_builtin_cold(eng, id);
+                if (!(p < limit && kinds[p] == WF_TOK_LPAREN && eng->binds[id] == 0u && wf_named_builtin_find_cold(eng, id) != NULL))
+                {
+                    wf_check_unknown_builtin_cold(eng, id);
+                }
                 const WfBind b = eng->binds[id];
                 if (BUSTER_UNLIKELY(wf_bind_is_enum_const(b)))
                 {
@@ -19998,14 +20026,31 @@ static WfType wf_builtin_call_type_cold(WfEngine* eng, const WfBuiltinSig* sig, 
     return result;
 }
 
-// Checks argument K of a builtin's call, which nothing evaluates, as the emitters check one that they convert: it has the TYPE, and
-// the call's first one FIRST.
-BUSTER_WF_PRESERVE_TAIL_COLD
-static void wf_builtin_check_arg_cold(WfEngine* eng, const WfBuiltinSig* sig, uint32_t k, WfType type, uint32_t first)
+static inline bool wf_builtin_sig_is_carry(const WfBuiltinSig* sig)
 {
+    return sig->least == 4u && sig->most == 4u && sig->params[3] == WF_BT_ANY;
+}
+
+// Checks argument K of a builtin's call, which nothing evaluates, as the emitters check one that they convert: it has the record ARG
+// at token slice [ARG_S, ARG_E), and the call's first argument type FIRST.
+BUSTER_WF_PRESERVE_TAIL_COLD
+static void wf_builtin_check_arg_cold(WfEngine* eng, const WfBuiltinSig* sig, uint32_t k, WfExprInfo arg, uint32_t first, uint32_t arg_s, uint32_t arg_e)
+{
+    const WfType type = arg.type;
     const uint32_t ty = type.word;
     const uint8_t param = sig->params[k < 4u ? k : 3u];
-    if (wf_builtin_type_is_vector(param))
+    if (wf_builtin_sig_is_carry(sig))
+    {
+        if (k < 3u)
+        {
+            (void)wf_carry_operand_invalid_cold(eng, ty);
+        }
+        else if (k == 3u)
+        {
+            (void)wf_carry_ptr_invalid_cold(eng, sig->result, arg, arg_s, arg_e);
+        }
+    }
+    else if (wf_builtin_type_is_vector(param))
     {
         wf_builtin_check_vector_cold(eng, param, ty);
     }
@@ -21041,6 +21086,8 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
                     fstk[fsp].args = args;
                     cur_e = wf_find_comma(kinds, cur_s + 2u, close - 1u);
                     cur_s += 2u;
+                    fstk[fsp].post_s = cur_s;
+                    fstk[fsp].post_e = cur_e;
                     fstk[fsp].rhs_s = cur_e + 1u;
                     fstk[fsp].rhs_e = close - 1u;
                     fsp += 1u;
@@ -21271,9 +21318,9 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
             if (fstk[top].bin_op == BUSTER_WF_TYPE_ARGS)
             {
                 WfTypeFrame* const call = &fstk[top];
-                x = wf_expr_value(wf_expr_convert(eng, x).type);
+                x = wf_expr_convert(eng, x);
                 call->lhs = call->arg == 0u ? x : call->lhs;
-                wf_builtin_check_arg_cold(eng, call->sig, call->arg, x.type, call->lhs.type.word);
+                wf_builtin_check_arg_cold(eng, call->sig, call->arg, x, call->lhs.type.word, call->post_s, call->post_e);
                 call->arg += 1u;
                 if (call->sig->params[call->arg < 4u ? call->arg : 3u] == WF_BT_CONSTANT)
                 {
@@ -21284,6 +21331,8 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
                 {
                     cur_s = call->rhs_s;
                     cur_e = wf_find_comma(kinds, cur_s, call->rhs_e);
+                    call->post_s = cur_s;
+                    call->post_e = cur_e;
                     call->rhs_s = cur_e + 1u;
                     break;
                 }

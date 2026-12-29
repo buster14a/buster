@@ -8016,6 +8016,73 @@ static WfB1Val wf_b1_emit_overflow(WfB1FnCtx* fc, uint8_t tok, WfB1Val a, WfB1Va
     return res;
 }
 
+// __builtin_addc{b,s,,l,ll} and __builtin_subc{b,s,,l,ll}: convert the three operands to unsigned type ELEM_BT,
+// compute wrapped sum/difference and 0/1 carry/borrow (c1 | c2), store through the fourth argument as ELEM_BT *,
+// and return the wrapped result (#6899).
+BUSTER_WF_COLD
+static WfB1Val wf_b1_emit_carry(WfB1FnCtx* fc, bool is_sub, uint8_t elem_bt, const WfB1Val* args)
+{
+    WfB1Val res = wf_b1_v_none();
+    WfEngine* const eng = fc->eng;
+    for (uint32_t k = 0u; k < 3u && wf_b1_ok(fc) && !eng->failed; k += 1u)
+    {
+        const uint32_t aty = wf_b1_v_kind(args[k]) == WF_B1_V_FN_SYM ? wf_b1_fn_ptr_type(fc, args[k]) : args[k].wf_ty;
+        (void)wf_carry_operand_invalid_cold(eng, aty);
+    }
+    if (wf_b1_ok(fc) && !eng->failed)
+    {
+        const uint32_t elem_ty = wf_builtin_type_cold(eng, elem_bt).word;
+        const uint8_t ir_ty = wf_b1_ir_ty_from_wfty(eng, elem_ty);
+        const uint32_t a = wf_b1_materialize_as(fc, args[0], elem_ty);
+        const uint32_t b = wf_b1_materialize_as(fc, args[1], elem_ty);
+        const uint32_t ci = wf_b1_materialize_as(fc, args[2], elem_ty);
+        const uint32_t ptr = wf_b1_materialize_as(fc, args[3], wf_ty_ptr(elem_ty, 0u));
+        if (wf_b1_ok(fc) && !eng->failed)
+        {
+            uint32_t sum = BUSTER_WF_IR_VAL_NONE;
+            uint32_t carry_i1 = BUSTER_WF_IR_VAL_NONE;
+            if (ir_ty == WF_IR_TY_I64)
+            {
+                if (!is_sub)
+                {
+                    const uint32_t s1 = wf_b1_emit_op2(fc, WF_IR_OP_ADD, WF_IR_TY_I64, a, b);
+                    const uint32_t c1 = wf_b1_emit_icmp(fc, WF_IR_ICMP_ULT, s1, a);
+                    sum = wf_b1_emit_op2(fc, WF_IR_OP_ADD, WF_IR_TY_I64, s1, ci);
+                    const uint32_t c2 = wf_b1_emit_icmp(fc, WF_IR_ICMP_ULT, sum, s1);
+                    carry_i1 = wf_b1_emit_op2(fc, WF_IR_OP_OR, WF_IR_TY_I1, c1, c2);
+                }
+                else
+                {
+                    const uint32_t b1 = wf_b1_emit_icmp(fc, WF_IR_ICMP_ULT, a, b);
+                    const uint32_t d1 = wf_b1_emit_op2(fc, WF_IR_OP_SUB, WF_IR_TY_I64, a, b);
+                    const uint32_t b2 = wf_b1_emit_icmp(fc, WF_IR_ICMP_ULT, d1, ci);
+                    sum = wf_b1_emit_op2(fc, WF_IR_OP_SUB, WF_IR_TY_I64, d1, ci);
+                    carry_i1 = wf_b1_emit_op2(fc, WF_IR_OP_OR, WF_IR_TY_I1, b1, b2);
+                }
+            }
+            else
+            {
+                const uint8_t wide_ty = ir_ty == WF_IR_TY_I32 ? WF_IR_TY_I64 : WF_IR_TY_I32;
+                const uint32_t bits = wf_ir_type_bits(ir_ty);
+                const uint32_t wa = wf_b1_emit_op1(fc, WF_IR_OP_ZEXT, wide_ty, a);
+                const uint32_t wb = wf_b1_emit_op1(fc, WF_IR_OP_ZEXT, wide_ty, b);
+                const uint32_t wc = wf_b1_emit_op1(fc, WF_IR_OP_ZEXT, wide_ty, ci);
+                const uint8_t op = is_sub ? WF_IR_OP_SUB : WF_IR_OP_ADD;
+                const uint32_t t1 = wf_b1_emit_op2(fc, op, wide_ty, wa, wb);
+                const uint32_t t2 = wf_b1_emit_op2(fc, op, wide_ty, t1, wc);
+                sum = wf_b1_emit_op1(fc, WF_IR_OP_TRUNC, ir_ty, t2);
+                const uint32_t bound = wf_b1_emit_iconst(fc, wide_ty, is_sub ? 0u : UINT64_C(1) << bits);
+                carry_i1 = wf_b1_emit_icmp(fc, is_sub ? WF_IR_ICMP_SLT : WF_IR_ICMP_UGE, t2, bound);
+            }
+            const uint32_t carry = wf_b1_emit_op1(fc, WF_IR_OP_ZEXT, ir_ty, carry_i1);
+            const uint16_t al = (uint16_t)wf_ir_type_bytes(ir_ty);
+            (void)wf_b1_emit_store(fc, 0u, ptr, carry, 0u, wf_ir_meta_pack(al, 0u));
+            res = wf_b1_make_rval(sum, elem_ty, 0u);
+        }
+    }
+    return res;
+}
+
 // ---------------------------------------------------------------------------
 // 11. Computed Goto Hub Finalization & Function Finalization
 // ---------------------------------------------------------------------------

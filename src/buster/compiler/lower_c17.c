@@ -7743,6 +7743,152 @@ static void wf_emit_overflow_cold(WfEngine* eng, uint8_t op, const uint32_t* as,
     }
 }
 
+// Whether TY is an invalid arithmetic operand for __builtin_addc*/__builtin_subc*: only arithmetic types
+// (integers including _Bool/__int128, real floating including __float128, and complex floating) are valid (#6899).
+BUSTER_WF_PRESERVE_COLD
+static bool wf_carry_operand_invalid_cold(WfEngine* eng, uint32_t ty)
+{
+    const uint32_t plain = wf_ty_strip_bitfield(wf_ty_unatomic(eng, ty));
+    const bool is_ptr = (plain & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) != 0u;
+    const bool is_void = (plain & BUSTER_WF_TY_VOID) != 0u;
+    const bool is_struct = (plain & BUSTER_WF_TY_STRUCT) != 0u;
+    const bool is_complex = is_struct && !is_ptr && wf_ty_is_complex(eng, plain);
+    const bool invalid = (is_ptr || is_void || (is_struct && !is_complex)) && wf_checks_on(eng);
+    if (invalid)
+    {
+        wf_fail_cold(eng, "a carry builtin's arithmetic operand must have an arithmetic type");
+    }
+    return invalid;
+}
+
+// Whether an addc/subc fourth argument ARG at token slice [S, E) fails to convert to `T *` for ELEM_BT: accepts
+// unqualified compatible `T *` (including decayed `T[]` and compatible enums), unqualified `void *`, or a null pointer
+// constant (C17 6.5.16.1p1). Rejects const, volatile and _Atomic pointees, sign/width mismatches, and non-pointers.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_carry_ptr_invalid_cold(WfEngine* eng, uint8_t elem_bt, WfExprInfo arg, uint32_t s, uint32_t e)
+{
+    const WfType expected = wf_builtin_type_cold(eng, elem_bt);
+    const WfType value = wf_type_value(eng, arg.type);
+    const bool is_null = (arg.flags & BUSTER_WF_EXPR_NULL_POINTER) != 0u ||
+                         (wf_type_is_int(value) && s < e && wf_const_is_null_cold(eng, s, e));
+    bool ok = is_null;
+    if (!ok && wf_type_is_pointer(value))
+    {
+        const WfType target = wf_type_target(eng, value);
+        const WfTypeCode quals = wf_type_own_quals(eng, target.code);
+        const bool is_atomic = wf_ty_is_atomic(target.word) || wf_type_kind(eng, wf_type_canonical(eng, target)) == WF_ROW_ATOMIC;
+        const bool is_unqual_void = quals == 0u && !is_atomic && !wf_ty_is_fn_type(target.word) &&
+                                    wf_type_is_one(wf_type_canonical(eng, target), wf_type_make(wf_ty_void(), 0u));
+        ok = quals == 0u && !is_atomic && (is_unqual_void || wf_type_compatible(eng, target, expected));
+    }
+    const bool invalid = !ok && wf_checks_on(eng);
+    if (invalid)
+    {
+        wf_fail_cold(eng, "a carry builtin's fourth argument must be a pointer to its unsigned integer type");
+    }
+    return invalid;
+}
+
+// The same for the argument [S, E) whose code the caller has made: the typer infers its full type without emitting code.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_carry_check_ptr_at_cold(WfEngine* eng, uint8_t elem_bt, uint32_t s, uint32_t e)
+{
+    bool invalid = false;
+    if (!eng->failed)
+    {
+        const WfNames names = wf_names_now(eng);
+        const WfExprInfo info = wf_infer_expr_type_cold(eng, s, e, NULL);
+        invalid = eng->failed || wf_carry_ptr_invalid_cold(eng, elem_bt, info, s, e);
+        wf_names_take_back(eng, names);
+    }
+    return invalid;
+}
+
+// __builtin_addc{b,s,,l,ll} and __builtin_subc{b,s,,l,ll} with arguments [as, ae): converts a, b and carry-in/borrow-in
+// to ELEM_BT, stores the 0/1 carry-out/borrow-out (c1 | c2) through the fourth argument, and leaves the wrapped result
+// in rax (#6899). All four arguments are evaluated once into stack slots before computing and storing.
+BUSTER_WF_PRESERVE_COLD
+static void wf_emit_carry_cold(WfEngine* eng, bool is_sub, uint8_t elem_bt, const uint32_t* as, const uint32_t* ae, uint32_t outer_live)
+{
+    const uint32_t elem_ty = wf_builtin_type_cold(eng, elem_bt).word;
+    const uint32_t sz_log2 = elem_ty & BUSTER_WF_TY_SIZE_MASK;
+    int32_t slots[4] = { 0, 0, 0, 0 };
+    for (uint32_t k = 0u; k < 3u && !eng->failed; k += 1u)
+    {
+        const WfVal v = wf_lower_expr_slice_ex(eng, as[k], ae[k], WF_REG_RAX, outer_live);
+        if (!eng->failed && !wf_carry_operand_invalid_cold(eng, wf_val_type(v)))
+        {
+            const WfVal cv = wf_emit_cast_cold(eng, v, elem_ty, WF_REG_RAX);
+            wf_emit_load_lval(eng, cv, WF_REG_RAX);
+            eng->fn_next_slot -= 8;
+            slots[k] = eng->fn_next_slot;
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, slots[k]));
+        }
+    }
+    if (!eng->failed)
+    {
+        const WfVal pv = wf_lower_expr_slice_ex(eng, as[3], ae[3], WF_REG_RAX, outer_live);
+        if (!eng->failed && !wf_carry_check_ptr_at_cold(eng, elem_bt, as[3], ae[3]))
+        {
+            const uint32_t pty = wf_val_type(pv);
+            const WfVal ptr = (pty & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) != 0u ? pv : wf_emit_cast_cold(eng, pv, wf_ty_ptr(elem_ty, 0u), WF_REG_RAX);
+            wf_emit_load_lval(eng, ptr, WF_REG_RAX);
+            eng->fn_next_slot -= 8;
+            slots[3] = eng->fn_next_slot;
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, slots[3]));
+        }
+    }
+    if (!eng->failed)
+    {
+        wf_maybe_flush_mops(eng);
+        uint32_t load_size = 2u;
+        const uint32_t load_op = wf_load_op_for_type(elem_ty, &load_size);
+        wf_emit_mop_fast(eng, wf_mop_pack(load_op, load_size, WF_REG_RAX, WF_REG_RBP, 0u, 0u, slots[0]));
+        wf_emit_mop_fast(eng, wf_mop_pack(load_op, load_size, WF_REG_RCX, WF_REG_RBP, 0u, 0u, slots[1]));
+        wf_emit_mop_fast(eng, wf_mop_pack(load_op, load_size, WF_REG_RDX, WF_REG_RBP, 0u, 0u, slots[2]));
+        if (sz_log2 < 3u)
+        {
+            const uint32_t arith_op = is_sub ? WF_MOP_SUB_RR : WF_MOP_ADD_RR;
+            wf_emit_mop_fast(eng, wf_mop_pack(arith_op, 3u, WF_REG_RAX, WF_REG_RCX, 0u, 0u, 0));
+            wf_emit_mop_fast(eng, wf_mop_pack(arith_op, 3u, WF_REG_RAX, WF_REG_RDX, 0u, 0u, 0));
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RR, 3u, WF_REG_RCX, WF_REG_RAX, 0u, 0u, 0));
+            if (is_sub)
+            {
+                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SHR_RI, 3u, WF_REG_RCX, 0u, 0u, 0u, 63));
+            }
+            else
+            {
+                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SHR_RI, 3u, WF_REG_RCX, 0u, 0u, 0u, (int32_t)(8u << sz_log2)));
+                static const uint8_t norm[9] = { 0x48u, 0x85u, 0xC9u, 0x0Fu, 0x95u, 0xC1u, 0x0Fu, 0xB6u, 0xC9u }; // test rcx, rcx; setne cl; movzx ecx, cl
+                wf_emit_raw_cold(eng, norm, 9u);
+            }
+            if (sz_log2 == 0u)
+            {
+                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOVZX8_RR, 2u, WF_REG_RAX, WF_REG_RAX, 0u, 0u, 0));
+            }
+            else if (sz_log2 == 1u)
+            {
+                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOVZX16_RR, 2u, WF_REG_RAX, WF_REG_RAX, 0u, 0u, 0));
+            }
+            else
+            {
+                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RR, 2u, WF_REG_RAX, WF_REG_RAX, 0u, 0u, 0));
+            }
+        }
+        else
+        {
+            const uint8_t op = is_sub ? 0x29u : 0x01u;
+            // add/sub rax, rcx; setc cl; add/sub rax, rdx; setc dl; or cl, dl; movzx ecx, cl
+            const uint8_t seq[17] = { 0x48u, op, 0xC8u, 0x0Fu, 0x92u, 0xC1u, 0x48u, op, 0xD0u, 0x0Fu, 0x92u, 0xC2u, 0x08u, 0xD1u, 0x0Fu, 0xB6u, 0xC9u };
+            wf_emit_raw_cold(eng, seq, 17u);
+        }
+        uint32_t store_size = 2u;
+        const uint32_t store_op = wf_store_op_for_type(elem_ty, &store_size);
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RDX, WF_REG_RBP, 0u, 0u, slots[3]));
+        wf_emit_mop_fast(eng, wf_mop_pack(store_op, store_size, WF_REG_RCX, WF_REG_RDX, 0u, 0u, 0));
+    }
+}
+
 // The call of the builtin ROW, which has no keyword, with the arguments [lparen + 1, rparen). Returns false for a builtin that only
 // the optimizing path has.
 BUSTER_WF_PRESERVE_COLD
@@ -7876,6 +8022,24 @@ static bool wf_eval_named_builtin_cold(
         case WF_BUILTIN_MUL_OVERFLOW:
         {
             wf_emit_overflow_cold(eng, which == WF_BUILTIN_ADD_OVERFLOW ? WF_TOK_PLUS : which == WF_BUILTIN_SUB_OVERFLOW ? WF_TOK_MINUS : WF_TOK_STAR, as, ae, outer_live);
+            in_rax = true;
+        }
+        break;
+        case WF_BUILTIN_ADDCB:
+        case WF_BUILTIN_ADDCS:
+        case WF_BUILTIN_ADDC:
+        case WF_BUILTIN_ADDCL:
+        case WF_BUILTIN_ADDCLL:
+        case WF_BUILTIN_SUBCB:
+        case WF_BUILTIN_SUBCS:
+        case WF_BUILTIN_SUBC:
+        case WF_BUILTIN_SUBCL:
+        case WF_BUILTIN_SUBCLL:
+        {
+            if (nargs == 4u && !eng->failed)
+            {
+                wf_emit_carry_cold(eng, which >= WF_BUILTIN_SUBCB, row->sig.result, as, ae, outer_live);
+            }
             in_rax = true;
         }
         break;
