@@ -5273,23 +5273,24 @@ BUSTER_WF_PRESERVE_COLD
 static void wf_slice_switch_cold(WfEngine* eng, bool expand, uint32_t previous)
 {
     WfTile* const lt = eng->lazy_tile;
+    WfTileSlices* const few = lt->slices;
     if (expand && previous != 0u)
     {
-        memcpy(lt->kind_buf0, lt->slice_k, previous);
-        memcpy(lt->data_buf0, lt->slice_d, (size_t)previous * sizeof(uint32_t));
-        memcpy(lt->tok_len_buf0, lt->slice_b, previous);
-        memcpy(lt->paren_buf0, lt->slice_p, previous);
-        memcpy(lt->backing.semis, lt->slice_semi, sizeof(lt->slice_semi));
-        memcpy(lt->backing.ends, lt->slice_top, sizeof(lt->slice_top));
+        memcpy(lt->kind_buf0, few->kind, previous);
+        memcpy(lt->base_data, few->data, (size_t)previous * sizeof(uint32_t));
+        memcpy(lt->tok_len_buf0, few->brace, previous);
+        memcpy(lt->paren_buf0, few->paren, previous);
+        memcpy(lt->backing->semis, few->semis, sizeof(few->semis));
+        memcpy(lt->backing->ends, few->ends, sizeof(few->ends));
     }
     const bool active_k = eng->tok_kind == lt->kind;
     const bool active_d = eng->tok_data == lt->data;
-    lt->kind = expand ? lt->kind_buf0 : lt->slice_k;
-    lt->data = expand ? lt->data_buf0 : lt->slice_d;
-    lt->brace_depth = expand ? lt->tok_len_buf0 : lt->slice_b;
-    lt->paren_depth = expand ? lt->paren_buf0 : lt->slice_p;
-    lt->semi_mask = expand ? lt->backing.semis : lt->slice_semi;
-    lt->top_end_mask = expand ? lt->backing.ends : lt->slice_top;
+    lt->kind = expand ? lt->kind_buf0 : few->kind;
+    lt->data = expand ? lt->base_data : few->data;
+    lt->brace_depth = expand ? lt->tok_len_buf0 : few->brace;
+    lt->paren_depth = expand ? lt->paren_buf0 : few->paren;
+    lt->semi_mask = expand ? lt->backing->semis : few->semis;
+    lt->top_end_mask = expand ? lt->backing->ends : few->ends;
     if (active_k)
     {
         eng->tok_kind = lt->kind;

@@ -2459,6 +2459,19 @@ struct WfRawWindow
     uint32_t* data;
 };
 
+// The lazy tile's columns while few tokens are in it, as most held-back bodies and lists of parameters have few (wf_slice_cursor).
+#define BUSTER_WF_SLICE_WINDOW 512u
+typedef struct WfTileSlices WfTileSlices;
+struct WfTileSlices
+{
+    uint8_t kind[BUSTER_WF_SLICE_WINDOW] __attribute__((aligned(64)));
+    uint8_t brace[BUSTER_WF_SLICE_WINDOW] __attribute__((aligned(64)));
+    uint8_t paren[BUSTER_WF_SLICE_WINDOW] __attribute__((aligned(64)));
+    uint32_t data[BUSTER_WF_SLICE_WINDOW] __attribute__((aligned(64)));
+    uint64_t semis[BUSTER_WF_SLICE_WINDOW / 64u + 8u] __attribute__((aligned(64)));
+    uint64_t ends[BUSTER_WF_SLICE_WINDOW / 64u + 8u] __attribute__((aligned(64)));
+};
+
 typedef struct WfTile WfTile;
 struct WfTile
 {
@@ -2492,24 +2505,45 @@ struct WfTile
     WfTileWork* work;
     WfRawWindow* raw_window;
     uint32_t* base_data; // where data starts for each tile
-    // The lazy tile's columns while few tokens are in it, as most held-back bodies and lists of parameters have few (wf_slice_cursor): they
-    // are in its first page.
-#define BUSTER_WF_SLICE_WINDOW 512u
-    uint8_t slice_k[BUSTER_WF_SLICE_WINDOW] __attribute__((aligned(64)));
-    uint8_t slice_b[BUSTER_WF_SLICE_WINDOW] __attribute__((aligned(64)));
-    uint8_t slice_p[BUSTER_WF_SLICE_WINDOW] __attribute__((aligned(64)));
-    uint32_t slice_d[BUSTER_WF_SLICE_WINDOW] __attribute__((aligned(64)));
-    uint64_t slice_semi[BUSTER_WF_SLICE_WINDOW / 64u + 8u] __attribute__((aligned(64)));
-    uint64_t slice_top[BUSTER_WF_SLICE_WINDOW / 64u + 8u] __attribute__((aligned(64)));
+    // Where the other columns are.
+    uint8_t* tok_len_buf0;
+    uint8_t* paren_buf0;
+    uint8_t* kind_buf0;
+    WfTileBacking* backing;
+    WfTileSlices* slices;
+    // The tokens whose line is needed, in order, and where they stand in the source.
+    uint32_t* dyn_line_idx;
+    uint32_t* dyn_line_off;
+};
+
+// A tile with room for everything, in one piece. What few units touch comes last.
+typedef struct WfTileMemory WfTileMemory;
+struct WfTileMemory
+{
+    WfTile tile;
+    WfTileSlices slices;
     WfTileBacking backing;
-    uint8_t tok_len_buf0[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
-    uint8_t paren_buf0[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
-    uint8_t kind_buf0[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
-    uint32_t data_buf0[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
-    // The tokens whose line is needed, in order, and where they stand in the source. Last: a page of these that no line needs is never touched.
+    uint8_t tok_len[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
+    uint8_t paren[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
+    uint8_t kind[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
+    uint32_t data[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
     uint32_t dyn_line_idx[BUSTER_WF_MAX_DYN_LINE] __attribute__((aligned(64)));
     uint32_t dyn_line_off[BUSTER_WF_MAX_DYN_LINE] __attribute__((aligned(64)));
 };
+
+static inline WfTile* wf_tile_of(WfTileMemory* memory)
+{
+    WfTile* const tile = &memory->tile;
+    tile->base_data = memory->data;
+    tile->tok_len_buf0 = memory->tok_len;
+    tile->paren_buf0 = memory->paren;
+    tile->kind_buf0 = memory->kind;
+    tile->backing = &memory->backing;
+    tile->slices = &memory->slices;
+    tile->dyn_line_idx = memory->dyn_line_idx;
+    tile->dyn_line_off = memory->dyn_line_off;
+    return tile;
+}
 
 typedef struct WfTimings WfTimings;
 struct WfTimings
@@ -3821,7 +3855,9 @@ struct WfEngine
     uint8_t* lazy_tok_k;
     uint32_t* lazy_tok_d;
     WfTile* lazy_tile;
-    uint8_t* tile_raw; // the memory of tile's second data buffer
+    WfTileMemory* tile_memory; // tile's and lazy_tile's
+    WfTileMemory* lazy_tile_memory;
+    uint8_t* tile_raw; // of tile's second data buffer
     WfBind* lazy_saved_locals;
     uint16_t* arr_ht;
     uint16_t* arr_ht_slots; // by an array's number: its place in arr_ht, and BUSTER_WF_ARRAY_NONE

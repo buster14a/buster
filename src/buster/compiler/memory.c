@@ -200,7 +200,7 @@ typedef enum WfPlan
     X(ARRAY, arr_ht_slots, sizeof(uint16_t), ARRAY, 6)                           \
     X(IDENT_BITS, pp_plan_dep_bits, sizeof(uint64_t), ARRAY, 6)                  \
     X(TMPL_BUF, pp_tmpl_buf, sizeof(WfFlatSoA), ARRAY, 6)                        \
-    X(TILE, tile, 64u, TILE, 6)                                                  \
+    X(TILE, tile_memory, 64u, TILE, 6)                                               \
     X(FN_SIG, fn_sigs, sizeof(WfFnSig), TABLE, 6)                                \
     X(QFN, qfn, sizeof(WfFnJob), QFN, 6)                                         \
     X(QFN_PARAM, qfn_pids, sizeof(uint32_t), QFN, 6)                             \
@@ -239,7 +239,7 @@ typedef enum WfPlan
     X(LAZY_PROTO, lazy_protos, sizeof(WfLazyProto), TABLE, 6)                    \
     X(LAZY_TOK, lazy_tok_k, sizeof(uint8_t), TABLE, 6)                           \
     X(LAZY_TOK, lazy_tok_d, sizeof(uint32_t), TABLE, 6)                          \
-    X(TILE, lazy_tile, 64u, SLAB, 12)                                            \
+    X(TILE, lazy_tile_memory, 64u, SLAB, 12)                                       \
     X(UNDO, lazy_saved_locals, sizeof(WfBind), SLAB, 6)                          \
     X(SYM_DIRTY, sym_dirty_ids, sizeof(uint32_t), DIRTY, 6)                      \
     X(TAG_DIRTY, tag_dirty_ids, sizeof(uint32_t), DIRTY, 6)                      \
@@ -402,7 +402,7 @@ static const uint32_t wf_plan_caps[WF_PLAN_COUNT][WF_TABLE_COUNT] = {
     BUSTER_WF_EVERY(ARRAY_HT, BUSTER_WF_ARRAY_SLOTS)
     BUSTER_WF_EVERY(IDENT_BITS, BUSTER_WF_MAX_IDENTS / 64u)
     BUSTER_WF_EVERY(TMPL_BUF, 2u)
-    BUSTER_WF_EVERY(TILE, sizeof(WfTile) / 64u)
+    BUSTER_WF_EVERY(TILE, sizeof(WfTileMemory) / 64u)
     BUSTER_WF_EVERY(TILE_RAW, BUSTER_WF_TILE_RAW_BYTES / 64u)
     BUSTER_WF_EVERY(QFN, BUSTER_WF_MAX_QFN)
     BUSTER_WF_EVERY(QFN_PARAM, BUSTER_WF_MAX_QFN_PARAMS)
@@ -433,7 +433,7 @@ static const uint32_t wf_plan_caps[WF_PLAN_COUNT][WF_TABLE_COUNT] = {
 #undef BUSTER_WF_EVERY
 #undef BUSTER_WF_X
 };
-_Static_assert(sizeof(WfTile) % 64u == 0u && BUSTER_WF_TILE_RAW_BYTES % 64u == 0u && sizeof(WfPredefSnap) % 64u == 0u &&
+_Static_assert(sizeof(WfTileMemory) % 64u == 0u && BUSTER_WF_TILE_RAW_BYTES % 64u == 0u && sizeof(WfPredefSnap) % 64u == 0u &&
                    sizeof(WfTypeTables) % 4096u == 0u && sizeof(WfConstTables) % 4096u == 0u, "whole elements");
 
 static inline uint32_t* wf_table_field(WfEngine* eng, uint16_t at)

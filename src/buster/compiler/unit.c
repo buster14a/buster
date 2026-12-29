@@ -152,8 +152,8 @@ static void wf_raw_full_cold(WfTile* tile, uint32_t keep)
     tile->alt_kind = tile->paren_buf0;
     tile->alt_data = tile->buf1_data;
     tile->buf1_kind = tile->paren_buf0;
-    tile->semi_mask = tile->backing.semis;
-    tile->top_end_mask = tile->backing.ends;
+    tile->semi_mask = tile->backing->semis;
+    tile->top_end_mask = tile->backing->ends;
     tile->raw_window = NULL;
 }
 
@@ -536,18 +536,18 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->pp_tmpl_used = 1u;
         eng->pp_bc_used = 0u;
         eng->asm_str_top = BUSTER_WF_STR_POOL_MOST + BUSTER_WF_STR_POOL_LABELS - 64u;
-        if (eng->tile != NULL && eng->tile_raw != NULL)
+        if (eng->tile_memory != NULL && eng->tile_raw != NULL)
         {
-            WfTile* const tile = eng->tile;
+            WfTile* const tile = wf_tile_of(eng->tile_memory);
+            eng->tile = tile;
             tile->buf1_data = (uint32_t*)(eng->tile_raw + BUSTER_WF_TILE_RAW_SKEW);
             // Each raw macro window has drained before wf_structure_tile writes
             // parenthesis depths. The pipe has its own producer and slot buffers.
             tile->buf1_kind = tile->paren_buf0;
-            tile->work = &tile->backing.queues;
+            tile->work = &tile->backing->queues;
             tile->raw_window = NULL;
-            tile->base_data = tile->data_buf0;
-            tile->semi_mask = tile->backing.semis;
-            tile->top_end_mask = tile->backing.ends;
+            tile->semi_mask = tile->backing->semis;
+            tile->top_end_mask = tile->backing->ends;
             tile->kind = tile->kind_buf0;
             tile->tok_len = tile->tok_len_buf0;
             tile->data = tile->base_data;
@@ -555,15 +555,16 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
             tile->alt_data = tile->buf1_data;
             eng->main_tile = tile;
         }
-        if (eng->lazy_tile != NULL)
+        if (eng->lazy_tile_memory != NULL)
         {
-            WfTile* const tile = eng->lazy_tile;
-            tile->kind = tile->slice_k;
-            tile->brace_depth = tile->slice_b;
-            tile->paren_depth = tile->slice_p;
-            tile->data = tile->slice_d;
-            tile->semi_mask = tile->slice_semi;
-            tile->top_end_mask = tile->slice_top;
+            WfTile* const tile = wf_tile_of(eng->lazy_tile_memory);
+            eng->lazy_tile = tile;
+            tile->kind = tile->slices->kind;
+            tile->brace_depth = tile->slices->brace;
+            tile->paren_depth = tile->slices->paren;
+            tile->data = tile->slices->data;
+            tile->semi_mask = tile->slices->semis;
+            tile->top_end_mask = tile->slices->ends;
         }
         eng->init_other = (WfInitSection){
             .sec = eng->tdata,
@@ -3228,7 +3229,7 @@ struct WfPipe
     uint8_t* fe_alt_kind;
     uint32_t* fe_alt_data;
     WfEngine fe_eng;
-    WfTile fe_tile;
+    WfTileMemory fe_tile;
     uint8_t slot_kind[BUSTER_WF_PIPE_SLOTS][BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
     uint32_t slot_data[BUSTER_WF_PIPE_SLOTS][BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
 };
@@ -3320,7 +3321,7 @@ static void* wf_pipe_fe_thread(void* arg)
 {
     WfPipe* const pipe = (WfPipe*)arg;
     WfEngine* const fe = &pipe->fe_eng;
-    WfTile* const tile = &pipe->fe_tile;
+    WfTile* const tile = &pipe->fe_tile.tile;
     const uint32_t cur_target = pipe->chunk_target;
     const uint32_t defer_cap = BUSTER_WF_TILE_MAX - 4096u;
     const bool timed = pipe->timed;
@@ -3687,18 +3688,18 @@ static bool wf_compile_memory_pipe_cold(
             pipe->slots[i].kind = pipe->slot_kind[i];
             pipe->slots[i].data = pipe->slot_data[i];
         }
-        pipe->fe_alt_kind = pipe->fe_tile.kind_buf0;
-        pipe->fe_alt_data = pipe->fe_tile.data_buf0;
-        pipe->fe_tile.tok_len = pipe->fe_tile.tok_len_buf0;
-        pipe->fe_tile.paren_depth = pipe->fe_tile.paren_buf0;
-        pipe->fe_tile.work = &pipe->fe_tile.backing.queues;
-        pipe->fe_tile.raw_window = NULL;
-        pipe->fe_tile.base_data = pipe->fe_tile.data_buf0;
-        pipe->fe_tile.semi_mask = pipe->fe_tile.backing.semis;
-        pipe->fe_tile.top_end_mask = pipe->fe_tile.backing.ends;
+        WfTile* const fe_tile = wf_tile_of(&pipe->fe_tile);
+        pipe->fe_alt_kind = fe_tile->kind_buf0;
+        pipe->fe_alt_data = fe_tile->base_data;
+        fe_tile->tok_len = fe_tile->tok_len_buf0;
+        fe_tile->paren_depth = fe_tile->paren_buf0;
+        fe_tile->work = &fe_tile->backing->queues;
+        fe_tile->raw_window = NULL;
+        fe_tile->semi_mask = fe_tile->backing->semis;
+        fe_tile->top_end_mask = fe_tile->backing->ends;
 
         pipe->fe_eng = *eng;
-        pipe->fe_eng.tile = &pipe->fe_tile;
+        pipe->fe_eng.tile = fe_tile;
         if (defer_n > 0u && eng->tile->dyn_line_count > 0u)
         {
             uint32_t dw = 0u;
@@ -3706,12 +3707,12 @@ static bool wf_compile_memory_pipe_cold(
             {
                 if (eng->tile->dyn_line_idx[dk] >= lower_end)
                 {
-                    pipe->fe_tile.dyn_line_idx[dw] = eng->tile->dyn_line_idx[dk] - lower_end;
-                    pipe->fe_tile.dyn_line_off[dw] = eng->tile->dyn_line_off[dk];
+                    fe_tile->dyn_line_idx[dw] = eng->tile->dyn_line_idx[dk] - lower_end;
+                    fe_tile->dyn_line_off[dw] = eng->tile->dyn_line_off[dk];
                     dw += 1u;
                 }
             }
-            pipe->fe_tile.dyn_line_count = dw;
+            fe_tile->dyn_line_count = dw;
         }
         wf_pipe_pad_arenas(&pipe->fe_eng);
 
@@ -3999,7 +4000,7 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
         // micro-op buffer, including at a continuation of a large unit.
         if (BUSTER_UNLIKELY(eng->mop_count != 0u && eng->tile->work == &eng->tile_queues))
         {
-            eng->tile->work = &eng->tile->backing.queues;
+            eng->tile->work = &eng->tile->backing->queues;
         }
         // Phase A: Fill tile up to cur_target expanded tokens (draining pp_spill first and stepping cleanly across directives/#include!).
         while (!eng->failed)
