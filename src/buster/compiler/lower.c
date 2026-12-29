@@ -36426,7 +36426,6 @@ static void wf_materialize_fn_proto_cold(WfEngine* eng, uint32_t name_id)
 
         wf_show_scopes(eng, hidden);
 
-        wf_bind_fn_proto_params_cold(eng, name_id, lp.ret_type, &pr);
         eng->late_proto = prev_proto;
     }
 }
