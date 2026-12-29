@@ -43,14 +43,27 @@ int const_nan_lt_l(void);
 int const_div_nan_lt_d(void);
 int const_finite_lt_d(void);
 int const_nan_eq_d(void);
+int body_off_in_file_on(double a, double b);
+int after_body_off_still_on(double a, double b);
+int body_default_in_file_on(double a, double b);
+int after_body_default_still_on(double a, double b);
+int nested_off_then_outer_on(double a, double b);
 int off_lt_f(float a, float b);
 int off_lt_d(double a, double b);
 int off_lt_l(long double a, long double b);
 int body_on_lt_d(double a, double b);
+int nested_on_in_file_off(double a, double b);
 int pragma_op_on_lt_d(double a, double b);
 int after_body_off_lt_d(double a, double b);
 int call_inline_on_from_off(double a, double b);
+int call_inline_on_nested_off_from_off(double a, double b);
+int call_inline_body_on_from_off(double a, double b);
+int call_always_inline_on_from_off(double a, double b);
 int check_with_fetest(double a, double b);
+int re_on_lt_d(double a, double b);
+int call_inline_off_from_on(double a, double b);
+int call_always_inline_off_from_on(double a, double b);
+int default_lt_d(double a, double b);
 
 #define RUN2(TAG, FN, A, B)                                                         \
     do                                                                              \
@@ -156,13 +169,26 @@ int main(void)
     RUN0("const_finite_lt_d", const_finite_lt_d);
     RUN0("const_nan_eq_d", const_nan_eq_d);
 
+    printf("body_off_in_file_on_val %d %d\n", body_off_in_file_on(1.0, 2.0), body_off_in_file_on(qd, 1.0));
+    RUN2("after_body_off_still_on", after_body_off_still_on, qd, 1.0);
+    printf("body_default_in_file_on_val %d %d\n", body_default_in_file_on(1.0, 2.0), body_default_in_file_on(qd, 1.0));
+    RUN2("after_body_default_still_on", after_body_default_still_on, qd, 1.0);
+    RUN2("nested_off_then_outer_on", nested_off_then_outer_on, qd, 1.0);
     RUN2("off_lt_f", off_lt_f, qf, 1.0f);
     RUN2("off_lt_d", off_lt_d, qd, 1.0);
     RUN2("off_lt_l", off_lt_l, ql, 1.0L);
     RUN2("body_on_lt_d", body_on_lt_d, qd, 1.0);
+    RUN2("nested_on_in_file_off", nested_on_in_file_off, qd, 1.0);
     RUN2("pragma_op_on_lt_d", pragma_op_on_lt_d, qd, 1.0);
     RUN2("after_body_off_lt_d", after_body_off_lt_d, qd, 1.0);
     RUN2("call_inline_on_from_off", call_inline_on_from_off, qd, 1.0);
+    RUN2("call_inline_on_nested_off_from_off", call_inline_on_nested_off_from_off, qd, 1.0);
+    RUN2("call_inline_body_on_from_off", call_inline_body_on_from_off, qd, 1.0);
+    RUN2("call_always_inline_on_from_off", call_always_inline_on_from_off, qd, 1.0);
+    RUN2("re_on_lt_d", re_on_lt_d, qd, 1.0);
+    RUN2("call_inline_off_from_on", call_inline_off_from_on, qd, 1.0);
+    RUN2("call_always_inline_off_from_on", call_always_inline_off_from_on, qd, 1.0);
+    RUN2("default_lt_d", default_lt_d, qd, 1.0);
 
     printf("fetest_nan %d\n", check_with_fetest(qd, 1.0));
     printf("fetest_ord %d\n", check_with_fetest(1.0, 2.0));
