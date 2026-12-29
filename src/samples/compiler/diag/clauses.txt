@@ -385,6 +385,28 @@
 6.10.8p4|define_defined|'defined' cannot be used as a macro name|#define defined 1\nint a;|#define defined_x 1\nint a;
 6.10.8p4|undef_defined|'defined' cannot be used as a macro name|#undef defined\nint a;|#undef defined_x\nint a;
 6.10.9p1|pragma_no_string|_Pragma takes a parenthesized string literal|_Pragma(1) int a;|_Pragma("x") int a;
+6.7.2.1p3|member_function|unexpected 'h' after 'int'|struct S { int a; int h(int); };|struct S { int a; int (*h)(int); };
+6.7.2.1p3|member_function_typedef|a member of incomplete type|typedef int F(int); struct S { F h; };|typedef int F(int); struct S { F *h; };
+6.7.2.1p3|member_incomplete|a member of incomplete type|struct Q; struct S { struct Q q; };|struct Q; struct S { struct Q *q; };
+6.7.2.1p3|member_itself|a member of incomplete type|struct S { int a; struct S s; };|struct S { int a; struct S *s; };
+6.7.2.1p3|member_behind_open|a member behind an array without a size|struct S { int a; int b[]; int c; };|struct S { int a; int c; int b[]; };
+6.7.2.1p3|member_behind_open_typedef|a member behind an array without a size|typedef int A[]; struct S { int n; A a; int c; };|typedef int A[]; struct S { int n; int c; A a; };
+6.7.2.1p4|width_negative|a bit-field has a negative width|struct S { unsigned k : -1; int a; };|struct S { unsigned k : 1; int a; };
+6.7.2.1p4|width_zero|a bit-field with a name has a width of 0|struct S { int a; unsigned k : 0; };|struct S { int a; unsigned : 0; };
+6.7.2.1p4|width_unused|width of bit-field exceeds the width of its type|struct S { unsigned k : 33; };|struct S { unsigned k : 32; };
+6.7.2.1p4|width_bool|width of bit-field exceeds the width of its type|struct S { _Bool k : 2; };|struct S { _Bool k : 1; };
+6.7.2.1p5|field_float|a bit-field whose type is no integer|struct S { float k : 3; };|struct S { int k : 3; };
+6.7p3|member_twice|two members with the same name|struct S { int a; int a; };|struct S { int a; int b; };
+6.7p3|member_twice_unnamed|two members with the same name|struct S { int a; struct { int a; }; };|struct S { int a; struct { int a; } b; };
+6.7.6.2p1|bound_negative|an array has a negative size|int a[-2];|int a[2];
+6.7.6.2p1|bound_typedef|an array has a negative size|typedef char ok[sizeof(int) < 2 ? 1 : -1];|typedef char ok[sizeof(int) >= 2 ? 1 : -1];
+6.7.6.2p1|bound_sizeof|an array has a negative size|int f(void) { return sizeof(int[-1]); }|int f(void) { return sizeof(int[1]); }
+6.7.6.2p1|bound_prototype|an array has a negative size|int f(int a[-1]);|int f(int a[1]);
+6.7.6.2p1|bound_member|an array has a negative size|struct S { int a[-1]; };|struct S { int a[1]; };
+6.7.6.2p1|static_inner|malformed parameter declaration in a function's parameter list|int g(int a[3][static 2]);|int g(int a[static 3][2]);
+6.7.6.2p1|const_pointee|malformed parameter declaration in a function's parameter list|int g(int (*a)[const 3]);|int g(int a[const 3]);
+6.7.6.2p1|elements_open|an array of arrays of unknown size|int a[3][];|int a[][3] = { { 1 } };
+6.7.6.2p1|elements_void_prototype|an array of elements of incomplete type|int f(void a[3]);|int f(void* a[3]);
 6.5.3.4p1|size_of_bit_field|sizeof of a bit-field|struct S { int b : 3; }; int f(struct S s) { return sizeof s.b; }|struct S { int b : 3; }; int f(struct S s) { return sizeof +s.b; }
 6.7.9p2|designator_outside|an array designator behind the array's end, or an empty range of them|int a[2] = { [2] = 3 };|int a[2] = { [1] = 3 };
 6.7.9p2|designator_outside_inner|an array designator behind the array's end, or an empty range of them|int f(void) { int a[2][2] = { [0][2] = 3 }; return a[0][0]; }|int f(void) { int a[2][2] = { [0][1] = 3 }; return a[0][0]; }

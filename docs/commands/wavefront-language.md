@@ -141,6 +141,27 @@ still compile. The `values` suite runs `complex.c` against clang at every tile t
 refusals; musl's 68 `src/complex` units are back in `wf_gates`' 1,336-unit musl gate and in the `musl1336` benchmark
 series.
 
+## What waits to be read
+
+The body of a struct at file scope and the parameters of a prototype are saved unread until something needs them, and most in headers
+never are. What C refuses in them has to be found all the same ([#6494](https://github.com/buster14a/buster/issues/6494),
+[#6490](https://github.com/buster14a/buster/issues/6490)). So those in the unit's own file, which it mostly uses, are read where they stand
+(`wf_is_own_text_cold`; `WfOwnText` has which tokens of a tile those are):
+
+- **Bodies** (C17 6.7.2.1p3 to p5, 6.7p3), all of them (`wf_read_body_here_cold`).
+- **Prototypes** (6.7.6.2p1) with an array (`wf_list_is_read_here_cold`). `sqlite3.c` has 45 among 3,605. An unknown type name in another one is
+  still found only where something uses it.
+
+What a header has and nothing uses isn't looked at: a wrong body there compiles until something needs it. Looking at each cost 3.2% of the
+instructions on musl's 1,336 files. But a body or an array there with `_Generic` or `__typeof__` is read, too: a later declaration could complete
+the type that it asks for, and change its size (#6490, `values/later_types.c`).
+
+A declaration that nothing uses must not fail for what the compiler doesn't have, such as `_Float16`: `wf_fail_limit_cold` says so, and an unknown
+name that is reserved for the implementation (7.1.3) counts as that. Then the first reading is taken back, and the declaration waits after all.
+
+Array bounds have one test, `wf_array_dim`, which every reader of a suffix calls. It refuses a negative number, so `char ok[cond ? 1 : -1]`
+is an assertion. Array types have another, in `wf_make_array_type_cold`: elements are complete, so not themselves an array without a size.
+
 ## Builtins
 
 What a builtin takes and gives is one row of a table in `compiler/lower.c`: `wf_named_builtins` for the ones without a
@@ -393,9 +414,11 @@ clang's object or stop the compile with a diagnostic naming them:
   print clang's values linked with `alias_main.c` from either compiler, and a batch of units with and without the same
   aliases, pooled and not, gives each unit's own object; `fn_align.c`, linked with GNU ld and buster-ld, puts every
   function at its alignment with clang's `__alignof__` and results, one `.eh_frame` record each, the same object at
-  eight tile targets, and batches whose units ask for different alignments; `overloadable.c`'s mangled symbols match
-  clang's; 60 refused units fail naming the attribute or overload error and leave no object. The value fixtures
-  `attr_cleanup.c`, `attr_init.c`, `overloadable.c` and `tgmath_ctrl.c` print clang's values at every tile target.
+  eight tile targets, and batches whose units ask for different alignments; `kr_attrs.c` checks that `weak`, `aligned(256)`,
+  `visibility("hidden")` and `section("sx")` before the first old-style parameter declaration attach to the function
+  as in clang; `overloadable.c`'s mangled symbols match clang's; 60 refused units fail naming the attribute or overload
+  error and leave no object. The value fixtures `attr_cleanup.c`, `attr_init.c`, `overloadable.c` and `tgmath_ctrl.c`
+  print clang's values at every tile target.
 
 ## Record layout (#6117, #6118, #6119)
 

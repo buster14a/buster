@@ -1726,7 +1726,7 @@ enum WfSymKind
     WF_SYM_ENUM_CONST = 8,
     WF_SYM_TLS = 9,
     WF_SYM_VLA = 10, // an array of variable length (#5560): bits [32:63]=the frame slot that holds its address
-    WF_SYM_LOCAL_ALIGNED = 11, // over-aligned local in a 16-aligned frame (#6098): [32:59]=top>>4, [60:63]=log2(align)
+    WF_SYM_LOCAL_ALIGNED = 11, // over-aligned local or parameter in a 16-aligned frame (#6098, #6624): [32:59]=top>>4, [60:63]=log2(align)
 };
 
 typedef uint64_t WfBind;
@@ -3722,6 +3722,18 @@ struct WfLexRun
 // The runs of text without a directive in them that the lexer's last call read (wf_pp_place_of).
 #define BUSTER_WF_MAX_LEX_RUNS 64u
 
+// Where the tile's tokens come from the unit's own file and not from a header: [from, to) for each stretch between two `#include`s. The last one
+// goes on over the headers behind it if there are more.
+#define BUSTER_WF_OWN_TEXTS 16u
+typedef struct WfOwnText WfOwnText;
+struct WfOwnText
+{
+    bool known; // or all of it counts as the unit's own
+    uint32_t count;
+    uint32_t from[BUSTER_WF_OWN_TEXTS];
+    uint32_t to[BUSTER_WF_OWN_TEXTS];
+};
+
 // Whole-compiler persistent state (all large buffers live in WfSlab; hot ring stays in L1D).
 typedef struct WfEngine WfEngine;
 struct WfEngine
@@ -3932,6 +3944,7 @@ struct WfEngine
     uint16_t raw_reloc_count;
     bool fail_untyped; // the failure is only that the typer has no type for something, which may be right (wf_fail_untyped_cold)
     bool fail_stays; // it is in a body or a prototype, which was read for an expression and isn't read again (wf_failure_take_back)
+    bool fail_limit; // it is no error in the unit, but something that the engine doesn't have (wf_fail_limit_cold)
     const char* fail_reason;
     WfTimings stats;
 
@@ -4356,6 +4369,10 @@ struct WfEngine
     // Objects that were declared before their type was complete, arrays without a size, and what asks for an alignment above 16.
     WfLateObject late_objects[BUSTER_WF_MAX_LATE_OBJECTS];
     uint32_t late_object_count;
+    // Per-parameter explicit `aligned(...)` codes recorded on function definitions (#6624). Empty for ordinary units.
+    struct WfParamAlign* param_aligns;
+    uint32_t param_align_count;
+    uint32_t param_align_cap;
 #if BUSTER_WF_OPT
     // Opt-only context pointer (strictly absent from -O0 WfEngine -> +0 B in -O0 structs, #5522 Opt-1.3).
     WfOptCtx* opt;
@@ -4646,6 +4663,7 @@ struct WfEngine
     uint32_t ov_visible_limit;
     bool has_overloads;
     uint32_t sizeof_depth; // of those that wf_check_inner_sizeof_cold is reading.
+    WfOwnText own_text;
 #if BUSTER_WF_CXX
     CxxUnit cxx;
 #endif
@@ -6246,6 +6264,7 @@ static void wf_fail_cold(WfEngine* eng, const char* reason)
     if (counts)
     {
         eng->failed = true;
+        eng->fail_limit = false;
         eng->fail_reason = reason;
 #if BUSTER_WF_OPT
         if (eng->b1_refused != NULL)
@@ -6256,6 +6275,15 @@ static void wf_fail_cold(WfEngine* eng, const char* reason)
         }
 #endif
     }
+}
+
+// Fails for what is right and isn't supported. In a structure's body that nothing uses it doesn't matter (wf_read_body_here_cold).
+BUSTER_WF_PRESERVE_COLD
+static void wf_fail_limit_cold(WfEngine* eng, const char* reason)
+{
+    const bool was_failed = eng->failed;
+    wf_fail_cold(eng, reason);
+    eng->fail_limit = eng->fail_limit || (eng->failed && !was_failed);
 }
 
 BUSTER_WF_COLD
@@ -6300,7 +6328,12 @@ static inline __attribute__((always_inline)) uint32_t wf_checked_size(WfEngine* 
 static inline __attribute__((always_inline)) uint32_t wf_array_dim(WfEngine* eng, int64_t dim)
 {
     uint32_t result = 0u;
-    if (dim > 0)
+    if (BUSTER_UNLIKELY(dim < 0))
+    {
+        // C17 6.7.6.2p1. GNU C has arrays of no elements.
+        wf_fail_cold(eng, "an array has a negative size");
+    }
+    else if (dim > 0)
     {
         if (BUSTER_UNLIKELY((uint64_t)dim >= BUSTER_WF_OBJ_LIMIT))
         {
@@ -6524,6 +6557,23 @@ static inline __attribute__((always_inline)) const uint8_t* wf_ident_ptr(const W
     const uint32_t off = eng->ident_str_off[id];
     const uint8_t* const base = (off & BUSTER_WF_IDENT_SRC_BIT) != 0u ? eng->src : eng->str_pool;
     return base + (off & ~BUSTER_WF_IDENT_SRC_BIT);
+}
+
+// Fails for the name ID, which nothing declares. If it is one of the implementation's (C17 7.1.3), the engine lacks something: `_Float16 x;` isn't
+// supported, and `Float x;` is wrong.
+BUSTER_WF_PRESERVE_COLD
+static void wf_fail_name_cold(WfEngine* eng, const char* reason, uint32_t id)
+{
+    const uint8_t* const name = wf_ident_ptr(eng, id);
+    const bool reserved = eng->ident_str_len[id] > 1u && name[0] == '_' && (name[1] == '_' || (name[1] >= 'A' && name[1] <= 'Z'));
+    if (reserved)
+    {
+        wf_fail_limit_cold(eng, reason);
+    }
+    else
+    {
+        wf_fail_cold(eng, reason);
+    }
 }
 
 // wf_fail_named_cold for identifier `id`, whose text has no terminator of its own.

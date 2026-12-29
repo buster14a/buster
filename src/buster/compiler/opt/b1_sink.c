@@ -8001,6 +8001,7 @@ static void wf_b1_bind_params_with_agg_cold(WfB1FnCtx* fc, const uint32_t* pids,
                     wf_b1_extract_opt_mem_meta(fc->opt, poty, &mfl, &alias);
                 }
             }
+            const uint32_t own_code = wf_param_own_align_code(eng, fc->fn_desc->name_id, pi);
             if (pi < 64u && ((agg_p_mask >> pi) & UINT64_C(1)) != 0u)
             {
                 const uint32_t psid = (pwty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
@@ -8024,6 +8025,10 @@ static void wf_b1_bind_params_with_agg_cold(WfB1FnCtx* fc, const uint32_t* pids,
                                                         agg_p_t1[pi]);
                     }
                     wf_b1_loc_bind(fc, pid, vid, UINT32_MAX, pwty, pcode, fc->mc->split_opt_ty, 0u);
+                    if (BUSTER_UNLIKELY(own_code != 0u))
+                    {
+                        wf_note_own_align(eng, own_code);
+                    }
                 }
             }
             else
@@ -8058,6 +8063,10 @@ static void wf_b1_bind_params_with_agg_cold(WfB1FnCtx* fc, const uint32_t* pids,
                     v->last_write_epoch = epoch;
                     v->last_write_ev = rec_idx;
                     wf_b1_loc_bind(fc, pid, vid, UINT32_MAX, pwty, pcode, poty, 0u);
+                    if (BUSTER_UNLIKELY(own_code != 0u))
+                    {
+                        wf_note_own_align(eng, own_code);
+                    }
                 }
                 else
                 {
@@ -8066,7 +8075,10 @@ static void wf_b1_bind_params_with_agg_cold(WfB1FnCtx* fc, const uint32_t* pids,
                     if (at || vol_at)
                     {
                         sz = wf_type_byte_size(eng, pwty);
-                        al = (uint16_t)wf_b1_pow2_align(wf_type_align(eng, pwty));
+                        const uint32_t own_al = own_code != 0u ? (UINT32_C(1) << (own_code - 1u)) : 0u;
+                        const uint32_t type_al = wf_type_alignment(eng, wf_type_make(pwty, pcode));
+                        const uint32_t place_al = own_al > type_al ? own_al : type_al;
+                        al = (uint16_t)wf_b1_pow2_align(place_al);
                         al = al > 16u ? wf_b1_vec_ident_align(fc, pid, pwty, al) : al;
                         if (sz == 0u)
                         {
@@ -8091,6 +8103,10 @@ static void wf_b1_bind_params_with_agg_cold(WfB1FnCtx* fc, const uint32_t* pids,
                             (void)wf_opt_ssa_write_var(ssa, vid, pv, (uint16_t)(mfl & BUSTER_WF_IR_F_VOLATILE), alias);
                         }
                         wf_b1_loc_bind(fc, pid, vid, UINT32_MAX, pwty, pcode, poty, 0u);
+                        if (BUSTER_UNLIKELY(own_code != 0u))
+                        {
+                            wf_note_own_align(eng, own_code);
+                        }
                     }
                 }
             }
@@ -8289,6 +8305,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
                     const bool at = wf_is_addr_taken_fast(eng, pid) ||
                                     (BUSTER_UNLIKELY(ir_ty == WF_IR_TY_V128) && wf_b1_vec_ident_is_written(&fc, pid));
                     const bool vol_at = (mfl & (BUSTER_WF_IR_F_VOLATILE | BUSTER_WF_IR_F_MO_MASK)) != 0u || wf_b1_is_atomic(pwty);
+                    const uint32_t own_code = wf_param_own_align_code(eng, fn->name_id, pi);
                     if (BUSTER_LIKELY(!at && !vol_at && ir_ty != WF_IR_TY_VOID && pv < ssa->draft_count &&
                                       ssa->var_count < ssa->var_cap && ssa->write_count < ssa->write_cap))
                     {
@@ -8315,6 +8332,10 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
                         v->last_write_epoch = epoch;
                         v->last_write_ev = rec_idx;
                         wf_b1_loc_bind(&fc, pid, vid, UINT32_MAX, pwty, pcode, poty, 0u);
+                        if (BUSTER_UNLIKELY(own_code != 0u))
+                        {
+                            wf_note_own_align(eng, own_code);
+                        }
                     }
                     else
                     {
@@ -8323,7 +8344,10 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
                         if (BUSTER_UNLIKELY(at || vol_at))
                         {
                             sz = wf_type_byte_size(eng, pwty);
-                            al = (uint16_t)wf_b1_pow2_align(wf_type_align(eng, pwty));
+                            const uint32_t own_al = own_code != 0u ? (UINT32_C(1) << (own_code - 1u)) : 0u;
+                            const uint32_t type_al = wf_type_alignment(eng, wf_type_make(pwty, pcode));
+                            const uint32_t place_al = own_al > type_al ? own_al : type_al;
+                            al = (uint16_t)wf_b1_pow2_align(place_al);
                             al = al > 16u ? wf_b1_vec_ident_align(&fc, pid, pwty, al) : al;
                             if (sz == 0u)
                             {
@@ -8339,6 +8363,10 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
                         {
                             (void)wf_opt_ssa_write_var(ssa, vid, pv, (uint16_t)(mfl & BUSTER_WF_IR_F_VOLATILE), alias);
                             wf_b1_loc_bind(&fc, pid, vid, UINT32_MAX, pwty, pcode, poty, 0u);
+                            if (BUSTER_UNLIKELY(own_code != 0u))
+                            {
+                                wf_note_own_align(eng, own_code);
+                            }
                         }
                     }
                 }
