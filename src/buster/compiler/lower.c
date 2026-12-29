@@ -29933,122 +29933,159 @@ static uint32_t wf_lower_local_decl_cold(WfEngine* eng, uint32_t p)
     return result;
 }
 
-// The ampersands among the 64 tokens at i, up to END, that may take the address of a name: not those with a value in front, which are
-// operators, nor `&p->` and `&p[`, which address what p points to. A `)` in front may end a cast, as in `(void*)&x`, so it doesn't count.
+// The ampersands among the at most 64 tokens in [i, end) that may take the address of a name: not those with a value in front, which are
+// operators, nor those with a number behind, nor `&p->` and `&p[`, which address what p points to. A `)` in front may end a cast, as in
+// `(void*)&x`, so it doesn't count. No branch: whether 64 tokens hold a `&` at all is hard to predict.
 static inline __attribute__((always_inline)) uint64_t wf_addr_word(const uint8_t* kinds, uint32_t i, uint32_t end)
 {
-    const __m512i vk = _mm512_loadu_si512((const void*)(kinds + i));
-    uint64_t amps = (uint64_t)_mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_AMP)) & (end - i < 64u ? (UINT64_C(1) << (end - i)) - 1u : UINT64_MAX);
-    if (amps != 0u)
-    {
-        const __mmask64 values = UINT64_C(1) << WF_TOK_IDENT | UINT64_C(1) << WF_TOK_INT | UINT64_C(1) << WF_TOK_INT64 | UINT64_C(1) << WF_TOK_STR |
-                                 UINT64_C(1) << WF_TOK_RBRACKET | UINT64_C(1) << WF_TOK_INC | UINT64_C(1) << WF_TOK_DEC;
-        const __m512i before = _mm512_loadu_si512((const void*)(kinds + i - 1u));
-        const __m512i first = _mm512_loadu_si512((const void*)(kinds + i + 1u));
-        const __m512i second = _mm512_loadu_si512((const void*)(kinds + i + 2u));
-        const uint64_t value = (uint64_t)_mm512_movepi8_mask(_mm512_permutexvar_epi8(before, _mm512_movm_epi8(values))) &
-                               (uint64_t)_mm512_cmplt_epu8_mask(before, _mm512_set1_epi8(64));
-        const uint64_t through = (uint64_t)_mm512_cmpeq_epi8_mask(second, _mm512_set1_epi8(WF_TOK_ARROW)) |
-                                 (uint64_t)_mm512_cmpeq_epi8_mask(second, _mm512_set1_epi8(WF_TOK_LBRACKET));
-        amps &= ~(value | ((uint64_t)_mm512_cmpeq_epi8_mask(first, _mm512_set1_epi8(WF_TOK_IDENT)) & through));
-    }
-    return amps;
+    const __mmask64 values = UINT64_C(1) << WF_TOK_IDENT | UINT64_C(1) << WF_TOK_INT | UINT64_C(1) << WF_TOK_INT64 | UINT64_C(1) << WF_TOK_STR |
+                             UINT64_C(1) << WF_TOK_RBRACKET | UINT64_C(1) << WF_TOK_INC | UINT64_C(1) << WF_TOK_DEC;
+    const __m512i before = _mm512_loadu_si512((const void*)(kinds + i - 1u));
+    const __m512i first = _mm512_loadu_si512((const void*)(kinds + i + 1u));
+    const __m512i second = _mm512_loadu_si512((const void*)(kinds + i + 2u));
+    const uint64_t amps = (uint64_t)_mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(kinds + i)), _mm512_set1_epi8(WF_TOK_AMP));
+    const uint64_t value = (uint64_t)_mm512_movepi8_mask(_mm512_permutexvar_epi8(before, _mm512_movm_epi8(values))) &
+                           (uint64_t)_mm512_cmplt_epu8_mask(before, _mm512_set1_epi8(64));
+    const uint64_t through = (uint64_t)_mm512_cmpeq_epi8_mask(second, _mm512_set1_epi8(WF_TOK_ARROW)) |
+                             (uint64_t)_mm512_cmpeq_epi8_mask(second, _mm512_set1_epi8(WF_TOK_LBRACKET));
+    const uint64_t pointee = (uint64_t)_mm512_cmpeq_epi8_mask(first, _mm512_set1_epi8(WF_TOK_IDENT)) & through;
+    const uint64_t number = (uint64_t)_mm512_cmpeq_epi8_mask(first, _mm512_set1_epi8(WF_TOK_INT));
+    return _bzhi_u64(amps & ~(value | pointee | number), end - i);
 }
 
-// The names in a body whose address is taken, for the functions that are lowered: up to 64, and beyond that every name counts as one.
-BUSTER_WF_WARM
-static void wf_scan_addr_taken(WfEngine* eng, uint32_t body_start, uint32_t body_end)
+// What the operand at Q of a `&` that isn't a name alone addresses: the name that it takes the address of, 0 for none, or UINT32_MAX if any name
+// may be it.
+// Direct-pointee address-taken precision (#5278):
+// After `&` and `lp` opening `(`, an identifier `q` followed by at most `lp` closing `)` and then
+// `->` or `[` (`&p->f`, `&p->a.b`, `&p[i]`, `&(p->f)`, `&((p)[i])`, `&((p))->f`) addresses the
+// pointee/element rather than `q` itself and only reads `q` (pointer or integer index).
+// Invariant: all 4 register-allocation sites (`wf_lower_function`, `wf_bind_params_slow_cold`,
+// `wf_stmt_local_decl_warm`, `wf_lower_local_decl_loop_cold`) unconditionally stack-allocate local
+// arrays (`BUSTER_WF_TY_ARRAY`), structs/unions, and GCC vectors (`BUSTER_WF_TY_STRUCT` without
+// pointer bits) regardless of `addr_taken`, while array parameters decay to pointers
+// (`wf_ty_decay_array`) and pointer-to-array (`BUSTER_WF_TY_COMPLEX_ARR`) keeps
+// `BUSTER_WF_TY_PTR_MASK` and lives safely in a non-r12 register.
+// Closing `)` skips are capped at `lp` so `(&p)[0]`, `(&(p))[0]`, and `(&((p)))[0]` stop at the
+// outer `)` and still mark `p`. Struct member `.` (`&s.f`, `&(s.f)`, `&((s.f))`) and bare/parens
+// `&p`, `&(p)`, `&((p))` stay marked; an inner `&p` (e.g. `&p[foo(&p)]`, `&(&p)[0]`) is an ampersand of
+// its own and marks `p` independently. Missing a mark leaves a variable in a register
+// and is wrong code; an extra one costs a frame slot.
+// `&__extension__ x` and `&__real__ x` address x too. What `&_Generic(...)` addresses, its type decides: any name may be it.
+BUSTER_WF_COLD_OZ
+static uint32_t wf_addr_name_cold(const WfTile* tile, uint32_t q, uint32_t body_end)
 {
-    bool done = false;
+    const uint8_t* const kinds = tile->kind;
+    const uint32_t first = q;
+    uint32_t name = 0u;
+    uint32_t words = 0u;
+    while (q < body_end && (kinds[q] == WF_TOK_LPAREN || kinds[q] == WF_TOK_KW_EXTENSION || kinds[q] == WF_TOK_KW_REAL || kinds[q] == WF_TOK_KW_IMAG))
+    {
+        words += kinds[q] != WF_TOK_LPAREN ? 1u : 0u;
+        q += 1u;
+    }
+    if (q < body_end && kinds[q] == WF_TOK_KW_GENERIC)
+    {
+        name = UINT32_MAX;
+    }
+    else if (q < body_end && kinds[q] == WF_TOK_IDENT)
+    {
+        const uint32_t lp = q - first - words;
+        uint32_t r = q + 1u;
+        uint32_t closed = 0u;
+        while (closed < lp && r < body_end && kinds[r] == WF_TOK_RPAREN)
+        {
+            r += 1u;
+            closed += 1u;
+        }
+        const uint8_t rk = r < body_end ? kinds[r] : WF_TOK_EOF;
+        const bool pointee = rk == WF_TOK_ARROW || rk == WF_TOK_LBRACKET;
+        name = !pointee && (lp <= 1u || closed == lp || rk == WF_TOK_DOT) ? tile->data[q] : 0u;
+    }
+    return name;
+}
+
+// The list of names is full: keeps each once, and returns their number.
+BUSTER_WF_COLD_OZ
+static uint32_t wf_addr_names_once_cold(uint32_t* names, uint32_t count)
+{
+    uint32_t kept = 0u;
+    for (uint32_t i = 0u; i < count; i += 1u)
+    {
+        const uint32_t name = names[i];
+        const bool there = wf_is_addr_taken(names, kept, name);
+        names[kept] = name;
+        kept += there ? 0u : 1u;
+    }
+    return kept;
+}
+
+// wf_scan_addr_taken for a body that has such ampersands: up to 64 names, and beyond that every name counts as one. First the places of
+// all ampersands, then the names behind them: how many of either 64 tokens have is hard to predict.
+BUSTER_WF_WARM
+static void wf_scan_addr_names_warm(WfEngine* eng, uint32_t s, uint32_t stop, uint32_t body_end)
+{
     const WfTile* const tile = eng->tile;
     const uint8_t* const kinds = tile->kind;
     const uint32_t* const datas = tile->data;
-    uint32_t* const addr_taken_ids = eng->addr_taken_ids;
-    uint32_t nat = 0u;
+    uint32_t* const names = eng->addr_taken_ids;
+    uint32_t places[64u + 32u];
+    uint32_t count = 0u;
     uint64_t bloom = 0u;
-    const uint32_t s = body_start + 1u;
-    const uint32_t stop = body_end == 0u ? 0u : body_end - 1u;
-    for (uint32_t i = s; i < stop && !done; i += 64u)
+    bool all = false;
+    uint32_t i = s;
+    while (i < stop && !all)
     {
-        uint64_t bits = wf_addr_word(kinds, i, stop);
-        while (bits != 0u)
+        uint32_t n = 0u;
+        for (; i < stop && n <= 64u; i += 64u)
         {
-            const uint32_t ai = i + (uint32_t)__builtin_ctzll(bits);
-            // Direct-pointee address-taken precision (#5278):
-            // After `&` and `lp` opening `(`, an identifier `q` followed by at most `lp` closing `)` and then
-            // `->` or `[` (`&p->f`, `&p->a.b`, `&p[i]`, `&(p->f)`, `&((p)[i])`, `&((p))->f`) addresses the
-            // pointee/element rather than `q` itself and only reads `q` (pointer or integer index).
-            // Invariant: all 4 register-allocation sites (`wf_lower_function`, `wf_bind_params_slow_cold`,
-            // `wf_stmt_local_decl_warm`, `wf_lower_local_decl_loop_cold`) unconditionally stack-allocate local
-            // arrays (`BUSTER_WF_TY_ARRAY`), structs/unions, and GCC vectors (`BUSTER_WF_TY_STRUCT` without
-            // pointer bits) regardless of `addr_taken`, while array parameters decay to pointers
-            // (`wf_ty_decay_array`) and pointer-to-array (`BUSTER_WF_TY_COMPLEX_ARR`) keeps
-            // `BUSTER_WF_TY_PTR_MASK` and lives safely in a non-r12 register.
-            // Closing `)` skips are capped at `lp` so `(&p)[0]`, `(&(p))[0]`, and `(&((p)))[0]` stop at the
-            // outer `)` and still mark `p`. Struct member `.` (`&s.f`, `&(s.f)`, `&((s.f))`) and bare/parens
-            // `&p`, `&(p)`, `&((p))` stay marked; an inner `&p` (e.g. `&p[foo(&p)]`, `&(&p)[0]`) has its own
-            // bit in the word and marks `p` independently. Missing a mark leaves a variable in a register
-            // and is wrong code; an extra one costs a frame slot.
-            // `&__extension__ x` and `&__real__ x` address x too. What `&_Generic(...)` addresses, its type decides: any name may be it.
-            uint32_t aid = 0u;
-            uint32_t q = ai + 1u;
-            uint32_t words = 0u;
-            while (q < body_end && kinds[q] != WF_TOK_IDENT &&
-                   (kinds[q] == WF_TOK_LPAREN || kinds[q] == WF_TOK_KW_EXTENSION || kinds[q] == WF_TOK_KW_REAL || kinds[q] == WF_TOK_KW_IMAG))
+            const uint64_t bits = wf_addr_word(kinds, i, stop - i < 64u ? stop : i + 64u);
+            const __m256i at = _mm512_castsi512_si256(_mm512_maskz_compress_epi8((__mmask64)bits, _mm512_load_si512((const void*)wf_iota64)));
+            const __m512i base = _mm512_set1_epi32((int)i);
+            const uint32_t found = (uint32_t)__builtin_popcountll(bits);
+            _mm512_storeu_si512((void*)(places + n), _mm512_add_epi32(base, _mm512_cvtepu8_epi32(_mm256_castsi256_si128(at))));
+            _mm512_storeu_si512((void*)(places + n + 16u), _mm512_add_epi32(base, _mm512_cvtepu8_epi32(_mm256_extracti128_si256(at, 1))));
+            // More than 32 among 64 tokens, and two are side by side, as no C program has them.
+            all |= found > 32u;
+            n += found > 32u ? 0u : found;
+        }
+        for (uint32_t k = 0u; k < n && !all; k += 1u)
+        {
+            const uint32_t q = places[k] + 1u;
+            const uint32_t name = BUSTER_LIKELY(kinds[q] == WF_TOK_IDENT) ? datas[q] : wf_addr_name_cold(tile, q, body_end);
+            if (BUSTER_UNLIKELY(count == 64u))
             {
-                words += kinds[q] != WF_TOK_LPAREN ? 1u : 0u;
-                q += 1u;
+                count = wf_addr_names_once_cold(names, count);
             }
-            if (BUSTER_UNLIKELY(q < body_end && kinds[q] == WF_TOK_KW_GENERIC))
-            {
-                eng->fn_at_bloom = ~UINT64_C(0);
-                eng->fn_nat = 255u;
-                done = true;
-                break;
-            }
-            if (q < body_end && kinds[q] == WF_TOK_IDENT)
-            {
-                const uint32_t lp = q - (ai + 1u) - words;
-                uint32_t r = q + 1u;
-                uint32_t closed = 0u;
-                while (closed < lp && r < body_end && kinds[r] == WF_TOK_RPAREN)
-                {
-                    r += 1u;
-                    closed += 1u;
-                }
-                const uint8_t rk = r < body_end ? kinds[r] : WF_TOK_EOF;
-                const bool pointee = (rk == WF_TOK_ARROW || rk == WF_TOK_LBRACKET);
-                if (!pointee && (lp <= 1u || closed == lp || rk == WF_TOK_DOT))
-                {
-                    aid = datas[q];
-                }
-            }
-            if (aid != 0u)
-            {
-                const uint64_t bbit = UINT64_C(1) << (aid & 63u);
-                if ((bloom & bbit) == 0u || !wf_is_addr_taken(addr_taken_ids, nat, aid))
-                {
-                    if (nat < 64u)
-                    {
-                        addr_taken_ids[nat++] = aid;
-                        bloom |= bbit;
-                    }
-                    else
-                    {
-                        eng->fn_at_bloom = ~UINT64_C(0);
-                        eng->fn_nat = 255u;
-                        done = true;
-                        break;
-                    }
-                }
-            }
-            bits &= bits - 1u;
+            all = name == UINT32_MAX || (count == 64u && name != 0u && !wf_is_addr_taken(names, count, name));
+            names[count & 63u] = count < 64u ? name : names[0];
+            count += (uint32_t)(name != 0u && count < 64u);
+            bloom |= (uint64_t)(name != 0u) << (name & 63u);
         }
     }
-    if (!done)
+    eng->fn_at_bloom = all ? UINT64_MAX : bloom;
+    eng->fn_nat = all ? 255u : (uint8_t)count;
+}
+
+// The names in a body whose address is taken, for the functions that are lowered. Four functions in five have none, and most bodies are
+// shorter than the 128 tokens that a pass of the loop reads.
+BUSTER_WF_WARM
+static void wf_scan_addr_taken(WfEngine* eng, uint32_t body_start, uint32_t body_end)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    const uint32_t stop = body_end == 0u ? 0u : body_end - 1u;
+    uint64_t any = 0u;
+    for (uint32_t i = body_start + 1u; i < stop;)
     {
-        eng->fn_at_bloom = bloom;
-        eng->fn_nat = (uint8_t)nat;
+        const uint32_t half = stop - i < 64u ? stop : i + 64u;
+        const uint32_t next = stop - half < 64u ? stop : half + 64u;
+        any |= wf_addr_word(kinds, i, half) | wf_addr_word(kinds, half, next);
+        i = next;
+    }
+    eng->fn_at_bloom = 0u;
+    eng->fn_nat = 0u;
+    if (any != 0u)
+    {
+        wf_scan_addr_names_warm(eng, body_start + 1u, stop, body_end);
     }
 }
 
