@@ -22725,7 +22725,8 @@ BUSTER_WF_COLD_OZ
 static bool wf_init_first_scalar_cold(WfEngine* eng, uint32_t cur_ty, uint32_t* scalar)
 {
     bool ok = true;
-    for (bool inside = true; inside && ok;)
+    // A structure that contains itself was refused, and has no first scalar.
+    for (bool inside = true; inside && ok && !eng->failed;)
     {
         const uint32_t sid = (cur_ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
         inside = false;
