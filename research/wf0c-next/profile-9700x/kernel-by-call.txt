@@ -1,0 +1,248 @@
+raddbg: 29.44M kernel cycles a compile (60 runs)
+    4.607M  15.6%  exit: memory                       folio_remove_rmap_ptes 54%, unmap_page_range 26%, folios_put_refs 5%, free_unref_folios 3%, free_tail_page_prepare 2%, vma_mark_detached 1%
+    4.060M  13.8%  fault: huge page                   clear_page_erms 95%, __rmqueue_pcplist 2%, prep_new_page 1%, vma_alloc_folio_noprof 0%, page_counter_try_charge 0%, _raw_spin_trylock 0%
+    3.600M  12.2%  openat                             __d_lookup_rcu 20%, __legitimize_mnt 13%, do_dentry_open 10%, lockref_get 7%, _raw_spin_lock 4%, __pi_memset 4%
+    3.530M  12.0%  fault: image                       next_uptodate_folio 77%, filemap_map_pages 10%, folio_add_file_rmap_ptes 7%, xas_load 1%, _raw_spin_lock_irqsave 1%, _raw_spin_lock 1%
+    3.253M  11.1%  pread64                            _copy_to_iter 25%, filemap_get_read_batch 20%, filemap_get_entry 19%, shmem_file_read_iter 16%, filemap_read 9%, mnt_get_write_access 3%
+    1.508M   5.1%  exit: files                        __fput 31%, __slab_free 17%, fput_close 13%, btrfs_release_file 13%, __fsnotify_parent 10%, slab_update_freelist.isra.0 5%
+    1.435M   4.9%  madvise                            clear_page_erms 31%, copy_mc_enhanced_fast_string 21%, _raw_spin_lock 7%, smp_call_function_many_cond 6%, free_unref_folios 5%, collapse_huge_page 2%
+    1.085M   3.7%  fault: anonymous                   clear_page_erms 22%, _raw_spin_lock 22%, do_anonymous_page 14%, folio_add_lru 7%, _raw_spin_trylock 7%, __alloc_frozen_pages_noprof 3%
+    1.077M   3.7%  fault: huge page in pread64        clear_page_erms 94%, __rmqueue_pcplist 2%, prep_new_page 1%, vma_alloc_folio_noprof 0%, folio_add_new_anon_rmap 0%, vma_thp_gfp_mask 0%
+    1.025M   3.5%  other: entry_SYSCALL_64_after_hwframe next_uptodate_folio 36%, _raw_spin_lock 18%, filemap_map_pages 9%, do_syscall_64 9%, folio_add_file_rmap_ptes 7%, __pte_offset_map_lock 3%
+    0.780M   2.6%  other: wf_pp_load_header_cold      __vma_start_write 5%, unmap_page_range 5%, __memcg_slab_post_alloc_hook 4%, __kmem_cache_alloc_bulk 4%, kmem_cache_alloc_noprof 4%, __mmap_region 4%
+    0.702M   2.4%  fault: other                       lock_vma_under_rcu 27%, mas_walk 14%, do_user_addr_fault 14%, _raw_spin_lock 5%, __handle_mm_fault 3%, __rcu_read_lock 3%
+    0.603M   2.0%  getdents64                         _raw_spin_lock 32%, filldir64 15%, btrfs_real_readdir 12%, xas_load 5%, lockref_put_return 5%, memchr 3%
+    0.348M   1.2%  other: asm_sysvec_apic_timer_interrupt __slab_free 10%, _raw_spin_lock_irqsave 4%, slab_update_freelist.isra.0 3%, ___free_pages 3%, __rcu_free_sheaf_prepare 3%, sched_use_asym_prio.isra.0 2%
+    0.272M   0.9%  execve                             begin_new_exec 4%, move_page_tables 3%, select_task_rq_fair 3%, __cond_resched 2%, __get_user_8 2%, try_to_unlazy 2%
+    0.147M   0.5%  newfstat                           _raw_spin_lock 27%, shmem_getattr 22%, cp_new_stat 12%, btrfs_getattr 10%, map_id_range_up 9%, _copy_to_user 5%
+    0.143M   0.5%  other: ret_from_fork               rcu_watching_snap_save 9%, _raw_spin_lock_irqsave 7%, _raw_spin_lock_irq 7%, igb_rd32 7%, __schedule 5%, update_se 5%
+    0.140M   0.5%  exit: rest                         enqueue_task_fair 8%, acct_collect 7%, mas_next_slot 6%, _raw_spin_lock_irq 6%, update_load_avg 5%, _raw_spin_lock 4%
+    0.110M   0.4%  vfork                              _raw_spin_lock_irq 6%, pidfs_add_pid 5%, copy_process 5%, init_dl_entity 5%, copy_thread 5%, prepare_creds 3%
+    0.103M   0.4%  close                              __fput 42%, fput_close_sync 21%, _raw_spin_lock 15%, kmem_cache_free 8%, btrfs_release_file 5%, lockref_put_return 3%
+    0.102M   0.3%  wait4                              _raw_spin_lock 10%, _raw_spin_lock_irq 5%, dec_rlimit_ucounts 5%, xas_load 5%, __mmdrop 3%, vmalloc_to_page 3%
+    0.078M   0.3%  newstat                            __d_lookup_rcu 26%, _raw_spin_lock 17%, __pi_memset 13%, path_init 4%, __legitimize_mnt 4%, inode_permission 4%
+radbin: 7.52M kernel cycles a compile (218 runs)
+    1.475M  19.6%  openat                             __d_lookup_rcu 11%, __legitimize_mnt 10%, _raw_spin_lock 8%, __pi_memset 7%, do_dentry_open 6%, lockref_put_return 6%
+    1.260M  16.8%  pread64                            _copy_to_iter 30%, shmem_file_read_iter 18%, filemap_read 17%, filemap_get_read_batch 14%, filemap_get_entry 8%, xas_start 2%
+    0.987M  13.1%  fault: huge page                   clear_page_erms 90%, prep_new_page 2%, __rmqueue_pcplist 2%, folio_batch_move_lru 1%, lru_add 0%, lru_gen_add_folio 0%
+    0.499M   6.6%  exit: memory                       folio_remove_rmap_ptes 35%, unmap_page_range 12%, folios_put_refs 10%, free_unref_folios 9%, free_tail_page_prepare 8%, __vma_start_write 2%
+    0.429M   5.7%  exit: files                        __fput 24%, btrfs_release_file 19%, __slab_free 19%, fput_close 13%, slab_update_freelist.isra.0 8%, task_work_add 6%
+    0.333M   4.4%  other: wf_pp_load_header_cold      __vma_start_write 4%, mas_topiary_replace 3%, mas_wr_store_type 3%, kmem_cache_alloc_noprof 3%, unmap_page_range 3%, kvfree_call_rcu 3%
+    0.332M   4.4%  fault: image                       next_uptodate_folio 33%, filemap_map_pages 29%, folio_add_file_rmap_ptes 17%, xas_load 2%, do_fault 2%, _raw_spin_lock 2%
+    0.289M   3.8%  getdents64                         btrfs_real_readdir 19%, _raw_spin_lock 16%, filldir64 16%, memchr 8%, btrfs_bin_search 5%, xas_load 4%
+    0.241M   3.2%  other: entry_SYSCALL_64_after_hwframe do_syscall_64 27%, _raw_spin_lock 11%, next_uptodate_folio 8%, filemap_map_pages 6%, x64_sys_call 4%, folio_add_file_rmap_ptes 4%
+    0.206M   2.7%  fault: other                       lock_vma_under_rcu 21%, mas_walk 17%, do_user_addr_fault 14%, __handle_mm_fault 6%, _raw_spin_lock 6%, folio_add_new_anon_rmap 4%
+    0.195M   2.6%  fault: anonymous                   do_anonymous_page 15%, _raw_spin_lock 14%, _raw_spin_trylock 13%, clear_page_erms 9%, folio_add_lru 7%, __pte_offset_map_lock 4%
+    0.187M   2.5%  execve                             up_write 4%, strnlen_user 3%, _raw_spin_lock 3%, mas_wr_store_type 3%, __pi_memcpy 2%, down_write 1%
+    0.149M   2.0%  fault: huge page in pread64        clear_page_erms 90%, __rmqueue_pcplist 2%, prep_new_page 1%, __alloc_frozen_pages_noprof 1%, alloc_pages_mpol 1%, _raw_spin_lock_irqsave 1%
+    0.108M   1.4%  other: asm_sysvec_apic_timer_interrupt __slab_free 12%, slab_update_freelist.isra.0 3%, ___free_pages 3%, __rcu_free_sheaf_prepare 3%, _raw_spin_lock_irqsave 2%, _raw_spin_lock 2%
+    0.094M   1.3%  madvise                            _raw_spin_lock 7%, __vma_start_write 4%, folio_add_lru 4%, do_anonymous_page 4%, __split_vma 3%, up_write 3%
+    0.074M   1.0%  exit: rest                         update_load_avg 7%, _raw_spin_lock_irqsave 5%, mas_next_slot 4%, _raw_spin_lock 3%, _raw_spin_lock_irq 3%, __calc_delta.constprop.0 2%
+    0.068M   0.9%  vfork                              _raw_spin_lock_irq 6%, __pi_memset 5%, _raw_spin_lock 5%, copy_process 5%, _raw_spin_lock_irqsave 4%, sched_fork 4%
+    0.050M   0.7%  newfstat                           _raw_spin_lock 25%, shmem_getattr 21%, cp_new_stat 12%, btrfs_getattr 12%, generic_fillattr 6%, vfs_getattr_nosec 6%
+    0.050M   0.7%  wait4                              _raw_spin_lock 14%, _raw_spin_lock_irqsave 6%, free_percpu 6%, __percpu_counter_sum 5%, pcpu_free_area 4%, xas_load 3%
+    0.041M   0.5%  newstat                            __d_lookup_rcu 18%, _raw_spin_lock 14%, __pi_memset 11%, lockref_put_return 6%, set_root 4%, btrfs_permission 4%
+    0.041M   0.5%  readlinkat                         _raw_spin_lock 10%, proc_exe_link 3%, __legitimize_mnt 3%, atime_needs_update 3%, __pi_memset 3%, touch_atime 3%
+    0.039M   0.5%  other: entry_SYSCALL_64            entry_SYSCALL_64 100%
+lnk: 8.55M kernel cycles a compile (168 runs)
+    1.576M  18.4%  openat                             __d_lookup_rcu 11%, __legitimize_mnt 11%, do_dentry_open 8%, _raw_spin_lock 7%, __pi_memset 6%, lockref_put_return 6%
+    1.483M  17.4%  pread64                            _copy_to_iter 30%, shmem_file_read_iter 19%, filemap_get_read_batch 16%, filemap_read 14%, filemap_get_entry 11%, mnt_get_write_access 2%
+    0.872M  10.2%  fault: huge page                   clear_page_erms 91%, prep_new_page 2%, __rmqueue_pcplist 2%, folios_put_refs 0%, _raw_spin_lock_irqsave 0%, _raw_spin_lock 0%
+    0.607M   7.1%  exit: memory                       folio_remove_rmap_ptes 35%, unmap_page_range 14%, folios_put_refs 11%, free_unref_folios 8%, free_tail_page_prepare 7%, _raw_spin_lock 2%
+    0.473M   5.5%  exit: files                        __fput 27%, __slab_free 19%, btrfs_release_file 19%, fput_close 13%, slab_update_freelist.isra.0 7%, task_work_add 6%
+    0.387M   4.5%  other: wf_pp_load_header_cold      __vma_start_write 4%, unmap_page_range 3%, __memcg_slab_post_alloc_hook 3%, mas_wr_bnode 3%, up_write 3%, __mmap_region 3%
+    0.363M   4.2%  fault: image                       next_uptodate_folio 39%, filemap_map_pages 24%, folio_add_file_rmap_ptes 20%, _raw_spin_lock 3%, xas_load 2%, do_fault 1%
+    0.353M   4.1%  fault: huge page in pread64        clear_page_erms 91%, __rmqueue_pcplist 2%, prep_new_page 2%, __mod_node_page_state 1%, lru_gen_add_folio 1%, folio_add_new_anon_rmap 0%
+    0.316M   3.7%  getdents64                         _raw_spin_lock 19%, filldir64 18%, btrfs_real_readdir 18%, btrfs_bin_search 6%, memchr 4%, lockref_put_return 4%
+    0.295M   3.5%  other: entry_SYSCALL_64_after_hwframe do_syscall_64 25%, next_uptodate_folio 13%, _raw_spin_lock 11%, filemap_map_pages 6%, folio_add_file_rmap_ptes 6%, x64_sys_call 3%
+    0.250M   2.9%  fault: other                       lock_vma_under_rcu 20%, mas_walk 15%, do_user_addr_fault 14%, __handle_mm_fault 6%, _raw_spin_lock 5%, ptep_clear_flush 3%
+    0.218M   2.6%  madvise                            _raw_spin_lock 22%, do_anonymous_page 12%, _raw_spin_trylock 5%, clear_page_erms 4%, lru_add 4%, folio_batch_move_lru 4%
+    0.210M   2.5%  execve                             strnlen_user 3%, _raw_spin_lock 3%, kmem_cache_alloc_noprof 2%, down_write_killable 2%, _raw_spin_trylock 1%, _raw_spin_lock_irqsave 1%
+    0.197M   2.3%  fault: anonymous                   _raw_spin_lock 18%, do_anonymous_page 13%, _raw_spin_trylock 9%, clear_page_erms 8%, folio_add_lru 5%, get_page_from_freelist 3%
+    0.131M   1.5%  other: asm_sysvec_apic_timer_interrupt _raw_spin_trylock 5%, __slab_free 5%, ___free_pages 5%, slab_update_freelist.isra.0 5%, sched_balance_trigger 3%, idle_cpu 3%
+    0.077M   0.9%  newfstat                           _raw_spin_lock 26%, shmem_getattr 17%, btrfs_getattr 12%, map_id_range_up 9%, cp_new_stat 9%, vfs_getattr_nosec 8%
+    0.071M   0.8%  vfork                              copy_process 8%, __pi_memset 6%, kmem_cache_alloc_noprof 4%, _raw_spin_lock_irq 4%, __pi_memcpy 4%, _raw_spin_lock_irqsave 3%
+    0.067M   0.8%  exit: rest                         _raw_spin_lock 6%, enqueue_task_fair 4%, psi_group_change 4%, do_exit 4%, update_load_avg 4%, __update_load_avg_se 4%
+    0.058M   0.7%  wait4                              _raw_spin_lock 6%, _raw_spin_lock_irqsave 6%, free_percpu 4%, pcpu_free_area 4%, wait_consider_task 4%, __rcu_read_lock 3%
+    0.048M   0.6%  other: ret_from_fork               rcu_watching_snap_save 17%, igb_rd32 7%, psi_group_change 5%, rcu_accelerate_cbs 4%, _raw_spin_lock_irq 4%, update_se 4%
+    0.047M   0.6%  readlinkat                         _raw_spin_lock 9%, number 4%, atime_needs_update 4%, link_path_walk 4%, proc_exe_link 4%, touch_atime 4%
+    0.040M   0.5%  other: entry_SYSCALL_64            entry_SYSCALL_64 100%
+sqlite3: 3.42M kernel cycles a compile (240 runs)
+    0.561M  16.4%  exit: memory                       folio_remove_rmap_ptes 49%, folios_put_refs 14%, unmap_page_range 14%, free_unref_folios 3%, free_tail_page_prepare 3%, free_pages_and_swap_cache 2%
+    0.434M  12.7%  fault: image                       next_uptodate_folio 40%, filemap_map_pages 30%, folio_add_file_rmap_ptes 24%, _raw_spin_lock 2%, xas_load 2%, _raw_spin_lock_irqsave 1%
+    0.417M  12.2%  openat                             __pi_memset 9%, __d_lookup_rcu 8%, _raw_spin_lock 8%, __legitimize_mnt 7%, init_file 7%, lockref_put_return 6%
+    0.303M   8.9%  fault: huge page                   clear_page_erms 85%, __rmqueue_pcplist 3%, prep_new_page 3%, lru_gen_add_folio 1%, folio_batch_move_lru 1%, _raw_spin_lock_irqsave 1%
+    0.203M   5.9%  other: entry_SYSCALL_64_after_hwframe _raw_spin_lock 17%, next_uptodate_folio 12%, filemap_map_pages 9%, folio_add_file_rmap_ptes 8%, do_syscall_64 8%, __pte_offset_map_lock 5%
+    0.192M   5.6%  getdents64                         filldir64 27%, btrfs_real_readdir 21%, memchr 8%, btrfs_bin_search 6%, up_read 4%, verify_dirent_name 4%
+    0.178M   5.2%  pread64                            _copy_to_iter 31%, filemap_get_read_batch 30%, filemap_read 27%, xas_start 3%, btrfs_file_read_iter 2%, vfs_read 2%
+    0.170M   5.0%  execve                             _raw_spin_lock 3%, up_write 2%, __pi_memset 2%, kmem_cache_alloc_noprof 2%, mas_preallocate 2%, strnlen_user 2%
+    0.168M   4.9%  madvise                            _raw_spin_lock 13%, folio_add_lru 8%, _raw_spin_trylock 5%, clear_page_erms 5%, do_anonymous_page 5%, folio_batch_move_lru 4%
+    0.144M   4.2%  fault: other                       lock_vma_under_rcu 22%, do_user_addr_fault 15%, mas_walk 10%, __handle_mm_fault 8%, sync_regs 5%, asm_exc_page_fault 4%
+    0.128M   3.8%  exit: files                        btrfs_release_file 21%, __fput 19%, __slab_free 19%, fput_close 11%, slab_update_freelist.isra.0 9%, task_work_add 7%
+    0.082M   2.4%  fault: anonymous                   _raw_spin_lock 13%, do_anonymous_page 13%, clear_page_erms 8%, _raw_spin_trylock 8%, __alloc_frozen_pages_noprof 5%, folio_add_lru 4%
+    0.074M   2.2%  other: asm_sysvec_apic_timer_interrupt ___free_pages 5%, _raw_spin_trylock 5%, _raw_spin_lock_irqsave 5%, rcu_sched_clock_irq 3%, native_sched_clock 2%, psi_group_change 2%
+    0.058M   1.7%  vfork                              _raw_spin_lock_irq 9%, copy_process 7%, __pi_memset 6%, _raw_spin_lock_irqsave 5%, kmem_cache_alloc_noprof 5%, __memcg_slab_post_alloc_hook 4%
+    0.043M   1.3%  exit: rest                         update_load_avg 9%, do_exit 7%, __schedule 5%, update_curr 5%, mas_next_slot 3%, dequeue_entities 3%
+    0.030M   0.9%  wait4                              _raw_spin_lock_irqsave 12%, pcpu_free_area 5%, __update_load_avg_se 4%, pids_release 4%, __change_pid 3%, refill_obj_stock 3%
+    0.028M   0.8%  other: [unknown]                   __kmem_cache_alloc_bulk 14%, mas_empty_area_rev 6%, __pi_memset 6%, mas_wr_bnode 6%, wf_cc_main 6%, mas_leaf_max_gap 5%
+    0.023M   0.7%  other: ret_from_fork               _raw_spin_lock_irq 12%, psi_group_change 11%, igb_rd32 11%, __schedule 11%, _raw_spin_lock_irqsave 9%, rcu_accelerate_cbs 7%
+    0.019M   0.5%  newstat                            __d_lookup_rcu 18%, _raw_spin_lock 9%, __legitimize_mnt 9%, inode_permission 7%, path_lookupat 7%, link_path_walk 7%
+    0.018M   0.5%  other: wf_read_source_fd_into_slab_ex wf_read_source_fd_into_slab_ex 36%, up_write 9%, tlb_finish_mmu 5%, mas_leaf_max_gap 5%, __split_vma 5%, may_expand_vm 2%
+    0.016M   0.5%  newfstat                           _raw_spin_lock 23%, vfs_getattr_nosec 21%, btrfs_getattr 18%, _copy_to_user 8%, fill_mg_cmtime 5%, fdget_raw 5%
+    0.011M   0.3%  other: wf_pp_open_in_inc_dirs_cold wf_pp_open_in_inc_dirs_cold 100%
+shell: 2.26M kernel cycles a compile (642 runs)
+    0.405M  17.9%  openat                             __d_lookup_rcu 9%, __legitimize_mnt 8%, __pi_memset 7%, lockref_put_return 7%, _raw_spin_lock 7%, init_file 6%
+    0.280M  12.4%  fault: huge page                   clear_page_erms 85%, __rmqueue_pcplist 2%, prep_new_page 2%, lru_add 1%, lru_gen_add_folio 1%, folio_batch_move_lru 1%
+    0.240M  10.6%  exit: memory                       folio_remove_rmap_ptes 33%, unmap_page_range 15%, folios_put_refs 12%, free_unref_folios 6%, free_tail_page_prepare 5%, _raw_spin_lock 2%
+    0.160M   7.1%  execve                             _raw_spin_lock 3%, kmem_cache_alloc_noprof 2%, up_write 2%, perf_event_mmap 2%, strnlen_user 2%, __memcg_slab_post_alloc_hook 2%
+    0.155M   6.9%  pread64                            _copy_to_iter 29%, filemap_get_read_batch 28%, filemap_read 27%, btrfs_file_read_iter 3%, xas_start 3%, vfs_read 2%
+    0.147M   6.5%  fault: image                       next_uptodate_folio 40%, filemap_map_pages 27%, folio_add_file_rmap_ptes 21%, xas_load 3%, _raw_spin_lock 2%, do_fault 2%
+    0.130M   5.8%  other: entry_SYSCALL_64_after_hwframe do_syscall_64 22%, _raw_spin_lock 11%, next_uptodate_folio 10%, filemap_map_pages 7%, folio_add_file_rmap_ptes 5%, __kmem_cache_alloc_bulk 3%
+    0.121M   5.4%  exit: files                        btrfs_release_file 26%, __slab_free 21%, __fput 15%, slab_update_freelist.isra.0 9%, task_work_add 8%, fput_close 7%
+    0.111M   4.9%  getdents64                         filldir64 29%, btrfs_real_readdir 21%, memchr 6%, btrfs_bin_search 6%, __pi_memcpy 4%, up_read 3%
+    0.073M   3.2%  fault: other                       lock_vma_under_rcu 21%, mas_walk 15%, do_user_addr_fault 13%, __handle_mm_fault 9%, asm_exc_page_fault 3%, __rcu_read_lock 3%
+    0.059M   2.6%  madvise                            _raw_spin_lock 11%, __vma_start_write 4%, folio_add_lru 4%, _raw_spin_trylock 4%, mas_wr_store_type 3%, __split_vma 3%
+    0.057M   2.5%  exit: rest                         _raw_spin_lock_irqsave 5%, psi_group_change 4%, _raw_spin_lock 4%, __update_load_avg_se 3%, update_load_avg 3%, dequeue_entities 3%
+    0.045M   2.0%  vfork                              copy_process 7%, _raw_spin_lock_irqsave 5%, _raw_spin_lock 5%, __pi_memset 5%, _raw_spin_lock_irq 4%, copy_thread 2%
+    0.041M   1.8%  fault: anonymous                   _raw_spin_trylock 11%, _raw_spin_lock 11%, do_anonymous_page 9%, clear_page_erms 6%, get_page_from_freelist 5%, folio_add_lru 5%
+    0.031M   1.4%  other: asm_sysvec_apic_timer_interrupt ___free_pages 8%, _raw_spin_trylock 5%, _find_next_bit 3%, __rcu_free_sheaf_prepare 3%, _raw_spin_lock_irqsave 3%, slab_update_freelist.isra.0 3%
+    0.028M   1.2%  other: [unknown]                   __kmem_cache_alloc_bulk 16%, mas_wr_bnode 7%, perf_event_mmap 3%, mas_empty_area_rev 3%, __pi_memset 3%, mas_topiary_replace 3%
+    0.024M   1.1%  wait4                              _raw_spin_lock_irqsave 13%, _raw_spin_lock 4%, __radix_tree_lookup 3%, __schedule 3%, free_percpu 3%, __memcg_slab_free_hook 3%
+    0.017M   0.7%  other: wf_pp_load_header_cold      __mmap_region 8%, mas_wr_store_entry 5%, vms_gather_munmap_vmas 4%, kmem_cache_alloc_noprof 4%, mas_next_slot 4%, down_write_killable 4%
+    0.015M   0.7%  newstat                            __d_lookup_rcu 14%, set_root 7%, link_path_walk 7%, lockref_put_return 6%, __pi_memset 6%, vfs_statx 5%
+    0.012M   0.6%  other: wf_pp_open_in_inc_dirs_cold wf_pp_open_in_inc_dirs_cold 100%
+    0.012M   0.5%  other: entry_SYSCALL_64            entry_SYSCALL_64 100%
+    0.010M   0.5%  newfstat                           _raw_spin_lock 21%, btrfs_getattr 17%, vfs_getattr_nosec 15%, generic_fillattr 8%, shmem_getattr 8%, __do_sys_newfstat 6%
+ctest220: 3.33M kernel cycles a compile (912 runs)
+    0.884M  26.5%  openat                             __legitimize_mnt 11%, __pi_memset 10%, lockref_put_return 9%, __d_lookup_rcu 9%, init_file 8%, _raw_spin_lock 7%
+    0.353M  10.6%  other: entry_SYSCALL_64_after_hwframe folio_unlock 10%, _copy_to_iter 9%, filemap_get_entry 9%, down_write 8%, inode_set_ctime_current 8%, filemap_read 7%
+    0.348M  10.5%  fault: huge page                   clear_page_erms 88%, prep_new_page 3%, __rmqueue_pcplist 2%, lru_add 1%, _raw_spin_lock_irqsave 1%, lru_gen_add_folio 1%
+    0.196M   5.9%  execve                             strnlen_user 8%, _raw_spin_lock 3%, __get_user_8 3%, _copy_from_user 2%, up_write 2%, __put_user_8 2%
+    0.174M   5.2%  close                              __fput 45%, _raw_spin_lock 21%, fput_close_sync 19%, lockref_put_return 9%, btrfs_release_file 4%, kmem_cache_free 1%
+    0.172M   5.2%  exit: memory                       folio_remove_rmap_ptes 21%, free_unref_folios 13%, unmap_page_range 12%, folios_put_refs 9%, free_tail_page_prepare 7%, free_pgd_range 4%
+    0.107M   3.2%  pread64                            filemap_get_entry 39%, shmem_file_read_iter 25%, __mark_inode_dirty 12%, mnt_get_write_access 11%, folio_unlock 5%, shmem_get_folio_gfp 4%
+    0.106M   3.2%  getdents64                         filldir64 27%, btrfs_real_readdir 23%, memchr 8%, btrfs_bin_search 6%, btrfs_filldir 4%, read_extent_buffer 3%
+    0.105M   3.1%  fault: anonymous                   _raw_spin_trylock 13%, _raw_spin_lock 12%, do_anonymous_page 9%, clear_page_erms 8%, folio_add_lru 8%, get_page_from_freelist 4%
+    0.099M   3.0%  newfstat                           fill_mg_cmtime 28%, _raw_spin_lock 16%, shmem_getattr 16%, _copy_to_user 14%, btrfs_getattr 7%, __x64_sys_newfstat 6%
+    0.086M   2.6%  fault: other                       lock_vma_under_rcu 20%, do_user_addr_fault 14%, mas_walk 14%, __handle_mm_fault 7%, _raw_spin_lock 4%, exc_page_fault 3%
+    0.062M   1.9%  fault: image                       next_uptodate_folio 39%, filemap_map_pages 27%, folio_add_file_rmap_ptes 22%, _raw_spin_lock 3%, do_fault 2%, _raw_spin_lock_irqsave 1%
+    0.062M   1.8%  exit: rest                         update_load_avg 8%, _raw_spin_lock 4%, mas_next_slot 3%, dequeue_entities 3%, enqueue_task_fair 3%, psi_group_change 3%
+    0.054M   1.6%  other: wf_open_elf_out_cold        do_syscall_64 46%, wf_open_elf_out_cold 33%, entry_SYSCALL_64 14%, syscall_return_via_sysret 5%, entry_SYSCALL_64_after_hwframe 1%, entry_SYSCALL_64_safe_stack 1%
+    0.051M   1.5%  other: wf_open_source_cold         do_syscall_64 45%, wf_open_source_cold 31%, entry_SYSCALL_64 13%, syscall_return_via_sysret 6%, entry_SYSCALL_64_safe_stack 2%, entry_SYSCALL_64_after_hwframe 2%
+    0.049M   1.5%  other: wf_read_input_at            entry_SYSCALL_64 43%, wf_read_input_at 16%, do_syscall_64 15%, shmem_file_llseek 8%, fdget_pos 7%, syscall_return_via_sysret 4%
+    0.049M   1.5%  other: wf_write_elf_file           wf_write_elf_file 53%, entry_SYSCALL_64 33%, do_syscall_64 9%, entry_SYSCALL_64_safe_stack 3%, entry_SYSCALL_64_after_hwframe 1%, x64_sys_call 1%
+    0.046M   1.4%  vfork                              _raw_spin_lock_irq 5%, _raw_spin_lock_irqsave 5%, copy_process 4%, __schedule 4%, _raw_spin_lock 4%, __pi_memset 3%
+    0.042M   1.3%  madvise                            __vma_start_write 10%, up_write 9%, vma_modify 5%, down_write_killable 5%, mas_wr_store_type 5%, kmem_cache_alloc_noprof 4%
+    0.033M   1.0%  other: wf_read_source_into_slab    wf_read_source_into_slab 81%, do_syscall_64 15%, syscall_return_via_sysret 2%, sync_regs 0%, slab_update_freelist.isra.0 0%, tmigr_handle_remote 0%
+    0.023M   0.7%  wait4                              _raw_spin_lock_irqsave 9%, _raw_spin_lock 5%, __radix_tree_lookup 4%, __percpu_counter_sum 4%, free_percpu 3%, do_wait 3%
+    0.023M   0.7%  other: [unknown]                   __kmem_cache_alloc_bulk 23%, mas_wr_bnode 8%, mas_empty_area_rev 8%, mab_mas_cp 5%, __mmap_region 3%, mas_mab_cp 3%
+lua33: 2.95M kernel cycles a compile (374 runs)
+    0.535M  18.1%  openat                             __legitimize_mnt 9%, __d_lookup_rcu 8%, init_file 7%, __pi_memset 6%, do_dentry_open 6%, _raw_spin_lock 6%
+    0.439M  14.9%  fault: huge page                   clear_page_erms 85%, prep_new_page 3%, __rmqueue_pcplist 3%, lru_gen_add_folio 1%, page_counter_try_charge 1%, folios_put_refs 1%
+    0.390M  13.2%  other: entry_SYSCALL_64_after_hwframe _copy_to_iter 13%, folio_unlock 11%, filemap_get_read_batch 10%, filemap_read 10%, filemap_get_entry 8%, do_syscall_64 6%
+    0.188M   6.4%  exit: memory                       folio_remove_rmap_ptes 22%, free_unref_folios 17%, unmap_page_range 12%, folios_put_refs 9%, free_tail_page_prepare 8%, _raw_spin_lock 3%
+    0.174M   5.9%  execve                             strnlen_user 3%, _raw_spin_lock 3%, up_write 2%, perf_event_mmap 2%, down_write 2%, kmem_cache_alloc_noprof 2%
+    0.132M   4.5%  fault: other                       down_read_trylock 14%, lock_vma_under_rcu 12%, __handle_mm_fault 10%, do_user_addr_fault 9%, mas_walk 8%, asm_exc_page_fault 5%
+    0.129M   4.4%  fault: anonymous                   _raw_spin_lock 12%, clear_page_erms 8%, _raw_spin_trylock 8%, folio_add_lru 8%, do_anonymous_page 7%, __alloc_frozen_pages_noprof 4%
+    0.110M   3.7%  getdents64                         filldir64 27%, btrfs_real_readdir 24%, memchr 7%, btrfs_bin_search 4%, up_read 4%, __pi_memcpy 4%
+    0.108M   3.7%  close                              __fput 43%, _raw_spin_lock 20%, fput_close_sync 13%, btrfs_release_file 13%, lockref_put_return 6%, kmem_cache_free 1%
+    0.103M   3.5%  pread64                            shmem_file_read_iter 42%, _copy_to_iter 17%, filemap_get_entry 15%, shmem_get_folio_gfp 6%, mnt_get_write_access 5%, folio_unlock 3%
+    0.081M   2.7%  newfstat                           _raw_spin_lock 26%, btrfs_getattr 13%, _copy_to_user 12%, shmem_getattr 11%, vfs_getattr_nosec 8%, fill_mg_cmtime 7%
+    0.067M   2.3%  fault: image                       next_uptodate_folio 39%, filemap_map_pages 25%, folio_add_file_rmap_ptes 20%, do_fault 4%, _raw_spin_lock_irqsave 3%, xas_load 3%
+    0.056M   1.9%  exit: rest                         dequeue_entities 7%, update_load_avg 5%, _raw_spin_lock_irqsave 4%, enqueue_task_fair 4%, psi_group_change 3%, update_curr 3%
+    0.047M   1.6%  other: asm_sysvec_apic_timer_interrupt ___free_pages 5%, _raw_spin_trylock 4%, __hrtimer_run_queues 3%, idle_cpu 2%, __update_load_avg_cfs_rq 2%, update_load_avg 2%
+    0.045M   1.5%  vfork                              copy_process 8%, _raw_spin_lock 5%, _raw_spin_lock_irqsave 5%, _raw_spin_lock_irq 4%, update_load_avg 4%, ___slab_alloc 3%
+    0.045M   1.5%  madvise                            __vma_start_write 9%, up_write 9%, mas_wr_store_type 6%, down_write_killable 5%, mas_prev_slot 5%, __memcg_slab_post_alloc_hook 5%
+    0.026M   0.9%  other: [unknown]                   __kmem_cache_alloc_bulk 13%, mas_wr_bnode 9%, __mmap_region 4%, mab_mas_cp 4%, mas_empty_area_rev 3%, perf_event_mmap_output 3%
+    0.024M   0.8%  wait4                              _raw_spin_lock_irqsave 11%, _raw_spin_lock 7%, __schedule 5%, free_percpu 4%, __mmdrop 4%, ___free_pages 3%
+    0.018M   0.6%  other: entry_SYSCALL_64            entry_SYSCALL_64 100%
+    0.017M   0.6%  fault: other in pread64            down_read_trylock 56%, __handle_mm_fault 11%, up_read 10%, asm_exc_page_fault 8%, mt_find 5%, handle_mm_fault 3%
+    0.015M   0.5%  other: wf_open_elf_out_cold        do_syscall_64 45%, wf_open_elf_out_cold 20%, entry_SYSCALL_64 20%, x64_sys_call 5%, syscall_return_via_sysret 5%, update_load_avg 2%
+    0.014M   0.5%  fault: anonymous in pread64        folio_add_lru 13%, clear_page_erms 9%, do_anonymous_page 9%, __alloc_frozen_pages_noprof 9%, _raw_spin_trylock 7%, get_page_from_freelist 6%
+musl1336: 17.61M kernel cycles a compile (114 runs)
+    6.412M  36.4%  openat                             __legitimize_mnt 13%, __d_lookup_rcu 9%, do_dentry_open 8%, _raw_spin_lock 8%, __pi_memset 8%, lockref_put_return 7%
+    2.535M  14.4%  other: entry_SYSCALL_64_after_hwframe shmem_write_end 25%, filemap_get_entry 19%, inode_set_ctime_current 10%, folio_unlock 9%, down_write 6%, shmem_file_read_iter 5%
+    1.347M   7.6%  pread64                            shmem_file_read_iter 39%, filemap_get_entry 33%, mnt_get_write_access 8%, _copy_to_iter 7%, __mark_inode_dirty 4%, shmem_get_folio_gfp 3%
+    1.018M   5.8%  close                              __fput 46%, fput_close_sync 22%, _raw_spin_lock 19%, lockref_put_return 8%, kmem_cache_free 3%, __srcu_read_lock 1%
+    0.934M   5.3%  fault: huge page                   clear_page_erms 91%, prep_new_page 3%, __rmqueue_pcplist 1%, lru_gen_add_folio 1%, _raw_spin_lock_irqsave 1%, __mod_node_page_state 0%
+    0.582M   3.3%  newfstat                           fill_mg_cmtime 45%, shmem_getattr 23%, _copy_to_user 11%, generic_fillattr 7%, vfs_getattr_nosec 3%, map_id_range_up 3%
+    0.511M   2.9%  execve                             strnlen_user 23%, _copy_from_user 5%, __get_user_8 5%, copy_strings.isra.0 5%, __put_user_8 4%, _raw_spin_lock 4%
+    0.481M   2.7%  getdents64                         _raw_spin_lock 61%, lockref_put_return 11%, filldir64 9%, mutex_lock 2%, down_read_killable 2%, offset_readdir 2%
+    0.399M   2.3%  fault: other                       clear_page_erms 30%, down_read_trylock 7%, do_user_addr_fault 7%, lock_vma_under_rcu 6%, __handle_mm_fault 5%, mas_walk 5%
+    0.320M   1.8%  other: wf_write_elf_file           wf_write_elf_file 56%, entry_SYSCALL_64 28%, do_syscall_64 7%, x64_sys_call 5%, entry_SYSCALL_64_after_hwframe 2%, entry_SYSCALL_64_safe_stack 1%
+    0.316M   1.8%  other: wf_open_elf_out_cold        do_syscall_64 51%, wf_open_elf_out_cold 26%, entry_SYSCALL_64 15%, syscall_return_via_sysret 5%, entry_SYSCALL_64_safe_stack 1%, bpf_trampoline_6442523302 1%
+    0.305M   1.7%  other: wf_open_source_cold         do_syscall_64 42%, wf_open_source_cold 27%, entry_SYSCALL_64 15%, syscall_return_via_sysret 10%, entry_SYSCALL_64_after_hwframe 4%, entry_SYSCALL_64_safe_stack 2%
+    0.280M   1.6%  exit: memory                       folio_remove_rmap_ptes 20%, free_unref_folios 15%, unmap_page_range 13%, free_tail_page_prepare 12%, folios_put_refs 6%, free_frozen_page_commit 3%
+    0.264M   1.5%  fault: anonymous                   _raw_spin_lock 16%, do_anonymous_page 15%, _raw_spin_trylock 8%, clear_page_erms 7%, folio_add_lru 7%, __alloc_frozen_pages_noprof 4%
+    0.246M   1.4%  other: wf_read_input_at            wf_read_input_at 26%, do_syscall_64 20%, entry_SYSCALL_64 17%, fdget_pos 14%, shmem_file_llseek 8%, syscall_return_via_sysret 4%
+    0.208M   1.2%  other: wf_read_source_into_slab    wf_read_source_into_slab 84%, do_syscall_64 14%, syscall_return_via_sysret 2%, irqentry_exit 0%, irqtime_account_irq 0%
+    0.167M   0.9%  other: asm_sysvec_apic_timer_interrupt __slab_free 8%, _raw_spin_lock_irqsave 5%, _raw_spin_trylock 5%, kmem_cache_free 2%, sched_balance_trigger 2%, _find_next_bit 2%
+    0.133M   0.8%  other: wf_replace_trigraphs_cold   wf_replace_trigraphs_cold 100%
+    0.118M   0.7%  other: wf_cc_compile               wf_cc_compile 44%, wf_engine_reset_warm 40%, memset 11%, _raw_spin_lock_irqsave 1%, _raw_spin_lock_irq 1%, psi_account_irqtime 1%
+    0.094M   0.5%  fault: image                       next_uptodate_folio 37%, filemap_map_pages 33%, folio_add_file_rmap_ptes 13%, _raw_spin_lock 3%, xas_load 3%, set_pte_range 2%
+    0.077M   0.4%  other: wf_prepare_unit_cold        wf_prepare_unit_cold 100%
+    0.074M   0.4%  exit: rest                         update_load_avg 6%, mas_next_slot 5%, _raw_spin_lock_irqsave 5%, down_read 5%, _raw_spin_lock_irq 5%, dequeue_entities 5%
+(rows with a process a file: the numbers count half, as each round has one process that isn't counted for a whole row)
+musl1336:4: 90.93M kernel cycles a compile (64 runs)
+   15.674M  17.2%  fault: huge page                   clear_page_erms 89%, prep_new_page 3%, __rmqueue_pcplist 2%, lru_gen_add_folio 1%, _raw_spin_trylock 1%, _raw_spin_lock_irqsave 1%
+   14.491M  15.9%  openat                             _raw_spin_lock 14%, __d_lookup_rcu 14%, __legitimize_mnt 8%, __pi_memset 8%, lockref_put_return 7%, init_file 7%
+   12.877M  14.2%  execve                             _raw_spin_lock 5%, up_write 3%, __pi_memcpy 3%, strnlen_user 3%, down_write_killable 2%, __pi_memset 2%
+   11.143M  12.3%  exit: memory                       folio_remove_rmap_ptes 36%, folios_put_refs 11%, unmap_page_range 9%, free_unref_folios 7%, free_tail_page_prepare 7%, _raw_spin_lock 2%
+    8.271M   9.1%  fault: image                       next_uptodate_folio 39%, filemap_map_pages 30%, folio_add_file_rmap_ptes 23%, _raw_spin_lock 2%, xas_load 2%, _raw_spin_lock_irqsave 2%
+    3.802M   4.2%  vfork                              _raw_spin_lock_irq 7%, _raw_spin_lock 6%, __pi_memset 5%, _raw_spin_lock_irqsave 5%, copy_process 4%, dup_fd 4%
+    3.224M   3.5%  exit: rest                         _raw_spin_lock_irqsave 8%, _raw_spin_lock 7%, __schedule 5%, update_load_avg 5%, native_sched_clock 4%, psi_group_change 3%
+    2.747M   3.0%  getdents64                         _raw_spin_lock 56%, lockref_put_return 11%, up_read 10%, mutex_lock 6%, filldir64 4%, down_read_killable 3%
+    2.449M   2.7%  pread64                            shmem_file_read_iter 39%, filemap_get_entry 30%, _copy_to_iter 9%, shmem_get_folio_gfp 5%, folio_unlock 4%, fdget 3%
+    2.100M   2.3%  wait4                              _raw_spin_lock_irqsave 23%, _raw_spin_lock 5%, pids_release 3%, __schedule 3%, rcu_segcblist_enqueue 3%, __radix_tree_lookup 3%
+    2.067M   2.3%  other: ret_from_fork               __slab_free 22%, slab_update_freelist.isra.0 14%, ___free_pages 13%, _raw_spin_trylock 9%, _raw_spin_lock_irqsave 4%, __memcg_slab_free_hook 4%
+    1.936M   2.1%  exit: files                        __fput 50%, fput_close 15%, task_work_add 11%, lockref_put_return 5%, __srcu_read_lock 4%, slab_update_freelist.isra.0 3%
+    1.736M   1.9%  fault: other                       lock_vma_under_rcu 34%, do_user_addr_fault 19%, mas_walk 8%, asm_exc_page_fault 5%, exc_page_fault 5%, _raw_spin_lock 4%
+    1.708M   1.9%  other: entry_SYSCALL_64_after_hwframe do_syscall_64 31%, switch_fpu_return 15%, restore_fpregs_from_fpstate 5%, __kmem_cache_alloc_bulk 5%, exit_to_user_mode_loop 4%, folio_unlock 3%
+    0.992M   1.1%  madvise                            up_write 22%, down_write 8%, __vma_start_write 7%, down_write_killable 6%, __kmem_cache_alloc_bulk 6%, __khugepaged_enter 5%
+    0.952M   1.0%  fault: anonymous                   _raw_spin_lock 16%, _raw_spin_trylock 12%, clear_page_erms 10%, pmd_install 7%, folio_add_lru 6%, do_anonymous_page 6%
+    0.552M   0.6%  newfstat                           shmem_getattr 27%, _copy_to_user 20%, cp_new_stat 9%, fill_mg_cmtime 9%, map_id_range_up 9%, generic_fillattr 6%
+    0.452M   0.5%  other: entry_SYSCALL_64            entry_SYSCALL_64 100%
+    0.319M   0.4%  fault: anonymous in pread64        _raw_spin_trylock 21%, _raw_spin_lock 15%, clear_page_erms 8%, blk_cgroup_congested 8%, folio_add_lru 8%, pmd_install 7%
+    0.248M   0.3%  other: wf_pp_open_in_inc_dirs_cold wf_pp_open_in_inc_dirs_cold 100%
+ctest220:1: 39.00M kernel cycles a compile (174 runs)
+    7.433M  19.1%  execve                             _raw_spin_lock 7%, __kmem_cache_alloc_bulk 4%, up_write 3%, __pi_memcpy 3%, mas_wr_node_store 2%, down_write_killable 2%
+    5.700M  14.6%  exit: memory                       folio_remove_rmap_ptes 42%, folios_put_refs 14%, unmap_page_range 9%, free_pgd_range 4%, free_unref_folios 3%, free_tail_page_prepare 2%
+    4.275M  11.0%  fault: image                       next_uptodate_folio 39%, filemap_map_pages 30%, folio_add_file_rmap_ptes 24%, xas_load 2%, _raw_spin_lock 2%, _raw_spin_lock_irqsave 2%
+    3.431M   8.8%  openat                             __d_lookup_rcu 12%, _raw_spin_lock 9%, __pi_memset 8%, __legitimize_mnt 8%, init_file 7%, lockref_put_return 6%
+    2.681M   6.9%  fault: huge page                   clear_page_erms 88%, prep_new_page 3%, __rmqueue_pcplist 2%, folio_batch_move_lru 1%, lru_gen_add_folio 1%, lru_add 1%
+    2.644M   6.8%  fault: anonymous                   _raw_spin_lock 17%, _raw_spin_trylock 13%, folio_add_lru 10%, clear_page_erms 8%, do_anonymous_page 4%, pmd_install 4%
+    2.065M   5.3%  vfork                              _raw_spin_lock 7%, __pi_memset 6%, _raw_spin_lock_irqsave 6%, _raw_spin_lock_irq 6%, __memcg_slab_post_alloc_hook 4%, dup_fd 4%
+    2.063M   5.3%  fault: other                       lock_vma_under_rcu 35%, do_user_addr_fault 16%, _raw_spin_lock 7%, folio_add_new_anon_rmap 5%, _raw_spin_trylock 4%, asm_exc_page_fault 4%
+    1.507M   3.9%  exit: rest                         _raw_spin_lock_irqsave 8%, _raw_spin_lock 8%, __schedule 7%, update_load_avg 4%, native_sched_clock 4%, down_read 4%
+    1.099M   2.8%  pread64                            _copy_to_iter 30%, filemap_read 26%, filemap_get_read_batch 25%, shmem_file_read_iter 4%, filemap_get_entry 4%, xas_start 2%
+    0.996M   2.6%  other: ret_from_fork               ___free_pages 19%, slab_update_freelist.isra.0 14%, __slab_free 10%, _raw_spin_trylock 10%, _raw_spin_lock_irqsave 6%, __free_one_page 4%
+    0.958M   2.5%  wait4                              _raw_spin_lock_irqsave 24%, rcu_segcblist_enqueue 5%, __schedule 5%, finish_task_switch.isra.0 4%, _raw_spin_lock 4%, __percpu_counter_sum 4%
+    0.780M   2.0%  exit: files                        __fput 31%, btrfs_release_file 25%, fput_close 15%, task_work_add 6%, lockref_put_return 4%, slab_update_freelist.isra.0 3%
+    0.711M   1.8%  other: entry_SYSCALL_64_after_hwframe switch_fpu_return 26%, do_syscall_64 21%, restore_fpregs_from_fpstate 8%, shmem_write_end 5%, inode_set_ctime_current 5%, exit_to_user_mode_loop 5%
+    0.262M   0.7%  madvise                            up_write 20%, __vma_start_write 9%, down_write 6%, down_write_killable 6%, mas_wr_node_store 5%, madvise_vma_behavior 5%
+    0.237M   0.6%  getdents64                         xas_load 16%, up_read 13%, find_extent_buffer 11%, btrfs_bin_search 10%, down_read 7%, _raw_spin_lock 5%
+    0.229M   0.6%  fault: anonymous in pread64        _raw_spin_lock 20%, pmd_install 12%, _raw_spin_trylock 10%, clear_page_erms 8%, folio_add_lru 4%, __alloc_frozen_pages_noprof 4%
+    0.148M   0.4%  fault: other in pread64            down_read_trylock 77%, asm_exc_page_fault 6%, __handle_mm_fault 6%, up_read 5%, do_user_addr_fault 3%, handle_mm_fault 2%
+    0.141M   0.4%  other: [unknown]                   memcpy 21%, do_syscall_64 15%, wf_engine_init_ex 11%, wf_cc_read_small 11%, entry_SYSCALL_64 9%, __switch_to 9%
+    0.116M   0.3%  fault: anonymous in execve         _raw_spin_trylock 15%, folio_add_lru 11%, _raw_spin_lock 8%, do_anonymous_page 6%, clear_page_erms 6%, folio_batch_move_lru 6%
+lua33:1: 18.35M kernel cycles a compile (170 runs)
+    4.014M  21.9%  openat                             __d_lookup_rcu 10%, _raw_spin_lock 8%, __pi_memset 8%, __legitimize_mnt 7%, lockref_put_return 7%, init_file 7%
+    2.192M  11.9%  execve                             _raw_spin_lock 3%, strnlen_user 3%, up_write 2%, __pi_memset 2%, __mmap_region 1%, mas_wr_store_type 1%
+    1.922M  10.5%  fault: huge page                   clear_page_erms 84%, prep_new_page 3%, __rmqueue_pcplist 3%, lru_gen_add_folio 1%, _raw_spin_lock_irqsave 1%, lru_add 1%
+    1.589M   8.7%  exit: memory                       folio_remove_rmap_ptes 29%, unmap_page_range 11%, folios_put_refs 11%, free_unref_folios 6%, free_tail_page_prepare 5%, __vma_start_write 3%
+    1.568M   8.5%  pread64                            _copy_to_iter 27%, filemap_read 24%, filemap_get_read_batch 23%, shmem_file_read_iter 9%, filemap_get_entry 5%, xas_start 2%
+    1.207M   6.6%  exit: files                        __fput 31%, btrfs_release_file 25%, fput_close 8%, __slab_free 8%, task_work_add 7%, slab_update_freelist.isra.0 5%
+    0.869M   4.7%  fault: image                       next_uptodate_folio 39%, filemap_map_pages 30%, folio_add_file_rmap_ptes 22%, xas_load 3%, _raw_spin_lock 2%, _raw_spin_lock_irqsave 2%
+    0.693M   3.8%  exit: rest                         update_load_avg 6%, dequeue_entities 6%, _raw_spin_lock 5%, _raw_spin_lock_irqsave 5%, psi_group_change 3%, enqueue_task_fair 3%
+    0.654M   3.6%  vfork                              _raw_spin_lock_irq 6%, _raw_spin_lock_irqsave 5%, _raw_spin_lock 5%, copy_process 4%, __memcg_slab_post_alloc_hook 3%, dup_fd 3%
+    0.560M   3.1%  other: entry_SYSCALL_64_after_hwframe do_syscall_64 41%, x64_sys_call 7%, switch_fpu_return 6%, filemap_get_entry 5%, folio_unlock 4%, entry_SYSCALL_64_after_hwframe 4%
+    0.426M   2.3%  fault: other                       lock_vma_under_rcu 21%, do_user_addr_fault 15%, down_read_trylock 12%, __handle_mm_fault 8%, mas_walk 8%, asm_exc_page_fault 4%
+    0.352M   1.9%  wait4                              _raw_spin_lock_irqsave 15%, _raw_spin_lock 6%, __percpu_counter_sum 3%, __radix_tree_lookup 3%, wait_consider_task 3%, free_percpu 3%
+    0.312M   1.7%  madvise                            up_write 6%, _raw_spin_lock 6%, kmem_cache_alloc_noprof 4%, down_write 4%, __vma_start_write 3%, down_write_killable 3%
+    0.291M   1.6%  fault: anonymous                   _raw_spin_lock 13%, _raw_spin_trylock 13%, clear_page_erms 13%, folio_add_lru 7%, get_page_from_freelist 5%, do_anonymous_page 4%
+    0.246M   1.3%  getdents64                         btrfs_bin_search 12%, xas_load 11%, up_read 8%, down_read 7%, _raw_spin_lock 5%, find_extent_buffer 4%
+    0.128M   0.7%  other: wf_pp_open_in_inc_dirs_cold wf_pp_open_in_inc_dirs_cold 100%
+    0.121M   0.7%  other: asm_sysvec_apic_timer_interrupt _raw_spin_trylock 8%, ___free_pages 6%, _raw_spin_lock_irqsave 5%, __memcg_slab_free_hook 3%, __get_pfnblock_flags_mask.isra.0 3%, sched_balance_trigger 3%
+    0.116M   0.6%  other: entry_SYSCALL_64            entry_SYSCALL_64 100%
+    0.115M   0.6%  newfstat                           _raw_spin_lock 23%, btrfs_getattr 18%, vfs_getattr_nosec 14%, shmem_getattr 11%, _copy_to_user 9%, generic_fillattr 5%
+    0.084M   0.5%  faccessat                          __pi_memset 22%, __legitimize_mnt 11%, lockref_put_return 8%, __d_lookup_rcu 8%, filename_lookup 7%, link_path_walk 6%

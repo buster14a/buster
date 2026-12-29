@@ -340,7 +340,7 @@ jobs:
   # aggregate requires these to have passed (src/buster/tools/ci/qualification.c's `qualification_evidence`). In the
   # evidence job, before the rows, they held every row back by their 4 minutes, when neither event uses the 9700X
   # (#2658). A pull request runs them only where the selector's `glue` output isn't `false`: where it changes what they
-  # test (.github, src/buster/tools/ci, src/tests/tools/ci, src/buster/tools/dev/performance/paired.c, the build's files
+  # test (.github, src/buster/tools/ci, src/tests/tools/ci, the hooks of Git and the agents, src/buster/tools/dev/performance/paired.c, the build's files
   # and the compiler sources they copy: src/buster/tools/ci/changes.c's BUSTER_CHANGES_GLUE_PATHS); a candidate always
   # does
   # (#5464). They were a pull request's longest job, 163 s at the median, on pull requests that change none of it.
@@ -391,6 +391,10 @@ jobs:
             'campaign|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/campaign-run.c -o "$RUNNER_TEMP/campaign-fixtures" && "$RUNNER_TEMP/campaign-fixtures"'
             'campaign-transport|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/campaign-transport.c -o "$RUNNER_TEMP/campaign-transport-fixtures" && "$RUNNER_TEMP/campaign-transport-fixtures"'
             'zen5-qualify|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/zen5-qualify.c -o "$RUNNER_TEMP/zen5-qualify-fixtures" && "$RUNNER_TEMP/zen5-qualify-fixtures"'
+            'restructure|clang -std=c17 -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/restructure" src/buster/tools/ci/restructure.c && "$RUNNER_TEMP/restructure" --self-test'
+            'git-hooks|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing .githooks/test-sign-off.c -o "$RUNNER_TEMP/test-sign-off-fixtures" && "$RUNNER_TEMP/test-sign-off-fixtures"'
+            'tailnet-hook|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing .claude/hooks/test-join-tailnet.c -o "$RUNNER_TEMP/join-tailnet-fixtures" && "$RUNNER_TEMP/join-tailnet-fixtures"'
+            'antigravity-hooks|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing .agents/hooks/test-antigravity-hooks.c -o "$RUNNER_TEMP/antigravity-hooks-fixtures" && "$RUNNER_TEMP/antigravity-hooks-fixtures"'
             'hosted-offline|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/hosted-offline.c -o "$RUNNER_TEMP/hosted-offline-fixtures" && "$RUNNER_TEMP/hosted-offline-fixtures"'
             'caches|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/evidence-fixtures.c -o "$RUNNER_TEMP/evidence-fixtures-caches" && "$RUNNER_TEMP/evidence-fixtures-caches" caches'
             'hosted-tools|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/hosted-tools.c -o "$RUNNER_TEMP/hosted-tools-fixtures" && "$RUNNER_TEMP/hosted-tools-fixtures"'
@@ -1532,8 +1536,10 @@ jobs:
     # jobs and a separate workflow for them, each taking a hosted runner and its setup, and at the hosted concurrency cap
     # each waited in the queue on its own. The job carries the name of the required context the separate Measurement
     # storage workflow had, so branch protection doesn't change; the 9700X context (`qualification`) needs it too. Each
-    # check runs even when an earlier one failed, so that every failure reports. The tests wait for it on pull requests
-    # alone, as they waited for the guide budget and the hook fixtures.
+    # check runs even when an earlier one failed, so that every failure reports. The tests, the fuzz items and the gates wait
+    # for it, so it only has the checks of the tree itself: what tests a tool or a hook is a CI glue fixture, which none of
+    # them waits for and which the required context needs too. Its tools are built by cc: the first clang on a new runner
+    # takes 3 s to start.
     name: Measurement storage policy
     runs-on: ubuntu-26.04
     timeout-minutes: 5
@@ -1555,7 +1561,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/campaign-step-bin"
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/campaign-step.c -o "$RUNNER_TEMP/campaign-step-bin/campaign-step"
+          cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/campaign-step.c -o "$RUNNER_TEMP/campaign-step-bin/campaign-step"
           printf '%s\n' "$RUNNER_TEMP/campaign-step-bin" >> "$GITHUB_PATH"
 
       - name: Exercise the campaign step supervisor through a workflow shell
@@ -1594,7 +1600,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/guide-size.c -o "$RUNNER_TEMP/guide-size"
+          cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/guide-size.c -o "$RUNNER_TEMP/guide-size"
           "$RUNNER_TEMP/guide-size" --self-test
           "$RUNNER_TEMP/guide-size" check
 
@@ -1605,7 +1611,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          clang -std=c17 -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/single_return" src/buster/tools/ci/single_return.c
+          cc -std=c17 -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/single_return" src/buster/tools/ci/single_return.c
           git ls-files -z -- 'src/*.[ch]' ':!src/samples' ':!src/tests/tools/ci' | "$RUNNER_TEMP/single_return" check
 
       # The coding style's layout rules (#5338): braces, brace placement, one statement a line, one field a
@@ -1617,19 +1623,18 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          clang -std=c17 -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/style" src/buster/tools/ci/style.c
+          cc -std=c17 -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/style" src/buster/tools/ci/style.c
           "$RUNNER_TEMP/style" self-test
           git ls-files -z | "$RUNNER_TEMP/style" check src/buster/tools/ci/style-allowed.txt
 
       # Files and programs got new places and names in Mod 2 of #6269. A file that a branch from before it brings to an old
-      # place fails here, with its new one (docs/commands/restructure.md).
+      # place fails here, with its new one (docs/commands/restructure.md). The tool's own test is a CI glue fixture.
       - name: Refuse files in the places that the move left
         if: ${{ !cancelled() }}
         shell: bash
         run: |
           set -euo pipefail
-          clang -std=c17 -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/restructure" src/buster/tools/ci/restructure.c
-          "$RUNNER_TEMP/restructure" --self-test
+          cc -std=c17 -O0 -Wall -Wextra -Werror -o "$RUNNER_TEMP/restructure" src/buster/tools/ci/restructure.c
           "$RUNNER_TEMP/restructure" check
 
       # Every test, gate and check has an entry in src/tests/inventory.txt, and every entry names what there is (#6269): a
@@ -1640,7 +1645,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          clang -std=c17 -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/inventory" src/buster/tools/ci/inventory.c
+          cc -std=c17 -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/inventory" src/buster/tools/ci/inventory.c
           "$RUNNER_TEMP/inventory" --self-test
           "$RUNNER_TEMP/inventory" check
 
@@ -1660,70 +1665,6 @@ jobs:
           cat "$RUNNER_TEMP/audit"
           { echo '```text'; cat "$RUNNER_TEMP/audit"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           test "$status" -le 1
-
-      # The Git hook (maintainer certification path) and tailnet daemon hook fixtures run in parallel in this required
-      # context with isolated temporary directories so all failures report together.
-      - name: Exercise Git hooks and tailnet hook fixtures
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          run_dir=$(mktemp -d "${RUNNER_TEMP:-/tmp}/policy-parallel.XXXXXX")
-          tmp_root=$(mktemp -d /tmp/p.XXXXXX)
-          trap 'rm -rf -- "$run_dir" "$tmp_root"' EXIT
-
-          checks=(
-            'git-hooks|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing .githooks/test-sign-off.c -o "$RUNNER_TEMP/test-sign-off-fixtures" && "$RUNNER_TEMP/test-sign-off-fixtures"'
-            'tailnet-hook|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing .claude/hooks/test-join-tailnet.c -o "$RUNNER_TEMP/join-tailnet-fixtures" && "$RUNNER_TEMP/join-tailnet-fixtures"'
-            'antigravity-hooks|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing .agents/hooks/test-antigravity-hooks.c -o "$RUNNER_TEMP/antigravity-hooks-fixtures" && "$RUNNER_TEMP/antigravity-hooks-fixtures"'
-          )
-
-          idx=0
-          pids=()
-          names=()
-          for entry in "${checks[@]}"; do
-              name=${entry%%|*}
-              cmd=${entry#*|}
-              names+=("$name")
-              idx=$((idx + 1))
-              mkdir -p "$run_dir/$name/runner" "$tmp_root/$idx"
-              : > "$run_dir/$name/github-env"
-              : > "$run_dir/$name/github-output"
-              : > "$run_dir/$name/github-summary"
-              : > "$run_dir/$name/github-path"
-              (
-                  set +e
-                  export RUNNER_TEMP="$run_dir/$name/runner"
-                  export TMPDIR="$tmp_root/$idx"
-                  export GITHUB_ENV="$run_dir/$name/github-env"
-                  export GITHUB_OUTPUT="$run_dir/$name/github-output"
-                  export GITHUB_STEP_SUMMARY="$run_dir/$name/github-summary"
-                  export GITHUB_PATH="$run_dir/$name/github-path"
-                  started=$SECONDS
-                  status=0
-                  bash -euo pipefail -c "$cmd" > "$run_dir/$name.log" 2>&1 || status=$?
-                  printf '%s\n' "$status" > "$run_dir/$name.status"
-                  printf '%s\n' "$((SECONDS - started))" > "$run_dir/$name.seconds"
-                  exit 0
-              ) &
-              pids+=("$!")
-          done
-          for pid in "${pids[@]}"; do
-              wait "$pid" || true
-          done
-
-          failures=0
-          for name in "${names[@]}"; do
-              status=$(cat "$run_dir/$name.status" 2>/dev/null || echo missing)
-              secs=$(cat "$run_dir/$name.seconds" 2>/dev/null || echo '?')
-              printf '\n=== Policy fixture: %s (status=%s, %ss) ===\n' "$name" "$status" "$secs"
-              cat "$run_dir/$name.log" 2>/dev/null || true
-              if [ "$status" != 0 ]; then
-                  printf '::error title=Policy fixture failed::%s exited with status %s\n' "$name" "$status"
-                  failures=$((failures + 1))
-              fi
-          done
-          test "$failures" -eq 0
 
   # Invalidated merge-queue candidates (#1430). GitHub never cancels a candidate's run: when it drops a candidate (its
   # pull request is dequeued, or the entry ahead fails) or rebuilds it, it deletes the candidate's branch or points it

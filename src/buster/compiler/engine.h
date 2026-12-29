@@ -2428,6 +2428,7 @@ struct WfIncFrame
     uint32_t quoted_file_virt_len;
     uint32_t if_depth_base;
     int32_t hdr_idx;
+    uint8_t cr_done;
 };
 
 // A continuation frame (#4961): an include frame with an empty range that stands for a header whose replay is part
@@ -3593,7 +3594,7 @@ struct WfOutput
     uint64_t size;
 };
 
-#define BUSTER_WF_ATOMIC_FNS 11u // of libatomic, that the compiler's own code calls (compiler/lower_atomic.c)
+#define BUSTER_WF_ATOMIC_FNS 14u // of libatomic, that the compiler's own code calls (compiler/lower_atomic.c)
 
 // Whole-compiler persistent state (all large buffers live in WfSlab; hot ring stays in L1D).
 typedef struct WfMemoryMap WfMemoryMap;
@@ -3751,6 +3752,7 @@ struct WfEngine
     uint32_t str_pool_used;
     uint32_t str_pool_cap;
     uint32_t asm_str_top;
+    uint32_t asm_rename_gen;
     uint32_t ident_count;
     uint32_t struct_count;
     uint32_t macro_count;
@@ -3826,6 +3828,7 @@ struct WfEngine
     uint32_t cur_src_end;
     uint32_t lex_start_count;
     bool lex_stopped_at_dir;
+    bool cur_cr_done; // current source frame has no lone CR left (#6654)
     // A #if/#elif read __COUNTER__ while text before it waited unexpanded (#5317): the read was undone and the lex
     // stops at its '#'. pp_elif_resume: the directive there is an #elif met while skipping, evaluated when lexing resumes.
     bool pp_if_counter_stop;
@@ -3853,6 +3856,7 @@ struct WfEngine
     uint32_t has_include_id;
     uint32_t has_include_next_id;
     bool pp_strict_ansi;
+    bool target_cx16;
     bool pp_inhibit_warnings;
     bool pp_nostdinc;
     bool pp_sys_dirs_inited;
@@ -3918,6 +3922,7 @@ struct WfEngine
     uint32_t inl_tok_used;
     uint32_t inl_data_used;
     uint32_t inl_tok_cap;
+    uint32_t inl_kind_cap; // as large, but none in a unity unit, whose kinds stand in front of each body's data
     uint32_t vec_type_count;
     uint8_t pragma_pack;
     uint8_t pragma_pack_sp;
@@ -3936,6 +3941,7 @@ struct WfEngine
     WfVfsEntry* vfs_entries;
     uint16_t* vfs_ht;
     uint32_t vfs_count;
+    uint64_t vfs_cr_done[BUSTER_WF_MAX_VFS_HDRS / 64u];
     uint32_t vfs_used;
     // Header descriptors left open for the kernel to close at exit, and how many may be (wf_hdr_fd_done).
     uint32_t hdr_fd_kept;
@@ -4081,6 +4087,7 @@ struct WfEngine
     // [vfs_hole_start, vfs_hole_end) for the second tile buffer in a large
     // unit or the ELF scratch in a batch (see wf_engine_init_ex).
     uint32_t vfs_floor;
+    uint32_t vfs_dirty; // up to where text of dropped headers may be
     uint32_t vfs_hole_start;
     uint32_t vfs_hole_end;
     // Counted as vfs_used is: from where on the text lies in huge pages again, UINT32_MAX if it doesn't, and in the static front where the page
@@ -4103,6 +4110,7 @@ struct WfEngine
     bool elf_map_keep_alive;
     bool elf_map_oversized;
     uint8_t unity_pop_stage;
+    uint32_t unity_rodata_populated;
     uint16_t* hdr_ino_ht;
     uint16_t* hdr_ino_slots;
     uint16_t* hdr_ang_ht;
@@ -4460,7 +4468,7 @@ struct WfEngine
     WfCtrlFrame ctrl[BUSTER_WF_MAX_CONTROL];
     WfVal expr_vstk[BUSTER_WF_EXPR_STACK_CAP] __attribute__((aligned(64)));
     uint64_t defined_bloom[512] __attribute__((aligned(64)));
-    uint64_t named_bloom[512] __attribute__((aligned(64))); // the same of all identifiers, where #defines wait (wf_name_is_new)
+    uint64_t named_bloom[512] __attribute__((aligned(64))); // the same of all identifiers and waiting #defines, where they wait (wf_name_is_new)
     uint64_t is_defined_bits[BUSTER_WF_MAX_IDENTS / 64u] __attribute__((aligned(64)));
     uint32_t expr_cast_tys[BUSTER_WF_CAST_STACK_CAP] __attribute__((aligned(64)));
     uint32_t param_ids_ext[BUSTER_WF_MAX_PARAMS];
@@ -5317,6 +5325,10 @@ static inline void wf_set_asm_off(WfEngine* eng, uint32_t id, uint32_t off)
             }
         }
     }
+    if (asm_off[id] != off)
+    {
+        eng->asm_rename_gen += 1u;
+    }
     asm_off[id] = off;
 }
 
@@ -5520,6 +5532,7 @@ static inline __attribute__((always_inline)) void wf_pp_bump_macro_ver(WfEngine*
 #define BUSTER_WF_INIT_DIRECT_ELF 32u
 #define BUSTER_WF_INIT_BATCH 64u
 #define BUSTER_WF_INIT_UNITY_LARGE 128u // with BUSTER_WF_INIT_UNITY
+#define BUSTER_WF_INIT_BATCH_LARGE 1024u // with BUSTER_WF_INIT_BATCH
 #define BUSTER_WF_INIT_LARGE_4M 256u
 #define BUSTER_WF_INIT_STATIC_FRONT 512u
 #ifdef MAP_FIXED_NOREPLACE
@@ -5893,7 +5906,6 @@ struct WfPpKept
     uint64_t def_hash;
     WfMacFast fast;
     uint32_t pdep; // the names that the plan depends on (macro_pdep)
-    uint32_t defs; // the place in kept_defs of what they were defined as
     bool split;    // its text has half a pair of parentheses
     WfMacro mac;
 };

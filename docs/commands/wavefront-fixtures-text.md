@@ -40,6 +40,9 @@ Part of [the wavefront guide](wavefront.md).
   lines hung the driver at 17 of those targets before #5312's fix (below).
 - `pp_grow.c` has 24 macros of 58 new names each, so that the first use of one of them fills the table of names while the
   loop that replaces macros reads it.
+- `pp_order.c` checks what a macro call reads of its arguments, and when: a `__LINE__` in an argument, behind an alias or where its macro
+  is used first, a `__COUNTER__` in several arguments, strings beside `##` (`L ## #x`), a `)` in an argument that an inner call drops,
+  and a macro that a call's own text names where its plan was made outside of that call.
 - `pp_runs.c` ([#5717](https://github.com/buster14a/buster/issues/5717)) checks function-like names before directives,
   at the end of a header and across ordinary whitespace, including aliases, calls and pasted names. It also checks
   nested lookups across define, undef and pop, and a pasted `__COUNTER__` that selects another expansion before

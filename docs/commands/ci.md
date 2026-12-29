@@ -498,8 +498,8 @@ those recipes for Wavefront-only changes; linker-only changes skip it. Failed, c
 skipped hosted tests cannot queue the hardware job; failed native tests cannot
 start benchmarks. A pull request's run stops at its first failure: its test rows
 and Wavefront gates fail fast, each shard stops at its first failing command
-(`parallel --fail-fast`, #2703), and its tests don't start when the guide-size or
-DCO hook check fails. A merge-queue candidate's run does too, its fuzz items
+(`parallel --fail-fast`, #2703), and its tests don't start when a check of the
+policy job fails. A merge-queue candidate's run does too, its fuzz items
 fail fast as well, and its first failed test, Wavefront or fuzz matrix cancels
 the run. Pushes to main, the daily and dispatched runs report every row. The
 existing required check name is retained by a hosted aggregation job that fails

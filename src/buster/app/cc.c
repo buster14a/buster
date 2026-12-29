@@ -13,6 +13,8 @@
 // Before the front, so that the driver's own variables share the last page of the initialized ones: clang writes out a variable that is
 // `used` and has an initializer where it finds it, and any other when it is first named.
 static WfCli wf_cc_cli __attribute__((used)) = { 0 };
+// What every start writes is in the same page: behind the front it would have one of its own.
+static uintptr_t* wf_cc_entry_sp __attribute__((used)) = NULL;
 
 // These two are alone in their section, so that the front stands right behind what has to lie below it (wf_static_front_open_cold
 // looks).
@@ -197,7 +199,6 @@ static __attribute__((noinline)) int wf_cc_compile(const void* argument)
         eng->tile_target = run->tile_target;
         eng->pipe_mode = run->pipe_mode;
         eng->batch_mode = in_count > 1u;
-        eng->batch_large = in_count >= BUSTER_WF_BATCH_LARGE;
         eng->demand_off = !run->demand;
 
         char obuf[1024];
@@ -393,7 +394,7 @@ static int wf_cc_main(int argc, char** argv)
         }
         else
         {
-            const uint32_t manifest_init_flags = BUSTER_WF_INIT_ALREADY_ZERO | (manifest.job_count > 1u ? BUSTER_WF_INIT_BATCH : 0u);
+            const uint32_t manifest_init_flags = BUSTER_WF_INIT_ALREADY_ZERO | wf_batch_init_flags(manifest.job_count);
             WfEngine* const eng = &wf_cc_front.eng;
             if (!wf_engine_init_ex(eng, BUSTER_WF_SLAB_BYTES, manifest_init_flags))
             {
@@ -411,7 +412,6 @@ static int wf_cc_main(int argc, char** argv)
                 eng->tile_target = run.tile_target;
                 eng->pipe_mode = run.pipe_mode;
                 eng->batch_mode = manifest.job_count > 1u;
-                eng->batch_large = manifest.job_count >= BUSTER_WF_BATCH_LARGE;
                 eng->demand_off = !run.demand;
                 if (!wf_manifest_run(eng, cli, &manifest))
                 {
@@ -431,7 +431,7 @@ static int wf_cc_main(int argc, char** argv)
     }
     else
     {
-        run.init_flags = BUSTER_WF_INIT_ALREADY_ZERO | (in_count > 1u ? BUSTER_WF_INIT_BATCH : 0u);
+        run.init_flags = BUSTER_WF_INIT_ALREADY_ZERO | wf_batch_init_flags(in_count);
         run.has_front = !run.pipe_mode && cli->define_count < 256u;
         if (in_count == 1u && !wf_path_is_special_input(in_files[0]))
         {

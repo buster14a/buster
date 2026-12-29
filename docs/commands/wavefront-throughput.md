@@ -40,8 +40,8 @@ argument boundaries in one vector for calls with fewer than 64 interior tokens.
 The engine's tables, how large each starts for an input and where it lies are in one place,
 [`compiler/tables.c`](../../src/buster/compiler/tables.c): `BUSTER_WF_TABLES` and `BUSTER_WF_COLUMNS` describe them, and `BUSTER_WF_CAPS`
 has a column for each `WfPlan`. `wf_plan_of` chooses the plan: one for a file without an `#include` and one for a file with headers, both
-for files of less than 64 KiB, two for large files, two for unity units (one for those of 56 files or more), one for a batch, and one for the
-rest. `wf_grow_cold` in
+for files of less than 64 KiB, two for large files, two for unity units (one for those of 56 files or more), two for batches (one for those of 256 files
+or more), and one for the rest. `wf_grow_cold` in
 [`compiler/memory.c`](../../src/buster/compiler/memory.c) makes any table larger, and `wf_tile_grow_cold` the tile, also in the middle of
 an expansion: what a macro makes goes into the spill buffer only once the tile is as long as in every other unit.
 
@@ -50,12 +50,26 @@ A process that `buster-cc` starts for one file of the first two plans maps nothi
 `WfStaticFront` hold all that such a unit writes to, side by side: the compile's stack, the main file's text, the tables, then the headers'
 text and what has outgrown its first place, in the order in which they are needed, and the engine. With headers they are one huge page:
 
-| Small pages a process, with an empty environment | before | now |
+| Small pages a process, with an empty environment | `26917b5f` | now |
 |---|---:|---:|
-| c-testsuite, 157 files without an `#include` | 74.3 | 30.2 |
-| c-testsuite, 63 files with headers | 35.8 | 5.0 |
-| musl, 1,336 files | 34.6 | 5.1 |
-| Lua, 33 files | 114.1 | 9.1 |
+| c-testsuite, 157 files without an `#include` | 69.0 | 30.2 |
+| c-testsuite, 63 files with headers | 34.9 | 5.2 |
+| musl, 1,336 files | 35.7 | 5.0 |
+| Lua, 33 files | 113.0 | 7.8 |
+
+| Huge and small pages of a larger compile | `26917b5f` | now |
+|---|---:|---:|
+| `sqlite3.c` | 5 + 167 | 3 + 102 |
+| `shell.c` | 4 + 146 | 3 + 51 |
+| `radbin_main.c` | 9 + 312 | 8 + 132 |
+| `lnk.c` | 10 + 380 | 8 + 138 |
+| `raddbg_main.c` | 17 + 569 | 16 + 346 |
+| batch of c-testsuite, 220 files | 6 + 240 | 3 + 87 |
+| batch of Lua, 33 files | 6 + 297 | 4 + 60 |
+| batch of musl, 1,336 files | 6 + 1,031 | 6 + 175 |
+
+These are what `/proc/PID/smaps` says when a process that has compiled everything exits. Check that it has: a compile that stops with an
+error touches less.
 
 What keeps it that way:
 
@@ -67,6 +81,8 @@ What keeps it that way:
   the interner's queues and `wf_build_elf`'s lists that of the micro-ops, a finished object that of the tile, `.rodata` the page into which
   the first page of the file was read.
 - **What is rarely large starts small on the stack,** as the macro expander's buffers, and starts again where there is room for everything.
+- **The object stays where it starts** while its text surely fits. A micro-op may take nine bytes and mostly takes four, so the encoder goes
+  as far as there is room for nine each, and then looks again (`wf_encode_go_on_cold`).
 - **What doesn't fit goes on behind the engine,** and after 160 KiB there in huge pages (`wf_front_past_cold`).
 
 The same engine compiles the text again to find the place of an error (`wf_diag_compile`), so nothing here may assume that a process
@@ -74,9 +90,10 @@ compiles one text once. `buster-opt` and the in-memory driver use the first two 
 
 The other plans have the same order in huge pages: the stack, the engine and the hash tables of names in the front's first 2 MiB, then one
 region at the start of the header area with every other table, the tile and the raw tokens, and the headers' text behind it in the same huge
-page. A batch has the first 128 KiB of each object at that page's end, which header text skips. The tables start with a little more than large
-units of that kind use, and grow into the memory of the header text, except in a batch, which keeps what grew for its next files elsewhere. A
-table that grows past 1 MiB gets room for 8 MiB at once: what it doesn't touch costs nothing in huge pages, and each copy takes new ones.
+page. A batch has the first 96 KiB of each object, a large one 160 KiB, at the end of these pages, which header text skips. The tables start with a
+little more than units of that kind use, and grow into the memory of the header text. A table that grows past 1 MiB gets room for 8 MiB at
+once: what it doesn't touch costs nothing in huge pages, and each copy takes new ones. In a batch a table doubles, and the headers' text never
+starts again in front of a table that grew (`vfs_floor`).
 With `--wf-pipe` every table and the tile have their full size before the two threads start, and only the front end's thread takes memory
 there. These layouts work with ordinary pages when huge pages are unavailable.
 

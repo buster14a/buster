@@ -1286,7 +1286,7 @@ static void wf_dm_replace_macs_cold(WfEngine* eng, const WfDmSeg* sg)
 static inline void wf_dm_apply_macs(WfEngine* eng, const WfDmSeg* sg)
 {
     WfDemand* const dm = eng->dm;
-    if (BUSTER_UNLIKELY((sg->undef_n | sg->shared | eng->pp_plan_dep_used) != 0u || eng->macro_count + dm->waits + sg->mac_n + 2u >= eng->macro_cap))
+    if (BUSTER_UNLIKELY((sg->undef_n | sg->shared | (uint32_t)eng->pp_plans_noted) != 0u || eng->macro_count + dm->waits + sg->mac_n + 2u >= eng->macro_cap))
     {
         wf_dm_apply_macs_cold(eng, sg);
     }
