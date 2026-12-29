@@ -2032,7 +2032,7 @@ static inline uint32_t wf_val_arrow_struct_id(const WfEngine* eng, WfVal v)
     return result;
 }
 
-BUSTER_WF_WARM_OZ
+BUSTER_WF_WARM
 static uint32_t wf_type_byte_size(WfEngine* eng, uint32_t t)
 {
     uint32_t result;
@@ -13654,7 +13654,7 @@ static inline __attribute__((always_inline)) uint32_t wf_eval_call_1nl_body(
 
 // Warm bridge for the single non-leaf arg inside wf_eval_direct_call_hot:
 // lives in .text.wf_warm_be right next to .text.wf_hot_be!
-BUSTER_WF_WARM_OZ
+BUSTER_WF_WARM
 static uint32_t wf_eval_call_1nl_pm(WfEngine* eng, uint32_t p, uint32_t end, uint32_t sig_p64, uint32_t na)
 {
     return wf_eval_call_1nl_body(eng, p, end, sig_p64, na, false);
@@ -13680,7 +13680,7 @@ static inline __attribute__((always_inline)) uint32_t wf_expr_free_top(const WfE
     return vs >= os ? vs + 1u : os;
 }
 
-BUSTER_WF_WARM_OZ
+BUSTER_WF_WARM
 static uint32_t wf_vstk_live_mask_warm(const WfEngine* eng, uint32_t d_osp, uint32_t vsp)
 {
     uint32_t live = (d_osp & 0x80u) != 0u ? eng->expr_outer_live : 0u;
@@ -13998,7 +13998,7 @@ static inline __attribute__((always_inline)) bool wf_expr_op_is_deep(WfVal lv, W
 
 BUSTER_WF_PRESERVE_COLD_OZ
 static WfVal wf_expr_deep_binop_cold(WfEngine* eng);
-BUSTER_WF_WARM_OZ
+BUSTER_WF_WARM
 static WfVal wf_expr_binop_io_cold(WfEngine* eng);
 
 // Cold spill helper when expression stack depth >= 5: spills volatile scratch-reg operands to an rbp slot so
@@ -14732,7 +14732,7 @@ static WfExprRes wf_expr_index_cold(WfEngine* eng, WfVal vtop, uint32_t p, uint3
 
 // Shared iterative cold expression evaluator supporting casts, compound literals, indirect calls, builtins, _Generic, short-circuit &&/||/?:/comma, sizeof, and ++/--!
 #if !defined(BUSTER_WF_IR_SINK) || !BUSTER_WF_IR_SINK
-BUSTER_WF_HOT_BE
+BUSTER_WF_HOT_BE_FAST
 #endif
 static void wf_lower_function_body_fast(WfEngine* eng, const WfTile* tile, uint32_t p, uint32_t body_end);
 
@@ -15894,7 +15894,7 @@ static WfVal wf_expr_cassign_cold(WfEngine* eng, uint8_t tok, WfVal lv, WfVal rv
     return wf_val_pack(cur, 0u, lv_ty, 0);
 }
 
-BUSTER_WF_WARM_OZ
+BUSTER_WF_WARM
 static WfVal wf_expr_binop_io_cold(WfEngine* eng)
 {
     WfVal result;
@@ -16319,7 +16319,7 @@ BUSTER_WF_COLD_END_OZ static uint64_t wf_cond_colon_known_cold(WfEngine* eng, ui
 BUSTER_WF_COLD_END_OZ static WfVal wf_cond_reduce_known_cold(WfEngine* eng, uint64_t saved, WfVal waits, WfVal v);
 
 // Shared warm short-circuit test+branch emitter (used by BOTH sc_push and sc_reduce -> eliminates duplicate branch code!)
-BUSTER_WF_WARM_OZ
+BUSTER_WF_WARM
 static void wf_emit_sc_branch_warm(WfEngine* eng, WfVal vtop, uint32_t vtop_cc, uint8_t treg, bool jump_true, uint32_t lbl)
 {
     if (vtop_cc != 0u && eng->mop_count > 0u)
@@ -17141,7 +17141,7 @@ static inline __attribute__((always_inline)) bool wf_cast_keeps_bits(uint32_t fr
 
 // The prefix operator OP_PACKED on V for wf_eval_expr, whose state SLOT, FOLLOWS and D_OSP are. `&` of an object and a cast between integers and
 // pointers are done here; whatever else goes to wf_expr_unary_io_cold.
-BUSTER_WF_WARM_OZ
+BUSTER_WF_WARM
 static WfApplied wf_apply_prefix_warm(WfEngine* eng, WfVal v, uint32_t op_packed, uint32_t slot, uint32_t follows, uint32_t d_osp)
 {
     WfApplied result;
@@ -31310,11 +31310,11 @@ static uint64_t wf_stmt_case_default_cold(WfEngine* eng, uint32_t p, uint32_t ct
     return result;
 }
 
-BUSTER_WF_WARM_OZ
+BUSTER_WF_WARM
 static uint32_t wf_stmt_local_decl_impl_warm(WfEngine* eng, uint32_t p, bool for_init);
 
 // Compact warm statement handler (.text.wf_warm_be): catches break/continue/goto/for; case/default outlined (#5486).
-BUSTER_WF_WARM_OZ
+BUSTER_WF_WARM
 static uint64_t wf_stmt_ctrl_warm(WfEngine* eng, uint32_t p, uint32_t ctrl_sp)
 {
     uint64_t result;
@@ -31668,7 +31668,7 @@ static uint32_t wf_stmt_local_zero_brace_cold(
     return next_q;
 }
 
-BUSTER_WF_WARM_OZ
+BUSTER_WF_WARM
 static uint32_t wf_stmt_local_decl_impl_warm(WfEngine* eng, uint32_t p, bool for_init)
 {
     uint32_t result;
@@ -32118,7 +32118,7 @@ static inline __attribute__((always_inline)) bool wf_stmt_can_start(const uint8_
 #if defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK
 #define wf_lower_function_body_fast wf_lower_function_body_base
 #endif
-BUSTER_WF_HOT_BE
+BUSTER_WF_HOT_BE_FAST
 static void wf_lower_function_body_fast(WfEngine* eng, const WfTile* tile, uint32_t p, uint32_t body_end)
 {
     wf_lower_function_body_impl(eng, tile, p, body_end, true, false);
