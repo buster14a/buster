@@ -2138,6 +2138,7 @@ struct WfConstLit
     uint32_t relocs;
     uint32_t reloc_max;
     uint32_t labels;
+    uint32_t notes;
 };
 #define BUSTER_WF_MAX_CONST_LITS 4096u
 
@@ -3430,16 +3431,42 @@ struct WfInitItem
     bool whole; // the object itself
 };
 
+typedef enum WfStreamState
+{
+    WF_STREAM_NONE = 0u,
+    WF_STREAM_INIT,
+    WF_STREAM_AFTER,
+    WF_STREAM_NEXT,
+} WfStreamState;
+
 typedef struct WfStreamInit WfStreamInit;
 struct WfStreamInit
 {
     bool active;
+    uint8_t state; // WfStreamState
     bool unsized_brace;
     bool known; // an earlier declaration has bound cur_name
     uint8_t sbind;
     uint32_t cur_name;
     uint32_t gty;
     WfType element;
+    WfType spec; // base type from the declaration's specifiers, kept across declarators (#6458)
+    uint32_t decl_flags;
+    uint32_t spec_req_align;
+    uint32_t spec_attr_align;
+    uint32_t spec_alias;
+    uint32_t spec_vec_size;
+    uint32_t spec_section_id;
+    uint32_t spec_ctor_prio;
+    uint32_t spec_dtor_prio;
+    uint32_t spec_ifunc_id;
+    uint16_t spec_link_attrs;
+    uint8_t spec_attr_vis;
+    uint8_t spec_target_bits;
+    bool spec_is_weak;
+    bool spec_is_inline;
+    bool spec_is_gnu_inline;
+    bool spec_keep_fn;
     uint32_t min_sz;
     uint32_t first_reloc; // data_reloc_count at the initializer's start
     uint32_t home; // where the object belongs when it is built apart
@@ -3993,6 +4020,7 @@ struct WfEngine
     uint32_t rodata_cap;
     uint8_t* data_sec;
     uint32_t data_used;
+    uint32_t data_left; // how far behind data_used something was written that was given up: the next unit of a batch has to find zeros there
     uint32_t data_cap;
     uint32_t bss_used;
     uint8_t* tdata;
@@ -4908,6 +4936,8 @@ static void wf_opt_record_struct_fields_cold(
     WfEngine* eng, uint32_t sid, bool is_union, bool is_packed, uint32_t attr_align,
     uint32_t body_start, uint32_t body_end);
 static void wf_opt_record_file_decl_cold(WfEngine* eng, uint32_t decl_start, uint32_t decl_end, uint32_t name_id, bool no_comma);
+static void wf_opt_stream_spec_begin_cold(WfEngine* eng, uint32_t decl_start, uint32_t spec_end);
+static void wf_opt_stream_decls_record_cold(WfEngine* eng, uint32_t decl_start, uint32_t decl_end);
 static bool wf_opt_capture_fn_cold(
     WfEngine* eng, uint32_t decl_start, uint32_t name_id, uint32_t wf_ret_ty, uint32_t wf_fn_flags,
     const uint32_t* pids, const uint32_t* ptys, uint32_t nparams, bool is_variadic,
