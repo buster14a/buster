@@ -253,5 +253,125 @@ const unsigned char cg_lengths[] = {
 #else
     0,
 #endif
+// Comma in the middle operand of `?:` and around nested `?:` (#6636).
+#if 0 ? 1, 0 : 1
+    1,
+#else
+    0,
+#endif
+#if 1 ? 1, 0 : 1
+    1,
+#else
+    0,
+#endif
+#if 1 ? 0, 1 : 0
+    1,
+#else
+    0,
+#endif
+#if 0 ? 1, 2, 0 : 1
+    1,
+#else
+    0,
+#endif
+#if 0 ? 1 / 0, 0 : 1
+    1,
+#else
+    0,
+#endif
+#if (0 ? 1 : 0, 1)
+    1,
+#else
+    0,
+#endif
+#if (1 ? 1 : 0, 0)
+    1,
+#else
+    0,
+#endif
+#if (0 ? 1, 2 : 0, 1)
+    1,
+#else
+    0,
+#endif
+#if 0 ? 1 ? 2, 3 : 4, 5 : 6
+    1,
+#else
+    0,
+#endif
+#if 1 ? 0 ? 1, 2 : 3, 0 : 1
+    1,
+#else
+    0,
+#endif
+#if 1 ? 0 ? 1, 0 : 0, 1 : 0
+    1,
+#else
+    0,
+#endif
+#if 0 ? 1, 2 : 1 ? 3, 0 : 1
+    1,
+#else
+    0,
+#endif
+#if 0 ? 1, 2 : 0 ? 3, 0 : 1
+    1,
+#else
+    0,
+#endif
+#if (0 ? 1, 0 : 1)
+    1,
+#else
+    0,
+#endif
+#if 0 ? 1, (2 ? 3, 0 : 4) : 1
+    1,
+#else
+    0,
+#endif
+#if (1, 0 ? 1, 0 : 1)
+    1,
+#else
+    0,
+#endif
+#if (0 ? 1, 0u : -1) > 0
+    1,
+#else
+    0,
+#endif
+#if (0 ? 0u, 1 : -1) < 0
+    1,
+#else
+    0,
+#endif
+#if 0 && (0 ? 1, 0 : 1)
+    1,
+#else
+    0,
+#endif
+#if 1 || (0 ? 1, 0 : 1)
+    1,
+#else
+    0,
+#endif
+#if 0
+    0,
+#elif 0 ? 1, 0 : 1
+    1,
+#else
+    0,
+#endif
+#define CG_COMMA_PAIR 1, 0
+#if 0 ? CG_COMMA_PAIR : 1
+    1,
+#else
+    0,
+#endif
+#if 1 ? CG_COMMA_PAIR : 1
+    1,
+#else
+    0,
+#endif
+#undef CG_COMMA_PAIR
 };
 const unsigned cg_length_count = sizeof cg_lengths;
