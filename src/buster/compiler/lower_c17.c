@@ -4940,7 +4940,10 @@ static bool wf_try_const_expr_cold(WfEngine* eng, uint32_t s, uint32_t e, int64_
     uint32_t next = s;
     const WfConst value = wf_eval_const_expr_named_cold(eng, s, e, &next);
     const bool result = eng->failed == was.failed && wf_const_is_integer(&value) && next == e;
-    wf_failure_take_back(eng, was);
+    if (!result)
+    {
+        wf_failure_take_back(eng, was);
+    }
     *out_value = result ? (int64_t)value.integer : 0;
     return result;
 }

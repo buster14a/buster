@@ -1602,6 +1602,7 @@ static void wf_engine_destroy(WfEngine* eng)
 #if BUSTER_WF_OPT
     wf_opt_destroy_cold(eng);
 #endif
+    wf_diag_destroy(eng);
     if (eng->elf_map != NULL || eng->elf_map_fd >= 0)
     {
         wf_elf_map_abort_cold(eng, false);
@@ -1950,6 +1951,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
 #if BUSTER_WF_OPT
     wf_opt_reset_unit_cold(eng);
 #endif
+    wf_diag_reset(eng);
     eng->warm_reset_count += 1u;
     eng->deferred_warm_reset = false;
     eng->pre_sticky_tainted = false;
@@ -5264,7 +5266,7 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
             if (!BUSTER_WF_CXX && BUSTER_UNLIKELY(eng->pipe_mode && !pipe_checked))
             {
                 pipe_checked = true;
-                if (!eng->failed && !true_eof && !eng->batch_mode && !eng->hdr_rec_active
+                if (!eng->failed && !true_eof && !eng->batch_mode && !eng->hdr_rec_active && eng->diag_pedantic == 0u
 #if BUSTER_WF_ENABLE_TRACE
                     && eng->census == NULL && eng->perf_stages == NULL && eng->trace_on == 0u
 #endif
@@ -5315,7 +5317,7 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
             if (!BUSTER_WF_CXX && BUSTER_UNLIKELY(eng->pipe_mode && !pipe_checked))
             {
                 pipe_checked = true;
-                if (!eng->failed && !true_eof && !eng->batch_mode && !eng->hdr_rec_active
+                if (!eng->failed && !true_eof && !eng->batch_mode && !eng->hdr_rec_active && eng->diag_pedantic == 0u
 #if BUSTER_WF_ENABLE_TRACE
                     && eng->census == NULL && eng->perf_stages == NULL && eng->trace_on == 0u
 #endif
@@ -5911,6 +5913,7 @@ static uint64_t wf_pre_config_hash(const WfEngine* eng)
         }
         h = (h ^ UINT64_C(0xff)) * UINT64_C(0x100000001b3);
     }
+    h = (h ^ ((uint64_t)eng->diag_pedantic << 56)) * UINT64_C(0x100000001b3);
     return h;
 }
 
@@ -5934,6 +5937,7 @@ static uint64_t wf_pre_config_print(const WfEngine* eng)
     {
         h = (h ^ (uint64_t)(uintptr_t)eng->cli_undefs[d]) * UINT64_C(0x9e3779b97f4a7c15);
     }
+    h = (h ^ ((uint64_t)eng->diag_pedantic << 56)) * UINT64_C(0x9e3779b97f4a7c15);
     return h | 1u;
 }
 
@@ -6419,6 +6423,10 @@ static const char* wf_pre_capture_cold(WfEngine* eng, WfPrePool* pool, WfPreEntr
     if (eng->failed || eng->eof_unconsumed != 0u || eng->carry_brace != 0u || eng->carry_paren != 0u)
     {
         why = "the preamble failed or ended inside an item";
+    }
+    else if (eng->diag_buf != NULL && eng->diag_buf->count != 0u)
+    {
+        why = "the preamble produced diagnostics";
     }
     else if ((eng->text_used | eng->rodata_used | eng->data_used | eng->bss_used | eng->tdata_used | eng->tbss_used) != 0u)
     {
@@ -7301,6 +7309,7 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
 {
     WfPreSticky* const st = &pool->sticky;
     const WfPreScalars* const hwm = &st->hwm;
+    wf_diag_reset(eng);
     eng->warm_reset_count += 1u;
 #if BUSTER_WF_CHECK_LABELS
     memset(eng->label_off, 0xff, (size_t)(eng->label_off_cap + 1u) * sizeof(uint32_t));
@@ -8446,6 +8455,7 @@ static bool wf_compile_unit_pooled_ex(WfEngine* eng, const char* path, bool time
                         eng->lex_raw_need_comma = false;
                         eng->emitting_deferred = false;
                         wf_reset_dead_code(eng);
+                        wf_diag_reset(eng);
                         eng->failed = false;
                         eng->fail_stays = false;
                         eng->fail_reason = NULL;

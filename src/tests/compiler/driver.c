@@ -319,6 +319,93 @@ static bool wf_test_line_cache_order(void)
 // The host's version of the engine (#5672, cpu.h). The selection, over CPUID and XCR0 values frozen from two
 // machines: each feature a version needs is cleared in turn, which must take the version away, as must the OS state it
 // needs. Then this CPU's own values, against the compiler runtime's CPU model, which reads the OS's state too.
+static bool wf_test_pedantic_diag(void)
+{
+    bool ok = wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_MEDIUM_UNIT);
+    if (ok)
+    {
+        // 1. Zero-diagnostic compile keeps diag_buf == NULL even with -pedantic-errors enabled.
+        eng.diag_pedantic = WF_DIAG_PEDANTIC_ERROR;
+        static const char clean_src[] = "int clean_fn(void) { void *p = 0; return (int)(sizeof(void *) + sizeof(p)); }\n";
+        const uint64_t clen = sizeof(clean_src) - 1u;
+        memcpy(eng.src_arena, clean_src, clen);
+        memset(eng.src_arena + clen, 0, BUSTER_WF_SRC_PAD);
+        eng.src = eng.src_arena;
+        eng.src_len = clen;
+        eng.src_mapped_len = 0u;
+        eng.src_arena_used = 4096u;
+        wf_init_src_frame_0(&eng, "<ped_clean>", clen);
+        const bool clean_ok = wf_compile_memory(&eng, false);
+        ok = clean_ok && !eng.failed && eng.diag_buf == NULL;
+        if (!ok)
+        {
+            fprintf(stderr, "FAIL: wf_test_pedantic_diag clean compile (ok=%d failed=%d buf=%p)\n",
+                    (int)clean_ok, (int)eng.failed, (void*)eng.diag_buf);
+        }
+
+        // 2. WfDiagBuf growth, dedup, and backward-shift rewind preserve exact membership across 200 entries.
+        if (ok)
+        {
+            wf_engine_reset_warm(&eng);
+            eng.diag_pedantic = WF_DIAG_PEDANTIC_WARN;
+            for (uint32_t i = 0u; i < 200u; i += 1u)
+            {
+                const WfDiagMsg m = {
+                    .message = "test",
+                    .file_hdr = -1,
+                    .report_off = i,
+                    .spell_off = i,
+                    .ctx_prev_off = i,
+                    .ctx_next_off = i + 1u,
+                    .file_rank = 0u,
+                    .rule = WF_DIAG_RULE_SIZEOF_VOID,
+                    .severity = WF_DIAG_SEV_WARN,
+                    .pad = 0u,
+                };
+                wf_diag_record_warn_cold(&eng, &m);
+                wf_diag_record_warn_cold(&eng, &m); // duplicate must be ignored
+            }
+            ok = eng.diag_buf != NULL && eng.diag_buf->count == 200u && eng.diag_buf->cap >= 256u;
+            const uint32_t mark = 100u;
+            wf_diag_rewind(&eng, mark);
+            ok = ok && eng.diag_buf->count == 100u;
+            // Retained [0..99] must still deduplicate; rewound [100..199] must re-insert cleanly.
+            for (uint32_t i = 0u; i < 200u; i += 1u)
+            {
+                const WfDiagMsg m = {
+                    .message = "test",
+                    .file_hdr = -1,
+                    .report_off = i,
+                    .spell_off = i,
+                    .ctx_prev_off = i,
+                    .ctx_next_off = i + 1u,
+                    .file_rank = 0u,
+                    .rule = WF_DIAG_RULE_SIZEOF_VOID,
+                    .severity = WF_DIAG_SEV_WARN,
+                    .pad = 0u,
+                };
+                wf_diag_record_warn_cold(&eng, &m);
+            }
+            ok = ok && eng.diag_buf->count == 200u;
+            wf_diag_reset(&eng);
+            ok = ok && eng.diag_buf->count == 0u;
+            if (!ok)
+            {
+                fprintf(stderr, "FAIL: wf_test_pedantic_diag buf rewind/dedup (count=%u cap=%u)\n",
+                        eng.diag_buf != NULL ? eng.diag_buf->count : 0u,
+                        eng.diag_buf != NULL ? eng.diag_buf->cap : 0u);
+            }
+        }
+        wf_engine_destroy(&eng);
+        ok = ok && eng.diag_buf == NULL;
+    }
+    if (ok)
+    {
+        printf("wf_test_pedantic_diag: PASS (lazy NULL, 200-entry growth, dedup, backward-shift rewind, reset/destroy)\n");
+    }
+    return ok;
+}
+
 static bool wf_test_host_tier(void)
 {
     static const struct
@@ -3607,7 +3694,7 @@ static int wf_run_oracle_test(void)
                                         }
                                         if (!done)
                                         {
-                                            if (!wf_test_host_tier())
+                                            if (!wf_test_host_tier() || !wf_test_pedantic_diag())
                                             {
                                                 result = 1;
                                                 done = true;
@@ -6810,6 +6897,7 @@ int main(int argc, char** argv)
                                                                         g_census.fn_tsv_fp = NULL;
                                                                     }
                                                                     wf_census_release_cold(&g_census);
+                                                                    wf_cli_publish_warnings(&eng, in_files[fi], NULL);
                                                                     fprintf(stderr, "fatal error: wavefront compile failed (%s): %s\n", in_files[fi],
                                                                             eng.fail_reason != NULL ? eng.fail_reason : "memory/io");
                                                                     wf_rec_destroy_cold(&g_rec);
@@ -6817,6 +6905,7 @@ int main(int argc, char** argv)
                                                                     done = true;
                                                                     break;
                                                                 }
+                                                                wf_cli_publish_warnings(&eng, in_files[fi], NULL);
                                                             }
                                                             if (!done)
                                                             {

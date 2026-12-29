@@ -1117,6 +1117,7 @@ BUSTER_WF_COLD static bool wf_manifest_run(WfEngine* eng, WfCli* cli, WfManifest
             const bool wrote = dep_ok && wf_write_elf_file(eng, job->object);
             if (built && dep_ok && wrote)
             {
+                wf_cli_publish_warnings(eng, job->source, job->request_id);
                 job->status = BUSTER_WF_MANIFEST_STATUS_OK;
             }
             else
@@ -1139,6 +1140,7 @@ BUSTER_WF_COLD static bool wf_manifest_run(WfEngine* eng, WfCli* cli, WfManifest
                 job->status = BUSTER_WF_MANIFEST_STATUS_FAILED;
                 job->diagnostic = diagnostic;
                 job->diagnostic_len = (uint32_t)strlen(diagnostic);
+                wf_cli_publish_warnings(eng, job->source, job->request_id);
                 wf_cli_report_failure(eng, job->source, diagnostic, job->request_id);
                 all_ok = false;
                 break;

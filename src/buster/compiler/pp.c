@@ -3218,12 +3218,17 @@ static void wf_hdr_rec_finish_cold(WfEngine* eng)
                         {
                             const bool hloc = eng->dep != NULL && eng->dep->local[hi];
                             const int32_t hpar = eng->dep != NULL ? (int32_t)eng->dep->parent[hi] : -1;
+                            const bool inc_sys = rec->dep_includer >= 0 && eng->hdr_cache[rec->dep_includer].dep_sys;
+                            const bool rel_sys = eng->dep_track
+                                                     ? wf_hdr_rec_rel_sys(eng, rec, hloc, hpar)
+                                                     : (eng->diag_pedantic != 0u &&
+                                                        (inc_sys ? wf_dep_dir_is_sys(eng, ce->dir_idx) : ce->dep_sys));
                             pool->hdrs[pool->hdr_used++] = (WfHdrGuardEff){
                                 .dev = ce->dev,
                                 .ino = ce->ino,
                                 .vfs_idx = (uint32_t)ce->vfs_idx,
                                 .pragma_once = ce->pragma_once ? 1u : 0u,
-                                .sys = eng->dep_track && wf_hdr_rec_rel_sys(eng, rec, hloc, hpar) ? 1u : 0u,
+                                .sys = rel_sys ? 1u : 0u,
                             };
                         }
                     }
@@ -4836,6 +4841,10 @@ static uint32_t wf_hdr_replay_seg_cold(WfEngine* eng, const WfHdrVariant* v, uin
             if (BUSTER_UNLIKELY(eng->dep_track))
             {
                 wf_dep_mark_sys_local_cold(eng, nidx, he->sys != 0u || wf_dep_dir_is_sys(eng, ve->dir_idx));
+            }
+            else if (BUSTER_UNLIKELY(eng->diag_pedantic != 0u))
+            {
+                eng->hdr_cache[nidx].dep_sys = he->sys != 0u || wf_dep_dir_is_sys(eng, ve->dir_idx) || wf_dep_top_sys(eng);
             }
             if (ve->req_angled)
             {
@@ -13543,6 +13552,10 @@ static uint64_t wf_pp_push_fd_cold(
                             {
                                 wf_dep_mark_sys_cold(eng, (uint32_t)cidx, dir_idx);
                             }
+                            else if (BUSTER_UNLIKELY(eng->diag_pedantic != 0u))
+                            {
+                                eng->hdr_cache[cidx].dep_sys = wf_dep_dir_is_sys(eng, dir_idx) || wf_dep_top_sys(eng);
+                            }
                         }
                         else
                         {
@@ -14327,6 +14340,10 @@ static uint64_t wf_pp_handle_include_impl_cold(
                         if (BUSTER_UNLIKELY(eng->dep_track))
                         {
                             wf_dep_mark_sys_cold(eng, (uint32_t)cidx, ve->dir_idx);
+                        }
+                        else if (BUSTER_UNLIKELY(eng->diag_pedantic != 0u))
+                        {
+                            eng->hdr_cache[cidx].dep_sys = wf_dep_dir_is_sys(eng, ve->dir_idx) || wf_dep_top_sys(eng);
                         }
                         if (store_angled)
                         {

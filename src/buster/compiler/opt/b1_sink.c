@@ -1484,6 +1484,7 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
     }
     else if (k == WF_TOK_KW_SIZEOF || k == WF_TOK_KW_ALIGNOF)
     {
+        const uint32_t op_tok = p;
         const bool is_al = (k == WF_TOK_KW_ALIGNOF);
         p += 1u;
         uint32_t sz = 0u;
@@ -1501,7 +1502,7 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
                 sz = wf_type_byte_size(eng, tw);
                 if (wf_ty_may_be_incomplete(tw, sz))
                 {
-                    sz = wf_sizeof_type_cold(eng, wf_type_make(tw, 0u), sz, false);
+                    sz = wf_sizeof_type_cold(eng, wf_type_make(tw, 0u), sz, false, op_tok);
                 }
                 p = q + 1u;
             }
@@ -1512,7 +1513,7 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
             // than its type: _Alignof takes the engine's evaluator, with the locals bound.
             const uint32_t after = wf_unary_expr_end_cold(eng, p, limit);
             wf_b1d_check_nesting(fc, kinds, p, after);
-            sz = wf_b1d_expr_type_sizeof(fc, kinds, datas, p, after, is_al);
+            sz = wf_b1d_expr_type_sizeof(fc, kinds, datas, op_tok, p, after, is_al);
             p = after;
         }
         out = wf_b1_make_imm_i((int64_t)sz, wf_ty_scalar(3u, true));

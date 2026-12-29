@@ -191,10 +191,12 @@ static bool wf_cc_try_batch_grouped_cold(WfEngine* e, WfCli* cli, uint32_t in_co
                     wf_elf_map_abort_cold(e, true);
                 }
                 wf_cli_remove_failed_unit(cli, obuf);
+                wf_cli_publish_warnings(e, src_path, NULL);
                 wf_cli_report_failure(e, src_path, e->fail_reason, NULL);
                 rc = 1;
                 break;
             }
+            wf_cli_publish_warnings(e, src_path, NULL);
         }
         *out_result = rc;
     }
@@ -553,11 +555,13 @@ static int wf_cc_main(int argc, char** argv)
                                 wf_elf_map_abort_cold(eng, true);
                             }
                             wf_cli_remove_failed_unit(cli, dst_o);
+                            wf_cli_publish_warnings(eng, in_files[fi], NULL);
                             wf_cli_report_failure(eng, in_files[fi], eng->fail_reason, NULL);
                             result = 1;
                             done = true;
                             break;
                         }
+                        wf_cli_publish_warnings(eng, in_files[fi], NULL);
                     }
                 }
                 if (!done)

@@ -1772,7 +1772,7 @@ static void wf_b1d_check_nesting(WfB1FnCtx* fc, const uint8_t* kinds, uint32_t s
 
 BUSTER_WF_COLD
 static uint32_t wf_b1d_expr_type_sizeof(WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas,
-                                        uint32_t s, uint32_t e, bool is_alignof)
+                                        uint32_t op_tok, uint32_t s, uint32_t e, bool is_alignof)
 {
     uint32_t sz = 4u;
     if (s < e)
@@ -1791,6 +1791,10 @@ static uint32_t wf_b1d_expr_type_sizeof(WfB1FnCtx* fc, const uint8_t* kinds, con
                 {
                     wf_expect(fc->eng, tp + 1u == rp, tp);
                     sz = is_alignof ? wf_type_align(fc->eng, wty) : wf_type_byte_size(fc->eng, wty);
+                    if (BUSTER_UNLIKELY(wf_ty_may_be_incomplete(wty, sz)))
+                    {
+                        sz = wf_sizeof_type_cold(fc->eng, wf_type_make(wty, 0u), sz, is_alignof, op_tok);
+                    }
                     resolved = true;
                 }
             }
@@ -1849,10 +1853,9 @@ static uint32_t wf_b1d_expr_type_sizeof(WfB1FnCtx* fc, const uint8_t* kinds, con
                 }
                 const WfType type = wf_type_make(wty, wf_ident_code(fc->eng, id));
                 sz = wf_type_byte_size(fc->eng, wty);
-                if (BUSTER_UNLIKELY(wf_ty_may_be_incomplete(wty, sz) && !wf_type_complete(fc->eng, type)))
+                if (BUSTER_UNLIKELY(wf_ty_may_be_incomplete(wty, sz)))
                 {
-                    wf_b1_error(fc->eng, wf_type_is_array(type) ? "sizeof or _Alignof of an array whose size is not known"
-                                                                : "sizeof or _Alignof of an incomplete struct or union type");
+                    sz = wf_sizeof_type_cold(fc->eng, type, sz, false, op_tok);
                 }
             }
             else if (plain && name != p && p + 2u == e)
@@ -1881,7 +1884,7 @@ static uint32_t wf_b1d_expr_type_sizeof(WfB1FnCtx* fc, const uint8_t* kinds, con
                 sz = is_alignof ? wf_type_alignment(fc->eng, target) : wf_type_byte_size(fc->eng, target.word);
                 if (BUSTER_UNLIKELY(wf_ty_may_be_incomplete(target.word, sz)))
                 {
-                    sz = wf_sizeof_type_cold(fc->eng, target, sz, is_alignof);
+                    sz = wf_sizeof_type_cold(fc->eng, target, sz, is_alignof, op_tok);
                 }
             }
             else
@@ -1890,7 +1893,7 @@ static uint32_t wf_b1d_expr_type_sizeof(WfB1FnCtx* fc, const uint8_t* kinds, con
                 const uint32_t saved_u = fc->eng->undo_count;
                 const uint32_t saved_tag_u = fc->eng->tag_undo_count;
                 uint32_t dummy_next = s;
-                sz = wf_eval_sizeof_size_cold(fc->eng, s > 0u ? (s - 1u) : s, fc->eng->tile->count, is_alignof, &dummy_next);
+                sz = wf_eval_sizeof_size_cold(fc->eng, op_tok, fc->eng->tile->count, is_alignof, &dummy_next);
                 wf_bind_pop_to(fc->eng, saved_u);
                 if (BUSTER_UNLIKELY(saved_tag_u < fc->eng->tag_undo_count))
                 {
