@@ -3914,7 +3914,7 @@ static bool b1_run_scope_addr_scan(void)
     {
         memset(tile, 0, sizeof(WfTile));
         tile->kind = tile->kind_buf0;
-        tile->data = tile->data_buf0;
+        tile->data = tile->own_data;
         tile->brace_depth = tile->tok_len_buf0;
         WfEngine* const eng = (WfEngine*)aligned_alloc(64u, eng_sz);
         ok = eng != NULL;

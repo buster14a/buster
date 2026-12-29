@@ -15,6 +15,7 @@ Status, on December 28, 2026:
 - **Built:** **C2**, one reader of constant expressions, in `compiler/lower_constant.c`: every static initializer's value
   comes from it.
 - **Built:** **C3**, the contexts, which `wf_const_int_cold` has as a table, with the same reader.
+- **Built:** the file-scope half of **T4**, one rule for a name that is declared again, in `compiler/lower_entity.c`.
 - **Proposed:** the other C interfaces here.
 - **Checked:** what this document says about clang 23.1.8 and gcc 13.3, what it says the engine does today (at
   `1889e56db`), and the counts in [Evidence](#evidence).
@@ -843,8 +844,51 @@ Two records, because C has two:
   here. So a block's `extern int a[3]` completes an outer `a[]` inside the block only, and an outer `a[]` after such a
   block stays incomplete.
 
-A name's first file-scope binding is its entity. A separate one is made only at a second declaration or a block-scope
-`extern`, so `wf_fs_phrase_run` stays as it is.
+A name's first file-scope binding is its entity. A separate one is made only at a block-scope `extern`, so
+`wf_fs_phrase_run` stays as it is.
+
+**At file scope** (built) the binding and the symbol say everything that a second declaration has to agree with, so there
+is no other record. Each reader of a declaration asks `compiler/lower_entity.c` when the name has a binding already, and
+only then:
+
+| Function | For |
+| --- | --- |
+| `wf_declare_object_again_cold` | an object. Returns the composite type, which the name has from there on |
+| `wf_take_count_before_cold` | an array that leaves its size open behind one with a size: its initializer fills that one |
+| `wf_declare_fn_by_tokens`, `wf_declare_fn_again_cold` | a function, from its parameters' tokens, or as read for an old-style definition and a typedef |
+| `wf_declare_typedef_again_cold`, `wf_declare_enumerator_again_cold` | a typedef, which has to be the same type, and an enumerator, which can't be repeated |
+| `wf_meet_tag`, `wf_defines_first` | a tag's kind and its one body, and whether that is read for the first time: some constants are read twice |
+
+- **Functions are compared by their tokens first.** Most of a unit's second declarations are definitions behind their
+  prototypes, 1,372 in `sqlite3.c`, and 1,026 of these prototypes were never read. `wf_params_read_alike` has both lists in one
+  vector, up to 32 tokens each, drops the parameters' names and compares the rest. The other prototypes were read for a call.
+  Their words are compared with the definition's once its list is read (`wf_declare_read_fn_cold`). Only what is spelled in
+  another way is compared by its types.
+- **Two bodies** show at the symbol, or, where a function waits until something names it, in one pass over those
+  (`wf_check_defined_once_cold`) at the end of a unit that has a definition behind another declaration.
+- **An old-style definition** has no prototype, but one behind it has to agree with its parameters (C17 6.7.6.3p15). So the
+  function's signature keeps the words of all of them, and a binding with the number `BUSTER_WF_FUNC_NO_PARAMS_SIG` says that a
+  definition's list was empty.
+- **Looser than C17 in one place:** `int f() { ... } int f(); int f(int);` breaks 6.7p4, but clang and gcc both forget the
+  definition's list at the `f()`. So we do, too, by the next rule.
+- **A parameter list is a scope** (6.2.1p4): `struct S { ... }`, a first `struct S *` and an enumerator in it end with it, and
+  the body of a definition goes on with them. They go into the undo logs of blocks, and `wf_leave_list_cold` takes them back
+  at the `)`. Those of a definition stay in `eng->list_names` under the function, and `wf_enter_list_names_cold` binds them
+  where its body begins, whether that is read at once, later or in a caller. An old-style definition's declarations are
+  handled alike, as in gcc. Parentheses inside a list are no scope of their own: `eng->list_scope` is the list's.
+- **A list with a size that isn't constant** is read twice, in place and at the function's entry, which computes the size
+  (`wf_enter_vm_params_cold`). The body gets the names of the second reading, whose types its parameters have. The first one
+  stops computing at `f()` in `f() + sizeof(struct S { ... })`, but `wf_declare_unread_size_cold` still declares what stands
+  behind it, for the parameters that follow.
+- **Text that is read once more** forgets its names in between, in a function as well as in a list (`wf_names_take_back`):
+  `sizeof(struct S) + sizeof(struct S { int a; }) + 1.5` has two different `struct S`. Two readers of constants take turns,
+  and the static initializers of buster-opt are read with other bindings.
+- **A body or list that is read late** can meet a tag that the file gives another kind behind it. That is no error, and one
+  in front of it is, as for text that is read in place. `wf_tag_is_later` tells them apart. A function that is queued or held
+  back has the number of tags from before it (`tags_known`). For a stored prototype, the tag's value says how many prototypes
+  stood in front of the tag. For the optimizer the names have the meanings from each function's place.
+- **What counts as an error is what both clang and gcc refuse.** Where they differ, C17 decides, and otherwise the unit is
+  accepted: `static` behind a declaration that is only `inline`, and a `gnu_inline` body beside another.
 
 | Checked | Accepted | Refused |
 | --- | --- | --- |

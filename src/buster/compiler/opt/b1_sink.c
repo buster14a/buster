@@ -5645,6 +5645,7 @@ static bool wf_sink_try_const_int(WfB1FnCtx* fc, uint32_t p, uint32_t limit, uin
         if (!ok)
         {
             const WfFailure was = wf_failure_now(eng);
+            const WfNames names = wf_names_now(eng);
             uint32_t next = p;
             const WfConst c = wf_eval_const_expr_named_cold(eng, p, item_end, &next);
             if (eng->failed == was.failed && wf_const_is_integer(&c) && next == item_end &&
@@ -5658,6 +5659,10 @@ static bool wf_sink_try_const_int(WfB1FnCtx* fc, uint32_t p, uint32_t limit, uin
                 }
             }
             wf_failure_take_back(eng, was);
+            if (!ok)
+            {
+                wf_names_take_back(eng, names);
+            }
         }
     }
     if (ok)
@@ -7229,7 +7234,7 @@ static uint32_t wf_sink_local_decl(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
             if (dp + 2u < body_end && kinds[dp + 1u] == WF_TOK_IDENT && kinds[dp + 2u] != WF_TOK_LBRACE && kinds[dp + 2u] != WF_TOK_SEMI &&
                 datas[dp + 1u] <= eng->ident_count)
             {
-                const uint32_t sid = wf_tag_struct_sid(eng, datas[dp + 1u]);
+                const uint32_t sid = wf_tag_record_sid(eng->tag_struct_id[datas[dp + 1u]], k0 == WF_TOK_KW_UNION);
                 if (sid != 0u)
                 {
                     base_wty = BUSTER_WF_TY_STRUCT | ((sid & 0x1fffu) << BUSTER_WF_TY_ID_SHIFT);
@@ -7424,8 +7429,7 @@ static void wf_b1_sink_resolve_lazy_params_cold(WfEngine* eng, const WfOptFnDesc
         .dst_ptys = eng->param_types_ext,
         .may_be_names = true,
     };
-    eng->vm_params = false;
-    (void)wf_parse_fn_params_cold(eng, 1u, bpos, fn->wf_ret_ty, &pr);
+    wf_read_kept_list_cold(eng, fn->name_id, 1u, bpos, fn->wf_ret_ty, &pr);
     *out_pids = eng->param_ids_ext;
     *out_pwtys = eng->param_types_ext;
     *out_potys = NULL;
@@ -7925,6 +7929,10 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
         {
             // Tags and enumerators that the body declares end with their block.
             eng->local_scope_depth = (uint16_t)(eng->local_scope_depth + 1u);
+            if (BUSTER_UNLIKELY(eng->list_names_kept != 0u))
+            {
+                wf_enter_list_names_cold(eng, fn->name_id);
+            }
             wf_sink_walk_body(eng, tile, 1u, fn->tok_count - 1u);
             eng->local_scope_depth = (uint16_t)(eng->local_scope_depth - 1u);
             for (uint32_t li = 0u; li < fc.lbl_count; li += 1u)

@@ -182,7 +182,7 @@ Today's files begin with `c_wavefront_`, but for `compiler/unit.c`.
 | `pp` | The preprocessor, and what a batch keeps of its headers | `pp.c`, `demand.c`, parts of `intern.c` and `base.h` | `pp.{h,c}`, `demand.c` |
 | `lex` | Source bytes to tokens | `lex.c` | `lex.{h,c}` |
 | `constant` | Constant values, what is known of them, and the operations on them | `constant.c` | `constant.{h,c}` |
-| `lower` | Tokens to micro-operations | `lower.c`, `c17_cold.c`, `always_inline.c`, `decl_phrase.c`, `token_pairs.c`, `walk_expr.c`, `walk_body.c`, part of `base.h` | `lower.{h,c}`, `lower_c17.c`, and the others with `lower_` in front |
+| `lower` | Tokens to micro-operations | `lower.c`, `c17_cold.c`, `always_inline.c`, `decl_phrase.c`, `token_pairs.c`, `walk_expr.c`, `walk_body.c`, `lower_entity.{h,c}`, part of `base.h` | `lower.{h,c}`, `lower_c17.c`, and the others with `lower_` in front |
 | `unit` | Compiles one file, stage by stage | `compiler/unit.c` | `unit.{h,c}` |
 | `trace` | The tracing of `buster-wf` | parts of `compiler/unit.c` and `base.h` | `trace.{h,c}`, until `buster-wf` goes |
 

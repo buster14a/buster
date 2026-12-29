@@ -2520,7 +2520,7 @@ static bool wf_test_decl_phrase_parity(void)
         "typedef const long long ta; typedef signed char* const tb; struct s { ta a; tb b; };\n",
         "typedef volatile short ta; typedef int tb[3]; struct s;\n",
         "typedef struct s { long a[3]; } ta; typedef ta* tb;\n",
-        "typedef _Bool ta; typedef double tb; union s;\n",
+        "typedef _Bool ta; typedef double tb; union u; struct s;\n",
         "typedef int ta(int); typedef int (*tb)(void); struct s;\n",
     };
     static const char decls[] =
