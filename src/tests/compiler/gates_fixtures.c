@@ -2804,6 +2804,13 @@ static void wf_fx_batch_waiting(WfFx* fx)
           "struct w6_plain { char c; int i; };\n",
           "_Static_assert(sizeof(struct w6_packed) == 5 && sizeof(struct w6_plain) == 8, \"replayed pack\");\n"
           "int w6(void) { return sizeof(struct w6_packed) + sizeof(struct w6_plain); }\n" },
+        { "#define W7_DO(x) _Pragma(#x)\n"
+          "static inline int w7_push(int a) { W7_DO(pack(push,2)) return a; }\n"
+          "struct w7_packed { char c; int v; };\n"
+          "static inline int w7_pop(int a) { W7_DO(pack(pop)) return a; }\n"
+          "struct w7_plain { char c; int v; };\n",
+          "_Static_assert(sizeof(struct w7_packed) == 6 && sizeof(struct w7_plain) == 8, \"replayed _Pragma\");\n"
+          "int w7(void) { return sizeof(struct w7_packed) + sizeof(struct w7_plain); }\n" },
     };
     static char all[4096], names[BUSTER_WF_FX_COUNT(rows) + 1u][16];
     WfFxBatch group = {

@@ -2437,10 +2437,6 @@ static void wf_hdr_rec_capture_tokens_cold(WfEngine* eng, uint32_t start_idx, ui
                 const __m512i k = _mm512_maskz_loadu_epi8(in, (const void*)(kind + i));
                 const uint64_t high = (uint64_t)_mm512_cmpge_epu8_mask(k, _mm512_set1_epi8((char)WF_TOK_MACRO_IDENT));
                 const uint64_t pragmas = (uint64_t)_mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_PRAGMA_PACK));
-                if (BUSTER_UNLIKELY(pragmas != 0u))
-                {
-                    pool->has_pragmas = true;
-                }
                 ok = (high & ~pragmas) == 0u;
                 const uint64_t words = (uint64_t)(_mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_IDENT)) |
                                                   (_mm512_cmpge_epu8_mask(k, _mm512_set1_epi8((char)WF_TOK_KW_FIRST)) & _mm512_cmple_epu8_mask(k, _mm512_set1_epi8((char)WF_TOK_KW_LAST))));
@@ -13697,6 +13693,16 @@ static uint32_t wf_pp_pragma_operand_cold(WfEngine* eng, uint32_t d, uint8_t pre
     return code;
 }
 
+// A recording that contains this token can replay it in later units.
+static inline void wf_pp_mark_pragma(WfEngine* eng)
+{
+    eng->pp_has_pragmas = true;
+    if (eng->hdr_rec_active)
+    {
+        eng->hdr_pool->has_pragmas = true;
+    }
+}
+
 // The end of a PP step after a _Pragma expanded (#5303; pp_pragma_pending, tested once a step): each
 // `WF_TOK_PRAGMA_OP ( string-literal )` in the tile's expanded part is taken out wherever it sits, so the text around it
 // reads as if it weren't there, and a pack leaves its WF_TOK_PRAGMA_PACK in its place, in token order. One whose operand
@@ -13734,7 +13740,7 @@ static uint32_t wf_pp_pragma_ops_cold(WfEngine* eng, uint32_t r)
                 if (code != UINT32_MAX)
                 {
                     k[w] = ok_kind;
-                    eng->pp_has_pragmas = true;
+                    wf_pp_mark_pragma(eng);
                     d[w] = code;
                     l[w] = 0u;
                     w += 1u;
@@ -13794,7 +13800,7 @@ static inline void wf_pp_emit_pragma(WfEngine* eng, uint32_t code, const char* r
             tile->kind[ti] = WF_TOK_PRAGMA_PACK;
             tile->tok_len[ti] = 0u;
             tile->data[ti] = code;
-            eng->pp_has_pragmas = true;
+            wf_pp_mark_pragma(eng);
         }
         else
         {
