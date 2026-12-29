@@ -25469,6 +25469,48 @@ static uint32_t wf_for_of_clause_cold(const WfTile* tile, uint32_t semi)
     return open > 0u && depth != 0u && tile->kind[open - 1u] == WF_TOK_KW_FOR ? open - 1u : 0u;
 }
 
+// The `for` whose header ends at the `)` close (whose paren_depth is one below the header's own), or 0 (#5793).
+BUSTER_WF_COLD
+static uint32_t wf_for_of_close_cold(const WfTile* tile, uint32_t close)
+{
+    uint32_t open = 0u;
+    if (close > 0u && tile->kind[close] == WF_TOK_RPAREN)
+    {
+        const uint8_t want = (uint8_t)(tile->paren_depth[close] + 1u);
+        open = close - 1u;
+        while (open > 0u && !(tile->kind[open] == WF_TOK_LPAREN && tile->paren_depth[open] == want))
+        {
+            open -= 1u;
+        }
+    }
+    return open > 0u && tile->kind[open - 1u] == WF_TOK_KW_FOR ? open - 1u : 0u;
+}
+
+// Past the end of the `for` statement whose init clause terminates at semi, or 0 (#5793).
+BUSTER_WF_COLD
+static uint32_t wf_for_scope_end_cold(WfEngine* eng, uint32_t semi)
+{
+    const uint32_t loop = wf_for_of_clause_cold(eng->tile, semi);
+    uint32_t loop_end = 0u;
+    if (loop != 0u)
+    {
+        if (eng->jumps.end != 0u && loop < eng->jumps.end)
+        {
+            const WfJumpScope* const scopes = wf_jump_scopes_cold(eng);
+            if (scopes != NULL && scopes[loop].past > loop)
+            {
+                loop_end = scopes[loop].past;
+            }
+        }
+        if (loop_end == 0u)
+        {
+            const uint32_t limit = eng->jumps.expr.end != 0u ? eng->jumps.expr.end : eng->fn_body_end;
+            loop_end = wf_whole_stmt_end_cold(eng, loop, limit);
+        }
+    }
+    return loop_end;
+}
+
 // No direct goto or switch may enter the scope of a variably modified declaration (C17 6.8.6.1p1,
 // 6.8.4.2p2). Check at the declaration as before. Return the for-statement end for stack release, or 0.
 BUSTER_WF_COLD
@@ -25513,7 +25555,8 @@ static uint32_t wf_check_jumps_into_cold(WfEngine* eng, uint32_t pos, uint32_t s
     return loop_end;
 }
 
-// Past the `for` statement whose header ends at the `)` close: the arrays of variable length of its first clause are released.
+// Past the `for` statement whose header ends at the `)` close: the cleanup variables and arrays of variable length of
+// its first clause end here (#5560, #5793).
 BUSTER_WF_COLD
 static void wf_cleanup_close_for_cold(WfEngine* eng, uint32_t close)
 {
@@ -25522,7 +25565,7 @@ static void wf_cleanup_close_for_cold(WfEngine* eng, uint32_t close)
     {
         loop = close < eng->jumps.end && eng->jumps.current && eng->jumps.scoped && eng->jumps.scopes != NULL
                    ? eng->jumps.scopes[close].loop
-                   : wf_for_of_clause_cold(eng->tile, close - 1u);
+                   : wf_for_of_close_cold(eng->tile, close);
     }
     uint32_t k = 0u;
     while (k < eng->cleanup_count - eng->cleanup_base && eng->cleanups[eng->cleanup_count - 1u - k].end != 0u &&
@@ -25570,26 +25613,23 @@ static uint32_t wf_cleanup_goto_cold(WfEngine* eng, uint32_t label_id)
     return cur_push;
 }
 
-// Every possible address must be in the innermost interval. A cleanup function always rules out goto *.
+// Every possible address must be in the innermost interval (#5793).
 BUSTER_WF_COLD
 static void wf_cleanup_computed_goto_cold(WfEngine* eng)
 {
     const WfCleanup* const c = &eng->cleanups[eng->cleanup_count - 1u];
+    const WfJumpFacts* const j = wf_jump_labels_cold(eng);
+    const uint32_t end = c->end != 0u ? c->end : wf_jump_block_end(eng, c->pos);
     if (c->last_call != 0u)
     {
-        wf_fail_cold(eng, "a computed goto in the scope of a cleanup variable is not supported");
-    }
-    else
-    {
-        const WfJumpFacts* const j = wf_jump_labels_cold(eng);
-        if (j->first_addressed != 0u)
+        if (j->first_addressed == 0u || j->first_addressed < c->pos || j->last_addressed >= end)
         {
-            const uint32_t end = c->end != 0u ? c->end : wf_jump_block_end(eng, c->pos);
-            if (j->first_addressed < c->pos || j->last_addressed >= end)
-            {
-                wf_fail_cold(eng, "a computed goto that may leave the scope of an array of variable length is not supported");
-            }
+            wf_fail_cold(eng, "a computed goto in the scope of a cleanup variable is not supported");
         }
+    }
+    else if (j->first_addressed != 0u && (j->first_addressed < c->pos || j->last_addressed >= end))
+    {
+        wf_fail_cold(eng, "a computed goto that may leave the scope of an array of variable length is not supported");
     }
 }
 
@@ -25735,24 +25775,68 @@ static void wf_declare_vla_cold(WfEngine* eng, uint32_t vid, uint32_t ty, WfType
     }
 }
 
-// The end of a statement expression or an always_inline body whose value is v and whose own block still has arrays of
-// variable length, the entries from first on: they are released. A value that is an object moves to the frame, as it may be
-// in one of them.
+// The end of a statement expression or an always_inline body whose value is v and whose own block still has cleanup
+// variables or arrays of variable length, the entries from first on: they run and are released (#5560, #5793).
+// A value in memory (in a VLA or in a cleanup variable that its cleanup function may mutate) is copied to a fresh
+// frame slot first, and a value or address in a register is preserved across cleanup calls.
 BUSTER_WF_COLD
 static WfVal wf_release_vlas_cold(WfEngine* eng, uint32_t first, WfVal v)
 {
+    const uint32_t n = eng->cleanup_count;
+    const uint32_t k = n - first;
+    const bool has_call = n > first && eng->cleanups[n - 1u].last_call > first;
     const uint32_t ty = wf_val_type(v);
+    const bool is_void = (ty & BUSTER_WF_TY_VOID) != 0u && (ty & BUSTER_WF_TY_PTR_MASK) == 0u;
+    const bool is_arr = (ty & BUSTER_WF_TY_ARRAY) != 0u;
     WfVal result = v;
-    if (wf_val_is_lval(v) && !wf_val_is_stack(v) && (ty & BUSTER_WF_TY_ARRAY) == 0u)
+    int32_t reg_save = 0;
+    uint8_t saved_reg = 0xffu;
+    if (!is_void && !wf_val_is_imm(v))
     {
-        const uint32_t size = wf_type_byte_size(eng, ty);
-        eng->fn_next_slot = (eng->fn_next_slot - 15) & ~15;
-        const int32_t slot = wf_frame_sub(eng, (size + 15u) & ~15u);
-        wf_maybe_flush_mops(eng);
-        wf_emit_rep_movsb_cold(eng, WF_REG_RBP, slot, wf_val_reg(v), wf_val_disp(v), size);
-        result = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, ty, slot);
+        if (!is_arr && (wf_val_is_lval(v) || wf_val_is_stack(v)))
+        {
+            if (has_call || !wf_val_is_stack(v))
+            {
+                const uint32_t size = wf_type_byte_size(eng, ty);
+                eng->fn_next_slot = (eng->fn_next_slot - 15) & ~15;
+                const int32_t slot = wf_frame_sub(eng, size != 0u ? ((size + 15u) & ~15u) : 16u);
+                if (size != 0u)
+                {
+                    wf_maybe_flush_mops(eng);
+                    wf_emit_rep_movsb_cold(eng, WF_REG_RBP, slot, wf_val_reg(v), wf_val_disp(v), size);
+                }
+                result = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, ty, slot);
+            }
+        }
+        else if (has_call && !(is_arr && wf_val_is_stack(v)))
+        {
+            saved_reg = wf_val_reg(v);
+            reg_save = wf_frame_sub(eng, 8u);
+            if (is_arr)
+            {
+                const int32_t disp = wf_val_disp(v);
+                if (disp != 0)
+                {
+                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LEA_DISP, 3u, WF_REG_R11, saved_reg, 0u, 0u, disp));
+                    wf_em_d(eng, WF_MOP_STORE_DISP | (3u << 6), WF_REG_R11, WF_REG_RBP, reg_save);
+                }
+                else
+                {
+                    wf_em_d(eng, WF_MOP_STORE_DISP | (3u << 6), saved_reg, WF_REG_RBP, reg_save);
+                }
+                result = wf_val_pack(saved_reg, (uint32_t)v & 0xf0u, ty, 0);
+            }
+            else
+            {
+                wf_em_d(eng, WF_MOP_STORE_DISP | (3u << 6), saved_reg, WF_REG_RBP, reg_save);
+            }
+        }
     }
-    (void)wf_emit_cleanup_top_cold(eng, eng->cleanup_count - first);
+    (void)wf_emit_cleanup_top_cold(eng, k);
+    if (saved_reg != 0xffu)
+    {
+        wf_em_d(eng, WF_MOP_LOAD_DISP | (3u << 6), saved_reg, WF_REG_RBP, reg_save);
+    }
     eng->cleanup_count = first;
     return result;
 }
@@ -26026,11 +26110,9 @@ static uint32_t wf_lower_local_decl_loop_cold(
                     wf_fail_cold(eng, "the mode attribute is supported only on typedefs");
                 }
                 wf_check_half_float(eng, var_ty);
-                if (BUSTER_UNLIKELY(cleanup_fn != 0u && (is_extern || is_static || is_tls || pdepths[stmt_semi] != 0u)))
+                if (BUSTER_UNLIKELY(cleanup_fn != 0u && (is_extern || is_static || is_tls)))
                 {
-                    wf_fail_cold(eng, (is_extern || is_static || is_tls)
-                                          ? "the cleanup attribute applies only to automatic local variables"
-                                          : "the cleanup attribute in a for-loop initializer or statement expression is not supported");
+                    wf_fail_cold(eng, "the cleanup attribute applies only to automatic local variables");
                 }
                 if (BUSTER_UNLIKELY(wf_ty_varies_cold(eng, var_ty, false)))
                 {
@@ -26443,6 +26525,10 @@ static uint32_t wf_lower_local_decl_loop_cold(
                 if (BUSTER_UNLIKELY(cleanup_fn != 0u))
                 {
                     wf_cleanup_push_cold(eng, slot_off, cleanup_fn, decl_bd, old_p);
+                    if (in_for && eng->cleanup_count != 0u)
+                    {
+                        eng->cleanups[eng->cleanup_count - 1u].end = wf_for_scope_end_cold(eng, stmt_semi);
+                    }
                 }
             }
             if (p < stmt_semi && kinds[p] == WF_TOK_COMMA)
@@ -26689,9 +26775,13 @@ static uint32_t wf_lower_for_decl_cold(WfEngine* eng, uint32_t p)
     const WfTile* const tile = eng->tile;
     uint32_t result;
     uint32_t first = p;
-    while (tile->kind[first] == WF_TOK_KW_EXTENSION)
+    while (first < eng->fn_body_end &&
+           (tile->kind[first] == WF_TOK_KW_EXTENSION ||
+            (tile->kind[first] == WF_TOK_KW_ATTRIBUTE && first + 1u < eng->fn_body_end && tile->kind[first + 1u] == WF_TOK_LPAREN)))
     {
-        first += 1u;
+        first = tile->kind[first] == WF_TOK_KW_ATTRIBUTE
+                    ? wf_find_rparen_depth(tile->kind, tile->paren_depth, first + 2u, eng->fn_body_end, tile->paren_depth[first + 1u]) + 1u
+                    : first + 1u;
     }
     if (wf_can_start_type(eng, tile->kind[first], tile->data[first]))
     {
@@ -26717,7 +26807,7 @@ static int32_t wf_lower_for_init_cold(WfEngine* eng, uint32_t init_s, uint32_t i
     const uint8_t* const kinds = tile->kind;
     const uint32_t* const datas = tile->data;
     eng->fn_next_slot = next_slot;
-    if (wf_can_start_type(eng, kinds[init_s], datas[init_s]))
+    if (wf_can_start_type(eng, kinds[init_s], datas[init_s]) || BUSTER_UNLIKELY(kinds[init_s] == WF_TOK_KW_ATTRIBUTE))
     {
         (void)wf_lower_for_decl_cold(eng, init_s);
     }
@@ -27931,6 +28021,10 @@ static uint64_t wf_stmt_ctrl_warm(WfEngine* eng, uint32_t p, uint32_t ctrl_sp)
             if (wf_can_start_type(eng, kinds[init_s], datas[init_s]))
             {
                 (void)wf_stmt_local_decl_impl_warm(eng, init_s, true);
+            }
+            else if (BUSTER_UNLIKELY(kinds[init_s] == WF_TOK_KW_ATTRIBUTE))
+            {
+                (void)wf_lower_for_decl_cold(eng, init_s);
             }
             else
             {

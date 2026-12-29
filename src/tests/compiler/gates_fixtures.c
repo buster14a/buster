@@ -1242,7 +1242,7 @@ static const char* const wf_fx_attribute_refused[] = {
     "static int ar_ws __attribute__((weak));\nint *ar_p(void) { return &ar_ws; }",
     "int ar_if(void) __attribute__((ifunc(\"ar_missing\")));",
     "void ar_f(int *p);\nint ar_g(void) { static int s __attribute__((cleanup(ar_f))) = 1; return s; }",
-    "void ar_f(int *p);\nint ar_g(int n) { int t = 0; for (int i __attribute__((cleanup(ar_f))) = 0; i < n; i++) t += i; return t; }",
+    "void ar_f(int *p);\nint ar_g(int n) { void *t[] = { &&a, &&out }; { int x __attribute__((cleanup(ar_f))) = 1; goto *t[n]; a: return x; } out: return 2; }",
     "void ar_f(int *p);\nint ar_g(void *l) { int x __attribute__((cleanup(ar_f))) = 1; goto *l; }",
     "int ar_tc(void) __attribute__((target_clones(\"avx2\", \"default\")));",
     "__attribute__((naked)) void ar_naked(void) {}",

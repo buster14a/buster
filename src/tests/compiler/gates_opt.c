@@ -274,7 +274,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "atomic_paths", 72u, "", 0u },
     { "atomic_rmw", 4u, "", 0u },
     { "stdatomic_c11", 1u, "", 0u },
-    { "attr_cleanup", 40u, "", 0u },
+    { "attr_cleanup", 47u, "", 0u },
     { "attr_front", 1u, "", 0u },
     { "attr_init", 2u, "", 0u },
     { "attr_place", 1u, "", 0u },

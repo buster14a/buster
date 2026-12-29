@@ -362,11 +362,12 @@ clang's object or stop the compile with a diagnostic naming them:
   inside the loop or switch), `goto` (those whose scope the label is outside of, found by scanning the function body
   for the label: a brace depth below the variable's between the goto and the label, or a label before its
   declaration), and falling off the function's end. The variable always gets a frame slot. A function without the
-  attribute pays one predicted test of `cleanup_count` at each closing brace and return. `cleanup` on a static or
-  extern, in a `for` initializer or a statement expression, more than 512 in scope at once (arrays of variable length, whose
-  scopes end the same way, included), a computed `goto` in a
-  cleanup scope and a returned vector wider than 16 bytes fail. The optimizing path's IR builder refuses a function
-  with one (`wf_sink_decl_has_cleanup`), which then takes the `-O0` lowering.
+  attribute pays one predicted test of `cleanup_count` at each closing brace and return. `cleanup` also works in a
+  `for`-loop initializer (ending when the loop finishes or is exited) and in a statement expression (running after the
+  yielded value is captured and before control leaves the expression). `cleanup` on a static or extern, more than 512 in
+  scope at once (arrays of variable length, whose scopes end the same way, included), a computed `goto` whose targets
+  are not all inside the cleanup scope and a returned vector wider than 16 bytes fail. The optimizing path's IR builder
+  refuses a function with one (`wf_sink_decl_has_cleanup`), which then takes the `-O0` lowering.
 - **`mode(QI | HI | SI | DI | TI | byte | word | pointer)`** on a typedef of an integer type gives the integer type of
   that size with the same signedness (`TI` is `__int128`); other modes, `mode` on a non-integer type and `mode` on a
   declaration other than a typedef fail.
