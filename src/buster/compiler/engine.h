@@ -624,7 +624,7 @@ static inline bool wf_tok_is_atomic_kw(uint8_t kind, uint32_t data)
 
 static inline bool wf_tok_is_bitint_kw(uint8_t kind, uint32_t data)
 {
-    return kind == WF_TOK_KW_INT128 && data > BUSTER_WF_KW_COUNT;
+    return kind == WF_TOK_KW_INT128 && data > 93u;
 }
 
 static inline uint32_t wf_ty_void(void)
@@ -693,6 +693,7 @@ static inline __attribute__((always_inline)) bool wf_ty_is_f64(uint32_t t)
 }
 
 #define BUSTER_WF_TY_I128 (UINT32_C(1) << 18)
+#define BUSTER_WF_TY_BITINT_BF_TAG (UINT32_C(1) << 19)
 #define BUSTER_WF_TY_BITFIELD (UINT32_C(1) << 20)
 #define BUSTER_WF_TY_COMPLEX_ARR BUSTER_WF_TY_VOID
 
@@ -703,8 +704,8 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_bool(void)
 
 static inline __attribute__((always_inline)) bool wf_ty_is_bool(uint32_t t)
 {
-    return (t & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PUNSIGNED)) == BUSTER_WF_TY_PUNSIGNED &&
-           ((t & BUSTER_WF_TY_BITFIELD) == 0u || (t & (UINT32_C(0x3f) << 14)) == 0u);
+    return (t & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PUNSIGNED | BUSTER_WF_TY_BITINT_BF_TAG)) ==
+           BUSTER_WF_TY_PUNSIGNED;
 }
 
 static inline __attribute__((always_inline)) uint32_t wf_ty_bitint_size_log2(uint32_t width)
@@ -794,24 +795,26 @@ static inline __attribute__((always_inline)) bool wf_ty_is_bitfield(uint32_t t)
 }
 
 // A bit-field whose declared type is _BitInt(N) carries a cold descriptor in WfTypeTables.bitint_bfs[].
-// It sets BITFIELD and PUNSIGNED with descriptor id >= 64 in bits [8:19], so bits [14:19] are always nonzero and never
-// collide with _Bool bit-fields (whose width is always 1, bits [14:19] == 0).
-#define BUSTER_WF_BITINT_BF_BASE 64u
-#define BUSTER_WF_MAX_BITINT_BFS 4032u
+// It sets BITFIELD, PUNSIGNED, and bit 19 (BUSTER_WF_TY_BITINT_BF_TAG), with the slot in bits [8:18].
+// _Bool, _Atomic _Bool, and _Bool : 1 all have bit 19 clear, so wf_ty_is_bool and wf_ty_is_bitint_bf stay single
+// mask-and-compare checks with zero collision.
+#define BUSTER_WF_MAX_BITINT_BFS 2048u
 
 static inline __attribute__((always_inline)) bool wf_ty_is_bitint_bf(uint32_t t)
 {
-    return wf_ty_is_bitfield(t) && (t & BUSTER_WF_TY_PUNSIGNED) != 0u && (t & (UINT32_C(0x3f) << 14)) != 0u;
+    const uint32_t mask = BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_BITFIELD |
+                          BUSTER_WF_TY_PUNSIGNED | BUSTER_WF_TY_BITINT_BF_TAG;
+    return (t & mask) == (BUSTER_WF_TY_BITFIELD | BUSTER_WF_TY_PUNSIGNED | BUSTER_WF_TY_BITINT_BF_TAG);
 }
 
 static inline __attribute__((always_inline)) uint32_t wf_ty_bitint_bf_slot(uint32_t t)
 {
-    return ((t >> 8) & 0xfffu) - BUSTER_WF_BITINT_BF_BASE;
+    return (t >> 8) & 0x7ffu;
 }
 
 static inline __attribute__((always_inline)) uint32_t wf_ty_make_bitint_bf_word(uint32_t bitint_ty, uint32_t slot)
 {
-    return (bitint_ty & 7u) | (((slot + BUSTER_WF_BITINT_BF_BASE) & 0xfffu) << 8) | BUSTER_WF_TY_BITFIELD | BUSTER_WF_TY_PUNSIGNED;
+    return (bitint_ty & 7u) | ((slot & 0x7ffu) << 8) | BUSTER_WF_TY_BITINT_BF_TAG | BUSTER_WF_TY_BITFIELD | BUSTER_WF_TY_PUNSIGNED;
 }
 
 static inline __attribute__((always_inline)) uint32_t wf_ty_make_bitfield(uint32_t base_ty, uint32_t bit_off, uint32_t bit_width)
@@ -897,7 +900,7 @@ static inline uint32_t wf_bitfield_part_log2(uint32_t left)
 
 static inline __attribute__((always_inline)) uint32_t wf_ty_strip_bitfield(uint32_t t)
 {
-    return wf_ty_is_bitfield(t) ? (t & (7u | (wf_ty_is_bitint_bf(t) ? 0u : BUSTER_WF_TY_PUNSIGNED))) : t;
+    return wf_ty_is_bitfield(t) ? (t & (7u | ((t & BUSTER_WF_TY_BITINT_BF_TAG) == 0u ? BUSTER_WF_TY_PUNSIGNED : 0u))) : t;
 }
 
 // The integer-promoted type of a bit-field value (C17 6.3.1.1p2): a field of at most 31 value bits fits in int and
@@ -919,7 +922,7 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_promote_bitfield(uin
 static inline __attribute__((always_inline)) bool wf_ty_is_atomic(uint32_t t)
 {
     return (t & BUSTER_WF_TY_ATOMIC) != 0u &&
-           (t & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY)) == 0u;
+           (t & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_BITFIELD)) == 0u;
 }
 
 static inline __attribute__((always_inline)) uint32_t wf_ty_strip_atomic(uint32_t t)
