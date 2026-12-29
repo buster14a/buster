@@ -5656,10 +5656,21 @@ struct WfBatchDep
 
 // What the segment that is being recorded has noted of an identifier, in the pool's notes below the segment's number.
 #define BUSTER_WF_HDR_NOTE_OWN 1u   // the segment defined or undefined it itself: from there on it needs nothing
-#define BUSTER_WF_HDR_NOTE_PLAIN 2u // a token with this name
 #define BUSTER_WF_HDR_NOTE_NEED 4u  // whether it is defined
 #define BUSTER_WF_HDR_NOTE_EXACT 8u // its definition
 #define BUSTER_WF_HDR_NOTE_BITS 4u
+
+// ... and of 64 identifiers, a word of their bits.
+typedef struct WfHdrSegWord WfHdrSegWord;
+struct WfHdrSegWord
+{
+    uint64_t own;   // the segment defined or undefined them itself
+    uint64_t met;   // the names among the tokens of run number run
+    uint32_t run;
+    uint32_t no;    // the segment's number: own and plain are its
+    uint32_t plain; // the word of the recorder's plain that has them, counted from 1 over the recording, or 0
+    uint32_t pad;
+};
 
 #define BUSTER_WF_HR_REC_STACK (BUSTER_WF_MAX_INC_DEPTH + 1u)
 
@@ -5795,10 +5806,10 @@ struct WfHdrReplayPool
     uint32_t tmpl_i64_used;
     uint32_t tmpl_f64_used;
     uint32_t dep_file_used;
-    uint64_t arena_used;
+    uint64_t arena_used;  // up to where the identifiers' rows start, at rows_at
+    uint64_t rows_at;
+    uint64_t behind_used; // behind the rows, up to arena_cap
     uint64_t arena_cap;
-    uint64_t rows_at;  // where the identifiers' rows start in the arena: what doesn't fit before them goes on behind rows_end
-    uint64_t rows_end;
     uint32_t var_cap;
     uint32_t cond_cap;
     uint32_t tok_cap;
@@ -5841,7 +5852,8 @@ struct WfHdrReplayPool
     uint32_t* var_dep_file_count;
     WfDepExtra* dep_files;
     WfHdrVariant* vars;
-    WfHdrWordAt plain_at[BUSTER_WF_MAX_IDENTS / 64u]; // the names that the last recorded segment noted (wf_hdr_add_word), by its number
+    WfHdrSegWord* seg_words; // BUSTER_WF_MAX_IDENTS / 64
+    uint32_t seg_run;        // of the runs over tokens that seg_words counts
     WfHdrInoSlot ino_ht[BUSTER_WF_HR_INO_HT];
     uint16_t pmac_ht[BUSTER_WF_HR_PMAC_HT];
     uint16_t tmpl_ht[BUSTER_WF_HR_TMPL_HT];

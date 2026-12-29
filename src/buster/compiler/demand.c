@@ -81,6 +81,8 @@
 
 BUSTER_WF_COLD
 static void* wf_hr_alloc_cold(WfHdrReplayPool* pool, uint64_t bytes, uint64_t align);
+BUSTER_WF_COLD
+static void* wf_hr_alloc_behind_cold(WfHdrReplayPool* pool, uint64_t bytes, uint64_t align);
 BUSTER_WF_WARM_FE
 static void wf_pp_undef_id(WfEngine* eng, uint32_t id);
 BUSTER_WF_WARM_FE
@@ -246,6 +248,16 @@ struct WfDmMarks
     uint64_t braces; // `{`, at any level
 };
 
+// Of 64 identifiers, those that a walk leaves as macros and those that it undefines, in run number no.
+typedef struct WfDmWord WfDmWord;
+struct WfDmWord
+{
+    uint64_t on;
+    uint64_t off;
+    uint32_t no;
+    uint32_t pad;
+};
+
 typedef struct WfDemand WfDemand;
 struct WfDemand
 {
@@ -353,12 +365,10 @@ struct WfDemand
     uint64_t mac_wait[BUSTER_WF_MAX_IDENTS / 64u]; // the unit's macros whose definitions are still to be filled in
     uint64_t watch[BUSTER_WF_MAX_IDENTS / 64u];    // names of which another declaration changes what some item mentions
     uint64_t cond_names[BUSTER_WF_MAX_IDENTS / 64u];
-    uint64_t tmp_a[BUSTER_WF_MAX_IDENTS / 64u];
-    uint64_t tmp_b[BUSTER_WF_MAX_IDENTS / 64u];
-    uint32_t tmp_mark[BUSTER_WF_MAX_IDENTS / 64u];
-    uint32_t tmp_words[4096];
     uint32_t word_no;
-    WfHdrWordAt word_at[BUSTER_WF_MAX_IDENTS / 64u]; // where a set of words that is being made has each word (wf_hdr_add_word)
+    WfHdrWordAt* word_at; // where a set of words that is being made has each word (wf_hdr_add_word): BUSTER_WF_MAX_IDENTS / 64
+    WfDmWord* tmp;        // ... the words of the macros that a walk defines and undefines
+    uint32_t tmp_words[4096];
 };
 
 #define BUSTER_WF_X(type, name, few, many, most) enum { WF_DM_MOST_##name = (most) };
@@ -592,7 +602,9 @@ static WfDemand* wf_dm_ensure_cold(WfEngine* eng)
     }
             BUSTER_WF_DM_TABLES(BUSTER_WF_X)
 #undef BUSTER_WF_X
-            ok = ok && wf_dm_more_segs_cold(dm, eng->batch_large ? 1024u : 512u) && wf_dm_place_edges_cold(dm, eng->batch_large ? 4096u : 512u);
+            dm->word_at = (WfHdrWordAt*)wf_hr_alloc_behind_cold(pool, (uint64_t)BUSTER_WF_MAX_IDENTS / 64u * sizeof(WfHdrWordAt), 64u);
+            dm->tmp = (WfDmWord*)wf_hr_alloc_behind_cold(pool, (uint64_t)BUSTER_WF_MAX_IDENTS / 64u * sizeof(WfDmWord), 64u);
+            ok = ok && dm->word_at != NULL && dm->tmp != NULL && wf_dm_more_segs_cold(dm, eng->batch_large ? 1024u : 512u) && wf_dm_place_edges_cold(dm, eng->batch_large ? 4096u : 512u);
         }
         if (ok)
         {
@@ -2688,11 +2700,9 @@ static uint32_t wf_dm_own_include_cold(WfEngine* eng, uint32_t vidx, bool usable
 // Word w of the temporary sets, cleared at its first use.
 static inline uint32_t wf_dm_tmp_word(WfDemand* dm, uint32_t w, uint32_t n)
 {
-    if (dm->tmp_mark[w] != dm->tmp_no)
+    if (dm->tmp[w].no != dm->tmp_no)
     {
-        dm->tmp_mark[w] = dm->tmp_no;
-        dm->tmp_a[w] = 0u;
-        dm->tmp_b[w] = 0u;
+        dm->tmp[w] = (WfDmWord){ .no = dm->tmp_no };
         dm->tmp_words[n] = w;
         n += 1u;
     }
@@ -2752,8 +2762,8 @@ static void wf_dm_edge_keep_cold(WfEngine* eng)
             for (uint32_t j = 0u; j < (uint32_t)sg->word_n + sg->undef_n && n < 4000u; j += 1u)
             {
                 n = wf_dm_tmp_word(dm, w[j].w, n);
-                uint64_t* const on = j < sg->word_n ? &dm->tmp_a[w[j].w] : &dm->tmp_b[w[j].w];
-                uint64_t* const off = j < sg->word_n ? &dm->tmp_b[w[j].w] : &dm->tmp_a[w[j].w];
+                uint64_t* const on = j < sg->word_n ? &dm->tmp[w[j].w].on : &dm->tmp[w[j].w].off;
+                uint64_t* const off = j < sg->word_n ? &dm->tmp[w[j].w].off : &dm->tmp[w[j].w].on;
                 *on |= w[j].m;
                 *off &= ~w[j].m;
             }
@@ -2774,7 +2784,7 @@ static void wf_dm_edge_keep_cold(WfEngine* eng)
             for (uint32_t i = 0u; i < n; i += 1u)
             {
                 const uint32_t w = dm->tmp_words[i];
-                const uint64_t m = pass == 0u ? dm->tmp_a[w] : dm->tmp_b[w];
+                const uint64_t m = pass == 0u ? dm->tmp[w].on : dm->tmp[w].off;
                 if (m != 0u)
                 {
                     dm->words[dm->word_count] = (WfBakedBit){ .m = m, .w = w };

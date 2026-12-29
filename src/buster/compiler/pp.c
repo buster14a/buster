@@ -1656,16 +1656,33 @@ static inline __attribute__((always_inline)) void wf_pp_replay_flat_deps(WfEngin
 // 2b. Persistent Cross-TU Dependency-Tracked Pre-Tokenized Header Replay Cache
 // ---------------------------------------------------------------------------
 
+// A place behind the rows of identifiers, in small pages: for what doesn't fit before them, and for a table of which few entries are used.
+BUSTER_WF_COLD
+static void* wf_hr_alloc_behind_cold(WfHdrReplayPool* pool, uint64_t bytes, uint64_t align)
+{
+    void* result = NULL;
+    const uint64_t off = (pool->behind_used + align - 1u) & ~(align - 1u);
+    if (off + bytes <= pool->arena_cap)
+    {
+        pool->behind_used = off + bytes;
+        result = (uint8_t*)pool + off;
+    }
+    return result;
+}
+
 BUSTER_WF_COLD
 static void* wf_hr_alloc_cold(WfHdrReplayPool* pool, uint64_t bytes, uint64_t align)
 {
     void* result = NULL;
-    uint64_t off = (pool->arena_used + align - 1u) & ~(align - 1u);
-    off = off < pool->rows_end && off + bytes > pool->rows_at ? pool->rows_end : off;
-    if (off + bytes <= pool->arena_cap)
+    const uint64_t off = (pool->arena_used + align - 1u) & ~(align - 1u);
+    if (off + bytes <= pool->rows_at)
     {
         pool->arena_used = off + bytes;
         result = (uint8_t*)pool + off;
+    }
+    else
+    {
+        result = wf_hr_alloc_behind_cold(pool, bytes, align);
     }
     return result;
 }
@@ -1820,8 +1837,9 @@ static WfHdrReplayPool* wf_hdr_pool_ensure_cold(WfEngine* eng)
             pool->arena_used = ((uint64_t)sizeof(WfHdrReplayPool) + 63u) & ~UINT64_C(63);
             pool->arena_cap = arena_cap;
             pool->rows_at = huge - (lg ? BUSTER_WF_HR_ROWS_LARGE : BUSTER_WF_HR_ROWS) * sizeof(WfHdrIdent);
-            pool->rows_end = (pool->rows_at + (uint64_t)BUSTER_WF_MAX_IDENTS * sizeof(WfHdrIdent) + 63u) & ~UINT64_C(63);
+            pool->behind_used = pool->rows_at + (uint64_t)BUSTER_WF_MAX_IDENTS * sizeof(WfHdrIdent);
             pool->idents = (WfHdrIdent*)(void*)((uint8_t*)pool + pool->rows_at);
+            pool->seg_words = (WfHdrSegWord*)wf_hr_alloc_behind_cold(pool, (uint64_t)BUSTER_WF_MAX_IDENTS / 64u * sizeof(WfHdrSegWord), 4096u);
             pool->var_cap = 512u;
             pool->cond_cap = 1u;
             pool->tok_cap = lg ? 131072u : 32768u;
@@ -1934,6 +1952,17 @@ static inline uint32_t* wf_hdr_rec_note(WfHdrReplayPool* pool, const WfHdrRecord
     return note;
 }
 
+// ... and of the 64 identifiers of word w.
+static inline WfHdrSegWord* wf_hdr_rec_word(WfHdrReplayPool* pool, const WfHdrRecorder* rec, uint32_t w)
+{
+    WfHdrSegWord* const word = &pool->seg_words[w];
+    const bool now = word->no == rec->seg_no;
+    word->own = now ? word->own : 0u;
+    word->plain = now ? word->plain : 0u;
+    word->no = rec->seg_no;
+    return word;
+}
+
 // The recorded text depends on whether identifier id is defined (kind 2) or not (0), or on its definition (1) with this hash.
 BUSTER_WF_WARM_FE
 static void wf_hdr_rec_dep_id_cold(WfEngine* eng, uint32_t id, uint8_t kind, uint64_t def_hash)
@@ -2005,7 +2034,10 @@ static void wf_hdr_rec_dep_cold(WfEngine* eng, const uint8_t* name, uint32_t nam
 BUSTER_WF_WARM_FE
 static void wf_hdr_rec_use_macro_cold(WfEngine* eng, uint32_t mid)
 {
-    if (eng->hdr_rec_active && mid != 0u)
+    const uint32_t noted = eng->hdr_rec_active && mid != 0u ? eng->hdr_pool->idents[eng->macros[mid].ident_id].note : 0u;
+    const bool known = (noted & (BUSTER_WF_HDR_NOTE_OWN | BUSTER_WF_HDR_NOTE_EXACT)) != 0u && noted >> BUSTER_WF_HDR_NOTE_BITS == eng->hdr_rec->seg_no &&
+                       eng->macros[mid].mac_kind != WF_MAC_DYNAMIC;
+    if (eng->hdr_rec_active && mid != 0u && !known)
     {
         const WfMacro* const m = &eng->macros[mid];
         const bool dynamic = m->mac_kind == WF_MAC_DYNAMIC;
@@ -2057,6 +2089,7 @@ static void wf_hdr_rec_mac_eff_cold(WfEngine* eng, uint32_t id, const uint8_t* n
             rec->macs[rec->n.mac] = (WfHdrMacEff){ .id = id, .val_a = val_a, .val_b = val_b, .eff_kind = eff_kind, .def_hash = def_hash };
             rec->n.mac += 1u;
             *wf_hdr_rec_note(pool, rec, id) |= BUSTER_WF_HDR_NOTE_OWN;
+            wf_hdr_rec_word(pool, rec, id >> 6)->own |= UINT64_C(1) << (id & 63u);
         }
         else
         {
@@ -2413,20 +2446,61 @@ static inline void wf_hdr_rec_resume_check(WfEngine* eng)
     }
 }
 
-// A token of the recorded text has the name of identifier id, as a plain name or as a keyword: it must not be a macro then. One that is a
-// macro now was left by an expansion, whose macros are noted.
+// The recorded text leaves n tokens whose masks of names, keywords among them, are in words, 64 tokens each. None of those names may be a
+// macro where the recording is taken again. One that is a macro now was left by an expansion, whose macros are noted. The names are
+// gathered by their words of 64 first, without a branch. False: there is no room for them.
 BUSTER_WF_WARM_FE
-static bool wf_hdr_rec_plain_cold(WfEngine* eng, WfHdrRecorder* rec, uint32_t id, uint32_t* note)
+static bool wf_hdr_rec_plain_cold(WfEngine* eng, WfHdrRecorder* rec, const uint8_t* kind, const uint32_t* data, uint32_t n)
 {
-    const uint64_t bit = UINT64_C(1) << (id & 63u);
+    WfHdrReplayPool* const pool = eng->hdr_pool;
+    WfHdrSegWord* const words = pool->seg_words;
+    uint16_t met[BUSTER_WF_MAX_IDENTS / 64u + 16u];
+    uint32_t met_n = 0u;
+    pool->seg_run += 1u;
+    const uint32_t run = pool->seg_run;
+    const __m128i ident = _mm_set1_epi8((char)WF_TOK_IDENT);
+    const __m128i first_kw = _mm_set1_epi8((char)WF_TOK_KW_FIRST);
+    const __m128i kws = _mm_set1_epi8((char)(WF_TOK_KW_LAST - WF_TOK_KW_FIRST));
     bool ok = true;
-    if ((*note & BUSTER_WF_HDR_NOTE_OWN) == 0u && (eng->is_macro_bits[id >> 6] & bit) == 0u)
+    for (uint32_t i = 0u; i < n && ok; i += 16u)
     {
-        const uint32_t first = rec->ip_count != 0u ? rec->ips[rec->ip_count - 1u].end.plain : 0u;
-        ok = wf_hr_ensure_arr(eng->hdr_pool, (void**)&rec->plain, &rec->plain_cap, rec->n.plain, rec->n.plain + 1u, BUSTER_WF_HR_MAX_NEEDS, sizeof(WfBakedBit));
-        rec->n.plain = ok ? first + wf_hdr_add_word(eng->hdr_pool->plain_at, rec->seg_no, rec->plain + first, rec->n.plain - first, id) : rec->n.plain;
+        const uint32_t left = n - i;
+        const __mmask16 in = left >= 16u ? (__mmask16)0xffffu : (__mmask16)((1u << left) - 1u);
+        const __m128i k = _mm_maskz_loadu_epi8(in, (const void*)(kind + i));
+        const __mmask16 names = (__mmask16)(_mm_cmpeq_epi8_mask(k, ident) | _mm_cmple_epu8_mask(_mm_sub_epi8(k, first_kw), kws));
+        const __m512i id = _mm512_maskz_loadu_epi32(names, (const void*)(data + i));
+        ok = _mm512_mask_cmpge_epu32_mask(names, _mm512_sub_epi32(id, _mm512_set1_epi32(1)), _mm512_set1_epi32((int)(BUSTER_WF_MAX_IDENTS - 1u))) == 0u;
+        uint32_t ids[16];
+        _mm512_storeu_si512((void*)ids, _mm512_maskz_compress_epi32(names, id));
+        const uint32_t c = ok ? (uint32_t)__builtin_popcount(names) : 0u;
+#pragma clang loop vectorize(disable) interleave(disable) unroll(disable)
+        for (uint32_t j = 0u; j < c; j += 1u)
+        {
+            const uint32_t w = ids[j] >> 6;
+            const bool met_before = words[w].run == run;
+            words[w].met = (met_before ? words[w].met : 0u) | (UINT64_C(1) << (ids[j] & 63u));
+            words[w].run = run;
+            met[met_n] = (uint16_t)w;
+            met_n += met_before ? 0u : 1u;
+        }
     }
-    *note |= BUSTER_WF_HDR_NOTE_PLAIN;
+    ok = ok && wf_hr_ensure_arr(pool, (void**)&rec->plain, &rec->plain_cap, rec->n.plain, rec->n.plain + met_n, BUSTER_WF_HR_MAX_NEEDS, sizeof(WfBakedBit));
+    for (uint32_t i = 0u; i < met_n && ok; i += 1u)
+    {
+        const uint32_t w = met[i];
+        WfHdrSegWord* const word = wf_hdr_rec_word(pool, rec, w);
+        const uint64_t m = word->met & ~word->own & ~eng->is_macro_bits[w];
+        if (m != 0u && word->plain == 0u)
+        {
+            rec->plain[rec->n.plain] = (WfBakedBit){ .m = 0u, .w = w };
+            rec->n.plain += 1u;
+            word->plain = rec->n.plain;
+        }
+        if (m != 0u)
+        {
+            rec->plain[word->plain - 1u].m |= m;
+        }
+    }
     return ok;
 }
 
@@ -2491,6 +2565,7 @@ static void wf_hdr_rec_capture_tokens_cold(WfEngine* eng, uint32_t start_idx, ui
             uint32_t* const data = rec->tok_data + rec->n.tok;
             memcpy(rec->tok_kind + rec->n.tok, kind, n);
             memcpy(data, eng->tile->data + start_idx, (size_t)n * sizeof(uint32_t));
+            ok = wf_hdr_rec_plain_cold(eng, rec, kind, data, n);
             for (uint32_t i = 0u; i < n && ok; i += 64u)
             {
                 const uint32_t left = n - i;
@@ -2499,18 +2574,6 @@ static void wf_hdr_rec_capture_tokens_cold(WfEngine* eng, uint32_t start_idx, ui
                 const uint64_t high = (uint64_t)_mm512_cmpge_epu8_mask(k, _mm512_set1_epi8((char)WF_TOK_MACRO_IDENT));
                 const uint64_t pragmas = (uint64_t)_mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_PRAGMA_PACK));
                 ok = (high & ~pragmas) == 0u;
-                const uint64_t words = (uint64_t)(_mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_IDENT)) |
-                                                  (_mm512_cmpge_epu8_mask(k, _mm512_set1_epi8((char)WF_TOK_KW_FIRST)) & _mm512_cmple_epu8_mask(k, _mm512_set1_epi8((char)WF_TOK_KW_LAST))));
-                for (uint64_t m = words; m != 0u && ok; m &= m - 1u)
-                {
-                    const uint32_t id = data[i + (uint32_t)__builtin_ctzll(m)];
-                    ok = id != 0u && id < BUSTER_WF_MAX_IDENTS;
-                    uint32_t* const note = wf_hdr_rec_note(pool, rec, ok ? id : 0u);
-                    if (ok && (*note & BUSTER_WF_HDR_NOTE_PLAIN) == 0u)
-                    {
-                        ok = wf_hdr_rec_plain_cold(eng, rec, id, note);
-                    }
-                }
                 const uint64_t literals = (uint64_t)(_mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_STR)) | _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_INT64)) |
                                                      _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_FLOAT)));
                 for (uint64_t m = literals; BUSTER_UNLIKELY(m != 0u) && ok; m &= m - 1u)
