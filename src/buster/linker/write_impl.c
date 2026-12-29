@@ -16423,6 +16423,33 @@ static bool executable_script_orphans(ExecutableScriptLayout* layout)
     return result && !layout->failed;
 }
 
+// The output section for a symbol whose atom is placed but in no emitted section: an empty orphan group, which
+// the layout drops as GNU ld does (crtbegin's __TMC_END__ in .tm_clone_table). GNU ld's
+// _bfd_fix_excluded_sec_syms moves such a symbol to a nearby kept section, keeping its address; here the
+// emitted allocated section with the highest address at or below it, else the lowest above it, else
+// UINT32_MAX (SHN_ABS) when no allocated section is emitted.
+static uint32_t executable_script_nearby_section(const ExecutableScriptLayout* layout, uint64_t address)
+{
+    uint32_t below = UINT32_MAX;
+    uint32_t above = UINT32_MAX;
+    for (uint32_t i = 0; i < layout->section_count; i += 1)
+    {
+        const ExecutableScriptOutSection* section = &layout->sections[i];
+        if (section->alloc && !section->generated && executable_script_section_emitted(section))
+        {
+            if (section->vma <= address)
+            {
+                below = below == UINT32_MAX || section->vma > layout->sections[below].vma ? i : below;
+            }
+            else
+            {
+                above = above == UINT32_MAX || section->vma < layout->sections[above].vma ? i : above;
+            }
+        }
+    }
+    return below != UINT32_MAX ? below : above;
+}
+
 // One --emit-relocs entry for `fixup` of `atom`, as GNU ld writes them all (the fixed writer folds a
 // same-section PC-relative local away; a scripted image's consumers read the full set). `atom_section` maps
 // atoms to their output section slot (UINT32_MAX unplaced); `section_symbols`/`symbol_indexes` (null while
@@ -16440,8 +16467,13 @@ static bool executable_script_rela_entry(const ExecutableScriptLayout* layout, c
         .r_addend = link_fixup_addend(link, fixup),
     };
     const AtomId target_atom = link->symbols.atom[target];
-    const uint32_t target_slot = target_atom != 0 ? atom_section[target_atom] : UINT32_MAX;
-    if (executable_symbol_is_local(link->symbols.flags[target]) && target_slot != UINT32_MAX)
+    const bool local = executable_symbol_is_local(link->symbols.flags[target]);
+    uint32_t target_slot = target_atom != 0 ? atom_section[target_atom] : UINT32_MAX;
+    if (local && target_atom != 0 && target_slot == UINT32_MAX)
+    {
+        target_slot = executable_script_nearby_section(layout, link->atoms.address[target_atom] + link->symbols.value[target]);
+    }
+    if (local && target_slot != UINT32_MAX)
     {
         if (section_symbols != 0)
         {
@@ -16568,6 +16600,10 @@ static bool executable_script_rela_sections_active(ExecutableScriptLayout* layou
         for (uint32_t i = 0; result && i < sections; i += 1)
         {
             const ExecutableScriptOutSection* section = &layout->sections[i];
+            if (!executable_script_section_emitted(section))
+            {
+                continue;
+            }
             for (uint32_t p = 0; result && p < section->piece_count; p += 1)
             {
                 if (section->pieces[p].is_data)
@@ -16613,6 +16649,7 @@ static bool executable_script_rela_sections_active(ExecutableScriptLayout* layou
                     rela->alloc = false;
                     rela->vma = 0;
                     rela->lma = 0;
+                    rela->flags = SHF_INFO_LINK;
                     rela->type = layout->options->elf32 ? SHT_REL : SHT_RELA;
                     rela->entsize = layout->options->elf32 ? sizeof(Elf32_Rel) : sizeof(Elf64_Rela);
                     rela->align = layout->options->elf32 ? 4 : 8;
@@ -18245,33 +18282,6 @@ static bool executable_script_put_sym(ExecutableScriptLayout* layout, uint8_t* s
     return result;
 }
 
-// The output section for a symbol whose atom is placed but in no emitted section: an empty orphan group, which
-// the layout drops as GNU ld does (crtbegin's __TMC_END__ in .tm_clone_table). GNU ld's
-// _bfd_fix_excluded_sec_syms moves such a symbol to a nearby kept section, keeping its address; here the
-// emitted allocated section with the highest address at or below it, else the lowest above it, else
-// UINT32_MAX (SHN_ABS) when no allocated section is emitted.
-static uint32_t executable_script_nearby_section(const ExecutableScriptLayout* layout, uint64_t address)
-{
-    uint32_t below = UINT32_MAX;
-    uint32_t above = UINT32_MAX;
-    for (uint32_t i = 0; i < layout->section_count; i += 1)
-    {
-        const ExecutableScriptOutSection* section = &layout->sections[i];
-        if (section->alloc && !section->generated && executable_script_section_emitted(section))
-        {
-            if (section->vma <= address)
-            {
-                below = below == UINT32_MAX || section->vma > layout->sections[below].vma ? i : below;
-            }
-            else
-            {
-                above = above == UINT32_MAX || section->vma < layout->sections[above].vma ? i : above;
-            }
-        }
-    }
-    return below != UINT32_MAX ? below : above;
-}
-
 static bool executable_script_tables_data(ExecutableScriptLayout* layout, uint8_t** symtab_out, uint8_t** strtab_out, uint8_t** shstrtab_out,
                                           uint32_t** header_index_out, uint32_t** name_offsets_out)
 {
@@ -18363,13 +18373,16 @@ static bool executable_script_tables_data(ExecutableScriptLayout* layout, uint8_
             }
         }
         uint64_t entry = 1;
+        const uint8_t sec_info = layout->options->emit_relocs ? ELF64_ST_INFO(STB_LOCAL, STT_SECTION) : ELF64_ST_INFO(STB_LOCAL, STT_NOTYPE);
         for (uint32_t i = 0; i < layout->section_count; i += 1)
         {
             if (header_index[i] != 0)
             {
+                const ExecutableScriptOutSection* section = &layout->sections[i];
+                const uint64_t sec_value = layout->options->emit_relocs && section->alloc ? section->vma : 0;
                 result = result && executable_script_table_holds(layout, entry < entries) &&
-                         executable_script_put_sym(layout, symtab, entry, section_names[i], ELF64_ST_INFO(STB_LOCAL, STT_NOTYPE), 0,
-                                                   (uint16_t)header_index[i], 0, 0, 0);
+                         executable_script_put_sym(layout, symtab, entry, section_names[i], sec_info, 0,
+                                                   (uint16_t)header_index[i], sec_value, 0, 0);
                 entry += 1;
             }
         }
@@ -18808,9 +18821,9 @@ static bool executable_write_scripted(Link* link, const ExecutableOptions* optio
                 }
             }
         }
+        const uint64_t shdr_size = options->elf32 ? sizeof(Elf32_Shdr) : sizeof(Elf64_Shdr);
         if (ok)
         {
-            const uint64_t shdr_size = options->elf32 ? sizeof(Elf32_Shdr) : sizeof(Elf64_Shdr);
             uint8_t* shdrs = arena_push(scratch.arena, shdr_size * (1 + emitted_count), 8);
             ok = shdrs != NULL;
             if (ok)
@@ -18883,7 +18896,7 @@ static bool executable_write_scripted(Link* link, const ExecutableOptions* optio
                 executable_script_fail(&layout, EXECUTABLE_ERROR_MEMORY, 0, 0, 0);
             }
         }
-        const uint64_t file_size = layout.section_headers_offset + sizeof(Elf64_Shdr) * (1 + emitted_count);
+        const uint64_t file_size = layout.section_headers_offset + shdr_size * (1 + emitted_count);
         if (ok)
         {
             uint8_t desc[BUSTER_EXECUTABLE_BUILD_ID_BYTES];
@@ -18928,12 +18941,7 @@ static bool executable_write_scripted(Link* link, const ExecutableOptions* optio
 BUSTER_LINKER_ENTRY bool executable_write(Link* link, const ExecutableOptions* options, ExecutableResult* result)
 {
     bool ok = false;
-    if (options->script != NULL && options->emit_relocs)
-    {
-        // The scripted layout has no .rela.* emission yet (the fixed writer's is in executable_prepare_relas).
-        *result = (ExecutableResult){ .error = EXECUTABLE_ERROR_UNSUPPORTED, .cause = EXECUTABLE_CAUSE_UNSUPPORTED_EMIT_RELOCS };
-    }
-    else if (options->script != NULL)
+    if (options->script != NULL)
     {
         ok = executable_write_scripted(link, options, result);
     }
