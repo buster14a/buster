@@ -22,6 +22,28 @@ struct hs_outer
 };
 
 int hs_nests(struct hs_fifth *a, char (*b)[sizeof(struct hs_outer)]);
+long hs_wide(long a);
+long hs_narrow(short a, char b);
+
+// A block reads the file's prototype of a name that is a variable or a parameter around it, which means the same again behind the block.
+static int hs_variable(int a)
+{
+    int hs_wide = 5;
+    {
+        long hs_wide(long);
+        a += (int)hs_wide(a);
+    }
+    return a + hs_wide;
+}
+
+static int hs_parameter(int hs_narrow, int a)
+{
+    {
+        long hs_narrow(short, char);
+        a += (int)hs_narrow((short)a, (char)a);
+    }
+    return a * 100 + hs_narrow;
+}
 
 static inline int hs_inline(struct hs_sixth *a)
 {
@@ -82,6 +104,9 @@ static int hs_members(long *out, int n)
 int hidden_scopes_values(long *out);
 int hidden_scopes_values(long *out)
 {
-    const int n = hs_members(out, 0);
-    return hs_calls(out, n);
+    int n = hs_members(out, 0);
+    n = hs_calls(out, n);
+    PUT(hs_variable(7));
+    PUT(hs_parameter(4, 9));
+    return n;
 }

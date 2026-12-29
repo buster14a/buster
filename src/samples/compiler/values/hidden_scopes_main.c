@@ -29,6 +29,16 @@ int hs_nests(struct hs_fifth *a, char (*b)[sizeof(struct hs_outer)])
     return a == 0 && b == 0 ? 22 : 0;
 }
 
+long hs_wide(long a)
+{
+    return a * 3;
+}
+
+long hs_narrow(short a, char b)
+{
+    return a + b;
+}
+
 int main(void)
 {
     long values[64];

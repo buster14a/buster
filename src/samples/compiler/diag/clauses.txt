@@ -320,6 +320,12 @@
 6.10.1p1|elif_after_else|#elif after #else|#if 1\n#else\n#elif 1\n#endif\nint x;|#if 1\n#elif 1\n#else\n#endif\nint x;
 6.10.1p1|ifdef_no_name|macro name missing|#ifdef\n#endif\nint x;|#ifdef x\n#endif\nint x;
 6.10.1p1|ifdef_number|macro name must be an identifier|#ifdef 3\n#endif\nint x;|#ifndef x\n#endif\nint x;
+6.10.1p1|ifdef_trailing|extra tokens at end of #ifdef directive|#define KEY 1\n#ifdef KEY trailing\n#endif\nint x;|#define KEY 1\n#ifdef KEY /* ok */\n#endif\nint x;
+6.10.1p1|ifdef_undef_trailing|extra tokens at end of #ifdef directive|#ifdef KEY trailing\n#endif\nint x;|#ifdef KEY // ok\n#endif\nint x;
+6.10.1p1|ifndef_trailing|extra tokens at end of #ifndef directive|#ifndef KEY trailing\n#endif\nint x;|#ifndef KEY /* ok */\n#endif\nint x;
+6.10.1p1|ifndef_def_trailing|extra tokens at end of #ifndef directive|#define KEY 1\n#ifndef KEY trailing\n#endif\nint x;|#define KEY 1\n#ifndef KEY // ok\n#endif\nint x;
+6.10.1p1|ifdef_trailing_punct|extra tokens at end of #ifdef directive|#define KEY 1\n#ifdef KEY+1\n#endif\nint x;|#define KEY 1\n#ifdef /*c*/ KEY /*d*/\n#endif\nint x;
+6.10.1p1|ifdef_trailing_splice|extra tokens at end of #ifdef directive|#define KEY 1\n#ifdef KEY \\n trailing\n#endif\nint x;|#define KEY 1\n#ifdef KEY \\n/* ok */\n#endif\nint x;
 6.10.1p1|if_parenthesis|expected ')' in preprocessor expression|#if (1\n#endif\nint x;|#if (1)\n#endif\nint x;
 6.10.1p1|if_no_operand|expected value in expression|#if 1 +\n#endif\nint x;|#if 1 + 1\n#endif\nint x;
 6.10.1p1|if_cond_no_colon|expected ':' in preprocessor expression|#if 1 ? 2\n#endif\nint x;|#if 1 ? 2 : 3\n#endif\nint x;

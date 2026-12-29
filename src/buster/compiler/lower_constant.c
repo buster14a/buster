@@ -2936,10 +2936,10 @@ static void wf_begin_global_lit_cold(WfEngine* eng, WfType type, uint32_t lbrace
 {
     uint32_t ty = type.word;
     const uint32_t arr = (ty & BUSTER_WF_TY_ARRAY) != 0u ? wf_ty_arr_id(ty) : 0u;
-    if (arr != 0u && eng->arr_info[arr].elem_count == 0u)
+    if (arr != 0u && !wf_type_array_is_counted(eng, wf_type_make(ty, 0u)))
     {
         const uint32_t element = eng->arr_info[arr].elem_type;
-        ty = wf_make_array_type_cold(eng, element, wf_count_unsized_elems_cold(eng, element, lbrace, limit), wf_walk_type());
+        ty = wf_make_array_type_cold(eng, element, wf_count_of_dim(wf_count_unsized_elems_cold(eng, element, lbrace, limit)), wf_walk_type());
     }
     if (BUSTER_UNLIKELY(wf_ty_varies_cold(eng, ty, true)))
     {
