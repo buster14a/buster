@@ -356,6 +356,59 @@ static inline bool wf_si_is_double1(const WfStructInfo* si)
     return si->is_vector && si->size == 8u && wf_ty_is_f64(si->vec_elem_ty);
 }
 
+typedef struct WfAbiFrame WfAbiFrame;
+struct WfAbiFrame
+{
+    uint32_t id;
+    uint32_t idx;
+    uint32_t off;
+    bool is_arr;
+};
+
+BUSTER_WF_COLD_END
+static bool wf_abi_grow_stack_cold(
+    WfEngine* eng, WfAbiFrame** stk_io, const WfAbiFrame* inline_buf, uint32_t* cap_io, uint32_t sp, size_t* bytes_io)
+{
+    const uint32_t new_cap = *cap_io < 128u ? 256u : (*cap_io * 2u);
+    const size_t new_bytes = (size_t)new_cap * sizeof(WfAbiFrame);
+    void* const m = mmap(NULL, new_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    bool ok = m != MAP_FAILED;
+    if (ok)
+    {
+        memcpy(m, *stk_io, (size_t)sp * sizeof(WfAbiFrame));
+        if (*stk_io != inline_buf)
+        {
+            (void)munmap(*stk_io, *bytes_io);
+        }
+        *stk_io = (WfAbiFrame*)m;
+        *cap_io = new_cap;
+        *bytes_io = new_bytes;
+    }
+    else
+    {
+        wf_fail_cold(eng, "no memory for SysV ABI classification");
+    }
+    return ok;
+}
+
+BUSTER_WF_COLD_END
+static uint32_t* wf_abi_alloc_seen_cold(WfEngine* eng, size_t* bytes_io)
+{
+    const size_t bytes = ((size_t)eng->struct_count + 1u) * sizeof(uint32_t);
+    void* const m = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    uint32_t* out = NULL;
+    if (m != MAP_FAILED)
+    {
+        *bytes_io = bytes;
+        out = (uint32_t*)m;
+    }
+    else
+    {
+        wf_fail_cold(eng, "no memory for SysV ABI classification");
+    }
+    return out;
+}
+
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_sysv_classify_struct_cold(WfEngine* eng, uint32_t sid)
 {
@@ -431,15 +484,14 @@ static uint32_t wf_sysv_classify_struct_cold(WfEngine* eng, uint32_t sid)
                         0u,
                         0u,
                     };
-                    typedef struct WfAbiFrame WfAbiFrame;
-                    struct WfAbiFrame
-                    {
-                        uint32_t id;
-                        uint32_t idx;
-                        uint32_t off;
-                        bool is_arr;
-                    };
-                    WfAbiFrame stk[32];
+                    WfAbiFrame stk_buf[32];
+                    WfAbiFrame* stk = stk_buf;
+                    uint32_t stk_cap = 32u;
+                    size_t stk_bytes = 0u;
+                    uint32_t* seen = NULL;
+                    size_t seen_bytes = 0u;
+                    uint32_t seen_limit = 0u;
+                    uint32_t steps = 0u;
                     uint32_t sp = 0u;
                     if (si0.first_field != 0u)
                     {
@@ -452,6 +504,17 @@ static uint32_t wf_sysv_classify_struct_cold(WfEngine* eng, uint32_t sid)
                     }
                     while (sp > 0u && eb[0] != 6u)
                     {
+                        steps += 1u;
+                        if (BUSTER_UNLIKELY(steps == 64u && seen == NULL))
+                        {
+                            seen_limit = eng->struct_count;
+                            seen = wf_abi_alloc_seen_cold(eng, &seen_bytes);
+                            if (seen == NULL)
+                            {
+                                eb[0] = 6u;
+                                break;
+                            }
+                        }
                         WfAbiFrame* const fr = &stk[sp - 1u];
                         bool have_item = false;
                         uint32_t item_ty = 0u;
@@ -530,7 +593,12 @@ static uint32_t wf_sysv_classify_struct_cold(WfEngine* eng, uint32_t sid)
                                             eb[0] = 6u;
                                         }
                                     }
-                                    else if (ai.total_bytes > 16u || item_off + ai.total_bytes > 16u || sp >= 32u)
+                                    else if (ai.total_bytes > 16u || item_off + ai.total_bytes > 16u)
+                                    {
+                                        eb[0] = 6u;
+                                    }
+                                    else if (BUSTER_UNLIKELY(sp >= stk_cap) &&
+                                             !wf_abi_grow_stack_cold(eng, &stk, stk_buf, &stk_cap, sp, &stk_bytes))
                                     {
                                         eb[0] = 6u;
                                     }
@@ -607,18 +675,29 @@ static uint32_t wf_sysv_classify_struct_cold(WfEngine* eng, uint32_t sid)
                                         }
                                         else if (nsi.first_field != 0u)
                                         {
-                                            if (sp >= 32u)
+                                            bool visit = true;
+                                            if (BUSTER_UNLIKELY(seen != NULL) && nsid <= seen_limit && item_off <= 16u)
                                             {
-                                                eb[0] = 6u;
+                                                const uint32_t bit = UINT32_C(1) << item_off;
+                                                visit = (seen[nsid] & bit) == 0u;
+                                                seen[nsid] |= bit;
                                             }
-                                            else
+                                            if (visit)
                                             {
-                                                stk[sp++] = (WfAbiFrame){
-                                                    .id = nsid,
-                                                    .idx = nsi.first_field,
-                                                    .off = item_off,
-                                                    .is_arr = false,
-                                                };
+                                                if (BUSTER_UNLIKELY(sp >= stk_cap) &&
+                                                    !wf_abi_grow_stack_cold(eng, &stk, stk_buf, &stk_cap, sp, &stk_bytes))
+                                                {
+                                                    eb[0] = 6u;
+                                                }
+                                                else
+                                                {
+                                                    stk[sp++] = (WfAbiFrame){
+                                                        .id = nsid,
+                                                        .idx = nsi.first_field,
+                                                        .off = item_off,
+                                                        .is_arr = false,
+                                                    };
+                                                }
                                             }
                                         }
                                     }
@@ -679,6 +758,15 @@ static uint32_t wf_sysv_classify_struct_cold(WfEngine* eng, uint32_t sid)
                                 }
                             }
                         }
+                    }
+
+                    if (BUSTER_UNLIKELY(stk != stk_buf))
+                    {
+                        (void)munmap(stk, stk_bytes);
+                    }
+                    if (BUSTER_UNLIKELY(seen != NULL))
+                    {
+                        (void)munmap(seen, seen_bytes);
                     }
 
                     if (eb[0] == 6u || eb[1] == 6u)

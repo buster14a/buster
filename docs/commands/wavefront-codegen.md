@@ -52,7 +52,8 @@ An attribute behind a declarator's `*`, in its parentheses or in front of a late
 `src/samples/compiler/values/request_align.c` compares layouts and placements with clang, and `unwind.c`'s
 `uw_aligned` throws and walks through a realigned frame. `sysv_packed_abi.c` checks SysV ABI classification of
 packed structs with unaligned complex, vector, bit-field, zero-length array, nested struct/union and scalar members
-across bidirectional calls with clang (#6955).
+across bidirectional calls with clang (#6955), and `sysv_deep_abi.c` checks deeply nested structs, unions and arrays
+past 32 levels across bidirectional calls, constant designation and deep zero initializers (#6956).
 
 **Arguments aligned above 16** (#6029): a memory argument goes at a multiple of its type's alignment, in the argument
 area and in memory. A call that has one saves `rsp` in a frame slot, takes the area and rounds `rsp` down
