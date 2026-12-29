@@ -85,3 +85,88 @@ uint32_t sd_sizes(void)
 {
     return (uint32_t)(sizeof(sd_grid) / sizeof(sd_grid[0])) * 1000u + (uint32_t)(sizeof(sd_rows) / sizeof(sd_rows[0]));
 }
+
+// Declarators before, between and after tile-spanning initializers (#6458): each table is >55k tokens (past the
+// default 49,152-token tile target), on many lines so the lexer streams across tiles.
+static const SdPair sd_lead = { 9, 10 }, sd_multi_a[][256] = {
+    SD_ROW(0),
+    SD_ROW(4),
+    SD_ROW(8),
+    SD_ROW(12),
+    SD_ROW(16),
+    SD_ROW(20),
+    SD_ROW(24),
+    SD_ROW(28),
+    SD_ROW(32),
+    SD_ROW(36),
+    SD_ROW(40),
+    SD_ROW(44),
+    SD_ROW(48),
+    SD_ROW(52),
+    SD_ROW(56),
+    SD_ROW(60),
+    SD_ROW(64),
+    SD_ROW(68),
+    SD_ROW(72),
+    SD_ROW(76),
+    SD_ROW(80),
+    SD_ROW(84),
+    SD_ROW(88),
+    SD_ROW(92),
+    SD_ROW(96),
+    SD_ROW(100),
+    SD_ROW(104),
+    SD_ROW(108),
+    SD_ROW(112),
+    SD_ROW(116),
+    SD_ROW(120),
+    SD_ROW(124),
+    SD_ROW(128),
+    SD_ROW(132),
+    SD_ROW(136),
+    SD_ROW(140),
+}, sd_mid = { 11, 12 }, sd_multi_b[][256] = {
+    SD_ROW(1),
+    SD_ROW(5),
+    SD_ROW(9),
+    SD_ROW(13),
+    SD_ROW(17),
+    SD_ROW(21),
+    SD_ROW(25),
+    SD_ROW(29),
+    SD_ROW(33),
+    SD_ROW(37),
+    SD_ROW(41),
+    SD_ROW(45),
+    SD_ROW(49),
+    SD_ROW(53),
+    SD_ROW(57),
+    SD_ROW(61),
+    SD_ROW(65),
+    SD_ROW(69),
+    SD_ROW(73),
+    SD_ROW(77),
+    SD_ROW(81),
+    SD_ROW(85),
+    SD_ROW(89),
+    SD_ROW(93),
+    SD_ROW(97),
+    SD_ROW(101),
+    SD_ROW(105),
+    SD_ROW(109),
+    SD_ROW(113),
+    SD_ROW(117),
+    SD_ROW(121),
+    SD_ROW(125),
+    SD_ROW(129),
+    SD_ROW(133),
+    SD_ROW(137),
+    SD_ROW(141),
+}, *sd_tail_ptr = &sd_multi_b[35][255], sd_tail = { 13, 14 };
+
+int32_t sd_multi_check(void)
+{
+    return sd_lead.a * 100000 + sd_lead.b * 10000 + sd_mid.a * 1000 + sd_mid.b * 100 + sd_tail.a * 10 + sd_tail.b +
+           sd_multi_a[0][0].a + sd_multi_a[35][255].a * 7 + sd_multi_a[35][255].b + sd_tail_ptr->a * 11 + sd_tail_ptr->b +
+           (int32_t)(sizeof(sd_multi_a) / sizeof(sd_multi_a[0])) * 13 + (int32_t)(sizeof(sd_multi_b) / sizeof(sd_multi_b[0])) * 17;
+}

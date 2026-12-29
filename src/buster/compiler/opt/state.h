@@ -417,6 +417,16 @@ struct WfOptUnitStore
     uint32_t fallback_ref_cap;
 };
 
+typedef struct WfOptSpecRes WfOptSpecRes;
+struct WfOptSpecRes
+{
+    WfOptTypeId base_ty;
+    WfOptDeclAttr attr;
+    uint32_t vec_bytes;
+    bool is_typedef;
+    bool seen;
+};
+
 typedef struct WfOptCtx WfOptCtx;
 struct WfOptCtx
 {
@@ -491,6 +501,7 @@ struct WfOptCtx
     // Cached identifier ID for C17 `_Atomic` (not in -O0 wf_keywords[] -> zero -O0 impact).
     uint32_t id_atomic;
     uint32_t cur_decl_start;
+    WfOptSpecRes stream_spec;
     uint32_t next_enum_id;
     uint32_t next_tbaa_record;
     uint8_t cur_fp_contract;
