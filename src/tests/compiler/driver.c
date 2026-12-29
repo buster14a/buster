@@ -2521,6 +2521,170 @@ static bool wf_test_c_std_isolation(void)
     return ok;
 }
 
+// C23 `nullptr` keyword vs pre-C23 ordinary identifier isolation across reused WfEngine (#6772).
+static bool wf_test_c23_nullptr_isolation(void)
+{
+    bool ok = false;
+    char dir[] = "/tmp/wf_c23_np_iso_XXXXXX";
+    if (mkdtemp(dir) != NULL)
+    {
+        char hdr_path[PATH_MAX];
+        char unit_path[PATH_MAX];
+        char inc_flag[PATH_MAX];
+        snprintf(hdr_path, sizeof(hdr_path), "%s/shared.h", dir);
+        snprintf(unit_path, sizeof(unit_path), "%s/unit.c", dir);
+        snprintf(inc_flag, sizeof(inc_flag), "-I%s", dir);
+        static const char hdr_src[] =
+            "#if defined(nullptr)\n"
+            "#define WF_NP_HDR_MODE 1\n"
+            "#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L\n"
+            "#define WF_NP_HDR_MODE 2\n"
+            "#else\n"
+            "#define WF_NP_HDR_MODE 3\n"
+            "#endif\n";
+        static const char unit_src[] =
+            "#include \"shared.h\"\n"
+            "#if defined(nullptr)\n"
+            "enum { WF_NP_CODE = WF_NP_HDR_MODE * 1000 + nullptr };\n"
+            "int wf_np_iso_fn(void) { return nullptr; }\n"
+            "#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L\n"
+            "typedef __typeof__(nullptr) wf_np_t;\n"
+            "enum {\n"
+            "    WF_NP_CODE = WF_NP_HDR_MODE * 1000 + (int)sizeof(nullptr) * 10 +\n"
+            "                 _Generic(nullptr, wf_np_t: 3, void *: 1, default: 0)\n"
+            "};\n"
+            "int wf_np_iso_fn(void) { int *p = nullptr; return p == nullptr && p == 0; }\n"
+            "#else\n"
+            "enum { WF_NP_CODE = WF_NP_HDR_MODE * 1000 + 17 };\n"
+            "int wf_np_iso_fn(void) { int nullptr = 17; return nullptr; }\n"
+            "#endif\n";
+        FILE* const hf = fopen(hdr_path, "wb");
+        FILE* const uf = fopen(unit_path, "wb");
+        const bool wrote = hf != NULL && uf != NULL &&
+                           fwrite(hdr_src, 1u, sizeof(hdr_src) - 1u, hf) == sizeof(hdr_src) - 1u &&
+                           fwrite(unit_src, 1u, sizeof(unit_src) - 1u, uf) == sizeof(unit_src) - 1u;
+        if (hf != NULL)
+        {
+            fclose(hf);
+        }
+        if (uf != NULL)
+        {
+            fclose(uf);
+        }
+        if (wrote && wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_BATCH))
+        {
+            typedef struct WfNpIsoStep WfNpIsoStep;
+            struct WfNpIsoStep
+            {
+                const char* flag0;
+                const char* flag1;
+                const char* flag2;
+                bool reset_before_apply;
+                bool pooled;
+                int want;
+            };
+            static const WfNpIsoStep steps[] = {
+                { "-std=c17", NULL, NULL, false, true, 3017 },
+                { "-std=c23", NULL, NULL, false, true, 2083 },
+                { "-std=gnu17", NULL, NULL, true, false, 3017 },
+                { "-std=gnu23", NULL, NULL, false, true, 2083 },
+                { "-std=c23", "-Dnullptr=7", NULL, false, false, 1007 },
+                { "-std=c23", "-Dnullptr=7", "-Unullptr", true, false, 2083 },
+                { "-std=c90", NULL, NULL, false, true, 3017 },
+                { "-std=c23", NULL, NULL, false, true, 2083 },
+            };
+            eng.batch_mode = true;
+            ok = true;
+            for (uint32_t s = 0u; ok && s < (uint32_t)(sizeof(steps) / sizeof(steps[0])); s += 1u)
+            {
+                if (s != 0u && steps[s].reset_before_apply)
+                {
+                    wf_engine_reset_warm(&eng);
+                }
+                WfCli cli;
+                memset(&cli, 0, sizeof(cli));
+                cli.tool = "buster-wf";
+                char* av[8];
+                int ac = 0;
+                av[ac++] = "buster-wf";
+                av[ac++] = "-c";
+                av[ac++] = inc_flag;
+                if (steps[s].flag0 != NULL)
+                {
+                    av[ac++] = (char*)steps[s].flag0;
+                }
+                if (steps[s].flag1 != NULL)
+                {
+                    av[ac++] = (char*)steps[s].flag1;
+                }
+                if (steps[s].flag2 != NULL)
+                {
+                    av[ac++] = (char*)steps[s].flag2;
+                }
+                av[ac++] = unit_path;
+                for (int ai = 1; ai < ac; ai += 1)
+                {
+                    wf_cli_take(&cli, ac, av, &ai);
+                }
+                if (!wf_cli_check(&cli))
+                {
+                    fprintf(stderr, "FAIL: wf_test_c23_nullptr_isolation step %u cli errors=%u\n", s, cli.error_count);
+                    ok = false;
+                }
+                else
+                {
+                    wf_cli_apply(&cli, &eng);
+                    if (s != 0u && !steps[s].reset_before_apply)
+                    {
+                        if (steps[s].pooled && wf_pre_pool_active(&eng))
+                        {
+                            eng.deferred_warm_reset = true;
+                        }
+                        else
+                        {
+                            wf_engine_reset_warm(&eng);
+                        }
+                    }
+                    const bool built = steps[s].pooled
+                                           ? wf_compile_unit_pooled(&eng, unit_path, false)
+                                           : (wf_read_source_into_slab(&eng, unit_path) && wf_compile_memory(&eng, false));
+                    int got = -1;
+                    if (built)
+                    {
+                        for (uint32_t id = 1u; id <= eng.ident_count; id += 1u)
+                        {
+                            if (eng.ident_str_len[id] == 10u && memcmp(wf_ident_ptr(&eng, id), "WF_NP_CODE", 10u) == 0)
+                            {
+                                got = (int)wf_val_disp(eng.binds[id]);
+                                break;
+                            }
+                        }
+                    }
+                    if (!built || got != steps[s].want)
+                    {
+                        fprintf(stderr, "FAIL: wf_test_c23_nullptr_isolation step %u (%s %s): built=%d got=%d want=%d reason=%s\n",
+                                s, steps[s].flag0 != NULL ? steps[s].flag0 : "",
+                                steps[s].flag1 != NULL ? steps[s].flag1 : "",
+                                (int)built, got, steps[s].want,
+                                eng.fail_reason != NULL ? eng.fail_reason : "(none)");
+                        ok = false;
+                    }
+                }
+            }
+            if (ok)
+            {
+                printf("wf_test_c23_nullptr_isolation: PASS (%u cross-mode nullptr isolation steps)\n",
+                       (unsigned)(sizeof(steps) / sizeof(steps[0])));
+            }
+            wf_engine_destroy(&eng);
+        }
+        (void)unlink(hdr_path);
+        (void)unlink(unit_path);
+        (void)rmdir(dir);
+    }
+    return ok;
+}
+
 // Cache soundness when callers mutate -D / -U string buffers in place at identical pointer addresses (#6740 review):
 // verifies preamble pool (wf_compile_unit_pooled + deferred_warm_reset), post-reset predef_snap invalidation,
 // lazy macro bodies, hosted/freestanding flips, and zero-CLI-define fast-path edition/strictness switches.
@@ -3692,7 +3856,7 @@ static int wf_run_oracle_test(void)
                                         }
                                         if (!done)
                                         {
-                                            if (!wf_test_c_std_isolation() || !wf_test_predef_reuse_same_ptr())
+                                            if (!wf_test_c_std_isolation() || !wf_test_c23_nullptr_isolation() || !wf_test_predef_reuse_same_ptr())
                                             {
                                                 result = 1;
                                                 done = true;

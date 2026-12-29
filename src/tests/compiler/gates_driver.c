@@ -1046,6 +1046,171 @@ static void wf_dr_c23_auto_guard(WfFx* fx, const char* opt_driver)
     }
 }
 
+// C23 `nullptr` constant and distinct `nullptr_t` conformance across buster-cc, buster-wf and buster-opt (#6772).
+static void wf_dr_c23_nullptr(WfFx* fx, const char* opt_driver)
+{
+    static const WfDrFile files[] = {
+        { "c23_nullptr/core.c",
+          "typedef __typeof__(nullptr) nt;\n"
+          "_Static_assert(sizeof(nullptr) == sizeof(void *), \"sizeof\");\n"
+          "_Static_assert(_Alignof(nt) == _Alignof(void *), \"alignof\");\n"
+          "_Static_assert(_Generic(nullptr, nt: 1, void *: 2, int: 3, default: 4) == 1, \"gen_np\");\n"
+          "_Static_assert(_Generic((void *)nullptr, void *: 1, nt: 2, default: 3) == 1, \"gen_vp\");\n"
+          "_Static_assert(_Generic(1 ? nullptr : (int *)0, int *: 1, nt: 2, default: 3) == 1, \"gen_tp\");\n"
+          "_Static_assert(_Generic(1 ? nullptr : nullptr, nt: 1, void *: 2, default: 3) == 1, \"gen_tn\");\n"
+          "static int *g_ip = nullptr;\n"
+          "static _Bool g_b = nullptr;\n"
+          "static nt g_n0 = nullptr;\n"
+          "static nt g_n1 = 0;\n"
+          "static nt g_n2 = (void *)0;\n"
+          "static nt g_arr[2] = { nullptr, 0 };\n"
+          "typedef struct { nt a; int b; } NpBox;\n"
+          "static NpBox g_box = { nullptr, 41 };\n"
+          "static int g_hits = 0;\n"
+          "static nt make_np(void) { g_hits += 1; return nullptr; }\n"
+          "static nt id_np(nt x) { return x; }\n"
+          "static int take_many(int a, nt n1, int b, nt n2, int c, nt n3, int d, nt n4) {\n"
+          "    return a + b + c + d + (n1 == nullptr) + (n2 == nullptr) + (n3 == nullptr) + (n4 == nullptr);\n"
+          "}\n"
+          "static int take_va(int count, ...) {\n"
+          "    __builtin_va_list ap;\n"
+          "    __builtin_va_start(ap, count);\n"
+          "    void *p = __builtin_va_arg(ap, void *);\n"
+          "    void *q = __builtin_va_arg(ap, void *);\n"
+          "    int tail = __builtin_va_arg(ap, int);\n"
+          "    __builtin_va_end(ap);\n"
+          "    return (p == nullptr && q == nullptr) ? tail : -1;\n"
+          "}\n"
+          "static void fn_np(nt x) { (void)x; }\n"
+          "static void fn_vp(void *x) { (void)x; }\n"
+          "#define STR1(x) #x\n"
+          "#define STR(x) STR1(x)\n"
+          "#define CAT1(a, b) a##b\n"
+          "#define CAT(a, b) CAT1(a, b)\n"
+          "#define nullptr 42\n"
+          "static int macro_redef(void) { return nullptr; }\n"
+          "#undef nullptr\n"
+          "int get(void) {\n"
+          "    int *p = nullptr;\n"
+          "    if (!(p == nullptr && p == 0)) return -1;\n"
+          "    if (g_ip != nullptr || g_b != 0 || g_n0 != nullptr || g_n1 != nullptr || g_n2 != nullptr) return -2;\n"
+          "    if (g_arr[0] != nullptr || g_arr[1] != nullptr || g_box.a != nullptr || g_box.b != 41) return -3;\n"
+          "    nt x = nullptr;\n"
+          "    const nt cx = 0;\n"
+          "    nt y = (void *)0;\n"
+          "    if (_Generic(x, nt: 1, void *: 2, default: 0) != 1) return -4;\n"
+          "    if (_Generic(&x, nt *: 1, const nt *: 2, void **: 3, long *: 4, default: 0) != 1) return -5;\n"
+          "    if (_Generic(&cx, const nt *: 1, nt *: 2, default: 0) != 1) return -6;\n"
+          "    if (_Generic(&fn_np, void (*)(nt): 1, void (*)(void *): 2, default: 0) != 1) return -7;\n"
+          "    if (_Generic(&fn_vp, void (*)(nt): 1, void (*)(void *): 2, default: 0) != 2) return -8;\n"
+          "    int v = 9;\n"
+          "    int *q = (v > 0 ? nullptr : &v);\n"
+          "    if (q != nullptr || (v < 0 ? nullptr : &v) != &v) return -9;\n"
+          "    if ((_Bool)x || !(!x) || (x ? 1 : 0)) return -10;\n"
+          "    g_hits = 0;\n"
+          "    _Bool sb = make_np();\n"
+          "    void *sv = make_np();\n"
+          "    if (sb || sv != nullptr || g_hits != 2) return -11;\n"
+          "    if (id_np(y) != nullptr || take_many(1, nullptr, 2, 0, 3, (void *)0, 4, x) != 14) return -12;\n"
+          "    if (take_va(2, nullptr, x, 77) != 77) return -13;\n"
+          "    const char *s = STR(nullptr);\n"
+          "    int *cp = CAT(null, ptr);\n"
+          "    if (s[0] != 'n' || s[6] != 'r' || cp != nullptr || macro_redef() != 42) return -14;\n"
+          "    return 1234;\n"
+          "}\n" },
+        { "c23_nullptr/stddef_gnu23.c",
+          "#include <stddef.h>\n"
+          "int get(void) {\n"
+          "    nullptr_t n = nullptr;\n"
+          "    int x = 5;\n"
+          "    int *p = nullptr ?: &x;\n"
+          "    int g = _Generic(n, nullptr_t: 1, void *: 2, default: 0);\n"
+          "    return (sizeof(nullptr_t) == sizeof(void *) && g == 1 && p == &x && *p == 5) ? 2311 : -1;\n"
+          "}\n" },
+        { "c23_nullptr/pre_c23_ident.c",
+          "typedef int nullptr_t;\n"
+          "struct S { int nullptr; };\n"
+          "static int fn(int nullptr) { return nullptr + 1; }\n"
+          "int get(void) {\n"
+          "    nullptr_t nullptr = 10;\n"
+          "    struct S s;\n"
+          "    s.nullptr = 20;\n"
+          "    return nullptr + s.nullptr + fn(30);\n"
+          "}\n" },
+        { "c23_nullptr/bad_to_int.c", "int f(void) { return (int)nullptr; }\n" },
+        { "c23_nullptr/bad_to_int_init.c", "int f(void) { int x = nullptr; return x; }\n" },
+        { "c23_nullptr/bad_from_1.c", "typedef __typeof__(nullptr) nt; int f(void) { nt x = 1; return x == nullptr; }\n" },
+        { "c23_nullptr/bad_from_ptr.c", "typedef __typeof__(nullptr) nt; int f(int *p) { nt x = p; return x == nullptr; }\n" },
+        { "c23_nullptr/bad_from_void_np.c", "typedef __typeof__(nullptr) nt; int f(void) { nt x = (void *)nullptr; return x == nullptr; }\n" },
+        { "c23_nullptr/bad_from_cvoid0.c", "typedef __typeof__(nullptr) nt; int f(void) { nt x = (const void *)0; return x == nullptr; }\n" },
+        { "c23_nullptr/bad_eq_int.c", "int f(int x) { return nullptr == x; }\n" },
+        { "c23_nullptr/bad_rel.c", "int f(void) { return nullptr < nullptr; }\n" },
+        { "c23_nullptr/bad_arith.c", "int f(void) { return (nullptr + 1) == nullptr; }\n" },
+        { "c23_nullptr/bad_lval.c", "void *f(void) { return &nullptr; }\n" },
+        { "c23_nullptr/bad_tern_0.c", "int f(int c) { return (c ? nullptr : 0) == nullptr; }\n" },
+        { "c23_nullptr/bad_switch.c", "int f(void) { switch (nullptr) { default: return 0; } }\n" },
+        { "c23_nullptr/bad_call.c", "void f(void) { nullptr(); }\n" },
+        { "c23_nullptr/bad_bitfield.c", "typedef __typeof__(nullptr) nt; struct S { nt x : 1; } s;\n" },
+        { "c23_nullptr/bad_static_arr.c", "typedef __typeof__(nullptr) nt; static nt g[2] = { 1 };\n" },
+        { "c23_nullptr/bad_real.c", "int f(void) { return __real__ nullptr == 0; }\n" },
+    };
+    static const char* const c23_modes[] = { "-std=c23", "-std=gnu23" };
+    static const char* const pre_c23_modes[] = {
+        "-std=c90", "-std=iso9899:199409", "-std=c99", "-std=c11", "-std=c17", "-std=gnu17", "-ansi",
+    };
+    static const char* const bad_cases[] = {
+        "c23_nullptr/bad_to_int.c", "c23_nullptr/bad_to_int_init.c", "c23_nullptr/bad_from_1.c",
+        "c23_nullptr/bad_from_ptr.c", "c23_nullptr/bad_from_void_np.c", "c23_nullptr/bad_from_cvoid0.c",
+        "c23_nullptr/bad_eq_int.c", "c23_nullptr/bad_rel.c", "c23_nullptr/bad_arith.c",
+        "c23_nullptr/bad_lval.c", "c23_nullptr/bad_tern_0.c", "c23_nullptr/bad_switch.c",
+        "c23_nullptr/bad_call.c", "c23_nullptr/bad_bitfield.c", "c23_nullptr/bad_static_arr.c",
+        "c23_nullptr/bad_real.c",
+    };
+    const char* const drivers[4] = { fx->cc, fx->extra, opt_driver, opt_driver };
+    static const char* const driver_flags[4] = { "", "", "-O2", "-O2 --opt-strict --opt-verify" };
+    wf_dr_write_files(fx, files, BUSTER_WF_FX_COUNT(files));
+
+    char arguments[256];
+    char opt_arguments[320];
+    for (uint32_t m = 0u; m < BUSTER_WF_FX_COUNT(c23_modes); m += 1u)
+    {
+        snprintf(arguments, sizeof(arguments), "%s c23_nullptr/core.c", c23_modes[m]);
+        wf_dr_same_value(fx, arguments, "1234");
+        snprintf(opt_arguments, sizeof(opt_arguments), "-O2 --opt-strict --opt-verify %s", arguments);
+        const char* const got = wf_dr_value(fx, opt_driver, opt_arguments);
+        if (strcmp(got, "1234") != 0)
+        {
+            wf_fx_fail(fx, "buster-opt %s: value %s, want 1234", opt_arguments, got);
+        }
+    }
+    wf_dr_same_value(fx, "-std=gnu23 c23_nullptr/stddef_gnu23.c", "2311");
+    const char* const stddef_got = wf_dr_value(fx, opt_driver, "-O2 --opt-strict --opt-verify -std=gnu23 c23_nullptr/stddef_gnu23.c");
+    if (strcmp(stddef_got, "2311") != 0)
+    {
+        wf_fx_fail(fx, "buster-opt -std=gnu23 c23_nullptr/stddef_gnu23.c: value %s, want 2311", stddef_got);
+    }
+    for (uint32_t m = 0u; m < BUSTER_WF_FX_COUNT(pre_c23_modes); m += 1u)
+    {
+        snprintf(arguments, sizeof(arguments), "%s c23_nullptr/pre_c23_ident.c", pre_c23_modes[m]);
+        wf_dr_same_value(fx, arguments, "61");
+        snprintf(opt_arguments, sizeof(opt_arguments), "-O2 --opt-strict --opt-verify %s", arguments);
+        const char* const got = wf_dr_value(fx, opt_driver, opt_arguments);
+        if (strcmp(got, "61") != 0)
+        {
+            wf_fx_fail(fx, "buster-opt %s: value %s, want 61", opt_arguments, got);
+        }
+    }
+    for (uint32_t c = 0u; c < BUSTER_WF_FX_COUNT(bad_cases); c += 1u)
+    {
+        for (uint32_t d = 0u; d < 4u; d += 1u)
+        {
+            (void)unlink(wf_dr_at(fx, "run/c23_np.o"));
+            wf_dr_refuse(fx, "error:", drivers[d], "", "%s -std=c23 -c %s -o run/c23_np.o", driver_flags[d], bad_cases[c]);
+            wf_dr_need_absent(fx, "refused invalid C23 nullptr use", "run/c23_np.o");
+        }
+    }
+}
+
 static void wf_dr_accepted(WfFx* fx)
 {
     // The object is byte-identical.
@@ -1199,6 +1364,7 @@ static void wf_dr_accepted(WfFx* fx)
         }
     }
     wf_dr_c23_auto_guard(fx, opt_driver);
+    wf_dr_c23_nullptr(fx, opt_driver);
     for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(searches); i += 1u)
     {
         wf_dr_same_value(fx, searches[i], NULL);

@@ -2120,6 +2120,133 @@ static bool test_opt1_predef_reuse_same_ptr(void)
     return ok;
 }
 
+// Test 16: C23 `nullptr_t` capture (WF_OPT_TY_NULLPTR, pointers, signatures, typeof(nullptr)) and pre-C23 restoration (#6772).
+static bool test_opt1_c23_nullptr(void)
+{
+    bool ok = false;
+    static const char c23_src[] =
+        "typedef __typeof__(nullptr) nt;\n"
+        "nt g_np = nullptr;\n"
+        "nt *g_pnp;\n"
+        "const nt *g_cpnp;\n"
+        "nt (*g_fnp)(nt, nt *, void *);\n"
+        "nt f_np(nt a, nt *b, void *c) { (void)a; (void)b; (void)c; return nullptr; }\n";
+    static const char gnu23_src[] =
+        "typedef typeof(nullptr) nullptr_t;\n"
+        "nullptr_t g_gnu_np = nullptr;\n"
+        "nullptr_t *g_gnu_pnp;\n"
+        "int f_gnu_np(nullptr_t a) { return a == nullptr; }\n";
+    static const char c17_src[] =
+        "int nullptr = 7;\n"
+        "int f_c17(void) { return nullptr; }\n";
+
+    wf_engine_destroy(&t_eng);
+    memset(&t_eng, 0, sizeof(t_eng));
+    memset(&t_opt, 0, sizeof(t_opt));
+    const WfOptCfg cfg = wf_opt_test_default_cfg();
+    if (wf_engine_init_ex(&t_eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_BATCH) && wf_opt_init_cold(&t_eng, &t_opt, &cfg))
+    {
+        t_eng.batch_mode = true;
+        t_eng.pre_pool_off = true;
+        ok = true;
+
+        // Step 1: -std=c23 capture of __typeof__(nullptr), pointer, const pointer and function signature.
+        WfCli cli;
+        memset(&cli, 0, sizeof(cli));
+        cli.tool = "buster-opt";
+        char* av0[4] = { "buster-opt", "-std=c23", "-c", "np_c23.c" };
+        for (int i = 1; i < 4; i += 1)
+        {
+            wf_cli_take(&cli, 4, av0, &i);
+        }
+        wf_cli_apply(&cli, &t_eng);
+        const bool b0 = wf_load_source_buf_into_slab(&t_eng, "np_c23.c", (const uint8_t*)c23_src, (uint64_t)(sizeof(c23_src) - 1u)) &&
+                        wf_compile_memory(&t_eng, false);
+        const WfOptType* const t_np = b0 ? wf_opt_test_type_of(&t_eng, "g_np") : NULL;
+        const WfOptType* const t_pnp = b0 ? wf_opt_test_type_of(&t_eng, "g_pnp") : NULL;
+        const WfOptType* const t_cpnp = b0 ? wf_opt_test_type_of(&t_eng, "g_cpnp") : NULL;
+        const WfOptType* const t_fnp = b0 ? wf_opt_test_type_of(&t_eng, "g_fnp") : NULL;
+        const WfOptFnDesc* const f_np = b0 ? wf_opt_test_find_fn(&t_eng, "f_np") : NULL;
+        if (!b0 || t_np == NULL || t_np->kind != WF_OPT_TY_NULLPTR || t_np->tbaa_class != BUSTER_WF_TBAA_POINTER ||
+            t_pnp == NULL || t_pnp->kind != WF_OPT_TY_POINTER || t_opt.types[t_pnp->target].kind != WF_OPT_TY_NULLPTR ||
+            t_cpnp == NULL || t_cpnp->kind != WF_OPT_TY_POINTER || t_opt.types[t_cpnp->target].kind != WF_OPT_TY_NULLPTR ||
+            (t_opt.types[t_cpnp->target].quals & BUSTER_WF_OPT_Q_CONST) == 0u ||
+            t_fnp == NULL || t_fnp->kind != WF_OPT_TY_POINTER || t_opt.types[t_fnp->target].kind != WF_OPT_TY_FUNC ||
+            f_np == NULL)
+        {
+            fprintf(stderr, "FAIL [opt1_c23_nullptr]: -std=c23 capture mismatch (built=%d reason=%s)\n",
+                    (int)b0, t_eng.fail_reason != NULL ? t_eng.fail_reason : "(none)");
+            ok = false;
+        }
+        else
+        {
+            const WfOptFnSig* const sig = &t_opt.fn_sigs[t_opt.types[t_fnp->target].target];
+            if (t_opt.types[sig->ret_ty].kind != WF_OPT_TY_NULLPTR || sig->nparams != 3u ||
+                t_opt.types[t_opt.fn_sig_params[sig->param_off + 0u]].kind != WF_OPT_TY_NULLPTR ||
+                t_opt.types[t_opt.fn_sig_params[sig->param_off + 1u]].kind != WF_OPT_TY_POINTER ||
+                t_opt.types[t_opt.types[t_opt.fn_sig_params[sig->param_off + 1u]].target].kind != WF_OPT_TY_NULLPTR ||
+                t_opt.types[t_opt.types[t_opt.fn_sig_params[sig->param_off + 2u]].target].kind != WF_OPT_TY_VOID)
+            {
+                fprintf(stderr, "FAIL [opt1_c23_nullptr]: g_fnp signature capture mismatch\n");
+                ok = false;
+            }
+        }
+
+        // Step 2: -std=gnu23 capture of `typeof(nullptr)` (as in <stddef.h>).
+        if (ok)
+        {
+            wf_engine_reset_warm(&t_eng);
+            memset(&cli, 0, sizeof(cli));
+            cli.tool = "buster-opt";
+            char* av1[4] = { "buster-opt", "-std=gnu23", "-c", "np_gnu23.c" };
+            for (int i = 1; i < 4; i += 1)
+            {
+                wf_cli_take(&cli, 4, av1, &i);
+            }
+            wf_cli_apply(&cli, &t_eng);
+            const bool b1 = wf_load_source_buf_into_slab(&t_eng, "np_gnu23.c", (const uint8_t*)gnu23_src, (uint64_t)(sizeof(gnu23_src) - 1u)) &&
+                            wf_compile_memory(&t_eng, false);
+            const WfOptType* const g_np = b1 ? wf_opt_test_type_of(&t_eng, "g_gnu_np") : NULL;
+            const WfOptType* const g_pnp = b1 ? wf_opt_test_type_of(&t_eng, "g_gnu_pnp") : NULL;
+            if (!b1 || g_np == NULL || g_np->kind != WF_OPT_TY_NULLPTR ||
+                g_pnp == NULL || g_pnp->kind != WF_OPT_TY_POINTER || t_opt.types[g_pnp->target].kind != WF_OPT_TY_NULLPTR)
+            {
+                fprintf(stderr, "FAIL [opt1_c23_nullptr]: -std=gnu23 typeof(nullptr) capture mismatch (built=%d reason=%s)\n",
+                        (int)b1, t_eng.fail_reason != NULL ? t_eng.fail_reason : "(none)");
+                ok = false;
+            }
+        }
+
+        // Step 3: warm reset back to -std=c17 restores `nullptr` as an ordinary identifier.
+        if (ok)
+        {
+            wf_engine_reset_warm(&t_eng);
+            memset(&cli, 0, sizeof(cli));
+            cli.tool = "buster-opt";
+            char* av2[4] = { "buster-opt", "-std=c17", "-c", "np_c17.c" };
+            for (int i = 1; i < 4; i += 1)
+            {
+                wf_cli_take(&cli, 4, av2, &i);
+            }
+            wf_cli_apply(&cli, &t_eng);
+            const bool b2 = wf_load_source_buf_into_slab(&t_eng, "np_c17.c", (const uint8_t*)c17_src, (uint64_t)(sizeof(c17_src) - 1u)) &&
+                            wf_compile_memory(&t_eng, false);
+            const WfOptType* const c17_np = b2 ? wf_opt_test_type_of(&t_eng, "nullptr") : NULL;
+            if (!b2 || c17_np == NULL || c17_np->kind != WF_OPT_TY_INT)
+            {
+                fprintf(stderr, "FAIL [opt1_c23_nullptr]: -std=c17 ordinary identifier restore failed (built=%d reason=%s)\n",
+                        (int)b2, t_eng.fail_reason != NULL ? t_eng.fail_reason : "(none)");
+                ok = false;
+            }
+        }
+        if (ok)
+        {
+            printf("  [opt1_c23_nullptr] PASS (c23/gnu23 WF_OPT_TY_NULLPTR capture + c17 warm-reset restore)\n");
+        }
+    }
+    return ok;
+}
+
 static bool wf_opt1_test_run(void)
 {
     printf("=== Wavefront Opt-1 (#5522) Unit & Negative Tests ===\n");
@@ -2139,10 +2266,11 @@ static bool wf_opt1_test_run(void)
     ok = test_opt1_prologue_check() && ok;
     ok = test_opt1_c_std_isolation() && ok;
     ok = test_opt1_predef_reuse_same_ptr() && ok;
+    ok = test_opt1_c23_nullptr() && ok;
     wf_engine_destroy(&t_eng);
     if (ok)
     {
-        printf("=== Wavefront Opt-1 (#5522): ALL 15 TEST GROUPS PASS ===\n");
+        printf("=== Wavefront Opt-1 (#5522): ALL 16 TEST GROUPS PASS ===\n");
     }
     else
     {
