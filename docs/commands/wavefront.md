@@ -107,13 +107,13 @@ Both drivers read their gcc/clang options through `src/buster/compiler/cli.c` (`
 
 | Class | Options | Behaviour |
 | --- | --- | --- |
-| Supported | `-c`, `-o FILE`/`-oFILE`, `-I`, `-D`, `-U`, `-include`, `-iquote`, `-isystem`, `-idirafter` (joined and separate), `-nostdinc`, `-pthread` (`_REENTRANT`), `-std=` C99, C11 and C17 values (`__STDC_VERSION__` and `__STRICT_ANSI__` as clang 23 sets them), `-ffreestanding`/`-fhosted` (`__STDC_HOSTED__`), `-x c`, `-MD`, `-MMD`, `-MF`, `-MT`, `-MQ`, `-MP`, `@manifest`/`--manifest FILE`, `--manifest-report FILE` | As clang; manifest entries and reports in [batch manifest](#batch-manifest-5307) |
+| Supported | `-c`, `-o FILE`/`-oFILE`, `-I`, `-D`, `-U`, `-include`, `-iquote`, `-isystem`, `-idirafter` (joined and separate), `-nostdinc`, `-pthread` (`_REENTRANT`), `-ansi` and `-std=` C90, 1995 amendment (`iso9899:199409`), C99, C11, C17/C18 and C23 ISO/GNU aliases (option and preprocessing mode selection: `__STDC_VERSION__`, `__STRICT_ANSI__` and trigraphs as clang 23 sets them; default GNU17; C23 language features remain open), `-ffreestanding`/`-fhosted` (`__STDC_HOSTED__`), `-x c`, `-MD`, `-MMD`, `-MF`, `-MT`, `-MQ`, `-MP`, `@manifest`/`--manifest FILE`, `--manifest-report FILE` | As clang; manifest entries and reports in [batch manifest](#batch-manifest-5307) |
 | Ignored | `-O`, `-O0`..`-O3`, `-Os`, `-Oz`, `-Og`, `-g*`, `-W*` (but `-Wp,` and `-Wa,`), `-w`, `-pedantic`, `-pipe`, `-m64`, `-mcx16`, `-march=`, `-mtune=`, and the `-f` flags in `wf_cli_ignored_exact`/`wf_cli_ignored_prefix` | The object is byte-identical |
-| Rejected | everything else: `-E`, `-S`, `-M`, `-MM`, `-m32`, `-mx32`, `-funsigned-char`, `-fshort-enums`, `-fshort-wchar`, `-fpack-struct*`, `-fPIC`/`-fpic`, `-fcommon`, `-Ofast`, `-ansi`, `-std=c89`/`c23`, ... | Exit 1, a diagnostic naming the option, no object or depfile |
+| Rejected | everything else: `-E`, `-S`, `-M`, `-MM`, `-m32`, `-mx32`, `-funsigned-char`, `-fshort-enums`, `-fshort-wchar`, `-fpack-struct*`, `-fPIC`/`-fpic`, `-fcommon`, `-Ofast`, `-std=c2y`/`gnu2y`, unknown `-std=` values, ... | Exit 1, a diagnostic naming the option, no object or depfile |
 
 An option that takes an operand (`-imacros`, `-isysroot`, `--sysroot`, `-iprefix`, `-iwithprefix`, `-Xclang`,
 `-Xpreprocessor`, `-MJ`, `-target`, `--param`, `-L`, `-l`, ...) consumes it whether it is supported or rejected, so
-the operand is never compiled as an input. Limits (64 include directories, 253 `-D`, 64 `-U`, 16 `-include`, 2,048
+the operand is never compiled as an input. Limits (64 include directories, 254 `-D`, 64 `-U`, 16 `-include`, 2,048
 inputs) are errors, not truncation. A definition's text has no limit of its own (#6575): Linux takes arguments up to 128 KiB. `-fpie`/`-fPIE`/`-fno-pic` are ignored because the engine's relocations (`PC32`,
 `PLT32`, `64`, `TPOFF32`, `GOTTPOFF`, `REX_GOTPCRELX`) link into non-PIC and PIE executables, whose linker may be GNU `ld`,
 `lld` or `buster-ld` ([addresses from outside](wavefront-codegen.md#addresses-from-outside-the-unit-6106)); `-fpic`/`-fPIC`
@@ -148,10 +148,11 @@ read with `pread`, which a pipe refuses, until a call gives nothing: a short one
 answers in pieces. That is one call more for a small file, about 0.7% of the time of musl's 1,336 files on the 9700X. A batch that reads its inputs ahead leaves a pipe open for its
 turn, since its writer may wait for an earlier object.
 
-**Trigraphs** (#6535) are replaced under `-std=c99`, `c11` and `c17`, and not in the GNU modes, as in clang and gcc.
-`wf_replace_trigraphs_cold` does it once for each file as it is loaded, before anything looks at the text, so the caches of headers
-and preambles hold replaced text. All units of a process have one mode. A `-D` definition gets the same. The C++ driver doesn't
-replace any yet, not even where C++14 and older do.
+**Trigraphs** (#6535, #6740) are replaced under `-ansi` and the strict ISO `-std=` options prior to C23 (`c89`, `c90`,
+`iso9899:1990`, `iso9899:199409`, `c99`, `c11`, `c17` and their ISO aliases), and disabled in the GNU modes and C23, as in
+clang and gcc. `wf_replace_trigraphs_cold` does it once for each file as it is loaded, before anything looks at the text, so the
+caches of headers and preambles hold replaced text; VFS, header-replay, predefine-snapshot and preamble-pool keys include the
+edition and strictness. A `-D` definition gets the same. The C++ driver doesn't replace any yet, not even where C++14 and older do.
 
 **Include search** is gcc's: `#include "..."` searches the including file's directory, then the `-iquote`
 directories; both forms then search every `-I` directory, every `-isystem` directory, the system directories and

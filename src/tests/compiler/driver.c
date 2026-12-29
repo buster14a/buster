@@ -2337,6 +2337,190 @@ static bool wf_test_record_format(void)
 }
 #endif
 
+// C edition / strictness / trigraph isolation across units in one reused WfEngine (#6740):
+// exercises VFS, hdr_pool, predef_snap, and pre_pool (including deferred_warm_reset and post-reset CLI changes).
+static bool wf_test_c_std_isolation(void)
+{
+    bool ok = false;
+    char dir[] = "/tmp/wf_c_std_iso_XXXXXX";
+    if (mkdtemp(dir) != NULL)
+    {
+        char hdr_path[PATH_MAX];
+        char unit_path[PATH_MAX];
+        char inc_flag[PATH_MAX];
+        snprintf(hdr_path, sizeof(hdr_path), "%s/shared.h", dir);
+        snprintf(unit_path, sizeof(unit_path), "%s/unit.c", dir);
+        snprintf(inc_flag, sizeof(inc_flag), "-I%s", dir);
+        static const char hdr_src[] =
+            "static const char wf_iso_hdr[] = \"\?\?=\";\n"
+            "#ifdef __STDC_VERSION__\n"
+            "#if __STDC_VERSION__ == 199409L\n"
+            "#define WF_ISO_VER 1\n"
+            "#elif __STDC_VERSION__ == 199901L\n"
+            "#define WF_ISO_VER 2\n"
+            "#elif __STDC_VERSION__ == 201112L\n"
+            "#define WF_ISO_VER 3\n"
+            "#elif __STDC_VERSION__ == 201710L\n"
+            "#define WF_ISO_VER 4\n"
+            "#elif __STDC_VERSION__ == 202311L\n"
+            "#define WF_ISO_VER 5\n"
+            "#else\n"
+            "#define WF_ISO_VER 6\n"
+            "#endif\n"
+            "#else\n"
+            "#define WF_ISO_VER 0\n"
+            "#endif\n"
+            "#ifdef __STRICT_ANSI__\n"
+            "#define WF_ISO_STRICT 1\n"
+            "#else\n"
+            "#define WF_ISO_STRICT 0\n"
+            "#endif\n"
+            "#ifdef linux\n"
+            "#define WF_ISO_LINUX 1\n"
+            "#else\n"
+            "#define WF_ISO_LINUX 0\n"
+            "#endif\n";
+        static const char unit_src[] =
+            "#include \"shared.h\"\n"
+            "static const char wf_iso_main[] = \"\?\?=\";\n"
+            "#ifdef __STRICT_ANSI__\n"
+            "static int wf_iso_kw(void) { int asm = 1; return asm; }\n"
+            "#else\n"
+            "static int wf_iso_kw(void) { typeof(1) x = 1; asm(\"\" : \"+r\"(x)); return x; }\n"
+            "#endif\n"
+            "enum {\n"
+            "    WF_ISO_CODE = WF_ISO_VER * 100000 + WF_ISO_STRICT * 10000 + WF_ISO_LINUX * 1000 +\n"
+            "                  __STDC_HOSTED__ * 100 + (int)sizeof(wf_iso_hdr) * 10 +\n"
+            "                  (int)sizeof(wf_iso_main) + (int)sizeof(CLI_TRI) * 1000000\n"
+            "};\n"
+            "int wf_iso_fn(void) { return WF_ISO_CODE + wf_iso_kw(); }\n";
+        FILE* const hf = fopen(hdr_path, "wb");
+        FILE* const uf = fopen(unit_path, "wb");
+        const bool wrote = hf != NULL && uf != NULL &&
+                           fwrite(hdr_src, 1u, sizeof(hdr_src) - 1u, hf) == sizeof(hdr_src) - 1u &&
+                           fwrite(unit_src, 1u, sizeof(unit_src) - 1u, uf) == sizeof(unit_src) - 1u;
+        if (hf != NULL)
+        {
+            fclose(hf);
+        }
+        if (uf != NULL)
+        {
+            fclose(uf);
+        }
+        if (wrote && wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_BATCH))
+        {
+            typedef struct WfIsoStep WfIsoStep;
+            struct WfIsoStep
+            {
+                const char* flag0;
+                const char* flag1;
+                bool reset_before_apply;
+                bool pooled;
+                int want;
+            };
+            // Code = def_len*1e6 + ver*1e5 + strict*1e4 + linux*1e3 + hosted*100 + hdr_len*10 + main_len.
+            // Trigraphs ON -> sizeof("??=") == 2 (2000022); OFF -> sizeof("??=") == 4 (4000044).
+            static const WfIsoStep steps[] = {
+                { "-std=c17", NULL, false, true, 2410122 },
+                { "-std=c17", NULL, false, true, 2410122 },
+                { "-std=c23", NULL, false, true, 4510144 },
+                { "-std=c90", NULL, true, false, 2010122 },
+                { "-std=gnu90", NULL, false, true, 4001144 },
+                { "-std=iso9899:199409", NULL, true, false, 2110122 },
+                { "-std=gnu17", NULL, false, true, 4401144 },
+                { "-std=c23", "-ffreestanding", false, false, 4510044 },
+                { "-std=c23", "-fhosted", true, false, 4510144 },
+                { "-ansi", "-D__STDC_VERSION__=123", false, true, 2610122 },
+            };
+            eng.batch_mode = true;
+            ok = true;
+            for (uint32_t s = 0u; ok && s < (uint32_t)(sizeof(steps) / sizeof(steps[0])); s += 1u)
+            {
+                if (s != 0u && steps[s].reset_before_apply)
+                {
+                    wf_engine_reset_warm(&eng);
+                }
+                WfCli cli;
+                memset(&cli, 0, sizeof(cli));
+                cli.tool = "buster-wf";
+                char* av[8];
+                int ac = 0;
+                av[ac++] = "buster-wf";
+                av[ac++] = "-c";
+                av[ac++] = inc_flag;
+                av[ac++] = "-DCLI_TRI=\"\?\?=\"";
+                if (steps[s].flag0 != NULL)
+                {
+                    av[ac++] = (char*)steps[s].flag0;
+                }
+                if (steps[s].flag1 != NULL)
+                {
+                    av[ac++] = (char*)steps[s].flag1;
+                }
+                av[ac++] = unit_path;
+                for (int ai = 1; ai < ac; ai += 1)
+                {
+                    wf_cli_take(&cli, ac, av, &ai);
+                }
+                if (!wf_cli_check(&cli))
+                {
+                    fprintf(stderr, "FAIL: wf_test_c_std_isolation step %u cli errors=%u\n", s, cli.error_count);
+                    ok = false;
+                }
+                else
+                {
+                    wf_cli_apply(&cli, &eng);
+                    if (s != 0u && !steps[s].reset_before_apply)
+                    {
+                        if (steps[s].pooled && wf_pre_pool_active(&eng))
+                        {
+                            eng.deferred_warm_reset = true;
+                        }
+                        else
+                        {
+                            wf_engine_reset_warm(&eng);
+                        }
+                    }
+                    const bool built = steps[s].pooled
+                                           ? wf_compile_unit_pooled(&eng, unit_path, false)
+                                           : (wf_read_source_into_slab(&eng, unit_path) && wf_compile_memory(&eng, false));
+                    int got = -1;
+                    if (built)
+                    {
+                        for (uint32_t id = 1u; id <= eng.ident_count; id += 1u)
+                        {
+                            if (eng.ident_str_len[id] == 11u && memcmp(wf_ident_ptr(&eng, id), "WF_ISO_CODE", 11u) == 0)
+                            {
+                                got = (int)wf_val_disp(eng.binds[id]);
+                                break;
+                            }
+                        }
+                    }
+                    if (!built || got != steps[s].want)
+                    {
+                        fprintf(stderr, "FAIL: wf_test_c_std_isolation step %u (%s %s): built=%d got=%d want=%d reason=%s\n",
+                                s, steps[s].flag0 != NULL ? steps[s].flag0 : "",
+                                steps[s].flag1 != NULL ? steps[s].flag1 : "",
+                                (int)built, got, steps[s].want,
+                                eng.fail_reason != NULL ? eng.fail_reason : "(none)");
+                        ok = false;
+                    }
+                }
+            }
+            if (ok)
+            {
+                printf("wf_test_c_std_isolation: PASS (%u cross-mode cache isolation steps)\n",
+                       (unsigned)(sizeof(steps) / sizeof(steps[0])));
+            }
+            wf_engine_destroy(&eng);
+        }
+        (void)unlink(hdr_path);
+        (void)unlink(unit_path);
+        (void)rmdir(dir);
+    }
+    return ok;
+}
+
 // A medium unit's compact 32 KiB str_pool must not enter pipe mode if promotion to the 8 MiB pipe pool fails; the
 // pipe path must refuse and leave the compact pool valid for the serial fallback (#5349 review).
 static bool wf_test_medium_pipe_promotion_guard(void)
@@ -3261,6 +3445,14 @@ static int wf_run_oracle_test(void)
                                         if (!done)
                                         {
                                             if (!wf_test_record_format())
+                                            {
+                                                result = 1;
+                                                done = true;
+                                            }
+                                        }
+                                        if (!done)
+                                        {
+                                            if (!wf_test_c_std_isolation())
                                             {
                                                 result = 1;
                                                 done = true;
@@ -4867,9 +5059,14 @@ static int wf_run_perf_stages_cmd(int argc, char** argv)
                             eng.cli_includes[eng.cli_include_count++] = argv[++i];
                         }
                     }
-                    else if (strncmp(a, "-std=c", 6u) == 0)
+                    else if (strcmp(a, "-ansi") == 0)
                     {
+                        eng.pp_c_std = WF_C_STD_90;
                         eng.pp_strict_ansi = true;
+                    }
+                    else if (strncmp(a, "-std=", 5u) == 0)
+                    {
+                        (void)wf_cli_lookup_std(a + 5, &eng.pp_c_std, &eng.pp_strict_ansi);
                     }
                 }
 
@@ -5473,9 +5670,14 @@ static int wf_bench_restore_cmd(int argc, char** argv)
             {
                 eng.pp_nostdinc = true;
             }
-            else if (strncmp(a, "-std=c", 6u) == 0)
+            else if (strcmp(a, "-ansi") == 0)
             {
+                eng.pp_c_std = WF_C_STD_90;
                 eng.pp_strict_ansi = true;
+            }
+            else if (strncmp(a, "-std=", 5u) == 0)
+            {
+                (void)wf_cli_lookup_std(a + 5, &eng.pp_c_std, &eng.pp_strict_ansi);
             }
         }
         if (file_count < 2u || rounds == 0u || reps == 0u)
@@ -5903,9 +6105,14 @@ int main(int argc, char** argv)
                                                         {
                                                             eng.tile_target = (uint32_t)strtoul(argv[++i], NULL, 10);
                                                         }
-                                                        else if (strncmp(a, "-std=c", 6u) == 0)
+                                                        else if (strcmp(a, "-ansi") == 0)
                                                         {
+                                                            eng.pp_c_std = WF_C_STD_90;
                                                             eng.pp_strict_ansi = true;
+                                                        }
+                                                        else if (strncmp(a, "-std=", 5u) == 0)
+                                                        {
+                                                            (void)wf_cli_lookup_std(a + 5, &eng.pp_c_std, &eng.pp_strict_ansi);
                                                         }
                                                     }
                                                     // 1 warmup compile to pre-fault the huge-page slab.
@@ -6049,9 +6256,15 @@ int main(int argc, char** argv)
                                                                     }
                                                                     continue;
                                                                 }
-                                                                if (strncmp(a, "-std=c", 6u) == 0)
+                                                                if (strcmp(a, "-ansi") == 0)
                                                                 {
+                                                                    eng.pp_c_std = WF_C_STD_90;
                                                                     eng.pp_strict_ansi = true;
+                                                                    continue;
+                                                                }
+                                                                if (strncmp(a, "-std=", 5u) == 0)
+                                                                {
+                                                                    (void)wf_cli_lookup_std(a + 5, &eng.pp_c_std, &eng.pp_strict_ansi);
                                                                     continue;
                                                                 }
                                                                 if (a[0] == '-')
