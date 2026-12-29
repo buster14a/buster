@@ -272,7 +272,7 @@ moves object       src/buster/compiler/encode.c wf_elf_* wf_add_sym_id wf_data_r
                    wf_check_fn_aligns_cold wf_fn_align_of_cold wf_outside_addresses_cold wf_settle_null_tests wf_find_unnamed_symbols \
                    wf_mark_named_syms wf_bind_weak_label* wf_sym_name_cold wf_ident_elf_name_cold wf_merge_vis wf_sym_is_object_cold wf_sym_is_builtin_use_cold \
                    wf_move_relocs_cold wf_sym_name_hash_cold wf_mark_sym_refs_cold wf_fail_sym_name_cold wf_remap_sym_cold wf_sym_is_named_local_cold \
-                   wf_sym_is_tls wf_join_sym_bucket_cold wf_propagate_weak_name_cold wf_join_asm_symbols_cold \
+                   wf_sym_is_tentative wf_find_alias_target_sym_cold wf_sym_is_tls wf_join_tentatives_to_def_cold wf_join_sym_bucket_cold wf_join_asm_symbols_cold \
                    wf_build_elf BUSTER_WF_SH_* BUSTER_WF_DIRECT_SECTION_MIN \
                    BUSTER_WF_EH_* BUSTER_WF_EXTRA_* BUSTER_WF_MAX_EXTRA_SECS wf_name_has_prefix wf_sec_align
 moves encode       src/buster/compiler/unit.c wf_grow_patches_cold wf_grow_label_off_cold

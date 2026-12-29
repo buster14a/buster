@@ -39,10 +39,16 @@ FUNCTION(at_s2, 2) FUNCTION(at_s4, 4) FUNCTION(at_s8, 8) FUNCTION(at_b2, 20) FUN
 FUNCTION(at_sh1, 14) FUNCTION(at_sh3, 16)
 int at_s5 = 5, at_s6 = 6, at_b4 = 40, at_b7 = 70, at_b11 = 110;
 __attribute__((visibility("hidden"))) int at_sh_hid = 18;
+extern int at_sh_tent_ren;
+extern int at_sh_zero_late;
+extern int at_sh_vis_def;
+extern int at_sh_vis_rev;
+int at_sh_wk_def = 50;
 
 int main(void)
 {
     printf("%d %d %d %d %d %d %d\n", at_use(), at_use2(), at_use3(), at_later(), at_hook(), at_wdef, at_lists());
-    printf("%d %d %d %d %d %d\n", at_labels(), at_body_fn(), at_body_front(), at_body_other(), at_body_weak(), at_shared_asm("hello"));
+    printf("%d %d %d %d %d %d %d\n", at_labels(), at_body_fn(), at_body_front(), at_body_other(), at_body_weak(), at_shared_asm("hello"),
+           at_sh_tent_ren + at_sh_zero_late + at_sh_vis_def + at_sh_vis_rev);
     return 0;
 }

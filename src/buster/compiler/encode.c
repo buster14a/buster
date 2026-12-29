@@ -4066,7 +4066,17 @@ static bool wf_sym_is_named_local_cold(const WfEngine* eng, uint32_t si)
     return (noff & BUSTER_WF_IDENT_SRC_BIT) == 0u || (id < BUSTER_WF_MAX_IDENTS && eng->ident_sym_idx[id] == si);
 }
 
+// Whether defined symbol S is a tentative file-scope object definition (as opposed to a zero-initialized object,
+// which carries BUSTER_WF_SYM_HAS_VALUE after #6827, or a function/alias/placed object).
+static inline bool wf_sym_is_tentative(const WfObjSym* s)
+{
+    const uint8_t stype = wf_sym_type(s);
+    return (s->shndx == BUSTER_WF_SH_BSS || s->shndx == BUSTER_WF_SH_TBSS) &&
+           (stype == STT_OBJECT || stype == STT_TLS) && (s->type & BUSTER_WF_SYM_HAS_VALUE) == 0u;
+}
+
 // The defined symbol in eng->syms whose ELF linker name matches the spelling of TARGET_ID, or 0 if none (#6659).
+// Prefers a completed definition over a tentative one when both share the name.
 BUSTER_WF_COLD
 static uint32_t wf_find_alias_target_sym_cold(const WfEngine* eng, uint32_t target_id)
 {
@@ -4085,19 +4095,26 @@ static uint32_t wf_find_alias_target_sym_cold(const WfEngine* eng, uint32_t targ
                 found = si;
             }
         }
-        if (found == 0u && eng->has_asm_renames && tlen != 0u)
+        if ((found == 0u || wf_sym_is_tentative(&eng->syms[found])) && eng->has_asm_renames && tlen != 0u)
         {
-            for (uint32_t i = 1u; i < eng->sym_count && found == 0u; i += 1u)
+            for (uint32_t i = 1u; i < eng->sym_count; i += 1u)
             {
                 const WfObjSym* const s = &eng->syms[i];
-                if (s->shndx != SHN_UNDEF && (s->name_off & BUSTER_WF_IDENT_SRC_BIT) == 0u &&
+                if (i != found && s->shndx != SHN_UNDEF && (s->name_off & BUSTER_WF_IDENT_SRC_BIT) == 0u &&
                     (s->bind != STB_LOCAL || wf_sym_is_named_local_cold(eng, i)))
                 {
                     uint32_t slen = 0u;
                     const char* const sname = wf_sym_name_cold(eng, i, &slen);
                     if (sname != NULL && slen == tlen && memcmp(sname, tname, tlen) == 0)
                     {
-                        found = i;
+                        if (found == 0u || !wf_sym_is_tentative(s))
+                        {
+                            found = i;
+                            if (!wf_sym_is_tentative(s))
+                            {
+                                break;
+                            }
+                        }
                     }
                 }
             }
@@ -4268,7 +4285,8 @@ static void wf_fail_sym_name_cold(WfEngine* eng, const char* name, uint32_t len,
     wf_fail_named_cold(eng, buf, suffix);
 }
 
-// Remaps symbol FROM to TO in eng->sym_remap, initializing the identity map on the first remap.
+// Remaps symbol FROM to TO in eng->sym_remap, initializing the identity map on the first remap, and clears FROM
+// so wf_find_unnamed_symbols omits it (adjusting local_sym_count if FROM was a local tentative definition).
 BUSTER_WF_COLD_END
 static void wf_remap_sym_cold(WfEngine* eng, bool* joined, uint32_t from, uint32_t to)
 {
@@ -4281,7 +4299,20 @@ static void wf_remap_sym_cold(WfEngine* eng, bool* joined, uint32_t from, uint32
         *joined = true;
     }
     eng->sym_remap[from] = to;
-    wf_sym_set_type(&eng->syms[from], STT_NOTYPE);
+    WfObjSym* const s = &eng->syms[from];
+    if (s->bind == STB_LOCAL)
+    {
+        eng->local_sym_count -= 1u;
+        s->bind = STB_GLOBAL;
+    }
+    if (s->shndx == BUSTER_WF_SH_BSS || s->shndx == BUSTER_WF_SH_TBSS)
+    {
+        eng->bss_has_gaps = true;
+    }
+    s->shndx = SHN_UNDEF;
+    s->value = 0u;
+    s->size = 0u;
+    wf_sym_set_type(s, STT_NOTYPE);
 }
 
 // Whether symbol S is thread-local.
@@ -4290,15 +4321,52 @@ static inline bool wf_sym_is_tls(const WfObjSym* s)
     return wf_sym_type(s) == STT_TLS || s->shndx == BUSTER_WF_SH_TDATA || s->shndx == BUSTER_WF_SH_TBSS;
 }
 
-// Resolves one bucket of active symbols that all share the ELF linker name NAME[0..len) (#6555, #6659).
+// Joins tentative definitions in BUCKET onto canonical defined symbol DEF (same linkage, same TLS, size <= DEF),
+// failing on incompatible kinds, TLS mismatch, or oversized tentative definitions (#6659, #6827).
+BUSTER_WF_COLD_END
+static void wf_join_tentatives_to_def_cold(WfEngine* eng, const uint32_t* next, uint32_t head, uint32_t def,
+                                           bool want_local, const char* name, uint32_t len, bool* joined)
+{
+    const WfObjSym* const d = &eng->syms[def];
+    const uint8_t dtype = wf_sym_type(d);
+    const bool d_obj = dtype == STT_OBJECT || dtype == STT_TLS;
+    const bool d_tls = wf_sym_is_tls(d);
+    const uint32_t d_size = d->size;
+    for (uint32_t si = head; si != 0u && !eng->failed; si = next[si])
+    {
+        const WfObjSym* const s = &eng->syms[si];
+        const bool match_bind = want_local ? (s->bind == STB_LOCAL && wf_sym_is_named_local_cold(eng, si)) : (s->bind != STB_LOCAL);
+        if (si != def && s->shndx != SHN_UNDEF && match_bind && wf_sym_is_tentative(s))
+        {
+            if (!d_obj || s->size > d_size)
+            {
+                wf_fail_sym_name_cold(eng, name, len, ": two definitions share this assembler name");
+            }
+            else if (d_tls != wf_sym_is_tls(s))
+            {
+                wf_fail_sym_name_cold(eng, name, len, ": declared both thread-local and not thread-local");
+            }
+            else
+            {
+                wf_remap_sym_cold(eng, joined, si, def);
+            }
+        }
+    }
+}
+
+// Resolves one bucket of active symbols that all share the ELF linker name NAME[0..len) (#6555, #6659, #6827).
 BUSTER_WF_COLD_END
 static void wf_join_sym_bucket_cold(WfEngine* eng, const uint32_t* next, uint32_t head, const char* name, uint32_t len,
                                     const uint64_t* call_bits, bool* joined)
 {
-    uint32_t gdef_count = 0u;
-    uint32_t gdef = 0u;
-    uint32_t ldef_count = 0u;
-    uint32_t ldef = 0u;
+    uint32_t gval_count = 0u;
+    uint32_t gval = 0u;
+    uint32_t gtent_count = 0u;
+    uint32_t gtent = 0u;
+    uint32_t lval_count = 0u;
+    uint32_t lval = 0u;
+    uint32_t ltent_count = 0u;
+    uint32_t ltent = 0u;
     uint32_t gundef_count = 0u;
     uint32_t regular_undef_count = 0u;
     for (uint32_t si = head; si != 0u; si = next[si])
@@ -4306,15 +4374,38 @@ static void wf_join_sym_bucket_cold(WfEngine* eng, const uint32_t* next, uint32_
         const WfObjSym* const s = &eng->syms[si];
         if (s->shndx != SHN_UNDEF)
         {
+            const bool tent = wf_sym_is_tentative(s);
             if (s->bind != STB_LOCAL)
             {
-                gdef_count += 1u;
-                gdef = gdef == 0u ? si : gdef;
+                if (tent)
+                {
+                    gtent_count += 1u;
+                    if (gtent == 0u || s->size > eng->syms[gtent].size)
+                    {
+                        gtent = si;
+                    }
+                }
+                else
+                {
+                    gval_count += 1u;
+                    gval = gval == 0u ? si : gval;
+                }
             }
             else if (wf_sym_is_named_local_cold(eng, si))
             {
-                ldef_count += 1u;
-                ldef = ldef == 0u ? si : ldef;
+                if (tent)
+                {
+                    ltent_count += 1u;
+                    if (ltent == 0u || s->size > eng->syms[ltent].size)
+                    {
+                        ltent = si;
+                    }
+                }
+                else
+                {
+                    lval_count += 1u;
+                    lval = lval == 0u ? si : lval;
+                }
             }
         }
         else if (s->bind != STB_LOCAL)
@@ -4324,144 +4415,177 @@ static void wf_join_sym_bucket_cold(WfEngine* eng, const uint32_t* next, uint32_
         }
     }
 
-    if (gdef_count + ldef_count >= 2u)
+    const bool has_gdef = (gval_count | gtent_count) != 0u;
+    const bool has_ldef = (lval_count | ltent_count) != 0u;
+    if (gval_count + lval_count >= 2u || (has_gdef && has_ldef))
     {
         wf_fail_sym_name_cold(eng, name, len, ": two definitions share this assembler name");
     }
-    else if (gdef_count == 1u && gundef_count != 0u)
+    else
     {
-        WfObjSym* const d = &eng->syms[gdef];
-        const uint8_t dtype = wf_sym_type(d);
-        const bool d_obj = dtype == STT_OBJECT || dtype == STT_TLS;
-        const bool d_tls = wf_sym_is_tls(d);
-        for (uint32_t si = head; si != 0u && !eng->failed; si = next[si])
+        const uint32_t gdef = gval != 0u ? gval : gtent;
+        const uint32_t ldef = lval != 0u ? lval : ltent;
+        if (has_gdef && (gtent_count >= 2u || (gval_count == 1u && gtent_count != 0u)))
         {
-            const WfObjSym* const u = &eng->syms[si];
-            if (u->shndx == SHN_UNDEF && u->bind != STB_LOCAL)
+            wf_join_tentatives_to_def_cold(eng, next, head, gdef, false, name, len, joined);
+            if (!eng->failed && gval_count == 0u)
             {
-                const bool is_builtin = wf_sym_is_builtin_use_cold(eng, u);
-                const bool is_called = ((call_bits[si >> 6] >> (si & 63u)) & 1u) != 0u;
-                if (is_builtin && d_obj)
+                // Among pure tentative globals, keep GLOBAL over WEAK and combine visibility symmetrically.
+                WfObjSym* const d = &eng->syms[gdef];
+                for (uint32_t si = head; si != 0u; si = next[si])
                 {
-                    wf_fail_cold(eng, "an object has the name of a library function that the unit calls by its builtin");
-                }
-                else if (d_tls != wf_sym_is_tls(u))
-                {
-                    wf_fail_sym_name_cold(eng, name, len, ": declared both thread-local and not thread-local");
-                }
-                else if (d_obj && is_called)
-                {
-                    wf_fail_sym_name_cold(eng, name, len, ": a call names an object in this unit");
-                }
-                else
-                {
-                    // A defined global keeps its own binding and visibility, as in Clang, regardless of declaration order.
-                    wf_remap_sym_cold(eng, joined, si, gdef);
+                    if (si != gdef && eng->sym_remap[si] == gdef)
+                    {
+                        if (d->bind == STB_WEAK && eng->syms[si].bind == STB_GLOBAL)
+                        {
+                            d->bind = STB_GLOBAL;
+                        }
+                        wf_sym_set_vis(d, wf_merge_vis(wf_sym_vis(d), wf_sym_vis(&eng->syms[si])));
+                    }
                 }
             }
         }
-    }
-    else if (gdef_count == 0u && gundef_count != 0u)
-    {
-        bool join_regular_to_local = false;
-        bool join_builtin_to_local = false;
-        if (ldef_count == 1u)
+        else if (has_ldef && (ltent_count >= 2u || (lval_count == 1u && ltent_count != 0u)))
         {
-            const uint8_t ltype = wf_sym_type(&eng->syms[ldef]);
-            const bool l_obj = ltype == STT_OBJECT || ltype == STT_TLS;
-            join_regular_to_local = regular_undef_count != 0u;
-            join_builtin_to_local = !l_obj;
+            wf_join_tentatives_to_def_cold(eng, next, head, ldef, true, name, len, joined);
         }
-        if (!eng->failed && (join_regular_to_local || join_builtin_to_local))
+
+        if (!eng->failed && has_gdef && gundef_count != 0u)
         {
-            const WfObjSym* const l = &eng->syms[ldef];
-            const uint8_t ltype = wf_sym_type(l);
-            const bool l_obj = ltype == STT_OBJECT || ltype == STT_TLS;
-            const bool l_tls = wf_sym_is_tls(l);
+            WfObjSym* const d = &eng->syms[gdef];
+            const uint8_t dtype = wf_sym_type(d);
+            const bool d_obj = dtype == STT_OBJECT || dtype == STT_TLS;
+            const bool d_tls = wf_sym_is_tls(d);
             for (uint32_t si = head; si != 0u && !eng->failed; si = next[si])
             {
                 const WfObjSym* const u = &eng->syms[si];
-                const bool is_builtin = wf_sym_is_builtin_use_cold(eng, u);
-                const bool take = u->shndx == SHN_UNDEF && u->bind != STB_LOCAL && (is_builtin ? join_builtin_to_local : join_regular_to_local);
-                if (take)
+                if (u->shndx == SHN_UNDEF && u->bind != STB_LOCAL && (!*joined || eng->sym_remap[si] == si))
                 {
+                    const bool is_builtin = wf_sym_is_builtin_use_cold(eng, u);
                     const bool is_called = ((call_bits[si >> 6] >> (si & 63u)) & 1u) != 0u;
-                    if (l_tls != wf_sym_is_tls(u))
+                    if (is_builtin && d_obj)
+                    {
+                        wf_fail_cold(eng, "an object has the name of a library function that the unit calls by its builtin");
+                    }
+                    else if (d_tls != wf_sym_is_tls(u))
                     {
                         wf_fail_sym_name_cold(eng, name, len, ": declared both thread-local and not thread-local");
                     }
-                    else if (l_obj && is_called)
+                    else if (d_obj && is_called)
                     {
                         wf_fail_sym_name_cold(eng, name, len, ": a call names an object in this unit");
                     }
                     else
                     {
-                        wf_remap_sym_cold(eng, joined, si, ldef);
+                        // A defined global keeps its own binding and visibility, as in Clang, regardless of declaration order.
+                        wf_remap_sym_cold(eng, joined, si, gdef);
                     }
                 }
             }
         }
-        uint32_t canon = 0u;
-        uint32_t remain = 0u;
-        for (uint32_t si = head; si != 0u && !eng->failed; si = next[si])
+        else if (!eng->failed && !has_gdef && gundef_count != 0u)
         {
-            const WfObjSym* const u = &eng->syms[si];
-            const bool is_builtin = wf_sym_is_builtin_use_cold(eng, u);
-            const bool moved = is_builtin ? join_builtin_to_local : join_regular_to_local;
-            if (u->shndx == SHN_UNDEF && u->bind != STB_LOCAL && !moved)
+            bool join_regular_to_local = false;
+            bool join_builtin_to_local = false;
+            if (has_ldef)
             {
-                remain += 1u;
-                if (canon == 0u || (!is_builtin && wf_sym_is_builtin_use_cold(eng, &eng->syms[canon])))
+                const uint8_t ltype = wf_sym_type(&eng->syms[ldef]);
+                const bool l_obj = ltype == STT_OBJECT || ltype == STT_TLS;
+                join_regular_to_local = regular_undef_count != 0u;
+                join_builtin_to_local = !l_obj;
+            }
+            if (!eng->failed && (join_regular_to_local || join_builtin_to_local))
+            {
+                const WfObjSym* const l = &eng->syms[ldef];
+                const uint8_t ltype = wf_sym_type(l);
+                const bool l_obj = ltype == STT_OBJECT || ltype == STT_TLS;
+                const bool l_tls = wf_sym_is_tls(l);
+                for (uint32_t si = head; si != 0u && !eng->failed; si = next[si])
                 {
-                    canon = si;
+                    const WfObjSym* const u = &eng->syms[si];
+                    const bool is_builtin = wf_sym_is_builtin_use_cold(eng, u);
+                    const bool take = u->shndx == SHN_UNDEF && u->bind != STB_LOCAL && (!*joined || eng->sym_remap[si] == si) &&
+                                      (is_builtin ? join_builtin_to_local : join_regular_to_local);
+                    if (take)
+                    {
+                        const bool is_called = ((call_bits[si >> 6] >> (si & 63u)) & 1u) != 0u;
+                        if (l_tls != wf_sym_is_tls(u))
+                        {
+                            wf_fail_sym_name_cold(eng, name, len, ": declared both thread-local and not thread-local");
+                        }
+                        else if (l_obj && is_called)
+                        {
+                            wf_fail_sym_name_cold(eng, name, len, ": a call names an object in this unit");
+                        }
+                        else
+                        {
+                            wf_remap_sym_cold(eng, joined, si, ldef);
+                        }
+                    }
                 }
             }
-        }
-        if (!eng->failed && remain >= 2u)
-        {
-            bool has_tls = false;
-            bool has_nontls = false;
-            bool has_non_obj = false;
-            uint8_t merged_bind = STB_GLOBAL;
-            uint8_t merged_vis = STV_DEFAULT;
-            for (uint32_t si = head; si != 0u; si = next[si])
+            uint32_t canon = 0u;
+            uint32_t remain = 0u;
+            for (uint32_t si = head; si != 0u && !eng->failed; si = next[si])
             {
                 const WfObjSym* const u = &eng->syms[si];
                 const bool is_builtin = wf_sym_is_builtin_use_cold(eng, u);
                 const bool moved = is_builtin ? join_builtin_to_local : join_regular_to_local;
-                if (u->shndx == SHN_UNDEF && u->bind != STB_LOCAL && !moved)
+                if (u->shndx == SHN_UNDEF && u->bind != STB_LOCAL && !moved && (!*joined || eng->sym_remap[si] == si))
                 {
-                    const uint8_t utype = wf_sym_type(u);
-                    const bool is_called = ((call_bits[si >> 6] >> (si & 63u)) & 1u) != 0u;
-                    has_tls = has_tls || utype == STT_TLS;
-                    has_nontls = has_nontls || utype != STT_TLS;
-                    has_non_obj = has_non_obj || utype != STT_OBJECT || is_called;
-                    merged_bind = u->bind == STB_WEAK ? STB_WEAK : merged_bind;
-                    merged_vis = wf_merge_vis(merged_vis, wf_sym_vis(u));
+                    remain += 1u;
+                    if (canon == 0u || (!is_builtin && wf_sym_is_builtin_use_cold(eng, &eng->syms[canon])))
+                    {
+                        canon = si;
+                    }
                 }
             }
-            if (has_tls && has_nontls)
+            if (!eng->failed && remain >= 2u)
             {
-                wf_fail_sym_name_cold(eng, name, len, ": declared both thread-local and not thread-local");
-            }
-            else
-            {
-                const uint8_t merged_type = has_tls ? STT_TLS : (has_non_obj ? STT_NOTYPE : STT_OBJECT);
-                WfObjSym* const c = &eng->syms[canon];
-                if (merged_bind == STB_WEAK || merged_type == STT_NOTYPE)
-                {
-                    eng->outside_fns += 1u;
-                }
-                c->bind = merged_bind;
-                c->type = wf_sym_type_vis(merged_type, merged_vis);
+                bool has_tls = false;
+                bool has_nontls = false;
+                bool has_non_obj = false;
+                uint8_t merged_bind = STB_GLOBAL;
+                uint8_t merged_vis = STV_DEFAULT;
                 for (uint32_t si = head; si != 0u; si = next[si])
                 {
                     const WfObjSym* const u = &eng->syms[si];
                     const bool is_builtin = wf_sym_is_builtin_use_cold(eng, u);
                     const bool moved = is_builtin ? join_builtin_to_local : join_regular_to_local;
-                    if (si != canon && u->shndx == SHN_UNDEF && u->bind != STB_LOCAL && !moved)
+                    if (u->shndx == SHN_UNDEF && u->bind != STB_LOCAL && !moved && (!*joined || eng->sym_remap[si] == si))
                     {
-                        wf_remap_sym_cold(eng, joined, si, canon);
+                        const uint8_t utype = wf_sym_type(u);
+                        const bool is_called = ((call_bits[si >> 6] >> (si & 63u)) & 1u) != 0u;
+                        has_tls = has_tls || utype == STT_TLS;
+                        has_nontls = has_nontls || utype != STT_TLS;
+                        has_non_obj = has_non_obj || utype != STT_OBJECT || is_called;
+                        merged_bind = u->bind == STB_WEAK ? STB_WEAK : merged_bind;
+                        merged_vis = wf_merge_vis(merged_vis, wf_sym_vis(u));
+                    }
+                }
+                if (has_tls && has_nontls)
+                {
+                    wf_fail_sym_name_cold(eng, name, len, ": declared both thread-local and not thread-local");
+                }
+                else
+                {
+                    const uint8_t merged_type = has_tls ? STT_TLS : (has_non_obj ? STT_NOTYPE : STT_OBJECT);
+                    WfObjSym* const c = &eng->syms[canon];
+                    if (merged_bind == STB_WEAK || merged_type == STT_NOTYPE)
+                    {
+                        eng->outside_fns += 1u;
+                    }
+                    c->bind = merged_bind;
+                    c->type = wf_sym_type_vis(merged_type, merged_vis);
+                    for (uint32_t si = head; si != 0u; si = next[si])
+                    {
+                        const WfObjSym* const u = &eng->syms[si];
+                        const bool is_builtin = wf_sym_is_builtin_use_cold(eng, u);
+                        const bool moved = is_builtin ? join_builtin_to_local : join_regular_to_local;
+                        if (si != canon && u->shndx == SHN_UNDEF && u->bind != STB_LOCAL && !moved && (!*joined || eng->sym_remap[si] == si))
+                        {
+                            wf_remap_sym_cold(eng, joined, si, canon);
+                        }
                     }
                 }
             }
@@ -4770,6 +4894,7 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
                 eng->syms[asym].size = ts.size;
                 eng->syms[asym].bind = al.bind;
                 wf_sym_set_type(&eng->syms[asym], al.is_ifunc != 0u ? STT_GNU_IFUNC : wf_sym_type(&ts));
+                eng->syms[asym].type |= BUSTER_WF_SYM_HAS_VALUE;
                 if (wf_sym_vis(&eng->syms[asym]) == STV_DEFAULT && al.vis != STV_DEFAULT)
                 {
                     wf_sym_set_vis(&eng->syms[asym], al.vis);
@@ -4779,6 +4904,7 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
             {
                 asym = wf_add_sym_id(eng, al.alias_id, ts.shndx, ts.value, ts.size, al.bind,
                                      al.is_ifunc != 0u ? STT_GNU_IFUNC : wf_sym_type(&ts));
+                eng->syms[asym].type |= BUSTER_WF_SYM_HAS_VALUE;
                 if (al.vis != STV_DEFAULT && wf_sym_vis(&eng->syms[asym]) == STV_DEFAULT)
                 {
                     wf_sym_set_vis(&eng->syms[asym], al.vis);

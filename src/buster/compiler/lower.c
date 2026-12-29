@@ -29857,8 +29857,9 @@ static uint32_t wf_lower_local_decl_loop_cold(
                         eng->bss_used = wf_section_end(eng, boff, fsz);
                         sym_idx = wf_add_sym_id(eng, vid, BUSTER_WF_SH_BSS, boff, fsz, STB_LOCAL, STT_OBJECT);
                     }
-                    // The object's own name, whatever label a file-scope one of that name has.
+                    // The object's own name, whatever label a file-scope one of that name has; block-scope statics are never tentative.
                     eng->syms[sym_idx].name_off = label != 0u ? label : (BUSTER_WF_IDENT_SRC_BIT | vid);
+                    eng->syms[sym_idx].type |= BUSTER_WF_SYM_HAS_VALUE;
                     if (BUSTER_UNLIKELY((eng->decl_link_attrs & BUSTER_WF_LINK_SECTION) != 0u))
                     {
                         wf_note_local_section_cold(eng, sym_idx);
