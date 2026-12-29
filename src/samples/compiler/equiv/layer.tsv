@@ -23,6 +23,8 @@ _kor_mask16	every input	-
 _mm512_knot	every input	-
 _knot_mask16	every input	-
 _knot_mask8	every input	-
+_kand_mask8	every input	-
+_kadd_mask8	every input	-
 _kandn_mask64	every input	-
 _kor_mask64	every input	-
 _kortestz_mask64_u8	every input	-
@@ -257,6 +259,8 @@ _mm512_maskz_compress_epi32	every input	-
 _mm512_mask_compress_epi32	every input	-
 _mm256_maskz_compress_epi64	every input	-
 _mm512_maskz_compress_epi64	every input	-
+_mm256_mask_compress_epi64	every input	-
+_mm512_mask_compress_epi64	every input	-
 _mm512_maskz_expand_epi32	every input	-
 _mm_gf2p8affine_epi64_epi8	every input	0-255
 _mm512_reduce_add_epi32	every input	-
