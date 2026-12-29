@@ -28416,6 +28416,14 @@ static void wf_emit_cleanup_top_cold(WfEngine* eng, uint32_t k)
         }
         i -= 1u;
         wf_em_d(eng, WF_MOP_LEA_DISP | (3u << 6), WF_REG_RDI, WF_REG_RBP, c.slot_off);
+        const WfBind fb = eng->binds[c.fn_id];
+        const bool is_fn = wf_bind_sym_kind(fb) == WF_SYM_FUNC;
+        const uint32_t sig_idx = is_fn ? wf_bind_fn_call_sig(fb) : 0u;
+        if (!is_fn || (!wf_bind_fn_has_plain_sig(fb) && !wf_bind_fn_takes_none(fb) &&
+                       (sig_idx == 0u || sig_idx > eng->fn_sig_count || wf_fn_sig_is_variadic(&eng->fn_sigs[sig_idx]))))
+        {
+            wf_em_d(eng, WF_MOP_MOV_RI32 | (2u << 6), WF_REG_RAX, 0u, 0);
+        }
         uint32_t sym_idx = eng->ident_sym_idx[c.fn_id];
         if (sym_idx == 0u)
         {
@@ -28720,21 +28728,19 @@ static void wf_cleanup_computed_goto_cold(WfEngine* eng)
     }
 }
 
-// return with cleanup variables in scope: the value is in rax/rdx and xmm0/xmm1 (or st(0)); every open cleanup runs between
-// saving and reloading it.
+// return with cleanup variables in scope: the value is in rax/rdx and xmm0/xmm1, ymm0/zmm0, st(0), or st(0) and st(1);
+// every open cleanup runs between saving and reloading it.
 BUSTER_WF_COLD
 static void wf_cleanup_return_calls_cold(WfEngine* eng)
 {
     const uint32_t fty = eng->fn_ret_type;
     const bool is_void = (fty & BUSTER_WF_TY_VOID) != 0u && (fty & BUSTER_WF_TY_PTR_MASK) == 0u;
     const bool is_st = (fty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT;
-    const bool x87 = wf_ty_is_ldouble(fty) || (is_st && wf_sysv_struct_class(eng, fty) == WF_SYSV_X87);
-    const uint32_t wide = BUSTER_WF_OPT && is_st && wf_sysv_is_wide(wf_sysv_struct_class(eng, fty)) ? wf_type_byte_size(eng, fty) : 0u;
-    if (wide == 0u && wf_ty_is_vector(eng, fty) && wf_type_byte_size(eng, fty) > 16u)
-    {
-        wf_fail_cold(eng, "returning a vector wider than 16 bytes from the scope of a cleanup variable is not supported");
-    }
-    if (eng->cleanup_save_slot == 0)
+    const uint32_t cls = is_st ? wf_sysv_struct_class(eng, fty) : 0u;
+    const bool x87 = wf_ty_is_x87(fty) || (is_st && cls == WF_SYSV_X87);
+    const bool x87_pair = is_st && cls == WF_SYSV_X87_PAIR;
+    const uint32_t wide = BUSTER_WF_OPT && is_st && wf_sysv_is_wide(cls) ? wf_type_byte_size(eng, fty) : 0u;
+    if (!is_void && eng->cleanup_save_slot == 0)
     {
         eng->fn_next_slot = (eng->fn_next_slot - 15) & ~15;
         eng->cleanup_save_slot = wf_frame_sub(eng, wide > 48u ? wide : 48u);
@@ -28744,9 +28750,16 @@ static void wf_cleanup_return_calls_cold(WfEngine* eng)
     {
         wf_emit_x87_mem_cold(eng, 0xDBu, 7u, WF_REG_RBP, s); // fstp tbyte
     }
+    else if (x87_pair)
+    {
+        wf_emit_x87_mem_cold(eng, 0xDBu, 7u, WF_REG_RBP, s);      // fstp tbyte (st(0) = real)
+        wf_emit_x87_mem_cold(eng, 0xDBu, 7u, WF_REG_RBP, s + 16); // fstp tbyte (st(0) = imag)
+    }
     else if (wide != 0u)
     {
         wf_emit_vec_mem_cold(eng, true, wide, 0u, WF_REG_RBP, s);
+        const uint8_t vzeroupper[3] = { 0xC5u, 0xF8u, 0x77u };
+        wf_emit_raw_cold(eng, vzeroupper, 3u);
     }
     else if (!is_void)
     {
@@ -28755,10 +28768,15 @@ static void wf_cleanup_return_calls_cold(WfEngine* eng)
         wf_emit_vec_mem_cold(eng, true, 16u, 0u, WF_REG_RBP, s + 16);
         wf_emit_vec_mem_cold(eng, true, 16u, 1u, WF_REG_RBP, s + 32);
     }
-    wf_emit_cleanup_top_cold(eng, eng->cleanup_count);
+    wf_emit_cleanup_top_cold(eng, eng->cleanup_count - eng->cleanup_base);
     if (x87)
     {
         wf_emit_x87_mem_cold(eng, 0xDBu, 5u, WF_REG_RBP, s); // fld tbyte
+    }
+    else if (x87_pair)
+    {
+        wf_emit_x87_mem_cold(eng, 0xDBu, 5u, WF_REG_RBP, s + 16); // fld tbyte (imag -> st(1))
+        wf_emit_x87_mem_cold(eng, 0xDBu, 5u, WF_REG_RBP, s);      // fld tbyte (real -> st(0))
     }
     else if (wide != 0u)
     {
