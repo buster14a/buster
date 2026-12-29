@@ -26,9 +26,9 @@
 #5564	T2	decl	void (*@(int, void (*)(int)))(int)	accepted	block-static	for	compound-literal
 #5564	T2	decl	F @	accepted	member	second-member	block-static	for	compound-literal
 #5564	T2	decl	F *@[2]	accepted	cast
-#5564	T2	decl	A @	accepted	returned	cast
+#5564	T2	decl	A @	accepted	cast
 #5564	T2	decl	A @[2]	accepted	cast
-#5564	T2	decl	const A @	accepted	returned	cast
+#5564	T2	decl	const A @	accepted	cast
 #5564	T2	decl	V @	accepted	cast
 #5564	T2	decl	_Atomic int @	accepted	va-arg
 #5564	T2	decl	int *_Atomic @	accepted	va-arg
