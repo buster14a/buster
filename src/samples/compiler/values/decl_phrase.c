@@ -128,6 +128,69 @@ _Static_assert(_Generic((dp_t_pair)0, dp_t_renamed: 1, dp_t_change: 0), "pointee
 _Static_assert(_Generic((dp_t_plain)0, dp_t_pair: 1, default: 0), "unnamed parameters");
 _Static_assert(_Generic((dp_t_apply)0, int (*)(dp_t16, unsigned long): 1, default: 0), "earlier alias");
 
+// A run can share a check across both sides of a forward typedef.
+// The aliases, nested tag and enumerators are all needed later, after
+// reading more declarations and leaving the saved pack setting (#6506).
+typedef struct dp_node dp_node;
+struct dp_node
+{
+    char c;
+    dp_node* next;
+};
+typedef union dp_choice dp_alias;
+union dp_choice
+{
+    long value;
+    dp_node* pointer;
+};
+typedef struct dp_leaf
+{
+    dp_alias item;
+    union
+    {
+        short k;
+        int n;
+    };
+} dp_leaf;
+struct dp_cell
+{
+    dp_leaf leaf;
+    dp_node list[2];
+};
+typedef struct dp_flags
+{
+    int tag;
+    enum { dp_before = 19, dp_after } flag;
+} dp_flags;
+struct dp_outer
+{
+    char id;
+    struct dp_inner { long id; } body;
+};
+struct dp_forward;
+typedef struct dp_forward dp_forward;
+struct dp_forward
+{
+    dp_leaf* p;
+    unsigned bits : 5;
+};
+#pragma pack(push, 2)
+typedef struct dp_slim dp_slim;
+struct dp_slim
+{
+    char c;
+    dp_alias a;
+};
+typedef union dp_more { struct dp_cell c; int n; } dp_more;
+#pragma pack(pop)
+typedef struct dp_bytes dp_bytes;
+struct dp_bytes { char c; long v; } __attribute__((packed));
+
+_Static_assert(dp_after == 20 && sizeof(struct dp_inner) == sizeof(long), "names from record members");
+_Static_assert(_Generic((dp_alias*)0, union dp_choice*: 1, default: 0), "tag and alias");
+_Static_assert(_Alignof(dp_more) == 2 && __builtin_offsetof(dp_slim, a) == 2, "saved pack");
+_Static_assert(sizeof(dp_bytes) == 1 + sizeof(long), "postfix attribute");
+
 static int dp_weight(const dp_pair* p, dp_long x, dp_schar c, const dp_wide* w)
 {
     return p->a + (int)x + c + (int)*w;
@@ -277,5 +340,15 @@ int dp_calls(long* out)
     out[n++] = d(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11);
     out[n++] = (long)(4 * e(1, 2, 3, 4, 5, 6, 7, 8, 9, 10));
     out[n++] = f(&dp_object, 3, -4, &w);
+    dp_node tail = { 7, 0 };
+    dp_node first = { 5, &tail };
+    dp_leaf leaf = { .item.pointer = &first, .n = 31 };
+    out[n++] = leaf.item.pointer->next->c + leaf.n;
+    out[n++] = sizeof(struct dp_cell);
+    out[n++] = sizeof(dp_flags);
+    out[n++] = sizeof(dp_forward);
+    out[n++] = sizeof(struct dp_outer);
+    out[n++] = sizeof(dp_slim);
+    out[n++] = sizeof(dp_more);
     return n;
 }

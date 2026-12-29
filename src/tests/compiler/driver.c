@@ -1989,7 +1989,9 @@ typedef struct WfTestNames WfTestNames;
 struct WfTestNames
 {
     WfBind binds[BUSTER_WF_TEST_NAMES];
-    uint64_t waiting[BUSTER_WF_TEST_NAMES]; // the parameters and the return type a prototype keeps, or 0
+    uint64_t waiting[BUSTER_WF_TEST_NAMES]; // digest of a stored list, or the signature's arity and variadic bit
+    uint64_t tags[BUSTER_WF_TEST_NAMES]; // tag binding, and the length and packing of an unparsed record
+    uint32_t words[BUSTER_WF_TEST_NAMES][BUSTER_WF_MAX_PARAMS];
     uint32_t syms[BUSTER_WF_TEST_NAMES];
     uint32_t codes[BUSTER_WF_TEST_NAMES]; // ident_ty_extra, and above it what link_log has
     uint32_t count;
@@ -2039,6 +2041,14 @@ static bool wf_test_names_take(const char* first, const char* second, uint32_t t
         out->binds[id] = eng.binds[id];
         out->codes[id] = eng.ident_ty_extra[id] | (wf_ident_link(&eng, id) & ~BUSTER_WF_LINK_LOG_ID_MASK);
         out->syms[id] = eng.ident_sym_idx[id];
+        out->tags[id] = (uint64_t)eng.tag_struct_id[id] << 32;
+        const uint32_t sid = wf_tag_struct_sid(&eng, id);
+        if (sid != 0u && eng.structs[sid].has_lazy)
+        {
+            const WfLazyStruct* const def = &eng.lazy_structs[sid];
+            out->tags[id] |= def->tok_len | ((uint32_t)def->pragma_pack << 22) | ((uint32_t)def->is_union << 30) |
+                             ((uint32_t)def->is_packed << 31);
+        }
         if (proto != 0u)
         {
             const WfLazyProto kept = eng.lazy_protos[proto];
@@ -2061,6 +2071,23 @@ static bool wf_test_names_take(const char* first, const char* second, uint32_t t
                 sum = sum * 1099511628211u + kind + (valued ? (uint64_t)td[i] << 8 : 0u);
             }
             out->waiting[id] = sum;
+        }
+        else if (wf_bind_sym_kind(out->binds[id]) == WF_SYM_FUNC)
+        {
+            // A deferred definition can get its call signature after a later
+            // function pointer typedef. Compare all its words and binding bits
+            // except the signature's slot number.
+            const uint32_t index = wf_bind_fn_call_sig(out->binds[id]);
+            if (index != 0u && index <= eng.fn_sig_count)
+            {
+                const WfFnSig* const sig = &eng.fn_sigs[index];
+                out->binds[id] ^= (uint64_t)index << 33;
+                out->waiting[id] = 1u + 2u * sig->nparams + wf_fn_sig_is_variadic(sig);
+                for (uint32_t i = 0u; i < sig->nparams; i += 1u)
+                {
+                    out->words[id][i] = wf_fn_sig_param_word(&eng, sig, i);
+                }
+            }
         }
     }
     eng.census = NULL;
@@ -2114,6 +2141,10 @@ static bool wf_test_decl_phrase_parity(void)
         "int f12(int a, int b, int c, int d, int e, int f, int g); typedef d6 d11; typedef d4 d12;\n"
         "int f1_again(int); int f1_again(int a) { return a; } int f1_again(int);\n"
         "static d6 g10(d4, d6, ta*); static d6 g10(d4 a, d6 b, ta* c) { return a + b; }\n"
+        "typedef struct link link; struct link { link* next; ta* data; }; typedef union pair alias; union pair { tb* p; ta* q; };\n"
+        "typedef struct item { alias value; link list; union { int i; double x; }; } item; struct leaf { int a; };\n"
+        "typedef struct rather other; struct different { ta* a; }; struct rather { tb* b; };\n"
+        "typedef int (*action)(item*, const alias*, int n); typedef int (*apply)(action, link* p, int);\n"
         "enum { e0 = -4, e1, e2, e3, e4, e5, e6, e7, e8, e9, e10 = e1 + e9 };\n"
         "enum { k1 = 2, k2 = 0, k3 = 5, k4 = 6, k5 = 4, k6 = 8, k7 = 11, k8 = 7, k9, k10 = 1ull << 40 };\n";
     static const uint32_t targets[] = { 0u, 16u, 37u, 80u };
@@ -2145,15 +2176,17 @@ static bool wf_test_decl_phrase_parity(void)
                     for (uint32_t id = 1u; !ok && id < ordinary.count; id += 1u)
                     {
                         if (ordinary.binds[id] != by_phrase.binds[id] || ordinary.codes[id] != by_phrase.codes[id] ||
-                            ordinary.syms[id] != by_phrase.syms[id] || ordinary.waiting[id] != by_phrase.waiting[id])
+                            ordinary.syms[id] != by_phrase.syms[id] || ordinary.waiting[id] != by_phrase.waiting[id] ||
+                            ordinary.tags[id] != by_phrase.tags[id] || memcmp(ordinary.words[id], by_phrase.words[id], sizeof(ordinary.words[id])) != 0)
                         {
                             fprintf(stderr,
                                     "FAIL: wf_test_decl_phrase_parity: text %u, tile target %u, %.*s: binding %llx and %llx, codes %x and %x, "
-                                    "symbol %u and %u, parameters %llx and %llx\n",
+                                    "symbol %u and %u, parameters %llx and %llx, tag %llx and %llx\n",
                                     u, targets[t], (int)eng.ident_str_len[id], (const char*)wf_ident_ptr(&eng, id),
                                     (unsigned long long)ordinary.binds[id], (unsigned long long)by_phrase.binds[id], ordinary.codes[id],
                                     by_phrase.codes[id], ordinary.syms[id], by_phrase.syms[id], (unsigned long long)ordinary.waiting[id],
-                                    (unsigned long long)by_phrase.waiting[id]);
+                                    (unsigned long long)by_phrase.waiting[id], (unsigned long long)ordinary.tags[id],
+                                    (unsigned long long)by_phrase.tags[id]);
                         }
                     }
                     if (!ok)
