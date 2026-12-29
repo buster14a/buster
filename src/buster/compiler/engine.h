@@ -2428,6 +2428,7 @@ struct WfIncFrame
     uint32_t quoted_file_virt_len;
     uint32_t if_depth_base;
     int32_t hdr_idx;
+    uint8_t cr_done;
 };
 
 // A continuation frame (#4961): an include frame with an empty range that stands for a header whose replay is part
@@ -3593,7 +3594,7 @@ struct WfOutput
     uint64_t size;
 };
 
-#define BUSTER_WF_ATOMIC_FNS 11u // of libatomic, that the compiler's own code calls (compiler/lower_atomic.c)
+#define BUSTER_WF_ATOMIC_FNS 14u // of libatomic, that the compiler's own code calls (compiler/lower_atomic.c)
 
 // Whole-compiler persistent state (all large buffers live in WfSlab; hot ring stays in L1D).
 typedef struct WfMemoryMap WfMemoryMap;
@@ -3752,6 +3753,7 @@ struct WfEngine
     uint32_t str_pool_used;
     uint32_t str_pool_cap;
     uint32_t asm_str_top;
+    uint32_t asm_rename_gen;
     uint32_t ident_count;
     uint32_t struct_count;
     uint32_t macro_count;
@@ -3827,6 +3829,7 @@ struct WfEngine
     uint32_t cur_src_end;
     uint32_t lex_start_count;
     bool lex_stopped_at_dir;
+    bool cur_cr_done; // current source frame has no lone CR left (#6654)
     // A #if/#elif read __COUNTER__ while text before it waited unexpanded (#5317): the read was undone and the lex
     // stops at its '#'. pp_elif_resume: the directive there is an #elif met while skipping, evaluated when lexing resumes.
     bool pp_if_counter_stop;
@@ -3854,6 +3857,7 @@ struct WfEngine
     uint32_t has_include_id;
     uint32_t has_include_next_id;
     bool pp_strict_ansi;
+    bool target_cx16;
     bool pp_inhibit_warnings;
     bool pp_nostdinc;
     bool pp_sys_dirs_inited;
@@ -3937,6 +3941,7 @@ struct WfEngine
     WfVfsEntry* vfs_entries;
     uint16_t* vfs_ht;
     uint32_t vfs_count;
+    uint64_t vfs_cr_done[BUSTER_WF_MAX_VFS_HDRS / 64u];
     uint32_t vfs_used;
     // Header descriptors left open for the kernel to close at exit, and how many may be (wf_hdr_fd_done).
     uint32_t hdr_fd_kept;
@@ -5315,6 +5320,10 @@ static inline void wf_set_asm_off(WfEngine* eng, uint32_t id, uint32_t off)
                 }
             }
         }
+    }
+    if (asm_off[id] != off)
+    {
+        eng->asm_rename_gen += 1u;
     }
     asm_off[id] = off;
 }

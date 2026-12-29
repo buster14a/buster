@@ -320,10 +320,10 @@ static const char* const changes_fixed_names[CHANGES_FIXED_COUNT] = {
 };
 
 // The paths whose change runs the CI glue fixtures on a pull request (#5464; 9700x.yml's job `glue`): the workflows,
-// the CI tools and their fixtures, the paired reader the job self-tests, the build's description, and the compiler
+// the CI tools and their fixtures, the hooks of Git and the agents, the paired reader the job self-tests, the build's description, and the compiler
 // sources the fixtures copy (bench-run.c's profile.c and profile_order.h, bench-request.c's import_benchmark.c), and
 // build-benchmarks.c's reader of the drivers' flags. A merge-queue candidate runs them whatever it changes.
-#define BUSTER_CHANGES_GLUE_PATHS "\\.github/.*|src/buster/tools/ci/.*|src/tests/tools/ci/.*|src/samples/tools/.*|src/buster/tools/dev/performance/paired\\.c|build\\.sh|CMakeLists\\.txt|CMakePresets\\.json|cmake/.*|src/buster/tools/dev/(profile\\.c|profile_order\\.h|import_benchmark\\.c|driver_flags\\.h)"
+#define BUSTER_CHANGES_GLUE_PATHS "\\.github/.*|\\.githooks/.*|\\.claude/hooks/.*|\\.agents/(hooks|skills)/.*|src/buster/tools/ci/.*|src/tests/tools/ci/.*|src/samples/tools/.*|src/buster/tools/dev/performance/paired\\.c|build\\.sh|CMakeLists\\.txt|CMakePresets\\.json|cmake/.*|src/buster/tools/dev/(profile\\.c|profile_order\\.h|import_benchmark\\.c|driver_flags\\.h)"
 
 // The workflows a merge-queue candidate calls where they apply (#1430), by file stem: .github/workflows/NAME.yml, which
 // 9700x.yml's job auxiliary-NAME calls. Each runs on its own for a pull request that changes a path its
@@ -1749,6 +1749,24 @@ static const ChangesFixture changes_fixtures[] = {
         .outputs_false = "performance baselines foreign",
     },
     {
+        .name = "the hook of Git runs the glue fixtures",
+        .files = ".githooks/commit-msg",
+        .outputs_true = "code glue",
+        .outputs_false = "performance baselines foreign",
+    },
+    {
+        .name = "a hook of a session runs the glue fixtures",
+        .files = ".claude/hooks/join-tailnet.sh",
+        .outputs_true = "glue",
+        .outputs_false = "performance baselines foreign",
+    },
+    {
+        .name = "a script of a skill, which the hooks' fixtures read, runs the glue fixtures",
+        .files = ".agents/skills/agy-github-ops/scripts/api-post.sh",
+        .outputs_true = "glue",
+        .outputs_false = "performance baselines foreign",
+    },
+    {
         .name = "the paired reader is glue and a performance reader",
         .files = "src/buster/tools/dev/performance/paired.c",
         .outputs_true = "code glue performance",
@@ -3095,7 +3113,7 @@ static bool changes_campaign_policy(Text workflow, Text inventory)
     valid = valid && policy_job.length != 0 &&
             strstr(smoke, "      - name: Build the campaign step supervisor for PATH resolution\n") != NULL &&
             strstr(smoke, "          mkdir -p \"$RUNNER_TEMP/campaign-step-bin\"\n") != NULL &&
-            strstr(smoke, "          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/campaign-step.c -o \"$RUNNER_TEMP/campaign-step-bin/campaign-step\"\n") != NULL &&
+            strstr(smoke, "          cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/campaign-step.c -o \"$RUNNER_TEMP/campaign-step-bin/campaign-step\"\n") != NULL &&
             strstr(smoke, "          printf '%s\\n' \"$RUNNER_TEMP/campaign-step-bin\" >> \"$GITHUB_PATH\"\n") != NULL &&
             strstr(smoke, "      - name: Exercise the campaign step supervisor through a workflow shell\n") != NULL &&
             strstr(smoke, "        shell: campaign-step {0}\n") != NULL &&
