@@ -12,6 +12,7 @@
 #include <stdint.h>
 
 #include <buster/compiler/opt/x86_64/isa.h>
+#include <buster/compiler/parameters.h>
 
 enum WfOptLevel
 {
@@ -150,7 +151,7 @@ struct WfOptType
     uint8_t kind;
     uint8_t quals;
     uint8_t flags;
-    uint8_t meta_flags; // bit 0: volatile/atomic/func anywhere in pointer/array chain
+    uint8_t meta_flags; // bit 0: volatile/atomic/func anywhere in pointer/array chain; bit 1: B1 split-struct sentinel
     uint32_t target;
     uint32_t aux;
     uint32_t tbaa_class;
@@ -312,7 +313,7 @@ struct WfOptFnDesc
     uint8_t fp_contract;
     uint8_t fenv_access;
     uint8_t pad0[3];
-    uint64_t kr_promoted_mask; // WfFnJob's (#5882)
+    WfParamMask kr_promoted_mask; // WfFnJob's (#5882)
 };
 
 typedef struct WfOptCaptureStats WfOptCaptureStats;

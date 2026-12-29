@@ -265,11 +265,14 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "always_inline_needed", 1u, "", 0u },
     { "always_inline_scope", 3u, "", 0u },
     { "array_literal", 2u, "", 0u },
+    { "array_static", 1u, "", 0u },
     { "asm_atomics", 1u, "", 0u },
+    { "atomic_128", 0u, "cmpxchg16b 1", 1u },
+    { "atomic_builtin_args", 0u, "cmpxchg16b 6", 6u },
     { "atomic_objects", 590u, "", 0u },
     { "atomic_paths", 72u, "", 0u },
     { "atomic_rmw", 4u, "", 0u },
-    { "attr_cleanup", 17u, "", 0u },
+    { "attr_cleanup", 40u, "", 0u },
     { "attr_front", 1u, "", 0u },
     { "attr_init", 2u, "", 0u },
     { "attr_place", 1u, "", 0u },
@@ -284,6 +287,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "comma_inside", 2u, "", 0u },
     { "compare_exchange", 0u, "cmpxchg16b 18", 18u },
     { "complex", 93u, "", 0u },
+    { "const_contexts", 3u, "", 0u },
     { "const_values", 7u, "", 0u },
     { "dead_code", 3u, "", 0u },
     { "deep_operand", 2u, "", 0u },
@@ -291,13 +295,16 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "elide", 1u, "", 0u },
     { "elvis_wide", 180u, "", 0u },
     { "empty_asm", 3u, "", 0u },
+    { "empty_init", 1u, "", 0u },
     { "expr_types", 1u, "", 0u },
     { "float128", 63u, "", 0u },
     { "fn_declarators", 1u, "", 0u },
     { "fn_typedef_decl", 4u, "", 0u },
     { "gnu_asm", 9u, "", 0u },
+    { "half_float_fn_type", 1u, "", 0u },
     { "index_first", 1u, "", 0u },
     { "init_outer", 2u, "", 0u },
+    { "init_str_reuse", 1u, "", 0u }, // sr_check_c2_images_and_rollbacks reads const local objects
     { "init_walk", 61u, "", 0u },
     { "kr_call", 2u, "", 0u },
     { "label_diff", 11u, "", 0u },
@@ -314,6 +321,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "stmt_expr_return", 1u, "", 0u },
     { "stmt_expr_value", 1u, "", 0u },
     { "str_address", 1u, "", 0u }, // __auto_type
+    { "str_subscript", 1u, "", 0u },
     { "tls_addr", 1u, "", 0u },
     { "tls_label", 3u, "", 0u },
     { "type_quals", 1u, "", 0u },
@@ -1181,16 +1189,388 @@ static bool wf_opt_jump_lists(const WfGateCfg* cfg)
     return ok;
 }
 
-// Structures that go straight to where they are needed (#6086). opt/exec/struct_copies.c has 35 kinds, whose uses print what clang's
-// code does. That a copy is left out shows only in the object: read_at stores the two registers of its parameter and nothing else,
-// through those of its parameter and of two results, and put those of its parameter and of a result that is copied on. A load of
-// both halves at once, in a vector register, would wait for the stores. The other way round, whole is about vectors and moves none
-// of them in halves. With --opt-strict no function falls back.
+// Reads one ELF64 section header's size, type and addralign by name; returns false if absent or malformed.
+static bool wf_opt_elf_sec_info(const char* obj_path, const char* sec_name, uint64_t* out_size, uint32_t* out_type, uint64_t* out_align)
+{
+    bool found = false;
+    FILE* const fp = fopen(obj_path, "rb");
+    if (fp != NULL)
+    {
+        if (fseek(fp, 0, SEEK_END) == 0)
+        {
+            const long sz = ftell(fp);
+            if (sz >= (long)sizeof(Elf64_Ehdr) && fseek(fp, 0, SEEK_SET) == 0)
+            {
+                uint8_t* const buf = (uint8_t*)malloc((size_t)sz);
+                if (buf != NULL)
+                {
+                    if (fread(buf, 1u, (size_t)sz, fp) == (size_t)sz)
+                    {
+                        Elf64_Ehdr eh;
+                        memcpy(&eh, buf, sizeof(eh));
+                        if (eh.e_shoff + (uint64_t)eh.e_shnum * sizeof(Elf64_Shdr) <= (uint64_t)sz && eh.e_shstrndx < eh.e_shnum)
+                        {
+                            Elf64_Shdr shstr;
+                            memcpy(&shstr, buf + eh.e_shoff + (uint64_t)eh.e_shstrndx * sizeof(Elf64_Shdr), sizeof(shstr));
+                            if (shstr.sh_offset + shstr.sh_size <= (uint64_t)sz)
+                            {
+                                for (uint32_t i = 0u; i < eh.e_shnum; i += 1u)
+                                {
+                                    Elf64_Shdr sh;
+                                    memcpy(&sh, buf + eh.e_shoff + (uint64_t)i * sizeof(Elf64_Shdr), sizeof(sh));
+                                    if (sh.sh_name < shstr.sh_size)
+                                    {
+                                        const char* const nm = (const char*)(buf + shstr.sh_offset + sh.sh_name);
+                                        if (strcmp(nm, sec_name) == 0)
+                                        {
+                                            *out_size = sh.sh_size;
+                                            *out_type = sh.sh_type;
+                                            *out_align = sh.sh_addralign;
+                                            found = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    free(buf);
+                }
+            }
+        }
+        (void)fclose(fp);
+    }
+    return found;
+}
+
+static uint32_t wf_opt_sec_rng(uint32_t* state)
+{
+    uint32_t x = *state;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    *state = x;
+    return x;
+}
+
+// Named data sections (#6590): moved payloads must not stay duplicated in .data/.rodata/.bss, no-match .bss sections
+// must not stall .data relocation writing, moved pointers/aliases/alignments/__start_/__stop_ must match clang, and
+// 32 deterministic random units must match clang's runtime output and pass wf_objcheck.
+static bool wf_opt_named_sections(const WfGateCfg* cfg)
+{
+    char src[PATH_MAX], obj[3][PATH_MAX], exe[3][PATH_MAX], out[3][PATH_MAX], log[PATH_MAX];
+    snprintf(src, sizeof(src), "%s/named_sec.c", cfg->tmp_dir);
+    snprintf(log, sizeof(log), "%s/named_sec.log", cfg->tmp_dir);
+    for (uint32_t d = 0u; d < 3u; d += 1u)
+    {
+        snprintf(obj[d], sizeof(obj[d]), "%s/named_sec_%u.o", cfg->tmp_dir, d);
+        snprintf(exe[d], sizeof(exe[d]), "%s/named_sec_%u", cfg->tmp_dir, d);
+        snprintf(out[d], sizeof(out[d]), "%s/named_sec_%u.out", cfg->tmp_dir, d);
+    }
+    const bool have_oc = cfg->wf_objcheck_bin[0] != '\0' && access(cfg->wf_objcheck_bin, X_OK) == 0;
+    bool ok = true;
+
+    // 1. 1 MiB named writable payload: .data must be 0 bytes, payload must be 1 MiB, both drivers match clang.
+    const char* const payload_src =
+        "#include <stdio.h>\n"
+        "unsigned char image[1048576] __attribute__((section(\"payload\"))) = { 1, 2, 3, [1048575] = 7 };\n"
+        "int main(void) { printf(\"%u %u %u\\n\", image[0], image[2], image[1048575]); return image[0] != 1 || image[1048575] != 7; }\n";
+    ok = ok && wf_write_text(src, payload_src);
+    for (uint32_t d = 0u; d < 3u && ok; d += 1u)
+    {
+        char* av_cc[] = { (char*)cfg->wf_cc_bin, "-w", "-std=gnu17", "-c", src, "-o", obj[d], NULL };
+        char* av_opt[] = { (char*)cfg->wf_opt_cc_bin, "-w", "-std=gnu17", "-O2", "-c", src, "-o", obj[d], NULL };
+        char* av_cl[] = { (char*)cfg->clang_bin, "-w", "-std=gnu17", "-O2", "-c", src, "-o", obj[d], NULL };
+        char** av = d == 0u ? av_cc : d == 1u ? av_opt : av_cl;
+        char* ld[] = { obj[d], "-o", exe[d], NULL };
+        ok = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 &&
+             wf_link(cfg, ld, false, cfg->tmp_dir, log, 60u) &&
+             wf_opt_run_to(exe[d], cfg->tmp_dir, out[d]) == 0;
+        if (ok && d < 2u)
+        {
+            uint64_t dsz = 999u, psz = 0u, dal = 0u, pal = 0u;
+            uint32_t dty = 0u, pty = 0u;
+            ok = wf_opt_elf_sec_info(obj[d], ".data", &dsz, &dty, &dal) &&
+                 wf_opt_elf_sec_info(obj[d], "payload", &psz, &pty, &pal) &&
+                 dsz == 0u && psz == 1048576u && pty == SHT_PROGBITS;
+            if (!ok)
+            {
+                fprintf(stderr, "[self] FAIL: #6590 1 MiB payload (%u): .data=%llu payload=%llu\n", d,
+                        (unsigned long long)dsz, (unsigned long long)psz);
+            }
+            if (ok && have_oc)
+            {
+                char* oc[] = { (char*)cfg->wf_objcheck_bin, obj[d], NULL };
+                ok = wf_run_proc(oc, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0;
+            }
+        }
+    }
+    ok = ok && wf_files_equal(out[0], out[2]) && wf_files_equal(out[1], out[2]);
+
+    // 2. Cross-section pointers, moved relocs, __start_/__stop_, aliases, over-aligned survivor, .rodata & .bss compaction.
+    const char* const complex_src =
+        "#include <stdio.h>\n"
+        "#include <stdint.h>\n"
+        "int ord_before = 11;\n"
+        "unsigned char big_moved[65536] __attribute__((section(\"mdata\"))) = { 9, [65535] = 42 };\n"
+        "int ord_after __attribute__((aligned(64))) = 22;\n"
+        "extern int ord_after_alias __attribute__((alias(\"ord_after\")));\n"
+        "extern unsigned char big_moved_alias[65536] __attribute__((alias(\"big_moved\")));\n"
+        "const char* s_before = \"alpha_before\";\n"
+        "const unsigned char ro_moved[32768] __attribute__((section(\"mro\"))) = { 5, [32767] = 99 };\n"
+        "const char* s_after = \"omega_after\";\n"
+        "int bss_before;\n"
+        "unsigned char bss_moved[32768] __attribute__((section(\".bss.mbss\")));\n"
+        "int bss_after;\n"
+        "int* moved_ptrs[4] __attribute__((section(\"mptrs\"))) = { &ord_before, &ord_after, &bss_before, &bss_after };\n"
+        "int* ord_to_moved = (int*)&big_moved[0];\n"
+        "struct Item { int k; const char* tag; int* p; };\n"
+        "static const struct Item it0 __attribute__((section(\"pack_it\"), used)) = { 1, \"one\", &ord_before };\n"
+        "static const struct Item it1 __attribute__((section(\"pack_it\"), used)) = { 2, \"two\", &ord_after };\n"
+        "extern const struct Item __start_pack_it[];\n"
+        "extern const struct Item __stop_pack_it[];\n"
+        "static int local_sec_fn(int v) {\n"
+        "    static int loc_in_sec __attribute__((section(\"mloc\"))) = 70;\n"
+        "    loc_in_sec += v;\n"
+        "    return loc_in_sec;\n"
+        "}\n"
+        "int main(void) {\n"
+        "    long n = __stop_pack_it - __start_pack_it;\n"
+        "    int sum = ord_before + ord_after + ord_after_alias + big_moved[0] + big_moved[65535] +\n"
+        "              big_moved_alias[65535] + ro_moved[0] + ro_moved[32767] + bss_before + bss_after +\n"
+        "              bss_moved[0] + bss_moved[32767] + *moved_ptrs[0] + *moved_ptrs[1] + *(unsigned char*)ord_to_moved +\n"
+        "              local_sec_fn(5) + (((uintptr_t)&ord_after & 63u) == 0u ? 100 : -1000);\n"
+        "    printf(\"%ld %d %s %s %d %s %d %s\\n\", n, sum, s_before, s_after,\n"
+        "           __start_pack_it[0].k, __start_pack_it[0].tag, __start_pack_it[1].k, __start_pack_it[1].tag);\n"
+        "    return 0;\n"
+        "}\n";
+    if (ok)
+    {
+        ok = wf_write_text(src, complex_src);
+        for (uint32_t d = 0u; d < 3u && ok; d += 1u)
+        {
+            char* av_cc[] = { (char*)cfg->wf_cc_bin, "-w", "-std=gnu17", "-c", src, "-o", obj[d], NULL };
+            char* av_opt[] = { (char*)cfg->wf_opt_cc_bin, "-w", "-std=gnu17", "-O2", "-c", src, "-o", obj[d], NULL };
+            char* av_cl[] = { (char*)cfg->clang_bin, "-w", "-std=gnu17", "-O2", "-c", src, "-o", obj[d], NULL };
+            char** av = d == 0u ? av_cc : d == 1u ? av_opt : av_cl;
+            char* ld[] = { obj[d], "-o", exe[d], NULL };
+            ok = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 &&
+                 wf_link(cfg, ld, false, cfg->tmp_dir, log, 60u) &&
+                 wf_opt_run_to(exe[d], cfg->tmp_dir, out[d]) == 0;
+            if (ok && d < 2u)
+            {
+                uint64_t dsz = 0u, rsz = 0u, bsz = 0u, al = 0u;
+                uint32_t ty = 0u;
+                ok = wf_opt_elf_sec_info(obj[d], ".data", &dsz, &ty, &al) && dsz < 1024u &&
+                     wf_opt_elf_sec_info(obj[d], ".rodata", &rsz, &ty, &al) && rsz < 1024u &&
+                     wf_opt_elf_sec_info(obj[d], ".bss", &bsz, &ty, &al) && bsz < 1024u;
+                if (!ok)
+                {
+                    fprintf(stderr, "[self] FAIL: #6590 compaction (%u): .data=%llu .rodata=%llu .bss=%llu\n", d,
+                            (unsigned long long)dsz, (unsigned long long)rsz, (unsigned long long)bsz);
+                }
+                if (ok && have_oc)
+                {
+                    char* oc[] = { (char*)cfg->wf_objcheck_bin, obj[d], NULL };
+                    ok = wf_run_proc(oc, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0;
+                }
+            }
+        }
+        ok = ok && wf_files_equal(out[0], out[2]) && wf_files_equal(out[1], out[2]);
+    }
+
+    // 3. No-match stress case from #6590: 256 .bss.marks + 65536 .data pointer relocations.
+    static char gen_buf[1048576];
+    if (ok)
+    {
+        size_t pos = (size_t)snprintf(gen_buf, sizeof(gen_buf), "int target = 3;\n");
+        for (uint32_t i = 0u; i < 256u; i += 1u)
+        {
+            pos += (size_t)snprintf(gen_buf + pos, sizeof(gen_buf) - pos,
+                                    "int marker_%u __attribute__((section(\".bss.marks\")));\n", i);
+        }
+        pos += (size_t)snprintf(gen_buf + pos, sizeof(gen_buf) - pos, "int* items[65536] = {\n");
+        for (uint32_t i = 0u; i < 65536u && pos + 32u < sizeof(gen_buf); i += 1u)
+        {
+            pos += (size_t)snprintf(gen_buf + pos, sizeof(gen_buf) - pos, "&target,%c", (i & 15u) == 15u ? '\n' : ' ');
+        }
+        (void)snprintf(gen_buf + pos, sizeof(gen_buf) - pos,
+                       "};\nint main(void) { return *items[0] != 3 || *items[65535] != 3 || marker_0 != 0 || marker_255 != 0; }\n");
+        ok = wf_write_text(src, gen_buf);
+        for (uint32_t d = 0u; d < 2u && ok; d += 1u)
+        {
+            char* av_cc[] = { (char*)cfg->wf_cc_bin, "-w", "-std=gnu17", "-c", src, "-o", obj[d], NULL };
+            char* av_opt[] = { (char*)cfg->wf_opt_cc_bin, "-w", "-std=gnu17", "-O2", "-c", src, "-o", obj[d], NULL };
+            char* ld[] = { obj[d], "-o", exe[d], NULL };
+            uint64_t bsz = 999u, rsz = 0u, msz = 0u, al = 0u;
+            uint32_t bty = 0u, rty = 0u, mty = 0u;
+            ok = wf_run_proc(d == 0u ? av_cc : av_opt, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 &&
+                 wf_opt_elf_sec_info(obj[d], ".bss", &bsz, &bty, &al) && bsz == 0u &&
+                 wf_opt_elf_sec_info(obj[d], ".bss.marks", &msz, &mty, &al) && mty == SHT_NOBITS && msz == 1024u &&
+                 wf_opt_elf_sec_info(obj[d], ".rela.data", &rsz, &rty, &al) && rsz == 65536u * sizeof(Elf64_Rela) &&
+                 wf_link(cfg, ld, false, cfg->tmp_dir, log, 60u) &&
+                 wf_opt_run_to(exe[d], cfg->tmp_dir, out[d]) == 0;
+        }
+    }
+
+    // 4. 32 deterministic random units mixing ordinary & named-section objects, strings, pointers, alignments, aliases.
+    uint32_t rng = UINT32_C(0x6590DA7A);
+    const uint32_t nrand = 32u;
+    const char* const sec_names[5] = { "nsec_a", "nsec_b", ".data.nsec_c", ".rodata.nsec_d", ".bss.nsec_e" };
+    for (uint32_t u = 0u; u < nrand && ok; u += 1u)
+    {
+        size_t pos = (size_t)snprintf(gen_buf, sizeof(gen_buf), "#include <stdio.h>\n#include <stdint.h>\n");
+        const uint32_t nobj = 8u + (wf_opt_sec_rng(&rng) % 12u);
+        uint32_t kinds[20];
+        uint32_t sizes[20];
+        uint32_t aligns[20];
+        uint32_t moved_big_bytes = 0u;
+        for (uint32_t i = 0u; i < nobj; i += 1u)
+        {
+            const uint32_t r = wf_opt_sec_rng(&rng);
+            kinds[i] = r % 7u; // 0: ord data, 1: moved data, 2: moved big data, 3: ord rodata str, 4: moved rodata, 5: ord bss, 6: moved bss
+            sizes[i] = kinds[i] == 2u ? (4096u + (r % 3u) * 4096u) : (1u + ((r >> 4) % 40u));
+            aligns[i] = (r & 0x100u) != 0u ? 64u : ((r & 0x200u) != 0u ? 32u : 0u);
+            char abuf[48];
+            if (aligns[i] != 0u)
+            {
+                snprintf(abuf, sizeof(abuf), ", aligned(%u)", aligns[i]);
+            }
+            else
+            {
+                abuf[0] = '\0';
+            }
+            if (kinds[i] == 0u)
+            {
+                pos += (size_t)snprintf(gen_buf + pos, sizeof(gen_buf) - pos,
+                                        "unsigned char o_%u[%u]%s = { %u, [%u] = %u };\n",
+                                        i, sizes[i], aligns[i] != 0u ? (aligns[i] == 64u ? " __attribute__((aligned(64)))" : " __attribute__((aligned(32)))") : "",
+                                        (i * 7u + 1u) & 255u, sizes[i] - 1u, (i * 13u + 3u) & 255u);
+            }
+            else if (kinds[i] == 1u || kinds[i] == 2u)
+            {
+                if (kinds[i] == 2u)
+                {
+                    moved_big_bytes += sizes[i];
+                }
+                pos += (size_t)snprintf(gen_buf + pos, sizeof(gen_buf) - pos,
+                                        "unsigned char o_%u[%u] __attribute__((section(\"%s\")%s)) = { %u, [%u] = %u };\n",
+                                        i, sizes[i], (r & 1u) != 0u ? sec_names[0] : sec_names[2], abuf,
+                                        (i * 11u + 5u) & 255u, sizes[i] - 1u, (i * 17u + 9u) & 255u);
+            }
+            else if (kinds[i] == 3u)
+            {
+                pos += (size_t)snprintf(gen_buf + pos, sizeof(gen_buf) - pos,
+                                        "const char* o_%u = \"str_%u_%u\";\n", i, u, i);
+            }
+            else if (kinds[i] == 4u)
+            {
+                const char* const ro_name = (r & 0x400u) != 0u ? sec_names[1] : sec_names[3];
+                pos += (size_t)snprintf(gen_buf + pos, sizeof(gen_buf) - pos,
+                                        "const unsigned char o_%u[%u] __attribute__((section(\"%s\")%s)) = { %u, [%u] = %u };\n",
+                                        i, sizes[i], ro_name, abuf, (i * 5u + 2u) & 255u, sizes[i] - 1u, (i * 19u + 7u) & 255u);
+            }
+            else if (kinds[i] == 5u)
+            {
+                pos += (size_t)snprintf(gen_buf + pos, sizeof(gen_buf) - pos,
+                                        "unsigned char o_%u[%u]%s;\n", i, sizes[i],
+                                        aligns[i] != 0u ? (aligns[i] == 64u ? " __attribute__((aligned(64)))" : " __attribute__((aligned(32)))") : "");
+            }
+            else
+            {
+                pos += (size_t)snprintf(gen_buf + pos, sizeof(gen_buf) - pos,
+                                        "unsigned char o_%u[%u] __attribute__((section(\"%s\")%s));\n", i, sizes[i], sec_names[4], abuf);
+            }
+        }
+        // Add cross-section pointer tables (one ordinary, one moved) pointing to all objects.
+        pos += (size_t)snprintf(gen_buf + pos, sizeof(gen_buf) - pos, "const void* ord_ptrs[%u] = { ", nobj);
+        for (uint32_t i = 0u; i < nobj; i += 1u)
+        {
+            pos += (size_t)snprintf(gen_buf + pos, sizeof(gen_buf) - pos, "%s(const void*)&o_%u", i != 0u ? ", " : "", i);
+        }
+        pos += (size_t)snprintf(gen_buf + pos, sizeof(gen_buf) - pos, " };\nconst void* mov_ptrs[%u] __attribute__((section(\"nsec_ptrs\"))) = { ", nobj);
+        for (uint32_t i = 0u; i < nobj; i += 1u)
+        {
+            pos += (size_t)snprintf(gen_buf + pos, sizeof(gen_buf) - pos, "%s(const void*)&o_%u", i != 0u ? ", " : "", nobj - 1u - i);
+        }
+        pos += (size_t)snprintf(gen_buf + pos, sizeof(gen_buf) - pos,
+                                " };\nint main(void) {\n"
+                                "    unsigned long long h = 1469598103934665603ULL;\n");
+        for (uint32_t i = 0u; i < nobj; i += 1u)
+        {
+            if (kinds[i] == 3u)
+            {
+                pos += (size_t)snprintf(gen_buf + pos, sizeof(gen_buf) - pos,
+                                        "    for (const char* p = o_%u; *p; p++) h = (h ^ (unsigned char)*p) * 1099511628211ULL;\n"
+                                        "    if (ord_ptrs[%u] != (const void*)&o_%u || mov_ptrs[%u] != (const void*)&o_%u) return 10;\n",
+                                        i, i, i, nobj - 1u - i, i);
+            }
+            else
+            {
+                pos += (size_t)snprintf(gen_buf + pos, sizeof(gen_buf) - pos,
+                                        "    h = (h ^ o_%u[0]) * 1099511628211ULL;\n"
+                                        "    h = (h ^ o_%u[%u]) * 1099511628211ULL;\n"
+                                        "    if (ord_ptrs[%u] != (const void*)&o_%u || mov_ptrs[%u] != (const void*)&o_%u) return 11;\n",
+                                        i, i, sizes[i] - 1u, i, i, nobj - 1u - i, i);
+                if (aligns[i] != 0u)
+                {
+                    pos += (size_t)snprintf(gen_buf + pos, sizeof(gen_buf) - pos,
+                                            "    if (((uintptr_t)&o_%u & %uu) != 0u) return 12;\n", i, aligns[i] - 1u);
+                }
+            }
+        }
+        (void)snprintf(gen_buf + pos, sizeof(gen_buf) - pos, "    printf(\"%%llx\\n\", h);\n    return 0;\n}\n");
+        ok = wf_write_text(src, gen_buf);
+        for (uint32_t d = 0u; d < 3u && ok; d += 1u)
+        {
+            char* av_cc[] = { (char*)cfg->wf_cc_bin, "-w", "-std=gnu17", "-c", src, "-o", obj[d], NULL };
+            char* av_opt[] = { (char*)cfg->wf_opt_cc_bin, "-w", "-std=gnu17", "-O2", "-c", src, "-o", obj[d], NULL };
+            char* av_cl[] = { (char*)cfg->clang_bin, "-w", "-std=gnu17", "-O2", "-c", src, "-o", obj[d], NULL };
+            char** av = d == 0u ? av_cc : d == 1u ? av_opt : av_cl;
+            char* ld[] = { obj[d], "-o", exe[d], NULL };
+            ok = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 &&
+                 wf_link(cfg, ld, false, cfg->tmp_dir, log, 60u) &&
+                 wf_opt_run_to(exe[d], cfg->tmp_dir, out[d]) == 0;
+            if (ok && d < 2u && moved_big_bytes != 0u)
+            {
+                uint64_t dsz = 0u, al = 0u;
+                uint32_t ty = 0u;
+                ok = wf_opt_elf_sec_info(obj[d], ".data", &dsz, &ty, &al) && dsz < 4096u;
+                if (!ok)
+                {
+                    fprintf(stderr, "[self] FAIL: #6590 random unit %u driver %u kept .data=%llu (moved=%u)\n",
+                            u, d, (unsigned long long)dsz, moved_big_bytes);
+                }
+            }
+            if (ok && d < 2u && have_oc)
+            {
+                char* oc[] = { (char*)cfg->wf_objcheck_bin, obj[d], NULL };
+                ok = wf_run_proc(oc, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0;
+            }
+        }
+        ok = ok && wf_files_equal(out[0], out[2]) && wf_files_equal(out[1], out[2]);
+    }
+
+    if (ok)
+    {
+        printf("  [self] named data sections (#6590): 1 MiB payload, 64K reloc stress, cross-section/alias/pack, and %u random units match clang with compacted .data/.rodata/.bss PASS\n", nrand);
+    }
+    else
+    {
+        fprintf(stderr, "[self] FAIL: named data sections (#6590)\n");
+        wf_print_file_tail(log, 2048u);
+    }
+    return ok;
+}
+
+// Structures that go straight to where they are needed (#6086) and promote into registers (#6315). opt/exec/struct_copies.c has 35
+// kinds, whose uses print what clang's code does. After aggregate promotion, read_at, through, put and whole all store general
+// registers to the frame 0 times, and whole keeps its 32-byte vectors whole. With --opt-strict no function falls back.
 static bool wf_opt_struct_copies(const WfGateCfg* cfg)
 {
     static const char* const levels[3] = { "-O1", "-O2", "-O3" };
     static const char* const functions[4] = { "read_at", "through", "put", "whole" };
-    static const uint32_t wanted[4] = { 2u, 6u, 4u, 0u };
+    static const uint32_t wanted[4] = { 0u, 0u, 0u, 0u };
     char src[PATH_MAX], obj[PATH_MAX], exe[PATH_MAX], want[PATH_MAX], out[PATH_MAX], log[PATH_MAX];
     snprintf(src, sizeof(src), "%s/src/samples/compiler/opt/exec/struct_copies.c", cfg->repo);
     snprintf(obj, sizeof(obj), "%s/opt_struct_copies.o", cfg->tmp_dir);
@@ -1227,7 +1607,7 @@ static bool wf_opt_struct_copies(const WfGateCfg* cfg)
     }
     if (ok)
     {
-        printf("  [self] structures go straight to where they are needed (#6086): 35 kinds in opt/exec/struct_copies.c print what clang's code does at -O1 to -O3, parameters and results aren't copied, and vectors move whole PASS\n");
+        printf("  [self] structures promote into registers and move whole (#6086, #6315): 35 kinds in opt/exec/struct_copies.c print what clang's code does at -O1 to -O3 with 0 frame stores PASS\n");
     }
     else
     {
@@ -1346,6 +1726,61 @@ static bool wf_opt_inline_small(const WfGateCfg* cfg)
     return ok;
 }
 
+// Unified aggregate & non-escaping scalar promotion (#6315, #5759): opt/exec/promote.c matches clang at -O1..-O3
+// with -fno-strict-aliasing on both arms (for deliberate #5759 pointer-cast punning) and --opt-strict --opt-verify,
+// and str8_size_only / str8_skip / pun_fp_bits / char3_rot / float2_add / int3_step emit 0 general-register frame stores.
+static bool wf_opt_promote_gate(const WfGateCfg* cfg)
+{
+    static const char* const levels[3] = { "-O1", "-O2", "-O3" };
+    static const char* const zero_frame_fns[8] = {
+        "str8_size_only", "str8_skip", "pun_fp_bits", "union_fp_bits",
+        "pun_u32_to_i32", "char3_rot", "float2_add",  "int3_step",
+    };
+    char src[PATH_MAX], obj[PATH_MAX], exe[PATH_MAX], want[PATH_MAX], out[PATH_MAX], log[PATH_MAX];
+    snprintf(src, sizeof(src), "%s/src/samples/compiler/opt/exec/promote.c", cfg->repo);
+    snprintf(obj, sizeof(obj), "%s/opt_promote.o", cfg->tmp_dir);
+    snprintf(exe, sizeof(exe), "%s/opt_promote", cfg->tmp_dir);
+    snprintf(want, sizeof(want), "%s/opt_promote.want", cfg->tmp_dir);
+    snprintf(out, sizeof(out), "%s/opt_promote.out", cfg->tmp_dir);
+    snprintf(log, sizeof(log), "%s/opt_promote.log", cfg->tmp_dir);
+    char* cc[] = { (char*)cfg->clang_bin, "-std=gnu17", "-fno-strict-aliasing", "-O1", "-c", src, "-o", obj, NULL };
+    char* ld[] = { obj, "-o", exe, NULL };
+    bool ok = wf_run_proc(cc, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 && wf_link(cfg, ld, true, cfg->tmp_dir, log, 60u) && wf_opt_run_to(exe, cfg->tmp_dir, want) == 0;
+    for (uint32_t l = 0u; l < 3u && ok; l += 1u)
+    {
+        char* av[] = { (char*)cfg->wf_opt_cc_bin, "-std=gnu17", "-fno-strict-aliasing", (char*)levels[l], "--opt-strict", "--opt-verify", "-c", src, "-o", obj, NULL };
+        (void)unlink(obj);
+        ok = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 && wf_link(cfg, ld, true, cfg->tmp_dir, log, 60u);
+        if (ok && (wf_opt_run_to(exe, cfg->tmp_dir, out) != 0 || !wf_files_equal(want, out)))
+        {
+            fprintf(stderr, "[self] FAIL: opt/exec/promote.c %s doesn't print what clang's code does\n", levels[l]);
+            ok = false;
+        }
+        for (uint32_t f = 0u; f < 8u && ok; f += 1u)
+        {
+            uint32_t stores = 0u;
+            uint32_t wide = 0u;
+            uint32_t bytes = 0u;
+            ok = wf_opt_frame_use(cfg, obj, zero_frame_fns[f], &stores, &wide, &bytes) && stores == 0u;
+            if (!ok)
+            {
+                fprintf(stderr, "[self] FAIL: opt/exec/promote.c %s: %s stores general registers to the frame %u times, expected 0\n",
+                        levels[l], zero_frame_fns[f], stores);
+            }
+        }
+    }
+    if (ok)
+    {
+        printf("  [self] unified aggregate and scalar promotion (#6315, #5759): opt/exec/promote.c matches clang (-fno-strict-aliasing) at -O1 to -O3 with independent bit checks and 0 frame stores on 8 ABI/punning functions PASS\n");
+    }
+    else
+    {
+        fprintf(stderr, "[self] FAIL: opt/exec/promote.c with buster-opt --opt-strict --opt-verify:\n");
+        wf_print_file_tail(log, 2048u);
+    }
+    return ok;
+}
+
 // Types and constant expressions (#4961) from the optimizing driver, whose known failures are buster-cc's but for a few.
 static bool wf_opt_sema(const WfGateCfg* cfg)
 {
@@ -1396,6 +1831,116 @@ static bool wf_opt_unseen(const WfGateCfg* cfg)
         wf_print_file_tail(log, 2048u);
     }
     return seen == count;
+}
+
+// 16-byte __atomic_* value builtins (other than cmpxchg) must call libatomic's *_16 entry points on both drivers (#6679).
+static bool wf_opt_atomic16_calls(const WfGateCfg* cfg)
+{
+    static const char* const syms[] = {
+        "__atomic_load_16-",
+        "__atomic_store_16-",
+        "__atomic_exchange_16-",
+        "__atomic_fetch_add_16-",
+        "__atomic_fetch_add_16-",
+        "__atomic_fetch_sub_16-",
+        "__atomic_fetch_sub_16-",
+        "__atomic_fetch_or_16-",
+        "__atomic_fetch_and_16-",
+        "__atomic_fetch_xor_16-",
+    };
+    const uint32_t count = sizeof(syms) / sizeof(syms[0]);
+    char src[PATH_MAX], obj[PATH_MAX], log[PATH_MAX], cmd[PATH_MAX + 64], line[256];
+    snprintf(src, sizeof(src), "%s/opt_atomic16.c", cfg->tmp_dir);
+    snprintf(obj, sizeof(obj), "%s/opt_atomic16.o", cfg->tmp_dir);
+    snprintf(log, sizeof(log), "%s/opt_atomic16.log", cfg->tmp_dir);
+    snprintf(cmd, sizeof(cmd), "objdump -dr --no-show-raw-insn '%s'", obj);
+    const bool wrote = wf_write_text(src,
+                                     "typedef unsigned __int128 U;\n"
+                                     "U f0(const U* p) { return __atomic_load_n(p, 5); }\n"
+                                     "void f1(U* p, U v) { __atomic_store_n(p, v, 5); }\n"
+                                     "U f2(U* p, U v) { return __atomic_exchange_n(p, v, 5); }\n"
+                                     "U f3(U* p, U v) { return __atomic_fetch_add(p, v, 5); }\n"
+                                     "U f4(U* p, U v) { return __atomic_add_fetch(p, v, 5); }\n"
+                                     "U f5(U* p, U v) { return __atomic_fetch_sub(p, v, 5); }\n"
+                                     "U f6(U* p, U v) { return __atomic_sub_fetch(p, v, 5); }\n"
+                                     "U f7(U* p, U v) { return __atomic_fetch_or(p, v, 5); }\n"
+                                     "U f8(U* p, U v) { return __atomic_fetch_and(p, v, 5); }\n"
+                                     "U f9(U* p, U v) { return __atomic_fetch_xor(p, v, 5); }\n");
+    bool ok = wrote;
+    for (uint32_t d = 0u; d < 2u && ok; d += 1u)
+    {
+        char* av_cc[] = { (char*)cfg->wf_cc_bin, "-c", src, "-o", obj, NULL };
+        char* av_opt[] = { (char*)cfg->wf_opt_cc_bin, "-O2", "--opt-strict", "-c", src, "-o", obj, NULL };
+        uint32_t seen = 0u;
+        if (wf_run_proc(d == 0u ? av_cc : av_opt, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0)
+        {
+            FILE* const fp = popen(cmd, "r");
+            while (fp != NULL && fgets(line, sizeof(line), fp) != NULL)
+            {
+                seen += seen < count && strstr(line, "R_X86_64_") != NULL && strstr(line, syms[seen]) != NULL ? 1u : 0u;
+            }
+            seen = fp != NULL && pclose(fp) == 0 ? seen : 0u;
+        }
+        if (seen != count)
+        {
+            fprintf(stderr, "[self] FAIL: %s must emit libatomic *_16 calls for 16-byte __atomic_* builtins; missing \"%s\":\n",
+                    d == 0u ? "buster-cc" : "buster-opt -O2 --opt-strict", syms[seen]);
+            wf_print_file_tail(log, 2048u);
+            ok = false;
+        }
+    }
+    return ok;
+}
+
+// Volatile memory-order and weak arguments in __atomic_* builtins must emit their loads on both drivers (#6675).
+static bool wf_opt_atomic_vol_args(const WfGateCfg* cfg)
+{
+    static const char* const src_text =
+        "volatile int vmo = 0;\n"
+        "volatile unsigned char vwk = 0;\n"
+        "int f_load(int* p) { return __atomic_load_n(p, vmo); }\n"
+        "void f_store(int* p, int v) { __atomic_store_n(p, v, vmo); }\n"
+        "int f_rmw(int* p, int v) { return __atomic_fetch_add(p, v, vmo); }\n"
+        "_Bool f_cas(int* p, int* e, int d) { return __atomic_compare_exchange_n(p, e, d, vwk, vmo, vmo); }\n"
+        "__attribute__((target(\"cx16\"))) _Bool f_cas16(__int128* p, __int128* e, __int128 d) { return __atomic_compare_exchange_n(p, e, d, vwk, vmo, vmo); }\n"
+        "__int128 f_load16(__int128* p) { return __atomic_load_n(p, vmo); }\n"
+        "void f_store16(__int128* p, __int128 v) { __atomic_store_n(p, v, vmo); }\n"
+        "__int128 f_rmw16(__int128* p, __int128 v) { return __atomic_fetch_add(p, v, vmo); }\n";
+    char src[PATH_MAX], obj[PATH_MAX], log[PATH_MAX], cmd[PATH_MAX + 64], line[256];
+    snprintf(src, sizeof(src), "%s/opt_atomic_vol.c", cfg->tmp_dir);
+    bool ok = wf_write_text(src, src_text);
+    for (uint32_t d = 0u; d < 2u && ok; d += 1u)
+    {
+        const bool is_opt = d != 0u;
+        snprintf(obj, sizeof(obj), "%s/opt_atomic_vol_%s.o", cfg->tmp_dir, is_opt ? "opt" : "cc");
+        snprintf(log, sizeof(log), "%s/opt_atomic_vol_%s.log", cfg->tmp_dir, is_opt ? "opt" : "cc");
+        char* av_cc[] = { (char*)cfg->wf_cc_bin, "-c", src, "-o", obj, NULL };
+        char* av_opt[] = { (char*)cfg->wf_opt_cc_bin, "-O2", "--opt-strict", "-c", src, "-o", obj, NULL };
+        uint32_t mo_hits = 0u;
+        uint32_t wk_hits = 0u;
+        if (wf_run_proc(is_opt ? av_opt : av_cc, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0)
+        {
+            snprintf(cmd, sizeof(cmd), "objdump -dr '%s'", obj);
+            FILE* const fp = popen(cmd, "r");
+            while (fp != NULL && fgets(line, sizeof(line), fp) != NULL)
+            {
+                mo_hits += strstr(line, "R_X86_64_") != NULL && strstr(line, "vmo") != NULL ? 1u : 0u;
+                wk_hits += strstr(line, "R_X86_64_") != NULL && strstr(line, "vwk") != NULL ? 1u : 0u;
+            }
+            ok = fp != NULL && pclose(fp) == 0 && mo_hits == 10u && wk_hits == 2u;
+        }
+        else
+        {
+            ok = false;
+        }
+        if (!ok)
+        {
+            fprintf(stderr, "[self] FAIL: %s dropped volatile memory-order/weak loads (vmo=%u/10, vwk=%u/2):\n",
+                    is_opt ? "buster-opt -O2" : "buster-cc", mo_hits, wk_hits);
+            wf_print_file_tail(log, 2048u);
+        }
+    }
+    return ok;
 }
 
 // A local without an initializer holds nothing when a loop comes back to its declaration (#6074): only its own case stores it to the
@@ -3201,6 +3746,124 @@ static bool wf_opt_tail(const WfGateCfg* cfg)
     return ok;
 }
 
+// src/samples/compiler/opt/exec/frame_rank.c (#6314): ranked frames with over-aligned objects, VLAs, alloca,
+// 64 KiB / 270-local frames, incoming/outgoing stack arguments, callee-saved pressure, varargs, setjmp,
+// 16- and 32-byte spills, escaping addresses, and _Unwind_Backtrace through .eh_frame, cross-linked with clang.
+// Also verifies via objdump that fn_hot_ranked actually places its hot locals within -128(%rbp) (disp8).
+static bool wf_opt_frame_rank_disp8(const WfGateCfg* cfg, const char* obj, const char* fn_name, uint32_t* near_out)
+{
+    char dis[PATH_MAX], log[PATH_MAX];
+    snprintf(dis, sizeof(dis), "%s/opt_frame_rank.dis", cfg->tmp_dir);
+    snprintf(log, sizeof(log), "%s/opt_frame_rank.dis.log", cfg->tmp_dir);
+    char* av[] = { "objdump", "-dw", "--no-show-raw-insn", (char*)obj, NULL };
+    bool ok = wf_run_proc(av, cfg->tmp_dir, NULL, dis, log, NULL, 0u, 30u) == 0;
+    uint32_t near = 0u;
+    bool in_fn = false;
+    FILE* const fp = ok ? fopen(dis, "rb") : NULL;
+    ok = fp != NULL;
+    char header[128];
+    snprintf(header, sizeof(header), "<%s>:", fn_name);
+    char line[512];
+    while (ok && fgets(line, sizeof(line), fp) != NULL)
+    {
+        if (strstr(line, ">:") != NULL)
+        {
+            in_fn = strstr(line, header) != NULL;
+        }
+        else if (in_fn)
+        {
+            const char* const bp = strstr(line, "(%rbp)");
+            if (bp != NULL)
+            {
+                const char* p = bp;
+                while (p > line && p[-1] != ',' && p[-1] != ' ' && p[-1] != '\t')
+                {
+                    p -= 1;
+                }
+                if (*p == '-')
+                {
+                    const unsigned long d = strtoul(p + 1, NULL, 16);
+                    if (d > 48ul && d <= 128ul)
+                    {
+                        near += 1u;
+                    }
+                }
+            }
+        }
+    }
+    if (fp != NULL)
+    {
+        fclose(fp);
+    }
+    *near_out = near;
+    return ok;
+}
+
+static bool wf_opt_frame_rank(const WfGateCfg* cfg)
+{
+    char log[PATH_MAX], src[PATH_MAX], ref_out[PATH_MAX], cand_out[PATH_MAX], exe[PATH_MAX];
+    char c_body[PATH_MAX], c_drv[PATH_MAX], o_body[PATH_MAX], o_drv[PATH_MAX];
+    snprintf(log, sizeof(log), "%s/opt_frame_rank.log", cfg->tmp_dir);
+    snprintf(src, sizeof(src), "%s/src/samples/compiler/opt/exec/frame_rank.c", cfg->repo);
+    snprintf(ref_out, sizeof(ref_out), "%s/opt_frame_rank_ref.out", cfg->tmp_dir);
+    snprintf(cand_out, sizeof(cand_out), "%s/opt_frame_rank_cand.out", cfg->tmp_dir);
+    snprintf(c_body, sizeof(c_body), "%s/opt_frame_rank_cb.o", cfg->tmp_dir);
+    snprintf(c_drv, sizeof(c_drv), "%s/opt_frame_rank_cd.o", cfg->tmp_dir);
+    snprintf(o_body, sizeof(o_body), "%s/opt_frame_rank_ob.o", cfg->tmp_dir);
+    snprintf(o_drv, sizeof(o_drv), "%s/opt_frame_rank_od.o", cfg->tmp_dir);
+    snprintf(exe, sizeof(exe), "%s/opt_frame_rank_exe", cfg->tmp_dir);
+
+    bool ok = true;
+    uint32_t near_disp8 = 0u;
+    for (uint32_t pass = 0u; pass < 2u && ok; pass += 1u)
+    {
+        const bool vec32 = pass == 1u;
+        const char* const arch = vec32 ? "-march=x86-64-v3" : "-march=x86-64";
+        const char* const def = vec32 ? "-DBUSTER_TEST_VEC32=1" : "-UBUSTER_TEST_VEC32";
+        char* av_cb[] = { (char*)cfg->clang_bin, "-O2", (char*)arch, (char*)def, "-DBUSTER_FRAME_BODY", "-w", "-c", src, "-o", c_body, NULL };
+        char* av_cd[] = { (char*)cfg->clang_bin, "-O2", (char*)arch, (char*)def, "-w", "-c", src, "-o", c_drv, NULL };
+        char* av_ob[] = { (char*)cfg->wf_opt_cc_bin, "-O2", "--opt-strict", "--opt-verify", (char*)arch, (char*)def, "-DBUSTER_FRAME_BODY", "-w", "-c", src, "-o", o_body, NULL };
+        char* av_od[] = { (char*)cfg->wf_opt_cc_bin, "-O2", "--opt-strict", "--opt-verify", (char*)arch, (char*)def, "-w", "-c", src, "-o", o_drv, NULL };
+        ok = wf_run_proc(av_cb, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0 &&
+             wf_run_proc(av_cd, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0 &&
+             wf_run_proc(av_ob, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0 &&
+             wf_run_proc(av_od, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0;
+        if (ok && !vec32)
+        {
+            ok = wf_opt_frame_rank_disp8(cfg, o_body, "fn_hot_ranked", &near_disp8) && near_disp8 >= 12u;
+        }
+        if (ok && wf_path_exists(cfg->wf_objcheck_bin))
+        {
+            char* oc[] = { (char*)cfg->wf_objcheck_bin, o_body, NULL };
+            ok = wf_run_proc(oc, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0;
+        }
+        char* ld_ref[] = { c_body, c_drv, "-o", exe, NULL };
+        ok = ok && wf_link(cfg, ld_ref, false, cfg->tmp_dir, log, 60u) && wf_opt_run_to(exe, cfg->tmp_dir, ref_out) == 0;
+        char* pairs[3][2] = {
+            { o_body, c_drv },
+            { c_body, o_drv },
+            { o_body, o_drv },
+        };
+        for (uint32_t pi = 0u; pi < 3u && ok; pi += 1u)
+        {
+            char* ld[] = { pairs[pi][0], pairs[pi][1], "-o", exe, NULL };
+            ok = wf_link(cfg, ld, false, cfg->tmp_dir, log, 60u) && wf_opt_run_to(exe, cfg->tmp_dir, cand_out) == 0 &&
+                 wf_files_equal(ref_out, cand_out);
+        }
+    }
+    if (ok)
+    {
+        printf("  [self] ranked frame placement (#6314: over-aligned, VLA/alloca, 64KiB/270-local, stack args, callee-saved, varargs, setjmp, 16/32B spills, escaping addrs, _Unwind_Backtrace; %u disp8 sites in fn_hot_ranked) PASS\n",
+               near_disp8);
+    }
+    else
+    {
+        fprintf(stderr, "[self] FAIL: opt/exec/frame_rank.c (near_disp8=%u):\n", near_disp8);
+        wf_print_file_tail(log, 2048u);
+    }
+    return ok;
+}
+
 static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
 {
     const bool verifies = wf_opt_verifies(cfg);
@@ -3212,16 +3875,18 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool inline_only = wf_opt_inline_only(cfg);
     const bool inline_sizes = wf_opt_inline_sizes(cfg);
     const bool inline_small = wf_opt_inline_small(cfg);
-    const bool struct_copies = wf_opt_struct_copies(cfg) && wf_opt_jump_lists(cfg);
+    const bool struct_copies = wf_opt_struct_copies(cfg) && wf_opt_jump_lists(cfg) && wf_opt_named_sections(cfg);
     const bool periodic = wf_opt_periodic(cfg);
     const bool tail = wf_opt_tail(cfg);
     const bool arena_reuse = wf_opt_arena_reuse(cfg, cfg->wf_opt_cc_bin, "self", NULL, 0u, true);
+    const bool promote = wf_opt_promote_gate(cfg);
     const bool isa = wf_opt_isa_control(cfg);
-    const bool unseen = wf_opt_unseen(cfg);
+    const bool unseen = wf_opt_unseen(cfg) && wf_opt_atomic16_calls(cfg) && wf_opt_atomic_vol_args(cfg);
     const bool dead_locals = wf_opt_dead_locals(cfg);
     const bool atomic = wf_opt_atomic(cfg);
     const bool thread_pointer = wf_opt_thread_pointer(cfg);
     const bool abi = wf_opt_abi(cfg);
+    const bool frame_rank = wf_opt_frame_rank(cfg);
     const bool wide_abi = wf_opt_wide_abi(cfg);
     const bool old_style = wf_opt_old_style(cfg);
     const bool wide_local = wf_opt_wide_local(cfg);
@@ -3232,7 +3897,7 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool linkage = wf_opt_suite(cfg, "attributes", "weak and hidden names (#5572, #6423: with a label and in a body, too) from buster-opt -O2 against clang's symbols") && outside;
     const bool pragmas = wf_opt_suite(cfg, "pragma", "pragma fixtures (#5303, #6124: weak and visibility, inside functions too) from buster-opt -O2 against clang's symbols") && linkage;
     const bool values = wf_opt_values(cfg);
-    return verifies && records && room && diff && refusals && late && inline_only && inline_sizes && inline_small && struct_copies && periodic && tail && arena_reuse && isa && unseen && dead_locals && atomic && thread_pointer && abi && wide_abi && old_style && wide_local && thread_local_objects && sema && pragmas && values;
+    return verifies && records && room && diff && refusals && late && inline_only && inline_sizes && inline_small && struct_copies && periodic && tail && arena_reuse && promote && isa && unseen && dead_locals && atomic && thread_pointer && abi && frame_rank && wide_abi && old_style && wide_local && thread_local_objects && sema && pragmas && values;
 }
 
 // ---------------------------------------------------------------------------
