@@ -4806,6 +4806,27 @@ static bool wf_opt_body_names_weak_cold(const WfEngine* eng, const uint8_t* kind
     return found;
 }
 
+// Reserve the same rows and use the same inlining limits whether the lexer packed an initializer or not.
+// Each run replaces two tokens per value with one for the entire run. The captured body itself stays packed.
+BUSTER_WF_COLD
+static uint32_t wf_opt_source_tokens_cold(const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t count)
+{
+    uint32_t tokens = count;
+    for (uint32_t i = 0u; i < count; i += 64u)
+    {
+        const __mmask64 live = _bzhi_u64(UINT64_MAX, count - i < 64u ? count - i : 64u);
+        const __m512i k = _mm512_maskz_loadu_epi8(live, kinds + i);
+        uint64_t runs = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_RAW_BYTES));
+        while (runs != 0u)
+        {
+            const uint32_t at = i + (uint32_t)__builtin_ctzll(runs);
+            tokens += 2u * eng->raw_bytes[datas[at]].length - 1u;
+            runs &= runs - 1u;
+        }
+    }
+    return tokens;
+}
+
 // Capture a defined function persistently into WfOptUnitStore (Opt-1.2 + Opt-1.3).
 // Copies packed 5 B/tok body (64B-aligned with zero tail sentinel for in-place AVX-512 replay),
 // source-line spans, parameter WfOptTypes + symbol IDs, return WfOptType, attributes,
@@ -4988,6 +5009,7 @@ static bool wf_opt_capture_fn_cold(
                 .tok_off = toff,
                 .data_off = doff,
                 .tok_count = tok_count,
+                .source_tokens = eng->raw_bytes_count == 0u ? tok_count : wf_opt_source_tokens_cold(eng, s->tok_kind + toff, s->tok_data + doff, tok_count),
                 .line_span_off = ls_off,
                 .line_span_count = ls_cnt,
                 .param_off = poff,

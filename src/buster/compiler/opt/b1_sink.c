@@ -5210,6 +5210,21 @@ static void wf_sink_init_store(WfB1FnCtx* fc, uint32_t ptr, uint32_t wty, uint32
     }
 }
 
+// Each packed byte stands for an int and its comma. Leave P on the run until the last value so the same
+// initializer walk chooses the next subobject and converts the int to its type, even across elided braces.
+static WfB1Val wf_sink_init_byte(const WfEngine* eng, uint32_t* p, uint32_t* index)
+{
+    const WfRawBytes run = eng->raw_bytes[eng->tok_data[*p]];
+    const uint8_t byte = eng->raw_byte_buf[run.offset + *index];
+    *index += 1u;
+    if (*index == run.length)
+    {
+        *index = 0u;
+        *p += 1u;
+    }
+    return wf_b1_make_imm_i(byte, wf_ty_scalar(2u, false));
+}
+
 // The vector of type WTY with the lanes that the initializer list at *P_IO, a `{`, gives it.
 BUSTER_WF_OPT_B1_COLD_OZ
 static WfB1Val wf_sink_vector_list(WfB1SinkCtx* sink, uint32_t wty, uint32_t* p_io, uint32_t limit)
@@ -5220,6 +5235,7 @@ static WfB1Val wf_sink_vector_list(WfB1SinkCtx* sink, uint32_t wty, uint32_t* p_
     const WfB1VecTy t = wf_b1_vec_ty(fc, wty);
     uint32_t lanes[128];
     uint32_t count = 0u;
+    uint32_t raw = 0u;
     uint32_t p = *p_io + 1u;
     if (wf_b1_ok(fc) && t.size / t.lane > (uint32_t)(sizeof(lanes) / sizeof(lanes[0])))
     {
@@ -5232,7 +5248,8 @@ static WfB1Val wf_sink_vector_list(WfB1SinkCtx* sink, uint32_t wty, uint32_t* p_
     while (p + 1u < end && wf_b1_ok(fc))
     {
         const bool plain = kinds[p] != WF_TOK_LBRACE && kinds[p] != WF_TOK_LBRACKET && kinds[p] != WF_TOK_DOT;
-        const WfB1Val v = plain ? wf_sink_eval_expr_val(sink, p, 0u, &p) : wf_b1_v_none();
+        const bool packed = kinds[p] == WF_TOK_RAW_BYTES;
+        const WfB1Val v = packed ? wf_sink_init_byte(fc->eng, &p, &raw) : plain ? wf_sink_eval_expr_val(sink, p, 0u, &p) : wf_b1_v_none();
         const uint32_t from = wf_ty_strip_bitfield(v.wf_ty);
         if (!plain || count == t.size / t.lane || ((from & BUSTER_WF_TY_STRUCT) != 0u && (from & BUSTER_WF_TY_PTR_MASK) == 0u))
         {
@@ -5242,11 +5259,14 @@ static WfB1Val wf_sink_vector_list(WfB1SinkCtx* sink, uint32_t wty, uint32_t* p_
         {
             lanes[count] = wf_b1_cast_invalid(fc, v, t.lane_wty) ? BUSTER_WF_IR_VAL_NONE : wf_b1_convert_id(fc, wf_b1_materialize_rval(fc, v), from, t.lane_wty);
             count += 1u;
-            if (BUSTER_UNLIKELY(kinds[p] != WF_TOK_COMMA && p + 1u != end))
+            if (!packed)
             {
-                wf_b1_invalid(fc->eng, "expected ',' or '}' after a value");
+                if (BUSTER_UNLIKELY(kinds[p] != WF_TOK_COMMA && p + 1u != end))
+                {
+                    wf_b1_invalid(fc->eng, "expected ',' or '}' after a value");
+                }
+                p += p < end && kinds[p] == WF_TOK_COMMA ? 1u : 0u;
             }
-            p += p < end && kinds[p] == WF_TOK_COMMA ? 1u : 0u;
         }
     }
     sink->live_depth -= 1u;
@@ -5313,6 +5333,7 @@ static uint32_t wf_sink_lower_brace_init(WfB1SinkCtx* sink, uint32_t base_ptr, u
     {
         WfB1InitLevel lv[LEVELS];
         uint32_t top = 0u;
+        uint32_t raw = 0u;
         bool designated = false;
         const uint32_t note_from = eng->init_note_from;
         const uint32_t note_count = eng->init_note_count;
@@ -5343,9 +5364,11 @@ static uint32_t wf_sink_lower_brace_init(WfB1SinkCtx* sink, uint32_t base_ptr, u
             {
                 break;
             }
+            const bool packed = kinds[p] == WF_TOK_RAW_BYTES;
             if (wf_sink_init_ended(&lv[top]))
             {
-                p = wf_sink_init_skip(kinds, p, end - 1u); // too many values
+                p = packed ? p + 1u : wf_sink_init_skip(kinds, p, end - 1u); // too many values
+                raw = 0u;
                 fc->unread = true;
             }
             else
@@ -5386,9 +5409,9 @@ static uint32_t wf_sink_lower_brace_init(WfB1SinkCtx* sink, uint32_t base_ptr, u
                 else
                 {
                     // The value goes to the first subobject that takes it, inside the ones whose braces were left out.
-                    const bool text = wf_b1d_str_is_whole(kinds, p, end);
-                    WfB1Val v = wf_b1_v_none();
-                    bool evaluated = false;
+                    const bool text = !packed && wf_b1d_str_is_whole(kinds, p, end);
+                    WfB1Val v = packed ? wf_sink_init_byte(eng, &p, &raw) : wf_b1_v_none();
+                    bool evaluated = packed;
                     bool stored = false;
                     while (!stored && wf_b1_ok(fc))
                     {
@@ -5455,8 +5478,11 @@ static uint32_t wf_sink_lower_brace_init(WfB1SinkCtx* sink, uint32_t base_ptr, u
                     wf_sink_init_step(fc, &lv[top]);
                 }
             }
-            wf_expect(eng, p + 1u >= end || kinds[p] == WF_TOK_COMMA, p);
-            p = p < end && kinds[p] == WF_TOK_COMMA ? p + 1u : p;
+            if (!packed)
+            {
+                wf_expect(eng, p + 1u >= end || kinds[p] == WF_TOK_COMMA, p);
+                p = p < end && kinds[p] == WF_TOK_COMMA ? p + 1u : p;
+            }
         }
         eng->init_note_inner = note_inner;
         eng->init_whole_lo = whole_lo;
@@ -6450,7 +6476,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
     // This scan supplies every depth and mask for the whole body, including operands of declarations.
     eng->carry_brace = 0u;
     eng->carry_paren = 0u;
-    const WfB1SinkPrescan ps = wf_b1_sink_prescan(eng, fn->tok_count);
+    const WfB1SinkPrescan ps = wf_b1_sink_prescan(eng, fn->source_tokens);
     eng->fn_at_bloom = 0u;
     eng->fn_nat = 0u;
     if (tile->has_amp && fn->tok_count > 2u)

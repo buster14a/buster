@@ -294,6 +294,7 @@ struct WfOptFnDesc
     uint32_t tok_off;
     uint32_t data_off;
     uint32_t tok_count;
+    uint32_t source_tokens; // before packing runs of comma-terminated integers, for B1's size estimates
     uint32_t line_span_off;
     uint32_t line_span_count;
     uint32_t param_off;

@@ -835,6 +835,54 @@ static bool b1_run_op_families(bool dump_ir)
 {
     static const B1OpFamCase cases[] = {
         {
+            // #6593. The lexer resumes at 9. The expression stops the run at 15 values, one short of packing.
+            "before_packing",
+            "unsigned pick(unsigned k) {unsigned char a[]={0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24+k,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,};"
+            "return sizeof(a)==41?a[k%41]:256;}\n"
+            "int main(void){for(unsigned j=0;j<41;j++)if(pick(j)!=j+(j==24?j:0))return 1;return 0;}\n",
+            0,
+            "",
+        },
+        {
+            // Move the expression one place to give the lexer exactly 16 values, between ordinary tokens on both sides.
+            "packed_boundary",
+            "unsigned pick(unsigned k) {unsigned char a[]={0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25+k,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,};"
+            "return sizeof(a)==41?a[k%41]:256;}\n"
+            "int main(void){for(unsigned j=0;j<41;j++)if(pick(j)!=j+(j==25?j:0))return 1;return 0;}\n",
+            0,
+            "",
+        },
+        {
+            "packed_fields",
+            "struct M { unsigned char a; unsigned short b; int c; double d; _Bool e; };\n"
+            "int main(void)\n"
+            "{\n"
+            "    struct M m[] = {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,200};\n"
+            "    if (sizeof m != 9 * sizeof *m) return 1;\n"
+            "    for (int i = 0; i < 8; ++i)\n"
+            "    {\n"
+            "        int j = i * 5;\n"
+            "        if (m[i].a != j || m[i].b != j+1 || m[i].c != j+2 || m[i].d != j+3 || m[i].e != 1) return 2;\n"
+            "    }\n"
+            "    return m[8].a != 200 || m[8].b || m[8].c || m[8].d || m[8].e;\n"
+            "}\n",
+            0,
+            "",
+        },
+        {
+            "packed_lanes",
+            "typedef unsigned char Bytes __attribute__((vector_size(32)));\n"
+            "int main(void)\n"
+            "{\n"
+            "    Bytes v = {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,};\n"
+            "    for (int i = 0; i < 32; ++i)\n"
+            "        if (v[i] != i) return 1;\n"
+            "    return 0;\n"
+            "}\n",
+            0,
+            "",
+        },
+        {
             // #5520. A remainder by one is 0 and its first operand still runs: b1_remainder_one looks for what is left. The low bytes
             // of 257 and 2^32 + 1 are one too.
             "remainder_one",
@@ -1840,6 +1888,14 @@ static bool b1_run_op_families(bool dump_ir)
             {
                 fprintf(stderr, "FAIL [op_families/%s]: compile/build failed (%s)\n",
                         tc->name, b1_eng.fail_reason != NULL ? b1_eng.fail_reason : "err");
+                ok = false;
+                continue;
+            }
+            if ((strcmp(tc->name, "before_packing") == 0 && b1_eng.raw_bytes_count != 0u) ||
+                (strncmp(tc->name, "packed_", 7u) == 0 && b1_eng.raw_bytes_count == 0u) ||
+                (strcmp(tc->name, "packed_boundary") == 0 && b1_eng.raw_bytes[0].length != 16u))
+            {
+                fprintf(stderr, "FAIL [op_families/%s]: initializer no longer exercises the expected side of the lexer cutoff\n", tc->name);
                 ok = false;
                 continue;
             }

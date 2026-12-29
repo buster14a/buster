@@ -1117,11 +1117,66 @@ static bool wf_opt_frame_use(const WfGateCfg* cfg, const char* obj, const char* 
     return count != 0u;
 }
 
-static bool wf_opt_jump_compile(const WfGateCfg* cfg, uint32_t driver, char* src, char* obj, char* log)
+static bool wf_opt_list_compile(const WfGateCfg* cfg, uint32_t driver, char* src, char* obj, char* log)
 {
     char* cc[] = { (char*)cfg->wf_cc_bin, "-w", "-c", src, "-o", obj, NULL };
     char* opt[] = { (char*)cfg->wf_opt_cc_bin, "-w", "-O2", "--opt-strict", "--opt-verify", "-c", src, "-o", obj, NULL };
     return wf_run_proc(driver == 0u ? cc : opt, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0;
+}
+
+// One leading space changes how the lexer packs the 41 values (#6593). The larger list also needs more IR
+// than the packed token count suggests. Recording its header for a batch disables packing altogether.
+static bool wf_opt_packed_lists(const WfGateCfg* cfg)
+{
+    static const char spaced[] =
+        " unsigned pick(unsigned k) {unsigned char a[]={0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,"
+        "21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,};return a[k%41];}\n"
+        "int main(void){for(unsigned j=0;j<41;j++)if(pick(j)!=j%240)return 1;return 0;}\n";
+    char src[PATH_MAX], unit[PATH_MAX], other[PATH_MAX], obj[PATH_MAX], ref[PATH_MAX], paired[PATH_MAX], log[PATH_MAX], exe[PATH_MAX];
+    snprintf(src, sizeof(src), "%s/packed.c", cfg->tmp_dir);
+    snprintf(unit, sizeof(unit), "%s/with_list.c", cfg->tmp_dir);
+    snprintf(other, sizeof(other), "%s/other_list.c", cfg->tmp_dir);
+    snprintf(obj, sizeof(obj), "%s/alone_list.o", cfg->tmp_dir);
+    snprintf(paired, sizeof(paired), "%s/with_list.o", cfg->tmp_dir);
+    snprintf(ref, sizeof(ref), "%s/packed.o", cfg->tmp_dir);
+    snprintf(log, sizeof(log), "%s/packed.log", cfg->tmp_dir);
+    snprintf(exe, sizeof(exe), "%s/packed", cfg->tmp_dir);
+    bool ok = true;
+    for (uint32_t i = 0u; i < 2u && ok; i += 1u)
+    {
+        if (i == 0u)
+        {
+            ok = wf_write_text(src, spaced + 1) && wf_write_text(unit, spaced);
+        }
+        else
+        {
+            FILE* const file = fopen(src, "w");
+            if (file != NULL)
+            {
+                fprintf(file, "unsigned pick(unsigned k){unsigned char a[]={");
+                for (uint32_t j = 0u; j < 4096u; j += 1u)
+                {
+                    fprintf(file, "%u,", j % 240u);
+                }
+                fprintf(file, "};return a[k%%4096];}\nint main(void){for(unsigned j=0;j<4096;j++)if(pick(j)!=j%%240)return 1;return 0;}\n");
+            }
+            ok = file != NULL && fclose(file) == 0 && wf_write_text(unit, "#include \"packed.c\"\n");
+        }
+        char* ld[] = { ref, "-o", exe, NULL };
+        ok = ok && wf_opt_list_compile(cfg, 1u, src, ref, log) && wf_opt_list_compile(cfg, 1u, unit, obj, log) && wf_files_equal(ref, obj) &&
+             wf_link(cfg, ld, false, cfg->tmp_dir, log, 60u) && wf_opt_run_to(exe, cfg->tmp_dir, log) == 0;
+        if (ok && i != 0u)
+        {
+            char* batch[] = { (char*)cfg->wf_opt_cc_bin, "-O2", "--opt-strict", "--opt-verify", "-c", unit, other, NULL };
+            ok = wf_write_text(other, "int other;\n") && wf_run_proc(batch, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 && wf_files_equal(ref, paired);
+        }
+        if (!ok)
+        {
+            fprintf(stderr, "[self] FAIL: strict optimization, execution or object comparison of a %s (#6593)\n", i == 0u ? "41-element list" : "4096-element list");
+            wf_print_file_tail(log, 2048u);
+        }
+    }
+    return ok;
 }
 
 // Only empty statements differ in the generated pair. Crossing the old 64K cutoff used to double f's
@@ -1155,7 +1210,7 @@ static bool wf_opt_jump_lists(const WfGateCfg* cfg)
                                                   "int g(int x) { L: ; int a[1024] = {x};\n%s\nif (x<0) { x=3; goto L; } return a[0]; }\n", pad, pad);
                 ok = fclose(file) == 0 && written > 0;
             }
-            ok = ok && wf_opt_jump_compile(cfg, driver, src, obj[i], log);
+            ok = ok && wf_opt_list_compile(cfg, driver, src, obj[i], log);
         }
         ok = ok && wf_files_equal(obj[0], obj[1]);
         if (!ok)
@@ -1167,7 +1222,7 @@ static bool wf_opt_jump_lists(const WfGateCfg* cfg)
         {
             char* ld[] = { obj[1], "-o", exe, NULL };
             uint32_t stores = 0u, wide = 0u, bytes = 0u;
-            ok = wf_opt_jump_compile(cfg, driver, expr, obj[1], log) &&
+            ok = wf_opt_list_compile(cfg, driver, expr, obj[1], log) &&
                  wf_opt_frame_use(cfg, obj[1], "fresh", &stores, &wide, &bytes) && bytes != 0u && bytes < 8192u &&
                  wf_link(cfg, ld, false, cfg->tmp_dir, log, 60u) && wf_opt_run_to(exe, cfg->tmp_dir, log) == 0;
             if (!ok)
@@ -3204,7 +3259,7 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
 {
     const bool verifies = wf_opt_verifies(cfg);
     const bool records = wf_opt_records(cfg);
-    const bool room = wf_opt_room(cfg);
+    const bool room = wf_opt_room(cfg) && wf_opt_packed_lists(cfg);
     const bool diff = wf_opt_diff_self_test(cfg);
     const bool refusals = wf_opt_refusals(cfg);
     const bool late = wf_opt_late_refusals(cfg);

@@ -148,7 +148,7 @@ static void wf_inl_look(WfB1ModuleCtx* mc, uint32_t fi)
     const bool needed = always && (fn->flags & BUSTER_WF_OPT_FN_C99_INLINE) != 0u && !wf_bind_fn_needs_extdef(b);
     // An ordinary function with far more tokens than its rows may be isn't lowered early only to find that out.
     const WfInlRule* const rule = wf_inl_rule_of(mc, fi);
-    const bool ordinary = rule != NULL && fn->tok_count <= 3u * rule->few + 64u;
+    const bool ordinary = rule != NULL && fn->source_tokens <= 3u * rule->few + 64u;
     const bool may = (always || ordinary) && (fn->flags & (BUSTER_WF_OPT_FN_VARIADIC | BUSTER_WF_OPT_FN_WEAK)) == 0u && (fn->flags & BUSTER_WF_OPT_FN_OPT_ELIGIBLE) != 0u &&
                      (attrs & (BUSTER_WF_OPT_ATTR_NOINLINE | BUSTER_WF_OPT_ATTR_RETURNS_TWICE)) == 0u;
     f->func = UINT32_MAX;
@@ -3948,7 +3948,7 @@ static inline void wf_inl_start(WfB1ModuleCtx* mc, uint32_t fi)
     WfInline* const inl = &mc->inl;
     inl->fn_flags = 0u;
     inl->grown = 0u;
-    inl->most = wf_inl_most(mc->eng->opt->store.fns[fi].tok_count);
+    inl->most = wf_inl_most(mc->eng->opt->store.fns[fi].source_tokens);
     inl->frame = 0u;
     inl->used_count = 0u;
     inl->left_count = 0u;
@@ -4022,7 +4022,7 @@ static inline void wf_inl_add_room(const WfB1ModuleCtx* mc, uint32_t caller, uin
 {
     const WfInlFn* const f = &mc->inl.fns[fi];
     const bool always = (f->flags & WF_INL_ALWAYS) != 0u;
-    if (f->state == WF_INL_TAKEN && (always || room->ordinary <= wf_inl_most(mc->eng->opt->store.fns[caller].tok_count)))
+    if (f->state == WF_INL_TAKEN && (always || room->ordinary <= wf_inl_most(mc->eng->opt->store.fns[caller].source_tokens)))
     {
         const WfOptFunc* const g = &mc->mod->funcs[f->func];
         room->insts += g->inst_count + 32u + f->through * 16u;
