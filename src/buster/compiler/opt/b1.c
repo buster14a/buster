@@ -1063,13 +1063,19 @@ static void wf_opt_mod_set_caps_for_engine(WfOptModule* mod, const WfEngine* eng
     const uint32_t param_tot = eng->opt != NULL ? (eng->opt->store.param_used + eng->opt->fn_sig_param_used) : 0u;
     // The inliner and the code generator clear a table with a place for each symbol in every unit, so a small one gets less room (#6460).
     const uint32_t few = 256u + (tok_tot >> 2);
+    const uint32_t data_cap = mod->globals_in_object
+                                  ? ((eng->src_arena_used >> 1) + 65536u)
+                                  : (eng->rodata_used * 2u + eng->data_used * 2u + eng->tdata_used + (eng->src_arena_used >> 1) + 524288u);
+    const uint32_t reloc_cap = mod->globals_in_object
+                                   ? ((tok_tot >> 8) + 256u)
+                                   : (eng->data_reloc_count + eng->init_other.reloc_count + eng->tls_reloc_count + (tok_tot >> 8) + 1024u);
     wf_opt_mod_set_caps(mod, fn_cnt + eng->sym_count * 2u + (tok_tot >> 7) + (few < 3584u ? few : 3584u), fn_cnt + 32u, param_tot + fn_cnt * 2u + 512u,
                         eng->str_pool_used + eng->sym_count * 24u + (tok_tot >> 5) + 98304u,
-                        eng->rodata_used * 2u + eng->data_used * 2u + eng->tdata_used + (eng->src_arena_used >> 1) + 524288u,
-                        eng->data_reloc_count + eng->init_other.reloc_count + eng->tls_reloc_count + (tok_tot >> 8) + 1024u);
+                        data_cap, reloc_cap);
 }
 
-// ALL: the module keeps the rows of all functions. Else it has room for one at a time (wf_b1_drop_rows).
+// ALL: the module keeps the rows of all functions and full global bytes/relocs. Else it has room for one function at a time
+// (wf_b1_drop_rows) and leaves pre-existing unit globals in WfEngine's output object (#6596).
 BUSTER_WF_OPT_B1_COLD_OZ
 static bool wf_opt_mod_init_for_engine(WfOptModule* mod, const WfEngine* eng, size_t arena_bytes, bool all)
 {
@@ -1079,6 +1085,7 @@ static bool wf_opt_mod_init_for_engine(WfOptModule* mod, const WfEngine* eng, si
     if (ok)
     {
         mod->arena_orig_cap = mod->arena.cap;
+        mod->globals_in_object = !all;
         wf_opt_mod_set_caps_for_engine(mod, eng);
         ok = wf_opt_mod_setup_pools(mod);
         if (!ok)
@@ -1152,6 +1159,7 @@ static __attribute__((unused)) bool wf_opt_mod_reuse_for_engine(WfOptModule* mod
         mod->arena_orig_cap = saved_orig_cap;
         mod->arena.cap = saved_orig_cap;
         wf_opt_ir_arena_reset(&mod->arena);
+        mod->globals_in_object = !all;
         wf_opt_mod_set_caps_for_engine(mod, eng);
         ok = wf_opt_mod_setup_pools(mod);
     }
@@ -1218,15 +1226,19 @@ static bool wf_b1_mod_ctx_init(WfB1ModuleCtx* mc, WfEngine* eng, WfOptModule* mo
     const uint32_t fcap = (eng->opt != NULL ? eng->opt->store.fn_count : 0u) + 64u;
     const uint32_t fccap_raw = fcap + scap + 512u;
     const uint32_t fccap = fccap_raw < 65535u ? fccap_raw : 65535u;
-    const size_t rel_scratch = (size_t)(eng->data_reloc_count + eng->init_other.reloc_count + eng->tls_reloc_count + 64u) * 24u +
-                               (size_t)(mod->sym_cap + 1024u) * 8u;
+    const bool in_obj = mod->globals_in_object;
+    const size_t rel_scratch = in_obj
+                                   ? 0u
+                                   : (size_t)(eng->data_reloc_count + eng->init_other.reloc_count + eng->tls_reloc_count + 64u) * 24u +
+                                         (size_t)(mod->sym_cap + 1024u) * 8u;
     const size_t struct_bytes = (size_t)eng->struct_count + 256u;
     const size_t tail_bytes = rel_scratch > struct_bytes ? rel_scratch : struct_bytes;
     const size_t dense_bytes = (size_t)icap * (sizeof(WfB1LocFast) + sizeof(uint32_t) * 2u + sizeof(uint16_t)) +
                                (size_t)scap * sizeof(uint32_t) +
                                (size_t)fcap * (sizeof(uint32_t) * 2u + 1u) + 4096u;
+    const size_t span_tables = in_obj ? 2u : 3u;
     const size_t sparse_bytes = (size_t)fccap * sizeof(WfB1DirectFn) +
-                                (size_t)scap * sizeof(WfB1DataSymSpan) * 3u +
+                                (size_t)scap * sizeof(WfB1DataSymSpan) * span_tables +
                                 4096u * (sizeof(WfB1LocUndo) + sizeof(uint32_t)) +
                                 1024u * (sizeof(uint32_t) * 2u + 2u) +
                                 tail_bytes + 65536u;
@@ -1313,11 +1325,11 @@ static bool wf_b1_mod_ctx_init(WfB1ModuleCtx* mc, WfEngine* eng, WfOptModule* mo
         mc->fn_cache = (WfB1DirectFn*)wf_opt_ir_arena_alloc(&mc->map_arena, (size_t)fccap * sizeof(WfB1DirectFn), 64u);
         mc->data_spans.spans = (WfB1DataSymSpan*)wf_opt_ir_arena_alloc(&mc->map_arena, (size_t)scap * sizeof(WfB1DataSymSpan), 64u);
         mc->bss_spans.spans = (WfB1DataSymSpan*)wf_opt_ir_arena_alloc(&mc->map_arena, (size_t)scap * sizeof(WfB1DataSymSpan), 64u);
-        mc->tdata_spans.spans = (WfB1DataSymSpan*)wf_opt_ir_arena_alloc(&mc->map_arena, (size_t)scap * sizeof(WfB1DataSymSpan), 64u);
+        mc->tdata_spans.spans = in_obj ? NULL : (WfB1DataSymSpan*)wf_opt_ir_arena_alloc(&mc->map_arena, (size_t)scap * sizeof(WfB1DataSymSpan), 64u);
         if (mc->ident_to_sym != NULL && mc->objsym_to_sym != NULL && mc->fn_desc_to_sym != NULL &&
             mc->ident_to_fn_desc != NULL && mc->ident_fn_cache != NULL && mc->fn_cache != NULL &&
             mc->fn_worklist != NULL && mc->fn_desc_queued != NULL &&
-            mc->data_spans.spans != NULL && mc->bss_spans.spans != NULL && mc->tdata_spans.spans != NULL && mc->loc_fast != NULL &&
+            mc->data_spans.spans != NULL && mc->bss_spans.spans != NULL && (in_obj || mc->tdata_spans.spans != NULL) && mc->loc_fast != NULL &&
             mc->fn_lbl_ident != NULL && mc->fn_lbl_bb != NULL && mc->fn_lbl_defined != NULL &&
             mc->fn_lbl_addr_taken != NULL && mc->fn_loc_undo != NULL && mc->fn_loc_dirty != NULL)
         {
@@ -1778,12 +1790,14 @@ static bool wf_b1_import_unit_globals(WfB1ModuleCtx* mc)
     bool ok = true;
     WfEngine* const eng = mc->eng;
     WfOptModule* const mod = mc->mod;
+    const bool in_obj = mod->globals_in_object;
 
     // 1. Import contiguous .rodata pool (for string literals & read-only tables referenced via section relocs).
+    // When globals stay in WfEngine's object (in_obj), register the symbol without copying its bytes (#6596).
     if (eng->rodata_used != 0u)
     {
         mc->sym_rodata = wf_opt_mod_add_global_unique(mod, "__wf_rodata", 11u, WF_IR_SYM_GLOBAL_RODATA, 16u,
-                                                      eng->rodata, eng->rodata_used);
+                                                      in_obj ? NULL : eng->rodata, eng->rodata_used);
         if (mc->sym_rodata == BUSTER_WF_IR_SYM_NONE)
         {
             ok = false;
@@ -1804,7 +1818,7 @@ static bool wf_b1_import_unit_globals(WfB1ModuleCtx* mc)
         const uint32_t ident_id = is_ident_sym ? (s->name_off & ~BUSTER_WF_IDENT_SRC_BIT) : 0u;
 
         uint32_t ir_sym = BUSTER_WF_IR_SYM_NONE;
-        if (sh == BUSTER_WF_SH_RODATA && mc->sym_rodata != BUSTER_WF_IR_SYM_NONE &&
+        if (!in_obj && sh == BUSTER_WF_SH_RODATA && mc->sym_rodata != BUSTER_WF_IR_SYM_NONE &&
             s->size != 0u && s->value + s->size <= eng->rodata_used)
         {
             ir_sym = wf_opt_mod_add_sym_unique(mod, nm, nlen, WF_IR_SYM_GLOBAL_RODATA, WF_IR_TY_PTR);
@@ -1828,7 +1842,7 @@ static bool wf_b1_import_unit_globals(WfB1ModuleCtx* mc)
             if (sh == BUSTER_WF_SH_RODATA)
             {
                 ir_sk = WF_IR_SYM_GLOBAL_RODATA;
-                if (s->value + sz <= eng->rodata_used)
+                if (!in_obj && s->value + sz <= eng->rodata_used)
                 {
                     bytes = eng->rodata + s->value;
                 }
@@ -1836,7 +1850,7 @@ static bool wf_b1_import_unit_globals(WfB1ModuleCtx* mc)
             else if (sh == BUSTER_WF_SH_DATA)
             {
                 ir_sk = WF_IR_SYM_GLOBAL_DATA;
-                if (s->value + sz <= eng->data_used)
+                if (!in_obj && s->value + sz <= eng->data_used)
                 {
                     bytes = eng->data_sec + s->value;
                 }
@@ -1844,7 +1858,7 @@ static bool wf_b1_import_unit_globals(WfB1ModuleCtx* mc)
             else if (sh == BUSTER_WF_SH_TDATA)
             {
                 ir_sk = WF_IR_SYM_GLOBAL_DATA;
-                if (s->value + sz <= eng->tdata_used)
+                if (!in_obj && s->value + sz <= eng->tdata_used)
                 {
                     bytes = eng->tdata + s->value;
                 }
@@ -1870,7 +1884,7 @@ static bool wf_b1_import_unit_globals(WfB1ModuleCtx* mc)
                 {
                     wf_b1_span_push(&mc->data_spans, s->value, s->value + s->size, ir_sym);
                 }
-                else if (sh == BUSTER_WF_SH_TDATA && s->size != 0u)
+                else if (!in_obj && sh == BUSTER_WF_SH_TDATA && s->size != 0u)
                 {
                     wf_b1_span_push(&mc->tdata_spans, s->value, s->value + s->size, ir_sym);
                 }
@@ -1952,9 +1966,10 @@ static bool wf_b1_import_unit_globals(WfB1ModuleCtx* mc)
 
     // 4. Span tables stay unsorted until a section is queried by wf_b1_find_span (#6594).
     // 5. Import all .data relocations, then .tdata's (#5850), grouped contiguously per owning global symbol in O(N + R)!
+    // Skipped when globals stay in WfEngine's object (in_obj): their relocations are already in the output object (#6596).
     const uint32_t ndata_rel = eng->data_reloc_count;
     const uint32_t ndrel = ndata_rel + eng->init_other.reloc_count;
-    if (ok && ndrel != 0u)
+    if (ok && !in_obj && ndrel != 0u)
     {
         const uint32_t sc = mod->sym_count + 4u;
         const size_t rel_need = (size_t)ndrel * 24u + (size_t)sc * 8u + 4096u;

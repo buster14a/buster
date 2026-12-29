@@ -3320,6 +3320,146 @@ static bool b1_run_fp_int_fenv(void)
     return ok;
 }
 
+// Streaming/codegen modules (all == false) leave file-scope globals in WfEngine's output object instead of copying
+// their bytes and relocations into the IR module, while standalone IR builds (all == true) still copy everything (#6596).
+static bool b1_run_in_place_globals(void)
+{
+    static const char* const src =
+        "static unsigned char big[65536] = { 1, 2, 3 };\n"
+        "int* anon_p = &(int){ 9 };\n"
+        "static const char* const ro_ptr = \"hello world\";\n"
+        "static const char ro[] = \"world\";\n"
+        "static const int rtab[4] = { 10, 20, 30, 40 };\n"
+        "static int zero_arr[128];\n"
+        "static int regular_x = 13;\n"
+        "static _Thread_local int tls_x = 42;\n"
+        "static _Thread_local int* tls_p = &regular_x;\n"
+        "int f(int i) {\n"
+        "    static const void* const refs[3] = { ro, big + 1, zero_arr + 2 };\n"
+        "    const unsigned char* const bp = (const unsigned char*)refs[1];\n"
+        "    const char* const rp = (const char*)refs[0];\n"
+        "    const int* const zp = (const int*)refs[2];\n"
+        "    return (int)big[i] + *anon_p + (int)rp[0] + (int)ro_ptr[0] + rtab[i & 3] + *bp + *zp + tls_x + *tls_p;\n"
+        "}\n"
+        "int main(void) {\n"
+        "    zero_arr[2] = 7;\n"
+        "    const int v = f(0);\n"
+        "    return v == (1 + 9 + 'w' + 'h' + 10 + 2 + 7 + 42 + 13) ? 0 : 1;\n"
+        "}\n";
+    bool ok = true;
+    WfOptModule full_mod;
+    WfOptModule in_place_mod;
+    WfOptSsaBuilder ssa;
+    WfOptIrArena scratch;
+    memset(&full_mod, 0, sizeof(full_mod));
+    memset(&in_place_mod, 0, sizeof(in_place_mod));
+    memset(&ssa, 0, sizeof(ssa));
+    memset(&scratch, 0, sizeof(scratch));
+    if (!wf_opt_mod_init(&full_mod, UINT64_C(16) << 20) || !wf_opt_ssa_init(&ssa, UINT64_C(8) << 20) ||
+        !wf_opt_ir_arena_init(&scratch, UINT64_C(8) << 20))
+    {
+        fprintf(stderr, "FAIL [in_place_globals]: arena init failed\n");
+        ok = false;
+    }
+    else
+    {
+        WfB1Stats st;
+        memset(&st, 0, sizeof(st));
+        if (!b1_compile_and_build_mem("in_place_globals", src, &full_mod, &ssa, &st) || st.refused_fns != 0u ||
+            !wf_opt_verify_module(&scratch, &full_mod).ok)
+        {
+            fprintf(stderr, "FAIL [in_place_globals]: standalone build/verify failed\n");
+            ok = false;
+        }
+        else
+        {
+            WfOptInterpResult r;
+            memset(&r, 0, sizeof(r));
+            if (full_mod.data_used < 65536u || full_mod.reloc_count == 0u ||
+                !b1_run_interp_main(&full_mod, "in_place_globals", &r) || r.exit_code != 0)
+            {
+                fprintf(stderr, "FAIL [in_place_globals]: standalone IR data=%u relocs=%u exit=%d\n",
+                        full_mod.data_used, full_mod.reloc_count, r.exit_code);
+                ok = false;
+            }
+            wf_opt_interp_result_destroy(&r);
+        }
+
+        if (ok)
+        {
+            WfB1ModuleCtx mc;
+            memset(&mc, 0, sizeof(mc));
+            if (!wf_opt_mod_init_for_engine(&in_place_mod, &b1_eng, UINT64_C(16) << 20, false) ||
+                !wf_b1_mod_ctx_init(&mc, &b1_eng, &in_place_mod, &ssa) || !wf_b1_import_unit_globals(&mc))
+            {
+                fprintf(stderr, "FAIL [in_place_globals]: in-place import failed\n");
+                ok = false;
+            }
+            else
+            {
+                if (in_place_mod.data_used != 0u || in_place_mod.reloc_count != 0u ||
+                    mc.sym_data_anon != BUSTER_WF_IR_SYM_NONE || mc.sym_bss_anon != BUSTER_WF_IR_SYM_NONE)
+                {
+                    fprintf(stderr, "FAIL [in_place_globals]: copied globals into IR (data_used=%u relocs=%u data_anon=%u bss_anon=%u)\n",
+                            in_place_mod.data_used, in_place_mod.reloc_count, mc.sym_data_anon, mc.sym_bss_anon);
+                    ok = false;
+                }
+                if (mc.sym_rodata == BUSTER_WF_IR_SYM_NONE || in_place_mod.syms[mc.sym_rodata].data_off != UINT32_MAX ||
+                    mc.data_spans.count == 0u || mc.bss_spans.count == 0u)
+                {
+                    fprintf(stderr, "FAIL [in_place_globals]: missing rodata/span metadata (sym_rodata=%u data_spans=%u bss_spans=%u)\n",
+                            mc.sym_rodata, mc.data_spans.count, mc.bss_spans.count);
+                    ok = false;
+                }
+                for (uint32_t si = 0u; si < in_place_mod.sym_count && ok; si += 1u)
+                {
+                    const WfOptSymbol* const s = &in_place_mod.syms[si];
+                    if (s->data_off != UINT32_MAX || s->reloc_count != 0u)
+                    {
+                        fprintf(stderr, "FAIL [in_place_globals]: imported sym %u has data_off=%u reloc_count=%u\n",
+                                si, s->data_off, s->reloc_count);
+                        ok = false;
+                    }
+                }
+                if (ok && wf_inl_begin(&mc) && mc.inl.fns != NULL)
+                {
+                    for (uint32_t fi = 0u; fi < b1_eng.opt->store.fn_count; fi += 1u)
+                    {
+                        wf_b1_enqueue_fn_desc(&mc, fi);
+                    }
+                    while (mc.fn_work_head < mc.fn_work_tail)
+                    {
+                        const uint32_t fi = mc.fn_worklist[mc.fn_work_head++];
+                        wf_inl_prepare(&mc, fi, wf_inl_read_only, &mc);
+                    }
+                    if (mc.stats.refused_fns != 0u || !wf_opt_verify_module(&scratch, &in_place_mod).ok ||
+                        in_place_mod.data_used == 0u || in_place_mod.data_used >= 1024u || in_place_mod.reloc_count != 3u)
+                    {
+                        fprintf(stderr, "FAIL [in_place_globals]: lowered in-place module refused=%u data=%u relocs=%u\n",
+                                mc.stats.refused_fns, in_place_mod.data_used, in_place_mod.reloc_count);
+                        ok = false;
+                    }
+                }
+                else if (ok)
+                {
+                    fprintf(stderr, "FAIL [in_place_globals]: wf_inl_begin failed\n");
+                    ok = false;
+                }
+                wf_b1_mod_ctx_destroy(&mc);
+            }
+            wf_opt_mod_destroy(&in_place_mod);
+        }
+        wf_opt_ir_arena_destroy(&scratch);
+        wf_opt_ssa_destroy(&ssa);
+        wf_opt_mod_destroy(&full_mod);
+    }
+    if (ok)
+    {
+        printf("[in_place_globals] PASS: streaming mode skips global/reloc copies while static locals still resolve (#6596)\n");
+    }
+    return ok;
+}
+
 static bool b1_run_span_sort(void)
 {
     bool ok = b1_run_span_sort_unit();
@@ -4642,6 +4782,10 @@ int main(int argc, char** argv)
             all_ok = false;
         }
         if (!b1_run_fp_int_fenv())
+        {
+            all_ok = false;
+        }
+        if (!b1_run_in_place_globals())
         {
             all_ok = false;
         }

@@ -1203,7 +1203,8 @@ struct WfOptModule
     uint32_t func_count;
     uint32_t func_cap;
 
-    uint64_t isa; // of the functions that wf_opt_ssa_finalize adds
+    uint64_t isa;           // of the functions that wf_opt_ssa_finalize adds
+    bool globals_in_object; // file-scope globals stay in WfEngine's output object (streaming codegen, #6596)
 };
 
 // ---------------------------------------------------------------------------
