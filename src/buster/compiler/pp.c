@@ -810,6 +810,26 @@ static inline uint8_t wf_pp_base_kind_for_eng(const WfEngine* eng, uint32_t id)
     return wf_kw_kind_for_eng(eng, id);
 }
 
+#if !BUSTER_WF_CXX
+static inline bool wf_pp_c23_kw_is_macro(const WfEngine* eng)
+{
+    bool result = false;
+    if (BUSTER_UNLIKELY(eng->c23_kw_ids[0] != 0u))
+    {
+        const uint64_t* const bits = eng->is_macro_bits;
+        for (uint32_t i = 0u; i < BUSTER_WF_C23_KW_COUNT; i += 1u)
+        {
+            const uint32_t id = eng->c23_kw_ids[i];
+            if (id != 0u && ((bits[id >> 6] >> (id & 63u)) & 1u) != 0u)
+            {
+                result = true;
+            }
+        }
+    }
+    return result;
+}
+#endif
+
 BUSTER_WF_COLD
 static void wf_pp_evict_ident_caches_cold(WfEngine* eng, uint32_t id)
 {

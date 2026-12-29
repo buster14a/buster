@@ -4312,26 +4312,6 @@ static inline bool wf_c23_keywords_enabled(const WfEngine* eng)
     return wf_c_std_effective(eng->pp_c_std) >= WF_C_STD_23;
 }
 
-#if !BUSTER_WF_CXX
-static inline bool wf_pp_c23_kw_is_macro(const WfEngine* eng)
-{
-    bool result = false;
-    if (BUSTER_UNLIKELY(eng->c23_kw_ids[0] != 0u))
-    {
-        const uint64_t* const bits = eng->is_macro_bits;
-        for (uint32_t i = 0u; i < BUSTER_WF_C23_KW_COUNT; i += 1u)
-        {
-            const uint32_t id = eng->c23_kw_ids[i];
-            if (id != 0u && ((bits[id >> 6] >> (id & 63u)) & 1u) != 0u)
-            {
-                result = true;
-            }
-        }
-    }
-    return result;
-}
-#endif
-
 #define BUSTER_WF_PMUT_STRUCTS       (UINT32_C(1) << 0)
 #define BUSTER_WF_PMUT_LAZY_STRUCTS  (UINT32_C(1) << 1)
 #define BUSTER_WF_PMUT_STRUCT_FIELDS (UINT32_C(1) << 2)
