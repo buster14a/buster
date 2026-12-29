@@ -98,7 +98,6 @@
 #define BUSTER_WF_TILE_RAW_SKEW 192u
 
 #define BUSTER_WF_MAX_SWITCH_CASES 2048u
-#define BUSTER_WF_PP_SPILL_CAP 262144u // what a tile with room for everything can leave over
 #define BUSTER_WF_SAVED_BINDS (BUSTER_WF_MAX_UNDO + BUSTER_WF_MAX_TAG_UNDO)
 // How many tokens the columns of a unit compiled alone start with room for, by its plan: a multiple of 512. One with headers has them
 // all from the start. And the cache lines that TOKENS of them take (wf_tile_move).
@@ -415,7 +414,7 @@ BUSTER_WF_COLUMNS(BUSTER_WF_X)
     EVERY(PP_HS, BUSTER_WF_PP_HS_CAP) \
     EVERY(PP_FLAT_DEP, 65536u) \
     EVERY(PP_WORK, BUSTER_WF_PP_WORK_CAP) \
-    X(PP_SPILL, 2u * BUSTER_WF_PP_SPILL_CAP, 2u * BUSTER_WF_PP_SPILL_CAP, BUSTER_WF_PP_SPILL_CAP, BUSTER_WF_PP_SPILL_CAP, BUSTER_WF_PP_SPILL_CAP, BUSTER_WF_PP_SPILL_CAP, BUSTER_WF_PP_SPILL_CAP) \
+    EVERY(PP_SPILL, 262144u) \
     EVERY(DATA, BUSTER_WF_DATA_CAP) \
     EVERY(RODATA, BUSTER_WF_RODATA_BYTES) \
     EVERY(TDATA, 256u << 10) \
@@ -961,12 +960,6 @@ static void wf_tile_move(WfTile* tile, uint32_t room, uint8_t* block, WfTileMemo
     tile->cap = room < BUSTER_WF_TILE_FULL ? room : BUSTER_WF_TILE_FULL;
 }
 
-// An expansion may leave over as much more as the tile has less room, so that the limit is the same for each unit.
-static inline void wf_tile_set_spill(WfEngine* eng)
-{
-    eng->pp_spill_cap = BUSTER_WF_PP_SPILL_CAP + (BUSTER_WF_TILE_FULL - eng->main_tile->cap);
-}
-
 // Gives the columns of the engine's own tile room for NEED tokens. They move with everything in them, so that a caller has to read
 // their addresses again.
 BUSTER_WF_PRESERVE_FE_COLD
@@ -979,7 +972,6 @@ static void wf_tile_grow_cold(WfEngine* eng, uint32_t need)
         const uint32_t room = ((need + need / 4u > twice ? need + need / 4u : twice) + 511u) & ~511u;
         uint8_t* const block = room < BUSTER_WF_TILE_MAX ? (uint8_t*)wf_grow_alloc_cold(eng, wf_tile_block_bytes(room)) : NULL;
         wf_tile_move(tile, block != NULL ? room : BUSTER_WF_TILE_MAX, block, eng->tile_memory);
-        wf_tile_set_spill(eng);
     }
 }
 

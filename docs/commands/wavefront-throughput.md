@@ -53,7 +53,7 @@ text and what has outgrown its first place, in the order in which they are neede
 | c-testsuite, 157 files without an `#include` | 74.3 | 30.2 |
 | c-testsuite, 63 files with headers | 35.8 | 5.0 |
 | musl, 1,336 files | 34.6 | 5.1 |
-| Lua, 33 files | 114.1 | 12.0 |
+| Lua, 33 files | 114.1 | 9.0 |
 
 What keeps it that way:
 

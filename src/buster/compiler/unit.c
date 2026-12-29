@@ -467,10 +467,6 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         }
         eng->tile->alt_data = eng->tile->buf1_data;
         eng->main_tile = eng->tile;
-        if (alone)
-        {
-            wf_tile_set_spill(eng);
-        }
         eng->lazy_tile->kind = eng->lazy_tile->slices->kind;
         eng->lazy_tile->brace_depth = eng->lazy_tile->slices->brace;
         eng->lazy_tile->paren_depth = eng->lazy_tile->slices->paren;
@@ -3844,10 +3840,7 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
         {
             if (eng->pp_spill_head < eng->pp_spill_tail)
             {
-                // What an expansion had no room for only because the tile is still small joins it whole, as if it had been large: which
-                // tokens are lowered together decides which error comes first.
-                const uint32_t whole = eng->tile->cap < BUSTER_WF_TILE_FULL ? BUSTER_WF_TILE_FULL : cur_target;
-                const uint32_t cap = eng->pp_deferred_macro ? defer_cap : whole;
+                const uint32_t cap = eng->pp_deferred_macro ? defer_cap : cur_target;
                 if (fill >= cap)
                 {
                     break;
@@ -3971,7 +3964,7 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
                 const bool chunk_eof = (eng->lex_pos >= (uint64_t)eng->cur_src_end && eng->inc_depth == 0u);
                 if (use_raw)
                 {
-                    // Twice the tokens hold what most macros make of them. The rest spills, and finds room above.
+                    // Twice the tokens hold what most macros make of them. If not, the tile gets longer on the way.
                     wf_tile_need(eng, fill + 2u * raw_end);
                     fill = wf_pp_expand_raw_to_tile(eng, ltile->alt_kind, ltile->alt_data, raw_end, 0u, fill, fill, chunk_eof);
                 }
