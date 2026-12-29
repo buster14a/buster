@@ -725,11 +725,9 @@ static void wf_engine_destroy(WfEngine* eng)
         (void)munmap(eng->pp_exp_frames, (size_t)BUSTER_WF_PP_EXP_FRAMES_CAP * sizeof(struct WfPpExpFrame));
         eng->pp_exp_frames = NULL;
     }
-    free(eng->eh_events);
     eng->eh_events = NULL;
     eng->eh_event_count = 0u;
     eng->eh_event_cap = 0u;
-    free(eng->eh_pending);
     eng->eh_pending = NULL;
     eng->eh_pending_count = 0u;
     eng->eh_pending_cap = 0u;
@@ -1792,9 +1790,10 @@ static void wf_init_src_frame_0(WfEngine* eng, const char* path, uint64_t sz)
     eng->in_file = path;
 }
 
-// The bytes of the input FD from OFFSET on, up to CAP: how many there are, or an error. Fewer than CAP mean that it ends there,
-// which a read that gives nothing has said: a short one alone doesn't, in a file system that answers in pieces. A pipe, a socket
-// or a terminal has no offsets. It gives -ESPIPE and keeps what is in it, for wf_read_fd_until_eof_cold (#6517).
+// The bytes of the input FD from OFFSET on, up to CAP: how many there are, or an error. Fewer than CAP mean that it ends there. A short
+// read alone doesn't say so, in a file system that answers in pieces or where a disk fails. The file's size does, and to ask for it takes
+// two thirds of a read that gives nothing, which has the last word where there is another size or none. A pipe, a socket or a terminal
+// has no offsets. It gives -ESPIPE and keeps what is in it, for wf_read_fd_until_eof_cold (#6517).
 static inline long wf_read_input_at(int fd, uint8_t* dst, uint64_t cap, uint64_t offset)
 {
     uint64_t got = 0u;
@@ -1809,6 +1808,7 @@ static inline long wf_read_input_at(int fd, uint8_t* dst, uint64_t cap, uint64_t
         if (r > 0)
         {
             got += (uint64_t)r;
+            r = got < cap && wf_sys_call6(SYS_lseek, fd, 0, SEEK_END, 0, 0, 0) == (long)(offset + got) ? 0 : r;
         }
         else if (r != 0 && r != -EINTR)
         {
@@ -2300,8 +2300,16 @@ static inline __attribute__((always_inline)) bool wf_may_write_over(
     return BUSTER_LIKELY(plain) || wf_ask_inputs_cold(eng, known ? st : NULL, link, output, is_input, may_be_input);
 }
 
+// How the outputs of a directory are opened, by its count of files that were there. The first ones are tried as new (O_EXCL).
+#define BUSTER_WF_OUT_OLD 2u    // two in a row were there: this one is asked for, or made
+#define BUSTER_WF_OUT_THERE 3u  // ... and the directory isn't sticky: it is opened without O_CREAT
+#define BUSTER_WF_OUT_STICKY 4u // it is, and the kernel may refuse another user's file to O_CREAT alone
+
 // #5247 Part 2: open .o output via cached out_dir_fd and O_CREAT|O_EXCL fast path, switching to direct O_CREAT
-// after two consecutive EEXIST hits in a directory so overwrite builds pay no wasted EEXIST probes.
+// after two consecutive EEXIST hits in a directory so overwrite builds pay no wasted EEXIST probes. Without O_CREAT
+// the kernel opens a file that is there in about 250 cycles less.
+// A process that compiles one file has no hits to count. It opens the output with O_CREAT alone, as it does its depfile: the status of a new file
+// costs 440 cycles more, and a probe for one that is there 2,000 (#4961).
 BUSTER_WF_COLD
 static int wf_open_elf_out_cold(WfEngine* eng, const char* out_path, bool* out_is_fresh, uint8_t* out_is_link)
 {
@@ -2357,7 +2365,7 @@ static int wf_open_elf_out_cold(WfEngine* eng, const char* out_path, bool* out_i
             eexist_cnt = NULL;
         }
     }
-    const bool skip_excl = (eexist_cnt != NULL && *eexist_cnt >= 2u);
+    const bool skip_excl = !eng->batch_mode || (eexist_cnt != NULL && *eexist_cnt >= BUSTER_WF_OUT_OLD);
     int fd = -1;
     bool is_fresh = false;
     *out_is_link = 0u;
@@ -2375,7 +2383,7 @@ static int wf_open_elf_out_cold(WfEngine* eng, const char* out_path, bool* out_i
         }
         else if (raw == -EEXIST)
         {
-            if (eexist_cnt != NULL && *eexist_cnt < 2u)
+            if (eexist_cnt != NULL && *eexist_cnt < BUSTER_WF_OUT_OLD)
             {
                 *eexist_cnt += 1u;
             }
@@ -2384,7 +2392,15 @@ static int wf_open_elf_out_cold(WfEngine* eng, const char* out_path, bool* out_i
     }
     else
     {
-        fd = wf_open_noting_link(dir_fd, rel_name, O_WRONLY | O_CREAT, 0644, out_is_link);
+        if (BUSTER_UNLIKELY(*eexist_cnt == BUSTER_WF_OUT_OLD))
+        {
+            struct stat dir;
+            const bool known = (dir_fd == AT_FDCWD ? stat(".", &dir) : fstat(dir_fd, &dir)) == 0;
+            *eexist_cnt = known && (dir.st_mode & S_ISVTX) == 0u ? BUSTER_WF_OUT_THERE : BUSTER_WF_OUT_STICKY;
+        }
+        const long raw = *eexist_cnt == BUSTER_WF_OUT_THERE ? wf_sys_openat_raw(dir_fd, rel_name, O_WRONLY | O_NOFOLLOW, 0) : -1;
+        *eexist_cnt = raw == -ENOENT ? 0u : *eexist_cnt;
+        fd = raw >= 0 ? (int)raw : wf_open_noting_link(dir_fd, rel_name, O_WRONLY | O_CREAT, 0644, out_is_link);
     }
     *out_is_fresh = is_fresh;
     return fd;

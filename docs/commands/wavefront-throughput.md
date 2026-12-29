@@ -187,7 +187,8 @@ about 2,100 cycles.
 - **glibc starts late and in place.** The first call of a gated glibc function saves the compile's callee-saved
   registers and stack pointer and jumps to crt1's `_start` with the kernel's stack pointer, as the kernel would
   have. glibc initialises (4.7 KiB of stack with glibc 2.39), calls `main`, and `main` returns into the saved
-  compile, which carries on. Diagnostics, the allocator, `__DATE__` and threads work as before.
+  compile, which carries on. Diagnostics, the allocator and threads work as before. `__DATE__` and `__TIME__` read the clock and
+  `/etc/localtime` themselves (`wf_os_local_time`), and need glibc only where `TZ` is set or the zone's table doesn't say it.
 - **Raw system calls.** `os.h` gives the engine and every driver inline `syscall` wrappers under
   glibc's names (function-like macros: `open`, `read`, `mmap`, `madvise`, `fstat`, ...). They return what glibc's
   do (-1 for an error) and do not set `errno`; the engine never read it. Under Clang's static analyzer,
