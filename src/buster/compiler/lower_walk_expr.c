@@ -96,7 +96,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
         for (;;)
         {
 #if !BUSTER_WF_WALK_IR
-            if (BUSTER_UNLIKELY(mc >= (BUSTER_WF_MOP_RING_CAP - 128u)))
+            if (BUSTER_UNLIKELY(mc >= BUSTER_WF_MOP_MID_FLUSH_AT))
             {
                 eng->mop_count = mc;
                 wf_flush_mops_cold(eng);
@@ -684,6 +684,14 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                         done = true;
                         break;
                     }
+#if !BUSTER_WF_WALK_IR
+                    if (BUSTER_UNLIKELY(mc >= BUSTER_WF_MOP_MID_FLUSH_AT))
+                    {
+                        eng->mop_count = mc;
+                        wf_flush_mops_cold(eng);
+                        mc = eng->mop_count;
+                    }
+#endif
                     continue;
                 }
 #if !BUSTER_WF_WALK_IR

@@ -1146,9 +1146,15 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     st->tag_expansions += (f->flags & WF_AI_NEW_TAGS) != 0u ? 1u : 0u;
     const uint32_t base = wf_ai_place_body(eng, d);
     const uint32_t end = base + d->tok_count - 1u;
+    const uint8_t* const saved_tok_kind = eng->tok_kind;
     eng->tile = eng->lazy_tile;
     eng->tok_kind = eng->tile->kind;
     eng->tok_data = eng->tile->data;
+    WfArrowKinds arrow_saved = { 0 };
+    if (BUSTER_UNLIKELY(d->tok_count >= 128u) && BUSTER_UNLIKELY(wf_has_long_arrow_chain(eng->tile->kind, base + 1u, end)))
+    {
+        wf_arrow_chain_mark_cold(eng, base, end, &arrow_saved);
+    }
     eng->expr_end = end;
     eng->fn_body_end = end;
     // Expansion refuses jumps. A list here cannot be reached by a jump in the caller's tokens.
@@ -1243,8 +1249,12 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     eng->decl_target_bits = saved_decl_target;
     eng->cur_fn_target_bits = saved_fn_target;
     eng->decl_is_packed = saved_packed;
+    if (BUSTER_UNLIKELY(arrow_saved.map != NULL))
+    {
+        wf_arrow_chain_unmark_cold(eng, &arrow_saved);
+    }
     eng->tile = caller;
-    eng->tok_kind = caller->kind;
+    eng->tok_kind = saved_tok_kind;
     eng->tok_data = caller->data;
     if (save_mask != 0u)
     {

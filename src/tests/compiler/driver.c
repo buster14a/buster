@@ -3333,6 +3333,114 @@ static int wf_run_oracle_test(void)
                                 }
                                 if (!done)
                                 {
+                                    // M0 Test 2b: Long `->`, `[0]`, parenthesized `->`, cleanup, and comma-decl chains must not overflow mops[] (#6968).
+                                    FILE* const cf = fopen("wf_test_chain12k.c", "wb");
+                                    FILE* const ch = fopen("wf_test_chain12k_harness.c", "wb");
+                                    if (cf == NULL || ch == NULL)
+                                    {
+                                        if (cf != NULL)
+                                        {
+                                            fclose(cf);
+                                        }
+                                        if (ch != NULL)
+                                        {
+                                            fclose(ch);
+                                        }
+                                        result = 1;
+                                        done = true;
+                                    }
+                                    else
+                                    {
+                                        fputs("struct WfRing { struct WfRing* n; int v; };\n"
+                                              "static struct WfRing wf_ring[7];\n"
+                                              "static void wf_ring_init(void) {\n"
+                                              "    for (int i = 0; i < 7; i++) { wf_ring[i].n = &wf_ring[(i + 1) % 7]; wf_ring[i].v = i * 100 + 17; }\n"
+                                              "}\n"
+                                              "static int wf_arrow12k(struct WfRing* s) {\n    return s", cf);
+                                        for (uint32_t i = 0u; i < 12000u; i += 1u)
+                                        {
+                                            fputs("->n", cf);
+                                        }
+                                        fputs("->v;\n}\nstatic int wf_sub12k(struct WfRing* s) {\n    return s", cf);
+                                        for (uint32_t i = 0u; i < 12000u; i += 1u)
+                                        {
+                                            fputs("[0].n", cf);
+                                        }
+                                        fputs("[0].v;\n}\nstatic int wf_paren_arrow(struct WfRing* s) {\n    return ", cf);
+                                        for (uint32_t d = 0u; d < 160u; d += 1u)
+                                        {
+                                            fputc('(', cf);
+                                        }
+                                        fputc('s', cf);
+                                        for (uint32_t d = 0u; d < 160u; d += 1u)
+                                        {
+                                            for (uint32_t k = 0u; k < 63u; k += 1u)
+                                            {
+                                                fputs("->n", cf);
+                                            }
+                                            fputc(')', cf);
+                                        }
+                                        fputs("->v;\n}\nstatic int wf_comma_decls(void) {\n    int pw = 1;\n", cf);
+                                        for (uint32_t i = 0u; i < 1500u; i += 1u)
+                                        {
+                                            fprintf(cf, "    pw = (pw + %u) ^ %u;\n", (i & 63u) + 1u, (i & 31u) + 3u);
+                                        }
+                                        fputs("    int ", cf);
+                                        for (uint32_t i = 0u; i < 1200u; i += 1u)
+                                        {
+                                            fprintf(cf, "v%u = %u%s", i, i + 1u, i + 1u < 1200u ? ", " : ";\n");
+                                        }
+                                        fputs("    return pw + v0 + v1199;\n}\n"
+                                              "int wf_chain12k_check(void) {\n"
+                                              "    wf_ring_init();\n"
+                                              "    return wf_arrow12k(&wf_ring[0]) + wf_sub12k(&wf_ring[0]) * 3 + wf_paren_arrow(&wf_ring[0]) * 5 + (wf_comma_decls() & 255);\n"
+                                              "}\n", cf);
+                                        fclose(cf);
+                                        fputs("#include <stdio.h>\nint wf_chain12k_check(void);\n"
+                                              "int main(void) { printf(\"%d\\n\", wf_chain12k_check()); return 0; }\n", ch);
+                                        fclose(ch);
+
+                                        if (!wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES))
+                                        {
+                                            result = 1;
+                                            done = true;
+                                        }
+                                        else
+                                        {
+                                            const bool rd = wf_read_source_into_slab(&eng, "wf_test_chain12k.c");
+                                            const bool ok = rd && wf_compile_memory(&eng, false) && wf_write_elf_file(&eng, "wf_test_chain12k.o");
+                                            printf("wf_test_chain12k: ok=%d\n", ok ? 1 : 0);
+                                            wf_engine_destroy(&eng);
+                                            if (!ok)
+                                            {
+                                                fprintf(stderr, "FAIL: wf_test_chain12k failed to compile\n");
+                                                result = 1;
+                                                done = true;
+                                            }
+                                            else
+                                            {
+                                                // Expected: ring[12000%7=2].v=217, ring[12000%7=2].v=217, ring[10080%7=0].v=17 -> 217+651+85 = 953 + (comma & 255).
+                                                // Compare directly against gcc -O1 (clang stack-overflows on 12,000 nested arrows).
+                                                const int lrc = system(
+                                                    "clang -O2 wf_test_chain12k.o wf_test_chain12k_harness.c -o wf_chain12k_got && "
+                                                    "r2=$(./wf_chain12k_got) && "
+                                                    "echo \"wf_chain12k_check: wavefront=$r2\" && "
+                                                    "if command -v gcc >/dev/null 2>&1; then "
+                                                    "gcc -O1 wf_test_chain12k.c wf_test_chain12k_harness.c -o wf_chain12k_ref && "
+                                                    "r1=$(./wf_chain12k_ref) && echo \"wf_chain12k_check: gcc=$r1\" && test \"$r1\" = \"$r2\"; "
+                                                    "else test \"$r2\" = \"1031\"; fi");
+                                                if (lrc != 0)
+                                                {
+                                                    fprintf(stderr, "FAIL: wf_chain12k_check mismatch\n");
+                                                    result = 1;
+                                                    done = true;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if (!done)
+                                {
                                     // M0 Test 3: Tile-straddling __LINE__ inside macros must produce bit-identical .o across
                                     // base_target 4,096 / 24,576 / 49,152 and match clang -O2 execution exactly!
                                     {
