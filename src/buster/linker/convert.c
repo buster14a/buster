@@ -5702,16 +5702,17 @@ static ForeignLinkResult foreign_link_build_once(ForeignLink* output, const Fore
         for (uint32_t i = 0; i < script_names; i += 1)
         {
             const String8 name = output->script->defined[i];
-            if (foreign_link_name_id(foreign, name) == 0)
+            bool seen = false;
+            for (uint32_t prev = 0; !seen && prev < i; prev += 1)
+            {
+                const String8 prior = output->script->defined[prev];
+                seen = prior.length == name.length && (name.length == 0 || memcmp(prior.pointer, name.pointer, name.length) == 0);
+            }
+            if (!seen && foreign_link_name_id(foreign, name) == 0)
             {
                 const NameId named = link_add_name_hashed(&output->link, (const uint8_t*)name.pointer, (uint32_t)name.length,
                                                           link_hash((const uint8_t*)name.pointer, name.length));
-                bool exists = false;
-                for (SymbolId s = 1; !exists && s < output->link.symbols.count; s += 1)
-                {
-                    exists = output->link.symbols.name[s] == named;
-                }
-                if (named != 0 && !exists)
+                if (named != 0)
                 {
                     (void)link_add_symbol(&output->link, named, 0, 0, 0, BUSTER_LINK_SYMBOL_GLOBAL, BUSTER_LINK_SOURCE_ABSOLUTE);
                 }

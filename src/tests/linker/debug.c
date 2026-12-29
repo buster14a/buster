@@ -1024,6 +1024,558 @@ static void foreign_debug_test_relink_fidelity(ForeignTestTally* tally, const ch
     arena_pop_to(arena, mark);
 }
 
+// Looks up a symbol by exact name in an ET_REL object's .symtab, returning true if found along with its
+// ELF symbol entry and the target section's name (empty for SHN_ABS/SHN_UNDEF).
+static bool foreign_debug_test_relink_find_sym(String8 bytes, const char* target_name, Elf64_Sym* sym_out, String8* sec_name_out)
+{
+    ImportElf elf;
+    bool found = bytes.pointer != 0 && import_elf(&elf, bytes, ET_REL, NULL).error == IMPORT_ERROR_NONE;
+    Elf64_Shdr symtab = { 0 };
+    Elf64_Shdr strtab = { 0 };
+    bool have_tables = false;
+    for (uint32_t s = 1; found && s < elf.section_count; s += 1)
+    {
+        const Elf64_Shdr header = import_section_header(&elf, s);
+        if (header.sh_type == SHT_SYMTAB && header.sh_link != 0 && header.sh_link < elf.section_count)
+        {
+            symtab = header;
+            strtab = import_section_header(&elf, header.sh_link);
+            have_tables = true;
+            break;
+        }
+    }
+    found = false;
+    if (have_tables)
+    {
+        const String8 sym_bytes = import_section_bytes(&elf, &symtab);
+        const String8 str_bytes = import_section_bytes(&elf, &strtab);
+        const uint64_t count = symtab.sh_size / sizeof(Elf64_Sym);
+        const uint64_t want_len = strlen(target_name);
+        for (uint64_t at = 1; !found && at < count; at += 1)
+        {
+            Elf64_Sym entry;
+            memcpy(&entry, sym_bytes.pointer + at * sizeof(Elf64_Sym), sizeof(entry));
+            if (entry.st_name < str_bytes.length)
+            {
+                const char* text = str_bytes.pointer + entry.st_name;
+                if (strlen(text) == want_len && memcmp(text, target_name, want_len) == 0)
+                {
+                    found = true;
+                    if (sym_out != 0)
+                    {
+                        *sym_out = entry;
+                    }
+                    if (sec_name_out != 0)
+                    {
+                        *sec_name_out = (String8){ 0 };
+                        if (entry.st_shndx != SHN_UNDEF && entry.st_shndx < SHN_LORESERVE && entry.st_shndx < elf.section_count)
+                        {
+                            const Elf64_Shdr sec = import_section_header(&elf, entry.st_shndx);
+                            if (sec.sh_name < elf.section_names.length)
+                            {
+                                const char* sname = elf.section_names.pointer + sec.sh_name;
+                                *sec_name_out = (String8){
+                                    .pointer = (char*)sname,
+                                    .length = strlen(sname),
+                                };
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return found;
+}
+
+static bool foreign_debug_test_relink_sec_size(String8 bytes, const char* sec_name, uint64_t* size_out)
+{
+    ImportElf elf;
+    bool found = false;
+    if (bytes.pointer != 0 && import_elf(&elf, bytes, ET_REL, NULL).error == IMPORT_ERROR_NONE)
+    {
+        for (uint32_t s = 1; !found && s < elf.section_count; s += 1)
+        {
+            const Elf64_Shdr header = import_section_header(&elf, s);
+            const char* name = header.sh_name < elf.section_names.length ? elf.section_names.pointer + header.sh_name : "";
+            if (strcmp(name, sec_name) == 0)
+            {
+                found = true;
+                *size_out = header.sh_size;
+            }
+        }
+    }
+    return found;
+}
+
+// -r with a -T script (#6399): evaluates script symbol assignments (constants, arithmetic, forward refs, +=,
+// HIDDEN, PROVIDE, PROVIDE_HIDDEN, --defsym precedence, overrides, SIZEOF, ADDR, section-relative dot and
+// object symbol offsets) and refuses expressions that cannot be evaluated instead of silently writing 0.
+static void foreign_debug_test_relink_script_symbols(ForeignTestTally* tally, const char* directory, ForeignTestSystem* system, bool cross_check, Arena* arena)
+{
+    const uint64_t mark = arena->length;
+    ForeignTestPath errors;
+    snprintf(errors, sizeof(errors), "%s/relink_script_syms.err", directory);
+
+    static const char obj_source[] =
+        "#include <stdint.h>\n"
+        "extern char plain[];\n"
+        "extern char prov_ref[];\n"
+        "extern char prov_hid[];\n"
+        "extern char hid_sym[];\n"
+        "extern char t_start[];\n"
+        "extern char t_end[];\n"
+        "extern char alias_foo[];\n"
+        "int defined_var = 7;\n"
+        "int override_me = 9;\n"
+        "__attribute__((noinline, section(\".text.a\"))) int foo(void) { return 42; }\n"
+        "__attribute__((noinline, section(\".text.b\"))) int bar(void) { return foo() + 1; }\n"
+        "uintptr_t get_plain(void) { return (uintptr_t)plain; }\n"
+        "uintptr_t get_prov_ref(void) { return (uintptr_t)prov_ref; }\n"
+        "uintptr_t get_prov_hid(void) { return (uintptr_t)prov_hid; }\n"
+        "uintptr_t get_hid(void) { return (uintptr_t)hid_sym; }\n"
+        "uintptr_t get_text_span(void) { return (uintptr_t)t_end - (uintptr_t)t_start; }\n"
+        "uintptr_t get_alias_delta(void) { return (uintptr_t)alias_foo - (uintptr_t)&foo; }\n";
+    static const char main_source[] =
+        "#include <stdint.h>\n"
+        "uintptr_t get_plain(void);\n"
+        "uintptr_t get_prov_ref(void);\n"
+        "uintptr_t get_prov_hid(void);\n"
+        "uintptr_t get_hid(void);\n"
+        "uintptr_t get_text_span(void);\n"
+        "uintptr_t get_alias_delta(void);\n"
+        "extern int defined_var;\n"
+        "extern char override_me[];\n"
+        "int main(void)\n"
+        "{\n"
+        "    if (get_plain() != 0x1000) { return 1; }\n"
+        "    if (get_prov_ref() != 0x3000) { return 2; }\n"
+        "    if (get_prov_hid() != 0x4000) { return 3; }\n"
+        "    if (get_hid() != 0x2000) { return 4; }\n"
+        "    if (get_text_span() == 0) { return 5; }\n"
+        "    if (get_alias_delta() != 4) { return 6; }\n"
+        "    if (defined_var != 7) { return 7; }\n"
+        "    if ((uintptr_t)override_me != 0x8888) { return 8; }\n"
+        "    return 0;\n"
+        "}\n";
+    ForeignTestPath obj_src;
+    ForeignTestPath main_src;
+    ForeignTestPath obj_file;
+    ForeignTestPath main_file;
+    snprintf(obj_src, sizeof(obj_src), "%s/rsym_a.c", directory);
+    snprintf(main_src, sizeof(main_src), "%s/rsym_main.c", directory);
+    snprintf(obj_file, sizeof(obj_file), "%s/rsym_a.o", directory);
+    snprintf(main_file, sizeof(main_file), "%s/rsym_main.o", directory);
+    bool ready = foreign_test_write(obj_src, obj_source, sizeof(obj_source) - 1) &&
+                 foreign_test_write(main_src, main_source, sizeof(main_source) - 1);
+    if (ready)
+    {
+        char* c1[] = {
+            (char*)"clang",
+            (char*)"-O1",
+            (char*)"-fno-pie",
+            (char*)"-c",
+            obj_src,
+            (char*)"-o",
+            obj_file,
+            0,
+        };
+        char* c2[] = {
+            (char*)"clang",
+            (char*)"-O1",
+            (char*)"-fno-pie",
+            (char*)"-c",
+            main_src,
+            (char*)"-o",
+            main_file,
+            0,
+        };
+        ready = test_run(c1, "/dev/null", errors) == 0 && test_run(c2, "/dev/null", errors) == 0;
+    }
+    foreign_test_expect(tally, ready, "compile -r -T script-symbol fixtures", errors);
+
+    if (ready)
+    {
+        // 1. Rich script covering constants, forward refs, +=/-=, HIDDEN, PROVIDE, PROVIDE_HIDDEN,
+        // section-relative dot/ADDR/SIZEOF/symbol-offset, override, and ASSERT.
+        static const char full_script[] =
+            "top_const = 0x500;\n"
+            "SECTIONS {\n"
+            "    fwd_sym = later_sym + 0x10;\n"
+            "    later_sym = 0x200;\n"
+            "    .text 0 : {\n"
+            "        t_start = .;\n"
+            "        *(.text .text.*)\n"
+            "        t_end = .;\n"
+            "    }\n"
+            "    after_text = .;\n"
+            "    .data 0 : { *(.data) }\n"
+            "    plain = 0x1000;\n"
+            "    chain_sym = (top_const + 0x20) * 2;\n"
+            "    acc_sym = 0x10;\n"
+            "    acc_sym += 0x20;\n"
+            "    acc_sym -= 4;\n"
+            "    aligned_sym = ALIGN(0x1003, 16);\n"
+            "    minmax_sym = MAX(10, 25) + MIN(7, 3);\n"
+            "    cond_sym = DEFINED(foo) ? (DEFINED(no_such_symbol) ? 1 : 0x55) : 2;\n"
+            "    page_sym = CONSTANT(COMMONPAGESIZE);\n"
+            "    unreferenced = 0x9999;\n"
+            "    HIDDEN(hid_sym = 0x2000);\n"
+            "    PROVIDE(prov_ref = 0x3000);\n"
+            "    PROVIDE(prov_unref = no_such_symbol + 1);\n"
+            "    PROVIDE(prov_helper = 0x100);\n"
+            "    from_prov = prov_helper + 5;\n"
+            "    PROVIDE(defined_var = 0x3002);\n"
+            "    PROVIDE_HIDDEN(prov_hid = 0x4000);\n"
+            "    override_me = 0x8888;\n"
+            "    sz_text = SIZEOF(.text);\n"
+            "    addr_text = ADDR(.text) + 4;\n"
+            "    diff_text = t_end - t_start;\n"
+            "    abs_end = ABSOLUTE(t_end);\n"
+            "    alias_foo = foo + 4;\n"
+            "    ASSERT(plain == 0x1000 && diff_text == sz_text && sz_text > 0, \"script check\");\n"
+            "}\n";
+        ForeignTestPath lds_path;
+        ForeignTestPath out1;
+        ForeignTestPath out3;
+        snprintf(lds_path, sizeof(lds_path), "%s/rsym_full.lds", directory);
+        snprintf(out1, sizeof(out1), "%s/rsym_full_1.o", directory);
+        snprintf(out3, sizeof(out3), "%s/rsym_full_3.o", directory);
+        bool wrote = foreign_test_write(lds_path, full_script, sizeof(full_script) - 1);
+        char* relink1[] = {
+            (char*)"/proc/self/exe",
+            (char*)"link-foreign",
+            (char*)"-r",
+            (char*)"-T",
+            lds_path,
+            (char*)"--lanes=1",
+            (char*)"-o",
+            out1,
+            obj_file,
+            0,
+        };
+        char* relink3[] = {
+            (char*)"/proc/self/exe",
+            (char*)"link-foreign",
+            (char*)"-r",
+            (char*)"-T",
+            lds_path,
+            (char*)"--lanes=3",
+            (char*)"-o",
+            out3,
+            obj_file,
+            0,
+        };
+        const bool ok1 = wrote && test_run(relink1, "/dev/null", errors) == 0;
+        const bool ok3 = wrote && test_run(relink3, "/dev/null", errors) == 0;
+        const String8 b1 = ok1 ? foreign_test_read(arena, out1) : (String8){ 0 };
+        const String8 b3 = ok3 ? foreign_test_read(arena, out3) : (String8){ 0 };
+        foreign_test_expect(tally, ok1 && ok3 && b1.pointer != 0 && b3.pointer != 0 && b1.length == b3.length &&
+                                   memcmp(b1.pointer, b3.pointer, b1.length) == 0,
+                            "-r -T evaluates full script identically on 1 and 3 lanes", errors);
+
+        if (ok1 && b1.pointer != 0)
+        {
+            uint64_t text_size = 0;
+            const bool have_text = foreign_debug_test_relink_sec_size(b1, ".text", &text_size) && text_size > 0;
+            Elf64_Sym sym;
+            String8 sec;
+            bool syms_ok = have_text;
+            syms_ok = syms_ok && foreign_debug_test_relink_find_sym(b1, "plain", &sym, &sec) && sym.st_shndx == SHN_ABS && sym.st_value == 0x1000;
+            syms_ok = syms_ok && foreign_debug_test_relink_find_sym(b1, "top_const", &sym, &sec) && sym.st_shndx == SHN_ABS && sym.st_value == 0x500;
+            syms_ok = syms_ok && foreign_debug_test_relink_find_sym(b1, "fwd_sym", &sym, &sec) && sym.st_shndx == SHN_ABS && sym.st_value == 0x210;
+            syms_ok = syms_ok && foreign_debug_test_relink_find_sym(b1, "chain_sym", &sym, &sec) && sym.st_shndx == SHN_ABS && sym.st_value == 0xa40;
+            syms_ok = syms_ok && foreign_debug_test_relink_find_sym(b1, "acc_sym", &sym, &sec) && sym.st_shndx == SHN_ABS && sym.st_value == 0x2c;
+            syms_ok = syms_ok && foreign_debug_test_relink_find_sym(b1, "aligned_sym", &sym, &sec) && sym.st_shndx == SHN_ABS && sym.st_value == 0x1010;
+            syms_ok = syms_ok && foreign_debug_test_relink_find_sym(b1, "minmax_sym", &sym, &sec) && sym.st_shndx == SHN_ABS && sym.st_value == 28;
+            syms_ok = syms_ok && foreign_debug_test_relink_find_sym(b1, "cond_sym", &sym, &sec) && sym.st_shndx == SHN_ABS && sym.st_value == 0x55;
+            syms_ok = syms_ok && foreign_debug_test_relink_find_sym(b1, "page_sym", &sym, &sec) && sym.st_shndx == SHN_ABS && sym.st_value == 0x1000;
+            syms_ok = syms_ok && foreign_debug_test_relink_find_sym(b1, "unreferenced", &sym, &sec) && sym.st_shndx == SHN_ABS && sym.st_value == 0x9999;
+            syms_ok = syms_ok && foreign_debug_test_relink_find_sym(b1, "hid_sym", &sym, &sec) && sym.st_shndx == SHN_ABS && sym.st_value == 0x2000 &&
+                      ELF64_ST_BIND(sym.st_info) == STB_LOCAL;
+            syms_ok = syms_ok && foreign_debug_test_relink_find_sym(b1, "prov_ref", &sym, &sec) && sym.st_shndx == SHN_ABS && sym.st_value == 0x3000;
+            syms_ok = syms_ok && !foreign_debug_test_relink_find_sym(b1, "prov_unref", &sym, &sec);
+            syms_ok = syms_ok && foreign_debug_test_relink_find_sym(b1, "prov_helper", &sym, &sec) && sym.st_shndx == SHN_ABS && sym.st_value == 0x100;
+            syms_ok = syms_ok && foreign_debug_test_relink_find_sym(b1, "from_prov", &sym, &sec) && sym.st_shndx == SHN_ABS && sym.st_value == 0x105;
+            syms_ok = syms_ok && foreign_debug_test_relink_find_sym(b1, "defined_var", &sym, &sec) && sym.st_shndx != SHN_ABS &&
+                      sec.length == 5 && memcmp(sec.pointer, ".data", 5) == 0;
+            syms_ok = syms_ok && foreign_debug_test_relink_find_sym(b1, "prov_hid", &sym, &sec) && sym.st_shndx == SHN_ABS && sym.st_value == 0x4000 &&
+                      ELF64_ST_BIND(sym.st_info) == STB_LOCAL;
+            syms_ok = syms_ok && foreign_debug_test_relink_find_sym(b1, "override_me", &sym, &sec) && sym.st_shndx == SHN_ABS && sym.st_value == 0x8888;
+            syms_ok = syms_ok && foreign_debug_test_relink_find_sym(b1, "t_start", &sym, &sec) && sym.st_value == 0 &&
+                      sec.length == 5 && memcmp(sec.pointer, ".text", 5) == 0;
+            syms_ok = syms_ok && foreign_debug_test_relink_find_sym(b1, "t_end", &sym, &sec) && sym.st_value == text_size &&
+                      sec.length == 5 && memcmp(sec.pointer, ".text", 5) == 0;
+            syms_ok = syms_ok && foreign_debug_test_relink_find_sym(b1, "after_text", &sym, &sec) && sym.st_value == text_size &&
+                      sec.length == 5 && memcmp(sec.pointer, ".text", 5) == 0;
+            syms_ok = syms_ok && foreign_debug_test_relink_find_sym(b1, "sz_text", &sym, &sec) && sym.st_shndx == SHN_ABS && sym.st_value == text_size;
+            syms_ok = syms_ok && foreign_debug_test_relink_find_sym(b1, "addr_text", &sym, &sec) && sym.st_value == 4 &&
+                      sec.length == 5 && memcmp(sec.pointer, ".text", 5) == 0;
+            syms_ok = syms_ok && foreign_debug_test_relink_find_sym(b1, "diff_text", &sym, &sec) && sym.st_shndx == SHN_ABS && sym.st_value == text_size;
+            syms_ok = syms_ok && foreign_debug_test_relink_find_sym(b1, "abs_end", &sym, &sec) && sym.st_shndx == SHN_ABS && sym.st_value == text_size;
+            Elf64_Sym foo_sym = { 0 };
+            syms_ok = syms_ok && foreign_debug_test_relink_find_sym(b1, "foo", &foo_sym, &sec) &&
+                      foreign_debug_test_relink_find_sym(b1, "alias_foo", &sym, &sec) &&
+                      sym.st_shndx == foo_sym.st_shndx && sym.st_value == foo_sym.st_value + 4;
+            foreign_test_expect(tally, syms_ok, "-r -T script symbols have exact ABS and section-relative values", errors);
+
+            // Final-link and execute the -r -T output with link-foreign (and clang/GNU ld when cross_check).
+            for (uint32_t way = 0; way < (cross_check ? 2u : 1u); way += 1)
+            {
+                ForeignTestPath prog;
+                snprintf(prog, sizeof(prog), "%s/rsym_prog_%u", directory, way);
+                ForeignTestLine* line = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignTestLine, 1);
+                char** arguments = BUSTER_ARENA_PUSH_ARRAY(arena, char*, BUSTER_FOREIGN_TEST_MAX_ARGUMENTS + 16);
+                uint32_t count = 0;
+                if (line != 0 && arguments != 0 && way == 0)
+                {
+                    *line = (ForeignTestLine){ 0 };
+                    foreign_test_pie_begin(line, system);
+                    foreign_test_add(line, out1, true, true);
+                    foreign_test_add(line, main_file, true, true);
+                    foreign_test_pie_end(line, system);
+                    arguments[count++] = (char*)"/proc/self/exe";
+                    arguments[count++] = (char*)"link-foreign";
+                    arguments[count++] = (char*)"-no-pie";
+                    arguments[count++] = (char*)"--dynamic-linker";
+                    arguments[count++] = (char*)"/lib64/ld-linux-x86-64.so.2";
+                    arguments[count++] = (char*)"-o";
+                    arguments[count++] = prog;
+                    for (uint32_t i = 0; i < line->our_count; i += 1)
+                    {
+                        arguments[count++] = line->ours[i];
+                    }
+                    arguments[count] = 0;
+                }
+                else if (arguments != 0)
+                {
+                    arguments[count++] = (char*)"clang";
+                    arguments[count++] = (char*)"-no-pie";
+                    arguments[count++] = out1;
+                    arguments[count++] = main_file;
+                    arguments[count++] = (char*)"-o";
+                    arguments[count++] = prog;
+                    arguments[count] = 0;
+                }
+                const bool linked = arguments != 0 && test_run(arguments, "/dev/null", errors) == 0;
+                char* run_cmd[] = {
+                    prog,
+                    0,
+                };
+                const bool ran = linked && test_run(run_cmd, "/dev/null", errors) == 0;
+                foreign_test_expect(tally, ran,
+                                    way == 0 ? "-r -T output final-links with link-foreign and runs with exact script values" :
+                                               "-r -T output final-links with clang/GNU ld and runs with exact script values",
+                                    errors);
+            }
+        }
+
+        // 2. --defsym precedence over -T script assignment in -r.
+        {
+            ForeignTestPath defsym_out;
+            snprintf(defsym_out, sizeof(defsym_out), "%s/rsym_defsym.o", directory);
+            char* relink_ds[] = {
+                (char*)"/proc/self/exe",
+                (char*)"link-foreign",
+                (char*)"-r",
+                (char*)"-T",
+                lds_path,
+                (char*)"--defsym=plain=0x7777",
+                (char*)"-o",
+                defsym_out,
+                obj_file,
+                0,
+            };
+            const bool ds_ok = test_run(relink_ds, "/dev/null", errors) == 0;
+            const String8 ds_bytes = ds_ok ? foreign_test_read(arena, defsym_out) : (String8){ 0 };
+            Elf64_Sym sym;
+            String8 sec;
+            foreign_test_expect(tally, ds_ok && foreign_debug_test_relink_find_sym(ds_bytes, "plain", &sym, &sec) &&
+                                       sym.st_shndx == SHN_ABS && sym.st_value == 0x7777,
+                                "-r -T keeps --defsym precedence over script assignment", errors);
+        }
+
+        // 3. Cross-check plain constant + PROVIDE + section-relative values against GNU ld and ld.lld.
+        if (cross_check)
+        {
+            static const char cmp_script[] =
+                "SECTIONS {\n"
+                "    .text 0 : { t_start = .; *(.text .text.*) t_end = .; }\n"
+                "    .data 0 : { *(.data) }\n"
+                "    plain = 0x1000;\n"
+                "    PROVIDE(prov_ref = 0x3000);\n"
+                "    sz_text = SIZEOF(.text);\n"
+                "}\n";
+            ForeignTestPath cmp_lds;
+            snprintf(cmp_lds, sizeof(cmp_lds), "%s/rsym_cmp.lds", directory);
+            const bool cmp_wrote = foreign_test_write(cmp_lds, cmp_script, sizeof(cmp_script) - 1);
+            static const char* const ext_linkers[2] = {
+                "ld.bfd",
+                "ld.lld",
+            };
+            for (uint32_t e = 0; cmp_wrote && e < 2; e += 1)
+            {
+                ForeignTestPath ext_out;
+                snprintf(ext_out, sizeof(ext_out), "%s/rsym_ext_%u.o", directory, e);
+                char* ext_cmd[] = {
+                    (char*)ext_linkers[e],
+                    (char*)"-r",
+                    (char*)"-T",
+                    cmp_lds,
+                    (char*)"-o",
+                    ext_out,
+                    obj_file,
+                    0,
+                };
+                const bool ext_ok = test_run(ext_cmd, "/dev/null", errors) == 0;
+                const String8 eb = ext_ok ? foreign_test_read(arena, ext_out) : (String8){ 0 };
+                uint64_t etext = 0;
+                Elf64_Sym esym;
+                String8 esec;
+                bool match = ext_ok && foreign_debug_test_relink_sec_size(eb, ".text", &etext) && etext > 0;
+                match = match && foreign_debug_test_relink_find_sym(eb, "plain", &esym, &esec) && esym.st_shndx == SHN_ABS && esym.st_value == 0x1000;
+                match = match && foreign_debug_test_relink_find_sym(eb, "prov_ref", &esym, &esec) && esym.st_shndx == SHN_ABS && esym.st_value == 0x3000;
+                match = match && foreign_debug_test_relink_find_sym(eb, "sz_text", &esym, &esec) && esym.st_shndx == SHN_ABS && esym.st_value == etext;
+                match = match && foreign_debug_test_relink_find_sym(eb, "t_start", &esym, &esec) && esym.st_value == 0 && esec.length == 5 && memcmp(esec.pointer, ".text", 5) == 0;
+                match = match && foreign_debug_test_relink_find_sym(eb, "t_end", &esym, &esec) && esym.st_value == etext && esec.length == 5 && memcmp(esec.pointer, ".text", 5) == 0;
+                foreign_test_expect(tally, match, e == 0 ? "GNU ld -r -T matches expected script symbol values" : "ld.lld -r -T matches expected script symbol values", errors);
+            }
+        }
+
+        // 4. Script-order multi-pass, first-PROVIDE, no-op '.', and section-relative ASSERT cases (PR #6728 review).
+        {
+            static const char* const order_scripts[5] = {
+                "SECTIONS { .text 0 : { *(.text .text.*) } x = later; z = x; x = 3; later = 1; }\n",
+                "SECTIONS { .text 0 : { *(.text .text.*) } x = 1; y = later + x; x = 2; later = 5; }\n",
+                "SECTIONS { .text 0 : { *(.text .text.*) } PROVIDE(x = 4); PROVIDE(x = 5); y = x; }\n",
+                "SECTIONS { .text 0 : { . = ALIGN(8); x = .; *(.text .text.*) y = .; } }\n",
+                "SECTIONS { .text 0 : { *(.text .text.*) y = .; } ASSERT(y, \"r\") }\n",
+            };
+            static const char* const order_labels[5] = {
+                "-r -T script-order forward ref preserves later overwrite (x=3, z=1, later=1)",
+                "-r -T script-order forward ref reads earlier assignment in pass (x=2, y=6, later=5)",
+                "-r -T first PROVIDE wins and emits script-referenced symbol (x=4, y=4)",
+                "-r -T accepts no-op '. = ALIGN(8)' at section start (x=0, y=sizeof(.text))",
+                "-r -T ASSERT on non-zero section-relative symbol succeeds (y=sizeof(.text))",
+            };
+            for (uint32_t k = 0; k < 5; k += 1)
+            {
+                ForeignTestPath o_lds;
+                ForeignTestPath o_out;
+                snprintf(o_lds, sizeof(o_lds), "%s/rsym_order_%u.lds", directory, k);
+                snprintf(o_out, sizeof(o_out), "%s/rsym_order_%u.o", directory, k);
+                const bool o_wrote = foreign_test_write(o_lds, order_scripts[k], strlen(order_scripts[k]));
+                char* o_cmd[] = {
+                    (char*)"/proc/self/exe",
+                    (char*)"link-foreign",
+                    (char*)"-r",
+                    (char*)"-T",
+                    o_lds,
+                    (char*)"-o",
+                    o_out,
+                    obj_file,
+                    0,
+                };
+                const bool o_ok = o_wrote && test_run(o_cmd, "/dev/null", errors) == 0;
+                const String8 ob = o_ok ? foreign_test_read(arena, o_out) : (String8){ 0 };
+                uint64_t otext = 0;
+                Elf64_Sym osym;
+                String8 osec;
+                bool ok = o_ok && ob.pointer != 0 && foreign_debug_test_relink_sec_size(ob, ".text", &otext) && otext > 0;
+                if (k == 0)
+                {
+                    ok = ok && foreign_debug_test_relink_find_sym(ob, "x", &osym, &osec) && osym.st_shndx == SHN_ABS && osym.st_value == 3 &&
+                         foreign_debug_test_relink_find_sym(ob, "z", &osym, &osec) && osym.st_shndx == SHN_ABS && osym.st_value == 1 &&
+                         foreign_debug_test_relink_find_sym(ob, "later", &osym, &osec) && osym.st_shndx == SHN_ABS && osym.st_value == 1;
+                }
+                else if (k == 1)
+                {
+                    ok = ok && foreign_debug_test_relink_find_sym(ob, "x", &osym, &osec) && osym.st_shndx == SHN_ABS && osym.st_value == 2 &&
+                         foreign_debug_test_relink_find_sym(ob, "y", &osym, &osec) && osym.st_shndx == SHN_ABS && osym.st_value == 6 &&
+                         foreign_debug_test_relink_find_sym(ob, "later", &osym, &osec) && osym.st_shndx == SHN_ABS && osym.st_value == 5;
+                }
+                else if (k == 2)
+                {
+                    ok = ok && foreign_debug_test_relink_find_sym(ob, "x", &osym, &osec) && osym.st_shndx == SHN_ABS && osym.st_value == 4 &&
+                         foreign_debug_test_relink_find_sym(ob, "y", &osym, &osec) && osym.st_shndx == SHN_ABS && osym.st_value == 4;
+                }
+                else if (k == 3)
+                {
+                    ok = ok && foreign_debug_test_relink_find_sym(ob, "x", &osym, &osec) && osym.st_value == 0 &&
+                         osec.length == 5 && memcmp(osec.pointer, ".text", 5) == 0 &&
+                         foreign_debug_test_relink_find_sym(ob, "y", &osym, &osec) && osym.st_value == otext &&
+                         osec.length == 5 && memcmp(osec.pointer, ".text", 5) == 0;
+                }
+                else
+                {
+                    ok = ok && foreign_debug_test_relink_find_sym(ob, "y", &osym, &osec) && osym.st_value == otext &&
+                         osec.length == 5 && memcmp(osec.pointer, ".text", 5) == 0;
+                }
+                foreign_test_expect(tally, ok, order_labels[k], errors);
+            }
+        }
+
+        // 5. Refusals: un-evaluatable script assignments/ASSERTs must fail instead of silently writing 0.
+        static const char* const bad_scripts[] = {
+            "SECTIONS { .text 0 : { *(.text) } plain = no_such_sym + 1; }\n",
+            "SECTIONS { .text 0 : { *(.text) } PROVIDE(prov_ref = no_such_sym + 1); }\n",
+            "SECTIONS { .text 0 : { *(.text) } cyc_a = cyc_b + 1; cyc_b = cyc_a + 1; }\n",
+            "SECTIONS { .text 0 : { *(.text) } plain = 1 / 0; }\n",
+            "SECTIONS { .text 0 : { *(.text) } ASSERT(0, \"must fail\") }\n",
+            "SECTIONS { .text 0 : { x = .; *(.text) } ASSERT(x, \"zero offset fails\") }\n",
+            "SECTIONS { plain = .; .text 0 : { *(.text) } }\n",
+            "SECTIONS { .text 0 : { *(.text.a) plain = .; *(.text.b) } }\n",
+            "SECTIONS { .text 0 : { *(.text) . = . + 16; } plain = 0x1000; }\n",
+            "SECTIONS { .text 0 : { *(.text) } plain = SIZEOF_HEADERS; }\n",
+            "SECTIONS { .text 0 : { *(.text) } plain = LOADADDR(.text); }\n",
+            "SECTIONS { .text 0 : { *(.text) } plain = foo * 2; }\n",
+            "SECTIONS { .text 0 : { *(.text) } .data 0 : { *(.data) } plain = ADDR(.text) - ADDR(.data); }\n",
+            "SECTIONS { .text 0 : { *(.text) } plain = SIZEOF(.no_such_sec); }\n",
+        };
+        static const char* const bad_labels[] = {
+            "-r -T refuses undefined symbol in plain assignment",
+            "-r -T refuses undefined symbol in referenced PROVIDE",
+            "-r -T refuses circular script assignments",
+            "-r -T refuses division by zero in script assignment",
+            "-r -T refuses failed ASSERT in script",
+            "-r -T refuses ASSERT on zero section-relative offset",
+            "-r -T refuses '.' before any section",
+            "-r -T refuses '.' between multiple input patterns",
+            "-r -T refuses moving location-counter assignment '.' = ...",
+            "-r -T refuses SIZEOF_HEADERS in script assignment",
+            "-r -T refuses LOADADDR in script assignment",
+            "-r -T refuses non-linear arithmetic on section-relative symbol",
+            "-r -T refuses subtraction across different sections",
+            "-r -T refuses SIZEOF of unknown section",
+        };
+        for (uint32_t b = 0; b < BUSTER_ARRAY_LENGTH(bad_scripts); b += 1)
+        {
+            ForeignTestPath bad_lds;
+            ForeignTestPath bad_out;
+            ForeignTestPath bad_err;
+            snprintf(bad_lds, sizeof(bad_lds), "%s/rsym_bad_%u.lds", directory, b);
+            snprintf(bad_out, sizeof(bad_out), "%s/rsym_bad_%u.o", directory, b);
+            snprintf(bad_err, sizeof(bad_err), "%s/rsym_bad_%u.err", directory, b);
+            const bool bad_wrote = foreign_test_write(bad_lds, bad_scripts[b], strlen(bad_scripts[b]));
+            char* bad_cmd[] = {
+                (char*)"/proc/self/exe",
+                (char*)"link-foreign",
+                (char*)"-r",
+                (char*)"-T",
+                bad_lds,
+                (char*)"-o",
+                bad_out,
+                obj_file,
+                0,
+            };
+            const int status = bad_wrote ? test_run(bad_cmd, "/dev/null", bad_err) : 0;
+            const String8 diag = foreign_test_read(arena, bad_err);
+            foreign_test_expect(tally, bad_wrote && status != 0 && diag.length != 0, bad_labels[b], bad_err);
+        }
+    }
+    arena_pop_to(arena, mark);
+}
+
 // -r and SHF_EXCLUDE sections (#5909): clang's .llvm_addrsig, whose symbol indices the merge would make wrong, is
 // dropped and the rest is written; any other such section is refused, naming it and its file.
 static void foreign_debug_test_relink_exclude(ForeignTestTally* tally, const char* directory, Arena* arena)
@@ -4430,6 +4982,7 @@ static bool foreign_debug_test(const char* directory, Arena* arena, bool cross_c
         foreign_debug_test_emit_relocs(&tally, directory, system, arena);
         foreign_debug_test_relink(&tally, directory, system, arena);
         foreign_debug_test_relink_fidelity(&tally, directory, system, arena);
+        foreign_debug_test_relink_script_symbols(&tally, directory, system, cross_check, arena);
         foreign_debug_test_relink_exclude(&tally, directory, arena);
         foreign_debug_test_relink_addrsig(&tally, directory, system, cross_check, arena);
         foreign_debug_test_relink_scaling(&tally, directory, system, cross_check, arena);
