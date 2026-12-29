@@ -1100,9 +1100,10 @@ static void wf_fx_cond_trailing(WfFx* fx)
         wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-std=c17", "-c", p, "-o", obj), "trail/skip_ok.c -std=c17");
         wf_fx_out(fx, p, "trail/use_sys.c");
         wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-std=c17", "-isystem", sys, "-c", p, "-o", obj), "trail/use_sys.c -isystem");
-        // Same header via -I (user header) must be refused under -std=c17.
+        // Same header via -I (user header) must be refused under -std=c17, and accepted with -w.
         char inc_sys_as_usr[BUSTER_WF_FX_PATH + 2];
         snprintf(inc_sys_as_usr, sizeof(inc_sys_as_usr), "-I%s", sys);
+        wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-std=c17", "-w", inc_sys_as_usr, "-c", p, "-o", obj), "trail/use_sys.c -I -w");
         (void)unlink(obj);
         rc = BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-std=c17", inc_sys_as_usr, "-c", p, "-o", obj);
         if (!wf_fx_exited_refusing(rc) || !wf_file_has(fx->log, "extra tokens at end of #ifdef directive") || wf_path_exists(obj))

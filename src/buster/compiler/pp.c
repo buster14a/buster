@@ -2567,7 +2567,8 @@ static void wf_hdr_rec_start_cold(WfEngine* eng, uint64_t dev, uint64_t ino, uin
             WfHdrRecorder* const rec = &pool->rec_stack[pool->rec_depth++];
             wf_hdr_rec_clear_tables_cold(rec);
             rec->aborted = false;
-            rec->in_sys = eng->pp_strict_ansi && (eng->pp_inhibit_warnings || wf_pp_in_system_header_cold(eng));
+            rec->in_sys = eng->pp_strict_ansi && wf_pp_in_system_header_cold(eng);
+            rec->no_warn = eng->pp_strict_ansi && eng->pp_inhibit_warnings;
             rec->dev = dev;
             rec->ino = ino;
             rec->dir_idx = dir_idx;
@@ -3295,7 +3296,8 @@ static void wf_hdr_rec_finish_cold(WfEngine* eng)
                     v->batch_epoch = eng->batch_ident_persist ? eng->batch_ident_epoch : 0u;
                     v->has_float = rec->has_float ? 1u : 0u;
                     v->used_inc_next = (uint8_t)((rec->used_inc_next ? BUSTER_WF_HV_INC_NEXT : 0u) |
-                                                 (rec->in_sys ? BUSTER_WF_HV_IN_SYS : 0u));
+                                                 (rec->in_sys ? BUSTER_WF_HV_IN_SYS : 0u) |
+                                                 (rec->no_warn ? BUSTER_WF_HV_NO_WARN : 0u));
                     v->next_var = target->head_var;
                     target->dev = rec->dev;
                     target->ino = rec->ino;
@@ -3776,9 +3778,9 @@ static const WfHdrVariant* wf_hdr_try_match_cold(WfEngine* eng, uint64_t dev, ui
         if (!done)
         {
             const uint32_t cur_epoch = eng->batch_ident_persist ? eng->batch_ident_epoch : 0u;
-            const uint8_t cur_sys = (eng->pp_strict_ansi && (eng->pp_inhibit_warnings || wf_dep_dir_is_sys(eng, dir_idx) || wf_pp_in_system_header_cold(eng)))
-                                        ? BUSTER_WF_HV_IN_SYS
-                                        : 0u;
+            const uint8_t cur_diag_flags = (uint8_t)(
+                (eng->pp_strict_ansi && (wf_dep_dir_is_sys(eng, dir_idx) || wf_pp_in_system_header_cold(eng)) ? BUSTER_WF_HV_IN_SYS : 0u) |
+                (eng->pp_strict_ansi && eng->pp_inhibit_warnings ? BUSTER_WF_HV_NO_WARN : 0u));
             while (cur != 0u)
             {
                 const uint32_t vidx = (uint32_t)cur - 1u;
@@ -3788,7 +3790,8 @@ static const WfHdrVariant* wf_hdr_try_match_cold(WfEngine* eng, uint64_t dev, ui
                 {
                     continue;
                 }
-                if (BUSTER_UNLIKELY(eng->pp_strict_ansi && (v->used_inc_next & BUSTER_WF_HV_IN_SYS) != cur_sys))
+                if (BUSTER_UNLIKELY(eng->pp_strict_ansi &&
+                                    (v->used_inc_next & (BUSTER_WF_HV_IN_SYS | BUSTER_WF_HV_NO_WARN)) != cur_diag_flags))
                 {
                     continue;
                 }

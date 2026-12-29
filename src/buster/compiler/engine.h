@@ -5633,6 +5633,7 @@ _Static_assert(sizeof(WfHdrF64Lit) == 16u, "WfHdrF64Lit stays 16 bytes for the h
 
 #define BUSTER_WF_HV_INC_NEXT 1u
 #define BUSTER_WF_HV_IN_SYS 2u
+#define BUSTER_WF_HV_NO_WARN 4u
 
 typedef struct WfHdrVariant WfHdrVariant;
 struct WfHdrVariant
@@ -5658,7 +5659,7 @@ struct WfHdrVariant
     uint32_t f64_count;
     uint16_t next_var; // 0 = end, else (index + 1)
     uint8_t has_float;
-    uint8_t used_inc_next; // BUSTER_WF_HV_INC_NEXT | BUSTER_WF_HV_IN_SYS (#6618)
+    uint8_t used_inc_next; // BUSTER_WF_HV_INC_NEXT | BUSTER_WF_HV_IN_SYS | BUSTER_WF_HV_NO_WARN (#6618, #6761)
     uint32_t ip_start;
     uint32_t ip_count;
     uint32_t batch_tok_epoch;
@@ -5724,6 +5725,7 @@ struct WfHdrRecorder
     bool has_float;
     bool used_inc_next;
     bool in_sys;
+    bool no_warn;
     uint64_t dev;
     uint64_t ino;
     uint32_t dir_idx;
