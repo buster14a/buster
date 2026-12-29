@@ -609,6 +609,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "init_arith", true },
     { "init_outer", true },
     { "init_string", true },
+    { "init_str_reuse", true },
     { "init_walk", true },
     { "kr_call", true },
     { "label_table", true },

@@ -3244,6 +3244,59 @@ struct WfDeadMark
     uint8_t fn_peak_callee;
 };
 
+// Static-initializer string-literal storage reuse pool (#6591): deduplicates identical decoded string literals
+// (same element width, full byte length including embedded NULs and terminator, and decoded bytes) in .rodata.
+// Small units (< 64 literals and < 2 KiB .rodata) stay in deferred mode (append-only raw_off/raw_lw log, zero
+// hashing/probing/slab faults) and lazily backfill into the slab Swiss table upon reaching the threshold.
+#define BUSTER_WF_RO_STR_DEFER 64u
+#define BUSTER_WF_RO_STR_ACTIVATE_BYTES 2048u
+#define BUSTER_WF_RO_STR_SLAB_CAP 4096u
+#define BUSTER_WF_RO_STR_SLAB_ENTS 3072u
+#define BUSTER_WF_RO_STR_SLAB_BYTES (BUSTER_WF_RO_STR_SLAB_CAP + BUSTER_WF_RO_STR_SLAB_CAP * sizeof(uint16_t) + BUSTER_WF_RO_STR_SLAB_ENTS * sizeof(WfRoStrEntry))
+#define BUSTER_WF_RO_STR_MAX_HT_CAP (UINT32_C(1) << 22)
+#define BUSTER_WF_RO_STR_SRC_SLOTS 16u
+
+typedef struct WfRoStrEntry WfRoStrEntry;
+struct WfRoStrEntry
+{
+    uint32_t ro_off;
+    uint32_t len_width; // (total_len << 2) | (width >> 1): width 1=>0, 2=>1, 4=>2
+    uint32_t ht_pos;
+};
+
+typedef struct WfRoStrSrcSlot WfRoStrSrcSlot;
+struct WfRoStrSrcSlot
+{
+    uint32_t gen;
+    uint32_t src_off;
+    uint32_t ro_off;
+    uint32_t len_width;
+};
+
+typedef struct WfRoStrPool WfRoStrPool;
+struct WfRoStrPool
+{
+    uint32_t gen;
+    uint32_t count;
+    uint32_t ent_cap;
+    uint32_t ht_cap;
+    uint32_t ht_used;
+    uint32_t ht_tomb;
+    uint32_t min_off;
+    bool use_ht;
+    bool ht_mapped;
+    uint8_t pad[2];
+    uint8_t* slab_ctrl;
+    WfRoStrEntry* entries;
+    uint8_t* ht_ctrl;
+    uint16_t* ht_slot16;
+    uint32_t* ht_slot32;
+    size_t map_bytes;
+    uint32_t raw_off[BUSTER_WF_RO_STR_DEFER];
+    uint32_t raw_lw[BUSTER_WF_RO_STR_DEFER];
+    WfRoStrSrcSlot src_cache[BUSTER_WF_RO_STR_SRC_SLOTS];
+};
+
 // WfEngine.in_doubt: a name isn't enough to tell an input from an output. It is called like one or is no ordinary path, or it was
 // opened and is a symbolic link, or it didn't open. The names have to be read first.
 #define BUSTER_WF_IN_DOUBT 1u
@@ -4120,6 +4173,8 @@ struct WfEngine
     uint32_t vfs_base;
     bool static_front;
     WfJumpFacts jumps;
+    // Static-initializer string-literal storage reuse pool (#6591). At the tail so no hot field moves.
+    WfRoStrPool ro_str;
 #if BUSTER_WF_CXX
     CxxUnit cxx;
 #endif
