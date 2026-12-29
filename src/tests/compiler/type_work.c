@@ -3,8 +3,9 @@
 // How often the engine answers a question about a type (compiler/lower_type_answers.c), counted: operands of `sizeof`, `__typeof__` and `_Generic`
 // inside one another (#6967). tests/compiler/driver.c includes this for -O0 and tests/compiler/opt/opt.c for the optimizer.
 
-// Compiles TEXT, LENGTH bytes and a 0, and sets *QUESTIONS to the number of questions that were answered by reading tokens.
-typedef bool (*WfTypeWorkCompile)(const char* text, size_t length, uint32_t* questions);
+// Compiles TEXT, LENGTH bytes and a 0, with a new engine, which *ENG is then until the next call. Its type_questions is the number of questions
+// that were answered by reading tokens.
+typedef bool (*WfTypeWorkCompile)(const char* text, size_t length, const WfEngine** eng);
 
 typedef struct WfTypeWorkForm WfTypeWorkForm;
 struct WfTypeWorkForm
@@ -17,7 +18,9 @@ struct WfTypeWorkForm
     bool varies; // the size that is asked for is no constant
 };
 
-#define BUSTER_WF_TYPE_WORK_TEXT (UINT32_C(1) << 20)
+#define BUSTER_WF_TYPE_WORK_TEXT (UINT32_C(1) << 22)
+#define BUSTER_WF_BESIDE "(int)sizeof(char[sizeof(char[2])])"
+#define BUSTER_WF_IS_CONSTEXPR "(sizeof(int) == sizeof(*(8 ? ((void*)((long)(", ") * 0l)) : (int*)8)))" // as Linux has it
 
 static bool wf_type_work_put(char* text, size_t* at, const char* part)
 {
@@ -62,14 +65,13 @@ static size_t wf_type_work_text(char* text, const WfTypeWorkForm* form, const ch
 // where doubling at each level would make it 256 times.
 static bool wf_type_work_levels(char* text, WfTypeWorkCompile compile, const char* core, bool fails)
 {
-#define BUSTER_WF_BESIDE "(int)sizeof(char[sizeof(char[2])])"
     static const WfTypeWorkForm forms[] = {
         { "extents", "(int)sizeof(char[3 + ", " + 0])", BUSTER_WF_BESIDE, false, false },
         { "extents, the next one first", "(int)sizeof(char[3 + ", " + 0])", BUSTER_WF_BESIDE, true, false },
         { "extents beside blocks", "(int)sizeof(char[3 + ", " + 0])", "(int)sizeof(({ struct { char m[sizeof(char[2])]; } s; s; }))", false, false },
         { "extents beside structs", "(int)sizeof(char[3 + ", " + 0])", "(int)sizeof(struct { char m[sizeof(char[2])]; })", true, false },
         { "extents that vary", "(int)sizeof(char[(int)(1.5 * 2) + ", " + 0])", BUSTER_WF_BESIDE, false, true },
-        { "__is_constexpr", "(sizeof(int) == sizeof(*(8 ? ((void*)((long)(", ") * 0l)) : (int*)8)))", BUSTER_WF_BESIDE, false, false },
+        { "__is_constexpr", BUSTER_WF_IS_CONSTEXPR, BUSTER_WF_BESIDE, false, false },
         { "types", "__builtin_types_compatible_p(char[", " + 1], char[2])", BUSTER_WF_BESIDE, false, false },
         { "__typeof__", "(int)(__typeof__(", "))1", BUSTER_WF_BESIDE, true, false },
         { "_Generic", "(int)sizeof(_Generic((", "), int: 1, default: 2l))", BUSTER_WF_BESIDE, false, false },
@@ -89,7 +91,9 @@ static bool wf_type_work_levels(char* text, WfTypeWorkCompile compile, const cha
             for (uint32_t n = 0u; n < 3u && right; n += 1u)
             {
                 const size_t length = wf_type_work_text(text, &forms[i], core, 8u << n, besides[k]);
-                right = length != 0u && compile(text, length, &counts[n]) != fails;
+                const WfEngine* eng = NULL;
+                right = length != 0u && compile(text, length, &eng) != fails;
+                counts[n] = eng != NULL ? eng->type_questions : 0u;
             }
             // An undeclared name in an extent makes it one that varies.
             const bool twice = forms[i].varies || (fails && strncmp(forms[i].name, "extents", 7u) == 0);
@@ -113,7 +117,7 @@ static bool wf_type_work_places(char* text, WfTypeWorkCompile compile)
     for (uint32_t distance = 0u; distance < 256u && ok; distance += 1u)
     {
         size_t at = 0u;
-        uint32_t questions = 0u;
+        const WfEngine* eng = NULL;
         ok = wf_type_work_put(text, &at, "struct B { char m[sizeof(char[sizeof(char[3])]) + sizeof(char[sizeof(char[4])])]; };\nstruct A { struct B b; };\n");
         for (uint32_t i = 0u; i < distance && ok; i += 1u)
         {
@@ -121,7 +125,7 @@ static bool wf_type_work_places(char* text, WfTypeWorkCompile compile)
         }
         ok = ok && wf_type_work_put(text, &at, "\n_Static_assert(sizeof(char[sizeof(struct A) + sizeof(char[sizeof(char[7])]) + sizeof(char[sizeof(char[8])]) + "
                                                "sizeof(char[sizeof(char[9])])]) == 31, \"\");\n");
-        ok = ok && compile(text, at, &questions);
+        ok = ok && compile(text, at, &eng);
         if (!ok)
         {
             fprintf(stderr, "FAIL: a struct's body and an expression %u tokens behind it\n", distance);
@@ -130,15 +134,105 @@ static bool wf_type_work_places(char* text, WfTypeWorkCompile compile)
     return ok;
 }
 
+// More answers than the log's first room has, and operands at equal distances from one another: every level still costs the same, and a lookup sees
+// few other answers. Two readers ask for these operands. A log that forgot 8,192 answers when it was full had 810,611 questions for the first case.
+static bool wf_type_work_wide(char* text, WfTypeWorkCompile compile)
+{
+    // Each has 17 tokens with its `+`. 246 times `+ 0` and `+ -0` make that 512, so that all positions agree in their low bits.
+    static const struct
+    {
+        const char* name;
+        uint32_t beside;
+        uint32_t padding;
+    } cases[] = {
+        { "1,000 operands", 1000u, 0u },
+        { "30 operands 512 tokens apart", 30u, 246u },
+    };
+    bool ok = true;
+    for (uint32_t i = 0u; i < sizeof(cases) / sizeof(cases[0]); i += 1u)
+    {
+        char beside[2048];
+        size_t at = 0u;
+        bool right = wf_type_work_put(beside, &at, BUSTER_WF_BESIDE);
+        for (uint32_t k = 0u; k < cases[i].padding; k += 1u)
+        {
+            right = right && wf_type_work_put(beside, &at, " + 0");
+        }
+        right = right && (cases[i].padding == 0u || wf_type_work_put(beside, &at, " + -0"));
+        const WfTypeWorkForm form = { cases[i].name, BUSTER_WF_IS_CONSTEXPR, beside, false, false };
+        uint32_t questions[3] = { 0u, 0u, 0u };
+        uint32_t lookups = 0u;
+        uint32_t probes = 0u;
+        uint32_t kept = 0u;
+        bool grown = false;
+        for (uint32_t n = 0u; n < 3u && right; n += 1u)
+        {
+            const WfEngine* eng = NULL;
+            const size_t length = wf_type_work_text(text, &form, "3", 3u << n, cases[i].beside);
+            right = length != 0u && compile(text, length, &eng);
+            questions[n] = eng != NULL ? eng->type_questions : 0u;
+            lookups = eng != NULL ? eng->type_lookups : 0u;
+            probes = eng != NULL ? eng->type_probes : 0u;
+            kept = eng != NULL ? eng->type_kept : 0u;
+            grown = eng != NULL && eng->type_log_pages != NULL;
+            right = right && eng->type_answer_count <= eng->type_kept;
+        }
+        const bool even = questions[2] - questions[1] == 2u * (questions[1] - questions[0]) && questions[1] > questions[0];
+        const bool crosses = grown == (kept > BUSTER_WF_TYPE_ANSWERS) && (cases[i].padding != 0u || kept > 4u * BUSTER_WF_TYPE_ANSWERS);
+        const bool near = probes <= 3u * lookups;
+        printf("  %s beside each of 12 levels: %u questions, %u answers kept%s, %u lookups with %u probes\n", cases[i].name, questions[2], kept,
+               grown ? " in the large log" : "", lookups, probes);
+        if (!right || !even || !crosses || !near)
+        {
+            fprintf(stderr, "FAIL: %s: %s, %u, %u and %u questions\n", cases[i].name, right ? "compiled" : "refused", questions[0], questions[1], questions[2]);
+            ok = false;
+        }
+    }
+    return ok;
+}
+
+// The messages of failed answers: more than the first room has, each once however often it comes again, and all still there after the move. The
+// large room is the last one: whoever needs more is refused, for good.
+static bool wf_type_work_reasons(char* text, WfTypeWorkCompile compile)
+{
+    const WfEngine* made = NULL;
+    size_t at = 0u;
+    bool ok = wf_type_work_put(text, &at, "int x;\n") && compile(text, at, &made);
+    WfEngine* const eng = (WfEngine*)(uintptr_t)made;
+    const char* first = NULL;
+    uint32_t bytes = 0u;
+    for (uint32_t i = 0u; i < 2000u && ok; i += 1u)
+    {
+        char message[64];
+        bytes += (uint32_t)snprintf(message, sizeof(message), "use of undeclared identifier 'name%u'", i) + 1u;
+        for (uint32_t again = 0u; again < 2u && ok; again += 1u)
+        {
+            memcpy(eng->fail_text, message, sizeof(message));
+            const char* const kept = wf_type_keep_reason_cold(eng, eng->fail_text);
+            first = i == 0u ? kept : first;
+            ok = kept != NULL && kept != eng->fail_text && strcmp(kept, message) == 0 && eng->type_reason_bytes == bytes;
+        }
+    }
+    ok = ok && bytes > BUSTER_WF_TYPE_REASON_BYTES && eng->type_log_pages != NULL && strcmp(eng->type_log.reasons, "use of undeclared identifier 'name0'") == 0 &&
+         strcmp(first, eng->type_log.reasons) == 0 && !eng->failed && !wf_type_log_grow_cold(eng) && eng->failed && eng->fail_stays &&
+         strcmp(eng->fail_reason, "too many operands that are not evaluated inside one another") == 0;
+    if (!ok)
+    {
+        fprintf(stderr, "FAIL: the messages of failed answers, %u bytes\n", bytes);
+    }
+    return ok;
+}
+
 static bool wf_test_type_work(WfTypeWorkCompile compile)
 {
     char* const text = (char*)malloc(BUSTER_WF_TYPE_WORK_TEXT);
     const bool ok = text != NULL && wf_type_work_levels(text, compile, "3", false) && wf_type_work_levels(text, compile, "nowhere", true) &&
-                    wf_type_work_places(text, compile);
+                    wf_type_work_wide(text, compile) && wf_type_work_reasons(text, compile) && wf_type_work_places(text, compile);
     free(text);
     if (ok)
     {
-        printf("wf_test_type_work: PASS (each level of nested operands costs the same, and bodies that wait have answers of their own)\n");
+        printf("wf_test_type_work: PASS (each level of nested operands costs the same, also past the first room of the log, and bodies that wait have "
+               "answers of their own)\n");
     }
     return ok;
 }

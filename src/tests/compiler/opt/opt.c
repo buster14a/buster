@@ -1963,12 +1963,11 @@ static bool test_opt1_lazy_file_decls(void)
     return ok;
 }
 
-static bool wf_opt_test_type_work(const char* text, size_t length, uint32_t* questions)
+static bool wf_opt_test_type_work(const char* text, size_t length, const WfEngine** used)
 {
     const WfOptCfg cfg = wf_opt_test_default_cfg();
-    const bool ok = strlen(text) == length && wf_opt_test_compile_mem(text, &cfg, 0u);
-    *questions = t_eng.type_questions;
-    return ok;
+    *used = &t_eng;
+    return strlen(text) == length && wf_opt_test_compile_mem(text, &cfg, 0u);
 }
 
 static bool wf_opt1_test_run(void)

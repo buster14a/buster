@@ -12,8 +12,10 @@
 // - what its tokens declare is still declared. Where a trial's names are taken back, the next reading has to declare them again;
 // - const_undecided is as it was, and either both times something had failed already or neither time.
 // What the reading did to const_undecided is done again, and it fails again with the same message: a trial that fails is followed by another one.
-// wf_type_answers_drop forgets all where the tokens' meaning can change, when a `const` object of a function gets its value, and where there is no
-// room for more.
+// wf_type_answers_drop forgets all where the tokens' meaning can change, when a `const` object of a function gets its value: at most twice for each.
+//
+// There is room for four answers for each token of the largest buffer. A question is known by its first token, its kind and four states, so a unit
+// that needs more has tokens whose names are declared and taken back again and again. It is refused by name.
 
 // How a question is asked: a type name, the operand of `sizeof` or of `_Alignof`, or else the last token of a range, plus this.
 #define BUSTER_WF_ASKS_NAME 0u
@@ -72,23 +74,30 @@ static inline uint32_t wf_type_slice(const WfEngine* eng)
     return eng->tile == eng->lazy_tile ? eng->type_slices + 1u : 0u;
 }
 
-// The last answer with this hash, or BUSTER_WF_TYPE_NO_ANSWER. Nothing clears type_last: an entry from before leads to an answer with another hash.
+// Equal distances between tokens spread over the buckets, too.
+static inline uint32_t wf_type_bucket(const WfTypeLog* log, uint32_t at)
+{
+    return (at * UINT32_C(0x9e3779b1)) >> (32u - log->bucket_bits);
+}
+
+// The last answer in BUCKET, or BUSTER_WF_TYPE_NO_ANSWER. Nothing clears LAST: an entry from before leads to an answer of another bucket.
 static inline uint32_t wf_type_last_answer(const WfEngine* eng, uint32_t bucket)
 {
-    const WfConstTables* const t = eng->constants;
-    const uint32_t last = t->type_last[bucket];
-    return last < eng->type_answer_count && t->type_answers[last].at % BUSTER_WF_TYPE_BUCKETS == bucket ? last : BUSTER_WF_TYPE_NO_ANSWER;
+    const WfTypeLog* const log = &eng->type_log;
+    const uint32_t last = log->last[bucket];
+    return last < eng->type_answer_count && wf_type_bucket(log, log->answers[last].at) == bucket ? last : BUSTER_WF_TYPE_NO_ANSWER;
 }
 
 // Looks for the answer that this question has had, or returns NULL.
 BUSTER_WF_PRESERVE_COLD
-static const WfTypeAnswer* wf_type_find_answer_cold(const WfEngine* eng, uint32_t at, uint32_t how, uint32_t limit)
+static const WfTypeAnswer* wf_type_find_answer_cold(WfEngine* eng, uint32_t at, uint32_t how, uint32_t limit)
 {
-    const WfTypeAnswer* const answers = eng->constants->type_answers;
+    const WfTypeAnswer* const answers = eng->type_log.answers;
     const uint32_t slice = wf_type_slice(eng);
     const uint8_t from = wf_type_state(eng);
     const WfTypeAnswer* found = NULL;
-    for (uint32_t i = wf_type_last_answer(eng, at % BUSTER_WF_TYPE_BUCKETS); i != BUSTER_WF_TYPE_NO_ANSWER && found == NULL; i = answers[i].before)
+    uint32_t probes = 0u;
+    for (uint32_t i = wf_type_last_answer(eng, wf_type_bucket(&eng->type_log, at)); i != BUSTER_WF_TYPE_NO_ANSWER && found == NULL; i = answers[i].before)
     {
         const WfTypeAnswer* const a = &answers[i];
         const bool same = a->at == at && a->how == how && a->slice == slice && a->from == from;
@@ -96,7 +105,10 @@ static const WfTypeAnswer* wf_type_find_answer_cold(const WfEngine* eng, uint32_
         const bool tags = a->tag == 0u || (a->tag <= eng->tag_undo_count && eng->tag_undo[a->tag - 1u].at == a->tag_at);
         const bool names = a->name == 0u || (a->name <= eng->undo_count && eng->undo_at[a->name - 1u] == a->name_at);
         found = same && ends && tags && names ? a : NULL;
+        probes += 1u;
     }
+    eng->type_lookups += 1u;
+    eng->type_probes += probes;
     return found;
 }
 
@@ -104,9 +116,8 @@ static const WfTypeAnswer* wf_type_find_answer_cold(const WfEngine* eng, uint32_
 BUSTER_WF_PRESERVE_COLD
 static void wf_type_fail_again_cold(WfEngine* eng, const WfTypeAnswer* answer)
 {
-    const char* const kept = eng->constants->type_reasons;
     const char* reason = answer->reason;
-    if ((uintptr_t)reason - (uintptr_t)kept < BUSTER_WF_TYPE_FAIL_BYTES)
+    if ((uintptr_t)reason - (uintptr_t)eng->type_log.reasons < eng->type_log.reason_cap)
     {
         memcpy(eng->fail_text, reason, strlen(reason) + 1u);
         reason = eng->fail_text;
@@ -136,22 +147,102 @@ static inline const WfTypeAnswer* wf_type_asked(WfEngine* eng, uint32_t at, uint
     return answer;
 }
 
-// A message that stays as it is: REASON, or a copy if it is in the buffer that the next one overwrites. NULL if there is no room.
+// The log's room in WfConstTables, for a new engine.
+static void wf_type_log_start(WfEngine* eng)
+{
+    WfConstTables* const t = eng->constants;
+    eng->type_log = (WfTypeLog){
+        .last = t->type_last,
+        .answers = t->type_answers,
+        .reasons = t->type_reasons,
+        .bucket_bits = BUSTER_WF_TYPE_BUCKET_BITS,
+        .answer_cap = BUSTER_WF_TYPE_ANSWERS,
+        .reason_cap = BUSTER_WF_TYPE_REASON_BYTES,
+    };
+    eng->type_log_pages = NULL;
+}
+
+#define BUSTER_WF_TYPE_PAGES_BITS 18u
+typedef struct WfTypeLogPages WfTypeLogPages;
+struct WfTypeLogPages
+{
+    uint32_t last[UINT32_C(1) << BUSTER_WF_TYPE_PAGES_BITS];
+    WfTypeAnswer answers[4u * BUSTER_WF_TILE_MAX];
+    char reasons[UINT32_C(1) << 20];
+};
+
+BUSTER_WF_COLD
+static void wf_type_log_destroy_cold(WfEngine* eng)
+{
+    if (eng->type_log_pages != NULL)
+    {
+        (void)munmap(eng->type_log_pages, sizeof(WfTypeLogPages));
+        eng->type_log_pages = NULL;
+    }
+}
+
+// Moves the log to its mapping, where a page costs nothing before it is needed. The unit fails if it is there already.
+BUSTER_WF_COLD
+static bool wf_type_log_grow_cold(WfEngine* eng)
+{
+    const bool first = eng->type_log_pages == NULL;
+    void* const mapped = first ? mmap(NULL, sizeof(WfTypeLogPages), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0) : MAP_FAILED;
+    const bool ok = mapped != MAP_FAILED;
+    if (ok)
+    {
+        (void)madvise(mapped, sizeof(WfTypeLogPages), MADV_NOHUGEPAGE);
+        WfTypeLogPages* const pages = (WfTypeLogPages*)mapped;
+        const WfTypeLog small = eng->type_log;
+        const uint32_t count = eng->type_answer_count;
+        eng->type_log_pages = mapped;
+        eng->type_log = (WfTypeLog){
+            .last = pages->last,
+            .answers = pages->answers,
+            .reasons = pages->reasons,
+            .bucket_bits = BUSTER_WF_TYPE_PAGES_BITS,
+            .answer_cap = 4u * BUSTER_WF_TILE_MAX,
+            .reason_cap = sizeof(pages->reasons),
+        };
+        memcpy(pages->reasons, small.reasons, eng->type_reason_bytes);
+        for (uint32_t i = 0u; i < count; i += 1u)
+        {
+            WfTypeAnswer answer = small.answers[i];
+            const uint32_t bucket = wf_type_bucket(&eng->type_log, answer.at);
+            const uintptr_t offset = (uintptr_t)answer.reason - (uintptr_t)small.reasons;
+            eng->type_answer_count = i; // those that are in the new place
+            answer.before = wf_type_last_answer(eng, bucket);
+            answer.reason = offset < small.reason_cap ? pages->reasons + offset : answer.reason;
+            pages->answers[i] = answer;
+            pages->last[bucket] = i;
+        }
+        eng->type_answer_count = count;
+    }
+    else
+    {
+        wf_fail_cold(eng, first ? "out of memory for the types of operands inside one another" : "too many operands that are not evaluated inside one another");
+        eng->fail_stays = true;
+    }
+    return ok;
+}
+
+// A message that stays as it is: REASON, or a copy if it is in the buffer that the next one overwrites. NULL if the unit has failed for good. What
+// lies around an error fails with the same message, which is there once.
 BUSTER_WF_PRESERVE_COLD
 static const char* wf_type_keep_reason_cold(WfEngine* eng, const char* reason)
 {
     if (reason == eng->fail_text)
     {
-        const uint32_t bytes = (uint32_t)strlen(eng->fail_text);
-        const bool room = eng->type_reason_bytes + bytes < BUSTER_WF_TYPE_FAIL_BYTES;
-        char* const copy = eng->constants->type_reasons + eng->type_reason_bytes;
-        if (room)
+        const uint32_t bytes = (uint32_t)strlen(eng->fail_text) + 1u;
+        const bool again = eng->type_reason_bytes >= bytes && memcmp(eng->type_log.reasons + eng->type_reason_bytes - bytes, eng->fail_text, bytes) == 0 &&
+                           (eng->type_reason_bytes == bytes || eng->type_log.reasons[eng->type_reason_bytes - bytes - 1u] == '\0');
+        const bool room = again || eng->type_reason_bytes + bytes <= eng->type_log.reason_cap ||
+                          (wf_type_log_grow_cold(eng) && eng->type_reason_bytes + bytes <= eng->type_log.reason_cap);
+        if (room && !again)
         {
-            memcpy(copy, eng->fail_text, bytes);
-            copy[bytes] = '\0';
-            eng->type_reason_bytes += bytes + 1u;
+            memcpy(eng->type_log.reasons + eng->type_reason_bytes, eng->fail_text, bytes);
+            eng->type_reason_bytes += bytes;
         }
-        reason = room ? copy : NULL;
+        reason = room ? eng->type_log.reasons + eng->type_reason_bytes - bytes : NULL;
     }
     return reason;
 }
@@ -160,40 +251,39 @@ static const char* wf_type_keep_reason_cold(WfEngine* eng, const char* reason)
 BUSTER_WF_PRESERVE_COLD
 static void wf_type_keep_answer_cold(WfEngine* eng, const WfTypeQuestion* q, uint32_t next, const void* record, size_t size)
 {
-    WfConstTables* const t = eng->constants;
-    if (eng->type_answer_count == BUSTER_WF_TYPE_ANSWERS)
-    {
-        wf_type_answers_drop(eng);
-    }
     const bool fails = eng->failed && (q->from & BUSTER_WF_TYPE_FAILED) == 0u;
+    const uint8_t to = (uint8_t)(wf_type_state(eng) | (fails && eng->fail_untyped ? BUSTER_WF_TYPE_UNTYPED : 0u));
     const char* const reason = fails ? wf_type_keep_reason_cold(eng, eng->fail_reason) : NULL;
-    const uint32_t bucket = q->at % BUSTER_WF_TYPE_BUCKETS;
-    const uint32_t tags = eng->tag_undo_count;
-    const uint32_t names = eng->undo_count;
-    WfTypeAnswer* const answer = &t->type_answers[eng->type_answer_count];
-    *answer = (WfTypeAnswer){
-        .at = q->at,
-        .how = q->how,
-        .slice = wf_type_slice(eng),
-        .limit = q->limit,
-        .next = next,
-        .tag = tags > q->tags ? tags : 0u,
-        .tag_at = tags > q->tags ? eng->tag_undo[tags - 1u].at : 0u,
-        .name = names > q->names ? names : 0u,
-        .name_at = names > q->names ? eng->undo_at[names - 1u] : 0u,
-        .reason = reason,
-        .before = (uint16_t)wf_type_last_answer(eng, bucket),
-        .from = q->from,
-        .to = (uint8_t)(wf_type_state(eng) | (fails && eng->fail_untyped ? BUSTER_WF_TYPE_UNTYPED : 0u)),
-    };
-    if (!fails || reason != NULL)
+    const bool room = (!fails || reason != NULL) && (eng->type_answer_count < eng->type_log.answer_cap || wf_type_log_grow_cold(eng));
+    if (room)
     {
+        const uint32_t bucket = wf_type_bucket(&eng->type_log, q->at);
+        const uint32_t tags = eng->tag_undo_count;
+        const uint32_t names = eng->undo_count;
+        const bool moved = fails && (uintptr_t)reason - (uintptr_t)eng->constants->type_reasons < BUSTER_WF_TYPE_REASON_BYTES && eng->type_log_pages != NULL;
+        WfTypeAnswer* const answer = &eng->type_log.answers[eng->type_answer_count];
+        *answer = (WfTypeAnswer){
+            .at = q->at,
+            .how = q->how,
+            .slice = wf_type_slice(eng),
+            .limit = q->limit,
+            .next = next,
+            .tag = tags > q->tags ? tags : 0u,
+            .tag_at = tags > q->tags ? eng->tag_undo[tags - 1u].at : 0u,
+            .name = names > q->names ? names : 0u,
+            .name_at = names > q->names ? eng->undo_at[names - 1u] : 0u,
+            .before = wf_type_last_answer(eng, bucket),
+            .reason = moved ? eng->type_log.reasons + (reason - eng->constants->type_reasons) : reason,
+            .from = q->from,
+            .to = to,
+        };
         memcpy(answer->record, record, size);
-        t->type_last[bucket] = (uint16_t)eng->type_answer_count;
+        eng->type_log.last[bucket] = eng->type_answer_count;
         eng->type_answer_count += 1u;
+        eng->type_kept += 1u;
     }
 }
-_Static_assert(sizeof(WfExprInfo) == sizeof(((WfTypeAnswer*)0)->record) && BUSTER_WF_TYPE_ANSWERS < BUSTER_WF_TYPE_NO_ANSWER, "an answer holds a record");
+_Static_assert(sizeof(WfExprInfo) == sizeof(((WfTypeAnswer*)0)->record), "an answer holds a record");
 
 // Ends the question Q, whose answer is RECORD, SIZE bytes, if it is OK, and NEXT the token behind it.
 static inline void wf_type_question_end(WfEngine* eng, const WfTypeQuestion* q, bool ok, uint32_t next, const void* record, size_t size)

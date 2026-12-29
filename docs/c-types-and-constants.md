@@ -569,10 +569,16 @@ once for each emitter:
   answered (`wf_type_asked`): those of questions that asked others themselves, type names included. Any other one costs its own tokens again.
 - **An answer counts** for the same tokens in the same buffer, asked for in the same way, if no limit ends the question elsewhere this time and
   what its tokens declare is still declared. A failed one counts as well, and fails again with its message, since a trial that fails is
-  followed by another one. All are forgotten when a `const` object gets its value, and at the 8,193rd.
-- **`wf_test_type_work` counts the questions** in both engines: ten forms, 8, 16 and 32 levels deep, with up to 70 operands beside each level,
+  followed by another one. All are forgotten when a `const` object gets its value.
+- **Being full forgets none.** 2,048 answers and 4 KB of messages lie with the constant reader's tables. The next one moves them to a mapping
+  with room for 1,048,576 answers, four for each token of the largest buffer, and 1 MB of messages, whose pages cost nothing until they are
+  used. Past that the unit is refused by name. A log that dropped its 8,192 answers there had 810,611 questions for 12 levels of
+  `__is_constexpr` with 1,000 operands beside each; now they are 48,082. Positions are hashed by a multiplication, so that operands at
+  equal distances don't share a bucket.
+- **`wf_test_type_work` counts the questions** in both engines: 13 forms, 8, 16 and 32 levels deep, with up to 70 operands beside each level,
   around a constant and around an error. Each level costs the same. Only where the size is variable do they grow with the square: evaluated
-  code reads such an operand once for its type and once for its value.
+  code reads such an operand once for its type and once for its value. It also passes the first room of the log, with more than 8,192 answers
+  and with more messages than it has, puts operands exactly 512 tokens apart, and has at most 3 probes for each lookup.
 - **The tokens aren't changed.** A range ends at a limit that the walk checks. The end was a `;` written over the next token at first, and
   then `const int k = (__typeof__(sizeof(struct S { int x; })))3;` had no value: reading a struct evaluates the objects that wait, `k` too,
   from the same tokens.
