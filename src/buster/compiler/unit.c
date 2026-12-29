@@ -805,6 +805,7 @@ static void wf_restore_baked_scalars(WfEngine* eng)
     eng->has_extension_id = BUSTER_WF_BAKED_HAS_EXTENSION_ID;
     eng->has_include_id = BUSTER_WF_BAKED_HAS_INCLUDE_ID;
     eng->has_include_next_id = BUSTER_WF_BAKED_HAS_INCLUDE_NEXT_ID;
+    eng->is_identifier_id = BUSTER_WF_BAKED_IS_IDENTIFIER_ID;
     eng->line_ident_id = BUSTER_WF_BAKED_LINE_ID;
     eng->file_ident_id = BUSTER_WF_BAKED_FILE_ID;
     eng->counter_ident_id = BUSTER_WF_BAKED_COUNTER_ID;
@@ -1841,6 +1842,7 @@ static void wf_predef_snap_capture_cold(WfEngine* eng, uint64_t cfg_hash)
                 snap->has_extension_id = eng->has_extension_id;
                 snap->has_include_id = eng->has_include_id;
                 snap->has_include_next_id = eng->has_include_next_id;
+                snap->is_identifier_id = eng->is_identifier_id;
                 snap->line_ident_id = eng->line_ident_id;
                 snap->file_ident_id = eng->file_ident_id;
                 snap->counter_ident_id = eng->counter_ident_id;
@@ -2649,6 +2651,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
         eng->has_extension_id = snap->has_extension_id;
         eng->has_include_id = snap->has_include_id;
         eng->has_include_next_id = snap->has_include_next_id;
+        eng->is_identifier_id = snap->is_identifier_id;
         eng->line_ident_id = snap->line_ident_id;
         eng->file_ident_id = snap->file_ident_id;
         eng->counter_ident_id = snap->counter_ident_id;

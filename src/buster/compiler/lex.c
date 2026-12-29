@@ -4586,7 +4586,6 @@ static const WfIfQuery wf_if_query_names[] = {
     BUSTER_WF_IF_QUERY("__has_warning"),
     BUSTER_WF_IF_QUERY("__has_declspec_attribute"),
     BUSTER_WF_IF_QUERY("__has_constexpr_builtin"),
-    BUSTER_WF_IF_QUERY("__is_identifier"),
     BUSTER_WF_IF_QUERY("__building_module"),
     BUSTER_WF_IF_QUERY("__is_target_arch"),
     BUSTER_WF_IF_QUERY("__is_target_vendor"),

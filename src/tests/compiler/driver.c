@@ -4309,6 +4309,7 @@ static int wf_dump_baked_predefs_cold(const char* out_path)
                     fprintf(fp, "#define BUSTER_WF_BAKED_HAS_EXTENSION_ID %uu\n", eng.has_extension_id);
                     fprintf(fp, "#define BUSTER_WF_BAKED_HAS_INCLUDE_ID %uu\n", eng.has_include_id);
                     fprintf(fp, "#define BUSTER_WF_BAKED_HAS_INCLUDE_NEXT_ID %uu\n", eng.has_include_next_id);
+                    fprintf(fp, "#define BUSTER_WF_BAKED_IS_IDENTIFIER_ID %uu\n", eng.is_identifier_id);
                     fprintf(fp, "#define BUSTER_WF_BAKED_LINE_ID %uu\n", eng.line_ident_id);
                     fprintf(fp, "#define BUSTER_WF_BAKED_FILE_ID %uu\n", eng.file_ident_id);
                     fprintf(fp, "#define BUSTER_WF_BAKED_COUNTER_ID %uu\n", eng.counter_ident_id);

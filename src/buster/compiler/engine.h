@@ -3515,6 +3515,7 @@ struct WfEngine
     uint32_t has_extension_id;
     uint32_t has_include_id;
     uint32_t has_include_next_id;
+    uint32_t is_identifier_id;
     bool pp_strict_ansi;
     uint8_t pp_c_std; // WfCStd
     bool pp_nostdinc;
@@ -5235,6 +5236,7 @@ struct WfPredefSnap
     uint32_t has_extension_id;
     uint32_t has_include_id;
     uint32_t has_include_next_id;
+    uint32_t is_identifier_id;
     uint32_t line_ident_id;
     uint32_t file_ident_id;
     uint32_t counter_ident_id;
