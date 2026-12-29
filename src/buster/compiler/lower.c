@@ -110,7 +110,6 @@ static void wf_tag_pop_to(WfEngine* eng, uint32_t mark)
             tags[undo[tc].ident_id] = undo[tc].prev;
         }
         eng->tag_undo_count = (uint16_t)tc;
-        wf_type_answers_drop(eng);
     }
 }
 
@@ -2908,6 +2907,8 @@ static void wf_fail_untyped_cold(WfEngine* eng, const char* reason)
     eng->fail_untyped = !eng->failed || eng->fail_untyped;
     wf_fail_cold(eng, reason);
 }
+
+#include <buster/compiler/lower_type_answers.c>
 
 // Whether the unit has failed, for one who reads an expression that another reader may take.
 typedef struct WfFailure WfFailure;
@@ -6208,6 +6209,7 @@ static inline void wf_slice_cursor(WfEngine* eng, uint32_t end)
         wf_slice_switch_cold(eng, full, eng->lazy_tile_used);
     }
     eng->lazy_tile_used = end;
+    eng->type_slices += 1u; // other tokens may stand in its places now
 }
 
 BUSTER_WF_PRESERVE_MOST
@@ -6223,7 +6225,6 @@ static uint32_t wf_lazy_prepare_tile_slice_cold(WfEngine* eng, uint32_t tok_off,
     }
     else
     {
-        wf_type_answers_drop(eng); // other tokens have these places now
         wf_slice_cursor(eng, base + tok_len + 64u);
         uint8_t* const dk = lt->kind + base;
         uint32_t* const dd = lt->data + base;

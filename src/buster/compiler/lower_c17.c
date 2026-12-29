@@ -4842,7 +4842,7 @@ static bool wf_read_type_name_cold(WfEngine* eng, uint32_t* pos_io, uint32_t end
     uint32_t p = at;
     // Read only for the type, it is a question that can be asked again (wf_type_asked). In a parameter list a size means something else.
     const bool asks = walk.mode == WF_WALK_TYPE && !walk.in_list && !walk.fixed;
-    const WfTypeAnswer* const known = asks ? wf_type_asked(eng, at, BUSTER_WF_ASKS_NAME) : NULL;
+    const WfTypeAnswer* const known = asks ? wf_type_asked(eng, at, BUSTER_WF_ASKS_NAME, end) : NULL;
     WfType type;
     bool result = true;
     if (BUSTER_UNLIKELY(known != NULL))
@@ -4852,7 +4852,11 @@ static bool wf_read_type_name_cold(WfEngine* eng, uint32_t* pos_io, uint32_t end
     }
     else
     {
-        const bool outermost = asks && wf_type_question_begin(eng);
+        WfTypeQuestion question = { 0 };
+        if (asks)
+        {
+            question = wf_type_question_begin(eng, at, BUSTER_WF_ASKS_NAME, end);
+        }
         result = wf_read_specs(eng, &p, end, WF_SPEC_IN_TYPE_NAME, walk, &type) != 0u;
         if (result && p < end && kinds[p] != WF_TOK_RPAREN)
         {
@@ -4863,7 +4867,7 @@ static bool wf_read_type_name_cold(WfEngine* eng, uint32_t* pos_io, uint32_t end
         }
         if (asks)
         {
-            wf_type_question_end(eng, outermost || !result, at, BUSTER_WF_ASKS_NAME, p, &type, sizeof(type));
+            wf_type_question_end(eng, &question, result, p, &type, sizeof(type));
         }
     }
     if (result)

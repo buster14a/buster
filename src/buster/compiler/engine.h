@@ -2169,9 +2169,40 @@ struct WfInitNote
 };
 
 // What constant expressions read: one allocation, of which most units use no page.
+// What a question about the tokens from AT on answered (compiler/lower_type_answers.c). HOW says what kind it is.
+#define BUSTER_WF_TYPE_ANSWERS 4096u
+#define BUSTER_WF_TYPE_BUCKETS 512u
+#define BUSTER_WF_TYPE_NO_ANSWER 0xffffu
+#define BUSTER_WF_TYPE_FAIL_BYTES 16384u
+typedef struct WfTypeAnswer WfTypeAnswer;
+struct WfTypeAnswer
+{
+    uint32_t at;
+    uint32_t how;
+    uint32_t slice; // of the buffer for bodies that wait, or 0 for the tokens of the file
+    uint32_t limit; // it could not end behind this token
+    uint32_t next;  // the token behind what was read
+    uint32_t tag;   // the entry of tag_undo that the last tag declared in it has, plus one, with that tag's token, or 0
+    uint32_t tag_at;
+    uint32_t name; // the same for names, of the undo log
+    uint32_t name_at;
+    uint32_t record[4]; // a WfExprInfo, or a type name's WfType
+    const char* reason; // what failed while it was read, or NULL
+    uint16_t before;    // the answer before it with the same hash
+    uint8_t from;       // BUSTER_WF_TYPE_*: how it was when it was asked
+    uint8_t to;         // and behind it
+};
+#define BUSTER_WF_TYPE_UNDECIDED 0x01u // const_undecided
+#define BUSTER_WF_TYPE_FAILED 0x02u
+#define BUSTER_WF_TYPE_UNTYPED 0x04u // the failure is only that the typer doesn't know something (wf_fail_untyped_cold)
+
 typedef struct WfConstTables WfConstTables;
 struct WfConstTables
 {
+    // The answers inside the question that is being answered, type_answer_count of them, and the last with each hash. Few need more than a page.
+    _Alignas(4096) uint16_t type_last[BUSTER_WF_TYPE_BUCKETS];
+    WfTypeAnswer type_answers[BUSTER_WF_TYPE_ANSWERS];
+    char type_reasons[BUSTER_WF_TYPE_FAIL_BYTES]; // the messages that name something, type_reason_bytes of them
     _Alignas(4096) WfConstLit const_lits[BUSTER_WF_MAX_CONST_LITS]; // of the expressions being read now, a stack
     _Alignas(4096) uint32_t const_syms[BUSTER_WF_MAX_CONST_OBJECTS];
     _Alignas(4096) WfConstObject const_objects[BUSTER_WF_MAX_CONST_OBJECTS];
@@ -3669,18 +3700,6 @@ struct WfLexRun
 // The runs of text without a directive in them that the lexer's last call read (wf_pp_place_of).
 #define BUSTER_WF_MAX_LEX_RUNS 64u
 
-// What the question HOW about the tokens from AT on answered, while type_gen is GEN (compiler/type.c, wf_type_asked).
-#define BUSTER_WF_TYPE_ANSWERS 64u
-typedef struct WfTypeAnswer WfTypeAnswer;
-struct WfTypeAnswer
-{
-    uint32_t gen;
-    uint32_t at;
-    uint32_t how;
-    uint32_t next;      // the token behind what was read
-    uint32_t record[4]; // a WfExprInfo, or a type name's WfType
-};
-
 // Whole-compiler persistent state (all large buffers live in WfSlab; hot ring stays in L1D).
 typedef struct WfEngine WfEngine;
 struct WfEngine
@@ -4592,11 +4611,13 @@ struct WfEngine
     } const_vals[BUSTER_WF_CONST_VAL_CAP];
     uint32_t const_scope_gen;
     uint8_t const_val_count;
-    // Questions about types that are being answered, one inside the other, and what they answered (wf_type_asked). At the tail so no hot field moves.
-    WfTypeAnswer type_answers[BUSTER_WF_TYPE_ANSWERS];
+    // Questions about types that are being answered, one inside the other (wf_type_asked). At the tail so no hot field moves.
     struct WfTypeWalk* type_walk; // the stacks of the outermost, which those inside it use, too
     uint32_t type_depth;
-    uint32_t type_gen; // that of the answers that count
+    uint32_t type_questions;    // begun so far
+    uint32_t type_answer_count; // in constants->type_answers
+    uint32_t type_reason_bytes; // in constants->type_reasons
+    uint32_t type_slices;       // how often the buffer for bodies that wait has got other tokens
     uint32_t const_depth; // readings of constant expressions inside one another, by wf_ce_expr_cold
 #if BUSTER_WF_CXX
     CxxUnit cxx;

@@ -564,11 +564,15 @@ once for each emitter:
 - **A question is the tokens at one place:** a unary expression, whose end the walk finds, or all tokens up to a given one.
   `sizeof` asks the first way, so nothing looks for its operand's end beforehand.
 - **Each question is answered once.** A value and a type are read from the same tokens, and a type name is read again where a compound
-  literal may start. So inside a question the answers are kept by their first token, and type names with them (`wf_type_asked`). Without
-  that, each level of nested `sizeof` doubles the work ([#6967](https://github.com/buster14a/buster/issues/6967)).
-- **An answer isn't kept** if something in it failed, or if a `__builtin_constant_p` was left undecided. All are forgotten when the outermost
-  question is answered, and wherever the same tokens can mean something else afterwards (`wf_type_answers_drop`): a scope ends, a trial's
-  names are taken back, a `const` object gets its value, or a struct's body is copied to the place of another.
+  literal may start. Without more, each level of nested `sizeof` would double the work
+  ([#6967](https://github.com/buster14a/buster/issues/6967)). So inside a question the answers are kept in a log until the outermost one is
+  answered (`wf_type_asked`): those of questions that asked others themselves, type names included. Any other one costs its own tokens again.
+- **An answer counts** for the same tokens in the same buffer, asked for in the same way, if no limit ends the question elsewhere this time and
+  what its tokens declare is still declared. A failed one counts as well, and fails again with its message, since a trial that fails is
+  followed by another one. All are forgotten when a `const` object gets its value, and at the 4,097th.
+- **`wf_test_type_work` counts the questions** in both engines: ten forms, 8, 16 and 32 levels deep, with up to 70 operands beside each level,
+  around a constant and around an error. Each level costs the same. Only where the size is variable do they grow with the square: evaluated
+  code reads such an operand once for its type and once for its value.
 - **The tokens aren't changed.** A range ends at a limit that the walk checks. The end was a `;` written over the next token at first, and
   then `const int k = (__typeof__(sizeof(struct S { int x; })))3;` had no value: reading a struct evaluates the objects that wait, `k` too,
   from the same tokens.

@@ -10,7 +10,7 @@
 //
 // - All of an operand is read, also what has no part in its type: a call's arguments, the left side of `,`, the right side of `=`. Not read are
 //   the values in a compound literal, and in a statement expression the statements in front of the last one, but for what they declare.
-// - Where a type depends on a constant, the readers of constants are asked, which ask this walk in turn. compiler/type.c keeps the answers.
+// - Where a type depends on a constant, the readers of constants are asked, which ask this walk in turn. compiler/lower_type_answers.c keeps the answers.
 
 // The values, operators and casts that wait, of the outermost question and of all that are asked inside it.
 #define BUSTER_WF_TYPE_STACK 512u // as many as evaluated code has
@@ -665,13 +665,13 @@ static WfExprInfo wf_type_sc_reduce_cold(WfEngine* eng, uint32_t op, const WfExp
 // Questions
 // ---------------------------------------------------------------------------
 
-// Answers the question HOW about the expression at P (compiler/type.c): a unary expression, or all the tokens up to LIMIT. *NEXT gets the token behind
+// Answers the question HOW about the expression at P (compiler/lower_type_answers.c): a unary expression, or all the tokens up to LIMIT. *NEXT gets the token behind
 // what was read.
 BUSTER_WF_COLD
 static WfExprInfo wf_type_ask_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t how, bool aligned, uint32_t* next)
 {
     WfExprInfo x;
-    const WfTypeAnswer* const known = wf_type_asked(eng, p, how);
+    const WfTypeAnswer* const known = wf_type_asked(eng, p, how, limit);
     if (known != NULL)
     {
         memcpy(&x, known->record, sizeof(x));
@@ -679,7 +679,7 @@ static WfExprInfo wf_type_ask_cold(WfEngine* eng, uint32_t p, uint32_t limit, ui
     }
     else
     {
-        const bool outermost = wf_type_question_begin(eng);
+        const WfTypeQuestion question = wf_type_question_begin(eng, p, how, limit);
         WfTypeWalk own;
         WfTypeWalk* const outer = eng->type_walk;
         WfTypeWalk* const tw = outer != NULL ? outer : &own;
@@ -700,7 +700,7 @@ static WfExprInfo wf_type_ask_cold(WfEngine* eng, uint32_t p, uint32_t limit, ui
         tw->limit = was_limit;
         tw->aligned = was_aligned;
         eng->type_walk = outer;
-        wf_type_question_end(eng, outermost, p, how, *next, &x, sizeof(x));
+        wf_type_question_end(eng, &question, true, *next, &x, sizeof(x));
     }
     return x;
 }

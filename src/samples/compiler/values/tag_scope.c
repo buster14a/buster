@@ -240,3 +240,38 @@ long ts_defined_in_braces(void)
     result = result * 100 + (long)sizeof(struct tag) + TS_E_C;
     return result * 10000 + (long)sizeof(union un) * 1000 + (long)sizeof(struct TsDeep) * 100 + (long)sizeof(struct TsLazy) + list[1][1];
 }
+
+// A constant is tried by a first reader, and by a second one where that gives up, as it does for a floating constant. What the trial has declared
+// is taken back, so the second one finds the names as they were in front of it, and what follows finds them declared once (#6202).
+long ts_read_again(long x)
+{
+    enum
+    {
+        FIRST = (int)(1.5 * 2) + sizeof(struct tag) + sizeof(struct tag {
+            char big[5];
+        }) + sizeof(struct tag),
+    };
+    struct tag t;
+    long result = FIRST * 100 + (long)sizeof t;
+    {
+        struct tag
+        {
+            char big[9];
+        } inner;
+        result = result * 100 + (long)sizeof inner;
+    }
+    if (x)
+    {
+        enum
+        {
+            SECOND = (int)(1.5 * 2) + sizeof(union un {
+                char big[7];
+            }),
+        };
+        {
+            x = (long)sizeof(union un);
+        }
+        result = result * 100 + SECOND + x;
+    }
+    return result * 100 + (long)sizeof(union un) + (long)sizeof t;
+}
