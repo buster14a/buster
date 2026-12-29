@@ -66,6 +66,89 @@ static uint32_t wf_src_arena_copy_str_cold(WfEngine* eng, const uint8_t* data, u
 // Test hook: with --no-trigraph-memory a text with trigraphs isn't made writable, so a mapped one stays read-only.
 static bool wf_test_no_trigraph_memory;
 #endif
+#endif
+
+// Rewrites lone carriage returns ('\r' not followed by '\n') to '\n' in place in the N bytes at S, starting at the
+// 256-byte block FIRST where a '\r' was seen (#6654). Leaves '\r\n' intact so CRLF-only files (such as RAD) do zero
+// writes and zero mprotect calls. S needs BUSTER_WF_SRC_PAD zero bytes past N.
+BUSTER_WF_COLD
+static void wf_normalize_lone_cr_cold(WfEngine* eng, uint8_t* s, uint32_t n, uint32_t first, bool may_be_ro)
+{
+    const __m512i v_cr = _mm512_set1_epi8('\r');
+    const __m512i v_lf = _mm512_set1_epi8('\n');
+    bool writable = !may_be_ro;
+    for (uint32_t i = first; i < n; i += 64u)
+    {
+        const uint32_t left = n - i;
+        const uint64_t valid = left < 64u ? ((UINT64_C(1) << left) - 1u) : UINT64_MAX;
+        const __m512i v = _mm512_loadu_si512(s + i);
+        const uint64_t cr = (uint64_t)_mm512_cmpeq_epi8_mask(v, v_cr) & valid;
+        if (cr != 0u)
+        {
+            const uint64_t next_valid = left <= 64u ? (left > 1u ? (UINT64_C(1) << (left - 1u)) - 1u : 0u) : UINT64_MAX;
+            const __m512i v1 = _mm512_loadu_si512(s + i + 1u);
+            const uint64_t lf_next = (uint64_t)_mm512_cmpeq_epi8_mask(v1, v_lf) & next_valid;
+            const uint64_t lone = cr & ~lf_next;
+            if (lone != 0u)
+            {
+                if (!writable)
+                {
+                    const uintptr_t from = (uintptr_t)(s + i) & ~(uintptr_t)4095u;
+                    writable = wf_sys_mprotect((void*)from, (uintptr_t)(s + n) - from, PROT_READ | PROT_WRITE) == 0;
+                    if (!writable)
+                    {
+                        wf_fail_cold(eng, "no memory to normalize line endings in");
+                        break;
+                    }
+                }
+                _mm512_mask_storeu_epi8(s + i, (__mmask64)lone, v_lf);
+            }
+        }
+    }
+}
+
+// Scans the N bytes at S (followed by BUSTER_WF_SRC_PAD = 256 zero bytes) for '\r' in 512-byte AVX-512
+// vpxorq + vpminub strides; only files containing at least one '\r' enter wf_normalize_lone_cr_cold (#6654).
+static inline void wf_normalize_lone_cr(WfEngine* eng, uint8_t* s, uint32_t n, bool may_be_ro)
+{
+    const __m512i v_cr = _mm512_set1_epi8('\r');
+    const __m512i v_zero = _mm512_setzero_si512();
+    uint32_t at = 0u;
+    bool found = false;
+    while (at + 256u < n && !found)
+    {
+        const __m512i x0 = _mm512_xor_si512(_mm512_loadu_si512(s + at), v_cr);
+        const __m512i x1 = _mm512_xor_si512(_mm512_loadu_si512(s + at + 64u), v_cr);
+        const __m512i x2 = _mm512_xor_si512(_mm512_loadu_si512(s + at + 128u), v_cr);
+        const __m512i x3 = _mm512_xor_si512(_mm512_loadu_si512(s + at + 192u), v_cr);
+        const __m512i x4 = _mm512_xor_si512(_mm512_loadu_si512(s + at + 256u), v_cr);
+        const __m512i x5 = _mm512_xor_si512(_mm512_loadu_si512(s + at + 320u), v_cr);
+        const __m512i x6 = _mm512_xor_si512(_mm512_loadu_si512(s + at + 384u), v_cr);
+        const __m512i x7 = _mm512_xor_si512(_mm512_loadu_si512(s + at + 448u), v_cr);
+        const __m512i m01 = _mm512_min_epu8(x0, x1);
+        const __m512i m23 = _mm512_min_epu8(x2, x3);
+        const __m512i m45 = _mm512_min_epu8(x4, x5);
+        const __m512i m67 = _mm512_min_epu8(x6, x7);
+        const __m512i mn = _mm512_min_epu8(_mm512_min_epu8(m01, m23), _mm512_min_epu8(m45, m67));
+        found = _mm512_cmpeq_epi8_mask(mn, v_zero) != 0u;
+        at += found ? 0u : 512u;
+    }
+    if (at < n && !found)
+    {
+        const __m512i x0 = _mm512_xor_si512(_mm512_loadu_si512(s + at), v_cr);
+        const __m512i x1 = _mm512_xor_si512(_mm512_loadu_si512(s + at + 64u), v_cr);
+        const __m512i x2 = _mm512_xor_si512(_mm512_loadu_si512(s + at + 128u), v_cr);
+        const __m512i x3 = _mm512_xor_si512(_mm512_loadu_si512(s + at + 192u), v_cr);
+        const __m512i mn = _mm512_min_epu8(_mm512_min_epu8(x0, x1), _mm512_min_epu8(x2, x3));
+        found = _mm512_cmpeq_epi8_mask(mn, v_zero) != 0u;
+    }
+    if (BUSTER_UNLIKELY(found))
+    {
+        wf_normalize_lone_cr_cold(eng, s, n, at, may_be_ro);
+    }
+}
+
+#if !BUSTER_WF_CXX
 
 // Where the 256 bytes begin that hold the first two question marks in a row, or N. Hardly any file has them.
 static inline uint32_t wf_find_question_marks(const uint8_t* s, uint32_t n)
@@ -13520,6 +13603,7 @@ static uint64_t wf_pp_push_fd_cold(
                             const uint32_t bom = wf_source_bom_len(eng->src_arena + start, got);
                             start += bom;
                             got -= bom;
+                            wf_normalize_lone_cr(eng, eng->src_arena + start, got, mapped_inc);
 #if BUSTER_WF_CXX
                             cxx_normalise(eng, &start, &got);
 #else
@@ -27443,12 +27527,27 @@ static void wf_pp_seed_cli_predefs_cold(WfEngine* eng)
                 line[name_len] = ' ';
                 memcpy(line + name_len + 1u, value, value_len);
                 memset(line + length, 0, BUSTER_WF_SRC_PAD);
+                wf_normalize_lone_cr(eng, line, (uint32_t)length, false);
 #if !BUSTER_WF_CXX
                 if (BUSTER_UNLIKELY(eng->pp_strict_ansi))
                 {
                     (void)wf_replace_trigraphs_cold(eng, line, (uint32_t)length);
                 }
 #endif
+                // Stop at the first unescaped newline in a -D definition, matching clang and gcc (#6654).
+                for (uint32_t k = 0u; line[k] != '\0'; k += 1u)
+                {
+                    if (line[k] == '\n')
+                    {
+                        const bool esc_lf = k > 0u && line[k - 1u] == '\\';
+                        const bool esc_crlf = k > 1u && line[k - 1u] == '\r' && line[k - 2u] == '\\';
+                        if (!esc_lf && !esc_crlf)
+                        {
+                            line[k > 0u && line[k - 1u] == '\r' ? k - 1u : k] = '\0';
+                            break;
+                        }
+                    }
+                }
                 wf_pp_define_cstr_line_cold(eng, (const char*)line);
             }
         }

@@ -2774,19 +2774,27 @@ static void wf_init_src_frame_0(WfEngine* eng, const char* path, uint64_t sz)
 #if BUSTER_WF_CXX
     uint32_t start = wf_source_bom_len(eng->src_arena, sz);
     uint32_t length = (uint32_t)sz - start;
+    if (!eng->in_text_done)
+    {
+        wf_normalize_lone_cr(eng, eng->src_arena + start, length, eng->src_mapped_len != 0u);
+    }
     cxx_normalise(eng, &start, &length);
     sz = (uint64_t)start + length;
 #else
     const uint32_t start = wf_source_bom_len(eng->src_arena, sz);
-    if (BUSTER_UNLIKELY(eng->pp_strict_ansi && !eng->in_text_done))
+    if (!eng->in_text_done)
     {
-        const uint64_t length = (uint64_t)start + wf_replace_trigraphs_cold(eng, eng->src_arena + start, (uint32_t)sz - start);
-        if (length != sz)
+        wf_normalize_lone_cr(eng, eng->src_arena + start, (uint32_t)sz - start, eng->src_mapped_len != 0u);
+        if (BUSTER_UNLIKELY(eng->pp_strict_ansi))
         {
-            // The file's own size no longer tells it from an output (wf_may_write_over).
-            eng->in_doubt |= BUSTER_WF_IN_DOUBT;
-            eng->src_len = length;
-            sz = length;
+            const uint64_t length = (uint64_t)start + wf_replace_trigraphs_cold(eng, eng->src_arena + start, (uint32_t)sz - start);
+            if (length != sz)
+            {
+                // The file's own size no longer tells it from an output (wf_may_write_over).
+                eng->in_doubt |= BUSTER_WF_IN_DOUBT;
+                eng->src_len = length;
+                sz = length;
+            }
         }
     }
 #endif
@@ -3032,7 +3040,7 @@ static bool wf_batch_load_source_cold(WfEngine* eng, const char* path, const uin
             eng->src_len = sz;
             eng->src_mapped_len = 0u;
             eng->src_arena_used = (uint32_t)(map_len + 4096u);
-            eng->in_text_done = true; // wf_batch_read_one_cold has replaced its trigraphs
+            eng->in_text_done = true; // wf_batch_read_one_cold has normalized lone CRs and trigraphs
             wf_init_src_frame_0(eng, path, sz);
             eng->in_text_done = false;
             ok = true;
@@ -8684,16 +8692,20 @@ static bool wf_batch_read_one_cold(WfEngine* eng, const char* path, uint8_t* dst
                     ok = wf_read_input_at(fd, dst + first_cap, sz - first_cap, first_cap) == (long)(sz - first_cap);
                 }
             }
-#if !BUSTER_WF_CXX
-            if (BUSTER_UNLIKELY(ok && eng->pp_strict_ansi))
+            if (ok)
             {
                 // Here already, since the preamble's place in the text is noted before the text is loaded.
                 memset(dst + sz, 0, BUSTER_WF_SRC_PAD);
-                const uint32_t length = wf_replace_trigraphs_cold(eng, dst, sz);
-                eng->in_doubt |= length != sz ? BUSTER_WF_IN_DOUBT : 0u;
-                sz = length;
-            }
+                wf_normalize_lone_cr(eng, dst, sz, false);
+#if !BUSTER_WF_CXX
+                if (BUSTER_UNLIKELY(eng->pp_strict_ansi))
+                {
+                    const uint32_t length = wf_replace_trigraphs_cold(eng, dst, sz);
+                    eng->in_doubt |= length != sz ? BUSTER_WF_IN_DOUBT : 0u;
+                    sz = length;
+                }
 #endif
+            }
             if (BUSTER_UNLIKELY(raw == -ESPIPE))
             {
                 // Its writer may wait for the object of a unit before it, and what it writes can be read once. So it stays open for
