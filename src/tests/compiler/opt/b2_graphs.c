@@ -734,7 +734,7 @@ struct B2GraphRows
     uint8_t op[BUSTER_B2G_ROWS];
     uint32_t op0[BUSTER_B2G_ROWS];
     uint32_t op1[BUSTER_B2G_ROWS];
-    uint64_t imm[BUSTER_B2G_ROWS];              // where a phi of other than two edges has its values
+    WfOptInstAux aux[BUSTER_B2G_ROWS];              // where a phi of other than two edges has its values
     uint32_t phi_args[BUSTER_B2G_PHI_ARGS];
     uint32_t phi_arg_count;
     uint32_t phi_blocks[BUSTER_B2G_BLOCKS];
@@ -797,12 +797,12 @@ static uint32_t b2g_operand(uint64_t* state, const B2GraphRows* r, uint32_t domi
 // The value that phi V takes over its block's edge K.
 static uint32_t b2g_phi_arg(const B2GraphRows* r, uint32_t v, uint32_t k)
 {
-    return r->op[v] != WF_IR_OP_PHI2 ? r->phi_args[wf_ir_aux_lo(r->imm[v]) + k] : k == 0u ? r->op0[v] : r->op1[v];
+    return r->op[v] != WF_IR_OP_PHI2 ? r->phi_args[wf_ir_aux_lo(r->aux[v].imm_u64) + k] : k == 0u ? r->op0[v] : r->op1[v];
 }
 
 static void b2g_set_phi_arg(B2GraphRows* r, uint32_t v, uint32_t k, uint32_t arg)
 {
-    uint32_t* const place = r->op[v] != WF_IR_OP_PHI2 ? &r->phi_args[wf_ir_aux_lo(r->imm[v]) + k] : k == 0u ? &r->op0[v] : &r->op1[v];
+    uint32_t* const place = r->op[v] != WF_IR_OP_PHI2 ? &r->phi_args[wf_ir_aux_lo(r->aux[v].imm_u64) + k] : k == 0u ? &r->op0[v] : &r->op1[v];
     *place = arg;
     r->takes = r->takes || (arg != BUSTER_WF_IR_VAL_NONE && arg >= r->rows);
 }
@@ -819,7 +819,7 @@ static void b2g_add_phis(B2Graph* g, B2GraphRows* r, uint32_t b, uint32_t from, 
     {
         r->at[v] = b;
         r->op[v] = edges == 2u ? WF_IR_OP_PHI2 : WF_IR_OP_PHI;
-        r->imm[v] = wf_ir_aux_pack(r->phi_arg_count, edges);
+        r->aux[v].imm_u64 = wf_ir_aux_pack(r->phi_arg_count, edges);
         r->phi_arg_count += edges != 2u ? edges : 0u;
         for (uint32_t k = 0u; k < edges; k += 1u)
         {
@@ -1106,7 +1106,7 @@ static bool b2g_live_rows(WfOptIrArena* scratch, const B2GraphEdges* edges, uint
             .op = r.op,
             .op0 = r.op0,
             .op1 = r.op1,
-            .imm_u64 = r.imm,
+            .aux = r.aux,
         };
         uint32_t top = 0u;
         for (uint32_t v = 0u; v < r.rows; v += 1u)
@@ -1227,7 +1227,7 @@ struct B2WideSpec
     uint8_t op[BUSTER_B2GW_ROWS];
     uint32_t op0[BUSTER_B2GW_ROWS];
     uint32_t op1[BUSTER_B2GW_ROWS];
-    uint64_t imm[BUSTER_B2GW_ROWS];
+    WfOptInstAux aux[BUSTER_B2GW_ROWS];
     uint32_t phi_args[BUSTER_B2G_PHI_ARGS];
     uint32_t phi_arg_count;
     uint32_t phi_blocks[BUSTER_B2G_BLOCKS];
@@ -1243,12 +1243,12 @@ struct B2WideSpec
 
 static uint32_t b2gw_phi_arg(const B2WideSpec* s, uint32_t v, uint32_t k)
 {
-    return s->op[v] != WF_IR_OP_PHI2 ? s->phi_args[wf_ir_aux_lo(s->imm[v]) + k] : k == 0u ? s->op0[v] : s->op1[v];
+    return s->op[v] != WF_IR_OP_PHI2 ? s->phi_args[wf_ir_aux_lo(s->aux[v].imm_u64) + k] : k == 0u ? s->op0[v] : s->op1[v];
 }
 
 static void b2gw_set_phi_arg(B2WideSpec* s, uint32_t v, uint32_t k, uint32_t arg)
 {
-    uint32_t* const place = s->op[v] != WF_IR_OP_PHI2 ? &s->phi_args[wf_ir_aux_lo(s->imm[v]) + k] : k == 0u ? &s->op0[v] : &s->op1[v];
+    uint32_t* const place = s->op[v] != WF_IR_OP_PHI2 ? &s->phi_args[wf_ir_aux_lo(s->aux[v].imm_u64) + k] : k == 0u ? &s->op0[v] : &s->op1[v];
     *place = arg;
     s->takes = s->takes || (arg != BUSTER_WF_IR_VAL_NONE && arg >= s->rows);
 }
@@ -1264,7 +1264,7 @@ static void b2gw_add_phis(B2Graph* g, B2WideSpec* s, uint32_t b, uint32_t from, 
     {
         s->at[v] = b;
         s->op[v] = edges == 2u ? WF_IR_OP_PHI2 : WF_IR_OP_PHI;
-        s->imm[v] = wf_ir_aux_pack(s->phi_arg_count, edges);
+        s->aux[v].imm_u64 = wf_ir_aux_pack(s->phi_arg_count, edges);
         s->phi_arg_count += edges != 2u ? edges : 0u;
         for (uint32_t k = 0u; k < edges; k += 1u)
         {
@@ -1450,7 +1450,7 @@ static bool b2gw_check(WfOptIrArena* scratch, const char* name, B2Graph* g, B2Wi
             .op = s->op,
             .op0 = s->op0,
             .op1 = s->op1,
-            .imm_u64 = s->imm,
+            .aux = s->aux,
         };
         uint32_t top = 0u;
         for (uint32_t v = 0u; v < s->rows; v += 1u)

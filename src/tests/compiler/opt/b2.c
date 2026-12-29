@@ -2972,7 +2972,7 @@ static bool b2_run_columns(bool quiet)
     WfOptInst insts[65];
     WfOptInstAux aux[65];
     uint8_t homes[] = { WF_IR_TY_F32, WF_IR_TY_PTR };
-    _Alignas(64) uint8_t bytes[128u * 32u];
+    _Alignas(64) uint8_t bytes[128u * 16u];
     bool ok = true;
     for (uint32_t n = 0u; n <= 65u && ok; n += 1u)
     {
@@ -2999,24 +2999,23 @@ static bool b2_run_columns(bool quiet)
         memset(bytes, 0xa5, sizeof(bytes));
         WfOptIrArena arena = { .base = bytes, .cap = sizeof(bytes), .high_water = sizeof(bytes) };
         WfOptSoAFunc sf;
-        ok = wf_b2_soa_build_func(&arena, &fn, &sf) && sf.base_fn == &fn && sf.block_count == 1u &&
+        ok = wf_b2_soa_build_func(&arena, &fn, &sf) && sf.base_fn == &fn && sf.block_count == 1u && sf.aux == fn.aux &&
              sf.inst_count == n && sf.inst_pad == (n <= 64u ? 64u : 128u) && sf.home_count == nh &&
-             sf.val_count == values && sf.val_pad == pad && arena.used == 32u * pad;
+             sf.val_count == values && sf.val_pad == pad && arena.used == 16u * pad;
         for (uint32_t i = 0u; i < n && ok; i += 1u)
         {
             const WfOptInst row = { sf.op[i], sf.ty[i], sf.flags[i], sf.op0[i], sf.op1[i], sf.op2[i] };
-            const WfOptInstAux extra = { sf.imm_u64[i], sf.alias_id[i], sf.meta[i] };
+            const WfOptInstAux extra = { sf.aux[i].imm_u64, sf.aux[i].alias_id, sf.aux[i].meta };
             ok = memcmp(&row, fn.insts + i, sizeof(row)) == 0 && memcmp(&extra, fn.aux + i, sizeof(extra)) == 0;
         }
         for (uint32_t i = n; i < pad && ok; i += 1u)
         {
             const uint8_t ty = i < n + nh ? homes[i - n] : i < values ? WF_IR_TY_I64 : 0u;
             ok = sf.op[i] == 0u && sf.ty[i] == ty && sf.flags[i] == 0u && sf.op0[i] == BUSTER_WF_IR_VAL_NONE &&
-                 sf.op1[i] == BUSTER_WF_IR_VAL_NONE && sf.op2[i] == BUSTER_WF_IR_VAL_NONE && sf.imm_u64[i] == 0u &&
-                 sf.alias_id[i] == 0u && sf.meta[i] == 0u;
+                 sf.op1[i] == BUSTER_WF_IR_VAL_NONE && sf.op2[i] == BUSTER_WF_IR_VAL_NONE;
         }
         arena.used = 0u;
-        arena.cap = 32u * pad - 1u;
+        arena.cap = 16u * pad - 1u;
         ok = ok && !wf_b2_soa_build_func(&arena, &fn, &sf);
         if (!ok)
         {

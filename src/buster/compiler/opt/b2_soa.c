@@ -328,7 +328,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_le64(WfOptB2Work* work, const WfOp
     const uint32_t* const restrict sf_op0 = sf->op0;
     const uint32_t* const restrict sf_op1 = sf->op1;
     const uint32_t* const restrict sf_op2 = sf->op2;
-    const uint64_t* const restrict sf_imm = sf->imm_u64;
+    const WfOptInstAux* const restrict aux = sf->aux;
     uint32_t* const restrict use_cnt = ctx->use_cnt;
 
     out->live_in_use_bitset = true;
@@ -378,8 +378,8 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_le64(WfOptB2Work* work, const WfOp
                     use_cnt[sf_op0[i]] += 1u;
                     add |= (UINT64_C(1) << sf_op0[i]);
                 }
-                const uint32_t off = wf_ir_aux_lo(sf_imm[i]);
-                const uint32_t cnt = wf_ir_aux_hi(sf_imm[i]);
+                const uint32_t off = wf_ir_aux_lo(aux[i].imm_u64);
+                const uint32_t cnt = wf_ir_aux_hi(aux[i].imm_u64);
                 BUSTER_B2_NOVEC
                 for (uint32_t a = 0u; a < cnt; a += 1u)
                 {
@@ -535,8 +535,8 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_le64(WfOptB2Work* work, const WfOp
                                 use_cnt[v] += 1u;
                                 bits |= (UINT64_C(1) << v);
                             }
-                            const uint32_t off = wf_ir_aux_lo(sf_imm[i]);
-                            const uint32_t cnt = wf_ir_aux_hi(sf_imm[i]);
+                            const uint32_t off = wf_ir_aux_lo(aux[i].imm_u64);
+                            const uint32_t cnt = wf_ir_aux_hi(aux[i].imm_u64);
                             BUSTER_B2_NOVEC
                             for (uint32_t a = 0u; a < cnt; a += 1u)
                             {
@@ -550,8 +550,8 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_le64(WfOptB2Work* work, const WfOp
                         }
                         else if (op == WF_IR_OP_PHI)
                         {
-                            const uint32_t off = wf_ir_aux_lo(sf_imm[i]);
-                            const uint32_t cnt = wf_ir_aux_hi(sf_imm[i]);
+                            const uint32_t off = wf_ir_aux_lo(aux[i].imm_u64);
+                            const uint32_t cnt = wf_ir_aux_hi(aux[i].imm_u64);
                             BUSTER_B2_NOVEC
                             for (uint32_t a = 0u; a < cnt; a += 1u)
                             {
@@ -765,7 +765,7 @@ static BUSTER_B2_NOINLINE void wf_b2_soa_dce_mark_calls(const WfOptSoAFunc* sf, 
     const WfOptBlock* const restrict blocks = fn->blocks;
     const uint8_t* const restrict sf_op = sf->op;
     const uint32_t* const restrict sf_op0 = sf->op0;
-    const uint64_t* const restrict sf_imm = sf->imm_u64;
+    const WfOptInstAux* const restrict aux = sf->aux;
     const uint32_t* const restrict call_args = fn->call_args;
     uint32_t* const restrict use_cnt = ctx->use_cnt;
     uint64_t* const restrict up_pairs = xacc != NULL ? xacc->up_pairs : NULL;
@@ -795,8 +795,8 @@ static BUSTER_B2_NOINLINE void wf_b2_soa_dce_mark_calls(const WfOptSoAFunc* sf, 
                     up_cnt += (uint32_t)((v - b0) >= bc);
                 }
             }
-            const uint32_t off = wf_ir_aux_lo(sf_imm[i]);
-            const uint32_t cnt = wf_ir_aux_hi(sf_imm[i]);
+            const uint32_t off = wf_ir_aux_lo(aux[i].imm_u64);
+            const uint32_t cnt = wf_ir_aux_hi(aux[i].imm_u64);
             const uint32_t* const restrict args = call_args + off;
             if (__builtin_expect(up_pairs != NULL, 1))
             {
@@ -893,8 +893,8 @@ static BUSTER_B2_NOINLINE uint32_t wf_b2_soa_dce_block_phis(const WfOptSoAFunc* 
         }
         else
         {
-            const uint32_t off = wf_ir_aux_lo(sf->imm_u64[i]);
-            const uint32_t cnt = wf_ir_aux_hi(sf->imm_u64[i]);
+            const uint32_t off = wf_ir_aux_lo(sf->aux[i].imm_u64);
+            const uint32_t cnt = wf_ir_aux_hi(sf->aux[i].imm_u64);
             for (uint32_t a = 0u; a < cnt; a += 1u)
             {
                 const uint32_t pr = fn->preds[blk->pred_off + a];
@@ -971,8 +971,8 @@ static BUSTER_B2_COLD void wf_b2_soa_dce_drain_wl(const WfOptSoAFunc* sf, const 
         else if (op == WF_IR_OP_PHI)
         {
             const WfOptBlock* const blk = &fn->blocks[b];
-            const uint32_t off = wf_ir_aux_lo(sf->imm_u64[i]);
-            const uint32_t cnt = wf_ir_aux_hi(sf->imm_u64[i]);
+            const uint32_t off = wf_ir_aux_lo(sf->aux[i].imm_u64);
+            const uint32_t cnt = wf_ir_aux_hi(sf->aux[i].imm_u64);
             for (uint32_t a = 0u; a < cnt; a += 1u)
             {
                 const uint32_t pr = fn->preds[blk->pred_off + a];
@@ -988,8 +988,8 @@ static BUSTER_B2_COLD void wf_b2_soa_dce_drain_wl(const WfOptSoAFunc* sf, const 
             {
                 wf_b2_soa_rec_wl(live_bits, wl, &wl_top, use_cnt, inst_bb, xacc, b, sf->op0[i], ni, nval);
             }
-            const uint32_t off = wf_ir_aux_lo(sf->imm_u64[i]);
-            const uint32_t cnt = wf_ir_aux_hi(sf->imm_u64[i]);
+            const uint32_t off = wf_ir_aux_lo(sf->aux[i].imm_u64);
+            const uint32_t cnt = wf_ir_aux_hi(sf->aux[i].imm_u64);
             for (uint32_t a = 0u; a < cnt; a += 1u)
             {
                 wf_b2_soa_rec_wl(live_bits, wl, &wl_top, use_cnt, inst_bb, xacc, b, fn->call_args[off + a], ni, nval);
@@ -1023,8 +1023,8 @@ static inline uint32_t wf_b2_soa_phi_arg(const WfOptSoAFunc* sf, const WfOptFunc
     }
     else
     {
-        const uint32_t off = wf_ir_aux_lo(sf->imm_u64[pi]);
-        const uint32_t cnt = wf_ir_aux_hi(sf->imm_u64[pi]);
+        const uint32_t off = wf_ir_aux_lo(sf->aux[pi].imm_u64);
+        const uint32_t cnt = wf_ir_aux_hi(sf->aux[pi].imm_u64);
         if (ord < cnt)
         {
             v = fn->phi_args[off + ord];
@@ -2522,7 +2522,7 @@ static BUSTER_B2_NOINLINE WfB2SoaAddr wf_b2_soa_match_addr_slow(const WfOptSoAFu
     const uint8_t* const restrict sf_ty = sf->ty;
     const uint32_t* const restrict sf_op0 = sf->op0;
     const uint32_t* const restrict sf_op1 = sf->op1;
-    const uint64_t* const restrict sf_imm = sf->imm_u64;
+    const WfOptInstAux* const restrict aux = sf->aux;
     uint32_t* const restrict use_cnt = ctx->use_cnt;
     const uint32_t* const restrict inst_bb = ctx->inst_bb;
 
@@ -2539,9 +2539,9 @@ static BUSTER_B2_NOINLINE WfB2SoaAddr wf_b2_soa_match_addr_slow(const WfOptSoAFu
     {
         const uint32_t p0 = sf_op0[ptr_v];
         const uint32_t p1 = sf_op1[ptr_v];
-        if (sf_op[p1] == WF_IR_OP_ICONST && wf_b2_fits_i32(sf_imm[p1]))
+        if (sf_op[p1] == WF_IR_OP_ICONST && wf_b2_fits_i32(aux[p1].imm_u64))
         {
-            const int32_t d = (int32_t)(int64_t)sf_imm[p1];
+            const int32_t d = (int32_t)(int64_t)aux[p1].imm_u64;
             wf_b2_soa_fold(folded, match_bits, ptr_v);
             use_cnt[ptr_v] = 0u;
             if (use_cnt[p1] > 0u && --use_cnt[p1] == 0u)
@@ -2559,11 +2559,11 @@ static BUSTER_B2_NOINLINE WfB2SoaAddr wf_b2_soa_match_addr_slow(const WfOptSoAFu
                     wf_b2_soa_fold(folded, match_bits, p0);
                 }
             }
-            else if (op0 == WF_IR_OP_SYMADDR && wf_b2_soa_may_name(ctx, wf_ir_aux_lo(sf_imm[p0])))
+            else if (op0 == WF_IR_OP_SYMADDR && wf_b2_soa_may_name(ctx, wf_ir_aux_lo(aux[p0].imm_u64)))
             {
                 am.base_v = ni;
                 am.mem_flags = BUSTER_WF_VMOP_F_MEM_RIP;
-                am.sym_id = wf_ir_aux_lo(sf_imm[p0]);
+                am.sym_id = wf_ir_aux_lo(aux[p0].imm_u64);
                 am.disp = d;
                 if (use_cnt[p0] > 0u && --use_cnt[p0] == 0u)
                 {
@@ -2579,11 +2579,11 @@ static BUSTER_B2_NOINLINE WfB2SoaAddr wf_b2_soa_match_addr_slow(const WfOptSoAFu
                 am.base_v = sf_op0[p0];
                 am.disp = d;
                 if (sf_op[q1] == WF_IR_OP_SHL && use_cnt[q1] == 1u && inst_bb[q1] == cur_bb &&
-                    sf_op[sf_op1[q1]] == WF_IR_OP_ICONST && sf_imm[sf_op1[q1]] <= 3u)
+                    sf_op[sf_op1[q1]] == WF_IR_OP_ICONST && aux[sf_op1[q1]].imm_u64 <= 3u)
                 {
                     const uint32_t sc_id = sf_op1[q1];
                     am.idx_v = sf_op0[q1];
-                    am.scale_shift = (uint8_t)sf_imm[sc_id];
+                    am.scale_shift = (uint8_t)aux[sc_id].imm_u64;
                     wf_b2_soa_fold(folded, match_bits, q1);
                     use_cnt[q1] = 0u;
                     if (use_cnt[sc_id] > 0u && --use_cnt[sc_id] == 0u)
@@ -2608,11 +2608,11 @@ static BUSTER_B2_NOINLINE WfB2SoaAddr wf_b2_soa_match_addr_slow(const WfOptSoAFu
             use_cnt[ptr_v] = 0u;
             am.base_v = p0;
             if (sf_op[p1] == WF_IR_OP_SHL && use_cnt[p1] == 1u && inst_bb[p1] == cur_bb &&
-                sf_op[sf_op1[p1]] == WF_IR_OP_ICONST && sf_imm[sf_op1[p1]] <= 3u)
+                sf_op[sf_op1[p1]] == WF_IR_OP_ICONST && aux[sf_op1[p1]].imm_u64 <= 3u)
             {
                 const uint32_t sc_id = sf_op1[p1];
                 am.idx_v = sf_op0[p1];
-                am.scale_shift = (uint8_t)sf_imm[sc_id];
+                am.scale_shift = (uint8_t)aux[sc_id].imm_u64;
                 wf_b2_soa_fold(folded, match_bits, p1);
                 use_cnt[p1] = 0u;
                 if (use_cnt[sc_id] > 0u && --use_cnt[sc_id] == 0u)
@@ -2636,11 +2636,11 @@ static BUSTER_B2_NOINLINE WfB2SoaAddr wf_b2_soa_match_addr_slow(const WfOptSoAFu
             wf_b2_soa_fold(folded, match_bits, ptr_v);
         }
     }
-    else if (pop == WF_IR_OP_SYMADDR && wf_b2_soa_may_name(ctx, wf_ir_aux_lo(sf_imm[ptr_v])))
+    else if (pop == WF_IR_OP_SYMADDR && wf_b2_soa_may_name(ctx, wf_ir_aux_lo(aux[ptr_v].imm_u64)))
     {
         am.base_v = ni;
         am.mem_flags = BUSTER_WF_VMOP_F_MEM_RIP;
-        am.sym_id = wf_ir_aux_lo(sf_imm[ptr_v]);
+        am.sym_id = wf_ir_aux_lo(aux[ptr_v].imm_u64);
         if (use_cnt[ptr_v] > 0u && --use_cnt[ptr_v] == 0u)
         {
             wf_b2_soa_fold(folded, match_bits, ptr_v);
@@ -2671,7 +2671,7 @@ static inline WfB2SoaAddr wf_b2_soa_match_addr(const WfOptSoAFunc* sf, const WfB
         const uint32_t p0 = sf->op0[ptr_v];
         const uint32_t p1 = sf->op1[ptr_v];
         const uint8_t op0 = sf->op[p0];
-        if (__builtin_expect(((sf->op[p1] == WF_IR_OP_ICONST) & wf_b2_fits_i32(sf->imm_u64[p1]) &
+        if (__builtin_expect(((sf->op[p1] == WF_IR_OP_ICONST && wf_b2_fits_i32(sf->aux[p1].imm_u64)) &
                               (op0 != WF_IR_OP_ALLOCA) & (op0 != WF_IR_OP_SYMADDR) & (op0 != WF_IR_OP_PTRADD)) != 0,
                              1))
         {
@@ -2682,7 +2682,7 @@ static inline WfB2SoaAddr wf_b2_soa_match_addr(const WfOptSoAFunc* sf, const WfB
                 wf_b2_soa_fold_mw(folded, match_bits, w_idx, cur_mw, p1);
             }
             am.base_v = p0;
-            am.disp = (int32_t)(int64_t)sf->imm_u64[p1];
+            am.disp = (int32_t)(int64_t)sf->aux[p1].imm_u64;
         }
         else
         {
@@ -2729,8 +2729,8 @@ static BUSTER_B2_NOINLINE WfOptMop* wf_b2_soa_match_call(const WfOptSoAFunc* sf,
 {
     const uint32_t ni = sf->val_count;
     WfOptMop* const call = cur_m - 1;
-    const uint32_t aoff = wf_ir_aux_lo(sf->imm_u64[i]);
-    const uint32_t acnt = wf_ir_aux_hi(sf->imm_u64[i]);
+    const uint32_t aoff = wf_ir_aux_lo(sf->aux[i].imm_u64);
+    const uint32_t acnt = wf_ir_aux_hi(sf->aux[i].imm_u64);
     const uint32_t* const restrict call_args = fn->call_args + aoff;
     const uint8_t* const restrict sf_ty = sf->ty;
     uint32_t gprs = 0u;
@@ -2749,7 +2749,7 @@ static BUSTER_B2_NOINLINE WfOptMop* wf_b2_soa_match_call(const WfOptSoAFunc* sf,
     cur_m = call - acnt;
     uint32_t gpr_i = 0u;
     uint32_t xmm_i = 0u;
-    uint32_t signs = sf->meta[i] >> BUSTER_WF_IR_CALL_SIGNED_SHIFT; // the next narrow argument's first
+    uint32_t signs = sf->aux[i].meta >> BUSTER_WF_IR_CALL_SIGNED_SHIFT; // the next narrow argument's first
     int32_t stk_off = 0;
     BUSTER_B2_NOVEC
     for (uint32_t q = 0u; q < acnt; q += 1u)
@@ -2778,10 +2778,10 @@ static BUSTER_B2_NOINLINE WfOptMop* wf_b2_soa_match_call(const WfOptSoAFunc* sf,
         }
     }
     // al holds the number of vector registers a variadic callee may have to save.
-    const bool maybe_variadic = (sf->meta[i] & BUSTER_WF_IR_CALL_MAYBE_VARIADIC) != 0u;
+    const bool maybe_variadic = (sf->aux[i].meta & BUSTER_WF_IR_CALL_MAYBE_VARIADIC) != 0u;
     (void)wf_b2_soa_push_m(call + 1, op == WF_IR_OP_CALL_IND ? WF_MOP2_CALL_IND : WF_MOP2_CALL_REL, w,
                            maybe_variadic ? (uint8_t)(1u + (xmms < 8u ? xmms : 8u)) : 0u, BUSTER_WF_VMOP_F_SIDE_EFFECT, i,
-                           vd, op == WF_IR_OP_CALL_IND ? sf->op0[i] : ni, ni, ni, 0, sf->alias_id[i]);
+                           vd, op == WF_IR_OP_CALL_IND ? sf->op0[i] : ni, ni, ni, 0, sf->aux[i].alias_id);
     return cur_m;
 }
 
@@ -2789,8 +2789,8 @@ static BUSTER_B2_NOINLINE WfOptMop* wf_b2_soa_match_call(const WfOptSoAFunc* sf,
 static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_syscall(const WfOptSoAFunc* sf, const WfOptFunc* fn, WfOptMop* cur_m, uint32_t i, uint32_t vd)
 {
     const uint32_t ni = sf->val_count;
-    const uint32_t* const args = fn->call_args + wf_ir_aux_lo(sf->imm_u64[i]);
-    const uint32_t count = wf_ir_aux_hi(sf->imm_u64[i]);
+    const uint32_t* const args = fn->call_args + wf_ir_aux_lo(sf->aux[i].imm_u64);
+    const uint32_t count = wf_ir_aux_hi(sf->aux[i].imm_u64);
     cur_m = wf_b2_soa_push_m(cur_m, WF_MOP2_CALL_REL, 8u, BUSTER_WF_B2_CALL_KERNEL, BUSTER_WF_VMOP_F_SIDE_EFFECT, i, vd, ni, ni, ni, 0, 0u);
     for (uint32_t k = count; k > 0u; k -= 1u)
     {
@@ -2802,7 +2802,7 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_syscall(const WfOptSoAFunc* sf, 
 // Whether value V is a constant with a bit for each of the lowest LANES lanes: an active mask that leaves none out.
 static inline bool wf_b2_soa_is_every_lane(const WfOptSoAFunc* sf, uint32_t v, uint32_t lanes)
 {
-    return v < sf->inst_count && sf->op[v] == WF_IR_OP_ICONST && (~sf->imm_u64[v] & (UINT64_MAX >> (64u - lanes))) == 0u;
+    return v < sf->inst_count && sf->op[v] == WF_IR_OP_ICONST && (~sf->aux[v].imm_u64 & (UINT64_MAX >> (64u - lanes))) == 0u;
 }
 
 // Whether V is a constant vector shift count (fconst or vec.un from.int of iconst), returning its low 64 bits.
@@ -2816,19 +2816,19 @@ static BUSTER_B2_COLD bool wf_b2_soa_vec_shift_const(const WfOptSoAFunc* sf, uin
         const uint8_t op = sf->op[v];
         if (op == WF_IR_OP_FCONST)
         {
-            const uint32_t idx = wf_ir_aux_lo(sf->imm_u64[v]);
+            const uint32_t idx = wf_ir_aux_lo(sf->aux[v].imm_u64);
             if (idx < sf->base_fn->const_pool_count)
             {
                 val = sf->base_fn->const_pool[idx].lo;
                 ok = true;
             }
         }
-        else if (op == WF_IR_OP_VEC_UN && wf_ir_vec_what(wf_ir_aux_lo(sf->imm_u64[v])) == WF_VEC_FROM_INT)
+        else if (op == WF_IR_OP_VEC_UN && wf_ir_vec_what(wf_ir_aux_lo(sf->aux[v].imm_u64)) == WF_VEC_FROM_INT)
         {
             const uint32_t k = sf->op0[v];
             if (k < sf->inst_count && sf->op[k] == WF_IR_OP_ICONST)
             {
-                val = sf->ty[k] == WF_IR_TY_I32 ? (uint32_t)sf->imm_u64[k] : sf->imm_u64[k];
+                val = sf->ty[k] == WF_IR_TY_I32 ? (uint32_t)sf->aux[k].imm_u64 : sf->aux[k].imm_u64;
                 via_int = true;
                 ok = true;
             }
@@ -2851,7 +2851,7 @@ static BUSTER_B2_COLD void wf_b2_soa_leave_out(const WfB2SoaCtx* ctx, uint8_t* f
 // Whether row I is mask.any or mask.all, whose answer is in the flags.
 static inline bool wf_b2_soa_is_mask_test(const WfOptSoAFunc* sf, uint32_t i)
 {
-    return sf->op[i] == WF_IR_OP_VEC_BIN && wf_ir_vec_shapes[wf_ir_vec_what(wf_ir_aux_lo(sf->imm_u64[i]))] == WF_VEC_SHAPE_KTEST;
+    return sf->op[i] == WF_IR_OP_VEC_BIN && wf_ir_vec_shapes[wf_ir_vec_what(wf_ir_aux_lo(sf->aux[i].imm_u64))] == WF_VEC_SHAPE_KTEST;
 }
 
 // The test of row T, mask.any or mask.all, on behalf of row I.
@@ -2866,7 +2866,7 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_push_mask_test(const WfOptSoAFunc* sf,
     {
         wf_b2_soa_leave_out(ctx, folded, match_bits, active);
     }
-    return wf_b2_soa_push_m(cur_m, WF_MOP2_VEC, w, w, 0u, i, ni, sf->op0[t], every ? ni : active, ni, 0, wf_ir_aux_lo(sf->imm_u64[t]));
+    return wf_b2_soa_push_m(cur_m, WF_MOP2_VEC, w, w, 0u, i, ni, sf->op0[t], every ? ni : active, ni, 0, wf_ir_aux_lo(sf->aux[t].imm_u64));
 }
 
 // Address PTR as a vector access in block B has it: a base and a displacement, a place in the frame or, if INDEX says that there is room
@@ -2877,7 +2877,7 @@ static BUSTER_B2_COLD WfB2SoaAddr wf_b2_soa_match_vec_addr(const WfOptSoAFunc* s
     const bool sum = sf->op[ptr] == WF_IR_OP_PTRADD && ctx->use_cnt[ptr] == 1u && ctx->inst_bb[ptr] == b;
     const uint32_t from = sum ? sf->op0[ptr] : ptr;
     const uint32_t by = sum ? sf->op1[ptr] : ni;
-    const bool constant = sum && sf->op[by] == WF_IR_OP_ICONST && wf_b2_fits_i32(sf->imm_u64[by]);
+    const bool constant = sum && sf->op[by] == WF_IR_OP_ICONST && wf_b2_fits_i32(sf->aux[by].imm_u64);
     const bool symbol = sf->op[constant ? from : ptr] == WF_IR_OP_SYMADDR;
     const bool indexed = constant ? sf->op[from] == WF_IR_OP_PTRADD && ctx->use_cnt[from] == 1u && ctx->inst_bb[from] == b : sum;
     WfB2SoaAddr am = { .base_v = ptr, .idx_v = ni };
@@ -2891,7 +2891,7 @@ static BUSTER_B2_COLD WfB2SoaAddr wf_b2_soa_match_vec_addr(const WfOptSoAFunc* s
         ctx->use_cnt[ptr] = 0u;
         wf_b2_soa_leave_out(ctx, folded, match_bits, by);
         am.base_v = from;
-        am.disp = (int32_t)(int64_t)sf->imm_u64[by];
+        am.disp = (int32_t)(int64_t)sf->aux[by].imm_u64;
     }
     return am;
 }
@@ -2901,7 +2901,7 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_push_mask_in(const WfOptSoAFunc* sf, c
 {
     const uint32_t ni = sf->val_count;
     const bool constant = sf->op[mask] == WF_IR_OP_ICONST;
-    const uint64_t bits = constant ? sf->imm_u64[mask] : 0u;
+    const uint64_t bits = constant ? sf->aux[mask].imm_u64 : 0u;
     if (constant)
     {
         wf_b2_soa_leave_out(ctx, folded, match_bits, mask);
@@ -2915,7 +2915,7 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_vec_access(const WfOptSoAFunc* s
                                                            uint32_t vd)
 {
     const uint32_t ni = sf->val_count;
-    const uint32_t word = wf_ir_aux_lo(sf->imm_u64[i]);
+    const uint32_t word = wf_ir_aux_lo(sf->aux[i].imm_u64);
     const bool loads = op == WF_IR_OP_VEC_LOAD;
     const bool indexed = op == WF_IR_OP_VEC_GATHER || op == WF_IR_OP_VEC_SCATTER;
     const uint32_t data = vd != ni ? i : op == WF_IR_OP_VEC_STORE ? sf->op1[i] : sf->op2[i];
@@ -3005,12 +3005,12 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_rare(const WfOptSoAFunc* sf, con
     const uint8_t se_fl = wf_b2_bit_get(ctx->root_bits, i) ? BUSTER_WF_VMOP_F_SIDE_EFFECT : 0u;
     if (op == WF_IR_OP_ICMP || op == WF_IR_OP_FCMP)
     {
-        const uint32_t pred = wf_ir_aux_lo(sf->imm_u64[i]);
+        const uint32_t pred = wf_ir_aux_lo(sf->aux[i].imm_u64);
         bool swap = false;
         const uint8_t cc = op == WF_IR_OP_ICMP ? wf_b2_icmp_to_x86_cc(pred) : wf_b2_fcmp_to_x86_cc(pred, &swap);
         cur_m = wf_b2_soa_push_m(cur_m, WF_MOP2_SETCC, 1u, wf_b2_pack_cc_scale(cc, 0u, false), 0u, i, vd, ni, ni, ni, 0, 0u);
         const uint8_t cw = wf_b2_type_width(sf->ty[sf->op0[i]]);
-        if (op == WF_IR_OP_ICMP && sf->op[sf->op1[i]] == WF_IR_OP_ICONST && wf_b2_fits_i32(sf->imm_u64[sf->op1[i]]))
+        if (op == WF_IR_OP_ICMP && sf->op[sf->op1[i]] == WF_IR_OP_ICONST && wf_b2_fits_i32(sf->aux[sf->op1[i]].imm_u64))
         {
             const uint32_t cb = sf->op1[i];
             if (use_cnt[cb] > 0u && --use_cnt[cb] == 0u)
@@ -3018,7 +3018,7 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_rare(const WfOptSoAFunc* sf, con
                 wf_b2_soa_fold(folded, match_bits, cb);
             }
             cur_m = wf_b2_soa_push_m(cur_m, WF_MOP2_CMP_RI, cw, 0u, BUSTER_WF_VMOP_F_HAS_IMM, i, ni, sf->op0[i], ni, ni,
-                                     (int32_t)(int64_t)sf->imm_u64[cb], 0u);
+                                     (int32_t)(int64_t)sf->aux[cb].imm_u64, 0u);
         }
         else
         {
@@ -3041,7 +3041,7 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_rare(const WfOptSoAFunc* sf, con
                 op == WF_IR_OP_SHL ? WF_MOP2_SHL_RI : (op == WF_IR_OP_LSHR ? WF_MOP2_SHR_RI : WF_MOP2_SAR_RI);
             cur_m = wf_b2_soa_push_m(cur_m, mop, w, wf_b2_pack_cc_scale(0u, 0u, true),
                                      (uint8_t)(se_fl | BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_HAS_IMM), i, vd,
-                                     sf->op0[i], ni, ni, (int32_t)(sf->imm_u64[s] & 63u), 0u);
+                                     sf->op0[i], ni, ni, (int32_t)(sf->aux[s].imm_u64 & 63u), 0u);
         }
         else
         {
@@ -3059,7 +3059,7 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_rare(const WfOptSoAFunc* sf, con
     {
         cur_m = wf_b2_soa_push_m(cur_m, op == WF_IR_OP_SYMADDR ? WF_MOP2_LEA_RIP : WF_MOP2_LEA_BLOCK, w, 0u,
                                  (uint8_t)(se_fl | BUSTER_WF_VMOP_F_HAS_MEM | BUSTER_WF_VMOP_F_MEM_RIP), i, vd, ni, ni,
-                                 ni, 0, wf_ir_aux_lo(sf->imm_u64[i]));
+                                 ni, 0, wf_ir_aux_lo(sf->aux[i].imm_u64));
     }
     else if (op == WF_IR_OP_ALLOCA)
     {
@@ -3136,7 +3136,7 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_rare(const WfOptSoAFunc* sf, con
         {
             wf_b2_soa_fold(folded, match_bits, cond);
             use_cnt[cond] = 0u;
-            const uint32_t pred = wf_ir_aux_lo(sf->imm_u64[cond]);
+            const uint32_t pred = wf_ir_aux_lo(sf->aux[cond].imm_u64);
             cur_m = wf_b2_soa_push_m(cur_m, WF_MOP2_CMOVCC, w,
                                      wf_b2_pack_cc_scale(wf_b2_icmp_to_x86_cc(pred), 0u, false),
                                      (uint8_t)(se_fl | BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_SPILL_FOLD), i, vd,
@@ -3178,7 +3178,7 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_rare(const WfOptSoAFunc* sf, con
     }
     else if (op == WF_IR_OP_FCONST)
     {
-        const uint64_t uv = sf->imm_u64[i];
+        const uint64_t uv = sf->aux[i].imm_u64;
         cur_m = wf_b2_soa_push_m(cur_m, WF_MOP2_MOV_FCONST, w, 0u, (uint8_t)(se_fl | BUSTER_WF_VMOP_F_HAS_IMM), i, vd,
                                  ni, ni, ni, (int32_t)(uint32_t)(uv & UINT64_C(0xFFFFFFFF)), (uint32_t)(uv >> 32));
     }
@@ -3200,7 +3200,7 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_rare(const WfOptSoAFunc* sf, con
     }
     else if (wf_b2_soa_is_mask_test(sf, i))
     {
-        const uint8_t cc = wf_b2_mask_cc(wf_ir_vec_what(wf_ir_aux_lo(sf->imm_u64[i])));
+        const uint8_t cc = wf_b2_mask_cc(wf_ir_vec_what(wf_ir_aux_lo(sf->aux[i].imm_u64)));
         cur_m = wf_b2_soa_push_m(cur_m, WF_MOP2_SETCC, 1u, wf_b2_pack_cc_scale(cc, 0u, false), 0u, i, vd, ni, ni, ni, 0, 0u);
         cur_m = wf_b2_soa_push_mask_test(sf, ctx, folded, match_bits, cur_m, i, i);
     }
@@ -3232,7 +3232,7 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_rare(const WfOptSoAFunc* sf, con
             s0 = sf->op0[i];
             s1 = op != WF_IR_OP_ATOMIC_LOAD ? sf->op1[i] : ni;
             s2 = op == WF_IR_OP_ATOMIC_CAS ? sf->op2[i] : ni;
-            ma = exchanges ? (uint32_t)WF_IR_RMW_XCHG : wf_ir_aux_lo(sf->imm_u64[i]);
+            ma = exchanges ? (uint32_t)WF_IR_RMW_XCHG : wf_ir_aux_lo(sf->aux[i].imm_u64);
         }
         else if (op == WF_IR_OP_LOAD_ALIGNED_PAGE)
         {
@@ -3247,23 +3247,23 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_rare(const WfOptSoAFunc* sf, con
                                             : (op == WF_IR_OP_VEXTRACT_LANE ? WF_MOP2_VEXTRACT : WF_MOP2_VINSERT);
             s0 = sf->op0[i];
             s1 = op == WF_IR_OP_VINSERT_LANE ? sf->op1[i] : ni;
-            ma = wf_ir_aux_lo(sf->imm_u64[i]);
+            ma = wf_ir_aux_lo(sf->aux[i].imm_u64);
         }
         else if (op == WF_IR_OP_INLINE_ASM)
         {
             mop = WF_MOP2_INLINE_ASM;
-            ma = wf_ir_aux_lo(sf->imm_u64[i]);
+            ma = wf_ir_aux_lo(sf->aux[i].imm_u64);
         }
         else if ((op >= WF_IR_OP_X86_UN && op <= WF_IR_OP_X86_SYS) || op == WF_IR_OP_X86_NUL)
         {
-            ma = wf_ir_aux_lo(sf->imm_u64[i]);
+            ma = wf_ir_aux_lo(sf->aux[i].imm_u64);
             mop = wf_ir_vec_what(ma) > WF_X86_LAST_BIN && wf_ir_vec_what(ma) <= WF_X86_LAST_FIXED ? WF_MOP2_X86_SYS : WF_MOP2_X86;
             s0 = op != WF_IR_OP_X86_NUL ? sf->op0[i] : ni;
             s1 = op == WF_IR_OP_X86_BIN ? sf->op1[i] : ni;
         }
         else if (op >= WF_IR_OP_VEC_UN && op <= WF_IR_OP_VEC_TER)
         {
-            ma = wf_ir_aux_lo(sf->imm_u64[i]);
+            ma = wf_ir_aux_lo(sf->aux[i].imm_u64);
             const uint32_t what = wf_ir_vec_what(ma);
             mop = WF_MOP2_VEC;
             s0 = sf->op0[i];
@@ -3332,7 +3332,7 @@ static BUSTER_B2_COLD WfB2SoaPlace wf_b2_soa_place(const WfOptSoAFunc* sf, const
 {
     const bool offset = sf->op[ptr] == WF_IR_OP_PTRADD && sf->op[sf->op1[ptr]] == WF_IR_OP_ICONST;
     const uint32_t object = offset ? sf->op0[ptr] : ptr;
-    const uint64_t by = offset ? sf->imm_u64[sf->op1[ptr]] : 0u;
+    const uint64_t by = offset ? sf->aux[sf->op1[ptr]].imm_u64 : 0u;
     // Keep an offset outside the frame in a register. The frame limit leaves room for
     // the prologue's bias and the offsets of the pieces within the copy.
     const bool local = sf->op[object] == WF_IR_OP_ALLOCA && sf->op0[object] == BUSTER_WF_IR_VAL_NONE;
@@ -3405,9 +3405,9 @@ static BUSTER_B2_COLD bool wf_b2_soa_loads_source(const WfOptSoAFunc* sf, const 
 // parameter or a call's result. Then these can be stored there at once.
 static BUSTER_B2_PROMO_COLD_PMOST bool wf_b2_soa_lands_make_cold(const WfOptSoAFunc* sf, uint32_t v, uint32_t count)
 {
-    const uint32_t size = wf_ir_aux_lo(sf->imm_u64[v]);
+    const uint32_t size = wf_ir_aux_lo(sf->aux[v].imm_u64);
     const uint8_t op = sf->op[v];
-    const uint32_t off0 = op == WF_IR_OP_AGG_MAKE ? wf_ir_aux_hi(sf->imm_u64[v]) : 0u;
+    const uint32_t off0 = op == WF_IR_OP_AGG_MAKE ? wf_ir_aux_hi(sf->aux[v].imm_u64) : 0u;
     const uint8_t w0 = wf_b2_type_width(sf->ty[sf->op0[v]]);
     const uint8_t w1 = op == WF_IR_OP_AGG_MAKE2 ? wf_b2_type_width(sf->ty[sf->op1[v]]) : 0u;
     const bool fits = op == WF_IR_OP_AGG_MAKE ? (off0 == 0u && w0 == size) : (w0 == 8u && 8u + w1 == size);
@@ -3425,10 +3425,10 @@ static BUSTER_B2_COLD bool wf_b2_soa_lands(const WfOptSoAFunc* sf, const WfB2Soa
     };
     const bool param = sf->op[v] == WF_IR_OP_PARAM;
     const bool called = sf->op[v] == WF_IR_OP_CALL || sf->op[v] == WF_IR_OP_CALL_IND;
-    const uint32_t described = called ? sf->meta[v] >> BUSTER_WF_IR_CALL_ABI_SHIFT : 0u;
+    const uint32_t described = called ? sf->aux[v].meta >> BUSTER_WF_IR_CALL_ABI_SHIFT : 0u;
     const WfOptConst128 result = described != 0u ? sf->base_fn->const_pool[described - 1u] : (WfOptConst128){ 0 };
-    const uint8_t cls = param ? (uint8_t)(sf->meta[v] >> BUSTER_WF_IR_ABI_SHIFT) : (uint8_t)result.hi;
-    const uint32_t size = param ? wf_ir_aux_hi(sf->imm_u64[v]) : (uint32_t)result.lo;
+    const uint8_t cls = param ? (uint8_t)(sf->aux[v].meta >> BUSTER_WF_IR_ABI_SHIFT) : (uint8_t)result.hi;
+    const uint32_t size = param ? wf_ir_aux_hi(sf->aux[v].imm_u64) : (uint32_t)result.lo;
     const bool fits = (param || called)
                           ? (wf_b2_soa_regs_fit(cls, size) && size == count)
                           : ((sf->op[v] == WF_IR_OP_AGG_MAKE || sf->op[v] == WF_IR_OP_AGG_MAKE2) &&
@@ -3468,7 +3468,7 @@ static BUSTER_B2_PROMO_COLD_PMOST bool wf_b2_soa_copy_peel_cold(const WfOptSoAFu
         for (; dhops < 4u && dbase < ni && sf->op[dbase] == WF_IR_OP_PTRADD; dhops += 1u)
         {
             const uint32_t o1 = sf->op1[dbase];
-            const int64_t step = o1 < ni && sf->op[o1] == WF_IR_OP_ICONST ? (int64_t)sf->imm_u64[o1] : 0;
+            const int64_t step = o1 < ni && sf->op[o1] == WF_IR_OP_ICONST ? (int64_t)sf->aux[o1].imm_u64 : 0;
             if (o1 < ni && sf->op[o1] == WF_IR_OP_ICONST &&
                 step >= -(INT64_C(1) << 30) && step <= (INT64_C(1) << 30))
             {
@@ -3487,7 +3487,7 @@ static BUSTER_B2_PROMO_COLD_PMOST bool wf_b2_soa_copy_peel_cold(const WfOptSoAFu
         for (; shops < 4u && sbase < ni && sf->op[sbase] == WF_IR_OP_PTRADD; shops += 1u)
         {
             const uint32_t o1 = sf->op1[sbase];
-            const int64_t step = o1 < ni && sf->op[o1] == WF_IR_OP_ICONST ? (int64_t)sf->imm_u64[o1] : 0;
+            const int64_t step = o1 < ni && sf->op[o1] == WF_IR_OP_ICONST ? (int64_t)sf->aux[o1].imm_u64 : 0;
             if (o1 < ni && sf->op[o1] == WF_IR_OP_ICONST &&
                 step >= -(INT64_C(1) << 30) && step <= (INT64_C(1) << 30))
             {
@@ -3505,8 +3505,8 @@ static BUSTER_B2_PROMO_COLD_PMOST bool wf_b2_soa_copy_peel_cold(const WfOptSoAFu
                                    ((sep == 0u && count <= BUSTER_WF_B2_SMALL_COPY) || sep >= (uint64_t)count);
         const uint8_t dop = dbase < ni ? sf->op[dbase] : (uint8_t)WF_IR_OP_INVALID;
         const uint8_t sop = sbase < ni ? sf->op[sbase] : (uint8_t)WF_IR_OP_INVALID;
-        const uint32_t dsz = dop == WF_IR_OP_ALLOCA ? wf_ir_aux_lo(sf->imm_u64[dbase]) : 0u;
-        const uint32_t ssz = sop == WF_IR_OP_ALLOCA ? wf_ir_aux_lo(sf->imm_u64[sbase]) : 0u;
+        const uint32_t dsz = dop == WF_IR_OP_ALLOCA ? wf_ir_aux_lo(sf->aux[dbase].imm_u64) : 0u;
+        const uint32_t ssz = sop == WF_IR_OP_ALLOCA ? wf_ir_aux_lo(sf->aux[sbase].imm_u64) : 0u;
         const bool d_in_alloca = dop == WF_IR_OP_ALLOCA && sf->op0[dbase] == BUSTER_WF_IR_VAL_NONE && dconst &&
                                  doff >= 0 && (uint64_t)doff <= (uint64_t)dsz && (uint64_t)count <= (uint64_t)dsz - (uint64_t)doff;
         const bool s_in_alloca = sop == WF_IR_OP_ALLOCA && sf->op0[sbase] == BUSTER_WF_IR_VAL_NONE && sconst &&
@@ -3532,18 +3532,18 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_memory(const WfOptSoAFunc* sf, W
     const uint32_t a = sf->op0[i];
     if (op == WF_IR_OP_AGG_LOAD)
     {
-        const uint32_t count = wf_ir_aux_lo(sf->imm_u64[i]);
+        const uint32_t count = wf_ir_aux_lo(sf->aux[i].imm_u64);
         *frame_off = wf_b2_frame_add(*frame_off, count, 16u);
         cur_m = wf_b2_soa_push_m(cur_m, WF_MOP2_LEA_FRAME, 8u, 0u, BUSTER_WF_VMOP_F_HAS_MEM | BUSTER_WF_VMOP_F_MEM_FRAME, i, vd,
                                  ni, ni, ni, -(int32_t)*frame_off, 0u);
         if (count != 0u)
         {
-            cur_m = wf_b2_soa_push_copy(sf, ctx, folded, match_bits, cur_m, i, ni, -(int32_t)*frame_off, a, count, wf_ir_aux_hi(sf->imm_u64[i]), false);
+            cur_m = wf_b2_soa_push_copy(sf, ctx, folded, match_bits, cur_m, i, ni, -(int32_t)*frame_off, a, count, wf_ir_aux_hi(sf->aux[i].imm_u64), false);
         }
     }
     else if (op == WF_IR_OP_AGG_STORE)
     {
-        const uint32_t count = wf_ir_aux_lo(sf->imm_u64[i]);
+        const uint32_t count = wf_ir_aux_lo(sf->aux[i].imm_u64);
         uint32_t from = sf->op1[i];
         const bool lands = wf_b2_soa_lands(sf, ctx, b, i, from, a, count);
         const WfB2SoaPlace to = count != 0u ? wf_b2_soa_place(sf, ctx, folded, match_bits, a) : (WfB2SoaPlace){ .base = a };
@@ -3556,10 +3556,10 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_memory(const WfOptSoAFunc* sf, W
         }
         else
         {
-            uint32_t piece = wf_ir_aux_hi(sf->imm_u64[i]);
+            uint32_t piece = wf_ir_aux_hi(sf->aux[i].imm_u64);
             if (wf_b2_soa_reads_source(sf, ctx, live_bar_bits, b, i, from))
             {
-                const uint32_t lpiece = wf_ir_aux_hi(sf->imm_u64[from]);
+                const uint32_t lpiece = wf_ir_aux_hi(sf->aux[from].imm_u64);
                 const uint32_t comb_piece = lpiece > piece ? lpiece : piece;
                 if (wf_b2_soa_copy_peel_cold(sf, a, sf->op0[from], count, comb_piece))
                 {
@@ -3579,10 +3579,10 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_memory(const WfOptSoAFunc* sf, W
     {
         const uint32_t s = sf->op1[i];
         const uint32_t n = sf->op2[i];
-        const bool sized = sf->op[n] == WF_IR_OP_ICONST && sf->imm_u64[n] <= (uint64_t)INT32_MAX;
-        const uint32_t count = sized ? (uint32_t)sf->imm_u64[n] : 0u;
+        const bool sized = sf->op[n] == WF_IR_OP_ICONST && sf->aux[n].imm_u64 <= (uint64_t)INT32_MAX;
+        const uint32_t count = sized ? (uint32_t)sf->aux[n].imm_u64 : 0u;
         const bool filled = op == WF_IR_OP_MEMSET && sf->op[s] == WF_IR_OP_ICONST;
-        const int32_t byte = filled ? (int32_t)(sf->imm_u64[s] & 0xFFu) : 0;
+        const int32_t byte = filled ? (int32_t)(sf->aux[s].imm_u64 & 0xFFu) : 0;
         const uint8_t fl = (uint8_t)(BUSTER_WF_VMOP_F_SIDE_EFFECT | (sized ? BUSTER_WF_VMOP_F_HAS_IMM : 0u));
         const bool small = sized && count <= BUSTER_WF_B2_SMALL_COPY;
         if (sized && use_cnt[n] > 0u && --use_cnt[n] == 0u)
@@ -3596,7 +3596,7 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_memory(const WfOptSoAFunc* sf, W
         else if (op == WF_IR_OP_MEMCPY && small)
         {
             const WfB2SoaPlace to = wf_b2_soa_place(sf, ctx, folded, match_bits, a);
-            cur_m = wf_b2_soa_push_copy(sf, ctx, folded, match_bits, cur_m, i, to.base, to.disp, s, count, wf_ir_aux_hi(sf->imm_u64[i]), false);
+            cur_m = wf_b2_soa_push_copy(sf, ctx, folded, match_bits, cur_m, i, to.base, to.disp, s, count, wf_ir_aux_hi(sf->aux[i].imm_u64), false);
         }
         else if (filled && small)
         {
@@ -3642,11 +3642,11 @@ static BUSTER_B2_PROMO_COLD_PMOST bool wf_b2_soa_agg_unpack_info(const WfOptSoAF
         const bool is_call = aop == WF_IR_OP_CALL || aop == WF_IR_OP_CALL_IND;
         if (is_param)
         {
-            cls = (uint8_t)(sf->meta[a] >> BUSTER_WF_IR_ABI_SHIFT);
+            cls = (uint8_t)(sf->aux[a].meta >> BUSTER_WF_IR_ABI_SHIFT);
         }
         else if (is_call)
         {
-            const uint32_t desc = sf->meta[a] >> BUSTER_WF_IR_CALL_ABI_SHIFT;
+            const uint32_t desc = sf->aux[a].meta >> BUSTER_WF_IR_CALL_ABI_SHIFT;
             cls = desc != 0u ? (uint8_t)fn->const_pool[desc - 1u].hi : (uint8_t)WF_IR_ABI_NONE;
         }
         if (wf_ir_abi_part(cls, 0u) + wf_ir_abi_part(cls, 1u) != 0u)
@@ -3664,7 +3664,7 @@ static BUSTER_B2_PROMO_COLD_PMOST bool wf_b2_soa_agg_unpack_info(const WfOptSoAF
                     {
                         continue;
                     }
-                    const uint32_t off = wf_ir_aux_lo(sf->imm_u64[j]);
+                    const uint32_t off = wf_ir_aux_lo(sf->aux[j].imm_u64);
                     const uint32_t part = off >> 3;
                     if (sf->op[j] == WF_IR_OP_AGG_GET && sf->op0[j] == a && (off == 0u || off == 8u) &&
                         ((seen >> part) & 1u) == 0u && wf_b2_abi_part_matches_ty(cls, part, sf->ty[j]))
@@ -3701,8 +3701,8 @@ static BUSTER_B2_PROMO_COLD_PMOST bool wf_b2_soa_agg_unpack_info(const WfOptSoAF
                             break;
                         }
                         const uint32_t p = sf->op0[j];
-                        const uint8_t pcls = (uint8_t)(sf->meta[p] >> BUSTER_WF_IR_ABI_SHIFT);
-                        const uint32_t off = wf_ir_aux_lo(sf->imm_u64[j]);
+                        const uint8_t pcls = (uint8_t)(sf->aux[p].meta >> BUSTER_WF_IR_ABI_SHIFT);
+                        const uint32_t off = wf_ir_aux_lo(sf->aux[j].imm_u64);
                         const uint32_t part = off >> 3;
                         const uint64_t pbit = UINT64_C(1) << p;
                         const bool dup = part == 0u ? (seen_p0 & pbit) != 0u : (seen_p1 & pbit) != 0u;
@@ -3762,7 +3762,7 @@ static BUSTER_B2_PROMO_COLD bool wf_b2_soa_agg_make_matches_cls(const WfOptSoAFu
     bool ok = false;
     if (op == WF_IR_OP_AGG_MAKE)
     {
-        const uint32_t off0 = wf_ir_aux_hi(sf->imm_u64[av]);
+        const uint32_t off0 = wf_ir_aux_hi(sf->aux[av].imm_u64);
         const uint32_t a0 = sf->op0[av];
         if (off0 == 0u && p0 != 0u && p1 == 0u && wf_b2_abi_part_matches_ty(cls, 0u, sf->ty[a0]))
         {
@@ -3812,7 +3812,7 @@ static BUSTER_B2_PROMO_COLD_PMOST WfOptMop* wf_b2_soa_match_agg_op_cold(const Wf
     if (op == WF_IR_OP_AGG_GET)
     {
         const uint32_t a = sf->op0[i];
-        const uint32_t off = wf_ir_aux_lo(sf->imm_u64[i]);
+        const uint32_t off = wf_ir_aux_lo(sf->aux[i].imm_u64);
         uint8_t ucls = WF_IR_ABI_NONE;
         if (wf_b2_soa_agg_unpack_info(sf, ctx, b, a, &ucls))
         {
@@ -3821,7 +3821,7 @@ static BUSTER_B2_PROMO_COLD_PMOST WfOptMop* wf_b2_soa_match_agg_op_cold(const Wf
             {
                 ctx->has_unpacked_param = true;
                 cur_m = wf_b2_soa_push_m(cur_m, WF_MOP2_PARAM_IN, w, (uint8_t)(1u + part), 0u, i, vd, nval, nval, nval,
-                                         0, wf_ir_aux_lo(sf->imm_u64[a]));
+                                         0, wf_ir_aux_lo(sf->aux[a].imm_u64));
             }
             else
             {
@@ -3838,8 +3838,8 @@ static BUSTER_B2_PROMO_COLD_PMOST WfOptMop* wf_b2_soa_match_agg_op_cold(const Wf
     }
     else
     {
-        const uint32_t sz = wf_ir_aux_lo(sf->imm_u64[i]);
-        const uint32_t off0 = op == WF_IR_OP_AGG_MAKE ? wf_ir_aux_hi(sf->imm_u64[i]) : 0u;
+        const uint32_t sz = wf_ir_aux_lo(sf->aux[i].imm_u64);
+        const uint32_t off0 = op == WF_IR_OP_AGG_MAKE ? wf_ir_aux_hi(sf->aux[i].imm_u64) : 0u;
         const uint32_t a0 = sf->op0[i];
         const uint8_t w0 = wf_b2_type_width(sf->ty[a0]);
         const uint32_t need = off0 + w0 > sz ? off0 + w0 : sz;
@@ -3869,8 +3869,8 @@ static BUSTER_B2_PROMO_COLD_PMOST WfOptMop* wf_b2_soa_match_param_agg_cold(const
                                                                            uint32_t b, uint32_t i, uint8_t w, uint32_t vd)
 {
     const uint32_t nval = sf->val_count;
-    const uint8_t cls = (uint8_t)(sf->meta[i] >> BUSTER_WF_IR_ABI_SHIFT);
-    const uint32_t nth = wf_ir_aux_lo(sf->imm_u64[i]);
+    const uint8_t cls = (uint8_t)(sf->aux[i].meta >> BUSTER_WF_IR_ABI_SHIFT);
+    const uint32_t nth = wf_ir_aux_lo(sf->aux[i].imm_u64);
     if (BUSTER_UNLIKELY(sf->has_agg_ops) && wf_b2_soa_agg_unpack_info(sf, ctx, b, i, NULL))
     {
         wf_b2_soa_fold(folded, match_bits, i);
@@ -3902,7 +3902,7 @@ static BUSTER_B2_PROMO_COLD_PMOST WfOptMop* wf_b2_soa_match_ret_agg_cold(const W
     const uint8_t rw = wf_b2_type_width(sf->ty[rv]);
     const bool agg = sf->ty[rv] == WF_IR_TY_AGG;
     const bool none = sf->op[rv] == WF_IR_OP_UNDEF;
-    const uint8_t rcls = agg ? (uint8_t)(sf->meta[i] >> BUSTER_WF_IR_ABI_SHIFT) : 0u;
+    const uint8_t rcls = agg ? (uint8_t)(sf->aux[i].meta >> BUSTER_WF_IR_ABI_SHIFT) : 0u;
     bool did_make = false;
     if (BUSTER_UNLIKELY(sf->has_agg_ops && agg && rv < ni &&
                         (sf->op[rv] == WF_IR_OP_AGG_MAKE || sf->op[rv] == WF_IR_OP_AGG_MAKE2)))
@@ -4014,7 +4014,7 @@ static BUSTER_B2_PROMO_COLD_PMOST bool wf_b2_soa_call_agg_make_cold(
         else if (cls != WF_IR_ABI_EMPTY && cls != WF_IR_ABI_X87 && cb->nstack + 2u <= 72u)
         {
             const uint32_t slot_bytes = (size + 7u) & ~7u;
-            const uint32_t m_off0 = sf->op[av] == WF_IR_OP_AGG_MAKE ? wf_ir_aux_hi(sf->imm_u64[av]) : 0u;
+            const uint32_t m_off0 = sf->op[av] == WF_IR_OP_AGG_MAKE ? wf_ir_aux_hi(sf->aux[av].imm_u64) : 0u;
             const uint32_t m_w0 = wf_b2_type_width(sf->ty[sf->op0[av]]);
             const uint32_t m_w1 = sf->op[av] == WF_IR_OP_AGG_MAKE2 ? wf_b2_type_width(sf->ty[sf->op1[av]]) : 0u;
             const bool direct_stk = sf->op[av] == WF_IR_OP_AGG_MAKE ? (m_off0 + m_w0 <= slot_bytes)
@@ -4054,9 +4054,9 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_call_abi(const WfOptSoAFunc* sf,
 {
     const WfOptFunc* const fn = sf->base_fn;
     const uint32_t ni = sf->val_count;
-    const uint32_t aoff = wf_ir_aux_lo(sf->imm_u64[i]);
-    const uint32_t acnt = wf_ir_aux_hi(sf->imm_u64[i]);
-    const uint32_t meta = sf->meta[i];
+    const uint32_t aoff = wf_ir_aux_lo(sf->aux[i].imm_u64);
+    const uint32_t acnt = wf_ir_aux_hi(sf->aux[i].imm_u64);
+    const uint32_t meta = sf->aux[i].meta;
     const uint32_t first = meta >> BUSTER_WF_IR_CALL_ABI_SHIFT;
     const WfOptConst128* next = first != 0u ? &fn->const_pool[first - 1u] : NULL;
     const bool returns_agg = sf->ty[i] == WF_IR_TY_AGG && next != NULL;
@@ -4185,7 +4185,7 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_call_abi(const WfOptSoAFunc* sf,
     const uint8_t how = sf->ty[i] == WF_IR_TY_F80 ? BUSTER_WF_B2_RESULT_X87 : sf->ty[i] == WF_IR_TY_I128 ? BUSTER_WF_B2_RESULT_PAIR : 0u;
     cur_m = wf_b2_soa_push_m(cur_m, op == WF_IR_OP_CALL_IND ? WF_MOP2_CALL_IND : WF_MOP2_CALL_REL, returns_agg ? 0u : w,
                              (uint8_t)(al | how), BUSTER_WF_VMOP_F_SIDE_EFFECT, i, returns_agg ? ni : vd,
-                             op == WF_IR_OP_CALL_IND ? sf->op0[i] : ni, ni, ni, 0, sf->alias_id[i]);
+                             op == WF_IR_OP_CALL_IND ? sf->op0[i] : ni, ni, ni, 0, sf->aux[i].alias_id);
     cur_m -= nregs;
     memcpy(cur_m, regs, (size_t)nregs * sizeof(WfOptMop));
     cur_m -= nstack;
@@ -4196,7 +4196,7 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_call_abi(const WfOptSoAFunc* sf,
 // Whether call row I passes or returns anything but plain integers, pointers, float and double.
 static inline bool wf_b2_soa_call_is_plain(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx, uint32_t i)
 {
-    return (sf->meta[i] >> BUSTER_WF_IR_CALL_ABI_SHIFT) == 0u && !ctx->has_wide;
+    return (sf->aux[i].meta >> BUSTER_WF_IR_CALL_ABI_SHIFT) == 0u && !ctx->has_wide;
 }
 
 // Whether row I computes on __int128 or long double: only moves, same-type bitcasts, bitcasts with a vector, loads,
@@ -4218,7 +4218,7 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_wide(const WfOptSoAFunc* sf, con
     const uint32_t ni = sf->val_count;
     const uint32_t nops = wf_b2_ir_std_op_count(op);
     const bool compares = op == WF_IR_OP_ICMP || op == WF_IR_OP_FCMP;
-    const uint8_t pred = compares ? (uint8_t)wf_ir_aux_lo(sf->imm_u64[i]) : 0u;
+    const uint8_t pred = compares ? (uint8_t)wf_ir_aux_lo(sf->aux[i].imm_u64) : 0u;
     const uint8_t traps = (op >= WF_IR_OP_SDIV && op <= WF_IR_OP_UREM) || wf_b2_bit_get(ctx->root_bits, i)
                               ? BUSTER_WF_VMOP_F_SIDE_EFFECT
                               : 0u;
@@ -4279,10 +4279,10 @@ static BUSTER_B2_COLD_PMOST WfOptMop* wf_b2_soa_try_match_rmw(const WfOptSoAFunc
         uint32_t raux = am.sym_id;
         uint32_t rs2 = ni;
         // One field holds the immediate or a RIP-relative operand's symbol, not both (as STORE_MI below).
-        if (sf->op[rhs] == WF_IR_OP_ICONST && wf_b2_fits_i32(sf->imm_u64[rhs]) && am.mem_flags != BUSTER_WF_VMOP_F_MEM_RIP)
+        if (sf->op[rhs] == WF_IR_OP_ICONST && wf_b2_fits_i32(sf->aux[rhs].imm_u64) && am.mem_flags != BUSTER_WF_VMOP_F_MEM_RIP)
         {
             rfl |= BUSTER_WF_VMOP_F_HAS_IMM;
-            raux = (uint32_t)(int32_t)(int64_t)sf->imm_u64[rhs];
+            raux = (uint32_t)(int32_t)(int64_t)sf->aux[rhs].imm_u64;
             if (use_cnt[rhs] > 0u && --use_cnt[rhs] == 0u)
             {
                 wf_b2_soa_fold(folded, match_bits, rhs);
@@ -4337,12 +4337,12 @@ static uint32_t wf_b2_soa_rot_unmask(const WfOptSoAFunc* sf, uint32_t v, uint64_
     {
         const uint32_t p0 = sf->op0[v];
         const uint32_t p1 = sf->op1[v];
-        if (p1 < ni && sf->op[p1] == WF_IR_OP_ICONST && sf->imm_u64[p1] == mask)
+        if (p1 < ni && sf->op[p1] == WF_IR_OP_ICONST && sf->aux[p1].imm_u64 == mask)
         {
             res = p0;
             *out_k = p1;
         }
-        else if (p0 < ni && sf->op[p0] == WF_IR_OP_ICONST && sf->imm_u64[p0] == mask)
+        else if (p0 < ni && sf->op[p0] == WF_IR_OP_ICONST && sf->aux[p0].imm_u64 == mask)
         {
             res = p1;
             *out_k = p0;
@@ -4367,7 +4367,7 @@ static bool wf_b2_soa_rot_neg_of(const WfOptSoAFunc* sf, uint32_t v, uint32_t n,
         else if (sf->op[v] == WF_IR_OP_SUB && sf->op1[v] == n && sf->op0[v] < ni &&
                  sf->op[sf->op0[v]] == WF_IR_OP_ICONST)
         {
-            const uint64_t kv = sf->imm_u64[sf->op0[v]];
+            const uint64_t kv = sf->aux[sf->op0[v]].imm_u64;
             if (masked ? (kv & mask) == 0u : kv == (uint64_t)bits)
             {
                 *out_k = sf->op0[v];
@@ -4408,8 +4408,8 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_rot_core(const WfOptSoAFunc* sf,
 
     if (cl_v < ni && cr_v < ni && sf->op[cl_v] == WF_IR_OP_ICONST && sf->op[cr_v] == WF_IR_OP_ICONST)
     {
-        const uint64_t c_l = sf->imm_u64[cl_v];
-        const uint64_t c_r = sf->imm_u64[cr_v];
+        const uint64_t c_l = sf->aux[cl_v].imm_u64;
+        const uint64_t c_r = sf->aux[cr_v].imm_u64;
         if (c_l > 0u && c_l < bits && c_r > 0u && c_r < bits && c_l + c_r == bits)
         {
             matched = true;
@@ -4619,7 +4619,7 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_alu_bmi(const WfOptSoAFunc* sf, 
     const uint8_t* const restrict sf_op = sf->op;
     const uint32_t* const restrict sf_op0 = sf->op0;
     const uint32_t* const restrict sf_op1 = sf->op1;
-    const uint64_t* const restrict sf_imm = sf->imm_u64;
+    const WfOptInstAux* const restrict aux = sf->aux;
     uint32_t* const restrict use_cnt = ctx->use_cnt;
     const uint32_t* const restrict inst_bb = ctx->inst_bb;
 
@@ -4648,7 +4648,7 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_alu_bmi(const WfOptSoAFunc* sf, 
             cur_m = wf_b2_soa_push_m(cur_m, WF_MOP2_BLSI, w, 0u, 0u, i, vd, a, ni, ni, 0, 0u);
         }
         else if (sf_op[rhs] == WF_IR_OP_SUB && use_cnt[rhs] == 1u && inst_bb[rhs] == b && sf_op0[rhs] == a &&
-                 sf_op[sf_op1[rhs]] == WF_IR_OP_ICONST && sf_imm[sf_op1[rhs]] == 1u)
+                 sf_op[sf_op1[rhs]] == WF_IR_OP_ICONST && aux[sf_op1[rhs]].imm_u64 == 1u)
         {
             const uint32_t c1 = sf_op1[rhs];
             wf_b2_soa_fold(folded, match_bits, rhs);
@@ -4661,7 +4661,7 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_alu_bmi(const WfOptSoAFunc* sf, 
         }
     }
     else if (op == WF_IR_OP_ADD && sf_op[rhs] == WF_IR_OP_SHL && use_cnt[rhs] == 1u && inst_bb[rhs] == b &&
-             sf_op[sf_op1[rhs]] == WF_IR_OP_ICONST && sf_imm[sf_op1[rhs]] >= 1u && sf_imm[sf_op1[rhs]] <= 3u)
+             sf_op[sf_op1[rhs]] == WF_IR_OP_ICONST && aux[sf_op1[rhs]].imm_u64 >= 1u && aux[sf_op1[rhs]].imm_u64 <= 3u)
     {
         const uint32_t sc_id = sf_op1[rhs];
         wf_b2_soa_fold(folded, match_bits, rhs);
@@ -4670,7 +4670,7 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_alu_bmi(const WfOptSoAFunc* sf, 
         {
             wf_b2_soa_fold(folded, match_bits, sc_id);
         }
-        cur_m = wf_b2_soa_push_m(cur_m, WF_MOP2_LEA_SIB, w, wf_b2_pack_cc_scale(0u, (uint8_t)sf_imm[sc_id], false), 0u,
+        cur_m = wf_b2_soa_push_m(cur_m, WF_MOP2_LEA_SIB, w, wf_b2_pack_cc_scale(0u, (uint8_t)aux[sc_id].imm_u64, false), 0u,
                                  i, vd, a, sf_op0[rhs], ni, 0, 0u);
     }
     return cur_m;
@@ -4700,7 +4700,7 @@ static BUSTER_B2_NOINLINE WfOptMop* wf_b2_soa_match_alu(const WfOptSoAFunc* sf, 
 {
     const uint32_t ni = sf->val_count;
     const uint8_t* const restrict sf_op = sf->op;
-    const uint64_t* const restrict sf_imm = sf->imm_u64;
+    const WfOptInstAux* const restrict aux = sf->aux;
     uint32_t* const restrict use_cnt = ctx->use_cnt;
 
     uint32_t a = sf->op0[i];
@@ -4724,16 +4724,16 @@ static BUSTER_B2_NOINLINE WfOptMop* wf_b2_soa_match_alu(const WfOptSoAFunc* sf, 
     }
     if (__builtin_expect(cur_m == prev_m, 1))
     {
-        if (commut && sf_op[a] == WF_IR_OP_ICONST && wf_b2_fits_i32(sf_imm[a]) &&
-            !(sf_op[rhs] == WF_IR_OP_ICONST && wf_b2_fits_i32(sf_imm[rhs])))
+        if (commut && sf_op[a] == WF_IR_OP_ICONST && wf_b2_fits_i32(aux[a].imm_u64) &&
+            !(sf_op[rhs] == WF_IR_OP_ICONST && wf_b2_fits_i32(aux[rhs].imm_u64)))
         {
             const uint32_t t = a;
             a = rhs;
             rhs = t;
         }
-        if (sf_op[rhs] == WF_IR_OP_ICONST && wf_b2_fits_i32(sf_imm[rhs]))
+        if (sf_op[rhs] == WF_IR_OP_ICONST && wf_b2_fits_i32(aux[rhs].imm_u64))
         {
-            const int32_t imm = (int32_t)(int64_t)sf_imm[rhs];
+            const int32_t imm = (int32_t)(int64_t)aux[rhs].imm_u64;
             if (use_cnt[rhs] > 0u && --use_cnt[rhs] == 0u)
             {
                 wf_b2_soa_fold(folded, match_bits, rhs);
@@ -4813,7 +4813,7 @@ static BUSTER_B2_COLD_PMOST WfOptMop* wf_b2_soa_match_cond_br_other(const WfOptS
         wf_b2_soa_fold(folded, match_bits, cond);
         ctx->use_cnt[cond] = 0u;
         bool swap = false;
-        const uint8_t cc = wf_b2_fcmp_to_x86_cc(wf_ir_aux_lo(sf->imm_u64[cond]), &swap);
+        const uint8_t cc = wf_b2_fcmp_to_x86_cc(wf_ir_aux_lo(sf->aux[cond].imm_u64), &swap);
         cur_m = wf_b2_soa_push_m(cur_m, WF_MOP2_JCC, 0u, wf_b2_pack_cc_scale(cc, 0u, false),
                                  BUSTER_WF_VMOP_F_SIDE_EFFECT, i, ni, ni, ni, ni, (int32_t)sf->op1[i], sf->op2[i]);
         cur_m = wf_b2_soa_push_m(cur_m, WF_MOP2_UCOMIS_RR, wf_b2_type_width(sf->ty[sf->op0[cond]]), 0u,
@@ -4825,7 +4825,7 @@ static BUSTER_B2_COLD_PMOST WfOptMop* wf_b2_soa_match_cond_br_other(const WfOptS
         // mask.any or mask.all: no other such row gives a condition.
         wf_b2_soa_fold(folded, match_bits, cond);
         ctx->use_cnt[cond] = 0u;
-        const uint8_t cc = wf_b2_mask_cc(wf_ir_vec_what(wf_ir_aux_lo(sf->imm_u64[cond])));
+        const uint8_t cc = wf_b2_mask_cc(wf_ir_vec_what(wf_ir_aux_lo(sf->aux[cond].imm_u64)));
         cur_m = wf_b2_soa_push_m(cur_m, WF_MOP2_JCC, 0u, wf_b2_pack_cc_scale(cc, 0u, false), BUSTER_WF_VMOP_F_SIDE_EFFECT, i, ni, ni, ni, ni, (int32_t)sf->op1[i], sf->op2[i]);
         cur_m = wf_b2_soa_push_mask_test(sf, ctx, folded, match_bits, cur_m, i, cond);
     }
@@ -4915,8 +4915,8 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_cond_reads_written_home(const WfOptSoAF
         if (!reads && sf->op[cond] == WF_IR_OP_ICMP)
         {
             // What else the branch can take in: an AND that is compared with 0, and a load on the right.
-            const bool a_zero = ca < ni && sf->op[ca] == WF_IR_OP_ICONST && sf->imm_u64[ca] == 0u;
-            const bool b_zero = cb < ni && sf->op[cb] == WF_IR_OP_ICONST && sf->imm_u64[cb] == 0u;
+            const bool a_zero = ca < ni && sf->op[ca] == WF_IR_OP_ICONST && sf->aux[ca].imm_u64 == 0u;
+            const bool b_zero = cb < ni && sf->op[cb] == WF_IR_OP_ICONST && sf->aux[cb].imm_u64 == 0u;
             const uint32_t bits = b_zero ? ca : a_zero ? cb : BUSTER_WF_IR_VAL_NONE;
             if (bits < ni && sf->op[bits] == WF_IR_OP_AND)
             {
@@ -5337,7 +5337,7 @@ static BUSTER_B2_COLD void wf_b2_soa_rank_frame_cold(const WfOptSoAFunc* sf, con
     uint32_t pos_keys[BUSTER_WF_B2_FRAME_RANK_WIN] __attribute__((aligned(64)));
     const uint64_t* const restrict alloca_bits = ctx->alloca_bits;
     const uint32_t* const restrict sf_op0 = sf->op0;
-    const uint64_t* const restrict sf_imm = sf->imm_u64;
+    const WfOptInstAux* const restrict aux = sf->aux;
     const uint32_t* const restrict use_cnt = ctx->use_cnt;
 
     uint32_t n = 0u;
@@ -5352,8 +5352,8 @@ static BUSTER_B2_COLD void wf_b2_soa_rank_frame_cold(const WfOptSoAFunc* sf, con
             const uint32_t ai = (w << 6) + bit;
             if (sf_op0[ai] == BUSTER_WF_IR_VAL_NONE)
             {
-                const uint32_t sz = wf_ir_aux_lo(sf_imm[ai]);
-                const uint32_t al = wf_ir_aux_hi(sf_imm[ai]);
+                const uint32_t sz = wf_ir_aux_lo(aux[ai].imm_u64);
+                const uint32_t al = wf_ir_aux_hi(aux[ai].imm_u64);
                 const uint32_t eff = sz == 0u ? 8u : sz;
                 const uint32_t u = (eff + 7u) >> 3;
                 rows[n] = ai;
@@ -5529,8 +5529,8 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_match(WfOptB2Work* work, const WfOptSoA
                     }
                     else
                     {
-                        const uint32_t poff = wf_ir_aux_lo(sf->imm_u64[pi]);
-                        const uint32_t pcnt = wf_ir_aux_hi(sf->imm_u64[pi]);
+                        const uint32_t poff = wf_ir_aux_lo(sf->aux[pi].imm_u64);
+                        const uint32_t pcnt = wf_ir_aux_hi(sf->aux[pi].imm_u64);
                         for (uint32_t a = 0u; a < pcnt; a += 1u)
                         {
                             const uint32_t av = fn->phi_args[poff + a];
@@ -5599,11 +5599,11 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_match(WfOptB2Work* work, const WfOptSoA
                     const uint32_t ai = (w << 6) + bit;
                     if (sf->op0[ai] == BUSTER_WF_IR_VAL_NONE)
                     {
-                        const uint32_t al = wf_ir_aux_hi(sf->imm_u64[ai]);
+                        const uint32_t al = wf_ir_aux_hi(sf->aux[ai].imm_u64);
                         out->has_overaligned_local |= al > 16u;
                         if (((live_bits[w] >> bit) & 1u) != 0u)
                         {
-                            const uint32_t sz = wf_ir_aux_lo(sf->imm_u64[ai]);
+                            const uint32_t sz = wf_ir_aux_lo(sf->aux[ai].imm_u64);
                             frame_off = wf_b2_frame_add(frame_off, sz == 0u ? 8u : sz, al < 8u ? 8u : al);
                             alloca_off[ai] = frame_off;
                             live_static += 1u;
@@ -5677,7 +5677,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_match(WfOptB2Work* work, const WfOptSoA
                                 break;
                             case WF_IR_OP_ICONST:
                             {
-                                const uint64_t uv = sf->imm_u64[i];
+                                const uint64_t uv = sf->aux[i].imm_u64;
                                 if (wf_b2_fits_i32(uv))
                                 {
                                     const int32_t iv = (int32_t)(int64_t)uv;
@@ -5698,13 +5698,13 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_match(WfOptB2Work* work, const WfOptSoA
                             {
                                 const uint32_t p0 = sf->op0[i];
                                 const uint32_t p1 = sf->op1[i];
-                                if (sf_op[p1] == WF_IR_OP_ICONST && wf_b2_fits_i32(sf->imm_u64[p1]))
+                                if (sf_op[p1] == WF_IR_OP_ICONST && wf_b2_fits_i32(sf->aux[p1].imm_u64))
                                 {
                                     if (use_cnt[p1] > 0u && --use_cnt[p1] == 0u)
                                     {
                                         wf_b2_soa_fold_mw(folded, match_bits, w_idx, &mw, p1);
                                     }
-                                    const int32_t d = (int32_t)sf->imm_u64[p1];
+                                    const int32_t d = (int32_t)sf->aux[p1].imm_u64;
                                     // With a shared computed goto, shortening cold handlers can slow down the hot ones
                                     // by moving their branches (#6292). Keep the two LEAs for member values there.
                                     if (sf_op[p0] == WF_IR_OP_ALLOCA && sf->op0[p0] == BUSTER_WF_IR_VAL_NONE && d >= 0 &&
@@ -5723,7 +5723,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_match(WfOptB2Work* work, const WfOptSoA
                                     }
                                 }
                                 else if (sf_op[p1] == WF_IR_OP_SHL && use_cnt[p1] == 1u && ctx->inst_bb[p1] == b &&
-                                         sf_op[sf->op1[p1]] == WF_IR_OP_ICONST && sf->imm_u64[sf->op1[p1]] <= 3u)
+                                         sf_op[sf->op1[p1]] == WF_IR_OP_ICONST && sf->aux[sf->op1[p1]].imm_u64 <= 3u)
                                 {
                                     const uint32_t sc_id = sf->op1[p1];
                                     wf_b2_soa_fold_mw(folded, match_bits, w_idx, &mw, p1);
@@ -5733,7 +5733,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_match(WfOptB2Work* work, const WfOptSoA
                                         wf_b2_soa_fold_mw(folded, match_bits, w_idx, &mw, sc_id);
                                     }
                                     cur_m = wf_b2_soa_push_m(cur_m, WF_MOP2_LEA_SIB, w,
-                                                             wf_b2_pack_cc_scale(0u, (uint8_t)sf->imm_u64[sc_id], false),
+                                                             wf_b2_pack_cc_scale(0u, (uint8_t)sf->aux[sc_id].imm_u64, false),
                                                              0u, i, vd, p0, sf->op0[p1], nval, 0, 0u);
                                 }
                                 else
@@ -5776,7 +5776,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_match(WfOptB2Work* work, const WfOptSoA
                                 {
                                     const WfB2SoaAddr am = wf_b2_soa_match_addr(sf, ctx, alloca_off, folded, match_bits,
                                                                                 w_idx, &mw, b, ptr_v);
-                                    if (sf_op[val_v] == WF_IR_OP_ICONST && wf_b2_fits_i32(sf->imm_u64[val_v]) &&
+                                    if (sf_op[val_v] == WF_IR_OP_ICONST && wf_b2_fits_i32(sf->aux[val_v].imm_u64) &&
                                         am.mem_flags != BUSTER_WF_VMOP_F_MEM_RIP)
                                     {
                                         if (use_cnt[val_v] > 0u && --use_cnt[val_v] == 0u)
@@ -5788,7 +5788,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_match(WfOptB2Work* work, const WfOptSoA
                                             (uint8_t)(BUSTER_WF_VMOP_F_SIDE_EFFECT | BUSTER_WF_VMOP_F_HAS_MEM |
                                                       BUSTER_WF_VMOP_F_HAS_IMM | am.mem_flags),
                                             i, nval, am.base_v, am.idx_v, nval, am.disp,
-                                            (uint32_t)(int32_t)(int64_t)sf->imm_u64[val_v]);
+                                            (uint32_t)(int32_t)(int64_t)sf->aux[val_v].imm_u64);
                                     }
                                     else
                                     {
@@ -5803,7 +5803,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_match(WfOptB2Work* work, const WfOptSoA
                             }
                             case WF_IR_OP_BR:
                                 cur_m = wf_b2_soa_push_m(cur_m, WF_MOP2_JMP, 0u, 0u, BUSTER_WF_VMOP_F_SIDE_EFFECT, i,
-                                                         nval, nval, nval, nval, (int32_t)wf_ir_aux_lo(sf->imm_u64[i]),
+                                                         nval, nval, nval, nval, (int32_t)wf_ir_aux_lo(sf->aux[i].imm_u64),
                                                          0u);
                                 break;
                             case WF_IR_OP_COND_BR:
@@ -5819,11 +5819,11 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_match(WfOptB2Work* work, const WfOptSoA
                                 {
                                     wf_b2_soa_fold_mw(folded, match_bits, w_idx, &mw, cond);
                                     use_cnt[cond] = 0u;
-                                    uint32_t pred = wf_ir_aux_lo(sf->imm_u64[cond]);
+                                    uint32_t pred = wf_ir_aux_lo(sf->aux[cond].imm_u64);
                                     uint32_t ca = sf->op0[cond];
                                     uint32_t cb = sf->op1[cond];
-                                    if (sf_op[ca] == WF_IR_OP_ICONST && wf_b2_fits_i32(sf->imm_u64[ca]) &&
-                                        !(sf_op[cb] == WF_IR_OP_ICONST && wf_b2_fits_i32(sf->imm_u64[cb])))
+                                    if (sf_op[ca] == WF_IR_OP_ICONST && wf_b2_fits_i32(sf->aux[ca].imm_u64) &&
+                                        !(sf_op[cb] == WF_IR_OP_ICONST && wf_b2_fits_i32(sf->aux[cb].imm_u64)))
                                     {
                                         const uint32_t t = ca;
                                         ca = cb;
@@ -5836,9 +5836,9 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_match(WfOptB2Work* work, const WfOptSoA
                                         BUSTER_WF_VMOP_F_SIDE_EFFECT, i, nval, nval, nval, nval, (int32_t)sf->op1[i],
                                         sf->op2[i]);
                                     const uint8_t cw = wf_b2_type_width(sf->ty[ca]);
-                                    if (sf_op[cb] == WF_IR_OP_ICONST && wf_b2_fits_i32(sf->imm_u64[cb]))
+                                    if (sf_op[cb] == WF_IR_OP_ICONST && wf_b2_fits_i32(sf->aux[cb].imm_u64))
                                     {
-                                        const int32_t imm = (int32_t)(int64_t)sf->imm_u64[cb];
+                                        const int32_t imm = (int32_t)(int64_t)sf->aux[cb].imm_u64;
                                         if (use_cnt[cb] > 0u && --use_cnt[cb] == 0u)
                                         {
                                             wf_b2_soa_fold_mw(folded, match_bits, w_idx, &mw, cb);
@@ -5932,8 +5932,8 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_match(WfOptB2Work* work, const WfOptSoA
                             }
                             case WF_IR_OP_PARAM:
                             {
-                                const uint8_t cls = (uint8_t)(sf->meta[i] >> BUSTER_WF_IR_ABI_SHIFT);
-                                const uint32_t nth = wf_ir_aux_lo(sf->imm_u64[i]);
+                                const uint8_t cls = (uint8_t)(sf->aux[i].meta >> BUSTER_WF_IR_ABI_SHIFT);
+                                const uint32_t nth = wf_ir_aux_lo(sf->aux[i].imm_u64);
                                 if (__builtin_expect(ty == WF_IR_TY_AGG && wf_ir_abi_part(cls, 0u) + wf_ir_abi_part(cls, 1u) != 0u, 0))
                                 {
                                     cur_m = wf_b2_soa_match_param_agg_cold(sf, ctx, folded, match_bits, cur_m, &frame_off, b, i, w, vd);
@@ -5957,7 +5957,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_match(WfOptB2Work* work, const WfOptSoA
                                     break;
                                 }
                                 cur_m = wf_b2_soa_push_m(cur_m, WF_MOP2_RET, rw,
-                                                         (sf->meta[i] & BUSTER_WF_IR_RET_SIGNED) != 0u ? BUSTER_WF_B2_ARG_SIGNED : 0u,
+                                                         (sf->aux[i].meta & BUSTER_WF_IR_RET_SIGNED) != 0u ? BUSTER_WF_B2_ARG_SIGNED : 0u,
                                                          BUSTER_WF_VMOP_F_SIDE_EFFECT, i, nval, rv, nval, nval, 0, 0u);
                                 break;
                             }
@@ -6005,14 +6005,14 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_match(WfOptB2Work* work, const WfOptSoA
                             {
                                 const bool agg = ty == WF_IR_TY_AGG;
                                 const int32_t at = agg ? wf_b2_soa_frame_object(&frame_off, 16u) : 0;
-                                const uint8_t cls = agg ? (uint8_t)(sf->meta[i] >> BUSTER_WF_IR_ABI_SHIFT)
+                                const uint8_t cls = agg ? (uint8_t)(sf->aux[i].meta >> BUSTER_WF_IR_ABI_SHIFT)
                                                     : ty == WF_IR_TY_F80  ? (uint8_t)WF_IR_ABI_X87
                                                     : ty == WF_IR_TY_I128 ? (uint8_t)WF_IR_ABI_INT_INT
                                                     : ty == WF_IR_TY_V128 ? (uint8_t)WF_IR_ABI_VEC16
                                                                           : 0u;
                                 cur_m = wf_b2_soa_push_m(cur_m, WF_MOP2_VA_ARG, w, cls,
                                                          (uint8_t)(BUSTER_WF_VMOP_F_SIDE_EFFECT | (agg ? BUSTER_WF_VMOP_F_MEM_FRAME : 0u)),
-                                                         i, vd, sf->op0[i], nval, nval, at, wf_ir_aux_lo(sf->imm_u64[i]));
+                                                         i, vd, sf->op0[i], nval, nval, at, wf_ir_aux_lo(sf->aux[i].imm_u64));
                                 break;
                             }
                             case WF_IR_OP_AGG_GET:
@@ -7550,7 +7550,7 @@ static BUSTER_B2_COLD void wf_b2_soa_emit_arg(WfB2SoaEmitCtx* ec, uint32_t j, co
 {
     const uint32_t v = wf_b2_soa_value_of(ec, m->v_src0);
     const uint8_t op = ec->sf->op[v];
-    const uint64_t imm = ec->sf->imm_u64[v];
+    const uint64_t imm = v < ec->sf->inst_count ? ec->sf->aux[v].imm_u64 : 0u;
     const uint16_t slot = (uint16_t)((loc >> 8) & 0xFFFFu);
     WfOptPhysMop pm = { WF_MOP2_ARG_MOV, m->width, m->cc_scale, 0u, BUSTER_WF_B2_REG_NONE, BUSTER_WF_B2_REG_NONE,
                         BUSTER_WF_B2_REG_NONE, BUSTER_WF_B2_REG_NONE, 0, 0 };
@@ -8353,7 +8353,7 @@ static BUSTER_B2_PROMO_COLD_PMOST void wf_b2_soa_ra_scan_params_abi(const WfOptS
         if (k < sf->inst_count && sf->op[k] == WF_IR_OP_PARAM)
         {
             const uint8_t ty = sf->ty[k];
-            const uint8_t cls = ty == WF_IR_TY_AGG       ? (uint8_t)(sf->meta[k] >> BUSTER_WF_IR_ABI_SHIFT)
+            const uint8_t cls = ty == WF_IR_TY_AGG       ? (uint8_t)(sf->aux[k].meta >> BUSTER_WF_IR_ABI_SHIFT)
                                 : ty == WF_IR_TY_I128    ? (uint8_t)WF_IR_ABI_INT_INT
                                 : ty == WF_IR_TY_F80     ? (uint8_t)WF_IR_ABI_X87
                                 : ty == WF_IR_TY_V128    ? (uint8_t)WF_IR_ABI_VEC16
@@ -9246,7 +9246,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_ra_build_intervals(WfOptIrArena* arena,
                 const uint8_t* const restrict sf_op = sf->op;
                 const uint32_t* const restrict sf_op0 = sf->op0;
                 const uint32_t* const restrict sf_op1 = sf->op1;
-                const uint64_t* const restrict sf_imm = sf->imm_u64;
+                const WfOptInstAux* const restrict aux = sf->aux;
                 const uint32_t* const restrict preds = fn->preds;
                 const uint32_t* const restrict phi_args = fn->phi_args;
                 BUSTER_B2_NOVEC
@@ -9276,8 +9276,8 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_ra_build_intervals(WfOptIrArena* arena,
                                 }
                                 else
                                 {
-                                    const uint32_t off = wf_ir_aux_lo(sf_imm[pi]);
-                                    const uint32_t cnt = wf_ir_aux_hi(sf_imm[pi]);
+                                    const uint32_t off = wf_ir_aux_lo(aux[pi].imm_u64);
+                                    const uint32_t cnt = wf_ir_aux_hi(aux[pi].imm_u64);
                                     v0 = cnt > 0u ? phi_args[off + 0u] : nval;
                                     v1 = cnt > 1u ? phi_args[off + 1u] : nval;
                                 }
@@ -10598,7 +10598,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_ra_alloc(WfOptIrArena* arena, const WfO
                 if (pref == BUSTER_WF_B2_REG_NONE)
                 {
                     const uint32_t a0 =
-                        sf_op[v] == WF_IR_OP_PHI2 ? sf_op0[v] : fn->phi_args[wf_ir_aux_lo(sf->imm_u64[v])];
+                        sf_op[v] == WF_IR_OP_PHI2 ? sf_op0[v] : fn->phi_args[wf_ir_aux_lo(sf->aux[v].imm_u64)];
                     if (a0 < nval && val_reg[a0] != BUSTER_WF_B2_REG_NONE)
                     {
                         pref = val_reg[a0];
