@@ -1849,11 +1849,12 @@ static void wf_engine_destroy(WfEngine* eng)
     eng->ro_str.map_bytes = 0u;
     eng->ro_str.ht_mapped = false;
     eng->ro_str.use_ht = false;
-    if (eng->ginit != NULL)
+    if (eng->init_stack != NULL)
     {
-        (void)munmap(eng->ginit, (size_t)BUSTER_WF_GINIT_MAX_LEVELS * sizeof(WfGInitLevel));
-        eng->ginit = NULL;
+        (void)munmap(eng->init_stack, sizeof(WfInitStack));
+        eng->init_stack = NULL;
         eng->ginit_top = 0u;
+        eng->init_frame_top = 0u;
     }
     if (eng->always_inline != NULL)
     {
@@ -2565,6 +2566,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->init_other.reloc_max_off = 0u;
     wf_init_note_rewind(eng, 0u);
     eng->init_rep_count = 0u;
+    eng->init_frame_top = 0u;
     eng->init_note_from = 0u;
     eng->elf_out_size = 0u;
     if (eng->elf_map != NULL || eng->elf_map_fd >= 0)
@@ -6027,9 +6029,9 @@ static void wf_rec_unit_finalize_cold(WfEngine* eng)
                     .ident_id = sf->field_id,
                     .byte_off = sf->byte_off,
                     .ty = sf->field_type,
-                    .bf_pos = wf_ty_is_bitfield(sf->field_type) ? (uint8_t)sf->bf_meta : 0u,
+                    .bf_pos = wf_ty_is_bitfield(sf->field_type) ? (uint8_t)wf_field_bit_off(sf) : 0u,
                     .bf_width = (uint8_t)((sf->bf_meta >> 8) & 0xffu),
-                    .code = (uint16_t)(sf->bf_meta >> BUSTER_WF_FIELD_CODE_SHIFT),
+                    .code = (uint16_t)wf_field_code(sf),
                 };
                 fcnt += 1u;
                 fi = sf->next_field;

@@ -845,7 +845,7 @@ BUSTER_WF_COLD
 static bool wf_ce_hides_member_cold(WfEngine* eng, const WfAddress* a, uint32_t ty, uint32_t fi)
 {
     const WfStructInfo info = eng->structs[(ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT];
-    bool hides = (wf_type_own_quals(eng, eng->struct_fields[fi].bf_meta >> BUSTER_WF_FIELD_CODE_SHIFT) & BUSTER_WF_TYPE_VOLATILE) != 0u;
+    bool hides = (wf_type_own_quals(eng, wf_field_code(&eng->struct_fields[fi])) & BUSTER_WF_TYPE_VOLATILE) != 0u;
     WfCePlace at;
     if (!hides && (info.overlap_flags & BUSTER_WF_STRUCT_HAS_UNION) != 0u && wf_ce_find_value_cold(eng, a, &at))
     {
@@ -3030,12 +3030,10 @@ static void wf_begin_global_lit_cold(WfEngine* eng, WfType type, uint32_t lbrace
         {
             eng->stream_init.lit_align = lal;
         }
-        for (uint32_t li = 0u; eng->ginit != NULL && li < eng->ginit_top; li += 1u)
+        for (uint32_t li = 0u; li < eng->ginit_top; li += 1u)
         {
-            if (lal > eng->ginit[li].lit_align)
-            {
-                eng->ginit[li].lit_align = lal;
-            }
+            WfGInitLevel* const level = &eng->init_stack->levels[li];
+            level->lit_align = lal > level->lit_align ? lal : level->lit_align;
         }
         note->off = wf_obj_offset(eng, eng->data_used, ty, own_al, &eng->data_align);
         *lit = (WfGlobalLit){
@@ -3345,15 +3343,13 @@ static WfConst wf_ce_fold_cold(WfEngine* eng, uint32_t s, uint32_t e)
             WfGlobalLit lit = { 0 };
             wf_begin_global_lit_cold(eng, c.want_type, c.want, e, &lit);
             const uint32_t base = eng->ginit_top;
-            WfGInitLevel* const level = eng->failed ? NULL : wf_ginit_push_cold(eng);
+            WfGInitLevel* const level = eng->failed ? NULL : wf_ginit_push_cold(eng, lit.aoff, lit.cty);
             uint32_t p = c.want;
             if (level != NULL)
             {
-                level->state = WF_GINIT_START;
-                level->data_off = lit.aoff;
-                level->ty = lit.cty;
                 p = wf_init_global_run_cold(eng, base, p, e, e);
-                wf_end_global_lit_cold(eng, &lit, level->written, p);
+                wf_end_global_lit_cold(eng, &lit, level->walk.end, p);
+                wf_init_end(eng, &level->walk);
             }
             eng->ginit_top = base;
         }
