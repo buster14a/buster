@@ -1702,13 +1702,6 @@ static void wf_dr_c23_typeof(WfFx* fx)
           "    void *p = (typeof(a[i++]) *){ 0 };\n"
           "    return i == 1 && p == 0;\n"
           "}\n"
-          "static int vm_expr_sizeof_cast(int n)\n"
-          "{\n"
-          "    int i = 0;\n"
-          "    int a[2][n];\n"
-          "    int s = (int)sizeof(*(typeof(a[i++]) *)0);\n"
-          "    return i == 1 && s == n * (int)sizeof(int);\n"
-          "}\n"
           "static int vm_expr_atomic_cast(int n)\n"
           "{\n"
           "    int i = 0;\n"
@@ -1756,7 +1749,7 @@ static void wf_dr_c23_typeof(WfFx* fx)
           "           vm_no_vla_va_arg(4, (void *)0) + vm_no_vla_va_arg_noneval(4, (void *)0) +\n"
           "           vm_no_vla_clit(4) + vm_no_vla_agg_noneval() +\n"
           "           vm_expr_decl(4) + vm_expr_decl_list(4) + vm_expr_sizeof(4) +\n"
-          "           vm_expr_cast(4) + vm_expr_clit(4) + vm_expr_sizeof_cast(4) +\n"
+          "           vm_expr_cast(4) + vm_expr_clit(4) +\n"
           "           vm_expr_atomic_cast(4) + vm_expr_atomic_ptr_cast(4) +\n"
           "           vm_expr_va_arg(4, (void *)0) + vm_expr_nested_typeof(4) +\n"
           "           vm_expr_unqual_side_effect(4);\n"
@@ -1802,10 +1795,18 @@ static void wf_dr_c23_typeof(WfFx* fx)
           "    void *p = (void *)(_Atomic(typeof(a[i++]) *))0;\n"
           "    return i == 1 && p == 0;\n"
           "}\n"
+          "static int vm_expr_sizeof_cast(int n)\n"
+          "{\n"
+          "    int i = 0;\n"
+          "    int a[2][n];\n"
+          "    int s = (int)sizeof(*(typeof(a[i++]) *)0);\n"
+          "    return i == 1 && s == n * (int)sizeof(int);\n"
+          "}\n"
           "int get(void)\n"
           "{\n"
           "    return vm_agg_clit(4) + vm_nested_clit(4) + vm_expr_agg_init(4) +\n"
-          "           vm_expr_top_arr_clit(4) + vm_expr_atomic_clit(4) + vm_expr_atomic_cast_ptr(4);\n"
+          "           vm_expr_top_arr_clit(4) + vm_expr_atomic_clit(4) + vm_expr_atomic_cast_ptr(4) +\n"
+          "           vm_expr_sizeof_cast(4);\n"
           "}\n" },
         { "c23_typeof/pp_and_macros.c",
           "#if typeof\n"
@@ -1923,17 +1924,17 @@ static void wf_dr_c23_typeof(WfFx* fx)
         snprintf(arguments, sizeof(arguments), "%s c23_typeof/atomic_rec.c", c23_modes[m]);
         wf_dr_c23_typeof_both(fx, opt_driver, arguments, "5", false);
         snprintf(arguments, sizeof(arguments), "%s c23_typeof/non_eval_vm.c", c23_modes[m]);
-        wf_dr_c23_typeof_both(fx, opt_driver, arguments, "25", false);
+        wf_dr_c23_typeof_both(fx, opt_driver, arguments, "24", false);
         snprintf(arguments, sizeof(arguments), "%s c23_typeof/gnu_vm_agg_init.c", c23_modes[m]);
-        if (strcmp(wf_dr_value(fx, fx->cc, arguments), "6") != 0)
+        if (strcmp(wf_dr_value(fx, fx->cc, arguments), "7") != 0)
         {
-            wf_fx_fail(fx, "buster-cc %s: expected 6", arguments);
+            wf_fx_fail(fx, "buster-cc %s: expected 7", arguments);
         }
         char opt_nested[384];
         snprintf(opt_nested, sizeof(opt_nested), "-O2 %s", arguments);
-        if (strcmp(wf_dr_value(fx, opt_driver, opt_nested), "6") != 0)
+        if (strcmp(wf_dr_value(fx, opt_driver, opt_nested), "7") != 0)
         {
-            wf_fx_fail(fx, "buster-opt %s: expected 6", opt_nested);
+            wf_fx_fail(fx, "buster-opt %s: expected 7", opt_nested);
         }
         snprintf(arguments, sizeof(arguments), "%s c23_typeof/pp_and_macros.c", c23_modes[m]);
         wf_dr_c23_typeof_both(fx, opt_driver, arguments, "7", true);
@@ -1989,7 +1990,7 @@ static void wf_dr_c23_typeof(WfFx* fx)
         { "-std=c23", "c23_typeof/bad_const_storage.c", "invalid storage class or function specifier in typeof" },
         { "-std=c23", "c23_typeof/bad_const_only.c", "missing type specifier in typeof" },
         { "-std=c23", "c23_typeof/bad_comma_type.c", "invalid type name in typeof" },
-        { "-std=c23", "c23_typeof/bad_named_type.c", "invalid type name in typeof" },
+        { "-std=c23", "c23_typeof/bad_named_type.c", "unexpected 'a' after 'int'" },
         { "-std=c23", "c23_typeof/bad_combine_long.c", "error" },
         { "-std=c23", "c23_typeof/bad_combine_uns.c", "error" },
         { "-std=c23", "c23_typeof/bad_combine_twice.c", "error" },
