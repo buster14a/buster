@@ -1768,24 +1768,78 @@ static void wf_b2i_rmw_op(WfB2iMachine* m, const WfOptPhysMop* pm)
 
 static void wf_b2i_shift_op(WfB2iMachine* m, const WfOptPhysMop* pm)
 {
-    const bool by_imm = pm->op >= WF_MOP2_SHL_RI;
-    const uint32_t kind = by_imm ? (uint32_t)(pm->op - WF_MOP2_SHL_RI) : (uint32_t)(pm->op - WF_MOP2_SHLX);
-    const uint32_t bytes = kind == WF_B2I_SHL ? wf_b2i_alu_bytes(pm->width) : pm->width;
-    if (by_imm)
+    const uint8_t rot = pm->cc_scale & 0x3Fu;
+    if (rot != 0u)
     {
-        const WfB2iVal a = wf_b2i_reg(m, pm->dst_reg, bytes);
-        wf_b2i_set_part(m, pm->dst_reg, wf_b2i_shift_by(kind, a, wf_b2i_const((uint32_t)pm->disp), bytes), bytes);
-        wf_b2i_lose_flags(m);
-    }
-    else if (bytes < 4u)
-    {
-        wf_b2i_fail(m, WF_B2I_ERR_REFUSED, "no 8- or 16-bit SHRX or SARX");
+        const bool by_imm = (pm->flags & BUSTER_WF_PMOP_F_HAS_IMM) != 0u;
+        const bool left = pm->op == WF_MOP2_SHLX;
+        const uint32_t bytes = pm->width;
+        const bool form_ok = (pm->op == WF_MOP2_SHLX || pm->op == WF_MOP2_SHRX) &&
+                             (bytes == 1u || bytes == 2u || bytes == 4u || bytes == 8u) &&
+                             (rot == BUSTER_WF_B2_ROT_TW ||
+                              (rot == BUSTER_WF_B2_ROT_RORX && !left && by_imm && (bytes == 4u || bytes == 8u)));
+        if (!form_ok || (rot == BUSTER_WF_B2_ROT_TW && pm->dst_reg != pm->src0_reg))
+        {
+            wf_b2i_fail(m, WF_B2I_ERR_REFUSED, "malformed rotate operation");
+        }
+        else
+        {
+            const uint32_t bits = 8u * bytes;
+            const __uint128_t vmask = wf_b2i_mask(bytes);
+            const WfB2iVal a = wf_b2i_reg(m, pm->src0_reg, bytes);
+            const WfB2iVal count = by_imm ? wf_b2i_const((uint32_t)pm->disp) : wf_b2i_reg(m, pm->src1_reg, 1u);
+            const uint32_t cmask = bits - 1u;
+            WfB2iVal r = wf_b2i_undef();
+            if ((count.undef & cmask) == 0u)
+            {
+                const uint32_t c = (uint32_t)(count.v & cmask);
+                if (c == 0u)
+                {
+                    r = a;
+                }
+                else if (left)
+                {
+                    r.v = ((a.v << c) | (a.v >> (bits - c))) & vmask;
+                    r.undef = ((a.undef << c) | (a.undef >> (bits - c))) & vmask;
+                }
+                else
+                {
+                    r.v = ((a.v >> c) | (a.v << (bits - c))) & vmask;
+                    r.undef = ((a.undef >> c) | (a.undef << (bits - c))) & vmask;
+                }
+            }
+            if (rot == BUSTER_WF_B2_ROT_RORX)
+            {
+                wf_b2i_set(m, pm->dst_reg, wf_b2i_low(r, bytes));
+            }
+            else
+            {
+                wf_b2i_set_part(m, pm->dst_reg, r, bytes);
+                wf_b2i_lose_flags(m);
+            }
+        }
     }
     else
     {
-        const WfB2iVal a = wf_b2i_reg(m, pm->src0_reg, bytes);
-        const WfB2iVal count = wf_b2i_reg(m, pm->src1_reg, bytes);
-        wf_b2i_set(m, pm->dst_reg, wf_b2i_low(wf_b2i_shift_by(kind, a, count, bytes), bytes));
+        const bool by_imm = pm->op >= WF_MOP2_SHL_RI;
+        const uint32_t kind = by_imm ? (uint32_t)(pm->op - WF_MOP2_SHL_RI) : (uint32_t)(pm->op - WF_MOP2_SHLX);
+        const uint32_t bytes = kind == WF_B2I_SHL ? wf_b2i_alu_bytes(pm->width) : pm->width;
+        if (by_imm)
+        {
+            const WfB2iVal a = wf_b2i_reg(m, pm->dst_reg, bytes);
+            wf_b2i_set_part(m, pm->dst_reg, wf_b2i_shift_by(kind, a, wf_b2i_const((uint32_t)pm->disp), bytes), bytes);
+            wf_b2i_lose_flags(m);
+        }
+        else if (bytes < 4u)
+        {
+            wf_b2i_fail(m, WF_B2I_ERR_REFUSED, "no 8- or 16-bit SHRX or SARX");
+        }
+        else
+        {
+            const WfB2iVal a = wf_b2i_reg(m, pm->src0_reg, bytes);
+            const WfB2iVal count = wf_b2i_reg(m, pm->src1_reg, bytes);
+            wf_b2i_set(m, pm->dst_reg, wf_b2i_low(wf_b2i_shift_by(kind, a, count, bytes), bytes));
+        }
     }
 }
 

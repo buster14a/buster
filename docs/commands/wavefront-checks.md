@@ -346,6 +346,17 @@ refuses one or runs out of time. The judge (`wf_er_verdict`) has a test of its o
 **Qualifiers** are in `wf_opt_b1_test`'s `[qualifiers]` suite: 148 accesses to `volatile` and `_Atomic` objects, by the width,
 `volatile` and memory order that B1 gives them. 17 rows say what it makes instead today (#6229).
 
+### Token-mutation fuzzer (`wf_tokfuzz`, #6325)
+
+`src/tests/compiler/tokfuzz.c` mutates 1–2 tokens outside directives and compares `buster-cc` with `buster-opt -O2`.
+Mutants seed from `(seed, unit, case)` and `--select K/M` hashes unit names, so list edits move no other unit.
+`wf_gates`' `tokfuzz` gate runs `self-test`, checks `src/samples/compiler/tokfuzz/known.tsv` (resolved rows fail),
+and runs `--seed 6325 --select 1/6 --per-unit 1`.
+
+Longer: `wf_tokfuzz run --list units.tsv --known src/samples/compiler/tokfuzz/known.tsv --seed 1 --seconds 60 --dir out`.
+Finding: `replay SEED:UNIT:CASE --print-mutant`, reduce, check with `clang` and `buster-opt --opt-strict`,
+search open issues, then fix or file and update `known.tsv`.
+
 ## C17 fuzzer (`src/tests/compiler/fuzz.c`)
 
 `src/tests/compiler/fuzz.c` is the Wavefront C17 in-process libFuzzer target. It includes the engine as one
