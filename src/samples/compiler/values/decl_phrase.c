@@ -106,6 +106,33 @@ static __inline__ __attribute__((__always_inline__)) dp_wide dp_unused(dp_wide n
 DP_STREAK(int, dp_i, 5)
 DP_STREAK(double, dp_d, 0.75)
 
+// Each typedef is visible to the next declaration in the run. The two
+// ten-parameter types differ at the last argument. A later name may hide
+// a typedef if the rest of that list does not use it as a type (#6506).
+typedef int (*dp_t16)(DP_P16);
+typedef int (*dp_t17)(DP_P17);
+typedef int (*dp_t31)(DP_P31);
+typedef int (*dp_t_other)(DP_P16, int f, int g, int h, int i, double j);
+typedef int (*dp_t32)(DP_P32);
+typedef int (*dp_t_apply)(dp_t16 f, dp_size n);
+typedef int (*dp_t_pair)(const dp_pair* p, dp_long x, dp_schar dp_size, const dp_wide* w);
+typedef int (*dp_t_renamed)(const dp_pair* q, dp_long n, dp_schar c, const dp_wide* r);
+typedef int (*dp_t_plain)(const dp_pair*, dp_long, dp_schar, const dp_wide*);
+typedef int (*dp_t_change)(dp_pair* p, dp_long n, dp_schar c, const dp_wide* w);
+typedef int (*dp_t_repeat)(void*, int, int, int, int, int, int, int, int, int, int, int, int, int, int);
+typedef int (*dp_t_repeat)(void*, int, int, int, int, int, int, int, int, int, int, int, int, int, int);
+typedef double (*dp_t_float)(DP_P31);
+
+_Static_assert(_Generic((dp_t31)0, dp_t_other: 0, dp_t31: 1), "last parameter");
+_Static_assert(_Generic((dp_t_pair)0, dp_t_renamed: 1, dp_t_change: 0), "pointee qualifier");
+_Static_assert(_Generic((dp_t_plain)0, dp_t_pair: 1, default: 0), "unnamed parameters");
+_Static_assert(_Generic((dp_t_apply)0, int (*)(dp_t16, unsigned long): 1, default: 0), "earlier alias");
+
+static int dp_weight(const dp_pair* p, dp_long x, dp_schar c, const dp_wide* w)
+{
+    return p->a + (int)x + c + (int)*w;
+}
+
 #define DP_KIND(x)               \
     _Generic((x),                \
         signed char: 1,          \
@@ -237,5 +264,18 @@ int dp_calls(long* out)
     DP_CALL(t, name##32, DP_P32, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)
     DP_CALLS(int, dp_i);
     DP_CALLS(double, dp_d);
+    dp_t16 volatile a = dp_i16;
+    dp_t17 volatile b = dp_i17;
+    dp_t31 volatile c = dp_i31;
+    dp_t32 volatile d = dp_i32;
+    dp_t_float volatile e = dp_d31;
+    dp_t_pair volatile f = dp_weight;
+    const dp_wide w = 17;
+    out[n++] = a(1, 2, 3, 4, 5);
+    out[n++] = b(1, 2, 3, 4, 5, 6);
+    out[n++] = c(1, 2, 3, 4, 5, 6, 7, 8, 9, 10);
+    out[n++] = d(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11);
+    out[n++] = (long)(4 * e(1, 2, 3, 4, 5, 6, 7, 8, 9, 10));
+    out[n++] = f(&dp_object, 3, -4, &w);
     return n;
 }
