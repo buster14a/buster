@@ -792,6 +792,8 @@ static bool wf_opt_init_cold(WfEngine* eng, WfOptCtx* opt, const WfOptCfg* cfg)
     off = wf_opt_align_up(off + (size_t)opt->ident_meta_cap * sizeof(uint32_t), 4096u);
     const size_t off_pdecls = off;
     off = wf_opt_align_up(off + (size_t)opt->pending_decl_cap * sizeof(WfOptPendingDecl), 4096u);
+    const size_t off_fkinds = off;
+    off = wf_opt_align_up(off + (size_t)BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD, 4096u);
 
     const size_t huge = (size_t)(UINT64_C(2) << 20);
     const size_t raw_sz = off + huge;
@@ -832,6 +834,7 @@ static bool wf_opt_init_cold(WfEngine* eng, WfOptCtx* opt, const WfOptCfg* cfg)
         opt->ident_meta = (WfOptIdentMeta*)(base + off_imeta);
         opt->pending_decl_head = (uint32_t*)(base + off_phead);
         opt->pending_decls = (WfOptPendingDecl*)(base + off_pdecls);
+        opt->fn_kinds = (uint8_t*)(base + off_fkinds);
         opt->pending_decl_count = 1u;
         opt->pending_decl_active = 0u;
         opt->struct_meta = (WfOptStructMeta*)(base + off_smeta);
@@ -1065,12 +1068,18 @@ static void wf_opt_reset_unit_cold(WfEngine* eng)
 
 static WfOptTypeId wf_opt_intern_type(WfOptCtx* opt, WfOptType t);
 
+// Whether the units' functions are captured, which needs every declaration as it stands.
+static bool wf_opt_captures(const WfOptCtx* opt)
+{
+    return opt != NULL && opt->initialized && opt->cfg.opt_active && (opt->cfg.opt_level != WF_OPT_O0 || opt->cfg.force_capture);
+}
+
 static void wf_opt_begin_unit_cold(WfEngine* eng)
 {
     WfOptCtx* const opt = eng->opt;
     if (opt != NULL && opt->initialized && opt->cfg.opt_active)
     {
-        opt->capture_active = (opt->cfg.opt_level != WF_OPT_O0 || opt->cfg.force_capture);
+        opt->capture_active = wf_opt_captures(opt);
         opt->unit_finished = false;
         opt->emitting_fallback = false;
         opt->fallback_diag[0] = '\0';
@@ -1685,6 +1694,13 @@ BUSTER_WF_COLD
 static void wf_opt_materialize_ident_cold(WfEngine* eng, uint32_t id);
 static void wf_opt_materialize_deps_in_range(
     WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t lo, uint32_t hi, bool all_idents);
+
+// Whether a function's kept tokens are put together in opt->fn_kinds and the tile's second data buffer, not at KINDS: declarations that wait
+// have theirs there still. The tile's second buffer of kinds has the depths of parentheses by then.
+static inline bool wf_opt_puts_apart(const WfEngine* eng, const uint8_t* kinds)
+{
+    return eng->opt != NULL && eng->opt->pending_decl_active != 0u && kinds == eng->main_tile->kind_buf0 && eng->tile->buf1_data != NULL;
+}
 
 static inline void wf_opt_ensure_ident_meta(WfEngine* eng, uint32_t id)
 {
@@ -4631,7 +4647,7 @@ static uint32_t wf_opt_decl_item_end(const WfTile* tile, uint32_t from, uint32_t
             else if (kind == WF_TOK_LBRACE && outside && initialized)
             {
                 // Over the whole `{ ... }` of an initializer.
-                next = wf_next_bit(tile->rbrace_b0_mask, p, end) + 1u;
+                next = wf_next_close_top(tile, p, end) + 1u;
                 rest = 0u;
             }
             else if (kind == WF_TOK_LBRACE)
@@ -4710,7 +4726,7 @@ static void wf_opt_parse_file_decl_tokens_cold(WfEngine* eng, uint32_t decl_star
                     if (fq + 1u == end ||
                         (fq + 3u == end && kinds[fq + 1u] == WF_TOK_ASSIGN && kinds[fq + 2u] != WF_TOK_COMMA) ||
                         (fq + 3u < end && kinds[fq + 1u] == WF_TOK_ASSIGN && kinds[fq + 2u] == WF_TOK_LBRACE &&
-                         wf_next_bit(eng->tile->rbrace_b0_mask, fq + 2u, end) + 1u == end))
+                         wf_next_close_top(eng->tile, fq + 2u, end) + 1u == end))
                     {
                         if (name_id != 0u)
                         {
@@ -4797,7 +4813,7 @@ static void wf_opt_materialize_all_pending_cold(WfEngine* eng)
             const bool in_tile = (pd.tok_off & BUSTER_WF_OPT_DECL_IN_TILE) != 0u;
             const uint32_t off = pd.tok_off & ~BUSTER_WF_OPT_DECL_IN_TILE;
             eng->tile->kind = in_tile ? eng->main_tile->kind_buf0 : opt->store.tok_kind;
-            eng->tile->data = in_tile ? eng->main_tile->data_buf0 : opt->store.tok_data;
+            eng->tile->data = in_tile ? eng->main_tile->base_data : opt->store.tok_data;
             wf_opt_parse_file_decl_tokens_cold(eng, off, off + pd.tok_len);
         }
     }
@@ -4894,7 +4910,7 @@ static void wf_opt_materialize_ident_cold(WfEngine* eng, uint32_t id)
                     const bool in_tile = (pd.tok_off & BUSTER_WF_OPT_DECL_IN_TILE) != 0u;
                     const uint32_t off = pd.tok_off & ~BUSTER_WF_OPT_DECL_IN_TILE;
                     const uint8_t* const dk = (in_tile ? eng->main_tile->kind_buf0 : opt->store.tok_kind) + off;
-                    const uint32_t* const dd = (in_tile ? eng->main_tile->data_buf0 : opt->store.tok_data) + off;
+                    const uint32_t* const dd = (in_tile ? eng->main_tile->base_data : opt->store.tok_data) + off;
                     while (fr->pos < pd.tok_len)
                     {
                         const uint32_t i = fr->pos++;
@@ -4975,7 +4991,7 @@ static void wf_opt_materialize_ident_cold(WfEngine* eng, uint32_t id)
                         const bool in_tile = (pd.tok_off & BUSTER_WF_OPT_DECL_IN_TILE) != 0u;
                         const uint32_t off = pd.tok_off & ~BUSTER_WF_OPT_DECL_IN_TILE;
                         eng->tile->kind = in_tile ? eng->main_tile->kind_buf0 : opt->store.tok_kind;
-                        eng->tile->data = in_tile ? eng->main_tile->data_buf0 : opt->store.tok_data;
+                        eng->tile->data = in_tile ? eng->main_tile->base_data : opt->store.tok_data;
                         if (opt->pending_decl_active > 0u)
                         {
                             opt->pending_decl_active -= 1u;
@@ -5118,10 +5134,8 @@ static void wf_opt_record_file_decl_cold(WfEngine* eng, uint32_t decl_start, uin
         {
             wf_opt_flush_pending_decls_cold(eng);
         }
-        const bool in_tile_decls = !eng->multi_tile && !eng->pre_capturing && !eng->pre_building && !eng->pipe_active &&
-                                   eng->tile == eng->main_tile && kinds == eng->main_tile->kind_buf0 &&
-                                   datas == eng->main_tile->data_buf0 &&
-                                   eng->main_tile->buf1_kind != NULL && eng->main_tile->buf1_data != NULL;
+        const bool in_tile_decls = !eng->multi_tile && !eng->pipe_active && eng->tile == eng->main_tile && kinds == eng->main_tile->kind_buf0 &&
+                                   datas == eng->main_tile->base_data && eng->main_tile->buf1_data != NULL;
         if (in_tile_decls && !opt->cfg.eager_decls && !redecl_pending_td && name_id != 0u &&
             name_id < opt->ident_meta_cap && !wf_opt_name_is_stored(eng, name_id) &&
             opt->pending_decl_count < opt->pending_decl_cap &&
@@ -5766,12 +5780,10 @@ static void wf_opt_finish_unit_cold(WfEngine* eng)
         WfTile* const tile = eng->tile;
         uint8_t* const saved_kind = tile->kind;
         uint32_t* const saved_data = tile->data;
-        // Keep main_tile->kind_buf0/data_buf0 untouched when IN_TILE deferred declarations are pending (#6546):
-        // lazy parameter expansion writes into buf1_kind/buf1_data instead.
-        const bool use_buf1 = opt->pending_decl_active != 0u && tile->buf1_kind != NULL && tile->buf1_data != NULL &&
-                              tile->buf1_kind != saved_kind;
-        uint8_t* const own_kind = use_buf1 ? tile->buf1_kind : saved_kind;
-        uint32_t* const own_data = use_buf1 ? tile->buf1_data : saved_data;
+        // The tokens of declarations that wait stay as they are in the tile (#6546), so functions are put together elsewhere.
+        const bool apart = wf_opt_puts_apart(eng, saved_kind);
+        uint8_t* const own_kind = apart ? opt->fn_kinds : saved_kind;
+        uint32_t* const own_data = apart ? tile->buf1_data : saved_data;
 
         // Pass 1..3: Emit fallback functions unless capture_only is requested by an optimizing IR builder.
         if (!opt->cfg.capture_only)

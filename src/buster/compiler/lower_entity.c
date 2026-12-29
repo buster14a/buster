@@ -491,7 +491,7 @@ static inline __attribute__((always_inline)) WfAlike wf_params_read_alike(const 
         const bool in_tile = (lp.tok_off & BUSTER_WF_LAZY_IN_TILE_BIT) != 0u;
         const uint32_t off = lp.tok_off & BUSTER_WF_LAZY_OFF_MASK;
         const uint8_t* const ka = in_tile ? eng->main_tile->kind_buf0 + off : eng->lazy_tok_k + off;
-        const uint32_t* const da = in_tile ? eng->main_tile->data_buf0 + off : eng->lazy_tok_d + off;
+        const uint32_t* const da = in_tile ? eng->main_tile->base_data + off : eng->lazy_tok_d + off;
         const uint32_t* const db = eng->tile->data + p;
         const uint64_t in_a = _bzhi_u64(UINT32_MAX, lp.tok_len);
         const uint64_t in_b = _bzhi_u64(UINT32_MAX, count);
@@ -658,7 +658,7 @@ static WfFnAgain wf_declare_fn_again_cold(WfEngine* eng, uint32_t id, const WfFn
 static WfFnDeclared wf_fn_declared_at(const WfEngine* eng, uint32_t id, uint32_t result, uint32_t p, uint32_t flags)
 {
     const WfTile* const tile = eng->tile;
-    const uint32_t close = wf_find_rparen_p0(tile, p + 1u, tile->count, tile->paren_depth[p]);
+    const uint32_t close = wf_find_rparen_depth(tile->kind, tile->paren_depth, p + 1u, tile->count, tile->paren_depth[p]);
     return (WfFnDeclared){
         .result = wf_type_make(result, wf_ident_code(eng, id)),
         .at = p + 1u,
@@ -695,7 +695,9 @@ static WfFnAgain wf_declare_fn_by_types_cold(WfEngine* eng, uint32_t id, uint32_
     const uint32_t* const datas = eng->tile->data;
     // An old-style definition, which starts with a name that is no type, can only be compared once its parameters are read. So is any other
     // definition, since its list is read anyway, but for an inline function's.
-    const bool old_style = kinds[d.at] == WF_TOK_IDENT && wf_bind_sym_kind(eng->binds[datas[d.at]]) != WF_SYM_TYPEDEF;
+    const uint8_t after = d.at + d.count + 1u < eng->tile->count ? kinds[d.at + d.count + 1u] : 0u;
+    const bool old_style = after != WF_TOK_SEMI && after != WF_TOK_COMMA && after != WF_TOK_RPAREN &&
+                           kinds[d.at] == WF_TOK_IDENT && wf_bind_sym_kind(eng->binds[datas[d.at]]) != WF_SYM_TYPEDEF;
     const bool is_inline = (flags & 4u) != 0u || wf_bind_fn_is_static_inline(known);
     const bool later = wf_bind_sym_kind(known) == WF_SYM_FUNC && (old_style || (d.defines && !is_inline && d.count > 1u));
     if (later)
@@ -724,9 +726,7 @@ static WfFnAgain wf_declare_fn_by_tokens(WfEngine* eng, uint32_t id, uint32_t re
     const WfBind known = eng->binds[id];
     // The list's own `)`, unless the function's name is in parentheses. Such a list, with a `)` too many, is like no other.
     const uint32_t list = p + 1u;
-    uint64_t closes;
-    memcpy(&closes, (const uint8_t*)eng->tile->rparen_p0_mask + (list >> 3), sizeof(closes));
-    const uint32_t count = (uint32_t)_tzcnt_u64(closes >> (list & 7u));
+    const uint32_t count = wf_find_rparen_depth(eng->tile->kind, eng->tile->paren_depth, list, eng->tile->count, 1u) - list;
     // As wf_fn_result_is_same, which knows a type by its row, too.
     const uint32_t differs = ((uint32_t)wf_bind_sym_kind(known) ^ WF_SYM_FUNC) | (wf_val_type(known) ^ result) | ((uint32_t)eng->code_before ^ wf_ident_code(eng, id)) |
                              ((uint32_t)wf_bind_fn_needs_extdef(known) & flags & 1u);
