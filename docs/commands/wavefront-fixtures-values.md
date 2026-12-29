@@ -241,6 +241,11 @@ Part of [the wavefront guide](wavefront.md).
   braces is one value when the elements are counted.
 - `empty_init.c` ([#6388](https://github.com/buster14a/buster/issues/6388)): `{}` for a scalar inside an object is 0, also when the element
   had a value (`{ 1, 2, 3, [1] = {} }`). For a bit-field, `{{}}` is still refused.
+- `open_array_len.c` ([#6716](https://github.com/buster14a/buster/issues/6716),
+  [#6727](https://github.com/buster14a/buster/issues/6727)): open arrays with `{}` get a known zero count (`[0]`,
+  `BUSTER_WF_COUNT_NONE`) across file scope, block scope, `static`, `_Thread_local`, compound literals, `sizeof`,
+  `typeof`, `_Generic`, macros, and late-read inlines; unsized array compound literals and declarations ignore commas
+  inside `(...)` and `[...]` when counting elements.
 - `literal_init.c` ([#6664](https://github.com/buster14a/buster/issues/6664)): the same for whole static objects of every kind. The literal's own
   type says how its list is read (`wf_init_literal_ty_cold`), in both walks and for members, too. An open array has the
   literal's size, and a vector the bits of a literal of another vector type. An array literal of another type is the address of its
@@ -254,6 +259,9 @@ Part of [the wavefront guide](wavefront.md).
   - **Designators** are read by `wf_init_designators_cold`. In a GNU range it names the last element. The walk
     initializes that one and goes on there, and the others are copies of it, relocations included, so a value is
     evaluated once (`init_range_gnu.c`, against gcc; [#5760](https://github.com/buster14a/buster/issues/5760)).
+    `init_range_struct.c` ([#6918](https://github.com/buster14a/buster/issues/6918)) crosses GNU range designators
+    followed by trailing braced struct elements with flexible-array, pointer, floating, `__int128`, sub-aggregate,
+    union, `_Bool`, label-address, and streamed elements across static, TLS, automatic, and compound-literal storage.
     When the value has no braces and an element had an earlier one, each member that gets a value is copied, not the
     element (`wf_init_frame_each`, [#6334](https://github.com/buster14a/buster/issues/6334)).
     Nested ranges multiply; more than three that can't be merged are refused.

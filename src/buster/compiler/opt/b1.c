@@ -518,8 +518,19 @@ struct WfB1ModuleCtx
     uint32_t split_pool_cap;
     uint32_t split_slot_count;
     uint32_t split_opt_ty;
+    uint32_t asm_scan_gen;
+    uint32_t asm_target_count;
+    uint64_t asm_len_mask;
+    uint64_t asm_b0_mask;
+    uint32_t asm_weak_gen;
+    uint32_t asm_weak_asm_gen;
+    uint32_t asm_weak_count;
+    uint64_t asm_weak_len_mask;
+    uint64_t asm_weak_b0_mask;
     uint32_t split_sids[16];
     WfB1StructSplit split_slots[16];
+    uint32_t asm_target_offs[64];
+    uint32_t asm_weak_ids[64];
 };
 
 // ---------------------------------------------------------------------------
@@ -1698,24 +1709,270 @@ static bool wf_b1_ident_returns_twice(WfEngine* eng, uint32_t ident_id)
     return result;
 }
 
-// Whether an attribute or a pragma makes the identifier's symbol weak, or a function's body that isn't read yet may.
-static bool wf_b1_ident_may_be_weak(const WfEngine* eng, uint32_t ident_id)
+// Caches the weak declarations of the current unit on MC (invalidated if link_log/pragma_weak/attr_weak/asm_rename_gen changes) (#6659).
+BUSTER_WF_OPT_B1_COLD_OZ
+static void wf_b1_asm_weak_refresh_cold(WfB1ModuleCtx* mc)
 {
+    const WfEngine* const eng = mc->eng;
+    mc->asm_weak_gen = eng->link_log_count + eng->pragma_weak_count + eng->attr_weak_count + 1u;
+    mc->asm_weak_asm_gen = eng->asm_rename_gen + 1u;
+    mc->asm_weak_count = 0u;
+    mc->asm_weak_len_mask = 0u;
+    mc->asm_weak_b0_mask = 0u;
+    for (uint32_t i = 0u; i < eng->pragma_weak_count && mc->asm_weak_count <= 64u; i += 1u)
+    {
+        const uint32_t wid = eng->pragma_weak_ids[i];
+        if (eng->binds[wid] != 0u || eng->ident_sym_idx[wid] != 0u || eng->ident_asm_off[wid] != 0u)
+        {
+            uint32_t wlen = 0u;
+            const char* const wname = wf_ident_elf_name_cold(eng, wid, &wlen);
+            if (wname != NULL && wlen != 0u)
+            {
+                if (mc->asm_weak_count < 64u)
+                {
+                    mc->asm_weak_ids[mc->asm_weak_count++] = wid;
+                    mc->asm_weak_len_mask |= UINT64_C(1) << (wlen & 63u);
+                    mc->asm_weak_b0_mask |= UINT64_C(1) << ((uint8_t)wname[0] & 63u);
+                }
+                else
+                {
+                    mc->asm_weak_count = 65u;
+                }
+            }
+        }
+    }
+    for (uint32_t i = 0u; i < eng->link_log_count && mc->asm_weak_count <= 64u; i += 1u)
+    {
+        const uint32_t entry = eng->types->link_log[i];
+        if ((entry & BUSTER_WF_LINK_LOG_WEAK) != 0u)
+        {
+            const uint32_t wid = entry & BUSTER_WF_LINK_LOG_ID_MASK;
+            uint32_t wlen = 0u;
+            const char* const wname = wf_ident_elf_name_cold(eng, wid, &wlen);
+            if (wname != NULL && wlen != 0u)
+            {
+                if (mc->asm_weak_count < 64u)
+                {
+                    mc->asm_weak_ids[mc->asm_weak_count++] = wid;
+                    mc->asm_weak_len_mask |= UINT64_C(1) << (wlen & 63u);
+                    mc->asm_weak_b0_mask |= UINT64_C(1) << ((uint8_t)wname[0] & 63u);
+                }
+                else
+                {
+                    mc->asm_weak_count = 65u;
+                }
+            }
+        }
+    }
+}
+
+// Whether any weak identifier shares the ELF linker name of IDENT_ID when the unit has asm renames (#6659).
+BUSTER_WF_OPT_B1_COLD_OZ
+static bool wf_b1_asm_ident_may_be_weak_cold(WfB1ModuleCtx* mc, uint32_t ident_id)
+{
+    const WfEngine* const eng = mc->eng;
+    const uint32_t gen = eng->link_log_count + eng->pragma_weak_count + eng->attr_weak_count + 1u;
+    const uint32_t agen = eng->asm_rename_gen + 1u;
+    if (mc->asm_weak_gen != gen || mc->asm_weak_asm_gen != agen)
+    {
+        wf_b1_asm_weak_refresh_cold(mc);
+    }
+    bool weak = false;
+    uint32_t len = 0u;
+    const char* const name = mc->asm_weak_count != 0u ? wf_ident_elf_name_cold(eng, ident_id, &len) : NULL;
+    if (name != NULL && len != 0u)
+    {
+        if (mc->asm_weak_count <= 64u)
+        {
+            if (((mc->asm_weak_len_mask >> (len & 63u)) & 1u) != 0u && ((mc->asm_weak_b0_mask >> ((uint8_t)name[0] & 63u)) & 1u) != 0u)
+            {
+                for (uint32_t i = 0u; i < mc->asm_weak_count && !weak; i += 1u)
+                {
+                    uint32_t wlen = 0u;
+                    const char* const wname = wf_ident_elf_name_cold(eng, mc->asm_weak_ids[i], &wlen);
+                    weak = wname != NULL && wlen == len && memcmp(wname, name, len) == 0;
+                }
+            }
+        }
+        else
+        {
+            for (uint32_t i = 0u; i < eng->pragma_weak_count && !weak; i += 1u)
+            {
+                const uint32_t wid = eng->pragma_weak_ids[i];
+                if (eng->binds[wid] != 0u || eng->ident_sym_idx[wid] != 0u || eng->ident_asm_off[wid] != 0u)
+                {
+                    uint32_t wlen = 0u;
+                    const char* const wname = wf_ident_elf_name_cold(eng, wid, &wlen);
+                    weak = wname != NULL && wlen == len && memcmp(wname, name, len) == 0;
+                }
+            }
+            for (uint32_t i = 0u; i < eng->link_log_count && !weak; i += 1u)
+            {
+                const uint32_t entry = eng->types->link_log[i];
+                if ((entry & BUSTER_WF_LINK_LOG_WEAK) != 0u)
+                {
+                    uint32_t wlen = 0u;
+                    const char* const wname = wf_ident_elf_name_cold(eng, entry & BUSTER_WF_LINK_LOG_ID_MASK, &wlen);
+                    weak = wname != NULL && wlen == len && memcmp(wname, name, len) == 0;
+                }
+            }
+        }
+    }
+    return weak;
+}
+
+// Whether an attribute or a pragma makes the identifier's symbol weak, or a function's body that isn't read yet may.
+static bool wf_b1_ident_may_be_weak(WfB1ModuleCtx* mc, uint32_t ident_id)
+{
+    const WfEngine* const eng = mc->eng;
     bool weak = (wf_ident_link(eng, ident_id) & BUSTER_WF_LINK_LOG_WEAK) != 0u || eng->opt->store.weak_in_body;
     for (uint32_t i = 0u; i < eng->pragma_weak_count && !weak; i += 1u)
     {
         weak = eng->pragma_weak_ids[i] == ident_id;
     }
+    if (BUSTER_UNLIKELY(!weak && eng->has_asm_renames && (eng->attr_weak_count != 0u || eng->pragma_weak_count != 0u)))
+    {
+        weak = wf_b1_asm_ident_may_be_weak_cold(mc, ident_id);
+    }
     return weak;
+}
+
+// Caches the non-zero ident_asm_off offsets of the current unit on MC (invalidated if asm_rename_gen changes) (#6659).
+BUSTER_WF_OPT_B1_COLD_OZ
+static void wf_b1_asm_targets_refresh_cold(WfB1ModuleCtx* mc)
+{
+    const WfEngine* const eng = mc->eng;
+    mc->asm_scan_gen = eng->asm_rename_gen + 1u;
+    mc->asm_target_count = 0u;
+    mc->asm_len_mask = 0u;
+    mc->asm_b0_mask = 0u;
+    if (eng->asm_dirty_count <= 1024u)
+    {
+        const uint32_t na = eng->asm_dirty_count;
+        const uint32_t* const aids = eng->asm_dirty_ids;
+        for (uint32_t i = 0u; i < na; i += 1u)
+        {
+            const uint32_t aoff = eng->ident_asm_off[aids[i]];
+            if (aoff != 0u)
+            {
+                const char* const aname = (const char*)eng->str_pool + aoff;
+                const uint32_t alen = (uint32_t)strlen(aname);
+                if (alen != 0u)
+                {
+                    if (mc->asm_target_count < 64u)
+                    {
+                        mc->asm_target_offs[mc->asm_target_count++] = aoff;
+                        mc->asm_len_mask |= UINT64_C(1) << (alen & 63u);
+                        mc->asm_b0_mask |= UINT64_C(1) << ((uint8_t)aname[0] & 63u);
+                    }
+                    else
+                    {
+                        mc->asm_target_count = 65u;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    else
+    {
+        const uint32_t* const aoffs = eng->ident_asm_off;
+        const uint32_t n = eng->ident_count;
+        for (uint32_t base = 0u; base < n && mc->asm_target_count <= 64u; base += 16u)
+        {
+            const uint32_t rem = n - base;
+            const __mmask16 km = rem >= 16u ? (__mmask16)0xffffu : (__mmask16)((1u << rem) - 1u);
+            const __m512i v = _mm512_maskz_loadu_epi32(km, (const void*)(aoffs + base));
+            uint32_t nz = (uint32_t)_mm512_mask_test_epi32_mask(km, v, v);
+            while (nz != 0u)
+            {
+                const uint32_t bit = (uint32_t)__builtin_ctz(nz);
+                nz &= nz - 1u;
+                const uint32_t aoff = aoffs[base + bit];
+                const char* const aname = (const char*)eng->str_pool + aoff;
+                const uint32_t alen = (uint32_t)strlen(aname);
+                if (alen != 0u)
+                {
+                    if (mc->asm_target_count < 64u)
+                    {
+                        mc->asm_target_offs[mc->asm_target_count++] = aoff;
+                        mc->asm_len_mask |= UINT64_C(1) << (alen & 63u);
+                        mc->asm_b0_mask |= UINT64_C(1) << ((uint8_t)aname[0] & 63u);
+                    }
+                    else
+                    {
+                        mc->asm_target_count = 65u;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Whether an extern object IDENT_ID has an asm label of its own or shares its name with another identifier's asm label (#6659).
+BUSTER_WF_OPT_B1_COLD_OZ
+static bool wf_b1_asm_ident_needs_addr_cold(WfB1ModuleCtx* mc, uint32_t ident_id)
+{
+    const WfEngine* const eng = mc->eng;
+    bool needs = eng->ident_asm_off[ident_id] != 0u || eng->opt->store.asm_in_body;
+    if (!needs)
+    {
+        if (mc->asm_scan_gen != eng->asm_rename_gen + 1u)
+        {
+            wf_b1_asm_targets_refresh_cold(mc);
+        }
+        const uint32_t len = (uint32_t)eng->ident_str_len[ident_id];
+        const char* const name = (const char*)wf_ident_ptr(eng, ident_id);
+        if (mc->asm_target_count <= 64u)
+        {
+            if (len != 0u && mc->asm_target_count != 0u && ((mc->asm_len_mask >> (len & 63u)) & 1u) != 0u &&
+                ((mc->asm_b0_mask >> ((uint8_t)name[0] & 63u)) & 1u) != 0u)
+            {
+                for (uint32_t i = 0u; i < mc->asm_target_count && !needs; i += 1u)
+                {
+                    const char* const aname = (const char*)eng->str_pool + mc->asm_target_offs[i];
+                    needs = strlen(aname) == len && memcmp(aname, name, len) == 0;
+                }
+            }
+        }
+        else
+        {
+            const uint32_t* const aoffs = eng->ident_asm_off;
+            const uint32_t n = eng->ident_count;
+            for (uint32_t base = 0u; base < n && !needs; base += 16u)
+            {
+                const uint32_t rem = n - base;
+                const __mmask16 km = rem >= 16u ? (__mmask16)0xffffu : (__mmask16)((1u << rem) - 1u);
+                const __m512i v = _mm512_maskz_loadu_epi32(km, (const void*)(aoffs + base));
+                uint32_t nz = (uint32_t)_mm512_mask_test_epi32_mask(km, v, v);
+                while (nz != 0u && !needs)
+                {
+                    const uint32_t bit = (uint32_t)__builtin_ctz(nz);
+                    nz &= nz - 1u;
+                    const char* const aname = (const char*)eng->str_pool + aoffs[base + bit];
+                    needs = strlen(aname) == len && memcmp(aname, name, len) == 0;
+                }
+            }
+        }
+    }
+    return needs;
 }
 
 // Symbol SYM is the identifier's from here on.
 static void wf_b1_name_sym(WfB1ModuleCtx* mc, uint32_t ident_id, uint32_t sym)
 {
     mc->ident_to_sym[ident_id] = sym + 1u;
-    if (wf_b1_ident_may_be_weak(mc->eng, ident_id))
+    if (wf_b1_ident_may_be_weak(mc, ident_id))
     {
         mc->mod->syms[sym].flags |= BUSTER_WF_IR_SYM_WEAK | (mc->mod->syms[sym].kind == WF_IR_SYM_GLOBAL_EXTERN ? BUSTER_WF_IR_SYM_ADDRESS_FIRST : 0u);
+    }
+    else if (BUSTER_UNLIKELY((mc->eng->has_asm_renames || mc->eng->opt->store.asm_in_body) &&
+                             mc->mod->syms[sym].kind == WF_IR_SYM_GLOBAL_EXTERN &&
+                             wf_b1_asm_ident_needs_addr_cold(mc, ident_id)))
+    {
+        // An extern object may join with a function of the same assembler name (#6659), whose address comes from the GOT in PIE.
+        mc->mod->syms[sym].flags |= BUSTER_WF_IR_SYM_ADDRESS_FIRST;
     }
     if (wf_b1_ident_returns_twice(mc->eng, ident_id))
     {
@@ -1724,13 +1981,26 @@ static void wf_b1_name_sym(WfB1ModuleCtx* mc, uint32_t ident_id, uint32_t sym)
     }
 }
 
-// The module's symbol of the library function NAME, which returns RET. An object can have the same name (#6555).
+// The module's symbol of the library function NAME, which returns RET. An object (or an asm-renamed declaration) can have the same name (#6555, #6659).
 BUSTER_WF_OPT_B1_COLD_OZ
-static uint32_t wf_b1_add_library_fn(WfOptModule* mod, const char* name, uint8_t ret)
+static uint32_t wf_b1_add_library_fn(WfB1ModuleCtx* mc, const char* name, uint8_t ret)
 {
-    const uint32_t sym = wf_opt_mod_add_sym(mod, name, WF_IR_SYM_FUNC_EXTERN, ret);
-    const bool other = sym != BUSTER_WF_IR_SYM_NONE && mod->syms[sym].kind != WF_IR_SYM_FUNC_EXTERN && mod->syms[sym].kind != WF_IR_SYM_FUNC_DEF;
-    return other ? wf_opt_mod_add_sym_unique(mod, name, (uint32_t)strlen(name), WF_IR_SYM_FUNC_EXTERN, ret) : sym;
+    WfEngine* const eng = mc->eng;
+    WfOptModule* const mod = mc->mod;
+    const uint32_t len = (uint32_t)strlen(name);
+    const uint32_t id = BUSTER_UNLIKELY(eng->has_asm_renames) ? wf_pp_intern_raw(eng, (const uint8_t*)name, len) : 0u;
+    const uint32_t aoff = id != 0u ? eng->ident_asm_off[id] : 0u;
+    const bool renamed = aoff != 0u && strcmp((const char*)eng->str_pool + aoff, name) != 0;
+    const bool asm_shared = !renamed && id != 0u && BUSTER_UNLIKELY(eng->has_asm_renames) && wf_b1_asm_ident_needs_addr_cold(mc, id);
+    const uint32_t sym = renamed ? wf_opt_mod_add_sym_unique(mod, name, len, WF_IR_SYM_FUNC_EXTERN, ret)
+                                 : wf_opt_mod_add_sym(mod, name, WF_IR_SYM_FUNC_EXTERN, ret);
+    const bool other = !renamed && sym != BUSTER_WF_IR_SYM_NONE && mod->syms[sym].kind != WF_IR_SYM_FUNC_EXTERN && mod->syms[sym].kind != WF_IR_SYM_FUNC_DEF;
+    const uint32_t res = other ? wf_opt_mod_add_sym_unique(mod, name, len, WF_IR_SYM_FUNC_EXTERN, ret) : sym;
+    if (res != BUSTER_WF_IR_SYM_NONE && (renamed || other || asm_shared))
+    {
+        mod->syms[res].flags |= BUSTER_WF_IR_SYM_LIBRARY;
+    }
+    return res;
 }
 
 BUSTER_WF_OPT_B1_COLD_OZ
@@ -1761,7 +2031,7 @@ static uint32_t wf_b1_get_or_add_ident_sym_slow_cold(WfB1ModuleCtx* mc, uint32_t
                 const uint8_t sk = is_func ? WF_IR_SYM_FUNC_EXTERN : WF_IR_SYM_GLOBAL_EXTERN;
                 // A builtin's name for a library function is no symbol's. The function may have one already, by its own name.
                 const WfLibraryBuiltin* const library = is_func ? wf_library_builtin_of(mc->eng, ident_id) : NULL;
-                sym = library != NULL ? wf_b1_add_library_fn(mc->mod, library->name, ret_ty)
+                sym = library != NULL ? wf_b1_add_library_fn(mc, library->name, ret_ty)
                                       : wf_opt_mod_add_sym_unique(mc->mod, nm, nlen, sk, is_func ? ret_ty : WF_IR_TY_PTR);
                 if (sym != BUSTER_WF_IR_SYM_NONE)
                 {
@@ -1810,7 +2080,7 @@ static uint32_t wf_b1_library_sym(WfB1ModuleCtx* mc, const char* name, uint8_t r
     const uint32_t sym = at < mc->library_count
                              ? mc->library_syms[at]
                              : (is_atomic ? wf_opt_mod_add_sym_unique(mc->mod, name, (uint32_t)strlen(name), WF_IR_SYM_FUNC_EXTERN, ret)
-                                          : wf_b1_add_library_fn(mc->mod, name, ret));
+                                          : wf_b1_add_library_fn(mc, name, ret));
     if (at == mc->library_count && sym != BUSTER_WF_IR_SYM_NONE)
     {
         if (is_atomic)

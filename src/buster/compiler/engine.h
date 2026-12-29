@@ -3100,6 +3100,7 @@ struct WfInitFrame
     int32_t base_off;
     uint32_t cur_fi;
     uint32_t idx;
+    uint32_t max_idx;
     uint32_t count;
     uint32_t stride;
     uint32_t elem_ty;
@@ -3675,6 +3676,7 @@ struct WfEngine
     uint32_t str_pool_used;
     uint32_t str_pool_cap;
     uint32_t asm_str_top;
+    uint32_t asm_rename_gen;
     uint32_t ident_count;
     uint32_t struct_count;
     uint32_t macro_count;
@@ -3763,6 +3765,7 @@ struct WfEngine
     uint32_t has_include_id;
     uint32_t has_include_next_id;
     bool pp_strict_ansi;
+    bool pp_inhibit_warnings;
     bool pp_nostdinc;
     bool pp_sys_dirs_inited;
     bool pp_base_seeded;
@@ -5179,6 +5182,10 @@ static inline void wf_set_asm_off(WfEngine* eng, uint32_t id, uint32_t off)
                 }
             }
         }
+    }
+    if (asm_off[id] != off)
+    {
+        eng->asm_rename_gen += 1u;
     }
     asm_off[id] = off;
 }
