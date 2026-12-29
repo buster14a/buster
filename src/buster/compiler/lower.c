@@ -2654,6 +2654,9 @@ typedef enum WfNamedBuiltin : uint8_t
     WF_BUILTIN_PALIGNR128,
     WF_BUILTIN_PSHUFB128,
     WF_BUILTIN_PMULUDQ128,
+    WF_BUILTIN_PSLLDI128,
+    WF_BUILTIN_PSRLDI128,
+    WF_BUILTIN_PSRADI128,
     WF_BUILTIN_PSLLQI128,
     WF_BUILTIN_PSRLQI128,
     WF_BUILTIN_SHA1MSG1,
@@ -2727,6 +2730,9 @@ static const WfNamedBuiltinRow wf_named_builtins[WF_BUILTIN_COUNT] __attribute__
     [WF_BUILTIN_PALIGNR128] = { "ia32_palignr128", { WF_BT_V16QI, 3u, 3u, { WF_BT_V16QI, WF_BT_V16QI, WF_BT_CONSTANT } }, 0u },
     [WF_BUILTIN_PSHUFB128] = { "ia32_pshufb128", { WF_BT_V16QI, 2u, 2u, { WF_BT_V16QI, WF_BT_V16QI } }, 0u },
     [WF_BUILTIN_PMULUDQ128] = { "ia32_pmuludq128", { WF_BT_V2DI, 2u, 2u, { WF_BT_V4SI, WF_BT_V4SI } }, 0u },
+    [WF_BUILTIN_PSLLDI128] = { "ia32_pslldi128", { WF_BT_V4SI, 2u, 2u, { WF_BT_V4SI, WF_BT_INT } }, 0u },
+    [WF_BUILTIN_PSRLDI128] = { "ia32_psrldi128", { WF_BT_V4SI, 2u, 2u, { WF_BT_V4SI, WF_BT_INT } }, 0u },
+    [WF_BUILTIN_PSRADI128] = { "ia32_psradi128", { WF_BT_V4SI, 2u, 2u, { WF_BT_V4SI, WF_BT_INT } }, 0u },
     [WF_BUILTIN_PSLLQI128] = { "ia32_psllqi128", { WF_BT_V2DI, 2u, 2u, { WF_BT_V2DI, WF_BT_INT } }, 0u },
     [WF_BUILTIN_PSRLQI128] = { "ia32_psrlqi128", { WF_BT_V2DI, 2u, 2u, { WF_BT_V2DI, WF_BT_INT } }, 0u },
     [WF_BUILTIN_SHA1MSG1] = { "ia32_sha1msg1", { WF_BT_V4SI, 2u, 2u, { WF_BT_V4SI, WF_BT_V4SI } }, 0u },
@@ -3497,9 +3503,18 @@ static WfConst wf_eval_const_expr_named_cold(WfEngine* eng, uint32_t p, uint32_t
             if (k == WF_TOK_IDENT)
             {
                 const uint32_t id = datas[p++];
-                wf_check_unknown_builtin_cold(eng, id);
+                const bool known_builtin = eng->binds[id] == 0u && wf_named_builtin_find_cold(eng, id) != NULL;
+                if (!known_builtin)
+                {
+                    wf_check_unknown_builtin_cold(eng, id);
+                }
                 const WfBind b = eng->binds[id];
-                if (BUSTER_UNLIKELY(wf_bind_is_enum_const(b)))
+                if (known_builtin)
+                {
+                    top = wf_const_unknown(wf_type_of_word(wf_ty_void()), WF_REASON_CALL);
+                    eng->const_unsure = true;
+                }
+                else if (BUSTER_UNLIKELY(wf_bind_is_enum_const(b)))
                 {
                     const uint32_t idx = wf_bind_enum_index(b);
                     top = wf_const_integer(idx < eng->enum_const_count ? (int64_t)eng->enum_const_pool[idx] : 0, wf_type_of_word(wf_val_type(b)));
@@ -3775,7 +3790,7 @@ static WfConst wf_eval_const_expr_named_cold(WfEngine* eng, uint32_t p, uint32_t
 BUSTER_WF_COLD
 static void wf_const_refuse_cold(WfEngine* eng, const WfConst* c)
 {
-    if (wf_const_known(c))
+    if (wf_const_known(c) || (c->name == 0u && c->reason == WF_REASON_CALL))
     {
         wf_fail_cold(eng, "not an integer constant expression");
     }
@@ -7860,6 +7875,22 @@ static inline uint32_t wf_vec_elem_ty(const WfEngine* eng, uint32_t ty)
 #define BUSTER_WF_SHUFFLE_ERROR "__builtin_shufflevector takes two vectors of the same type"
 #define BUSTER_WF_COMPLEX_ERROR "__builtin_complex takes two real floating arguments of the same type"
 #define BUSTER_WF_VEC_CAST_ERROR "a vector converts only to and from a vector or an integer of its size"
+#define BUSTER_WF_VEC_SHIFT_COUNT_ERROR "a vector shift count must be an arithmetic scalar, not a pointer"
+
+// Refuses a vector or pointer count operand for scalar-count SSE2 vector shift builtins (#6787).
+BUSTER_WF_PRESERVE_COLD
+static bool wf_builtin_shift_count_invalid_cold(WfEngine* eng, uint32_t ty)
+{
+    const uint32_t plain = wf_ty_strip_bitfield(ty);
+    const bool is_vec = wf_ty_is_vector(eng, plain);
+    const bool is_ptr = !is_vec && ((plain & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) != 0u || wf_ty_is_fn_type(plain));
+    const bool invalid = (is_vec || is_ptr) && wf_checks_on(eng);
+    if (invalid)
+    {
+        wf_fail_cold(eng, is_vec ? BUSTER_WF_VEC_CAST_ERROR : BUSTER_WF_VEC_SHIFT_COUNT_ERROR);
+    }
+    return invalid;
+}
 
 // An integer type that a cast between it and a vector of its size can have: any but _Bool.
 static inline bool wf_ty_is_vec_cast_int(uint32_t ty)
@@ -19213,6 +19244,10 @@ static void wf_builtin_check_arg_cold(WfEngine* eng, const WfBuiltinSig* sig, ui
     else if (param >= WF_BT_BOOL && param <= WF_BT_POINTER && wf_ty_is_vector(eng, ty))
     {
         wf_fail_cold(eng, BUSTER_WF_VEC_CAST_ERROR);
+    }
+    else if (k == 1u && param == WF_BT_INT && wf_builtin_type_is_vector(sig->params[0]) && wf_builtin_shift_count_invalid_cold(eng, ty))
+    {
+        // Diagnosed by wf_builtin_shift_count_invalid_cold.
     }
     else if (param >= WF_BT_BOOL && param <= WF_BT_POINTER && !wf_ty_is_complex(eng, ty))
     {

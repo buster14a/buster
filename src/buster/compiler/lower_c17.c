@@ -7728,7 +7728,18 @@ static bool wf_eval_named_builtin_cold(
         else if (params[k] != WF_BT_NONE)
         {
             const uint8_t reg = words && k == 1u ? WF_REG_RCX : WF_REG_RAX;
-            wf_eval_builtin_arg_cold(eng, params[k], as[k], ae[k], reg, outer_live);
+            if (which >= WF_BUILTIN_PSLLDI128 && which <= WF_BUILTIN_PSRADI128 && k == 1u)
+            {
+                const WfVal v = wf_lower_expr_slice_ex(eng, as[k], ae[k], reg, outer_live);
+                if (!eng->failed && !wf_builtin_shift_count_invalid_cold(eng, wf_val_type(v)))
+                {
+                    wf_emit_load_lval(eng, wf_emit_cast_cold(eng, v, wf_builtin_type_cold(eng, params[k]).word, reg), reg);
+                }
+            }
+            else
+            {
+                wf_eval_builtin_arg_cold(eng, params[k], as[k], ae[k], reg, outer_live);
+            }
             if (reg == WF_REG_RAX)
             {
                 eng->fn_next_slot -= 8;
@@ -7939,13 +7950,21 @@ static bool wf_eval_named_builtin_cold(
         case WF_BUILTIN_PALIGNR128: BUSTER_WF_CODE(0x66u, 0x0Fu, 0x3Au, 0x0Fu, 0xC1u, imm); break;
         case WF_BUILTIN_PSHUFB128: BUSTER_WF_CODE(0x66u, 0x0Fu, 0x38u, 0x00u, 0xC1u); break;
         case WF_BUILTIN_PMULUDQ128: BUSTER_WF_CODE(0x66u, 0x0Fu, 0xF4u, 0xC1u); break;
+        case WF_BUILTIN_PSLLDI128:
+        case WF_BUILTIN_PSRLDI128:
+        case WF_BUILTIN_PSRADI128:
         case WF_BUILTIN_PSLLQI128:
         case WF_BUILTIN_PSRLQI128:
         {
-            // The count's 32 bits are unsigned: one beyond 63 gives 0.
+            // The count's 32 bits are unsigned: one beyond the lane width gives 0 (or sign-fill for psrad).
+            const uint8_t op = which == WF_BUILTIN_PSLLDI128 ? 0xF2u
+                             : which == WF_BUILTIN_PSRLDI128 ? 0xD2u
+                             : which == WF_BUILTIN_PSRADI128 ? 0xE2u
+                             : which == WF_BUILTIN_PSLLQI128 ? 0xF3u
+                                                             : 0xD3u;
             wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 2u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, slots[1]));
             wf_emit_xmm_mov_gp_cold(eng, true, true, 1u, WF_REG_RAX);
-            BUSTER_WF_CODE(0x66u, 0x0Fu, (uint8_t)(which == WF_BUILTIN_PSLLQI128 ? 0xF3u : 0xD3u), 0xC1u);
+            BUSTER_WF_CODE(0x66u, 0x0Fu, op, 0xC1u);
         }
         break;
         case WF_BUILTIN_SHA1MSG1: BUSTER_WF_CODE(0x0Fu, 0x38u, 0xC9u, 0xC1u); break;

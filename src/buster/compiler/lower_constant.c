@@ -1849,6 +1849,9 @@ typedef enum WfCeBuiltin : uint8_t
     WF_CE_BUILTIN_FABS,
     WF_CE_BUILTIN_COPYSIGN,
     WF_CE_BUILTIN_COMPLEX, // of two values of one floating type, whatever that is
+    WF_CE_BUILTIN_PSLLDI128,
+    WF_CE_BUILTIN_PSRLDI128,
+    WF_CE_BUILTIN_PSRADI128,
 } WfCeBuiltin;
 
 typedef struct WfCeBuiltinRow WfCeBuiltinRow;
@@ -1903,6 +1906,9 @@ static const WfCeBuiltinRow wf_ce_builtins[] = {
     { "rotateright32", WF_CE_BUILTIN_ROTATE_RIGHT, WF_BT_UINT, WF_BT_UINT, 2u },
     { "rotateright64", WF_CE_BUILTIN_ROTATE_RIGHT, WF_BT_ULONG, WF_BT_ULONG, 2u },
     { "strlen", WF_CE_BUILTIN_STRLEN, WF_BT_NONE, WF_BT_ULONG, 1u },
+    { "ia32_pslldi128", WF_CE_BUILTIN_PSLLDI128, WF_BT_V4SI, WF_BT_V4SI, 2u },
+    { "ia32_psrldi128", WF_CE_BUILTIN_PSRLDI128, WF_BT_V4SI, WF_BT_V4SI, 2u },
+    { "ia32_psradi128", WF_CE_BUILTIN_PSRADI128, WF_BT_V4SI, WF_BT_V4SI, 2u },
 };
 
 // The same for those that have a keyword.
@@ -2017,6 +2023,61 @@ static WfConst wf_ce_complex_cold(WfEngine* eng, const WfConst* re, const WfCons
     return r;
 }
 
+// SSE2 scalar-count packed 32-bit shift in static initializers (#6787): matches Clang's constant folder, with unsigned 32-bit
+// count semantics (counts >= 32 or negative yield zero for logical shifts and sign-bit fill for arithmetic right shift).
+BUSTER_WF_COLD
+static WfConst wf_ce_sse_shift_d_cold(WfEngine* eng, uint8_t builtin, const WfConst* a, const WfConst* b, WfType type)
+{
+    WfConst r = wf_const_lose(wf_const_known(a) ? *b : *a, type, WF_REASON_OPERANDS);
+    WfCePlace at = { 0 };
+    if (wf_const_known(a) && a->kind == WF_CONST_BYTES && wf_const_is_integer(b) && wf_ce_find_value_cold(eng, &a->address, &at))
+    {
+        const uint32_t from = at.base + (uint32_t)a->address.offset;
+        bool reloc = false;
+        for (uint32_t i = 0u; i < at.reloc_count && !reloc; i += 1u)
+        {
+            const bool own = at.in_data && !wf_tls_init_active(eng);
+            const WfObjReloc rec = own ? eng->data_relocs[i] : at.relocs[i];
+            reloc = rec.offset - from < 16u;
+        }
+        for (uint32_t i = 0u; i < eng->label_data_fixup_count && at.in_data && !reloc; i += 1u)
+        {
+            reloc = !eng->label_data_fixups[i].is_tls && eng->label_data_fixups[i].data_off - from < 16u;
+        }
+        uint8_t* lanes = NULL;
+        if (!reloc)
+        {
+            const WfConst out = wf_ce_lanes_cold(eng, type.word, &lanes);
+            if (lanes != NULL)
+            {
+                const uint32_t cnt = (uint32_t)(int32_t)b->integer;
+                for (uint32_t i = 0u; i < 4u; i += 1u)
+                {
+                    uint32_t u = 0u;
+                    memcpy(&u, at.bytes + from + i * 4u, 4u);
+                    uint32_t shifted = 0u;
+                    if (builtin == WF_CE_BUILTIN_PSLLDI128)
+                    {
+                        shifted = cnt < 32u ? u << cnt : 0u;
+                    }
+                    else if (builtin == WF_CE_BUILTIN_PSRLDI128)
+                    {
+                        shifted = cnt < 32u ? u >> cnt : 0u;
+                    }
+                    else
+                    {
+                        const uint32_t sign = (u & UINT32_C(0x80000000)) != 0u ? UINT32_MAX : 0u;
+                        shifted = cnt == 0u ? u : cnt < 32u ? (u >> cnt) | (sign << (32u - cnt)) : sign;
+                    }
+                    memcpy(lanes + i * 4u, &shifted, 4u);
+                }
+                r = out;
+            }
+        }
+    }
+    return r;
+}
+
 // The value of a builtin for the operands a and b, which have their parameters' types; b is a again where there is one.
 BUSTER_WF_COLD
 static WfConst wf_ce_apply_cold(WfEngine* eng, const WfCeBuiltinRow* row, WfConst a, WfConst b)
@@ -2031,6 +2092,10 @@ static WfConst wf_ce_apply_cold(WfEngine* eng, const WfCeBuiltinRow* row, WfCons
     else if (row->builtin == WF_CE_BUILTIN_COMPLEX)
     {
         r = wf_ce_complex_cold(eng, &a, &b);
+    }
+    else if (row->builtin >= WF_CE_BUILTIN_PSLLDI128 && row->builtin <= WF_CE_BUILTIN_PSRADI128)
+    {
+        r = wf_ce_sse_shift_d_cold(eng, row->builtin, &a, &b, type);
     }
     else if (row->builtin == WF_CE_BUILTIN_SIGNBIT)
     {
@@ -2325,7 +2390,33 @@ static void wf_ce_leave_cold(WfEngine* eng, WfCe* c, WfCeStacks* s, bool* expect
         {
             wf_fail_cold(eng, "floating point classification requires argument of floating point type");
         }
-        x = row->builtin == WF_CE_BUILTIN_STRLEN || row->builtin == WF_CE_BUILTIN_COMPLEX ? x : wf_ce_cast_cold(eng, x, wf_ce_builtin_type(eng, row->param).word);
+        if (row->builtin >= WF_CE_BUILTIN_PSLLDI128 && row->builtin <= WF_CE_BUILTIN_PSRADI128)
+        {
+            if (frame.args == 0u)
+            {
+                if (!wf_builtin_is_vector_cold(eng, WF_BT_V4SI, x.c.type.word))
+                {
+                    wf_builtin_check_vector_cold(eng, WF_BT_V4SI, x.c.type.word);
+                    x = wf_ce_value(wf_const_lose(x.c, wf_ce_builtin_type(eng, WF_BT_V4SI), WF_REASON_OPERANDS));
+                }
+                else
+                {
+                    x = wf_ce_cast_cold(eng, x, wf_ce_builtin_type(eng, WF_BT_V4SI).word);
+                }
+            }
+            else if (wf_builtin_shift_count_invalid_cold(eng, x.c.type.word))
+            {
+                x = wf_ce_value(wf_const_lose(x.c, wf_type_int(WF_RANK_INT, false), WF_REASON_OPERANDS));
+            }
+            else
+            {
+                x = wf_ce_cast_cold(eng, x, wf_ty_scalar(2u, false));
+            }
+        }
+        else if (row->builtin != WF_CE_BUILTIN_STRLEN && row->builtin != WF_CE_BUILTIN_COMPLEX)
+        {
+            x = wf_ce_cast_cold(eng, x, wf_ce_builtin_type(eng, row->param).word);
+        }
         frame.args += 1u;
         if (frame.args < row->args)
         {
