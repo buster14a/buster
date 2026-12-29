@@ -287,7 +287,6 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "const_values", 7u, "", 0u },
     { "dead_code", 3u, "", 0u },
     { "deep_operand", 2u, "", 0u },
-    { "dense", 1u, "", 0u },
     { "elide", 1u, "", 0u },
     { "elvis_wide", 180u, "", 0u },
     { "empty_asm", 3u, "", 0u },
