@@ -22810,7 +22810,9 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_cold(WfEngine* eng, uin
                 mac->cached_mode = 0u;
             }
         }
-        if (eng->batch_ident_persist)
+        // Behind a mistake no text is read (wf_pp_materialize_macro_cold), so the macro may be one that nobody has read yet: as such it would take the
+        // place of the one that is kept, and the batch's next compile, which can be this file's second look, would find it without a text.
+        if (eng->batch_ident_persist && !eng->failed)
         {
             wf_pp_keep_plan(eng, mid);
         }
@@ -25571,7 +25573,7 @@ static __attribute__((noinline)) bool wf_pp_prepare_va_spec_cold(
                             pdep_slot = va_out.pdep_slot;
                             const WfPpTmpl* const made = tmpl_idx != 0xffffu ? eng->pp_tmpls + tmpl_idx : NULL;
                             memcpy(&dir, eng->pp_tmpls + dir_idx, sizeof(dir));
-                            dir.stays[k] = eng->batch_ident_persist && eng->hdr_pool != NULL && (mac->flags & BUSTER_WF_MAC_HAS_LINE) == 0u &&
+                            dir.stays[k] = eng->batch_ident_persist && !eng->failed && eng->hdr_pool != NULL && (mac->flags & BUSTER_WF_MAC_HAS_LINE) == 0u &&
                                            (made == NULL || ((made->flags & BUSTER_WF_TMPL_DYN) == 0u && wf_pp_tokens_stay(eng, made->lit_off, made->lit_len))) &&
                                            wf_pp_keep_defs(eng, pdep_slot);
                             dir.tmpl_idx[k] = tmpl_idx;
