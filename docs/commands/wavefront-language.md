@@ -326,9 +326,11 @@ clang's object or stop the compile with a diagnostic naming them:
   scopes end the same way, included), a computed `goto` in a
   cleanup scope and a returned vector wider than 16 bytes fail. The optimizing path's IR builder refuses a function
   with one (`wf_sink_decl_has_cleanup`), which then takes the `-O0` lowering.
-- **`mode(QI | HI | SI | DI | TI | byte | word | pointer)`** on a typedef of an integer type gives the integer type of
-  that size with the same signedness (`TI` is `__int128`); other modes, `mode` on a non-integer type and `mode` on a
-  declaration other than a typedef fail.
+- **`mode(QI | HI | SI | DI | TI | byte | word | pointer | unwind_word)`** on a typedef of an integer type gives the
+  canonical integer type of that size with the underlying specifier's signedness (`TI` is `__int128`; on x86-64 Linux
+  LP64, `DI`, `word`, `pointer` and `unwind_word` are 8 bytes and map to `long` or `unsigned long` with 8-byte
+  alignment, as in Clang's `<unwind.h>` `_Unwind_Word` and `_Unwind_Sword`, and plain `char` is signed); other modes,
+  `mode` on a non-integer type and `mode` on a declaration other than a typedef fail.
 - **Refused:** `ms_abi`, `vectorcall`, `naked`, `overloadable`, `weakref`, `interrupt`, `ms_struct`, `target_clones`,
   `no_caller_saved_registers`, `preserve_most`, `preserve_all`, `preserve_none`, `ext_vector_type` and
   `address_space` fail with `'NAME' attribute is not supported`. `regparm`, `stdcall`, `fastcall` and `thiscall` do
@@ -342,7 +344,9 @@ clang's object or stop the compile with a diagnostic naming them:
   print clang's values linked with `alias_main.c` from either compiler, and a batch of units with and without the same
   aliases, pooled and not, gives each unit's own object; `fn_align.c`, linked with GNU ld and buster-ld, puts every
   function at its alignment with clang's `__alignof__` and results, one `.eh_frame` record each, the same object at
-  eight tile targets, and batches whose units ask for different alignments; 32 refused units fail naming the attribute
+  eight tile targets, and batches whose units ask for different alignments; `unwind_mode.c` verifies `<unwind.h>` and
+  direct `mode(unwind_word)` / `__mode__(__unwind_word__)` declarations in `-std=gnu17` (`-fhosted`, `-ffreestanding`)
+  and `-std=c17 -pedantic` against clang; 39 refused units fail naming the attribute
   and leave no object. The value fixtures `attr_cleanup.c` (every way out of a cleanup scope, each return value class)
   and `attr_init.c` (constructor/destructor priorities, `__start_`/`__stop_` walks, local static and aligned sections,
   `mode` typedefs, an ifunc) print clang's values at every tile target.

@@ -4917,8 +4917,11 @@ static inline void wf_note_own_align(WfEngine* eng, uint32_t code)
     }
 }
 
-// `mode(QI|HI|SI|DI|TI|byte|word|pointer)` on a typedef of an integer type (#5572): the integer type of that many
-// bytes with the same signedness; any other type fails.
+// `mode(QI|HI|SI|DI|TI|byte|word|pointer|unwind_word)` on a typedef of an integer type (#5572, #6788): the canonical
+// integer type of that many bytes with the underlying specifier's signedness; any other type fails. On x86-64 Linux
+// (LP64), 8-byte modes (`DI`, `word`, `pointer`, `unwind_word`) produce `long` (signed) or `unsigned long` (unsigned)
+// with 8-byte alignment (dropping any `BUSTER_WF_TYPE_MARK` from `long long`), matching Clang's `_Unwind_Word`
+// (`uintptr_t` -> `unsigned long`) and `_Unwind_Sword` (`intptr_t` -> `long`); plain `char` is signed on x86-64 Linux.
 BUSTER_WF_COLD
 static WfType wf_type_mode_cold(WfEngine* eng, WfType t)
 {
@@ -29384,6 +29387,7 @@ static uint32_t wf_lower_local_decl_cold(WfEngine* eng, uint32_t p)
             }
             const uint32_t first_p = p;
             const uint32_t base_req = eng->decl_req_align;
+            const uint8_t base_mode = eng->decl_attr_mode;
             while (p < stmt_semi)
             {
                 const uint32_t old_p = p;
@@ -29391,6 +29395,7 @@ static uint32_t wf_lower_local_decl_cold(WfEngine* eng, uint32_t p)
                 WfType t = wf_type_make(base_ty, base_ex);
                 eng->vm_eval = true;
                 eng->decl_req_align = base_req; // what the last declarator asked for is its own
+                eng->decl_attr_mode = base_mode;
                 while (p < stmt_semi && (kinds[p] == WF_TOK_STAR || kinds[p] == WF_TOK_KW_CONST || kinds[p] == WF_TOK_KW_RESTRICT ||
                                          kinds[p] == WF_TOK_KW_VOLATILE || kinds[p] == WF_TOK_KW_ATTRIBUTE || wf_tok_is_atomic_kw(kinds[p], datas[p])))
                 {
@@ -29476,6 +29481,7 @@ static uint32_t wf_lower_local_decl_cold(WfEngine* eng, uint32_t p)
                     p += 1u;
                 }
             }
+            eng->decl_attr_mode = 0u;
             eng->vm_eval = false;
             result = stmt_semi < body_end ? stmt_semi + 1u : body_end;
         }
@@ -33387,6 +33393,7 @@ static uint32_t wf_lower_typedef_cold(WfEngine* eng, uint32_t p, uint32_t count,
     const uint32_t base_vec_sz = eng->decl_vec_size;
     const uint32_t base_vec_al = eng->decl_attr_align;
     const uint32_t base_req = eng->decl_req_align;
+    const uint8_t base_mode = eng->decl_attr_mode;
     const uint32_t first_p = p;
     while (p < count && kinds[p] != WF_TOK_SEMI)
     {
@@ -33396,6 +33403,7 @@ static uint32_t wf_lower_typedef_cold(WfEngine* eng, uint32_t p, uint32_t count,
         eng->decl_vec_size = base_vec_sz;
         eng->decl_attr_align = base_vec_al;
         eng->decl_req_align = base_req;
+        eng->decl_attr_mode = base_mode;
         while (p < count && (kinds[p] == WF_TOK_STAR || kinds[p] == WF_TOK_KW_CONST || kinds[p] == WF_TOK_KW_RESTRICT ||
                              kinds[p] == WF_TOK_KW_VOLATILE || kinds[p] == WF_TOK_KW_ATTRIBUTE ||
                              wf_tok_is_atomic_kw(kinds[p], datas[p])))
@@ -33537,6 +33545,7 @@ static uint32_t wf_lower_typedef_cold(WfEngine* eng, uint32_t p, uint32_t count,
     eng->decl_vec_size = 0u;
     eng->decl_attr_align = 0u;
     eng->decl_req_align = 0u;
+    eng->decl_attr_mode = 0u;
     if (p < count && kinds[p] == WF_TOK_SEMI)
     {
         p += 1u;
