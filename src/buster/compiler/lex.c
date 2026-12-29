@@ -2845,14 +2845,14 @@ static bool wf_splice_line_cold(WfEngine* eng, uint64_t start, bool directive)
 }
 
 // A skipped group's directive that matched no name, with its name at q and its '#' at hpos: whether a splice cut the
-// name (#5308: #endi\⏎f, #\⏎endif), which the rewrite joins so that the scan reads the directive again. Only a name
-// with a backslash in its first 8 bytes is looked at.
+// name (#5308: #endi\⏎f, #\⏎endif, #elif\⏎def), which the rewrite joins so that the scan reads the directive again.
+// Only a name with a backslash in its first 9 bytes is looked at.
 BUSTER_WF_PRESERVE_FE_COLD
 static bool wf_splice_skip_name_cold(WfEngine* eng, uint64_t q, uint64_t hpos)
 {
     const __m128i v = _mm_loadu_si128((const __m128i*)(const void*)(eng->src + q));
     const uint32_t bs = (uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(v, _mm_set1_epi8('\\')));
-    return (bs & 0xffu) != 0u && wf_splice_rewrite_cold(eng, hpos, true);
+    return (bs & 0x1ffu) != 0u && wf_splice_rewrite_cold(eng, hpos, true);
 }
 
 // Bits 0..2 and 5 require a specific follower. A '#' qualifies unless followed by
@@ -2912,34 +2912,45 @@ static void wf_hdr_guard_note_cold(WfEngine* eng, uint64_t after_pos, bool inval
     }
 }
 
-// C17 6.10.1's grammar per physical file (#5294). pp_if_stack holds 1 for an arm entered by #if, #ifdef, #ifndef or
-// #elif, and 2 for one entered by #else, so an #else or #elif after it is an error.
+// C17 6.10.1 / C23 6.10.1 grammar per physical file (#5294, #6741). pp_if_stack holds 1 for an arm entered by #if,
+// #ifdef, #ifndef, #elif, #elifdef or #elifndef, and 2 for one entered by #else, so an #else/#elif/#elifdef/#elifndef
+// after it is an error.
 #define BUSTER_WF_COND_ENDIF 0u
 #define BUSTER_WF_COND_ELSE 1u
 #define BUSTER_WF_COND_ELIF 2u
+#define BUSTER_WF_COND_ELIFDEF 3u
+#define BUSTER_WF_COND_ELIFNDEF 4u
 
 BUSTER_WF_PRESERVE_COLD
 static void wf_cond_misplaced_cold(WfEngine* eng, uint32_t dir, bool open)
 {
-    static const char* const without[3] = {
+    static const char* const without[5] = {
         "#endif without #if",
         "#else without #if",
         "#elif without #if",
+        "#elifdef without #if",
+        "#elifndef without #if",
     };
-    static const char* const after[3] = {
+    static const char* const after[5] = {
         "#endif without #if",
         "#else after #else",
         "#elif after #else",
+        "#elifdef after #else",
+        "#elifndef after #else",
     };
     wf_fail_cold(eng, open ? after[dir] : without[dir]);
 }
 
-// An #endif ('n'), #else ('s') or #elif ('i'), named by its third byte, with no open level of its own file, or an #else
-// or #elif after its level's #else.
+// An #endif ('n'), #else ('s'), #elif ('i'), #elifdef ('d') or #elifndef ('u'), named by its tag byte, with no open
+// level of its own file, or an #else/#elif/#elifdef/#elifndef after its level's #else.
 BUSTER_WF_PRESERVE_COLD
 static void wf_cond_else_misplaced_cold(WfEngine* eng, uint32_t name2, bool open)
 {
-    wf_cond_misplaced_cold(eng, name2 == 's' ? BUSTER_WF_COND_ELSE : (name2 == 'i' ? BUSTER_WF_COND_ELIF : BUSTER_WF_COND_ENDIF), open);
+    const uint32_t dir = name2 == 's' ? BUSTER_WF_COND_ELSE
+                                      : (name2 == 'i' ? BUSTER_WF_COND_ELIF
+                                                      : (name2 == 'd' ? BUSTER_WF_COND_ELIFDEF
+                                                                      : (name2 == 'u' ? BUSTER_WF_COND_ELIFNDEF : BUSTER_WF_COND_ENDIF)));
+    wf_cond_misplaced_cold(eng, dir, open);
 }
 
 // An active #endif, #else or #elif closes the innermost level its own file opened: none, or one the including file
@@ -3040,6 +3051,60 @@ static bool wf_warp_eval_elif_cold(WfEngine* eng, uint64_t q, uint64_t len, uint
         else
         {
             wf_fail_cold(eng, "preprocessor #if nesting depth exceeded");
+        }
+    }
+    *out_end = el_end;
+    return cond_ok;
+}
+
+BUSTER_WF_WARM_FE static uint64_t wf_scan_ident_end(const uint8_t* src, uint64_t p, uint64_t limit);
+BUSTER_WF_PRESERVE_COLD static uint64_t wf_pp_macro_name_cold(WfEngine* eng, uint64_t q, uint64_t next);
+
+// Evaluates a C23 #elifdef (is_ndef == false) or #elifndef (is_ndef == true) at level 0 of a false conditional (#6741).
+BUSTER_WF_COLD
+static bool wf_warp_eval_elifdef_cold(WfEngine* eng, uint64_t q, uint64_t len, bool is_ndef, uint64_t* out_end)
+{
+    if (BUSTER_UNLIKELY(eng->inc_depth > 0u &&
+                        eng->pp_if_depth <= eng->inc_stack[eng->inc_depth].if_depth_base))
+    {
+        wf_hdr_guard_note_cold(eng, 0u, true, false);
+    }
+    wf_census_dir(eng, WF_CDIR_ELIF);
+    const uint64_t name_end = q + (is_ndef ? 8u : 7u);
+    const uint64_t el_end = wf_warp_directive_line(eng, name_end, len);
+    bool cond_ok = false;
+    if (!eng->failed)
+    {
+        bool unclosed = false;
+        const uint64_t ns = wf_skip_hash_gap_cold(eng->src, name_end, el_end, &unclosed);
+        if (BUSTER_UNLIKELY(unclosed))
+        {
+            wf_fail_cold(eng, "unterminated comment");
+        }
+        else
+        {
+            if (ns < el_end && wf_spl_line_may_splice(eng->src, ns))
+            {
+                (void)wf_splice_line_cold(eng, ns, false);
+            }
+            const uint64_t ms = wf_pp_macro_name_cold(eng, ns, el_end);
+            const uint64_t mp = wf_scan_ident_end(eng->src, ms, el_end);
+            if (!eng->failed)
+            {
+                const bool def = wf_is_macro_defined_src(eng, eng->src + ms, (uint32_t)(mp - ms));
+                cond_ok = is_ndef ? !def : def;
+                if (cond_ok)
+                {
+                    if (eng->pp_if_depth < 64u)
+                    {
+                        eng->pp_if_stack[eng->pp_if_depth++] = 1u;
+                    }
+                    else
+                    {
+                        wf_fail_cold(eng, "preprocessor #if nesting depth exceeded");
+                    }
+                }
+            }
         }
     }
     *out_end = el_end;
@@ -3364,9 +3429,32 @@ static inline uint32_t wf_skip_prefix(const uint8_t* name)
     return pair[name[0]] & ((pair[name[1]] >> 3u) | 4u);
 }
 
+// Whether src[p] ends a conditional directive's name in a skipped group: not an identifier byte, not a UTF-8/UCN
+// continuation, and not a splice that joins an identifier continuation (such as `#elif\⏎def`).
+static inline __attribute__((always_inline)) bool wf_skip_name_ends(const uint8_t* src, uint64_t p)
+{
+    const uint8_t c = src[p];
+    bool ends = !wf_ident_char_lut[c] && c < 0x80u;
+    if (BUSTER_UNLIKELY(ends && c == '\\'))
+    {
+        const uint64_t after = wf_after_splices(src, p);
+        if (after == p)
+        {
+            ends = src[p + 1u] != 'u' && src[p + 1u] != 'U';
+        }
+        else
+        {
+            const uint8_t a = src[after];
+            ends = !wf_ident_char_lut[a] && a < 0x80u && !(a == '\\' && (src[after + 1u] == 'u' || src[after + 1u] == 'U'));
+        }
+    }
+    return ends;
+}
+
 BUSTER_WF_WARM_FE
-// mode 1: the group's #if or #elif was false, so an #elif or #else at its level may take an arm. Otherwise the taken arm
-// ended at an #else or #elif, named by its third byte ('s' or 'i'), and the skip runs to the group's #endif (#5294).
+// mode 1: the group's #if/#elif/#elifdef/#elifndef was false, so an #elif/#elifdef/#elifndef/#else at its level may
+// take an arm. Otherwise the taken arm ended at an #else ('s'), #elif ('i'), #elifdef ('d') or #elifndef ('u'), and
+// the skip runs to the group's #endif (#5294, #6741).
 static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, uint32_t mode)
 {
     const bool allow_elif_else = mode == 1u;
@@ -3464,7 +3552,7 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, u
             {
                 memcpy(&d2, src + q, 2u);
             }
-            if (d2 == (uint16_t)('e' | ('n' << 8)) && q + 5u <= len && memcmp(src + q + 2u, "dif", 3u) == 0 && !wf_ident_char_lut[src[q + 5u]])
+            if (d2 == (uint16_t)('e' | ('n' << 8)) && q + 5u <= len && memcmp(src + q + 2u, "dif", 3u) == 0 && wf_skip_name_ends(src, q + 5u))
             {
                 if (nest > 0u)
                 {
@@ -3483,9 +3571,9 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, u
             }
             else if (d2 == (uint16_t)('i' | ('f' << 8)))
             {
-                if (!wf_ident_char_lut[src[q + 2u]] ||
-                    (q + 5u <= len && memcmp(src + q + 2u, "def", 3u) == 0 && !wf_ident_char_lut[src[q + 5u]]) ||
-                    (q + 6u <= len && memcmp(src + q + 2u, "ndef", 4u) == 0 && !wf_ident_char_lut[src[q + 6u]]))
+                if (wf_skip_name_ends(src, q + 2u) ||
+                    (q + 5u <= len && memcmp(src + q + 2u, "def", 3u) == 0 && wf_skip_name_ends(src, q + 5u)) ||
+                    (q + 6u <= len && memcmp(src + q + 2u, "ndef", 4u) == 0 && wf_skip_name_ends(src, q + 6u)))
                 {
                     nest += 1u;
                     if (__builtin_expect(nest < 64u, 1))
@@ -3504,30 +3592,55 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, u
                     break;
                 }
             }
-            else if (d2 == (uint16_t)('e' | ('l' << 8)) && (nest != 0u || !allow_elif_else) && q + 4u <= len &&
-                     (memcmp(src + q + 2u, "se", 2u) == 0 || memcmp(src + q + 2u, "if", 2u) == 0) && !wf_ident_char_lut[src[q + 4u]])
+            else if (d2 == (uint16_t)('e' | ('l' << 8)) && (nest != 0u || !allow_elif_else))
             {
-                // An #else or #elif that the skip passes over: none may follow its group's #else (#5294).
-                const bool is_else = src[q + 2u] == 's';
-                bool seen;
-                if (__builtin_expect(nest < 64u, 1))
+                uint32_t cond_dir = BUSTER_WF_COND_ENDIF;
+                if (q + 4u <= len && memcmp(src + q + 2u, "se", 2u) == 0 && wf_skip_name_ends(src, q + 4u))
                 {
-                    const uint64_t bit = UINT64_C(1) << nest;
-                    seen = (eng->pp_skip_else & bit) != 0u;
-                    eng->pp_skip_else |= is_else ? bit : 0u;
+                    cond_dir = BUSTER_WF_COND_ELSE;
                 }
-                else
+                else if (q + 4u <= len && memcmp(src + q + 2u, "if", 2u) == 0 && wf_skip_name_ends(src, q + 4u))
                 {
-                    seen = wf_skip_else_deep_cold(eng, nest, is_else ? 2u : 1u);
+                    cond_dir = BUSTER_WF_COND_ELIF;
                 }
-                if (__builtin_expect(seen, 0))
+                else if (q + 7u <= len && memcmp(src + q + 2u, "ifdef", 5u) == 0 && wf_skip_name_ends(src, q + 7u))
                 {
-                    wf_cond_misplaced_cold(eng, is_else ? BUSTER_WF_COND_ELSE : BUSTER_WF_COND_ELIF, true);
+                    cond_dir = BUSTER_WF_COND_ELIFDEF;
+                }
+                else if (q + 8u <= len && memcmp(src + q + 2u, "ifndef", 6u) == 0 && wf_skip_name_ends(src, q + 8u))
+                {
+                    cond_dir = BUSTER_WF_COND_ELIFNDEF;
+                }
+                if (cond_dir != BUSTER_WF_COND_ENDIF)
+                {
+                    // An #else, #elif, #elifdef or #elifndef that the skip passes over: none may follow its group's #else (#5294, #6741).
+                    const bool is_else = cond_dir == BUSTER_WF_COND_ELSE;
+                    bool seen;
+                    if (__builtin_expect(nest < 64u, 1))
+                    {
+                        const uint64_t bit = UINT64_C(1) << nest;
+                        seen = (eng->pp_skip_else & bit) != 0u;
+                        eng->pp_skip_else |= is_else ? bit : 0u;
+                    }
+                    else
+                    {
+                        seen = wf_skip_else_deep_cold(eng, nest, is_else ? 2u : 1u);
+                    }
+                    if (__builtin_expect(seen, 0))
+                    {
+                        wf_cond_misplaced_cold(eng, cond_dir, true);
+                    }
+                }
+                else if (wf_splice_skip_name_cold(eng, q, hpos))
+                {
+                    pos = hpos;
+                    lex.first = true;
+                    break;
                 }
             }
             else if (nest == 0u && allow_elif_else && d2 == (uint16_t)('e' | ('l' << 8)))
             {
-                if (q + 4u <= len && memcmp(src + q + 2u, "se", 2u) == 0 && !wf_ident_char_lut[src[q + 4u]])
+                if (q + 4u <= len && memcmp(src + q + 2u, "se", 2u) == 0 && wf_skip_name_ends(src, q + 4u))
                 {
                     if (BUSTER_UNLIKELY(eng->inc_depth > 0u &&
                                          eng->pp_if_depth <= eng->inc_stack[eng->inc_depth].if_depth_base))
@@ -3546,7 +3659,7 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, u
                     pos = (BUSTER_LIKELY(q + 4u < len && src[q + 4u] == '\n')) ? (q + 5u) : wf_skip_dir_line_end_fast(eng, q + 4u, len);
                     done = true;
                 }
-                else if (q + 4u <= len && memcmp(src + q + 2u, "if", 2u) == 0 && !wf_ident_char_lut[src[q + 4u]])
+                else if (q + 4u <= len && memcmp(src + q + 2u, "if", 2u) == 0 && wf_skip_name_ends(src, q + 4u))
                 {
                     uint64_t el_end = len;
                     const bool cond_ok = wf_warp_eval_elif_cold(eng, q, len, &el_end);
@@ -3567,6 +3680,30 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, u
                     }
                     else
                     {
+                        lex.pos = pos;
+                        lex.settled = pos;
+                        lex.first = true;
+                        break;
+                    }
+                }
+                else if ((q + 7u <= len && memcmp(src + q + 2u, "ifdef", 5u) == 0 && wf_skip_name_ends(src, q + 7u)) ||
+                         (q + 8u <= len && memcmp(src + q + 2u, "ifndef", 6u) == 0 && wf_skip_name_ends(src, q + 8u)))
+                {
+                    uint64_t el_end = len;
+                    const bool cond_ok = wf_warp_eval_elifdef_cold(eng, q, len, src[q + 4u] == 'n', &el_end);
+                    if (BUSTER_UNLIKELY(eng->failed))
+                    {
+                        pos = len;
+                        done = true;
+                    }
+                    else if (cond_ok)
+                    {
+                        pos = el_end;
+                        done = true;
+                    }
+                    else
+                    {
+                        pos = el_end;
                         lex.pos = pos;
                         lex.settled = pos;
                         lex.first = true;
@@ -3948,7 +4085,7 @@ static uint64_t wf_handle_directive_slow_cold(WfEngine* eng, uint64_t pos, uint6
         DIR_LINE,
     };
     uint32_t kind = DIR_NONE;
-    bool is_elif = false;
+    uint32_t cond_dir = BUSTER_WF_COND_ELSE;
     bool unclosed = false;
     uint32_t unknown_len = 0u;
     uint64_t unknown_at = 0u;
@@ -4001,7 +4138,17 @@ static uint64_t wf_handle_directive_slow_cold(WfEngine* eng, uint64_t pos, uint6
                         else if (dlen == 4u && (memcmp(src + ds, "else", 4u) == 0 || memcmp(src + ds, "elif", 4u) == 0))
                         {
                             kind = DIR_ELSE;
-                            is_elif = src[ds + 2u] == 'i';
+                            cond_dir = src[ds + 2u] == 'i' ? BUSTER_WF_COND_ELIF : BUSTER_WF_COND_ELSE;
+                        }
+                        else if (dlen == 7u && memcmp(src + ds, "elifdef", 7u) == 0)
+                        {
+                            kind = DIR_ELSE;
+                            cond_dir = BUSTER_WF_COND_ELIFDEF;
+                        }
+                        else if (dlen == 8u && memcmp(src + ds, "elifndef", 8u) == 0)
+                        {
+                            kind = DIR_ELSE;
+                            cond_dir = BUSTER_WF_COND_ELIFNDEF;
                         }
                         else if (dlen == 5u && memcmp(src + ds, "error", 5u) == 0)
                         {
@@ -4099,6 +4246,7 @@ static uint64_t wf_handle_directive_slow_cold(WfEngine* eng, uint64_t pos, uint6
                 wf_cond_close(eng, BUSTER_WF_COND_ENDIF);
                 break;
             case DIR_ELSE:
+            {
                 if (BUSTER_LIKELY(eng->inc_depth > 0u))
                 {
                     const uint32_t ib = eng->inc_stack[eng->inc_depth].if_depth_base;
@@ -4107,9 +4255,15 @@ static uint64_t wf_handle_directive_slow_cold(WfEngine* eng, uint64_t pos, uint6
                         wf_hdr_guard_note_cold(eng, 0u, true, eng->pp_if_depth <= ib);
                     }
                 }
-                wf_cond_close(eng, is_elif ? BUSTER_WF_COND_ELIF : BUSTER_WF_COND_ELSE);
-                result = wf_warp_inactive_if(eng, next, len, is_elif ? 'i' : 's');
+                wf_cond_close(eng, cond_dir);
+                const uint32_t skip_mode = cond_dir == BUSTER_WF_COND_ELSE
+                                               ? 's'
+                                               : (cond_dir == BUSTER_WF_COND_ELIF
+                                                      ? 'i'
+                                                      : (cond_dir == BUSTER_WF_COND_ELIFDEF ? 'd' : 'u'));
+                result = wf_warp_inactive_if(eng, next, len, skip_mode);
                 break;
+            }
             case DIR_ERROR:
                 wf_fail_cold(eng, "#error directive"); // a malformed #if before it stays the error (#5916)
                 break;
@@ -5209,7 +5363,9 @@ static void wf_census_dir_line_cold(WfEngine* eng, const uint8_t* src, uint64_t 
     {
         kind = WF_CDIR_IFNDEF;
     }
-    else if (dlen == 4u && memcmp(src + hp, "elif", 4u) == 0)
+    else if ((dlen == 4u && memcmp(src + hp, "elif", 4u) == 0) ||
+             (dlen == 7u && memcmp(src + hp, "elifdef", 7u) == 0) ||
+             (dlen == 8u && memcmp(src + hp, "elifndef", 8u) == 0))
     {
         kind = WF_CDIR_ELIF;
     }
@@ -5543,7 +5699,7 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
                     break;
 
                 case (uint16_t)('e' | ('l' << 8)):
-                    if (BUSTER_LIKELY(!wf_ident_char_lut[src[hp + 4u]] &&
+                    if (BUSTER_LIKELY(!wf_ident_char_lut[src[hp + 4u]] && src[hp + 4u] != '\\' &&
                                          (memcmp(src + hp + 2u, "se", 2u) == 0 || memcmp(src + hp + 2u, "if", 2u) == 0)))
                     {
                         if (BUSTER_LIKELY(eng->inc_depth > 0u))

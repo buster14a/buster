@@ -11897,7 +11897,9 @@ static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uin
                                     else if (depth == 1u && d2 == (uint16_t)('e' | ('l' << 8)))
                                     {
                                         if ((q + 4u <= end && memcmp(src + q + 2u, "se", 2u) == 0 && (q + 4u == end || !wf_pp_is_ident_cont(src[q + 4u]))) ||
-                                            (q + 4u <= end && memcmp(src + q + 2u, "if", 2u) == 0 && (q + 4u == end || !wf_pp_is_ident_cont(src[q + 4u]))))
+                                            (q + 4u <= end && memcmp(src + q + 2u, "if", 2u) == 0 && (q + 4u == end || !wf_pp_is_ident_cont(src[q + 4u]))) ||
+                                            (q + 7u <= end && memcmp(src + q + 2u, "ifdef", 5u) == 0 && (q + 7u == end || !wf_pp_is_ident_cont(src[q + 7u]))) ||
+                                            (q + 8u <= end && memcmp(src + q + 2u, "ifndef", 6u) == 0 && (q + 8u == end || !wf_pp_is_ident_cont(src[q + 8u]))))
                                         {
                                             result = 0u;
                                             done = true;
@@ -11976,7 +11978,9 @@ static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uin
                                             continue;
                                         }
                                         else if (depth == 1u && ((dl == 4u && memcmp(src + ds, "else", 4u) == 0) ||
-                                                                 (dl == 4u && memcmp(src + ds, "elif", 4u) == 0)))
+                                                                 (dl == 4u && memcmp(src + ds, "elif", 4u) == 0) ||
+                                                                 (dl == 7u && memcmp(src + ds, "elifdef", 7u) == 0) ||
+                                                                 (dl == 8u && memcmp(src + ds, "elifndef", 8u) == 0)))
                                         {
                                             result = 0u;
                                             done = true;
@@ -12521,7 +12525,9 @@ static void wf_cond_hdr_build_cold(
                             depth += 1u;
                         }
                         else if ((kw_len == 4u && memcmp(kw, "else", 4u) == 0) ||
-                                 (kw_len == 4u && memcmp(kw, "elif", 4u) == 0))
+                                 (kw_len == 4u && memcmp(kw, "elif", 4u) == 0) ||
+                                 (kw_len == 7u && memcmp(kw, "elifdef", 7u) == 0) ||
+                                 (kw_len == 8u && memcmp(kw, "elifndef", 8u) == 0))
                         {
                             if (depth == 0u)
                             {
