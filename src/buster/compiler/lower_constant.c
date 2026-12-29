@@ -791,10 +791,19 @@ static bool wf_ce_find_value_cold(WfEngine* eng, const WfAddress* a, WfCePlace* 
         // One that a later declaration makes weak keeps the value of its definition.
         const uint32_t number = wf_ce_find_object(eng, a->base);
         const WfConstObject object = number != 0u ? t->const_objects[number - 1u] : (WfConstObject){ 0 };
-        wf_ce_place_in_data(eng, at);
-        found = number != 0u && eng->syms[a->base].shndx == BUSTER_WF_SH_DATA && wf_ce_is_defined(eng, &object);
-        at->base = eng->syms[a->base].value;
-        at->word = object.word;
+        const uint16_t sh = eng->syms[a->base].shndx;
+        if (sh == BUSTER_WF_SH_BSS)
+        {
+            found = number != 0u && wf_ce_is_defined(eng, &object);
+            at->word = object.word;
+        }
+        else
+        {
+            wf_ce_place_in_data(eng, at);
+            found = number != 0u && sh == BUSTER_WF_SH_DATA && wf_ce_is_defined(eng, &object);
+            at->base = eng->syms[a->base].value;
+            at->word = object.word;
+        }
     }
     return found;
 }
@@ -927,6 +936,7 @@ static uint32_t wf_ce_place_strings_cold(WfEngine* eng, uint32_t number)
         const uint32_t at = (eng->rodata_used + 3u) & ~3u;
         if ((uint64_t)at + local->strings_size <= eng->rodata_cap)
         {
+            memset(eng->rodata + eng->rodata_used, 0, at - eng->rodata_used);
             memcpy(eng->rodata + at, eng->constants->const_images + local->strings, local->strings_size);
             eng->rodata_used = at + local->strings_size;
         }
@@ -1001,7 +1011,8 @@ static WfConst wf_ce_read_scalar_cold(WfEngine* eng, const WfCePlace* at, uint32
     const bool is_complex = wf_ty_is_complex(eng, ty);
     const WfType part = wf_type_real_part(eng, wf_type_of_word(ty));
     const uint32_t size = wf_ty_is_bitfield(ty) ? wf_ty_bf_size(ty) : wf_type_byte_size(eng, ty);
-    const uint8_t* const bytes = at->bytes + off;
+    static const uint8_t wf_ce_zeros[64];
+    const uint8_t* const bytes = at->bytes != NULL ? at->bytes + off : wf_ce_zeros;
     bool other = false;
     const WfObjReloc* const reloc = wf_ce_find_reloc_cold(eng, at, off, size, &other);
     WfConst r = wf_const_unknown(type, WF_REASON_OBJECT);
@@ -1478,7 +1489,7 @@ static uint32_t wf_ce_put_string_cold(WfEngine* eng, WfCe* c, uint32_t* bytes, u
         const uint32_t saved_p = c->p;
         const uint32_t before_ro = eng->rodata_used;
         const uint32_t width = wf_str_adj_width(eng, saved_p, c->limit);
-        const uint32_t roff = (before_ro + width - 1u) & ~(width - 1u);
+        const uint32_t roff = wf_rodata_align(eng, width);
         const uint32_t raw_room = eng->rodata_cap > roff + width ? eng->rodata_cap - roff - width : 0u;
         const uint32_t room = raw_room & ~(width - 1u);
         if (room != 0u)
@@ -2849,7 +2860,14 @@ static void wf_ce_store_bytes_cold(WfEngine* eng, uint32_t data_off, uint32_t ty
     {
         const uint32_t from = at.base + (uint32_t)c->address.offset;
         bool label = false;
-        memmove(eng->data_sec + data_off, at.bytes + from, size);
+        if (at.bytes != NULL)
+        {
+            memmove(eng->data_sec + data_off, at.bytes + from, size);
+        }
+        else
+        {
+            memset(eng->data_sec + data_off, 0, size);
+        }
         for (uint32_t i = 0u; i < at.reloc_count && !eng->failed; i += 1u)
         {
             // Not from at.relocs: that table can move when it grows.
@@ -2964,6 +2982,18 @@ static void wf_begin_global_lit_cold(WfEngine* eng, WfType type, uint32_t lbrace
             .reloc_max = eng->data_reloc_max_off,
             .labels = eng->label_data_fixup_count,
         };
+        const uint32_t lal = wf_obj_align(eng, ty, 0u);
+        if (eng->stream_init.active && lal > eng->stream_init.lit_align)
+        {
+            eng->stream_init.lit_align = lal;
+        }
+        for (uint32_t li = 0u; eng->ginit != NULL && li < eng->ginit_top; li += 1u)
+        {
+            if (lal > eng->ginit[li].lit_align)
+            {
+                eng->ginit[li].lit_align = lal;
+            }
+        }
         note->off = wf_obj_offset(eng, eng->data_used, ty, 0u, &eng->data_align);
         *lit = (WfGlobalLit){
             .aoff = note->off,
