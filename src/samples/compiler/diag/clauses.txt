@@ -263,9 +263,18 @@
 6.10.3p1|macro_no_name|macro name missing|#define\nint a;|#define A\nint a;
 6.10.3p1|macro_number|macro name must be an identifier|#define 3 4\nint a;|#define A 4\nint a;
 6.10.3p1|macro_parameter_list_open|missing ')' in macro parameter list|#define A(x\nint a;|#define A(x)\nint a;
+6.10.3p2|macro_redefined|macro redefined|#define A 1\n#define A 2\nint a;|#define A 1\n#define A 1\nint a;
+6.10.3p2|macro_redefined_param|macro redefined|#define A(x) x\n#define A(y) y\nint a;|#define A(x) x\n#define A( x ) x\nint a;
+6.10.3p2|macro_redefined_ws|macro redefined|#define A 1 + 2\n#define A 1+2\nint a;|#define A 1 + 2\n#define A 1/*c*/+/*d*/2\nint a;
+6.10.3p2|macro_redefined_used|macro redefined|#define A(x) x\nint b = A(1);\n#define A(y) y\nint a;|#define A(x) x + 1\nint b = A(1);\n#define A( x ) x /*c*/ + 1\nint a;
+6.10.3p2|macro_redefined_kind|macro redefined|#define A(x) x\n#define A x\nint a;|#define A(x) x\n#undef A\n#define A x\nint a;
 6.10.3p4|macro_too_few|too few arguments provided to function-like macro invocation|#define A(x, y) x + y\nint a = A(1);|#define A(x, y) x + y\nint a = A(1, 2);
 6.10.3p4|macro_too_many|too many arguments provided to function-like macro invocation|#define A(x) x\nint a = A(1, 2);|#define A(x) x\nint a = A((1 + 2));
 6.10.3p4|macro_open|a '(' is never closed (expected ')')|#define A(x) x\nint a = A(1;|#define A(x) x\nint a = A(1);
+6.10.3p5|va_args_non_variadic|__VA_ARGS__ can only appear in the expansion of a C99 variadic macro|#define A(x) __VA_ARGS__\nint a;|#define A(...) __VA_ARGS__\nint a;
+6.10.3p5|va_args_object|__VA_ARGS__ can only appear in the expansion of a C99 variadic macro|#define A __VA_ARGS__\nint a;|#define A(x) "__VA_ARGS__"\nint a;
+6.10.3p5|va_args_param|__VA_ARGS__ can only appear in the expansion of a C99 variadic macro|#define A(__VA_ARGS__) 1\nint a;|#define A(x, ...) __VA_ARGS__\nint a;
+6.10.3p6|macro_dup_param|duplicate macro parameter name|#define A(x, x) x\nint a;|#define A(x, y) x + y\nint a;
 6.10.3.2p1|hash_no_parameter|'#' is not followed by a macro parameter|#define A(x) #y\nint a;|#define A(x) #x\nint a;
 6.10.3.3p1|paste_first|'##' cannot appear at start of macro expansion|#define A(x) ## x\nint a;|#define A(x) a ## x\nint a;
 6.10.3.3p1|paste_last|'##' cannot appear at end of macro expansion|#define A(x) x ##\nint a;|#define A(x) x ## a\nint a;
@@ -274,4 +283,7 @@
 6.10.3.5p1|undef_number|macro name must be an identifier|#undef 3\nint a;|#undef A\nint a;
 6.10.4p3|line_not_digits|#line directive requires a simple digit sequence|#line abc\nint a;|#line 12\nint a;
 6.10.4p3|line_no_number|#line directive requires a positive integer argument|#line\nint a;|#line 12 "f.c"\nint a;
+6.10.4p4|line_bad_filename|invalid filename for #line directive|#line 12 f\nint a;|#line 12 "f"\nint a;
+6.10.8p4|define_defined|'defined' cannot be used as a macro name|#define defined 1\nint a;|#define defined_x 1\nint a;
+6.10.8p4|undef_defined|'defined' cannot be used as a macro name|#undef defined\nint a;|#undef defined_x\nint a;
 6.10.9p1|pragma_no_string|_Pragma takes a parenthesized string literal|_Pragma(1) int a;|_Pragma("x") int a;

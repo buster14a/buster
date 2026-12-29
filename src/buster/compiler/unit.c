@@ -1394,6 +1394,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->types = (WfTypeTables*)wf_slab_alloc(s, sizeof(WfTypeTables), 4096u);
         eng->constants = (WfConstTables*)wf_slab_alloc(s, sizeof(WfConstTables), 4096u);
         eng->ro_str.slab_ctrl = (uint8_t*)wf_slab_alloc(s, BUSTER_WF_RO_STR_SLAB_BYTES, 4096u);
+        eng->macro_raw_span = (uint64_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_MACROS * sizeof(uint64_t), 64u);
         if (use_dense_huge)
         {
             eng->dense_slab.persistent_end = eng->dense_slab.used;
@@ -1425,7 +1426,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
              eng->i64_pool != NULL && eng->i64_type != NULL && eng->i64_is_ll != NULL && eng->enum_const_pool != NULL &&
              eng->f64_pool != NULL && eng->f64_kind != NULL && eng->f64_ld_hi != NULL && eng->ident_ty_extra != NULL &&
              eng->types != NULL && eng->constants != NULL &&
-             eng->macros != NULL && eng->mac_fast != NULL && eng->mac_fast_id != NULL && eng->pp_tmpl_buf != NULL && eng->macro_def_hash != NULL && eng->macro_of_ident != NULL &&
+             eng->macros != NULL && eng->mac_fast != NULL && eng->mac_fast_id != NULL && eng->pp_tmpl_buf != NULL && eng->macro_def_hash != NULL && eng->macro_raw_span != NULL && eng->macro_of_ident != NULL &&
              eng->ident_mac_ver != NULL && eng->pp_plan_dep_bits != NULL && eng->pp_plan_deps != NULL && eng->macro_pdep != NULL &&
              eng->pp_tmpls != NULL && eng->pp_bc != NULL &&
              eng->pp_tok_kind != NULL && eng->pp_tok_len != NULL && eng->pp_tok_flags != NULL && eng->pp_tok_data != NULL &&
@@ -2123,6 +2124,12 @@ static void wf_engine_reset_warm(WfEngine* eng)
                 }
                 memset(eng->pp_plan_dep_bits, 0, bit_words);
             }
+            if (eng->macro_raw_span_max != 0u)
+            {
+                const uint32_t rclear = eng->macro_raw_span_max < BUSTER_WF_MAX_MACROS ? eng->macro_raw_span_max : (BUSTER_WF_MAX_MACROS - 1u);
+                memset(eng->macro_raw_span, 0, (size_t)(rclear + 1u) * sizeof(uint64_t));
+                eng->macro_raw_span_max = 0u;
+            }
         }
         else if (eng->has_defines)
         {
@@ -2187,6 +2194,12 @@ static void wf_engine_reset_warm(WfEngine* eng)
             memset(eng->mac_fast, 0, (size_t)(eng->macro_count + 1u) * sizeof(WfMacFast));
             memset(eng->mac_fast_id, 0, (size_t)nclear * sizeof(WfMacFast));
             memset(eng->macro_pdep, 0, (size_t)(eng->macro_count + 1u) * sizeof(uint32_t));
+            if (eng->macro_raw_span_max != 0u)
+            {
+                const uint32_t rclear = eng->macro_raw_span_max < BUSTER_WF_MAX_MACROS ? eng->macro_raw_span_max : (BUSTER_WF_MAX_MACROS - 1u);
+                memset(eng->macro_raw_span, 0, (size_t)(rclear + 1u) * sizeof(uint64_t));
+                eng->macro_raw_span_max = 0u;
+            }
             if (eng->pp_plan_dep_used != 0u)
             {
                 memset(eng->pp_plan_dep_bits, 0, bit_words);
@@ -6283,6 +6296,12 @@ static void wf_pre_pack_scalars_cold(const WfEngine* eng, WfPreScalars* out)
 BUSTER_WF_COLD
 static void wf_pre_apply_scalars_cold(WfEngine* eng, const WfPreScalars* sc)
 {
+    if (eng->macro_raw_span_max != 0u)
+    {
+        const uint32_t rclear = eng->macro_raw_span_max < BUSTER_WF_MAX_MACROS ? eng->macro_raw_span_max : (BUSTER_WF_MAX_MACROS - 1u);
+        memset(eng->macro_raw_span, 0, (size_t)(rclear + 1u) * sizeof(uint64_t));
+        eng->macro_raw_span_max = 0u;
+    }
     eng->macro_count = sc->macro_count;
     eng->pp_tok_used = sc->pp_tok_used;
     eng->pp_param_used = sc->pp_param_used;
@@ -7391,6 +7410,12 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
             }
         }
         memset(eng->mac_fast + hwm_mac + 1u, 0, (size_t)(old_mac - hwm_mac) * sizeof(WfMacFast));
+        if (eng->macro_raw_span_max > hwm_mac)
+        {
+            const uint32_t rmax = eng->macro_raw_span_max < BUSTER_WF_MAX_MACROS ? eng->macro_raw_span_max : (BUSTER_WF_MAX_MACROS - 1u);
+            memset(eng->macro_raw_span + hwm_mac + 1u, 0, (size_t)(rmax - hwm_mac) * sizeof(uint64_t));
+            eng->macro_raw_span_max = hwm_mac;
+        }
         eng->pp_macro_gen += 1u;
         st->sticky_bloom_adds += (old_mac - hwm_mac);
         eng->macro_count = hwm_mac;
