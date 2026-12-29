@@ -297,7 +297,8 @@ static const char* wf_fx_string(const uint8_t* file, size_t size, const Elf64_Sh
 static bool wf_fx_own_section(const char* name)
 {
     return strstr(name, "init_array") != NULL || strstr(name, "fini_array") != NULL || strncmp(name, "as_", 3u) == 0 || strncmp(name, ".relaas_", 8u) == 0 ||
-           strncmp(name, ".bss.as_", 8u) == 0 || strncmp(name, ".rodata.as_", 11u) == 0;
+           strncmp(name, ".bss.as_", 8u) == 0 || strncmp(name, ".rodata.as_", 11u) == 0 || strncmp(name, ".text.as_", 9u) == 0 ||
+           strncmp(name, ".rela.text.as_", 14u) == 0;
 }
 
 // nm's letter for a symbol: U, or T, B, D or R (W and V where weak), in lower case where it is local.
@@ -361,7 +362,7 @@ static void wf_fx_view_symbol(WfFxLines* lines, WfFxView view, const Elf64_Sym* 
     {
         wf_fx_add(lines, "%" PRIu64 " type %u %s %s %s %s", (uint64_t)sym->st_size, type, bind_name, visibilities[visibility], where, name);
     }
-    else if (view == WF_FX_FUNCTIONS && type == STT_FUNC && strncmp(name, "fa_", 3u) == 0)
+    else if (view == WF_FX_FUNCTIONS && type == STT_FUNC && (strncmp(name, "fa_", 3u) == 0 || strncmp(name, "fs_", 3u) == 0))
     {
         wf_fx_add(lines, "%" PRIx64 " %" PRIx64, (uint64_t)sym->st_value, (uint64_t)(sym->st_value + sym->st_size));
     }
@@ -1236,8 +1237,8 @@ static const char* const wf_fx_attribute_refused[] = {
     "typedef double ar_v __attribute__((mode(V2SI)));",
     "int ar_mv __attribute__((mode(QI)));",
     "typedef float ar_fm __attribute__((mode(DI)));",
-    "__attribute__((section(\"ar_text\"))) int ar_fn(void) { return 1; }",
-    "__attribute__((section(\".text.ar_hot\"))) int ar_hot(void) { return 1; }",
+    "__attribute__((section(\"ar_same\"))) int ar_fn(void) { return 1; }\n__attribute__((section(\"ar_same\"))) int ar_var = 2;",
+    "__attribute__((section(\".data\"))) int ar_bad_sec(void) { return 1; }",
     "static int ar_ws __attribute__((weak));\nint *ar_p(void) { return &ar_ws; }",
     "int ar_if(void) __attribute__((ifunc(\"ar_missing\")));",
     "void ar_f(int *p);\nint ar_g(void) { static int s __attribute__((cleanup(ar_f))) = 1; return s; }",
@@ -1622,6 +1623,60 @@ static void wf_fx_linkage(WfFx* fx, const char* level)
     }
 }
 
+// fn_section.c's functions (#5792), linked with GNU ld and with buster-ld (both plain and --gc-sections), print clang's
+// values, carry .eh_frame records for every kept function, and drop fs_dead_gc under --gc-sections.
+static void wf_fx_fn_section(WfFx* fx)
+{
+    char src[BUSTER_WF_FX_PATH], main_c[BUSTER_WF_FX_PATH], clang_o[BUSTER_WF_FX_PATH], main_o[BUSTER_WF_FX_PATH], wf_o[BUSTER_WF_FX_PATH];
+    char exe[BUSTER_WF_FX_PATH], want[BUSTER_WF_FX_PATH], got[BUSTER_WF_FX_PATH];
+    wf_fx_in(fx, src, "attributes/fn_section.c");
+    wf_fx_in(fx, main_c, "attributes/fn_section_main.c");
+    wf_fx_out(fx, clang_o, "fs_clang.o");
+    wf_fx_out(fx, main_o, "fs_main.o");
+    wf_fx_out(fx, wf_o, "fs.o");
+    wf_fx_out(fx, exe, "fs");
+    wf_fx_out(fx, want, "fs_want.txt");
+    wf_fx_out(fx, got, "fs_got.txt");
+    if (wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-std=gnu17", "-w", "-c", src, "-o", clang_o), "clang's fn_section.c") &&
+        wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-std=c17", "-c", main_c, "-o", main_o), "fn_section_main.c") &&
+        wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-no-pie", main_o, clang_o, "-o", exe), "linking clang's fn_section.c") &&
+        wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-c", "-w", src, "-o", wf_o), "fn_section.c"))
+    {
+        wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, want, exe), "clang's fn_section program");
+        for (uint32_t l = 0u; l < (fx->extra[0] != '\0' ? 2u : 1u); l += 1u)
+        {
+            const char* const linker = l == 0u ? "GNU ld" : "buster-ld";
+            char use[BUSTER_WF_FX_PATH];
+            snprintf(use, sizeof(use), "%s%s", l == 0u ? "-fuse-ld=bfd" : "--ld-path=", l == 0u ? "" : fx->extra);
+            for (uint32_t gc = 0u; gc < 2u; gc += 1u)
+            {
+                const char* const gc_flag = gc != 0u ? "-Wl,--gc-sections" : NULL;
+                if (wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, use, "-no-pie", main_o, wf_o, "-o", exe, gc_flag), linker))
+                {
+                    const int rc = BUSTER_WF_FX_RUN(NULL, got, exe);
+                    if (rc != 0 || !wf_files_equal(want, got))
+                    {
+                        wf_fx_fail(fx, "fn_section.c linked with %s%s: exit %d, or other values than clang's", linker, gc != 0u ? " --gc-sections" : "", rc);
+                    }
+                    wf_fx_check_frames(fx, exe, linker);
+                    if (gc != 0u)
+                    {
+                        WfFxLines syms = wf_fx_view(exe, WF_FX_DEFINED);
+                        for (uint32_t i = 0u; i < syms.count; i += 1u)
+                        {
+                            if (strcmp(syms.line[i], "fs_dead_gc") == 0)
+                            {
+                                wf_fx_fail(fx, "fn_section.c linked with %s --gc-sections kept fs_dead_gc", linker);
+                            }
+                        }
+                        wf_fx_free(&syms);
+                    }
+                }
+            }
+        }
+    }
+}
+
 // linkage.c, and sections.c adds clang's sections (name, type and flags of each .init_array/.fini_array[.N], named section
 // and its .rela). EXTRA is buster-ld, or a level of the optimizer, for linkage.c alone.
 static void wf_fx_attributes(WfFx* fx)
@@ -1640,6 +1695,7 @@ static void wf_fx_attributes(WfFx* fx)
     wf_fx_alias_batch(fx);
     wf_fx_fn_align(fx);
     wf_fx_align_batch(fx);
+    wf_fx_fn_section(fx);
     wf_fx_priority_batch(fx);
     static const char* const words[5] = { "attribute", "alias", "ifunc", "weak", "cleanup" };
     wf_fx_refused(fx, "", wf_fx_attribute_refused, BUSTER_WF_FX_COUNT(wf_fx_attribute_refused), words, 5u);
