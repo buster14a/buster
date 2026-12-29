@@ -466,3 +466,10 @@ Part of [the wavefront guide](wavefront.md).
   bailouts, and qword/dword/word/byte-packed local `char[N] = "..."` across lengths `0..65` (exact fit without
   NUL, truncated, padded, embedded NUL overrides, high-bit bytes, braced and 2D arrays). Verified against clang,
   at every tile target from 16 to 80, and under ASan+UBSan in `san`.
+- `atomic_family.c` ([#5565](https://github.com/buster14a/buster/issues/5565)): GNU `__atomic_*` builtins outside the
+  keyword set (`{and,or,xor,nand}_fetch`, `fetch_nand`, generic `load`/`store`/`exchange`/`compare_exchange`,
+  `thread_fence`, `signal_fence`, `test_and_set`, `clear`, `always_lock_free`, `is_lock_free`), `__has_builtin`, and
+  `__GCC_ATOMIC_TEST_AND_SET_TRUEVAL`: widths 1 to 16 bytes signed and unsigned, 3/5/12/24-byte structs, aliasing
+  pointer pairs, operand conversions, side-effecting memory-order/weak/size/pointer arguments, unevaluated
+  `always_lock_free` pointers in constant and runtime contexts, used and unused results, and four-thread contention on
+  spinlocks, bitwise RMWs, and 24-byte compare-exchange, on both drivers against clang and across tile targets 16 to 80.

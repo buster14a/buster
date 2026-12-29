@@ -3419,6 +3419,8 @@ static inline bool wf_const_is_integer(const WfConst* c)
     return wf_const_known(c) && c->kind == WF_CONST_INT;
 }
 
+BUSTER_WF_PRESERVE_COLD static WfConst wf_eval_always_lock_free_const_cold(WfEngine* eng, uint32_t from, uint32_t end);
+
 // Iterative constant integer expression evaluator (enums, case labels, array sizes, global initializers). Its operands may be
 // floating or addresses of numbers, as in `(int)(1.5 * 2)`: wf_const_binary and its like compute each in its own type. A
 // name that isn't declared leaves no value wherever it stands, since C doesn't allow it in an unevaluated operand either
@@ -3497,6 +3499,18 @@ static WfConst wf_eval_const_expr_named_cold(WfEngine* eng, uint32_t p, uint32_t
             if (k == WF_TOK_IDENT)
             {
                 const uint32_t id = datas[p++];
+                if (p < limit && kinds[p] == WF_TOK_LPAREN && eng->binds[id] == 0u)
+                {
+                    const WfAtomicBuiltin* const ab = wf_atomic_builtin_of(eng, id);
+                    if (ab != NULL && ab->kind == WF_AB_ALWAYS_LOCK_FREE)
+                    {
+                        const uint32_t close = wf_group_end(kinds, p, limit);
+                        top = wf_eval_always_lock_free_const_cold(eng, p + 1u, close > p + 1u ? close - 1u : p + 1u);
+                        p = close;
+                        got_atom = true;
+                        break;
+                    }
+                }
                 wf_check_unknown_builtin_cold(eng, id);
                 const WfBind b = eng->binds[id];
                 if (BUSTER_UNLIKELY(wf_bind_is_enum_const(b)))
@@ -8017,6 +8031,16 @@ static uint32_t wf_sizeof_type_cold(WfEngine* eng, WfType t, uint32_t sz, bool i
 BUSTER_WF_PRESERVE_COLD static bool wf_atomic_builtin_check_cold(WfEngine* eng, uint8_t kw, uint32_t raw_pty, uint32_t* out_val_ty);
 BUSTER_WF_PRESERVE_COLD static WfVal wf_eval_atomic_builtin_16_cold(WfEngine* eng, uint8_t kw, int32_t pslot, uint32_t val_ty,
                                                                     const uint32_t* args_s, const uint32_t* args_e, uint32_t nargs);
+BUSTER_WF_PRESERVE_COLD static bool wf_atomic_any_ptr_check_cold(WfEngine* eng, uint32_t raw_pty);
+BUSTER_WF_PRESERVE_COLD static bool wf_atomic_bitrmw_check_cold(WfEngine* eng, uint32_t raw_pty, uint32_t* out_val_ty);
+BUSTER_WF_PRESERVE_COLD static bool wf_atomic_generic_check_cold(WfEngine* eng, uint32_t raw_pty, uint32_t* out_val_ty, uint32_t* out_size);
+BUSTER_WF_PRESERVE_COLD static bool wf_atomic_always_lock_free_ptr_cold(WfEngine* eng, int64_t size, uint32_t ptr_s, uint32_t ptr_e, bool check_ptr);
+BUSTER_WF_PRESERVE_COLD static WfVal wf_eval_atomic_bitrmw_16_cold(WfEngine* eng, WfAtomicBuiltinKind ab, int32_t pslot, uint32_t val_ty,
+                                                                   const uint32_t* args_s, const uint32_t* args_e, uint32_t nargs);
+BUSTER_WF_PRESERVE_COLD static void wf_atomic_call_generic_cold(WfEngine* eng, WfAtomicBuiltinKind ab, uint32_t size, const int32_t* slots, uint8_t dst_reg);
+BUSTER_WF_PRESERVE_COLD static void wf_atomic_call_is_lock_free_cold(WfEngine* eng, int32_t sz_slot, int32_t p_slot, uint8_t dst_reg);
+BUSTER_WF_PRESERVE_COLD static bool wf_eval_named_atomic_cold(
+    WfEngine* eng, const WfAtomicBuiltin* ab, uint32_t lparen, uint32_t rparen, uint8_t dst_reg, uint32_t outer_live, WfVal* out_val);
 
 #include <buster/compiler/lower_c17.c>
 
@@ -20279,6 +20303,21 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
                 cur_s += 2u;
                 fsp = wf_type_frame_push_cold(eng, fstk, fsp, cur_e, cur_e, &object_pfx);
                 continue;
+            }
+            else if (prim_call && prim == WF_TOK_IDENT && eng->binds[datas[cur_s]] == 0u && wf_atomic_builtin_of(eng, datas[cur_s]) != NULL)
+            {
+                const WfAtomicBuiltin* const ab = wf_atomic_builtin_of(eng, datas[cur_s]);
+                const uint32_t close = wf_group_end(kinds, cur_s + 1u, cur_e);
+                if (ab->ret == WF_AB_RET_OBJECT)
+                {
+                    fsp = wf_type_frame_push_cold(eng, fstk, fsp, close, cur_e, &pfx);
+                    cur_e = wf_find_comma(kinds, cur_s + 2u, close - 1u);
+                    cur_s += 2u;
+                    fsp = wf_type_frame_push_cold(eng, fstk, fsp, cur_e, cur_e, &object_pfx);
+                    continue;
+                }
+                post_start = close;
+                x = wf_expr_value(ab->ret == WF_AB_RET_BOOL ? wf_type_int(WF_RANK_BOOL, false) : wf_type_make(wf_ty_void(), 0u));
             }
             else if (prim_call && prim >= WF_TOK_KW_BUILTIN_VA_START && prim <= WF_TOK_KW_LAST)
             {

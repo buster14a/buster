@@ -5315,3 +5315,106 @@ static inline const WfLibraryBuiltin* wf_library_builtin_of(const WfEngine* eng,
     const uint32_t len = id != 0u && id <= eng->ident_count ? (uint32_t)eng->ident_str_len[id] : 0u;
     return len != 0u ? wf_library_builtin_find_cold((const char*)wf_ident_ptr(eng, id), len) : NULL;
 }
+
+// GNU __atomic_* builtins without dedicated keyword tokens (#5565). One aligned table drives __has_builtin,
+// type inference, constant folding, -O0 lowering, and B1.
+typedef enum WfAtomicBuiltinKind : uint8_t
+{
+    WF_AB_AND_FETCH,
+    WF_AB_OR_FETCH,
+    WF_AB_XOR_FETCH,
+    WF_AB_NAND_FETCH,
+    WF_AB_FETCH_NAND,
+    WF_AB_LOAD,
+    WF_AB_STORE,
+    WF_AB_EXCHANGE,
+    WF_AB_COMPARE_EXCHANGE,
+    WF_AB_THREAD_FENCE,
+    WF_AB_SIGNAL_FENCE,
+    WF_AB_TEST_AND_SET,
+    WF_AB_CLEAR,
+    WF_AB_ALWAYS_LOCK_FREE,
+    WF_AB_IS_LOCK_FREE,
+    WF_AB_COUNT,
+} WfAtomicBuiltinKind;
+
+typedef enum WfAtomicRet : uint8_t
+{
+    WF_AB_RET_VOID,
+    WF_AB_RET_BOOL,
+    WF_AB_RET_OBJECT,
+} WfAtomicRet;
+
+typedef struct WfAtomicBuiltin WfAtomicBuiltin;
+struct WfAtomicBuiltin
+{
+    char name[24]; // suffix after "__atomic_", zero-padded
+    uint8_t kind;  // WfAtomicBuiltinKind
+    uint8_t ret;   // WfAtomicRet
+    uint8_t least;
+    uint8_t most;
+    uint8_t pad[4];
+};
+_Static_assert(sizeof(WfAtomicBuiltin) == 32u, "a row is a vector that wf_atomic_builtin_find_cold compares");
+
+static const WfAtomicBuiltin wf_atomic_builtins[WF_AB_COUNT] __attribute__((aligned(64))) = {
+    [WF_AB_AND_FETCH] = { "and_fetch", WF_AB_AND_FETCH, WF_AB_RET_OBJECT, 3u, 3u, { 0u } },
+    [WF_AB_OR_FETCH] = { "or_fetch", WF_AB_OR_FETCH, WF_AB_RET_OBJECT, 3u, 3u, { 0u } },
+    [WF_AB_XOR_FETCH] = { "xor_fetch", WF_AB_XOR_FETCH, WF_AB_RET_OBJECT, 3u, 3u, { 0u } },
+    [WF_AB_NAND_FETCH] = { "nand_fetch", WF_AB_NAND_FETCH, WF_AB_RET_OBJECT, 3u, 3u, { 0u } },
+    [WF_AB_FETCH_NAND] = { "fetch_nand", WF_AB_FETCH_NAND, WF_AB_RET_OBJECT, 3u, 3u, { 0u } },
+    [WF_AB_LOAD] = { "load", WF_AB_LOAD, WF_AB_RET_VOID, 3u, 3u, { 0u } },
+    [WF_AB_STORE] = { "store", WF_AB_STORE, WF_AB_RET_VOID, 3u, 3u, { 0u } },
+    [WF_AB_EXCHANGE] = { "exchange", WF_AB_EXCHANGE, WF_AB_RET_VOID, 4u, 4u, { 0u } },
+    [WF_AB_COMPARE_EXCHANGE] = { "compare_exchange", WF_AB_COMPARE_EXCHANGE, WF_AB_RET_BOOL, 6u, 6u, { 0u } },
+    [WF_AB_THREAD_FENCE] = { "thread_fence", WF_AB_THREAD_FENCE, WF_AB_RET_VOID, 1u, 1u, { 0u } },
+    [WF_AB_SIGNAL_FENCE] = { "signal_fence", WF_AB_SIGNAL_FENCE, WF_AB_RET_VOID, 1u, 1u, { 0u } },
+    [WF_AB_TEST_AND_SET] = { "test_and_set", WF_AB_TEST_AND_SET, WF_AB_RET_BOOL, 2u, 2u, { 0u } },
+    [WF_AB_CLEAR] = { "clear", WF_AB_CLEAR, WF_AB_RET_VOID, 2u, 2u, { 0u } },
+    [WF_AB_ALWAYS_LOCK_FREE] = { "always_lock_free", WF_AB_ALWAYS_LOCK_FREE, WF_AB_RET_BOOL, 2u, 2u, { 0u } },
+    [WF_AB_IS_LOCK_FREE] = { "is_lock_free", WF_AB_IS_LOCK_FREE, WF_AB_RET_BOOL, 2u, 2u, { 0u } },
+};
+
+// The row of the named __atomic_* builtin that the LEN bytes at NAME spell, or NULL.
+BUSTER_WF_PRESERVE_COLD
+static const WfAtomicBuiltin* wf_atomic_builtin_find_cold(const char* name, uint32_t len)
+{
+    const WfAtomicBuiltin* result = NULL;
+    if (len > 9u && len < 9u + sizeof(result->name) && memcmp(name, "__atomic_", 9u) == 0)
+    {
+        const __m256i want = _mm256_maskz_loadu_epi8((__mmask32)_bzhi_u32(~0u, len - 9u), name + 9u);
+        for (uint32_t i = 0u; i < WF_AB_COUNT && result == NULL; i += 1u)
+        {
+            const __m256i row = _mm256_load_si256((const __m256i*)(const void*)&wf_atomic_builtins[i]);
+            result = _mm256_mask_cmpneq_epi8_mask(0xffffffu, row, want) == 0u ? &wf_atomic_builtins[i] : NULL;
+        }
+    }
+    return result;
+}
+
+static inline const WfAtomicBuiltin* wf_atomic_builtin_of(const WfEngine* eng, uint32_t id)
+{
+    const uint32_t len = id != 0u && id <= eng->ident_count ? (uint32_t)eng->ident_str_len[id] : 0u;
+    return len != 0u ? wf_atomic_builtin_find_cold((const char*)wf_ident_ptr(eng, id), len) : NULL;
+}
+
+// Whether NAME[0..len) is any supported __atomic_* builtin (named or keyword), for __has_builtin.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_atomic_has_builtin_cold(const char* name, uint32_t len)
+{
+    static const char kw_names[11][32] __attribute__((aligned(64))) = {
+        "load_n", "store_n", "exchange_n", "compare_exchange_n",
+        "add_fetch", "sub_fetch", "fetch_add", "fetch_sub", "fetch_or", "fetch_and", "fetch_xor",
+    };
+    bool found = wf_atomic_builtin_find_cold(name, len) != NULL;
+    if (!found && len > 9u && len < 9u + 24u && memcmp(name, "__atomic_", 9u) == 0)
+    {
+        const __m256i want = _mm256_maskz_loadu_epi8((__mmask32)_bzhi_u32(~0u, len - 9u), name + 9u);
+        for (uint32_t i = 0u; i < 11u && !found; i += 1u)
+        {
+            const __m256i row = _mm256_load_si256((const __m256i*)(const void*)kw_names[i]);
+            found = _mm256_mask_cmpneq_epi8_mask(0xffffffu, row, want) == 0u;
+        }
+    }
+    return found;
+}

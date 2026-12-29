@@ -513,6 +513,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "attr_init", true },
     { "attr_place", true },
     { "atomic_128", true },
+    { "atomic_family", true },
     { "atomic_layout", true },
     { "atomic_members", true },
     { "atomic_objects", true },
@@ -1318,29 +1319,22 @@ static const WfVlRow wf_vl_atomic_builtins[] = {
     { "void f(int *p) { __sync_lock_release(p); }", "'__sync_lock_release'", false },
     { "int f(int *p) { return __sync_val_compare_and_swap(p, 1, 2); }", "'__sync_val_compare_and_swap'", false },
     { "int f(int *p) { return __sync_nonsense(p); }", "'__sync_nonsense'", false },
-    { "int f(int *p) { return __atomic_nand_fetch(p, 1, 5); }", "'__atomic_nand_fetch'", false },
-    { "int f(int *p) { int y; __atomic_load(p, &y, 5); return y; }", "'__atomic_load'", false },
-    { "void f(int *p, int *q) { __atomic_store(p, q, 5); }", "'__atomic_store'", false },
-    { "void f(void) { __atomic_thread_fence(5); }", "'__atomic_thread_fence'", false },
-    { "void f(void) { __atomic_signal_fence(5); }", "'__atomic_signal_fence'", false },
-    { "void f(char *p) { __atomic_clear(p, 5); }", "'__atomic_clear'", false },
-    { "int f(void) { return __atomic_always_lock_free(4, 0); }", "'__atomic_always_lock_free'", false },
+    { "int f(int *p) { return __atomic_nonsense(p); }", "'__atomic_nonsense'", false },
     { "int f(_Atomic int *p) { return __c11_atomic_load(p, 5); }", "'__c11_atomic_load'", false },
     { "void f(_Atomic int *p) { __c11_atomic_init(p, 5); }", "'__c11_atomic_init'", false },
     { "int g; int f(void) { return sizeof(__sync_fetch_and_add(&g, 1)); }", "'__sync_fetch_and_add'", false },
-    { "int g = __atomic_always_lock_free(4, 0);", "'__atomic_always_lock_free'", false },
-    { "double g = __atomic_always_lock_free(4, 0);", "'__atomic_always_lock_free'", false },
-    { "enum { V = __atomic_always_lock_free(4, 0) };", "'__atomic_always_lock_free'", false },
     { "#if 0\nint g = __sync_nonsense(1);\n#endif\n#define S(x) #x\nconst char *s = S(__sync_nonsense(1));", NULL, true },
     { "int __sync_nonsense(int); int f(int x) { return __sync_nonsense(x); }", NULL, true },
     { "int f(int *p) { __sync_synchronize(); return __atomic_fetch_add(p, 1, 5); }", NULL, true },
+    { "int f(int *p) { int y; __atomic_load(p, &y, 5); return y; }", NULL, true },
+    { "int g = __atomic_always_lock_free(4, 0); double d = __atomic_always_lock_free(4, 0); enum { V = __atomic_always_lock_free(4, 0) };", NULL, true },
 };
 
 // The engine's own calls of libatomic's functions (#5754) declare nothing, in front of the program's or behind it.
 static const WfVlRow wf_vl_atomic_functions[] = {
-    { "__int128 g(_Atomic __int128 *p) { return *p; }\nint f(int *p) { int y; __atomic_load(p, &y, 5); return y; }", "'__atomic_load'", false },
-    { "int f(int *p) { int y; __atomic_load(p, &y, 5); return y; }\n__int128 g(_Atomic __int128 *p) { return *p; }", "'__atomic_load'", false },
-    { "void f(_Atomic __int128 *p, int *q, int *r) { *p = 1; __atomic_store(q, r, 5); }", "'__atomic_store'", false },
+    { "__int128 g(_Atomic __int128 *p) { return *p; }\n__int128 f(__int128 *p) { return __atomic_load_16(p, 5); }", "'__atomic_load_16'", false },
+    { "__int128 f(__int128 *p) { return __atomic_load_16(p, 5); }\n__int128 g(_Atomic __int128 *p) { return *p; }", "'__atomic_load_16'", false },
+    { "void f(_Atomic __int128 *p, __int128 *q) { *p = 1; __atomic_store_16(q, 1, 5); }", "'__atomic_store_16'", false },
     { "void g(_Atomic __int128 *p) { *p += 1; }\n__int128 f(__int128 *p) { return __atomic_fetch_add_16(p, 1, 5); }", "'__atomic_fetch_add_16'", false },
     { "__int128 g(_Atomic __int128 *p) { return *p; }\nvoid __atomic_load(unsigned long, const void *, void *, int);\nvoid f(int *p, int *q) { __atomic_load(4, p, q, 5); }", NULL, true },
     { "void __atomic_load(unsigned long, const void *, void *, int);\nvoid f(int *p, int *q) { __atomic_load(4, p, q, 5); }\n__int128 g(_Atomic __int128 *p) { return *p; }", NULL, true },
@@ -1386,6 +1380,13 @@ static const WfVlRow wf_vl_atomic_operands[] = {
     { "float f(float *p, float v) { __atomic_store_n(p, v, 0); return __atomic_load_n(p, 0); }", NULL, true },
     { "void *f(void **p) { return __atomic_load_n(p, 0); }", NULL, true },
     { "int (*f(int (**pp)(void)))(void) { return __atomic_load_n(pp, 0); }", NULL, true },
+    { "int f(int n) { return __atomic_always_lock_free(n, 0); }", "constant size", false },
+    { "int f(void) { return __atomic_always_lock_free(4, 1); }", "pointer operand", false },
+    { "int *f(int **p) { return __atomic_and_fetch(p, 1, 5); }", "atomic builtin operand type is not supported", false },
+    { "void f(int *p, long *q) { __atomic_load(p, q, 5); }", "atomic builtin operand sizes do not match", false },
+    { "void f(void *p, void *q) { __atomic_load(p, q, 5); }", "atomic builtin operand type is not supported", false },
+    { "int f(int x) { return __atomic_test_and_set(x, 5); }", "atomic builtin requires a pointer to an object", false },
+    { "void f(int x) { __atomic_clear(x, 5); }", "atomic builtin requires a pointer to an object", false },
 };
 
 static const WfVlRow wf_vl_vector[] = {
@@ -3153,7 +3154,7 @@ static const WfVlGroup wf_vl_groups[] = {
     { "unknown_atomic", BUSTER_WF_VL_ROWS(wf_vl_atomic_builtins), .clang = WF_VL_CLANG_UNASKED, .pattern = "unknown builtin" },
     { "unknown_atomic, beside the engine's", BUSTER_WF_VL_ROWS(wf_vl_atomic_functions), .clang = WF_VL_CLANG_UNASKED, .pattern = "unknown builtin", .unoptimized = true },
     { "atomic_builtin_operands", BUSTER_WF_VL_ROWS(wf_vl_atomic_operands), .clang = WF_VL_CLANG_UNASKED,
-      .pattern = "atomic builtin (operand type is not supported|requires a pointer to an object)|unknown builtin" },
+      .pattern = "atomic builtin (operand type is not supported|operand sizes do not match|requires a pointer to an object)|constant size|pointer operand|unknown builtin" },
     // Unsupported vector element types for `/`, `%`, `/=` and `%=`, and wider-lane (`__int128`, long double, `__float128`)
     // shifts and comparisons (including comparison result type inference in `sizeof`). clang accepts the __int128 cases, long
     // double divisions and long double/__float128 comparisons; it rejects floating-point `%` and long double/__float128
@@ -5808,7 +5809,7 @@ static const WfVlFeature wf_vl_features[] = {
     { "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4", BUSTER_WF_VL_SYNC("int"), NULL, false, "'__sync_bool_compare_and_swap'" },
     { "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_8", BUSTER_WF_VL_SYNC("long"), NULL, false, "'__sync_bool_compare_and_swap'" },
     { "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_16", BUSTER_WF_VL_SYNC("__int128"), "-mcx16", false, "'__sync_bool_compare_and_swap'" },
-    { "__GCC_ATOMIC_TEST_AND_SET_TRUEVAL", "int main(void) { unsigned char x = 0; int r = __atomic_test_and_set(&x, 5); return printf(\"%d %d\\n\", r, x) < 0; }", NULL, false, "'__atomic_test_and_set'" },
+    { "__GCC_ATOMIC_TEST_AND_SET_TRUEVAL", "int main(void) { unsigned char x = 0; int r = __atomic_test_and_set(&x, 5); return printf(\"%d %d\\n\", r, x) < 0; }", NULL, false, NULL },
     { "__GCC_ATOMIC_BOOL_LOCK_FREE", BUSTER_WF_VL_LOCK_FREE("_Bool"), NULL, false, NULL },
     { "__GCC_ATOMIC_CHAR_LOCK_FREE", BUSTER_WF_VL_LOCK_FREE("char"), NULL, false, NULL },
     { "__GCC_ATOMIC_CHAR16_T_LOCK_FREE", BUSTER_WF_VL_LOCK_FREE("unsigned short"), NULL, false, NULL },

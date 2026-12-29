@@ -3313,7 +3313,7 @@ struct WfOutput
     uint64_t size;
 };
 
-#define BUSTER_WF_ATOMIC_FNS 11u // of libatomic, that the compiler's own code calls (compiler/lower_atomic.c)
+#define BUSTER_WF_ATOMIC_FNS 14u // of libatomic, that the compiler's own code calls (compiler/lower_atomic.c)
 
 // Whole-compiler persistent state (all large buffers live in WfSlab; hot ring stays in L1D).
 typedef struct WfEngine WfEngine;

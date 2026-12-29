@@ -1849,6 +1849,7 @@ typedef enum WfCeBuiltin : uint8_t
     WF_CE_BUILTIN_FABS,
     WF_CE_BUILTIN_COPYSIGN,
     WF_CE_BUILTIN_COMPLEX, // of two values of one floating type, whatever that is
+    WF_CE_BUILTIN_ALWAYS_LOCK_FREE,
 } WfCeBuiltin;
 
 typedef struct WfCeBuiltinRow WfCeBuiltinRow;
@@ -1952,9 +1953,18 @@ static const WfCeBuiltinRow* wf_ce_builtin_at_cold(const WfEngine* eng, uint32_t
     }
     else if (k == WF_TOK_IDENT && id != 0u && id <= eng->ident_count && (eng->binds[id] == 0u || wf_library_builtin_of(eng, id) != NULL))
     {
+        if (eng->binds[id] == 0u)
+        {
+            const WfAtomicBuiltin* const ab = wf_atomic_builtin_of(eng, id);
+            if (ab != NULL && ab->kind == WF_AB_ALWAYS_LOCK_FREE)
+            {
+                static const WfCeBuiltinRow alf_row = { "always_lock_free", WF_CE_BUILTIN_ALWAYS_LOCK_FREE, WF_BT_NONE, WF_BT_BOOL, 2u };
+                row = &alf_row;
+            }
+        }
         const uint32_t len = eng->ident_str_len[id];
         const char* const name = (const char*)wf_ident_ptr(eng, id);
-        const bool named = len > 10u && len - 10u < sizeof(row->name) && memcmp(name, "__builtin_", 10u) == 0;
+        const bool named = row == NULL && len > 10u && len - 10u < sizeof(row->name) && memcmp(name, "__builtin_", 10u) == 0;
         for (uint32_t i = 0u; i < sizeof(wf_ce_builtins) / sizeof(wf_ce_builtins[0]) && row == NULL && named; i += 1u)
         {
             const WfCeBuiltinRow* const each = &wf_ce_builtins[i];
@@ -2182,7 +2192,10 @@ static WfCeVal wf_ce_primary_cold(WfEngine* eng, WfCe* c)
     }
     else if (k == WF_TOK_IDENT && call)
     {
-        wf_check_unknown_builtin_cold(eng, datas[p]);
+        if (eng->binds[datas[p]] != 0u || wf_atomic_builtin_of(eng, datas[p]) == NULL)
+        {
+            wf_check_unknown_builtin_cold(eng, datas[p]);
+        }
         c->p = wf_group_end(kinds, p + 1u, c->limit);
         x = wf_ce_opaque_cold(eng, p, c->p, WF_REASON_CALL);
     }
@@ -2316,6 +2329,25 @@ static void wf_ce_leave_cold(WfEngine* eng, WfCe* c, WfCeStacks* s, bool* expect
         const WfConst x = wf_ce_rvalue_cold(eng, wf_ce_pop_val_cold(c, s)).c;
         c->dead -= 1u;
         wf_ce_push_val_cold(c, s, wf_ce_value(wf_const_asked(wf_ce_is_constant(&x))));
+    }
+    else if (frame.kind == WF_CE_FRAME_ARG && frame.builtin == WF_CE_BUILTIN_ALWAYS_LOCK_FREE)
+    {
+        const WfConst sz = wf_ce_rvalue_cold(eng, wf_ce_pop_val_cold(c, s)).c;
+        const WfType bool_ty = wf_type_int(WF_RANK_BOOL, false);
+        WfConst val = wf_const_unknown(bool_ty, WF_REASON_OPERANDS);
+        if (wf_const_is_integer(&sz) && wf_facts_accepted(sz.facts) == WF_ANSWER_YES)
+        {
+            const bool lf = wf_atomic_always_lock_free_ptr_cold(eng, (int64_t)sz.integer, frame.rest, frame.next - 1u, true);
+            if (!eng->failed)
+            {
+                val = wf_const_integer(lf ? 1 : 0, bool_ty);
+            }
+        }
+        else if (!eng->failed)
+        {
+            wf_fail_cold(eng, "__atomic_always_lock_free requires a constant size");
+        }
+        wf_ce_push_val_cold(c, s, wf_ce_value(val));
     }
     else if (frame.kind == WF_CE_FRAME_ARG)
     {

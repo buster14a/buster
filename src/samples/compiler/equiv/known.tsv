@@ -78,6 +78,8 @@ values/asm_atomics	opt	plain_ctz_int	differs	what bsf and bsr leave of a zero, w
 values/asm_atomics	opt	plain_clz	differs	what bsf and bsr leave of a zero, which is open
 values/asm_atomics	opt	plain_log2	differs	what bsf and bsr leave of a zero, which is open
 values/atomic_exact	both	-	refused	clang refuses the += of an atomic pointer that ours take
+values/atomic_family	opt	af_bitrmw_u8	differs	clang writes an unused atomic bitwise update as a compare and exchange loop, and buster-opt as one locked and/or/xor
+values/atomic_family	opt	af_mt_bits	differs	clang writes an unused atomic bitwise update as a compare and exchange loop, and buster-opt as one locked and/or/xor
 values/atomic_members	both	again_*320	differs	clang writes an atomic pointer's step as a compare and exchange that is tried until it works, and ours as one locked addition
 values/atomic_objects	both	update_*87	differs	clang writes an atomic pointer's step as a compare and exchange that is tried until it works, and ours as one locked addition
 values/atomic_objects	both	race_updates	differs	clang writes an atomic pointer's step as a compare and exchange that is tried until it works, and ours as one locked addition

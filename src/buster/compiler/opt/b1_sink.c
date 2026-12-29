@@ -654,6 +654,111 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
     }
 }
 
+// Parses and lowers a named GNU __atomic_* builtin call at *p_io ('(') in B1 (#5565).
+BUSTER_WF_OPT_B1_COLD_OZ
+static void wf_sink_named_atomic_cold(WfB1SinkCtx* sink, const WfAtomicBuiltin* ab, uint32_t* p_io, WfB1Val* out)
+{
+    WfB1FnCtx* const fc = wf_sink_fc(sink);
+    WfEngine* const eng = fc->eng;
+    const uint8_t* const kinds = eng->tok_kind;
+    const uint32_t limit = sink->body_limit;
+    const uint32_t lparen = *p_io;
+    const uint32_t behind = wf_b1d_skip_balanced(kinds, lparen, limit, WF_TOK_LPAREN, WF_TOK_RPAREN);
+    const uint32_t rparen = behind > lparen ? behind - 1u : lparen;
+    const WfAtomicBuiltinKind kind = (WfAtomicBuiltinKind)ab->kind;
+
+    *out = wf_b1_make_imm_i(0, ab->ret == WF_AB_RET_VOID ? wf_ty_void() : wf_ty_bool());
+    if (kind == WF_AB_ALWAYS_LOCK_FREE)
+    {
+        const uint32_t binds = eng->undo_count;
+        const uint32_t tags = eng->tag_undo_count;
+        const WfConst c = wf_eval_always_lock_free_const_cold(eng, lparen + 1u, rparen);
+        wf_bind_pop_to(eng, binds);
+        if (tags < eng->tag_undo_count)
+        {
+            wf_tag_pop_to(eng, tags);
+        }
+        *out = wf_b1_make_imm_i(wf_const_is_integer(&c) && c.integer != 0 ? 1 : 0, wf_ty_bool());
+    }
+    else
+    {
+        bool folded_ilf = false;
+        if (kind == WF_AB_IS_LOCK_FREE && wf_count_args_cold(kinds, lparen + 1u, rparen) == 2u)
+        {
+            const uint32_t comma = wf_find_comma(kinds, lparen + 1u, rparen);
+            int64_t sz_val = 0;
+            if (wf_named_atomic_const_int_cold(eng, lparen + 1u, comma, &sz_val))
+            {
+                const uint32_t binds = eng->undo_count;
+                const uint32_t tags = eng->tag_undo_count;
+                folded_ilf = wf_atomic_always_lock_free_ptr_cold(eng, sz_val, comma + 1u, rparen, false);
+                wf_bind_pop_to(eng, binds);
+                if (tags < eng->tag_undo_count)
+                {
+                    wf_tag_pop_to(eng, tags);
+                }
+            }
+        }
+        if (folded_ilf)
+        {
+            *out = wf_b1_make_imm_i(1, wf_ty_bool());
+        }
+        else
+        {
+            WfB1Val args[8];
+            uint32_t n = 0u;
+            uint32_t n_stored = 0u;
+            uint32_t p = lparen;
+            bool more = true;
+            WfB1LiveFrame* const saved_head = sink->live_head;
+            WfB1LiveFrame lf_args = { saved_head, args, &n_stored, 0u, NULL };
+            sink->live_head = &lf_args;
+            sink->live_depth += 1u;
+            while (more && p + 1u < limit && (n != 0u || kinds[p + 1u] != WF_TOK_RPAREN) && wf_b1_ok(fc))
+            {
+                const uint32_t s = p + 1u;
+                const WfB1Val v = wf_sink_eval_expr_val(sink, s, 0u, &p);
+                if (n < 8u)
+                {
+                    args[n] = v;
+                    n_stored = n + 1u;
+                }
+                n += 1u;
+                more = p < limit && kinds[p] == WF_TOK_COMMA;
+            }
+            sink->live_depth -= 1u;
+            sink->live_head = saved_head;
+            fc->unread = fc->unread || (n == 0u ? p + 2u : p + 1u) != behind;
+            if (wf_b1_ok(fc) && !eng->failed)
+            {
+                if (n < ab->least || n > ab->most)
+                {
+                    wf_fail_cold(eng, n < ab->least ? "too few arguments to function call" : "too many arguments to function call");
+                }
+                else if (kind == WF_AB_IS_LOCK_FREE)
+                {
+                    const uint32_t size_ty = wf_ty_scalar(3u, true);
+                    const uint32_t void_ptr_ty = wf_ty_ptr(wf_ty_void(), 0u);
+                    const uint32_t sym = wf_b1_library_sym(fc->mc, "__atomic_is_lock_free", WF_IR_TY_I8);
+                    const WfB1Val cal = wf_b1_v_make_fn_sym(sym, 0u, wf_ty_bool(), 0u);
+                    const uint32_t sz_id = wf_b1_materialize_as(fc, args[0], size_ty);
+                    const uint32_t p_id = wf_b1_materialize_as(fc, args[1], void_ptr_ty);
+                    const WfB1Val cargs[2] = {
+                        wf_b1_make_rval(sz_id, size_ty, 0u),
+                        wf_b1_make_rval(p_id, void_ptr_ty, 0u),
+                    };
+                    *out = wf_b1_emit_call(fc, cal, cargs, 2u);
+                }
+                else
+                {
+                    *out = wf_b1_emit_named_atomic_cold(fc, ab, args, n);
+                }
+            }
+        }
+    }
+    *p_io = behind;
+}
+
 BUSTER_WF_OPT_B1_COLD_OZ
 static WfB1Val wf_sink_eval_undeclared_ident_cold(WfB1SinkCtx* sink, uint32_t id, uint32_t* p_io, bool is_call_site)
 {
@@ -671,26 +776,9 @@ static WfB1Val wf_sink_eval_undeclared_ident_cold(WfB1SinkCtx* sink, uint32_t id
         fc->mc->ident_fn_cache[id < fc->mc->ident_cap ? id : 0u] = 0u; // from when the name had no meaning
         iv = wf_b1d_eval_ident_fast(fc, id);
     }
-    else if (is_call_site &&
-        ((nl == 21u && memcmp(nm, "__atomic_thread_fence", 21u) == 0) ||
-         (nl == 21u && memcmp(nm, "__atomic_signal_fence", 21u) == 0)))
+    else if (is_call_site && p < limit && kinds[p] == WF_TOK_LPAREN && wf_atomic_builtin_find_cold(nm, nl) != NULL)
     {
-        int64_t mo = 5;
-        if (p < limit && kinds[p] == WF_TOK_LPAREN)
-        {
-            const uint32_t rp = wf_b1d_skip_balanced(kinds, p, limit, WF_TOK_LPAREN, WF_TOK_RPAREN);
-            uint32_t ep = p + 1u;
-            if (ep < rp - 1u)
-            {
-                mo = wf_eval_const_expr_cold(eng, ep, rp - 1u, &ep);
-            }
-            fc->unread = fc->unread || ep + 1u != rp;
-            p = rp;
-        }
-        (void)wf_b1_emit_checked(fc, WF_IR_OP_FENCE, WF_IR_TY_VOID,
-                                 wf_ir_pack_mo(wf_b1_map_gcc_memorder(mo, false, false)),
-                                 BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
-        iv = wf_b1_make_imm_i(0, wf_ty_void());
+        wf_sink_named_atomic_cold(sink, wf_atomic_builtin_find_cold(nm, nl), &p, &iv);
     }
     else if (nl >= 10u && memcmp(nm, "__builtin_", 10u) == 0)
     {

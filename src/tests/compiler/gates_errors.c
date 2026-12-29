@@ -80,8 +80,6 @@ static const char* const wf_er_optimizer_takes[] = {
     "int ar_self(void) __attribute__((aligned(256)))",
     "int f(int x) { return __builtin_constant_p(x); }",
     "char *p = __builtin_alloca(x);",
-    "void f(void) { __atomic_thread_fence(5); }",
-    "void f(void) { __atomic_signal_fence(5); }",
     "int r = id(1) + ({ goto *t[i]; in: 3; });",
     "int k = id(2) + ({ goto *(i ? &&a : &&b); a: 3; });",
     "int f(int n, ...) { _Alignas(32) char b[4];",

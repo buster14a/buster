@@ -15508,7 +15508,8 @@ static int64_t wf_pp_eval_has_query_cold(WfEngine* eng, uint32_t qid, const WfPp
                           strcmp(s, "__builtin_inf") == 0 || strcmp(s, "__builtin_nanf") == 0 ||
                           strcmp(s, "__builtin_huge_val") == 0 || strcmp(s, "__builtin_floor") == 0 ||
                           strcmp(s, "__builtin_ceil") == 0 || strcmp(s, "__sync_synchronize") == 0 ||
-                          strcmp(s, "__builtin_fabs") == 0 || strcmp(s, "__builtin_fabsf") == 0 || wf_library_builtin_find_cold(s, sl) != NULL)
+                          strcmp(s, "__builtin_fabs") == 0 || strcmp(s, "__builtin_fabsf") == 0 ||
+                          wf_library_builtin_find_cold(s, sl) != NULL || wf_atomic_has_builtin_cold(s, sl))
                              ? 1
                              : 0;
             }
@@ -27297,13 +27298,14 @@ static void wf_pp_seed_base_predefines_cold(WfEngine* eng)
         "__INT_LEAST64_WIDTH__ 64",
         "__INT_FAST8_WIDTH__ 8",
         "__INT_FAST64_WIDTH__ 64",
+        "__GCC_ATOMIC_TEST_AND_SET_TRUEVAL 1",
     };
     for (uint32_t i = 0u; i < (uint32_t)(sizeof(target_predefs) / sizeof(target_predefs[0])); i += 1u)
     {
         wf_pp_define_cstr_line_cold(eng, target_predefs[i]);
     }
-    // Macros of features that the engine doesn't have, so they stay undefined (#5611): _Float16, and the __sync and
-    // __atomic builtins that it refuses (#5565). Their names keep identifier ids so that __auto_type's doesn't move.
+    // Macros of features that the engine doesn't have, so they stay undefined (#5611): _Float16, and the __sync
+    // builtins that it refuses (#5565). Their names keep identifier ids so that __auto_type's doesn't move.
     static const char* const absent_predefs[] = {
         "__FLT16_MANT_DIG__",
         "__FLT16_DIG__",
@@ -27319,7 +27321,6 @@ static void wf_pp_seed_base_predefines_cold(WfEngine* eng)
         "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_2",
         "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4",
         "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_8",
-        "__GCC_ATOMIC_TEST_AND_SET_TRUEVAL",
     };
     for (uint32_t i = 0u; i < (uint32_t)(sizeof(absent_predefs) / sizeof(absent_predefs[0])); i += 1u)
     {
