@@ -78,7 +78,7 @@ static inline __attribute__((always_inline)) bool wf_is_simple_assignment(const 
 #endif
 
 #if BUSTER_WF_WALK_IR
-__attribute__((noinline, section(".text.wf_opt_b1")))
+__attribute__((noinline BUSTER_WF_PLACED(".text.wf_opt_b1")))
 static void wf_sink_walk_body(WfEngine* eng, const WfTile* tile, uint32_t p, uint32_t body_end)
 #else
 // Op-cache-locked (<= 4.2 KB) zero-canary, zero-&p-escape single-pass statement loop (#5098).
@@ -200,11 +200,10 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
             if (BUSTER_UNLIKELY(wf_bind_sym_kind(lb) == WF_SYM_TYPEDEF))
             {
                 // `F f;` through a function typedef declares a function: the cold path binds it (#5740).
-                next = BUSTER_UNLIKELY(wf_ty_is_fn_type(wf_val_type(lb)) && k1 == WF_TOK_IDENT) ? wf_lower_local_decl_cold(eng, p, false)
+                next = BUSTER_UNLIKELY(((uint32_t)wf_ty_is_fn_type(wf_val_type(lb)) & (uint32_t)(k1 == WF_TOK_IDENT)) != 0u) ? wf_lower_local_decl_cold(eng, p, false)
                                                                                     : wf_stmt_local_decl_warm(eng, p);
             }
-            else if (k1 == WF_TOK_ASSIGN && kinds[p + 3u] == WF_TOK_SEMI &&
-                     (kinds[p + 2u] == WF_TOK_INT || kinds[p + 2u] == WF_TOK_IDENT))
+            else if (BUSTER_UNLIKELY(wf_is_simple_assignment(kinds + p)))
             {
                 const uint8_t k2 = kinds[p + 2u];
                 const uint32_t lv_lo = (uint32_t)lb;
