@@ -3632,6 +3632,48 @@ static void wf_dr_dense_spill(WfFx* fx)
     }
 }
 
+// In the pipe the lowering's thread needs names while the front end's thread makes some: library functions' (`__divti3`) and those in attributes'
+// strings. Behind each such use come as many functions as there were before it, so that a number or a place that is given out twice shows. And the
+// binary128 literals have a table of their own.
+static void wf_dr_pipe_names(WfFx* fx)
+{
+    static const char* const uses[] = {
+        "__int128 quotient(__int128 a, __int128 b) { return a / b; }",
+        "__attribute__((visibility(\"internal\"))) int hidden(int a) { return a; }",
+        "int target(int a) { return a + 1; }\nextern int other(int a) __attribute__((alias(\"target\")));",
+        "unsigned __int128 whole(double a) { return (unsigned __int128)a; }",
+        "_Complex double product(_Complex double a, _Complex double b) { return a * b; }",
+        "__attribute__((section(\"a_section\"))) int placed = 3;",
+        "__int128 rest(__int128 a, __int128 b) { return a % b + a / b; }",
+        "extern int weaker(int a) __attribute__((weak));\nint asks(int a) { return weaker != 0 ? weaker(a) : a; }",
+        "__float128 quads[] = { 0.1q, 1.0q, 3.0q };\n__float128 quad(void) { return 0.7q; }",
+    };
+    bool ok = wf_mkdir_p(wf_dr_at(fx, "pipe"));
+    FILE* const fp = fopen(wf_dr_at(fx, "pipe/names.c"), "wb");
+    ok = ok && fp != NULL;
+    for (uint32_t u = 0u; ok && u <= BUSTER_WF_FX_COUNT(uses); u += 1u)
+    {
+        for (uint32_t i = 0u; ok && i < 2500u; i += 1u)
+        {
+            ok = fprintf(fp, "int f%u_%u%s(int a) { return a + %u; }\n", u, i, i % 3u == 0u ? "" : i % 3u == 1u ? "_medium_name" : "_name_that_is_longer_than_others", i) > 0;
+        }
+        ok = ok && (u == BUSTER_WF_FX_COUNT(uses) || fprintf(fp, "%s\n", uses[u]) > 0);
+    }
+    ok = (fp == NULL || fclose(fp) == 0) && ok;
+    if (wf_fx_need(fx, ok ? 0 : 1, "writing pipe/names.c") && wf_dr_need(fx, "names in two threads", fx->cc, "pipe", "-c names.c -o one.o"))
+    {
+        static const char* const targets[] = { "", "--tile-target 256 ", "--tile-target 4096 " };
+        for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(targets); i += 1u)
+        {
+            // The tile size is buster-wf's option.
+            if (wf_dr_need(fx, "names in two threads", i == 0u ? fx->cc : fx->extra, "pipe", "--wf-pipe %s-c names.c -o two.o", targets[i]))
+            {
+                (void)wf_dr_same(fx, fx->cc, "names in two threads", "pipe/one.o", "pipe/two.o");
+            }
+        }
+    }
+}
+
 static void wf_dr_dense_front_compat(WfFx* fx)
 {
     bool ok = true;
@@ -4402,6 +4444,7 @@ static void wf_dr_driver(WfFx* fx)
         wf_dr_unit_time_consistent(fx);
         wf_dr_nesting(fx);
         wf_dr_large_headers(fx);
+        wf_dr_pipe_names(fx);
         wf_dr_unity_names(fx);
         wf_dr_many_inlines(fx);
         wf_dr_same_headers(fx);

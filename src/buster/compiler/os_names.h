@@ -220,6 +220,8 @@ static inline void wf_libc_free(void* pointer)
 #define free(pointer) wf_libc_free(pointer)
 #define pthread_create(...) (wf_libc_need(), pthread_create(__VA_ARGS__))
 #define pthread_join(thread, out) (wf_libc_need(), pthread_join(thread, out))
+#define pthread_mutex_lock(lock) (wf_libc_need(), pthread_mutex_lock(lock))
+#define pthread_mutex_unlock(lock) (wf_libc_need(), pthread_mutex_unlock(lock))
 
 // Appends count bytes of text at out + used and terminates, keeping the whole within capacity - 1 bytes as snprintf
 // does; returns the new length. Include paths and -D lines are built with it, on every #include and every unit.

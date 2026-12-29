@@ -2506,7 +2506,7 @@ static bool wf_b1_fn_ctx_begin(WfB1FnCtx* fc, WfB1ModuleCtx* mc, const WfOptFnDe
     fc->ret_agg_size = fc->ret_ir_ty == WF_IR_TY_AGG ? wf_type_byte_size(mc->eng, fn_desc->wf_ret_ty) : 0u;
     fc->fn_target_bits = wf_fn_target_of(mc->eng, fn_desc->name_id);
     fc->need_isa = 0u;
-    fc->is_main = (fn_desc->name_id == mc->eng->main_ident_id);
+    fc->is_main = wf_ident_is_main(mc->eng, fn_desc->name_id);
     fc->calls_self = false;
     fc->is_variadic = (fn_desc->flags & BUSTER_WF_OPT_FN_VARIADIC) != 0u;
     fc->fp_flags = wf_b1_fn_fp_flags(fn_desc, fc->opt != NULL ? &fc->opt->cfg : NULL);
