@@ -6137,9 +6137,9 @@ static inline __attribute__((always_inline)) void wf_member_add_plain(WfEngine* 
 }
 
 // Puts the members from P on into FR's record as long as each is a plain one, as nearly all are: a typedef, a keyword or a structure's tag, `*`s, a
-// name and `;`. Returns where the first other one starts, or the body's `}`.
+// name and `;`. kinds and datas have the body's tokens. Returns where the first other one starts, or the body's `}`.
 BUSTER_WF_WARM
-static uint32_t wf_plain_members_warm(WfEngine* eng, WfStructFrame* fr, uint32_t p, uint32_t limit)
+static uint32_t wf_plain_members_warm(WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, WfStructFrame* fr, uint32_t p, uint32_t limit)
 {
     WfItems items;
     // A packed record drops the alignment of its members' types, and `#pragma pack` caps it.
@@ -6147,7 +6147,7 @@ static uint32_t wf_plain_members_warm(WfEngine* eng, WfStructFrame* fr, uint32_t
     const uint32_t flags = fr->is_packed ? BUSTER_WF_FIELD_PACKED : 0u;
     do
     {
-        wf_items_read(eng, eng->tile->kind + p, eng->tile->data + p, limit - p, false, WF_TOK_SEMI, BUSTER_WF_NO_STOP, &items);
+        wf_items_read(eng, kinds + p, datas + p, limit - p, false, WF_TOK_SEMI, BUSTER_WF_NO_STOP, &items);
         const uint32_t count = items.count;
         if (BUSTER_LIKELY(count != 0u))
         {
@@ -6174,9 +6174,9 @@ static uint32_t wf_plain_members_warm(WfEngine* eng, WfStructFrame* fr, uint32_t
                     wf_check_half_float(eng, t.word);
                     if ((t.code & BUSTER_WF_TYPE_ROW) != 0u || fr->packs)
                     {
-                        // Its `;` stands where an attribute would.
+                        // No attribute stands behind it, so none is looked for.
                         static const WfMemberAsk asks_nothing = { 0 };
-                        uint32_t behind = p + items.next - 1u;
+                        uint32_t behind = limit;
                         (void)wf_place_member_cold(eng, fr, &asks_nothing, &behind, limit, t, name);
                     }
                     else
@@ -6190,14 +6190,29 @@ static uint32_t wf_plain_members_warm(WfEngine* eng, WfStructFrame* fr, uint32_t
             p += items.next;
         }
     }
-    while (items.more && eng->tile->kind[p] != WF_TOK_RBRACE);
+    while (items.more && kinds[p] != WF_TOK_RBRACE);
     return p;
 }
 
+// The frame of a record before its first member.
+static inline WfStructFrame wf_struct_frame(uint32_t sid, bool is_union, bool is_packed, uint32_t type_align, uint8_t pack)
+{
+    return (WfStructFrame){
+        .sid = sid,
+        .bit_off = 0u,
+        .max_align = 1u,
+        .type_align = type_align,
+        .is_union = is_union,
+        .is_packed = is_packed,
+        .pack = pack,
+        .packs = is_packed || pack != 0u,
+    };
+}
+
+// Reads the members from *pos_io on of the record that top is the frame of, up to its `}`.
 BUSTER_WF_COLD
 static void wf_parse_struct_body_cold(
-    WfEngine* eng, uint32_t sid, uint32_t* pos_io, uint32_t limit,
-    bool top_is_union, bool top_packed, uint32_t attr_align, uint32_t init_post_align, uint32_t tag_scope)
+    WfEngine* eng, const WfStructFrame* top, uint32_t* pos_io, uint32_t limit, uint32_t init_post_align, uint32_t tag_scope)
 {
     const uint8_t* const kinds = eng->tile->kind;
     const uint32_t* const datas = eng->tile->data;
@@ -6210,16 +6225,7 @@ static void wf_parse_struct_body_cold(
     WfStructFrame stk[BUSTER_WF_STRUCT_NEST_MAX];
     uint32_t sp = 0u;
 
-    stk[sp++] = (WfStructFrame){
-        .sid = sid,
-        .bit_off = 0u,
-        .max_align = 1u,
-        .type_align = attr_align,
-        .is_union = top_is_union,
-        .is_packed = top_packed,
-        .pack = eng->pragma_pack,
-        .packs = top_packed || eng->pragma_pack != 0u,
-    };
+    stk[sp++] = *top;
 
     // A member's `_Alignas` and `aligned` raise its own offset, not only the struct's alignment (#5571); the
     // declaration being parsed around this body keeps its own requests.
@@ -6228,7 +6234,7 @@ static void wf_parse_struct_body_cold(
     while (sp > 0u && p < limit)
     {
         WfStructFrame* const fr = &stk[sp - 1u];
-        p = wf_plain_members_warm(eng, fr, p, limit);
+        p = wf_plain_members_warm(eng, kinds, datas, fr, p, limit);
         if (p >= limit)
         {
             break;
@@ -6449,7 +6455,7 @@ static void wf_parse_struct_body_cold(
     eng->fail_stays = eng->fail_stays || (eng->failed && !was_failed);
     *pos_io = p;
 #if BUSTER_WF_OPT
-    wf_opt_record_struct_fields_cold(eng, sid, top_is_union, top_packed, attr_align, opt_body_start, p);
+    wf_opt_record_struct_fields_cold(eng, top->sid, top->is_union, top->is_packed, top->type_align, opt_body_start, p);
 #endif
 }
 
@@ -6486,6 +6492,46 @@ static bool wf_stack_room_cold(WfEngine* eng, uintptr_t used)
     return used <= eng->stack_room;
 }
 
+// Reads the kept body ls from its token begun on, behind the members that top's frame has already.
+BUSTER_WF_COLD
+static void wf_materialize_struct_rest_cold(WfEngine* eng, const WfLazyStruct* ls, const WfStructFrame* top, uint32_t begun)
+{
+    // If materialized from inside a function body, temporarily expose file-scope typedefs and tags.
+    const uint32_t saved_undo = eng->undo_count;
+    const uint32_t saved_tag_undo = eng->tag_undo_count;
+    if (BUSTER_UNLIKELY(saved_undo > 0u || saved_tag_undo > 0u))
+    {
+        wf_undo_suspend_scopes(eng, saved_undo, saved_tag_undo);
+    }
+    const uint16_t prev_local_scope = eng->local_scope_depth;
+    WfTile* const prev_tile = eng->tile;
+    const uint8_t prev_pack = eng->pragma_pack;
+    const uint32_t prev_lused = eng->lazy_tile_used;
+    const uint32_t base = wf_lazy_prepare_tile_slice_cold(eng, ls->tok_off, ls->tok_len);
+    if (!eng->failed)
+    {
+        eng->tile = eng->lazy_tile;
+#if BUSTER_WF_OPT
+        if (eng->opt != NULL)
+        {
+            wf_opt_own_names(eng, eng->tile->kind + base, eng->tile->data + base, ls->tok_len);
+        }
+#endif
+        eng->pragma_pack = ls->pragma_pack;
+        eng->local_scope_depth = 0u;
+        uint32_t p = base + begun;
+        wf_parse_struct_body_cold(eng, top, &p, base + ls->tok_len, ls->post_align, 0u);
+    }
+    eng->pragma_pack = prev_pack;
+    eng->tile = prev_tile;
+    wf_slice_cursor(eng, prev_lused);
+    eng->local_scope_depth = prev_local_scope;
+    if (BUSTER_UNLIKELY(saved_undo > 0u || saved_tag_undo > 0u))
+    {
+        wf_undo_resume_scopes(eng, saved_undo, saved_tag_undo);
+    }
+}
+
 BUSTER_WF_COLD_OZ
 static void wf_materialize_struct_cold(WfEngine* eng, uint32_t sid)
 {
@@ -6505,47 +6551,41 @@ static void wf_materialize_struct_cold(WfEngine* eng, uint32_t sid)
         eng->structs[sid].lazy_flags &= (uint8_t)~BUSTER_WF_STRUCT_LAZY;
         const WfLazyStruct ls = eng->lazy_structs[sid];
 
-        // If materialized from inside a function body, temporarily expose file-scope typedefs and tags.
-        const uint32_t saved_undo = eng->undo_count;
-        const uint32_t saved_tag_undo = eng->tag_undo_count;
-        if (BUSTER_UNLIKELY(saved_undo > 0u || saved_tag_undo > 0u))
-        {
-            wf_undo_suspend_scopes(eng, saved_undo, saved_tag_undo);
-        }
-        const uint16_t prev_local_scope = eng->local_scope_depth;
-        WfTile* const prev_tile = eng->tile;
-        const uint8_t prev_pack = eng->pragma_pack;
-        const uint32_t prev_lused = eng->lazy_tile_used;
         const WfTypeCode prev_last_ex = eng->last_type_code;
         const bool prev_decl_packed = eng->decl_is_packed;
         const bool prev_decl_transparent = eng->decl_is_transparent;
-        const uint32_t base = wf_lazy_prepare_tile_slice_cold(eng, ls.tok_off, ls.tok_len);
-        if (!eng->failed)
-        {
-            eng->tile = eng->lazy_tile;
+        WfStructFrame top = wf_struct_frame(sid, ls.is_union, ls.is_packed, ls.attr_align, ls.pragma_pack);
+        uint32_t begun = 0u;
+        bool whole = false;
+        // As wf_materialize_plain_proto_cold does for a prototype: plain members are read where they are, with what the function being lowered
+        // declares still bound. Most records have no others.
+        bool plain = eng->undo_count == 0u || !eng->fn_has_typedefs;
+        plain = plain && eng->tag_undo_count == 0u;
 #if BUSTER_WF_OPT
-            if (eng->opt != NULL)
-            {
-                wf_opt_own_names(eng, eng->tile->kind + base, eng->tile->data + base, ls.tok_len);
-            }
+        plain = plain && eng->opt == NULL; // it notes the names and the members
 #endif
-            eng->pragma_pack = ls.pragma_pack;
-            eng->local_scope_depth = 0u;
-            uint32_t p = base;
-            wf_parse_struct_body_cold(eng, sid, &p, base + ls.tok_len, ls.is_union, ls.is_packed, ls.attr_align, ls.post_align, 0u);
+        if (BUSTER_LIKELY(plain))
+        {
+            const bool in_tile = (ls.tok_off & BUSTER_WF_LAZY_IN_TILE_BIT) != 0u;
+            const uint32_t off = ls.tok_off & BUSTER_WF_LAZY_OFF_MASK;
+            const uint8_t* const kinds = (in_tile ? eng->main_tile->kind_buf0 : eng->lazy_tok_k) + off;
+            const uint32_t* const datas = (in_tile ? eng->main_tile->base_data : eng->lazy_tok_d) + off;
+            const bool was_failed = eng->failed;
+            begun = wf_plain_members_warm(eng, kinds, datas, &top, 0u, ls.tok_len);
+            whole = begun + 1u == ls.tok_len;
+            if (whole)
+            {
+                (void)wf_close_struct_body_cold(eng, &top, ls.tok_len, ls.tok_len, ls.post_align);
+            }
+            eng->fail_stays = eng->fail_stays || (eng->failed && !was_failed);
+        }
+        if (!whole)
+        {
+            wf_materialize_struct_rest_cold(eng, &ls, &top, begun);
         }
         eng->decl_is_packed = prev_decl_packed;
         eng->decl_is_transparent = prev_decl_transparent;
         eng->last_type_code = prev_last_ex;
-        eng->pragma_pack = prev_pack;
-        eng->tile = prev_tile;
-        wf_slice_cursor(eng, prev_lused);
-
-        eng->local_scope_depth = prev_local_scope;
-        if (BUSTER_UNLIKELY(saved_undo > 0u || saved_tag_undo > 0u))
-        {
-            wf_undo_resume_scopes(eng, saved_undo, saved_tag_undo);
-        }
     }
 }
 
@@ -6792,7 +6832,8 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
             p += 1u;
             const bool packed = top_packed || wf_body_packed_after_cold(eng, p, limit);
             wf_before_tag_body(eng);
-            wf_parse_struct_body_cold(eng, sid, &p, limit, top_is_union, packed, attr_align, 0u, body_tag_scope);
+            const WfStructFrame top = wf_struct_frame(sid, top_is_union, packed, attr_align, eng->pragma_pack);
+            wf_parse_struct_body_cold(eng, &top, &p, limit, 0u, body_tag_scope);
             *pos_io = p;
             result = sid;
         }
