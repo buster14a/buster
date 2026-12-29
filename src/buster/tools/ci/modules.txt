@@ -222,7 +222,7 @@ moves encode       src/buster/compiler/engine.h WfReg WfCond WfMopOp BUSTER_WF_M
                    wf_mop_pack WfBranchPatch BUSTER_WF_RAW_RELOC_LBL_BASE BUSTER_WF_LABEL_OFF_CAP BUSTER_WF_MAX_LABELS BUSTER_WF_MAX_PATCHES \
                    BUSTER_WF_FN_LABEL_ROOM
 moves pp           src/buster/compiler/engine.h wf_hdr_* wf_ino_hash wf_vfs_* wf_pp_bump_macro_ver wf_pp_set_mac_fast wf_pp_sync_mac_fast* \
-                   wf_note_snap_* wf_note_mac_* WfPpTok WfFlatTok WfCurDirBloom WfVfsEntry \
+                   wf_note_snap_* wf_note_mac_* WfPpTok WfCurDirBloom WfVfsEntry \
                    BUSTER_WF_VFS_* BUSTER_WF_CUR_DIR_* BUSTER_WF_CF_* WfPpTmpl WfPlanDep BUSTER_WF_TMPL_* BUSTER_WF_BC_* wf_bc_make \
                    WfHdrCacheEntry WfHdrEnds WfHdrIncPoint WfHdrNeed WfHdrMacEff WfHdrGuardEff WfHdrI64Lit WfHdrF64Lit WfHdrVariant WfHdrInoSlot \
                    WfHdrRecorder WfHdrReplayPool BUSTER_WF_HR_* BUSTER_WF_HDR_NOTE_* WfCondItem WfCondGuard WfCondHeader WfBatchDep WfLateDef \

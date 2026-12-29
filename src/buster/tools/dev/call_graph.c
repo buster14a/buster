@@ -88,9 +88,6 @@ static const CallGraphAllowed call_graph_allowed[] = {
     // level, counted in the depth argument and capped at BUSTER_EXECUTABLE_SCRIPT_MAX_DEPTH (1024), past which the
     // expression reads as not pending.
     { .functions = BUSTER_S8_INIT("executable_script_expr_pending") },
-    // executable_script_expr_has_absolute walks the same script expression tree, one call per level, capped at
-    // BUSTER_EXECUTABLE_SCRIPT_MAX_DEPTH (1024), past which the expression reads as holding no ABSOLUTE().
-    { .functions = BUSTER_S8_INIT("executable_script_expr_has_absolute") },
 };
 
 // The recursion the style permits in the wavefront engine (src/buster/compiler/), checked in each driver's unit with
@@ -132,7 +129,7 @@ static const CallGraphAllowed call_graph_wavefront_allowed[] = {
     // BUSTER_WF_PP_PLAN_DEPTH (12), past which the caller's plan is given up. Within a plan, wf_pp_plan_call and wf_pp_plan_range take
     // turns for calls in arguments, and each turn is inside one more pair of parentheses of a call of at most 64 tokens. 40 macros
     // around each other, each in 20 calls, needed 640 KB of stack, as 13 did; by the frames it is about 700 KB since a plan has room for 1,024 tokens.
-    { .functions = BUSTER_S8_INIT("wf_pp_compile_tmpl_cold wf_pp_plan_call wf_pp_plan_here_cold wf_pp_plan_make wf_pp_plan_range wf_pp_plan_ready") },
+    { .functions = BUSTER_S8_INIT("wf_pp_compile_tmpl_cold wf_pp_plan_call wf_pp_plan_here_cold wf_pp_plan_make wf_pp_plan_make_in wf_pp_plan_range wf_pp_plan_ready") },
 };
 
 // The wavefront B1 reduction-sink build (#5523, BUSTER_WF_IR_SINK=1): replaces wf_lower_local_decl_loop_cold with
@@ -153,7 +150,7 @@ static const CallGraphAllowed call_graph_wavefront_opt_b1_allowed[] = {
     { .functions = BUSTER_S8_INIT("wf_pp_eval_if_expanded wf_pp_eval_if_regrown_cold") },
     { .functions = BUSTER_S8_INIT("wf_pp_exec_mac_soa wf_pp_exec_mac_soa_to wf_pp_exec_paste_bc_cold wf_pp_exec_tmpl_slow_cold wf_pp_exec_xlist1_cold wf_pp_expand_range_soa wf_pp_expand_xlist_soa_cold wf_pp_plan_run_calls") },
     { .functions = BUSTER_S8_INIT("wf_def_commit_macro wf_define_intern_fast wf_define_intern_impl wf_define_long_int wf_hdr_rec_mac_eff_cold wf_intern_l2 wf_intern_l2_slow_cold wf_intern_len_hash wf_late_claim wf_late_claim_key wf_late_claim_named wf_late_take wf_pp_check_redef_buf_cold wf_pp_check_redef_fast_cold wf_pp_check_redef_raw_cold wf_pp_define_full_cold wf_pp_define_known wf_pp_intern_baked wf_pp_intern_baked_k8 wf_pp_intern_baked_padded wf_pp_intern_baked_ymm24 wf_pp_intern_baked_zmm56 wf_pp_intern_raw wf_pp_lex_buffer_cold wf_pp_parse_num_tok_cold wf_pp_redef_parsed_same_cold wf_register_define wf_register_define_ex wf_register_define_lazy wf_register_define_prehashed wf_t1_intern_24_entry_cold wf_t1_intern_24_slow_cold wf_t1s_intern_8_cold wf_t1s_intern_8_slow_cold") },
-    { .functions = BUSTER_S8_INIT("wf_pp_compile_tmpl_cold wf_pp_plan_call wf_pp_plan_here_cold wf_pp_plan_make wf_pp_plan_range wf_pp_plan_ready") },
+    { .functions = BUSTER_S8_INIT("wf_pp_compile_tmpl_cold wf_pp_plan_call wf_pp_plan_here_cold wf_pp_plan_make wf_pp_plan_make_in wf_pp_plan_range wf_pp_plan_ready") },
 };
 
 typedef struct CallGraphInput CallGraphInput;
