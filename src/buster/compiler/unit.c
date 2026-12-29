@@ -1688,6 +1688,11 @@ static void wf_engine_destroy(WfEngine* eng)
         eng->memb_heap_raw = NULL;
         eng->memb_heap_sz = 0u;
     }
+    if (eng->list_names != NULL)
+    {
+        (void)munmap(eng->list_names, BUSTER_WF_MAX_LIST_NAMES * sizeof(WfListName));
+        eng->list_names = NULL;
+    }
     if (eng->init_notes != NULL)
     {
         (void)munmap(eng->init_notes, sizeof(*eng->init_notes));
@@ -2079,16 +2084,14 @@ static void wf_engine_reset_warm(WfEngine* eng)
             uint64_t* const restrict idb = eng->is_defined_bits;
             if (old_mac_cnt >= m_start)
             {
+                // Each macro has an identifier. No identifier is 0, whose entries stay 0.
+                _Static_assert((BUSTER_WF_MAX_IDENTS & (BUSTER_WF_MAX_IDENTS - 1u)) == 0u, "a mask keeps an identifier in range");
                 WfMacFast* const restrict mfid = eng->mac_fast_id;
                 if (BUSTER_UNLIKELY(need_imv))
                 {
                     for (uint32_t m = m_start; m <= old_mac_cnt; m += 1u)
                     {
-                        const uint32_t mid_id = mac_ids[m];
-                        if (mid_id == 0u || mid_id >= BUSTER_WF_MAX_IDENTS)
-                        {
-                            continue;
-                        }
+                        const uint32_t mid_id = mac_ids[m] & (BUSTER_WF_MAX_IDENTS - 1u);
                         moi[mid_id] = 0u;
                         imv[mid_id] = 0u;
                         memset(&mfid[mid_id], 0, sizeof(WfMacFast));
@@ -2098,11 +2101,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
                 {
                     for (uint32_t m = m_start; m <= old_mac_cnt; m += 1u)
                     {
-                        const uint32_t mid_id = mac_ids[m];
-                        if (mid_id == 0u || mid_id >= BUSTER_WF_MAX_IDENTS)
-                        {
-                            continue;
-                        }
+                        const uint32_t mid_id = mac_ids[m] & (BUSTER_WF_MAX_IDENTS - 1u);
                         moi[mid_id] = 0u;
                         memset(&mfid[mid_id], 0, sizeof(WfMacFast));
                     }
@@ -2350,6 +2349,8 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->stand_in_count = 0u;
     eng->ptr_assign_cold = BUSTER_WF_TY_ARRAY;
     eng->late_clock = 0u;
+    eng->tags_known = 0u;
+    eng->late_proto = 0u;
     eng->link_log_count = 0u;
     eng->redeclared_count = 0u;
     eng->bitint_bf_count = 0u;
@@ -2415,14 +2416,19 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->multi_tile = false;
     eng->inl_has_nonstatic = false;
     eng->inl_has_c99 = false;
+    eng->fn_defined_again = false;
     eng->has_half_float_typedef = false;
     eng->vec_type_count = 0u;
     eng->pragma_pack = 0u;
     eng->pragma_pack_sp = 0u;
     eng->pragma_visibility = STV_DEFAULT;
     eng->pragma_visibility_sp = 0u;
+    eng->pragma_fenv_access = 0u;
     eng->undo_count = 0u;
     eng->tag_undo_count = 0u;
+    eng->list_names_kept = 0u;
+    eng->list_scope = 0u;
+    eng->list_name_count = 0u;
     eng->local_scope_depth = 0u;
     eng->cur_fn_name_id = 0u;
     eng->cur_fn_name_sym = 0u;
@@ -6284,6 +6290,7 @@ static void wf_pre_pack_scalars_cold(const WfEngine* eng, WfPreScalars* out)
     out->pragma_visibility = eng->pragma_visibility;
     out->pragma_visibility_sp = eng->pragma_visibility_sp;
     memcpy(out->pragma_visibility_stk, eng->pragma_visibility_stk, sizeof(out->pragma_visibility_stk));
+    out->pragma_fenv_access = eng->pragma_fenv_access;
     out->last_type_code = eng->last_type_code;
     out->cond_active_cidx = eng->cond_active_cidx;
     out->cond_active_inc_depth = eng->cond_active_inc_depth;
@@ -6297,6 +6304,7 @@ static void wf_pre_pack_scalars_cold(const WfEngine* eng, WfPreScalars* out)
     out->decl_is_packed = eng->decl_is_packed;
     out->inl_has_nonstatic = eng->inl_has_nonstatic;
     out->inl_has_c99 = eng->inl_has_c99;
+    out->fn_defined_again = eng->fn_defined_again;
     out->has_half_float_typedef = eng->has_half_float_typedef;
     const uint32_t hcc = eng->hdr_cache_count;
     const WfHdrCacheEntry* const hc = eng->hdr_cache;
@@ -6378,6 +6386,7 @@ static void wf_pre_apply_scalars_cold(WfEngine* eng, const WfPreScalars* sc)
     {
         memcpy(eng->pragma_visibility_stk, sc->pragma_visibility_stk, sizeof(eng->pragma_visibility_stk));
     }
+    eng->pragma_fenv_access = sc->pragma_fenv_access;
     eng->last_type_code = sc->last_type_code;
     eng->cond_active_cidx = sc->cond_active_cidx;
     eng->cond_active_inc_depth = sc->cond_active_inc_depth;
@@ -6391,6 +6400,7 @@ static void wf_pre_apply_scalars_cold(WfEngine* eng, const WfPreScalars* sc)
     eng->decl_is_packed = sc->decl_is_packed;
     eng->inl_has_nonstatic = sc->inl_has_nonstatic;
     eng->inl_has_c99 = sc->inl_has_c99;
+    eng->fn_defined_again = sc->fn_defined_again;
     eng->has_half_float_typedef = sc->has_half_float_typedef;
     eng->in_tile_lazy = false;
     eng->has_in_tile_lazy = false;
@@ -6471,7 +6481,7 @@ static const char* wf_pre_capture_cold(WfEngine* eng, WfPrePool* pool, WfPreEntr
         why = "a constant of the preamble took an address for one that isn't null";
     }
     else if (eng->fn_fixup_count != 0u || eng->label_data_fixup_count != 0u || eng->label_count != 0u || eng->patch_count != 0u ||
-             eng->undo_count != 0u || eng->stream_init.active)
+             eng->undo_count != 0u || eng->list_names_kept != 0u || eng->stream_init.active)
     {
         why = "the preamble left function state";
     }
@@ -7864,6 +7874,7 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     {
         memcpy(eng->pragma_visibility_stk, hwm->pragma_visibility_stk, sizeof(eng->pragma_visibility_stk));
     }
+    eng->pragma_fenv_access = hwm->pragma_fenv_access;
     eng->last_type_code = hwm->last_type_code;
     eng->cond_active_cidx = hwm->cond_active_cidx;
     eng->cond_active_inc_depth = hwm->cond_active_inc_depth;
@@ -7878,6 +7889,7 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->decl_is_packed = hwm->decl_is_packed;
     eng->inl_has_nonstatic = hwm->inl_has_nonstatic;
     eng->inl_has_c99 = hwm->inl_has_c99;
+    eng->fn_defined_again = hwm->fn_defined_again;
     eng->has_half_float_typedef = hwm->has_half_float_typedef;
     eng->in_tile_lazy = false;
     eng->has_in_tile_lazy = false;
@@ -7915,6 +7927,9 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->vm_params = false;
     eng->undo_count = 0u;
     eng->tag_undo_count = 0u;
+    eng->list_names_kept = 0u;
+    eng->list_scope = 0u;
+    eng->list_name_count = 0u;
     eng->local_scope_depth = 0u;
     eng->cur_fn_name_id = 0u;
     eng->cur_fn_name_sym = 0u;
@@ -9522,7 +9537,7 @@ static void wf_rec_unit_finalize_cold(WfEngine* eng)
             }
             const uint32_t ty = wf_val_type(b);
             const uint32_t sig = wf_bind_fn_call_sig(b);
-            const uint32_t aux = kind == WF_SYM_FUNC ? (sig != BUSTER_WF_FUNC_OPEN_SIG ? sig : 0u) : eng->ident_sym_idx[id];
+            const uint32_t aux = kind == WF_SYM_FUNC ? (sig < BUSTER_WF_FUNC_NO_PARAMS_SIG ? sig : 0u) : eng->ident_sym_idx[id];
             const int64_t val = wf_bind_is_imm(b) ? (int64_t)wf_val_disp(b) : 0;
             rec->syms[rec->sym_count++] = (WfRecSym){
                 .unit_id = uid,

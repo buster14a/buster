@@ -285,12 +285,20 @@ static WfVal wf_emit_atomic_memory_store_cold(WfEngine* eng, WfVal lhs, WfVal rh
 BUSTER_WF_PRESERVE_COLD
 static void wf_emit_init_record_cold(WfEngine* eng, int32_t off, uint32_t ty, WfVal iv)
 {
-    const uint32_t size = wf_type_byte_size(eng, ty);
-    const uint32_t value = wf_type_byte_size(eng, wf_ty_unatomic(eng, ty));
-    wf_emit_rep_movsb_cold(eng, WF_REG_RBP, off, wf_val_is_stack(iv) ? WF_REG_RBP : wf_val_reg(iv), wf_val_disp(iv), value);
-    if (value < size)
+    const uint32_t ity = wf_val_type(iv);
+    if (BUSTER_UNLIKELY((ity & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_VOID))
     {
-        wf_emit_zero_member_cold(eng, off + (int32_t)value, size - value);
+        (void)wf_cast_invalid_cold(eng, ity, wf_ty_scalar(2u, false));
+    }
+    else
+    {
+        const uint32_t size = wf_type_byte_size(eng, ty);
+        const uint32_t value = wf_type_byte_size(eng, wf_ty_unatomic(eng, ty));
+        wf_emit_rep_movsb_cold(eng, WF_REG_RBP, off, wf_val_is_stack(iv) ? WF_REG_RBP : wf_val_reg(iv), wf_val_disp(iv), value);
+        if (value < size)
+        {
+            wf_emit_zero_member_cold(eng, off + (int32_t)value, size - value);
+        }
     }
 }
 
