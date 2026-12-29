@@ -1600,6 +1600,9 @@ static bool wf_engine_init(WfEngine* eng, uint64_t slab_bytes)
 BUSTER_WF_COLD BUSTER_MAYBE_UNUSED
 static void wf_engine_destroy(WfEngine* eng)
 {
+#if !BUSTER_WF_CXX
+    wf_pp_embed_stream_close_cold(eng);
+#endif
 #if BUSTER_WF_OPT
     wf_opt_destroy_cold(eng);
 #endif
@@ -2715,6 +2718,9 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->pp_bc_used = 0u;
     eng->pp_dep_capture_cnt = 0u;
     eng->pp_dep_capture_on = 0u;
+#if !BUSTER_WF_CXX
+    wf_pp_embed_stream_close_cold(eng);
+#endif
     eng->tile->kind = eng->tile->kind_buf0;
     eng->tile->tok_len = eng->tile->tok_len_buf0;
     eng->tile->data = eng->tile->data_buf0;
@@ -3928,6 +3934,9 @@ static void wf_prepare_unit_cold(WfEngine* eng)
     eng->eof_unconsumed = 0u;
     eng->pp_dyn_unit_bound = false;
     eng->pp_embed_depth = 0u;
+#if !BUSTER_WF_CXX
+    wf_pp_embed_stream_close_cold(eng);
+#endif
     eng->pp_pragma_pending = false;
     eng->saw_stray = false;
     eng->lex_hash_pos = 0u;
@@ -4000,6 +4009,12 @@ static inline uint32_t wf_drain_pp_spill(WfEngine* eng, uint32_t fill, uint32_t 
         eng->pp_spill_head = 0u;
         eng->pp_spill_tail = 0u;
         eng->pp_spill_defer_off = UINT32_MAX;
+#if !BUSTER_WF_CXX
+        if (BUSTER_UNLIKELY(eng->embed_stream != NULL))
+        {
+            wf_pp_embed_refill_cold(eng);
+        }
+#endif
     }
     if (!eng->pp_deferred_macro)
     {
@@ -4424,6 +4439,10 @@ static void* wf_pipe_fe_thread(void* arg)
                 }
                 if (fe->lex_stopped_at_dir)
                 {
+                    if (fe->pp_spill_head < fe->pp_spill_tail)
+                    {
+                        continue;
+                    }
                     break;
                 }
             }
@@ -4526,6 +4545,9 @@ static void* wf_pipe_fe_thread(void* arg)
             break;
         }
     }
+#if !BUSTER_WF_CXX
+    wf_pp_embed_stream_close_cold(fe);
+#endif
     return NULL;
 }
 
@@ -4630,6 +4652,7 @@ static bool wf_compile_memory_pipe_cold(
         pipe->fe_tile.tok_len = pipe->fe_tile.tok_len_buf0;
 
         pipe->fe_eng = *eng;
+        eng->embed_stream = NULL;
         pipe->fe_eng.tile = &pipe->fe_tile;
         if (defer_n > 0u && eng->tile->dyn_line_count > 0u)
         {
@@ -4650,6 +4673,7 @@ static bool wf_compile_memory_pipe_cold(
         pthread_t fe_tid;
         if (pthread_create(&fe_tid, NULL, wf_pipe_fe_thread, pipe) != 0)
         {
+            eng->embed_stream = pipe->fe_eng.embed_stream;
             (void)munmap(pipe, pipe_bytes);
             result = false;
         }
@@ -5110,6 +5134,10 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
                 }
                 if (eng->lex_stopped_at_dir)
                 {
+                    if (eng->pp_spill_head < eng->pp_spill_tail)
+                    {
+                        continue;
+                    }
                     break;
                 }
             }
@@ -7873,6 +7901,9 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->pp_elif_resume = false;
     eng->pp_dep_capture_cnt = 0u;
     eng->pp_dep_capture_on = 0u;
+#if !BUSTER_WF_CXX
+    wf_pp_embed_stream_close_cold(eng);
+#endif
     eng->tile->kind = eng->tile->kind_buf0;
     eng->tile->tok_len = eng->tile->tok_len_buf0;
     eng->tile->data = eng->tile->data_buf0;

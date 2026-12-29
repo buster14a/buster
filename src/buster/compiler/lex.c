@@ -1610,6 +1610,9 @@ BUSTER_WF_END_OZ static bool wf_pp_if_name_is_macro(WfEngine* eng, const uint8_t
 BUSTER_WF_WARM_FE static uint64_t wf_pp_handle_include_cold(WfEngine* eng, uint64_t q, uint64_t next, bool is_next);
 BUSTER_WF_WARM_FE static void wf_pp_handle_pragma_cold(WfEngine* eng, uint64_t q, uint64_t next);
 BUSTER_WF_WARM_FE static void wf_pp_handle_line_cold(WfEngine* eng, uint64_t q, uint64_t next);
+#if !BUSTER_WF_CXX
+BUSTER_WF_COLD static void wf_pp_handle_embed_cold(WfEngine* eng, uint64_t q, uint64_t next);
+#endif
 BUSTER_WF_WARM_FE static bool wf_pp_pop_include_cold(WfEngine* eng);
 BUSTER_WF_PRESERVE_TAIL_COLD static void wf_pp_end_name_cold(WfEngine* eng);
 
@@ -3946,6 +3949,7 @@ static uint64_t wf_handle_directive_slow_cold(WfEngine* eng, uint64_t pos, uint6
         DIR_UNDEF,
         DIR_PRAGMA,
         DIR_LINE,
+        DIR_EMBED,
     };
     uint32_t kind = DIR_NONE;
     bool is_elif = false;
@@ -4007,6 +4011,13 @@ static uint64_t wf_handle_directive_slow_cold(WfEngine* eng, uint64_t pos, uint6
                         {
                             kind = DIR_ERROR;
                         }
+#if !BUSTER_WF_CXX
+                        else if (dlen == 5u && memcmp(src + ds, "embed", 5u) == 0 &&
+                                 wf_c_std_effective(eng->pp_c_std) >= WF_C_STD_23)
+                        {
+                            kind = DIR_EMBED;
+                        }
+#endif
                         break;
                     case 'd':
                         if (dlen == 6u && memcmp(src + ds, "define", 6u) == 0)
@@ -4069,7 +4080,7 @@ static uint64_t wf_handle_directive_slow_cold(WfEngine* eng, uint64_t pos, uint6
 
     // Each of these directives stops the lex once the tile already holds tokens.
     const bool stops = kind == DIR_DEFINE || kind == DIR_INCLUDE || kind == DIR_INCLUDE_NEXT || kind == DIR_UNDEF ||
-                       kind == DIR_PRAGMA || kind == DIR_LINE;
+                       kind == DIR_PRAGMA || kind == DIR_LINE || kind == DIR_EMBED;
     // A splice that joins inside the line (#5312): rewrite it, and go on from pos, where a splice moved before the '#'
     // or the '#' itself now starts it.
     const bool rewritten = !unclosed && wf_spl_line_may_splice(src, pos) && wf_splice_line_cold(eng, pos, true);
@@ -4213,6 +4224,11 @@ static uint64_t wf_handle_directive_slow_cold(WfEngine* eng, uint64_t pos, uint6
             case DIR_LINE:
                 wf_pp_handle_line_cold(eng, q, next);
                 break;
+#if !BUSTER_WF_CXX
+            case DIR_EMBED:
+                wf_pp_handle_embed_cold(eng, q, next);
+                break;
+#endif
             default:
                 wf_pp_unknown_directive_cold(eng, src + unknown_at, unknown_len, next);
                 break;

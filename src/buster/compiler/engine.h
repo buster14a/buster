@@ -2273,6 +2273,21 @@ struct WfPpTok
     uint32_t hs_off;
 };
 
+typedef struct WfEmbedStream WfEmbedStream;
+struct WfEmbedStream
+{
+    int fd;
+    bool has_limit;
+    bool has_carry;
+    uint8_t carry_byte;
+    uint8_t prev_kind;
+    uint32_t dir_pos;
+    uint32_t suffix_count;
+    uint64_t remaining;
+    uint64_t map_sz;
+    WfPpTok* suffix_toks;
+};
+
 typedef struct WfIncFrame WfIncFrame;
 struct WfIncFrame
 {
@@ -4134,6 +4149,7 @@ struct WfEngine
     uint32_t vfs_base;
     bool static_front;
     WfJumpFacts jumps;
+    WfEmbedStream* embed_stream;
 #if BUSTER_WF_CXX
     CxxUnit cxx;
 #endif

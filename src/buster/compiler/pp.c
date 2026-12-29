@@ -17409,6 +17409,476 @@ static int64_t wf_pp_eval_has_embed_cold(WfEngine* eng, const WfPpTok* toks, uin
     }
     return result;
 }
+
+// Each streaming chunk converts up to 16 KiB of resource bytes into at most 32,768 tokens inside pp_spill
+// (pp_spill_cap = 262,144), leaving ample headroom for prefix/suffix tokens while supporting arbitrarily large
+// resources without overflowing pp_spill (#6868).
+#define BUSTER_WF_EMBED_CHUNK_BYTES 16384u
+_Static_assert(sizeof(WfPpTok) == 16u, "WfPpTok must be 16 bytes for AVX-512 #embed expansion");
+_Static_assert(offsetof(WfPpTok, kind) == 0u, "WfPpTok.kind must be at offset 0");
+_Static_assert(offsetof(WfPpTok, data) == 4u, "WfPpTok.data must be at offset 4");
+
+BUSTER_WF_COLD
+static void wf_pp_embed_stream_close_cold(WfEngine* eng)
+{
+    if (eng->embed_stream != NULL)
+    {
+        WfEmbedStream* const es = eng->embed_stream;
+        eng->embed_stream = NULL;
+        if (es->fd >= 0)
+        {
+            (void)close(es->fd);
+        }
+        (void)munmap(es, (size_t)es->map_sz);
+    }
+}
+
+BUSTER_WF_COLD
+static uint32_t wf_pp_embed_read_fd_cold(int fd, uint8_t* dst, uint32_t want, bool* out_err)
+{
+    uint32_t got = 0u;
+    bool err = false;
+    bool eof = false;
+    while (got < want && !err && !eof)
+    {
+        const long r = wf_sys_read_raw(fd, dst + got, (size_t)(want - got));
+        if (r > 0)
+        {
+            got += (uint32_t)r;
+        }
+        else if (r == 0)
+        {
+            eof = true;
+        }
+        else if (r != -EINTR)
+        {
+            err = true;
+        }
+    }
+    *out_err = err;
+    return got;
+}
+
+// Vectorized byte-to-token expansion (#6868): converts n > 0 raw bytes at src (with >= 64 readable bytes past n)
+// into alternating WF_TOK_INT (0..255) and WF_TOK_COMMA tokens directly into dst, 2 bytes (4 WfPpTok = 64 B) per
+// AVX-512 permute + store. Leading_comma=false emits `2*n - 1` tokens (`b0, b1, ...`); leading_comma=true emits
+// `2*n` tokens (`, b0, b1, ...`) for streaming continuation chunks.
+BUSTER_WF_COLD
+static uint32_t wf_pp_embed_emit_bytes_vec(WfPpTok* dst, const uint8_t* src, uint32_t n, uint32_t dir_pos, bool leading_comma)
+{
+    const __m512i v_tpl = leading_comma
+                              ? _mm512_setr_epi32((int)WF_TOK_COMMA, (int)dir_pos, 0, 0,
+                                                  (int)WF_TOK_INT, 0, 0, 0,
+                                                  (int)WF_TOK_COMMA, (int)dir_pos, 0, 0,
+                                                  (int)WF_TOK_INT, 0, 0, 0)
+                              : _mm512_setr_epi32((int)WF_TOK_INT, 0, 0, 0,
+                                                  (int)WF_TOK_COMMA, (int)dir_pos, 0, 0,
+                                                  (int)WF_TOK_INT, 0, 0, 0,
+                                                  (int)WF_TOK_COMMA, (int)dir_pos, 0, 0);
+    const __mmask64 byte_mask = leading_comma
+                                    ? (__mmask64)((UINT64_C(1) << 20) | (UINT64_C(1) << 52))
+                                    : (__mmask64)((UINT64_C(1) << 4) | (UINT64_C(1) << 36));
+    const __m512i idx0 = leading_comma
+                             ? _mm512_setr_epi32(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0)
+                             : _mm512_setr_epi32(0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0);
+    const __m512i v_two = _mm512_set1_epi8(2);
+    uint32_t w = 0u;
+    for (uint32_t blk = 0u; blk < n; blk += 64u)
+    {
+        const __m512i v_in = _mm512_loadu_si512((const void*)(src + blk));
+        __m512i idx = idx0;
+        const uint32_t blk_end = (blk + 64u < n) ? (blk + 64u) : n;
+        for (uint32_t i = blk; i < blk_end; i += 2u)
+        {
+            const __m512i out = _mm512_mask_permutexvar_epi8(v_tpl, byte_mask, idx, v_in);
+            const uint32_t rem = n - i;
+            if (rem > 2u || (leading_comma && rem == 2u))
+            {
+                _mm512_storeu_si512((void*)(dst + w), out);
+                w += 4u;
+            }
+            else if (rem == 2u)
+            {
+                _mm512_mask_storeu_epi32((void*)(dst + w), (__mmask16)0x0fffu, out);
+                w += 3u;
+            }
+            else if (leading_comma)
+            {
+                _mm512_mask_storeu_epi32((void*)(dst + w), (__mmask16)0x00ffu, out);
+                w += 2u;
+            }
+            else
+            {
+                _mm512_mask_storeu_epi32((void*)(dst + w), (__mmask16)0x000fu, out);
+                w += 1u;
+            }
+            idx = _mm512_add_epi8(idx, v_two);
+        }
+    }
+    return w;
+}
+
+BUSTER_WF_COLD
+static uint8_t wf_pp_embed_emit_toks_cold(WfEngine* eng, const WfPpTok* toks, uint32_t start, uint32_t end, uint8_t prev_kind)
+{
+    uint32_t i = start;
+    while (i < end && !eng->failed)
+    {
+        if (BUSTER_UNLIKELY(toks[i].kind == WF_TOK_PRAGMA_OP))
+        {
+            if (i + 3u < end && toks[i + 1u].kind == WF_TOK_LPAREN &&
+                toks[i + 2u].kind == WF_TOK_STR && toks[i + 3u].kind == WF_TOK_RPAREN)
+            {
+                uint8_t ok_kind = 0u;
+                const uint32_t code = wf_pp_pragma_operand_cold(eng, toks[i + 2u].data, prev_kind, &ok_kind);
+                if (!eng->failed && code != UINT32_MAX)
+                {
+                    if (eng->pp_spill_tail < eng->pp_spill_cap)
+                    {
+                        eng->pp_spill[eng->pp_spill_tail++] = (WfPpTok){
+                            .kind = ok_kind,
+                            .len = 0u,
+                            .flags = 0u,
+                            .hs_len = 0u,
+                            .data = code,
+                            .src_off = 0u,
+                            .hs_off = 0u,
+                        };
+                        prev_kind = ok_kind;
+                    }
+                    else
+                    {
+                        wf_fail_cold(eng, "pp spill buffer exhausted");
+                    }
+                }
+                i += 4u;
+            }
+            else
+            {
+                wf_fail_cold(eng, "_Pragma takes a parenthesized string literal");
+            }
+        }
+        else
+        {
+            uint8_t k = toks[i].kind;
+            if (BUSTER_UNLIKELY(k == WF_TOK_MACRO_IDENT))
+            {
+                k = wf_pp_base_kind_for_eng(eng, toks[i].data);
+            }
+            if (BUSTER_UNLIKELY(wf_tok_is_stray(k)))
+            {
+                eng->saw_stray = true;
+            }
+            if (eng->pp_spill_tail < eng->pp_spill_cap)
+            {
+                eng->pp_spill[eng->pp_spill_tail++] = (WfPpTok){
+                    .kind = k,
+                    .len = 0u,
+                    .flags = 0u,
+                    .hs_len = 0u,
+                    .data = toks[i].data,
+                    .src_off = 0u,
+                    .hs_off = 0u,
+                };
+                prev_kind = k;
+            }
+            else
+            {
+                wf_fail_cold(eng, "pp spill buffer exhausted");
+            }
+            i += 1u;
+        }
+    }
+    return prev_kind;
+}
+
+BUSTER_WF_COLD
+static void wf_pp_embed_refill_cold(WfEngine* eng)
+{
+    WfEmbedStream* const es = eng->embed_stream;
+    if (es != NULL && !eng->failed)
+    {
+        uint8_t rbuf[BUSTER_WF_EMBED_CHUNK_BYTES + 64u];
+        uint32_t have = 0u;
+        if (es->has_carry)
+        {
+            rbuf[0] = es->carry_byte;
+            have = 1u;
+            es->has_carry = false;
+        }
+        uint32_t want = BUSTER_WF_EMBED_CHUNK_BYTES + 1u - have;
+        if (es->has_limit && es->remaining < (uint64_t)want)
+        {
+            want = (uint32_t)es->remaining;
+        }
+        bool read_err = false;
+        if (want > 0u)
+        {
+            const uint32_t got = wf_pp_embed_read_fd_cold(es->fd, rbuf + have, want, &read_err);
+            have += got;
+            if (es->has_limit)
+            {
+                es->remaining -= (uint64_t)got;
+            }
+        }
+        if (read_err)
+        {
+            wf_pp_embed_stream_close_cold(eng);
+            wf_fail_cold(eng, "failed to read #embed resource");
+        }
+        else
+        {
+            const bool more = have > BUSTER_WF_EMBED_CHUNK_BYTES;
+            const uint32_t emit_n = more ? BUSTER_WF_EMBED_CHUNK_BYTES : have;
+            if (more)
+            {
+                es->carry_byte = rbuf[BUSTER_WF_EMBED_CHUNK_BYTES];
+                es->has_carry = true;
+            }
+            if (emit_n > 0u)
+            {
+                const uint32_t need = 2u * emit_n;
+                if (eng->pp_spill_tail + need > eng->pp_spill_cap)
+                {
+                    wf_pp_embed_stream_close_cold(eng);
+                    wf_fail_cold(eng, "pp spill buffer exhausted");
+                }
+                else
+                {
+                    memset(rbuf + emit_n, 0, 64u);
+                    eng->pp_spill_tail += wf_pp_embed_emit_bytes_vec(eng->pp_spill + eng->pp_spill_tail, rbuf, emit_n, es->dir_pos, true);
+                }
+            }
+            if (!more && !eng->failed)
+            {
+                if (es->suffix_count > 0u)
+                {
+                    (void)wf_pp_embed_emit_toks_cold(eng, es->suffix_toks, 0u, es->suffix_count, WF_TOK_INT);
+                }
+                wf_pp_embed_stream_close_cold(eng);
+            }
+        }
+    }
+}
+
+BUSTER_WF_COLD
+static void wf_pp_handle_embed_cold(WfEngine* eng, uint64_t q, uint64_t next)
+{
+    if (BUSTER_UNLIKELY(eng->pp_deferred_macro))
+    {
+        wf_fail_cold(eng, "embedding a #embed directive within macro arguments is not supported");
+    }
+    else if (BUSTER_UNLIKELY(eng->pp_embed_depth >= BUSTER_WF_EMBED_MAX_DEPTH))
+    {
+        wf_fail_cold(eng, "#embed nesting depth exceeded");
+    }
+    else
+    {
+        // A header or preamble executing #embed depends on external resource bytes: never replay or cache it.
+        if (BUSTER_UNLIKELY(eng->hdr_rec_active))
+        {
+            wf_hdr_rec_abort_cold(eng);
+        }
+        eng->pp_dyn_unit_bound = true;
+        eng->pp_embed_depth += 1u;
+        const bool saved_pragma_pending = eng->pp_pragma_pending;
+        eng->pp_pragma_pending = false;
+
+        const uint64_t raw_len = next > q ? (next - q) : 0u;
+        uint8_t sbuf_stack[4096u + 64u];
+        uint8_t* dyn_sbuf = NULL;
+        size_t dyn_sbuf_sz = 0u;
+        const uint8_t* sptr = eng->src + q;
+        uint32_t sl = (uint32_t)raw_len;
+        bool line_ok = true;
+        if (raw_len > (uint64_t)(UINT32_MAX - 128u))
+        {
+            wf_fail_cold(eng, "#embed directive line exceeds capacity");
+            line_ok = false;
+        }
+        else if (raw_len > 0u && wf_pp_has_backslash_avx512(sptr, (uint32_t)raw_len))
+        {
+            uint8_t* dst = sbuf_stack;
+            uint32_t cap = 4096u;
+            if (raw_len >= 4096u)
+            {
+                const size_t need = ((size_t)raw_len + 128u + 4095u) & ~(size_t)4095u;
+                void* const m = mmap(NULL, need, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                if (m == MAP_FAILED)
+                {
+                    wf_fail_cold(eng, "no memory for #embed directive line");
+                    line_ok = false;
+                }
+                else
+                {
+                    dyn_sbuf = (uint8_t*)m;
+                    dyn_sbuf_sz = need;
+                    dst = dyn_sbuf;
+                    cap = (uint32_t)(raw_len + 4u);
+                }
+            }
+            if (line_ok)
+            {
+                sl = wf_pp_copy_spliced_cold(eng->src, q, next, dst, cap);
+                _mm512_storeu_si512((void*)(dst + sl), _mm512_setzero_si512());
+                sptr = dst;
+            }
+        }
+
+        if (line_ok)
+        {
+            WfPpTok raw[BUSTER_WF_EMBED_MAX_TOKS + 1u];
+            const uint32_t nr = wf_pp_lex_buffer_cold(eng, sptr, sl, (uint32_t)q, false, raw, BUSTER_WF_EMBED_MAX_TOKS + 1u);
+            if (nr > BUSTER_WF_EMBED_MAX_TOKS)
+            {
+                wf_fail_cold(eng, "#embed directive exceeds preprocessor token capacity");
+            }
+            else if (!eng->failed)
+            {
+                char name[512];
+                bool is_angled = false;
+                WfPpTok params[BUSTER_WF_EMBED_MAX_TOKS];
+                uint32_t param_count = 0u;
+                WfEmbedParams parsed;
+                if (wf_pp_embed_split_header_cold(eng, raw, 0u, nr, true, name, (uint32_t)sizeof(name), &is_angled,
+                                                  params, BUSTER_WF_EMBED_MAX_TOKS, &param_count) &&
+                    wf_pp_parse_embed_params_cold(eng, params, param_count, &parsed))
+                {
+                    if (parsed.has_unsupported)
+                    {
+                        wf_fail_cold(eng, "unknown embed parameter");
+                    }
+                    else
+                    {
+                        char resolved[1024];
+                        WfEmbedResource res;
+                        if (!wf_pp_resolve_embed_resource_cold(eng, name, is_angled, true, false,
+                                                               resolved, (uint32_t)sizeof(resolved), &res))
+                        {
+                            wf_fail_named_cold(eng, name, " file not found");
+                        }
+                        else
+                        {
+                            if (BUSTER_UNLIKELY(eng->dep_track))
+                            {
+                                wf_dep_note_probe_cold(eng, resolved, res.dir_idx);
+                            }
+                            const uint32_t spill_before = eng->pp_spill_tail;
+                            const uint8_t init_prev = (eng->tile != NULL && eng->tile->count > 0u)
+                                                          ? eng->tile->kind[eng->tile->count - 1u]
+                                                          : (uint8_t)WF_TOK_SEMI;
+                            if (parsed.has_limit && parsed.limit_val == 0u)
+                            {
+                                (void)close(res.fd);
+                                if (parsed.has_if_empty && parsed.if_empty_end > parsed.if_empty_start)
+                                {
+                                    (void)wf_pp_embed_emit_toks_cold(eng, params, parsed.if_empty_start, parsed.if_empty_end, init_prev);
+                                }
+                            }
+                            else
+                            {
+                                uint8_t rbuf[BUSTER_WF_EMBED_CHUNK_BYTES + 64u];
+                                uint32_t want = BUSTER_WF_EMBED_CHUNK_BYTES + 1u;
+                                if (parsed.has_limit && parsed.limit_val < (uint64_t)want)
+                                {
+                                    want = (uint32_t)parsed.limit_val;
+                                }
+                                bool read_err = false;
+                                const uint32_t got = wf_pp_embed_read_fd_cold(res.fd, rbuf, want, &read_err);
+                                if (read_err)
+                                {
+                                    (void)close(res.fd);
+                                    wf_fail_cold(eng, "failed to read #embed resource");
+                                }
+                                else if (got == 0u)
+                                {
+                                    (void)close(res.fd);
+                                    if (parsed.has_if_empty && parsed.if_empty_end > parsed.if_empty_start)
+                                    {
+                                        (void)wf_pp_embed_emit_toks_cold(eng, params, parsed.if_empty_start, parsed.if_empty_end, init_prev);
+                                    }
+                                }
+                                else
+                                {
+                                    const bool more = got > BUSTER_WF_EMBED_CHUNK_BYTES;
+                                    const uint32_t emit_n = more ? BUSTER_WF_EMBED_CHUNK_BYTES : got;
+                                    const uint8_t carry_byte = more ? rbuf[BUSTER_WF_EMBED_CHUNK_BYTES] : 0u;
+                                    if (parsed.has_prefix && parsed.prefix_end > parsed.prefix_start)
+                                    {
+                                        (void)wf_pp_embed_emit_toks_cold(eng, params, parsed.prefix_start, parsed.prefix_end, init_prev);
+                                    }
+                                    if (!eng->failed)
+                                    {
+                                        const uint32_t need = 2u * emit_n - 1u;
+                                        if (eng->pp_spill_tail + need > eng->pp_spill_cap)
+                                        {
+                                            wf_fail_cold(eng, "pp spill buffer exhausted");
+                                        }
+                                        else
+                                        {
+                                            memset(rbuf + emit_n, 0, 64u);
+                                            eng->pp_spill_tail += wf_pp_embed_emit_bytes_vec(
+                                                eng->pp_spill + eng->pp_spill_tail, rbuf, emit_n, (uint32_t)q, false);
+                                        }
+                                    }
+                                    if (more && !eng->failed)
+                                    {
+                                        const uint32_t scnt = parsed.has_suffix ? (parsed.suffix_end - parsed.suffix_start) : 0u;
+                                        const size_t map_sz = (sizeof(WfEmbedStream) + (size_t)scnt * sizeof(WfPpTok) + 4095u) & ~(size_t)4095u;
+                                        void* const m = mmap(NULL, map_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                                        if (m == MAP_FAILED)
+                                        {
+                                            (void)close(res.fd);
+                                            wf_fail_cold(eng, "no memory for #embed stream");
+                                        }
+                                        else
+                                        {
+                                            WfEmbedStream* const es = (WfEmbedStream*)m;
+                                            es->fd = res.fd;
+                                            es->has_limit = parsed.has_limit;
+                                            es->has_carry = true;
+                                            es->carry_byte = carry_byte;
+                                            es->prev_kind = WF_TOK_INT;
+                                            es->dir_pos = (uint32_t)q;
+                                            es->suffix_count = scnt;
+                                            es->remaining = parsed.has_limit ? (parsed.limit_val - (uint64_t)got) : 0u;
+                                            es->map_sz = (uint64_t)map_sz;
+                                            es->suffix_toks = scnt > 0u ? (WfPpTok*)(es + 1) : NULL;
+                                            if (scnt > 0u)
+                                            {
+                                                memcpy(es->suffix_toks, params + parsed.suffix_start, (size_t)scnt * sizeof(WfPpTok));
+                                            }
+                                            wf_pp_embed_stream_close_cold(eng);
+                                            eng->embed_stream = es;
+                                        }
+                                    }
+                                    else
+                                    {
+                                        (void)close(res.fd);
+                                        if (!eng->failed && parsed.has_suffix && parsed.suffix_end > parsed.suffix_start)
+                                        {
+                                            (void)wf_pp_embed_emit_toks_cold(eng, params, parsed.suffix_start, parsed.suffix_end, WF_TOK_INT);
+                                        }
+                                    }
+                                }
+                            }
+                            if (!eng->failed && eng->pp_spill_tail > spill_before)
+                            {
+                                eng->lex_stopped_at_dir = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (dyn_sbuf != NULL)
+        {
+            (void)munmap(dyn_sbuf, dyn_sbuf_sz);
+        }
+        eng->pp_pragma_pending = saved_pragma_pending;
+        eng->pp_embed_depth -= 1u;
+    }
+}
 #endif
 
 // ---------------------------------------------------------------------------
