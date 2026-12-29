@@ -37,11 +37,12 @@ compresses identifier and keyword positions, and copies unmodified spans in bulk
 The call parser filters separators by both parenthesis and brace depth and compresses the
 argument boundaries in one vector for calls with fewer than 64 interior tokens.
 
-The engine's tables, how large each starts for an input, where it lies and how it grows are in one place,
-[`compiler/memory.c`](../../src/buster/compiler/memory.c): `BUSTER_WF_TABLES` and `BUSTER_WF_COLUMNS` describe them, `BUSTER_WF_CAPS`
-has a column for each `WfPlan`, and `wf_grow_cold` makes any of them larger. `wf_plan_of` chooses the plan: one for a file without an
-`#include`, one for a file with headers, both for files of less than 64 KiB, and those of a table without its own plan, of a large file, of
-a unity unit and of a batch.
+The engine's tables, how large each starts for an input and where it lies are in one place,
+[`compiler/tables.c`](../../src/buster/compiler/tables.c): `BUSTER_WF_TABLES` and `BUSTER_WF_COLUMNS` describe them, and `BUSTER_WF_CAPS`
+has a column for each `WfPlan`. `wf_plan_of` chooses the plan: one for a file without an `#include` and one for a file with headers, both
+for files of less than 64 KiB, one for a large file, one for a unity unit, one for a batch, and one for the rest. `wf_grow_cold` in
+[`compiler/memory.c`](../../src/buster/compiler/memory.c) makes any table larger, and `wf_tile_grow_cold` the tile, also in the middle of
+an expansion: what a macro makes goes into the spill buffer only once the tile is as long as in every other unit.
 
 A process that `buster-cc` starts for one file of the first two plans maps nothing. A page of 4 KiB costs about 2,100 cycles by a fault and
 1,750 with `MADV_POPULATE_WRITE` on the 9700X, and a huge page about 90,000, as much as 43 small ones (#4961). So the first 2 MiB of
@@ -53,7 +54,7 @@ text and what has outgrown its first place, in the order in which they are neede
 | c-testsuite, 157 files without an `#include` | 74.3 | 30.2 |
 | c-testsuite, 63 files with headers | 35.8 | 5.0 |
 | musl, 1,336 files | 34.6 | 5.1 |
-| Lua, 33 files | 114.1 | 12.0 |
+| Lua, 33 files | 114.1 | 9.1 |
 
 What keeps it that way:
 

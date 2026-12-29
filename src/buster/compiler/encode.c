@@ -573,6 +573,22 @@ static bool wf_elf_map_begin_cold(
     return ok;
 }
 
+// Room for NEED labels.
+static inline __attribute__((always_inline)) bool wf_grow_label_off_cold(WfEngine* eng, uint32_t need)
+{
+#if BUSTER_WF_CHECK_LABELS
+    const uint32_t old_cap = eng->label_off_cap;
+#endif
+    const bool ok = wf_grow_cold(eng, WF_TABLE_LABEL_OFF, need);
+#if BUSTER_WF_CHECK_LABELS
+    if (ok)
+    {
+        memset(eng->label_off + old_cap, 0xff, (size_t)(eng->label_off_cap + 1u - old_cap) * sizeof(uint32_t));
+    }
+#endif
+    return ok;
+}
+
 // 16-wide branch-free AVX-512 x86-64 encoder draining AoS 8B mops[] straight into eng->text via 2x VPCOMPRESSB + 2 ZMM stores!
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_encode_flush_sib_cold(
@@ -631,7 +647,7 @@ static uint32_t wf_encode_flush_sib_cold(
             if ((fl & BUSTER_WF_MOP_FLAG_LABEL) != 0u)
             {
                 if (BUSTER_UNLIKELY(imm >= eng->label_off_cap &&
-                                    (imm >= BUSTER_WF_LABEL_OFF_CAP || !wf_grow_cold(eng, WF_TABLE_LABEL_OFF, BUSTER_WF_LABEL_OFF_CAP))))
+                                    (imm >= BUSTER_WF_LABEL_OFF_CAP || !wf_grow_label_off_cold(eng, BUSTER_WF_LABEL_OFF_CAP))))
                 {
                     wf_fail_cold(eng, "label capacity exceeded");
                 }
@@ -888,7 +904,7 @@ static void wf_encode_flush(WfEngine* eng)
         uint32_t pc = eng->patch_count;
         uint32_t rc = eng->reloc_count;
         if (BUSTER_UNLIKELY(eng->label_count > eng->label_off_cap &&
-                            (eng->label_off_cap >= BUSTER_WF_LABEL_OFF_CAP || !wf_grow_cold(eng, WF_TABLE_LABEL_OFF, eng->label_count))))
+                            (eng->label_off_cap >= BUSTER_WF_LABEL_OFF_CAP || !wf_grow_label_off_cold(eng, eng->label_count))))
         {
             wf_fail_cold(eng, "label capacity exceeded");
             eng->mop_count = 0u;
@@ -1385,7 +1401,7 @@ static void wf_emit_raw_reloc_cold(WfEngine* eng, const uint8_t* bytes, uint32_t
         {
             wf_encode_flush(eng);
         }
-        if (BUSTER_UNLIKELY(eng->label_off_cap < BUSTER_WF_LABEL_OFF_CAP && !wf_grow_cold(eng, WF_TABLE_LABEL_OFF, BUSTER_WF_LABEL_OFF_CAP)))
+        if (BUSTER_UNLIKELY(eng->label_off_cap < BUSTER_WF_LABEL_OFF_CAP && !wf_grow_label_off_cold(eng, BUSTER_WF_LABEL_OFF_CAP)))
         {
             wf_fail_cold(eng, "label capacity exceeded");
         }
@@ -1674,7 +1690,7 @@ static void wf_flush_and_patch_tile(WfEngine* eng)
     wf_encode_flush(eng);
     if (BUSTER_UNLIKELY(eng->label_count > BUSTER_WF_MAX_LABELS ||
                         (eng->label_count > eng->label_off_cap &&
-                         (eng->label_off_cap >= BUSTER_WF_LABEL_OFF_CAP || !wf_grow_cold(eng, WF_TABLE_LABEL_OFF, eng->label_count)))))
+                         (eng->label_off_cap >= BUSTER_WF_LABEL_OFF_CAP || !wf_grow_label_off_cold(eng, eng->label_count)))))
     {
         wf_fail_cold(eng, "label capacity exceeded");
     }
@@ -4250,7 +4266,6 @@ struct WfElfScratch
     uint64_t left_out[BUSTER_WF_MAX_SYMS / 64u];
     WfExtraLayout extra;
 };
-_Static_assert(sizeof(WfElfScratch) <= sizeof(((WfEngine*)0)->mops) && _Alignof(WfElfScratch) <= 64u, "it fits into their place");
 
 // Out of line, as it was before wf_apply_pragma_weak_cold's test made it small enough to inline into its callers.
 static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
@@ -4262,7 +4277,7 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
     }
     // Sections that attributes add (#5572): laid out first, so that aliases of a placed object take its new place.
     // These have the place of the micro-ops, which are all encoded by now. On the stack they reached a page that nothing else does.
-    WfElfScratch* const scratch = (WfElfScratch*)(void*)eng->mops;
+    WfElfScratch* const scratch = (WfElfScratch*)eng->elf_scratch;
     WfExtraLayout* xl = NULL;
     if (BUSTER_UNLIKELY((eng->sec_obj_count | eng->init_fn_count) != 0u) && !eng->failed)
     {

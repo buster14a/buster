@@ -3497,6 +3497,7 @@ struct WfOutput
 #define BUSTER_WF_ATOMIC_FNS 11u // of libatomic, that the compiler's own code calls (compiler/lower_atomic.c)
 
 // Whole-compiler persistent state (all large buffers live in WfSlab; hot ring stays in L1D).
+typedef struct WfMemoryMap WfMemoryMap;
 typedef struct WfEngine WfEngine;
 struct WfEngine
 {
@@ -3722,7 +3723,8 @@ struct WfEngine
     uint64_t src_arena_cap;
     uint32_t src_arena_used;
     uint32_t src_piece; // where the piece starts that ends there: 0, or farther up in the static front, with other things between
-    uint32_t src_spare; // such a piece of BUSTER_WF_FRONT_TEXT_STEP bytes that an earlier look at the same text had, or 0
+    uint32_t src_spare; // the last of these pieces, of this look at the text or an earlier one, or 0
+    uint32_t src_spare_bytes;
     uint32_t src_map_limit;
     uint32_t cur_src_start;
     uint32_t cur_src_end;
@@ -3976,6 +3978,11 @@ struct WfEngine
     uint32_t vfs_floor;
     uint32_t vfs_hole_start;
     uint32_t vfs_hole_end;
+    // Counted as vfs_used is: from where on the text lies in huge pages again, UINT32_MAX if it doesn't, and in the static front where the page
+    // behind the engine starts and where the front ends.
+    uint32_t front_huge;
+    uint32_t front_behind;
+    uint32_t front_end;
     uint64_t vfs_inc_print;
 
     // Direct ftruncate + mmap(MAP_SHARED) ELF output emission (#5105).
@@ -4307,6 +4314,8 @@ struct WfEngine
     uint32_t label_off_cap;
     void* memb_heap_raw;
     uint64_t memb_heap_sz;
+    const WfMemoryMap* memory_map; // what tables there are (tables.c)
+    void* elf_scratch; // the queued mops' place, for a WfElfScratch: no code waits any more when the object is written
     uint32_t vfs_base;
     uint32_t src_head_end; // where the main file's text and the strings behind it have to end in src
     bool static_front;
@@ -5455,10 +5464,11 @@ struct WfPredefSnap
 #define BUSTER_WF_HR_IP_IF_SNAP 8u
 // What a recorder has room for at first. Its arrays grow in the pool's arena, up to a million tokens, as the headers of a graphics or
 // a platform interface need.
-#define BUSTER_WF_HR_REC_TOKS 24576u
-#define BUSTER_WF_HR_REC_NEEDS 512u
-#define BUSTER_WF_HR_REC_MACS 4096u
-#define BUSTER_WF_HR_REC_LITS 512u
+// What a recorder's arrays start with. Each level of nested headers has its own, and most hold little.
+#define BUSTER_WF_HR_REC_TOKS 2048u
+#define BUSTER_WF_HR_REC_NEEDS 256u
+#define BUSTER_WF_HR_REC_MACS 512u
+#define BUSTER_WF_HR_REC_LITS 64u
 #define BUSTER_WF_HR_REC_MAX_TOKS (1u << 20)
 
 // Batch-persistent parsed macro, compiled template, and pre-baked header macro replay pool capacities.

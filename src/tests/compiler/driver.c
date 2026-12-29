@@ -558,37 +558,38 @@ static bool wf_test_medium_emit(char* dst, uint64_t cap, uint64_t* pos, const ch
     return ok;
 }
 
-// MEDIUM_UNIT compact tables start in the shared vfs_slab THP; this forces every compact table past its initial cap
-// so each wf_grow_*_cold path runs (under wf_gates' ASan+UBSan sweep too) and still compiles to an object (#5349).
+// The tables of a unit compiled alone start with little room (tables.c). This source needs more of each table in `grows`, whatever
+// they start with, so that all of them move while the unit is compiled (under wf_gates' ASan+UBSan sweep too), and it still compiles to
+// an object (#5349).
 static bool wf_test_medium_compact_growth(void)
 {
     bool ok = false;
     if (wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_MEDIUM_UNIT))
     {
-        const bool init_ok = eng.ident_cap == 4096u && eng.macro_cap == 2048u && eng.reloc_cap == 1024u &&
-                             eng.patch_cap == 1024u && eng.sym_cap == 512u && eng.fn_sig_cap == 256u &&
-                             eng.lazy_proto_cap == 512u && eng.struct_cap == 256u && eng.struct_field_cap == 512u &&
-                             eng.pp_tok_cap == 4096u && eng.lazy_tok_cap == 4096u && eng.str_pool_cap == 32768u &&
-                             eng.l2_mask == 511u && eng.memb_mask == 1023u && eng.label_off_cap == 4096u &&
-                             eng.t1l_mask == 511u && eng.vfs_floor > 0u && eng.vfs_floor <= BUSTER_WF_HUGE_PAGE;
+        uint32_t first[WF_TABLE_KEPT];
+        for (uint32_t i = 0u; i < WF_TABLE_KEPT; i += 1u)
+        {
+            first[i] = *wf_table_field(&eng, wf_tables[i].cap);
+        }
+        const bool init_ok = eng.vfs_floor > 0u && eng.vfs_floor <= BUSTER_WF_HUGE_PAGE;
         char* const dst = (char*)eng.src_arena;
         const uint64_t cap = BUSTER_WF_VFS_ARENA_BASE - 8192u;
         uint64_t pos = 0u;
         bool gen_ok = init_ok;
-        // 300 structs with 3 fields each: struct_cap 256 and struct_field_cap 512.
+        // 300 structs with 3 fields each.
         for (uint32_t i = 0u; gen_ok && i < 300u; i += 1u)
         {
             gen_ok = wf_test_medium_emit(dst, cap, &pos,
                                          "struct S%u { int a%u; int b%u; int c%u; }; struct S%u sv%u;\n",
                                          i, i, i, i, i, i);
         }
-        // 2200 function-like macros, expanded later: macro_cap 2048 and pp_tok_cap 4096 (plus >4096 identifiers).
-        for (uint32_t i = 0u; gen_ok && i < 2200u; i += 1u)
+        // Function-like macros, expanded later, each with a name for its parameter.
+        for (uint32_t i = 0u; gen_ok && i < 4000u; i += 1u)
         {
             gen_ok = wf_test_medium_emit(dst, cap, &pos, "#define FM%u(P%u) (P%u + %u + 1 + 2 + 3)\n",
                                          i, i, i, i);
         }
-        // 36 long asm labels append >32 KiB to str_pool: str_pool_cap 32768.
+        // 36 long asm labels, more than 32 KiB of str_pool.
         char label[1024];
         for (uint32_t i = 0u; gen_ok && i < 36u; i += 1u)
         {
@@ -602,20 +603,25 @@ static bool wf_test_medium_compact_growth(void)
             label[n + 900] = '\0';
             gen_ok = wf_test_medium_emit(dst, cap, &pos, "int ar%u(int) __asm__(\"%s\");\n", i, label);
         }
-        // 600 ten-parameter prototypes: lazy_proto_cap 512 and lazy_tok_cap 4096.
+        // Prototypes with ten parameters.
         const char* const params = "int p0, int p1, int p2, int p3, int p4, int p5, int p6, int p7, int p8, int p9";
-        for (uint32_t i = 0u; gen_ok && i < 600u; i += 1u)
+        for (uint32_t i = 0u; gen_ok && i < 1000u; i += 1u)
         {
             gen_ok = wf_test_medium_emit(dst, cap, &pos, "int proto%u(%s);\n", i, params);
         }
-        // 600 double functions with 2 branches each: fn_sig_cap 256 and >1024 branch patches in one tile.
+        // 600 double functions with 2 branches each.
         for (uint32_t i = 0u; gen_ok && i < 600u; i += 1u)
         {
             gen_ok = wf_test_medium_emit(dst, cap, &pos,
                                          "double pf%u(double x) { if (x > %u.0) { x += 1.0; } if (x < 0.0) { x -= 1.0; } return x; }\n",
                                          i, i);
         }
-        // 1300 globals and uses: sym_cap 512 and reloc_cap 1024.
+        // Types of arrays, of functions without prototype and with one, each of which goes into the one table by another way.
+        for (uint32_t i = 0u; gen_ok && i < 600u; i += 1u)
+        {
+            gen_ok = wf_test_medium_emit(dst, cap, &pos, "extern int ty%u[%u]; extern struct S%u (*fy%u)(), *(*fz%u)(int(*)[%u]);\n", i, i + 1u, i % 300u, i, i, i + 1u);
+        }
+        // 1300 globals and uses.
         for (uint32_t i = 0u; gen_ok && i < 1300u; i += 1u)
         {
             gen_ok = wf_test_medium_emit(dst, cap, &pos, "int gv%u = %u;\n", i, i);
@@ -640,7 +646,7 @@ static bool wf_test_medium_compact_growth(void)
         {
             gen_ok = wf_test_medium_emit(dst, cap, &pos, "; }\nint use_macros(void) { return ");
         }
-        for (uint32_t i = 0u; gen_ok && i < 2200u; i += 1u)
+        for (uint32_t i = 0u; gen_ok && i < 4000u; i += 1u)
         {
             gen_ok = wf_test_medium_emit(dst, cap, &pos, "%sFM%u(1)", i == 0u ? "" : "+", i);
         }
@@ -665,27 +671,38 @@ static bool wf_test_medium_compact_growth(void)
             eng.src_arena_used = (uint32_t)(((pos + 4095u) & ~UINT64_C(4095)) + 4096u);
             wf_init_src_frame_0(&eng, "<medium_grow>", pos);
             const bool compiled = wf_compile_memory(&eng, false);
-            const bool grew = eng.ident_cap > 4096u && eng.macro_cap > 2048u && eng.reloc_cap > 1024u &&
-                              eng.patch_cap > 1024u && eng.sym_cap > 512u && eng.fn_sig_cap > 256u &&
-                              eng.lazy_proto_cap > 512u && eng.struct_cap > 256u && eng.struct_field_cap > 512u &&
-                              eng.pp_tok_cap > 4096u && eng.lazy_tok_cap > 4096u && eng.str_pool_cap > 32768u;
-            if (compiled && grew && eng.elf_out_size > 0u)
+            static const struct
             {
-                printf("wf_test_medium_compact_growth: ident=%u macro=%u reloc=%u patch=%u sym=%u fn_sig=%u lazy_proto=%u struct=%u field=%u pp_tok=%u lazy_tok=%u str_pool=%u\n",
-                       eng.ident_cap, eng.macro_cap, eng.reloc_cap, eng.patch_cap, eng.sym_cap, eng.fn_sig_cap,
-                       eng.lazy_proto_cap, eng.struct_cap, eng.struct_field_cap, eng.pp_tok_cap, eng.lazy_tok_cap,
-                       eng.str_pool_cap);
-                ok = true;
+                WfTableId table;
+                const char* name;
+            } grows[] = {
+                { WF_TABLE_IDENT, "ident" },
+                { WF_TABLE_MACRO, "macro" },
+                { WF_TABLE_RELOC, "reloc" },
+                { WF_TABLE_PATCH, "patch" },
+                { WF_TABLE_SYM, "sym" },
+                { WF_TABLE_FN_SIG, "fn_sig" },
+                { WF_TABLE_LAZY_PROTO, "lazy_proto" },
+                { WF_TABLE_STRUCT, "struct" },
+                { WF_TABLE_STRUCT_FIELD, "field" },
+                { WF_TABLE_ARRAY, "array" },
+                { WF_TABLE_PP_TOK, "pp_tok" },
+                { WF_TABLE_LAZY_TOK, "lazy_tok" },
+                { WF_TABLE_STR_POOL, "str_pool" },
+            };
+            ok = compiled && eng.elf_out_size > 0u;
+            if (!ok)
+            {
+                fprintf(stderr, "FAIL: medium compact growth compile=%d elf=%u reason=%s\n", (int)compiled, eng.elf_out_size,
+                        eng.fail_reason != NULL ? eng.fail_reason : "none");
             }
-            else
+            for (uint32_t i = 0u; i < sizeof(grows) / sizeof(grows[0]); i += 1u)
             {
-                fprintf(stderr,
-                        "FAIL: medium compact growth compile=%d grew=%d elf=%u reason=%s caps ident=%u macro=%u reloc=%u patch=%u sym=%u fn_sig=%u lazy_proto=%u struct=%u field=%u pp_tok=%u lazy_tok=%u str_pool=%u\n",
-                        (int)compiled, (int)grew, eng.elf_out_size,
-                        eng.fail_reason != NULL ? eng.fail_reason : "none",
-                        eng.ident_cap, eng.macro_cap, eng.reloc_cap, eng.patch_cap, eng.sym_cap, eng.fn_sig_cap,
-                        eng.lazy_proto_cap, eng.struct_cap, eng.struct_field_cap, eng.pp_tok_cap, eng.lazy_tok_cap,
-                        eng.str_pool_cap);
+                const uint32_t now = *wf_table_field(&eng, wf_tables[grows[i].table].cap);
+                const bool grew = now > first[grows[i].table];
+                fprintf(grew ? stdout : stderr, "%s: %s from %u to %u\n", grew ? "wf_test_medium_compact_growth" : "FAIL: medium compact growth",
+                        grows[i].name, first[grows[i].table], now);
+                ok = ok && grew;
             }
         }
         else
@@ -696,6 +713,14 @@ static bool wf_test_medium_compact_growth(void)
         wf_engine_destroy(&eng);
     }
     return ok;
+}
+
+// No table of the engine can grow from here on.
+static void wf_test_no_more_memory(void)
+{
+    eng.grow_in_front = false;
+    eng.use_dense_huge = false;
+    eng.slab.used = eng.slab.size;
 }
 
 static bool wf_test_dense_front_alloc_failures(void)
@@ -709,12 +734,12 @@ static bool wf_test_dense_front_alloc_failures(void)
     //    eh_pending, and wf_write_elf_file must refuse to create an object file.
     if (ok && wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_MEDIUM_UNIT))
     {
-        bool step_ok = eng.label_off_cap == 4096u;
+        const uint32_t labels = eng.label_off_cap;
+        bool step_ok = labels != 0u && labels < BUSTER_WF_LABEL_OFF_CAP;
         const uint32_t hi_lbl = eng.label_off_cap;
         wf_eh_note_pending_cold(&eng, hi_lbl, 0u, 0u, 0u);
         step_ok = step_ok && !eng.failed && eng.eh_pending_count == 1u;
-        eng.use_dense_huge = false;
-        eng.slab.used = eng.slab.size;
+        wf_test_no_more_memory();
         eng.label_count = hi_lbl + 1u;
         wf_mop_put(&eng, 0u, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)hi_lbl));
         eng.mop_count = 1u;
@@ -740,7 +765,7 @@ static bool wf_test_dense_front_alloc_failures(void)
         struct stat st;
         const bool obj_exists = stat(obj_path, &st) == 0;
         (void)unlink(obj_path);
-        step_ok = step_ok && eng.failed && eng.label_off_cap == 4096u && eng.patch_count == 0u &&
+        step_ok = step_ok && eng.failed && eng.label_off_cap == labels && eng.patch_count == 0u &&
                   eng.fn_fixup_count == 0u && eng.label_data_fixup_count == 0u && eng.eh_pending_count == 0u &&
                   eng.label_count == 0u && eng.raw_reloc_count == 0u && !wrote_obj && !obj_exists;
         if (!step_ok)
@@ -760,9 +785,9 @@ static bool wf_test_dense_front_alloc_failures(void)
     // 2. Direct wf_encode_flush_sib_cold label_off growth failure must set eng.failed without OOB indexing.
     if (ok && wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_MEDIUM_UNIT))
     {
-        bool step_ok = eng.label_off_cap == 4096u;
-        eng.use_dense_huge = false;
-        eng.slab.used = eng.slab.size;
+        const uint32_t labels = eng.label_off_cap;
+        bool step_ok = labels != 0u && labels < BUSTER_WF_LABEL_OFF_CAP;
+        wf_test_no_more_memory();
         const uint32_t hi_lbl = eng.label_off_cap;
         memset(eng.mops, 0, 16u * sizeof(uint64_t));
         wf_mop_put(&eng, 0u, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)hi_lbl));
@@ -770,7 +795,7 @@ static bool wf_test_dense_front_alloc_failures(void)
         uint32_t rc = 0u;
         const uint32_t end_pos = wf_encode_flush_sib_cold(
             &eng, 0u, 0u, 0u, 0u, _mm512_setzero_si512(), _mm512_setzero_si512(), _mm_setzero_si128(), &pc, &rc);
-        step_ok = step_ok && eng.failed && eng.label_off_cap == 4096u && end_pos == 0u && pc == 0u && rc == 0u;
+        step_ok = step_ok && eng.failed && eng.label_off_cap == labels && end_pos == 0u && pc == 0u && rc == 0u;
         if (!step_ok)
         {
             fprintf(stderr, "FAIL: dense front sib label_off growth failure path (failed=%d cap=%u pos=%u pc=%u rc=%u)\n",
@@ -787,19 +812,19 @@ static bool wf_test_dense_front_alloc_failures(void)
     // 3. Exhaust slab before wf_emit_raw_reloc_cold AND direct wf_drain_raw_relocs_cold with compact label_off.
     if (ok && wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_MEDIUM_UNIT))
     {
-        bool step_ok = eng.label_off_cap == 4096u;
-        eng.use_dense_huge = false;
-        eng.slab.used = eng.slab.size;
+        const uint32_t labels = eng.label_off_cap;
+        bool step_ok = labels != 0u && labels < BUSTER_WF_LABEL_OFF_CAP;
+        wf_test_no_more_memory();
         static const uint8_t raw4[4] = { 0x90u, 0x90u, 0x90u, 0x90u };
         wf_emit_raw_reloc_cold(&eng, raw4, 4u, 0u, 1u, 0, R_X86_64_PC32);
-        step_ok = step_ok && eng.failed && eng.raw_reloc_count == 0u && eng.label_off_cap == 4096u;
+        step_ok = step_ok && eng.failed && eng.raw_reloc_count == 0u && eng.label_off_cap == labels;
         wf_flush_and_patch_tile(&eng);
         step_ok = step_ok && eng.failed && eng.raw_reloc_count == 0u;
         eng.failed = false;
         eng.fail_reason = NULL;
         eng.raw_reloc_count = 1u;
         wf_drain_raw_relocs_cold(&eng);
-        step_ok = step_ok && eng.failed && eng.raw_reloc_count == 0u && eng.tls_reloc_count == 0u && eng.label_off_cap == 4096u;
+        step_ok = step_ok && eng.failed && eng.raw_reloc_count == 0u && eng.tls_reloc_count == 0u && eng.label_off_cap == labels;
         if (!step_ok)
         {
             fprintf(stderr, "FAIL: dense front raw_reloc label_off growth failure path (failed=%d rc=%u trc=%u cap=%u)\n",
@@ -816,7 +841,8 @@ static bool wf_test_dense_front_alloc_failures(void)
     // 4. Direct wf_label_data_resolve_cold and wf_encode_resolve_eh_pending_cold must reject out-of-range label IDs.
     if (ok && wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_MEDIUM_UNIT))
     {
-        bool step_ok = eng.label_off_cap == 4096u;
+        const uint32_t labels = eng.label_off_cap;
+        bool step_ok = labels != 0u && labels < BUSTER_WF_LABEL_OFF_CAP;
         eng.label_data_fixups[0] = (WfLabelDataFixup){
             .add = 0,
             .data_off = 0u,
@@ -853,8 +879,7 @@ static bool wf_test_dense_front_alloc_failures(void)
     {
         bool step_ok = eng.dep == NULL;
         eng.dep_track = true;
-        eng.use_dense_huge = false;
-        eng.slab.used = eng.slab.size;
+        wf_test_no_more_memory();
         static const char tiny_src[] = "int dep_fail_fn(void) { return 7; }\n";
         const uint64_t slen = sizeof(tiny_src) - 1u;
         memcpy(eng.src_arena, tiny_src, slen);
@@ -921,8 +946,7 @@ static bool wf_test_dense_front_alloc_failures(void)
                     .parent = -1,
                 };
                 eng.dep_track = true;
-                eng.use_dense_huge = false;
-                eng.slab.used = eng.slab.size;
+                wf_test_no_more_memory();
 
                 wf_dep_note_cold(&eng, "missing_dep.h", 13u, false, -1);
                 const bool note_failed = eng.failed && eng.dep == NULL && eng.dep_extra_count == 0u;
@@ -1532,8 +1556,7 @@ static bool wf_test_atomic_members(void)
     if (again)
     {
         // No room for a larger table: the last numbers are taken, and then the compile fails and 0 stands for nothing.
-        eng.use_dense_huge = false;
-        eng.slab.used = eng.slab.size;
+        wf_test_no_more_memory();
         const uint32_t room = eng.struct_cap - 1u - eng.struct_count;
         uint32_t made = 0u;
         uint32_t word = 0u;
@@ -2794,7 +2817,7 @@ static bool wf_test_record_format(void)
 }
 #endif
 
-// A medium unit's compact 32 KiB str_pool must not enter pipe mode if promotion to the 8 MiB pipe pool fails; the
+// A medium unit's small str_pool must not enter pipe mode if promotion to the 8 MiB pipe pool fails; the
 // pipe path must refuse and leave the compact pool valid for the serial fallback (#5349 review).
 static bool wf_test_medium_pipe_promotion_guard(void)
 {
@@ -2811,7 +2834,7 @@ static bool wf_test_medium_pipe_promotion_guard(void)
         eng.pipe_active = false;
         const bool kept = eng.str_pool_cap == cap_before && (uintptr_t)eng.str_pool == pool_ptr &&
                           pool_ptr >= vbase && pool_ptr < vbase + BUSTER_WF_HUGE_PAGE;
-        if (!pipe_taken && !promoted && kept && cap_before == 32768u)
+        if (!pipe_taken && !promoted && kept)
         {
             printf("wf_test_medium_pipe_promotion_guard: refused, compact str_pool (%u B) kept, serial fallback\n",
                    eng.str_pool_cap);

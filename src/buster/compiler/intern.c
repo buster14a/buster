@@ -866,6 +866,27 @@ static void wf_t1_grow_cold(WfEngine* eng)
     }
 }
 
+// Room for NEED identifiers, whose bits stand 64 in a word.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_grow_ident_cold(WfEngine* eng, uint32_t need)
+{
+    const bool ok = wf_grow_cold(eng, WF_TABLE_IDENT, need);
+    const uint32_t words = (eng->ident_cap + 63u) / 64u;
+    return ok && (words <= eng->ident_word_cap || wf_grow_cold(eng, WF_TABLE_IDENT_WORD, words));
+}
+
+// Room for NEED bytes of strings. Behind the last pool stand the labels, which are written from its end down.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_grow_str_pool_cold(WfEngine* eng, uint32_t need)
+{
+    const bool ok = wf_grow_cold(eng, WF_TABLE_STR_POOL, need);
+    if (ok && eng->str_pool_cap == BUSTER_WF_STR_POOL_MOST)
+    {
+        eng->asm_str_top = BUSTER_WF_STR_POOL_MOST + BUSTER_WF_STR_POOL_LABELS - 64u;
+    }
+    return ok;
+}
+
 // Single authoritative open-addressed 2-way T1 probe/insert for 1..24B identifiers (zero tombstones!).
 // Invariant: w[0] is always filled before w[1]; first empty slot terminates search immediately!
 BUSTER_WF_PRESERVE_WARM_FE
@@ -951,7 +972,7 @@ static WfT1Entry* wf_t1_intern_24_entry_cold(WfEngine* restrict eng, uint32_t le
                     }
                     if (BUSTER_UNLIKELY(eng->str_pool_used + len + 64u > eng->str_pool_cap))
                     {
-                        (void)wf_grow_cold(eng, WF_TABLE_STR_POOL, eng->str_pool_used + len + 64u);
+                        (void)wf_grow_str_pool_cold(eng, eng->str_pool_used + len + 64u);
                     }
                     if (BUSTER_UNLIKELY(new_id >= eng->ident_cap || eng->str_pool_used + len + 64u > eng->str_pool_cap))
                     {
@@ -1250,7 +1271,7 @@ static uint64_t wf_t1s_intern_8_cold(WfEngine* restrict eng, uint32_t len, uint6
                     }
                     if (BUSTER_UNLIKELY(eng->str_pool_used + len + 64u > eng->str_pool_cap))
                     {
-                        (void)wf_grow_cold(eng, WF_TABLE_STR_POOL, eng->str_pool_used + len + 64u);
+                        (void)wf_grow_str_pool_cold(eng, eng->str_pool_used + len + 64u);
                     }
                     if (BUSTER_UNLIKELY(new_id >= eng->ident_cap || eng->str_pool_used + len + 64u > eng->str_pool_cap))
                     {
@@ -1577,7 +1598,7 @@ static uint64_t wf_intern_l2(WfEngine* restrict eng, const uint8_t* restrict p, 
                     }
                     if (BUSTER_UNLIKELY(!zc_src && eng->str_pool_used + len + 64u > eng->str_pool_cap))
                     {
-                        if (wf_grow_cold(eng, WF_TABLE_STR_POOL, eng->str_pool_used + len + 64u))
+                        if (wf_grow_str_pool_cold(eng, eng->str_pool_used + len + 64u))
                         {
                             pool = eng->str_pool;
                         }
@@ -3420,7 +3441,7 @@ static inline __attribute__((always_inline)) void wf_intern_t1s_miss_body(
             }
             if (BUSTER_UNLIKELY(!zc_src && eng->str_pool_used + l + 64u > eng->str_pool_cap))
             {
-                (void)wf_grow_cold(eng, WF_TABLE_STR_POOL, eng->str_pool_used + l + 64u);
+                (void)wf_grow_str_pool_cold(eng, eng->str_pool_used + l + 64u);
             }
             if (BUSTER_UNLIKELY(new_id >= eng->ident_cap || (!zc_src && eng->str_pool_used + l + 64u > eng->str_pool_cap)))
             {
@@ -3823,7 +3844,7 @@ static void wf_intern_resolve_t1_mask_cold(
                 }
                 if (BUSTER_UNLIKELY(!zc_src && eng->str_pool_used + l + 64u > eng->str_pool_cap))
                 {
-                    (void)wf_grow_cold(eng, WF_TABLE_STR_POOL, eng->str_pool_used + l + 64u);
+                    (void)wf_grow_str_pool_cold(eng, eng->str_pool_used + l + 64u);
                 }
                 if (BUSTER_UNLIKELY(new_id >= eng->ident_cap || (!zc_src && eng->str_pool_used + l + 64u > eng->str_pool_cap)))
                 {

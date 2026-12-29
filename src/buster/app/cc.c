@@ -163,7 +163,7 @@ struct WfCcRun
     int fd;              // it is still open, or -1
     uint32_t init_flags;
     uint32_t tile_target;
-    bool has_front; // the front may have it to itself
+    bool has_front; // the front can be opened
     bool try_direct_elf;
     bool pipe_mode;
     bool demand;
@@ -263,8 +263,8 @@ static __attribute__((noinline)) int wf_cc_compile(const void* argument)
     return result;
 }
 
-// Opens the front for the single file, whose first HAVE bytes are in wf_cc_prebuf, if it isn't open. If the file has headers, it is a huge
-// page, and the text moves there.
+// Opens the front, if it isn't open, for how the engine is set up: PLAN, a flag, or 0 for the rest. Of a single smaller file the first HAVE
+// bytes are in wf_cc_prebuf, and if it has headers, they move to the front.
 static void wf_cc_open_front(WfCcRun* run, uint32_t plan, uint64_t have)
 {
     if (run->has_front && (run->init_flags & BUSTER_WF_INIT_STATIC_FRONT) == 0u)
@@ -302,7 +302,14 @@ static bool wf_cc_read_small(WfCcRun* run, uint64_t have)
         memset(text + run->size, 0, BUSTER_WF_SRC_PAD);
         if (wf_unit_is_unity(text, run->size))
         {
-            run->init_flags = (run->init_flags & ~BUSTER_WF_INIT_STATIC_FRONT) | BUSTER_WF_INIT_UNITY;
+            if (run->text == wf_cc_front.low)
+            {
+                // The tables get that place.
+                memcpy(wf_cc_prebuf, run->text, run->size);
+                memset(wf_cc_front.low, 0, run->size);
+                run->text = wf_cc_prebuf;
+            }
+            run->init_flags |= BUSTER_WF_INIT_UNITY;
         }
         else
         {
@@ -424,6 +431,7 @@ static int wf_cc_main(int argc, char** argv)
     else
     {
         run.init_flags = BUSTER_WF_INIT_ALREADY_ZERO | (in_count > 1u ? BUSTER_WF_INIT_BATCH : 0u);
+        run.has_front = !run.pipe_mode && cli->define_count < 256u;
         if (in_count == 1u && !wf_path_is_special_input(in_files[0]))
         {
             run.fd = open(in_files[0], O_RDONLY);
@@ -437,7 +445,6 @@ static int wf_cc_main(int argc, char** argv)
             else
             {
                 // One read is all that a file of less than a page takes (#5247).
-                run.has_front = !run.pipe_mode && cli->define_count < 256u;
                 const long pr = wf_read_input_at(run.fd, wf_cc_prebuf, BUSTER_WF_CC_FIRST_READ, 0u);
                 const char* failure = NULL;
                 struct stat st;
@@ -520,7 +527,7 @@ static int wf_cc_main(int argc, char** argv)
             {
                 run.init_flags |= BUSTER_WF_INIT_DIRECT_ELF;
             }
-
+            wf_cc_open_front(&run, 0u, 0u);
             if ((run.init_flags & BUSTER_WF_INIT_STATIC_FRONT) != 0u)
             {
 #if BUSTER_WF_HAS_ASAN
