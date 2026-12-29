@@ -1086,6 +1086,9 @@ static const WfVlRow wf_vl_not_constant[] = {
     { "int a[4] = {[n] = 1};", "'n'", false },
     { "int a[4] = {[0 ... n] = 1};", "'n'", false },
     { "int v = __builtin_offsetof(struct { int a[4]; }, a[n]);", "'n'", false },
+    { "typedef struct { int a,b; } R;\n#define V(f) {__builtin_offsetof(R,f),__builtin_offsetof(R,b)}\n"
+      "#define U V(a),V(b),V(b),V(a)\nstruct { long x,y; } t[] = { U,U,U,V(missing),U };",
+      "no member named 'missing'", false },
     { "_Static_assert(n == 0, \"\");", "'n'", false },
     { "_Alignas(n + 8) int v;", "'n'", false },
     { "int v __attribute__((aligned(n + 8)));", "'n'", false },
@@ -1750,9 +1753,6 @@ static const WfVlRow wf_vl_address[] = {
     // The kinds and operators stay the same but a later operand is not a constant.
     { "int n; enum { e = 7 };\n#define R(x) {\"a\",(x*2)|(e*4)}\n#define A R(e),R(e),R(e),R(e)\n"
       "struct { const char* s; unsigned i; } t[] = { A,A,A,R(n),A };", "it reads an object 'n'", false },
-    { "typedef struct { int a,b; } R;\n#define V(f) {__builtin_offsetof(R,f),__builtin_offsetof(R,b)}\n"
-      "#define U V(a),V(b),V(b),V(a)\nstruct { long x,y; } t[] = { U,U,U,V(missing),U };",
-      "no member named 'missing'", false },
     // The ninth row was initialized through the second member of the union.
     { "\n#define R {1,{.y=2},3}\nconst struct {unsigned a; union {unsigned x,y;} b; unsigned c;} tbl[] = "
       "{R,R,R,R,R,R,R,R,R,R,R,R}; unsigned v = tbl[8].b.x;", "it reads an object 'tbl'", false },
