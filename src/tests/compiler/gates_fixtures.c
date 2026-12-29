@@ -722,6 +722,86 @@ static void wf_fx_pragma_batch(WfFx* fx, const char* level)
     }
 }
 
+// Cached and uncached batch compile of _Pragma("push_macro/pop_macro") across a shared preamble, a replayed
+// macro-dependent header, and a header using _Pragma push_macro/pop_macro itself (#6810). Uses only default batch
+// flags so it remains compatible with both the preamble pool and #6826 headers on demand.
+static void wf_fx_pragma_macro_batch(WfFx* fx, const char* level)
+{
+    char dir[BUSTER_WF_FX_PATH], b1[BUSTER_WF_FX_PATH], b2[BUSTER_WF_FX_PATH];
+    wf_fx_out(fx, dir, "pmac");
+    wf_fx_out(fx, b1, "pmac/b1");
+    wf_fx_out(fx, b2, "pmac/b2");
+    bool ok = wf_mkdir_p(dir) && wf_mkdir_p(b1) && wf_mkdir_p(b2);
+    if (ok)
+    {
+        char pre_p[BUSTER_WF_FX_PATH], dep_p[BUSTER_WF_FX_PATH], oph_p[BUSTER_WF_FX_PATH];
+        wf_fx_out(fx, pre_p, "pmac/pre.h");
+        wf_fx_out(fx, dep_p, "pmac/dep.h");
+        wf_fx_out(fx, oph_p, "pmac/op_hdr.h");
+        FILE* const fpre = fopen(pre_p, "wb");
+        if (fpre != NULL)
+        {
+            fputs("#define PM_DO(x) _Pragma(#x)\n#define PM_ITEM 17\n", fpre);
+            for (uint32_t i = 0u; i < 64u; i += 1u)
+            {
+                fprintf(fpre, "static inline int pm_pad_%u(int v) { return v + %u; }\n", i, i);
+            }
+            fclose(fpre);
+        }
+        else
+        {
+            ok = false;
+        }
+        ok = ok && wf_write_text(dep_p, "int pm_dep(void) { return PM_ITEM; }\n");
+        ok = ok && wf_write_text(
+            oph_p,
+            "PM_DO(push_macro(\"PM_ITEM\"))\n"
+            "#undef PM_ITEM\n"
+            "#define PM_ITEM 99\n"
+            "int pm_hdr_val(void) { return PM_ITEM; }\n"
+            "PM_DO(pop_macro(\"PM_ITEM\"))\n");
+    }
+    static const char* const bodies[5] = {
+        "#include \"pre.h\"\n#include \"dep.h\"\nint pm_u0(void) { return pm_dep(); }\n",
+        ("#include \"pre.h\"\nPM_DO(push_macro(\"PM_ITEM\"))\n#undef PM_ITEM\n#define PM_ITEM 4\n"
+         "int pm_mid(void) { return PM_ITEM; }\nPM_DO(pop_macro(\"PM_ITEM\"))\n#include \"dep.h\"\n"
+         "int pm_u1(void) { return pm_mid() * 100 + pm_dep(); }\n"),
+        ("#include \"pre.h\"\nPM_DO(push_macro(\"PM_ITEM\"))\n#undef PM_ITEM\n#define PM_ITEM 5\n"
+         "#include \"dep.h\"\nint pm_u2(void) { return pm_dep(); }\n"),
+        "#include \"pre.h\"\n#include \"op_hdr.h\"\nint pm_u3(void) { return pm_hdr_val() * 100 + PM_ITEM; }\n",
+        "#include \"pre.h\"\n#include \"op_hdr.h\"\nint pm_u4(void) { return pm_hdr_val() * 100 + PM_ITEM; }\n",
+    };
+    char rel[5][32], path[BUSTER_WF_FX_PATH], alone[BUSTER_WF_FX_PATH];
+    for (uint32_t u = 0u; u < 5u && ok; u += 1u)
+    {
+        snprintf(rel[u], sizeof(rel[u]), "../pm_%u.c", u);
+        wf_fx_out(fx, path, "pmac/pm_%u.c", u);
+        wf_fx_out(fx, alone, "pmac/pm_%u.o", u);
+        ok = wf_fx_need(fx, wf_write_text(path, bodies[u]) ? 0 : 1, "writing pragma macro batch unit") &&
+             wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-I", dir, "-c", path, "-o", alone, level), "pragma macro unit alone");
+    }
+    if (ok)
+    {
+        wf_fx_need(fx, BUSTER_WF_FX_RUN(b1, fx->log, fx->cc, "-I", dir, "-c", rel[0], rel[1], rel[2], rel[3], rel[4], level), "pragma macro batch forward");
+        wf_fx_need(fx, BUSTER_WF_FX_RUN(b2, fx->log, fx->cc, "-I", dir, "-c", rel[4], rel[3], rel[2], rel[1], rel[0], level), "pragma macro batch reverse");
+        for (uint32_t u = 0u; u < 5u; u += 1u)
+        {
+            char o1[BUSTER_WF_FX_PATH], o2[BUSTER_WF_FX_PATH];
+            wf_fx_out(fx, alone, "pmac/pm_%u.o", u);
+            wf_fx_out(fx, o1, "pmac/b1/pm_%u.o", u);
+            wf_fx_out(fx, o2, "pmac/b2/pm_%u.o", u);
+            if (!wf_files_equal(alone, o1))
+            {
+                wf_fx_fail(fx, "pragma macro batch forward: unit %u differs from alone", u);
+            }
+            if (!wf_files_equal(alone, o2))
+            {
+                wf_fx_fail(fx, "pragma macro batch reverse: unit %u differs from alone", u);
+            }
+        }
+    }
+}
+
 // weak.c and visibility.c: #pragma weak, _Pragma("weak ..."), #pragma GCC visibility push/pop (hidden, protected, internal,
 // default; nested) before declarations and definitions give clang's symbols (binding, visibility, defined or not), and
 // the program linked with each wavefront object prints clang's value. visibility_negative.c checks that malformed or
@@ -756,6 +836,7 @@ static void wf_fx_pragma(WfFx* fx, const char* level)
         }
     }
     wf_fx_pragma_batch(fx, optimized ? level : NULL);
+    wf_fx_pragma_macro_batch(fx, optimized ? level : NULL);
     static const char* const words[2] = { "pragma", "_Pragma" };
     const uint32_t refused = BUSTER_WF_FX_COUNT(wf_fx_pragma_refused);
     wf_fx_refused(fx, level, wf_fx_pragma_refused, refused, words, 2u);

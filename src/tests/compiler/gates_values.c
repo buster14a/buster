@@ -46,9 +46,8 @@ struct WfVlUnit
 // X_main.c.
 // digraph.c (#5303) holds digraphs as punctuators and directive introducers (active, skipped, in a header included
 // twice), in stringizing and pasting; also at every tile target.
-// pragma_op.c (#5303) holds the _Pragma operator in declarations, statements and expressions, also at every tile target;
-// a _Pragma that acts on the preprocessor (once, push_macro, pop_macro) or whose operand isn't a string literal must
-// fail with a diagnostic.
+// pragma_op.c (#5303, #6810) holds the _Pragma operator in declarations, statements and expressions, including
+// push_macro/pop_macro, also at every tile target; _Pragma("once") and malformed _Pragma operands fail with a diagnostic.
 // def_burst.c (LF and CRLF) exercises consecutive #define bursts across T1S/T1M/T1L/>56B tiers, duplicate-in-burst
 // last-write-wins transitions, comment/splice gaps, keyword define/undef, and header bursts (#5271).
 // lit_prefix.c places L, u, U and u8 literals so that each prefix ends a lexer tile at some target, which must leave
@@ -1736,12 +1735,23 @@ static const WfVlRow wf_vl_string_escape[] = {
 
 static const WfVlRow wf_vl_pragma[] = {
     { "_Pragma(\"once\") int x;", NULL, false },
-    { "_Pragma(\"push_macro(\\\"X\\\")\") int x;", NULL, false },
-    { "_Pragma(\"pop_macro(\\\"X\\\")\") int x;", NULL, false },
-    { "#define CAT(a,b) a##b\n#define RESTORE CAT(_Pra,gma)(\"pop_macro(\\\"X\\\")\")\nRESTORE int x;", NULL, false },
+    { "_Pragma(\"push_macro(\\\"X\\\")\") int x;", NULL, true },
+    { "_Pragma(\"pop_macro(\\\"X\\\")\") int x;", NULL, true },
+    { "#define CAT(a,b) a##b\n#define RESTORE CAT(_Pra,gma)(\"pop_macro(\\\"X\\\")\")\nRESTORE int x;", NULL, true },
     { "_Pragma(1) int x;", NULL, false },
     { "int x = 1 _Pragma(\"pack(1)\") + 2;", NULL, false },
     { "int x; _Pragma", NULL, false },
+};
+
+static const WfVlRow wf_vl_pragma_macro[] = {
+    { "_Pragma(\"push_macro \\\"X\\\"\") int x;", NULL, false },
+    { "_Pragma(\"push_macro(X)\") int x;", NULL, false },
+    { "_Pragma(\"push_macro(\\\"X\\\"\") int x;", NULL, false },
+    { "_Pragma(\"pop_macro()\") int x;", NULL, false },
+    { "_Pragma(\"push_macro(\\\"A\\\" \\\"B\\\")\") int x;", NULL, false },
+    { "#pragma push_macro \"X\"\nint x;", NULL, false },
+    { "#pragma push_macro(X)\nint x;", NULL, false },
+    { "#pragma pop_macro(\"X\"\nint x;", NULL, false },
 };
 
 static const WfVlRow wf_vl_address[] = {
@@ -3343,8 +3353,10 @@ static const WfVlGroup wf_vl_groups[] = {
     { "string literal", BUSTER_WF_VL_ROWS(wf_vl_string), .clang = WF_VL_CLANG_UNASKED, .pattern = "string literal" },
     // Malformed escapes in string literals that survive macro expansion (#5917), read or not, beside ones that don't survive.
     { "string escape", BUSTER_WF_VL_ROWS(wf_vl_string_escape), .pattern = "hex digits|universal character name|invalid universal character|character encoding" },
-    // _Pragma operands the engine refuses (#5303).
+    // _Pragma operands the engine refuses (#5303, #6810).
     { "_Pragma", BUSTER_WF_VL_ROWS(wf_vl_pragma), .clang = WF_VL_CLANG_UNASKED, .pattern = "_Pragma" },
+    // Malformed #pragma / _Pragma push_macro and pop_macro operands (#6810).
+    { "pragma_macro", BUSTER_WF_VL_ROWS(wf_vl_pragma_macro), .pattern = "push_macro|pop_macro" },
     // Address expressions no relocation can hold (#5577).
     { "address", BUSTER_WF_VL_ROWS(wf_vl_address), .clang = WF_VL_CLANG_UNASKED,
       .pattern = "not a compile-time constant|statement expression not allowed at file scope|a weak declaration behind a constant|invalid operand|is not an lvalue|a const object cannot be changed|cannot be converted|cannot be used as a value|complex",

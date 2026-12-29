@@ -2299,6 +2299,7 @@ struct WfPpStreamArgs
     uint32_t out_cap;
     uint32_t counter; // pp_counter before the stream, given back for running it again
     bool allow_defer;
+    bool exec_pragma;
 };
 struct WfPpTok
 {
@@ -2403,6 +2404,7 @@ struct WfMacroSaved
 {
     uint32_t ident_id;
     bool was_defined;
+    uint64_t def_hash;
     WfMacro saved;
 };
 
@@ -3119,6 +3121,7 @@ struct WfPhase2State
     bool defer_raw;
     bool spilled;
     bool inited;
+    bool macro_popped;
 };
 
 typedef struct WfFnJob WfFnJob;

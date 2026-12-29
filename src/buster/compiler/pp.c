@@ -7620,9 +7620,170 @@ static inline void wf_copy_pp_toks_small(WfPpTok* dst, const WfPpTok* src, uint3
     }
 }
 
+BUSTER_WF_COLD static bool wf_pp_try_exec_macro_pragma_cold(WfEngine* eng, uint32_t d, uint32_t* out_popped_id);
+
+// Removes drop_id from tok's hide-set when a macro is restored via _Pragma("pop_macro(...)") (#6810).
+BUSTER_WF_COLD
+static void wf_pp_hs_remove_cold(WfEngine* eng, WfPpTok* tok, uint32_t drop_id)
+{
+    uint32_t n = 0u;
+    const uint32_t start = wf_pp_hs_run(eng, tok->hs_off, tok->hs_len, &n);
+    if (n != 0u && wf_pp_hs_scan(eng->pp_hs_pool + start, n, drop_id))
+    {
+        if (n == 1u)
+        {
+            tok->hs_off = 0u;
+            tok->hs_len = 0u;
+        }
+        else if (wf_pp_hs_room(eng) >= n - 1u)
+        {
+            const uint32_t nstart = eng->pp_hs_used;
+            uint32_t w = nstart;
+            for (uint32_t i = 0u; i < n; i += 1u)
+            {
+                const uint32_t hid = eng->pp_hs_pool[start + i];
+                if (hid != drop_id)
+                {
+                    eng->pp_hs_pool[w++] = hid;
+                }
+            }
+            eng->pp_hs_used = w;
+            uint32_t noff = tok->hs_off;
+            uint8_t nlen = tok->hs_len;
+            if (wf_pp_hs_name(eng, nstart, w - nstart, &noff, &nlen))
+            {
+                tok->hs_off = noff;
+                tok->hs_len = nlen;
+            }
+            else
+            {
+                wf_fail_cold(eng, "macro hide-set pool exhausted");
+            }
+        }
+        else
+        {
+            wf_fail_cold(eng, "macro hide-set pool exhausted");
+        }
+    }
+}
+
+// Re-tags remaining tokens on the Prosser expander stack after _Pragma("pop_macro(...)") (#6810).
+BUSTER_WF_COLD
+static void wf_pp_retag_stk_cold(WfEngine* eng, WfPpTok* stk, uint32_t in_base, uint32_t in_sp, uint32_t popped_id)
+{
+    const bool now_mac = popped_id != 0u && popped_id < BUSTER_WF_MAX_IDENTS &&
+                         (((eng->is_macro_bits[popped_id >> 6] >> (popped_id & 63u)) & 1u) != 0u);
+    const uint8_t new_kind = now_mac ? (uint8_t)WF_TOK_MACRO_IDENT : wf_pp_base_kind_for_eng(eng, popped_id);
+    for (uint32_t i = in_base; i < in_sp; i += 1u)
+    {
+        const uint8_t k = stk[i].kind;
+        if ((k == WF_TOK_IDENT || k == WF_TOK_MACRO_IDENT || (k >= WF_TOK_KW_FIRST && k <= WF_TOK_KW_LAST)) &&
+            stk[i].data == popped_id)
+        {
+            if ((stk[i].flags & BUSTER_WF_PP_NO_EXPAND) == 0u)
+            {
+                stk[i].kind = new_kind;
+            }
+            if (now_mac && stk[i].hs_len > 0u)
+            {
+                wf_pp_hs_remove_cold(eng, &stk[i], popped_id);
+            }
+        }
+    }
+}
+
+// Re-tags unexpanded raw tile tokens after _Pragma("pop_macro(...)") mutated eng->is_macro_bits (#6810).
+BUSTER_WF_COLD
+static void wf_pp_retag_tile_tail_cold(
+    const WfEngine* eng, uint8_t* src_k, const uint32_t* src_d, uint32_t from, uint32_t to)
+{
+    const uint64_t* const mac_bits = eng->is_macro_bits;
+    for (uint32_t j = from; j < to; j += 1u)
+    {
+        const uint8_t k = src_k[j];
+        if (k == WF_TOK_IDENT || k == WF_TOK_MACRO_IDENT || (k >= WF_TOK_KW_FIRST && k <= WF_TOK_KW_LAST))
+        {
+            const uint32_t id = src_d[j];
+            if (id < BUSTER_WF_MAX_IDENTS)
+            {
+                const bool is_mac = ((mac_bits[id >> 6] >> (id & 63u)) & 1u) != 0u;
+                src_k[j] = is_mac ? (uint8_t)WF_TOK_MACRO_IDENT : wf_pp_base_kind_for_eng(eng, id);
+            }
+        }
+    }
+}
+
+// Checks a newly emitted top-level token while collecting _Pragma ( string-literal ) in wf_pp_expand_stream_run (#6810).
+// Executes push_macro/pop_macro in exact token order and re-tags the remaining expansion stack before the next token pops.
+BUSTER_WF_COLD
+static void wf_pp_stream_step_pragma_cold(
+    WfEngine* eng, WfPpTok* out_toks, uint32_t* io_out_cnt, WfPpTok* stk, uint32_t in_base, uint32_t in_sp,
+    bool* io_have_pragma, uint32_t pragma_op_pos)
+{
+    const uint32_t oc = *io_out_cnt;
+    if (oc > pragma_op_pos + 1u)
+    {
+        const uint8_t tk = out_toks[oc - 1u].kind;
+        if (tk == WF_TOK_OTHER || tk == WF_TOK_PP_EMPTY || tk == WF_TOK_PP_PLACEMARKER)
+        {
+            *io_out_cnt = oc - 1u;
+        }
+        else
+        {
+            static const uint8_t want[3] = {
+                WF_TOK_LPAREN,
+                WF_TOK_STR,
+                WF_TOK_RPAREN,
+            };
+            const uint32_t have = oc - (pragma_op_pos + 1u);
+            if (have > 3u || tk != want[have - 1u])
+            {
+                wf_fail_cold(eng, "_Pragma takes a parenthesized string literal");
+                *io_have_pragma = false;
+            }
+            else if (have == 3u)
+            {
+                uint32_t popped_id = 0u;
+                if (wf_pp_try_exec_macro_pragma_cold(eng, out_toks[pragma_op_pos + 2u].data, &popped_id))
+                {
+                    *io_out_cnt = pragma_op_pos;
+                    if (popped_id != 0u)
+                    {
+                        eng->pp_p2_state.macro_popped = true;
+                        wf_pp_retag_stk_cold(eng, stk, in_base, in_sp, popped_id);
+                    }
+                }
+                *io_have_pragma = false;
+            }
+        }
+    }
+}
+
+// Pushes an incomplete _Pragma prefix from out_toks[pragma_op_pos .. *io_out_cnt) back onto stk for tile deferral (#6810).
+BUSTER_WF_COLD
+static void wf_pp_stream_defer_pragma_cold(
+    WfPpTok* out_toks, uint32_t* io_out_cnt, WfPpTok* stk, uint32_t* io_in_sp, uint32_t stk_cap,
+    uint32_t pragma_op_pos, WfPpTok pragma_tok)
+{
+    uint32_t sp = *io_in_sp;
+    for (uint32_t pi = *io_out_cnt; pi > pragma_op_pos + 1u; pi -= 1u)
+    {
+        if (sp < stk_cap)
+        {
+            stk[sp++] = out_toks[pi - 1u];
+        }
+    }
+    if (sp < stk_cap)
+    {
+        stk[sp++] = pragma_tok;
+    }
+    *io_in_sp = sp;
+    *io_out_cnt = pragma_op_pos;
+}
+
 static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
     WfEngine* eng, const WfPpTok* in_toks, uint32_t in_count,
-    WfPpTok* out_toks, uint32_t out_cap, bool allow_defer, uint32_t* out_deferred_stk_cnt,
+    WfPpTok* out_toks, uint32_t out_cap, bool allow_defer, bool exec_pragma, uint32_t* out_deferred_stk_cnt,
     bool* out_truncated, WfPpExpFrame* frames, uint32_t frame_cap)
 {
     const bool deep = frame_cap != BUSTER_WF_PP_EXP_FRAMES_LOCAL;
@@ -7683,6 +7844,10 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
         const uint64_t work_limit = (uint64_t)eng->pp_work_cap * 32u;
         bool overflow = false;
         bool truncated = false;
+        bool have_pragma_op = false;
+        uint32_t pragma_op_pos = 0u;
+        WfPpTok pragma_tok;
+        memset(&pragma_tok, 0, sizeof(pragma_tok));
 
         for (;;)
         {
@@ -8312,21 +8477,36 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                 const uint32_t ib = fr->in_base;
                 if (!fr->is_prescan)
                 {
-                    uint32_t oc = fr->out_cnt;
-                    while (sp > ib && stk[sp - 1u].kind != WF_TOK_MACRO_IDENT)
+                    if (BUSTER_LIKELY(!have_pragma_op))
                     {
-                        sp -= 1u;
-                        if (BUSTER_LIKELY(oc < out_cap))
+                        uint32_t oc = fr->out_cnt;
+                        while (sp > ib && stk[sp - 1u].kind != WF_TOK_MACRO_IDENT)
                         {
-                            _mm_storeu_si128((__m128i*)(out_toks + oc), _mm_loadu_si128((const __m128i*)(stk + sp)));
-                            oc += 1u;
+                            sp -= 1u;
+                            if (BUSTER_LIKELY(oc < out_cap))
+                            {
+                                _mm_storeu_si128((__m128i*)(out_toks + oc), _mm_loadu_si128((const __m128i*)(stk + sp)));
+                                oc += 1u;
+                            }
+                            else
+                            {
+                                truncated = true;
+                            }
                         }
-                        else
+                        fr->out_cnt = oc;
+                    }
+                    else
+                    {
+                        if (!truncated)
                         {
-                            truncated = true;
+                            wf_pp_stream_step_pragma_cold(
+                                eng, out_toks, &fr->out_cnt, stk, ib, sp, &have_pragma_op, pragma_op_pos);
+                        }
+                        if (BUSTER_UNLIKELY(eng->failed))
+                        {
+                            break;
                         }
                     }
-                    fr->out_cnt = oc;
                 }
                 else
                 {
@@ -8354,6 +8534,15 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
             {
                 if (fp == 0u)
                 {
+                    if (BUSTER_UNLIKELY(have_pragma_op && allow_defer && !truncated))
+                    {
+                        wf_pp_stream_defer_pragma_cold(
+                            out_toks, &fr->out_cnt, stk, &fr->in_sp, stk_cap, pragma_op_pos, pragma_tok);
+                        if (out_deferred_stk_cnt != NULL)
+                        {
+                            *out_deferred_stk_cnt = fr->in_sp;
+                        }
+                    }
                     break;
                 }
                 // Finish prescan child frame: its output is already sitting at scratch[fr->out_base .. fr->out_base + fr->out_cnt)!
@@ -8441,6 +8630,30 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
 
                 if (m->mac_kind == WF_MAC_DYNAMIC)
                 {
+                    if (BUSTER_UNLIKELY(m->dyn_kind == 7u))
+                    {
+                        if (fr->is_prescan)
+                        {
+                            // Keep _Pragma unexecuted during argument prescan so #x spells "_Pragma" and outer rescan runs it in order (#6810).
+                            if (fr->out_base + fr->out_cnt < scr_cap)
+                            {
+                                scratch[fr->out_base + fr->out_cnt++] = tok;
+                                scr_used = fr->out_base + fr->out_cnt;
+                            }
+                            continue;
+                        }
+                        if (exec_pragma && !deep)
+                        {
+                            // Switch to deep frames before any _Pragma executes so deep retry can never repeat push_macro/pop_macro.
+                            frames[0].out_cnt = UINT32_MAX;
+                            break;
+                        }
+                        if (exec_pragma && have_pragma_op)
+                        {
+                            wf_fail_cold(eng, "_Pragma takes a parenthesized string literal");
+                            break;
+                        }
+                    }
                     eng->pp_stream_saw_dynamic = true;
                     const WfPpTok dt = wf_pp_eval_dynamic_cold(eng, m, &tok);
                     if (fr->is_prescan)
@@ -8456,6 +8669,12 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                         if (fr->out_cnt < out_cap)
                         {
                             out_toks[fr->out_cnt++] = dt;
+                            if (BUSTER_UNLIKELY(exec_pragma && m->dyn_kind == 7u))
+                            {
+                                have_pragma_op = true;
+                                pragma_op_pos = fr->out_cnt - 1u;
+                                pragma_tok = tok;
+                            }
                         }
                         else
                         {
@@ -8586,6 +8805,11 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                             if (fr->in_sp < stk_cap)
                             {
                                 stk[fr->in_sp++] = tok;
+                            }
+                            if (BUSTER_UNLIKELY(have_pragma_op && !truncated))
+                            {
+                                wf_pp_stream_defer_pragma_cold(
+                                    out_toks, &fr->out_cnt, stk, &fr->in_sp, stk_cap, pragma_op_pos, pragma_tok);
                             }
                             if (out_deferred_stk_cnt != NULL)
                             {
@@ -8750,6 +8974,11 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                             {
                                 stk[fr->in_sp++] = tok;
                             }
+                            if (BUSTER_UNLIKELY(have_pragma_op && !truncated))
+                            {
+                                wf_pp_stream_defer_pragma_cold(
+                                    out_toks, &fr->out_cnt, stk, &fr->in_sp, stk_cap, pragma_op_pos, pragma_tok);
+                            }
                             if (out_deferred_stk_cnt != NULL)
                             {
                                 *out_deferred_stk_cnt = fr->in_sp;
@@ -8878,11 +9107,11 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
 BUSTER_WF_COLD
 static uint32_t wf_pp_expand_stream_local(
     WfEngine* eng, const WfPpTok* in_toks, uint32_t in_count,
-    WfPpTok* out_toks, uint32_t out_cap, bool allow_defer, uint32_t* out_deferred_stk_cnt,
+    WfPpTok* out_toks, uint32_t out_cap, bool allow_defer, bool exec_pragma, uint32_t* out_deferred_stk_cnt,
     bool* out_truncated)
 {
     WfPpExpFrame frames[BUSTER_WF_PP_EXP_FRAMES_LOCAL];
-    return wf_pp_expand_stream_run(eng, in_toks, in_count, out_toks, out_cap, allow_defer, out_deferred_stk_cnt, out_truncated, frames, BUSTER_WF_PP_EXP_FRAMES_LOCAL);
+    return wf_pp_expand_stream_run(eng, in_toks, in_count, out_toks, out_cap, allow_defer, exec_pragma, out_deferred_stk_cnt, out_truncated, frames, BUSTER_WF_PP_EXP_FRAMES_LOCAL);
 }
 
 // Runs the expansion stream eng->pp_stream_args again from its start on the engine's frames, reserved once and paged
@@ -8909,7 +9138,7 @@ static uint32_t wf_pp_expand_stream_deep_cold(WfEngine* eng, bool* out_truncated
     }
     else
     {
-        result = wf_pp_expand_stream_run(eng, a.in_toks, a.in_count, a.out_toks, a.out_cap, a.allow_defer, a.out_deferred_stk_cnt, out_truncated, eng->pp_exp_frames, BUSTER_WF_PP_EXP_FRAMES_CAP);
+        result = wf_pp_expand_stream_run(eng, a.in_toks, a.in_count, a.out_toks, a.out_cap, a.allow_defer, a.exec_pragma, a.out_deferred_stk_cnt, out_truncated, eng->pp_exp_frames, BUSTER_WF_PP_EXP_FRAMES_CAP);
     }
     return result;
 }
@@ -8918,9 +9147,9 @@ static uint32_t wf_pp_expand_stream_deep_cold(WfEngine* eng, bool* out_truncated
 // engine and runs the expander on the local frames; deep nesting (#5378) runs it again on the engine's. The loop
 // stays a function of its own, so deep nesting leaves it, and the callers, as they were.
 BUSTER_WF_COLD
-static uint32_t wf_pp_expand_stream_cold(
+static uint32_t wf_pp_expand_stream_impl_cold(
     WfEngine* eng, const WfPpTok* in_toks, uint32_t in_count,
-    WfPpTok* out_toks, uint32_t out_cap, bool allow_defer, uint32_t* out_deferred_stk_cnt,
+    WfPpTok* out_toks, uint32_t out_cap, bool allow_defer, bool exec_pragma, uint32_t* out_deferred_stk_cnt,
     bool* out_truncated)
 {
     WfPpStreamArgs* const a = &eng->pp_stream_args;
@@ -8931,12 +9160,31 @@ static uint32_t wf_pp_expand_stream_cold(
     a->out_cap = out_cap;
     a->counter = eng->pp_counter;
     a->allow_defer = allow_defer;
-    uint32_t result = wf_pp_expand_stream_local(eng, in_toks, in_count, out_toks, out_cap, allow_defer, out_deferred_stk_cnt, out_truncated);
+    a->exec_pragma = exec_pragma;
+    uint32_t result = wf_pp_expand_stream_local(eng, in_toks, in_count, out_toks, out_cap, allow_defer, exec_pragma, out_deferred_stk_cnt, out_truncated);
     if (__builtin_expect(result == UINT32_MAX, 0))
     {
         result = wf_pp_expand_stream_deep_cold(eng, out_truncated);
     }
     return result;
+}
+
+BUSTER_WF_COLD
+static uint32_t wf_pp_expand_stream_cold(
+    WfEngine* eng, const WfPpTok* in_toks, uint32_t in_count,
+    WfPpTok* out_toks, uint32_t out_cap, bool allow_defer, uint32_t* out_deferred_stk_cnt,
+    bool* out_truncated)
+{
+    return wf_pp_expand_stream_impl_cold(eng, in_toks, in_count, out_toks, out_cap, allow_defer, false, out_deferred_stk_cnt, out_truncated);
+}
+
+BUSTER_WF_COLD
+static uint32_t wf_pp_expand_stream_tu_cold(
+    WfEngine* eng, const WfPpTok* in_toks, uint32_t in_count,
+    WfPpTok* out_toks, uint32_t out_cap, bool allow_defer, uint32_t* out_deferred_stk_cnt,
+    bool* out_truncated)
+{
+    return wf_pp_expand_stream_impl_cold(eng, in_toks, in_count, out_toks, out_cap, allow_defer, true, out_deferred_stk_cnt, out_truncated);
 }
 
 // ---------------------------------------------------------------------------
@@ -14565,8 +14813,16 @@ static void wf_pp_end_name_cold(WfEngine* eng)
     const uint32_t pos = eng->pp_deferred_pos;
     if (pos + 1u == tile->count)
     {
-        tile->kind[pos] = wf_pp_base_kind_for_eng(eng, tile->data[pos]);
-        eng->pp_deferred_macro = false;
+        const uint32_t id = tile->data[pos];
+        const uint32_t mid = (id < BUSTER_WF_MAX_IDENTS && (((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u))
+                                 ? eng->macro_of_ident[id]
+                                 : 0u;
+        const bool is_pragma_op = mid != 0u && eng->macros[mid].mac_kind == WF_MAC_DYNAMIC && eng->macros[mid].dyn_kind == 7u;
+        if (!is_pragma_op)
+        {
+            tile->kind[pos] = wf_pp_base_kind_for_eng(eng, id);
+            eng->pp_deferred_macro = false;
+        }
     }
 }
 
@@ -14821,17 +15077,12 @@ static uint32_t wf_pp_pragma_object_cold(WfEngine* eng, uint64_t kw_s, uint32_t 
     return code;
 }
 
-// The _Pragma operator's operand (#5303): the string literal at src offset d is destringized (C17 6.10.9: the prefix and
-// quotes dropped, \" and \\ turned into " and \) and taken as a #pragma line. Returns a pack's WF_TOK_PRAGMA_PACK code,
-// else UINT32_MAX. prev_kind is the token before the _Pragma: a pack takes effect where #pragma pack can, between
-// declarations and statements. A pragma that acts on the preprocessor itself (once, push_macro, pop_macro) would act
-// after this step's text was expanded, so it fails the compile; any other is ignored, as #pragma ignores it.
+// Destringizes the _Pragma string literal at src offset d (C17 6.10.9, #5303, #5970) into buf[0..buf_cap).
+// Returns the destringized byte length, or UINT32_MAX on overflow (having called wf_fail_cold).
 BUSTER_WF_COLD
-static uint32_t wf_pp_pragma_operand_cold(WfEngine* eng, uint32_t d, uint8_t prev_kind, uint8_t* out_kind)
+static uint32_t wf_pp_destringize_pragma_cold(WfEngine* eng, uint32_t d, uint8_t* buf, uint32_t buf_cap)
 {
-    uint32_t code = UINT32_MAX;
-    *out_kind = WF_TOK_PRAGMA_PACK;
-    const uint8_t* src = eng->src;
+    const uint8_t* const src = eng->src;
     while (src[d] != '"')
     {
         d += 1u;
@@ -14839,11 +15090,10 @@ static uint32_t wf_pp_pragma_operand_cold(WfEngine* eng, uint32_t d, uint8_t pre
     // Phase 2 comes before the escapes (#5970): the operand is read by its characters without the splices, so that one
     // between a backslash and the quote or backslash it escapes doesn't part them.
     const WfSplLiteral lit = wf_spl_literal(src, d, eng->src_arena_cap);
-    uint8_t buf[1024];
     uint32_t n = 0u;
     const uint64_t last = lit.open ? d + 1u : lit.last;
     uint64_t i = wf_spl_skip(src, d + 1u, last);
-    while (i < last && n < sizeof(buf))
+    while (i < last && n < buf_cap)
     {
         const uint64_t next = wf_spl_skip(src, i + 1u, last);
         const bool esc = src[i] == '\\' && next < last && (src[next] == '"' || src[next] == '\\');
@@ -14851,14 +15101,208 @@ static uint32_t wf_pp_pragma_operand_cold(WfEngine* eng, uint32_t d, uint8_t pre
         n += 1u;
         i = esc ? wf_spl_skip(src, next + 1u, last) : next;
     }
+    uint32_t result = n;
     if (i < last)
     {
         wf_fail_cold(eng, "_Pragma operand longer than 1024 bytes");
+        result = UINT32_MAX;
+    }
+    return result;
+}
+
+BUSTER_WF_COLD
+static bool wf_pp_is_valid_macro_name_cold(const uint8_t* s, uint32_t len)
+{
+    bool ok = len != 0u && (wf_pp_is_ident_start(s[0]) || s[0] >= 0x80u);
+    for (uint32_t i = 1u; ok && i < len; i += 1u)
+    {
+        ok = wf_pp_is_ident_cont(s[i]) || s[i] >= 0x80u;
+    }
+    return ok;
+}
+
+// Shared push_macro / pop_macro handler for direct #pragma and _Pragma (#6810).
+// Validates parenthesized string syntax matching GCC and Clang, saves/restores macro definition and def_hash,
+// aborts header replay recording, and reports the affected identifier id through *out_popped_id on pop.
+BUSTER_WF_COLD
+static void wf_pp_pragma_macro_stack_cold(
+    WfEngine* eng, const uint8_t* src, bool is_push, uint64_t p, uint64_t next, uint32_t* out_popped_id)
+{
+    if (out_popped_id != NULL)
+    {
+        *out_popped_id = 0u;
+    }
+    if (BUSTER_UNLIKELY(eng->pp_baked_lazy))
+    {
+        wf_materialize_baked_pp_cold(eng);
+    }
+    if (BUSTER_UNLIKELY(eng->hdr_rec_active))
+    {
+        wf_hdr_rec_abort_cold(eng);
+    }
+    p = wf_pp_skip_ws(src, p, next);
+    if (p >= next || src[p] != '(')
+    {
+        wf_fail_cold(eng, is_push ? "pragma push_macro requires a parenthesized string literal"
+                                  : "pragma pop_macro requires a parenthesized string literal");
     }
     else
     {
+        p = wf_pp_skip_ws(src, p + 1u, next);
+        if (p >= next || src[p] != '"')
+        {
+            wf_fail_cold(eng, is_push ? "pragma push_macro requires a parenthesized string literal"
+                                      : "pragma pop_macro requires a parenthesized string literal");
+        }
+        else
+        {
+            p += 1u;
+            const uint64_t ns = p;
+            while (p < next && src[p] != '"' && src[p] != '\n')
+            {
+                if (src[p] == '\\' && p + 1u < next)
+                {
+                    p += 2u;
+                }
+                else
+                {
+                    p += 1u;
+                }
+            }
+            const uint64_t ne = p;
+            const uint64_t close = (p < next && src[p] == '"') ? wf_pp_skip_ws(src, p + 1u, next) : next;
+            if (p >= next || src[p] != '"' || close >= next || src[close] != ')')
+            {
+                wf_fail_cold(eng, is_push ? "pragma push_macro requires a parenthesized string literal"
+                                          : "pragma pop_macro requires a parenthesized string literal");
+            }
+            else
+            {
+                const uint32_t nlen = (uint32_t)(ne - ns);
+                if (nlen != 0u && wf_pp_is_valid_macro_name_cold(src + ns, nlen))
+                {
+                    const uint32_t id = wf_pp_intern_raw(eng, src + ns, nlen);
+                    if (!(id == 0u || id >= BUSTER_WF_MAX_IDENTS))
+                    {
+                        if (is_push)
+                        {
+                            if (BUSTER_LIKELY(eng->pp_macro_sp < BUSTER_WF_MAX_PUSH_MACROS))
+                            {
+                                WfMacroSaved sv;
+                                memset(&sv, 0, sizeof(sv));
+                                sv.ident_id = id;
+                                sv.was_defined = wf_pp_id_is_defined(eng, id);
+                                const uint32_t mid = eng->macro_of_ident[id];
+                                if (sv.was_defined && mid != 0u)
+                                {
+                                    sv.saved = eng->macros[mid];
+                                    sv.def_hash = eng->macro_def_hash[mid];
+                                }
+                                eng->pp_macro_stack[eng->pp_macro_sp++] = sv;
+                            }
+                            else
+                            {
+                                wf_fail_cold(eng, "pragma push_macro stack overflow");
+                            }
+                        }
+                        else
+                        {
+                            for (int32_t i = (int32_t)eng->pp_macro_sp - 1; i >= 0; i -= 1)
+                            {
+                                if (eng->pp_macro_stack[i].ident_id == id)
+                                {
+                                    const WfMacroSaved sv = eng->pp_macro_stack[i];
+                                    for (uint32_t j = (uint32_t)i; j + 1u < eng->pp_macro_sp; j += 1u)
+                                    {
+                                        eng->pp_macro_stack[j] = eng->pp_macro_stack[j + 1u];
+                                    }
+                                    eng->pp_macro_sp -= 1u;
+                                    if (sv.was_defined)
+                                    {
+                                        if (sv.saved.mac_kind != WF_MAC_NONE)
+                                        {
+                                            wf_pp_install_macro_struct(eng, id, &sv.saved, false);
+                                            const uint32_t mid = eng->macro_of_ident[id];
+                                            if (mid != 0u)
+                                            {
+                                                eng->macro_def_hash[mid] = sv.def_hash;
+                                                wf_note_mac_mut(eng, mid, id);
+                                            }
+                                        }
+                                        else
+                                        {
+                                            // Built-in query names (__has_builtin, etc.) have is_defined_bits without a WfMacro.
+                                            eng->is_defined_bits[id >> 6] |= UINT64_C(1) << (id & 63u);
+                                            eng->has_defines = true;
+                                            wf_note_snap_id(eng, id);
+                                        }
+                                    }
+                                    else if (wf_pp_id_is_defined(eng, id))
+                                    {
+                                        wf_pp_undef_id(eng, id);
+                                    }
+                                    if (out_popped_id != NULL)
+                                    {
+                                        *out_popped_id = id;
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Executes a _Pragma("push_macro(...)") or _Pragma("pop_macro(...)") immediately during expansion (#6810).
+// Returns true if the operand was push_macro or pop_macro (and has been executed), false for all other pragmas.
+BUSTER_WF_COLD
+static bool wf_pp_try_exec_macro_pragma_cold(WfEngine* eng, uint32_t d, uint32_t* out_popped_id)
+{
+    bool handled = false;
+    if (out_popped_id != NULL)
+    {
+        *out_popped_id = 0u;
+    }
+    uint8_t buf[1024];
+    const uint32_t n = wf_pp_destringize_pragma_cold(eng, d, buf, (uint32_t)sizeof(buf));
+    if (n != UINT32_MAX)
+    {
+        uint64_t k = wf_pp_skip_ws(buf, 0u, n);
+        const uint64_t kw_s = k;
+        while (k < n && wf_pp_is_ident_cont(buf[k]))
+        {
+            k += 1u;
+        }
+        const uint32_t kw_len = (uint32_t)(k - kw_s);
+        if ((kw_len == 10u && memcmp(buf + kw_s, "push_macro", 10u) == 0) ||
+            (kw_len == 9u && memcmp(buf + kw_s, "pop_macro", 9u) == 0))
+        {
+            wf_pp_pragma_macro_stack_cold(eng, buf, kw_len == 10u, k, n, out_popped_id);
+            handled = true;
+        }
+    }
+    return handled;
+}
+
+// The _Pragma operator's operand (#5303): the string literal at src offset d is destringized (C17 6.10.9: the prefix and
+// quotes dropped, \" and \\ turned into " and \) and taken as a #pragma line. Returns a pack's WF_TOK_PRAGMA_PACK code,
+// else UINT32_MAX. prev_kind is the token before the _Pragma: a pack takes effect where #pragma pack can, between
+// declarations and statements. _Pragma("once") fails the compile; push_macro/pop_macro share the direct pragma handler
+// (and normally execute in-stream during expansion, #6810); any other is ignored, as #pragma ignores it.
+BUSTER_WF_COLD
+static uint32_t wf_pp_pragma_operand_cold(WfEngine* eng, uint32_t d, uint8_t prev_kind, uint8_t* out_kind)
+{
+    uint32_t code = UINT32_MAX;
+    *out_kind = WF_TOK_PRAGMA_PACK;
+    uint8_t buf[1024];
+    const uint32_t n = wf_pp_destringize_pragma_cold(eng, d, buf, (uint32_t)sizeof(buf));
+    if (n != UINT32_MAX)
+    {
         const uint64_t q = wf_src_arena_copy_literal_cold(eng, buf, n, 0u);
-        src = eng->src;
+        const uint8_t* const src = eng->src;
         const uint64_t qe = q + n;
         uint64_t k = wf_pp_skip_ws(src, q, qe);
         const uint64_t kw_s = k;
@@ -14885,11 +15329,14 @@ static uint32_t wf_pp_pragma_operand_cold(WfEngine* eng, uint32_t d, uint8_t pre
             code = scode != 0u && placed ? scode : UINT32_MAX;
         }
 #endif
-        else if ((kw_len == 4u && memcmp(src + kw_s, "once", 4u) == 0) ||
-                 (kw_len == 10u && memcmp(src + kw_s, "push_macro", 10u) == 0) ||
+        else if (kw_len == 4u && memcmp(src + kw_s, "once", 4u) == 0)
+        {
+            wf_fail_cold(eng, "_Pragma(\"once\") is not supported");
+        }
+        else if ((kw_len == 10u && memcmp(src + kw_s, "push_macro", 10u) == 0) ||
                  (kw_len == 9u && memcmp(src + kw_s, "pop_macro", 9u) == 0))
         {
-            wf_fail_cold(eng, "_Pragma(\"once\"), _Pragma(\"push_macro\") and _Pragma(\"pop_macro\") are not supported");
+            wf_pp_pragma_macro_stack_cold(eng, src, kw_len == 10u, k, qe, NULL);
         }
         else
         {
@@ -15030,76 +15477,7 @@ static void wf_pp_handle_pragma_cold(WfEngine* eng, uint64_t q, uint64_t next)
         if ((kw_len == 10u && memcmp(src + kw_s, "push_macro", 10u) == 0) ||
             (kw_len == 9u && memcmp(src + kw_s, "pop_macro", 9u) == 0))
         {
-            if (BUSTER_UNLIKELY(eng->hdr_rec_active))
-            {
-                wf_hdr_rec_abort_cold(eng);
-            }
-            const bool is_push = (kw_len == 10u);
-            while (p < next && src[p] != '"')
-            {
-                p += 1u;
-            }
-            if (p < next)
-            {
-                p += 1u;
-                const uint64_t ns = p;
-                while (p < next && src[p] != '"' && src[p] != '\n')
-                {
-                    p += 1u;
-                }
-                const uint32_t nlen = (uint32_t)(p - ns);
-                if (nlen != 0u)
-                {
-                    const uint32_t id = wf_pp_intern_raw(eng, src + ns, nlen);
-                    if (!(id == 0u || id >= BUSTER_WF_MAX_IDENTS))
-                    {
-                        if (is_push)
-                        {
-                            if (BUSTER_LIKELY(eng->pp_macro_sp < BUSTER_WF_MAX_PUSH_MACROS))
-                            {
-                                WfMacroSaved sv;
-                                memset(&sv, 0, sizeof(sv));
-                                sv.ident_id = id;
-                                sv.was_defined = wf_pp_id_is_defined(eng, id);
-                                const uint32_t mid = eng->macro_of_ident[id];
-                                if (sv.was_defined && mid != 0u)
-                                {
-                                    sv.saved = eng->macros[mid];
-                                }
-                                eng->pp_macro_stack[eng->pp_macro_sp++] = sv;
-                            }
-                            else
-                            {
-                                wf_fail_cold(eng, "pragma push_macro stack overflow");
-                            }
-                        }
-                        else
-                        {
-                            for (int32_t i = (int32_t)eng->pp_macro_sp - 1; i >= 0; i -= 1)
-                            {
-                                if (eng->pp_macro_stack[i].ident_id == id)
-                                {
-                                    const WfMacroSaved sv = eng->pp_macro_stack[i];
-                                    for (uint32_t j = (uint32_t)i; j + 1u < eng->pp_macro_sp; j += 1u)
-                                    {
-                                        eng->pp_macro_stack[j] = eng->pp_macro_stack[j + 1u];
-                                    }
-                                    eng->pp_macro_sp -= 1u;
-                                    if (sv.was_defined)
-                                    {
-                                        wf_pp_install_macro_struct(eng, id, &sv.saved, false);
-                                    }
-                                    else
-                                    {
-                                        wf_pp_undef_id(eng, id);
-                                    }
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            wf_pp_pragma_macro_stack_cold(eng, src, kw_len == 10u, p, next, NULL);
         }
         else
         {
@@ -22881,69 +23259,147 @@ static uint32_t wf_pp_phase2_case_e_cold(
     }
 
     eng->pp_work_cap = half;
-    const bool seg_allow_defer = (!is_eof && seg_end == count);
     uint32_t seg_defer = 0u;
     bool seg_truncated = false;
-    const uint32_t n_out = wf_pp_expand_stream_cold(eng, seg_in, n_in, exp_out, seg_cap, seg_allow_defer, &seg_defer, &seg_truncated);
-    eng->pp_work_cap = saved_cap;
-    if (seg_truncated)
-    {
-        wf_fail_cold(eng, "macro expansion capacity exceeded");
-    }
-
     bool saw_flt = false;
-    if (BUSTER_LIKELY(!(*io_spilled) && out_n + n_out <= max_tile))
+    uint32_t cur_in = n_in;
+    for (;;)
     {
-        for (uint32_t ei = 0u; ei < n_out; ei += 1u)
+        const bool seg_allow_defer = (!is_eof && seg_end == count);
+        const uint32_t n_out = wf_pp_expand_stream_tu_cold(eng, seg_in, cur_in, exp_out, seg_cap, seg_allow_defer, &seg_defer, &seg_truncated);
+        if (seg_truncated)
         {
-            const uint8_t ek = exp_out[ei].kind;
-            if (BUSTER_UNLIKELY(ek == WF_TOK_OTHER || ek == WF_TOK_PP_EMPTY || ek == WF_TOK_PP_PLACEMARKER))
-            {
-                continue;
-            }
-            out_k[out_n] = ek;
-            out_d[out_n] = exp_out[ei].data;
-            if (BUSTER_UNLIKELY(ek == WF_TOK_FLOAT))
-            {
-                saw_flt = true;
-            }
-            out_n += 1u;
+            wf_fail_cold(eng, "macro expansion capacity exceeded");
         }
-    }
-    else
-    {
-        for (uint32_t ei = 0u; ei < n_out; ei += 1u)
+
+        // If an expansion ended with an incomplete _Pragma prefix (e.g. `_Pragma LP "push_macro(\"X\")" RP`) while
+        // more tokens remain in the tile, emit tokens before it and feed the next raw token(s) immediately (#6810).
+        uint32_t emit_end = n_out;
+        if (BUSTER_UNLIKELY(!eng->failed && seg_defer == 0u && seg_end < count && eng->pp_pragma_pending && n_out > 0u))
         {
-            const uint8_t ek = exp_out[ei].kind;
-            if (ek == WF_TOK_OTHER || ek == WF_TOK_PP_EMPTY || ek == WF_TOK_PP_PLACEMARKER)
+            const uint32_t look = n_out < 3u ? n_out : 3u;
+            for (uint32_t back = 1u; back <= look; back += 1u)
             {
-                continue;
+                if (exp_out[n_out - back].kind == WF_TOK_PRAGMA_OP)
+                {
+                    emit_end = n_out - back;
+                    break;
+                }
             }
-            if (!(*io_spilled) && out_n < max_tile)
+        }
+
+        if (BUSTER_LIKELY(!(*io_spilled) && out_n + emit_end <= max_tile))
+        {
+            for (uint32_t ei = 0u; ei < emit_end; ei += 1u)
             {
+                const uint8_t ek = exp_out[ei].kind;
+                if (BUSTER_UNLIKELY(ek == WF_TOK_OTHER || ek == WF_TOK_PP_EMPTY || ek == WF_TOK_PP_PLACEMARKER))
+                {
+                    continue;
+                }
                 out_k[out_n] = ek;
                 out_d[out_n] = exp_out[ei].data;
-                if (ek == WF_TOK_FLOAT)
+                if (BUSTER_UNLIKELY(ek == WF_TOK_FLOAT))
                 {
                     saw_flt = true;
                 }
                 out_n += 1u;
             }
-            else
+        }
+        else
+        {
+            for (uint32_t ei = 0u; ei < emit_end; ei += 1u)
             {
-                *io_spilled = true;
-                if (eng->pp_spill_tail < eng->pp_spill_cap)
+                const uint8_t ek = exp_out[ei].kind;
+                if (ek == WF_TOK_OTHER || ek == WF_TOK_PP_EMPTY || ek == WF_TOK_PP_PLACEMARKER)
                 {
-                    eng->pp_spill[eng->pp_spill_tail++] = exp_out[ei];
+                    continue;
+                }
+                if (!(*io_spilled) && out_n < max_tile)
+                {
+                    out_k[out_n] = ek;
+                    out_d[out_n] = exp_out[ei].data;
+                    if (ek == WF_TOK_FLOAT)
+                    {
+                        saw_flt = true;
+                    }
+                    out_n += 1u;
                 }
                 else
                 {
-                    wf_fail_cold(eng, "pp spill buffer exhausted");
+                    *io_spilled = true;
+                    if (eng->pp_spill_tail < eng->pp_spill_cap)
+                    {
+                        eng->pp_spill[eng->pp_spill_tail++] = exp_out[ei];
+                    }
+                    else
+                    {
+                        wf_fail_cold(eng, "pp spill buffer exhausted");
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (BUSTER_LIKELY(emit_end == n_out || eng->failed))
+        {
+            break;
+        }
+        WfPpTok carry[4];
+        const uint32_t cn = n_out - emit_end;
+        for (uint32_t ci = 0u; ci < cn; ci += 1u)
+        {
+            carry[ci] = exp_out[emit_end + ci];
+        }
+        carry[0].kind = WF_TOK_MACRO_IDENT;
+        carry[0].data = wf_pp_intern_raw(eng, (const uint8_t*)"_Pragma", 7u);
+        for (uint32_t ci = 0u; ci < cn; ci += 1u)
+        {
+            seg_in[ci] = carry[ci];
+        }
+        uint32_t ext_end = seg_end + 1u;
+        if (kinds[seg_end] == WF_TOK_LPAREN)
+        {
+            const uint32_t next_end = wf_pp_skip_balanced_parens(kinds, seg_end, count);
+            ext_end = next_end == UINT32_MAX ? count : next_end;
+        }
+        else if (kinds[seg_end] == WF_TOK_MACRO_IDENT)
+        {
+            while (ext_end < count)
+            {
+                if (kinds[ext_end] == WF_TOK_LPAREN)
+                {
+                    const uint32_t next_end = wf_pp_skip_balanced_parens(kinds, ext_end, count);
+                    ext_end = next_end == UINT32_MAX ? count : next_end;
+                }
+                else if (kinds[ext_end] == WF_TOK_MACRO_IDENT)
+                {
+                    ext_end += 1u;
+                }
+                else
+                {
                     break;
                 }
             }
         }
+        const uint32_t add_n = (ext_end - seg_end) < (seg_cap - cn) ? (ext_end - seg_end) : (seg_cap - cn);
+        for (uint32_t ai = 0u; ai < add_n; ai += 1u)
+        {
+            const uint32_t ti = seg_end + ai;
+            seg_in[cn + ai] = (WfPpTok){
+                .kind = kinds[ti],
+                .len = 0u,
+                .flags = 0u,
+                .hs_len = 0u,
+                .data = datas[ti],
+                .src_off = last_soff,
+                .hs_off = 0u,
+            };
+        }
+        seg_end = ext_end;
+        cur_in = cn + add_n;
     }
+    eng->pp_work_cap = saved_cap;
     if (saw_flt)
     {
         tile->saw_float = true;
@@ -25254,7 +25710,7 @@ static uint32_t wf_pp_exec_mac_soa(
 #else
         const bool plain = true;
 #endif
-        if (!(mac->dyn_kind == 3u && ctx->active_cnt != 0u) && plain && on < out_cap)
+        if (mac->dyn_kind != 7u && !(mac->dyn_kind == 3u && ctx->active_cnt != 0u) && plain && on < out_cap)
         {
             wf_pp_emit_dyn_soa(eng, mac->dyn_kind, wf_pp_ctx_inv_soff(ctx), out_k, out_d, on);
             ctx->out_n = on + 1u;
@@ -25700,8 +26156,8 @@ static uint64_t wf_pp_phase2_slow_stop_cold(
 
     if (BUSTER_UNLIKELY(mid == 0u))
     {
-        const uint8_t sk = WF_TOK_IDENT;
         const uint32_t sd = st->src_d[in_i];
+        const uint8_t sk = wf_pp_base_kind_for_eng(eng, sd);
         if (BUSTER_LIKELY(!spilled && out_n < max_tile))
         {
             out_k[out_n] = sk;
@@ -26315,7 +26771,7 @@ static uint64_t wf_pp_tag8_patch_fast(
 // Header-recording / dependency-capture raw -> tile path (routes every macro stop through slow_stop_cold).
 BUSTER_WF_PRESERVE_FE_COLD
 static uint32_t wf_pp_expand_raw_rec_cold(
-    WfEngine* eng, const uint8_t* src_k, const uint32_t* src_d, uint32_t src_end,
+    WfEngine* eng, uint8_t* src_k, const uint32_t* src_d, uint32_t src_end,
     uint8_t* out_k, uint32_t* out_d, uint32_t out_n)
 {
     WfTile* const tile = eng->tile;
@@ -26364,6 +26820,16 @@ static uint32_t wf_pp_expand_raw_rec_cold(
             if (eng->pp_p2_state.spilled)
             {
                 out_cap_eff = 0u;
+            }
+            if (BUSTER_UNLIKELY(eng->pp_p2_state.macro_popped))
+            {
+                eng->pp_p2_state.macro_popped = false;
+                if (next_i != UINT32_MAX)
+                {
+                    wf_pp_retag_tile_tail_cold(eng, src_k, src_d, next_i, src_end);
+                    in_i = next_i;
+                    break;
+                }
             }
             if (BUSTER_UNLIKELY(next_i == UINT32_MAX))
             {
@@ -26422,6 +26888,7 @@ static __attribute__((noinline)) uint32_t wf_pp_expand_raw_to_tile(
         st->is_eof = is_eof;
         st->spilled = false;
         st->inited = false;
+        st->macro_popped = false;
 
         if (BUSTER_UNLIKELY(((uint8_t)eng->hdr_rec_active | eng->pp_dep_capture_on) != 0u))
         {
@@ -26434,7 +26901,7 @@ static __attribute__((noinline)) uint32_t wf_pp_expand_raw_to_tile(
             uint32_t out_cap_eff = max_tile;
             const WfMacFast* const restrict mac_fast_id = eng->mac_fast_id;
             const uint32_t mac_gen = eng->pp_macro_gen;
-            const uint32_t fast_gen_ok = (mac_gen < 65535u) ? mac_gen : 65535u;
+            uint32_t fast_gen_ok = (mac_gen < 65535u) ? mac_gen : 65535u;
             const __m512i vmac = _mm512_set1_epi8((char)WF_TOK_MACRO_IDENT);
             uint32_t in_i = 0u;
 
@@ -26674,6 +27141,16 @@ static __attribute__((noinline)) uint32_t wf_pp_expand_raw_to_tile(
                         if (BUSTER_UNLIKELY(eng->pp_p2_state.spilled))
                         {
                             out_cap_eff = 0u;
+                        }
+                        if (BUSTER_UNLIKELY(st->macro_popped))
+                        {
+                            st->macro_popped = false;
+                            if (next_i != UINT32_MAX)
+                            {
+                                wf_pp_retag_tile_tail_cold(eng, src_k, src_d, next_i, src_end);
+                            }
+                            const uint32_t cur_gen = eng->pp_macro_gen;
+                            fast_gen_ok = (cur_gen < 65535u) ? cur_gen : 65535u;
                         }
                         if (BUSTER_UNLIKELY(next_i == UINT32_MAX))
                         {

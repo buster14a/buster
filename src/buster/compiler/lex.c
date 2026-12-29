@@ -5487,7 +5487,7 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
     if (count > eng->lex_start_count)
     {
         const uint8_t last = eng->tile->kind[count - 1u];
-        if (BUSTER_UNLIKELY(last == WF_TOK_IDENT || last == WF_TOK_RPAREN))
+        if (BUSTER_UNLIKELY(last == WF_TOK_IDENT || last == WF_TOK_RPAREN || eng->pp_macro_sp != 0u))
         {
             eng->lex_stopped_at_dir = true;
             running = false;

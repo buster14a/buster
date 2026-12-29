@@ -133,7 +133,13 @@ before #5312's fix a round with one slot left that held only `10` of `10\⏎;` o
   - A pack leaves a `WF_TOK_PRAGMA_PACK` in its place, coded by `wf_pp_pragma_pack_code_cold`, which is the same code
     `#pragma pack` uses, so lowering applies it in token order. A pack whose `_Pragma` follows anything but `;`, `{`,
     `}` or another pack sits inside a declaration or expression; it fails with a diagnostic.
-  - `once`, `push_macro` and `pop_macro` would act after the step's text was expanded; they fail with a diagnostic.
+  - `push_macro("NAME")` and `pop_macro("NAME")` (#6810) execute in exact token order at top-level expansion
+    (`wf_pp_expand_stream_run` / `wf_pp_try_exec_macro_pragma_cold`), sharing the direct `#pragma` save/restore stack
+    (`wf_pp_pragma_macro_stack_cold`, including `def_hash`, `hdr_rec` abort, and syntax validation), re-tagging
+    remaining expansion-stack and tile tokens on pop, and stopping before `#if`/`#ifdef`/`#ifndef`/`#elif` while a
+    saved macro is stacked (`pp_macro_sp != 0`). Prescanned macro arguments leave `_Pragma` unexecuted until top-level
+    rescan so `#` stringizes it and unused arguments never run it.
+  - `once` would act after the step's text was expanded; it fails with a diagnostic.
   - Every other pragma is ignored, as `#pragma` ignores it.
   - A `_Pragma` whose operand hasn't been lexed yet stays for a later step. One without `( string-literal )` fails.
 - **Fixtures.** `src/samples/compiler/values/pragma_op.c`: pack push/pop through `_Pragma`, `DO_PRAGMA(x) _Pragma(#x)`,
