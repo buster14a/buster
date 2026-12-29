@@ -299,11 +299,13 @@ static const QpProfile qp_profiles[] = {
     { "buster-opt", "text", BUSTER_QP_FIVE, 8, 4 },
     { "buster-opt", "full", BUSTER_QP_EIGHT, 8, 4 },
     { "buster-cxx", "full", "headers", 8, 4 },
+    { "buster-cxx", "shared-code", NULL, 0, 0 }, // only what buster-cc has too changes, and buster-cc's sweep times that
     { "buster-ld", "links", BUSTER_QP_LINKS, 4, 2 }, // one that can't touch the relinks
     { "buster-ld", "full", BUSTER_QP_LINKS "," BUSTER_QP_RELINKS ",together", 4, 2 },
     { "builds", "full", BUSTER_QP_TIMES, 1, 2 }, // a round builds each of the two trees twice
     { "runtime", "full", "speedtest1,radbin," BUSTER_QP_SCRIPTS, 3, 25 }, // 25 pairs at each placement
     { "runtime", "same-objects", NULL, 0, 0 }, // these programs are the same, so there is nothing to time
+    { "runtime", "shared-code", NULL, 0, 0 }, // only what buster-cc has too changes, and #5520 asks it of a change of the optimizer
 };
 
 static void qp_die(const char* what) __attribute__((noreturn));
@@ -1861,6 +1863,8 @@ static char* qp_load(const char* path, bool private, size_t* length)
 
 #include "queue_plan_test.c"
 
+// queue-facts.c includes this file and has a main of its own.
+#ifndef BUSTER_QUEUE_FACTS
 int main(int argc, char** argv)
 {
     int status = QP_USAGE;
@@ -1895,3 +1899,4 @@ int main(int argc, char** argv)
     }
     return status;
 }
+#endif

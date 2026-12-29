@@ -117,7 +117,7 @@ static char* qt_needs(uint32_t number, uint32_t head, const char* programs, cons
     {
         char* one = strsep(&rest, ",");
         const char* const program = strsep(&one, " ");
-        text = qp_text("%smeasure\t%u\t%s\t%s\t%s\t%s\n", text, number, qt_commit(number, head), program, one, qp_is(one, "full") ? "-" : qp_is(one, "same-objects") ? "objcheck" : "a small change");
+        text = qp_text("%smeasure\t%u\t%s\t%s\t%s\t%s\n", text, number, qt_commit(number, head), program, one, qp_is(one, "full") ? "-" : qp_word(one, "same-objects|shared-code") ? "objcheck" : "a small change");
     }
     return text;
 }
@@ -1067,6 +1067,12 @@ static void qt_runtime(void)
     qt_case("nobody has said whether that changes", qt_join(sweep, qt_needs(10, 1, "buster-opt", "buster-opt default")), none, "refused 10 9700x");
     qt_case("it's the same", qt_join(sweep, qt_needs(10, 1, "buster-opt", "buster-opt default,runtime same-objects")), none, "admit 10 ordinary");
     qt_case("without what shows it", qp_text("%schanged\t10\t%s\tbuster-opt\t-\tpaths\tx\nmeasure\t10\t%s\tbuster-opt\tfull\t-\nmeasure\t10\t%s\truntime\tsame-objects\t-\n%s", bare, qt_commit(10, 1), qt_commit(10, 1), qt_commit(10, 1), qt_compared(1, "buster-opt", heads, BUSTER_QT_WHOLE, BUSTER_QT_EIGHT("within 1.0"))), none, "refused 10 9700x");
+    // A change of what buster-cc has too: neither C++'s sweep nor these programs' times are asked for, and that is said with its reason.
+    char* const three = qt_join(sweep, qt_compared(3, "buster-cc", heads, BUSTER_QT_WHOLE, "sqlite3 within 1.0,shell within 1.0"));
+    qt_case("shared code", qt_join(three, qt_needs(10, 1, "buster-cc,buster-opt,buster-cxx", "buster-cc default,buster-opt default,buster-cxx shared-code,runtime shared-code")), none, "admit 10 ordinary");
+    qt_case("shared code, and nothing said of C++", qt_join(three, qt_needs(10, 1, "buster-cc,buster-opt,buster-cxx", "buster-cc default,buster-opt default,runtime shared-code")), none, "refused 10 9700x");
+    qt_case("shared code doesn't stand for buster-cc's sweep", qt_join(three, qt_needs(10, 1, "buster-cc,buster-opt,buster-cxx", "buster-cc shared-code,buster-opt default,buster-cxx shared-code,runtime shared-code")), none, "refused 10 9700x");
+    qt_case("shared code without its reason", qp_text("%s%smeasure\t10\t%s\tbuster-cxx\tshared-code\t-\n", three, qt_needs(10, 1, "buster-cc,buster-opt,buster-cxx", "buster-cc default,buster-opt default,runtime shared-code"), qt_commit(10, 1)), none, "refused 10 9700x");
     qt_case("it's the same, and a comparison says slower", qp_text("%s%s%s", sweep, qt_needs(10, 1, "buster-opt", "buster-opt default,runtime same-objects"), qt_compared(2, "runtime", heads, shape, qp_text("speedtest1 over 1.0130,radbin within 1.0,%s", scripts))), none, "refused 10 9700x");
     qt_case("the compiler alone has no such programs", qp_text("%s%s%s", bare, qt_needs(10, 1, "buster-cc", "buster-cc default,runtime same-objects"), qt_compared(1, "buster-cc", heads, BUSTER_QT_WHOLE, "sqlite3 within 1.0,shell within 1.0")), none, "refused 10 9700x");
     static const char* const worse[] = { "speedtest1 within 1.0101,radbin within 1.0", "speedtest1 within 1.0,radbin within 1.0101", "speedtest1 within 1.0", "radbin undecided 1.0,speedtest1 within 1.0" };
