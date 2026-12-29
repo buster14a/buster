@@ -96,6 +96,7 @@ struct WfCeFrame
     uint32_t limit; // of what is around it
     uint32_t open;  // the operators on the stack with its marker
     uint32_t rest;  // a builtin's operands that come behind the one being read, up to `next`'s `)`
+    uint32_t other; // the operand behind an arm's that __builtin_choose_expr doesn't take, or 0
     uint32_t undo_mark; // of a block
     uint32_t tag_mark;
     uint8_t kind;    // WfCeFrameKind
@@ -689,20 +690,32 @@ static void wf_ce_resolve_cold(WfEngine* eng, uint32_t number)
     eng->const_wanted_count = 0u;
 }
 
-// A block is about to define a tag, which can complete a type: the objects that wait are evaluated before that.
+// A block is about to define a tag, whose body has the token P: that can complete a type, so the objects that wait are evaluated before it.
+// One goes on waiting while P is in its own initializer. That is being read for the object itself then, and the end of an operand in it can be
+// marked in the tokens (wf_lower_expr_slice_ex).
 BUSTER_WF_COLD
-static void wf_ce_resolve_all_cold(WfEngine* eng)
+static void wf_ce_resolve_all_cold(WfEngine* eng, uint32_t p)
 {
     WfConstLocal* const locals = eng->constants->const_locals;
+    bool waits = false;
     for (uint32_t i = 0u; i < eng->const_local_count; i += 1u)
     {
         const bool bound = locals[i].undo < eng->undo_count && eng->undo[locals[i].undo].ident_id == locals[i].id;
         if (locals[i].state == WF_CONST_LOCAL_WAITS && bound && locals[i].tile == eng->tile)
         {
-            wf_ce_resolve_cold(eng, i);
+            // Its LIMIT can be the function's end.
+            const uint8_t* const kinds = eng->tile->kind;
+            const uint32_t start = locals[i].init_s;
+            const bool behind = p >= start && p < locals[i].init_e;
+            const bool open = behind && p < wf_find_comma(kinds, start, wf_find_outside(kinds, start, locals[i].init_e, WF_TOK_SEMI));
+            waits = waits || open;
+            if (!open)
+            {
+                wf_ce_resolve_cold(eng, i);
+            }
         }
     }
-    eng->const_locals_wait = false;
+    eng->const_locals_wait = waits;
 }
 
 // The number from 1 on in const_locals of the function's object with entry UNDO in the undo log, or 0 if it has no value.
@@ -717,7 +730,8 @@ static uint32_t wf_ce_local_value_cold(WfEngine* eng, uint32_t undo)
     }
     WfConstLocal* const local = number != 0u ? &locals[number - 1u] : NULL;
     // Any other object is not `const`, and then an entry is one of a scope that has ended.
-    const bool same = local != NULL && undo < eng->undo_count && eng->undo[undo].ident_id == local->id && local->tile == eng->tile;
+    // After an error the logs aren't those that it was noted with.
+    const bool same = local != NULL && undo < eng->undo_count && eng->undo[undo].ident_id == local->id && local->tile == eng->tile && !eng->failed;
     if (same && local->state == WF_CONST_LOCAL_WAITS && eng->const_resolving)
     {
         const uint32_t n = eng->const_wanted_count;
@@ -2374,9 +2388,12 @@ static void wf_ce_leave_cold(WfEngine* eng, WfCe* c, WfCeStacks* s, bool* expect
     {
         WfCeVal x = wf_ce_rvalue_cold(eng, wf_ce_pop_val_cold(c, s));
         x.c = wf_const_folded(x.c);
-        wf_bind_pop_to(eng, frame.undo_mark);
-        wf_tag_pop_to(eng, frame.tag_mark);
+        wf_forget_names_cold(eng, frame.undo_mark, frame.tag_mark);
         wf_ce_push_val_cold(c, s, x);
+    }
+    else if (frame.kind == WF_CE_FRAME_ARM && frame.other != 0u)
+    {
+        (void)wf_ce_opaque_cold(eng, frame.other, frame.next - 1u, WF_REASON_OPERANDS);
     }
     else if (frame.kind == WF_CE_FRAME_CHOOSE)
     {
@@ -2386,10 +2403,14 @@ static void wf_ce_leave_cold(WfEngine* eng, WfCe* c, WfCeStacks* s, bool* expect
         if (wf_const_is_integer(&condition) && wf_facts_accepted(condition.facts) == WF_ANSWER_YES)
         {
             const bool first = condition.integer != 0;
-            // The other operand isn't evaluated, but it is one: a name in it has to be declared.
-            (void)wf_ce_opaque_cold(eng, first ? comma + 1u : frame.rest, first ? end : comma, WF_REASON_OPERANDS);
+            // The other operand isn't evaluated, but it is one: a name in it has to be declared. They are read in their order.
+            if (!first)
+            {
+                (void)wf_ce_opaque_cold(eng, frame.rest, comma, WF_REASON_OPERANDS);
+            }
             c->p = start;
             frame.kind = WF_CE_FRAME_ARM;
+            frame.other = first ? comma + 1u : 0u;
             wf_ce_enter_cold(eng, c, s, frame, first ? frame.rest : comma + 1u, first ? comma : end);
             *expect = true;
         }

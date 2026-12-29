@@ -296,6 +296,28 @@ void cv_order(void)
     printf("%g %g %g\n", values[0], values[1], values[2]);
 }
 
+// A `const` object waits to be evaluated until something needs it, or a tag is defined. One in its own initializer is no reason (#6202).
+static void cv_waiting(int n)
+{
+    const int chosen = __builtin_choose_expr(1, sizeof(struct CvFirst { char m[3]; }), 9);
+    const int typed = (__typeof__(sizeof(struct CvSecond { char m[4]; short s; })))5;
+    struct CvThird
+    {
+        char m[typed];
+    } third;
+    enum
+    {
+        CV_CHOSEN = chosen * 10 + typed,
+        CV_ASKED = sizeof(({ struct { char m[chosen + typed]; } s; s; })),
+    };
+    // A size that varies, with builtins in it that only the reader of other constants knows.
+    char counted[n + __builtin_popcount(n)];
+    char compared[sizeof(char[n]) + __builtin_types_compatible_p(int, int)];
+    char measured[sizeof(char[__builtin_choose_expr(1, n, 2) + __builtin_ctz(8)])];
+    printf("%d %d %d %d\n", chosen, typed, CV_CHOSEN, CV_ASKED);
+    printf("%d %d %d %d\n", (int)sizeof third, (int)sizeof counted, (int)sizeof compared, (int)sizeof measured);
+}
+
 int const_values_run(void)
 {
     printf("%d %d %d %lu %d %g %Lg %d\n", cv_a, cv_b, cv_c, cv_d, cv_e, cv_f, cv_g, (int)cv_h);
@@ -336,5 +358,6 @@ int const_values_run(void)
     cv_shared_copy_first();
     cv_shared_taken_back();
     cv_order();
+    cv_waiting(7);
     return 0;
 }

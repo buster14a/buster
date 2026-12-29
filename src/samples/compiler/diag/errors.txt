@@ -259,6 +259,7 @@ object_named_strlen|an object has the name of a library function||int strlen = 5
 memcpy_of_two|too few arguments to function call||void* f(char* p) { return __builtin_memcpy(p, p); }
 memset_of_four|too many arguments to function call||void* f(char* p) { return __builtin_memset(p, 1, 2, 3); }
 undeclared_in_sizeof_call|use of undeclared identifier 'nowhere'|cc accepts, opt accepts, #5564|int g(int); int f(void) { return sizeof(g(nowhere)); }
+undeclared_in_a_builtin_of_a_size|use of undeclared identifier 'nowhere'||int f(int n) { char a[n + __builtin_popcount(nowhere)]; return sizeof a; }
 undeclared_in_assume|use of undeclared identifier 'nowhere'|cc accepts, opt accepts, #5564|int f(int a) { __builtin_assume(nowhere); return a; }
 unknown_builtin_in_sizeof|unknown builtin '__builtin_nonesuch' is not supported||int f(int a) { return sizeof(__builtin_nonesuch(a)); }
 shuffle_of_ints_in_sizeof|__builtin_shufflevector takes two vectors of the same type||int f(int a) { return sizeof(__builtin_shufflevector(a, a, 0)); }
@@ -986,3 +987,4 @@ break_stmt_expr_in_ai|'break' statement not in loop or switch statement||static 
 tag_twice_in_braces|'T' is defined twice||int f(void) { struct S { int a; int b : sizeof(struct T { char m[3]; }); }; struct T { int c; }; return 0; }
 name_twice_behind_braces|'Q' is declared twice in one scope||int f(void) { int a[] = { sizeof(enum { Q }) }; int Q; return Q; }
 tag_behind_a_statement_expression|an object of incomplete type||int f(int x) { x = (int){ ({ struct T { char m[3]; } t; sizeof t; }) }; struct T t; return sizeof t; }
+waiting_const_behind_an_error|not an integer constant expression: unsupported expression||int f(void) { enum { A = (struct T { char m[3]; }) }; const int k = 3; { int y; } enum { B = 3 }; return 0; }
