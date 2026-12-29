@@ -1146,19 +1146,54 @@ static void wf_dr_c23_digit_separators(WfFx* fx, const char* opt_driver)
           "*/ + 6;\n"
           "}\n"
           "#endif\n" },
+        { "digits/guard2.h",
+          "#ifndef WF_DIGITS_GUARD2_H\n"
+          "#define WF_DIGITS_GUARD2_H\n"
+          "#define WF_G2_DIR ' '1'2 /*\n"
+          "#if 1\n"
+          "*/\n"
+          "static int wf_guard2_val(void) { return 1'200 + 34; }\n"
+          "#endif\n" },
+        { "digits/unguard.h",
+          "#ifndef WF_DIGITS_UNGUARD_H\n"
+          "#define WF_DIGITS_UNGUARD_H\n"
+          "#define WF_UG_DIR ' '1'2 /*\n"
+          "#endif\n"
+          "*/\n"
+          "#endif\n"
+          "ug_count += 1;\n" },
         { "digits/pp.c",
           "#include <string.h>\n"
           "#include \"guard.h\"\n"
           "#include \"guard.h\"\n"
+          "#include \"guard2.h\"\n"
+          "#include \"guard2.h\"\n"
           "#define STR(x) #x\n"
           "#define XSTR(x) STR(x)\n"
           "#define CAT(a, b) a##b\n"
           "#define XCAT(a, b) CAT(a, b)\n"
           "#define TWO(a, b) ((a) + (b))\n"
           "#define CALL(m, a, b) m(a, b)\n"
+          "#define DROP(x) 0\n"
           "#define VAL 1'234\n"
           "#define ML 1'234 /* multi\n"
           "line */ + 5'6\n"
+          "#define HASH_OK(x) 1'2 + '#'\n"
+          "#define HASH_EXP(x) 1'e+2 + '#'\n"
+          "#define HASH_SPL(x) 1'\\\n"
+          "2 + '#'\n"
+          "#define HASH_SEXP(x) 1'\\\n"
+          "e+2 + '#'\n"
+          "#define HASH_STR(x) 1'2 + #x\n"
+          "#define DIR_CMT ' '1'2 /*\n"
+          "*/\n"
+          "#define DIR_CMT_SPL ' '1'\\\n"
+          "2 /*\n"
+          "*/\n"
+          "#define REPL_A ' '1'L\"b\"\n"
+          "#define REPL_B ' 1'L\"b\"\n"
+          "#define REDEF_OK 1'2 /*c*/ + 3\n"
+          "#define REDEF_OK 1'2 + 3\n"
           "#if 1'234 != 1234 || 0x1'0000'0000ULL != (1ULL << 32) || 0b1010'0101 != 0xa5 || 0'77 != 63\n"
           "#error bad basic #if\n"
           "#endif\n"
@@ -1224,6 +1259,30 @@ static void wf_dr_c23_digit_separators(WfFx* fx, const char* opt_driver)
           "    ok &= strcmp(STR(x + 1'2), \"x + 1'2\") == 0;\n"
           "    ok &= strcmp(STR(1'2+x), \"1'2+x\") == 0;\n"
           "    ok &= strcmp(STR(1'2 + x), \"1'2 + x\") == 0;\n"
+          "    ok &= strcmp(STR(' '1'L\"b\"), \"' '1'L\\\"b\\\"\") == 0;\n"
+          "    ok &= strcmp(STR(' 1'L\"b\"), \"' 1'L\\\"b\\\"\") == 0;\n"
+          "    ok &= strcmp(STR(' '1'u8\"b\"), \"' '1'u8\\\"b\\\"\") == 0;\n"
+          "    ok &= strcmp(STR(' 1'u8\"b\"), \"' 1'u8\\\"b\\\"\") == 0;\n"
+          "    ok &= strcmp(STR(' '1'u\"b\"), \"' '1'u\\\"b\\\"\") == 0;\n"
+          "    ok &= strcmp(STR(' 1'U\"b\"), \"' 1'U\\\"b\\\"\") == 0;\n"
+          "    ok &= strcmp(STR(/* ' */ ' 1'L\"b\"), \"' 1'L\\\"b\\\"\") == 0;\n"
+          "    ok &= strcmp(STR(/* multi\n"
+          "' */ ' 1'L\"b\"), \"' 1'L\\\"b\\\"\") == 0;\n"
+          "    ok &= strcmp(STR(' '1'\\\n"
+          "L\"b\"), \"' '1'L\\\"b\\\"\") == 0;\n"
+          "    ok &= strcmp(STR(' 1'\\\n"
+          "L\"b\"), \"' 1'L\\\"b\\\"\") == 0;\n"
+          "    ok &= strcmp(XSTR(REPL_A), \"' '1'L\\\"b\\\"\") == 0;\n"
+          "    ok &= strcmp(XSTR(REPL_B), \"' 1'L\\\"b\\\"\") == 0;\n"
+          "    ok &= strcmp(XSTR(DIR_CMT), \"' '1'2\") == 0;\n"
+          "    ok &= strcmp(XSTR(DIR_CMT_SPL), \"' '1'2\") == 0;\n"
+          "    ok &= strcmp(XSTR(HASH_STR(1'2)), \"1'2 + \\\"1'2\\\"\") == 0;\n"
+          "    ok &= (HASH_OK(0) == 12 + '#') && (HASH_SPL(0) == 12 + '#') && (REDEF_OK == 15);\n"
+          "    ok &= strcmp(STR(1'L'\\xff'), \"1'L'\\\\xff'\") == 0;\n"
+          "    ok &= strcmp(STR(1'u'\\xff'), \"1'u'\\\\xff'\") == 0;\n"
+          "    ok &= strcmp(STR(1'u8'\\xff'), \"1'u8'\\\\xff'\") == 0;\n"
+          "    ok &= strcmp(STR(' 1'L'\\xff'), \"' 1'L'\\\\xff'\") == 0;\n"
+          "    ok &= DROP(1'L'\\xff') == 0;\n"
           "    ok &= strcmp(XSTR(XCAT(1'2, 3'4)), \"1'23'4\") == 0;\n"
           "    ok &= XCAT(1'2, 3'4) == 1234;\n"
           "    ok &= XCAT(0x, 1'2) == 0x12;\n"
@@ -1233,7 +1292,10 @@ static void wf_dr_c23_digit_separators(WfFx* fx, const char* opt_driver)
           "    ok &= XCAT(1'2., 3'4) == 12.34 && XCAT(1'2, .5) == 12.5;\n"
           "    ok &= TWO(1'2, 3'4) == 46;\n"
           "    ok &= CALL(TWO, VAL, 3'4) == 1268;\n"
-          "    ok &= (ML == 1290) && (CLI_SEP == 1234567) && (wf_guard_val() == 1240);\n"
+          "    int ug_count = 0;\n"
+          "#include \"unguard.h\"\n"
+          "#include \"unguard.h\"\n"
+          "    ok &= (ML == 1290) && (CLI_SEP == 1234567) && (wf_guard_val() == 1240) && (wf_guard2_val() == 1234) && (ug_count == 2);\n"
           "    ok &= splice_check() && (line1() == 1000) && (line2() == 8) && (line3() == 2000);\n"
           "    return ok ? 99 : 0;\n"
           "}\n" },
@@ -1294,6 +1356,13 @@ static void wf_dr_c23_digit_separators(WfFx* fx, const char* opt_driver)
         { "digits/bad_line_hex.c", "#line 0x1'0\nint ok;\n" },
         { "digits/bad_splice_dot.c", "double f(void) { return 1.\\\n'2; }\n" },
         { "digits/bad_1l_char.c", "#define S(x) #x\nconst char* s = S(1.L'a');\n" },
+        { "digits/bad_def_hash.c", "#define F(x) 1'2 + #not_a_param\nint x;\n" },
+        { "digits/bad_def_paste.c", "#define G 1'2 + ##\nint x;\n" },
+        { "digits/bad_def_exp_hash.c", "#define F(x) 1'e+2 + #not_a_param\nint x;\n" },
+        { "digits/bad_def_spl_hash.c", "#define F(x) 1'\\\n2 + #not_a_param\nint x;\n" },
+        { "digits/bad_def_vaargs.c", "#define F(x) 1'2 + __VA_ARGS__\nint x;\n" },
+        { "digits/bad_redef_diff.c", "#define M 1'2 + 3\n#define M 1'2 + 4\nint x;\n" },
+        { "digits/bad_redef_sep.c", "#define M 1'2\n#define M 12\nint x;\n" },
     };
     static const char* const c23_modes[] = { "-std=c23", "-std=gnu23" };
     static const char* const strict_units[] = {
@@ -1313,6 +1382,9 @@ static void wf_dr_c23_digit_separators(WfFx* fx, const char* opt_driver)
         "digits/bad_paste_id2.c", "digits/bad_if_flt.c", "digits/bad_if_sep.c", "digits/bad_if_dead.c",
         "digits/bad_if_oct8.c", "digits/bad_line_adj.c", "digits/bad_line_trail.c", "digits/bad_line_hex.c",
         "digits/bad_splice_dot.c", "digits/bad_1l_char.c",
+        "digits/bad_def_hash.c", "digits/bad_def_paste.c", "digits/bad_def_exp_hash.c",
+        "digits/bad_def_spl_hash.c", "digits/bad_def_vaargs.c",
+        "digits/bad_redef_diff.c", "digits/bad_redef_sep.c",
     };
     static const char* const pre_c23_modes[] = {
         "-ansi", "-std=c90", "-std=gnu90", "-std=iso9899:199409",

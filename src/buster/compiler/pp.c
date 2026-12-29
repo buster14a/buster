@@ -6508,7 +6508,12 @@ static uint32_t wf_pp_lex_buffer_cold(WfEngine* eng, const uint8_t* buf, uint32_
             {
                 const uint32_t q = (uint32_t)wf_scan_string(buf, (uint64_t)p, (uint64_t)len);
                 const uint32_t slen = q - p;
-                uint32_t soff = in_src_arena ? (base_src_off + p) : wf_src_arena_copy_literal_cold(eng, buf + p, slen, 0u);
+                const uint32_t cur_soff = base_src_off + p;
+                const bool prev_prefix_byte = cur_soff > 0u &&
+                    (eng->src[cur_soff - 1u] == 'L' || eng->src[cur_soff - 1u] == 'u' ||
+                     eng->src[cur_soff - 1u] == 'U' || eng->src[cur_soff - 1u] == '8');
+                uint32_t soff = (in_src_arena && !prev_prefix_byte)
+                    ? cur_soff : wf_src_arena_copy_literal_cold(eng, buf + p, slen, 0u);
                 const uint8_t sk = wf_pp_string_kind(eng, buf, p, q, len);
                 out[n++] = (WfPpTok){ .kind = sk, .len = (uint8_t)(slen < 255u ? slen : 255u), .flags = fl, .hs_len = 0u, .data = soff, .src_off = cur_off, .hs_off = 0u };
                 p = q;
@@ -6986,16 +6991,17 @@ static uint32_t wf_pp_str_prefix_cold(const WfEngine* eng, uint32_t soff, uint8_
         const bool id2 = wf_ident_char_lut[c2] != 0u;
         const bool id3 = wf_ident_char_lut[c3] != 0u;
         const bool digit_seps = wf_pp_digit_seps_enabled(eng);
+        const uint64_t floor = (soff >= eng->cur_src_start && soff < eng->cur_src_end) ? eng->cur_src_start : 0u;
         if ((c1 == 'L' || c1 == 'U' || c1 == 'u') && !id2)
         {
             dst[0] = c1;
-            result = wf_num_covers_cold(src, (uint64_t)soff - 1u, digit_seps) ? 0u : 1u; // `1.L"a"`
+            result = wf_num_covers_cold(src, floor, (uint64_t)soff - 1u, digit_seps) ? 0u : 1u; // `1.L"a"`
         }
         else if (c1 == '8' && c2 == 'u' && !id3)
         {
             dst[0] = 'u';
             dst[1] = '8';
-            result = wf_num_covers_cold(src, (uint64_t)soff - 2u, digit_seps) ? 0u : 2u;
+            result = wf_num_covers_cold(src, floor, (uint64_t)soff - 2u, digit_seps) ? 0u : 2u;
         }
     }
     return result;
@@ -11136,18 +11142,18 @@ static void wf_pp_check_redef_buf_cold(WfEngine* eng, uint32_t mid, const uint8_
             }
             else
             {
-                same = wf_pp_redef_raw_same_cold(ob, olen, nb, nlen);
+                same = wf_pp_redef_raw_same_cold(ob, olen, nb, nlen, wf_pp_digit_seps_enabled(eng));
             }
         }
         else if (old_m->mac_kind == WF_MAC_EMPTY)
         {
-            same = wf_pp_redef_raw_same_cold((const uint8_t*)"", 0u, nb, nlen);
+            same = wf_pp_redef_raw_same_cold((const uint8_t*)"", 0u, nb, nlen, wf_pp_digit_seps_enabled(eng));
         }
         else if (old_m->mac_kind == WF_MAC_SINGLE && old_m->single_kind == WF_TOK_INT)
         {
             char obuf[16];
             const int olen = snprintf(obuf, sizeof(obuf), "%u", old_m->single_data);
-            same = olen > 0 && wf_pp_redef_raw_same_cold((const uint8_t*)obuf, (uint32_t)olen, nb, nlen);
+            same = olen > 0 && wf_pp_redef_raw_same_cold((const uint8_t*)obuf, (uint32_t)olen, nb, nlen, wf_pp_digit_seps_enabled(eng));
         }
         else if (old_m->mac_kind != WF_MAC_DYNAMIC)
         {
@@ -12511,6 +12517,7 @@ static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uin
                             // Verify the opening `#ifndef` stays at depth >= 1 all the way to the final `#endif` (no trailing tokens after it!).
                             uint32_t depth = 1u;
                             WfSkipLine skip_line = BUSTER_WF_SKIP_LINE_AT(p);
+                            uint32_t safe_floor = p;
                             bool in_bc = false;
 
                             const __m512i v_nl = _mm512_set1_epi8('\n');
@@ -12531,6 +12538,10 @@ static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uin
                                 if (BUSTER_LIKELY((overlaps | (active_mask & stops)) == 0u))
                                 {
                                     in_bc = pairs != 0u ? opens > closes : in_bc;
+                                    if (!in_bc && closes != 0u)
+                                    {
+                                        safe_floor = p + (63u - (uint32_t)__builtin_clzll(closes)) + 2u;
+                                    }
                                     p += 64u;
                                     continue;
                                 }
@@ -12551,6 +12562,10 @@ static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uin
                                     if (in_bc || ((opens >> b) & 1u) != 0u)
                                     {
                                         in_bc = !in_bc;
+                                        if (!in_bc)
+                                        {
+                                            safe_floor = hpos + 2u;
+                                        }
                                         if (b >= 62u)
                                         {
                                             p = hpos + 2u;
@@ -12574,6 +12589,7 @@ static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uin
                                                 const uint64_t between = ((UINT64_C(1) << nb) - 1u) & (~UINT64_C(0) << (b + 2u));
                                                 if ((bs & between) == 0u)
                                                 {
+                                                    safe_floor = p + nb + 1u;
                                                     if (nb == 63u)
                                                     {
                                                         p += 64u;
@@ -12585,6 +12601,7 @@ static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uin
                                                 }
                                             }
                                             p = wf_guard_skip_line(src, hpos + 2u, end);
+                                            safe_floor = p;
                                             jumped = true;
                                             break;
                                         }
@@ -12594,20 +12611,23 @@ static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uin
                                             p = (uint32_t)wf_scan_string_src(src, (uint64_t)hpos, (uint64_t)end, &newline);
                                             // A splice may cut one of its escapes (#5775): read it through its splices.
                                             p = BUSTER_UNLIKELY(newline) ? (uint32_t)wf_spl_literal(src, (uint64_t)hpos, (uint64_t)end).end : p;
+                                            safe_floor = p;
                                             jumped = true;
                                             break;
                                         }
-                                        if (wf_pp_digit_seps_enabled(eng) && wf_pp_is_c23_sep_at_cold(src, start, hpos, end))
+                                        if (wf_pp_digit_seps_enabled(eng) && wf_pp_is_c23_sep_at_cold(src, safe_floor, hpos, end))
                                         {
                                             remaining = ev & (ev - 1u);
                                             continue;
                                         }
                                         if (b <= 60u && src[hpos + 1u] != '\\' && src[hpos + 2u] == '\'')
                                         {
+                                            safe_floor = hpos + 3u;
                                             remaining = UINT64_MAX << (b + 3u);
                                             continue;
                                         }
                                         p = (uint32_t)wf_spl_literal(src, (uint64_t)hpos, (uint64_t)end).end;
+                                        safe_floor = p;
                                         jumped = true;
                                         break;
                                     }
@@ -12697,6 +12717,7 @@ static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uin
                                     if (in_bc)
                                     {
                                         p = wf_guard_skip_bc(src, p, end);
+                                        safe_floor = p;
                                         in_bc = false;
                                         continue;
                                     }
@@ -12704,22 +12725,25 @@ static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uin
                                     if (c == '/' && p + 1u < end && src[p + 1u] == '*')
                                     {
                                         p = wf_guard_skip_bc(src, p + 2u, end);
+                                        safe_floor = p;
                                         continue;
                                     }
                                     if (c == '/' && p + 1u < end && src[p + 1u] == '/')
                                     {
                                         p = wf_guard_skip_line(src, p + 2u, end);
+                                        safe_floor = p;
                                         continue;
                                     }
                                     if (c == '"' || c == '\'')
                                     {
-                                        if (c == '\'' && wf_pp_digit_seps_enabled(eng) && wf_pp_is_c23_sep_at_cold(src, start, p, end))
+                                        if (c == '\'' && wf_pp_digit_seps_enabled(eng) && wf_pp_is_c23_sep_at_cold(src, safe_floor, p, end))
                                         {
                                             p += 1u;
                                         }
                                         else
                                         {
                                             p = (uint32_t)wf_spl_literal(src, (uint64_t)p, (uint64_t)end).end;
+                                            safe_floor = p;
                                         }
                                         continue;
                                     }
