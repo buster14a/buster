@@ -1,0 +1,3 @@
+@@@@ define:BUSTER_WF_WARM_OZ
+// Without `minsize` too, whatever the name says: its 35 functions had 0.1% to 0.2% more instructions with it, and as many or more L1I misses.
+#define BUSTER_WF_WARM_OZ __attribute__((noinline, section(".text.wf_warm_be")))

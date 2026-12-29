@@ -1,0 +1,70 @@
+{
+ "base": "0ec2b18bcaa410b8c9efdd2763db800f3d24143b",
+ "head": "f41addf661b36ce050fc60e5b7a0376c4184e338",
+ "commits": [
+  [
+   "isa",
+   "operations of the vector layer"
+  ],
+  [
+   "fix",
+   "two mistakes in main's directives"
+  ],
+  [
+   "cr",
+   "carriage returns cost nothing in files that end each line with both"
+  ],
+  [
+   "mem",
+   "one memory plan"
+  ],
+  [
+   "io",
+   "process start, options and output"
+  ],
+  [
+   "inc",
+   "the include search"
+  ],
+  [
+   "name",
+   "names"
+  ],
+  [
+   "cond",
+   "conditions and directives from packed words"
+  ],
+  [
+   "mac",
+   "macro texts read by vectors, plans written once"
+  ],
+  [
+   "bat",
+   "headers in batches"
+  ],
+  [
+   "late",
+   "a small file's #defines wait for their names"
+  ],
+  [
+   "walk",
+   "the expression walk and its operators"
+  ],
+  [
+   "low",
+   "calls, constants, literals and the rest of lowering"
+  ],
+  [
+   "half",
+   "half precision asked by number"
+  ],
+  [
+   "decl",
+   "declarations, parameters and records"
+  ],
+  [
+   "lay",
+   "layout of the code by profile"
+  ]
+ ]
+}

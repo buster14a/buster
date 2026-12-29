@@ -1,0 +1,36 @@
+@@@@ def:wf_type_with_lanes_cold
+
+// The vector or complex type that want describes, one struct number for each (#6193). The first 128 of a unit are in
+// vec_type_cache, and the others are found behind the last of those.
+BUSTER_WF_COLD_OZ
+static uint32_t wf_type_with_lanes_cold(WfEngine* eng, WfStructInfo want)
+{
+    const uint32_t cached = eng->vec_type_count;
+    const uint32_t behind = cached == BUSTER_WF_MAX_VEC_TYPES ? eng->vec_type_cache[cached - 1u] + 1u : UINT32_MAX;
+    uint32_t sid = 0u;
+    for (uint32_t i = 0u; sid == 0u && (i < cached || (behind <= eng->struct_count && i - cached <= eng->struct_count - behind)); i += 1u)
+    {
+        const uint32_t at = i < cached ? eng->vec_type_cache[i] : behind + (i - cached);
+        const WfStructInfo* const si = &eng->structs[at];
+        const bool one = si->is_vector == want.is_vector && si->vec_elem_ty == want.vec_elem_ty && si->size == want.size &&
+                         si->align == want.align && si->first_field == 0u && (si->overlap_flags & BUSTER_WF_STRUCT_STANDS_IN) == 0u;
+        sid = one ? at : 0u;
+    }
+    if (sid == 0u && !wf_ensure_struct_cap(eng))
+    {
+        wf_fail_cold(eng, "struct table capacity exceeded");
+    }
+    else if (sid == 0u)
+    {
+        sid = ++eng->struct_count;
+        const uint32_t hf = BUSTER_UNLIKELY(eng->has_half_float_typedef) ? wf_ty_hf_kind(eng, want.vec_elem_ty) : 0u;
+        want.lazy_flags = (uint8_t)(hf << BUSTER_WF_STRUCT_HF_SHIFT);
+        eng->structs[sid] = want;
+        if (cached < BUSTER_WF_MAX_VEC_TYPES)
+        {
+            eng->vec_type_cache[cached] = sid;
+            eng->vec_type_count = cached + 1u;
+        }
+    }
+    return sid != 0u ? BUSTER_WF_TY_STRUCT | ((sid & 0x1fffu) << BUSTER_WF_TY_ID_SHIFT) : want.vec_elem_ty;
+}

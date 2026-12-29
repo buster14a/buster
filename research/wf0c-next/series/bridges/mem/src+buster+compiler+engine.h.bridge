@@ -1,0 +1,19 @@
+@@@@ struct:WfTileWork
+struct WfTileWork
+{
+    uint16_t intern_id8_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
+    uint16_t intern_int1_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
+    uint16_t intern_id24_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
+    uint16_t intern_xlong_idxs[BUSTER_WF_INTERN_ACC + 128u] __attribute__((aligned(64)));
+    uint16_t intern_int2_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
+    uint16_t intern_int3_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
+    uint16_t intern_int4p_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
+    __m256i intern_m_key[128] __attribute__((aligned(64)));
+    uint32_t intern_batch_off[128] __attribute__((aligned(64)));
+    uint32_t intern_l2_hash[128] __attribute__((aligned(64)));
+    uint8_t intern_l2_j[128] __attribute__((aligned(64)));
+};
+@@@@ typedef:WfTileWork
+// wf_intern_tile's queues: the places of a block's tokens by their kind and length, and what a batch of long names keeps. First those
+// that it writes to for every block.
+typedef struct WfTileWork WfTileWork;

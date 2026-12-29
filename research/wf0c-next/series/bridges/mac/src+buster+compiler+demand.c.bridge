@@ -1,0 +1,201 @@
+@@@@ def:wf_dm_apply_macs
+<<<<<<< /tmp/tmpblltcb8j
+||||||| /tmp/tmpswrx_w12
+
+// The definitions of a segment take effect. Nearly all have a name or two, all new, that no plan depends on and no other header
+// defines otherwise.
+static inline void wf_dm_apply_macs(WfEngine* eng, const WfDmSeg* sg)
+{
+    WfDemand* const dm = eng->dm;
+    if (BUSTER_UNLIKELY((sg->undef_n | sg->shared | eng->pp_plan_dep_used) != 0u || eng->macro_count + dm->waits + sg->mac_n + 2u >= eng->macro_cap))
+    {
+        wf_dm_apply_macs_cold(eng, sg);
+    }
+    else if (sg->word_n != 0u)
+    {
+        const WfBakedBit* const words = dm->words + sg->word;
+        uint64_t old = 0u;
+#pragma clang loop vectorize(disable) interleave(disable) unroll(disable)
+        for (uint32_t i = 0u; i < sg->word_n; i += 1u)
+        {
+            const uint32_t w = words[i].w;
+            const uint64_t was = eng->is_macro_bits[w];
+            const uint64_t add = words[i].m & ~was;
+            old |= words[i].m & was & ~dm->mac_wait[w];
+            eng->is_macro_bits[w] = was | add;
+            eng->is_defined_bits[w] |= add;
+            dm->mac_wait[w] |= add;
+        }
+        dm->waits += sg->mac_n;
+        dm->wait_top = sg->top > dm->wait_top ? sg->top : dm->wait_top;
+        if (sg->condfx != 0u)
+        {
+            const WfDmCondFx* const fx = &dm->condfx[sg->condfx];
+            const __m512i now = _mm512_loadu_si512((const void*)dm->cond_need);
+            _mm512_storeu_si512((void*)dm->cond_need, _mm512_or_si512(now, _mm512_loadu_si512((const void*)fx->need)));
+            dm->cond_quiet = dm->cond_quiet && !fx->stir;
+            dm->cond_known = dm->cond_known && !fx->lost;
+        }
+        eng->has_macros = true;
+        eng->has_defines = true;
+        if (BUSTER_UNLIKELY(old != 0u))
+        {
+            wf_dm_replace_macs_cold(eng, sg);
+        }
+    }
+}
+=======
+
+// The definitions of a segment take effect. Nearly all have a name or two, all new, that no plan depends on and no other header
+// defines otherwise.
+static inline void wf_dm_apply_macs(WfEngine* eng, const WfDmSeg* sg)
+{
+    WfDemand* const dm = eng->dm;
+    if (BUSTER_UNLIKELY((sg->undef_n | sg->shared | (uint32_t)eng->pp_plans_noted) != 0u || eng->macro_count + dm->waits + sg->mac_n + 2u >= eng->macro_cap))
+    {
+        wf_dm_apply_macs_cold(eng, sg);
+    }
+    else if (sg->word_n != 0u)
+    {
+        const WfBakedBit* const words = dm->words + sg->word;
+        uint64_t old = 0u;
+#pragma clang loop vectorize(disable) interleave(disable) unroll(disable)
+        for (uint32_t i = 0u; i < sg->word_n; i += 1u)
+        {
+            const uint32_t w = words[i].w;
+            const uint64_t was = eng->is_macro_bits[w];
+            const uint64_t add = words[i].m & ~was;
+            old |= words[i].m & was & ~dm->mac_wait[w];
+            eng->is_macro_bits[w] = was | add;
+            eng->is_defined_bits[w] |= add;
+            dm->mac_wait[w] |= add;
+        }
+        dm->waits += sg->mac_n;
+        dm->wait_top = sg->top > dm->wait_top ? sg->top : dm->wait_top;
+        if (sg->condfx != 0u)
+        {
+            const WfDmCondFx* const fx = &dm->condfx[sg->condfx];
+            const __m512i now = _mm512_loadu_si512((const void*)dm->cond_need);
+            _mm512_storeu_si512((void*)dm->cond_need, _mm512_or_si512(now, _mm512_loadu_si512((const void*)fx->need)));
+            dm->cond_quiet = dm->cond_quiet && !fx->stir;
+            dm->cond_known = dm->cond_known && !fx->lost;
+        }
+        eng->has_macros = true;
+        eng->has_defines = true;
+        if (BUSTER_UNLIKELY(old != 0u))
+        {
+            wf_dm_replace_macs_cold(eng, sg);
+        }
+    }
+}
+>>>>>>> /tmp/tmpm971jwsz
+@@@@ def:wf_dm_apply_macs_cold
+
+// The definitions of a segment take effect: its names become macros, and what they expand to waits.
+BUSTER_WF_WARM_FE
+static void wf_dm_apply_macs_cold(WfEngine* eng, const WfDmSeg* sg)
+{
+    WfDemand* const dm = eng->dm;
+    uint64_t* const restrict imb = eng->is_macro_bits;
+    uint64_t* const restrict idb = eng->is_defined_bits;
+    uint64_t* const restrict wait = dm->mac_wait;
+    const WfBakedBit* const restrict words = dm->words + sg->word;
+    const uint32_t n = sg->word_n;
+    if (sg->undef_n != 0u)
+    {
+        const bool known = dm->cond_known; // condfx says what becomes of them
+        const bool quiet = dm->cond_quiet;
+        for (uint32_t i = n; i < n + sg->undef_n; i += 1u)
+        {
+            // A macro that still waits is no more than its bits.
+            const uint32_t w = words[i].w;
+            const uint64_t waits = wait[w] & words[i].m;
+            const uint64_t dep = eng->pp_plans_noted ? eng->pp_plan_dep_bits[w] & waits : 0u;
+            imb[w] &= ~waits;
+            idb[w] &= ~waits;
+            wait[w] &= ~waits;
+            eng->pp_macro_gen += dep != 0u ? 1u : 0u;
+            for (uint64_t m = (imb[w] | idb[w]) & words[i].m; m != 0u; m &= m - 1u)
+            {
+                wf_pp_undef_id(eng, (w << 6) + (uint32_t)__builtin_ctzll(m));
+            }
+        }
+        dm->cond_known = known;
+        dm->cond_quiet = quiet;
+    }
+    dm->waits += sg->mac_n;
+    if (BUSTER_UNLIKELY(eng->macro_count + dm->waits + 2u >= eng->macro_cap))
+    {
+        (void)wf_grow_cold(eng, WF_TABLE_MACRO, eng->macro_count + dm->waits + 3u);
+        if (eng->macro_count + dm->waits + 2u >= eng->macro_cap)
+        {
+            wf_fail_cold(eng, "macro table capacity exceeded");
+        }
+    }
+    // Of a name that several segments define, the last one says which definition it is. A name that is a macro already
+    // keeps its definition when this one is the same text.
+    for (uint32_t s = sg->shared; s != 0u; s = dm->shares[s].next)
+    {
+        const uint32_t id = dm->shares[s].id;
+        const uint32_t eff = dm->shares[s].eff;
+        if (((imb[id >> 6] >> (id & 63u)) & 1u) == 0u)
+        {
+            dm->mac_eff[id] = eff;
+        }
+        else
+        {
+            uint64_t dh = 0u;
+            (void)wf_mac_hash_of(eng, id, &dh);
+            if (dh != eng->hdr_pool->macs[eff].def_hash)
+            {
+                wait[id >> 6] &= ~(UINT64_C(1) << (id & 63u));
+                (void)wf_dm_define_cold(eng, id, eff);
+                wf_pp_bump_macro_ver(eng, id);
+            }
+        }
+    }
+    if (BUSTER_UNLIKELY(eng->pp_plans_noted))
+    {
+        uint64_t hit = 0u;
+        for (uint32_t i = 0u; i < n; i += 1u)
+        {
+            hit |= eng->pp_plan_dep_bits[words[i].w] & words[i].m & ~imb[words[i].w];
+        }
+        eng->pp_macro_gen += hit != 0u ? 1u : 0u;
+    }
+#pragma clang loop vectorize(disable) interleave(disable) unroll(disable)
+    for (uint32_t i = 0u; i < n; i += 1u)
+    {
+        const uint32_t w = words[i].w;
+        const uint64_t add = words[i].m & ~imb[w];
+        // Those that are macros already and not only wait: the unit's own text or a header read as text defined them.
+        uint64_t old = words[i].m & imb[w] & ~wait[w];
+        imb[w] |= add;
+        idb[w] |= add;
+        wait[w] |= add;
+        while (BUSTER_UNLIKELY(old != 0u))
+        {
+            const uint32_t id = (w << 6) + (uint32_t)__builtin_ctzll(old);
+            old &= old - 1u;
+            if ((dm->mac_seg[id] & 0x80000000u) == 0u && eng->macro_def_hash[eng->macro_of_ident[id]] != eng->hdr_pool->macs[dm->mac_eff[id]].def_hash)
+            {
+                (void)wf_dm_define_cold(eng, id, dm->mac_eff[id]);
+                wf_pp_bump_macro_ver(eng, id);
+            }
+        }
+    }
+    dm->wait_top = sg->top > dm->wait_top ? sg->top : dm->wait_top;
+    if (sg->condfx != 0u)
+    {
+        const WfDmCondFx* const fx = &dm->condfx[sg->condfx];
+        for (uint32_t w = 0u; w < 4u; w += 1u)
+        {
+            dm->cond_need[w] |= fx->need[w];
+            dm->cond_have[w] |= fx->have[w];
+        }
+        dm->cond_quiet = dm->cond_quiet && !fx->stir;
+        dm->cond_known = dm->cond_known && !fx->lost;
+    }
+    eng->has_macros = true;
+    eng->has_defines = true;
+}

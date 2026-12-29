@@ -1,0 +1,317 @@
+@@@@ def:wf_is_addr_taken_fast
+
+static inline __attribute__((always_inline)) bool wf_is_addr_taken_fast(const WfEngine* eng, uint32_t id)
+{
+    // All 64 that the table holds, without asking how many there are or whether this can be one: which names have their address taken is hard to
+    // predict. More of them, and each counts as one.
+    const uint32_t* const ids = eng->addr_taken_ids;
+    const uint32_t nat = eng->fn_nat;
+    const __m512i name = _mm512_set1_epi32((int)id);
+    const uint64_t low = (uint64_t)_mm512_cmpeq_epi32_mask(_mm512_loadu_si512((const void*)ids), name) |
+                         ((uint64_t)_mm512_cmpeq_epi32_mask(_mm512_loadu_si512((const void*)(ids + 16u)), name) << 16);
+    const uint64_t high = (uint64_t)_mm512_cmpeq_epi32_mask(_mm512_loadu_si512((const void*)(ids + 32u)), name) |
+                          ((uint64_t)_mm512_cmpeq_epi32_mask(_mm512_loadu_si512((const void*)(ids + 48u)), name) << 16);
+    return (_bzhi_u64(low | (high << 32), nat) | (uint64_t)(nat > 64u)) != 0u;
+}
+@@@@ def:wf_parse_fn_params_cold
+
+BUSTER_WF_WARM_FE
+static uint32_t wf_parse_fn_params_cold(
+    WfEngine* eng, uint32_t p, uint32_t count, uint32_t base_ty, WfFnParamRes* io)
+{
+    const WfTile* const tile = eng->tile;
+    const uint8_t* const kinds = tile->kind;
+    const uint32_t* const datas = tile->data;
+    const WfBind* const binds = eng->binds;
+    uint32_t* const dst_pids = io->dst_pids;
+    uint32_t* const dst_ptys = io->dst_ptys;
+
+    uint32_t nparams = 0u;
+    uint32_t p64_mask = 0u;
+    bool is_variadic = false;
+    bool has_special_param = wf_ty_is_float(base_ty) || wf_ty_is_bool(base_ty) || wf_ty_is_i128(base_ty) || wf_ty_is_ldouble(base_ty) ||
+                             ((base_ty & BUSTER_WF_TY_STRUCT) != 0u && (base_ty & BUSTER_WF_TY_PTR_MASK) == 0u) ||
+                             (BUSTER_UNLIKELY(eng->has_half_float_typedef) && wf_ty_hf_kind(eng, base_ty) != 0u);
+    bool record_sig = has_special_param;
+    const uint32_t first = p;
+    for (;;)
+    {
+<<<<<<< /tmp/tmpiok_z0xa
+||||||| /tmp/tmp4z7ulx3g
+        WfItems items;
+        items.count = 0u;
+        if (BUSTER_LIKELY(nparams + BUSTER_WF_ITEMS <= BUSTER_WF_MAX_PARAMS))
+        {
+            wf_items_read(eng, p, WF_TOK_COMMA, WF_TOK_RPAREN, &items);
+        }
+        if (BUSTER_LIKELY(items.count != 0u))
+        {
+            // The lanes behind the last item are written too, and the next batch or nothing reads them.
+            const WfLanes type = items.type;
+            _mm256_storeu_si256((__m256i*)(void*)(dst_pids + nparams), (__m256i)items.name);
+            _mm256_storeu_si256((__m256i*)(void*)(dst_ptys + nparams), (__m256i)type);
+            const uint32_t read = _bzhi_u32(0xffu, items.count);
+            const WfLanes no_pointer = (WfLanes)((type & BUSTER_WF_TY_PTR_MASK) == 0u);
+            const WfLanes wide = (WfLanes)((type & 3u) == 3u);
+            const WfLanes special = no_pointer & (wide | (type & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PUNSIGNED)));
+            const WfLanes recorded = no_pointer & (type ^ 2u);
+            has_special_param = has_special_param || ((uint32_t)_mm256_test_epi32_mask((__m256i)special, (__m256i)special) & read) != 0u;
+            record_sig = record_sig || ((uint32_t)_mm256_test_epi32_mask((__m256i)recorded, (__m256i)recorded) & read) != 0u;
+            p64_mask |= _bzhi_u32(((uint32_t)_mm256_movepi32_mask((__m256i)wide) & read) << (nparams < 6u ? nparams : 31u), 6u);
+            if (BUSTER_UNLIKELY(eng->has_half_float_typedef))
+            {
+                for (uint32_t i = nparams; i < nparams + items.count; i += 1u)
+                {
+                    if (wf_ty_hf_kind(eng, dst_ptys[i]) != 0u)
+                    {
+                        record_sig = true;
+                        has_special_param = true;
+                    }
+                }
+            }
+            nparams += items.count;
+            p = items.next;
+            if (BUSTER_LIKELY(kinds[p - 1u] == WF_TOK_RPAREN))
+            {
+                break;
+            }
+            continue;
+        }
+=======
+        WfItems items;
+        items.count = 0u;
+        if (BUSTER_LIKELY(nparams + BUSTER_WF_ITEMS <= BUSTER_WF_MAX_PARAMS))
+        {
+            wf_items_read(eng, p, WF_TOK_COMMA, WF_TOK_RPAREN, &items);
+        }
+        if (BUSTER_LIKELY(items.count != 0u))
+        {
+            // The lanes behind the last item are written too, and the next batch or nothing reads them.
+            const WfLanes type = items.type;
+            _mm256_storeu_si256((__m256i*)(void*)(dst_pids + nparams), (__m256i)items.name);
+            _mm256_storeu_si256((__m256i*)(void*)(dst_ptys + nparams), (__m256i)type);
+            const uint32_t read = _bzhi_u32(0xffu, items.count);
+            const WfLanes no_pointer = (WfLanes)((type & BUSTER_WF_TY_PTR_MASK) == 0u);
+            const WfLanes wide = (WfLanes)((type & 3u) == 3u);
+            const WfLanes special = no_pointer & (wide | (type & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PUNSIGNED)));
+            const WfLanes recorded = no_pointer & (type ^ 2u);
+            has_special_param = has_special_param || ((uint32_t)_mm256_test_epi32_mask((__m256i)special, (__m256i)special) & read) != 0u;
+            record_sig = record_sig || ((uint32_t)_mm256_test_epi32_mask((__m256i)recorded, (__m256i)recorded) & read) != 0u;
+            p64_mask |= _bzhi_u32(((uint32_t)_mm256_movepi32_mask((__m256i)wide) & read) << (nparams < 6u ? nparams : 31u), 6u);
+            if (BUSTER_UNLIKELY(eng->has_half_float_typedef))
+            {
+                const WfLanes maybe = wf_items_may_hold_half_float(eng, type);
+                for (uint32_t left = (uint32_t)_mm256_test_epi32_mask((__m256i)maybe, (__m256i)maybe) & read; BUSTER_UNLIKELY(left != 0u); left &= left - 1u)
+                {
+                    const bool half = wf_ty_hf_kind(eng, dst_ptys[nparams + _tzcnt_u32(left)]) != 0u;
+                    record_sig = record_sig || half;
+                    has_special_param = has_special_param || half;
+                }
+            }
+            nparams += items.count;
+            p = items.next;
+            if (BUSTER_LIKELY(kinds[p - 1u] == WF_TOK_RPAREN))
+            {
+                break;
+            }
+            continue;
+        }
+>>>>>>> /tmp/tmpp05yzl8p
+        const uint8_t pk0 = kinds[p];
+        if (pk0 == WF_TOK_RPAREN)
+        {
+            if (nparams == 0u && !(p + 1u < count && kinds[p + 1u] == WF_TOK_LBRACE))
+            {
+                // `f()` gives no prototype, whatever stands behind it: `;`, `,`, an attribute or the `)` of `(*f())(int)`.
+                is_variadic = true;
+                record_sig = true;
+            }
+            if (BUSTER_UNLIKELY(nparams != 0u))
+            {
+                wf_fail_cold(eng, "a function's parameter list ends in a comma");
+            }
+            p += 1u;
+            break;
+        }
+        const uint8_t pk1 = kinds[p + 1u];
+        if (pk0 == WF_TOK_KW_VOID && pk1 == WF_TOK_RPAREN && nparams == 0u)
+        {
+            p += 2u;
+            break;
+        }
+        if (BUSTER_UNLIKELY(pk0 == WF_TOK_DOT && p + 2u < count && pk1 == WF_TOK_DOT && kinds[p + 2u] == WF_TOK_DOT))
+        {
+            is_variadic = true;
+            has_special_param = true;
+            record_sig = true;
+            p += 3u;
+            if (p < count && kinds[p] == WF_TOK_RPAREN)
+            {
+                p += 1u;
+            }
+            else
+            {
+                wf_fail_cold(eng, "'...' does not end a function's parameter list");
+                p = count;
+            }
+            break;
+        }
+        if (BUSTER_UNLIKELY(p >= count))
+        {
+            break;
+        }
+
+        // Unified fast path: `[const] (prim | unsigned prim | typedef | known struct/union) [const] [*|const|restrict|volatile]* [name] (, | ))`
+        uint32_t q = (pk0 == WF_TOK_KW_CONST) ? (p + 1u) : p;
+        const uint8_t bk = kinds[q];
+        uint32_t pty = 0u;
+        WfTypeCode pex = q != p ? BUSTER_WF_TYPE_CONST : 0u;
+        bool f_ok = false;
+        if (bk == WF_TOK_IDENT)
+        {
+            const WfBind tb = binds[datas[q]];
+            if (BUSTER_LIKELY(wf_bind_sym_kind(tb) == WF_SYM_TYPEDEF))
+            {
+                pty = wf_val_type(tb);
+                // Without a branch on `const`, which half of the parameters have.
+                const WfTypeCode named = wf_ident_code(eng, datas[q]);
+                const bool in_place = (named & BUSTER_WF_TYPE_ROW) == 0u && !wf_ty_is_fn_type(pty);
+                pex = BUSTER_LIKELY(in_place) || pex == 0u ? named | pex : (WfTypeCode)(wf_type_qualify_cold(eng, pty, named, pex) >> 32u);
+                q += 1u;
+                f_ok = true;
+            }
+        }
+        else if ((uint32_t)(bk - WF_TOK_KW_VOID) <= BUSTER_WF_LAST_PLAIN_KW || bk == WF_TOK_KW_DOUBLE || bk == WF_TOK_KW_FLOAT || bk == WF_TOK_KW_BOOL)
+        {
+            static const uint32_t wf_fp_prim5[5] = {
+                BUSTER_WF_TY_VOID, 0u, 1u, 2u, 3u,
+            };
+            if (bk <= WF_TOK_KW_LONG)
+            {
+                pty = wf_fp_prim5[bk - WF_TOK_KW_VOID];
+            }
+            else if (bk == WF_TOK_KW_DOUBLE)
+            {
+                pty = wf_ty_float(true);
+            }
+            else if (bk == WF_TOK_KW_FLOAT)
+            {
+                pty = wf_ty_float(false);
+            }
+            else
+            {
+                pty = wf_ty_bool();
+            }
+            q += 1u;
+            f_ok = true;
+        }
+        else if (bk == WF_TOK_KW_UNSIGNED && (uint32_t)(kinds[q + 1u] - WF_TOK_KW_CHAR) < BUSTER_WF_LAST_PLAIN_KW)
+        {
+            pty = wf_ty_scalar((uint32_t)(kinds[q + 1u] - WF_TOK_KW_CHAR), true);
+            q += 2u;
+            f_ok = true;
+        }
+        else if ((bk == WF_TOK_KW_STRUCT || bk == WF_TOK_KW_UNION) && kinds[q + 1u] == WF_TOK_IDENT)
+        {
+            const uint32_t sid = wf_tag_record_sid(eng->tag_struct_id[datas[q + 1u]], bk == WF_TOK_KW_UNION);
+            if (sid != 0u)
+            {
+                pty = BUSTER_WF_TY_STRUCT | ((sid & 0x1fffu) << BUSTER_WF_TY_ID_SHIFT);
+                q += 2u;
+                f_ok = true;
+            }
+        }
+
+        if (BUSTER_LIKELY(f_ok))
+        {
+            const uint32_t first_star = q;
+            const WfType spec = wf_type_make(pty, pex);
+            while (kinds[q] == WF_TOK_STAR || kinds[q] == WF_TOK_KW_CONST ||
+                   kinds[q] == WF_TOK_KW_RESTRICT || kinds[q] == WF_TOK_KW_VOLATILE)
+            {
+                const WfType read = wf_type_read(eng, wf_type_make(pty, pex), kinds[q]);
+                pty = read.word;
+                pex = read.code;
+                q += 1u;
+            }
+            const bool named = (kinds[q] == WF_TOK_IDENT);
+            const uint32_t end = named ? (q + 1u) : q;
+            const uint8_t sep = kinds[end];
+            if (sep == WF_TOK_COMMA || sep == WF_TOK_RPAREN)
+            {
+                wf_check_declarator(eng, first_star, end, count, spec, WF_DECL_MODE_PROTOTYPE_PARAM, named ? datas[q] : 0u, wf_type_make(pty, pex));
+            }
+            if (BUSTER_LIKELY((sep == WF_TOK_COMMA || sep == WF_TOK_RPAREN) && pty != wf_ty_void()))
+            {
+                if (BUSTER_UNLIKELY((pty & BUSTER_WF_TY_ARRAY) != 0u || wf_ty_is_fn_type(pty)))
+                {
+                    const WfType adjusted = wf_type_parameter(eng, wf_type_make(pty, pex));
+                    pty = adjusted.word;
+                    pex = adjusted.code;
+                }
+                const bool is_ptr = (pty & BUSTER_WF_TY_PTR_MASK) != 0u;
+                if (!is_ptr && pty != wf_ty_scalar(2u, false))
+                {
+                    record_sig = true;
+                    if (wf_ty_is_float(pty) || wf_ty_is_bool(pty) || wf_ty_is_i128(pty) || wf_ty_is_ldouble(pty) ||
+                        (pty & BUSTER_WF_TY_STRUCT) != 0u || wf_ty_size_log2(pty) == 3u)
+                    {
+                        has_special_param = true;
+                    }
+                }
+                if (BUSTER_UNLIKELY(eng->has_half_float_typedef && wf_ty_hf_kind(eng, pty) != 0u))
+                {
+                    record_sig = true;
+                    has_special_param = true;
+                }
+                if (BUSTER_LIKELY(nparams < BUSTER_WF_MAX_PARAMS))
+                {
+                    dst_pids[nparams] = wf_param_pack(named ? datas[q] : 0u, pex);
+                    dst_ptys[nparams] = pty;
+                    if (nparams < 6u && wf_ty_size_log2(pty) == 3u)
+                    {
+                        p64_mask |= UINT32_C(1) << nparams;
+                    }
+                    nparams += 1u;
+                }
+                else
+                {
+                    wf_fail_cold(eng, "function parameter count exceeds BUSTER_WF_MAX_PARAMS");
+                }
+                p = end + 1u;
+                if (sep == WF_TOK_COMMA)
+                {
+                    continue;
+                }
+                break;
+            }
+        }
+
+        p = wf_parse_fn_param_slow_cold(eng, first, p, count, dst_pids, dst_ptys, &nparams, &p64_mask, &has_special_param, &record_sig, io);
+        if (BUSTER_UNLIKELY(p >= count))
+        {
+            break;
+        }
+        const uint8_t sep = kinds[p];
+        p += 1u;
+        if (sep != WF_TOK_COMMA)
+        {
+            break;
+        }
+    }
+    if (nparams > 6u)
+    {
+        has_special_param = true;
+    }
+    if (BUSTER_UNLIKELY(io->is_slow) && (eng->undo_count != io->undo_mark || eng->tag_undo_count != io->tag_mark))
+    {
+        wf_leave_list_cold(eng, io->undo_mark, io->tag_mark);
+        has_special_param = true;
+    }
+    io->nparams = nparams;
+    io->p64_mask = p64_mask;
+    io->is_variadic = is_variadic;
+    io->has_special = has_special_param;
+    io->record_sig = record_sig;
+    return p;
+}

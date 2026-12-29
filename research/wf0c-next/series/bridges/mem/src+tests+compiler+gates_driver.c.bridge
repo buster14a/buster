@@ -1,0 +1,42 @@
+@@@@ def:wf_dr_driver
+
+static void wf_dr_driver(WfFx* fx)
+{
+    if (wf_dr_start(fx) && wf_fx_build_checker(fx, "src/tests/compiler/manifest_tool.c", wf_dr_at(fx, "manifest_tool")))
+    {
+        wf_dr_depfiles(fx);
+        wf_dr_dead_conditions(fx);
+        wf_dr_depfile_names(fx);
+        wf_dr_depfile_inplace(fx);
+        wf_dr_depfile_probes(fx);
+        wf_dr_ninja(fx);
+        wf_dr_rewrite_time(fx);
+        wf_dr_symlinks(fx);
+        wf_dr_sizes(fx);
+        wf_dr_spans(fx);
+        wf_dr_pieces(fx);
+        wf_dr_descriptors(fx);
+        wf_dr_short_reads(fx);
+        wf_dr_trigraphs(fx);
+        wf_dr_lone_cr(fx);
+        wf_dr_byte_order_marks(fx);
+        wf_dr_line_markers(fx);
+        wf_dr_include_next(fx);
+        wf_dr_directory_headers(fx);
+        wf_dr_empty_directory(fx);
+        wf_dr_forced_includes(fx);
+        wf_dr_token_line(fx);
+        wf_dr_manifest_forms(fx);
+        wf_dr_manifest_refusals(fx);
+        wf_dr_manifest_failures(fx);
+        wf_dr_make(fx);
+        wf_dr_dense_front_compat(fx);
+        wf_dr_static_str_reuse(fx);
+        wf_dr_unit_time_consistent(fx);
+        wf_dr_nesting(fx);
+        wf_dr_large_headers(fx);
+        wf_dr_unity_names(fx);
+        wf_dr_many_inlines(fx);
+    }
+    printf("driver fixtures: %u failures\n", fx->bad);
+}

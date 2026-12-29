@@ -1,0 +1,283 @@
+@@@@ def:wf_lower_function
+
+BUSTER_WF_HOT_BE_HEAD
+static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
+                              uint32_t flags_nparams, uint32_t body_start, uint32_t body_end, bool stored)
+{
+    const uint32_t prev_stg = wf_perf_push(eng, WF_STG_FUNC_BODY);
+    const bool is_static = (flags_nparams & 1u) != 0u;
+    const bool has_special_params = (flags_nparams & 2u) != 0u;
+    const uint32_t nparams = (flags_nparams >> 2) & 0xffu;
+    const WfTile* const tile = eng->tile;
+    eng->tok_kind = tile->kind;
+    eng->tok_data = tile->data;
+    const uint32_t body_len = body_end - body_start;
+
+    if (BUSTER_UNLIKELY(has_special_params || (ret_type & BUSTER_WF_TY_STRUCT) != 0u))
+    {
+        wf_check_definition_cold(eng, ret_type, nparams);
+    }
+    if (BUSTER_UNLIKELY(body_len > 4096u ||
+                         eng->label_count + BUSTER_WF_FN_LABEL_ROOM >= BUSTER_WF_MAX_LABELS ||
+                         eng->patch_count + 512u >= BUSTER_WF_MAX_PATCHES ||
+                         eng->fn_fixup_count >= BUSTER_WF_MAX_FN_FIXUPS ||
+                         eng->label_data_fixup_count != 0u))
+    {
+        // An earlier function's label tables go out here, so that each function has the whole fix-up table.
+        wf_flush_and_patch_tile(eng);
+    }
+    else if (BUSTER_UNLIKELY(eng->mop_count >= BUSTER_WF_MOP_FLUSH_AT))
+    {
+        wf_flush_mops_cold(eng);
+    }
+    const uint64_t mops_before = eng->stats.total_mops + (uint64_t)eng->mop_count;
+    const uint32_t fn_start_lbl = eng->label_count++;
+    if (BUSTER_UNLIKELY(eng->const_local_count != 0u))
+    {
+        wf_const_locals_drop(eng);
+    }
+    eng->undo_count = 0u;
+    eng->local_scope_depth = (uint16_t)(eng->local_scope_depth + 1u);
+    eng->cur_fn_name_id = fn_id;
+    eng->fn_nparams = (uint16_t)nparams;
+    eng->cur_fn_name_sym = 0u;
+    eng->fn_dead_mops = 0u;
+    wf_jump_begin(eng, body_start, body_end, stored);
+    if (BUSTER_UNLIKELY(eng->fn_pad0 != 0u))
+    {
+        eng->goto_label_count = 0u;
+        eng->switch_case_count = 0u;
+        eng->switch_depth = 0u;
+        eng->fn_pad0 = 0u;
+    }
+
+    wf_scan_addr_taken(eng, body_start, body_end);
+
+    uint32_t used_callee = body_len > 32u ? BUSTER_WF_MAX_CALLEE : 4u;
+    if (BUSTER_UNLIKELY(body_len <= 16u && !has_special_params))
+    {
+        used_callee = nparams < 4u ? nparams : 4u;
+    }
+
+    const int32_t align_pad = (used_callee & 1u) != 0u ? 8 : 0;
+    const int32_t initial_stack = 256 + align_pad;
+    const uint32_t fn_gen = eng->flush_gen;
+    uint32_t mc = eng->mop_count;
+    const uint64_t* const pmops = wf_prolog_mops[used_callee];
+    _mm_storeu_si128((__m128i*)(eng->mops + mc), _mm_load_si128((const __m128i*)pmops));
+    _mm_storeu_si128((__m128i*)(eng->mops + mc + 2u), _mm_load_si128((const __m128i*)(pmops + 2u)));
+    _mm_storeu_si128((__m128i*)(eng->mops + mc + 4u), _mm_load_si128((const __m128i*)(pmops + 4u)));
+    _mm_storeu_si128((__m128i*)(eng->mops + mc + 6u), _mm_load_si128((const __m128i*)(pmops + 6u)));
+    eng->mops[mc + 8u] = pmops[8];
+    const uint32_t sub_rsp_idx = mc + 3u + used_callee;
+    eng->mops[mc] |= ((uint64_t)fn_start_lbl << 32);
+    eng->mops[sub_rsp_idx] |= ((uint64_t)(uint32_t)initial_stack << 32);
+    mc += 4u + used_callee;
+    int32_t next_slot = -(int32_t)(used_callee * 8u);
+
+    if (BUSTER_LIKELY(nparams <= 6u && !has_special_params))
+    {
+        eng->fn_n_stack_params = 0u;
+        const uint32_t* const param_ids = eng->cur_param_ids;
+        const uint32_t* const param_types = eng->cur_param_types;
+        WfBind* const restrict binds = eng->binds;
+        WfUndo* const restrict undo = eng->undo;
+        uint32_t next_callee = 0u;
+        uint32_t uc = 0u;
+#pragma clang loop unroll(disable) vectorize(disable)
+        for (uint32_t a = 0u; a < nparams; a += 1u)
+        {
+            const uint32_t pid = param_ids[a] & BUSTER_WF_PARAM_ID_MASK;
+            if (BUSTER_UNLIKELY(pid == 0u))
+            {
+                continue;
+            }
+            const uint32_t pty = param_types[a];
+            const uint8_t in_r = wf_arg_regs[a];
+            undo[uc].ident_id = pid;
+            undo[uc].prev_next_callee = (uint8_t)next_callee;
+            undo[uc].prev = binds[pid];
+            undo[uc].prev_code = wf_swap_local_ex(eng, pid, (WfTypeCode)(param_ids[a] >> BUSTER_WF_PARAM_CODE_SHIFT));
+            uc += 1u;
+            if (BUSTER_LIKELY(next_callee < used_callee && (next_callee < 4u || (pty & BUSTER_WF_TY_PTR_MASK) == 0u) &&
+                                 !wf_ty_is_atomic(pty) && !wf_is_addr_taken_fast(eng, pid)))
+            {
+                const uint8_t preg = wf_callee_regs[next_callee++];
+                uint32_t mop = WF_MOP_MOV_RR | (3u << 6);
+                if (BUSTER_UNLIKELY((pty & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT)) == 0u && (pty & 3u) < 2u))
+                {
+                    const bool puns = (pty & BUSTER_WF_TY_UNSIGNED) != 0u || wf_ty_is_bool(pty);
+                    mop = ((pty & 3u) == 0u ? (puns ? WF_MOP_MOVZX8_RR : WF_MOP_MOVSX8_RR)
+                                            : (puns ? WF_MOP_MOVZX16_RR : WF_MOP_MOVSX16_RR)) |
+                          (2u << 6);
+                }
+                wf_store_mop32(eng, mc++, mop | ((uint32_t)preg << 8) | ((uint32_t)in_r << 12), 0u);
+                binds[pid] = wf_bind_local_reg(preg, pty);
+            }
+            else
+            {
+                next_slot -= 8;
+                wf_store_mop32(eng, mc++, WF_MOP_STORE_DISP | (3u << 6) | ((uint32_t)in_r << 8) | ((uint32_t)WF_REG_RBP << 12), (uint32_t)next_slot);
+                binds[pid] = wf_bind_local_stack(next_slot, pty);
+            }
+        }
+        eng->undo_count = uc;
+        eng->fn_next_callee = (uint8_t)next_callee;
+        eng->fn_next_slot = next_slot;
+        eng->fn_sret_size = 0u;
+    }
+    else
+    {
+        mc = (uint32_t)wf_bind_params_slow_cold(eng, mc, nparams, used_callee, next_slot, ret_type);
+    }
+    const uint32_t epilogue_label = eng->label_count++;
+    eng->mop_count = mc;
+    eng->fn_body_end = body_end;
+    eng->expr_end = body_end;
+    eng->fn_ret_type = ret_type;
+    eng->fn_epilogue_label = epilogue_label;
+    eng->fn_return_jumps = wf_ident_is_main(eng, fn_id); // its implicit `return 0`
+    eng->fn_used_callee = (uint8_t)used_callee;
+    eng->fn_peak_callee = eng->fn_next_callee;
+    if (BUSTER_UNLIKELY(has_special_params) && BUSTER_UNLIKELY(flags_nparams >> BUSTER_WF_FN_VM_LIST_SHIFT != 0u))
+    {
+        wf_enter_vm_params_cold(eng, fn_id, (flags_nparams >> BUSTER_WF_FN_VM_LIST_SHIFT) - 1u, nparams, ret_type);
+    }
+    if (BUSTER_UNLIKELY(has_special_params) && BUSTER_UNLIKELY(eng->list_names_kept != 0u))
+    {
+        wf_enter_list_names_cold(eng, fn_id);
+    }
+#if BUSTER_WF_ENABLE_TRACE
+    if (BUSTER_UNLIKELY(eng->trace_on != 0u))
+    {
+        eng->cur_fn_body_start = body_start + 1u;
+        if (eng->census != NULL)
+        {
+            eng->census->cur_fn_explicit_calls = 0u;
+            eng->census->cur_fn_implicit_calls = 0u;
+            eng->census->cfg_ev_count = 0u;
+            eng->census->cfg_mop_cursor = eng->mop_count;
+            eng->census->cfg_in_func = 1u;
+            eng->census->cfg_had_non_label = 0u;
+            eng->census->cfg_oom = 0u;
+        }
+        if (eng->rec != NULL)
+        {
+            wf_rec_func_begin_cold(eng, fn_id, ret_type, body_start + 1u, body_end, nparams,
+                                   eng->cur_param_ids, eng->cur_param_types, eng->fn_is_variadic, eng->fn_sret_size != 0u);
+        }
+        wf_lower_function_body_trace_cold(eng, tile, body_start + 1u, body_end);
+    }
+    else
+#endif
+    {
+        wf_lower_function_body_fast(eng, tile, body_start + 1u, body_end);
+    }
+    if (BUSTER_UNLIKELY(eng->cleanup_fn_active))
+    {
+        wf_cleanup_fn_end_cold(eng);
+    }
+    eng->cur_fn_name_id = 0u;
+    if (BUSTER_UNLIKELY((eng->fn_pad0 & 2u) != 0u))
+    {
+        wf_check_goto_labels_cold(eng);
+    }
+
+    const uint32_t ep_used_callee = eng->fn_used_callee;
+    if (BUSTER_UNLIKELY(eng->fn_next_slot > 0 || eng->fn_next_slot <= -(int32_t)(BUSTER_WF_OBJ_LIMIT - 16u)))
+    {
+        wf_fail_cold(eng, "local frame reaches 2^31 bytes");
+        eng->fn_next_slot = 0;
+    }
+    const int32_t total_below_rbp = (((-eng->fn_next_slot) + 15) & ~15);
+    uint32_t ep_callee = ep_used_callee;
+    if (BUSTER_LIKELY(eng->flush_gen == fn_gen && sub_rsp_idx < eng->mop_count))
+    {
+        // Trim unused tail callee-saved pushes to WF_MOP_NOP (0 B) (#5302), and give the frame what the body used and no more:
+        // a recursion goes as deep as the stack divided by the frame, and frames that lie close share cache lines. An empty
+        // frame keeps its `sub $0`: .eh_frame is made from the prologue's bytes, where that ends the pushes.
+        // Use fn_peak_callee (high-water mark across block-exit register reuse, #5300) so every register
+        // ever assigned in the body is saved/restored. A function long enough for a flush in its middle may have its prologue
+        // encoded already, so all of those keep what the prologue is written with: the choice must depend on the function
+        // alone, not on where --tile-target puts a flush.
+        const uint32_t fn_mops = eng->mop_count - (sub_rsp_idx - 3u - ep_used_callee) + eng->fn_dead_mops;
+        const bool whole = fn_mops < BUSTER_WF_PROLOG_TRIM_MAX_MOPS;
+        const uint32_t raw_assigned = eng->fn_peak_callee <= ep_used_callee ? (uint32_t)eng->fn_peak_callee : ep_used_callee;
+        const uint32_t assigned = whole ? raw_assigned : ep_used_callee;
+        const int32_t least = whole ? 0 : initial_stack + (int32_t)(ep_used_callee * 8u);
+        const int32_t frame_end = total_below_rbp > least ? total_below_rbp : least;
+        const int32_t patched_sub = frame_end - (int32_t)(assigned * 8u);
+        const __mmask8 drop_mask = (__mmask8)((1u << ep_used_callee) - (1u << assigned));
+        eng->mops[sub_rsp_idx] = wf_prolog_mops[0][3] | ((uint64_t)(uint32_t)patched_sub << 32);
+        _mm512_mask_storeu_epi64((void*)(eng->mops + (sub_rsp_idx - ep_used_callee)), drop_mask, _mm512_setzero_si512());
+        ep_callee = assigned;
+    }
+    else
+    {
+        const int32_t needed = total_below_rbp - (int32_t)(ep_used_callee * 8u);
+        if (!eng->failed && needed > initial_stack && fn_start_lbl < eng->label_off_cap)
+        {
+            const uint32_t patch_off = eng->label_off[fn_start_lbl] + 8u + 2u * ep_used_callee;
+            if (patch_off + 4u <= eng->text_used)
+            {
+                const uint32_t n32 = (uint32_t)needed;
+                memcpy(eng->text + patch_off, &n32, 4u);
+#if BUSTER_WF_ENABLE_TRACE
+                if (BUSTER_UNLIKELY(eng->census != NULL && eng->census->mop_sink != NULL))
+                {
+                    eng->census->mop_sink(eng, BUSTER_WF_MOP_SINK_FRAME, fn_start_lbl, n32);
+                }
+#endif
+            }
+        }
+    }
+
+    if (BUSTER_UNLIKELY(wf_ident_is_main(eng, fn_id)))
+    {
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_XOR_RR, 2u, WF_REG_RAX, WF_REG_RAX, 0u, 0u, 0));
+    }
+
+    const uint32_t fn_end_lbl = eng->label_count++;
+    const uint32_t emc = eng->mop_count;
+    const uint64_t* const emops = wf_epilog_mops[ep_callee];
+    _mm_storeu_si128((__m128i*)(eng->mops + emc), _mm_load_si128((const __m128i*)emops));
+    _mm_storeu_si128((__m128i*)(eng->mops + emc + 2u), _mm_load_si128((const __m128i*)(emops + 2u)));
+    _mm_storeu_si128((__m128i*)(eng->mops + emc + 4u), _mm_load_si128((const __m128i*)(emops + 4u)));
+    _mm_storeu_si128((__m128i*)(eng->mops + emc + 6u), _mm_load_si128((const __m128i*)(emops + 6u)));
+    eng->mops[emc] |= ((uint64_t)epilogue_label << 32);
+    eng->mops[emc + 2u + ep_callee] |= ((uint64_t)fn_end_lbl << 32);
+    eng->mop_count = emc + 3u + ep_callee;
+    if (BUSTER_UNLIKELY(eng->fn_local_align != 0u))
+    {
+        const uint32_t prolog_sub = (eng->flush_gen == fn_gen && sub_rsp_idx < emc) ? sub_rsp_idx : UINT32_MAX;
+        wf_realign_frame_cold(eng, emc, prolog_sub, fn_start_lbl, fn_end_lbl, ep_callee);
+    }
+
+#if BUSTER_WF_ENABLE_TRACE
+    if (BUSTER_UNLIKELY(eng->trace_on != 0u))
+    {
+        const uint32_t nloc = eng->undo_count > nparams ? (eng->undo_count - nparams) : 0u;
+        const uint32_t mop_delta = (uint32_t)((eng->stats.total_mops + (uint64_t)eng->mop_count) - mops_before);
+        if (eng->rec != NULL)
+        {
+            wf_rec_func_end_cold(eng, nloc, (uint32_t)total_below_rbp, mop_delta);
+        }
+        if (eng->census != NULL)
+        {
+            wf_census_drain_mops_cold(eng);
+            eng->census->cfg_in_func = 0u;
+            wf_census_func_scan_cold(eng, fn_id, body_start + 1u, body_end, nloc, nparams, mop_delta);
+        }
+    }
+#else
+    BUSTER_UNUSED(mops_before);
+#endif
+
+    if (BUSTER_UNLIKELY(eng->tag_undo_count != 0u))
+    {
+        wf_tag_pop_to(eng, 0u);
+    }
+    eng->local_scope_depth = (uint16_t)(eng->local_scope_depth - 1u);
+    wf_finish_func_sym_cold(eng, fn_id, ret_type, is_static, fn_start_lbl, fn_end_lbl);
+    wf_perf_pop(eng, prev_stg);
+}

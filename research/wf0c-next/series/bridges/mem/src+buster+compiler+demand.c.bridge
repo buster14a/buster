@@ -1,0 +1,251 @@
+@@@@ def:wf_dm_apply_macs_cold
+
+// The definitions of a segment take effect: its names become macros, and what they expand to waits.
+BUSTER_WF_WARM_FE
+static void wf_dm_apply_macs_cold(WfEngine* eng, const WfDmSeg* sg)
+{
+    WfDemand* const dm = eng->dm;
+    uint64_t* const restrict imb = eng->is_macro_bits;
+    uint64_t* const restrict idb = eng->is_defined_bits;
+    uint64_t* const restrict wait = dm->mac_wait;
+    const WfBakedBit* const restrict words = dm->words + sg->word;
+    const uint32_t n = sg->word_n;
+    if (sg->undef_n != 0u)
+    {
+        const bool known = dm->cond_known; // condfx says what becomes of them
+        const bool quiet = dm->cond_quiet;
+        for (uint32_t i = n; i < n + sg->undef_n; i += 1u)
+        {
+            // A macro that still waits is no more than its bits.
+            const uint32_t w = words[i].w;
+            const uint64_t waits = wait[w] & words[i].m;
+            const uint64_t dep = eng->pp_plan_dep_used != 0u ? eng->pp_plan_dep_bits[w] & waits : 0u;
+            imb[w] &= ~waits;
+            idb[w] &= ~waits;
+            wait[w] &= ~waits;
+            eng->pp_macro_gen += dep != 0u ? 1u : 0u;
+            for (uint64_t m = (imb[w] | idb[w]) & words[i].m; m != 0u; m &= m - 1u)
+            {
+                wf_pp_undef_id(eng, (w << 6) + (uint32_t)__builtin_ctzll(m));
+            }
+        }
+        dm->cond_known = known;
+        dm->cond_quiet = quiet;
+    }
+    dm->waits += sg->mac_n;
+    if (BUSTER_UNLIKELY(eng->macro_count + dm->waits + 2u >= eng->macro_cap))
+    {
+        (void)wf_grow_cold(eng, WF_TABLE_MACRO, eng->macro_count + dm->waits + 3u);
+        if (eng->macro_count + dm->waits + 2u >= eng->macro_cap)
+        {
+            wf_fail_cold(eng, "macro table capacity exceeded");
+        }
+    }
+    // Of a name that several segments define, the last one says which definition it is. A name that is a macro already
+    // keeps its definition when this one is the same text.
+    for (uint32_t s = sg->shared; s != 0u; s = dm->shares[s].next)
+    {
+        const uint32_t id = dm->shares[s].id;
+        const uint32_t eff = dm->shares[s].eff;
+        if (((imb[id >> 6] >> (id & 63u)) & 1u) == 0u)
+        {
+            dm->mac_eff[id] = eff;
+        }
+        else
+        {
+            uint64_t dh = 0u;
+            (void)wf_mac_hash_of(eng, id, &dh);
+            if (dh != eng->hdr_pool->macs[eff].def_hash)
+            {
+                wait[id >> 6] &= ~(UINT64_C(1) << (id & 63u));
+                (void)wf_dm_define_cold(eng, id, eff);
+                wf_pp_bump_macro_ver(eng, id);
+            }
+        }
+    }
+    if (BUSTER_UNLIKELY(eng->pp_plan_dep_used != 0u))
+    {
+        uint64_t hit = 0u;
+        for (uint32_t i = 0u; i < n; i += 1u)
+        {
+            hit |= eng->pp_plan_dep_bits[words[i].w] & words[i].m & ~imb[words[i].w];
+        }
+        eng->pp_macro_gen += hit != 0u ? 1u : 0u;
+    }
+#pragma clang loop vectorize(disable) interleave(disable) unroll(disable)
+    for (uint32_t i = 0u; i < n; i += 1u)
+    {
+        const uint32_t w = words[i].w;
+        const uint64_t add = words[i].m & ~imb[w];
+        // Those that are macros already and not only wait: the unit's own text or a header read as text defined them.
+        uint64_t old = words[i].m & imb[w] & ~wait[w];
+        imb[w] |= add;
+        idb[w] |= add;
+        wait[w] |= add;
+        while (BUSTER_UNLIKELY(old != 0u))
+        {
+            const uint32_t id = (w << 6) + (uint32_t)__builtin_ctzll(old);
+            old &= old - 1u;
+            if ((dm->mac_seg[id] & 0x80000000u) == 0u && eng->macro_def_hash[eng->macro_of_ident[id]] != eng->hdr_pool->macs[dm->mac_eff[id]].def_hash)
+            {
+                (void)wf_dm_define_cold(eng, id, dm->mac_eff[id]);
+                wf_pp_bump_macro_ver(eng, id);
+            }
+        }
+    }
+    dm->wait_top = sg->top > dm->wait_top ? sg->top : dm->wait_top;
+    if (sg->condfx != 0u)
+    {
+        const WfDmCondFx* const fx = &dm->condfx[sg->condfx];
+        for (uint32_t w = 0u; w < 4u; w += 1u)
+        {
+            dm->cond_need[w] |= fx->need[w];
+            dm->cond_have[w] |= fx->have[w];
+        }
+        dm->cond_quiet = dm->cond_quiet && !fx->stir;
+        dm->cond_known = dm->cond_known && !fx->lost;
+    }
+    eng->has_macros = true;
+    eng->has_defines = true;
+}
+@@@@ def:wf_dm_fill_cold
+
+// Puts the header declarations that the tile's tokens [0, end) name, and what those name, into the tile. Returns how
+// many tokens that adds; the tokens after end are the caller's to move. If the unit goes on behind this tile, what the
+// rest names isn't known yet: then all of them come, and later tiles find none that waits.
+BUSTER_WF_WARM_FE
+static uint32_t wf_dm_fill_cold(WfEngine* eng, uint32_t end, bool goes_on)
+{
+    WfDemand* const dm = eng->dm;
+    const WfHdrReplayPool* const pool = eng->hdr_pool;
+    WfTile* const tile = eng->tile;
+    uint8_t* tk = tile->kind;
+    uint32_t* td = tile->data;
+    uint32_t added = 0u;
+    dm->filled = true;
+    dm->whole = goes_on;
+    for (uint32_t a = 0u; a < dm->act_count && goes_on; a += 1u)
+    {
+        const WfDmSeg* const sg = &dm->segs[dm->acts[a].seg];
+        for (uint32_t i = 0u; i < sg->item_n; i += 1u)
+        {
+            added += wf_dm_take(dm, sg->item + i, dm->acts[a].first + i);
+        }
+    }
+    uint32_t names = 0u;
+    if (BUSTER_LIKELY(!goes_on))
+    {
+        wf_dm_new_names_cold(eng);
+        names = wf_dm_scan(dm, tk, td, end, 0u);
+        for (uint32_t a = 0u; a < dm->act_count && BUSTER_UNLIKELY(dm->unit_always != 0u); a += 1u)
+        {
+            const WfDmSeg* const sg = &dm->segs[dm->acts[a].seg];
+            for (uint32_t i = 0u; i < sg->always_n; i += 1u)
+            {
+                const uint32_t item = dm->always[sg->always + i];
+                added += wf_dm_take(dm, item, dm->acts[a].first + (item - sg->item));
+                names = wf_dm_scan_item(dm, pool, item, names);
+            }
+        }
+    }
+    for (uint32_t w = 0u; w < names; w += 1u)
+    {
+        const uint32_t id = dm->names[w];
+        const uint32_t head = dm->head[id];
+        if (BUSTER_LIKELY((head & BUSTER_WF_DM_ONE) != 0u))
+        {
+            const uint32_t item = head & ~BUSTER_WF_DM_ONE;
+            const uint32_t order = wf_dm_order(dm, item);
+            const uint32_t n = order != UINT32_MAX ? wf_dm_take(dm, item, order) : 0u;
+            if (n != 0u)
+            {
+                added += n;
+                names = wf_dm_scan_item(dm, pool, item, names);
+            }
+        }
+        else if (head == 0u)
+        {
+            names = wf_dm_strings_cold(eng, end, names);
+        }
+        else if (dm->refs[head].next == UINT32_MAX)
+        {
+            const uint8_t kind = WF_TOK_IDENT;
+            names = wf_dm_scan(dm, &kind, &dm->refs[head].item, 1u, names);
+        }
+        else
+        {
+            // Which items are new is seen by the set of needed ones before and after, a word at a time.
+            const uint32_t more = wf_dm_follow_cold(dm, id);
+            added += more;
+            for (uint32_t r = more != 0u ? head : 0u; r != 0u; r = dm->refs[r].next)
+            {
+                const uint32_t item = dm->refs[r].item & ~BUSTER_WF_DM_WEAK;
+                const uint32_t order = wf_dm_order(dm, item);
+                if (order != UINT32_MAX && ((dm->need[order >> 6] >> (order & 63u)) & 1u) != 0u)
+                {
+                    names = wf_dm_scan_item(dm, pool, item, names);
+                }
+            }
+        }
+    }
+    if (added != 0u)
+    {
+        if (end + added + 1024u > BUSTER_WF_TILE_MAX)
+        {
+            // The unit is compiled again with its headers in full; nothing stays marked for the next one.
+            memset(dm->need, 0, (size_t)((dm->unit_items + 63u) >> 6) * sizeof(dm->need[0]));
+            wf_fail_cold(eng, "demanded header declarations exceed tile capacity");
+        }
+        else
+        {
+            // The tile starts shorter than it may get, and moves when it gets longer.
+            wf_tile_need(eng, end + added + 1024u);
+            tk = tile->kind;
+            td = tile->data;
+            uint32_t src_end = end;
+            uint32_t dst = end + added;
+            for (uint32_t w = (dm->unit_items + 63u) >> 6; w > 0u;)
+            {
+                w -= 1u;
+                uint64_t m = dm->need[w];
+                dm->need[w] = 0u;
+                while (m != 0u)
+                {
+                    const uint32_t b = 63u - (uint32_t)__builtin_clzll(m);
+                    m &= ~(UINT64_C(1) << b);
+                    const WfDmItem* const it = &dm->items[dm->taken[(w << 6) + b]];
+                    const WfDmSeg* const sg = &dm->segs[it->seg];
+                    WfDmAct* const act = &dm->acts[sg->act];
+                    if (src_end != act->pos)
+                    {
+                        const uint32_t n = src_end - act->pos;
+                        dst -= n;
+                        memmove(tk + dst, tk + act->pos, n);
+                        memmove(td + dst, td + act->pos, (size_t)n * sizeof(uint32_t));
+                        src_end = act->pos;
+                    }
+                    const uint32_t n = it->tok_n;
+                    dst -= n;
+                    wf_dm_copy_toks(tk + dst, td + dst, pool->tok_kind + it->tok, pool->tok_data + it->tok, n);
+                    if (BUSTER_UNLIKELY(sg->has_lit))
+                    {
+                        if (act->i64_base == UINT32_MAX)
+                        {
+                            wf_hdr_copy_lits_cold(eng, &pool->vars[sg->var], &act->i64_base, &act->f64_base);
+                        }
+                        for (uint32_t j = 0u; j < n; j += 1u)
+                        {
+                            const uint8_t t = tk[dst + j];
+                            td[dst + j] += t == WF_TOK_INT64 ? act->i64_base : (t == WF_TOK_FLOAT ? act->f64_base : 0u);
+                        }
+                    }
+                    dm->stat_taken += 1u;
+                }
+            }
+        }
+    }
+    dm->act_total = dm->act_count;
+    dm->act_count = 0u;
+    dm->unit_items = 0u;
+    return added;
+}
