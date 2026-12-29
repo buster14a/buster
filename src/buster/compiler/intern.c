@@ -239,10 +239,10 @@ static inline uint8_t wf_kw_kind_for_id(uint32_t id)
 // The two IEEE binary128 spellings are reserved GCC/Clang type names, GNU's __complex__/__complex are alternate
 // spellings of `_Complex` in every mode, and GNU's __real__/__imag__ (or the short __real/__imag spellings) are
 // operator keywords in every mode; giving them a keyword token kind lets every type parser diagnose the former
-// (#5600, #5562) and expressions take the latter as unary operators (#5562). The ordinary sign-bit builtins (#5565)
-// are recognized by name length the same way, so their fixed identifier ids and the baked predefines stay
-// unchanged. Ordinary baked identifiers skip the length test; persistent batch mode's wf_t1_store_kind() can call
-// this per stored token, where the lengths filter keeps the memcmp off the common path.
+// (#5600, #5562) and expressions take the latter as unary operators (#5562). Recognize the sign-bit builtins
+// (#5565) and the shorter `__alignof` spelling (#6842) by length too, keeping fixed ids and baked predefines
+// unchanged. Ordinary baked identifiers skip the length test. In persistent batch mode wf_t1_store_kind() can
+// call this per stored token, where the length filter keeps memcmp off the common path.
 static inline uint8_t wf_kw_kind_for_eng(const WfEngine* eng, uint32_t id)
 {
     uint8_t result = wf_kw_kind_for_id(id);
@@ -261,6 +261,10 @@ static inline uint8_t wf_kw_kind_for_eng(const WfEngine* eng, uint32_t id)
                      (len == 9u && memcmp(name, "__complex", 9u) == 0))
             {
                 result = WF_TOK_KW_COMPLEX;
+            }
+            else if (len == 9u && memcmp(name, "__alignof", 9u) == 0)
+            {
+                result = WF_TOK_KW_ALIGNOF;
             }
         }
         else if (len == 8u || len == 6u)

@@ -165,6 +165,9 @@ static int alignments(long* out, int n, const unsigned char* bytes)
         _Alignof(__typeof__(same[0] + 1L)));
     PUT(__alignof__(*q));
     PUT(__alignof__(p->value));
+    PUT(__alignof(int));
+    PUT(__alignof(*q));
+    PUT(__alignof(p->value));
     PUT(local + second + filler);
     PUT(_Generic(&local, int*: 1, default: 2));
     PUT(_Generic(&p->value, const int*: 1, default: 2));
