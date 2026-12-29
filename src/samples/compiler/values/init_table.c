@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+
+// Arrays whose initializer changes shape inside a run of integer records (#6506).
+enum
+{
+    BT_NEG = -17,
+    BT_A = 3,
+    BT_B = 48,
+    BT_C = 192
+};
+
+// The seventh field straddles bit 64. Bits that the signed enumerator fills must survive both shifts.
+typedef struct __attribute__((packed))
+{
+    unsigned a : 7;
+    unsigned b : 9;
+    unsigned c : 13;
+    unsigned d : 8;
+    unsigned e : 11;
+    unsigned f : 13;
+    signed g : 9;
+    unsigned h : 10;
+    unsigned i : 8;
+    unsigned j : 16;
+    unsigned k : 12;
+} BtSplit;
+
+#define BT_SPLIT(x, y) { x, 511, 7711, BT_B, 1600, 4782, y, 1019, 56, 45678ULL, 3123 }
+#define BT_SPLITS                                      \
+    BT_SPLIT(1, BT_NEG), BT_SPLIT(2, BT_A),            \
+    BT_SPLIT(3, BT_B), BT_SPLIT(4, BT_C),              \
+    BT_SPLIT(5, BT_B), BT_SPLIT(6, BT_NEG),            \
+    BT_SPLIT(7, BT_C), BT_SPLIT(8, BT_A)
+
+static const BtSplit bt_split[] = {
+    BT_SPLITS, BT_SPLITS, BT_SPLIT(9, BT_NEG), BT_SPLIT(10, BT_C), BT_SPLIT(11, BT_A),
+    [24] = BT_SPLIT(12, -1), BT_SPLITS, [3].g = -99, [2].f = 417
+};
+
+// Exactly 32 values put the final brace and comma past the first 64 tokens.
+#define BT_BITS(x) unsigned x##0 : 4, x##1 : 4, x##2 : 4, x##3 : 4, x##4 : 4, x##5 : 4, x##6 : 4, x##7 : 4
+typedef struct
+{
+    BT_BITS(a);
+    BT_BITS(b);
+    BT_BITS(c);
+    BT_BITS(d);
+} BtWide;
+#define BT_OCTET(x) x, 1, 2, 3, 4, 5, 6, x
+#define BT_WIDE(x) { BT_OCTET(x), BT_OCTET(8), BT_OCTET(12), BT_OCTET(x) }
+
+static const BtWide bt_wide[] = {
+    BT_WIDE(1), BT_WIDE(2), BT_WIDE(3), BT_WIDE(4), BT_WIDE(5), BT_WIDE(6), BT_WIDE(7), BT_WIDE(8),
+    BT_WIDE(9), BT_WIDE(10), BT_WIDE(11), BT_WIDE(12), BT_WIDE(13), BT_WIDE(14), BT_WIDE(15)
+};
+
+typedef struct
+{
+    unsigned long long mask;
+    unsigned char a, b, c, d, e, f, g, h;
+} BtFlags;
+
+#define BT_FLAGS(x, v) { x, 0, BT_A | v, 2, 3, BT_B | BT_A | v, 5, 6, v }
+#define BT_EIGHT                                          \
+    BT_FLAGS(0x100000005ULL, BT_B), BT_FLAGS(2ULL, BT_C),  \
+    BT_FLAGS(3ULL, BT_B), BT_FLAGS(4ULL, BT_A),            \
+    BT_FLAGS(5ULL, BT_A), BT_FLAGS(6ULL, BT_C),            \
+    BT_FLAGS(7ULL, BT_B), BT_FLAGS(0xffffffffffffffffULL, BT_C)
+
+static _Thread_local BtFlags bt_flags[25] = {
+    BT_EIGHT, BT_EIGHT, { 11ULL, 4, BT_A | BT_C, 2, 3, BT_B | BT_A, 5, 6, 9 }, BT_EIGHT
+};
+
+typedef struct
+{
+    unsigned char code : 4;
+    unsigned char bits : 4;
+    unsigned short widths[3];
+    union
+    {
+        unsigned char small;
+        unsigned short large;
+        struct
+        {
+            unsigned char mode;
+            union
+            {
+                unsigned char lo;
+                unsigned short full;
+            } id;
+        } pair;
+    } detail;
+    unsigned char end;
+} BtNested;
+
+// The designators change without changing any token kind. A short array clears its omitted elements.
+// The repeated group crosses the streaming boundary of the small tiles.
+#define BT_VALUE_lo 19
+#define BT_VALUE_full 531
+#define BT_VALUE_small 9
+#define BT_VALUE_large 777
+#define BT_PAIR(x, y) { 1, 3, { x, 2, 3 }, { .pair = { 7, { .y = BT_VALUE_##y } } }, 1ULL }
+#define BT_ROW(x, y) { 2, 4, { x, 8 }, { .y = BT_VALUE_##y }, 2ULL }
+#define BT_GROUP                                                                                     \
+    BT_PAIR(1, lo), BT_PAIR(2, lo), BT_PAIR(3, lo), BT_PAIR(4, lo), BT_PAIR(5, lo),                   \
+    BT_PAIR(6, lo), BT_PAIR(7, lo), BT_PAIR(8, lo), BT_PAIR(9, lo), BT_PAIR(10, full),                 \
+    BT_ROW(11, small), BT_ROW(12, small), BT_ROW(13, small), BT_ROW(14, small), BT_ROW(15, large),     \
+    BT_ROW(16, large), BT_ROW(17, large), BT_ROW(18, large), BT_ROW(19, large), BT_ROW(20, large)
+#define BT_FOUR BT_GROUP, BT_GROUP, BT_GROUP, BT_GROUP
+#define BT_SIXTEEN BT_FOUR, BT_FOUR, BT_FOUR, BT_FOUR
+
+static const BtNested bt_nested[] = {
+    BT_SIXTEEN, BT_SIXTEEN, { 3, 0, { 5 }, { .large = 91 }, 7 }
+};
+
+#define BT_COUNT(a) (sizeof(a) / sizeof((a)[0]))
+#define BT_ADD(x) h = h * 97u + (unsigned long long)(x)
+
+unsigned long long bt_check(void)
+{
+    unsigned long long h = 0u;
+    for (unsigned i = 0u; i < BT_COUNT(bt_split); i += 1u)
+    {
+        const BtSplit* p = &bt_split[i];
+        BT_ADD(p->a + p->b + p->c + p->d + p->e);
+        BT_ADD(p->f);
+        BT_ADD(p->g);
+        BT_ADD(p->h + p->i + p->j + p->k);
+    }
+    for (unsigned i = 0u; i < BT_COUNT(bt_wide); i += 1u)
+    {
+        const BtWide* p = &bt_wide[i];
+        BT_ADD(p->a0 + 2 * p->b7 + 4 * p->c0 + 8 * p->d7);
+    }
+    for (unsigned i = 0u; i < BT_COUNT(bt_flags); i += 1u)
+    {
+        const BtFlags* p = &bt_flags[i];
+        BT_ADD(p->mask);
+        BT_ADD(p->a + p->b + p->c + p->d + p->e + p->f + p->g + p->h);
+    }
+    for (unsigned i = 0u; i < BT_COUNT(bt_nested); i += 1u)
+    {
+        const BtNested* p = &bt_nested[i];
+        const unsigned n = p->widths[0];
+        BT_ADD(n + p->bits + p->end + p->widths[1] + p->widths[2]);
+        if (p->code == 1)
+        {
+            BT_ADD(p->detail.pair.mode);
+            BT_ADD(n == 10 ? p->detail.pair.id.full : p->detail.pair.id.lo);
+        }
+        else
+        {
+            BT_ADD(n >= 11 && n <= 14 ? p->detail.small : p->detail.large);
+        }
+    }
+    return h;
+}
