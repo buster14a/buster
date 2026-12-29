@@ -321,6 +321,7 @@ struct WfVlUnit
 // redeclare.c has names that are declared more than once at file scope (#6202, T4): what their composite type is, seen from another
 // unit too, functions declared through a typedef anywhere in a list, and which of two bodies counts. scopes.c has names that blocks
 // and parameter lists declare again: which declaration each use means.
+// block_linkage.c has objects and functions that blocks declare: which object that is, and its type and its name behind the block.
 // init_string.c and init_arith.c cover the short string initializer and constant arithmetic slices of #5578:
 // brace-enclosed strings for declared and unsized arrays (file-scope, static locals, automatic, nested members and rows
 // with trailing commas, and compound literals), the address of a string literal, and mixed floating/integer constant
@@ -698,6 +699,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "return_bounds", false },
     { "return_expressions", false },
     { "scalar_excess", true },
+    { "block_linkage", true },
     { "scopes", true },
     { "sizeof_operand", true },
     { "spell_batch", true },
@@ -1205,6 +1207,7 @@ static const WfVlRow wf_vl_no_parameters[] = {
     { "double f() { return 0; } double f(); double f(int);", NULL, true },
     { "int f(); int f() { return 0; } int f(int);", NULL, true },
     { "int f() { return 0; } int g(void) { return f(1) + f(); }", NULL, true },
+    { "int g(void) { int h(); return 1; } int f() { return 0; } int f(int);", NULL, false },
 };
 
 // A function with 1,792 tags uses a struct whose list has 112 more and needs another such struct, and so on. The names of each are hidden while

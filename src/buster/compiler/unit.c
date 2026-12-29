@@ -1820,6 +1820,11 @@ static void wf_engine_destroy(WfEngine* eng)
         (void)munmap(eng->list_names, BUSTER_WF_MAX_LIST_NAMES * sizeof(WfListName));
         eng->list_names = NULL;
     }
+    if (eng->linked != NULL)
+    {
+        (void)munmap(eng->linked, sizeof(WfLinkedNames));
+        eng->linked = NULL;
+    }
     if (eng->fn_target_bits != NULL)
     {
         (void)munmap(eng->fn_target_bits, BUSTER_WF_MAX_IDENTS);
@@ -2505,6 +2510,10 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->pragma_fenv_access = 0u;
     eng->undo_count = 0u;
     eng->undo_base = 0u;
+    if (BUSTER_UNLIKELY((eng->linked_count | eng->linked_noted | eng->linked_readings) != 0u))
+    {
+        wf_forget_linked_cold(eng);
+    }
     eng->tag_undo_count = 0u;
     eng->hidden_name_count = 0u;
     eng->hidden_tag_count = 0u;
@@ -5453,6 +5462,10 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
         {
             eng->stats.lower_ns += wf_now_ns() - ti0;
         }
+    }
+    if (BUSTER_UNLIKELY(eng->linked_count != 0u) && !eng->failed)
+    {
+        wf_check_linked_cold(eng);
     }
 
     const uint64_t te0 = timed ? wf_now_ns() : 0u;

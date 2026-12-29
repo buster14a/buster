@@ -1019,10 +1019,7 @@ static WfB1Val wf_sink_eval_undeclared_ident_cold(WfB1SinkCtx* sink, uint32_t id
     }
     else if (is_call_site)
     {
-        if (!wf_unbound_has_sym(eng, id))
-        {
-            wf_fail_undeclared_cold(eng, id, "call of undeclared function");
-        }
+        wf_fail_undeclared_cold(eng, id, "call of undeclared function");
         const uint32_t sym = wf_b1_get_or_add_ident_sym(fc->mc, id, true, WF_IR_TY_I32);
         iv = wf_b1_v_make_fn_sym(sym, id, wf_ty_scalar(2u, false), 0u);
     }
@@ -1313,7 +1310,8 @@ static uint32_t wf_sink_populate_fn_cache_cold(WfB1FnCtx* fc, uint32_t id)
                 }
             }
         }
-        mc->ident_fn_cache[id] = (uint16_t)out_ci;
+        // What a block declares ends with it (C17 6.2.1p4).
+        mc->ident_fn_cache[id] = wf_undo_of(eng, id) == UINT32_MAX ? (uint16_t)out_ci : 0u;
     }
     return out_ci;
 }
@@ -6899,7 +6897,7 @@ static uint32_t wf_sink_local_decl_special_cold(WfB1SinkCtx* sink, const WfB1dDe
     }
     else if (d->is_fn_proto && d->params != 0u && v_id != 0u && v_id <= eng->ident_count && !wf_b1d_is_local_ident(fc->mc, v_id) && eng->binds[v_id] == 0u)
     {
-        wf_declare_local(eng, v_id, wf_bind_block_proto_cold(eng, v_id, v_wty, d->params, body_end), d->code, fc->decl_at);
+        wf_declare_block_fn_cold(eng, v_id, wf_bind_block_proto_cold(eng, v_id, v_wty, d->params, body_end), d->code, fc->decl_at);
     }
     else if (d->is_fn_proto && (v_id == 0u || v_id > eng->ident_count || wf_b1d_is_local_ident(fc->mc, v_id) ||
                                 wf_bind_sym_kind(eng->binds[v_id]) != WF_SYM_FUNC))
@@ -6914,8 +6912,8 @@ static uint32_t wf_sink_local_decl_special_cold(WfB1SinkCtx* sink, const WfB1dDe
     {
         if (d->is_fn_proto && v_id != 0u && v_id <= eng->ident_count)
         {
-            wf_b1_materialize_proto(eng, v_id);
-            wf_declare_visible_fn(eng, v_id, fc->decl_at);
+            wf_declare_block_fn_cold(eng, v_id, wf_bind_block_proto_cold(eng, v_id, v_wty, d->params, body_end), d->code, fc->decl_at);
+            fc->mc->ident_fn_cache[v_id] = 0u;
         }
         else if (v_id != 0u && !d->is_fn_proto)
         {
@@ -6924,14 +6922,9 @@ static uint32_t wf_sink_local_decl_special_cold(WfB1SinkCtx* sink, const WfB1dDe
             {
                 wf_b1_mark_thread_local(fc->mc, sym);
             }
-            // A block around this one may have declared it, too, and with a size.
-            const WfB1LocFast outer = fc->mc->loc_fast[v_id];
-            const WfType asked = wf_type_make(v_wty, d->code);
-            const bool outer_static = wf_b1d_is_local_ident(fc->mc, v_id) && (outer.aux & BUSTER_WF_B1_LOC_STATIC) != 0u;
-            const bool again = outer_static && (v_wty & BUSTER_WF_TY_ARRAY) != 0u &&
-                               wf_type_byte_size(eng, v_wty) == 0u;
-            const WfType whole = again ? wf_composite_array_cold(eng, wf_type_make(outer.wf_ty, wf_ident_code(eng, v_id)), asked) : wf_composite_array(eng, v_id, asked);
+            const bool outer_static = wf_b1d_is_local_ident(fc->mc, v_id) && (fc->mc->loc_fast[v_id].aux & BUSTER_WF_B1_LOC_STATIC) != 0u;
             const uint32_t earlier = outer_static ? wf_own_align_code_cold(eng, v_id) : wf_object_align_code(eng, v_id);
+            const WfType whole = wf_declare_block_object_cold(eng, v_id, wf_type_make(v_wty, d->code), ds->is_thread_local);
             // Only what a block declares with linkage has this binding there (wf_local_is_linked).
             (void)wf_b1_refuse_type(fc, whole.word);
             wf_b1_loc_push(fc, v_id, wf_bind_sym(ds->is_thread_local ? WF_SYM_TLS : WF_SYM_GLOBAL_DATA, whole.word), whole.code, UINT32_MAX, sym, whole.word, v_oty, 2u);
@@ -8075,6 +8068,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
     uint32_t* const saved_d = tile->data;
     const uint32_t saved_cnt = tile->count;
     wf_inl_start(mc, fn_desc_idx);
+    const WfLinkedReading reading = wf_linked_begin(eng, fn->name_id);
 
     // Resolve lazy parameters if this was a deferred static/inline function.
     const uint32_t* pids = s->param_ids + fn->param_off;
@@ -8424,6 +8418,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
     tile->count = saved_cnt;
     eng->tok_kind = saved_k;
     eng->tok_data = saved_d;
+    wf_linked_end(eng, &reading, ok);
     return ok;
 }
 
