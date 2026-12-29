@@ -3237,37 +3237,52 @@ static uint64_t wf_skip_hash_name_cold(WfEngine* eng, const uint8_t* src, uint64
     return result;
 }
 
-// The last '*' in the 256 bytes before `to` that a slash or a backslash stands beside, or that is its line's first, or 0.
-static inline __attribute__((always_inline)) uint64_t wf_skip_last_star(const uint8_t* src, uint64_t to)
+// Those of the stars at `at`, each first on its physical line, whose newline may be escaped.
+BUSTER_WF_PRESERVE_TAIL_COLD
+static uint64_t wf_skip_stars_escaped_cold(const uint8_t* src, uint64_t at, uint64_t stars)
 {
-    const __m512i sides = _mm512_broadcast_i32x4(_mm_setr_epi8(1, 0, 0, 0, 0, 0, 0, 0, 0, 0, '\n', 0, '\\', 0, 0, '/'));
-    uint64_t stars[5];
-    uint32_t some = 16u;
-    stars[4] = 0u;
-    for (uint32_t i = 0u; i < 4u; i += 1u)
+    uint64_t result = 0u;
+    for (; stars != 0u; stars &= stars - 1u)
     {
-        const uint8_t* const block = src + to - 64u * (i + 1u);
-        const __m512i before = _mm512_loadu_si512((const void*)(block - 1u));
-        const __m512i behind = _mm512_loadu_si512((const void*)(block + 1u));
-        const __mmask64 star = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)block), _mm512_set1_epi8('*'));
-        stars[i] = (uint64_t)_kor_mask64(_mm512_mask_cmpeq_epi8_mask(star, before, _mm512_shuffle_epi8(sides, before)), _mm512_mask_cmpeq_epi8_mask(star, behind, _mm512_shuffle_epi8(sides, behind)));
-        some |= (uint32_t)(stars[i] != 0u) << i;
+        result |= wf_newline_maybe_escaped(src, at + (uint64_t)_tzcnt_u64(stars)) ? _blsi_u64(stars) : 0u;
     }
-    const uint32_t i = (uint32_t)_tzcnt_u32(some);
-    return i < 4u ? to - 64u * i - 1u - (uint64_t)_lzcnt_u64(stars[i]) : 0u;
+    return result;
 }
 
-// Whether the text between `from`, which lies outside comments, and `to`, a line's start, may leave `to` inside a block comment: not without a '*'
-// beside a slash, nor when the last such '*' closes one and opens none. A splice may stand between the two.
+// Whether the text between `from`, which lies outside comments, and `to`, a line's start, may leave `to` inside a block
+// comment: not without a '*' beside a slash, nor when the last such '*' closes one and opens none.
 static inline __attribute__((always_inline)) bool wf_skip_maybe_in_comment(const uint8_t* src, uint64_t from, uint64_t to)
 {
-    uint64_t star = wf_skip_last_star(src, to);
-    while (BUSTER_UNLIKELY(star == 0u) && to > from + 256u)
+    const __m512i vstar = _mm512_set1_epi8('*');
+    bool maybe = false;
+    uint64_t p = to;
+    while (p > from)
     {
-        to -= 256u;
-        star = wf_skip_last_star(src, to);
+        const uint64_t at = p - from > 64u ? p - 64u : from;
+        const uint64_t stars = _bzhi_u64((uint64_t)_mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(src + at)), vstar), (uint32_t)(p - at));
+        p = at;
+        if (stars != 0u)
+        {
+            const __m512i vslash = _mm512_set1_epi8('/');
+            const __m512i vbackslash = _mm512_set1_epi8('\\');
+            const __m512i next = _mm512_loadu_si512((const void*)(src + at + 1u));
+            const __mmask64 slashes = _kor_mask64(_mm512_cmpeq_epi8_mask(next, vslash), _mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(src + at - 1u)), vslash));
+            // A splice may stand between the two: a backslash behind the star, or an escaped newline before it.
+            const uint64_t first = stars & (uint64_t)_mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(src + at - 1u)), _mm512_set1_epi8('\n'));
+            uint64_t delimiters = stars & (uint64_t)_kor_mask64(slashes, _mm512_cmpeq_epi8_mask(next, vbackslash));
+            if (BUSTER_UNLIKELY(first != 0u))
+            {
+                delimiters |= wf_skip_stars_escaped_cold(src, at, first);
+            }
+            if (delimiters != 0u)
+            {
+                const uint64_t star = at + (63u - (uint32_t)_lzcnt_u64(delimiters));
+                maybe = src[star + 1u] != '/' || src[star - 1u] == '/' || (src[star - 1u] == '\n' && wf_newline_maybe_escaped(src, star));
+                p = from;
+            }
+        }
     }
-    return (star >= from) & (star != 0u) & ((src[star + 1u] != '/') | (src[star - 1u] == '/') | ((src[star - 1u] == '\n') & wf_newline_maybe_escaped(src, star)));
+    return maybe;
 }
 
 // The file ends inside the skipped group whose text starts at `from` (#5294), or inside a comment there (#6185).
@@ -3382,8 +3397,7 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, u
             wf_cond_else_misplaced_cold(eng, mode, true);
         }
     }
-    // 256 bytes a round, which most groups end in: which '#' is the first that may be a conditional's comes from the four blocks' masks, without a
-    // branch on any of them. Only that '#' needs a look back for comments to the last place known to lie outside one.
+    // Only a possible conditional needs a look back for comments to the last place known to lie outside one.
     // The source's BUSTER_WF_SRC_PAD zero bytes let the loads run past len.
     WfSkipLex lex = {
         .pos = pos,
@@ -3391,33 +3405,23 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, u
         .first = src[pos - 1u] == '\n',
     };
     bool done = false;
+    __mmask64 stars = 0u; // whether there is any '*' since lex.settled
     while (pos < len && !done)
     {
-        uint64_t names[4];
-        uint64_t markers[4];
-        uint32_t some = 0u; // the blocks with names left
+        const __m512i v = _mm512_loadu_si512((const void*)(src + pos));
+        stars = _kor_mask64(stars, _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('*')));
+        const __m512i lookup = _mm512_broadcast_i32x4(_mm_setr_epi8(1, 0, 0, '#', 0, '%', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
+        const uint64_t markers = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_shuffle_epi8(lookup, v));
         const uint64_t base = pos;
-        for (uint32_t i = 0u; i < 4u; i += 1u)
+        pos += 64u;
+        uint64_t names = wf_skip_name_candidates(src + base, markers);
+        while (names != 0u && !done)
         {
-            // Behind the text's end the padding is read again.
-            const uint8_t* const block = src + (base + 64u * i < len ? base + 64u * i : len);
-            const __m512i v = _mm512_loadu_si512((const void*)block);
-            const __m512i lookup = _mm512_broadcast_i32x4(_mm_setr_epi8(1, 0, 0, '#', 0, '%', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
-            markers[i] = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_shuffle_epi8(lookup, v));
-            names[i] = wf_skip_name_candidates(block, markers[i]);
-            some |= (uint32_t)(names[i] != 0u) << i;
-        }
-        pos += 256u;
-        while (some != 0u && !done)
-        {
-            const uint32_t i = (uint32_t)_tzcnt_u32(some);
-            const uint64_t at = base + 64u * i;
             // The last marker up to and including this bit is the one that sent the carry.
-            const uint64_t hpos = at + (63u - (uint64_t)_lzcnt_u64(markers[i] & _blsmsk_u64(names[i])));
-            const uint64_t name_bit = (uint64_t)_tzcnt_u64(names[i]);
-            uint64_t q = at + name_bit + 1u;
-            names[i] &= names[i] - 1u;
-            some &= ~((uint32_t)(names[i] == 0u) << i);
+            const uint64_t hpos = base + (63u - (uint64_t)_lzcnt_u64(markers & _blsmsk_u64(names)));
+            const uint64_t name_bit = (uint64_t)_tzcnt_u64(names);
+            uint64_t q = base + name_bit + 1u;
+            names &= names - 1u;
             if (BUSTER_UNLIKELY(hpos >= len))
             {
                 break;
@@ -3444,12 +3448,8 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, u
             {
                 continue;
             }
-            // Up to 15 blanks may stand before it on its line.
-            const __m128i line = _mm_loadu_si128((const __m128i*)(const void*)(src + hpos - 16u));
-            const uint32_t blanks = (uint32_t)_mm_movemask_epi8(_mm_or_si128(_mm_cmpeq_epi8(line, _mm_set1_epi8(' ')), _mm_cmpeq_epi8(line, _mm_set1_epi8('\t'))));
-            const uint64_t start = hpos - (uint64_t)_lzcnt_u32(~(blanks << 16));
-            const bool plain = prefix != 4u && start >= lex.settled && src[start - 1u] == '\n' && !wf_newline_maybe_escaped(src, start);
-            if (BUSTER_UNLIKELY(!plain || wf_skip_maybe_in_comment(src, lex.settled, hpos)))
+            const bool plain = prefix != 4u && src[hpos - 1u] == '\n' && !wf_newline_maybe_escaped(src, hpos) && lex.settled <= hpos;
+            if (BUSTER_UNLIKELY(!plain || (stars != 0u && wf_skip_maybe_in_comment(src, lex.settled, hpos))))
             {
                 q = wf_skip_hash_name_cold(eng, src, len, hpos, q, &lex);
                 if (BUSTER_UNLIKELY(eng->failed))
@@ -3462,7 +3462,7 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, u
                 {
                     if (lex.settled >= pos)
                     {
-                        // The rest of these bytes, and maybe more, lies in the comment or literal around this '#'.
+                        // The rest of these 64 bytes, and maybe more, lies in the comment or literal around this '#'.
                         pos = lex.settled;
                         break;
                     }
@@ -3472,6 +3472,7 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, u
             lex.pos = hpos;
             lex.settled = hpos;
             lex.first = false;
+            stars = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('*'));
             const uint32_t word = wf_dir_word(src + q);
             if (word >= WF_DIR_IF && word <= WF_DIR_IFDEF)
             {
@@ -3547,6 +3548,7 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, u
                     lex.pos = pos;
                     lex.settled = pos;
                     lex.first = true;
+                    stars = 0u;
                     break;
                 }
             }
@@ -6093,27 +6095,18 @@ static inline __attribute__((always_inline)) uint64_t wf_dir_comment_end(WfEngin
     uint64_t p = pos;
     while (result == 0u && p < len)
     {
-        // Most comments end within 256 bytes, but not in the same one of the four blocks.
-        uint64_t close[4];
-        uint32_t some = 16u;
-        for (uint32_t i = 0u; i < 4u; i += 1u)
+        const __mmask64 star = wf_star_or_newline(_mm512_loadu_si512((const void*)(src + p)));
+        const uint64_t close = (uint64_t)_mm512_mask_cmpeq_epi8_mask(star, _mm512_loadu_si512((const void*)(src + p + 1u)), vslash);
+        if (close != 0u)
         {
-            const uint8_t* const block = src + (p + 64u * i < len ? p + 64u * i : len);
-            const __mmask64 star = wf_star_or_newline(_mm512_loadu_si512((const void*)block));
-            close[i] = (uint64_t)_mm512_mask_cmpeq_epi8_mask(star, _mm512_loadu_si512((const void*)(block + 1u)), vslash);
-            some |= (uint32_t)(close[i] != 0u) << i;
-        }
-        const uint32_t i = (uint32_t)_tzcnt_u32(some);
-        if (BUSTER_LIKELY(i < 4u))
-        {
-            const uint64_t slash = p + 64u * i + (uint64_t)_tzcnt_u64(close[i]) + 1u;
+            const uint64_t slash = p + (uint64_t)_tzcnt_u64(close) + 1u;
             // A line of the comment that starts with a slash: a splice may cut a `*/` there (#5969).
             result = BUSTER_LIKELY(src[slash - 1u] == '*') ? slash + 1u : wf_comment_spliced_close_cold(eng, pos, slash);
             p = slash + 1u;
         }
         else
         {
-            p += 256u;
+            p += 64u;
         }
     }
     return result <= len ? result : 0u;
@@ -6154,11 +6147,8 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
         bool stop_lex = false;
         uint32_t next_def_streak = 0u;
         const uint64_t len = (uint64_t)eng->cur_src_end;
-        // Up to 15 blanks stand before the word, and whether there are any is as good as random.
-        const __m128i gap = _mm_loadu_si128((const __m128i*)(const void*)(src + pos + 1u));
-        const uint32_t blanks = (uint32_t)_mm_movemask_epi8(_mm_or_si128(_mm_cmpeq_epi8(gap, _mm_set1_epi8(' ')), _mm_cmpeq_epi8(gap, _mm_set1_epi8('\t'))));
-        uint64_t hp = pos + 1u + (uint64_t)_tzcnt_u32(~blanks);
-        if (BUSTER_UNLIKELY(blanks == 0xffffu))
+        uint64_t hp = pos + 1u;
+        if (BUSTER_UNLIKELY(hp < len && src[hp] <= ' '))
         {
             hp = wf_skip_htab_simd16(src, hp, len);
         }
