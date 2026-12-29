@@ -1103,7 +1103,7 @@ static bool wf_list_holds(const char* list, const char* name)
 
 // Whether the gate runs: --only absent, `all`, or a list that holds it, and --except's list doesn't. The msan and tsan
 // gates (#5467), the csmith gate (#5524), the equiv gate (#6249), the number gate (#6274) and the gen gate (#5638) run only where the
-// list names them: `all` is the fifteen gates every pull request runs, msan and tsan are the merge queue's items, equiv runs beside
+// list names them: `all` is the sixteen gates every pull request runs, msan and tsan are the merge queue's items, equiv runs beside
 // msan, and csmith, which needs Csmith, number, and gen, which needs gcc, beside tsan.
 static bool wf_gate_selected(const WfGateCfg* cfg, const char* name)
 {
@@ -1610,12 +1610,12 @@ static const char* const wf_build_logs[BUSTER_WF_BUILD_COUNT] = {
 #define BUSTER_WF_PROGRAM_GATES "self,tile,ctest,sqlite,lua,musl,rad,skip"
 static const char* const wf_build_users[BUSTER_WF_BUILD_COUNT] = {
     BUSTER_WF_PROGRAM_GATES,
-    BUSTER_WF_PROGRAM_GATES ",libraries,objcheck,calls,tsan,csmith,equiv,number,gen",
+    BUSTER_WF_PROGRAM_GATES ",libraries,objcheck,tokfuzz,calls,tsan,csmith,equiv,number,gen",
     "san",
     "self,ctest,sqlite,lua,musl,rad,libraries",
     "msan",
     "tsan",
-    "self,ctest,sqlite,lua,musl,rad,libraries,objcheck,calls,csmith,equiv,number,gen",
+    "self,ctest,sqlite,lua,musl,rad,libraries,objcheck,tokfuzz,calls,csmith,equiv,number,gen",
     "opt",
     "san",
     "opt",
@@ -1638,7 +1638,7 @@ static const char* const wf_build_users[BUSTER_WF_BUILD_COUNT] = {
     "number",
 };
 static const char* const wf_gate_names[] = {
-    "all", "build", "self", "tile", "ctest", "sqlite", "lua", "musl", "rad", "libraries", "skip", "objcheck", "opt", "san", "cxx", "calls", "msan", "tsan", "csmith", "equiv", "number", "gen",
+    "all", "build", "self", "tile", "ctest", "sqlite", "lua", "musl", "rad", "libraries", "skip", "tokfuzz", "objcheck", "opt", "san", "cxx", "calls", "msan", "tsan", "csmith", "equiv", "number", "gen",
 };
 #define BUSTER_WF_GATE_NAMES (sizeof(wf_gate_names) / sizeof(wf_gate_names[0]))
 
@@ -2466,7 +2466,7 @@ static bool wf_gate_build(const WfGateCfg* cfg)
         av[i][k] = NULL;
     }
 
-    // Build what the selected gates use (#5966). On the vector row, calls adds the two static C drivers to w2.
+    // Build what the selected gates use (#5966). calls and self share the two static C drivers on w3.
     // The comparison on w1 needs both of them too.
     bool alone = false;
     bool want[BUSTER_WF_BUILD_COUNT];
@@ -5462,12 +5462,14 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
     {
         // 9b. SQLite0 + SQLite14
         {
-            char sql_inc[PATH_MAX + 32], sql_c[PATH_MAX], out_o[PATH_MAX];
+            // One directory that doesn't exist and one that is given twice (#6574).
+            char sql_inc[PATH_MAX + 32], sql_again[PATH_MAX + 32], sql_c[PATH_MAX], out_o[PATH_MAX];
             snprintf(sql_inc, sizeof(sql_inc), "-I%s/sqlite", cfg->corpus);
+            snprintf(sql_again, sizeof(sql_again), "-I%s/sqlite/.", cfg->corpus);
             snprintf(sql_c, sizeof(sql_c), "%s/sqlite/sqlite3.c", cfg->corpus);
             snprintf(out_o, sizeof(out_o), "%s/san_sql.o", cfg->tmp_dir);
             char* av[] = {
-                (char*)bin, "-w", "-c", sql_inc,
+                (char*)bin, "-w", "-c", sql_inc, "-Inone", sql_again,
                 "-DSQLITE_ENABLE_FTS4", "-DSQLITE_ENABLE_FTS5", "-DSQLITE_ENABLE_RTREE",
                 "-DSQLITE_ENABLE_MATH_FUNCTIONS", "-DSQLITE_THREADSAFE=0",
                 sql_c, "-o", out_o, NULL,
@@ -5686,6 +5688,7 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "complex_fold",
                                 "cond",
                                 "const_arith",
+                                "const_values",
                                 "decl_phrase",
                                 "def_burst",
                                 "dense",
@@ -5709,8 +5712,11 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "kr_declarator_callee",
                                 "kr_declarator_caller",
                                 "lazy_member",
+                                "limits",
+                                "limits_held",
                                 "line_marker",
                                 "line_sat",
+                                "literal_init",
                                 "literals",
                                 "local_init",
                                 "long_double_conv",
@@ -6197,6 +6203,7 @@ static bool wf_gate_opt_corpora(const WfGateCfg* cfg, pid_t* exec, const char* e
 #include "gates_equiv.c"
 #include "gates_number.c"
 #include "gates_cxx.c"
+#include "gates_tokfuzz.c"
 
 // ---------------------------------------------------------------------------
 // Gate 11: the optimizing compiler's wf_opt_* suites (#5966), which need none of the programs the gates before it run
@@ -6765,7 +6772,7 @@ static bool wf_inputs_present(WfGateCfg* cfg, bool rad_system)
     const bool tsan = wf_gate_selected(cfg, "tsan");
     const bool skip = wf_gate_selected(cfg, "skip");
     const bool opt = wf_gate_selected(cfg, "opt");
-    const bool objects = wf_gate_selected(cfg, "objcheck") || wf_gate_selected(cfg, "equiv") || wf_gate_selected(cfg, "number");
+    const bool objects = wf_gate_selected(cfg, "objcheck") || wf_gate_selected(cfg, "equiv") || wf_gate_selected(cfg, "number") || wf_gate_selected(cfg, "tokfuzz");
     const bool rad = wf_gate_selected(cfg, "rad") || tile || opt || san || tsan || objects;
     char path[PATH_MAX + 64];
     static const char* const scripts[5] = { "arithmetic", "calls", "closures", "strings", "tables" };
@@ -7222,6 +7229,7 @@ static int wf_gates_main(int argc, char** argv)
             { "rad", wf_gate_rad, true },
             { "libraries", wf_gate_libraries, true },
             { "skip", wf_gate_skip, true },
+            { "tokfuzz", wf_gate_tokfuzz, true },
             { "objcheck", wf_gate_objcheck, false },
             { "opt", wf_gate_opt, false },
             { "san", wf_gate_san, false },

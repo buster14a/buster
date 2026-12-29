@@ -153,6 +153,8 @@ Part of [the wavefront guide](wavefront.md).
   does (`BUSTER_WF_EXPR_OSP_LIMIT`), as does a 16th cast, and `wf_sreg` has 128 entries, past the highest index
   that limit allows (71). The `values` suite requires that diagnostic, within 10 seconds, one past each limit and for
   968- and 2000-term `?:` chains, all of which clang compiles.
+- `loop_return.c` ([#6715](https://github.com/buster14a/buster/issues/6715)): a `return` that is the last statement of its
+  function, in a loop without braces. The loop's step and way back come behind it, not the epilogue, so it needs its jump.
 - `stmt_expr_return.c` and `stmt_expr_live.c` ([#6035](https://github.com/buster14a/buster/issues/6035)): a `return` in a
   statement expression, the second with values live around it.
   A `return` at the end of the text being lowered falls into the epilogue without a jump, which is right only for a
@@ -282,7 +284,8 @@ Part of [the wavefront guide](wavefront.md).
 - `ternary_wide.c` ([#6181](https://github.com/buster14a/buster/issues/6181)): `c ? a : b` with an `__int128` arm and
   another arithmetic arm. Both arms take their common type (C17 6.5.15p5): with a `float` or `double` arm the result
   is a floating value in a register, not an address like other results with a 16-byte arm (`wf_tern_reduce_i128_fp_cold`),
-  and with an `unsigned __int128` arm it is unsigned.
+  and with an `unsigned __int128` arm it is unsigned. One arm of type void leaves no value
+  ([#6499](https://github.com/buster14a/buster/issues/6499)).
 - `static_linkage.c` ([#5394](https://github.com/buster14a/buster/issues/5394)): ISO C17 §6.2.2 ¶4–5 internal-linkage
   inheritance (`STB_LOCAL`) from prior file-scope `static` and `static inline` function prototypes onto subsequent
   non-`static`, `extern`, `inline`, K&R, `ret_fnptr`, and `used` declarations/definitions, plus unreferenced
@@ -459,6 +462,12 @@ Part of [the wavefront guide](wavefront.md).
   by luck, so `expected` is also the object itself: the exchange always succeeds, and a store after it undoes it. In
   `buster-opt` the store has a block of its own (`wf_b1_begin_failed`), so operands, arguments and variables read before
   the exchange, and stepped before it (`a++`), are also used behind that block.
+- `atomic_128.c` ([#6679](https://github.com/buster14a/buster/issues/6679)): 16-byte (`__int128` and `unsigned __int128`) and
+  narrow (1 to 8-byte) GNU `__atomic_*` value builtins (`load_n`, `store_n`, `exchange_n`, `compare_exchange_n`,
+  `fetch_{add,sub,or,and,xor}`, `{add,sub}_fetch`) on both drivers against clang, with signed and unsigned types, conversions of
+  narrower and floating operands, live registers across calls, results used and unused, and barrier-synchronized four-thread
+  contention; `wf_opt_atomic16_calls` verifies the libatomic `*_16` relocations from both drivers, and `atomic_builtin_operands`
+  checks that unsupported operand types are refused before an object is written.
 - `atomic_objects.c` ([#5754](https://github.com/buster14a/buster/issues/5754)): pointers, `__int128`, `long double`, `__float128`,
   complex numbers, structs of 1 to 40 bytes and unions behind `_Atomic`, read, stored, stepped and updated through pointers, members,
   elements, calls, `?:` and commas, and initialized from plain ones. The harness prints every byte of the objects, padding
@@ -489,7 +498,8 @@ Part of [the wavefront guide](wavefront.md).
   precision in `wf_scan_addr_taken_cold` (`&p->f`, `&p->a.b`, `&p[i]`, `&(p->f)`, `&((p)[i])`, `&(*p)` keep
   pointer params/locals register-eligible) alongside mandatory soundness cases (`&p` later in same scope,
   `&(p)`, `&((p))`, outer-subscripted `(&p)[0]` / `(&(p))[0]` / `(&((p)))[0]`, inner `&p` inside `&p[...]`,
-  `(__typeof__(p)*)&p`, struct `&s.f` / `&(s.f)` / `&((s.f))`, inner-block shadowing, local 1D/2D/typedef
+  `(__typeof__(p)*)&p`, `&__extension__ x`, `&__real__ x` and `&_Generic(...)`, struct `&s.f` / `&(s.f)` /
+  `&((s.f))`, inner-block shadowing, local 1D/2D/typedef
   arrays and GCC vectors, pointer-to-array `&pa[i][j]` including the 5th callee-saved slot, inverted `&i[p]`,
   and the 64-entry `addr_taken_ids` overflow boundary at 63/64/65 real marks). The `values` suite verifies values
   against clang, checks `objdump -d` register vs stack homing, and verifies tile invariance from 16 to 80;
@@ -530,3 +540,9 @@ Part of [the wavefront guide](wavefront.md).
   cold-fallback boundaries (`> 6` GP, `> 8` XMM, SysV non-splitting overflow, `> 16 B` hidden `sret`,
   `_Bool`, variadic, and indirect calls). Verified against clang, at every tile target from 16 to 80, and
   under ASan+UBSan in `san`.
+- `switch_i128.c` ([#6239](https://github.com/buster14a/buster/issues/6239)): 128-bit `switch` dispatch on signed
+  and unsigned `__int128` in both `buster-cc` and `buster-opt` (zero fallbacks): cases differing only in the high
+  64 bits, negative and extreme constants, GNU case ranges (empty, full, spans above 2^64, crossing 0/2^64/2^127),
+  signed/unsigned 32- and 64-bit enumerators, fallthrough, missing default, nested mixed-width switches, loops with
+  mutation and side effects, constant selectors, 52 cases, pointers and globals. Verified against clang, at every
+  tile target from 16 to 80, and under ASan+UBSan in `san`.
