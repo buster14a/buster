@@ -32638,6 +32638,7 @@ static uint32_t wf_parse_decl_item_cold(
     const uint32_t* const datas = tile->data;
     const bool may_be_abstract = mode == WF_DECL_MODE_PROTOTYPE_PARAM || mode == WF_DECL_MODE_TYPE_NAME;
     const bool param_extents = mode == WF_DECL_MODE_PROTOTYPE_PARAM || mode == WF_DECL_MODE_OLD_STYLE_PARAM;
+    const bool may_vary = mode != WF_DECL_MODE_FILE || eng->local_scope_depth != 0u; // nothing at file scope has a variable size
     WfDeclLevel lv[8];
     memset(lv, 0, sizeof(lv));
     uint32_t L = 0u;
@@ -32723,7 +32724,7 @@ static uint32_t wf_parse_decl_item_cold(
                     {
                         if (p < limit && kinds[p] != WF_TOK_RBRACKET)
                         {
-                            d = wf_count_of_dim(wf_eval_array_bound_cold(eng, p, limit, &p, true, false, false));
+                            d = wf_count_of_dim(wf_eval_array_bound_cold(eng, p, limit, &p, may_vary, false, false));
                         }
                         wf_expect(eng, p >= limit || kinds[p] == WF_TOK_RBRACKET || eng->local_scope_depth != 0u, p);
                         if (p < limit && kinds[p] == WF_TOK_RBRACKET)
