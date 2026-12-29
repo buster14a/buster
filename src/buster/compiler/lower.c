@@ -255,7 +255,7 @@ static WfHiddenScopes wf_hide_scopes_cold(WfEngine* eng)
     if (names + was.names > BUSTER_WF_MAX_HIDDEN || tags + was.tags > BUSTER_WF_MAX_HIDDEN)
     {
         wf_fail_cold(eng, "too many names are hidden by declarations that need each other");
-        was = (WfHiddenScopes){ 0 };
+        was = (WfHiddenScopes){ .no_room = true };
     }
     else
     {
@@ -6477,7 +6477,9 @@ static void wf_materialize_struct_cold(WfEngine* eng, uint32_t sid)
 #if BUSTER_WF_OPT
     parse = parse && !wf_struct_is_late(eng, sid); // the names in it may be declared later, too
 #endif
-    if (parse)
+    // Inside of a function's body the file's names and tags are the ones that count.
+    const WfHiddenScopes hidden = parse ? wf_hide_scopes(eng) : (WfHiddenScopes){ 0 };
+    if (parse && !hidden.no_room)
     {
         const uintptr_t stack_used = stack_now < eng->stack_base ? eng->stack_base - stack_now : 0u;
         if (BUSTER_UNLIKELY(stack_used > eng->stack_room && !wf_stack_room_cold(eng, stack_used)))
@@ -6491,8 +6493,6 @@ static void wf_materialize_struct_cold(WfEngine* eng, uint32_t sid)
         eng->structs[sid].lazy_flags &= (uint8_t)~BUSTER_WF_STRUCT_LAZY;
         const WfLazyStruct ls = eng->lazy_structs[sid];
 
-        // If materialized from inside a function body, temporarily expose file-scope typedefs and tags.
-        const WfHiddenScopes hidden = wf_hide_scopes(eng);
         const uint16_t prev_local_scope = eng->local_scope_depth;
         WfTile* const prev_tile = eng->tile;
         const uint8_t prev_pack = eng->pragma_pack;
@@ -36443,14 +36443,14 @@ BUSTER_WF_PRESERVE_COLD
 static void wf_materialize_fn_proto_cold(WfEngine* eng, uint32_t name_id)
 {
     const uint16_t pidx = eng->fn_proto_idx[name_id];
-    if (pidx != 0u)
+    const WfHiddenScopes hidden = pidx != 0u ? wf_hide_scopes(eng) : (WfHiddenScopes){ 0 };
+    if (pidx != 0u && !hidden.no_room)
     {
         wf_set_fn_proto_idx(eng, name_id, 0u);
         const WfLazyProto lp = eng->lazy_protos[pidx];
         const uint32_t prev_proto = eng->late_proto;
         eng->late_proto = pidx;
 
-        const WfHiddenScopes hidden = wf_hide_scopes(eng);
         const uint16_t prev_local_scope = eng->local_scope_depth;
         eng->local_scope_depth = 0u;
 

@@ -521,11 +521,11 @@ static uint32_t wf_ai_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t name_id, bo
         (st->listed == wf_ai_def_count(eng) || wf_ai_list_defs_cold(eng, st)))
     {
         const uint32_t at = wf_ai_find(st->def_names, st->def_count, name_id);
-        *ok = at < st->def_count;
+        const WfHiddenScopes hidden = at < st->def_count ? wf_hide_scopes(eng) : (WfHiddenScopes){ 0 };
+        *ok = at < st->def_count && !hidden.no_room;
         if (*ok)
         {
             const uint16_t saved_scope = eng->local_scope_depth;
-            const WfHiddenScopes hidden = wf_hide_scopes(eng);
             eng->local_scope_depth = 0u;
 #if BUSTER_WF_OPT
             const bool stored = wf_opt_should_capture(eng);
