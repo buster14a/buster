@@ -12,10 +12,10 @@
 #include <buster/compiler/opt/ir.c>
 
 #if defined(__clang__) && defined(__x86_64__)
-#define BUSTER_WF_OPT_B1_HOT __attribute__((noinline BUSTER_WF_PLACED(".text.wf_opt_b1")))
-#define BUSTER_WF_OPT_B1_OS __attribute__((noinline BUSTER_WF_PLACED(".text.wf_opt_b1"), minsize))
-#define BUSTER_WF_OPT_B1_WARM __attribute__((noinline BUSTER_WF_PLACED(".text.wf_opt_b1_cold")))
-#define BUSTER_WF_OPT_B1_COLD_OZ __attribute__((noinline BUSTER_WF_PLACED(".text.wf_opt_b1_cold"), minsize))
+#define BUSTER_WF_OPT_B1_HOT __attribute__((noinline, section(".text.wf_opt_b1")))
+#define BUSTER_WF_OPT_B1_OS __attribute__((noinline, section(".text.wf_opt_b1"), minsize))
+#define BUSTER_WF_OPT_B1_WARM __attribute__((noinline, section(".text.wf_opt_b1_cold")))
+#define BUSTER_WF_OPT_B1_COLD_OZ __attribute__((noinline, section(".text.wf_opt_b1_cold"), minsize))
 #if defined(__ELF__)
 #define BUSTER_WF_OPT_B1_RARE_OZ __attribute__((noinline, cold, preserve_most, aligned(16), section(".wf_opt_agg")))
 #define BUSTER_WF_OPT_B1_PROMO_OZ __attribute__((noinline, cold, aligned(16), section(".wf_opt_agg")))
