@@ -270,6 +270,8 @@
 6.10.3p2|macro_redefined_kind|macro redefined|#define A(x) x\n#define A x\nint a;|#define A(x) x\n#undef A\n#define A x\nint a;
 6.10.3p4|macro_too_few|too few arguments provided to function-like macro invocation|#define A(x, y) x + y\nint a = A(1);|#define A(x, y) x + y\nint a = A(1, 2);
 6.10.3p4|macro_too_many|too many arguments provided to function-like macro invocation|#define A(x) x\nint a = A(1, 2);|#define A(x) x\nint a = A((1 + 2));
+6.10.3p4|macro_too_many_dropped|too many arguments provided to function-like macro invocation|#define G(x) x\n#define D(x) 7\n#define A(x) D(x)\nint a = A(G(1, 2));|#define G(x) x\n#define D(x) 7\n#define A(x) D(x)\nint a = A(G((1, 2)));
+6.10.3p4|macro_too_few_dropped|too few arguments provided to function-like macro invocation|#define G(x, y) x\n#define D(x) 7\n#define A(x) D(x)\nint a = A(G(1));|#define G(x, y) x\n#define D(x) 7\nint a = D(G(1));
 6.10.3p4|macro_open|a '(' is never closed (expected ')')|#define A(x) x\nint a = A(1;|#define A(x) x\nint a = A(1);
 6.10.3p5|va_args_non_variadic|__VA_ARGS__ can only appear in the expansion of a C99 variadic macro|#define A(x) __VA_ARGS__\nint a;|#define A(...) __VA_ARGS__\nint a;
 6.10.3p5|va_args_object|__VA_ARGS__ can only appear in the expansion of a C99 variadic macro|#define A __VA_ARGS__\nint a;|#define A(x) "__VA_ARGS__"\nint a;
