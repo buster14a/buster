@@ -3809,6 +3809,8 @@ struct WfEngine
     uint32_t pre_skip;
     uint32_t eof_unconsumed;
     bool pp_dyn_unit_bound;
+    time_t pp_unit_time;
+    bool pp_has_unit_time;
     // A _Pragma expanded (#5303): its WF_TOK_PRAGMA_OP ( string ) waits in the tile for wf_pp_pragma_ops_cold.
     bool pp_pragma_pending;
     bool pre_pool_off;
@@ -4128,6 +4130,8 @@ struct WfEngine
     uint32_t const_wanted[16]; // const_locals that the initializer being evaluated needs, from 0 on
     uint32_t const_wanted_count;
     bool const_resolving;      // an initializer is being evaluated for a constant expression
+    bool const_undecided;      // a __builtin_constant_p that counts was 0, which an optimizer could still find to be 1
+    uint8_t const_asking;      // the calls of __builtin_constant_p around the operand that is being read apart (wf_ce_asks_apart_cold)
     bool const_locals_wait;    // one of const_locals may still have to be
     bool const_unsure;         // the evaluator of integers met what it doesn't check the type of (wf_const_by_integers_cold)
     bool const_image_open;     // a `const` object of a function is evaluated, whose bytes no section keeps

@@ -3402,9 +3402,9 @@ static uint32_t wf_req_align_check_cold(WfEngine* eng, int64_t av)
     {
         wf_fail_cold(eng, "requested alignment above 4096 is not supported");
     }
-    else if (av > 0)
+    else if (av != 0)
     {
-        if ((av & (av - 1)) != 0)
+        if (av < 0 || (av & (av - 1)) != 0)
         {
             wf_fail_cold(eng, "requested alignment is not a power of 2");
         }
@@ -3421,7 +3421,7 @@ BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_req_align_expr_cold(WfEngine* eng, uint32_t p, uint32_t end, uint32_t* out_next)
 {
     uint32_t next = p;
-    const WfConst asked = wf_eval_const_expr_typed_cold(eng, p, end, &next);
+    const WfConst asked = wf_const_int_cold(eng, p, end, WF_CONTEXT_ALIGNMENT, &next);
     if (wf_const_is_missing(&asked) || (next < end && eng->tile->kind[next] != WF_TOK_RPAREN))
     {
         wf_fail_cold(eng, "requested alignment is not an integer constant");
@@ -3710,7 +3710,7 @@ static void wf_apply_attr_item_cold(WfEngine* eng, uint32_t kind, const uint8_t*
         if (has_args)
         {
             uint32_t vp = args;
-            const int64_t vs = wf_eval_const_expr_cold(eng, args, args_end, &vp);
+            const int64_t vs = wf_const_count_cold(eng, args, args_end, WF_CONTEXT_VECTOR_SIZE, &vp);
             if (vs > 0 && vs <= 64)
             {
                 eng->decl_vec_size = (uint32_t)vs;
@@ -3724,7 +3724,7 @@ static void wf_apply_attr_item_cold(WfEngine* eng, uint32_t kind, const uint8_t*
         if (has_args)
         {
             uint32_t pp = args;
-            const int64_t pv = wf_eval_const_expr_cold(eng, args, args_end, &pp);
+            const int64_t pv = wf_const_count_cold(eng, args, args_end, WF_CONTEXT_PRIORITY, &pp);
             // 65535 and above is the default priority, as clang has it.
             if (pv < 0)
             {
@@ -4959,8 +4959,9 @@ static bool wf_try_const_expr_cold(WfEngine* eng, uint32_t s, uint32_t e, int64_
 {
     const WfFailure was = wf_failure_now(eng);
     uint32_t next = s;
-    const WfConst value = wf_eval_const_expr_named_cold(eng, s, e, &next);
-    const bool result = eng->failed == was.failed && wf_const_is_integer(&value) && next == e;
+    bool typed = false;
+    const WfConst value = wf_const_by_integers_cold(eng, s, e, &next, &typed);
+    const bool result = eng->failed == was.failed && typed && wf_const_is_integer(&value) && next == e;
     if (!result)
     {
         wf_failure_take_back(eng, was);
@@ -7627,7 +7628,7 @@ static WfVal wf_emit_shufflevector_cold(WfEngine* eng, const uint32_t* as, const
             wf_maybe_flush_mops(eng);
             const uint32_t end = wf_find_comma(kinds, p, rparen);
             uint32_t next = p;
-            const int64_t from = wf_eval_const_expr_cold(eng, p, end, &next);
+            const int64_t from = wf_const_count_cold(eng, p, end, WF_CONTEXT_OPERAND, &next);
             wf_expect(eng, next == end, next);
             wf_shuffle_check_lane_cold(eng, from, tys[0]);
             const bool second = from >= (int64_t)each;
@@ -7791,7 +7792,7 @@ static bool wf_eval_named_builtin_cold(
         if (params[k] == WF_BT_CONSTANT)
         {
             uint32_t next = as[k];
-            imm = (uint8_t)wf_eval_const_expr_cold(eng, as[k], ae[k], &next);
+            imm = (uint8_t)wf_const_count_cold(eng, as[k], ae[k], WF_CONTEXT_OPERAND, &next);
             wf_expect(eng, next == ae[k], next);
         }
         else if (wf_builtin_type_is_vector(params[k]))
@@ -7925,7 +7926,20 @@ static bool wf_eval_named_builtin_cold(
         }
         break;
         case WF_BUILTIN_ASSUME: break; // its argument isn't evaluated
-        case WF_BUILTIN_CONSTANT_P: // #6123
+        case WF_BUILTIN_CONSTANT_P:
+        case WF_BUILTIN_TYPES_COMPATIBLE_P:
+        {
+            const WfConst c = wf_const_expr_cold(eng, lparen - 1u, rparen + 1u);
+            *out_val = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), wf_const_is_integer(&c) ? (int32_t)c.integer : 0);
+        }
+        break;
+        case WF_BUILTIN_CHOOSE_EXPR:
+        {
+            uint32_t s = 0u;
+            uint32_t e = 0u;
+            *out_val = wf_choose_pick_cold(eng, lparen, rparen, &s, &e) ? wf_lower_expr_complex(eng, s, e, dst_reg, outer_live) : wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), 0);
+        }
+        break;
         case WF_BUILTIN_ALLOCA: known = false; break;
         case WF_BUILTIN_FABS:
         case WF_BUILTIN_FABSF:
@@ -9042,6 +9056,10 @@ static WfType wf_parse_typeof_cold(WfEngine* eng, uint32_t* pos_io, uint32_t lim
                 {
                     result = wf_str_array_type_cold(eng, result, str_bytes);
                 }
+            }
+            if (BUSTER_UNLIKELY(eng->local_scope_depth == 0u && wf_ty_varies_cold(eng, result.word, true)))
+            {
+                wf_fail_cold(eng, "a variably modified type at file scope");
             }
         }
     }
