@@ -1248,7 +1248,7 @@ static const char* eq_load_unit(const EqOptions* opt, EqLoaded* l, uint32_t unit
 // The work
 // ---------------------------------------------------------------------------
 
-#define BUSTER_EQ_CHUNK 24u
+#define BUSTER_EQ_CHUNK 24u // functions and objects of a unit that a process judges in one go
 
 typedef struct EqResult EqResult;
 struct EqResult
@@ -1333,6 +1333,7 @@ struct EqWork
     const EqUnit* units;
     uint32_t unit_count;
     uint32_t batch; // so many units are compiled in one go
+    uint32_t chunk; // and so many of a unit's functions judged
     EqUnitState* states;
     const EqTask* tasks;
     EqResult* results;
@@ -1481,7 +1482,7 @@ static void eq_work_judge(void* of, uint32_t task)
         w->run->limit = w->opt->steps != 0u ? w->opt->steps : w->run->pair ? BUSTER_EQ_PAIR_STEPS : w->run->limit;
     }
     const char* const wrong = eq_load_unit(w->opt, w->loaded, t->unit, t->compiler);
-    for (uint32_t k = 0u; k < BUSTER_EQ_CHUNK && t->first + k < s->count; k += 1u)
+    for (uint32_t k = 0u; k < w->chunk && t->first + k < s->count; k += 1u)
     {
         EqResult* const r = &w->results[t->result + k];
         r->unit = t->unit;
@@ -1911,12 +1912,13 @@ static bool eq_run_units(const EqOptions* opt, const EqUnit* units, uint32_t uni
     EqUnitState* const states = (EqUnitState*)eq_share(unit_count * sizeof(EqUnitState));
     const uint32_t share = unit_count / (opt->jobs * 8u) + 1u;
     EqWork w = { .opt = opt, .units = units, .unit_count = unit_count, .batch = share < BUSTER_EQ_BATCH ? share : BUSTER_EQ_BATCH, .states = states };
+    w.chunk = opt->layer != NULL ? 1u : BUSTER_EQ_CHUNK; // the vector layer is one unit, whose nine slowest operations stand together
     bool ok = eq_in_processes(opt->jobs, (unit_count + w.batch - 1u) / w.batch, shared, eq_work_compile, &w);
     uint32_t tasks = 0u;
     uint32_t results = 0u;
     for (uint32_t u = 0u; u < unit_count; u += 1u)
     {
-        tasks += 2u * (states[u].count / BUSTER_EQ_CHUNK + 1u);
+        tasks += 2u * (states[u].count / w.chunk + 1u);
     }
     EqTask* const list = (EqTask*)calloc((size_t)tasks + 1u, sizeof(EqTask));
     uint32_t n = 0u;
@@ -1925,7 +1927,7 @@ static bool eq_run_units(const EqOptions* opt, const EqUnit* units, uint32_t uni
         for (uint8_t c = 0u; c < 2u; c += 1u)
         {
             const uint32_t count = opt->ours[c] != NULL && states[u].why[c][0] == '\0' ? states[u].count : 0u;
-            for (uint32_t first = 0u; first < count; first += BUSTER_EQ_CHUNK)
+            for (uint32_t first = 0u; first < count; first += w.chunk)
             {
                 list[n] = (EqTask){ .unit = u, .first = first, .result = results + first, .compiler = c };
                 n += 1u;

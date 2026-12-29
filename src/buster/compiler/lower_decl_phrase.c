@@ -373,7 +373,9 @@ static const WfPhraseMemo* wf_fs_learn_phrase(uint64_t key, WfBind first_bind, u
             const bool is_typedef = ((f.words >> WF_FS_WORD_TYPEDEF) & 1u) != 0u;
             const uint32_t storage = (f.words >> WF_FS_WORD_STORAGE) & 7u;
             *e = wf_fs_refused;
-            if (f.ok && is_call && !is_typedef)
+            // No function returns an array or a function: wf_lower_tile refuses `A f(` with an array typedef.
+            const bool returns = (f.type.word & BUSTER_WF_TY_ARRAY) == 0u && !wf_ty_is_fn_type(f.type.word);
+            if (f.ok && is_call && !is_typedef && returns)
             {
                 // `(void)` binds the finished prototype unless the return type needs a signature. Any other parameters
                 // wait for wf_materialize_fn_proto_cold.
@@ -629,6 +631,7 @@ static uint32_t wf_fs_extern_object(WfEngine* eng, const WfPhraseMemo* f, uint32
             const uint32_t dim = n > 0 ? wf_array_dim(eng, n) : 0u;
             type = wf_type_array_of(eng, type, sized ? wf_count_of_dim(dim) : 0u);
         }
+        wf_check_declarator(eng, q - 1u, end, count, wf_type_make(f->ty, f->code), WF_DECL_MODE_FILE, id, type);
         if ((type.word & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY)) != 0u)
         {
             // The size is of no use here, but a struct whose body still waits to be read is read for it.
