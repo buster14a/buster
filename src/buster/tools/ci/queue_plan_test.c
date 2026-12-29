@@ -109,7 +109,7 @@ static char* qt_heads(uint32_t number, uint32_t head)
 // What a head changes, `builds` last, and the profiles for it.
 static char* qt_needs(uint32_t number, uint32_t head, const char* programs, const char* profiles)
 {
-    char* const build = strstr(programs, "builds");
+    const char* const build = strstr(programs, "builds");
     const int length = build == NULL ? (int)strlen(programs) : build == programs ? 0 : (int)(build - programs) - 1;
     char* text = qp_text("changed\t%u\t%s\t%s\t%s\tpaths\tsource\n", number, qt_commit(number, head), length == 0 ? "-" : qp_text("%.*s", length, programs), build != NULL ? "builds" : "-");
     char* rest = qp_text("%s", profiles);
