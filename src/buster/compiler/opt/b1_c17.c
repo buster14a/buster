@@ -383,6 +383,7 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
                     ds.wf_ty = named.word;
                     ds.code = named.code;
                     has_explicit_ty = true;
+                    bases += 1u;
                     p = after;
                 }
                 else
@@ -453,7 +454,7 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
             ds.seen = true;
             p += 1u;
         }
-        else if (k == WF_TOK_KW_FLOAT128 && !has_explicit_ty)
+        else if (k == WF_TOK_KW_FLOAT128)
         {
             ds.wf_ty = wf_ty_float128();
             has_explicit_ty = true;
@@ -542,6 +543,10 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
             ds.wf_ty = named.word;
             ds.code = named.code;
             ds.opt_ty = wf_b1d_volatile_opt_type(fc, named);
+            if (ds.opt_ty == 0u && opt != NULL)
+            {
+                ds.opt_ty = wf_opt_type_from_full_type_cold(eng, opt, named);
+            }
             has_explicit_ty = true;
             bases += 1u;
             ds.seen = true;

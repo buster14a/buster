@@ -3869,6 +3869,21 @@ static inline WfHdrSeg wf_hdr_seg_bounds(const WfHdrReplayPool* pool, const WfHd
 
 // Lazily pre-bake a header segment's macros into contiguous memcpy-ready arrays + deduplicated bitset/bloom masks + contiguous ID runs (#5272).
 BUSTER_WF_COLD
+#if !BUSTER_WF_CXX
+static inline bool wf_pp_name_is_nonbaked_typeof(const uint8_t* nm, uint32_t nl)
+{
+    bool result = false;
+    if (nl == 6u || nl == 13u || nl == 15u || nl == 17u)
+    {
+        result = (nl == 6u && memcmp(nm, "typeof", 6u) == 0) ||
+                 (nl == 13u && memcmp(nm, "typeof_unqual", 13u) == 0) ||
+                 (nl == 15u && memcmp(nm, "__typeof_unqual", 15u) == 0) ||
+                 (nl == 17u && memcmp(nm, "__typeof_unqual__", 17u) == 0);
+    }
+    return result;
+}
+#endif
+
 static uint16_t wf_hdr_bake_mac_seg_cold(
     WfHdrReplayPool* pool, const WfHdrMacEff* macs, uint32_t mi, uint32_t nmac, uint32_t epoch)
 {
@@ -3900,6 +3915,13 @@ static uint16_t wf_hdr_bake_mac_seg_cold(
                 ok = false;
                 break;
             }
+#if !BUSTER_WF_CXX
+            if (BUSTER_UNLIKELY(wf_pp_name_is_nonbaked_typeof(pool->strs + me->name_off, me->name_len)))
+            {
+                ok = false;
+                break;
+            }
+#endif
             if (id < min_id)
             {
                 min_id = id;
@@ -4304,6 +4326,12 @@ static uint32_t wf_hdr_replay_seg_cold(WfEngine* eng, const WfHdrVariant* v, uin
                     imb[id >> 6] |= id_bit;
                     idb[id >> 6] |= id_bit;
                     bloom[wf_bloom_word(me->hash)] |= wf_bloom_mask(me->hash);
+#if !BUSTER_WF_CXX
+                    if (BUSTER_UNLIKELY(id > BUSTER_WF_KW_COUNT && wf_kw_kind_for_eng(eng, id) == WF_TOK_KW_TYPEOF))
+                    {
+                        wf_note_typeof_mac_id_cold(eng, id);
+                    }
+#endif
                     has_def = true;
                     any_def = true;
                     mi = nmac;
@@ -4553,6 +4581,12 @@ static uint32_t wf_hdr_replay_seg_cold(WfEngine* eng, const WfHdrVariant* v, uin
             imb[id >> 6] |= id_bit;
             idb[id >> 6] |= id_bit;
             bloom[wf_bloom_word(h)] |= wf_bloom_mask(h);
+#if !BUSTER_WF_CXX
+            if (BUSTER_UNLIKELY(id > BUSTER_WF_KW_COUNT && wf_kw_kind_for_eng(eng, id) == WF_TOK_KW_TYPEOF))
+            {
+                wf_note_typeof_mac_id_cold(eng, id);
+            }
+#endif
             has_def = true;
             any_def = true;
             }

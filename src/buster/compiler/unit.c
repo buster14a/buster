@@ -4588,6 +4588,9 @@ static void wf_pipe_sync_fe_back(WfEngine* eng, const WfEngine* fe)
     eng->cur_src_start = fe->cur_src_start;
     eng->cur_src_end = fe->cur_src_end;
     memcpy(eng->is_macro_bits, fe->is_macro_bits, sizeof(eng->is_macro_bits));
+#if !BUSTER_WF_CXX
+    memcpy(eng->typeof_mac_ids, fe->typeof_mac_ids, sizeof(eng->typeof_mac_ids));
+#endif
     memcpy(eng->is_defined_bits, fe->is_defined_bits, sizeof(eng->is_defined_bits));
     memcpy(eng->defined_bloom, fe->defined_bloom, sizeof(eng->defined_bloom));
     eng->stats.l1_hits = fe->stats.l1_hits;
@@ -7814,6 +7817,9 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->decl_is_gnu_inline = hwm->decl_is_gnu_inline;
     eng->decl_is_tls = hwm->decl_is_tls;
     eng->decl_is_packed = hwm->decl_is_packed;
+#if !BUSTER_WF_CXX
+    memcpy(eng->typeof_mac_ids, hwm->typeof_mac_ids, sizeof(eng->typeof_mac_ids));
+#endif
     eng->inl_has_nonstatic = hwm->inl_has_nonstatic;
     eng->inl_has_c99 = hwm->inl_has_c99;
     eng->in_tile_lazy = false;

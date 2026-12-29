@@ -1467,6 +1467,7 @@ static void wf_dr_c23_typeof(WfFx* fx)
           "    const _Atomic int aa[3] = { 1, 2, 3 };\n"
           "    const int (* const pa)[3] = &a1;\n"
           "    const A3 ta = { 7, 8, 9 };\n"
+          "    volatile A3 va = { 1, 2, 3 };\n"
           "    const struct S cs = { 1, 2 };\n"
           "    const enum E ce = E1;\n"
           "    const A16 a16 = 11;\n"
@@ -1478,6 +1479,7 @@ static void wf_dr_c23_typeof(WfFx* fx)
           "    typeof_unqual(ca) u_ca = 13; u_ca = 23;\n"
           "    typeof_unqual(a1) u_a1 = { 1, 2, 3 }; u_a1[0] = 30;\n"
           "    typeof_unqual(a2) u_a2 = { { 1, 2, 3 }, { 4, 5, 6 } }; u_a2[1][2] = 31;\n"
+          "    typeof_unqual(va) u_va = { 4, 5, 6 }; u_va[1] = 33;\n"
           "    typeof_unqual(cs) u_cs = { 1, 2 }; u_cs.x = 32;\n"
           "    typeof(regv) from_reg = regv; int *preg = &from_reg;\n"
           "    typeof(fn_add) *pf1 = fn_add;\n"
@@ -1487,8 +1489,14 @@ static void wf_dr_c23_typeof(WfFx* fx)
           "    typeof((0, bf.u)) bf_comma = 2u;\n"
           "    typeof(bf.s + 0) bf_prom = -1;\n"
           "    typeof(bf.s = 1) bf_asgn = 3;\n"
+          "    typeof(((int)1)) paren_cast = 4;\n"
+          "    typeof(((int){ 2 })) paren_clit = 5;\n"
+          "    typeof(struct { _Alignas(16) int m; }) al_mem = { 6 };\n"
+          "    typeof_unqual(const long long) u_ll = 7LL;\n"
+          "    typeof(signed char) s_ch = -3;\n"
           "    const typeof_unqual(c) re_const = 4;\n"
           "    _Atomic typeof_unqual(c) re_atom = 5;\n"
+          "    typeof(int) _Atomic re_atom2 = 6;\n"
           "    typeof_unqual(typeof(const int * const)) nested_p = &c;\n"
           "    nested_p = &g_const;\n"
           "    g_mut = 9;\n"
@@ -1541,6 +1549,11 @@ static void wf_dr_c23_typeof(WfFx* fx)
           "    sum += (u_ca == 23 && u_a1[0] == 30 && u_a2[1][2] == 31 && u_cs.x == 32);\n"
           "    sum += (*preg == 12 && pf1(1) + pf2(2) + pf3(3) == 36);\n"
           "    sum += (bf_comma == 2u && bf_prom == -1 && bf_asgn == 3 && *nested_p == 4);\n"
+          "    sum += _Generic((typeof(u_va)*)0, int(*)[3]: 1, default: 0);\n"
+          "    sum += _Generic((typeof(re_atom2)*)0, _Atomic int*: 1, default: 0);\n"
+          "    sum += _Generic((typeof(u_ll)*)0, long long*: 1, default: 0);\n"
+          "    sum += _Generic((typeof(s_ch)*)0, signed char*: 1, default: 0);\n"
+          "    sum += (u_va[1] == 33 && paren_cast + paren_clit == 9 && _Alignof(al_mem) == 16 && al_mem.m == 6 && u_ll == 7LL && s_ch == -3);\n"
           "    return sum;\n"
           "}\n" },
         { "c23_typeof/atomic_rec.c",
@@ -1569,7 +1582,12 @@ static void wf_dr_c23_typeof(WfFx* fx)
           "    g_calls = 0;\n"
           "    typeof(bump()) nv1 = 1;\n"
           "    typeof_unqual(bump()) nv2 = 2;\n"
-          "    score += (g_calls == 0 && nv1 + nv2 == 3);\n"
+          "    void *nv3 = (typeof(bump()) *)0;\n"
+          "    void *nv4 = (typeof_unqual(bump()) *)0;\n"
+          "    score += (g_calls == 0 && nv1 + nv2 == 3 && nv3 == 0 && nv4 == 0);\n"
+          "    void *vm_ok1 = (typeof(a[0]) *)0;\n"
+          "    void *vm_ok2 = (typeof(a[0]) *){ 0 };\n"
+          "    score += (vm_ok1 == 0 && vm_ok2 == 0);\n"
           "    g_calls = 0;\n"
           "    unsigned long s1 = sizeof(typeof(a[bump()]) *);\n"
           "    unsigned long s2 = sizeof(typeof_unqual(a[bump()]) *);\n"
@@ -1684,6 +1702,20 @@ static void wf_dr_c23_typeof(WfFx* fx)
         { "c23_typeof/bad_atomic_ov.c", "int f(void) { _Atomic int a = 1; typeof(a) r = 0; return __builtin_add_overflow(1, 2, &r); }\n" },
         { "c23_typeof/bad_vm_decl.c", "int f(int n) { int i = 0; int a[2][n]; typeof(a[i++]) b; return (int)sizeof(b) + i; }\n" },
         { "c23_typeof/bad_vm_sizeof.c", "int f(int n) { int i = 0; int a[2][n]; return (int)sizeof(typeof(a[i++])) + i; }\n" },
+        { "c23_typeof/bad_vm_cast.c", "int f(int n) { int i = 0; int a[2][n]; void *p = (typeof(a[i++]) *)0; return i + (p != 0); }\n" },
+        { "c23_typeof/bad_vm_clit.c", "int f(int n) { int i = 0; int a[2][n]; void *p = (typeof(a[i++]) *){ 0 }; return i + (p != 0); }\n" },
+        { "c23_typeof/bad_vm_sizeof_cast.c", "int f(int n) { int i = 0; int a[2][n]; return (int)sizeof(*(typeof(a[i++]) *)0) + i; }\n" },
+        { "c23_typeof/bad_combine_atomic_l.c", "int f(void) { _Atomic(int) typeof(double) x = 1; return x; }\n" },
+        { "c23_typeof/bad_combine_atomic_r.c", "int f(void) { typeof(double) _Atomic(int) x = 1; return x; }\n" },
+        { "c23_typeof/bad_combine_atomic_g.c", "_Atomic(int) typeof(double) g = 1;\n" },
+        { "c23_typeof/bad_combine_f128_r.c", "int f(void) { typeof(int) __float128 x = 1; return (int)x; }\n" },
+        { "c23_typeof/bad_combine_f128_l.c", "int f(void) { __float128 typeof(int) x = 1; return (int)x; }\n" },
+        { "c23_typeof/bad_combine_f128_g.c", "typeof(int) __float128 g = 1;\n" },
+        { "c23_typeof/bad_alignas.c", "int f(void) { typeof(_Alignas(16) int) x = 1; return x; }\n" },
+        { "c23_typeof/bad_alignas_g.c", "typeof(_Alignas(16) int) g = 1;\n" },
+        { "c23_typeof/bad_paren_int.c", "int f(void) { typeof((int)) x = 1; return x; }\n" },
+        { "c23_typeof/bad_paren_dbl.c", "int f(void) { typeof(((double))) x = 1; return (int)x; }\n" },
+        { "c23_typeof/bad_paren_empty.c", "int f(void) { typeof(()) x = 1; return x; }\n" },
     };
     wf_dr_write_files(fx, files, BUSTER_WF_FX_COUNT(files));
 
@@ -1694,11 +1726,11 @@ static void wf_dr_c23_typeof(WfFx* fx)
         snprintf(arguments, sizeof(arguments), "%s c23_typeof/rep.c", c23_modes[m]);
         wf_dr_c23_typeof_both(fx, opt_driver, arguments, "1", true);
         snprintf(arguments, sizeof(arguments), "%s c23_typeof/quals.c", c23_modes[m]);
-        wf_dr_c23_typeof_both(fx, opt_driver, arguments, "46", true);
+        wf_dr_c23_typeof_both(fx, opt_driver, arguments, "51", true);
         snprintf(arguments, sizeof(arguments), "%s c23_typeof/atomic_rec.c", c23_modes[m]);
         wf_dr_c23_typeof_both(fx, opt_driver, arguments, "5", false);
         snprintf(arguments, sizeof(arguments), "%s c23_typeof/non_eval_vm.c", c23_modes[m]);
-        wf_dr_c23_typeof_both(fx, opt_driver, arguments, "5", false);
+        wf_dr_c23_typeof_both(fx, opt_driver, arguments, "6", false);
         snprintf(arguments, sizeof(arguments), "%s c23_typeof/pp_and_macros.c", c23_modes[m]);
         wf_dr_c23_typeof_both(fx, opt_driver, arguments, "7", true);
     }
@@ -1766,6 +1798,30 @@ static void wf_dr_c23_typeof(WfFx* fx)
         // Evaluated VM expression operands with side effects remain explicitly refused pending #6227.
         { "-std=c23", "c23_typeof/bad_vm_decl.c", "typeof of a variably modified expression with a side effect is not supported" },
         { "-std=c23", "c23_typeof/bad_vm_sizeof.c", "typeof of a variably modified expression with a side effect is not supported" },
+        { "-std=c23", "c23_typeof/bad_vm_cast.c", "typeof of a variably modified expression with a side effect is not supported" },
+        { "-std=gnu23", "c23_typeof/bad_vm_cast.c", "typeof of a variably modified expression with a side effect is not supported" },
+        { "-std=c23", "c23_typeof/bad_vm_clit.c", "typeof of a variably modified expression with a side effect is not supported" },
+        { "-std=gnu23", "c23_typeof/bad_vm_clit.c", "typeof of a variably modified expression with a side effect is not supported" },
+        { "-std=c23", "c23_typeof/bad_vm_sizeof_cast.c", "typeof of a variably modified expression with a side effect is not supported" },
+        { "-std=gnu23", "c23_typeof/bad_vm_sizeof_cast.c", "typeof of a variably modified expression with a side effect is not supported" },
+        { "-std=c23", "c23_typeof/bad_combine_atomic_l.c", "error" },
+        { "-std=gnu23", "c23_typeof/bad_combine_atomic_l.c", "error" },
+        { "-std=c23", "c23_typeof/bad_combine_atomic_r.c", "error" },
+        { "-std=gnu23", "c23_typeof/bad_combine_atomic_r.c", "error" },
+        { "-std=c23", "c23_typeof/bad_combine_atomic_g.c", "error" },
+        { "-std=c23", "c23_typeof/bad_combine_f128_r.c", "error" },
+        { "-std=gnu23", "c23_typeof/bad_combine_f128_r.c", "error" },
+        { "-std=c23", "c23_typeof/bad_combine_f128_l.c", "error" },
+        { "-std=gnu23", "c23_typeof/bad_combine_f128_l.c", "error" },
+        { "-std=c23", "c23_typeof/bad_combine_f128_g.c", "error" },
+        { "-std=c23", "c23_typeof/bad_alignas.c", "invalid storage class or function specifier in typeof" },
+        { "-std=gnu23", "c23_typeof/bad_alignas.c", "invalid storage class or function specifier in typeof" },
+        { "-std=c23", "c23_typeof/bad_alignas_g.c", "invalid storage class or function specifier in typeof" },
+        { "-std=c23", "c23_typeof/bad_paren_int.c", "invalid type name in typeof" },
+        { "-std=gnu23", "c23_typeof/bad_paren_int.c", "invalid type name in typeof" },
+        { "-std=c23", "c23_typeof/bad_paren_dbl.c", "invalid type name in typeof" },
+        { "-std=gnu23", "c23_typeof/bad_paren_dbl.c", "invalid type name in typeof" },
+        { "-std=c23", "c23_typeof/bad_paren_empty.c", "invalid type name in typeof" },
     };
     const char* const drivers[3] = { fx->cc, opt_driver, opt_driver };
     static const char* const dflags[3] = { "", "-O2", "-O2 --opt-strict --opt-verify" };

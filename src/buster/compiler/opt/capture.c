@@ -2871,7 +2871,7 @@ static inline __attribute__((always_inline)) WfOptTypeId wf_opt_fast_base_spec(
 }
 
 // Strip top-level qualifiers and _Atomic from a WfOptTypeId for C23 typeof_unqual (6.7.2.5p4).
-// For array types, recursively strips const/volatile/restrict from elements while keeping _Atomic.
+// For array types, recursively strips const/volatile/restrict from elements and array nodes while keeping element _Atomic.
 BUSTER_WF_COLD
 static WfOptTypeId wf_opt_strip_top_quals_cold(WfOptCtx* opt, WfOptTypeId tid)
 {
@@ -2880,24 +2880,30 @@ static WfOptTypeId wf_opt_strip_top_quals_cold(WfOptCtx* opt, WfOptTypeId tid)
     {
         uint32_t counts[16];
         uint32_t depth = 0u;
+        bool array_had_quals = false;
+        const uint8_t strip_cvr = (uint8_t)(BUSTER_WF_OPT_Q_CONST | BUSTER_WF_OPT_Q_VOLATILE | BUSTER_WF_OPT_Q_RESTRICT);
         WfOptTypeId cur = tid;
         while (depth < 16u && cur != 0u && cur < opt->type_count && opt->types[cur].kind == WF_OPT_TY_ARRAY)
         {
+            array_had_quals = array_had_quals || (opt->types[cur].quals & strip_cvr) != 0u;
             counts[depth++] = opt->types[cur].aux;
             cur = opt->types[cur].target;
         }
         if (cur != 0u && cur < opt->type_count)
         {
-            const uint8_t strip = depth != 0u ? (uint8_t)(BUSTER_WF_OPT_Q_CONST | BUSTER_WF_OPT_Q_VOLATILE | BUSTER_WF_OPT_Q_RESTRICT)
-                                              : (uint8_t)(BUSTER_WF_OPT_Q_CONST | BUSTER_WF_OPT_Q_VOLATILE | BUSTER_WF_OPT_Q_RESTRICT | BUSTER_WF_OPT_Q_ATOMIC);
+            const uint8_t strip = depth != 0u ? strip_cvr
+                                              : (uint8_t)(strip_cvr | BUSTER_WF_OPT_Q_ATOMIC);
             WfOptType nt = opt->types[cur];
             const uint8_t nq = (uint8_t)(nt.quals & ~strip);
-            if (nq != nt.quals)
+            if (nq != nt.quals || array_had_quals)
             {
-                nt.quals = nq;
-                nt.ptr_cache = 0u;
-                nt.const_cache = 0u;
-                cur = wf_opt_intern_type(opt, nt);
+                if (nq != nt.quals)
+                {
+                    nt.quals = nq;
+                    nt.ptr_cache = 0u;
+                    nt.const_cache = 0u;
+                    cur = wf_opt_intern_type(opt, nt);
+                }
                 while (depth > 0u)
                 {
                     depth -= 1u;
@@ -2906,6 +2912,29 @@ static WfOptTypeId wf_opt_strip_top_quals_cold(WfOptCtx* opt, WfOptTypeId tid)
                 result = cur;
             }
         }
+    }
+    return result;
+}
+
+BUSTER_WF_COLD
+static WfOptTypeId wf_opt_fn_or_wftype_cold(const WfEngine* eng, WfOptCtx* opt, uint32_t w)
+{
+    const uint32_t uw = wf_ty_unatomic(eng, w);
+    WfOptTypeId result = 0u;
+    if (wf_ty_is_fn_type(uw) || wf_ty_is_fnptr(uw))
+    {
+        const bool is_ptr = wf_ty_is_fnptr(uw);
+        const uint32_t ptr_d = is_ptr ? ((uw & BUSTER_WF_TY_PTR_MASK) >> BUSTER_WF_TY_PTR_SHIFT) : 0u;
+        const WfOptTypeId int_ty = wf_opt_make_prim(opt, WF_OPT_TY_INT, 0u, 0u, 0u);
+        result = wf_opt_make_func(opt, int_ty, NULL, 0u, false, true);
+        for (uint32_t pi = 0u; pi < ptr_d; pi += 1u)
+        {
+            result = wf_opt_make_ptr(opt, result, 0u, 0u, 0u);
+        }
+    }
+    else
+    {
+        result = wf_opt_type_from_wftype(eng, opt, uw);
     }
     return result;
 }
@@ -2940,7 +2969,8 @@ static WfOptTypeId wf_opt_type_from_full_type_cold(WfEngine* eng, WfOptCtx* opt,
                 t = wf_type_element(eng, t);
                 depth += 1u;
             }
-            else if (is_ptr && !wf_ty_is_fnptr(unwrapped.word))
+            else if (is_ptr && (!wf_ty_is_fnptr(unwrapped.word) ||
+                                ((unwrapped.word & BUSTER_WF_TY_PTR_MASK) >> BUSTER_WF_TY_PTR_SHIFT) > 1u))
             {
                 counts[depth] = UINT32_MAX;
                 t = wf_type_target(eng, unwrapped);
@@ -2957,7 +2987,43 @@ static WfOptTypeId wf_opt_type_from_full_type_cold(WfEngine* eng, WfOptCtx* opt,
         WfOptTypeId base = 0u;
         if (wf_ty_is_fn_type(t.word) || wf_ty_is_fnptr(t.word))
         {
-            base = wf_opt_type_from_wftype(eng, opt, wf_ty_unatomic(eng, t.word));
+            const uint32_t w = wf_ty_unatomic(eng, t.word);
+            const bool is_ptr = wf_ty_is_fnptr(w);
+            const uint32_t ptr_d = is_ptr ? ((w & BUSTER_WF_TY_PTR_MASK) >> BUSTER_WF_TY_PTR_SHIFT) : 0u;
+            const uint32_t desc_id = (w & BUSTER_WF_TY_ID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+            WfOptTypeId ret_ty = wf_opt_make_prim(opt, WF_OPT_TY_INT, 0u, 0u, 0u);
+            WfOptTypeId p_tys[16];
+            uint32_t p_cnt = 0u;
+            bool is_var = false;
+            bool is_kr = true;
+            if (desc_id != 0u && desc_id <= eng->arr_count && eng->arr_info[desc_id].elem_count == BUSTER_WF_FN_TYPE_MARK)
+            {
+                const WfArrayInfo* const ai = &eng->arr_info[desc_id];
+                ret_ty = wf_opt_fn_or_wftype_cold(eng, opt, ai->elem_type);
+                is_kr = (ai->total_bytes == BUSTER_WF_FN_NO_PROTOTYPE);
+                if (ai->elem_stride != 0u && ai->elem_stride <= eng->fn_sig_count)
+                {
+                    const WfFnSig* const fs = &eng->fn_sigs[ai->elem_stride];
+                    is_var = wf_fn_sig_is_variadic(fs);
+                    if (fs->nparams <= 16u)
+                    {
+                        p_cnt = fs->nparams;
+                        for (uint32_t pi = 0u; pi < p_cnt; pi += 1u)
+                        {
+                            p_tys[pi] = wf_opt_fn_or_wftype_cold(eng, opt, wf_param_word_type(eng, wf_fn_sig_param_word(eng, fs, pi)));
+                        }
+                    }
+                    else
+                    {
+                        is_kr = true;
+                    }
+                }
+            }
+            base = wf_opt_make_func(opt, ret_ty, p_cnt != 0u ? p_tys : NULL, p_cnt, is_var, is_kr);
+            for (uint32_t pi = 0u; pi < ptr_d; pi += 1u)
+            {
+                base = wf_opt_make_ptr(opt, base, 0u, 0u, 0u);
+            }
         }
         else if (is_marked && (t.word & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_FLOAT)) == 0u)
         {

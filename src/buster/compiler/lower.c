@@ -6488,6 +6488,7 @@ static bool wf_parse_type_flat_impl(WfEngine* eng, uint32_t* pos_io, uint32_t li
                 {
                     ty = inner.word;
                     code = inner.code;
+                    bases += 1u;
                     have_base = true;
                 }
                 else
@@ -6613,6 +6614,7 @@ static bool wf_parse_type_flat_impl(WfEngine* eng, uint32_t* pos_io, uint32_t li
         }
         else if (k == WF_TOK_KW_FLOAT128)
         {
+            bases += 1u;
             ty = wf_ty_float128();
             have_base = true;
             seen = true;
@@ -6658,6 +6660,7 @@ static bool wf_parse_type_flat_impl(WfEngine* eng, uint32_t* pos_io, uint32_t li
                 {
                     const uint32_t rp = wf_find_rparen_depth(eng->tile->rparen_mask, eng->tile->paren_depth, p + 1u, limit, eng->tile->paren_depth[p]);
                     ty = wf_opt_parse_atomic_wf_ty_cold(eng, p + 1u, rp);
+                    bases += 1u;
                     have_base = true;
                     p = rp < limit ? rp + 1u : limit;
                 }
@@ -7088,6 +7091,7 @@ static bool wf_parse_type_impl(WfEngine* eng, uint32_t* pos_io, uint32_t limit, 
                     {
                         ty = inner.word;
                         code = inner.code;
+                        bases += 1u;
                         have_base = true;
                     }
                     else
@@ -7232,6 +7236,7 @@ static bool wf_parse_type_impl(WfEngine* eng, uint32_t* pos_io, uint32_t limit, 
                     p += 1u;
                     continue;
                 case WF_TOK_KW_FLOAT128:
+                    bases += 1u;
                     ty = wf_ty_float128();
                     have_base = true;
                     seen = true;
@@ -7280,6 +7285,7 @@ static bool wf_parse_type_impl(WfEngine* eng, uint32_t* pos_io, uint32_t limit, 
                         {
                             const uint32_t rp = wf_find_rparen_depth(eng->tile->rparen_mask, eng->tile->paren_depth, p + 1u, limit, eng->tile->paren_depth[p]);
                             ty = wf_opt_parse_atomic_wf_ty_cold(eng, p + 1u, rp);
+                            bases += 1u;
                             have_base = true;
                             p = rp < limit ? rp + 1u : limit;
                         }
@@ -16412,7 +16418,8 @@ static uint32_t wf_expr_lparen_rare_cold(WfEngine* eng, uint32_t p, uint32_t end
         if (cnext != 0u)
         {
             const bool literal = cnext < end && kinds[cnext] == WF_TOK_LBRACE;
-            const bool varies = BUSTER_UNLIKELY(wf_ty_varies_cold(eng, cty, true));
+            const bool varies = BUSTER_UNLIKELY(wf_ty_varies_cold(eng, cty, true) ||
+                                                (wf_ty_varies_cold(eng, cty, false) && wf_tokens_have_effect_cold(kinds, p + 1u, cnext)));
             uint32_t union_member = 0u;
             uint32_t operand_end = 0u;
             if (!literal && wf_cast_to_union_cold(eng, cty))

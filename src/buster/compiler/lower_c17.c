@@ -8977,7 +8977,7 @@ static WfType wf_parse_typeof_cold(WfEngine* eng, uint32_t* pos_io, uint32_t lim
                         ;
                     if (qk == WF_TOK_KW_STATIC || qk == WF_TOK_KW_EXTERN || qk == WF_TOK_KW_TYPEDEF ||
                         qk == WF_TOK_KW_REGISTER || qk == WF_TOK_KW_THREAD_LOCAL || qk == WF_TOK_KW_INLINE ||
-                        qk == WF_TOK_KW_NORETURN || (qk == WF_TOK_KW_AUTO && !is_atomic))
+                        qk == WF_TOK_KW_NORETURN || qk == WF_TOK_KW_ALIGNAS || (qk == WF_TOK_KW_AUTO && !is_atomic))
                     {
                         bad_storage = true;
                     }
@@ -9028,23 +9028,43 @@ static WfType wf_parse_typeof_cold(WfEngine* eng, uint32_t* pos_io, uint32_t lim
                 }
                 if (!parsed_type && try_expr)
                 {
-                    uint32_t str_bytes = 0u;
-                    const bool saved_eval = eng->vm_eval;
-                    eng->vm_eval = false;
-                    const WfExprInfo info = wf_infer_expr_type_cold(eng, inner_s, end_p, &str_bytes);
-                    eng->vm_eval = saved_eval;
-                    result = info.type;
-                    if (BUSTER_UNLIKELY((info.flags & BUSTER_WF_EXPR_BIT_FIELD) != 0u))
+                    uint32_t expr_s = inner_s;
+                    uint32_t expr_e = end_p;
+                    while (expr_s + 1u < expr_e && kinds[expr_s] == WF_TOK_LPAREN && kinds[expr_s + 1u] != WF_TOK_LBRACE &&
+                           wf_find_rparen_depth(tile->rparen_mask, pdepths, expr_s + 1u, expr_e, pdepths[expr_s]) == expr_e - 1u)
                     {
-                        wf_fail_cold(eng, "invalid application of 'typeof' to a bit-field");
+                        expr_s += 1u;
+                        expr_e -= 1u;
                     }
-                    else if (BUSTER_UNLIKELY(saved_eval && wf_ty_varies_cold(eng, result.word, false) && wf_tokens_have_effect_cold(kinds, inner_s, end_p)))
+                    uint32_t lead = expr_s;
+                    while (lead < expr_e && kinds[lead] == WF_TOK_KW_EXTENSION)
                     {
-                        wf_fail_cold(eng, "typeof of a variably modified expression with a side effect is not supported");
+                        lead += 1u;
                     }
-                    if (str_bytes != 0u && wf_type_is_pointer(result))
+                    if (expr_s >= expr_e || (expr_s > inner_s && lead < expr_e && wf_can_start_type(eng, kinds[lead], datas[lead])))
                     {
-                        result = wf_str_array_type_cold(eng, result, str_bytes);
+                        wf_fail_cold(eng, "invalid type name in typeof");
+                    }
+                    else
+                    {
+                        uint32_t str_bytes = 0u;
+                        const bool saved_eval = eng->vm_eval;
+                        eng->vm_eval = false;
+                        const WfExprInfo info = wf_infer_expr_type_cold(eng, inner_s, end_p, &str_bytes);
+                        eng->vm_eval = saved_eval;
+                        result = info.type;
+                        if (BUSTER_UNLIKELY((info.flags & BUSTER_WF_EXPR_BIT_FIELD) != 0u))
+                        {
+                            wf_fail_cold(eng, "invalid application of 'typeof' to a bit-field");
+                        }
+                        else if (BUSTER_UNLIKELY(saved_eval && wf_ty_varies_cold(eng, result.word, false) && wf_tokens_have_effect_cold(kinds, inner_s, end_p)))
+                        {
+                            wf_fail_cold(eng, "typeof of a variably modified expression with a side effect is not supported");
+                        }
+                        if (str_bytes != 0u && wf_type_is_pointer(result))
+                        {
+                            result = wf_str_array_type_cold(eng, result, str_bytes);
+                        }
                     }
                 }
                 if (is_unqual && !eng->failed)

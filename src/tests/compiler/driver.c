@@ -2771,9 +2771,21 @@ static bool wf_test_c23_typeof_isolation(void)
         char unit_c23[PATH_MAX];
         char unit_iso[PATH_MAX];
         char unit_gnu[PATH_MAX];
+        char hdr_empty[PATH_MAX];
+        char hdr_multi[PATH_MAX];
+        char unit_empty_rec[PATH_MAX];
+        char unit_empty_use[PATH_MAX];
+        char unit_multi_rec[PATH_MAX];
+        char unit_multi_use[PATH_MAX];
         snprintf(unit_c23, sizeof(unit_c23), "%s/c23.c", dir);
         snprintf(unit_iso, sizeof(unit_iso), "%s/iso.c", dir);
         snprintf(unit_gnu, sizeof(unit_gnu), "%s/gnu.c", dir);
+        snprintf(hdr_empty, sizeof(hdr_empty), "%s/hdr_empty.h", dir);
+        snprintf(hdr_multi, sizeof(hdr_multi), "%s/hdr_multi.h", dir);
+        snprintf(unit_empty_rec, sizeof(unit_empty_rec), "%s/empty_rec.c", dir);
+        snprintf(unit_empty_use, sizeof(unit_empty_use), "%s/empty_use.c", dir);
+        snprintf(unit_multi_rec, sizeof(unit_multi_rec), "%s/multi_rec.c", dir);
+        snprintf(unit_multi_use, sizeof(unit_multi_use), "%s/multi_use.c", dir);
         static const char src_c23[] =
             "#define typeof_unqual(x) long\n"
             "#undef typeof_unqual\n"
@@ -2803,24 +2815,57 @@ static bool wf_test_c23_typeof_isolation(void)
             "    return typeof_unqual + u;\n"
             "}\n"
             "enum { WF_TY_CODE = _Generic((__typeof_unqual(const int)*)0, int*: 18, default: 0) };\n";
-        FILE* const f0 = fopen(unit_c23, "wb");
-        FILE* const f1 = fopen(unit_iso, "wb");
-        FILE* const f2 = fopen(unit_gnu, "wb");
-        const bool wrote = f0 != NULL && f1 != NULL && f2 != NULL &&
-                           fwrite(src_c23, 1u, sizeof(src_c23) - 1u, f0) == sizeof(src_c23) - 1u &&
-                           fwrite(src_iso, 1u, sizeof(src_iso) - 1u, f1) == sizeof(src_iso) - 1u &&
-                           fwrite(src_gnu, 1u, sizeof(src_gnu) - 1u, f2) == sizeof(src_gnu) - 1u;
-        if (f0 != NULL)
+        static const char src_hdr_empty[] =
+            "#define typeof_unqual\n";
+        static const char src_hdr_multi[] =
+            "#ifndef WF_TY_HDR_MULTI_H\n"
+            "#define WF_TY_HDR_MULTI_H\n"
+            "#define typeof_unqual(x) long\n"
+            "#endif\n";
+        static const char src_empty_rec[] =
+            "#include \"hdr_empty.h\"\n"
+            "enum { WF_TY_CODE = 31 };\n";
+        static const char src_empty_use[] =
+            "#define WRAP_E(x) typeof_unqual x\n"
+            "#include \"hdr_empty.h\"\n"
+            "int wf_ty_hdr_e(void) { WRAP_E(int) v = 1; return v; }\n"
+            "enum { WF_TY_CODE = _Generic((WRAP_E(int)*)0, int*: 32, default: 0) };\n";
+        static const char src_multi_rec[] =
+            "#include \"hdr_multi.h\"\n"
+            "enum { WF_TY_CODE = 41 };\n";
+        static const char src_multi_use[] =
+            "#define WRAP_M(x) typeof_unqual(x)\n"
+            "#include \"hdr_multi.h\"\n"
+            "int wf_ty_hdr_m(void) { const int seed = 1; WRAP_M(seed) w = 2L; return (int)sizeof(w); }\n"
+            "enum { WF_TY_CODE = _Generic((WRAP_M(1)*)0, long*: 42, default: 0) };\n";
+        const struct
         {
-            fclose(f0);
-        }
-        if (f1 != NULL)
+            const char* path;
+            const char* text;
+            size_t len;
+        } writes[] = {
+            { unit_c23, src_c23, sizeof(src_c23) - 1u },
+            { unit_iso, src_iso, sizeof(src_iso) - 1u },
+            { unit_gnu, src_gnu, sizeof(src_gnu) - 1u },
+            { hdr_empty, src_hdr_empty, sizeof(src_hdr_empty) - 1u },
+            { hdr_multi, src_hdr_multi, sizeof(src_hdr_multi) - 1u },
+            { unit_empty_rec, src_empty_rec, sizeof(src_empty_rec) - 1u },
+            { unit_empty_use, src_empty_use, sizeof(src_empty_use) - 1u },
+            { unit_multi_rec, src_multi_rec, sizeof(src_multi_rec) - 1u },
+            { unit_multi_use, src_multi_use, sizeof(src_multi_use) - 1u },
+        };
+        bool wrote = true;
+        for (uint32_t wi = 0u; wi < (uint32_t)(sizeof(writes) / sizeof(writes[0])); wi += 1u)
         {
-            fclose(f1);
-        }
-        if (f2 != NULL)
-        {
-            fclose(f2);
+            FILE* const fp = fopen(writes[wi].path, "wb");
+            if (fp == NULL || fwrite(writes[wi].text, 1u, writes[wi].len, fp) != writes[wi].len)
+            {
+                wrote = false;
+            }
+            if (fp != NULL)
+            {
+                fclose(fp);
+            }
         }
         if (wrote && wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_BATCH))
         {
@@ -2838,6 +2883,14 @@ static bool wf_test_c23_typeof_isolation(void)
                 { WF_C_STD_23, true, unit_c23, 23 },
                 { WF_C_STD_23, true, unit_c23, 23 },
                 { WF_C_STD_23, false, unit_c23, 23 },
+                // Batch cached-header replay: single empty macro + multi-macro (baked-segment path) in C23 and GNU23.
+                { WF_C_STD_23, true, unit_empty_rec, 31 },
+                { WF_C_STD_23, true, unit_empty_use, 32 },
+                { WF_C_STD_23, false, unit_empty_use, 32 },
+                { WF_C_STD_23, true, unit_multi_rec, 41 },
+                { WF_C_STD_23, true, unit_multi_use, 42 },
+                { WF_C_STD_23, false, unit_multi_use, 42 },
+                { WF_C_STD_23, true, unit_c23, 23 },
                 { WF_C_STD_17, true, unit_iso, 17 },
                 { WF_C_STD_17, false, unit_gnu, 18 },
                 { WF_C_STD_23, true, unit_c23, 23 },
@@ -2873,16 +2926,47 @@ static bool wf_test_c23_typeof_isolation(void)
                     ok = false;
                 }
             }
+            wf_engine_destroy(&eng);
+            // Also verify cold non-batch compile of multi-macro header rescanning in C23.
+            if (ok && wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES))
+            {
+                eng.pp_c_std = WF_C_STD_23;
+                eng.pp_strict_ansi = true;
+                const bool built = wf_read_source_into_slab(&eng, unit_multi_use) && wf_compile_memory(&eng, false);
+                int got = -1;
+                if (built)
+                {
+                    for (uint32_t id = 1u; id <= eng.ident_count; id += 1u)
+                    {
+                        if (eng.ident_str_len[id] == 10u && memcmp(wf_ident_ptr(&eng, id), "WF_TY_CODE", 10u) == 0)
+                        {
+                            got = (int)wf_val_disp(eng.binds[id]);
+                            break;
+                        }
+                    }
+                }
+                if (!built || got != 42)
+                {
+                    fprintf(stderr, "FAIL: wf_test_c23_typeof_isolation cold: built=%d got=%d want=42 reason=%s\n",
+                            (int)built, got, eng.fail_reason != NULL ? eng.fail_reason : "(none)");
+                    ok = false;
+                }
+                wf_engine_destroy(&eng);
+            }
+            else
+            {
+                ok = false;
+            }
             if (ok)
             {
-                printf("wf_test_c23_typeof_isolation: PASS (%u cross-mode and batch steps)\n",
-                       (unsigned)(sizeof(steps) / sizeof(steps[0])));
+                printf("wf_test_c23_typeof_isolation: PASS (%u cross-mode, cached-header and cold steps)\n",
+                       (unsigned)(sizeof(steps) / sizeof(steps[0])) + 1u);
             }
-            wf_engine_destroy(&eng);
         }
-        (void)unlink(unit_c23);
-        (void)unlink(unit_iso);
-        (void)unlink(unit_gnu);
+        for (uint32_t wi = 0u; wi < (uint32_t)(sizeof(writes) / sizeof(writes[0])); wi += 1u)
+        {
+            (void)unlink(writes[wi].path);
+        }
         (void)rmdir(dir);
     }
     return ok;
