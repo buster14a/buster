@@ -41,6 +41,7 @@ pointer_after|6||int g();\nstatic int f(void) { int (*p)(int) = g; return p(2); 
 object_defined_after|5||extern int x;\nstatic int f(void) { return x; }\nint x = 5;\nint main(void) { return f(); }
 static_defined_after|6||static int x;\nstatic int f(void) { return x; }\nstatic int x = 6;\nint main(void) { return f(); }
 array_completed_after|18||extern int a[];\nstatic int f(void) { return a[1]; }\nint a[4] = { 0, 2 };\nstatic int h(void) { return sizeof a; }\nint main(void) { return f() + h(); }
+held_back_before_and_after_array|18||extern int a[];\nstatic inline int before(void) { return a[1]; }\nint a[4] = { 0, 2 };\nstatic inline int after(void) { return sizeof a; }\nint main(void) { return after() + before(); }
 struct_completed_after|6||struct S;\nstatic int f(struct S* p) { return p != 0; }\nstruct S { int a, b; };\nstatic int h(struct S* p) { return p->b; }\nint main(void) { struct S s = { 1, 5 }; return f(&s) + h(&s); }
 inline_made_external|4||inline int g(void) { return 4; }\nstatic int f(void) { return g(); }\nextern int g(void);\nint main(void) { return f(); }
 recursion|10||static inline int f(int n) { return n ? n + f(n - 1) : 0; }\nint main(void) { return f(4); }

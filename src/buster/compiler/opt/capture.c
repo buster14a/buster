@@ -1669,6 +1669,14 @@ static void wf_opt_mark_names(WfOptUnitStore* s, WfOptLateNames* late, const uin
     }
 }
 
+// The tokens of the parameter list that FN's entry reads again (wf_enter_vm_params_cold), from *AT in the lazy token store on. Returns how many.
+static inline uint32_t wf_opt_entry_list(const WfEngine* eng, const WfOptFnDesc* fn, uint32_t* at)
+{
+    const uint32_t list = fn->wf_fn_flags >> BUSTER_WF_FN_VM_LIST_SHIFT;
+    *at = list - 1u;
+    return BUSTER_UNLIKELY(list != 0u) ? wf_vm_list_length_cold(eng, list - 1u) + 1u : 0u;
+}
+
 // Marks the names of the functions that were stored since the last time.
 BUSTER_WF_COLD
 static void wf_opt_mark_functions_cold(const WfEngine* eng, WfOptUnitStore* s)
@@ -1682,6 +1690,12 @@ static void wf_opt_mark_functions_cold(const WfEngine* eng, WfOptUnitStore* s)
         if ((fn->flags & BUSTER_WF_OPT_FN_PARAMS_LAZY) != 0u)
         {
             wf_opt_mark_names(s, &late, eng->lazy_tok_k + fn->param_off, eng->lazy_tok_d + fn->param_off, fn->nparams);
+        }
+        uint32_t entry_list;
+        const uint32_t entry_tokens = wf_opt_entry_list(eng, fn, &entry_list);
+        if (BUSTER_UNLIKELY(entry_tokens != 0u))
+        {
+            wf_opt_mark_names(s, &late, eng->lazy_tok_k + entry_list, eng->lazy_tok_d + entry_list, entry_tokens);
         }
     }
     wf_opt_mark_late_names(s, &late);
@@ -1973,6 +1987,12 @@ static void wf_opt_set_names_cold(WfEngine* eng, uint32_t fi)
         if ((fn->flags & BUSTER_WF_OPT_FN_PARAMS_LAZY) != 0u)
         {
             wf_opt_own_names(eng, eng->lazy_tok_k + fn->param_off, eng->lazy_tok_d + fn->param_off, fn->nparams);
+        }
+        uint32_t entry_list;
+        const uint32_t entry_tokens = wf_opt_entry_list(eng, fn, &entry_list);
+        if (BUSTER_UNLIKELY(entry_tokens != 0u))
+        {
+            wf_opt_own_names(eng, eng->lazy_tok_k + entry_list, eng->lazy_tok_d + entry_list, entry_tokens);
         }
     }
     else
@@ -4554,6 +4574,10 @@ static bool wf_opt_capture_fn_cold(
             {
                 flags |= BUSTER_WF_OPT_FN_OLD_STYLE;
             }
+            if (eng->decl_is_gnu_inline)
+            {
+                flags |= BUSTER_WF_OPT_FN_GNU_INLINE;
+            }
             if (wf_opt_fn_in_bisect(&opt->cfg, fn_idx))
             {
                 flags |= BUSTER_WF_OPT_FN_OPT_ELIGIBLE;
@@ -4709,8 +4733,7 @@ static void wf_opt_lower_base_cold(WfEngine* eng, const WfOptFnDesc* fn, uint8_t
             .dst_ptys = eng->param_types_ext,
             .may_be_names = true,
         };
-        eng->vm_params = false;
-        (void)wf_parse_fn_params_cold(eng, 1u, bpos, fn->wf_ret_ty, &pr);
+        wf_read_kept_list_cold(eng, fn->name_id, 1u, bpos, fn->wf_ret_ty, &pr);
         if (eng->fn_proto_idx[fn->name_id] != 0u)
         {
             const WfBind pb = eng->binds[fn->name_id];
@@ -4863,6 +4886,25 @@ static void wf_opt_lower_captured_fallback_fn(WfEngine* eng, WfOptFnDesc* fn, ui
     }
 }
 
+// wf_check_defined_once_cold's rule for the functions of the store, none of which has been compiled yet.
+BUSTER_WF_COLD
+static void wf_opt_check_defined_once_cold(WfEngine* eng)
+{
+    uint64_t seen[BUSTER_WF_MAX_IDENTS / 64u];
+    memset(seen, 0, ((size_t)eng->ident_count / 64u + 1u) * sizeof(uint64_t));
+    const WfOptUnitStore* const s = &eng->opt->store;
+    for (uint32_t fi = 0u; fi < s->fn_count; fi += 1u)
+    {
+        const uint32_t id = s->fns[fi].name_id;
+        const bool counts = (s->fns[fi].flags & BUSTER_WF_OPT_FN_GNU_INLINE) == 0u;
+        if (counts && ((seen[id / 64u] >> (id % 64u)) & 1u) != 0u)
+        {
+            wf_refuse_again_cold(eng, id, BUSTER_WF_AGAIN_TWICE);
+        }
+        seen[id / 64u] |= (uint64_t)counts << (id % 64u);
+    }
+}
+
 BUSTER_WF_COLD
 static void wf_opt_finish_unit_cold(WfEngine* eng)
 {
@@ -4871,6 +4913,10 @@ static void wf_opt_finish_unit_cold(WfEngine* eng)
     {
         opt->unit_finished = true;
         WfOptUnitStore* const s = &opt->store;
+        if (eng->fn_defined_again)
+        {
+            wf_opt_check_defined_once_cold(eng);
+        }
         s->name_max = 0u; // nothing is declared any more
 #if BUSTER_WF_CHECK_LABELS
         wf_eh_optimized_count = 0u;

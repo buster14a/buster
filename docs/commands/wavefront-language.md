@@ -332,12 +332,12 @@ clang's object or stop the compile with a diagnostic naming them:
   definition, which clang ignores with a warning, or an alias of a less aligned function. The bodies of deferred inline
   functions, and all bodies under `--wf-opt`, are lowered at the end of the unit, so an `aligned` that only a block in
   one of them gives comes too late for a file-scope `__alignof__`. The 1,025th entry in a unit fails.
-- **`section("name")` on objects** (file-scope and static local, `sec_objs`): `wf_extra_layout_cold` copies each object
+- **`section("name")` on objects** (file-scope and static local, `sec_objs`): `wf_extra_layout_cold` moves each object
   out of `.data`, `.rodata` or `.bss` into its section in declaration order, at its `aligned` attribute's alignment or
   else the largest power of two up to 16 that divides its size (at least its type's alignment, and no padding between
   objects of one type, which `__start_NAME`/`__stop_NAME` walks need). The symbol moves with it (pseudo section
-  index `BUSTER_WF_SH_EXTRA | n`) and so do the `.rela.data` entries inside it, to `.relaNAME`; the bytes left in
-  `.data` are not referenced. Flags follow clang: `A` for a const object without relocations unless the name is
+  index `BUSTER_WF_SH_EXTRA | n`), `.rela.data` entries inside it move to `.relaNAME` in a single pass, and the moved
+  ranges are compacted out of `.data`, `.rodata` and `.bss` so payloads are not duplicated (#6590). Flags follow clang: `A` for a const object without relocations unless the name is
   `.data*` or `.bss*`, `WA` otherwise; `NOBITS` for a zero object in a `.bss*` section. `section` on a function
   (even a `.text.*` one: functions stay in `.text`, whose calls and `.eh_frame` entries are resolved in place) and on
   a thread-local object fails.
