@@ -1462,22 +1462,16 @@ static uint32_t wf_ce_put_string_cold(WfEngine* eng, WfCe* c, uint32_t width, ui
     return off;
 }
 
-// The string literal at the cursor, with those next to it: an array in .rodata, as an lvalue. An unprefixed or u8 literal has char
-// elements, u unsigned short, U unsigned int and L int.
+// The string literal at the cursor, with those next to it: an array in .rodata, as an lvalue. An unprefixed literal has char
+// elements, u8 unsigned char in C23 (char in earlier editions), u unsigned short, U unsigned int and L int.
 BUSTER_WF_COLD
 static WfCeVal wf_ce_string_cold(WfEngine* eng, WfCe* c)
 {
-    const uint8_t* const kinds = eng->tile->kind;
-    const uint32_t* const datas = eng->tile->data;
-    const uint32_t width = wf_str_adj_width(eng, c->p, c->limit);
-    bool u32 = false;
-    for (uint32_t q = c->p; q < c->limit && kinds[q] == WF_TOK_STR; q += 1u)
-    {
-        u32 = u32 || (width == 4u && eng->src[datas[q] - 1u] == 'U');
-    }
+    const uint32_t start = c->p;
+    const uint32_t width = wf_str_adj_width(eng, start, c->limit);
     uint32_t bytes = 0u;
     const uint32_t off = wf_ce_put_string_cold(eng, c, width, &bytes);
-    const uint32_t element = width == 4u ? wf_ty_scalar(2u, u32) : (width == 2u ? wf_ty_scalar(1u, true) : wf_ty_scalar(0u, false));
+    const uint32_t element = wf_str_adj_elem_type(eng, start, c->p, width);
     const WfType array = wf_type_of_word(wf_make_array_type_cold(eng, element, bytes / width + 1u));
     WfCeVal r = wf_ce_value(wf_const_object(BUSTER_WF_CE_SYM_RODATA, WF_BASE_STRING, (int64_t)off, array));
     r.lvalue = true;

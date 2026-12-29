@@ -1046,6 +1046,267 @@ static void wf_dr_c23_auto_guard(WfFx* fx, const char* opt_driver)
     }
 }
 
+// C23 UTF-8 string literals have char8_t (unsigned char) elements (N3220 6.4.5p6), while ordinary string literals and
+// C11-C17 UTF-8 string literals keep char elements (#6830).
+static void wf_dr_c23_u8_string(WfFx* fx, const char* opt_driver)
+{
+    static const WfDrFile files[] = {
+        { "u8_str/types.c",
+          "#define U8LIT u8\"ab\"\n"
+          "#define PLAIN \"cd\"\n"
+          "#define ID(x) x\n"
+          "#define PASTE_RAW(a, b) a ## b\n"
+          "#define PASTE(a, b) PASTE_RAW(a, b)\n"
+          "#define STR(x) #x\n"
+          "#define U8STR(x) PASTE(u8, #x)\n"
+          "#define EMPTY\n"
+          "static int i0 = 0;\n"
+          "static int i1 = 1;\n"
+          "static int i2 = 2;\n"
+          "static int i66 = 66;\n"
+          "enum { E_U8 = _Generic(&u8\"abc\", unsigned char (*)[4]: 1, char (*)[4]: 2, default: 0) };\n"
+          "int get(void) {\n"
+          "    int arr[_Generic(u8\"abc\", unsigned char *: 2, char *: 1, default: 3)];\n"
+          "    int plain_ok = _Generic(\"abc\", char *: 1, default: 0) &&\n"
+          "        _Generic(&\"abc\", char (*)[4]: 1, default: 0) &&\n"
+          "        _Generic(*\"abc\", char: 1, default: 0) &&\n"
+          "        _Generic(\"a\" \"b\", char *: 1, default: 0) &&\n"
+          "        _Generic(&(\"a\" \"b\"), char (*)[3]: 1, default: 0) &&\n"
+          "        _Generic(STR(u8\"abc\"), char *: 1, default: 0) &&\n"
+          "        _Generic(L\"a\", int *: 1, default: 0) &&\n"
+          "        _Generic(u\"a\", unsigned short *: 1, default: 0) &&\n"
+          "        _Generic(U\"a\", unsigned int *: 1, default: 0) &&\n"
+          "        _Generic(&L\"a\", int (*)[2]: 1, default: 0) &&\n"
+          "        _Generic(&u\"a\", unsigned short (*)[2]: 1, default: 0) &&\n"
+          "        _Generic(&U\"a\", unsigned int (*)[2]: 1, default: 0) &&\n"
+          "        _Generic(+(u8\"\\xff\"[0]), int: 1, default: 0) &&\n"
+          "        \"\\xff\"[i0] == -1 &&\n"
+          "        sizeof(u8\"\") == 1 && sizeof(u8\"abc\") == 4 && sizeof(u8\"abc\"[0]) == 1 &&\n"
+          "        sizeof(u8\"\\u00e9\") == 3 && sizeof(u8\"a\\0\\xff\") == 4;\n"
+          "    if (!plain_ok) { return 1; }\n"
+          "    int c23_ty = _Generic(&u8\"abc\", unsigned char (*)[4]: 1, default: 0) &&\n"
+          "        _Generic(u8\"abc\", unsigned char *: 1, default: 0) &&\n"
+          "        _Generic(&u8\"\", unsigned char (*)[1]: 1, default: 0) &&\n"
+          "        _Generic(u8\"\", unsigned char *: 1, default: 0) &&\n"
+          "        _Generic(*u8\"abc\", unsigned char: 1, default: 0) &&\n"
+          "        _Generic(u8\"abc\"[1], unsigned char: 1, default: 0) &&\n"
+          "        _Generic(1[u8\"abc\"], unsigned char: 1, default: 0) &&\n"
+          "        _Generic(u8\"abc\" + 1, unsigned char *: 1, default: 0) &&\n"
+          "        _Generic(&(u8\"ab\" u8\"cd\"), unsigned char (*)[5]: 1, default: 0) &&\n"
+          "        _Generic(&(\"ab\" u8\"cd\"), unsigned char (*)[5]: 1, default: 0) &&\n"
+          "        _Generic(&(u8\"ab\" \"cd\"), unsigned char (*)[5]: 1, default: 0) &&\n"
+          "        _Generic(\"a\" u8\"b\" \"c\", unsigned char *: 1, default: 0) &&\n"
+          "        _Generic(U8LIT, unsigned char *: 1, default: 0) &&\n"
+          "        _Generic(&U8LIT, unsigned char (*)[3]: 1, default: 0) &&\n"
+          "        _Generic(ID(u8\"xy\"), unsigned char *: 1, default: 0) &&\n"
+          "        _Generic(PASTE(u8, \"zz\"), unsigned char *: 1, default: 0) &&\n"
+          "        _Generic(&PASTE(u8, \"zz\"), unsigned char (*)[3]: 1, default: 0) &&\n"
+          "        _Generic(U8STR(hi), unsigned char *: 1, default: 0) &&\n"
+          "        _Generic(U8LIT PLAIN, unsigned char *: 1, default: 0) &&\n"
+          "        _Generic(PLAIN U8LIT, unsigned char *: 1, default: 0) &&\n"
+          "        _Generic(&(PLAIN U8LIT), unsigned char (*)[5]: 1, default: 0) &&\n"
+          "        _Generic(PASTE(EMPTY, u8\"k\"), unsigned char *: 1, default: 0) &&\n"
+          "        _Generic(PASTE(u8\"k\", EMPTY), unsigned char *: 1, default: 0) &&\n"
+          "        _Generic(&u8\\\n\"abc\", unsigned char (*)[4]: 1, default: 0) &&\n"
+          "        _Generic(&u8\"012345678901234567890123456789012345678901234567890123456789012345\\xff\", unsigned char (*)[68]: 1, default: 0) &&\n"
+          "        E_U8 == 1 && sizeof(arr) == 2 * sizeof(int);\n"
+          "    int c17_ty = _Generic(&u8\"abc\", char (*)[4]: 1, default: 0) &&\n"
+          "        _Generic(u8\"abc\", char *: 1, default: 0) &&\n"
+          "        _Generic(&u8\"\", char (*)[1]: 1, default: 0) &&\n"
+          "        _Generic(*u8\"abc\", char: 1, default: 0) &&\n"
+          "        _Generic(u8\"abc\"[1], char: 1, default: 0) &&\n"
+          "        _Generic(&(u8\"ab\" u8\"cd\"), char (*)[5]: 1, default: 0) &&\n"
+          "        _Generic(&(\"ab\" u8\"cd\"), char (*)[5]: 1, default: 0) &&\n"
+          "        _Generic(U8LIT PLAIN, char *: 1, default: 0) &&\n"
+          "        _Generic(PASTE(u8, \"zz\"), char *: 1, default: 0) &&\n"
+          "        E_U8 == 2 && sizeof(arr) == sizeof(int);\n"
+          "    int a = u8\"\\xff\"[i0];\n"
+          "    int b = *u8\"\\x80\";\n"
+          "    int c = (\"a\" u8\"\\xff\")[i1];\n"
+          "    int d = (u8\"\\xfe\" \"b\")[i0];\n"
+          "    int e = (&u8\"\\xc3\")[0][i0];\n"
+          "    int f = u8\"\\u00e9\"[i0];\n"
+          "    int g = u8\"\\u00e9\"[i1];\n"
+          "    int h = u8\"a\\0\\xff\"[i2];\n"
+          "    int l = u8\"012345678901234567890123456789012345678901234567890123456789012345\\xff\"[i66];\n"
+          "    if (c23_ty && a == 255 && b == 128 && c == 255 && d == 254 && e == 0xc3 && f == 0xc3 && g == 0xa9 && h == 255 && l == 255) { return 23; }\n"
+          "    if (c17_ty && a == -1 && b == -128 && c == -1 && d == -2 && e == -61 && f == -61 && g == -87 && h == -1 && l == -1) { return 17; }\n"
+          "    return 99;\n"
+          "}\n" },
+        { "u8_str/init.c",
+          "char gc[] = u8\"A\\u00e9\" u8\"\\u20ac\\U0001F600Z\";\n"
+          "signed char gsc[] = u8\"a\\u00e9\";\n"
+          "unsigned char guc[] = u8\"A\\u00e9\" u8\"\\u20ac\\U0001F600Z\";\n"
+          "const unsigned char guc_b[] = { u8\"ab\" };\n"
+          "const char gc_p[] = (u8\"ab\");\n"
+          "unsigned char guc_exact[2] = u8\"ab\";\n"
+          "unsigned char guc_pad[5] = u8\"ab\";\n"
+          "struct Wrap { unsigned char b[4]; char c[4]; };\n"
+          "static const struct Wrap gw = { u8\"xy\", u8\"pq\" };\n"
+          "int get(void) {\n"
+          "    char lc[] = u8\"a\\u00e9\";\n"
+          "    signed char lsc[] = u8\"a\\u00e9\";\n"
+          "    unsigned char luc[] = u8\"\\0\\7\\40\\101\\377\";\n"
+          "    static const unsigned char sluc[] = u8\"A\\u00e9\\101\\x42\";\n"
+          "    struct Wrap lw = { u8\"xy\", u8\"pq\" };\n"
+          "    unsigned char *cl = (unsigned char[]){ u8\"ok\" };\n"
+          "    if (sizeof(gc) != 12 || sizeof(gsc) != 4 || sizeof(guc) != 12 ||\n"
+          "        sizeof(guc_b) != 3 || sizeof(gc_p) != 3 ||\n"
+          "        sizeof(lc) != 4 || sizeof(lsc) != 4 || sizeof(luc) != 6 || sizeof(sluc) != 6) { return 1; }\n"
+          "    if (guc[0] != 0x41 || guc[1] != 0xc3 || guc[2] != 0xa9 || guc[3] != 0xe2 ||\n"
+          "        guc[4] != 0x82 || guc[5] != 0xac || guc[6] != 0xf0 || guc[7] != 0x9f ||\n"
+          "        guc[8] != 0x98 || guc[9] != 0x80 || guc[10] != 0x5a || guc[11] != 0) { return 2; }\n"
+          "    if (luc[0] != 0 || luc[1] != 7 || luc[2] != 32 || luc[3] != 65 || luc[4] != 255 || luc[5] != 0) { return 3; }\n"
+          "    if (sluc[0] != 0x41 || sluc[1] != 0xc3 || sluc[2] != 0xa9 || sluc[3] != 0x41 || sluc[4] != 0x42 || sluc[5] != 0) { return 4; }\n"
+          "    if (guc_exact[0] != 97 || guc_exact[1] != 98 || guc_pad[2] != 0 || guc_pad[4] != 0) { return 5; }\n"
+          "    if (gw.b[0] != 120 || gw.c[1] != 113 || lw.b[1] != 121 || lw.c[0] != 112 || cl[0] != 111 || cl[2] != 0) { return 6; }\n"
+          "    return 42;\n"
+          "}\n" },
+        { "u8_str/c23_only.c",
+          "_Static_assert(sizeof(u8\"abc\") == 4, \"sz\");\n"
+          "_Static_assert(sizeof(u8\"\") == 1, \"empty\");\n"
+          "_Static_assert(_Generic(&u8\"abc\", unsigned char (*)[4]: 1, default: 0) == 1, \"arr\");\n"
+          "_Static_assert(_Generic(u8\"abc\", unsigned char *: 1, default: 0) == 1, \"ptr\");\n"
+          "_Static_assert(_Generic(*u8\"abc\", unsigned char: 1, default: 0) == 1, \"elem\");\n"
+          "static const int g0 = u8\"\\xff\"[0];\n"
+          "static const int g1 = *u8\"\\x80\";\n"
+          "static const int g2 = 1[\"a\" u8\"\\xfe\"];\n"
+          "static const int g3 = (int)(*u8\"\\xc3\" + 0.0);\n"
+          "static const unsigned char *gp = u8\"abc\";\n"
+          "static const unsigned char *gp1 = u8\"abc\" + 1;\n"
+          "static const unsigned char (*gpa)[4] = &u8\"abc\";\n"
+          "int get(void) {\n"
+          "    __typeof__(u8\"abc\") arr = u8\"xyz\";\n"
+          "    __typeof__(u8\"abc\" + 0) ptr = arr;\n"
+          "    void *vp = 0;\n"
+          "    int ok = _Generic(&arr, unsigned char (*)[4]: 1, default: 0) &&\n"
+          "        _Generic(ptr, unsigned char *: 1, default: 0) &&\n"
+          "        _Generic(1 ? u8\"a\" : (unsigned char *)0, unsigned char *: 1, default: 0) &&\n"
+          "        _Generic(1 ? u8\"a\" : (const unsigned char *)0, const unsigned char *: 1, default: 0) &&\n"
+          "        _Generic(1 ? u8\"a\" : (void *)0, unsigned char *: 1, default: 0) &&\n"
+          "        _Generic(1 ? u8\"a\" : vp, void *: 1, default: 0) &&\n"
+          "        _Generic(1 ? u8\"a\" : 0, unsigned char *: 1, default: 0) &&\n"
+          "        g0 == 255 && g1 == 128 && g2 == 254 && g3 == 0xc3 &&\n"
+          "        gp[0] == 97 && gp1[0] == 98 && (*gpa)[2] == 99 && ptr[0] == 120 && ptr[3] == 0;\n"
+          "    return ok ? 23 : 1;\n"
+          "}\n" },
+        { "u8_str/gnu_auto.c",
+          "int get(void) {\n"
+          "    __auto_type p = u8\"abc\";\n"
+          "    __auto_type c = u8\"\\xff\"[0];\n"
+          "    if (_Generic(p, unsigned char *: 1, default: 0) && _Generic(c, unsigned char: 1, default: 0) && (int)c == 255) { return 23; }\n"
+          "    if (_Generic(p, char *: 1, default: 0) && _Generic(c, char: 1, default: 0) && (int)c == -1) { return 17; }\n"
+          "    return 1;\n"
+          "}\n" },
+        { "u8_str/mix_l.c", "const void *p = u8\"a\" L\"b\";\nint get(void) { return p != 0; }\n" },
+        { "u8_str/mix_u.c", "const void *p = u\"a\" u8\"b\";\nint get(void) { return p != 0; }\n" },
+        { "u8_str/mix_U.c", "const void *p = U\"a\" u8\"b\";\nint get(void) { return p != 0; }\n" },
+        { "u8_str/init_short.c", "short a[] = u8\"abc\";\nint get(void) { return a[0]; }\n" },
+        { "u8_str/sub_plain.c", "int get(void) { return (int)(u8\"abc\" - \"abc\"); }\n" },
+    };
+    typedef struct WfU8Mode WfU8Mode;
+    struct WfU8Mode
+    {
+        const char* flags;
+        const char* want;
+    };
+    static const WfU8Mode type_modes[] = {
+        { "-std=c23", "23" },
+        { "-std=c2x", "23" },
+        { "-std=iso9899:2024", "23" },
+        { "-std=gnu23", "23" },
+        { "-std=gnu2x", "23" },
+        { "-std=c17 -std=c23", "23" },
+        { "-std=c11", "17" },
+        { "-std=gnu11", "17" },
+        { "-std=c17", "17" },
+        { "-std=gnu17", "17" },
+        { "-std=c23 -std=c17", "17" },
+        { "", "17" },
+    };
+    static const char* const c23_modes[] = { "-std=c23", "-std=gnu23" };
+    static const char* const mix_files[] = { "u8_str/mix_l.c", "u8_str/mix_u.c", "u8_str/mix_U.c" };
+    const char* const drivers[4] = { fx->cc, fx->extra, opt_driver, opt_driver };
+    static const char* const driver_flags[4] = { "", "", "-O2", "-O2 --opt-strict --opt-verify" };
+    char arguments[256];
+    char opt_arguments[320];
+    wf_dr_write_files(fx, files, BUSTER_WF_FX_COUNT(files));
+
+    for (uint32_t m = 0u; m < BUSTER_WF_FX_COUNT(type_modes); m += 1u)
+    {
+        snprintf(arguments, sizeof(arguments), "%s u8_str/types.c", type_modes[m].flags);
+        wf_dr_same_value(fx, arguments, type_modes[m].want);
+        snprintf(opt_arguments, sizeof(opt_arguments), "-O2 --opt-list --opt-strict --opt-verify %s", arguments);
+        const char* const got = wf_dr_value(fx, opt_driver, opt_arguments);
+        if (strcmp(got, type_modes[m].want) != 0)
+        {
+            wf_fx_fail(fx, "buster-opt %s: value %s, want %s", opt_arguments, got, type_modes[m].want);
+        }
+        if (m == 0u || m == 3u || m == 6u || m == 8u || m == 9u)
+        {
+            snprintf(arguments, sizeof(arguments), "%s u8_str/init.c", type_modes[m].flags);
+            wf_dr_same_value(fx, arguments, "42");
+            snprintf(opt_arguments, sizeof(opt_arguments), "-O2 --opt-list --opt-strict --opt-verify %s", arguments);
+            const char* const init_got = wf_dr_value(fx, opt_driver, opt_arguments);
+            if (strcmp(init_got, "42") != 0)
+            {
+                wf_fx_fail(fx, "buster-opt %s: value %s, want 42", opt_arguments, init_got);
+            }
+        }
+    }
+    for (uint32_t m = 0u; m < BUSTER_WF_FX_COUNT(c23_modes); m += 1u)
+    {
+        snprintf(arguments, sizeof(arguments), "%s u8_str/c23_only.c", c23_modes[m]);
+        wf_dr_same_value(fx, arguments, "23");
+        snprintf(opt_arguments, sizeof(opt_arguments), "-O2 --opt-list --opt-strict --opt-verify %s", arguments);
+        const char* const got = wf_dr_value(fx, opt_driver, opt_arguments);
+        if (strcmp(got, "23") != 0)
+        {
+            wf_fx_fail(fx, "buster-opt %s: value %s, want 23", opt_arguments, got);
+        }
+    }
+    static const WfU8Mode gnu_auto_modes[] = {
+        { "-std=gnu23", "23" },
+        { "-std=gnu17", "17" },
+    };
+    for (uint32_t m = 0u; m < BUSTER_WF_FX_COUNT(gnu_auto_modes); m += 1u)
+    {
+        snprintf(arguments, sizeof(arguments), "%s u8_str/gnu_auto.c", gnu_auto_modes[m].flags);
+        wf_dr_same_value(fx, arguments, gnu_auto_modes[m].want);
+        // B1 does not lower GNU __auto_type (it falls back to -O0), so verify under -O2 without --opt-strict.
+        snprintf(opt_arguments, sizeof(opt_arguments), "-O2 --opt-verify %s", arguments);
+        const char* const got = wf_dr_value(fx, opt_driver, opt_arguments);
+        if (strcmp(got, gnu_auto_modes[m].want) != 0)
+        {
+            wf_fx_fail(fx, "buster-opt %s: value %s, want %s", opt_arguments, got, gnu_auto_modes[m].want);
+        }
+    }
+    for (uint32_t m = 0u; m < BUSTER_WF_FX_COUNT(c23_modes); m += 1u)
+    {
+        for (uint32_t c = 0u; c < BUSTER_WF_FX_COUNT(mix_files); c += 1u)
+        {
+            for (uint32_t d = 0u; d < 4u; d += 1u)
+            {
+                (void)unlink(wf_dr_at(fx, "run/u8_neg.o"));
+                wf_dr_refuse(fx, "different encoding prefixes", drivers[d], "",
+                             "%s %s -c %s -o run/u8_neg.o", driver_flags[d], c23_modes[m], mix_files[c]);
+                wf_dr_need_absent(fx, "refused mixed u8 concat", "run/u8_neg.o");
+            }
+        }
+        for (uint32_t d = 0u; d < 4u; d += 1u)
+        {
+            (void)unlink(wf_dr_at(fx, "run/u8_neg.o"));
+            wf_dr_refuse(fx, "another element type", drivers[d], "",
+                         "%s %s -c u8_str/init_short.c -o run/u8_neg.o", driver_flags[d], c23_modes[m]);
+            wf_dr_need_absent(fx, "refused short array u8 init", "run/u8_neg.o");
+            (void)unlink(wf_dr_at(fx, "run/u8_neg.o"));
+            wf_dr_refuse(fx, "types that aren't compatible", drivers[d], "",
+                         "%s %s -c u8_str/sub_plain.c -o run/u8_neg.o", driver_flags[d], c23_modes[m]);
+            wf_dr_need_absent(fx, "refused u8 - plain subtraction", "run/u8_neg.o");
+        }
+    }
+}
+
 static void wf_dr_accepted(WfFx* fx)
 {
     // The object is byte-identical.
@@ -1199,6 +1460,7 @@ static void wf_dr_accepted(WfFx* fx)
         }
     }
     wf_dr_c23_auto_guard(fx, opt_driver);
+    wf_dr_c23_u8_string(fx, opt_driver);
     for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(searches); i += 1u)
     {
         wf_dr_same_value(fx, searches[i], NULL);

@@ -2978,18 +2978,36 @@ static inline bool wf_ty_is_elided_aggregate(uint32_t elem_ty)
     return (elem_ty & BUSTER_WF_TY_ARRAY) != 0u || ((elem_ty & BUSTER_WF_TY_STRUCT) != 0u && (elem_ty & BUSTER_WF_TY_PTR_MASK) == 0u);
 }
 
-// Whether pc, the byte before a string literal's opening quote, is L, u or U, which may end a wide prefix: one table
-// test on the paths every literal takes, before the exact test (wf_str_lit_char_width). A literal token in an
-// expression never starts its source, so the byte exists.
-static const uint8_t wf_str_wide_prefix_lut[256] = {
+// Whether pc, the byte before a string literal's opening quote, may end a prefix: bit 0 for wide (L, u, U), bit 1 for
+// u8 ('8'). One table test on the paths every literal takes, before the exact test (wf_str_lit_char_width /
+// wf_str_lit_is_u8). A literal token in an expression never starts its source, so the byte exists.
+static const uint8_t wf_str_prefix_lut[256] = {
     ['L'] = 1u,
     ['U'] = 1u,
     ['u'] = 1u,
+    ['8'] = 2u,
 };
 
 static inline bool wf_str_maybe_wide(uint8_t pc)
 {
-    return wf_str_wide_prefix_lut[pc] != 0u;
+    return (wf_str_prefix_lut[pc] & 1u) != 0u;
+}
+
+static inline bool wf_str_maybe_prefixed(uint8_t pc)
+{
+    return wf_str_prefix_lut[pc] != 0u;
+}
+
+// Whether the string literal piece whose opening quote is at eng->src[d0] has the u8 encoding prefix.
+static inline bool wf_str_lit_is_u8(const WfEngine* eng, uint32_t d0)
+{
+    bool result = false;
+    if (d0 >= 2u && eng->src[d0 - 1u] == '8' && eng->src[d0 - 2u] == 'u')
+    {
+        const uint8_t c3 = d0 >= 3u ? eng->src[d0 - 3u] : 0u;
+        result = !((c3 >= 'a' && c3 <= 'z') || (c3 >= 'A' && c3 <= 'Z') || (c3 >= '0' && c3 <= '9') || c3 == '_');
+    }
+    return result;
 }
 
 // Element width in bytes of the string literal whose opening quote is at eng->src[d0]: L and U give 4, u gives 2,
@@ -3042,11 +3060,43 @@ static uint8_t wf_str_lit_prefix(const WfEngine* eng, uint32_t d0)
     {
         result = eng->src[d0 - 1u];
     }
-    else if (d0 >= 2u && eng->src[d0 - 1u] == '8' && eng->src[d0 - 2u] == 'u')
+    else if (wf_str_lit_is_u8(eng, d0))
     {
-        const uint8_t c3 = d0 >= 3u ? eng->src[d0 - 3u] : 0u;
-        const bool ident = (c3 >= 'a' && c3 <= 'z') || (c3 >= 'A' && c3 <= 'Z') || (c3 >= '0' && c3 <= '9') || c3 == '_';
-        result = ident ? 0u : (uint8_t)'8';
+        result = (uint8_t)'8';
+    }
+    return result;
+}
+
+// Whether the adjacent string literal pieces [p, end) (all WF_TOK_STR) carry a u8 encoding prefix.
+static bool wf_str_adj_is_u8(const WfEngine* eng, uint32_t p, uint32_t end)
+{
+    bool result = false;
+    for (uint32_t q = p; q < end; q += 1u)
+    {
+        const uint32_t d = eng->tile->data[q];
+        result = result || wf_str_lit_is_u8(eng, d);
+    }
+    return result;
+}
+
+// The element type word of the string literal whose adjacent pieces are [p, end) (all WF_TOK_STR), of element byte
+// WIDTH (1, 2 or 4): L gives int (wchar_t), U unsigned int (char32_t), u unsigned short (char16_t), u8 gives unsigned
+// char (char8_t) in C23 and char in earlier editions, and an unprefixed literal gives char (N3220 6.4.5p6).
+static inline uint32_t wf_str_adj_elem_type(const WfEngine* eng, uint32_t p, uint32_t end, uint32_t width)
+{
+    uint32_t result;
+    if (width == 4u)
+    {
+        result = wf_ty_scalar(2u, wf_str_adj_is_char32(eng, p, end));
+    }
+    else if (width == 2u)
+    {
+        result = wf_ty_scalar(1u, true);
+    }
+    else
+    {
+        const bool is_u8 = wf_c_std_effective(eng->pp_c_std) >= WF_C_STD_23 && wf_str_adj_is_u8(eng, p, end);
+        result = wf_ty_scalar(0u, is_u8);
     }
     return result;
 }
@@ -3179,22 +3229,18 @@ static uint32_t wf_str_group_end_cold(const uint8_t* kinds, uint32_t p, uint32_t
     return e > s && end <= limit && wf_kind_run_end(kinds, e, end, WF_TOK_RPAREN) == end ? end : 0u;
 }
 
-// Element idx of the string literal whose adjacent pieces are the tokens [str_s, str_e), as its int value (char is
-// signed, char16_t is unsigned short, wchar_t is int; a char32_t element is an unsigned int, which *out_cls says). Element `count` is the
-// terminating NUL; an index outside the array and a literal of 4 KiB or more fail the unit instead of giving 0.
+// Element idx of the string literal whose adjacent pieces are the tokens [str_s, str_e), as its promoted integer value
+// (char is signed, C23 char8_t is unsigned char promoted to int, char16_t is unsigned short, wchar_t is int; a char32_t
+// element is an unsigned int, which *out_cls says). Element `count` is the terminating NUL; an index outside the array
+// and a literal of 4 KiB or more fail the unit instead of giving 0.
 BUSTER_WF_COLD
 static int64_t wf_str_elem_cold(WfEngine* eng, uint32_t str_s, uint32_t str_e, int64_t idx, uint32_t* out_cls)
 {
-    const uint32_t* const datas = eng->tile->data;
     int64_t result = 0;
     const uint32_t width = wf_str_adj_width(eng, str_s, str_e);
-    // char32_t is unsigned and wchar_t is int: a U piece makes the elements unsigned.
-    bool u32 = false;
-    for (uint32_t i = str_s; i < str_e; i += 1u)
-    {
-        const uint32_t d = datas[i];
-        u32 = u32 || (wf_str_lit_char_width(eng, d) == 4u && eng->src[d - 1u] == 'U');
-    }
+    const uint32_t elem_ty = wf_str_adj_elem_type(eng, str_s, str_e, width);
+    const bool elem_uns = (elem_ty & BUSTER_WF_TY_UNSIGNED) != 0u;
+    const bool u32 = width == 4u && elem_uns;
     // A wide literal's bytes are its code units (#5345).
     uint8_t bytes[4096];
     uint32_t sp = str_s;
@@ -3215,7 +3261,8 @@ static int64_t wf_str_elem_cold(WfEngine* eng, uint32_t str_s, uint32_t str_e, i
         const uint8_t* const at = bytes + (uint32_t)idx * width;
         memcpy(&u4, at, width == 4u ? 4u : 0u);
         memcpy(&u2, at, width == 2u ? 2u : 0u);
-        const uint32_t unit = width == 1u ? (uint32_t)(int32_t)(int8_t)at[0] : (width == 2u ? (uint32_t)u2 : u4);
+        const uint32_t unit = width == 1u ? (elem_uns ? (uint32_t)at[0] : (uint32_t)(int32_t)(int8_t)at[0])
+                                          : (width == 2u ? (uint32_t)u2 : u4);
         result = u32 ? (int64_t)unit : (int64_t)(int32_t)unit;
     }
     *out_cls = u32 ? 1u : 0u;
@@ -8804,7 +8851,8 @@ static WfVal wf_leaf_slow(WfEngine* eng, uint32_t tok_i, uint8_t scratch_reg)
             }
             // Direct .rodata section-symbol PC32 relocation (aux=1, addend=roff-4): zero .symtab/.strtab overhead!
             wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LEA_RIP, 3u, scratch_reg, 0u, 1u, BUSTER_WF_MOP_FLAG_RELOC, (int32_t)roff));
-            result = wf_val_pack(scratch_reg, 0u, wf_ty_ptr(wf_ty_scalar(0u, false), 0u), 0);
+            const uint32_t c_ty = wf_str_adj_elem_type(eng, tok_i, tok_i + 1u, 1u);
+            result = wf_val_pack(scratch_reg, 0u, wf_ty_ptr(c_ty, 0u), 0);
             done = true;
         }
         if (!done)
@@ -12924,7 +12972,7 @@ BUSTER_WF_WARM_OZ
 static WfVal wf_emit_str_lit_val_warm(WfEngine* eng, uint32_t tok_p, uint8_t dst)
 {
     WfVal result = wf_val_pack(dst, 0u, wf_ty_ptr(wf_ty_scalar(0u, false), 0u), 0);
-    if (BUSTER_UNLIKELY(wf_str_maybe_wide(eng->src[eng->tile->data[tok_p] - 1u])) || !wf_emit_str_lit_fast(eng, tok_p, dst))
+    if (BUSTER_UNLIKELY(wf_str_maybe_prefixed(eng->src[eng->tile->data[tok_p] - 1u])) || !wf_emit_str_lit_fast(eng, tok_p, dst))
     {
         result = wf_leaf_slow(eng, tok_p, dst);
     }
@@ -14883,6 +14931,7 @@ static WfVal wf_expr_rare_atom_io_cold(WfEngine* eng)
     }
     else if (k == WF_TOK_STR && p + 1u < end && tile->kind[p + 1u] == WF_TOK_STR)
     {
+        const uint32_t start = p;
         const uint32_t roff = eng->rodata_used;
         uint32_t cur = roff;
         while (p < end && tile->kind[p] == WF_TOK_STR)
@@ -14912,7 +14961,7 @@ static WfVal wf_expr_rare_atom_io_cold(WfEngine* eng)
         eng->rodata_used = cur;
         wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LEA_RIP, 3u, sreg_v, 0u, 1u, BUSTER_WF_MOP_FLAG_RELOC, (int32_t)roff));
         np = p;
-        res = wf_val_pack(sreg_v, 0u, wf_ty_ptr(wf_ty_scalar(0u, false), 0u), 0);
+        res = wf_val_pack(sreg_v, 0u, wf_ty_ptr(wf_str_adj_elem_type(eng, start, p, 1u), 0u), 0);
     }
     else if (k == WF_TOK_LAND && p + 1u < end && tile->kind[p + 1u] == WF_TOK_IDENT)
     {
@@ -17997,7 +18046,7 @@ static WfVal wf_emit_wide_str_cold(WfEngine* eng, uint32_t* pos_io, uint32_t lim
         wf_fail_cold(eng, "rodata buffer capacity exceeded");
     }
     wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LEA_RIP, 3u, dst, 0u, 1u, BUSTER_WF_MOP_FLAG_RELOC, (int32_t)roff));
-    const uint32_t c_ty = width == 4u ? wf_ty_scalar(2u, wf_str_adj_is_char32(eng, start, *pos_io)) : wf_ty_scalar(1u, true);
+    const uint32_t c_ty = wf_str_adj_elem_type(eng, start, *pos_io, width);
     return wf_val_pack(dst, 0u, wf_ty_ptr(c_ty, 0u), 0);
 }
 
@@ -19666,7 +19715,7 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
                     }
                     sp += 1u;
                 }
-                const uint32_t c_ty = char_w == 4u ? wf_ty_scalar(2u, wf_str_adj_is_char32(eng, cur_s, sp)) : (char_w == 2u ? wf_ty_scalar(1u, true) : wf_ty_scalar(0u, false));
+                const uint32_t c_ty = wf_str_adj_elem_type(eng, cur_s, sp, char_w);
                 x = wf_expr_value(wf_type_make(wf_ty_ptr(c_ty, 0u), 0u));
                 str_bytes = (total_len + 1u) * char_w;
                 post_start = sp;

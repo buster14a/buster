@@ -1469,9 +1469,7 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
         uint32_t slen = 0u;
         uint32_t width = 1u;
         const uint32_t sym = wf_b1_decode_str_to_rodata(fc, kinds, datas, &p, limit, &slen, &width);
-        // char16_t is unsigned short; wchar_t is int, and char32_t, which only U gives, unsigned.
-        const uint32_t elem_wty = width == 4u ? wf_ty_scalar(2u, wf_str_adj_is_char32(eng, at, p))
-                                              : wf_ty_scalar(width == 2u ? 1u : 0u, width == 2u);
+        const uint32_t elem_wty = wf_str_adj_elem_type(eng, at, p, width);
         // Only the literal's address needs the number of its elements: `&"abc"` is a `char (*)[4]`.
         uint32_t before = at;
         while (before > 0u && kinds[before - 1u] == WF_TOK_LPAREN)
