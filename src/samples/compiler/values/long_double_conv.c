@@ -308,3 +308,12 @@ void ldc_i128_compound_fp(int which, LdcS128* s_out, LdcU128* u_out)
     *s_out = s;
     *u_out = u;
 }
+
+// Conversions between floating types and unsigned 64-bit integers under FENV_ACCESS ON must not
+// execute speculative out-of-range arithmetic that raises FE_INEXACT on exact values (#6579).
+#pragma STDC FENV_ACCESS ON
+unsigned long long ldc_fenv_d_to_u64(double x) { return (unsigned long long)x; }
+unsigned long long ldc_fenv_f_to_u64(float x) { return (unsigned long long)x; }
+unsigned long long ldc_fenv_ld_to_u64(long double x) { return (unsigned long long)x; }
+long double ldc_fenv_u64_to_ld(unsigned long long x) { return (long double)x; }
+#pragma STDC FENV_ACCESS OFF
