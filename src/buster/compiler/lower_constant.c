@@ -1373,11 +1373,11 @@ static WfCeVal wf_ce_name_cold(WfEngine* eng, WfCe* c, uint32_t id)
     else if (wf_bind_is_enum_const(b))
     {
         const uint32_t idx = wf_bind_enum_index(b);
-        r.c = wf_const_integer(idx < eng->enum_const_count ? (int64_t)eng->enum_const_pool[idx] : 0, wf_type_of_word(wf_val_type(b)));
+        r.c = wf_const_integer(idx < eng->enum_const_count ? (int64_t)eng->enum_const_pool[idx] : 0, wf_type_make(wf_val_type(b), wf_ident_code(eng, id)));
     }
     else if (wf_bind_is_imm(b))
     {
-        r.c = wf_const_integer((int64_t)wf_val_disp(b), wf_type_of_word(wf_val_type(b)));
+        r.c = wf_const_integer((int64_t)wf_val_disp(b), wf_type_make(wf_val_type(b), wf_ident_code(eng, id)));
     }
     else if (kind == WF_SYM_FUNC || (kind >= WF_SYM_GLOBAL_DATA && kind <= WF_SYM_GLOBAL_BSS) || (kind == WF_SYM_NONE && c->ptr_target))
     {

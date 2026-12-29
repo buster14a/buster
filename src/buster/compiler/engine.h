@@ -1018,6 +1018,12 @@ struct WfEnumInfo
     uint32_t held_back; // of such a one: how many functions had been held back when its body came
 };
 
+// Enum slot flags stored in WfTypeSlot.enum_flags (only for WF_ROW_ENUM slots).
+#define BUSTER_WF_ENUM_FIXED UINT16_C(0x0001)    // C23 enum with a fixed underlying type (`: T`)
+#define BUSTER_WF_ENUM_DEFINED UINT16_C(0x0002)  // enum body `{ ... }` has been read
+#define BUSTER_WF_ENUM_MARKED UINT16_C(0x0004)   // underlying type carries BUSTER_WF_TYPE_MARK (`signed char`, `long long` on LP64)
+#define BUSTER_WF_ENUM_COMPLETE UINT16_C(0x0008) // integer type is known (distinguishes `char`/`signed char` word 0 from incomplete)
+
 // What a row's number stands for in the unit's table: the row, the enum if it is one's, and the next row of its hash. The
 // 64 rows that most units stay below share a page with the hash's heads.
 typedef struct WfTypeSlot WfTypeSlot;
@@ -1026,7 +1032,7 @@ struct WfTypeSlot
     WfTypeRow row;
     WfEnumInfo info;
     uint16_t next;
-    uint16_t pad;
+    uint16_t enum_flags;
 };
 _Static_assert(sizeof(WfTypeSlot) == 32u, "two slots in a cache line");
 #define BUSTER_WF_TYPE_HEADS 1024u
@@ -1126,11 +1132,11 @@ static inline bool wf_type_is_int(WfType t)
     return (t.word & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID | BUSTER_WF_TY_BITFIELD)) == 0u;
 }
 
-// The rank of an integer type.
+// The rank of an integer type (in-place types; callers with row types use wf_type_rank_of).
 static inline WfRank wf_type_rank(WfType t)
 {
     const uint32_t size_log2 = t.word & BUSTER_WF_TY_SIZE_MASK;
-    const bool marked = (t.code & BUSTER_WF_TYPE_MARK) != 0u;
+    const bool marked = (t.code & BUSTER_WF_TYPE_ROW) == 0u && (t.code & BUSTER_WF_TYPE_MARK) != 0u;
     WfRank rank = size_log2 == 3u ? WF_RANK_LONG_LONG : (WfRank)(size_log2 + 1u);
     if (wf_ty_is_bool(t.word))
     {

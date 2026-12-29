@@ -3500,14 +3500,15 @@ static WfConst wf_eval_const_expr_named_cold(WfEngine* eng, uint32_t p, uint32_t
                 const uint32_t id = datas[p++];
                 wf_check_unknown_builtin_cold(eng, id);
                 const WfBind b = eng->binds[id];
+                const WfTypeCode code = wf_ident_code(eng, id);
                 if (BUSTER_UNLIKELY(wf_bind_is_enum_const(b)))
                 {
                     const uint32_t idx = wf_bind_enum_index(b);
-                    top = wf_const_integer(idx < eng->enum_const_count ? (int64_t)eng->enum_const_pool[idx] : 0, wf_type_of_word(wf_val_type(b)));
+                    top = wf_const_integer(idx < eng->enum_const_count ? (int64_t)eng->enum_const_pool[idx] : 0, wf_type_make(wf_val_type(b), code));
                 }
                 else if (wf_bind_is_imm(b))
                 {
-                    top = wf_const_integer((int64_t)wf_val_disp(b), wf_type_of_word(wf_val_type(b)));
+                    top = wf_const_integer((int64_t)wf_val_disp(b), wf_type_make(wf_val_type(b), code));
                 }
                 else if (gsp > 0u)
                 {
@@ -4322,15 +4323,606 @@ static inline void wf_before_tag_body(WfEngine* eng)
     }
 }
 
-// C enumeration type selection matching GCC/clang: all values nonnegative gives unsigned int, or unsigned long past
-// UINT_MAX; a negative value gives int, or long when the range needs 64 bits. Enumerator constants are int while all
-// fit int, else that enumeration type. Local enumerators and tags shadow outer ones through the undo log.
+// Whether token p starts a C23 enum-type-specifier's specifier-qualifier-list (disjoint from any C expression,
+// so `struct S { enum E : 3; }` unnamed bit-fields and `_Generic(x, enum E : 1)` stay untouched).
 BUSTER_WF_COLD
-static WfType wf_parse_enum_body_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit)
+static bool wf_tok_starts_enum_under_cold(const WfEngine* eng, uint32_t p, uint32_t limit)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    const uint32_t* const datas = eng->tile->data;
+    while (p < limit && kinds[p] == WF_TOK_KW_EXTENSION)
+    {
+        p += 1u;
+    }
+    bool result = false;
+    if (p < limit)
+    {
+        const uint8_t k = kinds[p];
+        if ((k >= WF_TOK_KW_VOID && k <= WF_TOK_KW_ENUM) ||
+            (k >= WF_TOK_KW_TYPEDEF && k <= WF_TOK_KW_RESTRICT) ||
+            k == WF_TOK_KW_BOOL || k == WF_TOK_KW_FLOAT || k == WF_TOK_KW_DOUBLE ||
+            k == WF_TOK_KW_FLOAT128 || k == WF_TOK_KW_INT128 || k == WF_TOK_KW_COMPLEX ||
+            k == WF_TOK_KW_TYPEOF || k == WF_TOK_KW_ATTRIBUTE || k == WF_TOK_KW_ALIGNAS ||
+            k == WF_TOK_KW_AUTO || k == WF_TOK_KW_REGISTER || k == WF_TOK_KW_INLINE ||
+            k == WF_TOK_KW_NORETURN || k == WF_TOK_KW_THREAD_LOCAL)
+        {
+            result = true;
+        }
+        else if (k == WF_TOK_IDENT)
+        {
+            result = wf_bind_sym_kind(eng->binds[datas[p]]) == WF_SYM_TYPEDEF;
+        }
+    }
+    return result;
+}
+
+// Skips balanced `(...)` or `{...}` starting at *pos_io on error recovery inside an invalid enum underlying type.
+BUSTER_WF_COLD
+static void wf_skip_balanced_cold(const uint8_t* kinds, uint32_t* pos_io, uint32_t limit, uint8_t open_k, uint8_t close_k)
+{
+    uint32_t p = *pos_io;
+    if (p < limit && kinds[p] == open_k)
+    {
+        uint32_t depth = 1u;
+        p += 1u;
+        while (p < limit && depth != 0u)
+        {
+            if (kinds[p] == open_k)
+            {
+                depth += 1u;
+            }
+            else if (kinds[p] == close_k)
+            {
+                depth -= 1u;
+            }
+            p += 1u;
+        }
+    }
+    *pos_io = p;
+}
+
+// Parses and validates a C23 enum fixed underlying type (`: specifier-qualifier-list`, C23 6.7.2.2p5).
+// Returns the unqualified, non-atomic standard integer type (preserving BUSTER_WF_TYPE_MARK for `signed char` and `long long`).
+BUSTER_WF_COLD
+static WfType wf_parse_enum_underlying_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit)
 {
     const uint8_t* const kinds = eng->tile->kind;
     const uint32_t* const datas = eng->tile->data;
     uint32_t p = *pos_io;
+    WfType result = wf_type_make(wf_ty_scalar(2u, false), 0u);
+
+    if (eng->pp_strict_ansi && wf_c_std_effective(eng->pp_c_std) < WF_C_STD_23)
+    {
+        wf_fail_cold(eng, "enumeration with a fixed underlying type requires C23");
+    }
+
+    uint32_t bases = 0u;
+    uint32_t int_count = 0u;
+    uint32_t short_count = 0u;
+    uint32_t long_count = 0u;
+    uint32_t sign_count = 0u;
+    bool is_unsigned = false;
+    bool is_explicit_signed = false;
+    bool is_void = false;
+    bool is_bool = false;
+    bool is_char = false;
+    bool is_float = false;
+    bool is_double = false;
+    bool is_complex = false;
+    bool have_base = false;
+    bool saw_storage = false;
+    bool saw_alignas = false;
+    bool saw_atomic = false;
+    bool saw_i128 = false;
+    bool saw_enum = false;
+    bool bad_spec = false;
+    uint32_t ty = wf_ty_scalar(2u, false);
+    WfTypeCode code = 0u;
+    const bool saved_packed = eng->decl_is_packed;
+
+    while (p < limit)
+    {
+        const uint8_t k = kinds[p];
+        if (k == WF_TOK_KW_CONST || k == WF_TOK_KW_VOLATILE || k == WF_TOK_KW_RESTRICT || k == WF_TOK_KW_EXTENSION)
+        {
+            p += 1u;
+        }
+        else if (k == WF_TOK_KW_ATTRIBUTE)
+        {
+            uint32_t dummy_align = 0u;
+            wf_skip_attr_cold(eng, &p, limit, &dummy_align);
+        }
+        else if (k == WF_TOK_KW_ALIGNAS)
+        {
+            uint32_t dummy_align = 0u;
+            saw_alignas = true;
+            wf_skip_attr_cold(eng, &p, limit, &dummy_align);
+        }
+        else if (BUSTER_UNLIKELY(wf_tok_is_atomic_kw(k, datas[p])))
+        {
+            saw_atomic = true;
+            p += 1u;
+            if (p < limit && kinds[p] == WF_TOK_LPAREN)
+            {
+                wf_skip_balanced_cold(kinds, &p, limit, WF_TOK_LPAREN, WF_TOK_RPAREN);
+                bases += 1u;
+                bad_spec = true;
+            }
+        }
+        else if (k == WF_TOK_KW_STATIC || k == WF_TOK_KW_EXTERN || k == WF_TOK_KW_TYPEDEF ||
+                 k == WF_TOK_KW_REGISTER || k == WF_TOK_KW_AUTO || k == WF_TOK_KW_INLINE ||
+                 k == WF_TOK_KW_NORETURN || k == WF_TOK_KW_THREAD_LOCAL)
+        {
+            saw_storage = true;
+            p += 1u;
+        }
+        else if (k == WF_TOK_KW_UNSIGNED)
+        {
+            is_unsigned = true;
+            sign_count += 1u;
+            p += 1u;
+        }
+        else if (k == WF_TOK_KW_SIGNED)
+        {
+            is_unsigned = false;
+            is_explicit_signed = true;
+            sign_count += 1u;
+            p += 1u;
+        }
+        else if (k == WF_TOK_KW_BOOL)
+        {
+            bases += 1u;
+            is_bool = true;
+            p += 1u;
+        }
+        else if (k == WF_TOK_KW_CHAR)
+        {
+            bases += 1u;
+            is_char = true;
+            p += 1u;
+        }
+        else if (k == WF_TOK_KW_SHORT)
+        {
+            short_count += 1u;
+            p += 1u;
+        }
+        else if (k == WF_TOK_KW_INT)
+        {
+            int_count += 1u;
+            p += 1u;
+        }
+        else if (k == WF_TOK_KW_LONG)
+        {
+            long_count += 1u;
+            p += 1u;
+        }
+        else if (k == WF_TOK_KW_VOID)
+        {
+            bases += 1u;
+            is_void = true;
+            p += 1u;
+        }
+        else if (k == WF_TOK_KW_FLOAT || k == WF_TOK_KW_FLOAT128)
+        {
+            bases += 1u;
+            is_float = true;
+            p += 1u;
+        }
+        else if (k == WF_TOK_KW_DOUBLE)
+        {
+            bases += 1u;
+            is_double = true;
+            p += 1u;
+        }
+        else if (k == WF_TOK_KW_INT128)
+        {
+            bases += 1u;
+            saw_i128 = true;
+            p += 1u;
+        }
+        else if (k == WF_TOK_KW_COMPLEX)
+        {
+            is_complex = true;
+            p += 1u;
+        }
+        else if (k == WF_TOK_KW_STRUCT || k == WF_TOK_KW_UNION || k == WF_TOK_KW_ENUM)
+        {
+            bases += 1u;
+            saw_enum = saw_enum || k == WF_TOK_KW_ENUM;
+            bad_spec = true;
+            p += 1u;
+            if (p < limit && kinds[p] == WF_TOK_IDENT)
+            {
+                p += 1u;
+            }
+            if (p < limit && kinds[p] == WF_TOK_LBRACE)
+            {
+                wf_skip_balanced_cold(kinds, &p, limit, WF_TOK_LBRACE, WF_TOK_RBRACE);
+            }
+        }
+        else if (k == WF_TOK_KW_TYPEOF)
+        {
+            bases += 1u;
+            const WfType named = wf_parse_typeof_cold(eng, &p, limit);
+            ty = named.word;
+            code = named.code;
+            have_base = true;
+        }
+        else if (k == WF_TOK_IDENT && !have_base && bases == 0u && int_count == 0u && short_count == 0u &&
+                 long_count == 0u && sign_count == 0u && wf_bind_sym_kind(eng->binds[datas[p]]) == WF_SYM_TYPEDEF)
+        {
+            const uint32_t td_id = datas[p++];
+            bases += 1u;
+            if (BUSTER_UNLIKELY(td_id == BUSTER_WF_AUTO_TYPE_KW_ID))
+            {
+                bad_spec = true;
+            }
+            else
+            {
+                ty = wf_val_type(eng->binds[td_id]);
+                code = wf_ident_code(eng, td_id);
+                have_base = true;
+            }
+        }
+        else
+        {
+            break;
+        }
+    }
+    eng->decl_is_packed = saved_packed;
+
+    const bool has_decl_tok = p < limit && (kinds[p] == WF_TOK_STAR || kinds[p] == WF_TOK_LBRACKET || kinds[p] == WF_TOK_LPAREN);
+    const char* err = NULL;
+    if (saw_storage)
+    {
+        err = "storage-class specifier is not allowed in enumeration underlying type";
+    }
+    else if (saw_alignas)
+    {
+        err = "_Alignas is not allowed in enumeration underlying type";
+    }
+    else if (saw_atomic)
+    {
+        err = "atomic type is not allowed as enumeration underlying type";
+    }
+    else if (saw_i128)
+    {
+        err = "128-bit integer type is not supported as enumeration underlying type";
+    }
+    else if (has_decl_tok)
+    {
+        err = "underlying type of an enumeration must be a standard integer type";
+    }
+    else if (saw_enum)
+    {
+        err = "enumerated type is not allowed as enumeration underlying type";
+    }
+    else if (bad_spec || is_void || is_float || is_double || is_complex)
+    {
+        err = "underlying type of an enumeration must be a standard integer type";
+    }
+    else if (have_base)
+    {
+        if (bases != 1u || int_count != 0u || short_count != 0u || long_count != 0u || sign_count != 0u)
+        {
+            err = "type specifiers that don't go together in enumeration underlying type";
+        }
+        else
+        {
+            const WfType resolved = wf_type_canonical(eng, wf_type_make(ty, code));
+            const WfTypeRowKind rk = wf_type_kind(eng, resolved);
+            if (rk == WF_ROW_ATOMIC || wf_ty_is_atomic(resolved.word))
+            {
+                err = "atomic type is not allowed as enumeration underlying type";
+            }
+            else if (rk == WF_ROW_ENUM)
+            {
+                err = "enumerated type is not allowed as enumeration underlying type";
+            }
+            else if (wf_ty_is_i128(resolved.word))
+            {
+                err = "128-bit integer type is not supported as enumeration underlying type";
+            }
+            else if (!wf_type_is_int(resolved) || (resolved.code & BUSTER_WF_TYPE_ROW) != 0u)
+            {
+                err = "underlying type of an enumeration must be a standard integer type";
+            }
+            else
+            {
+                result = wf_type_make(resolved.word, resolved.code & BUSTER_WF_TYPE_MARK);
+            }
+        }
+    }
+    else if (is_bool)
+    {
+        if (bases != 1u || int_count != 0u || short_count != 0u || long_count != 0u || sign_count != 0u)
+        {
+            err = "type specifiers that don't go together in enumeration underlying type";
+        }
+        else
+        {
+            result = wf_type_int(WF_RANK_BOOL, false);
+        }
+    }
+    else if (is_char)
+    {
+        if (bases != 1u || int_count != 0u || short_count != 0u || long_count != 0u || sign_count > 1u)
+        {
+            err = "type specifiers that don't go together in enumeration underlying type";
+        }
+        else
+        {
+            result = wf_type_make(wf_ty_scalar(0u, is_unsigned), is_explicit_signed ? BUSTER_WF_TYPE_MARK : 0u);
+        }
+    }
+    else if (bases != 0u || (int_count | short_count | long_count | sign_count) == 0u ||
+             int_count > 1u || short_count > 1u || long_count > 2u || sign_count > 1u ||
+             (short_count != 0u && long_count != 0u))
+    {
+        err = "underlying type of an enumeration must be a standard integer type";
+    }
+    else
+    {
+        const WfRank rank = short_count != 0u ? WF_RANK_SHORT
+                            : long_count == 2u ? WF_RANK_LONG_LONG
+                            : long_count == 1u ? WF_RANK_LONG
+                                               : WF_RANK_INT;
+        result = wf_type_int(rank, is_unsigned);
+    }
+
+    if (err != NULL)
+    {
+        wf_fail_cold(eng, err);
+    }
+    *pos_io = p;
+    return result;
+}
+
+// Whether an exact mathematical value fits in the C23 fixed underlying integer type (C23 6.7.2.2p3).
+BUSTER_WF_COLD
+static bool wf_enum_fits_underlying_cold(WfType under, __int128 val)
+{
+    bool fits;
+    if (wf_ty_is_bool(under.word))
+    {
+        fits = val == 0 || val == 1;
+    }
+    else
+    {
+        const uint32_t bits = 8u << (under.word & BUSTER_WF_TY_SIZE_MASK);
+        if ((under.word & BUSTER_WF_TY_UNSIGNED) != 0u)
+        {
+            const __int128 max_v = ((__int128)1 << bits) - 1;
+            fits = val >= 0 && val <= max_v;
+        }
+        else
+        {
+            const __int128 min_v = -((__int128)1 << (bits - 1u));
+            const __int128 max_v = ((__int128)1 << (bits - 1u)) - 1;
+            fits = val >= min_v && val <= max_v;
+        }
+    }
+    return fits;
+}
+
+// Whether an existing enum slot matches the fixed underlying type under.
+static inline bool wf_enum_slot_matches_fixed(const WfTypeSlot* slot, WfType under)
+{
+    return (slot->enum_flags & BUSTER_WF_ENUM_FIXED) != 0u &&
+           slot->info.word == under.word &&
+           ((slot->enum_flags & BUSTER_WF_ENUM_MARKED) != 0u) == ((under.code & BUSTER_WF_TYPE_MARK) != 0u);
+}
+
+// C23 enumeration with a fixed underlying type (`enum [tag] : T [{ ... }]`, #6770).
+BUSTER_WF_COLD
+static WfType wf_parse_fixed_enum_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint32_t tag_id, uint32_t tag_tok, WfType under, bool allow_standalone_fwd)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    const uint32_t* const datas = eng->tile->data;
+    uint32_t p = *pos_io;
+    const bool local = eng->local_scope_depth != 0u;
+    const uint32_t scope = (local && tag_id != 0u) ? wf_tag_scope_at(eng, tag_tok) : 0u;
+    WfType result = wf_type_make(under.word, 0u);
+
+    if (p < limit && kinds[p] == WF_TOK_LBRACE)
+    {
+        wf_before_tag_body(eng);
+        uint32_t number = 0u;
+        if (tag_id != 0u)
+        {
+            const uint32_t existing_raw = eng->tag_struct_id[tag_id];
+            const bool same_scope = existing_raw != 0u && (!local || wf_tag_current_scope(eng, tag_id) == scope);
+            if (same_scope)
+            {
+                const uint32_t existing_enum = wf_tag_enum_number(existing_raw);
+                if (existing_enum == 0u)
+                {
+                    wf_fail_cold(eng, "tag was previously declared as a struct or union");
+                    number = wf_enum_new_cold(eng);
+                    result = wf_enum_set_fixed_cold(eng, number, under, true);
+                }
+                else
+                {
+                    const WfTypeSlot* const slot = &eng->types->slots[existing_enum];
+                    if (!wf_enum_slot_matches_fixed(slot, under))
+                    {
+                        wf_fail_cold(eng, "redeclaration of enumeration with a conflicting underlying type");
+                        number = wf_enum_new_cold(eng);
+                        result = wf_enum_set_fixed_cold(eng, number, under, true);
+                    }
+                    else if ((slot->enum_flags & BUSTER_WF_ENUM_DEFINED) != 0u)
+                    {
+                        wf_fail_cold(eng, "redefinition of enumeration");
+                        number = existing_enum;
+                        result = wf_enum_type(eng, number);
+                    }
+                    else
+                    {
+                        number = existing_enum;
+                        result = wf_enum_set_fixed_cold(eng, number, under, true);
+                    }
+                }
+            }
+            else
+            {
+                number = wf_enum_new_cold(eng);
+                result = wf_enum_set_fixed_cold(eng, number, under, true);
+                if (local)
+                {
+                    wf_tag_bind_local(eng, tag_id, wf_tag_pack_enum(number), scope);
+                }
+                else
+                {
+                    wf_set_tag_struct_id(eng, tag_id, wf_tag_pack_enum(number));
+                }
+            }
+        }
+        else
+        {
+            number = wf_enum_new_cold(eng);
+            result = wf_enum_set_fixed_cold(eng, number, under, true);
+        }
+
+        p += 1u;
+        const uint32_t enum_start = p;
+        __int128 next_val = 0;
+        bool have_any = false;
+        while (p < limit && kinds[p] != WF_TOK_RBRACE)
+        {
+            const uint32_t old_p = p;
+            wf_expect_item(eng, enum_start, p);
+            if (kinds[p] == WF_TOK_IDENT)
+            {
+                const uint32_t eid = datas[p++];
+                if (BUSTER_UNLIKELY(p < limit && kinds[p] == WF_TOK_KW_ATTRIBUTE))
+                {
+                    wf_skip_attr_cold(eng, &p, limit, NULL);
+                }
+                __int128 val = next_val;
+                bool range_bad = false;
+                if (p < limit && kinds[p] == WF_TOK_ASSIGN)
+                {
+                    p += 1u;
+                    const WfConst given = wf_eval_const_expr_typed_cold(eng, p, limit, &p);
+                    if (wf_const_is_missing(&given))
+                    {
+                        wf_fail_cold(eng, "enumerator value is not an integer constant expression");
+                    }
+                    else if (wf_ty_is_i128(given.type.word) && (given.type.word & BUSTER_WF_TY_UNSIGNED) != 0u && given.integer < 0)
+                    {
+                        range_bad = true;
+                    }
+                    val = given.integer;
+                }
+                if (range_bad || !wf_enum_fits_underlying_cold(under, val))
+                {
+                    wf_fail_cold(eng, "enumerator value is outside the range of its underlying type");
+                    val = 0;
+                }
+                const uint64_t bits = wf_ty_is_bool(result.word) ? (val != 0 ? UINT64_C(1) : UINT64_C(0)) : (uint64_t)val;
+                const WfBind fb = wf_enum_final_bind(eng, 0u, result.word, bits);
+                if (local)
+                {
+                    wf_bind_push(eng, eid, fb, result.code);
+                }
+                else
+                {
+                    if (BUSTER_UNLIKELY(eng->qfn_count != 0u && eng->binds[eid] != 0u))
+                    {
+                        wf_flush_queued_fns(eng);
+                    }
+                    wf_set_bind(eng, eid, fb);
+                    wf_set_ty_extra(eng, eid, result.code);
+                }
+                have_any = true;
+                next_val = val + 1;
+            }
+            if (p < limit && kinds[p] == WF_TOK_COMMA)
+            {
+                p += 1u;
+            }
+            if (p == old_p)
+            {
+#if BUSTER_WF_ENABLE_TRACE
+                wf_census_skip(eng, WF_CSKIP_ENUM_STALL, 1u);
+#endif
+                wf_expect(eng, false, p);
+                p += 1u;
+            }
+        }
+        wf_expect(eng, have_any && p < limit, p);
+        if (p < limit && kinds[p] == WF_TOK_RBRACE)
+        {
+            p += 1u;
+        }
+    }
+    else if (tag_id == 0u)
+    {
+        wf_fail_cold(eng, "anonymous enumeration with a fixed underlying type requires a body");
+    }
+    else if (!allow_standalone_fwd || p >= limit || kinds[p] != WF_TOK_SEMI)
+    {
+        wf_fail_cold(eng, "enumeration with a fixed underlying type without a definition must be a standalone declaration");
+    }
+    else
+    {
+        const uint32_t existing_raw = eng->tag_struct_id[tag_id];
+        const bool same_scope = existing_raw != 0u && (!local || wf_tag_current_scope(eng, tag_id) == scope);
+        uint32_t number = 0u;
+        if (same_scope)
+        {
+            const uint32_t existing_enum = wf_tag_enum_number(existing_raw);
+            if (existing_enum == 0u)
+            {
+                wf_fail_cold(eng, "tag was previously declared as a struct or union");
+                number = wf_enum_new_cold(eng);
+                result = wf_enum_set_fixed_cold(eng, number, under, false);
+            }
+            else if (!wf_enum_slot_matches_fixed(&eng->types->slots[existing_enum], under))
+            {
+                wf_fail_cold(eng, "redeclaration of enumeration with a conflicting underlying type");
+                number = existing_enum;
+                result = wf_enum_type(eng, number);
+            }
+            else
+            {
+                number = existing_enum;
+                result = wf_enum_type(eng, number);
+            }
+        }
+        else
+        {
+            number = wf_enum_new_cold(eng);
+            result = wf_enum_set_fixed_cold(eng, number, under, false);
+            if (local)
+            {
+                wf_tag_bind_local(eng, tag_id, wf_tag_pack_enum(number), scope);
+            }
+            else
+            {
+                wf_set_tag_struct_id(eng, tag_id, wf_tag_pack_enum(number));
+            }
+        }
+    }
+
+    *pos_io = p;
+    return result;
+}
+
+// C enumeration type selection matching GCC/clang: all values nonnegative gives unsigned int, or unsigned long past
+// UINT_MAX; a negative value gives int, or long when the range needs 64 bits. Enumerator constants are int while all
+// fit int, else that enumeration type. Local enumerators and tags shadow outer ones through the undo log.
+// With `: specifier-qualifier-list` (C23 6.7.2.2, #6770), dispatches to wf_parse_fixed_enum_cold.
+BUSTER_WF_COLD
+static WfType wf_parse_enum_body_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, bool allow_standalone_fwd)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    const uint32_t* const datas = eng->tile->data;
+    uint32_t p = *pos_io;
+    if (BUSTER_UNLIKELY(p < limit && kinds[p] == WF_TOK_KW_ATTRIBUTE))
+    {
+        wf_skip_attr_cold(eng, &p, limit, NULL);
+    }
     uint32_t tag_id = 0u;
     uint32_t tag_tok = UINT32_MAX;
     if (p < limit && kinds[p] == WF_TOK_IDENT)
@@ -4338,10 +4930,18 @@ static WfType wf_parse_enum_body_cold(WfEngine* eng, uint32_t* pos_io, uint32_t 
         tag_tok = p;
         tag_id = datas[p++];
     }
-    wf_expect(eng, tag_id != 0u || (p < limit && (kinds[p] == WF_TOK_LBRACE || wf_is_attr_tok(kinds[p]))), p);
+    const bool has_fixed = p < limit && kinds[p] == WF_TOK_COLON && (tag_id == 0u || wf_tok_starts_enum_under_cold(eng, p + 1u, limit));
+    wf_expect(eng, has_fixed || tag_id != 0u || (p < limit && (kinds[p] == WF_TOK_LBRACE || wf_is_attr_tok(kinds[p]))), p);
     const bool was_failed = eng->failed;
     WfType result = wf_type_make(wf_ty_scalar(2u, false), 0u);
-    if (p < limit && kinds[p] == WF_TOK_LBRACE)
+    if (BUSTER_UNLIKELY(has_fixed))
+    {
+        p += 1u;
+        const WfType under = wf_parse_enum_underlying_cold(eng, &p, limit);
+        result = wf_parse_fixed_enum_cold(eng, &p, limit, tag_id, tag_tok, under, allow_standalone_fwd);
+        eng->fail_stays = eng->fail_stays || (eng->failed && !was_failed);
+    }
+    else if (p < limit && kinds[p] == WF_TOK_LBRACE)
     {
         const bool local = eng->local_scope_depth != 0u;
         wf_before_tag_body(eng);
@@ -4352,7 +4952,12 @@ static WfType wf_parse_enum_body_cold(WfEngine* eng, uint32_t* pos_io, uint32_t 
         {
             const uint32_t scope = wf_tag_scope_at(eng, tag_tok);
             const uint32_t existing = wf_tag_enum_number(eng->tag_struct_id[tag_id]);
-            const bool same = existing != 0u && eng->types->slots[existing].info.word == 0u && (!local || wf_tag_current_scope(eng, tag_id) == scope);
+            const bool in_scope = existing != 0u && (!local || wf_tag_current_scope(eng, tag_id) == scope);
+            if (in_scope && (eng->types->slots[existing].enum_flags & BUSTER_WF_ENUM_FIXED) != 0u)
+            {
+                wf_fail_cold(eng, "redeclaration of enumeration with a conflicting underlying type");
+            }
+            const bool same = in_scope && (eng->types->slots[existing].enum_flags & BUSTER_WF_ENUM_COMPLETE) == 0u;
             number = same ? existing : wf_enum_new_cold(eng);
             if (!same && local)
             {
@@ -4525,6 +5130,12 @@ static WfType wf_parse_enum_body_cold(WfEngine* eng, uint32_t* pos_io, uint32_t 
         // GNU C: an enum may be used before its body (#6225). `enum E;` declares one in its own scope, as for a struct.
         const bool local = eng->local_scope_depth != 0u;
         const uint32_t existing = wf_tag_enum_number(eng->tag_struct_id[tag_id]);
+        const bool same_scope = existing != 0u && (!local || wf_tag_current_scope(eng, tag_id) == wf_tag_scope_at(eng, tag_tok));
+        if (allow_standalone_fwd && p < limit && kinds[p] == WF_TOK_SEMI && same_scope &&
+            (eng->types->slots[existing].enum_flags & BUSTER_WF_ENUM_FIXED) != 0u)
+        {
+            wf_fail_cold(eng, "redeclaration of enumeration without its fixed underlying type");
+        }
         const bool declares = local && p < limit && kinds[p] == WF_TOK_SEMI && wf_tag_current_scope(eng, tag_id) != wf_tag_scope_at(eng, tag_tok);
         uint32_t number = existing;
         if (existing == 0u || declares)
@@ -5466,10 +6077,11 @@ static uint32_t wf_parse_bitfield_cold(WfEngine* eng, WfStructFrame* fr, const W
     wf_expect(eng, p != width_p, p);
     const uint32_t usz = wf_type_byte_size_fast(eng, ty);
     const uint32_t ubits = (usz > 0u ? usz : 4u) * 8u;
-    if (BUSTER_UNLIKELY(bw_s > (int64_t)ubits))
+    const uint32_t max_bw = wf_ty_is_bool(ty) ? 1u : ubits;
+    if (BUSTER_UNLIKELY(bw_s > (int64_t)max_bw))
     {
-        // C17 6.7.2.1p4: the width may not exceed the type's. The compile fails; the width is clamped so
-        // the rest of the unit, lowered before the failure stops it, never sees an impossible field.
+        // C17 6.7.2.1p4: the width may not exceed the type's (1 bit for _Bool). The compile fails; the width is clamped
+        // so the rest of the unit, lowered before the failure stops it, never sees an impossible field.
         wf_fail_cold(eng, "width of bit-field exceeds the width of its type");
     }
     if (BUSTER_UNLIKELY(fid != 0u && wf_ty_is_i128(ty)))
@@ -5478,7 +6090,7 @@ static uint32_t wf_parse_bitfield_cold(WfEngine* eng, WfStructFrame* fr, const W
         // would be a long (#6221). One without a name is only layout.
         wf_fail_cold(eng, "a named bit-field of type __int128 is not supported");
     }
-    const uint32_t bw = bw_s > 0 ? (bw_s > (int64_t)ubits ? ubits : (uint32_t)bw_s) : 0u;
+    const uint32_t bw = bw_s > 0 ? (bw_s > (int64_t)max_bw ? max_bw : (uint32_t)bw_s) : 0u;
     uint32_t req = ask->align;
     bool packed = ask->packed;
     if (BUSTER_UNLIKELY(p < limit && wf_is_attr_tok(eng->tile->kind[p])))
@@ -6211,10 +6823,16 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
         existing = existing == 0u && eng->tile == eng->lazy_tile && eng->local_scope_depth == 0u ? wf_opt_later_tag_cold(eng, tid) : existing;
 #endif
         const uint32_t esid = wf_tag_struct_sid_value(existing);
+        const uint32_t eenum = wf_tag_enum_number(existing);
         const bool local = eng->local_scope_depth != 0u;
         const uint32_t scope = local ? wf_tag_scope_at(eng, tag_tok_i) : 0u;
         body_tag_scope = scope;
         const bool is_elab_only = !has_body && p < limit && kinds[p] == WF_TOK_SEMI;
+        if (eenum != 0u && (eng->types->slots[eenum].enum_flags & BUSTER_WF_ENUM_FIXED) != 0u &&
+            (!local || wf_tag_current_scope(eng, tid) == scope))
+        {
+            wf_fail_cold(eng, "tag was previously declared as an enumeration");
+        }
         tag_existed = (esid != 0u);
         if (has_body || is_elab_only)
         {
@@ -6622,7 +7240,7 @@ static bool wf_parse_type_flat_impl(WfEngine* eng, uint32_t* pos_io, uint32_t li
             bases += 1u;
             seen = true;
             p += 1u;
-            const WfType named = wf_parse_enum_body_cold(eng, &p, limit);
+            const WfType named = wf_parse_enum_body_cold(eng, &p, limit, false);
             ty = named.word;
             code = named.code;
             have_base = true;
@@ -7232,10 +7850,11 @@ static bool wf_parse_type_impl(WfEngine* eng, uint32_t* pos_io, uint32_t limit, 
                     continue;
                 case WF_TOK_KW_ENUM:
                 {
+                    const bool standalone_ok = out_static != NULL && !seen;
                     bases += 1u;
                     seen = true;
                     p += 1u;
-                    const WfType named = wf_parse_enum_body_cold(eng, &p, limit);
+                    const WfType named = wf_parse_enum_body_cold(eng, &p, limit, standalone_ok);
                     ty = named.word;
                     code = named.code;
                     have_base = true;
@@ -18672,7 +19291,17 @@ static WfExprInfo wf_expr_name_cold(WfEngine* eng, uint32_t id)
         t = wf_type_qualify(eng, t, BUSTER_WF_TYPE_CONST);
     }
     WfExprInfo x = wf_expr_designated(t);
-    x.category = wf_val_is_imm(b) && wf_bind_is_fast(b) ? WF_CAT_VALUE : x.category;
+    const bool is_imm_const = wf_val_is_imm(b) && wf_bind_is_fast(b);
+    const bool is_enum_pool = wf_bind_is_enum_const(b);
+    x.category = is_imm_const || is_enum_pool ? WF_CAT_VALUE : x.category;
+    if (is_imm_const)
+    {
+        x.flags = wf_val_disp(b) == 0 ? BUSTER_WF_EXPR_NULL_POINTER : 0u;
+    }
+    else if (is_enum_pool)
+    {
+        x.flags = wf_enum_bind_bits(eng, b) == 0u ? BUSTER_WF_EXPR_NULL_POINTER : 0u;
+    }
     x.alignment = x.category == WF_CAT_LVALUE ? wf_expr_alignment(wf_own_align_code_cold(eng, id)) : x.alignment;
     return x;
 }

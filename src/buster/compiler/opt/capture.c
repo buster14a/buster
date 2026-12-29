@@ -1521,6 +1521,50 @@ static uint32_t wf_opt_record_attr(WfOptCtx* opt, const WfOptDeclAttr* attr)
     return idx;
 }
 
+// Primitive opt type for a C23 fixed-underlying-type enum slot (preserves exact TBAA class and scalar width), or 0 for unfixed enums.
+static WfOptTypeId wf_opt_enum_fixed_ty(const WfEngine* eng, WfOptCtx* opt, uint32_t enum_num)
+{
+    WfOptTypeId out = 0u;
+    if (opt != NULL && enum_num != 0u && enum_num <= eng->type_row_count)
+    {
+        const WfTypeSlot* const slot = &eng->types->slots[enum_num];
+        if ((slot->enum_flags & BUSTER_WF_ENUM_FIXED) != 0u)
+        {
+            const uint32_t w = slot->info.word;
+            const bool marked = (slot->enum_flags & BUSTER_WF_ENUM_MARKED) != 0u;
+            const bool uns = (w & BUSTER_WF_TY_UNSIGNED) != 0u;
+            const uint32_t sz = w & BUSTER_WF_TY_SIZE_MASK;
+            uint8_t pk = WF_OPT_TY_INT;
+            if (wf_ty_is_bool(w))
+            {
+                pk = WF_OPT_TY_BOOL;
+            }
+            else if (sz == 0u)
+            {
+                pk = uns ? WF_OPT_TY_UCHAR : (marked ? WF_OPT_TY_SCHAR : WF_OPT_TY_CHAR);
+            }
+            else if (sz == 1u)
+            {
+                pk = uns ? WF_OPT_TY_USHORT : WF_OPT_TY_SHORT;
+            }
+            else if (sz == 2u)
+            {
+                pk = uns ? WF_OPT_TY_UINT : WF_OPT_TY_INT;
+            }
+            else if (marked)
+            {
+                pk = uns ? WF_OPT_TY_ULLONG : WF_OPT_TY_LLONG;
+            }
+            else
+            {
+                pk = uns ? WF_OPT_TY_ULONG : WF_OPT_TY_LONG;
+            }
+            out = wf_opt_make_prim(opt, pk, 0u, 0u, 0u);
+        }
+    }
+    return out;
+}
+
 // Synthesize a baseline WfOptType from a legacy 24-bit WfType (fallback when a decl wasn't pre-recorded).
 static WfOptTypeId wf_opt_type_from_wftype(const WfEngine* eng, WfOptCtx* opt, uint32_t wf_ty)
 {
@@ -2870,6 +2914,126 @@ static inline __attribute__((always_inline)) WfOptTypeId wf_opt_fast_base_spec(
     return bty;
 }
 
+// Consumes a C23 enum fixed-underlying-type specifier-qualifier-list after `:` for opt capture, returning its primitive WfOptTypeId.
+BUSTER_WF_COLD
+static WfOptTypeId wf_opt_skip_enum_under_cold(WfEngine* eng, WfOptCtx* opt, uint32_t* pos_io, uint32_t limit)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    const uint32_t* const datas = eng->tile->data;
+    uint32_t p = *pos_io;
+    bool is_bool = false;
+    bool is_char = false;
+    bool is_short = false;
+    bool is_signed = false;
+    bool is_unsigned = false;
+    uint32_t long_cnt = 0u;
+    WfOptTypeId out = 0u;
+
+    while (p < limit)
+    {
+        const uint8_t k = kinds[p];
+        if (k == WF_TOK_KW_CONST || k == WF_TOK_KW_VOLATILE || k == WF_TOK_KW_RESTRICT || k == WF_TOK_KW_EXTENSION || k == WF_TOK_KW_INT)
+        {
+            p += 1u;
+        }
+        else if (k == WF_TOK_KW_ATTRIBUTE || k == WF_TOK_KW_ALIGNAS)
+        {
+            WfOptDeclAttr dummy;
+            memset(&dummy, 0, sizeof(dummy));
+            wf_opt_parse_attrs(eng, &p, limit, &dummy, NULL);
+        }
+        else if (k == WF_TOK_KW_BOOL)
+        {
+            is_bool = true;
+            p += 1u;
+        }
+        else if (k == WF_TOK_KW_CHAR)
+        {
+            is_char = true;
+            p += 1u;
+        }
+        else if (k == WF_TOK_KW_SHORT)
+        {
+            is_short = true;
+            p += 1u;
+        }
+        else if (k == WF_TOK_KW_LONG)
+        {
+            long_cnt += 1u;
+            p += 1u;
+        }
+        else if (k == WF_TOK_KW_SIGNED)
+        {
+            is_signed = true;
+            p += 1u;
+        }
+        else if (k == WF_TOK_KW_UNSIGNED)
+        {
+            is_unsigned = true;
+            p += 1u;
+        }
+        else if (k == WF_TOK_KW_TYPEOF)
+        {
+            p += 1u;
+            if (p < limit && kinds[p] == WF_TOK_LPAREN)
+            {
+                const uint32_t rp = wf_opt_find_matching_rparen(kinds, p + 1u, limit);
+                p = rp < limit ? rp + 1u : limit;
+            }
+        }
+        else if (k == WF_TOK_IDENT && out == 0u && !is_bool && !is_char && !is_short && !is_signed && !is_unsigned && long_cnt == 0u &&
+                 wf_bind_sym_kind(eng->binds[datas[p]]) == WF_SYM_TYPEDEF)
+        {
+            const uint32_t tdid = datas[p++];
+            out = (tdid < opt->ident_meta_cap && opt->ident_meta[tdid].opt_ty != 0u)
+                      ? opt->ident_meta[tdid].opt_ty
+                      : wf_opt_type_from_wftype(eng, opt, wf_val_type(eng->binds[tdid]));
+            if (out != 0u && out < opt->type_count && (opt->types[out].quals != 0u || opt->types[out].align != 0u))
+            {
+                WfOptType stripped = opt->types[out];
+                stripped.quals = 0u;
+                stripped.align = 0u;
+                out = wf_opt_intern_type(opt, stripped);
+            }
+        }
+        else
+        {
+            break;
+        }
+    }
+    if (out == 0u && (is_bool || is_char || is_short || is_signed || is_unsigned || long_cnt != 0u))
+    {
+        uint8_t pk = WF_OPT_TY_INT;
+        if (is_bool)
+        {
+            pk = WF_OPT_TY_BOOL;
+        }
+        else if (is_char)
+        {
+            pk = is_unsigned ? WF_OPT_TY_UCHAR : (is_signed ? WF_OPT_TY_SCHAR : WF_OPT_TY_CHAR);
+        }
+        else if (is_short)
+        {
+            pk = is_unsigned ? WF_OPT_TY_USHORT : WF_OPT_TY_SHORT;
+        }
+        else if (long_cnt >= 2u)
+        {
+            pk = is_unsigned ? WF_OPT_TY_ULLONG : WF_OPT_TY_LLONG;
+        }
+        else if (long_cnt == 1u)
+        {
+            pk = is_unsigned ? WF_OPT_TY_ULONG : WF_OPT_TY_LONG;
+        }
+        else
+        {
+            pk = is_unsigned ? WF_OPT_TY_UINT : WF_OPT_TY_INT;
+        }
+        out = wf_opt_make_prim(opt, pk, 0u, 0u, 0u);
+    }
+    *pos_io = p;
+    return out;
+}
+
 // Slow C17 specifier parser (attributes, typedef, _Atomic, enum/struct definitions, typeof, long/short combos).
 BUSTER_WF_COLD
 static WfOptSpecRes wf_opt_parse_decl_spec_slow_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit)
@@ -3061,6 +3225,55 @@ static WfOptSpecRes wf_opt_parse_decl_spec_slow_cold(WfEngine* eng, uint32_t* po
                         inner = wf_opt_intern_type(opt, st);
                         ip += 2u;
                     }
+                    else if (ik == WF_TOK_KW_ENUM)
+                    {
+                        ip += 1u;
+                        if (ip < rp && (kinds[ip] == WF_TOK_KW_ATTRIBUTE || kinds[ip] == WF_TOK_KW_ALIGNAS))
+                        {
+                            WfOptDeclAttr eattr;
+                            memset(&eattr, 0, sizeof(eattr));
+                            wf_opt_parse_attrs(eng, &ip, rp, &eattr, NULL);
+                        }
+                        uint32_t tid = 0u;
+                        if (ip < rp && kinds[ip] == WF_TOK_IDENT)
+                        {
+                            tid = datas[ip++];
+                        }
+                        WfOptTypeId under_ty = 0u;
+                        if (ip < rp && kinds[ip] == WF_TOK_COLON && (tid == 0u || wf_tok_starts_enum_under_cold(eng, ip + 1u, rp)))
+                        {
+                            ip += 1u;
+                            under_ty = wf_opt_skip_enum_under_cold(eng, opt, &ip, rp);
+                        }
+                        if (ip < rp && kinds[ip] == WF_TOK_LBRACE)
+                        {
+                            const uint32_t rb = wf_opt_find_matching_rbrace(kinds, ip + 1u, rp);
+                            ip = rb < rp ? rb + 1u : rp;
+                        }
+                        const WfOptTypeId fixed_ty = tid != 0u ? wf_opt_enum_fixed_ty(eng, opt, wf_tag_enum_number(eng->tag_struct_id[tid])) : 0u;
+                        if (fixed_ty != 0u)
+                        {
+                            inner = fixed_ty;
+                        }
+                        else if (under_ty != 0u)
+                        {
+                            inner = under_ty;
+                        }
+                        else
+                        {
+                            const WfOptType et = {
+                                .kind = WF_OPT_TY_ENUM,
+                                .quals = i_quals,
+                                .flags = 0u,
+                                .meta_flags = 0u,
+                                .target = opt->next_enum_id++,
+                                .aux = tid,
+                                .tbaa_class = BUSTER_WF_TBAA_INT,
+                                .align = 0u,
+                            };
+                            inner = wf_opt_intern_type(opt, et);
+                        }
+                    }
                     else if (ik == WF_TOK_IDENT && inner == 0u && wf_bind_sym_kind(eng->binds[datas[ip]]) == WF_SYM_TYPEDEF)
                     {
                         const uint32_t tdid = datas[ip];
@@ -3247,27 +3460,51 @@ static WfOptSpecRes wf_opt_parse_decl_spec_slow_cold(WfEngine* eng, uint32_t* po
         {
             res.seen = true;
             p += 1u;
+            if (p < limit && (kinds[p] == WF_TOK_KW_ATTRIBUTE || kinds[p] == WF_TOK_KW_ALIGNAS))
+            {
+                WfOptDeclAttr eattr;
+                memset(&eattr, 0, sizeof(eattr));
+                wf_opt_parse_attrs(eng, &p, limit, &eattr, NULL);
+            }
             uint32_t tag_id = 0u;
             if (p < limit && kinds[p] == WF_TOK_IDENT)
             {
                 tag_id = datas[p++];
+            }
+            WfOptTypeId under_ty = 0u;
+            if (p < limit && kinds[p] == WF_TOK_COLON && (tag_id == 0u || wf_tok_starts_enum_under_cold(eng, p + 1u, limit)))
+            {
+                p += 1u;
+                under_ty = wf_opt_skip_enum_under_cold(eng, opt, &p, limit);
             }
             if (p < limit && kinds[p] == WF_TOK_LBRACE)
             {
                 const uint32_t rb = wf_opt_find_matching_rbrace(kinds, p + 1u, limit);
                 p = rb < limit ? rb + 1u : limit;
             }
-            const WfOptType et = {
-                .kind = WF_OPT_TY_ENUM,
-                .quals = 0u,
-                .flags = 0u,
-                .meta_flags = 0u,
-                .target = opt->next_enum_id++,
-                .aux = tag_id,
-                .tbaa_class = BUSTER_WF_TBAA_INT,
-                .align = 0u,
-            };
-            explicit_base = wf_opt_intern_type(opt, et);
+            const WfOptTypeId fixed_ty = tag_id != 0u ? wf_opt_enum_fixed_ty(eng, opt, wf_tag_enum_number(eng->tag_struct_id[tag_id])) : 0u;
+            if (fixed_ty != 0u)
+            {
+                explicit_base = fixed_ty;
+            }
+            else if (under_ty != 0u)
+            {
+                explicit_base = under_ty;
+            }
+            else
+            {
+                const WfOptType et = {
+                    .kind = WF_OPT_TY_ENUM,
+                    .quals = 0u,
+                    .flags = 0u,
+                    .meta_flags = 0u,
+                    .target = opt->next_enum_id++,
+                    .aux = tag_id,
+                    .tbaa_class = BUSTER_WF_TBAA_INT,
+                    .align = 0u,
+                };
+                explicit_base = wf_opt_intern_type(opt, et);
+            }
             have_base = true;
         }
         else if (k == WF_TOK_KW_STRUCT || k == WF_TOK_KW_UNION)

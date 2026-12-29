@@ -539,16 +539,110 @@ static void wf_fail_unexpected_cold(WfEngine* eng, uint32_t p)
     wf_fail_after_cold(eng, p, what);
 }
 
+// Whether a `{` at p + 1 follows a type keyword inside a C23 enum fixed-underlying-type header
+// `enum [attrs] [tag] : specifier-qualifier-list {`. Only called on the cold error path.
+BUSTER_WF_COLD
+static bool wf_pair_is_enum_under_lbrace_cold(const WfTile* tile, uint32_t p)
+{
+    const uint8_t* const kinds = tile->kind;
+    const uint8_t a = kinds[p];
+    const bool is_type_kw = (a >= WF_TOK_KW_VOID && a <= WF_TOK_KW_SIGNED) ||
+                            a == WF_TOK_KW_BOOL || a == WF_TOK_KW_FLOAT || a == WF_TOK_KW_DOUBLE ||
+                            a == WF_TOK_KW_FLOAT128 || a == WF_TOK_KW_INT128;
+    bool result = false;
+    if (is_type_kw && p > 1u)
+    {
+        uint32_t q = p;
+        uint32_t paren = 0u;
+        bool scanning = true;
+        bool saw_colon = false;
+        while (scanning && q > 0u)
+        {
+            const uint8_t k = kinds[q];
+            if (k == WF_TOK_RPAREN)
+            {
+                paren += 1u;
+                q -= 1u;
+            }
+            else if (paren != 0u)
+            {
+                if (k == WF_TOK_LPAREN)
+                {
+                    paren -= 1u;
+                }
+                q -= 1u;
+            }
+            else if (k == WF_TOK_COLON)
+            {
+                saw_colon = true;
+                scanning = false;
+            }
+            else if ((k >= WF_TOK_KW_VOID && k <= WF_TOK_KW_SIGNED) ||
+                     (k >= WF_TOK_KW_TYPEDEF && k <= WF_TOK_KW_RESTRICT) ||
+                     k == WF_TOK_IDENT || k == WF_TOK_KW_BOOL || k == WF_TOK_KW_FLOAT || k == WF_TOK_KW_DOUBLE ||
+                     k == WF_TOK_KW_FLOAT128 || k == WF_TOK_KW_INT128 || k == WF_TOK_KW_COMPLEX ||
+                     k == WF_TOK_KW_TYPEOF || k == WF_TOK_KW_ATTRIBUTE || k == WF_TOK_KW_ALIGNAS ||
+                     k == WF_TOK_KW_EXTENSION || k == WF_TOK_KW_AUTO || k == WF_TOK_KW_REGISTER ||
+                     k == WF_TOK_KW_INLINE || k == WF_TOK_KW_NORETURN || k == WF_TOK_KW_THREAD_LOCAL)
+            {
+                q -= 1u;
+            }
+            else
+            {
+                scanning = false;
+            }
+        }
+        if (saw_colon && q > 0u)
+        {
+            uint32_t before = q - 1u;
+            if (kinds[before] == WF_TOK_IDENT && before > 0u)
+            {
+                before -= 1u;
+            }
+            while (before > 0u && kinds[before] == WF_TOK_RPAREN)
+            {
+                uint32_t depth = 1u;
+                before -= 1u;
+                while (before > 0u && depth != 0u)
+                {
+                    if (kinds[before] == WF_TOK_RPAREN)
+                    {
+                        depth += 1u;
+                    }
+                    else if (kinds[before] == WF_TOK_LPAREN)
+                    {
+                        depth -= 1u;
+                    }
+                    before -= 1u;
+                }
+                if (kinds[before] == WF_TOK_KW_ATTRIBUTE && before > 0u)
+                {
+                    before -= 1u;
+                }
+                else
+                {
+                    break;
+                }
+            }
+            result = kinds[before] == WF_TOK_KW_ENUM;
+        }
+    }
+    return result;
+}
+
 // Whether the pair at p and p + 1 is one of the valid ones that the scan reports: an empty item of an attribute's list,
-// `__attribute__((a,))` or `((__extension__))`, or one of the others after `__extension__` (#6422).
+// `__attribute__((a,))` or `((__extension__))`, one of the others after `__extension__` (#6422), or a C23 enum
+// fixed-underlying-type header `enum [tag] : type {` (#6770).
 BUSTER_WF_COLD
 static bool wf_pair_loose_cold(const WfTile* tile, uint32_t p)
 {
     const uint8_t* const kinds = tile->kind;
     const uint8_t a = kinds[p];
     const uint8_t b = kinds[p + 1u];
-    bool result = a == WF_TOK_KW_EXTENSION && (b == WF_TOK_KW_STATIC_ASSERT || b == WF_TOK_STAR ||
-                                               (b == WF_TOK_SEMI && tile->brace_depth[p] == 0u && tile->paren_depth[p] == 0u));
+    bool result = (a == WF_TOK_KW_ENUM && b == WF_TOK_COLON) ||
+                  (b == WF_TOK_LBRACE && wf_pair_is_enum_under_lbrace_cold(tile, p)) ||
+                  (a == WF_TOK_KW_EXTENSION && (b == WF_TOK_KW_STATIC_ASSERT || b == WF_TOK_STAR ||
+                                                (b == WF_TOK_SEMI && tile->brace_depth[p] == 0u && tile->paren_depth[p] == 0u)));
     if ((a == WF_TOK_LPAREN || a == WF_TOK_COMMA || a == WF_TOK_KW_EXTENSION) && (b == WF_TOK_COMMA || b == WF_TOK_RPAREN))
     {
         // Out through the parentheses around p, to one that `__attribute__` opens.

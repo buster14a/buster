@@ -290,7 +290,7 @@ struct WfB1dDeclSpec
 
 BUSTER_WF_OPT_B1_COLD_OZ
 static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas,
-                                            uint32_t* pos_io, uint32_t limit)
+                                            uint32_t* pos_io, uint32_t limit, bool allow_standalone_fwd)
 {
     WfB1dDeclSpec ds;
     memset(&ds, 0, sizeof(ds));
@@ -315,6 +315,7 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
     uint32_t shorts = 0u;
     bool has_explicit_ty = false;
     bool saw_auto = false;
+    bool saw_prior = false;
 
     while (p < limit)
     {
@@ -382,6 +383,10 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
                 {
                     ds.wf_ty = named.word;
                     ds.code = named.code;
+                    if (opt != NULL && (named.code & BUSTER_WF_TYPE_ROW) != 0u)
+                    {
+                        ds.opt_ty = wf_opt_enum_fixed_ty(eng, opt, named.code & BUSTER_WF_TYPE_NUMBER_MASK);
+                    }
                     has_explicit_ty = true;
                     p = after;
                 }
@@ -528,9 +533,13 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
                 wf_b1_error(eng, "an enumeration that is declared later");
             }
             p += 1u;
-            const WfType enumerated = wf_parse_enum_body_cold(eng, &p, limit);
+            const WfType enumerated = wf_parse_enum_body_cold(eng, &p, limit, allow_standalone_fwd && !saw_prior);
             ds.wf_ty = enumerated.word;
             ds.code = enumerated.code;
+            if (opt != NULL && (enumerated.code & BUSTER_WF_TYPE_ROW) != 0u)
+            {
+                ds.opt_ty = wf_opt_enum_fixed_ty(eng, opt, enumerated.code & BUSTER_WF_TYPE_NUMBER_MASK);
+            }
             has_explicit_ty = true;
             bases += 1u;
             ds.seen = true;
@@ -578,6 +587,10 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
         else
         {
             break;
+        }
+        if (k != WF_TOK_KW_EXTENSION)
+        {
+            saw_prior = true;
         }
     }
 
@@ -794,7 +807,7 @@ static bool wf_b1d_parse_type_name(WfB1FnCtx* fc, const uint8_t* kinds, const ui
 {
     bool ok = false;
     uint32_t p = *pos_io;
-    const WfB1dDeclSpec ds = wf_b1d_parse_decl_spec(fc, kinds, datas, &p, limit);
+    const WfB1dDeclSpec ds = wf_b1d_parse_decl_spec(fc, kinds, datas, &p, limit, false);
     if (BUSTER_UNLIKELY(ds.is_static || ds.is_extern || ds.is_typedef || ds.is_inline || ds.is_thread_local))
     {
         wf_b1_invalid(fc->eng, "a type name with a storage class");
