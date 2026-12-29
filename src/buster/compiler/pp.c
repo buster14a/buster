@@ -15389,6 +15389,8 @@ static inline bool wf_pp_if_name(uint8_t k)
 }
 
 #if !BUSTER_WF_CXX
+static int64_t wf_pp_eval_has_embed_cold(WfEngine* eng, const WfPpTok* toks, uint32_t start, uint32_t end, bool expand_macros);
+
 // Whether toks[start, end) are an operand of the query qid: a header's name for __has_include and __has_include_next, or a macro
 // that may give one (#6208), and for the others a name, or two of them with `::` between.
 BUSTER_WF_COLD_END
@@ -15397,7 +15399,11 @@ static bool wf_pp_if_query_operand(const WfEngine* eng, uint32_t qid, const WfPp
     const uint32_t n = end - start;
     const uint8_t k = n != 0u ? toks[start].kind : (uint8_t)WF_TOK_EOF;
     bool ok = false;
-    if (qid != eng->has_include_id && qid != eng->has_include_next_id)
+    if (eng->has_embed_id != 0u && qid == eng->has_embed_id)
+    {
+        ok = n != 0u;
+    }
+    else if (qid != eng->has_include_id && qid != eng->has_include_next_id)
     {
         ok = wf_pp_if_name(k) && (n == 1u || (n == 4u && toks[start + 1u].kind == WF_TOK_COLON && toks[start + 2u].kind == WF_TOK_COLON && wf_pp_if_name(toks[start + 3u].kind)));
     }
@@ -15607,15 +15613,21 @@ static bool wf_pp_if_query_fail_cold(WfEngine* eng)
 BUSTER_WF_COLD_END
 static bool wf_pp_if_unknown_query(const WfEngine* eng, uint32_t id)
 {
-    const uint32_t query = id < BUSTER_WF_MAX_IDENTS ? wf_if_query_cold(wf_ident_ptr(eng, id), (uint32_t)eng->ident_str_len[id]) : UINT32_MAX;
+    const bool active_embed = eng->has_embed_id != 0u && id == eng->has_embed_id;
+    const uint32_t query = !active_embed && id < BUSTER_WF_MAX_IDENTS
+                               ? wf_if_query_cold(wf_ident_ptr(eng, id), (uint32_t)eng->ident_str_len[id])
+                               : UINT32_MAX;
     return query != UINT32_MAX && query >= BUSTER_WF_IF_QUERIES;
 }
 #endif
 
 BUSTER_WF_WARM_FE
-static uint32_t wf_pp_rewrite_if_queries_cold(WfEngine* eng, const WfPpTok* in, uint32_t nin, WfPpTok* out, uint32_t cap)
+static uint32_t wf_pp_rewrite_if_queries_ex_cold(WfEngine* eng, const WfPpTok* in, uint32_t nin, WfPpTok* out, uint32_t cap, bool pre_expand)
 {
     __builtin_assume(cap != 0u);
+#if BUSTER_WF_CXX
+    BUSTER_UNUSED(pre_expand);
+#endif
     uint32_t w = 0u;
     uint32_t i = 0u;
     while (i < nin && w < cap)
@@ -15653,6 +15665,76 @@ static uint32_t wf_pp_rewrite_if_queries_cold(WfEngine* eng, const WfPpTok* in, 
             i = q;
             continue;
         }
+#if !BUSTER_WF_CXX
+        if ((k == WF_TOK_IDENT || k == WF_TOK_MACRO_IDENT) && eng->has_embed_id != 0u && d == eng->has_embed_id)
+        {
+            if (i + 1u >= nin || in[i + 1u].kind != WF_TOK_LPAREN)
+            {
+                if (!eng->failed)
+                {
+                    wf_fail_cold(eng, "missing '(' after '__has_embed'");
+                }
+                WfPpTok nt = { .kind = WF_TOK_INT, .len = 1u, .flags = 0u, .hs_len = 0u, .data = 0u, .src_off = in[i].src_off, .hs_off = 0u };
+                out[w++] = nt;
+                i += 1u;
+                continue;
+            }
+            uint32_t q = i + 2u;
+            uint32_t dp = 1u;
+            const uint32_t as = q;
+            bool has_macro_arg = false;
+            while (q < nin && dp > 0u)
+            {
+                if (in[q].kind == WF_TOK_MACRO_IDENT)
+                {
+                    has_macro_arg = true;
+                }
+                if (in[q].kind == WF_TOK_LPAREN)
+                {
+                    dp += 1u;
+                }
+                else if (in[q].kind == WF_TOK_RPAREN)
+                {
+                    dp -= 1u;
+                    if (dp == 0u)
+                    {
+                        break;
+                    }
+                }
+                q += 1u;
+            }
+            if (q == nin)
+            {
+                // Defer to post-expansion when a macro inside the operand may supply the closing ')'.
+                if (pre_expand && has_macro_arg && as < nin && in[as].kind != WF_TOK_LT)
+                {
+                    out[w++] = in[i];
+                    i += 1u;
+                    continue;
+                }
+                if (!eng->failed)
+                {
+                    if (as < nin && in[as].kind == WF_TOK_STRAY && eng->src[in[as].data] == '"')
+                    {
+                        wf_fail_cold(eng, wf_stray_reason(eng->src[in[as].data]));
+                    }
+                    else
+                    {
+                        wf_fail_cold(eng, "missing ')' after '__has_embed'");
+                    }
+                }
+                WfPpTok nt = { .kind = WF_TOK_INT, .len = 1u, .flags = 0u, .hs_len = 0u, .data = 0u, .src_off = in[i].src_off, .hs_off = 0u };
+                out[w++] = nt;
+                i = q;
+                continue;
+            }
+            const int64_t val = wf_pp_eval_has_embed_cold(eng, in, as, q, pre_expand);
+            WfPpTok nt = { .kind = WF_TOK_INT, .len = 1u, .flags = 0u, .hs_len = 0u, .data = (uint32_t)val, .src_off = in[i].src_off, .hs_off = 0u };
+            out[w++] = nt;
+            i = q + 1u;
+            continue;
+        }
+#endif
         if ((k == WF_TOK_IDENT || k == WF_TOK_MACRO_IDENT) &&
             (d == eng->has_builtin_id || d == eng->has_attribute_id ||
              d == eng->has_feature_id || d == eng->has_extension_id ||
@@ -15706,6 +15788,12 @@ static uint32_t wf_pp_rewrite_if_queries_cold(WfEngine* eng, const WfPpTok* in, 
         i += 1u;
     }
     return w;
+}
+
+BUSTER_WF_WARM_FE
+static uint32_t wf_pp_rewrite_if_queries_cold(WfEngine* eng, const WfPpTok* in, uint32_t nin, WfPpTok* out, uint32_t cap)
+{
+    return wf_pp_rewrite_if_queries_ex_cold(eng, in, nin, out, cap, false);
 }
 
 // A value of `#if`: an intmax_t, or a uintmax_t (C17 6.10.1p4).
@@ -15903,7 +15991,8 @@ static inline __attribute__((always_inline)) const WfPpTok* wf_pp_eval_if_lex(Wf
             const uint32_t d = raw[i].data;
             if (d == eng->defined_ident_id || d == eng->has_builtin_id || d == eng->has_attribute_id ||
                 d == eng->has_feature_id || d == eng->has_extension_id ||
-                d == eng->has_include_id || d == eng->has_include_next_id
+                d == eng->has_include_id || d == eng->has_include_next_id ||
+                (eng->has_embed_id != 0u && d == eng->has_embed_id)
 #if BUSTER_WF_CXX
                 || cxx_is_query(eng, d)
 #else
@@ -15919,7 +16008,7 @@ static inline __attribute__((always_inline)) const WfPpTok* wf_pp_eval_if_lex(Wf
     uint32_t np = nr;
     if (has_q)
     {
-        np = wf_pp_rewrite_if_queries_cold(eng, raw, nr, pre, b->cap);
+        np = wf_pp_rewrite_if_queries_ex_cold(eng, raw, nr, pre, b->cap, true);
         pre_ptr = pre;
         has_m = false;
         for (uint32_t i = 0u; i < np; i += 1u)
@@ -16521,6 +16610,807 @@ static int64_t wf_pp_eval_if_cold(WfEngine* eng, uint64_t p, uint64_t end)
     return result;
 }
 
+#if !BUSTER_WF_CXX
+// ---------------------------------------------------------------------------
+// 8b. C23 #embed / __has_embed Parameter Parser and Resource Resolver (#6867, shared with #6868)
+// ---------------------------------------------------------------------------
+
+#define BUSTER_WF_EMBED_MAX_TOKS BUSTER_WF_IF_EVAL_TOKS
+#define BUSTER_WF_EMBED_MAX_DEPTH 16u
+#define BUSTER_WF_EMBED_MAX_NEST 256u
+#define BUSTER_WF_EMBED_P_NONE 0u
+#define BUSTER_WF_EMBED_P_LIMIT 1u
+#define BUSTER_WF_EMBED_P_PREFIX 2u
+#define BUSTER_WF_EMBED_P_SUFFIX 3u
+#define BUSTER_WF_EMBED_P_IF_EMPTY 4u
+
+typedef struct WfEmbedParams WfEmbedParams;
+struct WfEmbedParams
+{
+    bool has_limit;
+    bool has_prefix;
+    bool has_suffix;
+    bool has_if_empty;
+    bool has_unsupported;
+    uint64_t limit_val;
+    uint32_t prefix_start;
+    uint32_t prefix_end;
+    uint32_t suffix_start;
+    uint32_t suffix_end;
+    uint32_t if_empty_start;
+    uint32_t if_empty_end;
+};
+
+typedef struct WfEmbedResource WfEmbedResource;
+struct WfEmbedResource
+{
+    int fd;
+    uint64_t size;
+    bool found;
+    bool is_empty;
+    bool is_regular;
+    uint32_t dir_idx;
+    uint32_t path_len;
+};
+
+BUSTER_WF_COLD
+static uint32_t wf_pp_embed_compact_toks(const WfPpTok* src, uint32_t n, WfPpTok* dst, uint32_t cap)
+{
+    uint32_t w = 0u;
+    for (uint32_t i = 0u; i < n && w < cap; i += 1u)
+    {
+        const uint8_t k = src[i].kind;
+        if (k != WF_TOK_OTHER && k != WF_TOK_PP_EMPTY && k != WF_TOK_PP_PLACEMARKER)
+        {
+            dst[w++] = src[i];
+        }
+    }
+    return w;
+}
+
+BUSTER_WF_COLD
+static bool wf_pp_embed_extract_header_cold(
+    WfEngine* eng, const WfPpTok* toks, uint32_t start, uint32_t end,
+    char* out_name, uint32_t name_cap, bool* out_angled, uint32_t* out_after)
+{
+    bool ok = false;
+    *out_angled = false;
+    *out_after = end;
+    if (start >= end)
+    {
+        wf_fail_cold(eng, "expected \"FILENAME\" or <FILENAME>");
+    }
+    else if (toks[start].kind == WF_TOK_STRAY)
+    {
+        wf_fail_cold(eng, wf_stray_reason(eng->src[toks[start].data]));
+    }
+    else if (toks[start].kind == WF_TOK_STR)
+    {
+        uint8_t pfx[4];
+        if (wf_pp_str_prefix_cold(eng, toks[start].data, pfx) != 0u)
+        {
+            wf_fail_cold(eng, "expected \"FILENAME\" or <FILENAME>");
+        }
+        else
+        {
+            const uint32_t soff = toks[start].data;
+            bool newline = false;
+            const uint64_t send = wf_scan_string_src(eng->src, soff, eng->src_arena_cap, &newline);
+            uint32_t inner = 0u;
+            if (BUSTER_UNLIKELY(newline))
+            {
+                if (send > soff + 2u)
+                {
+                    inner = wf_pp_copy_spliced_cold(eng->src, (uint64_t)soff + 1u, send - 1u, (uint8_t*)out_name, name_cap);
+                }
+            }
+            else if (send > soff + 2u)
+            {
+                const uint64_t span = send - soff - 2u;
+                if (span < (uint64_t)name_cap)
+                {
+                    inner = (uint32_t)span;
+                    memcpy(out_name, eng->src + soff + 1u, inner);
+                }
+                else
+                {
+                    wf_fail_cold(eng, "embed resource filename is too long");
+                }
+            }
+            if (!eng->failed)
+            {
+                if (inner == 0u)
+                {
+                    wf_fail_cold(eng, "empty filename");
+                }
+                else
+                {
+                    out_name[inner] = '\0';
+                    *out_angled = false;
+                    *out_after = start + 1u;
+                    ok = true;
+                }
+            }
+        }
+    }
+    else if (toks[start].kind == WF_TOK_LT)
+    {
+        uint32_t gt = start + 1u;
+        while (gt < end && toks[gt].kind != WF_TOK_GT)
+        {
+            gt += 1u;
+        }
+        if (gt >= end)
+        {
+            wf_fail_cold(eng, "expected '>'");
+        }
+        else
+        {
+            uint32_t w = 0u;
+            bool fit = true;
+            for (uint32_t ti = start + 1u; ti < gt && fit; ti += 1u)
+            {
+                if (toks[ti].kind == WF_TOK_STRAY)
+                {
+                    wf_fail_cold(eng, wf_stray_reason(eng->src[toks[ti].data]));
+                    fit = false;
+                }
+                else
+                {
+                    if ((toks[ti].flags & BUSTER_WF_PP_SPACE) != 0u)
+                    {
+                        if (w + 1u < name_cap)
+                        {
+                            out_name[w++] = ' ';
+                        }
+                        else
+                        {
+                            fit = false;
+                        }
+                    }
+                    if (fit)
+                    {
+                        const uint32_t room = w + 1u < name_cap ? (name_cap - 1u - w) : 0u;
+                        const uint32_t sl = room > 1u ? wf_pp_spell_tok_cold(eng, &toks[ti], (uint8_t*)(out_name + w), room) : 0u;
+                        if (room <= 1u || sl >= room)
+                        {
+                            fit = false;
+                        }
+                        else
+                        {
+                            w += sl;
+                        }
+                    }
+                }
+            }
+            if (fit && (toks[gt].flags & BUSTER_WF_PP_SPACE) != 0u)
+            {
+                if (w + 1u < name_cap)
+                {
+                    out_name[w++] = ' ';
+                }
+                else
+                {
+                    fit = false;
+                }
+            }
+            if (!eng->failed)
+            {
+                if (!fit)
+                {
+                    wf_fail_cold(eng, "embed resource filename is too long");
+                }
+                else if (w == 0u)
+                {
+                    wf_fail_cold(eng, "empty filename");
+                }
+                else
+                {
+                    out_name[w] = '\0';
+                    *out_angled = true;
+                    *out_after = gt + 1u;
+                    ok = true;
+                }
+            }
+        }
+    }
+    else
+    {
+        wf_fail_cold(eng, "expected \"FILENAME\" or <FILENAME>");
+    }
+    return ok;
+}
+
+// Reusable by __has_embed (#6867) and #embed (#6868): extracts the resource header name (quoted or angled) and
+// produces the macro-expanded embed-parameter token sequence in out_params[0..*out_param_count).
+// Direct <h-char-sequence> tokens are spelled without macro expansion; remaining parameter tokens are always
+// macro-expanded. When toks[start] is neither a string literal nor '<', the entire operand is macro-expanded first.
+BUSTER_WF_COLD
+static bool wf_pp_embed_split_header_cold(
+    WfEngine* eng, const WfPpTok* toks, uint32_t start, uint32_t end, bool expand_macros,
+    char* out_name, uint32_t name_cap, bool* out_angled,
+    WfPpTok* out_params, uint32_t param_cap, uint32_t* out_param_count)
+{
+    bool ok = false;
+    *out_angled = false;
+    *out_param_count = 0u;
+    if (start >= end)
+    {
+        wf_fail_cold(eng, "expected \"FILENAME\" or <FILENAME>");
+    }
+    else if (toks[start].kind == WF_TOK_STRAY)
+    {
+        wf_fail_cold(eng, wf_stray_reason(eng->src[toks[start].data]));
+    }
+    else if (toks[start].kind == WF_TOK_STR || toks[start].kind == WF_TOK_LT || !expand_macros)
+    {
+        uint32_t after = end;
+        if (wf_pp_embed_extract_header_cold(eng, toks, start, end, out_name, name_cap, out_angled, &after))
+        {
+            if (after < end)
+            {
+                if (expand_macros)
+                {
+                    WfPpTok exp[BUSTER_WF_EMBED_MAX_TOKS];
+                    const uint32_t cap = param_cap < BUSTER_WF_EMBED_MAX_TOKS ? param_cap : BUSTER_WF_EMBED_MAX_TOKS;
+                    const uint32_t ne = wf_pp_expand_stream_cold(eng, toks + after, end - after, exp, cap, false, NULL, NULL);
+                    if (BUSTER_UNLIKELY(ne >= cap))
+                    {
+                        wf_fail_cold(eng, "embed parameter expansion exceeds capacity");
+                    }
+                    else if (!eng->failed)
+                    {
+                        *out_param_count = wf_pp_embed_compact_toks(exp, ne, out_params, param_cap);
+                        ok = true;
+                    }
+                }
+                else
+                {
+                    const uint32_t rem = end - after;
+                    if (rem > param_cap)
+                    {
+                        wf_fail_cold(eng, "embed parameter expansion exceeds capacity");
+                    }
+                    else
+                    {
+                        *out_param_count = wf_pp_embed_compact_toks(toks + after, rem, out_params, param_cap);
+                        ok = true;
+                    }
+                }
+            }
+            else
+            {
+                ok = true;
+            }
+        }
+    }
+    else
+    {
+        WfPpTok exp[BUSTER_WF_EMBED_MAX_TOKS];
+        WfPpTok clean[BUSTER_WF_EMBED_MAX_TOKS];
+        const uint32_t ne = wf_pp_expand_stream_cold(eng, toks + start, end - start, exp, BUSTER_WF_EMBED_MAX_TOKS, false, NULL, NULL);
+        if (BUSTER_UNLIKELY(ne >= BUSTER_WF_EMBED_MAX_TOKS))
+        {
+            wf_fail_cold(eng, "embed operand expansion exceeds capacity");
+        }
+        else if (!eng->failed)
+        {
+            const uint32_t nc = wf_pp_embed_compact_toks(exp, ne, clean, BUSTER_WF_EMBED_MAX_TOKS);
+            uint32_t after = nc;
+            if (wf_pp_embed_extract_header_cold(eng, clean, 0u, nc, out_name, name_cap, out_angled, &after))
+            {
+                const uint32_t rem = nc - after;
+                if (rem > param_cap)
+                {
+                    wf_fail_cold(eng, "embed parameter expansion exceeds capacity");
+                }
+                else
+                {
+                    if (rem != 0u)
+                    {
+                        memcpy(out_params, clean + after, (size_t)rem * sizeof(WfPpTok));
+                    }
+                    *out_param_count = rem;
+                    ok = true;
+                }
+            }
+        }
+    }
+    return ok;
+}
+
+BUSTER_WF_COLD
+static bool wf_pp_embed_consume_balanced_cold(WfEngine* eng, const WfPpTok* params, uint32_t open_i, uint32_t n, uint32_t* out_close)
+{
+    uint8_t stk[BUSTER_WF_EMBED_MAX_NEST];
+    uint32_t sp = 1u;
+    stk[0] = WF_TOK_RPAREN;
+    bool ok = false;
+    bool err = false;
+    uint32_t j = open_i + 1u;
+    while (j < n && sp > 0u && !err)
+    {
+        const uint8_t k = params[j].kind;
+        if (k == WF_TOK_LPAREN || k == WF_TOK_LBRACKET || k == WF_TOK_LBRACE)
+        {
+            if (sp >= BUSTER_WF_EMBED_MAX_NEST)
+            {
+                wf_fail_cold(eng, "embed parameter nesting depth exceeded");
+                err = true;
+            }
+            else
+            {
+                stk[sp++] = k == WF_TOK_LPAREN ? (uint8_t)WF_TOK_RPAREN
+                                               : (k == WF_TOK_LBRACKET ? (uint8_t)WF_TOK_RBRACKET : (uint8_t)WF_TOK_RBRACE);
+                j += 1u;
+            }
+        }
+        else if (k == WF_TOK_RPAREN || k == WF_TOK_RBRACKET || k == WF_TOK_RBRACE)
+        {
+            if (stk[sp - 1u] != k)
+            {
+                wf_fail_cold(eng, "unbalanced delimiter in embed parameter");
+                err = true;
+            }
+            else
+            {
+                sp -= 1u;
+                if (sp == 0u)
+                {
+                    *out_close = j;
+                    ok = true;
+                }
+                else
+                {
+                    j += 1u;
+                }
+            }
+        }
+        else
+        {
+            j += 1u;
+        }
+    }
+    if (!ok && !err && !eng->failed)
+    {
+        wf_fail_cold(eng, "expected ')' in embed parameter");
+    }
+    return ok;
+}
+
+BUSTER_WF_COLD
+static uint32_t wf_pp_embed_std_param_kind(const uint8_t* name, uint32_t len)
+{
+    uint32_t kind = BUSTER_WF_EMBED_P_NONE;
+    if ((len == 5u && memcmp(name, "limit", 5u) == 0) ||
+        (len == 9u && memcmp(name, "__limit__", 9u) == 0))
+    {
+        kind = BUSTER_WF_EMBED_P_LIMIT;
+    }
+    else if ((len == 6u && memcmp(name, "prefix", 6u) == 0) ||
+             (len == 10u && memcmp(name, "__prefix__", 10u) == 0))
+    {
+        kind = BUSTER_WF_EMBED_P_PREFIX;
+    }
+    else if ((len == 6u && memcmp(name, "suffix", 6u) == 0) ||
+             (len == 10u && memcmp(name, "__suffix__", 10u) == 0))
+    {
+        kind = BUSTER_WF_EMBED_P_SUFFIX;
+    }
+    else if ((len == 8u && memcmp(name, "if_empty", 8u) == 0) ||
+             (len == 12u && memcmp(name, "__if_empty__", 12u) == 0))
+    {
+        kind = BUSTER_WF_EMBED_P_IF_EMPTY;
+    }
+    return kind;
+}
+
+BUSTER_WF_COLD
+static bool wf_pp_eval_embed_limit_cold(WfEngine* eng, const WfPpTok* arg, uint32_t n, uint64_t* out_val)
+{
+    bool ok = false;
+    *out_val = 0u;
+    if (n == 0u)
+    {
+        wf_fail_cold(eng, "expected value in #embed limit parameter");
+    }
+    else if (n >= BUSTER_WF_IF_EVAL_TOKS)
+    {
+        wf_fail_cold(eng, "#embed limit expression exceeds preprocessor token capacity");
+    }
+    else
+    {
+        // C23 6.10.4.2.1: `defined` cannot appear in limit()'s constant expression (outside nested query clauses).
+        bool saw_defined = false;
+        for (uint32_t i = 0u; i < n && !saw_defined; i += 1u)
+        {
+            const uint8_t k = arg[i].kind;
+            const uint32_t d = arg[i].data;
+            if ((k == WF_TOK_IDENT || k == WF_TOK_MACRO_IDENT) && d == eng->defined_ident_id)
+            {
+                saw_defined = true;
+            }
+            else if ((k == WF_TOK_IDENT || k == WF_TOK_MACRO_IDENT) && i + 1u < n && arg[i + 1u].kind == WF_TOK_LPAREN &&
+                     (d == eng->has_include_id || d == eng->has_include_next_id ||
+                      (eng->has_embed_id != 0u && d == eng->has_embed_id) ||
+                      d == eng->has_builtin_id || d == eng->has_attribute_id ||
+                      d == eng->has_feature_id || d == eng->has_extension_id))
+            {
+                uint32_t q = i + 2u;
+                uint32_t dp = 1u;
+                while (q < n && dp > 0u)
+                {
+                    if (arg[q].kind == WF_TOK_LPAREN)
+                    {
+                        dp += 1u;
+                    }
+                    else if (arg[q].kind == WF_TOK_RPAREN)
+                    {
+                        dp -= 1u;
+                    }
+                    q += 1u;
+                }
+                i = q - 1u;
+            }
+        }
+        if (saw_defined)
+        {
+            wf_fail_cold(eng, "'defined' cannot appear in #embed limit parameter");
+        }
+        else
+        {
+            WfPpTok fin[BUSTER_WF_IF_EVAL_TOKS];
+            WfPpVal vs[BUSTER_WF_IF_EVAL_TOKS];
+            uint16_t ops[BUSTER_WF_IF_EVAL_TOKS];
+            const uint32_t nf = wf_pp_rewrite_if_queries_ex_cold(eng, arg, n, fin, BUSTER_WF_IF_EVAL_TOKS, false);
+            bool has_comma = false;
+            for (uint32_t i = 0u; i < nf && !has_comma; i += 1u)
+            {
+                has_comma = fin[i].kind == WF_TOK_COMMA;
+            }
+            if (eng->failed)
+            {
+            }
+            else if (nf == 0u)
+            {
+                wf_fail_cold(eng, "expected value in #embed limit parameter");
+            }
+            else if (has_comma)
+            {
+                wf_fail_cold(eng, "comma operator in operand of #embed limit parameter");
+            }
+            else if (BUSTER_UNLIKELY(eng->saw_stray && wf_pp_reject_stray_tokens_cold(eng, fin, nf)))
+            {
+            }
+            else
+            {
+                wf_pp_if_form_cold(eng, fin, nf, vs);
+                if (!eng->failed)
+                {
+                    WfPpIfBufs b;
+                    b.sbuf = NULL;
+                    b.scap = 0u;
+                    b.cap = BUSTER_WF_IF_EVAL_TOKS;
+                    b.raw = NULL;
+                    b.pre = NULL;
+                    b.exp = NULL;
+                    b.fin = fin;
+                    b.vs = vs;
+                    b.ops = ops;
+                    vs[0] = (WfPpVal){ .v = 0, .uns = false, .by_zero = false };
+                    (void)wf_pp_eval_if_stacks(eng, fin, nf, &b);
+                    if (!eng->failed)
+                    {
+                        if (!vs[0].uns && vs[0].v < 0)
+                        {
+                            wf_fail_cold(eng, "negative value in #embed limit parameter");
+                        }
+                        else
+                        {
+                            *out_val = (uint64_t)vs[0].v;
+                            ok = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return ok;
+}
+
+// Reusable by __has_embed (#6867) and #embed (#6868): parses and validates an already-macro-expanded
+// embed-parameter-sequence params[0..n). Diagnoses malformed syntax, duplicates, unbalanced delimiters, and invalid
+// limit() expressions; marks out->has_unsupported for syntactically valid unrecognized parameters.
+BUSTER_WF_COLD
+static bool wf_pp_parse_embed_params_cold(WfEngine* eng, const WfPpTok* params, uint32_t n, WfEmbedParams* out)
+{
+    memset(out, 0, sizeof(*out));
+    uint32_t i = 0u;
+    while (i < n && !eng->failed)
+    {
+        if (!wf_pp_if_name(params[i].kind))
+        {
+            wf_fail_cold(eng, "expected embed parameter name");
+            break;
+        }
+        const bool is_prefixed = i + 1u < n && params[i + 1u].kind == WF_TOK_COLON;
+        if (is_prefixed)
+        {
+            const bool valid_prefix = i + 3u < n &&
+                                      params[i + 2u].kind == WF_TOK_COLON &&
+                                      (params[i + 2u].flags & BUSTER_WF_PP_SPACE) == 0u &&
+                                      wf_pp_if_name(params[i + 3u].kind) &&
+                                      !(i + 4u < n && params[i + 4u].kind == WF_TOK_COLON);
+            if (!valid_prefix)
+            {
+                wf_fail_cold(eng, "expected identifier after '::' in embed parameter");
+                break;
+            }
+            out->has_unsupported = true;
+            i += 4u;
+            if (i < n && params[i].kind == WF_TOK_LPAREN)
+            {
+                uint32_t close_i = 0u;
+                if (!wf_pp_embed_consume_balanced_cold(eng, params, i, n, &close_i))
+                {
+                    break;
+                }
+                i = close_i + 1u;
+            }
+        }
+        else
+        {
+            const uint32_t id = params[i].data;
+            const uint32_t pkind = id != 0u && id < BUSTER_WF_MAX_IDENTS
+                                       ? wf_pp_embed_std_param_kind(wf_ident_ptr(eng, id), (uint32_t)eng->ident_str_len[id])
+                                       : BUSTER_WF_EMBED_P_NONE;
+            i += 1u;
+            if (pkind == BUSTER_WF_EMBED_P_NONE)
+            {
+                out->has_unsupported = true;
+                if (i < n && params[i].kind == WF_TOK_LPAREN)
+                {
+                    uint32_t close_i = 0u;
+                    if (!wf_pp_embed_consume_balanced_cold(eng, params, i, n, &close_i))
+                    {
+                        break;
+                    }
+                    i = close_i + 1u;
+                }
+            }
+            else
+            {
+                const bool dup = (pkind == BUSTER_WF_EMBED_P_LIMIT && out->has_limit) ||
+                                 (pkind == BUSTER_WF_EMBED_P_PREFIX && out->has_prefix) ||
+                                 (pkind == BUSTER_WF_EMBED_P_SUFFIX && out->has_suffix) ||
+                                 (pkind == BUSTER_WF_EMBED_P_IF_EMPTY && out->has_if_empty);
+                if (dup)
+                {
+                    wf_fail_cold(eng, "duplicate embed parameter");
+                    break;
+                }
+                if (i >= n || params[i].kind != WF_TOK_LPAREN)
+                {
+                    wf_fail_cold(eng, "expected '(' after embed parameter");
+                    break;
+                }
+                uint32_t close_i = 0u;
+                if (!wf_pp_embed_consume_balanced_cold(eng, params, i, n, &close_i))
+                {
+                    break;
+                }
+                const uint32_t arg_start = i + 1u;
+                const uint32_t arg_len = close_i - arg_start;
+                if (pkind == BUSTER_WF_EMBED_P_LIMIT)
+                {
+                    uint64_t lim = 0u;
+                    if (!wf_pp_eval_embed_limit_cold(eng, params + arg_start, arg_len, &lim))
+                    {
+                        break;
+                    }
+                    out->has_limit = true;
+                    out->limit_val = lim;
+                }
+                else if (pkind == BUSTER_WF_EMBED_P_PREFIX)
+                {
+                    out->has_prefix = true;
+                    out->prefix_start = arg_start;
+                    out->prefix_end = close_i;
+                }
+                else if (pkind == BUSTER_WF_EMBED_P_SUFFIX)
+                {
+                    out->has_suffix = true;
+                    out->suffix_start = arg_start;
+                    out->suffix_end = close_i;
+                }
+                else
+                {
+                    out->has_if_empty = true;
+                    out->if_empty_start = arg_start;
+                    out->if_empty_end = close_i;
+                }
+                i = close_i + 1u;
+            }
+        }
+    }
+    return !eng->failed;
+}
+
+// Reusable by __has_embed (#6867) and #embed (#6868): locates a binary resource using the compiler's normal search
+// path order (current file's directory then -iquote for quoted names; -I, -isystem, system dirs and -idirafter for
+// both quoted and angled names; direct open for absolute paths). Directories are skipped. When keep_fd is true and
+// the resource is found, out->fd remains open O_RDONLY for direct reading by #embed without reopening.
+BUSTER_WF_COLD
+static bool wf_pp_resolve_embed_resource_cold(
+    WfEngine* eng, const char* name, bool is_angled, bool keep_fd, bool check_empty,
+    char* out_path, uint32_t out_cap, WfEmbedResource* out)
+{
+    *out = (WfEmbedResource){
+        .fd = -1,
+        .size = 0u,
+        .found = false,
+        .is_empty = false,
+        .is_regular = false,
+        .dir_idx = UINT32_MAX,
+        .path_len = 0u,
+    };
+    const uint32_t nlen = (uint32_t)strlen(name);
+    int fd = -1;
+    struct stat st;
+    uint32_t dir_idx = UINT32_MAX;
+    if (nlen != 0u && out_cap > 1u)
+    {
+        if (name[0] == '/')
+        {
+            if (nlen < out_cap)
+            {
+                fd = wf_pp_header_fd(open(name, O_RDONLY), &st);
+                if (fd >= 0)
+                {
+                    memcpy(out_path, name, (size_t)nlen + 1u);
+                    dir_idx = UINT32_MAX;
+                }
+            }
+        }
+        else
+        {
+            uint32_t comp_len = 0u;
+            while (name[comp_len] != '\0' && name[comp_len] != '/')
+            {
+                comp_len += 1u;
+            }
+            const WfIncFrame* const cur = &eng->inc_stack[eng->inc_depth];
+            if (!is_angled && cur->file_path_len > 0u)
+            {
+                const char* const cp = (const char*)(eng->src_arena + cur->file_path_off);
+                uint32_t slash = cur->file_path_len;
+                while (slash > 0u && cp[slash - 1u] != '/')
+                {
+                    slash -= 1u;
+                }
+                if (slash + nlen < out_cap)
+                {
+                    if (slash > 0u)
+                    {
+                        memcpy(out_path, cp, slash);
+                    }
+                    memcpy(out_path + slash, name, (size_t)nlen + 1u);
+                    fd = wf_pp_header_fd(open(out_path, O_RDONLY), &st);
+                    if (fd >= 0)
+                    {
+                        dir_idx = UINT32_MAX;
+                    }
+                }
+            }
+            if (fd < 0)
+            {
+                const uint32_t start_d = is_angled ? eng->inc_quote_count : 0u;
+                fd = wf_pp_open_in_inc_dirs_cold(eng, name, comp_len, start_d, out_path, out_cap, &dir_idx, &st);
+            }
+        }
+    }
+    if (fd >= 0)
+    {
+        bool usable = true;
+        const bool is_reg = S_ISREG(st.st_mode);
+        uint64_t size = 0u;
+        bool is_empty = false;
+        if (is_reg)
+        {
+            size = st.st_size > 0 ? (uint64_t)st.st_size : 0u;
+            is_empty = st.st_size <= 0;
+        }
+        else if (check_empty && !keep_fd)
+        {
+            uint8_t byte = 0u;
+            long got = -1;
+            do
+            {
+                got = wf_sys_read_raw(fd, &byte, 1u);
+            }
+            while (got == -EINTR);
+            if (got < 0)
+            {
+                usable = false;
+            }
+            else
+            {
+                size = got > 0 ? 1u : 0u;
+                is_empty = got == 0;
+            }
+        }
+        if (usable)
+        {
+            out->found = true;
+            out->size = size;
+            out->is_empty = is_empty;
+            out->is_regular = is_reg;
+            out->dir_idx = dir_idx;
+            out->path_len = (uint32_t)strlen(out_path);
+            if (keep_fd)
+            {
+                out->fd = fd;
+            }
+            else
+            {
+                (void)close(fd);
+            }
+        }
+        else
+        {
+            (void)close(fd);
+        }
+    }
+    return out->found;
+}
+
+BUSTER_WF_COLD
+static int64_t wf_pp_eval_has_embed_cold(WfEngine* eng, const WfPpTok* toks, uint32_t start, uint32_t end, bool expand_macros)
+{
+    int64_t result = 0;
+    if (BUSTER_UNLIKELY(eng->pp_embed_depth >= BUSTER_WF_EMBED_MAX_DEPTH))
+    {
+        wf_fail_cold(eng, "__has_embed nesting depth exceeded");
+    }
+    else
+    {
+        eng->pp_embed_depth += 1u;
+        // A header or preamble that evaluates __has_embed depends on external resource files: do not replay or cache it.
+        if (BUSTER_UNLIKELY(eng->hdr_rec_active))
+        {
+            wf_hdr_rec_abort_cold(eng);
+        }
+        eng->pp_dyn_unit_bound = true;
+
+        char name[512];
+        bool is_angled = false;
+        WfPpTok params[BUSTER_WF_EMBED_MAX_TOKS];
+        uint32_t param_count = 0u;
+        WfEmbedParams parsed;
+        if (wf_pp_embed_split_header_cold(eng, toks, start, end, expand_macros, name, (uint32_t)sizeof(name), &is_angled,
+                                          params, BUSTER_WF_EMBED_MAX_TOKS, &param_count) &&
+            wf_pp_parse_embed_params_cold(eng, params, param_count, &parsed) &&
+            !parsed.has_unsupported)
+        {
+            char resolved[1024];
+            WfEmbedResource res;
+            const bool zero_limit = parsed.has_limit && parsed.limit_val == 0u;
+            if (wf_pp_resolve_embed_resource_cold(eng, name, is_angled, false, !zero_limit,
+                                                  resolved, (uint32_t)sizeof(resolved), &res))
+            {
+                if (BUSTER_UNLIKELY(eng->dep_track))
+                {
+                    wf_dep_note_probe_cold(eng, resolved, res.dir_idx);
+                }
+                result = (zero_limit || res.is_empty) ? 2 : 1;
+            }
+        }
+        eng->pp_embed_depth -= 1u;
+    }
+    return result;
+}
+#endif
+
 // ---------------------------------------------------------------------------
 // #if/#elif evaluation without the general machinery (#4961, lever L-dir).
 // The line becomes tokens in one pass (comments and splices skipped); macros whose bodies are integer expressions
@@ -16973,6 +17863,7 @@ static bool wf_ifx_expand(WfIfx* x, const WfIfxTok* toks, uint32_t n, WfIfxTok* 
         }
         ok = id == 0u || (id != eng->has_builtin_id && id != eng->has_attribute_id && id != eng->has_feature_id &&
                           id != eng->has_extension_id && id != eng->has_include_id && id != eng->has_include_next_id &&
+                          id != eng->has_embed_id &&
 #if BUSTER_WF_CXX
                           !cxx_is_query(eng, id) &&
 #endif
@@ -17586,7 +18477,9 @@ static bool wf_pp_if_call_has_form(WfEngine* eng, const uint8_t* name, uint32_t 
         if (name_kind && i + 3u < m->tok_start + count && eng->pp_tok_kind[i + 1u] == WF_TOK_LPAREN)
         {
             const uint32_t query = d < BUSTER_WF_MAX_IDENTS ? wf_if_query_cold(wf_ident_ptr(eng, d), (uint32_t)eng->ident_str_len[d]) : UINT32_MAX;
-            ok = want_operand && args == 1u && query >= 2u && query != UINT32_MAX && eng->pp_tok_kind[i + 2u] == WF_TOK_PP_PARAM &&
+            ok = want_operand && args == 1u && query >= 2u && query != UINT32_MAX &&
+                 !(eng->has_embed_id != 0u && d == eng->has_embed_id) &&
+                 eng->pp_tok_kind[i + 2u] == WF_TOK_PP_PARAM &&
                  eng->pp_tok_kind[i + 3u] == WF_TOK_RPAREN && !wf_num_digit(last[0]) && !wf_pp_if_name_is_macro(eng, last, last_len) &&
                  !wf_pp_if_name_is_macro(eng, wf_ident_ptr(eng, d), (uint32_t)eng->ident_str_len[d]);
             want_operand = false;
@@ -26984,6 +27877,7 @@ static void wf_pp_seed_base_predefines_cold(WfEngine* eng)
     eng->has_extension_id = wf_pp_intern_raw(eng, (const uint8_t*)"__has_extension", 15u);
     eng->has_include_id = wf_pp_intern_raw(eng, (const uint8_t*)"__has_include", 13u);
     eng->has_include_next_id = wf_pp_intern_raw(eng, (const uint8_t*)"__has_include_next", 18u);
+    eng->has_embed_id = 0u;
 
     // Mark built-in query operators as defined for `#ifdef __has_include` / `defined(__has_builtin)` (without making them macros!):
     {
@@ -27429,6 +28323,20 @@ static void wf_pp_seed_cli_predefs_cold(WfEngine* eng)
         else if (c_std == WF_C_STD_23)
         {
             wf_pp_define_cstr_line_cold(eng, "__STDC_VERSION__ 202311L");
+            wf_pp_define_cstr_line_cold(eng, "__STDC_EMBED_NOT_FOUND__ 0");
+            wf_pp_define_cstr_line_cold(eng, "__STDC_EMBED_FOUND__ 1");
+            wf_pp_define_cstr_line_cold(eng, "__STDC_EMBED_EMPTY__ 2");
+            const uint32_t heid = wf_pp_intern_raw(eng, (const uint8_t*)"__has_embed", 11u);
+            eng->has_embed_id = heid;
+            if (heid != 0u && heid < BUSTER_WF_MAX_IDENTS)
+            {
+                eng->is_defined_bits[heid >> 6] |= UINT64_C(1) << (heid & 63u);
+                const uint8_t* const qn = wf_ident_ptr(eng, heid);
+                const uint32_t ql = (uint32_t)eng->ident_str_len[heid];
+                const uint32_t qh = wf_hash_24_u32(qn, ql);
+                eng->defined_bloom[wf_bloom_word(qh)] |= wf_bloom_mask(qh);
+                eng->has_defines = true;
+            }
         }
         if (eng->pp_strict_ansi)
         {

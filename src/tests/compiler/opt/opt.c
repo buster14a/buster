@@ -2120,6 +2120,119 @@ static bool test_opt1_predef_reuse_same_ptr(void)
     return ok;
 }
 
+static bool test_opt1_c23_has_embed(void)
+{
+    bool ok = false;
+    char dir[] = "/tmp/wf_opt_embed_XXXXXX";
+    if (mkdtemp(dir) == NULL)
+    {
+        fprintf(stderr, "FAIL [opt1_c23_has_embed]: mkdtemp failed\n");
+    }
+    else
+    {
+        char p_data[320];
+        char p_empty[320];
+        char p_unit[320];
+        snprintf(p_data, sizeof(p_data), "%s/data.bin", dir);
+        snprintf(p_empty, sizeof(p_empty), "%s/empty.bin", dir);
+        snprintf(p_unit, sizeof(p_unit), "%s/unit.c", dir);
+        static const char unit_src[] =
+            "#if defined(__has_embed)\n"
+            "#if __has_embed(\"data.bin\") == 1 && __has_embed(\"empty.bin\") == 2 && "
+            "__has_embed(\"__buster_missing_6739.bin\") == 0 && __has_embed(\"data.bin\" limit(0)) == 2 && "
+            "__has_embed(\"data.bin\" vendor::unsupported) == 0\n"
+            "enum { OPT_EMB_CODE = __STDC_EMBED_NOT_FOUND__ * 100 + __STDC_EMBED_FOUND__ * 10 + __STDC_EMBED_EMPTY__ };\n"
+            "#else\n"
+            "enum { OPT_EMB_CODE = 99 };\n"
+            "#endif\n"
+            "#elif defined(__STDC_EMBED_FOUND__) || defined(__STDC_EMBED_EMPTY__) || defined(__STDC_EMBED_NOT_FOUND__)\n"
+            "enum { OPT_EMB_CODE = 88 };\n"
+            "#else\n"
+            "enum { OPT_EMB_CODE = 77 };\n"
+            "#endif\n"
+            "int f(void) { return OPT_EMB_CODE; }\n";
+        FILE* const f1 = fopen(p_data, "wb");
+        FILE* const f2 = fopen(p_empty, "wb");
+        FILE* const f3 = fopen(p_unit, "wb");
+        const bool wrote = f1 != NULL && fwrite("ABCD", 1u, 4u, f1) == 4u && f2 != NULL &&
+                           f3 != NULL && fwrite(unit_src, 1u, sizeof(unit_src) - 1u, f3) == sizeof(unit_src) - 1u;
+        if (f1 != NULL)
+        {
+            (void)fclose(f1);
+        }
+        if (f2 != NULL)
+        {
+            (void)fclose(f2);
+        }
+        if (f3 != NULL)
+        {
+            (void)fclose(f3);
+        }
+        if (!wrote)
+        {
+            fprintf(stderr, "FAIL [opt1_c23_has_embed]: write failed\n");
+        }
+        else
+        {
+            typedef struct OptEmbStep OptEmbStep;
+            struct OptEmbStep
+            {
+                const char* label;
+                uint8_t c_std;
+                bool strict;
+                int want;
+            };
+            static const OptEmbStep steps[] = {
+                { "c23", WF_C_STD_23, true, 12 },
+                { "c17", WF_C_STD_17, true, 77 },
+                { "gnu23", WF_C_STD_23, false, 12 },
+                { "gnu17", WF_C_STD_17, false, 77 },
+                { "c90", WF_C_STD_90, true, 77 },
+                { "c23-again", WF_C_STD_23, true, 12 },
+            };
+            wf_engine_destroy(&t_eng);
+            memset(&t_eng, 0, sizeof(t_eng));
+            memset(&t_opt, 0, sizeof(t_opt));
+            WfOptCfg cfg = wf_opt_test_default_cfg();
+            if (wf_engine_init_ex(&t_eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_BATCH) &&
+                wf_opt_init_cold(&t_eng, &t_opt, &cfg))
+            {
+                t_eng.batch_mode = true;
+                t_eng.pre_pool_off = true;
+                ok = true;
+                for (uint32_t s = 0u; ok && s < (uint32_t)(sizeof(steps) / sizeof(steps[0])); s += 1u)
+                {
+                    if (s != 0u)
+                    {
+                        wf_engine_reset_warm(&t_eng);
+                    }
+                    t_eng.pp_c_std = steps[s].c_std;
+                    t_eng.pp_strict_ansi = steps[s].strict;
+                    const bool built = wf_read_source_into_slab(&t_eng, p_unit) && wf_compile_memory(&t_eng, false);
+                    const uint32_t eid = built ? wf_opt_test_find_ident(&t_eng, "OPT_EMB_CODE") : 0u;
+                    const int got = eid != 0u ? (int)wf_val_disp(t_eng.binds[eid]) : -1;
+                    if (!built || got != steps[s].want || t_opt.store.fn_count != 1u)
+                    {
+                        fprintf(stderr, "FAIL [opt1_c23_has_embed %s]: built=%d got=%d want=%d fns=%u reason=%s\n",
+                                steps[s].label, (int)built, got, steps[s].want, t_opt.store.fn_count,
+                                t_eng.fail_reason != NULL ? t_eng.fail_reason : "(none)");
+                        ok = false;
+                    }
+                }
+                if (ok)
+                {
+                    printf("  [opt1_c23_has_embed] PASS (6 C23/GNU23/earlier Opt-1 isolation steps)\n");
+                }
+            }
+        }
+        (void)unlink(p_data);
+        (void)unlink(p_empty);
+        (void)unlink(p_unit);
+        (void)rmdir(dir);
+    }
+    return ok;
+}
+
 static bool wf_opt1_test_run(void)
 {
     printf("=== Wavefront Opt-1 (#5522) Unit & Negative Tests ===\n");
@@ -2139,10 +2252,11 @@ static bool wf_opt1_test_run(void)
     ok = test_opt1_prologue_check() && ok;
     ok = test_opt1_c_std_isolation() && ok;
     ok = test_opt1_predef_reuse_same_ptr() && ok;
+    ok = test_opt1_c23_has_embed() && ok;
     wf_engine_destroy(&t_eng);
     if (ok)
     {
-        printf("=== Wavefront Opt-1 (#5522): ALL 15 TEST GROUPS PASS ===\n");
+        printf("=== Wavefront Opt-1 (#5522): ALL 16 TEST GROUPS PASS ===\n");
     }
     else
     {

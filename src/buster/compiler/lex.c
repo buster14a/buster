@@ -4566,6 +4566,7 @@ static bool wf_if_parse_val(WfEngine* eng, const uint8_t* s, uint32_t* io_i, uin
 // `defined(__has_c_attribute) && __has_c_attribute(nodiscard)`, and clang's own headers ask `__building_module(...)` behind
 // `__has_feature(modules) &&`. The answer is 0.
 #define BUSTER_WF_IF_QUERIES 6u
+#define BUSTER_WF_IF_QUERY_HAS_EMBED 8u
 typedef struct WfIfQuery WfIfQuery;
 struct WfIfQuery
 {
@@ -4619,8 +4620,9 @@ static uint32_t wf_if_dead_query_cold(WfEngine* eng, const uint8_t* s, uint32_t 
     const uint32_t end = wf_name_end_padded(s, i, n);
     const uint32_t query = wf_if_query_cold(s + i, end - i);
     uint32_t p = wf_if_skip_ws(s, end, n);
-    bool ok = query != UINT32_MAX && !(eng->dep_track && query < 2u) && p < n && s[p] == '(' &&
-              !wf_pp_if_name_is_macro(eng, s + i, end - i);
+    bool ok = query != UINT32_MAX && !(eng->dep_track && query < 2u) &&
+              !(eng->has_embed_id != 0u && query == BUSTER_WF_IF_QUERY_HAS_EMBED) &&
+              p < n && s[p] == '(' && !wf_pp_if_name_is_macro(eng, s + i, end - i);
     p = ok ? wf_if_skip_ws(s, p + 1u, n) : n;
     const uint32_t operand = p;
     if (ok && query < 2u)

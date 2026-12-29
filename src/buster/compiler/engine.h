@@ -3515,12 +3515,14 @@ struct WfEngine
     uint32_t has_extension_id;
     uint32_t has_include_id;
     uint32_t has_include_next_id;
+    uint32_t has_embed_id;
     bool pp_strict_ansi;
     uint8_t pp_c_std; // WfCStd
     bool pp_nostdinc;
     bool pp_sys_dirs_inited;
     bool pp_base_seeded;
     bool pp_predefs_seeded;
+    uint8_t pp_embed_depth;
     uint32_t pp_tok_cap;
     uint32_t pp_tok_used;
     uint8_t* pp_tok_kind;
@@ -5235,6 +5237,7 @@ struct WfPredefSnap
     uint32_t has_extension_id;
     uint32_t has_include_id;
     uint32_t has_include_next_id;
+    uint32_t has_embed_id;
     uint32_t line_ident_id;
     uint32_t file_ident_id;
     uint32_t counter_ident_id;

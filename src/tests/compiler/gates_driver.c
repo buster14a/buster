@@ -1046,6 +1046,185 @@ static void wf_dr_c23_auto_guard(WfFx* fx, const char* opt_driver)
     }
 }
 
+// C23/GNU23 __has_embed queries, status constants, parameter checks, depfile tracking and batch isolation (#6867).
+static void wf_dr_c23_has_embed(WfFx* fx, const char* opt_driver)
+{
+    static const WfDrFile files[] = {
+        { "embed6867/data.bin", "ABCD" },
+        { "embed6867/empty.bin", "" },
+        { "embed6867/lim0.bin", "ABCD" },
+        { "embed6867/bogus.bin", "ABCD" },
+        { "embed6867/dead.bin", "ABCD" },
+        { "embed6867/skipped.bin", "ABCD" },
+        { "embed6867/skipped_elif.bin", "ABCD" },
+        { "embed6867/inc/inc.bin", "II" },
+        { "embed6867/sys/sys.bin", "SS" },
+        { "embed6867/control.c",
+          "#ifndef __has_embed\n"
+          "#error missing resource query\n"
+          "#elif __has_embed(\"data.bin\") != 1\n"
+          "#error expected resource\n"
+          "#elif __has_embed(\"empty.bin\") != 2\n"
+          "#error expected empty resource\n"
+          "#elif __has_embed(\"__buster_missing_6739.bin\") != 0\n"
+          "#error expected missing resource\n"
+          "#elif __has_embed(\"data.bin\" limit(0)) != 2\n"
+          "#error expected limit(0) empty\n"
+          "#elif __has_embed(\"data.bin\" vendor::unsupported(1, 2)) != 0\n"
+          "#error expected unsupported param 0\n"
+          "#endif\n"
+          "int get(void) { return __STDC_EMBED_NOT_FOUND__ * 100 + __STDC_EMBED_FOUND__ * 10 + __STDC_EMBED_EMPTY__; }\n" },
+        { "embed6867/macros.c",
+          "#define B_DATA \"data.bin\"\n"
+          "#define B_LIM limit(0)\n"
+          "#define B_Q __has_embed(B_DATA B_LIM)\n"
+          "#define B_FN(x) __has_embed(x)\n"
+          "int get(void)\n"
+          "{\n"
+          "    int v = 0;\n"
+          "#if B_Q == __STDC_EMBED_EMPTY__ && B_FN(\"data.bin\") == __STDC_EMBED_FOUND__ && __has_embed(<inc.bin>) == 1\n"
+          "    v = 42;\n"
+          "#endif\n"
+          "#if 0\n"
+          "#if __has_embed(\"skipped.bin\") || __has_embed(\"data.bin\" limit(-1))\n"
+          "    v = 99;\n"
+          "#endif\n"
+          "#endif\n"
+          "    return v;\n"
+          "}\n" },
+        { "embed6867/early.c",
+          "int get(void)\n"
+          "{\n"
+          "#if defined(__has_embed) || defined(__STDC_EMBED_FOUND__) || defined(__STDC_EMBED_EMPTY__) || defined(__STDC_EMBED_NOT_FOUND__)\n"
+          "    return 9;\n"
+          "#elif defined(__has_embed) && __has_embed(\"data.bin\")\n"
+          "    return 8;\n"
+          "#else\n"
+          "    return 3;\n"
+          "#endif\n"
+          "}\n" },
+        { "embed6867/dep.c",
+          "#if __has_embed(\"data.bin\") != 1 || __has_embed(\"empty.bin\") != 2 || __has_embed(\"lim0.bin\" limit(0)) != 2\n"
+          "#error bad dep probe\n"
+          "#endif\n"
+          "#if __has_embed(\"bogus.bin\" vendor::unsupported) != 0 || __has_embed(\"__buster_missing_6739.bin\") != 0\n"
+          "#error bad dep negative\n"
+          "#endif\n"
+          "#if __has_embed(<inc.bin>) != 1 || __has_embed(<sys.bin>) != 1\n"
+          "#error bad dep search\n"
+          "#endif\n"
+          "#if 0 && __has_embed(\"dead.bin\")\n"
+          "#error bad dead probe\n"
+          "#endif\n"
+          "#if 0\n"
+          "#if __has_embed(\"skipped.bin\")\n"
+          "#endif\n"
+          "#endif\n"
+          "#if 1\n"
+          "int get(void) { return __STDC_EMBED_FOUND__; }\n"
+          "#elif __has_embed(\"skipped_elif.bin\")\n"
+          "int get(void) { return 0; }\n"
+          "#endif\n" },
+        { "embed6867/bad_neg.c", "#if __has_embed(\"data.bin\" limit(-1))\n#endif\nint get(void) { return 0; }\n" },
+        { "embed6867/bad_dup.c", "#if __has_embed(\"data.bin\" limit(1) __limit__(2))\n#endif\nint get(void) { return 0; }\n" },
+        { "embed6867/bad_empty.c", "#if __has_embed(\"\")\n#endif\nint get(void) { return 0; }\n" },
+        { "embed6867/d1/local.bin", "ABCD" },
+        { "embed6867/d2/local.bin", "" },
+        { "embed6867/d1/u1.c", "#if __has_embed(\"local.bin\") == 1\nint get(void) { return 11; }\n#else\nint get(void) { return 0; }\n#endif\n" },
+        { "embed6867/d2/u2.c", "#if __has_embed(\"local.bin\") == 2\nint get(void) { return 22; }\n#else\nint get(void) { return 0; }\n#endif\n" },
+        { "embed6867/d3/u3.c", "#if __has_embed(\"local.bin\") == 0\nint get(void) { return 33; }\n#else\nint get(void) { return 0; }\n#endif\n" },
+    };
+    static const char* const c23_modes[] = { "-std=c23 -pedantic-errors", "-std=gnu23" };
+    static const char* const early_modes[] = { "-std=c90", "-std=c17", "-std=gnu17" };
+    const char* const drivers[4] = { fx->cc, fx->extra, opt_driver, opt_driver };
+    static const char* const driver_flags[4] = { "", "", "-O2 --opt-list --opt-verify", "-O2 --opt-strict --opt-list --opt-verify" };
+    wf_dr_write_files(fx, files, BUSTER_WF_FX_COUNT(files));
+
+    char arguments[320];
+    char opt_arguments[384];
+    for (uint32_t m = 0u; m < BUSTER_WF_FX_COUNT(c23_modes); m += 1u)
+    {
+        snprintf(arguments, sizeof(arguments), "%s embed6867/control.c", c23_modes[m]);
+        wf_dr_same_value(fx, arguments, "12");
+        for (uint32_t f = 2u; f < 4u; f += 1u)
+        {
+            snprintf(opt_arguments, sizeof(opt_arguments), "%s %s", driver_flags[f], arguments);
+            const char* const got = wf_dr_value(fx, opt_driver, opt_arguments);
+            if (strcmp(got, "12") != 0)
+            {
+                wf_fx_fail(fx, "buster-opt %s: value %s, want 12", opt_arguments, got);
+            }
+        }
+        snprintf(arguments, sizeof(arguments), "%s -Iembed6867/inc embed6867/macros.c", c23_modes[m]);
+        for (uint32_t d = 0u; d < 4u; d += 1u)
+        {
+            snprintf(opt_arguments, sizeof(opt_arguments), "%s %s", driver_flags[d], arguments);
+            const char* const got = wf_dr_value(fx, drivers[d], opt_arguments);
+            if (strcmp(got, "42") != 0)
+            {
+                wf_fx_fail(fx, "%s %s: value %s, want 42", wf_dr_name(drivers[d]), opt_arguments, got);
+            }
+        }
+        static const char* const bad_files[3] = { "embed6867/bad_neg.c", "embed6867/bad_dup.c", "embed6867/bad_empty.c" };
+        static const char* const bad_msgs[3] = { "negative value in #embed limit parameter", "duplicate embed parameter", "empty filename" };
+        for (uint32_t bi = 0u; bi < 3u; bi += 1u)
+        {
+            for (uint32_t d = 0u; d < 4u; d += 1u)
+            {
+                (void)unlink(wf_dr_at(fx, "run/emb_bad.o"));
+                (void)unlink(wf_dr_at(fx, "run/emb_bad.d"));
+                wf_dr_refuse(fx, bad_msgs[bi], drivers[d], "", "%s %s -MD -MF run/emb_bad.d -c %s -o run/emb_bad.o",
+                             driver_flags[d], c23_modes[m], bad_files[bi]);
+                wf_dr_need_absent(fx, "refused __has_embed object", "run/emb_bad.o");
+                wf_dr_need_absent(fx, "refused __has_embed depfile", "run/emb_bad.d");
+            }
+        }
+    }
+    for (uint32_t m = 0u; m < BUSTER_WF_FX_COUNT(early_modes); m += 1u)
+    {
+        for (uint32_t d = 0u; d < 4u; d += 1u)
+        {
+            snprintf(opt_arguments, sizeof(opt_arguments), "%s %s embed6867/early.c", driver_flags[d], early_modes[m]);
+            const char* const got = wf_dr_value(fx, drivers[d], opt_arguments);
+            if (strcmp(got, "3") != 0)
+            {
+                wf_fx_fail(fx, "%s %s: value %s, want 3", wf_dr_name(drivers[d]), opt_arguments, got);
+            }
+        }
+    }
+    // Dependency tracking (-MD and -MMD) across buster-cc, buster-wf and buster-opt.
+    for (uint32_t mode = 0u; mode < 2u; mode += 1u)
+    {
+        const char* const mflag = mode == 0u ? "-MD" : "-MMD";
+        for (uint32_t d = 0u; d < 3u; d += 1u)
+        {
+            (void)unlink(wf_dr_at(fx, "run/emb_dep.o"));
+            (void)unlink(wf_dr_at(fx, "run/emb_dep.d"));
+            wf_dr_need(fx, "__has_embed depfile", drivers[d], "",
+                       "%s -std=c23 %s -MF run/emb_dep.d -Iembed6867/inc -isystem embed6867/sys -c embed6867/dep.c -o run/emb_dep.o",
+                       d == 2u ? "-O2 --opt-strict --opt-verify" : "", mflag);
+            const char* const dp = wf_dr_at(fx, "run/emb_dep.d");
+            const bool has_must = wf_file_has(dp, "data.bin") && wf_file_has(dp, "empty.bin") &&
+                                  wf_file_has(dp, "lim0.bin") && wf_file_has(dp, "inc.bin") && wf_file_has(dp, "dead.bin");
+            const bool has_sys = wf_file_has(dp, "sys.bin");
+            const bool has_bad = wf_file_has(dp, "bogus.bin") || wf_file_has(dp, "skipped.bin") ||
+                                 wf_file_has(dp, "skipped_elif.bin") || wf_file_has(dp, "__buster_missing_6739.bin");
+            if (!has_must || has_sys != (mode == 0u) || has_bad)
+            {
+                wf_fx_fail(fx, "%s %s embed depfile mismatch (must=%d sys=%d bad=%d)",
+                           wf_dr_name(drivers[d]), mflag, (int)has_must, (int)has_sys, (int)has_bad);
+            }
+        }
+    }
+    // Multi-unit batch isolation under buster-cc.
+    wf_dr_fresh(fx, "embed6867/batch");
+    wf_dr_need(fx, "__has_embed batch", fx->cc, "embed6867/batch",
+               "-std=c23 -c ../d1/u1.c ../d2/u2.c ../d3/u3.c");
+    wf_dr_need_linked(fx, fx->cc, "embed6867/batch/u1.o", "11");
+    wf_dr_need_linked(fx, fx->cc, "embed6867/batch/u2.o", "22");
+    wf_dr_need_linked(fx, fx->cc, "embed6867/batch/u3.o", "33");
+}
+
 static void wf_dr_accepted(WfFx* fx)
 {
     // The object is byte-identical.
@@ -1199,6 +1378,7 @@ static void wf_dr_accepted(WfFx* fx)
         }
     }
     wf_dr_c23_auto_guard(fx, opt_driver);
+    wf_dr_c23_has_embed(fx, opt_driver);
     for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(searches); i += 1u)
     {
         wf_dr_same_value(fx, searches[i], NULL);

@@ -805,6 +805,8 @@ static void wf_restore_baked_scalars(WfEngine* eng)
     eng->has_extension_id = BUSTER_WF_BAKED_HAS_EXTENSION_ID;
     eng->has_include_id = BUSTER_WF_BAKED_HAS_INCLUDE_ID;
     eng->has_include_next_id = BUSTER_WF_BAKED_HAS_INCLUDE_NEXT_ID;
+    eng->has_embed_id = 0u;
+    eng->pp_embed_depth = 0u;
     eng->line_ident_id = BUSTER_WF_BAKED_LINE_ID;
     eng->file_ident_id = BUSTER_WF_BAKED_FILE_ID;
     eng->counter_ident_id = BUSTER_WF_BAKED_COUNTER_ID;
@@ -1841,6 +1843,7 @@ static void wf_predef_snap_capture_cold(WfEngine* eng, uint64_t cfg_hash)
                 snap->has_extension_id = eng->has_extension_id;
                 snap->has_include_id = eng->has_include_id;
                 snap->has_include_next_id = eng->has_include_next_id;
+                snap->has_embed_id = eng->has_embed_id;
                 snap->line_ident_id = eng->line_ident_id;
                 snap->file_ident_id = eng->file_ident_id;
                 snap->counter_ident_id = eng->counter_ident_id;
@@ -2649,6 +2652,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
         eng->has_extension_id = snap->has_extension_id;
         eng->has_include_id = snap->has_include_id;
         eng->has_include_next_id = snap->has_include_next_id;
+        eng->has_embed_id = snap->has_embed_id;
         eng->line_ident_id = snap->line_ident_id;
         eng->file_ident_id = snap->file_ident_id;
         eng->counter_ident_id = snap->counter_ident_id;
@@ -2698,6 +2702,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
         eng->date_ident_id = 0u;
         eng->time_ident_id = 0u;
         eng->base_file_ident_id = 0u;
+        eng->has_embed_id = 0u;
 #ifndef BUSTER_WF_NO_BAKED_PREDEFS
         wf_restore_baked_base_cold(eng);
 #else
@@ -3922,6 +3927,7 @@ static void wf_prepare_unit_cold(WfEngine* eng)
     eng->pre_skip = 0u;
     eng->eof_unconsumed = 0u;
     eng->pp_dyn_unit_bound = false;
+    eng->pp_embed_depth = 0u;
     eng->pp_pragma_pending = false;
     eng->saw_stray = false;
     eng->lex_hash_pos = 0u;

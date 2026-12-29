@@ -2761,6 +2761,611 @@ static bool wf_test_predef_reuse_same_ptr(void)
     return ok;
 }
 
+static bool wf_write_test_bytes(const char* path, const char* data, size_t len)
+{
+    bool ok = false;
+    FILE* const fp = fopen(path, "wb");
+    if (fp != NULL)
+    {
+        ok = (len == 0u || fwrite(data, 1u, len, fp) == len) && fclose(fp) == 0;
+    }
+    return ok;
+}
+
+// C23/GNU23 __has_embed operator, status macros, parameter validation, search order, skipped groups and batch isolation (#6867).
+static bool wf_test_c23_has_embed(void)
+{
+    bool ok = false;
+    char dir[] = "/tmp/wf_c23_embed_XXXXXX";
+    if (mkdtemp(dir) == NULL)
+    {
+        fprintf(stderr, "FAIL: wf_test_c23_has_embed mkdtemp failed\n");
+    }
+    else
+    {
+        char p_data[320];
+        char p_empty[320];
+        char p_skip[320];
+        char p_adir[320];
+        char p_qdir[320];
+        char p_qfile[320];
+        char p_qadir[320];
+        char p_idir[320];
+        char p_ifile[320];
+        char p_afile[320];
+        char p_bfile[320];
+        char p_sdir[320];
+        char p_sfile[320];
+        char p_afdir[320];
+        char p_affile[320];
+        char p_sub[320];
+        char p_subbin[320];
+        char p_subhdr[320];
+        char p_unit[320];
+        char p_iso[320];
+        char p_d1[320];
+        char p_d2[320];
+        char p_d3[320];
+        char p_u1[320];
+        char p_u2[320];
+        char p_u3[320];
+        char p_l1[320];
+        char p_l2[320];
+        char p_shdr[320];
+        char p_dhdr[320];
+        char p_dbin[320];
+        char p_du[320];
+        snprintf(p_data, sizeof(p_data), "%s/data.bin", dir);
+        snprintf(p_empty, sizeof(p_empty), "%s/empty.bin", dir);
+        snprintf(p_skip, sizeof(p_skip), "%s/skipped.bin", dir);
+        snprintf(p_adir, sizeof(p_adir), "%s/adir", dir);
+        snprintf(p_qdir, sizeof(p_qdir), "%s/qdir", dir);
+        snprintf(p_qfile, sizeof(p_qfile), "%s/qdir/q.bin", dir);
+        snprintf(p_qadir, sizeof(p_qadir), "%s/qdir/adir", dir);
+        snprintf(p_idir, sizeof(p_idir), "%s/idir", dir);
+        snprintf(p_ifile, sizeof(p_ifile), "%s/idir/i.bin", dir);
+        snprintf(p_afile, sizeof(p_afile), "%s/idir/a.bin", dir);
+        snprintf(p_bfile, sizeof(p_bfile), "%s/idir/b.bin", dir);
+        snprintf(p_sdir, sizeof(p_sdir), "%s/sdir", dir);
+        snprintf(p_sfile, sizeof(p_sfile), "%s/sdir/s.bin", dir);
+        snprintf(p_afdir, sizeof(p_afdir), "%s/afterdir", dir);
+        snprintf(p_affile, sizeof(p_affile), "%s/afterdir/af.bin", dir);
+        snprintf(p_sub, sizeof(p_sub), "%s/sub", dir);
+        snprintf(p_subbin, sizeof(p_subbin), "%s/sub/sub.bin", dir);
+        snprintf(p_subhdr, sizeof(p_subhdr), "%s/sub/hdr.h", dir);
+        snprintf(p_unit, sizeof(p_unit), "%s/unit.c", dir);
+        snprintf(p_iso, sizeof(p_iso), "%s/iso", dir);
+        snprintf(p_d1, sizeof(p_d1), "%s/iso/d1", dir);
+        snprintf(p_d2, sizeof(p_d2), "%s/iso/d2", dir);
+        snprintf(p_d3, sizeof(p_d3), "%s/iso/d3", dir);
+        snprintf(p_u1, sizeof(p_u1), "%s/iso/d1/u.c", dir);
+        snprintf(p_u2, sizeof(p_u2), "%s/iso/d2/u.c", dir);
+        snprintf(p_u3, sizeof(p_u3), "%s/iso/d3/u.c", dir);
+        snprintf(p_l1, sizeof(p_l1), "%s/iso/d1/local.bin", dir);
+        snprintf(p_l2, sizeof(p_l2), "%s/iso/d2/local.bin", dir);
+        snprintf(p_shdr, sizeof(p_shdr), "%s/iso/shared.h", dir);
+        snprintf(p_dhdr, sizeof(p_dhdr), "%s/iso/dyn.h", dir);
+        snprintf(p_dbin, sizeof(p_dbin), "%s/iso/dyn.bin", dir);
+        snprintf(p_du, sizeof(p_du), "%s/iso/du.c", dir);
+
+        const bool dirs_ok = mkdir(p_adir, 0755) == 0 && mkdir(p_qdir, 0755) == 0 && mkdir(p_idir, 0755) == 0 &&
+                             mkdir(p_sdir, 0755) == 0 && mkdir(p_afdir, 0755) == 0 && mkdir(p_sub, 0755) == 0 &&
+                             mkdir(p_iso, 0755) == 0 && mkdir(p_d1, 0755) == 0 && mkdir(p_d2, 0755) == 0 &&
+                             mkdir(p_d3, 0755) == 0;
+        const bool files_ok = dirs_ok &&
+                              wf_write_test_bytes(p_data, "ABCD", 4u) &&
+                              wf_write_test_bytes(p_empty, "", 0u) &&
+                              wf_write_test_bytes(p_skip, "SKIP", 4u) &&
+                              wf_write_test_bytes(p_qfile, "QQ", 2u) &&
+                              wf_write_test_bytes(p_qadir, "FROM_QDIR", 9u) &&
+                              wf_write_test_bytes(p_ifile, "II", 2u) &&
+                              wf_write_test_bytes(p_afile, "AA", 2u) &&
+                              wf_write_test_bytes(p_bfile, "BB", 2u) &&
+                              wf_write_test_bytes(p_sfile, "SS", 2u) &&
+                              wf_write_test_bytes(p_affile, "AF", 2u) &&
+                              wf_write_test_bytes(p_subbin, "SUB", 3u) &&
+                              wf_write_test_bytes(p_l1, "ABCD", 4u) &&
+                              wf_write_test_bytes(p_l2, "", 0u);
+        static const char sub_hdr_src[] =
+            "#if __has_embed(\"sub.bin\") != __STDC_EMBED_FOUND__\n"
+            "#error sub.bin not found from header\n"
+            "#endif\n"
+            "#if __has_embed(\"data.bin\") != __STDC_EMBED_NOT_FOUND__\n"
+            "#error data.bin should not resolve from sub/hdr.h\n"
+            "#endif\n"
+            "#if __has_embed(<sub.bin>) != __STDC_EMBED_NOT_FOUND__\n"
+            "#error angled sub.bin should not search header dir\n"
+            "#endif\n";
+        static const char iso_hdr_src[] =
+            "#ifndef ISO_SHARED_H\n"
+            "#define ISO_SHARED_H\n"
+            "#define ISO_QUERY __has_embed(\"local.bin\")\n"
+            "#endif\n";
+        static const char iso_unit_src[] =
+            "#include \"shared.h\"\n"
+            "#if ISO_QUERY == 1\n"
+            "enum { WF_EMB_ISO = 1 };\n"
+            "#elif ISO_QUERY == 2\n"
+            "enum { WF_EMB_ISO = 2 };\n"
+            "#else\n"
+            "enum { WF_EMB_ISO = 0 };\n"
+            "#endif\n"
+            "int get(void) { return WF_EMB_ISO; }\n";
+        static const char dyn_hdr_src[] =
+            "#ifndef ISO_DYN_H\n"
+            "#define ISO_DYN_H\n"
+            "#if __has_embed(\"dyn.bin\") == 1\n"
+            "#define ISO_DYN_VAL 1\n"
+            "#elif __has_embed(\"dyn.bin\") == 2\n"
+            "#define ISO_DYN_VAL 2\n"
+            "#else\n"
+            "#define ISO_DYN_VAL 0\n"
+            "#endif\n"
+            "#endif\n";
+        static const char dyn_unit_src[] =
+            "#include \"dyn.h\"\n"
+            "enum { WF_EMB_DYN = ISO_DYN_VAL };\n"
+            "int get(void) { return WF_EMB_DYN; }\n";
+        const bool hdrs_ok = files_ok &&
+                             wf_write_test_bytes(p_subhdr, sub_hdr_src, sizeof(sub_hdr_src) - 1u) &&
+                             wf_write_test_bytes(p_shdr, iso_hdr_src, sizeof(iso_hdr_src) - 1u) &&
+                             wf_write_test_bytes(p_dhdr, dyn_hdr_src, sizeof(dyn_hdr_src) - 1u) &&
+                             wf_write_test_bytes(p_du, dyn_unit_src, sizeof(dyn_unit_src) - 1u) &&
+                             wf_write_test_bytes(p_u1, iso_unit_src, sizeof(iso_unit_src) - 1u) &&
+                             wf_write_test_bytes(p_u2, iso_unit_src, sizeof(iso_unit_src) - 1u) &&
+                             wf_write_test_bytes(p_u3, iso_unit_src, sizeof(iso_unit_src) - 1u);
+        if (!hdrs_ok)
+        {
+            fprintf(stderr, "FAIL: wf_test_c23_has_embed fixture setup failed\n");
+        }
+        else if (wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_BATCH))
+        {
+            char pos_src[8192];
+            snprintf(pos_src, sizeof(pos_src),
+                     "#include \"sub/hdr.h\"\n"
+                     "#ifndef __has_embed\n"
+                     "#error missing __has_embed\n"
+                     "#elif !defined(__has_embed) || !defined __has_embed\n"
+                     "#error defined(__has_embed) false\n"
+                     "#elif !defined(__STDC_EMBED_NOT_FOUND__) || !defined(__STDC_EMBED_FOUND__) || !defined(__STDC_EMBED_EMPTY__)\n"
+                     "#error missing embed status macros\n"
+                     "#elif __STDC_EMBED_NOT_FOUND__ != 0 || __STDC_EMBED_FOUND__ != 1 || __STDC_EMBED_EMPTY__ != 2\n"
+                     "#error wrong embed status macro values\n"
+                     "#elif __has_embed(\"data.bin\") != 1\n"
+                     "#error data.bin != 1\n"
+                     "#elif __has_embed(\"empty.bin\") != 2\n"
+                     "#error empty.bin != 2\n"
+                     "#elif __has_embed(\"__buster_missing_6739.bin\") != 0\n"
+                     "#error missing != 0\n"
+                     "#elif __has_embed(\"data.bin\" limit(0)) != 2\n"
+                     "#error limit(0) on data.bin != 2\n"
+                     "#elif __has_embed(\"empty.bin\" limit(0)) != 2\n"
+                     "#error limit(0) on empty.bin != 2\n"
+                     "#elif __has_embed(\"__buster_missing_6739.bin\" limit(0)) != 0\n"
+                     "#error limit(0) on missing != 0\n"
+                     "#elif __has_embed(\"data.bin\" limit(1)) != 1 || __has_embed(\"data.bin\" limit(4)) != 1 || __has_embed(\"data.bin\" limit(100)) != 1\n"
+                     "#error positive limit on data.bin != 1\n"
+                     "#elif __has_embed(\"data.bin\" limit(18446744073709551615ULL)) != 1 || __has_embed(\"data.bin\" limit(-1U)) != 1 || __has_embed(\"data.bin\" limit(1U - 2U)) != 1\n"
+                     "#error unsigned large limit != 1\n"
+                     "#elif __has_embed(\"data.bin\" __limit__(0)) != 2\n"
+                     "#error __limit__(0) != 2\n"
+                     "#elif __has_embed(\"data.bin\" limit(2 + 2 - 4)) != 2 || __has_embed(\"data.bin\" limit(UNDEF_LIM)) != 2 || __has_embed(\"data.bin\" limit('a' - 'a')) != 2\n"
+                     "#error computed zero limit != 2\n"
+                     "#elif __has_embed(\"data.bin\" limit(0 && 1 / 0)) != 2 || __has_embed(\"data.bin\" limit(1 ? 0 : 9)) != 2\n"
+                     "#error short-circuit/ternary limit != 2\n"
+                     "#elif __has_embed(\"data.bin\" limit(__has_embed(\"empty.bin\") - 2)) != 2\n"
+                     "#error nested __has_embed in limit != 2\n"
+                     "#elif __has_embed(\"data.bin\" limit(__has_include(\"data.bin\") - 1)) != 2\n"
+                     "#error nested __has_include in limit != 2\n"
+                     "#elif __has_embed(\"data.bin\" prefix() suffix() if_empty()) != 1\n"
+                     "#error empty standard params != 1\n"
+                     "#elif __has_embed(\"data.bin\" suffix(,9) if_empty(42) prefix(7,) limit(2)) != 1\n"
+                     "#error out-of-order params != 1\n"
+                     "#elif __has_embed(\"data.bin\" __prefix__([1]{2}(3)) __suffix__(,9) __if_empty__(42)) != 1\n"
+                     "#error dunder standard params != 1\n"
+                     "#elif __has_embed(\"data.bin\" prefix(defined(X))) != 1\n"
+                     "#error prefix(defined(X)) != 1\n"
+                     "#elif __has_embed(\"empty.bin\" prefix(1,) suffix(,2) if_empty(42)) != 2\n"
+                     "#error empty with params != 2\n"
+                     "#elif __has_embed(\"data.bin\" limit(0) prefix(1,) if_empty(42)) != 2\n"
+                     "#error limit(0) with params != 2\n"
+                     "#elif __has_embed(\"data.bin\" bogus) != 0 || __has_embed(\"data.bin\" bogus(1, (2), \"x\")) != 0\n"
+                     "#error unsupported bare param != 0\n"
+                     "#elif __has_embed(\"data.bin\" vendor::param) != 0 || __has_embed(\"data.bin\" vendor::param(a::b, 1 + 2)) != 0\n"
+                     "#error unsupported prefixed param != 0\n"
+                     "#elif __has_embed(\"data.bin\" limit(0) bogus) != 0 || __has_embed(\"empty.bin\" vendor::param) != 0 || __has_embed(\"__buster_missing_6739.bin\" bogus bogus) != 0\n"
+                     "#error unsupported param precedence != 0\n"
+                     "#elif __has_embed(<data.bin>) != 0 || __has_embed(\"q.bin\") != 1 || __has_embed(<q.bin>) != 0\n"
+                     "#error quote/angle search mismatch\n"
+                     "#elif __has_embed(\"i.bin\") != 1 || __has_embed(<i.bin>) != 1 || __has_embed(\"s.bin\") != 1 || __has_embed(<s.bin>) != 1 || __has_embed(\"af.bin\") != 1 || __has_embed(<af.bin>) != 1\n"
+                     "#error inc search path mismatch\n"
+                     "#elif __has_embed(\"adir\") != 1\n"
+                     "#error directory entry not skipped\n"
+                     "#elif __has_embed(\"%s\") != 1 || __has_embed(<%s>) != 1\n"
+                     "#error absolute resource path != 1\n"
+                     "#elif __has_embed(< a.bin >) != 0\n"
+                     "#error spaces in angled name ignored\n"
+                     "#endif\n"
+                     "#define F_DATA \"data.bin\"\n"
+                     "#define F_ANG <i.bin>\n"
+                     "#define L_ZERO limit(0)\n"
+                     "#define BOTH_E \"data.bin\" limit(0)\n"
+                     "#define STR_E(x) #x\n"
+                     "#define Q_OBJ __has_embed(\"data.bin\" limit(0))\n"
+                     "#define Q_FN(x) __has_embed(x)\n"
+                     "#define Q_NAME __has_embed\n"
+                     "#define P_NAME limit\n"
+                     "#define P_VAL 0\n"
+                     "#define X_REC X_REC + 1\n"
+                     "#define Q_ONCE __has_embed(\"data.bin\" limit(X_REC - 1))\n"
+                     "#define RP )\n"
+                     "#define a b\n"
+                     "#if __has_embed(<a.bin>) != 1\n"
+                     "#error direct angled expanded macro\n"
+                     "#elif __has_embed(F_DATA) != 1 || __has_embed(F_ANG) != 1 || __has_embed(F_DATA L_ZERO) != 2 || __has_embed(BOTH_E) != 2\n"
+                     "#error operand macro expansion failed\n"
+                     "#elif __has_embed(STR_E(data.bin)) != 1 || __has_embed(\"data.bin\" P_NAME(P_VAL)) != 2\n"
+                     "#error stringize/param macro failed\n"
+                     "#elif Q_OBJ != 2 || Q_FN(\"data.bin\") != 1 || Q_NAME(\"empty.bin\") != 2 || Q_ONCE != 2\n"
+                     "#error replacement-list macro expansion failed\n"
+                     "#elif __has_embed(\"data.bin\" RP != 1\n"
+                     "#error closing paren macro failed\n"
+                     "#endif\n"
+                     "#define limit bogus\n"
+                     "#if __has_embed(\"data.bin\" limit(0)) != 0\n"
+                     "#error macro-overridden limit != 0\n"
+                     "#endif\n"
+                     "#undef limit\n"
+                     "#define prefix limit\n"
+                     "#if __has_embed(\"data.bin\" prefix(0)) != 2\n"
+                     "#error macro-overridden prefix->limit != 2\n"
+                     "#endif\n"
+                     "#undef prefix\n"
+                     "#if 0 && __has_embed(\"data.bin\")\n"
+                     "#error dead and took branch\n"
+                     "#elif !(1 || __has_embed(\"data.bin\"))\n"
+                     "#error dead or failed\n"
+                     "#endif\n"
+                     "#if 0\n"
+                     "#if __has_embed(\"skipped.bin\") || __has_embed() || __has_embed(\"data.bin\" limit(-1))\n"
+                     "#endif\n"
+                     "#endif\n"
+                     "#if 1\n"
+                     "enum { WF_EMB_OK = __STDC_EMBED_NOT_FOUND__ * 100 + __STDC_EMBED_FOUND__ * 10 + __STDC_EMBED_EMPTY__ };\n"
+                     "#elif __has_embed(\"skipped.bin\" limit(-1))\n"
+                     "#error skipped elif evaluated\n"
+                     "#endif\n"
+                     "int main(void) { return WF_EMB_OK == 12 ? 0 : 1; }\n",
+                     p_data, p_data);
+
+            static const char early_src[] =
+                "#ifdef __has_embed\n"
+                "#error __has_embed defined in earlier dialect\n"
+                "#endif\n"
+                "#if defined(__has_embed) || defined(__STDC_EMBED_NOT_FOUND__) || defined(__STDC_EMBED_FOUND__) || defined(__STDC_EMBED_EMPTY__)\n"
+                "#error embed macros defined in earlier dialect\n"
+                "#endif\n"
+                "#if defined(__has_embed) && __has_embed(\"data.bin\")\n"
+                "#error guarded __has_embed true in earlier dialect\n"
+                "#endif\n"
+                "enum { WF_EMB_OK = 77 };\n"
+                "int main(void) { return 0; }\n";
+
+            eng.batch_mode = true;
+            ok = true;
+
+            static const char* const c23_stds[] = { "-std=c23", "-std=gnu23", "-std=c2x", "-std=gnu2x", "-std=iso9899:2024" };
+            static const char* const early_stds[] = { NULL, "-ansi", "-std=c90", "-std=gnu90", "-std=iso9899:199409", "-std=c99", "-std=gnu99", "-std=c11", "-std=gnu11", "-std=c17", "-std=gnu17" };
+            for (uint32_t m = 0u; ok && m < (uint32_t)(sizeof(c23_stds) / sizeof(c23_stds[0])); m += 1u)
+            {
+                if (!wf_write_test_bytes(p_unit, pos_src, strlen(pos_src)))
+                {
+                    ok = false;
+                }
+                else
+                {
+                    WfCli cli;
+                    memset(&cli, 0, sizeof(cli));
+                    cli.tool = "buster-wf";
+                    char* av[16];
+                    int ac = 0;
+                    av[ac++] = "buster-wf";
+                    av[ac++] = "-c";
+                    av[ac++] = (char*)c23_stds[m];
+                    av[ac++] = "-pedantic-errors";
+                    av[ac++] = "-iquote";
+                    av[ac++] = p_qdir;
+                    av[ac++] = "-I";
+                    av[ac++] = p_idir;
+                    av[ac++] = "-isystem";
+                    av[ac++] = p_sdir;
+                    av[ac++] = "-idirafter";
+                    av[ac++] = p_afdir;
+                    av[ac++] = p_unit;
+                    for (int ai = 1; ai < ac; ai += 1)
+                    {
+                        wf_cli_take(&cli, ac, av, &ai);
+                    }
+                    wf_cli_apply(&cli, &eng);
+                    if (m != 0u)
+                    {
+                        wf_engine_reset_warm(&eng);
+                    }
+                    const bool built = wf_cli_check(&cli) && wf_read_source_into_slab(&eng, p_unit) && wf_compile_memory(&eng, false);
+                    int got = -1;
+                    if (built)
+                    {
+                        for (uint32_t id = 1u; id <= eng.ident_count; id += 1u)
+                        {
+                            if (eng.ident_str_len[id] == 9u && memcmp(wf_ident_ptr(&eng, id), "WF_EMB_OK", 9u) == 0)
+                            {
+                                got = (int)wf_val_disp(eng.binds[id]);
+                                break;
+                            }
+                        }
+                    }
+                    if (!built || got != 12)
+                    {
+                        fprintf(stderr, "FAIL: wf_test_c23_has_embed positive %s built=%d got=%d reason=%s\n",
+                                c23_stds[m], (int)built, got, eng.fail_reason != NULL ? eng.fail_reason : "(none)");
+                        ok = false;
+                    }
+                }
+            }
+
+            for (uint32_t m = 0u; ok && m < (uint32_t)(sizeof(early_stds) / sizeof(early_stds[0])); m += 1u)
+            {
+                if (!wf_write_test_bytes(p_unit, early_src, sizeof(early_src) - 1u))
+                {
+                    ok = false;
+                }
+                else
+                {
+                    WfCli cli;
+                    memset(&cli, 0, sizeof(cli));
+                    cli.tool = "buster-wf";
+                    char* av[8];
+                    int ac = 0;
+                    av[ac++] = "buster-wf";
+                    av[ac++] = "-c";
+                    if (early_stds[m] != NULL)
+                    {
+                        av[ac++] = (char*)early_stds[m];
+                    }
+                    av[ac++] = p_unit;
+                    for (int ai = 1; ai < ac; ai += 1)
+                    {
+                        wf_cli_take(&cli, ac, av, &ai);
+                    }
+                    wf_cli_apply(&cli, &eng);
+                    wf_engine_reset_warm(&eng);
+                    const bool built = wf_cli_check(&cli) && wf_read_source_into_slab(&eng, p_unit) && wf_compile_memory(&eng, false);
+                    int got = -1;
+                    if (built)
+                    {
+                        for (uint32_t id = 1u; id <= eng.ident_count; id += 1u)
+                        {
+                            if (eng.ident_str_len[id] == 9u && memcmp(wf_ident_ptr(&eng, id), "WF_EMB_OK", 9u) == 0)
+                            {
+                                got = (int)wf_val_disp(eng.binds[id]);
+                                break;
+                            }
+                        }
+                    }
+                    if (!built || got != 77)
+                    {
+                        fprintf(stderr, "FAIL: wf_test_c23_has_embed early %s built=%d got=%d reason=%s\n",
+                                early_stds[m] != NULL ? early_stds[m] : "(default)", (int)built, got,
+                                eng.fail_reason != NULL ? eng.fail_reason : "(none)");
+                        ok = false;
+                    }
+                }
+            }
+
+            static const char* const neg_cases[] = {
+                "#if __has_embed\n#endif\n",
+                "#if __has_embed()\n#endif\n",
+                "#if __has_embed(\"\")\n#endif\n",
+                "#if __has_embed(<>)\n#endif\n",
+                "#if __has_embed(L\"data.bin\")\n#endif\n",
+                "#if __has_embed(\"data.bin\"\n#endif\n",
+                "#if __has_embed(\"data.bin)\n#endif\n",
+                "#if __has_embed(<data.bin)\n#endif\n",
+                "#if __has_embed(\"data.bin\", limit(1))\n#endif\n",
+                "#if __has_embed(\"data.bin\" 123)\n#endif\n",
+                "#if __has_embed(\"data.bin\" ::foo)\n#endif\n",
+                "#if __has_embed(\"data.bin\" foo::)\n#endif\n",
+                "#if __has_embed(\"data.bin\" foo:bar)\n#endif\n",
+                "#if __has_embed(\"data.bin\" foo : : bar)\n#endif\n",
+                "#if __has_embed(\"data.bin\" a::b::c)\n#endif\n",
+                "#if __has_embed(\"data.bin\" limit)\n#endif\n",
+                "#if __has_embed(\"data.bin\" prefix)\n#endif\n",
+                "#if __has_embed(\"data.bin\" limit())\n#endif\n",
+                "#if __has_embed(\"data.bin\" limit(-1))\n#endif\n",
+                "#if __has_embed(\"data.bin\" limit(1 - 2))\n#endif\n",
+                "#if __has_embed(\"data.bin\" limit(-9223372036854775807LL - 1))\n#endif\n",
+                "#if __has_embed(\"data.bin\" limit(1 / 0))\n#endif\n",
+                "#define X 1\n#if __has_embed(\"data.bin\" limit(defined(X)))\n#endif\n",
+                "#if __has_embed(\"data.bin\" limit(1, 0))\n#endif\n",
+                "#if __has_embed(\"data.bin\" limit((1, 0)))\n#endif\n",
+                "#if __has_embed(\"data.bin\" limit(1.5))\n#endif\n",
+                "#if __has_embed(\"data.bin\" limit(\"x\"))\n#endif\n",
+                "#if __has_embed(\"data.bin\" limit(1) limit(2))\n#endif\n",
+                "#if __has_embed(\"data.bin\" limit(1) __limit__(2))\n#endif\n",
+                "#if __has_embed(\"data.bin\" prefix(1) __prefix__(2))\n#endif\n",
+                "#if __has_embed(\"data.bin\" suffix(1) suffix(2))\n#endif\n",
+                "#if __has_embed(\"data.bin\" if_empty(1) if_empty(2))\n#endif\n",
+                "#if __has_embed(\"data.bin\" bogus limit(-1))\n#endif\n",
+                "#if __has_embed(\"__buster_missing_6739.bin\" limit(1) limit(2))\n#endif\n",
+                "#if __has_embed(\"data.bin\" prefix({))\n#endif\n",
+                "#if __has_embed(\"data.bin\" prefix([))\n#endif\n",
+                "#if 0 && __has_embed()\n#endif\n",
+                "#if 0 && __has_embed(\"data.bin\" limit(-1))\n#endif\n",
+                "#if 0 && __has_embed(UNDEF_NAME)\n#endif\n",
+                "#define W(x) __has_embed(x)\n#if 0 && W(UNDEF_NAME)\n#endif\n",
+                "int v = __has_embed(\"data.bin\");\n",
+            };
+            for (uint32_t ni = 0u; ok && ni < (uint32_t)(sizeof(neg_cases) / sizeof(neg_cases[0])); ni += 1u)
+            {
+                if (!wf_write_test_bytes(p_unit, neg_cases[ni], strlen(neg_cases[ni])))
+                {
+                    ok = false;
+                }
+                else
+                {
+                    WfCli cli;
+                    memset(&cli, 0, sizeof(cli));
+                    cli.tool = "buster-wf";
+                    char* av[5];
+                    int ac = 0;
+                    av[ac++] = "buster-wf";
+                    av[ac++] = "-c";
+                    av[ac++] = "-std=c23";
+                    av[ac++] = p_unit;
+                    for (int ai = 1; ai < ac; ai += 1)
+                    {
+                        wf_cli_take(&cli, ac, av, &ai);
+                    }
+                    wf_cli_apply(&cli, &eng);
+                    wf_engine_reset_warm(&eng);
+                    const bool built = wf_read_source_into_slab(&eng, p_unit) && wf_compile_memory(&eng, false);
+                    if (built || eng.fail_reason == NULL)
+                    {
+                        fprintf(stderr, "FAIL: wf_test_c23_has_embed neg[%u] unexpectedly compiled: %s\n", ni, neg_cases[ni]);
+                        ok = false;
+                    }
+                }
+            }
+
+            // Multi-unit pooled batch isolation: identical units in 3 directories with different local.bin states.
+            if (ok)
+            {
+                WfCli cli;
+                memset(&cli, 0, sizeof(cli));
+                cli.tool = "buster-wf";
+                char* av[8];
+                int ac = 0;
+                av[ac++] = "buster-wf";
+                av[ac++] = "-c";
+                av[ac++] = "-std=c23";
+                av[ac++] = "-I";
+                av[ac++] = p_iso;
+                av[ac++] = p_u1;
+                av[ac++] = p_u2;
+                av[ac++] = p_u3;
+                for (int ai = 1; ai < ac; ai += 1)
+                {
+                    wf_cli_take(&cli, ac, av, &ai);
+                }
+                wf_cli_apply(&cli, &eng);
+                const char* const units[3] = { p_u1, p_u2, p_u3 };
+                const int wants[3] = { 1, 2, 0 };
+                for (uint32_t ui = 0u; ok && ui < 3u; ui += 1u)
+                {
+                    wf_engine_reset_warm(&eng);
+                    const bool built = wf_compile_unit_pooled(&eng, units[ui], false);
+                    int got = -1;
+                    if (built)
+                    {
+                        for (uint32_t id = 1u; id <= eng.ident_count; id += 1u)
+                        {
+                            if (eng.ident_str_len[id] == 10u && memcmp(wf_ident_ptr(&eng, id), "WF_EMB_ISO", 10u) == 0)
+                            {
+                                got = (int)wf_val_disp(eng.binds[id]);
+                                break;
+                            }
+                        }
+                    }
+                    if (!built || got != wants[ui])
+                    {
+                        fprintf(stderr, "FAIL: wf_test_c23_has_embed batch unit %u built=%d got=%d want=%d reason=%s\n",
+                                ui, (int)built, got, wants[ui], eng.fail_reason != NULL ? eng.fail_reason : "(none)");
+                        ok = false;
+                    }
+                }
+                // Header directly evaluating __has_embed must not be replayed or preamble-cached across resource changes.
+                for (uint32_t di = 0u; ok && di < 3u; di += 1u)
+                {
+                    bool prep = false;
+                    if (di == 0u)
+                    {
+                        prep = wf_write_test_bytes(p_dbin, "ABCD", 4u);
+                    }
+                    else if (di == 1u)
+                    {
+                        prep = wf_write_test_bytes(p_dbin, "", 0u);
+                    }
+                    else
+                    {
+                        prep = unlink(p_dbin) == 0;
+                    }
+                    wf_engine_reset_warm(&eng);
+                    const bool built = prep && wf_compile_unit_pooled(&eng, p_du, false);
+                    int got = -1;
+                    if (built)
+                    {
+                        for (uint32_t id = 1u; id <= eng.ident_count; id += 1u)
+                        {
+                            if (eng.ident_str_len[id] == 10u && memcmp(wf_ident_ptr(&eng, id), "WF_EMB_DYN", 10u) == 0)
+                            {
+                                got = (int)wf_val_disp(eng.binds[id]);
+                                break;
+                            }
+                        }
+                    }
+                    if (!built || got != wants[di])
+                    {
+                        fprintf(stderr, "FAIL: wf_test_c23_has_embed dyn hdr step %u built=%d got=%d want=%d reason=%s\n",
+                                di, (int)built, got, wants[di], eng.fail_reason != NULL ? eng.fail_reason : "(none)");
+                        ok = false;
+                    }
+                }
+            }
+
+            if (ok)
+            {
+                printf("wf_test_c23_has_embed: PASS (5 C23/GNU23 modes, 11 early modes, 41 negative cases, 6 pooled batch/header steps)\n");
+            }
+            wf_engine_destroy(&eng);
+        }
+
+        (void)unlink(p_data);
+        (void)unlink(p_empty);
+        (void)unlink(p_skip);
+        (void)unlink(p_qfile);
+        (void)unlink(p_qadir);
+        (void)unlink(p_ifile);
+        (void)unlink(p_afile);
+        (void)unlink(p_bfile);
+        (void)unlink(p_sfile);
+        (void)unlink(p_affile);
+        (void)unlink(p_subbin);
+        (void)unlink(p_subhdr);
+        (void)unlink(p_unit);
+        (void)unlink(p_u1);
+        (void)unlink(p_u2);
+        (void)unlink(p_u3);
+        (void)unlink(p_l1);
+        (void)unlink(p_l2);
+        (void)unlink(p_shdr);
+        (void)unlink(p_dhdr);
+        (void)unlink(p_dbin);
+        (void)unlink(p_du);
+        (void)rmdir(p_adir);
+        (void)rmdir(p_qdir);
+        (void)rmdir(p_idir);
+        (void)rmdir(p_sdir);
+        (void)rmdir(p_afdir);
+        (void)rmdir(p_sub);
+        (void)rmdir(p_d1);
+        (void)rmdir(p_d2);
+        (void)rmdir(p_d3);
+        (void)rmdir(p_iso);
+        (void)rmdir(dir);
+    }
+    return ok;
+}
+
 // A medium unit's compact 32 KiB str_pool must not enter pipe mode if promotion to the 8 MiB pipe pool fails; the
 // pipe path must refuse and leave the compact pool valid for the serial fallback (#5349 review).
 static bool wf_test_medium_pipe_promotion_guard(void)
@@ -3692,7 +4297,7 @@ static int wf_run_oracle_test(void)
                                         }
                                         if (!done)
                                         {
-                                            if (!wf_test_c_std_isolation() || !wf_test_predef_reuse_same_ptr())
+                                            if (!wf_test_c_std_isolation() || !wf_test_predef_reuse_same_ptr() || !wf_test_c23_has_embed())
                                             {
                                                 result = 1;
                                                 done = true;
