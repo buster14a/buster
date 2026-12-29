@@ -144,16 +144,15 @@ series.
 ## Builtins
 
 What a builtin takes and gives is one row of a table in `compiler/lower.c`: `wf_named_builtins` for the ones without a
-keyword and `wf_keyword_builtins` for the others. The typer (`wf_infer_expr_type_cold`), `-O0`'s emitter
+keyword and `wf_keyword_builtins` for the others. What isn't evaluated (`wf_type_builtin_cold`), `-O0`'s emitter
 (`wf_eval_named_builtin_cold`) and B1 (`wf_sink_named_builtin`) read the same row, so a builtin has one type in `sizeof` and
 where it is called, and one count of arguments.
 
 - **To add one,** write its row. The two emitters then don't compile until their switches over `WfNamedBuiltin` have a case for it.
 - **Arguments are converted** to the row's parameter types as if by assignment. `__builtin_expect` takes and gives a `long`. In
   B1 a comparison in it stays one, for the branch that tests it.
-- **Where nothing evaluates the call,** the typer reads its arguments all the same and refuses what the emitters would: an undeclared
-  name, a wrong operand, a lane that isn't constant. It doesn't look at an ordinary function's arguments there
-  ([#5564](https://github.com/buster14a/buster/issues/5564)).
+- **Where nothing evaluates the call,** its arguments are read all the same, an ordinary function's too, and what the emitters refuse is
+  refused: an undeclared name, a wrong operand, a lane that isn't constant.
 - **`__builtin_add_overflow`, `__builtin_sub_overflow` and `__builtin_mul_overflow`** compute the exact result in a type that holds it, an
   `__int128` in `-O0`, and compare it with what the third argument's type keeps. The store has the object's qualifiers, so one to a `volatile` object
   stays. A `const` or `_Atomic` object is refused, as by clang and gcc, and a `_Bool`, as by gcc alone. The three types may differ and have up to 64 bits: a 128-bit

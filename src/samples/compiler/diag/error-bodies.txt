@@ -9,7 +9,7 @@ shift_of_double|invalid operands to a binary operator: '%', a shift or a bitwise
 double_to_pointer|a floating value and a pointer cannot be converted to each other|int||double d = a; p = (int*)d;
 undeclared_size|use of undeclared identifier 'nowhere'|int||int v[nowhere];
 case_not_constant|not a constant in an integer constant expression: 'b'|int||switch (a) { case b: a = 1; }
-sizeof_nothing|unexpected ')' after '('|int||a = sizeof();
+sizeof_nothing|expected an expression after '('|int||a = sizeof();
 call_of_int|called object is not a function or function pointer|int||a = b(1);
 undeclared_function|call of undeclared function 'nowhere'|int||a = nowhere(1);
 empty_parentheses|expected an expression after '('|int||a = ();

@@ -1159,6 +1159,7 @@ typedef enum WfCategory
 #define BUSTER_WF_EXPR_THREAD 0x02u
 #define BUSTER_WF_EXPR_NULL_POINTER 0x04u // a null pointer constant (C17 6.3.2.3p3)
 #define BUSTER_WF_EXPR_BIT_FIELD 0x08u    // a bit-field, and not only a value that keeps the width of one
+#define BUSTER_WF_EXPR_STRING 0x10u       // a string literal, in parentheses or not
 
 typedef struct WfExprInfo WfExprInfo;
 struct WfExprInfo
@@ -1190,6 +1191,64 @@ static inline WfExprInfo wf_expr_designated(WfType t)
         .alignment = BUSTER_WF_ALIGN_TYPE,
     };
 }
+
+// ---------------------------------------------------------------------------
+// Questions about types, one inside the other
+// ---------------------------------------------------------------------------
+
+// What an expression is, or a type name, is a question about the tokens at one place. Answering one asks others, about the operands of `sizeof`
+// in it, for example, and more than once: the reader of integers, the one of other constants and the walk for types each read an extent. So each
+// level of nesting would double the work (#6967). Therefore answers are kept until the outermost question is answered.
+//
+// - An answer isn't kept if something failed, or if a `__builtin_constant_p` in it was left undecided, which a second reading has to find again.
+// - wf_type_answers_drop forgets them where the same tokens can mean something else afterwards: names are taken back, an object of a function
+//   gets its value, or a struct's body is copied to the place of another one.
+
+// How a question is asked: a type name, the operand of `sizeof` or of `_Alignof`, or else the last token of a range, plus this.
+#define BUSTER_WF_ASKS_NAME 0u
+#define BUSTER_WF_ASKS_UNARY 1u
+#define BUSTER_WF_ASKS_UNARY_ALIGNED 2u
+#define BUSTER_WF_ASKS_RANGE 3u
+
+static inline void wf_type_answers_drop(WfEngine* eng)
+{
+    eng->type_gen += 1u;
+}
+
+// Begins a question. Whether it is the outermost one, whose answer nobody can ask for again.
+static inline bool wf_type_question_begin(WfEngine* eng)
+{
+    const bool outermost = eng->type_depth == 0u;
+    eng->type_gen += outermost ? 1u : 0u;
+    eng->type_depth += 1u;
+    return outermost;
+}
+
+// The answer that the question HOW about the tokens from AT on has had, or NULL.
+static inline const WfTypeAnswer* wf_type_asked(const WfEngine* eng, uint32_t at, uint32_t how)
+{
+    const WfTypeAnswer* const answer = &eng->type_answers[at % BUSTER_WF_TYPE_ANSWERS];
+    const bool known = eng->type_depth != 0u && answer->gen == eng->type_gen && answer->at == at && answer->how == how;
+    return known ? answer : NULL;
+}
+
+// Ends the question HOW about the tokens [AT, NEXT) with the answer RECORD, SIZE bytes.
+static inline void wf_type_question_end(WfEngine* eng, bool outermost, uint32_t at, uint32_t how, uint32_t next, const void* record, size_t size)
+{
+    eng->type_depth -= 1u;
+    if (BUSTER_UNLIKELY(!outermost && !eng->failed && !eng->const_undecided))
+    {
+        WfTypeAnswer* const answer = &eng->type_answers[at % BUSTER_WF_TYPE_ANSWERS];
+        *answer = (WfTypeAnswer){
+            .gen = eng->type_gen,
+            .at = at,
+            .how = how,
+            .next = next,
+        };
+        memcpy(answer->record, record, size);
+    }
+}
+_Static_assert(sizeof(WfExprInfo) == sizeof(((WfTypeAnswer*)0)->record), "an answer holds a record");
 
 // How deep function types may lie in one another where two are compared: C17 5.2.4.1 asks for 12 declarators.
 #define BUSTER_WF_TYPE_NEST_MAX 64u

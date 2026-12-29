@@ -318,6 +318,13 @@ static void cv_waiting(int n)
     printf("%d %d %d %d\n", (int)sizeof third, (int)sizeof counted, (int)sizeof compared, (int)sizeof measured);
 }
 
+// The operand that __builtin_choose_expr doesn't take defines its tag, too, and all of it is read twice for the floating constant.
+enum
+{
+    CV_TAKEN = 1.5 > 1 && __builtin_choose_expr(3, sizeof(struct CvTaken { char m[3]; }), sizeof(struct CvOther { char m[6]; })),
+    CV_BOTH = sizeof(struct CvTaken) * 10 + sizeof(struct CvOther),
+};
+
 int const_values_run(void)
 {
     printf("%d %d %d %lu %d %g %Lg %d\n", cv_a, cv_b, cv_c, cv_d, cv_e, cv_f, cv_g, (int)cv_h);
@@ -359,5 +366,6 @@ int const_values_run(void)
     cv_shared_taken_back();
     cv_order();
     cv_waiting(7);
+    printf("%d %d\n", CV_TAKEN, CV_BOTH);
     return 0;
 }

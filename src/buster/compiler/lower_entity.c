@@ -274,6 +274,7 @@ static void wf_forget_names_cold(WfEngine* eng, uint32_t mark, uint32_t tag_mark
 {
     wf_bind_pop_to(eng, mark);
     wf_tag_pop_to(eng, tag_mark);
+    wf_type_answers_drop(eng);
 }
 
 // Binds what the parameter list of fn declared, where its body begins: both are in the scope of the body's outermost block, whose `{`, at

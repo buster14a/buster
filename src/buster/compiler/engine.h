@@ -3096,7 +3096,7 @@ static inline int32_t wf_count_slot(uint32_t count)
 // for their type alone, with a variable size left at BUSTER_WF_VLA_UNKNOWN, or where the program reaches them, with the code
 // that computes their sizes. It keeps the registers in live. In a parameter list any size may be variable, and may have a name that
 // isn't declared, as the parameters before it are not bound until the function's entry. An object that has to have a fixed size
-// takes one that is no constant expression's (C3). C4 adds evaluated code.
+// takes one that is no constant expression's (C3). Evaluated code is the business of the walk's other emitters (C4).
 typedef enum WfWalkMode
 {
     WF_WALK_TYPE,
@@ -3668,6 +3668,18 @@ struct WfLexRun
 
 // The runs of text without a directive in them that the lexer's last call read (wf_pp_place_of).
 #define BUSTER_WF_MAX_LEX_RUNS 64u
+
+// What the question HOW about the tokens from AT on answered, while type_gen is GEN (compiler/type.c, wf_type_asked).
+#define BUSTER_WF_TYPE_ANSWERS 64u
+typedef struct WfTypeAnswer WfTypeAnswer;
+struct WfTypeAnswer
+{
+    uint32_t gen;
+    uint32_t at;
+    uint32_t how;
+    uint32_t next;      // the token behind what was read
+    uint32_t record[4]; // a WfExprInfo, or a type name's WfType
+};
 
 // Whole-compiler persistent state (all large buffers live in WfSlab; hot ring stays in L1D).
 typedef struct WfEngine WfEngine;
@@ -4580,6 +4592,12 @@ struct WfEngine
     } const_vals[BUSTER_WF_CONST_VAL_CAP];
     uint32_t const_scope_gen;
     uint8_t const_val_count;
+    // Questions about types that are being answered, one inside the other, and what they answered (wf_type_asked). At the tail so no hot field moves.
+    WfTypeAnswer type_answers[BUSTER_WF_TYPE_ANSWERS];
+    struct WfTypeWalk* type_walk; // the stacks of the outermost, which those inside it use, too
+    uint32_t type_depth;
+    uint32_t type_gen; // that of the answers that count
+    uint32_t const_depth; // readings of constant expressions inside one another, by wf_ce_expr_cold
 #if BUSTER_WF_CXX
     CxxUnit cxx;
 #endif
