@@ -47,12 +47,24 @@ static inline __attribute__((always_inline)) uint32_t wf_stmt_expr_warm(WfEngine
 }
 
 #if !BUSTER_WF_WALK_IR
+// The rest of the statement at P, whose first operand is the call with the value V that ends in front of END, and where the next one begins.
+BUSTER_WF_COLD
+static uint32_t wf_stmt_call_rest_cold(WfEngine* eng, WfVal v, uint32_t p, uint32_t end, uint32_t ctrl_st)
+{
+    if (eng->tok_kind[end] != WF_TOK_SEMI)
+    {
+        const WfExprOut er = wf_eval_rest_cold(eng, v, end, BUSTER_WF_EXPR_UNUSED);
+        v = er.v;
+        end = er.next_p;
+    }
+    return wf_val_is_lval(v) || eng->tok_kind[end] != WF_TOK_SEMI ? wf_stmt_end_rare(eng, v, p, end, ctrl_st) : end + 1u;
+}
+
 // The expression statement that begins with a call of the name at P. Most are nothing else, and the call reader takes those without the walk over an
 // expression.
 __attribute__((noinline, section(".text.wf_warm_be")))
 static uint32_t wf_stmt_call_warm(WfEngine* eng, uint32_t p, uint32_t ctrl_st)
 {
-    const uint8_t* const kinds = eng->tok_kind;
     if (BUSTER_UNLIKELY(eng->mop_count >= (BUSTER_WF_MOP_RING_CAP - 128u)))
     {
         wf_flush_mops_cold(eng);
@@ -61,20 +73,9 @@ static uint32_t wf_stmt_call_warm(WfEngine* eng, uint32_t p, uint32_t ctrl_st)
     eng->expr_io[0] = (uint64_t)p;
     eng->expr_io[2] = (uint64_t)BUSTER_WF_EXPR_UNUSED;
     eng->expr_io[3] = 0u;
-    WfVal v = wf_eval_direct_call_hot(eng, eng->tok_data[p]);
-    uint32_t end = (uint32_t)eng->expr_io[0];
-    if (BUSTER_UNLIKELY(kinds[end] != WF_TOK_SEMI))
-    {
-        const WfExprOut er = wf_eval_rest_cold(eng, v, end, BUSTER_WF_EXPR_UNUSED);
-        v = er.v;
-        end = er.next_p;
-    }
-    uint32_t result = end + 1u;
-    if (BUSTER_UNLIKELY(wf_val_is_lval(v) || kinds[end] != WF_TOK_SEMI))
-    {
-        result = wf_stmt_end_rare(eng, v, p, end, ctrl_st);
-    }
-    return result;
+    const WfVal v = wf_eval_direct_call_hot(eng, eng->tok_data[p]);
+    const uint32_t end = (uint32_t)eng->expr_io[0];
+    return BUSTER_LIKELY(eng->tok_kind[end] == WF_TOK_SEMI && !wf_val_is_lval(v)) ? end + 1u : wf_stmt_call_rest_cold(eng, v, p, end, ctrl_st);
 }
 #endif
 

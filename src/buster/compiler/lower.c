@@ -8738,10 +8738,9 @@ static uint32_t wf_vec_cmp_result_type_cold(WfEngine* eng, uint32_t vty)
 #define BUSTER_WF_CALLED_ERROR "called object is not a function or function pointer"
 
 // The count of arguments that a call may pass by its function's prototype (C17 6.5.2.2p2, #5564): COUNT, or that and more if VARIADIC.
-BUSTER_WF_PRESERVE_COLD
-static void wf_call_count_cold(WfEngine* eng, uint32_t count, bool variadic, uint32_t nargs)
+static inline __attribute__((always_inline)) void wf_call_count(WfEngine* eng, uint32_t count, bool variadic, uint32_t nargs)
 {
-    if (wf_checks_on(eng) && (nargs < count || (nargs > count && !variadic)))
+    if (BUSTER_UNLIKELY(nargs < count || (nargs > count && !variadic)) && wf_checks_on(eng))
     {
         wf_fail_cold(eng, nargs < count ? "too few arguments to function call" : "too many arguments to function call");
     }
@@ -8755,15 +8754,24 @@ static void wf_call_count_check_cold(WfEngine* eng, WfBind fb, uint32_t nargs)
     const uint32_t sig_idx = wf_bind_fn_sig(fb);
     if (wf_bind_fn_has_plain_sig(fb))
     {
-        wf_call_count_cold(eng, wf_bind_fn_plain_nparams(fb), false, nargs);
+        wf_call_count(eng, wf_bind_fn_plain_nparams(fb), false, nargs);
     }
     else if (sig_idx != 0u && sig_idx <= eng->fn_sig_count)
     {
-        wf_call_count_cold(eng, eng->fn_sigs[sig_idx].nparams, wf_fn_sig_is_variadic(&eng->fn_sigs[sig_idx]), nargs);
+        wf_call_count(eng, eng->fn_sigs[sig_idx].nparams, wf_fn_sig_is_variadic(&eng->fn_sigs[sig_idx]), nargs);
     }
     else if (wf_bind_fn_takes_none(fb))
     {
-        wf_call_count_cold(eng, 0u, false, nargs);
+        wf_call_count(eng, 0u, false, nargs);
+    }
+}
+
+// Most functions have a compact signature, and their calls pass as many arguments.
+static inline __attribute__((always_inline)) void wf_call_count_check(WfEngine* eng, WfBind fb, uint32_t nargs)
+{
+    if (BUSTER_UNLIKELY(!wf_bind_fn_has_plain_sig(fb) || nargs != wf_bind_fn_plain_nparams(fb)))
+    {
+        wf_call_count_check_cold(eng, fb, nargs);
     }
 }
 
@@ -8785,7 +8793,7 @@ static void wf_call_through_check_cold(WfEngine* eng, uint32_t ty, uint32_t narg
         if (desc->total_bytes != BUSTER_WF_FN_NO_PROTOTYPE)
         {
             const bool has = sig_idx != 0u && sig_idx <= eng->fn_sig_count;
-            wf_call_count_cold(eng, has ? eng->fn_sigs[sig_idx].nparams : 0u, has && wf_fn_sig_is_variadic(&eng->fn_sigs[sig_idx]), nargs);
+            wf_call_count(eng, has ? eng->fn_sigs[sig_idx].nparams : 0u, has && wf_fn_sig_is_variadic(&eng->fn_sigs[sig_idx]), nargs);
         }
     }
 }
@@ -14256,7 +14264,7 @@ static uint32_t wf_eval_call_multi_cold(
         p += 1u;
     }
 
-    wf_call_count_check_cold(eng, eng->binds[fid], na);
+    wf_call_count_check(eng, eng->binds[fid], na);
     const uint32_t stack_bytes = BUSTER_UNLIKELY(na > 6u) ? wf_emit_call_stack_args_cold(eng, slots, na) : 0u;
     const uint32_t nreg = na < 6u ? na : 6u;
     for (uint32_t a = 0u; a < nreg; a += 1u)
@@ -14537,10 +14545,7 @@ static inline __attribute__((always_inline)) WfExprOut wf_direct_call_body(
     }
     if (BUSTER_LIKELY(!multi))
     {
-        if (BUSTER_UNLIKELY(na != (wf_bind_fn_has_plain_sig(bv) ? wf_bind_fn_plain_nparams(bv) : UINT32_MAX)))
-        {
-            wf_call_count_check_cold(eng, bv, na);
-        }
+        wf_call_count_check(eng, bv, na);
         uint32_t mc = eng->mop_count;
 #pragma clang loop vectorize(disable) unroll(disable)
         for (uint32_t lm = leaf_mask; lm != 0u; lm &= lm - 1u)
@@ -16753,6 +16758,52 @@ static WfVal wf_expr_cassign_cold(WfEngine* eng, uint8_t tok, WfVal lv, WfVal rv
     return wf_val_pack(cur, 0u, lv_ty, 0);
 }
 
+// `=` between a pointer and another type, for wf_expr_binop_io_cold: an integer, `void*`, or what doesn't convert. Between a pointer and `void*` it does
+// what the inlined assignment does between two pointers of one type: a value whose slot has no register of its own stays in its register, and the others end
+// in DST. An operand that was deep has no slot here.
+BUSTER_WF_PRESERVE_COLD_OZ
+static WfVal wf_expr_assign_pointer_cold(WfEngine* eng, WfVal lv, WfVal rv, uint8_t dst)
+{
+    const uint32_t lv_ty = wf_val_type(lv);
+    const uint32_t rv_ty = wf_val_type(rv);
+    const bool l_any_ptr = (lv_ty & BUSTER_WF_TY_PTR_MASK) != 0u && (lv_ty & BUSTER_WF_TY_ARRAY) == 0u;
+    const bool r_any_ptr = (rv_ty & BUSTER_WF_TY_PTR_MASK) != 0u && (rv_ty & BUSTER_WF_TY_ARRAY) == 0u;
+    WfVal result;
+    if ((l_any_ptr || (lv_ty & ~7u) == 0u) && (r_any_ptr || (rv_ty & ~7u) == 0u) && !wf_convert_invalid(eng, lv_ty, rv))
+    {
+        const uint32_t lsz = l_any_ptr ? 3u : (lv_ty & 3u);
+        const bool l_lval = wf_val_is_lval(lv);
+        const uint32_t slot = (uint32_t)eng->expr_io[4];
+        const bool pointers = l_any_ptr && r_any_ptr && l_lval && slot != BUSTER_WF_EXPR_NO_SLOT;
+        const bool stays = pointers && slot >= 8u && ((uint32_t)rv & (BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_IMM)) == 0u;
+        const uint8_t sreg_v = !l_lval ? wf_val_reg(lv)
+                               : stays ? wf_val_reg(rv)
+                                       : ((!wf_val_is_stack(lv) && wf_val_reg(lv) == dst)
+                                              ? (dst == WF_REG_R11 ? WF_REG_RCX : WF_REG_R11)
+                                              : dst);
+        wf_load_widen_warm(eng, rv, sreg_v, lsz == 3u);
+        if (lsz < 2u)
+        {
+            wf_emit_narrow_warm(eng, lv_ty, sreg_v);
+        }
+        if (l_lval)
+        {
+            wf_em_store(eng, lsz, sreg_v, wf_val_reg(lv), wf_val_disp(lv));
+        }
+        const bool moves = pointers && slot < 8u && sreg_v != dst;
+        if (moves)
+        {
+            wf_em_rr(eng, WF_MOP_MOV_RR | (3u << 6), dst, sreg_v);
+        }
+        result = wf_val_pack(moves ? dst : sreg_v, 0u, lv_ty, 0);
+    }
+    else
+    {
+        result = wf_emit_assign_op(eng, WF_TOK_ASSIGN, lv, rv, dst);
+    }
+    return result;
+}
+
 BUSTER_WF_WARM_OZ
 static WfVal wf_expr_binop_io_cold(WfEngine* eng)
 {
@@ -16794,17 +16845,15 @@ static WfVal wf_expr_binop_io_cold(WfEngine* eng)
         // 2. Plain `=` (widen i32->i64, narrow i8/i16, or any non-array pointer including fnptr)
         if (tok == WF_TOK_ASSIGN)
         {
-            if ((l_plain_int || l_any_ptr) && (r_plain_int || r_any_ptr) && !wf_convert_invalid(eng, lv_ty, rv))
+            if (BUSTER_UNLIKELY(l_any_ptr || r_any_ptr))
             {
-                const uint32_t lsz = l_any_ptr ? 3u : (lv_ty & 3u);
+                result = wf_expr_assign_pointer_cold(eng, lv, rv, dst);
+            }
+            else if (l_plain_int && r_plain_int)
+            {
+                const uint32_t lsz = lv_ty & 3u;
                 const bool l_lval = wf_val_is_lval(lv);
-                // Between a pointer and `void*` it does what the inlined assignment does between two pointers of one type: a value whose slot
-                // has no register of its own stays in its register, and the others end in DST. An operand that was deep has no slot here.
-                const uint32_t slot = (uint32_t)eng->expr_io[4];
-                const bool pointers = l_any_ptr && r_any_ptr && l_lval && slot != BUSTER_WF_EXPR_NO_SLOT;
-                const bool stays = pointers && slot >= 8u && ((uint32_t)rv & (BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_IMM)) == 0u;
                 const uint8_t sreg_v = !l_lval ? wf_val_reg(lv)
-                                       : stays ? wf_val_reg(rv)
                                                : ((!wf_val_is_stack(lv) && wf_val_reg(lv) == dst)
                                                       ? (dst == WF_REG_R11 ? WF_REG_RCX : WF_REG_R11)
                                                       : dst);
@@ -16817,12 +16866,7 @@ static WfVal wf_expr_binop_io_cold(WfEngine* eng)
                 {
                     wf_em_store(eng, lsz, sreg_v, wf_val_reg(lv), wf_val_disp(lv));
                 }
-                const bool moves = pointers && slot < 8u && sreg_v != dst;
-                if (moves)
-                {
-                    wf_em_rr(eng, WF_MOP_MOV_RR | (3u << 6), dst, sreg_v);
-                }
-                result = wf_val_pack(moves ? dst : sreg_v, 0u, lv_ty, 0);
+                result = wf_val_pack(sreg_v, 0u, lv_ty, 0);
             }
             else
             {
@@ -32463,8 +32507,11 @@ static uint32_t wf_stmt_local_decl_impl_warm(WfEngine* eng, uint32_t p, bool for
                             wf_fail_expected_semi_cold(eng);
                         }
                     }
-                    (void)wf_convert_invalid(eng, ty, iv);
                     const uint32_t ity = wf_val_type(iv);
+                    if (BUSTER_UNLIKELY(wf_types_differ(ty, ity, iv) != 0u))
+                    {
+                        wf_convert_value_cold(eng, ty, iv);
+                    }
                     const bool need_widen = wf_ty_size_log2(ty) == 3u && wf_ty_size_log2(ity) < 3u;
                     uint8_t sr = dst_r;
                     if (for_init && need_widen && wf_val_is_imm(iv) && ((ity & BUSTER_WF_TY_UNSIGNED) == 0u || wf_val_disp(iv) >= 0) &&

@@ -3185,6 +3185,14 @@ static uint32_t wf_ce_string_type_cold(WfEngine* eng, uint32_t start, uint32_t s
     return p != end ? 0u : amp ? wf_ty_pointer_to(eng, wf_make_array_type_cold(eng, element, bytes / width + 1u, wf_walk_type())) : wf_ty_ptr(element, 0u);
 }
 
+// Refuses that string for an object of the type TARGET if its type doesn't convert to that.
+BUSTER_WF_COLD
+static void wf_ce_check_string_cold(WfEngine* eng, uint32_t target, uint32_t start, uint32_t string, uint32_t limit, uint32_t width, uint32_t bytes)
+{
+    const uint32_t from = wf_ce_string_type_cold(eng, start, string, limit, width, bytes);
+    (void)(from != 0u && wf_convert_may_fail(target, from) && wf_convert_invalid_cold(eng, target, from, false));
+}
+
 // What the evaluator of integers says of the constant at P. *TYPED: it met no name that isn't constant, whose type it takes for int, and no
 // floating constant and no cast to anything but an integer, which some operators don't take. Then the value has the right type, and nothing in it has to be refused. One
 // expression can be read inside another, whose own mark then stays.
@@ -3252,8 +3260,7 @@ static bool wf_eval_global_scalar_cold(
         .ptr_target = to_pointer,
     };
     uint32_t end = 0u;
-    uint32_t bytes = 0u; // of a string
-    uint32_t width = 0u;
+    bool asks = true; // whether the constant's type is still to be compared with the target's
     const bool may_be_string = to_pointer && (first == WF_TOK_STR || first == WF_TOK_LPAREN || first == WF_TOK_AMP || first == WF_TOK_KW_EXTENSION);
     const uint32_t string = may_be_string ? wf_ce_lone_string_cold(eng, start, limit, &end) : 0u;
     WfCeVal r = wf_ce_value(wf_const_truth_value(false));
@@ -3266,7 +3273,14 @@ static bool wf_eval_global_scalar_cold(
     {
         // Its address alone, without an array's type for it. A wide literal is an array of its code units, aligned to their width (#5345).
         c.p = string;
+        uint32_t bytes = 0u;
+        uint32_t width = 0u;
         const uint32_t off = wf_ce_put_string_cold(eng, &c, &bytes, &width);
+        // A plain string for a `char*`, as most are, needs no look at its type.
+        if (string != start || width != 1u || target_ty != BUSTER_WF_TY_CHAR_POINTER)
+        {
+            wf_ce_check_string_cold(eng, target_ty, start, string, limit, width, bytes);
+        }
         r.c = wf_const_object(BUSTER_WF_CE_SYM_RODATA, WF_BASE_STRING, (int64_t)off, wf_type_of_word(target_ty));
         c.p = end;
     }
@@ -3280,6 +3294,13 @@ static bool wf_eval_global_scalar_cold(
         const WfCeVal x = wf_ce_name_cold(eng, &c, datas[q]);
         c.p = q + 1u;
         r = amp ? wf_ce_address_cold(eng, x) : wf_ce_rvalue_cold(eng, x);
+        if (wf_bind_sym_kind(eng->binds[datas[q]]) == WF_SYM_FUNC)
+        {
+            // The constant of a function has no type of its own.
+            const uint32_t from = wf_ty_fnptr_for_cold(eng, datas[q], target_ty);
+            (void)(wf_convert_may_fail(target_ty, from) && wf_convert_invalid_cold(eng, target_ty, from, false));
+            asks = false;
+        }
     }
     else if (to_pointer || eng->const_lit_count != lits || !wf_ce_is_integer_cold(eng, &c, target_ty, &r.c))
     {
@@ -3318,16 +3339,9 @@ static bool wf_eval_global_scalar_cold(
                 wf_ce_not_null_cold(eng, &c, &r);
             }
             const uint32_t stored = eng->data_reloc_count;
-            // The constants of a string and a function have no type of their own. A plain string for a `char*` needs none.
-            const bool function = lone && !land && wf_bind_sym_kind(eng->binds[datas[q]]) == WF_SYM_FUNC;
-            const bool characters = string == start && width == 1u && target_ty == BUSTER_WF_TY_CHAR_POINTER;
-            const uint32_t from = characters       ? 0u
-                                  : string != 0u   ? wf_ce_string_type_cold(eng, start, string, limit, width, bytes)
-                                  : function       ? wf_ty_fnptr_for_cold(eng, datas[q], target_ty)
-                                                   : r.c.type.word;
-            if (from != 0u && wf_convert_may_fail(target_ty, from))
+            if (asks && wf_convert_may_fail(target_ty, r.c.type.word))
             {
-                (void)wf_convert_invalid_cold(eng, target_ty, from, wf_const_is_integer(&r.c) && r.c.integer == 0);
+                (void)wf_convert_invalid_cold(eng, target_ty, r.c.type.word, wf_const_is_integer(&r.c) && r.c.integer == 0);
             }
             wf_ce_store_cold(eng, data_off, target_ty, &r.c);
             wf_ce_drop_literals_cold(eng, lits, &r.c, stored);
