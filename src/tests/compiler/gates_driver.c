@@ -3117,14 +3117,14 @@ static void wf_dr_trigraphs(WfFx* fx)
             wf_dr_same_value(fx, arguments, NULL);
         }
         // Without memory for it the unit is refused, and nothing is written to the text, which is read-only where it is mapped.
-        wf_dr_refuse(fx, "no memory to replace the trigraphs in", fx->extra, "", "--no-trigraph-memory -std=c17 -c tri/%s.c -o run/v.o", big != 0u ? "mapped" : "read");
+        wf_dr_refuse(fx, "no memory to replace the trigraphs in", fx->extra, "", "--no-text-memory -std=c17 -c tri/%s.c -o run/v.o", big != 0u ? "mapped" : "read");
         // The same text as the main file.
         wf_fx_need(fx, wf_copy_file(wf_dr_at(fx, "tri/%s.h", big != 0u ? "mapped" : "read"), wf_dr_at(fx, "tri/main_text.c")) ? 0 : 1, "a copy");
         FILE* const more = fopen(wf_dr_at(fx, "tri/main_text.c"), "a");
         wf_fx_need(fx, more != NULL && fputs("int get(void) { return all(); }\n", more) >= 0 && fclose(more) == 0 ? 0 : 1, "a main file");
         wf_dr_same_value(fx, "-w -std=c17 tri/main_text.c", NULL);
         wf_dr_same_value(fx, "-w -std=gnu17 tri/main_text.c", NULL);
-        wf_dr_refuse(fx, "no memory to replace the trigraphs in", fx->extra, "", "--no-trigraph-memory -std=c17 -c tri/main_text.c -o run/v.o");
+        wf_dr_refuse(fx, "no memory to replace the trigraphs in", fx->extra, "", "--no-text-memory -std=c17 -c tri/main_text.c -o run/v.o");
     }
     char arguments[256];
     for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(strict) * BUSTER_WF_FX_COUNT(units); i += 1u)
@@ -3248,6 +3248,8 @@ static void wf_dr_mapped_rewrites(WfFx* fx)
         }
         wf_dr_write(fx, "mapped/u.c", "#include \"big.h\"\nint get(void) { return SUM(20); }\n");
         wf_dr_same_value(fx, "-w -std=gnu17 mapped/u.c", NULL);
+        // Without memory for it the unit is refused, and nothing is written to the text.
+        wf_dr_refuse(fx, "no memory to rewrite the splices in", fx->extra, "", "--no-text-memory -std=gnu17 -c mapped/u.c -o run/v.o");
     }
 }
 

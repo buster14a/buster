@@ -61,13 +61,6 @@ static uint32_t wf_src_arena_copy_str_cold(WfEngine* eng, const uint8_t* data, u
     return off;
 }
 
-#if !BUSTER_WF_CXX
-#if BUSTER_WF_ENABLE_TRACE
-// Test hook: with --no-trigraph-memory a text with trigraphs isn't made writable, so a mapped one stays read-only.
-static bool wf_test_no_trigraph_memory;
-#endif
-#endif
-
 // Whether one of the 256 bytes at s is a carriage return without a newline behind it: not 0 then.
 static inline __attribute__((always_inline)) uint64_t wf_lone_returns_256(const uint8_t* s)
 {
@@ -280,7 +273,7 @@ static uint32_t wf_replace_trigraphs_cold(WfEngine* eng, uint8_t* s, uint32_t n)
         {
             const uintptr_t from = (uintptr_t)(s + i) & ~(uintptr_t)4095u;
 #if BUSTER_WF_ENABLE_TRACE
-            const bool ask = !wf_test_no_trigraph_memory;
+            const bool ask = !wf_test_no_text_memory;
 #else
             const bool ask = true;
 #endif

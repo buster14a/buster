@@ -249,7 +249,7 @@ moves engine       src/buster/compiler/engine.h WfType BUSTER_WF_LINK_LOG_CAP BU
 moves numeral      src/buster/compiler/lex.c wf_parse_int_* wf_parse_short_double wf_parse_float_* wf_imaginary_suffix wf_pp_number_is_imaginary \
                    wf_f128_lit_put_cold wf_float_suffix_is_f128 wf_num_* WfNum* wf_diagnose_numeric_cold wf_hex_lut BUSTER_WF_FLOAT_SPELLING_MAX
 moves scan         src/buster/compiler/lex.c wf_char3_mid_lut wf_iota64 wf_ident_char_lut wf_nl_tail_lut wf_newline_maybe_escaped \
-                   wf_newline_escaped wf_after_splices wf_lex_to_hash_cold wf_skip_hash_after_splice_cold wf_skip_hash_class wf_skip_hash_line_start \
+                   wf_newline_escaped wf_src_make_writable_cold wf_test_no_text_memory wf_after_splices wf_lex_to_hash_cold wf_skip_hash_after_splice_cold wf_skip_hash_class wf_skip_hash_line_start \
                    wf_spl_cls wf_spl_len wf_spl_has_blank wf_spl_skip wf_spl_skip_back wf_spl_literal wf_star_or_newline wf_comment_spliced_star_cold \
                    wf_escaped_mask_fast wf_pp_skip_ws wf_skip_events wf_pp_tail_is_ws_or_comment wf_if_ws_run_end wf_name_end_padded \
                    wf_pp_line_ends wf_pp_name_starts_cold wf_skip_hash_gap_cold \
@@ -379,6 +379,8 @@ because a structure's body is read when somebody first needs its size, and lower
 circle type       lower      inline     wf_ensure_struct_parsed buster-cc buster-opt buster-cxx buster-wf wf_opt_b1_test
 because the tables of words keep whether a word is __LINE__ or a macro with it
 circle intern     pp         inline     wf_id_needs_dyn_line buster-cc buster-opt buster-cxx buster-wf wf_opt_b1_test
+because a header and the unit itself are mapped at different places, and the text whose splices move is one of them
+circle scan       pp         field      WfEngine.inc_depth buster-cc buster-opt buster-cxx buster-wf wf_opt_b1_test
 because the last code has to be out before the object is written
 circle object     encode     function   wf_flush_and_patch_tile buster-cc buster-opt buster-cxx buster-wf wf_opt_b1_test
 because codegen keeps what a call needs to know of a function, which goes when its name gets another meaning
