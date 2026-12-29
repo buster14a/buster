@@ -333,6 +333,8 @@ Part of [the wavefront guide](wavefront.md).
 - `read_again.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 17 values of constants that declare a tag or an
   enumerator behind a use of an outer one with the same name, and that one reader leaves to another one half-way. In sizes,
   labels, widths, designators and initializers, and what the name means in the rest of the block.
+- `half_float_fn_type.c` ([#6028](https://github.com/buster14a/buster/issues/6028)): the type of a function that has only a prototype, taken by
+  `__typeof__`, `&`, `*`, `?:`, `,`, `_Generic` and the calls through each, in a unit with a typedef of a half float.
 - `prototypes.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): functions that are declared more than once, with a
   prototype, without one, by a typedef, in a list, in a block and by an old-style definition, in 52 orders: whether a call converts its
   argument, and what `_Generic` says; then every kind of parameter. All of it is C17 but for `gnu_inline`, and gcc agrees.

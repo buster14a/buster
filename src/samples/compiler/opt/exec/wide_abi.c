@@ -331,6 +331,29 @@ Array32 MINE(scoped_array)(Array32 v)
     return v;
 }
 
+static V64 local_scoped64(V64 v)
+{
+    __attribute__((cleanup(close_scope))) int k = 11;
+    return v + k;
+}
+
+#ifdef __AVX512F__
+V64 THEIRS(scoped64)(V64 v);
+V64 MINE(scoped64)(V64 v)
+{
+    __attribute__((cleanup(close_scope))) int k = 11;
+    return v + k;
+}
+
+Array64 THEIRS(scoped_array64)(Array64 v);
+Array64 MINE(scoped_array64)(Array64 v)
+{
+    __attribute__((cleanup(close_scope))) int k = 13;
+    v.v[0] += k;
+    return v;
+}
+#endif
+
 // Of these functions one takes a vector in a register, one returns one, one does both and one neither (#6125). A vzeroupper before a
 // call or a return that has one there would lose its upper half. Before every other call, buster-opt puts one if the function has
 // used an upper half, so upper_halves(), which abi_main.c has, finds none then: from here, and from the last function at its start.
@@ -411,5 +434,15 @@ int CAT(run_, SIDE)(void)
     CHECK(s[0] == 8 && s[7] == 15);
     const Array32 t = THEIRS(scoped_array)((Array32){ { v } });
     CHECK(t.v[0][0] == 10 && t.v[0][7] == 17);
+    const V64 v64 = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
+    const V64 l64 = local_scoped64(v64);
+    CHECK(l64[0] == 12 && l64[8] == 20 && l64[15] == 27);
+#ifdef __AVX512F__
+    const V64 s64 = THEIRS(scoped64)(v64);
+    CHECK(s64[0] == 12 && s64[8] == 20 && s64[15] == 27);
+    const Double64 d64 = { 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0 };
+    const Array64 t64 = THEIRS(scoped_array64)((Array64){ { d64 } });
+    CHECK(t64.v[0][0] == 14.0 && t64.v[0][4] == 18.0 && t64.v[0][7] == 21.0);
+#endif
     return wrong;
 }

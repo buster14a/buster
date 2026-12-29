@@ -172,8 +172,9 @@ struct WfVlUnit
 // local_sizeof.c takes sizeof and _Alignof of locals in constant expressions: array bounds, enumerators, case labels,
 // designators, bit-field widths and the types a body declares (#5958); at every tile target too.
 // enum_scope.c checks block-scoped enumeration constants (#5595) and for_scope.c checks that each loop body opens its
-// own scope, so a body declaration can shadow the loop variable (#5596). tag_scope.c checks scoped struct, union and
-// enum tags, including lazy file-scope layouts and pointers declared before a shadowing local definition (#5597).
+// own scope, so a body declaration can shadow the loop variable (#5596), and that the condition of a `do` stands outside
+// it (#6202). tag_scope.c checks scoped struct, union and enum tags, including lazy file-scope layouts and pointers
+// declared before a shadowing local definition (#5597).
 // late_type.c has objects at file scope whose type is complete only after them, and arrays that a second declaration gives a
 // size or that never get one (#6154).
 // enum_type.c checks GCC/clang enumeration type selection and enumerator values outside int, 64-bit values included
@@ -593,6 +594,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "fn_designator", true },
     { "fn_typedef", true },
     { "fnptr_result", true },
+    { "half_float_fn_type", false },
     { "fn_typedef_decl", true },
     { "fold64", true },
     { "fold_reloc", true },
