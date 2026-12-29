@@ -27,7 +27,7 @@ clang -std=c17 -O2 -march=x86-64-v3 -maes -Isrc -fno-strict-aliasing -Wall -Wext
 | `order` | Equal, as far as the comparison gets, if calls, or calls and stores, leave alone what is read around them, and `wf_equiv` can't tell that C leaves that open. Where a sequence point decides it, `order` is a bug |
 | `undefined` | Every path of clang's code ends in undefined behaviour |
 | `differs` | There are inputs that show it. The report says what differs |
-| `undecided` | With the reason: too many paths or steps, or something that has no model yet. That is `long double` (#6467), `__float128` (#6468), rotations and vector shifts by a variable (#6469), arrays of variable length (#6470), and `cpuid` and a few more instructions and types (#6471) |
+| `undecided` | With the reason: too many paths or steps, or something that has no model yet. That is `long double` (#6467), arrays of variable length (#6470), and `cpuid` and a few more instructions and types (#6471) |
 | `unreadable` | An object, clang's IR or its report of the frames is missing or broken. Never expected |
 
 ## What it compares

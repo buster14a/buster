@@ -23,9 +23,9 @@
 typedef struct WfEmitPlaces WfEmitPlaces;
 struct WfEmitPlaces
 {
-    uint8_t reg[64][2];
-    uint8_t cls[64];
-    int32_t stack[64];
+    uint8_t reg[BUSTER_WF_IR_MAX_ARGS][2];
+    uint8_t cls[BUSTER_WF_IR_MAX_ARGS];
+    int32_t stack[BUSTER_WF_IR_MAX_ARGS];
     uint32_t gprs;
     uint32_t xmms;
     int32_t end; // the first argument past the named ones
@@ -1057,7 +1057,7 @@ static void wf_ke_params(WfEmit* e, const WfOptPhysMop* m, uint32_t count, const
     {
         const uint32_t k = (uint32_t)m[i].imm32;
         const int32_t slot = m[i].disp - e->bias;
-        const bool in_reg = k < 64u && (p->reg[k][0] != BUSTER_WF_EMIT_NONE || p->reg[k][1] != BUSTER_WF_EMIT_NONE);
+        const bool in_reg = k < BUSTER_WF_IR_MAX_ARGS && (p->reg[k][0] != BUSTER_WF_EMIT_NONE || p->reg[k][1] != BUSTER_WF_EMIT_NONE);
         if (m[i].op == WF_MOP2_LEA_FRAME && i + 1u < count && m[i + 1u].op == WF_MOP2_SPILL_STORE)
         {
             wf_ke_lea(e, BUSTER_WF_EMIT_RAX, BUSTER_WF_EMIT_RBP, slot);
@@ -1067,7 +1067,7 @@ static void wf_ke_params(WfEmit* e, const WfOptPhysMop* m, uint32_t count, const
         {
             // An address that stays in a register: below.
         }
-        else if (k >= e->fn->param_count || k >= 64u)
+        else if (k >= e->fn->param_count || k >= BUSTER_WF_IR_MAX_ARGS)
         {
             wf_ke_refuse(e, "a parameter has no type");
         }
@@ -1710,6 +1710,16 @@ static void wf_ke_vec(WfEmit* e, WfOptPhysMop m)
     else if (m.dst_reg != m.src0_reg)
     {
         wf_ke_refuse(e, "a vector operation that does not write over its first operand");
+    }
+    else if (wf_ir_vec_shapes[what] == WF_VEC_SHAPE_SHIFT && (m.flags & BUSTER_WF_PMOP_F_HAS_IMM) != 0u)
+    {
+        // SSE2 immediate vector shifts: 66 0F 71/72/73 with /6 (psll), /2 (psrl), /4 (psra) and imm8.
+        _Static_assert(WF_VEC_PSLLW < WF_VEC_PSLLQ && WF_VEC_PSLLQ < WF_VEC_PSRLW && WF_VEC_PSRLQ < WF_VEC_PSRAW,
+                       "vector shift enum order matches /6, /2, /4 extension selection");
+        const uint8_t op = (uint8_t)(0x71u + ((uint32_t)__builtin_ctz(wf_ir_vec_lanes[what]) - 1u));
+        const uint8_t ext = what <= WF_VEC_PSLLQ ? 6u : what <= WF_VEC_PSRLQ ? 2u : 4u;
+        wf_ke_sse_map(e, 0x66u, 0u, op, (uint8_t)(BUSTER_WF_B2_XMM_BASE + ext), m.dst_reg, false,
+                      (int32_t)wf_ir_vec_imm((uint32_t)m.imm32));
     }
     else
     {
@@ -3726,7 +3736,7 @@ static bool wf_opt_emit_func(WfOptIrArena* arena, const WfOptModule* mod, const 
     e.check_each = b2->wide_bytes != 0u || b2->has_masks;
     e.free_vector = (wf_ir_type_isa(WF_IR_TY_V512) & ~fn->isa) == 0u ? BUSTER_WF_B2_XMM_HIGH_BASE : BUSTER_WF_B2_XMM_BASE + 15u;
     e.callee_mask = b2->callee_saved_mask;
-    e.refused = fn->param_count > 64u ? "more than 64 parameters"
+    e.refused = fn->param_count > BUSTER_WF_IR_MAX_ARGS ? "too many parameters"
                 : b2->has_overaligned_local ? "a local aligned to more than 16 bytes" : NULL;
     // What the buffers must hold: every op, the expansions, the edges' moves twice (inline and in a stub never both, but
     // a duplicate edge may count for two), and the switches' searches and tables.
