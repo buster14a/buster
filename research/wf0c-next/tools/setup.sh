@@ -14,5 +14,5 @@ python3 -I "$T/mkargs.py" "$D/inputs" "$D/args" $(pkg-config --cflags freetype2)
 if [ ! -d "$D/sde/pinkit" ]; then curl -sS -o "$D/sde.tar.xz" https://downloadmirror.intel.com/859732/sde-external-9.58.0-2025-06-16-lin.tar.xz; tar -xJf "$D/sde.tar.xz" -C "$D/sde" --strip-components=1; rm "$D/sde.tar.xz"; fi
 cp -r "$T/pin" "$D/"; make -s -C "$D/pin" PIN_ROOT="$D/sde/pinkit" > "$D/pin.log" 2>&1; ls "$D/pin/obj-intel64/pmu.so"
 cc -O2 -o "$D/nothp" "$T/nothp.c"; cc -O2 -static -w -o "$D/cold" "$T/cold.c"
-ln -sfn "$T/run.sh" "$D/run.sh"; [ -d "$D/tree.B" ] || git -C "$R" worktree add -q --detach "$D/tree.B" 18aed4fda1a9c8a38e25826ccd18fd2752c1185a
-"$T/build.sh" "$D/tree.B" "$D/bin/B"; for c in sqlite3 shell radbin lnk raddbg ctest220 lua33; do "$T/run.sh" count B $c > /dev/null & done; wait; echo "ready: export WF0C=$D"
+ln -sfn "$T/run.sh" "$D/run.sh"; ln -sfn "$T" "$D/tools"; [ -d "$D/tree.B" ] || git -C "$R" worktree add -q --detach "$D/tree.B" 26917b5f8d1691296de927f8d7976c94417bcb29
+"$T/build.sh" "$D/tree.B" "$D/bin/B"; for c in sqlite3 shell radbin lnk raddbg ctest220 lua33; do "$T/run.sh" count B $c > /dev/null & done; wait; echo "ready: export WF0C=$D WF_SCRATCH=$D"
