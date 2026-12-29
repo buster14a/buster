@@ -352,6 +352,8 @@ struct WfVlUnit
 // label at the first colon, and `c ?: b` in integer constants, which neither compiler read.
 // stmt_expr_goto.c jumps out of statement expressions with values live around them (#6051), in loops, and prints how far the
 // stack pointer has moved; at every tile target too. The computed gotos that the engine cannot tell apart are refused below.
+// stmt_expr_jump.c breaks and continues out of statement expressions (#6253) across loops, switches, nested expressions,
+// cleanups and variable-length arrays, checking values, cleanup order and stack-pointer movement; at every tile target too.
 // stmt_expr_return.c returns from inside statement expressions (#6035), under every kind of statement and with every kind
 // of type, and stmt_expr_live.c while other values are live around them; both check the callee-saved registers, and at
 // every tile target too.
@@ -724,6 +726,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "static_linkage", true },
     { "static_lit", true },
     { "stmt_expr_goto", true },
+    { "stmt_expr_jump", true },
     { "stmt_expr_live", true },
     { "stmt_expr_return", true },
     { "stmt_expr_value", true },

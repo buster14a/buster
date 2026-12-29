@@ -301,13 +301,16 @@ static void wf_dead_statements_cold(WfEngine* eng, uint32_t s, uint32_t e, uint3
         const bool outermost = wf_dead_begin_cold(eng);
         const uint32_t body_end = eng->fn_body_end;
         const uint32_t base = eng->walk_base;
+        const uint32_t saved_sp = eng->ctrl_sp;
         eng->fn_body_end = e;
         eng->walk_base = ctrl_sp + 1u;
+        eng->ctrl_sp = ctrl_sp + 1u;
         eng->ctrl[ctrl_sp].target_bdepth = 0u;
         eng->ctrl[ctrl_sp].kind = 0u;
         wf_lower_function_body_fast(eng, eng->tile, s, e);
         eng->fn_body_end = body_end;
         eng->walk_base = base;
+        eng->ctrl_sp = saved_sp;
         wf_dead_end_cold(eng, outermost, declares);
     }
 }
@@ -504,6 +507,7 @@ static uint64_t wf_ctrl_open_cold(WfEngine* eng, uint32_t p, uint32_t ctrl_sp, u
         eng->ctrl_leaves[ctrl_sp] = 0u;
         wf_ctrl_push(&eng->ctrl[ctrl_sp], kind, depth, lbl_head, lbl_end, 0u, 0u, eng->undo_count);
         ctrl_sp += 1u;
+        eng->ctrl_sp = ctrl_sp;
     }
     else
     {
@@ -577,6 +581,7 @@ static uint32_t wf_known_for_cold(WfEngine* eng, uint32_t p, uint32_t step_s, ui
     {
         const bool outermost = wf_dead_begin_cold(eng);
         wf_dead_loop_cold(eng, p, e, ctrl_sp);
+        eng->ctrl_sp = ctrl_sp;
         if (step_s < step_e)
         {
             wf_lower_expr_unused(eng, step_s, step_e);

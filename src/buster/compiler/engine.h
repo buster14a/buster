@@ -2679,6 +2679,7 @@ struct WfStmtExprScope
     uint32_t end;
     uint32_t push_bytes;
     uint32_t body_end; // of the text around it
+    uint32_t ctrl_base; // first control frame owned by this statement expression (#6253)
     const WfStmtExprScope* outer;
 };
 
@@ -4391,6 +4392,12 @@ struct WfEngine
     uint32_t dm_path;   // the path of hdr_replay_var's header in src, UINT32_MAX when it isn't known
     uint32_t dm_edge;   // the edge that hdr_replay_var stands for, + 1 (demand.c)
     struct WfDemand* dm;
+    // Active control stack depth and floor in -O0 walks, plus per-cleanup frame depth and pushed bytes (#6253).
+    // At the tail so no hot field moves.
+    uint32_t ctrl_sp;
+    uint32_t ctrl_floor;
+    uint16_t cleanup_ctrl_sp[BUSTER_WF_MAX_CLEANUPS];
+    uint32_t cleanup_push_bytes[BUSTER_WF_MAX_CLEANUPS];
     // Static-initializer string-literal storage reuse pool (#6591). At the tail so no hot field moves.
     WfRoStrPool ro_str;
 #if BUSTER_WF_CXX
@@ -5152,6 +5159,8 @@ static inline void wf_reset_dead_code(WfEngine* eng)
 {
     eng->dead = false;
     eng->walk_base = 1u;
+    eng->ctrl_sp = 1u;
+    eng->ctrl_floor = 0u;
     eng->no_return_p = 0u;
     eng->dead_name_count = 0u;
 }
