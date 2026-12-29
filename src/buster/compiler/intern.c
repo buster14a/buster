@@ -3304,12 +3304,6 @@ static void wf_unregister_define(WfEngine* eng, const uint8_t* name, uint32_t na
     }
 }
 
-BUSTER_WF_COLD
-static uint32_t wf_intern_str_cold(WfEngine* eng, const uint8_t* bytes, uint32_t len)
-{
-    return wf_intern_one(eng, bytes, len, NULL);
-}
-
 // The number of a name that the lowering needs: a library function's, or one in an attribute's string. In the pipe the front end's thread has the
 // tables and gives out the numbers, and between two tiles its engine does both for this thread, too.
 BUSTER_WF_PRESERVE_COLD
