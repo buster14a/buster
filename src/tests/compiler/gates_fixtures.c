@@ -2674,6 +2674,13 @@ static const WfFxBatch wf_fx_batches[] = {
         .unit_count = 4u,
         .units = { "u1.c", "u2.c", "u3.c", "u4.c" },
     },
+    // Strings to which a header's macro gives a prefix: the recording's copy of their text has it too.
+    {
+        .name = "wide",
+        .object_text = "L\"abc\"",
+        .unit_count = 4u,
+        .units = { "u1.c", "u2.c", "u3.c", "u4.c" },
+    },
     // `#` and `##` in a batch spell a header's constants as alone (#6326), by two headers in turn. The units' own texts differ in
     // length, so one that lands on text that a kept plan names shows.
     {
