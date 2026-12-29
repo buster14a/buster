@@ -1434,7 +1434,8 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_dce_homes_le64(WfOptIrArena* arena, con
     const uint32_t todo_words = (out->rpo_count + 63u) >> 6;
     const size_t rows_end = row * (phis ? 3u : 2u) + todo_words;
     const uint32_t homes = sf->val_count - ni;
-    const bool all = !phis && xacc->up_cnt != 0u && (!loops || ctx->loops.from != NULL);
+    // The branch copies follow the homes and also take numbers. Skip the one-word table if they already need a second word.
+    const bool all = homes <= 64u && !phis && xacc->up_cnt != 0u && (!loops || ctx->loops.from != NULL);
     // What is kept comes first: the solution's rows, and behind them, if 64 bits are enough, the bits of the values and the values of the bits.
     uint64_t* const in = (uint64_t*)wf_opt_ir_arena_zalloc(arena, row * sizeof(uint64_t), 64u);
     const size_t behind_in = arena->used;
@@ -2779,7 +2780,8 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_rare(const WfOptSoAFunc* sf, con
         }
         else
         {
-            cur_m = wf_b2_soa_push_m(cur_m, op == WF_IR_OP_ICMP ? WF_MOP2_CMP_RR : WF_MOP2_UCOMIS_RR, cw, 0u,
+            const uint8_t sig = op == WF_IR_OP_FCMP && (pred & BUSTER_WF_IR_FCMP_SIGNAL) != 0u ? 1u : 0u;
+            cur_m = wf_b2_soa_push_m(cur_m, op == WF_IR_OP_ICMP ? WF_MOP2_CMP_RR : WF_MOP2_UCOMIS_RR, cw, sig,
                                      (uint8_t)(se_fl | BUSTER_WF_VMOP_F_SPILL_FOLD), i, ni,
                                      swap ? sf->op1[i] : sf->op0[i], swap ? sf->op0[i] : sf->op1[i], ni, 0, 0u);
         }

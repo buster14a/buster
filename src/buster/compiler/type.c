@@ -563,6 +563,8 @@ static WfType wf_type_target(WfEngine* eng, WfType t)
 // What a function of type t returns, without its own qualifiers (C17 6.7.6.3p5).
 static WfType wf_type_result(const WfEngine* eng, WfType t)
 {
+    // `typedef int F(int) __attribute__((aligned(64)));` is a variant of the function's type.
+    t = BUSTER_UNLIKELY(wf_type_kind(eng, t) == WF_ROW_ALIGNED) ? wf_type_row_part(eng, wf_type_row_of(eng, t.code)) : t;
     const uint32_t id = (t.word & BUSTER_WF_TY_ID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
     return wf_type_kind(eng, t) == WF_ROW_FUNCTION ? wf_type_row_part(eng, wf_type_row_of(eng, t.code))
                                                    : wf_type_make(id <= eng->arr_count ? wf_ty_fresh(eng, eng->arr_info[id].elem_type) : 2u, t.code);

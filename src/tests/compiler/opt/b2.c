@@ -2752,7 +2752,10 @@ static bool b2_run_float_conditions(bool quiet)
             };
             bool swap = false;
             const uint8_t cc = wf_b2_fcmp_to_x86_cc(p, &swap);
-            bool right = b2_cc_after_ucomisd(cc, swap ? b : a, swap ? a : b) == want[p] && wf_b2v_float_cc(p, swap) == cc;
+            bool swap_sig = false;
+            const uint8_t cc_sig = wf_b2_fcmp_to_x86_cc(p | BUSTER_WF_IR_FCMP_SIGNAL, &swap_sig);
+            bool right = b2_cc_after_ucomisd(cc, swap ? b : a, swap ? a : b) == want[p] && wf_b2v_float_cc(p, swap) == cc &&
+                         cc_sig == cc && swap_sig == swap && wf_b2v_float_cc(p | BUSTER_WF_IR_FCMP_SIGNAL, swap) == cc;
             for (uint32_t s = 0u; s < 2u; s += 1u)
             {
                 const uint8_t accepted = wf_b2v_float_cc(p, s != 0u);
@@ -2771,6 +2774,195 @@ static bool b2_run_float_conditions(bool quiet)
         printf("[SELF-TEST B2-SoA] PASS: %u floating-point predicates over %zu operand pairs, against ucomisd's flags\n",
                (uint32_t)WF_IR_FCMP_COUNT, sizeof(pairs) / sizeof(pairs[0]));
     }
+    return ok;
+}
+
+// Controls for FCMP -> COND_BR folding (#6796, #6581):
+// 0) quiet non-.fenv fcmp across a store folds into cond_br (ucomisd) and passes wf_b2_verify_match,
+// 1) .fenv signalling fcmp with no barrier stays unfolded (comisd, SIDE_EFFECT) and passes wf_b2_verify_match,
+// 2) .fenv signalling fcmp across a store stays unfolded (comisd) and passes, while a planted fold is rejected,
+// 3) .fenv quiet fcmp across a store stays unfolded (ucomisd) and passes wf_b2_verify_match.
+static bool b2_run_fcmp_barrier_controls(bool quiet)
+{
+    static const char ir[] =
+        "fn @quiet_bar(f64, f64, ptr) -> i64 [auto] {\n"
+        "bb0:\n"
+        "  %0:f64 = param 0\n"
+        "  %1:f64 = param 1\n"
+        "  %2:ptr = param 2\n"
+        "  %3:i1 = fcmp olt %0, %1\n"
+        "  %4:i64 = iconst 7\n"
+        "  store %2, %4 align 8 alias 0\n"
+        "  cond_br %3, bb1, bb2\n"
+        "bb1:\n"
+        "  %5:i64 = iconst 1\n"
+        "  ret %5\n"
+        "bb2:\n"
+        "  %6:i64 = iconst 2\n"
+        "  ret %6\n"
+        "}\n"
+        "fn @sig_nobar(f64, f64) -> i64 [auto] {\n"
+        "bb0:\n"
+        "  %0:f64 = param 0\n"
+        "  %1:f64 = param 1\n"
+        "  %2:i1 = fcmp.fenv solt %0, %1\n"
+        "  cond_br %2, bb1, bb2\n"
+        "bb1:\n"
+        "  %3:i64 = iconst 1\n"
+        "  ret %3\n"
+        "bb2:\n"
+        "  %4:i64 = iconst 2\n"
+        "  ret %4\n"
+        "}\n"
+        "fn @sig_bar(f64, f64, ptr) -> i64 [auto] {\n"
+        "bb0:\n"
+        "  %0:f64 = param 0\n"
+        "  %1:f64 = param 1\n"
+        "  %2:ptr = param 2\n"
+        "  %3:i1 = fcmp.fenv solt %0, %1\n"
+        "  %4:i64 = iconst 7\n"
+        "  store %2, %4 align 8 alias 0\n"
+        "  cond_br %3, bb1, bb2\n"
+        "bb1:\n"
+        "  %5:i64 = iconst 1\n"
+        "  ret %5\n"
+        "bb2:\n"
+        "  %6:i64 = iconst 2\n"
+        "  ret %6\n"
+        "}\n"
+        "fn @fenv_quiet_bar(f64, f64, ptr) -> i64 [auto] {\n"
+        "bb0:\n"
+        "  %0:f64 = param 0\n"
+        "  %1:f64 = param 1\n"
+        "  %2:ptr = param 2\n"
+        "  %3:i1 = fcmp.fenv oeq %0, %1\n"
+        "  %4:i64 = iconst 7\n"
+        "  store %2, %4 align 8 alias 0\n"
+        "  cond_br %3, bb1, bb2\n"
+        "bb1:\n"
+        "  %5:i64 = iconst 1\n"
+        "  ret %5\n"
+        "bb2:\n"
+        "  %6:i64 = iconst 2\n"
+        "  ret %6\n"
+        "}\n";
+    char why[256] = "out of memory";
+    WfOptModule mod;
+    WfOptSoAModule soa;
+    WfOptIrArena scratch;
+    WfOptB2Work work;
+    memset(&mod, 0, sizeof(mod));
+    memset(&soa, 0, sizeof(soa));
+    memset(&scratch, 0, sizeof(scratch));
+    memset(&work, 0, sizeof(work));
+    WfOptVerifyResult vr = { 0 };
+    vr.ok = true;
+    bool ok = wf_opt_mod_init(&mod, UINT64_C(4) << 20) && wf_opt_ir_arena_init(&scratch, UINT64_C(4) << 20) &&
+              wf_b2_work_init(&work, UINT64_C(4) << 20) &&
+              wf_opt_parse_ir(ir, sizeof(ir) - 1u, &mod, why, sizeof(why)) && mod.func_count == 4u;
+    if (ok)
+    {
+        vr = wf_opt_verify_module(&scratch, &mod);
+        ok = vr.ok && wf_b2_soa_build_from_mod(&mod, &soa, UINT64_C(4) << 20);
+    }
+    const char* bad = ok ? NULL : (!vr.ok ? vr.msg : why);
+    WfOptB2FuncOut quiet_out;
+    memset(&quiet_out, 0, sizeof(quiet_out));
+    WfOptMop saved_mops[64];
+    uint8_t saved_folded[32];
+    uint64_t saved_live[4];
+    uint32_t saved_moff[4];
+    uint32_t saved_mcnt[4];
+    for (uint32_t fi = 0u; ok && fi < 4u; fi += 1u)
+    {
+        WfOptB2FuncOut out;
+        memset(&out, 0, sizeof(out));
+        WfOptB2VerifyErr err;
+        memset(&err, 0, sizeof(err));
+        err.ok = true;
+        ok = wf_b2_soa_run_func(&work, &soa.funcs[fi], fi, WF_B2_K_ALL, true, &out) &&
+             wf_b2_verify_live_dce(&scratch, &mod.funcs[fi], fi, &out, &err) &&
+             wf_b2_verify_match(&scratch, &mod.funcs[fi], fi, &out, &err) &&
+             wf_b2_verify_ra(&scratch, &mod.funcs[fi], fi, &out, &err);
+        if (!ok)
+        {
+            bad = err.ok ? "B2 failed on fcmp barrier control" : err.msg;
+            break;
+        }
+        const uint32_t fcmp_row = fi == 1u ? 2u : 3u;
+        const bool want_folded = fi == 0u;
+        if ((out.folded_away[fcmp_row] != 0u) != want_folded)
+        {
+            ok = false;
+            bad = want_folded ? "expected quiet non-.fenv fcmp to fold into cond_br" : "fenv fcmp folded into cond_br";
+            break;
+        }
+        uint32_t ucomis_cnt = 0u;
+        uint8_t ucomis_sig = 0u;
+        for (uint32_t k = 0u; k < out.vmop_count; k += 1u)
+        {
+            if (out.vmops[k].op == WF_MOP2_UCOMIS_RR)
+            {
+                ucomis_cnt += 1u;
+                ucomis_sig = out.vmops[k].cc_scale;
+            }
+        }
+        const uint8_t want_sig = (fi == 1u || fi == 2u) ? 1u : 0u;
+        if (ucomis_cnt != 1u || ucomis_sig != want_sig)
+        {
+            ok = false;
+            bad = "wrong ucomis*/comis* signalling flag";
+            break;
+        }
+        if (fi == 0u && out.vmop_count <= 64u && mod.funcs[0].inst_count <= 32u && mod.funcs[0].block_count <= 4u)
+        {
+            quiet_out = out;
+            memcpy(saved_mops, out.vmops, (size_t)out.vmop_count * sizeof(WfOptMop));
+            memcpy(saved_folded, out.folded_away, mod.funcs[0].inst_count);
+            memcpy(saved_live, out.live_bits, sizeof(saved_live));
+            memcpy(saved_moff, out.bb_vmop_off, (size_t)mod.funcs[0].block_count * sizeof(uint32_t));
+            memcpy(saved_mcnt, out.bb_vmop_cnt, (size_t)mod.funcs[0].block_count * sizeof(uint32_t));
+            quiet_out.vmops = saved_mops;
+            quiet_out.folded_away = saved_folded;
+            quiet_out.live_bits = saved_live;
+            quiet_out.bb_vmop_off = saved_moff;
+            quiet_out.bb_vmop_cnt = saved_mcnt;
+        }
+    }
+    if (ok)
+    {
+        // Planted fault: apply the folded-across-store MOP stream (switched to comisd) to @sig_bar; verifier must reject it.
+        for (uint32_t k = 0u; k < quiet_out.vmop_count; k += 1u)
+        {
+            if (quiet_out.vmops[k].op == WF_MOP2_UCOMIS_RR)
+            {
+                quiet_out.vmops[k].cc_scale = 1u;
+                quiet_out.vmops[k].flags |= BUSTER_WF_VMOP_F_SIDE_EFFECT;
+            }
+        }
+        WfOptB2VerifyErr perr;
+        memset(&perr, 0, sizeof(perr));
+        perr.ok = true;
+        wf_opt_ir_arena_reset(&scratch);
+        const bool accepted = wf_b2_verify_match(&scratch, &mod.funcs[2], 2u, &quiet_out, &perr) && perr.ok;
+        if (accepted || strstr(perr.msg, "illegally folded away") == NULL)
+        {
+            ok = false;
+            bad = "verifier did not reject folded signalling fcmp";
+        }
+    }
+    if (!ok)
+    {
+        fprintf(stderr, "SELF-TEST FAIL [fcmp barrier controls]: %s\n", bad != NULL ? bad : "unknown");
+    }
+    else if (!quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: fcmp barrier controls (quiet fold across store, .fenv sig/quiet stay unfolded + planted reject)\n");
+    }
+    wf_b2_work_destroy(&work);
+    wf_opt_ir_arena_destroy(&scratch);
+    wf_b2_soa_destroy(&soa);
+    wf_opt_mod_destroy(&mod);
     return ok;
 }
 
@@ -3109,6 +3301,266 @@ static bool b2_run_exec(const WfOptModule* covered, uint32_t inputs, bool every)
         b2x_suite_close(s);
     }
     free(s);
+    return ok;
+}
+
+// Each of these branches reads a home across a write, so B2 reserves 18 more numbers on top of the 64 homes.
+// Check the first cache line outside the arena even when a later allocation fails and the solver gives up.
+static bool b2_run_branch_slots(bool quiet)
+{
+    char ir[4096];
+    size_t at = (size_t)snprintf(ir, sizeof(ir), "fn @f(i1) -> void [auto] {\n  homes [i1");
+    for (uint32_t h = 1u; h < 64u; h += 1u)
+    {
+        at += (size_t)snprintf(ir + at, sizeof(ir) - at, ", i1");
+    }
+    at += (size_t)snprintf(ir + at, sizeof(ir) - at, "]\nbb0:\n  %%0:i1 = param 0\n  home_write %%h0 = %%0\n  br bb1\n");
+    for (uint32_t b = 1u; b <= 18u; b += 1u)
+    {
+        at += (size_t)snprintf(ir + at, sizeof(ir) - at, "bb%u:\n  home_write %%h0 = %%0\n  cond_br %%h0, bb%u, bb20\n", b, b + 1u);
+    }
+    at += (size_t)snprintf(ir + at, sizeof(ir) - at, "bb19:\n  ret\nbb20:\n  ret\n}\n");
+    B2xSuite s;
+    const WfOptB2FuncOut* const full = b2_mask_compile(&s, ir, at, NULL);
+    bool ok = full != NULL && full->val_count == full->inst_count + 64u + 18u;
+    WfOptIrArena* const work = &s.code.work.arena;
+    const size_t cap = work->cap;
+    bool solved = false;
+    for (size_t limit = 64u; ok && !solved && limit + 64u <= cap; limit += 64u)
+    {
+        WfOptB2FuncOut out;
+        memset(work->base + limit, 0xa5, 64u);
+        work->cap = limit;
+        solved = wf_b2_soa_run_func(&s.code.work, &s.code.soa.funcs[0], 0u, WF_B2_K_LIVE, false, &out);
+        for (size_t i = 0u; i < 64u && ok; i += 1u)
+        {
+            ok = work->base[limit + i] == 0xa5;
+        }
+        if (!ok)
+        {
+            fprintf(stderr, "SELF-TEST FAIL [B2 branch copies] wrote past %zu bytes\n", limit);
+        }
+    }
+    work->cap = cap;
+    b2_mask_close(&s);
+    if (ok && solved && !quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: 64 homes and 18 branch copies stay inside the arena\n");
+    }
+    return ok && solved;
+}
+
+#define BUSTER_B2_HOME_OP(opcode, fl, dst, s0, s1, s2, extra) \
+    { .op = (uint8_t)(opcode), .width = 8u, .flags = (uint8_t)(fl), .v_dst = (dst), .v_src0 = (s0), .v_src1 = (s1), .v_src2 = (s2), .aux = (extra) }
+
+typedef struct B2HomeCase B2HomeCase;
+struct B2HomeCase
+{
+    const char* name;
+    const WfOptHomeWrite* writes;
+    uint32_t write_count;
+    uint32_t body_count;
+    uint32_t op_count;
+    const WfOptMop* ops;
+    const WfOptMop* want;
+    uint32_t want_count;
+    uint32_t hw_at[4];
+    uint32_t term_used;
+};
+
+static const WfOptHomeWrite b2_home_w_ties[] = { { 0u, 1u }, { 1u, 2u }, { 2u, 3u } };
+static const WfOptHomeWrite b2_home_w_calls[] = { { 0u, 1u }, { 1u, 2u } };
+static const WfOptHomeWrite b2_home_w_mutual[] = { { 0u, 1u }, { 1u, 8u }, { 2u, 14u } };
+static const WfOptHomeWrite b2_home_w_shared[] = { { 0u, 1u }, { 2u, 1u } };
+
+static const WfOptMop b2_home_in_ties[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_ADD_RR, BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_COMMUT, 1u, 4u, 8u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_VEC, BUSTER_WF_VMOP_F_TWO_ADDR, 2u, 5u, 9u, 6u, WF_VEC_MADDF64),
+    BUSTER_B2_HOME_OP(WF_MOP2_SUB_RR, BUSTER_WF_VMOP_F_TWO_ADDR, 3u, 7u, 10u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 14u, 14u, 14u, 0u),
+};
+static const WfOptMop b2_home_want_ties[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_ADD_RR, BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_COMMUT, 8u, 8u, 4u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_VEC, BUSTER_WF_VMOP_F_TWO_ADDR, 9u, 9u, 5u, 6u, WF_VEC_MADDF64 | (1u << 8)),
+    BUSTER_B2_HOME_OP(WF_MOP2_SUB_RR, BUSTER_WF_VMOP_F_TWO_ADDR, 3u, 7u, 10u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_HOME_MOV, 0u, 10u, 3u, 14u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 14u, 14u, 14u, 0u),
+};
+
+static const WfOptMop b2_home_in_calls[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_CALL_REL, BUSTER_WF_VMOP_F_SIDE_EFFECT, 1u, 14u, 14u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_CALL_REL, BUSTER_WF_VMOP_F_SIDE_EFFECT, 2u, 14u, 14u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 2u, 14u, 14u, 0u),
+};
+static const WfOptMop b2_home_want_calls[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_CALL_REL, BUSTER_WF_VMOP_F_SIDE_EFFECT, 1u, 14u, 14u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_CALL_REL, BUSTER_WF_VMOP_F_SIDE_EFFECT, 9u, 14u, 14u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_HOME_MOV, 0u, 8u, 1u, 14u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 9u, 14u, 14u, 0u),
+};
+
+static const WfOptMop b2_home_in_snap[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_ADD_RR, BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_COMMUT, 1u, 4u, 5u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_ADD_RR, BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_COMMUT, 2u, 6u, 7u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 2u, 8u, 8u, 0u),
+};
+static const WfOptMop b2_home_want_snap[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_ADD_RR, BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_COMMUT, 1u, 4u, 5u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_ADD_RR, BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_COMMUT, 9u, 6u, 7u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_MOV_RR, 0u, 12u, 8u, 14u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_HOME_MOV, 0u, 8u, 1u, 14u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 9u, 12u, 12u, 0u),
+};
+
+static const WfOptMop b2_home_in_slots[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_ADD_RR, BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_COMMUT, 1u, 2u, 3u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_XOR_RR, 0u, 4u, 1u, 14u, 1u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_OR_RR, 0u, 5u, 2u, 1u, 9u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 1u, 9u, 14u, 0u),
+};
+static const WfOptMop b2_home_want_slots[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_ADD_RR, BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_COMMUT, 8u, 2u, 3u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_XOR_RR, 0u, 4u, 8u, 14u, 8u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_OR_RR, 0u, 5u, 2u, 8u, 9u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_HOME_MOV, 0u, 10u, 8u, 14u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 8u, 9u, 14u, 0u),
+};
+
+static const WfOptMop b2_home_in_mutual[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_ADD_RR, BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_COMMUT, 1u, 2u, 3u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 14u, 14u, 14u, 0u),
+};
+static const WfOptMop b2_home_want_mutual[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_ADD_RR, BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_COMMUT, 1u, 2u, 3u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_HOME_MOV, 0u, 8u, 1u, 14u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_HOME_MOV, 0u, 9u, 8u, 14u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_HOME_MOV, 0u, 10u, 14u, 14u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 14u, 14u, 14u, 0u),
+};
+
+static const WfOptMop b2_home_in_next[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_ADD_RR, BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_COMMUT, 1u, 2u, 3u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_XOR_RR, 0u, 4u, 8u, 5u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 14u, 14u, 14u, 0u),
+};
+static const WfOptMop b2_home_want_next[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_ADD_RR, BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_COMMUT, 1u, 2u, 3u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_XOR_RR, 0u, 4u, 8u, 5u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_HOME_MOV, 0u, 8u, 1u, 14u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 14u, 14u, 14u, 0u),
+};
+
+static const B2HomeCase b2_home_cases[] = {
+    { "a read right after the definition", b2_home_w_calls, 1u, 2u, 3u, b2_home_in_next, b2_home_want_next, 4u, { 2u }, 0u },
+    { "ties: commutable, write_over, conflict", b2_home_w_ties, 3u, 3u, 4u, b2_home_in_ties, b2_home_want_ties, 5u, { 0u, 1u, 3u }, 0u },
+    { "defining call vs later call", b2_home_w_calls, 2u, 2u, 3u, b2_home_in_calls, b2_home_want_calls, 4u, { 2u, 1u }, 0u },
+    { "terminator snapshot and value use", b2_home_w_calls, 2u, 2u, 3u, b2_home_in_snap, b2_home_want_snap, 5u, { 3u, 1u }, 1u },
+    { "all source slots and shared value", b2_home_w_shared, 2u, 3u, 4u, b2_home_in_slots, b2_home_want_slots, 5u, { 0u, 3u }, 0u },
+    { "mutual writes, foreign home and sentinel values", b2_home_w_mutual, 3u, 1u, 2u, b2_home_in_mutual, b2_home_want_mutual, 5u, { 1u, 2u, 3u }, 0u },
+};
+
+static bool b2_home_eq(const WfOptMop* m, const WfOptMop* e)
+{
+    const bool eq = m->op == e->op && m->width == e->width && m->flags == e->flags && m->v_dst == e->v_dst &&
+                    m->v_src0 == e->v_src0 && m->v_src1 == e->v_src1 && m->v_src2 == e->v_src2 && m->aux == e->aux;
+    return eq;
+}
+
+// K-Match's home-write resolver on one hand-made block: values 0..7, homes h0..h3 at 8..11 (home_end 12),
+// snapshot temps 12..13, and 14 as the non-instruction sentinel. Each row fixes the exact operation stream,
+// hw_at offsets, snapshot use and alias cleanup; a reverse scan must keep all of them.
+static bool b2_run_home_match(bool quiet)
+{
+    const uint32_t ni = 8u;
+    const uint32_t nh = 4u;
+    const uint32_t nval = 14u;
+    bool ok = true;
+    for (uint32_t c = 0u; c < sizeof(b2_home_cases) / sizeof(b2_home_cases[0]) && ok; c += 1u)
+    {
+        const B2HomeCase* const cs = &b2_home_cases[c];
+        WfOptMop buf[32];
+        WfOptMop* const origin = buf + 8u;
+        WfOptMop* const term_m = origin + cs->body_count;
+        WfOptMop* const end_m = origin + cs->op_count;
+        for (uint32_t i = 0u; i < cs->op_count; i += 1u)
+        {
+            origin[i] = cs->ops[i];
+        }
+        WfOptHomeWrite writes[4];
+        memcpy(writes, cs->writes, cs->write_count * sizeof(writes[0]));
+        WfOptBlock block = { 0 };
+        block.hw_count = cs->write_count;
+        WfOptFunc fn = { 0 };
+        fn.blocks = &block;
+        fn.home_writes = writes;
+        uint8_t sf_op[8];
+        uint8_t sf_ty[14];
+        uint32_t sf_op0[8] = { 0u };
+        memset(sf_op, WF_IR_OP_ADD, sizeof(sf_op));
+        memset(sf_ty, WF_IR_TY_I64, sizeof(sf_ty));
+        WfOptSoAFunc sf = { 0 };
+        sf.inst_count = ni;
+        sf.home_count = nh;
+        sf.val_count = nval;
+        sf.op = sf_op;
+        sf.ty = sf_ty;
+        sf.op0 = sf_op0;
+        uint32_t inst_bb[8] = { 0u };
+        uint32_t use_cnt[14] = { 0u };
+        uint8_t hw_live[4] = { 0u };
+        uint8_t hw_written_bb[4] = { 0u };
+        uint32_t hw_at[4] = { UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
+        uint32_t tmp_at[4] = { UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
+        for (uint32_t k = 0u; k < cs->write_count; k += 1u)
+        {
+            hw_live[k] = 1u;
+            hw_written_bb[writes[k].home] = 1u;
+        }
+        uint64_t no_coal_bits[1] = { 0u };
+        uint32_t home_last_read[4] = { 0u };
+        uint32_t def_vmop[8] = { 0u };
+        uint32_t coal_alias[8];
+        uint32_t coal_list[8] = { 0u };
+        memset(coal_alias, 0xFF, sizeof(coal_alias));
+        WfB2SoaCtx ctx = { 0 };
+        ctx.inst_bb = inst_bb;
+        ctx.use_cnt = use_cnt;
+        ctx.hw_live = hw_live;
+        ctx.hw_at = hw_at;
+        ctx.tmp_at = tmp_at;
+        uint32_t term_tmp_used = 0u;
+        WfOptMop* const got = wf_b2_soa_match_block_homes(&sf, &fn, &ctx, 0u, origin, term_m, end_m, no_coal_bits,
+                                                          hw_written_bb, home_last_read, def_vmop, coal_alias, coal_list,
+                                                          &term_tmp_used);
+        const uint32_t added = cs->want_count - cs->op_count;
+        bool case_ok = got == origin - added && term_tmp_used == cs->term_used;
+        for (uint32_t i = 0u; i < cs->want_count && case_ok; i += 1u)
+        {
+            case_ok = b2_home_eq(&got[i], &cs->want[i]);
+        }
+        for (uint32_t k = 0u; k < cs->write_count && case_ok; k += 1u)
+        {
+            case_ok = hw_at[k] == cs->hw_at[k];
+        }
+        for (uint32_t v = 0u; v < ni && case_ok; v += 1u)
+        {
+            case_ok = coal_alias[v] == UINT32_MAX;
+        }
+        if (case_ok)
+        {
+            case_ok = cs->term_used != 0u ? tmp_at[0] == 0u && tmp_at[1] == cs->body_count
+                                          : tmp_at[0] == UINT32_MAX && tmp_at[1] == UINT32_MAX;
+        }
+        if (!case_ok)
+        {
+            fprintf(stderr, "SELF-TEST FAIL [home match]: %s\n", cs->name);
+            ok = false;
+        }
+    }
+    if (ok && !quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: K-Match home writes keep ties, calls, snapshots, slots, foreign and shared values\n");
+    }
     return ok;
 }
 
@@ -4451,11 +4903,11 @@ int main(int argc, char** argv)
     if (arg_ok && do_self_test)
     {
         rc = (b2_run_columns(quiet) && b2_run_self_test(dump_mop_path, quiet) && b2_run_tie_fixture(quiet) && b2_static_labels(quiet) &&
-              b2_run_float_conditions(quiet) && b2_run_described(quiet) && b2_run_graphs(quiet) && b2_run_loop_order(quiet) &&
+              b2_run_float_conditions(quiet) && b2_run_fcmp_barrier_controls(quiet) && b2_run_described(quiet) && b2_run_graphs(quiet) && b2_run_loop_order(quiet) &&
               b2_run_register_numbers(quiet) && b2_run_wide_choices(quiet) && b2_run_mask_choices(quiet) &&
               b2_run_access_choices(quiet) && b2_run_arith_choices(quiet) && b2_run_frame_places(quiet) && b2_run_far_places(quiet) && b2_run_frame_placement(quiet) && b2_run_operand_symbols(quiet) &&
               b2_run_emit_needs(quiet) && b2_run_wide_refusals(quiet) && b2_run_call_prices(quiet) && b2_run_call_choices(quiet) &&
-              b2_run_price_memory(quiet) && b2_run_many_prices(quiet) && b2_run_write_blocks(quiet) && b2_run_vec_shift_imm(quiet) &&
+              b2_run_price_memory(quiet) && b2_run_many_prices(quiet) && b2_run_write_blocks(quiet) && b2_run_branch_slots(quiet) && b2_run_home_match(quiet) && b2_run_vec_shift_imm(quiet) &&
               b2_run_fenv_roots(quiet) && b2_run_rotates(quiet) && b2_run_unused_results(quiet) && b2_run_short_stores(quiet) &&
               b2_run_agg_overlap_diff(quiet) && b2_run_agg_overlap_checker(quiet)) ? 0 : 1;
     }

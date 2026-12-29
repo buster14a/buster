@@ -379,9 +379,14 @@ compiler/generated
   today    wf_gates gen
 
 compiler/equal-to-clang
-  proves  Both drivers' code does what clang's does for every input, up to three turns of each loop, but for listed differences
+  proves  Both drivers' code does what clang's does for every input, up to three turns of each loop, but for listed differences. With --other-arch, that of both host versions' drivers
   owner   runner
   today   wf_gates equiv
+
+compiler/vector-kernels
+  proves   The AVX2 version of each vector kernel and of each operation of the vector layer does what the Zen 5 version or the AVX-512 instruction does, and the checker's own rules hold on pairs that are equal and pairs that aren't
+  owner    runner
+  today    wf_gates kernels
 
 compiler/numbers
   proves   The integer code for floating constants gives what x87, SSE, libgcc and glibc compute, bit for bit
@@ -537,9 +542,10 @@ hosts/v3-match
   owner    runner
   needs    avx512
   today    drawn.yml draw-1: Compare Zen 5 and AVX2 objects, messages and C++ output
+  today    wf_gates versions
 
 hosts/v3-gates
-  proves   Every wavefront gate passes for the AVX2 version without AVX-512 on the runner
+  proves   Every wavefront gate passes for the AVX2 version without AVX-512 on the runner, but for equiv, whose run for Zen 5 judges both versions' drivers, and kernels, which tests the same on every host
   owner    runner
   today    hosts.yml v3: Run the AVX2 wavefront gates
 
@@ -1099,6 +1105,7 @@ speed/generated-programs
 - drawn.yml draw-1: Run the wavefront gates
 - drawn.yml draw-1: Run the wavefront gates under MemorySanitizer
 - drawn.yml draw-1: Run the wavefront gates under ThreadSanitizer on the two-thread pipeline
+- 9700x.yml prepare-early
 - 9700x.yml prepare-hosted-tools
 - 9700x.yml test
 - 9700x.yml fuzz
