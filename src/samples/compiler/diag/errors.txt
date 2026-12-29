@@ -606,6 +606,13 @@ keyword_as_value|expected an expression after '='||int f(int b) { b = auto; retu
 type_as_argument|expected an expression after '('||int k(int, int); int f(int b) { return k(float, b); }
 keyword_as_left_operand|expected an expression after 'return'||int f(int b) { return register + b; }
 type_as_returned_value|expected an expression after 'return'||int f(int b) { return double; }
+typedef_as_value|expected an expression after '='||typedef int T; int f(int a) { a = T; return a; }
+typedef_as_argument|expected an expression after '('||typedef int T; int h(int, int); int f(int a) { return h(T, a); }
+typedef_as_operand|expected an expression after '*'||typedef int T; int f(int a) { return a * T; }
+typedef_in_sizeof|expected an expression after '*'||typedef int T; int f(int a) { return sizeof(a * T); }
+bracket_behind_typedef_in_sizeof|expected an expression after '*'||typedef int T; int f(int a) { return sizeof(a * T]); }
+typedef_in_generic|expected an expression after '+'||typedef int T; int f(int a) { return _Generic(a + T, int: 1); }
+keyword_in_sizeof|expected an expression after '+'||int f(int a) { return sizeof(a + auto); }
 bracket_in_typeof|unexpected ']' after 'a'||int f(int *a) { __typeof(a]) b = a; return *b; }
 va_arg_not_closed_in_braces|unexpected '}' after 'int'||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); int a[2] = { __builtin_va_arg(ap, int }; return a[0]; }
 va_arg_not_closed_at_the_end|unexpected '}' after 'int'||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return __builtin_va_arg(ap, int }
