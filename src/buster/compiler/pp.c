@@ -1012,6 +1012,30 @@ static inline bool wf_pp_id_is_defined(const WfEngine* eng, uint32_t id)
            (((eng->is_defined_bits[id >> 6] >> (id & 63u)) & 1u) != 0u);
 }
 
+static inline bool wf_pp_id_is_macro_bit(const WfEngine* eng, uint32_t id)
+{
+    return id < BUSTER_WF_MAX_IDENTS && (((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u);
+}
+
+// Whether id is one of the engine's built-in #if query operators.
+static inline bool wf_pp_is_builtin_query_id(const WfEngine* eng, uint32_t id)
+{
+    return id != 0u &&
+           (id == eng->has_builtin_id || id == eng->has_attribute_id ||
+            id == eng->has_feature_id || id == eng->has_extension_id ||
+            id == eng->has_include_id || id == eng->has_include_next_id
+#if BUSTER_WF_CXX
+            || (eng->cxx.first_query != 0u && cxx_is_query(eng, id))
+#endif
+           );
+}
+
+// Whether id is currently an active built-in query (still defined and not shadowed by a user #define).
+static inline bool wf_pp_is_active_query_id(const WfEngine* eng, uint32_t id)
+{
+    return wf_pp_is_builtin_query_id(eng, id) && wf_pp_id_is_defined(eng, id) && !wf_pp_id_is_macro_bit(eng, id);
+}
+
 static inline uint8_t wf_pp_base_kind_for_eng(const WfEngine* eng, uint32_t id)
 {
     return wf_kw_kind_for_eng(eng, id);
@@ -1388,6 +1412,7 @@ static void wf_pp_undef_id(WfEngine* eng, uint32_t id)
         }
         wf_note_snap_id(eng, id);
         const uint64_t bit = UINT64_C(1) << (id & 63u);
+        const bool was_def = (eng->is_defined_bits[id >> 6] & bit) != 0u;
         eng->is_defined_bits[id >> 6] &= ~bit;
         if ((eng->is_macro_bits[id >> 6] & bit) != 0u)
         {
@@ -1403,6 +1428,10 @@ static void wf_pp_undef_id(WfEngine* eng, uint32_t id)
             eng->macro_of_ident[id] = 0u;
             wf_pp_bump_macro_ver(eng, id);
             wf_pp_update_ident_caches(eng, id, wf_pp_base_kind_for_eng(eng, id));
+        }
+        else if (BUSTER_UNLIKELY(was_def))
+        {
+            wf_dm_touch(eng, id);
         }
     }
 }
@@ -2554,6 +2583,24 @@ static bool wf_hdr_rec_plain_cold(WfEngine* eng, WfHdrRecorder* rec, uint32_t id
     }
     *note |= BUSTER_WF_HDR_NOTE_PLAIN;
     return ok;
+}
+
+// The recorded text depends on identifier id being a built-in query: defined (is_defined_bits == 1) and not a macro (is_macro_bits == 0).
+BUSTER_WF_WARM_FE
+static void wf_hdr_rec_builtin_query_cold(WfEngine* eng, uint32_t id)
+{
+    if (eng->hdr_rec_active && id != 0u && id < BUSTER_WF_MAX_IDENTS)
+    {
+        wf_hdr_rec_dep_id_cold(eng, id, 2u, 0u);
+        if (eng->hdr_rec_active)
+        {
+            uint32_t* const note = wf_hdr_rec_note(eng->hdr_pool, eng->hdr_rec, id);
+            if ((*note & BUSTER_WF_HDR_NOTE_PLAIN) == 0u && !wf_hdr_rec_plain_cold(eng, eng->hdr_rec, id, note))
+            {
+                wf_hdr_rec_abort_cold(eng);
+            }
+        }
+    }
 }
 
 // Keeps the literal of a token of KIND, whose data becomes its place in the recording. False: there is no room.
@@ -14076,8 +14123,9 @@ static void wf_pp_handle_pragma_cold(WfEngine* eng, uint64_t q, uint64_t next)
                                 memset(&sv, 0, sizeof(sv));
                                 sv.ident_id = id;
                                 sv.was_defined = wf_pp_id_is_defined(eng, id);
-                                const uint32_t mid = wf_mid_of(eng, id);
-                                if (sv.was_defined && mid != 0u)
+                                sv.was_macro = wf_pp_id_is_macro_bit(eng, id);
+                                const uint32_t mid = sv.was_macro ? wf_mid_of(eng, id) : 0u;
+                                if (sv.was_macro && mid != 0u)
                                 {
                                     sv.saved = eng->macros[mid];
                                 }
@@ -14100,9 +14148,24 @@ static void wf_pp_handle_pragma_cold(WfEngine* eng, uint64_t q, uint64_t next)
                                         eng->pp_macro_stack[j] = eng->pp_macro_stack[j + 1u];
                                     }
                                     eng->pp_macro_sp -= 1u;
-                                    if (sv.was_defined)
+                                    if (id == eng->defined_ident_id || id == eng->va_args_ident_id)
+                                    {
+                                    }
+                                    else if (sv.was_defined && sv.was_macro)
                                     {
                                         wf_pp_install_macro_struct(eng, id, &sv.saved, false);
+                                    }
+                                    else if (sv.was_defined)
+                                    {
+                                        wf_pp_undef_id(eng, id);
+                                        wf_note_snap_id(eng, id);
+                                        wf_dm_touch(eng, id);
+                                        eng->is_defined_bits[id >> 6] |= UINT64_C(1) << (id & 63u);
+                                        const uint8_t* const qn = wf_ident_ptr(eng, id);
+                                        const uint32_t ql = (uint32_t)eng->ident_str_len[id];
+                                        const uint32_t qh = ql <= 24u ? wf_hash_24_u32(qn, ql) : wf_hash_long(qn, ql);
+                                        eng->defined_bloom[wf_bloom_word(qh)] |= wf_bloom_mask(qh);
+                                        eng->has_defines = true;
                                     }
                                     else
                                     {
@@ -14622,8 +14685,42 @@ static bool wf_pp_if_unknown_query(const WfEngine* eng, uint32_t id)
 }
 #endif
 
+// Whether id is a function-like macro (or an object-like single-identifier alias chain to one), so pre-expansion
+// leaves its parenthesized arguments untouched for the macro expander to prescan or discard.
+BUSTER_WF_COLD_END
+static bool wf_pp_is_func_macro_cold(WfEngine* eng, uint32_t id)
+{
+    bool result = false;
+    bool more = true;
+    for (uint32_t depth = 0u; depth < 4u && more; depth += 1u)
+    {
+        const uint32_t mid = wf_pp_id_is_macro_bit(eng, id) ? wf_mid_of(eng, id) : 0u;
+        more = false;
+        if (mid != 0u)
+        {
+            WfMacro* const m = &eng->macros[mid];
+            if (m->mac_kind == WF_MAC_LAZY)
+            {
+                wf_pp_materialize_macro_cold(eng, mid);
+            }
+            if (m->mac_kind == WF_MAC_FUNC)
+            {
+                result = true;
+            }
+            else if (m->mac_kind == WF_MAC_SINGLE &&
+                     (m->single_kind == WF_TOK_IDENT || m->single_kind == WF_TOK_MACRO_IDENT) &&
+                     m->single_data != id)
+            {
+                id = m->single_data;
+                more = true;
+            }
+        }
+    }
+    return result;
+}
+
 BUSTER_WF_WARM_FE
-static uint32_t wf_pp_rewrite_if_queries_cold(WfEngine* eng, const WfPpTok* in, uint32_t nin, WfPpTok* out, uint32_t cap)
+static uint32_t wf_pp_rewrite_if_queries_cold(WfEngine* eng, const WfPpTok* in, uint32_t nin, WfPpTok* out, uint32_t cap, bool pre_expand)
 {
     __builtin_assume(cap != 0u);
     uint32_t w = 0u;
@@ -14663,18 +14760,44 @@ static uint32_t wf_pp_rewrite_if_queries_cold(WfEngine* eng, const WfPpTok* in, 
             i = q;
             continue;
         }
-        if ((k == WF_TOK_IDENT || k == WF_TOK_MACRO_IDENT) &&
-            (d == eng->has_builtin_id || d == eng->has_attribute_id ||
-             d == eng->has_feature_id || d == eng->has_extension_id ||
-             d == eng->has_include_id || d == eng->has_include_next_id
-#if BUSTER_WF_CXX
-             || cxx_is_query(eng, d)
+        if (pre_expand && k == WF_TOK_MACRO_IDENT && i + 1u < nin && in[i + 1u].kind == WF_TOK_LPAREN && wf_pp_is_func_macro_cold(eng, d))
+        {
+            out[w++] = in[i++];
+            if (w < cap)
+            {
+                out[w++] = in[i++];
+            }
+            uint32_t dp = 1u;
+            while (i < nin && w < cap && dp > 0u)
+            {
+                const uint8_t ak = in[i].kind;
+                dp += ak == WF_TOK_LPAREN ? 1u : 0u;
+                dp -= ak == WF_TOK_RPAREN ? 1u : 0u;
+                out[w++] = in[i++];
+            }
+            continue;
+        }
+        const bool is_active_q = (k == WF_TOK_IDENT || k == WF_TOK_MACRO_IDENT) && wf_pp_is_active_query_id(eng, d);
+#if !BUSTER_WF_CXX
+        const bool is_unknown_q = !is_active_q && k == WF_TOK_IDENT && !wf_pp_id_is_macro_bit(eng, d) &&
+                                  i + 1u < nin && in[i + 1u].kind == WF_TOK_LPAREN && wf_pp_if_unknown_query(eng, d);
 #else
-             || (k == WF_TOK_IDENT && i + 1u < nin && in[i + 1u].kind == WF_TOK_LPAREN && wf_pp_if_unknown_query(eng, d))
+        const bool is_unknown_q = false;
 #endif
-             ) &&
+        if ((is_active_q || is_unknown_q) &&
             (BUSTER_LIKELY(i + 1u < nin && in[i + 1u].kind == WF_TOK_LPAREN) || wf_pp_if_query_fail_cold(eng)))
         {
+            if (BUSTER_UNLIKELY(eng->hdr_rec_active))
+            {
+                if (is_active_q)
+                {
+                    wf_hdr_rec_builtin_query_cold(eng, d);
+                }
+                else
+                {
+                    wf_hdr_rec_dep_id_cold(eng, d, 0u, 0u);
+                }
+            }
             uint32_t q = i + 2u;
             uint32_t dp = 1u;
             const uint32_t as = q;
@@ -14697,7 +14820,7 @@ static uint32_t wf_pp_rewrite_if_queries_cold(WfEngine* eng, const WfPpTok* in, 
 #if BUSTER_WF_CXX
             const bool operand = as != q;
 #else
-            const bool operand = wf_pp_if_query_operand(eng, d, in, as, q) || (as != q && wf_pp_if_unknown_query(eng, d));
+            const bool operand = wf_pp_if_query_operand(eng, d, in, as, q) || (as != q && is_unknown_q);
 #endif
             const int64_t val = wf_pp_eval_has_query_cold(eng, d, in, as, q); // names an open string itself (#5894)
             if (BUSTER_UNLIKELY(!operand || q == nin))
@@ -14911,13 +15034,10 @@ static inline __attribute__((always_inline)) const WfPpTok* wf_pp_eval_if_lex(Wf
         if (k == WF_TOK_IDENT || k == WF_TOK_MACRO_IDENT)
         {
             const uint32_t d = raw[i].data;
-            if (d == eng->defined_ident_id || d == eng->has_builtin_id || d == eng->has_attribute_id ||
-                d == eng->has_feature_id || d == eng->has_extension_id ||
-                d == eng->has_include_id || d == eng->has_include_next_id
-#if BUSTER_WF_CXX
-                || cxx_is_query(eng, d)
-#else
-                || (!has_q && k == WF_TOK_IDENT && i + 1u < nr && raw[i + 1u].kind == WF_TOK_LPAREN && wf_pp_if_unknown_query(eng, d))
+            if (d == eng->defined_ident_id || wf_pp_is_active_query_id(eng, d)
+#if !BUSTER_WF_CXX
+                || (!has_q && k == WF_TOK_IDENT && !wf_pp_id_is_macro_bit(eng, d) &&
+                    i + 1u < nr && raw[i + 1u].kind == WF_TOK_LPAREN && wf_pp_if_unknown_query(eng, d))
 #endif
                 )
             {
@@ -14929,7 +15049,7 @@ static inline __attribute__((always_inline)) const WfPpTok* wf_pp_eval_if_lex(Wf
     uint32_t np = nr;
     if (has_q)
     {
-        np = wf_pp_rewrite_if_queries_cold(eng, raw, nr, pre, b->cap);
+        np = wf_pp_rewrite_if_queries_cold(eng, raw, nr, pre, b->cap, true);
         pre_ptr = pre;
         has_m = false;
         for (uint32_t i = 0u; i < np; i += 1u)
@@ -14954,6 +15074,10 @@ static inline __attribute__((always_inline)) const WfPpTok* wf_pp_eval_if_lex(Wf
                 if (mid != 0u)
                 {
                     wf_hdr_rec_use_macro_cold(eng, mid);
+                }
+                else if (wf_pp_id_is_defined(eng, d))
+                {
+                    wf_hdr_rec_builtin_query_cold(eng, d);
                 }
                 else
                 {
@@ -15373,7 +15497,7 @@ static inline __attribute__((always_inline)) int64_t wf_pp_eval_if_expanded(WfEn
         }
         if (!regrown)
         {
-            nf = wf_pp_rewrite_if_queries_cold(eng, b->exp, ne, b->fin, b->cap);
+            nf = wf_pp_rewrite_if_queries_cold(eng, b->exp, ne, b->fin, b->cap, false);
             fin = b->fin;
             if (BUSTER_UNLIKELY(eng->hdr_rec_active))
             {
@@ -15388,6 +15512,10 @@ static inline __attribute__((always_inline)) int64_t wf_pp_eval_if_expanded(WfEn
                         if (mid != 0u)
                         {
                             wf_hdr_rec_use_macro_cold(eng, mid);
+                        }
+                        else if (wf_pp_id_is_defined(eng, d))
+                        {
+                            wf_hdr_rec_builtin_query_cold(eng, d);
                         }
                         else
                         {
@@ -15963,7 +16091,7 @@ static bool wf_ifx_expand(WfIfx* x, const WfIfxTok* toks, uint32_t n, WfIfxTok* 
         {
             int64_t v = 0;
             uint32_t nx = i;
-            ok = wf_ifx_defined(x, toks, n, i, &v, &nx);
+            ok = !keep_fn_names && wf_ifx_defined(x, toks, n, i, &v, &nx);
             const WfIfxTok nt = wf_ifx_num(v, false);
             ok = ok && wf_ifx_push(out, nout, &nt);
             i = nx;
@@ -15982,12 +16110,7 @@ static bool wf_ifx_expand(WfIfx* x, const WfIfxTok* toks, uint32_t n, WfIfxTok* 
                 hash = t.u.s.len <= 24u ? wf_hash_24_u32(name, t.u.s.len) : wf_hash_long(name, t.u.s.len);
             }
         }
-        ok = id == 0u || (id != eng->has_builtin_id && id != eng->has_attribute_id && id != eng->has_feature_id &&
-                          id != eng->has_extension_id && id != eng->has_include_id && id != eng->has_include_next_id &&
-#if BUSTER_WF_CXX
-                          !cxx_is_query(eng, id) &&
-#endif
-                          id != eng->defined_ident_id);
+        ok = id == 0u || (!wf_pp_is_active_query_id(eng, id) && id != eng->defined_ident_id);
         if (!ok)
         {
             break;
@@ -16438,9 +16561,13 @@ static void wf_pp_if_note_name_cold(WfEngine* eng, const uint8_t* name, uint32_t
     {
         wf_hdr_rec_use_macro_cold(eng, mid);
     }
+    else if (eng->hdr_rec_active && id != 0u && wf_pp_id_is_defined(eng, id))
+    {
+        wf_hdr_rec_builtin_query_cold(eng, id);
+    }
     else if (eng->hdr_rec_active)
     {
-        wf_hdr_rec_dep_cold(eng, name, len, hash, id != 0u && wf_pp_id_is_defined(eng, id) ? 2u : 0u, 0u);
+        wf_hdr_rec_dep_cold(eng, name, len, hash, 0u, 0u);
     }
 }
 
@@ -16485,25 +16612,25 @@ static bool wf_pp_if_id_is_operand(WfEngine* eng, uint32_t id)
         const bool single = m->mac_kind == WF_MAC_SINGLE;
         const bool integer = single ? m->single_kind == WF_TOK_INT || m->single_kind == WF_TOK_INT64
                                     : m->mac_kind != WF_MAC_FUNC && (m->flags & BUSTER_WF_MAC_HAS_INT) != 0u;
-        ok = macro ? integer : !wf_pp_id_is_defined(eng, id);
+        ok = macro ? integer : (!wf_pp_id_is_defined(eng, id) && id != eng->defined_ident_id);
         more = macro && single && m->single_kind == WF_TOK_IDENT && m->single_data != id;
         id = m->single_data;
     }
     return ok;
 }
 
-// The same for the len bytes at name. An argument's name may have a meaning, as `__builtin_expect` in a query, but no macro.
+// The same for the len bytes at name. A name that is a macro, defined, or an active built-in query is refused here.
 BUSTER_WF_END_OZ
 static bool wf_pp_if_name_is_operand(WfEngine* eng, const uint8_t* name, uint32_t len, bool argument)
 {
+    BUSTER_UNUSED(argument);
     const uint32_t id = wf_pp_if_lookup(eng, name, len);
-    const bool macro = id < BUSTER_WF_MAX_IDENTS && (((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u);
 #if BUSTER_WF_CXX
     const bool word = len <= BUSTER_CXX_IF_WORD_BYTES && cxx_text_if_word(eng, name, len) != 0u;
 #else
     const bool word = false;
 #endif
-    return id != 0u && !word && ((argument && !macro) || wf_pp_if_id_is_operand(eng, id));
+    return id != 0u && !word && wf_pp_if_id_is_operand(eng, id);
 }
 
 BUSTER_WF_END_OZ
@@ -16511,6 +16638,19 @@ static bool wf_pp_if_name_is_macro(WfEngine* eng, const uint8_t* name, uint32_t 
 {
     const uint32_t id = wf_pp_if_lookup(eng, name, len);
     return id < BUSTER_WF_MAX_IDENTS && ((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u;
+}
+
+// Whether name[0..len), found at index query in wf_if_query_names, is currently an active query for a skipped #if operand.
+BUSTER_WF_END_OZ
+static bool wf_pp_if_dead_query_ok(WfEngine* eng, const uint8_t* name, uint32_t len, uint32_t query)
+{
+    const uint32_t id = wf_pp_if_lookup(eng, name, len);
+#if BUSTER_WF_CXX
+    BUSTER_UNUSED(query);
+    return wf_pp_is_active_query_id(eng, id);
+#else
+    return query < BUSTER_WF_IF_QUERIES ? wf_pp_is_active_query_id(eng, id) : !wf_pp_id_is_macro_bit(eng, id);
+#endif
 }
 
 // Whether the function-like macro name takes args arguments and its body is operands and operators in turn, its parentheses closed,
@@ -16584,7 +16724,7 @@ static bool wf_pp_if_call_has_form(WfEngine* eng, const uint8_t* name, uint32_t 
             const uint32_t query = d < BUSTER_WF_MAX_IDENTS ? wf_if_query_cold(wf_ident_ptr(eng, d), (uint32_t)eng->ident_str_len[d]) : UINT32_MAX;
             ok = want_operand && args == 1u && query >= 2u && query != UINT32_MAX && eng->pp_tok_kind[i + 2u] == WF_TOK_PP_PARAM &&
                  eng->pp_tok_kind[i + 3u] == WF_TOK_RPAREN && !wf_num_digit(last[0]) && !wf_pp_if_name_is_macro(eng, last, last_len) &&
-                 !wf_pp_if_name_is_macro(eng, wf_ident_ptr(eng, d), (uint32_t)eng->ident_str_len[d]);
+                 wf_pp_if_dead_query_ok(eng, wf_ident_ptr(eng, d), (uint32_t)eng->ident_str_len[d], query);
             want_operand = false;
             i += 3u;
         }
@@ -16673,9 +16813,7 @@ static inline __attribute__((always_inline)) bool wf_ifx_order(
 
 static inline __attribute__((always_inline)) bool wf_ifx_plain_name(const WfEngine* eng, uint32_t id)
 {
-    return id != 0u && id < BUSTER_WF_MAX_IDENTS && id != eng->defined_ident_id &&
-           id != eng->has_builtin_id && id != eng->has_attribute_id && id != eng->has_feature_id &&
-           id != eng->has_extension_id && id != eng->has_include_id && id != eng->has_include_next_id;
+    return id != 0u && id < BUSTER_WF_MAX_IDENTS && id != eng->defined_ident_id && !wf_pp_is_active_query_id(eng, id);
 }
 
 // Match the scalar cases of wf_ifx_expand, including integer-valued lazy
@@ -17016,11 +17154,6 @@ static bool wf_pp_if_name_value(WfEngine* eng, const uint8_t* s, uint32_t ns, ui
 // ---------------------------------------------------------------------------
 // 9. Tile-Level AVX-512 Macro Detection & Fast-Path / Prosser Expansion
 // ---------------------------------------------------------------------------
-
-static inline bool wf_pp_id_is_macro_bit(const WfEngine* eng, uint32_t id)
-{
-    return id < BUSTER_WF_MAX_IDENTS && (((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u);
-}
 
 static inline bool wf_pp_single_is_plain(const WfEngine* eng, const WfMacro* mac)
 {

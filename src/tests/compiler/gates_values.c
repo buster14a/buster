@@ -2657,6 +2657,25 @@ static const WfVlRow wf_vl_condition[] = {
     { "#define F(a) a\n#define U_A 1\n#define U_B \"s\"\n#define M(a) __has_attribute (a)\n#if 0 && F(F(1))\n#endif", NULL, true },
     { "#define F(a) (a)\n#define U_A 1\n#define U_B \"s\"\n#define M(a) __has_attribute (a)\n#if 0 && F((1))\n#endif", NULL, true },
     { "#define F(a) (a)\n#define U_A 1\n#define U_B \"s\"\n#define M(a) __has_attribute (a)\n#if 0 && F(1\n#endif", NULL, false },
+    // Redefined and undefined built-in queries and `defined` behind macros (#6418).
+    { "#define __has_feature(x) 1\n#if __has_feature(zzz) && !__has_feature\n#endif", NULL, true },
+    { "#define __has_feature 1\n#if __has_feature\n#endif", NULL, true },
+    { "#define __has_include(x) 1\n#if __has_include(<no/such.h>) && __has_include()\n#endif", NULL, true },
+    { "#define __has_feature(x) 1 +\n#if 0 && __has_feature(a)\n#endif", NULL, false },
+    { "#define __has_feature(x) __has_feature(x)\n#if __has_feature(c_static_assert)\n#endif", NULL, false },
+    { "#define __has_feature 0\n#if __has_feature(1)\n#endif", NULL, false },
+    { "#undef __has_feature\n#if __has_feature\n#endif", NULL, true },
+    { "#undef __has_feature\n#if __has_feature(c_static_assert)\n#endif", NULL, false },
+    { "#undef __has_feature\n#if 0 && __has_feature(c_static_assert)\n#endif", NULL, false },
+    { "#undef __has_include\n#if 0 && __has_include(<stdio.h>)\n#endif", NULL, false },
+    { "#define W(x) __has_attribute(x)\n#undef __has_attribute\n#if 0 && W(unused)\n#endif", NULL, false },
+    { "#define __has_c_attribute(x) __has_c_attribute(x)\n#if __has_c_attribute(nodiscard)\n#endif", NULL, false },
+    { "#define D defined\n#if 0 && D\n#endif", NULL, false },
+    { "#define F(x) (x)\n#if 0 && F(defined)\n#endif", NULL, false },
+    { "#define F(x) (x)\n#if 0 && F(__has_feature)\n#endif", NULL, false },
+    { "#define F(x) 1\n#if F(defined) && F(__has_feature)\n#endif", NULL, true },
+    { "#define F(x) x\n#if F(defined(X))\n#endif", NULL, false },
+    { "#define F(x) def##x\n#if 0 && F(ined)\n#endif", NULL, false },
 };
 
 static const WfVlRow wf_vl_number[] = {

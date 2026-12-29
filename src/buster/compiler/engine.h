@@ -2471,6 +2471,7 @@ struct WfMacroSaved
 {
     uint32_t ident_id;
     bool was_defined;
+    bool was_macro;
     WfMacro saved;
 };
 
