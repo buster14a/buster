@@ -3,7 +3,7 @@
 You work for the session that leads this (`claude/ecstatic-newton-c7koz0`). Your brief names your job, the files you own and the pass condition.
 
 **The goal.** `buster-cc` compiles C on one thread, in a cold fresh process, to a standalone object. It should get as fast as it can: no daemon, no
-cache or snapshot between invocations, no shortcut for one corpus, the same generated code. Base **B** is `26917b5f8d1691296de927f8d7976c94417bcb29`. Your branch starts at the commit that your brief names,
+cache or snapshot between invocations, no shortcut for one corpus, the same generated code. Base **B** is `b376142cdb7bb70342ae96e25be132e55cfb1c48`: main at `816ee566` (which has #6826) and one fix, the head of `claude/ecstatic-newton-c7koz0-fixes`. Your branch starts at the commit that your brief names,
 which holds B and what is merged so far. `STATUS.md` beside this file has the state of the whole work, where the time goes, and what was rejected.
 
 **Fixed rules**
@@ -23,6 +23,8 @@ research/wf0c-next/tools`, and don't commit it). `tools/setup.sh DIR` prepares a
   The kit's own model has 0.17, 26 and 8 an L1I miss. Zen 5
   loses 41 to 54% of its dispatch slots waiting for instructions, so added code costs more than its instructions say, and fewer instructions are not
   always less time. Wall time in a container only shows effects of 2% and more.
+- `tools/batchfuzz.py` compares random batches with single compiles, `tools/deffuzz.py` random programs of `#define`, `#undef` and conditions with B (`MILD=1` for ones that are mostly valid). Run both for anything that touches
+  preprocessing or what a batch keeps.
 - Before you build something large, find the cheapest experiment that could kill it. A rejected idea is a result: say what you expected, what you
   measured and why it lost.
 - `docs/measurements` in `buster14a/buster-performance` has what was tried before. Don't repeat it without a new mechanism.

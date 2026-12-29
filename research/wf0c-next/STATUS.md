@@ -9,6 +9,11 @@ For whoever continues this. It is removed from the branch before the pull reques
 - This branch holds B, the workers' heads that are merged, and the lead's work. Goal: 1.5x over A on 8 of 11 rows, 3 of the 5 single files among them, and 1.25x on every other row.
 - Rows: ctest220, lua33, musl1336, sqlite3, shell, raddbg, radbin, lnk (one process each), and ctest220:1, lua33:1, musl1336:1 (one process a file).
 
+## Bases since 12:25 UTC
+
+#6826 was merged into main at 09:47 (head `de36fcc4`). This branch has main (`816ee566`) in it since `f7a33e1c`. The baselines are now **A** = `d916139e` (main right before that merge), **B** = `de36fcc4`; objects and messages are compared with
+`b376142c` (main and one fix: a batch refused valid code when a comment stands right in front of an `#include`, #6932). `h18` times A, B, main and this branch.
+
 ## Where we stand (9700X, one placement and file copy an arm: tuning runs)
 
 `h14`, 107 rounds, 11:30 UTC, with the memory worker's `35648a49`. "now" is `e498d2aa`; "over B" is its speedup over #6826's head alone.
@@ -28,7 +33,12 @@ For whoever continues this. It is removed from the branch before the pull reques
 | musl1336:4 | 80.148 | 1.120 | 1.498 | 1.338 |
 | geometric mean | | 1.070 | 1.230 | 1.149 |
 
-Since then: the define loop's shorter chain (`h15`: musl1336:4 1.008 more), and the macro worker's `97ec4cca` merged as `d5ac303f` (`h16` queued).
+Since then: the define loop's shorter chain (`h15`: musl1336:4 1.008 more), and the macro worker's `97ec4cca` merged as `d5ac303f`. `h16` (147 rounds), that merge over this branch before it: lua33 **1.118**, lua33:1 **1.046**,
+radbin 1.029, lnk 1.023, ctest220 1.009, sqlite3 1.006, shell 1.004, raddbg 1.004, musl1336:4 0.992, ctest220:1 0.985, **musl1336 0.976** (the old plan compiler runs again in every file of the batch, and one page more a process; the
+macro worker is on it).
+
+`h17` (85 rounds), workers' branches over their start: names `3c02e04a` 1.014 on average (lnk 1.022, musl1336:4 1.021, radbin 1.018, raddbg and shell 1.017, lua33:1 1.016, sqlite3 1.011, ctest220:1 0.999); declarations `8f89be26` 1.006 (lua33
+1.018, shell 1.017, lnk 1.015, sqlite3 1.012, ctest220:1 0.991, musl1336:4 0.996); memory `f065e162` raddbg 1.007, the rest level.
 
 What single changes were worth (ratio to the build before):
 
@@ -42,7 +52,8 @@ What single changes were worth (ratio to the build before):
 | `h15` | the next #define's place from the newlines alone | musl1336:4 1.008 |
 
 **Where the user cycles stall** (`st1`, counters of the 9700X on `vS1`): in every row 18 to 23% of them pass with nothing retired because the oldest instruction is a load that isn't complete, and 11 to 19%
-because there is no instruction at all. The model has no such cost. Nobody has worked on it yet; `tools/loads.sh` samples it by address.
+because there is no instruction at all. The model has no such cost. `ld1` sampled it by address (`profile-9700x/stalls-by-function.txt`): the waits for loads are spread like the cycles, and few of those loads come from beyond L2. They are the 4
+to 14 cycles that the first loads behind a misprediction take, so there is nothing to prefetch.
 
 | row | Mcycles | waits for a load | front end empty | mispredictions K | loads from L3 K |
 |---|---:|---:|---:|---:|---:|
@@ -161,3 +172,24 @@ A process that only exits takes 18.3 us, about 100,000 cycles.
 - **Line columns for directives, or directives over tokens** (designed in detail, not built): a decode with all carries costs about 130 operations for 64 bytes, as much as the loop needs for each line now, and comments' ends would mispredict as
   before. The estimate shrank from 13% to 3 or 4% of a Lua file.
 - **A call's six values loaded as they were stored** (`h12`): level. The samples behind it were mispredictions of the loop in front of the call.
+- **Other tile sizes** (`ti2`: 32 K, 48 K and 64 K tokens): user cycles within 0.5% on sqlite3, shell, raddbg and radbin.
+- **Reading large headers instead of mapping them**: raddbg maps 27 MB in 47 files at 1,040 cycles a page, in and out. Reading costs about the same: the page's descriptor misses the cache either way, and the copy needs memory that has to
+  be cleared. Below 256 KB the mapping itself costs more than it saves (`h19` times three limits).
+- **Small pages instead of the 2 MB page in .bss** for small processes: a musl file touches 184 small pages there, a Lua file 272, three times the price of the large one. c-testsuite's small files touch 29 and don't take it.
+- **A lexer that masks comments and strings out** instead of stopping at them: 20 instructions more for each 64 bytes, against 0.8 mispredictions and 100 instructions for each comment: +0.8% on sqlite3 at best, and slower on raddbg.
+- **The fixed cost of a file in a batch** is 1,000 to 1,800 cycles, 3% of a c-testsuite program.
+
+## What a directive line costs (measured cycles over the lines that `tools/kc.py` counts)
+
+| unit | lines handled | #defines that wait | skipped groups (bytes) | cycles a line, all directive functions |
+|---|---:|---:|---:|---:|
+| a musl file | 713 | 672 | 312 (29 K) | 131 |
+| a Lua file | 2,501 | 1,092 | 487 (147 K) | 236 |
+| a c-testsuite file | 277 | 86 | 62 (12 K) | 200 |
+| shell.c | 7,092 | 0 | 1,249 (968 K) | 360 |
+| sqlite3.c | 11,855 | 0 | 2,557 (3.6 M) | 370 |
+| radbin | 16,259 | 0 | 1,893 (981 K) | 360 |
+| lnk | 16,699 | 0 | 2,019 (1.1 M) | 323 |
+| raddbg | 31,158 | 0 | 2,704 (1.9 M) | 337 |
+
+At musl's price shell.c would take 10% less time, sqlite3.c and radbin 6 to 7%, lnk 5.6%, raddbg 4%. A worker for this starts when the memory worker is done.
