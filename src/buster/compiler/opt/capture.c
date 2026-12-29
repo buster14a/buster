@@ -441,7 +441,7 @@ static void wf_opt_seed_predefs_cold(WfEngine* eng)
             { BUSTER_WF_ISA_SSE4_1, "__SSE4_1__ 1" },
             { BUSTER_WF_ISA_SSE4_2, "__SSE4_2__ 1" },
             { BUSTER_WF_ISA_POPCNT, "__POPCNT__ 1" },
-            // CX16 has no macro: __GCC_HAVE_SYNC_COMPARE_AND_SWAP_16 promises a __sync builtin that is refused (#5611).
+            { BUSTER_WF_ISA_CX16, "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_16 1" },
             { BUSTER_WF_ISA_LAHF_SAHF, "__LAHF_SAHF__ 1" },
             { BUSTER_WF_ISA_CRC32, "__CRC32__ 1" },
             { BUSTER_WF_ISA_AVX, "__AVX__ 1" },
@@ -498,6 +498,7 @@ static void wf_opt_seed_predefs_cold(WfEngine* eng)
             { BUSTER_WF_ISA_ZNVER5_TUNE, "__znver5__ 1" },
         };
         const uint64_t isa = cfg->isa_mask;
+        eng->target_cx16 = (isa & BUSTER_WF_ISA_CX16) != 0u;
         for (uint32_t i = 0u; i < (uint32_t)(sizeof(isa_macros) / sizeof(isa_macros[0])); i += 1u)
         {
             if ((isa & isa_macros[i].bit) != 0u)
@@ -711,6 +712,7 @@ static bool wf_opt_init_cold(WfEngine* eng, WfOptCtx* opt, const WfOptCfg* cfg)
     memset(opt, 0, sizeof(*opt));
     opt->cfg = *cfg;
     opt->cfg.isa_mask = wf_opt_resolve_isa_mask_cold(&opt->cfg);
+    eng->target_cx16 = (opt->cfg.isa_mask & BUSTER_WF_ISA_CX16) != 0u;
     if (!opt->cfg.strict_aliasing_explicit)
     {
         opt->cfg.strict_aliasing = (opt->cfg.opt_level == WF_OPT_O2 || opt->cfg.opt_level == WF_OPT_O3 ||

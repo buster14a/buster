@@ -2205,7 +2205,7 @@ static WfCeVal wf_ce_primary_cold(WfEngine* eng, WfCe* c)
     }
     else if (k == WF_TOK_IDENT && call)
     {
-        if (eng->binds[datas[p]] != 0u || wf_atomic_builtin_of(eng, datas[p]) == NULL)
+        if (eng->binds[datas[p]] != 0u || (wf_atomic_builtin_of(eng, datas[p]) == NULL && wf_sync_builtin_of(eng, datas[p]) == NULL))
         {
             wf_check_unknown_builtin_cold(eng, datas[p]);
         }

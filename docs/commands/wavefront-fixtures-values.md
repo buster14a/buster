@@ -504,3 +504,13 @@ Part of [the wavefront guide](wavefront.md).
   pointer pairs, operand conversions, side-effecting memory-order/weak/size/pointer arguments, unevaluated
   `always_lock_free` pointers in constant and runtime contexts, used and unused results, and four-thread contention on
   spinlocks, bitwise RMWs, and 24-byte compare-exchange, on both drivers against clang and across tile targets 16 to 80.
+- `sync_builtins.c` ([#5565](https://github.com/buster14a/buster/issues/5565)): all 16 legacy GNU `__sync_*`
+  builtins (`fetch_and_{add,sub,or,and,xor,nand}`, `{add,sub,or,and,xor,nand}_and_fetch`,
+  `{bool,val}_compare_and_swap`, `lock_test_and_set`, `lock_release`) plus `__sync_synchronize` across 1, 2, 4
+  and 8-byte signed/unsigned integers, `_Bool` and pointers (unscaled raw-byte pointer step, CAS, test-and-set,
+  release), operand conversions (`float`/`double` to integer, `unsigned char` to `_Bool`, cross-width),
+  unevaluated optional trailing fence-list arguments, used and unused results, live values across calls,
+  `__has_builtin`, `__GCC_HAVE_SYNC_COMPARE_AND_SWAP_{1,2,4,8}`, `sizeof`/`_Generic` typing, and 4-thread
+  barrier-synchronized contention (including a `lock_test_and_set`/`lock_release` spinlock); 16-byte `__int128`
+  `__sync_*` under `-mcx16` (`cmpxchg16b`, no libatomic calls) and baseline refusal are checked in `wf_opt_sync16`
+  and `wf_vl_features`.

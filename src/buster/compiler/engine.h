@@ -3643,6 +3643,7 @@ struct WfEngine
     uint32_t has_include_id;
     uint32_t has_include_next_id;
     bool pp_strict_ansi;
+    bool target_cx16;
     bool pp_nostdinc;
     bool pp_sys_dirs_inited;
     bool pp_base_seeded;
