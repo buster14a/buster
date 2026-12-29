@@ -153,6 +153,8 @@ Part of [the wavefront guide](wavefront.md).
   does (`BUSTER_WF_EXPR_OSP_LIMIT`), as does a 16th cast, and `wf_sreg` has 128 entries, past the highest index
   that limit allows (71). The `values` suite requires that diagnostic, within 10 seconds, one past each limit and for
   968- and 2000-term `?:` chains, all of which clang compiles.
+- `loop_return.c` ([#6715](https://github.com/buster14a/buster/issues/6715)): a `return` that is the last statement of its
+  function, in a loop without braces. The loop's step and way back come behind it, not the epilogue, so it needs its jump.
 - `stmt_expr_return.c` and `stmt_expr_live.c` ([#6035](https://github.com/buster14a/buster/issues/6035)): a `return` in a
   statement expression, the second with values live around it.
   A `return` at the end of the text being lowered falls into the epilogue without a jump, which is right only for a
@@ -532,3 +534,9 @@ Part of [the wavefront guide](wavefront.md).
   cold-fallback boundaries (`> 6` GP, `> 8` XMM, SysV non-splitting overflow, `> 16 B` hidden `sret`,
   `_Bool`, variadic, and indirect calls). Verified against clang, at every tile target from 16 to 80, and
   under ASan+UBSan in `san`.
+- `switch_i128.c` ([#6239](https://github.com/buster14a/buster/issues/6239)): 128-bit `switch` dispatch on signed
+  and unsigned `__int128` in both `buster-cc` and `buster-opt` (zero fallbacks): cases differing only in the high
+  64 bits, negative and extreme constants, GNU case ranges (empty, full, spans above 2^64, crossing 0/2^64/2^127),
+  signed/unsigned 32- and 64-bit enumerators, fallthrough, missing default, nested mixed-width switches, loops with
+  mutation and side effects, constant selectors, 52 cases, pointers and globals. Verified against clang, at every
+  tile target from 16 to 80, and under ASan+UBSan in `san`.
