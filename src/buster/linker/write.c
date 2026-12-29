@@ -620,6 +620,15 @@ typedef enum ExecutableCause
     EXECUTABLE_CAUSE_UNSUPPORTED_EMIT_RELOCS,
     EXECUTABLE_CAUSE_UNSUPPORTED_EMIT_RELOCS_FILL,
     EXECUTABLE_CAUSE_UNSUPPORTED_GOT,
+    EXECUTABLE_CAUSE_UNSUPPORTED_SCRIPT_NEEDED,
+    EXECUTABLE_CAUSE_UNSUPPORTED_SCRIPT_COPY,
+    EXECUTABLE_CAUSE_UNSUPPORTED_SCRIPT_IFUNC,
+    EXECUTABLE_CAUSE_UNSUPPORTED_SCRIPT_TLS,
+    EXECUTABLE_CAUSE_UNSUPPORTED_SCRIPT_PHDRS,
+    EXECUTABLE_CAUSE_UNSUPPORTED_SCRIPT_DYNAMIC,
+    EXECUTABLE_CAUSE_SCRIPT_ASSERT,
+    EXECUTABLE_CAUSE_SCRIPT_ORPHAN,
+    EXECUTABLE_CAUSE_SCRIPT_SECTION,
     // EXECUTABLE_ERROR_RELOCATION: a text relocation, a 32-bit absolute value that needs a load address, an
     // unrelocatable use of a dynamic symbol, address 0, an absolute symbol, or a shared library's rule.
     EXECUTABLE_CAUSE_RELOCATION_TEXT,
@@ -867,11 +876,13 @@ struct ExecutableOptions
     // and not with emit_relocs: a scripted, a 32-bit or an --emit-relocs output keeps every CIE.
     bool pool_cies;
     // --build-id's style (#5044): 0 the writer's own 16-byte hash, 1 sha1 (20 bytes), 2 md5 (16), 3 uuid (16 random
-    // bytes), 4 build_id's build_id_length bytes exactly, BUSTER_EXECUTABLE_BUILD_ID_NONE no note (#5848). A scripted
-    // layout writes its own hash for every style but the last.
+    // bytes), 4 build_id's build_id_length bytes exactly, BUSTER_EXECUTABLE_BUILD_ID_NONE no note (#5848).
+    // `build_id_given` records whether --build-id (other than =none) was requested explicitly, which a scripted layout
+    // uses to decide whether a script-named .note.gnu.build-id without PHDRS emits a build-id note.
     uint32_t build_id_style;
     const uint8_t* build_id;
     uint32_t build_id_length;
+    bool build_id_given;
     // For a link whose atoms' bytes are borrowed from files mapped privately (link-foreign's): each chunk is copied into
     // a lane's buffer, patched there, hashed and written from it, so that the atoms' bytes are only read. Patched in
     // place, each page of a mapped file would be copied on its first write. An output written in order (a FIFO) is
