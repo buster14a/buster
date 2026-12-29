@@ -869,6 +869,7 @@ static void wf_raw_full_cold(WfTile* tile, uint32_t keep)
     tile->raw_window = NULL;
 }
 
+#include <buster/os.c>
 #include <buster/compiler/number.c>
 #include <buster/compiler/integer.c>
 #include <buster/compiler/lex.c>

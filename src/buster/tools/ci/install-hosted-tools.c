@@ -454,6 +454,23 @@ static void run_setup_build_tools(const char* parent)
     }
 }
 
+// What an environment variable of 0 or 1 says, or WITHOUT where it isn't set.
+static bool asked_for(const char* variable, bool without)
+{
+    const char* value = getenv(variable);
+    bool result = without;
+    if (value != NULL && value[0] != 0)
+    {
+        result = strcmp(value, "1") == 0;
+        if (!result && strcmp(value, "0") != 0)
+        {
+            fprintf(stderr, "install-hosted-tools: %s must be 0 or 1\n", variable);
+            exit(2);
+        }
+    }
+    return result;
+}
+
 static int main_install(int argc, char** argv)
 {
     if (argc != 2)
@@ -467,14 +484,9 @@ static int main_install(int argc, char** argv)
         fputs("install-hosted-tools: BUSTER_HOSTED_RELEASES is required\n", stderr);
         exit(1);
     }
-    const char* llvm_libraries_value = getenv("BUSTER_HOSTED_LLVM_LIBRARIES");
-    const char* llvm_libraries_text = llvm_libraries_value != NULL && llvm_libraries_value[0] != 0 ? llvm_libraries_value : "1";
-    bool include_llvm_libraries = strcmp(llvm_libraries_text, "1") == 0;
-    if (!include_llvm_libraries && strcmp(llvm_libraries_text, "0") != 0)
-    {
-        fputs("install-hosted-tools: BUSTER_HOSTED_LLVM_LIBRARIES must be 0 or 1\n", stderr);
-        exit(2);
-    }
+    bool include_llvm_libraries = asked_for("BUSTER_HOSTED_LLVM_LIBRARIES", true);
+    // clang's C library, 207 MB on disk, which only modules.c's builder needs.
+    bool include_libclang = asked_for("BUSTER_HOSTED_LIBCLANG", false);
     const char* root = argv[1];
     struct stat info;
     if (lstat(root, &info) == 0 || errno != ENOENT || !resolve_tools() || !resolve_release_tool())
@@ -523,7 +535,7 @@ static int main_install(int argc, char** argv)
         exit(1);
     }
     // hosted-release.c owns the member list, which its reduced archive shares.
-    char* extract_llvm[] = { release_tool, "extract-llvm", (char*)releases, llvm, include_llvm_libraries ? "1" : "0", NULL };
+    char* extract_llvm[] = { release_tool, "extract-llvm", (char*)releases, llvm, include_llvm_libraries ? "1" : "0", include_libclang ? "1" : "0", NULL };
     status = run_command(extract_llvm, -1);
     if (status != 0)
     {
@@ -552,6 +564,16 @@ static int main_install(int argc, char** argv)
         format_text(path, sizeof(path), "%s/bin/%s", llvm, tools[i]);
         if (access(path, X_OK) != 0)
         {
+            exit(1);
+        }
+    }
+    if (include_libclang)
+    {
+        char path[PATH_MAX];
+        format_text(path, sizeof(path), "%s/lib/libclang.so", llvm);
+        if (access(path, R_OK) != 0)
+        {
+            fputs("install-hosted-tools: the release has no lib/libclang.so\n", stderr);
             exit(1);
         }
     }

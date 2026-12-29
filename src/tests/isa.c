@@ -2781,9 +2781,13 @@ static bool wf_isa_audit_repo(const char* repo, uint32_t* out_header_ops, uint32
         }
     }
 
-    // Scan the drivers and the system layer.
+    // Scan the drivers and the base's modules that the engine is built with. isa.h isn't one of them: it defines the operations.
     static const char* const driver_files[] = {
+        "src/buster/base.h",
         "src/buster/os.h",
+        "src/buster/os.c",
+        "src/buster/cpu.h",
+        "src/buster/cpu.c",
         "src/buster/app/cc.c",
         "src/buster/app/cc_start.c",
         "src/buster/app/opt.c",

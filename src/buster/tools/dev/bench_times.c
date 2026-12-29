@@ -50,7 +50,7 @@ struct TimesScenario
     const char* name;
     const char* title;
     const char* config;
-    const char* files[2]; // of an edit: the first that a tree has
+    const char* files[3]; // of an edit: the first that a tree has
     const char* old_text;
     const char* new_text;
 };
@@ -61,8 +61,8 @@ static const TimesScenario times_scenarios[] = {
     { "develop", "Clean, Develop", "Develop", { NULL }, NULL, NULL },
     { "base", "A declaration in the shared header", "Develop", { "src/buster/base.h" }, "#define BUSTER_UNUSED(value) ((void)(value))\n",
       "#define BUSTER_UNUSED(value) ((void)(value))\nint buster_build_edit(int value);\n" },
-    { "arena", "A declaration beside the arena's", "Develop", { "src/buster/lane.c", "src/buster/compiler/lane.c" }, "static BUSTER_MAYBE_UNUSED void arena_release(Arena* arena);\n",
-      "static BUSTER_MAYBE_UNUSED void arena_release(Arena* arena);\nvoid arena_build_edit(Arena* arena);\n" },
+    { "arena", "A declaration beside the arena's", "Develop", { "src/buster/arena.h", "src/buster/lane.c", "src/buster/compiler/lane.c" }, "void arena_release(Arena* arena);\n",
+      "void arena_release(Arena* arena);\nvoid arena_build_edit(Arena* arena);\n" },
     { "import", "A function of the linker", "Develop", { "src/buster/linker/import.c", "src/buster/compiler/import.c" }, " && header->sh_size % entry_size == 0;", " && header->sh_size % entry_size == 0 && header->sh_size != 1;" },
     { "lower", "A function of the C compiler", "Develop", { "src/buster/compiler/lower.c", "src/buster/compiler/c_wavefront_lower.c" }, "return n->byte_off <= f->byte_off && ", "return n->byte_off < f->byte_off && " },
 };
@@ -143,7 +143,7 @@ static bool times_wanted(const TimesSettings* settings, uint32_t scenario)
 static char* times_text(const char* tree, const TimesScenario* scenario, const char** path)
 {
     char* text = NULL;
-    for (uint32_t i = 0u; text == NULL && i < 2u && scenario->files[i] != NULL; i += 1u)
+    for (uint32_t i = 0u; text == NULL && i < sizeof(scenario->files) / sizeof(scenario->files[0]) && scenario->files[i] != NULL; i += 1u)
     {
         *path = wfb_text("%s/%s", tree, scenario->files[i]);
         FILE* file = fopen(*path, "rb");
