@@ -31923,7 +31923,8 @@ static uint32_t wf_stmt_local_decl_impl_warm(WfEngine* eng, uint32_t p, bool for
                     break;
                 }
             }
-            const uint8_t after = (q + 1u < body_end) ? kinds[q + 1u] : WF_TOK_EOF;
+            // Behind the body's last token stands its `}`, which no name has behind it here.
+            const uint8_t after = kinds[q + 1u];
             // No fast type is an array, a function or half precision itself, and a structure whose members wait to be read is asked about below.
             const uint32_t sid = ((ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT) & (0u - ((ty / BUSTER_WF_TY_STRUCT) & 1u));
             if (BUSTER_UNLIKELY(sid - eng->half_float_first < eng->half_float_span))
@@ -31931,10 +31932,10 @@ static uint32_t wf_stmt_local_decl_impl_warm(WfEngine* eng, uint32_t p, bool for
                 wf_check_half_float(eng, ty);
             }
             const bool is_st = (ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT;
-            const bool is_void0 = (ty & BUSTER_WF_TY_VOID) != 0u && (ty & BUSTER_WF_TY_PTR_MASK) == 0u;
-            // The body's `}` stands behind the last token, so that the one behind `=` can be looked at.
-            if (BUSTER_UNLIKELY((q + 1u >= body_end) | (kinds[q] != WF_TOK_IDENT) | is_void0 | ((wf_role_lut[after] & BUSTER_WF_ROLE_DECL_AFTER) == 0u) |
-                                 ((after == WF_TOK_ASSIGN) & ((q + 2u >= body_end) | (kinds[q + 2u] == WF_TOK_LBRACE)))))
+            const uint64_t ends = (UINT64_C(1) << WF_TOK_SEMI) | (UINT64_C(1) << WF_TOK_COMMA) | (UINT64_C(1) << WF_TOK_ASSIGN);
+            const bool is_void0 = (ty & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_VOID;
+            const bool is_ended = (after < 64u) & ((ends >> (after & 63u)) & 1u);
+            if (BUSTER_UNLIKELY((kinds[q] != WF_TOK_IDENT) | is_void0 | !is_ended | ((after == WF_TOK_ASSIGN) & (kinds[q + 2u] == WF_TOK_LBRACE))))
             {
                 if (after == WF_TOK_ASSIGN && q + 2u < body_end && kinds[q] == WF_TOK_IDENT && !is_void0 &&
                     kinds[q + 2u] == WF_TOK_LBRACE)
@@ -31987,9 +31988,11 @@ static uint32_t wf_stmt_local_decl_impl_warm(WfEngine* eng, uint32_t p, bool for
             else
             {
                 const uint32_t nc = nnc;
-                const uint32_t ur = (uint32_t)((wf_type_own_quals(eng, dex) & BUSTER_WF_TYPE_VOLATILE) == 0u) & (uint32_t)(nc < eng->fn_used_callee) &
+                // Few types have a row, which can hide a `volatile`.
+                const uint32_t quals = BUSTER_LIKELY((dex & BUSTER_WF_TYPE_ROW) == 0u) ? dex : wf_type_own_quals(eng, dex);
+                const uint32_t ur = (uint32_t)((quals & BUSTER_WF_TYPE_VOLATILE) == 0u) & (uint32_t)(nc < eng->fn_used_callee) &
                                     ((uint32_t)(nc < 4u) | (uint32_t)((ty & BUSTER_WF_TY_PTR_MASK) == 0u)) &
-                                    (uint32_t)(!wf_ty_is_atomic(ty)) &
+                                    (uint32_t)((ty & (BUSTER_WF_TY_ATOMIC | BUSTER_WF_TY_PTR_MASK)) != BUSTER_WF_TY_ATOMIC) &
                                     (uint32_t)(!wf_is_addr_taken_fast(eng, vid));
                 const uint8_t creg = wf_callee_regs[nc & 7u];
                 nnc = nc + ur;
