@@ -45,7 +45,7 @@ static WfB1VecTy wf_b1_vec_ty(WfB1FnCtx* fc, uint32_t wty)
         .is_unsigned = wf_b1_wfty_is_unsigned(lane_wty),
     };
     const bool fits = t.size != 0u && (t.size & (t.size - 1u)) == 0u && t.lane != 0u && t.lane <= 16u && t.lane <= t.size;
-    if (!fits || wf_ty_is_bool(lane_wty) || wf_ty_is_x87(lane_wty) || wf_ty_is_float128(lane_wty) || (t.fp && t.lane != 4u && t.lane != 8u))
+    if (!fits || wf_ty_is_bool(lane_wty) || wf_ty_is_bitint(lane_wty) || wf_ty_is_x87(lane_wty) || wf_ty_is_float128(lane_wty) || (t.fp && t.lane != 4u && t.lane != 8u))
     {
         wf_b1_refuse(fc, WF_B1_REFUSE_VECTOR_OP, "a vector of lanes that are no integer, float or double");
     }
@@ -255,7 +255,7 @@ BUSTER_WF_COLD
 static WfB1VecSrc wf_b1_vec_src(WfB1FnCtx* fc, const WfB1VecTy* t, WfB1Val v)
 {
     WfB1VecSrc s = { .id = BUSTER_WF_IR_VAL_NONE, .ptr = BUSTER_WF_IR_VAL_NONE, .flags = 0u };
-    const uint32_t wty = wf_ty_strip_bitfield(v.wf_ty);
+    const uint32_t wty = wf_ty_strip_bitfield_eng(fc->eng, v.wf_ty);
     if (!wf_ty_is_vector(fc->eng, wty) && wf_b1_cast_invalid(fc, v, t->lane_wty))
     {
         // An error.
@@ -512,7 +512,7 @@ BUSTER_WF_COLD
 static WfB1VecShift wf_b1_vec_shift_open(WfB1FnCtx* fc, const WfB1VecTy* t, uint8_t tok, WfB1Val count)
 {
     WfB1VecShift s = { .count = BUSTER_WF_IR_VAL_NONE, .sign = BUSTER_WF_IR_VAL_NONE, .keep = BUSTER_WF_IR_VAL_NONE };
-    const uint32_t n = wf_b1_convert_id(fc, wf_b1_materialize_rval(fc, count), wf_ty_strip_bitfield(count.wf_ty), wf_ty_scalar(2u, true));
+    const uint32_t n = wf_b1_convert_id(fc, wf_b1_materialize_rval(fc, count), wf_ty_strip_bitfield_eng(fc->eng, count.wf_ty), wf_ty_scalar(2u, true));
     uint64_t bits = 0u;
     if (wf_b1_ok(fc))
     {
@@ -613,8 +613,8 @@ BUSTER_WF_COLD
 static WfB1Val wf_b1_vec_binop(WfB1FnCtx* fc, uint8_t tok, WfB1Val lhs, WfB1Val rhs)
 {
     WfEngine* const eng = fc->eng;
-    const uint32_t lty = wf_ty_strip_bitfield(lhs.wf_ty);
-    const uint32_t rty = wf_ty_strip_bitfield(rhs.wf_ty);
+    const uint32_t lty = wf_ty_strip_bitfield_eng(fc->eng, lhs.wf_ty);
+    const uint32_t rty = wf_ty_strip_bitfield_eng(fc->eng, rhs.wf_ty);
     const WfB1VecTy t = wf_b1_vec_ty(fc, wf_ty_is_vector(eng, lty) ? lty : rty);
     const bool shifts = (tok == WF_TOK_SHL || tok == WF_TOK_SHR) && !wf_ty_is_vector(eng, rty);
     WfB1Val res = wf_b1_v_none();
@@ -649,7 +649,7 @@ static WfB1Val wf_b1_vec_binop(WfB1FnCtx* fc, uint8_t tok, WfB1Val lhs, WfB1Val 
 BUSTER_WF_COLD
 static WfB1Val wf_b1_vec_unary(WfB1FnCtx* fc, uint8_t tok, WfB1Val v)
 {
-    const WfB1VecTy t = wf_b1_vec_ty(fc, wf_ty_strip_bitfield(v.wf_ty));
+    const WfB1VecTy t = wf_b1_vec_ty(fc, wf_ty_strip_bitfield_eng(fc->eng, v.wf_ty));
     WfB1Val res = wf_b1_v_none();
     if (tok != WF_TOK_PLUS && tok != WF_TOK_MINUS && tok != WF_TOK_BITNOT)
     {
@@ -687,7 +687,7 @@ BUSTER_WF_COLD
 static WfB1Val wf_b1_vec_cast(WfB1FnCtx* fc, WfB1Val src, uint32_t dst_wty, uint32_t dst_opt_ty)
 {
     WfEngine* const eng = fc->eng;
-    const uint32_t from = wf_ty_strip_bitfield(src.wf_ty);
+    const uint32_t from = wf_ty_strip_bitfield_eng(fc->eng, src.wf_ty);
     const bool to_vector = wf_ty_is_vector(eng, dst_wty);
     const uint32_t size = wf_type_byte_size(eng, dst_wty);
     const WfB1VecTy t = wf_b1_vec_ty(fc, to_vector ? dst_wty : from);
@@ -765,10 +765,10 @@ static uint32_t wf_b1_vec_lane(WfB1FnCtx* fc, const WfB1VecTy* t, uint32_t v, ui
 BUSTER_WF_COLD
 static WfB1Val wf_b1_vec_index(WfB1FnCtx* fc, WfB1Val base, WfB1Val idx)
 {
-    const WfB1VecTy t = wf_b1_vec_ty(fc, wf_ty_strip_bitfield(base.wf_ty));
+    const WfB1VecTy t = wf_b1_vec_ty(fc, wf_ty_strip_bitfield_eng(fc->eng, base.wf_ty));
     WfB1Val res = wf_b1_v_none();
-    const uint32_t ity = wf_ty_strip_bitfield(idx.wf_ty);
-    if (wf_b1_v_kind(idx) == WF_B1_V_FN_SYM || (!wf_ty_is_vec_cast_int(ity) && !wf_ty_is_bool(ity)))
+    const uint32_t ity = wf_ty_strip_bitfield_eng(fc->eng, idx.wf_ty);
+    if (wf_b1_v_kind(idx) == WF_B1_V_FN_SYM || (!wf_ty_is_vec_cast_int(ity) && !wf_ty_is_bool(ity) && !wf_ty_is_bitint(ity)))
     {
         wf_b1_invalid(fc->eng, "a vector's index that isn't an integer");
     }
@@ -1136,8 +1136,8 @@ BUSTER_WF_COLD
 static WfB1Val wf_b1_vec_shufflevector(WfB1FnCtx* fc, WfB1Val a, WfB1Val b, const int32_t* picks, uint32_t count)
 {
     WfB1Val res = wf_b1_v_none();
-    const uint32_t wty = wf_ty_strip_bitfield(a.wf_ty);
-    if (!wf_shuffle_takes(fc->eng, wty, wf_ty_strip_bitfield(b.wf_ty)))
+    const uint32_t wty = wf_ty_strip_bitfield_eng(fc->eng, a.wf_ty);
+    if (!wf_shuffle_takes(fc->eng, wty, wf_ty_strip_bitfield_eng(fc->eng, b.wf_ty)))
     {
         wf_b1_refuse(fc, WF_B1_REFUSE_VECTOR_OP, "a shuffle of no two vectors of one type");
     }
@@ -1244,7 +1244,7 @@ static WfB1Val wf_b1_vec_builtin(WfB1FnCtx* fc, uint32_t what, uint32_t insn, co
                            : what == WF_B1_VB_NONE_SET || what == WF_B1_VB_INSERT                                                  ? 32u
                                                                                                                                    : 16u;
     const uint32_t int_ty = wf_ty_scalar(2u, false);
-    const uint32_t wty = wf_ty_strip_bitfield(args[shaped].wf_ty);
+    const uint32_t wty = wf_ty_strip_bitfield_eng(fc->eng, args[shaped].wf_ty);
     const bool vector = wf_ty_is_vector(fc->eng, wty);
     const uint32_t size = vector ? wf_type_byte_size(fc->eng, wty) : 0u;
     WfB1Val res = wf_b1_v_none();
@@ -1348,7 +1348,7 @@ static WfB1Val wf_b1_vec_builtin(WfB1FnCtx* fc, uint32_t what, uint32_t insn, co
                 for (uint32_t k = 0u; k < 3u && wf_b1_ok(fc); k += 1u)
                 {
                     const WfB1Val v = args[order[what - WF_B1_VB_PERMUTE][k]];
-                    if (wf_ty_is_vector(fc->eng, wf_ty_strip_bitfield(v.wf_ty)))
+                    if (wf_ty_is_vector(fc->eng, wf_ty_strip_bitfield_eng(fc->eng, v.wf_ty)))
                     {
                         words[k] = wf_b1_vec_still(fc, &t, wf_b1_vec_src(fc, &t, v)).ptr;
                     }

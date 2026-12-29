@@ -233,7 +233,8 @@ static inline WfType wf_type_of_word(uint32_t word)
 
 static inline uint32_t wf_type_int_bits(WfType t)
 {
-    return wf_ty_is_bool(t.word) ? 1u : (wf_ty_is_i128(t.word) ? 128u : 8u << (t.word & BUSTER_WF_TY_SIZE_MASK));
+    return wf_ty_is_bitint(t.word) ? wf_ty_bitint_width(t.word)
+                                   : (wf_ty_is_bool(t.word) ? 1u : (wf_ty_is_i128(t.word) ? 128u : 8u << (t.word & BUSTER_WF_TY_SIZE_MASK)));
 }
 
 static inline bool wf_type_int_unsigned(WfType t)
@@ -491,7 +492,7 @@ static inline bool wf_const_has_type(const WfConst* c, WfType to)
 BUSTER_WF_COLD
 static WfConst wf_const_cast(WfEngine* eng, WfConst a, WfType to)
 {
-    to.word = wf_ty_strip_atomic(wf_ty_strip_bitfield(to.word));
+    to.word = wf_ty_strip_atomic(wf_ty_strip_bitfield_eng(eng, to.word));
     const bool to_int = wf_type_is_int(to);
     const bool to_real = wf_type_is_real(to);
     const bool to_complex = wf_ty_is_complex(eng, to.word);
@@ -528,9 +529,9 @@ static WfConst wf_const_cast(WfEngine* eng, WfConst a, WfType to)
     }
     else if (a.kind == WF_CONST_LABEL_DIFFERENCE)
     {
-        // As in clang, only an integer type of 4 or 8 bytes that is no wider than its own.
-        const uint32_t size = to.word & BUSTER_WF_TY_SIZE_MASK;
-        const bool keeps = to_int && !wf_ty_is_i128(to.word) && (size == 2u || (size == 3u && wf_type_int_bits(a.type) == 64u));
+        // As in clang, only an integer type of 4 or 8 bytes (exact 32 or 64 bits) that is no wider than its own.
+        const uint32_t to_bits = to_int ? wf_type_int_bits(to) : 0u;
+        const bool keeps = to_int && !wf_ty_is_i128(to.word) && (to_bits == 32u || (to_bits == 64u && wf_type_int_bits(a.type) == 64u));
         r.type = to;
         r = keeps ? r : wf_const_lose(r, to, WF_REASON_LABEL_CAST);
     }

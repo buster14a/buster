@@ -1115,12 +1115,20 @@ static void wf_emit_fp_conv_cold(WfEngine* eng, uint32_t dst_ty, uint32_t src_ty
                         dst_rex_b, 0x0Fu, 0xBAu, (uint8_t)(0xE8u | dst_lo), 0x3Fu, // bts dst, 63
                     };
                     wf_emit_raw_cold(eng, seq, 27u);
+                    if (wf_ty_is_bitint(dst_ty))
+                    {
+                        wf_emit_bitint_norm_cold(eng, dst_ty, dst_gp);
+                    }
                 }
                 else
                 {
                     const uint8_t cvt[5] = { src_f64 ? 0xF2u : 0xF3u, (uint8_t)(0x48u | (((dst_gp >> 3) & 1u) << 2)), 0x0Fu, 0x2Cu, (uint8_t)(0xC0u | ((dst_gp & 7u) << 3)) };
                     wf_emit_raw_cold(eng, cvt, 5u);
-                    if (dsz == 0u)
+                    if (wf_ty_is_bitint(dst_ty))
+                    {
+                        wf_emit_bitint_norm_cold(eng, dst_ty, dst_gp);
+                    }
+                    else if (dsz == 0u)
                     {
                         wf_emit_mop_fast(eng, wf_mop_pack(duns ? WF_MOP_MOVZX8_RR : WF_MOP_MOVSX8_RR, 2u, dst_gp, dst_gp, 0u, 0u, 0));
                     }
@@ -1377,10 +1385,11 @@ static void wf_emit_bitfield_load_cold(WfEngine* eng, WfVal v, uint8_t dst_reg)
     }
 #endif
     const uint32_t ty = wf_val_type(v);
-    const uint32_t boff = wf_ty_bf_off(ty);
-    const uint32_t bw = wf_ty_bf_width(ty);
-    const bool is_uns = (ty & BUSTER_WF_TY_UNSIGNED) != 0u;
-    const uint32_t bytes = wf_ty_bf_bytes(ty);
+    const uint32_t raw_ty = wf_ty_bf_raw(eng, ty);
+    const uint32_t boff = wf_ty_bf_off(raw_ty);
+    const uint32_t bw = wf_ty_bf_width(raw_ty);
+    const bool is_uns = (raw_ty & BUSTER_WF_TY_UNSIGNED) != 0u;
+    const uint32_t bytes = wf_ty_bf_bytes(raw_ty);
     const uint32_t ssz = (uint32_t)__builtin_ctz(bytes);
     const uint8_t base = wf_val_is_stack(v) ? WF_REG_RBP : wf_val_reg(v);
     const int32_t disp = wf_val_disp(v);
@@ -1433,9 +1442,10 @@ static void wf_emit_bitfield_store_cold(WfEngine* eng, WfVal lhs, uint8_t val_re
     }
 #endif
     const uint32_t ty = wf_val_type(lhs);
-    const uint32_t boff = wf_ty_bf_off(ty);
-    const uint32_t bw = wf_ty_bf_width(ty);
-    const uint32_t bytes = wf_ty_bf_bytes(ty);
+    const uint32_t raw_ty = wf_ty_bf_raw(eng, ty);
+    const uint32_t boff = wf_ty_bf_off(raw_ty);
+    const uint32_t bw = wf_ty_bf_width(raw_ty);
+    const uint32_t bytes = wf_ty_bf_bytes(raw_ty);
     const uint32_t ssz = (uint32_t)__builtin_ctz(bytes);
     const uint8_t base = wf_val_is_stack(lhs) ? WF_REG_RBP : wf_val_reg(lhs);
     const int32_t disp = wf_val_disp(lhs);
@@ -1553,11 +1563,12 @@ static WfVal wf_emit_bitfield_store_imm_cold(WfEngine* eng, WfVal lhs, WfVal rhs
     }
 #endif
     const uint32_t raw_ty = wf_val_type(lhs);
-    const uint32_t lty = wf_ty_strip_bitfield(raw_ty);
-    const uint32_t rty = wf_ty_strip_bitfield(wf_val_type(rhs));
-    const uint32_t boff = wf_ty_bf_off(raw_ty);
-    const uint32_t bw = wf_ty_bf_width(raw_ty);
-    const uint32_t ssz = (uint32_t)__builtin_ctz(wf_ty_bf_bytes(raw_ty));
+    const uint32_t bf_raw = wf_ty_bf_raw(eng, raw_ty);
+    const uint32_t lty = wf_ty_strip_bitfield_eng(eng, raw_ty);
+    const uint32_t rty = wf_ty_strip_bitfield_eng(eng, wf_val_type(rhs));
+    const uint32_t boff = wf_ty_bf_off(bf_raw);
+    const uint32_t bw = wf_ty_bf_width(bf_raw);
+    const uint32_t ssz = (uint32_t)__builtin_ctz(wf_ty_bf_bytes(bf_raw));
     const uint8_t base = wf_val_is_stack(lhs) ? WF_REG_RBP : wf_val_reg(lhs);
     const int32_t disp = wf_val_disp(lhs);
     const uint64_t mask = bw >= 64u ? ~UINT64_C(0) : ((UINT64_C(1) << bw) - 1u);
@@ -1587,7 +1598,7 @@ static WfVal wf_emit_bitfield_store_imm_cold(WfEngine* eng, WfVal lhs, WfVal rhs
             res_u = masked | ~mask;
         }
     }
-    return wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_promote_bitfield(raw_ty), (int32_t)res_u);
+    return wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_promote_bitfield_eng(eng, raw_ty), (int32_t)res_u);
 }
 
 // ---------------------------------------------------------------------------
@@ -1649,7 +1660,7 @@ static void wf_emit_i128_copy_cold(WfEngine* eng, uint8_t dbase, int32_t ddisp, 
 static inline WfVal wf_cx_real_src(const WfEngine* eng, WfVal v, uint32_t dst_ty)
 {
     WfVal result = v;
-    const uint32_t vty = wf_ty_strip_bitfield(wf_val_type(v));
+    const uint32_t vty = wf_ty_strip_bitfield_eng(eng, wf_val_type(v));
     if (BUSTER_UNLIKELY((vty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT &&
                         (dst_ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) != BUSTER_WF_TY_STRUCT && wf_ty_is_complex(eng, vty)))
     {
@@ -1665,7 +1676,7 @@ static WfVal wf_emit_i128_cast_cold(WfEngine* eng, WfVal src_in, uint32_t dst_ty
 {
     WfVal result;
     const WfVal src = wf_cx_real_src(eng, src_in, dst_ty);
-    const uint32_t src_ty = wf_ty_strip_bitfield(wf_val_type(src));
+    const uint32_t src_ty = wf_ty_strip_bitfield_eng(eng, wf_val_type(src));
     const bool src_is_128 = wf_ty_is_i128(src_ty);
     const bool dst_is_128 = wf_ty_is_i128(dst_ty);
 
@@ -1779,7 +1790,11 @@ static WfVal wf_emit_i128_cast_cold(WfEngine* eng, WfVal src_in, uint32_t dst_ty
                     wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, dst_reg, sbase, 0u, 0u, sdisp));
                     const uint32_t dsz = wf_ty_size_log2(dst_ty);
                     const bool duns = (dst_ty & BUSTER_WF_TY_UNSIGNED) != 0u || (dst_ty & BUSTER_WF_TY_PTR_MASK) != 0u;
-                    if (dsz == 0u)
+                    if (wf_ty_is_bitint(dst_ty))
+                    {
+                        wf_emit_bitint_norm_cold(eng, dst_ty, dst_reg);
+                    }
+                    else if (dsz == 0u)
                     {
                         wf_emit_mop_fast(eng, wf_mop_pack(duns ? WF_MOP_MOVZX8_RR : WF_MOP_MOVSX8_RR, 2u, dst_reg, dst_reg, 0u, 0u, 0));
                     }
@@ -1803,8 +1818,8 @@ BUSTER_WF_PRESERVE_COLD
 static WfVal wf_emit_i128_binop_cold(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rhs, uint8_t dst_reg)
 {
     WfVal result;
-    const uint32_t lty = wf_ty_strip_bitfield(wf_val_type(lhs));
-    const uint32_t rty = wf_ty_strip_bitfield(wf_val_type(rhs));
+    const uint32_t lty = wf_ty_strip_bitfield_eng(eng, wf_val_type(lhs));
+    const uint32_t rty = wf_ty_strip_bitfield_eng(eng, wf_val_type(rhs));
 
     if (kind == WF_TOK_LAND || kind == WF_TOK_LOR)
     {
@@ -2395,6 +2410,10 @@ static WfVal wf_emit_int_from_ldouble_cold(WfEngine* eng, WfVal src, uint32_t ds
                 }
             }
         }
+        if (wf_ty_is_bitint(dst_ty))
+        {
+            wf_emit_bitint_norm_cold(eng, dst_ty, dst_reg);
+        }
         result = wf_val_pack(dst_reg, 0u, dst_ty, 0);
     }
     return result;
@@ -2656,7 +2675,7 @@ BUSTER_WF_PRESERVE_COLD
 static WfVal wf_emit_f128_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg)
 {
     WfVal result;
-    const uint32_t src_ty = wf_ty_strip_bitfield(wf_val_type(src));
+    const uint32_t src_ty = wf_ty_strip_bitfield_eng(eng, wf_val_type(src));
     if (wf_ty_is_float128(dst_ty))
     {
         if (wf_ty_is_float128(src_ty))
@@ -2730,7 +2749,7 @@ static WfVal wf_emit_f128_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, u
         wf_emit_f128_call_cold(eng, fn);
         wf_f128_gp_result_cold(eng, dsz == 3u ? 3u : 2u, dst_reg);
         const WfVal w = wf_val_pack(dst_reg, 0u, dsz == 3u ? wf_ty_scalar(3u, wuns) : wf_ty_scalar(2u, wuns), 0);
-        result = dsz >= 2u ? wf_val_pack(dst_reg, 0u, dst_ty, 0) : wf_emit_scalar_cast_cold(eng, w, dst_ty, dst_reg);
+        result = (dsz >= 2u && !wf_ty_is_bitint(dst_ty)) ? wf_val_pack(dst_reg, 0u, dst_ty, 0) : wf_emit_scalar_cast_cold(eng, w, dst_ty, dst_reg);
     }
     return result;
 }
@@ -2832,7 +2851,7 @@ static WfVal wf_emit_ldouble_cast_cold(WfEngine* eng, WfVal src_in, uint32_t dst
 {
     WfVal result;
     const WfVal src = wf_cx_real_src(eng, src_in, dst_ty);
-    const uint32_t src_ty = wf_ty_strip_bitfield(wf_val_type(src));
+    const uint32_t src_ty = wf_ty_strip_bitfield_eng(eng, wf_val_type(src));
     if (wf_ty_is_float128(dst_ty) || wf_ty_is_float128(src_ty))
     {
         result = wf_emit_f128_cast_cold(eng, src, dst_ty, dst_reg);
@@ -3107,7 +3126,7 @@ static WfVal wf_emit_vec_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, ui
 {
     WfVal result;
     const uint32_t raw_ty = wf_val_type(src);
-    const uint32_t src_ty = wf_ty_strip_bitfield(raw_ty);
+    const uint32_t src_ty = wf_ty_strip_bitfield_eng(eng, raw_ty);
     const bool src_vec = wf_ty_is_vector(eng, src_ty);
     const bool dst_vec = wf_ty_is_vector(eng, dst_ty);
     const uint32_t sz = wf_type_byte_size(eng, dst_ty);
@@ -3154,7 +3173,7 @@ BUSTER_WF_PRESERVE_COLD_OZ
 static WfVal wf_emit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg)
 {
     WfVal result;
-    const uint32_t src_ty = wf_ty_strip_bitfield(wf_val_type(src));
+    const uint32_t src_ty = wf_ty_strip_bitfield_eng(eng, wf_val_type(src));
     if ((dst_ty & BUSTER_WF_TY_VOID) != 0u && (dst_ty & BUSTER_WF_TY_PTR_MASK) == 0u)
     {
         result = wf_val_pack(dst_reg, 0u, wf_ty_void(), 0);
@@ -3222,7 +3241,7 @@ static WfVal wf_emit_signbit_cold(WfEngine* eng, uint32_t kw, WfVal arg, uint8_t
     const uint32_t want_ty = kw == WF_TOK_KW_BUILTIN_SIGNBITF
                                  ? wf_ty_float(false)
                                  : (kw == WF_TOK_KW_BUILTIN_SIGNBIT ? wf_ty_float(true) : wf_ty_ldouble());
-    const uint32_t src_ty = wf_ty_strip_bitfield(wf_val_type(arg));
+    const uint32_t src_ty = wf_ty_strip_bitfield_eng(eng, wf_val_type(arg));
     const bool same_ty = kw == WF_TOK_KW_BUILTIN_SIGNBITL
                              ? wf_ty_is_x87(src_ty)
                              : (wf_ty_is_float(src_ty) && !wf_ty_is_ldouble(src_ty) && wf_ty_is_f64(src_ty) == wf_ty_is_f64(want_ty));
@@ -3247,7 +3266,7 @@ static WfVal wf_emit_scalar_cast_cold(WfEngine* eng, WfVal src_in, uint32_t dst_
 {
     WfVal result;
     const WfVal src = wf_ty_is_bool(dst_ty) ? src_in : wf_cx_real_src(eng, src_in, dst_ty);
-    const uint32_t src_ty = wf_ty_strip_bitfield(wf_val_type(src));
+    const uint32_t src_ty = wf_ty_strip_bitfield_eng(eng, wf_val_type(src));
     if ((dst_ty & BUSTER_WF_TY_VOID) != 0u && (dst_ty & BUSTER_WF_TY_PTR_MASK) == 0u)
     {
         result = wf_val_pack(dst_reg, 0u, wf_ty_void(), 0);
@@ -3265,10 +3284,18 @@ static WfVal wf_emit_scalar_cast_cold(WfEngine* eng, WfVal src_in, uint32_t dst_
             {
                 const bool s_zext = (src_ty & BUSTER_WF_TY_UNSIGNED) != 0u && wf_ty_size_log2(src_ty) < 3u;
                 uint64_t v = s_zext ? (uint64_t)(uint32_t)wf_val_disp(src) : (uint64_t)(int64_t)wf_val_disp(src);
+                if (wf_ty_is_bitint(src_ty))
+                {
+                    v = (uint64_t)(int64_t)wf_int_wrap((__int128)v, wf_ty_bitint_width(src_ty), (src_ty & BUSTER_WF_TY_UNSIGNED) != 0u);
+                }
                 const bool dst_is_64 = wf_ty_size_log2(dst_ty) == 3u;
                 if (wf_ty_is_bool(dst_ty))
                 {
                     v = v != 0u ? 1u : 0u;
+                }
+                else if (wf_ty_is_bitint(dst_ty))
+                {
+                    v = (uint64_t)(int64_t)wf_int_wrap((__int128)v, wf_ty_bitint_width(dst_ty), (dst_ty & BUSTER_WF_TY_UNSIGNED) != 0u);
                 }
                 else if ((dst_ty & BUSTER_WF_TY_PTR_MASK) == 0u)
                 {
@@ -3337,7 +3364,19 @@ static WfVal wf_emit_scalar_cast_cold(WfEngine* eng, WfVal src_in, uint32_t dst_
                         const bool duns = (dst_ty & BUSTER_WF_TY_UNSIGNED) != 0u || (dst_ty & BUSTER_WF_TY_PTR_MASK) != 0u;
                         const bool suns = (src_ty & BUSTER_WF_TY_UNSIGNED) != 0u || (src_ty & BUSTER_WF_TY_PTR_MASK) != 0u;
 
-                        if (dsz == 0u)
+                        if (wf_ty_is_bitint(dst_ty))
+                        {
+                            if (dsz == 3u && ssz < 3u)
+                            {
+                                wf_emit_mop_fast(eng, wf_mop_pack(suns ? WF_MOP_MOV_RR : WF_MOP_MOVSXD_RR, suns ? 2u : 3u, dst_reg, sreg, 0u, 0u, 0));
+                            }
+                            else if (sreg != dst_reg)
+                            {
+                                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RR, dsz == 3u ? 3u : 2u, dst_reg, sreg, 0u, 0u, 0));
+                            }
+                            wf_emit_bitint_norm_cold(eng, dst_ty, dst_reg);
+                        }
+                        else if (dsz == 0u)
                         {
                             wf_emit_mop_fast(eng, wf_mop_pack(duns ? WF_MOP_MOVZX8_RR : WF_MOP_MOVSX8_RR, 2u, dst_reg, sreg, 0u, 0u, 0));
                         }
@@ -4372,7 +4411,7 @@ static uint32_t wf_array_word_cold(WfEngine* eng, uint32_t elem_ty, uint32_t ele
             wf_fail_cold(eng, "array type table capacity exceeded");
         }
     }
-    const bool is_simple_scalar = (elem_ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_PTR_MASK)) == 0u;
+    const bool is_simple_scalar = (elem_ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_BITINT)) == 0u;
     if (is_simple_scalar)
     {
         // Encode a one-dimensional array like a pointer to its element. An __int128 element takes FLOAT with size class
@@ -4575,7 +4614,7 @@ static uint32_t wf_register_fn_sig_cold(WfEngine* eng, const uint32_t* param_typ
     }
     else
     {
-        bool full = is_variadic || wf_ty_is_float(ret_type) || wf_ty_is_bool(ret_type) ||
+        bool full = is_variadic || wf_ty_is_float(ret_type) || wf_ty_is_bool(ret_type) || wf_ty_is_bitint(ret_type) ||
                     wf_ty_is_i128(ret_type) || wf_ty_is_ldouble(ret_type) ||
                     wf_ret_struct_needs_full(eng, ret_type);
         if (!full)
@@ -4583,7 +4622,7 @@ static uint32_t wf_register_fn_sig_cold(WfEngine* eng, const uint32_t* param_typ
             for (uint32_t i = 0u; i < nparams; i += 1u)
             {
                 const uint32_t pt = param_types[i];
-                if (wf_ty_is_float(pt) || wf_ty_is_bool(pt) || wf_ty_is_i128(pt) || wf_ty_is_ldouble(pt) ||
+                if (wf_ty_is_float(pt) || wf_ty_is_bool(pt) || wf_ty_is_bitint(pt) || wf_ty_is_i128(pt) || wf_ty_is_ldouble(pt) ||
                     ((pt & BUSTER_WF_TY_STRUCT) != 0u && (pt & BUSTER_WF_TY_PTR_MASK) == 0u))
                 {
                     full = true;
@@ -5492,6 +5531,10 @@ static WfVal wf_emit_va_arg_cold(WfEngine* eng, WfVal ap_val, uint32_t arg_ty, u
         uint32_t lsz = 2u;
         const uint32_t lop = wf_load_op_for_type(arg_ty, &lsz);
         wf_emit_mop_fast(eng, wf_mop_pack(lop, lsz, dst_reg, WF_REG_R11, 0u, 0u, 0));
+        if (wf_ty_is_bitint(arg_ty))
+        {
+            wf_emit_bitint_norm_cold(eng, arg_ty, dst_reg);
+        }
         result = wf_val_pack(dst_reg, 0u, arg_ty, 0);
     }
     return result;
@@ -5764,7 +5807,7 @@ BUSTER_WF_PRESERVE_COLD
 static int32_t wf_vec_val_to_slot_cold(WfEngine* eng, WfVal v, uint32_t vec_ty)
 {
     int32_t result;
-    const uint32_t vty = wf_ty_strip_bitfield(wf_val_type(v));
+    const uint32_t vty = wf_ty_strip_bitfield_eng(eng, wf_val_type(v));
     const uint32_t sz = wf_type_byte_size(eng, vec_ty);
     if (wf_ty_is_vector(eng, vty))
     {
@@ -5819,7 +5862,7 @@ static int32_t wf_vec_eval_arg_slot_cold(WfEngine* eng, uint32_t as, uint32_t ae
 {
     int32_t result;
     const WfVal v = wf_lower_expr_slice_ex(eng, as, ae, WF_REG_RAX, outer_live);
-    const uint32_t vty = wf_ty_strip_bitfield(wf_val_type(v));
+    const uint32_t vty = wf_ty_strip_bitfield_eng(eng, wf_val_type(v));
     if (out_ty != NULL)
     {
         *out_ty = vty;
@@ -5877,7 +5920,7 @@ static WfVal wf_emit_vec_wide_cold(WfEngine* eng, uint8_t kind, bool is_unary, u
 BUSTER_WF_PRESERVE_COLD
 static WfVal wf_emit_vec_incdec_cold(WfEngine* eng, WfVal lv, bool is_inc, bool is_post)
 {
-    const uint32_t vty = wf_ty_strip_bitfield(wf_val_type(lv));
+    const uint32_t vty = wf_ty_strip_bitfield_eng(eng, wf_val_type(lv));
     const uint32_t sz = wf_type_byte_size(eng, vty);
     const bool in_reg = !wf_val_is_stack(lv);
     const uint8_t lbase = in_reg ? wf_val_reg(lv) : WF_REG_RBP;
@@ -5906,7 +5949,7 @@ static WfVal wf_emit_vec_incdec_cold(WfEngine* eng, WfVal lv, bool is_inc, bool 
 BUSTER_WF_PRESERVE_COLD
 static WfVal wf_emit_vec_unary_cold(WfEngine* eng, uint8_t kind, WfVal rhs)
 {
-    const uint32_t rty = wf_ty_strip_bitfield(wf_val_type(rhs));
+    const uint32_t rty = wf_ty_strip_bitfield_eng(eng, wf_val_type(rhs));
     const uint32_t sz = wf_type_byte_size(eng, rty);
     const uint32_t ety = wf_vec_elem_ty(eng, rty);
     const uint32_t esz_log2 = wf_ty_size_log2(ety);
@@ -6134,8 +6177,8 @@ BUSTER_WF_PRESERVE_COLD
 static WfVal wf_emit_vec_binop_cold(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rhs)
 {
     WfVal result;
-    const uint32_t lty = wf_ty_strip_bitfield(wf_val_type(lhs));
-    const uint32_t rty = wf_ty_strip_bitfield(wf_val_type(rhs));
+    const uint32_t lty = wf_ty_strip_bitfield_eng(eng, wf_val_type(lhs));
+    const uint32_t rty = wf_ty_strip_bitfield_eng(eng, wf_val_type(rhs));
     const uint32_t vty = wf_ty_is_vector(eng, lty) ? lty : rty;
     const uint32_t sz = wf_type_byte_size(eng, vty);
     const uint32_t ety = wf_vec_elem_ty(eng, vty);
@@ -6663,7 +6706,7 @@ BUSTER_WF_PRESERVE_COLD
 static WfVal wf_cx_real_cast_cold(WfEngine* eng, WfVal v, uint32_t dst_ty, uint8_t dst_reg)
 {
     WfVal result;
-    const uint32_t vty = wf_ty_strip_bitfield(wf_val_type(v));
+    const uint32_t vty = wf_ty_strip_bitfield_eng(eng, wf_val_type(v));
     if (wf_ty_is_ldouble(dst_ty) || wf_ty_is_ldouble(vty))
     {
         result = wf_emit_ldouble_cast_cold(eng, v, dst_ty, dst_reg);
@@ -6703,7 +6746,7 @@ BUSTER_WF_PRESERVE_COLD
 static int32_t wf_cx_to_slot_cold(WfEngine* eng, WfVal v, uint32_t kind)
 {
     int32_t result;
-    const uint32_t vty = wf_ty_strip_bitfield(wf_val_type(v));
+    const uint32_t vty = wf_ty_strip_bitfield_eng(eng, wf_val_type(v));
     const uint32_t esz = wf_cx_kind_size(kind);
     if (wf_ty_is_complex(eng, vty))
     {
@@ -6736,7 +6779,7 @@ BUSTER_WF_PRESERVE_COLD
 static WfVal wf_cx_convert_cold(WfEngine* eng, WfVal v, uint32_t cty)
 {
     const uint32_t kind = wf_cx_kind(wf_complex_elem_ty(eng, cty));
-    const uint32_t vty = wf_ty_strip_bitfield(wf_val_type(v));
+    const uint32_t vty = wf_ty_strip_bitfield_eng(eng, wf_val_type(v));
     WfVal result;
     if (wf_ty_is_complex(eng, vty) && wf_cx_kind(wf_complex_elem_ty(eng, vty)) == kind)
     {
@@ -6753,7 +6796,7 @@ static WfVal wf_cx_convert_cold(WfEngine* eng, WfVal v, uint32_t cty)
 // One part of a complex value as an lvalue of its element type.
 static inline WfVal wf_cx_part_val(const WfEngine* eng, WfVal v, bool imag)
 {
-    const uint32_t vty = wf_ty_strip_bitfield(wf_val_type(v));
+    const uint32_t vty = wf_ty_strip_bitfield_eng(eng, wf_val_type(v));
     const uint32_t ety = wf_complex_elem_ty(eng, vty);
     const int32_t off = imag ? (int32_t)wf_cx_kind_size(wf_cx_kind(ety)) : 0;
     const uint32_t flags = BUSTER_WF_VAL_LVAL | (wf_val_is_stack(v) ? BUSTER_WF_VAL_STACK : 0u);
@@ -6766,7 +6809,7 @@ BUSTER_WF_PRESERVE_COLD
 static WfVal wf_emit_cx_part_cold(WfEngine* eng, bool imag, WfVal v)
 {
     WfVal result;
-    const uint32_t ty = wf_ty_strip_bitfield(wf_val_type(v));
+    const uint32_t ty = wf_ty_strip_bitfield_eng(eng, wf_val_type(v));
     if (wf_ty_is_complex(eng, ty))
     {
         result = wf_cx_part_val(eng, v, imag);
@@ -6805,7 +6848,7 @@ static WfVal wf_emit_cx_part_cold(WfEngine* eng, bool imag, WfVal v)
 BUSTER_WF_PRESERVE_COLD
 static WfVal wf_cx_truth_cold(WfEngine* eng, WfVal v, uint8_t dst_reg)
 {
-    const uint32_t vty = wf_ty_strip_bitfield(wf_val_type(v));
+    const uint32_t vty = wf_ty_strip_bitfield_eng(eng, wf_val_type(v));
     const uint32_t kind = wf_cx_kind(wf_complex_elem_ty(eng, vty));
     const uint8_t base = wf_val_is_stack(v) ? WF_REG_RBP : wf_val_reg(v);
     const int32_t disp = wf_val_disp(v);
@@ -7035,8 +7078,8 @@ BUSTER_WF_PRESERVE_COLD
 static WfVal wf_emit_cx_binop_cold(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rhs, uint8_t dst_reg)
 {
     WfVal result;
-    const uint32_t lty = wf_ty_strip_bitfield(wf_val_type(lhs));
-    const uint32_t rty = wf_ty_strip_bitfield(wf_val_type(rhs));
+    const uint32_t lty = wf_ty_strip_bitfield_eng(eng, wf_val_type(lhs));
+    const uint32_t rty = wf_ty_strip_bitfield_eng(eng, wf_val_type(rhs));
     const bool l_cx = wf_ty_is_complex(eng, lty);
     const bool r_cx = wf_ty_is_complex(eng, rty);
     const uint32_t lk = l_cx ? wf_cx_kind(wf_complex_elem_ty(eng, lty)) : wf_cx_real_kind(eng, lty);
@@ -7140,13 +7183,13 @@ static WfVal wf_emit_cx_assign_real_rhs_cold(WfEngine* eng, uint8_t kind, WfVal 
         }
         v = wf_emit_cx_binop_cold(eng, op, lhs, rhs, WF_REG_R11);
     }
-    v = wf_emit_cast_cold(eng, v, wf_ty_strip_bitfield(lty), WF_REG_R11);
+    v = wf_emit_cast_cold(eng, v, wf_ty_strip_bitfield_eng(eng, lty), WF_REG_R11);
     if (!wf_ty_is_ldouble(lty) && !wf_ty_is_i128(lty) && (lty & BUSTER_WF_TY_PTR_MASK) == 0u)
     {
         wf_emit_load_lval(eng, v, WF_REG_R11);
         const int32_t slot = wf_vec_alloc_slot_cold(eng, 16u);
         wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_R11, WF_REG_RBP, 0u, 0u, slot));
-        v = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, wf_ty_strip_bitfield(lty), slot);
+        v = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, wf_ty_strip_bitfield_eng(eng, lty), slot);
     }
     return v;
 }
@@ -7166,14 +7209,14 @@ static WfVal wf_eval_builtin_complex_cold(WfEngine* eng, uint32_t lparen, uint32
     else
     {
         const WfVal re = wf_lower_expr_slice_ex(eng, lparen + 1u, comma, dst_reg, outer_live);
-        const uint32_t rty = wf_ty_strip_bitfield(wf_val_type(re));
+        const uint32_t rty = wf_ty_strip_bitfield_eng(eng, wf_val_type(re));
         const bool real_float = (rty & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_FLOAT;
         const uint32_t kind = wf_cx_real_kind(eng, rty);
         const uint32_t esz = wf_cx_kind_size(kind);
         const int32_t slot = wf_vec_alloc_slot_cold(eng, esz * 2u);
         wf_cx_store_real_cold(eng, re, kind, WF_REG_RBP, slot);
         const WfVal im = wf_lower_expr_slice_ex(eng, comma + 1u, rparen, dst_reg, outer_live);
-        const uint32_t ity = wf_ty_strip_bitfield(wf_val_type(im));
+        const uint32_t ity = wf_ty_strip_bitfield_eng(eng, wf_val_type(im));
         if (!real_float || ity != rty)
         {
             wf_fail_cold(eng, BUSTER_WF_COMPLEX_ERROR);
@@ -7189,7 +7232,7 @@ BUSTER_WF_PRESERVE_COLD
 static WfVal wf_emit_cx_incdec_cold(WfEngine* eng, WfVal v, bool is_inc, bool is_post)
 {
     WfVal result = v;
-    const uint32_t vty = wf_ty_strip_bitfield(wf_val_type(v));
+    const uint32_t vty = wf_ty_strip_bitfield_eng(eng, wf_val_type(v));
     if (!wf_val_is_lval(v))
     {
         wf_fail_cold(eng, "++ and -- need a modifiable complex lvalue");
@@ -7221,7 +7264,7 @@ BUSTER_WF_PRESERVE_COLD
 static WfVal wf_emit_cx_unary_cold(WfEngine* eng, uint8_t kind, WfVal v, uint8_t dst_reg)
 {
     WfVal result;
-    const uint32_t vty = wf_ty_strip_bitfield(wf_val_type(v));
+    const uint32_t vty = wf_ty_strip_bitfield_eng(eng, wf_val_type(v));
     const uint32_t ck = wf_cx_kind(wf_complex_elem_ty(eng, vty));
     if (kind == WF_TOK_LNOT)
     {
@@ -7523,7 +7566,7 @@ static uint32_t wf_unevaluated_arg_type_cold(WfEngine* eng, uint32_t as, uint32_
         ty = wf_val_type(wf_lower_expr_slice_ex(eng, as, ae, WF_REG_RAX, outer_live));
         wf_dead_end_cold(eng, outermost, false);
     }
-    return wf_ty_strip_bitfield(ty);
+    return wf_ty_strip_bitfield_eng(eng, ty);
 }
 
 // __builtin_shufflevector's call, whose first two arguments are [as, ae). LANE_S is where the lanes start, up to rparen; each is a
@@ -7639,7 +7682,7 @@ static void wf_emit_overflow_cold(WfEngine* eng, uint8_t op, const uint32_t* as,
     for (uint32_t k = 0u; k < 2u; k += 1u)
     {
         const WfVal v = wf_lower_expr_slice_ex(eng, as[k], ae[k], WF_REG_RAX, outer_live);
-        tys[k] = wf_ty_strip_bitfield(wf_val_type(v));
+        tys[k] = wf_ty_strip_bitfield_eng(eng, wf_val_type(v));
         operands[k] = v;
         if (!eng->failed && !wf_ty_is_i128(tys[k]) && (tys[k] & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_VOID)) == 0u)
         {
@@ -7648,7 +7691,7 @@ static void wf_emit_overflow_cold(WfEngine* eng, uint8_t op, const uint32_t* as,
     }
     const WfVal pointer = wf_lower_expr_slice_ex(eng, as[2], ae[2], WF_REG_RAX, outer_live);
     const uint32_t pty = wf_val_type(pointer);
-    const uint32_t to = (pty & BUSTER_WF_TY_PTR_MASK) != 0u ? wf_ty_strip_bitfield(wf_ty_deref_ext(eng, pty)) : 0u;
+    const uint32_t to = (pty & BUSTER_WF_TY_PTR_MASK) != 0u ? wf_ty_strip_bitfield_eng(eng, wf_ty_deref_ext(eng, pty)) : 0u;
     if (!eng->failed && !wf_overflow_invalid_cold(eng, tys[0], tys[1], pty, to))
     {
         wf_overflow_check_object_at_cold(eng, as[2], ae[2]);
@@ -7674,6 +7717,10 @@ static void wf_emit_overflow_cold(WfEngine* eng, uint8_t op, const uint32_t* as,
         const uint32_t store = wf_store_op_for_type(to, &size);
         wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RDX, WF_REG_RBP, 0u, 0u, pslot));
         wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RCX, WF_REG_RBP, 0u, 0u, rslot));
+        if (wf_ty_is_bitint(to))
+        {
+            wf_emit_bitint_norm_cold(eng, to, WF_REG_RCX);
+        }
         wf_emit_mop_fast(eng, wf_mop_pack(store, size, WF_REG_RCX, WF_REG_RDX, 0u, 0u, 0));
         static const uint8_t truth[9] = { 0x48u, 0x85u, 0xC0u, 0x0Fu, 0x95u, 0xC0u, 0x0Fu, 0xB6u, 0xC0u }; // test rax, rax; setne al; movzx eax, al
         wf_emit_raw_cold(eng, truth, 9u);
@@ -8119,7 +8166,7 @@ static inline bool wf_arg_is_member(const WfEngine* eng, uint32_t pty, uint32_t 
 BUSTER_WF_PRESERVE_END_COLD_OZ
 static WfVal wf_transparent_union_cold(WfEngine* eng, WfVal av, uint32_t pty)
 {
-    const uint32_t aty = wf_ty_strip_bitfield(wf_val_type(av));
+    const uint32_t aty = wf_ty_strip_bitfield_eng(eng, wf_val_type(av));
     const uint32_t member = wf_transparent_member_cold(eng, pty, aty, wf_val_is_imm(av) && wf_val_disp(av) == 0);
     WfVal result = av;
     if (member == UINT32_MAX)
@@ -8197,6 +8244,7 @@ static WfVal wf_call_full_cast_arg_cold(
                 wf_ty_is_float(pty) || wf_ty_is_float(aty) ||
                 (((pty | aty) & BUSTER_WF_TY_I128) != 0u) ||
                 wf_ty_is_ldouble(pty) || wf_ty_is_ldouble(aty) || wf_ty_is_bool(pty) ||
+                wf_ty_is_bitint(pty) || wf_ty_is_bitint(aty) ||
                 (wf_ty_size_log2(pty) == 3u && (aty & BUSTER_WF_TY_ARRAY) == 0u && wf_ty_size_log2(aty) < 3u) ||
                 wf_ty_size_log2(pty) < 2u;
             if (BUSTER_UNLIKELY(need_cast))
@@ -8652,7 +8700,7 @@ static WfVal wf_emit_call_full_cold(
             const uint32_t pty = has_param_ty ? wf_fn_sig_param_type(eng, sig, a) : 0u;
             const bool pty_plain_gp =
                 !has_param_ty ||
-                (((pty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_I128 | BUSTER_WF_TY_ARRAY)) == 0u) &&
+                (((pty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_I128 | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_BITINT)) == 0u) &&
                  !wf_ty_is_ldouble(pty) && !wf_ty_is_bool(pty) && wf_ty_size_log2(pty) >= 2u);
 
             // Unified single-token leaf check: zero-spill deferred GP/imm/str leaves + single binds[] lookup for struct/FP leaves!
@@ -8705,11 +8753,11 @@ static WfVal wf_emit_call_full_cold(
             {
                 av = wf_lower_expr_slice(eng, as, ae, WF_REG_RAX);
             }
-            uint32_t aty = wf_ty_strip_bitfield(wf_val_type(av));
+            uint32_t aty = wf_ty_strip_bitfield_eng(eng, wf_val_type(av));
             // Convert to declared parameter type if known, or apply C17 default variadic promotion (float -> double)!
             // A computed value of the parameter's own narrow type is converted too: the caller owns the extension to
             // 32 bits (#5557), and the register of such a value is not always extended (an assignment's value).
-            if ((has_param_ty && (pty != aty || (wf_ty_is_narrow_int(pty) && (av & (BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_IMM)) == 0u))) ||
+            if ((has_param_ty && (pty != aty || ((wf_ty_is_narrow_int(pty) || wf_ty_is_bitint(pty)) && (av & (BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_IMM)) == 0u))) ||
                 (!has_param_ty && BUSTER_UNLIKELY(wf_ty_is_float(aty) || wf_ty_is_ldouble(aty))))
             {
                 av = wf_call_full_cast_arg_cold(eng, av, aty, has_param_ty, pty, known_nonvar_gp, &aty);
@@ -8913,6 +8961,15 @@ static WfVal wf_emit_call_full_cold(
                 wf_emit_call_ret_narrow_cold(eng, rty, dst_reg);
                 out_r = dst_reg;
             }
+            else if (wf_ty_is_bitint(rty))
+            {
+                if (dst_reg != WF_REG_RAX)
+                {
+                    wf_em_rr(eng, WF_MOP_MOV_RR | (3u << 6), dst_reg, WF_REG_RAX);
+                }
+                wf_emit_bitint_norm_cold(eng, rty, dst_reg);
+                out_r = dst_reg;
+            }
             else if (dst_reg != WF_REG_RAX)
             {
                 wf_em_rr(eng, WF_MOP_MOV_RR | (3u << 6), dst_reg, WF_REG_RAX);
@@ -9010,7 +9067,7 @@ static WfVal wf_eval_atomic_rmw_cold(WfEngine* eng, uint8_t kw, uint32_t arg_s, 
         }
 
         const WfVal pv = wf_lower_expr_slice_ex(eng, args_s[0], args_e[0], WF_REG_RAX, outer_live);
-        const uint32_t val_ty = wf_ty_deref_ext(eng, wf_ty_strip_bitfield(wf_val_type(pv)));
+        const uint32_t val_ty = wf_ty_deref_ext(eng, wf_ty_strip_bitfield_eng(eng, wf_val_type(pv)));
         wf_emit_load_lval(eng, pv, WF_REG_RAX);
         eng->fn_next_slot -= 8;
         const int32_t pslot = eng->fn_next_slot;
@@ -9265,7 +9322,7 @@ static void wf_asm_store_op_cold(WfEngine* eng, uint32_t es, uint32_t ee, uint8_
         const int32_t vslot = eng->fn_next_slot;
         wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, src_reg, WF_REG_RBP, 0u, 0u, vslot));
         const WfVal lv = wf_lower_expr_slice_ex(eng, es, ee, WF_REG_R11, BUSTER_WF_LIVE_PLACE);
-        const uint32_t lty = wf_ty_strip_bitfield(wf_val_type(lv));
+        const uint32_t lty = wf_ty_strip_bitfield_eng(eng, wf_val_type(lv));
         if (wf_val_is_lval(lv))
         {
             uint32_t ssz = 2u;
@@ -9305,7 +9362,7 @@ static WfAsmObject wf_asm_load_mem_addr_cold(WfEngine* eng, uint32_t es, uint32_
     if (es < ee)
     {
         const WfVal lv = wf_lower_expr_slice_ex(eng, es, ee, dst_reg, 0u);
-        const uint32_t lty = wf_ty_strip_bitfield(wf_val_type(lv));
+        const uint32_t lty = wf_ty_strip_bitfield_eng(eng, wf_val_type(lv));
         if (wf_val_is_lval(lv))
         {
             const uint8_t breg = wf_val_is_stack(lv) ? WF_REG_RBP : wf_val_reg(lv);
@@ -9352,7 +9409,7 @@ static bool wf_asm_ldouble_addr_cold(WfEngine* eng, const WfAsmOp* op, uint8_t d
 {
     bool result = false;
     const WfVal lv = wf_lower_expr_slice_ex(eng, op->expr_s, op->expr_e, dst_reg, BUSTER_WF_LIVE_PLACE);
-    const uint32_t lty = wf_ty_strip_bitfield(wf_val_type(lv));
+    const uint32_t lty = wf_ty_strip_bitfield_eng(eng, wf_val_type(lv));
     if (wf_ty_is_ldouble(lty) && wf_val_is_lval(lv))
     {
         const uint8_t base = wf_val_is_stack(lv) ? WF_REG_RBP : wf_val_reg(lv);
@@ -9956,7 +10013,7 @@ static bool wf_empty_asm_eval_in_cold(WfEngine* eng, const WfAsmOp* op, const Wf
             v = wf_emit_cast_cold(eng, v, wf_ty_scalar(3u, true), WF_REG_RAX);
             in_sz = 3u;
         }
-        else if (st->cls <= 3u && (st->ty & BUSTER_WF_TY_PTR_MASK) == 0u && wf_ty_size_log2(wf_ty_strip_bitfield(wf_val_type(v))) != in_sz)
+        else if (st->cls <= 3u && (st->ty & BUSTER_WF_TY_PTR_MASK) == 0u && wf_ty_size_log2(wf_ty_strip_bitfield_eng(eng, wf_val_type(v))) != in_sz)
         {
             v = wf_emit_cast_cold(eng, v, st->ty, WF_REG_RAX);
         }

@@ -249,13 +249,14 @@ static WfCeVal wf_ce_opaque_cold(WfEngine* eng, uint32_t p, uint32_t end, WfCons
 }
 
 // The integer that the bit-field of type ty has whose first byte is at bytes.
-static int64_t wf_bitfield_value(const uint8_t* bytes, uint32_t ty)
+static int64_t wf_bitfield_value(const WfEngine* eng, const uint8_t* bytes, uint32_t ty)
 {
+    const uint32_t raw_ty = wf_ty_bf_raw(eng, ty);
     unsigned __int128 unit = 0u;
-    memcpy(&unit, bytes, wf_ty_bf_size(ty));
-    const uint32_t width = wf_ty_bf_width(ty);
-    const uint64_t field = _bzhi_u64((uint64_t)(unit >> wf_ty_bf_off(ty)), width);
-    const uint64_t sign = (ty & BUSTER_WF_TY_UNSIGNED) == 0u ? UINT64_C(1) << (width - 1u) : 0u;
+    memcpy(&unit, bytes, wf_ty_bf_size(raw_ty));
+    const uint32_t width = wf_ty_bf_width(raw_ty);
+    const uint64_t field = _bzhi_u64((uint64_t)(unit >> wf_ty_bf_off(raw_ty)), width);
+    const uint64_t sign = (raw_ty & BUSTER_WF_TY_UNSIGNED) == 0u ? UINT64_C(1) << (width - 1u) : 0u;
     return (int64_t)((field ^ sign) - sign);
 }
 
@@ -997,7 +998,7 @@ static WfConst wf_ce_read_scalar_cold(WfEngine* eng, const WfCePlace* at, uint32
 {
     const bool is_complex = wf_ty_is_complex(eng, ty);
     const WfType part = wf_type_real_part(eng, wf_type_of_word(ty));
-    const uint32_t size = wf_ty_is_bitfield(ty) ? wf_ty_bf_size(ty) : wf_type_byte_size(eng, ty);
+    const uint32_t size = wf_ty_is_bitfield(ty) ? wf_ty_bf_size_eng(eng, ty) : wf_type_byte_size(eng, ty);
     const uint8_t* const bytes = at->bytes + off;
     bool other = false;
     const WfObjReloc* const reloc = wf_ce_find_reloc_cold(eng, at, off, size, &other);
@@ -1008,7 +1009,7 @@ static WfConst wf_ce_read_scalar_cold(WfEngine* eng, const WfCePlace* at, uint32
     }
     else if (!other && wf_ty_is_bitfield(ty))
     {
-        r = wf_const_cast(eng, wf_const_integer(wf_bitfield_value(bytes, ty), wf_type_of_word(wf_ty_strip_bitfield(ty))), type);
+        r = wf_const_cast(eng, wf_const_integer(wf_bitfield_value(eng, bytes, ty), wf_type_of_word(wf_ty_strip_bitfield_eng(eng, ty))), type);
     }
     else if (!other && (wf_type_is_real(part) || is_complex))
     {
@@ -1065,7 +1066,7 @@ static void wf_ce_load_cold(WfEngine* eng, WfCeVal* x)
 {
     const WfConst c = x->c;
     // The value keeps its type, which can be that of the whole expression.
-    const WfType type = wf_type_of_word(wf_ty_strip_atomic(wf_ty_promote_bitfield(c.type.word)));
+    const WfType type = wf_type_of_word(wf_ty_strip_atomic(wf_ty_promote_bitfield_eng(eng, c.type.word)));
     x->lvalue = false;
     if (x->is_fn)
     {
@@ -1188,7 +1189,7 @@ BUSTER_WF_COLD
 static WfConst wf_ce_vector_cast_cold(WfEngine* eng, const WfConst* c, uint32_t ty)
 {
     const uint32_t size = wf_type_byte_size(eng, ty);
-    const uint32_t from = wf_ty_strip_bitfield(c->type.word);
+    const uint32_t from = wf_ty_strip_bitfield_eng(eng, c->type.word);
     const bool fits = (wf_ty_is_vector(eng, from) || wf_type_is_int(wf_type_of_word(from))) && (wf_ty_is_vector(eng, ty) || wf_type_is_int(wf_type_of_word(ty))) && wf_type_byte_size(eng, from) == size;
     WfConst r = wf_const_lose(*c, wf_type_of_word(ty), WF_REASON_CAST);
     WfCePlace at = { 0 };
@@ -1221,7 +1222,7 @@ static WfConst wf_ce_vector_cast_cold(WfEngine* eng, const WfConst* c, uint32_t 
 BUSTER_WF_COLD
 static uint32_t wf_ce_known_type_cold(const WfEngine* eng, const WfConst* x)
 {
-    const uint32_t ty = wf_ty_strip_bitfield(x->type.word);
+    const uint32_t ty = wf_ty_strip_bitfield_eng(eng, x->type.word);
     const bool unknown = wf_arith_void(ty) && (wf_const_known(x) || x->reason == WF_REASON_SELECTED_TYPE || x->reason == WF_REASON_NONE);
     return unknown ? wf_ty_scalar(0u, false) : wf_ty_is_complex(eng, ty) ? wf_ty_float(true) : ty;
 }
@@ -1555,7 +1556,7 @@ static inline uint32_t wf_ce_prefix(uint8_t k)
 BUSTER_WF_COLD
 static WfCeVal wf_ce_changed_cold(WfEngine* eng, WfCeVal x)
 {
-    const WfType type = wf_type_of_word(wf_ty_strip_atomic(wf_ty_promote_bitfield(x.c.type.word)));
+    const WfType type = wf_type_of_word(wf_ty_strip_atomic(wf_ty_promote_bitfield_eng(eng, x.c.type.word)));
     // A name's own type has the `const`, which the operand's hasn't; a member's or an element's isn't asked for here.
     const bool named = x.name != 0u && x.c.type.word == wf_val_type(eng->binds[x.name]);
     const bool constant = named && (wf_type_own_quals(eng, wf_ident_code(eng, x.name)) & BUSTER_WF_TYPE_CONST) != 0u;
@@ -1622,8 +1623,8 @@ static void wf_ce_check_types_cold(WfEngine* eng, uint8_t token, const WfConst* 
     {
         const bool complement = token == WF_TOK_BITNOT && wf_type_is_real(a->type) && !wf_ty_is_complex(eng, a->type.word);
         // To this check a complex type is a structure. Its operators are those of a floating one, but for `<` and the like.
-        const uint32_t left = wf_ty_is_complex(eng, a->type.word) ? wf_ty_float(true) : wf_ty_strip_bitfield(a->type.word);
-        const uint32_t right = wf_ty_is_complex(eng, b->type.word) ? wf_ty_float(true) : wf_ty_strip_bitfield(b->type.word);
+        const uint32_t left = wf_ty_is_complex(eng, a->type.word) ? wf_ty_float(true) : wf_ty_strip_bitfield_eng(eng, a->type.word);
+        const uint32_t right = wf_ty_is_complex(eng, b->type.word) ? wf_ty_float(true) : wf_ty_strip_bitfield_eng(eng, b->type.word);
         if (unary ? complement || wf_type_is_pointer(a->type) : wf_binop_operands_invalid_cold(eng, token, left, right))
         {
             wf_fail_cold(eng, "invalid operand to a unary operator");
@@ -1688,7 +1689,7 @@ static void wf_ce_reduce_cold(WfEngine* eng, WfCe* c, WfCeStacks* s)
     else
     {
         const WfCeVal x = wf_ce_pop_val_cold(c, s);
-        const uint32_t ty = wf_ty_strip_bitfield(x.c.type.word);
+        const uint32_t ty = wf_ty_strip_bitfield_eng(eng, x.c.type.word);
         if (op.kind == WF_CE_ADDR)
         {
             r = wf_ce_address_cold(eng, x);

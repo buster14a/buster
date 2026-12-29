@@ -483,6 +483,7 @@ typedef enum WfNumDiagKind
     WF_NUM_DIAG_HEX_EXPONENT,
     WF_NUM_DIAG_HEX_SIGNIFICAND,
     WF_NUM_DIAG_TOO_LARGE,
+    WF_NUM_DIAG_BITINT_TOO_LARGE,
 } WfNumDiagKind;
 
 typedef struct WfNumDiag WfNumDiag;
@@ -695,6 +696,7 @@ static bool wf_num_diagnose_cold(const uint8_t* bytes, uint32_t length, WfNumDia
     const bool floating = saw_period || saw_exponent;
     bool size = false;
     bool is_unsigned = false;
+    bool is_bitint = false;
     bool imaginary = false;
     bool reading = scan.error.kind == WF_NUM_DIAG_NONE;
     while (reading && scan.at < length)
@@ -726,7 +728,14 @@ static bool wf_num_diagnose_cold(const uint8_t* bytes, uint32_t length, WfNumDia
             step = scan.at + 1u < length && bytes[scan.at + 1u] == c ? 2u : 1u;
             size = true;
         }
-        else if ((lower == 'i' || lower == 'j') && !imaginary)
+        else if (lower == 'w' && !floating && !size && !imaginary && scan.at + 1u < length &&
+                 ((c == 'w' && bytes[scan.at + 1u] == 'b') || (c == 'W' && bytes[scan.at + 1u] == 'B')))
+        {
+            step = 2u;
+            size = true;
+            is_bitint = true;
+        }
+        else if ((lower == 'i' || lower == 'j') && !imaginary && !is_bitint)
         {
             step = 1u;
             imaginary = true;
@@ -741,7 +750,7 @@ static bool wf_num_diagnose_cold(const uint8_t* bytes, uint32_t length, WfNumDia
     }
     else if (scan.error.kind == WF_NUM_DIAG_NONE && !floating)
     {
-        // Past 64 bits no integer type holds it (clang's integer literals are no wider than unsigned long long).
+        // Past 64 bits no integer type holds it (scalar _BitInt literals are capped at BITINT_MAXWIDTH == 64).
         const uint32_t first = radix == 16u || radix == 2u ? 2u : 0u;
         uint64_t value = 0u;
         bool fits = true;
@@ -752,9 +761,9 @@ static bool wf_num_diagnose_cold(const uint8_t* bytes, uint32_t length, WfNumDia
             fits = fits && (digit >= radix || value <= (UINT64_MAX - digit) / radix);
             value = digit < radix ? value * radix + digit : value;
         }
-        if (!fits)
+        if (!fits || (is_bitint && !is_unsigned && value > (uint64_t)INT64_MAX))
         {
-            wf_num_scan_error(&scan, WF_NUM_DIAG_TOO_LARGE, 0u);
+            wf_num_scan_error(&scan, is_bitint ? WF_NUM_DIAG_BITINT_TOO_LARGE : WF_NUM_DIAG_TOO_LARGE, 0u);
         }
     }
     *diagnostic = scan.error;
@@ -782,6 +791,10 @@ static void wf_num_diag_fail_cold(WfEngine* eng, const uint8_t* bytes, uint32_t 
     else if (error->kind == WF_NUM_DIAG_TOO_LARGE)
     {
         reason = "integer literal is too large to be represented in any integer type";
+    }
+    else if (error->kind == WF_NUM_DIAG_BITINT_TOO_LARGE)
+    {
+        reason = "bit-precise integer literal exceeds maximum supported width of 64 bits";
     }
     else if (error->kind == WF_NUM_DIAG_DIGIT)
     {
@@ -991,6 +1004,63 @@ static bool wf_num_head_cold(WfTile* tile, uint32_t idx, const uint8_t* p, uint3
     return head;
 }
 
+static inline bool wf_parse_int_suffix(const uint8_t* p, uint32_t start, uint32_t len, bool* out_u, uint32_t* out_l, bool* out_wb)
+{
+    bool has_u = false;
+    uint32_t l_cnt = 0u;
+    uint8_t l_case = 0u;
+    bool l_after_u = false;
+    bool has_wb = false;
+    bool ok = true;
+    uint32_t i = start;
+    while (ok && i < len)
+    {
+        const uint8_t c = p[i];
+        if (c == 'u' || c == 'U')
+        {
+            ok = !has_u;
+            has_u = true;
+            i += 1u;
+        }
+        else if (c == 'l' || c == 'L')
+        {
+            if (has_wb)
+            {
+                ok = false;
+            }
+            else if (l_cnt == 0u)
+            {
+                l_case = c;
+                l_after_u = has_u;
+                l_cnt = 1u;
+            }
+            else if (l_cnt == 1u && c == l_case && has_u == l_after_u)
+            {
+                l_cnt = 2u;
+            }
+            else
+            {
+                ok = false;
+            }
+            i += 1u;
+        }
+        else if ((c == 'w' || c == 'W') && !has_wb && l_cnt == 0u && i + 1u < len &&
+                 ((c == 'w' && p[i + 1u] == 'b') || (c == 'W' && p[i + 1u] == 'B')))
+        {
+            has_wb = true;
+            i += 2u;
+        }
+        else
+        {
+            ok = false;
+        }
+    }
+    *out_u = has_u;
+    *out_l = l_cnt;
+    *out_wb = has_wb;
+    return ok;
+}
+
 BUSTER_WF_PRESERVE_WARM_FE
 static void wf_parse_int_slow_ext(WfEngine* eng, WfTile* tile, uint32_t idx, const uint8_t* p, uint32_t len)
 {
@@ -1171,41 +1241,9 @@ static void wf_parse_int_slow_ext(WfEngine* eng, WfTile* tile, uint32_t idx, con
             const uint32_t digits_end = i;
             bool has_u = false;
             uint32_t l_cnt = 0u;
-            uint8_t l_case = 0u;
-            bool l_after_u = false;
-            bool suffix_ok = true;
-            bool has_non_suffix = false;
-            for (; i < len; i += 1u)
-            {
-                const uint8_t c = p[i];
-                if (c == 'u' || c == 'U')
-                {
-                    suffix_ok = suffix_ok && !has_u;
-                    has_u = true;
-                }
-                else if (c == 'l' || c == 'L')
-                {
-                    if (l_cnt == 0u)
-                    {
-                        l_case = c;
-                        l_after_u = has_u;
-                        l_cnt = 1u;
-                    }
-                    else if (l_cnt == 1u && c == l_case && has_u == l_after_u)
-                    {
-                        l_cnt = 2u;
-                    }
-                    else
-                    {
-                        suffix_ok = false;
-                    }
-                }
-                else
-                {
-                    has_non_suffix = true;
-                }
-            }
-            bool bad = malformed || has_non_suffix || !suffix_ok;
+            bool has_wb = false;
+            const bool suffix_ok = wf_parse_int_suffix(p, i, len, &has_u, &l_cnt, &has_wb);
+            bool bad = malformed || !suffix_ok || (has_wb && !has_u && val > (uint64_t)INT64_MAX);
             if (!bad)
             {
                 // Only a constant long enough to pass 2^64 can be too large; check its full spelling cold.
@@ -1241,7 +1279,7 @@ static void wf_parse_int_slow_ext(WfEngine* eng, WfTile* tile, uint32_t idx, con
             {
                 const bool has_l = (l_cnt != 0u);
 
-                if (!has_u && !has_l && val <= UINT64_C(0x7fffffff))
+                if (!has_wb && !has_u && !has_l && val <= UINT64_C(0x7fffffff))
                 {
                     if (p[0] == '0' && len > 1u)
                     {
@@ -1258,7 +1296,11 @@ static void wf_parse_int_slow_ext(WfEngine* eng, WfTile* tile, uint32_t idx, con
                 else
                 {
                     uint32_t ty;
-                    if (has_l || val > UINT64_C(0xffffffff))
+                    if (has_wb)
+                    {
+                        ty = wf_ty_bitint_lit(val, has_u);
+                    }
+                    else if (has_l || val > UINT64_C(0xffffffff))
                     {
                         const bool is_u = has_u || ((is_hex || is_oct_bin) && val > UINT64_C(0x7fffffffffffffff)) || val > UINT64_C(0x7fffffffffffffff);
                         ty = wf_ty_scalar(3u, is_u);
@@ -1278,7 +1320,7 @@ static void wf_parse_int_slow_ext(WfEngine* eng, WfTile* tile, uint32_t idx, con
                         const uint32_t iid = eng->i64_count++;
                         eng->i64_pool[iid] = val;
                         eng->i64_type[iid] = ty;
-                        eng->i64_is_ll[iid] = (l_cnt >= 2u) ? 1u : 0u;
+                        eng->i64_is_ll[iid] = (!has_wb && l_cnt >= 2u) ? 1u : 0u;
                         wf_lit_src_put(eng, eng->i64_src, iid, (uint32_t)(p - eng->src));
                         tile->kind[idx] = WF_TOK_INT64;
                         tile->data[idx] = iid;

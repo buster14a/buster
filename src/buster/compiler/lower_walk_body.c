@@ -420,10 +420,10 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
                 }
                 const uint32_t fbad = (fty & BUSTER_WF_TY_PTR_MASK) == 0u &&
                                       ((fty & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PUNSIGNED)) != 0u ||
-                                       (fty & (BUSTER_WF_TY_I128 | BUSTER_WF_TY_BITFIELD)) == BUSTER_WF_TY_I128);
+                                       ((fty & BUSTER_WF_TY_BITFIELD) == 0u && (fty & (BUSTER_WF_TY_I128 | BUSTER_WF_TY_BITINT)) != 0u));
                 const uint32_t rbad = (rty & BUSTER_WF_TY_PTR_MASK) == 0u &&
                                       ((rty & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PUNSIGNED)) != 0u ||
-                                       (rty & (BUSTER_WF_TY_I128 | BUSTER_WF_TY_BITFIELD)) == BUSTER_WF_TY_I128);
+                                       ((rty & BUSTER_WF_TY_BITFIELD) == 0u && (rty & (BUSTER_WF_TY_I128 | BUSTER_WF_TY_BITINT)) != 0u));
                 if (BUSTER_UNLIKELY(fbad != 0u || rbad != 0u))
                 {
                     wf_emit_return_special_cold(eng, rv, fty);

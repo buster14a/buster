@@ -377,7 +377,7 @@ static const WfPhraseMemo* wf_fs_learn_phrase(uint64_t key, WfBind first_bind, u
             {
                 // `(void)` binds the finished prototype unless the return type needs a signature. Any other parameters
                 // wait for wf_materialize_fn_proto_cold.
-                const bool special = wf_ty_is_float(f.type.word) || wf_ty_is_bool(f.type.word) || wf_ty_is_i128(f.type.word) || wf_ty_is_ldouble(f.type.word) ||
+                const bool special = wf_ty_is_float(f.type.word) || wf_ty_is_bool(f.type.word) || wf_ty_is_bitint(f.type.word) || wf_ty_is_i128(f.type.word) || wf_ty_is_ldouble(f.type.word) ||
                                      ((f.type.word & BUSTER_WF_TY_STRUCT) != 0u && (f.type.word & BUSTER_WF_TY_PTR_MASK) == 0u);
                 const uint64_t link = wf_fs_linkage[storage] | (((f.words >> WF_FS_WORD_NORETURN) & 1u) != 0u ? BUSTER_WF_FUNC_NORETURN_BIT : 0u);
                 e->bind[0] = wf_bind_func(f.type.word, 0u, true, 0u) | link;

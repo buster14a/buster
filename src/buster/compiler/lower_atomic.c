@@ -303,7 +303,7 @@ static WfVal wf_emit_atomic_memory_update_cold(WfEngine* eng, uint8_t kind, WfVa
     const uint32_t ty = wf_val_type(lhs);
     const uint32_t plain = wf_ty_unatomic(eng, ty);
     const uint32_t size = wf_type_byte_size(eng, ty);
-    const uint32_t rty = wf_ty_strip_atomic(wf_ty_promote_bitfield(wf_val_type(rhs)));
+    const uint32_t rty = wf_ty_strip_atomic(wf_ty_promote_bitfield_eng(eng, wf_val_type(rhs)));
     const int32_t old_slot = wf_vec_alloc_slot_cold(eng, size);
     const int32_t new_slot = wf_vec_alloc_slot_cold(eng, size);
     const WfVal old_place = wf_frame_place(plain, old_slot);
@@ -387,7 +387,7 @@ BUSTER_WF_PRESERVE_COLD
 static WfVal wf_emit_atomic_pointer_step_cold(WfEngine* eng, WfVal lhs, WfVal count, bool down, bool is_post, uint8_t dst)
 {
     const uint32_t plain = wf_ty_unatomic(eng, wf_val_type(lhs));
-    const uint32_t cty = wf_ty_strip_atomic(wf_ty_promote_bitfield(wf_val_type(count)));
+    const uint32_t cty = wf_ty_strip_atomic(wf_ty_promote_bitfield_eng(eng, wf_val_type(count)));
     if (!wf_compound_invalid(eng, down ? WF_TOK_SUB_ASSIGN : WF_TOK_ADD_ASSIGN, plain, cty))
     {
         const uint32_t size = wf_type_pointee_size(eng, plain);

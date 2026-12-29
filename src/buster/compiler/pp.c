@@ -5590,41 +5590,9 @@ static WfPpTok wf_pp_parse_num_tok_cold(WfEngine* eng, const uint8_t* buf, uint3
         const uint32_t digits_end = i;
         bool is_u = false;
         uint32_t l_cnt = 0u;
-        uint8_t l_case = 0u;
-        bool l_after_u = false;
-        bool suffix_ok = true;
-        bool has_non_suffix = false;
-        while (i < nlen)
-        {
-            const uint8_t c = buf[i++];
-            if (c == 'u' || c == 'U')
-            {
-                suffix_ok = suffix_ok && !is_u;
-                is_u = true;
-            }
-            else if (c == 'l' || c == 'L')
-            {
-                if (l_cnt == 0u)
-                {
-                    l_case = c;
-                    l_after_u = is_u;
-                    l_cnt = 1u;
-                }
-                else if (l_cnt == 1u && c == l_case && is_u == l_after_u)
-                {
-                    l_cnt = 2u;
-                }
-                else
-                {
-                    suffix_ok = false;
-                }
-            }
-            else
-            {
-                has_non_suffix = true;
-            }
-        }
-        bool bad = malformed || has_non_suffix || !suffix_ok;
+        bool is_wb = false;
+        const bool suffix_ok = wf_parse_int_suffix(buf, i, nlen, &is_u, &l_cnt, &is_wb);
+        bool bad = malformed || !suffix_ok || (is_wb && !is_u && val > (uint64_t)INT64_MAX);
         if (!bad)
         {
             bool long_digits = false;
@@ -5660,7 +5628,7 @@ static WfPpTok wf_pp_parse_num_tok_cold(WfEngine* eng, const uint8_t* buf, uint3
         {
             const bool is_l = (l_cnt != 0u);
 
-            const bool fits_s32 = !is_u && !is_l && val <= (uint64_t)INT32_MAX;
+            const bool fits_s32 = !is_wb && !is_u && !is_l && val <= (uint64_t)INT32_MAX;
             if (fits_s32 && buf[0] == '0' && nlen > 1u)
             {
                 // A hex, binary or octal constant spells its value differently: remember its source offset as a
@@ -5688,8 +5656,12 @@ static WfPpTok wf_pp_parse_num_tok_cold(WfEngine* eng, const uint8_t* buf, uint3
             else
             {
                 uint32_t ty;
-                uint8_t mark = l_cnt >= 2u ? BUSTER_WF_I64_LL : 0u;
-                if (is_l || val > UINT32_MAX)
+                uint8_t mark = (!is_wb && l_cnt >= 2u) ? BUSTER_WF_I64_LL : 0u;
+                if (is_wb)
+                {
+                    ty = wf_ty_bitint_lit(val, is_u);
+                }
+                else if (is_l || val > UINT32_MAX)
                 {
                     // C17 6.4.4.1p5: an L or LL suffix leaves the unsigned types to a value above LONG_MAX (#6212).
                     ty = wf_ty_scalar(3u, is_u || val > (uint64_t)INT64_MAX);
@@ -6356,9 +6328,17 @@ static uint32_t wf_pp_spell_tok_cold(const WfEngine* eng, const WfPpTok* t, uint
                     const uint64_t v = eng->i64_pool[t->data];
                     const uint32_t ty = eng->i64_type[t->data];
                     const bool uns = (ty & BUSTER_WF_TY_UNSIGNED) != 0u;
-                    const bool is64 = (ty & 3u) == 3u;
-                    const bool is_ll = is64 && eng->i64_is_ll[t->data] != 0u;
-                    int w = snprintf((char*)dst, cap, "%llu%s%s", (unsigned long long)v, uns ? "U" : "", is_ll ? "LL" : (is64 ? "L" : ""));
+                    int w;
+                    if (wf_ty_is_bitint(ty))
+                    {
+                        w = snprintf((char*)dst, cap, "%llu%s", (unsigned long long)v, uns ? "uwb" : "wb");
+                    }
+                    else
+                    {
+                        const bool is64 = (ty & 3u) == 3u;
+                        const bool is_ll = is64 && eng->i64_is_ll[t->data] != 0u;
+                        w = snprintf((char*)dst, cap, "%llu%s%s", (unsigned long long)v, uns ? "U" : "", is_ll ? "LL" : (is64 ? "L" : ""));
+                    }
                     result = w > 0 ? ((uint32_t)w < cap ? (uint32_t)w : cap - 1u) : 0u;
                 }
                 else
@@ -27429,6 +27409,7 @@ static void wf_pp_seed_cli_predefs_cold(WfEngine* eng)
         else if (c_std == WF_C_STD_23)
         {
             wf_pp_define_cstr_line_cold(eng, "__STDC_VERSION__ 202311L");
+            wf_pp_define_cstr_line_cold(eng, "__BITINT_MAXWIDTH__ 64");
         }
         if (eng->pp_strict_ansi)
         {

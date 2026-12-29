@@ -4098,7 +4098,7 @@ static uint32_t wf_inl_body(WfB1FnCtx* fc, uint32_t id, const uint32_t* args, co
         {
             const uint8_t ty = mc->mod->param_tys[g->param_off + i];
             fits = wf_opt_ssa_val_ty(fc->ssa, args[i]) == ty &&
-                   (ty != WF_IR_TY_AGG || mc->mod->param_agg_sizes[g->param_off + i] == wf_type_byte_size(mc->eng, wf_ty_strip_bitfield(wtys[i])));
+                   (ty != WF_IR_TY_AGG || mc->mod->param_agg_sizes[g->param_off + i] == wf_type_byte_size(mc->eng, wf_ty_strip_bitfield_eng(mc->eng, wtys[i])));
         }
         result = fits && wf_inl_grows(mc, &mc->inl, fi) ? fi : UINT32_MAX;
     }

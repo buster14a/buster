@@ -583,7 +583,10 @@ _Static_assert(BUSTER_WF_MAX_IDENTS <= BUSTER_WF_PARAM_ID_MASK + 1u, "a paramete
 //   bit  [7]     is_struct
 //   bits [8:20]  struct_id (if is_struct=1, 13 bits = 1..8191 -> eng->structs[])
 //   bits [8:18]  arr_id (if is_struct=0, 11 bits = 1..2047 -> eng->arr_info[])
-//   bits [19:20] pointee_log2 (0..3 for scalar pointers when is_struct=0)
+//   bit  [16]    is_bitint (scalar _BitInt(1..64) and _BitInt* pointee; bits [8:13] hold width - 1)
+//   bit  [17]    is_atomic
+//   bit  [18]    is_i128
+//   bits [19:20] pointee_log2 (0..3 for scalar pointers when is_struct=0); bit 20 is is_bitfield when ptr_depth=0
 //   bit  [21]    is_void
 //   bit  [22]    is_array
 //   bit  [23]    pointee_unsigned
@@ -596,6 +599,11 @@ _Static_assert(BUSTER_WF_MAX_IDENTS <= BUSTER_WF_PARAM_ID_MASK + 1u, "a paramete
 #define BUSTER_WF_TY_ID_SHIFT 8u
 #define BUSTER_WF_TY_ID_MASK 0x0007ff00u
 #define BUSTER_WF_TY_SID_MASK 0x001fff00u
+#define BUSTER_WF_TY_BITINT_W_SHIFT 8u
+#define BUSTER_WF_TY_BITINT_W_MASK (UINT32_C(0x3f) << BUSTER_WF_TY_BITINT_W_SHIFT)
+#define BUSTER_WF_TY_BITINT (UINT32_C(1) << 16)
+#define BUSTER_WF_TY_BITINT_MASK (BUSTER_WF_TY_BITINT | BUSTER_WF_TY_BITINT_W_MASK)
+#define BUSTER_WF_BITINT_MAX_WIDTH 64u
 #define BUSTER_WF_TY_PELEM_SHIFT 19u
 #define BUSTER_WF_TY_VOID (UINT32_C(1) << 21)
 #define BUSTER_WF_TY_ARRAY (UINT32_C(1) << 22)
@@ -612,6 +620,11 @@ _Static_assert(BUSTER_WF_MAX_IDENTS <= BUSTER_WF_PARAM_ID_MASK + 1u, "a paramete
 static inline bool wf_tok_is_atomic_kw(uint8_t kind, uint32_t data)
 {
     return kind == WF_TOK_KW_AUTO && data == BUSTER_WF_ATOMIC_KW_ID;
+}
+
+static inline bool wf_tok_is_bitint_kw(uint8_t kind, uint32_t data)
+{
+    return kind == WF_TOK_KW_INT128 && data > BUSTER_WF_KW_COUNT;
 }
 
 static inline uint32_t wf_ty_void(void)
@@ -679,6 +692,10 @@ static inline __attribute__((always_inline)) bool wf_ty_is_f64(uint32_t t)
     return (t & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | 3u)) == (BUSTER_WF_TY_FLOAT | 3u);
 }
 
+#define BUSTER_WF_TY_I128 (UINT32_C(1) << 18)
+#define BUSTER_WF_TY_BITFIELD (UINT32_C(1) << 20)
+#define BUSTER_WF_TY_COMPLEX_ARR BUSTER_WF_TY_VOID
+
 static inline __attribute__((always_inline)) uint32_t wf_ty_bool(void)
 {
     return wf_ty_scalar(0u, true) | BUSTER_WF_TY_PUNSIGNED;
@@ -686,7 +703,52 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_bool(void)
 
 static inline __attribute__((always_inline)) bool wf_ty_is_bool(uint32_t t)
 {
-    return (t & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PUNSIGNED)) == BUSTER_WF_TY_PUNSIGNED;
+    return (t & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PUNSIGNED)) == BUSTER_WF_TY_PUNSIGNED &&
+           ((t & BUSTER_WF_TY_BITFIELD) == 0u || (t & (UINT32_C(0x3f) << 14)) == 0u);
+}
+
+static inline __attribute__((always_inline)) uint32_t wf_ty_bitint_size_log2(uint32_t width)
+{
+    return width <= 8u ? 0u : (width <= 16u ? 1u : (width <= 32u ? 2u : 3u));
+}
+
+static inline __attribute__((always_inline)) uint32_t wf_ty_bitint(uint32_t width, bool is_unsigned)
+{
+    return wf_ty_bitint_size_log2(width) | (is_unsigned ? BUSTER_WF_TY_UNSIGNED : 0u) |
+           (((width - 1u) & 0x3fu) << BUSTER_WF_TY_BITINT_W_SHIFT) | BUSTER_WF_TY_BITINT;
+}
+
+static inline __attribute__((always_inline)) bool wf_ty_is_bitint(uint32_t t)
+{
+    const uint32_t mask = BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID |
+                          BUSTER_WF_TY_BITFIELD | BUSTER_WF_TY_BITINT;
+    return (t & mask) == BUSTER_WF_TY_BITINT;
+}
+
+static inline __attribute__((always_inline)) uint32_t wf_ty_bitint_width(uint32_t t)
+{
+    return ((t >> BUSTER_WF_TY_BITINT_W_SHIFT) & 0x3fu) + 1u;
+}
+
+static inline __attribute__((always_inline)) bool wf_ty_is_bitint_pointee(uint32_t t)
+{
+    const uint32_t mask = BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID | BUSTER_WF_TY_FLOAT |
+                          BUSTER_WF_TY_BITINT;
+    return (t & BUSTER_WF_TY_PTR_MASK) != 0u && (t & mask) == BUSTER_WF_TY_BITINT;
+}
+
+static inline uint32_t wf_ty_bitint_lit(uint64_t val, bool is_unsigned)
+{
+    uint32_t width;
+    if (is_unsigned)
+    {
+        width = val == 0u ? 1u : (64u - (uint32_t)__builtin_clzll(val));
+    }
+    else
+    {
+        width = val == 0u ? 2u : (65u - (uint32_t)__builtin_clzll(val));
+    }
+    return wf_ty_bitint(width, is_unsigned);
 }
 
 // A pointer or array whose element is _Bool. Every other pointer and array encoding sets BUSTER_WF_TY_UNSIGNED
@@ -706,10 +768,6 @@ static inline __attribute__((always_inline)) bool wf_ty_is_void_pointer(uint32_t
     return t == (3u | (1u << BUSTER_WF_TY_PTR_SHIFT));
 }
 
-#define BUSTER_WF_TY_I128 (UINT32_C(1) << 18)
-#define BUSTER_WF_TY_BITFIELD (UINT32_C(1) << 20)
-#define BUSTER_WF_TY_COMPLEX_ARR BUSTER_WF_TY_VOID
-
 static inline __attribute__((always_inline)) uint32_t wf_ty_i128(bool is_unsigned)
 {
     return 3u | (is_unsigned ? BUSTER_WF_TY_UNSIGNED : 0u) | BUSTER_WF_TY_I128;
@@ -725,13 +783,35 @@ static inline __attribute__((always_inline)) bool wf_ty_is_i128(uint32_t t)
 // caller, as clang and gcc do under the SysV x86-64 ABI (#5557, #5669).
 static inline __attribute__((always_inline)) bool wf_ty_is_narrow_int(uint32_t t)
 {
-    const uint32_t other = BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_I128;
+    const uint32_t other = BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_VOID |
+                           BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_I128 | BUSTER_WF_TY_BITINT;
     return (t & other) == 0u && (t & 3u) < 2u;
 }
 
 static inline __attribute__((always_inline)) bool wf_ty_is_bitfield(uint32_t t)
 {
     return (t & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_BITFIELD)) == BUSTER_WF_TY_BITFIELD;
+}
+
+// A bit-field whose declared type is _BitInt(N) carries a cold descriptor in WfTypeTables.bitint_bfs[].
+// It sets BITFIELD and PUNSIGNED with descriptor id >= 64 in bits [8:19], so bits [14:19] are always nonzero and never
+// collide with _Bool bit-fields (whose width is always 1, bits [14:19] == 0).
+#define BUSTER_WF_BITINT_BF_BASE 64u
+#define BUSTER_WF_MAX_BITINT_BFS 4032u
+
+static inline __attribute__((always_inline)) bool wf_ty_is_bitint_bf(uint32_t t)
+{
+    return wf_ty_is_bitfield(t) && (t & BUSTER_WF_TY_PUNSIGNED) != 0u && (t & (UINT32_C(0x3f) << 14)) != 0u;
+}
+
+static inline __attribute__((always_inline)) uint32_t wf_ty_bitint_bf_slot(uint32_t t)
+{
+    return ((t >> 8) & 0xfffu) - BUSTER_WF_BITINT_BF_BASE;
+}
+
+static inline __attribute__((always_inline)) uint32_t wf_ty_make_bitint_bf_word(uint32_t bitint_ty, uint32_t slot)
+{
+    return (bitint_ty & 7u) | (((slot + BUSTER_WF_BITINT_BF_BASE) & 0xfffu) << 8) | BUSTER_WF_TY_BITFIELD | BUSTER_WF_TY_PUNSIGNED;
 }
 
 static inline __attribute__((always_inline)) uint32_t wf_ty_make_bitfield(uint32_t base_ty, uint32_t bit_off, uint32_t bit_width)
@@ -1057,6 +1137,13 @@ struct WfRedeclared
     uint8_t after_align;
 };
 
+typedef struct WfBitIntBf WfBitIntBf;
+struct WfBitIntBf
+{
+    uint32_t bitint_ty;
+    uint32_t raw_bf;
+};
+
 // The unit's types with rows and what else belongs to its declarations: one allocation, which most units use two pages of.
 typedef struct WfTypeTables WfTypeTables;
 struct WfTypeTables
@@ -1066,6 +1153,7 @@ struct WfTypeTables
     _Alignas(4096) uint32_t link_log[BUSTER_WF_LINK_LOG_CAP];
     _Alignas(4096) uint8_t ident_link[BUSTER_WF_MAX_IDENTS]; // of an identifier whose ident_ty_extra says so
     _Alignas(4096) WfRedeclared redeclared[BUSTER_WF_MAX_REDECLARED];
+    _Alignas(4096) WfBitIntBf bitint_bfs[BUSTER_WF_MAX_BITINT_BFS];
 };
 
 // The integer types by their conversion rank (C17 6.3.1.1p1), which isn't their size.
@@ -1199,9 +1287,10 @@ static uint32_t wf_ty_ptr_slow_cold(uint32_t base)
         const uint32_t sid_bits = (base & BUSTER_WF_TY_STRUCT) != 0u ? (base & BUSTER_WF_TY_SID_MASK) : 0u;
         const uint32_t pelem_bits = (base & BUSTER_WF_TY_STRUCT) != 0u ? 0u : (plog << BUSTER_WF_TY_PELEM_SHIFT);
         const uint32_t pfloat = base_i128 ? BUSTER_WF_TY_FLOAT : ((base & BUSTER_WF_TY_STRUCT) == 0u ? (base & BUSTER_WF_TY_FLOAT) : 0u);
+        const uint32_t bitint_bits = (wf_ty_is_bitint(base) || wf_ty_is_bitint_pointee(base)) ? (base & BUSTER_WF_TY_BITINT_MASK) : 0u;
         const bool atomic_pointee = wf_ty_is_atomic(base) || wf_ty_is_atomic_pointee_ptr(base);
         result = 3u | ((bool_pointee || void_pointee) ? 0u : BUSTER_WF_TY_UNSIGNED) | pfloat | (depth << BUSTER_WF_TY_PTR_SHIFT) |
-                 (base & BUSTER_WF_TY_STRUCT) | sid_bits | pelem_bits | punsigned |
+                 (base & BUSTER_WF_TY_STRUCT) | sid_bits | bitint_bits | pelem_bits | punsigned |
                  (atomic_pointee ? BUSTER_WF_TY_ATOMIC : 0u);
     }
     return result;
@@ -1265,6 +1354,10 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_deref(uint32_t t)
                 else
                 {
                     out = wf_ty_scalar(plog, puns) | (t & BUSTER_WF_TY_FLOAT);
+                    if (BUSTER_UNLIKELY(wf_ty_is_bitint_pointee(t)))
+                    {
+                        out |= t & BUSTER_WF_TY_BITINT_MASK;
+                    }
                 }
             }
             if (wf_ty_is_atomic_pointee_ptr(t))
@@ -1280,6 +1373,36 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_deref(uint32_t t)
 static inline __attribute__((always_inline)) uint32_t wf_ty_size_log2(uint32_t t)
 {
     return (t & BUSTER_WF_TY_PTR_MASK) != 0u ? 3u : (t & 3u);
+}
+
+static inline uint32_t wf_ty_common_bitint(uint32_t a, uint32_t b)
+{
+    const bool ba = wf_ty_is_bitint(a);
+    const bool bb = wf_ty_is_bitint(b);
+    const uint32_t pa = (!ba && (a & 3u) < 2u) ? wf_ty_scalar(2u, false) : a;
+    const uint32_t pb = (!bb && (b & 3u) < 2u) ? wf_ty_scalar(2u, false) : b;
+    const uint32_t wa = ba ? wf_ty_bitint_width(pa) : (8u << (pa & 3u));
+    const uint32_t wb = bb ? wf_ty_bitint_width(pb) : (8u << (pb & 3u));
+    const uint32_t rka = (wa << 1) | (ba ? 0u : 1u);
+    const uint32_t rkb = (wb << 1) | (bb ? 0u : 1u);
+    const bool ua = (pa & BUSTER_WF_TY_UNSIGNED) != 0u;
+    const bool ub = (pb & BUSTER_WF_TY_UNSIGNED) != 0u;
+    uint32_t result;
+    if (ua == ub)
+    {
+        result = rka >= rkb ? pa : pb;
+    }
+    else
+    {
+        const uint32_t u = ua ? pa : pb;
+        const uint32_t s = ua ? pb : pa;
+        const uint32_t rku = ua ? rka : rkb;
+        const uint32_t rks = ua ? rkb : rka;
+        const uint32_t wu = ua ? wa : wb;
+        const uint32_t ws = ua ? wb : wa;
+        result = rku >= rks ? u : (ws > wu ? s : (s | BUSTER_WF_TY_UNSIGNED));
+    }
+    return result;
 }
 
 static inline __attribute__((always_inline)) uint32_t wf_ty_common(uint32_t a, uint32_t b)
@@ -1307,6 +1430,10 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_common(uint32_t a, u
         const bool uns = (wf_ty_is_i128(a) && (a & BUSTER_WF_TY_UNSIGNED) != 0u) ||
                          (wf_ty_is_i128(b) && (b & BUSTER_WF_TY_UNSIGNED) != 0u);
         out = wf_ty_i128(uns);
+    }
+    else if (BUSTER_UNLIKELY(wf_ty_is_bitint(a) || wf_ty_is_bitint(b)))
+    {
+        out = wf_ty_common_bitint(a, b);
     }
     else
     {
@@ -4031,6 +4158,7 @@ struct WfEngine
     uint32_t late_clock; // while the body of held-back function n is read, n + 1; else 0
     uint32_t link_log_count;
     uint32_t redeclared_count;
+    uint32_t bitint_bf_count;
     uint32_t const_lit_count;
     uint32_t const_object_count;
     uint32_t const_leaf_count;
@@ -4758,6 +4886,66 @@ static inline __attribute__((always_inline)) WfTypeCode wf_type_own_quals(const 
         quals = wf_type_row_is_layered(eng, code) ? wf_type_own_quals_cold(eng, (WfTypeCode)code) : 0u;
     }
     return quals;
+}
+
+static inline __attribute__((always_inline)) uint32_t wf_ty_bf_raw(const WfEngine* eng, uint32_t t)
+{
+    return BUSTER_UNLIKELY(wf_ty_is_bitint_bf(t)) ? eng->types->bitint_bfs[wf_ty_bitint_bf_slot(t)].raw_bf : t;
+}
+
+static inline __attribute__((always_inline)) uint32_t wf_ty_strip_bitfield_eng(const WfEngine* eng, uint32_t t)
+{
+    return BUSTER_UNLIKELY(wf_ty_is_bitint_bf(t)) ? eng->types->bitint_bfs[wf_ty_bitint_bf_slot(t)].bitint_ty : wf_ty_strip_bitfield(t);
+}
+
+static inline __attribute__((always_inline)) uint32_t wf_ty_promote_bitfield_eng(const WfEngine* eng, uint32_t t)
+{
+    return BUSTER_UNLIKELY(wf_ty_is_bitint_bf(t)) ? eng->types->bitint_bfs[wf_ty_bitint_bf_slot(t)].bitint_ty : wf_ty_promote_bitfield(t);
+}
+
+static inline __attribute__((always_inline)) bool wf_ty_bf_is_narrow_eng(const WfEngine* eng, uint32_t t)
+{
+    return wf_ty_bf_is_narrow(wf_ty_bf_raw(eng, t));
+}
+
+static inline __attribute__((always_inline)) uint32_t wf_ty_bf_width_eng(const WfEngine* eng, uint32_t t)
+{
+    return wf_ty_bf_width(wf_ty_bf_raw(eng, t));
+}
+
+static inline __attribute__((always_inline)) uint32_t wf_ty_bf_off_eng(const WfEngine* eng, uint32_t t)
+{
+    return wf_ty_bf_off(wf_ty_bf_raw(eng, t));
+}
+
+static inline __attribute__((always_inline)) uint32_t wf_ty_bf_bytes_eng(const WfEngine* eng, uint32_t t)
+{
+    return wf_ty_bf_bytes(wf_ty_bf_raw(eng, t));
+}
+
+static inline __attribute__((always_inline)) uint32_t wf_ty_bf_size_eng(const WfEngine* eng, uint32_t t)
+{
+    return wf_ty_bf_size(wf_ty_bf_raw(eng, t));
+}
+
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_ty_make_bitint_bf_cold(WfEngine* eng, uint32_t bitint_ty, uint32_t raw_bf)
+{
+    uint32_t result = raw_bf;
+    if (BUSTER_LIKELY(eng->bitint_bf_count < BUSTER_WF_MAX_BITINT_BFS))
+    {
+        const uint32_t slot = eng->bitint_bf_count++;
+        eng->types->bitint_bfs[slot] = (WfBitIntBf){
+            .bitint_ty = bitint_ty,
+            .raw_bf = raw_bf,
+        };
+        result = wf_ty_make_bitint_bf_word(bitint_ty, slot);
+    }
+    else
+    {
+        wf_fail_cold(eng, "_BitInt bit-field table capacity exceeded");
+    }
+    return result;
 }
 
 // A parameter's identifier word: id, or 0, and its type's code.
@@ -5856,6 +6044,7 @@ struct WfPreScalars
     uint32_t ptr_assign_cold;
     uint32_t link_log_count;
     uint32_t redeclared_count;
+    uint32_t bitint_bf_count;
     uint32_t cond_ran_mask;
     uint8_t pragma_pack;
     uint8_t pragma_pack_sp;

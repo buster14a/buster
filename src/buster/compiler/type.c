@@ -1041,7 +1041,13 @@ static inline bool wf_type_is_promoted(WfType t)
 static WfType wf_type_promote(WfEngine* eng, WfType t, uint32_t bit_width)
 {
     WfType result = t;
-    if (wf_type_is_int(t) && !(bit_width == 0u && wf_type_is_promoted(t)))
+    if (wf_ty_is_bitint(t.word))
+    {
+        // C23 6.3.1.1p2: bit-precise integer types and their bit-fields do not undergo integer promotions.
+        const WfType plain = wf_type_plain(eng, t);
+        result = wf_type_kind(eng, plain) == WF_ROW_ALIGNED ? plain : wf_type_make(t.word, 0u);
+    }
+    else if (wf_type_is_int(t) && !(bit_width == 0u && wf_type_is_promoted(t)))
     {
         const bool is_unsigned = (t.word & BUSTER_WF_TY_UNSIGNED) != 0u;
         const WfRank rank = wf_type_rank(t);
@@ -1051,6 +1057,46 @@ static WfType wf_type_promote(WfEngine* eng, WfType t, uint32_t bit_width)
         result = wf_type_kind(eng, t) == WF_ROW_ALIGNED && wf_type_is_one(result, wf_type_canonical(eng, t)) ? t : result;
     }
     return result;
+}
+
+// The width in bits and strict C23 integer conversion rank key of a standard or bit-precise integer type.
+// Within a given width W, _BitInt(W) ranks strictly below any standard integer type of width W (key bits [1:0] == 0),
+// standard types take 1, and the marked twin of the same width (`long long` on LP64, `long` on LLP64) takes 2.
+static uint32_t wf_type_int_width(WfType t)
+{
+    uint32_t width;
+    if (wf_ty_is_bitint(t.word))
+    {
+        width = wf_ty_bitint_width(t.word);
+    }
+    else if (wf_ty_is_bool(t.word))
+    {
+        width = 1u;
+    }
+    else if (wf_ty_is_i128(t.word))
+    {
+        width = 128u;
+    }
+    else
+    {
+        width = 8u << (t.word & BUSTER_WF_TY_SIZE_MASK);
+    }
+    return width;
+}
+
+static uint32_t wf_type_conv_rank_key(WfType t)
+{
+    const uint32_t width = wf_type_int_width(t);
+    uint32_t tie = 1u;
+    if (wf_ty_is_bitint(t.word))
+    {
+        tie = 0u;
+    }
+    else if (wf_type_rank(t) == BUSTER_WF_RANK_MARKED)
+    {
+        tie = 2u;
+    }
+    return (width << 2) | tie;
 }
 
 // The bytes of an integer type's rank, as a power of two.
@@ -1078,21 +1124,53 @@ static WfType wf_type_arithmetic_of_two(WfEngine* eng, WfType a, WfType b)
     {
         a = wf_type_promote(eng, a, 0u);
         b = wf_type_promote(eng, b, 0u);
-        const WfRank ra = wf_type_rank(a);
-        const WfRank rb = wf_type_rank(b);
         const bool ua = (a.word & BUSTER_WF_TY_UNSIGNED) != 0u;
         const bool ub = (b.word & BUSTER_WF_TY_UNSIGNED) != 0u;
-        const WfRank higher = ra > rb ? ra : rb;
-        bool is_unsigned = ua;
-        if (ua != ub)
+        if (BUSTER_UNLIKELY(wf_ty_is_bitint(a.word) || wf_ty_is_bitint(b.word)))
         {
-            // The signed type wins only where it has the higher rank and more bytes than the unsigned one, so that it holds
-            // all of its values; otherwise it is the unsigned type of the higher rank.
-            const WfRank rank_unsigned = ua ? ra : rb;
-            const WfRank rank_signed = ua ? rb : ra;
-            is_unsigned = rank_unsigned >= rank_signed || wf_rank_size_log2(rank_signed) == wf_rank_size_log2(rank_unsigned);
+            const uint32_t rka = wf_type_conv_rank_key(a);
+            const uint32_t rkb = wf_type_conv_rank_key(b);
+            if (ua == ub)
+            {
+                result = rka >= rkb ? a : b;
+            }
+            else
+            {
+                const WfType u = ua ? a : b;
+                const WfType s = ua ? b : a;
+                const uint32_t rku = ua ? rka : rkb;
+                const uint32_t rks = ua ? rkb : rka;
+                if (rku >= rks)
+                {
+                    result = u;
+                }
+                else if (wf_type_int_width(s) > wf_type_int_width(u))
+                {
+                    result = s;
+                }
+                else
+                {
+                    result = wf_ty_is_bitint(s.word) ? wf_type_make(s.word | BUSTER_WF_TY_UNSIGNED, 0u) : wf_type_int(wf_type_rank(s), true);
+                }
+            }
+            result = wf_type_make(result.word, (result.code & BUSTER_WF_TYPE_ROW) == 0u ? (result.code & BUSTER_WF_TYPE_MARK) : 0u);
         }
-        result = wf_type_int(higher, is_unsigned);
+        else
+        {
+            const WfRank ra = wf_type_rank(a);
+            const WfRank rb = wf_type_rank(b);
+            const WfRank higher = ra > rb ? ra : rb;
+            bool is_unsigned = ua;
+            if (ua != ub)
+            {
+                // The signed type wins only where it has the higher rank and more bytes than the unsigned one, so that it holds
+                // all of its values; otherwise it is the unsigned type of the higher rank.
+                const WfRank rank_unsigned = ua ? ra : rb;
+                const WfRank rank_signed = ua ? rb : ra;
+                is_unsigned = rank_unsigned >= rank_signed || wf_rank_size_log2(rank_signed) == wf_rank_size_log2(rank_unsigned);
+            }
+            result = wf_type_int(higher, is_unsigned);
+        }
     }
     else
     {

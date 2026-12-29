@@ -263,6 +263,14 @@ static inline uint8_t wf_kw_kind_for_eng(const WfEngine* eng, uint32_t id)
                 result = WF_TOK_KW_COMPLEX;
             }
         }
+        else if (len == 7u)
+        {
+            const uint8_t* const name = wf_ident_ptr(eng, id);
+            if (memcmp(name, "_BitInt", 7u) == 0)
+            {
+                result = WF_TOK_KW_INT128;
+            }
+        }
         else if (len == 8u || len == 6u)
         {
             const uint8_t* const name = wf_ident_ptr(eng, id);

@@ -2290,6 +2290,22 @@ static int64_t wf_opt_eval_const_leaf(const WfEngine* eng, uint32_t start, uint3
                 v = 16;
                 has_v = true;
             }
+            else if (wf_tok_is_bitint_kw(tk, datas[p + 2u]) ||
+                     ((tk == WF_TOK_KW_UNSIGNED || tk == WF_TOK_KW_SIGNED) && p + 3u < rp &&
+                      wf_tok_is_bitint_kw(kinds[p + 3u], datas[p + 3u])))
+            {
+                const uint32_t bp = wf_tok_is_bitint_kw(tk, datas[p + 2u]) ? p + 2u : p + 3u;
+                if (bp + 1u < rp && kinds[bp + 1u] == WF_TOK_LPAREN)
+                {
+                    const uint32_t brp = wf_opt_find_matching_rparen(kinds, bp + 2u, rp);
+                    const int64_t bw = wf_opt_eval_const_leaf(eng, bp + 2u, brp);
+                    if (bw >= 1 && bw <= (int64_t)BUSTER_WF_BITINT_MAX_WIDTH)
+                    {
+                        v = (int64_t)(UINT32_C(1) << wf_ty_bitint_size_log2((uint32_t)bw));
+                        has_v = true;
+                    }
+                }
+            }
             p = rp < end ? rp : end;
         }
         if (has_v)
@@ -2360,6 +2376,8 @@ static uint32_t wf_opt_parse_atomic_wf_ty_cold(const WfEngine* eng, uint32_t sta
     bool is_float = false;
     bool is_double = false;
     bool is_i128 = false;
+    bool is_bitint = false;
+    uint32_t bitint_width = 0u;
     bool have_base = false;
     uint32_t size_log2 = 2u;
     uint32_t ty = wf_ty_scalar(2u, false);
@@ -2404,9 +2422,24 @@ static uint32_t wf_opt_parse_atomic_wf_ty_cold(const WfEngine* eng, uint32_t sta
         }
         else if (k == WF_TOK_KW_INT128)
         {
-            is_i128 = true;
-            size_log2 = 3u;
-            p += 1u;
+            if (wf_tok_is_bitint_kw(k, datas[p]))
+            {
+                is_bitint = true;
+                p += 1u;
+                if (p < end && kinds[p] == WF_TOK_LPAREN)
+                {
+                    const uint32_t rp = wf_opt_find_matching_rparen(kinds, p + 1u, end);
+                    const int64_t bw = wf_opt_eval_const_leaf(eng, p + 1u, rp);
+                    bitint_width = (bw >= 1 && bw <= (int64_t)BUSTER_WF_BITINT_MAX_WIDTH) ? (uint32_t)bw : 32u;
+                    p = rp < end ? rp + 1u : end;
+                }
+            }
+            else
+            {
+                is_i128 = true;
+                size_log2 = 3u;
+                p += 1u;
+            }
         }
         else if (k == WF_TOK_KW_FLOAT)
         {
@@ -2459,6 +2492,10 @@ static uint32_t wf_opt_parse_atomic_wf_ty_cold(const WfEngine* eng, uint32_t sta
         else if (is_bool)
         {
             ty = wf_ty_bool();
+        }
+        else if (is_bitint)
+        {
+            ty = wf_ty_bitint(bitint_width > 0u ? bitint_width : 32u, is_unsigned);
         }
         else if (is_i128)
         {
@@ -2889,6 +2926,7 @@ static WfOptSpecRes wf_opt_parse_decl_spec_slow_cold(WfEngine* eng, uint32_t* po
     bool is_float = false;
     bool is_double = false;
     bool is_i128 = false;
+    bool is_bitint = false;
     bool is_complex = false;
     uint32_t long_cnt = 0u;
     uint8_t quals = 0u;
@@ -3041,8 +3079,39 @@ static WfOptSpecRes wf_opt_parse_decl_spec_slow_cold(WfEngine* eng, uint32_t* po
                     }
                     else if (ik == WF_TOK_KW_INT128)
                     {
-                        i_i128 = true;
-                        ip += 1u;
+                        if (wf_tok_is_bitint_kw(ik, datas[ip]))
+                        {
+                            ip += 1u;
+                            uint32_t bw = 32u;
+                            if (ip < rp && kinds[ip] == WF_TOK_LPAREN)
+                            {
+                                const uint32_t brp = wf_opt_find_matching_rparen(kinds, ip + 1u, rp);
+                                const int64_t v = wf_opt_eval_const_leaf(eng, ip + 1u, brp);
+                                if (v >= 1 && v <= (int64_t)BUSTER_WF_BITINT_MAX_WIDTH)
+                                {
+                                    bw = (uint32_t)v;
+                                }
+                                ip = brp < rp ? brp + 1u : rp;
+                            }
+                            const uint32_t sl = wf_ty_bitint_size_log2(bw);
+                            if (sl == 0u)
+                            {
+                                i_char = true;
+                            }
+                            else if (sl == 1u)
+                            {
+                                i_short = true;
+                            }
+                            else if (sl == 3u)
+                            {
+                                i_long = 1u;
+                            }
+                        }
+                        else
+                        {
+                            i_i128 = true;
+                            ip += 1u;
+                        }
                     }
                     else if ((ik == WF_TOK_KW_STRUCT || ik == WF_TOK_KW_UNION) && ip + 1u < rp && kinds[ip + 1u] == WF_TOK_IDENT)
                     {
@@ -3233,9 +3302,42 @@ static WfOptSpecRes wf_opt_parse_decl_spec_slow_cold(WfEngine* eng, uint32_t* po
         }
         else if (k == WF_TOK_KW_INT128)
         {
-            is_i128 = true;
-            res.seen = true;
-            p += 1u;
+            if (wf_tok_is_bitint_kw(k, datas[p]))
+            {
+                is_bitint = true;
+                res.seen = true;
+                p += 1u;
+                uint32_t bw = 32u;
+                if (p < limit && kinds[p] == WF_TOK_LPAREN)
+                {
+                    const uint32_t brp = wf_opt_find_matching_rparen(kinds, p + 1u, limit);
+                    const int64_t v = wf_opt_eval_const_leaf(eng, p + 1u, brp);
+                    if (v >= 1 && v <= (int64_t)BUSTER_WF_BITINT_MAX_WIDTH)
+                    {
+                        bw = (uint32_t)v;
+                    }
+                    p = brp < limit ? brp + 1u : limit;
+                }
+                const uint32_t sl = wf_ty_bitint_size_log2(bw);
+                if (sl == 0u)
+                {
+                    is_char = true;
+                }
+                else if (sl == 1u)
+                {
+                    is_short = true;
+                }
+                else if (sl == 3u)
+                {
+                    long_cnt = 1u;
+                }
+            }
+            else
+            {
+                is_i128 = true;
+                res.seen = true;
+                p += 1u;
+            }
         }
         else if (k == WF_TOK_KW_COMPLEX)
         {
@@ -3379,7 +3481,7 @@ static WfOptSpecRes wf_opt_parse_decl_spec_slow_cold(WfEngine* eng, uint32_t* po
             }
         }
         else if (k == WF_TOK_IDENT && !have_base && !is_void && !is_bool && !is_char && !is_short && !is_int &&
-                 !is_signed && !is_unsigned && !is_float && !is_double && !is_i128 && long_cnt == 0u)
+                 !is_signed && !is_unsigned && !is_float && !is_double && !is_i128 && !is_bitint && long_cnt == 0u)
         {
             const uint32_t tdid = datas[p];
             const WfBind b = eng->binds[tdid];
@@ -3406,7 +3508,7 @@ static WfOptSpecRes wf_opt_parse_decl_spec_slow_cold(WfEngine* eng, uint32_t* po
     if (res.seen)
     {
         uint8_t tflags = 0u;
-        if ((res.attr.flags & BUSTER_WF_OPT_ATTR_MAY_ALIAS) != 0u)
+        if ((res.attr.flags & BUSTER_WF_OPT_ATTR_MAY_ALIAS) != 0u || is_bitint)
         {
             tflags |= BUSTER_WF_OPT_TF_MAY_ALIAS;
         }

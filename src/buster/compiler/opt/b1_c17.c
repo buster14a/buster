@@ -306,6 +306,8 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
     bool saw_float = false;
     bool saw_double = false;
     bool saw_i128 = false;
+    bool saw_bitint = false;
+    int64_t bitint_width = 0;
     bool saw_signed = false;
     bool saw_unsigned = false;
     uint32_t long_cnt = 0u;
@@ -463,10 +465,18 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
         }
         else if (k == WF_TOK_KW_INT128)
         {
-            saw_i128 = true;
+            if (wf_tok_is_bitint_kw(k, datas[p]))
+            {
+                saw_bitint = true;
+                (void)wf_parse_bitint_width_cold(eng, &p, limit, &bitint_width);
+            }
+            else
+            {
+                saw_i128 = true;
+                p += 1u;
+            }
             bases += 1u;
             ds.seen = true;
-            p += 1u;
         }
         else if (k == WF_TOK_KW_SIGNED)
         {
@@ -553,7 +563,7 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
             p += 1u;
         }
         else if (k == WF_TOK_IDENT && !has_explicit_ty && !saw_void && !saw_bool && !saw_char && !saw_short &&
-                 !saw_int && !saw_float && !saw_double && !saw_i128 && long_cnt == 0u && !saw_signed && !saw_unsigned &&
+                 !saw_int && !saw_float && !saw_double && !saw_i128 && !saw_bitint && long_cnt == 0u && !saw_signed && !saw_unsigned &&
                  wf_b1d_is_typedef_name(fc, datas[p]))
         {
             const uint32_t tid = datas[p++];
@@ -581,10 +591,10 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
         }
     }
 
-    const bool basic = saw_void || saw_bool || saw_char || saw_short || saw_int || saw_float || saw_double || saw_i128 || saw_signed ||
-                       saw_unsigned || long_cnt != 0u;
+    const bool basic = saw_void || saw_bool || saw_char || saw_short || saw_int || saw_float || saw_double || saw_i128 || saw_bitint ||
+                       saw_signed || saw_unsigned || long_cnt != 0u;
     const bool integer = ints + signs + shorts + long_cnt != 0u;
-    const bool sized = saw_char || saw_i128 || (saw_double && long_cnt == 1u && ints + signs + shorts == 0u);
+    const bool sized = saw_char || saw_i128 || saw_bitint || (saw_double && long_cnt == 1u && ints + signs + shorts == 0u);
     const bool declares = ds.quals != 0u || ds.is_static || ds.is_extern || ds.is_typedef || ds.is_inline || ds.is_thread_local;
     ds.typed = saw_auto || has_explicit_ty || basic;
     if (declares && !ds.typed)
@@ -625,6 +635,11 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
         else if (saw_float)
         {
             ds.wf_ty = wf_ty_float(false);
+        }
+        else if (saw_bitint)
+        {
+            const bool bad_combo = bases > 1u || ints != 0u || shorts != 0u || long_cnt != 0u;
+            ds.wf_ty = wf_finish_bitint_spec_cold(eng, bitint_width, saw_unsigned, saw_signed, bad_combo, ds.is_complex);
         }
         else if (saw_i128)
         {

@@ -805,7 +805,7 @@ static WfVal wf_cond_chosen_cold(WfEngine* eng, WfVal v, uint32_t other, bool se
     {
         result = wf_val_pack(0u, BUSTER_WF_VAL_IMM, BUSTER_WF_TY_VOID, 0);
     }
-    else if (BUSTER_UNLIKELY(wf_arms_are_odd(tty, fty)) && wf_arms_invalid_cold(eng, wf_ty_promote_bitfield(tty), wf_ty_promote_bitfield(fty)))
+    else if (BUSTER_UNLIKELY(wf_arms_are_odd(tty, fty)) && wf_arms_invalid_cold(eng, wf_ty_promote_bitfield_eng(eng, tty), wf_ty_promote_bitfield_eng(eng, fty)))
     {
         result = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), 0);
     }
@@ -829,15 +829,15 @@ static WfVal wf_cond_chosen_cold(WfEngine* eng, WfVal v, uint32_t other, bool se
     else
     {
         const bool pointers = (tty & BUSTER_WF_TY_PTR_MASK) != 0u && (fty & BUSTER_WF_TY_PTR_MASK) != 0u;
-        const uint32_t pt = wf_ty_promote_bitfield(tty);
-        const uint32_t pf = wf_ty_promote_bitfield(fty);
+        const uint32_t pt = wf_ty_promote_bitfield_eng(eng, tty);
+        const uint32_t pf = wf_ty_promote_bitfield_eng(eng, fty);
         // As in wf_expr_tern_reduce_cold and wf_lower_cond_join_cold.
         const bool plain = ((tty | fty) & (BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_BITFIELD | BUSTER_WF_TY_FLOAT)) == 0u && (tty == fty || pointers);
         const bool pointer = ((pt | pf) & BUSTER_WF_TY_PTR_MASK) != 0u;
         const uint32_t rty = plain && tty == fty ? tty
                              : pointer           ? wf_tern_pointer_type_cold(eng, pt, (saved & BUSTER_WF_COND_NULL) != 0u, pf, f_null)
                                                  : wf_ty_common(pt, pf);
-        const bool converts = !plain && wf_ty_is_arith(pt) && wf_ty_is_arith(pf) && wf_cond_arm_converts(vty, rty);
+        const bool converts = !plain && wf_ty_is_arith(pt) && wf_ty_is_arith(pf) && wf_cond_arm_converts(eng, vty, rty);
         const WfVal cv = converts ? wf_emit_cast_cold(eng, v, rty, treg) : v;
         if ((cv & (BUSTER_WF_VAL_IMM | BUSTER_WF_VAL_LVAL)) == BUSTER_WF_VAL_IMM && !wf_ty_is_float(rty))
         {
@@ -875,7 +875,7 @@ static uint64_t wf_cond_colon_known_cold(WfEngine* eng, uint64_t saved, WfVal v,
         else if ((v & (BUSTER_WF_VAL_IMM | BUSTER_WF_VAL_LVAL)) != BUSTER_WF_VAL_IMM)
         {
             wf_emit_load_lval(eng, v, treg);
-            v = wf_val_pack(treg, 0u, wf_ty_promote_bitfield(ty), 0);
+            v = wf_val_pack(treg, 0u, wf_ty_promote_bitfield_eng(eng, ty), 0);
         }
         *waits = v;
         kept |= wf_dead_begin_cold(eng) ? BUSTER_WF_COND_OUTERMOST : 0u;
