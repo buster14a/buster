@@ -513,6 +513,7 @@ static uint32_t wf_table_group(WfTableTemplate* plan, uint32_t stride)
 static inline bool wf_table_may_have_columns(const WfInitFrame* fr, const uint8_t* k)
 {
     bool possible = k[0] == WF_TOK_STR && fr->stride == 8u;
+    possible = possible || (k[0] == WF_TOK_LPAREN && k[1] == WF_TOK_LPAREN && fr->stride != 0u && fr->stride <= 8u);
     if (k[0] == WF_TOK_LBRACE && fr->stride != 0u && fr->stride <= 128u)
     {
         const uint8_t* const start = k + (k[1] == WF_TOK_LBRACE ? 2u : 1u);
@@ -534,8 +535,15 @@ static uint32_t wf_init_columns(WfEngine* eng, WfInitFrame* fr, uint32_t data_of
     const uint32_t room = fr->count != 0u && fr->count < cap ? fr->count : cap;
     WfTableTemplate plan;
     uint32_t next = p;
-    if (base >= data_off && fr->idx < room && room - fr->idx >= 2u && wf_table_template(eng, fr, p, stop, &plan) &&
-        2u * plan.step <= stop - p)
+    if (eng->tile->kind[p] == WF_TOK_LPAREN)
+    {
+        if (base >= data_off && fr->idx < room && room - fr->idx >= 8u)
+        {
+            next = wf_table_int_column(eng, fr, data_off, root_unbounded, written, p, stop, room);
+        }
+    }
+    else if (base >= data_off && fr->idx < room && room - fr->idx >= 2u && wf_table_template(eng, fr, p, stop, &plan) &&
+             2u * plan.step <= stop - p)
     {
         const uint32_t from = base + fr->idx * stride;
         const bool fresh = (eng->data_reloc_count == 0u || from > eng->data_reloc_max_off) && from - data_off >= *written;
