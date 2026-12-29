@@ -1628,7 +1628,13 @@ static void wf_dr_c23_typeof(WfFx* fx)
           "static int vm_no_vla_atomic_cast(int n)\n"
           "{\n"
           "    int i = 0;\n"
-          "    void *p = (void *)(_Atomic(typeof(int[n + i++]) *))0;\n"
+          "    (void)(_Atomic(typeof(int[n + i++]) *))0;\n"
+          "    return i == 1;\n"
+          "}\n"
+          "static int vm_no_vla_atomic_ptr_cast(int n)\n"
+          "{\n"
+          "    int i = 0;\n"
+          "    void *p = (void *)(_Atomic(typeof(int[n + i++]) *) *)0;\n"
           "    return i == 1 && p == 0;\n"
           "}\n"
           "static int vm_no_vla_va_arg(int n, ...)\n"
@@ -1649,24 +1655,39 @@ static void wf_dr_c23_typeof(WfFx* fx)
           "    __builtin_va_end(ap);\n"
           "    return g_calls == 0 && p == 0;\n"
           "}\n"
-          "static int vm_no_vla_agg_init(int n)\n"
+          "static int vm_no_vla_clit(int n)\n"
+          "{\n"
+          "    int i = 0;\n"
+          "    void *p = (typeof(int[n + i++]) *){ 0 };\n"
+          "    return i == 1 && p == 0;\n"
+          "}\n"
+          "static int vm_no_vla_agg_noneval(void)\n"
+          "{\n"
+          "    g_calls = 0;\n"
+          "    int *arr[2] = { (typeof(bump()) *){ 0 }, 0 };\n"
+          "    return g_calls == 0 && arr[0] == 0;\n"
+          "}\n"
+          "int get(void)\n"
+          "{\n"
+          "    return helper_vm(4) + vm_no_vla_sizeof_cast(4) + vm_no_vla_sizeof_type(4) +\n"
+          "           vm_no_vla_atomic_cast(4) + vm_no_vla_atomic_ptr_cast(4) +\n"
+          "           vm_no_vla_va_arg(4, (void *)0) + vm_no_vla_va_arg_noneval(4, (void *)0) +\n"
+          "           vm_no_vla_clit(4) + vm_no_vla_agg_noneval();\n"
+          "}\n" },
+        { "c23_typeof/gnu_vm_agg_init.c",
+          "static int vm_agg_clit(int n)\n"
+          "{\n"
+          "    int i = 0;\n"
+          "    typeof(int[n]) *arr[2] = { (typeof(int[n + i++]) *){ 0 }, 0 };\n"
+          "    return i == 1 && arr[0] == 0;\n"
+          "}\n"
+          "static int vm_nested_clit(int n)\n"
           "{\n"
           "    int i = 0;\n"
           "    typeof(int[n]) *arr[2][1] = { (typeof(int[n + i++]) *[1]){ 0 }, { 0 } };\n"
           "    return i == 1 && arr[0][0] == 0;\n"
           "}\n"
-          "static int vm_no_vla_agg_noneval(void)\n"
-          "{\n"
-          "    g_calls = 0;\n"
-          "    int *arr[2][1] = { (typeof(bump()) *[1]){ 0 }, { 0 } };\n"
-          "    return g_calls == 0 && arr[0][0] == 0;\n"
-          "}\n"
-          "int get(void)\n"
-          "{\n"
-          "    return helper_vm(4) + vm_no_vla_sizeof_cast(4) + vm_no_vla_sizeof_type(4) +\n"
-          "           vm_no_vla_atomic_cast(4) + vm_no_vla_va_arg(4, (void *)0) +\n"
-          "           vm_no_vla_va_arg_noneval(4, (void *)0) + vm_no_vla_agg_init(4) + vm_no_vla_agg_noneval();\n"
-          "}\n" },
+          "int get(void) { return vm_agg_clit(4) + vm_nested_clit(4); }\n" },
         { "c23_typeof/pp_and_macros.c",
           "#if typeof\n"
           "#error typeof nonzero in #if\n"
@@ -1793,7 +1814,18 @@ static void wf_dr_c23_typeof(WfFx* fx)
         snprintf(arguments, sizeof(arguments), "%s c23_typeof/atomic_rec.c", c23_modes[m]);
         wf_dr_c23_typeof_both(fx, opt_driver, arguments, "5", false);
         snprintf(arguments, sizeof(arguments), "%s c23_typeof/non_eval_vm.c", c23_modes[m]);
-        wf_dr_c23_typeof_both(fx, opt_driver, arguments, "13", false);
+        wf_dr_c23_typeof_both(fx, opt_driver, arguments, "14", false);
+        snprintf(arguments, sizeof(arguments), "%s c23_typeof/gnu_vm_agg_init.c", c23_modes[m]);
+        if (strcmp(wf_dr_value(fx, fx->cc, arguments), "2") != 0)
+        {
+            wf_fx_fail(fx, "buster-cc %s: expected 2", arguments);
+        }
+        char opt_nested[384];
+        snprintf(opt_nested, sizeof(opt_nested), "-O2 %s", arguments);
+        if (strcmp(wf_dr_value(fx, opt_driver, opt_nested), "2") != 0)
+        {
+            wf_fx_fail(fx, "buster-opt %s: expected 2", opt_nested);
+        }
         snprintf(arguments, sizeof(arguments), "%s c23_typeof/pp_and_macros.c", c23_modes[m]);
         wf_dr_c23_typeof_both(fx, opt_driver, arguments, "7", true);
     }
