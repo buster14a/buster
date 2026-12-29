@@ -26764,8 +26764,9 @@ static uint32_t wf_lower_local_decl_loop_cold(
                         eng->bss_used = wf_section_end(eng, boff, fsz);
                         sym_idx = wf_add_sym_id(eng, vid, BUSTER_WF_SH_BSS, boff, fsz, STB_LOCAL, STT_OBJECT);
                     }
-                    // The object's own name, whatever label a file-scope one of that name has.
+                    // The object's own name, whatever label a file-scope one of that name has; block-scope statics are never tentative.
                     eng->syms[sym_idx].name_off = label != 0u ? label : (BUSTER_WF_IDENT_SRC_BIT | vid);
+                    eng->syms[sym_idx].type |= BUSTER_WF_SYM_HAS_VALUE;
                     if (BUSTER_UNLIKELY((eng->decl_link_attrs & BUSTER_WF_LINK_SECTION) != 0u))
                     {
                         wf_note_local_section_cold(eng, sym_idx);
@@ -35290,12 +35291,18 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                         p = item_end;
                     }
 
+                    bool trailing_asm_on_def = false;
                     if (BUSTER_UNLIKELY(kinds[p] != WF_TOK_LBRACE && kinds[p] != WF_TOK_SEMI && kinds[p] != WF_TOK_COMMA))
                     {
                         if (kinds[p] == WF_TOK_KW_ATTRIBUTE || kinds[p] == WF_TOK_KW_ASM || kinds[p] == WF_TOK_KW_EXTENSION)
                         {
+                            const uint32_t meta_s = p;
                             p = wf_apply_trailing_meta_cold(eng, p, count, name_id);
                             fn_linkage_bits |= wf_decl_attr_bits(eng);
+                            for (uint32_t mp = meta_s; mp < p && !trailing_asm_on_def; mp += 1u)
+                            {
+                                trailing_asm_on_def = kinds[mp] == WF_TOK_KW_ASM && tile->paren_depth[mp] == 0u;
+                            }
                         }
                         if (kinds[p] != WF_TOK_LBRACE && kinds[p] != WF_TOK_SEMI && kinds[p] != WF_TOK_COMMA &&
                             wf_can_start_type(eng, kinds[p], datas[p]))
@@ -35317,6 +35324,10 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                             record_sig = kr_rs;
                             kr_definition = true;
                             wf_expect(eng, p < count && kinds[p] == WF_TOK_LBRACE, p);
+                        }
+                        if (BUSTER_UNLIKELY(trailing_asm_on_def && (kinds[p] == WF_TOK_LBRACE || kr_definition)))
+                        {
+                            wf_fail_cold(eng, "cannot apply an asm label to a function definition");
                         }
                     }
                     if (BUSTER_UNLIKELY(names_alone && (kinds[p] == WF_TOK_SEMI || kinds[p] == WF_TOK_COMMA)))
@@ -35933,6 +35944,180 @@ static inline __attribute__((always_inline)) uint32_t wf_inl_ht_find(
     return found;
 }
 
+typedef struct WfAsmUndefSet WfAsmUndefSet;
+struct WfAsmUndefSet
+{
+    uint32_t syms[64];
+    const char* names[64];
+    uint32_t lens[64];
+    uint32_t count;
+    bool overflow;
+    uint64_t len_mask;
+    uint64_t b0_mask;
+};
+
+// Whether undefined symbol SI is a function/untyped reference or named by a relocation (#6659).
+BUSTER_WF_PRESERVE_COLD
+static bool wf_asm_undef_sym_used_cold(const WfEngine* eng, uint32_t si)
+{
+    const uint8_t stype = wf_sym_type(&eng->syms[si]);
+    bool used = stype == STT_NOTYPE || stype == STT_FUNC;
+    for (uint32_t ri = 0u; !used && ri < eng->reloc_count; ri += 1u)
+    {
+        used = eng->relocs[ri].sym_idx == si;
+    }
+    for (uint32_t ri = 0u; !used && ri < eng->data_reloc_count; ri += 1u)
+    {
+        used = eng->data_relocs[ri].sym_idx == si;
+    }
+    for (uint32_t ri = 0u; !used && ri < eng->init_other.reloc_count; ri += 1u)
+    {
+        used = eng->init_other.relocs[ri].sym_idx == si;
+    }
+    return used;
+}
+
+// Collects undefined asm-labeled (or library builtin) symbols in eng->syms for O(S + D) deferred-function lookup (#6659).
+BUSTER_WF_PRESERVE_COLD
+static bool wf_asm_undef_set_init_cold(const WfEngine* eng, WfAsmUndefSet* set)
+{
+    set->count = 0u;
+    set->overflow = false;
+    set->len_mask = 0u;
+    set->b0_mask = 0u;
+    const WfObjSym* const syms = eng->syms;
+    const uint32_t n = eng->sym_count;
+    for (uint32_t si = 1u; si < n; si += 1u)
+    {
+        if (syms[si].shndx == SHN_UNDEF && syms[si].name_off != 0u && (syms[si].name_off & BUSTER_WF_IDENT_SRC_BIT) == 0u)
+        {
+            uint32_t slen = 0u;
+            const char* const sname = wf_sym_name_cold(eng, si, &slen);
+            if (sname != NULL && slen != 0u)
+            {
+                if (set->count < 64u)
+                {
+                    set->syms[set->count] = si;
+                    set->names[set->count] = sname;
+                    set->lens[set->count] = slen;
+                    set->count += 1u;
+                    set->len_mask |= UINT64_C(1) << (slen & 63u);
+                    set->b0_mask |= UINT64_C(1) << ((uint8_t)sname[0] & 63u);
+                }
+                else
+                {
+                    set->overflow = true;
+                }
+            }
+        }
+    }
+    return set->count != 0u;
+}
+
+// Whether a plain-named undefined symbol in eng->syms matches the explicit asm label of ID (#6659).
+BUSTER_WF_PRESERVE_COLD
+static bool wf_asm_plain_undef_matches_cold(const WfEngine* eng, uint32_t id)
+{
+    const uint32_t aoff = eng->ident_asm_off[id];
+    bool found = false;
+    if (aoff != 0u)
+    {
+        const char* const name = (const char*)eng->str_pool + aoff;
+        const uint32_t len = (uint32_t)strlen(name);
+        if (len != 0u)
+        {
+            const uint32_t rh = len <= 24u ? wf_hash_24_u32((const uint8_t*)name, len) : wf_hash_long((const uint8_t*)name, len);
+            const uint32_t tid = wf_lookup_ident_ro_len_hash(eng, (const uint8_t*)name, len, rh);
+            const uint32_t tsid = tid != 0u ? eng->ident_sym_idx[tid] : 0u;
+            found = tsid != 0u && eng->syms[tsid].shndx == SHN_UNDEF && wf_asm_undef_sym_used_cold(eng, tsid);
+        }
+    }
+    return found;
+}
+
+// Whether any asm-labeled unemitted function in asm_dirty_ids is referenced via a plain-named undefined symbol (#6659).
+BUSTER_WF_PRESERVE_COLD
+static bool wf_asm_any_plain_undef_match_cold(const WfEngine* eng)
+{
+    bool found = eng->asm_dirty_count > 1024u;
+    const uint32_t na = eng->asm_dirty_count;
+    const uint32_t* const aids = eng->asm_dirty_ids;
+    for (uint32_t i = 0u; !found && i < na; i += 1u)
+    {
+        const uint32_t aid = aids[i];
+        found = eng->ident_asm_off[aid] != 0u && eng->ident_sym_idx[aid] == 0u &&
+                wf_bind_sym_kind(eng->binds[aid]) == WF_SYM_FUNC && wf_asm_plain_undef_matches_cold(eng, aid);
+    }
+    return found;
+}
+
+// Whether an undefined symbol in SET (or a plain-named undefined symbol matching ID's asm label) references ID (#6659).
+BUSTER_WF_PRESERVE_COLD
+static bool wf_asm_undef_set_matches_cold(const WfEngine* eng, const WfAsmUndefSet* set, uint32_t id)
+{
+    uint32_t len = 0u;
+    const char* const name = wf_ident_elf_name_cold(eng, id, &len);
+    bool found = false;
+    if (name != NULL && len != 0u)
+    {
+        if (set->count != 0u)
+        {
+            if (!set->overflow)
+            {
+                if (((set->len_mask >> (len & 63u)) & 1u) != 0u && ((set->b0_mask >> ((uint8_t)name[0] & 63u)) & 1u) != 0u)
+                {
+                    for (uint32_t k = 0u; k < set->count && !found; k += 1u)
+                    {
+                        found = set->lens[k] == len && memcmp(set->names[k], name, len) == 0 && wf_asm_undef_sym_used_cold(eng, set->syms[k]);
+                    }
+                }
+            }
+            else
+            {
+                for (uint32_t si = 1u; !found && si < eng->sym_count; si += 1u)
+                {
+                    const WfObjSym* const s = &eng->syms[si];
+                    if (s->shndx == SHN_UNDEF && s->name_off != 0u && (s->name_off & BUSTER_WF_IDENT_SRC_BIT) == 0u)
+                    {
+                        uint32_t slen = 0u;
+                        const char* const sname = wf_sym_name_cold(eng, si, &slen);
+                        found = sname != NULL && slen == len && memcmp(sname, name, len) == 0 && wf_asm_undef_sym_used_cold(eng, si);
+                    }
+                }
+            }
+        }
+        if (!found && eng->ident_asm_off[id] != 0u)
+        {
+            found = wf_asm_plain_undef_matches_cold(eng, id);
+        }
+    }
+    return found;
+}
+
+// Names deferred static/inline functions whose ELF linker name is referenced via another identifier's __asm__ label (#6659).
+BUSTER_WF_PRESERVE_COLD
+static bool wf_name_asm_referenced_inlines_cold(WfEngine* eng)
+{
+    WfAsmUndefSet set;
+    bool named = false;
+    if (wf_asm_undef_set_init_cold(eng, &set) || wf_asm_any_plain_undef_match_cold(eng))
+    {
+        const WfDeferredInline* const defs = (const WfDeferredInline*)eng->inl_defs;
+        for (uint32_t di = 0u; di < eng->inl_def_count; di += 1u)
+        {
+            const uint32_t tid = defs[di].name_id;
+            if (!defs[di].emitted && eng->ident_sym_idx[tid] == 0u &&
+                ((defs[di].inl_flags & BUSTER_WF_INL_C99_ONLY) == 0u || wf_bind_fn_needs_extdef(eng->binds[tid])) &&
+                wf_asm_undef_set_matches_cold(eng, &set, tid))
+            {
+                wf_name_deferred_fn_cold(eng, tid);
+                named = true;
+            }
+        }
+    }
+    return named;
+}
+
 BUSTER_WF_PRESERVE_COLD
 static void wf_emit_referenced_inlines_cold(WfEngine* eng)
 {
@@ -35942,7 +36127,7 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
     {
         wf_check_defined_once_cold(eng);
     }
-    if (any_work && !eng->inl_has_nonstatic && eng->sym_dirty_count <= 2048u && eng->redeclared_count == 0u &&
+    if (any_work && !eng->inl_has_nonstatic && !eng->has_asm_renames && eng->sym_dirty_count <= 2048u && eng->redeclared_count == 0u &&
         eng->sym_alias_count == 0u && eng->keep_fn_count == 0u && eng->dead_name_count == 0u)
     {
         // Fast-exit when every deferred inline is static and no undefined static function exists in sym_dirty_ids (#6506).
@@ -35953,8 +36138,8 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
         {
             const uint32_t id = sids[i];
             const uint32_t sid = eng->ident_sym_idx[id];
-            if (sid != 0u && eng->syms[sid].shndx == 0u && wf_bind_sym_kind(eng->binds[id]) == WF_SYM_FUNC &&
-                wf_bind_fn_is_static(eng->binds[id]))
+            if (sid != 0u && eng->syms[sid].shndx == 0u &&
+                wf_bind_sym_kind(eng->binds[id]) == WF_SYM_FUNC && wf_bind_fn_is_static(eng->binds[id]))
             {
                 any_work = true;
                 break;
@@ -35972,6 +36157,25 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
             {
                 wf_name_deferred_fn_cold(eng, tid);
             }
+            else if (tid != 0u && eng->has_asm_renames)
+            {
+                const uint32_t tlen = (uint32_t)eng->ident_str_len[tid];
+                const char* const tname = (const char*)wf_ident_ptr(eng, tid);
+                for (uint32_t di = 0u; di < eng->inl_def_count; di += 1u)
+                {
+                    const uint32_t did = defs[di].name_id;
+                    if (!defs[di].emitted && eng->ident_sym_idx[did] == 0u && eng->ident_asm_off[did] != 0u)
+                    {
+                        uint32_t dlen = 0u;
+                        const char* const dname = wf_ident_elf_name_cold(eng, did, &dlen);
+                        if (dname != NULL && dlen == tlen && memcmp(dname, tname, tlen) == 0)
+                        {
+                            wf_name_deferred_fn_cold(eng, did);
+                            break;
+                        }
+                    }
+                }
+            }
         }
         if (BUSTER_UNLIKELY(eng->keep_fn_count != 0u))
         {
@@ -35984,6 +36188,12 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
                     wf_name_deferred_fn_cold(eng, tid);
                 }
             }
+        }
+        uint32_t asm_checked_syms = 0u;
+        if (BUSTER_UNLIKELY(eng->has_asm_renames))
+        {
+            asm_checked_syms = eng->sym_count;
+            (void)wf_name_asm_referenced_inlines_cold(eng);
         }
 
         WfTile* const tile = eng->tile;
@@ -36190,7 +36400,9 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
                             has_ready = false;
                         }
                     }
-                    if (!need_scalar && eng->dead_name_count != 0u)
+                    if (!need_scalar && (eng->dead_name_count != 0u ||
+                                         (eng->has_asm_renames && eng->sym_count != asm_checked_syms &&
+                                          ((asm_checked_syms = eng->sym_count), wf_name_asm_referenced_inlines_cold(eng)))))
                     {
                         need_scalar = true;
                     }
@@ -36257,6 +36469,14 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
                     }
                 }
                 wf_emit_one_deferred_inline_cold(eng, tile, saved_kind, saved_data, d, di, far_store, names_cur);
+            }
+            if (!progress && !eng->failed && eng->has_asm_renames && eng->sym_count != asm_checked_syms)
+            {
+                asm_checked_syms = eng->sym_count;
+                if (wf_name_asm_referenced_inlines_cold(eng))
+                {
+                    progress = true;
+                }
             }
             if (!progress && !eng->failed && eng->dead_name_count != 0u)
             {
