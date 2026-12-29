@@ -958,12 +958,10 @@ static inline __attribute__((always_inline)) WfT1Place wf_t1_home_place(const Wf
     };
 }
 
-// Whether there is room for one more name of at most 24 bytes in the tables of identifiers, and in the one with USED places of MOST. In the
-// pipe's second thread (pipe_active) there is none: where that ends the identifiers, the first thread has written more of them, and what is
-// written there for a name that turns out to be known would destroy one.
+// Whether there is room for one more name of at most 24 bytes in the tables of identifiers, and in the one with USED places of MOST.
 static inline __attribute__((always_inline)) bool wf_name_fits(const WfEngine* eng, uint32_t used, uint32_t most)
 {
-    return (eng->ident_count + 1u < eng->ident_cap) & (used < most) & (eng->str_pool_used + 96u <= eng->str_pool_cap) & !eng->pipe_active;
+    return (eng->ident_count + 1u < eng->ident_cap) & (used < most) & (eng->str_pool_used + 96u <= eng->str_pool_cap);
 }
 
 // Writes the next identifier, whose name is the LEN bytes of KEY with the hash HASH, and counts it if it IS_NEW. Returns its number.
@@ -1703,7 +1701,7 @@ static uint64_t wf_intern_l2(WfEngine* restrict eng, const uint8_t* restrict p, 
     const uint8_t* const old_name = wf_ident_ptr(eng, is_new ? 0u : old & 0xfffffu);
     const bool other = (_mm512_cmpneq_epi8_mask(name, _mm512_maskz_loadu_epi8(bytes, old_name)) != 0u) | (old >> 20 != len);
     const uint32_t id = eng->ident_count + 1u;
-    const bool room = (id < eng->ident_cap) & (eng->str_pool_used + 192u <= eng->str_pool_cap) & (eng->l2_used < (eng->l2_mask + 1u) * 6u) & !eng->pipe_active;
+    const bool room = (id < eng->ident_cap) & (eng->str_pool_used + 192u <= eng->str_pool_cap) & (eng->l2_used < (eng->l2_mask + 1u) * 6u);
     uint64_t result;
     if (BUSTER_LIKELY((places != 0u) & (len <= 64u) & room & (is_new ? wf_name_is_plain(eng, hash) : !other)))
     {
@@ -3310,6 +3308,25 @@ BUSTER_WF_COLD
 static uint32_t wf_intern_str_cold(WfEngine* eng, const uint8_t* bytes, uint32_t len)
 {
     return wf_intern_one(eng, bytes, len, NULL);
+}
+
+// The number of a name that the lowering needs: a library function's, or one in an attribute's string. In the pipe the front end's thread has the
+// tables and gives out the numbers, and between two tiles its engine does both for this thread, too.
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_lower_name_cold(WfEngine* eng, const uint8_t* name, uint32_t len)
+{
+    WfEngine* const names = eng->pipe_active ? eng->pipe_front : eng;
+    if (eng->pipe_active)
+    {
+        (void)pthread_mutex_lock(eng->pipe_lock);
+    }
+    const uint32_t id = wf_intern_one(names, name, len, NULL);
+    if (eng->pipe_active)
+    {
+        eng->ident_count = names->ident_count;
+        (void)pthread_mutex_unlock(eng->pipe_lock);
+    }
+    return id;
 }
 
 BUSTER_WF_COLD BUSTER_MAYBE_UNUSED

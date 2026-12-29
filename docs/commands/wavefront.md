@@ -520,3 +520,8 @@ the linker and the order apart.
   units with `>= 2` CPUs run a dedicated frontend thread (`LEX + INTERN + PP`) ahead of the main backend
   thread (`STRUCT + LOWER + ENCODE`) through a 4-slot zero-copy ring (`128`-spin + futex wait), emitting
   bit-identical `.o` objects.
+  The front end's engine alone has the tables of names from then on. The lowering needs names of its own, those of
+  library functions (`__divti3`) and those in attributes' strings, and gets each through `wf_lower_name_cold`, which
+  uses that engine under a lock that the front end holds while it makes a tile. Any other look-up from the lowering
+  ends the process, as its own engine has no such table then. What tokens refer to by a number (literals, names) is
+  handed over with its count in each slot (`wf_pipe_take_counts`), and none of these tables may move.

@@ -67,7 +67,7 @@ in that model (4.3 cycles a name, 4.2 before), the one for medium names nearly h
 ## What a reviewer should look at first
 
 1. **What is written before it is known to be needed.** The next identifier's offset, length and text are written for names that turn out to be known. Nobody else may own
-   that place. The pipe's second thread did (`!eng->pipe_active` in `wf_name_fits` and `wf_intern_l2`, `wf_test_known_names_in_pipe`).
+   that place. In the pipe two threads did. Now the front end's engine alone has the tables, and the lowering asks it under a lock (`wf_lower_name_cold`, `wf_dr_pipe_names`).
 2. **The list of short sets in use** (`wf_note_t1s_set`). The reset clears only these, so whoever fills a set's first place has to note it, by this
    one rule. Two rules made a batch give a file the names of an earlier one (`4a3b3674`, `wf_test_noted_name_sets`). `t1s_dirty_count` is at most 2,047, or 2,049 for "all".
 3. **Kind 0 means "missed"** between the look-ups and `wf_intern_missed`, in the block's tokens only.
@@ -77,8 +77,8 @@ in that model (4.3 cycles a name, 4.2 before), the one for medium names nearly h
    fixed identifier id"), and `wf_test_baked_names` looks up all of them.
 6. **The end of each list** is filled up with its last token, as whole groups are read. With the first token instead, a name that is done was taken for an offset.
 
-`tools/strictnames.py` changes a scratch tree so that one name in eight goes a slow way, a batch resets its names after 1,200, and a set that the reset forgets ends the process.
-With `tools/bignames.py` it finds fault 2 in one of 200 batches. That is rare, so the test in `--test` is what guards it.
+`research/wf0c-next/tools/strictnames.py` changes a scratch tree so that one name in eight goes a slow way, a batch resets its names after 1,200, and a set that the reset forgets ends the process.
+With `research/wf0c-next/tools/bignames.py` it finds fault 2 in one of 200 batches. That is rare, so the test in `--test` is what guards it.
 
 ## What could be simpler
 
