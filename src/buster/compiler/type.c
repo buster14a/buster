@@ -1502,6 +1502,14 @@ static inline bool wf_struct_is_late(const WfEngine* eng, uint32_t sid)
     return result;
 }
 
+// A record with a deferred body is already complete at its point of declaration.
+static inline bool wf_type_record_complete(const WfEngine* eng, uint32_t word)
+{
+    const uint32_t sid = (word & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+    return sid != 0u && sid <= eng->struct_count && !wf_struct_is_late(eng, sid) &&
+           (eng->structs[sid].has_lazy || (eng->structs[sid].complete & 1u) != 0u);
+}
+
 // Whether t is complete at the position that is being read (C17 6.2.5p1, p19): whatever asks a complete type for its size,
 // alignment, members or a pointer's step goes through here.
 static bool wf_type_complete(WfEngine* eng, WfType t)
@@ -1518,9 +1526,7 @@ static bool wf_type_complete(WfEngine* eng, WfType t)
     }
     else if ((t.word & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT)
     {
-        const uint32_t sid = (t.word & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
-        complete = complete && sid != 0u && sid <= eng->struct_count && !wf_struct_is_late(eng, sid) &&
-                   (eng->structs[sid].has_lazy || (eng->structs[sid].complete & 1u) != 0u);
+        complete = complete && wf_type_record_complete(eng, t.word);
     }
     return complete;
 }

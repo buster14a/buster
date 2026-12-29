@@ -4894,7 +4894,9 @@ static bool wf_fn_keeps_type_cold(WfEngine* eng, uint32_t id, bool gives_one)
     if (gives_one && wf_fn_has_prototype_cold(eng, id))
     {
         const WfBind b = eng->binds[id];
-        keeps = eng->fn_proto_idx[id] == 0u && (eng->ident_sym_idx[id] != 0u || wf_bind_fn_sig(b) != 0u || wf_bind_fn_p64_mask(b) != 0u);
+        const uint32_t pi = eng->fn_proto_idx[id];
+        keeps = pi != 0u ? eng->lazy_protos[pi].tok_off >= BUSTER_WF_LAZY_TYPED :
+                           eng->ident_sym_idx[id] != 0u || wf_bind_fn_sig(b) != 0u || wf_bind_fn_p64_mask(b) != 0u;
     }
     else if (gives_one)
     {

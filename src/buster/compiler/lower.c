@@ -3972,7 +3972,19 @@ static inline void wf_check_definition_params(WfEngine* eng, const uint32_t* typ
 {
     for (uint32_t i = 0u; i < nparams; i += 1u)
     {
-        wf_check_object_type(eng, types[i], BUSTER_WF_INCOMPLETE_PARAM);
+        const uint32_t ty = types[i];
+        const uint32_t shape = ty & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY);
+        if (shape == BUSTER_WF_TY_STRUCT)
+        {
+            if (BUSTER_UNLIKELY(!wf_type_record_complete(eng, ty)) && wf_checks_on(eng))
+            {
+                wf_fail_cold(eng, BUSTER_WF_INCOMPLETE_PARAM);
+            }
+        }
+        else if (BUSTER_UNLIKELY((shape & ~BUSTER_WF_TY_STRUCT) == BUSTER_WF_TY_VOID))
+        {
+            wf_check_object_type_cold(eng, ty, BUSTER_WF_INCOMPLETE_PARAM);
+        }
     }
 }
 
@@ -31861,8 +31873,8 @@ static inline void wf_keep_fn_note(WfEngine* eng, uint32_t name_id)
 }
 
 // A unity unit keeps megabytes of deferred bodies: pack each body contiguously inside `eng->inl_data` as
-// `[kind bytes][0..3B align][VPCOMPRESSD payload-only data dwords]` (only kinds `< 16 || >= 142` carry data,
-// ~3.2-3.5x smaller `data` and 2-3 fewer 2 MiB THPs), then expand into L1/L2-hot `own_kind`/`own_data` when
+// `[kind bytes][0..3B align][VPCOMPRESSD payload-only data dwords]` (wf_inl_payload_mask includes
+// the spelling of `_Atomic`), then expand into L1/L2-hot `own_kind`/`own_data` when
 // emitted (#5487). Other units keep a few small bodies copied with preamble records in separate `inl_kind`/`inl_data`.
 static inline uint64_t wf_inl_need_toks(const WfEngine* eng, uint32_t tok_count)
 {
@@ -33776,7 +33788,18 @@ BUSTER_WF_PRESERVE_COLD
 static void wf_materialize_fn_proto_cold(WfEngine* eng, uint32_t name_id)
 {
     const uint16_t pidx = eng->fn_proto_idx[name_id];
-    if (pidx != 0u)
+    if (pidx != 0u && eng->lazy_protos[pidx].tok_off >= BUSTER_WF_LAZY_TYPED)
+    {
+        const WfLazyProto lp = eng->lazy_protos[pidx];
+        const bool queued = lp.tok_off >= BUSTER_WF_LAZY_QUEUE;
+        const uint32_t off = lp.tok_off & ~BUSTER_WF_LAZY_QUEUE;
+        const uint32_t* const types = queued ? eng->qfn_ptys : eng->inl_param_types;
+        const uint32_t* const ids = queued ? eng->qfn_pids : eng->inl_param_ids;
+        const uint64_t linkage = eng->binds[name_id] & BUSTER_WF_FUNC_LINKAGE_MASK;
+        wf_set_fn_proto_idx(eng, name_id, 0u);
+        wf_bind_func_sig_cold(eng, name_id, lp.ret_type, types + off, ids + off, lp.tok_len, false, linkage);
+    }
+    else if (pidx != 0u)
     {
         wf_set_fn_proto_idx(eng, name_id, 0u);
         const WfLazyProto lp = eng->lazy_protos[pidx];
@@ -34031,13 +34054,23 @@ static void wf_flush_queued_fns(WfEngine* eng)
             if (BUSTER_UNLIKELY(lazy))
             {
                 eng->decl_keep_fn = false;
+                const uint32_t pi = eng->fn_proto_idx[job.name_id];
+                const bool saved = pi != 0u && eng->lazy_protos[pi].tok_off == (job.p_off | BUSTER_WF_LAZY_QUEUE);
                 if ((job.fn_flags & 1u) != 0u && job.keep == 0u && eng->ident_sym_idx[job.name_id] == 0u &&
                     wf_defer_static_inline_store_cold(eng, job.name_id, job.ret_ty, job.fn_flags, qpids + job.p_off,
                                                       qptys + job.p_off, job.nparams, job.is_variadic != 0u,
                                                       job.body_start, job.body_end,
                                                       job.kr_promoted_mask != 0u ? BUSTER_WF_INL_KR_PROMOTED : 0u))
                 {
+                    if (saved)
+                    {
+                        eng->lazy_protos[pi].tok_off = BUSTER_WF_LAZY_TYPED | (eng->inl_param_used - job.nparams);
+                    }
                     continue;
+                }
+                if (saved)
+                {
+                    wf_materialize_fn_proto_cold(eng, job.name_id);
                 }
             }
             eng->cur_param_ids = qpids + job.p_off;
@@ -35561,6 +35594,12 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                                 !(fn_prev_is_fn && wf_bind_fn_needs_extdef(fn_prev_b));
                             const uint32_t ps = p + 1u;
                             const uint32_t plen = rp - ps;
+                            if (pk_after == WF_TOK_LBRACE && eng->lazy_static_fns && by_phrase && decl_flags == 1u &&
+                                !has_trailing_meta && !eng->emitting_deferred &&
+                                wf_fs_queue_typed(eng, ps, plen, name_id, base_ty, peek, count, fn_linkage_bits, &p))
+                            {
+                                continue;
+                            }
                             const bool is_lazy_inline =
                                 (pk_after == WF_TOK_LBRACE && !eng->emitting_deferred && !has_trailing_asm &&
                                  (decl_flags & 4u) != 0u &&
@@ -36350,6 +36389,11 @@ static void wf_emit_one_deferred_inline_cold(
         }
         else
         {
+            const uint32_t pi = eng->fn_proto_idx[d->name_id];
+            if (pi != 0u && eng->lazy_protos[pi].tok_off >= BUSTER_WF_LAZY_TYPED)
+            {
+                wf_materialize_fn_proto_cold(eng, d->name_id);
+            }
             eng->cur_param_ids = eng->inl_param_ids + d->param_off;
             eng->cur_param_types = eng->inl_param_types + d->param_off;
             eng->fn_is_variadic = (d->inl_flags & BUSTER_WF_INL_VARIADIC) != 0u;

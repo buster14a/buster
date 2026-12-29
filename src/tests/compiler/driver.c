@@ -2015,6 +2015,15 @@ static bool wf_test_names_take(const char* first, const char* second, uint32_t t
     eng.src_arena_used = (uint32_t)(((a + b + 4095u) & ~(size_t)4095u) + 4096u);
     wf_init_src_frame_0(&eng, "<decl_phrase>", a + b);
     const bool ok = wf_compile_memory(&eng, false) && eng.ident_count < BUSTER_WF_TEST_NAMES;
+    // The census reads definitions eagerly. Compare their bound signatures here too.
+    for (uint32_t i = 1u; ok && i <= eng.lazy_proto_count; i += 1u)
+    {
+        const WfLazyProto lp = eng.lazy_protos[i];
+        if (lp.tok_off >= BUSTER_WF_LAZY_TYPED && eng.fn_proto_idx[lp.name_id] == i)
+        {
+            wf_materialize_fn_proto_cold(&eng, lp.name_id);
+        }
+    }
     memset(out, 0, sizeof(*out));
     out->count = ok ? eng.ident_count + 1u : 0u;
     out->inline_defs = eng.inl_def_count;
@@ -2055,7 +2064,7 @@ static bool wf_test_names_take(const char* first, const char* second, uint32_t t
         }
     }
     eng.census = NULL;
-    return ok;
+    return ok && !eng.failed;
 }
 
 // #5928: a declaration read by its phrase has to leave its name as wf_lower_tile does. The trace census sends every one

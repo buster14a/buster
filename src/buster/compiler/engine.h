@@ -6231,6 +6231,11 @@ static void wf_pre_undo_memb_cold(WfEngine* eng, uint32_t idx, uint32_t ins_w, b
 #define BUSTER_WF_LAZY_IN_TILE_BIT UINT32_C(0x80000000)
 #define BUSTER_WF_LAZY_IN_DEF_BIT UINT32_C(0x40000000) // param_off / lazy prototype tok_off index the owning deferred definition
 #define BUSTER_WF_LAZY_OFF_MASK UINT32_C(0x3fffffff)
+// A definition's checked parameter words stand in for its prototype. The other
+// two forms refer to tokens and are mutually exclusive.
+#define BUSTER_WF_LAZY_TYPED (BUSTER_WF_LAZY_IN_TILE_BIT | BUSTER_WF_LAZY_IN_DEF_BIT)
+// Parameters in the function queue move to permanent storage at its flush.
+#define BUSTER_WF_LAZY_QUEUE (BUSTER_WF_LAZY_TYPED | UINT32_C(0x20000000))
 
 typedef struct WfDeferredInline WfDeferredInline;
 struct WfDeferredInline
