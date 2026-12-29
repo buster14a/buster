@@ -1629,9 +1629,10 @@ static bool wf_b1_ident_is_thread_local(const WfEngine* eng, uint32_t ident_id)
 
 // Whether calls of the identifier's function can return twice: one of its declarations says so, or it has one of the names that clang
 // takes for it.
-static bool wf_b1_ident_returns_twice(const WfEngine* eng, uint32_t ident_id)
+static bool wf_b1_ident_returns_twice(WfEngine* eng, uint32_t ident_id)
 {
     static const char names[7][12] = { "setjmp", "_setjmp", "sigsetjmp", "__sigsetjmp", "savectx", "vfork", "getcontext" };
+    wf_opt_ensure_ident_meta(eng, ident_id);
     const WfOptCtx* const opt = eng->opt;
     const uint32_t len = eng->ident_str_len[ident_id];
     const char* const name = (const char*)wf_ident_ptr(eng, ident_id);
@@ -4841,6 +4842,7 @@ static uint32_t wf_b1_address_opt_type(WfB1FnCtx* fc, WfB1Val v)
     }
     else if (name != 0u)
     {
+        wf_opt_ensure_ident_meta(fc->eng, name);
         type = name < opt->ident_meta_cap ? wf_b1_fn_ptr_opt_type(opt, opt->ident_meta[name].opt_ty) : 0u;
     }
     else if (own < opt->type_count && (is_volatile || opt->types[own].meta_flags != 0u))
@@ -5742,6 +5744,7 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
                 }
                 if (fc->opt != NULL && fid < fc->opt->ident_meta_cap)
                 {
+                    wf_opt_ensure_ident_meta(fc->eng, fid);
                     const uint32_t f_oty = fc->opt->ident_meta[fid].opt_ty;
                     if (f_oty != 0u && f_oty < fc->opt->type_count && fc->opt->types[f_oty].kind == WF_OPT_TY_FUNC)
                     {

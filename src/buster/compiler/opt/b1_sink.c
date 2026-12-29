@@ -944,6 +944,7 @@ static uint32_t wf_sink_populate_fn_cache_cold(WfB1FnCtx* fc, uint32_t id)
                 }
                 if (fc->opt != NULL && id < fc->opt->ident_meta_cap)
                 {
+                    wf_opt_ensure_ident_meta(eng, id);
                     const uint32_t f_oty = fc->opt->ident_meta[id].opt_ty;
                     if (f_oty != 0u && f_oty < fc->opt->type_count && fc->opt->types[f_oty].kind == WF_OPT_TY_FUNC)
                     {
@@ -6403,6 +6404,7 @@ static uint32_t wf_sink_local_decl(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
                 }
                 else if (fc->opt != NULL && tid < fc->opt->ident_meta_cap)
                 {
+                    wf_opt_ensure_ident_meta(eng, tid);
                     base_oty = fc->opt->ident_meta[tid].opt_ty;
                 }
                 if (base_oty != 0u && !wf_b1_opt_ty_needs_meta(fc->opt, base_oty))

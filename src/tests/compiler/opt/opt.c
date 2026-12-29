@@ -80,12 +80,13 @@ static const WfOptFnDesc* wf_opt_test_find_fn(const WfEngine* eng, const char* n
     return found;
 }
 
-static const WfOptType* wf_opt_test_type_of(const WfEngine* eng, const char* name)
+static const WfOptType* wf_opt_test_type_of(WfEngine* eng, const char* name)
 {
     const WfOptType* out = NULL;
     const uint32_t nid = wf_opt_test_find_ident(eng, name);
     if (nid != 0u && eng->opt != NULL && nid < eng->opt->ident_meta_cap)
     {
+        wf_opt_ensure_ident_meta(eng, nid);
         const WfOptTypeId tid = eng->opt->ident_meta[nid].opt_ty;
         if (tid != 0u && tid < eng->opt->type_count)
         {
@@ -428,6 +429,8 @@ static bool test_opt1_array_extent_t4_t5(void)
     {
         const uint32_t tbl_id = wf_opt_test_find_ident(&t_eng, "g_tbl");
         const uint32_t mat_id = wf_opt_test_find_ident(&t_eng, "g_mat");
+        wf_opt_ensure_ident_meta(&t_eng, tbl_id);
+        wf_opt_ensure_ident_meta(&t_eng, mat_id);
         const WfOptTypeId tbl_ty = t_opt.ident_meta[tbl_id].opt_ty;
         const WfOptTypeId mat_ty = t_opt.ident_meta[mat_id].opt_ty;
         if (wf_opt_proven_extent(&t_opt, tbl_ty) != 256u ||
@@ -683,6 +686,11 @@ static bool test_opt1_attrs_and_struct_fields(void)
         const uint32_t sj_id = wf_opt_test_find_ident(&t_eng, "my_setjmp");
         const uint32_t sq_id = wf_opt_test_find_ident(&t_eng, "sq");
         const uint32_t pk_id = wf_opt_test_find_ident(&t_eng, "peek");
+        wf_opt_ensure_ident_meta(&t_eng, die_id);
+        wf_opt_ensure_ident_meta(&t_eng, die2_id);
+        wf_opt_ensure_ident_meta(&t_eng, sj_id);
+        wf_opt_ensure_ident_meta(&t_eng, sq_id);
+        wf_opt_ensure_ident_meta(&t_eng, pk_id);
         const WfOptFnDesc* const vf = wf_opt_test_find_fn(&t_eng, "vec_fn");
         if ((t_opt.ident_meta[die_id].attr_flags & (BUSTER_WF_OPT_ATTR_NORETURN | BUSTER_WF_OPT_ATTR_COLD)) !=
             (BUSTER_WF_OPT_ATTR_NORETURN | BUSTER_WF_OPT_ATTR_COLD))
@@ -1702,6 +1710,112 @@ static bool test_opt1_prologue_check(void)
     return ok;
 }
 
+// Test 14: Lazy optimizer file-scope declaration parsing (#6546):
+// - unused prototypes, typedefs, and globals stay unparsed in pending_decl_head;
+// - chained redeclarations preserve earlier attributes and later types (including across single-tile and multi-tile);
+// - transitive typedef chains materialize cleanly even when a local variable shadows the typedef name;
+// - errors in unused declarations are still reported by -O0.
+static bool test_opt1_lazy_file_decls(void)
+{
+    bool ok = true;
+    const char* const src =
+        "typedef long base_t;\n"
+        "typedef base_t __attribute__((may_alias)) alias_t;\n"
+        "typedef int unused_td;\n"
+        "extern int unused_proto(int a, const char *b) __attribute__((pure));\n"
+        "extern int unused_global;\n"
+        "extern void redecl_fn(alias_t x) __attribute__((noreturn, cold));\n"
+        "extern void redecl_fn(alias_t x);\n"
+        "extern alias_t used_fn(alias_t x) __attribute__((noinline));\n"
+        "extern int g_mid[];\n"
+        "int f_before(void) { int alias_t = 3; return (int)used_fn(alias_t) + g_mid[0]; }\n"
+        "int g_mid[5] = { 1, 2, 3, 4, 5 };\n"
+        "int f_after(void) { return (int)sizeof(g_mid); }\n";
+
+    const WfOptCfg cfg = wf_opt_test_default_cfg();
+    for (uint32_t pass = 0u; pass < 2u && ok; pass += 1u)
+    {
+        const uint32_t tile_toks = pass == 0u ? 0u : 64u;
+        if (!wf_opt_test_compile_mem(src, &cfg, tile_toks))
+        {
+            fprintf(stderr, "FAIL [lazy_file_decls pass=%u]: compile failed: %s\n", pass,
+                    t_eng.fail_reason != NULL ? t_eng.fail_reason : "err");
+            ok = false;
+        }
+        else
+        {
+            const uint32_t unused_p = wf_opt_test_find_ident(&t_eng, "unused_proto");
+            const uint32_t unused_t = wf_opt_test_find_ident(&t_eng, "unused_td");
+            const uint32_t unused_g = wf_opt_test_find_ident(&t_eng, "unused_global");
+            const uint32_t redecl_f = wf_opt_test_find_ident(&t_eng, "redecl_fn");
+            const uint32_t used_f = wf_opt_test_find_ident(&t_eng, "used_fn");
+            const uint32_t alias_id = wf_opt_test_find_ident(&t_eng, "alias_t");
+            const uint32_t mid_id = wf_opt_test_find_ident(&t_eng, "g_mid");
+            if (t_opt.pending_decl_head[unused_p] == 0u || t_opt.ident_meta[unused_p].opt_ty != 0u ||
+                t_opt.pending_decl_head[unused_t] == 0u || t_opt.ident_meta[unused_t].opt_ty != 0u ||
+                t_opt.pending_decl_head[unused_g] == 0u || t_opt.ident_meta[unused_g].opt_ty != 0u)
+            {
+                fprintf(stderr, "FAIL [lazy_file_decls pass=%u]: unused decls were eagerly parsed\n", pass);
+                ok = false;
+            }
+            // Materialize redecl_fn (chained attributes + transitive alias_t -> base_t) and used_fn.
+            wf_opt_ensure_ident_meta(&t_eng, redecl_f);
+            wf_opt_ensure_ident_meta(&t_eng, used_f);
+            const uint32_t rf_attrs = t_opt.ident_meta[redecl_f].attr_flags;
+            const WfOptTypeId rf_ty = t_opt.ident_meta[redecl_f].opt_ty;
+            const WfOptTypeId al_ty = t_opt.ident_meta[alias_id].opt_ty;
+            if ((rf_attrs & (BUSTER_WF_OPT_ATTR_NORETURN | BUSTER_WF_OPT_ATTR_COLD)) !=
+                    (BUSTER_WF_OPT_ATTR_NORETURN | BUSTER_WF_OPT_ATTR_COLD) ||
+                rf_ty == 0u || t_opt.types[rf_ty].kind != WF_OPT_TY_FUNC ||
+                al_ty == 0u || (t_opt.types[al_ty].flags & BUSTER_WF_OPT_TF_MAY_ALIAS) == 0u ||
+                (t_opt.ident_meta[used_f].attr_flags & BUSTER_WF_OPT_ATTR_NOINLINE) == 0u)
+            {
+                fprintf(stderr, "FAIL [lazy_file_decls pass=%u]: materialized attrs/typedef mismatch\n", pass);
+                ok = false;
+            }
+            // Verify g_mid name_log saw int[] before f_before and int[5] before f_after.
+            const WfOptFnDesc* const fb = wf_opt_test_find_fn(&t_eng, "f_before");
+            const WfOptFnDesc* const fa = wf_opt_test_find_fn(&t_eng, "f_after");
+            if (fb == NULL || fa == NULL)
+            {
+                fprintf(stderr, "FAIL [lazy_file_decls pass=%u]: missing f_before/f_after\n", pass);
+                ok = false;
+            }
+            else
+            {
+                (void)wf_opt_names_for(&t_eng, fb->fn_index);
+                const uint32_t ty0 = t_opt.ident_meta[mid_id].opt_ty;
+                const uint32_t n0 = ty0 != 0u ? t_opt.types[ty0].aux : 999u;
+                (void)wf_opt_names_for(&t_eng, fa->fn_index);
+                const uint32_t ty1 = t_opt.ident_meta[mid_id].opt_ty;
+                const uint32_t n1 = ty1 != 0u ? t_opt.types[ty1].aux : 999u;
+                (void)wf_opt_names_for(&t_eng, BUSTER_WF_OPT_NAMES_END);
+                if (n0 != 0u || n1 != 5u)
+                {
+                    fprintf(stderr, "FAIL [lazy_file_decls pass=%u]: g_mid extents (%u, %u), want (0, 5)\n", pass, n0, n1);
+                    ok = false;
+                }
+            }
+        }
+    }
+
+    // Error in an unused file-scope declaration must still be diagnosed.
+    const char* const bad_src =
+        "extern unknown_type_6546 unused_bad(int x);\n"
+        "int ok_fn(void) { return 0; }\n";
+    if (wf_opt_test_compile_mem(bad_src, &cfg, 0u))
+    {
+        fprintf(stderr, "FAIL [lazy_file_decls]: unused invalid declaration was not rejected\n");
+        ok = false;
+    }
+
+    if (ok)
+    {
+        printf("  [opt1_lazy_file_decls] PASS (single-tile + multi-tile + shadow + redecl + unused error)\n");
+    }
+    return ok;
+}
+
 static bool wf_opt1_test_run(void)
 {
     printf("=== Wavefront Opt-1 (#5522) Unit & Negative Tests ===\n");
@@ -1719,10 +1833,11 @@ static bool wf_opt1_test_run(void)
     ok = test_opt1_store_tokens() && ok;
     ok = test_opt1_decl_item_end() && ok;
     ok = test_opt1_prologue_check() && ok;
+    ok = test_opt1_lazy_file_decls() && ok;
     wf_engine_destroy(&t_eng);
     if (ok)
     {
-        printf("=== Wavefront Opt-1 (#5522): ALL 13 TEST GROUPS PASS ===\n");
+        printf("=== Wavefront Opt-1 (#5522): ALL 14 TEST GROUPS PASS ===\n");
     }
     else
     {

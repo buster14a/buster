@@ -32758,6 +32758,12 @@ static uint32_t wf_lower_typedef_cold(WfEngine* eng, uint32_t p, uint32_t count,
             t = wf_type_of_typedef(eng, t, asked);
             wf_set_bind(eng, tid, wf_bind_typedef(eng, t, asked));
             wf_set_ty_extra(eng, tid, t.code);
+#if BUSTER_WF_OPT
+            if (eng->opt != NULL && eng->local_scope_depth == 0u)
+            {
+                eng->opt->cur_decl_name = (old_p == first_p) ? tid : 0u;
+            }
+#endif
 #if BUSTER_WF_ENABLE_TRACE
             if (BUSTER_UNLIKELY(eng->census != NULL))
             {
@@ -36399,6 +36405,12 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
             by_phrase = by_phrase && eng->census == NULL;
 #endif
 #if BUSTER_WF_OPT
+            if (eng->opt != NULL)
+            {
+                eng->opt->in_tile_decls = is_eof && !eng->multi_tile && !eng->pre_capturing && !eng->pre_building &&
+                                          !eng->pipe_active && tile == eng->main_tile &&
+                                          tile->kind == tile->kind_buf0 && tile->data == tile->data_buf0;
+            }
             by_phrase = by_phrase && eng->opt == NULL;
             in_tile_lazy = in_tile_lazy && eng->opt == NULL;
 #endif
@@ -36483,6 +36495,8 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                 if (eng->opt != NULL)
                 {
                     eng->opt->cur_decl_start = p;
+                    eng->opt->cur_decl_name = 0u;
+                    eng->opt->cur_decl_no_comma = false;
                 }
 #endif
                 // tile->kind has BUSTER_WF_TILE_PAD (64) zero bytes after count -> lookahead is always in-bounds!
@@ -36907,6 +36921,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
 #if BUSTER_WF_OPT
                                             if (eng->opt != NULL)
                                             {
+                                                eng->opt->cur_decl_name = name_id;
                                                 wf_opt_record_file_decl_cold(eng, eng->opt->cur_decl_start, peek);
                                             }
 #endif
@@ -37211,6 +37226,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
 #if BUSTER_WF_OPT
                             if (eng->opt != NULL)
                             {
+                                eng->opt->cur_decl_name = name_id;
                                 wf_opt_record_file_decl_cold(eng, eng->opt->cur_decl_start, p);
                             }
 #endif
@@ -37265,6 +37281,8 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
 #if BUSTER_WF_OPT
                 if (eng->opt != NULL)
                 {
+                    eng->opt->cur_decl_name = name_id;
+                    eng->opt->cur_decl_no_comma = true;
                     wf_opt_record_file_decl_cold(eng, eng->opt->cur_decl_start, p);
                 }
 #endif

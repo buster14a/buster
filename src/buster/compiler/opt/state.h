@@ -237,6 +237,19 @@ struct WfOptIdentMeta
     uint32_t latest_name_log; // 1 + the last entry of WfOptUnitStore.name_log for it, or 0
 };
 
+#define BUSTER_WF_OPT_DECL_IN_TILE UINT32_C(0x80000000)
+#define BUSTER_WF_OPT_MAX_PENDING_DECLS 131072u
+#define BUSTER_WF_OPT_MAX_DECL_TOKS 1048576u
+
+// Deferred file-scope declaration for the optimizer (#6546): parsed only if its name is used.
+typedef struct WfOptPendingDecl WfOptPendingDecl;
+struct WfOptPendingDecl
+{
+    uint32_t tok_off; // bit 31 (BUSTER_WF_OPT_DECL_IN_TILE): offset in main_tile->kind_buf0/data_buf0; else decl_tok_kind/data
+    uint32_t tok_len;
+    uint32_t prev; // 1-based earlier pending decl for the same ident_id, or 0
+};
+
 // ---------------------------------------------------------------------------
 // Opt-1.2: WfOptUnitStore Persistent Per-Unit Capture
 // ---------------------------------------------------------------------------
@@ -446,6 +459,16 @@ struct WfOptCtx
     WfOptIdentMeta* ident_meta;
     uint32_t ident_meta_cap;
 
+    // Lazy file-scope declaration index (#6546): 1-based newest pending decl per ident_id, or 0.
+    uint32_t* pending_decl_head;
+    WfOptPendingDecl* pending_decls;
+    uint32_t pending_decl_count;
+    uint32_t pending_decl_cap;
+    uint8_t* decl_tok_kind;
+    uint32_t* decl_tok_data;
+    uint32_t decl_tok_used;
+    uint32_t decl_tok_cap;
+
     WfOptStructMeta* struct_meta;
     uint32_t* struct_from; // of a struct that a stored function may know without its body: the first function behind the body. Else 0
     uint32_t struct_meta_cap;
@@ -472,10 +495,14 @@ struct WfOptCtx
     // Cached identifier ID for C17 `_Atomic` (not in -O0 wf_keywords[] -> zero -O0 impact).
     uint32_t id_atomic;
     uint32_t cur_decl_start;
+    uint32_t cur_decl_name;
     uint32_t next_enum_id;
     uint32_t next_tbaa_record;
     uint8_t cur_fp_contract;
     uint8_t cur_fenv_access;
+    bool cur_decl_no_comma;
+    bool in_tile_decls;
+    bool materializing_decl;
     bool initialized;
     bool capture_active;
     bool unit_finished;
