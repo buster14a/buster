@@ -165,20 +165,22 @@ the last one is the widest, since a row has few holds.
 
 **What a single row says,** on average over the 35: 4,000 comparisons for each, drawn from the samples of [three real ones][faster] on
 December 28 and 29, 2026. In brackets are the numbers of the earlier rules, from seven comparisons of theirs: 20 and 60 s a hold, a sleep before
-each link, looks after four and eight, and no wider interval. They took 106 minutes and not 43.
+each link, looks after four and eight, and no wider interval. They took 106 minutes and not 41.
 
 | The head is slower by | Within 1%, so it passes | Undecided | Over 1% |
 | ---: | ---: | ---: | ---: |
-| nothing | 97.9% (98.8%) | 2.1% (1.2%) | 0% (0%) |
-| 1% | 1.1% (1.6%) | 97.5% (97.0%) | 1.4% (1.4%) |
-| 1.5% | 0.01% (0.00%) | 22% (22%) | 78% (78%) |
-| 2% | 0% (0%) | 2% (1%) | 98% (99%) |
+| nothing | 99.4% (98.7%) | 0.6% (1.3%) | 0% (0%) |
+| 1% | 1.3% (1.4%) | 97.5% (97.1%) | 1.2% (1.5%) |
+| 1.5% | 0.01% (0.00%) | 18% (22%) | 82% (78%) |
+| 2% | 0% (0%) | 0.7% (1.3%) | 99.3% (98.7%) |
 
-- **The worst row** passes a head that is 1% slower in 8.2% (5.3%). It's `synth_g-one`.
+- **The worst row** passes a head that is 1% slower in 4.5% (5.1%). It's `synth_o-one`.
 - **An undecided row is no pass,** but it doesn't say that the head is slower either. So don't rely on a single row to find a
-  slowdown of 1.5%: `text-synth_o` says so in 25% only, and `synthcpp_o-default` in 26%.
-- **Two equal builds passed all 35 rows** in the one comparison that was made of them. How often they do is known badly: the draws say 46%, with a range from
-  0% to 89%, since most rows had only five holds to draw from.
+  slowdown of 1.5%: `synthcpp_o-default` says so in 35% only, and `text-synth_o` in 40%.
+- **Two equal builds pass all 35 rows** in about 81% (63%), if the rows are independent, with a range from 58% to 95%. The one comparison that was
+  made of them did.
+- **Most rows had only five holds to draw from.** Tried on made-up samples with known answers, such draws gave the 1% column up to 0.7
+  points too low, and the others a bit too pessimistic.
 - **No calculation says how wide the interval has to be.** The fifth was chosen with such draws.
 - **An interval in the table is one row's.** All rows seldom have the truth at once, so a single row that reads 0.995
   [0.991, 0.999] is no finding. The gate asks each row one question: whether it is at most 1% slower.
