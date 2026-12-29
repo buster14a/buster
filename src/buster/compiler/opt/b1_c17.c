@@ -868,7 +868,7 @@ static bool wf_b1d_parse_type_name(WfB1FnCtx* fc, const uint8_t* kinds, const ui
                 if (sized)
                 {
                     uint32_t ep = p;
-                    count = wf_eval_const_expr_cold(fc->eng, p, limit, &ep);
+                    count = wf_const_count_cold(fc->eng, p, limit, WF_CONTEXT_BLOCK_EXTENT, &ep);
                     p = ep;
                 }
                 if (p < limit && kinds[p] == WF_TOK_RBRACKET)
@@ -1093,7 +1093,7 @@ static WfB1dDeclarator wf_b1d_parse_plain_declarator(WfB1FnCtx* fc, const uint8_
                 else
                 {
                     uint32_t ep = es;
-                    const int64_t count = wf_eval_const_expr_cold(fc->eng, es, ee, &ep);
+                    const int64_t count = wf_const_count_cold(fc->eng, es, ee, WF_CONTEXT_BLOCK_EXTENT, &ep);
                     wf_expect(fc->eng, ep == ee, ep);
                     nd = wf_b1d_add_dim(fc->eng, dims, nd, true, count);
                 }
@@ -1629,7 +1629,7 @@ static int64_t wf_b1d_eval_offsetof(WfB1FnCtx* fc, const uint8_t* kinds, const u
                                     uint32_t* pos_io, uint32_t limit,
                                     WfOffsetofIndex* indexes, uint32_t* count)
 {
-    int64_t total_off = 0;
+    uint64_t total_off = 0u;
     bool after_member = false; // where only `.`, `[` and the end may follow; a member's name does anywhere else
     uint32_t p = *pos_io + 1u; // skip __builtin_offsetof
     if (p < limit && kinds[p] == WF_TOK_LPAREN)
@@ -1659,7 +1659,7 @@ static int64_t wf_b1d_eval_offsetof(WfB1FnCtx* fc, const uint8_t* kinds, const u
             {
                 const uint32_t sid = (cur_ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
                 const WfVal mf = wf_member_lookup(fc->eng, sid, datas[p++]);
-                total_off += (int64_t)wf_val_disp(mf);
+                total_off += (uint64_t)(uint32_t)wf_val_disp(mf);
                 cur_ty = wf_val_type(mf);
                 continue;
             }
@@ -1689,7 +1689,7 @@ static int64_t wf_b1d_eval_offsetof(WfB1FnCtx* fc, const uint8_t* kinds, const u
                     }
                 }
                 p = after;
-                total_off += idx * (int64_t)size;
+                total_off += (uint64_t)idx * (uint64_t)size;
                 cur_ty = ety;
                 continue;
             }
@@ -1699,7 +1699,7 @@ static int64_t wf_b1d_eval_offsetof(WfB1FnCtx* fc, const uint8_t* kinds, const u
         p = rp;
     }
     *pos_io = p;
-    return total_off;
+    return (int64_t)total_off;
 }
 
 BUSTER_WF_COLD
@@ -1923,7 +1923,7 @@ static WfB1Val wf_b1d_eval_ident_fast(WfB1FnCtx* fc, uint32_t id)
         if ((lf.aux & BUSTER_WF_B1_LOC_HAS_VAR) != 0u)
         {
             const WfOptSsaVar* const sv = &fc->ssa->vars[lf.var_id];
-            if (sv->is_stack_homed != 0u && (lf.aux & BUSTER_WF_B1_LOC_VLA) == 0u &&
+            if (sv->is_stack_homed == 1u && (lf.aux & BUSTER_WF_B1_LOC_VLA) == 0u &&
                 (lf.wf_ty & BUSTER_WF_TY_ARRAY) == 0u && sv->alloca_inst != BUSTER_WF_IR_VAL_NONE)
             {
                 out = wf_b1_v_make_addr(WF_B1_V_ADDR, sv->alloca_inst, (int32_t)sv->alloca_off, lf.wf_ty, oty, mfl);

@@ -183,6 +183,13 @@ __attribute__((noinline)) static void uc_members(void)
     V8 v8 = { 1, 2, 3, 4, 5, 6, 7, 8 };
     union Big big = uc_return_big(v8);
     printf("%d %d %d %d\n", big.v[7], uc_take_big((union Big)v8, 6), ((union Big)5).n, ((union Big)v8).v[3]);
+    union UL
+    {
+        long l;
+        int p[2];
+    };
+    union UL ua[4] = { (union UL)5L, (union UL)6L, ((union UL)7L), (union UL)0x200000008L };
+    printf("%ld %ld %ld %d %d\n", ua[0].l, ua[1].l, ua[2].l, ua[3].p[0], ua[3].p[1]);
 }
 
 void uc_run(void)

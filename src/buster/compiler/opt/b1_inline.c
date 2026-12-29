@@ -381,6 +381,7 @@ static const uint8_t wf_inl_ops[128] __attribute__((aligned(64))) = {
     [WF_IR_OP_CALL] = WF_INL_OP_LOOK | WF_INL_OP_MORE,
     [WF_IR_OP_CALL_IND] = WF_INL_OP_LOOK | WF_INL_OP_MORE,
     [WF_IR_OP_SYSCALL] = WF_INL_OP_LOOK | WF_INL_OP_MORE,
+    [WF_IR_OP_AGG_GET] = WF_INL_OP_MORE,
     [WF_IR_OP_INDIRECT_BR] = WF_INL_OP_STAYS,
     [WF_IR_OP_RET] = WF_INL_OP_RET,
 };
@@ -3218,6 +3219,7 @@ static inline __attribute__((always_inline)) uint32_t wf_inl_copy_row_core(WfB1F
         const bool unary = in.op == WF_IR_OP_NEG || in.op == WF_IR_OP_NOT || (in.op >= WF_IR_OP_TRUNC && in.op <= WF_IR_OP_SEXT);
         id = (in.flags & BUSTER_WF_IR_F_IMPLICIT_HELPER) == 0u && (binary || unary) ? wf_b1_emit_int(fc, in.op, in.ty, in.flags, x, y)
              : in.op == WF_IR_OP_ICMP ? wf_b1_emit_icmp(fc, (uint8_t)ax.imm_u64, x, y)
+             : (!spec && BUSTER_UNLIKELY(in.op == WF_IR_OP_AGG_GET)) ? wf_b1_emit_agg_get(fc, in.ty, x, wf_ir_aux_lo(ax.imm_u64))
                                       : wf_b1_emit_checked(fc, in.op, in.ty, in.flags, x, y, z, ax.imm_u64, ax.alias_id, ax.meta);
     }
     if (id == BUSTER_WF_IR_VAL_NONE && *inner == UINT32_MAX && wf_b1_ok(fc))
@@ -3684,6 +3686,9 @@ static void wf_inl_open_spec(WfB1FnCtx* fc, uint32_t depth)
     wf_inl_enter_spec(b, 0u);
 }
 
+BUSTER_WF_OPT_B1_SCAL_OZ
+static void wf_inl_note_small_alloca_arg_cold(WfOptSsaBuilder* ssa, const uint32_t* args, uint32_t nargs);
+
 // Puts function FI with the COUNT arguments ARGS on the stack, which has DEPTH bodies.
 static void wf_inl_open(WfB1FnCtx* fc, uint32_t depth, uint32_t fi, const uint32_t* args, uint32_t count)
 {
@@ -3692,6 +3697,15 @@ static void wf_inl_open(WfB1FnCtx* fc, uint32_t depth, uint32_t fi, const uint32
     const WfInlFn* const f = &inl->fns[fi];
     const WfOptFunc* const g = &fc->mc->mod->funcs[f->func];
     const uint32_t n = g->inst_count;
+    _Static_assert((BUSTER_WF_IR_FN_HAS_AGG_OPS >> 6) == BUSTER_WF_SSA_PF_HAS_AGG_OPS, "agg ops flag bit shift");
+    ssa->promo_flags |= (uint8_t)((g->flags & BUSTER_WF_IR_FN_HAS_AGG_OPS) >> 6);
+    if (BUSTER_UNLIKELY(ssa->addr_taken_small_scalars != 0u))
+    {
+        if ((f->flags & WF_INL_PTR_PARAM) != 0u)
+        {
+            wf_inl_note_small_alloca_arg_cold(ssa, args, count);
+        }
+    }
     WfInlBody* const b = &inl->bodies[depth];
     memset(b, 0, sizeof(*b));
     b->g = g;
@@ -3900,7 +3914,9 @@ static bool wf_inl_judge(WfB1ModuleCtx* mc, uint32_t fi, const WfOptFunc* g)
     const uint32_t n = g->inst_count;
     const bool always = (f->flags & WF_INL_ALWAYS) != 0u;
     const WfInlRule* const rule = always ? NULL : wf_inl_rule_of(mc, fi);
-    bool ok = (always || (rule != NULL && n <= rule->few)) && (f->flags & WF_INL_OWN_DATA) == 0u && g->block_count < BUSTER_WF_INL_BLOCKS && n + g->home_count < BUSTER_WF_INL_ROWS;
+    bool ok = (always || (rule != NULL && n + (uint32_t)g->promo_cost_adj <= rule->few)) &&
+              (f->flags & WF_INL_OWN_DATA) == 0u && g->block_count < BUSTER_WF_INL_BLOCKS &&
+              n + g->home_count < BUSTER_WF_INL_ROWS && g->param_count <= n;
     uint32_t returns = 0u;
     uint64_t bytes = 0u;
     uint32_t calls = 0u;
@@ -3908,7 +3924,7 @@ static bool wf_inl_judge(WfB1ModuleCtx* mc, uint32_t fi, const WfOptFunc* g)
     uint32_t params = 0u;
     for (uint32_t i = 0u; i < g->param_count && ok; i += 1u)
     {
-        ok = i < n && g->insts[i].op == WF_IR_OP_PARAM && wf_ir_aux_lo(g->aux[i].imm_u64) == i;
+        ok = g->insts[i].op == WF_IR_OP_PARAM && wf_ir_aux_lo(g->aux[i].imm_u64) == i;
     }
     for (uint32_t i = 0u; i < n && ok; i += 16u)
     {
@@ -3929,9 +3945,26 @@ static bool wf_inl_judge(WfB1ModuleCtx* mc, uint32_t fi, const WfOptFunc* g)
                  (in->op != WF_IR_OP_PHI2 || (in->op0 - g->param_count < n - g->param_count && in->op1 - g->param_count < n - g->param_count));
         }
     }
-    const uint32_t where = always ? WF_INL_MAY : ok ? wf_inl_worth(mc, rule, fi, n, calls) : 0u;
+    const uint32_t where = always ? WF_INL_MAY : ok ? wf_inl_worth(mc, rule, fi, n + (uint32_t)g->promo_cost_adj, calls) : 0u;
     ok = ok && params == g->param_count && where != 0u;
-    f->flags |= (uint16_t)(where & (WF_INL_FEW | WF_INL_LOOPS));
+    uint16_t extra_flags = (uint16_t)(where & (WF_INL_FEW | WF_INL_LOOPS));
+    if (ok)
+    {
+        for (uint32_t i = 0u; i < g->param_count; i += 1u)
+        {
+            if (g->insts[i].ty == WF_IR_TY_PTR)
+            {
+                extra_flags |= WF_INL_PTR_PARAM;
+                break;
+            }
+        }
+        if ((g->flags & BUSTER_WF_IR_FN_HAS_AGG_OPS) != 0u && g->home_count > 0u &&
+            (f->flags & (WF_INL_ALWAYS | WF_INL_NEEDED)) == 0u)
+        {
+            extra_flags |= WF_INL_AGG_HOMES;
+        }
+    }
+    f->flags |= extra_flags;
     f->bytes = bytes < UINT32_MAX ? (uint32_t)bytes : UINT32_MAX;
     // Each call that waits for another one's end would keep a large object in the frame, too.
     return ok && returns != 0u && (always || bytes <= BUSTER_WF_INL_FRAME) && !wf_inl_returns_twice(mc, g);
@@ -4083,6 +4116,106 @@ static void wf_inl_prepare(WfB1ModuleCtx* mc, uint32_t root, WfInlRead* lower, v
     }
 }
 
+// When a caller passes an addressed <= 16B scalar local alloca (or late_sub) pointer into an inlined callee,
+// re-arm scalar promotion on that exact variable since inlining may remove the address escape (#5759).
+BUSTER_WF_OPT_B1_SCAL_OZ
+static void wf_inl_note_small_alloca_arg_cold(WfOptSsaBuilder* ssa, const uint32_t* args, uint32_t nargs)
+{
+    for (uint32_t i = 0u; i < nargs && ssa->addr_taken_small_scalars != 0u; i += 1u)
+    {
+        uint32_t a = args[i];
+        if ((a & BUSTER_WF_IR_SSA_READ_TAG) != 0u)
+        {
+            const uint32_t r = a & ~BUSTER_WF_IR_SSA_READ_TAG;
+            if (r < ssa->ssa_read_count)
+            {
+                const WfOptSsaVar* const pv = &ssa->vars[ssa->ssa_read_var[r]];
+                if (pv->is_stack_homed == 0u && pv->def_count == 1u)
+                {
+                    a = pv->last_def_val;
+                }
+            }
+        }
+        if (a < ssa->draft_count && ssa->draft_inst[a].ty == WF_IR_TY_PTR)
+        {
+            const uint8_t aop = ssa->draft_inst[a].op;
+            uint32_t aid = BUSTER_WF_IR_VAL_NONE;
+            uint32_t disp = 0u;
+            if (aop == WF_IR_OP_ALLOCA)
+            {
+                const uint32_t asz = wf_ir_aux_lo(ssa->draft_aux[a].imm_u64);
+                if (a == ssa->late_alloca_id || (asz >= 1u && asz <= 16u && (asz & (asz - 1u)) == 0u))
+                {
+                    aid = a;
+                }
+            }
+            else if (aop == WF_IR_OP_PTRADD && ssa->draft_inst[a].op0 == ssa->late_alloca_id)
+            {
+                const uint32_t oi = ssa->draft_inst[a].op1;
+                if (oi < ssa->draft_count && ssa->draft_inst[oi].op == WF_IR_OP_ICONST &&
+                    ssa->draft_aux[oi].imm_u64 <= UINT32_MAX)
+                {
+                    aid = ssa->late_alloca_id;
+                    disp = (uint32_t)ssa->draft_aux[oi].imm_u64;
+                }
+            }
+            if (aid == ssa->late_alloca_id)
+            {
+                const uint32_t v = wf_opt_ssa_find_late_vid(ssa, (uint64_t)disp);
+                if (v < ssa->var_count)
+                {
+                    WfOptSsaVar* const sv = &ssa->vars[v];
+                    if ((sv->read_flags & BUSTER_WF_SSA_VAR_ADDR_TAKEN_SMALL) != 0u)
+                    {
+                        sv->read_flags = (uint8_t)((sv->read_flags & ~BUSTER_WF_SSA_VAR_ADDR_TAKEN_SMALL) |
+                                                   BUSTER_WF_SSA_VAR_UNADDRESSED_SMALL |
+                                                   BUSTER_WF_SSA_VAR_REARMED_SMALL);
+                        ssa->unaddressed_small_scalars += 1u;
+                        ssa->addr_taken_small_scalars -= 1u;
+                    }
+                }
+            }
+            else if (aid != BUSTER_WF_IR_VAL_NONE && ssa->addr_scal_count != 0u)
+            {
+                const bool use_list = ssa->addr_scal_count <= 64u;
+                const uint32_t nscan = use_list ? (uint32_t)ssa->addr_scal_count : ssa->var_count;
+                uint32_t rem = ssa->addr_taken_small_scalars;
+                for (uint32_t k = 0u; k < nscan && rem != 0u; k += 1u)
+                {
+                    const uint32_t v = use_list ? (uint32_t)ssa->addr_scal_vids[k] : k;
+                    WfOptSsaVar* const sv = &ssa->vars[v];
+                    if ((sv->read_flags & BUSTER_WF_SSA_VAR_ADDR_TAKEN_SMALL) != 0u)
+                    {
+                        if (sv->alloca_inst == aid && sv->alloca_off == disp)
+                        {
+                            sv->read_flags = (uint8_t)((sv->read_flags & ~BUSTER_WF_SSA_VAR_ADDR_TAKEN_SMALL) |
+                                                       BUSTER_WF_SSA_VAR_UNADDRESSED_SMALL |
+                                                       BUSTER_WF_SSA_VAR_REARMED_SMALL);
+                            ssa->unaddressed_small_scalars += 1u;
+                            ssa->addr_taken_small_scalars -= 1u;
+                            if (use_list)
+                            {
+                                ssa->addr_scal_count -= 1u;
+                                ssa->addr_scal_vids[k] = ssa->addr_scal_vids[ssa->addr_scal_count];
+                            }
+                            if (ssa->small_scal_count < 128u && v <= UINT16_MAX)
+                            {
+                                ssa->small_scal_vids[ssa->small_scal_count++] = (uint16_t)v;
+                            }
+                            else
+                            {
+                                ssa->small_scal_count = 129u;
+                            }
+                            break;
+                        }
+                        rem -= 1u;
+                    }
+                }
+            }
+        }
+    }
+}
+
 // The function whose body the call of ID with these NARGS arguments, of types WTYS, takes, or UINT32_MAX. RET is the IR type of
 // the call's value.
 static uint32_t wf_inl_body(WfB1FnCtx* fc, uint32_t id, const uint32_t* args, const uint32_t* wtys, uint32_t nargs, uint8_t ret)
@@ -4094,7 +4227,9 @@ static uint32_t wf_inl_body(WfB1FnCtx* fc, uint32_t id, const uint32_t* args, co
     if (fi != UINT32_MAX && mc->inl.fns[fi].state == WF_INL_TAKEN && fns[fi].fenv_access == fc->fn_desc->fenv_access && wf_inl_here(fc, fi, true))
     {
         const WfOptFunc* const g = &mc->mod->funcs[mc->inl.fns[fi].func];
-        bool fits = g->param_count == nargs && g->ret_ty == ret;
+        bool fits = g->param_count == nargs && g->ret_ty == ret &&
+                    (BUSTER_LIKELY((mc->inl.fns[fi].flags & WF_INL_AGG_HOMES) == 0u) ||
+                     fc->fn_desc->tok_count <= 512u);
         for (uint32_t i = 0u; i < nargs && fits; i += 1u)
         {
             const uint8_t ty = mc->mod->param_tys[g->param_off + i];
