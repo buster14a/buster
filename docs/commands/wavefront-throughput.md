@@ -254,9 +254,9 @@ most of what they declare is never used. But they spell few phrases: musl's 1,33
 
 - **What it reads:** the first declaration of a name when it is a prototype, a `typedef` of a type name or keywords with
   pointers, an `extern` object or one-dimensional array, or a `static inline` function with parameters, whose body is
-  kept back. `wf_lower_tile` reads everything else, from the declaration's first token: definitions, struct bodies, a
-  second declaration of a name, lists of declarators, `__asm__` names. It also reads everything under the trace census
-  and for the optimizing path, which note each declaration there.
+  kept back. The runs described below handle additional prototypes, records and definitions.
+  `wf_lower_tile` resumes at the first unconsumed token for redeclarations, lists of declarators and
+  `__asm__` names. The trace census and the optimizing path record each declaration there.
 - **The phrase** (`WfPhraseMemo`, `wf_fs_phrase`) is the kinds of the up to eight tokens to the first `(` or the `;`,
   `extern const char * f (`, and what is bound to the first name from there on. That is the type's name, or behind
   keywords the declared name itself, which is then new. The memo's result depends on nothing else, so it holds in
@@ -282,10 +282,52 @@ most of what they declare is never used. But they spell few phrases: musl's 1,33
   slower than main: only one declaration then fits the core's window. The same memo for definitions' parameters
   removed their mispredictions from the reader and none from the compile, and was not kept.
 - **Fixtures:** `src/samples/compiler/values/decl_phrase.c` compares types, qualifiers and calls with clang, at every
-  tile target. `buster-wf --test` has two: `wf_test_decl_phrase_parity` compiles seven texts at four tile targets both
-  ways, since the trace census sends every declaration to `wf_lower_tile`, and compares each name's binding, type
-  extras, symbol and waiting parameters; `wf_test_attr_memo_renumbered` has a warm reset that gives a remembered list's
-  identifiers to other names. A new form of declaration belongs in the first one's text.
+  tile target. The inline calls include ordinary and floating results after a prefix eviction and lists at
+  the 16/17 and 31/32 token boundaries. `wf_test_decl_phrase_parity` in `buster-wf --test` compiles nine
+  texts at four tile targets with and without the trace census. It compares bindings, type extras, symbols,
+  waiting parameters and live parameter words in either signature store. `wf_test_attr_memo_renumbered`
+  has a warm reset that gives a remembered list's identifiers to other names. Extend the first test for
+  new declaration forms.
+
+## File-scope tables and declaration runs (#6506)
+
+A table can have tens of thousands of fields but just a few distinct layouts. Three readers in
+`src/buster/compiler/` share the type and layout work across rows.
+
+- `lower_init_table.c` maps tokens to destination bits for integer records and matrices. The ordinary
+  initializer supplies leaves and active union members for nested records. A layout belongs to one
+  array in one tile. Reuse requires matching syntax and designators, eligible operands and untouched
+  storage. A matching token shape alone cannot determine a wide store. In `negative_enum | 1u` the
+  unsigned operation can produce a 32-bit value that must be zero-extended.
+- `lower_init_columns.c` checks a group of mixed rows, including literal addresses, lengths and member
+  offsets, before committing any of them. Padding and relocation sites get zeroes. Strings, addends
+  and relocations retain source order.
+- `lower_integer_columns.c` evaluates repeated integer expressions in arrays and enumerations. If a
+  group stops at a different expression, layout or tile boundary, the ordinary reader resumes at the
+  first unconsumed token. This lets a single exception interrupt a run without changing earlier rows.
+
+For declarations, the compiler has to bind names in order and check constraints in the scope that
+gave each name its meaning. It can often postpone the storage needed by callers.
+
+- `wf_fs_proto_blocks` uses the existing parenthesis and declaration boundaries to register adjacent
+  fresh prototypes. `wf_fs_record_run` binds tags and typedef names while retaining eligible member
+  ranges. Both stop before a declaration that needs the ordinary reader.
+- `wf_fs_inline_run` checks parameters even on a prefix hit. Exact kinds and value-bearing data can
+  prove a repeated list within that run. A short deferred unity definition can own a single packed
+  span for its list and body. Both readers preserve the spelling that distinguishes `_Atomic` from
+  `auto`. A prototype lookup leaves the body available for emission.
+- `wf_fs_queue_run` reads the result and parameter columns of eligible static definitions with a
+  waiting prototype. The queue retains checked type words, including parameter pointer widths. A
+  reference may need them before or after queue flush. The first use builds the call signature from
+  those words. An unused definition need never take a signature slot. A local hiding a typedef or a
+  tag completed later cannot change the earlier check.
+- Pragmas remain ordered. A producer holding an unfinished `_Pragma` retains it with its operands
+  across a pipeline handoff. A consumer cannot conclude that the next tile lacks pragmas from the
+  producer's current state.
+
+`wf_vl_deferred_worklist` covers both pass directions at 63, 64 and 65 definitions. Its block-scope
+asm name first appears during emission, before two ordinary deferred references in the same body.
+The file-scope asm cases still exercise the initial fallback.
 
 ## Batch preamble pool (#4961 M2.6c)
 
