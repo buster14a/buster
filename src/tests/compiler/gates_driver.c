@@ -3679,7 +3679,7 @@ static void wf_dr_static_str_reuse(WfFx* fx)
             }
         }
 
-        // 4. Multi-unit batch reset + preamble-pool replay isolation: shared header + differing per-unit main-file
+        // 4. Multi-unit batch reset with a recorded header: shared header + differing per-unit main-file
         // literals at overlapping source offsets and per-unit #x stringizations must never alias across units.
         wf_dr_write(fx, "sr6591/batch/hdr.h",
                     "#ifndef SR6591_HDR_H\n#define SR6591_HDR_H\n"
@@ -3702,9 +3702,9 @@ static void wf_dr_static_str_reuse(WfFx* fx)
                     "#include <string.h>\n"
                     "const char* u3_s[] = { SR_HDR_LIT, \"omega_unit_thr\", SR_STR(tok_thr), \"omega_unit_thr\" };\n"
                     "int main(void) { return !sr_hdr_ok(u3_s[0]) || strcmp(u3_s[1], \"omega_unit_thr\") != 0 || strcmp(u3_s[2], \"tok_thr\") != 0 || strcmp(u3_s[3], \"omega_unit_thr\") != 0; }\n");
-        if (wf_dr_need(fx, "sr6591 preamble batch", fx->cc, "sr6591/batch", "-std=c17 -c --preamble-stats u1.c u2.c u3.c"))
+        if (wf_dr_need(fx, "sr6591 batch", fx->cc, "sr6591/batch", "-std=c17 -c --demand-stats u1.c u2.c u3.c"))
         {
-            wf_dr_need_restored(fx, fx->cc, "sr6591 preamble batch");
+            wf_dr_need_waited(fx, fx->cc, "sr6591 batch");
             for (uint32_t u = 1u; u <= 3u; u += 1u)
             {
                 char obj[64];
@@ -3716,7 +3716,7 @@ static void wf_dr_static_str_reuse(WfFx* fx)
                     const int rc = wf_dr_exec(fx, wf_dr_at(fx, "%s", bin), "", NULL, NULL, "");
                     if (rc != 0)
                     {
-                        wf_fx_fail(fx, "sr6591 preamble batch u%u exited %d", u, rc);
+                        wf_fx_fail(fx, "sr6591 batch u%u exited %d", u, rc);
                     }
                 }
             }
