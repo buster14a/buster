@@ -833,7 +833,7 @@ static WfVal wf_cond_chosen_cold(WfEngine* eng, WfVal v, uint32_t other, bool se
         const uint32_t pf = wf_ty_promote_bitfield(fty);
         // As in wf_expr_tern_reduce_cold and wf_lower_cond_join_cold.
         const bool plain = ((tty | fty) & (BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_BITFIELD | BUSTER_WF_TY_FLOAT)) == 0u && (tty == fty || pointers);
-        const bool pointer = ((pt | pf) & BUSTER_WF_TY_PTR_MASK) != 0u;
+        const bool pointer = ((pt | pf) & BUSTER_WF_TY_PTR_MASK) != 0u || wf_ty_is_nullptr(pt) || wf_ty_is_nullptr(pf);
         const uint32_t rty = plain && tty == fty ? tty
                              : pointer           ? wf_tern_pointer_type_cold(eng, pt, (saved & BUSTER_WF_COND_NULL) != 0u, pf, f_null)
                                                  : wf_ty_common(pt, pf);

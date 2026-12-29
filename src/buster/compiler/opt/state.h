@@ -122,6 +122,7 @@ enum WfOptTypeKind
     WF_OPT_TY_ARRAY = 26,
     WF_OPT_TY_FUNC = 27,
     WF_OPT_TY_VECTOR = 28,
+    WF_OPT_TY_NULLPTR = 29,
 };
 
 // Canonical C17 §6.5p7 TBAA alias-class IDs (0 = universal alias: char/schar/uchar/void/may_alias).

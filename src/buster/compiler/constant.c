@@ -328,6 +328,27 @@ static inline WfConst wf_const_truth_value(bool value)
     return wf_const_integer(value ? 1 : 0, wf_type_int(WF_RANK_INT, false));
 }
 
+// C23 `nullptr` (#6772): known null pointer constant of type `nullptr_t`, not an integer constant expression.
+static inline WfConst wf_const_nullptr(void)
+{
+    WfConst c = {
+        .type = wf_type_of_word(wf_ty_nullptr()),
+        .kind = WF_CONST_ADDRESS,
+        .facts = BUSTER_WF_FACT_KNOWN,
+    };
+    c.address.null = true;
+    return c;
+}
+
+// Whether C is a `nullptr_t` value or a C23 null pointer constant (`0`, `(void *)0`).
+static inline bool wf_const_is_nullptr_or_npc(const WfConst* c)
+{
+    return wf_ty_is_nullptr(c->type.word) ||
+           (wf_const_known(c) &&
+            ((c->kind == WF_CONST_INT && c->integer == 0 && wf_facts_iso(c->facts) == WF_ANSWER_YES) ||
+             (c->kind == WF_CONST_ADDRESS && c->address.null)));
+}
+
 // A value that isn't a constant expression's, though it is known: an element of a string literal.
 static inline WfConst wf_const_folded(WfConst c)
 {
@@ -497,6 +518,8 @@ static WfConst wf_const_cast(WfEngine* eng, WfConst a, WfType to)
     const bool to_complex = wf_ty_is_complex(eng, to.word);
     const bool to_bool = wf_ty_is_bool(to.word);
     const bool from_int = wf_type_is_int(a.type);
+    const bool from_np = wf_ty_is_nullptr(a.type.word);
+    const bool to_np = wf_ty_is_nullptr(to.word);
     WfConst r = a;
     r.facts &= (uint8_t)~BUSTER_WF_FACT_WRITTEN;
     if (!(to_int && from_int))
@@ -508,6 +531,44 @@ static WfConst wf_const_cast(WfEngine* eng, WfConst a, WfType to)
     if (!wf_const_known(&a))
     {
         r = wf_const_lose(r, to, WF_REASON_NONE);
+    }
+    else if (from_np)
+    {
+        if (to_np)
+        {
+            r = wf_const_nullptr();
+            r.type = to;
+        }
+        else if (to_bool)
+        {
+            r = wf_const_integer(0, to);
+            r.facts = BUSTER_WF_FACT_KNOWN;
+        }
+        else if (wf_type_is_pointer(to))
+        {
+            // `(void *)nullptr` is a null pointer of type `void *`, not a null pointer constant (C23 6.3.2.3p3).
+            r = (WfConst){
+                .type = to,
+                .kind = WF_CONST_ADDRESS,
+                .facts = BUSTER_WF_FACT_KNOWN,
+            };
+        }
+        else
+        {
+            r = wf_const_lose(r, to, WF_REASON_CAST);
+        }
+    }
+    else if (to_np)
+    {
+        if (wf_const_is_nullptr_or_npc(&a))
+        {
+            r = wf_const_nullptr();
+            r.type = to;
+        }
+        else
+        {
+            r = wf_const_lose(r, to, WF_REASON_CAST);
+        }
     }
     else if (wf_const_has_type(&a, to) || (a.kind == WF_CONST_BYTES && wf_const_same_target(eng, a.type, to)))
     {
@@ -649,7 +710,7 @@ static WfConst wf_const_unary(WfEngine* eng, uint8_t op, WfConst a)
         r = reason == WF_REASON_NONE ? r : wf_const_fail(&a, &a, r.type, facts, reason);
         r.facts = (uint8_t)(facts & (reason == WF_REASON_NONE ? 0xffu : ~(uint32_t)(BUSTER_WF_FACT_KNOWN | BUSTER_WF_FACT_OVERFLOWED)));
     }
-    else if (part)
+    else if (part && !wf_ty_is_nullptr(a.type.word))
     {
         r.type = floating ? wf_type_real_part(eng, a.type) : a.type;
         if (wf_const_known(&a) && floating)
@@ -817,6 +878,8 @@ static WfConst wf_const_address_binary(WfEngine* eng, uint8_t op, const WfConst*
     const WfConst* const b = swaps ? &first : &second;
     const bool a_pointer = wf_type_is_pointer(a->type);
     const bool b_pointer = wf_type_is_pointer(b->type);
+    const bool left_np = wf_ty_is_nullptr(left->type.word);
+    const bool right_np = wf_ty_is_nullptr(right->type.word);
     const bool addresses = a->kind == WF_CONST_ADDRESS && b->kind == WF_CONST_ADDRESS;
     const bool one_symbol = addresses && a->address.storage == b->address.storage && a->address.base == b->address.base;
     const bool labels = addresses && a->address.storage == WF_BASE_LABEL && b->address.storage == WF_BASE_LABEL;
@@ -824,61 +887,108 @@ static WfConst wf_const_address_binary(WfEngine* eng, uint8_t op, const WfConst*
     WfConstReason reason = WF_REASON_NONE;
     int64_t step = 1;
     int64_t other_step = 1;
-    if (a_pointer && (op == WF_TOK_PLUS || op == WF_TOK_MINUS))
+    if (left_np || right_np)
     {
-        reason = wf_const_step(eng, a->type, &step);
-        reason = labels && b_pointer && reason == WF_REASON_NONE ? wf_const_step(eng, b->type, &other_step) : reason;
-    }
-    if (reason != WF_REASON_NONE)
-    {
-        // A step that isn't constant.
-    }
-    else if (a->kind == WF_CONST_LABEL_DIFFERENCE || b->kind == WF_CONST_LABEL_DIFFERENCE)
-    {
-        reason = WF_REASON_LABEL_OPERATION;
-    }
-    else if (labels && op == WF_TOK_MINUS && a_pointer == b_pointer && step == 1 && other_step == 1)
-    {
-        r.type = a_pointer ? BUSTER_WF_TARGET_PTRDIFF_T : wf_type_arithmetic(eng, a->type, b->type);
-        r.kind = WF_CONST_LABEL_DIFFERENCE;
-        r.difference.label = a->address.base;
-        r.difference.minus = b->address.base;
-        r.difference.offset = (int64_t)((uint64_t)a->address.offset - (uint64_t)b->address.offset);
-    }
-    else if ((op == WF_TOK_PLUS || op == WF_TOK_MINUS) && a->kind == WF_CONST_ADDRESS && b->kind == WF_CONST_INT)
-    {
-        const int64_t count = op == WF_TOK_PLUS ? (int64_t)b->integer : (int64_t)(0u - (uint64_t)b->integer);
-        r.address = wf_address_move(a->address, count, step);
-        r.type = a_pointer ? a->type : wf_type_arithmetic(eng, a->type, b->type);
-        reason = a_pointer || wf_type_int_bits(r.type) == 8u * BUSTER_WF_TARGET_POINTER_BYTES ? reason : WF_REASON_ADDRESS_OPERATION;
-    }
-    else if (op == WF_TOK_MINUS && one_symbol && a_pointer == b_pointer)
-    {
-        // The distance in elements of the left operand's target (C17 6.5.6p9), of which an empty type has none, or in bytes between
-        // two integers.
-        const int64_t bytes = (int64_t)((uint64_t)a->address.offset - (uint64_t)b->address.offset);
-        r = a_pointer ? wf_const_integer(bytes / (step != 0 ? step : 1), BUSTER_WF_TARGET_PTRDIFF_T)
-                      : wf_const_integer(bytes, wf_type_arithmetic(eng, a->type, b->type));
-        reason = step != 0 ? reason : WF_REASON_EMPTY_STEP;
-    }
-    else if (compares && one_symbol)
-    {
-        __int128 value = 0;
-        (void)wf_int_binary(op, (__int128)(uint64_t)a->address.offset, (__int128)(uint64_t)b->address.offset, 64u, true, true, &value);
-        r = wf_const_truth_value(value != 0);
-    }
-    else if ((op == WF_TOK_EQ || op == WF_TOK_NE) && ((a->address.storage == WF_BASE_NONE && a->address.offset == 0) || (b->address.storage == WF_BASE_NONE && b->address.offset == 0)))
-    {
-        // The address of an object or a function is never null (C17 6.3.2.3p3), but for a weak one's.
-        reason = a->address.storage == WF_BASE_WEAK || b->address.storage == WF_BASE_WEAK ? WF_REASON_WEAK : reason;
-        r = wf_const_truth_value(op == WF_TOK_NE);
+        r.type = compares ? wf_type_int(WF_RANK_INT, false) : a->type;
+        if (op == WF_TOK_EQ || op == WF_TOK_NE)
+        {
+            if (left_np && right_np)
+            {
+                r = wf_const_truth_value(op == WF_TOK_EQ);
+            }
+            else
+            {
+                const WfConst* const other = left_np ? right : left;
+                if (wf_type_is_pointer(other->type))
+                {
+                    if (other->kind == WF_CONST_ADDRESS && other->address.storage == WF_BASE_WEAK)
+                    {
+                        reason = WF_REASON_WEAK;
+                    }
+                    else if (other->kind == WF_CONST_ADDRESS)
+                    {
+                        const bool is_null = other->address.storage == WF_BASE_NONE && other->address.offset == 0;
+                        r = wf_const_truth_value(op == WF_TOK_EQ ? is_null : !is_null);
+                    }
+                    else
+                    {
+                        reason = WF_REASON_ADDRESS_OPERATION;
+                    }
+                }
+                else if (other->kind == WF_CONST_INT && other->integer == 0 && wf_facts_iso(other->facts) == WF_ANSWER_YES)
+                {
+                    r = wf_const_truth_value(op == WF_TOK_EQ);
+                }
+                else
+                {
+                    reason = WF_REASON_ADDRESS_OPERATION;
+                }
+            }
+        }
+        else
+        {
+            reason = WF_REASON_ADDRESS_OPERATION;
+        }
+        r.facts = BUSTER_WF_FACT_KNOWN;
     }
     else
     {
-        reason = WF_REASON_ADDRESS_OPERATION;
-        r.type = compares ? wf_type_int(WF_RANK_INT, false) : (a->kind == WF_CONST_ADDRESS ? a->type : b->type);
+        if (a_pointer && (op == WF_TOK_PLUS || op == WF_TOK_MINUS))
+        {
+            reason = wf_const_step(eng, a->type, &step);
+            reason = labels && b_pointer && reason == WF_REASON_NONE ? wf_const_step(eng, b->type, &other_step) : reason;
+        }
+        if (reason != WF_REASON_NONE)
+        {
+            // A step that isn't constant.
+        }
+        else if (a->kind == WF_CONST_LABEL_DIFFERENCE || b->kind == WF_CONST_LABEL_DIFFERENCE)
+        {
+            reason = WF_REASON_LABEL_OPERATION;
+        }
+        else if (labels && op == WF_TOK_MINUS && a_pointer == b_pointer && step == 1 && other_step == 1)
+        {
+            r.type = a_pointer ? BUSTER_WF_TARGET_PTRDIFF_T : wf_type_arithmetic(eng, a->type, b->type);
+            r.kind = WF_CONST_LABEL_DIFFERENCE;
+            r.difference.label = a->address.base;
+            r.difference.minus = b->address.base;
+            r.difference.offset = (int64_t)((uint64_t)a->address.offset - (uint64_t)b->address.offset);
+        }
+        else if ((op == WF_TOK_PLUS || op == WF_TOK_MINUS) && a->kind == WF_CONST_ADDRESS && b->kind == WF_CONST_INT)
+        {
+            const int64_t count = op == WF_TOK_PLUS ? (int64_t)b->integer : (int64_t)(0u - (uint64_t)b->integer);
+            r.address = wf_address_move(a->address, count, step);
+            r.type = a_pointer ? a->type : wf_type_arithmetic(eng, a->type, b->type);
+            reason = a_pointer || wf_type_int_bits(r.type) == 8u * BUSTER_WF_TARGET_POINTER_BYTES ? reason : WF_REASON_ADDRESS_OPERATION;
+        }
+        else if (op == WF_TOK_MINUS && one_symbol && a_pointer == b_pointer)
+        {
+            // The distance in elements of the left operand's target (C17 6.5.6p9), of which an empty type has none, or in bytes between
+            // two integers.
+            const int64_t bytes = (int64_t)((uint64_t)a->address.offset - (uint64_t)b->address.offset);
+            r = a_pointer ? wf_const_integer(bytes / (step != 0 ? step : 1), BUSTER_WF_TARGET_PTRDIFF_T)
+                          : wf_const_integer(bytes, wf_type_arithmetic(eng, a->type, b->type));
+            reason = step != 0 ? reason : WF_REASON_EMPTY_STEP;
+        }
+        else if (compares && one_symbol)
+        {
+            __int128 value = 0;
+            (void)wf_int_binary(op, (__int128)(uint64_t)a->address.offset, (__int128)(uint64_t)b->address.offset, 64u, true, true, &value);
+            r = wf_const_truth_value(value != 0);
+        }
+        else if ((op == WF_TOK_EQ || op == WF_TOK_NE) && ((a->address.storage == WF_BASE_NONE && a->address.offset == 0) || (b->address.storage == WF_BASE_NONE && b->address.offset == 0)))
+        {
+            // The address of an object or a function is never null (C17 6.3.2.3p3), but for a weak one's.
+            reason = a->address.storage == WF_BASE_WEAK || b->address.storage == WF_BASE_WEAK ? WF_REASON_WEAK : reason;
+            r = wf_const_truth_value(op == WF_TOK_NE);
+        }
+        else
+        {
+            reason = WF_REASON_ADDRESS_OPERATION;
+            r.type = compares ? wf_type_int(WF_RANK_INT, false) : (a->kind == WF_CONST_ADDRESS ? a->type : b->type);
+        }
+        r.facts = BUSTER_WF_FACT_KNOWN;
     }
-    r.facts = BUSTER_WF_FACT_KNOWN;
     return reason == WF_REASON_NONE ? r : wf_const_lose(r, r.type, reason);
 }
 
@@ -1042,7 +1152,8 @@ static WfType wf_const_select_type(WfEngine* eng, const WfConst* t, const WfCons
     WfType type = wf_type_of_word(wf_ty_void());
     const bool numbers = wf_type_is_arithmetic(eng, t->type) && wf_type_is_arithmetic(eng, f->type);
     const bool pointers = (wf_type_is_pointer(t->type) || wf_type_is_int(t->type)) && (wf_type_is_pointer(f->type) || wf_type_is_int(f->type));
-    if (numbers || pointers)
+    const bool nullptrs = wf_ty_is_nullptr(t->type.word) || wf_ty_is_nullptr(f->type.word);
+    if (numbers || pointers || nullptrs)
     {
         const WfExprInfo first = wf_const_info(t);
         const WfExprInfo second = wf_const_info(f);

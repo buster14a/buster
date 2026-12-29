@@ -3033,11 +3033,15 @@ static bool wf_cast_invalid_cold(WfEngine* eng, uint32_t src_ty, uint32_t dst_ty
     const bool src_void = !src_ptr && (src_ty & BUSTER_WF_TY_VOID) != 0u;
     const bool src_fp = wf_ty_is_float(src_ty) || wf_ty_is_ldouble(src_ty);
     const bool dst_fp = wf_ty_is_float(dst_ty) || wf_ty_is_ldouble(dst_ty);
-    const bool invalid = wf_checks_on(eng) && (src_agg || src_void || (src_fp && dst_ptr) || (src_ptr && dst_fp));
+    const bool src_np = wf_ty_is_nullptr(src_ty);
+    const bool dst_void = !dst_ptr && (dst_ty & BUSTER_WF_TY_VOID) != 0u;
+    const bool np_bad = src_np && !dst_void && !wf_ty_is_bool(dst_ty) && !wf_ty_is_nullptr(dst_ty) && !dst_ptr;
+    const bool invalid = wf_checks_on(eng) && (src_agg || src_void || np_bad || (src_fp && dst_ptr) || (src_ptr && dst_fp));
     if (invalid)
     {
         wf_fail_cold(eng, src_agg    ? "a struct or union value cannot be converted to a scalar type"
                           : src_void ? "a void expression cannot be used as a value"
+                          : np_bad   ? "invalid conversion from 'nullptr_t'"
                                      : "a floating value and a pointer cannot be converted to each other");
     }
     return invalid;
@@ -3158,6 +3162,56 @@ static WfVal wf_emit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_
     if ((dst_ty & BUSTER_WF_TY_VOID) != 0u && (dst_ty & BUSTER_WF_TY_PTR_MASK) == 0u)
     {
         result = wf_val_pack(dst_reg, 0u, wf_ty_void(), 0);
+    }
+    else if (BUSTER_UNLIKELY(wf_ty_is_nullptr(dst_ty) || wf_ty_is_nullptr(src_ty)))
+    {
+        if (wf_ty_is_nullptr(dst_ty))
+        {
+            if (!wf_val_is_nullptr_or_npc(src))
+            {
+                if (wf_checks_on(eng))
+                {
+                    wf_fail_cold(eng, "invalid conversion to 'nullptr_t'");
+                }
+                result = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_nullptr(), 0);
+            }
+            else if (wf_val_is_imm(src))
+            {
+                result = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_nullptr(), 0);
+            }
+            else
+            {
+                wf_emit_load_lval(eng, src, dst_reg);
+                result = wf_val_pack(dst_reg, 0u, wf_ty_nullptr(), 0);
+            }
+        }
+        else if (wf_cast_invalid_cold(eng, src_ty, dst_ty))
+        {
+            result = wf_val_pack(dst_reg, (dst_ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT ? BUSTER_WF_VAL_LVAL : 0u, dst_ty, 0);
+        }
+        else if (wf_ty_is_bool(dst_ty))
+        {
+            if (wf_val_is_imm(src))
+            {
+                result = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_bool(), 0);
+            }
+            else
+            {
+                wf_emit_load_lval(eng, src, dst_reg);
+                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_XOR_RR, 2u, dst_reg, dst_reg, 0u, 0u, 0));
+                result = wf_val_pack(dst_reg, 0u, wf_ty_bool(), 0);
+            }
+        }
+        else if (wf_val_is_imm(src))
+        {
+            result = wf_val_pack(wf_ty_is_void_pointer(dst_ty) ? BUSTER_WF_NOT_NULL_CONSTANT : 0u, BUSTER_WF_VAL_IMM, dst_ty, 0);
+        }
+        else
+        {
+            wf_emit_load_lval(eng, src, dst_reg);
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_XOR_RR, 2u, dst_reg, dst_reg, 0u, 0u, 0));
+            result = wf_val_pack(dst_reg, 0u, dst_ty, 0);
+        }
     }
     else
     {
@@ -4576,14 +4630,14 @@ static uint32_t wf_register_fn_sig_cold(WfEngine* eng, const uint32_t* param_typ
     else
     {
         bool full = is_variadic || wf_ty_is_float(ret_type) || wf_ty_is_bool(ret_type) ||
-                    wf_ty_is_i128(ret_type) || wf_ty_is_ldouble(ret_type) ||
+                    wf_ty_is_i128(ret_type) || wf_ty_is_ldouble(ret_type) || wf_ty_is_nullptr(ret_type) ||
                     wf_ret_struct_needs_full(eng, ret_type);
         if (!full)
         {
             for (uint32_t i = 0u; i < nparams; i += 1u)
             {
                 const uint32_t pt = param_types[i];
-                if (wf_ty_is_float(pt) || wf_ty_is_bool(pt) || wf_ty_is_i128(pt) || wf_ty_is_ldouble(pt) ||
+                if (wf_ty_is_float(pt) || wf_ty_is_bool(pt) || wf_ty_is_i128(pt) || wf_ty_is_ldouble(pt) || wf_ty_is_nullptr(pt) ||
                     ((pt & BUSTER_WF_TY_STRUCT) != 0u && (pt & BUSTER_WF_TY_PTR_MASK) == 0u))
                 {
                     full = true;
@@ -6771,7 +6825,7 @@ static WfVal wf_emit_cx_part_cold(WfEngine* eng, bool imag, WfVal v)
     {
         result = wf_cx_part_val(eng, v, imag);
     }
-    else if ((ty & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID)) == 0u)
+    else if ((ty & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID | BUSTER_WF_TY_NULLPTR)) == 0u)
     {
         if (!imag)
         {
@@ -8197,6 +8251,7 @@ static WfVal wf_call_full_cast_arg_cold(
                 wf_ty_is_float(pty) || wf_ty_is_float(aty) ||
                 (((pty | aty) & BUSTER_WF_TY_I128) != 0u) ||
                 wf_ty_is_ldouble(pty) || wf_ty_is_ldouble(aty) || wf_ty_is_bool(pty) ||
+                wf_ty_is_nullptr(pty) || wf_ty_is_nullptr(aty) ||
                 (wf_ty_size_log2(pty) == 3u && (aty & BUSTER_WF_TY_ARRAY) == 0u && wf_ty_size_log2(aty) < 3u) ||
                 wf_ty_size_log2(pty) < 2u;
             if (BUSTER_UNLIKELY(need_cast))
@@ -8215,6 +8270,11 @@ static WfVal wf_call_full_cast_arg_cold(
     {
         av = wf_emit_cast_cold(eng, av, wf_ty_float(true), WF_REG_RAX);
         aty = wf_ty_float(true);
+    }
+    else if (wf_ty_is_nullptr(aty))
+    {
+        av = wf_emit_cast_cold(eng, av, wf_ty_ptr(wf_ty_void(), 0u), WF_REG_RAX);
+        aty = wf_ty_ptr(wf_ty_void(), 0u);
     }
     *out_aty = aty;
     return av;
@@ -8652,7 +8712,7 @@ static WfVal wf_emit_call_full_cold(
             const uint32_t pty = has_param_ty ? wf_fn_sig_param_type(eng, sig, a) : 0u;
             const bool pty_plain_gp =
                 !has_param_ty ||
-                (((pty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_I128 | BUSTER_WF_TY_ARRAY)) == 0u) &&
+                (((pty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_I128 | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_NULLPTR)) == 0u) &&
                  !wf_ty_is_ldouble(pty) && !wf_ty_is_bool(pty) && wf_ty_size_log2(pty) >= 2u);
 
             // Unified single-token leaf check: zero-spill deferred GP/imm/str leaves + single binds[] lookup for struct/FP leaves!
@@ -8710,7 +8770,7 @@ static WfVal wf_emit_call_full_cold(
             // A computed value of the parameter's own narrow type is converted too: the caller owns the extension to
             // 32 bits (#5557), and the register of such a value is not always extended (an assignment's value).
             if ((has_param_ty && (pty != aty || (wf_ty_is_narrow_int(pty) && (av & (BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_IMM)) == 0u))) ||
-                (!has_param_ty && BUSTER_UNLIKELY(wf_ty_is_float(aty) || wf_ty_is_ldouble(aty))))
+                (!has_param_ty && BUSTER_UNLIKELY(wf_ty_is_float(aty) || wf_ty_is_ldouble(aty) || wf_ty_is_nullptr(aty))))
             {
                 av = wf_call_full_cast_arg_cold(eng, av, aty, has_param_ty, pty, known_nonvar_gp, &aty);
             }

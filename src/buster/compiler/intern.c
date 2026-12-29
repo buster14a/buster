@@ -263,6 +263,13 @@ static inline uint8_t wf_kw_kind_for_eng(const WfEngine* eng, uint32_t id)
                 result = WF_TOK_KW_COMPLEX;
             }
         }
+        else if (len == 7u)
+        {
+            if (wf_c23_nullptr_enabled(eng) && memcmp(wf_ident_ptr(eng, id), "nullptr", 7u) == 0)
+            {
+                result = WF_TOK_KW_NULLPTR;
+            }
+        }
         else if (len == 8u || len == 6u)
         {
             const uint8_t* const name = wf_ident_ptr(eng, id);

@@ -1020,6 +1020,10 @@ static WfConst wf_ce_read_scalar_cold(WfEngine* eng, const WfCePlace* at, uint32
         r = wf_const_real(wf_real_from_bits(format, bits[0]), type, false);
         r.real.im = wf_real_from_bits(format, bits[1]);
     }
+    else if (!other && wf_ty_is_nullptr(wf_ty_strip_atomic(ty)))
+    {
+        r = wf_const_nullptr();
+    }
     else if (!other && size <= 16u)
     {
         __int128 bits = 0;
@@ -1238,7 +1242,21 @@ static WfCeVal wf_ce_cast_cold(WfEngine* eng, WfCeVal x, uint32_t kept)
     const bool record = (ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT;
     if (!vector && !record && !wf_arith_void(ty))
     {
-        (void)wf_cast_invalid_cold(eng, from, ty); // evaluated or not
+        if (wf_ty_is_nullptr(ty))
+        {
+            if (!wf_const_is_nullptr_or_npc(&x.c) && wf_checks_on(eng))
+            {
+                wf_fail_cold(eng, "invalid conversion to 'nullptr_t'");
+            }
+        }
+        else
+        {
+            (void)wf_cast_invalid_cold(eng, from, ty); // evaluated or not
+        }
+    }
+    else if ((vector || record) && wf_ty_is_nullptr(from) && wf_checks_on(eng))
+    {
+        wf_fail_cold(eng, "invalid conversion from 'nullptr_t'");
     }
     WfCeVal r = wf_ce_value(vector ? wf_ce_vector_cast_cold(eng, &x.c, ty) : wf_const_cast_word(eng, x.c, ty | mark));
     r.is_fn = is_pointer && wf_ty_is_fnptr(ty) && (ty & 3u) == 3u;
@@ -1617,16 +1635,25 @@ static void wf_ce_check_types_cold(WfEngine* eng, uint8_t token, const WfConst* 
 {
     const bool unary = a == b;
     const bool typed = !wf_arith_void(a->type.word) && !wf_arith_void(b->type.word);
-    const bool other = token == WF_TOK_LAND || token == WF_TOK_LOR || token == WF_TOK_LNOT || token == WF_TOK_COMMA || token == WF_TOK_KW_REAL || token == WF_TOK_KW_IMAG;
+    const bool other = token == WF_TOK_LAND || token == WF_TOK_LOR || token == WF_TOK_LNOT || token == WF_TOK_COMMA ||
+                       ((token == WF_TOK_KW_REAL || token == WF_TOK_KW_IMAG) && !wf_ty_is_nullptr(a->type.word));
     if (typed && !other)
     {
         const bool complement = token == WF_TOK_BITNOT && wf_type_is_real(a->type) && !wf_ty_is_complex(eng, a->type.word);
         // To this check a complex type is a structure. Its operators are those of a floating one, but for `<` and the like.
         const uint32_t left = wf_ty_is_complex(eng, a->type.word) ? wf_ty_float(true) : wf_ty_strip_bitfield(a->type.word);
         const uint32_t right = wf_ty_is_complex(eng, b->type.word) ? wf_ty_float(true) : wf_ty_strip_bitfield(b->type.word);
-        if (unary ? complement || wf_type_is_pointer(a->type) : wf_binop_operands_invalid_cold(eng, token, left, right))
+        if (unary ? complement || wf_type_is_pointer(a->type) || wf_ty_is_nullptr(a->type.word) : wf_binop_operands_invalid_cold(eng, token, left, right))
         {
             wf_fail_cold(eng, "invalid operand to a unary operator");
+        }
+        else if (!unary && (token == WF_TOK_EQ || token == WF_TOK_NE) && (wf_ty_is_nullptr(left) || wf_ty_is_nullptr(right)))
+        {
+            const WfConst* const peer = wf_ty_is_nullptr(left) ? b : a;
+            if (!wf_ty_is_nullptr(peer->type.word) && !wf_type_is_pointer(peer->type) && !wf_const_is_nullptr_or_npc(peer) && wf_checks_on(eng))
+            {
+                wf_fail_cold(eng, "invalid operands to a binary operator: 'nullptr_t'");
+            }
         }
     }
 }
@@ -1648,6 +1675,12 @@ static void wf_ce_reduce_cold(WfEngine* eng, WfCe* c, WfCeStacks* s)
         const WfCeVal cond = wf_ce_rvalue_cold(eng, wf_ce_pop_val_cold(c, s));
         wf_ce_not_null_cold(eng, c, &cond);
         wf_ce_check_truth_cold(eng, &cond.c);
+        if ((wf_ty_is_nullptr(t.c.type.word) || wf_ty_is_nullptr(f.c.type.word)) &&
+            !wf_arith_void(t.c.type.word) && !wf_arith_void(f.c.type.word) &&
+            wf_const_select_type(eng, &t.c, &f.c).word == wf_ty_void() && wf_checks_on(eng))
+        {
+            wf_fail_cold(eng, "invalid operands to conditional expression: 'nullptr_t'");
+        }
         const WfCeVal taken = (op.arg & BUSTER_WF_CE_TAKEN) != 0u ? t : f;
         r = wf_ce_value(wf_const_select(eng, cond.c, t.c, f.c, (op.arg & BUSTER_WF_CE_ELVIS) != 0u));
         r.is_fn = taken.is_fn;
@@ -2093,6 +2126,11 @@ static WfCeVal wf_ce_primary_cold(WfEngine* eng, WfCe* c)
     if (k == WF_TOK_INT || k == WF_TOK_CHAR)
     {
         x.c = wf_const_integer((int32_t)datas[p], wf_type_int(WF_RANK_INT, false));
+        c->p += 1u;
+    }
+    else if (k == WF_TOK_KW_NULLPTR)
+    {
+        x.c = wf_const_nullptr();
         c->p += 1u;
     }
     else if (k == WF_TOK_INT64)
@@ -2691,7 +2729,7 @@ static WfCeVal wf_ce_expr_cold(WfEngine* eng, WfCe* c)
 static inline bool wf_ty_holds_address(uint32_t ty)
 {
     return (ty & BUSTER_WF_TY_PTR_MASK) != 0u ||
-           ((ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_I128 | BUSTER_WF_TY_BITFIELD)) == 0u &&
+           ((ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_I128 | BUSTER_WF_TY_BITFIELD | BUSTER_WF_TY_NULLPTR)) == 0u &&
             (ty & BUSTER_WF_TY_SIZE_MASK) == 3u);
 }
 
@@ -2786,7 +2824,9 @@ static void wf_ce_store_cold(WfEngine* eng, uint32_t data_off, uint32_t ty, cons
     }
     else if (!wf_ty_holds_address(ty))
     {
-        wf_fail_cold(eng, "initializer element is not a compile-time constant: an address stored in an object narrower than a pointer");
+        wf_fail_cold(eng, wf_ty_is_nullptr(wf_ty_strip_atomic(ty))
+                              ? "invalid conversion to 'nullptr_t'"
+                              : "initializer element is not a compile-time constant: an address stored in an object narrower than a pointer");
     }
     else if (c->address.offset < INT32_MIN || c->address.offset > INT32_MAX)
     {
@@ -2991,7 +3031,7 @@ static bool wf_ce_is_integer_cold(WfEngine* eng, WfCe* c, uint32_t ty, WfConst* 
 {
     const uint8_t first = c->p < c->limit ? eng->tile->kind[c->p] : (uint8_t)WF_TOK_EOF;
     const bool number = first == WF_TOK_INT || first == WF_TOK_INT64 || first == WF_TOK_CHAR || first == WF_TOK_MINUS || first == WF_TOK_BITNOT;
-    const bool integer = (ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY)) == 0u && !wf_ty_is_ldouble(ty);
+    const bool integer = (ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_NULLPTR)) == 0u && !wf_ty_is_ldouble(ty);
     bool taken = false;
     if (integer && (number || first == WF_TOK_LPAREN || first == WF_TOK_IDENT))
     {

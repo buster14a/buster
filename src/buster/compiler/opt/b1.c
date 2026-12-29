@@ -694,6 +694,10 @@ static uint8_t wf_b1_ir_ty_from_wfty_slow(const WfEngine* eng, uint32_t base)
     {
         out = WF_IR_TY_I8;
     }
+    else if (wf_ty_is_nullptr(base))
+    {
+        out = WF_IR_TY_PTR;
+    }
     else
     {
         out = (uint8_t)(WF_IR_TY_I8 + (base & 3u));
@@ -729,7 +733,7 @@ static inline bool wf_b1_wfty_is_agg_val(const WfEngine* eng, uint32_t wty)
 static inline bool wf_b1_wfty_is_unsigned(uint32_t wty)
 {
     const uint32_t base = wf_ty_strip_bitfield(wty);
-    return (base & BUSTER_WF_TY_PTR_MASK) != 0u || (base & BUSTER_WF_TY_UNSIGNED) != 0u || wf_ty_is_bool(base);
+    return (base & BUSTER_WF_TY_PTR_MASK) != 0u || (base & BUSTER_WF_TY_UNSIGNED) != 0u || wf_ty_is_bool(base) || wf_ty_is_nullptr(base);
 }
 
 // The type of an argument of type wty after the default argument promotions (C17 6.5.2.2p6): float becomes double and
@@ -740,6 +744,10 @@ static inline uint32_t wf_b1_default_arg_wty(uint32_t wty)
     if (wf_ty_is_float(wty) && !wf_ty_is_f64(wty))
     {
         out = wf_ty_float(true);
+    }
+    else if (wf_ty_is_nullptr(wty))
+    {
+        out = wf_ty_ptr(wf_ty_void(), 0u);
     }
     else if ((wty & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_STRUCT)) == 0u && !wf_ty_is_float(wty) &&
              !wf_ty_is_ldouble(wty) && !wf_ty_is_i128(wty) && wf_ty_size_log2(wty) < 2u)
@@ -3955,12 +3963,40 @@ static bool wf_b1_vec_cast_invalid(WfB1FnCtx* fc, uint32_t src, uint32_t dst)
 
 static uint32_t wf_b1_fn_ptr_type(WfB1FnCtx* fc, WfB1Val v);
 
+static inline bool wf_b1_v_is_nullptr_or_npc(WfB1Val v)
+{
+    const uint32_t ty = wf_ty_strip_bitfield(v.wf_ty);
+    const uint8_t vk = wf_b1_v_kind(v);
+    return wf_ty_is_nullptr(ty) ||
+           (vk == WF_B1_V_IMM_I && v.u == 0u && wf_type_is_int(wf_type_of_word(ty))) ||
+           (vk == WF_B1_V_SSA && wf_ty_is_void_pointer(ty) && (v.u >> 32) != 0u);
+}
+
 BUSTER_WF_COLD
 static bool wf_b1_cast_invalid_cold(WfB1FnCtx* fc, WfB1Val v, uint32_t dst)
 {
+    bool invalid = false;
     const uint32_t src = wf_b1_v_kind(v) == WF_B1_V_FN_SYM ? wf_b1_fn_ptr_type(fc, v) : v.wf_ty;
-    return !wf_b1_is_void(dst) && !wf_ty_is_complex(fc->eng, src) &&
-           (wf_ty_is_vector(fc->eng, src) || wf_ty_is_vector(fc->eng, dst) ? wf_b1_vec_cast_invalid(fc, src, dst) : wf_cast_invalid_cold(fc->eng, src, dst));
+    if (!wf_b1_is_void(dst))
+    {
+        if (wf_ty_is_nullptr(dst))
+        {
+            invalid = !wf_b1_v_is_nullptr_or_npc(v);
+            if (invalid && wf_checks_on(fc->eng))
+            {
+                wf_b1_invalid(fc->eng, "invalid conversion to 'nullptr_t'");
+            }
+        }
+        else if (wf_ty_is_nullptr(src))
+        {
+            invalid = wf_cast_invalid_cold(fc->eng, src, dst);
+        }
+        else if (!wf_ty_is_complex(fc->eng, src))
+        {
+            invalid = wf_ty_is_vector(fc->eng, src) || wf_ty_is_vector(fc->eng, dst) ? wf_b1_vec_cast_invalid(fc, src, dst) : wf_cast_invalid_cold(fc->eng, src, dst);
+        }
+    }
+    return invalid;
 }
 
 // Whether C has no conversion of V to the scalar type DST: from a struct or a void expression, or between a floating value and a
@@ -3974,7 +4010,8 @@ static inline bool wf_b1_cast_invalid(WfB1FnCtx* fc, WfB1Val v, uint32_t dst)
     }
     const bool pointer = ((src | dst) & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_B1_TY_FUNCTION_NAME)) != 0u;
     const bool odd = ((src & BUSTER_WF_TY_PTR_MASK) == 0u && (src & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_VOID)) != 0u) ||
-                     (pointer && ((src | dst) & BUSTER_WF_TY_FLOAT) != 0u);
+                     (pointer && ((src | dst) & BUSTER_WF_TY_FLOAT) != 0u) ||
+                     wf_ty_is_nullptr(src) || wf_ty_is_nullptr(dst);
     return BUSTER_UNLIKELY(odd) && wf_b1_ok(fc) && wf_b1_cast_invalid_cold(fc, v, dst);
 }
 
@@ -4237,11 +4274,19 @@ static WfB1Val wf_b1_store_to_lval_slow_cold(WfB1FnCtx* fc, WfB1Val lhs, WfB1Val
         {
             wf_b1_invalid(fc->eng, "an assignment to a function");
         }
+        else if (BUSTER_UNLIKELY(lk == WF_B1_V_IMM_I && wf_ty_is_nullptr(lty)))
+        {
+            wf_b1_invalid(fc->eng, "the operand of an assignment is not an lvalue");
+        }
         else if (BUSTER_UNLIKELY(lty == wf_ty_void()))
         {
             wf_b1_invalid(fc->eng, "an assignment to an expression of type 'void'");
         }
-        if (BUSTER_UNLIKELY(lk == WF_B1_V_BF_ADDR || lk == WF_B1_V_BF_SYM || lk == WF_B1_V_BF_VAR))
+        if (!wf_b1_ok(fc))
+        {
+            // An error.
+        }
+        else if (BUSTER_UNLIKELY(lk == WF_B1_V_BF_ADDR || lk == WF_B1_V_BF_SYM || lk == WF_B1_V_BF_VAR))
         {
             res = wf_b1_store_bf_cold(fc, lhs, rhs, lty, lmfl, loty, lalias);
         }
@@ -4318,7 +4363,7 @@ static WfB1Val wf_b1_store_to_lval(WfB1FnCtx* fc, WfB1Val lhs, WfB1Val rhs)
             {
                 rv = wf_b1_v_id(rhs);
             }
-            else if (rk == WF_B1_V_IMM_I && !wf_b1_is_void(rhs.wf_ty) && ssa->cur_bb_contig && dc0 + 5u <= ssa->draft_cap)
+            else if (rk == WF_B1_V_IMM_I && !wf_b1_is_void(rhs.wf_ty) && !wf_ty_is_nullptr(rhs.wf_ty) && ssa->cur_bb_contig && dc0 + 5u <= ssa->draft_cap)
             {
                 if (l_is_int)
                 {
@@ -4696,7 +4741,11 @@ BUSTER_WF_OPT_B1_COLD_OZ
 static WfB1Val wf_b1_emit_incdec(WfB1FnCtx* fc, WfB1Val lhs, bool is_inc, bool is_post)
 {
     WfB1Val res = wf_b1_v_none();
-    if (wf_b1_ok(fc))
+    if (BUSTER_UNLIKELY(wf_ty_is_nullptr(wf_ty_strip_bitfield(lhs.wf_ty))))
+    {
+        wf_b1_invalid(fc->eng, "invalid operand of '++' or '--': 'nullptr_t'");
+    }
+    else if (wf_b1_ok(fc))
     {
         const uint8_t lk = wf_b1_v_kind(lhs);
         const uint16_t lmfl = wf_b1_v_access(lhs);
@@ -4864,21 +4913,28 @@ static WfB1Val wf_b1_emit_unary(WfB1FnCtx* fc, uint8_t tok_op, WfB1Val rhs)
         }
         else if (tok_op == WF_TOK_AMP)
         {
-            const uint32_t ptr = wf_b1_addr_of(fc, rhs);
-            uint32_t pty = 0u;
-            if (rk == WF_B1_V_FN_SYM)
+            if (BUSTER_UNLIKELY(rk == WF_B1_V_IMM_I && wf_ty_is_nullptr(rty)))
             {
-                pty = wf_b1_fn_ptr_type(fc, rhs);
-            }
-            else if ((rty & BUSTER_WF_TY_ARRAY) != 0u)
-            {
-                pty = (rty & ~BUSTER_WF_TY_ARRAY) | BUSTER_WF_TY_COMPLEX_ARR;
+                wf_b1_invalid(fc->eng, "the operand of '&' is not an lvalue");
             }
             else
             {
-                pty = wf_ty_pointer_to(fc->eng, rty);
+                const uint32_t ptr = wf_b1_addr_of(fc, rhs);
+                uint32_t pty = 0u;
+                if (rk == WF_B1_V_FN_SYM)
+                {
+                    pty = wf_b1_fn_ptr_type(fc, rhs);
+                }
+                else if ((rty & BUSTER_WF_TY_ARRAY) != 0u)
+                {
+                    pty = (rty & ~BUSTER_WF_TY_ARRAY) | BUSTER_WF_TY_COMPLEX_ARR;
+                }
+                else
+                {
+                    pty = wf_ty_pointer_to(fc->eng, rty);
+                }
+                res = wf_b1_make_rval(ptr, pty, wf_b1_address_opt_type(fc, rhs));
             }
-            res = wf_b1_make_rval(ptr, pty, wf_b1_address_opt_type(fc, rhs));
         }
         else if (tok_op == WF_TOK_STAR && rk == WF_B1_V_FN_SYM)
         {
@@ -4988,9 +5044,42 @@ static WfB1Val wf_b1_emit_cast(WfB1FnCtx* fc, WfB1Val src, uint32_t dst_wty, uin
         }
         else if (!wf_b1_cast_invalid(fc, src, dst_wty))
         {
-            const uint32_t sv = wf_b1_materialize_rval(fc, src);
-            const uint32_t cv = wf_b1_convert_id(fc, sv, src.wf_ty, dst_wty);
-            res = wf_b1_make_rval(cv, dst_wty, dst_opt_ty);
+            const uint32_t src_clean = wf_ty_strip_bitfield(src.wf_ty);
+            const bool zero_int = wf_b1_v_kind(src) == WF_B1_V_IMM_I && src.u == 0u && wf_type_is_int(wf_type_of_word(src_clean));
+            if (zero_int && !wf_ty_is_i128(dst_wty) && wf_type_is_int(wf_type_of_word(dst_wty)))
+            {
+                res = wf_b1_make_imm_i(0, dst_wty);
+            }
+            else if (wf_ty_is_nullptr(src_clean) && wf_ty_is_bool(dst_wty))
+            {
+                (void)wf_b1_materialize_rval(fc, src);
+                res = wf_b1_make_rval(wf_b1_emit_iconst(fc, WF_IR_TY_I8, 0u), wf_ty_bool(), dst_opt_ty);
+            }
+            else if (wf_ty_is_nullptr(src_clean) && (dst_wty & BUSTER_WF_TY_PTR_MASK) != 0u)
+            {
+                (void)wf_b1_materialize_rval(fc, src);
+                const uint32_t z64 = wf_b1_emit_iconst(fc, WF_IR_TY_I64, 0u);
+                res = wf_b1_make_rval(wf_b1_emit_op1(fc, WF_IR_OP_INTTOPTR, WF_IR_TY_PTR, z64), dst_wty, dst_opt_ty);
+            }
+            else
+            {
+                const uint32_t sv = wf_b1_materialize_rval(fc, src);
+                const uint32_t cv = wf_b1_convert_id(fc, sv, src.wf_ty, dst_wty);
+                res = wf_b1_make_rval(cv, dst_wty, dst_opt_ty);
+                if (zero_int && wf_ty_is_void_pointer(dst_wty))
+                {
+                    bool plain_void = dst_opt_ty == 0u;
+                    if (!plain_void && fc->opt != NULL && dst_opt_ty < fc->opt->type_count && fc->opt->types[dst_opt_ty].kind == WF_OPT_TY_POINTER)
+                    {
+                        const uint32_t tgt = fc->opt->types[dst_opt_ty].target;
+                        plain_void = tgt == 0u || (tgt < fc->opt->type_count && fc->opt->types[tgt].quals == 0u);
+                    }
+                    if (plain_void)
+                    {
+                        res.u |= UINT64_C(1) << 32;
+                    }
+                }
+            }
         }
     }
     return res;
@@ -5408,6 +5497,9 @@ static uint32_t wf_b1_opt_param_wfty(uint8_t kind)
         case WF_OPT_TY_POINTER:
             result = wf_ty_ptr(wf_ty_scalar(0u, false), 0u);
             break;
+        case WF_OPT_TY_NULLPTR:
+            result = wf_ty_nullptr();
+            break;
         default:
             result = UINT32_MAX;
             break;
@@ -5520,6 +5612,10 @@ static WfB1IndSig wf_b1_call_ind_sig_cold(WfB1FnCtx* fc, WfB1Val callee)
         .is_variadic = false,
         .fnptr_void_opt = false,
     };
+    if (BUSTER_UNLIKELY(wf_ty_is_nullptr(callee.wf_ty)))
+    {
+        wf_b1_invalid(fc->eng, "called object is not a function or function pointer");
+    }
     if (wf_ty_is_fnptr(callee.wf_ty))
     {
         sig.ret_wty = wf_ty_deref_ext(fc->eng, callee.wf_ty);
@@ -5577,11 +5673,13 @@ static WfB1IndSig wf_b1_call_ind_sig_cold(WfB1FnCtx* fc, WfB1Val callee)
 }
 
 BUSTER_WF_OPT_B1_COLD_OZ
-static uint32_t wf_b1_call_arg_other_cold(WfB1FnCtx* fc, uint32_t aid, uint32_t aty, uint32_t i, uint32_t fixed_params,
+static uint32_t wf_b1_call_arg_other_cold(WfB1FnCtx* fc, WfB1Val av, uint32_t aty, uint32_t i, uint32_t fixed_params,
                                           const WfOptFnSig* opt_sig, uint32_t* io_passed_ty)
 {
+    uint32_t aid = BUSTER_WF_IR_VAL_NONE;
     if (i >= fixed_params)
     {
+        aid = wf_b1_materialize_rval(fc, av);
         const uint32_t pty = wf_b1_default_arg_wty(aty);
         if (pty != aty)
         {
@@ -5599,10 +5697,18 @@ static uint32_t wf_b1_call_arg_other_cold(WfB1FnCtx* fc, uint32_t aid, uint32_t 
                                             : NULL;
         if (pwty != UINT32_MAX)
         {
-            aid = wf_b1_convert_id(fc, aid, aty, pwty);
+            aid = wf_b1_materialize_as(fc, av, pwty);
             *io_passed_ty = pwty;
         }
+        else
+        {
+            aid = wf_b1_materialize_rval(fc, av);
+        }
         *io_passed_ty = vector != NULL ? wf_make_vector_type_cold(fc->eng, wf_vec_elem_ty(fc->eng, aty), vector->aux, vector->align) : *io_passed_ty;
+    }
+    else
+    {
+        aid = wf_b1_materialize_rval(fc, av);
     }
     return aid;
 }
@@ -5819,8 +5925,7 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
                 }
                 else
                 {
-                    aid = wf_b1_materialize_rval(fc, av);
-                    aid = wf_b1_call_arg_other_cold(fc, aid, aty, i, fixed_params, opt_sig, &passed_ty);
+                    aid = wf_b1_call_arg_other_cold(fc, av, aty, i, fixed_params, opt_sig, &passed_ty);
                 }
                 dst_args[i] = aid;
                 passed[i] = passed_ty;

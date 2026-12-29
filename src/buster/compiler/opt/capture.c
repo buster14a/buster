@@ -1183,6 +1183,7 @@ static inline uint32_t wf_opt_default_tbaa(uint8_t kind, uint8_t flags, uint32_t
         [WF_OPT_TY_ARRAY] = BUSTER_WF_TBAA_UNIVERSAL,
         [WF_OPT_TY_FUNC] = BUSTER_WF_TBAA_UNIVERSAL,
         [WF_OPT_TY_VECTOR] = BUSTER_WF_TBAA_VECTOR,
+        [WF_OPT_TY_NULLPTR] = BUSTER_WF_TBAA_POINTER,
     };
     uint32_t cls = BUSTER_WF_TBAA_UNIVERSAL;
     if ((flags & BUSTER_WF_OPT_TF_MAY_ALIAS) == 0u)
@@ -1191,7 +1192,7 @@ static inline uint32_t wf_opt_default_tbaa(uint8_t kind, uint8_t flags, uint32_t
         {
             cls = BUSTER_WF_TBAA_RECORD_BASE + target;
         }
-        else if (kind <= WF_OPT_TY_VECTOR)
+        else if (kind <= WF_OPT_TY_NULLPTR)
         {
             cls = tbaa_lut[kind];
         }
@@ -1551,6 +1552,10 @@ static WfOptTypeId wf_opt_type_from_wftype(const WfEngine* eng, WfOptCtx* opt, u
     {
         base = wf_opt_make_prim(opt, WF_OPT_TY_BOOL, 0u, 0u, 0u);
     }
+    else if (wf_ty_is_nullptr(wf_ty))
+    {
+        base = wf_opt_make_prim(opt, WF_OPT_TY_NULLPTR, 0u, 0u, 0u);
+    }
     else if (wf_ty_is_ldouble(wf_ty))
     {
         base = wf_opt_make_prim(opt, WF_OPT_TY_LDOUBLE, 0u, 0u, 0u);
@@ -1571,6 +1576,10 @@ static WfOptTypeId wf_opt_type_from_wftype(const WfEngine* eng, WfOptCtx* opt, u
         if (wf_ty_is_bool_pointee(wf_ty))
         {
             k = WF_OPT_TY_BOOL;
+        }
+        else if (wf_ty_is_nullptr_pointee_ptr(wf_ty))
+        {
+            k = WF_OPT_TY_NULLPTR;
         }
         else if ((wf_ty & BUSTER_WF_TY_FLOAT) != 0u)
         {
@@ -3372,7 +3381,21 @@ static WfOptSpecRes wf_opt_parse_decl_spec_slow_cold(WfEngine* eng, uint32_t* po
                 }
                 else
                 {
-                    explicit_base = wf_opt_make_prim(opt, WF_OPT_TY_INT, 0u, 0u, 0u);
+                    uint32_t ip = p + 1u;
+                    uint32_t ie = rp;
+                    while (ip + 2u <= ie && kinds[ip] == WF_TOK_LPAREN && kinds[ie - 1u] == WF_TOK_RPAREN)
+                    {
+                        ip += 1u;
+                        ie -= 1u;
+                    }
+                    if (ip + 1u == ie && kinds[ip] == WF_TOK_KW_NULLPTR)
+                    {
+                        explicit_base = wf_opt_make_prim(opt, WF_OPT_TY_NULLPTR, 0u, 0u, 0u);
+                    }
+                    else
+                    {
+                        explicit_base = wf_opt_make_prim(opt, WF_OPT_TY_INT, 0u, 0u, 0u);
+                    }
                 }
                 have_base = true;
                 p = rp < limit ? rp + 1u : limit;

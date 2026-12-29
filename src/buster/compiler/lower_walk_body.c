@@ -419,10 +419,10 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
                     wf_fail_return_cold(eng, true);
                 }
                 const uint32_t fbad = (fty & BUSTER_WF_TY_PTR_MASK) == 0u &&
-                                      ((fty & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PUNSIGNED)) != 0u ||
+                                      ((fty & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PUNSIGNED | BUSTER_WF_TY_NULLPTR)) != 0u ||
                                        (fty & (BUSTER_WF_TY_I128 | BUSTER_WF_TY_BITFIELD)) == BUSTER_WF_TY_I128);
                 const uint32_t rbad = (rty & BUSTER_WF_TY_PTR_MASK) == 0u &&
-                                      ((rty & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PUNSIGNED)) != 0u ||
+                                      ((rty & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PUNSIGNED | BUSTER_WF_TY_NULLPTR)) != 0u ||
                                        (rty & (BUSTER_WF_TY_I128 | BUSTER_WF_TY_BITFIELD)) == BUSTER_WF_TY_I128);
                 if (BUSTER_UNLIKELY(fbad != 0u || rbad != 0u))
                 {

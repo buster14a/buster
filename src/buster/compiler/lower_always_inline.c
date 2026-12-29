@@ -248,6 +248,7 @@ static const uint8_t wf_ai_class[128] __attribute__((aligned(64))) = {
     [WF_TOK_INT64] = WF_AIC_VALUE_END,
     [WF_TOK_CHAR] = WF_AIC_VALUE_END,
     [WF_TOK_FLOAT] = WF_AIC_VALUE_END,
+    [WF_TOK_KW_NULLPTR] = WF_AIC_VALUE_END,
     [WF_TOK_RBRACKET] = WF_AIC_VALUE_END,
     [WF_TOK_ASSIGN] = WF_AIC_WRITE,
     [WF_TOK_ADD_ASSIGN] = WF_AIC_WRITE,

@@ -1432,6 +1432,11 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
     {
         out = wf_b1_make_imm_i((int64_t)(int32_t)datas[p++], wf_ty_scalar(2u, false));
     }
+    else if (k == WF_TOK_KW_NULLPTR)
+    {
+        p += 1u;
+        out = wf_b1_make_imm_i(0, wf_ty_nullptr());
+    }
     else if (k == WF_TOK_INT64)
     {
         const uint32_t idx = datas[p++];
@@ -2498,6 +2503,10 @@ static uint32_t wf_sink_ternary_type(WfB1SinkCtx* sink, const WfB1SinkScEntry* e
     {
         // Both have it.
     }
+    else if (wf_ty_is_nullptr(tw) || wf_ty_is_nullptr(fw))
+    {
+        type = wf_tern_pointer_type_cold(eng, tw, false, fw, false);
+    }
     else if ((tw & BUSTER_WF_TY_PTR_MASK) != 0u && (fw & BUSTER_WF_TY_PTR_MASK) != 0u && tw != fw)
     {
         const WfB1Null f_null = wf_sink_null_constant(sink, fv, e->arm, wf_sink_last_arm_end(eng->tok_kind, e->arm, sink->body_limit));
@@ -2675,7 +2684,7 @@ static WfB1Val wf_sink_sc_reduce_ternary_cold(WfB1SinkCtx* sink, WfB1SinkScEntry
             if (!t_term && wf_b1_ok(fc) && t_id != BUSTER_WF_IR_VAL_NONE)
             {
                 // A pointer is any other's bits.
-                const bool pointer = (tw & BUSTER_WF_TY_PTR_MASK) != 0u && (res_wty & BUSTER_WF_TY_PTR_MASK) != 0u;
+                const bool pointer = ((tw & BUSTER_WF_TY_PTR_MASK) != 0u || wf_ty_is_nullptr(tw)) && (res_wty & BUSTER_WF_TY_PTR_MASK) != 0u;
                 const bool need_conv = ((tw != res_wty && !pointer) || wf_opt_ssa_val_ty(ssa, t_id) != res_ir || wf_ty_is_bool(res_wty));
                 if (need_conv)
                 {
@@ -4795,11 +4804,15 @@ static uint64_t wf_sink_stmt_other(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
         if (wf_b1_ok(fc))
         {
             uint32_t sw_wty = wf_ty_strip_bitfield(sv.wf_ty);
-            if ((sw_wty & BUSTER_WF_TY_PTR_MASK) == 0u && wf_ty_size_log2(sw_wty) < 2u)
+            if (BUSTER_UNLIKELY(wf_ty_is_nullptr(sw_wty)))
+            {
+                wf_b1_invalid(eng, "switch quantity is not an integer");
+            }
+            if ((sw_wty & BUSTER_WF_TY_PTR_MASK) == 0u && !wf_ty_is_nullptr(sw_wty) && wf_ty_size_log2(sw_wty) < 2u)
             {
                 sw_wty = wf_ty_scalar(2u, false);
             }
-            uint32_t cond_id = wf_b1_convert_id(fc, wf_b1_materialize_rval(fc, sv), sv.wf_ty, sw_wty);
+            uint32_t cond_id = wf_b1_ok(fc) ? wf_b1_convert_id(fc, wf_b1_materialize_rval(fc, sv), sv.wf_ty, sw_wty) : BUSTER_WF_IR_VAL_NONE;
             const uint32_t cond_bb = ssa->cur_bb;
             const bool sw_i128 = wf_ty_is_i128(sw_wty);
             const uint32_t bb_dispatch = sw_i128 ? wf_opt_ssa_new_block(ssa) : cond_bb;

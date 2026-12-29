@@ -7703,8 +7703,12 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                 const bool kw_mac = cxx_word_is_macro(mac_bits);
 #else
                 const uint64_t kw1_mask = (UINT64_C(1) << (BUSTER_WF_KW_COUNT - 63u)) - 1u;
+                const uint32_t np_id = eng->nullptr_kw_id;
+                const bool np_mac = np_id != 0u && np_id < BUSTER_WF_MAX_IDENTS &&
+                                    (((mac_bits[np_id >> 6] >> (np_id & 63u)) & 1u) != 0u);
                 const bool kw_mac = (((mac_bits[0] & ~UINT64_C(1)) | (mac_bits[1] & kw1_mask)) != 0u) ||
-                                    (((mac_bits[BUSTER_WF_ASM_KW_ID >> 6] >> (BUSTER_WF_ASM_KW_ID & 63u)) & 1u) != 0u);
+                                    (((mac_bits[BUSTER_WF_ASM_KW_ID >> 6] >> (BUSTER_WF_ASM_KW_ID & 63u)) & 1u) != 0u) ||
+                                    np_mac;
 #endif
                 const uint32_t inv_soff = fr->inv_src_off;
                 const uint32_t body_i_start = fr->cur_body_i;
@@ -25708,8 +25712,8 @@ static uint64_t wf_pp_phase2_slow_stop_cold(
 
     if (BUSTER_UNLIKELY(mid == 0u))
     {
-        const uint8_t sk = WF_TOK_IDENT;
         const uint32_t sd = st->src_d[in_i];
+        const uint8_t sk = wf_kw_kind_for_eng(eng, sd);
         if (BUSTER_LIKELY(!spilled && out_n < max_tile))
         {
             out_k[out_n] = sk;
@@ -25731,8 +25735,12 @@ static uint64_t wf_pp_phase2_slow_stop_cold(
         const bool kw_mac = cxx_word_is_macro(eng->is_macro_bits);
 #else
         const uint64_t kw1_mask = (UINT64_C(1) << (BUSTER_WF_KW_COUNT - 63u)) - 1u;
+        const uint32_t np_id = eng->nullptr_kw_id;
+        const bool np_mac = np_id != 0u && np_id < BUSTER_WF_MAX_IDENTS &&
+                            (((eng->is_macro_bits[np_id >> 6] >> (np_id & 63u)) & 1u) != 0u);
         const bool kw_mac = (((eng->is_macro_bits[0] & ~UINT64_C(1)) | (eng->is_macro_bits[1] & kw1_mask)) != 0u) ||
-                            (((eng->is_macro_bits[BUSTER_WF_ASM_KW_ID >> 6] >> (BUSTER_WF_ASM_KW_ID & 63u)) & 1u) != 0u);
+                            (((eng->is_macro_bits[BUSTER_WF_ASM_KW_ID >> 6] >> (BUSTER_WF_ASM_KW_ID & 63u)) & 1u) != 0u) ||
+                            np_mac;
 #endif
         WfSoaCtx ctx;
         ctx.eng = eng;
@@ -27429,6 +27437,10 @@ static void wf_pp_seed_cli_predefs_cold(WfEngine* eng)
         else if (c_std == WF_C_STD_23)
         {
             wf_pp_define_cstr_line_cold(eng, "__STDC_VERSION__ 202311L");
+#if !BUSTER_WF_CXX
+            eng->nullptr_kw_id = wf_pp_intern_raw(eng, (const uint8_t*)"nullptr", 7u);
+            wf_pp_update_ident_caches(eng, eng->nullptr_kw_id, WF_TOK_KW_NULLPTR);
+#endif
         }
         if (eng->pp_strict_ansi)
         {

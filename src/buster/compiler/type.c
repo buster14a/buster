@@ -1206,11 +1206,11 @@ static bool wf_type_counts_match(WfEngine* eng, WfType a, WfType b, bool compati
 
 BUSTER_WF_PRESERVE_TAIL_COLD static bool wf_type_matches(WfEngine* eng, WfType a, WfType b, bool compatible, uint32_t depth);
 
-// Whether default argument promotions leave a parameter of type t alone (C17 6.7.6.3p15).
+// Whether default argument promotions leave a parameter of type t alone (C17 6.7.6.3p15, C23 6.5.2.2p6).
 static bool wf_type_stays_promoted(WfEngine* eng, WfType t, uint32_t depth)
 {
     const bool is_float = wf_ty_is_float(t.word) && !wf_ty_is_f64(t.word);
-    return !is_float && (!wf_type_is_int(t) || wf_type_matches(eng, wf_type_promote(eng, t, 0u), t, true, depth));
+    return !is_float && !wf_ty_is_nullptr(t.word) && (!wf_type_is_int(t) || wf_type_matches(eng, wf_type_promote(eng, t, 0u), t, true, depth));
 }
 
 // Whether two functions take the same parameters, or compatible ones.
@@ -1423,6 +1423,8 @@ static bool wf_type_conditional(WfEngine* eng, const WfExprInfo* a, const WfExpr
     const WfType tb = wf_type_value(eng, b->type);
     const bool pa = wf_type_is_pointer(ta);
     const bool pb = wf_type_is_pointer(tb);
+    const bool np_a = wf_ty_is_nullptr(ta.word);
+    const bool np_b = wf_ty_is_nullptr(tb.word);
     const bool void_a = ta.word == wf_ty_void();
     const bool void_b = tb.word == wf_ty_void();
     const bool null_a = (a->flags & BUSTER_WF_EXPR_NULL_POINTER) != 0u;
@@ -1437,6 +1439,22 @@ static bool wf_type_conditional(WfEngine* eng, const WfExprInfo* a, const WfExpr
     else if (void_a || void_b)
     {
         *out = wf_type_make(wf_ty_void(), 0u);
+    }
+    else if (np_a || np_b)
+    {
+        // C23 6.5.15p3,p6: nullptr_t pairs only with nullptr_t or a pointer type; an integer constant 0 is invalid.
+        if (np_a && np_b)
+        {
+            *out = wf_type_make(wf_ty_nullptr(), 0u);
+        }
+        else if (pa || pb)
+        {
+            *out = pa ? ta : tb;
+        }
+        else
+        {
+            ok = false;
+        }
     }
     else if (record_a || record_b)
     {

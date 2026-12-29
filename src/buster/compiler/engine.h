@@ -383,46 +383,47 @@ enum WfTokKind
     WF_TOK_KW_THREAD_LOCAL = 109,
     WF_TOK_KW_ALIGNAS = 110,
     WF_TOK_KW_TYPEOF = 111,
-    WF_TOK_KW_BUILTIN_VA_START = 112,
-    WF_TOK_KW_BUILTIN_VA_ARG = 113,
-    WF_TOK_KW_BUILTIN_VA_END = 114,
-    WF_TOK_KW_BUILTIN_VA_COPY = 115,
-    WF_TOK_KW_BUILTIN_OFFSETOF = 116,
-    WF_TOK_KW_BUILTIN_CLZLL = 117,
-    WF_TOK_KW_BUILTIN_CLZ = 118,
-    WF_TOK_KW_BUILTIN_CTZ = 119,
-    WF_TOK_KW_BUILTIN_CTZLL = 120,
-    WF_TOK_KW_BUILTIN_INFF = 121,
-    WF_TOK_KW_BUILTIN_INF = 122,
-    WF_TOK_KW_BUILTIN_NANF = 123,
-    WF_TOK_KW_BUILTIN_EXPECT = 124,
-    WF_TOK_KW_BUILTIN_BSWAP16 = 125,
-    WF_TOK_KW_BUILTIN_BSWAP32 = 126,
-    WF_TOK_KW_BUILTIN_BSWAP64 = 127,
-    WF_TOK_KW_ATOMIC_LOAD_N = 128,
-    WF_TOK_KW_ATOMIC_STORE_N = 129,
-    WF_TOK_KW_SYNC_SYNCHRONIZE = 130,
-    WF_TOK_KW_BUILTIN_FLOOR = 131,
-    WF_TOK_KW_BUILTIN_CEIL = 132,
-    WF_TOK_KW_ATOMIC_EXCHANGE_N = 133,
-    WF_TOK_KW_ATOMIC_CMPXCHG_N = 134,
-    WF_TOK_KW_ATOMIC_ADD_FETCH = 135,
-    WF_TOK_KW_ATOMIC_SUB_FETCH = 136,
-    WF_TOK_KW_ATOMIC_FETCH_ADD = 137,
-    WF_TOK_KW_ATOMIC_FETCH_SUB = 138,
-    WF_TOK_KW_ATOMIC_FETCH_OR = 139,
-    WF_TOK_KW_ATOMIC_FETCH_AND = 140,
-    WF_TOK_KW_ATOMIC_FETCH_XOR = 141,
+    WF_TOK_KW_NULLPTR = 112,
+    WF_TOK_KW_BUILTIN_VA_START = 113,
+    WF_TOK_KW_BUILTIN_VA_ARG = 114,
+    WF_TOK_KW_BUILTIN_VA_END = 115,
+    WF_TOK_KW_BUILTIN_VA_COPY = 116,
+    WF_TOK_KW_BUILTIN_OFFSETOF = 117,
+    WF_TOK_KW_BUILTIN_CLZLL = 118,
+    WF_TOK_KW_BUILTIN_CLZ = 119,
+    WF_TOK_KW_BUILTIN_CTZ = 120,
+    WF_TOK_KW_BUILTIN_CTZLL = 121,
+    WF_TOK_KW_BUILTIN_INFF = 122,
+    WF_TOK_KW_BUILTIN_INF = 123,
+    WF_TOK_KW_BUILTIN_NANF = 124,
+    WF_TOK_KW_BUILTIN_EXPECT = 125,
+    WF_TOK_KW_BUILTIN_BSWAP16 = 126,
+    WF_TOK_KW_BUILTIN_BSWAP32 = 127,
+    WF_TOK_KW_BUILTIN_BSWAP64 = 128,
+    WF_TOK_KW_ATOMIC_LOAD_N = 129,
+    WF_TOK_KW_ATOMIC_STORE_N = 130,
+    WF_TOK_KW_SYNC_SYNCHRONIZE = 131,
+    WF_TOK_KW_BUILTIN_FLOOR = 132,
+    WF_TOK_KW_BUILTIN_CEIL = 133,
+    WF_TOK_KW_ATOMIC_EXCHANGE_N = 134,
+    WF_TOK_KW_ATOMIC_CMPXCHG_N = 135,
+    WF_TOK_KW_ATOMIC_ADD_FETCH = 136,
+    WF_TOK_KW_ATOMIC_SUB_FETCH = 137,
+    WF_TOK_KW_ATOMIC_FETCH_ADD = 138,
+    WF_TOK_KW_ATOMIC_FETCH_SUB = 139,
+    WF_TOK_KW_ATOMIC_FETCH_OR = 140,
+    WF_TOK_KW_ATOMIC_FETCH_AND = 141,
+    WF_TOK_KW_ATOMIC_FETCH_XOR = 142,
     // GNU's __real__ and __imag__ operators (#5562): keyword tokens in the keyword range so preprocessing keeps
     // stringizing, pasting and macro expansion treating them as identifiers, while expressions parse them as unary.
-    WF_TOK_KW_REAL = 142,
-    WF_TOK_KW_IMAG = 143,
+    WF_TOK_KW_REAL = 143,
+    WF_TOK_KW_IMAG = 144,
     // Ordinary floating-point sign bit builtins (#5565): <math.h>'s signbit expands to these through its
     // type-generic selection. Recognizing them in the keyword range keeps macro stringizing and pasting treating
     // them as identifiers, while lowering evaluates the argument once and keeps clang's int result.
-    WF_TOK_KW_BUILTIN_SIGNBIT = 144,
-    WF_TOK_KW_BUILTIN_SIGNBITF = 145,
-    WF_TOK_KW_BUILTIN_SIGNBITL = 146,
+    WF_TOK_KW_BUILTIN_SIGNBIT = 145,
+    WF_TOK_KW_BUILTIN_SIGNBITF = 146,
+    WF_TOK_KW_BUILTIN_SIGNBITL = 147,
 #if BUSTER_WF_CXX
     // C++'s keywords have the kinds of compiler/cxx/token.h, from the same first one on; C's names above mean nothing
     // there.
@@ -441,20 +442,20 @@ enum WfTokKind
     WF_TOK_PP_VA_OPT_OPEN,
     WF_TOK_PP_VA_OPT_CLOSE,
 #else
-    WF_TOK_KW_LAST = 146,
-    WF_TOK_MACRO_IDENT = 147,
-    WF_TOK_PP_PARAM = 148,
-    WF_TOK_PP_PASTE = 149,
-    WF_TOK_PP_STR = 150,
-    WF_TOK_PP_PLACEMARKER = 151,
-    WF_TOK_PP_EMPTY = 152,
-    WF_TOK_PP_NUMBER = 153,
-    WF_TOK_PRAGMA_PACK = 154,
-    WF_TOK_RAW_BYTES = 155,
-    WF_TOK_PRAGMA_OP = 156, // the _Pragma operator, a built-in macro's expansion until wf_pp_pragma_ops_cold (#5303)
-    WF_TOK_STRAY = 157, // a stray '@', '`', '\\' or non-ASCII byte carried through macro arguments until it survives or is discarded/stringized (#5450), or the quote of a string its line leaves open (#5894)
-    WF_TOK_PP_VA_OPT_OPEN = 158, // __VA_OPT__ opening marker in a stored macro body (#5599)
-    WF_TOK_PP_VA_OPT_CLOSE = 159, // __VA_OPT__ closing marker in a stored macro body (#5599)
+    WF_TOK_KW_LAST = 147,
+    WF_TOK_MACRO_IDENT = 148,
+    WF_TOK_PP_PARAM = 149,
+    WF_TOK_PP_PASTE = 150,
+    WF_TOK_PP_STR = 151,
+    WF_TOK_PP_PLACEMARKER = 152,
+    WF_TOK_PP_EMPTY = 153,
+    WF_TOK_PP_NUMBER = 154,
+    WF_TOK_PRAGMA_PACK = 155,
+    WF_TOK_RAW_BYTES = 156,
+    WF_TOK_PRAGMA_OP = 157, // the _Pragma operator, a built-in macro's expansion until wf_pp_pragma_ops_cold (#5303)
+    WF_TOK_STRAY = 158, // a stray '@', '`', '\\' or non-ASCII byte carried through macro arguments until it survives or is discarded/stringized (#5450), or the quote of a string its line leaves open (#5894)
+    WF_TOK_PP_VA_OPT_OPEN = 159, // __VA_OPT__ opening marker in a stored macro body (#5599)
+    WF_TOK_PP_VA_OPT_CLOSE = 160, // __VA_OPT__ closing marker in a stored macro body (#5599)
 #endif
     WF_TOK_NUMBER_HEAD = 253, // a pp-number whose later pieces are still tokens, only inside wf_intern_tile (wf_number_tails_cold)
     WF_TOK_HASH = 254,
@@ -706,9 +707,30 @@ static inline __attribute__((always_inline)) bool wf_ty_is_void_pointer(uint32_t
     return t == (3u | (1u << BUSTER_WF_TY_PTR_SHIFT));
 }
 
+// C23 `nullptr_t` (#6772) uses bit 15 inside the scalar/plain-pointer id bits with size_log2 == 3 (8 bytes, 8-aligned,
+// matching void * in the x86-64 SysV ABI). Plain pointers to `nullptr_t` preserve bit 15 so `nullptr_t *` stays distinct
+// from `void *`, `void **` and `long *`, while `_Atomic nullptr_t` sets BUSTER_WF_TY_ATOMIC alongside bit 15.
+#define BUSTER_WF_TY_NULLPTR (UINT32_C(1) << 15)
 #define BUSTER_WF_TY_I128 (UINT32_C(1) << 18)
 #define BUSTER_WF_TY_BITFIELD (UINT32_C(1) << 20)
 #define BUSTER_WF_TY_COMPLEX_ARR BUSTER_WF_TY_VOID
+
+static inline __attribute__((always_inline)) uint32_t wf_ty_nullptr(void)
+{
+    return 3u | BUSTER_WF_TY_NULLPTR;
+}
+
+static inline __attribute__((always_inline)) bool wf_ty_is_nullptr(uint32_t t)
+{
+    return (t & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID |
+                 BUSTER_WF_TY_BITFIELD | BUSTER_WF_TY_NULLPTR)) == BUSTER_WF_TY_NULLPTR;
+}
+
+static inline __attribute__((always_inline)) bool wf_ty_is_nullptr_pointee_ptr(uint32_t t)
+{
+    return (t & BUSTER_WF_TY_PTR_MASK) != 0u && (t & BUSTER_WF_TY_NULLPTR) != 0u &&
+           (t & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID)) == 0u;
+}
 
 static inline __attribute__((always_inline)) uint32_t wf_ty_i128(bool is_unsigned)
 {
@@ -725,7 +747,7 @@ static inline __attribute__((always_inline)) bool wf_ty_is_i128(uint32_t t)
 // caller, as clang and gcc do under the SysV x86-64 ABI (#5557, #5669).
 static inline __attribute__((always_inline)) bool wf_ty_is_narrow_int(uint32_t t)
 {
-    const uint32_t other = BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_I128;
+    const uint32_t other = BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_I128 | BUSTER_WF_TY_NULLPTR;
     return (t & other) == 0u && (t & 3u) < 2u;
 }
 
@@ -1123,7 +1145,7 @@ static inline __attribute__((always_inline)) WfType wf_type_int(WfRank rank, boo
 // Whether t's word is an integer type's: `_Bool` and __int128 among them, enums as their integer type, and no bit-field.
 static inline bool wf_type_is_int(WfType t)
 {
-    return (t.word & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID | BUSTER_WF_TY_BITFIELD)) == 0u;
+    return (t.word & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID | BUSTER_WF_TY_BITFIELD | BUSTER_WF_TY_NULLPTR)) == 0u;
 }
 
 // The rank of an integer type.
@@ -1199,9 +1221,11 @@ static uint32_t wf_ty_ptr_slow_cold(uint32_t base)
         const uint32_t sid_bits = (base & BUSTER_WF_TY_STRUCT) != 0u ? (base & BUSTER_WF_TY_SID_MASK) : 0u;
         const uint32_t pelem_bits = (base & BUSTER_WF_TY_STRUCT) != 0u ? 0u : (plog << BUSTER_WF_TY_PELEM_SHIFT);
         const uint32_t pfloat = base_i128 ? BUSTER_WF_TY_FLOAT : ((base & BUSTER_WF_TY_STRUCT) == 0u ? (base & BUSTER_WF_TY_FLOAT) : 0u);
+        const bool nullptr_pointee = wf_ty_is_nullptr(base) || wf_ty_is_nullptr_pointee_ptr(base);
         const bool atomic_pointee = wf_ty_is_atomic(base) || wf_ty_is_atomic_pointee_ptr(base);
         result = 3u | ((bool_pointee || void_pointee) ? 0u : BUSTER_WF_TY_UNSIGNED) | pfloat | (depth << BUSTER_WF_TY_PTR_SHIFT) |
                  (base & BUSTER_WF_TY_STRUCT) | sid_bits | pelem_bits | punsigned |
+                 (nullptr_pointee ? BUSTER_WF_TY_NULLPTR : 0u) |
                  (atomic_pointee ? BUSTER_WF_TY_ATOMIC : 0u);
     }
     return result;
@@ -1254,6 +1278,10 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_deref(uint32_t t)
             {
                 out = wf_ty_bool();
             }
+            else if (wf_ty_is_nullptr_pointee_ptr(t))
+            {
+                out = wf_ty_nullptr();
+            }
             else
             {
                 const uint32_t plog = (t >> BUSTER_WF_TY_PELEM_SHIFT) & 3u;
@@ -1292,6 +1320,10 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_common(uint32_t a, u
     else if ((b & BUSTER_WF_TY_PTR_MASK) != 0u)
     {
         out = b;
+    }
+    else if (wf_ty_is_nullptr(a) || wf_ty_is_nullptr(b))
+    {
+        out = wf_ty_nullptr();
     }
     else if (wf_ty_is_ldouble(a) || wf_ty_is_ldouble(b))
     {
@@ -4120,6 +4152,9 @@ struct WfEngine
     WfEhPending* eh_pending;
     uint32_t eh_pending_count;
     uint32_t eh_pending_cap;
+#if !BUSTER_WF_CXX
+    uint32_t nullptr_kw_id;
+#endif
     uint32_t l2_mask;
     uint32_t l2_used;
     uint32_t memb_rshift;
@@ -4273,6 +4308,12 @@ static inline uint8_t wf_c_std_effective(uint8_t c_std)
 static inline bool wf_pp_trigraphs_enabled(const WfEngine* eng)
 {
     return eng->pp_strict_ansi && wf_c_std_effective(eng->pp_c_std) < WF_C_STD_23;
+}
+
+// C23 predefined constant `nullptr` (#6772): keyword in C23 / GNU23, ordinary identifier in earlier editions.
+static inline bool wf_c23_nullptr_enabled(const WfEngine* eng)
+{
+    return wf_c_std_effective(eng->pp_c_std) >= WF_C_STD_23;
 }
 
 // Records that pool entry id of arr (eng->i64_src or eng->f64_src) is spelled at eng->src[off] (#5448).
@@ -5241,6 +5282,9 @@ struct WfPredefSnap
     uint32_t date_ident_id;
     uint32_t time_ident_id;
     uint32_t base_file_ident_id;
+#if !BUSTER_WF_CXX
+    uint32_t nullptr_kw_id;
+#endif
     uint16_t id_ht[2048] __attribute__((aligned(64)));
     uint8_t str_pool[BUSTER_WF_PSNAP_MAX_STR];
     uint32_t ident_str_off[BUSTER_WF_PSNAP_MAX_IDENTS];
