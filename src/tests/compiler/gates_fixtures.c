@@ -1845,6 +1845,7 @@ static const WfFxUnit wf_fx_diagnostics[] = {
     { "again_list_member", "a member of an incomplete struct or union", "void f(struct S { int a; } *p);\nint g(struct S *p) { return p->a; }" },
     { "again_list_type", "'f' is declared again with another type", "struct S { int a; };\nint f(struct S *p);\nint f(struct S { int a; } *p) { return p->a; }" },
     { "again_list_ok", NULL, "struct S { int a; };\nenum { A = 1 };\nvoid f(struct S { long b; } *, enum { A = 2 } x, char (*y)[A]);\nint g(union S { long b; } *p) { return sizeof(union S) + A; }\nint (*h(struct S { char c; } *p))(enum S { B } *) { return 0; }\nint (i)(struct S { short s; } *p) { return p->s; }\nint k(p, x) struct S { char c[9]; } *p; enum { A = 3 } x; { return p->c[8]; }\nstruct S s = { A };\nenum { B = 4 };" },
+    { "again_list_scopes_ok", NULL, "void g(void) { enum { A }; void f(enum { A } x); }\nint h(enum { A = 3 } x, int (*g)(enum { A = 4 }), char (*y)[A]) { _Static_assert(sizeof *y == 3, \"\"); return A; }\nint i(int A, enum { B = sizeof(A) } b, char (*c)[B]) { return sizeof *c; }\nint j(enum { a = 2 } b, int (*c)(int a)) { return a; }" },
     { "again_earlier_tag_inline", "'S' is the tag of another kind of type", "struct S { int a; };\nstatic inline int f(void) { union S *p = 0; return p == 0; }\nint g(void) { return f(); }" },
     { "again_earlier_tag_inline_list", "'S' is the tag of another kind of type", "struct S { int a; };\nstatic inline int f(enum S *p) { return p == 0; }\nint g(void) { return f(0); }" },
     { "again_earlier_tag_expanded", "'S' is the tag of another kind of type", "union S { int a; };\nstatic inline __attribute__((always_inline)) int f(void) { int (*p)(struct S *) = 0; return p == 0; }\nint g(void) { return f(); }" },
@@ -1856,6 +1857,64 @@ static const WfFxUnit wf_fx_diagnostics[] = {
     { "again_later_tag_unity_ok", NULL, "#if 0\n#include \"x.c\"\n#include \"x.c\"\n#include \"x.c\"\n#endif\n#define T(x) x x x x x x x x x x\n#define U T(T(T(_Static_assert(1, \"\");)))\nstatic int f(void) { struct S *p = 0; return p == 0; }\nunion S { int a; };\nstatic int g(struct R *p) { int (*q)(struct V *, enum Q *) = 0; return p == 0 && q == 0; }\nU\nU\nU\nU\nU\nU\nU\nU\nU\nU\nU\nU\nunion R { int b; };\nstruct Q { int c; };\nenum V { A };\nint h(void) { return f() + g(0); }" },
     { "again_later_tag_ok", NULL, "int f(struct S *);\nstatic inline int g(enum T *p) { struct U *q = 0; return p == 0 && q == 0; }\nint h(void) { int (*p)(struct U *) = 0; return p == 0; }\nint k(struct V *p) { return p == 0; }\nunion S { int a; };\nstruct T { int b; };\nenum U { A };\nunion V { int c; };\nint m(void) { return f(0) + g(0) + h() + k(0); }" },
     { "again_completed_ok", NULL, "enum E;\nenum E *p;\nenum E { A = 1, B };\nenum E e = B;\nenum E f(void);\nenum E f(void) { return e; }\nstruct S;\nextern struct S s;\nstruct S *g(void);\nstruct S { int a[4]; };\nstruct S s = { { A } };\nstruct S *g(void) { return &s; }\nstatic inline int q(int (*r)[]);\nstatic inline int q(int (*r)[3]) { return sizeof *r; }\nint c(void) { return q(0) + sizeof *p + sizeof *g(); }\nint v[1][2][B];\nextern int v[][2][2];\nint n[sizeof(enum { N = 3 }) + N];\nint n[4 + N];" },
+    { "again_local_scopes_ok", NULL, "int f(int a) { for (int a = 0; a < 3; a++) { int a = 1; if (a) { int a = 2; return a; } } switch (a) { int b; case 1: { int b = 1; return b; } case 2: b = 2; return b; } do { int a = 3; a++; } while (0); return ({ int a = 4; ({ int a = 5; a; }) + a; }) + a; }" },
+    { "again_local_else", "'b' is declared twice in one scope", "int f(int a) { if (a) { int b = 1; } else { int b = 2; int b = 3; } return a; }" },
+    { "again_local_expr", "'b' is declared twice in one scope", "int f(int a) { return a + ({ int b = 1; int b = 2; b; }); }" },
+    { "again_local_unevaluated", "'b' is declared twice in one scope", "int f(int a) { return sizeof(({ int b = 1; int b = 2; b; })); }" },
+    { "again_local_late", "'b' is declared twice in one scope", "int f(void) { int b = 0; { int b = 1; { int b = 2; } } for (int b = 0; b < 1; b++) ; char b[3]; return 0; }" },
+    { "again_local_vla", "'b' is declared twice in one scope", "int f(int n) { int b[n]; int b; return 0; }" },
+    { "again_local_static_ok", NULL, "int f(void) { static const char *const o[] = { \"a\", \"b\" }, *q = 0; static struct { int a[3]; } s = { { sizeof s } }; return sizeof o + (q != 0) + s.a[0]; }" },
+    { "again_local_enum_ok", NULL, "int f(void) { int a[sizeof(enum { P = 3, Q })] = { P, Q }; int b = sizeof(struct S { int a; }) + sizeof(struct S); struct S s = { 3 }; return a[1] + b + s.a; }" },
+    { "again_read_twice_behind_a_body_ok", NULL, "void f(void) { struct L { int a; }; enum { A }; }\nint a[sizeof(struct S { int b; })];\nstruct S s;\nvoid g(void) { struct L { int a; }; }\nint b[sizeof(struct R { int b; }) + sizeof(enum { B })] = { B };\nstruct R r;" },
+    { "again_local_enum_and_for_ok", NULL, "int f(int a) { enum { x = 3 }; for (int x = 0; x < 2; x++) { a += x; } for (enum { y = 2 } i = y; i < y + 1; i++) { int y = 4; a += y; } int y = x; enum { z }; { int z = 1; a += z; } return a + y; }" },
+    { "again_local_enum_in_for", "'y' is declared twice in one scope", "int f(int a) { for (enum { y = 2 } y = 2; y < 3; y++) { a += 1; } return a; }" },
+    { "again_local_statements_ok", NULL, "int f(int a) { if (sizeof(struct S { int x; }) == 4) a = 1; if (sizeof(struct S { char x; }) == 1) a = sizeof(enum { K = 1 }); else a = sizeof(enum { K = 2 }); while (sizeof(enum { K = 3 }) == a) a++; do a += sizeof(enum E { L }); while (a < sizeof(enum E { L = 2 })); switch (sizeof(union S { int x; })) { case 4: a++; } for (int i = 0; i < sizeof(struct S { int y; }); i++) a += sizeof(struct S { int z; }); if (a) if (sizeof(enum { K = 4 })) a = sizeof(enum { K = 5 }); return a; }" },
+    { "again_local_statement", "'K' is declared twice in one scope", "int f(int a) { if (a) a = sizeof(enum { K = 1 }) + sizeof(enum { K = 2 }); return a; }" },
+    { "again_local_header", "'K' is declared twice in one scope", "int f(int a) { while (sizeof(enum { K = 1 }) + sizeof(enum { K = 2 }) == a) a++; return a; }" },
+    { "again_local_in_parentheses", "'S' is defined twice", "int f(int a) { struct S { int x; }; a = sizeof(struct S { int x; }); return a; }" },
+    { "again_local_behind_parentheses", "'S' is defined twice", "int f(int a) { a = sizeof(struct S { int x; }); struct S { int x; } s = { a }; return s.x; }" },
+    { "again_local_behind_literal", "'K' is declared twice in one scope", "int f(int a) { enum { K = 1 }; struct S { int x; }; a = (struct S) { 2 }.x + sizeof(enum { K = 2 }); return a; }" },
+    { "again_local_behind_block_ok", NULL, "int f(int a) { enum { K = 1 }; if (a) { a = K; } else a = sizeof(enum { K = 2 }); do { a = 0; } while (sizeof(enum { K = 3 }) == a); return a; }" },
+    { "again_local_functions_ok", NULL, "int g(int);\nint f(void) { int g(int); { int g(int); } typedef int F(int); F g, h; int h(int); return g(1) + h(2); }" },
+    { "again_local_expanded_ok", NULL, "static inline __attribute__((always_inline)) int g(int a) { int b = a; { int a = 2; b += a; } return b; }\nint f(void) { int b = 1, a = 3; return g(a) + b; }" },
+    { "again_param_names_ok", NULL, "typedef int T;\nint f(T, T, const T, T const, struct S *, int T, void (*)(int a, int b), int a, int b[sizeof(struct R { int a; })]);" },
+    { "again_param_many", "'a' is the name of two parameters", "int f(int a, int b, int c, int d, int e, int g, int h, int i, int j, int k, int l, int m, int n, int o, int p, int q, int a);" },
+    { "again_param_types", "'j' is the name of two parameters", "typedef int A, B, C, D, E, F, G, H, I, J;\nint f(A a, B b, C c, D d, E e, F g, G h, H i, I j, J j);" },
+    { "again_param_types_ok", NULL, "typedef int A, B, C, D, E, F, G, H, I, J;\nint f(A a, B b, C c, D d, E e, F g, G h, H i, I j, J k);" },
+    { "again_param_unused", "'a' is the name of two parameters", "static inline int f(int a, const int a) { return 0; }" },
+    { "again_param_pointer", "'a' is the name of two parameters", "int f(int a, void (*a)(int b));" },
+    { "again_param_behind", "'a' is the name of two parameters", "int f(int a, int b);\nint f(int a, int a);" },
+    { "again_param_behind_types", "'a' is the name of two parameters", "int f(int, int);\nint f(int a, int a);" },
+    { "again_param_behind_inline", "'a' is the name of two parameters", "static int f(int, int);\nstatic inline int f(int a, int a) { return 0; }" },
+    { "again_param_before", "'a' is the name of two parameters", "int f(int a, int a);\nint f(int a, int b) { return a - b; }" },
+    { "again_param_before_a_use", "'a' is the name of two parameters", "int f(int a, int a);\nint g(void) { return f(1, 2); }" },
+    { "block_object_beside_o0_ok", NULL, "long s;\nstatic void f(int x) { { extern signed char x; s = x; } }\nvoid g(int y) { { enum { x = 25 }; for (int x = 0; x < 2; x++) { { extern signed char x; } } short y(_Bool a, float b); } }\nint main(void) { f(6); return 0; }" },
+    { "again_param_unnamed_ok", NULL, "typedef int T;\nint f(T, T a, const T, T b, int (*c)(T a, T b), char (*d)[sizeof(a)]);\nint f(T b, T a, T, const T, int (*)(T, T), char (*a1)[4]);\nint f(T a, T b, T c, T d, int (*e)(T, T), char (*g)[4]) { return a + b + c + d + e(1, 2) + (int)sizeof *g; }" },
+    { "again_param_list", "'a' is the name of two parameters", "int f(a, a) int a; { return 0; }" },
+    { "linked_file_first", "'x' is declared again with another type", "int x;\nint f(void) { extern long x; return 0; }" },
+    { "linked_file_last", "'x' is declared again with another type", "int f(void) { extern long x; return 0; }\nint x;" },
+    { "linked_hidden", "'x' is declared again with another type", "int x;\nint f(long x) { { extern long x; } return 0; }" },
+    { "linked_two_functions", "'x' is declared again with another type", "int f(void) { extern int x[2]; return 0; }\nint g(void) { extern int x[3]; return 0; }" },
+    { "linked_open_between", "'x' is declared again with another type", "int f(void) { extern int x[2]; return 0; }\nint g(void) { extern int x[]; return 0; }\nint x[3];" },
+    { "linked_enclosing", "'x' is declared again with another type", "int f(void) { extern int *x; { extern char *x; } return 0; }" },
+    { "linked_static_last", "'x' is static here and was declared without static before", "int f(void) { extern int x; return x; }\nstatic int x;" },
+    { "linked_function", "'g' is declared again with another type", "int g(int);\nint f(void) { int g(long); return 0; }" },
+    { "linked_function_last", "'g' is declared again with another type", "int f(void) { int g(long); return 0; }\nint g(int a) { return a; }" },
+    { "linked_function_result", "'g' is declared again with another type", "int f(void) { int g(void); return 0; }\nvoid h(void) { long g(void); }" },
+    { "linked_function_open", "'g' is declared again with another type", "int f(void) { int g(int); return 0; }\nint h(void) { int g(); return 0; }\nint k(void) { int g(int *); return 0; }" },
+    { "linked_function_old_style", "'g' is declared again with another type", "int g(a) int a; { return a; }\nint f(void) { int g(double); return 0; }" },
+    { "linked_function_unread", "'g' is declared again with another type", "int f(void) { int g(int); return 0; }\nint g(char *);" },
+    { "linked_function_and_object", "'g' is declared again as another kind of symbol", "int g;\nint f(void) { int g(void); return 0; }" },
+    { "linked_tag", "'x' is declared again with another type", "struct S { int a; };\nextern struct S x;\nint f(void) { struct S { int a; }; extern struct S x; return 0; }" },
+    { "linked_count", "'x' is declared again with another type", "int f(void) { extern int x[4]; return 1; }\nint x[3] = { 1, 2, 3 };" },
+    { "linked_count_and_element", "'x' is declared again with another type", "int f(void) { extern int x[4]; return 1; }\nlong x[] = { 1, 2, 3 };" },
+    { "linked_count_ok", NULL, "int f(void) { extern int x[4], y[4], z[4], w[5]; extern char s[4]; return sizeof x + sizeof s; }\nextern int y[];\nint x[] = { 1, 2, 3 };\nint y[] = { [6] = 1 };\ntypedef int T[];\nT z = { 1 }, w = { 1, 2, 3, 4, 5 };\nchar s[] = \"ab\";\n_Static_assert(sizeof x == 12 && sizeof y == 28 && sizeof z == 4 && sizeof w == 20 && sizeof s == 3, \"\");" },
+    { "linked_in_expanded", "'v' is declared again with another type", "static inline __attribute__((always_inline)) int e(int x) { extern int v; return x + v; }\nstatic inline __attribute__((always_inline)) int f(int x) { int g(int); return e(x) + g(x); }\n_Complex double h(_Complex double z, int x) { return z * z + f(x); }\nint k(int x) { return f(x); }\nint g(int);\nlong v;" },
+    { "linked_in_expanded_ok", NULL, "static inline __attribute__((always_inline)) int e(int x) { extern int v; return x + v; }\nstatic inline __attribute__((always_inline)) int f(int x) { int g(int); return e(x) + g(x); }\n_Complex double h(_Complex double z, int x) { return z * z + f(x); }\nint k(int x) { return f(x); }\nint g(int);\nint v;" },
+    { "linked_apart_ok", NULL, "static int g(void) { return 1; }\nint f(int g) { { int g(); { int g(int (*)[]); } } return g; }\nint h(void) { return g(); }" },
+    { "linked_apart_twice", "'g' is declared again with another type", "static int g(void) { return 1; }\nint f(int g) { { int g(int); } { int g(long); } return g; }\nint h(void) { return g(); }" },
+    { "linked_empty_list_ok", NULL, "int f(int v) { { int a(); } return v; }\nint a() { return 1; }\nint a(int);\nint b() { return 1; }\nint g(void) { int b(); for (int b = 0; b < 1; b++) { int b(const int); } return 1; }\nint b(int);\nstatic inline int h(void) { int c(); return 1; }\nint c() { return 1; }\nint c(int);\nint i(void) { return h(); }\nint d() { return 1; }\nint j(void) { { { int d(); } } { int d(int); } return 1; }\nint e() { return 1; }\nstatic inline int k(void) { int e(); return 1; }\nint e(int);" },
+    { "linked_ok", NULL, "int x[];\nstatic int y;\ntypedef int z;\nint g(), h(int (*)[]);\nint f(int y) { extern int x[3]; { extern int y; y = 1; } { extern long z; z = 2; } int g(int), g(), h(int (*)[4]); { int x = g(1); y += x; } return y + (int)sizeof x; }\nint k(void) { extern int x[]; int g(), h(int (*)[4]); return x[0] + g(2); }\nint x[3];\nint g(int a) { return a; }" },
 };
 
 // The errors suite has buster-opt say the same as buster-cc.
@@ -3139,6 +3198,11 @@ static void wf_fx_batch_contexts(WfFx* fx)
         { { "extern int v[];\n", "extern int v[4];\n", "" }, "#include \"a.h\"\n", "#include \"b.h\"\n", "#include \"a.h\"\n#include \"b.h\"\n", false },
         { { "extern int v;\n", "enum { v = 1 };\n", "" }, "#include \"a.h\"\n", "#include \"b.h\"\n", "#include \"a.h\"\n#include \"b.h\"\n", true },
         { { "static inline int f(void) { return 1; }\n", "static inline int f(void) { return 2; }\n", "" }, "#include \"a.h\"\n", "#include \"b.h\"\n", "#include \"a.h\"\n#include \"b.h\"\n", true },
+        { { "static inline int f(void) { extern int v; return v; }\n", "extern long v;\n", "" }, "#include \"a.h\"\n", "#include \"b.h\"\n", "#include \"a.h\"\n#include \"b.h\"\nint g(void) { return f(); }\n", true },
+        { { "static inline int f(void) { extern int v[]; return v[0]; }\n", "extern int v[4];\n", "" }, "#include \"a.h\"\n", "#include \"b.h\"\n", "#include \"a.h\"\n#include \"b.h\"\nint g(void) { return f(); }\n", false },
+        { { "static inline __attribute__((always_inline)) int e(int x) { extern int v; return x + v; }\nstatic inline __attribute__((always_inline)) int f(int x) { int g(int); return e(x) + g(x); }\n", "", "" }, "#include \"a.h\"\n_Complex double h(_Complex double z, int x) { return z * z + f(x); }\nint v;\nint g(int);\n", "", "#include \"a.h\"\n_Complex double h(_Complex double z, int x) { return z * z + f(x); }\nlong v;\nint g(int);\n", true },
+        { { "static inline __attribute__((always_inline)) int e(int x) { extern int v; return x + v; }\nstatic inline __attribute__((always_inline)) int f(int x) { int g(int); return e(x) + g(x); }\n", "", "" }, "#include \"a.h\"\n_Complex double h(_Complex double z, int x) { return z * z + f(x); }\nint v;\nint g(int);\n", "", "#include \"a.h\"\n_Complex double h(_Complex double z, int x) { return z * z + f(x); }\nint v;\nint g(long);\n", true },
+        { { "static inline __attribute__((always_inline)) int e(int x) { extern int v; return x + v; }\nstatic inline __attribute__((always_inline)) int f(int x) { int g(int); return e(x) + g(x); }\n", "", "" }, "#include \"a.h\"\n_Complex double h(_Complex double z, int x) { return z * z + f(x); }\nint v;\n", "#include \"a.h\"\n_Complex double h(_Complex double z, int x) { return z * z + f(x); }\nint g(int);\n", "#include \"a.h\"\n_Complex double h(_Complex double z, int x) { return z * z + f(x); }\nint v;\nint g(int);\n", false },
         { { "int a_f(void);\n", "#include \"a.h\"\nextern __typeof__(ctx) b_v;\n", "" }, "extern int ctx;\n#include \"b.h\"\n", "", "#include \"b.h\"\n", true },
         { { "typedef struct s T;\n", "struct s { int x; };\n", "struct c { T t; };\nextern struct c c_v[2];\n" }, "#include \"a.h\"\n#include \"b.h\"\n#include \"c.h\"\n", "", "#include \"a.h\"\n#include \"c.h\"\n#include \"b.h\"\n", true },
         { { "typedef T0 T1;\n", "typedef struct s T0;\n", "struct s { int x; };\n#include \"d.h\"\n" }, "#include \"b.h\"\n#include \"a.h\"\n#include \"c.h\"\n", "", "#include \"b.h\"\n#include \"a.h\"\n#include \"d.h\"\n", true },
@@ -3897,6 +3961,80 @@ static void wf_fx_batch_compose_ldef(WfFx* fx)
     }
 }
 
+// A recorded header whose condition depends on a built-in query name must not be replayed for a unit that redefines or
+// undefines that query (#6418): alone and behind units with the default state, each unit keeps the same object or refusal.
+static void wf_fx_batch_query_redef(WfFx* fx)
+{
+    static const struct
+    {
+        const char* header;
+        const char* first_unit;
+        const char* unit;
+        bool refused;
+    } rows[] = {
+        { "#if __has_feature(zzz)\nint qv = 11;\n#else\nint qv = 22;\n#endif\n", NULL, "#define __has_feature(x) 1\n#include \"q.h\"\n", false },
+        { "#if __has_feature(zzz)\nint qv = 11;\n#else\nint qv = 22;\n#endif\n", "#define __has_feature(x) 1\n#include \"q.h\"\n", "#include \"q.h\"\n", false },
+        { "#ifdef __has_feature\n#if __has_feature(zzz)\nint qv = 11;\n#else\nint qv = 22;\n#endif\n#else\nint qv = 33;\n#endif\n", NULL, "#define __has_feature(x) 1\n#include \"q.h\"\n", false },
+        { "#ifdef __has_feature\n#if __has_feature(zzz)\nint qv = 11;\n#else\nint qv = 22;\n#endif\n#else\nint qv = 33;\n#endif\n", NULL, "#undef __has_feature\n#include \"q.h\"\n", false },
+        { "#ifdef __has_feature\n#if __has_feature(zzz)\nint qv = 11;\n#else\nint qv = 22;\n#endif\n#else\nint qv = 33;\n#endif\n", "#undef __has_feature\n#include \"q.h\"\n", "#include \"q.h\"\n", false },
+        { "#if __has_attribute(zzz)\nint qv = 11;\n#else\nint qv = 22;\n#endif\n", NULL, "#define __has_attribute(x) 1\n#include \"q.h\"\n", false },
+        { "#if __has_builtin(zzz)\nint qv = 11;\n#else\nint qv = 22;\n#endif\n", NULL, "#define __has_builtin(x) 1\n#include \"q.h\"\n", false },
+        { "#if __has_extension(zzz)\nint qv = 11;\n#else\nint qv = 22;\n#endif\n", NULL, "#define __has_extension(x) 1\n#include \"q.h\"\n", false },
+        { "#if __has_include(<no/such/hdr_6418.h>)\nint qv = 11;\n#else\nint qv = 22;\n#endif\n", NULL, "#define __has_include(x) 1\n#include \"q.h\"\n", false },
+        { "#if 0 && __has_feature(c_static_assert)\nint qv = 11;\n#else\nint qv = 22;\n#endif\n", NULL, "#undef __has_feature\n#include \"q.h\"\n", true },
+        { "#if 0 && __has_feature(c_static_assert)\nint qv = 11;\n#else\nint qv = 22;\n#endif\n", NULL, "#define __has_feature(x) 1 +\n#include \"q.h\"\n", true },
+        { "#if __has_c_attribute(nodiscard)\nint qv = 11;\n#else\nint qv = 22;\n#endif\n", NULL, "#define __has_c_attribute(x) 1\n#include \"q.h\"\n", false },
+        { "#define __has_feature(x) 1\n", "#include \"q.h\"\n#if __has_feature(zzz)\nint qv = 11;\n#else\nint qv = 22;\n#endif\n", "#include \"q.h\"\n#if __has_feature(zzz)\nint qv = 11;\n#else\nint qv = 22;\n#endif\n", false },
+        { "#undef __has_feature\n", "#include \"q.h\"\n#ifdef __has_feature\nint qv = 11;\n#else\nint qv = 22;\n#endif\n", "#include \"q.h\"\n#ifdef __has_feature\nint qv = 11;\n#else\nint qv = 22;\n#endif\n", false },
+        { "#ifdef FOO\nint qv = FOO;\n#endif\n", "#define FOO 1\n#pragma push_macro(\"FOO\")\n#define FOO 2\n#pragma pop_macro(\"FOO\")\n#include \"q.h\"\n", "#define FOO 2\n#include \"q.h\"\n", false },
+        { "#if __has_feature(zzz)\nint qv = 11;\n#else\nint qv = 22;\n#endif\n", "#pragma push_macro(\"__has_feature\")\n#define __has_feature(x) 1\n#pragma pop_macro(\"__has_feature\")\n#include \"q.h\"\n", "#define __has_feature(x) 1\n#include \"q.h\"\n", false },
+        { "#if HAVE && __has_feature(zzz)\nint qv = 11;\n#else\nint qv = 22;\n#endif\n", "#define X 1\n#define HAVE defined(X)\n#include \"q.h\"\n", "#define X 1\n#define HAVE defined(X)\n#define __has_feature(x) 1\n#include \"q.h\"\n", false },
+        { "#if HAVE && __has_feature(zzz)\nint qv = 11;\n#else\nint qv = 22;\n#endif\n", "#define X 1\n#define HAVE defined(X)\n#define __has_feature(x) 1\n#include \"q.h\"\n", "#define X 1\n#define HAVE defined(X)\n#include \"q.h\"\n", false },
+        { "#if HAVE && defined(__has_feature)\nint qv = 11;\n#else\nint qv = 22;\n#endif\n", "#define X Y\n#define HAVE defined(X)\n#include \"q.h\"\n", "#define X Y\n#define HAVE defined(X)\n#undef __has_feature\n#include \"q.h\"\n", false },
+    };
+    const uint32_t before = fx->bad;
+    char dir[BUSTER_WF_FX_PATH], path[BUSTER_WF_FX_PATH], alone[BUSTER_WF_FX_PATH], object[BUSTER_WF_FX_PATH], object_alone[BUSTER_WF_FX_PATH];
+    wf_fx_out(fx, dir, "query_redef");
+    wf_fx_out(fx, alone, "query_redef/alone.log");
+    wf_fx_out(fx, object, "query_redef/last.o");
+    wf_fx_out(fx, object_alone, "query_redef/alone.o");
+    bool ok = wf_mkdir_p(dir);
+    const char* const drivers[2] = { fx->cc, fx->extra };
+    for (uint32_t d = 0u; d < 2u && ok; d += 1u)
+    {
+        for (uint32_t r = 0u; r < BUSTER_WF_FX_COUNT(rows) && ok; r += 1u)
+        {
+            const char* const first = rows[r].first_unit != NULL ? rows[r].first_unit : "#include \"q.h\"\n";
+            wf_fx_out(fx, path, "query_redef/q.h");
+            ok = wf_write_text(path, rows[r].header);
+            for (uint32_t u = 0u; u < 3u && ok; u += 1u)
+            {
+                wf_fx_out(fx, path, "query_redef/first%u.c", u);
+                ok = wf_write_text(path, first);
+            }
+            wf_fx_out(fx, path, "query_redef/last.c");
+            ok = ok && wf_write_text(path, rows[r].unit);
+            const int rc_alone = BUSTER_WF_FX_RUN(dir, alone, drivers[d], "-c", "last.c", "-o", "alone.o");
+            const int rc = BUSTER_WF_FX_RUN(dir, fx->log, drivers[d], "-c", "first0.c", "first1.c", "first2.c", "last.c");
+            const bool as_alone = rows[r].refused ? wf_fx_exited_refusing(rc_alone) && wf_fx_exited_refusing(rc) && !wf_path_exists(object)
+                                                  : rc_alone == 0 && rc == 0 && wf_files_equal(object_alone, object);
+            if (ok && !as_alone)
+            {
+                wf_fx_fail(fx, "batch query_redef (%u, row %u): alone (exit %d) differs from batch (exit %d)", d, r, rc_alone, rc);
+                wf_fx_print_file(alone);
+                wf_fx_print_file(fx->log);
+            }
+            (void)unlink(object);
+            (void)unlink(object_alone);
+        }
+    }
+    wf_fx_need(fx, ok ? 0 : 1, "writing query_redef/");
+    if (!fx->quiet)
+    {
+        printf("batch query_redef: %u failures\n", fx->bad - before);
+    }
+}
+
 static void wf_vl_one_batch(WfFx* fx);
 
 static void wf_fx_batches_run(WfFx* fx)
@@ -3921,6 +4059,7 @@ static void wf_fx_batches_run(WfFx* fx)
         wf_fx_batch_contexts(fx);
         wf_fx_batch_redefined(fx);
         wf_fx_batch_compose_ldef(fx);
+        wf_fx_batch_query_redef(fx);
         wf_fx_batch_huge(fx);
         wf_fx_batch_neighbours(fx);
         wf_fx_batch_bodies(fx);

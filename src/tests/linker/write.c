@@ -5538,8 +5538,8 @@ static bool executable_test_slots(const ExecutableTestDirectory* directory)
                 const uint64_t size = link->atoms.size[atom];
                 const uint64_t address = link->atoms.address[atom];
                 const uint64_t reserved = capture.atom_padded_sizes[atom];
-                const uint32_t section = executable_class_section(class, false);
                 const bool named = link->atoms.section[atom].length != 0;
+                const uint32_t section = named ? executable_named_sections[executable_named_slot(class)] : executable_class_section(class, false);
                 const uint64_t extent = slots[atom] > size ? slots[atom] : size;
                 executable_test_expect(&tally, slots[atom] == 0 || (!named && slots[atom] == 2 * size + 64), "a slot stays its atom's", atom);
                 executable_test_expect(&tally, reserved >= extent && (order == 0 || reserved == extent), "the capture has an atom's slot", atom);
@@ -5590,6 +5590,108 @@ static bool executable_test_section_span(const Link* link, String8 section, uint
 }
 #endif
 #if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
+// Checks that every SHF_ALLOC section header is disjoint and in ascending address (and file-offset) order before all
+// non-alloc sections, that SHF_TLS sections are disjoint inside PT_TLS, and that every SHF_INFO_LINK SHT_RELA section
+// targets a real section with sorted offsets in bounds and valid symtab indices.
+static bool executable_test_alloc_sections_ordered(const ExecutableTestImage* image, String8 file)
+{
+    bool ok = image->valid;
+    uint64_t prev_end = 0;
+    uint64_t prev_off = 0;
+    uint64_t prev_tls_end = 0;
+    bool seen_nonalloc = false;
+    const Elf64_Shdr* symtab = executable_test_section(image, ".symtab");
+    const uint32_t symtab_index = symtab != 0 ? (uint32_t)(symtab - image->section_headers) : 0;
+    const uint64_t sym_count = symtab != 0 ? symtab->sh_size / sizeof(Elf64_Sym) : 0;
+    for (uint32_t i = 1; ok && i < image->header->e_shnum; i += 1)
+    {
+        const Elf64_Shdr* s = &image->section_headers[i];
+        const bool alloc = (s->sh_flags & SHF_ALLOC) != 0;
+        const bool tls = (s->sh_flags & SHF_TLS) != 0;
+        const bool nobits = s->sh_type == SHT_NOBITS;
+        if (alloc)
+        {
+            ok = !seen_nonalloc;
+            if (tls)
+            {
+                ok = ok && s->sh_addr >= prev_tls_end;
+                prev_tls_end = s->sh_addr + s->sh_size;
+            }
+            if (!(tls && nobits))
+            {
+                ok = ok && s->sh_addr >= prev_end;
+                prev_end = s->sh_addr + s->sh_size;
+                if (!nobits)
+                {
+                    ok = ok && s->sh_offset >= prev_off && s->sh_offset <= file.length && s->sh_size <= file.length - s->sh_offset;
+                    prev_off = s->sh_offset + s->sh_size;
+                }
+            }
+        }
+        else
+        {
+            seen_nonalloc = true;
+            if (s->sh_type == SHT_RELA && (s->sh_flags & SHF_INFO_LINK) != 0)
+            {
+                ok = symtab != 0 && s->sh_link == symtab_index && s->sh_info != 0 && s->sh_info < image->header->e_shnum &&
+                     s->sh_offset <= file.length && s->sh_size <= file.length - s->sh_offset && s->sh_size % sizeof(Elf64_Rela) == 0;
+                const Elf64_Shdr* target = ok ? &image->section_headers[s->sh_info] : 0;
+                const uint64_t count = s->sh_size / sizeof(Elf64_Rela);
+                uint64_t previous = 0;
+                for (uint64_t r = 0; ok && r < count; r += 1)
+                {
+                    Elf64_Rela entry;
+                    memcpy(&entry, file.pointer + s->sh_offset + r * sizeof(entry), sizeof(entry));
+                    const uint64_t base = (target->sh_flags & SHF_ALLOC) != 0 ? target->sh_addr : 0;
+                    ok = (r == 0 || entry.r_offset > previous) && ELF64_R_SYM(entry.r_info) < sym_count &&
+                         ELF64_R_TYPE(entry.r_info) != R_X86_64_NONE && entry.r_offset >= base && entry.r_offset - base < target->sh_size;
+                    previous = entry.r_offset;
+                }
+            }
+        }
+    }
+    for (uint64_t i = 1; ok && symtab != 0 && i < sym_count; i += 1)
+    {
+        Elf64_Sym sym;
+        memcpy(&sym, file.pointer + symtab->sh_offset + i * sizeof(sym), sizeof(sym));
+        if (ELF64_ST_TYPE(sym.st_info) == STT_SECTION)
+        {
+            ok = sym.st_shndx != SHN_UNDEF && sym.st_shndx < image->header->e_shnum;
+            if (ok)
+            {
+                const Elf64_Shdr* target = &image->section_headers[sym.st_shndx];
+                const uint64_t expected = (target->sh_flags & SHF_ALLOC) != 0 ? target->sh_addr : 0;
+                ok = sym.st_value == expected;
+            }
+        }
+    }
+    return ok;
+}
+
+// Finds `name` in `.symtab` or `.dynsym` of `image` and stores it in `*out`.
+static bool executable_test_find_sym(const ExecutableTestImage* image, String8 file, const char* table_name, const char* name, Elf64_Sym* out)
+{
+    bool found = false;
+    const Elf64_Shdr* table = executable_test_section(image, table_name);
+    const Elf64_Shdr* strings = table != 0 && table->sh_link < image->header->e_shnum ? &image->section_headers[table->sh_link] : 0;
+    const bool ready = table != 0 && strings != 0 && table->sh_offset <= file.length && table->sh_size <= file.length - table->sh_offset &&
+                       strings->sh_offset <= file.length && strings->sh_size <= file.length - strings->sh_offset;
+    const uint64_t count = ready ? table->sh_size / sizeof(Elf64_Sym) : 0;
+    const uint64_t length = strlen(name);
+    for (uint64_t i = 1; ready && !found && i < count; i += 1)
+    {
+        Elf64_Sym sym;
+        memcpy(&sym, file.pointer + table->sh_offset + i * sizeof(sym), sizeof(sym));
+        if (sym.st_name < strings->sh_size && length < strings->sh_size - sym.st_name &&
+            memcmp(file.pointer + strings->sh_offset + sym.st_name, name, length + 1) == 0)
+        {
+            *out = sym;
+            found = true;
+        }
+    }
+    return found;
+}
+
 // #1122: a static executable of hand-made atoms, whose atoms refer to __start_ and __stop_ of named sections and to a
 // weak __start_ of a missing one. `bst_sec`'s three atoms and `bst_two`'s two share a bucket with the two plain atoms
 // between them; `bst_wide`'s two have different alignments, which the section takes the largest of. The linker's names
@@ -5685,6 +5787,9 @@ static bool executable_test_bound_sections(const ExecutableTestDirectory* direct
         executable_test_expect(&tally, written && file.pointer != 0 && (first.pointer == 0 || (file.length == first.length && memcmp(file.pointer, first.pointer, file.length) == 0)),
                                "every lane count writes the same file", lanes);
         first = first.pointer == 0 ? file : first;
+        const ExecutableTestImage bound_image = executable_test_image(file);
+        executable_test_expect(&tally, written && executable_test_alloc_sections_ordered(&bound_image, file),
+                               "bound-section headers are disjoint and in ascending address order", lanes);
         static const uint64_t spans[] = { 68, 64, 20, 5, 16 };
         static const uint64_t aligns[] = { 16, 16, 32, 8, 16 };
         for (uint32_t s = 0; s < BUSTER_ARRAY_LENGTH(spans); s += 1)
@@ -5714,6 +5819,269 @@ static bool executable_test_bound_sections(const ExecutableTestDirectory* direct
 }
 #endif
 #if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
+// #6760: __start_/__stop_ sets in read-only, writable (.data and .bss), RELRO, code, and TLS classes across static,
+// PIE, shared, and --emit-relocs (both alongside plain class sections and with empty parents), across 1/2/3/8 lanes:
+// allocated section headers must stay disjoint and address-ordered, RELRO named sets must remain inside PT_GNU_RELRO,
+// symbols (and __start_/__stop_) must keep the named section's st_shndx in .symtab and .dynsym, and --emit-relocs
+// must emit per-run .rela<name> sections and matching STT_SECTION symbols deterministically across lane counts.
+static bool executable_test_named_classes(const ExecutableTestDirectory* directory)
+{
+    ExecutableTestTally tally = {
+        .check = "named section classes",
+    };
+    static const char* const set_names[] = { "nc_ro", "nc_relro", "nc_rw", "nc_bss", "nc_code", "nc_tdata", "nc_tbss" };
+    static const uint8_t set_classes[] = {
+        BUSTER_LINK_CLASS_RODATA,
+        BUSTER_LINK_CLASS_DATA_RELRO,
+        BUSTER_LINK_CLASS_DATA,
+        BUSTER_LINK_CLASS_BSS,
+        BUSTER_LINK_CLASS_TEXT,
+        BUSTER_LINK_CLASS_TDATA,
+        BUSTER_LINK_CLASS_TBSS,
+    };
+    static const char* const def_names[] = { "def_ro", "def_relro", "def_rw", "def_bss", "def_code", "def_tdata", "def_tbss" };
+    static const struct
+    {
+        const char* label;
+        bool dynamic;
+        bool shared;
+        bool emit_relocs;
+        bool with_plain;
+    } modes[] = {
+        { "static", false, false, false, true },
+        { "static_emit", false, false, true, true },
+        { "pie_emit", true, false, true, true },
+        { "shared_emit", true, true, true, true },
+        { "empty_parents_emit", true, false, true, false },
+    };
+    char path_bytes[BUSTER_EXECUTABLE_TEST_PATH_BYTES];
+    const String8 path = executable_test_path(directory, "named-classes", path_bytes);
+    Scratch scratch = scratch_begin(0);
+    for (uint32_t m = 0; m < BUSTER_ARRAY_LENGTH(modes); m += 1)
+    {
+        const uint64_t mark = scratch.arena->length;
+        String8 first = { 0 };
+        for (uint32_t l = 0; l < BUSTER_ARRAY_LENGTH(executable_test_lane_counts); l += 1)
+        {
+            const uint32_t lanes = executable_test_lane_counts[l];
+            const LinkCapacity capacity = { .names = 64, .atoms = 64, .symbols = 64, .fixups = 64 };
+            ExecutableTestLink test;
+            bool built = executable_test_link_begin_with(&test, BUSTER_EXECUTABLE_PAGE_BYTES, capacity);
+            Link* link = &test.link;
+            const SymbolId entry = built ? executable_test_symbol(link, "_start", BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_FUNCTION) : 0;
+            const SymbolId helper = built ? executable_test_symbol(link, "helper", BUSTER_LINK_SYMBOL_LOCAL | BUSTER_LINK_SYMBOL_FUNCTION) : 0;
+            const uint8_t zero8[8] = { 0 };
+            const uint8_t ret_code[1] = { 0xc3 };
+            const uint8_t call_ret[6] = { 0xe8, 0, 0, 0, 0, 0xc3 };
+            if (built && modes[m].with_plain)
+            {
+                built = executable_test_data(&test, BUSTER_LINK_CLASS_RODATA, 3, 8, zero8, 0) != 0 &&
+                        executable_test_data(&test, BUSTER_LINK_CLASS_DATA_RELRO, 3, 8, zero8, 0) != 0 &&
+                        executable_test_data(&test, BUSTER_LINK_CLASS_DATA, 3, 8, zero8, 0) != 0 &&
+                        link_add_atom(link, BUSTER_LINK_CLASS_BSS, 3, 8, 0, 0) != 0 &&
+                        executable_test_data(&test, BUSTER_LINK_CLASS_TDATA, 3, 8, zero8, 0) != 0 &&
+                        link_add_atom(link, BUSTER_LINK_CLASS_TBSS, 3, 8, 0, 0) != 0;
+            }
+            const AtomId helper_atom = built ? executable_test_data(&test, BUSTER_LINK_CLASS_TEXT, 4, sizeof(ret_code), ret_code, helper) : 0;
+            built = built && helper_atom != 0;
+            AtomId set_atoms[BUSTER_ARRAY_LENGTH(set_names)] = { 0 };
+            SymbolId def_syms[BUSTER_ARRAY_LENGTH(set_names)] = { 0 };
+            SymbolId start_syms[BUSTER_ARRAY_LENGTH(set_names)] = { 0 };
+            SymbolId stop_syms[BUSTER_ARRAY_LENGTH(set_names)] = { 0 };
+            for (uint32_t s = 0; built && s < BUSTER_ARRAY_LENGTH(set_names); s += 1)
+            {
+                const uint8_t cls = set_classes[s];
+                const uint8_t sym_type = cls == BUSTER_LINK_CLASS_TEXT ? BUSTER_LINK_SYMBOL_FUNCTION
+                                       : link_class_is_tls(cls)        ? BUSTER_LINK_SYMBOL_TLS
+                                                                       : BUSTER_LINK_SYMBOL_OBJECT;
+                const uint8_t binding = s == 0 ? BUSTER_LINK_SYMBOL_LOCAL : BUSTER_LINK_SYMBOL_GLOBAL;
+                def_syms[s] = executable_test_symbol(link, def_names[s], (uint8_t)(sym_type | binding));
+                const uint8_t* bytes = cls == BUSTER_LINK_CLASS_TEXT ? call_ret : zero8;
+                const uint64_t size = cls == BUSTER_LINK_CLASS_TEXT ? sizeof(call_ret) : sizeof(zero8);
+                const String8 sec = { .pointer = (char*)set_names[s], .length = strlen(set_names[s]) };
+                if (link_class_is_zero_fill(cls))
+                {
+                    set_atoms[s] = def_syms[s] != 0 ? link_add_atom(link, cls, 4, size, 0, 0) : 0;
+                    built = set_atoms[s] != 0 && link_define_symbol(link, def_syms[s], set_atoms[s], 0, size) && link_set_atom_section(link, set_atoms[s], sec);
+                }
+                else
+                {
+                    set_atoms[s] = def_syms[s] != 0 ? executable_test_data(&test, cls, 4, size, bytes, def_syms[s]) : 0;
+                    built = set_atoms[s] != 0 && link_set_atom_section(link, set_atoms[s], sec);
+                }
+                if (built && !link_class_is_tls(cls))
+                {
+                    char start_text[32];
+                    char stop_text[32];
+                    snprintf(start_text, sizeof(start_text), "__start_%s", set_names[s]);
+                    snprintf(stop_text, sizeof(stop_text), "__stop_%s", set_names[s]);
+                    const NameId sn = link_add_name(link, (const uint8_t*)start_text, (uint32_t)strlen(start_text));
+                    const NameId en = link_add_name(link, (const uint8_t*)stop_text, (uint32_t)strlen(stop_text));
+                    start_syms[s] = sn != 0 ? link_add_symbol(link, sn, 0, 0, 0, BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_PROTECTED, BUSTER_LINK_SOURCE_LINKER) : 0;
+                    stop_syms[s] = en != 0 ? link_add_symbol(link, en, 0, 0, 0, BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_PROTECTED, BUSTER_LINK_SOURCE_LINKER) : 0;
+                    built = start_syms[s] != 0 && stop_syms[s] != 0;
+                }
+            }
+            // Fixups inside named runs (RELRO, RW, CODE) and from _start to a local symbol in nc_ro and nc_code.
+            const uint8_t start_bytes[] = {
+                0x48, 0x8d, 0x05, 0, 0, 0, 0, // lea def_ro(%rip), %rax
+                0xe8, 0, 0, 0, 0,             // call def_code
+                0xb8, 60, 0, 0, 0,            // mov $60, %eax
+                0x31, 0xff,                   // xor %edi, %edi
+                0x0f, 0x05,                   // syscall
+            };
+            const AtomId start_atom = built ? executable_test_data(&test, BUSTER_LINK_CLASS_TEXT, 4, sizeof(start_bytes), start_bytes, entry) : 0;
+            built = built && start_atom != 0;
+            if (built && !modes[m].with_plain)
+            {
+                // Empty .text parent: put _start inside nc_code_entry so .text itself is empty.
+                built = link_set_atom_section(link, start_atom, (String8){ .pointer = "nc_entry", .length = 8 }) &&
+                        link_set_atom_section(link, helper_atom, (String8){ .pointer = "nc_helper", .length = 9 });
+            }
+            if (built)
+            {
+                const bool f1 = link_add_fixup(link, start_atom, 3, BUSTER_LINK_FIXUP_PC32, def_syms[0], -4) != 0;
+                const bool f2 = link_add_fixup(link, start_atom, 8, BUSTER_LINK_FIXUP_CALL, def_syms[4], -4) != 0;
+                const bool f3 = link_add_fixup(link, set_atoms[4], 1, BUSTER_LINK_FIXUP_CALL, helper, -4) != 0;
+                const bool f4 = link_add_fixup(link, set_atoms[1], 0, BUSTER_LINK_FIXUP_ABS64, helper, 0) != 0;
+                const bool f5 = link_add_fixup(link, set_atoms[2], 0, BUSTER_LINK_FIXUP_ABS64, def_syms[0], 0) != 0;
+                built = f1 && f2 && f3 && f4 && f5;
+                if (built && modes[m].emit_relocs)
+                {
+                    link->fixups.elf_type = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, link->fixups.count);
+                    built = link->fixups.elf_type != 0;
+                    if (built)
+                    {
+                        memset(link->fixups.elf_type, 0, (uint64_t)link->fixups.count * sizeof(uint32_t));
+                        link->fixups.elf_type[1] = R_X86_64_PC32;
+                        link->fixups.elf_type[2] = R_X86_64_PLT32;
+                        link->fixups.elf_type[3] = R_X86_64_PLT32;
+                        link->fixups.elf_type[4] = R_X86_64_64;
+                        link->fixups.elf_type[5] = R_X86_64_64;
+                    }
+                }
+            }
+            built = built && link_check(link) == LINK_ERROR_NONE;
+            SymbolId* selected_ids = built ? BUSTER_ARENA_PUSH_ARRAY(scratch.arena, SymbolId, link->symbols.count) : 0;
+            uint32_t selected_count = 0;
+            SymbolId* export_ids = built && modes[m].shared ? BUSTER_ARENA_PUSH_ARRAY(scratch.arena, SymbolId, link->symbols.count) : 0;
+            uint32_t export_count = 0;
+            for (SymbolId sym = 1; built && selected_ids != 0 && sym < link->symbols.count; sym += 1)
+            {
+                if (link->symbols.name[sym] != 0)
+                {
+                    selected_ids[selected_count++] = sym;
+                    if (export_ids != 0 && (link->symbols.flags[sym] & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_GLOBAL)
+                    {
+                        export_ids[export_count++] = sym;
+                    }
+                }
+            }
+            const ExecutableSymbols selected = { .ids = selected_ids, .count = selected_count };
+            const ExecutableDynamic dynamic = {
+                .shared = modes[m].shared,
+                .exports = export_ids,
+                .export_count = export_count,
+            };
+            ExecutableTestWrite write = {
+                .link = link,
+                .options = {
+                    .path = path,
+                    .entry = modes[m].shared ? 0 : entry,
+                    .dynamic = modes[m].dynamic ? &dynamic : 0,
+                    .symbols = &selected,
+                    .emit_relocs = modes[m].emit_relocs,
+                },
+            };
+            const bool written = built && selected_ids != 0 && lane_run(lanes, executable_test_lane_main, &write, 0) && write.succeeded;
+            const String8 file = written ? executable_test_read(scratch.arena, path.pointer) : (String8){ 0 };
+            const uint64_t tag = m * 100 + lanes;
+            executable_test_expect(&tally, written && file.pointer != 0, "write named-classes output", tag);
+            if (l == 0)
+            {
+                first = file;
+            }
+            else
+            {
+                executable_test_expect(&tally, file.pointer != 0 && first.pointer != 0 && file.length == first.length && memcmp(file.pointer, first.pointer, file.length) == 0,
+                                       "named-classes output is byte-identical across lanes", tag);
+            }
+            const ExecutableTestImage image = written ? executable_test_image_of(file, modes[m].dynamic ? ET_DYN : ET_EXEC) : (ExecutableTestImage){ 0 };
+            executable_test_expect(&tally, written && executable_test_alloc_sections_ordered(&image, file),
+                                   "allocated sections and --emit-relocs tables are disjoint and ordered", tag);
+            if (written && image.valid)
+            {
+                const Elf64_Phdr* relro = executable_test_segment(&image, PT_GNU_RELRO);
+                const Elf64_Shdr* nc_relro = executable_test_section(&image, "nc_relro");
+                executable_test_expect(&tally, relro != 0 && nc_relro != 0 && nc_relro->sh_addr >= relro->p_vaddr &&
+                                                   nc_relro->sh_addr + nc_relro->sh_size <= relro->p_vaddr + relro->p_memsz,
+                                       "named RELRO section stays inside PT_GNU_RELRO", tag);
+                for (uint32_t s = 0; s < BUSTER_ARRAY_LENGTH(set_names); s += 1)
+                {
+                    const Elf64_Shdr* sec = executable_test_section(&image, set_names[s]);
+                    const uint16_t shndx = sec != 0 ? (uint16_t)(sec - image.section_headers) : 0;
+                    Elf64_Sym def_sym = { 0 };
+                    const bool def_ok = shndx != 0 && executable_test_find_sym(&image, file, ".symtab", def_names[s], &def_sym) && def_sym.st_shndx == shndx;
+                    executable_test_expect(&tally, def_ok, "defined symbol keeps its named section st_shndx in .symtab", tag * 10 + s);
+                    if (!link_class_is_tls(set_classes[s]))
+                    {
+                        char start_text[32];
+                        char stop_text[32];
+                        snprintf(start_text, sizeof(start_text), "__start_%s", set_names[s]);
+                        snprintf(stop_text, sizeof(stop_text), "__stop_%s", set_names[s]);
+                        Elf64_Sym start_sym = { 0 };
+                        Elf64_Sym stop_sym = { 0 };
+                        const bool bounds_ok = shndx != 0 &&
+                                               executable_test_find_sym(&image, file, ".symtab", start_text, &start_sym) && start_sym.st_shndx == shndx &&
+                                               start_sym.st_value == sec->sh_addr &&
+                                               executable_test_find_sym(&image, file, ".symtab", stop_text, &stop_sym) && stop_sym.st_shndx == shndx &&
+                                               stop_sym.st_value == sec->sh_addr + sec->sh_size;
+                        executable_test_expect(&tally, bounds_ok, "__start_/__stop_ keep their named section st_shndx in .symtab", tag * 10 + s);
+                        if (modes[m].shared)
+                        {
+                            Elf64_Sym d_start = { 0 };
+                            Elf64_Sym d_stop = { 0 };
+                            const bool dyn_ok = shndx != 0 &&
+                                                executable_test_find_sym(&image, file, ".dynsym", start_text, &d_start) && d_start.st_shndx == shndx &&
+                                                executable_test_find_sym(&image, file, ".dynsym", stop_text, &d_stop) && d_stop.st_shndx == shndx;
+                            executable_test_expect(&tally, dyn_ok, "__start_/__stop_ keep their named section st_shndx in .dynsym", tag * 10 + s);
+                        }
+                    }
+                }
+                if (modes[m].emit_relocs)
+                {
+                    static const char* const rela_pairs[][2] = {
+                        { ".relanc_relro", "nc_relro" },
+                        { ".relanc_rw", "nc_rw" },
+                        { ".relanc_code", "nc_code" },
+                    };
+                    for (uint32_t r = 0; r < BUSTER_ARRAY_LENGTH(rela_pairs); r += 1)
+                    {
+                        const Elf64_Shdr* rela = executable_test_section(&image, rela_pairs[r][0]);
+                        const Elf64_Shdr* target = executable_test_section(&image, rela_pairs[r][1]);
+                        executable_test_expect(&tally, rela != 0 && target != 0 && rela->sh_type == SHT_RELA &&
+                                                           rela->sh_info == (uint32_t)(target - image.section_headers),
+                                               "per-run .rela<name> sh_info names its section", tag * 10 + r);
+                    }
+                }
+                if (!modes[m].dynamic && l == 0)
+                {
+                    executable_test_expect(&tally, executable_test_runs_fixture(directory, path.pointer, (const uint8_t*)"", 0),
+                                           "named-classes static executable runs", tag);
+                }
+            }
+            executable_test_link_end(&test);
+        }
+        arena_pop_to(scratch.arena, mark);
+    }
+    scratch_end(scratch);
+    if (!directory->keep)
+    {
+        unlink(path.pointer);
+    }
+    return executable_test_report(&tally);
+}
+
 // #1122: a thread-local atom and an ordinary one can't be one section's run in one output section, so a __start_/__stop_
 // bound of their name's is refused EXECUTABLE_ERROR_UNSUPPORTED with the bound symbol, not written wrong and not
 // mistaken for an allocation failure.
@@ -6050,6 +6418,7 @@ static int run_executable_tests(int argc, char** argv)
         passed = executable_test_hash(seed) && passed;
         passed = executable_test_programs(&directory, seed, id_order, (uint32_t)functions) && passed;
         passed = executable_test_bound_sections(&directory) && passed;
+        passed = executable_test_named_classes(&directory) && passed;
         passed = executable_test_slots(&directory) && passed;
         passed = executable_test_bound_conflict(&directory) && passed;
         passed = executable_test_bound_priorities() && passed;

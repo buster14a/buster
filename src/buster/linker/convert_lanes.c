@@ -1774,7 +1774,7 @@ static void foreign_link_lane(void* argument)
         }
         if (!state->reloc_all_checked)
         {
-            if (build->result.error == FOREIGN_LINK_ERROR_NONE && runtime_kind_is_dynamic_executable(build->kind) &&
+            if (build->result.error == FOREIGN_LINK_ERROR_NONE && !build->defer_copies && runtime_kind_is_dynamic_executable(build->kind) &&
                 build->has_shared_names && build->output->link.fixups.count > 1)
             {
                 const uint64_t words = 2 * (((uint64_t)build->output->link.symbols.count + 63) / 64);
@@ -1819,7 +1819,7 @@ static void foreign_link_lane(void* argument)
     }
     if (lane == 0)
     {
-        if (build->result.error == FOREIGN_LINK_ERROR_NONE && runtime_kind_is_dynamic_executable(build->kind))
+        if (build->result.error == FOREIGN_LINK_ERROR_NONE && !build->defer_copies && runtime_kind_is_dynamic_executable(build->kind))
         {
             const uint64_t marked = state->copied != 0 ? foreign_link_mark_copies_count(&build->output->link, state->copied) : 0;
             build->result = foreign_link_copies_marked(build->output, build->foreign, build->arena, build->scratch.arena, state->copied, marked, build->kind == RUNTIME_KIND_NO_PIE);
@@ -1847,7 +1847,7 @@ static void foreign_link_lane(void* argument)
         state->check_skipped = check_skipped;
         build->ends[FOREIGN_LINK_PHASE_COPIES] = os_now_ns();
     }
-    if (foreign_link_lanes_proceed(state) && !state->check_skipped)
+    if (foreign_link_lanes_proceed(state) && !state->check_skipped && !build->defer_copies)
     {
         const LinkError checked = link_check_lanes(&build->output->link);
         if (lane == 0 && checked != LINK_ERROR_NONE)
@@ -1872,11 +1872,12 @@ static void foreign_link_lane(void* argument)
             state->exports = BUSTER_ARENA_PUSH_ARRAY(build->arena, SymbolId, capacity);
             const bool versioned = output->copy_export_count != 0 || output->dynamic.version_defs != 0 || build->kind == RUNTIME_KIND_NO_PIE;
             state->export_versions = versioned ? BUSTER_ARENA_PUSH_ARRAY(build->arena, uint16_t, capacity) : 0;
-            state->canonical_bits = build->kind == RUNTIME_KIND_NO_PIE ?
+            const bool need_canonical = build->kind == RUNTIME_KIND_NO_PIE && !output->defer_copies;
+            state->canonical_bits = need_canonical ?
                                     BUSTER_ARENA_PUSH_ARRAY(build->scratch.arena, uint64_t, (output->link.symbols.count + 63) / 64) :
                                     0;
             if (state->export_marked == 0 || state->exports == 0 || (versioned && state->export_versions == 0) ||
-                (build->kind == RUNTIME_KIND_NO_PIE && state->canonical_bits == 0))
+                (need_canonical && state->canonical_bits == 0))
             {
                 build->result.error = FOREIGN_LINK_ERROR_MEMORY;
                 state->export_marked = 0;
@@ -1966,14 +1967,12 @@ static void foreign_link_lane(void* argument)
                 }
             }
         }
-        if (foreign_link_is_scripted(output))
+        if (output->version_script != 0)
         {
             // --version-script (#4989), as the exact finish applies it: unlisted names keep the marks above.
             for (uint32_t n = (uint32_t)mr.begin; n < mr.end; n += 1)
             {
-                const uint8_t* const bytes = foreign->names.bytes[n];
-                const uint32_t length = foreign->names.length[n];
-                const ForeignScriptDecision decision = foreign_link_script_decide(output, bytes, length);
+                const ForeignScriptDecision decision = output->version_script->decisions[n];
                 state->export_marked[n] = decision.matched ? (uint8_t)decision.global : state->export_marked[n];
                 marked_any = decision.matched && decision.global ? 1 : marked_any;
             }

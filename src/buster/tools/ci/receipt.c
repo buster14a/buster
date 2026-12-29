@@ -500,10 +500,10 @@ static const char* const linked_ways[] = { "linker", "daemon", "fallback" };
 // The rows of the C drivers' comparison are the corpora.
 static const char* const rows_corpora[] = { NULL };
 static const char* const rows_cxx[] = { "headers", NULL };
-// 20 rows of links, each input on the default lanes and on one, are made from linked_inputs. These are the relinks.
+// 20 rows of links, each input on the default lanes and on one, are made from linked_inputs. These are the relinks, and the mean of the noisy rows.
 static const char* const rows_linker[] = {
     "text-synth_o", "text-buster_self", "text-synthcpp_g", "fde-synth_o", "fde-buster_self", "letter-synth_o", "letter-buster_self", "letter-synthcpp_g", "shared-synth_o",
-    "shared-buster_self", "shared-synthcpp_g", "constant-buster_self", "grown-synth_o", "grown-buster_self", "grown-synthcpp_g", NULL,
+    "shared-buster_self", "shared-synthcpp_g", "constant-buster_self", "grown-synth_o", "grown-buster_self", "grown-synthcpp_g", "together", NULL,
 };
 
 static const ShippedProgram shipped[] = {
@@ -1645,6 +1645,7 @@ static const Fault faults[] = {
     { "a hot function that was never looked for", "sed -i '/result hot buster-cxx wf_lex_tile_core/d' hot.report", "hot buster-cxx wf_lex_tile_core is missing", true },
     { "one that has another name", "sed -i 's/result hot buster-opt wf_encode_flush/result hot buster-opt wf_encode_flash/' hot.report", "hot buster-opt wf_encode_flush is missing", true },
     { "a row that wasn't timed", "sed -i '/result speed buster-ld grown-synthcpp_g/d' speed.report", "speed buster-ld grown-synthcpp_g is missing", true },
+    { "the noisy rows without their mean", "sed -i '/result speed buster-ld together/d' speed.report", "speed buster-ld together is missing", true },
     { "a row that is there twice", "sed -i 's/^evidence result speed buster-ld raddbg-one .*/&\\n&/' speed.report", "speed buster-ld raddbg-one is there twice", true },
     { "a row that is over", "sed -i 's/buster-ld synth_o-one within/buster-ld synth_o-one over/' speed.report", "speed buster-ld synth_o-one in speed.report is `over`", true },
     { "a row that is undecided", "sed -i 's/buster-ld letter-synth_o within/buster-ld letter-synth_o undecided/' speed.report", "speed buster-ld letter-synth_o in speed.report is `undecided`", true },
@@ -1816,7 +1817,7 @@ static bool test_record(const char* directory, const Revision revisions[3])
     lines_add(&move, "evidence result move left pass");
     lines_add(&move, "evidence result move again pass");
     lines_add(&hand, "evidence result test a/hand pass");
-    const bool counted = code.count == 5u && objects.count == 24u && linked.count == 30u && speed.count == 36u && times.count == 7u && hot.count >= 5u;
+    const bool counted = code.count == 5u && objects.count == 24u && linked.count == 30u && speed.count == 37u && times.count == 7u && hot.count >= 5u;
     return counted && test_report(directory, "cc", &revisions[0], &revisions[2], "buster-cc", true, &spare) && rename(text_of("%s/cc.report", directory), text_of("%s/cc.spare", directory)) == 0 &&
            test_report(directory, "code", &revisions[1], &revisions[2], "buster-cc buster-opt buster-cxx buster-ld buster-ldc", false, &code) &&
            test_report(directory, "hot", &revisions[0], &revisions[2], "buster-cc buster-opt buster-cxx buster-ld buster-ldc", false, &hot) &&

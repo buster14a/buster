@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 
-// What one more declaration of a name at file scope may say (#6202, T4; C17 6.2.2, 6.2.7, 6.7p3-4, 6.7.2.3, 6.9p3-5).
+// What one more declaration of a name may say (#6202, T4; C17 6.2.2, 6.2.7, 6.7p3-4, 6.7.2.3, 6.9p3-5).
 // Included by compiler/lower.c, whose readers of declarations come here only with a name that means something already.
 // The design is docs/c-types-and-constants.md, "Redeclarations".
 
@@ -100,6 +100,7 @@ static void wf_declare_typedef_again_cold(WfEngine* eng, uint32_t id, WfType now
 // Whether the file declared the tag id, whose value is VAL, behind the body or parameter list that is being read, which doesn't mean it then
 // (#6172). A body that was queued or held back knows the numbers from before it, and a stored prototype has its own, which the tag knows. At
 // file scope a mention declares the tag, so that another kind behind it is an error all the same.
+BUSTER_WF_PRESERVE_COLD
 static bool wf_tag_is_later(const WfEngine* eng, uint32_t id, uint32_t val)
 {
     bool later = false;
@@ -119,23 +120,56 @@ static bool wf_tag_is_later(const WfEngine* eng, uint32_t id, uint32_t val)
     return later;
 }
 
+// The entry of the block that declares the tag id, whose binding is the visible one, or NULL at file scope.
+static WfTagUndo* wf_tag_entry(WfEngine* eng, uint32_t id)
+{
+    WfTagUndo* found = NULL;
+    for (uint32_t u = eng->tag_undo_count; found == NULL && u > 0u; u -= 1u)
+    {
+        found = eng->tag_undo[u - 1u].ident_id == id ? &eng->tag_undo[u - 1u] : NULL;
+    }
+    return found;
+}
+
+// Notes that the block which declares the tag id has its body behind token p.
+BUSTER_WF_PRESERVE_COLD
+static void wf_note_tag_body(WfEngine* eng, uint32_t id, uint32_t p)
+{
+    WfTagUndo* const entry = wf_tag_entry(eng, id);
+    if (entry != NULL)
+    {
+        entry->at = p + 1u;
+        entry->defined = 1u;
+    }
+}
+
 // wf_meet_tag's rest.
 BUSTER_WF_PRESERVE_COLD
 static void wf_meet_tag_cold(WfEngine* eng, uint32_t id, uint32_t p, uint32_t kind, bool is_known, bool defines)
 {
     const uint32_t val = eng->tag_struct_id[id];
-    const bool first = defines && wf_defines_first(eng, p);
     if (is_known && !wf_tag_is_later(eng, id, val))
     {
         wf_check_tag(eng, id, val, kind);
     }
-    if (first && val != 0u)
+    if (defines && is_known)
     {
-        // A struct's body may wait to be read.
-        const uint32_t sid = wf_tag_struct_sid_value(val);
-        const bool has_body = sid != 0u ? (eng->structs[sid].complete & 1u) != 0u || wf_si_is_lazy(&eng->structs[sid])
-                                        : eng->types->slots[wf_tag_enum_number(val)].info.word != 0u;
-        if (has_body)
+        const WfTagUndo* const entry = eng->local_scope_depth != 0u ? wf_tag_entry(eng, id) : NULL;
+        bool twice;
+        if (eng->local_scope_depth != 0u)
+        {
+            twice = entry != NULL && entry->defined != 0u && entry->at != p + 1u;
+        }
+        else
+        {
+            // A struct's body may wait to be read.
+            const uint32_t sid = wf_tag_struct_sid_value(val);
+            const bool has_body = sid != 0u ? (eng->structs[sid].complete & 1u) != 0u || wf_si_is_lazy(&eng->structs[sid])
+                                            : val != 0u && eng->types->slots[wf_tag_enum_number(val)].info.word != BUSTER_WF_ENUM_OPEN;
+            const bool first = wf_defines_first(eng, p);
+            twice = first && has_body;
+        }
+        if (twice)
         {
             wf_refuse_again_cold(eng, id, BUSTER_WF_AGAIN_TWICE);
         }
@@ -150,45 +184,61 @@ static void wf_declare_enumerator_again_cold(WfEngine* eng, uint32_t id)
     wf_refuse_again_cold(eng, id, wf_bind_is_imm(known) || wf_bind_is_enum_const(known) ? BUSTER_WF_AGAIN_TWICE : BUSTER_WF_AGAIN_KIND);
 }
 
-// Ends the scope of a parameter list, or of an old-style definition's declarations, that declared tags or enumerators: they are the undo
-// logs' entries from the two marks on. A list that belongs to a definition gives them to the function's body too (C17 6.2.1p4), which is
-// read later, so those of a list outside of every function are noted for wf_keep_list_names_cold.
+// Ends the scope of a parameter list, or of an old-style definition's declarations, whose entries in the undo logs are those from the two
+// marks on. The tags and enumerators among them are the function's body's too, if the list belongs to a definition (C17 6.2.1p4). That is
+// read later, so those of a list outside of every function are noted for wf_keep_list_names_cold. None may have the name of one of the
+// COUNT parameters with these identifier words. Returns whether there are any.
 BUSTER_WF_PRESERVE_COLD
-static void wf_leave_list_cold(WfEngine* eng, uint32_t mark, uint32_t tag_mark)
+static bool wf_leave_list_cold(WfEngine* eng, uint32_t mark, uint32_t tag_mark, const uint32_t* params, uint32_t count)
 {
-    if (eng->local_scope_depth == 0u)
+    const uint32_t tags = eng->tag_undo_count - tag_mark;
+    const uint32_t entries = tags + eng->undo_count - mark;
+    const bool is_kept = eng->local_scope_depth == 0u;
+    uint32_t declared = 0u;
+    if (is_kept && eng->list_names == NULL)
     {
-        const uint32_t tags = eng->tag_undo_count - tag_mark;
-        const uint32_t count = tags + eng->undo_count - mark;
-        if (eng->list_names == NULL)
+        void* const m = mmap(NULL, BUSTER_WF_MAX_LIST_NAMES * sizeof(WfListName), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        eng->list_names = m != MAP_FAILED ? (WfListName*)m : NULL;
+    }
+    if (is_kept && (eng->list_names == NULL || entries > BUSTER_WF_MAX_LIST_NAMES - eng->list_names_kept))
+    {
+        wf_fail_cold(eng, "no room for the tags and enumerators that parameter lists declare");
+    }
+    for (uint32_t i = 0u; !eng->failed && i < entries; i += 1u)
+    {
+        const bool is_tag = i < tags;
+        const uint32_t u = mark + i - tags;
+        const uint32_t id = is_tag ? eng->tag_undo[tag_mark + i].ident_id : eng->undo[u].ident_id;
+        const WfBind value = is_tag ? eng->tag_struct_id[id] : eng->binds[id];
+        // A parameter that something in the list names is in the log too.
+        const bool is_enumerator = !is_tag && ((eng->undo_at[u] - 1u) & BUSTER_WF_UNDO_AT_ENUMERATOR) != 0u && eng->undo_at[u] != 0u;
+        for (uint32_t a = 0u; is_enumerator && a < count; a += 1u)
         {
-            void* const m = mmap(NULL, BUSTER_WF_MAX_LIST_NAMES * sizeof(WfListName), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-            eng->list_names = m != MAP_FAILED ? (WfListName*)m : NULL;
-        }
-        if (eng->list_names == NULL || count > BUSTER_WF_MAX_LIST_NAMES - eng->list_names_kept)
-        {
-            wf_fail_cold(eng, "no room for the tags and enumerators that parameter lists declare");
-        }
-        else
-        {
-            WfListName* const names = eng->list_names + eng->list_names_kept;
-            for (uint32_t i = 0u; i < count; i += 1u)
+            if ((params[a] & BUSTER_WF_PARAM_ID_MASK) == id)
             {
-                const bool is_tag = i < tags;
-                const uint32_t id = is_tag ? eng->tag_undo[tag_mark + i].ident_id : eng->undo[mark + i - tags].ident_id;
-                names[i] = (WfListName){
-                    .value = is_tag ? eng->tag_struct_id[id] : eng->binds[id],
-                    .id = id,
-                    .is_tag = is_tag,
-                    .is_new = is_tag && eng->tag_undo[tag_mark + i].prev == 0u,
-                };
+                wf_refuse_again_cold(eng, id, BUSTER_WF_AGAIN_SCOPE);
             }
-            eng->list_name_count = eng->list_names_kept + count;
-            eng->list_declares = true;
         }
+        if (is_kept && (is_tag || is_enumerator))
+        {
+            eng->list_names[eng->list_names_kept + declared] = (WfListName){
+                .value = value,
+                .id = id,
+                .is_tag = is_tag,
+                .is_new = is_tag && eng->tag_undo[tag_mark + i].prev == 0u,
+                .is_defined = is_tag && eng->tag_undo[tag_mark + i].defined != 0u,
+            };
+        }
+        declared += is_tag || is_enumerator ? 1u : 0u;
+    }
+    if (is_kept && declared != 0u)
+    {
+        eng->list_name_count = eng->list_names_kept + declared;
+        eng->list_declares = true;
     }
     wf_bind_pop_to(eng, mark);
     wf_tag_pop_to(eng, tag_mark);
+    return declared != 0u;
 }
 
 // The list that was just left, with names of its own, is that of the definition of fn, which may have been read before.
@@ -213,7 +263,7 @@ static void wf_hide_list_tags_cold(WfEngine* eng, uint32_t fn)
         const WfListName name = eng->list_names[i];
         if (name.fn == fn && name.is_new && eng->tag_struct_id[name.id] != 0u)
         {
-            wf_tag_bind_local(eng, name.id, 0u, 0u);
+            wf_tag_bind_local(eng, name.id, 0u, 0u, 0u);
         }
     }
 }
@@ -226,20 +276,23 @@ static void wf_forget_names_cold(WfEngine* eng, uint32_t mark, uint32_t tag_mark
     wf_tag_pop_to(eng, tag_mark);
 }
 
-// Binds what the parameter list of fn declared, where its body begins: both are in the scope of the body's outermost block.
+// Binds what the parameter list of fn declared, where its body begins: both are in the scope of the body's outermost block, whose `{`, at
+// token BRACE, stands for them.
 BUSTER_WF_PRESERVE_COLD
-static void wf_enter_list_names_cold(WfEngine* eng, uint32_t fn)
+static void wf_enter_list_names_cold(WfEngine* eng, uint32_t fn, uint32_t brace)
 {
     for (uint32_t i = 0u; i < eng->list_names_kept; i += 1u)
     {
         const WfListName name = eng->list_names[i];
         if (name.fn == fn && name.is_tag)
         {
-            wf_tag_bind_local(eng, name.id, (uint32_t)name.value, UINT32_C(1) << 8);
+            wf_tag_bind_local(eng, name.id, (uint32_t)name.value, UINT32_C(1) << 8, brace + 1u);
+            eng->tag_undo[eng->tag_undo_count - 1u].defined = name.is_defined ? 1u : 0u;
         }
         else if (name.fn == fn)
         {
             wf_bind_push(eng, name.id, name.value, 0u);
+            eng->undo_at[eng->undo_count - 1u] = brace + 1u;
         }
     }
 }
@@ -601,6 +654,10 @@ static WfFnAgain wf_compare_fn_again_cold(WfEngine* eng, uint32_t id, const WfFn
     b.open = b.open && !(d->defines && !a.open);
     wf_param_words(eng, b.words, read->dst_ptys, read->dst_pids, b.count);
     const bool one_result = wf_type_is_one(before, now);
+    if (a.listed && a.count == 0u && !b.open && !d->old_style && b.count != 0u && !b.variadic)
+    {
+        a.listed = wf_empty_list_counts_cold(eng, id, now);
+    }
     if ((own_tag && !a.open) || !(one_result || wf_type_compatible(eng, before, now)) || !wf_fn_params_match_cold(eng, &a, &b, d->old_style, &both))
     {
         wf_refuse_again_cold(eng, id, BUSTER_WF_AGAIN_TYPE);
@@ -715,6 +772,14 @@ static WfFnAgain wf_declare_fn_by_types_cold(WfEngine* eng, uint32_t id, uint32_
     return again;
 }
 
+// The same for a declaration that is like the one before. Nothing reads its list, so it is read if two parameters may have one name.
+BUSTER_WF_PRESERVE_COLD
+static WfFnAgain wf_declare_fn_alike_cold(WfEngine* eng, uint32_t id, uint32_t result, uint32_t p, uint32_t flags, uint32_t count)
+{
+    const bool repeats = wf_proto_names_repeat(eng->tile->kind + p + 1u, eng->tile->data + p + 1u, count);
+    return repeats ? wf_declare_fn_by_types_cold(eng, id, result, p, flags) : WF_FN_SAME;
+}
+
 // Declares id, whose name has a meaning already, as a function with this result, whose `(` is at token p of the tile. flags are
 // wf_lower_tile's. Most of these are definitions behind their prototypes, spelled alike, which this is written for.
 BUSTER_WF_WARM_FE
@@ -746,6 +811,10 @@ static WfFnAgain wf_declare_fn_by_tokens(WfEngine* eng, uint32_t id, uint32_t re
         const bool same = alike == WF_ALIKE_TAGS ? !wf_params_declare_tag(eng, eng->tile->kind + list, eng->tile->data + list, count)
                                                  : (waits | differs) == 0u && count == 1u && eng->tile->kind[list] == WF_TOK_KW_VOID && wf_bind_fn_takes_none(known);
         again = same ? WF_FN_SAME : wf_declare_fn_by_types_cold(eng, id, result, p, flags);
+    }
+    if (BUSTER_UNLIKELY(eng->tile->kind[list + count + 1u] != WF_TOK_LBRACE || (flags & 4u) != 0u) && again == WF_FN_SAME && count > 3u)
+    {
+        again = wf_declare_fn_alike_cold(eng, id, result, p, flags, count);
     }
     return again;
 }
@@ -819,5 +888,636 @@ static void wf_check_defined_once_cold(WfEngine* eng)
             wf_refuse_again_cold(eng, id, BUSTER_WF_AGAIN_TWICE);
         }
         seen[id / 64u] |= (uint64_t)!gnu_inline << (id % 64u);
+    }
+}
+
+// The last entry of the undo log that the name id has in this function, or UINT32_MAX.
+static uint32_t wf_undo_of(const WfEngine* eng, uint32_t id)
+{
+    _Static_assert(sizeof(WfUndo) == 16u && offsetof(WfUndo, ident_id) == 0u, "four entries in a vector");
+    const __m512i want = _mm512_set1_epi32((int)id);
+    uint32_t found = UINT32_MAX;
+    uint32_t end = eng->undo_count;
+    while (found == UINT32_MAX && end > eng->undo_base)
+    {
+        const uint32_t start = end - eng->undo_base > 4u ? end - 4u : eng->undo_base;
+        const __mmask16 in = (__mmask16)_bzhi_u32(0x1111u, 4u * (end - start));
+        const uint32_t hit = _mm512_mask_cmpeq_epi32_mask(in, _mm512_maskz_loadu_epi32(in, eng->undo + start), want);
+        found = hit != 0u ? start + (31u - (uint32_t)_lzcnt_u32(hit)) / 4u : UINT32_MAX;
+        end = start;
+    }
+    return found;
+}
+
+// The innermost scope that token at stands in within its block (C17 6.2.1p4): the depth of the block's braces, and in the low half 0 for the
+// block itself, or the keyword of an `if`, `else`, `while`, `switch`, `do` or `for` around it. Such a statement is a block, and so is what it
+// controls without braces (6.8.4p3, 6.8.5p5), which the lowest bit says. The braces of an enum or a struct are no scope. The body's `{`
+// stands for its function's parameters.
+BUSTER_WF_PRESERVE_COLD
+static uint64_t wf_scope_of_token_cold(const WfTile* tile, uint32_t at)
+{
+    const uint8_t* const kinds = tile->kind;
+    uint32_t depth = tile->brace_depth[at];
+    uint32_t statement = 0u;
+    bool done = kinds[at] == WF_TOK_LBRACE;
+    for (uint32_t u = at; !done && u > 0u;)
+    {
+        u -= 1u;
+        const uint8_t kind = kinds[u];
+        const uint8_t before = u != 0u ? kinds[u - 1u] : (uint8_t)WF_TOK_EOF;
+        if (kind == WF_TOK_RPAREN || kind == WF_TOK_RBRACKET || kind == WF_TOK_RBRACE)
+        {
+            u = wf_group_start(kinds, u);
+            // What a compound statement ends, and not an initializer or a type.
+            const uint32_t head = u != 0u && kinds[u - 1u] == WF_TOK_RPAREN ? wf_group_start(kinds, u - 1u) : 0u;
+            const uint8_t front = u != 0u ? kinds[u - 1u] : (uint8_t)WF_TOK_EOF;
+            done = kind == WF_TOK_RBRACE && (front == WF_TOK_SEMI || front == WF_TOK_LBRACE || front == WF_TOK_RBRACE || front == WF_TOK_COLON ||
+                                             wf_tok_controls(front) || (head != 0u && wf_tok_controls(kinds[head - 1u])));
+        }
+        else if (kind == WF_TOK_LBRACE)
+        {
+            const bool is_type = wf_tok_is_tag_kw(before) || (before == WF_TOK_IDENT && u > 1u && wf_tok_is_tag_kw(kinds[u - 2u]));
+            depth -= is_type ? 1u : 0u;
+            done = !is_type;
+        }
+        else if (kind == WF_TOK_LPAREN && wf_tok_controls(before))
+        {
+            statement = 2u * u;
+            done = true;
+        }
+        else if (kind == WF_TOK_SEMI)
+        {
+            const uint32_t loop = wf_for_of_clause_cold(tile, u);
+            statement = loop != 0u ? 2u * (loop + 1u) : 0u;
+            done = true;
+        }
+        else if (wf_tok_controls(kind))
+        {
+            statement = 2u * (u + 1u) + 1u;
+            done = true;
+        }
+    }
+    return (uint64_t)depth << 32 | statement;
+}
+
+// Whether two declarations, neither of which has left scope, stand in one, by tokens as in wf_declare_local.
+static bool wf_same_scope_cold(const WfTile* tile, uint32_t a, uint32_t b)
+{
+    return wf_scope_of_token_cold(tile, a & ~BUSTER_WF_UNDO_AT_ENUMERATOR) == wf_scope_of_token_cold(tile, b & ~BUSTER_WF_UNDO_AT_ENUMERATOR);
+}
+
+// Whether the last scope that declared the tag id is the one of token p, whose wf_tag_scope_at is SCOPE. In a parameter list that says it
+// all, and in a block the parentheses that a tag stands in are none.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_tag_is_here_cold(WfEngine* eng, uint32_t id, uint32_t p, uint32_t scope)
+{
+    const WfTagUndo* const entry = wf_tag_entry(eng, id);
+    bool here = entry != NULL && entry->scope == scope;
+    if (entry != NULL && entry->at != 0u && ((entry->scope | scope) & BUSTER_WF_TAG_SCOPE_LIST) == 0u)
+    {
+        here = wf_same_scope_cold(eng->tile, entry->at - 1u, p);
+    }
+    return here;
+}
+
+// Whether a name with the binding b has linkage: a function, or an object without a place of its own, which a block's static one has.
+static inline bool wf_local_is_linked(WfBind b)
+{
+    const uint32_t kind = wf_bind_sym_kind(b);
+    const bool object = (kind >= WF_SYM_GLOBAL_DATA && kind <= WF_SYM_GLOBAL_BSS) || kind == WF_SYM_TLS;
+    return kind == WF_SYM_FUNC || (object && (b >> 32) == 0u);
+}
+
+// The name id means something already where the declaration at token at, as wf_declare_local has it, binds it to a type with this code.
+// Refuses it if the same scope has declared the name, but for a typedef of the same type and for what has linkage (C17 6.7p3).
+BUSTER_WF_PRESERVE_COLD
+static void wf_declare_local_again_cold(WfEngine* eng, uint32_t id, WfBind bind, WfTypeCode code, uint32_t at)
+{
+    const uint32_t u = wf_undo_of(eng, id);
+    const uint32_t before_at = u != UINT32_MAX ? eng->undo_at[u] : 0u;
+    // One declarator can bind its name again, as a static array gets its size from its initializer, and an enum in a constant can be read more
+    // than once.
+    const bool read_again = before_at == at + 1u;
+    if (before_at != 0u && !read_again && wf_same_scope_cold(eng->tile, before_at - 1u, at))
+    {
+        const WfBind known = eng->binds[id];
+        const WfType before = wf_type_make(wf_val_type(known), wf_ident_code(eng, id));
+        const WfType now = wf_type_make(wf_val_type(bind), code);
+        const bool was_typedef = wf_bind_sym_kind(known) == WF_SYM_TYPEDEF;
+        const bool is_typedef = wf_bind_sym_kind(bind) == WF_SYM_TYPEDEF;
+        if (was_typedef && is_typedef)
+        {
+            if (wf_ty_varies_cold(eng, before.word, false) || wf_ty_varies_cold(eng, now.word, false))
+            {
+                wf_refuse_again_cold(eng, id, BUSTER_WF_AGAIN_VARIES);
+            }
+            else if (!wf_type_same(eng, before, now))
+            {
+                wf_refuse_again_cold(eng, id, BUSTER_WF_AGAIN_TYPE);
+            }
+        }
+        else if (!wf_local_is_linked(known) || !wf_local_is_linked(bind))
+        {
+            wf_refuse_again_cold(eng, id, was_typedef != is_typedef ? BUSTER_WF_AGAIN_KIND : BUSTER_WF_AGAIN_SCOPE);
+        }
+    }
+}
+
+// A block declares the function id, whose result has the type word RESULT, which can't vary (C17 6.7.6.2p2).
+BUSTER_WF_PRESERVE_COLD
+static void wf_check_block_fn_cold(WfEngine* eng, uint32_t id, uint32_t result)
+{
+    if (wf_ty_varies_cold(eng, result, false))
+    {
+        wf_refuse_again_cold(eng, id, BUSTER_WF_BLOCK_VARIES);
+    }
+}
+
+// wf_proto_names_repeat's precise half, for a list with an identifier that stands in it twice. A name stands in front of `,`, `[`, `)` or
+// the list's end, and isn't what a parameter or a parenthesis begins with but for qualifiers, nor a tag. In an array's size, and in the
+// list of a function that is a parameter, that can be another name, so the list has to be read to tell.
+BUSTER_WF_END
+static bool wf_proto_names_repeat_warm(const uint8_t* kinds, const uint32_t* datas, uint32_t count)
+{
+    const __m256i k = _mm256_maskz_loadu_epi8(_bzhi_u32(~UINT32_C(0), count), kinds);
+    const uint32_t idents = _mm256_cmpeq_epi8_mask(k, _mm256_set1_epi8((char)WF_TOK_IDENT));
+    const uint32_t commas = _mm256_cmpeq_epi8_mask(k, _mm256_set1_epi8((char)WF_TOK_COMMA));
+    const uint32_t opens = _mm256_cmpeq_epi8_mask(k, _mm256_set1_epi8((char)WF_TOK_LPAREN));
+    const uint32_t closes = _mm256_cmpeq_epi8_mask(k, _mm256_set1_epi8((char)WF_TOK_RPAREN)) |
+                            _mm256_cmpeq_epi8_mask(k, _mm256_set1_epi8((char)WF_TOK_LBRACKET));
+    const uint32_t quals = _mm256_cmpeq_epi8_mask(k, _mm256_set1_epi8((char)WF_TOK_KW_CONST)) |
+                           _mm256_cmpeq_epi8_mask(k, _mm256_set1_epi8((char)WF_TOK_KW_VOLATILE));
+    const uint32_t tags = _mm256_mask_cmple_epu8_mask(~UINT32_C(0), _mm256_sub_epi8(k, _mm256_set1_epi8((char)WF_TOK_KW_STRUCT)), _mm256_set1_epi8(2));
+    // A carry goes from the first token of each over its qualifiers to the next one.
+    const uint32_t starts = ((commas | opens) << 1) | 1u;
+    const uint32_t first = (starts + quals) & ~quals;
+    const uint32_t ends = ((commas | closes) >> 1) | (UINT32_C(1) << ((count - 1u) & 31u));
+    return wf_names_repeated(wf_pack_values(datas, idents & ends & ~first & ~(tags << 1)), 16u) != 0u;
+}
+
+// Reads the parameters of the prototype WAITS of eng->lazy_protos, whose name can have been declared again since it was stored.
+BUSTER_WF_PRESERVE_COLD
+static void wf_read_stored_proto_cold(WfEngine* eng, uint32_t waits)
+{
+    const uint32_t id = eng->lazy_protos[waits].name_id;
+    const uint16_t later = eng->fn_proto_idx[id];
+    const WfBind bind = eng->binds[id];
+    const WfTypeCode code = wf_ident_code(eng, id);
+    wf_set_fn_proto_idx(eng, id, (uint16_t)waits);
+    wf_materialize_fn_proto_cold(eng, id);
+    if (later != waits)
+    {
+        wf_set_bind(eng, id, bind);
+        wf_set_ty_extra(eng, id, code);
+        wf_set_fn_proto_idx(eng, id, later);
+    }
+}
+
+// Reads those of the prototypes stored since the last call whose lists may have one name twice, which refuses them (C17 6.7p3). Once a tile:
+// the readers that store them are the hottest that a file's declarations have.
+BUSTER_WF_WARM_FE
+static void wf_check_stored_protos(WfEngine* eng)
+{
+    const uint32_t count = eng->lazy_proto_count;
+    for (uint32_t i = eng->protos_checked + 1u; i <= count; i += 1u)
+    {
+        const WfLazyProto proto = eng->lazy_protos[i];
+        const bool in_tile = (proto.tok_off & BUSTER_WF_LAZY_IN_TILE_BIT) != 0u;
+        const uint32_t off = proto.tok_off & ~BUSTER_WF_LAZY_IN_TILE_BIT;
+        const uint8_t* const kinds = in_tile ? eng->main_tile->kind_buf0 + off : eng->lazy_tok_k + off;
+        const uint32_t* const datas = in_tile ? eng->main_tile->base_data + off : eng->lazy_tok_d + off;
+        if (BUSTER_UNLIKELY(wf_proto_names_repeat(kinds, datas, proto.tok_len)))
+        {
+            wf_read_stored_proto_cold(eng, i);
+        }
+    }
+    eng->protos_checked = count;
+}
+
+// Refuses the first of the count parameters with these identifier words that has the name of one before it (C17 6.7p3).
+BUSTER_WF_PRESERVE_COLD
+static void wf_refuse_repeated_param_cold(WfEngine* eng, const uint32_t* words, uint32_t count)
+{
+    for (uint32_t i = 1u; i < count; i += 1u)
+    {
+        const uint32_t id = words[i] & BUSTER_WF_PARAM_ID_MASK;
+        bool repeated = false;
+        for (uint32_t k = 0u; id != 0u && k < i; k += 1u)
+        {
+            repeated = repeated || (words[k] & BUSTER_WF_PARAM_ID_MASK) == id;
+        }
+        if (repeated)
+        {
+            wf_refuse_again_cold(eng, id, BUSTER_WF_AGAIN_PARAM);
+        }
+    }
+}
+
+// The parameter id, of this type, comes into scope in its list, where only its type can be asked for.
+BUSTER_WF_PRESERVE_COLD
+static void wf_declare_param_cold(WfEngine* eng, uint32_t id, WfType type)
+{
+    const WfBind bind = wf_bind_local_stack(0, type.word);
+    if (eng->binds[id] != bind || wf_ident_code(eng, id) != type.code)
+    {
+        wf_bind_push(eng, id, bind, type.code);
+    }
+}
+
+// Binds those of the COUNT parameters with these identifier words and types that the one at token p names: a parameter is in scope
+// behind its own declarator, in the rest of its list too (C17 6.2.1p4, p7).
+BUSTER_WF_PRESERVE_COLD
+static void wf_enter_params_cold(WfEngine* eng, uint32_t p, uint32_t limit, const uint32_t* ids, const uint32_t* types, uint32_t count)
+{
+    const WfTile* const tile = eng->tile;
+    uint32_t depth = 0u;
+    bool in_param = count != 0u;
+    for (uint32_t t = p; in_param && t < limit; t += 1u)
+    {
+        const uint8_t kind = tile->kind[t];
+        const bool opens = kind == WF_TOK_LPAREN || kind == WF_TOK_LBRACKET || kind == WF_TOK_LBRACE;
+        const bool closes = kind == WF_TOK_RPAREN || kind == WF_TOK_RBRACKET || kind == WF_TOK_RBRACE;
+        in_param = depth != 0u || (!closes && kind != WF_TOK_COMMA);
+        depth += opens ? 1u : 0u;
+        depth -= closes && in_param ? 1u : 0u;
+        for (uint32_t i = 0u; in_param && kind == WF_TOK_IDENT && i < count; i += 1u)
+        {
+            if ((ids[i] & BUSTER_WF_PARAM_ID_MASK) == tile->data[t])
+            {
+                wf_declare_param_cold(eng, tile->data[t], wf_type_make(types[i], (WfTypeCode)(ids[i] >> BUSTER_WF_PARAM_CODE_SHIFT)));
+            }
+        }
+    }
+}
+
+// The function id with this result and these parameters, as a binding with its type's code. The name keeps its own.
+BUSTER_WF_PRESERVE_COLD
+static WfBind wf_fn_bind_of_params_cold(WfEngine* eng, uint32_t id, WfType result, const WfFnParams* params)
+{
+    const WfBind was = eng->binds[id];
+    const WfTypeCode was_code = wf_ident_code(eng, id);
+    wf_bind_fn_params_cold(eng, id, result, params);
+    const WfBind made = eng->binds[id];
+    wf_set_bind(eng, id, was);
+    wf_set_ty_extra(eng, id, was_code);
+    return made;
+}
+
+// Whether a name without linkage hides the file's id from the block that is being read, by the entry FIRST of the undo log, the name's first.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_file_is_hidden_cold(const WfEngine* eng, uint32_t id, uint32_t first)
+{
+    bool hidden = first < eng->undo_count && !wf_local_is_linked(eng->binds[id]);
+    for (uint32_t u = first + 1u; !hidden && u < eng->undo_count; u += 1u)
+    {
+        hidden = eng->undo[u].ident_id == id && !wf_local_is_linked(eng->undo[u].prev);
+    }
+    return hidden;
+}
+
+// Whether the function id has a prototype that waits, and stands behind the function that is being read.
+static bool wf_proto_is_later(const WfEngine* eng, uint32_t id)
+{
+    const uint16_t waits = eng->fn_proto_idx[id];
+    return waits != 0u && !wf_proto_is_known(eng, waits);
+}
+
+// Whether two types of the array id differ in its size alone, which only its initializer gives in the file: `extern int x[4];` in a block in front
+// of `int x[] = { 1, 2, 3 };`. clang and gcc compare the block's declaration with `int x[]` there. C17 leaves the difference undefined
+// (6.2.7p2). A function that is read late can't tell on which side of the initializer it stands, so none is refused.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_only_count_differs_cold(WfEngine* eng, uint32_t id, WfType a, WfType b)
+{
+    return (wf_ident_link(eng, id) & BUSTER_WF_LINK_LOG_COUNTED) != 0u && wf_type_is_array(a) && wf_type_is_array(b) &&
+           wf_type_compatible(eng, wf_type_element(eng, a), wf_type_element(eng, b));
+}
+
+// What is wrong if a and b are two declarations of the name in a->id, an object or a function, or NULL: every one with linkage means the
+// same thing, with a compatible type (C17 6.2.2p2, 6.2.7p2, 6.7.1p3). a's type becomes the composite one (C17 6.2.7p3).
+BUSTER_WF_PRESERVE_COLD
+static const char* wf_join_linked_cold(WfEngine* eng, WfLinkedName* a, WfBind b, WfTypeCode code)
+{
+    const char* why = NULL;
+    const uint32_t kind_a = wf_bind_sym_kind(a->bind);
+    const uint32_t kind_b = wf_bind_sym_kind(b);
+    const bool function = kind_a == WF_SYM_FUNC;
+    WfType ta = wf_type_make(wf_val_type(a->bind), a->code);
+    WfType tb = wf_type_make(wf_val_type(b), code);
+    if (function)
+    {
+        // A function's type has its result's without the result's own qualifiers (C17 6.7.6.3p5).
+        ta = wf_type_plain(eng, ta);
+        tb = wf_type_plain(eng, tb);
+    }
+    const bool one = wf_type_is_one(ta, tb);
+    if (function != (kind_b == WF_SYM_FUNC))
+    {
+        why = BUSTER_WF_AGAIN_KIND;
+    }
+    else if (!one && !wf_type_compatible(eng, ta, tb))
+    {
+        why = wf_only_count_differs_cold(eng, a->id, ta, tb) ? NULL : BUSTER_WF_AGAIN_TYPE;
+    }
+    else if (function)
+    {
+        WfFnParams pa;
+        WfFnParams pb;
+        WfFnParams both;
+        wf_fn_params_of_bind_cold(eng, a->bind, &pa);
+        wf_fn_params_of_bind_cold(eng, b, &pb);
+        // clang and gcc forget an empty list at any `int f();`, also one in a block that isn't read yet (wf_empty_list_counts_cold).
+        pa.listed = pa.listed && pa.count != 0u;
+        pb.listed = pb.listed && pb.count != 0u;
+        // An old-style definition's go first, wherever it stands.
+        const bool swap = pb.listed;
+        if (!wf_fn_params_match_cold(eng, swap ? &pb : &pa, swap ? &pa : &pb, false, &both))
+        {
+            why = BUSTER_WF_AGAIN_TYPE;
+        }
+        else if (!one || pa.open != both.open || memcmp(both.words, pa.words, (size_t)both.count * sizeof(uint32_t)) != 0)
+        {
+            const WfType result = wf_type_composite(eng, ta, tb);
+            a->bind = wf_fn_bind_of_params_cold(eng, a->id, result, &both);
+            a->code = result.code;
+        }
+    }
+    else if ((kind_a == WF_SYM_TLS) != (kind_b == WF_SYM_TLS))
+    {
+        why = BUSTER_WF_AGAIN_THREAD;
+    }
+    else if (!one)
+    {
+        const WfType both = wf_type_composite(eng, ta, tb);
+        a->bind = wf_bind_retyped(a->bind, both.word);
+        a->code = both.code;
+    }
+    return why;
+}
+
+// Whether the binding b, which the file gives the name id, is of an object or a function, and in *is_static whether that is static.
+static bool wf_file_is_linked(const WfEngine* eng, uint32_t id, WfBind b, bool* is_static)
+{
+    const uint32_t kind = wf_bind_sym_kind(b);
+    const uint32_t si = eng->ident_sym_idx[id];
+    const bool object = (kind >= WF_SYM_GLOBAL_DATA && kind <= WF_SYM_GLOBAL_BSS) || kind == WF_SYM_TLS;
+    *is_static = kind == WF_SYM_FUNC ? wf_bind_fn_is_static(b) : object && si != 0u && eng->syms[si].bind == STB_LOCAL;
+    return object || kind == WF_SYM_FUNC;
+}
+
+// The row of eng->linked for the name id, or a new one with this binding and code. NULL without memory.
+BUSTER_WF_PRESERVE_COLD
+static WfLinkedName* wf_linked_row_cold(WfEngine* eng, uint32_t id, WfBind bind, WfTypeCode code)
+{
+    WfLinkedName* row = NULL;
+    if (eng->linked == NULL)
+    {
+        void* const m = mmap(NULL, sizeof(WfLinkedNames), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        eng->linked = m != MAP_FAILED ? (WfLinkedNames*)m : NULL;
+    }
+    if (eng->linked == NULL)
+    {
+        wf_fail_cold(eng, "out of memory for what blocks declare with linkage");
+    }
+    else
+    {
+        const uint32_t known = eng->linked->row_of[id];
+        row = &eng->linked->rows[known != 0u ? known - 1u : eng->linked_count];
+        if (known == 0u)
+        {
+            *row = (WfLinkedName){ .id = id, .code = code, .bind = bind };
+            eng->linked_count += 1u;
+            eng->linked->row_of[id] = eng->linked_count;
+        }
+    }
+    return row;
+}
+
+// The function id has a definition with an empty list, and a prototype with parameters stands behind it at file scope. Returns whether that
+// is an error (C17 6.7.6.3p15). It is none for clang and gcc where a block has declared `int f();`. One in a function that isn't read
+// yet shows at the unit's end (wf_check_linked_cold).
+BUSTER_WF_PRESERVE_COLD
+static bool wf_empty_list_counts_cold(WfEngine* eng, uint32_t id, WfType result)
+{
+    wf_flush_queued_fns(eng);
+    bool waits = eng->inl_def_count != 0u;
+#if BUSTER_WF_OPT
+    waits = waits || (eng->opt != NULL && eng->opt->store.fn_count != 0u);
+#endif
+    WfLinkedName* const row = wf_linked_row_cold(eng, id, wf_bind_func_open(result.word), result.code);
+    if (row != NULL)
+    {
+        row->flags |= BUSTER_WF_LINKED_EMPTY | BUSTER_WF_LINKED_FILES;
+    }
+    return !waits && row != NULL && (row->flags & BUSTER_WF_LINKED_OPEN) == 0u;
+}
+
+// The first entry that the name id has in the undo log since the scopes that are hidden, or undo_count.
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_first_undo_of_cold(const WfEngine* eng, uint32_t id)
+{
+    const __m512i want = _mm512_set1_epi32((int)id);
+    uint32_t found = UINT32_MAX;
+    for (uint32_t u = 0u; found == UINT32_MAX && u < eng->undo_count; u += 4u)
+    {
+        const __mmask16 in = (__mmask16)_bzhi_u32(0x1111u, 4u * (eng->undo_count - u < 4u ? eng->undo_count - u : 4u));
+        const uint32_t hit = _mm512_mask_cmpeq_epi32_mask(in, _mm512_maskz_loadu_epi32(in, eng->undo + u), want);
+        found = hit != 0u ? u + _tzcnt_u32(hit) / 4u : UINT32_MAX;
+    }
+    return found != UINT32_MAX ? found : eng->undo_count;
+}
+
+// Forgets what blocks have declared with linkage, for the next unit.
+BUSTER_WF_PRESERVE_COLD
+static void wf_forget_linked_cold(WfEngine* eng)
+{
+    for (uint32_t i = 0u; i < eng->linked_count; i += 1u)
+    {
+        eng->linked->row_of[eng->linked->rows[i].id] = 0u;
+    }
+    for (uint32_t i = 0u; i < eng->linked_noted; i += 1u)
+    {
+        eng->linked->is_noted[eng->linked->noted[i]] = 0u;
+    }
+    eng->linked_count = 0u;
+    eng->linked_noted = 0u;
+    eng->linked_readings = 0u;
+    eng->linked_changes = 0u;
+    eng->linked_quiet = false;
+}
+
+// wf_linked_end's rest.
+BUSTER_WF_PRESERVE_COLD
+static void wf_linked_end_cold(WfEngine* eng, const WfLinkedReading* reading, bool whole)
+{
+    if (whole)
+    {
+        eng->linked->is_noted[reading->fn] = 1u;
+        eng->linked->noted[eng->linked_noted] = reading->fn;
+        eng->linked_noted += 1u;
+        eng->linked_changes = eng->linked_readings != 0u ? eng->linked_changes : 0u;
+    }
+    else
+    {
+        while (eng->linked_changes > reading->mark)
+        {
+            eng->linked_changes -= 1u;
+            const WfLinkedChange change = eng->linked->changes[eng->linked_changes];
+            WfLinkedName* const row = &eng->linked->rows[change.row];
+            if (change.was.id == 0u)
+            {
+                eng->linked->row_of[row->id] = 0u;
+                eng->linked_count -= 1u;
+            }
+            *row = change.was;
+        }
+        while (eng->linked_noted > reading->noted)
+        {
+            eng->linked_noted -= 1u;
+            eng->linked->is_noted[eng->linked->noted[eng->linked_noted]] = 0u;
+        }
+    }
+}
+
+// Notes that a block declares the name id with linkage, as bind with this code. Refuses it if the file or another block has declared
+// another type, whether that is visible here or not (C17 6.2.7p2).
+BUSTER_WF_PRESERVE_COLD
+static void wf_note_linked_cold(WfEngine* eng, uint32_t id, WfBind bind, WfTypeCode code)
+{
+    // What the file says is behind the first entry that the name has in the undo log.
+    const uint32_t u = eng->binds[id] != 0u ? wf_first_undo_of_cold(eng, id) : eng->undo_count;
+    const bool hidden = u < eng->undo_count;
+    const WfBind file = hidden ? eng->undo[u].prev : eng->binds[id];
+    const WfTypeCode file_code = hidden ? eng->undo[u].prev_code : wf_ident_code(eng, id);
+    bool is_static;
+    // One that stands behind the function is compared at the unit's end (wf_check_linked_cold).
+    const bool later = wf_proto_is_later(eng, id);
+    const bool linked = wf_file_is_linked(eng, id, file, &is_static) && !later;
+    is_static = is_static && !later;
+    const bool is_open = wf_bind_sym_kind(bind) == WF_SYM_FUNC && wf_bind_fn_is_open(eng, bind);
+    // Where a parameter hides a static function, the block's has external linkage (C17 6.2.2p4). C17 leaves a name with both undefined (6.2.2p7).
+    // gcc takes any such function, and clang one of the same type.
+    const bool apart = linked && is_static && wf_bind_sym_kind(file) == WF_SYM_FUNC && wf_file_is_hidden_cold(eng, id, u);
+    const uint16_t flags = (uint16_t)((is_static ? 0u : BUSTER_WF_LINKED_EXTERNAL) | (is_open ? BUSTER_WF_LINKED_OPEN : 0u) | (apart ? 0u : BUSTER_WF_LINKED_FILES));
+    const char* why = NULL;
+    if (linked && !apart)
+    {
+        WfLinkedName joined = { .id = id, .code = code, .bind = bind };
+        why = wf_join_linked_cold(eng, &joined, file, file_code);
+    }
+    const uint32_t count = eng->linked_count;
+    WfLinkedName* const row = wf_linked_row_cold(eng, id, bind, code);
+    if (row != NULL && eng->linked_readings != 0u && eng->linked_changes == BUSTER_WF_MAX_LINKED_CHANGES)
+    {
+        wf_fail_cold(eng, "too many declarations with linkage in a function's blocks");
+    }
+    else if (row != NULL)
+    {
+        if (eng->linked_readings != 0u)
+        {
+            const bool is_new = eng->linked_count != count;
+            eng->linked->changes[eng->linked_changes] = (WfLinkedChange){
+                .was = is_new ? (WfLinkedName){ 0 } : *row,
+                .row = (uint32_t)(row - eng->linked->rows),
+            };
+            eng->linked_changes += 1u;
+        }
+        const char* const other = wf_join_linked_cold(eng, row, bind, code);
+        row->flags |= flags;
+        why = why != NULL ? why : other;
+    }
+    if (why != NULL)
+    {
+        wf_refuse_again_cold(eng, id, why);
+    }
+}
+
+// Whether a function but id was kept back and nothing needed it, at the end of a unit: what its blocks declare isn't known.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_some_fn_is_unread_cold(const WfEngine* eng, uint32_t id)
+{
+    bool found = false;
+    const WfDeferredInline* const defs = (const WfDeferredInline*)eng->inl_defs;
+    for (uint32_t i = 0u; !found && i < eng->inl_def_count; i += 1u)
+    {
+        found = !defs[i].emitted && defs[i].name_id != id;
+    }
+#if BUSTER_WF_OPT
+    for (uint32_t i = 0u; !found && eng->opt != NULL && i < eng->opt->store.fn_count; i += 1u)
+    {
+        found = (eng->opt->store.fns[i].flags & BUSTER_WF_OPT_FN_EMITTED) == 0u && eng->opt->store.fns[i].name_id != id;
+    }
+#endif
+    return found;
+}
+
+// At the end of the unit: what the file has declared behind the blocks has to agree with them, too, and isn't static if one of them
+// was without a static declaration (C17 6.2.2p7).
+BUSTER_WF_PRESERVE_COLD
+static void wf_check_linked_cold(WfEngine* eng)
+{
+    for (uint32_t i = 0u; i < eng->linked_count; i += 1u)
+    {
+        WfLinkedName* const at = &eng->linked->rows[i];
+        const uint32_t id = at->id;
+        bool is_static;
+        if (wf_file_is_linked(eng, id, eng->binds[id], &is_static) && (at->flags & BUSTER_WF_LINKED_FILES) != 0u)
+        {
+            if (wf_bind_sym_kind(eng->binds[id]) == WF_SYM_FUNC)
+            {
+                wf_materialize_fn_proto_cold(eng, id);
+            }
+            const char* const why = wf_join_linked_cold(eng, at, eng->binds[id], wf_ident_code(eng, id));
+            const bool is_empty = (at->flags & (BUSTER_WF_LINKED_EMPTY | BUSTER_WF_LINKED_OPEN)) == BUSTER_WF_LINKED_EMPTY && !wf_some_fn_is_unread_cold(eng, id);
+            if (why != NULL || is_empty || (is_static && (at->flags & BUSTER_WF_LINKED_EXTERNAL) != 0u))
+            {
+                wf_refuse_again_cold(eng, id, why != NULL ? why : (is_empty ? BUSTER_WF_AGAIN_TYPE : BUSTER_WF_AGAIN_STATIC));
+            }
+        }
+    }
+}
+
+// A block declares the object id `extern`, with the type now. Returns the type that it has there: the composite one with a declaration
+// that is visible and has linkage (C17 6.2.7p4).
+BUSTER_WF_PRESERVE_COLD
+static WfType wf_declare_block_object_cold(WfEngine* eng, uint32_t id, WfType now, bool is_tls)
+{
+    WfType both = now;
+    const WfBind visible = eng->binds[id];
+    const WfType known = wf_type_make(wf_val_type(visible), wf_ident_code(eng, id));
+    if (wf_is_known_object(eng, id) && wf_local_is_linked(visible) && !wf_type_is_one(known, now) && wf_type_compatible(eng, known, now))
+    {
+        both = wf_type_composite(eng, now, known);
+    }
+    if (!eng->linked_quiet)
+    {
+        wf_note_linked_cold(eng, id, wf_bind_sym(is_tls ? WF_SYM_TLS : WF_SYM_GLOBAL_DATA, now.word), now.code);
+    }
+    return both;
+}
+
+// A block declares the function id at token at, as in wf_declare_local, with the type of own, whose result has this code. Behind a
+// visible prototype it has the composite type (C17 6.2.7p4).
+BUSTER_WF_PRESERVE_COLD
+static void wf_declare_block_fn_cold(WfEngine* eng, uint32_t id, WfBind own, WfTypeCode code, uint32_t at)
+{
+    const bool later = wf_proto_is_later(eng, id);
+    if (!later)
+    {
+        wf_materialize_fn_proto_cold(eng, id);
+    }
+    const bool visible = !later && wf_bind_sym_kind(eng->binds[id]) == WF_SYM_FUNC && wf_fn_has_prototype_cold(eng, id);
+    if (!eng->linked_quiet)
+    {
+        wf_note_linked_cold(eng, id, own, code);
+    }
+    WfLinkedName both = { .id = id, .code = wf_ident_code(eng, id), .bind = eng->binds[id] };
+    if (visible && wf_join_linked_cold(eng, &both, own, code) == NULL)
+    {
+        const uint64_t linkage = eng->binds[id] & BUSTER_WF_FUNC_LINKAGE_MASK;
+        wf_declare_local(eng, id, both.bind | linkage, both.code, at);
+    }
+    else
+    {
+        wf_declare_local(eng, id, own, code, at);
     }
 }

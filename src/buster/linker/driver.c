@@ -99,6 +99,9 @@ struct ForeignDriver
     // --no-undefined and -z defs/-z undefs, last of them across spellings: the link's own references must
     // resolve, in -shared too (#5043). Separate from the needed-libraries check above.
     bool no_undefined;
+    // Whether --dynamic-list was given (#6639; distinct from --export-dynamic-symbol/-list, which do not bind
+    // unlisted symbols locally in -shared).
+    bool has_dynamic_list;
     // --dynamic-list's names, in file order across every list given.
     String8* dynamic_list;
     uint32_t dynamic_list_count;
@@ -582,7 +585,7 @@ static int64_t foreign_driver_version_node(ForeignDriver* driver, String8 name, 
 
 // One --version-script file's global:/local: patterns appended to the driver's (#4989): blocks of
 // `[version] { (global:|local:) pattern; ... };` as GNU ld's grammar takes them, across every script given.
-// A version name is accepted and dropped (its globals export unversioned here, as --dynamic-list's names do);
+// A named block keeps its version and owns its patterns. The flat lists hold only anonymous patterns;
 // a pattern with no keyword, a missing ';' or an unclosed block is a syntax error by path.
 static bool foreign_driver_version_script(ForeignDriver* driver, const char* path, Arena* arena)
 {
@@ -735,16 +738,16 @@ static bool foreign_driver_version_script(ForeignDriver* driver, const char* pat
                     String8** patterns = mode == 1 ? &driver->version_globals : &driver->version_locals;
                     uint32_t* count = mode == 1 ? &driver->version_global_count : &driver->version_local_count;
                     uint32_t* capacity = mode == 1 ? &driver->version_global_capacity : &driver->version_local_capacity;
-                    resource = !foreign_driver_version_append(patterns, count, capacity, pattern, arena);
-                    result = !resource;
-                    if (result && current_node >= 0)
+                    if (current_node >= 0)
                     {
-                        // The node's own lists too (#5025): its globals take its version.
-                        String8** node_patterns = mode == 1 ? (String8**)&driver->version_nodes[current_node].globals
-                                                            : (String8**)&driver->version_nodes[current_node].locals;
-                        uint32_t* node_count = mode == 1 ? &driver->version_nodes[current_node].global_count : &driver->version_nodes[current_node].local_count;
-                        uint32_t* node_capacity = mode == 1 ? &node_globals_capacity : &node_locals_capacity;
-                        resource = !foreign_driver_version_append(node_patterns, node_count, node_capacity, pattern, arena);
+                        ForeignVersionNode* node = &driver->version_nodes[current_node];
+                        patterns = mode == 1 ? (String8**)&node->globals : (String8**)&node->locals;
+                        count = mode == 1 ? &node->global_count : &node->local_count;
+                        capacity = mode == 1 ? &node_globals_capacity : &node_locals_capacity;
+                    }
+                    if (result)
+                    {
+                        resource = !foreign_driver_version_append(patterns, count, capacity, pattern, arena);
                         result = !resource;
                     }
                 }
@@ -1701,6 +1704,7 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             if (valid)
             {
                 valid = foreign_driver_dynamic_list(driver, value, arena);
+                driver->has_dynamic_list = driver->has_dynamic_list || valid;
             }
             else
             {
@@ -2266,6 +2270,13 @@ static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkR
         const String8 path = foreign->inputs[foreign->objects[result.object].input].path;
         fprintf(stderr, "link-foreign: unsupported input: section %.*s in %.*s is SHF_EXCLUDE, which -r doesn't write\n", (int)result.place_section.length,
                 result.place_section.pointer, (int)path.length, path.pointer);
+        reported = true;
+    }
+    // -r's refusal of a linker-script assignment or ASSERT it cannot evaluate (#6399).
+    else if (result.error == FOREIGN_LINK_ERROR_UNSUPPORTED && result.symbol_name.length != 0 && result.place_section.length != 0)
+    {
+        fprintf(stderr, "link-foreign: -r: linker script %.*s: %.*s\n", (int)result.symbol_name.length, result.symbol_name.pointer,
+                (int)result.place_section.length, result.place_section.pointer);
         reported = true;
     }
     // A writable+executable input section ("awx", #5022) is refused by name: the input and its section.
@@ -2970,9 +2981,10 @@ static const char* foreign_driver_executable_cause_name(ExecutableCause cause)
         "atom too large", "atom alignment", "array entry", "unsupported atom class", "ordered atom placement", "far atom", "atom sizes overflow", "far symbol", "far GOT target without a slot",
         "image too large", "TLS block too large", "section names too large", "unwind atom too large", "unwind atom malformed", "unwind range",
         "entry undefined", "entry not code", "unsupported version", "debug information", "debug symbol", "symbol table", "TLS call", "TLS section",
-        "string table", "bound section", "emit-relocs relocation", "text relocation", "absolute 32-bit relocation", "dynamic relocation", "relocation to address 0", "absolute relocation", "shared-library relocation",
+        "string table", "bound section", "emit-relocs relocation", "emit-relocs relocation fill", "GOT relocation without a GOT in scripted output", "text relocation", "absolute 32-bit relocation", "dynamic relocation", "relocation to address 0", "absolute relocation", "shared-library relocation",
         "absolute 8/16-bit relocation", "refused relocation that no check names",
     };
+    _Static_assert(BUSTER_ARRAY_LENGTH(names) == EXECUTABLE_CAUSE_RELOCATION_UNNAMED + 1, "ExecutableCause names table matches enum");
     return (uint32_t)cause < BUSTER_ARRAY_LENGTH(names) ? names[cause] : "unknown cause";
 }
 
@@ -3656,6 +3668,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
             .script = driver.script,
             .dynamic_list = driver.dynamic_list,
             .dynamic_list_count = driver.dynamic_list_count,
+            .has_dynamic_list = driver.has_dynamic_list,
             .version_globals = version_globals,
             .version_global_count = version_global_count,
             .version_locals = version_locals,
