@@ -1386,6 +1386,14 @@ static WfCeVal wf_ce_name_cold(WfEngine* eng, WfCe* c, uint32_t id)
     else if (kind == WF_SYM_FUNC || (kind >= WF_SYM_GLOBAL_DATA && kind <= WF_SYM_GLOBAL_BSS) || (kind == WF_SYM_NONE && c->ptr_target))
     {
         const bool object = kind >= WF_SYM_GLOBAL_DATA && kind <= WF_SYM_GLOBAL_BSS;
+        if (kind == WF_SYM_FUNC)
+        {
+            wf_check_half_float_fn(eng, id);
+        }
+        else if (object)
+        {
+            wf_check_half_float(eng, wf_val_type(b));
+        }
         const uint32_t own = object ? (uint32_t)(b >> 32) : 0u; // a static local's
         uint32_t sym_idx = own != 0u ? own : eng->ident_sym_idx[id];
         if (sym_idx == 0u)
@@ -2489,10 +2497,12 @@ static void wf_ce_operand_cold(WfEngine* eng, WfCe* c, WfCeStacks* s, uint8_t k,
         }
         else if (next < c->limit && kinds[next] == WF_TOK_LBRACE)
         {
+            wf_check_half_float(eng, ty);
             wf_ce_literal_cold(eng, c, s, wf_type_make(ty, eng->last_type_code), next, expect);
         }
         else
         {
+            wf_check_half_float(eng, ty);
             c->p = next;
             wf_ce_push_op_cold(c, s, WF_CE_CAST, wf_const_cast_kept(eng, ty), BUSTER_WF_CE_PREC_UNARY, false);
         }

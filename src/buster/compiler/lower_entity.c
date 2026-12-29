@@ -133,7 +133,7 @@ static void wf_meet_tag_cold(WfEngine* eng, uint32_t id, uint32_t p, uint32_t ki
     {
         // A struct's body may wait to be read.
         const uint32_t sid = wf_tag_struct_sid_value(val);
-        const bool has_body = sid != 0u ? (eng->structs[sid].complete & 1u) != 0u || eng->structs[sid].has_lazy
+        const bool has_body = sid != 0u ? (eng->structs[sid].complete & 1u) != 0u || wf_si_is_lazy(&eng->structs[sid])
                                         : eng->types->slots[wf_tag_enum_number(val)].info.word != 0u;
         if (has_body)
         {
@@ -268,7 +268,7 @@ static void wf_fn_params_of_bind_cold(const WfEngine* eng, WfBind b, WfFnParams*
     if (out->open)
     {
         out->listed = number == BUSTER_WF_FUNC_NO_PARAMS_SIG;
-        if (sig != NULL && (sig->abi_meta & BUSTER_WF_SIG_META_OLD_STYLE) != 0u)
+        if (sig != NULL && wf_fn_sig_is_old_style(sig))
         {
             const uint32_t count = sig->param_words[0];
             out->listed = true;
@@ -771,7 +771,7 @@ static const uint32_t* wf_fn_few_words(const WfEngine* eng, WfBind b, uint32_t* 
         *count = wf_bind_fn_plain_nparams(b);
         words = *count <= 16u ? eng->fn_sig_ext_words + wf_bind_fn_plain_off(b) : NULL;
     }
-    else if (sig != NULL && sig->nparams <= BUSTER_WF_SIG_INLINE_PARAMS && (sig->abi_meta & (BUSTER_WF_SIG_META_VARIADIC | BUSTER_WF_SIG_META_OLD_STYLE)) == 0u)
+    else if (sig != NULL && sig->nparams <= BUSTER_WF_SIG_INLINE_PARAMS && !wf_fn_sig_is_variadic(sig) && !wf_fn_sig_is_old_style(sig))
     {
         *count = sig->nparams;
         words = sig->param_words;

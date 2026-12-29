@@ -60,7 +60,7 @@ struct WfB2vCtx
     uint32_t* inst_bb;    // the block of row i
     uint32_t* alloca_off; // live static alloca i's distance below rbp; K-Match: also of the variable that aggregate i was stored in
     uint32_t static_bytes; // the live allocas' own
-    uint8_t* frame_units;  // K-Match: 1 iff one of its objects holds the 8 bytes at rbp - 8 (k + 1)
+    uint8_t* frame_units;  // K-Match: 1 iff one of its objects holds the 8 bytes at rbp - static_bytes - 8 (k + 1)
     uint32_t frame_unit_count;
     uint32_t* use_cnt;    // K-Match: live uses of row i
     uint32_t* mem_epoch;  // K-Match: memory barriers before row i in its block
@@ -204,10 +204,158 @@ static uint32_t wf_b2v_phi_arg_at(const WfOptFunc* fn, uint32_t phi_id, uint32_t
     return v;
 }
 
-// The rows' blocks, the reachable blocks (a worklist over the terminators, not the producer's order) and the frame:
-// each live static alloca in row order, at least 8 bytes and 8-byte aligned, below the ones before it.
+typedef struct WfB2vSpan WfB2vSpan;
+struct WfB2vSpan
+{
+    uint64_t lo;
+    uint64_t hi;
+    uint32_t row;
+};
+
+static bool wf_b2v_span_less(WfB2vSpan a, WfB2vSpan b)
+{
+    return a.lo < b.lo || (a.lo == b.lo && a.hi < b.hi);
+}
+
+static void wf_b2v_span_sift(WfB2vSpan* spans, uint32_t root, uint32_t end)
+{
+    uint32_t i = root;
+    while (2u * i + 1u < end)
+    {
+        uint32_t pick = 2u * i + 1u;
+        if (pick + 1u < end && wf_b2v_span_less(spans[pick], spans[pick + 1u]))
+        {
+            pick += 1u;
+        }
+        if (!wf_b2v_span_less(spans[i], spans[pick]))
+        {
+            break;
+        }
+        const WfB2vSpan tmp = spans[i];
+        spans[i] = spans[pick];
+        spans[pick] = tmp;
+        i = pick;
+    }
+}
+
+static void wf_b2v_sort_spans(WfB2vSpan* spans, uint32_t n)
+{
+    for (uint32_t i = n / 2u; i > 0u; i -= 1u)
+    {
+        wf_b2v_span_sift(spans, i - 1u, n);
+    }
+    for (uint32_t end = n; end > 1u; end -= 1u)
+    {
+        const WfB2vSpan tmp = spans[0];
+        spans[0] = spans[end - 1u];
+        spans[end - 1u] = tmp;
+        wf_b2v_span_sift(spans, 0u, end - 1u);
+    }
+}
+
+// Independently checks the published static-alloca frame map: each live static alloca must lie inside
+// [0, out->static_alloca_bytes], satisfy its alignment, fit its 8-byte rounded extent without crossing rbp,
+// and not overlap any other live static alloca. Does not assume any particular ordering heuristic (#6314).
+static bool wf_b2v_check_frame(WfB2vCtx* c, WfOptIrArena* scratch)
+{
+    const WfOptFunc* const fn = c->fn;
+    const WfOptB2FuncOut* const out = c->out;
+    const uint32_t ni = fn->inst_count;
+    bool ok = true;
+    if ((out->static_alloca_bytes & 7u) != 0u)
+    {
+        wf_b2v_error(c, 0u, out->static_alloca_bytes, "static_alloca_bytes is not 8-byte aligned");
+        ok = false;
+    }
+    else if (out->static_alloca_bytes >= BUSTER_WF_B2_FRAME_MOST)
+    {
+        wf_b2v_error(c, 0u, out->static_alloca_bytes, "static allocas exceed a 32-bit frame offset");
+        ok = false;
+    }
+    uint32_t live_count = 0u;
+    for (uint32_t i = 0u; i < ni && ok; i += 1u)
+    {
+        if (fn->insts[i].op == WF_IR_OP_ALLOCA && wf_b2v_is_remat(fn, i) && wf_b2v_bit(out->live_bits, i))
+        {
+            live_count += 1u;
+        }
+    }
+    if (ok && live_count > 0u && out->alloca_off == NULL)
+    {
+        wf_b2v_error(c, 0u, 0u, "missing static alloca frame map");
+        ok = false;
+    }
+    WfB2vSpan* const spans =
+        ok && live_count > 0u ? (WfB2vSpan*)wf_opt_ir_arena_alloc(scratch, (size_t)live_count * sizeof(WfB2vSpan), 64u) : NULL;
+    if (ok && live_count > 0u && spans == NULL)
+    {
+        wf_b2v_error(c, 0u, 0u, "verifier scratch OOM");
+        ok = false;
+    }
+    uint32_t seen = 0u;
+    for (uint32_t i = 0u; i < ni && ok; i += 1u)
+    {
+        if (fn->insts[i].op == WF_IR_OP_ALLOCA && wf_b2v_is_remat(fn, i) && wf_b2v_bit(out->live_bits, i))
+        {
+            const uint64_t size = wf_ir_aux_lo(fn->aux[i].imm_u64);
+            const uint64_t align = wf_ir_aux_hi(fn->aux[i].imm_u64);
+            const uint64_t a = align < 8u ? 8u : align;
+            const uint64_t eff = size == 0u ? 8u : size;
+            const uint64_t rounded = (eff + 7u) & ~UINT64_C(7);
+            const uint64_t d = out->alloca_off[i];
+            if ((a & (a - 1u)) != 0u)
+            {
+                wf_b2v_error(c, 0u, i, "static alloca alignment is not a power of two");
+                ok = false;
+            }
+            else if (d < rounded || d > (uint64_t)out->static_alloca_bytes)
+            {
+                wf_b2v_error(c, 0u, i, "static alloca outside frame");
+                ok = false;
+            }
+            else if ((d & (a - 1u)) != 0u)
+            {
+                wf_b2v_error(c, 0u, i, "static alloca misaligned in frame");
+                ok = false;
+            }
+            else
+            {
+                c->alloca_off[i] = (uint32_t)d;
+                spans[seen].lo = d - rounded;
+                spans[seen].hi = d;
+                spans[seen].row = i;
+                seen += 1u;
+            }
+        }
+    }
+    if (ok && seen > 1u)
+    {
+        wf_b2v_sort_spans(spans, seen);
+        for (uint32_t k = 1u; k < seen && ok; k += 1u)
+        {
+            if (spans[k].lo < spans[k - 1u].hi)
+            {
+                wf_b2v_error(c, 0u, spans[k].row, "static allocas overlap in frame");
+                ok = false;
+            }
+        }
+    }
+    if (ok)
+    {
+        c->static_bytes = seen > 0u ? (uint32_t)spans[seen - 1u].hi : 0u;
+        c->frame_unit_count = (out->static_alloca_bytes - c->static_bytes) / 8u;
+        c->frame_units = (uint8_t*)wf_opt_ir_arena_zalloc(scratch, (size_t)c->frame_unit_count + 1u, 64u);
+        if (c->frame_units == NULL)
+        {
+            wf_b2v_error(c, 0u, 0u, "verifier scratch OOM");
+            ok = false;
+        }
+    }
+    return ok && c->err->ok;
+}
+
 static bool wf_b2v_ctx_init(WfB2vCtx* c, WfOptIrArena* scratch, const WfOptFunc* fn, uint32_t fi,
-                            const WfOptB2FuncOut* out, WfOptB2VerifyErr* err, const char* stage)
+                            const WfOptB2FuncOut* out, WfOptB2VerifyErr* err, const char* stage, bool check_frame)
 {
     const uint32_t ni = fn->inst_count;
     const uint32_t nh = fn->home_count;
@@ -250,13 +398,11 @@ static bool wf_b2v_ctx_init(WfB2vCtx* c, WfOptIrArena* scratch, const WfOptFunc*
     c->reach = (uint8_t*)wf_opt_ir_arena_zalloc(scratch, nb, 64u);
     c->inst_bb = (uint32_t*)wf_opt_ir_arena_alloc(scratch, rows * sizeof(uint32_t), 64u);
     c->alloca_off = (uint32_t*)wf_opt_ir_arena_zalloc(scratch, rows * sizeof(uint32_t), 64u);
-    c->frame_unit_count = out->static_alloca_bytes / 8u;
-    c->frame_units = (uint8_t*)wf_opt_ir_arena_zalloc(scratch, (size_t)c->frame_unit_count + 1u, 64u);
     c->use_cnt = (uint32_t*)wf_opt_ir_arena_zalloc(scratch, rows * sizeof(uint32_t), 64u);
     c->mem_epoch = (uint32_t*)wf_opt_ir_arena_zalloc(scratch, rows * sizeof(uint32_t), 64u);
     uint32_t* const wl = (uint32_t*)wf_opt_ir_arena_alloc(scratch, nb * sizeof(uint32_t), 64u);
     const bool ok = c->reach != NULL && c->inst_bb != NULL && c->alloca_off != NULL && c->use_cnt != NULL &&
-                    c->frame_units != NULL && c->mem_epoch != NULL && wl != NULL && fn->block_count != 0u;
+                    c->mem_epoch != NULL && wl != NULL && fn->block_count != 0u;
     if (!ok)
     {
         wf_b2v_error(c, 0u, 0u, "verifier scratch OOM or a function without blocks");
@@ -295,23 +441,10 @@ static bool wf_b2v_ctx_init(WfB2vCtx* c, WfOptIrArena* scratch, const WfOptFunc*
                 }
             }
         }
-        uint64_t frame = 0u;
-        for (uint32_t i = 0u; i < ni; i += 1u)
+        if (check_frame)
         {
-            if (fn->insts[i].op == WF_IR_OP_ALLOCA && wf_b2v_is_remat(fn, i) && wf_b2v_bit(out->live_bits, i))
-            {
-                const uint64_t size = wf_ir_aux_lo(fn->aux[i].imm_u64);
-                const uint64_t align = wf_ir_aux_hi(fn->aux[i].imm_u64);
-                const uint64_t a = align < 8u ? 8u : align;
-                frame = (frame + (size == 0u ? 8u : size) + a - 1u) & ~(a - 1u);
-                c->alloca_off[i] = (uint32_t)frame;
-            }
+            (void)wf_b2v_check_frame(c, scratch);
         }
-        if (frame > (uint64_t)INT32_MAX)
-        {
-            wf_b2v_error(c, 0u, 0u, "static allocas exceed a 32-bit frame offset");
-        }
-        c->static_bytes = (uint32_t)frame;
     }
     return ok && err->ok;
 }
@@ -624,7 +757,7 @@ static bool wf_b2_verify_live_dce(WfOptIrArena* scratch, const WfOptFunc* fn, ui
     const size_t vrows = (size_t)nvals + 1u;
     WfB2vCtx ctx;
     const WfB2vCtx* const c = &ctx;
-    const bool ctx_ok = wf_b2v_ctx_init(&ctx, scratch, fn, fi, out, err, "K-LiveDCE");
+    const bool ctx_ok = wf_b2v_ctx_init(&ctx, scratch, fn, fi, out, err, "K-LiveDCE", false);
     uint8_t* const live = (uint8_t*)wf_opt_ir_arena_zalloc(scratch, vrows, 64u);
     uint8_t* const hw_live =
         nh > 0u ? (uint8_t*)wf_opt_ir_arena_zalloc(scratch, (size_t)fn->home_write_count + 1u, 64u) : NULL;
@@ -1158,7 +1291,7 @@ static bool wf_b2v_address(const WfB2vCtx* c, const WfOptMop* m, uint32_t ptr, u
     }
     else if (s.alloca != none)
     {
-        ok = ok && s.terms == 0u && where == BUSTER_WF_VMOP_F_MEM_FRAME;
+        ok = ok && s.terms == 0u && where == BUSTER_WF_VMOP_F_MEM_FRAME && c->alloca_off[s.alloca] != 0u;
         disp -= c->alloca_off[s.alloca];
     }
     else
@@ -1630,11 +1763,12 @@ static bool wf_b2v_frame_object(const WfB2vCtx* c, int32_t disp, uint32_t count)
 {
     const int64_t size = ((int64_t)count + 7) & ~(int64_t)7;
     const int64_t down = -(int64_t)disp;
-    bool ok = (disp & 15) == 0 && down >= (int64_t)c->static_bytes + size && down <= (int64_t)c->frame_unit_count * 8;
+    bool ok = (disp & 15) == 0 && down >= (int64_t)c->static_bytes + size && down <= (int64_t)c->out->static_alloca_bytes;
     for (int64_t at = down - size; ok && at < down; at += 8)
     {
-        ok = c->frame_units[at / 8] == 0u;
-        c->frame_units[at / 8] = 1u;
+        const uint64_t unit = (uint64_t)(at - (int64_t)c->static_bytes) / 8u;
+        ok = c->frame_units[unit] == 0u;
+        c->frame_units[unit] = 1u;
     }
     return ok;
 }
@@ -1667,7 +1801,7 @@ static bool wf_b2v_frame_address(const WfB2vCtx* c, uint32_t ptr, int32_t* disp)
 {
     const uint32_t none = BUSTER_WF_IR_VAL_NONE;
     const WfB2vSum s = wf_b2v_sum(c, ptr, false, none, none, 0u, 8u);
-    const bool frame = s.ok && s.terms == 0u && s.symaddr == none && s.alloca != none;
+    const bool frame = s.ok && s.terms == 0u && s.symaddr == none && s.alloca != none && c->alloca_off[s.alloca] != 0u;
     const uint64_t at = frame ? s.constant - c->alloca_off[s.alloca] : 0u;
     *disp = (int32_t)at;
     return frame && at == (uint64_t)(int64_t)*disp;
@@ -2314,7 +2448,7 @@ static bool wf_b2_verify_match(WfOptIrArena* scratch, const WfOptFunc* fn, uint3
     const size_t rows = (size_t)ni + 1u;
     WfB2vCtx ctx;
     const WfB2vCtx* const c = &ctx;
-    const bool ctx_ok = wf_b2v_ctx_init(&ctx, scratch, fn, fi, out, err, "K-Match");
+    const bool ctx_ok = wf_b2v_ctx_init(&ctx, scratch, fn, fi, out, err, "K-Match", true);
     const uint32_t nval = c->val_count;
     const size_t vrows = (size_t)nval + 1u;
     uint32_t* const def_mark = (uint32_t*)wf_opt_ir_arena_zalloc(scratch, vrows * sizeof(uint32_t), 64u);
@@ -3333,7 +3467,7 @@ static bool wf_b2_verify_ra(WfOptIrArena* scratch, const WfOptFunc* fn, uint32_t
     WfB2vCtx* const c = &ctx;
     WfB2vState st;
     WfB2vState at_end;
-    const bool ctx_ok = wf_b2v_ctx_init(c, scratch, fn, fi, out, err, "K-RA");
+    const bool ctx_ok = wf_b2v_ctx_init(c, scratch, fn, fi, out, err, "K-RA", true);
     st.slot = (uint32_t*)wf_opt_ir_arena_alloc(scratch, (size_t)all_slots * sizeof(uint32_t), 64u);
     at_end.slot = (uint32_t*)wf_opt_ir_arena_alloc(scratch, (size_t)all_slots * sizeof(uint32_t), 64u);
     uint32_t* const home_mov_src =

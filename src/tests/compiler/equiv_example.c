@@ -288,6 +288,24 @@ static uint64_t eq_divide_numbers(uint32_t width, uint64_t lo, uint64_t hi, uint
     return (uint64_t)(rest ? r : q);
 }
 
+static __float128 eq_as_f128(uint64_t lo, uint64_t hi)
+{
+    const uint64_t raw[2] = { lo, hi };
+    __float128 v;
+    memcpy(&v, raw, sizeof(v));
+    return v;
+}
+
+static unsigned __int128 eq_from_f128(__float128 v)
+{
+    unsigned __int128 bits = 0u;
+    memcpy(&bits, &v, sizeof(bits));
+    const uint64_t hi = (uint64_t)(bits >> 64);
+    const uint64_t lo = (uint64_t)bits;
+    const bool nan = (hi & UINT64_C(0x7FFF000000000000)) == UINT64_C(0x7FFF000000000000) && ((hi & UINT64_C(0x0000FFFFFFFFFFFF)) != 0u || lo != 0u);
+    return nan ? ((unsigned __int128)UINT64_C(0x7FFF800000000000) << 64) : bits;
+}
+
 // What a function of a library gives for the numbers V.
 static uint64_t eq_library_number(uint32_t name, const uint64_t v[4])
 {
@@ -299,6 +317,8 @@ static uint64_t eq_library_number(uint32_t name, const uint64_t v[4])
     const __int128 y = (__int128)b;
     const double d = eq_as_double(v[0]);
     const float f = eq_as_float(v[0]);
+    const __float128 qa = eq_as_f128(v[0], v[1]);
+    const __float128 qb = eq_as_f128(v[2], v[3]);
     const double high = 170141183460469231731687303715884105728.0; // 2 to the 127
     const bool divides = b != 0u && !(y == -1 && x == (__int128)((unsigned __int128)1 << 127));
     unsigned __int128 wide = 0u;
@@ -318,6 +338,38 @@ static uint64_t eq_library_number(uint32_t name, const uint64_t v[4])
         case EQ_N_F_UTI: wide = f <= 340282346638528859811704183484516925440.0f && f > -1.0f ? (unsigned __int128)f : 0u; break;
         case EQ_N_TI_F: wide = eq_from_float((float)x); break;
         case EQ_N_UTI_F: wide = eq_from_float((float)a); break;
+        case EQ_N_TF_ADD: wide = eq_from_f128(qa + qb); break;
+        case EQ_N_TF_SUB: wide = eq_from_f128(qa - qb); break;
+        case EQ_N_TF_MUL: wide = eq_from_f128(qa * qb); break;
+        case EQ_N_TF_DIV: wide = eq_from_f128(qa / qb); break;
+        case EQ_N_TF_NEG: wide = ((unsigned __int128)(v[1] ^ (UINT64_C(1) << 63)) << 64) | v[0]; break;
+        case EQ_N_TF_IS_EQ: wide = qa == qb ? 1u : 0u; break;
+        case EQ_N_TF_EQ: wide = 1u; break;
+        case EQ_N_TF_NE: wide = 0xFFFFFFFFu; break;
+        case EQ_N_TF_LT:
+        case EQ_N_TF_LE: wide = qa < qb ? 0xFFFFFFFFu : qa == qb ? 0u : 1u; break;
+        case EQ_N_TF_GT:
+        case EQ_N_TF_GE: wide = qa > qb ? 1u : qa == qb ? 0u : 0xFFFFFFFFu; break;
+        case EQ_N_TF_UNORD: wide = qa != qa || qb != qb ? 1u : 0u; break;
+        case EQ_N_F_TF: wide = eq_from_f128((__float128)f); break;
+        case EQ_N_D_TF: wide = eq_from_f128((__float128)d); break;
+        case EQ_N_TF_F: wide = eq_one_nan(32u, eq_from_float((float)qa)); break;
+        case EQ_N_TF_D:
+            number = (double)qa;
+            is_number = true;
+            break;
+        case EQ_N_SI_TF: wide = eq_from_f128((__float128)(int32_t)v[0]); break;
+        case EQ_N_DI_TF: wide = eq_from_f128((__float128)(int64_t)v[0]); break;
+        case EQ_N_TI_TF: wide = eq_from_f128((__float128)x); break;
+        case EQ_N_USI_TF: wide = eq_from_f128((__float128)(uint32_t)v[0]); break;
+        case EQ_N_UDI_TF: wide = eq_from_f128((__float128)v[0]); break;
+        case EQ_N_UTI_TF: wide = eq_from_f128((__float128)a); break;
+        case EQ_N_TF_SI: wide = qa < (__float128)0x1p31 && qa >= -(__float128)0x1p31 ? (uint32_t)(int32_t)qa : 0u; break;
+        case EQ_N_TF_DI: wide = qa < (__float128)0x1p63 && qa >= -(__float128)0x1p63 ? (uint64_t)(int64_t)qa : 0u; break;
+        case EQ_N_TF_TI: wide = qa < (__float128)high && qa >= -(__float128)high ? (unsigned __int128)(__int128)qa : 0u; break;
+        case EQ_N_TF_USI: wide = qa < (__float128)0x1p32 && qa > -(__float128)1.0 ? (uint32_t)qa : 0u; break;
+        case EQ_N_TF_UDI: wide = qa < (__float128)0x1p64 && qa > -(__float128)1.0 ? (uint64_t)qa : 0u; break;
+        case EQ_N_TF_UTI: wide = qa < (__float128)(2.0 * high) && qa > -(__float128)1.0 ? (unsigned __int128)qa : 0u; break;
         case EQ_N_MULDC:
         case EQ_N_DIVDC:
         {
@@ -526,7 +578,7 @@ static bool eq_gives_float(const Eq* q, EqTerm t)
 {
     const EqTermNode* const n = eq_at(q, t);
     const uint64_t name = n->op == EQ_FUNC ? n->imm : 0u;
-    return (name >= EQ_N_FADD && name <= EQ_N_INT_F) || name == EQ_N_F_F || (name >= EQ_N_TI_D && name <= EQ_N_UTI_F) || (name >= EQ_N_MULDC && name < BUSTER_EQ_SECOND) || (name >= EQ_N_MULDC + BUSTER_EQ_SECOND && name <= EQ_N_DIVDC + BUSTER_EQ_SECOND);
+    return (name >= EQ_N_FADD && name <= EQ_N_INT_F) || name == EQ_N_F_F || (name >= EQ_N_TI_D && name <= EQ_N_UTI_F) || (name >= EQ_N_MULDC && name <= EQ_N_FMAX) || (name >= EQ_N_MULDC + BUSTER_EQ_SECOND && name <= EQ_N_DIVDC + BUSTER_EQ_SECOND) || name == EQ_N_TF_F || name == EQ_N_TF_D;
 }
 
 // The bits of T that are open in the world: the sign and the fraction of each result of such an operation in it that isn't a number. If all of
