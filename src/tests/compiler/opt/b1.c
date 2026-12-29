@@ -3459,6 +3459,108 @@ static bool b1_run_const_table_init(void)
     return ok;
 }
 
+// Unsigned 64-bit FP<->int conversions must select a safe subtrahend/addend before FSUB/FADD so small exact
+// inputs do not execute out-of-range arithmetic and spuriously raise FE_INEXACT under FENV_ACCESS ON (#6579).
+static bool b1_run_fp_int_fenv(void)
+{
+    static const char* const src =
+        "#pragma STDC FENV_ACCESS ON\n"
+        "unsigned long d_to_u64(double x) { return (unsigned long)x; }\n"
+        "unsigned long f_to_u64(float x) { return (unsigned long)x; }\n"
+        "unsigned long ld_to_u64(long double x) { return (unsigned long)x; }\n"
+        "long double u64_to_ld(unsigned long x) { return (long double)x; }\n"
+        "int main(void) {\n"
+        "  if (d_to_u64(0.0) != 0ul || d_to_u64(-0.0) != 0ul || d_to_u64(1.0) != 1ul) return 1;\n"
+        "  if (d_to_u64(1.5) != 1ul || d_to_u64(0x1p63) != (1ul << 63)) return 2;\n"
+        "  if (d_to_u64(0x1p63 + 2048.0) != (1ul << 63) + 2048ul) return 3;\n"
+        "  if (f_to_u64(1.0f) != 1ul || f_to_u64(0x1p63f) != (1ul << 63)) return 4;\n"
+        "  if (ld_to_u64(1.0L) != 1ul || ld_to_u64(0x1p63L) != (1ul << 63)) return 5;\n"
+        "  if (ld_to_u64(0x1p64L - 1.0L) != ~0ul) return 6;\n"
+        "  if (u64_to_ld(0ul) != 0.0L || u64_to_ld(1ul) != 1.0L) return 7;\n"
+        "  if (u64_to_ld(1ul << 63) != 0x1p63L || u64_to_ld(~0ul) != 0x1p64L - 1.0L) return 8;\n"
+        "  return 0;\n"
+        "}\n";
+    bool ok = true;
+    WfOptModule mod;
+    WfOptSsaBuilder ssa;
+    WfOptIrArena scratch;
+    memset(&mod, 0, sizeof(mod));
+    memset(&ssa, 0, sizeof(ssa));
+    memset(&scratch, 0, sizeof(scratch));
+    if (!wf_opt_mod_init(&mod, UINT64_C(8) << 20) || !wf_opt_ssa_init(&ssa, UINT64_C(4) << 20) ||
+        !wf_opt_ir_arena_init(&scratch, UINT64_C(4) << 20))
+    {
+        fprintf(stderr, "FAIL [fp_int_fenv]: arena init failed\n");
+        ok = false;
+    }
+    else
+    {
+        WfB1Stats st;
+        memset(&st, 0, sizeof(st));
+        if (!b1_compile_and_build_mem("fp_int_fenv", src, &mod, &ssa, &st) || st.refused_fns != 0u ||
+            !wf_opt_verify_module(&scratch, &mod).ok)
+        {
+            fprintf(stderr, "FAIL [fp_int_fenv]: build/verify failed\n");
+            ok = false;
+        }
+        else
+        {
+            static const char* const names[4] = { "d_to_u64", "f_to_u64", "ld_to_u64", "u64_to_ld" };
+            uint32_t found = 0u;
+            for (uint32_t fi = 0u; fi < mod.func_count; fi += 1u)
+            {
+                const WfOptFunc* const fn = &mod.funcs[fi];
+                const char* const nm = fn->sym_id < mod.sym_count ? mod.str_pool + mod.syms[fn->sym_id].name_off : "";
+                for (uint32_t t = 0u; t < 4u; t += 1u)
+                {
+                    if (strcmp(nm, names[t]) != 0)
+                    {
+                        continue;
+                    }
+                    found |= 1u << t;
+                    const uint8_t want_op = t < 3u ? WF_IR_OP_FSUB : WF_IR_OP_FADD;
+                    bool saw_selected_rhs = false;
+                    for (uint32_t k = 0u; k < fn->inst_count; k += 1u)
+                    {
+                        const WfOptInst ins = fn->insts[k];
+                        if (ins.op == want_op && ins.op1 < fn->inst_count &&
+                            fn->insts[ins.op1].op == WF_IR_OP_SELECT)
+                        {
+                            saw_selected_rhs = true;
+                        }
+                    }
+                    if (!saw_selected_rhs)
+                    {
+                        fprintf(stderr, "FAIL [fp_int_fenv]: %s must select subtrahend/addend before FSUB/FADD\n", nm);
+                        ok = false;
+                    }
+                }
+            }
+            if (found != 15u)
+            {
+                fprintf(stderr, "FAIL [fp_int_fenv]: missing expected functions (mask=0x%x)\n", found);
+                ok = false;
+            }
+            WfOptInterpResult r;
+            memset(&r, 0, sizeof(r));
+            if (ok && (!b1_run_interp_main(&mod, "fp_int_fenv", &r) || r.exit_code != 0))
+            {
+                fprintf(stderr, "FAIL [fp_int_fenv]: interp exit=%d (want 0)\n", r.exit_code);
+                ok = false;
+            }
+            wf_opt_interp_result_destroy(&r);
+        }
+        wf_opt_ir_arena_destroy(&scratch);
+        wf_opt_ssa_destroy(&ssa);
+        wf_opt_mod_destroy(&mod);
+    }
+    if (ok)
+    {
+        printf("[fp_int_fenv] PASS: fp<->u64 selects safe subtrahend/addend before FSUB/FADD (#6579)\n");
+    }
+    return ok;
+}
+
 static bool b1_run_span_sort(void)
 {
     bool ok = b1_run_span_sort_unit();
@@ -4781,6 +4883,10 @@ int main(int argc, char** argv)
             all_ok = false;
         }
         if (!b1_run_const_table_init())
+        {
+            all_ok = false;
+        }
+        if (!b1_run_fp_int_fenv())
         {
             all_ok = false;
         }
