@@ -10547,7 +10547,7 @@ static uint32_t wf_eval_sizeof_size_cold(WfEngine* eng, uint32_t p, uint32_t end
             wf_expect(eng, rp > p + 1u, rp);
             WfType named = { 0 };
             uint32_t cn = 0u;
-            const WfBind only = kinds[p + 1u] == WF_TOK_IDENT && rp == p + 2u ? eng->binds[datas[p + 1u]] : 0u;
+            const WfBind only = kinds[p + 1u] == WF_TOK_IDENT && rp == p + 2u && kinds[rp] == WF_TOK_RPAREN ? eng->binds[datas[p + 1u]] : 0u;
             if (wf_bind_sym_kind(only) == WF_SYM_TYPEDEF && wf_val_type(only) != BUSTER_WF_TY_AUTO_MARK)
             {
                 // A typedef's name and nothing else, as most have.
