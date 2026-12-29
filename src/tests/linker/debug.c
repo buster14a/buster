@@ -1198,6 +1198,341 @@ static void foreign_debug_test_emit_relocs_section_values(ForeignTestTally* tall
     arena_pop_to(arena, mark);
 }
 
+static bool foreign_debug_test_verify_emit_relocs32_bytes(String8 bytes, uint16_t elf_type, bool require_gotoff, bool require_abs32_hi,
+                                                          uint64_t* section_symbols_out, uint64_t* reloc_count_out)
+{
+    Elf32_Ehdr ehdr = { 0 };
+    bool ok = bytes.pointer != 0 && bytes.length >= sizeof(ehdr);
+    if (ok)
+    {
+        memcpy(&ehdr, bytes.pointer, sizeof(ehdr));
+        ok = memcmp(ehdr.e_ident, ELFMAG, SELFMAG) == 0 && ehdr.e_ident[EI_CLASS] == ELFCLASS32 &&
+             ehdr.e_type == elf_type && ehdr.e_machine == EM_386 && ehdr.e_shentsize == sizeof(Elf32_Shdr) &&
+             (uint64_t)ehdr.e_shoff + (uint64_t)ehdr.e_shnum * sizeof(Elf32_Shdr) <= bytes.length;
+    }
+    uint32_t symtab_sec = 0;
+    Elf32_Shdr symtab_sh = { 0 };
+    for (uint32_t s = 1; ok && s < ehdr.e_shnum; s += 1)
+    {
+        Elf32_Shdr sh = { 0 };
+        memcpy(&sh, bytes.pointer + ehdr.e_shoff + (uint64_t)s * sizeof(Elf32_Shdr), sizeof(sh));
+        if (sh.sh_type == SHT_SYMTAB)
+        {
+            symtab_sec = s;
+            symtab_sh = sh;
+            break;
+        }
+    }
+    ok = ok && symtab_sec != 0 && symtab_sh.sh_entsize == sizeof(Elf32_Sym) &&
+         (uint64_t)symtab_sh.sh_offset + (uint64_t)symtab_sh.sh_size <= bytes.length;
+    const uint32_t sym_count = ok ? symtab_sh.sh_size / sizeof(Elf32_Sym) : 0;
+    uint64_t sec_syms = 0;
+    uint64_t reloc_count = 0;
+    bool saw_gotoff = false;
+    bool saw_abs32_hi = false;
+    for (uint32_t i = 1; ok && i < sym_count; i += 1)
+    {
+        Elf32_Sym sym = { 0 };
+        memcpy(&sym, bytes.pointer + symtab_sh.sh_offset + (uint64_t)i * sizeof(Elf32_Sym), sizeof(sym));
+        if (ELF32_ST_TYPE(sym.st_info) == STT_SECTION)
+        {
+            ok = sym.st_shndx != 0 && sym.st_shndx < ehdr.e_shnum;
+            if (ok)
+            {
+                Elf32_Shdr tsh = { 0 };
+                memcpy(&tsh, bytes.pointer + ehdr.e_shoff + (uint64_t)sym.st_shndx * sizeof(Elf32_Shdr), sizeof(tsh));
+                const bool alloc = (tsh.sh_flags & SHF_ALLOC) != 0;
+                ok = sym.st_value == (alloc ? tsh.sh_addr : 0u);
+                sec_syms += 1;
+            }
+        }
+    }
+    for (uint32_t s = 1; ok && s < ehdr.e_shnum; s += 1)
+    {
+        Elf32_Shdr sh = { 0 };
+        memcpy(&sh, bytes.pointer + ehdr.e_shoff + (uint64_t)s * sizeof(Elf32_Shdr), sizeof(sh));
+        if (sh.sh_type != SHT_REL || (sh.sh_flags & SHF_ALLOC) != 0)
+        {
+            continue;
+        }
+        ok = (sh.sh_flags & SHF_INFO_LINK) != 0 && sh.sh_link == symtab_sec && sh.sh_info != 0 && sh.sh_info < ehdr.e_shnum &&
+             sh.sh_entsize == sizeof(Elf32_Rel) && (uint64_t)sh.sh_offset + (uint64_t)sh.sh_size <= bytes.length;
+        Elf32_Shdr tsh = { 0 };
+        if (ok)
+        {
+            memcpy(&tsh, bytes.pointer + ehdr.e_shoff + (uint64_t)sh.sh_info * sizeof(Elf32_Shdr), sizeof(tsh));
+        }
+        const uint32_t count = ok ? sh.sh_size / sizeof(Elf32_Rel) : 0;
+        uint32_t prev = 0;
+        for (uint32_t k = 0; ok && k < count; k += 1)
+        {
+            Elf32_Rel rel = { 0 };
+            memcpy(&rel, bytes.pointer + sh.sh_offset + (uint64_t)k * sizeof(Elf32_Rel), sizeof(rel));
+            const uint32_t rsym = ELF32_R_SYM(rel.r_info);
+            const uint32_t rtype = ELF32_R_TYPE(rel.r_info);
+            ok = (k == 0 || rel.r_offset > prev) && rsym < sym_count && rel.r_offset >= tsh.sh_addr && rel.r_offset - tsh.sh_addr < tsh.sh_size;
+            prev = rel.r_offset;
+            if (ok)
+            {
+                Elf32_Sym sym = { 0 };
+                memcpy(&sym, bytes.pointer + symtab_sh.sh_offset + (uint64_t)rsym * sizeof(Elf32_Sym), sizeof(sym));
+                saw_gotoff = saw_gotoff || rtype == 9u;
+                saw_abs32_hi = saw_abs32_hi || (rtype == 1u && sym.st_shndx == SHN_ABS && sym.st_value == 0x80001234u);
+                reloc_count += 1;
+            }
+        }
+    }
+    ok = ok && sec_syms > 0 && reloc_count > 0 && (!require_gotoff || saw_gotoff) && (!require_abs32_hi || saw_abs32_hi);
+    if (section_symbols_out != 0)
+    {
+        *section_symbols_out = sec_syms;
+    }
+    if (reloc_count_out != 0)
+    {
+        *reloc_count_out = reloc_count;
+    }
+    return ok;
+}
+
+// --emit-relocs with a -T linker script (#6922): 64-bit -static (normal and high kernel VMA), -shared -Bsymbolic,
+// and 32-bit -m elf_i386 (including relaxed R_386_GOT32X -> R_386_GOTOFF and high 32-bit SHN_ABS), cross-checked
+// against GNU ld and ld.lld.
+static void foreign_debug_test_emit_relocs_scripted(ForeignTestTally* tally, const char* directory, bool cross_check, Arena* arena)
+{
+    const uint64_t mark = arena->length;
+    ForeignTestPath errors;
+    snprintf(errors, sizeof(errors), "%s/emit_scripted.err", directory);
+
+    static const char asm64_src[] =
+        ".globl abs6922_hi\n"
+        ".set abs6922_hi, 0x123456789abc\n"
+        ".text\n"
+        ".globl _start\n"
+        "_start:\n"
+        "  call helper6922\n"
+        "  leaq .Lmsg6922(%rip), %rax\n"
+        "  movq .Ldat6922(%rip), %rcx\n"
+        "  leaq .Lempty_bss6922(%rip), %rsi\n"
+        "  movl $42, %edi\n"
+        "  movl $60, %eax\n"
+        "  syscall\n"
+        "helper6922:\n"
+        "  ret\n"
+        ".rodata\n"
+        ".Lmsg6922:\n"
+        "  .ascii \"hello\\0\"\n"
+        ".data\n"
+        ".Ldat6922:\n"
+        "  .quad helper6922\n"
+        "  .quad .Lmsg6922\n"
+        "  .quad abs6922_hi\n"
+        ".bss\n"
+        ".Lempty_bss6922:\n"
+        ".section .note.GNU-stack,\"\",@progbits\n";
+    static const char lds64_exec[] =
+        "SECTIONS {\n"
+        "  . = 0x401000;\n"
+        "  .text : { *(.text) }\n"
+        "  . = ALIGN(0x1000);\n"
+        "  .rodata : { *(.rodata) }\n"
+        "  . = ALIGN(0x1000);\n"
+        "  .data : { *(.data) }\n"
+        "  .bss : { *(.bss) }\n"
+        "}\n";
+    static const char lds64_hi[] =
+        "SECTIONS {\n"
+        "  . = 0xffffffff80000000;\n"
+        "  .text : { *(.text) }\n"
+        "  .rodata : { *(.rodata) }\n"
+        "  .data : { *(.data) }\n"
+        "  .bss : { *(.bss) }\n"
+        "}\n";
+    static const char asm64_sh_src[] =
+        ".text\n"
+        ".globl fn6922\n"
+        "fn6922:\n"
+        "  call helper6922\n"
+        "  leaq .Lmsg6922(%rip), %rax\n"
+        "  leaq .Lempty_bss6922(%rip), %rsi\n"
+        "  ret\n"
+        "helper6922:\n"
+        "  ret\n"
+        ".rodata\n"
+        ".Lmsg6922:\n"
+        "  .ascii \"hello\\0\"\n"
+        ".bss\n"
+        ".Lempty_bss6922:\n"
+        ".section .note.GNU-stack,\"\",@progbits\n";
+    static const char lds64_sh[] =
+        "SECTIONS {\n"
+        "  . = 0x1000;\n"
+        "  .text : { *(.text) }\n"
+        "  .rodata : { *(.rodata) }\n"
+        "  .bss : { *(.bss) }\n"
+        "  .dynamic : { *(.dynamic) }\n"
+        "  .dynsym : { *(.dynsym) }\n"
+        "  .dynstr : { *(.dynstr) }\n"
+        "  .gnu.hash : { *(.gnu.hash) }\n"
+        "  .hash : { *(.hash) }\n"
+        "}\n";
+    ForeignTestPath s64;
+    ForeignTestPath o64;
+    ForeignTestPath s64_sh;
+    ForeignTestPath o64_sh;
+    ForeignTestPath l64_exec;
+    ForeignTestPath l64_hi;
+    ForeignTestPath l64_sh;
+    snprintf(s64, sizeof(s64), "%s/emit6922_64.s", directory);
+    snprintf(o64, sizeof(o64), "%s/emit6922_64.o", directory);
+    snprintf(s64_sh, sizeof(s64_sh), "%s/emit6922_64sh.s", directory);
+    snprintf(o64_sh, sizeof(o64_sh), "%s/emit6922_64sh.o", directory);
+    snprintf(l64_exec, sizeof(l64_exec), "%s/emit6922_exec.lds", directory);
+    snprintf(l64_hi, sizeof(l64_hi), "%s/emit6922_hi.lds", directory);
+    snprintf(l64_sh, sizeof(l64_sh), "%s/emit6922_sh.lds", directory);
+    char* asm64_cmd[] = { (char*)BUSTER_TEST_CC, (char*)"-c", s64, (char*)"-o", o64, 0 };
+    char* asm64_sh_cmd[] = { (char*)BUSTER_TEST_CC, (char*)"-fPIC", (char*)"-c", s64_sh, (char*)"-o", o64_sh, 0 };
+    const bool ready64 =
+        foreign_test_write(s64, asm64_src, sizeof(asm64_src) - 1) &&
+        foreign_test_write(s64_sh, asm64_sh_src, sizeof(asm64_sh_src) - 1) &&
+        foreign_test_write(l64_exec, lds64_exec, sizeof(lds64_exec) - 1) &&
+        foreign_test_write(l64_hi, lds64_hi, sizeof(lds64_hi) - 1) &&
+        foreign_test_write(l64_sh, lds64_sh, sizeof(lds64_sh) - 1) &&
+        test_run(asm64_cmd, "/dev/null", errors) == 0 && test_run(asm64_sh_cmd, "/dev/null", errors) == 0;
+    foreign_test_expect(tally, ready64, "assemble #6922 scripted --emit-relocs 64-bit fixtures", errors);
+    if (ready64)
+    {
+        const uint32_t linkers = cross_check ? 3u : 1u;
+        for (uint32_t mode = 0; mode < 3; mode += 1)
+        {
+            const char* lds = mode == 0 ? l64_exec : mode == 1 ? l64_hi : l64_sh;
+            const char* obj = mode == 2 ? o64_sh : o64;
+            const uint16_t etype = mode == 2 ? ET_DYN : ET_EXEC;
+            const uint64_t min_addr = mode == 0 ? 0x401000ull : mode == 1 ? 0xffffffff80000000ull : 0x1000ull;
+            for (uint32_t l = 0; l < linkers; l += 1)
+            {
+                ForeignTestPath out;
+                snprintf(out, sizeof(out), "%s/emit6922_m%u_l%u", directory, mode, l);
+                char* args[12];
+                uint32_t argc = 0;
+                if (l == 0)
+                {
+                    args[argc++] = (char*)"/proc/self/exe";
+                    args[argc++] = (char*)"link-foreign";
+                }
+                else
+                {
+                    args[argc++] = (char*)(l == 1 ? "ld" : "ld.lld");
+                }
+                args[argc++] = (char*)(mode == 2 ? "-shared" : "-static");
+                if (mode == 2)
+                {
+                    args[argc++] = (char*)"-Bsymbolic";
+                }
+                args[argc++] = (char*)"--emit-relocs";
+                args[argc++] = (char*)"-T";
+                args[argc++] = (char*)lds;
+                args[argc++] = (char*)"-o";
+                args[argc++] = out;
+                args[argc++] = (char*)obj;
+                args[argc] = 0;
+                const int st = test_run(args, "/dev/null", errors);
+                const String8 bytes = st == 0 ? foreign_test_read(arena, out) : (String8){ 0 };
+                uint64_t sec_syms = 0;
+                uint64_t sec_relocs = 0;
+                const bool verified = st == 0 && foreign_debug_test_verify_emit_relocs_bytes(bytes, etype, min_addr, false, &sec_syms, &sec_relocs);
+                char* run_cmd[] = { out, 0 };
+                const bool ran = mode != 0 || (verified && test_run(run_cmd, "/dev/null", errors) == 42);
+                static const char* const mode_labels[3] = {
+                    "-T --emit-relocs (-static 0x401000) section symbols and relocations recompute (#6922)",
+                    "-T --emit-relocs (-static high VMA) section symbols and relocations recompute (#6922)",
+                    "-T --emit-relocs (-shared -Bsymbolic) section symbols and relocations recompute (#6922)",
+                };
+                foreign_test_expect(tally, verified && sec_syms >= 3 && sec_relocs >= 2 && ran, mode_labels[mode], errors);
+            }
+        }
+    }
+
+    // 32-bit -m elf_i386 -T --emit-relocs with separate high SHN_ABS (0x80001234) and relaxed GOT32X -> R_386_GOTOFF.
+    static const char abs32_src[] =
+        ".globl abs32_hi6922\n"
+        ".set abs32_hi6922, 0x80001234\n";
+    static const char use32_src[] =
+        ".text\n"
+        ".globl _start\n"
+        "_start:\n"
+        "  movl gvar6922@GOT(%ebx), %eax\n"
+        "  movl $lvar6922, %ecx\n"
+        "  movl $abs32_hi6922, %edx\n"
+        "  ret\n"
+        ".data\n"
+        ".globl gvar6922\n"
+        "gvar6922: .long 42\n"
+        "lvar6922: .long abs32_hi6922\n";
+    static const char lds32_text[] =
+        "SECTIONS {\n"
+        "  . = 0x08048000;\n"
+        "  .text : { *(.text) }\n"
+        "  .data : { *(.data) }\n"
+        "}\n";
+    ForeignTestPath a32_s;
+    ForeignTestPath a32_o;
+    ForeignTestPath u32_s;
+    ForeignTestPath u32_o;
+    ForeignTestPath l32;
+    snprintf(a32_s, sizeof(a32_s), "%s/emit6922_a32.s", directory);
+    snprintf(a32_o, sizeof(a32_o), "%s/emit6922_a32.o", directory);
+    snprintf(u32_s, sizeof(u32_s), "%s/emit6922_u32.s", directory);
+    snprintf(u32_o, sizeof(u32_o), "%s/emit6922_u32.o", directory);
+    snprintf(l32, sizeof(l32), "%s/emit6922_32.lds", directory);
+    char* asm32_a[] = { (char*)BUSTER_TEST_CC, (char*)"-m32", (char*)"-fPIC", (char*)"-c", a32_s, (char*)"-o", a32_o, 0 };
+    char* asm32_u[] = { (char*)BUSTER_TEST_CC, (char*)"-m32", (char*)"-fPIC", (char*)"-c", u32_s, (char*)"-o", u32_o, 0 };
+    const bool ready32 =
+        foreign_test_write(a32_s, abs32_src, sizeof(abs32_src) - 1) &&
+        foreign_test_write(u32_s, use32_src, sizeof(use32_src) - 1) &&
+        foreign_test_write(l32, lds32_text, sizeof(lds32_text) - 1) &&
+        test_run(asm32_a, "/dev/null", errors) == 0 && test_run(asm32_u, "/dev/null", errors) == 0;
+    foreign_test_expect(tally, ready32, "assemble #6922 scripted --emit-relocs 32-bit fixtures", errors);
+    if (ready32)
+    {
+        const uint32_t linkers = cross_check ? 3u : 1u;
+        for (uint32_t l = 0; l < linkers; l += 1)
+        {
+            ForeignTestPath out32;
+            snprintf(out32, sizeof(out32), "%s/emit6922_32_l%u", directory, l);
+            char* args[14];
+            uint32_t argc = 0;
+            if (l == 0)
+            {
+                args[argc++] = (char*)"/proc/self/exe";
+                args[argc++] = (char*)"link-foreign";
+            }
+            else
+            {
+                args[argc++] = (char*)(l == 1 ? "ld" : "ld.lld");
+            }
+            args[argc++] = (char*)"-m";
+            args[argc++] = (char*)"elf_i386";
+            args[argc++] = (char*)"-static";
+            args[argc++] = (char*)"--emit-relocs";
+            args[argc++] = (char*)"-T";
+            args[argc++] = l32;
+            args[argc++] = (char*)"-o";
+            args[argc++] = out32;
+            args[argc++] = a32_o;
+            args[argc++] = u32_o;
+            args[argc] = 0;
+            const int st = test_run(args, "/dev/null", errors);
+            const String8 bytes = st == 0 ? foreign_test_read(arena, out32) : (String8){ 0 };
+            uint64_t sec_syms = 0;
+            uint64_t relocs = 0;
+            const bool verified = st == 0 && foreign_debug_test_verify_emit_relocs32_bytes(bytes, ET_EXEC, l == 0, true, &sec_syms, &relocs);
+            foreign_test_expect(tally, verified && sec_syms >= 2 && relocs >= 4,
+                                "-m elf_i386 -T --emit-relocs emits valid SHT_REL with SHF_INFO_LINK, STT_SECTION values, and R_386_GOTOFF (#6922)", errors);
+        }
+    }
+    arena_pop_to(arena, mark);
+}
+
 // --emit-relocs: the dbg fixtures linked with it keep .rela.text and .rela.debug_info over the output's symbols
 // (offsets sorted and in their sections, section symbols in .symtab); without it, neither.
 static void foreign_debug_test_emit_relocs(ForeignTestTally* tally, const char* directory, ForeignTestSystem* system, bool cross_check, Arena* arena)
@@ -1307,6 +1642,7 @@ static void foreign_debug_test_emit_relocs(ForeignTestTally* tally, const char* 
     }
     foreign_debug_test_emit_relocs_lanes(tally, directory, system, arena);
     foreign_debug_test_emit_relocs_section_values(tally, directory, system, cross_check, arena);
+    foreign_debug_test_emit_relocs_scripted(tally, directory, cross_check, arena);
     arena_pop_to(arena, mark);
 }
 
@@ -2221,6 +2557,70 @@ static void foreign_debug_test_relink_script_symbols(ForeignTestTally* tally, co
             }
         }
 
+        // 4b. Logical &&, ||, and ! on section-relative values (#6922), cross-checked against GNU ld and ld.lld.
+        {
+            static const char logic_script[] =
+                "SECTIONS {\n"
+                "  .text 0 : { t_beg = .; *(.text) t_end = .; }\n"
+                "  .data 0 : { d_beg = .; *(.data) d_end = .; }\n"
+                "  sz = t_end - t_beg;\n"
+                "  not_tbeg = !t_beg;\n"
+                "  not_tend = !t_end;\n"
+                "  and_sz_tend = (sz > 0) && t_end;\n"
+                "  and_sz_tbeg = (sz > 0) && t_beg;\n"
+                "  and_two = t_end && d_end;\n"
+                "  and_zero = 0 && t_end;\n"
+                "  or_both = t_beg || t_end;\n"
+                "  or_abs = 0 || t_end;\n"
+                "  or_one = 1 || t_beg;\n"
+                "  ASSERT(sz > 0 && t_end, \"and nonzero\")\n"
+                "  ASSERT(!t_beg && !!t_end, \"not zero and double-not nonzero\")\n"
+                "  ASSERT(t_beg || t_end, \"or nonzero\")\n"
+                "}\n";
+            ForeignTestPath l_lds;
+            snprintf(l_lds, sizeof(l_lds), "%s/rsym_logic6922.lds", directory);
+            const bool l_wrote = foreign_test_write(l_lds, logic_script, sizeof(logic_script) - 1);
+            const uint32_t linkers = cross_check ? 3u : 1u;
+            for (uint32_t l = 0; l_wrote && l < linkers; l += 1)
+            {
+                ForeignTestPath l_out;
+                snprintf(l_out, sizeof(l_out), "%s/rsym_logic6922_l%u.o", directory, l);
+                char* cmd[10];
+                uint32_t argc = 0;
+                if (l == 0)
+                {
+                    cmd[argc++] = (char*)"/proc/self/exe";
+                    cmd[argc++] = (char*)"link-foreign";
+                }
+                else
+                {
+                    cmd[argc++] = (char*)(l == 1 ? "ld" : "ld.lld");
+                }
+                cmd[argc++] = (char*)"-r";
+                cmd[argc++] = (char*)"-T";
+                cmd[argc++] = l_lds;
+                cmd[argc++] = (char*)"-o";
+                cmd[argc++] = l_out;
+                cmd[argc++] = obj_file;
+                cmd[argc] = 0;
+                const bool ran = test_run(cmd, "/dev/null", errors) == 0;
+                const String8 lb = ran ? foreign_test_read(arena, l_out) : (String8){ 0 };
+                Elf64_Sym lsym;
+                String8 lsec;
+                bool ok = ran && lb.pointer != 0;
+                ok = ok && foreign_debug_test_relink_find_sym(lb, "not_tbeg", &lsym, &lsec) && lsym.st_value == 1;
+                ok = ok && foreign_debug_test_relink_find_sym(lb, "not_tend", &lsym, &lsec) && lsym.st_value == 0;
+                ok = ok && foreign_debug_test_relink_find_sym(lb, "and_sz_tend", &lsym, &lsec) && lsym.st_shndx == SHN_ABS && lsym.st_value == 1;
+                ok = ok && foreign_debug_test_relink_find_sym(lb, "and_sz_tbeg", &lsym, &lsec) && lsym.st_shndx == SHN_ABS && lsym.st_value == 0;
+                ok = ok && foreign_debug_test_relink_find_sym(lb, "and_two", &lsym, &lsec) && lsym.st_shndx == SHN_ABS && lsym.st_value == 1;
+                ok = ok && foreign_debug_test_relink_find_sym(lb, "and_zero", &lsym, &lsec) && lsym.st_shndx == SHN_ABS && lsym.st_value == 0;
+                ok = ok && foreign_debug_test_relink_find_sym(lb, "or_both", &lsym, &lsec) && lsym.st_shndx == SHN_ABS && lsym.st_value == 1;
+                ok = ok && foreign_debug_test_relink_find_sym(lb, "or_abs", &lsym, &lsec) && lsym.st_shndx == SHN_ABS && lsym.st_value == 1;
+                ok = ok && foreign_debug_test_relink_find_sym(lb, "or_one", &lsym, &lsec) && lsym.st_shndx == SHN_ABS && lsym.st_value == 1;
+                foreign_test_expect(tally, ok, "-r -T evaluates &&, ||, and ! on section-relative values (#6922)", errors);
+            }
+        }
+
         // 5. Refusals: un-evaluatable script assignments/ASSERTs must fail instead of silently writing 0.
         static const char* const bad_scripts[] = {
             "SECTIONS { .text 0 : { *(.text) } plain = no_such_sym + 1; }\n",
@@ -2229,6 +2629,11 @@ static void foreign_debug_test_relink_script_symbols(ForeignTestTally* tally, co
             "SECTIONS { .text 0 : { *(.text) } plain = 1 / 0; }\n",
             "SECTIONS { .text 0 : { *(.text) } ASSERT(0, \"must fail\") }\n",
             "SECTIONS { .text 0 : { x = .; *(.text) } ASSERT(x, \"zero offset fails\") }\n",
+            "SECTIONS { .text 0 : { x = .; *(.text) y = .; } ASSERT(y && x, \"and zero fails\") }\n",
+            "SECTIONS { .text 0 : { x = .; *(.text) } ASSERT(x || 0, \"or zero fails\") }\n",
+            "SECTIONS { .text 0 : { *(.text) y = .; } ASSERT(!y, \"not nonzero fails\") }\n",
+            "SECTIONS { .text 0 : { *(.text) y = .; } plain = -y; }\n",
+            "SECTIONS { .text 0 : { *(.text) y = .; } plain = ~y; }\n",
             "SECTIONS { plain = .; .text 0 : { *(.text) } }\n",
             "SECTIONS { .text 0 : { *(.text.a) plain = .; *(.text.b) } }\n",
             "SECTIONS { .text 0 : { *(.text) . = . + 16; } plain = 0x1000; }\n",
@@ -2245,6 +2650,11 @@ static void foreign_debug_test_relink_script_symbols(ForeignTestTally* tally, co
             "-r -T refuses division by zero in script assignment",
             "-r -T refuses failed ASSERT in script",
             "-r -T refuses ASSERT on zero section-relative offset",
+            "-r -T refuses ASSERT on && with zero section-relative offset (#6922)",
+            "-r -T refuses ASSERT on || with zero section-relative offset (#6922)",
+            "-r -T refuses ASSERT on ! of nonzero section-relative offset (#6922)",
+            "-r -T refuses unary minus on section-relative value (#6922)",
+            "-r -T refuses unary bitwise not on section-relative value (#6922)",
             "-r -T refuses '.' before any section",
             "-r -T refuses '.' between multiple input patterns",
             "-r -T refuses moving location-counter assignment '.' = ...",

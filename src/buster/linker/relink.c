@@ -1466,6 +1466,12 @@ static bool relink_script_apply_binary(uint32_t op, RelinkScriptValue left, Reli
         *out = relink_script_val(left.value - right.value, right_abs ? left.section : UINT32_MAX);
         ok = true;
     }
+    else if (op == BUSTER_LINKER_SCRIPT_TOKEN_LAND || op == BUSTER_LINKER_SCRIPT_TOKEN_LOR)
+    {
+        const bool truth = op == BUSTER_LINKER_SCRIPT_TOKEN_LAND ? (left.value != 0 && right.value != 0) : (left.value != 0 || right.value != 0);
+        *out = relink_script_val(truth ? 1 : 0, UINT32_MAX);
+        ok = true;
+    }
     else if (!left_abs && !right_abs && left.section == right.section &&
              (op == BUSTER_LINKER_SCRIPT_TOKEN_EQ || op == BUSTER_LINKER_SCRIPT_TOKEN_NE || op == '<' || op == '>' ||
               op == BUSTER_LINKER_SCRIPT_TOKEN_LE || op == BUSTER_LINKER_SCRIPT_TOKEN_GE))
@@ -1611,10 +1617,18 @@ static uint8_t relink_script_eval(RelinkScriptCtx* ctx, const LinkerScriptExpr* 
         {
             if (expr->kind == BUSTER_LINKER_SCRIPT_EXPR_UNARY)
             {
-                status = last.section == UINT32_MAX ? BUSTER_RELINK_SCRIPT_OK : BUSTER_RELINK_SCRIPT_ERROR;
-                *reason = last.section == UINT32_MAX ? *reason : "unary operator on section-relative value in -r";
-                last.value = expr->op == '-' ? 0 - last.value : expr->op == '~' ? ~last.value : (last.value == 0 ? 1 : 0);
-                sp -= status == BUSTER_RELINK_SCRIPT_OK ? 1 : 0;
+                if (expr->op == '!')
+                {
+                    last = relink_script_val(last.value == 0 ? 1 : 0, UINT32_MAX);
+                    sp -= 1;
+                }
+                else
+                {
+                    status = last.section == UINT32_MAX ? BUSTER_RELINK_SCRIPT_OK : BUSTER_RELINK_SCRIPT_ERROR;
+                    *reason = last.section == UINT32_MAX ? *reason : "unary operator on section-relative value in -r";
+                    last.value = expr->op == '-' ? 0 - last.value : ~last.value;
+                    sp -= status == BUSTER_RELINK_SCRIPT_OK ? 1 : 0;
+                }
             }
             else if (expr->kind == BUSTER_LINKER_SCRIPT_EXPR_BINARY)
             {
