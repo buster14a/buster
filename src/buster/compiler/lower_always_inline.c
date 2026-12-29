@@ -467,9 +467,18 @@ static uint32_t wf_ai_read_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t def_id
                 .may_be_names = true,
             };
             const uint32_t saved_known = eng->tags_known;
+            const bool saved_decl_ext = eng->diag_decl_extension;
+            const bool saved_fn_ext = eng->diag_fn_extension;
+            const uint32_t saved_fn_floor = eng->diag_fn_floor;
             eng->tags_known = d->tags_known;
+            eng->diag_decl_extension = false;
+            eng->diag_fn_extension = (d->fn_flags & BUSTER_WF_FN_EXTENSION_BIT) != 0u;
+            eng->diag_fn_floor = base;
             wf_read_kept_list_cold(eng, d->name_id, base, rp + 2u, ret, &pr);
             eng->tags_known = saved_known;
+            eng->diag_decl_extension = saved_decl_ext;
+            eng->diag_fn_extension = saved_fn_ext;
+            eng->diag_fn_floor = saved_fn_floor;
             eng->tile = saved_tile;
             f->nparams = (uint16_t)pr.nparams;
             // The sizes in its parameter list are computed at a call's entry (#5560).

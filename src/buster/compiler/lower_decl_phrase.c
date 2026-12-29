@@ -548,7 +548,8 @@ static inline __attribute__((always_inline)) void wf_fs_copy_params(WfEngine* en
 // (wf_materialize_fn_proto_cold's) allocates a lazy_protos slot and advances lazy_tok_used. Returns 1 if a slot was
 // consumed, 0 otherwise. The caller checked wf_fs_room.
 static inline __attribute__((always_inline)) uint32_t wf_fs_bind_params(WfEngine* eng, const WfPhraseMemo* f, uint32_t id, const uint8_t* kinds,
-                                                                        const uint32_t* datas, uint32_t ps, uint32_t np, uint32_t vis, uint64_t link)
+                                                                        const uint32_t* datas, uint32_t ps, uint32_t np, uint32_t vis, uint64_t link,
+                                                                        bool is_ext)
 {
     uint16_t two;
     memcpy(&two, kinds + ps, sizeof(two));
@@ -556,10 +557,11 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_bind_params(WfEngine
     const uint32_t mask = f->kept[none];
     const uint32_t keep = mask & 1u;
     const uint32_t pidx = eng->lazy_proto_count + 1u;
+    const uint32_t ext_bit = is_ext ? BUSTER_WF_LAZY_EXTENSION_BIT : 0u;
     if (eng->in_tile_lazy)
     {
         eng->lazy_protos[pidx] = (WfLazyProto){
-            .tok_off = ps | BUSTER_WF_LAZY_IN_TILE_BIT,
+            .tok_off = ps | BUSTER_WF_LAZY_IN_TILE_BIT | ext_bit,
             .tok_len = np,
             .ret_type = f->ty,
             .name_id = id,
@@ -571,7 +573,7 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_bind_params(WfEngine
         const uint32_t off = eng->lazy_tok_used;
         wf_fs_copy_params(eng, kinds, datas, off, ps, np);
         eng->lazy_protos[pidx] = (WfLazyProto){
-            .tok_off = off,
+            .tok_off = off | ext_bit,
             .tok_len = np,
             .ret_type = f->ty,
             .name_id = id,
@@ -730,7 +732,7 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
         };
         eng->inl_def_count += 1u;
         eng->lazy_protos[pidx] = (WfLazyProto){
-            .tok_off = off,
+            .tok_off = off | (is_ext ? BUSTER_WF_LAZY_EXTENSION_BIT : 0u),
             .tok_len = np,
             .ret_type = ty,
             .name_id = id,
@@ -838,7 +840,8 @@ static uint32_t wf_fs_listed_decl(WfEngine* eng, uint32_t p, uint32_t count, WfF
                     link |= tail == end ? 0u : end - tail < 32u ? wf_fs_tail_effect(eng, kinds, datas, tail, end, count) : (uint32_t)WF_AMEMO_REFUSE;
                     if (!made_inline && (link & ~(uint32_t)WF_AMEMO_NORETURN) == 0u)
                     {
-                        (void)wf_fs_bind_params(eng, f, id, kinds, datas, ps, np, vis, link);
+                        const bool is_ext = _mm_cmpeq_epi8_mask(_mm_cvtsi64_si128((long long)key), _mm_set1_epi8((char)WF_TOK_KW_EXTENSION)) != 0u;
+                        (void)wf_fs_bind_params(eng, f, id, kinds, datas, ps, np, vis, link, is_ext);
                         next = end + 1u;
                     }
                 }
@@ -1030,7 +1033,8 @@ static uint32_t wf_fs_phrase_run(WfEngine* eng, uint32_t p, uint32_t limit, uint
                         if (BUSTER_LIKELY((close | tail_len) < 32u && eng->binds[id] == 0u && eng->ident_ty_extra[id] == 0u &&
                                           (tail_len == 0u || wf_fs_tail_effect(eng, kinds, datas, tail, end, count) == 0u)))
                         {
-                            room -= wf_fs_bind_params(eng, f, id, kinds, datas, ps, close, vis, 0u);
+                            const bool is_ext = _mm_cmpeq_epi8_mask(_mm_cvtsi64_si128((long long)key), _mm_set1_epi8((char)WF_TOK_KW_EXTENSION)) != 0u;
+                            room -= wf_fs_bind_params(eng, f, id, kinds, datas, ps, close, vis, 0u, is_ext);
                             next = end + 1u;
                         }
                     }

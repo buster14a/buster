@@ -489,7 +489,7 @@ static inline __attribute__((always_inline)) WfAlike wf_params_read_alike(const 
     if (BUSTER_LIKELY(count <= 32u && lp.tok_len <= 32u))
     {
         const bool in_tile = (lp.tok_off & BUSTER_WF_LAZY_IN_TILE_BIT) != 0u;
-        const uint32_t off = lp.tok_off & ~BUSTER_WF_LAZY_IN_TILE_BIT;
+        const uint32_t off = lp.tok_off & BUSTER_WF_LAZY_OFF_MASK;
         const uint8_t* const ka = in_tile ? eng->main_tile->kind_buf0 + off : eng->lazy_tok_k + off;
         const uint32_t* const da = in_tile ? eng->main_tile->data_buf0 + off : eng->lazy_tok_d + off;
         const uint32_t* const db = eng->tile->data + p;

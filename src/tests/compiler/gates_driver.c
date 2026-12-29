@@ -2282,6 +2282,111 @@ static void wf_dr_pedantic(WfFx* fx)
                 }
             }
         }
+
+        // 10. Isolation of __extension__ across lazy prototypes, lazy structs, always_inline, gnu_inline and VM parameters (#6493).
+        static const WfDrFile ext_iso_files[] = {
+            { "ped/ext/ai_ext_param.c",
+              "__extension__ static inline __attribute__((always_inline)) int helper(int a[sizeof(void)]) { return a[0]; }\n"
+              "int caller(int *p) { return helper(p); }\n" },
+            { "ped/ext/ai_bad_param.c",
+              "static inline __attribute__((always_inline)) int bad_helper(int a[sizeof(void)]) { return a[0]; }\n"
+              "__extension__ int ext_caller(int *p) { return bad_helper(p); }\n" },
+            { "ped/ext/lazy_struct_ext.c",
+              "__extension__ struct ExtS { int a[sizeof(void)]; };\n"
+              "int use_s(void) { struct ExtS s = { { 1 } }; return s.a[0]; }\n" },
+            { "ped/ext/lazy_struct_bad.c",
+              "struct BadS { int a[sizeof(void)]; };\n"
+              "__extension__ int use_bad(void) { struct BadS s = { { 1 } }; return s.a[0]; }\n" },
+            { "ped/ext/ext_dup.c",
+              "__extension__ static inline int dup(void) { return 1; }\n"
+              "__extension__ static inline int dup(void) { return 2; }\n"
+              "int call_dup(void) { return dup(); }\n" },
+            { "ped/ext/gnu_inl_ext.c",
+              "extern inline __attribute__((gnu_inline)) __extension__ int gi(void) { return (int)sizeof(void); }\n"
+              "int gi(void) { return 42; }\n" },
+            { "ped/ext/vm_warn.c",
+              "int vm_f(int n, int (*a)[n + (int)sizeof(void)]) { return (int)sizeof(*a); }\n" },
+            { "ped/ext/vm_ext.c",
+              "__extension__ int vm_f(int n, int (*a)[n + (int)sizeof(void)]) { return (int)sizeof(*a); }\n" },
+        };
+        wf_dr_tree(fx, ext_iso_files, BUSTER_WF_FX_COUNT(ext_iso_files));
+        for (uint32_t di = 0u; di < ndrv; di += 1u)
+        {
+            if (wf_dr_need(fx, "ped/ext ai_ext_param -pedantic-errors", drivers[di], "ped/ext",
+                           "%s -std=c17 -pedantic-errors -c ai_ext_param.c -o ai_ext_param.o", verify_flags[di]))
+            {
+                if (wf_dr_count_in_file(fx->log, rule_msg) != 0u)
+                {
+                    wf_fx_fail(fx, "%s ped/ext ai_ext_param: expected 0 diagnostics", wf_dr_name(drivers[di]));
+                    wf_fx_print_file(fx->log);
+                }
+            }
+            if (wf_dr_need(fx, "ped/ext ai_bad_param -pedantic", drivers[di], "ped/ext",
+                           "%s -std=c17 -pedantic -c ai_bad_param.c -o ai_bad_param.o", verify_flags[di]))
+            {
+                const uint32_t nw = wf_dr_count_in_file(fx->log, "ai_bad_param.c:1: warning: invalid application of 'sizeof' to a void type");
+                if (nw != 1u)
+                {
+                    wf_fx_fail(fx, "%s ped/ext ai_bad_param: expected 1 warning, got %u", wf_dr_name(drivers[di]), nw);
+                    wf_fx_print_file(fx->log);
+                }
+            }
+            wf_dr_refuse(fx, "ai_bad_param.c:1: error: invalid application of 'sizeof' to a void type", drivers[di], "ped/ext",
+                         "%s -std=c17 -pedantic-errors -c ai_bad_param.c -o ai_bad_param.o", verify_flags[di]);
+            if (wf_dr_need(fx, "ped/ext lazy_struct_ext -pedantic-errors", drivers[di], "ped/ext",
+                           "%s -std=c17 -pedantic-errors -c lazy_struct_ext.c -o lazy_struct_ext.o", verify_flags[di]))
+            {
+                if (wf_dr_count_in_file(fx->log, rule_msg) != 0u)
+                {
+                    wf_fx_fail(fx, "%s ped/ext lazy_struct_ext: expected 0 diagnostics", wf_dr_name(drivers[di]));
+                    wf_fx_print_file(fx->log);
+                }
+            }
+            if (wf_dr_need(fx, "ped/ext lazy_struct_bad -pedantic", drivers[di], "ped/ext",
+                           "%s -std=c17 -pedantic -c lazy_struct_bad.c -o lazy_struct_bad.o", verify_flags[di]))
+            {
+                const uint32_t nw = wf_dr_count_in_file(fx->log, "lazy_struct_bad.c:1: warning: invalid application of 'sizeof' to a void type");
+                if (nw != 1u)
+                {
+                    wf_fx_fail(fx, "%s ped/ext lazy_struct_bad: expected 1 warning, got %u", wf_dr_name(drivers[di]), nw);
+                    wf_fx_print_file(fx->log);
+                }
+            }
+            wf_dr_refuse(fx, "lazy_struct_bad.c:1: error: invalid application of 'sizeof' to a void type", drivers[di], "ped/ext",
+                         "%s -std=c17 -pedantic-errors -c lazy_struct_bad.c -o lazy_struct_bad.o", verify_flags[di]);
+            wf_dr_refuse(fx, "error:", drivers[di], "ped/ext",
+                         "%s -std=gnu17 -pedantic -c ext_dup.c -o ext_dup.o", extra_flags[di]);
+            if (wf_dr_need(fx, "ped/ext gnu_inl_ext -pedantic-errors", drivers[di], "ped/ext",
+                           "%s -std=gnu17 -pedantic-errors -c gnu_inl_ext.c -o gnu_inl_ext.o", extra_flags[di]))
+            {
+                if (wf_dr_count_in_file(fx->log, rule_msg) != 0u)
+                {
+                    wf_fx_fail(fx, "%s ped/ext gnu_inl_ext: expected 0 diagnostics", wf_dr_name(drivers[di]));
+                    wf_fx_print_file(fx->log);
+                }
+            }
+            if (wf_dr_need(fx, "ped/ext vm_warn -pedantic", drivers[di], "ped/ext",
+                           "%s -std=c17 -pedantic -c vm_warn.c -o vm_warn.o", extra_flags[di]))
+            {
+                const uint32_t nw = wf_dr_count_in_file(fx->log, "vm_warn.c:1: warning: invalid application of 'sizeof' to a void type");
+                if (nw != 1u)
+                {
+                    wf_fx_fail(fx, "%s ped/ext vm_warn: expected 1 warning, got %u", wf_dr_name(drivers[di]), nw);
+                    wf_fx_print_file(fx->log);
+                }
+            }
+            wf_dr_refuse(fx, "vm_warn.c:1: error: invalid application of 'sizeof' to a void type", drivers[di], "ped/ext",
+                         "%s -std=c17 -pedantic-errors -c vm_warn.c -o vm_warn.o", extra_flags[di]);
+            if (wf_dr_need(fx, "ped/ext vm_ext -pedantic-errors", drivers[di], "ped/ext",
+                           "%s -std=c17 -pedantic-errors -c vm_ext.c -o vm_ext.o", extra_flags[di]))
+            {
+                if (wf_dr_count_in_file(fx->log, rule_msg) != 0u)
+                {
+                    wf_fx_fail(fx, "%s ped/ext vm_ext: expected 0 diagnostics", wf_dr_name(drivers[di]));
+                    wf_fx_print_file(fx->log);
+                }
+            }
+        }
     }
 }
 

@@ -5816,16 +5816,16 @@ static uint32_t wf_lazy_prepare_tile_slice_cold(WfEngine* eng, uint32_t tok_off,
         uint32_t* const dd = lt->data + base;
         if (tok_len > 0u)
         {
+            const uint32_t raw_off = tok_off & BUSTER_WF_LAZY_OFF_MASK;
             if ((tok_off & BUSTER_WF_LAZY_IN_TILE_BIT) != 0u)
             {
-                const uint32_t raw_off = tok_off & BUSTER_WF_LAZY_OFF_MASK;
                 memcpy(dk, eng->main_tile->kind_buf0 + raw_off, tok_len);
                 memcpy(dd, eng->main_tile->data_buf0 + raw_off, (size_t)tok_len * sizeof(uint32_t));
             }
             else
             {
-                memcpy(dk, eng->lazy_tok_k + tok_off, tok_len);
-                memcpy(dd, eng->lazy_tok_d + tok_off, (size_t)tok_len * sizeof(uint32_t));
+                memcpy(dk, eng->lazy_tok_k + raw_off, tok_len);
+                memcpy(dd, eng->lazy_tok_d + raw_off, (size_t)tok_len * sizeof(uint32_t));
             }
         }
         wf_lazy_structure_slice(lt, base, tok_len);
@@ -6656,6 +6656,9 @@ static void wf_materialize_struct_cold(WfEngine* eng, uint32_t sid)
         const uint32_t prev_lused = eng->lazy_tile_used;
         const bool prev_decl_packed = eng->decl_is_packed;
         const bool prev_decl_transparent = eng->decl_is_transparent;
+        const bool prev_decl_ext = eng->diag_decl_extension;
+        const bool prev_fn_ext = eng->diag_fn_extension;
+        const uint32_t prev_fn_floor = eng->diag_fn_floor;
         const uint32_t prev_mat_sid = eng->pre_mat_active_sid;
         const uint32_t base = wf_lazy_prepare_tile_slice_cold(eng, ls.tok_off, ls.tok_len);
         if (!eng->failed)
@@ -6670,9 +6673,15 @@ static void wf_materialize_struct_cold(WfEngine* eng, uint32_t sid)
             eng->pragma_pack = ls.pragma_pack;
             eng->pre_mat_active_sid = sid;
             eng->local_scope_depth = 0u;
+            eng->diag_decl_extension = false;
+            eng->diag_fn_extension = (ls.tok_off & BUSTER_WF_LAZY_EXTENSION_BIT) != 0u;
+            eng->diag_fn_floor = base;
             uint32_t p = base;
             wf_parse_struct_body_cold(eng, sid, &p, base + ls.tok_len, ls.is_union, ls.is_packed, ls.attr_align, ls.post_align, 0u);
         }
+        eng->diag_decl_extension = prev_decl_ext;
+        eng->diag_fn_extension = prev_fn_ext;
+        eng->diag_fn_floor = prev_fn_floor;
         eng->pre_mat_active_sid = prev_mat_sid;
         eng->decl_is_packed = prev_decl_packed;
         eng->decl_is_transparent = prev_decl_transparent;
@@ -6913,7 +6922,7 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
                                 eng->pre_mut_mask |= BUSTER_WF_PMUT_STRUCTS | BUSTER_WF_PMUT_LAZY_STRUCTS;
                             }
                             eng->lazy_structs[sid] = (WfLazyStruct){
-                                .tok_off = off,
+                                .tok_off = off | (eng->diag_decl_extension ? BUSTER_WF_LAZY_EXTENSION_BIT : 0u),
                                 .tok_len = blen,
                                 .attr_align = (uint16_t)attr_align,
                                 .post_align = (uint16_t)post_align,
@@ -35442,7 +35451,12 @@ static uint32_t wf_try_defer_inline_lazy_cold(
                         if (!already_final)
                         {
                             const uint32_t pidx = ++eng->lazy_proto_count;
-                            eng->lazy_protos[pidx] = (WfLazyProto){ .tok_off = off, .tok_len = plen, .ret_type = base_ty, .name_id = name_id };
+                            eng->lazy_protos[pidx] = (WfLazyProto){
+                                .tok_off = off | (eng->diag_decl_extension ? BUSTER_WF_LAZY_EXTENSION_BIT : 0u),
+                                .tok_len = plen,
+                                .ret_type = base_ty,
+                                .name_id = name_id,
+                            };
                             wf_set_fn_proto_idx(eng, name_id, (uint16_t)pidx);
                             wf_set_bind(eng, name_id, wf_bind_func(base_ty, 0u, true, 0u) | kept_linkage);
                         }
@@ -35559,7 +35573,12 @@ static uint32_t wf_try_defer_inline_lazy_cold(
                     if (!already_final)
                     {
                         const uint32_t pidx = ++eng->lazy_proto_count;
-                        eng->lazy_protos[pidx] = (WfLazyProto){ .tok_off = off, .tok_len = plen, .ret_type = base_ty, .name_id = name_id };
+                        eng->lazy_protos[pidx] = (WfLazyProto){
+                            .tok_off = off | (eng->diag_decl_extension ? BUSTER_WF_LAZY_EXTENSION_BIT : 0u),
+                            .tok_len = plen,
+                            .ret_type = base_ty,
+                            .name_id = name_id,
+                        };
                         wf_set_fn_proto_idx(eng, name_id, (uint16_t)pidx);
                         wf_set_bind(eng, name_id, wf_bind_func(base_ty, 0u, true, 0u) | kept_linkage);
                     }
@@ -36895,7 +36914,16 @@ static void wf_materialize_fn_proto_cold(WfEngine* eng, uint32_t name_id)
                     wf_opt_own_names(eng, lt->kind + base, lt->data + base, lp.tok_len);
                 }
 #endif
+                const bool prev_decl_ext = eng->diag_decl_extension;
+                const bool prev_fn_ext = eng->diag_fn_extension;
+                const uint32_t prev_fn_floor = eng->diag_fn_floor;
+                eng->diag_decl_extension = false;
+                eng->diag_fn_extension = (lp.tok_off & BUSTER_WF_LAZY_EXTENSION_BIT) != 0u;
+                eng->diag_fn_floor = base;
                 (void)wf_parse_fn_params_cold(eng, base, rp_pos + 2u, lp.ret_type, &pr);
+                eng->diag_decl_extension = prev_decl_ext;
+                eng->diag_fn_extension = prev_fn_ext;
+                eng->diag_fn_floor = prev_fn_floor;
             }
             eng->tile = prev_tile;
             eng->lazy_tile_used = prev_lused;
@@ -38605,7 +38633,12 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                                                         }
                                                     }
                                                     const uint32_t pidx = ++eng->lazy_proto_count;
-                                                    eng->lazy_protos[pidx] = (WfLazyProto){ .tok_off = off, .tok_len = plen, .ret_type = base_ty, .name_id = name_id };
+                                                    eng->lazy_protos[pidx] = (WfLazyProto){
+                                                        .tok_off = off | (eng->diag_decl_extension ? BUSTER_WF_LAZY_EXTENSION_BIT : 0u),
+                                                        .tok_len = plen,
+                                                        .ret_type = base_ty,
+                                                        .name_id = name_id,
+                                                    };
                                                     wf_set_fn_proto_idx(eng, name_id, (uint16_t)pidx);
                                                     wf_set_bind_inline(eng, name_id, wf_bind_func(base_ty, 0u, true, 0u) | keep_hi);
                                                     deferred_ok = true;
