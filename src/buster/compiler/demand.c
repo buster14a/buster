@@ -127,6 +127,7 @@ struct WfDmSeg
     uint32_t tok_n;
     uint32_t unit;   // the unit in which it is active
     uint32_t act;    // its place in acts there
+    uint32_t first;  // ... and the number of its first item in the unit's order
     uint64_t good;   // the last context in which all its items were known to be compiled
     uint32_t item;   // its first item
     uint32_t item_n;
@@ -171,7 +172,6 @@ struct WfDmAct
 {
     uint32_t seg;
     uint32_t pos;    // the token of the tile before which its items stand
-    uint32_t first;  // the number of its first item in the unit's order
     uint32_t i64_base; // UINT32_MAX while the variant's literals are not in the unit's pools
     uint32_t f64_base;
 };
@@ -2614,7 +2614,8 @@ static inline bool wf_dm_activate_open(WfEngine* eng, WfDmSeg* sg, uint32_t fill
     {
         sg->unit = dm->unit;
         sg->act = dm->act_count;
-        dm->acts[dm->act_count] = (WfDmAct){ .seg = seg, .pos = fill, .first = dm->unit_items, .i64_base = i64_base, .f64_base = f64_base };
+        sg->first = dm->unit_items;
+        dm->acts[dm->act_count] = (WfDmAct){ .seg = seg, .pos = fill, .i64_base = i64_base, .f64_base = f64_base };
         dm->act_count += 1u;
         dm->context_n = dm->act_count;
         dm->unit_items += sg->item_n;
@@ -2863,7 +2864,8 @@ static bool wf_dm_edge_take_cold(WfEngine* eng, WfDmEdge* e, uint32_t fill)
             WfDmSeg* const sg = &dm->segs[ops[i]];
             sg->unit = unit;
             sg->act = a;
-            dm->acts[a] = (WfDmAct){ .seg = ops[i], .pos = fill, .first = first, .i64_base = UINT32_MAX, .f64_base = UINT32_MAX };
+            sg->first = first;
+            dm->acts[a] = (WfDmAct){ .seg = ops[i], .pos = fill, .i64_base = UINT32_MAX, .f64_base = UINT32_MAX };
             a += 1u;
             first += sg->item_n;
             dm->unit_always += sg->always_n;
@@ -2889,7 +2891,7 @@ static inline uint32_t wf_dm_order(const WfDemand* dm, uint32_t item)
 {
     const WfDmItem* const it = &dm->items[item];
     const WfDmSeg* const sg = &dm->segs[it->seg];
-    return sg->unit == dm->unit ? dm->acts[sg->act].first + (item - sg->item) : UINT32_MAX;
+    return sg->unit == dm->unit ? sg->first + (item - sg->item) : UINT32_MAX;
 }
 
 static inline uint32_t wf_dm_take(WfDemand* dm, uint32_t item, uint32_t order)
@@ -3011,35 +3013,34 @@ static inline uint32_t wf_dm_scan_item(WfDemand* dm, const WfHdrReplayPool* pool
     return n;
 }
 
-// The unit mentions id: the active items that declare it are taken. Returns the tokens that they add.
+// The unit mentions id, which several items declare: the active ones are taken, and what those mention that were not taken before is
+// appended to names, from n on. Adds the tokens that they add to *added.
 BUSTER_WF_WARM_FE
-static uint32_t wf_dm_follow_cold(WfDemand* dm, uint32_t id)
+static uint32_t wf_dm_follow_cold(WfDemand* dm, const WfHdrReplayPool* pool, uint32_t id, uint32_t n, uint32_t* added)
 {
     uint32_t first = UINT32_MAX;
     uint32_t first_item = 0u;
-    uint32_t added = 0u;
-    for (uint32_t r = dm->ids[id].head; r != 0u; r = dm->refs[r].next)
+    uint32_t r = dm->ids[id].head;
+    bool more = true;
+    while (more)
     {
-        const uint32_t item = dm->refs[r].item & ~BUSTER_WF_DM_WEAK;
-        const uint32_t order = wf_dm_order(dm, item);
-        if (order != UINT32_MAX)
+        // The last turn is for the first active item, whose mention of a tag may be all that it has.
+        const bool last = r == 0u;
+        const uint32_t ref = last ? first_item : dm->refs[r].item;
+        const uint32_t item = ref & ~BUSTER_WF_DM_WEAK;
+        const uint32_t order = last ? first : wf_dm_order(dm, item);
+        const uint32_t adds = order != UINT32_MAX && (ref & BUSTER_WF_DM_WEAK) == 0u ? wf_dm_take(dm, item, order) : 0u;
+        if (adds != 0u)
         {
-            if ((dm->refs[r].item & BUSTER_WF_DM_WEAK) == 0u)
-            {
-                added += wf_dm_take(dm, item, order);
-            }
-            if (order < first)
-            {
-                first = order;
-                first_item = item;
-            }
+            *added += adds;
+            n = wf_dm_scan_item(dm, pool, item, n);
         }
+        first_item = order < first ? item : first_item;
+        first = order < first ? order : first;
+        r = last ? 0u : dm->refs[r].next;
+        more = !last;
     }
-    if (first != UINT32_MAX)
-    {
-        added += wf_dm_take(dm, first_item, first);
-    }
-    return added;
+    return n;
 }
 
 // Copies a variant's literals into the unit's pools: where they start there.
@@ -3161,7 +3162,7 @@ static bool wf_dm_implicit_cold(const WfEngine* eng)
         for (uint32_t i = 0u; i < eng->sym_dirty_count && i < 2048u; i += 1u)
         {
             const uint32_t id = eng->sym_dirty_ids[i];
-            result = result || (((dm->marked[id >> 6] >> (id & 63u)) & 1u) != 0u && dm->ids[id].seen != dm->unit);
+            result |= (((dm->marked[id >> 6] >> (id & 63u)) & 1u) != 0u) & (dm->ids[id].seen != dm->unit);
         }
     }
     return result;
@@ -3208,7 +3209,7 @@ static uint32_t wf_dm_fill_cold(WfEngine* eng, uint32_t end, bool goes_on)
         const WfDmSeg* const sg = &dm->segs[dm->acts[a].seg];
         for (uint32_t i = 0u; i < sg->item_n; i += 1u)
         {
-            added += wf_dm_take(dm, sg->item + i, dm->acts[a].first + i);
+            added += wf_dm_take(dm, sg->item + i, sg->first + i);
         }
     }
     uint32_t names = 0u;
@@ -3236,7 +3237,7 @@ static uint32_t wf_dm_fill_cold(WfEngine* eng, uint32_t end, bool goes_on)
             for (uint32_t i = 0u; i < sg->always_n; i += 1u)
             {
                 const uint32_t item = dm->always[sg->always + i];
-                added += wf_dm_take(dm, item, dm->acts[a].first + (item - sg->item));
+                added += wf_dm_take(dm, item, sg->first + (item - sg->item));
                 names = wf_dm_scan_item(dm, pool, item, names);
             }
         }
@@ -3267,18 +3268,7 @@ static uint32_t wf_dm_fill_cold(WfEngine* eng, uint32_t end, bool goes_on)
         }
         else
         {
-            // Which items are new is seen by the set of needed ones before and after, a word at a time.
-            const uint32_t more = wf_dm_follow_cold(dm, id);
-            added += more;
-            for (uint32_t r = more != 0u ? head : 0u; r != 0u; r = dm->refs[r].next)
-            {
-                const uint32_t item = dm->refs[r].item & ~BUSTER_WF_DM_WEAK;
-                const uint32_t order = wf_dm_order(dm, item);
-                if (order != UINT32_MAX && ((dm->need[order >> 6] >> (order & 63u)) & 1u) != 0u)
-                {
-                    names = wf_dm_scan_item(dm, pool, item, names);
-                }
-            }
+            names = wf_dm_follow_cold(dm, pool, id, names, &added);
         }
     }
     if (added != 0u)

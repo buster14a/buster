@@ -3951,6 +3951,8 @@ struct WfEngine
     // A _Pragma expanded (#5303): its WF_TOK_PRAGMA_OP ( string ) waits in the tile for wf_pp_pragma_ops_cold.
     bool pp_pragma_pending;
     // A batch opens its sources through these cached directory descriptors (#4961): see wf_open_source_cold.
+    uint64_t predef_cfg_print; // of the -D and -U lines whose hash predef_cfg_hash is
+    uint64_t predef_cfg_hash;
     uint32_t src_dir_next;
     int src_dir_fd[8];
     uint16_t src_dir_len[8];
