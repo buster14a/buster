@@ -419,8 +419,11 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
     const uint8_t* const kinds = eng->tok_kind;
     const uint32_t limit = sink->body_limit;
     const WfNamedBuiltin which = (WfNamedBuiltin)(row - wf_named_builtins);
+    const bool is_sat = which == WF_BUILTIN_ELEMENTWISE_ADD_SAT || which == WF_BUILTIN_ELEMENTWISE_SUB_SAT;
     const uint8_t* const params = row->sig.params;
     WfB1Val args[4] = { wf_b1_v_none(), wf_b1_v_none(), wf_b1_v_none(), wf_b1_v_none() };
+    WfType sat_tys[2] = { { 0u, 0u }, { 0u, 0u } };
+    WfSatIntInfo sat_info = { 0 };
     int32_t picks[64];
     const uint32_t cap = (uint32_t)(sizeof(picks) / sizeof(picks[0]));
     uint32_t typed = 0u; // the type of an argument that isn't evaluated
@@ -461,7 +464,26 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
         else
         {
             last = p + 1u;
-            const WfB1Val v = wf_sink_eval_expr_val(sink, p + 1u, 0u, &p);
+            if (is_sat && n < 2u && !eng->failed)
+            {
+                const uint32_t arg_e = wf_sink_arg_end(kinds, last, limit);
+                const bool before = eng->failed;
+                sat_tys[n] = wf_sat_infer_type_cold(eng, last, arg_e);
+                wf_b1_error_holds(eng, before);
+            }
+            WfB1Val v = !eng->failed ? wf_sink_eval_expr_val(sink, last, 0u, &p) : wf_b1_v_none();
+            if (eng->failed)
+            {
+                p = wf_sink_arg_end(kinds, last, limit);
+            }
+            if (is_sat && n == 0u && wf_b1_ok(fc) && !eng->failed)
+            {
+                const WfSatIntInfo a_info = wf_sat_int_info(eng, sat_tys[0]);
+                if (a_info.supported)
+                {
+                    v = wf_b1_vec_snapshot(fc, &a_info, v);
+                }
+            }
             if (n < 4u)
             {
                 args[n] = v;
@@ -481,6 +503,12 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
     fc->unread = fc->unread || (n == 0u ? p + 2u : p + 1u) != behind;
     *p_io = behind;
     wf_builtin_check_count_cold(eng, &row->sig, n);
+    if (is_sat && n == 2u && !eng->failed)
+    {
+        const bool before = eng->failed;
+        (void)wf_sat_int_check_cold(eng, sat_tys[0], sat_tys[1], true, &sat_info);
+        wf_b1_error_holds(eng, before);
+    }
 
     // The words among the arguments, as their parameters' types. wf_b1_vec_builtin converts one that goes with vectors.
     uint32_t words[4] = { BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE };
@@ -639,6 +667,10 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
             case WF_BUILTIN_VPERMI2VARQI512: what = WF_B1_VB_PERMUTE; break;
             case WF_BUILTIN_SELECTB_512: what = WF_B1_VB_BLEND; break;
             case WF_BUILTIN_LOADDQUQI512_MASK: what = WF_B1_VB_LOAD; break;
+            case WF_BUILTIN_ELEMENTWISE_ADD_SAT:
+            case WF_BUILTIN_ELEMENTWISE_SUB_SAT:
+                *out = wf_b1_vec_sat_arith(fc, which == WF_BUILTIN_ELEMENTWISE_SUB_SAT, &sat_info, args[0], args[1]);
+                break;
             case WF_BUILTIN_COUNT: break;
         }
     }

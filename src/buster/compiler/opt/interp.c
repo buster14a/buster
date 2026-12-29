@@ -2937,6 +2937,14 @@ static __m128i wf_interp_vec(uint32_t word, uint32_t from, __m128i a, __m128i b,
         case WF_VEC_PSUBW: r = _mm_sub_epi16(a, b); break;
         case WF_VEC_PSUBD: r = _mm_sub_epi32(a, b); break;
         case WF_VEC_PSUBQ: r = _mm_sub_epi64(a, b); break;
+        case WF_VEC_PADDSB: r = _mm_adds_epi8(a, b); break;
+        case WF_VEC_PADDSW: r = _mm_adds_epi16(a, b); break;
+        case WF_VEC_PADDUSB: r = _mm_adds_epu8(a, b); break;
+        case WF_VEC_PADDUSW: r = _mm_adds_epu16(a, b); break;
+        case WF_VEC_PSUBSB: r = _mm_subs_epi8(a, b); break;
+        case WF_VEC_PSUBSW: r = _mm_subs_epi16(a, b); break;
+        case WF_VEC_PSUBUSB: r = _mm_subs_epu8(a, b); break;
+        case WF_VEC_PSUBUSW: r = _mm_subs_epu16(a, b); break;
         case WF_VEC_PMULLW: r = _mm_mullo_epi16(a, b); break;
         case WF_VEC_PMULLD: r = _mm_mullo_epi32(a, b); break;
         case WF_VEC_PMULLQ: r = _mm_mullo_epi64(a, b); break;
@@ -3454,7 +3462,7 @@ static void wf_interp_vec_bytes(uint32_t word, uint32_t from, uint32_t width, ui
         memcpy(out[0], in[0] + at, bytes);
         memcpy(out[1], in[1] + at, bytes);
     }
-    else if (what >= WF_VEC_SHLW)
+    else if (what >= WF_VEC_SHLW && what <= WF_VEC_QUARTER)
     {
         wf_interp_vec_by_lane(word, from, width, in, out);
     }

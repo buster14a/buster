@@ -1369,6 +1369,84 @@ static WfB1Val wf_b1_vec_builtin(WfB1FnCtx* fc, uint32_t what, uint32_t insn, co
     return res;
 }
 
+// Materializes argument 0 of __builtin_elementwise_add_sat / __builtin_elementwise_sub_sat before argument 1 runs,
+// preserving single evaluation and preventing aliasing or volatile reordering across arguments (#6861).
+BUSTER_WF_COLD
+static WfB1Val wf_b1_vec_snapshot(WfB1FnCtx* fc, const WfSatIntInfo* info, WfB1Val v)
+{
+    WfB1Val res = v;
+    if (wf_b1_ok(fc) && info->supported)
+    {
+        if (!info->is_vector)
+        {
+            res = wf_b1_make_rval(wf_b1_materialize_as(fc, v, info->word), info->word, 0u);
+        }
+        else if (info->size == 16u)
+        {
+            res = wf_b1_make_rval(wf_b1_materialize_rval(fc, v), info->word, 0u);
+        }
+        else
+        {
+            const WfB1VecTy t = wf_b1_vec_ty(fc, info->word);
+            const WfB1VecSrc src = wf_b1_vec_src(fc, &t, v);
+            const uint32_t ptr = wf_b1_vec_temp(fc, &t);
+            const uint32_t n = t.size < 16u ? t.size : 16u;
+            for (uint32_t off = 0u; off < t.size && wf_b1_ok(fc); off += n)
+            {
+                wf_b1_vec_store(fc, ptr, off, n, wf_b1_vec_piece(fc, &src, off, n));
+            }
+            res = wf_b1_vec_close(ptr, BUSTER_WF_IR_VAL_NONE, info->word);
+        }
+    }
+    return res;
+}
+
+// Lowers __builtin_elementwise_add_sat / __builtin_elementwise_sub_sat for 8-bit and 16-bit integer scalars and
+// vectors using baseline SSE2 paddsb/paddsw/paddusb/paddusw/psubsb/psubsw/psubusb/psubusw (#6861).
+BUSTER_WF_COLD
+static WfB1Val wf_b1_vec_sat_arith(WfB1FnCtx* fc, bool is_sub, const WfSatIntInfo* info, WfB1Val a, WfB1Val b)
+{
+    static const uint8_t ops[2][2][2] = {
+        { { WF_VEC_PADDSB, WF_VEC_PADDSW }, { WF_VEC_PADDUSB, WF_VEC_PADDUSW } },
+        { { WF_VEC_PSUBSB, WF_VEC_PSUBSW }, { WF_VEC_PSUBUSB, WF_VEC_PSUBUSW } },
+    };
+    const uint32_t what = ops[is_sub ? 1u : 0u][info->is_unsigned ? 1u : 0u][info->lane_bytes == 2u ? 1u : 0u];
+    WfB1Val res = wf_b1_v_none();
+    if (wf_b1_ok(fc) && info->supported)
+    {
+        if (!info->is_vector)
+        {
+            const uint32_t xa = wf_b1_materialize_as(fc, a, info->word);
+            const uint32_t xb = wf_b1_materialize_as(fc, b, info->word);
+            const uint32_t wa = wf_b1_vec1(fc, WF_VEC_FROM_INT, 0u, WF_IR_TY_V128, wf_b1_vec_word(fc, xa, info->lane_bytes));
+            const uint32_t wb = wf_b1_vec1(fc, WF_VEC_FROM_INT, 0u, WF_IR_TY_V128, wf_b1_vec_word(fc, xb, info->lane_bytes));
+            const uint32_t vr = wf_b1_vec2(fc, what, wa, wb);
+            const uint32_t w32 = wf_b1_vec1(fc, WF_VEC_TO_INT, 0u, WF_IR_TY_I32, vr);
+            const uint32_t tr = wf_b1_emit_op1(fc, WF_IR_OP_TRUNC, info->lane_bytes == 1u ? WF_IR_TY_I8 : WF_IR_TY_I16, w32);
+            res = wf_b1_make_rval(tr, info->word, 0u);
+        }
+        else
+        {
+            const WfB1VecTy t = wf_b1_vec_ty(fc, info->word);
+            const WfB1VecSrc sa = wf_b1_vec_src(fc, &t, a);
+            const WfB1VecSrc sb = wf_b1_vec_src(fc, &t, b);
+            const uint32_t ptr = wf_b1_vec_open(fc, &t);
+            const uint32_t n = t.size < 16u ? t.size : 16u;
+            uint32_t r = BUSTER_WF_IR_VAL_NONE;
+            for (uint32_t off = 0u; off < t.size && wf_b1_ok(fc); off += n)
+            {
+                r = wf_b1_vec2(fc, what, wf_b1_vec_piece(fc, &sa, off, n), wf_b1_vec_piece(fc, &sb, off, n));
+                if (ptr != BUSTER_WF_IR_VAL_NONE)
+                {
+                    wf_b1_vec_store(fc, ptr, off, n, r);
+                }
+            }
+            res = wf_b1_vec_close(ptr, r, info->word);
+        }
+    }
+    return res;
+}
+
 // ---------------------------------------------------------------------------
 // 6. Variables that need an object
 // ---------------------------------------------------------------------------

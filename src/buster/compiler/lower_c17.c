@@ -5163,6 +5163,21 @@ static WfType wf_infer_value_type_cold(WfEngine* eng, uint32_t s, uint32_t e)
     return wf_type_value(eng, wf_infer_expr_type_cold(eng, s, e, NULL).type);
 }
 
+// Same as wf_infer_value_type_cold, undoing any temporary block bindings or tags created during typing.
+BUSTER_WF_PRESERVE_COLD
+static WfType wf_sat_infer_type_cold(WfEngine* eng, uint32_t s, uint32_t e)
+{
+    const uint32_t binds = eng->undo_count;
+    const uint32_t tags = eng->tag_undo_count;
+    const WfType ty = wf_infer_value_type_cold(eng, s, e);
+    wf_bind_pop_to(eng, binds);
+    if (tags < eng->tag_undo_count)
+    {
+        wf_tag_pop_to(eng, tags);
+    }
+    return ty;
+}
+
 // What a `_Generic` controls with (C17 6.5.1.1p2, DR 481). A value has had its conversions, and one that a cast made `_Atomic`
 // stays so.
 static WfType wf_infer_generic_type_cold(WfEngine* eng, uint32_t s, uint32_t e)
@@ -7743,6 +7758,133 @@ static void wf_emit_overflow_cold(WfEngine* eng, uint8_t op, const uint32_t* as,
     }
 }
 
+// __builtin_elementwise_add_sat / __builtin_elementwise_sub_sat on 8-bit and 16-bit integer scalars and vectors (#6861).
+// Uses baseline SSE2 paddsb/paddsw/paddusb/paddusw/psubsb/psubsw/psubusb/psubusw with single argument evaluation.
+BUSTER_WF_PRESERVE_COLD
+static WfVal wf_eval_builtin_sat_arith_cold(
+    WfEngine* eng, bool is_sub, const uint32_t* as, const uint32_t* ae, uint8_t dst_reg, uint32_t outer_live)
+{
+    static const uint8_t sat_opc[2][2][2] = {
+        { { 0xECu, 0xEDu }, { 0xDCu, 0xDDu } },
+        { { 0xE8u, 0xE9u }, { 0xD8u, 0xD9u } },
+    };
+    WfVal result = wf_val_pack(dst_reg, 0u, wf_ty_scalar(2u, false), 0);
+    if (!eng->failed)
+    {
+        const WfType ta = wf_sat_infer_type_cold(eng, as[0], ae[0]);
+        const WfSatIntInfo ia = wf_sat_int_info(eng, ta);
+        if (!eng->failed && !ia.is_integer)
+        {
+            (void)wf_sat_int_check_cold(eng, ta, ta, false, NULL);
+        }
+        else if (!eng->failed && !ia.supported)
+        {
+            const WfType tb = wf_sat_infer_type_cold(eng, as[1], ae[1]);
+            (void)wf_sat_int_check_cold(eng, ta, tb, true, NULL);
+        }
+        else if (!eng->failed && ia.is_vector)
+        {
+            const WfVal va = wf_lower_expr_slice_ex(eng, as[0], ae[0], WF_REG_RAX, outer_live);
+            const int32_t aslot = wf_vec_alloc_slot_cold(eng, ia.size);
+            const uint8_t a_base = wf_val_is_stack(va) ? WF_REG_RBP : wf_val_reg(va);
+            const int32_t a_disp = wf_val_disp(va);
+            if (!eng->failed)
+            {
+                if (ia.size < 4u)
+                {
+                    const uint32_t small_ty = wf_ty_scalar(ia.size == 1u ? 0u : 1u, true);
+                    uint32_t lsz = 0u;
+                    uint32_t ssz = 0u;
+                    const uint32_t lop = wf_load_op_for_type(small_ty, &lsz);
+                    const uint32_t sop = wf_store_op_for_type(small_ty, &ssz);
+                    wf_emit_mop_fast(eng, wf_mop_pack(lop, lsz, WF_REG_RAX, a_base, 0u, 0u, a_disp));
+                    wf_emit_mop_fast(eng, wf_mop_pack(sop, ssz, WF_REG_RAX, WF_REG_RBP, 0u, 0u, aslot));
+                }
+                else
+                {
+                    const uint32_t chunk = ia.size < 16u ? ia.size : 16u;
+                    for (uint32_t off = 0u; off < ia.size; off += chunk)
+                    {
+                        wf_maybe_flush_mops(eng);
+                        wf_emit_vec_mem_cold(eng, false, chunk, 0u, a_base, a_disp + (int32_t)off);
+                        wf_emit_vec_mem_cold(eng, true, chunk, 0u, WF_REG_RBP, aslot + (int32_t)off);
+                    }
+                }
+            }
+            const WfType tb = !eng->failed ? wf_sat_infer_type_cold(eng, as[1], ae[1]) : ta;
+            WfSatIntInfo info = { 0 };
+            if (wf_sat_int_check_cold(eng, ta, tb, true, &info))
+            {
+                const WfVal vb = wf_lower_expr_slice_ex(eng, as[1], ae[1], WF_REG_RCX, outer_live);
+                if (!eng->failed)
+                {
+                    const uint8_t b_base = wf_val_is_stack(vb) ? WF_REG_RBP : wf_val_reg(vb);
+                    const int32_t b_disp = wf_val_disp(vb);
+                    const int32_t rslot = wf_vec_alloc_slot_cold(eng, info.size);
+                    const uint8_t sse_op[4] = { 0x66u, 0x0Fu, sat_opc[is_sub ? 1u : 0u][info.is_unsigned ? 1u : 0u][info.lane_bytes == 2u ? 1u : 0u], 0xC1u };
+                    if (info.size < 4u)
+                    {
+                        const uint32_t small_ty = wf_ty_scalar(info.size == 1u ? 0u : 1u, true);
+                        uint32_t lsz = 0u;
+                        uint32_t ssz = 0u;
+                        const uint32_t lop = wf_load_op_for_type(small_ty, &lsz);
+                        const uint32_t sop = wf_store_op_for_type(small_ty, &ssz);
+                        wf_emit_mop_fast(eng, wf_mop_pack(lop, lsz, WF_REG_RCX, b_base, 0u, 0u, b_disp));
+                        wf_emit_mop_fast(eng, wf_mop_pack(lop, lsz, WF_REG_RAX, WF_REG_RBP, 0u, 0u, aslot));
+                        wf_emit_xmm_mov_gp_cold(eng, true, false, 0u, WF_REG_RAX);
+                        wf_emit_xmm_mov_gp_cold(eng, true, false, 1u, WF_REG_RCX);
+                        wf_emit_raw_cold(eng, sse_op, 4u);
+                        wf_emit_xmm_mov_gp_cold(eng, false, false, 0u, WF_REG_RAX);
+                        wf_emit_mop_fast(eng, wf_mop_pack(sop, ssz, WF_REG_RAX, WF_REG_RBP, 0u, 0u, rslot));
+                    }
+                    else
+                    {
+                        const uint32_t chunk = info.size < 16u ? info.size : 16u;
+                        for (uint32_t off = 0u; off < info.size; off += chunk)
+                        {
+                            wf_maybe_flush_mops(eng);
+                            wf_emit_vec_mem_cold(eng, false, chunk, 0u, WF_REG_RBP, aslot + (int32_t)off);
+                            wf_emit_vec_mem_cold(eng, false, chunk, 1u, b_base, b_disp + (int32_t)off);
+                            wf_emit_raw_cold(eng, sse_op, 4u);
+                            wf_emit_vec_mem_cold(eng, true, chunk, 0u, WF_REG_RBP, rslot + (int32_t)off);
+                        }
+                    }
+                    result = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, info.word, rslot);
+                }
+            }
+        }
+        else if (!eng->failed)
+        {
+            const WfVal va = wf_lower_expr_slice_ex(eng, as[0], ae[0], WF_REG_RAX, outer_live);
+            wf_emit_load_lval(eng, va, WF_REG_RAX);
+            eng->fn_next_slot -= 8;
+            const int32_t aslot = eng->fn_next_slot;
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, aslot));
+            const WfType tb = !eng->failed ? wf_sat_infer_type_cold(eng, as[1], ae[1]) : ta;
+            WfSatIntInfo info = { 0 };
+            if (wf_sat_int_check_cold(eng, ta, tb, true, &info))
+            {
+                const WfVal vb = wf_lower_expr_slice_ex(eng, as[1], ae[1], WF_REG_RCX, outer_live);
+                wf_emit_load_lval(eng, vb, WF_REG_RCX);
+                if (!eng->failed)
+                {
+                    const uint8_t sse_op[4] = { 0x66u, 0x0Fu, sat_opc[is_sub ? 1u : 0u][info.is_unsigned ? 1u : 0u][info.lane_bytes == 2u ? 1u : 0u], 0xC1u };
+                    const uint32_t ext_op = info.lane_bytes == 1u ? (info.is_unsigned ? WF_MOP_MOVZX8_RR : WF_MOP_MOVSX8_RR)
+                                                                  : (info.is_unsigned ? WF_MOP_MOVZX16_RR : WF_MOP_MOVSX16_RR);
+                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, aslot));
+                    wf_emit_xmm_mov_gp_cold(eng, true, false, 0u, WF_REG_RAX);
+                    wf_emit_xmm_mov_gp_cold(eng, true, false, 1u, WF_REG_RCX);
+                    wf_emit_raw_cold(eng, sse_op, 4u);
+                    wf_emit_xmm_mov_gp_cold(eng, false, false, 0u, dst_reg);
+                    wf_emit_mop_fast(eng, wf_mop_pack(ext_op, info.is_unsigned ? 2u : 3u, dst_reg, dst_reg, 0u, 0u, 0));
+                    result = wf_val_pack(dst_reg, 0u, info.word, 0);
+                }
+            }
+        }
+    }
+    return result;
+}
+
 // The call of the builtin ROW, which has no keyword, with the arguments [lparen + 1, rparen). Returns false for a builtin that only
 // the optimizing path has.
 BUSTER_WF_PRESERVE_COLD
@@ -8077,6 +8219,10 @@ static bool wf_eval_named_builtin_cold(
             BUSTER_WF_CODE(0x62u, 0xF1u, 0x7Fu, 0x49u, 0x6Fu, 0x00u);
         }
         break;
+        case WF_BUILTIN_ELEMENTWISE_ADD_SAT:
+        case WF_BUILTIN_ELEMENTWISE_SUB_SAT:
+            *out_val = wf_eval_builtin_sat_arith_cold(eng, which == WF_BUILTIN_ELEMENTWISE_SUB_SAT, as, ae, dst_reg, outer_live);
+            break;
         case WF_BUILTIN_COUNT: known = false; break;
     }
 #undef BUSTER_WF_CODE

@@ -3018,6 +3018,7 @@ typedef enum WfBuiltinType : uint8_t
     WF_BT_SAME,     // a result: the first argument's type
     WF_BT_SHUFFLE,  // a result: a lane of the first argument's type for each argument after the second
     WF_BT_COMPLEX,  // a result: the complex type of the first argument's
+    WF_BT_SAT_INT,  // a result: the exact integer scalar or vector type of both arguments
 } WfBuiltinType;
 
 // What a builtin takes and gives, for every reader of a call: the typer, -O0's emitter and B1. An argument is converted to its
@@ -3095,6 +3096,8 @@ typedef enum WfNamedBuiltin : uint8_t
     WF_BUILTIN_VPERMI2VARQI512,
     WF_BUILTIN_SELECTB_512,
     WF_BUILTIN_LOADDQUQI512_MASK,
+    WF_BUILTIN_ELEMENTWISE_ADD_SAT,
+    WF_BUILTIN_ELEMENTWISE_SUB_SAT,
     WF_BUILTIN_COUNT,
 } WfNamedBuiltin;
 
@@ -3170,6 +3173,8 @@ static const WfNamedBuiltinRow wf_named_builtins[WF_BUILTIN_COUNT] __attribute__
     [WF_BUILTIN_VPERMI2VARQI512] = { "ia32_vpermi2varqi512", { WF_BT_V64QI, 3u, 3u, { WF_BT_V64QI, WF_BT_V64QI, WF_BT_V64QI } }, 0u },
     [WF_BUILTIN_SELECTB_512] = { "ia32_selectb_512", { WF_BT_V64QI, 3u, 3u, { WF_BT_ULLONG, WF_BT_V64QI, WF_BT_V64QI } }, 0u },
     [WF_BUILTIN_LOADDQUQI512_MASK] = { "ia32_loaddquqi512_mask", { WF_BT_V64QI, 3u, 3u, { WF_BT_POINTER, WF_BT_V64QI, WF_BT_ULLONG } }, 0u },
+    [WF_BUILTIN_ELEMENTWISE_ADD_SAT] = { "elementwise_add_sat", { WF_BT_SAT_INT, 2u, 2u, { WF_BT_ANY, WF_BT_ANY } }, 0u },
+    [WF_BUILTIN_ELEMENTWISE_SUB_SAT] = { "elementwise_sub_sat", { WF_BT_SAT_INT, 2u, 2u, { WF_BT_ANY, WF_BT_ANY } }, 0u },
 };
 
 // The ones that have a keyword. __builtin_va_arg names its result's type, and the atomic ones without a row take theirs from an object.
@@ -8655,6 +8660,83 @@ static void wf_builtin_check_vector_cold(WfEngine* eng, uint8_t type, uint32_t t
     {
         wf_fail_cold(eng, "a builtin's argument is no vector of its parameter's size");
     }
+}
+
+static inline __attribute__((always_inline)) void wf_bind_pop_to(WfEngine* eng, uint32_t mark);
+
+// Decoded operand type for __builtin_elementwise_add_sat / __builtin_elementwise_sub_sat (#6861).
+// Bounded to 8-bit and 16-bit non-bool, non-enum integer scalars and power-of-2 vectors of those lanes.
+typedef struct WfSatIntInfo WfSatIntInfo;
+struct WfSatIntInfo
+{
+    uint32_t word;
+    uint32_t size;
+    uint32_t lane_bytes;
+    bool is_vector;
+    bool is_unsigned;
+    bool is_integer;
+    bool supported;
+};
+
+BUSTER_WF_PRESERVE_COLD
+static WfSatIntInfo wf_sat_int_info(WfEngine* eng, WfType t)
+{
+    const WfType value = wf_type_value(eng, t);
+    const WfType canon = wf_type_canonical(eng, value);
+    const uint32_t word = wf_ty_strip_atomic(wf_ty_strip_bitfield(canon.word));
+    const bool is_vec = wf_ty_is_vector(eng, word);
+    const uint32_t elem = is_vec ? wf_vec_elem_ty(eng, word) : word;
+    const bool is_enum = !is_vec && (wf_type_kind(eng, canon) == WF_ROW_ENUM || wf_type_is_open_enum(eng, canon));
+    const bool is_int = wf_type_is_int(wf_type_of_word(elem));
+    const bool is_bool = is_int && wf_ty_is_bool(elem);
+    const bool is_i128 = is_int && wf_ty_is_i128(elem);
+    const uint32_t lane_bytes = is_int ? wf_type_byte_size(eng, elem) : 0u;
+    const uint32_t size = is_vec ? wf_type_byte_size(eng, word) : lane_bytes;
+    const bool valid_size = !is_vec || (size != 0u && (size & (size - 1u)) == 0u && lane_bytes != 0u && lane_bytes <= size);
+    const bool supported = is_int && !is_enum && !is_bool && !is_i128 && (lane_bytes == 1u || lane_bytes == 2u) && valid_size;
+    return (WfSatIntInfo){
+        .word = word,
+        .size = size,
+        .lane_bytes = lane_bytes,
+        .is_vector = is_vec,
+        .is_unsigned = is_int && (elem & BUSTER_WF_TY_UNSIGNED) != 0u,
+        .is_integer = is_int,
+        .supported = supported,
+    };
+}
+
+// Validates the operands of __builtin_elementwise_add_sat / __builtin_elementwise_sub_sat.
+// When BOTH is false only A is checked for integer/vector-of-integer class; when BOTH is true both types must match
+// exactly (after lvalue conversion) and have a supported 8-bit or 16-bit integer width.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_sat_int_check_cold(WfEngine* eng, WfType a, WfType b, bool both, WfSatIntInfo* out)
+{
+    const WfType va = wf_type_value(eng, a);
+    const WfType vb = both ? wf_type_value(eng, b) : va;
+    const WfSatIntInfo ia = wf_sat_int_info(eng, va);
+    const WfSatIntInfo ib = both ? wf_sat_int_info(eng, vb) : ia;
+    const bool same = !both || wf_type_same(eng, va, vb);
+    const bool ok = !eng->failed && ia.is_integer && ib.is_integer && same && (!both || ia.supported);
+    if (!eng->failed && wf_checks_on(eng))
+    {
+        if (!ia.is_integer || !ib.is_integer)
+        {
+            wf_fail_cold(eng, "__builtin_elementwise_add_sat/__builtin_elementwise_sub_sat requires integer scalar or vector arguments");
+        }
+        else if (!same)
+        {
+            wf_fail_cold(eng, "__builtin_elementwise_add_sat/__builtin_elementwise_sub_sat arguments must have the same type");
+        }
+        else if (both && !ia.supported)
+        {
+            wf_fail_cold(eng, "__builtin_elementwise_add_sat/__builtin_elementwise_sub_sat only supports 8-bit and 16-bit integer scalars and vectors");
+        }
+    }
+    if (out != NULL)
+    {
+        *out = ia;
+    }
+    return ok;
 }
 
 // Vector arithmetic lanes wider than 64 bits (__int128, long double and __float128) are not supported.
@@ -19991,7 +20073,7 @@ static WfType wf_builtin_call_type_cold(WfEngine* eng, const WfBuiltinSig* sig, 
             wf_fail_cold(eng, BUSTER_WF_COMPLEX_ERROR);
         }
     }
-    else if (sig->result != WF_BT_SAME)
+    else if (sig->result != WF_BT_SAME && sig->result != WF_BT_SAT_INT)
     {
         result = wf_builtin_type_cold(eng, sig->result);
     }
@@ -20001,7 +20083,7 @@ static WfType wf_builtin_call_type_cold(WfEngine* eng, const WfBuiltinSig* sig, 
 // Checks argument K of a builtin's call, which nothing evaluates, as the emitters check one that they convert: it has the TYPE, and
 // the call's first one FIRST.
 BUSTER_WF_PRESERVE_TAIL_COLD
-static void wf_builtin_check_arg_cold(WfEngine* eng, const WfBuiltinSig* sig, uint32_t k, WfType type, uint32_t first)
+static void wf_builtin_check_arg_cold(WfEngine* eng, const WfBuiltinSig* sig, uint32_t k, WfType type, WfType first)
 {
     const uint32_t ty = type.word;
     const uint8_t param = sig->params[k < 4u ? k : 3u];
@@ -20017,7 +20099,7 @@ static void wf_builtin_check_arg_cold(WfEngine* eng, const WfBuiltinSig* sig, ui
     {
         (void)wf_cast_invalid_cold(eng, ty, wf_builtin_type_cold(eng, param).word);
     }
-    else if (sig->result == WF_BT_SHUFFLE && k < 2u && !wf_shuffle_takes(eng, first, ty) && wf_checks_on(eng))
+    else if (sig->result == WF_BT_SHUFFLE && k < 2u && !wf_shuffle_takes(eng, first.word, ty) && wf_checks_on(eng))
     {
         wf_fail_cold(eng, BUSTER_WF_SHUFFLE_ERROR);
     }
@@ -20033,9 +20115,13 @@ static void wf_builtin_check_arg_cold(WfEngine* eng, const WfBuiltinSig* sig, ui
             wf_overflow_check_object_cold(eng, type);
         }
     }
-    else if (sig->result == WF_BT_COMPLEX && k != 0u && ty != first && wf_checks_on(eng))
+    else if (sig->result == WF_BT_COMPLEX && k != 0u && ty != first.word && wf_checks_on(eng))
     {
         wf_fail_cold(eng, BUSTER_WF_COMPLEX_ERROR);
+    }
+    else if (sig->result == WF_BT_SAT_INT)
+    {
+        (void)wf_sat_int_check_cold(eng, k == 0u ? type : first, type, k != 0u, NULL);
     }
 }
 
@@ -21273,7 +21359,7 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
                 WfTypeFrame* const call = &fstk[top];
                 x = wf_expr_value(wf_expr_convert(eng, x).type);
                 call->lhs = call->arg == 0u ? x : call->lhs;
-                wf_builtin_check_arg_cold(eng, call->sig, call->arg, x.type, call->lhs.type.word);
+                wf_builtin_check_arg_cold(eng, call->sig, call->arg, x.type, call->lhs.type);
                 call->arg += 1u;
                 if (call->sig->params[call->arg < 4u ? call->arg : 3u] == WF_BT_CONSTANT)
                 {

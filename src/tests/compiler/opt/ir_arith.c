@@ -611,7 +611,7 @@ static bool wf_test_arith_random(WfTestArithCounts* counts)
 {
     uint64_t seed = UINT64_C(0xA0761D6478BD642F);
     bool ok = true;
-    for (uint32_t n = 0u; n < (WF_VEC_COUNT - WF_VEC_SHLW) * 6000u && ok; n += 1u)
+    for (uint32_t n = 0u; n < (WF_VEC_QUARTER + 1u - WF_VEC_SHLW) * 6000u && ok; n += 1u)
     {
         const WfTestArith t = wf_test_arith_of(WF_VEC_SHLW + n / 6000u);
         uint32_t from = 0u;
@@ -845,7 +845,7 @@ static bool wf_test_arith_types(uint32_t* refused)
     static const uint8_t vectors[4] = { WF_IR_TY_V128, WF_IR_TY_V256, WF_IR_TY_V512, WF_IR_TY_K16 };
     static const uint32_t bytes[4] = { 16u, 32u, 64u, 0u };
     bool ok = true;
-    for (uint32_t c = 0u; c < (WF_VEC_COUNT - WF_VEC_SHLW) * 64u; c += 1u)
+    for (uint32_t c = 0u; c < (WF_VEC_QUARTER + 1u - WF_VEC_SHLW) * 64u; c += 1u)
     {
         const WfTestArith t = wf_test_arith_of(WF_VEC_SHLW + c / 64u);
         const uint32_t f = c % 4u;
@@ -899,7 +899,7 @@ static bool wf_test_arith_targets(uint32_t* accepted)
     };
     static const uint8_t vectors[3] = { WF_IR_TY_V128, WF_IR_TY_V256, WF_IR_TY_V512 };
     bool ok = true;
-    for (uint32_t c = 0u; c < (WF_VEC_COUNT - WF_VEC_SHLW) * 3u; c += 1u)
+    for (uint32_t c = 0u; c < (WF_VEC_QUARTER + 1u - WF_VEC_SHLW) * 3u; c += 1u)
     {
         const WfTestArith t = wf_test_arith_of(WF_VEC_SHLW + c / 3u);
         const uint32_t longest = 16u << (c % 3u);
@@ -1219,7 +1219,7 @@ static bool test_vector_arithmetic(void)
     if (ok)
     {
         printf("  [vector_arithmetic] PASS (%u operations on %u vectors, %u lanes against the processor, %u types and immediates refused, %u taken for a target, %llu quotients in four ways to round)\n",
-               (uint32_t)(WF_VEC_COUNT - WF_VEC_SHLW), counts.vectors, counts.lanes, refused, accepted, (unsigned long long)compared);
+               (uint32_t)(WF_VEC_QUARTER + 1u - WF_VEC_SHLW), counts.vectors, counts.lanes, refused, accepted, (unsigned long long)compared);
     }
     return ok;
 }

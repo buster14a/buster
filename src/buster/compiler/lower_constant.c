@@ -1868,6 +1868,8 @@ typedef enum WfCeBuiltin : uint8_t
     WF_CE_BUILTIN_FABS,
     WF_CE_BUILTIN_COPYSIGN,
     WF_CE_BUILTIN_COMPLEX, // of two values of one floating type, whatever that is
+    WF_CE_BUILTIN_ADD_SAT, // of two 8-bit or 16-bit integer scalars or vectors of one type
+    WF_CE_BUILTIN_SUB_SAT,
 } WfCeBuiltin;
 
 typedef struct WfCeBuiltinRow WfCeBuiltinRow;
@@ -1922,6 +1924,8 @@ static const WfCeBuiltinRow wf_ce_builtins[] = {
     { "rotateright32", WF_CE_BUILTIN_ROTATE_RIGHT, WF_BT_UINT, WF_BT_UINT, 2u },
     { "rotateright64", WF_CE_BUILTIN_ROTATE_RIGHT, WF_BT_ULONG, WF_BT_ULONG, 2u },
     { "strlen", WF_CE_BUILTIN_STRLEN, WF_BT_NONE, WF_BT_ULONG, 1u },
+    { "elementwise_add_sat", WF_CE_BUILTIN_ADD_SAT, WF_BT_NONE, WF_BT_NONE, 2u },
+    { "elementwise_sub_sat", WF_CE_BUILTIN_SUB_SAT, WF_BT_NONE, WF_BT_NONE, 2u },
 };
 
 // The same for those that have a keyword.
@@ -2032,6 +2036,71 @@ static WfConst wf_ce_complex_cold(WfEngine* eng, const WfConst* re, const WfCons
             r = wf_const_real(re->real.re, type, false);
             r.real.im = im->real.re;
         }
+    }
+    return r;
+}
+
+// Saturating 8-bit or 16-bit integer add/sub on one scalar or lane value (#6861).
+static int64_t wf_sat_int_eval(int64_t a, int64_t b, uint32_t lane_bytes, bool is_unsigned, bool is_sub)
+{
+    int64_t result = 0;
+    if (is_unsigned)
+    {
+        const uint64_t max_v = lane_bytes == 1u ? UINT8_MAX : UINT16_MAX;
+        const uint64_t ua = (uint64_t)a & max_v;
+        const uint64_t ub = (uint64_t)b & max_v;
+        const uint64_t raw = is_sub ? (ua > ub ? ua - ub : 0u) : (ua + ub > max_v ? max_v : ua + ub);
+        result = (int64_t)raw;
+    }
+    else
+    {
+        const int64_t min_v = lane_bytes == 1u ? INT8_MIN : INT16_MIN;
+        const int64_t max_v = lane_bytes == 1u ? INT8_MAX : INT16_MAX;
+        const int64_t sa = lane_bytes == 1u ? (int64_t)(int8_t)a : (int64_t)(int16_t)a;
+        const int64_t sb = lane_bytes == 1u ? (int64_t)(int8_t)b : (int64_t)(int16_t)b;
+        const int64_t raw = is_sub ? sa - sb : sa + sb;
+        result = raw < min_v ? min_v : raw > max_v ? max_v : raw;
+    }
+    return result;
+}
+
+// __builtin_elementwise_add_sat / __builtin_elementwise_sub_sat constant evaluation (#6861).
+BUSTER_WF_COLD
+static WfConst wf_ce_sat_arith_cold(WfEngine* eng, bool is_sub, uint32_t start, uint32_t next, const WfConst* a, const WfConst* b)
+{
+    const uint32_t arg0_s = start + 2u;
+    const uint32_t end = next - 1u;
+    const uint32_t arg0_e = wf_find_comma(eng->tile->kind, arg0_s, end);
+    const WfType ta = wf_sat_infer_type_cold(eng, arg0_s, arg0_e);
+    const WfType tb = !eng->failed ? wf_sat_infer_type_cold(eng, arg0_e + 1u, end) : ta;
+    WfSatIntInfo info = { 0 };
+    const bool valid = wf_sat_int_check_cold(eng, ta, tb, true, &info);
+    WfConst r = wf_const_lose(wf_const_known(a) ? *b : *a, valid ? ta : a->type, WF_REASON_OPERANDS);
+    if (valid && !info.is_vector && wf_const_is_integer(a) && wf_const_is_integer(b))
+    {
+        const int64_t val = wf_sat_int_eval((int64_t)a->integer, (int64_t)b->integer, info.lane_bytes, info.is_unsigned, is_sub);
+        r = wf_const_builtin(val, ta, wf_facts_both(a->facts, b->facts));
+    }
+    else if (valid && info.is_vector && wf_const_known(a) && wf_const_known(b) && a->kind == WF_CONST_BYTES && b->kind == WF_CONST_BYTES)
+    {
+        const uint32_t lane_ty = wf_vec_elem_ty(eng, info.word);
+        const uint32_t count = info.size / info.lane_bytes;
+        uint8_t* lanes = NULL;
+        WfConst value = wf_ce_lanes_cold(eng, info.word, &lanes);
+        bool ok = lanes != NULL;
+        for (uint32_t i = 0u; i < count && ok; i += 1u)
+        {
+            const WfConst la = wf_ce_lane_cold(eng, a, lane_ty, i);
+            const WfConst lb = wf_ce_lane_cold(eng, b, lane_ty, i);
+            ok = wf_const_is_integer(&la) && wf_const_is_integer(&lb);
+            if (ok)
+            {
+                const int64_t val = wf_sat_int_eval((int64_t)la.integer, (int64_t)lb.integer, info.lane_bytes, info.is_unsigned, is_sub);
+                const WfConst lane_val = wf_const_integer(val, wf_type_of_word(lane_ty));
+                wf_ce_put_lane(eng, lanes, lane_ty, i, &lane_val);
+            }
+        }
+        r = ok ? value : r;
     }
     return r;
 }
@@ -2376,7 +2445,9 @@ static void wf_ce_leave_cold(WfEngine* eng, WfCe* c, WfCeStacks* s, bool* expect
         {
             wf_fail_cold(eng, "floating point classification requires argument of floating point type");
         }
-        x = row->builtin == WF_CE_BUILTIN_STRLEN || row->builtin == WF_CE_BUILTIN_COMPLEX ? x : wf_ce_cast_cold(eng, x, wf_ce_builtin_type(eng, row->param).word);
+        const bool no_cast = row->builtin == WF_CE_BUILTIN_STRLEN || row->builtin == WF_CE_BUILTIN_COMPLEX ||
+                             row->builtin == WF_CE_BUILTIN_ADD_SAT || row->builtin == WF_CE_BUILTIN_SUB_SAT;
+        x = no_cast ? x : wf_ce_cast_cold(eng, x, wf_ce_builtin_type(eng, row->param).word);
         frame.args += 1u;
         if (frame.args < row->args)
         {
@@ -2392,7 +2463,10 @@ static void wf_ce_leave_cold(WfEngine* eng, WfCe* c, WfCeStacks* s, bool* expect
         else
         {
             const WfConst first = row->args == 2u ? wf_ce_pop_val_cold(c, s).c : x.c;
-            wf_ce_push_val_cold(c, s, wf_ce_value(wf_ce_apply_cold(eng, row, first, x.c)));
+            const bool is_sat = row->builtin == WF_CE_BUILTIN_ADD_SAT || row->builtin == WF_CE_BUILTIN_SUB_SAT;
+            const WfConst applied = is_sat ? wf_ce_sat_arith_cold(eng, row->builtin == WF_CE_BUILTIN_SUB_SAT, start, frame.next, &first, &x.c)
+                                           : wf_ce_apply_cold(eng, row, first, x.c);
+            wf_ce_push_val_cold(c, s, wf_ce_value(applied));
         }
     }
 }

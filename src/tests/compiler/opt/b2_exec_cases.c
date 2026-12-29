@@ -1776,7 +1776,7 @@ static void b2x_gen_vectors(B2xGen* g)
     for (uint32_t what = 0u; what < WF_VEC_COUNT; what += 1u)
     {
         const uint32_t last = wf_ir_vec_last_imm(what);
-        for (uint32_t p = 0u; p <= (last < 7u ? last : 7u) && what < WF_VEC_SHLW && wf_ir_vec_ties(what, 16u); p += 1u)
+        for (uint32_t p = 0u; p <= (last < 7u ? last : 7u) && (what < WF_VEC_SHLW || what >= WF_VEC_PADDSB) && wf_ir_vec_ties(what, 16u); p += 1u)
         {
             const char* const* const args = BUSTER_B2X_ARGS(wf_ir_vec_names[what], what == WF_VEC_PALIGNR ? bytes[p] : last > 7u ? lanes[p] : small[p]);
             b2x_def(g, B2X_ANY, "$a_$b", "i64, i64, i64, i64", "void", BUSTER_B2X_VECTORS "  %60:v128 = vec.bin $a %50, %51 imm $b\n" BUSTER_B2X_WIDE_OUT("60"), args);

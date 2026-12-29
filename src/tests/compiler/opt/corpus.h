@@ -267,7 +267,15 @@ enum WfCorpusEncForm
     X(SHA256MSG2, RM, "sha256msg2", 'x', 'x')       \
     X(ROL, RM, "rol%w", '1', 'g')                   \
     X(ROR, RM, "ror%w", '1', 'g')                   \
-    X(RORX, RM_IMM, "rorx%x", 'g', 'g')
+    X(RORX, RM_IMM, "rorx%x", 'g', 'g')             \
+    X(VPADDSB, VVVV, "vpaddsb", 'x', 'x')           \
+    X(VPADDSW, VVVV, "vpaddsw", 'x', 'x')           \
+    X(VPADDUSB, VVVV, "vpaddusb", 'x', 'x')         \
+    X(VPADDUSW, VVVV, "vpaddusw", 'x', 'x')         \
+    X(VPSUBSB, VVVV, "vpsubsb", 'x', 'x')           \
+    X(VPSUBSW, VVVV, "vpsubsw", 'x', 'x')           \
+    X(VPSUBUSB, VVVV, "vpsubusb", 'x', 'x')         \
+    X(VPSUBUSW, VVVV, "vpsubusw", 'x', 'x')
 
 enum WfCorpusEncOp
 {
