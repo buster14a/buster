@@ -354,6 +354,7 @@ Part of [the wavefront guide](wavefront.md).
   declares: which one a name means behind names that hide it, the composite type inside the block and the file's outside, the
   conversions of a call, and a name that is free again behind the block. The units that have to be refused are in
   `diag/clauses.txt` under 6.5.1p2 and 6.7, and in `wf_fx_diagnostics` as `linked_*`.
+- `param_align.c` (#6624): 16 values for `aligned` parameters/typedefs (1–64B, K&R, variadic, >12 stack args, `always_inline`, joint 64-aligned vector param + 128-aligned local, bidirectional Clang/Buster ABI); `_Alignas` in `errors.txt`.
 - `hidden_scopes.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 13 values of a function's own tags, enumerators and
   variables behind the first use of a file-scope declaration whose lists name undeclared tags, or that needs another one, of a variable
   with the name of a function that a block declares, and of a call by such a declaration in front of the file's prototype.
