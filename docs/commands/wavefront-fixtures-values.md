@@ -309,6 +309,8 @@ Part of [the wavefront guide](wavefront.md).
   null pointer in each place, taken or not, and calls through a function pointer without a prototype beside one with it ([#6148](https://github.com/buster14a/buster/issues/6148)).
 - `deep_pointers.c` ([#6077](https://github.com/buster14a/buster/issues/6077)): pointers of eight to twelve levels, and of five and
   six to a function, which a type's word can't count: read, written, stepped, passed and compared, and the qualifiers of each level.
+- `half_float_fn_type.c` ([#6028](https://github.com/buster14a/buster/issues/6028)): the type of a function that has only a prototype, taken by
+  `__typeof__`, `&`, `*`, `?:`, `,`, `_Generic` and the calls through each, in a unit with a typedef of a half float.
 - `prototypes.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): functions that are declared more than once, with a
   prototype, without one, by a typedef, in a list, in a block and by an old-style definition, in 52 orders: whether a call converts its
   argument, and what `_Generic` says; then every kind of parameter. All of it is C17 but for `gnu_inline`, and gcc agrees.
