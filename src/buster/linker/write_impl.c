@@ -16541,6 +16541,34 @@ static uint32_t executable_script_r386_type(uint32_t kind)
     return result;
 }
 
+// Whether an ELF32 scripted BUSTER_LINK_FIXUP_GOT32 fixup (R_386_GOT32X / R_386_GOT32) is a
+// `mov sym@GOT(%reg), %r` (0x8b [mod=10, rm!=4] disp32) that can relax to `lea sym@GOTOFF(%reg), %r`
+// (0x8d, displacement S - GOT_BASE) because no .got table exists in the scripted layout (#6308).
+static bool executable_script_relax_got32(const ExecutableScriptLayout* layout, AtomId atom, FixupId fixup, const uint8_t* bytes)
+{
+    const Link* link = layout->link;
+    const uint8_t raw_kind = link->fixups.kind[fixup];
+    const uint32_t kind = raw_kind & BUSTER_LINK_FIXUP_KIND;
+    const SymbolId target = link->fixups.target[fixup];
+    const uint32_t offset = link->fixups.offset[fixup];
+    const int64_t addend = (raw_kind & BUSTER_LINK_FIXUP_WIDE) != 0
+                               ? link->fixups.wide_addends[(uint32_t)link->fixups.addend[fixup]]
+                               : (int64_t)link->fixups.addend[fixup];
+    const uint64_t atom_flags = link->atoms.flags[atom] != 0 ? link->atoms.flags[atom] : executable_script_class_flags(link->atoms.class[atom]);
+    const bool ifunc = (link->symbols.flags[target] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_IFUNC;
+    const AtomId target_atom = link->symbols.atom[target];
+    // In PIE (ET_DYN), lea (S - GOT_BASE)(%reg) adds the runtime slide to S, which is exact only
+    // for an image-relative symbol (a placed atom not overridden by an absolute script assignment).
+    const bool is_shared = layout->options->dynamic != NULL && layout->options->dynamic->shared;
+    const bool is_pie = layout->options->dynamic != NULL && !layout->options->dynamic->position_dependent;
+    const bool pie_ok = !is_pie ||
+                        (target_atom != 0 && layout->placed[target_atom] == 1 && executable_script_symbol_index(layout, target) == UINT32_MAX);
+    return layout->options->elf32 && !is_shared && kind == BUSTER_LINK_FIXUP_GOT32 &&
+           (atom_flags & SHF_EXECINSTR) != 0 && addend == 0 && !ifunc && pie_ok && bytes != NULL &&
+           offset >= 2 && (uint64_t)offset + 4 <= link->atoms.size[atom] &&
+           bytes[offset - 2] == 0x8b && (bytes[offset - 1] & 0xc0) == 0x80 && (bytes[offset - 1] & 0x07) != 4;
+}
+
 static bool executable_script_rela_sections_active(ExecutableScriptLayout* layout)
 {
     const Link* link = layout->link;
@@ -16696,7 +16724,10 @@ static bool executable_script_rela_fill_active(ExecutableScriptLayout* layout)
                     {
                         if (elf32)
                         {
-                            types32[written] = executable_script_r386_type(link->fixups.kind[fixup] & BUSTER_LINK_FIXUP_KIND);
+                            const uint32_t fkind = link->fixups.kind[fixup] & BUSTER_LINK_FIXUP_KIND;
+                            const bool relaxed_got = fkind == BUSTER_LINK_FIXUP_GOT32 &&
+                                                     executable_script_relax_got32(layout, atom, fixup, link->atoms.bytes[atom]);
+                            types32[written] = relaxed_got ? 9u : executable_script_r386_type(fkind);
                         }
                         written += 1;
                     }
@@ -18015,9 +18046,31 @@ static bool executable_script_patch_atom(ExecutableScriptLayout* layout, AtomId 
         }
         else if (kind == BUSTER_LINK_FIXUP_GOT32)
         {
-            value = 8 * (uint64_t)link->symbols.got_slot[target] + addend;
-            width = 4;
-            fits = value <= 0xffffffffull;
+            // A scripted image has no synthesized .got table (#6308). Relax ELF32 `mov sym@GOT(%reg), %r`
+            // (0x8b) to `lea sym@GOTOFF(%reg), %r` (0x8d) where sound; refuse every other GOT32 by name.
+            if (executable_script_relax_got32(layout, atom, fixup, bytes))
+            {
+                uint64_t got_base = 0;
+                const SymbolId got_symbol = executable_script_find_symbol(link, (String8){ .pointer = (char*)"_GLOBAL_OFFSET_TABLE_", .length = 21 });
+                if (got_symbol != 0)
+                {
+                    result = result && executable_script_symbol_value(layout, got_symbol, &got_base);
+                }
+                else if (!executable_script_got_base(layout, &got_base, NULL))
+                {
+                    got_base = 0;
+                }
+                bytes[offset - 2] = 0x8d;
+                value = symbol - got_base;
+                width = 4;
+                fits = symbol <= 0xffffffffull && got_base <= 0xffffffffull;
+            }
+            else
+            {
+                executable_script_fail(layout, EXECUTABLE_ERROR_UNSUPPORTED, target, fixup, atom);
+                layout->result->cause = EXECUTABLE_CAUSE_UNSUPPORTED_GOT;
+                result = false;
+            }
         }
         else if (kind == BUSTER_LINK_FIXUP_GOTPC32)
         {

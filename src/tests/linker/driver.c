@@ -6789,6 +6789,273 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                 }
                 foreign_test_expect(tally, linked && header.e_ident[EI_CLASS] == ELFCLASS32 && header.e_machine == EM_386 && header.e_entry == 0x08048000,
                                     "a 32-bit link with a script's layout writes an ELF32 file", 0);
+
+                // -m elf_i386 -T with GOT relocations (#6308): relax `mov sym@GOT(%reg), %r` to
+                // `lea sym@GOTOFF(%reg), %r` (no .got exists in the scripted layout) and refuse every
+                // non-relaxable GOT32/GOT32X relocation by name instead of silently writing 0.
+                char* run_ctrl[] = { executable, 0 };
+                const bool can_run_i386 = linked && test_run(run_ctrl, "/dev/null", "/dev/null") == 42;
+                ForeignTestPath pic_src;
+                ForeignTestPath pic_obj;
+                ForeignTestPath pic_lds;
+                ForeignTestPath pic_got_lds;
+                ForeignTestPath pic_bin;
+                ForeignTestPath pic_got_bin;
+                ForeignTestPath pic_pie_bin;
+                snprintf(pic_src, sizeof(pic_src), "%s/fdriver_i386_pic.c", directory);
+                snprintf(pic_obj, sizeof(pic_obj), "%s/fdriver_i386_pic.o", directory);
+                snprintf(pic_lds, sizeof(pic_lds), "%s/fdriver_i386_pic.ld", directory);
+                snprintf(pic_got_lds, sizeof(pic_got_lds), "%s/fdriver_i386_pic_got.ld", directory);
+                snprintf(pic_bin, sizeof(pic_bin), "%s/fdriver_i386_pic_bin", directory);
+                snprintf(pic_got_bin, sizeof(pic_got_bin), "%s/fdriver_i386_pic_got_bin", directory);
+                snprintf(pic_pie_bin, sizeof(pic_pie_bin), "%s/fdriver_i386_pic_pie_bin", directory);
+                static const char pic_code[] =
+                    "int v = 42;\n"
+                    "extern int w;\n"
+                    "int w = 1;\n"
+                    "void _start(void) { __asm__ volatile(\"int $0x80\" :: \"a\"(1), \"b\"(w + v - 1)); }\n";
+                static const char pic_lds_text[] = "SECTIONS { . = 0x08048000; .text : { *(.text .text.*) } .data : { *(.data .data.*) } }\n";
+                static const char pic_got_lds_text[] =
+                    "SECTIONS { . = 0x08048000; .text : { *(.text .text.*) } _GLOBAL_OFFSET_TABLE_ = .; .data : { *(.data .data.*) } }\n";
+                char* compile_pic[] = {
+                    (char*)BUSTER_TEST_CC,
+                    (char*)"-m32",
+                    (char*)"-O1",
+                    (char*)"-ffreestanding",
+                    (char*)"-fpic",
+                    (char*)"-c",
+                    pic_src,
+                    (char*)"-o",
+                    pic_obj,
+                    0,
+                };
+                const bool pic_ready = foreign_test_write(pic_src, pic_code, sizeof(pic_code) - 1) &&
+                                       foreign_test_write(pic_lds, pic_lds_text, sizeof(pic_lds_text) - 1) &&
+                                       foreign_test_write(pic_got_lds, pic_got_lds_text, sizeof(pic_got_lds_text) - 1) &&
+                                       test_run(compile_pic, "/dev/null", errors) == 0;
+                foreign_test_expect(tally, pic_ready, "compile 32-bit -fpic fixture for #6308", errors);
+                if (pic_ready)
+                {
+                    char* link_pic[] = {
+                        (char*)"/proc/self/exe",
+                        (char*)"link-foreign",
+                        (char*)"-m",
+                        (char*)"elf_i386",
+                        (char*)"-static",
+                        (char*)"-T",
+                        pic_lds,
+                        pic_obj,
+                        (char*)"-o",
+                        pic_bin,
+                        0,
+                    };
+                    char* link_pic_got[] = {
+                        (char*)"/proc/self/exe",
+                        (char*)"link-foreign",
+                        (char*)"-m",
+                        (char*)"elf_i386",
+                        (char*)"-static",
+                        (char*)"-T",
+                        pic_got_lds,
+                        pic_obj,
+                        (char*)"-o",
+                        pic_got_bin,
+                        0,
+                    };
+                    char* link_pic_pie[] = {
+                        (char*)"/proc/self/exe",
+                        (char*)"link-foreign",
+                        (char*)"-m",
+                        (char*)"elf_i386",
+                        (char*)"-pie",
+                        (char*)"--no-dynamic-linker",
+                        (char*)"-T",
+                        pic_lds,
+                        pic_obj,
+                        (char*)"-o",
+                        pic_pie_bin,
+                        0,
+                    };
+                    const bool ok_pic = test_run(link_pic, "/dev/null", errors) == 0;
+                    const bool ok_got = test_run(link_pic_got, "/dev/null", errors) == 0;
+                    const bool ok_pie = test_run(link_pic_pie, "/dev/null", errors) == 0;
+                    char* run_pic[] = { pic_bin, 0 };
+                    char* run_got[] = { pic_got_bin, 0 };
+                    const bool ran_pic = !can_run_i386 || test_run(run_pic, "/dev/null", "/dev/null") == 42;
+                    const bool ran_got = !can_run_i386 || test_run(run_got, "/dev/null", "/dev/null") == 42;
+                    // Verify directly in the ELF32 output bytes that both `mov@GOT` loads relaxed to
+                    // `lea` (0x8d) with the exact `.symtab` addresses of `v` and `w`, so the relaxation
+                    // is checked even on hosts that cannot execute 32-bit binaries.
+                    const String8 pic_bytes = ok_pic ? foreign_test_read(arena, pic_bin) : (String8){ 0 };
+                    bool bytes_checked = false;
+                    if (pic_bytes.length >= sizeof(Elf32_Ehdr))
+                    {
+                        Elf32_Ehdr eh = { 0 };
+                        memcpy(&eh, pic_bytes.pointer, sizeof(eh));
+                        if (eh.e_ident[EI_CLASS] == ELFCLASS32 && eh.e_machine == EM_386 && eh.e_shentsize == sizeof(Elf32_Shdr) &&
+                            eh.e_shoff + (uint64_t)eh.e_shnum * sizeof(Elf32_Shdr) <= pic_bytes.length && eh.e_shstrndx < eh.e_shnum)
+                        {
+                            Elf32_Shdr shstr = { 0 };
+                            memcpy(&shstr, pic_bytes.pointer + eh.e_shoff + (uint64_t)eh.e_shstrndx * sizeof(Elf32_Shdr), sizeof(shstr));
+                            Elf32_Shdr text_sh = { 0 };
+                            Elf32_Shdr sym_sh = { 0 };
+                            Elf32_Shdr str_sh = { 0 };
+                            bool found_text = false;
+                            bool found_sym = false;
+                            for (uint32_t s = 0; s < eh.e_shnum; s += 1)
+                            {
+                                Elf32_Shdr sh = { 0 };
+                                memcpy(&sh, pic_bytes.pointer + eh.e_shoff + (uint64_t)s * sizeof(Elf32_Shdr), sizeof(sh));
+                                if (shstr.sh_offset + sh.sh_name < pic_bytes.length)
+                                {
+                                    const char* sname = pic_bytes.pointer + shstr.sh_offset + sh.sh_name;
+                                    if (strcmp(sname, ".text") == 0)
+                                    {
+                                        text_sh = sh;
+                                        found_text = true;
+                                    }
+                                    else if (sh.sh_type == SHT_SYMTAB && sh.sh_link < eh.e_shnum)
+                                    {
+                                        sym_sh = sh;
+                                        memcpy(&str_sh, pic_bytes.pointer + eh.e_shoff + (uint64_t)sh.sh_link * sizeof(Elf32_Shdr), sizeof(str_sh));
+                                        found_sym = true;
+                                    }
+                                }
+                            }
+                            uint32_t v_addr = 0;
+                            uint32_t w_addr = 0;
+                            if (found_sym && sym_sh.sh_offset + sym_sh.sh_size <= pic_bytes.length &&
+                                str_sh.sh_offset + str_sh.sh_size <= pic_bytes.length)
+                            {
+                                for (uint64_t off = 0; off + sizeof(Elf32_Sym) <= sym_sh.sh_size; off += sizeof(Elf32_Sym))
+                                {
+                                    Elf32_Sym sym = { 0 };
+                                    memcpy(&sym, pic_bytes.pointer + sym_sh.sh_offset + off, sizeof(sym));
+                                    if (sym.st_name < str_sh.sh_size)
+                                    {
+                                        const char* name = pic_bytes.pointer + str_sh.sh_offset + sym.st_name;
+                                        v_addr = strcmp(name, "v") == 0 ? sym.st_value : v_addr;
+                                        w_addr = strcmp(name, "w") == 0 ? sym.st_value : w_addr;
+                                    }
+                                }
+                            }
+                            if (found_text && v_addr != 0 && w_addr != 0 && text_sh.sh_offset + text_sh.sh_size <= pic_bytes.length)
+                            {
+                                bool found_lea_v = false;
+                                bool found_lea_w = false;
+                                const uint8_t* tb = (const uint8_t*)pic_bytes.pointer + text_sh.sh_offset;
+                                for (uint64_t off = 0; off + 6 <= text_sh.sh_size; off += 1)
+                                {
+                                    if (tb[off] == 0x8d && (tb[off + 1] & 0xc0) == 0x80 && (tb[off + 1] & 0x07) != 4)
+                                    {
+                                        uint32_t disp = 0;
+                                        memcpy(&disp, tb + off + 2, sizeof(disp));
+                                        found_lea_v = found_lea_v || disp == v_addr;
+                                        found_lea_w = found_lea_w || disp == w_addr;
+                                    }
+                                }
+                                bytes_checked = found_lea_v && found_lea_w;
+                            }
+                        }
+                    }
+                    foreign_test_expect(tally, ok_pic && ran_pic, "-m elf_i386 -static -T relaxes mov@GOT to lea@GOTOFF and exits 42", errors);
+                    foreign_test_expect(tally, ok_got && ran_got, "-m elf_i386 -static -T with _GLOBAL_OFFSET_TABLE_ relaxes mov@GOT and exits 42", errors);
+                    foreign_test_expect(tally, ok_pie, "-m elf_i386 -pie --no-dynamic-linker -T relaxes mov@GOT on placed symbols", errors);
+                    foreign_test_expect(tally, ok_pic && bytes_checked, "-m elf_i386 -T rewrites mov (0x8b) to lea (0x8d) with exact v/w addresses", errors);
+                }
+
+                // Non-relaxable GOT32/GOT32X cases must be refused by name (both 32-bit and 64-bit scripted).
+                typedef struct BadGotCase BadGotCase;
+                struct BadGotCase
+                {
+                    const char* name;
+                    bool is64;
+                    bool pie;
+                    const char* asm_src;
+                };
+                static const BadGotCase bad_got[] = {
+                    {
+                        .name = "i386_got_cmp",
+                        .is64 = false,
+                        .pie = false,
+                        .asm_src = ".data\n.globl w\nw: .long 1\n.text\n.globl _start\n_start:\ncmpl $0, w@GOT(%eax)\nret\n",
+                    },
+                    {
+                        .name = "i386_got_nobase",
+                        .is64 = false,
+                        .pie = false,
+                        .asm_src = ".data\n.globl w\nw: .long 1\n.text\n.globl _start\n_start:\nmovl w@GOT, %ecx\nret\n",
+                    },
+                    {
+                        .name = "i386_got_data",
+                        .is64 = false,
+                        .pie = false,
+                        .asm_src = ".data\n.globl w\nw: .long 1\n.byte 0x8b, 0x80\n.long w@GOT\n.text\n.globl _start\n_start:\nret\n",
+                    },
+                    {
+                        .name = "i386_got_pie_weak",
+                        .is64 = false,
+                        .pie = true,
+                        .asm_src = ".weak weak_u\n.text\n.globl _start\n_start:\nmovl weak_u@GOT(%eax), %ecx\nret\n",
+                    },
+                    {
+                        .name = "x86_64_script_got32",
+                        .is64 = true,
+                        .pie = false,
+                        .asm_src = ".data\n.globl w\nw: .long 1\n.text\n.globl _start\n_start:\nmovq w@GOT(%rbx), %rax\nret\n",
+                    },
+                };
+                ForeignTestPath script64;
+                snprintf(script64, sizeof(script64), "%s/fdriver_got64.ld", directory);
+                static const char script64_text[] = "SECTIONS { . = 0x400000; .text : { *(.text) } .data : { *(.data) } }\n";
+                const bool wrote64 = foreign_test_write(script64, script64_text, sizeof(script64_text) - 1);
+                for (uint32_t b = 0; wrote64 && b < BUSTER_ARRAY_LENGTH(bad_got); b += 1)
+                {
+                    ForeignTestPath b_src;
+                    ForeignTestPath b_obj;
+                    snprintf(b_src, sizeof(b_src), "%s/fdriver_%s.s", directory, bad_got[b].name);
+                    snprintf(b_obj, sizeof(b_obj), "%s/fdriver_%s.o", directory, bad_got[b].name);
+                    const bool b_wrote = foreign_test_write(b_src, bad_got[b].asm_src, strlen(bad_got[b].asm_src));
+                    char* asm_cmd[] = {
+                        (char*)BUSTER_TEST_CC,
+                        (char*)(bad_got[b].is64 ? "-m64" : "-m32"),
+                        (char*)"-c",
+                        b_src,
+                        (char*)"-o",
+                        b_obj,
+                        0,
+                    };
+                    const bool b_ready = b_wrote && test_run(asm_cmd, "/dev/null", errors) == 0;
+                    if (b_ready)
+                    {
+                        char* link_args[8];
+                        uint32_t ac = 0;
+                        if (!bad_got[b].is64)
+                        {
+                            link_args[ac++] = (char*)"-m";
+                            link_args[ac++] = (char*)"elf_i386";
+                        }
+                        if (bad_got[b].pie)
+                        {
+                            link_args[ac++] = (char*)"-pie";
+                            link_args[ac++] = (char*)"--no-dynamic-linker";
+                        }
+                        else
+                        {
+                            link_args[ac++] = (char*)"-static";
+                        }
+                        link_args[ac++] = (char*)"-T";
+                        link_args[ac++] = bad_got[b].is64 ? script64 : pic_lds;
+                        link_args[ac++] = b_obj;
+                        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, bad_got[b].name, link_args, ac, arena);
+                        foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "GOT relocation without a GOT in scripted output"),
+                                            "non-relaxable GOT32 in scripted output is refused by name", bad_got[b].name);
+                    }
+                    else
+                    {
+                        foreign_test_expect(tally, false, "assemble non-relaxable GOT32 fixture", bad_got[b].name);
+                    }
+                }
             }
         }
         {
