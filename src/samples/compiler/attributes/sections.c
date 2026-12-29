@@ -30,3 +30,14 @@ __attribute__((section("as_ptrs"), used)) static const void* as_k6 = &as_k5;
 // name is long too (the fuzzer's stack-buffer-overflow in wf_extra_write_cold).
 __attribute__((section("as_long_name_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"))) int as_long_value = 7;
 __attribute__((section("as_long_name_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"))) int* as_long_ptr = &as_long_value;
+
+// Functions placed in custom executable sections (#5792).
+__attribute__((section(".text.as_hot"))) int as_fn_hot(int x)
+{
+    return x + as_long_value;
+}
+
+__attribute__((section("as_custom_sec"))) int as_fn_custom(int x)
+{
+    return as_fn_hot(x) + 1;
+}
