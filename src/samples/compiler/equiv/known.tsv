@@ -101,6 +101,12 @@ values/attr_cleanup	both	ac_freep	differs	the order of a store and a read in one
 values/library_builtins	both	lb_shadowed	differs	clang has code of its own for abs, which is a call here (#6555)
 values/library_builtins	both	symbol table	differs	abs, for the same reason
 values/builtins	opt	bi_trap_unreachable	differs	the checker can't tell clang's ud2 for __builtin_unreachable from the one for __builtin_trap
+ctest/00204	both	data s9	differs	clang raises the alignment in its own definition only: _Alignof is its members', and that is all clang takes an object of another file to have
+ctest/00204	both	data s11	differs	clang raises the alignment in its own definition only: _Alignof is its members', and that is all clang takes an object of another file to have
+ctest/00204	both	data s12	differs	clang raises the alignment in its own definition only: _Alignof is its members', and that is all clang takes an object of another file to have
+ctest/00204	both	data s13	differs	clang raises the alignment in its own definition only: _Alignof is its members', and that is all clang takes an object of another file to have
+ctest/00204	both	data s14	differs	clang raises the alignment in its own definition only: _Alignof is its members', and that is all clang takes an object of another file to have
+values/gnu_field_designator	cc	data s_arr	differs	clang raises the alignment in its own definition only: _Alignof is its members', and that is all clang takes an object of another file to have
 values/const_arith	both	data arith_empties	differs	an object without a size takes a byte here, so that its address is its own
 values/const_arith	both	data arith_empty_rows	differs	an object without a size takes a byte here, so that its address is its own
 values/elvis_wide	cc	int_s_memory	order	undefined: only if out[i] overlaps an operand by a part, and both are aligned to their 16 bytes
