@@ -1,0 +1,21 @@
+@@@@ def:wf_eh_append_events
+
+// Appends a batch of resolved .eh_frame transitions (#6568); used by opt/codegen.c to avoid per-event calls.
+__attribute__((noinline, unused, section(".text.wf_eh")))
+static void wf_eh_append_events(WfEngine* eng, const WfEhEvent* evs, uint32_t count)
+{
+    if (count != 0u && !eng->failed)
+    {
+        WfEhEvent* const events = (WfEhEvent*)wf_grow_rare_cold(eng, eng->eh_events, &eng->eh_event_cap, eng->eh_event_count + count, 256u, (uint32_t)sizeof(WfEhEvent));
+        if (events == NULL)
+        {
+            wf_fail_cold(eng, "out of memory for .eh_frame events");
+        }
+        else
+        {
+            eng->eh_events = events;
+            memcpy(eng->eh_events + eng->eh_event_count, evs, (size_t)count * sizeof(WfEhEvent));
+            eng->eh_event_count += count;
+        }
+    }
+}

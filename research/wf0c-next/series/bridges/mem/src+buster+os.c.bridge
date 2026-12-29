@@ -1,0 +1,3 @@
+@@@@ data:wf_libc_late
+
+bool wf_libc_late __attribute__((used)) = false; // with its value here, so that buster-cc has it in front of its large arrays

@@ -1,3 +1,96 @@
+@@@@ def:wf_grow_alloc_cold
+
+// Memory for something that has outgrown its place: that of the headers' text in a unit that is compiled alone, which is a huge page
+// that it has anyway, or lies next to what it touches; or the engine's huge pages, where it has them.
+BUSTER_WF_COLD
+static void* wf_grow_alloc_cold(WfEngine* eng, uint64_t bytes)
+{
+    void* result = NULL;
+    if (eng->grow_in_front && bytes <= (eng->static_front ? BUSTER_WF_FRONT_BYTES / 4u : UINT32_C(16) << 20))
+    {
+        const uint32_t at = wf_vfs_arena_alloc_cold(eng, (uint32_t)bytes, 64u);
+        result = at != 0u ? eng->src_arena + at : NULL;
+        if (at != 0u)
+        {
+            // The headers' text may start again behind this, but not before (wf_prepare_unit_cold). Text that was there is cleared.
+            const uint32_t rel = at - BUSTER_WF_VFS_BASE(eng);
+            eng->vfs_floor = eng->vfs_used;
+            if (BUSTER_UNLIKELY(rel < eng->vfs_dirty))
+            {
+                const uint32_t left = eng->vfs_dirty - rel;
+                memset(result, 0, left < bytes ? left : (size_t)bytes);
+            }
+        }
+    }
+    else if (eng->use_dense_huge)
+    {
+        if (eng->grow_slab.base == NULL)
+        {
+            (void)wf_slab_init_ex(&eng->grow_slab, UINT64_C(16) << 20, true);
+        }
+        if (eng->grow_slab.base != NULL)
+        {
+            result = wf_slab_alloc(&eng->grow_slab, bytes, 64u);
+        }
+    }
+    if (result == NULL)
+    {
+        result = wf_slab_alloc(&eng->slab, bytes, 64u);
+    }
+    return result;
+}
+@@@@ def:wf_vfs_arena_alloc_cold
+
+BUSTER_WF_WARM_FE
+static uint32_t wf_vfs_arena_alloc_cold(WfEngine* eng, uint32_t bytes, uint32_t align)
+{
+    uint32_t result;
+    const uint32_t mask = align - 1u;
+    uint32_t rel = (eng->vfs_used + mask) & ~mask;
+    if (rel < eng->vfs_hole_end && (uint64_t)rel + (uint64_t)bytes + 256u > (uint64_t)eng->vfs_hole_start)
+    {
+        rel = eng->static_front && eng->src_arena_raw == NULL ? wf_front_past_cold(eng, bytes, mask) : (eng->vfs_hole_end + mask) & ~mask;
+    }
+    uint64_t abs_off = (uint64_t)BUSTER_WF_VFS_BASE(eng) + (uint64_t)rel;
+    if (abs_off + (uint64_t)bytes + 256u > (uint64_t)eng->src_map_limit &&
+        eng->static_front && eng->src_arena_raw == NULL &&
+        wf_static_front_map_spill_cold(eng))
+    {
+        if (rel < eng->vfs_hole_end && (uint64_t)rel + (uint64_t)bytes + 256u > (uint64_t)eng->vfs_hole_start)
+        {
+            rel = (eng->vfs_hole_end + mask) & ~mask;
+            abs_off = (uint64_t)BUSTER_WF_VFS_BASE(eng) + (uint64_t)rel;
+        }
+    }
+    if (abs_off + (uint64_t)bytes + 256u > (uint64_t)eng->src_map_limit)
+    {
+        result = 0u;
+    }
+    else
+    {
+        eng->vfs_used = rel + bytes;
+        result = (uint32_t)abs_off;
+        if (eng->vfs_populate && rel + bytes > eng->vfs_populated && rel < eng->front_huge)
+        {
+            // read() into unmapped 4 KiB pages faults once a page inside the kernel's copy. One call maps the next
+            // stretch for about a quarter of that.
+            const uint32_t step = eng->static_front ? BUSTER_WF_FRONT_POPULATE_STEP : BUSTER_WF_VFS_POPULATE_STEP;
+            uint32_t upto = (rel + bytes + (step - 1u)) & ~(step - 1u);
+            const uint32_t max_rel = eng->src_map_limit > BUSTER_WF_VFS_BASE(eng) ? (eng->src_map_limit - BUSTER_WF_VFS_BASE(eng)) : 0u;
+            if (upto > max_rel)
+            {
+                upto = max_rel;
+            }
+            if (upto > eng->vfs_populated)
+            {
+                (void)madvise(eng->src_arena + BUSTER_WF_VFS_BASE(eng) + eng->vfs_populated, (size_t)(upto - eng->vfs_populated),
+                              BUSTER_WF_MADV_POPULATE_WRITE);
+                eng->vfs_populated = upto;
+            }
+        }
+    }
+    return result;
+}
 @@@@ typedef:WfTableId
 
 // The engine's tables, each one or more columns with the same capacity. tables.c describes them in this order.
@@ -73,6 +166,7 @@ typedef enum WfTableId
     WF_TABLE_PREDEF_SNAP,
     WF_TABLE_TYPES,
     WF_TABLE_CONSTANTS,
+    WF_TABLE_INIT_STACK,
     WF_TABLE_RO_STR,
     WF_TABLE_COUNT,
 } WfTableId;

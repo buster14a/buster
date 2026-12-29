@@ -158,7 +158,7 @@ static uint64_t wf_intern_l2(WfEngine* restrict eng, const uint8_t* restrict p, 
     const uint8_t* const old_name = wf_ident_ptr(eng, is_new ? 0u : old & 0xfffffu);
     const bool other = (_mm512_cmpneq_epi8_mask(name, _mm512_maskz_loadu_epi8(bytes, old_name)) != 0u) | (old >> 20 != len);
     const uint32_t id = eng->ident_count + 1u;
-    const bool room = (id < eng->ident_cap) & (eng->str_pool_used + 192u <= eng->str_pool_cap) & (eng->l2_used < (eng->l2_mask + 1u) * 6u) & !eng->pipe_active;
+    const bool room = (id < eng->ident_cap) & (eng->str_pool_used + 192u <= eng->str_pool_cap) & (eng->l2_used < (eng->l2_mask + 1u) * 6u);
     uint64_t result;
     if (BUSTER_LIKELY((places != 0u) & (len <= 64u) & room & (is_new ? wf_name_is_plain(eng, hash) : !other)))
     {
@@ -179,11 +179,7 @@ static uint64_t wf_intern_l2(WfEngine* restrict eng, const uint8_t* restrict p, 
         const uint32_t entry = __builtin_unpredictable(is_new) ? len << 20 | id : old;
         set->hash[way] = hash;
         set->id_len[way] = entry;
-        // The list of the sets in use, for the next unit's reset: 4097 stands for one that is full.
-        const uint32_t noted = eng->l2_dirty_count;
-        eng->l2_dirty_sets[noted < 4095u ? noted : 4095u] = (uint16_t)at;
-        const uint32_t now = noted + (place == 8u);
-        eng->l2_dirty_count = now <= 4095u ? now : 4097u;
+        wf_note_l2_set(eng, at, place == 8u);
         const uint32_t found = entry & 0xfffffu;
         const uint64_t macro = (eng->is_macro_bits[found >> 6] >> (found & 63u)) & eng->has_macros;
         const uint64_t kind = wf_kw_kind_for_eng(eng, found);
@@ -254,17 +250,7 @@ static uint64_t wf_intern_l2_slow_cold(WfEngine* restrict eng, const uint8_t* re
                 {
                     set->hash[w] = hash;
                     eng->l2_used += 1u;
-                    if (w == 0u)
-                    {
-                        if (eng->l2_dirty_count < 4096u)
-                        {
-                            eng->l2_dirty_sets[eng->l2_dirty_count++] = (uint16_t)set_idx;
-                        }
-                        else
-                        {
-                            eng->l2_dirty_count = 4097u;
-                        }
-                    }
+                    wf_note_l2_set(eng, set_idx, w == 0u);
                     const uint32_t plen = len < 4095u ? len : 4095u;
                     set->id_len[w] = (plen << 20) | (ins_id & 0xfffffu);
                     found_id = ins_id;
@@ -324,17 +310,7 @@ static uint64_t wf_intern_l2_slow_cold(WfEngine* restrict eng, const uint8_t* re
                         eng->ident_str_len[new_id] = (uint16_t)len;
                         set->hash[w] = hash;
                         eng->l2_used += 1u;
-                        if (w == 0u)
-                        {
-                            if (eng->l2_dirty_count < 4096u)
-                            {
-                                eng->l2_dirty_sets[eng->l2_dirty_count++] = (uint16_t)set_idx;
-                            }
-                            else
-                            {
-                                eng->l2_dirty_count = 4097u;
-                            }
-                        }
+                        wf_note_l2_set(eng, set_idx, w == 0u);
                         const uint32_t plen = len < 4095u ? len : 4095u;
                         set->id_len[w] = (plen << 20) | (new_id & 0xfffffu);
                         if (BUSTER_LIKELY(mode != 0u && new_id > BUSTER_WF_ASM_KW_ID))

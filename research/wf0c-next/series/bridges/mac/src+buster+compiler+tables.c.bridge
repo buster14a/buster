@@ -60,6 +60,7 @@
     EVERY(PREDEF_SNAP, sizeof(WfPredefSnap) / 64u) \
     EVERY(TYPES, sizeof(WfTypeTables) / 4096u) \
     EVERY(CONSTANTS, sizeof(WfConstTables) / 4096u) \
+    EVERY(INIT_STACK, sizeof(WfInitStack) / 4096u) \
     EVERY(RO_STR, BUSTER_WF_RO_STR_SLAB_BYTES) \
     EVERY(INL_PARAM, 262144u) \
     EVERY(PP_PARAM, 131072u) \
@@ -185,6 +186,7 @@
     X(ENUM_CONST, enum_const_pool, sizeof(uint64_t), SLAB, 6)                    \
     X(TYPES, types, 4096u, SLAB, 12)                                             \
     X(CONSTANTS, constants, 4096u, SLAB, 12)                                     \
+    X(INIT_STACK, init_stack, 4096u, SLAB, 12)                                   \
     X(RO_STR, ro_str_memory, 1u, SLAB, 12)                                       \
     X(ELF_WINDOW, elf_window, 1u, SLAB, 6)
 @@@@ define:BUSTER_WF_FRONT_COLUMNS

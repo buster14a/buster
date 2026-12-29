@@ -1,0 +1,137 @@
+@@@@ def:wf_dm_reset_cold
+
+// Empties the index, before its first use and when the identifiers lose their numbers or the replay pool its recordings.
+BUSTER_WF_COLD
+static void wf_dm_reset_cold(WfDemand* dm, WfHdrReplayPool* pool)
+{
+    if (dm->seg_count != 0u)
+    {
+        for (uint32_t id = 0u; id < dm->ids_top; id += 1u)
+        {
+            WfHdrIdent* const row = &dm->ids[id];
+            row->head = 0u;
+            row->mac_seg = 0u;
+            row->mentioned = 0u;
+            row->tag_kinds = 0u;
+            row->attr = 0u;
+        }
+        memset(dm->has, 0, sizeof(dm->has));
+        memset(dm->hdrs, 0, (size_t)dm->hdrs_cap * sizeof(dm->hdrs[0]));
+        memset(dm->edge_ht, 0, (size_t)dm->edge_slots * sizeof(dm->edge_ht[0]));
+        memset(dm->watch, 0, sizeof(dm->watch));
+        memset(dm->marked, 0, sizeof(dm->marked));
+        memset(dm->cond_names, 0, sizeof(dm->cond_names));
+        const uint32_t lazy_n = dm->seg_count < dm->lazy_cap ? dm->seg_count : dm->lazy_cap;
+        for (uint32_t b = 0u; b <= (lazy_n - 1u) >> 9; b += 1u)
+        {
+            memset(wf_dm_row(dm, dm->uses, b, 0u), 0, (size_t)lazy_n * sizeof(dm->uses[0]));
+            memset(wf_dm_row(dm, dm->users, b, 0u), 0, (size_t)lazy_n * sizeof(dm->users[0]));
+        }
+        for (uint32_t i = 0u; i < pool->var_count; i += 1u)
+        {
+            pool->vars[i].dm_seg0 = 0u;
+        }
+        for (uint32_t i = 0u; i < pool->ip_used; i += 1u)
+        {
+            pool->ips[i].dm_seg = 0u;
+        }
+    }
+    dm->ids_top = 0u;
+    dm->cond = 0u;
+    dm->condfx_count = 1u;
+    dm->named = 0u;
+    dm->edge_count = 0u;
+    dm->path_count = 0u;
+    dm->mention_gen += 1u;
+    dm->mention_count = 0u;
+    dm->word_count = 0u;
+    dm->share_count = 1u;
+    dm->seg_count = 0u;
+    dm->item_count = 0u;
+    dm->always_count = 0u;
+    dm->ref_count = 1u;
+    dm->mentioner_count = 1u;
+    dm->check_count = 1u;
+    dm->pending_n = 0u;
+    dm->kept_count = 0u;
+    dm->rest = false;
+}
+@@@@ def:wf_dm_seg_holds
+
+// Whether segment sg holds in the macro state before it: its text would leave the same tokens and definitions again (wf_hdr_seg_ok).
+static inline bool wf_dm_seg_holds(WfEngine* eng, const WfDmSeg* sg)
+{
+    const WfDemand* const dm = eng->dm;
+    const WfHdrReplayPool* const pool = eng->hdr_pool;
+    const uint64_t* const macros = eng->is_macro_bits;
+    const WfHdrNeed* const needs = pool->needs + sg->need;
+    const WfBakedBit* const plain = pool->plain + sg->plain;
+    const WfBatchDep* const exact = pool->exact + sg->exact;
+    const WfBakedBit* const words = dm->words + sg->word;
+    uint64_t bad = 0u;
+    uint64_t again = 0u;
+#pragma clang loop vectorize(disable) interleave(disable) unroll(disable)
+    for (uint32_t i = 0u; i < sg->need_n; i += 1u)
+    {
+        const uint64_t w = eng->is_defined_bits[needs[i].w];
+        bad |= (~w & needs[i].defined) | (w & needs[i].undefined);
+    }
+#pragma clang loop vectorize(disable) interleave(disable) unroll(disable)
+    for (uint32_t i = 0u; i < sg->plain_n; i += 1u)
+    {
+        bad |= macros[plain[i].w] & plain[i].m;
+    }
+#pragma clang loop vectorize(disable) interleave(disable) unroll(disable)
+    for (uint32_t i = 0u; i < sg->exact_n; i += 1u)
+    {
+        // The definition's hash, waiting or not.
+        const uint32_t id = exact[i].id;
+        const bool waits = ((dm->mac_wait[id >> 6] >> (id & 63u)) & 1u) != 0u;
+        const uint64_t* const hash = waits ? &pool->macs[dm->ids[id].mac_eff].def_hash : &eng->macro_def_hash[eng->macro_of_ident[id]];
+        bad |= (((macros[id >> 6] >> (id & 63u)) & 1u) ^ 1u) | (*hash ^ exact[i].dh);
+    }
+#pragma clang loop vectorize(disable) interleave(disable) unroll(disable)
+    for (uint32_t i = 0u; i < sg->word_n; i += 1u)
+    {
+        again |= macros[words[i].w] & words[i].m;
+    }
+    bool ok = bad == 0u;
+    // Under the strict -std= options another text for a macro that is there may be an error (wf_hdr_seg_ok).
+    if (BUSTER_UNLIKELY(again != 0u || sg->macs_steps || !sg->macs_lazy) && ok && eng->pp_strict_ansi)
+    {
+        const WfHdrVariant* const v = &pool->vars[sg->var];
+        const WfHdrSeg at = wf_hdr_seg_bounds(pool, v, sg->no);
+        ok = !wf_dm_redefines_cold(eng, sg, at.a.mac, at.b.mac);
+    }
+    return ok;
+}
+@@@@ def:wf_dm_split_cold
+
+// id gets a second text in segment seg: each segment before it says from now on that it means the first one. False when shares has no
+// room for that.
+BUSTER_WF_COLD
+static bool wf_dm_split_cold(WfDemand* dm, uint32_t seg, uint32_t id)
+{
+    bool ok = true;
+    for (uint32_t s = 0u; s < seg && ok; s += 1u)
+    {
+        const WfBakedBit* const w = dm->words + dm->segs[s].word;
+        const uint32_t n = dm->segs[s].word_n;
+        bool defines = false;
+        for (uint32_t i = 0u; i < n; i += 1u)
+        {
+            defines = defines || (w[i].w == id >> 6 && ((w[i].m >> (id & 63u)) & 1u) != 0u);
+        }
+        if (defines)
+        {
+            ok = BUSTER_WF_DM_FITS(dm, shares, dm->share_count + 2u); // one more for the segment itself
+            if (ok)
+            {
+                wf_dm_share_cold(dm, &dm->segs[s], id, dm->ids[id].mac_eff);
+            }
+        }
+    }
+    dm->ids[id].mac_seg |= ok ? 0x80000000u : 0u;
+    dm->share_gen += 1u;
+    return ok;
+}

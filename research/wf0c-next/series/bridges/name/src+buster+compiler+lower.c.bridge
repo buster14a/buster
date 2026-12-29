@@ -39,9 +39,11 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
     eng->undo_count = 0u;
     eng->local_scope_depth = (uint16_t)(eng->local_scope_depth + 1u);
     eng->cur_fn_name_id = fn_id;
+    eng->cur_fn_target_bits = wf_fn_target_of(eng, fn_id);
     eng->fn_nparams = (uint16_t)nparams;
     eng->cur_fn_name_sym = 0u;
     eng->fn_dead_mops = 0u;
+    wf_const_val_clear(eng);
     wf_jump_begin(eng, body_start, body_end, stored);
     if (BUSTER_UNLIKELY(eng->fn_pad0 != 0u))
     {
@@ -130,10 +132,18 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
     {
         mc = (uint32_t)wf_bind_params_slow_cold(eng, mc, nparams, used_callee, next_slot, ret_type);
     }
+    // The parameters share the scope of the body's outermost block (C17 6.2.1p4), whose `{` stands for them.
+    for (uint32_t i = 0u; i < eng->undo_count; i += 16u)
+    {
+        _Static_assert(BUSTER_WF_MAX_UNDO % 16u == 0u, "whole vectors");
+        _mm512_storeu_si512(eng->undo_at + i, _mm512_set1_epi32((int)(body_start + 1u)));
+    }
     const uint32_t epilogue_label = eng->label_count++;
     eng->mop_count = mc;
     eng->fn_body_end = body_end;
     eng->expr_end = body_end;
+    eng->ctrl_sp = 1u;
+    eng->ctrl_floor = 0u;
     eng->fn_ret_type = ret_type;
     eng->fn_epilogue_label = epilogue_label;
     eng->fn_return_jumps = wf_ident_is_main(eng, fn_id); // its implicit `return 0`
@@ -145,7 +155,7 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
     }
     if (BUSTER_UNLIKELY(has_special_params) && BUSTER_UNLIKELY(eng->list_names_kept != 0u))
     {
-        wf_enter_list_names_cold(eng, fn_id);
+        wf_enter_list_names_cold(eng, fn_id, body_start);
     }
 #if BUSTER_WF_ENABLE_TRACE
     if (BUSTER_UNLIKELY(eng->trace_on != 0u))
@@ -178,6 +188,7 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
         wf_cleanup_fn_end_cold(eng);
     }
     eng->cur_fn_name_id = 0u;
+    eng->cur_fn_target_bits = 0u;
     if (BUSTER_UNLIKELY((eng->fn_pad0 & 2u) != 0u))
     {
         wf_check_goto_labels_cold(eng);

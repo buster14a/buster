@@ -31,6 +31,8 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
     uint32_t def_streak = 0u;
     while (running)
     {
+        // The directives of a run, with the comments between them, are all read here, and one behind a long comment comes from its loop.
+        pos = wf_cr_checked_at(eng, pos);
         bool handled = false;
         bool stop_lex = false;
         uint32_t next_def_streak = 0u;
@@ -470,7 +472,7 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
             {
                 const __m512i wv = _mm512_loadu_si512((const void*)(src + p2));
                 const uint64_t m_cr = (uint64_t)_mm512_cmpeq_epi8_mask(wv, vcr);
-                if (BUSTER_UNLIKELY(m_cr != 0u && !eng->cur_cr_done))
+                if (BUSTER_UNLIKELY(wf_cr_unchecked(eng, m_cr, p2 + 64u)))
                 {
                     wf_on_cr_cold(eng, p2);
                     continue;
@@ -502,12 +504,47 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
         }
         def_streak = next_def_streak;
     }
-#if BUSTER_WF_CXX
-    if (eng->cxx.run_count < BUSTER_CXX_MAX_RUNS)
+    if (eng->lex_run_count > 0u && eng->lex_runs[eng->lex_run_count - 1u].token == eng->tile->count)
     {
-        eng->cxx.runs[eng->cxx.run_count] = (CxxRun){ .token = eng->tile->count, .place = (uint32_t)pos };
-        eng->cxx.run_count += 1u;
+        eng->lex_runs[eng->lex_run_count - 1u].place = (uint32_t)pos;
     }
-#endif
+    else if (eng->lex_run_count < BUSTER_WF_MAX_LEX_RUNS)
+    {
+        eng->lex_runs[eng->lex_run_count] = (WfLexRun){ .token = eng->tile->count, .place = (uint32_t)pos };
+        eng->lex_run_count += 1u;
+    }
     return pos;
+}
+@@@@ def:wf_if_operand
+
+// The value of the operand that starts at text[*io_p], a word: a number, a name or a call. COUNTS is whether the value matters. For
+// another only its form is looked at, which is what wf_if_dead_end asks for.
+static inline __attribute__((always_inline)) bool wf_if_operand(WfEngine* eng, const uint8_t* s, uint32_t n, const WfIfWords* w, uint32_t* io_p, bool counts, int64_t* out)
+{
+    uint32_t p = *io_p;
+    const uint32_t at = wf_if_at(w, p);
+    uint32_t end = wf_name_end_padded(s, at, n);
+    const uint32_t len = end - at;
+    bool ok = w->text[p] == 'a';
+    *io_p = p + 1u;
+    if (ok && (uint8_t)(s[at] - '0') <= 9u)
+    {
+        end = at;
+        *out = s[at] - '0';
+        ok = len == 1u || (wf_if_parse_atom_val(eng, s, &end, n, out) && end == at + len);
+    }
+    else if (ok && w->text[p + 1u] != '(')
+    {
+        ok = !(len == 7u && memcmp(s + at, "defined", 7u) == 0) && (wf_try_get_macro_int_exact(eng, s + at, len, out) || wf_pp_if_name_value(eng, s, at, len, &end, n, out));
+    }
+    else if (ok)
+    {
+        ok = wf_pp_if_call(eng, s, at, len, wf_if_at(w, p + 1u), n, counts, &end, out);
+        while (ok && w->text[p] != 0u && wf_if_at(w, p) < end)
+        {
+            p += 1u;
+        }
+        *io_p = p;
+    }
+    return ok;
 }

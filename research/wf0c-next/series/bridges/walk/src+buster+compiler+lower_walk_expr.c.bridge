@@ -135,7 +135,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                     vtop = is_int != 0u ? imm_v : bv;
                     if (BUSTER_UNLIKELY((((uint32_t)bv & BUSTER_WF_VAL_FAST_LOCAL) | is_int) == 0u))
                     {
-                        vtop = wf_leaf_warm(eng, p, wf_sreg[slot]);
+                        vtop = wf_leaf_warm(eng, p, wf_sreg[slot], d_osp >> 24);
                     }
                     p += 1u;
                     break;

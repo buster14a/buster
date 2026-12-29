@@ -13,9 +13,8 @@ one region. map.tsv says for each region that differs between base and head from
   graft ID PATTERN COMMIT...  give the matching regions, as bridges for ID, what the WIP commits did to them
   ungraft ID PATTERN COMMIT...  the head's text without what the WIP commits did (a part's name stands for all of its commits)
   check            compare the map with base and head: regions that it doesn't know, and entries that no longer change anything
-  rebase HEAD      go to a newer head: each new commit's change goes to the part that wip.txt gives it (COMMIT, or COMMIT:PATTERN for some of its
+  rebase HEAD [MAIN]  go to a newer head, which may have merged a newer MAIN: each new commit's change goes to the part that wip.txt gives it (COMMIT, or COMMIT:PATTERN for some of its
                    regions, over "path_key"), and into the bridges behind that. Lists what has no part, and what doesn't merge
-  newbase MAIN     go to a newer main, which the head has: do it with the rebase to the head that merged it
   list [ID]        regions by commit
   commit DIR       write all commits of the series on a branch in the worktree DIR
 """
@@ -274,6 +273,26 @@ def absorb(s, cid, d, then=None):
     s.save()
 
 
+def newbase(s, new):
+    """Another main: the bridges get what it changed in their regions, and the map loses the regions that are alike now."""
+    fail = 0
+    for (cid, path, key), t in list(s.bridge.items()):
+        if s.map.get((path, key), {}).get(cid) != 'bridge':
+            continue
+        o, n = dict(cuts(s.base, path)).get(key, ''), dict(cuts(new, path)).get(key, '')
+        if o != n:
+            s.bridge[cid, path, key], clean = merge3(t, o, n)
+            print('main: bridge', 'merged' if clean else 'CONFLICT, edit it', cid, path, key)
+            fail += not clean
+    s.cfg['base'] = s.base = new
+    for (path, key), ent in list(s.map.items()):
+        b, h = dict(cuts(new, path)), dict(cuts(s.head, path))
+        if b.get(key) == h.get(key) and key not in {k for k, w in s.order(path) if w != 'both'}:
+            print('like the new main now', path, key, *ent)
+            del s.map[path, key]
+    return fail
+
+
 def tidy(s):
     """Leaves out entries that change nothing."""
     n = 0
@@ -359,7 +378,7 @@ def main():
         old, new = s.head, git('rev-parse', a[0]).strip()
         parts = [l.split() for l in open(f'{HERE}/wip.txt') if l.strip() and not l.startswith('#')]
         fail = 0
-        for x in git('rev-list', '--no-merges', '--reverse', '--topo-order', f'{old}..{new}', f'^{s.base}').split():
+        for x in git('rev-list', '--no-merges', '--reverse', '--topo-order', f'{old}..{new}', f'^{s.base}', *[f'^{m}' for m in a[1:]]).split():
             fs = [f for f in git('show', '--name-only', '--no-renames', '--format=', x).split('\n') if f and not f.startswith('research/')]
             if fs and not any(w.split(':')[0][:7] == x[:7] for p in parts for w in p[1:]):
                 print('NO PART in wip.txt FOR', x[:8], git('log', '-1', '--format=%s', x).strip())
@@ -405,6 +424,8 @@ def main():
                         print('  bridge', 'merged' if clean else 'CONFLICT, edit it', c2, path, key)
                         fail += not clean
         s.cfg['head'] = s.head = new
+        if len(a) > 1:
+            fail += newbase(s, git('rev-parse', a[1]).strip())
         for (path, key), ent in list(s.map.items()):
             last = max(ent, key=s.ids.index)
             b, h = dict(cuts(s.base, path)), dict(cuts(new, path))
@@ -422,31 +443,6 @@ def main():
             print('UNKNOWN', *x)
         print(f'{len(u)} unknown, {fail} conflicts or commits without a part')
         sys.exit(bool(u or fail))
-    elif c == 'newbase':
-        # Another main: the bridges get what it changed in their regions, and what the map says of regions that are alike now goes.
-        old, new = s.base, git('rev-parse', a[0]).strip()
-        fail = 0
-        for (cid, path, key), t in list(s.bridge.items()):
-            if s.map.get((path, key), {}).get(cid) != 'bridge':
-                continue
-            o, n = dict(cuts(old, path)).get(key, ''), dict(cuts(new, path)).get(key, '')
-            if o != n:
-                r, clean = merge3(t, o, n)
-                print('bridge', 'merged' if clean else 'CONFLICT, edit it', cid, path, key)
-                s.bridge[cid, path, key] = r
-                fail += not clean
-        s.cfg['base'] = s.base = new
-        for (path, key), ent in list(s.map.items()):
-            b, h = dict(cuts(new, path)), dict(cuts(s.head, path))
-            if b.get(key) == h.get(key) and key not in {k for k, w in s.order(path) if w != 'both'}:
-                print('like the new base now', path, key, *ent)
-                del s.map[path, key]
-        s.save()
-        s = Series()
-        u = s.unknown()
-        for x in u:
-            print('UNKNOWN', *x)
-        print(f'{len(u)} unknown, {fail} conflicts')
     elif c == 'list':
         by = collections.defaultdict(list)
         for (path, key), ent in s.map.items():

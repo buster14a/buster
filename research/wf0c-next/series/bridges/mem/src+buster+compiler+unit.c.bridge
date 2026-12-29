@@ -476,6 +476,10 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
             eng->stats.lower_ns += wf_now_ns() - ti0;
         }
     }
+    if (BUSTER_UNLIKELY(eng->linked_count != 0u) && !eng->failed)
+    {
+        wf_check_linked_cold(eng);
+    }
 
     const uint64_t te0 = timed ? wf_now_ns() : 0u;
 #if BUSTER_WF_CXX
@@ -519,6 +523,9 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
     {
         wf_rec_unit_finalize_cold(eng);
     }
+#endif
+#if BUSTER_WF_CHECK_TABLES
+    wf_check_tables(eng, false);
 #endif
     return built;
 }
@@ -898,6 +905,16 @@ static void wf_engine_destroy(WfEngine* eng)
         (void)munmap(eng->list_names, BUSTER_WF_MAX_LIST_NAMES * sizeof(WfListName));
         eng->list_names = NULL;
     }
+    if (eng->linked != NULL)
+    {
+        (void)munmap(eng->linked, sizeof(WfLinkedNames));
+        eng->linked = NULL;
+    }
+    if (eng->fn_target_bits != NULL)
+    {
+        (void)munmap(eng->fn_target_bits, BUSTER_WF_MAX_IDENTS);
+        eng->fn_target_bits = NULL;
+    }
     if (eng->init_notes != NULL)
     {
         (void)munmap(eng->init_notes, sizeof(*eng->init_notes));
@@ -922,15 +939,6 @@ static void wf_engine_destroy(WfEngine* eng)
     eng->ro_str.map_bytes = 0u;
     eng->ro_str.ht_mapped = false;
     eng->ro_str.use_ht = false;
-    if (eng->ginit != NULL)
-    {
-        if (!eng->static_front)
-        {
-            (void)munmap(eng->ginit, (size_t)BUSTER_WF_GINIT_MAX_LEVELS * sizeof(WfGInitLevel));
-        }
-        eng->ginit = NULL;
-        eng->ginit_top = 0u;
-    }
     if (eng->always_inline != NULL)
     {
         (void)munmap(eng->always_inline, sizeof(WfAlwaysInline));
@@ -984,6 +992,8 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         memset(eng, 0, sizeof(*eng));
     }
     eng->walk_base = 1u;
+    eng->ctrl_sp = 1u;
+    eng->ctrl_floor = 0u;
     eng->stack_base = (uintptr_t)__builtin_frame_address(0);
     eng->stack_room = BUSTER_WF_STACK_ROOM;
     const bool is_large_single = plan == WF_PLAN_LARGE || plan == WF_PLAN_LARGE_4M;
@@ -1162,6 +1172,9 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->tile->cap = 0u;
         eng->tile->buf1_data = raw;
         wf_tile_move(eng->tile, wf_plan_tile_tokens(plan), eng->tile_block, NULL);
+#if BUSTER_WF_CHECK_TABLES
+        wf_check_tables(eng, true);
+#endif
         eng->tile->raw_cap = alone ? BUSTER_WF_RAW_WINDOW : raw_tokens;
         eng->tile->work = work;
         eng->lazy_tile = &eng->own_lazy_tile;
@@ -1685,6 +1698,12 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->init_fn_count = 0u;
     eng->sec_obj_count = 0u;
     eng->fn_align_count = 0u;
+    if (BUSTER_UNLIKELY(eng->fn_target_max != 0u))
+    {
+        memset(eng->fn_target_bits, 0, (size_t)eng->fn_target_max + 1u);
+        eng->fn_target_max = 0u;
+    }
+    eng->cur_fn_target_bits = 0u;
     eng->cleanup_count = 0u;
     eng->push_bytes = 0u;
     eng->stmt_expr = NULL;
@@ -1708,6 +1727,11 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->pragma_visibility_sp = 0u;
     eng->pragma_fenv_access = 0u;
     eng->undo_count = 0u;
+    eng->undo_base = 0u;
+    if (BUSTER_UNLIKELY((eng->linked_count | eng->linked_noted | eng->linked_readings) != 0u))
+    {
+        wf_forget_linked_cold(eng);
+    }
     eng->tag_undo_count = 0u;
     eng->hidden_name_count = 0u;
     eng->hidden_tag_count = 0u;
@@ -1750,6 +1774,8 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->fn_local_align = 0u;
     eng->decl_is_tls = false;
     eng->stream_init.active = false;
+    eng->stream_init.state = WF_STREAM_NONE;
+    eng->stream_init_lead = 0u;
     eng->sym_count = 1u;
     eng->local_sym_count = 0u;
     eng->reloc_count = 0u;
@@ -1769,6 +1795,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->init_other.reloc_max_off = 0u;
     wf_init_note_rewind(eng, 0u);
     eng->init_rep_count = 0u;
+    eng->init_frame_top = 0u;
     eng->init_note_from = 0u;
     eng->elf_out_size = 0u;
     if (eng->elf_map != NULL || eng->elf_map_fd >= 0)
@@ -1794,6 +1821,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
             fpi[lps[i].name_id] = 0u;
         }
         eng->lazy_proto_count = 0u;
+        eng->protos_checked = 0u;
     }
     if (eng->arr_count > 1u)
     {
@@ -1847,10 +1875,10 @@ static void wf_engine_reset_warm(WfEngine* eng)
     const uint32_t src_start = wf_source_bom_len(eng->src_arena, eng->src_len);
     eng->cur_src_start = src_start;
     eng->cur_src_end = (uint32_t)eng->src_len;
-    eng->cur_cr_done = false;
+    eng->cur_cr_end = 0u;
     eng->inc_stack[0].src_start = src_start;
     eng->inc_stack[0].src_end = (uint32_t)eng->src_len;
-    eng->inc_stack[0].cr_done = 0u;
+    eng->inc_stack[0].cr_end = 0u;
     eng->inc_stack[0].saved_pos = src_start;
     eng->inc_stack[0].line_off = src_start;
     eng->inc_stack[0].line_num = 1;
@@ -2398,7 +2426,7 @@ static void wf_pipe_sync_fe_back(WfEngine* eng, const WfEngine* fe)
     eng->lex_pos = fe->lex_pos;
     eng->cur_src_start = fe->cur_src_start;
     eng->cur_src_end = fe->cur_src_end;
-    eng->cur_cr_done = eng->inc_stack[eng->inc_depth].cr_done != 0u;
+    eng->cur_cr_end = eng->inc_stack[eng->inc_depth].cr_end;
     memcpy(eng->is_macro_bits, fe->is_macro_bits, sizeof(eng->is_macro_bits));
     memcpy(eng->is_defined_bits, fe->is_defined_bits, sizeof(eng->is_defined_bits));
     memcpy(eng->defined_bloom, fe->defined_bloom, sizeof(eng->defined_bloom));
@@ -2571,3 +2599,20 @@ static void wf_prepare_unit_cold(WfEngine* eng)
     cxx_push_command_text(eng);
 #endif
 }
+@@@@ struct:WfPipe
+struct WfPipe
+{
+    _Alignas(128) uint32_t published;
+    _Alignas(128) uint32_t consumed;
+    _Alignas(128) uint32_t be_abort;
+    uint32_t chunk_target;
+    uint32_t init_defer_n;
+    bool timed;
+    WfPipeSlot slots[BUSTER_WF_PIPE_SLOTS];
+    uint8_t* fe_alt_kind;
+    uint32_t* fe_alt_data;
+    WfEngine fe_eng;
+    WfTileMemory fe_tile;
+    uint8_t slot_kind[BUSTER_WF_PIPE_SLOTS][BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
+    uint32_t slot_data[BUSTER_WF_PIPE_SLOTS][BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
+};

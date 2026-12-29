@@ -1,0 +1,44 @@
+@@@@ def:wf_type_with_lanes_cold
+
+// The vector or complex type that want describes, one struct number for each (#6193). The first 128 of a unit are in
+// vec_type_cache, and the others are found behind the last of those.
+BUSTER_WF_COLD_OZ
+static uint32_t wf_type_with_lanes_cold(WfEngine* eng, WfStructInfo want)
+{
+    const uint32_t cached = eng->vec_type_count;
+    const uint32_t behind = cached == BUSTER_WF_MAX_VEC_TYPES ? eng->vec_type_cache[cached - 1u] + 1u : UINT32_MAX;
+    const uint32_t key = wf_lanes_key(&want);
+    uint32_t sid = 0u;
+    for (uint32_t from = 0u; sid == 0u && from < cached; from += 16u)
+    {
+        const __mmask16 some = wf_first_rows(cached - from);
+        const __m512i keys = _mm512_maskz_loadu_epi32(some, eng->vec_type_key + from);
+        for (uint32_t left = _mm512_mask_cmpeq_epi32_mask(some, keys, _mm512_set1_epi32((int)key)); left != 0u && sid == 0u; left &= left - 1u)
+        {
+            const uint32_t at = eng->vec_type_cache[from + (uint32_t)__builtin_ctz(left)];
+            sid = wf_has_lanes(&eng->structs[at], &want) ? at : 0u;
+        }
+    }
+    for (uint32_t at = behind; sid == 0u && at <= eng->struct_count; at += 1u)
+    {
+        sid = wf_has_lanes(&eng->structs[at], &want) ? at : 0u;
+    }
+    if (sid == 0u && !wf_ensure_struct_cap(eng))
+    {
+        wf_fail_cold(eng, "struct table capacity exceeded");
+    }
+    else if (sid == 0u)
+    {
+        sid = ++eng->struct_count;
+        const uint32_t hf = BUSTER_UNLIKELY(eng->has_half_float_typedef) ? wf_ty_hf_kind(eng, want.vec_elem_ty) : 0u;
+        want.lazy_flags = (uint8_t)(hf << BUSTER_WF_STRUCT_HF_SHIFT);
+        eng->structs[sid] = want;
+        if (cached < BUSTER_WF_MAX_VEC_TYPES)
+        {
+            eng->vec_type_cache[cached] = sid;
+            eng->vec_type_key[cached] = key;
+            eng->vec_type_count = cached + 1u;
+        }
+    }
+    return sid != 0u ? BUSTER_WF_TY_STRUCT | ((sid & 0x1fffu) << BUSTER_WF_TY_ID_SHIFT) : want.vec_elem_ty;
+}

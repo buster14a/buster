@@ -1,3 +1,166 @@
+@@@@ def:wf_engine_destroy
+
+BUSTER_WF_COLD BUSTER_MAYBE_UNUSED
+static void wf_engine_destroy(WfEngine* eng)
+{
+#if BUSTER_WF_OPT
+    wf_opt_destroy_cold(eng);
+#endif
+    if (eng->elf_map != NULL || eng->elf_map_fd >= 0)
+    {
+        wf_elf_map_abort_cold(eng, false);
+    }
+    free(eng->f128_lit_pool);
+    eng->f128_lit_pool = NULL;
+    eng->f128_lit_cap = 0u;
+    if (eng->pp_sys_dirs_inited)
+    {
+        for (uint32_t d = 0u; d < eng->inc_dir_count; d += 1u)
+        {
+            if (eng->inc_dir_fds[d] >= 0)
+            {
+                (void)close(eng->inc_dir_fds[d]);
+                eng->inc_dir_fds[d] = -1;
+            }
+        }
+        eng->pp_sys_dirs_inited = false;
+    }
+    for (uint32_t i = 0u; i < 8u; i += 1u)
+    {
+        if (eng->src_dir_fd[i] > 0)
+        {
+            (void)close(eng->src_dir_fd[i]);
+            eng->src_dir_fd[i] = 0;
+        }
+        if (eng->out_dir_fd[i] > 0)
+        {
+            (void)close(eng->out_dir_fd[i]);
+            eng->out_dir_fd[i] = 0;
+        }
+    }
+    if (eng->cur_dir_blooms != NULL)
+    {
+        for (uint32_t i = 0u; i <= eng->cur_dir_mask; i += 1u)
+        {
+            if (eng->cur_dir_blooms[i].state != 0u && eng->cur_dir_blooms[i].dfd >= 0)
+            {
+                (void)close(eng->cur_dir_blooms[i].dfd);
+                eng->cur_dir_blooms[i].dfd = -1;
+            }
+        }
+    }
+    if (eng->in_ids != NULL)
+    {
+        (void)munmap(eng->in_ids, ((size_t)eng->in_file_count + 7u) / 8u * sizeof(__m512i));
+        eng->in_ids = NULL;
+    }
+    if (eng->src_arena_raw != NULL)
+    {
+        (void)munmap(eng->src_arena_raw, eng->src_arena_map_sz);
+        eng->src_arena_raw = NULL;
+        eng->src_arena = NULL;
+        eng->src = NULL;
+        eng->src_mapped_len = 0u;
+    }
+    if (eng->t1s_heap && eng->t1s_sets != NULL)
+    {
+        (void)munmap(eng->t1s_sets, eng->t1s_heap_bytes);
+        eng->t1s_sets = NULL;
+        eng->t1s_heap = false;
+        eng->t1s_heap_bytes = 0u;
+    }
+    if (eng->t1_heap && eng->t1_sets != NULL)
+    {
+        (void)munmap(eng->t1_sets, eng->t1_heap_bytes);
+        eng->t1_sets = NULL;
+        eng->t1_heap = false;
+        eng->t1_heap_bytes = 0u;
+    }
+    if (eng->memb_heap_raw != NULL)
+    {
+        (void)munmap(eng->memb_heap_raw, eng->memb_heap_sz);
+        eng->memb_heap_raw = NULL;
+        eng->memb_heap_sz = 0u;
+    }
+    if (eng->list_names != NULL)
+    {
+        (void)munmap(eng->list_names, BUSTER_WF_MAX_LIST_NAMES * sizeof(WfListName));
+        eng->list_names = NULL;
+    }
+    if (eng->linked != NULL)
+    {
+        (void)munmap(eng->linked, sizeof(WfLinkedNames));
+        eng->linked = NULL;
+    }
+    if (eng->fn_target_bits != NULL)
+    {
+        (void)munmap(eng->fn_target_bits, BUSTER_WF_MAX_IDENTS);
+        eng->fn_target_bits = NULL;
+    }
+    if (eng->init_notes != NULL)
+    {
+        (void)munmap(eng->init_notes, sizeof(*eng->init_notes));
+        eng->init_notes = NULL;
+    }
+    if (eng->data_reloc_index != NULL)
+    {
+        (void)munmap(eng->data_reloc_index, BUSTER_WF_DATA_RELOC_WORDS * sizeof(uint32_t));
+        eng->data_reloc_index = NULL;
+    }
+    if (eng->ro_str.ht_mapped && eng->ro_str.ht_ctrl != NULL)
+    {
+        (void)munmap(eng->ro_str.ht_ctrl, eng->ro_str.map_bytes);
+    }
+    eng->ro_str.ht_ctrl = NULL;
+    eng->ro_str.ht_slot16 = NULL;
+    eng->ro_str.ht_slot32 = NULL;
+    eng->ro_str.entries = NULL;
+    eng->ro_str.slab_ctrl = NULL;
+    eng->ro_str.ht_cap = 0u;
+    eng->ro_str.ent_cap = 0u;
+    eng->ro_str.map_bytes = 0u;
+    eng->ro_str.ht_mapped = false;
+    eng->ro_str.use_ht = false;
+    if (eng->always_inline != NULL)
+    {
+        (void)munmap(eng->always_inline, sizeof(WfAlwaysInline));
+        eng->always_inline = NULL;
+    }
+    eng->inl_defs = NULL;
+    eng->inl_param_ids = NULL;
+    eng->inl_param_types = NULL;
+    eng->inl_data = NULL;
+    eng->inl_kind = NULL;
+    if (eng->hdr_pool != NULL)
+    {
+        (void)munmap(eng->hdr_pool->map_raw, eng->hdr_pool->map_sz);
+        eng->hdr_pool = NULL;
+        eng->dm = NULL; // its state lies there
+    }
+    if (eng->pp_exp_frames != NULL)
+    {
+        (void)munmap(eng->pp_exp_frames, (size_t)BUSTER_WF_PP_EXP_FRAMES_CAP * sizeof(struct WfPpExpFrame));
+        eng->pp_exp_frames = NULL;
+    }
+    free(eng->eh_events);
+    eng->eh_events = NULL;
+    eng->eh_event_count = 0u;
+    eng->eh_event_cap = 0u;
+    free(eng->eh_pending);
+    eng->eh_pending = NULL;
+    eng->eh_pending_count = 0u;
+    eng->eh_pending_cap = 0u;
+#if BUSTER_WF_HAS_ASAN
+    if (eng->t1_long != NULL)
+    {
+        const uint64_t t1l_bytes = (uint64_t)(eng->t1l_mask + 1u) * sizeof(WfT1LongEntry);
+        ASAN_UNPOISON_MEMORY_REGION((uint8_t*)eng->t1_long + t1l_bytes, t1l_bytes);
+    }
+#endif
+    wf_slab_destroy(&eng->grow_slab);
+    wf_slab_destroy(&eng->slab);
+    wf_slab_destroy(&eng->hot_slab);
+}
 @@@@ def:wf_engine_reset_warm
 
 // Fast warm reset between compilations (zero mmap/munmap, zero page faults!).
@@ -370,6 +533,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->fn_sig_count = 0u;
     eng->fn_sig_ext_used = 0u;
     eng->pp_if_depth = 0u;
+    memset(eng->pp_if_calls, 0, sizeof(eng->pp_if_calls));
     // No continuation frame survives a unit, even one that failed part way through a compositional replay.
     memset(eng->inc_cont, 0, (size_t)(eng->inc_cont_top + 1u) * sizeof(eng->inc_cont[0]));
     eng->inc_cont_top = 0u;
@@ -406,6 +570,12 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->init_fn_count = 0u;
     eng->sec_obj_count = 0u;
     eng->fn_align_count = 0u;
+    if (BUSTER_UNLIKELY(eng->fn_target_max != 0u))
+    {
+        memset(eng->fn_target_bits, 0, (size_t)eng->fn_target_max + 1u);
+        eng->fn_target_max = 0u;
+    }
+    eng->cur_fn_target_bits = 0u;
     eng->cleanup_count = 0u;
     eng->push_bytes = 0u;
     eng->stmt_expr = NULL;
@@ -429,6 +599,11 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->pragma_visibility_sp = 0u;
     eng->pragma_fenv_access = 0u;
     eng->undo_count = 0u;
+    eng->undo_base = 0u;
+    if (BUSTER_UNLIKELY((eng->linked_count | eng->linked_noted | eng->linked_readings) != 0u))
+    {
+        wf_forget_linked_cold(eng);
+    }
     eng->tag_undo_count = 0u;
     eng->hidden_name_count = 0u;
     eng->hidden_tag_count = 0u;
@@ -471,6 +646,8 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->fn_local_align = 0u;
     eng->decl_is_tls = false;
     eng->stream_init.active = false;
+    eng->stream_init.state = WF_STREAM_NONE;
+    eng->stream_init_lead = 0u;
     eng->sym_count = 1u;
     eng->local_sym_count = 0u;
     eng->reloc_count = 0u;
@@ -490,6 +667,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->init_other.reloc_max_off = 0u;
     wf_init_note_rewind(eng, 0u);
     eng->init_rep_count = 0u;
+    eng->init_frame_top = 0u;
     eng->init_note_from = 0u;
     eng->elf_out_size = 0u;
     if (eng->elf_map != NULL || eng->elf_map_fd >= 0)
@@ -515,6 +693,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
             fpi[lps[i].name_id] = 0u;
         }
         eng->lazy_proto_count = 0u;
+        eng->protos_checked = 0u;
     }
     if (eng->arr_count > 1u)
     {
@@ -568,10 +747,10 @@ static void wf_engine_reset_warm(WfEngine* eng)
     const uint32_t src_start = wf_source_bom_len(eng->src_arena, eng->src_len);
     eng->cur_src_start = src_start;
     eng->cur_src_end = (uint32_t)eng->src_len;
-    eng->cur_cr_done = false;
+    eng->cur_cr_end = 0u;
     eng->inc_stack[0].src_start = src_start;
     eng->inc_stack[0].src_end = (uint32_t)eng->src_len;
-    eng->inc_stack[0].cr_done = 0u;
+    eng->inc_stack[0].cr_end = 0u;
     eng->inc_stack[0].saved_pos = src_start;
     eng->inc_stack[0].line_off = src_start;
     eng->inc_stack[0].line_num = 1;

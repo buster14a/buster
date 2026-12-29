@@ -1,0 +1,207 @@
+@@@@ define:BUSTER_WF_COLUMNS
+
+// TABLE, the engine's field, its element's bytes, the class and log2 of the alignment. In the order of the allocations.
+#define BUSTER_WF_COLUMNS(X)                                                     \
+    X(T1S, t1s_sets, sizeof(WfT1Set8), HOT, 6)                                   \
+    X(T1, t1_sets, sizeof(WfT1Set), HOT, 6)                                      \
+    X(MEMBER_L1, member_l1, sizeof(WfMemberCache), FIRST, 6)                     \
+    X(L2, l2_idents, sizeof(WfL2Set), MEMBERS, 6)                                \
+    X(MEMBERS, members, sizeof(WfMemberSet), MEMBERS, 6)                         \
+    X(VFS_HT, vfs_ht, sizeof(uint16_t), FIRST, 6)                                \
+    X(LABEL_OFF, label_off, sizeof(uint32_t), FIRST, 6)                          \
+    X(T1_LONG, t1_long, sizeof(WfT1LongEntry), FIRST, 6)                         \
+    X(HDR, hdr_cache, sizeof(WfHdrCacheEntry), DENSE, 6)                         \
+    X(HDR_HT, hdr_ino_ht, sizeof(uint16_t), DENSE, 6)                            \
+    X(HDR, hdr_ino_slots, sizeof(uint16_t), DENSE, 6)                            \
+    X(HDR_HT, hdr_ang_ht, sizeof(uint16_t), DENSE, 6)                            \
+    X(HDR, hdr_ang_slots, sizeof(uint16_t), DENSE, 6)                            \
+    X(VFS_HT, vfs_ino_ht, sizeof(uint16_t), DENSE, 6)                            \
+    X(CUR_DIR, cur_dir_blooms, sizeof(WfCurDirBloom), DENSE, 6)                  \
+    X(CUR_DIR, cur_dir_paths, BUSTER_WF_CUR_DIR_PATH_MAX, DENSE, 6)              \
+    X(SWITCH_CASE, switch_cases, sizeof(WfSwitchCase), DENSE, 6)                 \
+    X(ARRAY, arr_info, sizeof(WfArrayInfo), DENSE, 6)                            \
+    X(ARRAY_HT, arr_ht, sizeof(uint16_t), DENSE, 6)                              \
+    X(ARRAY, arr_ht_slots, sizeof(uint16_t), DENSE, 6)                           \
+    X(IDENT_WORD, pp_plan_dep_bits, sizeof(uint64_t), DENSE, 6)                  \
+    X(TMPL_BUF, pp_tmpl_buf, sizeof(WfFlatSoA), DENSE, 6)                        \
+    X(TILE, tile_memory, 64u, SLAB, 6)                                           \
+    X(FN_SIG, fn_sigs, sizeof(WfFnSig), DENSE, 6)                                \
+    X(QFN, qfn, sizeof(WfFnJob), DENSE, 6)                                       \
+    X(QFN_PARAM, qfn_pids, sizeof(uint32_t), DENSE, 6)                           \
+    X(QFN_PARAM, qfn_ptys, sizeof(uint32_t), DENSE, 6)                           \
+    X(STRUCT, structs, sizeof(WfStructInfo), DENSE, 6)                           \
+    X(F64, f64_pool, sizeof(uint64_t), DENSE, 6)                                 \
+    X(F64, f64_src, sizeof(uint64_t), DENSE, 6)                                  \
+    X(F64, f64_kind, sizeof(uint8_t), DENSE, 6)                                  \
+    X(F64, f64_ld_hi, sizeof(uint16_t), DENSE, 6)                                \
+    X(PATCH, patches, sizeof(WfBranchPatch), DENSE, 6)                           \
+    X(SYM, syms, sizeof(WfObjSym), DENSE, 6)                                     \
+    X(SYM, sym_remap, sizeof(uint32_t), DENSE, 6)                                \
+    X(STRUCT_FIELD, struct_fields, sizeof(WfStructField), DENSE, 6)              \
+    X(I64, i64_pool, sizeof(uint64_t), DENSE, 6)                                 \
+    X(I64, i64_src, sizeof(uint64_t), DENSE, 6)                                  \
+    X(I64, i64_type, sizeof(uint32_t), DENSE, 6)                                 \
+    X(I64, i64_is_ll, sizeof(uint8_t), DENSE, 6)                                 \
+    X(STR_POOL, str_pool, 1u, DENSE, 6)                                          \
+    X(PP_TOK, pp_tok_kind, sizeof(uint8_t), DENSE, 6)                            \
+    X(PP_TOK, pp_tok_len, sizeof(uint8_t), DENSE, 6)                             \
+    X(PP_TOK, pp_tok_flags, sizeof(uint8_t), DENSE, 6)                           \
+    X(PP_TOK, pp_tok_data, sizeof(uint32_t), DENSE, 6)                           \
+    X(PP_PARAM, pp_param_ids, sizeof(uint32_t), SLAB, 6)                         \
+    X(PP_HS, pp_hs_memory, sizeof(uint32_t), SLAB, 6)                            \
+    X(PP_PLAN_DEP, pp_plan_deps, sizeof(WfPlanDep), DENSE, 6)                    \
+    X(PP_TMPL, pp_tmpls, sizeof(WfPpTmpl), DENSE, 6)                             \
+    X(PP_BC, pp_bc, sizeof(uint32_t), DENSE, 6)                                  \
+    X(PP_WORK, pp_work_in, sizeof(WfPpTok), SLAB, 6)                             \
+    X(PP_WORK, pp_work_out, sizeof(WfPpTok), SLAB, 6)                            \
+    X(PP_SPILL, pp_spill, sizeof(WfPpTok), SLAB, 6)                              \
+    X(TILE_RAW, tile_raw, 64u, SLAB, 6)                                          \
+    X(DATA, data_sec, 1u, SLAB, 21)                                              \
+    X(RAW_BYTES, raw_bytes, sizeof(WfRawBytes), DENSE, 6)                        \
+    X(RAW_BYTE_BUF, raw_byte_buf, 1u, SLAB, 21)                                  \
+    X(STRUCT, lazy_structs, sizeof(WfLazyStruct), DENSE, 6)                      \
+    X(LAZY_PROTO, lazy_protos, sizeof(WfLazyProto), DENSE, 6)                    \
+    X(LAZY_TOK, lazy_tok_k, sizeof(uint8_t), DENSE, 6)                           \
+    X(LAZY_TOK, lazy_tok_d, sizeof(uint32_t), DENSE, 6)                          \
+    X(TILE, lazy_tile_memory, 64u, SLAB, 12)                                     \
+    X(HIDDEN_NAME, hidden_names, sizeof(WfUndo), DENSE, 6)                       \
+    X(HIDDEN_TAG, hidden_tags, sizeof(WfTagUndo), DENSE, 6)                      \
+    X(LINK_LOG, link_log, sizeof(uint32_t), DENSE, 6)                            \
+    X(IDENT, ident_link, sizeof(uint8_t), DENSE, 6)                              \
+    X(CONST_OBJECT, const_syms, sizeof(uint32_t), DENSE, 6)                      \
+    X(CONST_OBJECT, const_objects, sizeof(WfConstObject), DENSE, 6)              \
+    X(FN_SIG_EXT, fn_sig_ext_words, sizeof(uint32_t), DENSE, 6)                  \
+    X(SYM_DIRTY, sym_dirty_ids, sizeof(uint32_t), DIRTY, 6)                      \
+    X(TAG_DIRTY, tag_dirty_ids, sizeof(uint32_t), DIRTY, 6)                      \
+    X(FS_DIRTY, bind_dirty_ids, sizeof(uint32_t), DIRTY, 6)                      \
+    X(FS_DIRTY, ty_extra_dirty_ids, sizeof(uint32_t), DIRTY, 6)                  \
+    X(TAG_DIRTY, asm_dirty_ids, sizeof(uint32_t), DIRTY, 6)                      \
+    X(TDATA, tdata, 1u, SLAB, 6)                                                 \
+    X(DATA_RELOC, data_relocs, sizeof(WfObjReloc), DENSE, 6)                     \
+    X(VFS, vfs_entries, sizeof(WfVfsEntry), DENSE, 6)                            \
+    X(PREDEF_SNAP, predef_snap, 64u, DIRTY, 6)                                   \
+    X(RODATA, rodata, 1u, SLAB, 6)                                               \
+    X(ELF_OUT, elf_slab_out, 1u, SLAB, 12)                                       \
+    X(INL_DEF, inl_defs, sizeof(WfDeferredInline), DENSE, 6)                     \
+    X(INL_PARAM, inl_param_ids, sizeof(uint32_t), SLAB, 6)                       \
+    X(INL_PARAM, inl_param_types, sizeof(uint32_t), SLAB, 6)                     \
+    X(INL_TOK, inl_data, sizeof(uint32_t), DENSE, 6)                             \
+    X(INL_KIND, inl_kind, sizeof(uint8_t), DENSE, 6)                             \
+    X(TILE_BLOCK, tile_block, 64u, DENSE, 6)                                     \
+    X(SLICES, lazy_slices, 64u, DENSE, 6)                                        \
+    X(IDENT, ident_ty_extra, sizeof(uint16_t), DENSE, 6)                         \
+    X(IDENT, ident_str_len, sizeof(uint16_t), DENSE, 6)                          \
+    X(IDENT, ident_str_off, sizeof(uint32_t), DENSE, 6)                          \
+    X(IDENT, ident_sym_idx, sizeof(uint32_t), DENSE, 6)                          \
+    X(IDENT, tag_struct_id, sizeof(uint32_t), DENSE, 6)                          \
+    X(IDENT, macro_of_ident, sizeof(uint16_t), DENSE, 6)                         \
+    X(IDENT, ident_mac_ver, sizeof(uint32_t), DENSE, 6)                          \
+    X(IDENT, binds, sizeof(WfBind), DENSE, 6)                                    \
+    X(IDENT, mac_fast_id, sizeof(WfMacFast), DENSE, 6)                           \
+    X(IDENT, ident_asm_off, sizeof(uint32_t), DENSE, 6)                          \
+    X(IDENT, fn_proto_idx, sizeof(uint16_t), DENSE, 6)                           \
+    X(MACRO, macro_def_hash, sizeof(uint64_t), DENSE, 6)                         \
+    X(MACRO, macros, sizeof(WfMacro), DENSE, 6)                                  \
+    X(MACRO, mac_fast, sizeof(WfMacFast), DENSE, 6)                              \
+    X(MACRO, macro_ident_id, sizeof(uint32_t), DENSE, 6)                         \
+    X(MACRO, macro_pdep, sizeof(uint32_t), DENSE, 6)                             \
+    X(MACRO, macro_raw_span, sizeof(uint64_t), SLAB, 6)                          \
+    X(LATE, late_defs, sizeof(WfLateDef), DENSE, 6)                              \
+    X(LATE_ROWS, late_rows, sizeof(uint32_t), DENSE, 6)                          \
+    X(RELOC, relocs, sizeof(WfObjReloc), DENSE, 6)                               \
+    X(ENUM_CONST, enum_const_pool, sizeof(uint64_t), SLAB, 6)                    \
+    X(TYPES, types, 4096u, SLAB, 12)                                             \
+    X(CONSTANTS, constants, 4096u, SLAB, 12)                                     \
+    X(INIT_STACK, init_stack, 4096u, SLAB, 12)                                   \
+    X(RO_STR, ro_str_memory, 1u, SLAB, 12)                                       \
+    X(ELF_WINDOW, elf_window, 1u, SLAB, 6)
+@@@@ define:BUSTER_WF_FRONT_COLUMNS
+
+// What a unit that is compiled alone has side by side, in this order: first what each unit writes, then what the first macro asks for,
+// then what is used here and there. So a small unit, whose pages are of 4 KiB, touches few of them.
+#define BUSTER_WF_FRONT_COLUMNS(X) \
+    X(STR_POOL, str_pool)            \
+    X(IDENT, ident_str_off)          \
+    X(IDENT, ident_str_len)          \
+    X(IDENT, binds)                  \
+    X(IDENT, ident_ty_extra)         \
+    X(IDENT, ident_sym_idx)          \
+    X(IDENT, ident_asm_off)          \
+    X(IDENT, tag_struct_id)          \
+    X(IDENT, fn_proto_idx)           \
+    X(SYM, syms)                     \
+    X(SYM, sym_remap)                \
+    X(RELOC, relocs)                 \
+    X(LABEL_OFF, label_off)          \
+    X(PATCH, patches)                \
+    X(STRUCT, structs)               \
+    X(STRUCT, lazy_structs)          \
+    X(STRUCT_FIELD, struct_fields)   \
+    X(ARRAY, arr_info)               \
+    X(ARRAY, arr_ht_slots)           \
+    X(QFN, qfn)                      \
+    X(QFN_PARAM, qfn_pids)           \
+    X(QFN_PARAM, qfn_ptys)           \
+    X(FN_SIG, fn_sigs)               \
+    X(LAZY_PROTO, lazy_protos)       \
+    X(INL_DEF, inl_defs)             \
+    X(DATA_RELOC, data_relocs)       \
+    X(ENUM_CONST, enum_const_pool)   \
+    X(SWITCH_CASE, switch_cases)     \
+    X(TILE_BLOCK, tile_block)        \
+    X(T1S, t1s_sets)                 \
+    X(ELF_WINDOW, elf_window)        \
+    X(IDENT, macro_of_ident)         \
+    X(IDENT, ident_mac_ver)          \
+    X(IDENT, mac_fast_id)            \
+    X(MACRO, macros)                 \
+    X(MACRO, mac_fast)               \
+    X(MACRO, macro_def_hash)         \
+    X(MACRO, macro_ident_id)         \
+    X(MACRO, macro_pdep)             \
+    X(MACRO, macro_raw_span)         \
+    X(LATE, late_defs)               \
+    X(LATE_ROWS, late_rows)          \
+    X(I64, i64_pool)                 \
+    X(I64, i64_src)                  \
+    X(I64, i64_type)                 \
+    X(I64, i64_is_ll)                \
+    X(F64, f64_pool)                 \
+    X(F64, f64_src)                  \
+    X(F64, f64_kind)                 \
+    X(F64, f64_ld_hi)                \
+    X(PP_TOK, pp_tok_kind)           \
+    X(PP_TOK, pp_tok_len)            \
+    X(PP_TOK, pp_tok_flags)          \
+    X(PP_TOK, pp_tok_data)           \
+    X(PP_PLAN_DEP, pp_plan_deps)     \
+    X(PP_TMPL, pp_tmpls)             \
+    X(PP_BC, pp_bc)                  \
+    X(LAZY_TOK, lazy_tok_k)          \
+    X(LAZY_TOK, lazy_tok_d)          \
+    X(SLICES, lazy_slices)           \
+    X(T1, t1_sets)                   \
+    X(L2, l2_idents)                 \
+    X(T1_LONG, t1_long)              \
+    X(MEMBERS, members)              \
+    X(MEMBER_L1, member_l1)          \
+    X(ARRAY_HT, arr_ht)              \
+    X(IDENT_WORD, pp_plan_dep_bits)  \
+    X(TMPL_BUF, pp_tmpl_buf)         \
+    X(VFS, vfs_entries)              \
+    X(VFS_HT, vfs_ht)                \
+    X(VFS_HT, vfs_ino_ht)            \
+    X(HDR, hdr_cache)                \
+    X(HDR_HT, hdr_ino_ht)            \
+    X(HDR, hdr_ino_slots)            \
+    X(HDR_HT, hdr_ang_ht)            \
+    X(HDR, hdr_ang_slots)            \
+    X(LINK_LOG, link_log)            \
+    X(IDENT, ident_link)             \
+    X(CONST_OBJECT, const_syms)      \
+    X(CONST_OBJECT, const_objects)   \
+    X(FN_SIG_EXT, fn_sig_ext_words)  \
+    X(HIDDEN_NAME, hidden_names)     \
+    X(HIDDEN_TAG, hidden_tags)       \
+    X(CUR_DIR, cur_dir_blooms)       \
+    X(CUR_DIR, cur_dir_paths)

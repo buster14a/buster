@@ -15,10 +15,13 @@ static uint32_t wf_lex_tile(WfEngine* eng, uint32_t start_count, uint32_t max_to
         eng->lex_pos = wf_lex_resume_elif_cold(eng, eng->lex_pos);
         tile->count = held;
     }
-#if BUSTER_WF_CXX
-    eng->cxx.runs[0] = (CxxRun){ .token = start_count, .place = (uint32_t)eng->lex_pos };
-    eng->cxx.run_count = 1u;
-#endif
+    const WfIncFrame* const file = &eng->inc_stack[eng->inc_depth];
+    if (file->line_off != file->src_start && eng->lex_pos - (uint64_t)file->line_off < BUSTER_WF_COUNT_ON)
+    {
+        wf_pp_count_on(eng);
+    }
+    eng->lex_runs[0] = (WfLexRun){ .token = start_count, .place = (uint32_t)eng->lex_pos };
+    eng->lex_run_count = 1u;
     const uint32_t hard_cap = BUSTER_WF_TILE_MAX - 2048u;
     const uint32_t limit = max_tokens < hard_cap ? max_tokens : hard_cap;
     uint32_t count = start_count;

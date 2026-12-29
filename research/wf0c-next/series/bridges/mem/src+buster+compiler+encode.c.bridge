@@ -99,26 +99,40 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
         }
         if (BUSTER_UNLIKELY(eng->fn_align_count != 0u))
         {
-            wf_check_fn_aligns_cold(eng);
+            wf_check_fn_aligns_cold(eng, xl);
         }
         if (BUSTER_UNLIKELY(eng->null_tests != 0u))
         {
             wf_settle_null_tests(eng);
         }
+        const bool has_extra_fns = xl != NULL && xl->fn_count != 0u;
+        if (BUSTER_UNLIKELY(has_extra_fns))
+        {
+            if ((eng->outside_fns | eng->attr_weak_count | eng->pragma_weak_count) != 0u)
+            {
+                wf_outside_addresses_cold(eng);
+            }
+            if (eng->tls_reloc_count != 0u)
+            {
+                wf_append_tls_relocs_cold(eng);
+            }
+            wf_extra_finish_text_cold(eng, xl);
+        }
         if (eng->reloc_count != 0u && eng->local_sym_count != 0u && eng->sym_count > 1u && eng->text_used >= 4u)
         {
             wf_fold_local_text_relocs(eng);
         }
-        if (BUSTER_UNLIKELY((eng->outside_fns | eng->attr_weak_count | eng->pragma_weak_count) != 0u))
+        if (BUSTER_UNLIKELY(!has_extra_fns && (eng->outside_fns | eng->attr_weak_count | eng->pragma_weak_count) != 0u))
         {
             wf_outside_addresses_cold(eng);
         }
-        if (BUSTER_UNLIKELY(eng->tls_reloc_count != 0u))
+        if (BUSTER_UNLIKELY(!has_extra_fns && eng->tls_reloc_count != 0u))
         {
             wf_append_tls_relocs_cold(eng);
         }
         uint64_t* const left_out = scratch->left_out;
-        const uint32_t left_out_count = wf_find_unnamed_symbols(eng, left_out);
+        const uint32_t left_out_count =
+            wf_find_unnamed_symbols(eng, left_out, has_extra_fns ? xl->text_relocs : NULL, has_extra_fns ? xl->text_reloc_count : 0u);
         if (BUSTER_UNLIKELY(eng->sym_alias_count != 0u))
         {
             wf_eh_mark_aliases(eng);
@@ -135,17 +149,27 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
             uint32_t measured_size = 0u;
             uint32_t measured_fdes = 0u;
             // A unit that the checks above refused builds no output.
-            ok = !eng->failed && wf_eh_frame_measure(eng, &measured_size, &measured_fdes);
+            ok = !eng->failed && wf_eh_frame_measure(eng, has_extra_fns ? xl : NULL, &measured_size, &measured_fdes);
             eh_layout.frame_size = measured_size;
             eh_layout.fdes = measured_fdes;
+            if (BUSTER_UNLIKELY(has_extra_fns))
+            {
+                xl->text_fdes = measured_fdes >= xl->fn_count ? measured_fdes - xl->fn_count : 0u;
+            }
         }
 
         // Sym 0 = NULL; Sym 1..4 = section symbols (.text, .rodata, .data, .bss).
+        // Extra executable sections get their STT_SECTION symbols right after the user locals (#5792).
         // eng->syms[0] is reserved so valid sym_idx is always >= 1 (never colliding with ident_sym_idx == 0!).
         const uint32_t sym_end = eng->sym_count;
         const uint32_t nuser = (sym_end > 1u ? (sym_end - 1u) : 0u) - left_out_count;
-        const uint32_t local_count = 5u + eng->local_sym_count;
-        const uint32_t total_syms = 5u + nuser;
+        const uint32_t extra_sec_syms = has_extra_fns ? xl->text_sec_count : 0u;
+        const uint32_t local_count = 5u + eng->local_sym_count + extra_sec_syms;
+        const uint32_t total_syms = 5u + extra_sec_syms + nuser;
+        if (BUSTER_UNLIKELY(extra_sec_syms != 0u))
+        {
+            wf_extra_assign_sec_syms_cold(eng, xl, 5u + eng->local_sym_count);
+        }
         const uint32_t kept_drel = eng->data_reloc_count - (xl != NULL ? xl->moved_drel : 0u);
         const bool has_drel = kept_drel != 0u;
         const bool has_tdata = eng->tdata_used != 0u;
@@ -238,6 +262,18 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
             {
                 memcpy(out + text_off, eng->text, eng->text_used);
             }
+            if (BUSTER_UNLIKELY(has_extra_fns && eng->text_used != 0u))
+            {
+                for (uint32_t fi = 0u; fi < xl->fn_count; fi += 1u)
+                {
+                    const WfExtraFn* const f = &xl->fns[fi];
+                    if (f->src_off < eng->text_used)
+                    {
+                        const uint32_t n = f->src_off + f->size <= eng->text_used ? f->size : eng->text_used - f->src_off;
+                        memset(out + text_off + f->src_off, 0xCC, n);
+                    }
+                }
+            }
             if (rodata_off > text_off + eng->text_used)
             {
                 memset(out + text_off + eng->text_used, 0, rodata_off - (text_off + eng->text_used));
@@ -269,8 +305,9 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
             }
             if (eh_layout.fdes != 0u)
             {
-                ok = wf_eh_frame_write(eng, out + eh_layout.frame_off, (Elf64_Rela*)(out + eh_layout.rela_off),
-                                       eh_layout.frame_size, eh_layout.fdes);
+                const uint32_t text_fdes = has_extra_fns ? xl->text_fdes : eh_layout.fdes;
+                ok = wf_eh_frame_write(eng, has_extra_fns ? xl : NULL, out + eh_layout.frame_off, (Elf64_Rela*)(out + eh_layout.rela_off),
+                                       eh_layout.frame_size, eh_layout.fdes, text_fdes);
                 if (eh_layout.rela_off > eh_layout.frame_off + eh_layout.frame_size)
                 {
                     memset(out + eh_layout.frame_off + eh_layout.frame_size, 0,
@@ -501,6 +538,10 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
             wf_fail_cold(eng, eng->elf_map != NULL ? "elf output map write failed" : "elf output buffer overflow");
         }
         wf_perf_pop(eng, prev_stg);
+    }
+    if (BUSTER_UNLIKELY(xl != NULL))
+    {
+        wf_extra_free_cold(xl);
     }
     return ok && !eng->failed;
 }

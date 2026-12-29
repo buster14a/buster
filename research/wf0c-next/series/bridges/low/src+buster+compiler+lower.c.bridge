@@ -14,417 +14,141 @@ static uint32_t wf_addr_names_once_cold(uint32_t* names, uint32_t count)
     }
     return kept;
 }
-@@@@ def:wf_emit_referenced_inlines_cold
+@@@@ def:wf_defer_static_inline_store_cold
 
-BUSTER_WF_PRESERVE_COLD
-static void wf_emit_referenced_inlines_cold(WfEngine* eng)
+// Keeps a static inline function's body back until something names it. It flushes no queue: wf_flush_queued_fns
+// calls it from inside its own loop, with the queue already emptied, so the flush goes in wf_defer_static_inline_cold,
+// which the declarations call, and the two never call each other (#5443).
+BUSTER_WF_COLD_OZ
+static bool wf_defer_static_inline_store_cold(
+    WfEngine* eng, uint32_t name_id, uint32_t ret_ty, uint32_t fn_flags,
+    const uint32_t* pids, const uint32_t* ptys,
+    uint32_t nparams, bool is_variadic, uint32_t body_start, uint32_t body_end, uint8_t extra_inl_flags)
 {
-    WfDeferredInline* const defs = (WfDeferredInline*)eng->inl_defs;
-    bool any_work = defs != NULL && eng->inl_def_count != 0u;
-    if (any_work && eng->fn_defined_again)
+    bool result;
+    bool done = false;
+    if (body_end <= body_start)
     {
-        wf_check_defined_once_cold(eng);
+        result = false;
     }
-    if (any_work && !eng->inl_has_nonstatic && !eng->has_asm_renames && eng->sym_dirty_count <= 2048u && eng->redeclared_count == 0u &&
-        eng->sym_alias_count == 0u && eng->keep_fn_count == 0u && eng->dead_name_count == 0u)
+    else
     {
-        // Fast-exit when every deferred inline is static and no undefined static function exists in sym_dirty_ids (#6506).
-        any_work = false;
-        const uint32_t ns = eng->sym_dirty_count;
-        const uint32_t* const sids = eng->sym_dirty_ids;
-        for (uint32_t i = 0u; i < ns; i += 1u)
+        const uint32_t tok_count = (body_end - body_start) + 1u;
+        if (eng->inl_defs == NULL)
         {
-            const uint32_t id = sids[i];
-            const uint32_t sid = eng->ident_sym_idx[id];
-            if (sid != 0u && eng->syms[sid].shndx == 0u &&
-                wf_bind_sym_kind(eng->binds[id]) == WF_SYM_FUNC && wf_bind_fn_is_static(eng->binds[id]))
+            const uint32_t dcap = 65536u;
+            const uint32_t pcap = 262144u;
+            const uint32_t tcap = 4194304u;
+            const size_t dbytes = (size_t)dcap * (sizeof(WfDeferredInline) + sizeof(uint32_t));
+            void* const dm = mmap(NULL, dbytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+            void* const pm = mmap(NULL, (size_t)pcap * 2u * sizeof(uint32_t), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+            void* const tm = mmap(NULL, (size_t)tcap * 5u, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+            if (dm == MAP_FAILED || pm == MAP_FAILED || tm == MAP_FAILED)
             {
-                any_work = true;
-                break;
-            }
-        }
-    }
-    if (any_work)
-    {
-        // The targets of aliases and the functions that a declaration marks `used` are emitted though nothing
-        // else names them. Most alias targets are defined by now and have their symbol.
-        for (uint32_t ai = 0u; ai < eng->sym_alias_count; ai += 1u)
-        {
-            const uint32_t tid = eng->sym_aliases[ai].target_id;
-            if (tid != 0u && eng->ident_sym_idx[tid] == 0u && wf_inl_has_def(eng, tid))
-            {
-                wf_name_deferred_fn_cold(eng, tid);
-            }
-            else if (tid != 0u && eng->has_asm_renames)
-            {
-                const uint32_t tlen = (uint32_t)eng->ident_str_len[tid];
-                const char* const tname = (const char*)wf_ident_ptr(eng, tid);
-                for (uint32_t di = 0u; di < eng->inl_def_count; di += 1u)
+                if (dm != MAP_FAILED)
                 {
-                    const uint32_t did = defs[di].name_id;
-                    if (!defs[di].emitted && eng->ident_sym_idx[did] == 0u && eng->ident_asm_off[did] != 0u)
-                    {
-                        uint32_t dlen = 0u;
-                        const char* const dname = wf_ident_elf_name_cold(eng, did, &dlen);
-                        if (dname != NULL && dlen == tlen && memcmp(dname, tname, tlen) == 0)
-                        {
-                            wf_name_deferred_fn_cold(eng, did);
-                            break;
-                        }
-                    }
+                    (void)munmap(dm, dbytes);
                 }
-            }
-        }
-        if (BUSTER_UNLIKELY(eng->keep_fn_count != 0u))
-        {
-            for (uint32_t di = 0u; di < eng->inl_def_count; di += 1u)
-            {
-                const uint32_t tid = defs[di].name_id;
-                if ((wf_ident_link(eng, tid) & BUSTER_WF_LINK_LOG_KEEP) != 0u &&
-                    ((defs[di].inl_flags & BUSTER_WF_INL_C99_ONLY) == 0u || wf_bind_fn_needs_extdef(eng->binds[tid])))
+                if (pm != MAP_FAILED)
                 {
-                    wf_name_deferred_fn_cold(eng, tid);
+                    (void)munmap(pm, (size_t)pcap * 2u * sizeof(uint32_t));
                 }
-            }
-        }
-        uint32_t asm_checked_syms = 0u;
-        if (BUSTER_UNLIKELY(eng->has_asm_renames))
-        {
-            asm_checked_syms = eng->sym_count;
-            (void)wf_name_asm_referenced_inlines_cold(eng);
-        }
-
-        WfTile* const tile = eng->tile;
-        uint8_t* const saved_kind = tile->kind;
-        uint32_t* const saved_data = tile->data;
-        eng->emitting_deferred = true;
-        // A unity unit's callers follow their callees, so its definitions are walked from the last one down: the
-        // upward walk takes a pass a call level (ten on raddbg_main.c, six this way).
-        const bool far_store = eng->lazy_static_fns;
-        const uint32_t ndefs = eng->inl_def_count;
-#if BUSTER_WF_OPT
-        const bool names_change = eng->redeclared_count != 0u && !wf_opt_should_capture(eng);
-#else
-        const bool names_change = eng->redeclared_count != 0u;
-#endif
-        uint32_t names_pos = eng->redeclared_count;
-        uint32_t* const names_cur = names_change ? &names_pos : NULL;
-        // For large deferred pools (e.g. 5,050+ `<immintrin.h>` + static fns), index unique name_ids into a
-        // compact uint16_t hash table inside the dead, pre-populated tile->buf1_data buffer (zero extra page faults,
-        // <= 32 KiB L1D-resident on raddbg) and walk only ready bitset words in exact pass order (#6506).
-        const bool use_buf1 = tile->buf1_data != NULL && saved_data != tile->buf1_data && !eng->pipe_active;
-        void* ht_buf = use_buf1 ? (void*)tile->buf1_data : (void*)eng->pp_work_out;
-        size_t avail = use_buf1 ? (size_t)tile->raw_cap * sizeof(uint32_t) : (size_t)eng->pp_work_cap * sizeof(WfPpTok);
-        bool use_ht = ndefs >= 64u && ndefs < 65535u && !eng->inl_has_c99 && ht_buf != NULL;
-        bool need_scalar = !use_ht;
-        bool checks = false; // the functions that only code that can't run names: read for their errors, then taken back
-        WfObjMark kept;
-        if (use_ht)
-        {
-            uint32_t ht_cap = 128u;
-            while (ht_cap < ndefs * 2u && ht_cap < (UINT32_C(1) << 18))
-            {
-                ht_cap <<= 1;
-            }
-            const uint32_t nwords = (ndefs + 63u) >> 6;
-            const size_t ht_bytes = (size_t)ht_cap * sizeof(uint16_t);
-            const size_t bm_bytes = (size_t)nwords * 2u * sizeof(uint64_t);
-            if (use_buf1 && ht_bytes + bm_bytes > avail)
-            {
-                wf_tile_raw_grow_cold(eng, (uint32_t)((ht_bytes + bm_bytes) / sizeof(uint32_t)));
-                ht_buf = (void*)tile->buf1_data;
-                avail = (size_t)tile->raw_cap * sizeof(uint32_t);
-            }
-            if (ht_cap < ndefs * 2u || ht_bytes + bm_bytes > avail)
-            {
-                need_scalar = true;
+                if (tm != MAP_FAILED)
+                {
+                    (void)munmap(tm, (size_t)tcap * 5u);
+                }
+                result = false;
+                done = true;
             }
             else
             {
-                uint16_t* const ht = (uint16_t*)ht_buf;
-                uint64_t* ready = (uint64_t*)(void*)(ht + ht_cap);
-                uint64_t* next_ready = ready + nwords;
-                const uint32_t ht_mask = ht_cap - 1u;
-                memset(ht, 0, ht_bytes);
-                memset(ready, 0, bm_bytes);
-                bool has_ready = false;
-                const uint32_t* const sym_idx = eng->ident_sym_idx;
-                const uint32_t* const asm_off = eng->ident_asm_off;
-                const WfObjSym* const init_syms = eng->syms;
-                for (uint32_t di = 0u; di < ndefs; di += 1u)
+                (void)madvise(dm, dbytes, MADV_NOHUGEPAGE);
+                (void)madvise(pm, (size_t)pcap * 2u * sizeof(uint32_t), MADV_NOHUGEPAGE);
+                (void)madvise(tm, (size_t)tcap * 5u, eng->lazy_static_fns ? MADV_HUGEPAGE : MADV_NOHUGEPAGE);
+                eng->inl_defs = dm;
+                eng->inl_names = (uint32_t*)(void*)((uint8_t*)dm + (size_t)dcap * sizeof(WfDeferredInline));
+                eng->inl_def_cap = dcap;
+                eng->inl_param_ids = (uint32_t*)pm;
+                eng->inl_param_types = eng->inl_param_ids + pcap;
+                eng->inl_param_cap = pcap;
+                eng->inl_data = (uint32_t*)tm;
+                eng->inl_kind = (uint8_t*)tm + (size_t)tcap * 4u;
+                eng->inl_tok_cap = tcap;
+                eng->inl_kind_cap = tcap;
+            }
+        }
+        if (!done)
+        {
+            const bool use_in_tile = eng->in_tile_lazy;
+            if (BUSTER_UNLIKELY(eng->inl_def_count >= eng->inl_def_cap || (!use_in_tile && !wf_inl_store_fits(eng, tok_count))))
+            {
+                const uint64_t need_toks = use_in_tile ? 0u : wf_inl_need_toks(eng, tok_count);
+                const uint32_t grow_toks = need_toks <= 4194304u ? (uint32_t)need_toks : 4194305u;
+                (void)wf_grow_inl_cold(eng, eng->inl_def_count + 1u, grow_toks);
+            }
+            if (eng->inl_def_count >= eng->inl_def_cap ||
+                eng->inl_param_used + nparams > eng->inl_param_cap ||
+                (!use_in_tile && !wf_inl_store_fits(eng, tok_count)))
+            {
+                result = false;
+            }
+            else
+            {
+                const uint32_t poff = eng->inl_param_used;
+                for (uint32_t a = 0u; a < nparams && a < BUSTER_WF_MAX_PARAMS; a += 1u)
                 {
-                    if (defs[di].emitted)
-                    {
-                        continue;
-                    }
-                    const uint32_t id = defs[di].name_id;
-                    if (asm_off[id] != 0u)
-                    {
-                        use_ht = false;
-                        break;
-                    }
-                    uint32_t slot = _mm_crc32_u32(0u, id) & ht_mask;
-                    while (ht[slot] != 0u)
-                    {
-                        if (defs[(uint32_t)ht[slot] - 1u].name_id == id)
-                        {
-                            use_ht = false;
-                            break;
-                        }
-                        slot = (slot + 1u) & ht_mask;
-                    }
-                    if (!use_ht)
-                    {
-                        break;
-                    }
-                    ht[slot] = (uint16_t)(di + 1u);
-                    const uint32_t sid = sym_idx[id];
-                    if (sid != 0u && init_syms[sid].shndx == 0u)
-                    {
-                        ready[di >> 6] |= UINT64_C(1) << (di & 63u);
-                        has_ready = true;
-                    }
+                    eng->inl_param_ids[poff + a] = pids[a];
+                    eng->inl_param_types[poff + a] = ptys[a];
                 }
-                if (!use_ht)
+                eng->inl_param_used += nparams;
+                const uint8_t body_pack = eng->pragma_pack;
+                uint8_t body_fenv = eng->pragma_fenv_access;
+                if (BUSTER_UNLIKELY(eng->tile->body_pragmas))
                 {
-                    need_scalar = true;
+                    wf_take_body_pragmas_cold(eng, eng->tile->data + body_start, body_start, tok_count, &body_fenv);
+                }
+                uint32_t doff = 0u;
+                uint32_t toff;
+                uint8_t inl_flags = (is_variadic ? BUSTER_WF_INL_VARIADIC : 0u) | extra_inl_flags;
+                if (use_in_tile)
+                {
+                    toff = body_start;
+                    doff = body_start;
+                    inl_flags |= BUSTER_WF_INL_IN_TILE;
+                    eng->has_in_tile_lazy = true;
                 }
                 else
                 {
-                    // Without a function to start from, too: only code that can't run may name one.
-                    has_ready = has_ready || eng->dead_name_count != 0u;
-                    while (has_ready && !eng->failed)
-                    {
-                        bool has_next = false;
-                        for (uint32_t wi = 0u; wi < nwords && !eng->failed; wi += 1u)
-                        {
-                            const uint32_t w = far_store ? (nwords - 1u - wi) : wi;
-                            while (ready[w] != 0u && !eng->failed)
-                            {
-                                const uint32_t b = far_store ? (63u - (uint32_t)__builtin_clzll(ready[w]))
-                                                             : (uint32_t)__builtin_ctzll(ready[w]);
-                                ready[w] &= ~(UINT64_C(1) << b);
-                                const uint32_t di = (w << 6) | b;
-                                WfDeferredInline* const d = &defs[di];
-                                const uint32_t sid = eng->ident_sym_idx[d->name_id];
-                                if (d->emitted || sid == 0u || eng->syms[sid].shndx != 0u)
-                                {
-                                    continue;
-                                }
-                                d->emitted = true;
-                                if (far_store)
-                                {
-                                    uint32_t next_di = ndefs;
-                                    if (ready[w] != 0u)
-                                    {
-                                        next_di = (w << 6) | (63u - (uint32_t)__builtin_clzll(ready[w]));
-                                    }
-                                    else
-                                    {
-                                        for (uint32_t pw = w; pw > 0u; pw -= 1u)
-                                        {
-                                            if (ready[pw - 1u] != 0u)
-                                            {
-                                                next_di = ((pw - 1u) << 6) | (63u - (uint32_t)__builtin_clzll(ready[pw - 1u]));
-                                                break;
-                                            }
-                                        }
-                                    }
-                                    if (next_di < ndefs)
-                                    {
-                                        wf_inl_prefetch_body(eng, &defs[next_di]);
-                                    }
-                                }
-                                const uint32_t prev_syms = eng->sym_count;
-                                wf_emit_one_deferred_inline_cold(eng, tile, saved_kind, saved_data, d, di, far_store, names_cur);
-                                const uint32_t cur_syms = eng->sym_count;
-                                const WfObjSym* const syms = eng->syms;
-                                for (uint32_t s = prev_syms; s < cur_syms; s += 1u)
-                                {
-                                    if (syms[s].shndx != 0u)
-                                    {
-                                        continue;
-                                    }
-                                    const uint32_t noff = syms[s].name_off;
-                                    if ((noff & BUSTER_WF_IDENT_SRC_BIT) == 0u)
-                                    {
-                                        const uint8_t stype = wf_sym_type(&syms[s]);
-                                        if (stype == STT_FUNC || stype == STT_NOTYPE)
-                                        {
-                                            // An untagged undefined symbol appeared during emission (e.g. block-scope
-                                            // __asm__ rename): refresh ready/next_ready directly from ident_sym_idx
-                                            // relative to `di` so exact pass order is preserved.
-                                            const uint32_t* const cur_sym_idx = eng->ident_sym_idx;
-                                            for (uint32_t k = 0u; k < ndefs; k += 1u)
-                                            {
-                                                if (!defs[k].emitted)
-                                                {
-                                                    const uint32_t ksid = cur_sym_idx[defs[k].name_id];
-                                                    if (ksid != 0u && syms[ksid].shndx == 0u)
-                                                    {
-                                                        if (far_store ? (k < di) : (k > di))
-                                                        {
-                                                            ready[k >> 6] |= UINT64_C(1) << (k & 63u);
-                                                        }
-                                                        else
-                                                        {
-                                                            next_ready[k >> 6] |= UINT64_C(1) << (k & 63u);
-                                                            has_next = true;
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            break;
-                                        }
-                                        continue;
-                                    }
-                                    const uint32_t di_c = wf_inl_ht_find(ht, ht_mask, defs, noff & ~BUSTER_WF_IDENT_SRC_BIT);
-                                    if (di_c != UINT32_MAX && !defs[di_c].emitted)
-                                    {
-                                        if (far_store ? (di_c < di) : (di_c > di))
-                                        {
-                                            ready[di_c >> 6] |= UINT64_C(1) << (di_c & 63u);
-                                        }
-                                        else
-                                        {
-                                            next_ready[di_c >> 6] |= UINT64_C(1) << (di_c & 63u);
-                                            has_next = true;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        if (has_next)
-                        {
-                            uint64_t* const tmp = ready;
-                            ready = next_ready;
-                            next_ready = tmp;
-                            memset(next_ready, 0, (size_t)nwords * sizeof(uint64_t));
-                            has_ready = true;
-                        }
-                        else
-                        {
-                            has_ready = false;
-                        }
-                        if (!has_ready && !eng->failed && eng->dead_name_count != 0u)
-                        {
-                            // Each new name has a new symbol, which says which function to read.
-                            const uint32_t before = eng->sym_count;
-                            has_ready = wf_name_dead_fns_marked_cold(eng, &checks, &kept);
-                            for (uint32_t sym = before; sym < eng->sym_count; sym += 1u)
-                            {
-                                const uint32_t name = eng->syms[sym].name_off;
-                                const uint32_t di = (name & BUSTER_WF_IDENT_SRC_BIT) != 0u ? wf_inl_ht_find(ht, ht_mask, defs, name & ~BUSTER_WF_IDENT_SRC_BIT) : UINT32_MAX;
-                                need_scalar = need_scalar || di == UINT32_MAX; // it has an assembler name of its own
-                                if (di != UINT32_MAX)
-                                {
-                                    ready[di >> 6] |= UINT64_C(1) << (di & 63u);
-                                }
-                            }
-                            has_ready = has_ready && !need_scalar; // else the walk below reads all of them, in its order
-                        }
-                    }
-                    if (!need_scalar && !eng->failed && eng->has_asm_renames && eng->sym_count != asm_checked_syms)
-                    {
-                        asm_checked_syms = eng->sym_count;
-                        need_scalar = wf_name_asm_referenced_inlines_cold(eng);
-                    }
+                    toff = wf_inl_store_body(eng, eng->tile, body_start, tok_count, &doff);
+                    inl_flags |= eng->lazy_static_fns ? BUSTER_WF_INL_DATA_PACKED : 0u;
                 }
+                WfDeferredInline* const defs = (WfDeferredInline*)eng->inl_defs;
+                eng->inl_names[eng->inl_def_count] = name_id;
+                defs[eng->inl_def_count++] = (WfDeferredInline){
+                    .name_id = name_id,
+                    .ret_ty = ret_ty,
+                    .fn_flags = fn_flags,
+                    .nparams = nparams,
+                    .param_off = poff,
+                    .tok_off = toff,
+                    .data_off = doff,
+                    .tok_count = tok_count,
+                    .inl_flags = inl_flags,
+                    .emitted = false,
+                    .fenv_access = body_fenv,
+                    .pack = body_pack,
+                    .tags_known = eng->tags_known != 0u ? eng->tags_known : wf_tags_known(eng), // of a queued function, those of its place
+                    .protos_known = wf_protos_known(eng),
+                };
+                if (BUSTER_UNLIKELY(eng->decl_keep_fn))
+                {
+                    wf_keep_fn_note(eng, name_id);
+                }
+                result = true;
             }
         }
-
-        bool progress = need_scalar;
-        while (progress && !eng->failed)
-        {
-            progress = false;
-            uint32_t ahead = 0u;
-            for (uint32_t it = 0u; it < ndefs && !eng->failed; it += 1u)
-            {
-                const uint32_t di = far_store ? ndefs - 1u - it : it;
-                WfDeferredInline* const d = &defs[di];
-                if (d->emitted)
-                {
-                    continue;
-                }
-                const bool c99_only = (d->inl_flags & BUSTER_WF_INL_C99_ONLY) != 0u;
-                if (c99_only && !wf_bind_fn_needs_extdef(eng->binds[d->name_id]))
-                {
-                    continue;
-                }
-                uint32_t sid = eng->ident_sym_idx[d->name_id];
-                if (sid == 0u)
-                {
-                    if (!c99_only)
-                    {
-                        continue;
-                    }
-                    wf_name_deferred_fn_cold(eng, d->name_id);
-                    sid = eng->ident_sym_idx[d->name_id];
-                }
-                if (sid == 0u || eng->syms[sid].shndx != 0u)
-                {
-                    continue;
-                }
-                d->emitted = true;
-                progress = true;
-                if (far_store)
-                {
-                    // Its bodies come back from memory: ask for the next named one's first lines now.
-                    if (ahead <= it)
-                    {
-                        ahead = it + 1u;
-                    }
-                    while (ahead < ndefs)
-                    {
-                        const WfDeferredInline* const c = &defs[ndefs - 1u - ahead];
-                        const uint32_t csid = eng->ident_sym_idx[c->name_id];
-                        if (!c->emitted && csid != 0u && eng->syms[csid].shndx == 0u)
-                        {
-                            break;
-                        }
-                        ahead += 1u;
-                    }
-                    if (ahead < ndefs)
-                    {
-                        wf_inl_prefetch_body(eng, &defs[ndefs - 1u - ahead]);
-                    }
-                }
-                wf_emit_one_deferred_inline_cold(eng, tile, saved_kind, saved_data, d, di, far_store, names_cur);
-            }
-            if (!progress && !eng->failed && eng->has_asm_renames && eng->sym_count != asm_checked_syms)
-            {
-                asm_checked_syms = eng->sym_count;
-                if (wf_name_asm_referenced_inlines_cold(eng))
-                {
-                    progress = true;
-                }
-            }
-            if (!progress && !eng->failed && eng->dead_name_count != 0u)
-            {
-                progress = wf_name_dead_fns_marked_cold(eng, &checks, &kept);
-            }
-        }
-        // Always restore the final file-scope bindings before returning, even on error exits (#6584).
-        if (BUSTER_UNLIKELY(names_pos != eng->redeclared_count))
-        {
-            wf_names_move_cold(eng, &names_pos, UINT32_MAX);
-        }
-        // wf_lower_function flushes when its tables fill: what the last functions left goes out here.
-        if (eng->mop_count != 0u || eng->fn_fixup_count != 0u || eng->patch_count != 0u)
-        {
-            wf_flush_and_patch_tile(eng);
-        }
-        if (checks && !eng->failed)
-        {
-            wf_obj_rewind(eng, &kept);
-        }
-        tile->kind = saved_kind;
-        tile->data = saved_data;
-        eng->emitting_deferred = false;
-        eng->late_clock = 0u;
-        eng->tags_known = 0u;
-        eng->protos_known = 0u;
     }
+    return result;
 }
 @@@@ def:wf_is_addr_taken_fast
 

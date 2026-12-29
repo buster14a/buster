@@ -1,0 +1,192 @@
+@@@@ def:wf_pp_push_cached_hdr_cold
+
+BUSTER_WF_WARM_FE
+static uint64_t wf_pp_push_cached_hdr_cold(WfEngine* eng, int32_t hit, uint32_t dir_idx, uint64_t resume_pos, bool allow_replay)
+{
+    uint64_t result;
+    bool done = false;
+    WfHdrCacheEntry* const ce = &eng->hdr_cache[hit];
+    if (!ce->pragma_once && !ce->guard_checked)
+    {
+        const uint32_t gep = ce->guard_endif_pos;
+        ce->guard_checked = true;
+        uint32_t goff = 0u;
+        uint32_t glen = 0u;
+        if (ce->vfs_idx >= 0)
+        {
+            const WfVfsEntry* const ve = &eng->vfs_entries[ce->vfs_idx];
+            const WfVfsEntry* const bve = &eng->vfs_entries[wf_vfs_base_vidx(ve)];
+            if (ve->guard_checked)
+            {
+                goff = ve->guard_off;
+                glen = ve->guard_len;
+            }
+            else if (bve->guard_checked)
+            {
+                goff = bve->guard_off;
+                glen = bve->guard_len;
+                WfVfsEntry* const wve = &eng->vfs_entries[ce->vfs_idx];
+                wve->guard_checked = true;
+                wve->guard_off = goff;
+                wve->guard_len = (uint16_t)glen;
+            }
+        }
+        if (ce->vfs_idx < 0 || !eng->vfs_entries[ce->vfs_idx].guard_checked)
+        {
+            if (gep == UINT32_MAX)
+            {
+                glen = 0u;
+            }
+            else if (gep != 0u)
+            {
+                uint32_t after_def = 0u;
+                const uint32_t pglen = wf_pp_detect_guard_prefix_cold(eng->src, ce->src_start, ce->src_end, &goff, &after_def);
+                if (pglen > 0u && gep >= after_def &&
+                    wf_guard_skip_ws_cmt(eng->src, gep, ce->src_end) >= ce->src_end)
+                {
+                    glen = pglen;
+                }
+            }
+            else
+            {
+                glen = wf_pp_detect_guard_cold(eng, ce->src_start, ce->src_end, &goff);
+            }
+            if (ce->vfs_idx >= 0)
+            {
+                WfVfsEntry* const ve = &eng->vfs_entries[ce->vfs_idx];
+                const uint32_t go = glen > 0u ? goff : 0u;
+                const uint16_t gl = (uint16_t)(glen < 65535u ? glen : 0u);
+                ve->guard_checked = true;
+                ve->guard_off = go;
+                ve->guard_len = gl;
+                WfVfsEntry* const bve = &eng->vfs_entries[wf_vfs_base_vidx(ve)];
+                bve->guard_checked = true;
+                bve->guard_off = go;
+                bve->guard_len = gl;
+            }
+        }
+        ce->guard_id = glen > 0u ? wf_pp_intern_raw(eng, eng->src + goff, glen) : 0u;
+    }
+    if (ce->pragma_once)
+    {
+        if (BUSTER_UNLIKELY(eng->dep_track))
+        {
+            wf_dep_note_reinclude_cold(eng, ce, dir_idx);
+        }
+        if (BUSTER_UNLIKELY(eng->hdr_rec_active))
+        {
+            wf_hdr_rec_abort_cold(eng);
+        }
+        result = resume_pos;
+    }
+    else
+    {
+        if (ce->guard_id != 0u)
+        {
+            if (wf_pp_id_is_defined(eng, ce->guard_id))
+            {
+                if (BUSTER_UNLIKELY(eng->hdr_rec_active))
+                {
+                    wf_hdr_rec_dep_id_cold(eng, ce->guard_id, 2u, 0u);
+                }
+                if (BUSTER_UNLIKELY(eng->dep_track))
+                {
+                    wf_dep_note_reinclude_cold(eng, ce, dir_idx);
+                }
+                result = resume_pos;
+                done = true;
+            }
+            else
+            {
+                if (BUSTER_UNLIKELY(eng->hdr_rec_active))
+                {
+                    wf_hdr_rec_dep_id_cold(eng, ce->guard_id, 0u, 0u);
+                }
+            }
+        }
+        if (!done)
+        {
+            if (eng->dm != NULL && eng->inc_depth == 0u)
+            {
+                // The unit's own text enters the header again.
+                if (ce->vfs_idx >= 0)
+                {
+                    (void)wf_dm_own_include_cold(eng, (uint32_t)ce->vfs_idx, false);
+                }
+                else
+                {
+                    eng->dm->env = 0u;
+                }
+            }
+            if (allow_replay && wf_hdr_replay_on(eng) && !eng->pp_deferred_macro)
+            {
+                uint64_t cpos = 0u;
+                if (wf_cond_hdr_try_cold(eng, ce->dev, ce->ino, ce->src_start, ce->src_end, ce->path_off, ce->path_len, dir_idx, resume_pos, false, &cpos))
+                {
+                    result = cpos;
+                    done = true;
+                }
+                else
+                {
+                    const WfHdrVariant* const rv = wf_hdr_try_match_cold(eng, ce->dev, ce->ino, dir_idx, (const char*)(eng->src_arena + ce->path_off));
+                    if (rv != NULL)
+                    {
+                        eng->hdr_replay_var = rv;
+                        eng->dm_path = ce->path_off;
+                        eng->lex_stopped_at_dir = true;
+                        result = resume_pos;
+                        done = true;
+                    }
+                    else
+                    {
+                        if (wf_cond_hdr_try_cold(eng, ce->dev, ce->ino, ce->src_start, ce->src_end, ce->path_off, ce->path_len, dir_idx, resume_pos, true, &cpos))
+                        {
+                            result = cpos;
+                            done = true;
+                        }
+                    }
+                }
+            }
+            if (!done && BUSTER_UNLIKELY(eng->inc_depth + 1u >= BUSTER_WF_MAX_INC_DEPTH))
+            {
+                wf_fail_cold(eng, "include nesting depth exceeded");
+                result = resume_pos;
+                done = true;
+            }
+            if (!done)
+            {
+                if (eng->hdr_rec_active && ce->src_start < BUSTER_WF_VFS_BASE(eng))
+                {
+                    wf_hdr_rec_abort_cold(eng);
+                }
+                eng->inc_stack[eng->inc_depth].saved_pos = (uint32_t)resume_pos;
+                eng->inc_depth += 1u;
+                WfIncFrame* const nf = &eng->inc_stack[eng->inc_depth];
+                nf->src_start = ce->src_start;
+                nf->src_end = ce->src_end;
+                nf->saved_pos = ce->src_start;
+                nf->line_off = ce->src_start;
+                nf->line_num = 1;
+                nf->dir_idx = dir_idx;
+                nf->file_path_off = ce->path_off;
+                nf->file_path_len = ce->path_len;
+                nf->virt_file_off = ce->path_off;
+                nf->virt_file_len = ce->path_len;
+                nf->quoted_file_len = 0u;
+                nf->if_depth_base = eng->pp_if_depth;
+                nf->hdr_idx = hit;
+                nf->cr_done = wf_vfs_is_cr_done(eng, ce->vfs_idx) ? 1u : 0u;
+                eng->cur_src_start = ce->src_start;
+                eng->cur_src_end = ce->src_end;
+                eng->cur_cr_done = nf->cr_done != 0u;
+                if (allow_replay && wf_hdr_replay_on(eng) && eng->inc_depth >= 1u && eng->inc_depth <= BUSTER_WF_HR_REC_STACK &&
+                    !eng->pp_deferred_macro && ce->src_start >= BUSTER_WF_VFS_BASE(eng))
+                {
+                    wf_hdr_rec_start_cold(eng, ce->dev, ce->ino, dir_idx, eng->hdr_cache_count);
+                }
+                result = (uint64_t)ce->src_start;
+            }
+        }
+    }
+    return result;
+}

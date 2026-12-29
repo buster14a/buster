@@ -19,6 +19,7 @@ static void wf_dr_driver(WfFx* fx)
         wf_dr_short_reads(fx);
         wf_dr_trigraphs(fx);
         wf_dr_lone_cr(fx);
+        wf_dr_long_returns(fx);
         wf_dr_byte_order_marks(fx);
         wf_dr_line_markers(fx);
         wf_dr_include_next(fx);

@@ -455,5 +455,211 @@ const unsigned char cg_lengths[] = {
 #else
     1,
 #endif
+// Macro-produced `defined` alongside __has_include / __has_* and general-#if forms (#6197).
+#define CG_HAVE_STDC defined(__STDC__)
+#define CG_X 1
+#define CG_HAVE_X (defined CG_X)
+#define CG_Y CG_UNDEF_6197
+#define CG_HAVE_Y defined(CG_Y)
+#define CG_EMPTY_X
+#define CG_HAVE_EMPTY defined(CG_EMPTY_X)
+#define CG_HAVE_UNDEF defined(CG_UNDEF_6197)
+#define CG_DEF defined
+#define CG_DEF_FN() defined
+#define CG_BOTH (defined(CG_X) && __has_include(<stdio.h>))
+#define CG_HDR <stdio.h>
+#define CG_BOTH_HDR (defined(CG_X) && __has_include(CG_HDR))
+#define CG_VAR(...) (defined(CG_X) && (__VA_ARGS__))
+#define CG_PASTE(a, b) a ## b
+#define CG_PRE_BAR 1
+#define CG_IS_PRE(a) defined(CG_PRE_ ## a)
+#define CG_OBJ_DEF def ## ined
+#define CG_NEST1 defined(CG_X)
+#define CG_NEST2 CG_NEST1
+#define CG_SELF defined(CG_SELF)
+#define CG_HAVE_DEFINED defined(defined)
+#define CG_HAVE_HAS_INC defined(__has_include)
+#define CG_EMPTY_ARG(a) defined a
+#if CG_HAVE_STDC && __has_include(<stdio.h>)
+    1,
+#else
+    0,
+#endif
+#if CG_HAVE_X && __has_include(<stdio.h>)
+    1,
+#else
+    0,
+#endif
+#if CG_HAVE_Y && __has_include(<stdio.h>)
+    1,
+#else
+    0,
+#endif
+#if CG_HAVE_EMPTY && __has_include(<stdio.h>)
+    1,
+#else
+    0,
+#endif
+#if CG_HAVE_UNDEF && __has_include(<stdio.h>)
+    1,
+#else
+    0,
+#endif
+#if CG_DEF(CG_X) && __has_include(<stdio.h>)
+    1,
+#else
+    0,
+#endif
+#if CG_DEF CG_X && __has_include(<stdio.h>)
+    1,
+#else
+    0,
+#endif
+#if CG_DEF_FN()(CG_X) && __has_include(<stdio.h>)
+    1,
+#else
+    0,
+#endif
+#if CG_DEF(CG_DEF) && __has_include(<stdio.h>)
+    1,
+#else
+    0,
+#endif
+#if CG_BOTH
+    1,
+#else
+    0,
+#endif
+#if CG_BOTH_HDR
+    1,
+#else
+    0,
+#endif
+#if CG_HAVE_X && __has_builtin(__builtin_expect)
+    1,
+#else
+    0,
+#endif
+#if CG_HAVE_X && __has_attribute(unused)
+    1,
+#else
+    0,
+#endif
+#if CG_HAVE_X && !__has_feature(no_such_feature_6197)
+    1,
+#else
+    0,
+#endif
+#if CG_EMPTY_X CG_HAVE_X && __has_include(<stdio.h>)
+    1,
+#else
+    0,
+#endif
+#if (0, CG_HAVE_X) && __has_include(<stdio.h>)
+    1,
+#else
+    0,
+#endif
+#if CG_HAVE_X && 1ULL
+    1,
+#else
+    0,
+#endif
+#if CG_HAVE_X && 'a' == 97
+    1,
+#else
+    0,
+#endif
+#if CG_HAVE_X && __LINE__ && __has_include(<stdio.h>)
+    1,
+#else
+    0,
+#endif
+#if CG_VAR(1) && __has_include(<stdio.h>)
+    1,
+#else
+    0,
+#endif
+#if CG_PASTE(def, ined)(CG_X) && __has_include(<stdio.h>)
+    1,
+#else
+    0,
+#endif
+#if CG_IS_PRE(BAR) && __has_include(<stdio.h>)
+    1,
+#else
+    0,
+#endif
+#if CG_OBJ_DEF(CG_X) && __has_include(<stdio.h>)
+    1,
+#else
+    0,
+#endif
+#if CG_NEST2 && __has_include(<stdio.h>)
+    1,
+#else
+    0,
+#endif
+#if CG_SELF && __has_include(<stdio.h>)
+    1,
+#else
+    0,
+#endif
+#if CG_HAVE_DEFINED && __has_include(<stdio.h>)
+    1,
+#else
+    0,
+#endif
+#if CG_HAVE_HAS_INC && __has_include(<stdio.h>)
+    1,
+#else
+    0,
+#endif
+#if CG_EMPTY_ARG() CG_X && __has_include(<stdio.h>)
+    1,
+#else
+    0,
+#endif
+#if 0
+    0,
+#elif CG_HAVE_X && __has_include(<stdio.h>)
+    1,
+#else
+    0,
+#endif
+#if 0 && CG_HAVE_X && __has_include(<stdio.h>)
+    1,
+#else
+    0,
+#endif
+#undef CG_X
+#if CG_HAVE_X && __has_include(<stdio.h>)
+    1,
+#else
+    0,
+#endif
+#undef CG_HAVE_STDC
+#undef CG_HAVE_X
+#undef CG_Y
+#undef CG_HAVE_Y
+#undef CG_EMPTY_X
+#undef CG_HAVE_EMPTY
+#undef CG_HAVE_UNDEF
+#undef CG_DEF
+#undef CG_DEF_FN
+#undef CG_BOTH
+#undef CG_HDR
+#undef CG_BOTH_HDR
+#undef CG_VAR
+#undef CG_PASTE
+#undef CG_PRE_BAR
+#undef CG_IS_PRE
+#undef CG_OBJ_DEF
+#undef CG_NEST1
+#undef CG_NEST2
+#undef CG_SELF
+#undef CG_HAVE_DEFINED
+#undef CG_HAVE_HAS_INC
+#undef CG_EMPTY_ARG
 };
 const unsigned cg_length_count = sizeof cg_lengths;

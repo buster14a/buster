@@ -31,6 +31,8 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
     uint32_t def_streak = 0u;
     while (running)
     {
+        // The directives of a run, with the comments between them, are all read here, and one behind a long comment comes from its loop.
+        pos = wf_cr_checked_at(eng, pos);
         bool handled = false;
         bool stop_lex = false;
         uint32_t next_def_streak = 0u;
@@ -470,7 +472,7 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
             {
                 const __m512i wv = _mm512_loadu_si512((const void*)(src + p2));
                 const uint64_t m_cr = (uint64_t)_mm512_cmpeq_epi8_mask(wv, vcr);
-                if (BUSTER_UNLIKELY(m_cr != 0u && !eng->cur_cr_done))
+                if (BUSTER_UNLIKELY(wf_cr_unchecked(eng, m_cr, p2 + 64u)))
                 {
                     wf_on_cr_cold(eng, p2);
                     continue;
@@ -494,13 +496,15 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
         }
         def_streak = next_def_streak;
     }
-#if BUSTER_WF_CXX
-    if (eng->cxx.run_count < BUSTER_CXX_MAX_RUNS)
+    if (eng->lex_run_count > 0u && eng->lex_runs[eng->lex_run_count - 1u].token == eng->tile->count)
     {
-        eng->cxx.runs[eng->cxx.run_count] = (CxxRun){ .token = eng->tile->count, .place = (uint32_t)pos };
-        eng->cxx.run_count += 1u;
+        eng->lex_runs[eng->lex_run_count - 1u].place = (uint32_t)pos;
     }
-#endif
+    else if (eng->lex_run_count < BUSTER_WF_MAX_LEX_RUNS)
+    {
+        eng->lex_runs[eng->lex_run_count] = (WfLexRun){ .token = eng->tile->count, .place = (uint32_t)pos };
+        eng->lex_run_count += 1u;
+    }
     return pos;
 }
 @@@@ def:wf_lex_tile
@@ -520,10 +524,13 @@ static uint32_t wf_lex_tile(WfEngine* eng, uint32_t start_count, uint32_t max_to
         eng->lex_pos = wf_lex_resume_elif_cold(eng, eng->lex_pos);
         tile->count = held;
     }
-#if BUSTER_WF_CXX
-    eng->cxx.runs[0] = (CxxRun){ .token = start_count, .place = (uint32_t)eng->lex_pos };
-    eng->cxx.run_count = 1u;
-#endif
+    const WfIncFrame* const file = &eng->inc_stack[eng->inc_depth];
+    if (file->line_off != file->src_start && eng->lex_pos - (uint64_t)file->line_off < BUSTER_WF_COUNT_ON)
+    {
+        wf_pp_count_on(eng);
+    }
+    eng->lex_runs[0] = (WfLexRun){ .token = start_count, .place = (uint32_t)eng->lex_pos };
+    eng->lex_run_count = 1u;
     const uint32_t hard_cap = BUSTER_WF_TILE_MAX - 2048u;
     const uint32_t limit = max_tokens < hard_cap ? max_tokens : hard_cap;
     uint32_t count = start_count;
@@ -613,4 +620,275 @@ static uint32_t wf_lex_tile(WfEngine* eng, uint32_t start_count, uint32_t max_to
     memset(tile->kind + count, 0, BUSTER_WF_TILE_PAD);
     eng->stats.total_tokens += (count - start_count);
     return count;
+}
+@@@@ def:wf_warp_inactive_if_impl
+
+// mode 1: the group's #if or #elif was false, so an #elif or #else at its level may take an arm. Otherwise the taken arm
+// ended at an #else or #elif, named by its third byte ('s' or 'i'), and the skip runs to the group's #endif (#5294).
+static inline __attribute__((always_inline)) uint64_t wf_warp_inactive_if_impl(WfEngine* eng, uint64_t pos, uint64_t len, uint32_t mode, bool cr_seen_const)
+{
+    const bool allow_elif_else = mode == 1u;
+    const uint8_t* const restrict src = eng->src;
+    const uint64_t start_pos = pos;
+    uint32_t nest = 0u;
+    // pp_skip_else bit n: the group n levels into the skip has had its #else (#5294); level 0 is the group being
+    // skipped, which has when its taken arm ended at an #else. Deeper groups keep theirs in pp_skip_deep.
+    if (__builtin_expect(!allow_elif_else, 0))
+    {
+        // Level 0's bit is read only here, after a taken arm; with allow_elif_else its #else ends the skip.
+        eng->pp_skip_else = mode == 's' ? 1u : 0u;
+        if (__builtin_expect(eng->pp_if_stack[eng->pp_if_depth & 63u] == 2u, 0))
+        {
+            // The taken arm that this #else or #elif ends was entered by an #else (#5294): the caller has just
+            // popped its level, whose byte stays behind.
+            wf_cond_else_misplaced_cold(eng, mode, true);
+        }
+    }
+    // Only a possible conditional needs a look back for comments to the last place known to lie outside one.
+    // The source's BUSTER_WF_SRC_PAD zero bytes let the loads run past len.
+    WfSkipLex lex = {
+        .pos = pos,
+        .settled = pos,
+        .first = src[pos - 1u] == '\n',
+    };
+    bool done = false;
+    const __m512i lookup = _mm512_broadcast_i32x4(
+        cr_seen_const ? _mm_setr_epi8(1, 0, 0, '#', 0, '%', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+                      : _mm_setr_epi8(1, 0, 0, '#', 0, '%', 0, 0, 0, 0, 0, 0, 0, '\r', 0, 0));
+    const __m512i v_cr = _mm512_set1_epi8('\r');
+    while (pos < len && !done)
+    {
+        if (cr_seen_const)
+        {
+            wf_cr_check_to(eng, pos);
+        }
+        const __m512i v = _mm512_loadu_si512((const void*)(src + pos));
+        uint64_t markers = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_shuffle_epi8(lookup, v));
+        if (!cr_seen_const)
+        {
+            const uint64_t cr_m = (uint64_t)_mm512_mask_cmpeq_epi8_mask((__mmask64)markers, v, v_cr);
+            if (BUSTER_UNLIKELY(cr_m != 0u))
+            {
+                if (eng->cur_cr_end == 0u)
+                {
+                    // The text's first one: this loop doesn't follow a limit, and few texts have it in a skipped group.
+                    wf_on_cr_cold(eng, len);
+                    continue;
+                }
+                markers &= ~cr_m;
+            }
+        }
+        const uint64_t base = pos;
+        pos += 64u;
+        uint64_t names = wf_skip_name_candidates(src + base, markers);
+        while (names != 0u && !done)
+        {
+            // The last marker up to and including this bit is the one that sent the carry.
+            const uint64_t hpos = base + (63u - (uint64_t)_lzcnt_u64(markers & _blsmsk_u64(names)));
+            const uint64_t name_bit = (uint64_t)_tzcnt_u64(names);
+            uint64_t q = base + name_bit + 1u;
+            names &= names - 1u;
+            if (BUSTER_UNLIKELY(hpos >= len))
+            {
+                break;
+            }
+            if (BUSTER_UNLIKELY(src[hpos] == '%' || name_bit == 63u))
+            {
+                if (src[hpos] == '%')
+                {
+                    // A splice can split the digraph, blanks cannot (#5937).
+                    q = wf_after_splices(src, hpos + 1u);
+                    if (src[q] != ':')
+                    {
+                        continue;
+                    }
+                    q += 1u;
+                }
+                while (src[q] == ' ' || src[q] == '\t')
+                {
+                    q += 1u;
+                }
+            }
+            const uint32_t prefix = wf_skip_prefix(src + q);
+            if (prefix == 0u)
+            {
+                continue;
+            }
+            const bool plain = prefix != 4u && src[hpos - 1u] == '\n' && !wf_newline_maybe_escaped(src, hpos) && lex.settled <= hpos;
+            if (BUSTER_UNLIKELY(!plain || wf_skip_maybe_in_comment(src, lex.settled, hpos)))
+            {
+                q = wf_skip_hash_name_cold(eng, src, len, hpos, q, &lex);
+                if (BUSTER_UNLIKELY(eng->failed))
+                {
+                    pos = len;
+                    done = true;
+                    break;
+                }
+                if (q == 0u)
+                {
+                    if (lex.settled >= pos)
+                    {
+                        // The rest of these 64 bytes, and maybe more, lies in the comment or literal around this '#'.
+                        pos = lex.settled;
+                        break;
+                    }
+                    continue;
+                }
+            }
+            lex.pos = hpos;
+            lex.settled = hpos;
+            lex.first = false;
+            uint16_t d2 = 0u;
+            if (q + 1u < len)
+            {
+                memcpy(&d2, src + q, 2u);
+            }
+            if (d2 == (uint16_t)('e' | ('n' << 8)) && q + 5u <= len && memcmp(src + q + 2u, "dif", 3u) == 0 && wf_skip_name_ends(src, q + 5u))
+            {
+                if (nest > 0u)
+                {
+                    nest -= 1u;
+                }
+                else
+                {
+                    pos = (BUSTER_LIKELY(q + 5u < len && src[q + 5u] == '\n')) ? (q + 6u) : wf_skip_dir_line_end_fast(eng, q + 5u, len);
+                    if (BUSTER_UNLIKELY(eng->inc_depth > 0u && allow_elif_else &&
+                                         eng->pp_if_depth <= eng->inc_stack[eng->inc_depth].if_depth_base))
+                    {
+                        wf_hdr_guard_note_cold(eng, pos, false, false);
+                    }
+                    done = true;
+                }
+            }
+            else if (d2 == (uint16_t)('i' | ('f' << 8)))
+            {
+                if (wf_skip_name_ends(src, q + 2u) ||
+                    (q + 5u <= len && memcmp(src + q + 2u, "def", 3u) == 0 && wf_skip_name_ends(src, q + 5u)) ||
+                    (q + 6u <= len && memcmp(src + q + 2u, "ndef", 4u) == 0 && wf_skip_name_ends(src, q + 6u)))
+                {
+                    nest += 1u;
+                    if (__builtin_expect(nest < 64u, 1))
+                    {
+                        eng->pp_skip_else &= ~(UINT64_C(1) << nest);
+                    }
+                    else
+                    {
+                        (void)wf_skip_else_deep_cold(eng, nest, 0u);
+                    }
+                }
+                else if (wf_splice_skip_name_cold(eng, q, hpos))
+                {
+                    pos = hpos;
+                    lex.first = true;
+                    break;
+                }
+            }
+            else if (d2 == (uint16_t)('e' | ('l' << 8)) && (nest != 0u || !allow_elif_else) && q + 4u <= len &&
+                     (memcmp(src + q + 2u, "se", 2u) == 0 || memcmp(src + q + 2u, "if", 2u) == 0) && wf_skip_name_ends(src, q + 4u))
+            {
+                // An #else or #elif that the skip passes over: none may follow its group's #else (#5294).
+                const bool is_else = src[q + 2u] == 's';
+                bool seen;
+                if (__builtin_expect(nest < 64u, 1))
+                {
+                    const uint64_t bit = UINT64_C(1) << nest;
+                    seen = (eng->pp_skip_else & bit) != 0u;
+                    eng->pp_skip_else |= is_else ? bit : 0u;
+                }
+                else
+                {
+                    seen = wf_skip_else_deep_cold(eng, nest, is_else ? 2u : 1u);
+                }
+                if (__builtin_expect(seen, 0))
+                {
+                    wf_cond_misplaced_cold(eng, is_else ? BUSTER_WF_COND_ELSE : BUSTER_WF_COND_ELIF, true);
+                }
+            }
+            else if (nest == 0u && allow_elif_else && d2 == (uint16_t)('e' | ('l' << 8)))
+            {
+                if (q + 4u <= len && memcmp(src + q + 2u, "se", 2u) == 0 && wf_skip_name_ends(src, q + 4u))
+                {
+                    if (BUSTER_UNLIKELY(eng->inc_depth > 0u &&
+                                         eng->pp_if_depth <= eng->inc_stack[eng->inc_depth].if_depth_base))
+                    {
+                        wf_hdr_guard_note_cold(eng, 0u, true, false);
+                    }
+                    if (eng->pp_if_depth < 64u)
+                    {
+                        eng->pp_if_stack[eng->pp_if_depth++] = 2u;
+                    }
+                    else
+                    {
+                        wf_fail_cold(eng, "preprocessor #if nesting depth exceeded");
+                    }
+                    wf_census_dir(eng, WF_CDIR_ELSE);
+                    pos = (BUSTER_LIKELY(q + 4u < len && src[q + 4u] == '\n')) ? (q + 5u) : wf_skip_dir_line_end_fast(eng, q + 4u, len);
+                    done = true;
+                }
+                else if (q + 4u <= len && memcmp(src + q + 2u, "if", 2u) == 0 && wf_skip_name_ends(src, q + 4u))
+                {
+                    uint64_t el_end = len;
+                    const bool cond_ok = wf_warp_eval_elif_cold(eng, q, len, &el_end);
+                    pos = el_end;
+                    if (BUSTER_UNLIKELY(eng->pp_if_counter_stop))
+                    {
+                        // It read __COUNTER__ while text waits (#5317): stop the lex at its '#' and evaluate it there
+                        // once the text is expanded (wf_lex_resume_elif_cold).
+                        eng->pp_if_counter_stop = false;
+                        eng->pp_elif_resume = true;
+                        eng->lex_stopped_at_dir = true;
+                        pos = hpos;
+                        done = true;
+                    }
+                    else if (cond_ok)
+                    {
+                        done = true;
+                    }
+                    else
+                    {
+                        lex.pos = pos;
+                        lex.settled = pos;
+                        lex.first = true;
+                        break;
+                    }
+                }
+                else if (wf_splice_skip_name_cold(eng, q, hpos))
+                {
+                    pos = hpos;
+                    lex.first = true;
+                    break;
+                }
+            }
+            else if (wf_splice_skip_name_cold(eng, q, hpos))
+            {
+                pos = hpos;
+                lex.first = true;
+                break;
+            }
+        }
+    }
+    if (__builtin_expect(!done, 0))
+    {
+        wf_skip_unterminated_cold(eng, start_pos, len);
+    }
+    const uint64_t out_pos = pos < len ? pos : len;
+#if BUSTER_WF_ENABLE_TRACE
+    if (BUSTER_UNLIKELY(eng->census != NULL))
+    {
+        if (out_pos > start_pos)
+        {
+            eng->census->skip_group_bytes += out_pos - start_pos;
+            uint64_t nl = 0u;
+            for (uint64_t si = start_pos; si < out_pos; si += 1u)
+            {
+                if (src[si] == '\n')
+                {
+                    nl += 1u;
+                }
+            }
+            eng->census->skip_group_lines += nl;
+        }
+    }
+#endif
+    return out_pos;
 }

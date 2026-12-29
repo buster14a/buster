@@ -1,0 +1,32 @@
+@@@@ file
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+#
+# The glibc functions buster-cc's object (src/buster/app/cc.c) may leave undefined: it compiles before glibc has
+# initialised (app/cc_start.c), so it may ask glibc only for these, which os.h gates. A symbol `nm -u`
+# reports beyond them fails wf_gates' build gate and the Clang Static Analyzer job's (.github/workflows/9700x.yml,
+# #5465), which both read this list: one name per line; lines starting with # are comments.
+__libc_start_main
+exit
+stderr
+snprintf
+fprintf
+fwrite
+strtoul
+time
+localtime_r
+clock_gettime
+malloc
+realloc
+free
+pthread_create
+pthread_join
+# libgcc's __int128 routines, which divide and shift constants and significands (#6011, #6202). They use no glibc state, so
+# they need no gate. None for binary128 or x87's format: WfReal computes those (compiler/number.c).
+__ashlti3
+__ashrti3
+__lshrti3
+__divti3
+__modti3
+__udivti3
+__umodti3

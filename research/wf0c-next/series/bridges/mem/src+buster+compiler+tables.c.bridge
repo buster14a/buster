@@ -1,3 +1,31 @@
+@@@@ def:wf_promote_all_for_pipe_cold
+
+// Every table and the tile as large as they get: two threads use them in the pipe, where none may move. Its string pool has the labels at
+// the end.
+BUSTER_WF_COLD
+static bool wf_promote_all_for_pipe_cold(WfEngine* eng)
+{
+    bool ok = true;
+    while (ok && eng->l2_mask < BUSTER_WF_L2_SETS - 1u)
+    {
+        ok = wf_l2_grow_cold(eng);
+    }
+    while (ok && eng->memb_mask < BUSTER_WF_MEMB_MASK)
+    {
+        ok = wf_member_grow_cold(eng);
+    }
+    wf_tile_grow_cold(eng, BUSTER_WF_TILE_FULL);
+    for (uint32_t i = 0u; ok && i < WF_TABLE_KEPT; i += 1u)
+    {
+        const uint32_t most = wf_tables[i].most;
+        if (*wf_table_field(eng, wf_tables[i].cap) < most)
+        {
+            ok = i == WF_TABLE_STR_POOL ? wf_grow_str_pool_cold(eng, most)
+                                        : (i == WF_TABLE_LABEL_OFF ? wf_grow_label_off_cold(eng, most) : wf_grow_cold(eng, (WfTableId)i, most));
+        }
+    }
+    return ok;
+}
 @@@@ define:BUSTER_WF_CAPS
 
 // How many entries each table starts with: X(table, small, medium, plain, large, large_4m, unity, batch), or the same under
@@ -60,6 +88,7 @@
     EVERY(PREDEF_SNAP, sizeof(WfPredefSnap) / 64u) \
     EVERY(TYPES, sizeof(WfTypeTables) / 4096u) \
     EVERY(CONSTANTS, sizeof(WfConstTables) / 4096u) \
+    EVERY(INIT_STACK, sizeof(WfInitStack) / 4096u) \
     EVERY(RO_STR, BUSTER_WF_RO_STR_SLAB_BYTES) \
     EVERY(INL_PARAM, 262144u) \
     EVERY(PP_PARAM, 131072u) \
@@ -188,6 +217,7 @@
     X(ENUM_CONST, enum_const_pool, sizeof(uint64_t), SLAB, 6)                    \
     X(TYPES, types, 4096u, SLAB, 12)                                             \
     X(CONSTANTS, constants, 4096u, SLAB, 12)                                     \
+    X(INIT_STACK, init_stack, 4096u, SLAB, 12)                                   \
     X(RO_STR, ro_str_memory, 1u, SLAB, 12)                                       \
     X(ELF_WINDOW, elf_window, 1u, SLAB, 6)
 @@@@ define:BUSTER_WF_FIXED_TABLES
@@ -216,6 +246,7 @@
     X(PREDEF_SNAP) \
     X(TYPES) \
     X(CONSTANTS) \
+    X(INIT_STACK) \
     X(RO_STR)
 @@@@ define:BUSTER_WF_FRONT_COLUMNS
 
@@ -318,6 +349,7 @@
     X(PP_FLAT_DEP, pp_flat_deps)     \
     X(TYPES, types)                  \
     X(CONSTANTS, constants)          \
+    X(INIT_STACK, init_stack)        \
     X(TILE, tile_memory)             \
     X(PP_PARAM, pp_param_ids)        \
     X(PP_SPILL, pp_spill)            \
