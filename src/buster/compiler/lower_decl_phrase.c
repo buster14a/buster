@@ -1064,6 +1064,213 @@ static uint32_t wf_fs_record_run(WfEngine* eng, uint32_t p, uint32_t limit)
     return next;
 }
 
+// Build the eight function bindings and return the mask of the contiguous
+// prefix that was fresh. Each type is a scalar, a record or one pointer to
+// either. An already visible typedef is the only name any result can read.
+static inline __attribute__((always_inline)) uint32_t wf_fs_bind_columns(WfEngine* eng, uint32_t n, __m512i ty, __m512i codes,
+                                                                         __m512i ids, uint32_t local, uint32_t omit)
+{
+    const __m512i upper = _mm512_mask_blend_epi64((__mmask8)local,
+                                                  _mm512_set1_epi64((long long)wf_fs_linkage[0]),
+                                                  _mm512_set1_epi64((long long)wf_fs_linkage[WF_FS_SS]));
+    const __m512i lower = _mm512_cvtepu32_epi64(_mm512_castsi512_si256(_mm512_slli_epi32(ty, 8)));
+    // As in wf_bind_func, only a fully bound (void) function needs
+    // the narrow result bit here. The other results await a signature.
+    const uint32_t narrow = omit & ~_mm512_test_epi32_mask(ty, _mm512_set1_epi32((int)~(BUSTER_WF_TY_UNSIGNED | 1u)));
+    const __m512i full = _mm512_set1_epi64((long long)wf_bind_func(0u, 0u, true, 0u));
+    const __m512i ordinary = _mm512_set1_epi64(WF_SYM_FUNC);
+    const __m512i small = _mm512_set1_epi64((long long)wf_bind_func(0u, 0u, false, 0u));
+    const __m512i flags = _mm512_mask_blend_epi64((__mmask8)omit, full, _mm512_mask_blend_epi64((__mmask8)narrow, ordinary, small));
+    // Publish in order. A repeated name in this block must see the earlier binding.
+    WfBind bindings[8];
+    uint32_t code[16], name[16];
+    _mm512_storeu_si512(bindings, _mm512_or_si512(upper, _mm512_or_si512(lower, flags)));
+    _mm512_storeu_si512(code, codes);
+    _mm512_storeu_si512(name, ids);
+    uint32_t pi = eng->lazy_proto_count + 1u;
+    uint32_t active = 0u;
+    for (uint32_t i = 0u; i < n; ++i)
+    {
+        const uint32_t id = name[i];
+        if (eng->binds[id] != 0u || eng->ident_ty_extra[id] != 0u)
+        {
+            break;
+        }
+        const uint32_t keep = ((omit >> i) & 1u) ^ 1u;
+        eng->fn_proto_idx[id] = (uint16_t)(pi & (0u - keep));
+        pi += keep;
+        eng->binds[id] = bindings[i];
+        if (BUSTER_UNLIKELY(code[i] != 0u))
+        {
+            wf_fs_note_dirty(eng->ty_extra_dirty_ids, &eng->ty_extra_dirty_count, id, 1u);
+            eng->ident_ty_extra[id] = (uint16_t)code[i];
+        }
+        active += 1u;
+    }
+    const uint32_t sent = (1u << active) - 1u;
+    // At 4097 the next unit will clear the entire table.
+    const uint32_t before = eng->bind_dirty_count;
+    if (before <= 4096u)
+    {
+        if (before + active <= 4096u)
+        {
+            _mm512_mask_storeu_epi32(eng->bind_dirty_ids + before, (__mmask16)sent, ids);
+        }
+        eng->bind_dirty_count = before + active > 4096u ? 4097u : before + active;
+    }
+    return sent;
+}
+
+_Static_assert(sizeof(WfLazyProto) == 16u && offsetof(WfLazyProto, tok_off) == 0u && offsetof(WfLazyProto, tok_len) == 4u &&
+               offsetof(WfLazyProto, ret_type) == 8u && offsetof(WfLazyProto, name_id) == 12u, "wf_fs_save_columns interleaves four words");
+
+// Zip offsets with lengths and types with names. Each set bit in keep
+// selects all four words of a prototype. The caller reserved eight slots.
+static inline __attribute__((always_inline)) void wf_fs_save_columns(WfEngine* eng, uint32_t keep, __m512i offsets,
+                                                                     __m512i lens, __m512i ty, __m512i ids)
+{
+    const uint32_t first = eng->lazy_proto_count + 1u;
+    const __m512i zip = _mm512_setr_epi32(0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23);
+    const __m512i loc = _mm512_permutex2var_epi32(offsets, zip, lens);
+    const __m512i decl = _mm512_permutex2var_epi32(ty, zip, ids);
+    const __m512i low = _mm512_permutex2var_epi64(loc, _mm512_setr_epi64(0, 8, 1, 9, 2, 10, 3, 11), decl);
+    const uint32_t save = _pdep_u32(keep, 0x11111111u) * 15u;
+    _mm512_storeu_si512(eng->lazy_protos + first, _mm512_maskz_compress_epi32((__mmask16)save, low));
+    if ((save >> 16) != 0u)
+    {
+        const __m512i high = _mm512_permutex2var_epi64(loc, _mm512_setr_epi64(4, 12, 5, 13, 6, 14, 7, 15), decl);
+        const uint32_t at = first + (uint32_t)__builtin_popcount(keep & 15u);
+        _mm512_storeu_si512(eng->lazy_protos + at, _mm512_maskz_compress_epi32((__mmask16)(save >> 16), high));
+    }
+}
+
+// One block of parentheses, terminators and exceptions for a group of
+// declarations. Every ')' at depth zero must immediately precede the
+// declaration's ';'. Leave the first unrecognized declaration untouched.
+BUSTER_WF_WARM_FE
+static uint32_t wf_fs_proto_blocks(WfEngine* eng, uint32_t p, uint32_t limit)
+{
+    const WfTile* const tile = eng->tile;
+    const uint8_t* const k = tile->kind;
+    const uint32_t* const data = tile->data;
+    // Two prototypes need at least ten tokens. Eight slots also
+    // guarantee space for a 64-token copy when the tile will roll.
+    uint32_t room = wf_fs_room(eng);
+    while (p + 9u < limit && room >= 8u)
+    {
+        uint64_t ends;
+        uint64_t closes;
+        memcpy(&ends, (const uint8_t*)tile->top_end_mask + (p >> 3), sizeof(ends));
+        memcpy(&closes, (const uint8_t*)tile->rparen_p0_mask + (p >> 3), sizeof(closes));
+        ends >>= p & 7u;
+        closes >>= p & 7u;
+        const __m512i vk = _mm512_loadu_si512(k + p);
+        const uint64_t opens = _mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_LPAREN));
+        const uint64_t names = _mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_IDENT));
+        const uint64_t statics = _mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_KW_STATIC));
+        const uint64_t storage = statics | _mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_KW_EXTERN));
+        const uint64_t stars = _mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_STAR));
+        const uint64_t tabled = _mm512_cmpeq_epi8_mask(_mm512_and_si512(vk, _mm512_set1_epi8((char)0xc0)), _mm512_set1_epi8(0x40));
+        const __m512i table = _mm512_permutexvar_epi8(vk, _mm512_load_si512(wf_param_primitives));
+        const uint64_t bases = names | (tabled & ~_mm512_cmpeq_epi8_mask(table, _mm512_setzero_si512()));
+        // Match [static|extern] type [*] name ( at each start. The
+        // parentheses index supplies each list's end, even with nested
+        // declarators. Strings and braces still need the ordinary path.
+        const uint64_t heads = names & (opens >> 1);
+        const uint64_t plain = bases & ((heads >> 1) | ((heads >> 2) & (stars >> 1)));
+        const uint64_t begins = (ends << 1) | 1u;
+        const uint64_t semis = _mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_SEMI));
+        const uint64_t bad = (ends & ~semis) | (ends ^ (closes << 1)) | (begins & ~(plain | (storage & (plain >> 1)))) |
+                             _mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_STR)) |
+                             _mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_LBRACE));
+        ends &= (bad & (0u - bad)) - 1u;
+        ends = p + 64u <= limit ? ends : _bzhi_u64(ends, limit - p);
+        ends = _pdep_u64(0xffu, ends); // at most eight bindings
+        const uint32_t n = (uint32_t)__builtin_popcountll(ends);
+        if (n < 2u)
+        {
+            break;
+        }
+        // Compact one lane per declaration. Check lengths and resolve
+        // all the result types before publishing any of their names.
+        const uint64_t starts = _bzhi_u64(begins, 63u - (uint32_t)_lzcnt_u64(ends));
+        const uint64_t types = (starts & ~storage) | ((starts & storage) << 1);
+        const uint64_t name_pos = ((types << 1) & ~stars) | ((types << 2) & (stars << 1));
+        const uint64_t param_pos = name_pos << 2;
+        const uint32_t live = (1u << n) - 1u;
+        const uint32_t named = (uint32_t)_pext_u64(names, types);
+        const uint32_t ptrs = (uint32_t)_pext_u64(stars >> 1, types);
+        const uint32_t local = (uint32_t)_pext_u64(statics, starts);
+        const __m512i zero = _mm512_setzero_si512();
+        const __m512i order = _mm512_load_si512(wf_iota64);
+        const __m512i picks = _mm512_cvtepu8_epi32(_mm512_castsi512_si128(_mm512_maskz_compress_epi8(name_pos, order)));
+        const __m512i last = _mm512_cvtepu8_epi32(_mm512_castsi512_si128(_mm512_maskz_compress_epi8(ends, order)));
+        const __m512i lens = _mm512_sub_epi32(_mm512_sub_epi32(last, picks), _mm512_set1_epi32(3));
+        if ((_mm512_test_epi32_mask(lens, _mm512_set1_epi32(-32)) & live) != 0u)
+        {
+            break;
+        }
+        __m512i base = zero;
+        __m512i codes = zero;
+        uint32_t records = 0u;
+        if (named != 0u)
+        {
+            const __m512i pos = _mm512_cvtepu8_epi32(_mm512_castsi512_si128(_mm512_maskz_compress_epi8(types, order)));
+            const __m512i keys = _mm512_mask_i32gather_epi32(zero, (__mmask16)named, pos, data + p, 4);
+            if (wf_named_columns(eng, keys, named, &base, &codes, &records) != 0u)
+            {
+                break;
+            }
+        }
+        const __m512i tags = _mm512_maskz_compress_epi8(types, table);
+        const __m512i raw = _mm512_cvtepu8_epi32(_mm512_castsi512_si128(tags));
+        const uint32_t voids = _mm512_cmpeq_epi32_mask(raw, _mm512_set1_epi32(255)) & ~named;
+        const __m512i t = _mm512_mask_mov_epi32(base, (__mmask16)(live & ~named), _mm512_sub_epi32(raw, _mm512_set1_epi32(1)));
+        const __m512i ty = wf_param_pointers(_mm512_mask_set1_epi32(t, (__mmask16)voids, BUSTER_WF_TY_VOID), ptrs, voids);
+        const uint32_t special = (records | _mm512_test_epi32_mask(t, _mm512_set1_epi32(BUSTER_WF_TY_FLOAT))) & ~ptrs & ~voids;
+        const uint64_t no_args = (ends >> 2) & param_pos & _mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_KW_VOID));
+        const uint32_t omit = (uint32_t)_pext_u64(no_args, param_pos) & ~special;
+        const __m512i ids = _mm512_mask_i32gather_epi32(zero, (__mmask16)live, picks, data + p, 4);
+        const uint32_t sent = wf_fs_bind_columns(eng, n, ty, codes, ids, local, omit);
+        if (sent == 0u)
+        {
+            break;
+        }
+        const uint64_t accepted = sent == live ? ends : _pdep_u64(sent, ends);
+        const uint32_t start = 64u - (uint32_t)_lzcnt_u64(accepted);
+        __m512i offsets;
+        if (eng->in_tile_lazy)
+        {
+            offsets = _mm512_add_epi32(picks, _mm512_set1_epi32((int)((p + 2u) | BUSTER_WF_LAZY_IN_TILE_BIT)));
+            eng->has_in_tile_lazy = true;
+        }
+        else
+        {
+            // Subtracting the starts from the closing parentheses
+            // selects all parameter tokens at once. Omit a plain (void)
+            // and stop at the first uncommitted declaration.
+            const uint64_t lists = ((ends >> 1) - param_pos) & ~_pdep_u64(omit, param_pos);
+            const uint64_t take = _bzhi_u64(lists, start);
+            const uint32_t off = eng->lazy_tok_used;
+            const __m512i rank = _mm512_maskz_compress_epi8(param_pos, wf_token_ranks(take));
+            offsets = _mm512_add_epi32(_mm512_cvtepu8_epi32(_mm512_castsi512_si128(rank)), _mm512_set1_epi32((int)off));
+            _mm512_storeu_si512(eng->lazy_tok_k + off, _mm512_maskz_compress_epi8(take, vk));
+            eng->lazy_tok_used += wf_compress_words(eng->lazy_tok_d + off, data + p, take);
+        }
+        const uint32_t keep = sent & ~omit;
+        wf_fs_save_columns(eng, keep, offsets, lens, ty, ids);
+        const uint32_t stored = (uint32_t)__builtin_popcount(keep);
+        eng->lazy_proto_count += stored;
+        room -= stored;
+        p += start;
+        if (sent != live)
+        {
+            break;
+        }
+    }
+    return p;
+}
+
 // A run of pointer typedefs shares its return type and declarator.
 // The prefix cannot contain any names. Compare all its kinds on each
 // repetition, then bind fresh names in order with the usual interner.
@@ -1180,6 +1387,11 @@ static uint32_t wf_fs_phrase_run(WfEngine* eng, uint32_t p, uint32_t limit, uint
                         {
                             room -= wf_fs_bind_params(eng, f, id, kinds, datas, ps, close, vis, 0u);
                             next = end + 1u;
+                            if (BUSTER_UNLIKELY((tail_len | f->around_mask | file_vis) == 0u && __builtin_popcountll(ends) >= 4))
+                            {
+                                next = wf_fs_proto_blocks(eng, next, limit);
+                                room = wf_fs_room(eng);
+                            }
                         }
                     }
                     else if (BUSTER_LIKELY(eng->binds[id] == 0u && eng->ident_ty_extra[id] == 0u))

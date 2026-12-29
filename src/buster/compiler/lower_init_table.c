@@ -403,17 +403,6 @@ static uint32_t wf_table_mixed(WfEngine* eng, WfTableLayouts* layouts, uint32_t*
     return n;
 }
 
-// The field of a term is the number of fields that end before it. Each popcount covers
-// the earlier groups of eight tokens. Multiplication adds the prefix within the group.
-static inline __m512i wf_table_ranks(uint64_t ends)
-{
-    const __m512i earlier = _mm512_setr_epi64(0, 0xff, 0xffff, 0xffffff, 0xffffffff,
-                                              0xffffffffff, 0xffffffffffff, 0xffffffffffffff);
-    const __m512i base = _mm512_popcnt_epi64(_mm512_and_si512(_mm512_set1_epi64((long long)ends), earlier));
-    const __m512i local = _mm512_slli_epi64(_mm512_maskz_set1_epi8(ends, 1), 8);
-    return _mm512_mullo_epi64(_mm512_or_si512(base, local), _mm512_set1_epi8(1));
-}
-
 // Zip the selected token positions and kinds with the low bit and width of their destinations.
 // In a chain of ORs every term picks the same field.
 BUSTER_WF_PRESERVE_UNLIKELY
@@ -430,7 +419,7 @@ static bool wf_table_columns(WfTableRow* row, __m512i k, uint32_t start, uint64_
     if (values != ends)
     {
         // Each 16-bit field number f supplies the byte indices 2*f and 2*f+1.
-        const __m512i index = _mm512_maskz_compress_epi8(values, wf_table_ranks(ends));
+        const __m512i index = _mm512_maskz_compress_epi8(values, wf_token_ranks(ends));
         const __m512i idx = _mm512_cvtepu8_epi16(_mm512_castsi512_si256(index));
         const __m512i twice = _mm512_or_si512(_mm512_slli_epi16(idx, 1), _mm512_slli_epi16(idx, 9));
         target = _mm512_permutexvar_epi8(_mm512_add_epi8(twice, _mm512_set1_epi16(0x0100)), target);
