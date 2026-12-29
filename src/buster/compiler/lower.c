@@ -8868,14 +8868,21 @@ static void wf_const_val_rewind_cold(WfEngine* eng, uint32_t mop_mark, uint32_t 
         }
         else
         {
-            uint32_t n = eng->const_val_count;
-            while (n > 0u &&
-                   (eng->const_vals[n - 1u].flush_gen != flush_mark || eng->const_vals[n - 1u].mop_end > mop_mark ||
-                    (eng->const_vals[n - 1u].is_temp_slot != 0u && wf_val_disp(eng->const_vals[n - 1u].val) < next_slot_mark)))
+            uint32_t keep = 0u;
+            for (uint32_t i = 0u; i < (uint32_t)eng->const_val_count; i += 1u)
             {
-                n -= 1u;
+                const bool valid = eng->const_vals[i].flush_gen == flush_mark && eng->const_vals[i].mop_end <= mop_mark &&
+                                   (eng->const_vals[i].is_temp_slot == 0u || wf_val_disp(eng->const_vals[i].val) >= next_slot_mark);
+                if (valid)
+                {
+                    if (keep != i)
+                    {
+                        eng->const_vals[keep] = eng->const_vals[i];
+                    }
+                    keep += 1u;
+                }
             }
-            eng->const_val_count = (uint8_t)n;
+            eng->const_val_count = (uint8_t)keep;
         }
     }
 }
@@ -8892,29 +8899,11 @@ static void wf_const_val_record_cold(WfEngine* eng, WfVal val, bool is_temp_slot
         const bool slot_ok = is_temp_slot && wf_val_reg(val) == WF_REG_RBP && wf_val_disp(val) < 0;
         if (!is_temp_slot || slot_ok)
         {
-            uint32_t slot_idx = UINT32_MAX;
-            if (slot_ok)
+            uint32_t n = eng->const_val_count;
+            if (n >= BUSTER_WF_CONST_VAL_CAP)
             {
-                for (uint32_t i = 0u; i < (uint32_t)eng->const_val_count; i += 1u)
-                {
-                    if (eng->const_vals[i].is_temp_slot != 0u && eng->const_vals[i].val == val &&
-                        eng->const_vals[i].scope_gen == eng->const_scope_gen)
-                    {
-                        slot_idx = i;
-                        break;
-                    }
-                }
-            }
-            uint32_t n = slot_idx;
-            if (n == UINT32_MAX)
-            {
-                n = eng->const_val_count;
-                if (n >= BUSTER_WF_CONST_VAL_CAP)
-                {
-                    memmove(&eng->const_vals[0], &eng->const_vals[1], (BUSTER_WF_CONST_VAL_CAP - 1u) * sizeof(eng->const_vals[0]));
-                    n = BUSTER_WF_CONST_VAL_CAP - 1u;
-                }
-                eng->const_val_count = (uint8_t)(n + 1u);
+                memmove(&eng->const_vals[0], &eng->const_vals[1], (BUSTER_WF_CONST_VAL_CAP - 1u) * sizeof(eng->const_vals[0]));
+                n = BUSTER_WF_CONST_VAL_CAP - 1u;
             }
             eng->const_vals[n].val = val;
             eng->const_vals[n].mop_end = eng->mop_count;
@@ -8922,6 +8911,7 @@ static void wf_const_val_record_cold(WfEngine* eng, WfVal val, bool is_temp_slot
             eng->const_vals[n].scope_gen = eng->const_scope_gen;
             eng->const_vals[n].is_temp_slot = slot_ok ? 1u : 0u;
             memcpy(eng->const_vals[n].c_bytes, &c, sizeof(WfConst));
+            eng->const_val_count = (uint8_t)(n + 1u);
         }
     }
 }
@@ -9160,12 +9150,52 @@ static bool wf_const_val_lookup_cold(const WfEngine* eng, WfVal val, WfConst* ou
     return found;
 }
 
+static bool wf_const_real_is_snan(WfRealFormat fmt, WfReal a)
+{
+    bool snan = false;
+    if (wf_real_compare(fmt, a, a) == WF_REAL_UNORDERED)
+    {
+        if (fmt == WF_REAL_F32)
+        {
+            uint32_t b = 0u;
+            memcpy(&b, &a.f32, 4u);
+            snan = (b & UINT32_C(0x00400000)) == 0u;
+        }
+        else if (fmt == WF_REAL_F64)
+        {
+            uint64_t b = 0u;
+            memcpy(&b, &a.f64, 8u);
+            snan = (b & UINT64_C(0x0008000000000000)) == 0u;
+        }
+        else if (fmt == WF_REAL_F80)
+        {
+            snan = (a.f80.significand & (UINT64_C(1) << 62)) == 0u;
+        }
+        else
+        {
+            snan = (a.f128.high & (UINT64_C(1) << 47)) == 0u;
+        }
+    }
+    return snan;
+}
+
+static bool wf_const_has_snan(const WfEngine* eng, const WfConst* c)
+{
+    bool snan = false;
+    if (c->kind == WF_CONST_FLOAT)
+    {
+        const WfRealFormat fmt = wf_type_real_format(wf_type_real_part(eng, c->type));
+        snan = wf_const_real_is_snan(fmt, c->real.re) || wf_const_real_is_snan(fmt, c->real.im);
+    }
+    return snan;
+}
+
 BUSTER_WF_PRESERVE_END_COLD_OZ
 static bool wf_val_known_slow_cold(const WfEngine* eng, WfVal v, bool* holds)
 {
     WfConst c;
     bool known = false;
-    if (wf_const_val_lookup_cold(eng, v, &c))
+    if (wf_const_val_lookup_cold(eng, v, &c) && !(eng->pragma_fenv_access != 0u && wf_const_has_snan(eng, &c)))
     {
         WfConstReason reason = WF_REASON_NONE;
         const bool truth = wf_const_truth(eng, &c, &reason);
@@ -9182,9 +9212,11 @@ BUSTER_WF_PRESERVE_END_COLD_OZ
 static void wf_const_val_record_cast_cold(WfEngine* eng, WfVal result, uint32_t dst_ty, WfConst src_c)
 {
     const uint32_t clean_dst = wf_ty_strip_atomic(wf_ty_strip_bitfield(dst_ty));
-    const bool fp_sensitive = eng->pragma_fenv_access != 0u && !wf_ty_is_bool(clean_dst) &&
-                              (src_c.kind == WF_CONST_FLOAT || wf_ty_is_float(clean_dst) || wf_ty_is_ldouble(clean_dst) ||
-                               wf_ty_is_complex(eng, clean_dst));
+    const bool fp_sensitive = eng->pragma_fenv_access != 0u &&
+                              (wf_const_has_snan(eng, &src_c) ||
+                               (!wf_ty_is_bool(clean_dst) &&
+                                (src_c.kind == WF_CONST_FLOAT || wf_ty_is_float(clean_dst) || wf_ty_is_ldouble(clean_dst) ||
+                                 wf_ty_is_complex(eng, clean_dst))));
     if (!fp_sensitive)
     {
         const WfConst rc = wf_const_cast(eng, src_c, wf_type_of_word(clean_dst));
@@ -9200,7 +9232,8 @@ BUSTER_WF_PRESERVE_END_COLD_OZ
 static void wf_const_val_record_binop_cold(WfEngine* eng, WfVal result, uint8_t kind, WfConst lc, WfConst rc)
 {
     const bool fp_op = lc.kind == WF_CONST_FLOAT || rc.kind == WF_CONST_FLOAT;
-    const bool fenv_block = eng->pragma_fenv_access != 0u && fp_op && !(kind == WF_TOK_EQ || kind == WF_TOK_NE);
+    const bool fenv_block = eng->pragma_fenv_access != 0u && fp_op &&
+                            (!(kind == WF_TOK_EQ || kind == WF_TOK_NE) || wf_const_has_snan(eng, &lc) || wf_const_has_snan(eng, &rc));
     if (!fenv_block)
     {
         const WfConst out_c = wf_const_binary(eng, kind, lc, rc);
@@ -11555,7 +11588,8 @@ static WfVal wf_emit_unary_op(WfEngine* eng, uint8_t kind, WfVal rhs, uint8_t ds
     }
     if (BUSTER_UNLIKELY(!eng->failed && !wf_val_is_imm(result) && (rhs_known || (fold_op && wf_val_is_imm(rhs)))))
     {
-        if (rhs_known || wf_const_val_lookup_cold(eng, rhs, &rhs_c))
+        if ((rhs_known || wf_const_val_lookup_cold(eng, rhs, &rhs_c)) &&
+            !(kind == WF_TOK_LNOT && eng->pragma_fenv_access != 0u && wf_const_has_snan(eng, &rhs_c)))
         {
             const WfConst uc = wf_const_unary(eng, kind, rhs_c);
             if (wf_const_known(&uc) && (uc.kind == WF_CONST_FLOAT || (uc.facts & BUSTER_WF_FACT_OVERFLOWED) == 0u))

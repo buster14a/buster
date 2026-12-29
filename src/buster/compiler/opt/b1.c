@@ -3660,9 +3660,13 @@ static bool wf_b1_fp_is_snan(WfRealFormat fmt, WfReal a)
         memcpy(&b, &a.f64, 8u);
         snan = (b & UINT64_C(0x0008000000000000)) == 0u;
     }
-    else
+    else if (fmt == WF_REAL_F80)
     {
         snan = (a.f80.significand & (UINT64_C(1) << 62)) == 0u;
+    }
+    else
+    {
+        snan = (a.f128.high & (UINT64_C(1) << 47)) == 0u;
     }
     return snan;
 }
