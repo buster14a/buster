@@ -431,7 +431,6 @@ hook   intern     capture    inline     wf_opt_bind_changes buster-opt wf_opt_b1
 hook   intern     capture    inline     wf_opt_name_changes buster-opt wf_opt_b1_test
 hook   intern     capture    inline     wf_opt_proto_changes buster-opt wf_opt_b1_test
 hook   lower      capture    inline     wf_opt_bind_changes buster-opt wf_opt_b1_test
-hook   lower      capture    inline     wf_opt_changes_later buster-opt wf_opt_b1_test
 hook   lower      capture    inline     wf_opt_name_changes buster-opt wf_opt_b1_test
 hook   lower      capture    inline     wf_opt_reading_function buster-opt wf_opt_b1_test
 hook   lower      capture    inline     wf_opt_stored_functions buster-opt wf_opt_b1_test
@@ -440,6 +439,7 @@ hook   lower      opt_state  type       WfOptFnDesc buster-opt wf_opt_b1_test
 hook   lower      opt_state  type       WfOptUnitStore buster-opt wf_opt_b1_test
 hook   lower      opt_state  macro      BUSTER_WF_OPT_FN_C99_INLINE buster-opt wf_opt_b1_test
 hook   lower      opt_state  macro      BUSTER_WF_OPT_FN_DEFERRED_INLINE buster-opt wf_opt_b1_test
+hook   lower      opt_state  macro      BUSTER_WF_OPT_FN_EMITTED buster-opt wf_opt_b1_test
 hook   lower      opt_state  macro      BUSTER_WF_OPT_FN_OLD_STYLE buster-opt wf_opt_b1_test
 hook   lower      opt_state  macro      BUSTER_WF_OPT_FN_PARAMS_LAZY buster-opt wf_opt_b1_test
 hook   lower      opt_state  macro      BUSTER_WF_OPT_FN_VARIADIC buster-opt wf_opt_b1_test

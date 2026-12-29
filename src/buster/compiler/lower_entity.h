@@ -22,11 +22,37 @@
 // With the token of an enumerator in wf_declare_local: its scope is the one around the enum's braces.
 #define BUSTER_WF_UNDO_AT_ENUMERATOR UINT32_C(0x40000000)
 
+BUSTER_WF_PRESERVE_COLD static bool wf_empty_list_counts_cold(WfEngine* eng, uint32_t id, WfType result);
 BUSTER_WF_PRESERVE_COLD static void wf_refuse_again_cold(WfEngine* eng, uint32_t id, const char* why);
 BUSTER_WF_PRESERVE_COLD static bool wf_leave_list_cold(WfEngine* eng, uint32_t mark, uint32_t tag_mark, const uint32_t* params, uint32_t count);
 BUSTER_WF_PRESERVE_COLD static void wf_keep_list_names_cold(WfEngine* eng, uint32_t fn);
 BUSTER_WF_PRESERVE_COLD static void wf_enter_list_names_cold(WfEngine* eng, uint32_t fn, uint32_t brace);
 BUSTER_WF_PRESERVE_COLD static void wf_note_tag_body(WfEngine* eng, uint32_t id, uint32_t p);
+BUSTER_WF_PRESERVE_COLD static WfType wf_declare_block_object_cold(WfEngine* eng, uint32_t id, WfType now, bool is_tls);
+BUSTER_WF_PRESERVE_COLD static void wf_declare_block_fn_cold(WfEngine* eng, uint32_t id, WfBind own, WfTypeCode code, uint32_t at);
+BUSTER_WF_PRESERVE_COLD static void wf_check_linked_cold(WfEngine* eng);
+BUSTER_WF_PRESERVE_COLD static void wf_forget_linked_cold(WfEngine* eng);
+BUSTER_WF_PRESERVE_COLD static void wf_linked_end_cold(WfEngine* eng, const WfLinkedReading* reading, bool whole);
+
+// A reading of the body of the function fn begins, which isn't the only one.
+static inline WfLinkedReading wf_linked_begin(WfEngine* eng, uint32_t fn)
+{
+    const WfLinkedReading reading = { .fn = fn, .mark = eng->linked_changes, .outer_quiet = eng->linked_quiet };
+    eng->linked_readings += 1u;
+    eng->linked_quiet = BUSTER_UNLIKELY(eng->linked != NULL) && (eng->linked_quiet || eng->linked->is_noted[fn] != 0u);
+    return reading;
+}
+
+// It ends, and is WHOLE unless it broke off, which takes back what it noted.
+static inline void wf_linked_end(WfEngine* eng, const WfLinkedReading* reading, bool whole)
+{
+    eng->linked_readings -= 1u;
+    eng->linked_quiet = reading->outer_quiet;
+    if (BUSTER_UNLIKELY(eng->linked_changes != reading->mark))
+    {
+        wf_linked_end_cold(eng, reading, whole);
+    }
+}
 BUSTER_WF_PRESERVE_COLD static bool wf_tag_is_later(const WfEngine* eng, uint32_t id, uint32_t val);
 BUSTER_WF_PRESERVE_COLD static bool wf_tag_is_here_cold(WfEngine* eng, uint32_t id, uint32_t p, uint32_t scope);
 BUSTER_WF_PRESERVE_COLD static void wf_check_block_fn_cold(WfEngine* eng, uint32_t id, uint32_t result);

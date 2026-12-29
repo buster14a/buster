@@ -5607,6 +5607,7 @@ static void wf_opt_lower_base_cold(WfEngine* eng, const WfOptFnDesc* fn, uint8_t
     WfOptCtx* const opt = eng->opt;
     WfOptUnitStore* const s = &opt->store;
     WfTile* const tile = eng->tile;
+    const WfLinkedReading reading = wf_linked_begin(eng, fn->name_id);
     uint32_t fn_flags = fn->wf_fn_flags;
     if ((fn->flags & BUSTER_WF_OPT_FN_PARAMS_LAZY) != 0u)
     {
@@ -5709,6 +5710,7 @@ static void wf_opt_lower_base_cold(WfEngine* eng, const WfOptFnDesc* fn, uint8_t
     eng->fn_is_variadic = false;
     eng->decl_is_weak = false;
     tile->dyn_line_count = 0u;
+    wf_linked_end(eng, &reading, true);
 }
 
 // Compiles FN with the optimizing path where it can, and else with -O0's lowering, or fails when that may not be used.

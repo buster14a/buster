@@ -17,8 +17,7 @@ Status, on December 28, 2026:
 - **Built:** **C2**, one reader of constant expressions, in `compiler/lower_constant.c`: every static initializer's value
   comes from it.
 - **Built:** **C3**, the contexts, which `wf_const_int_cold` has as a table, with the same reader.
-- **Built:** **T4** for one scope, the file's, a block's or a parameter list's: one rule for a name that is declared again,
-  in `compiler/lower_entity.c`. What a block's `extern` has to agree with in other scopes is still to come.
+- **Built:** **T4**, one rule for a name that is declared again, in `compiler/lower_entity.c`.
 - **Proposed:** the other C interfaces here.
 - **Checked:** what this document says about clang 23.1.8 and gcc 13.3, what it says the engine does today (at
   `1889e56db`), and the counts in [Evidence](#evidence).
@@ -860,8 +859,8 @@ Two records, because C has two:
   here. So a block's `extern int a[3]` completes an outer `a[]` inside the block only, and an outer `a[]` after such a
   block stays incomplete.
 
-A name's first file-scope binding is its entity. A separate one is made only at a block-scope `extern`, so
-`wf_fs_phrase_run` stays as it is.
+A name's first file-scope binding is its entity. A separate record is made only where a block declares the name with
+linkage, so `wf_fs_phrase_run` stays as it is.
 
 **At file scope** (built) the binding and the symbol say everything that a second declaration has to agree with, so there
 is no other record. Each reader of a declaration asks `compiler/lower_entity.c` when the name has a binding already, and
@@ -885,8 +884,14 @@ only then:
 - **An old-style definition** has no prototype, but one behind it has to agree with its parameters (C17 6.7.6.3p15). So the
   function's signature keeps the words of all of them, and a binding with the number `BUSTER_WF_FUNC_NO_PARAMS_SIG` says that a
   definition's list was empty.
-- **Looser than C17 in one place:** `int f() { ... } int f(); int f(int);` breaks 6.7p4, but clang and gcc both forget the
-  definition's list at the `f()`. So we do, too, by the next rule.
+- **A size that only an initializer gives** doesn't conflict with a block's: `extern int x[4];` in a block, then `int x[] = { 1, 2, 3 };`.
+  clang and gcc compare the block's declaration with the open one. `BUSTER_WF_LINK_LOG_COUNTED` marks such a name. A block
+  behind the initializer is taken, too, where both of them refuse it: a body that is read late can't tell on which side it is.
+- **Looser than C17 for an empty list:** `int f() { ... } int f(); int f(int);` breaks 6.7p4, but clang and gcc both forget the
+  definition's list at the `f()`. So we do, too, by the rule for errors below. The `f()` can also stand in a block, which is
+  read later. So `int f(int);` leaves a note, `BUSTER_WF_LINKED_EMPTY`, and `wf_check_linked_cold` refuses it at the unit's
+  end if no block had an `f()` and every function was read. A block's `int f(int);` in front of `int f() { ... }` is an
+  error that isn't found.
 - **A parameter list is a scope** (6.2.1p4). `struct S { ... }`, a first `struct S *` and an enumerator in it end with it, as
   its parameters do, and the body of a definition goes on with them. They go into the undo logs of blocks, where
   `eng->undo_base` says which entries are the list's, and `wf_leave_list_cold` takes them back at the `)`. Those of a
@@ -927,6 +932,19 @@ only then:
   meets no use of a name. The other one binds what its parameter names (`wf_enter_params_cold`).
 - **A tag's body** notes its token at the tag's entry, since some constants are read twice.
 
+**Across scopes** (built) a block's `extern` object or function is noted in `eng->linked`, one entry for a name, with the
+composite type of all such declarations (`wf_note_linked_cold`).
+
+- **Where the block stands** it is compared with the file's declaration, seen or hidden, and with those of other blocks.
+- **At the end of the unit** `wf_check_linked_cold` compares each entry with what the file says by then. So a file-scope
+  declaration never asks whether a block came first.
+- **The type in the block** is the composite one with a declaration that is visible and has linkage. The binding ends
+  with the block. There is no rule any more that a name without a binding counts as declared if it has a symbol.
+- **buster-opt** reads bodies at the end of the file, with the names of their place, through the same functions.
+- **A body that is read again** notes nothing: it was expanded in a caller before, or B1 left it to `-O0`'s copy. Each reading
+  makes the structs of its blocks anew, so `int g(struct own *);` would conflict with itself. The first reading that comes to
+  its end counts, and one that breaks off takes its entries back (`wf_linked_begin`, `wf_linked_end`).
+
 | Checked | Accepted | Refused |
 | --- | --- | --- |
 | Kind | the same typedef, prototype or `struct S;` again | an object, then a function, typedef or enumerator |
@@ -937,8 +955,8 @@ only then:
 | Scope | the same name in an inner block; a block `extern` twice; a block `static`, then an inner `extern`, which is another object | one name for two locals, parameters, members or labels, or for a parameter and a local of the body |
 
 **Order.** `-O0` keeps function bodies in a queue and lowers it before a name that exists changes its meaning, as
-`extern int a[3];` does after `a[]`, since those bodies must not see it. Today it does so for objects, typedefs and
-enumerators, and T4 adds prototypes, such as `int g(int);` after `g()`. New names and completions don't lower the
+`extern int a[3];` does after `a[]`, since those bodies must not see it. It does so for objects, typedefs, enumerators and
+prototypes, such as `int g(int);` after `g()`. New names and completions don't lower the
 queue, because that could cost more than the 1% gate allows. That part, held-back functions and buster-opt are
 [#6172](https://github.com/buster14a/buster/issues/6172)'s, by the rules for [late
 readings](#what-a-late-reading-sees).
@@ -971,7 +989,7 @@ column adds holds.
 | **T1** | The type table and its life, the rule functions, `wf_type_complete`, 15-bit codes, the expression record | `tyex_deep`, `tyex_far`, `wf_generic_types_match_cold`, `wf_fnptr_types_compatible_cold`, the run-time `?:`'s own rule, the clamp in `wf_ty_ptr` | #6077; #6148 at `-O0`; #6153; #6156's `_Generic`; #6157; #6160; #6165; #6169; #6177; #6193; #6194; #6225 | round trips and parity pass. A build with Windows x64's constants agrees with clang for that target on units of `_Static_assert`s: `_Generic`, compatible types, `int` with `long`, `double` with `long double` |
 | **T2** | One declarator reader at `-O0`; the modes of a reading | the dimension loops, the four readers of `(*name)`, `vm_eval`, `vm_params`, `vm_types`, `last_type_code` | the rest of #5784, #5564's declarator group, #6156's two declarators, #6223, #6227 | **built.** Every local, member and file-scope name of the corpora has the type that it had, but for two fixes. Random declarators in 17 places agree with chains of typedefs |
 | **T3** | One specifier table, from the phrase reader's | the second specifier loop | | every keyword set of up to five agrees with clang |
-| **T4** | Entities and bindings; new types instead of changed ones; the queue is lowered before a prototype changes a name | | #5564's redeclaration group, #6224 | the cost on prototypes is measured |
+| **T4** | Entities and bindings; new types instead of changed ones; the queue is lowered before a prototype changes a name | the rule for names without a binding | #6491; #5564's redeclaration group, #6154, #6224 | **built.** the cost on prototypes is measured |
 | **T5** | **built.** 127 parameters (and so more than 64 bits in the three `kr_promoted_mask` fields), nested definitions, 16 dimensions on the readers that #6647 gave one limit | | #5607's pointers, parameters and definitions | 12 levels in any mix |
 | **C1** | Constant values with their designated subobject, the three facts, the arithmetic, on `WfReal` for floating values | the four copies of a cast, `wf_float_val_*` with `wf_f80_*` and `wf_f128_*`, the arithmetic of `#if` | #6112, #6152, #6216, #6218, #6226, #6263, #6266, most of #6155 | **built.** operator × type × type agrees with clang, and so does the record's table of forms: `wf_opt_test --const`, with its inputs in `src/samples/compiler/constants` |
 | **C2** | Static initializers, those with a null pointer constant included; objects with a value | `wf_ac_*`, `wf_float_init_*`, their dispatch | #5983, #6011, #5876, #6084, #6097, #6110, #6163, #6164, item 4 of #5948 | **built.** Random initializers that read random `const` objects agree with clang |

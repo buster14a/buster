@@ -8,76 +8,9 @@
 //
 //
 // T4
-#5564	T4	redecl	int x;	file-then-block	accepted	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);
-#5564	T4	redecl	extern int x;	block	accepted	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);
-#5564	T4	redecl	extern int x;	inner-block	accepted	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);
-#5564	T4	redecl	extern int x;	file-then-block	accepted	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);
-#5564	T4	redecl	extern int x;	block-then-file	accepted	*
-#5564	T4	redecl	extern int x;	two-functions	accepted	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);
-#5564	T4	redecl	static int x;	file-then-block	accepted	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);
-#5564	T4	redecl	int x = 1;	file-then-block	accepted	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);
-#5564	T4	redecl	static int x = 1;	file-then-block	accepted	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);
-#5564	T4	redecl	long x;	file-then-block	accepted	extern int x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);
-#5564	T4	redecl	extern long x;	block	accepted	extern int x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);
-#5564	T4	redecl	extern long x;	inner-block	accepted	extern int x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);
-#5564	T4	redecl	extern long x;	file-then-block	accepted	extern int x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);
-#5564	T4	redecl	extern long x;	block-then-file	accepted	*
-#5564	T4	redecl	extern long x;	two-functions	accepted	extern int x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);
-#5564	T4	redecl	const int x;	file-then-block	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);
-#5564	T4	redecl	extern _Thread_local int x;	block	accepted	extern int x;	extern long x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);
-#5564	T4	redecl	extern _Thread_local int x;	inner-block	accepted	extern int x;	extern long x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);
-#5564	T4	redecl	extern _Thread_local int x;	file-then-block	accepted	extern int x;	extern long x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);
-#5564	T4	redecl	extern _Thread_local int x;	block-then-file	accepted	*
-#5564	T4	redecl	extern _Thread_local int x;	two-functions	accepted	extern int x;	extern long x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);
-#5564	T4	redecl	static _Thread_local int x;	file-then-block	accepted	extern int x;	extern long x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);
-#5564	T4	redecl	extern int x[];	block	accepted	extern int x;	extern long x;	extern _Thread_local int x;	int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);
-#5564	T4	redecl	extern int x[];	inner-block	accepted	extern int x;	extern long x;	extern _Thread_local int x;	int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);
-#5564	T4	redecl	extern int x[];	file-then-block	accepted	extern int x;	extern long x;	extern _Thread_local int x;	int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);
-#5564	T4	redecl	extern int x[];	block-then-file	accepted	*
-#5564	T4	redecl	extern int x[];	two-functions	accepted	extern int x;	extern long x;	extern _Thread_local int x;	int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);
-#5564	T4	redecl	extern int x[3];	block	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[4];	int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);
-#5564	T4	redecl	extern int x[3];	inner-block	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[4];	int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);
-#5564	T4	redecl	extern int x[3];	file-then-block	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[4];	int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);
-#5564	T4	redecl	extern int x[3];	block-then-file	accepted	*
-#5564	T4	redecl	extern int x[3];	two-functions	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[4];	int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);
-#5564	T4	redecl	extern int x[4];	block	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[3];	int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);
-#5564	T4	redecl	extern int x[4];	inner-block	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[3];	int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);
-#5564	T4	redecl	extern int x[4];	file-then-block	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[3];	int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);
-#5564	T4	redecl	extern int x[4];	block-then-file	accepted	*
-#5564	T4	redecl	extern int x[4];	two-functions	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[3];	int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);
-#5564	T4	redecl	int x(void);	block	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(int);	int x(float);	long x(void);
-#5564	T4	redecl	int x(void);	inner-block	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(int);	int x(float);	long x(void);
-#5564	T4	redecl	int x(void);	file-then-block	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(int);	int x(float);	long x(void);
-#5564	T4	redecl	int x(void);	block-then-file	accepted	static int x(void);	static int x(void) { return 1; }	int x(int);	int x(float);	long x(void);
-#5564	T4	redecl	int x(void);	two-functions	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(int);	int x(float);	long x(void);
-#5564	T4	redecl	static int x(void);	file-then-block	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(int);	int x(float);	long x(void);
-#5564	T4	redecl	int x(void) { return 1; }	file-then-block	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(int);	int x(float);	long x(void);
-#5564	T4	redecl	static int x(void) { return 1; }	file-then-block	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(int);	int x(float);	long x(void);
-#5564	T4	redecl	int x();	block	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(float);	long x(void);
-#5564	T4	redecl	int x();	inner-block	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(float);	long x(void);
-#5564	T4	redecl	int x();	file-then-block	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(float);	long x(void);
-#5564	T4	redecl	int x();	block-then-file	accepted	static int x(void);	static int x(void) { return 1; }	int x(float);	long x(void);
-#5564	T4	redecl	int x();	two-functions	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(float);	long x(void);
-#5564	T4	redecl	int x(int);	block	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	int x(float);	long x(void);	const int x(void);
-#5564	T4	redecl	int x(int);	inner-block	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	int x(float);	long x(void);	const int x(void);
-#5564	T4	redecl	int x(int);	file-then-block	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	int x(float);	long x(void);	const int x(void);
-#5564	T4	redecl	int x(int);	block-then-file	accepted	int x(void);	static int x(void);	int x(void) { return 1; }	static int x(void) { return 1; }	int x(float);	long x(void);	const int x(void);
-#5564	T4	redecl	int x(int);	two-functions	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	int x(float);	long x(void);	const int x(void);
-#5564	T4	redecl	int x(float);	block	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	int x();	int x(int);	long x(void);	const int x(void);
-#5564	T4	redecl	int x(float);	inner-block	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	int x();	int x(int);	long x(void);	const int x(void);
-#5564	T4	redecl	int x(float);	file-then-block	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	int x();	int x(int);	long x(void);	const int x(void);
-#5564	T4	redecl	int x(float);	block-then-file	accepted	int x(void);	static int x(void);	int x(void) { return 1; }	static int x(void) { return 1; }	int x();	int x(int);	long x(void);	const int x(void);
-#5564	T4	redecl	int x(float);	two-functions	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	int x();	int x(int);	long x(void);	const int x(void);
-#5564	T4	redecl	long x(void);	block	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	int x();	int x(int);	int x(float);	const int x(void);
-#5564	T4	redecl	long x(void);	inner-block	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	int x();	int x(int);	int x(float);	const int x(void);
-#5564	T4	redecl	long x(void);	file-then-block	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	int x();	int x(int);	int x(float);	const int x(void);
-#5564	T4	redecl	long x(void);	block-then-file	accepted	int x(void);	static int x(void);	int x(void) { return 1; }	static int x(void) { return 1; }	int x();	int x(int);	int x(float);	const int x(void);
-#5564	T4	redecl	long x(void);	two-functions	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	int x();	int x(int);	int x(float);	const int x(void);
-#5564	T4	redecl	const int x(void);	block	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(int);	int x(float);	long x(void);
-#5564	T4	redecl	const int x(void);	inner-block	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(int);	int x(float);	long x(void);
-#5564	T4	redecl	const int x(void);	file-then-block	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(int);	int x(float);	long x(void);
-#5564	T4	redecl	const int x(void);	block-then-file	accepted	static int x(void);	static int x(void) { return 1; }	int x(int);	int x(float);	long x(void);
-#5564	T4	redecl	const int x(void);	two-functions	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(int);	int x(float);	long x(void);
+#5564	T4	redecl	int x(void);	block-then-file	accepted	static int x(void);	static int x(void) { return 1; }
+#5564	T4	redecl	int x();	block-then-file	accepted	static int x(void);	static int x(void) { return 1; }
+#5564	T4	redecl	const int x(void);	block-then-file	accepted	static int x(void);	static int x(void) { return 1; }
 #5564	T4	names	struct S { int a; int a; };	accepted	file
 #5564	T4	names	struct S { int a; struct { int a; }; };	accepted	file
 //

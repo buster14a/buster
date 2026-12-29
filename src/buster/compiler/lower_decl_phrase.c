@@ -519,7 +519,7 @@ static inline __attribute__((always_inline)) void wf_fs_bind_new(WfEngine* eng, 
     {
         eng->types->link_log[eng->link_log_count] = id | (vis << BUSTER_WF_LINK_LOG_VIS_SHIFT);
         eng->link_log_count += 1u;
-        eng->types->ident_link[id] = (uint8_t)vis;
+        eng->types->ident_link[id] = (uint16_t)vis;
     }
     wf_fs_note_dirty(eng->bind_dirty_ids, &eng->bind_dirty_count, id, 1u);
     wf_fs_note_dirty(eng->ty_extra_dirty_ids, &eng->ty_extra_dirty_count, id, extra != 0u ? 1u : 0u);

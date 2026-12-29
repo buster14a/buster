@@ -1468,8 +1468,6 @@ BUSTER_WF_PRESERVE_COLD static void wf_materialize_struct_cold(WfEngine* eng, ui
 BUSTER_WF_PRESERVE_COLD static void wf_materialize_fn_proto_cold(WfEngine* eng, uint32_t name_id);
 BUSTER_WF_COLD static void wf_inl_expand_data_cold(const uint8_t* src_k, const uint32_t* src_d, uint8_t* dst_k, uint32_t* dst_d, uint32_t tc);
 BUSTER_WF_COLD static WfBind wf_bind_block_proto_cold(WfEngine* eng, uint32_t name_id, uint32_t ret_type, uint32_t lp, uint32_t limit);
-BUSTER_WF_COLD static void wf_check_proto_params_cold(WfEngine* eng, uint32_t ret_type, uint32_t first, uint32_t limit);
-BUSTER_WF_COLD static void wf_check_block_proto_cold(WfEngine* eng, uint32_t ret_type, uint32_t lp, uint32_t limit);
 BUSTER_WF_COLD static WfBind wf_bind_block_fn_type_cold(WfEngine* eng, uint32_t name_id, uint32_t fn_ty);
 
 static inline __attribute__((always_inline)) void wf_ensure_struct_parsed(WfEngine* eng, uint32_t sid)
@@ -1591,27 +1589,6 @@ static void wf_fail_no_operand_cold(WfEngine* eng, uint32_t p)
         }
         wf_fail_after_cold(eng, p, "expected an expression");
     }
-}
-
-#if BUSTER_WF_OPT
-// Whether the symbol of ID, a name with no binding, can be there for the optimizer's own call of a library function, which declares nothing:
-// one for a builtin or a copy (#6555).
-BUSTER_WF_COLD
-static bool wf_is_own_library_sym_cold(const WfEngine* eng, uint32_t id)
-{
-    return eng->syms[eng->ident_sym_idx[id]].shndx == SHN_UNDEF &&
-           wf_library_function_find_cold((const char*)wf_ident_ptr(eng, id), (uint32_t)eng->ident_str_len[id]) != NULL;
-}
-#endif
-
-// Whether the unit has a symbol for ID, a name with no binding: it was declared in a form that the binder does not record.
-static inline bool wf_unbound_has_sym(const WfEngine* eng, uint32_t id)
-{
-#if BUSTER_WF_OPT
-    return eng->ident_sym_idx[id] != 0u && !wf_opt_changes_later(eng, id) && !wf_is_own_library_sym_cold(eng, id);
-#else
-    return eng->ident_sym_idx[id] != 0u;
-#endif
 }
 
 // Whether FID in wf_fail_no_member_cold came from a non-identifier token after '.' or '->' (whose data slot holds its
@@ -4739,27 +4716,6 @@ static inline __attribute__((always_inline)) void wf_check_object_type(WfEngine*
     {
         wf_check_object_type_cold(eng, ty, what);
     }
-}
-
-// The type of an object that is declared again, as an array T without a size: with that of KNOWN, the type it has already, if that is the
-// same array with one (C17 6.2.7p4, #6154).
-BUSTER_WF_PRESERVE_COLD
-static WfType wf_composite_array_cold(WfEngine* eng, WfType known, WfType t)
-{
-    return wf_type_is_array(known) && wf_type_compatible(eng, known, t) ? wf_type_composite(eng, t, known) : t;
-}
-
-// The type of the object ID that a block declares with type T.
-static inline __attribute__((always_inline)) WfType wf_composite_array(WfEngine* eng, uint32_t id, WfType t)
-{
-    WfType result = t;
-    if (BUSTER_UNLIKELY((t.word & BUSTER_WF_TY_ARRAY) != 0u && id != 0u && wf_type_byte_size(eng, t.word) == 0u))
-    {
-        const uint8_t kind = wf_bind_sym_kind(eng->binds[id]);
-        const bool object = kind == WF_SYM_GLOBAL_DATA || kind == WF_SYM_GLOBAL_BSS || kind == WF_SYM_TLS;
-        result = object ? wf_composite_array_cold(eng, wf_type_make(wf_val_type(eng->binds[id]), wf_ident_code(eng, id)), t) : t;
-    }
-    return result;
 }
 
 #define BUSTER_WF_INCOMPLETE_OBJECT "an object of incomplete type"
@@ -9045,14 +9001,12 @@ static WfBind wf_func_name_lookup_cold(WfEngine* eng, uint32_t id)
 }
 
 // An identifier with no binding where an expression names an object or function: the current function's `__func__`
-// (wf_func_name_lookup_cold), else undeclared, which fails the unit (#5564). A name the unit already has a symbol for
-// was declared in a form the binder does not record (`static const char *(azHelp[]) = ...` in SQLite's shell.c), so
-// it stays a reference to that symbol.
+// (wf_func_name_lookup_cold), else undeclared, which fails the unit (#5564).
 BUSTER_WF_PRESERVE_END_COLD
 static WfBind wf_func_name_bind_cold(WfEngine* eng, uint32_t id)
 {
     const WfBind result = wf_func_name_lookup_cold(eng, id);
-    if (result == 0u && !wf_unbound_has_sym(eng, id))
+    if (result == 0u)
     {
         wf_fail_undeclared_cold(eng, id, "use of undeclared identifier");
     }
@@ -13792,7 +13746,7 @@ static WfExprOut wf_expr_call_slow_cold(
             {
                 wf_materialize_fn_proto_cold(eng, fid);
             }
-            if (BUSTER_UNLIKELY(fb0 == 0u && !wf_unbound_has_sym(eng, fid)))
+            if (BUSTER_UNLIKELY(fb0 == 0u))
             {
                 wf_fail_undeclared_cold(eng, fid, "call of undeclared function");
             }
@@ -17882,14 +17836,6 @@ static inline __attribute__((always_inline)) void wf_declare_local(WfEngine* eng
     }
     wf_bind_push(eng, id, bind, code);
     eng->undo_at[eng->undo_count - 1u] = at + 1u;
-}
-
-// Declares the function id again in this block, by the declaration at token AT: it means what it does outside.
-static inline void wf_declare_visible_fn(WfEngine* eng, uint32_t id, uint32_t at)
-{
-    // The binding is copied, so the prototype can't wait.
-    wf_materialize_fn_proto_cold(eng, id);
-    wf_declare_local(eng, id, eng->binds[id], wf_ident_code(eng, id), at);
 }
 
 static inline __attribute__((always_inline)) void wf_bind_pop_to(WfEngine* eng, uint32_t mark)
@@ -29595,16 +29541,12 @@ static uint32_t wf_array_literal_init_cold(WfEngine* eng, uint32_t p, uint32_t l
 }
 
 // Declares the function that a declaration in a block has read into ITEM, `int f(char *);`, `F f;` (#5740) or `__typeof__(f) g;`
-// (#6042), at token AT, and reads what stands behind it at P. A binding that makes it a function with a prototype stays, with its linkage; any
-// other is shadowed for the block.
+// (#6042), at token AT, and reads what stands behind it at P (wf_declare_block_fn_cold).
 BUSTER_WF_PRESERVE_COLD_OZ
 static uint32_t wf_lower_block_fn_cold(WfEngine* eng, uint32_t p, uint32_t end, const WfDeclItem* item, bool is_static, uint32_t at)
 {
     const uint8_t* const kinds = eng->tile->kind;
     const uint32_t id = item->name_id;
-    const uint16_t waits = eng->fn_proto_idx[id];
-    // One that waits can stand behind the function that is being read, where it isn't visible.
-    const bool is_visible = wf_bind_sym_kind(eng->binds[id]) == WF_SYM_FUNC && (waits == 0u || wf_proto_is_known(eng, waits)) && wf_fn_has_prototype_cold(eng, id);
     const uint32_t lead_req = eng->decl_req_align;
     if (item->is_function)
     {
@@ -29616,21 +29558,9 @@ static uint32_t wf_lower_block_fn_cold(WfEngine* eng, uint32_t p, uint32_t end, 
         wf_fail_cold(eng, BUSTER_WF_BLOCK_STATIC_FN); // C17 6.7.1p7
     }
     wf_check_block_fn_cold(eng, id, item->type.word);
-    if (!is_visible)
-    {
-        const WfBind bind = item->is_function ? wf_bind_block_proto_cold(eng, id, item->type.word, item->fn_lparen, end)
-                                              : wf_bind_block_fn_type_cold(eng, id, item->type.word);
-        const WfTypeCode code = item->is_function ? item->type.code : wf_type_result(eng, item->type).code;
-        wf_declare_local(eng, id, bind, code, at);
-    }
-    else
-    {
-        wf_declare_visible_fn(eng, id, at);
-        if (item->is_function)
-        {
-            wf_check_block_proto_cold(eng, item->type.word, item->fn_lparen, end);
-        }
-    }
+    const WfBind bind = item->is_function ? wf_bind_block_proto_cold(eng, id, item->type.word, item->fn_lparen, end)
+                                          : wf_bind_block_fn_type_cold(eng, id, item->type.word);
+    wf_declare_block_fn_cold(eng, id, bind, item->is_function ? item->type.code : wf_type_result(eng, item->type).code, at);
     eng->decl_req_align = lead_req;
     p = wf_skip_declarator_attrs(eng, p, end, id, NULL);
     // An aligned typedef of a function type aligns what it declares, as clang has it (#5861).
@@ -29772,7 +29702,7 @@ static uint32_t wf_lower_local_decl_loop_cold(
                 }
                 if (is_extern)
                 {
-                    declared = wf_composite_array(eng, vid, declared);
+                    declared = wf_declare_block_object_cold(eng, vid, declared, is_tls);
                     var_ty = declared.word;
                     dex = declared.code;
                     wf_note_decl_link(eng, vid);
@@ -33665,6 +33595,10 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
         {
             declared = wf_declare_object_again_cold(eng, cur_name, declared, flags, p < count && kinds[p] == WF_TOK_ASSIGN);
         }
+        if (BUSTER_UNLIKELY(unsized_init && !is_static))
+        {
+            wf_note_ident_link(eng, cur_name, BUSTER_WF_LINK_LOG_COUNTED);
+        }
         if (BUSTER_UNLIKELY(unsized_init && !unsized_str && !unsized_brace && !wf_type_array_is_counted(eng, declared)))
         {
             // No declaration has a size, so the array gets the literal's.
@@ -34123,6 +34057,10 @@ static uint32_t wf_lower_global_decl(WfEngine* eng, uint32_t p, uint32_t count, 
                 const uint32_t sym_idx = wf_add_sym_id(eng, name_id, BUSTER_WF_SH_BSS, boff, zsz, sbind, STT_OBJECT);
                 eng->syms[sym_idx].type |= BUSTER_WF_SYM_HAS_VALUE;
                 wf_set_ident_sym_idx(eng, name_id, sym_idx);
+                if (arr_n == 0u && sbind != STB_LOCAL)
+                {
+                    wf_note_ident_link(eng, name_id, BUSTER_WF_LINK_LOG_COUNTED);
+                }
                 wf_set_bind(eng, name_id, wf_bind_sym(WF_SYM_GLOBAL_BSS, aty));
                 wf_note_const_object(eng, sym_idx, wf_type_make(aty, wf_ident_code(eng, name_id)));
                 if (zp < count && kinds[zp] == WF_TOK_SEMI)
@@ -34328,6 +34266,10 @@ static uint32_t wf_lower_global_decl(WfEngine* eng, uint32_t p, uint32_t count, 
                         wf_set_bind(eng, name_id, wf_bind_sym(WF_SYM_GLOBAL_DATA, aty));
                     }
                     wf_set_ident_sym_idx(eng, name_id, sym_idx);
+                    if (arr_n == 0u && sbind != STB_LOCAL)
+                    {
+                        wf_note_ident_link(eng, name_id, BUSTER_WF_LINK_LOG_COUNTED);
+                    }
                     wf_note_const_object(eng, sym_idx, wf_type_make(aty, wf_ident_code(eng, name_id)));
                     if (p < count && kinds[p] == WF_TOK_SEMI)
                     {
@@ -35840,6 +35782,10 @@ static uint32_t wf_try_begin_stream_init_cold(WfEngine* eng, uint32_t count)
                         }
 
                         WfStreamInit* const si = &eng->stream_init;
+                        if (unsized_brace && !pt_st)
+                        {
+                            wf_note_ident_link(eng, cur_name, BUSTER_WF_LINK_LOG_COUNTED);
+                        }
                         si->active = true;
                         si->unsized_brace = unsized_brace;
                         si->known = known;
@@ -36776,10 +36722,6 @@ static void wf_materialize_fn_proto_cold(WfEngine* eng, uint32_t name_id)
 BUSTER_WF_COLD_OZ
 static WfBind wf_bind_block_begin_cold(WfEngine* eng, uint32_t name_id)
 {
-    if (wf_bind_sym_kind(eng->binds[name_id]) == WF_SYM_FUNC)
-    {
-        wf_materialize_fn_proto_cold(eng, name_id);
-    }
     const WfBind prev = eng->binds[name_id];
     if (wf_bind_sym_kind(prev) == WF_SYM_FUNC)
     {
@@ -36792,10 +36734,7 @@ BUSTER_WF_COLD_OZ
 static WfBind wf_bind_block_end_cold(WfEngine* eng, uint32_t name_id, WfBind prev)
 {
     const WfBind result = eng->binds[name_id] | (wf_bind_sym_kind(prev) == WF_SYM_FUNC ? prev & BUSTER_WF_FUNC_LINKAGE_MASK : 0u);
-    if (prev != 0u)
-    {
-        wf_set_bind(eng, name_id, prev);
-    }
+    wf_set_bind(eng, name_id, prev);
     return result;
 }
 
@@ -36824,36 +36763,6 @@ static WfBind wf_bind_block_proto_cold(WfEngine* eng, uint32_t name_id, uint32_t
         }
     }
     return result;
-}
-
-// Checks a redeclared function's parameter list without changing bindings, queued parameter arrays or VM-type flags (#6732).
-BUSTER_WF_COLD
-static void wf_check_proto_params_cold(WfEngine* eng, uint32_t ret_type, uint32_t first, uint32_t limit)
-{
-    if (!eng->failed)
-    {
-        uint32_t pids[BUSTER_WF_MAX_PARAMS];
-        uint32_t ptys[BUSTER_WF_MAX_PARAMS];
-        WfFnParamRes pr = {
-            .dst_pids = pids,
-            .dst_ptys = ptys,
-        };
-        const WfParamParseState saved = wf_param_state_save(eng);
-        (void)wf_parse_fn_params_cold(eng, first, limit, ret_type, &pr);
-        wf_param_state_restore(eng, saved);
-    }
-}
-
-// Checks a block-scope redeclaration's parameter list when the function already has a prototype (#6732).
-BUSTER_WF_COLD
-static void wf_check_block_proto_cold(WfEngine* eng, uint32_t ret_type, uint32_t lp, uint32_t limit)
-{
-    const WfTile* const tile = eng->tile;
-    const uint32_t rp = wf_find_rparen_depth(tile->kind, tile->paren_depth, lp + 1u, limit, tile->paren_depth[lp]);
-    if (rp < limit && tile->kind[rp] == WF_TOK_RPAREN)
-    {
-        wf_check_proto_params_cold(eng, ret_type, lp + 1u, rp + 1u);
-    }
 }
 
 // The signature a function typedef's type fn_ty names (#5598): its return type, and the parameter types and
@@ -39238,7 +39147,9 @@ static void wf_emit_one_deferred_inline_cold(
         eng->cur_param_kr_promoted_mask = (d->inl_flags & BUSTER_WF_INL_KR_PROMOTED) != 0u
                                            ? wf_kr_promoted_mask_cold(eng, d->name_id, eng->cur_param_types, d->nparams)
                                            : (WfParamMask){ 0 };
+        const WfLinkedReading reading = wf_linked_begin(eng, d->name_id);
         wf_lower_function(eng, d->name_id, d->ret_ty, fn_flags, bpos, bpos + d->tok_count - 1u, false);
+        wf_linked_end(eng, &reading, true);
         eng->cur_param_kr_promoted_mask = (WfParamMask){ 0 };
         eng->pragma_pack = unit_pack;
         eng->pragma_fenv_access = unit_fenv;

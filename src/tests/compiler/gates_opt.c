@@ -279,6 +279,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "attr_place", 1u, "", 0u },
     { "auto_type", 3u, "", 0u },
     { "bitfield_promote", 1u, "", 0u },
+    { "block_linkage", 3u, "", 0u },
     { "builtin_args", 1u, "", 0u },
     { "builtin_convert", 93u, "bzhi 131", 113u },
     { "builtin_types", 2u, "", 0u },
