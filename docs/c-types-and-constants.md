@@ -525,8 +525,8 @@ inside one another.
 | Array dimensions through typedefs | from 10 on a struct with one had another layout | any number | |
 | Parameters, arguments and macro parameters | 64, then refused; a macro's others were lost | 128, then refused by name | |
 | Struct definitions inside one another | 16, then refused | 64 with the outermost, then refused by name | |
-| Structs nested in an initializer, `{ 7 }` | automatic: 16, then wrong code, and 24 at `-O2`; static: 63 | the same | 64 for both, then refused by name |
-| the same with every brace | automatic: 16, wrong code at 17, then refused; static: 17, then refused | the same | 64 for both, then refused by name |
+| Structs nested in an initializer, `{ 7 }` | automatic: 16, then wrong code, and 24 at `-O2`; static: 63 | the same | 4,096 open at once, then refused by name; braces 255 deep |
+| the same with every brace | automatic: 16, wrong code at 17, then refused; static: 17, then refused | the same | the same |
 
 T5 found that no row or wider word is needed for any of these. A mask with a bit for each parameter is a `WfParamMask`, and a
 function with more than `BUSTER_WF_PLAIN_SIG_MAX_PARAMS` parameters has a signature, because the short form in its binding has six
@@ -823,18 +823,44 @@ give 0.
 
 ### Where an initializer's values go
 
-One walk gives each subobject in order (offset, type, bit-field) with its value's tokens. The static image, automatic
-stores, element counts and the scratch image all use it, and so does `wf_stream_init_continue_cold`, which stays on
-top.
+One walk, `wf_init_next` in `compiler/lower_initializer.c`, reads an object's initializer and hands out its values one at a
+time: where the value goes (offset, type, and the range it is repeated over) and its tokens. It alone knows what C says about
+the place: braces and those that were left out, designators, ranges, anonymous members, unions, strings, compound literals and
+values in excess. It can stop between two values. A static initializer needs that when a value names a compound literal, whose
+own list comes first, and a long one needs it at the end of a tile.
 
+| Use | A value | A later value for the same subobject first |
+| --- | --- | --- |
+| Static object, `wf_init_global_run_cold` | becomes bytes and relocations | clears the bytes, relocations and waiting labels |
+| Automatic object and literal, `wf_init_local_mem_cold` | is computed and stored | stores zeros |
+| Count of elements, `wf_count_unsized_elems_cold` | is passed over, whole when it has braces | |
+| buster-opt's automatic objects, from O2 on | becomes stores in its IR | |
+
+- **The vector lanes for tables stay,** in front of the walk. They take what they can from its innermost frame, and the walk
+  goes on behind that. In the RAD Debugger 12,000 values of static objects are left for the walk.
+- **`.name = value` has a short way through it,** since most values of automatic objects come so: 19,000 of 21,400 in the RAD
+  Debugger. It looks the member up and leaves the member behind it for a value that has no designator.
+- **The frames are one stack for all walks,** `BUSTER_WF_INIT_FRAMES` of them, in the mapping that has the levels of static
+  initializers. A walk that starts inside another one, for a literal or a statement expression, stands on top of it. So any
+  nesting that braces and types allow has room, and more is refused by name.
+- **Braces around a scalar** open a frame of one element, as braces around an aggregate do. Values in excess, more braces and
+  empty ones need no rules of their own.
+- **A value's tokens end where the list says,** before it is read: at the `,` or `}` outside its own brackets. A reader that
+  stops earlier has found an error.
+- **An expression without braces is a whole structure's value if it has that type,** by one rule for all uses
+  (`wf_init_takes_whole_cold`). Names, calls, members, elements, `*` and `&` in any parentheses are read by their
+  declarations, and the typer reads the rest. It answers alike, but five times more slowly, and the RAD Debugger asks 7,200 times.
 - **A later value clears the subobject first** (6.7.9p19): its bytes, relocations, address leaves and union members
-  ([#6114](https://github.com/buster14a/buster/issues/6114)).
+  ([#6114](https://github.com/buster14a/buster/issues/6114)). One for a part of it leaves the rest, also where an expression
+  gave the whole (C11 DR 413; clang does so after a designator, gcc doesn't).
 - **A range is evaluated once and its block repeated** (`[off, off + len)`, N times). So nested ranges work, and one
   compound literal serves every element ([#5760](https://github.com/buster14a/buster/issues/5760)). GNU C defines the
   once; clang can't compile a range with a side effect.
 - **An array takes a compound literal of its type** as its value, element by element, automatic
   ([#6192](https://github.com/buster14a/buster/issues/6192)) or static ([#6664](https://github.com/buster14a/buster/issues/6664)). A literal's list is
-  always read as the literal's own type.
+  always read as the literal's own type. The count passes over a literal, since counting inside each one would take twice as
+  long for each level of nesting.
+- **Refused:** a designator with an index for a structure, one with a name for an array, and any for a vector, as in clang and gcc.
 
 ## Redeclarations
 
