@@ -14722,6 +14722,16 @@ BUSTER_WF_HOT_BE
 #endif
 static void wf_lower_function_body_fast(WfEngine* eng, const WfTile* tile, uint32_t p, uint32_t body_end);
 
+// The end of the block [s, end) of a statement expression without the empty statements behind its last one: `({ x; ; })` has x's value, as in gcc.
+static inline uint32_t wf_stmt_expr_value_end(const uint8_t* kinds, uint32_t s, uint32_t end)
+{
+    while (end > s + 1u && kinds[end - 1u] == WF_TOK_SEMI && kinds[end - 2u] == WF_TOK_SEMI)
+    {
+        end -= 1u;
+    }
+    return end;
+}
+
 // The register of an immediate `void *` that is 0 but no null pointer constant, as `(const void *)0` is. Any other's is 0.
 #define BUSTER_WF_NOT_NULL_CONSTANT WF_REG_RSP
 
@@ -14792,10 +14802,11 @@ static WfVal wf_eval_stmt_expr_cold(WfEngine* eng, uint32_t p, uint32_t end, uin
     eng->jumps.expr = (WfJumpExpr){ .end = blk_end };
 
     // Check if the final statement before `}` is a value-producing expression statement.
-    uint32_t last_semi = blk_end;
-    if (blk_end > blk_s && kinds[blk_end - 1u] == WF_TOK_SEMI)
+    const uint32_t value_end = wf_stmt_expr_value_end(kinds, blk_s, blk_end);
+    uint32_t last_semi = value_end;
+    if (value_end > blk_s && kinds[value_end - 1u] == WF_TOK_SEMI)
     {
-        last_semi = blk_end - 1u;
+        last_semi = value_end - 1u;
     }
     // A `;` at the block's depth ends a statement. A `}` there may be a compound statement's or a compound literal's, so
     // the statements between the last such `;` and the end are walked forward if there is one.
@@ -14806,15 +14817,15 @@ static WfVal wf_eval_stmt_expr_cold(WfEngine* eng, uint32_t p, uint32_t end, uin
         last_s -= 1u;
         braces = braces || kinds[last_s] == WF_TOK_RBRACE;
     }
-    uint32_t next_s = braces ? wf_stmt_end_cold(kinds, last_s, blk_end) : blk_end;
-    while (next_s < blk_end)
+    uint32_t next_s = braces ? wf_stmt_end_cold(kinds, last_s, value_end) : value_end;
+    while (next_s < value_end)
     {
         last_s = next_s;
-        next_s = wf_stmt_end_cold(kinds, last_s, blk_end);
+        next_s = wf_stmt_end_cold(kinds, last_s, value_end);
     }
 
     bool has_val_expr = false;
-    if (last_semi < blk_end && last_s < last_semi)
+    if (last_semi < value_end && last_s < last_semi)
     {
         // Skip any leading label `lbl:` on the final expression statement (emit it in prefix!).
         while (last_s + 1u < last_semi && kinds[last_s] == WF_TOK_IDENT && kinds[last_s + 1u] == WF_TOK_COLON)
@@ -19035,6 +19046,7 @@ BUSTER_WF_PRESERVE_TAIL_COLD
 static uint32_t wf_stmt_expr_open_cold(WfEngine* eng, uint32_t p, uint32_t end, uint32_t* out_end)
 {
     const uint8_t* const kinds = eng->tile->kind;
+    end = wf_stmt_expr_value_end(kinds, p, end);
     uint32_t last_s = end;
     uint32_t last_e = end;
     while (p < end)
