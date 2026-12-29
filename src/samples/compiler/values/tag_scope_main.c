@@ -24,6 +24,9 @@ long ts_enum_tag_shadow(void);
 long ts_nested_definition(void);
 long ts_defined_in_braces(void);
 long ts_read_again(long x);
+long ts_braces_of_the_function_before(long x);
+long ts_braces_of_the_function_behind(long x);
+long ts_member_of_a_cast(long x);
 
 int main(void)
 {
@@ -40,5 +43,7 @@ int main(void)
     printf("nested %ld\n", ts_nested_definition());
     printf("braces %ld\n", ts_defined_in_braces());
     printf("again %ld %ld\n", ts_read_again(0), ts_read_again(1));
+    printf("functions %ld %ld\n", ts_braces_of_the_function_before(1), ts_braces_of_the_function_behind(1));
+    printf("member %ld\n", ts_member_of_a_cast(1));
     return 0;
 }

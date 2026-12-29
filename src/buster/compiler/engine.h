@@ -3750,23 +3750,6 @@ struct WfLexRun
 // The runs of text without a directive in them that the lexer's last call read (wf_pp_place_of).
 #define BUSTER_WF_MAX_LEX_RUNS 64u
 
-// The last `{` in front of token ASKED that opens a brace depth (compiler/lower_entity.c, wf_brace_around_cold).
-typedef enum
-{
-    WF_BRACE_NONE,     // not asked yet
-    WF_BRACE_SCOPE,    // a block's
-    WF_BRACE_NO_SCOPE, // a type's or an initializer's
-    WF_BRACE_NESTED,   // it stands behind another `{` and is what that one is
-} WfBraceKind;
-#define BUSTER_WF_BRACE_DEPTHS 32u
-typedef struct WfBrace WfBrace;
-struct WfBrace
-{
-    uint32_t at; // or UINT32_MAX if there is none
-    uint32_t asked;
-    WfBraceKind kind;
-};
-
 // Whole-compiler persistent state (all large buffers live in WfSlab; hot ring stays in L1D).
 typedef struct WfEngine WfEngine;
 struct WfEngine
@@ -4691,10 +4674,6 @@ struct WfEngine
     uint32_t type_kept;      // answers
     uint32_t type_slices;       // how often the buffer for bodies that wait has got other tokens
     uint32_t const_depth; // readings of constant expressions inside one another, by wf_ce_expr_cold
-    // By depth, for the tokens of this tile and, if it is the buffer for bodies that wait, of this slice (type_slices). NULL for new tokens.
-    WfBrace braces[BUSTER_WF_BRACE_DEPTHS];
-    const WfTile* braces_tile;
-    uint32_t braces_slice;
     // `__attribute__((overloadable))` / `__attribute__((unavailable))` table (compiler/lower_overload.c, #6927).
     // Lazily mapped on first use; at the tail so no hot field moves.
     struct WfOverloadTable* overloads;

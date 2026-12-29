@@ -18,14 +18,14 @@
 // function body or a parameter list, zero at file scope. (The definition's own `{` is after the tag token, so it does not perturb it.)
 // The braces of another type or of an initializer around it are no block. The declarations of an old-style definition's parameters, which are
 // in neither, have one that no list inside them has.
-static inline uint32_t wf_tag_scope_at(WfEngine* eng, uint32_t tok)
+static inline uint32_t wf_tag_scope_at(const WfEngine* eng, uint32_t tok)
 {
     uint32_t result = 0u;
     if (eng->local_scope_depth != 0u && eng->tile != NULL)
     {
         uint32_t outside = tok;
         const uint32_t all = eng->tile->brace_depth[tok];
-        const uint32_t braces = all > 1u || (all != 0u && eng->list_scope != 0u) ? wf_block_depth_cold(eng, tok, &outside) : all;
+        const uint32_t braces = all > 1u || (all != 0u && eng->list_scope != 0u) ? wf_block_depth_cold(eng->tile, tok, &outside) : all;
         result = (braces << 8) | eng->tile->paren_depth[tok];
         result = result != 0u ? result : UINT32_C(0xff);
         // A parameter list is one scope (C17 6.2.1p4), whatever parentheses the tag has in it: `int (*a)[sizeof(struct S { int x; })]`.
@@ -34545,7 +34545,6 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
         {
             const WfBind* const binds = eng->binds;
             eng->defs_end = 0u;
-            eng->braces_tile = NULL;
             const bool body_pragmas = BUSTER_UNLIKELY(wf_has_pragma(kinds, safe_limit)) && wf_pragma_in_braces_cold(tile, safe_limit);
             eng->tile->body_pragmas = body_pragmas;
             bool in_tile_lazy = is_eof && !eng->multi_tile && eng->inl_def_count == 0u &&

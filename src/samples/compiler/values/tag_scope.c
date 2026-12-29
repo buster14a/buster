@@ -275,3 +275,51 @@ long ts_read_again(long x)
     }
     return result * 100 + (long)sizeof(union un) + (long)sizeof t;
 }
+
+// Two functions whose tokens lie in the same buffer, one behind the other, with braces of other kinds at the same places. What is known about the
+// first one's braces says nothing about those of the second (#6202).
+long ts_braces_of_the_function_before(long x)
+{
+    if (x)
+    {
+        enum
+        {
+            BEFORE = (int)(1.5 * 2) + sizeof(struct tag {
+                char big[5];
+            }),
+        };
+        {
+            x = (long)sizeof(struct tag);
+        }
+        x += BEFORE * (long)sizeof(struct tag);
+    }
+    return x * 100 + (long)sizeof(struct tag);
+}
+
+long ts_braces_of_the_function_behind(long x)
+{
+    long list[2][2] = { { sizeof(struct tag {
+                            char big[5];
+                        }) },
+                        { sizeof(struct tag), x } };
+    {
+        long inner[] = { sizeof(struct tag {
+            char big[11];
+        }) };
+        x = (long)sizeof(struct tag) + inner[0];
+    }
+    return (list[1][0] * 100 + x) * 100 + (long)sizeof(struct tag);
+}
+
+// The size of a member is looked at while nothing reads the struct that it is in.
+long ts_member_of_a_cast(long x)
+{
+    const long cast = (__typeof__(_Alignof(struct {
+        char first;
+        char member[sizeof(struct TsMember {
+            char big[6];
+        })];
+        int last;
+    })))(3 + x);
+    return cast * 100 + (long)sizeof(struct TsMember);
+}
