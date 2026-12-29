@@ -1136,38 +1136,29 @@ static inline __attribute__((always_inline)) uint32_t wf_next_bit_inbounds(const
     return result;
 }
 
+// Eight words at a time from the first on: most bodies end within them, wherever they start. Behind end stands a word with all its bits.
 static inline __attribute__((always_inline)) uint32_t wf_next_bit_long(const uint64_t* mask, uint32_t from, uint32_t end)
 {
-    uint32_t result;
-    if (BUSTER_UNLIKELY(from >= end))
-    {
-        result = end;
-    }
-    else
+    uint32_t result = end;
+    if (BUSTER_LIKELY(from < end))
     {
         uint32_t w = from >> 6;
-        uint64_t bits = mask[w] & (~UINT64_C(0) << (from & 63u));
-        if (BUSTER_LIKELY(bits == 0u))
+        const __m512i first = _mm512_loadu_si512((const void*)(mask + w));
+        __m512i v = _mm512_mask_mov_epi64(first, 1u, _mm512_and_si512(first, _mm512_set1_epi64((long long)(~UINT64_C(0) << (from & 63u)))));
+        uint32_t found = (uint32_t)_mm512_test_epi64_mask(v, v);
+        while (BUSTER_UNLIKELY(found == 0u))
         {
-            w += 1u;
-            for (;;)
-            {
-                const __m512i v = _mm512_loadu_si512((const void*)(mask + w));
-                const uint32_t nz = (uint32_t)_mm512_test_epi64_mask(v, v);
-                if (BUSTER_LIKELY(nz != 0u))
-                {
-                    w += (uint32_t)__builtin_ctz(nz);
-                    bits = mask[w];
-                    break;
-                }
-                w += 8u;
-            }
+            w += 8u;
+            v = _mm512_loadu_si512((const void*)(mask + w));
+            found = (uint32_t)_mm512_test_epi64_mask(v, v);
         }
-        const uint32_t idx = (w << 6) + (uint32_t)__builtin_ctzll(bits);
-        result = idx < end ? idx : end;
+        const uint64_t bits = (uint64_t)_mm_cvtsi128_si64(_mm512_castsi512_si128(_mm512_maskz_compress_epi64((__mmask8)found, v)));
+        const uint32_t at = ((w + _tzcnt_u32(found)) << 6) + (uint32_t)_tzcnt_u64(bits);
+        result = at < end ? at : end;
     }
     return result;
 }
+
 // A top-level close and a top-level semicolon never share a lane.
 // The ordinary case starts inside a brace pair so the first top-level
 // boundary is the wanted close. Retain the general search, including
