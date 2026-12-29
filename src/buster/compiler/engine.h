@@ -140,9 +140,11 @@ __asm__(
 #define BUSTER_WF_PRESERVE_WARM_OZ __attribute__((noinline, minsize, section(".text.wf_warm_be")))
 #define BUSTER_WF_PRESERVE_WARM_PM __attribute__((noinline, preserve_most, minsize, section(".text.wf_warm_be")))
 #define BUSTER_WF_PRESERVE_WARM_FE __attribute__((noinline, preserve_most, section(".text.wf_warm_fe")))
-#define BUSTER_WF_PRESERVE_COLD __attribute__((noinline, cold, preserve_most, minsize))
-#define BUSTER_WF_PRESERVE_COLD_OZ __attribute__((noinline, cold, preserve_most, minsize))
-#define BUSTER_WF_COLD_OZ __attribute__((noinline, cold, minsize))
+// The three for .text.unlikely. have no `minsize`, whatever their names say: a few hundred of these functions do run, once a declaration or an
+// expression of some kind, and took 0.2% to 0.8% more of the lowering's instructions with it. The file is 18 KB larger without.
+#define BUSTER_WF_PRESERVE_COLD __attribute__((noinline, cold, preserve_most))
+#define BUSTER_WF_PRESERVE_COLD_OZ __attribute__((noinline, cold, preserve_most))
+#define BUSTER_WF_COLD_OZ __attribute__((noinline, cold))
 #define BUSTER_WF_PRESERVE_FE_COLD __attribute__((noinline, cold, preserve_most, section(".text.wf_cold")))
 #define BUSTER_WF_PRESERVE_TAIL_COLD __attribute__((noinline, cold, preserve_most, section(".text.wf_cold_tail")))
 #define BUSTER_WF_PRESERVE_END_COLD __attribute__((noinline, cold, preserve_most, section(".text.wf_cold_end")))
@@ -1186,7 +1188,17 @@ BUSTER_WF_COLD_OZ BUSTER_MAYBE_UNUSED
 static uint32_t wf_ty_ptr_slow_cold(uint32_t base)
 {
     uint32_t result;
-    if ((base & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_PTR_MASK || (wf_ty_is_fnptr(base) && (base & 3u) == 0u))
+    const uint32_t depth_bits = base & BUSTER_WF_TY_PTR_MASK;
+    if (BUSTER_LIKELY(depth_bits != 0u && depth_bits != BUSTER_WF_TY_PTR_MASK && (base & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY)) == 0u))
+    {
+        // A pointer to a pointer: nearly all that comes here, and one more level is all that its word changes.
+        result = base + (1u << BUSTER_WF_TY_PTR_SHIFT);
+    }
+    else if (BUSTER_LIKELY(base == wf_ty_void()))
+    {
+        result = 3u | (1u << BUSTER_WF_TY_PTR_SHIFT);
+    }
+    else if ((base & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_PTR_MASK || (wf_ty_is_fnptr(base) && (base & 3u) == 0u))
     {
         result = BUSTER_WF_TY_DEEP_POINTER;
     }
