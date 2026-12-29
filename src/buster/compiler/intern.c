@@ -1482,9 +1482,10 @@ static bool wf_l2_grow_cold(WfEngine* eng)
     return ok;
 }
 
-// Compact 8-way AVX2 L2 probe & insert exclusively for >24B identifiers; mode: 0=raw id, 1=baked.
-BUSTER_WF_WARM_FE
-static uint64_t wf_intern_l2(WfEngine* restrict eng, const uint8_t* restrict p, uint32_t len, uint32_t hash, uint32_t mode)
+// Finds a name of more than 24 bytes, or makes its identifier, whatever there is to do for that. Returns its number and, for MODE 1, above
+// that its kind.
+BUSTER_WF_PRESERVE_FE_COLD
+static uint64_t wf_intern_l2_slow_cold(WfEngine* restrict eng, const uint8_t* restrict p, uint32_t len, uint32_t hash, uint32_t mode)
 {
     uint64_t result;
     bool done = false;
@@ -1663,6 +1664,65 @@ static uint64_t wf_intern_l2(WfEngine* restrict eng, const uint8_t* restrict p, 
                 result = (uint64_t)found_id;
             }
         }
+    }
+    return result;
+}
+
+// Finds a name of more than 24 bytes or makes its identifier, as wf_t1_intern_24_entry_cold does for a shorter one. A set has eight hashes and
+// eight identifiers with their lengths. If one of the hashes is the name's, its identifier's name is compared, 64 bytes at once, and what is
+// longer goes the slow way, as another name with the same hash does.
+BUSTER_WF_WARM_FE
+static uint64_t wf_intern_l2(WfEngine* restrict eng, const uint8_t* restrict p, uint32_t len, uint32_t hash, uint32_t mode)
+{
+    const uint32_t at = hash & eng->l2_mask;
+    WfL2Set* const set = eng->l2_idents + at;
+    const __m256i hashes = _mm256_load_si256((const __m256i*)set->hash);
+    const uint32_t held = _cvtmask8_u32(_mm256_cmpeq_epi32_mask(hashes, _mm256_set1_epi32((int)hash)));
+    const uint32_t places = held | _cvtmask8_u32(_mm256_testn_epi32_mask(hashes, hashes)) << 8;
+    const uint32_t place = _tzcnt_u32(places);
+    const uint32_t way = place & 7u;
+    const bool is_new = (place & 8u) != 0u;
+    const uint32_t old = wf_loaded(set->id_len[way]);
+    const __mmask64 bytes = _cvtu64_mask64(_bzhi_u64(UINT64_MAX, len < 64u ? len : 64u));
+    const __m512i name = _mm512_maskz_loadu_epi8(bytes, p);
+    const uint8_t* const old_name = wf_ident_ptr(eng, is_new ? 0u : old & 0xfffffu);
+    const bool other = (_mm512_cmpneq_epi8_mask(name, _mm512_maskz_loadu_epi8(bytes, old_name)) != 0u) | (old >> 20 != len);
+    const uint32_t id = eng->ident_count + 1u;
+    const bool room = (id < eng->ident_cap) & (eng->str_pool_used + 192u <= eng->str_pool_cap) & (eng->l2_used < (eng->l2_mask + 1u) * 6u);
+    uint64_t result;
+    if (BUSTER_LIKELY((places != 0u) & (len <= 64u) & room & (is_new ? wf_name_is_plain(eng, hash) : !other)))
+    {
+        const uintptr_t src_off = (uintptr_t)p - (uintptr_t)eng->src;
+        const uint32_t pool = eng->str_pool_used;
+        // A process that compiles one file leaves the name in src, if it is there.
+        const bool in_src = eng->names_in_src && src_off >= eng->src_piece && src_off + len <= (eng->src == eng->src_arena ? (uint64_t)eng->src_arena_used : eng->src_len);
+        if (!in_src)
+        {
+            _mm512_storeu_si512((void*)(eng->str_pool + pool), name);
+            eng->str_pool[pool + len] = 0u;
+            eng->str_pool_used = pool + (is_new ? len + 1u : 0u);
+        }
+        eng->ident_str_off[id] = in_src ? BUSTER_WF_IDENT_SRC_BIT | (uint32_t)src_off : pool;
+        eng->ident_str_len[id] = (uint16_t)len;
+        eng->ident_count += is_new;
+        eng->l2_used += is_new;
+        const uint32_t entry = __builtin_unpredictable(is_new) ? len << 20 | id : old;
+        set->hash[way] = hash;
+        set->id_len[way] = entry;
+        // The list of the sets in use, for the next unit's reset: 4097 stands for one that is full.
+        const uint32_t noted = eng->l2_dirty_count;
+        eng->l2_dirty_sets[noted < 4095u ? noted : 4095u] = (uint16_t)at;
+        const uint32_t now = noted + (place == 8u);
+        eng->l2_dirty_count = now <= 4095u ? now : 4097u;
+        const uint32_t found = entry & 0xfffffu;
+        const uint64_t macro = (eng->is_macro_bits[found >> 6] >> (found & 63u)) & eng->has_macros;
+        const uint64_t kind = wf_kw_kind_for_eng(eng, found);
+        const uint64_t above = (__builtin_unpredictable(macro != 0u) ? (uint64_t)WF_TOK_MACRO_IDENT : kind) << 32;
+        result = found | (mode != 0u ? above : 0u);
+    }
+    else
+    {
+        result = wf_intern_l2_slow_cold(eng, p, len, hash, mode);
     }
     return result;
 }
@@ -4296,7 +4356,9 @@ static inline uint32_t wf_tile_name_length(const uint8_t* src, uint32_t l)
     return l;
 }
 
-// Dedicated 512-bit ZMM Tier-1L batch interner for >24B identifiers (zero T1 pollution!).
+// The names of more than 24 bytes at the NM tokens in IDXS. Up to 56 bytes have a place of their own each, by the hash, where the last
+// name that went there is with its identifier and kind; the table behind that has all of them (wf_intern_l2). What isn't at its place, as
+// every longer name, keeps its place in src and goes to a list.
 BUSTER_WF_WARM_FE
 static void wf_intern_batch_t1l(WfEngine* eng, uint32_t seg_base, const uint16_t* restrict idxs, uint32_t nm)
 {
@@ -4307,89 +4369,54 @@ static void wf_intern_batch_t1l(WfEngine* eng, uint32_t seg_base, const uint16_t
     const uint8_t* const restrict src = eng->src;
     WfT1LongEntry* const restrict t1l = eng->t1_long;
     const uint32_t t1l_mask = eng->t1l_mask;
-    const uint64_t gen_hi = (uint64_t)eng->t1_gen << 48;
-    const __m512i vmask56_gen = _mm512_setr_epi64(
-        -1LL, -1LL, -1LL, -1LL, -1LL, -1LL, -1LL, (long long)UINT64_C(0xffff000000000000));
-    const __m512i vgen512 = _mm512_set1_epi64((long long)gen_hi);
-    const __m512i vmiss_key = _mm512_set1_epi8(1);
-
-    __m512i* const restrict m_key512 = (__m512i*)tile->work->intern_m_key;
-    uint32_t* const restrict m_off = tile->work->intern_batch_off;
-    uint32_t* const restrict m_hash = tile->work->intern_l2_hash;
-    uint8_t* const restrict l2_j = tile->work->intern_l2_j;
-
+    const uint64_t gen = (uint64_t)eng->t1_gen << 48;
+    const __m512i in_use = _mm512_maskz_set1_epi64(0x80, (long long)gen);
+    const __m512i key_gen = _mm512_setr_epi64(-1, -1, -1, -1, -1, -1, -1, (long long)UINT64_C(0xffff000000000000));
+    uint32_t* const restrict hashes = tile->work->intern_l2_hash;
+    uint8_t* const restrict missed = tile->work->intern_l2_j;
+    uint32_t misses = 0u;
+#pragma clang loop vectorize(disable) unroll(disable)
     for (uint32_t j = 0u; j < nm; j += 1u)
     {
         const uint32_t idx = idxs[j];
-        const uint32_t l = lens[idx];
-        const uint32_t o = datas[idx];
-        m_off[j] = o;
-        if (BUSTER_LIKELY(l <= 56u))
-        {
-            const __m512i vk = _mm512_maskz_mov_epi8((__mmask64)((UINT64_C(1) << l) - 1u), _mm512_loadu_si512((const void*)(src + o)));
-            const uint32_t h = wf_t1l_hash_zmm(vk);
-            __builtin_prefetch(t1l + (h & t1l_mask), 0, 3);
-            _mm512_store_si512((void*)(m_key512 + j), _mm512_mask_blend_epi64((__mmask8)0x80, vk, vgen512));
-            m_hash[j] = h;
-        }
-        else
-        {
-            const uint32_t h = wf_hash_long(src + o, wf_tile_name_length(src + o, l));
-            __builtin_prefetch(eng->l2_idents + (h & BUSTER_WF_L2_MASK), 1, 3);
-            _mm512_store_si512((void*)(m_key512 + j), vmiss_key);
-            m_hash[j] = h;
-        }
+        const uint32_t len = lens[idx];
+        const uint32_t src_off = datas[idx];
+        const uint64_t bytes = _bzhi_u64(UINT64_MAX, len);
+        const __m512i key = _mm512_maskz_loadu_epi8(_cvtu64_mask64(len <= 56u ? bytes : 0u), src + src_off); // no name has none
+        const uint32_t hash = wf_t1l_hash_zmm(key);
+        const WfT1LongEntry* const entry = t1l + (hash & t1l_mask);
+        const __mmask8 differ = _mm512_test_epi64_mask(_mm512_ternarylogic_epi64(_mm512_load_si512((const void*)entry), key, in_use, 0x96), key_gen);
+        const bool miss = _cvtmask8_u32(differ) != 0u;
+        const uint32_t data = wf_loaded(entry->data);
+        datas[idx] = __builtin_unpredictable(miss) ? src_off : data;
+        kinds[idx] = entry->kind;
+        hashes[j] = hash;
+        missed[misses] = (uint8_t)j;
+        misses += miss;
     }
-
-    uint32_t nl2 = 0u;
-    for (uint32_t j = 0u; j < nm; j += 1u)
+    eng->stats.l1_hits += (nm - misses);
+#pragma clang loop vectorize(disable) unroll(disable)
+    for (uint32_t q = 0u; q < misses; q += 1u)
     {
+        const uint32_t j = missed[q];
         const uint32_t idx = idxs[j];
-        const WfT1LongEntry* const el = t1l + (m_hash[j] & t1l_mask);
-        const __m512i ve = _mm512_load_si512((const void*)el);
-        const __m512i vk = _mm512_load_si512((const void*)(m_key512 + j));
-        datas[idx] = el->data;
-        kinds[idx] = el->kind;
-        const uint32_t miss = (uint32_t)(_mm512_test_epi64_mask(_mm512_xor_si512(ve, vk), vmask56_gen) != 0);
-        l2_j[nl2] = (uint8_t)j;
-        nl2 += miss;
-    }
-
-    eng->stats.l1_hits += (nm - nl2);
-
-    if (nl2 != 0u)
-    {
-        for (uint32_t q = 0u; q < nl2 && q < 16u; q += 1u)
+        const uint32_t src_off = datas[idx];
+        const uint32_t len = wf_tile_name_length(src + src_off, lens[idx]);
+        const uint32_t hash = BUSTER_LIKELY(len <= 56u) ? hashes[j] : wf_hash_long(src + src_off, len);
+        const uint64_t dk = wf_intern_l2(eng, src + src_off, len, hash, 1u);
+        const uint32_t id = (uint32_t)dk;
+        const uint8_t kind = (uint8_t)(dk >> 32);
+        datas[idx] = id;
+        kinds[idx] = kind;
+        if (BUSTER_UNLIKELY(eng->pp_has_line_macros && wf_id_needs_dyn_line(eng, id, kind)))
         {
-            __builtin_prefetch(eng->l2_idents + (m_hash[l2_j[q]] & BUSTER_WF_L2_MASK), 1, 3);
+            wf_tile_record_dyn_line_cold(eng, seg_base + idx, src_off);
         }
-        for (uint32_t q = 0u; q < nl2; q += 1u)
+        else if (BUSTER_LIKELY(len <= 56u))
         {
-            if (q + 16u < nl2)
-            {
-                __builtin_prefetch(eng->l2_idents + (m_hash[l2_j[q + 16u]] & BUSTER_WF_L2_MASK), 1, 3);
-            }
-            const uint32_t jq = l2_j[q];
-            const uint32_t idx = idxs[jq];
-            const uint32_t l = wf_tile_name_length(src + m_off[jq], lens[idx]);
-            const uint32_t h = m_hash[jq];
-            const uint64_t dk = wf_intern_l2(eng, src + m_off[jq], l, h, 1u);
-            const uint32_t d = (uint32_t)dk;
-            const uint8_t kd = (uint8_t)(dk >> 32);
-            datas[idx] = d;
-            kinds[idx] = kd;
-            if (BUSTER_UNLIKELY(wf_id_needs_dyn_line(eng, d, kd)))
-            {
-                wf_tile_record_dyn_line_cold(eng, seg_base + idx, m_off[jq]);
-            }
-            else if (BUSTER_LIKELY(l <= 56u))
-            {
-                const uint8_t sk = wf_t1_store_kind(eng, d, kd);
-                const uint64_t sdk = (uint64_t)d | ((uint64_t)sk << 32) | gen_hi;
-                const __m512i vk = _mm512_load_si512((const void*)(m_key512 + jq));
-                const __m512i entry = _mm512_mask_blend_epi64((__mmask8)0x80, vk, _mm512_set1_epi64((long long)sdk));
-                _mm512_store_si512((void*)(t1l + (h & t1l_mask)), entry);
-            }
+            const __m512i key = _mm512_maskz_loadu_epi8(_cvtu64_mask64(_bzhi_u64(UINT64_MAX, len)), src + src_off);
+            const uint64_t entry = (uint64_t)id | ((uint64_t)wf_t1_store_kind(eng, id, kind) << 32) | gen;
+            _mm512_store_si512((void*)(t1l + (hash & t1l_mask)), _mm512_mask_set1_epi64(key, 0x80, (long long)entry));
         }
     }
 }
