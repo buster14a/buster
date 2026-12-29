@@ -2674,6 +2674,10 @@ static const WfVlRow wf_vl_condition[] = {
     { "#define F(x) (x)\n#if 0 && F(defined)\n#endif", NULL, false },
     { "#define F(x) (x)\n#if 0 && F(__has_feature)\n#endif", NULL, false },
     { "#define F(x) 1\n#if F(defined) && F(__has_feature)\n#endif", NULL, true },
+    { "#define F(x) 1\n#define G 0 + F\n#if G(defined) && G(__has_feature) && G(__has_include)\n#endif", NULL, true },
+    { "#define A1 A2\n#define A2 A3\n#define A3 A4\n#define A4 F\n#define F(x) 1\n#if A1(defined)\n#endif", NULL, true },
+    { "#define A1 A2\n#define A2 A3\n#define A3 A4\n#define A4 F\n#define F(x) x\n#if A1(defined(X))\n#endif", NULL, false },
+    { "#define G __has_feature\n#if !G(defined) && !G(__has_feature)\n#endif", NULL, true },
     { "#define F(x) x\n#if F(defined(X))\n#endif", NULL, false },
     { "#define F(x) def##x\n#if 0 && F(ined)\n#endif", NULL, false },
 };

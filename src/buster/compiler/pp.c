@@ -1025,7 +1025,7 @@ static inline bool wf_pp_is_builtin_query_id(const WfEngine* eng, uint32_t id)
             id == eng->has_feature_id || id == eng->has_extension_id ||
             id == eng->has_include_id || id == eng->has_include_next_id
 #if BUSTER_WF_CXX
-            || (eng->cxx.first_query != 0u && cxx_is_query(eng, id))
+            || cxx_is_query(eng, id)
 #endif
            );
 }
@@ -14685,14 +14685,14 @@ static bool wf_pp_if_unknown_query(const WfEngine* eng, uint32_t id)
 }
 #endif
 
-// Whether id is a function-like macro (or an object-like single-identifier alias chain to one), so pre-expansion
+// Whether id is a function-like macro (or an object-like macro chain ending in one), so pre-expansion
 // leaves its parenthesized arguments untouched for the macro expander to prescan or discard.
 BUSTER_WF_COLD_END
 static bool wf_pp_is_func_macro_cold(WfEngine* eng, uint32_t id)
 {
     bool result = false;
     bool more = true;
-    for (uint32_t depth = 0u; depth < 4u && more; depth += 1u)
+    for (uint32_t depth = 0u; depth < 64u && more; depth += 1u)
     {
         const uint32_t mid = wf_pp_id_is_macro_bit(eng, id) ? wf_mid_of(eng, id) : 0u;
         more = false;
@@ -14714,6 +14714,21 @@ static bool wf_pp_is_func_macro_cold(WfEngine* eng, uint32_t id)
                 id = m->single_data;
                 more = true;
             }
+            else if (m->mac_kind == WF_MAC_OBJECT && m->tok_count != 0u)
+            {
+                const uint32_t last = m->tok_start + m->tok_count - 1u;
+                const uint8_t lk = eng->pp_tok_kind[last];
+                const uint32_t ld = eng->pp_tok_data[last];
+                if ((lk == WF_TOK_IDENT || lk == WF_TOK_MACRO_IDENT) && ld != id)
+                {
+                    id = ld;
+                    more = true;
+                }
+            }
+        }
+        else if (depth > 0u && wf_pp_is_active_query_id(eng, id))
+        {
+            result = true;
         }
     }
     return result;
@@ -16621,9 +16636,8 @@ static bool wf_pp_if_id_is_operand(WfEngine* eng, uint32_t id)
 
 // The same for the len bytes at name. A name that is a macro, defined, or an active built-in query is refused here.
 BUSTER_WF_END_OZ
-static bool wf_pp_if_name_is_operand(WfEngine* eng, const uint8_t* name, uint32_t len, bool argument)
+static bool wf_pp_if_name_is_operand(WfEngine* eng, const uint8_t* name, uint32_t len)
 {
-    BUSTER_UNUSED(argument);
     const uint32_t id = wf_pp_if_lookup(eng, name, len);
 #if BUSTER_WF_CXX
     const bool word = len <= BUSTER_CXX_IF_WORD_BYTES && cxx_text_if_word(eng, name, len) != 0u;
