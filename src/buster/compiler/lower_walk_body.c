@@ -48,7 +48,7 @@ static inline __attribute__((always_inline)) uint32_t wf_stmt_expr_warm(WfEngine
 
 #if !BUSTER_WF_WALK_IR
 // The rest of the statement at P, whose first operand is the call with the value V that ends in front of END, and where the next one begins.
-BUSTER_WF_COLD_END
+BUSTER_WF_COLD
 static uint32_t wf_stmt_call_rest_cold(WfEngine* eng, WfVal v, uint32_t p, uint32_t end, uint32_t ctrl_st)
 {
     if (eng->tok_kind[end] != WF_TOK_SEMI)

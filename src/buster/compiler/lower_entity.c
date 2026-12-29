@@ -637,7 +637,7 @@ static void wf_bind_fn_params_cold(WfEngine* eng, uint32_t id, WfType result, co
 
 // The list of the function ID, which declares a tag, was read again for its body, with TYPES for its COUNT parameters. The record is another one by its number, so
 // the parameters that have it get it: the body can call its own function, `int f(struct S { int n; } *p, char (*q)[g()]) { return f(p, q); }`.
-BUSTER_WF_PRESERVE_END_COLD_OZ
+BUSTER_WF_PRESERVE_COLD_OZ
 static void wf_renew_fn_params_cold(WfEngine* eng, uint32_t id, const uint32_t* types, uint32_t count)
 {
     const WfBind b = eng->binds[id];

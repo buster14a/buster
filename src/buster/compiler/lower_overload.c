@@ -1315,7 +1315,7 @@ static bool wf_ov_arg_is_zero_ice_cold(WfEngine* eng, uint32_t as, uint32_t ae)
 }
 
 // Resolve a call `base_id(...)` whose `(` is at lparen inside eng->tile up to limit.
-BUSTER_WF_COLD_END
+BUSTER_WF_COLD
 static uint32_t wf_ov_resolve_direct_call_cold(WfEngine* eng, uint32_t base_id, uint32_t lparen, uint32_t limit)
 {
     uint32_t winner = 0u;
@@ -1657,7 +1657,7 @@ static bool wf_ov_params_same_cold(
 }
 
 // Promote a pre-existing unmarked function `base_id` into candidate 0 of a new overload set `set_idx`.
-BUSTER_WF_COLD_END
+BUSTER_WF_COLD
 static void wf_ov_promote_existing_cold(WfEngine* eng, uint32_t base_id, uint32_t set_idx)
 {
     WfOverloadTable* const t = eng->overloads;

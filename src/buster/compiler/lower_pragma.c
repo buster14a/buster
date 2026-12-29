@@ -41,7 +41,7 @@ struct WfPlaceScan
 };
 
 // What the braces that open at the next token hold.
-BUSTER_WF_COLD_END
+BUSTER_WF_COLD
 static WfPlaceBraces wf_place_braces_cold(const WfPlaceScan* scan)
 {
     const uint8_t last = scan->last;
@@ -68,7 +68,7 @@ static inline bool wf_place_is_old_style(uint8_t next)
 }
 
 // Goes over a token of kind K, which isn't a pragma, before one of kind NEXT.
-BUSTER_WF_COLD_END
+BUSTER_WF_COLD
 static void wf_place_step_cold(WfPlaceScan* scan, uint8_t k, uint8_t next)
 {
     const uint32_t mask = BUSTER_WF_PLACE_DEPTHS - 1u;
@@ -144,7 +144,7 @@ static inline bool wf_is_allow_pragma(uint8_t kind, uint32_t code)
 }
 
 // Whether the tile has a token of `#pragma GCC diagnostic`. Most that have a pragma at all have another one, `#pragma pack` or `#pragma STDC`.
-BUSTER_WF_COLD_END
+BUSTER_WF_COLD
 static bool wf_has_allow_pragma_cold(const WfTile* tile)
 {
     const __m512i v_pragma = _mm512_set1_epi8((char)WF_TOK_PRAGMA_PACK);
@@ -163,7 +163,7 @@ static bool wf_has_allow_pragma_cold(const WfTile* tile)
 
 // Moves the tokens of `#pragma GCC diagnostic` in the tile, whose tokens keep their count, to where lowering takes them. Returns whether one
 // has moved. The tile starts between two declarations, or in the middle of a long initializer (wf_try_begin_stream_init_cold).
-BUSTER_WF_COLD_END
+BUSTER_WF_COLD
 static bool wf_place_pragmas_cold(WfEngine* eng)
 {
     WfTile* const tile = eng->tile;

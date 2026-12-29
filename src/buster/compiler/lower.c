@@ -2863,7 +2863,7 @@ static inline uint32_t wf_ov_set_of(const WfEngine* eng, uint32_t id);
 static inline uint32_t wf_ov_cand_count(const WfEngine* eng);
 BUSTER_WF_COLD static bool wf_ov_is_unavailable_cold(const WfEngine* eng, uint32_t id);
 BUSTER_WF_COLD static void wf_note_unavailable_cold(WfEngine* eng, uint32_t id);
-BUSTER_WF_COLD_END static uint32_t wf_ov_resolve_direct_call_cold(WfEngine* eng, uint32_t base_id, uint32_t lparen, uint32_t limit);
+BUSTER_WF_COLD static uint32_t wf_ov_resolve_direct_call_cold(WfEngine* eng, uint32_t base_id, uint32_t lparen, uint32_t limit);
 BUSTER_WF_COLD static uint32_t wf_ov_resolve_addr_ex_cold(WfEngine* eng, uint32_t base_id, WfType target_ty, bool is_cast);
 BUSTER_WF_COLD static uint32_t wf_ov_resolve_addr_cold(WfEngine* eng, uint32_t base_id, WfType target_ty);
 BUSTER_WF_COLD static uint32_t wf_ov_paren_call_lparen_cold(const WfEngine* eng, uint32_t tok_i, uint32_t limit);
@@ -5918,7 +5918,7 @@ static void wf_note_fn_align_cold(WfEngine* eng, uint32_t name_id, uint32_t want
 
 // Notes that a declaration changes what the name id is bound to, BEFORE, whose type is BEFORE_TYPE, to the type AFTER and the wf_align_code
 // align. The functions that are held back by now are read with the first one.
-BUSTER_WF_PRESERVE_END_COLD_OZ
+BUSTER_WF_PRESERVE_COLD
 static void wf_log_redeclared_cold(WfEngine* eng, uint32_t id, WfBind before, WfType before_type, WfType after, uint32_t align)
 {
     if (eng->redeclared_count < BUSTER_WF_MAX_REDECLARED)
@@ -8290,7 +8290,7 @@ static inline __attribute__((always_inline)) void wf_call_count_check(WfEngine* 
 }
 
 // The same for a call through a value of type TY. What is no pointer to a function can't be called (6.5.2.2p1).
-BUSTER_WF_PRESERVE_END_COLD_OZ
+BUSTER_WF_PRESERVE_COLD_OZ
 static void wf_call_through_check_cold(WfEngine* eng, uint32_t ty, uint32_t nargs)
 {
     if (!wf_ty_is_callable(ty))
@@ -10881,7 +10881,7 @@ static bool wf_cast_invalid_cold(WfEngine* eng, uint32_t src_ty, uint32_t dst_ty
 
 // Whether a pointer S converts to a pointer D: one is `void*`, or both point to compatible types, qualifiers aside. The words have no
 // qualifiers, and clang only warns about those and about integers, or vectors of them, that differ in their sign.
-BUSTER_WF_PRESERVE_END_COLD_OZ
+BUSTER_WF_PRESERVE_COLD_OZ
 static bool wf_pointers_convert_cold(WfEngine* eng, uint32_t d, uint32_t s)
 {
     bool converts = d == s || wf_ty_is_void_pointer(d) || wf_ty_is_void_pointer(s);
@@ -10905,7 +10905,7 @@ static bool wf_pointers_convert_cold(WfEngine* eng, uint32_t d, uint32_t s)
 }
 
 // Whether no conversion takes a value of type SRC to the type DST. ZERO says that the value is the constant 0.
-BUSTER_WF_PRESERVE_END_COLD_OZ
+BUSTER_WF_PRESERVE_COLD_OZ
 static bool wf_convert_invalid_cold(WfEngine* eng, uint32_t dst, uint32_t src, bool zero)
 {
     // A prototype can be older than the body of an enum that it names, and so can an `_Atomic` pointer, whose plain type comes first.
@@ -10998,7 +10998,7 @@ static inline __attribute__((always_inline)) bool wf_convert_invalid(WfEngine* e
 }
 
 // The same out of line, for the value V of a `return`.
-BUSTER_WF_PRESERVE_END_COLD_OZ
+BUSTER_WF_PRESERVE_COLD
 static void wf_convert_value_cold(WfEngine* eng, uint32_t dst, WfVal v)
 {
     (void)wf_convert_invalid(eng, dst, v);
@@ -11006,7 +11006,7 @@ static void wf_convert_value_cold(WfEngine* eng, uint32_t dst, WfVal v)
 
 // An argument of type SRC that no parameter converts, where there is no prototype or behind the last parameter: it needs a value (C17
 // 6.5.2.2p4).
-BUSTER_WF_PRESERVE_END_COLD_OZ
+BUSTER_WF_PRESERVE_COLD
 static void wf_check_open_arg_cold(WfEngine* eng, uint32_t src)
 {
     if (wf_operand_class_cold(eng, src) == WF_OPERAND_VOID && wf_checks_on(eng))
@@ -11024,7 +11024,7 @@ static inline __attribute__((always_inline)) void wf_check_open_arg(WfEngine* en
 }
 
 // The same for an argument and its parameter. A transparent union takes its members, which wf_transparent_member_cold finds.
-BUSTER_WF_PRESERVE_END_COLD_OZ
+BUSTER_WF_PRESERVE_COLD_OZ
 static bool wf_convert_arg_type_invalid_cold(WfEngine* eng, uint32_t dst, uint32_t src, bool zero)
 {
     const uint32_t to = wf_ty_decay_array(eng, dst);
@@ -11035,7 +11035,7 @@ static bool wf_convert_arg_type_invalid_cold(WfEngine* eng, uint32_t dst, uint32
     return !transparent && wf_convert_may_fail(to, from) && wf_convert_invalid_cold(eng, to, src == BUSTER_WF_TY_OV_SENTINEL ? src : from, zero);
 }
 
-BUSTER_WF_PRESERVE_END_COLD_OZ
+BUSTER_WF_PRESERVE_COLD_OZ
 static bool wf_convert_arg_invalid_cold(WfEngine* eng, uint32_t dst, WfVal v)
 {
     const bool literal = (v & (BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_IMM | BUSTER_WF_VAL_STACK)) == (BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_IMM);
@@ -16973,7 +16973,7 @@ static WfVal wf_expr_cassign_cold(WfEngine* eng, uint8_t tok, WfVal lv, WfVal rv
 // `=` between a pointer and another type, for wf_expr_binop_io_cold: an integer, `void*`, or what doesn't convert. Between a pointer and `void*` it does
 // what the inlined assignment does between two pointers of one type: a value whose slot has no register of its own stays in its register, and the others end
 // in DST. An operand that was deep has no slot here.
-BUSTER_WF_PRESERVE_END_COLD_OZ
+BUSTER_WF_PRESERVE_COLD_OZ
 static WfVal wf_expr_assign_pointer_cold(WfEngine* eng, WfVal lv, WfVal rv, uint8_t dst)
 {
     const uint32_t lv_ty = wf_val_type(lv);
@@ -18231,7 +18231,7 @@ static uint32_t wf_expr_lparen_rare_cold(WfEngine* eng, uint32_t p, uint32_t end
 
 // Reads the floating literal at token P as the integer 0 if the cast to the integer type CTY in front of it gives that: `(int)0.0` is an
 // integer constant expression (C17 6.6p6), and so a null pointer constant. `(_Bool)0.5` is 1.
-BUSTER_WF_PRESERVE_END_COLD_OZ
+BUSTER_WF_PRESERVE_COLD
 static void wf_cast_zero_literal_cold(WfEngine* eng, uint32_t cty, uint32_t p)
 {
     const uint32_t at = eng->tile->data[p];
@@ -21454,7 +21454,7 @@ static inline const WfBuiltinSig* wf_builtin_sig_at(const WfEngine* eng, uint32_
 
 // X, the operand [s, end) that is converted to a type with the word DST, with its flag for a null pointer constant if DST is a pointer:
 // besides a literal, `1 - 1` and an enumerator are integer constant expressions (C17 6.3.2.3p3).
-BUSTER_WF_PRESERVE_END_COLD_OZ
+BUSTER_WF_PRESERVE_COLD
 static WfExprInfo wf_expr_null_constant_cold(WfEngine* eng, uint32_t dst, WfExprInfo x, uint32_t s, uint32_t end)
 {
     int64_t value = 1;
@@ -21469,7 +21469,7 @@ static WfExprInfo wf_expr_null_constant_cold(WfEngine* eng, uint32_t dst, WfExpr
 // Begins to type the call in the postfix frame at TOP, of the function NAME, or if that is 0 of the value *X_IO, with the arguments
 // [first, end): *X_IO is then its result. The count of the arguments is checked here (C17 6.5.2.2p2), and with a prototype each of them is
 // typed in the next frame, for its conversion. Returns whether that frame is there.
-BUSTER_WF_PRESERVE_END_COLD_OZ
+BUSTER_WF_PRESERVE_COLD_OZ
 static bool wf_type_call_open_cold(WfEngine* eng, WfTypeFrame* frames, uint32_t top, uint32_t name, uint32_t first, uint32_t end, bool picked, WfExprInfo* x_io)
 {
     const uint8_t* const kinds = eng->tile->kind;
@@ -29138,7 +29138,7 @@ static void wf_fail_return_cold(WfEngine* eng, bool has_value)
 }
 
 // A `default` if IS_DEFAULT, or a `case`, that belongs to no switch (C17 6.8.1p2), or the second `default` of the one that it is in (6.8.4.2p3).
-BUSTER_WF_PRESERVE_END_COLD_OZ
+BUSTER_WF_PRESERVE_COLD
 static void wf_fail_switch_label_cold(WfEngine* eng, bool is_default, bool in_switch)
 {
     if (wf_checks_on(eng))
@@ -37940,7 +37940,7 @@ static void wf_name_deferred_fn_cold(WfEngine* eng, uint32_t tid)
 
 // Reads the prototypes that wait among those that functions got in the entries [first, last) of the log, before the entries are rewound: nothing is to bind
 // such a function again while its earlier type stands in.
-BUSTER_WF_PRESERVE_END_COLD_OZ
+BUSTER_WF_PRESERVE_COLD
 static void wf_read_late_prototypes_cold(WfEngine* eng, uint32_t first, uint32_t last)
 {
     for (uint32_t i = first; i < last; i += 1u)

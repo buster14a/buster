@@ -39,7 +39,7 @@
 __attribute__((noinline, section(".text.wf_opt_b1")))
 static WfB1Val wf_sink_walk_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
 #elif BUSTER_WF_WALK_REST
-BUSTER_WF_COLD_END_OZ
+BUSTER_WF_COLD_OZ
 static WfExprOut wf_eval_rest_cold(WfEngine* eng, WfVal first, uint32_t p, uint32_t d_osp)
 #else
 BUSTER_WF_HOT_BE_PM
