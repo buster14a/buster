@@ -36514,14 +36514,13 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
 static inline bool wf_inl_has_def(const WfEngine* eng, uint32_t name_id)
 {
     const WfDeferredInline* const defs = (const WfDeferredInline*)eng->inl_defs;
+    const uint32_t count = eng->inl_def_count;
     bool found = false;
-    for (uint32_t di = 0u; !found && di < eng->inl_def_count; di += 1u)
+    for (uint32_t di = wf_find_word(eng->inl_names, count, name_id); !found && di < count;)
     {
-        if (defs[di].name_id == name_id)
-        {
-            found = (defs[di].inl_flags & BUSTER_WF_INL_C99_ONLY) == 0u ||
-                    wf_bind_fn_needs_extdef(eng->binds[name_id]);
-        }
+        found = (defs[di].inl_flags & BUSTER_WF_INL_C99_ONLY) == 0u || wf_bind_fn_needs_extdef(eng->binds[name_id]);
+        di += 1u;
+        di += wf_find_word(eng->inl_names + di, count - di, name_id);
     }
     return found;
 }
@@ -36995,46 +36994,45 @@ static bool wf_asm_undef_set_matches_cold(const WfEngine* eng, const WfAsmUndefS
     return found;
 }
 
-// Whether one of the SET's names may be that of a function that waits: a few look-ups in place of a comparison for each function that waits, of which a
-// unit with <immintrin.h> has thousands. One with an assembler name of its own is asked for all the same.
-BUSTER_WF_PRESERVE_COLD
-static bool wf_asm_undef_set_waits_cold(const WfEngine* eng, const WfAsmUndefSet* set)
-{
-    const WfDeferredInline* const defs = (const WfDeferredInline*)eng->inl_defs;
-    bool waits = set->overflow;
-    for (uint32_t k = 0u; k < set->count && !waits; k += 1u)
-    {
-        const uint8_t* const name = (const uint8_t*)set->names[k];
-        const uint32_t len = set->lens[k];
-        const uint32_t id = wf_lookup_ident_ro_len_hash(eng, name, len, len <= 24u ? wf_hash_24_u32(name, len) : wf_hash_long(name, len));
-        waits = id != 0u && eng->ident_sym_idx[id] == 0u && wf_inl_has_def(eng, id);
-    }
-    uint32_t renamed = 0u;
-    for (uint32_t di = 0u; di < eng->inl_def_count; di += 1u)
-    {
-        renamed |= eng->ident_asm_off[defs[di].name_id];
-    }
-    return waits || renamed != 0u;
-}
-
 // Names deferred static/inline functions whose ELF linker name is referenced via another identifier's __asm__ label (#6659).
 BUSTER_WF_PRESERVE_COLD
 static bool wf_name_asm_referenced_inlines_cold(WfEngine* eng)
 {
     WfAsmUndefSet set;
     bool named = false;
-    if ((wf_asm_undef_set_init_cold(eng, &set) || wf_asm_any_plain_undef_match_cold(eng)) && wf_asm_undef_set_waits_cold(eng, &set))
+    if (wf_asm_undef_set_init_cold(eng, &set) || wf_asm_any_plain_undef_match_cold(eng))
     {
-        const WfDeferredInline* const defs = (const WfDeferredInline*)eng->inl_defs;
-        for (uint32_t di = 0u; di < eng->inl_def_count; di += 1u)
+        // A function without an assembler name matches by its own name alone. So hardly any of those that wait is asked, of which a unit with
+        // <immintrin.h> has thousands.
+        uint32_t ids[sizeof(set.names) / sizeof(set.names[0])];
+        for (uint32_t k = 0u; k < set.count; k += 1u)
         {
-            const uint32_t tid = defs[di].name_id;
-            if (!defs[di].emitted && eng->ident_sym_idx[tid] == 0u &&
-                ((defs[di].inl_flags & BUSTER_WF_INL_C99_ONLY) == 0u || wf_bind_fn_needs_extdef(eng->binds[tid])) &&
-                wf_asm_undef_set_matches_cold(eng, &set, tid))
+            const uint8_t* const name = (const uint8_t*)set.names[k];
+            const uint32_t len = set.lens[k];
+            ids[k] = wf_lookup_ident_ro_len_hash(eng, name, len, len <= 24u ? wf_hash_24_u32(name, len) : wf_hash_long(name, len));
+        }
+        const WfDeferredInline* const defs = (const WfDeferredInline*)eng->inl_defs;
+        for (uint32_t from = 0u; from < eng->inl_def_count; from += 16u)
+        {
+            const __mmask16 rows = wf_first_rows(eng->inl_def_count - from);
+            const __m512i names = _mm512_maskz_loadu_epi32(rows, eng->inl_names + from);
+            const __m512i labels = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), rows, names, (const void*)eng->ident_asm_off, 4);
+            uint32_t asked = set.overflow ? rows : _mm512_test_epi32_mask(labels, labels);
+            for (uint32_t k = 0u; k < set.count; k += 1u)
             {
-                wf_name_deferred_fn_cold(eng, tid);
-                named = true;
+                asked |= _mm512_mask_cmpeq_epi32_mask(rows, names, _mm512_set1_epi32((int)ids[k]));
+            }
+            for (; asked != 0u; asked &= asked - 1u)
+            {
+                const uint32_t di = from + (uint32_t)__builtin_ctz(asked);
+                const uint32_t tid = defs[di].name_id;
+                if (!defs[di].emitted && eng->ident_sym_idx[tid] == 0u &&
+                    ((defs[di].inl_flags & BUSTER_WF_INL_C99_ONLY) == 0u || wf_bind_fn_needs_extdef(eng->binds[tid])) &&
+                    wf_asm_undef_set_matches_cold(eng, &set, tid))
+                {
+                    wf_name_deferred_fn_cold(eng, tid);
+                    named = true;
+                }
             }
         }
     }
