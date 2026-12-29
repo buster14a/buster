@@ -59,6 +59,7 @@ a name can be. The tables are in `predefs.h`, made by `buster-wf --dump-baked-pr
 | 256-bit instead of 512-bit multiplications | no difference |
 | the predefined tables for single names | 0.1% at most, for 50 lines |
 | a set of short names read whole, as 512 bits | llvm-mca for Zen 5: 20 instead of 24 cycles for 8 names, a third slower on the Intel model. Not timed; 0.1% of a row at best |
+| a new name in two loops (64 names prepared, then placed; found or new chosen by a compress; the slow ways outside the loop) | see "The first meeting of a name" |
 | number and kind through a general register | 16 more instructions for 8 names, 28 instead of 24 cycles |
 
 llvm-mca's limit of the short look-up is the port pair for stores and moves out of vectors: 3 cycles a name. So the hot loop for short names gained nothing
@@ -68,7 +69,7 @@ in that model (4.3 cycles a name, 4.2 before), the one for medium names nearly h
 
 1. **What is written before it is known to be needed.** The next identifier's offset, length and text are written for names that turn out to be known. Nobody else may own
    that place. In the pipe two threads did. Now the front end's engine alone has the tables, and the lowering asks it under a lock (`wf_lower_name_cold`, `wf_dr_pipe_names`).
-2. **The list of short sets in use** (`wf_note_t1s_set`). The reset clears only these, so whoever fills a set's first place has to note it, by this
+2. **The lists of sets in use** (`wf_note_set`). The reset clears only these, so whoever fills a set's first place has to note it, by this
    one rule. Two rules made a batch give a file the names of an earlier one (`4a3b3674`, `wf_test_noted_name_sets`). `t1s_dirty_count` is at most 2,047, or 2,049 for "all".
 3. **Kind 0 means "missed"** between the look-ups and `wf_intern_missed`, in the block's tokens only.
 4. **The filters.** Each way to make an identifier calls `wf_note_named` or, in the lists, ORs the bits itself: a name that is missing there can get a `#define` that waits
@@ -88,10 +89,36 @@ With `research/wf0c-next/tools/bignames.py` it finds fault 2 in one of 200 batch
 - The lists of misses exist three times for each length: one file with waiting names, one file without, a batch (8 KB together). The second could go
   if a large file can pay for the questions of the first. Not measured.
 - An entry's length (`len << 40`) is written by the slow ways and `wf_t1s_update_kind`, not by the fast ones. I found nobody who reads it.
-- `intern.c` has 5,943 lines, 5,782 at the start; all code for names has 37.9 KB, 34.6 before.
+- Done since: the two loops over a tile's blocks are one, and the two lists of sets in use have one rule (`1fffc961`, by the declarations worker and me; 96 lines less).
 
 ## Not sure
 
 - Where the difference between the model and the 9700X comes from: 2 to 3.5% on the single files in the model, 1.0 to 2.2% measured.
 - Whether short names' look-up gains from the 512-bit set on Zen 5. It would take a run of its own, for 0.1%.
 - One thing where main is wrong and this is right: after a file with `#define __float128 int`, main refuses `__float128` as a type in the batch's next file.
+
+## The first meeting of a name in a small process
+
+`#include <stdio.h>` alone: 1.153 M instructions, 177,000 of them (15%) for names, 78,000 in the two lists of missed names (271 short ones at 125, 304 medium ones at 146). Of the
+131 on a medium name's common path 31 move values to and from the stack. By hand I count some 66 that a short name needs, 16 before and 50 at its set. If both lists got there, the
+process would have 3% fewer instructions, 1.8% of its user cycles at the prices of `h24` and later (0.235 an instruction, 29 a misprediction, 10.5 an L1I miss).
+
+It doesn't get there. Three versions for the short names, each with the one before:
+
+| version | instructions a list of 271 names | the process, new prices |
+|---|---|---|
+| now | 34,032 | 445,847 |
+| 64 names prepared before the first is placed | 33,746 | 448,917 |
+| and the entry chosen by a compress | 34,085 | 448,965 |
+| and the slow ways outside the loop | 31,042 | 448,321 |
+
+The groups aren't full (six of eight names), and preparing them costs 30 instructions a name. What the last one saves, 0.2 to 0.3% of the instructions with one process a file, it loses in L1I misses,
+and in large files its loop takes 14% more. So a third isn't in sight, and this stays as it is. The misses were counted without a new layout for each version.
+
+## `--wf-pipe`
+
+The two threads shared the tables of names, and the lowering makes names, too: library functions', and those in attributes' strings. So a number or a place went to two
+names, in main as well (seven of Lua's files at some tile sizes). Now the front end's engine alone has the tables, and the lowering asks it under a lock (`32b47d29`).
+Making the fixed names before the threads start, and refusing the others, would have refused each `alias` or `visibility` behind the first tile.
+Binary128 literals behind the first tile were 0. A list of all fields that the front end's thread changes, over 823 files, shows no other that the lowering reads.
+Left as it is in main: six samples with pragmas or a splice inside a body are refused at tiles of 16 or 40 tokens, which only tests set.

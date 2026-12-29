@@ -1158,18 +1158,27 @@ static void wf_t1s_grow_cold(WfEngine* eng)
     }
 }
 
-// Notes that a unit uses short-name set SET, if FIRST says that it is the first to. The list is for the next unit's reset, which clears no other
-// sets: whoever fills a set's first place has to call this. 2049 stands for a list that is full, as it always is where no unit follows, and
-// where a set's number may not fit into an entry. Such a process doesn't touch the list's page.
+// Notes in LIST, which has NOTED of MOST entries, that a unit uses set SET, if FIRST says that it is the first to. The next unit's reset clears the
+// sets of the list and no others, so whoever fills a set's first place has to call this. MOST + 2 stands for a list that is full, as that of
+// the short names always is where no unit follows, and where a set's number may not fit into an entry. Then the list's page isn't touched.
+static inline __attribute__((always_inline)) void wf_note_set(uint16_t* list, uint32_t* noted, uint32_t most, uint32_t set, bool first)
+{
+    const uint32_t at = *noted;
+    if (at <= most)
+    {
+        list[at] = (uint16_t)set;
+        *noted = at + first <= most ? at + first : most + 2u;
+    }
+}
+
 static inline __attribute__((always_inline)) void wf_note_t1s_set(WfEngine* eng, uint32_t set, bool first)
 {
-    const uint32_t noted = eng->t1s_dirty_count;
-    if (noted <= 2047u)
-    {
-        eng->t1s_dirty_sets[noted] = (uint16_t)set;
-        const uint32_t now = noted + first;
-        eng->t1s_dirty_count = now <= 2047u ? now : 2049u;
-    }
+    wf_note_set(eng->t1s_dirty_sets, &eng->t1s_dirty_count, 2047u, set, first);
+}
+
+static inline __attribute__((always_inline)) void wf_note_l2_set(WfEngine* eng, uint32_t set, bool first)
+{
+    wf_note_set(eng->l2_dirty_sets, &eng->l2_dirty_count, 4095u, set, first);
 }
 
 // Finds a name of at most 8 bytes, or makes its identifier, whatever there is to do for that. Returns its entry, with the highest bit set for
@@ -1551,17 +1560,7 @@ static uint64_t wf_intern_l2_slow_cold(WfEngine* restrict eng, const uint8_t* re
                 {
                     set->hash[w] = hash;
                     eng->l2_used += 1u;
-                    if (w == 0u)
-                    {
-                        if (eng->l2_dirty_count < 4096u)
-                        {
-                            eng->l2_dirty_sets[eng->l2_dirty_count++] = (uint16_t)set_idx;
-                        }
-                        else
-                        {
-                            eng->l2_dirty_count = 4097u;
-                        }
-                    }
+                    wf_note_l2_set(eng, set_idx, w == 0u);
                     const uint32_t plen = len < 4095u ? len : 4095u;
                     set->id_len[w] = (plen << 20) | (ins_id & 0xfffffu);
                     found_id = ins_id;
@@ -1622,17 +1621,7 @@ static uint64_t wf_intern_l2_slow_cold(WfEngine* restrict eng, const uint8_t* re
                         eng->ident_str_len[new_id] = (uint16_t)len;
                         set->hash[w] = hash;
                         eng->l2_used += 1u;
-                        if (w == 0u)
-                        {
-                            if (eng->l2_dirty_count < 4096u)
-                            {
-                                eng->l2_dirty_sets[eng->l2_dirty_count++] = (uint16_t)set_idx;
-                            }
-                            else
-                            {
-                                eng->l2_dirty_count = 4097u;
-                            }
-                        }
+                        wf_note_l2_set(eng, set_idx, w == 0u);
                         const uint32_t plen = len < 4095u ? len : 4095u;
                         set->id_len[w] = (plen << 20) | (new_id & 0xfffffu);
                         if (BUSTER_LIKELY(mode != 0u && new_id > BUSTER_WF_ASM_KW_ID))
@@ -1723,11 +1712,7 @@ static uint64_t wf_intern_l2(WfEngine* restrict eng, const uint8_t* restrict p, 
         const uint32_t entry = __builtin_unpredictable(is_new) ? len << 20 | id : old;
         set->hash[way] = hash;
         set->id_len[way] = entry;
-        // The list of the sets in use, for the next unit's reset: 4097 stands for one that is full.
-        const uint32_t noted = eng->l2_dirty_count;
-        eng->l2_dirty_sets[noted < 4095u ? noted : 4095u] = (uint16_t)at;
-        const uint32_t now = noted + (place == 8u);
-        eng->l2_dirty_count = now <= 4095u ? now : 4097u;
+        wf_note_l2_set(eng, at, place == 8u);
         const uint32_t found = entry & 0xfffffu;
         const uint64_t macro = (eng->is_macro_bits[found >> 6] >> (found & 63u)) & eng->has_macros;
         const uint64_t kind = wf_kw_kind_for_eng(eng, found);
@@ -1837,17 +1822,7 @@ static void wf_populate_t1_l2_from_pool_cold(WfEngine* eng, uint32_t max_id)
                     const uint32_t plen = len < 4095u ? len : 4095u;
                     set->id_len[w] = (plen << 20) | (id & 0xfffffu);
                     eng->l2_used += 1u;
-                    if (w == 0u)
-                    {
-                        if (eng->l2_dirty_count < 4096u)
-                        {
-                            eng->l2_dirty_sets[eng->l2_dirty_count++] = (uint16_t)set_idx;
-                        }
-                        else
-                        {
-                            eng->l2_dirty_count = 4097u;
-                        }
-                    }
+                    wf_note_l2_set(eng, set_idx, w == 0u);
                     break;
                 }
                 set_idx = (set_idx + 1u) & BUSTER_WF_L2_MASK;
@@ -5258,44 +5233,37 @@ static uint32_t wf_intern_block_scan(WfEngine* eng, uint32_t seg_base, uint32_t 
     return n8 | (n24 << 16);
 }
 
-BUSTER_WF_WARM_FE
-static void wf_intern_drain_t1l_mac_cold(WfEngine* eng, uint32_t long_seg, uint32_t nxlong)
+// The COUNT names of more than 24 bytes in their queue, 64 at a time.
+static inline __attribute__((always_inline)) void wf_intern_long_names(WfEngine* eng, uint32_t seg_base, uint32_t count, bool tag)
 {
     WfTile* const tile = eng->tile;
-    const uint64_t* const restrict mac_bits = eng->is_macro_bits;
-    eng->stats.total_idents += nxlong;
-    for (uint32_t b = 0u; b < nxlong; b += 64u)
+    eng->stats.total_idents += count;
+    for (uint32_t b = 0u; b < count; b += 64u)
     {
-        const uint32_t bcnt = (b + 64u < nxlong) ? 64u : (nxlong - b);
-        const uint16_t* const restrict xidxs = wf_queue(eng, tile->work, WF_QUEUE_LONG) + b;
-        wf_intern_batch_t1l(eng, long_seg, xidxs, bcnt);
-        if (BUSTER_LIKELY(!eng->failed))
+        const uint32_t n = b + 64u < count ? 64u : count - b;
+        const uint16_t* const restrict at = wf_queue(eng, tile->work, WF_QUEUE_LONG) + b;
+        wf_intern_batch_t1l(eng, seg_base, at, n);
+        for (uint32_t j = 0u; tag && j < n && !eng->failed; j += 1u)
         {
-            const uint32_t* const restrict xdatas = tile->data + long_seg;
-            uint8_t* const restrict xkinds = tile->kind + long_seg;
-            for (uint32_t j = 0u; j < bcnt; j += 1u)
-            {
-                const uint32_t xidx = xidxs[j];
-                xkinds[xidx] = wf_batch_tag_macro_kind(mac_bits, xdatas[xidx], xkinds[xidx]);
-            }
+            const uint32_t idx = seg_base + at[j];
+            tile->kind[idx] = wf_batch_tag_macro_kind(eng->is_macro_bits, tile->data[idx], tile->kind[idx]);
         }
     }
 }
 
-BUSTER_WF_WARM_FE
-static __attribute__((noinline)) void wf_intern_tile_batch_mac_cold(WfEngine* eng, uint32_t start_count)
+// The names and numbers of the tile's tokens from START_COUNT on, a block at a time. With TAG a name gets the kind of a macro if it is one now.
+static inline __attribute__((always_inline)) void wf_intern_blocks(WfEngine* eng, uint32_t start_count, bool tag)
 {
     WfTile* const tile = eng->tile;
     const uint32_t count = tile->count;
     const bool saw_char = tile->saw_char;
     bool saw_float_hole = false;
-
     uint32_t nxlong = 0u;
-    uint32_t long_seg = start_count & ~0xffffu;
+    uint32_t seg_base = start_count & ~0xffffu;
     uint32_t blk_start = start_count;
     while (blk_start < count)
     {
-        const uint32_t seg_base = blk_start & ~0xffffu;
+        seg_base = blk_start & ~0xffffu;
         const uint32_t seg_end = seg_base + 65536u;
         const uint32_t aligned_end = (blk_start & ~63u) + eng->intern_block;
         uint32_t blk_end = aligned_end < count ? aligned_end : count;
@@ -5303,35 +5271,33 @@ static __attribute__((noinline)) void wf_intern_tile_batch_mac_cold(WfEngine* en
         {
             blk_end = seg_end;
         }
-        long_seg = seg_base;
         const uint32_t packed = wf_intern_block_scan(eng, seg_base, blk_start, blk_end, count, saw_char, &saw_float_hole, &nxlong);
         const uint32_t n_id8 = packed & 0xffffu;
         const uint32_t n_id24 = packed >> 16;
+        eng->stats.total_idents += n_id8 + n_id24;
         if (BUSTER_LIKELY(n_id8 != 0u))
         {
-            eng->stats.total_idents += n_id8;
-            wf_intern_batch_t1s_4w_mac(eng, seg_base, wf_queue(eng, tile->work, WF_QUEUE_SHORT), wf_queue_lens(eng, tile->work, false), n_id8);
+            (tag ? wf_intern_batch_t1s_4w_mac : wf_intern_batch_t1s_4w)(eng, seg_base, wf_queue(eng, tile->work, WF_QUEUE_SHORT), wf_queue_lens(eng, tile->work, false), n_id8);
         }
         if (n_id24 != 0u)
         {
-            eng->stats.total_idents += n_id24;
-            wf_intern_batch_t1_2w_mac(eng, seg_base, wf_queue(eng, tile->work, WF_QUEUE_MEDIUM), wf_queue_lens(eng, tile->work, true), n_id24);
+            (tag ? wf_intern_batch_t1_2w_mac : wf_intern_batch_t1_2w)(eng, seg_base, wf_queue(eng, tile->work, WF_QUEUE_MEDIUM), wf_queue_lens(eng, tile->work, true), n_id24);
         }
         if (BUSTER_LIKELY((n_id8 | n_id24) != 0u))
         {
             eng->stats.l1_hits += n_id8 + n_id24;
-            wf_intern_missed(eng, seg_base, blk_start, blk_end, true);
+            wf_intern_missed(eng, seg_base, blk_start, blk_end, tag);
         }
         if (BUSTER_UNLIKELY(nxlong >= eng->intern_block || (blk_end == seg_end && nxlong != 0u)))
         {
-            wf_intern_drain_t1l_mac_cold(eng, long_seg, nxlong);
+            wf_intern_long_names(eng, seg_base, nxlong, tag);
             nxlong = 0u;
         }
         blk_start = blk_end;
     }
     if (BUSTER_UNLIKELY(nxlong != 0u))
     {
-        wf_intern_drain_t1l_mac_cold(eng, long_seg, nxlong);
+        wf_intern_long_names(eng, seg_base, nxlong, tag);
     }
     if (BUSTER_UNLIKELY(saw_float_hole || tile->exp_hole != 0u))
     {
@@ -5345,6 +5311,13 @@ static __attribute__((noinline)) void wf_intern_tile_batch_mac_cold(WfEngine* en
     }
 }
 
+// For a batch of files, whose identifiers last longer than their macros.
+BUSTER_WF_WARM_FE
+static __attribute__((noinline)) void wf_intern_tile_batch_mac_cold(WfEngine* eng, uint32_t start_count)
+{
+    wf_intern_blocks(eng, start_count, true);
+}
+
 BUSTER_WF_HOT_FE
 static void wf_intern_tile(WfEngine* eng, uint32_t start_count)
 {
@@ -5354,74 +5327,7 @@ static void wf_intern_tile(WfEngine* eng, uint32_t start_count)
     }
     else
     {
-        WfTile* const tile = eng->tile;
-        const uint32_t count = tile->count;
-        const bool saw_char = tile->saw_char;
-        bool saw_float_hole = false;
-
-        uint32_t nxlong = 0u;
-        uint32_t long_seg = start_count & ~0xffffu;
-        uint32_t blk_start = start_count;
-        while (blk_start < count)
-        {
-            const uint32_t seg_base = blk_start & ~0xffffu;
-            const uint32_t seg_end = seg_base + 65536u;
-            const uint32_t aligned_end = (blk_start & ~63u) + eng->intern_block;
-            uint32_t blk_end = aligned_end < count ? aligned_end : count;
-            if (BUSTER_UNLIKELY(blk_end > seg_end))
-            {
-                blk_end = seg_end;
-            }
-            long_seg = seg_base;
-            const uint32_t packed = wf_intern_block_scan(eng, seg_base, blk_start, blk_end, count, saw_char, &saw_float_hole, &nxlong);
-            const uint32_t n_id8 = packed & 0xffffu;
-            const uint32_t n_id24 = packed >> 16;
-            if (BUSTER_LIKELY(n_id8 != 0u))
-            {
-                eng->stats.total_idents += n_id8;
-                wf_intern_batch_t1s_4w(eng, seg_base, wf_queue(eng, tile->work, WF_QUEUE_SHORT), wf_queue_lens(eng, tile->work, false), n_id8);
-            }
-            if (n_id24 != 0u)
-            {
-                eng->stats.total_idents += n_id24;
-                wf_intern_batch_t1_2w(eng, seg_base, wf_queue(eng, tile->work, WF_QUEUE_MEDIUM), wf_queue_lens(eng, tile->work, true), n_id24);
-            }
-            if (BUSTER_LIKELY((n_id8 | n_id24) != 0u))
-            {
-                eng->stats.l1_hits += n_id8 + n_id24;
-                wf_intern_missed(eng, seg_base, blk_start, blk_end, false);
-            }
-            if (BUSTER_UNLIKELY(nxlong >= eng->intern_block || (blk_end == seg_end && nxlong != 0u)))
-            {
-                eng->stats.total_idents += nxlong;
-                for (uint32_t b = 0u; b < nxlong; b += 64u)
-                {
-                    const uint32_t bcnt = (b + 64u < nxlong) ? 64u : (nxlong - b);
-                    wf_intern_batch_t1l(eng, long_seg, wf_queue(eng, tile->work, WF_QUEUE_LONG) + b, bcnt);
-                }
-                nxlong = 0u;
-            }
-            blk_start = blk_end;
-        }
-        if (BUSTER_UNLIKELY(nxlong != 0u))
-        {
-            eng->stats.total_idents += nxlong;
-            for (uint32_t b = 0u; b < nxlong; b += 64u)
-            {
-                const uint32_t bcnt = (b + 64u < nxlong) ? 64u : (nxlong - b);
-                wf_intern_batch_t1l(eng, long_seg, wf_queue(eng, tile->work, WF_QUEUE_LONG) + b, bcnt);
-            }
-        }
-        if (BUSTER_UNLIKELY(saw_float_hole || tile->exp_hole != 0u))
-        {
-            if ((tile->exp_hole & 2u) != 0u)
-            {
-                wf_number_tails_cold(eng, start_count);
-            }
-            tile->exp_hole = 0u;
-            wf_move_lex_runs(eng, start_count);
-            wf_compact_skipped_cold(tile, start_count);
-        }
+        wf_intern_blocks(eng, start_count, false);
     }
 }
 
