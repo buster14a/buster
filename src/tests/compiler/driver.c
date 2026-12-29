@@ -1065,24 +1065,27 @@ static bool wf_test_dense_front_alloc_failures(void)
             uint32_t* const old_d = pool->tok_data;
             const uint32_t old_cap = pool->tok_cap;
             const uint64_t orig_used = pool->arena_used;
+            const uint64_t orig_behind = pool->behind_used;
             pool->tok_kind[0] = 0x5au;
             pool->tok_data[0] = 0x11223344u;
             pool->used.tok = 1u;
             const uint64_t ncap = (uint64_t)old_cap * 2u;
             const uint64_t nk_sz = (ncap * sizeof(uint8_t) + 63u) & ~UINT64_C(63);
             const uint64_t cut_pts[2] = {
-                (pool->arena_cap - 64u) & ~UINT64_C(63),
-                (pool->arena_cap - nk_sz - 128u) & ~UINT64_C(63),
+                pool->arena_cap,
+                (pool->arena_cap - nk_sz) & ~UINT64_C(63),
             };
             for (uint32_t ci = 0u; ci < 2u && step_ok; ci += 1u)
             {
-                pool->arena_used = cut_pts[ci];
+                pool->arena_used = pool->rows_at;
+                pool->behind_used = cut_pts[ci];
                 const bool partial = wf_hr_grow_toks_cold(pool, old_cap + 1u);
                 step_ok = !partial && pool->tok_kind == old_k && pool->tok_data == old_d &&
-                          pool->tok_cap == old_cap && pool->arena_used == cut_pts[ci] &&
+                          pool->tok_cap == old_cap && pool->arena_used == pool->rows_at && pool->behind_used == cut_pts[ci] &&
                           pool->tok_kind[0] == 0x5au && pool->tok_data[0] == 0x11223344u;
             }
             pool->arena_used = orig_used;
+            pool->behind_used = orig_behind;
             const bool full = wf_hr_grow_toks_cold(pool, old_cap + 1u);
             step_ok = step_ok && full && pool->tok_cap == (uint32_t)ncap && pool->tok_kind[0] == 0x5au &&
                       pool->tok_data[0] == 0x11223344u;
@@ -1109,15 +1112,17 @@ static bool wf_test_dense_front_alloc_failures(void)
             WfBatchDep* const old_exact = pool->exact;
             const uint32_t old_cap = pool->exact_cap;
             const uint64_t orig_used = pool->arena_used;
+            const uint64_t orig_behind = pool->behind_used;
             pool->exact[0] = (WfBatchDep){ .dh = UINT64_C(0x13579bdf2468ace0), .id = 77u };
             pool->used.exact = 1u;
-            const uint64_t tight = (pool->arena_cap - 64u) & ~UINT64_C(63);
-            pool->arena_used = tight;
+            pool->arena_used = pool->rows_at;
+            pool->behind_used = pool->arena_cap;
             const bool fail_grow = wf_hr_grow_arr_cold(
                 pool, (void**)&pool->exact, &pool->exact_cap, pool->used.exact, old_cap + 1u, BUSTER_WF_HR_MAX_NEEDS, sizeof(WfBatchDep));
             step_ok = !fail_grow && pool->exact == old_exact && pool->exact_cap == old_cap &&
-                      pool->arena_used == tight && pool->exact[0].id == 77u;
+                      pool->arena_used == pool->rows_at && pool->behind_used == pool->arena_cap && pool->exact[0].id == 77u;
             pool->arena_used = orig_used;
+            pool->behind_used = orig_behind;
             const bool ok_grow = wf_hr_grow_arr_cold(
                 pool, (void**)&pool->exact, &pool->exact_cap, pool->used.exact, old_cap + 1u, BUSTER_WF_HR_MAX_NEEDS, sizeof(WfBatchDep));
             step_ok = step_ok && ok_grow && pool->exact_cap == old_cap * 2u &&

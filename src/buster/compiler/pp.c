@@ -1605,6 +1605,7 @@ static bool wf_hr_grow_toks_cold(WfHdrReplayPool* pool, uint32_t need)
 {
     uint8_t* const kinds = pool->tok_kind;
     const uint64_t arena_used = pool->arena_used;
+    const uint64_t behind_used = pool->behind_used;
     uint32_t cap = pool->tok_cap;
     const bool ok = wf_hr_grow_arr_cold(pool, (void**)&pool->tok_kind, &cap, pool->used.tok, need, BUSTER_WF_HR_MAX_TOKS, sizeof(uint8_t)) &&
                     wf_hr_grow_arr_cold(pool, (void**)&pool->tok_data, &pool->tok_cap, pool->used.tok, need, BUSTER_WF_HR_MAX_TOKS, sizeof(uint32_t));
@@ -1612,6 +1613,7 @@ static bool wf_hr_grow_toks_cold(WfHdrReplayPool* pool, uint32_t need)
     {
         pool->tok_kind = kinds;
         pool->arena_used = arena_used;
+        pool->behind_used = behind_used;
     }
     return ok;
 }
