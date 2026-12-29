@@ -13745,7 +13745,6 @@ static WfExprOut wf_eval_call_reg_warm(
         if (sig_ok)
         {
             const uint32_t* const datas = tile->data;
-            const WfBind* const binds = eng->binds;
             const uint16_t* const parg = sig->plan_arg;
             const uint32_t n_fp = (uint32_t)((sig->abi_meta >> BUSTER_WF_SIG_META_NFP_SHIFT) & 15u);
             const uint8_t call_dst = (uint8_t)(dst_live & 15u);
@@ -13780,7 +13779,7 @@ static WfExprOut wf_eval_call_reg_warm(
                     bool leaf_ok = false;
                     if (ak == WF_TOK_IDENT)
                     {
-                        const WfVal lv = binds[datas[q]];
+                        const WfVal lv = eng->binds[datas[q]]; // an argument before can have called a new runtime function, whose name moves the table
                         if (wf_bind_is_fast(lv))
                         {
                             const uint32_t raw_ty = wf_val_type(lv);
@@ -14967,7 +14966,7 @@ static WfExprOut wf_eval_direct_call_hot(WfEngine* eng, uint32_t id, uint32_t p,
     else if (BUSTER_UNLIKELY(wf_bind_sym_kind(bv) == WF_SYM_FUNC && ((bv >> 32) & 1u) != 0u && eng->fn_proto_idx[id] != 0u))
     {
         wf_materialize_fn_proto_cold(eng, id);
-        bv = binds[id];
+        bv = eng->binds[id];
         const WfExprOut cr = wf_eval_direct_call_after_materialize_cold(eng, id, bv, p, save_mask, call_dst, lbase);
         ret_v = cr.v;
         p = cr.next_p;
@@ -28592,6 +28591,7 @@ static uint32_t wf_lower_local_decl_cold(WfEngine* eng, uint32_t p, bool in_for)
     uint32_t dp = p;
     WfType base;
     eng->decl_is_tls = false;
+    eng->decl_vec_size = 0u; // the function can be lowered in the middle of a file's declaration that has one
     eng->decl_req_align = 0u;
     // The enclosing function's own attributes were taken when it was declared; the hook reads the other fields only
     // under decl_link_attrs' bits.
@@ -28627,6 +28627,7 @@ static uint32_t wf_lower_local_decl_cold(WfEngine* eng, uint32_t p, bool in_for)
             }
             const uint32_t first_p = p;
             const uint32_t base_req = eng->decl_req_align;
+            const uint32_t base_vec_size = eng->decl_vec_size;
             while (p < stmt_semi)
             {
                 const uint32_t old_p = p;
@@ -28637,6 +28638,7 @@ static uint32_t wf_lower_local_decl_cold(WfEngine* eng, uint32_t p, bool in_for)
                     wf_evaluate_specs_cold(eng, again, first_p);
                 }
                 eng->decl_req_align = base_req; // what the last declarator asked for is its own
+                eng->decl_vec_size = base_vec_size;
                 uint32_t tid = 0u;
                 p = wf_parse_typedef_item_cold(eng, p, stmt_semi, WF_DECL_MODE_BLOCK, wf_walk_sizes(0u), &t, &tid);
                 if (tid != 0u)

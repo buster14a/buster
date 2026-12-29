@@ -440,6 +440,7 @@ struct WfVlUnit
 // kind of operand, static objects included, and `+`, `-`, unary `-`, scalar broadcasts and subscripts of __int128, long
 // double and __float128 lanes. extra/vector_incdec.c, compiled by wavefront and by gcc, checks `++` and `--` on vectors,
 // which clang refuses in C.
+// local_vector_size.c has typedefs in functions beside others that are vectors.
 // vector_init.c has lists whose first value is a vector, for a vector object, and vectors among the values of other lists.
 // union_cast.c covers GNU C's casts to a union (#6241): every kind of member, wherever such a cast can stand. array_literal.c
 // covers arrays in functions that a compound literal of their type initializes (#6192), which is GNU C too, and literal_init.c
@@ -669,6 +670,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "literals", false },
     { "local_init", true },
     { "local_sizeof", true },
+    { "local_vector_size", true },
     { "loop_return", true },
     { "long_double", true },
     { "long_double_conv", true },

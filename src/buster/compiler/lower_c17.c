@@ -9001,7 +9001,6 @@ static WfVal wf_emit_call_full_cold(
         };
         const uint8_t* const kinds = tile->kind;
         const uint32_t* const datas = tile->data;
-        const WfBind* const binds = eng->binds;
         const bool known_nonvar_gp = (sig == NULL && !is_indirect && wf_bind_sym_kind(fb) == WF_SYM_FUNC);
         uint32_t n_gp = use_sret ? 1u : 0u;
         uint32_t n_fp = 0u;
@@ -9042,7 +9041,7 @@ static WfVal wf_emit_call_full_cold(
             {
                 if (k0 == WF_TOK_IDENT)
                 {
-                    const WfVal lv = binds[datas[as]];
+                    const WfVal lv = eng->binds[datas[as]]; // read here: a conversion before can have made a new name, which moves the table
                     if (wf_bind_is_fast(lv))
                     {
                         const uint32_t raw_ty = wf_val_type(lv);
