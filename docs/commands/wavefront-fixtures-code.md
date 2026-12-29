@@ -236,7 +236,8 @@ Part of [the wavefront guide](wavefront.md).
   and the body share; arguments that the body changes or takes the address of; bodies that stay calls; and callers that
   are variadic, that realign their frame or that have 20 parameters. The suite also checks that an expanded function
   leaves no copy in the object. `always_inline_needed.c` is the same text with C17 inline definitions that have no external
-  one, and `always_inline_c99.c` has more, with loops and early returns: they link only when every call is expanded.
+  one, `always_inline_c99.c` has loops and early returns, and `always_inline_paren.c` ([#6151](https://github.com/buster14a/buster/issues/6151))
+  calls them as `(f)(x)`, `(*f)(x)` and `(&f)(x)`: they link only when every call is expanded.
 - `assign_operand.c` ([#5751](https://github.com/buster14a/buster/issues/5751)): an assignment, compound assignment,
   `++` or `--` as an operand, `1 + (d += 2)`. When the target's address is in the result's register, the value is made
   in `r11`, so code that runs until the store keeps out of `r11`: a conversion from or to `float` or `double`, the 1.0

@@ -57,13 +57,18 @@
 static const WfInlRule wf_inl_even = { .call = 0u, .rows = 8u, .loop = 8u, .few = 96u, .cost = 0 };
 static const WfInlRule wf_inl_fast = { .call = 12u, .rows = 24u, .loop = 56u, .few = 96u, .cost = 100 };
 
-// The identifiers among the 64 tokens of FN from token I on that have a `(` behind them, or, without CALLED, those that don't. What stands
-// behind the last of the 64 isn't known: it is the next step's first token.
-static inline uint64_t wf_inl_names(const WfOptUnitStore* s, const WfOptFnDesc* fn, uint32_t i, bool called)
+// The identifiers among the 64 tokens of FN from token I on that have a `(` behind them (plus `)` when WRAPPED is set,
+// for `(f)(x)`, `(*f)(x)`, `(&f)(x)` calls of always_inline functions, #6151), or, without CALLED, those that don't have `(`.
+// What stands behind the last of the 64 isn't known: it is the next step's first token.
+static inline uint64_t wf_inl_names(const WfOptUnitStore* s, const WfOptFnDesc* fn, uint32_t i, bool called, bool wrapped)
 {
     const uint32_t left = fn->tok_count - i;
     const __m512i k = _mm512_loadu_si512((const void*)(s->tok_kind + fn->tok_off + i));
-    const uint64_t before = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_LPAREN)) >> 1;
+    uint64_t before = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_LPAREN)) >> 1;
+    if (BUSTER_UNLIKELY(wrapped))
+    {
+        before |= _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_RPAREN)) >> 1;
+    }
     const uint64_t names = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_IDENT)) & (called ? before : ~before & (UINT64_MAX >> 1));
     return left < 64u ? _bzhi_u64(names, left) : names;
 }
@@ -76,9 +81,15 @@ static void wf_inl_note_calls(WfB1ModuleCtx* mc)
     const WfOptUnitStore* const s = &mc->eng->opt->store;
     WfInline* const inl = &mc->inl;
     WfInlFn* const fns = inl->fns;
+    bool scan_wrapped = s->always_inline;
+    for (uint32_t fi = 0u; fi < s->fn_count && !scan_wrapped; fi += 1u)
+    {
+        scan_wrapped = (mc->eng->binds[s->fns[fi].name_id] & BUSTER_WF_FUNC_ALWAYS_INLINE_BIT) != 0u;
+    }
     for (uint32_t left = s->fn_count; left != 0u; left -= 1u)
     {
         const WfOptFnDesc* const fn = &s->fns[left - 1u];
+        const uint8_t* const kinds = s->tok_kind + fn->tok_off;
         const uint32_t* const datas = s->tok_data + fn->data_off;
         const bool always = (mc->eng->binds[fn->name_id] & BUSTER_WF_FUNC_ALWAYS_INLINE_BIT) != 0u;
         const uint32_t times = always && fns[left - 1u].uses > 1u ? fns[left - 1u].uses : 1u;
@@ -88,7 +99,7 @@ static void wf_inl_note_calls(WfB1ModuleCtx* mc)
         for (uint32_t i = 0u; i < fn->tok_count; i += 63u)
         {
             // Of 64 tokens at most 32 are such names, and hardly ever more than 16.
-            const uint64_t names = wf_inl_names(s, fn, i, true);
+            const uint64_t names = wf_inl_names(s, fn, i, true, scan_wrapped);
             const __m512i at = _mm512_maskz_compress_epi8(names, _mm512_load_si512((const void*)wf_iota64));
             const uint32_t here = (uint32_t)_mm_popcnt_u64(names);
             _mm512_storeu_si512((void*)(calls + found), _mm512_add_epi32(_mm512_cvtepu8_epi32(_mm512_castsi512_si128(at)), _mm512_set1_epi32((int)i)));
@@ -101,8 +112,28 @@ static void wf_inl_note_calls(WfB1ModuleCtx* mc)
         uint32_t count = 0u;
         for (uint32_t c = 0u; c < found; c += 1u)
         {
-            const uint32_t id = datas[calls[c]];
-            const uint32_t callee = id < mc->ident_cap ? mc->ident_to_fn_desc[id] : 0u;
+            const uint32_t pos = calls[c];
+            const uint32_t id = datas[pos];
+            uint32_t callee = id < mc->ident_cap ? mc->ident_to_fn_desc[id] : 0u;
+            if (callee != 0u && (pos + 1u >= fn->tok_count || kinds[pos + 1u] != WF_TOK_LPAREN))
+            {
+                if ((mc->eng->binds[id] & BUSTER_WF_FUNC_ALWAYS_INLINE_BIT) == 0u)
+                {
+                    callee = 0u;
+                }
+                else
+                {
+                    uint32_t q = pos + 1u;
+                    while (q < fn->tok_count && kinds[q] == WF_TOK_RPAREN)
+                    {
+                        q += 1u;
+                    }
+                    if (q >= fn->tok_count || kinds[q] != WF_TOK_LPAREN)
+                    {
+                        callee = 0u;
+                    }
+                }
+            }
             calls[count] = callee - 1u;
             count += callee != 0u ? 1u : 0u;
         }
@@ -270,7 +301,7 @@ static uint32_t wf_inl_next_name(const WfB1ModuleCtx* mc, uint32_t fi, uint32_t*
     uint32_t i = *at;
     while (i < fn->tok_count && result == UINT32_MAX)
     {
-        uint64_t found = wf_inl_names(s, fn, i, false);
+        uint64_t found = wf_inl_names(s, fn, i, false, false);
         const uint32_t from = i;
         i += 63u;
         while (found != 0u && result == UINT32_MAX)

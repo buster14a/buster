@@ -360,7 +360,8 @@ struct WfVlUnit
 // always_inline.c calls always_inline functions (#5830), whose bodies are expanded where they stand: parameters and
 // results of every kind of type, names the caller shares, and bodies that stay calls. always_inline_needed.c makes them C17
 // inline definitions without an external one, as always_inline_c99.c's are, which have loops and early returns: those
-// programs link only if every call is expanded, as does always_inline_scope.c, whose bodies close blocks in the scope of the
+// programs link only if every call is expanded, as do always_inline_paren.c (parenthesised/dereferenced/address-of
+// calls `(f)(x)`, `(*f)(x)`, `(&f)(x)`, #6151) and always_inline_scope.c, whose bodies close blocks in the scope of the
 // caller's cleanup variables and tags (#6199) and have arrays of variable length (#5560). All at every tile target.
 // dead_code.c has code that can't run (#6319) before and between code that uses the same strings, constants, static objects and
 // tables, and around the ends of such code, which is longer than the buffer of micro-ops; at every tile target too. What it
@@ -506,6 +507,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "always_inline", true },
     { "always_inline_c99", true },
     { "always_inline_needed", true },
+    { "always_inline_paren", true },
     { "always_inline_scope", true },
     { "addr_const", false },
     { "agg_copy", true },
