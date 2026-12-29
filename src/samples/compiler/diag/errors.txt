@@ -161,11 +161,11 @@ for_without_statement|unexpected '}' after ')'||void f(int i) { for (; i;) }
 switch_without_statement|unexpected '}' after ')'||void f(int i) { switch (i) }
 else_without_statement|unexpected '}' after 'else'||void f(int i) { if (i) i = 1; else }
 do_without_statement|unexpected '}' after 'do'||void f(int i) { do }
-array_size_in_case|not a constant in an integer constant expression: 'a'||int f(int n) { int a[n]; switch (n) { case sizeof a: return 1; } return 0; }
-array_size_in_enum|not a constant in an integer constant expression: 'a'||int f(int n) { int a[n]; enum { E = sizeof a }; return E; }
-array_size_in_bit_field|not a constant in an integer constant expression: 'a'||int f(int n) { int a[n]; struct { int b : sizeof a; } t = { 1 }; return t.b; }
-array_size_in_assertion|not a constant in an integer constant expression: 'a'||int f(int n) { int a[n]; _Static_assert(sizeof a == 8, "x"); return 1; }
-array_size_in_alignment|not a constant in an integer constant expression: 'a'||int f(int n) { int a[n]; int b __attribute__((aligned(sizeof a))) = 1; return b; }
+array_size_in_case|the size of a variably modified type is not a constant expression||int f(int n) { int a[n]; switch (n) { case sizeof a: return 1; } return 0; }
+array_size_in_enum|the size of a variably modified type is not a constant expression||int f(int n) { int a[n]; enum { E = sizeof a }; return E; }
+array_size_in_bit_field|the size of a variably modified type is not a constant expression||int f(int n) { int a[n]; struct { int b : sizeof a; } t = { 1 }; return t.b; }
+array_size_in_assertion|the size of a variably modified type is not a constant expression||int f(int n) { int a[n]; _Static_assert(sizeof a == 8, "x"); return 1; }
+array_size_in_alignment|the size of a variably modified type is not a constant expression||int f(int n) { int a[n]; int b __attribute__((aligned(sizeof a))) = 1; return b; }
 void_without_middle|GNU ?: with an omitted operand needs an arithmetic or pointer condition||void g(void); void f(void) { g() ?: g(); }
 attribute_for_type|use of undeclared identifier 't'||void f(void) { __attribute__((unused)) t = 1; }
 attribute_for_type_pointer|use of undeclared identifier 't'||void f(void) { __attribute__((unused)) *t = 1; }
@@ -746,4 +746,4 @@ enum_attribute_before_the_tag|ok||enum E { A, B }; struct S { enum __attribute__
 sizes_in_parameter_specifiers|ok||int k; int (*g)(__typeof__(int (*)[k]) a); typedef int G(__typeof__(int[k]) a); int f(__typeof__(int (*)[k]) a) { return (int)sizeof *a; } int h(a) __typeof__(int[2][k]) a; { return a[1][0]; }
 undeclared_size_in_parameter_specifiers|use of undeclared identifier 'nope'||int f(__typeof__(int (*)[nope]) a) { return 0; }
 undeclared_size_in_old_style_specifiers|use of undeclared identifier 'nope'||int f(a) __typeof__(int (*)[nope]) a; { return 0; }
-variable_size_in_file_scope_specifiers|not a constant in an integer constant expression: 'k'||int k; __typeof__(int (*)[k]) a; int f(void) { return 0; }
+variable_size_in_file_scope_specifiers|a variably modified type at file scope||int k; __typeof__(int (*)[k]) a; int f(void) { return 0; }

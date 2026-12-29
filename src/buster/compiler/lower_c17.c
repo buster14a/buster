@@ -3409,9 +3409,9 @@ static uint32_t wf_req_align_check_cold(WfEngine* eng, int64_t av)
     {
         wf_fail_cold(eng, "requested alignment above 4096 is not supported");
     }
-    else if (av > 0)
+    else if (av != 0)
     {
-        if ((av & (av - 1)) != 0)
+        if (av < 0 || (av & (av - 1)) != 0)
         {
             wf_fail_cold(eng, "requested alignment is not a power of 2");
         }
@@ -3428,7 +3428,7 @@ BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_req_align_expr_cold(WfEngine* eng, uint32_t p, uint32_t end, uint32_t* out_next)
 {
     uint32_t next = p;
-    const WfConst asked = wf_eval_const_expr_typed_cold(eng, p, end, &next);
+    const WfConst asked = wf_const_int_cold(eng, p, end, WF_CONTEXT_ALIGNMENT, &next);
     if (wf_const_is_missing(&asked) || (next < end && eng->tile->kind[next] != WF_TOK_RPAREN))
     {
         wf_fail_cold(eng, "requested alignment is not an integer constant");
@@ -3717,7 +3717,7 @@ static void wf_apply_attr_item_cold(WfEngine* eng, uint32_t kind, const uint8_t*
         if (has_args)
         {
             uint32_t vp = args;
-            const int64_t vs = wf_eval_const_expr_cold(eng, args, args_end, &vp);
+            const int64_t vs = wf_const_count_cold(eng, args, args_end, WF_CONTEXT_VECTOR_SIZE, &vp);
             if (vs > 0 && vs <= 64)
             {
                 eng->decl_vec_size = (uint32_t)vs;
@@ -3731,7 +3731,7 @@ static void wf_apply_attr_item_cold(WfEngine* eng, uint32_t kind, const uint8_t*
         if (has_args)
         {
             uint32_t pp = args;
-            const int64_t pv = wf_eval_const_expr_cold(eng, args, args_end, &pp);
+            const int64_t pv = wf_const_count_cold(eng, args, args_end, WF_CONTEXT_PRIORITY, &pp);
             // 65535 and above is the default priority, as clang has it.
             if (pv < 0)
             {
@@ -4976,8 +4976,9 @@ static bool wf_try_const_expr_cold(WfEngine* eng, uint32_t s, uint32_t e, int64_
 {
     const WfFailure was = wf_failure_now(eng);
     uint32_t next = s;
-    const WfConst value = wf_eval_const_expr_named_cold(eng, s, e, &next);
-    const bool result = eng->failed == was.failed && wf_const_is_integer(&value) && next == e;
+    bool typed = false;
+    const WfConst value = wf_const_by_integers_cold(eng, s, e, &next, &typed);
+    const bool result = eng->failed == was.failed && typed && wf_const_is_integer(&value) && next == e;
     wf_failure_take_back(eng, was);
     *out_value = result ? (int64_t)value.integer : 0;
     return result;
@@ -4994,7 +4995,7 @@ static int64_t wf_offsetof_walk_cold(
     const uint32_t* const datas = tile->data;
     const uint8_t* const pdepths = tile->paren_depth;
     p += 1u; // skip __builtin_offsetof
-    int64_t total_off = 0;
+    uint64_t total_off = 0u;
     if (p < limit && kinds[p] == WF_TOK_LPAREN)
     {
         const uint8_t pd = pdepths[p];
@@ -5024,7 +5025,7 @@ static int64_t wf_offsetof_walk_cold(
                 wf_expect(eng, kinds[p - 1u] == WF_TOK_COMMA || kinds[p - 1u] == WF_TOK_DOT, p);
                 const uint32_t sid = (cur_ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
                 const WfVal mf = wf_member_lookup(eng, sid, datas[p++]);
-                total_off += (int64_t)wf_val_disp(mf);
+                total_off += (uint64_t)(uint32_t)wf_val_disp(mf);
                 cur_ty = wf_val_type(mf);
                 continue;
             }
@@ -5072,7 +5073,7 @@ static int64_t wf_offsetof_walk_cold(
                     }
                 }
                 p = after;
-                total_off += idx * (int64_t)size;
+                total_off += (uint64_t)idx * (uint64_t)size;
                 cur_ty = elem_ty;
                 continue;
             }
@@ -5085,7 +5086,7 @@ static int64_t wf_offsetof_walk_cold(
     {
         *out_next = p;
     }
-    return total_off;
+    return (int64_t)total_off;
 }
 
 BUSTER_WF_PRESERVE_COLD
@@ -5110,12 +5111,17 @@ static WfVal wf_lower_offsetof_cold(WfEngine* eng, uint32_t p, uint32_t end, uin
     uint32_t count = 0u;
     const uint32_t size_ty = wf_ty_scalar(3u, true);
     const int64_t off = wf_offsetof_walk_cold(eng, p, end, out_next, indexes, &count, NULL);
-    WfVal result = wf_val_pack(0u, BUSTER_WF_VAL_IMM, size_ty, (int32_t)off);
-    if (count != 0u)
+    WfVal result;
+    if (count == 0u)
+    {
+        result = wf_pack_or_emit_i64(eng, size_ty, (uint64_t)off, dst);
+    }
+    else
     {
         // The sum is in the frame while the next subscript is evaluated.
         eng->fn_next_slot -= 8;
         const int32_t slot = eng->fn_next_slot;
+        const uint8_t tmp = dst == WF_REG_R11 ? WF_REG_RCX : WF_REG_R11;
         for (uint32_t i = 0u; i < count; i += 1u)
         {
             const WfVal index = wf_lower_expr_slice_ex(eng, indexes[i].s, indexes[i].e, dst, outer_live);
@@ -5123,8 +5129,8 @@ static WfVal wf_lower_offsetof_cold(WfEngine* eng, uint32_t p, uint32_t end, uin
             wf_em_d(eng, WF_MOP_IMUL_RI | (3u << 6), dst, dst, (int32_t)indexes[i].size);
             if (i != 0u)
             {
-                wf_em_d(eng, WF_MOP_LOAD_DISP | (3u << 6), WF_REG_R11, WF_REG_RBP, slot);
-                wf_em_rr(eng, WF_MOP_ADD_RR | (3u << 6), dst, WF_REG_R11);
+                wf_em_d(eng, WF_MOP_LOAD_DISP | (3u << 6), tmp, WF_REG_RBP, slot);
+                wf_em_rr(eng, WF_MOP_ADD_RR | (3u << 6), dst, tmp);
             }
             if (i + 1u < count)
             {
@@ -5133,7 +5139,15 @@ static WfVal wf_lower_offsetof_cold(WfEngine* eng, uint32_t p, uint32_t end, uin
         }
         if (off != 0)
         {
-            wf_em_d(eng, WF_MOP_ADD_RI | (3u << 6), dst, 0u, (int32_t)off);
+            if (wf_disp_fits32((uint64_t)off))
+            {
+                wf_em_d(eng, WF_MOP_ADD_RI | (3u << 6), dst, 0u, (int32_t)off);
+            }
+            else
+            {
+                wf_emit_movabs_i64_cold(eng, tmp, (uint64_t)off);
+                wf_em_rr(eng, WF_MOP_ADD_RR | (3u << 6), dst, tmp);
+            }
         }
         result = wf_val_pack(dst, 0u, size_ty, 0);
     }
@@ -7595,7 +7609,7 @@ static WfVal wf_emit_shufflevector_cold(WfEngine* eng, const uint32_t* as, const
             wf_maybe_flush_mops(eng);
             const uint32_t end = wf_find_comma(kinds, p, rparen);
             uint32_t next = p;
-            const int64_t from = wf_eval_const_expr_cold(eng, p, end, &next);
+            const int64_t from = wf_const_count_cold(eng, p, end, WF_CONTEXT_OPERAND, &next);
             wf_expect(eng, next == end, next);
             wf_shuffle_check_lane_cold(eng, from, tys[0]);
             const bool second = from >= (int64_t)each;
@@ -7759,7 +7773,7 @@ static bool wf_eval_named_builtin_cold(
         if (params[k] == WF_BT_CONSTANT)
         {
             uint32_t next = as[k];
-            imm = (uint8_t)wf_eval_const_expr_cold(eng, as[k], ae[k], &next);
+            imm = (uint8_t)wf_const_count_cold(eng, as[k], ae[k], WF_CONTEXT_OPERAND, &next);
             wf_expect(eng, next == ae[k], next);
         }
         else if (wf_builtin_type_is_vector(params[k]))
@@ -7893,7 +7907,20 @@ static bool wf_eval_named_builtin_cold(
         }
         break;
         case WF_BUILTIN_ASSUME: break; // its argument isn't evaluated
-        case WF_BUILTIN_CONSTANT_P: // #6123
+        case WF_BUILTIN_CONSTANT_P:
+        case WF_BUILTIN_TYPES_COMPATIBLE_P:
+        {
+            const WfConst c = wf_const_expr_cold(eng, lparen - 1u, rparen + 1u);
+            *out_val = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), wf_const_is_integer(&c) ? (int32_t)c.integer : 0);
+        }
+        break;
+        case WF_BUILTIN_CHOOSE_EXPR:
+        {
+            uint32_t s = 0u;
+            uint32_t e = 0u;
+            *out_val = wf_choose_pick_cold(eng, lparen, rparen, &s, &e) ? wf_lower_expr_complex(eng, s, e, dst_reg, outer_live) : wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), 0);
+        }
+        break;
         case WF_BUILTIN_ALLOCA: known = false; break;
         case WF_BUILTIN_FABS:
         case WF_BUILTIN_FABSF:
@@ -9008,6 +9035,10 @@ static WfType wf_parse_typeof_cold(WfEngine* eng, uint32_t* pos_io, uint32_t lim
                 {
                     result = wf_str_array_type_cold(eng, result, str_bytes);
                 }
+            }
+            if (BUSTER_UNLIKELY(eng->local_scope_depth == 0u && !walk.in_list && wf_ty_varies_cold(eng, result.word, true)))
+            {
+                wf_fail_cold(eng, "a variably modified type at file scope");
             }
         }
     }
