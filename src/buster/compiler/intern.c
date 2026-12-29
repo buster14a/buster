@@ -3729,7 +3729,8 @@ static inline __attribute__((always_inline)) void wf_intern_short_misses(WfEngin
         WfT1Set8* const set = (WfT1Set8*)(sets + (place_bits & ~UINT64_C(63)));
         // The four keys of the set twice, against the name and against 0: the first bit that is set, 0 to 3, is the name's place, or it is
         // the first free one's, 4 to 7. A set with the name of a macro that needs its line (0x80) goes the slow way.
-        const __m512i twice = _mm512_broadcast_i64x4(_mm256_load_si256((const __m256i*)set->k));
+        const __m512i whole = _mm512_load_si512((const void*)set);
+        const __m512i twice = _mm512_shuffle_i64x2(whole, whole, 0x44);
         const uint32_t places = _cvtmask8_u32(_mm512_cmpeq_epi64_mask(twice, _mm512_maskz_set1_epi64(0x0f, (long long)keys[q])));
         bool rare = (places == 0u) | (_mm512_test_epi64_mask(twice, _mm512_set1_epi64(0x80)) != 0u);
         const uint32_t place = _tzcnt_u32(places);
@@ -3760,8 +3761,10 @@ static inline __attribute__((always_inline)) void wf_intern_short_misses(WfEngin
                 fresh = __builtin_unpredictable(baked != 0u) ? baked : fresh;
             }
             const uint64_t entry = __builtin_unpredictable(is_new) ? fresh : old;
-            set->k[place & 3u] = k;
-            set->dk[place & 3u] = entry;
+            // The whole set is written, as the next name may ask for it at once: a load has to wait for a narrower store before it.
+            const uint32_t way = 1u << (place & 3u);
+            const __m512i with_key = _mm512_mask_set1_epi64(whole, (__mmask8)way, (long long)k);
+            _mm512_store_si512((void*)set, _mm512_mask_set1_epi64(with_key, (__mmask8)(way << 4), (long long)entry));
             datas[idx] = (uint32_t)entry;
             kinds[idx] = (uint8_t)(entry >> 32);
             if (!in_src)
@@ -4097,7 +4100,8 @@ static inline __attribute__((always_inline)) void wf_intern_medium_misses(WfEngi
         WfT1Set* const set = sets + (hash & mask);
         // Of each entry four bits: three parts of the name and that it is in use. An entry has the name if they are all set, for which the
         // addition carries the first three into the last, and it is free if the last is not. The first of these bits, 3 or 7, is the place.
-        const __m512i differ = _mm512_ternarylogic_epi64(_mm512_load_si512((const void*)set), _mm512_broadcast_i64x4(key), in_use, 0x96);
+        const __m512i whole = _mm512_load_si512((const void*)set);
+        const __m512i differ = _mm512_ternarylogic_epi64(whole, _mm512_broadcast_i64x4(key), in_use, 0x96);
         const uint32_t same = _cvtmask8_u32(_mm512_testn_epi64_mask(differ, key_gen));
         const uint32_t held = ((same & 0x77u) + 0x11u) & same;
         const uint32_t places = (held | ~same) & 0x88u;
@@ -4139,9 +4143,8 @@ static inline __attribute__((always_inline)) void wf_intern_medium_misses(WfEngi
         }
         else
         {
-            __m256i* const slot = (__m256i*)((uint8_t*)set + (size_t)place * 8u - 24u);
             uint64_t old;
-            memcpy(&old, (const uint8_t*)slot + 24u, sizeof(old));
+            memcpy(&old, (const uint8_t*)set + (size_t)place * 8u, sizeof(old));
             old = wf_loaded(old);
             uint64_t fresh = wf_new_idents_put(&to, key, lens[j], src_off, is_new & (baked == 0u), in_src);
             if (waits)
@@ -4150,7 +4153,9 @@ static inline __attribute__((always_inline)) void wf_intern_medium_misses(WfEngi
                 fresh = __builtin_unpredictable(baked != 0u) ? baked | gen : fresh;
             }
             const uint64_t entry = __builtin_unpredictable(is_new) ? fresh : old;
-            _mm256_store_si256(slot, _mm256_blend_epi32(key, _mm256_set1_epi64x((long long)entry), 0xc0));
+            // The whole set, as in wf_intern_short_misses: bit `place` is the entry's last word, and the name has the three before it.
+            const __m512i with_key = _mm512_mask_broadcast_i64x4(whole, (__mmask8)(7u << (place & 4u)), key);
+            _mm512_store_si512((void*)set, _mm512_mask_set1_epi64(with_key, (__mmask8)(1u << (place & 7u)), (long long)entry));
             datas[idx] = (uint32_t)entry;
             kinds[idx] = (uint8_t)(entry >> 32);
             if (BUSTER_UNLIKELY((int64_t)entry < 0))
