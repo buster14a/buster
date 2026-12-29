@@ -1,6 +1,5 @@
-staged
 # Which file each definition goes to when Mod 3 takes the base's files apart (#6269, docs/modules.md, "Mod 3: the base"). restructure.c reads it, and
-# says there what each line means. The line `staged` above keeps it out of force: `apply --staged` takes the line away.
+# says there what each line means. In force since December 28, 2026. A list that is only tried begins with the line `staged`.
 
 file src/buster/string.h
 to src/buster/string.h *
@@ -24,6 +23,17 @@ file src/buster/cpu.h
 to src/buster/cpu.c *
 in src/buster/cpu.h BUSTER_HOST_BASELINE BUSTER_HOST_BASELINE_CODE HostTier HostCpu host_cpu_read host_tier_select host_tier_start host_tier_exit host_tier_unbuilt host_tier_unbuilt_zen5
 declare BUSTER_HOST_BASELINE BUSTER_HOST_BASELINE_DECLARED
+# buster-wf had this file for the test of the selection alone, wf_test_host_tier. That is a program of its own now, src/tests/cpu.c.
+without buster-wf BUSTER_HOST_BASELINE_CODE BUSTER_HOST_BASELINE BUSTER_HOST_LEAF1_SSE3 BUSTER_HOST_LEAF1_SSSE3 BUSTER_HOST_LEAF1_FMA
+without buster-wf BUSTER_HOST_LEAF1_CX16 BUSTER_HOST_LEAF1_SSE4_1 BUSTER_HOST_LEAF1_SSE4_2 BUSTER_HOST_LEAF1_MOVBE BUSTER_HOST_LEAF1_POPCNT
+without buster-wf BUSTER_HOST_LEAF1_AES BUSTER_HOST_LEAF1_XSAVE BUSTER_HOST_LEAF1_OSXSAVE BUSTER_HOST_LEAF1_AVX BUSTER_HOST_LEAF1_F16C
+without buster-wf BUSTER_HOST_LEAF7_BMI BUSTER_HOST_LEAF7_AVX2 BUSTER_HOST_LEAF7_BMI2 BUSTER_HOST_LEAF7_AVX512F BUSTER_HOST_LEAF7_AVX512DQ
+without buster-wf BUSTER_HOST_LEAF7_AVX512CD BUSTER_HOST_LEAF7_AVX512BW BUSTER_HOST_LEAF7_AVX512VL BUSTER_HOST_LEAF7_AVX512VBMI
+without buster-wf BUSTER_HOST_LEAF7_AVX512VBMI2 BUSTER_HOST_LEAF7_GFNI BUSTER_HOST_LEAF7_VAES BUSTER_HOST_LEAF7_AVX512VNNI
+without buster-wf BUSTER_HOST_LEAF7_AVX512BITALG BUSTER_HOST_LEAF7_AVX512VPOPCNTDQ BUSTER_HOST_EXTENDED1_LAHF BUSTER_HOST_EXTENDED1_LZCNT
+without buster-wf BUSTER_HOST_XCR0_AVX BUSTER_HOST_XCR0_AVX512 BUSTER_HOST_V3_LEAF1 BUSTER_HOST_V3_LEAF7_EBX BUSTER_HOST_V3_EXTENDED1
+without buster-wf BUSTER_HOST_ZEN5_LEAF7_EBX BUSTER_HOST_ZEN5_LEAF7_ECX HostTier HostCpu host_tier_select host_cpu_read host_tier_write host_tier_exit
+without buster-wf host_tier_length host_tier_error host_tier_prefix host_tier_start host_tier_unbuilt host_tier_unbuilt_zen5
 include src/buster/cpu.c
 
 file src/buster/os.h
@@ -93,6 +103,23 @@ in src/buster/lane_internal.h lane_team_join lane_team_run lane_thread_main lane
 in src/buster/lane_internal.h BUSTER_LANE_CORES_SATURATED lane_cores_number lane_session_thread_main lane_session_create lane_session_spawn
 in src/buster/lane_internal.h lane_session_forgo lane_flow_group
 state src/buster/lane_state.c thread_context lane_test_resources lane_process
+
+# The tests of these three modules, and of the program that they are in today.
+file src/tests/lane.c
+decide BUSTER_UNIT=0 BUSTER_UNIT_DRIVER=0 BUSTER_UNIT_LINK=3 BUSTER_UNIT_EXECUTABLE=4 BUSTER_UNIT_DYNAMIC=5
+include src/tests/test.c src/tests/cores.h src/tests/arena.c src/tests/exit_helper.c src/tests/lane.c src/tests/app/main.c
+hand lane_test_arenas sets arena's own switch
+hand BUSTER_LANE_TEST_SMAPS_BYTES the unit of the linker's tests had it too, without a use
+hand lane_test_cpuinfo_cores the assertion behind it now counts in that unit too
+to src/tests/test.c lane_test_mix lane_test_random
+in src/tests/test.h lane_test_mix lane_test_random BUSTER_LANE_TEST_GOLDEN_RATIO
+to src/tests/cores.h lane_test_cpuinfo_key lane_test_cpuinfo_value lane_test_cpuinfo_read lane_test_cpuinfo lane_test_cpuinfo_cores lane_test_process_cores lane_test_sibling_masks
+to src/tests/app/main.c lane_test_unwind* lane_test_forced* LaneTestForced BUSTER_LANE_TEST_UNWIND_*
+to src/tests/exit_helper.c lane_test_exit_* lane_test_changed
+to src/tests/arena.c lane_test_arena* LaneTestTally lane_test_expect BUSTER_LANE_TEST_LARGE_ARENA BUSTER_LANE_TEST_SMAPS_BYTES BUSTER_LANE_TEST_WARM_CAPACITY
+to src/tests/arena.c lane_test_bytes lane_test_carved lane_test_huge_capable lane_test_in_region lane_test_kernel_at_least lane_test_mapped lane_test_medium_pages
+to src/tests/arena.c lane_test_parse_hex lane_test_pool_discards lane_test_resident lane_test_stack_base_pages lane_test_vm_flag* lane_test_zero
+to src/tests/lane.c *
 
 new src/buster/string.h
 | // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
@@ -521,3 +548,228 @@ new src/buster/exit_helper.c
 | #include <sys/syscall.h>
 | #include <time.h>
 | #include <unistd.h>
+
+new src/tests/test.h
+| // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+| // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+| //
+| // The smallest test framework: a test registers itself, counts its checks, and fails without any.
+| #pragma once
+|
+| #include <stdbool.h>
+| #include <stdint.h>
+
+new src/tests/test.c
+| // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+| // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+|
+| #include <tests/test.h>
+
+new src/tests/cores.h
+| // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+| // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+| //
+| // Which CPUs share a core, by /proc/cpuinfo: for tests, beside what the compiler reads from /sys.
+| #pragma once
+|
+| #include <buster/lane.h>
+| #include <stdio.h>
+| #include <stdlib.h>
+| #include <string.h>
+| #include <sys/syscall.h>
+| #include <unistd.h>
+
+new src/tests/arena.c
+| // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+| // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+| //
+| // The tests of `arena`, on the calling thread:
+| //   - Arenas: a push at every power-of-two alignment from 1 to 2 MB after a push that misaligns the arena; invalid
+| //     alignments; a push that fills the arena exactly, and one more byte, which fails and leaves the arena as it was;
+| //     sizes and counts whose arithmetic overflows; pop_to; arenas that couldn't be reserved; a 64 GB reservation of which
+| //     only the touched page is committed (mincore); and the page sizes asked for, read back from /proc/self/smaps: base
+| //     pages up to base + BUSTER_ARENA_SMALL_BYTES, which is on a huge page boundary, and huge pages from there, the same
+| //     where 2 MB or more of base pages are mapped MAP_STACK as where they are advised (#1444). An arena of tables
+| //     (#1128): its tables zero, writable, apart and each in the pages an arena of its own would have, and in a pool for
+| //     the same tables alone; for random tables, a layout that maps no more than their own arenas; and tables refused
+| //     for their size under RLIMIT_AS, which past 64 MB switch the thread to compact reservations.
+|
+| #ifndef _GNU_SOURCE
+| #define _GNU_SOURCE
+| #endif
+| #include <buster/arena_internal.h>
+| #include <tests/paths.h>
+| #include <tests/test.h>
+| #include <errno.h>
+| #include <fcntl.h>
+| #include <limits.h>
+| #include <stdio.h>
+| #include <stdlib.h>
+| #include <string.h>
+| #include <sys/file.h>
+| #include <sys/mman.h>
+| #include <sys/prctl.h>
+| #include <sys/resource.h>
+| #include <sys/stat.h>
+| #include <sys/utsname.h>
+| #include <sys/vfs.h>
+| #include <sys/wait.h>
+| #include <unistd.h>
+
+new src/tests/exit_helper.c
+| // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+| // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+| //
+| // The tests of `exit_helper`:
+| //   - The exit helper's look at the executable's pages (#2873) and the probe that decides it: the segments it takes
+| //     from program headers, the pages it counts of a scan's regions by 2 MB range, the placed code past a probe's range,
+| //     the processes that look whatever their probe says, and the look on a mapped file of the test's, whose hot range
+| //     the kernel collapses or refuses, with the probe's read and query of a page no read touched
+| //     (lane_test_exit_executable); and a look within a refusal's hold (#4388), which asks for nothing, the refusals'
+| //     file's name and the note and hold of a refusal (lane_test_exit_refusals).
+|
+| #ifndef _GNU_SOURCE
+| #define _GNU_SOURCE
+| #endif
+| #include <buster/exit_helper_internal.h>
+| #include <tests/paths.h>
+| #include <tests/test.h>
+| #include <errno.h>
+| #include <fcntl.h>
+| #include <limits.h>
+| #include <stdio.h>
+| #include <stdlib.h>
+| #include <string.h>
+| #include <sys/mman.h>
+| #include <sys/stat.h>
+| #include <sys/syscall.h>
+| #include <time.h>
+| #include <unistd.h>
+
+new src/tests/lane.c
+| // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+| // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+| //
+| // The tests of `lane`:
+| //   - Ranges: lane_range for every count from 0 to BUSTER_LANE_TEST_MAX_RANGE, and lane_range_by_cost for the same
+| //     counts with each pattern of lane_test_cost: the parts must cover [0, count) in lane order, lane_range's first
+| //     count % lanes parts must be the longer ones, and lane_range_by_cost must give each item to the lane whose share of
+| //     the total cost holds the item's midpoint, which keeps each part within the largest cost of an equal share. Once,
+| //     on the calling thread, the same of range_part and range_part_by_cost with lane_test_part_counts parts, for
+| //     lane_test_part_range_counts.
+| //   - Syncs: --rounds rounds (BUSTER_LANE_TEST_DEFAULT_ROUNDS by default) in which each lane writes its slot, syncs and
+| //     reads every lane's slot, and then gets a broadcast from a different lane each round. Once every
+| //     BUSTER_LANE_TEST_STALL_INTERVAL rounds a lane comes late, in turn to the sync and to the broadcast, and in turn
+| //     late enough that the others sleep on the futex and only so late that they wait in mwaitx; with more than one
+| //     lane, some must have slept. Then as many broadcasts back to back, from changing lanes, with no sync between them,
+| //     and narrow tasks spread over the lanes by lane_from_task_index, each result broadcast from its task's lane.
+| //   - Alone: the last lane makes itself a group of one, in which it syncs with no one, broadcasts to itself and gets
+| //     whole ranges, and then rejoins its group, which goes on broadcasting.
+| //   - Scratch: the scratch arenas of all lanes are distinct, a conflict with one gets the other, and scratch_end frees
+| //     what was pushed.
+| //   - Exchange: records whose keys repeat, split across the lanes, counted per hash partition
+| //     (BUSTER_LANE_TEST_PARTITIONS of them), placed and filled into one array, and resolved a range of partitions per
+| //     lane: each key's winner is its record of lowest precedence, the earliest of them on a tie, as a strong definition
+| //     beats a weak one. For each of lane_test_record_counts, the partitioned records and the winners must be
+| //     byte-identical to the sequential reference's for every lane count.
+| //   - Parts: for each of lane_test_part_inputs (a count and a cost pattern), every lane cuts the items with
+| //     lane_parts_by_cost and the lanes count, place and fill by part (rule 3 in "Lanes"): each item has 0 to 4 bytes of
+| //     output, the lanes take parts and count their bytes, and after a sync each lane places the parts it took by the
+| //     prefix sums of every part's bytes and fills them. One lane comes late to each input's loop, by turns long enough to
+| //     sleep and only briefly. Lane 0 then checks that the output is byte-identical to the sequential reference's, that
+| //     every part was taken once, that the boundaries are range_part_by_cost's, and that every lane got the same order:
+| //     the costliest part first (the first of them on a tie), then the others by decreasing bit width of cost and then
+| //     by index (one input's costs grow within one bucket, so that its costliest part is its bucket's last). The loops
+| //     follow each other with a sync between them, as the counter must reset itself.
+| //   - Advance: the lanes but lane 0 (all of them, with one) each advance one word with lane_advance, pausing together now
+| //     and then long enough that lane 0, waiting on it with lane_wait for every advance, sleeps on its futex (with more
+| //     than one lane, it must have slept): each value it sees must be even and larger than the last, and none lost.
+| //   - Shared CPUs: a group with more lanes than the CPUs the process may run on, which pins no CPU of its own, shares
+| //     them (lane_group_shares_cpus), and each of its lanes that waits then sleeps at once (lane_wait) rather than hold
+| //     the CPU a lane that hasn't arrived needs, in mwaitx or in the spin that takes its place without it: two lanes on one
+| //     CPU, which this thread's mask is cut to, read their group as sharing it, and the lane that waited for lane 0's
+| //     stall must have slept; two lanes on the process's own CPUs, where it has more than one, read theirs as not sharing
+| //     them.
+| //   - Thread counts, which the teams and sessions checks compare: a thread is counted from /proc/self/task unless its
+| //     stat's flags say it has begun to exit, as a thread just joined may still be listed (lane_test_task_exiting). The
+| //     flags read from stat texts of a command with spaces and parentheses, and none from texts that stop short of them;
+| //     this thread read as live; and BUSTER_LANE_TEST_JOINS threads started and joined, the count after each join the
+| //     count before them.
+| //   - Teams: one group kept across operations with different active lane counts, with the same thread identities,
+| //     published inputs and completed outputs, no work on inactive lanes, and worker scratch released between runs, or
+| //     with lane_team_keep_scratch kept, emptied, and released when the team stops.
+| //     One-lane teams start no thread. Invalid and nested dispatches run nothing, including through lane_alone, and a
+| //     forked child refuses the inherited team without waiting for workers that exist only in its parent.
+| //   - Sessions (#905): sessions of 1, 2, 3 and 8 lanes, and lazy ones of 1, 3 and 8, each lane running the flow once,
+| //     lane 0 on the calling thread, with capacity - 1 threads created (LaneProcess.threads_created, and the process's
+| //     threads) and joined after; a session of one creates none. In the flow: every lane but lane 0 with the
+| //     asynchronous signals blocked and the synchronous ones not; a signal sent to the process handled on lane 0; parked
+| //     broadcasts from each lane; narrowings to 1, 2, 3, every lane and more, nested, each narrowed group syncing,
+| //     broadcasting and taking parts, the others untouched; a flow of rounds (LaneFlow) of 1, 3, every lane and more, of
+| //     two kinds, lane 0 running its part itself and the others theirs by kind, each round's lanes running it once, a
+| //     nested run in a round refused; a lane alone running lane_run on itself; a run, a team, a cold group and a session
+| //     of several refused where they would create a thread; and a child forked
+| //     from lane 0, which forgets the session and runs as one lane. Then sessions whose third lane fails to start
+| //     (LaneProcess.fail_at), eagerly and lazily, and a lazy one whose second does: the lanes created joined, the flow on
+| //     lane 0 alone; on-demand sessions (BUSTER_LANE_SESSION_ON_DEMAND, #1444) of 3 and 8 lanes, whose lane 0 runs on the
+| //     capacity with no lane created until it starts them (lane_session_start, which a second call and a call after the
+| //     session settled ignore): one that starts them, its flow's rounds on every lane, one that settles first, which
+| //     creates no thread and runs its rounds on lane 0 alone, asking for one lane, and ones whose lane 1 and third lane
+| //     fail as it starts them, the lanes created joined, the rounds on lane 0 alone; sessions of a lane per core at most
+| //     (BUSTER_LANE_SESSION_PER_CORE), eagerly, lazily, lazily with a flow of rounds that lane 0 begins before it settles
+| //     and on demand, started in such a flow, of 2 and 8 lanes, on test topologies (LaneProcess.topology)
+| //     of this process's CPUs in pairs, in fours and all one core: as many lanes as the capacity and the cores allow, each
+| //     round on them, each lane's lane_session_asked as many, a lazy session's lane 1 created though it runs on one,
+| //     where one core leaves it no other lane; a lazy session of three lanes on one CPU, whose flow of rounds lane 0 begins
+| //     before it settles, which must read its lanes as sharing the CPU in each round's narrowed group, and every narrowed
+| //     group and round of the sessions' flows must read what its session's lanes do; and in a child, a session that leaves
+| //     its lanes parked at its end (but in sanitizer builds, which join them).
+| //   - Cores (#905): lane_cores on a test topology of SMT siblings n and n + 8 (Linux's numbering of AMD's), adjacent
+| //     pairs (Intel's), single threads (efficient cores), CPUs without a list, lists that don't parse (a dash without a
+| //     number, letters, nothing, a range backwards, a letter after it), that leave their CPU out or that the read's buffer
+| //     cuts, a newline, a CPU whose sibling's list doesn't parse (so that it must be skipped), siblings past the mask's
+| //     words and an empty mask, against counts worked out by hand; a topology that doesn't exist, every CPU a core; and
+| //     lane_core_count against /proc/cpuinfo's cores of this process's CPUs (lane_test_cpuinfo), where it lists them,
+| //     then with the process's affinity set to a core's two siblings, one, and to CPUs of two cores, two. Before them,
+| //     that oracle's reader on texts of /proc/cpuinfo's shape (lane_test_cpuinfo_controls): four processors' blocks with
+| //     long flags lines of names with digits, values at and past their bounds, malformed values and near-miss keys.
+|
+| #ifndef _GNU_SOURCE
+| #define _GNU_SOURCE
+| #endif
+| #include <buster/lane_internal.h>
+| #include <tests/cores.h>
+| #include <tests/paths.h>
+| #include <tests/test.h>
+| #include <dirent.h>
+| #include <errno.h>
+| #include <fcntl.h>
+| #include <limits.h>
+| #include <pthread.h>
+| #include <sched.h>
+| #include <signal.h>
+| #include <stdio.h>
+| #include <stdlib.h>
+| #include <string.h>
+| #include <sys/mman.h>
+| #include <sys/stat.h>
+| #include <sys/syscall.h>
+| #include <sys/wait.h>
+| #include <time.h>
+| #include <unistd.h>
+
+new src/tests/app/main.c
+| // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+| // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+| //
+| // The tests of build/compiler as a program:
+| //   - Unwinding (#652), in a static executable: backtrace from two of the test's calls deep walks them and every frame
+|
+| #include <tests/test.h>
+| #include <pthread.h>
+| #include <sched.h>
+| #include <stdio.h>
+| #include <unistd.h>
+| #if defined(BUSTER_HOST_STATIC) && BUSTER_HOST_STATIC
+| #include <execinfo.h>
+| #endif
