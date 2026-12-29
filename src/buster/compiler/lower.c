@@ -4338,6 +4338,72 @@ static inline void wf_before_tag_body(WfEngine* eng)
     }
 }
 
+// File-scope enumerators (#6506). Install up to eight consecutive new names in
+// one store. Only implicit increments or bare int constants, each followed
+// by a comma, qualify. No expression in the run can observe a partial update.
+// All the provisional bindings have type int. The usual second pass still
+// converts them if another value forces the enumeration outside int.
+typedef struct WfEnumRows WfEnumRows;
+struct WfEnumRows
+{
+    uint32_t tokens;
+    bool negative;
+    int32_t last;
+};
+
+BUSTER_WF_PRESERVE_UNLIKELY
+static WfEnumRows wf_enum_rows(WfEngine* eng, uint32_t p, uint32_t limit, __int128 next)
+{
+    const uint8_t* const kinds = eng->tile->kind + p;
+    const uint32_t* const data = eng->tile->data + p;
+    const __m256i inc = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
+    const bool given = kinds[1] == WF_TOK_ASSIGN;
+    const uint32_t pair = WF_TOK_IDENT | (WF_TOK_COMMA << 8);
+    const uint32_t word = WF_TOK_IDENT | (WF_TOK_ASSIGN << 8) | (WF_TOK_INT << 16) | (WF_TOK_COMMA << 24);
+    // The tile has 64 tokens of padding. Count only complete items inside limit.
+    const __m512i k = _mm512_loadu_si512(kinds);
+    const uint32_t bad = given ? _mm512_cmpneq_epi32_mask(k, _mm512_set1_epi32((int)word)) :
+                                  _mm512_cmpneq_epi16_mask(k, _mm512_set1_epi16((short)pair));
+    const uint32_t available = (limit - p) >> (given ? 2u : 1u);
+    const uint32_t first = data[0];
+    WfEnumRows r = { 0 };
+    if (first != 0u && (bad & 3u) == 0u)
+    {
+        const __m512i a = _mm512_loadu_si512(data);
+        const __m512i order = _mm512_setr_epi32(0, 4, 8, 12, 16, 20, 24, 28, 2, 6, 10, 14, 18, 22, 26, 30);
+        const __m512i pairs = given ? _mm512_permutex2var_epi32(a, order, _mm512_loadu_si512(data + 16u)) :
+                                      _mm512_maskz_compress_epi32(0x5555u, a);
+        const __m256i ids = _mm512_castsi512_si256(pairs);
+        const __m256i seq = _mm256_add_epi32(_mm256_set1_epi32((int)first), inc);
+        const uint32_t equal = _mm256_cmpeq_epi32_mask(seq, ids);
+        const uint32_t n = _tzcnt_u32(bad | ~_bzhi_u32(equal, available < 8u ? available : 8u));
+        const uint32_t live = (1u << n) - 1u;
+        const __m512i old = _mm512_maskz_loadu_epi64((__mmask8)live, eng->binds + first);
+        if (n >= 2u && (given || (next >= INT32_MIN && next + (n - 1u) <= INT32_MAX)) &&
+            _mm512_cmpeq_epi64_mask(old, _mm512_setzero_si512()) == 255u)
+        {
+            const __m256i values = given ? _mm512_extracti64x4_epi64(pairs, 1) :
+                                          _mm256_add_epi32(_mm256_set1_epi32((int)next), inc);
+            r.tokens = n << (given ? 2u : 1u);
+            r.last = given ? (int32_t)data[r.tokens - 2u] : (int32_t)(next + (n - 1u));
+            r.negative = ((uint32_t)_mm256_movemask_ps(_mm256_castsi256_ps(values)) & live) != 0u;
+            const WfBind tag = wf_val_pack(0u, BUSTER_WF_VAL_FAST_LOCAL | BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), 0);
+            const __m512i high = _mm512_slli_epi64(_mm512_cvtepu32_epi64(values), 32);
+            _mm512_mask_storeu_epi64(eng->binds + first, (__mmask8)live, _mm512_or_si512(_mm512_set1_epi64((long long)tag), high));
+            // As in wf_set_bind for new names only. No previous value needs
+            // undo or a queue flush. Crossing the log limit forces a full reset.
+            const uint32_t dirty = eng->bind_dirty_count;
+            if (dirty <= 4096u)
+            {
+                const __mmask16 keep = (__mmask16)(dirty + n <= 4096u ? live : _bzhi_u32(live, 4096u - dirty));
+                _mm512_mask_storeu_epi32(eng->bind_dirty_ids + dirty, keep, _mm512_castsi256_si512(ids));
+                eng->bind_dirty_count = dirty + n <= 4096u ? dirty + n : 4097u;
+            }
+        }
+    }
+    return r;
+}
+
 // C enumeration type selection matching GCC/clang: all values nonnegative gives unsigned int, or unsigned long past
 // UINT_MAX; a negative value gives int, or long when the range needs 64 bits. Enumerator constants are int while all
 // fit int, else that enumeration type. Local enumerators and tags shadow outer ones through the undo log.
@@ -4386,15 +4452,41 @@ static WfType wf_parse_enum_body_cold(WfEngine* eng, uint32_t* pos_io, uint32_t 
         p += 1u;
         const uint32_t enum_start = p;
         __int128 next_val = 0;
-        __int128 min_val = 0;
-        __int128 max_val = 0;
+        // Type selection only needs which boundaries were crossed.
+        bool negative = false;
+        bool fits_int = true;
+        bool above_uint = false;
+        bool above_long = false;
         bool have_any = false;
+        bool batch = !local;
+#if BUSTER_WF_ENABLE_TRACE
+        batch = batch && eng->census == NULL;
+#endif
+#if BUSTER_WF_OPT
+        batch = batch && eng->opt == NULL;
+#endif
         while (p < limit && kinds[p] != WF_TOK_RBRACE)
         {
             const uint32_t old_p = p;
             wf_expect_item(eng, enum_start, p);
             if (kinds[p] == WF_TOK_IDENT)
             {
+                if (batch && p + 8u <= limit)
+                {
+                    const uint32_t step = kinds[p + 1u] == WF_TOK_COMMA ? 2u : 4u;
+                    if (kinds[p + step] == WF_TOK_IDENT && datas[p + step] == datas[p] + 1u)
+                    {
+                        const WfEnumRows rows = wf_enum_rows(eng, p, limit, next_val);
+                        if (rows.tokens != 0u)
+                        {
+                            negative |= rows.negative;
+                            next_val = (__int128)rows.last + 1;
+                            have_any = true;
+                            p += rows.tokens;
+                            continue;
+                        }
+                    }
+                }
                 const uint32_t eid = datas[p++];
                 if (BUSTER_UNLIKELY(p < limit && kinds[p] == WF_TOK_KW_ATTRIBUTE))
                 {
@@ -4416,23 +4508,11 @@ static WfType wf_parse_enum_body_cold(WfEngine* eng, uint32_t* pos_io, uint32_t 
                     wf_fail_cold(eng, "enumerator value is outside the 64-bit range");
                     val = 0;
                 }
-                if (!have_any)
-                {
-                    min_val = val;
-                    max_val = val;
-                    have_any = true;
-                }
-                else
-                {
-                    if (val < min_val)
-                    {
-                        min_val = val;
-                    }
-                    if (val > max_val)
-                    {
-                        max_val = val;
-                    }
-                }
+                have_any = true;
+                negative |= val < 0;
+                fits_int &= val >= INT32_MIN && val <= INT32_MAX;
+                above_uint |= val > UINT32_MAX;
+                above_long |= val > INT64_MAX;
                 const WfBind pb = wf_enum_provisional_bind(eng, val);
                 if (local)
                 {
@@ -4467,33 +4547,23 @@ static WfType wf_parse_enum_body_cold(WfEngine* eng, uint32_t* pos_io, uint32_t 
         {
             p += 1u;
         }
-        if (!have_any)
+        if (!negative)
         {
-            min_val = 0;
-            max_val = 0;
+            enum_ty = wf_ty_scalar(above_uint ? 3u : 2u, true);
         }
-        if (min_val >= 0)
-        {
-            enum_ty = max_val <= (__int128)UINT32_MAX ? wf_ty_scalar(2u, true) : wf_ty_scalar(3u, true);
-        }
-        else if (max_val > (__int128)INT64_MAX)
+        else if (above_long)
         {
             wf_fail_cold(eng, "enumeration mixes negative and above-LONG_MAX enumerator values");
             enum_ty = wf_ty_scalar(3u, false);
         }
-        else if (min_val >= (__int128)INT32_MIN && max_val <= (__int128)INT32_MAX)
-        {
-            enum_ty = wf_ty_scalar(2u, false);
-        }
         else
         {
-            enum_ty = wf_ty_scalar(3u, false);
+            enum_ty = wf_ty_scalar(fits_int ? 2u : 3u, false);
         }
-        const bool all_fit_int = min_val >= (__int128)INT32_MIN && max_val <= (__int128)INT32_MAX;
-        const uint32_t const_ty = all_fit_int ? wf_ty_scalar(2u, false) : enum_ty;
+        const uint32_t const_ty = fits_int ? wf_ty_scalar(2u, false) : enum_ty;
         result = wf_enum_complete_cold(eng, number, enum_ty);
         // wf_enum_provisional_bind made every constant an int already when all values fit int.
-        uint32_t q = all_fit_int ? enum_end : enum_start;
+        uint32_t q = fits_int ? enum_end : enum_start;
         while (q < enum_end)
         {
             if (kinds[q] != WF_TOK_IDENT)
