@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+// Declarations of the file that the engine reads at their first use, inside of a function that has names of its own. The function's names are
+// hidden for that long, and are back behind it, though the declaration's parameter lists name tags that nothing has declared, which end with
+// the list (C17 6.2.1p4), or need another declaration that is read the same way (#6202, T4).
+// hidden_scopes_main.c prints the values; the values suite builds it with clang.
+
+#define PUT(e) (out[n] = (long)(e), n += 1)
+
+int hs_takes(struct hs_first *a, struct hs_second *b);
+
+struct hs_holder
+{
+    int (*call)(struct hs_first *, struct hs_third *);
+    int count[3];
+};
+
+struct hs_outer
+{
+    int (*call)(struct hs_fourth *, char (*)[sizeof(struct hs_holder)]);
+    struct hs_holder inner[2];
+};
+
+int hs_nests(struct hs_fifth *a, char (*b)[sizeof(struct hs_outer)]);
+
+static inline int hs_inline(struct hs_sixth *a)
+{
+    struct hs_local
+    {
+        char bytes[11];
+    };
+    return a == 0 ? (int)sizeof(struct hs_local) : 0;
+}
+
+static int hs_calls(long *out, int n)
+{
+    struct hs_local
+    {
+        char bytes[7];
+    };
+    enum
+    {
+        HS_LOCAL = 5
+    };
+    int variable = 3;
+    PUT(hs_takes(0, 0));
+    PUT(sizeof(struct hs_local) * 100 + HS_LOCAL * 10 + variable);
+    struct hs_later
+    {
+        char bytes[9];
+    };
+    PUT(hs_nests(0, 0));
+    PUT(sizeof(struct hs_local) * 100 + sizeof(struct hs_later) * 10 + variable);
+    PUT(hs_inline(0));
+    PUT(sizeof(struct hs_local) * 100 + sizeof(struct hs_later) * 10 + HS_LOCAL);
+    return n;
+}
+
+static int hs_members(long *out, int n)
+{
+    struct hs_first
+    {
+        char bytes[6];
+    };
+    struct hs_local
+    {
+        char bytes[2];
+    };
+    {
+        struct hs_first
+        {
+            char bytes[4];
+        };
+        struct hs_outer whole;
+        PUT(sizeof whole.inner / sizeof whole.inner[0].count);
+        PUT(sizeof(struct hs_first) * 10 + sizeof(struct hs_local));
+    }
+    PUT(sizeof(struct hs_first) * 10 + sizeof(struct hs_local));
+    return n;
+}
+
+int hidden_scopes_values(long *out);
+int hidden_scopes_values(long *out)
+{
+    const int n = hs_members(out, 0);
+    return hs_calls(out, n);
+}

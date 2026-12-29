@@ -239,12 +239,12 @@ static void wf_dr_need_text(WfFx* fx, const char* program, const char* path, con
     }
 }
 
-// The batch whose --preamble-stats line is in the log must have restored a preamble.
-static void wf_dr_need_restored(WfFx* fx, const char* program, const char* what)
+// In the batch whose --demand-stats line is in the log, a header's declaration must have waited for a unit that names it.
+static void wf_dr_need_waited(WfFx* fx, const char* program, const char* what)
 {
-    if (!wf_file_has(fx->log, "restored=") || wf_file_has(fx->log, "restored=0 "))
+    if (!wf_fx_waited(fx))
     {
-        wf_fx_fail(fx, "%s, %s: the batch restored no preamble:", wf_dr_name(program), what);
+        wf_fx_fail(fx, "%s, %s: no declaration waited:", wf_dr_name(program), what);
         wf_fx_print_file(fx->log);
     }
 }
@@ -2028,7 +2028,7 @@ static void wf_dr_options(WfFx* fx)
 
 #define BUSTER_WF_DR_UNITS "../u1.c ../u2.c ../u3.c ../u4.c ../u5.c ../u6.c"
 
-// -MD and -MMD list clang's files for single units and for a batch whose later units restore the preamble pool, with
+// -MD and -MMD list clang's files for single units and for a batch whose later units take their headers on demand, with
 // guard-skipped headers and system-included headers.
 static void wf_dr_depfiles(WfFx* fx)
 {
@@ -2067,8 +2067,8 @@ static void wf_dr_depfiles(WfFx* fx)
             {
                 wf_dr_need(fx, mode, drivers[d], "", "-c %s -Iinc -isystem sys -include pre.h u%u.c -o single/u%u.o", mode, u, u);
             }
-            wf_dr_need(fx, "a batch's depfiles", drivers[d], "batch", "-c %s -I../inc -isystem ../sys --preamble-stats " BUSTER_WF_DR_UNITS, mode);
-            wf_dr_need_restored(fx, drivers[d], mode);
+            wf_dr_need(fx, "a batch's depfiles", drivers[d], "batch", "-c %s -I../inc -isystem ../sys --demand-stats " BUSTER_WF_DR_UNITS, mode);
+            wf_dr_need_waited(fx, drivers[d], mode);
             for (uint32_t u = 1u; u <= 6u; u += 1u)
             {
                 snprintf(clang_d, sizeof(clang_d), "clang%s/u%u.d", mode, u);
@@ -2156,9 +2156,9 @@ static void wf_dr_dead_conditions(WfFx* fx)
         }
         for (uint32_t d = 0u; d < 2u; d += 1u)
         {
-            for (uint32_t pool = 0u; pool < 2u; pool += 1u)
+            for (uint32_t full = 0u; full < 2u; full += 1u)
             {
-                const char* const option = pool == 0u ? "" : "--no-preamble-pool";
+                const char* const option = full == 0u ? "" : "--no-demand";
                 if (rows[r].error != NULL)
                 {
                     wf_dr_refuse(fx, rows[r].error, drivers[d], "dead", "-w -c b.c -o alone.o");
@@ -2952,10 +2952,10 @@ static void wf_dr_spans(WfFx* fx)
 // ---------------------------------------------------------------------------
 
 // UTF-8 byte order marks (#5608) are skipped in the main file and in included files, including mapped files over 64 KiB and
-// a batch whose preamble pool restores the BOM source.
+// a batch.
 static void wf_dr_byte_order_marks(WfFx* fx)
 {
-    static const char header[] = "\357\273\277#ifndef BOM_H\n#define BOM_H\n#define BOM_VAL 40\n#endif\n";
+    static const char header[] = "\357\273\277#ifndef BOM_H\n#define BOM_H\n#define BOM_VAL 40\nextern int bom_waits;\n#endif\n";
     static const char source[] = "\357\273\277#include \"bom_h.h\"\nint get(void) { return BOM_VAL + __LINE__; }\n";
     static const WfDrFile files[] = {
         { "bom/bom_h.h", header },
@@ -2975,8 +2975,8 @@ static void wf_dr_byte_order_marks(WfFx* fx)
     for (uint32_t d = 0u; d < 2u; d += 1u)
     {
         (void)wf_dr_take_objects(fx, "bom/batch");
-        wf_dr_need(fx, "byte order marks in a batch", drivers[d], "bom/batch", "-c --preamble-stats u1.c u2.c u3.c u4.c");
-        wf_dr_need_restored(fx, drivers[d], "byte order marks");
+        wf_dr_need(fx, "byte order marks in a batch", drivers[d], "bom/batch", "-c --demand-stats u1.c u2.c u3.c u4.c");
+        wf_dr_need_waited(fx, drivers[d], "byte order marks");
         for (uint32_t u = 1u; u <= 4u; u += 1u)
         {
             char object[32];
@@ -3296,8 +3296,8 @@ static void wf_dr_manifest_forms(WfFx* fx)
     wf_dr_need_report(fx, fx->cc, "mf/stdin.report", text_report);
     wf_dr_need(fx, "--manifest", fx->cc, "mf", "-Iinc -MD --manifest text.manifest --manifest-report=text2.report");
     wf_dr_need_report(fx, fx->cc, "mf/text2.report", text_report);
-    // A manifest batch restores the preamble pool and lists clang's files, including system headers under -MD and not under
-    // -MMD (wf_dr_depfiles made clang's).
+    // A manifest batch takes headers on demand and lists clang's files, including system headers under -MD and not under -MMD
+    // (wf_dr_depfiles made clang's).
     for (uint32_t m = 0u; m < 2u; m += 1u)
     {
         char jobs[1024] = "";
@@ -3310,8 +3310,8 @@ static void wf_dr_manifest_forms(WfFx* fx)
         wf_dr_manifest(fx, "man.bin", jobs);
         if (m == 0u)
         {
-            wf_dr_need(fx, "a manifest with -MD", fx->cc, "", "-MD -Iinc -isystem sys @man.bin --preamble-stats --manifest-report man.report");
-            wf_dr_need_restored(fx, fx->cc, "a manifest");
+            wf_dr_need(fx, "a manifest with -MD", fx->cc, "", "-MD -Iinc -isystem sys @man.bin --demand-stats --manifest-report man.report");
+            wf_dr_need_waited(fx, fx->cc, "a manifest");
         }
         else
         {
@@ -4087,7 +4087,7 @@ static void wf_dr_trigraphs(WfFx* fx)
             }
         }
     }
-    // Batches keep headers and whole preambles, whose place in the text they note: few units, and so many that they are read ahead.
+    // Batches keep headers, whose place in the text they note: few units, and so many that the tables start larger.
     for (uint32_t i = 0u; i < 6u; i += 1u)
     {
         const char* const driver = drivers[i % 3u];
@@ -4637,7 +4637,7 @@ static void wf_dr_static_str_reuse(WfFx* fx)
             }
         }
 
-        // 4. Multi-unit batch reset + preamble-pool replay isolation: shared header + differing per-unit main-file
+        // 4. Multi-unit batch reset with a recorded header: shared header + differing per-unit main-file
         // literals at overlapping source offsets and per-unit #x stringizations must never alias across units.
         wf_dr_write(fx, "sr6591/batch/hdr.h",
                     "#ifndef SR6591_HDR_H\n#define SR6591_HDR_H\n"
@@ -4660,9 +4660,9 @@ static void wf_dr_static_str_reuse(WfFx* fx)
                     "#include <string.h>\n"
                     "const char* u3_s[] = { SR_HDR_LIT, \"omega_unit_thr\", SR_STR(tok_thr), \"omega_unit_thr\" };\n"
                     "int main(void) { return !sr_hdr_ok(u3_s[0]) || strcmp(u3_s[1], \"omega_unit_thr\") != 0 || strcmp(u3_s[2], \"tok_thr\") != 0 || strcmp(u3_s[3], \"omega_unit_thr\") != 0; }\n");
-        if (wf_dr_need(fx, "sr6591 preamble batch", fx->cc, "sr6591/batch", "-std=c17 -c --preamble-stats u1.c u2.c u3.c"))
+        if (wf_dr_need(fx, "sr6591 batch", fx->cc, "sr6591/batch", "-std=c17 -c --demand-stats u1.c u2.c u3.c"))
         {
-            wf_dr_need_restored(fx, fx->cc, "sr6591 preamble batch");
+            wf_dr_need_waited(fx, fx->cc, "sr6591 batch");
             for (uint32_t u = 1u; u <= 3u; u += 1u)
             {
                 char obj[64];
@@ -4674,7 +4674,7 @@ static void wf_dr_static_str_reuse(WfFx* fx)
                     const int rc = wf_dr_exec(fx, wf_dr_at(fx, "%s", bin), "", NULL, NULL, "");
                     if (rc != 0)
                     {
-                        wf_fx_fail(fx, "sr6591 preamble batch u%u exited %d", u, rc);
+                        wf_fx_fail(fx, "sr6591 batch u%u exited %d", u, rc);
                     }
                 }
             }
