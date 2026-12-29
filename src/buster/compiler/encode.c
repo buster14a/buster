@@ -4541,16 +4541,49 @@ static void wf_join_asm_symbols_cold(WfEngine* eng)
         }
         if (!need_full && (eng->attr_weak_count != 0u || eng->pragma_weak_count != 0u))
         {
-            need_full = asm_count != 0u;
             for (uint32_t i = 0u; i < eng->pragma_weak_count && !need_full; i += 1u)
             {
-                need_full = eng->ident_asm_off[eng->pragma_weak_ids[i]] != 0u;
+                const uint32_t wid = eng->pragma_weak_ids[i];
+                need_full = eng->ident_asm_off[wid] != 0u;
+                if (!need_full && asm_count != 0u)
+                {
+                    const uint32_t wlen = (uint32_t)eng->ident_str_len[wid];
+                    if (wlen != 0u && ((len_mask >> (wlen & 63u)) & 1u) != 0u)
+                    {
+                        const char* const wname = (const char*)wf_ident_ptr(eng, wid);
+                        if (((b0_mask >> ((uint8_t)wname[0] & 63u)) & 1u) != 0u)
+                        {
+                            for (uint32_t j = 0u; j < asm_count && !need_full; j += 1u)
+                            {
+                                need_full = asm_lens[j] == wlen && memcmp(asm_names[j], wname, wlen) == 0;
+                            }
+                        }
+                    }
+                }
             }
             for (uint32_t i = 0u; i < eng->link_log_count && !need_full; i += 1u)
             {
                 const uint32_t entry = eng->types->link_log[i];
-                need_full = (entry & BUSTER_WF_LINK_LOG_WEAK) != 0u &&
-                            eng->ident_asm_off[entry & BUSTER_WF_LINK_LOG_ID_MASK] != 0u;
+                if ((entry & BUSTER_WF_LINK_LOG_WEAK) != 0u)
+                {
+                    const uint32_t wid = entry & BUSTER_WF_LINK_LOG_ID_MASK;
+                    need_full = eng->ident_asm_off[wid] != 0u;
+                    if (!need_full && asm_count != 0u)
+                    {
+                        const uint32_t wlen = (uint32_t)eng->ident_str_len[wid];
+                        if (wlen != 0u && ((len_mask >> (wlen & 63u)) & 1u) != 0u)
+                        {
+                            const char* const wname = (const char*)wf_ident_ptr(eng, wid);
+                            if (((b0_mask >> ((uint8_t)wname[0] & 63u)) & 1u) != 0u)
+                            {
+                                for (uint32_t j = 0u; j < asm_count && !need_full; j += 1u)
+                                {
+                                    need_full = asm_lens[j] == wlen && memcmp(asm_names[j], wname, wlen) == 0;
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
