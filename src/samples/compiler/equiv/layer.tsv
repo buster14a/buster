@@ -23,6 +23,8 @@ _kor_mask16	every input	-
 _mm512_knot	every input	-
 _knot_mask16	every input	-
 _knot_mask8	every input	-
+_kand_mask8	every input	-
+_kadd_mask8	every input	-
 _kandn_mask64	every input	-
 _kor_mask64	every input	-
 _kortestz_mask64_u8	every input	-
@@ -36,6 +38,7 @@ _mm512_set1_epi16	every input	-
 _mm512_set1_epi32	every input	-
 _mm512_set1_epi64	every input	-
 _mm512_maskz_set1_epi8	every input	-
+_mm512_mask_set1_epi8	every input	-
 _mm512_mask_set1_epi32	every input	-
 _mm512_set_epi8	every input	-
 _mm512_set_epi16	every input	-
@@ -66,6 +69,7 @@ _mm512_maskz_loadu_epi32	every input	-
 _mm512_maskz_load_epi32	every input	-
 _mm512_mask_loadu_epi32	every input	-
 _mm512_mask_storeu_epi32	every input	-
+_mm256_mask_storeu_epi32	every input	-
 _mm512_mask_store_epi32	every input	-
 _mm512_maskz_loadu_epi64	every input	-
 _mm512_mask_storeu_epi64	every input	-
@@ -105,6 +109,7 @@ _mm512_max_epi32	every input	-
 _mm512_max_epu32	every input	-
 _mm512_mask_max_epu32	every input	-
 _mm512_min_epu32	every input	-
+_mm512_min_epu64	every input	-
 _mm512_madd_epi16	every input	-
 _mm512_maddubs_epi16	every input	-
 _mm512_mullo_epi32	every input	-
@@ -132,6 +137,7 @@ _mm512_srlv_epi64	every input	-
 _mm512_srav_epi32	every input	-
 _mm512_rolv_epi32	every input	-
 _mm512_rol_epi32	every input	0-255
+_mm512_rol_epi64	every input	0-255
 _mm512_bslli_epi128	every input	0-255
 _mm512_i32gather_epi32	every input	1,2,4,8
 _mm512_mask_i32gather_epi32	every input	1,2,4,8
@@ -142,6 +148,9 @@ _mm512_mask_blend_epi8	every input	-
 _mm512_mask_blend_epi32	every input	-
 _mm512_mask_blend_epi64	every input	-
 _mm512_mask_mov_epi8	every input	-
+_mm256_mask_mov_epi32	every input	-
+_mm256_mask_mov_epi64	every input	-
+_mm256_maskz_and_epi64	every input	-
 _mm512_maskz_mov_epi8	every input	-
 _mm_mask_mov_epi8	every input	-
 _mm_maskz_mov_epi8	every input	-
@@ -156,6 +165,7 @@ _mm512_movm_epi8	every input	-
 _mm_cmpeq_epi8_mask	every input	-
 _mm_mask_cmpeq_epi8_mask	every input	-
 _mm_cmplt_epu8_mask	every input	-
+_mm_cmple_epu8_mask	every input	-
 _mm_cmpeq_epi32_mask	every input	-
 _mm_test_epi8_mask	every input	-
 _mm_mask_test_epi8_mask	every input	-
@@ -215,6 +225,9 @@ _mm512_test_epi16_mask	every input	-
 _mm512_test_epi32_mask	every input	-
 _mm512_mask_test_epi32_mask	every input	-
 _mm256_testn_epi32_mask	every input	-
+_mm256_testn_epi64_mask	every input	-
+_mm256_test_epi64_mask	every input	-
+_mm256_mask_test_epi64_mask	every input	-
 _mm512_testn_epi32_mask	every input	-
 _mm512_mask_testn_epi32_mask	every input	-
 _mm512_test_epi64_mask	every input	-
@@ -256,7 +269,10 @@ _mm512_maskz_compress_epi8	every input	-
 _mm512_maskz_compress_epi32	every input	-
 _mm512_mask_compress_epi32	every input	-
 _mm256_maskz_compress_epi64	every input	-
+_mm_maskz_compress_epi32	every input	-
 _mm512_maskz_compress_epi64	every input	-
+_mm256_mask_compress_epi64	every input	-
+_mm512_mask_compress_epi64	every input	-
 _mm512_maskz_expand_epi32	every input	-
 _mm_gf2p8affine_epi64_epi8	every input	0-255
 _mm512_reduce_add_epi32	every input	-
@@ -264,3 +280,4 @@ _mm512_reduce_add_epi64	every input	-
 _mm512_reduce_max_epu32	every input	-
 _mm512_reduce_min_epu32	every input	-
 _mm512_reduce_or_epi64	every input	-
+_mm512_reduce_or_epi32	every input	-
