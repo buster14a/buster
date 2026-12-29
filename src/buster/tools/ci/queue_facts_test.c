@@ -513,6 +513,7 @@ enum QftPlace
     QFT_REMOVED, // archive.sh has taken them off main and left their blobs' names
     QFT_LINKER, // as `wf_bench` has fetched them: results.tgz, which also says whose they are
     QFT_TWICE, // two archives that say the same
+    QFT_BOTH, // loose samples and an archive that has the same
     QFT_APART, // its samples lie in another directory of the record
     QFT_APART_PACKED, // or in an archive there
     QFT_BUILDS,
@@ -529,6 +530,7 @@ enum QftPlace
     QFT_TWO_HOSTS, // two archives with its samples, from two machines
     QFT_TWO_SAMPLES, // two archives with another sample of one cell
     QFT_TWO_HOMES, // its manifest in two directories, the second with another machine's samples
+    QFT_MIXED, // its manifest in two directories: loose samples in one, and another machine's in an archive in the other
     QFT_STRAY_HOST, // the machine's name in an archive without a sample of it
     QFT_ODD, // a manifest that `wf_bench` ends at
     QFT_BROKEN, // a report that contradicts itself
@@ -553,6 +555,7 @@ static const struct
     [QFT_REMOVED] = { "removed", "buster-cxx", "headers", "finished", NULL },
     [QFT_LINKER] = { "linker", "linker", "hello_pie-one", "finished", NULL },
     [QFT_TWICE] = { "twice", "linker", "hello_pie-one", "finished", NULL },
+    [QFT_BOTH] = { "both", "linker", "hello_pie-one", "finished", NULL },
     [QFT_APART] = { "apart", "linker", "hello_pie-one", "finished", NULL },
     [QFT_APART_PACKED] = { "apart_packed", "linker", "hello_pie-one", "finished", NULL },
     [QFT_BUILDS] = { "builds", "times", BUSTER_QP_TIMES, "finished", NULL },
@@ -569,6 +572,7 @@ static const struct
     [QFT_TWO_HOSTS] = { "two_hosts", "linker", NULL, NULL, "doesn't count: its record has two recordings of it that differ" },
     [QFT_TWO_SAMPLES] = { "two_samples", "linker", NULL, NULL, "doesn't count: its record has two recordings of it that differ" },
     [QFT_TWO_HOMES] = { "two_homes", "linker", NULL, NULL, "doesn't count: its record has two recordings of it that differ" },
+    [QFT_MIXED] = { "mixed", "linker", NULL, NULL, "doesn't count: its record has two recordings of it that differ" },
     [QFT_STRAY_HOST] = { "stray_host", "linker", NULL, NULL, "doesn't count: no file `machine` beside its manifest says whose samples they are" },
     [QFT_ODD] = { "odd", "linker", NULL, NULL, "doesn't count: the record hasn't all of its samples" },
     [QFT_BROKEN] = { "broken", "buster-cc", NULL, NULL, "doesn't count: its row sqlite3 has two results, or none that is known" },
@@ -1273,6 +1277,7 @@ static int qft_self_test(const char* root)
                     "for d in twice two_hosts two_samples; do tar -czf $d/results.tgz -C $d raw machine; done; cp twice/results.tgz twice/again.tgz; echo 'AMD EPYC 9V74 80-Core Processor' > two_hosts/machine; tar -czf two_hosts/again.tgz -C two_hosts raw machine; "
                     "sed -i '1s/^/x\\n/' two_samples/raw/hello_pie-one-2.raw; tar -czf two_samples/again.tgz -C two_samples raw machine; tar -czf stray_host/samples.tgz -C stray_host raw; tar -czf stray_host/machine.tgz -C stray_host machine; "
                     "mkdir second; cp -r two_homes/manifest two_homes/raw second/; echo 'AMD EPYC 9V74 80-Core Processor' > second/machine; "
+                    "tar -czf both/results.tgz -C both raw machine; mkdir packed_copy; cp -r mixed/manifest mixed/raw packed_copy/; cp second/machine packed_copy/; tar -czf packed_copy/results.tgz -C packed_copy raw machine; rm -r packed_copy/raw packed_copy/machine; "
                     "for d in twice two_hosts two_samples stray_host; do rm -r $d/raw $d/machine; done; "
                     "cp beside/report.txt report.log; ln -s ../unlinked/report.txt link.txt; git add -A ..; git commit -qm records; "
                     "{ echo '# Files moved off main'; for f in removed/raw/*; do printf '%%s\\t%%s\\t%%s\\t%%s\\n' \"$f\" 1 \"$(git rev-parse \"HEAD:./$f\")\" \"$(git rev-parse HEAD)\"; done; } > \"$QF/list\"; mv \"$QF/list\" ARCHIVED.tsv; "

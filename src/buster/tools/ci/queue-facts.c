@@ -1971,29 +1971,25 @@ static bool qf_beside(const char* homes, const char* path)
     return beside;
 }
 
-// Gathers a comparison as it was where it was timed. Its homes are where its manifest lies. Its samples are there, or in the archives there, or else
-// anywhere in the record. Whose they are, the file `machine` says that `wf_bench` leaves with them: beside the manifest, or in an archive that
+// Gathers a comparison as it was where it was timed. Its homes are where its manifest lies. All samples there are looked at, loose ones and those
+// in archives, and only if there are none those anywhere in the record. Whose they are, the file `machine` says that `wf_bench` leaves with them: beside the manifest, or in an archive that
 // has samples of this very comparison. False if two of these files say something different, as after a second run on another machine.
 static bool qf_gather(const QfStore* store, const QfFile* files, uint32_t count, const char* homes, const QfReport* report, const char* results)
 {
     QfFile* samples = NULL;
     uint32_t sample_count = 0u;
-    bool raws = false;
-    bool archives = false;
+    bool near = false;
     for (uint32_t i = 0; i < count; i += 1)
     {
-        const bool beside = qf_beside(homes, files[i].path);
-        raws = raws || (beside && qf_ends(files[i].path, ".raw"));
-        archives = archives || (beside && qf_archive(files[i].path));
+        near = near || (qf_beside(homes, files[i].path) && (qf_ends(files[i].path, ".raw") || qf_archive(files[i].path)));
     }
     for (uint32_t i = 0; i < count; i += 1)
     {
         const char* const one = files[i].path;
-        const bool beside = qf_beside(homes, one);
         char* const home = qp_text("\n%.*s\n", (int)(strrchr(one, '/') - one + 1), one);
         char* const above = qf_ends(one, "/results/machine") ? qp_text("\n%.*s\n", (int)(strlen(one) - strlen("results/machine")), one) : home;
         const bool owner = qf_ends(one, "/machine") && (strstr(homes, home) != NULL || strstr(homes, above) != NULL);
-        const bool sample = qf_ends(one, ".raw") ? beside || (!raws && !archives) : qf_archive(one) && !raws && (beside || !archives);
+        const bool sample = (qf_ends(one, ".raw") || qf_archive(one)) && (!near || qf_beside(homes, one));
         if (sample || owner)
         {
             qf_add_file(&samples, &sample_count, one, files[i].blob);
