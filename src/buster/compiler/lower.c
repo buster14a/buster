@@ -5117,6 +5117,18 @@ static inline __attribute__((always_inline)) void wf_note_decl_link(WfEngine* en
     }
 }
 
+// The `#pragma pack` that holds, or 0.
+static inline uint32_t wf_packing(const WfEngine* eng)
+{
+    return eng->pragma_pack & BUSTER_WF_PRAGMA_PACK_VAL_MASK;
+}
+
+// Nothing has a larger alignment than 16 by itself, so a larger packing changes nothing.
+static inline void wf_set_packing(WfEngine* eng, uint32_t bytes)
+{
+    eng->pragma_pack = (uint8_t)((eng->pragma_pack & ~BUSTER_WF_PRAGMA_PACK_VAL_MASK) | (bytes <= 16u ? bytes : 0u));
+}
+
 static inline void wf_apply_pragma_pack(WfEngine* eng, uint32_t code)
 {
     if (BUSTER_UNLIKELY((code & BUSTER_WF_PRAGMA_VIS_BIT) != 0u))
@@ -5143,7 +5155,7 @@ static inline void wf_apply_pragma_pack(WfEngine* eng, uint32_t code)
             if (BUSTER_LIKELY(eng->pragma_pack_sp < 16u))
             {
                 const uint32_t slot = eng->pragma_pack_sp++;
-                eng->pragma_pack_stk[slot] = eng->pragma_pack;
+                eng->pragma_pack_stk[slot] = (uint8_t)wf_packing(eng);
                 eng->pragma_pack_lbl[slot] = lbl;
             }
             else
@@ -5152,7 +5164,7 @@ static inline void wf_apply_pragma_pack(WfEngine* eng, uint32_t code)
             }
             if (val != BUSTER_WF_PRAGMA_PACK_NO_VAL)
             {
-                eng->pragma_pack = (uint8_t)val;
+                wf_set_packing(eng, val);
             }
         }
         else if (op == BUSTER_WF_PRAGMA_PACK_POP)
@@ -5169,23 +5181,23 @@ static inline void wf_apply_pragma_pack(WfEngine* eng, uint32_t code)
                     {
                         const uint32_t top = 31u - (uint32_t)__builtin_clz((uint32_t)hit);
                         eng->pragma_pack_sp = (uint8_t)top;
-                        eng->pragma_pack = eng->pragma_pack_stk[top];
+                        wf_set_packing(eng, eng->pragma_pack_stk[top]);
                     }
                 }
                 else
                 {
                     eng->pragma_pack_sp = (uint8_t)(sp - 1u);
-                    eng->pragma_pack = eng->pragma_pack_stk[sp - 1u];
+                    wf_set_packing(eng, eng->pragma_pack_stk[sp - 1u]);
                 }
             }
             if (val != BUSTER_WF_PRAGMA_PACK_NO_VAL)
             {
-                eng->pragma_pack = (uint8_t)val;
+                wf_set_packing(eng, val);
             }
         }
         else
         {
-            eng->pragma_pack = (uint8_t)val;
+            wf_set_packing(eng, val);
         }
     }
 }
@@ -5958,8 +5970,8 @@ static uint32_t wf_open_nested_cold(
             .member_packed = lead_packed,
             .is_tagged = tag_tok != 0u,
             .is_transparent = nested_transparent,
-            .pack = eng->pragma_pack,
-            .packs = nested_packed || eng->pragma_pack != 0u,
+            .pack = (uint8_t)wf_packing(eng),
+            .packs = nested_packed || wf_packing(eng) != 0u,
         };
     }
     return body;
@@ -5988,8 +6000,8 @@ static void wf_parse_struct_body_cold(
         .type_align = attr_align,
         .is_union = top_is_union,
         .is_packed = top_packed,
-        .pack = eng->pragma_pack,
-        .packs = top_packed || eng->pragma_pack != 0u,
+        .pack = (uint8_t)wf_packing(eng),
+        .packs = top_packed || wf_packing(eng) != 0u,
     };
 
     // A member's `_Alignas` and `aligned` raise its own offset, not only the struct's alignment (#5571); the

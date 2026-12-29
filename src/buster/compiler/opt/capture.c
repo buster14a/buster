@@ -513,8 +513,16 @@ static void wf_opt_seed_predefs_cold(WfEngine* eng)
     }
 }
 
-_Static_assert(((BUSTER_WF_PRAGMA_PACK_OP_MASK << BUSTER_WF_PRAGMA_PACK_OP_SHIFT) & BUSTER_WF_PRAGMA_OPT_STDC_BIT) == 0u,
-               "pragma pack op bits stay below STDC pragma bit");
+_Static_assert(((BUSTER_WF_PRAGMA_PACK_VAL_MASK |
+                 (BUSTER_WF_PRAGMA_PACK_LBL_MASK << BUSTER_WF_PRAGMA_PACK_LBL_SHIFT) |
+                 (BUSTER_WF_PRAGMA_PACK_OP_MASK << BUSTER_WF_PRAGMA_PACK_OP_SHIFT)) &
+                (BUSTER_WF_PRAGMA_WEAK_BIT | BUSTER_WF_PRAGMA_VIS_BIT | BUSTER_WF_PRAGMA_OPT_STDC_BIT |
+                 (UINT32_C(1) << 28) | (UINT32_C(1) << 27))) == 0u &&
+               (BUSTER_WF_PRAGMA_OPT_STDC_BIT & (BUSTER_WF_PRAGMA_WEAK_BIT | BUSTER_WF_PRAGMA_VIS_BIT |
+                                                 (UINT32_C(1) << 28) | (UINT32_C(1) << 27) | (UINT32_C(1) << 26))) == 0u &&
+               (BUSTER_WF_PRAGMA_WEAK_BIT | BUSTER_WF_PRAGMA_VIS_BIT | BUSTER_WF_PRAGMA_OPT_STDC_BIT |
+                (UINT32_C(1) << 28) | (UINT32_C(1) << 27)) == UINT32_C(0xf8000000),
+               "pragma pack fields stay disjoint from reserved bits 27..31 including OPT_STDC and free bit 26");
 
 BUSTER_WF_COLD
 static uint32_t wf_opt_pragma_stdc_code_cold(const WfEngine* eng, uint64_t p, uint64_t next)

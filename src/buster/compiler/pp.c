@@ -14684,7 +14684,7 @@ static bool wf_pp_pragma_pack_align_cold(WfEngine* eng, const WfPpTok* t, uint8_
 }
 
 // `#pragma pack`'s operand, from p just after `pack` to next: its WF_TOK_PRAGMA_PACK code
-// (op << 27 | label_id << 8 | value), or UINT32_MAX when malformed or ignored. Shared by the
+// (op << 24 | label_id << 5 | value), or UINT32_MAX when malformed or ignored. Shared by the
 // directive and the _Pragma operator (#5303, #6809).
 BUSTER_WF_WARM_FE
 static uint32_t wf_pp_pragma_pack_code_cold(WfEngine* eng, uint64_t p, uint64_t next)
@@ -14754,7 +14754,7 @@ static uint32_t wf_pp_pragma_pack_code_cold(WfEngine* eng, uint64_t p, uint64_t 
             {
                 code = (op << BUSTER_WF_PRAGMA_PACK_OP_SHIFT) |
                        ((lbl & BUSTER_WF_PRAGMA_PACK_LBL_MASK) << BUSTER_WF_PRAGMA_PACK_LBL_SHIFT) |
-                       (uint32_t)val;
+                       ((uint32_t)val & BUSTER_WF_PRAGMA_PACK_VAL_MASK);
             }
         }
     }
