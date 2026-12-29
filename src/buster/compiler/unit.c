@@ -1097,7 +1097,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
         {
             memset(eng->t1s_sets, 0, ((size_t)1u << eng->t1s_shift) * sizeof(WfT1Set8));
         }
-        eng->t1s_dirty_count = 0u;
+        eng->t1s_dirty_count = eng->t1s_shift <= 16u ? 0u : 2049u; // a table that has grown further has sets whose number the list can't hold
         eng->t1s_used = 0u;
 
 

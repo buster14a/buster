@@ -1160,6 +1160,20 @@ static void wf_t1s_grow_cold(WfEngine* eng)
     }
 }
 
+// Notes that a unit uses short-name set SET, if FIRST says that it is the first to. The list is for the next unit's reset, which clears no other
+// sets: whoever fills a set's first place has to call this. 2049 stands for a list that is full, as it always is where no unit follows, and
+// where a set's number may not fit into an entry. Such a process doesn't touch the list's page.
+static inline __attribute__((always_inline)) void wf_note_t1s_set(WfEngine* eng, uint32_t set, bool first)
+{
+    const uint32_t noted = eng->t1s_dirty_count;
+    if (noted <= 2047u)
+    {
+        eng->t1s_dirty_sets[noted] = (uint16_t)set;
+        const uint32_t now = noted + first;
+        eng->t1s_dirty_count = now <= 2047u ? now : 2049u;
+    }
+}
+
 // Finds a name of at most 8 bytes, or makes its identifier, whatever there is to do for that. Returns its entry, with the highest bit set for
 // a macro that needs its line.
 BUSTER_WF_PRESERVE_FE_COLD
@@ -1264,17 +1278,7 @@ static uint64_t wf_t1s_intern_8_slow_cold(WfEngine* restrict eng, uint32_t len, 
                 }
                 if (!exhausted)
                 {
-                    if (ew == 0u)
-                    {
-                        if (eng->t1s_dirty_count < 2048u && sidx <= 65535u)
-                        {
-                            eng->t1s_dirty_sets[eng->t1s_dirty_count++] = (uint16_t)sidx;
-                        }
-                        else
-                        {
-                            eng->t1s_dirty_count = 2049u;
-                        }
-                    }
+                    wf_note_t1s_set(eng, sidx, ew == 0u);
                     st->k[ew] = kstore;
                     st->dk[ew] = (uint64_t)id | ((uint64_t)kd << 32) | ((uint64_t)len << 40);
                     eng->t1s_used += 1u;
@@ -1313,19 +1317,6 @@ static inline __attribute__((always_inline)) WfT1sPlace wf_t1s_home_place(const 
         .bit = _tzcnt_u32(bits),
         .found = (bits != 0u) & (_mm512_test_epi64_mask(twice, _mm512_set1_epi64(0x80)) == 0u),
     };
-}
-
-// Notes that a unit uses short-name set SET, if FIRST says that it is the first to. The list is for the next unit's reset: 2049 stands for
-// one that is full, as it always is where no unit follows. Such a process doesn't touch the list's page.
-static inline __attribute__((always_inline)) void wf_note_t1s_set(WfEngine* eng, uint32_t set, bool first)
-{
-    const uint32_t noted = eng->t1s_dirty_count;
-    if (noted <= 2047u)
-    {
-        eng->t1s_dirty_sets[noted] = (uint16_t)set;
-        const uint32_t now = noted + first;
-        eng->t1s_dirty_count = now <= 2047u ? now : 2049u;
-    }
 }
 
 // Finds a name of at most 8 bytes or makes its identifier, as wf_t1_intern_24_entry_cold does. Returns its entry, with the highest bit set
@@ -1414,17 +1405,7 @@ static void wf_t1s_update_kind(WfEngine* restrict eng, uint64_t k, uint32_t h32,
                 }
                 else
                 {
-                    if (w == 0u)
-                    {
-                        if (eng->t1s_dirty_count < 2048u && sidx <= 65535u)
-                        {
-                            eng->t1s_dirty_sets[eng->t1s_dirty_count++] = (uint16_t)sidx;
-                        }
-                        else
-                        {
-                            eng->t1s_dirty_count = 2049u;
-                        }
-                    }
+                    wf_note_t1s_set(eng, sidx, w == 0u);
                     st->k[w] = kstore;
                     st->dk[w] = dk;
                     eng->t1s_used += 1u;
