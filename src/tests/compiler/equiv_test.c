@@ -2634,10 +2634,10 @@ static bool eq_test_written_layer(const EqOptions* opt)
 }
 
 // Whether eq_immediates has just the immediates that clang accepts: the last one of each operation and none after it. Of the gathers' it takes 1, 2, 4
-// and 8 alone. A ternary operation's immediate is cut to 8 bits in clang's header, so there 256 is 0 again.
+// and 8 alone. The immediate of a ternary operation and of an affine one is cut to 8 bits in clang's header, so there 256 is 0 again.
 static bool eq_test_immediates(const EqOptions* opt)
 {
-    static const char* const arguments[] = { "a, a, a", "a, a, a", "a, a", "a, a", "a, a", "a", "a", "a, b", "a", "a", "a, p", "a, 1, a, p", "a, 1, b, p", "d, d" };
+    static const char* const arguments[] = { "a, a, a", "a, a, a", "a, a", "a, a", "a, a", "a", "a", "a, b", "a", "a", "a, p", "a, 1, a, p", "a, 1, b, p", "b, p", "c, c", "d, d" };
     const uint32_t count = sizeof(eq_immediates) / sizeof(eq_immediates[0]);
     char calls[4u * sizeof(eq_immediates) / sizeof(eq_immediates[0])][96];
     bool refused[4u * sizeof(eq_immediates) / sizeof(eq_immediates[0])];
@@ -2654,12 +2654,12 @@ static bool eq_test_immediates(const EqOptions* opt)
     {
         const EqImmediate* const of = &eq_immediates[i];
         const uint32_t values[4] = { of->powers ? 1u << (of->count - 1u) : of->count - 1u, of->powers ? 1u << of->count : of->count, 0u, 3u };
-        const bool cut = strstr(of->name, "_ternarylogic_") != NULL && of->count == 256u;
+        const bool cut = (strstr(of->name, "_ternarylogic_") != NULL || strstr(of->name, "_gf2p8affine_") != NULL) && of->count == 256u;
         for (uint32_t v = 0u; v < (of->powers ? 4u : 2u) && ok; v += 1u)
         {
             snprintf(calls[call_count], sizeof(calls[0]), "%s(%s, %u)", of->name, arguments[i], values[v]);
             refused[call_count] = v != 0u && !cut;
-            ok = fprintf(out, "void f%u(__m512i a, __m256i b, __m128d d, const void* p) { (void)%s; }\n", call_count, calls[call_count]) > 0;
+            ok = fprintf(out, "void f%u(__m512i a, __m256i b, __m128i c, __m128d d, const void* p) { (void)%s; }\n", call_count, calls[call_count]) > 0;
             call_count += 1u;
         }
     }
