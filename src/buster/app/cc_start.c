@@ -516,20 +516,35 @@ BUSTER_WF_CC_LIBC char* strrchr(const char* text, int value)
     return (char*)(uintptr_t)last;
 }
 
+// The difference of the first bytes that differ, up to the first terminator and the COUNT-th byte, or 0: 64 bytes at a time, and one where a
+// string is near the end of a page, as the next page may not be there. A process compares its options with some 500 names.
+static inline int wf_cc_compare(const char* left, const char* right, size_t count)
+{
+    const uint8_t* const a = (const uint8_t*)left;
+    const uint8_t* const b = (const uint8_t*)right;
+    size_t at = 0u;
+    uint64_t stops = 0u;
+    do
+    {
+        const bool near_end = ((uintptr_t)(a + at) & 4095u) > 4032u || ((uintptr_t)(b + at) & 4095u) > 4032u;
+        const uint64_t keep = near_end ? 1u : ~UINT64_C(0);
+        const __m512i x = _mm512_maskz_loadu_epi8(_cvtu64_mask64(keep), a + at);
+        const __m512i y = _mm512_maskz_loadu_epi8(_cvtu64_mask64(keep), b + at);
+        const __mmask64 same = _mm512_mask_cmpeq_epi8_mask(_mm512_test_epi8_mask(x, x), x, y); // and no terminator
+        stops = ~_cvtmask64_u64(same) & keep;
+        at += stops != 0u ? _tzcnt_u64(stops) : _mm_popcnt_u64(keep);
+    } while (stops == 0u && at < count);
+    return stops != 0u && at < count ? (int)a[at] - (int)b[at] : 0;
+}
+
 BUSTER_WF_CC_LIBC int strcmp(const char* left, const char* right)
 {
-    const size_t left_length = strlen(left);
-    const size_t right_length = strlen(right);
-    return memcmp(left, right, (left_length < right_length ? left_length : right_length) + 1u);
+    return wf_cc_compare(left, right, SIZE_MAX);
 }
 
 BUSTER_WF_CC_LIBC int strncmp(const char* left, const char* right, size_t count)
 {
-    const char* const left_end = (const char*)memchr(left, 0, count);
-    const char* const right_end = (const char*)memchr(right, 0, count);
-    const size_t left_length = left_end != NULL ? (size_t)(left_end - left) + 1u : count;
-    const size_t right_length = right_end != NULL ? (size_t)(right_end - right) + 1u : count;
-    return memcmp(left, right, left_length < right_length ? left_length : right_length);
+    return wf_cc_compare(left, right, count);
 }
 
 BUSTER_WF_CC_LIBC char* strstr(const char* text, const char* pattern)
