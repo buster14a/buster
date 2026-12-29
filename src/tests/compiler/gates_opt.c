@@ -3304,8 +3304,11 @@ static bool wf_opt_lazy_decls_parity(const WfGateCfg* cfg)
     snprintf(log, sizeof(log), "%s/lazy_decls.log", cfg->tmp_dir);
 
     bool ok = true;
-    const char* const fixed_names[4] = { "inline_proto_multi", "inline_noreturn_struct", "diamond_typeof", "inline_plain_proto" };
-    const char* const fixed_srcs[4] = {
+    const char* const fixed_names[6] = {
+        "inline_proto_multi", "inline_noreturn_struct", "diamond_typeof",
+        "inline_plain_proto", "typeof_redecl_cycle", "typeof_before_refine",
+    };
+    const char* const fixed_srcs[6] = {
         "extern int f4(void);\n"
         "extern int a1, w17;\n"
         "static inline int u(int x) { return f4() + x; }\n"
@@ -3340,8 +3343,20 @@ static bool wf_opt_lazy_decls_parity(const WfGateCfg* cfg)
         "extern int r2(void) __attribute__((returns_twice));\n"
         "static inline int h(int x) { return f4() + f4() + (x ? r2() : 0); }\n"
         "int (*kh)(int) = h;\n",
+
+        "extern volatile int* a;\n"
+        "extern __typeof__(a) b;\n"
+        "extern __typeof__(b) a;\n"
+        "extern __typeof__(a) b;\n"
+        "int f_both(void) { (void)*a; (void)*b; return (*b - *b) + (*a - *a); }\n",
+
+        "extern int y[];\n"
+        "extern __typeof__(y) x;\n"
+        "extern int y[5];\n"
+        "int f1(void) { return (int)sizeof(y) + y[0]; }\n"
+        "int f2(void) { return x[0]; }\n",
     };
-    for (uint32_t i = 0u; i < 4u && ok; i += 1u)
+    for (uint32_t i = 0u; i < 6u && ok; i += 1u)
     {
         ok = wf_opt_lazy_compare_one(cfg, fixed_names[i], fixed_srcs[i], src_path, obj_lazy, obj_eager, log);
     }
@@ -3455,11 +3470,17 @@ static bool wf_opt_lazy_decls_parity(const WfGateCfg* cfg)
                                         "extern SC g_var_%u%s;\n", g, (r & 8u) != 0u ? " __attribute__((aligned(16)))" : "");
             }
         }
-        // Interleave an eager declaration (struct or multi-decl) and typeof aliases before a held-back static inline.
+        // Interleave typeof redeclarations in both directions, an eager struct and multi-decl before a held-back static inline.
         pos += (size_t)snprintf(gen_buf + pos, sizeof(gen_buf) - pos,
                                 "extern SC g_base;\n"
                                 "extern __typeof__(g_base) g_to1;\n"
+                                "extern __typeof__(g_to1) g_base;\n"
                                 "extern __typeof__((g_base)) g_to2;\n"
+                                "extern __typeof__(g_to2) g_to1;\n"
+                                "extern volatile int* vp_a;\n"
+                                "extern __typeof__(vp_a) vp_b;\n"
+                                "extern __typeof__(vp_b) vp_a;\n"
+                                "extern __typeof__(vp_a) vp_b;\n"
                                 "struct S1 { SC x; int y; };\n"
                                 "extern int m_a, m_b;\n");
         if (multi_tile)
@@ -3483,7 +3504,7 @@ static bool wf_opt_lazy_decls_parity(const WfGateCfg* cfg)
                                 "    int v = %s;\n"
                                 "    %s\n"
                                 "    %s\n"
-                                "    return v + loc + y + use_last_td(tp);\n"
+                                "    return v + loc + y + use_last_td(tp) + (*vp_b - *vp_b) + (*vp_a - *vp_a);\n"
                                 "}\n"
                                 "int (*held_ptr)(SC, int, TD%u*) = held_inl;\n"
                                 "static int plain_st(SC* p, int n, TD%u* tp) {\n"
@@ -3511,7 +3532,7 @@ static bool wf_opt_lazy_decls_parity(const WfGateCfg* cfg)
 
     if (ok)
     {
-        printf("  [self] lazy file-scope decls (#6546): 5 regression shapes + %u generated units match --opt-eager-decls byte for byte PASS\n", ngen);
+        printf("  [self] lazy file-scope decls (#6546): 7 regression shapes + %u generated units match --opt-eager-decls byte for byte PASS\n", ngen);
     }
     return ok;
 }

@@ -4809,6 +4809,36 @@ static void wf_opt_materialize_all_pending_cold(WfEngine* eng)
     }
 }
 
+// Replays all pending declarations in chronological file order with scopes suspended and tile pointers restored.
+BUSTER_WF_COLD
+static void wf_opt_flush_pending_decls_cold(WfEngine* eng)
+{
+    WfOptCtx* const opt = eng->opt;
+    if (opt != NULL && opt->pending_decl_count > 1u)
+    {
+        const uint32_t saved_undo = eng->undo_count;
+        const uint32_t saved_tag_undo = eng->tag_undo_count;
+        if (saved_undo != 0u || saved_tag_undo != 0u)
+        {
+            wf_undo_suspend_scopes(eng, saved_undo, saved_tag_undo, eng->lazy_saved_locals);
+        }
+        const uint32_t saved_name_fn = wf_opt_names_for(eng, BUSTER_WF_OPT_NAMES_END);
+        uint8_t* const saved_kind = eng->tile->kind;
+        uint32_t* const saved_data = eng->tile->data;
+        const bool saved_mat = opt->materializing_decl;
+        opt->materializing_decl = true;
+        wf_opt_materialize_all_pending_cold(eng);
+        opt->materializing_decl = saved_mat;
+        eng->tile->kind = saved_kind;
+        eng->tile->data = saved_data;
+        (void)wf_opt_names_for(eng, saved_name_fn);
+        if (saved_undo != 0u || saved_tag_undo != 0u)
+        {
+            wf_undo_resume_scopes(eng, saved_undo, saved_tag_undo, eng->lazy_saved_locals);
+        }
+    }
+}
+
 typedef struct WfOptMatFrame WfOptMatFrame;
 struct WfOptMatFrame
 {
@@ -4853,6 +4883,7 @@ static void wf_opt_materialize_ident_cold(WfEngine* eng, uint32_t id)
                 .has_typeof = wf_opt_pending_decl_has_typeof(eng, opt, root_decl),
             };
             bool parsed_any = false;
+            bool need_all = false;
             uint32_t overflow_dep = 0u;
             while (sp > 0u)
             {
@@ -4864,7 +4895,7 @@ static void wf_opt_materialize_ident_cold(WfEngine* eng, uint32_t id)
                     continue;
                 }
                 uint32_t next_dep = 0u;
-                while (fr->decl != 0u && next_dep == 0u)
+                while (fr->decl != 0u && next_dep == 0u && !need_all)
                 {
                     const WfOptPendingDecl pd = opt->pending_decls[fr->decl];
                     const bool in_tile = (pd.tok_off & BUSTER_WF_OPT_DECL_IN_TILE) != 0u;
@@ -4889,20 +4920,28 @@ static void wf_opt_materialize_ident_cold(WfEngine* eng, uint32_t id)
                                         break;
                                     }
                                 }
-                                if (!active)
+                                if (active || opt->pending_decl_head[dep] > fr->decl)
                                 {
-                                    next_dep = dep;
+                                    // Dependency is active on the stack or refined by a later pending declaration:
+                                    // replay all remaining pending declarations in chronological file order (#6546).
+                                    need_all = true;
                                     break;
                                 }
+                                next_dep = dep;
+                                break;
                             }
                         }
                     }
-                    if (next_dep == 0u)
+                    if (next_dep == 0u && !need_all)
                     {
                         fr->decl = pd.prev;
                         fr->pos = 0u;
                         fr->has_typeof = wf_opt_pending_decl_has_typeof(eng, opt, fr->decl);
                     }
+                }
+                if (need_all)
+                {
+                    break;
                 }
                 if (next_dep != 0u)
                 {
@@ -4949,6 +4988,11 @@ static void wf_opt_materialize_ident_cold(WfEngine* eng, uint32_t id)
                     }
                     parsed_any = true;
                 }
+            }
+            if (need_all)
+            {
+                wf_opt_materialize_all_pending_cold(eng);
+                break;
             }
             if (overflow_dep != 0u)
             {
@@ -5018,6 +5062,7 @@ static inline bool wf_opt_can_defer_decl(const uint8_t* kinds, uint32_t decl_sta
 {
     bool ok = decl_start < decl_end;
     const __m512i v_lbrace = _mm512_set1_epi8((char)WF_TOK_LBRACE);
+    const __m512i v_typeof = _mm512_set1_epi8((char)WF_TOK_KW_TYPEOF);
     const __m512i v_struct = _mm512_set1_epi8((char)WF_TOK_KW_STRUCT);
     const __m512i v_union = _mm512_set1_epi8((char)WF_TOK_KW_UNION);
     const __m512i v_comma = _mm512_set1_epi8((char)WF_TOK_COMMA);
@@ -5025,7 +5070,8 @@ static inline bool wf_opt_can_defer_decl(const uint8_t* kinds, uint32_t decl_sta
     {
         const __mmask64 live = _bzhi_u64(UINT64_MAX, decl_end - at < 64u ? decl_end - at : 64u);
         const __m512i k = _mm512_loadu_si512((const void*)(kinds + at));
-        uint64_t bad = _mm512_mask_cmpeq_epi8_mask(live, k, v_lbrace);
+        uint64_t bad = _mm512_mask_cmpeq_epi8_mask(live, k, v_lbrace) |
+                       _mm512_mask_cmpeq_epi8_mask(live, k, v_typeof);
         if (no_comma)
         {
             bad |= _mm512_mask_cmpeq_epi8_mask(live, k, v_comma);
@@ -5070,7 +5116,14 @@ static void wf_opt_record_file_decl_cold(WfEngine* eng, uint32_t decl_start, uin
         const uint32_t* const datas = eng->tile->data;
         const uint32_t tok_len = decl_end - decl_start;
         bool deferred = false;
-        if (!opt->cfg.eager_decls && name_id != 0u && name_id < opt->ident_meta_cap && !wf_opt_name_is_stored(eng, name_id) &&
+        const bool redecl_pending_td = name_id != 0u && name_id < opt->ident_meta_cap &&
+                                       opt->pending_decl_head[name_id] != 0u &&
+                                       wf_bind_sym_kind(eng->binds[name_id]) == WF_SYM_TYPEDEF;
+        if (BUSTER_UNLIKELY(redecl_pending_td))
+        {
+            wf_opt_flush_pending_decls_cold(eng);
+        }
+        if (!opt->cfg.eager_decls && !redecl_pending_td && name_id != 0u && name_id < opt->ident_meta_cap && !wf_opt_name_is_stored(eng, name_id) &&
             opt->pending_decl_count < opt->pending_decl_cap &&
             wf_opt_can_defer_decl(kinds, decl_start, decl_end, no_comma))
         {

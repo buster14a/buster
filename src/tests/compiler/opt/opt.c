@@ -1876,6 +1876,35 @@ static bool test_opt1_lazy_file_decls(void)
         }
     }
 
+    // Redeclaration through typeof in both directions must preserve volatile on both names.
+    const char* const typeof_redecl_src =
+        "extern volatile int *a;\n"
+        "extern __typeof__(a) b;\n"
+        "extern __typeof__(b) a;\n"
+        "int f_tr(void) { (void)*a; (void)*b; return *b - *b; }\n";
+    if (!wf_opt_test_compile_mem(typeof_redecl_src, &cfg, 0u))
+    {
+        fprintf(stderr, "FAIL [lazy_file_decls typeof_redecl]: compile failed\n");
+        ok = false;
+    }
+    else
+    {
+        const uint32_t id_a = wf_opt_test_find_ident(&t_eng, "a");
+        const uint32_t id_b = wf_opt_test_find_ident(&t_eng, "b");
+        wf_opt_ensure_ident_meta(&t_eng, id_a);
+        wf_opt_ensure_ident_meta(&t_eng, id_b);
+        const WfOptTypeId ta = t_opt.ident_meta[id_a].opt_ty;
+        const WfOptTypeId tb = t_opt.ident_meta[id_b].opt_ty;
+        const WfOptTypeId pa = ta != 0u && t_opt.types[ta].kind == WF_OPT_TY_POINTER ? t_opt.types[ta].target : 0u;
+        const WfOptTypeId pb = tb != 0u && t_opt.types[tb].kind == WF_OPT_TY_POINTER ? t_opt.types[tb].target : 0u;
+        if (pa == 0u || (t_opt.types[pa].quals & BUSTER_WF_OPT_Q_VOLATILE) == 0u ||
+            pb == 0u || (t_opt.types[pb].quals & BUSTER_WF_OPT_Q_VOLATILE) == 0u)
+        {
+            fprintf(stderr, "FAIL [lazy_file_decls typeof_redecl]: volatile lost on a/b\n");
+            ok = false;
+        }
+    }
+
     // --opt-eager-decls switch disables deferral completely.
     WfOptCfg eager_cfg = cfg;
     eager_cfg.eager_decls = true;
