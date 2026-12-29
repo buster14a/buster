@@ -315,6 +315,21 @@ static bool foreign_link_same_text(const String8* a, const String8* b)
     return a->length == b->length && memcmp(a->pointer, b->pointer, a->length) == 0;
 }
 
+// A symbol's section identity in the resolver's space (resolve.c): real sections keep their 32-bit index
+// (SHN_XINDEX resolved via .symtab_shndx), while reserved special indices (SHN_ABS, SHN_COMMON, ...) carry
+// BUSTER_FOREIGN_SECTION_RESERVED so real section 65521 (0xfff1) never aliases SHN_ABS.
+static bool foreign_link_symbol_section(const ImportSymbols* symbols, uint32_t index, const Elf64_Sym* symbol, uint32_t* out_section)
+{
+    uint32_t section = 0;
+    const bool ok = import_symbol_section(symbols, index, symbol, &section);
+    if (ok)
+    {
+        const bool reserved = section >= SHN_LORESERVE && symbol->st_shndx != SHN_XINDEX;
+        *out_section = reserved ? (BUSTER_FOREIGN_SECTION_RESERVED | section) : section;
+    }
+    return ok;
+}
+
 // Scans the regular objects' defined global symbols for name@VER / name@@VER definitions, in object and
 // symbol order, deduplicated by (base, version, hidden): the first strong one counts, or the first. One in a section that a
 // COMDAT group's other copy replaced isn't there. With `records` null, only counts them, duplicates too.
@@ -5153,7 +5168,7 @@ static uint32_t foreign_link_version_twin(const Foreign* foreign, const ForeignS
     const uint32_t plain = record->hidden ? foreign_find_name(foreign, base, length, link_hash(base, length)) : 0;
     const ForeignWinnerMeta winner = plain != 0 ? foreign->names.winner[plain - 1] : (ForeignWinnerMeta){ 0 };
     uint32_t defined_section = 0;
-    const bool defined_indexed = import_symbol_section(&foreign->objects[record->object].symbols, record->symbol, defined, &defined_section);
+    const bool defined_indexed = foreign_link_symbol_section(&foreign->objects[record->object].symbols, record->symbol, defined, &defined_section);
     bool same = plain != 0 && defined_indexed && winner.object == record->object && winner.section == defined_section && winner.value == defined->st_value;
     for (uint32_t e = 0; same && e < count; e += 1)
     {
@@ -5161,7 +5176,7 @@ static uint32_t foreign_link_version_twin(const Foreign* foreign, const ForeignS
         {
             const Elf64_Sym other = import_symbol(&foreign->objects[records[e].object].symbols, records[e].symbol);
             uint32_t other_section = 0;
-            const bool other_indexed = import_symbol_section(&foreign->objects[records[e].object].symbols, records[e].symbol, &other, &other_section);
+            const bool other_indexed = foreign_link_symbol_section(&foreign->objects[records[e].object].symbols, records[e].symbol, &other, &other_section);
             same = records[e].object != record->object || !other_indexed || other_section != defined_section || other.st_value != defined->st_value;
         }
     }
@@ -5190,12 +5205,14 @@ static void foreign_link_version_alias(ForeignLinkBuild* build, const ForeignSym
     const Elf64_Sym defined = import_symbol(&definer->symbols, record->symbol);
     const bool overridden = !record->hidden && !record->strong && names->resolution[name] == FOREIGN_RESOLUTION_STRONG;
     uint32_t defined_section = 0;
-    const bool defined_indexed = import_symbol_section(&definer->symbols, record->symbol, &defined, &defined_section) &&
-                                 (defined_section < SHN_LORESERVE || defined.st_shndx == SHN_XINDEX);
-    const AtomId own = defined_indexed && defined_section != SHN_UNDEF && defined_section < definer->elf.section_count
-                           ? output->objects[record->object].section_atoms[defined_section]
-                           : 0;
+    const bool defined_indexed = foreign_link_symbol_section(&definer->symbols, record->symbol, &defined, &defined_section);
+    const bool defined_is_section = defined_indexed && (defined_section & BUSTER_FOREIGN_SECTION_RESERVED) == 0 && defined_section != SHN_UNDEF &&
+                                    defined_section < definer->elf.section_count;
+    const bool defined_is_abs = defined_indexed && defined_section == BUSTER_FOREIGN_SECTION_ABS;
+    const AtomId own = defined_is_section ? output->objects[record->object].section_atoms[defined_section] : 0;
     const AtomId atom = overridden ? link->symbols.atom[canonical] : own;
+    const uint8_t own_source = defined_is_abs ? BUSTER_LINK_SOURCE_ABSOLUTE : BUSTER_LINK_SOURCE_FOREIGN_OBJECT;
+    const uint8_t source = overridden ? link->symbols.source[canonical] : (own != 0 || defined_is_abs) ? own_source : link->symbols.source[canonical];
     const uint64_t value = overridden ? link->symbols.value[canonical] : defined.st_value;
     const uint64_t size = overridden ? link->symbols.size[canonical] : defined.st_size;
     // The default version's definition stands for the bare name (foreign_win_versioned), and a hidden one for a name of its
@@ -5204,7 +5221,7 @@ static void foreign_link_version_alias(ForeignLinkBuild* build, const ForeignSym
     const bool versioned_only = (names->flags[name] & BUSTER_FOREIGN_NAME_VERSIONED_ONLY) != 0;
     const uint16_t scripted = versioned_only || record->hidden ? 0 : link->symbols.version[canonical];
     // So is a plain definition's symbol the default version's beside it, and a hidden version's in the same place.
-    const bool place = atom == link->symbols.atom[canonical] && value == link->symbols.value[canonical];
+    const bool place = source == link->symbols.source[canonical] && atom == link->symbols.atom[canonical] && value == link->symbols.value[canonical];
     const bool stands = (place || (!record->hidden && !versioned_only)) && (scripted == 0 || scripted == (version & 0x7fff));
     const uint32_t twin = build->kind == RUNTIME_KIND_SHARED ? foreign_link_version_twin(foreign, records, count, record, &defined) : 0;
     const uint32_t shown = twin != 0 && output->names[twin - 1] != 0 ? twin - 1 : name;
@@ -5222,7 +5239,7 @@ static void foreign_link_version_alias(ForeignLinkBuild* build, const ForeignSym
     SymbolId symbol = holder;
     if (!stands && shown == name)
     {
-        symbol = link_add_symbol(link, link->symbols.name[canonical], atom, value, size, link->symbols.flags[canonical], link->symbols.source[canonical]);
+        symbol = link_add_symbol(link, link->symbols.name[canonical], atom, value, size, link->symbols.flags[canonical], source);
         link->symbols.version[canonical] = !record->hidden && link->symbols.version[canonical] == 0 ? version : link->symbols.version[canonical];
     }
     else if (shown != name)
