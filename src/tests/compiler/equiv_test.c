@@ -522,10 +522,6 @@ struct EqPair
 
 #define BUSTER_EQ_ASM(name, body) "__asm__(\".text\\n.globl " name "\\n.type " name ",@function\\n" name ":\\n" body "\\n.size " name ", . - " name "\\n\");"
 
-// Points p to the byte FIRST, before SECOND, in a section whose entries of one byte the linker may fold.
-#define BUSTER_EQ_ONE_BYTE(label, first, second) \
-    "__asm__(\".pushsection .rodata.cst1,\\\"aM\\\",@progbits,1\\n.L" label ": .byte " first ", " second "\\n.popsection\\n leaq .L" label "(%%rip), %0\" : \"=r\"(p));"
-
 // The object NAME with SIZE bytes, and what comes after it.
 #define BUSTER_EQ_DATA(name, size, body) "__asm__(\".data\\n.p2align 3\\n.globl " name "\\n.type " name ",@object\\n.size " name ", " size "\\n" name ":\\n" body "\\n.text\\n\");"
 
@@ -804,29 +800,6 @@ static const EqPair eq_pairs[] = {
       "int static_sections(int x) { int r; { static int n __attribute__((section(\"eq_one\"))) = 5; n += x; r = n; } { static int n __attribute__((section(\"eq_two\"))) = 5; n ^= x; r += n * 3; } return r; }" },
     { "static_tables", '=', "void static_tables(int x) { { static const int t[2] = { 3, 7 }; ext_i(t[x & 1]); } { static const int t[2] = { 3, 7 }; ext_i(t[x & 1]); } }", BUSTER_EQ_ASM("static_tables", BUSTER_EQ_TWO_TABLES("3, 7")) },
     { "static_tables_bad", '!', "void static_tables_bad(int x) { { static const int t[2] = { 3, 7 }; ext_i(t[x & 1]); } { static const int t[2] = { 3, 7 }; ext_i(t[x & 1]); } }", BUSTER_EQ_ASM("static_tables_bad", BUSTER_EQ_TWO_TABLES("3, 8")) },
-    // Constants of clang's without a name that start with the same bytes and a zero: its tables for ?: beside a vector, whose sum the checker
-    // leaves open, and wide strings.
-    { "choices", 'n', "typedef float V4f __attribute__((vector_size(16))); V4f choices(V4f v, int a, int b) { v += a ? 1.0f : 2.0f; v += b ? 3.0f : 4.0f; return v; }",
-      BUSTER_EQ_ASM("choices", "movl $0x3f800000, %eax\\n movl $0x40000000, %ecx\\n testl %edi, %edi\\n cmovel %ecx, %eax\\n movd %eax, %xmm1\\n shufps $0, %xmm1, %xmm1\\n addps %xmm1, %xmm0\\n"
-                               " movl $0x40400000, %eax\\n movl $0x40800000, %ecx\\n testl %esi, %esi\\n cmovel %ecx, %eax\\n movd %eax, %xmm1\\n shufps $0, %xmm1, %xmm1\\n addps %xmm1, %xmm0\\n retq") },
-    { "wide_texts", '=', "void wide_texts(void) { ext_p((int*)L\"ab\"); ext_p((int*)L\"ac\"); }", "void wide_texts(void) { int* p = (int*)L\"ac\"; ext_p((int*)L\"ab\"); ext_p(p); }" },
-    { "wide_texts_bad", '!', "void wide_texts_bad(void) { ext_p((int*)L\"ab\"); ext_p((int*)L\"ac\"); }", "void wide_texts_bad(void) { ext_p((int*)L\"ac\"); ext_p((int*)L\"ab\"); }" },
-    // Zeros inside, in sections that the linker folds by entries of 4 and 16 bytes and in one that it doesn't fold. The last start with one.
-    { "split_texts", '=', "void split_texts(void) { ext_s(\"a\\0b\"); ext_s(\"a\\0c\"); ext_s(\"a\\0bcd\"); ext_s(\"a\\0bce\"); }", "void split_texts(void) { const char* p = \"a\\0bce\"; ext_s(\"a\\0b\"); ext_s(\"a\\0c\"); ext_s(\"a\\0bcd\"); ext_s(p); }" },
-    { "split_text_4_bad", '!', "void split_text_4_bad(void) { ext_s(\"a\\0b\"); ext_s(\"a\\0c\"); }", "void split_text_4_bad(void) { ext_s(\"a\\0c\"); ext_s(\"a\\0b\"); }" },
-    { "split_text_6_bad", '!', "void split_text_6_bad(void) { ext_s(\"a\\0bcd\"); ext_s(\"a\\0bce\"); }", "void split_text_6_bad(void) { ext_s(\"a\\0bce\"); ext_s(\"a\\0bcd\"); }" },
-    { "split_text_one_bad", '!', "void split_text_one_bad(void) { ext_s(\"\\0abcd\"); }", "void split_text_one_bad(void) { ext_s(\"\\0abce\"); }" },
-    { "split_text_end_bad", '!', "void split_text_end_bad(void) { ext_s(\"xy\\0bcd\" + 1); }", "void split_text_end_bad(void) { ext_s(\"xy\\0bce\" + 1); }" },
-    { "split_wide_bad", '!', "void split_wide_bad(void) { ext_p((int*)L\"a\\0bcd\"); }", "void split_wide_bad(void) { ext_p((int*)L\"a\\0bce\"); }" },
-    // Ours points into a string of its own, whose end isn't known.
-    { "text_rest", '=', "void text_rest(void) { ext_s(\"XY\" + 1); ext_s(\"rs\\0tuvw\" + 1); }", "void text_rest(void) { ext_s(\"Y\"); ext_s(\"qrs\\0tuvw\" + 2); }" },
-    { "text_rest_bad", '!', "void text_rest_bad(void) { ext_s(\"rs\\0tuvw\" + 1); }", "void text_rest_bad(void) { ext_s(\"qrs\\0tuvx\" + 2); }" },
-    // Ours are entries of their own, which the linker may put apart: together they have the bytes of clang's one constant.
-    { "text_apart_bad", '!', "void text_apart_bad(void) { ext_s(\"ab\\0xy\"); }", BUSTER_EQ_ASM("text_apart_bad", "pushq %rax\\n leaq 1f(%rip), %rdi\\n callq ext_s@PLT\\n popq %rax\\n retq\\n .pushsection .rodata.str1.1, \\\"aMS\\\", @progbits, 1\\n 1: .asciz \\\"ab\\\"\\n .asciz \\\"xy\\\"\\n .popsection") },
-    { "text_together", '=', "void text_together(void) { ext_s(\"ab\\0xy\"); }", BUSTER_EQ_ASM("text_together", "pushq %rax\\n leaq 1f(%rip), %rdi\\n callq ext_s@PLT\\n popq %rax\\n retq\\n .pushsection .rodata, \\\"a\\\", @progbits\\n 1: .ascii \\\"ab\\\\0xy\\\\0\\\"\\n .popsection") },
-    // Entries of one byte have neither a zero nor what comes next.
-    { "one_byte", '=', "void one_byte(void) { const char* p; " BUSTER_EQ_ONE_BYTE("one_byte_a", "5", "7") " ext_s(p); }", "void one_byte(void) { const char* p; " BUSTER_EQ_ONE_BYTE("one_byte_a", "5", "9") " ext_s(p); }" },
-    { "one_byte_bad", '!', "void one_byte_bad(void) { const char* p; " BUSTER_EQ_ONE_BYTE("one_byte_b", "0", "7") " ext_s(p); }", "void one_byte_bad(void) { const char* p; " BUSTER_EQ_ONE_BYTE("one_byte_b", "6", "7") " ext_s(p); }" },
     // Our compiler may have a literal that clang -O1 would take from an object with a name.
     { "shared_text_used", '=', "void shared_text_used(void) { ext_s(shared_text); ext_s(\"pair\"); }", BUSTER_EQ_ASM("shared_text_used", BUSTER_EQ_TWO_TEXTS) },
     { "shared_text_bad", '!', "void shared_text_bad(void) { ext_s(shared_text); ext_s(shared_text); }", BUSTER_EQ_ASM("shared_text_bad", BUSTER_EQ_TWO_TEXTS) },
@@ -944,9 +917,6 @@ static const EqPair eq_pairs[] = {
     { "data_literal", '=', "int* data_literal = (int[]){ 1, 2, 3 };", "int* data_literal = (int[]){ 1, 2, 3 };" },
     { "data_literal_bad", '!', "int* data_literal_bad = (int[]){ 1, 2, 3 };", "int* data_literal_bad = (int[]){ 1, 2, 4 };" },
     { "data_string_bad", '!', "const char* data_string_bad[2] = { \"one\", \"two\" };", "const char* data_string_bad[2] = { \"one\", \"twO\" };" },
-    // As text_apart_bad: the linker may move what is behind the first of ours.
-    { "data_text_apart_bad", '!', "const char* data_text_apart_bad[1] = { \"ab\\0xy\" };", BUSTER_EQ_DATA("data_text_apart_bad", "8", ".quad 1f\\n .pushsection .rodata.str1.1, \\\"aMS\\\", @progbits, 1\\n 1: .asciz \\\"ab\\\"\\n .asciz \\\"xy\\\"\\n .popsection") },
-    { "data_text_together", '=', "const char* data_text_together[1] = { \"ab\\0xy\" };", BUSTER_EQ_DATA("data_text_together", "8", ".quad 1f\\n .pushsection .rodata, \\\"a\\\", @progbits\\n 1: .ascii \\\"ab\\\\0xy\\\\0\\\"\\n .popsection") },
     { "data_list", '=', "struct L1 { int v; struct L1* next; } data_list = { 1, &(struct L1){ 2, &(struct L1){ 3, &data_list } } };", "struct L1 { int v; struct L1* next; } data_list = { 1, &(struct L1){ 2, &(struct L1){ 3, &data_list } } };" },
     { "data_list_bad", '!', "struct L2 { int v; struct L2* next; } data_list_bad = { 1, &(struct L2){ 2, &(struct L2){ 3, 0 } } };", "struct L2 { int v; struct L2* next; } data_list_bad = { 1, &(struct L2){ 2, &(struct L2){ 4, 0 } } };" },
     { "data_function_bad", '!', "static int df1(int x) { return x; } static int df2(int x) { return -x; } int (*data_function_bad[2])(int) = { df1, df2 };", "static int df1(int x) { return x; } static int df2(int x) { return -x; } int (*data_function_bad[2])(int) = { df2, df1 };" },

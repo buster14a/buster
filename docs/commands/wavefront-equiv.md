@@ -43,9 +43,6 @@ clang -std=c17 -O2 -march=x86-64-v3 -maes -Isrc -fno-strict-aliasing -Wall -Wext
 - **Loops.** One whose number of turns is fixed runs in full, up to 40 turns that are alike and up to 12 that aren't. Any other
   is cut after 3, and a path after 255 calls or 20,000 instructions. What it does up to its last call is compared, too, so a wrong
   call in a loop that never ends shows.
-- **Constants without a name** (string literals, vectors, tables for `?:`) are one if all their bytes are the same. How many they have says
-  clang's label, which `-Wa,-L` keeps, or an entry's size in a section that the linker folds. A zero ends only what stands among strings. One
-  of ours that is none of clang's is another one, also if both start alike.
 - **Values.** Equal values mostly have one form. Where they don't, their bits are compared as decision diagrams. A product, a
   quotient or a floating-point result is a function of its operands, with a few exact rules.
 - **Floating point.** Results are compared, in the environment that C gives without `#pragma STDC FENV_ACCESS ON`: rounding to
