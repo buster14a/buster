@@ -331,6 +331,11 @@ compiler/skipped-tokens
   owner    runner
   today    wf_gates skip
 
+compiler/token-fuzzer
+  proves   Mutating one or two tokens in valid files gives the same refusal, message and crash-free outcome from buster-cc and buster-opt -O2
+  owner    runner
+  today    wf_gates tokfuzz
+
 compiler/objects
   proves   Every object is well formed, from its bytes alone
   owner    runner
