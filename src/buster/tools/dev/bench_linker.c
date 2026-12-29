@@ -707,7 +707,7 @@ struct LinkerRow
     uint32_t patched[BUSTER_LINKER_ARMS][2]; // how often an arm's daemons patched the output for the edit there, and for the one back
     uint32_t nothing;                      // holds that found no object which main's daemon treats as the edit wants it
     bool complete;                         // it has the holds that every row needs
-    bool noisy;                            // linker_is_noisy
+    bool noisy;                            // linker_is_noisy, as linker_read finds it
 };
 
 // A daemon's time: the middle of its relinks', without the shortest fifth and the longest.
@@ -832,6 +832,7 @@ static bool linker_read(LinkerRow* row, const char* directory, const LinkerSetti
     row->places = linker_is_relink(cell.row) ? 1u : BUSTER_LINKER_PLACES;
     row->block = linker_block(cell.row);
     row->ways = linker_ways(cell.row);
+    row->noisy = linker_is_noisy(cell.row);
     const uint32_t runs = BUSTER_LINKER_ARMS * row->places;
     char line[512] = "";
     bool whole = file != NULL;
@@ -1017,7 +1018,6 @@ static LinkerRow* linker_row_until(const char* directory, const LinkerSettings* 
         wfb_corpora_die("out of memory");
     }
     row->complete = true;
-    row->noisy = linker_is_noisy(which);
     for (uint32_t attempt = 0u; attempt < BUSTER_LINKER_TRIES; attempt += 1u)
     {
         const bool read = attempt < holds && linker_read(row, directory, settings, (LinkerCell){ .row = which, .attempt = attempt });
@@ -3281,6 +3281,29 @@ static bool linker_test_holds(const char* work, const LinkerSettings* settings)
     return good && wfs_shell("rm '%s'/raw/*.raw", work) == 0;
 }
 
+// A row is timed as long as it's open by its own limit. With the same samples, on both sides of 1%, a noisy row is within its 2% after five
+// holds and gets no more, and the other row of its input goes on.
+static bool linker_test_limits(const char* work, const LinkerSettings* settings)
+{
+    const LinkerTest divided = { .rounds = 200u, .head = 11u, .swing = 11u };
+    LinkerSettings own = *settings;
+    own.only = "sqlite_g";
+    const uint32_t noisy = linker_test_row("sqlite_g-default");
+    const uint32_t other = linker_test_row("sqlite_g-one");
+    bool good = linker_is_noisy(noisy) && !linker_is_noisy(other);
+    for (uint32_t attempt = 0u; good && attempt < BUSTER_LINKER_HOLDS; attempt += 1u)
+    {
+        good = linker_test_next(work, &own, wfb_text("sqlite_g-default-%u", attempt)) && linker_test_samples(work, settings, (LinkerCell){ .row = noisy, .attempt = attempt }, divided);
+        good = good && linker_test_next(work, &own, wfb_text("sqlite_g-one-%u", attempt)) && linker_test_samples(work, settings, (LinkerCell){ .row = other, .attempt = attempt }, divided);
+    }
+    good = good && linker_needs(work, &own, noisy) == BUSTER_LINKER_TRIES && linker_test_next(work, &own, wfb_text("sqlite_g-one-%u", BUSTER_LINKER_HOLDS));
+    if (!good)
+    {
+        fputs("wf_bench --self-test FAIL: --linker, how long a noisy row is timed\n", stderr);
+    }
+    return good;
+}
+
 // The order of work: every row once, every row again, and then a row that is open until it's decided or has had twenty holds.
 static bool linker_test_order(const char* work, const LinkerSettings* settings, uint32_t relink)
 {
@@ -3832,7 +3855,7 @@ static int wfb_self_test_linker(void)
         fputs("wf_bench --self-test FAIL: --linker, the environment of a link, or what is told of the outputs\n", stderr);
     }
     ok = ok && alone && linker_test_strict(work, &settings, relink);
-    const bool ordered = ok && linker_test_order(work, &settings, relink);
+    const bool ordered = ok && linker_test_limits(work, &settings) && linker_test_order(work, &settings, relink);
     // What is linked: another object or another word of a link line is another identity.
     settings.only = "hello_pie";
     bool bound = ordered && wfs_shell("cd '%s' && mkdir hello && echo 'aa  ./hello.o' > hello/complete && printf -- '-o\\n@OUT@\\nhello/hello.o\\n' > hello_pie.line", work) == 0;
