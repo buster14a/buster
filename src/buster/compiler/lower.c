@@ -2502,7 +2502,7 @@ static uint32_t wf_group_end(const uint8_t* kinds, uint32_t p, uint32_t end);
 BUSTER_WF_COLD static uint32_t wf_find_outside(const uint8_t* kinds, uint32_t p, uint32_t end, uint8_t k);
 static uint32_t wf_find_comma(const uint8_t* kinds, uint32_t p, uint32_t end);
 static inline bool wf_has_kind(const uint8_t* kinds, uint32_t p, uint32_t end, uint8_t k);
-static inline bool wf_may_have_comma_operator(const uint8_t* kinds, uint32_t p, uint32_t end);
+static inline __attribute__((always_inline)) bool wf_may_have_comma_operator(const uint8_t* kinds, uint32_t p, uint32_t end);
 BUSTER_WF_PRESERVE_TAIL_COLD static bool wf_generic_const_pick_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_s, uint32_t* out_e, uint32_t* out_next);
 BUSTER_WF_PRESERVE_COLD static WfConst wf_eval_offsetof_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next);
 BUSTER_WF_COLD static uint32_t wf_vec_int_ty_cold(WfEngine* eng, uint32_t ty);
@@ -3189,7 +3189,7 @@ static inline bool wf_has_kind(const uint8_t* kinds, uint32_t p, uint32_t end, u
 
 // Whether one of the tokens [p, end) is a `[` or a `?`. Without them each `,` outside parentheses and braces separates two values, two arguments
 // or two declarators; it is an operator in a subscript, and between a `?` and its `:`. tile->paren_depth doesn't count brackets.
-static inline bool wf_may_have_comma_operator(const uint8_t* kinds, uint32_t p, uint32_t end)
+static inline __attribute__((always_inline)) bool wf_may_have_comma_operator(const uint8_t* kinds, uint32_t p, uint32_t end)
 {
     __mmask64 found = 0u;
     for (uint32_t i = p; i < end && found == 0u; i += 64u)
