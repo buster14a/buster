@@ -3382,6 +3382,18 @@ typedef enum WfInitUse
     WF_INIT_AUTO, // stores into a slot of the function's frame, whose bytes are 0
 } WfInitUse;
 
+// How the last value began that is a member's (`r->a`): its tokens up to the last `.` or `->`, what the first name in them means, and the
+// structure of that member. In a list like `{ .a = r->a, .b = r->b }` the next value begins the same way (wf_init_like_last).
+typedef struct WfInitPrefix WfInitPrefix;
+struct WfInitPrefix
+{
+    WfBind bind;
+    uint32_t id;
+    uint32_t s;
+    uint32_t n; // 0: there is none, or it has more than BUSTER_WF_INIT_PREFIX tokens
+    uint32_t sid;
+};
+
 // One initializer being read by wf_init_next. Its frames are eng->init_stack->frames from `first` up to eng->init_frame_top, where a
 // walk that starts inside this one begins.
 typedef struct WfInitWalk WfInitWalk;
@@ -3396,6 +3408,7 @@ struct WfInitWalk
     uint32_t raw_at; // the rest of a run of packed bytes, in eng->raw_byte_buf
     uint32_t raw_left;
     uint32_t relocs; // data_reloc_from for a static object's value, while a compound literal in it is initialized
+    WfInitPrefix like; // of an automatic object's values
     uint8_t use; // WfInitUse
     bool fresh; // nothing has been read: the next value is the object's own
     bool open; // the object is a static array without a size, whose bytes are cleared when a value first reaches them

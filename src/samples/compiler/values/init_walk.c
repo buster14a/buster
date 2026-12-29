@@ -964,3 +964,105 @@ uint32_t iw_sizes(uint64_t* out)
     out[6] = record[0].self == record && record[1].self == &record[1];
     return 7u;
 }
+
+// Values that take one member after the other from the same object, so each begins like the one before it.
+typedef struct
+{
+    int32_t x;
+    int16_t y;
+} IwPart;
+typedef struct
+{
+    int32_t x;
+    int16_t y;
+    int32_t z;
+} IwOther;
+typedef struct IwWhole
+{
+    IwPart a;
+    int32_t n;
+    IwPart b;
+    IwOther c;
+    float f;
+    unsigned bits : 5;
+    _Bool set;
+    struct IwWhole* next;
+} IwWhole;
+typedef struct
+{
+    IwPart part;
+    int32_t k;
+} IwAround;
+typedef struct
+{
+    int32_t n;
+    IwAround a;
+} IwNamesake;
+static uint32_t iw_steps;
+
+static IwWhole* iw_step(IwWhole* p)
+{
+    iw_steps += 1u;
+    return p->next;
+}
+
+static uint32_t iw_put_whole(uint64_t* out, const IwWhole* p, uint32_t count)
+{
+    out[count] = (uint64_t)(uint32_t)p->a.x * 1000000u + (uint64_t)(uint16_t)p->a.y * 10000u + (uint64_t)(uint32_t)p->b.x * 100u + (uint64_t)(uint16_t)p->b.y;
+    out[count + 1u] = (uint64_t)(uint32_t)p->n * 1000000u + (uint64_t)(uint32_t)p->c.x * 10000u + (uint64_t)(uint16_t)p->c.y * 100u + (uint64_t)(uint32_t)p->c.z;
+    out[count + 2u] = (uint64_t)(p->f * 4.0f) * 1000u + p->bits * 10u + p->set;
+    return count + 3u;
+}
+
+uint32_t iw_alike(uint64_t* out)
+{
+    IwWhole o[2] = {
+        { { 1, 2 }, 3, { 4, 5 }, { 6, 7, 8 }, 2.5f, 9, 1, &o[1] },
+        { { 11, 12 }, 13, { 14, 15 }, { 16, 17, 18 }, 3.25f, 19, 0, &o[0] },
+    };
+    IwWhole* p = o;
+    uint32_t count = 0u;
+    iw_steps = 0u;
+    // By name, and in order; each from its own kind of object.
+    count = iw_put_whole(out, &(IwWhole){ .a = p->a, .n = p->n, .b = p->b, .c = p->c, .f = p->f, .bits = p->bits, .set = p->set }, count);
+    count = iw_put_whole(out, &(IwWhole){ (*p).b, (*p).n, (*p).a, (*p).c, (*p).n, (*p).n, (*p).n }, count);
+    count = iw_put_whole(out, &(IwWhole){ .b = o[1].a, .a = o[1].b, .c = o[1].c, .n = o[1].a.x, .f = o[1].b.y, .bits = o[1].n }, count);
+    count = iw_put_whole(out, &(IwWhole){ .a = iw_step(p)->a, .b = iw_step(p)->b, .n = iw_step(p)->n, .c = iw_step(p)->c }, count);
+    // A member without braces that gets no structure of its type goes to its first member, and the next values go on there.
+    count = iw_put_whole(out, &(IwWhole){ .a = p->a, .b = p->n, p->bits, p->c, p->f }, count);
+    count = iw_put_whole(out, &(IwWhole){ .b = p->b, .c = p->n, p->n, p->bits, p->f, p->bits, p->set }, count);
+    // The same tokens, but the name means something else in between, and other objects with the same beginning.
+    count = iw_put_whole(out, &(IwWhole){ .a = p->a, .b = p->b, .n = ({ IwOther q = { 21, 22, 23 }; IwOther* p = &q; IwOther r = { .x = p->x, .y = p->y, .z = p->z }; r.x + r.y + r.z; }), .c = p->c }, count);
+    count = iw_put_whole(out, &(IwWhole){ .a = p->a, .b = p->next->a, .a = p->next->b, .n = p->next->n, .c = p->c, .n = p->n, .c.y = p->n }, count);
+    // More tokens than are compared.
+    count = iw_put_whole(out, &(IwWhole){ .a = p->next->next->next->next->next->next->next->a, .b = p->next->next->next->next->next->next->next->b, .n = p->next->next->next->next->next->next->next->n }, count);
+    IwWhole row[3] = { [0 ... 1] = { .a = p->next->a, .b = p->next->b, .c = p->next->c }, [1].b = p->a, [2] = { .c = p->c, .a = p->b, .n = p->n } };
+    for (uint32_t i = 0u; i < 3u; i += 1u)
+    {
+        count = iw_put_whole(out, &row[i], count);
+    }
+    // A structure can be the value of another one's first member, which only its type says: q->a is a whole IwAround, and p->a its part.
+    const IwNamesake namesake = { 31, { { 32, 33 }, 34 } };
+    const IwNamesake* q = &namesake;
+    const struct
+    {
+        IwAround first;
+        IwAround second;
+        IwPart third;
+        IwAround last;
+        int32_t end;
+    } parts[3] = {
+        { q->a, p->a, p->n, p->b, p->a, p->n, q->n },
+        { .first = p->a, p->n, .third = p->b, .last = p->a, q->n, p->n, .second = q->a },
+        { .second = q->a, .first = p->a, q->n, .last = q->a, .third = p->a, .end = q->n },
+    };
+    for (uint32_t i = 0u; i < 3u; i += 1u)
+    {
+        out[count] = (uint64_t)(uint32_t)parts[i].first.part.x * 10000u + (uint64_t)(uint32_t)parts[i].first.k * 100u + (uint64_t)(uint32_t)parts[i].second.part.x;
+        out[count + 1u] = (uint64_t)(uint32_t)parts[i].second.k * 10000u + (uint64_t)(uint32_t)parts[i].third.x * 100u + (uint64_t)(uint32_t)parts[i].last.part.x;
+        out[count + 2u] = (uint64_t)(uint32_t)parts[i].last.k * 100u + (uint64_t)(uint32_t)parts[i].end;
+        count += 3u;
+    }
+    out[count] = iw_steps;
+    return count + 1u;
+}

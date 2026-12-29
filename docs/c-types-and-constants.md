@@ -855,6 +855,10 @@ own list comes first, and a long one needs it at the end of a tile. `init_places
   innermost frame, and it goes on behind that. In the RAD Debugger 9,000 values of static objects are left for the walk.
 - **`.name = value` goes straight through it,** since most values of automatic objects come so: 19,000 of 21,400 in the RAD
   Debugger. It looks the member up and leaves the member behind it for a value that has no designator.
+- **Values that begin alike** follow one another in such lists: `{ .a = r->a, .b = r->b }`. The walk of an automatic object keeps how the last
+  member's value began, up to its last `.` or `->`, and the structure that is (`WfInitPrefix`). Has the next value the same tokens there, and
+  the first name still its meaning, then the value's end is known and its type is one member's. Whether a structure is the value of a whole
+  place or of its first member hangs on that type. In the RAD Debugger 16,700 of 19,000 values after a name come so.
 - **A field says itself whether it is in a union,** and whether the next one starts another member of it (`BUSTER_WF_FIELD_IN_UNION`,
   `BUSTER_WF_FIELD_ENDS_MEMBER`), from the record that it was declared in. Offsets don't tell: in
   `union { unsigned raw; struct { unsigned : 4; unsigned mode : 3; }; }` the second member's first name starts behind the first
