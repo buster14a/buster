@@ -1,7 +1,7 @@
 # path	region	a line that comes in (regular expression)	commit. The lines behind it go with it until another rule matches. A region's last rule is for hunks without a match.
 docs/commands/wavefront-preprocessor.md	file	lone carriage return	cr
 docs/commands/wavefront-preprocessor.md	file	^## #defines that wait	late
-docs/commands/wavefront-preprocessor.md	file	^- \*\*`wf_if_(short|flat)	cond
+docs/commands/wavefront-preprocessor.md	file	^- \*\*`wf_if_|What doesn't count|in macros' bodies included|wf_pp_eval_if_cold	cond
 docs/commands/wavefront-preprocessor.md	file	^## Which directories	inc
 docs/commands/wavefront-preprocessor.md	file	.	inc
 src/buster/tools/ci/modules.txt	file	^because a lone carriage|wf_on_cr_cold	cr

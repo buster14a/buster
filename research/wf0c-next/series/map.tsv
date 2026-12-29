@@ -3,7 +3,7 @@
 CMakeLists.txt	file	lay=head
 docs/commands/same-code.md	file	lay=head
 docs/commands/wavefront-checks.md	file	mac=head
-docs/commands/wavefront-fixtures-text.md	file	fix=bridge mac=head
+docs/commands/wavefront-fixtures-text.md	file	fix=bridge cond=bridge mac=head
 docs/commands/wavefront-preprocessor.md	file	cr=hunks
 docs/commands/wavefront-throughput.md	file	mem=bridge bat=bridge decl=head
 docs/commands/wavefront-timing.md	file	lay=head
@@ -679,6 +679,7 @@ src/buster/compiler/engine.h	typedef:WfSwitchKnown	mem=head
 src/buster/compiler/engine.h	typedef:WfTileMemory	mem=head
 src/buster/compiler/engine.h	typedef:WfTileSlices	mem=head
 src/buster/compiler/engine.h	typedef:WfTileWork	mem=bridge name=head
+src/buster/compiler/integer.c	def:wf_int_signed64	cond=head
 src/buster/compiler/intern.c	assert:BUSTER_WF_BAKED_IDENT_COUNT + 1u == BUSTER_WF_IDENT_KINDS &&	name=head
 src/buster/compiler/intern.c	assert:BUSTER_WF_GROUP_NAMES * (sizeof(__m256i) + sizeof(uint32_t))	name=head
 src/buster/compiler/intern.c	assert:BUSTER_WF_GROUP_NAMES * 2u * sizeof(uint64_t) == sizeof(((Wf	name=head
@@ -815,6 +816,7 @@ src/buster/compiler/intern.c	undef:BUSTER_WF_WORD_KINDS	name=head
 src/buster/compiler/lex.c	data:enum	cond=head
 src/buster/compiler/lex.c	data:wf_ascii_lut_lo	cr=head
 src/buster/compiler/lex.c	data:wf_ascii_lut_lo_cr	cr=gone
+src/buster/compiler/lex.c	data:wf_pp_prec	cond=head
 src/buster/compiler/lex.c	decl:wf_late_define	late=head
 src/buster/compiler/lex.c	decl:wf_pp_if_query_value_cold	cond=head
 src/buster/compiler/lex.c	decl:wf_register_define_lazy	cond=move
@@ -824,27 +826,39 @@ src/buster/compiler/lex.c	def:wf_dir_comment_end	cond=head
 src/buster/compiler/lex.c	def:wf_dir_skip_blank	cond=head
 src/buster/compiler/lex.c	def:wf_dir_word	cond=head
 src/buster/compiler/lex.c	def:wf_handle_directive	cr=bridge cond=bridge late=head
+src/buster/compiler/lex.c	def:wf_if_apply	cond=head
 src/buster/compiler/lex.c	def:wf_if_at	cond=head
-src/buster/compiler/lex.c	def:wf_if_flat	cond=head
+src/buster/compiler/lex.c	def:wf_if_binary	cond=head
+src/buster/compiler/lex.c	def:wf_if_character	cond=head
+src/buster/compiler/lex.c	def:wf_if_comments	cond=head
+src/buster/compiler/lex.c	def:wf_if_dead_end	cond=gone
+src/buster/compiler/lex.c	def:wf_if_dead_query_cold	cond=head
 src/buster/compiler/lex.c	def:wf_if_is_blank	cond=head
 src/buster/compiler/lex.c	def:wf_if_operand	cond=head
+src/buster/compiler/lex.c	def:wf_if_operator_len	cond=gone
 src/buster/compiler/lex.c	def:wf_if_pack	cond=head
+src/buster/compiler/lex.c	def:wf_if_parse_val	cond=gone
+src/buster/compiler/lex.c	def:wf_if_query_end	cond=head
 src/buster/compiler/lex.c	def:wf_if_short	cond=head
+src/buster/compiler/lex.c	def:wf_if_tree	cond=head
 src/buster/compiler/lex.c	def:wf_lex_tile	cr=bridge mem=bridge cond=head
 src/buster/compiler/lex.c	def:wf_lex_tile_core	cr=head
 src/buster/compiler/lex.c	def:wf_lex_tile_core_cr_cold	cr=gone
 src/buster/compiler/lex.c	def:wf_lex_tile_core_impl	cr=gone
 src/buster/compiler/lex.c	def:wf_line_has_unclosed_bc_slow	fix=head
 src/buster/compiler/lex.c	def:wf_lone_returns	cr=head
+src/buster/compiler/lex.c	def:wf_pp_binop_prec	cond=head
 src/buster/compiler/lex.c	def:wf_skip_dir_line_end_fast	cr=head
 src/buster/compiler/lex.c	def:wf_try_eval_if_flat	fix=bridge cond=head
 src/buster/compiler/lex.c	def:wf_warp_inactive_if_impl	cond=head
 src/buster/compiler/lex.c	define:BUSTER_WF_ASCII_LOW	cr=head
+src/buster/compiler/lex.c	define:BUSTER_WF_IF_PENDING	cond=head
 src/buster/compiler/lex.c	define:BUSTER_WF_IF_SHORT	cond=head
+src/buster/compiler/lex.c	define:BUSTER_WF_PP_PREC_PREFIX	cond=head
 src/buster/compiler/lex.c	pp:#endif@decl:wf_pp_if_query_value_cold	cond=head
-src/buster/compiler/lex.c	pp:#endif@def:wf_if_short	cond=head
 src/buster/compiler/lex.c	pp:#if !BUSTER_WF_CXX@decl:wf_pp_if_query_value_cold	cond=head
-src/buster/compiler/lex.c	pp:#if !BUSTER_WF_CXX@def:wf_if_is_blank	cond=head
+src/buster/compiler/lex.c	struct:WfIfPending	cond=head
+src/buster/compiler/lex.c	typedef:WfIfPending	cond=head
 src/buster/compiler/lex.c	typedef:WfIfWords	cond=head
 src/buster/compiler/lower.c	data:wf_binop_op64	walk=head
 src/buster/compiler/lower.c	data:wf_binop_result	walk=head
@@ -1325,10 +1339,12 @@ src/buster/compiler/opt/codegen.c	def:wf_opt_codegen_append	mem=head
 src/buster/compiler/pp.c	assert:BUSTER_WF_KW_COUNT < BUSTER_WF_ATOMIC_KW_ID && BUSTER_WF_ASM	text=head
 src/buster/compiler/pp.c	assert:BUSTER_WF_PP_MAX_PARAMS % 16u == 0u, "");	text=head
 src/buster/compiler/pp.c	assert:sizeof(WfPpVaDir) == 3u * sizeof(WfPpTmpl), "");	mac=move
+src/buster/compiler/pp.c	data:wf_pp_prec	cond=gone
 src/buster/compiler/pp.c	data:wf_pp_va_args	text=head
 src/buster/compiler/pp.c	decl:wf_pp_compile_tmpl_cold	mac=head
 src/buster/compiler/pp.c	decl:wf_pp_plan_range	mac=head
 src/buster/compiler/pp.c	decl:wf_pp_seed_words_cold	name=head
+src/buster/compiler/pp.c	decl:wf_pp_stream_plan	mac=head
 src/buster/compiler/pp.c	decl:wf_vfs_arena_alloc_cold	mem=gone
 src/buster/compiler/pp.c	def:cxx_on_one_line	cr=head
 src/buster/compiler/pp.c	def:wf_batch_mac_hash	mac=gone
@@ -1374,6 +1390,7 @@ src/buster/compiler/pp.c	def:wf_ifx_join	late=head
 src/buster/compiler/pp.c	def:wf_kinds_have	mac=gone
 src/buster/compiler/pp.c	def:wf_lone_returns_256	cr=head
 src/buster/compiler/pp.c	def:wf_normalize_lone_cr_cold	cr=head
+src/buster/compiler/pp.c	def:wf_pp_arithmetic	cond=head
 src/buster/compiler/pp.c	def:wf_pp_batch_pmac_lookup_cold	mem=bridge mac=gone
 src/buster/compiler/pp.c	def:wf_pp_batch_pmac_store_cold	mac=gone
 src/buster/compiler/pp.c	def:wf_pp_batch_tmpl_lits_cold	mac=gone
@@ -1382,6 +1399,7 @@ src/buster/compiler/pp.c	def:wf_pp_batch_tmpl_store_cold	mac=gone
 src/buster/compiler/pp.c	def:wf_pp_batch_toks_last_cold	mac=gone
 src/buster/compiler/pp.c	def:wf_pp_batch_va_lookup_cold	mem=bridge mac=gone
 src/buster/compiler/pp.c	def:wf_pp_batch_va_store_cold	mac=gone
+src/buster/compiler/pp.c	def:wf_pp_binop_prec	cond=gone
 src/buster/compiler/pp.c	def:wf_pp_body_add_param	text=head
 src/buster/compiler/pp.c	def:wf_pp_body_event	text=head
 src/buster/compiler/pp.c	def:wf_pp_body_failed	text=head
@@ -1450,6 +1468,7 @@ src/buster/compiler/pp.c	def:wf_pp_hs_union_add	mem=head
 src/buster/compiler/pp.c	def:wf_pp_hs_union_two	mem=head
 src/buster/compiler/pp.c	def:wf_pp_if_lookup	late=head
 src/buster/compiler/pp.c	def:wf_pp_if_name_value	late=head
+src/buster/compiler/pp.c	def:wf_pp_if_query_of_cold	cond=head
 src/buster/compiler/pp.c	def:wf_pp_if_query_value_cold	cond=head
 src/buster/compiler/pp.c	def:wf_pp_init_sys_dirs_cold	inc=head
 src/buster/compiler/pp.c	def:wf_pp_install_macro_hashed	mem=bridge mac=head
@@ -1462,6 +1481,7 @@ src/buster/compiler/pp.c	def:wf_pp_line_at_off_cold	cr=head
 src/buster/compiler/pp.c	def:wf_pp_lit_spelled_at	mac=gone
 src/buster/compiler/pp.c	def:wf_pp_load_header_cold	inc=head
 src/buster/compiler/pp.c	def:wf_pp_mark_nested_params_cold	mac=head
+src/buster/compiler/pp.c	def:wf_pp_materialize_macro_cold	mac=head
 src/buster/compiler/pp.c	def:wf_pp_misses_worth_a_list	inc=head
 src/buster/compiler/pp.c	def:wf_pp_name_place_cold	mac=head
 src/buster/compiler/pp.c	def:wf_pp_names_64	mac=head
@@ -1517,6 +1537,9 @@ src/buster/compiler/pp.c	def:wf_pp_spell_tok_cold	name=head
 src/buster/compiler/pp.c	def:wf_pp_spill_run_cold	mem=head
 src/buster/compiler/pp.c	def:wf_pp_src_off_lasts	mac=gone
 src/buster/compiler/pp.c	def:wf_pp_stream_full_cold	mem=head
+src/buster/compiler/pp.c	def:wf_pp_stream_literals	mac=head
+src/buster/compiler/pp.c	def:wf_pp_stream_plan	mac=head
+src/buster/compiler/pp.c	def:wf_pp_stream_to_tile	mac=head
 src/buster/compiler/pp.c	def:wf_pp_tag7_burst_cold	mem=bridge mac=gone
 src/buster/compiler/pp.c	def:wf_pp_tag8_patch_fast	mem=bridge mac=gone
 src/buster/compiler/pp.c	def:wf_pp_take_defs	mac=head
@@ -1554,6 +1577,7 @@ src/buster/compiler/pp.c	define:BUSTER_WF_PP_PLAN_DEPTH	mac=head
 src/buster/compiler/pp.c	define:BUSTER_WF_PP_PLAN_HIDES	mac=head
 src/buster/compiler/pp.c	define:BUSTER_WF_PP_PLAN_MAX	mac=head
 src/buster/compiler/pp.c	define:BUSTER_WF_PP_PLAN_SPREAD	mac=head
+src/buster/compiler/pp.c	define:BUSTER_WF_PP_PREC_PREFIX	cond=gone
 src/buster/compiler/pp.c	define:BUSTER_WF_PP_ROOM	mem=head
 src/buster/compiler/pp.c	define:BUSTER_WF_SOA_BUFFER_BYTES	mem=head
 src/buster/compiler/pp.c	enum:WfDmOpen	bat=head
@@ -1561,9 +1585,13 @@ src/buster/compiler/pp.c	pp:#else@define:BUSTER_WF_PP_LAST_WORD_ID	text=head
 src/buster/compiler/pp.c	pp:#endif@assert:BUSTER_WF_KW_COUNT < BUSTER_WF_ATOMIC_KW_ID && BUSTER_WF_ASM	text=head
 src/buster/compiler/pp.c	pp:#endif@decl:wf_pp_materialize_all_lazy_cold#3	name=gone
 src/buster/compiler/pp.c	pp:#endif@decl:wf_pp_seed_words_cold	name=head
+src/buster/compiler/pp.c	pp:#endif@decl:wf_pp_stream_plan	mac=head
 src/buster/compiler/pp.c	pp:#endif@def:wf_pp_if_query_value_cold	cond=head
 src/buster/compiler/pp.c	pp:#endif@def:wf_pp_name_place_cold	mac=head
-src/buster/compiler/pp.c	pp:#if !BUSTER_WF_CXX@def:wf_pp_if_query_value_cold	cond=head
+src/buster/compiler/pp.c	pp:#endif@def:wf_pp_stream_plan	mac=head
+src/buster/compiler/pp.c	pp:#if !BUSTER_WF_CXX@decl:wf_pp_stream_plan	mac=head
+src/buster/compiler/pp.c	pp:#if !BUSTER_WF_CXX@def:wf_pp_if_query_of_cold	cond=head
+src/buster/compiler/pp.c	pp:#if !BUSTER_WF_CXX@def:wf_pp_stream_literals	mac=head
 src/buster/compiler/pp.c	pp:#if !BUSTER_WF_CXX@def:wf_pp_token_has_place	mac=head
 src/buster/compiler/pp.c	pp:#if BUSTER_WF_CXX@define:BUSTER_WF_PP_LAST_WORD_ID	text=head
 src/buster/compiler/pp.c	struct:WfHdrOpened	inc=head
@@ -1885,7 +1913,8 @@ src/samples/compiler/batch/words/w3.c	file	name=head
 src/samples/compiler/batch/words/w4.c	file	name=head
 src/samples/compiler/diag/clauses.txt	file	mac=head
 src/samples/compiler/equiv/layer.tsv	file	isa=head
-src/samples/compiler/values/condition_groups.c	file	fix=head
+src/samples/compiler/values/condition_groups.c	file	fix=bridge cond=head
+src/samples/compiler/values/condition_groups_main.c	file	cond=head
 src/samples/compiler/values/pp_grow.c	file	mac=head
 src/samples/compiler/values/pp_grow_main.c	file	mac=head
 src/samples/compiler/values/pp_open_call.c	file	mac=head
