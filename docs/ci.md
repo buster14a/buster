@@ -249,6 +249,15 @@ changes keep their explicit no-code path. A nightly dispatch reports through
 its coverage record and has no such context, and neither does a scheduled run
 the nightly mode retired.
 
+Every run waits for it after its last gate, and for the drawn rows' verdict jobs
+before it. So the tools that these jobs build and run once (`vector-draw.c`,
+`nightly-worker.c`, `nightly.c`, `receipt.c`) are built by `cc -O0`: `nightly.c`
+takes 0.7 s instead of 3.6, and the first start of `clang` on a new runner takes
+3 s more than that of `cc`. Their fixtures build them with `-O2 -Werror`, for the
+warnings that need it. A pull request's job checks out `qualification.c` alone;
+a candidate's checks out everything, since `receipt.c` reads and includes files
+of other directories.
+
 A push to main runs no checks (#1430): its candidate's run qualified it before
 it landed, and its state's nightly run qualifies it on the 9700X, recorded in
 the ledger. Before the queue, a push reused no pull request's native
@@ -282,10 +291,13 @@ skipped where the selector left it out.
 
 A pull request's run stops at its first failure. Its test row and Wavefront
 gates fail fast, and its tests wait for the policy job (`Measurement storage policy`: the
-measurement storage, agent-guide size and DCO/hook checks in one job, #2334), which
-uses a blobless checkout (`filter: blob:none`) on pull requests and runs its Git-hook
-and tailnet-hook fixtures in parallel while scheduled and dispatched runs
-also keep `build-scenarios.c qualify` there, and tests don't start when it fails. A
+measurement storage, agent-guide size, style, inventory and DCO checks in one job, #2334), which
+uses a blobless checkout (`filter: blob:none`) on pull requests, and tests don't start
+when it fails. It only checks the tree. What tests a tool or a hook (the Git hook's,
+the tailnet hook's and the Antigravity hooks' fixtures and `restructure --self-test`)
+is a CI glue fixture, since the tests, the fuzz items and the gates of every run wait for the policy job
+and none for the glue; scheduled and dispatched runs
+keep `build-scenarios.c qualify` in the policy job. A
 merge-queue candidate's run does the same, and its fuzz items fail fast too
 (see "The merge queue"). Pushes
 to main, the daily run and dispatched runs keep `fail-fast: false` and test

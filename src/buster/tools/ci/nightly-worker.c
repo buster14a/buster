@@ -3922,7 +3922,7 @@ int main(int argc, char** argv)
         char source[PATH_MAX];
         format_text(source, sizeof(source), "%s/src/buster/tools/ci/nightly.c", source_root);
         char* compile_arguments[] = {
-            "cc", "-std=c17", "-O2", "-Wall", "-Wextra", "-Werror", "-fno-strict-aliasing",
+            "cc", "-std=c17", "-O0", "-Wall", "-Wextra", "-Werror", "-fno-strict-aliasing",
             source, "-o", tool_path, NULL
         };
         int compile_status = run_argv(compile_arguments, NULL, NULL, NULL);

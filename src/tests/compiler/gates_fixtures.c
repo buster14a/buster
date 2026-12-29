@@ -2660,6 +2660,13 @@ static const WfFxBatch wf_fx_batches[] = {
         .unit_count = 6u,
         .units = { "d1.c", "d2.c", "d3.c", "d4.c", "d5.c", "d6.c" },
     },
+    // An #include right behind a comment, whose header has only directives up to types.h, which each unit takes by its conditions: the
+    // lexer comes back from the directive to an empty text, which says nothing of the comment.
+    {
+        .name = "behind",
+        .unit_count = 3u,
+        .units = { "b_1.c", "b_2.c", "b_3.c" },
+    },
 };
 
 // Writes unit k of neighbours/ into TEXT: 9,000 enums, whose values in the second have another type.
