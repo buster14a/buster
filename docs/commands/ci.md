@@ -110,9 +110,11 @@ which decides a hosted cache's key seeds the new entry
 
   It takes its own run-id concurrency group. Like a pull request's run, it
   stops at its first failure (the owner's choice on 2026-11-12):
-  - its tests, fuzz items and Wavefront gates wait for both policy and
-    verified tool preparation. Preparation can start as soon as the selector
-    and evidence jobs admit hosted work;
+  - its tests, fuzz items and Wavefront gates wait for the selector, the
+    policy and verified tool preparation. All three start with the run. The
+    preparation used to follow the selector, and the gates of a candidate and
+    of a pull request began about 22 s later for it (30 runs each, December
+    2026);
   - its rows, shards, vector draws, Wavefront draws and fuzz items' draws fail
     fast, each within its own matrix, and a fuzz item stops at its first failed
     step;
@@ -496,8 +498,8 @@ those recipes for Wavefront-only changes; linker-only changes skip it. Failed, c
 skipped hosted tests cannot queue the hardware job; failed native tests cannot
 start benchmarks. A pull request's run stops at its first failure: its test rows
 and Wavefront gates fail fast, each shard stops at its first failing command
-(`parallel --fail-fast`, #2703), and its tests don't start when the guide-size or
-DCO hook check fails. A merge-queue candidate's run does too, its fuzz items
+(`parallel --fail-fast`, #2703), and its tests don't start when a check of the
+policy job fails. A merge-queue candidate's run does too, its fuzz items
 fail fast as well, and its first failed test, Wavefront or fuzz matrix cancels
 the run. Pushes to main, the daily and dispatched runs report every row. The
 existing required check name is retained by a hosted aggregation job that fails

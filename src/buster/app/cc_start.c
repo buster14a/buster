@@ -26,7 +26,9 @@ static int wf_cc_main(int argc, char** argv);
 
 // The kernel's stack pointer at entry (argc, then argv, envp and the auxiliary vector), and the compile's while glibc
 // starts.
+#ifndef BUSTER_WF_USE_STATIC_FRONT // a driver with a front defines it before that
 __attribute__((used)) static uintptr_t* wf_cc_entry_sp;
+#endif
 __attribute__((used)) static uintptr_t wf_cc_resume_sp;
 
 // __libc_start_main(main, argc, argv, init, fini, rtld_fini, stack_end), the last of them on the stack. glibc finds the

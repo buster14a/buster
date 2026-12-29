@@ -108,8 +108,8 @@ Both drivers read their gcc/clang options through `src/buster/compiler/cli.c` (`
 
 | Class | Options | Behaviour |
 | --- | --- | --- |
-| Supported | `-c`, `-o FILE`/`-oFILE`, `-I`, `-D`, `-U`, `-include`, `-iquote`, `-isystem`, `-idirafter` (joined and separate), `-nostdinc`, `-pthread` (`_REENTRANT`), `-std=` C99, C11 and C17 values (`__STDC_VERSION__` and `__STRICT_ANSI__` as clang 23 sets them), `-ffreestanding`/`-fhosted` (`__STDC_HOSTED__`), `-x c`, `-MD`, `-MMD`, `-MF`, `-MT`, `-MQ`, `-MP`, `@manifest`/`--manifest FILE`, `--manifest-report FILE` | As clang; manifest entries and reports in [batch manifest](#batch-manifest-5307) |
-| Ignored | `-O`, `-O0`..`-O3`, `-Os`, `-Oz`, `-Og`, `-g*`, `-W*` (but `-Wp,` and `-Wa,`), `-w`, `-pedantic`, `-pipe`, `-m64`, `-mcx16`, `-march=`, `-mtune=`, and the `-f` flags in `wf_cli_ignored_exact`/`wf_cli_ignored_prefix` | The object is byte-identical |
+| Supported | `-c`, `-o FILE`/`-oFILE`, `-I`, `-D`, `-U`, `-include`, `-iquote`, `-isystem`, `-idirafter` (joined and separate), `-nostdinc`, `-pthread` (`_REENTRANT`), `-std=` C99, C11 and C17 values (`__STDC_VERSION__` and `__STRICT_ANSI__` as clang 23 sets them), `-ffreestanding`/`-fhosted` (`__STDC_HOSTED__`), `-mcx16`/`-mno-cx16` and `-march=` (`x86-64`, `x86-64-v2/v3/v4`, `znver5`, `native`, for 16-byte `__sync_*` and `__GCC_HAVE_SYNC_COMPARE_AND_SWAP_16`), `-x c`, `-MD`, `-MMD`, `-MF`, `-MT`, `-MQ`, `-MP`, `@manifest`/`--manifest FILE`, `--manifest-report FILE` | As clang; manifest entries and reports in [batch manifest](#batch-manifest-5307) |
+| Ignored | `-O`, `-O0`..`-O3`, `-Os`, `-Oz`, `-Og`, `-g*`, `-W*` (but `-Wp,` and `-Wa,`), `-w`, `-pedantic`, `-pipe`, `-m64`, `-mtune=`, and the `-f` flags in `wf_cli_ignored_exact`/`wf_cli_ignored_prefix` | The object is byte-identical |
 | Rejected | everything else: `-E`, `-S`, `-M`, `-MM`, `-m32`, `-mx32`, `-funsigned-char`, `-fshort-enums`, `-fshort-wchar`, `-fpack-struct*`, `-fPIC`/`-fpic`, `-fcommon`, `-Ofast`, `-ansi`, `-std=c89`/`c23`, ... | Exit 1, a diagnostic naming the option, no object or depfile |
 
 An option that takes an operand (`-imacros`, `-isysroot`, `--sysroot`, `-iprefix`, `-iwithprefix`, `-Xclang`,
@@ -393,8 +393,8 @@ the linker and the order apart.
   ./build/wf_gates --except self,san,calls --arch vector --inputs /tmp/wf-inputs    # CI's w1
   ./build/wf_gates --only build,san --arch vector --inputs /tmp/wf-inputs           # CI's w2
   ./build/wf_gates --only build,self,calls --arch vector --inputs /tmp/wf-inputs    # CI's w3, without calls on a pull request
-  ./build/wf_gates --only msan,equiv --arch vector --inputs /tmp/wf-inputs
-  ./build/wf_gates --only tsan,csmith,number,gen --arch vector --inputs /tmp/wf-inputs
+  ./build/wf_gates --only msan,equiv --arch vector --other-arch v3 --inputs /tmp/wf-inputs
+  ./build/wf_gates --only tsan,csmith,number,gen,kernels --arch vector --inputs /tmp/wf-inputs
   ```
   CI splits the same default gates alike on AVX2, and runs them [only in the merge queue](../ci.md#queue-only-checks).
   Run them yourself before you queue a change to `isa.h` or to code that is chosen by the host's CPU. All items use the
@@ -402,11 +402,12 @@ the linker and the order apart.
   ```sh
   ./build/wf_gates --except self,san,calls --arch v3 --linker clang --inputs /tmp/wf-inputs  # CI's v3-1
   ./build/wf_gates --only build,san --arch v3 --linker clang --inputs /tmp/wf-inputs         # CI's v3-2
-  ./build/wf_gates --only build,self,calls --arch v3 --linker clang --inputs /tmp/wf-inputs  # CI's v3-6
+  ./build/wf_gates --only build,self --arch v3 --linker clang --inputs /tmp/wf-inputs        # CI's v3-6
+  ./build/wf_gates --only msan,calls --arch v3 --linker clang --inputs /tmp/wf-inputs        # CI's v3-3
   ```
   The default (`all`) runs the sixteen gates; `--only msan`, `--only tsan` (#5467), `--only csmith`
   ([the optimizer guide](wavefront-optimizer.md#differential-runs-wf_opt_diff-5524)), `--only equiv`
-  ([its guide](wavefront-equiv.md)), `--only number`
+  ([its guide](wavefront-equiv.md)), `--only versions` ([w1's comparison](../ci-wavefront-builds.md)), `--only kernels` ([its guide](wavefront-kernels.md)), `--only number`
   ([the checks guide](wavefront-checks.md#floating-constants-wf_number_test-6274)) and `--only gen`
   ([the checks guide](wavefront-checks.md#generated-expressions-and-initializers-wf_gen-5638)) run only when named and build only their own drivers (plus `buster-cc`
   for `tsan`'s single-threaded object oracle):

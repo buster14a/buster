@@ -160,6 +160,20 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_fresh(const WfEngine
     return BUSTER_UNLIKELY(eng->stand_in_count != 0u) && kind == BUSTER_WF_TY_STRUCT ? wf_ty_fresh_cold(eng, t) : t;
 }
 
+// The bits of WfStructInfo.lazy_flags for structure SID, which holds a half-precision type of this kind, or none.
+static inline uint8_t wf_struct_half_float_flags(WfEngine* eng, uint32_t sid, uint32_t kind)
+{
+    if (kind != 0u)
+    {
+        const uint32_t span = eng->half_float_span;
+        const uint32_t first = span != 0u && eng->half_float_first < sid ? eng->half_float_first : sid;
+        const uint32_t end = span != 0u && eng->half_float_first + span > sid + 1u ? eng->half_float_first + span : sid + 1u;
+        eng->half_float_first = first;
+        eng->half_float_span = end - first;
+    }
+    return (uint8_t)(kind << BUSTER_WF_STRUCT_HF_SHIFT);
+}
+
 static inline uint32_t wf_new_struct_sid(WfEngine* eng);
 
 // The word of a pointer to a type whose word has no room for one more level: to the struct number that stands for that
@@ -182,7 +196,7 @@ static uint32_t wf_ty_deep_pointer_cold(WfEngine* eng, uint32_t to)
                 .size = 8u,
                 .align = 8u,
                 .vec_elem_ty = to,
-                .lazy_flags = (uint8_t)(hf << BUSTER_WF_STRUCT_HF_SHIFT),
+                .lazy_flags = wf_struct_half_float_flags(eng, sid, hf),
                 .overlap_flags = BUSTER_WF_STRUCT_IS_POINTER,
                 .complete = true,
             };
@@ -255,7 +269,7 @@ static uint32_t wf_ty_atomic_pointer_cold(WfEngine* eng, uint32_t pointer)
                 .size = 8u,
                 .align = 8u,
                 .vec_elem_ty = pointer,
-                .lazy_flags = (uint8_t)(hf << BUSTER_WF_STRUCT_HF_SHIFT),
+                .lazy_flags = wf_struct_half_float_flags(eng, sid, hf),
                 .overlap_flags = BUSTER_WF_STRUCT_STANDS_IN,
                 .complete = true,
             };
@@ -517,6 +531,8 @@ static WfType wf_type_target(WfEngine* eng, WfType t)
 // What a function of type t returns, without its own qualifiers (C17 6.7.6.3p5).
 static WfType wf_type_result(const WfEngine* eng, WfType t)
 {
+    // `typedef int F(int) __attribute__((aligned(64)));` is a variant of the function's type.
+    t = BUSTER_UNLIKELY(wf_type_kind(eng, t) == WF_ROW_ALIGNED) ? wf_type_row_part(eng, wf_type_row_of(eng, t.code)) : t;
     const uint32_t id = (t.word & BUSTER_WF_TY_ID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
     return wf_type_kind(eng, t) == WF_ROW_FUNCTION ? wf_type_row_part(eng, wf_type_row_of(eng, t.code))
                                                    : wf_type_make(id <= eng->arr_count ? wf_ty_fresh(eng, eng->arr_info[id].elem_type) : 2u, t.code);
@@ -949,7 +965,7 @@ static uint32_t wf_type_with_lanes_cold(WfEngine* eng, WfStructInfo want)
     {
         sid = ++eng->struct_count;
         const uint32_t hf = BUSTER_UNLIKELY(eng->has_half_float_typedef) ? wf_ty_hf_kind(eng, want.vec_elem_ty) : 0u;
-        want.lazy_flags = (uint8_t)(hf << BUSTER_WF_STRUCT_HF_SHIFT);
+        want.lazy_flags = wf_struct_half_float_flags(eng, sid, hf);
         eng->structs[sid] = want;
         if (cached < BUSTER_WF_MAX_VEC_TYPES)
         {

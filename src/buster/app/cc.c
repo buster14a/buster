@@ -13,6 +13,8 @@
 // Before the front, so that the driver's own variables share the last page of the initialized ones: clang writes out a variable that is
 // `used` and has an initializer where it finds it, and any other when it is first named.
 static WfCli wf_cc_cli __attribute__((used)) = { 0 };
+// What every start writes is in the same page: behind the front it would have one of its own.
+static uintptr_t* wf_cc_entry_sp __attribute__((used)) = NULL;
 
 // These two are alone in their section, so that the front stands right behind what has to lie below it (wf_static_front_open_cold
 // looks).
@@ -197,7 +199,6 @@ static __attribute__((noinline)) int wf_cc_compile(const void* argument)
         eng->tile_target = run->tile_target;
         eng->pipe_mode = run->pipe_mode;
         eng->batch_mode = in_count > 1u;
-        eng->batch_large = in_count >= BUSTER_WF_BATCH_LARGE;
         eng->demand_off = !run->demand;
 
         char obuf[1024];
@@ -300,7 +301,8 @@ static bool wf_cc_read_small(WfCcRun* run, uint64_t have)
     if (ok)
     {
         memset(text + run->size, 0, BUSTER_WF_SRC_PAD);
-        if (wf_unit_is_unity(text, run->size))
+        const uint32_t unity = wf_unit_unity_flags(text, run->size);
+        if (unity != 0u)
         {
             if (run->text == wf_cc_front.low)
             {
@@ -309,7 +311,7 @@ static bool wf_cc_read_small(WfCcRun* run, uint64_t have)
                 memset(wf_cc_front.low, 0, run->size);
                 run->text = wf_cc_prebuf;
             }
-            run->init_flags |= BUSTER_WF_INIT_UNITY;
+            run->init_flags |= unity;
         }
         else
         {
@@ -350,23 +352,23 @@ static int wf_cc_main(int argc, char** argv)
     for (int i = 1; i < argc; i += 1)
     {
         const char* const a = argv[i];
-        if (strcmp(a, "--tile-target") == 0 && i + 1 < argc)
+        if (wf_cli_is(a, "--tile-target") && i + 1 < argc)
         {
             run.tile_target = (uint32_t)strtoul(argv[++i], NULL, 10);
         }
-        else if (strcmp(a, "--wf-pipe") == 0)
+        else if (wf_cli_is(a, "--wf-pipe"))
         {
             run.pipe_mode = true;
         }
-        else if (strcmp(a, "--no-demand") == 0)
+        else if (wf_cli_is(a, "--no-demand"))
         {
             run.demand = false;
         }
-        else if (strcmp(a, "--demand-stats") == 0)
+        else if (wf_cli_is(a, "--demand-stats"))
         {
             run.demand_stats = true;
         }
-        else if ((strcmp(a, "--lanes") == 0 || strcmp(a, "--lane-cpus") == 0) && i + 1 < argc)
+        else if ((wf_cli_is(a, "--lanes") || wf_cli_is(a, "--lane-cpus")) && i + 1 < argc)
         {
             i += 1;
         }
@@ -392,7 +394,7 @@ static int wf_cc_main(int argc, char** argv)
         }
         else
         {
-            const uint32_t manifest_init_flags = BUSTER_WF_INIT_ALREADY_ZERO | (manifest.job_count > 1u ? BUSTER_WF_INIT_BATCH : 0u);
+            const uint32_t manifest_init_flags = BUSTER_WF_INIT_ALREADY_ZERO | wf_batch_init_flags(manifest.job_count);
             WfEngine* const eng = &wf_cc_front.eng;
             if (!wf_engine_init_ex(eng, BUSTER_WF_SLAB_BYTES, manifest_init_flags))
             {
@@ -410,7 +412,6 @@ static int wf_cc_main(int argc, char** argv)
                 eng->tile_target = run.tile_target;
                 eng->pipe_mode = run.pipe_mode;
                 eng->batch_mode = manifest.job_count > 1u;
-                eng->batch_large = manifest.job_count >= BUSTER_WF_BATCH_LARGE;
                 eng->demand_off = !run.demand;
                 if (!wf_manifest_run(eng, cli, &manifest))
                 {
@@ -430,7 +431,7 @@ static int wf_cc_main(int argc, char** argv)
     }
     else
     {
-        run.init_flags = BUSTER_WF_INIT_ALREADY_ZERO | (in_count > 1u ? BUSTER_WF_INIT_BATCH : 0u);
+        run.init_flags = BUSTER_WF_INIT_ALREADY_ZERO | wf_batch_init_flags(in_count);
         run.has_front = !run.pipe_mode && cli->define_count < 256u;
         if (in_count == 1u && !wf_path_is_special_input(in_files[0]))
         {
@@ -486,10 +487,7 @@ static int wf_cc_main(int argc, char** argv)
                         const uint64_t more = run.pre_got - BUSTER_WF_CC_FIRST_READ;
                         failure = wf_read_input_at(run.fd, wf_cc_prebuf + BUSTER_WF_CC_FIRST_READ, more, BUSTER_WF_CC_FIRST_READ) == (long)more ? NULL : "short read";
                         memset(wf_cc_prebuf + run.pre_got, 0, BUSTER_WF_SRC_PAD);
-                        if (run.size < 1048576u && wf_unit_is_unity(wf_cc_prebuf, run.pre_got))
-                        {
-                            run.init_flags |= BUSTER_WF_INIT_UNITY;
-                        }
+                        run.init_flags |= run.size < 1048576u ? wf_unit_unity_flags(wf_cc_prebuf, run.pre_got) : 0u;
                         uint32_t commas = 0u;
                         for (uint32_t at = 0u; at < run.pre_got; at += 64u)
                         {

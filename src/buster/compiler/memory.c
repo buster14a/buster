@@ -37,12 +37,13 @@ typedef enum WfTableId
     WF_TABLE_LINK_LOG,
     WF_TABLE_CONST_OBJECT,
     WF_TABLE_FN_SIG_EXT,
-    WF_TABLE_SAVED_BIND,
+    WF_TABLE_HIDDEN_NAME,
+    WF_TABLE_HIDDEN_TAG,
     WF_TABLE_INL_DEF,
     WF_TABLE_INL_TOK,
+    WF_TABLE_INL_KIND,
     WF_TABLE_INL_PARAM,
     WF_TABLE_PP_PARAM,
-    WF_TABLE_PP_FLAT_DEP,
     WF_TABLE_PP_WORK,
     WF_TABLE_PP_SPILL,
     WF_TABLE_DATA,
@@ -97,7 +98,10 @@ typedef enum WfTableId
 #define BUSTER_WF_TILE_SMALL 512u
 #define BUSTER_WF_TILE_MEDIUM 32768u
 #define BUSTER_WF_TILE_LARGE 53248u // a large file fills its tiles to 49,152 tokens and the end of a declaration
-#define BUSTER_WF_TILE_BATCH 65536u
+#define BUSTER_WF_TILE_BATCH 40960u
+#define BUSTER_WF_TILE_BATCH_LARGE 61440u
+#define BUSTER_WF_TILE_UNITY 69632u
+#define BUSTER_WF_TILE_UNITY_LARGE 180224u
 #define BUSTER_WF_TILE_BLOCK(tokens) ((2u * ((tokens) / 8u + 64u) + 7u * ((tokens) + BUSTER_WF_TILE_SLACK)) / 64u)
 
 // Room for the deepest frames that most units have, those of a directive's expression with macros, and for the longest text that has its
@@ -323,10 +327,21 @@ BUSTER_WF_COLD
 static void* wf_grow_alloc_cold(WfEngine* eng, uint64_t bytes)
 {
     void* result = NULL;
-    if (eng->grow_in_front && bytes <= BUSTER_WF_FRONT_BYTES / 4u)
+    if (eng->grow_in_front && bytes <= (eng->static_front ? BUSTER_WF_FRONT_BYTES / 4u : UINT32_C(16) << 20))
     {
         const uint32_t at = wf_vfs_arena_alloc_cold(eng, (uint32_t)bytes, 64u);
         result = at != 0u ? eng->src_arena + at : NULL;
+        if (at != 0u)
+        {
+            // The headers' text may start again behind this, but not before (wf_prepare_unit_cold). Text that was there is cleared.
+            const uint32_t rel = at - BUSTER_WF_VFS_BASE(eng);
+            eng->vfs_floor = eng->vfs_used;
+            if (BUSTER_UNLIKELY(rel < eng->vfs_dirty))
+            {
+                const uint32_t left = eng->vfs_dirty - rel;
+                memset(result, 0, left < bytes ? left : (size_t)bytes);
+            }
+        }
     }
     else if (eng->use_dense_huge)
     {
@@ -388,7 +403,10 @@ static bool wf_grow_cold(WfEngine* eng, WfTableId table, uint32_t need)
         // Where a unit has one huge page for everything, by half: it holds more of them then.
         const uint32_t part = old_cap < 64u ? 16u : 64u;
         const uint32_t least = eng->grow_in_front ? 16u : t->least;
-        uint32_t new_cap = eng->grow_in_front ? (old_cap + old_cap / 2u + part - 1u) & ~(part - 1u) : old_cap << t->shift;
+        uint32_t new_cap = eng->grow_in_front ? (old_cap + (eng->batch_mode ? old_cap : old_cap / 2u) + part - 1u) & ~(part - 1u) : old_cap << t->shift;
+        // In huge pages what a table doesn't touch costs nothing, and each copy takes new ones.
+        const uint64_t bytes = wf_place_columns(eng, wf_table_columns(eng, table), new_cap, NULL, 0u);
+        new_cap *= eng->grow_in_front && eng->use_dense_huge && bytes >= BUSTER_WF_HUGE_PAGE / 2u && bytes <= 4u * BUSTER_WF_HUGE_PAGE ? (uint32_t)(4u * BUSTER_WF_HUGE_PAGE / bytes) : 1u;
         new_cap = new_cap < least ? least : new_cap;
         while (new_cap < need)
         {
@@ -474,7 +492,9 @@ static void wf_tile_grow_cold(WfEngine* eng, uint32_t need)
     if (need > tile->cap && tile->cap < BUSTER_WF_TILE_FULL)
     {
         const uint32_t twice = tile->cap < BUSTER_WF_TILE_MEDIUM ? tile->cap * 2u : 0u;
-        const uint32_t room = ((need + need / 4u > twice ? need + need / 4u : twice) + 511u) & ~511u;
+        // What needs more than a batch's first one mostly needs as much as a large batch.
+        const uint32_t least = eng->batch_mode && twice < BUSTER_WF_TILE_BATCH_LARGE ? BUSTER_WF_TILE_BATCH_LARGE : twice;
+        const uint32_t room = ((need + need / 4u > least ? need + need / 4u : least) + 511u) & ~511u;
         uint8_t* const block = room < BUSTER_WF_TILE_MAX ? (uint8_t*)wf_grow_alloc_cold(eng, wf_tile_block_bytes(room)) : NULL;
         wf_tile_move(tile, block != NULL ? room : BUSTER_WF_TILE_MAX, block, eng->tile_memory);
     }

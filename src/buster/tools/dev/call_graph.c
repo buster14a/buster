@@ -124,7 +124,12 @@ static const CallGraphAllowed call_graph_wavefront_allowed[] = {
     // between two of its frames either one more macro is marked active, refused at 16 (active_ids' length), or one
     // more of the 16 prescan scratch buffers is taken (scr_depth, refused at 16), so it nests 32 turns deep at most;
     // a refusal hands the line to the general expander.
-    { .functions = BUSTER_S8_INIT("wf_pp_exec_mac_soa wf_pp_exec_mac_soa_to wf_pp_exec_paste_bc_cold wf_pp_exec_tmpl_slow_cold wf_pp_exec_xlist1_cold wf_pp_expand_range_soa wf_pp_expand_xlist_soa_cold") },
+    { .functions = BUSTER_S8_INIT("wf_pp_exec_mac_soa wf_pp_exec_mac_soa_to wf_pp_exec_paste_bc_cold wf_pp_exec_tmpl_slow_cold wf_pp_exec_xlist1_cold wf_pp_expand_range_soa wf_pp_expand_xlist_soa_cold wf_pp_plan_run_calls") },
+    // Making a macro's plan (compiler/pp.c): a plan that needs another one makes it first, counted in WfPpPlan.depth and refused at
+    // BUSTER_WF_PP_PLAN_DEPTH (12), past which the caller's plan is given up. Within a plan, wf_pp_plan_call and wf_pp_plan_range take
+    // turns for calls in arguments, and each turn is inside one more pair of parentheses of a call of at most 64 tokens. 40 macros
+    // around each other, each in 20 calls, need 640 KB of stack, as 13 do.
+    { .functions = BUSTER_S8_INIT("wf_pp_compile_tmpl_cold wf_pp_plan_call wf_pp_plan_make wf_pp_plan_range wf_pp_plan_ready") },
 };
 
 // The wavefront B1 reduction-sink build (#5523, BUSTER_WF_IR_SINK=1): replaces wf_lower_local_decl_loop_cold with
@@ -143,7 +148,8 @@ static const CallGraphAllowed call_graph_wavefront_opt_b1_allowed[] = {
     { .functions = BUSTER_S8_INIT("wf_ifx_expand wf_ifx_invoke") },
     { .functions = BUSTER_S8_INIT("wf_ifx_parse_expr wf_ifx_parse_unary") },
     { .functions = BUSTER_S8_INIT("wf_pp_eval_if_expanded wf_pp_eval_if_regrown_cold") },
-    { .functions = BUSTER_S8_INIT("wf_pp_exec_mac_soa wf_pp_exec_mac_soa_to wf_pp_exec_paste_bc_cold wf_pp_exec_tmpl_slow_cold wf_pp_exec_xlist1_cold wf_pp_expand_range_soa wf_pp_expand_xlist_soa_cold") },
+    { .functions = BUSTER_S8_INIT("wf_pp_exec_mac_soa wf_pp_exec_mac_soa_to wf_pp_exec_paste_bc_cold wf_pp_exec_tmpl_slow_cold wf_pp_exec_xlist1_cold wf_pp_expand_range_soa wf_pp_expand_xlist_soa_cold wf_pp_plan_run_calls") },
+    { .functions = BUSTER_S8_INIT("wf_pp_compile_tmpl_cold wf_pp_plan_call wf_pp_plan_make wf_pp_plan_range wf_pp_plan_ready") },
 };
 
 typedef struct CallGraphInput CallGraphInput;
