@@ -698,6 +698,33 @@ static void wf_dr_waiting_macros(WfFx* fx)
     }
 }
 
+// A long table is read tile by tile, and the numbers of its tokens start again in each. A row without braces that is as long as a tile starts at the
+// same number as the one before it. That isn't the same value, for which a second row would be refused.
+static void wf_dr_long_rows(WfFx* fx)
+{
+    static const uint32_t ranges[2][2] = { { 7650u, 7780u }, { 24040u, 24110u } }; // with the smallest tiles, and with the usual ones
+    for (uint32_t r = 0u; r < 2u; r += 1u)
+    {
+        const char* const driver = r == 0u ? fx->extra : fx->cc;
+        for (uint32_t width = ranges[r][0]; width < ranges[r][1]; width += 1u)
+        {
+            FILE* const file = fopen(wf_dr_at(fx, "rows.c"), "w");
+            wf_fx_need(fx, file != NULL ? 0 : 1, "a table with long rows");
+            if (file != NULL)
+            {
+                fprintf(file, "enum { A = 1 };\nint table[][%u] = { A", width);
+                for (uint32_t i = 1u; i < 5u * width; i += 1u)
+                {
+                    fputs(", A", file);
+                }
+                fprintf(file, " };\n_Static_assert(sizeof(table) == 5 * %u * sizeof(int), \"5 rows\");\n", width);
+                fclose(file);
+                wf_dr_need(fx, "a table with long rows", driver, "", "%s-c rows.c -o rows.o", r == 0u ? "--tile-target 64 " : "");
+            }
+        }
+    }
+}
+
 // A later input that is a link to the output of a unit before it (#6541). Without a link before it and without reading ahead, the
 // drivers ask who their inputs are once a file is there that isn't as long as what they are about to write over it.
 static void wf_dr_own_source_later(WfFx* fx)
@@ -1187,6 +1214,7 @@ static void wf_dr_options(WfFx* fx)
         wf_dr_own_source_mapped(fx);
         wf_dr_own_source_batches(fx);
         wf_dr_waiting_macros(fx);
+        wf_dr_long_rows(fx);
         wf_dr_own_source_later(fx);
         wf_dr_own_source_looks(fx);
         wf_dr_own_source_missed(fx);
